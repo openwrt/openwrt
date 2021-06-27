@@ -20,7 +20,7 @@ define Device/xiaomi_gateway-lumi
 	kmod-ledtrig-activity kmod-ledtrig-oneshot \
 	kmod-ledtrig-transient kmod-ledtrig-gpio \
 	kmod-i2c-core kmod-iio-core kmod-iio-vf610 \
-	kmod-sound-core kmod-sound-soc-imx \
+	kmod-hid kmod-sound-core kmod-sound-soc-imx \
 	kmod-sound-soc-tfa9882 alsa-utils \
 	wpa-supplicant ca-certificates hostapd \
 	nand-utils kobs-ng
@@ -35,6 +35,16 @@ define Device/xiaomi_gateway-lumi
   IMAGE/rootfs.bin := append-rootfs
   IMAGE/dtb := install-dtb
 endef
+
+define Device/aqara_zhwg11lm
+  $(Device/xiaomi_gateway-lumi)
+  DEVICE_VENDOR := Aqara
+  DEVICE_MODEL := ZHWG11LM
+  DEVICE_PACKAGES += kmod-rtw88-8189es
+  DEVICE_DTS := \
+	imx6ull-aqara-zhwg11lm
+endef
+TARGET_DEVICES += aqara_zhwg11lm
 
 define Device/technexion_imx7d-pico-pi
   DEVICE_VENDOR := TechNexion
