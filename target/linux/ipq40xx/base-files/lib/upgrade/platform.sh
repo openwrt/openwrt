@@ -249,6 +249,9 @@ platform_do_upgrade() {
 	zyxel,nbg6617)
 		zyxel_do_upgrade "$1"
 		;;
+	zyxel,wsq50)
+		zyxel_do_upgrade "$1"
+		;;
 	*)
 		default_do_upgrade "$1"
 		;;
