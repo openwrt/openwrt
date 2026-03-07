@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qcom-ipq4019-rbx50-v2.dtsi"
+
+/ {
+	model = "NETGEAR RBR50 v2";
+	compatible = "netgear,rbr50-v2";
+};
+
+&partitions {
+	partition@1480000 {
+		label = "cert";
+		reg = <0x01480000 0x00080000>;
+	};
+
+	partition@1500000 {
+		label = "ntgrdata";
+		reg = <0x01500000 0x09300000>;
+	};
+
+	partition@a800000 {
+		label = "kernel";
+		reg = <0x0a800000 0x00680000>;
+	};
+
+	partition@ae80000 {
+		label = "ubi";
+		reg = <0x0ae80000 0x060a0000>;
+	};
+
+	partition@10f20000 {
+		label = "firmware2";
+		reg = <0x10f20000 0x06400000>;
+	};
+
+	partition@17320000 {
+		label = "reserved";
+		reg = <0x17320000 0x08ce0000>;
+	};
+};
+
+&swport1 {
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&mac_address_wan 0>;
+	label = "wan";
+
+	status = "okay";
+};
+
+&swport2 {
+	label = "lan1";
+
+	status = "okay";
+};
+
+&swport3 {
+	label = "lan2";
+
+	status = "okay";
+};
+
+&swport4 {
+	label = "lan3";
+
+	status = "okay";
+};
