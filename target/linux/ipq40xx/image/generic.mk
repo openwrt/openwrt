@@ -10,6 +10,16 @@ define Build/netgear-fit-padding
 	mv $@.new $@
 endef
 
+define Build/copy-vmlinux
+	cp $(KDIR)/vmlinux $@
+endef
+
+define Build/cradlepoint-kernel-packing
+	./cradlepoint-kernel-packing.py $@ $@.new $(IMAGE_ROOTFS)
+	rm $@
+	mv $@.new $@
+endef
+
 define Device/FitImage
 	KERNEL_SUFFIX := -uImage.itb
 	KERNEL = kernel-bin | libdeflate-gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
@@ -379,6 +389,35 @@ define Device/compex_wpj428
 	DEFAULT := n
 endef
 TARGET_DEVICES += compex_wpj428
+
+define Cradlepoint/base_pkgs
+DEVICE_PACKAGES += kmod-gpio-pca953x block-mount \
+kmod-usb-acm kmod-usb-net-qmi-wwan kmod-usb-serial-option
+endef
+
+# Base defs for the IBR900
+define Device/cradlepoint_ibr_c
+	$(call Device/FitzImage)
+	$(call Cradlepoint/base_pkgs)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := Cradlepoint
+	DEVICE_DTS_CONFIG := config@5
+	SOC := qcom-ipq4019
+	FILESYSTEMS := squashfs
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 65536k
+	KERNEL_SIZE := 8192k
+	IMAGE/sysupgrade.bin = copy-vmlinux | gzip | cradlepoint-kernel-packing | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb | pad-extra 896 | sysupgrade-tar kernel=$$$$@ | append-metadata
+	IMAGE/factory.bin = copy-vmlinux | gzip | cradlepoint-kernel-packing | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb | pad-extra 896 | append-ubi
+	DEVICE_PACKAGES += kmod-i2c-gpio cradlepoint-fstab-ibr-c
+endef
+
+define Device/cradlepoint_ibr900
+	$(call Device/cradlepoint_ibr_c)
+	DEVICE_MODEL := IBR900
+endef
+TARGET_DEVICES += cradlepoint_ibr900
 
 define Device/devolo_magic-2-wifi-next
 	$(call Device/FitzImage)
