@@ -1308,18 +1308,16 @@ endef
 TARGET_DEVICES += teltonika_rutx50
 
 define Device/tel_x1pro
-	$(call Device/FitImage)
+	$(call Device/FitzImage)
 	DEVICE_VENDOR := Telco
 	DEVICE_MODEL := X1 Pro
 	SOC := qcom-ipq4019
 	KERNEL_SIZE := 4096k
 	IMAGE_SIZE := 31232k
-	IMAGE/sysupgrade.bin := append-kernel | append-rootfs | pad-rootfs | append-metadata
+	IMAGE/sysupgrade.bin := append-kernel | append-rootfs | pad-rootfs | check-size | append-metadata
 	DEVICE_PACKAGES := kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
-	DEFAULT := n
 endef
-# Missing DSA Setup
-#TARGET_DEVICES += tel_x1pro
+TARGET_DEVICES += tel_x1pro
 
 define Device/ubnt_utr
 	$(call Device/FitImageLzma)
