@@ -60,7 +60,7 @@ gcc/testsuite
 
 --- a/gcc/ext-dce.cc
 +++ b/gcc/ext-dce.cc
-@@ -498,7 +498,23 @@ carry_backpropagate (unsigned HOST_WIDE_
+@@ -571,7 +571,23 @@ carry_backpropagate (unsigned HOST_WIDE_
    if (mask == 0)
      return 0;
  
@@ -85,7 +85,7 @@ gcc/testsuite
    unsigned HOST_WIDE_INT mmask = GET_MODE_MASK (mode);
  
    /* While we don't try to optimize operations on types larger
-@@ -572,6 +588,11 @@ carry_backpropagate (unsigned HOST_WIDE_
+@@ -645,6 +661,11 @@ carry_backpropagate (unsigned HOST_WIDE_
  	  || !GET_MODE_BITSIZE (GET_MODE (XEXP (x, 0))).is_constant ())
  	return -1;
  
@@ -97,7 +97,7 @@ gcc/testsuite
        /* We want the mode of the inner object.  We need to ensure its
  	 sign bit is on in MASK.  */
        mode = GET_MODE_INNER (GET_MODE (XEXP (x, 0)));
-@@ -707,7 +728,7 @@ ext_dce_process_uses (rtx_insn *insn, rt
+@@ -780,7 +801,7 @@ ext_dce_process_uses (rtx_insn *insn, rt
  		{
  		  rtx inner = XEXP (src, 0);
  		  unsigned HOST_WIDE_INT src_mask
@@ -106,7 +106,7 @@ gcc/testsuite
  
  		  /* DST_MASK could be zero if we had something in the SET
  		     that we couldn't handle.  */
-@@ -805,8 +826,7 @@ ext_dce_process_uses (rtx_insn *insn, rt
+@@ -937,8 +958,7 @@ ext_dce_process_uses (rtx_insn *insn, rt
  			 propagate destination liveness through, then just
  			 set the mask to the mode's mask.  */
  		      if (!safe_for_live_propagation (code))
