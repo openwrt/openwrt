@@ -120,7 +120,7 @@ $(shell ( \
 	echo '$(subst ','\'',$(1))'; \
 	echo $(SOURCE_DATE_EPOCH); \
 	cat $(PACKAGE_DIR_ALL)/packages.adb $(TOPDIR)/.config $(STAGING_DIR_HOST)/bin/apk \
-		$(STAGING_DIR_HOST)/bin/tar $(STAGING_DIR_HOST)/bin/gzip \
+		$(STAGING_DIR_HOST)/bin/tar $(STAGING_DIR_HOST)/bin/libdeflate-gzip \
 		$(if $(CONFIG_USE_MKLIBS),$(SCRIPT_DIR)/rstrip.sh) \
 		$(INCLUDE_DIR)/rootfs.mk $(TOPDIR)/package/Makefile; \
 	[ ! -d $(TOPDIR)/files ] || ( cd $(TOPDIR)/files && \
@@ -223,7 +223,7 @@ else
 			{ echo ""; echo ""; } >> Packages;; \
 		esac; \
 		$(SCRIPT_DIR)/make-index-json.py -f opkg -a "$(ARCH_PACKAGES)" Packages > index.json; \
-		gzip -9nc Packages > Packages.gz; \
+		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz; \
 	); done
 ifdef CONFIG_SIGNED_PACKAGES
 	@echo Signing package index...
