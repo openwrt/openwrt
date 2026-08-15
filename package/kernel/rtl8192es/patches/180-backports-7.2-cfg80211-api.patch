@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Sinyavin <sinyavin@gmail.com>
+Date: Mon, 31 Aug 2026 16:00:00 +0200
+Subject: [PATCH] rtl8192es: support cfg80211 API from backports 7.2
+
+OpenWrt builds the driver against wireless backports 7.2 while retaining an
+older base kernel version.  Select the current wireless_dev callback API
+independently of LINUX_VERSION_CODE and accept the receive address added to
+the remain-on-channel callback.
+
+OpenWrt also backports the Control Integrity Protocol API. Accept the
+key type in add_key, get_key and del_key. Only NL80211_KEYTYPE_PAIRWISE
+sets the driver's pairwise flag.
+
+Signed-off-by: Dmitry Sinyavin <sinyavin@gmail.com>
+---
+--- a/os_dep/linux/ioctl_cfg80211.c
++++ b/os_dep/linux/ioctl_cfg80211.c
+@@ -18,7 +18,8 @@
+ #include <hal_data.h>
+ 
+ #ifdef CONFIG_IOCTL_CFG80211
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
++	defined(RTW_CFG80211_WDEV_API)
+ #define RTW_WDEV_ARG struct wireless_dev *wdev
+ #define RTW_WDEV_GET struct net_device *ndev = wdev->netdev
+ #else
+@@ -1707,17 +1708,13 @@ exit:
+ 	return ret;
+ }
+ 
+-static int cfg80211_rtw_add_key(struct wiphy *wiphy, RTW_WDEV_ARG
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
+-	,int link_id
+-#endif
+-	, u8 key_index
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
+-	, bool pairwise
+-#endif
+-	, const u8 *mac_addr, struct key_params *params)
++static int cfg80211_rtw_add_key(struct wiphy *wiphy, RTW_WDEV_ARG,
++				int link_id, u8 key_index,
++				enum nl80211_key_type type,
++				const u8 *mac_addr, struct key_params *params)
+ {
+ 	RTW_WDEV_GET;
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
+ 	char *alg_name;
+ 	u32 param_len;
+ 	struct ieee_param *param = NULL;
+@@ -1855,18 +1852,15 @@ addkey_end:
+ 
+ }
+ 
+-static int cfg80211_rtw_get_key(struct wiphy *wiphy, RTW_WDEV_ARG
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
+-	,int link_id
+-#endif
+-	, u8 keyid
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
+-	, bool pairwise
+-#endif
+-	, const u8 *mac_addr, void *cookie
+-	, void (*callback)(void *cookie, struct key_params *))
++static int cfg80211_rtw_get_key(struct wiphy *wiphy, RTW_WDEV_ARG,
++				int link_id, u8 keyid,
++				enum nl80211_key_type type,
++				const u8 *mac_addr, void *cookie,
++				void (*callback)(void *cookie,
++						 struct key_params *))
+ {
+ 	RTW_WDEV_GET;
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
+ #define GET_KEY_PARAM_FMT_S " keyid=%d"
+ #define GET_KEY_PARAM_ARG_S , keyid
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
+@@ -2025,14 +2019,9 @@ exit:
+ }
+ 
+ static int cfg80211_rtw_del_key(struct wiphy *wiphy, RTW_WDEV_ARG,
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
+-	int link_id,
+-#endif
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
+-				u8 key_index, bool pairwise, const u8 *mac_addr)
+-#else	/* (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) */
+-				u8 key_index, const u8 *mac_addr)
+-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) */
++				int link_id, u8 key_index,
++				enum nl80211_key_type type,
++				const u8 *mac_addr)
+ {
+ 	RTW_WDEV_GET;
+ 	_adapter *padapter = (_adapter *)rtw_netdev_priv(ndev);
+@@ -4413,7 +4402,8 @@ void rtw_cfg80211_indicate_sta_assoc(_ad
+ 		sinfo.filled = STATION_INFO_ASSOC_REQ_IES;
+ 		sinfo.assoc_req_ies = pmgmt_frame + WLAN_HDR_A3_LEN + ie_offset;
+ 		sinfo.assoc_req_ies_len = frame_len - WLAN_HDR_A3_LEN - ie_offset;
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
++	defined(RTW_CFG80211_WDEV_API)
+ 		cfg80211_new_sta(padapter->rtw_wdev, get_addr2_ptr(pmgmt_frame), &sinfo, GFP_ATOMIC);
+ #else
+ 		cfg80211_new_sta(ndev, get_addr2_ptr(pmgmt_frame), &sinfo, GFP_ATOMIC);
+@@ -4463,7 +4453,8 @@ void rtw_cfg80211_indicate_sta_disassoc(
+ 	RTW_INFO(FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(padapter));
+ 
+ #if defined(RTW_USE_CFG80211_STA_EVENT) || defined(COMPAT_KERNEL_RELEASE)
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)) || \
++	defined(RTW_CFG80211_WDEV_API)
+ 	cfg80211_del_sta(padapter->rtw_wdev, da, GFP_ATOMIC);
+ #else
+ 	cfg80211_del_sta(ndev, da, GFP_ATOMIC);
+@@ -5551,7 +5542,11 @@ release_plink_ctl:
+ 
+ 			/* indicate new sta */
+ 			memset(&sinfo, 0, sizeof(sinfo));
++#ifdef RTW_CFG80211_WDEV_API
++			cfg80211_new_sta(wdev, mac, &sinfo, GFP_ATOMIC);
++#else
+ 			cfg80211_new_sta(ndev, mac, &sinfo, GFP_ATOMIC);
++#endif
+ 		}
+ 		goto exit;
+ 	}
+@@ -6765,7 +6760,11 @@ static s32 cfg80211_rtw_remain_on_channe
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(3, 8, 0))
+ 	enum nl80211_channel_type channel_type,
+ #endif
+-	unsigned int duration, u64 *cookie)
++	unsigned int duration, u64 *cookie
++#ifdef RTW_CFG80211_ROC_RX_ADDR_API
++	, const u8 *rx_addr
++#endif
++)
+ {
+ 	s32 err = 0;
+ 	u8 remain_ch = (u8) ieee80211_frequency_to_channel(channel->center_freq);
