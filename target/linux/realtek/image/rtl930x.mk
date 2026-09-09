@@ -637,3 +637,10 @@ define Device/zyxel_xmg1915-10ep
   DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
 endef
 TARGET_DEVICES += zyxel_xmg1915-10ep
+
+define Device/zyxel_xmg1915-18ep
+  DEVICE_MODEL := XMG1915-18EP
+  $(Device/zyxel_xmg1915)
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
+endef
+TARGET_DEVICES += zyxel_xmg1915-18ep
