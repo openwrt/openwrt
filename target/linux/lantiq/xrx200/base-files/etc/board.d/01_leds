@@ -56,6 +56,18 @@ avm,fritz5490|\
 avm,fritz5490-micron)
 	ucidef_set_led_netdev "fiber" "fiber" "green:fiber" "wan" "link"
 	;;
+bintec,rs123)
+	for port in 00:lan3 01:lan4 02:lan5 11:lan2 13:lan1; do
+		phy="1e108000.switch-mii:${port%%:*}"
+		lan="${port#*:}"
+		ucidef_set_led_netdev "${lan}_act" "${lan} link/activity" \
+			"$phy:green:lan-2" "$lan" "link tx rx"
+		ucidef_set_led_netdev "${lan}_1000" "${lan} 1000" \
+			"$phy:green:lan-1" "$lan" "link_1000"
+		ucidef_set_led_netdev "${lan}_100" "${lan} 100" \
+			"$phy:yellow:lan" "$lan" "link_100"
+	done
+	;;
 bt,homehub-v5a)
 	ucidef_set_led_default "dimmed" "dimmed" "dimmed" "0"
 	;;
