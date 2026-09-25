@@ -164,7 +164,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  int hostapd_sta_add(struct hostapd_data *hapd,
 --- /dev/null
 +++ b/src/ap/apup.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,206 @@
 +/*
 + * hostapd / APuP Access Point Micro Peering
 + *
@@ -352,6 +352,10 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
 +		ap_free_sta(hapd, sta_ret);
 +		return;
 +	}
++
++	sta_ret->flags |= WLAN_STA_WDS;
++	os_free(sta_ret->ifname_wds);
++	sta_ret->ifname_wds = os_strdup(mIfname);
 +
 +	wpa_printf(MSG_INFO,
 +	           "apup_process_beacon(...) Added APuP peer at %s with flags: 0x%llx,"
