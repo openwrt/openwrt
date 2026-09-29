@@ -1812,7 +1812,8 @@ void hostapd_ubus_add_bss(struct hostapd_data *hapd)
 		obj->n_methods = bss_object_type.n_methods;
 	}
 	ret = ubus_add_object(ctx, obj);
-	hostapd_ubus_ref_inc();
+	if (!ret)
+		hostapd_ubus_ref_inc();
 }
 
 void hostapd_ubus_free_bss(struct hostapd_data *hapd)
