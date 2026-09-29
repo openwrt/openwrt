@@ -19,6 +19,9 @@ platform_check_image() {
 	buffalo,wsr-2533dhpls)
 		buffalo_check_image "$board" "$magic" "$1" || return 1
 		;;
+	elecom,wrc-x1800gs)
+		elecom_wrc_x1800gs_check_layout || return 1
+		;;
 	esac
 
 	return 0
@@ -175,6 +178,7 @@ platform_do_upgrade() {
 		[ "$(fw_printenv -n bootmenu_delay)" != "0" ] || \
 			fw_setenv bootmenu_delay 3
 		iodata_mstc_set_flag "bootnum" "persist" "0x4" "1,2" "1"
+		elecom_wrc_x1800gs_ubi_migrate || exit 1
 		nand_do_upgrade "$1"
 		;;
 	iodata,wn-ax1167gr2|\
