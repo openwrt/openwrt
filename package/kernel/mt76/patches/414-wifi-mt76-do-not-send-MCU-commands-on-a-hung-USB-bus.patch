@@ -1,0 +1,40 @@
+From 42bfe8ebf7cb9a012537c42997f987aec57f7d98 Mon Sep 17 00:00:00 2001
+From: Bryam Vargas <hexlabsecurity@proton.me>
+Date: Mon, 14 Dec 2026 11:57:55 -0500
+Subject: [PATCH] wifi: mt76: do not send MCU commands on a hung USB bus
+
+When a control request keeps failing, mt792x USB marks the bus hung,
+turns register access into no-ops and queues a USB device reset.
+mt76_mcu_skb_send_and_get_msg() fails a command at once on a hung bus
+for mmio, and for SDIO during a reset, but not for USB. On USB, each
+command is still sent and can wait 3 s for its answer, and the mt7921
+init work goes through all its tries. The reset starts by unbinding the
+driver, so it waits for all of that.
+
+Fail the command with -EIO on a hung USB bus too.
+
+Fixes: e137e5fd245c ("wifi: mt76: mt792x: stop USB register access after bus hang")
+Signed-off-by: Bryam Vargas <hexlabsecurity@proton.me>
+Link: https://patch.msgid.link/20261214-b4-disp-5716648d-v1-4-1a1f97cb997e@proton.me
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+[This version has no common check for a hung bus, so add one for USB.]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ mcu.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/mcu.c
++++ b/mcu.c
+@@ -87,6 +87,12 @@ int mt76_mcu_skb_send_and_get_msg(struct
+ 
+ 	mutex_lock(&dev->mcu.mutex);
+ 
++	if (mt76_is_usb(dev) && atomic_read(&dev->bus_hung)) {
++		orig_skb = skb;
++		ret = -EIO;
++		goto out;
++	}
++
+ 	if (dev->mcu_ops->mcu_skb_prepare_msg) {
+ 		orig_skb = skb;
+ 		ret = dev->mcu_ops->mcu_skb_prepare_msg(dev, skb, cmd, &seq);
