@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Thu, 1 Oct 2026 20:35:55 +0000
+Subject: [PATCH] net: ethernet: mediatek: honor disabled RX checksum trust
+
+Backport the RX checksum feature check from the Linux MT7620
+preparation. The parser may remain active after ethtool disables RX
+checksum offload. Only mark the skb CHECKSUM_UNNECESSARY when the
+netdevice advertises NETIF_F_RXCSUM as enabled; otherwise let the stack
+verify the checksum.
+
+On MT7620 the L4 valid bit can also be set for a bad TCP or UDP packet.
+Trust it there only while the IP and L4 error bits are clear.
+
+Assisted-by: Codex (OpenAI GPT-6)
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+---
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -168,7 +168,9 @@ static const struct mtk_reg_map mt7620_r
+ #define MT7620_TX_DMA_QN3	(3 << 16)
+ #define MT7620_TX_DMA_FP_BMAP	GENMASK(27, 20)
+ #define MT7620_TX_DMA_LAST_PORT	5
++#define MT7620_RX_DMA_L4_ERR	BIT(22)
+ #define MT7620_RX_DMA_L4_VALID	BIT(23)
++#define MT7620_RX_DMA_IP_ERR	BIT(25)
+ #define MT7620_RX_DMA_SP		GENMASK(21, 19)
+ 
+ static const struct mtk_reg_map mt7986_reg_map = {
+@@ -2590,6 +2592,21 @@ out:
+ 	return act;
+ }
+ 
++static bool mtk_rx_csum_valid(struct mtk_eth *eth, struct net_device *dev,
++			      u32 status)
++{
++	if (!(dev->features & NETIF_F_RXCSUM) ||
++	    !(status & eth->soc->rx.dma_l4_valid))
++		return false;
++
++	/* On MT7620 bit 23 can also be set for a bad TCP or UDP packet. */
++	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620))
++		return !(status & (MT7620_RX_DMA_L4_ERR |
++				   MT7620_RX_DMA_IP_ERR));
++
++	return true;
++}
++
+ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 		       struct mtk_eth *eth)
+ {
+@@ -2763,7 +2780,7 @@ static int mtk_poll_rx(struct napi_struc
+ 			rxdcsum = &trxd.rxd4;
+ 		}
+ 
+-		if (*rxdcsum & eth->soc->rx.dma_l4_valid)
++		if (mtk_rx_csum_valid(eth, netdev, *rxdcsum))
+ 			skb->ip_summed = CHECKSUM_UNNECESSARY;
+ 		else
+ 			skb_checksum_none_assert(skb);
