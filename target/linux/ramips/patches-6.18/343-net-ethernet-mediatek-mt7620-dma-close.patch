@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Thu, 1 Oct 2026 20:35:55 +0000
+Subject: [PATCH] net: ethernet: mediatek: reset busy MT7620 DMA before freeing
+
+Backport the MT7620 FE reset handling from the Linux preparation. If DMA
+remains busy after the existing bounded stop wait, drain the read-clear
+counters and reset FE before freeing descriptor rings. If that reset
+fails, keep the rings mapped and retry the reset on the next open or on
+removal, so a busy engine never writes into freed buffers.
+
+Restore RX/TX interrupt moderation, the pinned CDMA VLAN table and
+checksum generation on every DMA start. A forced FE reset clears those
+registers while software VID assignments and extended statistics
+persist. The following GDMA setup restores MTU and forwarding before the
+transmit queues are started.
+
+Keep TX timeout recovery away from the NETSYS paths. MT7620 assigns
+other meanings to the status register that mtk_hw_reset_check() reads,
+has no PPE port or GMAC control registers, and mtk_hw_init() would also
+reset the integrated switch. Queue the recovery without that check and
+let it reset only the frame engine on the following open.
+
+Assisted-by: Codex (OpenAI GPT-6)
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+---
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3797,7 +3797,9 @@ static void mtk_tx_timeout(struct net_de
+ 	if (test_bit(MTK_RESETTING, &eth->state))
+ 		return;
+ 
+-	if (!mtk_hw_reset_check(eth))
++	/* MT7620 FE interrupt status does not contain the NETSYS error bits. */
++	if (!MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620) &&
++	    !mtk_hw_reset_check(eth))
+ 		return;
+ 
+ 	eth->netdev[mac->id]->stats.tx_errors++;
+@@ -3922,12 +3924,45 @@ static void mtk_mt7620_csum_gen(struct m
+ 		MT7620_CDMA_CSG_CFG);
+ }
+ 
++static void mtk_mt7620_vlan_restore(struct mtk_eth *eth);
++static void mtk_dim_rx(struct work_struct *work);
++static void mtk_dim_tx(struct work_struct *work);
++
++/* Reset the frame engine only. The switch keeps its configuration. */
++static int mt7620_reset_fe(struct mtk_eth *eth)
++{
++	int ret;
++
++	ret = reset_control_assert(eth->rst_fe);
++	if (ret)
++		return ret;
++	usleep_range(60, 120);
++	ret = reset_control_deassert(eth->rst_fe);
++	if (ret)
++		return ret;
++	usleep_range(1000, 1200);
++
++	return 0;
++}
++
+ static int mtk_start_dma(struct mtk_eth *eth)
+ {
+ 	u32 val, rx_2b_offset = (NET_IP_ALIGN == 2) ? MTK_RX_2B_OFFSET : 0;
+ 	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
+ 	int err;
+ 
++	/* A busy engine could not be reset when it was stopped, or recovery
++	 * asked for a reset. The rings of a busy engine are still mapped.
++	 */
++	if (eth->fe_reset_pending) {
++		err = mt7620_reset_fe(eth);
++		if (err)
++			return err;
++		eth->fe_reset_pending = false;
++		if (eth->tx_ring.dma)
++			mtk_dma_free(eth);
++	}
++
+ 	err = mtk_dma_init(eth);
+ 	if (err) {
+ 		mtk_dma_free(eth);
+@@ -3955,6 +3990,10 @@ static int mtk_start_dma(struct mtk_eth
+ 			MTK_RX_BT_32DWORDS | MTK_MULTI_EN,
+ 			reg_map->pdma.glo_cfg);
+ 	} else if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620)) {
++		/* Restore the state that a frame engine reset clears. */
++		mtk_dim_rx(&eth->rx_dim.work);
++		mtk_dim_tx(&eth->tx_dim.work);
++		mtk_mt7620_vlan_restore(eth);
+ 		mtk_mt7620_csum_gen(eth);
+ 		mtk_w32(eth, MTK_TX_WB_DDONE | MTK_TX_DMA_EN |
+ 			 MTK_RX_DMA_EN | rx_2b_offset |
+@@ -4262,7 +4301,7 @@ static int mtk_open(struct net_device *d
+ 	return 0;
+ }
+ 
+-static void mtk_stop_dma(struct mtk_eth *eth, u32 glo_cfg)
++static bool mtk_stop_dma(struct mtk_eth *eth, u32 glo_cfg)
+ {
+ 	u32 val;
+ 	int i;
+@@ -4283,12 +4322,27 @@ static void mtk_stop_dma(struct mtk_eth
+ 		}
+ 		break;
+ 	}
++
++	if (i == 10 && MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620)) {
++		int err;
++
++		mt7620_stats_read(eth);
++		err = mt7620_reset_fe(eth);
++		if (err) {
++			dev_err(eth->dev, "PDMA reset failed: %d\n", err);
++			eth->fe_reset_pending = true;
++			return false;
++		}
++	}
++
++	return true;
+ }
+ 
+ static int mtk_stop(struct net_device *dev)
+ {
+ 	struct mtk_mac *mac = netdev_priv(dev);
+ 	struct mtk_eth *eth = mac->hw;
++	bool dma_stopped;
+ 	int i;
+ 
+ 	phylink_stop(mac->phylink);
+@@ -4317,12 +4371,14 @@ static int mtk_stop(struct net_device *d
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+ 		mtk_stop_dma(eth, eth->soc->reg_map->qdma.glo_cfg);
+-	mtk_stop_dma(eth, eth->soc->reg_map->pdma.glo_cfg);
++	dma_stopped = mtk_stop_dma(eth, eth->soc->reg_map->pdma.glo_cfg);
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620))
+ 		mt7620_stats_read(eth);
+ 
+-	mtk_dma_free(eth);
++	/* Keep the rings of an engine that is still busy. */
++	if (dma_stopped)
++		mtk_dma_free(eth);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 		mtk_ppe_stop(eth->ppe[i]);
+@@ -5065,6 +5121,9 @@ static void mtk_prepare_for_reset(struct
+ 	u32 val;
+ 	int i;
+ 
++	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620))
++		return;
++
+ 	/* set FE PPE ports link down */
+ 	for (i = MTK_GMAC1_ID;
+ 	     i <= (mtk_is_netsys_v3_or_greater(eth) ? MTK_GMAC3_ID : MTK_GMAC2_ID);
+@@ -5124,7 +5183,13 @@ static void mtk_pending_work(struct work
+ 	if (eth->dev->pins)
+ 		pinctrl_select_state(eth->dev->pins->p,
+ 				     eth->dev->pins->default_state);
+-	mtk_hw_init(eth, true);
++	/* mtk_hw_init() would also reset the MT7620 switch. Reset only the
++	 * frame engine, on the next open and before ring setup.
++	 */
++	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620))
++		eth->fe_reset_pending = true;
++	else
++		mtk_hw_init(eth, true);
+ 
+ 	/* restart DMA and enable IRQs */
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
+@@ -5138,6 +5203,9 @@ static void mtk_pending_work(struct work
+ 		}
+ 	}
+ 
++	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620))
++		goto out_reset;
++
+ 	/* set FE PPE ports link up */
+ 	for (i = MTK_GMAC1_ID;
+ 	     i <= (mtk_is_netsys_v3_or_greater(eth) ? MTK_GMAC3_ID : MTK_GMAC2_ID);
+@@ -5151,6 +5219,7 @@ static void mtk_pending_work(struct work
+ 		mtk_w32(eth, val, MTK_FE_GLO_CFG(i));
+ 	}
+ 
++out_reset:
+ 	clear_bit(MTK_RESETTING, &eth->state);
+ 
+ 	mtk_wed_fe_reset_complete();
+@@ -6387,7 +6456,18 @@ static void mtk_remove(struct platform_d
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7620)) {
+ 		mt7620_gsw_upstream_cleanup(&pdev->dev);
+-		mtk_cleanup(eth);
++		mtk_sgmii_destroy(eth);
++		mtk_unreg_dev(eth);
++		/* The reset worker uses the netdevs and sets fe_reset_pending. */
++		cancel_work_sync(&eth->pending_work);
++		cancel_delayed_work_sync(&eth->reset.monitor_work);
++		if (eth->fe_reset_pending && eth->tx_ring.dma) {
++			if (!mt7620_reset_fe(eth))
++				mtk_dma_free(eth);
++			else
++				dev_err(eth->dev, "PDMA busy, keeping buffers\n");
++		}
++		mtk_free_dev(eth);
+ 		netif_napi_del(&eth->tx_napi);
+ 		netif_napi_del(&eth->rx_napi);
+ 		free_netdev(eth->dummy_dev);
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -1373,6 +1373,7 @@ struct mtk_eth {
+ 	struct clk			*clks[MTK_CLK_MAX];
+ 	struct reset_control		*rst_fe;
+ 	struct reset_control		*rst_esw;
++	bool				fe_reset_pending;
+ 
+ 	struct mii_bus			*mii_bus;
+ 	unsigned int			mdc_divider;
