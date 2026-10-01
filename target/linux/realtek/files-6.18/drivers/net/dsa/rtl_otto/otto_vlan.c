@@ -110,6 +110,13 @@
 #define RTL930X_VLAN_PORT_EGR_TPID_OTPID_IDX			GENMASK(5, 4)
 #define RTL930X_VLAN_PORT_EGR_TPID_OTPID_KEEP			BIT(3)
 
+#define RTL931X_VLAN_TAG_TPID_CTRL(idx)				(0x13FC + ((idx) << 2))
+#define RTL931X_VLAN_PORT_OTAG_TPID_CMP_MSK(port)		(0x600C + ((port) << 7))
+#define RTL931X_VLAN_PORT_ITAG_TPID_CMP_MSK(port)		(0x6010 + ((port) << 7))
+#define RTL931X_PKT_ENCAP_MISC_CTRL				(0x4FCC)
+#define RTL931X_PKT_ENCAP_MISC_CTRL_EVC_TCAM_EN			BIT(0)
+
+#define RTL931X_VLAN_PORT_TAG_STS_INTERNAL			0x0
 #define RTL931X_VLAN_PORT_TAG_STS_UNTAG				0x1
 #define RTL931X_VLAN_PORT_TAG_STS_TAGGED			0x2
 
@@ -118,6 +125,8 @@
 	(RTL931X_VLAN_PORT_TAG_CTRL_BASE + (port << 2))
 #define RTL931X_VLAN_PORT_TAG_EGR_OTAG_STS_MASK			GENMASK(13, 12)
 #define RTL931X_VLAN_PORT_TAG_EGR_ITAG_STS_MASK			GENMASK(11, 10)
+#define RTL931X_VLAN_PORT_TAG_EGR_ITAG_KEEP_MASK		GENMASK(8, 8)
+#define RTL931X_VLAN_PORT_TAG_IGR_ITAG_KEEP_MASK		GENMASK(6, 6)
 
 #define RTLDSA_VLAN_PORT_AFT_ITAG_UNTAG		BIT(1)
 #define RTLDSA_VLAN_PORT_AFT_OTAG_UNTAG		BIT(3)
@@ -1076,6 +1085,44 @@ static void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int por
 					     RTL931X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
+static void otto_vlan_931x_qinq_setup(struct otto_dsa_priv *priv)
+{
+	for (int i = 0; i < 4; i++)
+		regmap_write(priv->map, RTL931X_VLAN_TAG_TPID_CTRL(i),
+			     (ETH_P_8021AD << 16) | ETH_P_8021Q);
+
+	/* without egress VLAN conversion the outer tag status of a port has no effect */
+	regmap_write_bits(priv->map, RTL931X_PKT_ENCAP_MISC_CTRL,
+			  RTL931X_PKT_ENCAP_MISC_CTRL_EVC_TCAM_EN,
+			  RTL931X_PKT_ENCAP_MISC_CTRL_EVC_TCAM_EN);
+
+	for (int port = 0; port <= priv->r->cpu_port; port++) {
+		regmap_write(priv->map, RTL931X_VLAN_PORT_ITAG_TPID_CMP_MSK(port), BIT(0));
+		regmap_write(priv->map, RTL931X_VLAN_PORT_OTAG_TPID_CMP_MSK(port), 0);
+	}
+}
+
+static void otto_vlan_931x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	otto_vlan_931x_port_forward_on_inner(priv, port, !enable);
+
+	regmap_write(priv->map, RTL931X_VLAN_PORT_ITAG_TPID_CMP_MSK(port), BIT(0));
+	regmap_write(priv->map, RTL931X_VLAN_PORT_OTAG_TPID_CMP_MSK(port), enable ? BIT(0) : 0);
+
+	if (!enable) {
+		otto_vlan_931x_port_keep_tag_set(priv, port, false, true);
+		return;
+	}
+
+	regmap_write(priv->map, RTL931X_VLAN_PORT_TAG_CTRL(port),
+		     FIELD_PREP(RTL931X_VLAN_PORT_TAG_EGR_OTAG_STS_MASK,
+				RTL931X_VLAN_PORT_TAG_STS_TAGGED) |
+		     FIELD_PREP(RTL931X_VLAN_PORT_TAG_EGR_ITAG_STS_MASK,
+				RTL931X_VLAN_PORT_TAG_STS_INTERNAL) |
+		     RTL931X_VLAN_PORT_TAG_EGR_ITAG_KEEP_MASK |
+		     RTL931X_VLAN_PORT_TAG_IGR_ITAG_KEEP_MASK);
+}
+
 static void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 					 bool all_frames)
 {
@@ -1429,8 +1476,10 @@ const struct otto_vlan_cfg otto_vlan_931x_cfg = {
 	.fwd_on_inner = otto_vlan_931x_port_forward_on_inner,
 	.port_keep_tag_set = otto_vlan_931x_port_keep_tag_set,
 	.port_pvid_set = otto_vlan_931x_port_pvid_set,
+	.port_qinq_set = otto_vlan_931x_port_qinq_set,
 	.profile_dump = otto_vlan_931x_profile_dump,
 	.profile_setup = otto_vlan_931x_profile_setup,
+	.qinq_setup = otto_vlan_931x_qinq_setup,
 	.set_egr_filter = otto_vlan_931x_set_egr_filter,
 	.set_tagged = otto_vlan_931x_set_tagged,
 	.set_untagged = otto_vlan_931x_set_untagged,
