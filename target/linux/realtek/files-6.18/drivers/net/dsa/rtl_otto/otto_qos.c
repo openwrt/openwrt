@@ -16,6 +16,7 @@
 
 /* QoS */
 #define RTL930X_PRI_SEL_PORT_PRI(p)		(0x9AE8 + (((p) / 10) * 4))
+#define RTL931X_PRI_SEL_PORT_PRI(p)		(0x900C + (((p) / 10) * 4))
 #define RTL930X_PORT_TBL_IDX_CTRL(port)		(0x9B20 + (((port) / 16) * 4))
 #define RTL931X_PORT_TBL_IDX_CTRL(port)		(0x9064 + (((port) / 16) * 4))
 #define RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port) \
@@ -25,10 +26,6 @@
 
 #define RTL930X_REMAP_DSCP(p)			(0x9B04 + (((p) / 10) * 4))
 #define RTL931X_REMAP_DSCP(p)			(0x9034 + (((p) / 10) * 4))
-#define RTL93XX_REMAP_DSCP_INTPRI_DSCP_OFFSET(p) \
-						(((p) % 10) * 3)
-#define RTL93XX_REMAP_DSCP_INTPRI_DSCP_MASK(index) \
-						(0x7 << RTL93XX_REMAP_DSCP_INTPRI_DSCP_OFFSET(index))
 
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
 #define RTL839X_QM_INTPRI2QID_CTRL(q)		(0x1110 + (q << 2))
@@ -834,28 +831,6 @@ const struct otto_qos_cfg otto_qos_930x_cfg = {
 	.red_set = otto_qos_930x_red_set,
 };
 
-static void otto_qos_931x_set_group_selector(struct otto_dsa_priv *priv, int port, int group)
-{
-	u32 val = (u32)group << RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port);
-
-	regmap_write_bits(priv->map, RTL931X_PORT_TBL_IDX_CTRL(port),
-			  RTL93XX_PORT_TBL_IDX_CTRL_IDX_MASK(port) | val, val);
-}
-
-static void otto_qos_931x_setup_default_dscp2queue_map(struct otto_dsa_priv *priv)
-{
-	u32 queue;
-
-	/* The default mapping between dscp and queue is based on
-	 * the first 3 bits indicate the precedence (prio = dscp >> 3).
-	 */
-	for (int i = 0; i < DSCP_MAP_MAX; i++) {
-		queue = (i >> 3) << RTL93XX_REMAP_DSCP_INTPRI_DSCP_OFFSET(i);
-		regmap_write_bits(priv->map, RTL931X_REMAP_DSCP(i),
-				  RTL93XX_REMAP_DSCP_INTPRI_DSCP_MASK(i), queue);
-	}
-}
-
 static void otto_qos_931x_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
 {
 	u32 v = 0;
@@ -948,30 +923,23 @@ static void otto_qos_931x_set_scheduling_queue_weights(struct otto_dsa_priv *pri
 
 static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 {
-	struct dsa_port *dp;
-	u32 v;
-
-	/* Assign all the ports to the Group-0 */
-	dsa_switch_for_each_user_port(dp, priv->ds)
-		otto_qos_931x_set_group_selector(priv, dp->index, 0);
-
 	otto_qos_931x_prio2queue_matrix(priv, otto_qos_max_available_queue);
 
 	/* configure priority weights */
-	v = 0;
-	v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_PORT_MASK, 3);
-	v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_DSCP_MASK, 5);
-	v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_ITAG_MASK, 6);
-	v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
+	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++) {
+		regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(group) + 4,
+			     otto_qos_93xx_trust_weights(&otto_qos_93xx_trust[group]));
+		regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(group), 0);
+	}
 
-	regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(0) + 4, v);
-	regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(0), 0);
-
-	otto_qos_931x_setup_default_dscp2queue_map(priv);
 	otto_qos_931x_set_scheduling_queue_weights(priv);
 }
 
 const struct otto_qos_cfg otto_qos_931x_cfg = {
+	.pri_sel_port_pri = RTL931X_PRI_SEL_PORT_PRI(0),
+	.pri_sel_port_tbl_idx = RTL931X_PORT_TBL_IDX_CTRL(0),
+	.pri_sel_remap_dscp = RTL931X_REMAP_DSCP(0),
+
 	.init = otto_qos_931x_init,
 	.queue_drops_update = otto_qos_931x_queue_drops_update,
 	.queue_sched_set = otto_qos_931x_queue_sched_set,
