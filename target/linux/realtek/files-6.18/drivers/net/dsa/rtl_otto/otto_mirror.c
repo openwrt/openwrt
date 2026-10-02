@@ -146,6 +146,11 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			return -EBUSY;
 		}
 
+		if (ingress && priv->ports[port].storm_bcast) {
+			NL_SET_ERR_MSG_MOD(extack, "the port polices broadcast frames");
+			return -EBUSY;
+		}
+
 		group = otto_mirror_group_find(priv, mirror->to_local_port);
 		if (group < 0)
 			return group;
