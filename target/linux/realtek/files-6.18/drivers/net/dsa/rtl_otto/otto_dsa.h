@@ -141,6 +141,7 @@ struct otto_dsa_port {
 	bool vlan_filtering:1;
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
+	unsigned long storm_bcast;
 	unsigned long sample_cookie;
 	struct psample_group __rcu *sample_group;
 	u32 sample_rate;
@@ -148,6 +149,7 @@ struct otto_dsa_port {
 	u8 sample_user_cookie[TC_COOKIE_MAX_SIZE];
 	u8 sample_user_cookie_len;
 	u16 pie_rules;
+	u16 pie_bcast;
 	u8 ingress_mirrors;
 	u32 ets_handle;
 	u16 ets_children;
@@ -559,6 +561,11 @@ struct otto_dsa_cfg {
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
 	int sflow_ctrl;
+	void (*storm_init)(struct otto_dsa_priv *priv);
+	int (*storm_bcast_set)(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst);
+	u32 storm_milli_pkts;
+	u32 storm_max_rate;
+	u32 storm_max_burst;
 	void (*qos_init)(struct otto_dsa_priv *priv);
 	int (*trk_mbr_ctr)(int group);
 	void (*lag_switch_init)(struct otto_dsa_priv *priv);
