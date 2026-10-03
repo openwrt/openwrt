@@ -9,14 +9,14 @@ define Device/Default
   FILESYSTEMS := squashfs
   DEVICE_DTS_DIR := ../dts
   IMAGES := sysupgrade.bin
-  IMAGE/sysupgrade.bin = append-kernel | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | pad-rootfs | append-metadata
+  IMAGE/sysupgrade.bin = append-kernel | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | pad-rootfs | check-size | append-metadata
 endef
 
 define Device/NAND
   KERNEL := kernel-bin | libdeflate-gzip
   KERNEL_INITRAMFS = kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 128k
-  IMAGE/sysupgrade.bin = append-kernel | fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | append-metadata
+  IMAGE/sysupgrade.bin = append-kernel | fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | check-size | append-metadata
 endef
 
 define Device/bananapi_bpi-rv2
@@ -27,6 +27,8 @@ endef
 define Device/bananapi_bpi-rv2-nand
   DEVICE_MODEL := BPi-RV2 (Booting from NAND)
   DEVICE_DTS := sf21h8898_bananapi_bpi-rv2-nand
+  IMAGE_SIZE := 122760k
+  $(call Device/NAND)
   $(call Device/bananapi_bpi-rv2)
 endef
 TARGET_DEVICES += bananapi_bpi-rv2-nand
@@ -34,6 +36,7 @@ TARGET_DEVICES += bananapi_bpi-rv2-nand
 define Device/bananapi_bpi-rv2-nor
   DEVICE_MODEL := BPi-RV2 (Booting from NOR)
   DEVICE_DTS := sf21h8898_bananapi_bpi-rv2-nor
+  IMAGE_SIZE := 15744k
   $(call Device/bananapi_bpi-rv2)
 endef
 TARGET_DEVICES += bananapi_bpi-rv2-nor
