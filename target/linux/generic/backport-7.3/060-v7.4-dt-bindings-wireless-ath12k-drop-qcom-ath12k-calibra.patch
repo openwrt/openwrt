@@ -1,0 +1,41 @@
+From e6c2d73f27b3948cabec1017c9443fba24f1dcc1 Mon Sep 17 00:00:00 2001
+From: Andrew LaMarche <andrewjlamarche@gmail.com>
+Date: Tue, 30 Jun 2026 13:30:01 +0000
+Subject: [PATCH] dt-bindings: wireless: ath12k: drop
+ qcom,ath12k-calibration-variant
+
+The ath12k-wsi binding documentation describes using the
+generation-specific qcom,ath12k-calibration-variant binding as well as
+the generation-agnostic qcom,calibration-variant binding to load
+board-specific calibration data from the device tree. However, the
+driver never implemented either of these.
+
+Given that no devices currently supported use
+qcom,ath12k-calibration-variant and the previous patch implements
+qcom,calibration-variant, drop the generation-specific version from the
+binding to prevent future confusion.
+
+Signed-off-by: Andrew LaMarche <andrewjlamarche@gmail.com>
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Link: https://patch.msgid.link/20260630133001.1426824-2-andrewjlamarche@gmail.com
+Signed-off-by: Jeff Johnson <jeff.johnson@oss.qualcomm.com>
+---
+ .../devicetree/bindings/net/wireless/qcom,ath12k-wsi.yaml  | 7 -------
+ 1 file changed, 7 deletions(-)
+
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath12k-wsi.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath12k-wsi.yaml
+@@ -58,13 +58,6 @@ properties:
+       String to uniquely identify variant of the calibration data for designs
+       with colliding bus and device ids
+ 
+-  qcom,ath12k-calibration-variant:
+-    $ref: /schemas/types.yaml#/definitions/string
+-    deprecated: true
+-    description:
+-      String to uniquely identify variant of the calibration data for designs
+-      with colliding bus and device ids
+-
+   qcom,wsi-controller:
+     $ref: /schemas/types.yaml#/definitions/flag
+     description:

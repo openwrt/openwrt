@@ -1,0 +1,78 @@
+From 4f18a96af64828952ac133939a64bda15fd877ce Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 12:45:36 +0000
+Subject: [PATCH] dma-buf: allow building the DMA-BUF heaps core as a module
+
+OpenWrt builds the DMA-BUF core as the dma-shared-buffer module, but
+DMABUF_HEAPS is a bool selecting DMA_SHARED_BUFFER, which forces the
+whole DMA-BUF core into vmlinux as soon as the heaps are enabled. Make
+DMABUF_HEAPS a tristate and build dma-heap.o and the heaps directory as
+in mainline, so that the core becomes dma-heap.ko and the system heap
+system_heap.ko when DMA-BUF is modular.
+
+The system and CMA heaps are already tristate in 7.3.
+TEE_DMABUF_HEAPS links tee.ko against the heaps core, so it needs the
+core built in or at the same level as TEE.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/dma-buf/Kconfig    | 2 +-
+ drivers/dma-buf/Makefile   | 5 ++---
+ drivers/dma-buf/dma-heap.c | 5 +++++
+ drivers/tee/Kconfig        | 2 +-
+ 4 files changed, 9 insertions(+), 5 deletions(-)
+
+--- a/drivers/dma-buf/Kconfig
++++ b/drivers/dma-buf/Kconfig
+@@ -58,7 +58,7 @@ config DMABUF_KUNIT_TEST
+ 	   Enable kunit tests for DMA-BUF
+ 
+ menuconfig DMABUF_HEAPS
+-	bool "DMA-BUF Userland Memory Heaps"
++	tristate "DMA-BUF Userland Memory Heaps"
+ 	select DMA_SHARED_BUFFER
+ 	help
+ 	  Choose this option to enable the DMA-BUF userland memory heaps.
+--- a/drivers/dma-buf/Makefile
++++ b/drivers/dma-buf/Makefile
+@@ -3,9 +3,8 @@ obj-$(CONFIG_DMA_SHARED_BUFFER) := dma-shared-buffer.o
+ 
+ dma-buf-objs-y := dma-buf.o dma-fence.o dma-fence-array.o dma-fence-chain.o \
+ 	 dma-fence-unwrap.o dma-resv.o dma-buf-mapping.o
+-dma-buf-objs-$(CONFIG_DMABUF_HEAPS)	+= dma-heap.o
+-dma-buf-objs-$(CONFIG_DMABUF_HEAPS_SYSTEM)	+= heaps/system_heap.o
+-dma-buf-objs-$(CONFIG_DMABUF_HEAPS_CMA)	+= heaps/cma_heap.o
++obj-$(CONFIG_DMABUF_HEAPS)	+= dma-heap.o
++obj-$(CONFIG_DMABUF_HEAPS)	+= heaps/
+ ifneq ($(CONFIG_SYNC_FILE),)
+ dma-buf-objs-y				+= sync_file.o
+ endif
+--- a/drivers/dma-buf/dma-heap.c
++++ b/drivers/dma-buf/dma-heap.c
+@@ -14,6 +14,7 @@
+ #include <linux/export.h>
+ #include <linux/list.h>
+ #include <linux/minmax.h>
++#include <linux/module.h>
+ #include <linux/nospec.h>
+ #include <linux/syscalls.h>
+ #include <linux/uaccess.h>
+@@ -338,3 +339,7 @@ static int dma_heap_init(void)
+ 	return 0;
+ }
+ subsys_initcall(dma_heap_init);
++
++MODULE_DESCRIPTION("DMA-BUF userland memory heaps");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
+--- a/drivers/tee/Kconfig
++++ b/drivers/tee/Kconfig
+@@ -14,7 +14,7 @@ if TEE
+ 
+ config TEE_DMABUF_HEAPS
+ 	bool
+-	depends on HAS_DMA && DMABUF_HEAPS
++	depends on HAS_DMA && (DMABUF_HEAPS=y || DMABUF_HEAPS=TEE)
+ 	default y
+ 
+ source "drivers/tee/optee/Kconfig"
