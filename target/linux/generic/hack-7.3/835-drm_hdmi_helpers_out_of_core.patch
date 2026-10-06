@@ -1,0 +1,872 @@
+From 2e3c7c4da721df27a49bf2dc6823fbdb960ffb94 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 29 Nov 2026 01:19:04 +0000
+Subject: [PATCH] drm: move the HDMI infoframe helpers out of the core
+
+drm_hdmi_avi_infoframe_from_display_mode(),
+drm_hdmi_avi_infoframe_quant_range() and
+drm_hdmi_vendor_infoframe_from_display_mode() are the only code in
+drm.ko that calls into the HDMI infoframe library, so DRM selects HDMI
+and every kernel with DRM loads hdmi.ko, also where all outputs are DSI,
+LVDS or DPI. Move them with their static helpers into drm_hdmi_helper.c,
+select HDMI from DRM_DISPLAY_HDMI_HELPER and that helper from every
+caller, and drop the select from DRM. The mode table lookups they use
+stay in drm_edid.c and are exported to drm_display_helper only.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ Documentation/gpu/drm-kms-helpers.rst     |   6 +
+ drivers/gpu/drm/Kconfig                   |   1 -
+ drivers/gpu/drm/bridge/Kconfig            |   9 +
+ drivers/gpu/drm/bridge/analogix/Kconfig   |   1 +
+ drivers/gpu/drm/display/Kconfig           |   1 +
+ drivers/gpu/drm/display/drm_hdmi_helper.c | 293 +++++++++++++++++++++
+ drivers/gpu/drm/drm_crtc_internal.h       |   4 +
+ drivers/gpu/drm/drm_edid.c                | 300 +---------------------
+ drivers/gpu/drm/exynos/Kconfig            |   3 +-
+ drivers/gpu/drm/loongson/Kconfig          |   2 +
+ drivers/gpu/drm/mediatek/Kconfig          |   1 +
+ drivers/gpu/drm/omapdrm/Kconfig           |   1 +
+ drivers/gpu/drm/radeon/Kconfig            |   1 +
+ drivers/gpu/drm/sti/Kconfig               |   2 +
+ 14 files changed, 329 insertions(+), 296 deletions(-)
+
+--- a/Documentation/gpu/drm-kms-helpers.rst
++++ b/Documentation/gpu/drm-kms-helpers.rst
+@@ -256,6 +256,12 @@ Functions Reference
+ .. kernel-doc:: drivers/gpu/drm/display/drm_hdmi_state_helper.c
+    :export:
+ 
++HDMI Helper Functions Reference
++===============================
++
++.. kernel-doc:: drivers/gpu/drm/display/drm_hdmi_helper.c
++   :export:
++
+ HDCP Helper Functions Reference
+ ===============================
+ 
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -9,7 +9,6 @@ menuconfig DRM
+ 	tristate "Direct Rendering Manager (XFree86 4.1.0 and higher DRI support)"
+ 	depends on (AGP || AGP=n) && !EMULATED_CMPXCHG && HAS_DMA
+ 	select DRM_PANEL_ORIENTATION_QUIRKS
+-	select HDMI
+ 	select I2C
+ 	select DMA_SHARED_BUFFER
+ 	select SYNC_FILE
+--- a/drivers/gpu/drm/bridge/Kconfig
++++ b/drivers/gpu/drm/bridge/Kconfig
+@@ -95,6 +95,8 @@ config DRM_I2C_NXP_TDA998X
+ 	tristate "NXP Semiconductors TDA998X HDMI encoder"
+ 	default m if DRM_TILCDC
+ 	select CEC_CORE if CEC_NOTIFIER
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select SND_SOC_HDMI_CODEC if SND_SOC
+ 	help
+@@ -123,6 +125,7 @@ config DRM_ITE_IT6505
+ 	depends on OF
+ 	select DRM_DISPLAY_DP_HELPER
+ 	select DRM_DISPLAY_HDCP_HELPER
++	select DRM_DISPLAY_HDMI_HELPER
+ 	select DRM_DISPLAY_HELPER
+ 	select DRM_DISPLAY_DP_AUX_BUS
+ 	select DRM_KMS_HELPER
+@@ -215,6 +218,8 @@ config DRM_ITE_IT66121
+ config DRM_LVDS_CODEC
+ 	tristate "Transparent LVDS encoders and decoders support"
+ 	depends on OF
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select DRM_PANEL_BRIDGE
+ 	help
+@@ -314,6 +319,8 @@ config DRM_SAMSUNG_DSIM
+ config DRM_SIL_SII8620
+ 	tristate "Silicon Image SII8620 HDMI/MHL bridge"
+ 	depends on OF
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select EXTCON
+ 	depends on RC_CORE || !RC_CORE
+@@ -323,6 +330,8 @@ config DRM_SIL_SII8620
+ config DRM_SII902X
+ 	tristate "Silicon Image sii902x RGB/HDMI bridge"
+ 	depends on OF
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select REGMAP_I2C
+ 	select I2C_MUX
+--- a/drivers/gpu/drm/bridge/analogix/Kconfig
++++ b/drivers/gpu/drm/bridge/analogix/Kconfig
+@@ -18,6 +18,7 @@ config DRM_ANALOGIX_ANX78XX
+ 	depends on OF
+ 	select DRM_ANALOGIX_DP
+ 	select DRM_DISPLAY_DP_HELPER
++	select DRM_DISPLAY_HDMI_HELPER
+ 	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select REGMAP_I2C
+--- a/drivers/gpu/drm/display/Kconfig
++++ b/drivers/gpu/drm/display/Kconfig
+@@ -95,6 +95,7 @@ config DRM_DISPLAY_HDMI_CEC_NOTIFIER_HELPER
+ 
+ config DRM_DISPLAY_HDMI_HELPER
+ 	bool
++	select HDMI
+ 	help
+ 	  DRM display helpers for HDMI.
+ 
+--- a/drivers/gpu/drm/display/drm_hdmi_helper.c
++++ b/drivers/gpu/drm/display/drm_hdmi_helper.c
+@@ -10,6 +10,8 @@
+ #include <drm/drm_print.h>
+ #include <drm/drm_property.h>
+ 
++#include "../drm_crtc_internal.h"
++
+ static inline bool is_eotf_supported(u8 output_eotf, u8 sink_eotf)
+ {
+ 	return sink_eotf & BIT(output_eotf);
+@@ -197,6 +199,297 @@ void drm_hdmi_avi_infoframe_content_type(struct hdmi_avi_infoframe *frame,
+ }
+ EXPORT_SYMBOL(drm_hdmi_avi_infoframe_content_type);
+ 
++static bool is_hdmi2_sink(const struct drm_connector *connector)
++{
++	/*
++	 * FIXME: sil-sii8620 doesn't have a connector around when
++	 * we need one, so we have to be prepared for a NULL connector.
++	 */
++	if (!connector)
++		return true;
++
++	return connector->display_info.hdmi.scdc.supported ||
++		connector->display_info.color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
++}
++
++static u8 drm_mode_hdmi_vic(const struct drm_connector *connector,
++			    const struct drm_display_mode *mode)
++{
++	bool has_hdmi_infoframe = connector ?
++		connector->display_info.has_hdmi_infoframe : false;
++
++	if (!has_hdmi_infoframe)
++		return 0;
++
++	/* No HDMI VIC when signalling 3D video format */
++	if (mode->flags & DRM_MODE_FLAG_3D_MASK)
++		return 0;
++
++	return drm_match_hdmi_mode(mode);
++}
++
++static u8 drm_mode_cea_vic(const struct drm_connector *connector,
++			   const struct drm_display_mode *mode)
++{
++	/*
++	 * HDMI spec says if a mode is found in HDMI 1.4b 4K modes
++	 * we should send its VIC in vendor infoframes, else send the
++	 * VIC in AVI infoframes. Lets check if this mode is present in
++	 * HDMI 1.4b 4K modes
++	 */
++	if (drm_mode_hdmi_vic(connector, mode))
++		return 0;
++
++	return drm_match_cea_mode(mode);
++}
++
++static bool cta_vdb_has_vic(const struct drm_connector *connector, u8 vic)
++{
++	const struct drm_display_info *info = &connector->display_info;
++	int i;
++
++	if (!vic || !info->vics)
++		return false;
++
++	for (i = 0; i < info->vics_len; i++) {
++		if (info->vics[i] == vic)
++			return true;
++	}
++
++	return false;
++}
++
++/*
++ * Avoid sending VICs defined in HDMI 2.0 in AVI infoframes to sinks that
++ * conform to HDMI 1.4.
++ *
++ * HDMI 1.4 (CTA-861-D) VIC range: [1..64]
++ * HDMI 2.0 (CTA-861-F) VIC range: [1..107]
++ *
++ * If the sink lists the VIC in CTA VDB, assume it's fine, regardless of HDMI
++ * version.
++ */
++static u8 vic_for_avi_infoframe(const struct drm_connector *connector, u8 vic)
++{
++	if (!is_hdmi2_sink(connector) && vic > 64 &&
++	    !cta_vdb_has_vic(connector, vic))
++		return 0;
++
++	return vic;
++}
++
++/**
++ * drm_hdmi_avi_infoframe_from_display_mode() - fill an HDMI AVI infoframe with
++ *                                              data from a DRM display mode
++ * @frame: HDMI AVI infoframe
++ * @connector: the connector
++ * @mode: DRM display mode
++ *
++ * Return: 0 on success or a negative error code on failure.
++ */
++int
++drm_hdmi_avi_infoframe_from_display_mode(struct hdmi_avi_infoframe *frame,
++					 const struct drm_connector *connector,
++					 const struct drm_display_mode *mode)
++{
++	enum hdmi_picture_aspect picture_aspect;
++	u8 vic, hdmi_vic;
++
++	if (!frame || !mode)
++		return -EINVAL;
++
++	hdmi_avi_infoframe_init(frame);
++
++	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
++		frame->pixel_repeat = 1;
++
++	vic = drm_mode_cea_vic(connector, mode);
++	hdmi_vic = drm_mode_hdmi_vic(connector, mode);
++
++	frame->picture_aspect = HDMI_PICTURE_ASPECT_NONE;
++
++	/*
++	 * As some drivers don't support atomic, we can't use connector state.
++	 * So just initialize the frame with default values, just the same way
++	 * as it's done with other properties here.
++	 */
++	frame->content_type = HDMI_CONTENT_TYPE_GRAPHICS;
++	frame->itc = 0;
++
++	/*
++	 * Populate picture aspect ratio from either
++	 * user input (if specified) or from the CEA/HDMI mode lists.
++	 */
++	picture_aspect = mode->picture_aspect_ratio;
++	if (picture_aspect == HDMI_PICTURE_ASPECT_NONE) {
++		if (vic)
++			picture_aspect = drm_get_cea_aspect_ratio(vic);
++		else if (hdmi_vic)
++			picture_aspect = drm_get_hdmi_aspect_ratio(hdmi_vic);
++	}
++
++	/*
++	 * The infoframe can't convey anything but none, 4:3
++	 * and 16:9, so if the user has asked for anything else
++	 * we can only satisfy it by specifying the right VIC.
++	 */
++	if (picture_aspect > HDMI_PICTURE_ASPECT_16_9) {
++		if (vic) {
++			if (picture_aspect != drm_get_cea_aspect_ratio(vic))
++				return -EINVAL;
++		} else if (hdmi_vic) {
++			if (picture_aspect != drm_get_hdmi_aspect_ratio(hdmi_vic))
++				return -EINVAL;
++		} else {
++			return -EINVAL;
++		}
++
++		picture_aspect = HDMI_PICTURE_ASPECT_NONE;
++	}
++
++	frame->video_code = vic_for_avi_infoframe(connector, vic);
++	frame->picture_aspect = picture_aspect;
++	frame->active_aspect = HDMI_ACTIVE_ASPECT_PICTURE;
++	frame->scan_mode = HDMI_SCAN_MODE_UNDERSCAN;
++
++	return 0;
++}
++EXPORT_SYMBOL(drm_hdmi_avi_infoframe_from_display_mode);
++
++/**
++ * drm_hdmi_avi_infoframe_quant_range() - fill the HDMI AVI infoframe
++ *                                        quantization range information
++ * @frame: HDMI AVI infoframe
++ * @connector: the connector
++ * @mode: DRM display mode
++ * @rgb_quant_range: RGB quantization range (Q)
++ */
++void
++drm_hdmi_avi_infoframe_quant_range(struct hdmi_avi_infoframe *frame,
++				   const struct drm_connector *connector,
++				   const struct drm_display_mode *mode,
++				   enum hdmi_quantization_range rgb_quant_range)
++{
++	const struct drm_display_info *info = &connector->display_info;
++
++	/*
++	 * CEA-861:
++	 * "A Source shall not send a non-zero Q value that does not correspond
++	 *  to the default RGB Quantization Range for the transmitted Picture
++	 *  unless the Sink indicates support for the Q bit in a Video
++	 *  Capabilities Data Block."
++	 *
++	 * HDMI 2.0 recommends sending non-zero Q when it does match the
++	 * default RGB quantization range for the mode, even when QS=0.
++	 */
++	if (info->rgb_quant_range_selectable ||
++	    rgb_quant_range == drm_default_rgb_quant_range(mode))
++		frame->quantization_range = rgb_quant_range;
++	else
++		frame->quantization_range = HDMI_QUANTIZATION_RANGE_DEFAULT;
++
++	/*
++	 * CEA-861-F:
++	 * "When transmitting any RGB colorimetry, the Source should set the
++	 *  YQ-field to match the RGB Quantization Range being transmitted
++	 *  (e.g., when Limited Range RGB, set YQ=0 or when Full Range RGB,
++	 *  set YQ=1) and the Sink shall ignore the YQ-field."
++	 *
++	 * Unfortunate certain sinks (eg. VIZ Model 67/E261VA) get confused
++	 * by non-zero YQ when receiving RGB. There doesn't seem to be any
++	 * good way to tell which version of CEA-861 the sink supports, so
++	 * we limit non-zero YQ to HDMI 2.0 sinks only as HDMI 2.0 is based
++	 * on CEA-861-F.
++	 */
++	if (!is_hdmi2_sink(connector) ||
++	    rgb_quant_range == HDMI_QUANTIZATION_RANGE_LIMITED)
++		frame->ycc_quantization_range =
++			HDMI_YCC_QUANTIZATION_RANGE_LIMITED;
++	else
++		frame->ycc_quantization_range =
++			HDMI_YCC_QUANTIZATION_RANGE_FULL;
++}
++EXPORT_SYMBOL(drm_hdmi_avi_infoframe_quant_range);
++
++static enum hdmi_3d_structure
++s3d_structure_from_display_mode(const struct drm_display_mode *mode)
++{
++	u32 layout = mode->flags & DRM_MODE_FLAG_3D_MASK;
++
++	switch (layout) {
++	case DRM_MODE_FLAG_3D_FRAME_PACKING:
++		return HDMI_3D_STRUCTURE_FRAME_PACKING;
++	case DRM_MODE_FLAG_3D_FIELD_ALTERNATIVE:
++		return HDMI_3D_STRUCTURE_FIELD_ALTERNATIVE;
++	case DRM_MODE_FLAG_3D_LINE_ALTERNATIVE:
++		return HDMI_3D_STRUCTURE_LINE_ALTERNATIVE;
++	case DRM_MODE_FLAG_3D_SIDE_BY_SIDE_FULL:
++		return HDMI_3D_STRUCTURE_SIDE_BY_SIDE_FULL;
++	case DRM_MODE_FLAG_3D_L_DEPTH:
++		return HDMI_3D_STRUCTURE_L_DEPTH;
++	case DRM_MODE_FLAG_3D_L_DEPTH_GFX_GFX_DEPTH:
++		return HDMI_3D_STRUCTURE_L_DEPTH_GFX_GFX_DEPTH;
++	case DRM_MODE_FLAG_3D_TOP_AND_BOTTOM:
++		return HDMI_3D_STRUCTURE_TOP_AND_BOTTOM;
++	case DRM_MODE_FLAG_3D_SIDE_BY_SIDE_HALF:
++		return HDMI_3D_STRUCTURE_SIDE_BY_SIDE_HALF;
++	default:
++		return HDMI_3D_STRUCTURE_INVALID;
++	}
++}
++
++/**
++ * drm_hdmi_vendor_infoframe_from_display_mode() - fill an HDMI infoframe with
++ * data from a DRM display mode
++ * @frame: HDMI vendor infoframe
++ * @connector: the connector
++ * @mode: DRM display mode
++ *
++ * Note that there's is a need to send HDMI vendor infoframes only when using a
++ * 4k or stereoscopic 3D mode. So when giving any other mode as input this
++ * function will return -EINVAL, error that can be safely ignored.
++ *
++ * Return: 0 on success or a negative error code on failure.
++ */
++int
++drm_hdmi_vendor_infoframe_from_display_mode(struct hdmi_vendor_infoframe *frame,
++					    const struct drm_connector *connector,
++					    const struct drm_display_mode *mode)
++{
++	/*
++	 * FIXME: sil-sii8620 doesn't have a connector around when
++	 * we need one, so we have to be prepared for a NULL connector.
++	 */
++	bool has_hdmi_infoframe = connector ?
++		connector->display_info.has_hdmi_infoframe : false;
++	int err;
++
++	if (!frame || !mode)
++		return -EINVAL;
++
++	if (!has_hdmi_infoframe)
++		return -EINVAL;
++
++	err = hdmi_vendor_infoframe_init(frame);
++	if (err < 0)
++		return err;
++
++	/*
++	 * Even if it's not absolutely necessary to send the infoframe
++	 * (ie.vic==0 and s3d_struct==0) we will still send it if we
++	 * know that the sink can handle it. This is based on a
++	 * suggestion in HDMI 2.0 Appendix F. Apparently some sinks
++	 * have trouble realizing that they should switch from 3D to 2D
++	 * mode if the source simply stops sending the infoframe when
++	 * it wants to switch from 3D to 2D.
++	 */
++	frame->vic = drm_mode_hdmi_vic(connector, mode);
++	frame->s3d_struct = s3d_structure_from_display_mode(mode);
++
++	return 0;
++}
++EXPORT_SYMBOL(drm_hdmi_vendor_infoframe_from_display_mode);
++
+ /**
+  * drm_hdmi_compute_mode_clock() - Computes the TMDS Character Rate
+  * @mode: Display mode to compute the clock for
+--- a/drivers/gpu/drm/drm_crtc_internal.h
++++ b/drivers/gpu/drm/drm_crtc_internal.h
+@@ -42,6 +42,7 @@ enum drm_color_encoding;
+ enum drm_color_range;
+ enum drm_connector_force;
+ enum drm_mode_status;
++enum hdmi_picture_aspect;
+ 
+ struct cea_sad;
+ struct drm_atomic_commit;
+@@ -304,6 +305,9 @@ void drm_edid_cta_sad_get(const struct cea_sad *cta_sad, u8 *sad);
+ void drm_edid_cta_sad_set(struct cea_sad *cta_sad, const u8 *sad);
+ ssize_t drm_edid_connector_property_show(struct drm_connector *connector,
+ 					 char *buf, loff_t off, size_t count);
++enum hdmi_picture_aspect drm_get_cea_aspect_ratio(const u8 video_code);
++enum hdmi_picture_aspect drm_get_hdmi_aspect_ratio(const u8 video_code);
++u8 drm_match_hdmi_mode(const struct drm_display_mode *to_match);
+ 
+ /* drm_edid_load.c */
+ #ifdef CONFIG_DRM_LOAD_EDID_FIRMWARE
+--- a/drivers/gpu/drm/drm_edid.c
++++ b/drivers/gpu/drm/drm_edid.c
+@@ -4425,7 +4425,7 @@ static bool drm_valid_cea_vic(u8 vic)
+ 	return cea_mode_for_vic(vic) != NULL;
+ }
+ 
+-static enum hdmi_picture_aspect drm_get_cea_aspect_ratio(const u8 video_code)
++enum hdmi_picture_aspect drm_get_cea_aspect_ratio(const u8 video_code)
+ {
+ 	const struct drm_display_mode *mode = cea_mode_for_vic(video_code);
+ 
+@@ -4434,11 +4434,13 @@ static enum hdmi_picture_aspect drm_get_cea_aspect_ratio(const u8 video_code)
+ 
+ 	return HDMI_PICTURE_ASPECT_NONE;
+ }
++EXPORT_SYMBOL_FOR_MODULES(drm_get_cea_aspect_ratio, "drm_display_helper");
+ 
+-static enum hdmi_picture_aspect drm_get_hdmi_aspect_ratio(const u8 video_code)
++enum hdmi_picture_aspect drm_get_hdmi_aspect_ratio(const u8 video_code)
+ {
+ 	return edid_4k_modes[video_code].picture_aspect_ratio;
+ }
++EXPORT_SYMBOL_FOR_MODULES(drm_get_hdmi_aspect_ratio, "drm_display_helper");
+ 
+ /*
+  * Calculate the alternate clock for HDMI modes (those from the HDMI vendor
+@@ -4489,7 +4491,7 @@ static u8 drm_match_hdmi_mode_clock_tolerance(const struct drm_display_mode *to_
+  *
+  * Returns the HDMI Video ID (VIC) of the mode or 0 if it isn't one.
+  */
+-static u8 drm_match_hdmi_mode(const struct drm_display_mode *to_match)
++u8 drm_match_hdmi_mode(const struct drm_display_mode *to_match)
+ {
+ 	unsigned int match_flags = DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS;
+ 	u8 vic;
+@@ -4515,6 +4517,7 @@ static u8 drm_match_hdmi_mode(const struct drm_display_mode *to_match)
+ 	}
+ 	return 0;
+ }
++EXPORT_SYMBOL_FOR_MODULES(drm_match_hdmi_mode, "drm_display_helper");
+ 
+ static bool drm_valid_hdmi_vic(u8 vic)
+ {
+@@ -6090,22 +6093,6 @@ static void update_cta_y420cmdb(struct drm_connector *connector, u64 y420cmdb_ma
+ 	}
+ }
+ 
+-static bool cta_vdb_has_vic(const struct drm_connector *connector, u8 vic)
+-{
+-	const struct drm_display_info *info = &connector->display_info;
+-	int i;
+-
+-	if (!vic || !info->vics)
+-		return false;
+-
+-	for (i = 0; i < info->vics_len; i++) {
+-		if (info->vics[i] == vic)
+-			return true;
+-	}
+-
+-	return false;
+-}
+-
+ /* CTA-861-H YCbCr 4:2:0 Video Data Block (CTA Y420VDB) */
+ static void parse_cta_y420vdb(struct drm_connector *connector,
+ 			      const struct cea_db *db)
+@@ -7341,281 +7328,6 @@ int drm_add_modes_noedid(struct drm_connector *connector,
+ }
+ EXPORT_SYMBOL(drm_add_modes_noedid);
+ 
+-static bool is_hdmi2_sink(const struct drm_connector *connector)
+-{
+-	/*
+-	 * FIXME: sil-sii8620 doesn't have a connector around when
+-	 * we need one, so we have to be prepared for a NULL connector.
+-	 */
+-	if (!connector)
+-		return true;
+-
+-	return connector->display_info.hdmi.scdc.supported ||
+-		connector->display_info.color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
+-}
+-
+-static u8 drm_mode_hdmi_vic(const struct drm_connector *connector,
+-			    const struct drm_display_mode *mode)
+-{
+-	bool has_hdmi_infoframe = connector ?
+-		connector->display_info.has_hdmi_infoframe : false;
+-
+-	if (!has_hdmi_infoframe)
+-		return 0;
+-
+-	/* No HDMI VIC when signalling 3D video format */
+-	if (mode->flags & DRM_MODE_FLAG_3D_MASK)
+-		return 0;
+-
+-	return drm_match_hdmi_mode(mode);
+-}
+-
+-static u8 drm_mode_cea_vic(const struct drm_connector *connector,
+-			   const struct drm_display_mode *mode)
+-{
+-	/*
+-	 * HDMI spec says if a mode is found in HDMI 1.4b 4K modes
+-	 * we should send its VIC in vendor infoframes, else send the
+-	 * VIC in AVI infoframes. Lets check if this mode is present in
+-	 * HDMI 1.4b 4K modes
+-	 */
+-	if (drm_mode_hdmi_vic(connector, mode))
+-		return 0;
+-
+-	return drm_match_cea_mode(mode);
+-}
+-
+-/*
+- * Avoid sending VICs defined in HDMI 2.0 in AVI infoframes to sinks that
+- * conform to HDMI 1.4.
+- *
+- * HDMI 1.4 (CTA-861-D) VIC range: [1..64]
+- * HDMI 2.0 (CTA-861-F) VIC range: [1..107]
+- *
+- * If the sink lists the VIC in CTA VDB, assume it's fine, regardless of HDMI
+- * version.
+- */
+-static u8 vic_for_avi_infoframe(const struct drm_connector *connector, u8 vic)
+-{
+-	if (!is_hdmi2_sink(connector) && vic > 64 &&
+-	    !cta_vdb_has_vic(connector, vic))
+-		return 0;
+-
+-	return vic;
+-}
+-
+-/**
+- * drm_hdmi_avi_infoframe_from_display_mode() - fill an HDMI AVI infoframe with
+- *                                              data from a DRM display mode
+- * @frame: HDMI AVI infoframe
+- * @connector: the connector
+- * @mode: DRM display mode
+- *
+- * Return: 0 on success or a negative error code on failure.
+- */
+-int
+-drm_hdmi_avi_infoframe_from_display_mode(struct hdmi_avi_infoframe *frame,
+-					 const struct drm_connector *connector,
+-					 const struct drm_display_mode *mode)
+-{
+-	enum hdmi_picture_aspect picture_aspect;
+-	u8 vic, hdmi_vic;
+-
+-	if (!frame || !mode)
+-		return -EINVAL;
+-
+-	hdmi_avi_infoframe_init(frame);
+-
+-	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
+-		frame->pixel_repeat = 1;
+-
+-	vic = drm_mode_cea_vic(connector, mode);
+-	hdmi_vic = drm_mode_hdmi_vic(connector, mode);
+-
+-	frame->picture_aspect = HDMI_PICTURE_ASPECT_NONE;
+-
+-	/*
+-	 * As some drivers don't support atomic, we can't use connector state.
+-	 * So just initialize the frame with default values, just the same way
+-	 * as it's done with other properties here.
+-	 */
+-	frame->content_type = HDMI_CONTENT_TYPE_GRAPHICS;
+-	frame->itc = 0;
+-
+-	/*
+-	 * Populate picture aspect ratio from either
+-	 * user input (if specified) or from the CEA/HDMI mode lists.
+-	 */
+-	picture_aspect = mode->picture_aspect_ratio;
+-	if (picture_aspect == HDMI_PICTURE_ASPECT_NONE) {
+-		if (vic)
+-			picture_aspect = drm_get_cea_aspect_ratio(vic);
+-		else if (hdmi_vic)
+-			picture_aspect = drm_get_hdmi_aspect_ratio(hdmi_vic);
+-	}
+-
+-	/*
+-	 * The infoframe can't convey anything but none, 4:3
+-	 * and 16:9, so if the user has asked for anything else
+-	 * we can only satisfy it by specifying the right VIC.
+-	 */
+-	if (picture_aspect > HDMI_PICTURE_ASPECT_16_9) {
+-		if (vic) {
+-			if (picture_aspect != drm_get_cea_aspect_ratio(vic))
+-				return -EINVAL;
+-		} else if (hdmi_vic) {
+-			if (picture_aspect != drm_get_hdmi_aspect_ratio(hdmi_vic))
+-				return -EINVAL;
+-		} else {
+-			return -EINVAL;
+-		}
+-
+-		picture_aspect = HDMI_PICTURE_ASPECT_NONE;
+-	}
+-
+-	frame->video_code = vic_for_avi_infoframe(connector, vic);
+-	frame->picture_aspect = picture_aspect;
+-	frame->active_aspect = HDMI_ACTIVE_ASPECT_PICTURE;
+-	frame->scan_mode = HDMI_SCAN_MODE_UNDERSCAN;
+-
+-	return 0;
+-}
+-EXPORT_SYMBOL(drm_hdmi_avi_infoframe_from_display_mode);
+-
+-/**
+- * drm_hdmi_avi_infoframe_quant_range() - fill the HDMI AVI infoframe
+- *                                        quantization range information
+- * @frame: HDMI AVI infoframe
+- * @connector: the connector
+- * @mode: DRM display mode
+- * @rgb_quant_range: RGB quantization range (Q)
+- */
+-void
+-drm_hdmi_avi_infoframe_quant_range(struct hdmi_avi_infoframe *frame,
+-				   const struct drm_connector *connector,
+-				   const struct drm_display_mode *mode,
+-				   enum hdmi_quantization_range rgb_quant_range)
+-{
+-	const struct drm_display_info *info = &connector->display_info;
+-
+-	/*
+-	 * CEA-861:
+-	 * "A Source shall not send a non-zero Q value that does not correspond
+-	 *  to the default RGB Quantization Range for the transmitted Picture
+-	 *  unless the Sink indicates support for the Q bit in a Video
+-	 *  Capabilities Data Block."
+-	 *
+-	 * HDMI 2.0 recommends sending non-zero Q when it does match the
+-	 * default RGB quantization range for the mode, even when QS=0.
+-	 */
+-	if (info->rgb_quant_range_selectable ||
+-	    rgb_quant_range == drm_default_rgb_quant_range(mode))
+-		frame->quantization_range = rgb_quant_range;
+-	else
+-		frame->quantization_range = HDMI_QUANTIZATION_RANGE_DEFAULT;
+-
+-	/*
+-	 * CEA-861-F:
+-	 * "When transmitting any RGB colorimetry, the Source should set the
+-	 *  YQ-field to match the RGB Quantization Range being transmitted
+-	 *  (e.g., when Limited Range RGB, set YQ=0 or when Full Range RGB,
+-	 *  set YQ=1) and the Sink shall ignore the YQ-field."
+-	 *
+-	 * Unfortunate certain sinks (eg. VIZ Model 67/E261VA) get confused
+-	 * by non-zero YQ when receiving RGB. There doesn't seem to be any
+-	 * good way to tell which version of CEA-861 the sink supports, so
+-	 * we limit non-zero YQ to HDMI 2.0 sinks only as HDMI 2.0 is based
+-	 * on CEA-861-F.
+-	 */
+-	if (!is_hdmi2_sink(connector) ||
+-	    rgb_quant_range == HDMI_QUANTIZATION_RANGE_LIMITED)
+-		frame->ycc_quantization_range =
+-			HDMI_YCC_QUANTIZATION_RANGE_LIMITED;
+-	else
+-		frame->ycc_quantization_range =
+-			HDMI_YCC_QUANTIZATION_RANGE_FULL;
+-}
+-EXPORT_SYMBOL(drm_hdmi_avi_infoframe_quant_range);
+-
+-static enum hdmi_3d_structure
+-s3d_structure_from_display_mode(const struct drm_display_mode *mode)
+-{
+-	u32 layout = mode->flags & DRM_MODE_FLAG_3D_MASK;
+-
+-	switch (layout) {
+-	case DRM_MODE_FLAG_3D_FRAME_PACKING:
+-		return HDMI_3D_STRUCTURE_FRAME_PACKING;
+-	case DRM_MODE_FLAG_3D_FIELD_ALTERNATIVE:
+-		return HDMI_3D_STRUCTURE_FIELD_ALTERNATIVE;
+-	case DRM_MODE_FLAG_3D_LINE_ALTERNATIVE:
+-		return HDMI_3D_STRUCTURE_LINE_ALTERNATIVE;
+-	case DRM_MODE_FLAG_3D_SIDE_BY_SIDE_FULL:
+-		return HDMI_3D_STRUCTURE_SIDE_BY_SIDE_FULL;
+-	case DRM_MODE_FLAG_3D_L_DEPTH:
+-		return HDMI_3D_STRUCTURE_L_DEPTH;
+-	case DRM_MODE_FLAG_3D_L_DEPTH_GFX_GFX_DEPTH:
+-		return HDMI_3D_STRUCTURE_L_DEPTH_GFX_GFX_DEPTH;
+-	case DRM_MODE_FLAG_3D_TOP_AND_BOTTOM:
+-		return HDMI_3D_STRUCTURE_TOP_AND_BOTTOM;
+-	case DRM_MODE_FLAG_3D_SIDE_BY_SIDE_HALF:
+-		return HDMI_3D_STRUCTURE_SIDE_BY_SIDE_HALF;
+-	default:
+-		return HDMI_3D_STRUCTURE_INVALID;
+-	}
+-}
+-
+-/**
+- * drm_hdmi_vendor_infoframe_from_display_mode() - fill an HDMI infoframe with
+- * data from a DRM display mode
+- * @frame: HDMI vendor infoframe
+- * @connector: the connector
+- * @mode: DRM display mode
+- *
+- * Note that there's is a need to send HDMI vendor infoframes only when using a
+- * 4k or stereoscopic 3D mode. So when giving any other mode as input this
+- * function will return -EINVAL, error that can be safely ignored.
+- *
+- * Return: 0 on success or a negative error code on failure.
+- */
+-int
+-drm_hdmi_vendor_infoframe_from_display_mode(struct hdmi_vendor_infoframe *frame,
+-					    const struct drm_connector *connector,
+-					    const struct drm_display_mode *mode)
+-{
+-	/*
+-	 * FIXME: sil-sii8620 doesn't have a connector around when
+-	 * we need one, so we have to be prepared for a NULL connector.
+-	 */
+-	bool has_hdmi_infoframe = connector ?
+-		connector->display_info.has_hdmi_infoframe : false;
+-	int err;
+-
+-	if (!frame || !mode)
+-		return -EINVAL;
+-
+-	if (!has_hdmi_infoframe)
+-		return -EINVAL;
+-
+-	err = hdmi_vendor_infoframe_init(frame);
+-	if (err < 0)
+-		return err;
+-
+-	/*
+-	 * Even if it's not absolutely necessary to send the infoframe
+-	 * (ie.vic==0 and s3d_struct==0) we will still send it if we
+-	 * know that the sink can handle it. This is based on a
+-	 * suggestion in HDMI 2.0 Appendix F. Apparently some sinks
+-	 * have trouble realizing that they should switch from 3D to 2D
+-	 * mode if the source simply stops sending the infoframe when
+-	 * it wants to switch from 3D to 2D.
+-	 */
+-	frame->vic = drm_mode_hdmi_vic(connector, mode);
+-	frame->s3d_struct = s3d_structure_from_display_mode(mode);
+-
+-	return 0;
+-}
+-EXPORT_SYMBOL(drm_hdmi_vendor_infoframe_from_display_mode);
+-
+ static void drm_parse_tiled_block(struct drm_connector *connector,
+ 				  const struct displayid_block *block)
+ {
+--- a/drivers/gpu/drm/exynos/Kconfig
++++ b/drivers/gpu/drm/exynos/Kconfig
+@@ -5,7 +5,7 @@ config DRM_EXYNOS
+ 	depends on ARCH_S3C64XX || ARCH_S5PV210 || ARCH_EXYNOS || COMPILE_TEST
+ 	depends on MMU
+ 	select DRM_CLIENT_SELECTION
+-	select DRM_DISPLAY_HELPER if DRM_EXYNOS_DP
++	select DRM_DISPLAY_HELPER if DRM_EXYNOS_DP || DRM_EXYNOS_HDMI
+ 	select DRM_KMS_HELPER
+ 	select VIDEOMODE_HELPERS
+ 	select FB_DMAMEM_HELPERS if DRM_FBDEV_EMULATION
+@@ -83,6 +83,7 @@ config DRM_EXYNOS_HDMI
+ 	bool "HDMI"
+ 	depends on DRM_EXYNOS_MIXER || DRM_EXYNOS5433_DECON
+ 	select CEC_CORE if CEC_NOTIFIER
++	select DRM_DISPLAY_HDMI_HELPER
+ 	help
+ 	  Choose this option if you want to use Exynos HDMI for DRM.
+ 
+--- a/drivers/gpu/drm/loongson/Kconfig
++++ b/drivers/gpu/drm/loongson/Kconfig
+@@ -5,6 +5,8 @@ config DRM_LOONGSON
+ 	depends on DRM && PCI
+ 	depends on LOONGARCH || MIPS || COMPILE_TEST
+ 	select DRM_CLIENT_SELECTION
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select DRM_TTM
+ 	select DRM_TTM_HELPER
+--- a/drivers/gpu/drm/mediatek/Kconfig
++++ b/drivers/gpu/drm/mediatek/Kconfig
+@@ -27,6 +27,7 @@ config DRM_MEDIATEK_DP
+ 	select DRM_DISPLAY_HELPER
+ 	select DRM_DISPLAY_DP_HELPER
+ 	select DRM_DISPLAY_DP_AUX_BUS
++	select HDMI
+ 	help
+ 	  DRM/KMS Display Port driver for MediaTek SoCs.
+ 
+--- a/drivers/gpu/drm/omapdrm/Kconfig
++++ b/drivers/gpu/drm/omapdrm/Kconfig
+@@ -59,6 +59,7 @@ config OMAP2_DSS_VENC
+ 
+ config OMAP2_DSS_HDMI_COMMON
+ 	bool
++	select DRM_DISPLAY_HDMI_HELPER
+ 
+ config OMAP4_DSS_HDMI
+ 	bool "HDMI support for OMAP4"
+--- a/drivers/gpu/drm/radeon/Kconfig
++++ b/drivers/gpu/drm/radeon/Kconfig
+@@ -7,6 +7,7 @@ config DRM_RADEON
+ 	select FW_LOADER
+ 	select DRM_CLIENT_SELECTION
+ 	select DRM_DISPLAY_DP_HELPER
++	select DRM_DISPLAY_HDMI_HELPER
+ 	select DRM_DISPLAY_HELPER
+         select DRM_KMS_HELPER
+ 	select DRM_SUBALLOC_HELPER
+--- a/drivers/gpu/drm/sti/Kconfig
++++ b/drivers/gpu/drm/sti/Kconfig
+@@ -4,6 +4,8 @@ config DRM_STI
+ 	depends on OF && DRM && (ARCH_STI || COMPILE_TEST)
+ 	select RESET_CONTROLLER
+ 	select DRM_CLIENT_SELECTION
++	select DRM_DISPLAY_HDMI_HELPER
++	select DRM_DISPLAY_HELPER
+ 	select DRM_KMS_HELPER
+ 	select DRM_GEM_DMA_HELPER
+ 	select DRM_PANEL
