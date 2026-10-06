@@ -1,0 +1,541 @@
+From 4804be2da41b65569084e739ec7fec33b378be98 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 28 Nov 2026 14:26:06 +0000
+Subject: [PATCH] video: allow the videomode helpers to be a module
+
+VIDEOMODE_HELPERS is a bool, so a display driver module selecting it
+builds the display timing and videomode helpers into vmlinux. Make it a
+tristate and link the four objects into videomode-helpers.ko.
+
+The DRM conversions between videomode and drm_display_mode lived in
+drm_modes.c behind #ifdef CONFIG_VIDEOMODE_HELPERS, which a modular
+helper turns off. Move them into drm_videomode.ko, built at the lower
+of DRM and VIDEOMODE_HELPERS, so that a built-in DRM core with modular
+helpers keeps them. fbmon only offers its conversions where the
+helpers are reachable.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/Kconfig          |   5 +
+ drivers/gpu/drm/Makefile         |   1 +
+ drivers/gpu/drm/drm_modes.c      | 204 -----------------------------
+ drivers/gpu/drm/drm_videomode.c  | 213 +++++++++++++++++++++++++++++++
+ drivers/video/Kconfig            |   2 +-
+ drivers/video/Makefile           |   7 +-
+ drivers/video/fbdev/core/fbmon.c |   2 +-
+ drivers/video/videomode.c        |   4 +
+ 8 files changed, 228 insertions(+), 210 deletions(-)
+ create mode 100644 drivers/gpu/drm/drm_videomode.c
+
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -42,6 +42,11 @@ config DRM_MIPI_DSI
+ 	bool
+ 	depends on DRM
+ 
++config DRM_VIDEOMODE_HELPERS
++	tristate
++	depends on DRM
++	default VIDEOMODE_HELPERS
++
+ config DRM_KMS_HELPER
+ 	tristate
+ 	depends on DRM
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -165,6 +165,7 @@ obj-y			+= tests/
+ 
+ obj-$(CONFIG_DRM_MIPI_DBI) += drm_mipi_dbi.o
+ obj-$(CONFIG_DRM_MIPI_DSI) += drm_mipi_dsi.o
++obj-$(CONFIG_DRM_VIDEOMODE_HELPERS) += drm_videomode.o
+ obj-y			+= arm/
+ obj-y			+= clients/
+ obj-y			+= display/
+--- a/drivers/gpu/drm/drm_modes.c
++++ b/drivers/gpu/drm/drm_modes.c
+@@ -37,10 +37,6 @@
+ #include <linux/list_sort.h>
+ #include <linux/of.h>
+ 
+-#include <video/of_display_timing.h>
+-#include <video/of_videomode.h>
+-#include <video/videomode.h>
+-
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_device.h>
+ #include <drm/drm_edid.h>
+@@ -1060,206 +1056,6 @@ drm_gtf_mode(struct drm_device *dev, int
+ }
+ EXPORT_SYMBOL(drm_gtf_mode);
+ 
+-#ifdef CONFIG_VIDEOMODE_HELPERS
+-/**
+- * drm_display_mode_from_videomode - fill in @dmode using @vm,
+- * @vm: videomode structure to use as source
+- * @dmode: drm_display_mode structure to use as destination
+- *
+- * Fills out @dmode using the display mode specified in @vm.
+- */
+-void drm_display_mode_from_videomode(const struct videomode *vm,
+-				     struct drm_display_mode *dmode)
+-{
+-	dmode->hdisplay = vm->hactive;
+-	dmode->hsync_start = dmode->hdisplay + vm->hfront_porch;
+-	dmode->hsync_end = dmode->hsync_start + vm->hsync_len;
+-	dmode->htotal = dmode->hsync_end + vm->hback_porch;
+-
+-	dmode->vdisplay = vm->vactive;
+-	dmode->vsync_start = dmode->vdisplay + vm->vfront_porch;
+-	dmode->vsync_end = dmode->vsync_start + vm->vsync_len;
+-	dmode->vtotal = dmode->vsync_end + vm->vback_porch;
+-
+-	dmode->clock = vm->pixelclock / 1000;
+-
+-	dmode->flags = 0;
+-	if (vm->flags & DISPLAY_FLAGS_HSYNC_HIGH)
+-		dmode->flags |= DRM_MODE_FLAG_PHSYNC;
+-	else if (vm->flags & DISPLAY_FLAGS_HSYNC_LOW)
+-		dmode->flags |= DRM_MODE_FLAG_NHSYNC;
+-	if (vm->flags & DISPLAY_FLAGS_VSYNC_HIGH)
+-		dmode->flags |= DRM_MODE_FLAG_PVSYNC;
+-	else if (vm->flags & DISPLAY_FLAGS_VSYNC_LOW)
+-		dmode->flags |= DRM_MODE_FLAG_NVSYNC;
+-	if (vm->flags & DISPLAY_FLAGS_INTERLACED)
+-		dmode->flags |= DRM_MODE_FLAG_INTERLACE;
+-	if (vm->flags & DISPLAY_FLAGS_DOUBLESCAN)
+-		dmode->flags |= DRM_MODE_FLAG_DBLSCAN;
+-	if (vm->flags & DISPLAY_FLAGS_DOUBLECLK)
+-		dmode->flags |= DRM_MODE_FLAG_DBLCLK;
+-	drm_mode_set_name(dmode);
+-}
+-EXPORT_SYMBOL_GPL(drm_display_mode_from_videomode);
+-
+-/**
+- * drm_display_mode_to_videomode - fill in @vm using @dmode,
+- * @dmode: drm_display_mode structure to use as source
+- * @vm: videomode structure to use as destination
+- *
+- * Fills out @vm using the display mode specified in @dmode.
+- */
+-void drm_display_mode_to_videomode(const struct drm_display_mode *dmode,
+-				   struct videomode *vm)
+-{
+-	vm->hactive = dmode->hdisplay;
+-	vm->hfront_porch = dmode->hsync_start - dmode->hdisplay;
+-	vm->hsync_len = dmode->hsync_end - dmode->hsync_start;
+-	vm->hback_porch = dmode->htotal - dmode->hsync_end;
+-
+-	vm->vactive = dmode->vdisplay;
+-	vm->vfront_porch = dmode->vsync_start - dmode->vdisplay;
+-	vm->vsync_len = dmode->vsync_end - dmode->vsync_start;
+-	vm->vback_porch = dmode->vtotal - dmode->vsync_end;
+-
+-	vm->pixelclock = dmode->clock * 1000;
+-
+-	vm->flags = 0;
+-	if (dmode->flags & DRM_MODE_FLAG_PHSYNC)
+-		vm->flags |= DISPLAY_FLAGS_HSYNC_HIGH;
+-	else if (dmode->flags & DRM_MODE_FLAG_NHSYNC)
+-		vm->flags |= DISPLAY_FLAGS_HSYNC_LOW;
+-	if (dmode->flags & DRM_MODE_FLAG_PVSYNC)
+-		vm->flags |= DISPLAY_FLAGS_VSYNC_HIGH;
+-	else if (dmode->flags & DRM_MODE_FLAG_NVSYNC)
+-		vm->flags |= DISPLAY_FLAGS_VSYNC_LOW;
+-	if (dmode->flags & DRM_MODE_FLAG_INTERLACE)
+-		vm->flags |= DISPLAY_FLAGS_INTERLACED;
+-	if (dmode->flags & DRM_MODE_FLAG_DBLSCAN)
+-		vm->flags |= DISPLAY_FLAGS_DOUBLESCAN;
+-	if (dmode->flags & DRM_MODE_FLAG_DBLCLK)
+-		vm->flags |= DISPLAY_FLAGS_DOUBLECLK;
+-}
+-EXPORT_SYMBOL_GPL(drm_display_mode_to_videomode);
+-
+-/**
+- * drm_bus_flags_from_videomode - extract information about pixelclk and
+- * DE polarity from videomode and store it in a separate variable
+- * @vm: videomode structure to use
+- * @bus_flags: information about pixelclk, sync and DE polarity will be stored
+- * here
+- *
+- * Sets DRM_BUS_FLAG_DE_(LOW|HIGH),  DRM_BUS_FLAG_PIXDATA_DRIVE_(POS|NEG)EDGE
+- * and DISPLAY_FLAGS_SYNC_(POS|NEG)EDGE in @bus_flags according to DISPLAY_FLAGS
+- * found in @vm
+- */
+-void drm_bus_flags_from_videomode(const struct videomode *vm, u32 *bus_flags)
+-{
+-	*bus_flags = 0;
+-	if (vm->flags & DISPLAY_FLAGS_PIXDATA_POSEDGE)
+-		*bus_flags |= DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE;
+-	if (vm->flags & DISPLAY_FLAGS_PIXDATA_NEGEDGE)
+-		*bus_flags |= DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE;
+-
+-	if (vm->flags & DISPLAY_FLAGS_SYNC_POSEDGE)
+-		*bus_flags |= DRM_BUS_FLAG_SYNC_DRIVE_POSEDGE;
+-	if (vm->flags & DISPLAY_FLAGS_SYNC_NEGEDGE)
+-		*bus_flags |= DRM_BUS_FLAG_SYNC_DRIVE_NEGEDGE;
+-
+-	if (vm->flags & DISPLAY_FLAGS_DE_LOW)
+-		*bus_flags |= DRM_BUS_FLAG_DE_LOW;
+-	if (vm->flags & DISPLAY_FLAGS_DE_HIGH)
+-		*bus_flags |= DRM_BUS_FLAG_DE_HIGH;
+-}
+-EXPORT_SYMBOL_GPL(drm_bus_flags_from_videomode);
+-
+-#ifdef CONFIG_OF
+-/**
+- * of_get_drm_display_mode - get a drm_display_mode from devicetree
+- * @np: device_node with the timing specification
+- * @dmode: will be set to the return value
+- * @bus_flags: information about pixelclk, sync and DE polarity
+- * @index: index into the list of display timings in devicetree
+- *
+- * This function is expensive and should only be used, if only one mode is to be
+- * read from DT. To get multiple modes start with of_get_display_timings and
+- * work with that instead.
+- *
+- * Returns:
+- * 0 on success, a negative errno code when no of videomode node was found.
+- */
+-int of_get_drm_display_mode(struct device_node *np,
+-			    struct drm_display_mode *dmode, u32 *bus_flags,
+-			    int index)
+-{
+-	struct videomode vm;
+-	int ret;
+-
+-	ret = of_get_videomode(np, &vm, index);
+-	if (ret)
+-		return ret;
+-
+-	drm_display_mode_from_videomode(&vm, dmode);
+-	if (bus_flags)
+-		drm_bus_flags_from_videomode(&vm, bus_flags);
+-
+-	pr_debug("%pOF: got %dx%d display mode: " DRM_MODE_FMT "\n",
+-		 np, vm.hactive, vm.vactive, DRM_MODE_ARG(dmode));
+-
+-	return 0;
+-}
+-EXPORT_SYMBOL_GPL(of_get_drm_display_mode);
+-
+-/**
+- * of_get_drm_panel_display_mode - get a panel-timing drm_display_mode from devicetree
+- * @np: device_node with the panel-timing specification
+- * @dmode: will be set to the return value
+- * @bus_flags: information about pixelclk, sync and DE polarity
+- *
+- * The mandatory Device Tree properties width-mm and height-mm
+- * are read and set on the display mode.
+- *
+- * Returns:
+- * Zero on success, negative error code on failure.
+- */
+-int of_get_drm_panel_display_mode(struct device_node *np,
+-				  struct drm_display_mode *dmode, u32 *bus_flags)
+-{
+-	u32 width_mm = 0, height_mm = 0;
+-	struct display_timing timing;
+-	struct videomode vm;
+-	int ret;
+-
+-	ret = of_get_display_timing(np, "panel-timing", &timing);
+-	if (ret)
+-		return ret;
+-
+-	videomode_from_timing(&timing, &vm);
+-
+-	memset(dmode, 0, sizeof(*dmode));
+-	drm_display_mode_from_videomode(&vm, dmode);
+-	if (bus_flags)
+-		drm_bus_flags_from_videomode(&vm, bus_flags);
+-
+-	ret = of_property_read_u32(np, "width-mm", &width_mm);
+-	if (ret)
+-		return ret;
+-
+-	ret = of_property_read_u32(np, "height-mm", &height_mm);
+-	if (ret)
+-		return ret;
+-
+-	dmode->width_mm = width_mm;
+-	dmode->height_mm = height_mm;
+-
+-	pr_debug(DRM_MODE_FMT "\n", DRM_MODE_ARG(dmode));
+-
+-	return 0;
+-}
+-EXPORT_SYMBOL_GPL(of_get_drm_panel_display_mode);
+-#endif /* CONFIG_OF */
+-#endif /* CONFIG_VIDEOMODE_HELPERS */
+-
+ /**
+  * drm_mode_set_name - set the name on a mode
+  * @mode: name will be set in this mode
+--- /dev/null
++++ b/drivers/gpu/drm/drm_videomode.c
+@@ -0,0 +1,213 @@
++// SPDX-License-Identifier: MIT
++
++#include <linux/export.h>
++#include <linux/module.h>
++#include <linux/of.h>
++
++#include <video/of_display_timing.h>
++#include <video/of_videomode.h>
++#include <video/videomode.h>
++
++#include <drm/drm_connector.h>
++#include <drm/drm_modes.h>
++
++/**
++ * drm_display_mode_from_videomode - fill in @dmode using @vm,
++ * @vm: videomode structure to use as source
++ * @dmode: drm_display_mode structure to use as destination
++ *
++ * Fills out @dmode using the display mode specified in @vm.
++ */
++void drm_display_mode_from_videomode(const struct videomode *vm,
++				     struct drm_display_mode *dmode)
++{
++	dmode->hdisplay = vm->hactive;
++	dmode->hsync_start = dmode->hdisplay + vm->hfront_porch;
++	dmode->hsync_end = dmode->hsync_start + vm->hsync_len;
++	dmode->htotal = dmode->hsync_end + vm->hback_porch;
++
++	dmode->vdisplay = vm->vactive;
++	dmode->vsync_start = dmode->vdisplay + vm->vfront_porch;
++	dmode->vsync_end = dmode->vsync_start + vm->vsync_len;
++	dmode->vtotal = dmode->vsync_end + vm->vback_porch;
++
++	dmode->clock = vm->pixelclock / 1000;
++
++	dmode->flags = 0;
++	if (vm->flags & DISPLAY_FLAGS_HSYNC_HIGH)
++		dmode->flags |= DRM_MODE_FLAG_PHSYNC;
++	else if (vm->flags & DISPLAY_FLAGS_HSYNC_LOW)
++		dmode->flags |= DRM_MODE_FLAG_NHSYNC;
++	if (vm->flags & DISPLAY_FLAGS_VSYNC_HIGH)
++		dmode->flags |= DRM_MODE_FLAG_PVSYNC;
++	else if (vm->flags & DISPLAY_FLAGS_VSYNC_LOW)
++		dmode->flags |= DRM_MODE_FLAG_NVSYNC;
++	if (vm->flags & DISPLAY_FLAGS_INTERLACED)
++		dmode->flags |= DRM_MODE_FLAG_INTERLACE;
++	if (vm->flags & DISPLAY_FLAGS_DOUBLESCAN)
++		dmode->flags |= DRM_MODE_FLAG_DBLSCAN;
++	if (vm->flags & DISPLAY_FLAGS_DOUBLECLK)
++		dmode->flags |= DRM_MODE_FLAG_DBLCLK;
++	drm_mode_set_name(dmode);
++}
++EXPORT_SYMBOL_GPL(drm_display_mode_from_videomode);
++
++/**
++ * drm_display_mode_to_videomode - fill in @vm using @dmode,
++ * @dmode: drm_display_mode structure to use as source
++ * @vm: videomode structure to use as destination
++ *
++ * Fills out @vm using the display mode specified in @dmode.
++ */
++void drm_display_mode_to_videomode(const struct drm_display_mode *dmode,
++				   struct videomode *vm)
++{
++	vm->hactive = dmode->hdisplay;
++	vm->hfront_porch = dmode->hsync_start - dmode->hdisplay;
++	vm->hsync_len = dmode->hsync_end - dmode->hsync_start;
++	vm->hback_porch = dmode->htotal - dmode->hsync_end;
++
++	vm->vactive = dmode->vdisplay;
++	vm->vfront_porch = dmode->vsync_start - dmode->vdisplay;
++	vm->vsync_len = dmode->vsync_end - dmode->vsync_start;
++	vm->vback_porch = dmode->vtotal - dmode->vsync_end;
++
++	vm->pixelclock = dmode->clock * 1000;
++
++	vm->flags = 0;
++	if (dmode->flags & DRM_MODE_FLAG_PHSYNC)
++		vm->flags |= DISPLAY_FLAGS_HSYNC_HIGH;
++	else if (dmode->flags & DRM_MODE_FLAG_NHSYNC)
++		vm->flags |= DISPLAY_FLAGS_HSYNC_LOW;
++	if (dmode->flags & DRM_MODE_FLAG_PVSYNC)
++		vm->flags |= DISPLAY_FLAGS_VSYNC_HIGH;
++	else if (dmode->flags & DRM_MODE_FLAG_NVSYNC)
++		vm->flags |= DISPLAY_FLAGS_VSYNC_LOW;
++	if (dmode->flags & DRM_MODE_FLAG_INTERLACE)
++		vm->flags |= DISPLAY_FLAGS_INTERLACED;
++	if (dmode->flags & DRM_MODE_FLAG_DBLSCAN)
++		vm->flags |= DISPLAY_FLAGS_DOUBLESCAN;
++	if (dmode->flags & DRM_MODE_FLAG_DBLCLK)
++		vm->flags |= DISPLAY_FLAGS_DOUBLECLK;
++}
++EXPORT_SYMBOL_GPL(drm_display_mode_to_videomode);
++
++/**
++ * drm_bus_flags_from_videomode - extract information about pixelclk and
++ * DE polarity from videomode and store it in a separate variable
++ * @vm: videomode structure to use
++ * @bus_flags: information about pixelclk, sync and DE polarity will be stored
++ * here
++ *
++ * Sets DRM_BUS_FLAG_DE_(LOW|HIGH),  DRM_BUS_FLAG_PIXDATA_DRIVE_(POS|NEG)EDGE
++ * and DISPLAY_FLAGS_SYNC_(POS|NEG)EDGE in @bus_flags according to DISPLAY_FLAGS
++ * found in @vm
++ */
++void drm_bus_flags_from_videomode(const struct videomode *vm, u32 *bus_flags)
++{
++	*bus_flags = 0;
++	if (vm->flags & DISPLAY_FLAGS_PIXDATA_POSEDGE)
++		*bus_flags |= DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE;
++	if (vm->flags & DISPLAY_FLAGS_PIXDATA_NEGEDGE)
++		*bus_flags |= DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE;
++
++	if (vm->flags & DISPLAY_FLAGS_SYNC_POSEDGE)
++		*bus_flags |= DRM_BUS_FLAG_SYNC_DRIVE_POSEDGE;
++	if (vm->flags & DISPLAY_FLAGS_SYNC_NEGEDGE)
++		*bus_flags |= DRM_BUS_FLAG_SYNC_DRIVE_NEGEDGE;
++
++	if (vm->flags & DISPLAY_FLAGS_DE_LOW)
++		*bus_flags |= DRM_BUS_FLAG_DE_LOW;
++	if (vm->flags & DISPLAY_FLAGS_DE_HIGH)
++		*bus_flags |= DRM_BUS_FLAG_DE_HIGH;
++}
++EXPORT_SYMBOL_GPL(drm_bus_flags_from_videomode);
++
++#ifdef CONFIG_OF
++/**
++ * of_get_drm_display_mode - get a drm_display_mode from devicetree
++ * @np: device_node with the timing specification
++ * @dmode: will be set to the return value
++ * @bus_flags: information about pixelclk, sync and DE polarity
++ * @index: index into the list of display timings in devicetree
++ *
++ * This function is expensive and should only be used, if only one mode is to be
++ * read from DT. To get multiple modes start with of_get_display_timings and
++ * work with that instead.
++ *
++ * Returns:
++ * 0 on success, a negative errno code when no of videomode node was found.
++ */
++int of_get_drm_display_mode(struct device_node *np,
++			    struct drm_display_mode *dmode, u32 *bus_flags,
++			    int index)
++{
++	struct videomode vm;
++	int ret;
++
++	ret = of_get_videomode(np, &vm, index);
++	if (ret)
++		return ret;
++
++	drm_display_mode_from_videomode(&vm, dmode);
++	if (bus_flags)
++		drm_bus_flags_from_videomode(&vm, bus_flags);
++
++	pr_debug("%pOF: got %dx%d display mode: " DRM_MODE_FMT "\n",
++		 np, vm.hactive, vm.vactive, DRM_MODE_ARG(dmode));
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(of_get_drm_display_mode);
++
++/**
++ * of_get_drm_panel_display_mode - get a panel-timing drm_display_mode from devicetree
++ * @np: device_node with the panel-timing specification
++ * @dmode: will be set to the return value
++ * @bus_flags: information about pixelclk, sync and DE polarity
++ *
++ * The mandatory Device Tree properties width-mm and height-mm
++ * are read and set on the display mode.
++ *
++ * Returns:
++ * Zero on success, negative error code on failure.
++ */
++int of_get_drm_panel_display_mode(struct device_node *np,
++				  struct drm_display_mode *dmode, u32 *bus_flags)
++{
++	u32 width_mm = 0, height_mm = 0;
++	struct display_timing timing;
++	struct videomode vm;
++	int ret;
++
++	ret = of_get_display_timing(np, "panel-timing", &timing);
++	if (ret)
++		return ret;
++
++	videomode_from_timing(&timing, &vm);
++
++	memset(dmode, 0, sizeof(*dmode));
++	drm_display_mode_from_videomode(&vm, dmode);
++	if (bus_flags)
++		drm_bus_flags_from_videomode(&vm, bus_flags);
++
++	ret = of_property_read_u32(np, "width-mm", &width_mm);
++	if (ret)
++		return ret;
++
++	ret = of_property_read_u32(np, "height-mm", &height_mm);
++	if (ret)
++		return ret;
++
++	dmode->width_mm = width_mm;
++	dmode->height_mm = height_mm;
++
++	pr_debug(DRM_MODE_FMT "\n", DRM_MODE_ARG(dmode));
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(of_get_drm_panel_display_mode);
++#endif /* CONFIG_OF */
++
++MODULE_DESCRIPTION("DRM display mode helpers for videomode and display timings");
++MODULE_LICENSE("Dual MIT/GPL");
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -55,7 +55,7 @@ config VGASTATE
+        default n
+ 
+ config VIDEOMODE_HELPERS
+-	bool
++	tristate
+ 
+ config HDMI
+ 	tristate
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -17,7 +17,6 @@ obj-y				  += backlight/
+ 
+ obj-y				  += fbdev/
+ 
+-obj-$(CONFIG_VIDEOMODE_HELPERS) += display_timing.o videomode.o
+-ifeq ($(CONFIG_OF),y)
+-obj-$(CONFIG_VIDEOMODE_HELPERS) += of_display_timing.o of_videomode.o
+-endif
++obj-$(CONFIG_VIDEOMODE_HELPERS) += videomode-helpers.o
++videomode-helpers-y := display_timing.o videomode.o
++videomode-helpers-$(CONFIG_OF) += of_display_timing.o of_videomode.o
+--- a/drivers/video/fbdev/core/fbmon.c
++++ b/drivers/video/fbdev/core/fbmon.c
+@@ -1310,7 +1310,7 @@ int fb_get_mode(int flags, u32 val, stru
+ 	return err;
+ }
+ 
+-#ifdef CONFIG_VIDEOMODE_HELPERS
++#if IS_REACHABLE(CONFIG_VIDEOMODE_HELPERS)
+ int fb_videomode_from_videomode(const struct videomode *vm,
+ 				struct fb_videomode *fbmode)
+ {
+--- a/drivers/video/videomode.c
++++ b/drivers/video/videomode.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/errno.h>
+ #include <linux/export.h>
++#include <linux/module.h>
+ #include <video/display_timing.h>
+ #include <video/videomode.h>
+ 
+@@ -42,3 +43,6 @@ int videomode_from_timings(const struct
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(videomode_from_timings);
++
++MODULE_DESCRIPTION("Display timing and videomode helpers");
++MODULE_LICENSE("GPL");
