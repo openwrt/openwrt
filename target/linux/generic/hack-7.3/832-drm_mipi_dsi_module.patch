@@ -1,0 +1,225 @@
+From 3fc7d6065665e12d6f1968c5e68ccd796234e862 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 28 Nov 2026 14:26:06 +0000
+Subject: [PATCH] drm: allow the MIPI DSI bus to be a module
+
+DRM_MIPI_DSI is a bool, so any DSI host or panel module selecting it
+builds the DSI bus into vmlinux. Make it a tristate with a module exit
+that unregisters the bus. drm_of_get_dsi_bus() moves next to the bus
+code, as it only wraps of_find_mipi_dsi_host_by_node() and would
+otherwise make drm.ko depend on the DSI module. The two panel drivers
+that only optionally speak DSI check for it with IS_REACHABLE(), so a
+built-in panel driver links with a modular DSI bus.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/Kconfig                       |  2 +-
+ drivers/gpu/drm/drm_mipi_dsi.c                | 58 +++++++++++++++++++
+ drivers/gpu/drm/drm_of.c                      | 52 -----------------
+ drivers/gpu/drm/panel/panel-simple.c          |  6 +-
+ drivers/gpu/drm/panel/panel-sitronix-st7701.c |  4 +-
+ 5 files changed, 64 insertions(+), 58 deletions(-)
+
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -39,7 +39,7 @@ config DRM_MIPI_DBI
+ 	select DRM_KMS_HELPER
+ 
+ config DRM_MIPI_DSI
+-	bool
++	tristate
+ 	depends on DRM
+ 
+ config DRM_VIDEOMODE_HELPERS
+--- a/drivers/gpu/drm/drm_mipi_dsi.c
++++ b/drivers/gpu/drm/drm_mipi_dsi.c
+@@ -30,11 +30,13 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
++#include <linux/of_graph.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/slab.h>
+ 
+ #include <drm/display/drm_dsc.h>
+ #include <drm/drm_mipi_dsi.h>
++#include <drm/drm_of.h>
+ #include <drm/drm_print.h>
+ 
+ #include <linux/media-bus-format.h>
+@@ -2070,12 +2072,68 @@ void mipi_dsi_driver_unregister(struct mipi_dsi_driver *drv)
+ }
+ EXPORT_SYMBOL(mipi_dsi_driver_unregister);
+ 
++#ifdef CONFIG_OF
++/**
++ * drm_of_get_dsi_bus - find the DSI bus for a given device
++ * @dev: parent device of display (SPI, I2C)
++ *
++ * Gets parent DSI bus for a DSI device controlled through a bus other
++ * than MIPI-DCS (SPI, I2C, etc.) using the Device Tree.
++ *
++ * This function assumes that the device's port@0 is the DSI input.
++ *
++ * Returns pointer to mipi_dsi_host if successful, -EINVAL if the
++ * request is unsupported, -EPROBE_DEFER if the DSI host is found but
++ * not available, or -ENODEV otherwise.
++ */
++struct mipi_dsi_host *drm_of_get_dsi_bus(struct device *dev)
++{
++	struct mipi_dsi_host *dsi_host;
++	struct device_node *endpoint, *dsi_host_node;
++
++	/*
++	 * Get first endpoint child from device.
++	 */
++	endpoint = of_graph_get_endpoint_by_regs(dev->of_node, 0, -1);
++	if (!endpoint)
++		return ERR_PTR(-ENODEV);
++
++	/*
++	 * Follow the first endpoint to get the DSI host node and then
++	 * release the endpoint since we no longer need it.
++	 */
++	dsi_host_node = of_graph_get_remote_port_parent(endpoint);
++	of_node_put(endpoint);
++	if (!dsi_host_node)
++		return ERR_PTR(-ENODEV);
++
++	/*
++	 * Get the DSI host from the DSI host node. If we get an error
++	 * or the return is null assume we're not ready to probe just
++	 * yet. Release the DSI host node since we're done with it.
++	 */
++	dsi_host = of_find_mipi_dsi_host_by_node(dsi_host_node);
++	of_node_put(dsi_host_node);
++	if (IS_ERR_OR_NULL(dsi_host))
++		return ERR_PTR(-EPROBE_DEFER);
++
++	return dsi_host;
++}
++EXPORT_SYMBOL_GPL(drm_of_get_dsi_bus);
++#endif /* CONFIG_OF */
++
+ static int __init mipi_dsi_bus_init(void)
+ {
+ 	return bus_register(&mipi_dsi_bus_type);
+ }
+ postcore_initcall(mipi_dsi_bus_init);
+ 
++static void __exit mipi_dsi_bus_exit(void)
++{
++	bus_unregister(&mipi_dsi_bus_type);
++}
++module_exit(mipi_dsi_bus_exit);
++
+ MODULE_AUTHOR("Andrzej Hajda <a.hajda@samsung.com>");
+ MODULE_DESCRIPTION("MIPI DSI Bus");
+ MODULE_LICENSE("GPL and additional rights");
+--- a/drivers/gpu/drm/drm_of.c
++++ b/drivers/gpu/drm/drm_of.c
+@@ -634,55 +634,3 @@ int drm_of_get_data_lanes_count_remote(const struct device_node *port,
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(drm_of_get_data_lanes_count_remote);
+-
+-#if IS_ENABLED(CONFIG_DRM_MIPI_DSI)
+-
+-/**
+- * drm_of_get_dsi_bus - find the DSI bus for a given device
+- * @dev: parent device of display (SPI, I2C)
+- *
+- * Gets parent DSI bus for a DSI device controlled through a bus other
+- * than MIPI-DCS (SPI, I2C, etc.) using the Device Tree.
+- *
+- * This function assumes that the device's port@0 is the DSI input.
+- *
+- * Returns pointer to mipi_dsi_host if successful, -EINVAL if the
+- * request is unsupported, -EPROBE_DEFER if the DSI host is found but
+- * not available, or -ENODEV otherwise.
+- */
+-struct mipi_dsi_host *drm_of_get_dsi_bus(struct device *dev)
+-{
+-	struct mipi_dsi_host *dsi_host;
+-	struct device_node *endpoint, *dsi_host_node;
+-
+-	/*
+-	 * Get first endpoint child from device.
+-	 */
+-	endpoint = of_graph_get_endpoint_by_regs(dev->of_node, 0, -1);
+-	if (!endpoint)
+-		return ERR_PTR(-ENODEV);
+-
+-	/*
+-	 * Follow the first endpoint to get the DSI host node and then
+-	 * release the endpoint since we no longer need it.
+-	 */
+-	dsi_host_node = of_graph_get_remote_port_parent(endpoint);
+-	of_node_put(endpoint);
+-	if (!dsi_host_node)
+-		return ERR_PTR(-ENODEV);
+-
+-	/*
+-	 * Get the DSI host from the DSI host node. If we get an error
+-	 * or the return is null assume we're not ready to probe just
+-	 * yet. Release the DSI host node since we're done with it.
+-	 */
+-	dsi_host = of_find_mipi_dsi_host_by_node(dsi_host_node);
+-	of_node_put(dsi_host_node);
+-	if (IS_ERR_OR_NULL(dsi_host))
+-		return ERR_PTR(-EPROBE_DEFER);
+-
+-	return dsi_host;
+-}
+-EXPORT_SYMBOL_GPL(drm_of_get_dsi_bus);
+-
+-#endif /* CONFIG_DRM_MIPI_DSI */
+--- a/drivers/gpu/drm/panel/panel-simple.c
++++ b/drivers/gpu/drm/panel/panel-simple.c
+@@ -576,7 +576,7 @@ static int panel_simple_override_nondefault_lvds_datamapping(struct device *dev,
+ 
+ static const struct panel_desc *panel_simple_get_desc(struct device *dev)
+ {
+-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI) &&
++	if (IS_REACHABLE(CONFIG_DRM_MIPI_DSI) &&
+ 	    dev_is_mipi_dsi(dev)) {
+ 		const struct panel_desc_dsi *dsi_desc;
+ 
+@@ -6599,7 +6599,7 @@ static int __init panel_simple_init(void)
+ 	if (err < 0)
+ 		return err;
+ 
+-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI)) {
++	if (IS_REACHABLE(CONFIG_DRM_MIPI_DSI)) {
+ 		err = mipi_dsi_driver_register(&panel_simple_dsi_driver);
+ 		if (err < 0)
+ 			goto err_did_platform_register;
+@@ -6616,7 +6616,7 @@ module_init(panel_simple_init);
+ 
+ static void __exit panel_simple_exit(void)
+ {
+-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI))
++	if (IS_REACHABLE(CONFIG_DRM_MIPI_DSI))
+ 		mipi_dsi_driver_unregister(&panel_simple_dsi_driver);
+ 
+ 	platform_driver_unregister(&panel_simple_platform_driver);
+--- a/drivers/gpu/drm/panel/panel-sitronix-st7701.c
++++ b/drivers/gpu/drm/panel/panel-sitronix-st7701.c
+@@ -1434,7 +1434,7 @@ static int __init st7701_driver_init(void)
+ 			return err;
+ 	}
+ 
+-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI)) {
++	if (IS_REACHABLE(CONFIG_DRM_MIPI_DSI)) {
+ 		err = mipi_dsi_driver_register(&st7701_dsi_driver);
+ 		if (err) {
+ 			if (IS_ENABLED(CONFIG_SPI))
+@@ -1449,7 +1449,7 @@ module_init(st7701_driver_init);
+ 
+ static void __exit st7701_driver_exit(void)
+ {
+-	if (IS_ENABLED(CONFIG_DRM_MIPI_DSI))
++	if (IS_REACHABLE(CONFIG_DRM_MIPI_DSI))
+ 		mipi_dsi_driver_unregister(&st7701_dsi_driver);
+ 
+ 	if (IS_ENABLED(CONFIG_SPI))
