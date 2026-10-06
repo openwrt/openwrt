@@ -82,8 +82,10 @@ define KernelPackage/crypto-blake2b
   TITLE:=Support for BLAKE2b cryptographic hash function (RFC 7693)
   DEPENDS:=+kmod-crypto-hash
   KCONFIG:=CONFIG_CRYPTO_BLAKE2B
-  FILES:=$(LINUX_DIR)/crypto/blake2b_generic.ko
-  AUTOLOAD:=$(call AutoLoad,09,blake2b_generic)
+  FILES:=$(LINUX_DIR)/crypto/blake2b_generic.ko@lt7.3 \
+	$(LINUX_DIR)/crypto/blake2b.ko@ge7.3 \
+	$(LINUX_DIR)/lib/crypto/libblake2b.ko@ge7.3
+  AUTOLOAD:=$(call AutoLoad,09,blake2b_generic@lt7.3 blake2b@ge7.3 libblake2b@ge7.3)
   $(call AddDepends/crypto)
 endef
 
@@ -189,9 +191,9 @@ endef
 
 define KernelPackage/crypto-ctr/aarch64-ce
   FILES+= \
-	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-cipher.ko \
+	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-cipher.ko@lt7.0 \
 	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-blk.ko
-  AUTOLOAD+=aes-ce-cipher aes-ce-blk
+  AUTOLOAD+=$(call version_filter,aes-ce-cipher@lt7.0) aes-ce-blk
 endef
 
 KernelPackage/crypto-ctr/qualcommax=$(KernelPackage/crypto-ctr/aarch64-ce)
@@ -298,6 +300,7 @@ $(eval $(call KernelPackage,crypto-essiv))
 
 define KernelPackage/crypto-fcrypt
   TITLE:=FCRYPT cipher CryptoAPI module
+  DEPENDS:=@LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_FCRYPT
   FILES:=$(LINUX_DIR)/crypto/fcrypt.ko
   AUTOLOAD:=$(call AutoLoad,09,fcrypt)
@@ -347,11 +350,11 @@ define KernelPackage/crypto-ghash
   TITLE:=GHASH digest CryptoAPI module
   DEPENDS:=+kmod-crypto-gf128 +kmod-crypto-hash
   KCONFIG:= \
-	CONFIG_CRYPTO_GHASH \
+	CONFIG_CRYPTO_GHASH@lt7.1 \
 	CONFIG_CRYPTO_GHASH_ARM_CE \
 	CONFIG_CRYPTO_GHASH_ARM64_CE
-  FILES:=$(LINUX_DIR)/crypto/ghash-generic.ko
-  AUTOLOAD:=$(call AutoLoad,09,ghash-generic)
+  FILES:=$(LINUX_DIR)/crypto/ghash-generic.ko@lt7.1
+  AUTOLOAD:=$(call AutoLoad,09,ghash-generic@lt7.1)
   $(call AddDepends/crypto)
 endef
 
@@ -605,9 +608,10 @@ define KernelPackage/crypto-krb5
 	CONFIG_CRYPTO_KRB5ENC \
 	CONFIG_CRYPTO_KRB5_SELFTESTS=n
   FILES:= \
+	$(LINUX_DIR)/crypto/camellia_generic.ko@ge7.3 \
 	$(LINUX_DIR)/crypto/krb5enc.ko \
 	$(LINUX_DIR)/crypto/krb5/krb5.ko
-  AUTOLOAD:=$(call AutoLoad,09,krb5enc krb5)
+  AUTOLOAD:=$(call AutoLoad,09,camellia_generic@ge7.3 krb5enc krb5)
   $(call AddDepends/crypto)
 endef
 
@@ -700,7 +704,7 @@ $(eval $(call KernelPackage,crypto-md5))
 
 define KernelPackage/crypto-michael-mic
   TITLE:=Michael MIC keyed digest CryptoAPI module
-  DEPENDS:=+kmod-crypto-hash
+  DEPENDS:=+kmod-crypto-hash @LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_MICHAEL_MIC
   FILES:=$(LINUX_DIR)/crypto/michael_mic.ko
   AUTOLOAD:=$(call AutoLoad,09,michael_mic)
@@ -723,7 +727,7 @@ $(eval $(call KernelPackage,crypto-null))
 
 define KernelPackage/crypto-pcbc
   TITLE:=Propagating Cipher Block Chaining CryptoAPI module
-  DEPENDS:=+kmod-crypto-manager
+  DEPENDS:=+kmod-crypto-manager @LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_PCBC
   FILES:=$(LINUX_DIR)/crypto/pcbc.ko
   AUTOLOAD:=$(call AutoLoad,09,pcbc)
@@ -741,8 +745,9 @@ define KernelPackage/crypto-rsa
   FILES:= \
 	$(LINUX_DIR)/lib/crypto/mpi/mpi.ko \
 	$(LINUX_DIR)/crypto/akcipher.ko \
+	$(LINUX_DIR)/crypto/sig.ko@ge7.3 \
 	$(LINUX_DIR)/crypto/rsa_generic.ko
-  AUTOLOAD:=$(call AutoLoad,10,rsa_generic)
+  AUTOLOAD:=$(call AutoLoad,10,sig@ge7.3 rsa_generic)
   $(call AddDepends/crypto)
 endef
 
@@ -766,9 +771,9 @@ define KernelPackage/crypto-rng
   DEPENDS:=+kmod-crypto-hash +kmod-crypto-hmac +kmod-crypto-sha512 +kmod-crypto-sha3
   KCONFIG:= \
 	CONFIG_CRYPTO_DRBG \
-	CONFIG_CRYPTO_DRBG_HMAC=y \
-	CONFIG_CRYPTO_DRBG_HASH=n \
-	CONFIG_CRYPTO_DRBG_MENU \
+	CONFIG_CRYPTO_DRBG_HMAC=y@lt7.2 \
+	CONFIG_CRYPTO_DRBG_HASH=n@lt7.2 \
+	CONFIG_CRYPTO_DRBG_MENU@lt7.2 \
 	CONFIG_CRYPTO_JITTERENTROPY \
 	CONFIG_CRYPTO_RNG2
   FILES:= \
@@ -826,8 +831,10 @@ define KernelPackage/crypto-sha3
   TITLE:=SHA3 digest CryptoAPI module
   DEPENDS:=+kmod-crypto-hash
   KCONFIG:= CONFIG_CRYPTO_SHA3
-  FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko
-  AUTOLOAD:=$(call AutoLoad,09,sha3_generic)
+  FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko@lt7.3 \
+	$(LINUX_DIR)/crypto/sha3.ko@ge7.3 \
+	$(LINUX_DIR)/lib/crypto/libsha3.ko@ge7.3
+  AUTOLOAD:=$(call AutoLoad,09,sha3_generic@lt7.3 sha3@ge7.3 libsha3@ge7.3)
   $(call AddDepends/crypto)
 endef
 
