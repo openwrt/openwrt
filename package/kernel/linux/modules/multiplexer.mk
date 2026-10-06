@@ -7,9 +7,10 @@ MENU_TITLE:=Multiplexer Support
 define KernelPackage/mux-core
   SUBMENU:=$(MENU_TITLE)
   TITLE:=Multiplexer Support
-  KCONFIG:=CONFIG_MULTIPLEXER
-  FILES:=$(LINUX_DIR)/drivers/mux/mux-core.ko
-  AUTOLOAD:=$(call AutoLoad,25,mux-core,1)
+  KCONFIG:=CONFIG_MULTIPLEXER@lt7.1 \
+	CONFIG_MUX_CORE=y@ge7.1
+  FILES:=$(LINUX_DIR)/drivers/mux/mux-core.ko@lt7.1
+  AUTOLOAD:=$(call AutoLoad,25,mux-core@lt7.1,1)
 endef
 
 define KernelPackage/mux-core/description
