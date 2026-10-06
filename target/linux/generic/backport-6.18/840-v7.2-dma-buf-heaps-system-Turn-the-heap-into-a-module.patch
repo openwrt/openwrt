@@ -1,0 +1,42 @@
+From fd55edff8a0abe1b198af9a4280bfb208b9d2ab7 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Mon, 27 Apr 2026 12:04:59 +0200
+Subject: [PATCH] dma-buf: heaps: system: Turn the heap into a module
+
+The system heap can be easily turned into a module by adding the usual
+MODULE_* macros, importing the proper namespaces and changing the
+Kconfig symbol to a tristate.
+
+This heap won't be able to unload though, since we're missing a lot of
+infrastructure to make it safe.
+
+Reviewed-by: T.J. Mercier <tjmercier@google.com>
+Acked-by: Andrew Davis <afd@ti.com>
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+Signed-off-by: Sumit Semwal <sumit.semwal@linaro.org>
+Link: https://patch.msgid.link/20260427-dma-buf-heaps-as-modules-v5-3-b6f5678feefc@kernel.org
+---
+ drivers/dma-buf/heaps/Kconfig       | 2 +-
+ drivers/dma-buf/heaps/system_heap.c | 5 +++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/dma-buf/heaps/Kconfig
++++ b/drivers/dma-buf/heaps/Kconfig
+@@ -1,5 +1,5 @@
+ config DMABUF_HEAPS_SYSTEM
+-	bool "DMA-BUF System Heap"
++	tristate "DMA-BUF System Heap"
+ 	depends on DMABUF_HEAPS
+ 	help
+ 	  Choose this option to enable the system dmabuf heap. The system heap
+--- a/drivers/dma-buf/heaps/system_heap.c
++++ b/drivers/dma-buf/heaps/system_heap.c
+@@ -426,3 +426,8 @@ static int __init system_heap_create(voi
+ 	return 0;
+ }
+ module_init(system_heap_create);
++
++MODULE_DESCRIPTION("DMA-BUF System Heap");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
++MODULE_IMPORT_NS("DMA_BUF_HEAP");
