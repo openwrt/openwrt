@@ -326,6 +326,14 @@ define Device/elecom_wrc-1167fs
 endef
 TARGET_DEVICES += elecom_wrc-1167fs
 
+define Device/freefa_ac1200m-u10
+  IMAGE_SIZE := 7872k
+  DEVICE_VENDOR := FREEFA
+  DEVICE_MODEL := AC1200M-U10
+  DEVICE_PACKAGES := kmod-mt76x2
+endef
+TARGET_DEVICES += freefa_ac1200m-u10
+
 define Device/glinet_gl-mt300n-v2
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := GL.iNet
