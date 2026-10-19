@@ -18,8 +18,16 @@
 /* The entries a family that routes through the PIE keeps for L3, from l3_first on */
 #define PIE_L3_RULES		512
 
+/* Fasttrack uses blocks 4..15 as VACL; blocks 0..3 retain priority for tc.
+ * Split its twelve blocks equally between IPv4 rows and IPv6 row pairs.
+ */
+#define RTL930X_PIE_FLOW_FIRST	(4 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW6_FIRST	(10 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
+
 struct pie_rule;
 struct otto_dsa_priv;
+struct seq_file;
 
 struct otto_pie_cfg {
 	int n_blocks;
@@ -48,5 +56,11 @@ int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_
 
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
+int otto_pie_930x_flow_init(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s,
+			  const struct pie_rule *pr);
+int otto_pie_930x_flow_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+void otto_pie_930x_flow_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
 #endif /* _OTTO_PIE_H */
