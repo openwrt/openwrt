@@ -1,0 +1,477 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Subject: [PATCH] hwmon: add Sensylink CTF2302 fan controller driver
+
+Driver for the Sensylink CTF2302 fan controller found in the Ubiquiti
+UniFi Cloud Gateway Fiber. The driver uses only the registers that the
+stock firmware's driver uses. The driver sets the chip up like the stock
+firmware does and exposes three temperatures, two fan speeds and the fan
+duty cycle (pwm1). The temperatures can be thermal zone sensors, and
+with "cooling-levels" in the device tree the fan is a cooling device.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Alex Rau <alex@retroduction.org>
+
+--- /dev/null
++++ b/drivers/hwmon/ctf2302.c
+@@ -0,0 +1,429 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Sensylink CTF2302 fan controller, as used on the Ubiquiti UniFi Cloud
++ * Gateway Fiber.
++ *
++ * All registers are big endian 16 bit words. The probe checks the chip ID
++ * (0x2302 in register 0xfd), then writes the same six registers as the
++ * stock firmware, in the stock firmware's order and with the stock values
++ * except the fan duty.
++ *
++ * Register 0x40 holds the fan duty cycle (0..255) in the high byte and a
++ * control field in the low byte. The stock driver keeps the control field
++ * at 0x6e, the low byte of the stock probe value 0x006e, and only changes
++ * the duty; with the control field at 0 the chip ignores the duty and runs
++ * the fan at full speed. The stock driver probes with duty 0, which stops
++ * the fan until the stock fan control sets a duty; this driver probes with
++ * duty 0x6e (110 of 255), so the fan turns until the thermal framework or
++ * user space sets the fan duty.
++ *
++ * Temperature and tachometer registers hold a 12 bit value in their upper
++ * bits: temperature = value / 16 - 64 degC, fan = 983040 / value RPM.
++ *
++ * The chip measures three temperatures: the chip's own die and two remote
++ * sensors (labelled CPU and PMIC by the stock firmware). With
++ * #thermal-sensor-cells = <1>, a device tree thermal zone can use each
++ * temperature as the zone's sensor (cell = channel).
++ *
++ * With "cooling-levels" in the device tree, the fan is also a cooling device:
++ * cooling state n sets the duty to cooling-levels[n]. When the driver is
++ * removed, the driver leaves the fan at full speed. At shutdown and reboot
++ * the driver sets half speed, which the chip keeps until a driver sets the
++ * duty again.
++ */
++
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/hwmon.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/thermal.h>
++
++#define CTF2302_REG_TEMP(ch)		(0x00 + (ch))
++#define CTF2302_REG_TACH(ch)		(0x05 + (ch))
++#define CTF2302_REG_CONV_RATE		0x0d
++#define CTF2302_REG_CH_DIS		0x0e
++#define CTF2302_REG_CONFIG1		0x10
++#define CTF2302_REG_CONFIG2		0x11
++#define CTF2302_REG_FAN_SPIN_TIME	0x17
++#define CTF2302_REG_FAN_DCY_CTRL	0x40
++#define CTF2302_REG_CHIP_ID		0xfd
++
++#define CTF2302_CHIP_ID			0x2302
++
++/* Control field in the low byte of register 0x40 */
++#define CTF2302_DCY_CTRL		0x6e
++
++struct ctf2302_data {
++	struct i2c_client *client;
++	u32 *cooling_levels;	/* fan duty per cooling state */
++	unsigned int num_levels;
++	/*
++	 * Last cooling state set. cur_state reads 0 while the duty is still
++	 * the probe value; the thermal core sets the state at the first
++	 * update of a zone that uses the fan.
++	 */
++	unsigned long cur_state;
++};
++
++struct ctf2302_init_reg {
++	u8 reg;
++	u16 val;
++};
++
++/* Order and values of the stock firmware, except the fan duty */
++static const struct ctf2302_init_reg ctf2302_init[] = {
++	{ CTF2302_REG_CH_DIS,		0x2000 },
++	{ CTF2302_REG_CONV_RATE,	0x5000 },
++	{ CTF2302_REG_CONFIG2,		0x5511 },
++	{ CTF2302_REG_FAN_DCY_CTRL,	0x6e00 | CTF2302_DCY_CTRL },
++	{ CTF2302_REG_FAN_SPIN_TIME,	0x4488 },
++	{ CTF2302_REG_CONFIG1,		0x0404 },
++};
++
++static const char * const ctf2302_temp_label[] = { "Local", "CPU", "PMIC" };
++
++/*
++ * Read a temperature or tachometer register. The 12 bit value sits in the
++ * upper bits of the big endian word. Returns the 12 bit value or a negative
++ * error code.
++ */
++static int ctf2302_read_12bit(struct i2c_client *client, u8 reg)
++{
++	int ret = i2c_smbus_read_word_swapped(client, reg);
++
++	if (ret < 0)
++		return ret;
++
++	return ret >> 4;
++}
++
++/*
++ * Set the fan duty cycle (0..255). The write covers the whole register 0x40:
++ * the duty in the high byte, the fixed control field in the low byte. No
++ * read-modify-write is needed, so a duty change is one SMBus transfer.
++ */
++static int ctf2302_set_duty(struct ctf2302_data *data, u8 duty)
++{
++	return i2c_smbus_write_word_swapped(data->client,
++					    CTF2302_REG_FAN_DCY_CTRL,
++					    (duty << 8) | CTF2302_DCY_CTRL);
++}
++
++/*
++ * The hwmon core calls this function once for every attribute listed in
++ * ctf2302_info and creates the sysfs file with the returned mode: 0444 =
++ * readable by everyone, 0644 = root can also write (pwm1, written through
++ * ctf2302_write()). Returning 0 creates no file.
++ */
++static umode_t ctf2302_is_visible(const void *data,
++				  enum hwmon_sensor_types type,
++				  u32 attr, int channel)
++{
++	switch (type) {
++	case hwmon_temp:
++		if (attr == hwmon_temp_input || attr == hwmon_temp_label)
++			return 0444;
++		break;
++	case hwmon_fan:
++		if (attr == hwmon_fan_input)
++			return 0444;
++		break;
++	case hwmon_pwm:
++		if (attr == hwmon_pwm_input)
++			return 0644;
++		break;
++	default:
++		break;
++	}
++
++	return 0;
++}
++
++/*
++ * hwmon read: temperature in millidegrees Celsius, fan speed in RPM (0 for
++ * the tachometer values 0 and 0xfff), pwm1 as the duty cycle from the high
++ * byte of register 0x40.
++ */
++static int ctf2302_read(struct device *dev, enum hwmon_sensor_types type,
++			u32 attr, int channel, long *val)
++{
++	struct ctf2302_data *data = dev_get_drvdata(dev);
++	int ret;
++
++	switch (type) {
++	case hwmon_temp:
++		if (attr != hwmon_temp_input)
++			return -EOPNOTSUPP;
++		ret = ctf2302_read_12bit(data->client, CTF2302_REG_TEMP(channel));
++		if (ret < 0)
++			return ret;
++		*val = ret * 1000L / 16 - 64000;
++		return 0;
++	case hwmon_fan:
++		if (attr != hwmon_fan_input)
++			return -EOPNOTSUPP;
++		ret = ctf2302_read_12bit(data->client, CTF2302_REG_TACH(channel));
++		if (ret < 0)
++			return ret;
++		*val = (ret == 0 || ret == 0xfff) ? 0 : 983040L / ret;
++		return 0;
++	case hwmon_pwm:
++		if (attr != hwmon_pwm_input)
++			return -EOPNOTSUPP;
++		ret = i2c_smbus_read_word_swapped(data->client,
++						  CTF2302_REG_FAN_DCY_CTRL);
++		if (ret < 0)
++			return ret;
++		*val = (ret >> 8) & 0xff;
++		return 0;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++/* hwmon read of temp1_label .. temp3_label */
++static int ctf2302_read_string(struct device *dev,
++			       enum hwmon_sensor_types type, u32 attr,
++			       int channel, const char **str)
++{
++	if (type != hwmon_temp || attr != hwmon_temp_label)
++		return -EOPNOTSUPP;
++
++	*str = ctf2302_temp_label[channel];
++	return 0;
++}
++
++/* hwmon write of pwm1: values outside 0..255 are clamped */
++static int ctf2302_write(struct device *dev, enum hwmon_sensor_types type,
++			 u32 attr, int channel, long val)
++{
++	struct ctf2302_data *data = dev_get_drvdata(dev);
++
++	if (type != hwmon_pwm || attr != hwmon_pwm_input)
++		return -EOPNOTSUPP;
++
++	return ctf2302_set_duty(data, clamp_val(val, 0, 255));
++}
++
++static const struct hwmon_ops ctf2302_hwmon_ops = {
++	.is_visible = ctf2302_is_visible,
++	.read = ctf2302_read,
++	.read_string = ctf2302_read_string,
++	.write = ctf2302_write,
++};
++
++static const struct hwmon_channel_info * const ctf2302_info[] = {
++	HWMON_CHANNEL_INFO(chip, HWMON_C_REGISTER_TZ),
++	HWMON_CHANNEL_INFO(temp,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
++	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT, HWMON_F_INPUT),
++	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT),
++	NULL
++};
++
++static const struct hwmon_chip_info ctf2302_chip_info = {
++	.ops = &ctf2302_hwmon_ops,
++	.info = ctf2302_info,
++};
++
++/* Highest cooling state: the number of cooling levels minus one */
++static int ctf2302_get_max_state(struct thermal_cooling_device *cdev,
++				 unsigned long *state)
++{
++	struct ctf2302_data *data = cdev->devdata;
++
++	*state = data->num_levels - 1;
++	return 0;
++}
++
++/* Cooling state last set through ctf2302_set_cur_state() */
++static int ctf2302_get_cur_state(struct thermal_cooling_device *cdev,
++				 unsigned long *state)
++{
++	struct ctf2302_data *data = cdev->devdata;
++
++	*state = data->cur_state;
++	return 0;
++}
++
++/* Set the fan duty to cooling-levels[state] and store the state */
++static int ctf2302_set_cur_state(struct thermal_cooling_device *cdev,
++				 unsigned long state)
++{
++	struct ctf2302_data *data = cdev->devdata;
++	int ret;
++
++	if (state >= data->num_levels)
++		return -EINVAL;
++
++	ret = ctf2302_set_duty(data, data->cooling_levels[state]);
++	if (ret)
++		return ret;
++
++	data->cur_state = state;
++	return 0;
++}
++
++static const struct thermal_cooling_device_ops ctf2302_cooling_ops = {
++	.get_max_state = ctf2302_get_max_state,
++	.get_cur_state = ctf2302_get_cur_state,
++	.set_cur_state = ctf2302_set_cur_state,
++};
++
++/*
++ * Read "cooling-levels" from the device tree and check that each level is a
++ * duty of at most 255. Without the property, or without CONFIG_THERMAL,
++ * num_levels stays 0 and the probe registers no cooling device.
++ */
++static int ctf2302_read_cooling_levels(struct device *dev,
++				       struct ctf2302_data *data)
++{
++	struct device_node *np = dev->of_node;
++	int i, n, ret;
++
++	if (!IS_ENABLED(CONFIG_THERMAL) ||
++	    !of_property_present(np, "cooling-levels"))
++		return 0;
++
++	n = of_property_count_u32_elems(np, "cooling-levels");
++	if (n <= 0)
++		return dev_err_probe(dev, -EINVAL, "invalid cooling-levels\n");
++
++	data->cooling_levels = devm_kcalloc(dev, n, sizeof(u32), GFP_KERNEL);
++	if (!data->cooling_levels)
++		return -ENOMEM;
++
++	ret = of_property_read_u32_array(np, "cooling-levels",
++					 data->cooling_levels, n);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < n; i++) {
++		if (data->cooling_levels[i] > 255)
++			return dev_err_probe(dev, -EINVAL,
++					     "cooling level %u exceeds 255\n",
++					     data->cooling_levels[i]);
++	}
++
++	data->num_levels = n;
++	return 0;
++}
++
++/*
++ * devm action at driver removal, and on a probe error after the chip set
++ * up: full speed, because after removal no driver controls the fan.
++ */
++static void ctf2302_full_speed(void *data)
++{
++	ctf2302_set_duty(data, 255);
++}
++
++/*
++ * At shutdown and reboot: half speed. The chip keeps the duty through the
++ * reboot, until the driver of the next boot sets the duty again.
++ */
++static void ctf2302_shutdown(struct i2c_client *client)
++{
++	ctf2302_set_duty(i2c_get_clientdata(client), 128);
++}
++
++/*
++ * Check the adapter, the device tree and the chip ID, set the chip up like
++ * the stock firmware, then register the hwmon device and, with
++ * "cooling-levels", the cooling device.
++ */
++static int ctf2302_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct thermal_cooling_device *cdev;
++	struct ctf2302_data *data;
++	struct device *hwmon_dev;
++	unsigned int i;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter,
++				     I2C_FUNC_SMBUS_WORD_DATA))
++		return dev_err_probe(dev, -ENODEV,
++				     "adapter lacks SMBus word access\n");
++
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	data->client = client;
++	i2c_set_clientdata(client, data);
++
++	/* Check the device tree before the first write to the chip */
++	ret = ctf2302_read_cooling_levels(dev, data);
++	if (ret)
++		return ret;
++
++	/* The stock firmware waits 50 ms before the first access. */
++	msleep(50);
++
++	ret = i2c_smbus_read_word_swapped(client, CTF2302_REG_CHIP_ID);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "chip ID read failed\n");
++	if (ret != CTF2302_CHIP_ID)
++		return dev_err_probe(dev, -ENODEV, "unknown chip ID 0x%04x\n",
++				     ret);
++
++	for (i = 0; i < ARRAY_SIZE(ctf2302_init); i++) {
++		ret = i2c_smbus_write_word_swapped(client, ctf2302_init[i].reg,
++						   ctf2302_init[i].val);
++		if (ret < 0)
++			return dev_err_probe(dev, ret,
++					     "write to reg 0x%02x failed\n",
++					     ctf2302_init[i].reg);
++	}
++
++	ret = devm_add_action_or_reset(dev, ctf2302_full_speed, data);
++	if (ret)
++		return ret;
++
++	hwmon_dev = devm_hwmon_device_register_with_info(dev, client->name,
++							 data,
++							 &ctf2302_chip_info,
++							 NULL);
++	if (IS_ERR(hwmon_dev))
++		return dev_err_probe(dev, PTR_ERR(hwmon_dev),
++				     "hwmon registration failed\n");
++
++	if (!data->num_levels)
++		return 0;
++
++	cdev = devm_thermal_of_cooling_device_register(dev, dev->of_node,
++						       "ctf2302", data,
++						       &ctf2302_cooling_ops);
++	return PTR_ERR_OR_ZERO(cdev);
++}
++
++static const struct i2c_device_id ctf2302_id[] = {
++	{ "ctf2302" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, ctf2302_id);
++
++static const struct of_device_id ctf2302_of_match[] = {
++	{ .compatible = "sensylink,ctf2302" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ctf2302_of_match);
++
++static struct i2c_driver ctf2302_driver = {
++	.driver = {
++		.name = "ctf2302",
++		.of_match_table = ctf2302_of_match,
++	},
++	.probe = ctf2302_probe,
++	.shutdown = ctf2302_shutdown,
++	.id_table = ctf2302_id,
++};
++module_i2c_driver(ctf2302_driver);
++
++MODULE_DESCRIPTION("Sensylink CTF2302 fan controller driver");
++MODULE_LICENSE("GPL");
+--- a/drivers/hwmon/Kconfig
++++ b/drivers/hwmon/Kconfig
+@@ -538,6 +538,18 @@ config SENSORS_CROS_EC
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called cros_ec_hwmon.
+ 
++config SENSORS_CTF2302
++	tristate "Sensylink CTF2302 fan controller"
++	depends on I2C
++	depends on THERMAL || THERMAL=n
++	help
++	  If you say yes here you get support for the Sensylink CTF2302
++	  fan controller with three temperature inputs and two tachometer
++	  inputs, as found in the Ubiquiti UniFi Cloud Gateway Fiber.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called ctf2302.
++
+ config SENSORS_DRIVETEMP
+ 	tristate "Hard disk drives with temperature sensors"
+ 	depends on SCSI && ATA
+--- a/drivers/hwmon/Makefile
++++ b/drivers/hwmon/Makefile
+@@ -65,6 +65,7 @@ obj-$(CONFIG_SENSORS_CORETEMP)	+= corete
+ obj-$(CONFIG_SENSORS_CORSAIR_CPRO) += corsair-cpro.o
+ obj-$(CONFIG_SENSORS_CORSAIR_PSU) += corsair-psu.o
+ obj-$(CONFIG_SENSORS_CROS_EC)	+= cros_ec_hwmon.o
++obj-$(CONFIG_SENSORS_CTF2302)	+= ctf2302.o
+ obj-$(CONFIG_SENSORS_DA9052_ADC)+= da9052-hwmon.o
+ obj-$(CONFIG_SENSORS_DA9055)+= da9055-hwmon.o
+ obj-$(CONFIG_SENSORS_DELL_SMM)	+= dell-smm-hwmon.o
