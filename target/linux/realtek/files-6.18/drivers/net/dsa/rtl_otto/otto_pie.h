@@ -54,8 +54,23 @@ int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_r
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 
+struct otto_pie_tc_block {
+	u16 used;
+	u8 phase;
+	u8 templates[2];
+	bool lookup;
+	bool reserved;
+};
+
+struct otto_pie_tc_status {
+	struct otto_pie_tc_block blocks[16];
+	bool flow_reserved;
+	bool flow_failed;
+};
+
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
+void otto_pie_930x_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 int otto_pie_930x_flow_init(struct otto_dsa_priv *priv);
 int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv);
 int otto_pie_930x_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s,
