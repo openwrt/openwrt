@@ -21,7 +21,7 @@ Fixes: 1d3bb996481e ("Device tree aware EMAC driver")
 
 --- a/drivers/net/ethernet/ibm/emac/core.c
 +++ b/drivers/net/ethernet/ibm/emac/core.c
-@@ -250,7 +250,7 @@ static void emac_rx_enable(struct emac_i
+@@ -248,7 +248,7 @@ static void emac_rx_enable(struct emac_i
  		if (unlikely(!(r & EMAC_MR0_RXI))) {
  			/* Wait if previous async disable is still in progress */
  			int n = dev->stop_timeout;
