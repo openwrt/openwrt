@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:46:49 +0800
+Subject: [PATCH] dt-bindings: gpio: gpio-mmio: Allow gpio-ranges
+
+On BCMBCA SoCs, whose GPIOs are described by brcm,bcm6345-gpio nodes, a
+pin has to be switched to the GPIO function in the pin controller before
+it can be used as a GPIO. Allow gpio-ranges, to describe which pins of
+the pin controller the GPIOs are.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ Documentation/devicetree/bindings/gpio/gpio-mmio.yaml | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/Documentation/devicetree/bindings/gpio/gpio-mmio.yaml
++++ b/Documentation/devicetree/bindings/gpio/gpio-mmio.yaml
+@@ -31,6 +31,8 @@ properties:
+ 
+   gpio-controller: true
+ 
++  gpio-ranges: true
++
+   little-endian: true
+ 
+   power-domains:

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] gpio: mmio: request pins from pinctrl
+
+On BCMBCA SoCs pins have to be switched to the GPIO function in the pin
+controller before they can be used as GPIOs. Let the generic MMIO GPIO
+controllers request and free their pins through the pin controller, as
+most GPIO drivers do. This does nothing for controllers without pin
+ranges ("gpio-ranges" in DT).
+
+GPIO_GENERIC_PINCTRL_BACKEND is not used, as it also sets the direction
+through the pin controller. That may sleep, while these GPIOs can be used
+in atomic context.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+--- a/drivers/gpio/gpio-mmio.c
++++ b/drivers/gpio/gpio-mmio.c
+@@ -807,6 +807,9 @@ static int bgpio_pdev_probe(struct platf
+ 	if (err)
+ 		return err;
+ 
++	gen_gc->gc.request = gpiochip_generic_request;
++	gen_gc->gc.free = gpiochip_generic_free;
++
+ 	err = device_property_read_string(dev, "label", &label);
+ 	if (!err)
+ 		gen_gc->gc.label = label;
