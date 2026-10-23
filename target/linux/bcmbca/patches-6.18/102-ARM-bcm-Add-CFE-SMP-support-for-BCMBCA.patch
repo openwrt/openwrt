@@ -1,6 +1,6 @@
-From 78aba8300f5eda51e11e399d1008165ba71e08ef Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linus Walleij <linusw@kernel.org>
-Date: Mon, 12 Oct 2026 00:24:45 +0200
+Date: Thu, 5 Nov 2026 14:24:47 +0100
 Subject: [PATCH] ARM: bcm: Add CFE SMP support for BCMBCA
 
 The XG6846B CFE bootloader powers up CPU1 and leaves it in a holding pen
@@ -25,8 +25,13 @@ mapping conditional. The generic ARM startup code retains PSCI priority.
 Suggested-by: William Zhang <william.zhang@broadcom.com>
 Reviewed-by: William Zhang <william.zhang@broadcom.com>
 Signed-off-by: Linus Walleij <linusw@kernel.org>
-
+Link: https://lore.kernel.org/r/20261105-genexis-xg6846-smp-v7-3-rc1-v5-2-4103df2588d3@kernel.org
+Signed-off-by: Florian Fainelli <florian.fainelli@broadcom.com>
 ---
+ arch/arm/mach-bcm/Makefile       |  2 +-
+ arch/arm/mach-bcm/board_bcmbca.c | 56 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+), 1 deletion(-)
+
 --- a/arch/arm/mach-bcm/Makefile
 +++ b/arch/arm/mach-bcm/Makefile
 @@ -58,6 +58,6 @@ endif
