@@ -47,6 +47,13 @@ bcmbca_check_layout() {
 }
 
 platform_check_image() {
+	case "$(board_name)" in
+	asus,rt-ax55)
+		bcmbca_slot_check_image "$@"
+		return
+		;;
+	esac
+
 	[ "$(board_name)" = "genexis,xg6846b" ] || return 1
 	bcmbca_check_layout "$(nand_find_ubi image)" || {
 		echo "Unsupported flash layout: install the OpenWrt factory image through CFE first."
@@ -86,6 +93,13 @@ bcmbca_upgrade() {
 }
 
 platform_do_upgrade() {
+	case "$(board_name)" in
+	asus,rt-ax55)
+		bcmbca_slot_upgrade "$1"
+		return
+		;;
+	esac
+
 	if ! bcmbca_upgrade "$1"; then
 		echo "Upgrade failed. Keep power on; opening a recovery shell on the serial console."
 		# Never automatically reboot with an incomplete CFE RAM volume.

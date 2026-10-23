@@ -3,6 +3,10 @@
 board_config_update
 
 case "$(board_name)" in
+asus,rt-ax55)
+	ucidef_set_led_netdev "wan" "WAN" "blue:wan" "wan" "link tx rx"
+	ucidef_set_led_netdev "lan" "LAN" "blue:lan" "br-lan" "link tx rx"
+	;;
 genexis,xg6846b)
 	ucidef_set_led_default "power" "POWER" "red:power" "1"
 	ucidef_set_led_netdev "ext_1000" "EXT 1000" "green:ext" "wan" "link_1000 tx rx"
