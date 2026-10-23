@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] ARM: dts: bcm47622: Add gpio-ranges
+
+The GPIOs are the pins of the pin controller with the same numbers. Add
+gpio-ranges to the GPIO banks, so that requesting a GPIO muxes its pin.
+
+Not in the mainline series: there, the GPIO banks would never probe
+without the pinctrl driver.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -191,6 +191,7 @@
+ 			reg-names = "dirout", "dat";
+ 			gpio-controller;
+ 			#gpio-cells = <2>;
++			gpio-ranges = <&pinctrl 0 0 32>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -201,6 +202,7 @@
+ 			reg-names = "dirout", "dat";
+ 			gpio-controller;
+ 			#gpio-cells = <2>;
++			gpio-ranges = <&pinctrl 0 32 32>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -211,6 +213,7 @@
+ 			reg-names = "dirout", "dat";
+ 			gpio-controller;
+ 			#gpio-cells = <2>;
++			gpio-ranges = <&pinctrl 0 64 32>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -221,6 +224,7 @@
+ 			reg-names = "dirout", "dat";
+ 			gpio-controller;
+ 			#gpio-cells = <2>;
++			gpio-ranges = <&pinctrl 0 96 12>;
+ 			ngpios = <12>;
+ 			status = "disabled";
+ 		};
