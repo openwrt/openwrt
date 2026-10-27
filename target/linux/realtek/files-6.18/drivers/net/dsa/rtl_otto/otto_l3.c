@@ -1526,6 +1526,19 @@ static int otto_l3_alloc_egress_intf(struct otto_l3_ctrl *ctrl, u64 mac, int vla
 	int free_mac = -1, err;
 	u64 m;
 
+	/* A family with no egress interface table has none to hand out, and
+	 * every caller already copes with not getting one. The RTL838x and
+	 * RTL839x are in that position: they route with the source MAC of the
+	 * device and a PIE rule, with nothing an index could name. Neither
+	 * reaches this today, because otto_l3_fib_add_v4() and _v6() only ask
+	 * under cfg->set_router_mac and otto_l3_flow_nexthop_get() only under
+	 * cfg->set_nexthop, which neither sets, and the source MAC sync skips a
+	 * route whose interface id stayed negative. Say so rather than depend
+	 * on that staying true.
+	 */
+	if (!ctrl->cfg->set_egress_intf)
+		return -EOPNOTSUPP;
+
 	mutex_lock(ctrl->lock);
 	for (int i = 0; i < MAX_SMACS; i++) {
 		/* A source MAC that cannot be read is neither free nor a match */
