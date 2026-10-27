@@ -3120,8 +3120,12 @@ static int otto_l3_fib_check_v4(struct otto_l3_ctrl *ctrl,
  * default route gets none, since its row would match every destination; what
  * nothing else matches reaches the CPU through the catch-all row, or on
  * RTL839x as a frame addressed to the switch.
+ *
+ * @failed is for a route the hardware was asked to carry and could not: it
+ * still traps, and reports the failure alongside the trap.
  */
-static void otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifier_info *info)
+static void otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifier_info *info,
+				bool failed)
 {
 	struct otto_l3_route *route;
 	struct in6_addr gw;
@@ -3160,7 +3164,7 @@ static void otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_noti
 		return;
 	}
 
-	otto_l3_fib4_flags_set(ctrl, route, false, true, false);
+	otto_l3_fib4_flags_set(ctrl, route, false, true, failed);
 }
 
 static void otto_l3_route_trap_new(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
@@ -3203,7 +3207,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 			route->replaced = true;
 			otto_l3_route_teardown(ctrl, route);
 		}
-		otto_l3_fib_trap_v4(ctrl, info);
+		otto_l3_fib_trap_v4(ctrl, info, false);
 		return 0;
 	}
 
@@ -3242,7 +3246,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	if (port < 0) {
 		dev_dbg(ctrl->dev, "no switch port under %s, trapping instead\n",
 			ndev->name);
-		otto_l3_fib_trap_v4(ctrl, info);
+		otto_l3_fib_trap_v4(ctrl, info, false);
 		return -ENODEV;
 	}
 
@@ -3323,10 +3327,16 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 
 out_free_rmac:
 out_free_rt:
+	/* The destination is left without an entry of its own, and the table
+	 * answers with the lowest matching row, so a shorter prefix already in
+	 * hardware would pick these packets up and forward them to its own
+	 * gateway. Give the destination a row that traps instead, which is what
+	 * every other route the hardware cannot carry gets.
+	 */
 	otto_l3_route_put_intf(ctrl, route);
 	otto_l3_switch_mac_put(ctrl, route->switch_mac_id);
 	otto_l3_route_free(ctrl, route);
-	otto_l3_fib4_info_failed(info);
+	otto_l3_fib_trap_v4(ctrl, info, true);
 	return 0;
 }
 
@@ -3724,7 +3734,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	struct net_device *ndev;
 	const struct in6_addr *gw;
 	bool dropped = false;
-	int vlan, port;
+	int vlan, port, err;
 
 	/* The kernel joins the subnet-router anycast address of every prefix
 	 * shorter than a /127 and names its route RTN_ANYCAST, so that one is
@@ -3842,11 +3852,21 @@ not_offloaded:
 	return 0;
 
 out_failed:
+	/* As on the IPv4 side: with no entry of its own the destination is
+	 * answered by whatever shorter prefix sits above it, so it gets a
+	 * trapping row rather than nothing.
+	 */
 	if (route)
 		otto_l3_route_teardown(ctrl, route);
-	fib6_info_hw_flags_set(&init_net, rt, false, false, true);
 
-	return -ENOSPC;
+	err = otto_l3_fib_trap_v6(ctrl, rt, members);
+
+	/* The trap helper reports nothing. The offload did fail, and the route
+	 * traps only if the helper could place its row.
+	 */
+	fib6_info_hw_flags_set(&init_net, rt, false, !err, true);
+
+	return err;
 }
 
 static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notifier_info *info,
