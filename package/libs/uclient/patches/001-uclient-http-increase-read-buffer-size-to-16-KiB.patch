@@ -1,0 +1,58 @@
+From 23cfbb7414aa5c9d87af23ab3daf3f5f0c56a956 Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Sat, 12 Dec 2026 22:11:38 +0100
+Subject: uclient-http: increase read buffer size to 16 KiB
+
+The HTTP header parser only looks at the first ustream read buffer, so
+a header line must fit into a single buffer, with one byte to spare for
+the look-ahead that detects folded header lines. The libubox default
+read buffer is 4 KiB. When a longer header line is received the buffer
+fills up, reading stops and the request hangs until the timeout
+triggers.
+
+github.com currently sends a Content-Security-Policy header of 4424
+bytes, so all downloads from github.com fail with:
+  Connection error: Connection timed out
+
+Use a 16 KiB read buffer for HTTP and HTTPS connections.
+
+Assisted-by: LLM
+Link: https://github.com/openwrt/uclient/pull/30
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ uclient-http.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/uclient-http.c
++++ b/uclient-http.c
+@@ -34,6 +34,14 @@
+ #include "uclient-utils.h"
+ #include "uclient-backend.h"
+ 
++/*
++ * The header parser only looks at the first ustream read buffer, so every
++ * response header line has to fit into a single buffer. The libubox default
++ * of 4 KiB is too small, e.g. github.com sends a Content-Security-Policy
++ * header line of more than 4 KiB.
++ */
++#define UCLIENT_HTTP_READ_BUF_LEN	(16 * 1024)
++
+ enum auth_type {
+ 	AUTH_TYPE_UNKNOWN,
+ 	AUTH_TYPE_NONE,
+@@ -933,6 +941,7 @@ static int uclient_setup_http(struct ucl
+ 	uh->ssl = false;
+ 
+ 	us->string_data = true;
++	us->r.buffer_len = UCLIENT_HTTP_READ_BUF_LEN;
+ 	us->notify_state = uclient_notify_state;
+ 	us->notify_read = uclient_notify_read;
+ 	us->notify_write = uclient_notify_write;
+@@ -1019,6 +1028,7 @@ static int uclient_setup_https(struct uc
+ 		return UCLIENT_ERROR_CONNECT;
+ 
+ 	us->string_data = true;
++	us->r.buffer_len = UCLIENT_HTTP_READ_BUF_LEN;
+ 	us->notify_state = uclient_ssl_notify_state;
+ 	us->notify_read = uclient_ssl_notify_read;
+ 	us->notify_write = uclient_ssl_notify_write;
