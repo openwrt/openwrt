@@ -1849,6 +1849,73 @@ static void otto_l3_fib4_trap_report(struct otto_l3_ctrl *ctrl, struct otto_l3_r
 	otto_l3_fib4_flags_set(ctrl, r, false, in_hw, !in_hw);
 }
 
+/* Put a route into whichever table will take it: a free slot in the exact
+ * match table while its bucket has room, a prefix row otherwise. Whether the
+ * route belongs in hardware at all is otto_l3_route_install()'s question, not
+ * this one's.
+ */
+static int otto_l3_route_place_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
+	int slot, err;
+
+	if (r->is_host_route) {
+		slot = ctrl->cfg->find_slot(ctrl, r, true);
+		if (slot == -ENOENT)
+			slot = ctrl->cfg->find_slot(ctrl, r, false);
+		if (slot >= 0) {
+			dev_dbg(ctrl->dev, "Got slot for route: %d\n", slot);
+			return ctrl->cfg->host_route_write(ctrl, slot, r);
+		}
+
+		/* A bucket that could not be read is an error to report, not a
+		 * full one to route around
+		 */
+		if (slot != -ENOSPC)
+			return slot;
+
+		/* The exact match table holds six entries per hash bucket and
+		 * the hash is a fold of the destination, so a seventh address
+		 * landing on one bucket has nowhere to go there. The prefix
+		 * table matches a full length address as well as any other, it
+		 * just costs a row, so place it there rather than leave the
+		 * route in software. Once it has one it stops being a host
+		 * route in every sense except which pool its id came from -
+		 * not before, or a route that found neither a slot nor a row
+		 * would never look in the exact match table again.
+		 *
+		 * It stays there for as long as it lives, even once a slot in
+		 * its bucket frees up again. Nothing is wrong with the route
+		 * while it does - the prefix table matches it exactly - it
+		 * just costs a row that the exact match table could have held.
+		 * Migrating it back would mean watching every host route
+		 * teardown for a bucket that someone else overflowed, to save
+		 * a row in a table that has 512 of them; the trade did not
+		 * look worth the moving parts. The consequence is that which
+		 * table an address ends up in depends on the order routes
+		 * arrived in, so do not read it as a property of the address.
+		 */
+		dev_dbg(ctrl->dev, "hash bucket full for %pI4, taking a prefix row instead\n",
+			&r->dst_ip);
+	}
+
+	if (r->row < 0) {
+		r->row = otto_l3_route_place(ctrl, r);
+		r->row_reserved = r->row >= FIRST_PREFIX_ROW;
+	}
+	if (r->row < 0) {
+		dev_err(ctrl->dev, "no row for prefix route %s\n",
+			otto_l3_route_dst(r, dst, sizeof(dst)));
+		return -ENOSPC;
+	}
+
+	r->is_host_route = false;
+	err = ctrl->cfg->route_write(ctrl, r->row, r);
+	if (!err)
+		r->row_reserved = false;
+	return err;
+}
+
 /* The host table holds one entry per address, and the local table is looked up
  * before main: while an address is the switch's own, the entry is the local
  * route's, and a host route from main for that address keeps out of it.
@@ -1915,24 +1982,34 @@ static bool otto_l3_host_shadowed(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
  * prefix table has a row of its own, and writing a slot for it too would leave
  * one route in both tables, with only the row maintained and only the slot
  * looked at.
+ *
+ * The entry it was kept out of may be gone by the time it is offered: the
+ * bucket can have filled with other addresses while the route sat in software.
+ * It is placed rather than written, so that it takes a prefix row in that case
+ * instead of staying out of hardware for the rest of its life.
  */
 static void otto_l3_host_unshadow(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
+	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
 	struct otto_l3_route *q;
-	int slot;
+	int err;
 
 	list_for_each_entry(q, &ctrl->routes_list, list) {
 		if (q == r || q->tb_id == RT_TABLE_LOCAL || !q->attr.valid ||
 		    !q->is_host_route || !otto_l3_same_dst(q, r))
 			continue;
 
-		slot = ctrl->cfg->find_slot(ctrl, q, false);
-		if (slot >= 0) {
-			ctrl->cfg->host_route_write(ctrl, slot, q);
-			q->hw_forward = q->attr.action == ROUTE_ACT_FORWARD;
-			otto_l3_fib4_flags_set(ctrl, q, q->attr.action == ROUTE_ACT_FORWARD,
-					       q->attr.action != ROUTE_ACT_FORWARD, false);
+		err = otto_l3_route_place_hw(ctrl, q);
+		if (err) {
+			dev_err(ctrl->dev, "%s has the address to itself but could not be placed: %d\n",
+				otto_l3_route_dst(q, dst, sizeof(dst)), err);
+			otto_l3_fib4_flags_set(ctrl, q, false, false, true);
+			return;
 		}
+
+		q->hw_forward = q->attr.action == ROUTE_ACT_FORWARD;
+		otto_l3_fib4_flags_set(ctrl, q, q->attr.action == ROUTE_ACT_FORWARD,
+				       q->attr.action != ROUTE_ACT_FORWARD, false);
 		return;
 	}
 }
@@ -1999,70 +2076,13 @@ static bool otto_l3_row_frozen(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
  */
 static int otto_l3_route_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
-	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
-	int slot, err;
-
 	if (otto_l3_host_shadowed(ctrl, r)) {
 		dev_dbg(ctrl->dev, "%pI4 is an address of the switch, its entry stays\n",
 			&r->dst_ip);
 		return 0;
 	}
 
-	if (r->is_host_route) {
-		slot = ctrl->cfg->find_slot(ctrl, r, true);
-		if (slot == -ENOENT)
-			slot = ctrl->cfg->find_slot(ctrl, r, false);
-		if (slot >= 0) {
-			dev_dbg(ctrl->dev, "Got slot for route: %d\n", slot);
-			return ctrl->cfg->host_route_write(ctrl, slot, r);
-		}
-
-		/* A bucket that could not be read is an error to report, not a
-		 * full one to route around
-		 */
-		if (slot != -ENOSPC)
-			return slot;
-
-		/* The exact match table holds six entries per hash bucket and
-		 * the hash is a fold of the destination, so a seventh address
-		 * landing on one bucket has nowhere to go there. The prefix
-		 * table matches a full length address as well as any other, it
-		 * just costs a row, so place it there rather than leave the
-		 * route in software. Once it has one it stops being a host
-		 * route in every sense except which pool its id came from -
-		 * not before, or a route that found neither a slot nor a row
-		 * would never look in the exact match table again.
-		 *
-		 * It stays there for as long as it lives, even once a slot in
-		 * its bucket frees up again. Nothing is wrong with the route
-		 * while it does - the prefix table matches it exactly - it
-		 * just costs a row that the exact match table could have held.
-		 * Migrating it back would mean watching every host route
-		 * teardown for a bucket that someone else overflowed, to save
-		 * a row in a table that has 512 of them; the trade did not
-		 * look worth the moving parts. The consequence is that which
-		 * table an address ends up in depends on the order routes
-		 * arrived in, so do not read it as a property of the address.
-		 */
-		dev_dbg(ctrl->dev, "hash bucket full for %pI4, taking a prefix row instead\n",
-			&r->dst_ip);
-	}
-
-	if (r->row < 0) {
-		r->row = otto_l3_route_place(ctrl, r);
-		r->row_reserved = r->row >= FIRST_PREFIX_ROW;
-	}
-	if (r->row < 0) {
-		dev_err(ctrl->dev, "no row for prefix route %s\n",
-			otto_l3_route_dst(r, dst, sizeof(dst)));
-		return -ENOSPC;
-	}
-
-	r->is_host_route = false;
-	err = ctrl->cfg->route_write(ctrl, r->row, r);
-	if (!err)
-		r->row_reserved = false;
-	return err;
+	return otto_l3_route_place_hw(ctrl, r);
 }
 
 /* Writes what a route now says where it already is */
