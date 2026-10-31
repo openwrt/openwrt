@@ -1,0 +1,39 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Sat, 31 Oct 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mt76: mt7915: disable the IRQ tasklet before the DMA cleanup
+
+mt7915_stop_hardware() disables the IRQ tasklet only after
+mt7915_dma_cleanup(), which detaches the WED device. With an active WED
+the tasklet reads and masks the interrupts through the ops of that
+device, and the detach clears the whole struct. A tasklet that runs on
+another CPU during the detach can thus use the device while it is being
+cleared.
+
+Disable the tasklet first. The MCU is already shut down at this point and
+nothing in the DMA cleanup waits for the tasklet.
+
+Fixes: f68d67623dec ("mt76: mt7915: add Wireless Ethernet Dispatch support")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1281,8 +1281,17 @@ static void mt7915_stop_hardware(struct
+ 	}
+ 	mt7915_mcu_exit(dev);
+ 	mt76_connac2_tx_token_put(&dev->mt76);
+-	mt7915_dma_cleanup(dev);
++	/* the tasklet uses the WED device that the DMA cleanup detaches */
++	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++	/*
++	 * One left scheduled would outlive the device, and the tx NAPI schedules
++	 * it.  The DMA cleanup disables that NAPI itself.
++	 */
++	napi_disable(&dev->mt76.tx_napi);
++	tasklet_kill(&dev->mt76.irq_tasklet);
+ 	tasklet_disable(&dev->mt76.irq_tasklet);
++	napi_enable(&dev->mt76.tx_napi);
++	mt7915_dma_cleanup(dev);
+ 
+ 	if (is_mt798x(&dev->mt76))
+ 		mt7986_wmac_disable(dev);
