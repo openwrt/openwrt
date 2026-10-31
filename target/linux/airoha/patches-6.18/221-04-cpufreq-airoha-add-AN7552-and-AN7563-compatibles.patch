@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Fri, 18 Dec 2026 12:00:00 +0100
+Subject: [PATCH] cpufreq: airoha: add the AN7552 and AN7563 compatibles
+
+The power domain driver knows airoha,an7552-cpufreq since 221-03, but the
+cpufreq driver only matches airoha,an7583 and airoha,en7581 on the root
+node.  On an AN7552/AN7563 board cpufreq-dt-platdev therefore creates a
+plain cpufreq-dt device: the CPUs are never attached to the "perf" power
+domain, every OPP change is accepted and none reaches the firmware, and
+the CPU stays at the boot clock.  Match the two SoCs like the other two
+and keep them off the cpufreq-dt-platdev list.
+
+Reported by paulojjj on the Xiaomi BE5000.
+
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/drivers/cpufreq/airoha-cpufreq.c
++++ b/drivers/cpufreq/airoha-cpufreq.c
+@@ -108,6 +108,8 @@ static struct platform_driver airoha_cpu
+ };
+ 
+ static const struct of_device_id airoha_cpufreq_match_list[] __initconst = {
++	{ .compatible = "airoha,an7552" },
++	{ .compatible = "airoha,an7563" },
+ 	{ .compatible = "airoha,an7583" },
+ 	{ .compatible = "airoha,en7581" },
+ 	{},
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -104,6 +104,8 @@ static const struct of_device_id allowli
+  * platforms using "operating-points-v2" property.
+  */
+ static const struct of_device_id blocklist[] __initconst = {
++	{ .compatible = "airoha,an7552", },
++	{ .compatible = "airoha,an7563", },
+ 	{ .compatible = "airoha,an7583", },
+ 	{ .compatible = "airoha,en7581", },
+ 
