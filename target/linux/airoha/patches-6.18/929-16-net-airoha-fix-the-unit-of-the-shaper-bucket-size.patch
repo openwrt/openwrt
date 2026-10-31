@@ -1,0 +1,86 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] net: airoha: fix the unit of the shaper bucket size
+
+The bucket size of a meter is 1024 << shift bytes, or 16 << shift packets
+(qdma_dev_trtcm_cfg_init() and biSearchGetBucketSizeShift() of the vendor
+driver), but the shift was computed as if the unit was one byte: the
+smallest bucket was 4 MiB and an HTB quantum of 200000 gave 128 MiB, which
+passed unshaped after an idle period.
+
+Use the real unit, and never less than one tick of tokens plus
+MIN_TOKEN_SIZE: with a smaller bucket the meter does not reach its rate.
+
+The xPON channel shaper takes at least 4 ms of its rate as the bucket.  That
+value is a choice made here, not one of the vendor driver.
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3468,6 +3468,21 @@ static int airoha_qdma_set_rl_config(str
+ 					val);
+ }
+ 
++/*
++ * The bucket holds unit << shift bytes or packets.  It has to take what one
++ * tick adds, @tokens, or the meter never reaches its rate.
++ */
++static u32 airoha_qdma_bucket_shift(u32 size, u32 tokens, bool pkt_mode)
++{
++	u32 unit = pkt_mode ? TRTCM_BUCKET_PKT_UNIT : TRTCM_BUCKET_BYTE_UNIT;
++
++	/* on top of what the last frame left over */
++	size = max(size, tokens + (pkt_mode ? 1 : MIN_TOKEN_SIZE));
++
++	return min_t(u32, order_base_2(DIV_ROUND_UP(size, unit)),
++		     MAX_TOKEN_SIZE_OFFSET);
++}
++
+ static int airoha_qdma_set_rl_token_bucket(struct airoha_qdma *qdma,
+ 					   int queue_id, u32 rate_val,
+ 					   u32 bucket_size)
+@@ -3502,10 +3517,8 @@ static int airoha_qdma_set_rl_token_buck
+ 	if (err)
+ 		return err;
+ 
+-	val = bucket_size;
+-	if (!(config & TRTCM_PKT_MODE))
+-		val = max_t(u32, val, MIN_TOKEN_SIZE);
+-	val = min_t(u32, __fls(val), MAX_TOKEN_SIZE_OFFSET);
++	val = airoha_qdma_bucket_shift(bucket_size, rate_val / unit,
++				       config & TRTCM_PKT_MODE);
+ 
+ 	return airoha_qdma_set_rl_param(qdma, queue_id, REG_INGRESS_TRTCM_CFG,
+ 					TRTCM_BUCKETSIZE_SHIFT_MODE, val);
+@@ -3643,8 +3656,8 @@ static int airoha_qdma_set_trtcm_token_b
+ 	if (err)
+ 		return err;
+ 
+-	val = max_t(u32, bucket_size, MIN_TOKEN_SIZE);
+-	val = min_t(u32, __fls(val), MAX_TOKEN_SIZE_OFFSET);
++	val = airoha_qdma_bucket_shift(bucket_size, rate_val / unit,
++				       config & TRTCM_PKT_MODE);
+ 
+ 	return airoha_qdma_set_trtcm_param(qdma, channel, addr,
+ 					   TRTCM_BUCKETSIZE_SHIFT_MODE,
+@@ -5399,6 +5412,12 @@ static int __airoha_xpon_set_chan_rate(u
+ 	struct net_device *netdev;
+ 	int ret = -ENODEV;
+ 
++	/*
++	 * A T-CONT sends when the OLT grants it, not when it has tokens: keep
++	 * 4 ms of them (rate is kbit/s), or the pauses cost bandwidth.
++	 */
++	bucket = max(bucket, rate / 2);
++
+ 	netdev = airoha_xpon_client_netdev();
+ 	if (netdev)
+ 		ret = airoha_qdma_set_tx_rate_limit(netdev, ch, rate, bucket);
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -188,6 +188,8 @@ enum trtcm_param {
+ 
+ #define MIN_TOKEN_SIZE				4096
+ #define MAX_TOKEN_SIZE_OFFSET			17
++#define TRTCM_BUCKET_BYTE_UNIT			1024
++#define TRTCM_BUCKET_PKT_UNIT			16
+ #define TRTCM_TOKEN_RATE_MASK			GENMASK(23, 6)
+ #define TRTCM_TOKEN_RATE_FRACTION_MASK		GENMASK(5, 0)
+ 

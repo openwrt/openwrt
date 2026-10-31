@@ -1,0 +1,31 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] net: airoha: do not report a lastused from before the boot
+
+The template of a flow direction that never reached the bind rate keeps a
+zero timestamp, so its idle time is the age of the PPE timer.  On 32-bit
+jiffies - idle * HZ wraps once the initial 5 minutes are over, and
+flow_offload_work_stats() takes the maximum of both directions as u64: the
+wrapped value wins over the one of the bound direction and the flow expires
+at the next gc run.  A one-way UDP flow was unbound every few seconds.
+
+Leave lastused at 0 then, which the flowtable ignores.
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1863,8 +1863,15 @@ static int airoha_ppe_flow_offload_stats
+ 	if (!e)
+ 		return -ENOENT;
+ 
++	/*
++	 * A direction that has never been bound has no timestamp and looks idle
++	 * since the boot.  With 32 bit jiffies, which start 5 minutes before
++	 * their wrap, that is a huge lastused: the flowtable takes the later one
++	 * of the two directions and would expire a flow that is running.
++	 */
+ 	idle = airoha_ppe_entry_idle_time(eth->ppe, e);
+-	f->stats.lastused = jiffies - idle * HZ;
++	if ((u64)idle * HZ <= jiffies)
++		f->stats.lastused = jiffies - idle * HZ;
+ 
+ 	if (e->hash != 0xffff) {
+ 		struct airoha_foe_stats64 stats = {};

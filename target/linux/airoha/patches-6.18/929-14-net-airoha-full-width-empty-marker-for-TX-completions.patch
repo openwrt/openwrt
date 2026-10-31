@@ -1,0 +1,31 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] net: airoha: use a full-width empty marker for TX completions
+
+A completion carries the ring and descriptor index, 0x000000ff is
+descriptor 255 of ring 0.  Compare with the all-ones word the queue is
+initialized with.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1441,17 +1441,18 @@ static int airoha_qdma_tx_napi_poll(stru
+ 	irq_queued = FIELD_GET(IRQ_ENTRY_LEN_MASK, status);
+ 
+ 	while (irq_queued > 0 && done < budget) {
+-		u32 qid, val = irq_q->q[head];
++		u32 qid, val = READ_ONCE(irq_q->q[head]);
+ 		struct airoha_qdma_desc *desc;
+ 		struct airoha_queue_entry *e;
+ 		struct airoha_queue *q;
+ 		u32 index, desc_ctrl;
+ 		struct sk_buff *skb;
+ 
+-		if (val == 0xff)
++		/* a plain 0xff is descriptor 255 of tx ring 0 */
++		if (val == U32_MAX)
+ 			break;
+ 
+-		irq_q->q[head] = 0xff; /* mark as done */
++		WRITE_ONCE(irq_q->q[head], U32_MAX); /* mark as done */
+ 		head = (head + 1) % irq_q->size;
+ 		irq_queued--;
+ 		done++;

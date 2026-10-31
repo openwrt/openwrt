@@ -1,0 +1,32 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] net: airoha: bind a flow again after its hw entry was unbound
+
+The stats poll copies ib1 of the hw entry into the flow template.  After
+a FIN or after the entry was unbound the template keeps that state and the
+flow never binds again.  An unbound entry also has another ib1 layout, so
+the TTL, PPPoE and VLAN bits of the template would come from the packet
+counter.
+
+Copy only the timestamp, and only from a bound entry.
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1430,7 +1430,17 @@ static void airoha_ppe_foe_flow_entry_up
+ 		goto unlock;
+ 	}
+ 
+-	e->data.ib1 = hwe.ib1;
++	/*
++	 * Only the timestamp of a bound entry goes back into the template.
++	 * An unbound entry has another ib1 layout (a packet count where TTL,
++	 * PPPoE and VLAN bits are), and a template that keeps the state of a
++	 * finished or unbound entry never binds again.
++	 */
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1) ==
++	    AIROHA_FOE_STATE_BIND) {
++		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
++		e->data.ib1 |= hwe.ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
++	}
+ unlock:
+ 	spin_unlock_bh(&ppe_lock);
+ }

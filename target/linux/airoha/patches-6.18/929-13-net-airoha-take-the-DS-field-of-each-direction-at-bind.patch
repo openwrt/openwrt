@@ -1,0 +1,180 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] net: airoha: take the DS field of each direction at bind time
+
+The flowtable learnt the DSCP of both directions from the one packet that
+created the flow, so the reply was remarked and queued by the DSCP of the
+original direction.  Read it from the frame that binds each direction and
+pick the queue, and for xPON upstream the GEM port and T-CONT, from it.
+
+Replaces the flowtable DSCP patch (915-01), which also remarked packets on
+the software path.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -561,6 +561,12 @@ struct airoha_flow_table_entry {
+ 	bool stale;
+ 	/* upstream flow to the xPON client (GEM port and T-CONT in the entry) */
+ 	bool xpon;
++	/* what the GEM port and T-CONT were picked from, to pick them again
++	 * with the DS field of the direction when the flow binds
++	 */
++	struct net_device *xpon_dev;
++	u32 skprio;
++	u16 uni_vid;
+ 
+ 	/* Must be last --ends in a flexible-array member. */
+ 	struct airoha_foe_entry data;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -4,7 +4,10 @@
+  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
+  */
+ 
++#include <linux/if_pppox.h>
++#include <linux/if_vlan.h>
+ #include <linux/ip.h>
++#include <linux/ppp_defs.h>
+ #include <linux/ipv6.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -1257,6 +1260,102 @@ airoha_ppe_foe_commit_subflow_entry(stru
+ 	return 0;
+ }
+ 
++/*
++ * The flow rule carries no DS field: each direction reaches the bind rate on
++ * a frame of its own, take it from there.  The MAC header is pulled on the
++ * Ethernet rx path and still in front of skb->data on the WED one.
++ */
++static int airoha_ppe_dsfield(const struct sk_buff *skb)
++{
++	int i, offset = skb_mac_offset(skb) + ETH_HLEN;
++	__be16 proto = eth_hdr(skb)->h_proto;
++	u8 ip[2];
++
++	for (i = 0; i < 2 && eth_type_vlan(proto); i++) {
++		struct vlan_hdr vlan;
++
++		if (skb_copy_bits(skb, offset, &vlan, sizeof(vlan)))
++			return -EINVAL;
++		proto = vlan.h_vlan_encapsulated_proto;
++		offset += VLAN_HLEN;
++	}
++
++	if (proto == htons(ETH_P_PPP_SES)) {
++		__be16 ppp;
++
++		offset += PPPOE_SES_HLEN;
++		if (skb_copy_bits(skb, offset - sizeof(ppp), &ppp, sizeof(ppp)))
++			return -EINVAL;
++		if (ppp == htons(PPP_IP))
++			proto = htons(ETH_P_IP);
++		else if (ppp == htons(PPP_IPV6))
++			proto = htons(ETH_P_IPV6);
++	}
++
++	if (skb_copy_bits(skb, offset, ip, sizeof(ip)))
++		return -EINVAL;
++	if (proto == htons(ETH_P_IP) && ip[0] >> 4 == 4)
++		return ip[1];
++	if (proto == htons(ETH_P_IPV6) && ip[0] >> 4 == 6)
++		return (u8)((ip[0] << 4) | (ip[1] >> 4));
++
++	return -EINVAL;
++}
++
++/* Put the DS field, and the queue that follows from it, into the template */
++static bool airoha_ppe_foe_set_qos(struct airoha_flow_table_entry *e,
++				   const struct sk_buff *skb)
++{
++	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
++	bool ipv4 = type < PPE_PKT_TYPE_IPV6_ROUTE_3T;
++	struct airoha_foe_mac_info_common *l2;
++	int dsfield = airoha_ppe_dsfield(skb);
++	u32 *ib2, *data;
++
++	if (type == PPE_PKT_TYPE_BRIDGE)
++		return true;
++
++	if (dsfield < 0)
++		return false;
++
++	if (ipv4) {
++		ib2 = &e->data.ipv4.ib2;
++		data = &e->data.ipv4.data;
++		l2 = &e->data.ipv4.l2.common;
++	} else {
++		ib2 = &e->data.ipv6.ib2;
++		data = &e->data.ipv6.data;
++		l2 = &e->data.ipv6.l2;
++	}
++
++	if (e->xpon) {
++		struct airoha_xpon_ppe_us us;
++		struct airoha_gdm_dev *xdev;
++
++		xdev = airoha_xpon_ppe_upstream(e->xpon_dev, e->uni_vid,
++						dsfield, ipv4, e->skprio, &us);
++		if (IS_ERR_OR_NULL(xdev) || !!e->uni_vid != !!us.vid)
++			return false;
++
++		u32p_replace_bits(data, us.channel, AIROHA_FOE_CHANNEL);
++		u32p_replace_bits(data, us.queue, AIROHA_FOE_QID);
++		u32p_replace_bits(ib2, us.channel, AIROHA_FOE_IB2_NBQ);
++		if (us.vid)
++			l2->vlan1 = us.vid | (us.pcp << VLAN_PRIO_SHIFT);
++		l2->etype = us.gem_port;
++	} else if (FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2) !=
++		   FE_PSE_PORT_CDM4) {
++		/* Wi-Fi entries keep their ring and station metadata */
++		u32p_replace_bits(data,
++				  rt_tos2priority(dsfield) %
++				  AIROHA_NUM_QOS_QUEUES,
++				  AIROHA_FOE_QID);
++	}
++	u32p_replace_bits(ib2, dsfield, AIROHA_FOE_IB2_DSCP);
++
++	return true;
++}
++
+ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+ 					struct sk_buff *skb,
+ 					u32 hash, bool rx_wlan)
+@@ -1292,6 +1391,9 @@ static void airoha_ppe_foe_insert_entry(
+ 		if (!airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
+ 
++		if (!airoha_ppe_foe_set_qos(e, skb))
++			continue;
++
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
+ 		commit_done = true;
+ 		e->hash = hash;
+@@ -1466,6 +1568,7 @@ static int airoha_ppe_flow_offload_repla
+ 	int err, i, offload_type, wed_idx = -1;
+ 	u16 addr_type = 0;
+ 	u32 skprio = 0;
++	u16 uni_vid;
+ 	bool xpon = false;
+ 
+ 	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
+@@ -1577,6 +1680,9 @@ static int airoha_ppe_flow_offload_repla
+ 	    !is_valid_ether_addr(data.eth.h_dest))
+ 		return -EINVAL;
+ 
++	/* prepare rewrites the VLAN to the one that leaves on the fibre */
++	uni_vid = data.vlan.num ? data.vlan.hdr[0].id : 0;
++
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield, &wed_idx,
+ 					   &xpon, skprio);
+@@ -1664,6 +1770,9 @@ static int airoha_ppe_flow_offload_repla
+ 	e->wed = wed_idx >= 0;
+ 	e->wed_idx = max(wed_idx, 0);
+ 	e->xpon = xpon;
++	e->xpon_dev = xpon ? odev : NULL;
++	e->uni_vid = uni_vid;
++	e->skprio = skprio;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+ 
+ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
