@@ -4,6 +4,13 @@
 
 include /lib/upgrade
 
+# Stop upgraded (PID 1) feeding the watchdog before any reboot, here or
+# in a target's upgrade script, so that a stalled reboot is reset
+reboot() {
+	kill -HUP 1 2>/dev/null
+	command reboot "$@"
+}
+
 v "Performing system upgrade..."
 if type 'platform_do_upgrade' >/dev/null 2>/dev/null; then
 	platform_do_upgrade "$IMAGE"
