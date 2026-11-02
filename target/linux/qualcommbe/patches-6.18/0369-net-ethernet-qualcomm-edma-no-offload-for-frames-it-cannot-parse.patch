@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Wed, 9 Dec 2026 10:00:00 +0100
+Subject: [PATCH] net: ethernet: qualcomm: edma: no checksum offload for frames
+ it cannot parse
+
+The EDMA Tx descriptor carries only flags for IP and L4 checksum offload
+and TSO; it has no checksum start or offset field. Frames with a DSA
+switch tag between the source address and the ethertype leave the EDMA
+with a wrong checksum.
+
+DSA user ports copy the conduit's vlan_features once, in
+dsa_user_setup_tagger(). edma_port_open() sets the features, so the user
+ports inherit checksum and segmentation offload only if the conduit was
+opened before the switch probed. Then the router's own TCP and UDP
+through the switch fail, while ICMP and forwarded traffic still work.
+
+Clear checksum and GSO offload in edma_port_feature_check() for frames
+whose network header is not right after the Ethernet header or behind
+one VLAN tag, so the stack does both in software. This follows
+Documentation/networking/dsa/dsa.rst, which asks a conduit that cannot
+honour csum_start and csum_offset to fall back to software checksums
+when the IP header is not where the hardware expects it.
+
+Tested on the UniFi Cloud Gateway Fiber (IPQ9574, RTL8372N switch,
+RTL8_4 tag), with the switch driver unbound and bound again so that the
+user ports had offload:
+- Without this patch, SSH, DNS, HTTP and a 300 MB TCP transfer from the
+  router failed, and they passed after "ethtool -K eth0 tx off".
+- With this patch they passed with offload on.
+- Untagged WAN upload to an iperf3 server: 9.3 Gbit/s with offload,
+  2.8 Gbit/s with "ethtool -K sfp1 tx off".
+- TCP over one VLAN tag between sfp2 and a switch port: no checksum
+  errors with hardware offload, 2.66 Gbit/s with offload and
+  1.82 Gbit/s without.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Alex Rau <alex@retroduction.org>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c
+@@ -5,6 +5,7 @@
+ /* EDMA port initialization, configuration and netdevice ops handling */
+ 
+ #include <linux/etherdevice.h>
++#include <linux/if_vlan.h>
+ #include <linux/net.h>
+ #include <linux/netdevice.h>
+ #include <linux/of_net.h>
+@@ -177,11 +178,28 @@ static int edma_port_change_mtu(struct n
+ 	return ppe_port_set_maxframe(port_priv->ppe_port, mtu);
+ }
+ 
+-static netdev_features_t edma_port_feature_check(__maybe_unused struct sk_buff *skb,
++/* The Tx descriptor has no checksum start or offset: the EDMA finds the IP
++ * and L4 headers by parsing the frame, right after the Ethernet header or
++ * behind one VLAN tag. Anything else in front of the IP header, such as a
++ * DSA switch tag, would leave the frame with a wrong checksum, so let the
++ * stack checksum and segment such frames in software.
++ */
++static netdev_features_t edma_port_feature_check(struct sk_buff *skb,
+ 						 __maybe_unused struct net_device *netdev,
+ 						 netdev_features_t features)
+ {
+-	return features;
++	int offset;
++
++	if (skb->ip_summed != CHECKSUM_PARTIAL)
++		return features;
++
++	offset = skb_network_offset(skb);
++	if (offset == ETH_HLEN ||
++	    (offset == ETH_HLEN + VLAN_HLEN &&
++	     eth_type_vlan(eth_hdr(skb)->h_proto)))
++		return features;
++
++	return features & ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
+ }
+ 
+ static netdev_tx_t edma_port_xmit(struct sk_buff *skb,
