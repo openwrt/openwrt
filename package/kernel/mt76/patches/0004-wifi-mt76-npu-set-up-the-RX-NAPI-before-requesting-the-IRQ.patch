@@ -1,0 +1,45 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Sat, 31 Oct 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mt76: npu: set up the RX NAPI before requesting the IRQ
+
+mt76_npu_rx_queue_init() requests the NPU RX interrupt before it adds
+the NAPI instance that the interrupt handler schedules. The NPU keeps
+running across a driver reload, so its interrupt can already be pending
+when it is requested. The handler then schedules a NAPI instance without
+a poll function, and net_rx_action() jumps to address 0.
+
+This was seen when reloading mt7915e on an Airoha AN7552 with
+out-of-tree NPU support for that driver. The function is shared with
+mt7996, which has the same ordering.
+
+Add, fill and enable the NAPI first and request the interrupt last. If
+the request fails, mt7996_dma_init() already disables and deletes every
+RX NAPI that was added.
+
+Fixes: 7fb554b1b623 ("wifi: mt76: Introduce the NPU generic layer")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/npu.c
++++ b/npu.c
+@@ -322,14 +322,15 @@ int mt76_npu_rx_queue_init(struct mt76_d
+ 		goto out;
+ 	}
+ 
+-	err = devm_request_irq(dev->dev, irq, mt76_npu_irq_handler,
+-			       IRQF_SHARED, name, q);
+-	if (err)
+-		goto out;
+-
++	/* The interrupt can already be pending when it is requested, and
++	 * the handler schedules the NAPI right away.
++	 */
+ 	netif_napi_add(dev->napi_dev, &dev->napi[qid], mt76_npu_rx_poll);
+ 	mt76_npu_fill_rx_queue(dev, q);
+ 	napi_enable(&dev->napi[qid]);
++
++	err = devm_request_irq(dev->dev, irq, mt76_npu_irq_handler,
++			       IRQF_SHARED, name, q);
+ out:
+ 	mutex_unlock(&dev->mutex);
+ 
