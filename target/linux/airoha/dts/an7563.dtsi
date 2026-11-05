@@ -5,7 +5,7 @@
  * AN7563 and AN7552 are the same die (SCU HIR 0xf); the vendor SDK only
  * tells them apart by the package id the preloader leaves in SCU 0x284
  * (0/1/2 = AN7552 CT/ST/FT, 3/4 = AN7563 CT/PT).  AN7552 adds the xPON
- * MAC/PHY, which is not described here yet.
+ * MAC/PHY; the nodes are here, disabled, and are enabled by the board.
  *
  * AN7563 boots a dual Cortex-A53 cluster in 32-bit AArch32 mode, but
  * its chip-SCU and SCU register windows match the EN7581 layout (the
@@ -422,10 +422,9 @@
 
 		/*
 		 * PON SerDes used as an Ethernet WAN (HSGMII/2500base-x, SFP).
-		 * For GPON the same SerDes is driven by the xPON MAC instead
-		 * (not described here yet); the two overlap on
-		 * 0x1faf3000-0x1faf4fff, so a board uses one or the other,
-		 * never both.
+		 * For GPON the same SerDes is driven by &xpon instead,
+		 * and the two nodes overlap on 0x1faf3000-0x1faf4fff: a board
+		 * enables one or the other, never both.
 		 *
 		 * Addresses: en7552.dtsi xpon_xsgmii (PCS 0x1fa80a00/0x168,
 		 * AN 0x1fa80000/0x64, rate adaption 0x1fa86000/0x3ff) and
@@ -714,6 +713,54 @@
 			airoha,usb2-monitor-clk-sel = <0>;
 
 			#phy-cells = <1>;
+			status = "disabled";
+		};
+
+		/*
+		 * xPON: the GPON MAC and the PON SerDes PHY in one device,
+		 * driven by the an7552-gpon module (compatible
+		 * "airoha,an7552-gpon").  One node because there is no
+		 * layering between them any more: the MAC holds a pointer to
+		 * the PHY and drives it directly.
+		 *
+		 *   gpon  0x1fb64000/0x3e8   GPON MAC
+		 *                   (en7552.dtsi xpon_mac; ecnt_xpon.c:58).
+		 *                   The EPON block next to it (0x1fb66000)
+		 *                   is not used: the driver is GPON only.
+		 *                   The SDK builds this die with
+		 *                   TCSUPPORT_CPU_AN7552 and the
+		 *                   gpon_mac_reg_c_header_en7521.h layout.
+		 *
+		 *   csr   0x1faf0000/0x2000   digital PHY CSR
+		 *                   (en7552.dtsi pon_phy; phy_reg.h
+		 *                   REG_BASE_1..5)
+		 *   ana   0x1faf3000/0x1000   SerDes analog
+		 *                   (pon_hsgmii_ana_csr_c_header.h)
+		 *   pma   0x1faf4000/0x1000   SerDes digital
+		 *                   (pon_hsgmii_dig_csr_c_header.h)
+		 *
+		 * The vendor pon_phy node also lists 0x1fa2ff24
+		 * (PON_PHY_FPGA_RG_TX_OFF), an FPGA-only register that is not
+		 * mapped here.  The csr window overlaps &pon_pcs: enable one
+		 * of the two.
+		 */
+		xpon: xpon@1fb64000 {
+			compatible = "airoha,an7552-gpon";
+			reg = <0x1fb64000 0x3e8>,
+			      <0x1faf0000 0x2000>,
+			      <0x1faf3000 0x1000>,
+			      <0x1faf4000 0x1000>;
+			reg-names = "gpon", "csr", "ana", "pma";
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "mac", "dying-gasp", "phy";
+			resets = <&scu EN7581_XPON_MAC_RST>,
+				<&scu EN7581_XPON_PHY_RST>;
+			reset-names = "mac", "phy";
+			airoha,scu = <&scu>;
+			airoha,chip-scu = <&chip_scu>;
+			ethernet = <&gdm2>;
 			status = "disabled";
 		};
 	};
