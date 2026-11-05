@@ -38,8 +38,8 @@ define Device/tplink_xx530v-v2
 
   # Recovery kernel: loaded into RAM from the U-Boot prompt, so it needs no
   # tag and must not collide with the decompressed kernel at 0x80088000.
-  # "tftpboot 0x86000000 <image>; bootm 0x86000000" (0x841c0000-0x841fffff is
-  # reserved for pstore on this SoC).
+  # "tftpboot 0x86000000 <image>; bootm 0x86000000" (0x84000000-0x85800000 is
+  # reserved for the NPU and pstore on this SoC).
   KERNEL_INITRAMFS := kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
 
