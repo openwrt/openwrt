@@ -6,7 +6,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ltq-dsl-base
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_FLAGS:=nonshared
 
@@ -17,7 +17,7 @@ define Package/ltq-dsl-base
   CATEGORY:=Network
   TITLE:=DSL related files for Intel/Lantiq DSL Chipsets
   URL:=https://openwrt.org/
-  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx) +jshn
+  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx||TARGET_ipq806x) +jshn
 endef
 
 define Package/ltq-dsl-base/description
