@@ -8,9 +8,9 @@ zyxel_get_rootfs() {
 
 	if read -r cmdline < /proc/cmdline; then
 		case "$cmdline" in
-			*root=*)
-				rootfsdev="${cmdline##*root=}"
-				rootfsdev="${rootfsdev%% *}"
+		*root=*)
+			rootfsdev="${cmdline##*root=}"
+			rootfsdev="${rootfsdev%% *}"
 			;;
 		esac
 
@@ -43,15 +43,15 @@ zyxel_do_upgrade() {
 		[ -z "$rootfs" ] && echo "Upgrade failed: rootfs partition not found!" && return 1
 
 		case "$rootfs" in
-			"/dev/mmcblk0p5") # "rootfs"
-				kernel=$(find_mmc_part "kernel")
+		"/dev/mmcblk0p5") # "rootfs"
+			kernel=$(find_mmc_part "kernel")
 			;;
-			"/dev/mmcblk0p8") # "rootfs_1"
-				kernel=$(find_mmc_part "kernel_1")
+		"/dev/mmcblk0p8") # "rootfs_1"
+			kernel=$(find_mmc_part "kernel_1")
 			;;
-			*)
-				echo "Upgrade failed: rootfs partition did not match expected value!"
-				return 1
+		*)
+			echo "Upgrade failed: rootfs partition did not match expected value!"
+			return 1
 			;;
 		esac
 
