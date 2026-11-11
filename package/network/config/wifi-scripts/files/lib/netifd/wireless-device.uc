@@ -147,10 +147,8 @@ function handle_link(dev, data, up)
 		dev_data.multicast_to_unicast =
 			(config.multicast_to_unicast_all ?? config.multicast_to_unicast) ? 1 : 0;
 		dev_data.wireless_isolate = !!(config.isolate ?? config.ap_isolate);
-	}
-
-	if (data.type == "vif" && ap)
 		dev_data.wireless_proxyarp = !!config.proxy_arp;
+	}
 
 	if (up)
 		netifd.device_set(dev, dev_data);
