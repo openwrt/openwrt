@@ -5,10 +5,10 @@ watchguard_get_rootfs() {
 
 	if read -r cmdline < /proc/cmdline; then
 		case "$cmdline" in
-			*root=*)
-				rootfsdev="${cmdline##*root=}"
-				rootfsdev="${rootfsdev%% *}"
-				;;
+		*root=*)
+			rootfsdev="${cmdline##*root=}"
+			rootfsdev="${rootfsdev%% *}"
+			;;
 		esac
 
 		echo "$rootfsdev"
