@@ -464,6 +464,7 @@ sub gen_package_mk() {
 		my @variants;
 		my %variant_config;
 		my %deplines = ('' => {});
+		my %runtime_deplines;
 
 		foreach my $pkg (@{$src->{packages}}) {
 			foreach my $dep (@{$pkg->{depends}}) {
@@ -493,7 +494,17 @@ sub gen_package_mk() {
 						$depstr = sprintf '$(if $(CONFIG_PACKAGE_%s),%s)', $vdep->{name}, $depstr;
 					}
 					my $depline = get_conditional_dep($condition, $depstr);
-					if ($depline) {
+					next unless $depline;
+
+					# A kernel module cannot link to a userspace
+					# package, and a userspace package cannot link
+					# to a kernel module. Such a dependency is a
+					# runtime dependency, and these are the edges
+					# that close the cycles between the source
+					# packages.
+					if (($pkg->{name} =~ /^kmod-/) xor ($vdep->{name} =~ /^kmod-/)) {
+						$runtime_deplines{$depline}++;
+					} else {
 						$deplines{''}{$depline}++;
 					}
 				}
@@ -583,6 +594,15 @@ sub gen_package_mk() {
 			if ($depline) {
 				$line .= sprintf "\$(curdir)/%s/compile += %s\n", $src->{path}.$suffix, $depline;
 			}
+		}
+
+		# A sandboxed build gets the build files of its dependencies as
+		# dev packages, so the build order must not depend on which edge
+		# of a cycle make drops. Without the sandbox, the order stays as
+		# it is.
+		my $runtime_depline = join(" ", grep { !$deplines{''}{$_} } sort keys %runtime_deplines);
+		if ($runtime_depline) {
+			$line .= sprintf "\$(curdir)/%s/compile += \$(if \$(CONFIG_PKG_BUILD_SANDBOX),,%s)\n", $src->{path}, $runtime_depline;
 		}
 	}
 
