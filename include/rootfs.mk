@@ -77,6 +77,11 @@ ifdef CONFIG_CLEAN_IPKG
   endef
 endif
 
+# The scripts of the packages run on the build host. In sandbox mode they
+# can write to the root file system only, and they have no network.
+# 1: root file system directory
+ROOTFS_SANDBOX = $(if $(CONFIG_PKG_BUILD_SANDBOX),SB_TOPDIR="$(TOPDIR)" $(SCRIPT_DIR)/sandbox-run.sh --rootfs $(1))
+
 define prepare_rootfs
 	$(if $(2),@if [ -d '$(2)' ]; then \
 		$(call file_copy,$(2)/.,$(1)); \
@@ -93,7 +98,7 @@ define prepare_rootfs
 			IPKG_POSTINST_PATH=./usr/lib/opkg/info/*.postinst; \
 		fi; \
 		for script in $$IPKG_POSTINST_PATH; do \
-			IPKG_INSTROOT=$(1) $$(command -v bash) $$script; \
+			IPKG_INSTROOT=$(1) $(call ROOTFS_SANDBOX,$(1)) $$(command -v bash) $$script; \
 			ret=$$?; \
 			if [ $$ret -ne 0 ]; then \
 				echo "postinst script $$script has failed with exit code $$ret" >&2; \
@@ -113,10 +118,10 @@ define prepare_rootfs
 		for script in ./etc/init.d/*; do \
 			grep '#!/bin/sh /etc/rc.common' $$script >/dev/null || continue; \
 			if ! echo " $(3) " | grep -q " $$(basename $$script) "; then \
-				IPKG_INSTROOT=$(1) $$(command -v bash) ./etc/rc.common $$script enable; \
+				IPKG_INSTROOT=$(1) $(call ROOTFS_SANDBOX,$(1)) $$(command -v bash) ./etc/rc.common $$script enable; \
 				echo "Enabling" $$(basename $$script); \
 			else \
-				IPKG_INSTROOT=$(1) $$(command -v bash) ./etc/rc.common $$script disable; \
+				IPKG_INSTROOT=$(1) $(call ROOTFS_SANDBOX,$(1)) $$(command -v bash) ./etc/rc.common $$script disable; \
 				echo "Disabling" $$(basename $$script); \
 			fi; \
 		done || true \

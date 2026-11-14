@@ -17,11 +17,12 @@
 set -e -o pipefail
 
 host_root_dirs="usr bin sbin lib lib32 lib64 libx32 etc opt"
+setup_error=125
 
 # The sandbox sees the system directories of the host and the tree, all of
 # them read-only. It does not see the home directory or other trees.
 root_args_set() {
-	local entry
+	local entry real
 
 	args=(--tmpfs /)
 	for entry in $host_root_dirs; do
@@ -39,11 +40,19 @@ root_args_set() {
 		--tmpfs "$HOME"
 		--ro-bind "$SB_TOPDIR" "$SB_TOPDIR"
 	)
-	# A src-link feed is a link to a directory outside of the tree.
+	# A src-link feed is a link to a directory outside of the tree. If the
+	# sandbox cannot see a feed, the scan loses its packages without an
+	# error, so this is an error of the setup and not of a package.
 	for entry in "$SB_TOPDIR"/feeds/*; do
 		[ -L "$entry" ] || continue
-		entry="$(readlink -f "$entry")"
-		[ ! -d "$entry" ] || args+=(--ro-bind "$entry" "$entry")
+		# A feed name is a word. The names with a dot are index files.
+		case "${entry##*/}" in *.*) continue ;; esac
+		real="$(readlink -m "$entry")"
+		[ -d "$real" ] && [ -r "$real" ] && [ -x "$real" ] || {
+			echo "sandbox: cannot read the feed $entry -> $(readlink "$entry")" >&2
+			exit "$setup_error"
+		}
+		args+=(--ro-bind "$real" "$real")
 	done
 }
 
