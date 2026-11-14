@@ -152,7 +152,7 @@ endif
 
 PKG_EXTMOD_SUBDIRS ?= .
 
-PKG_SYMVERS_DIR = $(KERNEL_BUILD_DIR)/symvers
+PKG_SYMVERS_DIR = $(if $(CONFIG_PKG_BUILD_SANDBOX),$(STAGING_DIR),$(KERNEL_BUILD_DIR))/symvers
 
 define collect_module_symvers
 	for subdir in $(PKG_EXTMOD_SUBDIRS); do \
