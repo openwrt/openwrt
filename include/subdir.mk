@@ -34,6 +34,48 @@ subdir_make_opts = \
 		BUILD_VARIANT="$(4)" \
 		ALL_VARIANTS="$(5)"
 
+ifdef CONFIG_PKG_BUILD_SANDBOX
+  SANDBOX_DIR:=$(BUILD_DIR_BASE)/sandbox-$(TARGET_DIR_NAME)
+
+  # 1: subdir, 2: build variant, 3: build type
+  sandbox_id = $(notdir $(1))$(if $(3),+$(3),$(if $(filter-out __default,$(2)),.$(2)))
+
+  # The host builds of the core packages run outside of the sandbox, and
+  # every sandbox sees their files. They have no dev package.
+  # 1: make dependencies of the package
+  sandbox_deps = $(sort \
+	$(foreach dep,$(patsubst %/compile,%,$(filter-out %/host/compile,$(filter package/%/compile,$(1)))),$(foreach variant,$(call subdir_variants,$(dep)),$(call sandbox_id,$(dep),$(variant))-dev)) \
+	$(foreach dep,$(patsubst %/host/compile,%,$(filter package/feeds/%/host/compile,$(1))),$(call sandbox_id,$(dep),,host)-dev))
+
+  # 1: subdir, 2: target, 3: build type
+  sandbox_use = $(and $(filter package/%,$(1)),$(if $(3),$(filter package/feeds/%,$(1)),1))
+
+  # 1: subdir, 2: build variant, 3: build type
+  sandbox_make = env \
+	SB_ID="$(call sandbox_id,$(1),$(2),$(3))" \
+	SB_SUBDIR="$(1)" \
+	SB_VARIANT="$(2)" \
+	SB_DEPS="$($(1)$(if $(3),/$(3))/sandbox-deps)" \
+	SB_HOSTPKG_DIR="$(STAGING_DIR_HOSTPKG)" \
+	SB_CROSS="$(if $(filter /%,$(TARGET_CROSS)),,$(TOOLCHAIN_DIR)/bin/)$(TARGET_CROSS)" \
+	SB_HOST_BUILD_DIR="$(BUILD_DIR_BASE)/hostpkg" \
+	SB_DL_DIR="$(DL_DIR)" \
+	SB_DIR="$(SANDBOX_DIR)" \
+	SB_TOPDIR="$(TOPDIR)" \
+	SB_STAGING_DIR="$(STAGING_DIR)" \
+	SB_BUILD_DIR="$(BUILD_DIR)" \
+	SB_TMP_DIR="$(TMP_DIR)" \
+	SB_HOST_DIR="$(STAGING_DIR_HOST)" \
+	SB_SIGN_KEY="$(if $(CONFIG_SIGN_EACH_PACKAGE),$(BUILD_KEY_APK_SEC))" \
+	$(SCRIPT_DIR)/sandbox-run.sh
+endif
+
+# 1: subdir
+# 2: target
+# 3: build type
+# 4: build variant
+sandbox_wrap = $(if $(call sandbox_use,$(1),$(2),$(3)),$(call sandbox_make,$(1),$(4),$(3)))
+
 # 1: subdir
 # 2: target
 # 3: build type
@@ -45,16 +87,17 @@ log_make = \
 		set -o pipefail; \
 		mkdir -p $(BUILD_LOG_DIR)/$(1)$(if $(4),/$(4));) \
 	$(SCRIPT_DIR)/time.pl "time: $(1)$(if $(4),/$(4))/$(if $(3),$(3)-)$(2)" \
+	$(sandbox_wrap) \
 	$(SUBMAKE) $(subdir_make_opts) $(if $(3),$(3)-)$(2) \
 		$(if $(BUILD_LOG),SILENT= 2>&1 | tee $(BUILD_LOG_DIR)/$(1)$(if $(4),/$(4))/$(if $(3),$(3)-)$(2).txt)
 
 ifdef CONFIG_AUTOREMOVE
 rebuild_check = \
-	@-$(NO_TRACE_MAKE) $(subdir_make_opts) check-depends >/dev/null 2>/dev/null; \
+	@-$(sandbox_wrap) $(NO_TRACE_MAKE) $(subdir_make_opts) check-depends >/dev/null 2>/dev/null; \
 		$(if $(BUILD_LOG),mkdir -p $(BUILD_LOG_DIR)/$(1)$(if $(4),/$(4));) \
-		$(NO_TRACE_MAKE) $(if $(BUILD_LOG),-d) -q $(subdir_make_opts) .$(if $(3),$(3)-)$(2) \
+		$(sandbox_wrap) $(NO_TRACE_MAKE) $(if $(BUILD_LOG),-d) -q $(subdir_make_opts) .$(if $(3),$(3)-)$(2) \
 			> $(if $(BUILD_LOG),$(BUILD_LOG_DIR)/$(1)$(if $(4),/$(4))/check-$(if $(3),$(3)-)$(2).txt,/dev/null) 2>&1 || \
-			$(SUBMAKE) $(subdir_make_opts) clean-build >/dev/null 2>/dev/null
+			$(sandbox_wrap) $(SUBMAKE) $(subdir_make_opts) clean-build >/dev/null 2>/dev/null
 
 endif
 
@@ -79,6 +122,8 @@ define subdir
   $(call warn,$(1),d,D $(1))
   $(foreach bd,$($(1)/builddirs),
     $(call warn,$(1),d,BD $(1)/$(bd))
+    $(if $(CONFIG_PKG_BUILD_SANDBOX),$(1)/$(bd)/sandbox-deps:=$(call sandbox_deps,$($(1)/$(bd)/compile)))
+    $(if $(CONFIG_PKG_BUILD_SANDBOX),$(1)/$(bd)/host/sandbox-deps:=$(call sandbox_deps,$($(1)/$(bd)/host/compile)))
     $(foreach target,$(SUBTARGETS) $($(1)/subtargets),
       $(foreach btype,$(buildtypes-$(bd)),
         $(call warn_eval,$(1)/$(bd),t,T,$(1)/$(bd)/$(btype)/$(target): $(if $(NO_DEPS)$(QUILT),,$($(1)/$(bd)/$(btype)/$(target)) $(call $(1)//$(btype)/$(target),$(1)/$(bd)/$(btype))))

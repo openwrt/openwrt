@@ -48,7 +48,7 @@ PACKAGE_INSTALL_FILES:= \
 	)
 
 $(curdir)/cleanup: $(TMP_DIR)/.build
-	rm -rf $(STAGING_DIR_ROOT)
+	$(if $(CONFIG_PKG_BUILD_SANDBOX),,rm -rf $(STAGING_DIR_ROOT))
 
 PACKAGE_EXT:=$(if $(CONFIG_USE_APK),apk,ipk)
 PACKAGE_INDEX_FILE:=$(PACKAGE_DIR_ALL)/$(if $(CONFIG_USE_APK),packages.adb,Packages)
