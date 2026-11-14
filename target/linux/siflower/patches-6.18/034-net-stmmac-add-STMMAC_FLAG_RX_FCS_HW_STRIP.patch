@@ -1,0 +1,74 @@
+From e4ace75c311764bc6f7a54bef8c7e28a8c23ee3b Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Thu, 8 Oct 2026 23:31:12 +0530
+Subject: net: stmmac: add STMMAC_FLAG_RX_FCS_HW_STRIP
+
+Let a platform have the dwmac1000 MAC strip the FCS (GMAC_CONTROL.CST)
+instead of stmmac trimming it in software. On the SF19A2890 the GMAC's
+HNAT engine sits between the MAC and the DMA and forwards RX frames
+straight back to TX; with the FCS left on, each forwarded frame carries
+the stale CRC ahead of the new one and grows by 4 bytes, so full-size
+frames go out oversize and receivers drop them.
+
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+---
+ .../net/ethernet/stmicro/stmmac/stmmac_main.c    | 16 +++++++++++++---
+ include/linux/stmmac.h                           |  1 +
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -3510,6 +3510,13 @@ static int stmmac_hw_setup(struct net_de
+ 	/* Initialize the MAC Core */
+ 	stmmac_core_init(priv, priv->hw, dev);
+ 
++	/* strip the FCS in the MAC (GMAC_CONTROL.CST, dwmac1000) so anything
++	 * between the MAC and the DMA -- e.g. a NAT engine that forwards RX
++	 * frames straight back to TX -- never sees it
++	 */
++	if (priv->plat->flags & STMMAC_FLAG_RX_FCS_HW_STRIP)
++		writel(readl(priv->ioaddr) | BIT(25), priv->ioaddr);
++
+ 	/* Initialize MTL*/
+ 	stmmac_mtl_configuration(priv);
+ 
+@@ -5557,7 +5564,8 @@ read_again:
+ 		len += buf1_len;
+ 
+ 		/* ACS is disabled; strip manually. */
+-		if (likely(!(status & rx_not_ls))) {
++		if (likely(!(status & rx_not_ls)) &&
++		    !(priv->plat->flags & STMMAC_FLAG_RX_FCS_HW_STRIP)) {
+ 			buf1_len -= ETH_FCS_LEN;
+ 			len -= ETH_FCS_LEN;
+ 		}
+@@ -5766,7 +5774,8 @@ read_again:
+ 		}
+ 
+ 		/* ACS is disabled; strip manually. */
+-		if (likely(!(status & rx_not_ls)))
++		if (likely(!(status & rx_not_ls)) &&
++		    !(priv->plat->flags & STMMAC_FLAG_RX_FCS_HW_STRIP))
+ 			len -= ETH_FCS_LEN;
+ 
+ 		if (!skb) {
+@@ -5778,7 +5787,8 @@ read_again:
+ 			net_prefetch(page_address(buf->page) +
+ 				     buf->page_offset);
+ 
+-			if (stmmac_xdp_is_enabled(priv) && !buf2_len) {
++			if (stmmac_xdp_is_enabled(priv) && !buf2_len &&
++			    !(priv->plat->flags & STMMAC_FLAG_RX_FCS_HW_STRIP)) {
+ 				buf1_len -= ETH_FCS_LEN;
+ 				fcs_stripped = true;
+ 			}
+--- a/include/linux/stmmac.h
++++ b/include/linux/stmmac.h
+@@ -192,6 +192,7 @@ enum dwmac_core_type {
+ #define STMMAC_FLAG_EN_TX_LPI_CLK_PHY_CAP	BIT(12)
+ #define STMMAC_FLAG_HWTSTAMP_CORRECT_LATENCY	BIT(13)
+ #define STMMAC_FLAG_COE_8021Q		BIT(14)
++#define STMMAC_FLAG_RX_FCS_HW_STRIP		BIT(15)
+ 
+ struct plat_stmmacenet_data {
+ 	enum dwmac_core_type core_type;
