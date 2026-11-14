@@ -59,7 +59,7 @@ DL_DIR="${DL_DIR:-$TOPDIR/dl}"
 for var in $(compgen -e); do
 	case "$var" in CARGO_*) unset "$var" ;; esac
 done
-export CARGO_HOME="${TOPDIR}/staging_dir/hostpkg/cargo"
+export CARGO_HOME="${TOPDIR}/tmp/cargo"
 
 mkdir -p "${TOPDIR}/tmp"
 WORK_DIR="$(mktemp -d "${TOPDIR}/tmp/gen-cargo-vendor.XXXXXX")"
