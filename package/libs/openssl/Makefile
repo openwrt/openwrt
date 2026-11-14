@@ -13,6 +13,9 @@ PKG_RELEASE:=2
 PKG_BUILD_FLAGS:=no-mips16 gc-sections no-lto
 
 PKG_BUILD_PARALLEL:=1
+PKG_BUILD_DEPENDS:= \
+	OPENSSL_ENGINE_BUILTIN_DEVCRYPTO:cryptodev-linux \
+	PACKAGE_libopenssl-devcrypto:cryptodev-linux
 
 PKG_BASE:=$(subst $(space),.,$(wordlist 1,2,$(subst .,$(space),$(PKG_VERSION))))
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
