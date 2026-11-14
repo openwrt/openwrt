@@ -4,6 +4,8 @@ use lib "$FindBin::Bin";
 use strict;
 use metadata;
 use Getopt::Long;
+use File::Basename;
+use Cwd qw(abs_path);
 use Time::Piece;
 use JSON::PP;
 use Digest::MD5 qw(md5_hex);
@@ -313,6 +315,133 @@ sub add_implicit_provides_conflicts {
 			push @{$default_pkg->{conflicts}}, $non_default->{name};
 		}
 	}
+}
+
+my %kconfig_owner;
+my %kconfig_file_seen;
+my @kconfig_violations;
+
+sub kconfig_symbols($) {
+	my $text = shift;
+
+	return map { /^\s*(?:menu)?config\s+(\S+)/ ? $1 : () } split(/\n/, $text);
+}
+
+sub kconfig_sources($) {
+	my $text = shift;
+
+	return map { /^\s*source\s+"?([^"]+)"?/ ? $1 : () } split(/\n/, $text);
+}
+
+sub kconfig_feed_source($) {
+	my $src = shift;
+
+	return $src->{path} =~ m!^feeds/!;
+}
+
+# The build system copies the config text of a package into the config file
+# of the tree. A feed package must not use it to define a symbol of the
+# core or of another source package again, or to read a file from outside of
+# its feed. Collect the symbols of the core first, so that the result does
+# not depend on the order of the packages.
+sub kconfig_owner_collect($$$$);
+sub kconfig_owner_collect($$$$) {
+	my ($text, $dir, $owner, $depth) = @_;
+
+	$kconfig_owner{$_} //= $owner foreach kconfig_symbols($text);
+	return if $depth > 8;
+
+	foreach my $pattern (kconfig_sources($text)) {
+		# This file is the output of this script.
+		next if $pattern eq 'tmp/.config-package.in';
+
+		# A path is relative to the tree, or to the file that names it.
+		my @files = glob($pattern);
+		@files = glob("$dir/$pattern") unless grep { -f $_ } @files;
+
+		foreach my $file (@files) {
+			next if $kconfig_file_seen{$file}++;
+			open(my $fh, '<', $file) or next;
+			local $/;
+			kconfig_owner_collect(<$fh>, dirname($file), $owner, $depth + 1);
+		}
+	}
+}
+
+sub kconfig_owner_init() {
+	kconfig_owner_collect("source \"Config.in\"\n", '.', 'the core tree', 0);
+
+	foreach my $name (sort keys %package) {
+		my $pkg = $package{$name};
+
+		$kconfig_owner{"PACKAGE_$name"} = $pkg->{src}{name};
+		next if !$pkg->{config} or kconfig_feed_source($pkg->{src});
+		kconfig_owner_collect($pkg->{config}, '.', $pkg->{src}{name}, 0);
+	}
+}
+
+# A src-link feed is a link to a directory outside of the tree, and the
+# config text of its packages has the real path.
+my @kconfig_feed_links;
+sub kconfig_source_allowed($) {
+	my $pattern = shift;
+
+	return 0 if $pattern =~ m!(?:^|/)\.\.(?:/|$)!;
+	return 1 if $pattern =~ m!^(?:package/)?feeds/[^/]+/!;
+
+	@kconfig_feed_links = grep { defined } map { abs_path($_) } grep { -l } glob("feeds/*")
+		unless @kconfig_feed_links;
+	return scalar grep { index($pattern, "$_/") == 0 } @kconfig_feed_links;
+}
+
+sub kconfig_text_check($$$$);
+sub kconfig_text_check($$$$) {
+	my ($owner, $where, $text, $depth) = @_;
+
+	foreach my $symbol (kconfig_symbols($text)) {
+		$kconfig_owner{$symbol} //= $owner;
+		next if $kconfig_owner{$symbol} eq $owner;
+		push @kconfig_violations, "$where: config symbol $symbol belongs to $kconfig_owner{$symbol}";
+	}
+
+	foreach my $pattern (kconfig_sources($text)) {
+		if (!kconfig_source_allowed($pattern)) {
+			push @kconfig_violations, "$where: source \"$pattern\" is outside of the feeds";
+			next;
+		}
+		next if $depth > 8;
+
+		foreach my $file (glob($pattern)) {
+			next if $kconfig_file_seen{$file}++;
+			open(my $fh, '<', $file) or next;
+			local $/;
+			kconfig_text_check($owner, $file, <$fh>, $depth + 1);
+		}
+	}
+}
+
+# The config file of the tree is only created again after the Makefile of a
+# package changed, but a feed can change a file that its config text reads at
+# any time. This check is therefore a command of its own, for every build.
+sub kconfig_feed_check() {
+	parse_package_metadata($ARGV[0]) or exit 1;
+	kconfig_owner_init();
+
+	foreach my $name (sort keys %package) {
+		my $pkg = $package{$name};
+
+		next unless $pkg->{config} and kconfig_feed_source($pkg->{src});
+		kconfig_text_check($pkg->{src}{name}, "$pkg->{src}{makefile}, package $name", $pkg->{config}, 0);
+	}
+
+	foreach my $file (glob("package/feeds/*/*/image-config.in")) {
+		open(my $fh, '<', $file) or next;
+		local $/;
+		kconfig_text_check($file, $file, <$fh>, 0);
+	}
+
+	print "$_\n" foreach @kconfig_violations;
+	exit(@kconfig_violations ? 1 : 0);
 }
 
 sub print_package_config_category($) {
@@ -906,6 +1035,7 @@ sub parse_command() {
 	for ($cmd) {
 		/^mk$/ and return gen_package_mk();
 		/^config$/ and return gen_package_config();
+		/^feedconfig$/ and return kconfig_feed_check();
 		/^kconfig/ and return gen_kconfig_overrides();
 		/^source$/ and return gen_package_source();
 		/^pkgaux$/ and return gen_package_auxiliary();
@@ -921,6 +1051,7 @@ sub parse_command() {
 Available Commands:
 	$0 mk [file]					Package metadata in makefile format
 	$0 config [file] 				Package metadata in Kconfig format
+	$0 feedconfig [file]				Check the config text of the feed packages
 	$0 kconfig [file] [config] [patchver]	Kernel config overrides
 	$0 source [file] 				Package source file information
 	$0 pkgaux [file]				Package auxiliary variables in makefile format
