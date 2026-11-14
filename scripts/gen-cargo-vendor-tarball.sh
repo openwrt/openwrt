@@ -105,11 +105,12 @@ options_parse() {
 	CARGO_SUBDIR=""
 	TOP_DIR=""
 	WRAPS=""
+	PATCH_DIR=""
 	QUIET=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 			--quiet) QUIET=1; shift; continue ;;
-			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--dl-dir|--hash)
+			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--dl-dir|--hash|--patch-dir)
 				[[ $# -ge 2 ]] || die "Missing argument for $1" ;;
 			*) die "Unknown option: $1" ;;
 		esac
@@ -122,6 +123,7 @@ options_parse() {
 			--wraps) WRAPS="$2" ;;
 			--dl-dir) DL_DIR="$2" ;;
 			--hash) EXPECTED_HASH="$2" ;;
+			--patch-dir) PATCH_DIR="$2" ;;
 		esac
 		shift 2
 	done
@@ -156,10 +158,26 @@ crate_extract() {
 		mv "${WORK_DIR}/src/${NAME}-${VERSION}" "${WORK_DIR}/src/${TOP_DIR}"
 }
 
+# An archive can hold its files without a top directory.
 archive_extract() {
+	local strip=1
 	echo ">>> Extracting ..."
 	mkdir -p "${WORK_DIR}/src/${TOP_DIR}"
-	"$TAR" -xf "$SOURCE_PATH" -C "${WORK_DIR}/src/${TOP_DIR}" --strip-components=1
+	[[ "$("$TAR" -tf "$SOURCE_PATH" 2>/dev/null | sed 's|^\./||; s|/.*||' | sort -u | grep -c .)" = 1 ]] || strip=0
+	"$TAR" -xf "$SOURCE_PATH" -C "${WORK_DIR}/src/${TOP_DIR}" --strip-components="$strip"
+}
+
+# A lock file of the upstream source can be wrong, and the vendor step then
+# fails. These patches change the source before that step, so the vendor
+# tarball holds the patched source.
+source_patch() {
+	local file
+	[[ -n "$PATCH_DIR" && -d "$PATCH_DIR" ]] || return 0
+	for file in "$PATCH_DIR"/*.patch; do
+		[[ -f "$file" ]] || continue
+		echo ">>> Applying ${file##*/} ..."
+		patch -p1 -s -d "$SRCDIR" < "$file" || die "Patch ${file##*/} does not apply"
+	done
 }
 
 # Remove the parts of the vendor directory that depend on the cargo version.
@@ -193,6 +211,21 @@ cargo_vendor() {
 
 	# Enforce offline mode so the build never needs network access
 	printf '\n[net]\noffline = true\n' >> "$config"
+}
+
+# go.sum pins the content of every module, so any Go version that accepts
+# go.mod writes the same vendor directory.
+go_vendor() {
+	local dir="$1"
+	[[ -f "${GO_VENDOR_GO:-}" && -x "$GO_VENDOR_GO" ]] || \
+		die "No Go command. Build golang/host first, or set GO_VENDOR_GO=/path/to/go."
+	[[ -f "${dir}/go.mod" ]] || die "No go.mod in ${dir}"
+	echo ">>> Running go mod vendor in ${dir} ..."
+	(cd "$dir" && \
+		GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS="-mod=mod -modcacherw" \
+		GOPATH="${WORK_DIR}/go" GOMODCACHE="${WORK_DIR}/go/mod" GOCACHE="${WORK_DIR}/go/cache" \
+		"$GO_VENDOR_GO" mod vendor)
+	[[ -f "${dir}/vendor/modules.txt" ]] || die "go mod vendor wrote no vendor/modules.txt"
 }
 
 wrap_fetch() {
@@ -318,14 +351,14 @@ crate)
 	SOURCE_URL="https://static.crates.io/crates/${NAME}/${VERSION}/download"
 	shift 3
 	;;
-github)
-	[[ $# -ge 5 ]] || die "Usage: $0 github <owner/repo> <tag> <pkgname> <version> [options]"
+github|go-github)
+	[[ $# -ge 5 ]] || die "Usage: $0 ${MODE} <owner/repo> <tag> <pkgname> <version> [options]"
 	NAME="$4"
 	VERSION="$5"
 	SOURCE_URL="https://codeload.github.com/$2/tar.gz/$3"
 	shift 5
 	;;
-archive|meson-wraps)
+archive|go-archive|meson-wraps)
 	[[ $# -ge 3 ]] || die "Usage: $0 ${MODE} <pkgname> <version> [options]"
 	NAME="$2"
 	VERSION="$3"
@@ -338,7 +371,10 @@ esac
 
 options_parse "$@"
 tools_prepare
-[[ "$MODE" = meson-wraps ]] || cargo_prepare
+case "$MODE" in
+meson-wraps|go-*) ;;
+*) cargo_prepare ;;
+esac
 source_fetch
 
 SRCDIR="${WORK_DIR}/src/${TOP_DIR}"
@@ -347,12 +383,13 @@ if [[ "$MODE" = crate ]]; then
 else
 	archive_extract
 fi
+source_patch
 
-if [[ "$MODE" = meson-wraps ]]; then
-	wraps_fetch "$SRCDIR"
-else
-	cargo_vendor "$SRCDIR" "${CARGO_SUBDIR:+${CARGO_SUBDIR}/}Cargo.toml"
-fi
+case "$MODE" in
+meson-wraps) wraps_fetch "$SRCDIR" ;;
+go-*) go_vendor "${SRCDIR}${CARGO_SUBDIR:+/${CARGO_SUBDIR}}" ;;
+*) cargo_vendor "$SRCDIR" "${CARGO_SUBDIR:+${CARGO_SUBDIR}/}Cargo.toml" ;;
+esac
 
 echo ">>> Creating vendor tarball: ${OUTFILE} ..."
 make_tarball "$TOP_DIR" "$OUTFILE"

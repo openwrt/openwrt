@@ -181,6 +181,8 @@ endef
 # PKG_VENDOR_SUBDIR subdirectory of the source containing Cargo.toml, optional
 #
 # The top directory of the vendor tarball is the one PKG_BUILD_DIR unpacks to.
+# The patches in the directory vendor-patches of the package change the
+# upstream source before the vendor step, for a lock file that is wrong.
 #
 # $(1): "check"
 # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
@@ -192,12 +194,14 @@ define vendor_generate
 		$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
 			$(foreach url,$(VENDOR_URL),"$(url)") && \
 		RUST_CARGO_URL="$(RUST_CARGO_URL)" RUST_CARGO_HASH="$(RUST_CARGO_HASH)" \
+		GO_VENDOR_GO="$(GO_VENDOR_GO)" \
 			$(SCRIPT_DIR)/gen-cargo-vendor-tarball.sh $(3) \
 			--cached-source "$(DL_DIR)/$(VENDOR_FILE)" \
 			--output "$(DL_DIR)/$(FILE)" \
 			--hash "$(HASH)" \
 			$(if $(VENDOR_TOPDIR),--top-dir "$(VENDOR_TOPDIR)") \
 			$(if $(VENDOR_SUBDIR),--subdir "$(VENDOR_SUBDIR)") \
+			$(if $(wildcard ./vendor-patches),--patch-dir "$(CURDIR)/vendor-patches") \
 			--quiet \
 	) \
 	$(if $(filter check,$(1)), \
@@ -242,7 +246,23 @@ define DownloadMethod/meson-vendor-wraps
 		meson-wraps "$(PKG_NAME)" "$(PKG_VERSION)" --wraps "$(VENDOR_WRAPS)")
 endef
 
+# DownloadMethod/go-vendor-github: as cargo-vendor-github, with the modules
+# of go.mod in a vendor directory, from "go mod vendor". PKG_VENDOR_SUBDIR is
+# the directory of go.mod. GO_VENDOR_GO is the Go command; the Go support of
+# the packages feed sets it.
+define DownloadMethod/go-vendor-github
+	$(call vendor_generate,$(1),$(2), \
+		go-github "$(VENDOR_REPO)" "$(VENDOR_TAG)" "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
+# DownloadMethod/go-vendor-archive: as go-vendor-github, for any source
+# archive. PKG_VENDOR_FILE and PKG_VENDOR_URL are required.
+define DownloadMethod/go-vendor-archive
+	$(call vendor_generate,$(1),$(2),go-archive "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
 Validate/cargo-vendor-archive=VENDOR_FILE VENDOR_URL
+Validate/go-vendor-archive=VENDOR_FILE VENDOR_URL
 Validate/meson-vendor-wraps=VENDOR_FILE VENDOR_URL VENDOR_WRAPS
 
 # $(1): "check"
@@ -431,11 +451,11 @@ define Download/default
   $(if $(PKG_VENDOR_HASH),VENDOR_HASH:=$(PKG_VENDOR_HASH))
   $(if $(PKG_VENDOR_FILE),VENDOR_FILE:=$(PKG_VENDOR_FILE), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).crate, \
-    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz)))
+    $(if $(filter %-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz)))
   $(if $(PKG_VENDOR_URL),VENDOR_URL:=$(PKG_VENDOR_URL), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)), \
       VENDOR_URL:=https://static.crates.io/crates/$(PKG_NAME), \
-    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)), \
+    $(if $(filter %-vendor-github,$(PKG_SOURCE_PROTO)), \
       VENDOR_URL:=https://codeload.github.com/$(PKG_VENDOR_REPO)/tar.gz/$(PKG_VENDOR_TAG)?)))
   $(if $(PKG_VENDOR_SUBDIR),VENDOR_SUBDIR:=$(PKG_VENDOR_SUBDIR))
   $(if $(PKG_VENDOR_REPO),VENDOR_REPO:=$(PKG_VENDOR_REPO))
