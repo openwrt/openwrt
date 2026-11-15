@@ -1,0 +1,413 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 15 Nov 2026 18:29:06 +0100
+Subject: [PATCH] AP MLD: announce channel, colour and EDCA changes as critical
+ updates
+
+IEEE Std 802.11be-2024, 11.2.3.14 makes the inclusion of a Channel Switch
+Announcement or an Extended Channel Switch Announcement element, a change
+of the EDCA parameters and the inclusion of a BSS Color Change
+Announcement element critical updates of the BSS. For each, 35.3.10 has
+the affiliated AP increment its BSS Parameters Change Count, and each AP
+of the AP MLD set the Critical Update flag until and including its next
+DTIM Beacon. Only a link removal did that, so a non-AP MLD that listens
+on another link of the AP MLD did not learn of the change.
+
+Increment the count and start the critical update in one helper, which
+the link removal uses as well. A channel switch and a colour change
+start it before they build their beacons, and put its ID into the
+beacons of the command, at the top level and in the nested beacon, so
+that the driver ends the flag and reports the end with the ID that
+hostapd waits for. The partner links take the update once the driver
+accepted the command. A command that fails, such as one that a driver
+refuses while it holds the beacons of a link removal, restores the
+count and the critical update state of each link, as no frame carried
+them.
+
+The Critical Update flag of these updates is set only on a link that
+declares WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE and is the transmitted
+BSS of its multiple BSSID set (every BSS without MBSSID); the driver
+ends it at the next DTIM Beacon. Elsewhere only the BSS Parameters
+Change Count changes.
+
+hostapd counted a change of the WMM parameters of a BSS while it built
+any frame with the WMM Parameter element, after the Capability
+Information field. Where a Probe Response or a (Re)Association Response
+frame carried the new parameters first, the next Beacon frames found no
+change. Compare the parameters of each BSS with those of its last Beacon
+frames before the build of a beacon, count the change there, and start
+the critical update where the BSS sent Beacon frames before.
+
+A modification of the DSSS Parameter Set or of the HT, VHT, HE or EHT
+Operation element is a critical update as well (11.2.3.14 e, f, k, l
+and r1): a change of the HT protection or of the 20/40 MHz state, a BSS
+colour set by hand, and the new channel or colour after a channel switch
+or a colour change. Compare these elements of each BSS with those of
+its last Beacon frames in the same place, and count one update where
+they or the EDCA parameters changed. The beacons of a channel switch and
+of a colour change are not built there, so the first beacon after the
+switch counts its end as one more update.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2858,6 +2858,68 @@ static bool hostapd_beacon_held(struct h
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++static size_t hostapd_beacon_op_elems(struct hostapd_data *hapd, u8 *buf)
++{
++	u8 *pos = buf;
++
++	pos = hostapd_eid_ds_params(hapd, pos);
++	pos = hostapd_eid_ht_operation(hapd, pos);
++#ifdef CONFIG_IEEE80211AC
++	if (hostapd_is_vht_enabled(hapd) &&
++	    !is_6ghz_op_class(hapd->iconf->op_class))
++		pos = hostapd_eid_vht_operation(hapd, pos);
++#endif /* CONFIG_IEEE80211AC */
++#ifdef CONFIG_IEEE80211AX
++	if (hostapd_is_he_enabled(hapd))
++		pos = hostapd_eid_he_operation(hapd, pos);
++#endif /* CONFIG_IEEE80211AX */
++	if (hostapd_is_eht_enabled(hapd))
++		pos = hostapd_eid_eht_operation(hapd, pos);
++
++	return pos - buf;
++}
++
++
++static bool hostapd_beacon_op_update(struct hostapd_data *hapd)
++{
++	u8 elems[sizeof(hapd->prev_op_elems)];
++	size_t len;
++	bool changed;
++
++	len = hostapd_beacon_op_elems(hapd, elems);
++	changed = len != hapd->prev_op_elems_len ||
++		os_memcmp(elems, hapd->prev_op_elems, len) != 0;
++	os_memcpy(hapd->prev_op_elems, elems, len);
++	hapd->prev_op_elems_len = len;
++
++	return changed;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
++/* A change of the EDCA parameters or of the DSSS Parameter Set, HT, VHT, HE or
++ * EHT Operation element is a critical update (IEEE Std 802.11be-2024,
++ * 11.2.3.14 c, e, f, k, l and r1), found before the build of the Capability
++ * Information field. The beacons of a channel switch or a colour change are
++ * not built here, so its end is a change against the Beacon frames before it.
++ * The first Beacon frames of a BSS change no parameter. */
++static void hostapd_beacon_param_update(struct hostapd_data *hapd)
++{
++#ifdef CONFIG_IEEE80211BE
++	bool was_set = hapd->beacon_set_done;
++	bool wmm, op;
++
++	wmm = hostapd_wmm_params_update(hapd);
++	op = hostapd_beacon_op_update(hapd);
++	if ((wmm || op) && was_set)
++		hostapd_mld_bss_param_change(hapd);
++#else /* CONFIG_IEEE80211BE */
++	hostapd_wmm_params_update(hapd);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
+ {
+ 	struct wpa_driver_ap_params params;
+@@ -2904,6 +2966,8 @@ static int __ieee802_11_set_beacon(struc
+ 	}
+ #endif /* CONFIG_IEEE80211AX */
+ 
++	hostapd_beacon_param_update(hapd);
++
+ 	hapd->beacon_set_done = 1;
+ 	hapd->beacon_started = 1;
+ 
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -1353,6 +1353,24 @@ static void hostapd_mld_crit_update_star
+ }
+ 
+ 
++/* A critical update of an affiliated AP increments its BSS Parameters Change
++ * Count, modulo 256 without 255 (IEEE Std 802.11be-2024, 35.3.10) */
++void hostapd_mld_bss_param_change(struct hostapd_data *hapd)
++{
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	hapd->eht_mld_bss_param_change++;
++	if (hapd->eht_mld_bss_param_change == 255)
++		hapd->eht_mld_bss_param_change = 0;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Critical update of link_id=%u, BSS Parameters Change Count %u",
++		   hapd->mld_link_id, hapd->eht_mld_bss_param_change);
++	hostapd_mld_crit_update_start(hapd);
++}
++
++
+ static bool hostapd_link_remove_allowed(struct hostapd_data *hapd)
+ {
+ 	/* The links of an advertised TTLM stay until it ends */
+@@ -1391,11 +1409,7 @@ static int hostapd_link_remove_start(str
+ 
+ 	hapd->eht_mld_link_removal_start = count;
+ 	hapd->eht_mld_link_removal_count = count;
+-	hapd->eht_mld_bss_param_change++;
+-	if (hapd->eht_mld_bss_param_change == 255)
+-		hapd->eht_mld_bss_param_change = 0;
+-
+-	hostapd_mld_crit_update_start(hapd);
++	hostapd_mld_bss_param_change(hapd);
+ 	hapd->eht_mld_link_removal_start_pending =
+ 		hostapd_link_remove_offload(hapd);
+ 	ieee802_11_set_beacon(hapd);
+@@ -6030,6 +6044,11 @@ int hostapd_build_beacon_data(struct hos
+ 	if (ret < 0)
+ 		return ret;
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->eht_mld_crit_update)
++		beacon->crit_update_id = hapd->eht_mld_crit_update_id;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
+ 					 &proberesp_extra,
+ 					 &assocresp_extra);
+@@ -6516,9 +6535,76 @@ static void hostapd_switch_refused(struc
+ }
+ 
+ 
++/* The BSS Parameters Change Count and the critical update of each link of the
++ * AP MLD before a channel switch or a colour change */
++struct hostapd_switch_crit_update {
++	u8 bss_param_change;
++	bool active[MAX_NUM_MLD_LINKS];
++	u32 id[MAX_NUM_MLD_LINKS];
++};
++
++
++/* A channel switch and a colour change of an affiliated AP are critical
++ * updates (IEEE Std 802.11be-2024, 11.2.3.14 a, b and n), which the beacons of
++ * the command carry, so they start before the build */
++static void
++hostapd_switch_crit_update_start(struct hostapd_data *hapd,
++				 struct hostapd_switch_crit_update *saved)
++{
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	saved->bss_param_change = hapd->eht_mld_bss_param_change;
++	for_each_mld_link(link_bss, hapd) {
++		saved->active[link_bss->mld_link_id] =
++			link_bss->eht_mld_crit_update;
++		saved->id[link_bss->mld_link_id] =
++			link_bss->eht_mld_crit_update_id;
++	}
++	hostapd_mld_bss_param_change(hapd);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
++/* The partner links announce the update once the driver took the command. A
++ * command that failed put no frame with the update on air. */
++static void
++hostapd_switch_crit_update_end(struct hostapd_data *hapd,
++			       const struct hostapd_switch_crit_update *saved,
++			       int ret)
++{
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	if (!ret) {
++		hostapd_mld_beacons_update(hapd);
++		return;
++	}
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: No critical update of link_id=%u, BSS Parameters Change Count %u",
++		   hapd->mld_link_id, saved->bss_param_change);
++	hapd->eht_mld_bss_param_change = saved->bss_param_change;
++	for_each_mld_link(link_bss, hapd) {
++		link_bss->eht_mld_crit_update =
++			saved->active[link_bss->mld_link_id];
++		link_bss->eht_mld_crit_update_id =
++			saved->id[link_bss->mld_link_id];
++	}
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ int hostapd_switch_channel(struct hostapd_data *hapd,
+ 			   struct csa_settings *settings)
+ {
++	struct hostapd_switch_crit_update crit_update;
+ 	int ret;
+ 
+ 	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
+@@ -6526,9 +6612,12 @@ int hostapd_switch_channel(struct hostap
+ 		return -1;
+ 	}
+ 
++	hostapd_switch_crit_update_start(hapd, &crit_update);
+ 	ret = hostapd_fill_csa_settings(hapd, settings);
+-	if (ret)
++	if (ret) {
++		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
+ 		return ret;
++	}
+ 
+ 	ret = hostapd_drv_switch_channel(hapd, settings);
+ 	free_beacon_data(&settings->beacon_csa);
+@@ -6538,6 +6627,7 @@ int hostapd_switch_channel(struct hostap
+ #endif /* CONFIG_IEEE80211AX */
+ 
+ 	if (ret) {
++		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
+ 		hostapd_switch_refused(hapd, "channel switch", ret);
+ 		/* if we failed, clean cs parameters */
+ 		hostapd_cleanup_cs_params(hapd);
+@@ -6545,6 +6635,7 @@ int hostapd_switch_channel(struct hostap
+ 	}
+ 
+ 	hapd->csa_in_progress = 1;
++	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
+ 	return 0;
+ }
+ 
+@@ -6732,6 +6823,7 @@ int hostapd_cca_start(struct hostapd_ifa
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
+ 		struct hostapd_data *bss = iface->bss[i];
++		struct hostapd_switch_crit_update crit_update;
+ 		struct cca_settings settings;
+ 		int ret;
+ 
+@@ -6740,7 +6832,10 @@ int hostapd_cca_start(struct hostapd_ifa
+ 		bss->cca_color = color;
+ 		bss->cca_count = 10;
+ 
+-		if (hostapd_fill_cca_settings(bss, &settings)) {
++		hostapd_switch_crit_update_start(bss, &crit_update);
++		ret = hostapd_fill_cca_settings(bss, &settings);
++		if (ret) {
++			hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 			hostapd_cleanup_cca_params(bss);
+ 			continue;
+ 		}
+@@ -6752,6 +6847,7 @@ int hostapd_cca_start(struct hostapd_ifa
+ 		} else {
+ 			started++;
+ 		}
++		hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 
+ 		free_beacon_data(&settings.beacon_cca);
+ 		free_beacon_data(&settings.beacon_after);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -271,6 +271,9 @@ struct hostapd_data {
+ 	struct dl_list erp_keys; /* struct eap_server_erp_key */
+ 
+ 	int parameter_set_count;
++	/* The operation elements of the last Beacon frames of the BSS */
++	u8 prev_op_elems[128];
++	size_t prev_op_elems_len;
+ 
+ 	/* Previous WMM element information */
+ 	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
+@@ -1053,6 +1056,7 @@ struct hostapd_data * hostapd_mld_get_li
+ int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
+ bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
+ void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
++void hostapd_mld_bss_param_change(struct hostapd_data *hapd);
+ int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
+ 			     u32 switch_time, u32 duration);
+ void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
+--- a/src/ap/wmm.c
++++ b/src/ap/wmm.c
+@@ -81,17 +81,25 @@ static void wmm_calc_regulatory_limit(st
+ 						 acp, chan->wmm_rules);
+ 		break;
+ 	}
++}
+ 
+-	/*
+-	 * Check if we need to update set count. Since both were initialized to
+-	 * zero we can compare the whole array in one shot.
+-	 */
+-	if (os_memcmp(acp, hapd->prev_wmm,
+-		      sizeof(hapd->conf->wmm_ac_params)) != 0) {
+-		os_memcpy(hapd->prev_wmm, acp,
+-			  sizeof(hapd->conf->wmm_ac_params));
+-		hapd->parameter_set_count++;
+-	}
++
++/* Each BSS counts the changes of the parameters that its Beacon frames carry.
++ * Returns true where they differ from those of its last Beacon frames. */
++bool hostapd_wmm_params_update(struct hostapd_data *hapd)
++{
++	struct hostapd_wmm_ac_params acp[WMM_AC_NUM];
++
++	if (!hapd->conf->wmm_enabled)
++		return false;
++
++	wmm_calc_regulatory_limit(hapd, acp);
++	if (os_memcmp(acp, hapd->prev_wmm, sizeof(acp)) == 0)
++		return false;
++
++	os_memcpy(hapd->prev_wmm, acp, sizeof(acp));
++	hapd->parameter_set_count++;
++	return true;
+ }
+ 
+ 
+--- a/src/ap/wmm.h
++++ b/src/ap/wmm.h
+@@ -14,6 +14,7 @@ struct ieee80211_mgmt;
+ struct wmm_tspec_element;
+ 
+ u8 * hostapd_eid_wmm(struct hostapd_data *hapd, u8 *eid);
++bool hostapd_wmm_params_update(struct hostapd_data *hapd);
+ int hostapd_eid_wmm_valid(struct hostapd_data *hapd, const u8 *eid,
+ 			  size_t len);
+ void hostapd_wmm_action(struct hostapd_data *hapd,
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -3194,6 +3194,10 @@ struct beacon_data {
+ 	size_t probe_resp_len;
+ 
+ 	struct mbssid_data mbssid;
++
++	/* ID of the critical update of the Critical Update flag in head, 0 if
++	 * none (see WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE) */
++	u32 crit_update_id;
+ };
+ 
+ /**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -12746,7 +12746,10 @@ static int set_beacon_data(struct nl_msg
+ 		     settings->assocresp_ies_len, settings->assocresp_ies)) ||
+ 	    (settings->probe_resp &&
+ 	     nla_put(msg, NL80211_ATTR_PROBE_RESP,
+-		     settings->probe_resp_len, settings->probe_resp)))
++		     settings->probe_resp_len, settings->probe_resp)) ||
++	    (settings->crit_update_id &&
++	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
++			 settings->crit_update_id)))
+ 		return -ENOBUFS;
+ 
+ #ifdef CONFIG_IEEE80211AX
