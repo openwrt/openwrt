@@ -53,8 +53,11 @@
  * For now it should be sufficient.
  */
 
+#include <linux/bitfield.h>
+#include <linux/delay.h>
 #include <linux/fwnode.h>
 #include <linux/fwnode_mdio.h>
+#include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
@@ -95,6 +98,31 @@
 #define RTMD_PHY_RTL8261			0x001ccaf3
 #define RTMD_PHY_RTL8264			0x001ccaf2
 #define RTMD_PHY_RTL8264B			0x001cc813
+
+/*
+ * Coupled RTL8214QF share one XSGMII SerDes: only the primary connects to the switch, the
+ * secondary reaches it through the primary (secondary SerDes S0 to primary S1). They form one PHY
+ * package of eight ports, the secondary at its base address and the primary 4 above. Register 21
+ * in page 7 of a SerDes (S0 pages 0x1xx, S1 0x3xx) reports which XSGMII channels are in sync.
+ */
+#define RTMD_RTL8214QF_PORTS			4
+#define RTMD_RTL8214QF_PACKAGE_PORTS		(2 * RTMD_RTL8214QF_PORTS)
+#define RTMD_RTL8214QF_CHIP_MODE		17
+#define   RTMD_RTL8214QF_CHIP_MODE_MASK		GENMASK(3, 0)
+#define   RTMD_RTL8214QF_CHIP_MODE_SECONDARY	0xb
+#define   RTMD_RTL8214QF_CHIP_MODE_PRIMARY	0xd
+#define RTMD_RTL8214QF_S0_STATUS_PAGE		0x107
+#define RTMD_RTL8214QF_S1_STATUS_PAGE		0x307
+#define RTMD_RTL8214QF_SDS_STATUS		21
+#define   RTMD_RTL8214QF_SDS_STATUS_SYNC	GENMASK(8, 0)
+
+#define RTMD_MAX_QF_PAIRS		DIV_ROUND_UP(RTMD_MAX_PORTS, RTMD_RTL8214QF_PACKAGE_PORTS)
+
+/* Each reset waits up to 2 s: the PHYs answer within about 50 ms, the pairs sync in about 100 ms */
+#define RTMD_EXT_PHY_RESET_TRIES		5
+#define RTMD_EXT_PHY_ANSWER_TIMEOUT_MS		500
+#define RTMD_EXT_PHY_SYNC_TIMEOUT_MS		1500
+#define RTMD_EXT_PHY_POLL_MS			50
 
 #define RTMD_PHY_MAC_1G				3
 #define RTMD_PHY_MAC_2G_PLUS			1
@@ -168,6 +196,11 @@
 #define RTMD_930X_SMI_10G_POLLING_REG9_CFG	0xcbb8
 #define RTMD_930X_SMI_10G_POLLING_REG10_CFG	0xcbbc
 #define RTMD_930X_SMI_PORT0_5_ADDR_CTRL	0xcb80
+
+/* External PHY reset as done by the vendor SDK, which also gives the bit names */
+#define RTMD_930X_RST_GLB_CTRL_0		0x000c
+#define   RTMD_930X_EXT_PHY_RST_CTRL		BIT(9)
+#define   RTMD_930X_EXT_PHY_RST			BIT(10)
 
 #define RTMD_931X_SMI_PORT_POLLING_CTRL		0x0ccc
 #define RTMD_931X_SMI_INDRT_ACCESS_BC		0x0c14
@@ -259,6 +292,7 @@ struct rtmd_config {
 	int port_map_base;
 	int (*read_c22)(struct rtmd_ctrl *ctrl, u32 pn, u32 page, u32 reg, u32 *val);
 	int (*read_c45)(struct rtmd_ctrl *ctrl, u32 pn, u32 devnum, u32 regnum, u32 *val);
+	int (*reset_ext_phys)(struct rtmd_ctrl *ctrl);
 	int (*setup_ctrl)(struct rtmd_ctrl *ctrl);
 	int (*setup_polling)(struct rtmd_ctrl *ctrl);
 	int (*write_c22)(struct rtmd_ctrl *ctrl, u32 pn, u32 page, u32 reg, u32 val);
@@ -804,6 +838,27 @@ static int rtmd_839x_setup_polling(struct rtmd_ctrl *ctrl)
 			       RTMD_839X_SMI_GLB_MDX_POLLING_EN);
 }
 
+static int rtmd_930x_reset_ext_phys(struct rtmd_ctrl *ctrl)
+{
+	int ret;
+
+	ret = regmap_set_bits(ctrl->map, RTMD_930X_RST_GLB_CTRL_0, RTMD_930X_EXT_PHY_RST_CTRL);
+	if (ret)
+		return ret;
+
+	ret = regmap_set_bits(ctrl->map, RTMD_930X_RST_GLB_CTRL_0, RTMD_930X_EXT_PHY_RST);
+	if (ret)
+		return ret;
+
+	msleep(20);
+	ret = regmap_clear_bits(ctrl->map, RTMD_930X_RST_GLB_CTRL_0, RTMD_930X_EXT_PHY_RST);
+	if (ret)
+		return ret;
+
+	msleep(20);
+	return regmap_clear_bits(ctrl->map, RTMD_930X_RST_GLB_CTRL_0, RTMD_930X_EXT_PHY_RST_CTRL);
+}
+
 static int rtmd_930x_setup_ctrl(struct rtmd_ctrl *ctrl)
 {
 	int ret;
@@ -1099,6 +1154,277 @@ static int rtmd_probe_one(struct device *dev, struct rtmd_ctrl *ctrl,
 	return 0;
 }
 
+/* Register access to the external PHYs before their buses are registered */
+static int rtmd_ext_phy_read(struct rtmd_ctrl *ctrl, u32 pn, u32 page, u32 reg, u32 *val)
+{
+	guard(mutex)(&ctrl->lock);
+
+	return ctrl->cfg->read_c22(ctrl, pn, page, reg, val);
+}
+
+static int rtmd_ext_phy_write(struct rtmd_ctrl *ctrl, u32 pn, u32 page, u32 reg, u32 val)
+{
+	guard(mutex)(&ctrl->lock);
+
+	return ctrl->cfg->write_c22(ctrl, pn, page, reg, val);
+}
+
+static int rtmd_ext_phy_id(struct rtmd_ctrl *ctrl, u32 pn, u32 *id)
+{
+	u32 id1, id2;
+	int ret;
+
+	ret = rtmd_ext_phy_read(ctrl, pn, 0, MII_PHYSID1, &id1);
+	if (!ret)
+		ret = rtmd_ext_phy_read(ctrl, pn, 0, MII_PHYSID2, &id2);
+	if (ret)
+		return ret;
+
+	*id = id1 << 16 | id2;
+	return 0;
+}
+
+static int rtmd_ext_phy_port(struct rtmd_ctrl *ctrl, u8 smi_bus, u8 smi_addr)
+{
+	u32 pn;
+
+	for_each_phy_port(ctrl, pn)
+		if (ctrl->port[pn].smi_bus == smi_bus && ctrl->port[pn].smi_addr == smi_addr)
+			return pn;
+
+	return -ENOENT;
+}
+
+static bool rtmd_is_c45_port(struct rtmd_ctrl *ctrl, u32 pn)
+{
+	return ctrl->bus[ctrl->port[pn].smi_bus].is_c45;
+}
+
+static bool rtmd_is_qf(struct rtmd_ctrl *ctrl, u32 pn)
+{
+	u32 id;
+
+	return !rtmd_is_c45_port(ctrl, pn) && !rtmd_ext_phy_id(ctrl, pn, &id) &&
+	       id == RTMD_PHY_RTL8214QF;
+}
+
+static bool rtmd_qf_has_mode(struct rtmd_ctrl *ctrl, u32 pn, u32 mode)
+{
+	u32 val;
+
+	return !rtmd_ext_phy_read(ctrl, pn, 0, RTMD_RTL8214QF_CHIP_MODE, &val) &&
+	       FIELD_GET(RTMD_RTL8214QF_CHIP_MODE_MASK, val) == mode;
+}
+
+static bool rtmd_qf_sds_synced(struct rtmd_ctrl *ctrl, u32 pn, u32 page)
+{
+	u32 val;
+
+	if (rtmd_ext_phy_read(ctrl, pn, page, RTMD_RTL8214QF_SDS_STATUS, &val))
+		return false;
+
+	return (val & RTMD_RTL8214QF_SDS_STATUS_SYNC) == RTMD_RTL8214QF_SDS_STATUS_SYNC;
+}
+
+/* All clause 22 PHYs answer */
+static bool rtmd_ext_phys_answer(struct rtmd_ctrl *ctrl)
+{
+	u32 id, pn;
+
+	for_each_phy_port(ctrl, pn) {
+		if (rtmd_is_c45_port(ctrl, pn))
+			continue;
+		if (rtmd_ext_phy_id(ctrl, pn, &id) || !id || id == U32_MAX)
+			return false;
+	}
+
+	return true;
+}
+
+/* The ports of the first PHY of both chips */
+struct rtmd_qf_pair {
+	u32 secondary;
+	u32 primary;
+};
+
+/* The port of the PHY at @addr in package @pkg on bus @smi_bus */
+static int rtmd_qf_package_port(struct rtmd_ctrl *ctrl, u32 smi_bus, struct fwnode_handle *pkg,
+				u32 addr)
+{
+	u32 reg;
+
+	fwnode_for_each_child_node_scoped(pkg, phy) {
+		if (!fwnode_property_read_u32(phy, "reg", &reg) && reg == addr)
+			return rtmd_ext_phy_port(ctrl, smi_bus, addr);
+	}
+
+	return -ENOENT;
+}
+
+/*
+ * The pair in package @pkg on bus @smi_bus. Returns -ENOENT if it holds no two RTL8214QF, or
+ * -EINVAL, logged, if their chip modes are not those of coupled chips.
+ */
+static int rtmd_qf_pair_of(struct rtmd_ctrl *ctrl, u32 smi_bus, struct fwnode_handle *pkg,
+			   struct rtmd_qf_pair *pair)
+{
+	int secondary, primary;
+	u32 base;
+
+	if (!fwnode_name_eq(pkg, "ethernet-phy-package") ||
+	    fwnode_property_read_u32(pkg, "reg", &base) ||
+	    base > PHY_MAX_ADDR - RTMD_RTL8214QF_PACKAGE_PORTS)
+		return -ENOENT;
+
+	secondary = rtmd_qf_package_port(ctrl, smi_bus, pkg, base);
+	primary = rtmd_qf_package_port(ctrl, smi_bus, pkg, base + RTMD_RTL8214QF_PORTS);
+	if (secondary < 0 || primary < 0 ||
+	    !rtmd_is_qf(ctrl, secondary) || !rtmd_is_qf(ctrl, primary))
+		return -ENOENT;
+
+	if (!rtmd_qf_has_mode(ctrl, secondary, RTMD_RTL8214QF_CHIP_MODE_SECONDARY) ||
+	    !rtmd_qf_has_mode(ctrl, primary, RTMD_RTL8214QF_CHIP_MODE_PRIMARY)) {
+		dev_warn(ctrl->dev, "%pfwP: RTL8214QF chip modes are not of coupled chips\n", pkg);
+		return -EINVAL;
+	}
+
+	*pair = (struct rtmd_qf_pair){ .secondary = secondary, .primary = primary };
+	return 0;
+}
+
+static int rtmd_find_bus_qf_pairs(struct rtmd_ctrl *ctrl, struct fwnode_handle *fw_bus,
+				  struct rtmd_qf_pair *pairs, int n)
+{
+	struct rtmd_qf_pair pair;
+	u32 smi_bus;
+
+	if (fwnode_property_read_u32(fw_bus, "reg", &smi_bus))
+		return n;
+
+	fwnode_for_each_child_node_scoped(fw_bus, pkg) {
+		if (rtmd_qf_pair_of(ctrl, smi_bus, pkg, &pair))
+			continue;
+
+		if (n == RTMD_MAX_QF_PAIRS) {
+			dev_warn(ctrl->dev, "%pfwP: too many RTL8214QF pairs\n", pkg);
+			continue;
+		}
+
+		pairs[n++] = pair;
+	}
+
+	return n;
+}
+
+static int rtmd_find_qf_pairs(struct rtmd_ctrl *ctrl, struct rtmd_qf_pair *pairs)
+{
+	int n = 0;
+
+	device_for_each_child_node_scoped(ctrl->dev, fw_bus)
+		n = rtmd_find_bus_qf_pairs(ctrl, fw_bus, pairs, n);
+
+	return n;
+}
+
+static bool rtmd_qf_pairs_synced(struct rtmd_ctrl *ctrl, const struct rtmd_qf_pair *pairs, int n)
+{
+	for (int i = 0; i < n; i++)
+		if (!rtmd_qf_sds_synced(ctrl, pairs[i].secondary, RTMD_RTL8214QF_S0_STATUS_PAGE) ||
+		    !rtmd_qf_sds_synced(ctrl, pairs[i].primary, RTMD_RTL8214QF_S1_STATUS_PAGE))
+			return false;
+
+	return true;
+}
+
+static int rtmd_qf_port_power(struct rtmd_ctrl *ctrl, u32 pn, bool up)
+{
+	u32 bmcr;
+	int ret;
+
+	ret = rtmd_ext_phy_read(ctrl, pn, 0, MII_BMCR, &bmcr);
+	if (ret)
+		return ret;
+
+	bmcr = up ? bmcr & ~BMCR_PDOWN : bmcr | BMCR_PDOWN;
+	return rtmd_ext_phy_write(ctrl, pn, 0, MII_BMCR, bmcr);
+}
+
+/*
+ * Power the described ports of the pair packages down, or up again. Powering down stops at an
+ * error, powering up goes on to leave as few ports down as possible.
+ */
+static int rtmd_qf_pairs_power(struct rtmd_ctrl *ctrl, const struct rtmd_qf_pair *pairs, int n,
+			       bool up)
+{
+	struct rtmd_port *base;
+	int pn, ret = 0, err;
+
+	for (int i = 0; i < n; i++) {
+		base = &ctrl->port[pairs[i].secondary];
+
+		for (int port = 0; port < RTMD_RTL8214QF_PACKAGE_PORTS; port++) {
+			pn = rtmd_ext_phy_port(ctrl, base->smi_bus, base->smi_addr + port);
+			if (pn < 0)
+				continue;
+
+			err = rtmd_qf_port_power(ctrl, pn, up);
+			if (err && !up)
+				return err;
+			if (!ret)
+				ret = err;
+		}
+	}
+
+	return ret;
+}
+
+/*
+ * The link between the chips of an RTL8214QF pair only trains when they leave reset, and after a
+ * cold power-on it often stays down. Trained while a port receives a signal, it drops within
+ * seconds. Reset the PHYs from the SoC with the ports of the pairs powered down until all pairs
+ * are in sync; PHYs still not ready are reported and left to their drivers.
+ */
+static int rtmd_reset_ext_phys(struct rtmd_ctrl *ctrl)
+{
+	struct rtmd_qf_pair pairs[RTMD_MAX_QF_PAIRS];
+	int n = -1, ret, err;
+	bool ready;
+
+	for (int try = 1; try <= RTMD_EXT_PHY_RESET_TRIES; try++) {
+		ret = ctrl->cfg->reset_ext_phys(ctrl);
+		if (ret)
+			return ret;
+
+		ret = read_poll_timeout(rtmd_ext_phys_answer, ready, ready,
+					RTMD_EXT_PHY_POLL_MS * USEC_PER_MSEC,
+					RTMD_EXT_PHY_ANSWER_TIMEOUT_MS * USEC_PER_MSEC, true, ctrl);
+		if (ret)
+			continue;
+
+		/* The chip modes are strapped, so the pairs are only checked once */
+		if (n < 0)
+			n = rtmd_find_qf_pairs(ctrl, pairs);
+
+		ret = rtmd_qf_pairs_power(ctrl, pairs, n, false);
+		if (!ret)
+			ret = read_poll_timeout(rtmd_qf_pairs_synced, ready, ready,
+						RTMD_EXT_PHY_POLL_MS * USEC_PER_MSEC,
+						RTMD_EXT_PHY_SYNC_TIMEOUT_MS * USEC_PER_MSEC,
+						false, ctrl, pairs, n);
+		err = rtmd_qf_pairs_power(ctrl, pairs, n, true);
+		if (err)
+			return err;
+		if (!ret) {
+			if (try > 1)
+				dev_info(ctrl->dev, "external PHYs ready after %d resets\n", try);
+			return 0;
+		}
+	}
+
+	dev_err(ctrl->dev, "external PHYs not ready after %d resets\n", RTMD_EXT_PHY_RESET_TRIES);
+	return 0;
+}
+
 static int rtmd_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1136,6 +1462,16 @@ static int rtmd_probe(struct platform_device *pdev)
 		ret = ctrl->cfg->setup_ctrl(ctrl);
 		if (ret)
 			return ret;
+	}
+
+	if (device_property_read_bool(dev, "realtek,reset-external-phys")) {
+		if (ctrl->cfg->reset_ext_phys) {
+			ret = rtmd_reset_ext_phys(ctrl);
+			if (ret)
+				return dev_err_probe(dev, ret, "external PHY reset failed\n");
+		} else {
+			dev_warn(dev, "external PHY reset not supported on this SoC\n");
+		}
 	}
 
 	device_for_each_child_node_scoped(dev, child) {
@@ -1219,6 +1555,7 @@ static const struct rtmd_config rtmd_930x_cfg = {
 	.port_map_base	= RTMD_930X_SMI_PORT0_5_ADDR_CTRL,
 	.read_c22	= rtmd_930x_read_c22,
 	.read_c45	= rtmd_930x_read_c45,
+	.reset_ext_phys	= rtmd_930x_reset_ext_phys,
 	.setup_ctrl	= rtmd_930x_setup_ctrl,
 	.setup_polling	= rtmd_930x_setup_polling,
 	.write_c22	= rtmd_930x_write_c22,
