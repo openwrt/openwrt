@@ -18,6 +18,7 @@ PKG_CPE_ID:=cpe:/a:gnu:grub2
 
 HOST_BUILD_PARALLEL:=1
 PKG_BUILD_DEPENDS:=grub2/host
+PKG_CONFIG_DEPENDS:=CONFIG_GRUB_EFI_HYBRID
 
 ifneq ($(BUILD_VARIANT),none)
   PKG_ASLR_PIE:=0
@@ -158,7 +159,7 @@ define Package/grub2-efi/install
 		-d $(PKG_BUILD_DIR)/grub-core \
 		-p /boot/grub \
 		-O $(CONFIG_ARCH)-efi \
-		-c ./files/grub-early.cfg \
+		-c ./files/grub-early$(if $(CONFIG_GRUB_EFI_HYBRID),,-efi).cfg \
 		-o $(STAGING_DIR_IMAGE)/grub2/boot$(if $(CONFIG_x86_64),x64,ia32).efi \
 		at_keyboard boot chain configfile ext2 fat linux loadenv ls part_gpt \
 		reboot regexp search_label serial test efi_gop efi_uga
