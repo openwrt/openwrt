@@ -173,16 +173,32 @@ static bool otto_lag_83xx_can_offload(struct dsa_switch *ds,
 				      struct net_device *lag,
 				      struct netdev_lag_upper_info *info)
 {
+	struct otto_dsa_priv *priv = ds->priv;
+	struct dsa_port *dp;
 	int id;
 
 	id = dsa_lag_id(ds->dst, lag);
 	if (id < 1 || id > ds->num_lag_ids)
 		return false;
 
+	/* A member that fell back to software stays in the bond, but DSA
+	 * clears its dp->lag. Keep the whole local LAG in software until
+	 * those members leave, else the bond ends up with both. The joining
+	 * port has dp->lag set already.
+	 */
+	dsa_switch_for_each_user_port(dp, ds) {
+		if (dp->user && !dp->lag && netdev_master_upper_dev_get(dp->user) == lag)
+			return false;
+	}
+
 	if (info->tx_type != NETDEV_LAG_TX_TYPE_HASH)
 		return false;
 
-	if (info->hash_type != NETDEV_LAG_HASH_L2 && info->hash_type != NETDEV_LAG_HASH_L23)
+	if (info->hash_type != NETDEV_LAG_HASH_L2 && info->hash_type != NETDEV_LAG_HASH_L23 &&
+	    info->hash_type != NETDEV_LAG_HASH_L34)
+		return false;
+
+	if (info->hash_type == NETDEV_LAG_HASH_L34 && !priv->r->lag_offload_l34)
 		return false;
 
 	return true;
@@ -389,10 +405,8 @@ int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 	pr_info("port_lag_join: group %d, port %d\n", group, port);
 
 	err = otto_lag_add(priv->ds, group, port, info);
-	if (err) {
-		err = -EINVAL;
+	if (err)
 		goto out;
-	}
 
 	if (priv->lag_primary[group] == -1)
 		priv->lag_primary[group] = port;
@@ -736,10 +750,42 @@ int otto_lag_838x_trk_mbr_ctr(int group)
 int otto_lag_838x_set_distribution_algorithm(struct otto_dsa_priv *priv,
 					     int group, int algoidx, u32 algomsk)
 {
-	algoidx &= 1; /* RTL838X only supports 2 concurrent algorithms */
+	bool used[2] = { false, false };
+	u32 cur[2], idx;
+	int i, slot = -1;
+
+	/* RTL838x has two hash slots. Pick one by mask instead of by hash
+	 * type: reuse a slot another active LAG already runs with this mask,
+	 * else take one no other active LAG uses. If both are taken with other
+	 * masks, refuse, so the bond runs in software and no LAG changes
+	 * its hashing.
+	 */
+	for (i = 0; i < ARRAY_SIZE(cur); i++)
+		regmap_read(priv->map, RTL838X_TRK_HASH_CTRL + (i << 2), &cur[i]);
+
+	for (i = 0; i < priv->ds->num_lag_ids; i++) {
+		if (i == group || !priv->lags_port_members[i])
+			continue;
+		regmap_read(priv->map, RTL838X_TRK_HASH_IDX_CTRL + ((i >> 3) << 2), &idx);
+		used[(idx >> (i % 8)) & 1] = true;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(cur); i++) {
+		if (used[i] && cur[i] == algomsk) {
+			slot = i;
+			break;
+		}
+	}
+	for (i = 0; slot < 0 && i < ARRAY_SIZE(cur); i++) {
+		if (!used[i])
+			slot = i;
+	}
+	if (slot < 0)
+		return -EOPNOTSUPP;
+
 	regmap_write_bits(priv->map, RTL838X_TRK_HASH_IDX_CTRL + ((group >> 3) << 2),
-			  1 << (group % 8), algoidx << (group % 8));
-	regmap_write(priv->map, RTL838X_TRK_HASH_CTRL + (algoidx << 2), algomsk);
+			  1 << (group % 8), slot << (group % 8));
+	regmap_write(priv->map, RTL838X_TRK_HASH_CTRL + (slot << 2), algomsk);
 	return 0;
 }
 
