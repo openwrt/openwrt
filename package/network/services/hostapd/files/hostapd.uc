@@ -1662,11 +1662,8 @@ function mld_link_bss_remove(phy, name, bss)
 	let mld_data = hostapd.data.mld[name];
 	if (mld_data?.iface)
 		delete mld_data.iface[phy];
-	if (mld_data?.config?.radios)
-		mld_data.config = {
-			...mld_data.config,
-			radios: filter(mld_data.config.radios, (r) => r != config.radio_idx),
-		};
+	if (mld_data)
+		push(mld_data.removed_radios ??= [], config.radio_idx);
 
 	config.orig_bss = filter(config.orig_bss ?? config.bss, (b) => b.ifname != name);
 
@@ -2196,19 +2193,20 @@ function mld_macaddr_list(new_mld, prev_mld)
 	return list;
 }
 
-function mld_set_config(config)
+function mld_set_config(config, recreate)
 {
 	let prev_mld = { ...hostapd.data.mld };
 	let new_mld = {};
 	let phy_list = {};
 	let new_config = !length(prev_mld) && length(config);
 
-	hostapd.printf(`Set MLD config: ${keys(config)}`);
+	if (!recreate)
+		hostapd.printf(`Set MLD config: ${keys(config)}`);
 
 	// find kept/new interfaces
 	for (let name, data in config) {
 		let prev = prev_mld[name];
-		if (prev && mld_config_matches(prev, data)) {
+		if (prev && !recreate?.[name] && mld_config_matches(prev, data)) {
 			let mask = mld_radio_mask(data.radios);
 			if (mask != mld_radio_mask(prev.config.radios))
 				hostapd.printf(`Keep MLD interface ${name}, radios ${mask} of mask ${prev.radio_mask}`);
@@ -2265,6 +2263,39 @@ function mld_set_config(config)
 	hostapd.printf(`Reload all interfaces`);
 	for (let name in hostapd.data.config)
 		mld_reload_interface(name);
+}
+
+// netifd's MLD config still names the radio of a link removed at its expiry, so
+// the link returns with the config of its radio: on a new netdev, as a radio
+// that joins does (mld_config_matches()).
+function mld_links_return(name, config)
+{
+	let recreate = {};
+
+	for (let bss in config.bss) {
+		let removed = hostapd.data.mld[bss.ifname]?.removed_radios ?? [];
+		if (bss.mld_ap && index(removed, config.radio_idx) >= 0)
+			recreate[bss.ifname] = true;
+	}
+
+	if (!length(recreate))
+		return;
+
+	let reload_iface = {};
+	for (let iface, bss_list in hostapd.bss)
+		for (let mld_name in recreate)
+			if (bss_list[mld_name])
+				reload_iface[iface] = true;
+
+	let mld_config = {};
+	for (let mld_name, data in hostapd.data.mld)
+		mld_config[mld_name] = data.config;
+
+	hostapd.printf(`Create MLD interface ${join(", ", keys(recreate))} again for its link on phy ${name}`);
+	mld_set_config(mld_config, recreate);
+
+	for (let iface in reload_iface)
+		mld_reload_interface(iface);
 }
 
 function dpp_find_bss(ifname)
@@ -2386,6 +2417,7 @@ let main_obj = {
 			for (let phy_name in phy_list) {
 				let phy = hostapd.data.config[phy_name];
 				let config = iface_load_config(phy.phy, phy.radio_idx, phy.orig_file);
+				mld_links_return(phy_name, config);
 				iface_set_config(phy_name, config);
 			}
 
@@ -2551,6 +2583,7 @@ let main_obj = {
 			let config = iface_load_config(phy, radio, file);
 
 			hostapd.printf(`Set new config for phy ${name}: ${file}`);
+			mld_links_return(name, config);
 			iface_set_config(name, config);
 
 			if (hostapd.data.auth_obj)
