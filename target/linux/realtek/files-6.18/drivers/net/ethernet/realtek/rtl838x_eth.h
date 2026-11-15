@@ -43,6 +43,8 @@
 #define RTETH_838X_TAG2_DPM_PHYSICAL		BIT(8)
 
 #define RTETH_839X_CPU_PORT			52
+/* TX CPU tag: send to the port mask below, as physical ports, not through a trunk */
+#define RTETH_839X_TAG1_DPM_PHYSICAL		BIT(7)
 #define RTETH_839X_DMA_IF_CTRL			(0x786c)
 #define RTETH_839X_DMA_IF_INTR_MSK		(0x7864)
 #define RTETH_839X_DMA_IF_INTR_STS		(0x7868)
