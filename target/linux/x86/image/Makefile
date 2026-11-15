@@ -78,7 +78,8 @@ define Build/grub-config
 		./grub-$(1).cfg > $@.boot/boot/grub/grub.cfg
 	$(if $(filter $(1),efidualboot),
 		$(STAGING_DIR_HOST)/bin/grub-editenv $@.boot/boot/grub/grubenv create
-		$(STAGING_DIR_HOST)/bin/grub-editenv $@.boot/boot/grub/grubenv set attempt=0 target_slot=0)
+		$(STAGING_DIR_HOST)/bin/grub-editenv $@.boot/boot/grub/grubenv set attempt=0 target_slot=0
+		$(MKHASH) sha256 $@.boot/boot/grub/grub.cfg > $@.boot/boot/grub/grub.cfg.sha256)
 endef
 
 define Build/grub-install
