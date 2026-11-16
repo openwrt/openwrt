@@ -4,7 +4,7 @@
 
 define Profile/Generic
   NAME:=Broadcom SoC, BCM43xx WiFi (b43, brcmfmac, default)
-  PACKAGES:=kmod-b43 kmod-brcmfmac
+  PACKAGES:=kmod-b43 b43-firmware-n b43-firmware-ht kmod-brcmfmac
 endef
 
 define Profile/Generic/Description
