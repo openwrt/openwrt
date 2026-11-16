@@ -425,7 +425,7 @@ dhcp_this_host_add() {
 	local ifname="$2"
 	local mode="$3"
 	local routerstub routername ifdashname
-	local lanaddr lanaddr6 lanaddrs6 ulaprefix
+	local lanaddr lanaddr6 lanaddrs6
 
 	if [ "$mode" -gt 0 ] ; then
 		ifdashname="${ifname//./-}"
@@ -446,9 +446,9 @@ dhcp_this_host_add() {
 			append_interface_name "$routername" "$ifname"
 
 		else
-			# This uses a static host file entry for only limited addresses.
+			# This uses static host file entries for the first IPv4 address
+			# and all ULAs (fc00::/7) of the interface.
 			# Use dnsmasq option "--expandhosts" to enable FQDN on host files.
-			ulaprefix="$(uci_get network @globals[0] ula_prefix)"
 			network_get_ipaddr lanaddr "$net"
 			network_get_ipaddrs6 lanaddrs6 "$net"
 
@@ -456,15 +456,11 @@ dhcp_this_host_add() {
 				dhcp_domain_add "" "$routername" "$lanaddr"
 			fi
 
-			if [ -n "$ulaprefix" ] && [ -n "$lanaddrs6" ] ; then
-				for lanaddr6 in $lanaddrs6 ; do
-					case "$lanaddr6" in
-					"${ulaprefix%%:/*}"*)
-						dhcp_domain_add "" "$routername" "$lanaddr6"
-						;;
-					esac
-				done
-			fi
+			for lanaddr6 in $lanaddrs6 ; do
+				case "$lanaddr6" in
+				fc*|fd*) dhcp_domain_add "" "$routername" "$lanaddr6" ;;
+				esac
+			done
 		fi
 	fi
 }
