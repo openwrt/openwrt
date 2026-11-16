@@ -1,0 +1,1093 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 16 Nov 2026 03:19:32 +0100
+Subject: [PATCH] AP MLD: announce a removal until the removal TBTT
+
+With a driver that counts the AP Removal Timer, the expiry event drops
+the Reconfiguration Multi-Link element from every frame of the AP MLD,
+although the removal TBTT is still ahead. The Probe Response frames lose
+it at once, and so does a Beacon frame that another link sends after
+the Beacon update. mac80211_hwsim reports the expiry right after the
+Beacon frame of the removed link with the count 1, so another link that
+sends its Beacon frame of that TBTT a little later ends its countdown at
+2. IEEE Std 802.11be-2024 requires the element in all Beacon and Probe
+Response frames until the AP is removed.
+
+Until the removal TBTT, give the frames that hostapd sends at once the
+count of the TBTTs up to it, at least 1, since a driver can report the
+expiry more than one beacon interval before that TBTT. Set the beacon
+of each other link without the element half a beacon interval of that
+link after its last TBTT before the removal TBTT, or at the expiry where
+it comes later. The links of an AP MLD need not share their TBTTs, so
+take the TBTT of each link from NL80211_ATTR_MLO_LINKS of
+NL80211_CMD_AP_REMOVAL_TIMER_STARTED. A TBTT of a link less than 2 ms
+before the removal TBTT counts as that TBTT, since each reported TBTT
+reaches local time through its own clock reads. Where the driver
+reports no TBTT of a link, take the TBTTs of the removed link: the
+Beacon frame of that link for its last TBTT then carries the element
+only where the link sends it less than half an interval after the TBTT
+of the removed link. The stop of the removed link after the removal
+TBTT and a teardown of it before these times set the beacons at once,
+since the driver calls of the stop can block past the next TBTT of
+another link. A beacon set after the expiry, also the first one of a
+link that starts there, carries no element, since a driver that holds
+the beacons during a removal takes one with the element as the start of
+a new removal.
+
+The Reduced Neighbor Report element of a Probe Response frame that
+hostapd builds for a Probe Request lists the removed link until the
+removal TBTT, since 802.11be lists every other AP of the AP MLD there.
+A template leaves the link out from the expiry on, as it leaves out the
+Reconfiguration Multi-Link element, since a template stays with the
+driver past the removal TBTT.
+
+From the removal TBTT until its stop, the removed link only waits for
+the TX status of its Disassociation and Deauthentication frames, and the
+AP is removed. So the link answers no Probe Request then, and a
+multi-link Probe Response of another link carries no profile of it. With
+a host count the same holds from the host expiry, which that path takes
+as the removal.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -813,18 +813,18 @@ static size_t hostapd_probe_resp_elems_l
+ 		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
+ 			buflen += hostapd_eid_eht_ml_beacon_len(
+ 				params->mld_ap, params->mld_info,
+-				!!params->mld_ap);
++				!!params->mld_ap, !params->req);
+ 
+ 			if (hapd->conf->mld_ap)
+ 				buflen += hostapd_eid_eht_ml_beacon_len(
+-					hapd, NULL, false);
++					hapd, NULL, false, !params->req);
+ 
+ 			/* For Max Channel Switch Time element during channel
+ 			 * switch */
+ 			buflen += 6;
+ 		} else if (hapd->conf->mld_ap) {
+ 			buflen += hostapd_eid_eht_ml_beacon_len(
+-				hapd, params->mld_info, false);
++				hapd, params->mld_info, false, !params->req);
+ 
+ 			/* For Max Channel Switch Time element during channel
+ 			 * switch */
+@@ -841,7 +841,8 @@ static size_t hostapd_probe_resp_elems_l
+ 					 NULL,
+ 					 params->known_bss,
+ 					 params->known_bss_len, NULL);
+-	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true);
++	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
++				      !params->req);
+ 
+ #ifdef CONFIG_IEEE80211BN
+ 	if (hostapd_is_uhr_enabled(hapd)) {
+@@ -964,7 +965,8 @@ static u8 * hostapd_probe_resp_fill_elem
+ 
+ 	pos = hostapd_eid_chsw_wrapper(hapd, pos);
+ 
+-	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_PROBE_RESP, true);
++	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_PROBE_RESP, true,
++			      !params->req);
+ 	pos = hostapd_eid_fils_indic(hapd, pos, 0);
+ 
+ 	/* Max Channel Switch Time element */
+@@ -998,16 +1000,17 @@ static u8 * hostapd_probe_resp_fill_elem
+ 		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
+ 			pos = hostapd_eid_eht_ml_beacon(
+ 				params->mld_ap, params->mld_info,
+-				pos, !!params->mld_ap);
++				pos, !!params->mld_ap, !params->req);
+ 
+ 			if (hapd->conf->mld_ap)
+ 				pos = hostapd_eid_eht_ml_beacon(
+-					hapd, NULL, pos, false);
++					hapd, NULL, pos, false, !params->req);
+ 
+ 		} else if (hapd->conf->mld_ap) {
+ 			pos = hostapd_eid_eht_ml_beacon(hapd,
+ 							params->mld_info,
+-							pos, false);
++							pos, false,
++							!params->req);
+ 		}
+ 
+ 		pos = hostapd_eid_eht_capab(hapd, pos, IEEE80211_MODE_AP);
+@@ -1198,7 +1201,7 @@ static void hostapd_fill_probe_resp_ml_p
+ 			continue;
+ 
+ 		/* Only include requested links */
+-		if (!(BIT(mld_link_id) & links))
++		if (!(BIT(mld_link_id) & links) || hostapd_link_removed(link))
+ 			continue;
+ 
+ 		link_info = &params->mld_info->links[mld_link_id];
+@@ -1541,6 +1544,11 @@ void handle_probe_req(struct hostapd_dat
+ 		.elems = &elems,
+ 	};
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (hostapd_link_removed(hapd))
++		return;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (hapd->iconf->rssi_ignore_probe_request && ssi_signal &&
+ 	    ssi_signal < hapd->iconf->rssi_ignore_probe_request)
+ 		return;
+@@ -2192,7 +2200,7 @@ static u8 * hostapd_gen_fils_discovery(s
+ 		total_len += 3;
+ 	}
+ 
+-	total_len += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_ACTION, true);
++	total_len += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_ACTION, true, true);
+ 
+ 	pos = hostapd_eid_fils_indic(hapd, buf, 0);
+ 	buf_len = pos - buf;
+@@ -2268,7 +2276,7 @@ static u8 * hostapd_gen_fils_discovery(s
+ 	/* Fill in the Length field value */
+ 	*length_pos = pos - (length_pos + 1);
+ 
+-	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_ACTION, true);
++	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_ACTION, true, true);
+ 
+ 	/* FILS Indication element */
+ 	if (buf_len) {
+@@ -2381,7 +2389,7 @@ int ieee802_11_build_ap_params(struct ho
+ 	if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 	    hapd == hostapd_mbssid_get_tx_bss(hapd))
+ 		tail_len += 5; /* Multiple BSSID Configuration element */
+-	tail_len += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_BEACON, true);
++	tail_len += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_BEACON, true, true);
+ 
+ #ifdef CONFIG_IEEE80211BN
+ 	if (hostapd_is_uhr_enabled(hapd))
+@@ -2529,7 +2537,8 @@ int ieee802_11_build_ap_params(struct ho
+ 
+ 	tailpos = hostapd_eid_chsw_wrapper(hapd, tailpos);
+ 
+-	tailpos = hostapd_eid_rnr(hapd, tailpos, WLAN_FC_STYPE_BEACON, true);
++	tailpos = hostapd_eid_rnr(hapd, tailpos, WLAN_FC_STYPE_BEACON, true,
++				  true);
+ 	tailpos = hostapd_eid_fils_indic(hapd, tailpos, 0);
+ 
+ 	/* Max Channel Switch Time element */
+@@ -2563,7 +2572,8 @@ int ieee802_11_build_ap_params(struct ho
+ 	if (hostapd_is_eht_enabled(hapd)) {
+ 		if (hapd->conf->mld_ap)
+ 			tailpos = hostapd_eid_eht_ml_beacon(hapd, NULL,
+-							    tailpos, false);
++							    tailpos, false,
++							    true);
+ 		tailpos = hostapd_eid_eht_capab(hapd, tailpos,
+ 						IEEE80211_MODE_AP);
+ 		tailpos = hostapd_eid_eht_operation(hapd, tailpos);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -480,6 +480,8 @@ static void hostapd_link_remove_timeout_
+ static void hostapd_link_remove_offload_expire(struct hostapd_data *hapd);
+ static void hostapd_link_remove_next(struct hostapd_data *hapd);
+ static void hostapd_reltime_ago(struct os_reltime *t, s64 age_us);
++static s64 hostapd_reltime_us(const struct os_reltime *t);
++static void hostapd_link_remove_drops_flush(struct hostapd_data *hapd);
+ 
+ 
+ /* A nontransmitted BSSID sends no Beacon frames of its own, so the driver does
+@@ -593,6 +595,30 @@ static u64 hostapd_link_remove_tbtt_afte
+ }
+ 
+ 
++/* The AP Removal Timer of a frame that goes out now: the TBTTs up to and
++ * including the removal TBTT */
++u16 hostapd_link_remove_tbtt_count(struct hostapd_data *hapd)
++{
++	u64 beacon_us = TU_TO_USEC(hapd->iconf->beacon_int);
++	u64 us = hostapd_link_remove_tbtt_after_us(hapd);
++
++	if (us <= beacon_us)
++		return 1;
++
++	return (us + beacon_us - 1) / beacon_us;
++}
++
++
++/* From the removal TBTT, or the expiry of a host count, to its stop the link
++ * waits only for the TX status of its last frames: the AP is removed (IEEE Std
++ * 802.11be-2024, 35.3.6.3). */
++bool hostapd_link_removed(struct hostapd_data *hapd)
++{
++	return hapd->eht_mld_link_removal_expired &&
++		!hapd->eht_mld_link_removal_until_tbtt;
++}
++
++
+ static struct hostapd_data *
+ hostapd_link_remove_running(struct hostapd_data *hapd)
+ {
+@@ -796,6 +822,23 @@ static void hostapd_link_remove_report_m
+ }
+ 
+ 
++static void
++hostapd_link_remove_link_tbtts_set(struct hostapd_data *hapd,
++				   struct ap_removal_timer_started *started)
++{
++	unsigned int i;
++
++	hapd->eht_mld_link_removal_link_tbtt_links = started->link_tbtt_links;
++	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
++		if (!(started->link_tbtt_links & BIT(i)))
++			continue;
++
++		hostapd_reltime_ago(&hapd->eht_mld_link_removal_link_tbtt[i],
++				    started->link_tbtt_age_us[i]);
++	}
++}
++
++
+ /* The device can put another count on air than the template names, such as
+  * the count of a whole number of seconds, and removes the link at its own
+  * count */
+@@ -843,6 +886,7 @@ void hostapd_link_remove_timer_started(s
+ 	} else {
+ 		hostapd_link_remove_return_after(hapd, started->count + 2, &t);
+ 	}
++	hostapd_link_remove_link_tbtts_set(hapd, started);
+ 
+ 	us = hostapd_link_remove_until_us(&t);
+ 	eloop_cancel_timeout(hostapd_link_remove_offload_missing, hapd, NULL);
+@@ -935,6 +979,9 @@ static void hostapd_link_remove_finish(v
+ 
+ 	eloop_cancel_timeout(hostapd_link_remove_finish, hapd, NULL);
+ 
++	/* The other links passed their last TBTT before the removal TBTT, and
++	 * the driver calls below can block past their next one */
++	hostapd_link_remove_drops_flush(hapd);
+ 	hostapd_drv_stop_ap(hapd);
+ 
+ 	/* A group addressed Deauthentication would end the association of each
+@@ -1112,8 +1159,7 @@ static void hostapd_link_remove_notify_s
+ }
+ 
+ 
+-/* The other links drop the element */
+-static bool hostapd_link_remove_expire_beacons(struct hostapd_data *hapd)
++static bool hostapd_link_remove_expire_link(struct hostapd_data *hapd)
+ {
+ 	if (!hostapd_link_remove_partner(hapd, NULL)) {
+ 		wpa_printf(MSG_INFO,
+@@ -1126,6 +1172,16 @@ static bool hostapd_link_remove_expire_b
+ 
+ 	hapd->eht_mld_link_removal_expired = true;
+ 	hapd->beacon_set_done = 0;
++	return true;
++}
++
++
++/* The other links drop the element */
++static bool hostapd_link_remove_expire_beacons(struct hostapd_data *hapd)
++{
++	if (!hostapd_link_remove_expire_link(hapd))
++		return false;
++
+ 	hostapd_mld_beacons_update(hapd);
+ 	return true;
+ }
+@@ -1166,6 +1222,7 @@ static void hostapd_link_remove_offload_
+ 
+ 	wpa_printf(MSG_DEBUG, "MLD: Removal TBTT of link_id=%u passed",
+ 		   hapd->mld_link_id);
++	hapd->eht_mld_link_removal_until_tbtt = false;
+ 	hostapd_link_remove_expire_stas(hapd);
+ }
+ 
+@@ -1269,13 +1326,132 @@ static void hostapd_link_remove_start_he
+ }
+ 
+ 
++static void hostapd_link_remove_beacons_drop(struct hostapd_data *hapd)
++{
++	wpa_printf(MSG_DEBUG,
++		   "MLD: The other links drop the removal of link_id=%u from their beacons",
++		   hapd->mld_link_id);
++	hostapd_mld_beacons_update(hapd);
++}
++
++
++/* The last link to drop the element sets the beacons of the whole AP MLD, as
++ * a drop at one time for all links does */
++static void hostapd_link_remove_beacon_drop(void *eloop_data, void *user_ctx)
++{
++	struct hostapd_data *hapd = eloop_data;
++	unsigned int link_id = (uintptr_t) user_ctx;
++	struct hostapd_data *link_bss;
++
++	if (!(hapd->eht_mld_link_removal_drop_links & BIT(link_id)))
++		return;
++
++	hapd->eht_mld_link_removal_drop_links &= ~BIT(link_id);
++	if (!hapd->eht_mld_link_removal_drop_links) {
++		hostapd_link_remove_beacons_drop(hapd);
++		return;
++	}
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: link_id=%u drops the removal of link_id=%u from its beacon",
++		   link_id, hapd->mld_link_id);
++	link_bss = hostapd_mld_get_link_bss(hapd, link_id);
++	if (link_bss && link_bss->started && link_bss->beacon_set_done)
++		ieee802_11_set_beacon_per_bss_only(link_bss);
++}
++
++
++/* Each reported TBTT reaches local time through its own clock reads, so a
++ * TBTT of another link this close before the removal TBTT is that TBTT */
++#define LINK_REMOVE_TBTT_SLACK_US 2000
++
++/* From now to half an interval after the last TBTT of link_bss before the
++ * removal TBTT. A link whose TBTT the driver did not report takes the TBTTs
++ * of the removed link. */
++static u64 hostapd_link_remove_drop_us(struct hostapd_data *hapd,
++				       struct hostapd_data *link_bss,
++				       u64 tbtt_us)
++{
++	s64 bi_us = TU_TO_USEC(link_bss->iconf->beacon_int);
++	unsigned int link_id = link_bss->mld_link_id;
++	struct os_reltime now;
++	s64 until, last, drop;
++
++	if (!hapd->eht_mld_link_removal_tbtt_valid || bi_us <= 0 ||
++	    !(hapd->eht_mld_link_removal_link_tbtt_links & BIT(link_id))) {
++		bi_us = TU_TO_USEC(hapd->iconf->beacon_int);
++		return tbtt_us > (u64) bi_us / 2 ? tbtt_us - bi_us / 2 : 0;
++	}
++
++	os_get_reltime(&now);
++	until = hostapd_reltime_us(&hapd->eht_mld_link_removal_tbtt) -
++		hostapd_reltime_us(&now);
++	last = (hostapd_reltime_us(&hapd->eht_mld_link_removal_tbtt) -
++		hostapd_reltime_us(
++			&hapd->eht_mld_link_removal_link_tbtt[link_id])) % bi_us;
++	if (last < 0)
++		last += bi_us;
++	if (last <= LINK_REMOVE_TBTT_SLACK_US)
++		last += bi_us;
++	drop = until - last + bi_us / 2;
++	return drop > 0 ? drop : 0;
++}
++
++
++/* Returns true for a link that drops the element at once */
++static bool hostapd_link_remove_drop_register(struct hostapd_data *hapd,
++					      struct hostapd_data *link_bss,
++					      u64 tbtt_us)
++{
++	u64 us = hostapd_link_remove_drop_us(hapd, link_bss, tbtt_us);
++
++	hapd->eht_mld_link_removal_drop_links |= BIT(link_bss->mld_link_id);
++	wpa_printf(MSG_DEBUG,
++		   "MLD: link_id=%u drops the removal of link_id=%u in %llu us",
++		   link_bss->mld_link_id, hapd->mld_link_id,
++		   (unsigned long long) us);
++	if (!us)
++		return true;
++
++	eloop_register_timeout(us / 1000000, us % 1000000,
++			       hostapd_link_remove_beacon_drop, hapd,
++			       (void *) (uintptr_t) link_bss->mld_link_id);
++	return false;
++}
++
++
++static void hostapd_link_remove_drops_cancel(struct hostapd_data *hapd)
++{
++	eloop_cancel_timeout(hostapd_link_remove_beacon_drop, hapd,
++			     ELOOP_ALL_CTX);
++	hapd->eht_mld_link_removal_drop_links = 0;
++}
++
++
++static void hostapd_link_remove_drops_flush(struct hostapd_data *hapd)
++{
++	if (!hapd->eht_mld_link_removal_drop_links)
++		return;
++
++	hostapd_link_remove_drops_cancel(hapd);
++	hostapd_link_remove_beacons_drop(hapd);
++}
++
++
+ /* The expiry comes before the removal TBTT, after the driver stopped the TX of
+- * the link. The other links drop the element before that TBTT, and the
+- * stations get their frames and the link stops after it (IEEE Std
+- * 802.11be-2024, 35.3.6.3). The TBTT timeout is registered first: the Beacon
+- * update and the driver calls below can block for tens of ms. */
++ * the link. The AP MLD announces the removal until that TBTT, and the stations
++ * get their frames and the link stops after it (IEEE Std 802.11be-2024,
++ * 35.3.6.3). The Beacon frame of another link for its last TBTT before it can
++ * go out after the expiry, so each other link keeps its beacon until half an
++ * interval after that TBTT. A new beacon leaves the element out, since a
++ * driver that holds the beacons takes one with it as a new removal. The
++ * timeouts are registered first: the Beacon update and the driver calls below
++ * can block for tens of ms. */
+ static void hostapd_link_remove_offload_expire(struct hostapd_data *hapd)
+ {
++	struct hostapd_data *link_bss;
++	u16 drop_now = 0;
++	unsigned int i;
+ 	u64 us;
+ 
+ 	eloop_cancel_timeout(hostapd_link_remove_timeout_handler, hapd, NULL);
+@@ -1285,17 +1461,30 @@ static void hostapd_link_remove_offload_
+ 			       hostapd_link_remove_offload_tbtt, hapd, NULL);
+ 	wpa_printf(MSG_DEBUG, "MLD: The removal TBTT of link_id=%u is in %llu us",
+ 		   hapd->mld_link_id, (unsigned long long) us);
++	hostapd_link_remove_drops_cancel(hapd);
++	for_each_mld_link(link_bss, hapd) {
++		if (link_bss != hapd &&
++		    hostapd_link_remove_drop_register(hapd, link_bss, us))
++			drop_now |= BIT(link_bss->mld_link_id);
++	}
+ 	hapd->eht_mld_link_removal_offload = false;
+ 	hapd->eht_mld_link_removal_count = 0;
+ 	hostapd_link_remove_start_held(hapd);
+ 
+-	if (!hostapd_link_remove_expire_beacons(hapd)) {
++	if (!hostapd_link_remove_expire_link(hapd)) {
+ 		eloop_cancel_timeout(hostapd_link_remove_offload_tbtt, hapd,
+ 				     NULL);
++		hostapd_link_remove_drops_cancel(hapd);
+ 		hostapd_link_remove_timed_set(hapd);
+ 		return;
+ 	}
+ 
++	hapd->eht_mld_link_removal_until_tbtt = true;
++	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
++		if (drop_now & BIT(i))
++			hostapd_link_remove_beacon_drop(hapd,
++							(void *) (uintptr_t) i);
++	}
+ 	hostapd_link_remove_timed_set(hapd);
+ 	hostapd_link_remove_unauth_stas(hapd);
+ }
+@@ -1416,6 +1605,7 @@ static int hostapd_link_remove_start(str
+ 		os_get_reltime(&hapd->eht_mld_link_removal_due);
+ 	hapd->eht_mld_link_removal_return = hapd->eht_mld_link_removal_due;
+ 	hapd->eht_mld_link_removal_tbtt_valid = false;
++	hapd->eht_mld_link_removal_link_tbtt_links = 0;
+ 	hapd->eht_mld_link_removal_timed = !hapd->eht_mld_link_removal_offload;
+ 	hostapd_link_remove_timeout_register(hapd);
+ 
+@@ -1865,6 +2055,7 @@ void hostapd_free_hapd_data(struct hosta
+ #ifdef CONFIG_IEEE80211BE
+ 	bool removal_offload = hapd->eht_mld_link_removal_offload;
+ 	bool removal = hostapd_link_remove_pending(hapd);
++	bool drop = hapd->eht_mld_link_removal_drop_links;
+ 
+ 	eloop_cancel_timeout(hostapd_link_remove_timeout_handler, hapd, NULL);
+ 	eloop_cancel_timeout(hostapd_link_remove_finish, hapd, NULL);
+@@ -1874,6 +2065,7 @@ void hostapd_free_hapd_data(struct hosta
+ 			     ELOOP_ALL_CTX);
+ 	eloop_cancel_timeout(hostapd_link_remove_queued_start, hapd, NULL);
+ 	eloop_cancel_timeout(hostapd_link_remove_report_missing, hapd, NULL);
++	hostapd_link_remove_drops_cancel(hapd);
+ 	hapd->eht_mld_link_removal_count = 0;
+ 	hapd->eht_mld_link_removal_offload = false;
+ 	hapd->eht_mld_link_removal_start_pending = false;
+@@ -1882,8 +2074,13 @@ void hostapd_free_hapd_data(struct hosta
+ 	hapd->eht_mld_link_removal_tx = 0;
+ 	hapd->eht_mld_link_removal_queued = 0;
+ 	hapd->eht_mld_link_removal_tbtt_valid = false;
++	hapd->eht_mld_link_removal_link_tbtt_links = 0;
+ 	hapd->eht_mld_link_removal_timed = false;
++	hapd->eht_mld_link_removal_until_tbtt = false;
+ 	hapd->eht_mld_crit_update = false;
++	/* The other links still announce an expired removal until the drop */
++	if (drop && hapd->conf && hapd->conf->mld_ap && hapd->mld)
++		hostapd_link_remove_beacons_drop(hapd);
+ 	/* The removal ends here without the expiry that starts these links */
+ 	if (removal_offload && hapd->conf && hapd->conf->mld_ap && hapd->mld)
+ 		hostapd_link_remove_start_held_later(hapd);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -561,6 +561,15 @@ struct hostapd_data {
+ 	struct os_reltime eht_mld_link_removal_tbtt;
+ 	bool eht_mld_link_removal_tbtt_valid;
+ 	bool eht_mld_link_removal_timed;
++	/* From the expiry of an offloaded removal to its removal TBTT, the
++	 * frames that hostapd sends at once announce it with the TBTTs left */
++	bool eht_mld_link_removal_until_tbtt;
++	/* A TBTT of each other link that the driver reported with the removal
++	 * TBTT */
++	struct os_reltime eht_mld_link_removal_link_tbtt[MAX_NUM_MLD_LINKS];
++	u16 eht_mld_link_removal_link_tbtt_links;
++	/* The other links whose beacons still carry the expired removal */
++	u16 eht_mld_link_removal_drop_links;
+ 	/* The first Beacon frame of this link waits for the expiry of an
+ 	 * offloaded removal of another link */
+ 	bool eht_mld_beacon_start_held;
+@@ -1061,6 +1070,8 @@ bool hostapd_adv_ttlm_link_disabled(stru
+ u32 hostapd_adv_ttlm_duration(struct hostapd_data *hapd, u16 stype);
+ u64 hostapd_link_remove_expiry_ms(struct hostapd_data *hapd);
+ u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
++u16 hostapd_link_remove_tbtt_count(struct hostapd_data *hapd);
++bool hostapd_link_removed(struct hostapd_data *hapd);
+ void hostapd_mld_beacons_update(struct hostapd_data *hapd);
+ void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
+ void hostapd_link_remove_expired(struct hostapd_data *hapd, u16 links);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -11990,11 +11990,24 @@ static bool hostapd_skip_rnr(size_t i, s
+ }
+ 
+ 
++/* A removed affiliated AP stays until its removal TBTT (IEEE Std
++ * 802.11be-2024, 35.3.4.1 and 35.3.6.3). A template stays with the driver past
++ * it. */
++static bool hostapd_rnr_removal_reported(struct hostapd_data *bss, bool tmpl)
++{
++#ifdef CONFIG_IEEE80211BE
++	return !tmpl && bss->eht_mld_link_removal_until_tbtt;
++#else /* CONFIG_IEEE80211BE */
++	return false;
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ static bool hostapd_rnr_get_bss_info(struct hostapd_data *hapd,
+ 				     struct hostapd_data *reporting_hapd,
+ 				     struct mbssid_ie_profiles *skip_profiles,
+ 				     size_t i, u8 tbtt_info_len,
+-				     bool mld_update,
++				     bool mld_update, bool tmpl,
+ 				     u8 *op_class, u8 *channel, u8 *match_idx)
+ {
+ 	struct hostapd_data *bss;
+@@ -12008,7 +12021,8 @@ static bool hostapd_rnr_get_bss_info(str
+ 		return false;
+ 
+ 	bss = hapd->iface->bss[i];
+-	if (!bss || !bss->conf || !bss->started || !bss->beacon_set_done ||
++	if (!bss || !bss->conf || !bss->started ||
++	    !(bss->beacon_set_done || hostapd_rnr_removal_reported(bss, tmpl)) ||
+ 	    bss == reporting_hapd)
+ 		return false;
+ 
+@@ -12049,7 +12063,7 @@ hostapd_eid_rnr_iface_len(struct hostapd
+ 			  struct hostapd_data *reporting_hapd,
+ 			  size_t *current_len,
+ 			  struct mbssid_ie_profiles *skip_profiles,
+-			  bool mld_update)
++			  bool mld_update, bool tmpl)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	size_t total_len = 0, len = *current_len;
+@@ -12092,7 +12106,7 @@ repeat_rnr_len:
+ 					continue;
+ 				if (!hostapd_rnr_get_bss_info(
+ 					    hapd, reporting_hapd, skip_profiles,
+-					    i, tbtt_info_len, mld_update,
++					    i, tbtt_info_len, mld_update, tmpl,
+ 					    &rnr_op_class, &rnr_channel, NULL))
+ 					continue;
+ 				group_found = true;
+@@ -12120,7 +12134,7 @@ repeat_rnr_len:
+ 
+ 			if (!hostapd_rnr_get_bss_info(
+ 				    hapd, reporting_hapd, skip_profiles,
+-				    i, tbtt_info_len, mld_update,
++				    i, tbtt_info_len, mld_update, tmpl,
+ 				    &bss_op_class, &bss_channel, NULL))
+ 				continue;
+ 
+@@ -12219,7 +12233,7 @@ static enum colocation_mode get_colocati
+ 
+ 
+ static size_t hostapd_eid_rnr_colocation_len(struct hostapd_data *hapd,
+-					     size_t *current_len)
++					     size_t *current_len, bool tmpl)
+ {
+ 	struct hostapd_iface *iface;
+ 	size_t len = 0;
+@@ -12237,7 +12251,8 @@ static size_t hostapd_eid_rnr_colocation
+ 			continue;
+ 
+ 		len += hostapd_eid_rnr_iface_len(iface->bss[0], hapd,
+-						 current_len, NULL, false);
++						 current_len, NULL, false,
++						 tmpl);
+ 	}
+ 
+ 	return len;
+@@ -12246,7 +12261,7 @@ static size_t hostapd_eid_rnr_colocation
+ 
+ static size_t hostapd_eid_rnr_mlo_len(struct hostapd_data *hapd, u32 type,
+ 				      struct mbssid_ie_profiles *skip_profiles,
+-				      size_t *current_len)
++				      size_t *current_len, bool tmpl)
+ {
+ 	size_t len = 0;
+ #ifdef CONFIG_IEEE80211BE
+@@ -12269,7 +12284,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
+ 
+ 		len += hostapd_eid_rnr_iface_len(iface->bss[0], hapd,
+ 						 current_len, skip_profiles,
+-						 true);
++						 true, tmpl);
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+@@ -12278,7 +12293,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
+ 
+ 
+ size_t hostapd_eid_rnr_len(struct hostapd_data *hapd, u32 type,
+-			   bool include_mld_params)
++			   bool include_mld_params, bool tmpl)
+ {
+ 	size_t total_len = 0, current_len = 0;
+ 	enum colocation_mode mode = get_colocation_mode(hapd);
+@@ -12292,19 +12307,22 @@ size_t hostapd_eid_rnr_len(struct hostap
+ 		if (mode == COLOCATED_LOWER_BAND)
+ 			total_len +=
+ 				hostapd_eid_rnr_colocation_len(hapd,
+-							       &current_len);
++							       &current_len,
++							       tmpl);
+ 
+ 		if (hapd->conf->rnr && hapd->iface->num_bss > 1 &&
+ 		    !hapd->iconf->mbssid)
+ 			total_len += hostapd_eid_rnr_iface_len(hapd, hapd,
+ 							       &current_len,
+-							       NULL, false);
++							       NULL, false,
++							       tmpl);
+ 		break;
+ 	case WLAN_FC_STYPE_ACTION:
+ 		if (hapd->iface->num_bss > 1 && mode == STANDALONE_6GHZ)
+ 			total_len += hostapd_eid_rnr_iface_len(hapd, hapd,
+ 							       &current_len,
+-							       NULL, false);
++							       NULL, false,
++							       tmpl);
+ 		break;
+ 	}
+ 
+@@ -12314,7 +12332,7 @@ size_t hostapd_eid_rnr_len(struct hostap
+ 	    (type != WLAN_FC_STYPE_BEACON ||
+ 	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
+ 		total_len += hostapd_eid_rnr_mlo_len(hapd, type, NULL,
+-						     &current_len);
++						     &current_len, tmpl);
+ 
+ 	return total_len;
+ }
+@@ -12482,7 +12500,7 @@ static u8 * hostapd_eid_rnr_iface(struct
+ 				  struct hostapd_data *reporting_hapd,
+ 				  u8 *eid, size_t *current_len,
+ 				  struct mbssid_ie_profiles *skip_profiles,
+-				  bool mld_update)
++				  bool mld_update, bool tmpl)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	size_t i;
+@@ -12530,7 +12548,7 @@ repeat_rnr:
+ 					continue;
+ 				if (!hostapd_rnr_get_bss_info(
+ 					    hapd, reporting_hapd, skip_profiles,
+-					    i, tbtt_info_len, mld_update,
++					    i, tbtt_info_len, mld_update, tmpl,
+ 					    &rnr_op_class, &rnr_channel, NULL))
+ 					continue;
+ 				group_found = true;
+@@ -12557,7 +12575,7 @@ repeat_rnr:
+ 
+ 			if (!hostapd_rnr_get_bss_info(
+ 				    hapd, reporting_hapd, skip_profiles,
+-				    i, tbtt_info_len, mld_update,
++				    i, tbtt_info_len, mld_update, tmpl,
+ 				    &op_class, &channel, &match_idx))
+ 				continue;
+ 
+@@ -12616,7 +12634,7 @@ repeat_rnr:
+ 
+ 
+ static u8 * hostapd_eid_rnr_colocation(struct hostapd_data *hapd, u8 *eid,
+-				       size_t *current_len)
++				       size_t *current_len, bool tmpl)
+ {
+ 	struct hostapd_iface *iface;
+ 	size_t i;
+@@ -12633,7 +12651,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+ 			continue;
+ 
+ 		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
+-					    current_len, NULL, false);
++					    current_len, NULL, false, tmpl);
+ 	}
+ 
+ 	return eid;
+@@ -12643,7 +12661,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+ static u8 * hostapd_eid_rnr_mlo(struct hostapd_data *hapd, u32 type,
+ 				u8 *eid,
+ 				struct mbssid_ie_profiles *skip_profiles,
+-				size_t *current_len)
++				size_t *current_len, bool tmpl)
+ {
+ #ifdef CONFIG_IEEE80211BE
+ 	struct hostapd_iface *iface;
+@@ -12664,7 +12682,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+ 			continue;
+ 
+ 		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
+-					    current_len, skip_profiles, true);
++					    current_len, skip_profiles, true,
++					    tmpl);
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+@@ -12673,7 +12692,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+ 
+ 
+ u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
+-		     bool include_mld_params)
++		     bool include_mld_params, bool tmpl)
+ {
+ 	u8 *eid_start = eid;
+ 	size_t current_len = 0;
+@@ -12687,17 +12706,19 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+ 	case WLAN_FC_STYPE_PROBE_RESP:
+ 		if (mode == COLOCATED_LOWER_BAND)
+ 			eid = hostapd_eid_rnr_colocation(hapd, eid,
+-							 &current_len);
++							 &current_len, tmpl);
+ 
+ 		if (hapd->conf->rnr && hapd->iface->num_bss > 1 &&
+ 		    !hapd->iconf->mbssid)
+ 			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
+-						    &current_len, NULL, false);
++						    &current_len, NULL, false,
++						    tmpl);
+ 		break;
+ 	case WLAN_FC_STYPE_ACTION:
+ 		if (hapd->iface->num_bss > 1 && mode == STANDALONE_6GHZ)
+ 			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
+-						    &current_len, NULL, false);
++						    &current_len, NULL, false,
++						    tmpl);
+ 		break;
+ 	default:
+ 		return eid_start;
+@@ -12708,7 +12729,8 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+ 	if (include_mld_params &&
+ 	    (type != WLAN_FC_STYPE_BEACON ||
+ 	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
+-		eid = hostapd_eid_rnr_mlo(hapd, type, eid, NULL, &current_len);
++		eid = hostapd_eid_rnr_mlo(hapd, type, eid, NULL, &current_len,
++					  tmpl);
+ 
+ 	if (eid == eid_start + 2)
+ 		return eid_start;
+@@ -12904,18 +12926,18 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 
+ 			*rnr_len += hostapd_eid_rnr_iface_len(
+ 				hapd, hostapd_mbssid_get_tx_bss(hapd),
+-				&rnr_cur_len, &skip_profiles, false);
++				&rnr_cur_len, &skip_profiles, false, true);
+ 
+ 			*rnr_len += hostapd_eid_rnr_mlo_len(
+ 				hostapd_mbssid_get_tx_bss(hapd), frame_type,
+-				&skip_profiles, &rnr_cur_len);
++				&skip_profiles, &rnr_cur_len, true);
+ 		}
+ 		if (start_bss_index == bss_index)
+ 			break;
+ 	}
+ 
+ 	if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED && rnr_len)
+-		*rnr_len += hostapd_eid_rnr_len(hapd, frame_type, false);
++		*rnr_len += hostapd_eid_rnr_len(hapd, frame_type, false, true);
+ 
+ 	return len;
+ }
+@@ -13124,10 +13146,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			cur_len = 0;
+ 			rnr_eid = hostapd_eid_rnr_iface(
+ 				hapd, hostapd_mbssid_get_tx_bss(hapd),
+-				rnr_eid, &cur_len, &skip_profiles, false);
++				rnr_eid, &cur_len, &skip_profiles, false,
++				true);
+ 			rnr_eid = hostapd_eid_rnr_mlo(
+ 				hostapd_mbssid_get_tx_bss(hapd), frame_stype,
+-				rnr_eid, &skip_profiles, &cur_len);
++				rnr_eid, &skip_profiles, &cur_len, true);
+ 		}
+ 
+ 		if (start_bss_index == bss_index)
+@@ -13143,7 +13166,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			rnr_eid = hostapd_eid_nr_db(hapd, rnr_eid, &cur_len);
+ 		if (get_colocation_mode(hapd) == COLOCATED_LOWER_BAND)
+ 			rnr_eid = hostapd_eid_rnr_colocation(hapd, rnr_eid,
+-							     &cur_len);
++							     &cur_len, true);
+ 	}
+ 
+ 	return eid;
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -762,7 +762,22 @@ out:
+ }
+ 
+ 
+-static size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd)
++static u16 hostapd_eid_eht_reconf_count(struct hostapd_data *link_bss,
++					bool tmpl)
++{
++	if (link_bss->eht_mld_link_removal_count)
++		return link_bss->eht_mld_link_removal_count;
++
++	/* A template stays with the driver past the removal TBTT */
++	if (!tmpl && link_bss->eht_mld_link_removal_until_tbtt)
++		return hostapd_link_remove_tbtt_count(link_bss);
++
++	return 0;
++}
++
++
++static size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd,
++					    bool tmpl)
+ {
+ 	size_t len = 0;
+ 	struct hostapd_data *link_bss;
+@@ -771,7 +786,7 @@ static size_t hostapd_eid_eht_reconf_ml_
+ 		return 0;
+ 
+ 	for_each_mld_link(link_bss, hapd)
+-		if (link_bss->eht_mld_link_removal_count)
++		if (hostapd_eid_eht_reconf_count(link_bss, tmpl))
+ 			len += 2 + 5;
+ 
+ 	/* Element header (3), Multi-Link Control (2), Common Info (1) */
+@@ -782,13 +797,14 @@ static size_t hostapd_eid_eht_reconf_ml_
+ }
+ 
+ 
+-static u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid)
++static u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid,
++				      bool tmpl)
+ {
+ 	struct hostapd_data *other_hapd;
+-	u16 control;
++	u16 control, count;
+ 	u8 *pos = eid;
+ 
+-	if (!hostapd_eid_eht_reconf_ml_len(hapd))
++	if (!hostapd_eid_eht_reconf_ml_len(hapd, tmpl))
+ 		return eid;
+ 
+ 	wpa_printf(MSG_DEBUG, "MLD: Reconfiguration ML: Adding element");
+@@ -808,7 +824,8 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+ 
+ 	/* Add the per station profiles */
+ 	for_each_mld_link(other_hapd, hapd) {
+-		if (!other_hapd->eht_mld_link_removal_count)
++		count = hostapd_eid_eht_reconf_count(other_hapd, tmpl);
++		if (!count)
+ 			continue;
+ 
+ 		/* Subelement ID is 0 */
+@@ -824,7 +841,7 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+ 		/* STA profile length */
+ 		*pos++ = 3;
+ 
+-		WPA_PUT_LE16(pos, other_hapd->eht_mld_link_removal_count);
++		WPA_PUT_LE16(pos, count);
+ 		pos += 2;
+ 	}
+ 
+@@ -893,11 +910,11 @@ static size_t hostapd_eid_eht_ml_len(str
+ 
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *info,
+-			       u8 *eid, bool include_mld_id)
++			       u8 *eid, bool include_mld_id, bool tmpl)
+ {
+ 	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, info, include_mld_id,
+ 					      false);
+-	return hostapd_eid_eht_reconf_ml(hapd, eid);
++	return hostapd_eid_eht_reconf_ml(hapd, eid, tmpl);
+ }
+ 
+ 
+@@ -911,7 +928,7 @@ u8 * hostapd_eid_eht_ml_assoc(struct hos
+ 	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, &info->mld_info,
+ 					      false, true);
+ 	ap_sta_free_sta_profile(&info->mld_info);
+-	return hostapd_eid_eht_reconf_ml(hapd, eid);
++	return hostapd_eid_eht_reconf_ml(hapd, eid, false);
+ }
+ 
+ 
+@@ -922,16 +939,16 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
+ 		return 0;
+ 
+ 	return hostapd_eid_eht_basic_ml_len(hapd, info, false, true) +
+-		hostapd_eid_eht_reconf_ml_len(hapd);
++		hostapd_eid_eht_reconf_ml_len(hapd, false);
+ }
+ 
+ 
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id)
++				     bool include_mld_id, bool tmpl)
+ {
+ 	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false) +
+-		hostapd_eid_eht_reconf_ml_len(hapd);
++		hostapd_eid_eht_reconf_ml_len(hapd, tmpl);
+ }
+ 
+ 
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -123,7 +123,7 @@ void hostapd_get_eht_capab(struct hostap
+ 			   size_t len);
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *mld_info,
+-			       u8 *eid, bool include_mld_id);
++			       u8 *eid, bool include_mld_id, bool tmpl);
+ u8 * hostapd_eid_eht_ml_assoc(struct hostapd_data *hapd, struct sta_info *info,
+ 			      u8 *eid);
+ size_t hostapd_eid_eht_ml_assoc_len(struct hostapd_data *hapd,
+@@ -136,7 +136,7 @@ size_t hostapd_eid_eht_basic_ml_len(stru
+ 				    bool include_mld_id, bool include_pbcc);
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id);
++				     bool include_mld_id, bool tmpl);
+ struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd);
+ const u8 * hostapd_process_ml_auth(struct hostapd_data *hapd,
+ 				   const struct ieee80211_mgmt *mgmt,
+@@ -278,9 +278,9 @@ u8 * hostapd_eid_security_profile(struct
+ u16 check_ext_capab(struct hostapd_data *hapd, struct sta_info *sta,
+ 		    const u8 *ext_capab_ie, size_t ext_capab_ie_len);
+ size_t hostapd_eid_rnr_len(struct hostapd_data *hapd, u32 type,
+-			   bool include_mld_params);
++			   bool include_mld_params, bool tmpl);
+ u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
+-		     bool include_mld_params);
++		     bool include_mld_params, bool tmpl);
+ int ieee802_11_set_radius_info(struct hostapd_data *hapd, struct sta_info *sta,
+ 			       int res, struct radius_sta *info);
+ size_t hostapd_eid_eht_capab_len(struct hostapd_data *hapd,
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -8036,6 +8036,10 @@ union wpa_event_data {
+ 	 * @tsf: TSF of the link at the TBTT of its removal
+ 	 * @tbtt_valid: Whether @tbtt_age_us is set
+ 	 * @tbtt_age_us: Time since the TBTT of the removal, negative before it
++	 * @link_tbtt_links: Bitmap of the other links whose TBTT the driver
++	 *	reported
++	 * @link_tbtt_age_us: Per link ID, the time since a TBTT of that link,
++	 *	negative before it
+ 	 */
+ 	struct ap_removal_timer_started {
+ 		u8 link_id;
+@@ -8043,6 +8047,8 @@ union wpa_event_data {
+ 		u64 tsf;
+ 		bool tbtt_valid;
+ 		s64 tbtt_age_us;
++		u16 link_tbtt_links;
++		s64 link_tbtt_age_us[MAX_NUM_MLD_LINKS];
+ 	} ap_removal_timer_started;
+ 
+ 	/**
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -5192,6 +5192,36 @@ static void nl80211_adv_ttlm_event(struc
+ }
+ 
+ 
++static void
++nl80211_ap_removal_link_tbtts(struct nlattr *mlo_links,
++			      struct ap_removal_timer_started *started)
++{
++	struct nlattr *link;
++	int rem_links;
++
++	if (!mlo_links)
++		return;
++
++	nla_for_each_nested(link, mlo_links, rem_links) {
++		struct nlattr *tb[NL80211_ATTR_MAX + 1];
++		u8 link_id;
++
++		nla_parse(tb, NL80211_ATTR_MAX, nla_data(link), nla_len(link),
++			  NULL);
++		if (!tb[NL80211_ATTR_MLO_LINK_ID])
++			continue;
++
++		link_id = nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
++		if (link_id >= MAX_NUM_MLD_LINKS ||
++		    !nl80211_tbtt_age(tb[NL80211_ATTR_AP_REMOVAL_LINK_TBTT],
++				      &started->link_tbtt_age_us[link_id]))
++			continue;
++
++		started->link_tbtt_links |= BIT(link_id);
++	}
++}
++
++
+ static void nl80211_ap_removal_timer_started(struct i802_bss *bss,
+ 					     struct nlattr *tb[])
+ {
+@@ -5216,11 +5246,15 @@ static void nl80211_ap_removal_timer_sta
+ 				data.ap_removal_timer_started.link_id))
+ 		return;
+ 
++	nl80211_ap_removal_link_tbtts(tb[NL80211_ATTR_MLO_LINKS],
++				      &data.ap_removal_timer_started);
++
+ 	wpa_printf(MSG_DEBUG,
+-		   "nl80211: AP Removal Timer started - Link ID %u count %u TSF %llu",
++		   "nl80211: AP Removal Timer started - Link ID %u count %u TSF %llu, TBTTs of links 0x%x",
+ 		   data.ap_removal_timer_started.link_id,
+ 		   data.ap_removal_timer_started.count,
+-		   (unsigned long long) data.ap_removal_timer_started.tsf);
++		   (unsigned long long) data.ap_removal_timer_started.tsf,
++		   data.ap_removal_timer_started.link_tbtt_links);
+ 
+ 	wpa_supplicant_event(bss->ctx, EVENT_AP_REMOVAL_TIMER_STARTED, &data);
+ }
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -1631,7 +1631,10 @@
+  *	%NL80211_ATTR_AP_REMOVAL_COUNT, %NL80211_ATTR_AP_REMOVAL_TSF and, if the
+  *	driver knows it, %NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME. The count is
+  *	the one the device puts on air, which can differ from the count of the
+- *	beacon that announced the removal.
++ *	beacon that announced the removal. %NL80211_ATTR_MLO_LINKS holds
++ *	%NL80211_ATTR_AP_REMOVAL_LINK_TBTT of each other link whose TBTT the
++ *	driver knows, so that user space can time a change of the beacon of
++ *	such a link to its last TBTT before the removal.
+  *
+  * @NL80211_CMD_MAX: highest used command number
+  * @__NL80211_CMD_AFTER_LAST: internal use
+@@ -3462,6 +3465,10 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINK_ID at the TBTT of its removal.
+  * @NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME: u64 time of the TBTT of the removal
+  *	of the link of %NL80211_ATTR_MLO_LINK_ID, in ns of %CLOCK_BOOTTIME.
++ * @NL80211_ATTR_AP_REMOVAL_LINK_TBTT: u64 time of the next TBTT of another
++ *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
++ *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
++ *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
+  *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+@@ -4083,6 +4090,7 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_AP_REMOVAL_COUNT,
+ 	NL80211_ATTR_AP_REMOVAL_TSF,
+ 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
++	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
+ 
+ 	/* add attributes here, update the policy in nl80211.c */
+ 

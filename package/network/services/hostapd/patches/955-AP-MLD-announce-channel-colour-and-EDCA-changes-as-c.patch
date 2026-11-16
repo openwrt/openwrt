@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2858,6 +2858,68 @@ static bool hostapd_beacon_held(struct h
+@@ -2868,6 +2868,68 @@ static bool hostapd_beacon_held(struct h
  }
  
  
@@ -120,7 +120,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct wpa_driver_ap_params params;
-@@ -2904,6 +2966,8 @@ static int __ieee802_11_set_beacon(struc
+@@ -2914,6 +2976,8 @@ static int __ieee802_11_set_beacon(struc
  	}
  #endif /* CONFIG_IEEE80211AX */
  
@@ -131,7 +131,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -1353,6 +1353,24 @@ static void hostapd_mld_crit_update_star
+@@ -1542,6 +1542,24 @@ static void hostapd_mld_crit_update_star
  }
  
  
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool hostapd_link_remove_allowed(struct hostapd_data *hapd)
  {
  	/* The links of an advertised TTLM stay until it ends */
-@@ -1391,11 +1409,7 @@ static int hostapd_link_remove_start(str
+@@ -1580,11 +1598,7 @@ static int hostapd_link_remove_start(str
  
  	hapd->eht_mld_link_removal_start = count;
  	hapd->eht_mld_link_removal_count = count;
@@ -169,7 +169,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_start_pending =
  		hostapd_link_remove_offload(hapd);
  	ieee802_11_set_beacon(hapd);
-@@ -6030,6 +6044,11 @@ int hostapd_build_beacon_data(struct hos
+@@ -6227,6 +6241,11 @@ int hostapd_build_beacon_data(struct hos
  	if (ret < 0)
  		return ret;
  
@@ -181,7 +181,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
  					 &proberesp_extra,
  					 &assocresp_extra);
-@@ -6516,9 +6535,76 @@ static void hostapd_switch_refused(struc
+@@ -6713,9 +6732,76 @@ static void hostapd_switch_refused(struc
  }
  
  
@@ -258,7 +258,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
-@@ -6526,9 +6612,12 @@ int hostapd_switch_channel(struct hostap
+@@ -6723,9 +6809,12 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -272,7 +272,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
-@@ -6538,6 +6627,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6735,6 +6824,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -280,7 +280,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
-@@ -6545,6 +6635,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6742,6 +6832,7 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -288,7 +288,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -6732,6 +6823,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6929,6 +7020,7 @@ int hostapd_cca_start(struct hostapd_ifa
  
  	for (i = 0; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];
@@ -296,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -6740,7 +6832,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6937,7 +7029,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -308,7 +308,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -6752,6 +6847,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6949,6 +7044,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
@@ -328,7 +328,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Previous WMM element information */
  	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
-@@ -1053,6 +1056,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1062,6 +1065,7 @@ struct hostapd_data * hostapd_mld_get_li
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
