@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Zyxel EE3301-00, dual boot: the vendor firmware stays in "tclinux",
+ * the U-Boot chainloader lives in "tclinux_slave" and OpenWrt uses the
+ * vendor "misc" partition as UBI. Vendor partition layout, all read-only
+ * except "ubi".
+ */
+
+/dts-v1/;
+
+#include "an7581-zyxel_ee3301.dtsi"
+
+/ {
+	model = "Zyxel EE3301-00";
+	compatible = "zyxel,ee3301-00", "airoha,an7581", "airoha,en7581";
+};
+
+&spi_nand {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x0 0x80000>;
+			read-only;
+		};
+
+		partition@80000 {
+			label = "tclinux";
+			reg = <0x80000 0x3c00000>;
+			read-only;
+		};
+
+		partition@3c80000 {
+			label = "tclinux_slave";
+			reg = <0x3c80000 0x3c00000>;
+			read-only;
+		};
+
+		partition@7880000 {
+			label = "rootfs_data";
+			reg = <0x7880000 0x800000>;
+			read-only;
+		};
+
+		partition@8080000 {
+			label = "romfile";
+			reg = <0x8080000 0x240000>;
+			read-only;
+		};
+
+		partition@82c0000 {
+			label = "rom-d";
+			reg = <0x82c0000 0x240000>;
+			read-only;
+		};
+
+		partition@8500000 {
+			label = "wwan";
+			reg = <0x8500000 0x200000>;
+			read-only;
+		};
+
+		partition@8700000 {
+			label = "data";
+			reg = <0x8700000 0x800000>;
+			read-only;
+		};
+
+		partition@8f00000 {
+			label = "zyMFG";
+			reg = <0x8f00000 0x200000>;
+			read-only;
+		};
+
+		/* vendor "misc", same offset and size as in the chainloader */
+		partition@9100000 {
+			label = "ubi";
+			reg = <0x9100000 0x12b80000>;
+			compatible = "linux,ubi";
+
+			volumes {
+				ubi_rootfs: ubi-volume-fit {
+					volname = "fit";
+				};
+			};
+		};
+
+		/*
+		 * The vendor firmware places "art" dynamically near its bad
+		 * block table, at this offset on the units seen so far.
+		 */
+		partition@1bc80000 {
+			label = "art";
+			reg = <0x1bc80000 0x380000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				eeprom_art: eeprom@40000 {
+					reg = <0x40000 0x1e00>;
+				};
+			};
+		};
+
+		/*
+		 * Vendor U-Boot environment at the end of "bootloader".
+		 * Listed last so that the mtd numbering above is kept.
+		 */
+		partition@7c000 {
+			label = "stock-env";
+			reg = <0x7c000 0x4000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "u-boot,env";
+
+				macaddr_stock_env: ethaddr {
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+	};
+};
