@@ -226,3 +226,40 @@ define Device/quantum_q1000k-ubi
   SOC := an7581
 endef
 TARGET_DEVICES += quantum_q1000k-ubi
+
+define Device/zyxel_ee3301-00-common
+  DEVICE_VENDOR := Zyxel
+  DEVICE_MODEL := EE3301-00
+  DEVICE_PACKAGES := fitblk kmod-mt7992-firmware \
+	kmod-phy-airoha-en8811h kmod-usb3 nand-utils wpad-basic-mbedtls
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 256k
+  PAGESIZE := 4096
+  UBOOTENV_IN_UBI := 1
+  KERNEL_IN_UBI := 1
+  KERNEL := kernel-bin | gzip
+  KERNEL_INITRAMFS = kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 128k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb = append-kernel | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
+	append-metadata
+  ARTIFACTS := chainload-uboot.itb
+  SOC := an7581
+endef
+
+define Device/zyxel_ee3301-00
+  $(call Device/zyxel_ee3301-00-common)
+  DEVICE_DTS := an7581-zyxel_ee3301
+  ARTIFACT/chainload-uboot.itb := an7581-chainloader zyxel_ee3301-00
+endef
+TARGET_DEVICES += zyxel_ee3301-00
+
+define Device/zyxel_ee3301-00-ubi
+  $(call Device/zyxel_ee3301-00-common)
+  DEVICE_VARIANT := UBI
+  DEVICE_DTS := an7581-zyxel_ee3301-ubi
+  ARTIFACT/chainload-uboot.itb := an7581-chainloader zyxel_ee3301-00-ubi
+endef
+TARGET_DEVICES += zyxel_ee3301-00-ubi
