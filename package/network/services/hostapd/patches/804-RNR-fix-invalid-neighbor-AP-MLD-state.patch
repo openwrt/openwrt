@@ -1,0 +1,67 @@
+From fd46eeefbefc7bc42b7513408ea85589b80751c2 Mon Sep 17 00:00:00 2001
+From: Shwetha G K <kshwetha@qti.qualcomm.com>
+Date: Tue, 10 Feb 2026 15:22:00 +0530
+Subject: [PATCH] RNR: Fix invalid neighbor AP MLD state used in RNR element addition
+
+With the per-BSS configuration option disable_11be=1, it is possible to
+have a non-MLO/non-EHT BSS under a MLO capable interface/radio. There is
+no restriction to further add MLO capable BSSs to the same interface
+where a legacy BSS is also added. So, it is allowed to have both legacy
+and MLO BSSs under the same interface.
+
+When both MLO and non-MLO BSSs are affiliated with an interface,
+reporting AP's Beacon frames have two separate RNR list, one for normal
+RNR (non-MLO BSSs) and ML RNR (MLO capable BSSs).
+
+hostapd_skip_rnr() is a helper function, which checks whether neighbor
+AP information has to be skipped or not for the given reporting AP,
+given neighbor AP, and given RNR type (normal or ML). It accepts
+arguments like reporting AP, neighbor AP, MLD state of the neighbor AP,
+TBTT information length (indicates type of RNR), etc. When a neighbor AP
+is affiliated with an AP MLD and TBTT info length is normal RNR
+(non-ML), this function returns true indicating that there is no need to
+include the normal RNR for this neighbor AP as this is supposed to be
+included as ML RNR in reporting AP's Management frame.
+
+hostapd_eid_rnr_bss() adds the RNR information in the Management frame
+buffer. It gets reporting AP, co-located/partner interface's first BSS,
+index of the neighbor AP (co-located or partner) to be reported in a
+Management frame and TBTT info length as arguments from the caller. It
+invokes hostapd_skip_rnr() to check if the RNR has to be skipped for the
+given neighbor AP or not as mentioned above.
+
+However, hostapd_eid_rnr_bss() does not send the proper MLD state of the
+neighbor AP. Instead, it sends the neighbor interface's first BSS's MLD
+state. But, as mentioned above, an interface can have combination of MLO
+and non-MLO BSSs and the first BSS's MLD state may not hold true for
+remaining BSSs under the same interface/radio.
+
+Fix this by fetching the MLD state from the right neighbor AP and send
+it to hostapd_skip_rnr().
+
+Currently, hostapd_eid_rnr_iface_len() does not have this issue as it
+properly sends AP MLD state of the neighbor AP to hostapd_skip_rnr().
+
+Signed-off-by: Shwetha G K <kshwetha@qti.qualcomm.com>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -8337,14 +8337,14 @@ static bool hostapd_eid_rnr_bss(struct h
+ 	bool ap_mld = false;
+ 	u8 *eid = *pos;
+ 
+-#ifdef CONFIG_IEEE80211BE
+-	ap_mld = !!hapd->conf->mld_ap;
+-#endif /* CONFIG_IEEE80211BE */
+-
+ 	if (!bss || !bss->conf || !bss->started ||
+ 	    bss == reporting_hapd || bss->conf->ignore_broadcast_ssid)
+ 		return false;
+ 
++#ifdef CONFIG_IEEE80211BE
++	ap_mld = !!bss->conf->mld_ap;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (hostapd_skip_rnr(i, skip_profiles, ap_mld, tbtt_info_len,
+ 			     mld_update, reporting_hapd, bss, &match_idx))
+ 	    return false;
