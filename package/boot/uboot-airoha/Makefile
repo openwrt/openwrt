@@ -59,6 +59,20 @@ define U-Boot/an7581_rfb
   DEPENDS:=+trusted-firmware-a-an7581-bl31
 endef
 
+define U-Boot/an7581_zyxel_ee3301-00
+  NAME:=Zyxel EE3301-00
+  UBOOT_CONFIG:=an7581_ee3301
+  BUILD_DEVICES:=zyxel_ee3301-00
+  BUILD_SUBTARGET:=an7581
+endef
+
+define U-Boot/an7581_zyxel_ee3301-00-ubi
+  NAME:=Zyxel EE3301-00 (UBI)
+  UBOOT_CONFIG:=an7581_ee3301_ubi
+  BUILD_DEVICES:=zyxel_ee3301-00-ubi
+  BUILD_SUBTARGET:=an7581
+endef
+
 define U-Boot/an7583_nokia_xg-040g-mf
   NAME:=Nokia XG-040G-MF
   UBOOT_CONFIG:=an7583_nokia_xg-040g-mf
@@ -94,6 +108,8 @@ UBOOT_TARGETS := \
 	an7581_nokia_valyrian \
 	an7581_nokia_xg-040g-md \
 	an7581_rfb \
+	an7581_zyxel_ee3301-00 \
+	an7581_zyxel_ee3301-00-ubi \
 	an7583_nokia_xg-040g-mf \
 	an7583_rfb \
 	en7523_rfb
