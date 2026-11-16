@@ -4,7 +4,7 @@
 
 define Profile/Broadcom-b43
   NAME:=Broadcom SoC, all Ethernet, BCM43xx WiFi (b43, default)
-  PACKAGES:=kmod-b43
+  PACKAGES:=kmod-b43 b43-firmware-g b43-firmware-lp b43-firmware-n
 endef
 
 define Profile/Broadcom-b43/Description
