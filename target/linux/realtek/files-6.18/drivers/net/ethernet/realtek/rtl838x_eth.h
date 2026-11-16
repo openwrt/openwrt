@@ -45,6 +45,8 @@
 #define RTETH_839X_CPU_PORT			52
 /* TX CPU tag: send to the port mask below, as physical ports, not through a trunk */
 #define RTETH_839X_TAG1_DPM_PHYSICAL		BIT(7)
+/* TX CPU tag: bypass the egress spanning-tree port state and egress VLAN filtering */
+#define RTETH_839X_TAG1_BP_FLTR2		BIT(0)
 #define RTETH_839X_DMA_IF_CTRL			(0x786c)
 #define RTETH_839X_DMA_IF_INTR_MSK		(0x7864)
 #define RTETH_839X_DMA_IF_INTR_STS		(0x7868)

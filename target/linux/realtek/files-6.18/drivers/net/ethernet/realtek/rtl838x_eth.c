@@ -51,7 +51,7 @@ static void rteth_839x_create_tx_header(struct rteth_frag *frag, unsigned int po
 	frag->cpu_tag[1] |= RTETH_839X_TAG1_DPM_PHYSICAL;
 	frag->cpu_tag[2] = BIT(4); /* AS_DPM flag */
 	frag->cpu_tag[3] = frag->cpu_tag[4] = frag->cpu_tag[5] = 0;
-	/* h->cpu_tag[1] |= BIT(1) | BIT(0); */ /* Bypass filter 1/2 */
+	frag->cpu_tag[1] |= RTETH_839X_TAG1_BP_FLTR2;
 	if (port >= 32) {
 		port -= 32;
 		frag->cpu_tag[2] |= (BIT(port) >> 16) & 0xf;
