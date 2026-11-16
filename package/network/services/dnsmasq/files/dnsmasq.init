@@ -217,6 +217,13 @@ append_addnhosts() {
 	xappend "--addn-hosts=$1"
 }
 
+append_hostsdir() {
+	# must exist at start for the jail mount and for dnsmasq to watch it
+	mkdir -p "$1"
+	append_extramount "$1"
+	xappend "--hostsdir=$1"
+}
+
 append_bogusnxdomain() {
 	xappend "--bogus-nxdomain=$1"
 }
@@ -1097,6 +1104,7 @@ dnsmasq_start()
 		append EXTRA_MOUNT "$HOSTFILE_DIR"
 	fi
 	config_list_foreach "$cfg" "addnhosts" append_addnhosts
+	config_list_foreach "$cfg" "hostsdir" append_hostsdir
 	config_list_foreach "$cfg" "bogusnxdomain" append_bogusnxdomain
 	append_parm "$cfg" "leasefile" "--dhcp-leasefile" "/tmp/dhcp.leases"
 
