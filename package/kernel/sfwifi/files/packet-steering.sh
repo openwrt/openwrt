@@ -9,6 +9,8 @@
 # saturated one VPE at ~110 Mbit/s). Steer it to the IRQ CPU's sibling
 # VPE instead.
 
+. /lib/functions.sh
+
 packet_steering="$1"
 [ -n "$packet_steering" ] || packet_steering="$(uci -q get network.@globals[0].packet_steering)"
 steering_flows="$(uci -q get network.@globals[0].steering_flows)"
@@ -49,5 +51,29 @@ for dev in /sys/class/net/*; do
 	cpu="$(irq_cpu $irq)" || continue
 	set_rps "$dev" "$(printf %x $((1 << (cpu ^ 1))))"
 done
+
+case "$(board_name)" in
+tenda,ac10-v5)
+	# eth0 takes GRO in NAPI on its IRQ CPU. Its RPS (DSA untagging) goes
+	# to the first VPE of the other core, then the MT7530 user ports' RPS
+	# (IP/TCP, flowtable, transmit to WiFi) to the IRQ CPU's sibling VPE.
+	# eth0 frames are DSA tagged and hash alike, so a wider mask spreads
+	# nothing. The other core already takes both WiFi IRQs; with the user
+	# ports there too, the 5 GHz IRQ CPU carried WAN ingress, the
+	# flowtable and the WiFi TX for every download (WAN to a 5 GHz client
+	# through the flowtable: 210 -> 300 Mbit/s).
+	cpu="$(irq_cpu eth0)" || exit 0
+	cpu=$(((cpu ^ 2) & 3))
+	set_rps eth0 "$(printf %x $((1 << cpu)))"
+	eth0_idx="$(cat /sys/class/net/eth0/ifindex)"
+	for dev in /sys/class/net/*; do
+		dev="${dev##*/}"
+		# DSA user ports: iflink is the conduit
+		[ "$dev" != eth0 ] &&
+			[ "$(cat /sys/class/net/"$dev"/iflink)" = "$eth0_idx" ] &&
+			set_rps "$dev" "$(printf %x $((1 << (cpu ^ 3))))"
+	done
+	;;
+esac
 
 exit 0

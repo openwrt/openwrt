@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=sfwifi
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_MAINTAINER:=Naresh Solanki <naresh.solanki.2011@gmail.com>
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
