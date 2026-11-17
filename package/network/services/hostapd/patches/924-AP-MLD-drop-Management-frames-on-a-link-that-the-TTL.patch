@@ -1,0 +1,83 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 17 Nov 2026 01:10:00 +0100
+Subject: [PATCH] AP MLD: drop Management frames on a link that the TTLM
+ disables
+
+hostapd_adv_ttlm_link_disabled() names the link that the established
+advertised TID-to-link mapping leaves out, but only the Reduced Neighbor
+Report reads it. ieee802_11_mgmt() still processes every Management
+frame that arrives on that link, so the affiliated AP answers Probe
+Request, Authentication and (Re)Association Request frames there, and a
+station can associate through the disabled link. An AP MLD disables a
+link for all associated non-AP MLDs with an advertised mapping (IEEE
+Std 802.11be-2024, 35.3.7.5.1), and 6.5.30.1 says: "An affiliated AP,
+while operating on a disabled link, does not transmit or receive any
+frames."
+
+Drop every Management frame that an affiliated AP receives on its link
+while the established advertised mapping disables that link. Beacon
+frames still reach handle_beacon(), because the radio of the link keeps
+serving its other BSSes, and handle_beacon() keeps the state of the
+radio. A pending mapping, with a Mapping Switch Time, still serves the
+link: the link is disabled from the switch on (35.3.7.2.4).
+
+The drop also takes a Deauthentication or Disassociation frame that an
+associated station sends on the disabled link. The AP then keeps that
+station until its inactivity or SA Query handling ends it.
+
+With CONFIG_TESTING_OPTIONS, mld_disabled_link_rx=1 on the receiving
+BSS keeps the old processing for tests that associate through a
+disabled link on purpose, as mld_indicate_disabled sets the RNR
+indication for tests.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -5307,6 +5307,8 @@ static int hostapd_config_fill(struct ho
+ 			return 1;
+ 	} else if (os_strcmp(buf, "mld_indicate_disabled") == 0) {
+ 		bss->mld_indicate_disabled = atoi(pos);
++	} else if (os_strcmp(buf, "mld_disabled_link_rx") == 0) {
++		bss->mld_disabled_link_rx = !!atoi(pos);
+ 	} else if (os_strcmp(buf, "disable_mcs15_rx") == 0) {
+ 		conf->disable_mcs15_rx = atoi(pos);
+ #endif /* CONFIG_TESTING_OPTIONS */
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1037,6 +1037,12 @@ struct hostapd_bss_config {
+ 	 * other APs in the AP MLD.
+ 	 */
+ 	bool mld_indicate_disabled;
++
++	/*
++	 * If set process the Management frames that the AP receives while an
++	 * established advertised TTLM disables its link.
++	 */
++	bool mld_disabled_link_rx;
+ #endif /* CONFIG_TESTING_OPTIONS */
+ #endif /* CONFIG_IEEE80211BE */
+ 	int mbssid_index;
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10448,6 +10448,20 @@ int ieee802_11_mgmt(struct hostapd_data
+ 		return 1;
+ 	}
+ 
++#ifdef CONFIG_IEEE80211BE
++	/* IEEE Std 802.11be-2024, 6.5.30.1 */
++	if (hostapd_adv_ttlm_link_disabled(hapd)
++#ifdef CONFIG_TESTING_OPTIONS
++	    && !hapd->conf->mld_disabled_link_rx
++#endif /* CONFIG_TESTING_OPTIONS */
++		) {
++		wpa_printf(MSG_DEBUG,
++			   "MGMT: Drop frame on a link that the advertised TTLM disables (SA="
++			   MACSTR " subtype=%u)", MAC2STR(mgmt->sa), stype);
++		return 1;
++	}
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (stype == WLAN_FC_STYPE_PROBE_REQ) {
+ 		handle_probe_req(hapd, mgmt, len, ssi_signal);
+ 		return 1;
