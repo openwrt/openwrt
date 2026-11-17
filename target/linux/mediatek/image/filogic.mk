@@ -2148,6 +2148,18 @@ endif
 endif
 endef
 
+define Device/glinet_gl-vb3600be
+  $(call Device/glinet_gl-vb-common)
+  DEVICE_MODEL := GL-VB3600BE
+  DEVICE_DTS := mt7987b-glinet-gl-vb3600be
+  DEVICE_PACKAGES := mt7987-2p5g-phy-firmware kmod-mt7990-firmware
+  KERNEL_LOADADDR := 0x40000000
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 114432k
+endef
+TARGET_DEVICES += glinet_gl-vb3600be
+
 define Device/glinet_gl-vb7200be
   $(call Device/glinet_gl-vb-common)
   DEVICE_MODEL := GL-VB7200BE
