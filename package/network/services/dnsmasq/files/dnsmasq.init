@@ -1098,11 +1098,13 @@ dnsmasq_start()
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
-		append EXTRA_MOUNT "$HOSTFILE"
 	else
 		xappend "--hostsdir=$HOSTFILE_DIR"
-		append EXTRA_MOUNT "$HOSTFILE_DIR"
 	fi
+	# Mount the directory even if only one file in it is read: files are
+	# replaced by renaming, and a file mounted on its own would keep the
+	# old version in the jail
+	append EXTRA_MOUNT "$HOSTFILE_DIR"
 	config_list_foreach "$cfg" "addnhosts" append_addnhosts
 	config_list_foreach "$cfg" "hostsdir" append_hostsdir
 	config_list_foreach "$cfg" "bogusnxdomain" append_bogusnxdomain
