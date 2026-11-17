@@ -1,0 +1,52 @@
+From 3b35f726c20d138fafa154182ee926a419306269 Mon Sep 17 00:00:00 2001
+From: Benjamin Berg <benjamin.berg@intel.com>
+Date: Tue, 15 Sep 2026 15:19:34 +0200
+Subject: [PATCH] wifi: mac80211: pass error station if non-STA transmit was
+ requested
+
+When cfg80211 requested a transmit without a station, pass an error
+station to ieee80211_tx_skb_tid instead of the correct one.
+
+Signed-off-by: Benjamin Berg <benjamin.berg@intel.com>
+Link: https://patch.msgid.link/20260915151925.92499fb21e4a.I5ffe7bc0d4ccefca5c1e506d5d3d482e13989cda@changeid
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/offchannel.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+--- a/net/mac80211/offchannel.c
++++ b/net/mac80211/offchannel.c
+@@ -856,8 +856,10 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 			need_offchan = true;
+ 
+ 		rcu_read_lock();
+-		sta = sta_info_get_bss(sdata, mgmt->da);
+-		mlo_sta = sta && sta->sta.mlo;
++		if (!params->no_sta) {
++			sta = sta_info_get_bss(sdata, mgmt->da);
++			mlo_sta = sta && sta->sta.mlo;
++		}
+ 
+ 		if (!ieee80211_is_action(mgmt->frame_control) ||
+ 		    mgmt->u.action.category == WLAN_CATEGORY_PUBLIC ||
+@@ -886,7 +888,8 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 		     local->ops->remain_on_channel &&
+ 		     memcmp(sdata->vif.cfg.ap_addr, mgmt->bssid, ETH_ALEN))) {
+ 			need_offchan = true;
+-		} else if (sdata->u.mgd.associated &&
++		} else if (!params->no_sta &&
++			   sdata->u.mgd.associated &&
+ 			   ether_addr_equal(sdata->vif.cfg.ap_addr, mgmt->da)) {
+ 			sta = sta_info_get_bss(sdata, mgmt->da);
+ 			mlo_sta = sta && sta->sta.mlo;
+@@ -1031,7 +1034,9 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 	}
+ 
+ 	if (!need_offchan) {
+-		ieee80211_tx_skb_tid(sdata, skb, NULL, 7, link_id);
++		ieee80211_tx_skb_tid(sdata, skb,
++				     params->no_sta ? ERR_PTR(-ENOENT) : sta,
++				     7, link_id);
+ 		ret = 0;
+ 		goto out_unlock;
+ 	}

@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -5561,6 +5561,10 @@ struct mgmt_frame_regs {
+@@ -5563,6 +5563,10 @@ struct mgmt_frame_regs {
   *
   * @set_hw_timestamp: Enable/disable HW timestamping of TM/FTM frames.
   * @set_ttlm: set the TID to link mapping.
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
   *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
   *	is requested or established. (invoked with the wiphy mutex held)
-@@ -5964,6 +5968,9 @@ struct cfg80211_ops {
+@@ -5966,6 +5970,9 @@ struct cfg80211_ops {
  				    struct cfg80211_set_hw_timestamp *hwts);
  	int	(*set_ttlm)(struct wiphy *wiphy, struct net_device *dev,
  			    struct cfg80211_ttlm_params *params);
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	void	(*adv_ttlm_cancel)(struct wiphy *wiphy, struct net_device *dev,
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -19715,6 +19715,38 @@ static int nl80211_set_hw_timestamp(stru
+@@ -19719,6 +19719,38 @@ static int nl80211_set_hw_timestamp(stru
  }
  
  static int
@@ -86,7 +86,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  nl80211_set_ttlm(struct sk_buff *skb, struct genl_info *info)
  {
  	struct cfg80211_ttlm_params params = {};
-@@ -19722,6 +19754,9 @@ nl80211_set_ttlm(struct sk_buff *skb, st
+@@ -19726,6 +19758,9 @@ nl80211_set_ttlm(struct sk_buff *skb, st
  	struct net_device *dev = info->user_ptr[1];
  	struct wireless_dev *wdev = dev->ieee80211_ptr;
  

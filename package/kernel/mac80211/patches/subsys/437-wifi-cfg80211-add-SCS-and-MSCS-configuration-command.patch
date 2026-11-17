@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static const struct nla_policy
  nl80211_mbssid_config_policy[NL80211_MBSSID_CONFIG_ATTR_MAX + 1] = {
  	[NL80211_MBSSID_CONFIG_ATTR_MAX_INTERFACES] = NLA_POLICY_MIN(NLA_U8, 2),
-@@ -1109,6 +1134,10 @@ static const struct nla_policy nl80211_p
+@@ -1110,6 +1135,10 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_adv_ttlm_range[1]),
  	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF] = { .type = NLA_U16 },
  	[NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME] = { .type = NLA_U64 },
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* policy for the key attributes */
-@@ -18270,6 +18299,390 @@ static int nl80211_set_qos_map(struct sk
+@@ -18274,6 +18303,390 @@ static int nl80211_set_qos_map(struct sk
  	return ret;
  }
  
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_add_tx_ts(struct sk_buff *skb, struct genl_info *info)
  {
  	struct cfg80211_registered_device *rdev = info->user_ptr[0];
-@@ -20505,6 +20918,18 @@ static const struct genl_small_ops nl802
+@@ -20509,6 +20922,18 @@ static const struct genl_small_ops nl802
  		.flags = GENL_UNS_ADMIN_PERM,
  		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
  	},

@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct station_parameters - station parameters
   *
   * Used to change and create a new station.
-@@ -5250,6 +5293,16 @@ struct mgmt_frame_regs {
+@@ -5252,6 +5295,16 @@ struct mgmt_frame_regs {
   *
   * @set_hw_timestamp: Enable/disable HW timestamping of TM/FTM frames.
   * @set_ttlm: set the TID to link mapping.
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_epcs: Enable/Disable EPCS for station mode.
   * @get_radio_mask: get bitmask of radios in use.
   *	(invoked with the wiphy mutex held)
-@@ -5636,6 +5689,10 @@ struct cfg80211_ops {
+@@ -5638,6 +5691,10 @@ struct cfg80211_ops {
  				    struct cfg80211_set_hw_timestamp *hwts);
  	int	(*set_ttlm)(struct wiphy *wiphy, struct net_device *dev,
  			    struct cfg80211_ttlm_params *params);
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32	(*get_radio_mask)(struct wiphy *wiphy, struct net_device *dev);
  	int     (*assoc_ml_reconf)(struct wiphy *wiphy, struct net_device *dev,
  				   struct cfg80211_ml_reconf_req *req);
-@@ -7298,6 +7355,7 @@ struct wireless_dev {
+@@ -7300,6 +7357,7 @@ struct wireless_dev {
  			struct cfg80211_chan_def preset_chandef;
  			u8 ssid[IEEE80211_MAX_SSID_LEN];
  			u8 ssid_len;
@@ -134,7 +134,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		} ap;
  		struct {
  			struct cfg80211_internal_bss *current_bss;
-@@ -10765,6 +10823,19 @@ void cfg80211_crit_update_done(struct ne
+@@ -10769,6 +10827,19 @@ void cfg80211_crit_update_done(struct ne
  			       u32 crit_update_id);
  
  /**
@@ -168,9 +168,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static const struct netlink_range_validation q_range = {
  	.max = INT_MAX,
  };
-@@ -1097,6 +1102,13 @@ static const struct nla_policy nl80211_p
- 		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_punct_bitmap_range),
+@@ -1098,6 +1103,13 @@ static const struct nla_policy nl80211_p
  	[NL80211_ATTR_STA_DUMP_LINK_STATS] = { .type = NLA_FLAG },
+ 	[NL80211_ATTR_FRAME_NO_STA] = { .type = NLA_FLAG },
  	[NL80211_ATTR_CRIT_UPDATE_ID] = NLA_POLICY_MIN(NLA_U32, 1),
 +	[NL80211_ATTR_MLO_ADV_TTLM_LINKS] = NLA_POLICY_MIN(NLA_U16, 1),
 +	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TIME] =
@@ -182,7 +182,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* policy for the key attributes */
-@@ -19280,6 +19292,90 @@ nl80211_set_ttlm(struct sk_buff *skb, st
+@@ -19284,6 +19296,90 @@ nl80211_set_ttlm(struct sk_buff *skb, st
  	return rdev_set_ttlm(rdev, dev, &params);
  }
  
@@ -273,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_assoc_ml_reconf(struct sk_buff *skb, struct genl_info *info)
  {
  	struct cfg80211_registered_device *rdev = info->user_ptr[0];
-@@ -20584,6 +20680,12 @@ static const struct genl_small_ops nl802
+@@ -20588,6 +20684,12 @@ static const struct genl_small_ops nl802
  		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
  	},
  	{
@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		.cmd = NL80211_CMD_ASSOC_MLO_RECONF,
  		.doit = nl80211_assoc_ml_reconf,
  		.flags = GENL_UNS_ADMIN_PERM,
-@@ -21561,6 +21663,125 @@ void cfg80211_crit_update_done(struct ne
+@@ -21565,6 +21667,125 @@ void cfg80211_crit_update_done(struct ne
  }
  EXPORT_SYMBOL(cfg80211_crit_update_done);
  

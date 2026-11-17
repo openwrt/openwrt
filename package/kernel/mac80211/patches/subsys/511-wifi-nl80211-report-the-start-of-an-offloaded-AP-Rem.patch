@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11144,6 +11144,46 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11148,6 +11148,46 @@ cfg80211_6ghz_power_type(u8 control, u32
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
  
  /**
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -1141,6 +1141,10 @@ static const struct nla_policy nl80211_p
+@@ -1142,6 +1142,10 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_NESTED_ARRAY(nl80211_scs_desc_policy),
  	[NL80211_ATTR_MSCS_DESCRIPTOR] =
  		NLA_POLICY_NESTED(nl80211_mscs_desc_policy),
@@ -172,7 +172,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* policy for the key attributes */
-@@ -22116,6 +22120,96 @@ void cfg80211_links_removed(struct net_d
+@@ -22120,6 +22124,96 @@ void cfg80211_links_removed(struct net_d
  }
  EXPORT_SYMBOL(cfg80211_links_removed);
  

@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11074,6 +11074,10 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11078,6 +11078,10 @@ cfg80211_6ghz_power_type(u8 control, u32
   * AP MLD removing the corresponding affiliated APs with Multi-Link
   * reconfiguration. Note that it's not valid to remove all links, in this
   * case disconnect instead.
@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -21969,23 +21969,32 @@ void cfg80211_links_removed(struct net_d
+@@ -21973,23 +21973,32 @@ void cfg80211_links_removed(struct net_d
  	struct wiphy *wiphy = wdev->wiphy;
  	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
  	struct sk_buff *msg;
