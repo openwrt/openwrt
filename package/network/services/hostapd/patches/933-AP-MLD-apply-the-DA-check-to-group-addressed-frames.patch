@@ -1,0 +1,40 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 17 Nov 2026 11:45:23 +0100
+Subject: [PATCH] AP MLD: apply the DA check to group addressed frames
+
+Since received Management frames are matched against the AP MLD
+address, ieee802_11_mgmt() skips its DA check for every frame whose
+BSSID field holds that address, whatever the DA. A group addressed
+Deauthentication or Disassociation frame with the AP MLD address as
+BSSID thus reaches handle_deauth() or handle_disassoc(), which look the
+station up by SA and end its association. An AP without MLD drops such
+a frame as "DA not our address". mac80211 passes the frame where its
+BIP MMIE verifies with the IGTK of the link, and every associated
+station with management frame protection holds that IGTK. So one
+associated station can end the association of another station of the
+AP MLD.
+
+Take the exception only for an individually addressed frame.
+ieee80211_prepare_and_rx_handle() of mac80211 writes the MLD addresses
+into the Address 1 and Address 3 fields of an individually addressed
+frame alone, so a group addressed frame needs no exception. A group
+addressed frame then meets the DA check as on an AP without MLD: a
+broadcast Action frame passes, and a group addressed Deauthentication
+or Disassociation frame is dropped. ieee802_11_mgmt() handles a Probe
+Request frame before the DA check. The exception for a DA equal to the
+AP MLD address does not change, because that address is an individual
+address.
+
+Fixes: 79a9df6e88ee ("AP: Match received Management frames against MLD address")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10473,6 +10473,7 @@ int ieee802_11_mgmt(struct hostapd_data
+ 	     stype != WLAN_FC_STYPE_ACTION) &&
+ #ifdef CONFIG_IEEE80211BE
+ 	    !(hapd->conf->mld_ap &&
++	      !is_multicast_ether_addr(mgmt->da) &&
+ 	      (ether_addr_equal(hapd->mld->mld_addr, mgmt->bssid) ||
+ 	       ether_addr_equal(hapd->mld->mld_addr, mgmt->da))) &&
+ #endif /* CONFIG_IEEE80211BE */
