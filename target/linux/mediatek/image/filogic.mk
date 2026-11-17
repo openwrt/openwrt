@@ -2134,6 +2134,36 @@ define Device/glinet_gl-mt6000
 endef
 TARGET_DEVICES += glinet_gl-mt6000
 
+define Device/glinet_gl-vb-common
+  DEVICE_VENDOR := GL.iNet
+  DEVICE_DTS_DIR := ../dts
+  KERNEL_IN_UBI := 1
+  UBINIZE_OPTS := -E 5
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+ifeq ($(IB),)
+ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
+  ARTIFACTS := initramfs-factory.ubi
+  ARTIFACT/initramfs-factory.ubi := append-image-stage initramfs-kernel.bin | ubinize-kernel
+endif
+endif
+endef
+
+define Device/glinet_gl-vb7200be
+  $(call Device/glinet_gl-vb-common)
+  DEVICE_MODEL := GL-VB7200BE
+  DEVICE_DTS := mt7988d-glinet-gl-vb7200be
+  FEED_DEVICE_PACKAGES := glinet-panel-ui
+  DEVICE_PACKAGES := mt7988-2p5g-phy-firmware kmod-mt7992-firmware \
+	kmod-hwmon-pwmfan kmod-usb3 mt7988-wo-firmware \
+	kmod-backlight-pwm kmod-drm-panel-mipi-dbi mipi-dbi-glinet-gl-vb7200be \
+	kmod-input-touchscreen-hynitron-cst3530 kmod-input-evdev \
+	input-support video-support
+  BLOCKSIZE := 256k
+  PAGESIZE := 4096
+  IMAGE_SIZE := 482048k
+endef
+TARGET_DEVICES += glinet_gl-vb7200be
+
 define Device/glinet_gl-x3000-xe3000-common
   DEVICE_VENDOR := GL.iNet
   DEVICE_DTS_DIR := ../dts

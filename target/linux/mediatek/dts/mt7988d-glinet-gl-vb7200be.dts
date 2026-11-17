@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/* Copyright (C) 2026 Shi Jiayang <shi05275@163.com> */
+
+/dts-v1/;
+
+#include "mt7988a.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+#include <dt-bindings/regulator/richtek,rt5190a-regulator.h>
+
+/ {
+	model = "GL.iNet GL-VB7200BE";
+	compatible = "glinet,gl-vb7200be", "mediatek,mt7988d";
+
+	aliases {
+		serial0 = &serial0;
+		label-mac-device = &gmac1;
+		led-boot = &led_status_blue;
+		led-failsafe = &led_status_blue;
+		led-running = &led_status_green;
+		led-upgrade = &led_status_blue;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 pci=pcie_bus_perf";
+		stdout-path = "serial0:115200n8";
+	};
+
+	cpus {
+		/delete-node/ cpu@3;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm 3 50000>;
+		brightness-levels = <0 16 32 48 64 80 96 112 128 144 160 176 192 208 224 255>;
+		default-brightness-level = <12>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&button_pins>;
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
+			debounce-interval = <10>;
+		};
+
+		button-mesh {
+			label = "mesh";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+			debounce-interval = <10>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_status_green: led-0 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&pio 53 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_status_blue: led-1 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&pio 54 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	usb_3v3: regulator-usb-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-3p3v";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	usb_vbus: regulator-usb-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pio 52 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	fan_supply: regulator-fan {
+		compatible = "regulator-fixed";
+		regulator-name = "fan-3p3v";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pio 58 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	fan: pwm-fan {
+		compatible = "pwm-fan";
+		#cooling-cells = <2>;
+		pwms = <&pwm 1 50000>;
+		fan-supply = <&fan_supply>;
+		interrupt-parent = <&pio>;
+		interrupts = <60 IRQ_TYPE_EDGE_RISING>;
+		pulses-per-revolution = <2>;
+		/* Keep headroom below constant-high PWM, as on other GL.iNet boards. */
+		cooling-levels = <0 80 150 240>;
+	};
+};
+
+&cci {
+	proc-supply = <&rt5190_buck3>;
+};
+
+&cpu0 {
+	proc-supply = <&rt5190_buck3>;
+};
+
+&cpu1 {
+	proc-supply = <&rt5190_buck3>;
+};
+
+&cpu2 {
+	proc-supply = <&rt5190_buck3>;
+};
+
+&cpu_thermal {
+	trips {
+		fan_on: fan-on {
+			temperature = <75000>;
+			hysteresis = <5000>;
+			type = "active";
+		};
+
+		fan_medium: fan-medium {
+			temperature = <85000>;
+			hysteresis = <5000>;
+			type = "active";
+		};
+
+		fan_high: fan-high {
+			temperature = <95000>;
+			hysteresis = <5000>;
+			type = "active";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&fan_on>;
+			cooling-device = <&fan 1 1>;
+		};
+
+		map1 {
+			trip = <&fan_medium>;
+			cooling-device = <&fan 2 2>;
+		};
+
+		map2 {
+			trip = <&fan_high>;
+			cooling-device = <&fan 3 3>;
+		};
+	};
+};
+
+&eth {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+	status = "okay";
+};
+
+/* The unused on-chip Gigabit switch is not connected to external ports. */
+&gmac0 {
+	status = "disabled";
+};
+
+&gmac1 {
+	openwrt,netdev-name = "wan";
+	phy-mode = "internal";
+	phy-handle = <&int_2p5g_phy>;
+	nvmem-cells = <&macaddr_factory_4000 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+&gmac2 {
+	phy-mode = "usxgmii";
+	nvmem-cells = <&macaddr_factory_4000 1>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+
+	fixed-link {
+		speed = <10000>;
+		full-duplex;
+		pause;
+	};
+};
+
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+	status = "okay";
+
+	pmic@64 {
+		compatible = "richtek,rt5190a";
+		reg = <0x64>;
+		vin2-supply = <&rt5190_buck1>;
+		vin3-supply = <&rt5190_buck1>;
+		vin4-supply = <&rt5190_buck1>;
+
+		regulators {
+			rt5190_buck1: buck1 {
+				regulator-name = "rt5190a-buck1";
+				regulator-min-microvolt = <5090000>;
+				regulator-max-microvolt = <5090000>;
+				regulator-allowed-modes = <RT5190A_OPMODE_AUTO RT5190A_OPMODE_FPWM>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck2 {
+				regulator-name = "vcore";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1400000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			rt5190_buck3: buck3 {
+				regulator-name = "vproc";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1400000>;
+				regulator-boot-on;
+			};
+
+			buck4 {
+				regulator-name = "rt5190a-buck4";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <850000>;
+				regulator-allowed-modes = <RT5190A_OPMODE_AUTO RT5190A_OPMODE_FPWM>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo {
+				regulator-name = "rt5190a-ldo";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>, <&touch_pins>;
+	status = "okay";
+
+	touchscreen@15 {
+		compatible = "hynitron,cst3530";
+		reg = <0x15>;
+		interrupt-parent = <&pio>;
+		interrupts = <32 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 34 GPIO_ACTIVE_LOW>;
+		hynitron,byte-register-protocol;
+		touchscreen-size-x = <172>;
+		touchscreen-size-y = <320>;
+	};
+};
+
+&int_2p5g_phy {
+	/* GPIO68 is wired to the display reset line. */
+	pinctrl-names = "i2p5gbe-led";
+	pinctrl-0 = <>;
+};
+
+&mdio_bus {
+	clock-frequency = <10500000>;
+
+	switch@1d {
+		compatible = "motorcomm,yt9224";
+		reg = <0x1d>;
+		motorcomm,mdi-swap = <0x0780>;
+		reset-gpios = <&pio 0 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <50000>;
+		reset-deassert-us = <50000>;
+		interrupt-parent = <&pio>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* DSA uses MAC ports 4..7 for vendor copper ports 0..3. */
+			port@4 {
+				reg = <4>;
+				label = "lan4";
+				phy-mode = "internal";
+				phy-handle = <&yt8824_phy4>;
+			};
+
+			port@5 {
+				reg = <5>;
+				label = "lan3";
+				phy-mode = "internal";
+				phy-handle = <&yt8824_phy5>;
+			};
+
+			port@6 {
+				reg = <6>;
+				label = "lan2";
+				phy-mode = "internal";
+				phy-handle = <&yt8824_phy6>;
+			};
+
+			port@7 {
+				reg = <7>;
+				label = "lan1";
+				phy-mode = "internal";
+				phy-handle = <&yt8824_phy7>;
+			};
+
+			port@8 {
+				reg = <8>;
+				ethernet = <&gmac2>;
+				dsa-tag-protocol = "yt922x_4b";
+				phy-mode = "usxgmii";
+
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+					pause;
+				};
+			};
+		};
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ethernet-phy-package@4 {
+				#address-cells = <1>;
+				#size-cells = <0>;
+				reg = <4>;
+				motorcomm,interface-mode = "internal";
+
+				yt8824_phy4: ethernet-phy@4 {
+					reg = <4>;
+				};
+
+				yt8824_phy5: ethernet-phy@5 {
+					reg = <5>;
+				};
+
+				yt8824_phy6: ethernet-phy@6 {
+					reg = <6>;
+				};
+
+				yt8824_phy7: ethernet-phy@7 {
+					reg = <7>;
+				};
+			};
+		};
+	};
+};
+
+&pcie0 {
+	status = "okay";
+
+	pcie@0,0 {
+		reg = <0 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0,0 {
+			compatible = "mediatek,mt76";
+			reg = <0 0 0 0 0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			nvmem-cells = <&eeprom_factory_0>;
+			nvmem-cell-names = "eeprom";
+
+			band@0 {
+				reg = <0>;
+				nvmem-cells = <&macaddr_factory_4000 2>;
+				nvmem-cell-names = "mac-address";
+			};
+
+			band@1 {
+				reg = <1>;
+				nvmem-cells = <&macaddr_factory_4000 3>;
+				nvmem-cell-names = "mac-address";
+			};
+		};
+	};
+};
+
+&pio {
+	button_pins: button-pins {
+		pins = "GPIO_RESET", "GPIO_A";
+		bias-disable;
+	};
+
+	i2c0_pins: i2c0-pins {
+		mux {
+			function = "i2c";
+			groups = "i2c0_1";
+		};
+	};
+
+	i2c1_pins: i2c1-pins {
+		mux {
+			function = "i2c";
+			groups = "i2c1_0";
+		};
+	};
+
+	mdio0_pins: mdio0-pins {
+		mux {
+			function = "eth";
+			groups = "mdc_mdio0";
+		};
+
+		conf {
+			groups = "mdc_mdio0";
+			drive-strength = <10>;
+		};
+	};
+
+	pwm1_pins: pwm1-pins {
+		mux {
+			function = "pwm";
+			groups = "pwm1";
+		};
+	};
+
+	pwm3_pins: pwm3-pins {
+		mux {
+			function = "pwm";
+			groups = "pwm3_0";
+		};
+	};
+
+	spi0_flash_pins: spi0-flash-pins {
+		mux {
+			function = "spi";
+			groups = "spi0", "spi0_wp_hold";
+		};
+	};
+
+	spi1_pins: spi1-pins {
+		mux {
+			function = "spi";
+			groups = "spi1";
+		};
+	};
+
+	touch_pins: touch-pins {
+		irq-pins {
+			pins = "SPI2_CLK";
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+};
+
+&pwm {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm1_pins>, <&pwm3_pins>;
+	status = "okay";
+};
+
+&serial0 {
+	status = "okay";
+};
+
+&spi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi0_flash_pins>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <52000000>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
+		mediatek,nmbm;
+		mediatek,bmt-max-ratio = <1>;
+		mediatek,bmt-max-reserved-blocks = <64>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "BL2";
+				reg = <0 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "u-boot-env";
+				reg = <0x100000 0x80000>;
+			};
+
+			partition@180000 {
+				label = "Factory";
+				reg = <0x180000 0x400000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					eeprom_factory_0: eeprom@0 {
+						reg = <0 0x1e00>;
+					};
+
+					macaddr_factory_4000: macaddr@4000 {
+						compatible = "mac-base";
+						reg = <0x4000 6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@580000 {
+				label = "FIP";
+				reg = <0x580000 0x300000>;
+				read-only;
+			};
+
+			partition@880000 {
+				label = "log";
+				reg = <0x880000 0x40000>;
+				read-only;
+			};
+
+			partition@8c0000 {
+				label = "CFG";
+				reg = <0x8c0000 0x40000>;
+				read-only;
+			};
+
+			partition@900000 {
+				label = "flag";
+				reg = <0x900000 0x40000>;
+				read-only;
+			};
+
+			partition@940000 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x940000 0x1d6c0000>;
+			};
+		};
+	};
+};
+
+&spi1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi1_pins>;
+	status = "okay";
+
+	display@0 {
+		compatible = "glinet,gl-vb7200be-panel", "panel-mipi-dbi-spi";
+		reg = <0>;
+		spi-max-frequency = <52000000>;
+		spi-cpol;
+		spi-cpha;
+		dc-gpios = <&pio 62 GPIO_ACTIVE_HIGH>;
+		/* MIPI DBI drives this line low, then high, during reset. */
+		reset-gpios = <&pio 68 GPIO_ACTIVE_HIGH>;
+		write-only;
+		format = "r5g6b5";
+		backlight = <&backlight>;
+
+		/* The physical dimensions have not been measured. */
+		width-mm = <0>;
+		height-mm = <0>;
+
+		panel-timing {
+			hactive = <172>;
+			vactive = <320>;
+			hback-porch = <34>;
+			vback-porch = <0>;
+			clock-frequency = <0>;
+			hfront-porch = <0>;
+			hsync-len = <0>;
+			vfront-porch = <0>;
+			vsync-len = <0>;
+		};
+	};
+};
+
+/* The external USB 3 port uses the T-PHY on the second controller. */
+&ssusb1 {
+	vusb33-supply = <&usb_3v3>;
+	vbus-supply = <&usb_vbus>;
+	status = "okay";
+};
+
+&switch {
+	status = "disabled";
+};
+
+&tphy {
+	status = "okay";
+};
+
+&usxgmiisys0 {
+	mediatek,force-fixed-10g;
+};
