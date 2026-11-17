@@ -1,0 +1,103 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 17 Nov 2026 10:09:42 +0100
+Subject: [PATCH] wifi: mac80211: apply MFP to deauth/disassoc from an MLD address
+
+Since commit 6d531b9af16e ("wifi: mac80211: rework RX packet
+handling"), an MLD interface resolves the sender of a management frame
+only by a link address. A frame from the MLD address of an associated
+non-AP MLD thus has no station, and ieee80211_drop_unencrypted_mgmt()
+skips its MFP checks. An unprotected Deauthentication or Disassociation
+with the MLD address of a non-AP MLD that uses MFP reaches hostapd, and
+hostapd ends the association. The Basic Multi-Link element carries the
+MLD address in the clear.
+
+For a Deauthentication or Disassociation without a station on an MLD
+interface, apply the MFP checks of the non-AP MLD whose MLD address is
+the transmitter address, with its pairwise key. A group-addressed frame
+is included and needs an MMIE again, because hostapd takes any
+destination address where the BSSID is the AP MLD address. Other frames
+from the MLD address stay frames of an unknown sender, so that a non-AP
+MLD still gets answers to the Probe Requests and GAS requests that it
+sends from that address on the channel of a link it does not use.
+
+Fixes: 6d531b9af16e ("wifi: mac80211: rework RX packet handling")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -2609,12 +2609,33 @@ static int ieee80211_drop_unencrypted(st
+ 	return 0;
+ }
+ 
++/*
++ * A non-AP MLD transmits from its link addresses, so on an MLD interface a
++ * frame from its MLD address resolves no station. The MFP rules of the
++ * non-AP MLD still apply to a Deauthentication or Disassociation that names
++ * its MLD address.
++ */
++static struct sta_info *
++ieee80211_rx_mld_addr_sta(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++
++	if (!(ieee80211_is_deauth(mgmt->frame_control) ||
++	      ieee80211_is_disassoc(mgmt->frame_control)) ||
++	    !ieee80211_vif_is_mld(&rx->sdata->vif))
++		return NULL;
++
++	return sta_info_get_bss(rx->sdata, mgmt->sa);
++}
++
+ VISIBLE_IF_MAC80211_KUNIT ieee80211_rx_result
+ ieee80211_drop_unencrypted_mgmt(struct ieee80211_rx_data *rx)
+ {
+ 	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(rx->skb);
+ 	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct ieee80211_key *key = rx->key;
+ 	__le16 fc = mgmt->frame_control;
++	struct sta_info *sta = rx->sta;
+ 
+ 	/*
+ 	 * Pass through unencrypted frames if the hardware has
+@@ -2628,7 +2649,13 @@ ieee80211_drop_unencrypted_mgmt(struct i
+ 	    mgmt->u.action.category == WLAN_CATEGORY_PROTECTED_DUAL_OF_ACTION)
+ 		return RX_DROP_U_UNPROT_DUAL;
+ 
+-	if (rx->sta && test_sta_flag(rx->sta, WLAN_STA_MFP)) {
++	if (!sta) {
++		sta = ieee80211_rx_mld_addr_sta(rx);
++		if (sta)
++			key = rcu_dereference(sta->ptk[sta->ptk_idx]);
++	}
++
++	if (sta && test_sta_flag(sta, WLAN_STA_MFP)) {
+ 		if (unlikely(!ieee80211_has_protected(fc) &&
+ 			     ieee80211_is_unicast_robust_mgmt_frame(rx->skb))) {
+ 			if (ieee80211_is_deauth(fc) ||
+@@ -2637,7 +2664,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+ 				 * Permit unprotected deauth/disassoc frames
+ 				 * during 4-way-HS (key is installed after HS).
+ 				 */
+-				if (!rx->key)
++				if (!key)
+ 					return RX_CONTINUE;
+ 
+ 				cfg80211_rx_unprot_mlme_mgmt(rx->sdata->dev,
+@@ -2656,7 +2683,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+ 							     rx->skb->len);
+ 			return RX_DROP_U_UNPROT_MCAST_MGMT;
+ 		}
+-		if (unlikely(ieee80211_is_beacon(fc) && rx->key &&
++		if (unlikely(ieee80211_is_beacon(fc) && key &&
+ 			     ieee80211_get_mmie_keyidx(rx->skb) < 0)) {
+ 			cfg80211_rx_unprot_mlme_mgmt(rx->sdata->dev,
+ 						     rx->skb->data,
+@@ -2667,7 +2694,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+ 		 * When using MFP, Action frames are not allowed prior to
+ 		 * having configured keys.
+ 		 */
+-		if (unlikely(ieee80211_is_action(fc) && !rx->key &&
++		if (unlikely(ieee80211_is_action(fc) && !key &&
+ 			     ieee80211_is_robust_mgmt_frame(rx->skb)))
+ 			return RX_DROP_U_UNPROT_ACTION;
+ 
