@@ -1,0 +1,49 @@
+From e88992f4092e9b326c8d78e59431e9d62f04d39b Mon Sep 17 00:00:00 2001
+From: Shi Jiayang <shi05275@163.com>
+Date: Wed, 18 Nov 2026 10:57:06 +0800
+Subject: [PATCH] wifi: mt76: mt7996: quiesce WED during teardown
+
+Stop both WED instances in mt7996_stop_hardware() before disabling
+NAPI, powering down the MCU or freeing RRO memory. Reuse the stop
+helper from SER and keep WED detach in DMA cleanup.
+
+Signed-off-by: Shi Jiayang <shi05275@163.com>
+---
+---
+ mt7996/init.c   | 1 +
+ mt7996/mac.c    | 3 +--
+ mt7996/mt7996.h | 1 +
+ 3 files changed, 3 insertions(+), 2 deletions(-)
+
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1321,6 +1321,7 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
+ {
+ 	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->reset_work);
++	mt7996_wed_stop(dev);
+ 	mt7996_dma_rx_napi_disable(dev);
+ 	mt7996_mcu_exit(dev);
+ 	cancel_work_sync(&dev->reconf_work);
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2493,8 +2493,7 @@ void mt7996_tx_token_put(struct mt7996_dev *dev)
+ 	wake_up(&dev->mt76.tx_wait);
+ }
+ 
+-static void
+-mt7996_wed_stop(struct mt7996_dev *dev)
++void mt7996_wed_stop(struct mt7996_dev *dev)
+ {
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1053,6 +1053,7 @@ void mt7996_dma_prefetch(struct mt7996_dev *dev);
+ void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev);
+ void mt7996_dma_cleanup(struct mt7996_dev *dev);
+ void mt7996_dma_start(struct mt7996_dev *dev, bool reset, bool wed_reset);
++void mt7996_wed_stop(struct mt7996_dev *dev);
+ int mt7996_init_tx_queues(struct mt7996_phy *phy, int idx,
+ 			  int n_desc, int ring_base, struct mtk_wed_device *wed);
+ void mt7996_init_txpower(struct mt7996_phy *phy);
