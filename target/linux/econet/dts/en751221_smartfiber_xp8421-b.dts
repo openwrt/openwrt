@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+
 #include "en751221.dtsi"
 
 / {
@@ -91,6 +93,10 @@
 				#address-cells = <1>;
 				#size-cells = <1>;
 
+				calibration_reserve_c0447: calibration@c0447 {
+					reg = <0xc0447 0xa0>;
+				};
+
 				eeprom_reserve_140000: eeprom@140000 {
 					/* MT7592 */
 					reg = <0x140000 0x200>;
@@ -133,5 +139,20 @@
 		reg = <0x0000 0 0 0 0>;
 		nvmem-cells = <&eeprom_reserve_140000>, <&macaddr_bootloader_ff48 2>;
 		nvmem-cell-names = "eeprom", "mac-address";
+	};
+};
+
+&i2c0 {
+	status = "okay";
+
+	en7571: lddla@70 {
+		compatible = "airoha,en7571";
+		reg = <0x70>;
+
+		nvmem-cells = <&calibration_reserve_c0447>;
+		nvmem-cell-names = "calibration";
+		tx-disable-gpios = <&pinctrl 16 GPIO_ACTIVE_HIGH>;
+
+		#optical-frontend-cells = <0>;
 	};
 };
