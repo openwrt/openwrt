@@ -50,12 +50,17 @@ define Build/mt7988-bl31-uboot
 	cat $(STAGING_DIR_IMAGE)/mt7988_$1-u-boot.fip >> $@
 endef
 
+# Prepend a GPT with a single "FIT" partition holding the current image.
+# The partition starts at 4 MiB to match the allocation unit size of
+# most SD cards, so that writes to the overlay do not straddle flash
+# pages and erase blocks.
 define Build/simplefit
-	cp $@ $@.tmp 2>/dev/null || true
+	rm -f $@.tmp
 	ptgen -g -o $@.tmp -a 1 -l 1024 \
-	-t 0x2e -N FIT		-p $(CONFIG_TARGET_ROOTFS_PARTSIZE)M@17k
-	cat $@.tmp >> $@
-	rm $@.tmp
+	-t 0x2e -N FIT		-p $(CONFIG_TARGET_ROOTFS_PARTSIZE)M@4M
+	$(call Image/pad-to,$@.tmp,4M)
+	cat $@ >> $@.tmp
+	mv $@.tmp $@
 endef
 
 define Build/mt798x-gpt
@@ -1964,8 +1969,8 @@ define Device/gatonetworks_gdsp
   ARTIFACTS := preloader.bin bl31-uboot.fip sdcard.img.gz
   ARTIFACT/preloader.bin := mt7981-bl2 nor-ddr3
   ARTIFACT/bl31-uboot.fip := mt7981-bl31-uboot gatonetworks_gdsp
-  ARTIFACT/sdcard.img.gz := simplefit |\
-  append-image squashfs-sysupgrade.itb | check-size | libdeflate-gzip
+  ARTIFACT/sdcard.img.gz := append-image squashfs-sysupgrade.itb | \
+  check-size | simplefit | libdeflate-gzip
   KERNEL := kernel-bin | libdeflate-gzip
   KERNEL_INITRAMFS := kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
