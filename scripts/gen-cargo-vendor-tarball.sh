@@ -13,9 +13,11 @@
 # [wrap-file] wraps to subprojects/packagecache instead, which meson uses with
 # --wrap-mode=nodownload.
 #
-# The go modes run "go mod vendor", and the npm modes vendor nothing else.
-# With --npm-dirs, any mode adds a node_modules directory to each named
-# directory, from its package-lock.json and "npm ci --ignore-scripts".
+# The go modes run "go mod vendor", and the npm and pio modes vendor nothing
+# else. With --npm-dirs, any mode adds a node_modules directory to each named
+# directory, from its package-lock.json and "npm ci --ignore-scripts". With
+# --pio-envs, any mode adds the PlatformIO platforms, tools and libraries of
+# the named environments, in .pio-core and .pio of the source.
 #
 # Any cargo produces the same tarball. Set CARGO=/path/to/cargo to choose one.
 #
@@ -48,6 +50,7 @@
 #   --top-dir DIR         Top directory of the vendor tarball, default name-version.
 #   --wraps PATTERNS      Space separated wrap names, globs allowed, without .wrap (meson-wraps mode).
 #   --npm-dirs DIRS       Space separated directories of the source with a package-lock.json.
+#   --pio-envs ENVS       Space separated PlatformIO environments of the source.
 #   --quiet               Suppress "Update Makefile:" instructions; for DownloadMethod use.
 #   --dl-dir DIR          Override DL_DIR (default: $TOPDIR/dl).
 #   --hash HASH           Verify the generated archive before publishing it.
@@ -111,12 +114,13 @@ options_parse() {
 	TOP_DIR=""
 	WRAPS=""
 	NPM_DIRS=""
+	PIO_ENVS=""
 	PATCH_DIR=""
 	QUIET=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 			--quiet) QUIET=1; shift; continue ;;
-			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--npm-dirs|--dl-dir|--hash|--patch-dir)
+			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--npm-dirs|--pio-envs|--dl-dir|--hash|--patch-dir)
 				[[ $# -ge 2 ]] || die "Missing argument for $1" ;;
 			*) die "Unknown option: $1" ;;
 		esac
@@ -128,6 +132,7 @@ options_parse() {
 			--top-dir) TOP_DIR="$2" ;;
 			--wraps) WRAPS="$2" ;;
 			--npm-dirs) NPM_DIRS="$2" ;;
+			--pio-envs) PIO_ENVS="$2" ;;
 			--dl-dir) DL_DIR="$2" ;;
 			--hash) EXPECTED_HASH="$2" ;;
 			--patch-dir) PATCH_DIR="$2" ;;
@@ -261,6 +266,50 @@ npm_vendor_dirs() {
 	done
 }
 
+# PlatformIO writes the install time into some files. These parts change
+# from one run to the next, and PlatformIO does not need them: the files of
+# the git metadata with times, the list of libraries in the order of a set
+# (PlatformIO compares it as a set), and the version of a package from a URL.
+# PlatformIO needs the git repository of a package from git, but the server
+# packs the objects in a new way for each clone. A repack with one thread
+# packs them in the same way, for one git version.
+pio_normalise() {
+	local file
+	rm -rf "${SRCDIR}/.pio-core/.cache" "${SRCDIR}/.pio-core/appstate.json"
+	while read -r file; do
+		file="${file%/HEAD}"
+		[[ -d "${file}/objects" ]] || continue
+		git --git-dir="$file" -c pack.threads=1 -c gc.auto=0 repack -a -d -f -q
+		rm -f "${file}/objects/info/packs"
+	done < <(find "${SRCDIR}/.pio-core" "${SRCDIR}/.pio" -path '*/.git*' -type f -name HEAD \
+		! -path '*/refs/*' ! -path '*/logs/*')
+	find "${SRCDIR}/.pio-core" "${SRCDIR}/.pio" -path '*/.git/*' \
+		\( -name logs -prune -o -name index -o -name FETCH_HEAD -o -name ORIG_HEAD \) \
+		-exec rm -rf {} + 2>/dev/null || true
+	while read -r file; do
+		LC_ALL=C sort -o "$file" "$file"
+	done < <(find "${SRCDIR}/.pio" -name integrity.dat)
+	find "${SRCDIR}/.pio-core" "${SRCDIR}/.pio" -name .piopm \
+		-exec sed -i -E 's/"0\.0\.0\+[0-9]{14}"/"0.0.0+19700101000000"/' {} +
+}
+
+# The build uses the PlatformIO core directory of the source, with
+# PLATFORMIO_CORE_DIR, and finds the libraries in .pio of the project.
+pio_vendor_envs() {
+	local env
+	[[ -n "$PIO_ENVS" ]] || return 0
+	[[ -x "${PIO_VENDOR_PYTHON:-}" ]] || \
+		die "No Python with PlatformIO. Build python-platformio/host first, or set PIO_VENDOR_PYTHON=/path/to/python3."
+	for env in $PIO_ENVS; do
+		echo ">>> Running pio pkg install for ${env} ..."
+		(cd "$SRCDIR" && \
+			HOME="${WORK_DIR}/home" PLATFORMIO_CORE_DIR="${SRCDIR}/.pio-core" \
+			PLATFORMIO_SETTING_ENABLE_TELEMETRY=no \
+			"$PIO_VENDOR_PYTHON" -m platformio pkg install --silent -e "$env")
+	done
+	pio_normalise
+}
+
 wrap_fetch() {
 	local cache="$1"
 	local wrap="$2"
@@ -357,8 +406,8 @@ Usage:
   scripts/gen-cargo-vendor-tarball.sh github <owner/repo> <tag> <pkgname> <version> [options]
   scripts/gen-cargo-vendor-tarball.sh archive <pkgname> <version> [options]
   scripts/gen-cargo-vendor-tarball.sh meson-wraps <pkgname> <version> --wraps '<pattern> ...' [options]
-  scripts/gen-cargo-vendor-tarball.sh go-github|npm-github <owner/repo> <tag> <pkgname> <version> [options]
-  scripts/gen-cargo-vendor-tarball.sh go-archive|npm-archive <pkgname> <version> [options]
+  scripts/gen-cargo-vendor-tarball.sh go-github|npm-github|pio-github <owner/repo> <tag> <pkgname> <version> [options]
+  scripts/gen-cargo-vendor-tarball.sh go-archive|npm-archive|pio-archive <pkgname> <version> [options]
 
 Options:
   --cached-source PATH  Use pre-downloaded source; skip network fetch.
@@ -368,6 +417,7 @@ Options:
   --top-dir DIR         Top directory of the vendor tarball, default name-version.
   --wraps PATTERNS      Wraps to fetch into subprojects/packagecache (meson-wraps mode).
   --npm-dirs DIRS       Directories with a package-lock.json, for npm ci.
+  --pio-envs ENVS       PlatformIO environments, for pio pkg install.
   --quiet               Suppress "Update Makefile:" instructions.
   --dl-dir DIR          Override DL_DIR.
   --hash HASH           Verify the generated archive before publishing it.
@@ -387,14 +437,14 @@ crate)
 	SOURCE_URL="https://static.crates.io/crates/${NAME}/${VERSION}/download"
 	shift 3
 	;;
-github|go-github|npm-github)
+github|go-github|npm-github|pio-github)
 	[[ $# -ge 5 ]] || die "Usage: $0 ${MODE} <owner/repo> <tag> <pkgname> <version> [options]"
 	NAME="$4"
 	VERSION="$5"
 	SOURCE_URL="https://codeload.github.com/$2/tar.gz/$3"
 	shift 5
 	;;
-archive|go-archive|npm-archive|meson-wraps)
+archive|go-archive|npm-archive|pio-archive|meson-wraps)
 	[[ $# -ge 3 ]] || die "Usage: $0 ${MODE} <pkgname> <version> [options]"
 	NAME="$2"
 	VERSION="$3"
@@ -408,7 +458,7 @@ esac
 options_parse "$@"
 tools_prepare
 case "$MODE" in
-meson-wraps|go-*|npm-*) ;;
+meson-wraps|go-*|npm-*|pio-*) ;;
 *) cargo_prepare ;;
 esac
 source_fetch
@@ -425,9 +475,11 @@ case "$MODE" in
 meson-wraps) wraps_fetch "$SRCDIR" ;;
 go-*) go_vendor "${SRCDIR}${CARGO_SUBDIR:+/${CARGO_SUBDIR}}" ;;
 npm-*) [[ -n "$NPM_DIRS" ]] || die "No npm directories, use --npm-dirs" ;;
+pio-*) [[ -n "$PIO_ENVS" ]] || die "No PlatformIO environments, use --pio-envs" ;;
 *) cargo_vendor "$SRCDIR" "${CARGO_SUBDIR:+${CARGO_SUBDIR}/}Cargo.toml" ;;
 esac
 npm_vendor_dirs
+pio_vendor_envs
 
 echo ">>> Creating vendor tarball: ${OUTFILE} ..."
 make_tarball "$TOP_DIR" "$OUTFILE"

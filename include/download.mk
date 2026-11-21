@@ -181,6 +181,8 @@ endef
 # PKG_VENDOR_SUBDIR subdirectory of the source containing Cargo.toml, optional
 # PKG_VENDOR_NPM_DIRS directories of the source with a package-lock.json,
 #                   optional; each gets a node_modules directory
+# PKG_VENDOR_PIO_ENVS PlatformIO environments of the source, optional; the
+#                   source gets their platforms, tools and libraries
 #
 # The top directory of the vendor tarball is the one PKG_BUILD_DIR unpacks to.
 # The patches in the directory vendor-patches of the package change the
@@ -197,6 +199,7 @@ define vendor_generate
 			$(foreach url,$(VENDOR_URL),"$(url)") && \
 		RUST_CARGO_URL="$(RUST_CARGO_URL)" RUST_CARGO_HASH="$(RUST_CARGO_HASH)" \
 		GO_VENDOR_GO="$(GO_VENDOR_GO)" NPM_VENDOR_NPM="$(NPM_VENDOR_NPM)" \
+		PIO_VENDOR_PYTHON="$(PIO_VENDOR_PYTHON)" \
 			$(SCRIPT_DIR)/gen-cargo-vendor-tarball.sh $(3) \
 			--cached-source "$(DL_DIR)/$(VENDOR_FILE)" \
 			--output "$(DL_DIR)/$(FILE)" \
@@ -204,6 +207,7 @@ define vendor_generate
 			$(if $(VENDOR_TOPDIR),--top-dir "$(VENDOR_TOPDIR)") \
 			$(if $(VENDOR_SUBDIR),--subdir "$(VENDOR_SUBDIR)") \
 			$(if $(VENDOR_NPM_DIRS),--npm-dirs "$(VENDOR_NPM_DIRS)") \
+			$(if $(VENDOR_PIO_ENVS),--pio-envs "$(VENDOR_PIO_ENVS)") \
 			$(if $(wildcard ./vendor-patches),--patch-dir "$(CURDIR)/vendor-patches") \
 			--quiet \
 	) \
@@ -278,10 +282,26 @@ define DownloadMethod/npm-vendor-archive
 	$(call vendor_generate,$(1),$(2),npm-archive "$(PKG_NAME)" "$(PKG_VERSION)")
 endef
 
+# DownloadMethod/pio-vendor-github: as npm-vendor-github, with only the
+# PlatformIO packages of PKG_VENDOR_PIO_ENVS. PIO_VENDOR_PYTHON is a Python
+# command with the platformio module, which the package sets.
+define DownloadMethod/pio-vendor-github
+	$(call vendor_generate,$(1),$(2), \
+		pio-github "$(VENDOR_REPO)" "$(VENDOR_TAG)" "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
+# DownloadMethod/pio-vendor-archive: as pio-vendor-github, for any source
+# archive. PKG_VENDOR_FILE and PKG_VENDOR_URL are required.
+define DownloadMethod/pio-vendor-archive
+	$(call vendor_generate,$(1),$(2),pio-archive "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
 Validate/cargo-vendor-archive=VENDOR_FILE VENDOR_URL
 Validate/go-vendor-archive=VENDOR_FILE VENDOR_URL
 Validate/npm-vendor-github=VENDOR_NPM_DIRS
 Validate/npm-vendor-archive=VENDOR_FILE VENDOR_URL VENDOR_NPM_DIRS
+Validate/pio-vendor-github=VENDOR_PIO_ENVS
+Validate/pio-vendor-archive=VENDOR_FILE VENDOR_URL VENDOR_PIO_ENVS
 Validate/meson-vendor-wraps=VENDOR_FILE VENDOR_URL VENDOR_WRAPS
 
 # $(1): "check"
@@ -449,6 +469,7 @@ define Download/Defaults
   VENDOR_URL:=
   VENDOR_SUBDIR:=
   VENDOR_NPM_DIRS:=
+  VENDOR_PIO_ENVS:=
   VENDOR_REPO:=
   VENDOR_TAG:=
   VENDOR_TOPDIR:=
@@ -479,6 +500,7 @@ define Download/default
       VENDOR_URL:=https://codeload.github.com/$(PKG_VENDOR_REPO)/tar.gz/$(PKG_VENDOR_TAG)?)))
   $(if $(PKG_VENDOR_SUBDIR),VENDOR_SUBDIR:=$(PKG_VENDOR_SUBDIR))
   $(if $(PKG_VENDOR_NPM_DIRS),VENDOR_NPM_DIRS:=$(PKG_VENDOR_NPM_DIRS))
+  $(if $(PKG_VENDOR_PIO_ENVS),VENDOR_PIO_ENVS:=$(PKG_VENDOR_PIO_ENVS))
   $(if $(PKG_VENDOR_REPO),VENDOR_REPO:=$(PKG_VENDOR_REPO))
   $(if $(PKG_VENDOR_TAG),VENDOR_TAG:=$(PKG_VENDOR_TAG))
   $(if $(PKG_VENDOR_WRAPS),VENDOR_WRAPS:=$(PKG_VENDOR_WRAPS))
