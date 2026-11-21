@@ -1,0 +1,37 @@
+From 59b30d739531aceba13518f11a56a7e352be12d9 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 16:01:36 +0100
+Subject: [PATCH] xfrm: unclone the header before the offload path sets SKB_GSO_ESP
+
+xfrm_output() ORs SKB_GSO_ESP into skb_shinfo(skb)->gso_type of a GSO
+packet it hands to an ESP offload device, without making the shared
+info its own first. A packet that reaches it header-cloned shares that
+info with the clone: an xfrm interface advertises NETIF_F_GSO_SOFTWARE,
+so a GSO packet routed into it is cloned by dev_queue_xmit_nit() for a
+packet socket on the interface before xfrmi_xmit() passes it on to
+xfrm_output(), and the clone queued on the socket then carries the ESP
+flag of a header it does not have.
+
+Unclone the header of a GSO packet first, as iptunnel_handle_offloads()
+does before it changes gso_type. The write goes back to commit
+d77e38e612a0 ("xfrm: Add an IPsec hardware offloading API").
+
+Link: https://lore.kernel.org/netdev/20261206165742.2696132-1-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/xfrm/xfrm_output.c
++++ b/net/xfrm/xfrm_output.c
+@@ -786,6 +786,13 @@ int xfrm_output(struct sock *sk, struct
+ 	if (xfrm_dev_offload_ok(skb, x)) {
+ 		struct sec_path *sp;
+ 
++		/* SKB_GSO_ESP goes into the shared info */
++		if (skb_is_gso(skb)) {
++			err = skb_header_unclone(skb, GFP_ATOMIC);
++			if (err)
++				goto error;
++		}
++
+ 		sp = secpath_set(skb);
+ 		if (!sp) {
+ 			XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTERROR);
