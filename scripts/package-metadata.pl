@@ -636,11 +636,21 @@ sub gen_package_mk() {
 
 				# Filter out self-depends
 				my @vdeps = grep { $srcname ne $_->{src}{name} } @{$vpkg_dep};
+				my ($named) = grep { $_->{name} eq $dep } @vdeps;
 
 				foreach my $vdep (@vdeps) {
 					my $depstr = sprintf '$(curdir)/%s/compile', $vdep->{src}{path};
 					if (@vdeps > 1) {
 						$depstr = sprintf '$(if $(CONFIG_PACKAGE_%s),%s)', $vdep->{name}, $depstr;
+					}
+					# The dependency names a package, and other
+					# packages provide that name too, for example
+					# luajit2 provides luajit. A sandboxed build
+					# gets the build files of the named package
+					# only, if it is selected.
+					if ($named && $vdep != $named) {
+						$depstr = sprintf '$(if $(CONFIG_PKG_BUILD_SANDBOX),$(if $(CONFIG_PACKAGE_%s),,%s),%s)',
+							$dep, $depstr, $depstr;
 					}
 					my $depline = get_conditional_dep($condition, $depstr);
 					next unless $depline;
