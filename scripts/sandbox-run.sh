@@ -455,22 +455,45 @@ layers_clean() {
 	done
 }
 
+# A new file in the download directory must have its sha256 in the files of
+# the feed of the package or of the build system. A value that a build
+# computes is not a pin: the hash must be in the text that a reviewer reads.
+# A file with the hash of another package of the feed is the file that this
+# other package expects.
+# 1: file in the upper layer of the download directory
+dl_pinned() {
+	local hash source="$SB_TOPDIR/package" feed
+
+	if ! core_package; then
+		feed="${SB_SUBDIR#package/feeds/}"
+		source="$(readlink -f "$SB_TOPDIR/feeds/${feed%%/*}")"
+	fi
+	read -r hash _ < <(sha256sum "$1")
+	grep -rqsF --exclude-dir=.git "$hash" "$source" "$SB_TOPDIR/include"
+}
+
 # A downloaded file is final: a package cannot replace a file that another
 # package or an earlier build put into the download directory.
 dl_export() {
 	local file
 
-	(cd "$priv/dl" && find . -mindepth 1 ! -type d) | while read -r file; do
+	while read -r file; do
 		if [ -f "$priv/dl/$file" ] && [ ! -L "$priv/dl/$file" ] && [ ! -e "$dl_dir/$file" ]; then
-			mkdir -p "$(dirname "$dl_dir/$file")"
-			mv "$priv/dl/$file" "$dl_dir/$file"
-			echo "$SB_ID: ${file#./}" >> "$SB_DIR/dl-owners.log"
-			continue
+			if dl_pinned "$priv/dl/$file"; then
+				mkdir -p "$(dirname "$dl_dir/$file")"
+				mv "$priv/dl/$file" "$dl_dir/$file"
+				echo "$SB_ID: ${file#./}" >> "$SB_DIR/dl-owners.log"
+				continue
+			fi
+			violation "downloaded a file without a hash in its Makefile: dl/${file#./}"
+		elif [ -c "$priv/dl/$file" ]; then
+			violation "removed the downloaded file dl/${file#./}"
+		elif ! cmp -s "$priv/dl/$file" "$dl_dir/$file"; then
+			violation "changed the downloaded file dl/${file#./}"
 		fi
-		cmp -s "$priv/dl/$file" "$dl_dir/$file" ||
-			echo "$SB_ID: changed the downloaded file ${file#./}" >> "$SB_DIR/violations.log"
 		rm -rf "$priv/dl/$file"
-	done
+	done < <(cd "$priv/dl" && find . -mindepth 1 ! -type d)
+	[ "$violations" = 0 ] || fail "the download of the package breaks the rules, see $SB_DIR/violations.log"
 }
 
 # List the build files in the upper layer of the staging directory. Stamps
