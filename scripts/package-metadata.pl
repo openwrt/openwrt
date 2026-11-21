@@ -583,6 +583,12 @@ sub get_conditional_dep($$) {
 	}
 }
 
+sub source_has_variants($) {
+	my $src = shift;
+
+	return grep { $_->{variant} } @{$src->{packages}};
+}
+
 sub gen_package_mk() {
 	my $line;
 
@@ -594,6 +600,7 @@ sub gen_package_mk() {
 		my %variant_config;
 		my %deplines = ('' => {});
 		my %runtime_deplines;
+		my %variant_deplines;
 
 		foreach my $pkg (@{$src->{packages}}) {
 			foreach my $dep (@{$pkg->{depends}}) {
@@ -633,9 +640,17 @@ sub gen_package_mk() {
 					# packages.
 					if (($pkg->{name} =~ /^kmod-/) xor ($vdep->{name} =~ /^kmod-/)) {
 						$runtime_deplines{$depline}++;
-					} else {
-						$deplines{''}{$depline}++;
+						next;
 					}
+					$deplines{''}{$depline}++;
+
+					next unless source_has_variants($vdep->{src});
+					my $entry = sprintf '%s=$(curdir)/%s=%s',
+						$pkg->{variant} // '*', $vdep->{src}{path}, $vdep->{variant} // '*';
+					if (@vdeps > 1) {
+						$entry = sprintf '$(if $(CONFIG_PACKAGE_%s),%s)', $vdep->{name}, $entry;
+					}
+					$variant_deplines{get_conditional_dep($condition, $entry)}++;
 				}
 			}
 
@@ -715,6 +730,10 @@ sub gen_package_mk() {
 				if ($depline) {
 					$deplines{$suffix}{$depline}++;
 				}
+
+				next if $suffix or $deptype or !source_has_variants($src_dep);
+				my $entry = sprintf '*=$(curdir)/%s=*', $src_dep->{path};
+				$variant_deplines{get_conditional_dep($condition, $entry)}++;
 			}
 		}
 
@@ -732,6 +751,15 @@ sub gen_package_mk() {
 		my $runtime_depline = join(" ", grep { !$deplines{''}{$_} } sort keys %runtime_deplines);
 		if ($runtime_depline) {
 			$line .= sprintf "\$(curdir)/%s/compile += \$(if \$(CONFIG_PKG_BUILD_SANDBOX),,%s)\n", $src->{path}, $runtime_depline;
+		}
+
+		# Each entry is "<variant of the consumer>=<dependency>=<variant
+		# of the dependency>", "*" for a package without a variant. The
+		# sandbox gives the consumer the dev packages of these variants
+		# only, as the binary packages do at run time.
+		my $variant_depline = join(" ", sort keys %variant_deplines);
+		if ($variant_depline) {
+			$line .= sprintf "\$(curdir)/%s/variant-deps += %s\n", $src->{path}, $variant_depline;
 		}
 	}
 
