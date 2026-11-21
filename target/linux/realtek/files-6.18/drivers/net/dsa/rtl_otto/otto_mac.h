@@ -126,7 +126,6 @@ int otto_mac_930x_force_mode_ctrl(int p);
 int otto_mac_930x_port_ctrl(int p);
 int otto_mac_930x_max_len_reg(int p);
 void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool enable);
-void otto_mac_930x_init_eee(struct otto_dsa_priv *priv, bool enable);
 int otto_mac_930x_link_state_source_set(struct otto_dsa_priv *priv, int port,
 					enum rtldsa_mac_link_state_source source,
 					phy_interface_t interface);
