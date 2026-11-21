@@ -323,7 +323,8 @@ export function generate(config_list, data, interface) {
 
 	if (interface.bridge &&
 	    (interface.config.mode == 'adhoc' ||
-	     (interface.config.mode == 'sta' && !interface.config.wds && !interface.config.multi_ap))){
+	     (interface.config.mode == 'sta' && !interface.config.wds && !interface.config.multi_ap &&
+	      !interface.config.client_bridge))){
 		netifd.setup_failed('BRIDGE_NOT_ALLOWED');
 		return 1;
 	}

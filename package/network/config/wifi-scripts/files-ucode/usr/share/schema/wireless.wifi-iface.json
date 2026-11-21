@@ -218,6 +218,16 @@
 			"description": "The content of a location civic measurement subelement",
 			"type": "string"
 		},
+		"client_bridge": {
+			"description": "Connect a station without WDS (4-address mode) to the bridge of its network through MAC address translation. Requires bridger with client bridge support",
+			"type": "boolean"
+		},
+		"client_bridge_dhcp": {
+			"description": "DHCPv4 handling of the client bridge. broadcast = keep the client hardware address and set the broadcast flag, chaddr = use the station address as client hardware address and identify the host by a client identifier",
+			"type": "string",
+			"enum": [ "broadcast", "chaddr" ],
+			"default": "broadcast"
+		},
 		"client_cert": {
 			"description": "File path to client certificate file (PEM/DER)",
 			"type": "string"

@@ -744,6 +744,8 @@ wireless.listener = ubus.listener("ubus.object.add", (event, msg) => {
 		hostapd_update_mlo();
 	else if (msg.path == "wpa_supplicant")
 		supplicant_update_mlo();
+	else if (msg.path == "bridger")
+		wdev.client_bridge_sync();
 });
 wireless.owner_listener = ubus.listener("ubus.object.remove", (event, msg) => {
 	if (msg.path == "hostapd" || msg.path == "wpa_supplicant")
