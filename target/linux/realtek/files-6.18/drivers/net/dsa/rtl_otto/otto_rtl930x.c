@@ -471,7 +471,6 @@ const struct rtldsa_config rtldsa_930x_cfg = {
 	.fast_age = otto_l2_930x_fast_age,
 	.trk_mbr_ctr = otto_lag_930x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,
-	.mac_init_eee = otto_mac_930x_init_eee,
 	.mac_set_eee = otto_mac_930x_set_eee,
 	.l2_hash_seed = otto_l2_930x_hash_seed,
 	.l2_hash_key = otto_l2_930x_hash_key,

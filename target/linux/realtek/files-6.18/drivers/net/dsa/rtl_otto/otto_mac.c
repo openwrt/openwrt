@@ -153,13 +153,6 @@ void otto_mac_838x_init_eee(struct otto_dsa_priv *priv, bool enable)
 	/* Set timers for EEE */
 	regmap_write(priv->map, RTL838X_EEE_TX_TIMER_GIGA_CTRL, 0x5001411);
 	regmap_write(priv->map, RTL838X_EEE_TX_TIMER_GELITE_CTRL, 0x5001417);
-
-	/* Enable EEE MAC support on ports */
-	for (int i = 0; i < priv->r->cpu_port; i++) {
-		if (priv->ports[i].phy)
-			priv->r->mac_set_eee(priv, i, enable);
-	}
-	priv->eee_enabled = enable;
 }
 
 int otto_mac_839x_force_mode_ctrl(int p)
@@ -206,13 +199,6 @@ void otto_mac_839x_init_eee(struct otto_dsa_priv *priv, bool enable)
 	regmap_write_bits(priv->map, RTL839X_EEE_TX_TIMER_GIGA_CTRL, GENMASK(27, 20), 0x11 << 20);
 	/* Set pause wake timer for 10GBit ports to 0x11 */
 	regmap_write_bits(priv->map, RTL839X_EEE_TX_TIMER_10G_CTRL, GENMASK(27, 20), 0x11 << 20);
-
-	/* Setup EEE on all ports */
-	for (int i = 0; i < priv->r->cpu_port; i++) {
-		if (priv->ports[i].phy)
-			priv->r->mac_set_eee(priv, i, enable);
-	}
-	priv->eee_enabled = enable;
 }
 
 int otto_mac_930x_force_mode_ctrl(int p)
@@ -250,19 +236,6 @@ void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	regmap_write(priv->map, RTL930X_EEE_CTRL(port), v);
 
 	priv->ports[port].eee_enabled = enable;
-}
-
-void otto_mac_930x_init_eee(struct otto_dsa_priv *priv, bool enable)
-{
-	pr_debug("Setting up EEE, state: %d\n", enable);
-
-	/* Setup EEE on all ports */
-	for (int i = 0; i < priv->r->cpu_port; i++) {
-		if (priv->ports[i].phy)
-			priv->r->mac_set_eee(priv, i, enable);
-	}
-
-	priv->eee_enabled = enable;
 }
 
 int
@@ -761,7 +734,14 @@ int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e)
 
 	if (e->eee_enabled && !priv->eee_enabled) {
 		pr_info("Globally enabling EEE\n");
-		priv->r->mac_init_eee(priv, true);
+		if (priv->r->mac_init_eee)
+			priv->r->mac_init_eee(priv, true);
+
+		for (int i = 0; i < priv->r->cpu_port; i++) {
+			if (priv->ports[i].phy)
+				priv->r->mac_set_eee(priv, i, true);
+		}
+		priv->eee_enabled = true;
 	}
 
 	priv->r->mac_set_eee(priv, port, e->eee_enabled);
