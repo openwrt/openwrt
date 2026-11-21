@@ -1956,7 +1956,7 @@ define Device/gatonetworks_gdsp
   DEVICE_DTS_DIR := ../dts
   DEVICE_DTC_FLAGS := --pad 4096
   IMAGES := sysupgrade.itb
-  IMAGE_SIZE := 32768k
+  IMAGE_SIZE := 31232k
   DEVICE_PACKAGES := e2fsprogs f2fsck mkf2fs fitblk \
     kmod-mt7915e kmod-mt7981-firmware \
     kmod-usb-net-qmi-wwan kmod-usb-serial-option kmod-usb3 \
