@@ -579,9 +579,12 @@ staging_tree_check() {
 		case "$file" in
 		./pkginfo/*|./root-*/*) continue ;;
 		esac
-		file_same "$tree/$file" "$priv/deps/target/$file" ||
+		if file_same "$tree/$file" "$priv/deps/target/$file"; then
+			rm -f "$tree/$file"
+			continue
+		fi
+		variant_owns "./target/${file#./}" ||
 			violation "changed a file of a build dependency: ${file#./}"
-		rm -f "$tree/$file"
 	done < "$priv/tree.list"
 }
 

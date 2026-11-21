@@ -621,6 +621,19 @@ sub gen_package_mk() {
 					next;
 				}
 
+				# A package of one variant can depend on a package
+				# that another variant of the same source builds.
+				foreach my $vdep (grep { $srcname eq $_->{src}{name} } @{$vpkg_dep}) {
+					next unless $pkg->{variant};
+					my $dep_variant = $vdep->{variant} // '*';
+					next if $dep_variant eq $pkg->{variant};
+					my $entry = sprintf '%s=$(curdir)/%s=%s', $pkg->{variant}, $src->{path}, $dep_variant;
+					if (@{$vpkg_dep} > 1) {
+						$entry = sprintf '$(if $(CONFIG_PACKAGE_%s),%s)', $vdep->{name}, $entry;
+					}
+					$variant_deplines{get_conditional_dep($condition, $entry)}++;
+				}
+
 				# Filter out self-depends
 				my @vdeps = grep { $srcname ne $_->{src}{name} } @{$vpkg_dep};
 

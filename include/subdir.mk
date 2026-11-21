@@ -57,6 +57,18 @@ ifdef CONFIG_PKG_BUILD_SANDBOX
 	$(if $(strip $(2)),$(or $(filter $(2),$(call subdir_variants,$(1))),$(call subdir_variants,$(1))), \
 	$(if $(findstring =$(1)=,$(3)),,$(call subdir_variants,$(1)))))
 
+  # 1: subdir, 2: variant
+  sandbox_variants_before = $(subst :, ,$(patsubst ^%,%,$(firstword \
+	$(subst :$(2):, ,^:$(subst $(space),:,$(strip $(call subdir_variants,$(1)))):))))
+
+  # A package without a variant is packed in the first variant only. A later
+  # variant that depends on it reads the package information of the first
+  # variant. Variants of a source with parallel variants have no order.
+  # 1: subdir, 2: variant-deps, 3: variant
+  sandbox_self_deps = $(if $($(1)/parallel-variants),, \
+	$(foreach variant,$(sort $(patsubst *,$(firstword $(call subdir_variants,$(1))),$(call sandbox_variants_wanted,$(2),$(3),$(1)))), \
+	$(if $(filter $(variant),$(call sandbox_variants_before,$(1),$(3))),$(call sandbox_id,$(1),$(variant))-dev)))
+
   # The host builds of the core packages run outside of the sandbox, and
   # every sandbox sees their files. They have no dev package.
   # 1: make dependencies of the package, 2: variant-deps, 3: variant
@@ -140,7 +152,7 @@ define subdir
   $(foreach bd,$($(1)/builddirs),
     $(call warn,$(1),d,BD $(1)/$(bd))
     $(if $(CONFIG_PKG_BUILD_SANDBOX),$(foreach variant,$(call subdir_variants,$(1)/$(bd)),
-      $(1)/$(bd)/sandbox-deps/$(variant):=$(call sandbox_deps,$($(1)/$(bd)/compile),$($(1)/$(bd)/variant-deps),$(variant))
+      $(1)/$(bd)/sandbox-deps/$(variant):=$(call sandbox_deps,$($(1)/$(bd)/compile),$($(1)/$(bd)/variant-deps),$(variant)) $(call sandbox_self_deps,$(1)/$(bd),$($(1)/$(bd)/variant-deps),$(variant))
     ))
     $(if $(CONFIG_PKG_BUILD_SANDBOX),$(1)/$(bd)/host/sandbox-deps:=$(call sandbox_deps,$($(1)/$(bd)/host/compile)))
     $(foreach target,$(SUBTARGETS) $($(1)/subtargets),
