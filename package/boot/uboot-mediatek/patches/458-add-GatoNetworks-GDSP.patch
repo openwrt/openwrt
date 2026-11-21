@@ -5,17 +5,17 @@ Subject: [PATCH] add GatoNetworks GDSP
 
 Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 ---
- arch/arm/dts/mt7981-gatonetworks_gdsp.dts  | 200 +++++++++++++++++++++
- configs/mt7981_gatonetworks_gdsp_defconfig | 144 +++++++++++++++
- gatonetworks_gdsp_env                      |  38 ++++
- 3 files changed, 382 insertions(+)
+ arch/arm/dts/mt7981-gatonetworks_gdsp.dts  | 237 +++++++++++++++++++++
+ configs/mt7981_gatonetworks_gdsp_defconfig | 150 +++++++++++++++
+ defenvs/gatonetworks_gdsp_env              |  48 ++++
+ 3 files changed, 435 insertions(+)
  create mode 100644 arch/arm/dts/mt7981-gatonetworks_gdsp.dts
  create mode 100644 configs/mt7981_gatonetworks_gdsp_defconfig
- create mode 100644 gatonetworks_gdsp_env
+ create mode 100644 defenvs/gatonetworks_gdsp_env
 
 --- /dev/null
 +++ b/arch/arm/dts/mt7981-gatonetworks_gdsp.dts
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,237 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +
 +/dts-v1/;
@@ -28,10 +28,11 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +	#size-cells = <1>;
 +	model = "GatoNetworks GDSP";
 +	compatible = "gatonetworks,gdsp", "mediatek,mt7981";
-+  chosen {
++
++	chosen {
 +		stdout-path = &uart0;
 +		tick-timer = &timer0;
-+  };
++	};
 +
 +	memory {
 +		device_type = "memory";
@@ -91,6 +92,7 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 +		};
 +	};
++
 +	gpio-watchdog {
 +		compatible = "linux,wdt-gpio";
 +		gpios = <&pio 6 GPIO_ACTIVE_LOW>;
@@ -101,12 +103,12 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +	};
 +
 +	reg_3p3v: regulator-3p3v {
-+		  compatible = "regulator-fixed";
-+		  regulator-name = "fixed-3.3V";
-+		  regulator-min-microvolt = <3300000>;
-+		  regulator-max-microvolt = <3300000>;
-+		  regulator-boot-on;
-+		  regulator-always-on;
++		compatible = "regulator-fixed";
++		regulator-name = "fixed-3.3V";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-boot-on;
++		regulator-always-on;
 +	};
 +};
 +
@@ -145,7 +147,7 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +			#address-cells = <1>;
 +			#size-cells = <1>;
 +
-+			partition@00000 {
++			partition@0 {
 +				label = "BL2";
 +				reg = <0x00000 0x0040000>;
 +				read-only;
@@ -437,7 +439,7 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +bootmenu_5=Reboot.=reset
 +boot_first=if button reset ; then run boot_tftp ; setenv flag_recover 1 ; run boot_default ; fi ; bootmenu
 +boot_default=if env exists flag_recover ; then else run bootcmd ; fi ; run boot_tftp_forever
-+boot_nor=mtd read firmware ${loadaddr} ; bootm $loadaddr#$bootconf
++boot_nor=mtd read firmware ${loadaddr} && bootm $loadaddr#$bootconf
 +boot_sd_firmware=setenv bootconf "config-1#mt7981b-gatonetworks-gdsp-sd#mt7981b-gatonetworks-gdsp-sd-boot"; run sdmmc_read_firmware && bootm $loadaddr#$bootconf
 +boot_tftp=tftpboot $loadaddr $bootfile && bootm $loadaddr#$bootconf
 +boot_tftp_forever=while true ; do run boot_tftp ; sleep 1 ; done
@@ -448,10 +450,10 @@ Signed-off-by: Enrico Mioso <mrkiko.rs@gmail.com>
 +sdmmc_write_firmware=part start mmc 0 $sd_part_default part_addr && part size mmc 0 $sd_part_default part_size && run mmc_write_vol
 +load_tftp_sysupgrade=run validate_bootmedia; tftpboot $loadaddr $bootfile_upg && iminfo $loadaddr && if test $bootmedia = "nor"; then run nor_write_firmware; else if test $bootmedia = "sd"; then run sdmmc_write_firmware; fi; fi
 +reset_factory=env default -a && saveenv && reset
-+nor_pad_size=setexpr image_eb $filesize / 0x1000 ; setexpr tmp1 image_size % 0x1000 ; test 0x$tmp1 -gt 0 && setexpr image_eb $image_eb + 1 ; setexpr image_eb $image_eb * 0x1000
++nor_pad_size=setexpr image_eb $filesize / 0x1000 ; setexpr tmp1 $filesize % 0x1000 ; test 0x$tmp1 -gt 0 && setexpr image_eb $image_eb + 1 ; setexpr image_eb $image_eb * 0x1000
 +nor_write_firmware=run nor_pad_size ; test 0x$image_eb -le 0x1e80000 && mtd erase firmware 0x0 0x$image_eb && mtd write firmware $loadaddr 0x0 $filesize
 +_init_env=setenv _init_env ; saveenv
 +_firstboot=setenv _firstboot ; run _switch_to_menu ; run lan_mac_factory ; run wan_mac_factory ; run label_mac_factory ; run env_cleanup ; run ethaddr_factory ; run wifi_mac_factory ; run _init_env ; run boot_first
 +_switch_to_menu=setenv _switch_to_menu ; setenv bootdelay 3 ; setenv bootmenu_delay 3 ; setenv bootmenu_0 $bootmenu_0d ; setenv bootmenu_0d ; run _bootmenu_update_title
 +_bootmenu_update_title=setenv _bootmenu_update_title ; setenv bootmenu_title "$bootmenu_title       [33m$ver[0m"
-+validate_bootmedia=test $bootmedia != "nor" -a $bootmedia != "sd" && setenv bootmedia "nor"
++validate_bootmedia=if env exists bootmedia && test "$bootmedia" = "sd" ; then else setenv bootmedia "nor" ; fi
