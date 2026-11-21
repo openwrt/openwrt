@@ -1947,7 +1947,7 @@ TARGET_DEVICES += elecom_wrc-x6000qs
 
 define Device/gatonetworks_gdsp
   DEVICE_VENDOR := GatoNetworks
-  DEVICE_MODEL := gdsp
+  DEVICE_MODEL := GDSP
   DEVICE_DTS := mt7981b-gatonetworks-gdsp
   DEVICE_DTS_OVERLAY := \
   mt7981b-gatonetworks-gdsp-gps \
