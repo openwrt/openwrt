@@ -680,17 +680,77 @@ staging_real_check() {
 			;;
 		./pkginfo/*)
 			name="${file#./pkginfo/}"
-			if name_allowed pkg "${name%.*}"; then
-				violation "another package wrote the package information: ${file#./}"
-			else
+			if ! name_allowed pkg "${name%.*}"; then
 				echo "$file" >> "$priv/export.shared"
+			elif ! alternative_keeps "$file"; then
+				violation "another package wrote the package information: ${file#./}"
 			fi
 			;;
 		*)
-			violation "file of another package in the staging directory: ${file#./}"
+			alternative_keeps "$file" ||
+				violation "file of another package in the staging directory: ${file#./}"
 			;;
 		esac
 	done < "$priv/export.added"
+}
+
+# A file of an alternative package stays in the real staging directory, and
+# the file of this package stays out of it.
+# 1: path below the staging directory
+alternative_keeps() {
+	local file="$1" owner
+
+	owner="$(staging_owner "$file")"
+	[ -n "$owner" ] && sources_conflict "$(cat "$repo/$owner.subdir")" || return 1
+	echo "$file" >> "$priv/export.shared"
+	echo "$SB_ID: ${file#./} ($owner)" >> "$SB_DIR/staging-conflicts.log"
+}
+
+# The dev package that ships a path of the real staging directory.
+# 1: path below the staging directory
+staging_owner() {
+	local file
+
+	file="$(path="./target/${1#./}" awk '
+		substr($0, index($0, " ") + 1) == ENVIRON["path"] { print FILENAME; exit }
+	' "$repo"/*.files)"
+	[ -z "$file" ] || basename "$file" .files
+}
+
+# The names that the packages of a source package take, and the names that
+# they conflict with. Line format: "name <name>" or "conflict <name>".
+# 1: subdir of the source package
+source_names() {
+	local makefile
+
+	makefile="$(readlink -f "$SB_TOPDIR/$1")/Makefile"
+	awk -v subdir="$1/Makefile" -v real="${makefile#"$(readlink -f "$SB_TOPDIR")"/}" '
+		/^Source-Makefile: / { own = ($2 == subdir || $2 == real) }
+		!own { next }
+		/^Package: / { print "name " $2 }
+		/^Provides: / { for (i = 2; i <= NF; i++) { sub(/^@/, "", $i); print "name " $i } }
+		/^Conflicts: / { for (i = 2; i <= NF; i++) print "conflict " $i }
+	' "$SB_TMP_DIR/.packageinfo" | sort -u
+}
+
+# Packages that declare a conflict with each other are alternatives, for
+# example luajit and luajit2. They ship the same build files, and a consumer
+# gets the files of the one that it depends on, from its dev package. In the
+# real staging directory the files of the first one stay.
+# 1: subdir of the other source package
+sources_conflict() {
+	local own other
+
+	own="$(source_names "$SB_SUBDIR")"
+	other="$(source_names "$1")"
+	{
+		sed -n 's/^conflict //p' <<< "$own"
+		sed -n 's/^name //p' <<< "$other"
+	} | sort | uniq -d | grep -q . && return 0
+	{
+		sed -n 's/^conflict //p' <<< "$other"
+		sed -n 's/^name //p' <<< "$own"
+	} | sort | uniq -d | grep -q .
 }
 
 # Another package can ship the same file with the same content. That package
