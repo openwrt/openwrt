@@ -13,6 +13,7 @@
 #              SB_STAGING_DIR SB_BUILD_DIR SB_TMP_DIR SB_HOST_DIR SB_DL_DIR
 #              SB_HOSTPKG_DIR SB_HOST_BUILD_DIR
 #              SB_SIGN_KEY
+#              SB_DL_TIMEOUT (seconds for the download step, default 3600)
 
 set -e -o pipefail
 
@@ -101,6 +102,7 @@ dl_dir="$(readlink -f "$SB_DL_DIR")"
 dev_name="$SB_ID-dev"
 layers="staging hostpkg build hostbuild tmp bin dl"
 core_version_owners="package/base-files package/libs/toolchain package/kernel/linux"
+dl_timeout="${SB_DL_TIMEOUT:-3600}"
 violations=0
 time_last="${EPOCHREALTIME/./}"
 
@@ -401,13 +403,6 @@ sandbox_exec() {
 		args+=(--bind "$real" "$real")
 	fi
 
-	if [ -n "$net" ]; then
-		real="$(readlink -f /etc/resolv.conf)"
-		[ "${real#/etc/}" = "$real" ] && [ -f "$real" ] && args+=(--ro-bind "$real" "$real")
-	else
-		args+=(--unshare-net)
-	fi
-
 	args+=(
 		--unshare-pid
 		--unshare-ipc
@@ -415,7 +410,26 @@ sandbox_exec() {
 		--chdir "$PWD"
 	)
 
-	bwrap "${args[@]}" "${make_cmd[@]}" "$goal"
+	if [ -z "$net" ]; then
+		# Package managers wait and retry when the network is down. In
+		# offline mode they fail at once.
+		bwrap "${args[@]}" --unshare-net \
+			--setenv npm_config_offline true \
+			--setenv CARGO_NET_OFFLINE true \
+			--setenv GOPROXY off \
+			--setenv PIP_NO_INDEX 1 \
+			"${make_cmd[@]}" "$goal"
+		return
+	fi
+
+	real="$(readlink -f /etc/resolv.conf)"
+	[ "${real#/etc/}" = "$real" ] && [ -f "$real" ] && args+=(--ro-bind "$real" "$real")
+	timeout --kill-after=60 "$dl_timeout" bwrap "${args[@]}" "${make_cmd[@]}" "$goal" || {
+		local ret=$?
+
+		[ "$ret" != 124 ] || log "the download step did not end in $dl_timeout seconds"
+		return "$ret"
+	}
 }
 
 # The kernel creates the overlay work directory without any permission bit,
