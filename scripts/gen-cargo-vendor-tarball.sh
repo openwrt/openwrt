@@ -13,6 +13,10 @@
 # [wrap-file] wraps to subprojects/packagecache instead, which meson uses with
 # --wrap-mode=nodownload.
 #
+# The go modes run "go mod vendor", and the npm modes vendor nothing else.
+# With --npm-dirs, any mode adds a node_modules directory to each named
+# directory, from its package-lock.json and "npm ci --ignore-scripts".
+#
 # Any cargo produces the same tarball. Set CARGO=/path/to/cargo to choose one.
 #
 # Usage (standalone / maintainer):
@@ -43,6 +47,7 @@
 #   --subdir DIR          Subdirectory within archive that contains Cargo.toml (github and archive modes).
 #   --top-dir DIR         Top directory of the vendor tarball, default name-version.
 #   --wraps PATTERNS      Space separated wrap names, globs allowed, without .wrap (meson-wraps mode).
+#   --npm-dirs DIRS       Space separated directories of the source with a package-lock.json.
 #   --quiet               Suppress "Update Makefile:" instructions; for DownloadMethod use.
 #   --dl-dir DIR          Override DL_DIR (default: $TOPDIR/dl).
 #   --hash HASH           Verify the generated archive before publishing it.
@@ -105,12 +110,13 @@ options_parse() {
 	CARGO_SUBDIR=""
 	TOP_DIR=""
 	WRAPS=""
+	NPM_DIRS=""
 	PATCH_DIR=""
 	QUIET=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 			--quiet) QUIET=1; shift; continue ;;
-			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--dl-dir|--hash|--patch-dir)
+			--cached-source|--url|--output|--subdir|--top-dir|--wraps|--npm-dirs|--dl-dir|--hash|--patch-dir)
 				[[ $# -ge 2 ]] || die "Missing argument for $1" ;;
 			*) die "Unknown option: $1" ;;
 		esac
@@ -121,6 +127,7 @@ options_parse() {
 			--subdir) CARGO_SUBDIR="$2" ;;
 			--top-dir) TOP_DIR="$2" ;;
 			--wraps) WRAPS="$2" ;;
+			--npm-dirs) NPM_DIRS="$2" ;;
 			--dl-dir) DL_DIR="$2" ;;
 			--hash) EXPECTED_HASH="$2" ;;
 			--patch-dir) PATCH_DIR="$2" ;;
@@ -228,6 +235,32 @@ go_vendor() {
 	[[ -f "${dir}/vendor/modules.txt" ]] || die "go mod vendor wrote no vendor/modules.txt"
 }
 
+# package-lock.json pins every module by its integrity hash. The install
+# scripts of the modules do not run: a script can fetch files that no hash
+# pins. The node_modules directory holds the modules for the platform of the
+# build host, for a module with a binary for each platform.
+npm_vendor() {
+	local dir="$1"
+	[[ -x "${NPM_VENDOR_NPM:-}" ]] || \
+		die "No npm command. Build node/host first, or set NPM_VENDOR_NPM=/path/to/npm."
+	[[ -f "${dir}/package-lock.json" || -f "${dir}/npm-shrinkwrap.json" ]] || \
+		die "No package-lock.json in ${dir}; add one with a vendor patch"
+	echo ">>> Running npm ci in ${dir} ..."
+	(cd "$dir" && \
+		PATH="$(dirname "$NPM_VENDOR_NPM"):${PATH}" HOME="${WORK_DIR}/home" \
+		npm_config_cache="${WORK_DIR}/npm-cache" npm_config_userconfig=/dev/null \
+		npm_config_update_notifier=false \
+		"$NPM_VENDOR_NPM" ci --ignore-scripts --no-audit --no-fund --loglevel=error)
+	[[ -d "${dir}/node_modules" ]] || die "npm ci wrote no node_modules in ${dir}"
+}
+
+npm_vendor_dirs() {
+	local dir
+	for dir in $NPM_DIRS; do
+		npm_vendor "${SRCDIR}/${dir}"
+	done
+}
+
 wrap_fetch() {
 	local cache="$1"
 	local wrap="$2"
@@ -324,6 +357,8 @@ Usage:
   scripts/gen-cargo-vendor-tarball.sh github <owner/repo> <tag> <pkgname> <version> [options]
   scripts/gen-cargo-vendor-tarball.sh archive <pkgname> <version> [options]
   scripts/gen-cargo-vendor-tarball.sh meson-wraps <pkgname> <version> --wraps '<pattern> ...' [options]
+  scripts/gen-cargo-vendor-tarball.sh go-github|npm-github <owner/repo> <tag> <pkgname> <version> [options]
+  scripts/gen-cargo-vendor-tarball.sh go-archive|npm-archive <pkgname> <version> [options]
 
 Options:
   --cached-source PATH  Use pre-downloaded source; skip network fetch.
@@ -332,6 +367,7 @@ Options:
   --subdir DIR          Cargo subdirectory within the archive (github and archive modes).
   --top-dir DIR         Top directory of the vendor tarball, default name-version.
   --wraps PATTERNS      Wraps to fetch into subprojects/packagecache (meson-wraps mode).
+  --npm-dirs DIRS       Directories with a package-lock.json, for npm ci.
   --quiet               Suppress "Update Makefile:" instructions.
   --dl-dir DIR          Override DL_DIR.
   --hash HASH           Verify the generated archive before publishing it.
@@ -351,14 +387,14 @@ crate)
 	SOURCE_URL="https://static.crates.io/crates/${NAME}/${VERSION}/download"
 	shift 3
 	;;
-github|go-github)
+github|go-github|npm-github)
 	[[ $# -ge 5 ]] || die "Usage: $0 ${MODE} <owner/repo> <tag> <pkgname> <version> [options]"
 	NAME="$4"
 	VERSION="$5"
 	SOURCE_URL="https://codeload.github.com/$2/tar.gz/$3"
 	shift 5
 	;;
-archive|go-archive|meson-wraps)
+archive|go-archive|npm-archive|meson-wraps)
 	[[ $# -ge 3 ]] || die "Usage: $0 ${MODE} <pkgname> <version> [options]"
 	NAME="$2"
 	VERSION="$3"
@@ -372,7 +408,7 @@ esac
 options_parse "$@"
 tools_prepare
 case "$MODE" in
-meson-wraps|go-*) ;;
+meson-wraps|go-*|npm-*) ;;
 *) cargo_prepare ;;
 esac
 source_fetch
@@ -388,8 +424,10 @@ source_patch
 case "$MODE" in
 meson-wraps) wraps_fetch "$SRCDIR" ;;
 go-*) go_vendor "${SRCDIR}${CARGO_SUBDIR:+/${CARGO_SUBDIR}}" ;;
+npm-*) [[ -n "$NPM_DIRS" ]] || die "No npm directories, use --npm-dirs" ;;
 *) cargo_vendor "$SRCDIR" "${CARGO_SUBDIR:+${CARGO_SUBDIR}/}Cargo.toml" ;;
 esac
+npm_vendor_dirs
 
 echo ">>> Creating vendor tarball: ${OUTFILE} ..."
 make_tarball "$TOP_DIR" "$OUTFILE"

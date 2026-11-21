@@ -179,6 +179,8 @@ endef
 # PKG_VENDOR_FILE   upstream source filename
 # PKG_VENDOR_URL    upstream source URL, the directory VENDOR_FILE is in
 # PKG_VENDOR_SUBDIR subdirectory of the source containing Cargo.toml, optional
+# PKG_VENDOR_NPM_DIRS directories of the source with a package-lock.json,
+#                   optional; each gets a node_modules directory
 #
 # The top directory of the vendor tarball is the one PKG_BUILD_DIR unpacks to.
 # The patches in the directory vendor-patches of the package change the
@@ -194,13 +196,14 @@ define vendor_generate
 		$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
 			$(foreach url,$(VENDOR_URL),"$(url)") && \
 		RUST_CARGO_URL="$(RUST_CARGO_URL)" RUST_CARGO_HASH="$(RUST_CARGO_HASH)" \
-		GO_VENDOR_GO="$(GO_VENDOR_GO)" \
+		GO_VENDOR_GO="$(GO_VENDOR_GO)" NPM_VENDOR_NPM="$(NPM_VENDOR_NPM)" \
 			$(SCRIPT_DIR)/gen-cargo-vendor-tarball.sh $(3) \
 			--cached-source "$(DL_DIR)/$(VENDOR_FILE)" \
 			--output "$(DL_DIR)/$(FILE)" \
 			--hash "$(HASH)" \
 			$(if $(VENDOR_TOPDIR),--top-dir "$(VENDOR_TOPDIR)") \
 			$(if $(VENDOR_SUBDIR),--subdir "$(VENDOR_SUBDIR)") \
+			$(if $(VENDOR_NPM_DIRS),--npm-dirs "$(VENDOR_NPM_DIRS)") \
 			$(if $(wildcard ./vendor-patches),--patch-dir "$(CURDIR)/vendor-patches") \
 			--quiet \
 	) \
@@ -261,8 +264,24 @@ define DownloadMethod/go-vendor-archive
 	$(call vendor_generate,$(1),$(2),go-archive "$(PKG_NAME)" "$(PKG_VERSION)")
 endef
 
+# DownloadMethod/npm-vendor-github: as cargo-vendor-github, with only the
+# node_modules directories of PKG_VENDOR_NPM_DIRS. NPM_VENDOR_NPM is the npm
+# command; the Node.js support of the packages feed sets it.
+define DownloadMethod/npm-vendor-github
+	$(call vendor_generate,$(1),$(2), \
+		npm-github "$(VENDOR_REPO)" "$(VENDOR_TAG)" "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
+# DownloadMethod/npm-vendor-archive: as npm-vendor-github, for any source
+# archive. PKG_VENDOR_FILE and PKG_VENDOR_URL are required.
+define DownloadMethod/npm-vendor-archive
+	$(call vendor_generate,$(1),$(2),npm-archive "$(PKG_NAME)" "$(PKG_VERSION)")
+endef
+
 Validate/cargo-vendor-archive=VENDOR_FILE VENDOR_URL
 Validate/go-vendor-archive=VENDOR_FILE VENDOR_URL
+Validate/npm-vendor-github=VENDOR_NPM_DIRS
+Validate/npm-vendor-archive=VENDOR_FILE VENDOR_URL VENDOR_NPM_DIRS
 Validate/meson-vendor-wraps=VENDOR_FILE VENDOR_URL VENDOR_WRAPS
 
 # $(1): "check"
@@ -429,6 +448,7 @@ define Download/Defaults
   VENDOR_HASH:=x
   VENDOR_URL:=
   VENDOR_SUBDIR:=
+  VENDOR_NPM_DIRS:=
   VENDOR_REPO:=
   VENDOR_TAG:=
   VENDOR_TOPDIR:=
@@ -458,6 +478,7 @@ define Download/default
     $(if $(filter %-vendor-github,$(PKG_SOURCE_PROTO)), \
       VENDOR_URL:=https://codeload.github.com/$(PKG_VENDOR_REPO)/tar.gz/$(PKG_VENDOR_TAG)?)))
   $(if $(PKG_VENDOR_SUBDIR),VENDOR_SUBDIR:=$(PKG_VENDOR_SUBDIR))
+  $(if $(PKG_VENDOR_NPM_DIRS),VENDOR_NPM_DIRS:=$(PKG_VENDOR_NPM_DIRS))
   $(if $(PKG_VENDOR_REPO),VENDOR_REPO:=$(PKG_VENDOR_REPO))
   $(if $(PKG_VENDOR_TAG),VENDOR_TAG:=$(PKG_VENDOR_TAG))
   $(if $(PKG_VENDOR_WRAPS),VENDOR_WRAPS:=$(PKG_VENDOR_WRAPS))
