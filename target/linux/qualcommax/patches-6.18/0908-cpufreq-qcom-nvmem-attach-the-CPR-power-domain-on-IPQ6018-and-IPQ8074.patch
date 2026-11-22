@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:00:00 +0100
+Subject: [PATCH] cpufreq: qcom-nvmem: attach the CPR power domain on IPQ6018
+ and IPQ8074
+
+The CPR controller of IPQ6018 and IPQ8074 sets the CPU supply voltage for
+the corner each OPP requires. Let the CPUs vote for that corner through a
+"cpr" power domain and the required-opps of their OPP table, as QCS404
+does.
+
+Boards without CPR describe no power domain on their CPU nodes and scale
+the frequency only. Attach the domain only when the CPU node lists one, so
+those boards keep cpufreq instead of failing the probe with -ENODEV.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -54,6 +54,8 @@ struct qcom_cpufreq_match_data {
+ 			   struct qcom_cpufreq_drv *drv);
+ 	const char **pd_names;
+ 	unsigned int num_pd_names;
++	/* attach pd_names only to CPU nodes that list power-domains */
++	bool pd_optional;
+ };
+ 
+ struct qcom_cpufreq_drv_cpu {
+@@ -421,6 +423,9 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq6018 = {
+ 	.get_version = qcom_cpufreq_ipq6018_name_version,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
++	.pd_optional = true,
+ };
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8064 = {
+@@ -429,6 +434,9 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8074 = {
+ 	.get_version = qcom_cpufreq_ipq8074_name_version,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
++	.pd_optional = true,
+ };
+ 
+ static void qcom_cpufreq_suspend_pd_devs(struct qcom_cpufreq_drv *drv, unsigned int cpu)
+@@ -521,7 +529,9 @@ static int qcom_cpufreq_probe(struct pla
+ 			}
+ 		}
+ 
+-		if (drv->data->pd_names) {
++		if (drv->data->pd_names &&
++		    (!drv->data->pd_optional ||
++		     of_property_present(cpu_dev->of_node, "power-domains"))) {
+ 			struct dev_pm_domain_attach_data attach_data = {
+ 				.pd_names = drv->data->pd_names,
+ 				.num_pd_names = drv->data->num_pd_names,
