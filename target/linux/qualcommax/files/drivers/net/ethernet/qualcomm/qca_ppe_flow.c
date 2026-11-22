@@ -291,6 +291,7 @@ static const char * const ppe_flow_reject_name[] = {
 	[PPE_REJECT_NAT_IPV6]		= "ipv6_nat",
 	[PPE_REJECT_RESOURCE]		= "table_full",
 	[PPE_REJECT_HW_OP]		= "hardware_op_failed",
+	[PPE_REJECT_HOST_QDISC]		= "port_host_qdisc",
 };
 
 static int ppe_offload_show(struct seq_file *s, void *data)

@@ -34,6 +34,7 @@
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_flow_table.h>
 #include <net/pkt_cls.h>
+#include <net/sch_generic.h>
 #include <net/tcp.h>
 
 #include "qca_ppe.h"
@@ -884,15 +885,136 @@ static void ppe_flow_l3_mtu_set(struct qca_ppe_priv *priv, int port, int mtu)
 
 /* A MAC the entries were built against is changing: it is the address the
  * ingress accepts and the source the egress writes, so neither half can match
- * any more. Drop them and let the flowtable rebuild against the new one.
+ * any more. Drop them and let the flowtable rebuild against the new one. A
+ * shaped flow leaves by the CPU port and the shaper sends its frames on to
+ * the switch port in xport, so that port is matched too.
  */
 static void ppe_flow_drop_port(struct qca_ppe_priv *priv, int port)
 {
 	struct ppe_flow_entry *entry, *tmp;
 
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
-		if (entry->iport == port || entry->oport == port)
+		if (entry->iport == port || entry->oport == port ||
+		    entry->xport == port + 1)
 			ppe_flow_drop(priv, entry);
+}
+
+/* Whether @q, the root qdisc of @port, is one the host runs rather than one
+ * this driver offloads to the port's own shaper: a tbf, an ets or prio, an
+ * mqprio it took. The kind counts as well as the handle, since a replace may
+ * give a host qdisc the handle of the offloaded one it replaces. A default
+ * root (noqueue, or one with no handle) is no qdisc of the user's.
+ */
+static bool ppe_qdisc_host(struct qca_ppe_priv *priv, int port,
+			   const struct Qdisc *q)
+{
+	const struct ppe_port_shaper *sh = &priv->shaper[port];
+	const char *kind = q->ops->id;
+
+	if ((q->flags & TCQ_F_BUILTIN) || !q->handle)
+		return false;
+	if (!strcmp(kind, "tbf"))
+		return q->handle != READ_ONCE(sh->tbf_handle);
+	if (!strcmp(kind, "ets") || !strcmp(kind, "prio"))
+		return q->handle != READ_ONCE(sh->bands_handle);
+	if (!strcmp(kind, "mqprio"))
+		return !READ_ONCE(sh->mqprio_users);
+
+	return true;
+}
+
+/* A root qdisc the host runs on a switch port, such as the CAKE an SQM script
+ * puts on a plain Ethernet WAN, sees only what the port's netdev transmits:
+ * a flow the PPE forwards to or from that port would pass it by, so it stays
+ * in software, where the flowtable transmits through the port's qdisc.
+ *
+ * The answer is read from the root the port has. qdisc_graft() changes it with
+ * the port's transmit queues deactivated, and destroys the root it replaces
+ * before it activates them again, so while they are deactivated (or the port
+ * is down) the root the port ends up with and the state its destroy clears are
+ * not settled: the flow stays in software then, and the flowtable offers it
+ * again with its next packet. ppe_flow_root_qdisc() drops the flows of the
+ * port in that interval. The graft reaches the driver only while the port
+ * offloads tc (qdisc_offload_graft_helper()); without it no graft can be
+ * followed, so none of the port's flows is offloaded.
+ */
+static bool ppe_port_host_qdisc(struct qca_ppe_priv *priv, int port)
+{
+	struct dsa_port *dp = dsa_to_port(&priv->ds, port);
+	struct net_device *dev;
+	bool host;
+
+	lockdep_assert_held(&priv->flow_lock);
+
+	if (!dp || !dp->user)
+		return false;
+	dev = dp->user;
+	if (!tc_can_offload(dev))
+		return true;
+
+	rcu_read_lock();
+	host = qdisc_tx_is_noop(dev) ||
+	       ppe_qdisc_host(priv, port, rcu_dereference(dev->qdisc));
+	rcu_read_unlock();
+
+	return host;
+}
+
+/* Whether a flow in the table crosses such a port, in or out. */
+static bool ppe_flow_entry_host_qdisc(struct qca_ppe_priv *priv,
+				      const struct ppe_flow_entry *entry)
+{
+	if (!entry->vpf.key.vp && ppe_port_host_qdisc(priv, entry->iport))
+		return true;
+	if (entry->oport != QCA_PPE_CPU_PORT &&
+	    ppe_port_host_qdisc(priv, entry->oport))
+		return true;
+
+	return entry->xport && ppe_port_host_qdisc(priv, entry->xport - 1);
+}
+
+/**
+ * ppe_flow_root_qdisc() - follow the root qdisc of a switch port
+ * @priv: the switch
+ * @port: the port whose root qdisc is grafted
+ * @opt: the graft, which the device does not hold yet
+ *
+ * The flows to and from the port were built for the root qdisc it had, so
+ * they are dropped and the flowtable offloads them again under the rule of
+ * ppe_port_host_qdisc(). The port's queues are deactivated by now, so no flow
+ * of the port is offloaded again before the graft is complete. An ingress
+ * qdisc is no root and changes nothing.
+ *
+ * Return: 0.
+ */
+int ppe_flow_root_qdisc(struct qca_ppe_priv *priv, int port,
+			const struct tc_root_qopt_offload *opt)
+{
+	if (opt->command != TC_ROOT_GRAFT || opt->ingress)
+		return 0;
+
+	ppe_flow_root_gone(priv, port);
+
+	return 0;
+}
+
+/**
+ * ppe_flow_root_gone() - drop the flows of a port whose root qdisc changed
+ * @priv: the switch
+ * @port: the port
+ *
+ * Called on a graft and when an offloaded root (tbf, ets or prio, mqprio)
+ * gives up the port's shaper. That destroy normally runs inside the graft,
+ * with the port's queues deactivated; one a reference held elsewhere defers
+ * past it would otherwise leave flows the root was offloaded for in place
+ * under the host root that replaced it.
+ */
+void ppe_flow_root_gone(struct qca_ppe_priv *priv, int port)
+{
+	guard(mutex)(&priv->flow_lock);
+	guard(mutex)(&priv->vlan_lock);
+
+	ppe_flow_drop_port(priv, port);
 }
 
 /* Only the flows of one direction change path when its shaper does: those
@@ -1126,6 +1248,17 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 		if (event == NETDEV_UNREGISTER)
 			ppe_flow_xdev_forget(priv, dev);
 		ppe_flow_shaper_track(priv, dev, event);
+		return NOTIFY_DONE;
+	}
+
+	/* Whether the port offloads tc decides whether its flows may be
+	 * offloaded (ppe_port_host_qdisc()); those offloaded before are
+	 * rebuilt under the rule it gives now.
+	 */
+	if (event == NETDEV_FEAT_CHANGE) {
+		dp = dsa_port_from_netdev(dev);
+		if (!IS_ERR(dp) && dp->ds == &priv->ds)
+			ppe_flow_root_gone(priv, dp->index);
 		return NOTIFY_DONE;
 	}
 
@@ -2737,12 +2870,16 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	if (entry) {
 		if (entry->src_if == ppe_flow_src_if(priv, iport, data.ivid) &&
 		    entry->vpf.key.vp == vp &&
+		    !ppe_flow_entry_host_qdisc(priv, entry) &&
 		    ppe_flow_entry_age(priv, entry) >= 0)
 			return 0;
 
 		priv->flow_reinstalled++;
 		ppe_flow_free(priv, entry);
 	}
+
+	if (!vp && ppe_port_host_qdisc(priv, iport))
+		return ppe_flow_reject(priv, PPE_REJECT_HOST_QDISC);
 
 	{
 		struct flow_match_control match;
@@ -2853,6 +2990,10 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	if (!data.odev || !is_valid_ether_addr(data.eth.h_source) ||
 	    !is_valid_ether_addr(data.eth.h_dest))
 		return ppe_flow_reject(priv, PPE_REJECT_L2);
+
+	i = ppe_flow_port_by_ifindex(priv, data.odev->ifindex);
+	if (i >= 0 && ppe_port_host_qdisc(priv, i))
+		return ppe_flow_reject(priv, PPE_REJECT_HOST_QDISC);
 
 	switch (data.addr_type) {
 	case FLOW_DISSECTOR_KEY_IPV4_ADDRS: {

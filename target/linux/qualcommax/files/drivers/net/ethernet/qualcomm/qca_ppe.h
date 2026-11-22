@@ -1307,6 +1307,7 @@ enum ppe_flow_reject {
 	PPE_REJECT_NAT_IPV6,
 	PPE_REJECT_RESOURCE,
 	PPE_REJECT_HW_OP,
+	PPE_REJECT_HOST_QDISC,
 	PPE_REJECT_MAX,
 };
 
@@ -1927,6 +1928,10 @@ void ppe_flow_shaper_get(struct qca_ppe_priv *priv, bool upload, char *name);
 void ppe_flow_ct_dscp_set(struct qca_ppe_priv *priv, bool on);
 void ppe_flow_uplink_get(struct qca_ppe_priv *priv, char *name);
 int ppe_flow_uplink_set(struct qca_ppe_priv *priv, const char *name);
+struct tc_root_qopt_offload;
+int ppe_flow_root_qdisc(struct qca_ppe_priv *priv, int port,
+			const struct tc_root_qopt_offload *opt);
+void ppe_flow_root_gone(struct qca_ppe_priv *priv, int port);
 int ppe_flow_shaper_set(struct qca_ppe_priv *priv, bool upload,
 			const char *name);
 
