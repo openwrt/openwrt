@@ -1506,13 +1506,16 @@ struct ppe_vp_key {
  * the flow's frames take the host's path, because the PPE just returned one;
  * from @pass the bridge is taught the flow's source address by a frame of its
  * own, to keep what only the host sees of a flow, the bridge's address entry,
- * alive.
+ * alive. @shaped says the flow's frames wait in the upload shaper's qdisc
+ * before the PPE routes them (ppe_flow_vp_shape()); it is set before the flow
+ * is added and not changed after.
  */
 struct ppe_vp_flow {
 	struct hlist_node node;
 	unsigned long hold;
 	unsigned long pass;
 	struct ppe_vp_key key;
+	bool shaped;
 };
 
 /* The flow a CPU last found for a frame, with the table's generation it was
@@ -1953,6 +1956,22 @@ int ppe_flow_shaper_set(struct qca_ppe_priv *priv, bool upload,
 #define PPE_XDEV_PUSH		BIT_ULL(32)
 #define PPE_XDEV_DL		BIT_ULL(33)
 #define PPE_XDEV_UL		BIT_ULL(34)
+/* An upload from a virtual port that the upload shaper's qdisc holds before
+ * the PPE: the nexthop is the uplink's port, with the headers pushed.
+ */
+#define PPE_XDEV_VPQ		BIT_ULL(35)
+
+/* What ppe_flow_vp_shape() did with a frame. */
+enum ppe_vp_shape {
+	PPE_VP_SHAPE_QUEUED,	/* in the shaper's qdisc, the frame is gone */
+	PPE_VP_SHAPE_HOST,	/* untouched, for the host's path */
+	PPE_VP_SHAPE_PPE,	/* untouched, no shaper: straight to the PPE */
+};
+
+enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
+				    const struct ppe_vp_flow *f,
+				    struct sk_buff *skb,
+				    struct metadata_dst *md);
 void ppe_flow_purge_vsi(struct qca_ppe_priv *priv, u32 vsi);
 void ppe_flow_drop_vp(struct qca_ppe_priv *priv, int vp,
 		      const struct net_device *br);

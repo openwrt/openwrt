@@ -42,6 +42,9 @@ struct ppe_vp_stats {
 	u64 returned;
 	u64 aggr;
 	u64 segs;
+	u64 shaped;
+	u64 shaped_host;
+	u64 shaped_returned;
 };
 
 /**
@@ -472,9 +475,33 @@ static unsigned int ppe_vp_hook(void *data, struct sk_buff *skb,
 		}
 	}
 
-	conduit = dsa_to_port(&priv->ds, QCA_PPE_CPU_PORT)->conduit;
 	len = skb->len + ETH_HLEN;
 	segs = skb_is_gso(skb) ? skb_shinfo(skb)->gso_segs : 0;
+
+	/* A shaped upload waits in the upload qdisc before the PPE, and goes
+	 * to the PPE from there; one too long for the uplink takes the host's
+	 * path. Without its shaper the flow is about to be rebuilt, and the
+	 * PPE sends its frames on unshaped meanwhile.
+	 */
+	if (f->shaped) {
+		switch (ppe_flow_vp_shape(priv, f, skb, vp->md)) {
+		case PPE_VP_SHAPE_QUEUED:
+			st->shaped++;
+			st->bytes += len;
+			if (segs) {
+				st->aggr++;
+				st->segs += segs;
+			}
+			return NF_STOLEN;
+		case PPE_VP_SHAPE_HOST:
+			st->shaped_host++;
+			return NF_ACCEPT;
+		case PPE_VP_SHAPE_PPE:
+			break;
+		}
+	}
+
+	conduit = dsa_to_port(&priv->ds, QCA_PPE_CPU_PORT)->conduit;
 
 	/* The frame is not sent the host's way when the ring has no room, or
 	 * when the engine cannot take it whole: it would arrive behind the
@@ -874,8 +901,14 @@ bool ppe_vp_rx(struct dsa_switch *ds, struct sk_buff *skb, u32 port)
 				 &ttl, &flags)) {
 			key.vp = vp->id;
 			f = ppe_vp_flow_find(priv, &key);
-			if (f)
+			if (f) {
 				WRITE_ONCE(f->hold, jiffies + PPE_VP_HOLD);
+				/* it passed the upload qdisc, and will
+				 * pass it again on the host's path
+				 */
+				if (f->shaped)
+					this_cpu_inc(vp->stats->shaped_returned);
+			}
 		}
 	}
 	this_cpu_inc(vp->stats->returned);
@@ -896,7 +929,7 @@ static int ppe_vp_show(struct seq_file *s, void *data)
 
 	guard(mutex)(&priv->flow_lock);
 
-	seq_puts(s, "vport netdev bridge vsi sent bytes refused parked dropped held passed learn_fail returned aggr segs\n");
+	seq_puts(s, "vport netdev bridge vsi sent bytes refused parked dropped held passed learn_fail returned aggr segs shaped shaped_host shaped_returned\n");
 
 	for (id = priv->data->first_vport; id < PPE_MAX_VPORT; id++) {
 		struct ppe_vp *vp = rcu_dereference_protected(priv->vp[id],
@@ -922,14 +955,18 @@ static int ppe_vp_show(struct seq_file *s, void *data)
 			sum.returned += READ_ONCE(st->returned);
 			sum.aggr += READ_ONCE(st->aggr);
 			sum.segs += READ_ONCE(st->segs);
+			sum.shaped += READ_ONCE(st->shaped);
+			sum.shaped_host += READ_ONCE(st->shaped_host);
+			sum.shaped_returned += READ_ONCE(st->shaped_returned);
 		}
 
 		used++;
-		seq_printf(s, "%-5u %s %s %u %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+		seq_printf(s, "%-5u %s %s %u %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
 			   id, vp->dev->name, vp->br->name, vp->vsi, sum.sent,
 			   sum.bytes, sum.refused, sum.parked, sum.dropped,
 			   sum.held, sum.passed, sum.learn_fail, sum.returned, sum.aggr,
-			   sum.segs);
+			   sum.segs, sum.shaped, sum.shaped_host,
+			   sum.shaped_returned);
 	}
 
 	/* The backlog is the conduit's, so it is counted for every port. */
@@ -939,6 +976,7 @@ static int ppe_vp_show(struct seq_file *s, void *data)
 		   es.parked, es.drained, es.dropped, es.park_drv,
 		   es.park_stack, es.park_ring, es.park_order, es.split,
 		   es.split_segs);
+	seq_printf(s, "shaper queued %llu busy %llu\n", es.queued, es.busy);
 	seq_printf(s, "used %u of %u\n", used,
 		   priv->data->first_vport ?
 		   PPE_MAX_VPORT - priv->data->first_vport : 0);

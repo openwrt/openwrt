@@ -28,6 +28,7 @@
 #include <net/dsa.h>
 #include <net/flow_offload.h>
 #include <net/dsfield.h>
+#include <net/gso.h>
 #include <net/dst_metadata.h>
 #include <net/ipv6.h>
 #include <linux/netfilter_netdev.h>
@@ -1482,6 +1483,8 @@ static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, u16 vid,
 	       ppe_flow_ul_ctag(priv) && (!upload || sid == priv->ul_sid);
 }
 
+static bool ppe_flow_ul_push(struct qca_ppe_priv *priv);
+
 /* The PPE has no queue that can run CAKE or an L4S AQM: it drops on a
  * buffer count and cannot mark. Where the shaping is done by a qdisc
  * instead, the flows that cross the shaped link still have their lookup,
@@ -1508,6 +1511,15 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 		ppe_flow_xdev_set(priv, entry, ul);
 		entry->xdev |= PPE_XDEV_UL;
 		entry->xport = port + 1;
+		/* From a virtual port the frame is the host's before the PPE
+		 * sees it, so it is shaped then and the PPE sends it on out of
+		 * the uplink's port. That takes the driver's own shaper device,
+		 * which injects it after the qdisc (ppe_flow_vp_shape()).
+		 */
+		if (entry->vpf.key.vp && ppe_flow_ul_push(priv)) {
+			entry->xdev |= PPE_XDEV_VPQ;
+			return port;
+		}
 		return QCA_PPE_CPU_PORT;
 	}
 
@@ -1591,6 +1603,40 @@ static void ppe_flow_dscp_apply(struct sk_buff *skb, u8 dscp)
 		ipv4_change_dsfield(ip_hdr(skb), INET_ECN_MASK, dscp << 2);
 	else if (skb->protocol == htons(ETH_P_IPV6))
 		ipv6_change_dsfield(ipv6_hdr(skb), INET_ECN_MASK, dscp << 2);
+}
+
+/* The DSCP on every segment of a frame list too, whose segments keep their
+ * own headers when the qdisc cuts it. A segment whose header is shared with a
+ * clone keeps the DSCP it has.
+ */
+static int ppe_flow_dscp_segs(struct sk_buff *skb, u8 dscp)
+{
+	unsigned int hlen = skb->protocol == htons(ETH_P_IP) ?
+			    sizeof(struct iphdr) : sizeof(struct ipv6hdr);
+	struct sk_buff *seg;
+	int err;
+
+	err = skb_ensure_writable(skb, skb_network_offset(skb) + hlen);
+	if (err)
+		return err;
+	ppe_flow_dscp_apply(skb, dscp);
+
+	skb_walk_frags(skb, seg) {
+		const u8 *nh = skb_network_header(seg);
+
+		/* GRO left each segment's network header where it was */
+		if (!seg->network_header || skb_header_cloned(seg) ||
+		    nh + hlen > skb_tail_pointer(seg) ||
+		    nh[0] >> 4 != (skb->protocol == htons(ETH_P_IP) ? 4 : 6))
+			continue;
+		if (skb->protocol == htons(ETH_P_IP))
+			ipv4_change_dsfield(ip_hdr(seg), INET_ECN_MASK, dscp << 2);
+		else
+			ipv6_change_dsfield(ipv6_hdr(seg), INET_ECN_MASK,
+					    dscp << 2);
+	}
+
+	return 0;
 }
 
 /* The small-packet rule of the switch classifier, for the egress it cannot
@@ -2421,6 +2467,83 @@ drop:
 	atomic_inc(&priv->flow_xmit_drop);
 	kfree_skb(skb);
 	return true;
+}
+
+/**
+ * ppe_flow_vp_shape - queue a virtual port's upload frame in the upload qdisc
+ * @priv: the switch
+ * @f: the flow the frame belongs to, found under RCU
+ * @skb: the frame, with skb->data at its network header and its Ethernet
+ *	header in front
+ * @md: the virtual port's dst (ppe_vp_shaper_port())
+ *
+ * The frame of a flow ppe_flow_shape() gave PPE_XDEV_VPQ goes into the upload
+ * shaper's qdisc as it arrived, and from there into the PPE as received on its
+ * virtual port, which looks it up, translates it, adds PPPoE and VLAN and sends
+ * it out of the uplink's port. Before the qdisc it is given what a frame of
+ * the same connection on the host's path has there, so that the qdisc keys
+ * both alike: the connection's conntrack, for CAKE's nat mode to see the
+ * station; the DSCP of the conntrack mark; and the queue and hash the host's
+ * frame gets. A host frame reaches the shaper through the uplink's single
+ * transmit queue, which resets the queue mapping, and keeps the receive hash;
+ * CAKE takes that hash as the flow's unless conntrack changed its keys, which
+ * is the case for a translated frame. This frame is not translated yet, so
+ * its hash is kept for the transmit queue but not offered to CAKE as an L4
+ * one, which makes CAKE hash the conntrack's keys for it as well. An IPv6 or
+ * an untranslated IPv4 frame keeps the hash CAKE takes for the host's frame.
+ *
+ * A frame longer than the uplink's MTU is left to the host's path, which
+ * fragments it or answers it: the PPE would hand it back after the qdisc, and
+ * the host's path would queue it a second time. Called from the virtual
+ * port's ingress hook, under RCU.
+ *
+ * Return: what was done with @skb, see enum ppe_vp_shape.
+ */
+enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
+				    const struct ppe_vp_flow *f,
+				    struct sk_buff *skb,
+				    struct metadata_dst *md)
+{
+	const struct ppe_flow_entry *entry =
+		container_of(f, struct ppe_flow_entry, vpf);
+	struct net_device *dev, *up;
+	unsigned int mtu;
+
+	dev = rcu_dereference(entry->xndev);
+	if (unlikely(!dev || !netif_running(dev) || !ppe_shaper_is(dev))) {
+		atomic_inc(&priv->flow_shaper_miss);
+		return PPE_VP_SHAPE_PPE;
+	}
+
+	up = rcu_dereference(priv->uplink_ndev);
+	mtu = up ? READ_ONCE(up->mtu) : 0;
+	if (mtu && (skb_is_gso(skb) ? !skb_gso_validate_network_len(skb, mtu) :
+				      skb->len > mtu))
+		return PPE_VP_SHAPE_HOST;
+
+	if (entry->dscp && ppe_flow_dscp_segs(skb, entry->dscp & 0x3f))
+		return PPE_VP_SHAPE_HOST;
+
+	if (!skb->_nfct)
+		ppe_flow_ct_attach(entry, skb);
+
+	if (!entry->v6 &&
+	    (entry->addr.v4[0] != f->key.addr.v4[0] ||
+	     entry->addr.v4[1] != f->key.addr.v4[1] ||
+	     entry->port[0] != f->key.port[0] ||
+	     entry->port[1] != f->key.port[1]) && skb->l4_hash) {
+		skb->l4_hash = 0;
+		skb->sw_hash = 1;
+	}
+	skb_set_queue_mapping(skb, 0);
+
+	__skb_push(skb, ETH_HLEN);
+	skb_dst_drop(skb);
+	skb_dst_set(skb, dst_clone(&md->dst));
+	skb->dev = dev;
+	dev_queue_xmit(skb);
+
+	return PPE_VP_SHAPE_QUEUED;
 }
 
 /* Flows already handed over keep the DSCP they were built with, so a change
@@ -3280,6 +3403,8 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		goto err_free;
 	}
 
+	/* ppe_flow_shape() tells a virtual port's flow by it. */
+	entry->vpf.key.vp = vp;
 	ret = ppe_flow_alloc_egress(priv, &data, snat, dnat, entry);
 	if (ret) {
 		priv->flow_reject[ret == -ENOSPC ? PPE_REJECT_RESOURCE :
@@ -3303,7 +3428,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	if (vp) {
 		struct ppe_vp_key *key = &entry->vpf.key;
 
-		key->vp = vp;
+		entry->vpf.shaped = !!(entry->xdev & PPE_XDEV_VPQ);
 		key->proto = data.l4proto;
 		key->v6 = v6;
 		key->port[0] = data.sport;
