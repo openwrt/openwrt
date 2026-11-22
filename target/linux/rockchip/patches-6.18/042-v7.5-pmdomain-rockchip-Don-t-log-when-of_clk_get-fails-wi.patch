@@ -1,0 +1,71 @@
+From 83803919da6e1a252f04247d1aee12907c70f8b5 Mon Sep 17 00:00:00 2001
+From: Yao Zi <me@ziyao.cc>
+Date: Thu, 5 Nov 2026 00:12:57 +0000
+Subject: [PATCH] pmdomain: rockchip: Don't log when of_clk_get() fails
+ with -EPROBE_DEFER
+
+Current error handling code considers -EPROBE_DEFER as hard errors,
+logs misleading dmesg like,
+
+rockchip-pm-domain ff600000.power-management:power-controller: power-domain: failed to get clk at index 0: -517
+rockchip-pm-domain ff600000.power-management:power-controller: failed to handle node power-domain: -517
+
+Use dev_err_probe() at the callsite of of_clk_get(), and check for
+-EPROBE_DEFER in places where its return value could propagate to.
+
+Signed-off-by: Yao Zi <me@ziyao.cc>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+---
+ drivers/pmdomain/rockchip/pm-domains.c | 22 +++++++++++++---------
+ 1 file changed, 13 insertions(+), 9 deletions(-)
+
+--- a/drivers/pmdomain/rockchip/pm-domains.c
++++ b/drivers/pmdomain/rockchip/pm-domains.c
+@@ -819,9 +819,9 @@ static int rockchip_pm_add_one_domain(st
+ 		pd->clks[i].clk = of_clk_get(node, i);
+ 		if (IS_ERR(pd->clks[i].clk)) {
+ 			error = PTR_ERR(pd->clks[i].clk);
+-			dev_err(pmu->dev,
+-				"%pOFn: failed to get clk at index %d: %d\n",
+-				node, i, error);
++			dev_err_probe(pmu->dev, error,
++				      "%pOFn: failed to get clk at index %d: %d\n",
++				      node, i, error);
+ 			goto err_put_clocks;
+ 		}
+ 	}
+@@ -974,8 +974,10 @@ static int rockchip_pm_add_subdomain(str
+ 
+ 		error = rockchip_pm_add_one_domain(pmu, np);
+ 		if (error) {
+-			dev_err(pmu->dev, "failed to handle node %pOFn: %d\n",
+-				np, error);
++			if (error != -EPROBE_DEFER)
++				dev_err(pmu->dev,
++					"failed to handle node %pOFn: %d\n",
++					np, error);
+ 			return error;
+ 		}
+ 
+@@ -1070,15 +1072,17 @@ static int rockchip_pm_domain_probe(stru
+ 	for_each_available_child_of_node_scoped(np, node) {
+ 		error = rockchip_pm_add_one_domain(pmu, node);
+ 		if (error) {
+-			dev_err(dev, "failed to handle node %pOFn: %d\n",
+-				node, error);
++			if (error != -EPROBE_DEFER)
++				dev_err(dev, "failed to handle node %pOFn: %d\n",
++					node, error);
+ 			goto err_out;
+ 		}
+ 
+ 		error = rockchip_pm_add_subdomain(pmu, node);
+ 		if (error < 0) {
+-			dev_err(dev, "failed to handle subdomain node %pOFn: %d\n",
+-				node, error);
++			if (error != -EPROBE_DEFER)
++				dev_err(dev, "failed to handle subdomain node %pOFn: %d\n",
++					node, error);
+ 			goto err_out;
+ 		}
+ 	}

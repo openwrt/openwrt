@@ -1,0 +1,26 @@
+From 3b43606fcca57e1781d9d3ed5bec8d541d1e1dee Mon Sep 17 00:00:00 2001
+From: Shawn Lin <shawn.lin@rock-chips.com>
+Date: Mon, 21 Sep 2026 14:52:53 +0800
+Subject: [PATCH] pmdomain: rockchip: drop duplicated errno from supply
+ failure message
+
+dev_err_probe() already appends the error code.
+
+Signed-off-by: Shawn Lin <shawn.lin@rock-chips.com>
+Reviewed-by: Sebastian Reichel <sebastian.reichel@collabora.com>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+---
+ drivers/pmdomain/rockchip/pm-domains.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/pmdomain/rockchip/pm-domains.c
++++ b/drivers/pmdomain/rockchip/pm-domains.c
+@@ -689,7 +689,7 @@ static int rockchip_pd_power_on(struct g
+ 	ret = rockchip_pd_regulator_enable(pd);
+ 	if (ret)
+ 		return dev_err_probe(pd->pmu->dev, ret,
+-				     "Failed to enable supply: %d\n", ret);
++				     "Failed to enable supply\n");
+ 
+ 	ret = rockchip_pd_power(pd, true);
+ 	if (ret)
