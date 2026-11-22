@@ -523,6 +523,36 @@ static void edma_tx_cmpl_prefetch(struct edma_queue *q, u16 cons, u16 prod)
 	}
 }
 
+/* Whether the queue takes a frame of the switch's own: running, and no
+ * source-port frame waiting for room, which would go first.
+ */
+static bool edma_tx_room(struct edma_queue *q)
+{
+	struct netdev_queue *txq = netdev_get_tx_queue(q->priv->netdev, q->idx);
+
+	return !netif_xmit_stopped(txq) &&
+	       skb_queue_empty_lockless(&q->src_backlog);
+}
+
+/* A qdisc of the switch that stopped because this queue refused a frame
+ * goes on once the queue has room. The barrier orders the room just made,
+ * by a completion's wake or drain, before the switch looks at who waits; the
+ * switch orders its stop before its own look at the room the same way.
+ */
+static void edma_tx_ready(struct edma_queue *q)
+{
+	struct edma_priv *priv = q->priv;
+	const struct qca_edma_switch_ops *ops = READ_ONCE(priv->sw_ops);
+
+	if (!ops || !ops->tx_wake)
+		return;
+
+	/* pairs with the smp_mb() in ppe_shaper_wait() */
+	smp_mb();
+	if (edma_tx_room(q))
+		ops->tx_wake(READ_ONCE(priv->sw_ds), q->idx);
+}
+
 /* @napi_budget is the NAPI budget the poll was given, or zero when the caller
  * is not a poll: the skb cache napi_consume_skb() recycles into is per-CPU and
  * is only safe to touch from softirq context.
@@ -623,6 +653,8 @@ static u32 edma_clean_tx(struct edma_queue *q, int budget, int napi_budget)
 	smp_mb();
 	if (napi_budget && !skb_queue_empty(&q->src_backlog))
 		edma_src_drain(q);
+	if (napi_budget)
+		edma_tx_ready(q);
 
 	return cleaned;
 }
@@ -2963,6 +2995,12 @@ static int edma_ndo_open(struct net_device *netdev)
 		edma_rx_irq_unmask(&priv->q[i]);
 	}
 
+	/* The switch's qdiscs that stopped while the conduit was down go on. */
+	local_bh_disable();
+	for (i = 0; i < priv->num_queues; i++)
+		edma_tx_ready(&priv->q[i]);
+	local_bh_enable();
+
 	return 0;
 }
 
@@ -3575,6 +3613,31 @@ netdev_tx_t qca_edma_port_xmit(struct sk_buff *skb, struct net_device *conduit,
 EXPORT_SYMBOL_GPL(qca_edma_port_xmit);
 
 static const struct net_device_ops edma_netdev_ops;
+
+/**
+ * qca_edma_port_xmit_ready - whether a transmit queue takes frames again
+ * @conduit: the EDMA conduit
+ * @queue: the transmit queue
+ *
+ * For the switch's driver, whose qdisc stops its own queue when the conduit's
+ * refuses a frame: it looks here once it has stopped, and goes on at once
+ * when the room came meanwhile; otherwise its tx_wake op is called once the
+ * queue has room. A source-port frame waiting for room counts as no room.
+ *
+ * Return: true when @queue is running and no frame waits for it, or when
+ * @conduit is not an EDMA conduit.
+ */
+bool qca_edma_port_xmit_ready(struct net_device *conduit, unsigned int queue)
+{
+	struct edma_priv *priv;
+
+	if (conduit->netdev_ops != &edma_netdev_ops)
+		return true;
+	priv = netdev_priv(conduit);
+
+	return edma_tx_room(&priv->q[queue % priv->num_queues]);
+}
+EXPORT_SYMBOL_GPL(qca_edma_port_xmit_ready);
 
 /* What a parked frame needs to be sent later, kept in its control buffer: the
  * frame is the driver's from the moment it is parked.

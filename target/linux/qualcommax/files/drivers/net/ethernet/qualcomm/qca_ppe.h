@@ -1562,6 +1562,11 @@ struct qca_ppe_priv {
 	 */
 	struct metadata_dst *shaper_md[PPE_NUM_PORTS];
 	atomic_t shaper_busy;
+	/* The queues of the shaper devices stopped for a conduit queue that
+	 * refused a frame, download device in the low half
+	 * (ppe_shaper_wait()); cleared by ppe_shaper_tx_wake().
+	 */
+	unsigned long shaper_wait;
 	bool ct_dscp;
 	/* The software shapers offloaded flows are handed to: the ifb carrying
 	 * the download qdisc and the uplink device carrying the upload one, by
@@ -1914,6 +1919,7 @@ int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 		       struct flow_block_offload *f);
 int ppe_flow_offload_init(struct qca_ppe_priv *priv);
 bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow);
+void ppe_shaper_tx_wake(struct dsa_switch *ds, unsigned int queue);
 struct qca_edma_gso;
 bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 		  struct qca_edma_gso *gso);

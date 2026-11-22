@@ -2919,6 +2919,7 @@ static const struct qca_edma_switch_ops qca_ppe_edma_ops = {
 	.flow_xmit = ppe_flow_xmit,
 	.port_dev = ppe_port_dev,
 	.vp_rx = ppe_vp_rx,
+	.tx_wake = ppe_shaper_tx_wake,
 };
 
 /* The QCA tag is what DSA and the conduit pass a port by; a frame the switch

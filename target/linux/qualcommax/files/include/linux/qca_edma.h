@@ -33,6 +33,10 @@ struct qca_edma_gso {
  * @vp_rx: take a frame the switch returned that was sent with the virtual
  *	source port @port, with skb->data at its Ethernet header; returns false
  *	when no such port exists, and the frame is dropped
+ * @tx_wake: the conduit's transmit queue @queue takes frames again: a qdisc
+ *	of the switch that stopped because the queue refused a frame
+ *	(qca_edma_port_xmit_ready()) may go on. Called from the queue's
+ *	completion poll and when the conduit opens, with bottom halves off
  */
 struct qca_edma_switch_ops {
 	bool (*flow_gso)(struct dsa_switch *ds, const struct sk_buff *skb,
@@ -40,6 +44,7 @@ struct qca_edma_switch_ops {
 	bool (*flow_xmit)(struct dsa_switch *ds, struct sk_buff *skb, u32 flow);
 	struct net_device *(*port_dev)(struct dsa_switch *ds, u32 port);
 	bool (*vp_rx)(struct dsa_switch *ds, struct sk_buff *skb, u32 port);
+	void (*tx_wake)(struct dsa_switch *ds, unsigned int queue);
 };
 
 int qca_edma_switch_register(struct net_device *conduit, struct dsa_switch *ds,
@@ -47,6 +52,7 @@ int qca_edma_switch_register(struct net_device *conduit, struct dsa_switch *ds,
 void qca_edma_switch_unregister(struct net_device *conduit);
 netdev_tx_t qca_edma_port_xmit(struct sk_buff *skb, struct net_device *conduit,
 			       unsigned int port);
+bool qca_edma_port_xmit_ready(struct net_device *conduit, unsigned int queue);
 /* What qca_edma_src_xmit() did with a frame it took. */
 #define QCA_EDMA_SRC_SENT	0
 #define QCA_EDMA_SRC_PARKED	1

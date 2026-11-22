@@ -1509,6 +1509,81 @@ static bool ppe_flow_ul_push(struct qca_ppe_priv *priv)
 	return sh && priv->ul_shaper == sh->ifindex;
 }
 
+/* The driver's shaper devices take the queue wait bits of struct
+ * qca_ppe_priv in two halves, download first, a bit per transmit queue.
+ */
+#define PPE_SHAPER_WAIT_QUEUES	(BITS_PER_LONG / 2)
+
+/* The qdisc offers a refused frame again only once its queue runs, so the
+ * queue stops until the conduit's queue @qi has room: the conduit's TX
+ * completion or its open then calls ppe_shaper_tx_wake(). The stop is
+ * ordered before the look at the conduit's queue, which goes on at once
+ * when the room came meanwhile, or when the queue was only frozen for a
+ * moment by its lock holder. A device on its way out, no longer the
+ * shaper of either direction, is not stopped.
+ */
+static void ppe_shaper_wait(struct net_device *dev, u16 sq, u16 qi)
+{
+	struct ppe_shaper *sh = netdev_priv(dev);
+	struct qca_ppe_priv *priv = sh->priv;
+	struct netdev_queue *txq = netdev_get_tx_queue(dev, sq);
+	unsigned int bit = sq;
+
+	if (dev == READ_ONCE(priv->shaper_dev[1]))
+		bit += PPE_SHAPER_WAIT_QUEUES;
+	else if (dev != READ_ONCE(priv->shaper_dev[0]))
+		return;
+	if (sq >= PPE_SHAPER_WAIT_QUEUES)
+		return;
+
+	set_bit(bit, &priv->shaper_wait);
+	netif_tx_stop_queue(txq);
+	/* pairs with the smp_mb() in edma_tx_ready() */
+	smp_mb();
+	if (qca_edma_port_xmit_ready(sh->conduit, qi))
+		netif_tx_wake_queue(txq);
+}
+
+/**
+ * ppe_shaper_tx_wake - the conduit's transmit queue has room again
+ * @ds: the switch
+ * @queue: the conduit queue
+ *
+ * Wakes every queue of the driver's shaper devices that stopped for @queue
+ * (ppe_shaper_wait()), by the folding ppe_shaper_conduit_xmit() uses now,
+ * so that a queue that stopped before the conduit's queues changed in
+ * number is woken by the conduit's open that follows the change.
+ * Called with bottom halves off; the shaper devices are freed only after
+ * an RCU grace period once they are no longer named here.
+ */
+void ppe_shaper_tx_wake(struct dsa_switch *ds, unsigned int queue)
+{
+	struct qca_ppe_priv *priv = ds_to_priv(ds);
+	unsigned long wait = READ_ONCE(priv->shaper_wait);
+	unsigned int d, sq, n, bit;
+
+	if (!wait)
+		return;
+
+	for (d = 0; d < ARRAY_SIZE(priv->shaper_dev); d++) {
+		struct net_device *dev = READ_ONCE(priv->shaper_dev[d]);
+		struct ppe_shaper *sh;
+
+		if (!dev)
+			continue;
+		sh = netdev_priv(dev);
+		n = READ_ONCE(sh->conduit->real_num_tx_queues);
+		for (sq = 0; sq < min_t(unsigned int, dev->real_num_tx_queues,
+					PPE_SHAPER_WAIT_QUEUES); sq++) {
+			bit = d * PPE_SHAPER_WAIT_QUEUES + sq;
+			if (!(wait & BIT(bit)) || !n || sq % n != queue)
+				continue;
+			if (test_and_clear_bit(bit, &priv->shaper_wait))
+				netif_tx_wake_queue(netdev_get_tx_queue(dev, sq));
+		}
+	}
+}
+
 /* Into the conduit's ring for switch port @port, as the conduit's own
  * transmit would be called from its qdisc, on the queue of the ring the
  * frame arrived on. A full ring leaves the frame in the shaper's qdisc,
@@ -1549,6 +1624,7 @@ static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 		skb->dev = dev;
 		skb_set_queue_mapping(skb, sq);
 		atomic_inc(&sh->priv->shaper_busy);
+		ppe_shaper_wait(dev, sq, qi);
 		return NETDEV_TX_BUSY;
 	}
 	dev_sw_netstats_tx_add(dev, 1, len);
@@ -3417,9 +3493,14 @@ void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 
 	rhashtable_destroy(&priv->flow_table);
 
-	for (i = 0; i < ARRAY_SIZE(priv->shaper_dev); i++)
-		if (priv->shaper_dev[i])
-			unregister_netdev(priv->shaper_dev[i]);
+	for (i = 0; i < ARRAY_SIZE(priv->shaper_dev); i++) {
+		struct net_device *dev = priv->shaper_dev[i];
+
+		/* the conduit's completion looks it up (ppe_shaper_tx_wake()) */
+		WRITE_ONCE(priv->shaper_dev[i], NULL);
+		if (dev)
+			unregister_netdev(dev);
+	}
 
 	ppe_shaper_md_free(priv);
 }
