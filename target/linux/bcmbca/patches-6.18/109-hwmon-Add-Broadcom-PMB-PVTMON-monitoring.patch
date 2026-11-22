@@ -1,7 +1,7 @@
-From 1115c8007dd9efc72e2fadbef04363f4e6f653bd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linus Walleij <linusw@kernel.org>
-Date: Mon, 19 Oct 2026 15:44:32 +0200
-Subject: [PATCH] hwmon: Add Broadcom PMB PVTMON monitoring
+Date: Tue, 17 Nov 2026 00:47:58 +0100
+Subject: [PATCH v5 6/6] hwmon: Add Broadcom PMB PVTMON monitoring
 
 Expose the BCM6846 die temperature and seven voltage inputs through
 hwmon using the shared Power Management Bus (PMB) regmap.
@@ -15,9 +15,16 @@ negative values, and voltages in millivolts.
 
 Acked-by: Guenter Roeck <linux@roeck-us.net>
 Signed-off-by: Linus Walleij <linusw@kernel.org>
-[6.18: include mod_devicetable.h explicitly for struct of_device_id.]
-
+Link: https://lore.kernel.org/r/20261117-xg6846b-bcmbca-xrdp-reset-v5-6-f584e8b8e696@kernel.org
 ---
+ Documentation/hwmon/bcm_pmb_pvtmon.rst |  53 ++++++
+ Documentation/hwmon/index.rst          |   1 +
+ MAINTAINERS                            |   2 +
+ drivers/hwmon/Kconfig                  |  18 ++
+ drivers/hwmon/Makefile                 |   1 +
+ drivers/hwmon/bcm_pmb_pvtmon.c         | 231 +++++++++++++++++++++++++
+ 6 files changed, 306 insertions(+)
+
 --- /dev/null
 +++ b/Documentation/hwmon/bcm_pmb_pvtmon.rst
 @@ -0,0 +1,53 @@
@@ -86,10 +93,10 @@ Signed-off-by: Linus Walleij <linusw@kernel.org>
     bt1-pvt
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -4964,7 +4964,9 @@ F:	Documentation/devicetree/bindings/mfd
- F:	Documentation/devicetree/bindings/power/brcm,bcm6846-pmb-power.yaml
- F:	Documentation/devicetree/bindings/reset/brcm,bcm6846-pmb-reset.yaml
- F:	Documentation/devicetree/bindings/soc/bcm/brcm,bcm6846-pmb.yaml
+@@ -4959,7 +4959,9 @@ BROADCOM BCMBCA PMC3 PMB DRIVER
+ M:	Linus Walleij <linusw@kernel.org>
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/mfd/brcm,bcm6846-pmc.yaml
 +F:	Documentation/hwmon/bcm_pmb_pvtmon.rst
  F:	drivers/clk/bcm/clk-bcmbca-pmb.c
 +F:	drivers/hwmon/bcm_pmb_pvtmon.c
@@ -125,17 +132,17 @@ Signed-off-by: Linus Walleij <linusw@kernel.org>
  	depends on X86 && PCI
 --- a/drivers/hwmon/Makefile
 +++ b/drivers/hwmon/Makefile
-@@ -59,6 +59,7 @@ obj-$(CONFIG_SENSORS_ASUS_ROG_RYUJIN)	+=
+@@ -58,6 +58,7 @@ obj-$(CONFIG_SENSORS_ASPEED_G6) += aspee
+ obj-$(CONFIG_SENSORS_ASUS_ROG_RYUJIN)	+= asus_rog_ryujin.o
  obj-$(CONFIG_SENSORS_ATXP1)	+= atxp1.o
  obj-$(CONFIG_SENSORS_AXI_FAN_CONTROL) += axi-fan-control.o
- obj-$(CONFIG_SENSORS_BT1_PVT)	+= bt1-pvt.o
 +obj-$(CONFIG_SENSORS_BCM_PMB_PVTMON) += bcm_pmb_pvtmon.o
+ obj-$(CONFIG_SENSORS_BT1_PVT)	+= bt1-pvt.o
  obj-$(CONFIG_SENSORS_CGBC)	+= cgbc-hwmon.o
  obj-$(CONFIG_SENSORS_CHIPCAP2) += chipcap2.o
- obj-$(CONFIG_SENSORS_CORETEMP)	+= coretemp.o
 --- /dev/null
 +++ b/drivers/hwmon/bcm_pmb_pvtmon.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,231 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Broadcom BCM6846 process, voltage and temperature monitor (PVTMON).
@@ -145,7 +152,6 @@ Signed-off-by: Linus Walleij <linusw@kernel.org>
 +#include <linux/clk.h>
 +#include <linux/hwmon.h>
 +#include <linux/mfd/bcmbca-pmb.h>
-+#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
 +#include <linux/platform_device.h>
 +#include <linux/regmap.h>

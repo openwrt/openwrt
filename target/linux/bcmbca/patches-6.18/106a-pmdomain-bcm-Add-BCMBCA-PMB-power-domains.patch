@@ -1,7 +1,7 @@
-From 35fef47995ffdad279c49ba41d5aaf65b78363d5 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linus Walleij <linusw@kernel.org>
-Date: Thu, 5 Nov 2026 15:20:12 +0100
-Subject: [PATCH] pmdomain: bcm: Add BCMBCA PMB power domains
+Date: Tue, 17 Nov 2026 00:47:55 +0100
+Subject: [PATCH v5 3/6] pmdomain: bcm: Add BCMBCA PMB power domains
 
 Implement BCM6846 BPCM power domains.
 
@@ -13,13 +13,19 @@ and memory domains always on; exclude CPU and PLL blocks with different
 register layouts.
 
 Signed-off-by: Linus Walleij <linusw@kernel.org>
-
+Link: https://lore.kernel.org/r/20261117-xg6846b-bcmbca-xrdp-reset-v5-3-f584e8b8e696@kernel.org
 ---
+ MAINTAINERS                       |   1 +
+ drivers/pmdomain/bcm/Kconfig      |  10 ++
+ drivers/pmdomain/bcm/Makefile     |   1 +
+ drivers/pmdomain/bcm/bcmbca-pmb.c | 279 ++++++++++++++++++++++++++++++
+ 4 files changed, 291 insertions(+)
+
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -4965,6 +4965,7 @@ F:	Documentation/devicetree/bindings/pow
- F:	Documentation/devicetree/bindings/reset/brcm,bcm6846-pmb-reset.yaml
- F:	Documentation/devicetree/bindings/soc/bcm/brcm,bcm6846-pmb.yaml
+@@ -4960,6 +4960,7 @@ M:	Linus Walleij <linusw@kernel.org>
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/mfd/brcm,bcm6846-pmc.yaml
  F:	drivers/mfd/bcmbca_pmc3_pmb.c
 +F:	drivers/pmdomain/bcm/bcmbca-pmb.c
  F:	include/dt-bindings/clock/brcm,bcm6846-pmb.h

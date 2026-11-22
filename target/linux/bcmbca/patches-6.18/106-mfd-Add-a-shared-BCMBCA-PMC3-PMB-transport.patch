@@ -1,7 +1,7 @@
-From 2d60068a432dcbdb1caee5600df96e712a399182 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Linus Walleij <linusw@kernel.org>
-Date: Tue, 13 Oct 2026 22:09:44 +0200
-Subject: [PATCH] mfd: bcmbca-pmb: Add a shared BCMBCA PMC3 PMB transport
+Date: Tue, 17 Nov 2026 00:47:54 +0100
+Subject: [PATCH v5 2/6] mfd: bcmbca-pmb: Add a shared BCMBCA PMC3 PMB transport
 
 Add an MFD driver for shared access to the Power Management Bus (PMB)
 of the third generation Power Management Controller (PMC3), initially
@@ -19,15 +19,21 @@ The keyhole register layout differs from older Broadcom PMB controllers.
 Match only BCM6846 for now.
 
 Signed-off-by: Linus Walleij <linusw@kernel.org>
-[6.18: include mod_devicetable.h explicitly for struct of_device_id.]
-
+Link: https://lore.kernel.org/r/20261117-xg6846b-bcmbca-xrdp-reset-v5-2-f584e8b8e696@kernel.org
 ---
+ MAINTAINERS                    |   2 +
+ drivers/mfd/Kconfig            |  11 ++
+ drivers/mfd/Makefile           |   1 +
+ drivers/mfd/bcmbca_pmc3_pmb.c  | 308 +++++++++++++++++++++++++++++++++
+ include/linux/mfd/bcmbca-pmb.h |  11 ++
+ 5 files changed, 333 insertions(+)
+
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -4964,9 +4964,11 @@ F:	Documentation/devicetree/bindings/mfd
- F:	Documentation/devicetree/bindings/power/brcm,bcm6846-pmb-power.yaml
- F:	Documentation/devicetree/bindings/reset/brcm,bcm6846-pmb-reset.yaml
- F:	Documentation/devicetree/bindings/soc/bcm/brcm,bcm6846-pmb.yaml
+@@ -4959,9 +4959,11 @@ BROADCOM BCMBCA PMC3 PMB DRIVER
+ M:	Linus Walleij <linusw@kernel.org>
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/mfd/brcm,bcm6846-pmc.yaml
 +F:	drivers/mfd/bcmbca_pmc3_pmb.c
  F:	include/dt-bindings/clock/brcm,bcm6846-pmb.h
  F:	include/dt-bindings/power/brcm,bcm6846-pmb.h
@@ -68,7 +74,7 @@ Signed-off-by: Linus Walleij <linusw@kernel.org>
  obj-$(CONFIG_MFD_BQ257XX)	+= bq257xx.o
 --- /dev/null
 +++ b/drivers/mfd/bcmbca_pmc3_pmb.c
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,308 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * Broadcom BCMBCA Power Management Bus (PMB) transport for the third
@@ -85,7 +91,6 @@ Signed-off-by: Linus Walleij <linusw@kernel.org>
 +#include <linux/log2.h>
 +#include <linux/mfd/bcmbca-pmb.h>
 +#include <linux/mfd/core.h>
-+#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/platform_device.h>
