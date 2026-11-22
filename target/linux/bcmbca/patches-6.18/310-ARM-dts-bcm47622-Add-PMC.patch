@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] ARM: dts: bcm47622: Add PMC
+
+The BCM47622 has a PMC3 complex with the Power Management Bus, described
+by the brcm,bcm6755-pmc binding. Add it.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -3,8 +3,10 @@
+  * Copyright 2022 Broadcom Ltd.
+  */
+ 
++#include <dt-bindings/clock/brcm,bcm6755-pmb.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/reset/brcm,bcm6755-pmb.h>
+ 
+ / {
+ 	compatible = "brcm,bcm47622", "brcm,bcmbca";
+@@ -131,6 +133,43 @@
+ 		};
+ 	};
+ 
++	/* PMC3 complex; the Power Management Bus is in Procmon */
++	system-controller@80300000 {
++		compatible = "brcm,bcm6755-pmc", "simple-mfd";
++		ranges = <0x0 0x80300000 0x21000>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		bus@20100 {
++			compatible = "brcm,bcm6755-pmb";
++			reg = <0x20100 0x200>;
++
++			pmb_clk: clock-controller {
++				compatible = "brcm,bcm6755-pmb-clock";
++				clocks = <&refclk50mhz>;
++				clock-names = "ref";
++				#clock-cells = <1>;
++			};
++
++			pvtmon: hwmon {
++				compatible = "brcm,bcm6755-pmb-pvtmon";
++				clocks = <&pmb_clk BCM6755_CLK_PVTMON>;
++				resets = <&pmb_reset BCM6755_RESET_PVTMON>;
++				#thermal-sensor-cells = <0>;
++			};
++
++			pmb_power: power-controller {
++				compatible = "brcm,bcm6755-pmb-power";
++				#power-domain-cells = <1>;
++			};
++
++			pmb_reset: reset-controller {
++				compatible = "brcm,bcm6755-pmb-reset";
++				#reset-cells = <1>;
++			};
++		};
++	};
++
+ 	bus@80400000 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;
