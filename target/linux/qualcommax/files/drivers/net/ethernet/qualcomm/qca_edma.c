@@ -2839,6 +2839,8 @@ static const char edma_stat_names[][ETH_GSTRING_LEN] = {
 	"tx_src_park_order",
 	"tx_src_split",
 	"tx_src_split_segs",
+	"tx_src_queued",
+	"tx_src_busy",
 	"misc_error",
 };
 
@@ -4015,6 +4017,64 @@ out:
 EXPORT_SYMBOL_GPL(qca_edma_src_xmit);
 
 /**
+ * qca_edma_src_port_xmit - hand a frame a qdisc let go to the switch as
+ *	received on a port
+ * @skb: the frame, untagged, with skb->data at its Ethernet header and on its
+ *	transmit queue's mapping
+ * @conduit: the EDMA conduit
+ * @port: the port number the switch takes the frame as coming from
+ *
+ * As qca_edma_src_xmit(), the descriptor names @port as the source and no
+ * destination, so the switch looks the frame up as one received on @port.
+ * This one is for a qdisc of the switch's driver, which keeps the frame
+ * while the ring has no room for it: called with the conduit's transmit
+ * queue locked, as qca_edma_port_xmit() is, it never parks. A ring that has
+ * no room, a stopped queue, or source-port frames already waiting there for
+ * room refuse the frame and leave it with the caller, a frame it can offer
+ * again, so that it stays in the qdisc and nothing queues behind it, and it
+ * does not pass the frames that wait. A GSO frame goes as the conduit's own
+ * transmit sends one.
+ *
+ * Return: as ndo_start_xmit; NETDEV_TX_BUSY leaves @skb the caller's,
+ * NETDEV_TX_OK means it is on the ring or, when the queue is down, freed.
+ */
+netdev_tx_t qca_edma_src_port_xmit(struct sk_buff *skb,
+				   struct net_device *conduit,
+				   unsigned int port)
+{
+	u16 src_info = (EDMA_DST_PORT_TYPE << 8) | (port & EDMA_SRC_PORT_MASK);
+	struct edma_priv *priv = netdev_priv(conduit);
+	struct edma_queue *q = &priv->q[skb_get_queue_mapping(skb)];
+	struct netdev_queue *txq = netdev_get_tx_queue(conduit, q->idx);
+	netdev_tx_t rc;
+
+	/* The queue went down under the lock held here: its backlog is gone
+	 * and the frame goes with it.
+	 */
+	if (unlikely(!q->src_up)) {
+		q->stats.tx_src_dropped++;
+		DEV_STATS_INC(conduit, tx_dropped);
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+
+	if (!skb_queue_empty(&q->src_backlog) ||
+	    netif_xmit_frozen_or_stopped(txq)) {
+		q->stats.tx_src_busy++;
+		return NETDEV_TX_BUSY;
+	}
+
+	rc = edma_xmit(skb, conduit, src_info, 0, false);
+	if (rc == NETDEV_TX_BUSY)
+		q->stats.tx_src_busy++;
+	else
+		q->stats.tx_src_queued++;
+
+	return rc;
+}
+EXPORT_SYMBOL_GPL(qca_edma_src_port_xmit);
+
+/**
  * qca_edma_src_stats - sum what the source-port transmits did, over all queues
  * @conduit: the EDMA conduit
  * @st: filled in, zero when @conduit is not an EDMA conduit
@@ -4042,6 +4102,8 @@ void qca_edma_src_stats(struct net_device *conduit,
 		st->park_order += READ_ONCE(s->tx_src_park_order);
 		st->split += READ_ONCE(s->tx_src_split);
 		st->split_segs += READ_ONCE(s->tx_src_split_segs);
+		st->queued += READ_ONCE(s->tx_src_queued);
+		st->busy += READ_ONCE(s->tx_src_busy);
 	}
 }
 EXPORT_SYMBOL_GPL(qca_edma_src_stats);

@@ -61,6 +61,9 @@ void qca_edma_port_flush(struct net_device *conduit, unsigned int queue);
 
 int qca_edma_src_xmit(struct sk_buff *skb, struct net_device *conduit,
 		      unsigned int port);
+netdev_tx_t qca_edma_src_port_xmit(struct sk_buff *skb,
+				   struct net_device *conduit,
+				   unsigned int port);
 
 /**
  * struct qca_edma_src_stats - what the transmits that name a source port did
@@ -73,6 +76,8 @@ int qca_edma_src_xmit(struct sk_buff *skb, struct net_device *conduit,
  * @park_order: parks behind frames already waiting, with the queue running
  * @split: GSO frames the engine cannot take whole, cut into segments here
  * @split_segs: the segments they were cut into
+ * @queued: frames qca_edma_src_port_xmit() put on the ring
+ * @busy: frames it refused, which stayed with the qdisc
  *
  * A park counts under every stop it found, so one with both stops set is in
  * @park_drv and @park_stack.
@@ -87,6 +92,8 @@ struct qca_edma_src_stats {
 	u64 park_order;
 	u64 split;
 	u64 split_segs;
+	u64 queued;
+	u64 busy;
 };
 
 void qca_edma_src_stats(struct net_device *conduit,

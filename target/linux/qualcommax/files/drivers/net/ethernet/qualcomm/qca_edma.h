@@ -409,6 +409,8 @@ struct edma_stats {
 	u64 tx_src_park_order;
 	u64 tx_src_split;
 	u64 tx_src_split_segs;
+	u64 tx_src_queued;
+	u64 tx_src_busy;
 };
 
 struct edma_soc_data {
