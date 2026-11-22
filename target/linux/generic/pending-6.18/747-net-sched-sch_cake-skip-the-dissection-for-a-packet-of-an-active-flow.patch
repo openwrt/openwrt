@@ -1,0 +1,171 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] net/sched: sch_cake: skip the dissection for a packet of an active flow
+
+When the flow mode hashes flows and the skb carries an L4 hash,
+cake_hash() takes skb->hash as the flow hash. In the dual-srchost,
+dual-dsthost and triple-isolate modes it still dissects every packet and
+runs flow_hash_from_keys() twice for the host hashes, although those are
+only read when the flow is given a queue it does not hold yet. Once the
+flow's tag is in its set and that queue is still in use, the lookup ends
+at the queue and leaves the host indices and counts as they are.
+
+Check for such a queue first and skip the dissection when the flow has
+one. In nat mode the conntrack tuple decides whether the keys are
+rewritten, and a rewritten flow is stored under a hash of the rewritten
+keys, not under skb->hash. So the tuple is looked up ahead of the
+dissection, once per packet as before, and only a packet for which
+nf_ct_get_tuple_skb() finds none may take the shortcut: IPv6, which nat
+mode does not touch, and an IPv4 packet with no conntrack attached whose
+own tuple matches no entry, such as a packet already translated by a
+forwarding offload that hands it to the qdisc without its conntrack.
+
+The result is the one the full path gives. Without a tuple the keys are
+not rewritten, so the full path takes skb->hash as the flow hash too; a
+queue in use whose tag is that hash is then found by the same lookup,
+and the full path only reads the host hashes when it allocates a queue,
+which it does not for a queue in use. The packet ends up in the same
+queue, with the same host indices and counts; two flows with the same
+skb->hash share one queue as they did before.
+
+The conntrack lookup is not skipped with the rest. Whether a packet with
+no conntrack attached finds an entry depends on the table, not on the
+packet: an inbound connection whose first packets wait in an ingress
+CAKE before conntrack has created its entry is stored under skb->hash,
+and its later packets find the entry, are rewritten to the inner address
+and go to the queue of the rewritten hash and its inner host. Skipping
+the lookup for them would keep them in the first queue, counted on the
+outer address, for as long as that queue stays in use. A packet that
+does find a tuple, including every packet that carries its conntrack,
+is stored under the rewritten hash whenever the tuple changes its keys,
+which a lookup by skb->hash cannot find; it takes the full path.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -599,26 +599,41 @@ static enum skb_drop_reason cobalt_shoul
+ 	return reason;
+ }
+ 
++/* The conntrack tuple nat mode takes a packet's addresses and ports from */
++struct cake_nat_tuple {
++#if IS_ENABLED(CONFIG_NF_CONNTRACK)
++	struct nf_conntrack_tuple tuple;
++#endif
++};
++
++static bool cake_nat_lookup(struct cake_nat_tuple *nat,
++			    const struct sk_buff *skb)
++{
++#if IS_ENABLED(CONFIG_NF_CONNTRACK)
++	if (skb_protocol(skb, true) != htons(ETH_P_IP))
++		return false;
++
++	return nf_ct_get_tuple_skb(&nat->tuple, skb);
++#else
++	return false;
++#endif
++}
++
+ static bool cake_update_flowkeys(struct flow_keys *keys,
++				 const struct cake_nat_tuple *nat,
+ 				 const struct sk_buff *skb)
+ {
+ #if IS_ENABLED(CONFIG_NF_CONNTRACK)
+-	struct nf_conntrack_tuple tuple = {};
++	const struct nf_conntrack_tuple *tuple = &nat->tuple;
+ 	bool rev = !skb->_nfct, upd = false;
+ 	__be32 ip;
+ 
+-	if (skb_protocol(skb, true) != htons(ETH_P_IP))
+-		return false;
+-
+-	if (!nf_ct_get_tuple_skb(&tuple, skb))
+-		return false;
+-
+-	ip = rev ? tuple.dst.u3.ip : tuple.src.u3.ip;
++	ip = rev ? tuple->dst.u3.ip : tuple->src.u3.ip;
+ 	if (ip != keys->addrs.v4addrs.src) {
+ 		keys->addrs.v4addrs.src = ip;
+ 		upd = true;
+ 	}
+-	ip = rev ? tuple.src.u3.ip : tuple.dst.u3.ip;
++	ip = rev ? tuple->src.u3.ip : tuple->dst.u3.ip;
+ 	if (ip != keys->addrs.v4addrs.dst) {
+ 		keys->addrs.v4addrs.dst = ip;
+ 		upd = true;
+@@ -627,12 +642,12 @@ static bool cake_update_flowkeys(struct
+ 	if (keys->ports.ports) {
+ 		__be16 port;
+ 
+-		port = rev ? tuple.dst.u.all : tuple.src.u.all;
++		port = rev ? tuple->dst.u.all : tuple->src.u.all;
+ 		if (port != keys->ports.src) {
+ 			keys->ports.src = port;
+ 			upd = true;
+ 		}
+-		port = rev ? tuple.src.u.all : tuple.dst.u.all;
++		port = rev ? tuple->src.u.all : tuple->dst.u.all;
+ 		if (port != keys->ports.dst) {
+ 			keys->ports.dst = port;
+ 			upd = true;
+@@ -739,6 +754,25 @@ static u16 cake_get_flow_quantum(struct
+ 		(u16)prandom_u32_state(&q->dither)) >> 16;
+ }
+ 
++/* Whether the flow with @hash holds a queue of @q that is still in use. Its
++ * tag is then in that queue's set once, and cake_hash() resolves to that
++ * queue without allocating, so it reads no host hash.
++ */
++static bool cake_flow_active(const struct cake_tin_data *q, u32 hash)
++{
++	u32 reduced_hash = hash % CAKE_QUEUES;
++	u32 inner_hash = reduced_hash % CAKE_SET_WAYS;
++	u32 outer_hash = reduced_hash - inner_hash;
++	u32 i, k;
++
++	for (i = 0, k = inner_hash; i < CAKE_SET_WAYS;
++	     i++, k = (k + 1) % CAKE_SET_WAYS)
++		if (q->tags[outer_hash + k] == hash)
++			return q->flows[outer_hash + k].set != CAKE_SET_NONE;
++
++	return false;
++}
++
+ static u32 cake_hash(struct cake_tin_data *q, const struct sk_buff *skb,
+ 		     int flow_mode, u16 flow_override, u16 host_override)
+ {
+@@ -749,6 +783,8 @@ static u32 cake_hash(struct cake_tin_dat
+ 	u16 reduced_hash, srchost_idx, dsthost_idx;
+ 	struct flow_keys keys, host_keys;
+ 	bool use_skbhash = skb->l4_hash;
++	struct cake_nat_tuple nat;
++	bool nat_found = false;
+ 
+ 	if (unlikely(flow_mode == CAKE_FLOW_NONE))
+ 		return 0;
+@@ -760,11 +796,23 @@ static u32 cake_hash(struct cake_tin_dat
+ 	if ((!hash_flows || (use_skbhash && !nat_enabled)) && !hash_hosts)
+ 		goto skip_hash;
+ 
++	if (nat_enabled)
++		nat_found = cake_nat_lookup(&nat, skb);
++
++	/* Without a conntrack tuple to rewrite the keys from, the SKB hash is
++	 * the flow hash. The host hashes are only read when a queue is newly
++	 * allocated to the flow, so a packet of a flow that already holds an
++	 * active queue needs neither them nor the dissection.
++	 */
++	if (hash_flows && use_skbhash && !nat_found &&
++	    (!hash_hosts || cake_flow_active(q, skb->hash)))
++		goto skip_hash;
++
+ 	skb_flow_dissect_flow_keys(skb, &keys,
+ 				   FLOW_DISSECTOR_F_STOP_AT_FLOW_LABEL);
+ 
+ 	/* Don't use the SKB hash if we change the lookup keys from conntrack */
+-	if (nat_enabled && cake_update_flowkeys(&keys, skb))
++	if (nat_found && cake_update_flowkeys(&keys, &nat, skb))
+ 		use_skbhash = false;
+ 
+ 	/* If we can still use the SKB hash and don't need the host hash, we can
