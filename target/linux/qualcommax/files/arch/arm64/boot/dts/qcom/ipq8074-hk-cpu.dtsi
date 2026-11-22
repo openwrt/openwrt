@@ -4,23 +4,49 @@
 #include "ipq8074-cpr-regulator.dtsi"
 
 &cpu0 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
+	power-domains = <&apc_vreg>;
+	power-domain-names = "cpr";
 };
 
 &cpu1 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
+	power-domains = <&apc_vreg>;
+	power-domain-names = "cpr";
 };
 
 &cpu2 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
+	power-domains = <&apc_vreg>;
+	power-domain-names = "cpr";
 };
 
 &cpu3 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
+	power-domains = <&apc_vreg>;
+	power-domain-names = "cpr";
+};
+
+&cpu_opp_table {
+	opp-1017600000 {
+		required-opps = <&apc_opp1>;
+	};
+
+	opp-1382400000 {
+		required-opps = <&apc_opp2>;
+	};
+
+	opp-1651200000 {
+		required-opps = <&apc_opp3>;
+	};
+
+	opp-1843200000 {
+		required-opps = <&apc_opp4>;
+	};
+
+	opp-1920000000 {
+		required-opps = <&apc_opp5>;
+	};
+
+	opp-2208000000 {
+		required-opps = <&apc_opp6>;
+	};
 };
 
 &cpu0_thermal {

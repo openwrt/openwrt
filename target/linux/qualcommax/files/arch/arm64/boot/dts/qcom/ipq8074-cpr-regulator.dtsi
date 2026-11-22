@@ -43,8 +43,8 @@
 
 			apc_vreg: regulator {
 				regulator-name = "apc_corner";
-				regulator-min-microvolt = <1>;
-				regulator-max-microvolt = <6>;
+				#power-domain-cells = <0>;
+				operating-points-v2 = <&apc_opp_table>;
 				qcom,cpr-part-types = <2>;
 				qcom,cpr-parts-voltage = <1048000>;
 				qcom,cpr-parts-voltage-v2 = <992000>;
@@ -179,8 +179,8 @@
 
 			npu_vreg: regulator {
 				regulator-name = "npu_corner";
-				regulator-min-microvolt = <1>;
-				regulator-max-microvolt = <3>;
+				#power-domain-cells = <0>;
+				operating-points-v2 = <&npu_opp_table>;
 				qcom,cpr-part-types = <2>;
 				qcom,cpr-parts-voltage = <968000>;
 				qcom,cpr-parts-voltage-v2 = <832001>;
@@ -223,6 +223,48 @@
 				qcom,cpr-cold-temp-voltage-adjustment-v2-1 =
 					<35000   27000>;
 			};
+		};
+	};
+};
+
+/ {
+	apc_opp_table: opp-table-apc-cpr {
+		compatible = "operating-points-v2";
+
+		apc_opp1: opp1 {
+			opp-level = <1>;
+		};
+
+		apc_opp2: opp2 {
+			opp-level = <2>;
+		};
+
+		apc_opp3: opp3 {
+			opp-level = <3>;
+		};
+
+		apc_opp4: opp4 {
+			opp-level = <4>;
+		};
+
+		apc_opp5: opp5 {
+			opp-level = <5>;
+		};
+
+		apc_opp6: opp6 {
+			opp-level = <6>;
+		};
+	};
+
+	npu_opp_table: opp-table-npu-cpr {
+		compatible = "operating-points-v2";
+
+		npu_opp1: opp1 {
+			opp-level = <1>;
+		};
+
+		npu_opp2: opp2 {
+			opp-level = <2>;
 		};
 	};
 };

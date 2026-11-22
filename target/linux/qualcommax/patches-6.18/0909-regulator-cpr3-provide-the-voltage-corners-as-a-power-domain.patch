@@ -1,0 +1,496 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 18:10:00 +0100
+Subject: [PATCH] regulator: cpr3: provide the voltage corners as a power
+ domain
+
+The CPR3 regulator ops run with the regulator's ww mutex held by the
+regulator core. Under ctrl->lock they call the consumer API on the vdd,
+system, mem-acc and vdd-limit supplies (regulator_set_voltage(),
+regulator_enable(), regulator_get_voltage(), regulator_set_mode()), and
+regulator_lock_dependent() takes regulator_list_mutex first. The
+debugfs regulator_summary file holds regulator_list_mutex while it locks
+every regulator. A summary read during a cpufreq transition deadlocks:
+
+  cpufreq:  apc_corner ww -> ctrl->lock -> regulator_list_mutex
+  summary:  regulator_list_mutex -> apc_corner ww
+
+The CPR interrupt thread, the debugfs controls, the NPU cold-temperature
+hook and suspend/resume close the same loop through ctrl->lock ->
+regulator_list_mutex. Lockdep reports the cycle at boot and then turns
+itself off.
+
+Making vdd the core supply of the corner regulator would fix the ops
+only: the other paths change vdd outside any op and cannot take the
+core's locks before ctrl->lock, because the core exports no helper for
+that.
+
+Register each CPR regulator as a generic power domain instead, as the
+upstream CPR driver does. Consumers vote for a corner through the
+performance state (the required-opps of their OPP table): state N is
+corner N, as the regulator voltage was before. No regulator lock is then
+held above ctrl->lock; every path takes ctrl->lock first and the
+consumer API below it.
+
+The voltage order does not change. The OPP core sets the required OPPs
+before the clock when scaling up and after it when scaling down, as it
+did for the regulator, and corner changes still go through
+cpr3_regulator_update_ctrl_state().
+
+The op bodies are unchanged. regulator-always-on powers the domain on at
+probe and never off. State 0 (no vote) keeps the current corner, as a
+corner nobody requested stayed before. The corners are no longer
+registered as regulators, so they leave /sys/class/regulator and the
+regulator debugfs; their state is in the pm_genpd and cpr3-regulator
+debugfs directories.
+
+Fixes: b5f32064ed0c ("ipq807x: add Qualcomm Atheros IPQ807x target")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1820,6 +1820,10 @@ config REGULATOR_QCOM_LABIBB
+ 
+ config REGULATOR_CPR3
+ 	bool "QCOM CPR3 regulator core support"
++	depends on PM && OF
++	select PM_GENERIC_DOMAINS
++	select PM_GENERIC_DOMAINS_OF
++	select PM_OPP
+ 	help
+ 	  This driver supports Core Power Reduction (CPR) version 3 controllers
+ 	  which are used by some Qualcomm Technologies, Inc. SoCs to
+--- a/drivers/regulator/cpr3-regulator.c
++++ b/drivers/regulator/cpr3-regulator.c
+@@ -32,9 +32,6 @@
+ #include <linux/sort.h>
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
+-#include <linux/regulator/driver.h>
+-#include <linux/regulator/machine.h>
+-#include <linux/regulator/of_regulator.h>
+ #include <linux/panic_notifier.h>
+ 
+ #include "cpr3-regulator.h"
+@@ -2988,33 +2985,38 @@ static int cpr3_regulator_update_ctrl_st
+ }
+ 
+ /**
+- * cpr3_regulator_set_voltage() - set the voltage corner for the CPR3 regulator
+- *			associated with the regulator device
+- * @rdev:		Regulator device pointer for the cpr3-regulator
+- * @corner:		New voltage corner to set (offset by CPR3_CORNER_OFFSET)
+- * @corner_max:		Maximum voltage corner allowed (offset by
+- *			CPR3_CORNER_OFFSET)
+- * @selector:		Pointer which is filled with the selector value for the
+- *			corner
+- *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.  The VDD voltage will not be
+- * physically configured until both this function and cpr3_regulator_enable()
+- * are called.
++ * cpr3_regulator_set_performance_state() - set the voltage corner for the CPR3
++ *			regulator associated with the power domain
++ * @pd:			Power domain of the cpr3-regulator
++ * @state:		New voltage corner offset by CPR3_CORNER_OFFSET, or 0 when
++ *			no consumer votes
++ *
++ * This function is the set_performance_state callback of the power domain
++ * registered for each cpr3-regulator.  The VDD voltage will not be physically
++ * configured until both this function and cpr3_regulator_power_on() are
++ * called.  State 0 leaves the corner in place, so a consumer that drops its
++ * vote never has the voltage lowered under the rate it was left at.
+  *
+  * Return: 0 on success, errno on failure
+  */
+-static int cpr3_regulator_set_voltage(struct regulator_dev *rdev,
+-		int corner, int corner_max, unsigned *selector)
++static int cpr3_regulator_set_performance_state(struct generic_pm_domain *pd,
++						unsigned int state)
+ {
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
++	struct cpr3_regulator *vreg = container_of(pd, struct cpr3_regulator,
++						   pd);
+ 	struct cpr3_controller *ctrl = vreg->thread->ctrl;
+ 	int rc = 0;
+-	int last_corner;
++	int corner, last_corner;
++
++	if (!state)
++		return 0;
++
++	if (state - CPR3_CORNER_OFFSET >= vreg->corner_count) {
++		cpr3_err(vreg, "invalid performance state %u\n", state);
++		return -EINVAL;
++	}
+ 
+-	corner -= CPR3_CORNER_OFFSET;
+-	corner_max -= CPR3_CORNER_OFFSET;
+-	*selector = corner;
++	corner = state - CPR3_CORNER_OFFSET;
+ 
+ 	mutex_lock(&ctrl->lock);
+ 
+@@ -3031,7 +3033,7 @@ static int cpr3_regulator_set_voltage(st
+ 
+ 	if (vreg->cpr4_regulator_data != NULL)
+ 		if (vreg->cpr4_regulator_data->mem_acc_funcs != NULL)
+-			vreg->cpr4_regulator_data->mem_acc_funcs->set_mem_acc(rdev);
++			vreg->cpr4_regulator_data->mem_acc_funcs->set_mem_acc(vreg);
+ 
+ 	rc = cpr3_regulator_update_ctrl_state(ctrl);
+ 	if (rc) {
+@@ -3041,7 +3043,7 @@ static int cpr3_regulator_set_voltage(st
+ 
+ 	if (vreg->cpr4_regulator_data != NULL)
+ 		if (vreg->cpr4_regulator_data->mem_acc_funcs != NULL)
+-			vreg->cpr4_regulator_data->mem_acc_funcs->clear_mem_acc(rdev);
++			vreg->cpr4_regulator_data->mem_acc_funcs->clear_mem_acc(vreg);
+ 
+ 	cpr3_debug(vreg, "set corner=%d\n", corner);
+ done:
+@@ -3085,75 +3087,18 @@ int cpr3_handle_temp_open_loop_adjustmen
+ }
+ 
+ /**
+- * cpr3_regulator_get_voltage() - get the voltage corner for the CPR3 regulator
+- *			associated with the regulator device
+- * @rdev:		Regulator device pointer for the cpr3-regulator
+- *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.
++ * cpr3_regulator_power_on() - enable the CPR3 regulator
++ * @pd:			Power domain of the cpr3-regulator
+  *
+- * Return: voltage corner value offset by CPR3_CORNER_OFFSET
+- */
+-static int cpr3_regulator_get_voltage(struct regulator_dev *rdev)
+-{
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
+-
+-	if (vreg->current_corner == CPR3_REGULATOR_CORNER_INVALID)
+-		return CPR3_CORNER_OFFSET;
+-	else
+-		return vreg->current_corner + CPR3_CORNER_OFFSET;
+-}
+-
+-/**
+- * cpr3_regulator_list_voltage() - return the voltage corner mapped to the
+- *			specified selector
+- * @rdev:		Regulator device pointer for the cpr3-regulator
+- * @selector:		Regulator selector
+- *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.
+- *
+- * Return: voltage corner value offset by CPR3_CORNER_OFFSET
+- */
+-static int cpr3_regulator_list_voltage(struct regulator_dev *rdev,
+-		unsigned selector)
+-{
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
+-
+-	if (selector < vreg->corner_count)
+-		return selector + CPR3_CORNER_OFFSET;
+-	else
+-		return 0;
+-}
+-
+-/**
+- * cpr3_regulator_is_enabled() - return the enable state of the CPR3 regulator
+- * @rdev:		Regulator device pointer for the cpr3-regulator
+- *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.
+- *
+- * Return: true if regulator is enabled, false if regulator is disabled
+- */
+-static int cpr3_regulator_is_enabled(struct regulator_dev *rdev)
+-{
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
+-
+-	return vreg->vreg_enabled;
+-}
+-
+-/**
+- * cpr3_regulator_enable() - enable the CPR3 regulator
+- * @rdev:		Regulator device pointer for the cpr3-regulator
+- *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.
++ * This function is the power_on callback of the power domain registered for
++ * each cpr3-regulator.
+  *
+  * Return: 0 on success, errno on failure
+  */
+-static int cpr3_regulator_enable(struct regulator_dev *rdev)
++static int cpr3_regulator_power_on(struct generic_pm_domain *pd)
+ {
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
++	struct cpr3_regulator *vreg = container_of(pd, struct cpr3_regulator,
++						   pd);
+ 	struct cpr3_controller *ctrl = vreg->thread->ctrl;
+ 	int rc = 0;
+ 
+@@ -3194,17 +3139,18 @@ done:
+ }
+ 
+ /**
+- * cpr3_regulator_disable() - disable the CPR3 regulator
+- * @rdev:		Regulator device pointer for the cpr3-regulator
++ * cpr3_regulator_power_off() - disable the CPR3 regulator
++ * @pd:			Power domain of the cpr3-regulator
+  *
+- * This function is passed as a callback function into the regulator ops that
+- * are registered for each cpr3-regulator device.
++ * This function is the power_off callback of the power domain registered for
++ * each cpr3-regulator.
+  *
+  * Return: 0 on success, errno on failure
+  */
+-static int cpr3_regulator_disable(struct regulator_dev *rdev)
++static int cpr3_regulator_power_off(struct generic_pm_domain *pd)
+ {
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
++	struct cpr3_regulator *vreg = container_of(pd, struct cpr3_regulator,
++						   pd);
+ 	struct cpr3_controller *ctrl = vreg->thread->ctrl;
+ 	int rc, rc2;
+ 
+@@ -3243,15 +3189,6 @@ done:
+ 	return rc;
+ }
+ 
+-static struct regulator_ops cpr3_regulator_ops = {
+-	.enable			= cpr3_regulator_enable,
+-	.disable		= cpr3_regulator_disable,
+-	.is_enabled		= cpr3_regulator_is_enabled,
+-	.set_voltage		= cpr3_regulator_set_voltage,
+-	.get_voltage		= cpr3_regulator_get_voltage,
+-	.list_voltage		= cpr3_regulator_list_voltage,
+-};
+-
+ /**
+  * cpr3_print_result() - print CPR measurement results to the kernel log for
+  *		debugging purposes
+@@ -3600,53 +3537,71 @@ done:
+ }
+ 
+ /**
+- * cpr3_regulator_vreg_register() - register a regulator device for a CPR3
++ * cpr3_regulator_vreg_register() - register the power domain of a CPR3
+  *		regulator
+  * @vreg:		Pointer to the CPR3 regulator
+  *
+- * This function initializes all regulator framework related structures and then
+- * calls regulator_register() for the CPR3 regulator.
++ * Consumers vote for a corner through the performance state of this power
++ * domain, i.e. the required-opps of their OPP table.  A regulator node with
++ * the regulator-always-on property is powered on here and never powered off.
+  *
+  * Return: 0 on success, errno on failure
+  */
+ static int cpr3_regulator_vreg_register(struct cpr3_regulator *vreg)
+ {
+-	struct regulator_config config = {};
+-	struct regulator_desc *rdesc;
+-	struct regulator_init_data *init_data;
++	bool always_on = of_property_read_bool(vreg->of_node,
++					       "regulator-always-on");
+ 	int rc;
+ 
+-	init_data = of_get_regulator_init_data(vreg->thread->ctrl->dev,
+-						vreg->of_node, &vreg->rdesc);
+-	if (!init_data) {
+-		cpr3_err(vreg, "regulator init data is missing\n");
+-		return -EINVAL;
++	vreg->pd.name = vreg->name;
++	vreg->pd.power_on = cpr3_regulator_power_on;
++	vreg->pd.power_off = cpr3_regulator_power_off;
++	vreg->pd.set_performance_state = cpr3_regulator_set_performance_state;
++
++	if (always_on) {
++		vreg->pd.flags = GENPD_FLAG_ALWAYS_ON;
++		rc = cpr3_regulator_power_on(&vreg->pd);
++		if (rc)
++			return rc;
+ 	}
+ 
+-	init_data->constraints.input_uV = init_data->constraints.max_uV;
+-	rdesc			= &vreg->rdesc;
+-	init_data->constraints.valid_ops_mask |=
+-		REGULATOR_CHANGE_VOLTAGE | REGULATOR_CHANGE_STATUS;
+-	rdesc->ops = &cpr3_regulator_ops;
+-
+-	rdesc->n_voltages	= vreg->corner_count;
+-	rdesc->name		= init_data->constraints.name;
+-	rdesc->owner		= THIS_MODULE;
+-	rdesc->type		= REGULATOR_VOLTAGE;
+-
+-	config.dev		= vreg->thread->ctrl->dev;
+-	config.driver_data	= vreg;
+-	config.init_data	= init_data;
+-	config.of_node		= vreg->of_node;
+-
+-	vreg->rdev = regulator_register(vreg->thread->ctrl->dev, rdesc, &config);
+-	if (IS_ERR(vreg->rdev)) {
+-		rc = PTR_ERR(vreg->rdev);
+-		cpr3_err(vreg, "regulator_register failed, rc=%d\n", rc);
+-		return rc;
++	rc = pm_genpd_init(&vreg->pd, NULL, !always_on);
++	if (rc) {
++		cpr3_err(vreg, "pm_genpd_init failed, rc=%d\n", rc);
++		goto power_off;
++	}
++
++	rc = of_genpd_add_provider_simple(vreg->of_node, &vreg->pd);
++	if (rc) {
++		cpr3_err(vreg, "of_genpd_add_provider_simple failed, rc=%d\n",
++			 rc);
++		pm_genpd_remove(&vreg->pd);
++		goto power_off;
+ 	}
+ 
++	vreg->pd_registered = true;
++
+ 	return 0;
++
++power_off:
++	if (always_on)
++		cpr3_regulator_power_off(&vreg->pd);
++	return rc;
++}
++
++/**
++ * cpr3_regulator_vreg_unregister() - remove the power domain of a CPR3
++ *		regulator
++ * @vreg:		Pointer to the CPR3 regulator
++ */
++static void cpr3_regulator_vreg_unregister(struct cpr3_regulator *vreg)
++{
++	if (!vreg->pd_registered)
++		return;
++
++	of_genpd_del_provider(vreg->of_node);
++	pm_genpd_remove(&vreg->pd);
++	vreg->pd_registered = false;
+ }
+ 
+ static int debugfs_int_set(void *data, u64 val)
+@@ -4956,9 +4911,7 @@ int cpr3_regulator_register(struct platf
+ free_regulators:
+ 	for (i = 0; i < ctrl->thread_count; i++)
+ 		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			if (!IS_ERR_OR_NULL(ctrl->thread[i].vreg[j].rdev))
+-				regulator_unregister(
+-					ctrl->thread[i].vreg[j].rdev);
++			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+ 	return rc;
+ }
+ 
+@@ -5032,9 +4985,7 @@ int cpr3_open_loop_regulator_register(st
+ free_regulators:
+ 	for (i = 0; i < ctrl->thread_count; i++)
+ 		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			if (!IS_ERR_OR_NULL(ctrl->thread[i].vreg[j].rdev))
+-				regulator_unregister(
+-					ctrl->thread[i].vreg[j].rdev);
++			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+ 	return rc;
+ }
+ 
+@@ -5071,7 +5022,7 @@ int cpr3_regulator_unregister(struct cpr
+ 
+ 	for (i = 0; i < ctrl->thread_count; i++)
+ 		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			regulator_unregister(ctrl->thread[i].vreg[j].rdev);
++			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+ 
+ 	if (ctrl->panic_notifier.notifier_call)
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+@@ -5101,7 +5052,7 @@ int cpr3_open_loop_regulator_unregister(
+ 
+ 	for (i = 0; i < ctrl->thread_count; i++)
+ 		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			regulator_unregister(ctrl->thread[i].vreg[j].rdev);
++			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+ 
+ 	if (ctrl->panic_notifier.notifier_call)
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+--- a/drivers/regulator/cpr3-regulator.h
++++ b/drivers/regulator/cpr3-regulator.h
+@@ -20,7 +20,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/types.h>
+ #include <linux/power/qcom/apm.h>
+-#include <linux/regulator/driver.h>
++#include <linux/pm_domain.h>
++#include <linux/regulator/consumer.h>
+ 
+ struct cpr3_controller;
+ struct cpr3_thread;
+@@ -219,9 +220,11 @@ struct cpr3_fuse_parameters {
+ 	struct cpr3_fuse_param *misc_fuse_volt_adj_param;
+ };
+ 
++struct cpr3_regulator;
++
+ struct cpr4_mem_acc_func {
+-	void (*set_mem_acc)(struct regulator_dev *);
+-	void (*clear_mem_acc)(struct regulator_dev *);
++	void (*set_mem_acc)(struct cpr3_regulator *vreg);
++	void (*clear_mem_acc)(struct cpr3_regulator *vreg);
+ };
+ 
+ /**
+@@ -275,9 +278,10 @@ struct cpr3_reg_data {
+  *			regulator
+  * @name:		Unique name for this CPR3 regulator which is filled
+  *			using the device tree regulator-name property
+- * @rdesc:		Regulator description for this CPR3 regulator
+- * @rdev:		Regulator device pointer for the regulator registered
+- *			for this CPR3 regulator
++ * @pd:			Power domain through which consumers vote for a voltage
++ *			corner of this CPR3 regulator: performance state N
++ *			selects corner N (1-based, as the OPP level)
++ * @pd_registered:	True once @pd has been added as a power domain provider
+  * @mem_acc_regulator:	Pointer to the optional mem-acc supply regulator used
+  *			to manage memory circuitry settings based upon CPR3
+  *			regulator output voltage.
+@@ -379,8 +383,8 @@ struct cpr3_regulator {
+ 	struct device_node	*of_node;
+ 	struct cpr3_thread	*thread;
+ 	const char		*name;
+-	struct regulator_desc	rdesc;
+-	struct regulator_dev	*rdev;
++	struct generic_pm_domain pd;
++	bool			pd_registered;
+ 	struct regulator	*mem_acc_regulator;
+ 	struct cpr3_corner	*corner;
+ 	int			corner_count;
+--- a/drivers/regulator/cpr4-apss-regulator.c
++++ b/drivers/regulator/cpr4-apss-regulator.c
+@@ -1582,10 +1582,8 @@ static int cpr4_apss_regulator_resume(st
+ 	return cpr3_regulator_resume(ctrl);
+ }
+ 
+-static void ipq6018_set_mem_acc(struct regulator_dev *rdev)
++static void ipq6018_set_mem_acc(struct cpr3_regulator *vreg)
+ {
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
+-
+ 	ipq6018_mem_acc_tcsr[0].ioremap_addr =
+ 		ioremap(ipq6018_mem_acc_tcsr[0].phy_addr, 0x4);
+ 	ipq6018_mem_acc_tcsr[1].ioremap_addr =
+@@ -1602,10 +1600,8 @@ static void ipq6018_set_mem_acc(struct r
+ 	}
+ }
+ 
+-static void ipq6018_clr_mem_acc(struct regulator_dev *rdev)
++static void ipq6018_clr_mem_acc(struct cpr3_regulator *vreg)
+ {
+-	struct cpr3_regulator *vreg = rdev_get_drvdata(rdev);
+-
+ 	if ((ipq6018_mem_acc_tcsr[0].ioremap_addr != NULL) &&
+ 			(ipq6018_mem_acc_tcsr[1].ioremap_addr != NULL) &&
+ 			(vreg->current_corner != vreg->corner_count - CPR3_CORNER_OFFSET)) {
