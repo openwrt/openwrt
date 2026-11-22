@@ -2072,6 +2072,40 @@ static bool ppe_shaper_pppoe_len(struct qca_ppe_priv *priv, struct sk_buff *skb)
 	return true;
 }
 
+/* A frame for a switch port goes into the conduit's ring by
+ * qca_edma_port_xmit(), and a virtual port's upload queued here before the PPE
+ * by qca_edma_src_port_xmit(), past the validation the stack gives a frame of
+ * the conduit's own. So it is validated here as one: against the conduit's
+ * features and its features check, so that a GSO frame the engine cannot cut
+ * itself is segmented on the way out of the shaper, as it would be on the
+ * way into the conduit. Any other frame is validated again by the device it
+ * is handed on to. A merged upload is cut here, by the stack before the
+ * transmit, as the qdisc's own split would: whether the engine's segmentation
+ * rewrites a PPPoE session's length is not known, so it is not asked to.
+ */
+static netdev_features_t ppe_shaper_features_check(struct sk_buff *skb,
+						   struct net_device *dev,
+						   netdev_features_t features)
+{
+	struct ppe_shaper *sh = netdev_priv(dev);
+	struct net_device *conduit = sh->conduit;
+
+	if (skb_is_gso(skb) && ppe_shaper_pppoe(skb))
+		features &= ~NETIF_F_GSO_MASK;
+
+	features = vlan_features_check(skb, features);
+	if (ppe_shaper_port_get(sh->priv, skb) < 0 &&
+	    ppe_vp_shaper_port(sh->priv, skb) < 0)
+		return features;
+
+	features = netdev_intersect_features(features, conduit->features);
+	if (conduit->netdev_ops->ndo_features_check)
+		features = conduit->netdev_ops->ndo_features_check(skb, conduit,
+								   features);
+
+	return features;
+}
+
 /* A frame ppe_flow_xmit() built for a switch port carries this driver's dst
  * for that port, and one a virtual port's flow put here before the PPE the
  * dst of that port (ppe_vp_shaper_port()), which goes into the PPE as
@@ -2151,20 +2185,6 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-/* A merged upload is cut here, by the stack before the transmit, as the
- * qdisc's own split would: whether the engine's segmentation rewrites a
- * PPPoE session's length is not known, so it is not asked to.
- */
-static netdev_features_t ppe_shaper_features_check(struct sk_buff *skb,
-						   struct net_device *dev,
-						   netdev_features_t features)
-{
-	if (skb_is_gso(skb) && ppe_shaper_pppoe(skb))
-		features &= ~NETIF_F_GSO_MASK;
-
-	return vlan_features_check(skb, features);
-}
-
 static const struct net_device_ops ppe_shaper_ops = {
 	.ndo_start_xmit = ppe_shaper_xmit,
 	.ndo_features_check = ppe_shaper_features_check,
@@ -2172,9 +2192,16 @@ static const struct net_device_ops ppe_shaper_ops = {
 	.ndo_get_stats64 = dev_get_tstats64,
 };
 
-#define PPE_SHAPER_FEATURES	(NETIF_F_HW_CSUM | NETIF_F_SG | \
-				 NETIF_F_FRAGLIST | NETIF_F_TSO_ECN | \
-				 NETIF_F_TSO | NETIF_F_TSO6 | \
+/* The checksum is offered per protocol, as the conduit offers it. A frame
+ * for the conduit's ring is validated with the features
+ * ppe_shaper_features_check() takes from the conduit, which
+ * netif_skb_features() applies as a mask of these: NETIF_F_HW_CSUM here
+ * would mask out the conduit's NETIF_F_IP_CSUM and NETIF_F_IPV6_CSUM, so the
+ * stack would checksum and segment every such frame in software.
+ */
+#define PPE_SHAPER_FEATURES	(NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM | \
+				 NETIF_F_SG | NETIF_F_FRAGLIST | \
+				 NETIF_F_TSO_ECN | NETIF_F_TSO | NETIF_F_TSO6 | \
 				 NETIF_F_GSO_ENCAP_ALL | NETIF_F_HIGHDMA | \
 				 NETIF_F_HW_VLAN_CTAG_TX | \
 				 NETIF_F_HW_VLAN_STAG_TX)
