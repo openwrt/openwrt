@@ -315,6 +315,12 @@ static int ppe_offload_show(struct seq_file *s, void *data)
 		   atomic_read(&priv->flow_shaper_miss));
 	seq_printf(s, "%-24s %u\n", "shaper_busy",
 		   atomic_read(&priv->shaper_busy));
+	seq_printf(s, "%-24s %u\n", "ul_aggs",
+		   atomic_read(&priv->flow_ul_aggs));
+	seq_printf(s, "%-24s %u\n", "ul_agg_segs",
+		   atomic_read(&priv->flow_ul_agg_segs));
+	seq_printf(s, "%-24s %u\n", "shaper_pppoe_len",
+		   atomic_read(&priv->shaper_pppoe_len));
 	seq_printf(s, "%-24s %d\n", "ul_port", READ_ONCE(priv->ul_port));
 	seq_printf(s, "%-24s %u\n", "sparse_promoted",
 		   priv->flow_sparse_promoted);

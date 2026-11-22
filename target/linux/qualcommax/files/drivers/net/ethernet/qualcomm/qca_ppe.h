@@ -1559,6 +1559,12 @@ struct qca_ppe_priv {
 	atomic_t flow_xmit_unparsed;
 	/* frames meant for the download shaper that found no device to pass */
 	atomic_t flow_shaper_miss;
+	/* merged uploads handed to the shaper, their segments, and frames the
+	 * shaper gave their own PPPoE length
+	 */
+	atomic_t flow_ul_aggs;
+	atomic_t flow_ul_agg_segs;
+	atomic_t shaper_pppoe_len;
 	/* The shaper devices this driver created for a direction, download
 	 * first, NULL for none, and how often one found the conduit's queue
 	 * full and left the frame in its qdisc.

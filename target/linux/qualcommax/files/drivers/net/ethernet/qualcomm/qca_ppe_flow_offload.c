@@ -2021,6 +2021,57 @@ static int ppe_shaper_port_get(struct qca_ppe_priv *priv,
 	return port;
 }
 
+/* The PPPoE session header of a frame the PPE built for the uplink, behind
+ * its C-tag when the tag is in the frame, or NULL.
+ */
+static struct pppoe_hdr *ppe_shaper_pppoe(struct sk_buff *skb)
+{
+	unsigned int off = ETH_HLEN;
+	__be16 type;
+
+	/* only a frame that starts at its Ethernet header, an IP packet
+	 * redirected from the uplink has its network header at the start
+	 */
+	if (skb_network_offset(skb) < ETH_HLEN + PPPOE_SES_HLEN ||
+	    skb_headlen(skb) < ETH_HLEN + VLAN_HLEN + PPPOE_SES_HLEN)
+		return NULL;
+	type = ((struct ethhdr *)skb->data)->h_proto;
+	if (type == htons(ETH_P_8021Q)) {
+		type = ((struct vlan_hdr *)(skb->data + off))->h_vlan_encapsulated_proto;
+		off += VLAN_HLEN;
+	}
+	if (type != htons(ETH_P_PPP_SES))
+		return NULL;
+
+	return (struct pppoe_hdr *)(skb->data + off);
+}
+
+/* A segment of a merged upload carries the session length of the aggregate,
+ * which skb_segment_list() copied from its head: each frame gets its own
+ * here, before it leaves. Return: false when the frame cannot be written.
+ */
+static bool ppe_shaper_pppoe_len(struct qca_ppe_priv *priv, struct sk_buff *skb)
+{
+	struct pppoe_hdr *ph = ppe_shaper_pppoe(skb);
+	__be16 len;
+
+	if (!ph)
+		return true;
+	len = htons(skb->len - ((u8 *)(ph + 1) - skb->data));
+	if (ph->length == len)
+		return true;
+
+	if (skb_header_cloned(skb)) {
+		if (pskb_expand_head(skb, 0, 0, GFP_ATOMIC))
+			return false;
+		ph = ppe_shaper_pppoe(skb);
+	}
+	ph->length = len;
+	atomic_inc(&priv->shaper_pppoe_len);
+
+	return true;
+}
+
 /* A frame ppe_flow_xmit() built for a switch port carries this driver's dst
  * for that port, and one a virtual port's flow put here before the PPE the
  * dst of that port (ppe_vp_shaper_port()), which goes into the PPE as
@@ -2035,8 +2086,18 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	int port;
 
 	port = ppe_shaper_port_get(sh->priv, skb);
-	if (port >= 0)
+	if (port >= 0) {
+		if (unlikely(!ppe_shaper_pppoe_len(sh->priv, skb))) {
+			if (!more &&
+			    ppe_shaper_held_take(sh, skb_get_queue_mapping(skb)))
+				ppe_shaper_conduit_flush(sh->conduit,
+							 skb_get_queue_mapping(skb));
+			dev_core_stats_tx_dropped_inc(dev);
+			kfree_skb(skb);
+			return NETDEV_TX_OK;
+		}
 		return ppe_shaper_conduit_xmit(skb, dev, port, false);
+	}
 
 	port = ppe_vp_shaper_port(sh->priv, skb);
 	if (port >= 0)
@@ -2090,8 +2151,23 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
+/* A merged upload is cut here, by the stack before the transmit, as the
+ * qdisc's own split would: whether the engine's segmentation rewrites a
+ * PPPoE session's length is not known, so it is not asked to.
+ */
+static netdev_features_t ppe_shaper_features_check(struct sk_buff *skb,
+						   struct net_device *dev,
+						   netdev_features_t features)
+{
+	if (skb_is_gso(skb) && ppe_shaper_pppoe(skb))
+		features &= ~NETIF_F_GSO_MASK;
+
+	return vlan_features_check(skb, features);
+}
+
 static const struct net_device_ops ppe_shaper_ops = {
 	.ndo_start_xmit = ppe_shaper_xmit,
+	.ndo_features_check = ppe_shaper_features_check,
 	.ndo_validate_addr = eth_validate_addr,
 	.ndo_get_stats64 = dev_get_tstats64,
 };
@@ -2186,6 +2262,8 @@ static bool ppe_flow_push_parse(struct sk_buff *skb, u16 vid)
 
 	skb->protocol = type;
 	skb_set_network_header(skb, off);
+	/* the segmentation of a merged frame copies this much of the head */
+	skb_reset_mac_len(skb);
 
 	return true;
 }
@@ -2281,7 +2359,10 @@ static enum ppe_flow_frame ppe_flow_frame_of(const struct ppe_flow_entry *entry,
  * shaper in front of it, by dev_queue_xmit(), so a merged frame meets the
  * same qdiscs as a single one, and a qdisc that splits GSO frames splits it
  * into the frames it was made of. The limits are those of the device and, for
- * a download flow, of the shaper device too. A flow that leaves by the uplink
+ * a download flow, of the shaper device too. An upload the PPE built whole
+ * for the driver's own upload shaper device takes it with the limits of that
+ * device, which cuts it into its frames (ppe_shaper_features_check()) and
+ * gives each its own PPPoE length; any other flow that leaves by the uplink
  * or a switch port never takes a merged frame: the uplink is shaped per
  * frame and a switch port is sent by the driver's own transmit.
  *
@@ -2305,11 +2386,21 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 	    ppe_flow_frame_of(entry, skb) != PPE_FRAME_OF_FLOW)
 		return false;
 	xdev = entry->xdev;
-	if (xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
-		return false;
 
 	dev = rcu_dereference_bh(entry->xndev);
 	if (!dev || !netif_running(dev))
+		return false;
+
+	if ((xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH | PPE_XDEV_VPQ)) ==
+	    (PPE_XDEV_UL | PPE_XDEV_PUSH)) {
+		if (!ppe_shaper_is(dev))
+			return false;
+		gso->features = dev->features;
+		gso->max_segs = dev->gso_max_segs;
+		gso->max_size = dev->gso_max_size;
+		return true;
+	}
+	if (entry->xport || xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
 		return false;
 
 #if IS_ENABLED(CONFIG_CFG80211_HEADERS)
@@ -2415,8 +2506,14 @@ bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow)
 		skb_reset_mac_header(skb);
 	}
 
-	if (entry->dscp)
-		ppe_flow_dscp_apply(skb, entry->dscp & 0x3f);
+	/* an aggregate's frame list keeps a header per segment */
+	if (entry->dscp && ppe_flow_dscp_segs(skb, entry->dscp & 0x3f))
+		goto drop;
+
+	if ((xdev & PPE_XDEV_PUSH) && skb_is_gso(skb)) {
+		atomic_inc(&priv->flow_ul_aggs);
+		atomic_add(skb_shinfo(skb)->gso_segs, &priv->flow_ul_agg_segs);
+	}
 
 #if IS_ENABLED(CONFIG_CFG80211_HEADERS)
 	if (dev->ieee80211_ptr)
