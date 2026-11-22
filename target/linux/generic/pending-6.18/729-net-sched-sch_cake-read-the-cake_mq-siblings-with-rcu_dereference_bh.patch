@@ -1,0 +1,35 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] net/sched: sch_cake: read the cake_mq siblings with rcu_dereference_bh()
+
+The same fix as Kyuwon Cho's "net/sched: sch_cake: use rcu_dereference_bh()
+in the cake_mq sync loop", posted to net with Toke's ack and not applied
+yet; the posted patch declares txq inside the loop, this one before it.
+
+cake_dequeue() reads the other cake_mq sub-qdiscs with rcu_dereference(),
+but runs from __qdisc_run() under rcu_read_lock_bh() or in softirq
+context, so CONFIG_PROVE_RCU reports suspicious RCU usage at the first
+shaper sync. A BH-disabled section is an RCU read-side critical section;
+read the siblings with rcu_dereference_bh().
+
+Fixes: 1bddd758bac2 ("net/sched: sch_cake: share shaper state across sub-instances of cake_mq")
+Link: https://lore.kernel.org/netdev/179549599115.54577.5943710312861930188@gmail.com/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -2022,12 +2022,14 @@ static struct sk_buff *cake_dequeue(stru
+ 		struct cake_sched_data *other_priv;
+ 		u64 new_rate = q->config->rate_bps;
+ 		u64 other_qlen, other_last_active;
++		struct netdev_queue *txq;
+ 		struct Qdisc *other_sch;
+ 		u32 num_active_qs = 1;
+ 		unsigned int ntx;
+ 
+ 		for (ntx = 0; ntx < dev->num_tx_queues; ntx++) {
+-			other_sch = rcu_dereference(netdev_get_tx_queue(dev, ntx)->qdisc_sleeping);
++			txq = netdev_get_tx_queue(dev, ntx);
++			other_sch = rcu_dereference_bh(txq->qdisc_sleeping);
+ 			other_priv = qdisc_priv(other_sch);
+ 
+ 			if (other_priv == q)
