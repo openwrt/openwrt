@@ -1973,5 +1973,6 @@ int ppe_vp_ingress(struct qca_ppe_priv *priv, int ifindex, int *port, u8 *id);
 void ppe_vp_flow_add(struct qca_ppe_priv *priv, struct ppe_vp_flow *f);
 void ppe_vp_flow_del(struct qca_ppe_priv *priv, struct ppe_vp_flow *f);
 bool ppe_vp_rx(struct dsa_switch *ds, struct sk_buff *skb, u32 port);
+int ppe_vp_shaper_port(struct qca_ppe_priv *priv, const struct sk_buff *skb);
 
 #endif

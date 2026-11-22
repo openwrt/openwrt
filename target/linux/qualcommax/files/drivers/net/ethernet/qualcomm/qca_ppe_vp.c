@@ -23,6 +23,7 @@
 #include <linux/netfilter_netdev.h>
 #include <linux/qca_edma.h>
 #include <linux/seq_file.h>
+#include <net/dst_metadata.h>
 #include <net/ip.h>
 #include <net/tcp.h>
 
@@ -54,6 +55,7 @@ struct ppe_vp_stats {
  * @dev_tracker: reference on @dev
  * @br_tracker: reference on @br
  * @rcu: defers the free past readers of the port table
+ * @md: the dst that names the port to the shaper device
  * @id: the port number in the PPE
  * @vsi: the bridge's VSI the port is classified into
  */
@@ -67,6 +69,7 @@ struct ppe_vp {
 	netdevice_tracker dev_tracker;
 	netdevice_tracker br_tracker;
 	struct rcu_head rcu;
+	struct metadata_dst *md;
 	u8 id;
 	u8 vsi;
 };
@@ -548,6 +551,8 @@ static void ppe_vp_free_rcu(struct rcu_head *head)
 
 	netdev_put(vp->br, &vp->br_tracker);
 	netdev_put(vp->dev, &vp->dev_tracker);
+	/* A frame still in the shaper's qdisc holds its own reference. */
+	dst_release(&vp->md->dst);
 	free_percpu(vp->stats);
 	kfree(vp);
 }
@@ -623,6 +628,13 @@ static void ppe_vp_create(struct qca_ppe_priv *priv, struct net_device *dev,
 		kfree(vp);
 		return;
 	}
+	vp->md = metadata_dst_alloc(0, METADATA_HW_PORT_MUX, GFP_KERNEL);
+	if (!vp->md) {
+		free_percpu(vp->stats);
+		kfree(vp);
+		return;
+	}
+	vp->md->u.port_info.port_id = id;
 
 	vp->priv = priv;
 	vp->id = id;
@@ -787,6 +799,38 @@ int ppe_vp_ingress(struct qca_ppe_priv *priv, int ifindex, int *port, u8 *id)
 	}
 
 	return -ENODEV;
+}
+
+/**
+ * ppe_vp_shaper_port - the virtual port a frame in the shaper's qdisc is from
+ * @priv: the switch
+ * @skb: the frame
+ *
+ * A frame of a virtual port that waits in the upload shaper's qdisc before
+ * the PPE carries the port's own dst, which no other path attaches. A frame
+ * of a port that has gone, or whose number has been handed on, carries a dst
+ * no port has. Called from the shaper's transmit, under RCU.
+ *
+ * Return: the port, or -1 when the frame carries no dst of a port there is.
+ */
+int ppe_vp_shaper_port(struct qca_ppe_priv *priv, const struct sk_buff *skb)
+{
+	struct metadata_dst *md = skb_metadata_dst(skb);
+	struct ppe_vp *vp;
+	u32 id;
+
+	if (!md || md->type != METADATA_HW_PORT_MUX)
+		return -1;
+
+	id = md->u.port_info.port_id;
+	if (id < priv->data->first_vport || id >= PPE_MAX_VPORT)
+		return -1;
+
+	vp = rcu_dereference_bh(priv->vp[id]);
+	if (!vp || vp->md != md)
+		return -1;
+
+	return id;
 }
 
 /**
