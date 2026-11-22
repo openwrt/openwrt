@@ -1523,14 +1523,21 @@ static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 	struct netdev_queue *txq;
 	unsigned int len = skb->len;
 	netdev_tx_t rc;
-	u16 qi;
+	u16 qi, sq;
 
-	qi = skb_get_queue_mapping(skb);
+	/* The conduit's transmit picks its ring by the frame's queue mapping,
+	 * which has to name the queue locked here: the conduit can have fewer
+	 * queues than the shaper. A refused frame goes back to the qdisc with
+	 * the shaper's queue it came from.
+	 */
+	sq = skb_get_queue_mapping(skb);
+	qi = sq;
 	if (unlikely(qi >= conduit->real_num_tx_queues))
 		qi %= conduit->real_num_tx_queues;
 	txq = netdev_get_tx_queue(conduit, qi);
 
 	skb->dev = conduit;
+	skb_set_queue_mapping(skb, qi);
 	__netif_tx_lock(txq, smp_processor_id());
 	if (unlikely(netif_xmit_frozen_or_stopped(txq)))
 		rc = NETDEV_TX_BUSY;
@@ -1540,6 +1547,7 @@ static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 
 	if (unlikely(rc == NETDEV_TX_BUSY)) {
 		skb->dev = dev;
+		skb_set_queue_mapping(skb, sq);
 		atomic_inc(&sh->priv->shaper_busy);
 		return NETDEV_TX_BUSY;
 	}
