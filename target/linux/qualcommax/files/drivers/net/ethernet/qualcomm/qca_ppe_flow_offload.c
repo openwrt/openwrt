@@ -2385,13 +2385,14 @@ static enum ppe_flow_frame ppe_flow_frame_of(const struct ppe_flow_entry *entry,
  * ppe_flow_xmit() sends a frame to the flow's device, or into the download
  * shaper in front of it, by dev_queue_xmit(), so a merged frame meets the
  * same qdiscs as a single one, and a qdisc that splits GSO frames splits it
- * into the frames it was made of. The limits are those of the device and, for
- * a download flow, of the shaper device too. An upload the PPE built whole
- * for the driver's own upload shaper device takes it with the limits of that
- * device, which cuts it into its frames (ppe_shaper_features_check()) and
- * gives each its own PPPoE length; any other flow that leaves by the uplink
- * or a switch port never takes a merged frame: the uplink is shaped per
- * frame and a switch port is sent by the driver's own transmit.
+ * into the frames it was made of. The limits are those of the devices the
+ * frame passes: the flow's device, or for a download flow the shaper device
+ * and what it hands the frame to, which for a switch port behind this
+ * driver's own shaper is the conduit, not the flow's device. An upload the
+ * PPE built whole for the driver's own upload shaper device takes it with the
+ * limits of that device, which cuts it into its frames
+ * (ppe_shaper_features_check()) and gives each its own PPPoE length; any
+ * other upload flow is not merged: the uplink is shaped per frame.
  *
  * Called from the EDMA NAPI poll.
  *
@@ -2409,8 +2410,7 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 	if (flow >= priv->data->num_flow_entries)
 		return false;
 	entry = rcu_dereference_bh(priv->flow_slot[flow]);
-	if (!entry || entry->xport ||
-	    ppe_flow_frame_of(entry, skb) != PPE_FRAME_OF_FLOW)
+	if (!entry || ppe_flow_frame_of(entry, skb) != PPE_FRAME_OF_FLOW)
 		return false;
 	xdev = entry->xdev;
 
@@ -2427,7 +2427,7 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 		gso->max_size = dev->gso_max_size;
 		return true;
 	}
-	if (entry->xport || xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
+	if (xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
 		return false;
 
 #if IS_ENABLED(CONFIG_CFG80211_HEADERS)
@@ -2446,6 +2446,15 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 	if (xdev & PPE_XDEV_DL) {
 		shaper = rcu_dereference_bh(priv->dl_ndev);
 		if (shaper && netif_running(shaper)) {
+			/* as ppe_flow_xmit() and ppe_shaper_xmit() send it */
+			if (entry->xport && ppe_shaper_is(shaper)) {
+				struct ppe_shaper *sh = netdev_priv(shaper);
+
+				dev = sh->conduit;
+				gso->features = dev->features;
+				gso->max_segs = dev->gso_max_segs;
+				gso->max_size = dev->gso_max_size;
+			}
 			gso->features &= shaper->features;
 			gso->max_segs = min(gso->max_segs, shaper->gso_max_segs);
 			gso->max_size = min(gso->max_size, shaper->gso_max_size);
