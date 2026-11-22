@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 18:15:00 +0100
+Subject: [PATCH] regulator: cpr3: do not unbind while the CPUs use the domain
+
+Writing the CPR4 device to the driver's sysfs unbind file runs remove()
+while cpufreq still has the CPUs attached to the CPR power domain.
+cpr3_regulator_vreg_unregister() ignored the -EBUSY of pm_genpd_remove(),
+and devm then freed the vreg array that embeds the domain. The next
+frequency change locks the freed domain and its controller. The driver
+had the same bug before it was a power domain: it unregistered the
+regulator the OPP core still held.
+
+The CPR controllers set the CPU (and NPU) supply voltage for as long as
+the system runs, and the drivers are built in, so nothing can unload
+them. Set suppress_bind_attrs on both platform drivers, so no unbind file
+exists. remove() is then reached only when the driver core unbinds the
+CPR device as a consumer of its vdd supplier, which a managed device
+link (fw_devlink=on) does.
+
+Also make the remove path leave a domain that still has devices attached:
+cpr3_regulator_vreg_unregister() returns the error, adds the provider
+back and keeps the domain registered, and the unregister functions stop
+before they shut the controller down. remove() can neither refuse the
+unbind nor keep the devm memory, so this only reports the misuse.
+
+Fixes: b5f32064ed0c ("ipq807x: add Qualcomm Atheros IPQ807x target")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/regulator/cpr3-npu-regulator.c
++++ b/drivers/regulator/cpr3-npu-regulator.c
+@@ -660,13 +660,14 @@ static void cpr3_npu_regulator_remove(st
+ {
+ 	struct cpr3_controller *ctrl = platform_get_drvdata(pdev);
+ 
+-	cpr3_open_loop_regulator_unregister(ctrl);
++	WARN_ON(cpr3_open_loop_regulator_unregister(ctrl));
+ }
+ 
+ static struct platform_driver cpr3_npu_regulator_driver = {
+ 	.driver		= {
+ 		.name		= "qcom,cpr3-npu-regulator",
+ 		.of_match_table	= cpr3_regulator_match_table,
++		.suppress_bind_attrs = true,
+ 	},
+ 	.probe		= cpr3_npu_regulator_probe,
+ 	.remove		= cpr3_npu_regulator_remove,
+--- a/drivers/regulator/cpr3-regulator.c
++++ b/drivers/regulator/cpr3-regulator.c
+@@ -3593,15 +3593,53 @@ power_off:
+  * cpr3_regulator_vreg_unregister() - remove the power domain of a CPR3
+  *		regulator
+  * @vreg:		Pointer to the CPR3 regulator
++ *
++ * A domain that still has devices attached is left registered.
++ *
++ * Return: 0 on success, -EBUSY if the domain is still in use
+  */
+-static void cpr3_regulator_vreg_unregister(struct cpr3_regulator *vreg)
++static int cpr3_regulator_vreg_unregister(struct cpr3_regulator *vreg)
+ {
++	int rc;
++
+ 	if (!vreg->pd_registered)
+-		return;
++		return 0;
+ 
+ 	of_genpd_del_provider(vreg->of_node);
+-	pm_genpd_remove(&vreg->pd);
++	rc = pm_genpd_remove(&vreg->pd);
++	if (rc) {
++		cpr3_err(vreg, "power domain still in use, rc=%d\n", rc);
++		of_genpd_add_provider_simple(vreg->of_node, &vreg->pd);
++		return rc;
++	}
++
+ 	vreg->pd_registered = false;
++
++	return 0;
++}
++
++/**
++ * cpr3_regulator_unregister_vregs() - remove the power domains of all
++ *		regulators of a CPR3 controller
++ * @ctrl:		Pointer to the CPR3 controller
++ *
++ * Return: 0 on success, -EBUSY if a domain is still in use
++ */
++static int cpr3_regulator_unregister_vregs(struct cpr3_controller *ctrl)
++{
++	struct cpr3_regulator *vreg;
++	int i, j, rc;
++
++	for (i = 0; i < ctrl->thread_count; i++) {
++		for (j = 0; j < ctrl->thread[i].vreg_count; j++) {
++			vreg = &ctrl->thread[i].vreg[j];
++			rc = cpr3_regulator_vreg_unregister(vreg);
++			if (rc)
++				return rc;
++		}
++	}
++
++	return 0;
+ }
+ 
+ static int debugfs_int_set(void *data, u64 val)
+@@ -4998,7 +5036,11 @@ free_regulators:
+  */
+ int cpr3_regulator_unregister(struct cpr3_controller *ctrl)
+ {
+-	int i, j, rc = 0;
++	int rc;
++
++	rc = cpr3_regulator_unregister_vregs(ctrl);
++	if (rc)
++		return rc;
+ 
+ 	mutex_lock(&cpr3_controller_list_mutex);
+ 	list_del(&ctrl->list);
+@@ -5020,10 +5062,6 @@ int cpr3_regulator_unregister(struct cpr
+ 		regulator_disable(ctrl->vdd_limit_regulator);
+ 	}
+ 
+-	for (i = 0; i < ctrl->thread_count; i++)
+-		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+-
+ 	if (ctrl->panic_notifier.notifier_call)
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+ 			&ctrl->panic_notifier);
+@@ -5040,7 +5078,11 @@ int cpr3_regulator_unregister(struct cpr
+  */
+ int cpr3_open_loop_regulator_unregister(struct cpr3_controller *ctrl)
+ {
+-	int i, j;
++	int rc;
++
++	rc = cpr3_regulator_unregister_vregs(ctrl);
++	if (rc)
++		return rc;
+ 
+ 	mutex_lock(&cpr3_controller_list_mutex);
+ 	list_del(&ctrl->list);
+@@ -5050,10 +5092,6 @@ int cpr3_open_loop_regulator_unregister(
+ 		regulator_disable(ctrl->vdd_limit_regulator);
+ 	}
+ 
+-	for (i = 0; i < ctrl->thread_count; i++)
+-		for (j = 0; j < ctrl->thread[i].vreg_count; j++)
+-			cpr3_regulator_vreg_unregister(&ctrl->thread[i].vreg[j]);
+-
+ 	if (ctrl->panic_notifier.notifier_call)
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+ 			&ctrl->panic_notifier);
+--- a/drivers/regulator/cpr4-apss-regulator.c
++++ b/drivers/regulator/cpr4-apss-regulator.c
+@@ -1778,13 +1778,14 @@ static void cpr4_apss_regulator_remove(s
+ {
+ 	struct cpr3_controller *ctrl = platform_get_drvdata(pdev);
+ 
+-	cpr3_regulator_unregister(ctrl);
++	WARN_ON(cpr3_regulator_unregister(ctrl));
+ }
+ 
+ static struct platform_driver cpr4_apss_regulator_driver = {
+ 	.driver		= {
+ 		.name		= "qcom,cpr4-apss-regulator",
+ 		.of_match_table	= cpr4_regulator_match_table,
++		.suppress_bind_attrs = true,
+ 	},
+ 	.probe		= cpr4_apss_regulator_probe,
+ 	.remove		= cpr4_apss_regulator_remove,
