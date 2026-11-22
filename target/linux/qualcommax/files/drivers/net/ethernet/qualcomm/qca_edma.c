@@ -10,6 +10,7 @@
 #include <linux/ethtool.h>
 #include <linux/hash.h>
 #include <linux/if_bridge.h>
+#include <linux/if_pppox.h>
 #include <linux/if_vlan.h>
 #include <linux/interrupt.h>
 #include <linux/ip.h>
@@ -20,6 +21,7 @@
 #include <linux/of_address.h>
 #include <linux/of_net.h>
 #include <linux/of_platform.h>
+#include <linux/ppp_defs.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/unaligned.h>
@@ -1013,46 +1015,99 @@ static void edma_rx_slow(struct edma_queue *q, struct sk_buff *skb,
 	napi_gro_receive(&q->napi, skb);
 }
 
+/* The link header of a flow frame the switch built for an uplink: one C-tag,
+ * then a PPPoE session header carrying IPv4 or IPv6, whose length is the
+ * frame's. Leaves @type the IP protocol and @off past the link header.
+ */
+static bool edma_gro_encap(u8 *d, unsigned int len, struct edma_tcp *t,
+			   __be16 *type, unsigned int *off)
+{
+	struct pppoe_hdr *ph;
+	__be16 ppp;
+
+	if (*type == htons(ETH_P_8021Q)) {
+		if (len < *off + VLAN_HLEN)
+			return false;
+		*type = ((struct vlan_hdr *)(d + *off))->h_vlan_encapsulated_proto;
+		*off += VLAN_HLEN;
+	}
+	if (*type != htons(ETH_P_PPP_SES) || len < *off + PPPOE_SES_HLEN)
+		return false;
+
+	ph = (struct pppoe_hdr *)(d + *off);
+	ppp = *(__be16 *)(ph + 1);
+	if (ph->ver != 1 || ph->type != 1 || ph->code ||
+	    *off + sizeof(*ph) + ntohs(ph->length) != len)
+		return false;
+	if (ppp == htons(PPP_IP))
+		*type = htons(ETH_P_IP);
+	else if (ppp == htons(PPP_IPV6))
+		*type = htons(ETH_P_IPV6);
+	else
+		return false;
+
+	t->ph = ph;
+	*off += PPPOE_SES_HLEN;
+
+	return true;
+}
+
 /* The headers of a TCP data segment of an IPv4 or IPv6 frame that carries
- * nothing the merge would lose: no VLAN or PPPoE header, no IP options or
- * extension headers, no fragment, a length that is the frame's, flags of a
- * plain acknowledgment, and a TCP checksum the engine found good, which the
- * merged frame is given again.
+ * nothing the merge would lose: no IP options or extension headers, no
+ * fragment, a length that is the frame's, flags of a plain acknowledgment,
+ * and a TCP checksum the engine found good, which the merged frame is given
+ * again. With @encap, a frame of a flow the switch routed may carry the
+ * uplink's C-tag and PPPoE session (edma_gro_encap()); such a frame is merged
+ * only into a frame list, whose segments keep the headers and checksums the
+ * switch wrote, so the engine's verdict on its checksum is not needed.
  */
 static bool edma_gro_parse(const struct net_device *netdev, u8 *d,
-			   unsigned int len, u32 status, struct edma_tcp *t)
+			   unsigned int len, u32 status, bool encap,
+			   struct edma_tcp *t)
 {
-	unsigned int thoff, thlen;
+	unsigned int thoff, thlen, off = ETH_HLEN;
 	struct tcphdr *th;
+	__be16 type;
 
-	if (!(netdev->features & NETIF_F_RXCSUM) || !edma_rx_l4_ok(status) ||
-	    len < ETH_HLEN + sizeof(struct iphdr) + sizeof(*th))
+	if (len < ETH_HLEN + sizeof(struct iphdr) + sizeof(*th))
 		return false;
 
 	t->eth = (struct ethhdr *)d;
-	if (t->eth->h_proto == htons(ETH_P_IP)) {
-		struct iphdr *iph = (struct iphdr *)(d + ETH_HLEN);
+	t->ph = NULL;
+	type = t->eth->h_proto;
+	if (encap && type != htons(ETH_P_IP) && type != htons(ETH_P_IPV6) &&
+	    !edma_gro_encap(d, len, t, &type, &off))
+		return false;
 
-		if (*(u8 *)iph != 0x45 || iph->protocol != IPPROTO_TCP ||
+	if (!t->ph && (!(netdev->features & NETIF_F_RXCSUM) ||
+		       !edma_rx_l4_ok(status)))
+		return false;
+
+	if (type == htons(ETH_P_IP)) {
+		struct iphdr *iph = (struct iphdr *)(d + off);
+
+		if (len < off + sizeof(*iph) + sizeof(*th) ||
+		    *(u8 *)iph != 0x45 || iph->protocol != IPPROTO_TCP ||
 		    (iph->frag_off & htons(IP_MF | IP_OFFSET)) ||
-		    ETH_HLEN + ntohs(iph->tot_len) != len)
+		    off + ntohs(iph->tot_len) != len)
 			return false;
 		t->ip4 = iph;
 		t->v6 = false;
-		thoff = ETH_HLEN + sizeof(*iph);
-	} else if (t->eth->h_proto == htons(ETH_P_IPV6)) {
-		struct ipv6hdr *ip6h = (struct ipv6hdr *)(d + ETH_HLEN);
+		thoff = off + sizeof(*iph);
+	} else if (type == htons(ETH_P_IPV6)) {
+		struct ipv6hdr *ip6h = (struct ipv6hdr *)(d + off);
 
-		if (len < ETH_HLEN + sizeof(*ip6h) + sizeof(*th) ||
+		if (len < off + sizeof(*ip6h) + sizeof(*th) ||
 		    ip6h->version != 6 || ip6h->nexthdr != IPPROTO_TCP ||
-		    ETH_HLEN + sizeof(*ip6h) + ntohs(ip6h->payload_len) != len)
+		    off + sizeof(*ip6h) + ntohs(ip6h->payload_len) != len)
 			return false;
 		t->ip6 = ip6h;
 		t->v6 = true;
-		thoff = ETH_HLEN + sizeof(*ip6h);
+		thoff = off + sizeof(*ip6h);
 	} else {
 		return false;
 	}
+	t->nhoff = off;
 
 	th = (struct tcphdr *)(d + thoff);
 	thlen = th->doff * 4;
@@ -1086,11 +1141,18 @@ static bool edma_gro_fits(const struct edma_gro *g, const struct edma_tcp *t,
 	const struct edma_tcp *h = &g->t;
 	unsigned int optlen;
 
-	/* the segments of a frame list carry the same flags, as GRO's do */
-	if (g->flist && t->th->psh)
+	/* A forwarded frame list is the stack's own form, whose segments carry
+	 * the same flags (tcp_gro_receive()), as edma_tx_fraglist() expects
+	 * when it makes one TSO frame of it. A routed one goes only to the
+	 * switch driver's upload shaper, which cuts it with skb_segment_list()
+	 * (ppe_shaper_features_check()); that keeps each segment's own TCP
+	 * header, so its last segment may push.
+	 */
+	if (g->flist && !h->ph && t->th->psh)
 		return false;
 
 	if (flow != g->flow || t->v6 != h->v6 || t->hdr_len != h->hdr_len ||
+	    t->nhoff != h->nhoff || !t->ph != !h->ph ||
 	    t->payload > g->mss || ntohl(t->th->seq) != g->next_seq ||
 	    g->head->len + t->payload > g->gso.max_size ||
 	    memcmp(t->eth, h->eth, ETH_HLEN) ||
@@ -1100,6 +1162,13 @@ static bool edma_gro_fits(const struct edma_gro *g, const struct edma_tcp *t,
 
 	optlen = t->hdr_len - ((u8 *)t->th - (u8 *)t->eth) - sizeof(*t->th);
 	if (memcmp(t->th + 1, h->th + 1, optlen))
+		return false;
+
+	/* the same tag and session, the length aside, which is the frame's */
+	if (t->ph &&
+	    (memcmp(t->eth + 1, h->eth + 1, (u8 *)t->ph - (u8 *)(t->eth + 1)) ||
+	     memcmp(t->ph, h->ph, offsetof(struct pppoe_hdr, length)) ||
+	     *(__be16 *)(t->ph + 1) != *(__be16 *)(h->ph + 1)))
 		return false;
 
 	if (t->v6) {
@@ -1145,19 +1214,26 @@ static void edma_gro_complete(struct edma_gro *g)
 	 */
 	if (g->flist) {
 		if (t->v6) {
-			t->ip6->payload_len = htons(skb->len - ETH_HLEN -
+			t->ip6->payload_len = htons(skb->len - t->nhoff -
 						    sizeof(*t->ip6));
 			shinfo->gso_type = SKB_GSO_TCPV6 | SKB_GSO_FRAGLIST;
 		} else {
-			__be16 len = htons(skb->len - ETH_HLEN);
+			__be16 len = htons(skb->len - t->nhoff);
 
 			csum_replace2(&t->ip4->check, t->ip4->tot_len, len);
 			t->ip4->tot_len = len;
 			shinfo->gso_type = SKB_GSO_TCPV4 | SKB_GSO_FRAGLIST;
 		}
-		skb_set_network_header(skb, ETH_HLEN);
+		/* The session's length is the aggregate's until it is cut;
+		 * each segment's is set again where it is sent.
+		 */
+		if (t->ph)
+			t->ph->length = htons(skb->len - ((u8 *)(t->ph + 1) -
+							  skb->data));
+		skb_set_network_header(skb, t->nhoff);
 		skb_set_transport_header(skb, thoff);
-		skb->ip_summed = CHECKSUM_UNNECESSARY;
+		/* the engine did not vouch for an encapsulated frame's sum */
+		skb->ip_summed = t->ph ? CHECKSUM_NONE : CHECKSUM_UNNECESSARY;
 		skb->csum_level = 0;
 		shinfo->gso_size = g->mss;
 		shinfo->gso_segs = g->segs;
@@ -1165,13 +1241,13 @@ static void edma_gro_complete(struct edma_gro *g)
 	}
 
 	if (t->v6) {
-		t->ip6->payload_len = htons(skb->len - ETH_HLEN -
+		t->ip6->payload_len = htons(skb->len - t->nhoff -
 					    sizeof(*t->ip6));
 		t->th->check = ~csum_ipv6_magic(&t->ip6->saddr, &t->ip6->daddr,
 						l4len, IPPROTO_TCP, 0);
 		shinfo->gso_type = SKB_GSO_TCPV6;
 	} else {
-		__be16 len = htons(skb->len - ETH_HLEN);
+		__be16 len = htons(skb->len - t->nhoff);
 
 		csum_replace2(&t->ip4->check, t->ip4->tot_len, len);
 		t->ip4->tot_len = len;
@@ -1182,7 +1258,7 @@ static void edma_gro_complete(struct edma_gro *g)
 			shinfo->gso_type |= SKB_GSO_TCP_FIXEDID;
 	}
 
-	skb_set_network_header(skb, ETH_HLEN);
+	skb_set_network_header(skb, t->nhoff);
 	skb_set_transport_header(skb, thoff);
 	skb->csum_start = (u8 *)t->th - skb->head;
 	skb->csum_offset = offsetof(struct tcphdr, check);
@@ -1245,7 +1321,13 @@ static void edma_gro_joined(struct edma_queue *q, u16 payload, u16 id,
 	g->bytes += bytes;
 	g->next_seq += payload;
 	g->last_id = id;
-	if (push)
+	/* A frame list keeps every segment's header, the pushed one's too,
+	 * and its head's checksum covers the head's own flags. Any other
+	 * aggregate is cut from its head's header, which carries the flag
+	 * as a TSO frame of the stack does: tcp_gso_segment() leaves it on
+	 * the last segment only.
+	 */
+	if (push && !g->flist)
 		g->t.th->psh = 1;
 
 	if (push || payload < g->mss || g->segs >= g->max_segs)
@@ -1271,7 +1353,7 @@ static bool edma_gro_join(struct edma_queue *q, struct sk_buff *skb,
 		 * headers stay in front of its payload, where the network
 		 * header names them for whoever cuts the list.
 		 */
-		skb_set_network_header(skb, ETH_HLEN);
+		skb_set_network_header(skb, t->nhoff);
 		skb_set_transport_header(skb, (u8 *)t->th - skb->data);
 		__skb_pull(skb, hdr_len);
 		if (g->last == g->head)
@@ -1474,6 +1556,11 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 	} else if (!ops->flow_gso ||
 		   !ops->flow_gso(READ_ONCE(priv->sw_ds), skb, flow, &g->gso)) {
 		return false;
+	} else {
+		/* A routed frame with a link header of its own keeps it, and
+		 * its checksum, in a frame list.
+		 */
+		flist = !!t->ph;
 	}
 	if ((g->gso.features & need) != need || g->gso.max_segs < 2)
 		return false;
@@ -1497,6 +1584,33 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 	return true;
 }
 
+/* Whether a frame of @flow from @src_port, at @d for @len bytes, is a TCP
+ * data segment the merge may take, with its headers in @t. A forwarded frame
+ * is received on the switch port it came in on (edma_gro_open(),
+ * edma_rx_slow()), so it is from one of the EDMA ports, and has no tag in
+ * the preheader, which that port's netdev would not see. A routed frame is
+ * sent on by the switch's driver, which takes no tag from the preheader: the
+ * frames of one flow carry the same one. It may come from any port the PPE
+ * numbers, a virtual port too for a flow that entered from one, which the
+ * aggregate keeps for edma_rx_slow().
+ */
+static bool edma_gro_take(const struct net_device *netdev, u8 *d,
+			  unsigned int len,
+			  const struct edma_rx_preheader *rxph, u32 status,
+			  u32 src_port, u32 flow, struct edma_tcp *t)
+{
+	bool fwd = flow & EDMA_GRO_FWD;
+
+	if (fwd && (src_port >= EDMA_PORTS ||
+		    (rxph->rx_pre2 & cpu_to_le32(EDMA_RXPH_CTAG_FLAG))))
+		return false;
+	if (src_port >= EDMA_PPE_PORTS)
+		return false;
+
+	return edma_gro_parse(netdev, d, len, status, !fwd, t) &&
+	       !(fwd && is_multicast_ether_addr(t->eth->h_dest));
+}
+
 /* A frame the switch routed on a flow, or forwarded from a port as @flow
  * EDMA_GRO_FWD with the port says: merged into the aggregate the poll holds
  * when it is the next segment of it, else the aggregate is sent and the
@@ -1516,10 +1630,8 @@ static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
 	struct edma_tcp t;
 	bool fixed = false, ok;
 
-	ok = src_port < EDMA_PORTS &&
-	     !(rxph->rx_pre2 & cpu_to_le32(EDMA_RXPH_CTAG_FLAG)) &&
-	     edma_gro_parse(netdev, skb->data, skb_headlen(skb), status, &t) &&
-	     !((flow & EDMA_GRO_FWD) && is_multicast_ether_addr(t.eth->h_dest));
+	ok = edma_gro_take(netdev, skb->data, skb_headlen(skb), rxph, status,
+			   src_port, flow, &t);
 
 	if (g->head) {
 		if (ok && edma_gro_fits(g, &t, flow, &fixed) &&
@@ -1528,6 +1640,7 @@ static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
 		edma_gro_flush(q);
 	}
 
+	/* a pushed segment ends its run, so it starts none */
 	if (ok && !t.th->psh && q->gro_skip != flow + 1) {
 		if (edma_gro_open(q, skb, rxph, status, src_port, pkt_len,
 				  flow, &t))
@@ -1559,10 +1672,8 @@ static bool edma_gro_rx_buf(struct edma_queue *q, struct page *page,
 	struct edma_tcp t;
 	bool fixed = false;
 
-	if (src_port < EDMA_PORTS &&
-	    !(rxph->rx_pre2 & cpu_to_le32(EDMA_RXPH_CTAG_FLAG)) &&
-	    edma_gro_parse(netdev, frame, pkt_len, status, &t) &&
-	    !((flow & EDMA_GRO_FWD) && is_multicast_ether_addr(t.eth->h_dest)) &&
+	if (edma_gro_take(netdev, frame, pkt_len, rxph, status, src_port,
+			  flow, &t) &&
 	    edma_gro_fits(&q->gro, &t, flow, &fixed) &&
 	    edma_gro_join_buf(q, page, &t, pkt_len, fixed))
 		return true;

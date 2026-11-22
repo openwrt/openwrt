@@ -286,6 +286,10 @@
 #define EDMA_DST_PORT_ID_MASK			0x1f
 #define EDMA_SRC_PORT_MASK			0x0fff
 #define EDMA_PORTS				8
+/* The ports the PPE numbers, as a preheader names a source: its physical
+ * ports below EDMA_PORTS and its virtual ports, from 64 up.
+ */
+#define EDMA_PPE_PORTS				256
 #define EDMA_PREHDR_DSTINFO_PORTID_IND		0x20
 #define EDMA_RXPH_SRC_INFO_TYPE_GET(rxph)	(((rxph)->src_info >> 8) & 0xf0)
 
@@ -338,6 +342,7 @@ struct edma_rx_preheader {
  */
 struct edma_tcp {
 	struct ethhdr *eth;
+	struct pppoe_hdr *ph;
 	union {
 		struct iphdr *ip4;
 		struct ipv6hdr *ip6;
@@ -345,6 +350,7 @@ struct edma_tcp {
 	struct tcphdr *th;
 	u16 hdr_len;
 	u16 payload;
+	u16 nhoff;
 	bool v6;
 };
 
@@ -374,7 +380,7 @@ struct edma_gro {
 	u16 mss;
 	u16 segs;
 	u16 max_segs;
-	u8 src_port;
+	u16 src_port;
 	bool fixedid;
 	bool flist;
 };
