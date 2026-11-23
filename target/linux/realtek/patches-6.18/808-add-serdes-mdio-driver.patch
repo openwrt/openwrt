@@ -21,14 +21,15 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  obj-$(CONFIG_MDIO_THUNDER)		+= mdio-thunder.o
 --- a/drivers/net/mdio/Kconfig
 +++ b/drivers/net/mdio/Kconfig
-@@ -209,6 +209,13 @@ config MDIO_REALTEK_OTTO_AUX
+@@ -209,6 +209,14 @@ config MDIO_REALTEK_OTTO_AUX
  	  This driver supports the auxilairy MDIO bus on RTL838x SoCs. This bus
  	  is typically used to attach RTL8231 GPIO extenders.
  
 +config MDIO_REALTEK_OTTO_SERDES
 +        tristate "Realtek Otto MDIO SerDes interface support"
 +        default MACH_REALTEK_RTL
-+        depends on MACH_REALTEK_RTL || COMPILE_TEST
++        depends on MACH_REALTEK_RTL || ARCH_REALTEK || COMPILE_TEST
++        depends on MFD_SYSCON
 +        help
 +          This driver provides MDIO access to the RTL83xx/RTL93xx SerDes.
 +
