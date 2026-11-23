@@ -16,3 +16,11 @@ define Device/Default
   DEVICE_DTS_LOADADDR := 0x18f00000
   IMAGES :=
 endef
+
+define Device/unipoe_pm228tvxm-4x-da-v2
+  SOC := rtl9335
+  DEVICE_VENDOR := UNIPOE
+  DEVICE_MODEL := PM228TVXM-4X-DA-V2
+  DEVICE_DTS := rtl9335_unipoe_pm228tvxm-4x-da-v2
+endef
+TARGET_DEVICES += unipoe_pm228tvxm-4x-da-v2
