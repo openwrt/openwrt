@@ -754,6 +754,12 @@
 			"description": "Specifies the maximum desired transmission power in dBm. The actual txpower used depends on regulatory requirements",
 			"type": "number"
 		},
+		"txq_memory_limit": {
+			"description": "Memory limit of the TX queues of the wiphy in bytes. Unset or 0 derives it from the PHY modes of the radios and the system RAM, and never lowers the limit that the driver set. On a wiphy with several radios, the highest value of its radios applies",
+			"type": "number",
+			"minimum": 0,
+			"maximum": 4294967295
+		},
 		"type": {
 			"description": "Device type (only mac80211 supported)",
 			"type": "string"

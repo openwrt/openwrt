@@ -8,6 +8,7 @@ import * as supplicant from 'wifi.supplicant';
 import * as hostapd from 'wifi.hostapd';
 import * as netifd from 'wifi.netifd';
 import * as iface from 'wifi.iface';
+import * as txq from 'wifi.txq';
 import { find_phy } from 'wifi.utils';
 import * as nl80211 from 'nl80211';
 import * as fs from 'fs';
@@ -112,6 +113,8 @@ function setup_phy(phy, config, data) {
 		system(`iw phy ${phy} set frag ${config.frag}`);
 	if (config.rts)
 		system(`iw phy ${phy} set rts ${config.rts}`);
+
+	txq.setup(phy, config);
 }
 
 function iw_htmode(config) {
@@ -328,6 +331,7 @@ function teardown() {
 	log(`Tearing down ${data.data.phy}`);
 
 	reset_config(data.data.phy, data.data.radio);
+	txq.teardown(data.data.phy, data.data.radio);
 
 	return 0;
 }
