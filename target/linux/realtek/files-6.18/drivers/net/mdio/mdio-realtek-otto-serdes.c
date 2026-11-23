@@ -63,16 +63,21 @@ struct rtsds_config {
 	int (*write)(struct rtsds_ctrl *ctrl, int sds, int page, int regnum, u16 value);
 };
 
+/* VEND1 addresses SerDes 0-31, VEND2 addresses 32-63, subject to variant bounds. */
 static bool rtsds_mmd_to_sds(struct rtsds_ctrl *ctrl, int addr, int devad, int mmd_regnum,
-			     int *sds_page, int *sds_regnum)
+			     int *sds, int *sds_page, int *sds_regnum)
 {
+	if (addr < 0 || addr >= PHY_MAX_ADDR ||
+	    (devad != MDIO_MMD_VEND1 && devad != MDIO_MMD_VEND2))
+		return false;
+
+	*sds = addr + (devad == MDIO_MMD_VEND2 ? PHY_MAX_ADDR : 0);
 	*sds_page = FIELD_GET(RTSDS_MMD_PAGE_MASK, mmd_regnum);
 	*sds_regnum = FIELD_GET(RTSDS_MMD_REG_MASK, mmd_regnum);
 
-	return !(addr < 0 || addr >= ctrl->cfg->sds_cnt ||
-		 *sds_page < 0 || *sds_page >= ctrl->cfg->page_cnt ||
-		 *sds_regnum < 0 || *sds_regnum >= RTSDS_REG_CNT ||
-		 devad != MDIO_MMD_VEND1);
+	return *sds < ctrl->cfg->sds_cnt &&
+	       *sds_page < ctrl->cfg->page_cnt &&
+	       *sds_regnum < RTSDS_REG_CNT;
 }
 
 #ifdef CONFIG_DEBUG_FS
@@ -123,6 +128,8 @@ static int rtsds_dbg_registers_show(struct seq_file *seqf, void *unused)
 	struct rtsds_ctrl *ctrl = dbg_info->ctrl;
 	struct mii_bus *bus = ctrl->bus;
 	int sds = dbg_info->sds;
+	int devad = MDIO_MMD_VEND1 + sds / PHY_MAX_ADDR;
+	int addr = sds % PHY_MAX_ADDR;
 	int regnum, page = 0;
 	int subpage;
 
@@ -142,7 +149,7 @@ static int rtsds_dbg_registers_show(struct seq_file *seqf, void *unused)
 
 		for (regnum = 0; regnum < RTSDS_REG_CNT; regnum++)
 			seq_printf(seqf, "%04X ",
-				   mdiobus_c45_read(bus, sds, MDIO_MMD_VEND1,
+				   mdiobus_c45_read(bus, addr, devad,
 						    rtsds_sds_to_mmd(page, regnum)));
 		seq_puts(seqf, "\n");
 	} while (++page < ctrl->cfg->page_cnt);
@@ -481,23 +488,23 @@ static int rtsds_960x_write(struct rtsds_ctrl *ctrl, int sds, int page, int regn
 static int rtsds_read(struct mii_bus *bus, int addr, int devad, int regnum)
 {
 	struct rtsds_ctrl *ctrl = bus->priv;
-	int sds_page, sds_regnum;
+	int sds, sds_page, sds_regnum;
 
-	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds_page, &sds_regnum))
+	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds, &sds_page, &sds_regnum))
 		return -EINVAL;
 
-	return ctrl->cfg->read(ctrl, addr, sds_page, sds_regnum);
+	return ctrl->cfg->read(ctrl, sds, sds_page, sds_regnum);
 }
 
 static int rtsds_write(struct mii_bus *bus, int addr, int devad, int regnum, u16 value)
 {
 	struct rtsds_ctrl *ctrl = bus->priv;
-	int sds_page, sds_regnum;
+	int sds, sds_page, sds_regnum;
 
-	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds_page, &sds_regnum))
+	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds, &sds_page, &sds_regnum))
 		return -EINVAL;
 
-	return ctrl->cfg->write(ctrl, addr, sds_page, sds_regnum, value);
+	return ctrl->cfg->write(ctrl, sds, sds_page, sds_regnum, value);
 }
 
 static int rtsds_probe(struct platform_device *pdev)
