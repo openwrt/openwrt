@@ -79,4 +79,11 @@
 			clock-frequency = <100000000>;
 		};
 	};
+
+	switch@2000000 {
+		compatible = "syscon", "simple-mfd";
+		reg = <0 0x02000000 0 0x00300000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+	};
 };
