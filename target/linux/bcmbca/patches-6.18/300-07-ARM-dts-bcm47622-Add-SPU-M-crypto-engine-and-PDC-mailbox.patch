@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Mon, 23 Nov 2026 15:44:13 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add SPU-M crypto engine and PDC mailbox
+
+The BCM47622 integrates an SPU-M symmetric crypto offload engine and
+the iProc PDC DMA mailbox that feeds it, matching the existing
+brcm,spum-crypto and brcm,iproc-pdc-mbox bindings.
+
+Add both nodes to the BCM47622 DTSI file.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -109,6 +109,28 @@
+ 		method = "smc";
+ 	};
+ 
++	bus@80000000 {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges = <0 0x80000000 0x1000000>;
++
++		pdc: mailbox@1c000 {
++			compatible = "brcm,iproc-pdc-mbox";
++			reg = <0x1c000 0x448>;
++			interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>;
++			#mbox-cells = <1>;
++			brcm,rx-status-len = <32>;
++			brcm,use-bcm-hdr;
++		};
++
++		crypto@1d000 {
++			compatible = "brcm,spum-crypto";
++			reg = <0x1d000 0x64>;
++			mboxes = <&pdc 0>;
++		};
++	};
++
+ 	axi@81000000 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;
