@@ -58,6 +58,7 @@ platform_do_upgrade_t40() {
 	local fit_img
 	local has_rootfs
 	local has_kernel
+	local kernel_name="${2:-kernel_T20_T40_prod.itb}"
 
 	if [ "$(identify_magic_long "$(get_magic_long "$tar_file" cat)")" = "gzip" ]; then
 		tar_opt="z"
@@ -104,11 +105,11 @@ platform_do_upgrade_t40() {
 		echo "Unable to mount T40 boot partition"
 		return 1
 	}
-	cp -f "$fit_img" /mnt/kernel_T20_T40_prod.itb.new || {
+	cp -f "$fit_img" "/mnt/$kernel_name.new" || {
 		umount /mnt
 		return 1
 	}
-	mv -f /mnt/kernel_T20_T40_prod.itb.new /mnt/kernel_T20_T40_prod.itb || {
+	mv -f "/mnt/$kernel_name.new" "/mnt/$kernel_name" || {
 		umount /mnt
 		return 1
 	}
