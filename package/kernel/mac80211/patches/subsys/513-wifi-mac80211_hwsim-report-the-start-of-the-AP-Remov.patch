@@ -8,7 +8,8 @@ ieee80211_ap_removal_timer_started() where a Beacon frame anchors its
 removal TBTT. mac80211_hwsim puts the count of the template on air. One
 Beacon frame can anchor the removals of several links, the removed link
 and partners that send no Beacon frames, so each of them gets its
-report.
+report. Each report also gives the next TBTT of every link with a beacon
+interval.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -54,24 +55,53 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  	}
  
-@@ -3468,12 +3474,32 @@ static bool mac80211_hwsim_ap_removal_tb
+@@ -3468,12 +3474,61 @@ static bool mac80211_hwsim_ap_removal_tb
  	return send;
  }
  
++static void
++hwsim_ap_removal_link_tbtts(struct mac80211_hwsim_data *data,
++			    struct ieee80211_vif *vif, u64 *tbtt)
++{
++	u64 now = mac80211_hwsim_get_tsf(data->hw, NULL);
++	unsigned int i;
++
++	for (i = 0; i < IEEE80211_MLD_MAX_NUM_LINKS; i++) {
++		u32 bcn_int = data->link_data[i].beacon_int;
++		u64 tsf = now;
++		u32 rem;
++
++		if (!(vif->active_links & BIT(i)) || !bcn_int)
++			continue;
++
++		rem = do_div(tsf, bcn_int);
++		tsf = now + bcn_int - rem;
++		tbtt[i] = ktime_to_ns(mac80211_hwsim_tsf_to_boottime(data, tsf));
++	}
++}
++
 +static void
 +hwsim_ap_removal_started(struct mac80211_hwsim_data *data,
 +			 struct ieee80211_vif *vif,
 +			 struct cfg80211_ap_removal_timer_event *start)
 +{
++	u64 tbtt[IEEE80211_MLD_MAX_NUM_LINKS] = {};
++	bool tbtt_known = false;
 +	unsigned int i;
 +
 +	for (i = 0; i < IEEE80211_MLD_MAX_NUM_LINKS; i++) {
 +		if (!start[i].count)
 +			continue;
 +
++		if (!tbtt_known) {
++			hwsim_ap_removal_link_tbtts(data, vif, tbtt);
++			tbtt_known = true;
++		}
++
 +		start[i].tbtt_boottime =
 +			ktime_to_ns(mac80211_hwsim_tsf_to_boottime(data,
 +								   start[i].tsf));
++		start[i].link_tbtt_boottime = tbtt;
 +		ieee80211_ap_removal_timer_started(vif, &start[i], GFP_ATOMIC);
 +	}
 +}
@@ -87,7 +117,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
  	unsigned int link_id = link_conf->link_id;
  	struct ieee80211_tx_info *info;
-@@ -3481,7 +3507,8 @@ static void __mac80211_hwsim_beacon_tx(s
+@@ -3481,7 +3536,8 @@ static void __mac80211_hwsim_beacon_tx(s
  	bool send;
  
  	send = mac80211_hwsim_ap_removal_tbtt(data, vif, link_id, tbtt, skb,

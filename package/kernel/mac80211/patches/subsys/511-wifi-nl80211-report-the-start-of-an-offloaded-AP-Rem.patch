@@ -17,11 +17,16 @@ that TBTT where the driver knows it, since user space cannot read the
 TSF. It can be sent from any context, like the events of an advertised
 TID-to-link mapping.
 
+The links of an AP MLD need not share their TBTTs, and the other links
+carry the element of the removal until their own last TBTT before the
+removal. So the event also carries the CLOCK_BOOTTIME of the next TBTT
+of each other link where the driver knows it.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11144,6 +11144,41 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11144,6 +11144,46 @@ cfg80211_6ghz_power_type(u8 control, u32
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
  
  /**
@@ -35,12 +40,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * @tsf: TSF of the link at the TBTT of its removal
 + * @tbtt_boottime: CLOCK_BOOTTIME in ns of the TBTT of the removal, 0 if not
 + *	known
++ * @link_tbtt_boottime: CLOCK_BOOTTIME in ns of the next TBTT of each link of
++ *	the AP MLD, indexed by link ID, 0 for a link whose TBTT is not known;
++ *	%NULL if the driver knows none
 + */
 +struct cfg80211_ap_removal_timer_event {
 +	unsigned int link_id;
 +	u16 count;
 +	u64 tsf;
 +	u64 tbtt_boottime;
++	const u64 *link_tbtt_boottime;
 +};
 +
 +/**
@@ -52,8 +61,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * A driver with %NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD calls this
 + * once for each removed link when it starts to count the AP Removal Timer
 + * that a beacon of the AP MLD announces, with the count and the TBTT that
-+ * it applies. These can differ from the count of the beacon. This function
-+ * can be called from any context.
++ * it applies, and where it knows them, the next TBTT of the other links.
++ * The count can differ from the count of the beacon. This function can be
++ * called from any context.
 + */
 +void cfg80211_ap_removal_timer_started(struct net_device *dev,
 +				       const struct cfg80211_ap_removal_timer_event *event,
@@ -65,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @link_id: link ID of the AP link, 0 for an AP that is not an AP MLD
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1617,6 +1617,15 @@
+@@ -1617,6 +1617,18 @@
   *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
   *	the status code in %NL80211_ATTR_STATUS_CODE.
   *
@@ -76,12 +86,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	%NL80211_ATTR_AP_REMOVAL_COUNT, %NL80211_ATTR_AP_REMOVAL_TSF and, if the
 + *	driver knows it, %NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME. The count is
 + *	the one the device puts on air, which can differ from the count of the
-+ *	beacon that announced the removal.
++ *	beacon that announced the removal. %NL80211_ATTR_MLO_LINKS holds
++ *	%NL80211_ATTR_AP_REMOVAL_LINK_TBTT of each other link whose TBTT the
++ *	driver knows, so that user space can time a change of the beacon of
++ *	such a link to its last TBTT before the removal.
 + *
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1914,6 +1923,8 @@ enum nl80211_commands {
+@@ -1914,6 +1926,8 @@ enum nl80211_commands {
  	NL80211_CMD_SET_SCS,
  	NL80211_CMD_SET_MSCS,
  
@@ -90,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3435,6 +3446,15 @@ enum nl80211_commands {
+@@ -3435,6 +3449,19 @@ enum nl80211_commands {
   * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
   *	attributes. Used with %NL80211_CMD_SET_MSCS.
   *
@@ -102,22 +115,27 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	%NL80211_ATTR_MLO_LINK_ID at the TBTT of its removal.
 + * @NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME: u64 time of the TBTT of the removal
 + *	of the link of %NL80211_ATTR_MLO_LINK_ID, in ns of %CLOCK_BOOTTIME.
++ * @NL80211_ATTR_AP_REMOVAL_LINK_TBTT: u64 time of the next TBTT of another
++ *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
++ *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
++ *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
 + *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4052,6 +4072,10 @@ enum nl80211_attrs {
+@@ -4052,6 +4079,11 @@ enum nl80211_attrs {
  	NL80211_ATTR_SCS_DESCRIPTORS,
  	NL80211_ATTR_MSCS_DESCRIPTOR,
  
 +	NL80211_ATTR_AP_REMOVAL_COUNT,
 +	NL80211_ATTR_AP_REMOVAL_TSF,
 +	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
++	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
 +
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7514,14 +7538,15 @@ enum nl80211_feature_flags {
+@@ -7514,14 +7546,15 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
   *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
@@ -143,20 +161,55 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -1141,6 +1141,9 @@ static const struct nla_policy nl80211_p
+@@ -1141,6 +1141,10 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_NESTED_ARRAY(nl80211_scs_desc_policy),
  	[NL80211_ATTR_MSCS_DESCRIPTOR] =
  		NLA_POLICY_NESTED(nl80211_mscs_desc_policy),
 +	[NL80211_ATTR_AP_REMOVAL_COUNT] = { .type = NLA_U16 },
 +	[NL80211_ATTR_AP_REMOVAL_TSF] = { .type = NLA_U64 },
 +	[NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME] = { .type = NLA_U64 },
++	[NL80211_ATTR_AP_REMOVAL_LINK_TBTT] = { .type = NLA_U64 },
  };
  
  /* policy for the key attributes */
-@@ -22116,6 +22119,59 @@ void cfg80211_links_removed(struct net_d
+@@ -22116,6 +22120,96 @@ void cfg80211_links_removed(struct net_d
  }
  EXPORT_SYMBOL(cfg80211_links_removed);
  
++static int
++nl80211_put_link_tbtts(struct sk_buff *msg, struct wireless_dev *wdev,
++		       const struct cfg80211_ap_removal_timer_event *event)
++{
++	struct nlattr *links, *link;
++	unsigned int link_id;
++
++	if (!event->link_tbtt_boottime)
++		return 0;
++
++	links = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++	if (!links)
++		return -ENOBUFS;
++
++	for_each_valid_link(wdev, link_id) {
++		u64 tbtt = event->link_tbtt_boottime[link_id];
++
++		if (link_id == event->link_id || !tbtt)
++			continue;
++
++		link = nla_nest_start(msg, link_id + 1);
++		if (!link ||
++		    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link_id) ||
++		    nla_put_u64_64bit(msg, NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
++				      tbtt, NL80211_ATTR_PAD))
++			return -ENOBUFS;
++
++		nla_nest_end(msg, link);
++	}
++
++	nla_nest_end(msg, links);
++	return 0;
++}
++
 +void cfg80211_ap_removal_timer_started(struct net_device *dev,
 +				       const struct cfg80211_ap_removal_timer_event *event,
 +				       gfp_t gfp)
@@ -197,6 +250,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (event->tbtt_boottime &&
 +	    nla_put_u64_64bit(msg, NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
 +			      event->tbtt_boottime, NL80211_ATTR_PAD))
++		goto nla_put_failure;
++
++	if (nl80211_put_link_tbtts(msg, wdev, event))
 +		goto nla_put_failure;
 +
 +	genlmsg_end(msg, hdr);
