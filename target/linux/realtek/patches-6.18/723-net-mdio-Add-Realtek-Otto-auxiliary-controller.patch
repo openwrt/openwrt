@@ -3,37 +3,43 @@ From: Sander Vanheule <sander@svanheule.net>
 Date: Fri, 27 Dec 2024 14:55:31 +0100
 Subject: [PATCH] net: mdio: Add Realtek Otto auxiliary controller
 
-SoCs in Realtek's Otto platform such as the RTL8380, RTL8391, and
-RTL9302 have a simple auxiliary MDIO controller that is commonly used to
-manage RTL8231 GPIO expanders on switch devices.
+Realtek switch SoCs provide an auxiliary MDIO controller commonly used to
+manage RTL8231 GPIO expanders. Add a driver for RTL838x, RTL839x, RTL930x,
+RTL931x and RTL9330, available on both MIPS and ARM64 Realtek platforms.
 
-Add a new MDIO controller driver supporting the RTL838x (maple), RTL839x
-(cypress), and RTL930x (longan) SoCs.
+RTL9330 exposes two buses through a shared indirect command register.
+Register each bus from its own DT child node and serialize complete
+transactions with a controller-wide mutex. Save and clear the selected
+bus's continuous-access mode around each transaction, restoring it on
+success and failure without changing unrelated global-control fields.
+Keep the original transaction error if mode restoration also fails.
+Existing single-bus variants do not touch these RTL9330-specific fields.
 
 Signed-off-by: Sander Vanheule <sander@svanheule.net>
+Co-developed-by: Jonas Jelonek <jonas@jonasjelonek.de>
+Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 ---
- drivers/net/mdio/Kconfig                 |  11 ++
+ drivers/net/mdio/Kconfig                 |  10 ++
  drivers/net/mdio/Makefile                |   1 +
- drivers/net/mdio/mdio-realtek-otto-aux.c | 191 +++++++++++++++++++++++
- 3 files changed, 203 insertions(+)
+ drivers/net/mdio/mdio-realtek-otto-aux.c | 305 +++++++++++++++++++++++++
+ 3 files changed, 316 insertions(+)
  create mode 100644 drivers/net/mdio/mdio-realtek-otto-aux.c
 
 --- a/drivers/net/mdio/Kconfig
 +++ b/drivers/net/mdio/Kconfig
-@@ -192,6 +192,17 @@ config MDIO_REGMAP
+@@ -192,6 +192,16 @@ config MDIO_REGMAP
  	  regmap. Users willing to use this driver must explicitly select
  	  REGMAP.
  
 +config MDIO_REALTEK_OTTO_AUX
 +	tristate "Realtek Otto auxiliary MDIO interface support"
 +	default MACH_REALTEK_RTL
-+	depends on MACH_REALTEK_RTL
++	depends on MACH_REALTEK_RTL || ARCH_REALTEK
 +	depends on MFD_SYSCON
-+	select MDIO_DEVRES
 +	help
 +	  This driver supports the auxiliary MDIO interface on RTL838x, RTL839x,
-+	  RTL930x and RTL931x SoCs. It is typically used to attach RTL8231 GPIO
-+	  expanders.
++	  RTL930x, RTL931x and RTL933x SoCs. It is typically used to attach RTL8231
++	  GPIO expanders.
 +
  config MDIO_THUNDER
  	tristate "ThunderX SOCs MDIO buses"
@@ -50,12 +56,13 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
  obj-$(CONFIG_MDIO_THUNDER)		+= mdio-thunder.o
 --- /dev/null
 +++ b/drivers/net/mdio/mdio-realtek-otto-aux.c
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,305 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include <linux/mfd/core.h>
 +#include <linux/mfd/syscon.h>
 +#include <linux/module.h>
++#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/of_mdio.h>
 +#include <linux/mod_devicetable.h>
@@ -67,12 +74,19 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +#define RTL8390_EXT_GPIO_INDIRECT_ACCESS	0x0224
 +#define RTL9300_EXT_GPIO_INDIRECT_ACCESS	0xC620
 +#define RTL9310_EXT_GPIO_INDIRECT_ACCESS	0x07F4
++#define RTL9330_EXT_GPIO_INDIRECT_ACCESS	0x063c
 +
 +#define RTL83XX_AUX_MDIO_DATA_OFFSET		16
 +#define RTL83XX_AUX_MDIO_RCMD_FAIL		0
 +
 +#define RTL93XX_AUX_MDIO_DATA_OFFSET		12
 +#define RTL93XX_AUX_MDIO_RCMD_FAIL		BIT(28)
++
++#define RTL9330_EXT_GPIO_GLB_CTRL			0x0600
++#define RTL9330_AUX_MDIO_BUS_SEL			BIT(29)
++#define RTL9330_AUX_MDIO_MODE_A			GENMASK(5, 4)
++#define RTL9330_AUX_MDIO_MODE_B			GENMASK(7, 6)
++#define REALTEK_AUX_MDIO_MAX_BUSES		2
 +
 +#define REALTEK_AUX_MDIO_REG			GENMASK(11, 7)
 +#define REALTEK_AUX_MDIO_PHY_ADDR		GENMASK(6, 2)
@@ -85,6 +99,10 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	unsigned int data_offset;
 +	unsigned int rcmd_fail_mask;
 +	unsigned int timeout_us;
++	unsigned int bus_sel_mask;
++	unsigned int access_mode_reg;
++	unsigned int access_mode_mask[REALTEK_AUX_MDIO_MAX_BUSES];
++	u8 num_buses;
 +};
 +
 +static const struct realtek_aux_mdio_info info_rtl838x = {
@@ -92,6 +110,7 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	.data_offset = RTL83XX_AUX_MDIO_DATA_OFFSET,
 +	.rcmd_fail_mask = RTL83XX_AUX_MDIO_RCMD_FAIL,
 +	.timeout_us = 1700,
++	.num_buses = 1,
 +};
 +
 +static const struct realtek_aux_mdio_info info_rtl839x = {
@@ -99,6 +118,7 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	.data_offset = RTL83XX_AUX_MDIO_DATA_OFFSET,
 +	.rcmd_fail_mask = RTL83XX_AUX_MDIO_RCMD_FAIL,
 +	.timeout_us = 4120,
++	.num_buses = 1,
 +};
 +
 +static const struct realtek_aux_mdio_info info_rtl930x = {
@@ -106,6 +126,7 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	.data_offset = RTL93XX_AUX_MDIO_DATA_OFFSET,
 +	.rcmd_fail_mask = RTL93XX_AUX_MDIO_RCMD_FAIL,
 +	.timeout_us = 19000,
++	.num_buses = 1,
 +};
 +
 +static const struct realtek_aux_mdio_info info_rtl931x = {
@@ -113,23 +134,56 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	.data_offset = RTL93XX_AUX_MDIO_DATA_OFFSET,
 +	.rcmd_fail_mask = RTL93XX_AUX_MDIO_RCMD_FAIL,
 +	.timeout_us = 19000,
++	.num_buses = 1,
++};
++
++static const struct realtek_aux_mdio_info info_rtl9330 = {
++	.cmd_reg = RTL9330_EXT_GPIO_INDIRECT_ACCESS,
++	.data_offset = RTL93XX_AUX_MDIO_DATA_OFFSET,
++	.rcmd_fail_mask = RTL93XX_AUX_MDIO_RCMD_FAIL,
++	.timeout_us = 19000,
++	.bus_sel_mask = RTL9330_AUX_MDIO_BUS_SEL,
++	.access_mode_reg = RTL9330_EXT_GPIO_GLB_CTRL,
++	.access_mode_mask = { RTL9330_AUX_MDIO_MODE_A, RTL9330_AUX_MDIO_MODE_B },
++	.num_buses = 2,
 +};
 +
 +struct realtek_aux_mdio_ctrl {
 +	struct device *dev;
 +	struct regmap *map;
 +	const struct realtek_aux_mdio_info *info;
++	/* Both ports share one indirect command and result register. */
++	struct mutex lock;
 +};
 +
-+#define mii_bus_to_ctrl(bus)	((struct realtek_aux_mdio_ctrl *) bus->priv)
++struct realtek_aux_mdio_port {
++	struct realtek_aux_mdio_ctrl *ctrl;
++	u8 index;
++};
 +
-+static int realtek_aux_mdio_cmd(struct realtek_aux_mdio_ctrl *ctrl, int addr, int regnum,
-+		u32 rw_bit, u16 *data)
++static int realtek_aux_mdio_cmd(struct realtek_aux_mdio_port *port, int addr, int regnum,
++				u32 rw_bit, u16 *data)
 +{
-+	unsigned int cmd;
-+	int err;
++	struct realtek_aux_mdio_ctrl *ctrl = port->ctrl;
++	unsigned int mode_mask = ctrl->info->access_mode_mask[port->index];
++	unsigned int saved_mode = 0, cmd;
++	int err, restore_err;
++
++	mutex_lock(&ctrl->lock);
++	if (mode_mask) {
++		err = regmap_read(ctrl->map, ctrl->info->access_mode_reg, &saved_mode);
++		if (err)
++			goto out_unlock;
++		saved_mode &= mode_mask;
++
++		/* Suspend continuous GPIO access on the selected port, as in the SDK. */
++		err = regmap_update_bits(ctrl->map, ctrl->info->access_mode_reg, mode_mask, 0);
++		if (err)
++			goto out_restore;
++	}
 +
 +	cmd = rw_bit | REALTEK_AUX_MDIO_EXEC;
++	cmd |= port->index ? ctrl->info->bus_sel_mask : 0;
 +	cmd |= FIELD_PREP(REALTEK_AUX_MDIO_PHY_ADDR, addr);
 +	cmd |= FIELD_PREP(REALTEK_AUX_MDIO_REG, regnum);
 +
@@ -138,7 +192,7 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +
 +	err = regmap_write(ctrl->map, ctrl->info->cmd_reg, cmd);
 +	if (err)
-+		return err;
++		goto out_restore;
 +
 +	/*
 +	 * Use busy-wait polling to avoid scheduler wakeup latency between reads.
@@ -147,25 +201,40 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	err = regmap_read_poll_timeout_atomic(ctrl->map, ctrl->info->cmd_reg, cmd,
 +			!(cmd & REALTEK_AUX_MDIO_EXEC), 3, ctrl->info->timeout_us);
 +	if (err)
-+		return err;
++		goto out_restore;
 +
 +	if (rw_bit == REALTEK_AUX_MDIO_READ) {
-+		if (cmd & ctrl->info->rcmd_fail_mask)
-+			return -EIO;
++		if (cmd & ctrl->info->rcmd_fail_mask) {
++			err = -EIO;
++			goto out_restore;
++		}
 +
 +		*data = (cmd >> ctrl->info->data_offset) & GENMASK(15, 0);
 +	}
 +
-+	return 0;
++out_restore:
++	if (mode_mask) {
++		restore_err = regmap_update_bits(ctrl->map, ctrl->info->access_mode_reg,
++						 mode_mask, saved_mode);
++		if (restore_err) {
++			dev_err_ratelimited(ctrl->dev, "Failed to restore bus %u access mode: %d\n",
++					    port->index, restore_err);
++			if (!err)
++				err = restore_err;
++		}
++	}
++out_unlock:
++	mutex_unlock(&ctrl->lock);
++	return err;
 +}
 +
 +static int realtek_aux_mdio_read(struct mii_bus *bus, int addr, int regnum)
 +{
-+	struct realtek_aux_mdio_ctrl *ctrl = mii_bus_to_ctrl(bus);
++	struct realtek_aux_mdio_port *port = bus->priv;
 +	u16 data;
 +	int err;
 +
-+	err = realtek_aux_mdio_cmd(ctrl, addr, regnum, REALTEK_AUX_MDIO_READ, &data);
++	err = realtek_aux_mdio_cmd(port, addr, regnum, REALTEK_AUX_MDIO_READ, &data);
 +
 +	if (err)
 +		return err;
@@ -175,30 +244,30 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +
 +static int realtek_aux_mdio_write(struct mii_bus *bus, int addr, int regnum, u16 val)
 +{
-+	struct realtek_aux_mdio_ctrl *ctrl = mii_bus_to_ctrl(bus);
++	struct realtek_aux_mdio_port *port = bus->priv;
 +
-+	return realtek_aux_mdio_cmd(ctrl, addr, regnum, REALTEK_AUX_MDIO_WRITE, &val);
++	return realtek_aux_mdio_cmd(port, addr, regnum, REALTEK_AUX_MDIO_WRITE, &val);
 +}
 +
-+static int realtek_aux_mdio_probe(struct platform_device *pdev)
++static int realtek_aux_mdio_register_bus(struct realtek_aux_mdio_ctrl *ctrl,
++					 struct device_node *np, u8 index)
 +{
-+	struct device_node *np = pdev->dev.of_node;
-+	struct realtek_aux_mdio_ctrl *ctrl;
++	struct realtek_aux_mdio_port *port;
 +	struct mii_bus *bus;
 +
-+	bus = devm_mdiobus_alloc_size(&pdev->dev, sizeof(*ctrl));
++	bus = devm_mdiobus_alloc_size(ctrl->dev, sizeof(*port));
 +	if (!bus)
 +		return -ENOMEM;
 +
-+	ctrl = bus->priv;
-+	ctrl->dev = &pdev->dev;
-+	ctrl->info = (const struct realtek_aux_mdio_info *) device_get_match_data(ctrl->dev);
-+	ctrl->map = syscon_node_to_regmap(np->parent);
-+	if (IS_ERR(ctrl->map))
-+		return PTR_ERR(ctrl->map);
++	port = bus->priv;
++	port->ctrl = ctrl;
++	port->index = index;
 +
 +	bus->name = "Realtek auxiliary MDIO bus";
-+	snprintf(bus->id, MII_BUS_ID_SIZE, "realtek-aux-mdio") ;
++	if (ctrl->info->num_buses > 1)
++		snprintf(bus->id, MII_BUS_ID_SIZE, "%s-%u", dev_name(ctrl->dev), index);
++	else
++		snprintf(bus->id, MII_BUS_ID_SIZE, "realtek-aux-mdio");
 +	bus->parent = ctrl->dev;
 +	bus->read = realtek_aux_mdio_read;
 +	bus->write = realtek_aux_mdio_write;
@@ -207,6 +276,53 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +		bus->irq[i] = PHY_POLL;
 +
 +	return devm_of_mdiobus_register(ctrl->dev, bus, np);
++}
++
++static int realtek_aux_mdio_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev->of_node;
++	struct realtek_aux_mdio_ctrl *ctrl;
++	unsigned int bus_mask = 0;
++	u32 index;
++	int err;
++
++	ctrl = devm_kzalloc(dev, sizeof(*ctrl), GFP_KERNEL);
++	if (!ctrl)
++		return -ENOMEM;
++
++	ctrl->dev = dev;
++	ctrl->info = device_get_match_data(dev);
++	ctrl->map = syscon_node_to_regmap(np->parent);
++	if (IS_ERR(ctrl->map))
++		return PTR_ERR(ctrl->map);
++	mutex_init(&ctrl->lock);
++
++	if (ctrl->info->num_buses == 1)
++		return realtek_aux_mdio_register_bus(ctrl, np, 0);
++
++	for_each_available_child_of_node_scoped(np, child) {
++		if (!of_node_name_eq(child, "mdio"))
++			return dev_err_probe(dev, -EINVAL,
++					     "Expected an MDIO bus node: %pOF\n", child);
++
++		err = of_property_read_u32(child, "reg", &index);
++		if (err)
++			return dev_err_probe(dev, err, "Missing bus index: %pOF\n", child);
++		if (index >= ctrl->info->num_buses || (bus_mask & BIT(index)))
++			return dev_err_probe(dev, -EINVAL,
++					     "Invalid or duplicate bus index %u\n", index);
++
++		err = realtek_aux_mdio_register_bus(ctrl, child, index);
++		if (err)
++			return err;
++		bus_mask |= BIT(index);
++	}
++
++	if (!bus_mask)
++		return dev_err_probe(dev, -ENODEV, "No enabled MDIO buses\n");
++
++	return 0;
 +}
 +
 +static const struct of_device_id realtek_aux_mdio_of_match[] = {
@@ -225,6 +341,10 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	{
 +		.compatible = "realtek,rtl9310-aux-mdio",
 +		.data = &info_rtl931x,
++	},
++	{
++		.compatible = "realtek,rtl9330-aux-mdio",
++		.data = &info_rtl9330,
 +	},
 +	{ /* sentinel */ }
 +};
