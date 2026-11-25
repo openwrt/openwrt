@@ -151,10 +151,30 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 					 u8 state, u16 mst_slot)
 					 __must_hold(&priv->reg_mutex)
 {
+	struct dsa_port *dp;
 	int hw_state;
 
 	if (port >= priv->r->cpu_port)
 		return;
+
+	if (mst_slot)
+		priv->msts[mst_slot - 1].port_req[port] = state;
+
+	/* With lag_tx_uses_member_mask, a LAG member that may not transmit is
+	 * taken out of the hardware trunk. With link up it then floods and
+	 * learns as a port of its own, next to the trunk the bridge sees as
+	 * one port: a loop STP cannot break. Keep such a port blocking until
+	 * it may transmit, in the CIST and in every MSTI; the state to return
+	 * to stays in dp->stp_state (CIST) and in port_req (MSTI). Only ports
+	 * that are members in the driver count: DSA still has dp->lag set
+	 * while it rolls back a failed join, and for a LAG the driver does not
+	 * offload.
+	 */
+	dp = dsa_to_port(priv->ds, port);
+	if (priv->r->lag_tx_uses_member_mask && dp &&
+	    (priv->lagmembers & BIT_ULL(port)) &&
+	    !dp->lag_tx_enabled && state != BR_STATE_DISABLED)
+		state = BR_STATE_BLOCKING;
 
 	switch (state) {
 	case BR_STATE_DISABLED:
@@ -418,6 +438,24 @@ int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port)
 	return state;
 }
 
+/*
+ * Apply the MST states last requested for a bridged LAG member to all MST slots
+ * again. The slot state setter keeps a member that may not transmit blocking;
+ * once it may transmit, this restores what the bridge asked for.
+ */
+static void otto_stp_lag_member_mst_sync(struct otto_dsa_priv *priv, int port)
+				      __must_hold(&priv->reg_mutex)
+{
+	unsigned int i;
+
+	for (i = 1; i < priv->r->n_mst; i++) {
+		if (!priv->msts[i - 1].msti)
+			continue;
+
+		otto_stp_port_slot_state_set(priv, port, priv->msts[i - 1].port_req[port], i);
+	}
+}
+
 void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -429,6 +467,8 @@ void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 	/* for unbridged ports, also force the same state to the MSTIs */
 	if (!dp->bridge)
 		otto_stp_port_non_cist_states_set(priv, port, state);
+	else if (priv->r->lag_tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
+		otto_stp_lag_member_mst_sync(priv, port);
 
 	mutex_unlock(&priv->reg_mutex);
 }
