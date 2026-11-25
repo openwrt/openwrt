@@ -1,0 +1,70 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 25 Nov 2026 16:56:53 +0100
+Subject: [PATCH] wifi: mac80211: disable decap offload for a key not in hardware
+
+ieee80211_check_fast_rx() disables RX decapsulation offload for a
+station whose key mac80211 cannot handle on the 802.3 path, for example
+TKIP. It keeps the offload for a CCMP or GCMP pairwise key that is not
+in hardware. If the driver does not set SW_CRYPTO_CONTROL and the key
+upload fails, mac80211 falls back to software crypto for that key. The
+hardware then decapsulates an unprotected data frame of the station.
+__ieee80211_rx_handle_8023() does not check the protection, so the
+frame enters the network stack, and an AP also forwards it.
+
+Clear fast-rx, and with it the decap offload, while a pairwise key of
+the station is not in hardware, so that such a frame takes the 802.11
+path, which drops it. The fast path needs RX_FLAG_DECRYPTED for a
+station with a key, so it cannot handle these frames anyway. Check
+again after each new pairwise key and after a reconfig adds the keys
+back, since the upload can fail at both points.
+
+Fixes: 80a915ec4427 ("mac80211: add rx decapsulation offload support")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -538,11 +538,7 @@ static int ieee80211_key_replace(struct
+ 		} else {
+ 			rcu_assign_pointer(link_sta->gtk[idx], new);
+ 		}
+-		/* Only needed for transition from no key -> key.
+-		 * Still triggers unnecessary when using Extended Key ID
+-		 * and installing the second key ID the first time.
+-		 */
+-		if (new && !old)
++		if (new)
+ 			ieee80211_check_fast_rx(sta);
+ 	} else {
+ 		defunikey = old &&
+@@ -998,6 +994,8 @@ void ieee80211_reenable_keys(struct ieee
+ 				increment_tailroom_need_count(sdata);
+ 			ieee80211_key_enable_hw_accel(key);
+ 		}
++
++		ieee80211_check_fast_rx_iface(sdata);
+ 	}
+ }
+ 
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4865,6 +4865,7 @@ void ieee80211_check_fast_rx(struct sta_
+ 	bool set_offload = false;
+ 	bool assign = false;
+ 	bool offload;
++	int i;
+ 
+ 	/* use sparse to check that we don't return without updating */
+ 	__acquire(check_fast_rx);
+@@ -4950,6 +4951,12 @@ void ieee80211_check_fast_rx(struct sta_
+ 		goto clear;
+ 
+ 	rcu_read_lock();
++	for (i = 0; i < ARRAY_SIZE(sta->ptk); i++) {
++		key = rcu_dereference(sta->ptk[i]);
++		if (key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE))
++			goto clear_rcu;
++	}
++
+ 	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
+ 	if (!key)
+ 		key = rcu_dereference(sdata->default_unicast_key);
