@@ -4216,6 +4216,14 @@ define Device/wodesys_common
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 
+define Device/wodesys_wd-r3600be
+  DEVICE_MODEL := WD-R3600BE
+  DEVICE_DTS := mt7987a-wodesys-wd-r3600be
+  $(call Device/wodesys_common)
+  DEVICE_PACKAGES += kmod-mt7990-firmware
+endef
+TARGET_DEVICES += wodesys_wd-r3600be
+
 define Device/wodesys_wd-r5100be
   DEVICE_MODEL := WD-R5100BE
   DEVICE_DTS := mt7987a-wodesys-wd-r5100be
