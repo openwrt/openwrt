@@ -121,6 +121,8 @@ int dpns_se_port_l2_allow(struct dpns_priv *priv, unsigned int port, u32 ports);
 int dpns_se_port_qinq(struct dpns_priv *priv, unsigned int port, u16 svid,
 		      u16 cvid);
 int dpns_tmu_init(struct dpns_priv *priv);
+int dpns_tmu_setup_tc(void *npu, struct net_device *dev,
+		      enum tc_setup_type type, void *type_data);
 void dpns_mib_update(struct dpns_priv *priv);
 const char *dpns_mib_name(unsigned int index);
 int dpns_port_id(const struct net_device *dev);

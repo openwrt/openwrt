@@ -11,6 +11,7 @@
 #include <linux/crc32.h>
 #include <linux/platform_device.h>
 #include <linux/phylink.h>
+#include <linux/rtnetlink.h>
 #include <linux/reset.h>
 
 #include "dma.h"
@@ -664,6 +665,23 @@ static int xgmac_change_mtu(struct net_device *dev, int new_mtu)
 	return 0;
 }
 
+/* qdiscs go to the NPU traffic manager, which sits in front of the port */
+static int xgmac_setup_tc(struct net_device *dev, enum tc_setup_type type,
+			  void *type_data)
+{
+	struct xgmac_priv *priv = netdev_priv(dev);
+
+	/*
+	 * Flowtables and filter blocks reach the NPU driver through indirect
+	 * block callbacks; qdiscs are set up with RTNL, like the hook.
+	 */
+	if (type == TC_SETUP_FT || type == TC_SETUP_BLOCK || !priv->npu_setup_tc)
+		return -EOPNOTSUPP;
+
+	ASSERT_RTNL();
+	return priv->npu_setup_tc(priv->npu, dev, type, type_data);
+}
+
 static const struct net_device_ops xgmac_netdev_ops = {
 	.ndo_open		= xgmac_open,
 	.ndo_stop		= xgmac_stop,
@@ -677,6 +695,7 @@ static const struct net_device_ops xgmac_netdev_ops = {
 	.ndo_neigh_destroy	= xgmac_neigh_destroy,
 	.ndo_get_stats64	= xgmac_get_stats64,
 	.ndo_change_mtu		= xgmac_change_mtu,
+	.ndo_setup_tc		= xgmac_setup_tc,
 };
 
 static struct xgmac_priv *sfxgmac_phylink_to_port(struct phylink_config *config)
