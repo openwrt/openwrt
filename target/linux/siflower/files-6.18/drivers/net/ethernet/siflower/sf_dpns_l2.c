@@ -438,9 +438,10 @@ static int dpns_vlan_write(struct dpns_priv *priv, unsigned int index)
 		DPNS_SET(ilkp, IVLKP_PORTS, ports);
 		DPNS_SET(ilkp, IVLKP_VID, vlan->vid);
 
-		/* tagged on all member ports */
+		/* tagged on the member ports, except bridge ports sending untagged */
 		DPNS_SET(elkp, EVLKP_VALID, 1);
 		DPNS_SET(elkp, EVLKP_STP, GENMASK(EVLKP_STP_LEN - 1, 0));
+		DPNS_SET(elkp, EVLKP_UNTAGGED, vlan->untagged & ports);
 		DPNS_SET(elkp, EVLKP_PORTS, ports);
 		DPNS_SET(elkp, EVLKP_VID, vlan->vid);
 	}
@@ -549,6 +550,7 @@ void dpns_vlan_put(struct dpns_priv *priv, u16 vid, unsigned int port)
 		if (vlan->vid != vid || !vlan->refs[port])
 			continue;
 		if (!--vlan->refs[port]) {
+			vlan->untagged &= ~BIT(port);
 			dpns_vlan_write(priv, i);
 			l2->port_vlans[port]--;
 			dpns_l2_port_xlt(priv, port);
@@ -558,6 +560,40 @@ void dpns_vlan_put(struct dpns_priv *priv, u16 vid, unsigned int port)
 	WARN_ON(1);
 out:
 	mutex_unlock(&l2->lock);
+}
+
+/*
+ * Packets of VLAN @vid leave @port, which has a reference on it, without the
+ * VLAN tag when @untagged is set (the bridge VLAN flag "untagged").
+ */
+int dpns_vlan_untagged(struct dpns_priv *priv, u16 vid, unsigned int port,
+		       bool untagged)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_vlan *vlan;
+	int i, ret = -ENOENT;
+	u32 old;
+
+	if (!vid || port >= DPNS_VLAN_PORTS)
+		return -EINVAL;
+
+	mutex_lock(&l2->lock);
+	for (i = 1; i < DPNS_VLAN_ENTRIES; i++) {
+		vlan = &l2->vlan[i];
+		if (vlan->vid != vid || !vlan->refs[port])
+			continue;
+		old = vlan->untagged;
+		if (untagged)
+			vlan->untagged |= BIT(port);
+		else
+			vlan->untagged &= ~BIT(port);
+		ret = old == vlan->untagged ? 0 : dpns_vlan_write(priv, i);
+		if (ret)
+			vlan->untagged = old;
+		break;
+	}
+	mutex_unlock(&l2->lock);
+	return ret;
 }
 
 /*
