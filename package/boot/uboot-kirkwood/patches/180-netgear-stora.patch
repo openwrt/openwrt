@@ -1,23 +1,41 @@
 --- a/arch/arm/mach-kirkwood/Kconfig
 +++ b/arch/arm/mach-kirkwood/Kconfig
-@@ -44,6 +44,9 @@ config TARGET_NET2BIG_V2
- config TARGET_NETSPACE_V2
- 	bool "LaCie netspace_v2 Board"
+@@ -113,6 +113,12 @@ config TARGET_NETSPACE_V2
+ 	select FEROCEON_88FR131
+ 	select KIRKWOOD_COMMON
  
 +config TARGET_NETGEAR_MS2110
 +	bool "Netgear MS2110 Board"
++	select FEROCEON_88FR131
++	select KW88F6281
++	select KIRKWOOD_COMMON
 +
  config TARGET_IB62X0
  	bool "ib62x0 Board"
- 
-@@ -95,6 +98,7 @@ source "board/iomega/iconnect/Kconfig"
- source "board/keymile/Kconfig"
+ 	select FEROCEON_88FR131
+@@ -202,6 +208,7 @@ source "board/d-link/dns325/Kconfig"
+ source "board/iomega/iconnect/Kconfig"
  source "board/LaCie/net2big_v2/Kconfig"
  source "board/LaCie/netspace_v2/Kconfig"
 +source "board/Marvell/netgear_ms2110/Kconfig"
  source "board/raidsonic/ib62x0/Kconfig"
  source "board/Seagate/dockstar/Kconfig"
  source "board/Seagate/goflexhome/Kconfig"
+--- a/arch/arm/mach-kirkwood/include/mach/mpp.h
++++ b/arch/arm/mach-kirkwood/include/mach/mpp.h
+@@ -218,10 +218,12 @@
+ #define MPP33_GPIO		MPP( 33, 0x0, 1, 1, 0,   1,   1,   1    )
+ #define MPP33_TDM_DTX		MPP( 33, 0x2, 0, 1, 0,   0,   1,   1    )
+ #define MPP33_GE1_13		MPP( 33, 0x3, 0, 0, 0,   1,   1,   1    )
++#define MPP33_SATA1_ACTn	MPP( 33, 0x5, 0, 1, 0,   1,   1,   1    )
+ 
+ #define MPP34_GPIO		MPP( 34, 0x0, 1, 1, 0,   1,   1,   1    )
+ #define MPP34_TDM_SPI_CS1	MPP( 34, 0x2, 0, 1, 0,   0,   1,   1    )
+ #define MPP34_GE1_14		MPP( 34, 0x3, 0, 0, 0,   1,   1,   1    )
++#define MPP34_SATA1_ACTn	MPP( 34, 0x5, 0, 1, 0,   1,   1,   1    )
+ 
+ #define MPP35_GPIO		MPP( 35, 0x0, 1, 1, 1,   1,   1,   1    )
+ #define MPP35_TDM_CH0_TX_QL	MPP( 35, 0x2, 0, 1, 0,   0,   1,   1    )
 --- /dev/null
 +++ b/board/Marvell/netgear_ms2110/Kconfig
 @@ -0,0 +1,12 @@
@@ -230,7 +248,7 @@
 +
 --- /dev/null
 +++ b/board/Marvell/netgear_ms2110/netgear_ms2110.c
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,151 @@
 +/*
 + * Copyright (C) 2014-2017 bodhi <mibodhi@gmail.com>
 + *
@@ -258,7 +276,6 @@
 + * MA 02110-1301 USA
 + */
 +
-+#include <common.h>
 +#include <miiphy.h>
 +#include <netdev.h>
 +#include <asm/arch/soc.h>
@@ -429,60 +446,306 @@
 +#endif /* __NETGEAR_MS2110_H */
 --- /dev/null
 +++ b/configs/netgear_ms2110_defconfig
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,66 @@
 +CONFIG_ARM=y
-+CONFIG_KIRKWOOD=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
 +CONFIG_SYS_DCACHE_OFF=y
 +CONFIG_ARCH_CPU_INIT=y
++CONFIG_SYS_THUMB_BUILD=y
++CONFIG_ARCH_KIRKWOOD=y
++CONFIG_SUPPORT_PASSING_ATAGS=y
++CONFIG_CMDLINE_TAG=y
++CONFIG_INITRD_TAG=y
++CONFIG_SYS_KWD_CONFIG="board/Marvell/netgear_ms2110/kwbimage.cfg"
++CONFIG_TEXT_BASE=0x600000
 +CONFIG_TARGET_NETGEAR_MS2110=y
-+CONFIG_IDENT_STRING="\nNetgear Stora MS2110"
-+CONFIG_SYS_PROMPT="Stora> "
++CONFIG_ENV_SIZE=0x20000
++CONFIG_ENV_OFFSET=0xe0000
++CONFIG_DEFAULT_DEVICE_TREE="marvell/kirkwood-stora"
++CONFIG_SYS_LOAD_ADDR=0x800000
++CONFIG_IDENT_STRING="\nNetGear Stora MS2110"
++CONFIG_LTO=y
++CONFIG_BOOTDELAY=3
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
++CONFIG_USE_PREBOOT=y
++CONFIG_RESET_PHY_R=y
 +CONFIG_HUSH_PARSER=y
-+CONFIG_SYS_TEXT_BASE=0x600000
 +# CONFIG_DISPLAY_BOARDINFO is not set
-+# CONFIG_CMD_IMLS is not set
-+# CONFIG_CMD_FLASH is not set
-+CONFIG_CMD_IDE=y
-+CONFIG_MVGBE=y
-+CONFIG_MII=y
-+CONFIG_SYS_NS16550=y
-+CONFIG_OF_LIBFDT=y
-+CONFIG_CMD_FDT=y
-+CONFIG_CMD_BOOTZ=y
-+CONFIG_CMD_SETEXPR=y
-+CONFIG_CMD_DATE=y
++CONFIG_SYS_PROMPT="NetGear Stora> "
++CONFIG_CMD_NAND=y
++CONFIG_CMD_USB=y
++CONFIG_CMD_DNS=y
++CONFIG_CMD_SNTP=y
++# CONFIG_CMD_SETEXPR is not set
 +CONFIG_CMD_DHCP=y
 +CONFIG_CMD_MII=y
 +CONFIG_CMD_PING=y
 +CONFIG_CMD_EXT2=y
 +CONFIG_CMD_EXT4=y
 +CONFIG_CMD_FAT=y
-+CONFIG_CMD_JFFS2=y
-+CONFIG_CMD_USB=y
++CONFIG_CMD_MTDPARTS=y
++CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
++CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0xe0000@0x0(uboot),0x20000@0xe0000(uboot_env),-@0x100000(ubi)"
++CONFIG_CMD_UBI=y
 +CONFIG_ISO_PARTITION=y
 +CONFIG_EFI_PARTITION=y
++CONFIG_OF_CONTROL=y
++CONFIG_ENV_OVERWRITE=y
++CONFIG_ENV_IS_IN_NAND=y
++CONFIG_NETCONSOLE=y
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_SATA=y
++CONFIG_SATA_MV=y
++CONFIG_SYS_SATA_MAX_DEVICE=2
++CONFIG_LBA48=y
++CONFIG_SYS_64BIT_LBA=y
++CONFIG_DM_I2C=y
++CONFIG_SYS_I2C_MVTWSI=y
 +# CONFIG_MMC is not set
 +CONFIG_MTD=y
 +CONFIG_MTD_RAW_NAND=y
-+CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0xe0000@0x0(uboot),0x20000@0xe0000(uboot_env),-@0x100000(ubi)"
-+CONFIG_CMD_MTDPARTS=y
-+CONFIG_CMD_NAND=y
-+CONFIG_ENV_IS_IN_NAND=y
-+CONFIG_ENV_SIZE=0x20000
-+CONFIG_ENV_ADDR=0xe0000
-+CONFIG_ENV_OFFSET=0xe0000
-+CONFIG_ENV_SECT_SIZE=0x20000
-+CONFIG_CMD_UBI=y
++CONFIG_MVGBE=y
++CONFIG_MII=y
++CONFIG_PHY_MARVELL=y
++CONFIG_DM_RTC=y
++CONFIG_RTC_PCF8563=y
 +CONFIG_USB=y
 +CONFIG_USB_EHCI_HCD=y
 +CONFIG_USB_STORAGE=y
-+CONFIG_BLK=y
-+CONFIG_MVSATA_IDE=y
-+CONFIG_DM_RTC=y
-+CONFIG_RTC_MV=y
+--- /dev/null
++++ b/dts/upstream/src/arm/marvell/kirkwood-stora.dts
+@@ -0,0 +1,227 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Device Tree file for NETGEAR Stora (MS2000/2110)
++ *
++ * Copyright (C) 2013, Arnaud EBALARD <arno@natisbad.org>
++ * Copyright (C) 2021, Zoltan HERPAI <wigyori@uid0.hu>
++ */
++
++/dts-v1/;
++
++#include "kirkwood.dtsi"
++#include "kirkwood-6281.dtsi"
++
++/ {
++	model = "NETGEAR Stora (MS2000/2110)";
++	compatible = "netgear,stora", "marvell,kirkwood-88f6281", "marvell,kirkwood";
++
++	memory { /* 128 MB */
++		device_type = "memory";
++		reg = <0x00000000 0x8000000>;
++	};
++
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200n8 earlyprintk";
++		stdout-path = &uart0;
++	};
++
++	ocp@f1000000 {
++		pinctrl: pin-controller@10000 {
++			pmx_button_power: pmx-button-power {
++				marvell,pins = "mpp36";
++				marvell,function = "gpio";
++			};
++
++			pmx_button_reset: pmx-button-reset {
++				marvell,pins = "mpp38";
++				marvell,function = "gpio";
++			};
++
++			pmx_led_blue_power: pmx-led-blue-power {
++				marvell,pins = "mpp31";
++				marvell,function = "gpio";
++			};
++
++			pmx_led_green_disk1: pmx-led-green-disk1 {
++				marvell,pins = "mpp21";
++				marvell,function = "gpio";
++			};
++
++			pmx_led_green_disk2: pmx-led-green-disk2 {
++				marvell,pins = "mpp20";
++				marvell,function = "gpio";
++			};
++
++			pmx_led_red_disk1: pmx-led-red-disk1 {
++				marvell,pins = "mpp23";
++				marvell,function = "gpio";
++			};
++
++			pmx_led_red_disk2: pmx-led-red-disk2 {
++				marvell,pins = "mpp22";
++				marvell,function = "gpio";
++			};
++
++			pmx_poweroff: pmx-poweroff {
++				marvell,pins = "mpp40";
++				marvell,function = "gpio";
++			};
++
++			pmx_fan_tacho: pmx-fan-tacho {
++				marvell,pins = "mpp41";
++				marvell,function = "gpio";
++			};
++		};
++
++		clocks {
++			pcf8563_clk: pcf8563-oscillator {
++				 compatible = "fixed-clock";
++				 #clock-cells = <0>;
++				 clock-frequency = <2048>;
++			};
++		};
++
++		i2c@11000 {
++			status = "okay";
++
++			tc654@1b {
++				compatible = "microchip,tc654";
++				reg = <0x1b>;
++			};
++
++			lm75@48 {
++				compatible = "national,lm75";
++				reg = <0x48>;
++			};
++
++			pcf8563@51 {
++				compatible = "nxp,pcf8563";
++				reg = <0x51>;
++			};
++		};
++
++		serial@12000 {
++			status = "okay";
++		};
++
++		sata@80000 {
++			status = "okay";
++			phy-names = "port0", "port1";
++			nr-ports = <2>;
++		};
++	};
++
++	gpio-leds {
++		compatible = "gpio-leds";
++		pinctrl-0 = < &pmx_led_blue_power
++			      &pmx_led_green_disk1 &pmx_led_green_disk2
++			      &pmx_led_red_disk1 &pmx_led_red_disk2 >;
++		pinctrl-names = "default";
++
++		led_power: power {
++			label = "blue:power";
++			gpios = <&gpio0 31 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "default-on";
++		};
++
++		disk1 {
++			label = "green:disk1";
++			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "ata1";
++		};
++
++		disk2 {
++			label = "green:disk2";
++			gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "ata2";
++		};
++
++		disk1_fail {
++			label = "red:disk1_fail";
++			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
++		};
++
++		disk2_fail {
++			label = "red:disk2_fail";
++			gpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-0 = <&pmx_button_power &pmx_button_reset >;
++		pinctrl-names = "default";
++
++		power {
++			label = "Power Button";
++			linux,code = <KEY_POWER>;
++			gpios = <&gpio1 4 GPIO_ACTIVE_LOW>;
++		};
++
++		reset {
++			label = "Reset Button";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	gpio-poweroff {
++		compatible = "gpio-poweroff";
++		pinctrl-0 = <&pmx_poweroff>;
++		pinctrl-names = "default";
++		gpios = <&gpio0 40 GPIO_ACTIVE_LOW>;
++	};
++};
++
++&nand {
++	status = "okay";
++	chip-delay = <40>;
++
++	partition@0 {
++		label = "u-boot";
++		reg = <0x0000000 0x0e0000>;
++		read-only;
++	};
++
++	partition@e0000 {
++		label = "u-boot-env";
++		reg = <0x0e00000 0x020000>;
++	};
++
++	partition@100000 {
++		label = "ubi";
++		reg = <0x0100000 0xff00000>;
++	};
++};
++
++&mdio {
++	status = "okay";
++
++	ethphy0: ethernet-phy@0 { /* Marvell 88E1318 */
++		compatible = "marvell,88e1116";
++		reg = <8>;
++	};
++};
++
++&eth0 {
++	status = "okay";
++
++	ethernet0-port@0 {
++		phy-handle = <&ethphy0>;
++	};
++};
++
++&pciec {
++	status = "okay";
++};
++
++&pcie0 {
++	status = "okay";
++};
 --- /dev/null
 +++ b/include/configs/netgear_ms2110.h
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,45 @@
 +/*
 + * (C) Copyright 2014-2017 bodhi <mibodhi@gmail.com>
 + * (C) Copyright 2020 Zoltan HERPAI <wigyori@uid0.hu>
@@ -515,126 +778,16 @@
 +#define _CONFIG_NGMS2110_H
 +
 +/*
-+ * High Level Configuration Options (easy to change)
-+ */
-+#define CONFIG_MARVELL		1
-+#define CONFIG_ARM926EJS	1	/* Basic Architecture */
-+#define CONFIG_FEROCEON_88FR131	1	/* CPU Core subversion */
-+#define CONFIG_KIRKWOOD		1	/* SOC Family Name */
-+#define CONFIG_KW88F6281	1	/* SOC Name */
-+#define CONFIG_MACH_NETGEAR_MS2110	/* Machine type */
-+#define CONFIG_SKIP_LOWLEVEL_INIT	/* disable board lowlevel_init */
-+
-+/*
-+ * Commands configuration
-+ */
-+#define CONFIG_SYS_NO_FLASH             /* Declare no flash (NOR/SPI) */
-+#define CONFIG_SYS_MVFS                 /* Picks up Filesystem from mv-common.h */
-+#define CONFIG_CMD_ENV
-+#define CONFIG_PREBOOT
-+#define CONFIG_SYS_HUSH_PARSER
-+#define CONFIG_SYS_PROMPT_HUSH_PS2 "> "
-+
-+/* #define CONFIG_CMD_AUTOSCRIPT */
-+
-+/*
 + * mv-common.h should be defined after CMD configs since it used them
 + * to enable certain macros
 + */
 +#include "mv-common.h"
 +
-+/* Remove or override few declarations from mv-common.h */
-+//#undef CONFIG_SYS_PROMPT        /* previously defined in mv-common.h */
-+//#define CONFIG_SYS_PROMPT       "Netgear Stora> "
-+
-+/*
-+ * NAND configuration
-+ */
-+#ifdef CONFIG_CMD_NAND
-+#define CONFIG_NAND_KIRKWOOD
-+#define CONFIG_SYS_MAX_NAND_DEVICE	1
-+#define NAND_MAX_CHIPS			1
-+#define CONFIG_SYS_NAND_BASE		0xD8000000	/* KW_DEFADR_NANDF */
-+#define NAND_ALLOW_ERASE_ALL		1
-+#endif
-+
 +/*
 + * Default environment variables
 +*/
-+#define CONFIG_BOOTCOMMAND \
-+        "setenv bootargs ${console} ${mtdparts} ${bootargs_root}; "     \
-+        "ubi part ubi; "                                                \
-+        "ubifsmount ubi:rootfs; "                                       \
-+        "ubi read 0x800000 kernel; "                                    \
-+        "bootm 0x800000"
-+
-+#define CONFIG_EXTRA_ENV_SETTINGS \
-+	"arcNumber=2743\0" \
-+	"console=console=ttyS0,115200\0"        \
-+	"ethact=egiga0\0" \
-+	"ethaddr=52:3b:20:9c:11:51\0" \
-+	"ipaddr=192.168.0.231\0" \
-+	"mtdids=nand0=orion_nand\0"             \
-+	"mtdparts="CONFIG_MTDPARTS_DEFAULT "\0" \
-+	"serverip=192.168.0.220\0" \
++#define CFG_EXTRA_ENV_SETTINGS \
++	"console=console=ttyS0,115200\0"	\
 +	"bootargs_root=\0"
-+
-+/* size in bytes reserved for initial data */
-+#define CONFIG_SYS_GBL_DATA_SIZE	128
-+
-+/*
-+ * Other required minimal configurations
-+ */
-+#define CONFIG_STACKSIZE	0x00100000	/* regular stack- 1M */
-+
-+/*
-+ * Ethernet Driver configuration
-+ */
-+#ifdef CONFIG_CMD_NET
-+#define CONFIG_NETCONSOLE      /* include NetConsole support */
-+#define CONFIG_NET_MULTI       /* specify more that one ports available */
-+#define CONFIG_KIRKWOOD_EGIGA_PORTS    {1,0}   /* enable first port */
-+#define CONFIG_MV88E61XX_MULTICHIP_ADRMODE
-+#define CONFIG_DIS_AUTO_NEG_SPEED_GMII /*Disable Auto speed negociation */
-+#define CONFIG_PHY_SPEED       _1000BASET      /*Force PHYspeed to 1GBPs */
-+#define CONFIG_MVGBE_PORTS	{1, 0}	/* enable port 0 only */
-+#define CONFIG_PHY_BASE_ADR	0x0A
-+#define CONFIG_RESET_PHY_R	/* use reset_phy() to init PHY */
-+#endif /* CONFIG_CMD_NET */
-+
-+/*
-+ * USB/EHCI
-+ */
-+#ifdef CONFIG_CMD_USB
-+#define CONFIG_USB_EHCI			/* Enable EHCI USB support */
-+#define CONFIG_USB_EHCI_KIRKWOOD	/* on Kirkwood platform	*/
-+#define CONFIG_EHCI_IS_TDI
-+#define CONFIG_SUPPORT_VFAT
-+#endif /* CONFIG_CMD_USB */
-+
-+/*
-+ * File system
-+ */
-+#define CONFIG_JFFS2_NAND
-+#define CONFIG_JFFS2_LZO
-+#define CONFIG_MTD_DEVICE               /* needed for mtdparts commands */
-+
-+/*
-+ * SATA 
-+ */
-+
-+#ifdef CONFIG_MVSATA_IDE
-+#define CONFIG_SYS_ATA_IDE0_OFFSET      MV_SATA_PORT0_OFFSET
-+#define CONFIG_SYS_ATA_IDE1_OFFSET      MV_SATA_PORT1_OFFSET
-+#endif
-+
-+/*
-+ *  Date Time
-+ *   */
-+#ifdef CONFIG_CMD_DATE
-+#define CONFIG_RTC_MV
-+#define CONFIG_CMD_SNTP
-+#define CONFIG_CMD_DNS
-+#endif /* CONFIG_CMD_DATE */
 +
 +#endif /* _CONFIG_NGMS2110_H */

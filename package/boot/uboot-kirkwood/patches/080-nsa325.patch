@@ -1,0 +1,46 @@
+--- a/configs/nsa325_defconfig
++++ b/configs/nsa325_defconfig
+@@ -24,6 +24,8 @@
+ CONFIG_BOOTSTAGE=y
+ CONFIG_SHOW_BOOT_PROGRESS=y
+ CONFIG_BOOTDELAY=10
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
+ CONFIG_USE_PREBOOT=y
+ CONFIG_BOARD_LATE_INIT=y
+ CONFIG_SYS_PROMPT="NSA325> "
+@@ -43,7 +45,7 @@
+ # CONFIG_CMD_BLOCK_CACHE is not set
+ CONFIG_CMD_MTDPARTS=y
+ CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
+-CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0x100000(uboot),0x80000(stock_uboot_env),0x80000(key_store),0x80000(info),0xA00000(etc),0xA00000(kernel_1),0x2FC0000(rootfs1),0xA00000(kernel_2),0x2FC0000(rootfs2)"
++CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0x0c0000(uboot),0x80000(uboot_env),0x7ec0000(ubi)"
+ CONFIG_CMD_UBI=y
+ CONFIG_PARTITION_TYPE_GUID=y
+ CONFIG_OF_CONTROL=y
+--- a/include/configs/nsa325.h
++++ b/include/configs/nsa325.h
+@@ -17,21 +17,8 @@
+ 
+ #include "mv-common.h"
+ 
+-#define KERNEL_ADDR_R	__stringify(0x800000)
+-#define FDT_ADDR_R	__stringify(0x2c00000)
+-#define RAMDISK_ADDR_R	__stringify(0x01100000)
+-#define SCRIPT_ADDR_R	__stringify(0x200000)
+-
+-#define LOAD_ADDRESS_ENV_SETTINGS \
+-	"kernel_addr_r=" KERNEL_ADDR_R "\0" \
+-	"fdt_addr_r=" FDT_ADDR_R "\0" \
+-	"ramdisk_addr_r=" RAMDISK_ADDR_R "\0" \
+-	"scriptaddr=" SCRIPT_ADDR_R "\0"
+-
+ #define CFG_EXTRA_ENV_SETTINGS \
+-	LOAD_ADDRESS_ENV_SETTINGS \
+-	"fdtfile=" CONFIG_DEFAULT_DEVICE_TREE ".dtb\0" \
+-	"mtdparts=" CONFIG_MTDPARTS_DEFAULT "\0" \
+-	"console=ttyS0,115200\0"
++	"console=console=ttyS0,115200\0" \
++	"bootargs_root=\0"
+ 
+ #endif /* _CONFIG_NSA325_H */

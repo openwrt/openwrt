@@ -1,26 +1,29 @@
 --- a/arch/arm/mach-kirkwood/Kconfig
 +++ b/arch/arm/mach-kirkwood/Kconfig
-@@ -28,6 +28,9 @@ config TARGET_POGO_E02
- config TARGET_POGOPLUGV4
-     bool "Pogoplug V4 Board"
+@@ -84,6 +84,12 @@ config TARGET_POGO_V4
+ 	select KW88F6192
+ 	select KIRKWOOD_COMMON
  
 +config TARGET_DNS320L
 +	bool "dns320l Board"
++	select FEROCEON_88FR131
++	select KW88F6192
++	select KIRKWOOD_COMMON
 +
  config TARGET_DNS325
  	bool "dns325 Board"
- 
-@@ -93,6 +96,7 @@ source "board/Marvell/sheevaplug/Kconfig
+ 	select FEROCEON_88FR131
+@@ -204,6 +210,7 @@ source "board/Marvell/sheevaplug/Kconfig"
  source "board/buffalo/lsxl/Kconfig"
  source "board/cloudengines/pogo_e02/Kconfig"
- source "board/cloudengines/pogoplugv4/Kconfig"
+ source "board/cloudengines/pogo_v4/Kconfig"
 +source "board/d-link/dns320l/Kconfig"
  source "board/d-link/dns325/Kconfig"
  source "board/iomega/iconnect/Kconfig"
- source "board/keymile/Kconfig"
+ source "board/LaCie/net2big_v2/Kconfig"
 --- /dev/null
 +++ b/board/d-link/dns320l/dns320l.c
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,112 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2015
@@ -28,7 +31,6 @@
 + * Tony Dinh <mibodhi@gmail.com>
 + */
 +
-+#include <common.h>
 +#include <miiphy.h>
 +#include <net.h>
 +#include <asm/arch/cpu.h>
@@ -192,7 +194,7 @@
 +
 +config SYS_VENDOR
 +	default "d-link"
-+	
++
 +config SYS_CONFIG_NAME
 +	default "dns320l"
 +
@@ -264,23 +266,34 @@
 +obj-y	:= dns320l.o
 --- /dev/null
 +++ b/configs/dns320l_defconfig
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,68 @@
 +CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
 +CONFIG_SYS_DCACHE_OFF=y
 +CONFIG_ARCH_CPU_INIT=y
-+CONFIG_KIRKWOOD=y
-+CONFIG_SYS_TEXT_BASE=0x600000
++CONFIG_SYS_THUMB_BUILD=y
++CONFIG_ARCH_KIRKWOOD=y
++CONFIG_SUPPORT_PASSING_ATAGS=y
++CONFIG_CMDLINE_TAG=y
++CONFIG_INITRD_TAG=y
++CONFIG_SYS_KWD_CONFIG="board/d-link/dns320l/kwbimage.cfg"
++CONFIG_TEXT_BASE=0x600000
++CONFIG_NR_DRAM_BANKS=2
 +CONFIG_TARGET_DNS320L=y
 +CONFIG_ENV_SIZE=0x20000
 +CONFIG_ENV_OFFSET=0x100000
-+CONFIG_NR_DRAM_BANKS=2
++CONFIG_DEFAULT_DEVICE_TREE="marvell/kirkwood-dns320l"
++CONFIG_SYS_LOAD_ADDR=0x800000
++CONFIG_IDENT_STRING="\nD-Link DNS-320L"
++CONFIG_LTO=y
 +CONFIG_BOOTDELAY=3
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
 +CONFIG_USE_PREBOOT=y
 +# CONFIG_DISPLAY_BOARDINFO is not set
++CONFIG_RESET_PHY_R=y
 +CONFIG_HUSH_PARSER=y
-+CONFIG_SYS_PROMPT="dns320l => "
-+CONFIG_CMD_BOOTZ=y
-+# CONFIG_CMD_FLASH is not set
++CONFIG_SYS_PROMPT="DNS320L> "
 +CONFIG_CMD_IDE=y
 +CONFIG_CMD_NAND=y
 +CONFIG_CMD_USB=y
@@ -289,33 +302,257 @@
 +CONFIG_CMD_MII=y
 +CONFIG_CMD_PING=y
 +CONFIG_CMD_EXT2=y
++CONFIG_CMD_EXT4=y
 +CONFIG_CMD_FAT=y
-+CONFIG_CMD_JFFS2=y
 +CONFIG_CMD_MTDPARTS=y
++CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
 +CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0x100000@0x0(uboot),0x20000@0x100000(ubootenv),0x6de0000@0x120000(ubi),0xa00000@0x6f00000(mini),0x500000@0x7900000(config),0x200000@0x7e00000(my-dlink)"
 +CONFIG_CMD_UBI=y
 +CONFIG_ISO_PARTITION=y
++CONFIG_EFI_PARTITION=y
++CONFIG_OF_CONTROL=y
++CONFIG_ENV_OVERWRITE=y
 +CONFIG_ENV_IS_IN_NAND=y
-+CONFIG_SYS_RELOC_GD_ENV_ADDR=y
-+CONFIG_MVSATA_IDE=y
-+# CONFIG_MMC is not set
++CONFIG_NETCONSOLE=y
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_SATA=y
++CONFIG_SATA_MV=y
++CONFIG_SYS_SATA_MAX_DEVICE=2
++CONFIG_LBA48=y
++CONFIG_SYS_64BIT_LBA=y
++CONFIG_KIRKWOOD_GPIO=y
 +CONFIG_MTD=y
 +CONFIG_MTD_RAW_NAND=y
 +CONFIG_MVGBE=y
 +CONFIG_MII=y
-+CONFIG_SYS_NS16550=y
++CONFIG_DM_RTC=y
++CONFIG_RTC_MV=y
++CONFIG_PHY_MARVELL=y
 +CONFIG_USB=y
 +CONFIG_USB_EHCI_HCD=y
 +CONFIG_USB_STORAGE=y
++CONFIG_ENV_RELOC_GD_ENV_ADDR=y
 +CONFIG_FIT=y
 +CONFIG_FIT_VERBOSE=y
 +CONFIG_LZMA=y
-+CONFIG_LZO=y
-+CONFIG_OF_LIBFDT=y
-+CONFIG_NET_RANDOM_ETHADDR=y
+--- /dev/null
++++ b/dts/upstream/src/arm/marvell/kirkwood-dns320l.dts
+@@ -0,0 +1,212 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Device Tree file for DLINK DNS-320L
++ *
++ * Copyright (C) 2024, Zoltan HERPAI <wigyori@uid0.hu>
++ * Copyright (C) 2015, Sunke Schlüters <sunke-dev@schlueters.de>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version
++ * 2 of the License, or (at your option) any later version.
++ *
++ * This file is based on the works of:
++ * - Sunke Schlüters <sunke-dev@schlueters.de>
++ *   - https://github.com/scus1/dns320l/blob/master/kernel/dts/kirkwood-dns320l.dts
++ * - Andreas Böhler <dev@aboehler.at>:
++ *   - http://www.aboehler.at/doku/doku.php/projects:dns320l
++ *   - http://www.aboehler.at/hg/linux-dns320l/file/ba7a60ad7687/linux-3.12/kirkwood-dns320l.dts
++ */
++
++/dts-v1/;
++
++#include "kirkwood.dtsi"
++#include "kirkwood-6281.dtsi"
++
++/ {
++	model = "D-Link DNS-320L";
++	compatible = "dlink,dns320l", "marvell,kirkwood-88f6702", "marvell,kirkwood";
++
++	memory {
++		device_type = "memory";
++		reg = <0x00000000 0x10000000>;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200n8 earlyprintk";
++		stdout-path = &uart0;
++	};
++
++	gpio-export {
++		compatible = "gpio-export";
++
++		mcu_power {
++			gpio-export,name = "mcu_power";
++			gpio-export,input = <0>;
++			gpios = <&gpio0 29 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		#address-cells = <1>;
++		#size-cells = <0>;
++		pinctrl-0 = <&pmx_buttons>;
++		pinctrl-names = "default";
++
++		button@1 {
++			label = "Reset push button";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio0 28 GPIO_ACTIVE_LOW>;
++		};
++
++		button@2 {
++			label = "USB unmount button";
++			linux,code = <KEY_EJECTCD>;
++			gpios = <&gpio0 27 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	gpio-leds {
++		compatible = "gpio-leds";
++		pinctrl-0 = <&pmx_leds>;
++		pinctrl-names = "default";
++
++		blue-usb {
++			label = "dns320l:usb:blue";
++			gpios = <&gpio0 25 GPIO_ACTIVE_HIGH>;
++			linux,default-trigger = "usbport";
++		};
++
++		orange-usb {
++			label = "dns320l:usb:orange";
++			gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;
++		};
++
++		orange-l-hdd {
++			label = "dns320l:orange:l_hdd";
++			gpios = <&gpio0 23 GPIO_ACTIVE_HIGH>;
++		};
++
++		orange-r-hdd {
++			label = "dns320l:orange:r_hdd";
++			gpios = <&gpio0 22 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	ocp@f1000000 {
++		sata@80000 {
++			status = "okay";
++			nr-ports = <2>;
++		};
++
++		serial@12000 {
++			status = "okay";
++		};
++
++		serial@12100 {
++			pinctrl-0 = <&pmx_uart1>;
++			pinctrl-names = "default";
++			status = "okay";
++		};
++	};
++
++	regulators {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <0>;
++		pinctrl-0 = <&pmx_power_sata>;
++		pinctrl-names = "default";
++
++		sata_power: regulator@1 {
++			compatible = "regulator-fixed";
++			reg = <1>;
++			regulator-name = "SATA Power";
++			regulator-min-microvolt = <5000000>;
++			regulator-max-microvolt = <5000000>;
++			enable-active-high;
++			regulator-always-on;
++			regulator-boot-on;
++			gpios = <&gpio0 24 GPIO_ACTIVE_HIGH>;
++		};
++	};
++};
++
++&nand {
++	pinctrl-0 = <&pmx_nand>;
++	pinctrl-names = "default";
++	chip-delay = <40>;
++	status = "okay";
++
++	partition@0 {
++		label = "u-boot";
++		reg = <0x0000000 0x100000>;
++	};
++
++	partition@100000 {
++		label = "ubootenv";
++		reg = <0x100000 0x20000>;
++	};
++
++	partition@120000 {
++		label = "ubi";
++		reg = <0x120000 0x6de0000>;
++	};
++
++	partition@6f00000 {
++		label = "mini firmware";
++		reg = <0x6f00000 0xa00000>;
++	};
++
++	partition@7900000 {
++		label = "config";
++		reg = <0x7900000 0x500000>;
++	};
++
++	partition@7e00000 {
++		label = "my-dlink";
++		reg = <0x7e00000 0x200000>;
++	};
++};
++
++&mdio {
++	status = "okay";
++
++	ethphy0: ethernet-phy@0 {
++		reg = <0>;
++	};
++};
++
++&pinctrl {
++	pmx_sata1: pmx-sata1 {
++		marvell,pins = "mpp20";
++		marvell,function = "sata1";
++	};
++
++	pmx_sata0: pmx-sata0 {
++		marvell,pins = "mpp21";
++		marvell,function = "sata0";
++	};
++
++	pmx_power_sata: pmx-power-sata {
++		marvell,pins = "mpp24";
++		marvell,function = "gpio";
++	};
++
++	pmx_leds: pmx-leds {
++		marvell,pins = "mpp22", "mpp23", "mpp25", "mpp26";
++		marvell,function = "gpio";
++	};
++
++	pmx_buttons: pmx-buttons {
++		marvell,pins = "mpp27", "mpp28", "mpp29";
++		marvell,function = "gpio";
++	};
++};
++
++&eth0 {
++	status = "okay";
++	ethernet0-port@0 {
++		phy-handle = <&ethphy0>;
++	};
++};
 --- /dev/null
 +++ b/include/configs/dns320l.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,23 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2015
@@ -327,61 +564,15 @@
 +#ifndef _CONFIG_DNS320L_H
 +#define _CONFIG_DNS320L_H
 +
-+/* high level configuration options */
-+#define CONFIG_FEROCEON_88FR131	1	/* CPU Core subversion */
-+#define CONFIG_KW88F6192		1	/* SOC Name */
-+#define CONFIG_KW88F6702		1	/* SOC Name */
-+#define CONFIG_SKIP_LOWLEVEL_INIT	/* disable board lowlevel_init */
-+
-+/* compression configuration */
-+#define CONFIG_BZIP2
-+
-+/* commands configuration */
-+
 +/*
 + * mv-common.h should be defined after CMD configs since it used them
 + * to enable certain macros
 + */
 +#include "mv-common.h"
 +
-+/* environment variables configuration */
-+
 +/* default environment variables */
-+#define CONFIG_BOOTCOMMAND \
-+	"ubi part ubi; " \
-+	"ubi read 0x800000 kernel; " \
-+	"bootm 0x800000"
-+
-+#define CONFIG_EXTRA_ENV_SETTINGS \
++#define CFG_EXTRA_ENV_SETTINGS \
 +	"console=console=ttyS0,115200\0" \
-+	"mtdids=nand0=orion_nand\0" \
-+	"mtdparts="CONFIG_MTDPARTS_DEFAULT "\0" \
-+	"bootargs_root=ubi.mtd=2 root=ubi0:rootfs rootfstype=ubifs rw\0"
-+
-+/* Ethernet driver configuration */
-+#ifdef CONFIG_CMD_NET
-+#define CONFIG_NETCONSOLE
-+#define CONFIG_MVGBE_PORTS	{1, 0}	/* enable port 0 only */
-+#define CONFIG_PHY_BASE_ADR	1
-+#define CONFIG_RESET_PHY_R
-+#endif /* CONFIG_CMD_NET */
-+
-+/* SATA driver configuration */
-+#ifdef CONFIG_IDE
-+#define __io
-+#define CONFIG_IDE_PREINIT
-+#define CONFIG_MVSATA_IDE_USE_PORT0
-+#define CONFIG_SYS_ATA_IDE0_OFFSET	MV_SATA_PORT0_OFFSET
-+#endif /* CONFIG_IDE */
-+
-+/*
-+ * Enable GPI0 support
-+*/
-+#define CONFIG_KIRKWOOD_GPIO
-+
-+/* RTC driver configuration */
-+#ifdef CONFIG_CMD_DATE
-+#define CONFIG_RTC_MV
-+#endif /* CONFIG_CMD_DATE */
++	"bootargs_root=\0"
 +
 +#endif /* _CONFIG_DNS320L_H */
