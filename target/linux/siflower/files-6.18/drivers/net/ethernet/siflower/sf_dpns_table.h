@@ -79,4 +79,8 @@ static inline u64 dpns_field_get(const u32 *data, unsigned int offset,
 	return value;
 }
 
+/* access a field described by NAME_OFS and NAME_LEN */
+#define DPNS_SET(data, f, v)	dpns_field_set(data, f##_OFS, f##_LEN, v)
+#define DPNS_GET(data, f)	dpns_field_get(data, f##_OFS, f##_LEN)
+
 #endif /* __SF_DPNS_TABLE_H__ */

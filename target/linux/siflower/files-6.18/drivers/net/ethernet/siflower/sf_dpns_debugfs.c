@@ -6,7 +6,7 @@
  *   dpns/regs   write "ADDR" or "ADDR VALUE"; read returns "ADDR: VALUE"
  *   dpns/table  write "r ID INDEX [WORDS]" or "w ID INDEX W0 [W1 ...]";
  *               read returns the words of the last access
- *   dpns/flows  hardware flow entries, one per line
+ *   dpns/flows  offloaded flows (one line per direction)
  *
  * Numbers accept a 0x prefix. Register addresses are offsets in the DPNS
  * block.
@@ -201,9 +201,9 @@ static const struct file_operations dpns_table_fops = {
 	.release	= single_release,
 };
 
-/* no hardware flows yet: offload comes with the flowtable support */
 static int dpns_flows_show(struct seq_file *s, void *unused)
 {
+	dpns_nat_show(s->private, s);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(dpns_flows);
