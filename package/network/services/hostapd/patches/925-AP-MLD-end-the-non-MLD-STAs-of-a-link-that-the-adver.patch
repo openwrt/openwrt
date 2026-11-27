@@ -1,0 +1,264 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 27 Nov 2026 23:00:00 +0100
+Subject: [PATCH] AP MLD: end the non-MLD STAs of a link that the advertised
+ TTLM disables
+
+A non-MLD STA of an affiliated AP whose link an advertised TID-to-link
+mapping disables stays associated after the switch. From the switch on
+the AP drops every Management frame on the link, so the STA cannot
+leave, and it stays until its inactivity ends it. IEEE Std
+802.11be-2024, 35.3.7.5.2 has the affiliated AP send a BSS Transition
+Management Request with Disassociation Imminent and Link Removal
+Imminent to each such STA that supports BSS transition, with a
+Disassociation Timer that points at the switch, and send the
+Disassociation frames when the timer reaches 0. It disassociates the
+STAs without BSS transition support before the switch.
+
+When the driver reports the start of the mapping on a link that the
+mapping disables, send that request to each non-MLD STA with BSS
+transition support and disassociate the others. The timer counts the
+TBTTs of the link up to the TBTT that the driver reported, or up to the
+requested switch time. At the establishment, disassociate every non-MLD
+STA that is still associated on a disabled link, also one that
+associated after the start. A mapping that ends before its
+establishment ends no more STAs.
+
+The disassociation follows the establishment, not a timeout of its
+own, so wnm_send_bss_tm_req() keeps its timeout and the frame is sent
+by a new wnm_send_link_disable_imminent() without one. The BSS
+transition capability of a STA is kept from its Extended Capabilities
+element at the association.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -51,6 +51,7 @@
+ #include "ndisc_snoop.h"
+ #include "neighbor_db.h"
+ #include "rrm.h"
++#include "wnm_ap.h"
+ #include "fils_hlp.h"
+ #include "acs.h"
+ #include "hs20.h"
+@@ -1398,6 +1399,8 @@ int hostapd_adv_ttlm_request(struct host
+ 	hostapd_adv_ttlm_clear(hapd);
+ 	hapd->mld->adv_ttlm_links = links;
+ 	hapd->mld->adv_ttlm_duration = duration;
++	hostapd_reltime_ago(&hapd->mld->adv_ttlm_switch,
++			    -TU_TO_USEC((s64) switch_time));
+ 	hapd->mld->adv_ttlm_state = HOSTAPD_ADV_TTLM_REQUESTED;
+ 
+ 	wpa_printf(MSG_DEBUG,
+@@ -1506,6 +1509,84 @@ static void hostapd_adv_ttlm_stop(struct
+ }
+ 
+ 
++static void hostapd_adv_ttlm_disassoc_sta(struct hostapd_data *hapd,
++					  struct sta_info *sta)
++{
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Disassociate non-MLD STA " MACSTR
++		   " of link_id=%u, which the advertised TTLM disables",
++		   MAC2STR(sta->addr), hapd->mld_link_id);
++	hostapd_drv_sta_disassoc(hapd, sta->addr,
++				 WLAN_REASON_DISASSOC_STA_HAS_LEFT);
++	ap_sta_disassociate(hapd, sta, WLAN_REASON_DISASSOC_STA_HAS_LEFT);
++}
++
++
++#ifdef CONFIG_WNM_AP
++/* The TBTTs of the link up to the one at which the mapping takes effect. The
++ * requested switch time stands in where the driver reported no TBTT; the
++ * driver switches at that time or at a later TBTT. */
++static int hostapd_adv_ttlm_disassoc_timer(struct hostapd_data *hapd)
++{
++	s64 beacon_us, left_us;
++	struct os_reltime now;
++
++	beacon_us = TU_TO_USEC(hapd->iconf->beacon_int);
++	os_get_reltime(&now);
++	left_us = hostapd_reltime_us(hapd->adv_ttlm_tbtt_valid ?
++				     &hapd->adv_ttlm_tbtt :
++				     &hapd->mld->adv_ttlm_switch) -
++		hostapd_reltime_us(&now);
++	if (left_us <= 0)
++		return 1;
++
++	return MIN((left_us + beacon_us - 1) / beacon_us, 0xffff);
++}
++#endif /* CONFIG_WNM_AP */
++
++
++/* IEEE Std 802.11be-2024, 35.3.7.5.2: a non-MLD STA of a link that the mapping
++ * disables leaves the BSS by the switch */
++static void hostapd_adv_ttlm_notify_non_mld_stas(struct hostapd_data *hapd)
++{
++	struct sta_info *sta, *next;
++
++	for (sta = hapd->sta_list; sta; sta = next) {
++		next = sta->next;
++		if (!(sta->flags & WLAN_STA_ASSOC) || ap_sta_is_mld(hapd, sta))
++			continue;
++
++#ifdef CONFIG_WNM_AP
++		if (sta->bss_transition_supported &&
++		    !wnm_send_link_disable_imminent(
++			    hapd, sta, hostapd_adv_ttlm_disassoc_timer(hapd)))
++			continue;
++#endif /* CONFIG_WNM_AP */
++
++		hostapd_adv_ttlm_disassoc_sta(hapd, sta);
++	}
++}
++
++
++static void hostapd_adv_ttlm_disassoc_non_mld_stas(struct hostapd_data *hapd)
++{
++	struct hostapd_data *link_bss;
++	struct sta_info *sta, *next;
++
++	for_each_mld_link(link_bss, hapd) {
++		if (!hostapd_adv_ttlm_link_disabled(link_bss))
++			continue;
++
++		for (sta = link_bss->sta_list; sta; sta = next) {
++			next = sta->next;
++			if ((sta->flags & WLAN_STA_ASSOC) &&
++			    !ap_sta_is_mld(link_bss, sta))
++				hostapd_adv_ttlm_disassoc_sta(link_bss, sta);
++		}
++	}
++}
++
++
+ static void hostapd_adv_ttlm_started(struct hostapd_data *hapd,
+ 				     struct adv_ttlm *adv_ttlm)
+ {
+@@ -1521,6 +1602,9 @@ static void hostapd_adv_ttlm_started(str
+ 				    adv_ttlm->tbtt_age_us);
+ 	if (hapd->started && hapd->beacon_set_done)
+ 		ieee802_11_set_beacon(hapd);
++
++	if (!(hapd->mld->adv_ttlm_links & BIT(hapd->mld_link_id)))
++		hostapd_adv_ttlm_notify_non_mld_stas(hapd);
+ }
+ 
+ 
+@@ -1553,6 +1637,7 @@ void hostapd_adv_ttlm_event(struct hosta
+ 		else
+ 			os_get_reltime(&mld->adv_ttlm_established);
+ 		mld->adv_ttlm_state = HOSTAPD_ADV_TTLM_ESTABLISHED;
++		hostapd_adv_ttlm_disassoc_non_mld_stas(hapd);
+ 		break;
+ 	case ADV_TTLM_ENDED:
+ 		hostapd_adv_ttlm_clear(hapd);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -629,6 +629,7 @@ struct hostapd_mld {
+ 	} adv_ttlm_state;
+ 	u16 adv_ttlm_links;
+ 	u32 adv_ttlm_duration; /* in TUs */
++	struct os_reltime adv_ttlm_switch; /* the requested switch time */
+ 	struct os_reltime adv_ttlm_established;
+ 	u64 adv_ttlm_cookie;
+ 
+--- a/src/ap/ieee802_11_shared.c
++++ b/src/ap/ieee802_11_shared.c
+@@ -1517,6 +1517,11 @@ u16 check_ext_capab(struct hostapd_data
+ 			sta->qos_map_enabled = 1;
+ 	}
+ 
++	sta->bss_transition_supported =
++		ext_capab_ie_len > WLAN_EXT_CAPAB_BSS_TRANSITION / 8 &&
++		(ext_capab_ie[WLAN_EXT_CAPAB_BSS_TRANSITION / 8] &
++		 BIT(WLAN_EXT_CAPAB_BSS_TRANSITION % 8));
++
+ 	if (ext_capab_ie_len > 0) {
+ 		sta->ecsa_supported = !!(ext_capab_ie[0] & BIT(2));
+ 		os_free(sta->ext_capability);
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -178,6 +178,7 @@ struct sta_info {
+ 	unsigned int session_timeout_set:1;
+ 	unsigned int radius_das_match:1;
+ 	unsigned int ecsa_supported:1;
++	unsigned int bss_transition_supported:1;
+ 	unsigned int added_unassoc:1;
+ 	unsigned int pending_wds_enable:1;
+ 	unsigned int power_capab:1;
+--- a/src/ap/wnm_ap.c
++++ b/src/ap/wnm_ap.c
+@@ -971,11 +971,12 @@ int wnm_send_ess_disassoc_imminent(struc
+ }
+ 
+ 
+-int wnm_send_bss_tm_req(struct hostapd_data *hapd, struct sta_info *sta,
+-			u8 req_mode, int disassoc_timer, u8 valid_int,
+-			const u8 *bss_term_dur, u8 dialog_token,
+-			const char *url, const u8 *nei_rep, size_t nei_rep_len,
+-			const u8 *mbo_attrs, size_t mbo_len)
++static int wnm_bss_tm_req_tx(struct hostapd_data *hapd, struct sta_info *sta,
++			     u8 req_mode, int disassoc_timer, u8 valid_int,
++			     const u8 *bss_term_dur, u8 dialog_token,
++			     const char *url, const u8 *nei_rep,
++			     size_t nei_rep_len, const u8 *mbo_attrs,
++			     size_t mbo_len)
+ {
+ 	u8 *buf, *pos;
+ 	size_t buf_len;
+@@ -1046,6 +1047,21 @@ int wnm_send_bss_tm_req(struct hostapd_d
+ 	os_free(buf);
+ 
+ 	hapd->openwrt_stats.wnm.bss_transition_request_tx++;
++	return 0;
++}
++
++
++int wnm_send_bss_tm_req(struct hostapd_data *hapd, struct sta_info *sta,
++			u8 req_mode, int disassoc_timer, u8 valid_int,
++			const u8 *bss_term_dur, u8 dialog_token,
++			const char *url, const u8 *nei_rep, size_t nei_rep_len,
++			const u8 *mbo_attrs, size_t mbo_len)
++{
++	if (wnm_bss_tm_req_tx(hapd, sta, req_mode, disassoc_timer, valid_int,
++			      bss_term_dur, dialog_token, url, nei_rep,
++			      nei_rep_len, mbo_attrs, mbo_len) < 0)
++		return -1;
++
+ 	if (disassoc_timer) {
+ #ifdef CONFIG_IEEE80211BE
+ 		/* Link removal is scheduled only when the Link Removal Imminent
+@@ -1081,6 +1097,21 @@ int wnm_send_bss_tm_req(struct hostapd_d
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* The caller sends the Disassociation frame when the disabled link takes
++ * effect, so no timeout is set here (IEEE Std 802.11be-2024, 35.3.7.5.2) */
++int wnm_send_link_disable_imminent(struct hostapd_data *hapd,
++				   struct sta_info *sta, int disassoc_timer)
++{
++	return wnm_bss_tm_req_tx(hapd, sta,
++				 WNM_BSS_TM_REQ_DISASSOC_IMMINENT |
++				 WNM_BSS_TM_REQ_LINK_REMOVAL_IMMINENT,
++				 disassoc_timer, 0x01, NULL, 0x01, NULL, NULL, 0,
++				 NULL, 0);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ int wnm_send_coloc_intf_req(struct hostapd_data *hapd, struct sta_info *sta,
+ 			    unsigned int auto_report, unsigned int timeout)
+ {
+--- a/src/ap/wnm_ap.h
++++ b/src/ap/wnm_ap.h
+@@ -23,6 +23,8 @@ int wnm_send_bss_tm_req(struct hostapd_d
+ 			const u8 *bss_term_dur, u8 dialog_token,
+ 			const char *url, const u8 *nei_rep, size_t nei_rep_len,
+ 			const u8 *mbo_attrs, size_t mbo_len);
++int wnm_send_link_disable_imminent(struct hostapd_data *hapd,
++				   struct sta_info *sta, int disassoc_timer);
+ void ap_sta_reset_steer_flag_timer(void *eloop_ctx, void *timeout_ctx);
+ int wnm_send_coloc_intf_req(struct hostapd_data *hapd, struct sta_info *sta,
+ 			    unsigned int auto_report, unsigned int timeout);

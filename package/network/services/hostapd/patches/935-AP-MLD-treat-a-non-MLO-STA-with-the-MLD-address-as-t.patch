@@ -521,7 +521,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ap_sta_set_mld(struct sta_info *sta, bool mld)
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -371,6 +371,13 @@ struct sta_info {
+@@ -372,6 +372,13 @@ struct sta_info {
  	u8 mld_assoc_link_id;
  	struct link_reconf_req_list *reconf_req;
  	bool link_removal_tx;
@@ -535,7 +535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Negotiated TID-to-link mapping, on the station of the association
  	 * link (IEEE Std 802.11be-2024, 35.3.7.2.3) */
-@@ -538,11 +545,15 @@ void ap_sta_delayed_1x_auth_fail_disconn
+@@ -539,11 +546,15 @@ void ap_sta_delayed_1x_auth_fail_disconn
  					    unsigned timeout);
  int ap_sta_pending_delayed_1x_auth_fail_disconnect(struct hostapd_data *hapd,
  						   struct sta_info *sta);
