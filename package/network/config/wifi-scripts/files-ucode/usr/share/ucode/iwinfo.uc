@@ -73,9 +73,12 @@ function hardware_id_read(path) {
 }
 
 function hardware_entry_matches(entry, id) {
-	for (let i = 0; i < 4; i++)
-		if (hex(entry[i]) != id[i])
+	for (let i = 0; i < 4; i++) {
+		let want = hex(entry[i]);
+
+		if (want != 0xffff && want != id[i])
 			return false;
+	}
 
 	return true;
 }
