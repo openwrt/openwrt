@@ -76,6 +76,8 @@
 #define ACL_WORDS			18
 #define ACL_POLICY_OFS			0
 #define ACL_POLICY_LEN			3
+#define ACL_PKT_CTRL_OFS		3
+#define ACL_PKT_CTRL_LEN		10
 #define ACL_SMAC_OFS			31
 #define ACL_SMAC_LEN			48
 #define ACL_DMAC_OFS			79
@@ -99,6 +101,9 @@
 /* policy */
 #define ACL_ACT_PASS			0
 #define ACL_ACT_DROP			1
+/* pkt_ctrl of pass: the priority (TMU queue) of the packet */
+#define ACL_CTRL_PRIO			GENMASK(8, 6)
+#define ACL_CTRL_PRIO_EN		BIT(9)
 
 struct dpns_acl_rule {
 	struct list_head node;
@@ -409,7 +414,7 @@ static int dpns_acl_parse_action(struct flow_cls_offload *f,
 {
 	struct flow_rule *fr = flow_cls_offload_flow_rule(f);
 	const struct flow_action_entry *act;
-	u32 policy = ACL_ACT_PASS;
+	u32 policy = ACL_ACT_PASS, ctrl = 0;
 	int i;
 
 	if (!flow_action_basic_hw_stats_check(&fr->action, extack))
@@ -419,7 +424,7 @@ static int dpns_acl_parse_action(struct flow_cls_offload *f,
 	 * The TCAM can also send packets to the host, redirect and mirror
 	 * them, but only packets the NPU forwards itself: the packets it
 	 * hands to the host (the first ones of every connection) are lost.
-	 * These actions, rate limits and queue priorities stay in software.
+	 * These actions and rate limits stay in software.
 	 */
 	flow_action_for_each(i, act, &fr->action) {
 		switch (act->id) {
@@ -428,13 +433,26 @@ static int dpns_acl_parse_action(struct flow_cls_offload *f,
 		case FLOW_ACTION_DROP:
 			policy = ACL_ACT_DROP;
 			break;
+		case FLOW_ACTION_PRIORITY:
+			if (act->priority > FIELD_MAX(ACL_CTRL_PRIO)) {
+				NL_SET_ERR_MSG_MOD(extack, "Priority 0-7 only");
+				return -EOPNOTSUPP;
+			}
+			ctrl = FIELD_PREP(ACL_CTRL_PRIO, act->priority) |
+			       ACL_CTRL_PRIO_EN;
+			break;
 		default:
-			NL_SET_ERR_MSG_MOD(extack, "Only drop and accept are offloaded");
+			NL_SET_ERR_MSG_MOD(extack, "Only drop, accept and priority are offloaded");
 			return -EOPNOTSUPP;
 		}
 	}
+	if (ctrl && policy != ACL_ACT_PASS) {
+		NL_SET_ERR_MSG_MOD(extack, "Priority only for passed packets");
+		return -EOPNOTSUPP;
+	}
 
 	DPNS_SET(rule->key, ACL_POLICY, policy);
+	DPNS_SET(rule->key, ACL_PKT_CTRL, ctrl);
 	return 0;
 }
 

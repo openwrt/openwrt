@@ -18,6 +18,32 @@
 /* rate limits are computed without preamble, IFG and FCS: 8 + 12 + 4 bytes */
 #define TMU_TDQ_IFG_BYTES		24
 
+/*
+ * Both schedulers are strict priority, a higher input winning. Each
+ * TMU_SCH_QUEUE_ALLOC byte is the queue on one input (8 = none); input 0 of
+ * scheduler 1 is scheduler 0. Reset: queues 0-3 on scheduler 0, queues 4-7
+ * above it on scheduler 1, so the queue number is the priority.
+ */
+static void dpns_tmu_sched_reset(struct dpns_priv *priv, unsigned int p)
+{
+	unsigned int i, q;
+
+	for (i = 0; i < TMU_SCHEDS; i++) {
+		u32 base = TMU_SCHED(p, i);
+
+		dpns_w32(priv, base + TMU_SCH_CTRL, TMU_SCH_PQ);
+		for (q = 0; q < TMU_QUEUES; q++)
+			dpns_w32(priv, base + TMU_SCH_Q_WEIGHT(q), 0);
+		dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC0,
+			 i ? 0x06050400 : 0x03020100);
+		dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC1,
+			 i ? 0x08080807 : 0x08080808);
+		dpns_w32(priv, base + TMU_SCH_BIT_RATE, 0);
+		if (!i)
+			dpns_w32(priv, base + TMU_SCH0_POS, 0);
+	}
+}
+
 static void dpns_tmu_reset_port(struct dpns_priv *priv, unsigned int p)
 {
 	unsigned int i, q;
@@ -36,21 +62,7 @@ static void dpns_tmu_reset_port(struct dpns_priv *priv, unsigned int p)
 		dpns_w32(priv, base + TMU_QUEUE_CFG3, 0x5ee);
 	}
 
-	for (i = 0; i < TMU_SCHEDS; i++) {
-		u32 base = TMU_SCHED(p, i);
-
-		dpns_w32(priv, base + TMU_SCH_CTRL, 0);
-		for (q = 0; q < TMU_QUEUES; q++)
-			dpns_w32(priv, base + TMU_SCH_Q_WEIGHT(q), 0);
-		/* queues 0-3 on scheduler 0, 4-7 on scheduler 1 (8 = none) */
-		dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC0,
-			 i ? 0x06050400 : 0x03020100);
-		dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC1,
-			 i ? 0x08080807 : 0x08080808);
-		dpns_w32(priv, base + TMU_SCH_BIT_RATE, 0);
-		if (!i)
-			dpns_w32(priv, base + TMU_SCH0_POS, 0);
-	}
+	dpns_tmu_sched_reset(priv, p);
 
 	for (i = 0; i < TMU_SHAPERS; i++) {
 		u32 base = TMU_SHAPER(p, i);
@@ -109,15 +121,29 @@ static int dpns_tmu_port_rate(struct dpns_priv *priv, unsigned int port,
 static int dpns_tmu_tbf(struct dpns_priv *priv, unsigned int port,
 			struct tc_tbf_qopt_offload *qopt)
 {
+	int ret;
+
 	if (qopt->parent != TC_H_ROOT)
 		return -EOPNOTSUPP;
 
 	switch (qopt->command) {
 	case TC_TBF_REPLACE:
-		return dpns_tmu_port_rate(priv, port,
-					  qopt->replace_params.rate.rate_bytes_ps,
-					  qopt->replace_params.max_size);
+		ret = dpns_tmu_port_rate(priv, port,
+					 qopt->replace_params.rate.rate_bytes_ps,
+					 qopt->replace_params.max_size);
+		if (ret) {
+			/* the TBF runs in software: no rate in hardware */
+			dpns_tmu_port_rate(priv, port, 0, 0);
+			priv->tmu_root[port] = 0;
+			return ret;
+		}
+		priv->tmu_root[port] = qopt->handle;
+		return 0;
 	case TC_TBF_DESTROY:
+		/* not when a new TBF has replaced this one */
+		if (qopt->handle != priv->tmu_root[port])
+			return 0;
+		priv->tmu_root[port] = 0;
 		return dpns_tmu_port_rate(priv, port, 0, 0);
 	case TC_TBF_STATS:
 		/* the shaper has no counters; "offloaded" if it is this TBF */
@@ -125,6 +151,58 @@ static int dpns_tmu_tbf(struct dpns_priv *priv, unsigned int port,
 	default:
 		return -EOPNOTSUPP;
 	}
+}
+
+/*
+ * PRIO at the root of a port, or under its TBF: packets of priority p (set by
+ * an offloaded tc filter, 0 by default) are in queue p. All queues go on
+ * scheduler 0, ordered by the band of their priority, the first band on the
+ * highest input; scheduler 1 only takes scheduler 0.
+ */
+static int dpns_tmu_prio(struct dpns_priv *priv, unsigned int port,
+			 struct tc_prio_qopt_offload *qopt)
+{
+	u32 base = TMU_SCHED(port, 0), alloc[2] = {};
+	const u8 *map = qopt->replace_params.priomap;
+	unsigned int in = 0, q;
+	int band;
+
+	if (qopt->parent != TC_H_ROOT &&
+	    (!priv->tmu_root[port] ||
+	     TC_H_MAJ(qopt->parent) != TC_H_MAJ(priv->tmu_root[port])))
+		return -EOPNOTSUPP;
+
+	switch (qopt->command) {
+	case TC_PRIO_REPLACE:
+		break;
+	case TC_PRIO_DESTROY:
+		dpns_tmu_sched_reset(priv, port);
+		return 0;
+	case TC_PRIO_STATS:
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	/* the last band on input 0, the first one on the last input */
+	for (band = qopt->replace_params.bands - 1; band >= 0; band--)
+		for (q = 0; q < TMU_QUEUES; q++)
+			if (map[q] == band) {
+				alloc[in / 4] |= q << (8 * (in % 4));
+				in++;
+			}
+	/* priorities beyond the bands of the qdisc are not possible */
+	if (in != TMU_QUEUES)
+		return -EINVAL;
+
+	dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC0, alloc[0]);
+	dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC1, alloc[1]);
+	base = TMU_SCHED(port, 1);
+	dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC0, 0x08080800);
+	dpns_w32(priv, base + TMU_SCH_QUEUE_ALLOC1, 0x08080808);
+	priv->tmu_sched[port] = qopt->handle;
+	priv->tmu_sched_type[port] = TC_SETUP_QDISC_PRIO;
+	return 0;
 }
 
 /* qdisc offload for the Ethernet ports, called by their driver with RTNL */
@@ -140,6 +218,8 @@ int dpns_tmu_setup_tc(void *npu, struct net_device *dev,
 	switch (type) {
 	case TC_SETUP_QDISC_TBF:
 		return dpns_tmu_tbf(priv, port, type_data);
+	case TC_SETUP_QDISC_PRIO:
+		return dpns_tmu_prio(priv, port, type_data);
 	default:
 		return -EOPNOTSUPP;
 	}
