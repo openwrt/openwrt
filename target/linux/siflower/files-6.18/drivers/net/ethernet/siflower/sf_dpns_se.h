@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef __SF_DPNS_SE_H__
 #define __SF_DPNS_SE_H__
 #include "dpns.h"
@@ -38,7 +39,7 @@
 
 #define SE_CONFIG1			0x18000c
 #define  SE_UNUC_SPL_CNT_MODE		BIT(30)
-#define  SE_L2_HASH_POLY_SEL(x)		GENMASK((x) * 3 + 2, (x) * 3)
+#define  SE_L2_HASH_POLY_SEL0		GENMASK(2, 0)
 
 #define SE_CONFIG2			0x180010
 #define  SE_EVACT_TABLE_VALID		BIT(31)
