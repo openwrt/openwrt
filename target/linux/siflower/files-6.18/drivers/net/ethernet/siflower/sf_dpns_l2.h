@@ -18,6 +18,8 @@ struct dpns_priv;
 
 /* MAC table entry (5 words): bit offset and width of each field */
 #define DPNS_MAC_WORDS			5
+#define MAC_AGE_EN_OFS			21
+#define MAC_AGE_EN_LEN			1
 #define MAC_DA_CML_OFS			22
 #define MAC_DA_CML_LEN			2
 #define MAC_SA_CML_OFS			24
@@ -40,6 +42,9 @@ struct dpns_priv;
 
 /* entry 0 is not used: hash table slots hold an entry number, 0 = empty */
 #define DPNS_MAC_ENTRIES		2048
+
+/* hit bits of entries with ageing on, one per entry; written 0 to clear */
+#define SE_MAC_AGE(n)			(0x198000 + 4 * (n))
 
 /*
  * L3 interface entry: source MAC and VLAN of routed packets (2 of 4 words).
@@ -116,6 +121,9 @@ struct dpns_mac {
 	u16 vid;
 	u32 ports;
 	bool host;
+	/* a bridge FDB entry: its port comes from the bridge, ageing on */
+	bool fdb;
+	/* users besides the FDB */
 	unsigned int refs;
 	u16 index;
 	/* slot in the L2 hash tables, see dpns_l2_hash_slot() */
@@ -162,6 +170,9 @@ void dpns_l2_exit(struct dpns_priv *priv);
 int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u16 vid, u32 ports,
 		 bool host);
 void dpns_mac_put(struct dpns_priv *priv, int index);
+int dpns_mac_fdb_set(struct dpns_priv *priv, const u8 *addr, unsigned int port);
+void dpns_mac_fdb_clear(struct dpns_priv *priv, int index);
+bool dpns_mac_hit(struct dpns_priv *priv, int index);
 int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid,
 		  int pppoe_sid, u16 ppp_proto);
 void dpns_intf_put(struct dpns_priv *priv, int index);
