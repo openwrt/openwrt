@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Siflower SF21 DPNS L2 MAC table and L3 interface table.
+ * Siflower SF21 DPNS L2 MAC table, L3 interface table and VLAN tables.
  *
- * The NPU looks up the destination MAC address of every packet in one MAC
- * table of 2048 entries. An entry gives the egress ports and whether the
- * packet goes on to the L3 (NAT) stage: the router's own addresses point to
- * the host port with L3 enabled. Routed (NAT) entries refer to the entry of
+ * The NPU looks up the destination MAC address and VLAN of every packet in
+ * one MAC table of 2048 entries; VID 0 in an entry matches any VLAN. An
+ * entry gives the egress ports and whether the packet goes on to the L3
+ * (NAT) stage: the router's own addresses point to the host port with L3
+ * enabled. Routed (NAT) entries refer to the entry of
  * the next hop by its number, the hardware takes the destination address
  * from there.
  *
@@ -13,14 +14,18 @@
  * over two hash tables. A sub-table slot holds an entry number (0 = empty);
  * sub-table i is indexed by CRC-16 (polynomial i % 2) of the MAC address.
  *
- * The L3 interface table holds the source MAC address and VLAN of routed
- * packets.
+ * The L3 interface table holds the source MAC address, VLAN and PPPoE
+ * session of routed packets.
+ *
+ * Tagged packets are only forwarded for VLANs in the ingress and egress VLAN
+ * lookup tables, on their member ports; everything else goes to the host.
  *
  * Entries are shared and reference counted; the driver is the only writer.
  */
 #include <linux/bitops.h>
 #include <linux/device.h>
 #include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
 #include <linux/slab.h>
 
 #include "dpns.h"
@@ -92,6 +97,7 @@ static int dpns_mac_write(struct dpns_priv *priv, const struct dpns_mac *mac,
 		DPNS_SET(data, MAC_L3_EN, mac->host);
 		DPNS_SET(data, MAC_PORTS, mac->ports);
 		DPNS_SET(data, MAC_ADDR, ether_addr_to_u64(mac->addr));
+		DPNS_SET(data, MAC_VID, mac->vid);
 		DPNS_SET(data, MAC_VALID, 1);
 	}
 
@@ -99,24 +105,26 @@ static int dpns_mac_write(struct dpns_priv *priv, const struct dpns_mac *mac,
 				DPNS_MAC_WORDS);
 }
 
-static struct dpns_mac *dpns_mac_find(struct dpns_l2 *l2, const u8 *addr)
+static struct dpns_mac *dpns_mac_find(struct dpns_l2 *l2, const u8 *addr,
+				      u16 vid)
 {
 	u64 key = ether_addr_to_u64(addr);
 	struct dpns_mac *mac;
 
 	hash_for_each_possible(l2->macs, mac, node, key)
-		if (ether_addr_equal(mac->addr, addr))
+		if (ether_addr_equal(mac->addr, addr) && mac->vid == vid)
 			return mac;
 
 	return NULL;
 }
 
 /*
- * Get the MAC table entry of @addr, reached through @ports, creating it if
- * needed. @host marks the router's own addresses: such packets go to the
- * host port and through the L3 stage. Returns the entry number.
+ * Get the MAC table entry of @addr on VLAN @vid, reached through @ports,
+ * creating it if needed. @host marks the router's own addresses: such packets
+ * go to the host port and through the L3 stage. Returns the entry number.
  */
-int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u32 ports, bool host)
+int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u16 vid, u32 ports,
+		 bool host)
 {
 	struct dpns_l2 *l2 = priv->l2;
 	struct dpns_mac *mac;
@@ -127,7 +135,7 @@ int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u32 ports, bool host)
 		return -EINVAL;
 
 	mutex_lock(&l2->lock);
-	mac = dpns_mac_find(l2, addr);
+	mac = dpns_mac_find(l2, addr, vid);
 	if (mac) {
 		/* one entry per address: refuse a second, different use */
 		if (mac->ports != ports || mac->host != host) {
@@ -158,6 +166,7 @@ int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u32 ports, bool host)
 		goto out;
 	}
 	ether_addr_copy(mac->addr, addr);
+	mac->vid = vid;
 	mac->ports = ports;
 	mac->host = host;
 	mac->refs = 1;
@@ -210,20 +219,40 @@ static int dpns_intf_write(struct dpns_priv *priv, unsigned int index,
 {
 	u32 data[DPNS_INTF_WORDS] = {};
 
+	u32 hdr[DPNS_MODHDR_WORDS] = {};
+	bool pppoe = intf && intf->pppoe_sid != DPNS_NO_PPPOE;
+	int ret;
+
 	if (intf) {
 		DPNS_SET(data, INTF_OVID, intf->vid);
 		DPNS_SET(data, INTF_SMAC, ether_addr_to_u64(intf->smac));
-		DPNS_SET(data, INTF_NO_TUNNEL, 1);
-		DPNS_SET(data, INTF_NO_PPPOE, 1);
+		DPNS_SET(data, INTF_TUNNEL, !pppoe);
+		DPNS_SET(data, INTF_PPPOE, 1);
+		DPNS_SET(data, INTF_WAN, pppoe);
 		DPNS_SET(data, INTF_VALID, 1);
 	}
+	if (pppoe) {
+		/* the NPU fills in the length */
+		DPNS_SET(hdr, MODHDR_PPP_PROTO, intf->ppp_proto);
+		DPNS_SET(hdr, MODHDR_PPPOE_SID, intf->pppoe_sid);
+		DPNS_SET(hdr, MODHDR_PPPOE_VERTYPE, DPNS_PPPOE_VERTYPE);
+	}
 
+	/* the header before the entry that uses it */
+	ret = dpns_table_write(priv, DPNS_TABLE_MODIFY_HEADER, index, hdr,
+			       DPNS_MODHDR_WORDS);
+	if (ret)
+		return ret;
 	return dpns_table_write(priv, DPNS_TABLE_INTF, index, data,
 				DPNS_INTF_WORDS);
 }
 
-/* get the interface entry for routed packets sent from @smac on VLAN @vid */
-int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid)
+/*
+ * Get the interface entry for routed packets sent from @smac on VLAN @vid,
+ * in PPPoE session @pppoe_sid (or DPNS_NO_PPPOE) with PPP protocol @ppp_proto.
+ */
+int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid,
+		  int pppoe_sid, u16 ppp_proto)
 {
 	struct dpns_l2 *l2 = priv->l2;
 	struct dpns_intf *intf;
@@ -237,7 +266,9 @@ int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid)
 				free = i;
 			continue;
 		}
-		if (intf->vid == vid && ether_addr_equal(intf->smac, smac)) {
+		if (intf->vid == vid && intf->pppoe_sid == pppoe_sid &&
+		    (pppoe_sid == DPNS_NO_PPPOE || intf->ppp_proto == ppp_proto) &&
+		    ether_addr_equal(intf->smac, smac)) {
 			intf->refs++;
 			ret = i;
 			goto out;
@@ -251,6 +282,8 @@ int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid)
 	intf = &l2->intf[free];
 	ether_addr_copy(intf->smac, smac);
 	intf->vid = vid;
+	intf->pppoe_sid = pppoe_sid;
+	intf->ppp_proto = ppp_proto;
 	ret = dpns_intf_write(priv, free, intf);
 	if (ret)
 		goto out;
@@ -274,8 +307,210 @@ void dpns_intf_put(struct dpns_priv *priv, int index)
 	mutex_unlock(&l2->lock);
 }
 
+static u32 dpns_vlan_ports(const struct dpns_vlan *vlan)
+{
+	u32 ports = 0;
+	unsigned int i;
+
+	for (i = 0; i < DPNS_VLAN_PORTS; i++)
+		if (vlan->refs[i])
+			ports |= BIT(i);
+
+	return ports;
+}
+
+/* write VLAN entry @index of both lookup tables, cleared without members */
+static int dpns_vlan_write(struct dpns_priv *priv, unsigned int index)
+{
+	const struct dpns_vlan *vlan = &priv->l2->vlan[index];
+	u32 ilkp[DPNS_IVLKP_WORDS] = {}, elkp[DPNS_EVLKP_WORDS] = {};
+	u32 ports = dpns_vlan_ports(vlan);
+	int ret;
+
+	if (ports) {
+		DPNS_SET(ilkp, IVLKP_VALID, 1);
+		DPNS_SET(ilkp, IVLKP_PFM, 2);
+		DPNS_SET(ilkp, IVLKP_IPMC6, 1);
+		DPNS_SET(ilkp, IVLKP_IPMC4, 1);
+		DPNS_SET(ilkp, IVLKP_MISS_TO_CPU, 1);
+		DPNS_SET(ilkp, IVLKP_STP, GENMASK(IVLKP_STP_LEN - 1, 0));
+		DPNS_SET(ilkp, IVLKP_PORTS, ports);
+		DPNS_SET(ilkp, IVLKP_VID, vlan->vid);
+
+		/* tagged on all member ports */
+		DPNS_SET(elkp, EVLKP_VALID, 1);
+		DPNS_SET(elkp, EVLKP_STP, GENMASK(EVLKP_STP_LEN - 1, 0));
+		DPNS_SET(elkp, EVLKP_PORTS, ports);
+		DPNS_SET(elkp, EVLKP_VID, vlan->vid);
+	}
+
+	/* egress before ingress when adding, the reverse when removing */
+	if (ports) {
+		ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_LKP, index, elkp,
+				       DPNS_EVLKP_WORDS);
+		if (!ret)
+			ret = dpns_table_write(priv, DPNS_TABLE_IVLAN_LKP, index,
+					       ilkp, DPNS_IVLKP_WORDS);
+	} else {
+		ret = dpns_table_write(priv, DPNS_TABLE_IVLAN_LKP, index, ilkp,
+				       DPNS_IVLKP_WORDS);
+		if (!ret)
+			ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_LKP, index,
+					       elkp, DPNS_EVLKP_WORDS);
+	}
+
+	return ret;
+}
+
+/* the egress VLAN translation of @port: QinQ, tagged or untagged */
+static int dpns_l2_port_xlt(struct dpns_priv *priv, unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+
+	if (l2->qinq[port].refs)
+		return dpns_se_port_qinq(priv, port, l2->qinq[port].svid,
+					 l2->qinq[port].cvid);
+
+	return dpns_se_port_tagged(priv, port, l2->port_vlans[port]);
+}
+
+/* count a user of VLAN entry @index on @port, the first one tags the port */
+static int dpns_vlan_port_ref(struct dpns_priv *priv, unsigned int index,
+			      unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	int ret;
+
+	if (l2->vlan[index].refs[port]++)
+		return 0;
+
+	l2->port_vlans[port]++;
+	ret = dpns_l2_port_xlt(priv, port);
+	if (!ret)
+		ret = dpns_vlan_write(priv, index);
+	if (!ret)
+		return 0;
+
+	l2->port_vlans[port]--;
+	l2->vlan[index].refs[port]--;
+	dpns_vlan_write(priv, index);
+	dpns_l2_port_xlt(priv, port);
+	return ret;
+}
+
+/*
+ * Make VLAN @vid (1-4094) of port @port known to the NPU, so that its tagged
+ * packets can be forwarded. Reference counted per port.
+ */
+int dpns_vlan_get(struct dpns_priv *priv, u16 vid, unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	int i, free = 0, ret;
+
+	if (!vid || vid >= VLAN_VID_MASK || port >= DPNS_VLAN_PORTS)
+		return -EINVAL;
+
+	mutex_lock(&l2->lock);
+	for (i = 1; i < DPNS_VLAN_ENTRIES; i++) {
+		if (!dpns_vlan_ports(&l2->vlan[i])) {
+			if (!free)
+				free = i;
+			continue;
+		}
+		if (l2->vlan[i].vid == vid)
+			break;
+	}
+	if (i == DPNS_VLAN_ENTRIES) {
+		ret = -ENOSPC;
+		if (!free)
+			goto out;
+		i = free;
+		l2->vlan[i].vid = vid;
+	}
+	ret = dpns_vlan_port_ref(priv, i, port);
+out:
+	mutex_unlock(&l2->lock);
+	return ret;
+}
+
+void dpns_vlan_put(struct dpns_priv *priv, u16 vid, unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_vlan *vlan;
+	int i;
+
+	if (!vid || port >= DPNS_VLAN_PORTS)
+		return;
+
+	mutex_lock(&l2->lock);
+	for (i = 1; i < DPNS_VLAN_ENTRIES; i++) {
+		vlan = &l2->vlan[i];
+		if (vlan->vid != vid || !vlan->refs[port])
+			continue;
+		if (!--vlan->refs[port]) {
+			dpns_vlan_write(priv, i);
+			l2->port_vlans[port]--;
+			dpns_l2_port_xlt(priv, port);
+		}
+		goto out;
+	}
+	WARN_ON(1);
+out:
+	mutex_unlock(&l2->lock);
+}
+
+/*
+ * Add the outer tag @svid to routed packets leaving @port with the tag @cvid.
+ * The translation table has one entry per port: one QinQ pair per port.
+ */
+int dpns_qinq_get(struct dpns_priv *priv, unsigned int port, u16 svid,
+		  u16 cvid)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	int ret = 0;
+
+	if (port >= DPNS_VLAN_PORTS)
+		return -EINVAL;
+
+	mutex_lock(&l2->lock);
+	if (l2->qinq[port].refs) {
+		if (l2->qinq[port].svid != svid || l2->qinq[port].cvid != cvid)
+			ret = -EBUSY;
+		else
+			l2->qinq[port].refs++;
+		goto out;
+	}
+
+	l2->qinq[port].svid = svid;
+	l2->qinq[port].cvid = cvid;
+	l2->qinq[port].refs = 1;
+	ret = dpns_l2_port_xlt(priv, port);
+	if (ret) {
+		l2->qinq[port].refs = 0;
+		dpns_l2_port_xlt(priv, port);
+	}
+out:
+	mutex_unlock(&l2->lock);
+	return ret;
+}
+
+void dpns_qinq_put(struct dpns_priv *priv, unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+
+	if (port >= DPNS_VLAN_PORTS)
+		return;
+
+	mutex_lock(&l2->lock);
+	if (!WARN_ON(!l2->qinq[port].refs) && !--l2->qinq[port].refs)
+		dpns_l2_port_xlt(priv, port);
+	mutex_unlock(&l2->lock);
+}
+
 int dpns_l2_init(struct dpns_priv *priv)
 {
+	BUILD_BUG_ON(DPNS_VLAN_PORTS != DPNS_PHYS_PORTS);
+
 	priv->l2 = devm_kzalloc(priv->dev, sizeof(*priv->l2), GFP_KERNEL);
 	if (!priv->l2)
 		return -ENOMEM;

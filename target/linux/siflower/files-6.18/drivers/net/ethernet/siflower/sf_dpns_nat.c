@@ -35,6 +35,7 @@
 #include <linux/ip.h>
 #include <linux/jiffies.h>
 #include <linux/netdevice.h>
+#include <linux/ppp_defs.h>
 #include <linux/rhashtable.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -82,14 +83,22 @@ struct dpns_nat_half {
 	struct dpns_nat_entry *entry;
 	struct dpns_nat_block *block;
 	struct list_head flush;
-	bool active;
-	/* hash table slot (internal) or DDR entry (external) */
+	/* resources taken; NAT44 halves are in hardware once both are ready */
+	bool ready;
+	bool active;		/* in hardware */
+	/* hash table slot (internal) or DDR entry (external), reserved */
 	u16 slot;
 	s16 nexthop;		/* L2 entry of the next hop */
 	s16 router_mac;		/* L2 entry of our source MAC (L3 for the reply) */
 	s8 intf;
 	s8 wan;			/* WAN table entry of the ingress (DNAT) */
 	u8 oport;
+	s8 in_port;
+	/* VLANs of the ingress and egress, 0 = untagged; svid: QinQ outer */
+	u16 in_vid;
+	u16 in_svid;
+	u16 out_vid;
+	u16 out_svid;
 };
 
 struct dpns_nat_entry {
@@ -591,7 +600,7 @@ static void dpns_nat_entry_put(struct dpns_priv *priv, struct dpns_nat_entry *e)
 {
 	struct dpns_nat *nat = priv->nat;
 
-	if (e->half[DPNS_SNAT].active || e->half[DPNS_DNAT].active)
+	if (e->half[DPNS_SNAT].ready || e->half[DPNS_DNAT].ready)
 		return;
 
 	rhashtable_remove_fast(&nat->entries, &e->node, dpns_nat_entry_params);
@@ -611,6 +620,16 @@ static void dpns_nat_entry_put(struct dpns_priv *priv, struct dpns_nat_entry *e)
 static void dpns_nat_half_release(struct dpns_priv *priv,
 				  struct dpns_nat_half *h)
 {
+	if (h->in_vid)
+		dpns_vlan_put(priv, h->in_vid, h->in_port);
+	if (h->in_svid)
+		dpns_vlan_put(priv, h->in_svid, h->in_port);
+	if (h->out_vid)
+		dpns_vlan_put(priv, h->out_vid, h->oport);
+	if (h->out_svid) {
+		dpns_qinq_put(priv, h->oport);
+		dpns_vlan_put(priv, h->out_svid, h->oport);
+	}
 	if (h->router_mac > 0)
 		dpns_mac_put(priv, h->router_mac);
 	if (h->nexthop > 0)
@@ -628,6 +647,12 @@ struct dpns_nat_rule {
 	struct net_device *out;
 	u8 h_dest[ETH_ALEN];
 	u8 h_source[ETH_ALEN];
+	/* VLANs, 0 = none; QinQ: svid is the outer tag, vid the inner one */
+	u16 in_vid;
+	u16 in_svid;
+	u16 out_vid;
+	u16 out_svid;
+	int pppoe_sid;		/* PPPoE session added on egress */
 };
 
 /* apply a 32-bit mangle action to a header copy: @mask keeps bits */
@@ -674,7 +699,8 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	struct iphdr ip = {};
 	__be16 l4[2];
 	bool v6, src, dst;
-	int i, ret;
+	int i, ret, pops = 0, pushes = 0;
+	u16 push[2];
 
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
@@ -682,11 +708,31 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
 		return -EOPNOTSUPP;
 
-	/* VLAN and PPPoE encapsulations are not handled yet */
-	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN) ||
-	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN) ||
-	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ENC_CONTROL))
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ENC_CONTROL))
 		return -EOPNOTSUPP;
+
+	/* up to two 802.1Q tags, the outer one in the VLAN key */
+	r->in_vid = 0;
+	r->in_svid = 0;
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
+		struct flow_match_vlan vlan;
+
+		flow_rule_match_vlan(rule, &vlan);
+		if (vlan.key->vlan_tpid != htons(ETH_P_8021Q) ||
+		    !vlan.key->vlan_id)
+			return -EOPNOTSUPP;
+		r->in_vid = vlan.key->vlan_id;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN)) {
+		struct flow_match_vlan vlan;
+
+		flow_rule_match_cvlan(rule, &vlan);
+		if (!r->in_vid || vlan.key->vlan_tpid != htons(ETH_P_8021Q) ||
+		    !vlan.key->vlan_id)
+			return -EOPNOTSUPP;
+		r->in_svid = r->in_vid;
+		r->in_vid = vlan.key->vlan_id;
+	}
 
 	flow_rule_match_basic(rule, &basic);
 	if (basic.key->ip_proto != IPPROTO_TCP &&
@@ -725,6 +771,7 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	l4[1] = ports.key->dst;
 
 	r->out = NULL;
+	r->pppoe_sid = DPNS_NO_PPPOE;
 	flow_action_for_each(i, act, &rule->action) {
 		switch (act->id) {
 		case FLOW_ACTION_MANGLE:
@@ -750,6 +797,21 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 		case FLOW_ACTION_REDIRECT:
 			r->out = act->dev;
 			break;
+		case FLOW_ACTION_VLAN_POP:
+			pops++;
+			break;
+		case FLOW_ACTION_VLAN_PUSH:
+			/* outer tag first */
+			if (pushes == ARRAY_SIZE(push) ||
+			    act->vlan.proto != htons(ETH_P_8021Q) || !act->vlan.vid)
+				return -EOPNOTSUPP;
+			push[pushes++] = act->vlan.vid;
+			break;
+		case FLOW_ACTION_PPPOE_PUSH:
+			if (r->pppoe_sid != DPNS_NO_PPPOE)
+				return -EOPNOTSUPP;
+			r->pppoe_sid = act->pppoe.sid;
+			break;
 		case FLOW_ACTION_CSUM:
 		case FLOW_ACTION_PRIORITY:
 			break;
@@ -757,8 +819,11 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 			return -EOPNOTSUPP;
 		}
 	}
-	if (!r->out)
+	/* the matched tags are the ones removed */
+	if (!r->out || pops != !!r->in_vid + !!r->in_svid)
 		return -EOPNOTSUPP;
+	r->out_vid = pushes ? push[pushes - 1] : 0;
+	r->out_svid = pushes == 2 ? push[0] : 0;
 
 	src = ip.saddr != V4(saddr) || l4[0] != ports.key->src;
 	dst = ip.daddr != V4(daddr) || l4[1] != ports.key->dst;
@@ -806,12 +871,145 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	return 0;
 }
 
+/* put a ready half into the hardware */
+static int dpns_nat_half_add(struct dpns_priv *priv, struct dpns_nat_entry *e,
+			     enum dpns_nat_dir dir)
+{
+	struct dpns_nat_half *h = &e->half[dir];
+	struct dpns_nat *nat = priv->nat;
+	int ret;
+
+	h->active = true;
+	if (e->ext) {
+		dpns_nat_ddr_write(priv, e, dir);
+		nat->halves_active++;
+		return 0;
+	}
+
+	/* entry first, then the hash slot that makes it reachable */
+	ret = dpns_nat_entry_write(priv, e);
+	if (!ret)
+		ret = dpns_nat_slot_write(priv, dir, h->slot, e->nat_id >> 1);
+	if (ret) {
+		h->active = false;
+		dpns_nat_entry_write(priv, e);
+		return ret;
+	}
+	nat->halves_active++;
+	return 0;
+}
+
+/* take a half out of the hardware */
+static void dpns_nat_half_del(struct dpns_priv *priv, struct dpns_nat_entry *e,
+			      enum dpns_nat_dir dir)
+{
+	struct dpns_nat_half *h = &e->half[dir];
+
+	if (!h->active)
+		return;
+
+	if (e->ext) {
+		h->active = false;
+		dpns_nat_ddr_write(priv, e, dir);
+	} else {
+		/* unreachable first, then the entry */
+		dpns_nat_slot_write(priv, dir, h->slot, 0);
+		h->active = false;
+		dpns_nat_entry_write(priv, e);
+	}
+	priv->nat->halves_active--;
+}
+
+/* free what a ready half holds, and the entry once it is unused */
+static void dpns_nat_half_free(struct dpns_priv *priv, struct dpns_nat_half *h)
+{
+	struct dpns_nat_entry *e = h->entry;
+	enum dpns_nat_dir dir = h - e->half;
+	struct dpns_nat *nat = priv->nat;
+
+	if (h->ready)
+		clear_bit(h->slot, e->ext ? nat->ddr_used[dir] : nat->slot_used[dir]);
+	dpns_nat_half_release(priv, h);
+	memset(h, 0, sizeof(*h));
+	h->entry = e;
+	dpns_nat_entry_put(priv, e);
+}
+
+/* take the L2, L3 interface, VLAN and WAN entries a half needs */
+static int dpns_nat_half_resources(struct dpns_priv *priv,
+				   struct dpns_nat_half *h,
+				   const struct dpns_nat_rule *r)
+{
+	bool v6 = r->key.flags & DPNS_KEY_V6;
+	int ret;
+
+	h->nexthop = dpns_mac_get(priv, r->h_dest, r->out_vid, BIT(h->oport),
+				  false);
+	if (h->nexthop < 0)
+		return h->nexthop;
+	h->router_mac = dpns_mac_get(priv, r->h_source, 0,
+				     BIT(DPNS_HOST_PORT), true);
+	if (h->router_mac < 0)
+		return h->router_mac;
+	ret = dpns_intf_get(priv, r->h_source, r->out_vid, r->pppoe_sid,
+			    v6 ? PPP_IPV6 : PPP_IP);
+	if (ret < 0)
+		return ret;
+	h->intf = ret;
+
+	if (r->out_vid) {
+		ret = dpns_vlan_get(priv, r->out_vid, h->oport);
+		if (ret)
+			return ret;
+		h->out_vid = r->out_vid;
+	}
+	/* QinQ: the inner VLAN is routed like a plain one */
+	if (r->out_svid) {
+		ret = dpns_vlan_get(priv, r->out_svid, h->oport);
+		if (ret)
+			return ret;
+		ret = dpns_qinq_get(priv, h->oport, r->out_svid, r->out_vid);
+		if (ret) {
+			dpns_vlan_put(priv, r->out_svid, h->oport);
+			return ret;
+		}
+		h->out_svid = r->out_svid;
+	}
+	if (r->in_vid) {
+		if (r->in_port < 0)
+			return -EOPNOTSUPP;
+		h->in_port = r->in_port;
+		ret = dpns_vlan_get(priv, r->in_vid, r->in_port);
+		if (ret)
+			return ret;
+		h->in_vid = r->in_vid;
+	}
+	if (r->in_svid) {
+		ret = dpns_vlan_get(priv, r->in_svid, r->in_port);
+		if (ret)
+			return ret;
+		h->in_svid = r->in_svid;
+	}
+
+	/* DNAT packets are recognized by the port and VLAN they arrive at */
+	if (r->dir == DPNS_DNAT) {
+		if (r->in_port < 0)
+			return -EOPNOTSUPP;
+		ret = dpns_nat_wan_get(priv, r->in_port, r->in_vid);
+		if (ret < 0)
+			return ret;
+		h->wan = ret;
+	}
+
+	return 0;
+}
+
 static int dpns_nat_replace(struct dpns_nat_block *nb, struct flow_cls_offload *f)
 {
 	struct dpns_priv *priv = nb->priv;
 	struct dpns_nat *nat = priv->nat;
+	struct dpns_nat_half *h, *other;
 	struct dpns_nat_entry *e;
-	struct dpns_nat_half *h;
 	struct dpns_nat_rule r;
 	int port, ret;
 
@@ -836,7 +1034,8 @@ static int dpns_nat_replace(struct dpns_nat_block *nb, struct flow_cls_offload *
 		goto out;
 	}
 	h = &e->half[r.dir];
-	if (h->active) {
+	other = &e->half[!r.dir];
+	if (h->ready) {
 		/* the same connection through another rule */
 		ret = -EEXIST;
 		goto out;
@@ -848,65 +1047,46 @@ static int dpns_nat_replace(struct dpns_nat_block *nb, struct flow_cls_offload *
 	h->oport = port;
 	h->intf = -1;
 	h->wan = -1;
-	h->nexthop = dpns_mac_get(priv, r.h_dest, BIT(port), false);
-	h->router_mac = dpns_mac_get(priv, r.h_source, BIT(DPNS_HOST_PORT), true);
-	ret = dpns_intf_get(priv, r.h_source, 0);
-	if (ret >= 0)
-		h->intf = ret;
-	if (h->nexthop < 0 || h->router_mac < 0 || ret < 0) {
-		ret = h->nexthop < 0 ? h->nexthop :
-		      h->router_mac < 0 ? h->router_mac : ret;
-		goto err_release;
-	}
-
-	/* DNAT packets are recognized by the port they arrive at */
-	if (r.dir == DPNS_DNAT) {
-		ret = r.in_port < 0 ? -EOPNOTSUPP :
-		      dpns_nat_wan_get(priv, r.in_port, 0);
-		if (ret < 0)
-			goto err_release;
-		h->wan = ret;
-	}
+	ret = dpns_nat_half_resources(priv, h, &r);
+	if (ret)
+		goto err_free;
 
 	ret = e->ext ? dpns_nat_ddr_slot(nat, e, r.dir) :
 		       dpns_nat_hash_slot(nat, e, r.dir);
 	if (ret < 0)
-		goto err_release;
+		goto err_free;
 	h->slot = ret;
 
 	ret = rhashtable_insert_fast(&nat->halves, &h->node,
 				     dpns_nat_half_params);
 	if (ret)
-		goto err_release;
+		goto err_free;
+	h->ready = true;
+	set_bit(h->slot, e->ext ? nat->ddr_used[r.dir] : nat->slot_used[r.dir]);
 
-	h->active = true;
-	if (e->ext) {
-		dpns_nat_ddr_write(priv, e, r.dir);
-		set_bit(h->slot, nat->ddr_used[r.dir]);
-		nat->halves_active++;
+	/*
+	 * A NAT44 connection goes into the hardware with both directions or
+	 * not at all: alone, one direction would bypass what the host does
+	 * with the other (a PPPoE session the NPU cannot add, for example).
+	 */
+	if (!(e->key.flags & DPNS_KEY_LF) && !other->ready)
 		goto out;
-	}
 
-	/* entry first, then the hash slot that makes it reachable */
-	ret = dpns_nat_entry_write(priv, e);
-	if (!ret)
-		ret = dpns_nat_slot_write(priv, r.dir, h->slot, e->nat_id >> 1);
+	ret = dpns_nat_half_add(priv, e, r.dir);
+	if (!ret && other->ready && !other->active) {
+		ret = dpns_nat_half_add(priv, e, !r.dir);
+		if (ret)
+			dpns_nat_half_del(priv, e, r.dir);
+	}
 	if (ret) {
-		h->active = false;
-		dpns_nat_entry_write(priv, e);
 		rhashtable_remove_fast(&nat->halves, &h->node,
 				       dpns_nat_half_params);
-		goto err_release;
+		goto err_free;
 	}
-	set_bit(h->slot, nat->slot_used[r.dir]);
-	nat->halves_active++;
 	goto out;
 
-err_release:
-	dpns_nat_half_release(priv, h);
-	memset(h, 0, sizeof(*h));
-	h->entry = e;
-	dpns_nat_entry_put(priv, e);
+err_free:
+	dpns_nat_half_free(priv, h);
 out:
 	mutex_unlock(&nat->lock);
 	return ret;
@@ -914,30 +1094,14 @@ out:
 
 static void dpns_nat_half_remove(struct dpns_priv *priv, struct dpns_nat_half *h)
 {
-	struct dpns_nat *nat = priv->nat;
 	struct dpns_nat_entry *e = h->entry;
-	enum dpns_nat_dir dir = h - e->half;
 
-	lockdep_assert_held(&nat->lock);
+	lockdep_assert_held(&priv->nat->lock);
 
-	if (e->ext) {
-		h->active = false;
-		dpns_nat_ddr_write(priv, e, dir);
-		clear_bit(h->slot, nat->ddr_used[dir]);
-	} else {
-		/* unreachable first, then the entry */
-		dpns_nat_slot_write(priv, dir, h->slot, 0);
-		clear_bit(h->slot, nat->slot_used[dir]);
-		h->active = false;
-		dpns_nat_entry_write(priv, e);
-	}
-	rhashtable_remove_fast(&nat->halves, &h->node, dpns_nat_half_params);
-	nat->halves_active--;
-
-	dpns_nat_half_release(priv, h);
-	memset(h, 0, sizeof(*h));
-	h->entry = e;
-	dpns_nat_entry_put(priv, e);
+	dpns_nat_half_del(priv, e, h - e->half);
+	rhashtable_remove_fast(&priv->nat->halves, &h->node,
+			       dpns_nat_half_params);
+	dpns_nat_half_free(priv, h);
 }
 
 static int dpns_nat_destroy(struct dpns_priv *priv, struct flow_cls_offload *f)
@@ -1200,8 +1364,12 @@ void dpns_nat_show(struct dpns_priv *priv, struct seq_file *s)
 				   be16_to_cpu(e->key.router_port),
 				   &V4(e->key.public_ip),
 				   be16_to_cpu(e->key.public_port));
-		seq_printf(s, " port %u nexthop %d intf %d mib %d%s\n", h->oport,
+		seq_printf(s, " port %u nexthop %d intf %d mib %d%s", h->oport,
 			   h->nexthop, h->intf, e->mib, e->ext ? " ddr" : "");
+		if (h->in_vid || h->out_vid)
+			seq_printf(s, " vlan %u.%u/%u.%u", h->in_svid, h->in_vid,
+				   h->out_svid, h->out_vid);
+		seq_puts(s, h->active ? "\n" : " waiting\n");
 	}
 	rhashtable_walk_stop(&iter);
 	rhashtable_walk_exit(&iter);

@@ -35,15 +35,30 @@
 #define EVACT_IDX_XLT			0
 #define EVACT_IDX_UNTAG			1
 #define EVACT_IDX_INTF			2
+#define EVACT_IDX_QINQ			3
 #define EVACT_IDX_UNTAG_PTR		56
 
-/* egress VLAN translation entry: match any VID of a port, use action @act */
+/*
+ * egress VLAN translation entry, one per port: match the VID (or any VID) of
+ * packets leaving the port, apply an action with the new VIDs of the entry
+ */
 #define EVXLT_WORDS			3
-#define EVXLT_VALID			BIT(0)
-#define EVXLT_OLD_IVID_MASK		BIT(1)
-#define EVXLT_OLD_OVID_MASK		BIT(2)
-#define EVXLT_ACTION			GENMASK(9, 4)
-#define EVXLT_OPORT			GENMASK(4, 0)	/* in word 2 */
+#define EVXLT_VALID_OFS			0
+#define EVXLT_VALID_LEN			1
+#define EVXLT_OLD_IVID_ANY_OFS		1
+#define EVXLT_OLD_IVID_ANY_LEN		1
+#define EVXLT_OLD_OVID_ANY_OFS		2
+#define EVXLT_OLD_OVID_ANY_LEN		1
+#define EVXLT_ACTION_OFS		4
+#define EVXLT_ACTION_LEN		6
+#define EVXLT_NEW_IVID_OFS		16
+#define EVXLT_NEW_IVID_LEN		12
+#define EVXLT_NEW_OVID_OFS		28
+#define EVXLT_NEW_OVID_LEN		12
+#define EVXLT_OLD_OVID_OFS		52
+#define EVXLT_OLD_OVID_LEN		12
+#define EVXLT_OPORT_OFS			64
+#define EVXLT_OPORT_LEN			5
 
 /* egress VLAN lookup entry 0: VID 0, every port a member */
 #define EVLKP_WORDS			3
@@ -146,11 +161,58 @@ static void dpns_se_init_regs(struct dpns_priv *priv)
 	dpns_rmw(priv, NPU_EACL_MPP_CFG0, EACL_FIFO_AFULL_THRESH, 0x6661);
 }
 
+/* action entry fields, by tags of the packet: single outer, double */
+#define EVACT_SOT_ITAG			2
+#define EVACT_SOT_PRI_OTAG		4
+#define EVACT_SOT_OTAG			6
+#define EVACT_DT_PRI_OTAG		12
+#define EVACT_DT_OTAG			14
+
 static u32 evlan_act_entry(unsigned int single, unsigned int pri_single,
 			   unsigned int dbl, unsigned int pri_dbl)
 {
-	/* fields: single tagged, priority single tagged, double tagged ... */
-	return single << 6 | pri_single << 4 | dbl << 14 | pri_dbl << 12;
+	return single << EVACT_SOT_OTAG | pri_single << EVACT_SOT_PRI_OTAG |
+	       dbl << EVACT_DT_OTAG | pri_dbl << EVACT_DT_PRI_OTAG;
+}
+
+/*
+ * Routed packets leaving @port: with @tagged, they get the VLAN tag of their
+ * L3 interface (none for VID 0), otherwise all tags are removed.
+ */
+int dpns_se_port_tagged(struct dpns_priv *priv, unsigned int port, bool tagged)
+{
+	u32 xlt[EVXLT_WORDS] = {};
+
+	DPNS_SET(xlt, EVXLT_VALID, 1);
+	DPNS_SET(xlt, EVXLT_OLD_IVID_ANY, 1);
+	DPNS_SET(xlt, EVXLT_OLD_OVID_ANY, 1);
+	DPNS_SET(xlt, EVXLT_ACTION, tagged ? EVACT_IDX_INTF : EVACT_IDX_UNTAG);
+	DPNS_SET(xlt, EVXLT_OPORT, port);
+
+	return dpns_table_write(priv, DPNS_TABLE_EVLAN_XLT, port, xlt,
+				EVXLT_WORDS);
+}
+
+/*
+ * QinQ on @port: routed packets leaving it with the tag @cvid of their L3
+ * interface get the outer tag @svid in front of it. Other packets miss the
+ * entry, and get the tag of their interface (action EVACT_IDX_UNTAG_PTR).
+ */
+int dpns_se_port_qinq(struct dpns_priv *priv, unsigned int port, u16 svid,
+		      u16 cvid)
+{
+	u32 xlt[EVXLT_WORDS] = {};
+
+	DPNS_SET(xlt, EVXLT_VALID, 1);
+	DPNS_SET(xlt, EVXLT_OLD_IVID_ANY, 1);
+	DPNS_SET(xlt, EVXLT_ACTION, EVACT_IDX_QINQ);
+	DPNS_SET(xlt, EVXLT_NEW_IVID, cvid);
+	DPNS_SET(xlt, EVXLT_NEW_OVID, svid);
+	DPNS_SET(xlt, EVXLT_OLD_OVID, cvid);
+	DPNS_SET(xlt, EVXLT_OPORT, port);
+
+	return dpns_table_write(priv, DPNS_TABLE_EVLAN_XLT, port, xlt,
+				EVXLT_WORDS);
 }
 
 static int dpns_se_init_tables(struct dpns_priv *priv)
@@ -161,7 +223,7 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 		    FIELD_PREP(IPORT_ACTION, IPORT_ACTION_FWD);
 	u32 tpid = ETH_P_8021Q, ptpid = ETH_P_8021Q << 16 | ETH_P_8021Q;
 	u32 lkp[EVLKP_WORDS] = {}, iso[L2ISO_WORDS] = {};
-	u32 act, xlt[EVXLT_WORDS];
+	u32 act;
 	unsigned int port, i;
 	int ret = 0;
 
@@ -189,6 +251,12 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_INTF, &act, 1);
 	if (ret)
 		return ret;
+	/* single tagged: outer tag and inner tag from the translation entry */
+	act = EVACT_REPLACE_XLT << EVACT_SOT_OTAG |
+	      EVACT_REPLACE_XLT << EVACT_SOT_ITAG;
+	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_QINQ, &act, 1);
+	if (ret)
+		return ret;
 	act = evlan_act_entry(EVACT_REPLACE_INTF, EVACT_REPLACE_XLT,
 			      EVACT_REPLACE_INTF, EVACT_REPLACE_INTF);
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_UNTAG_PTR, &act, 1);
@@ -197,12 +265,7 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 
 	/* untagged ports: packets leave without tags */
 	for (port = 0; port < DPNS_PHYS_PORTS; port++) {
-		xlt[0] = EVXLT_VALID | EVXLT_OLD_IVID_MASK | EVXLT_OLD_OVID_MASK |
-			 FIELD_PREP(EVXLT_ACTION, EVACT_IDX_UNTAG);
-		xlt[1] = 0;
-		xlt[2] = FIELD_PREP(EVXLT_OPORT, port);
-		ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_XLT, port, xlt,
-				       EVXLT_WORDS);
+		ret = dpns_se_port_tagged(priv, port, false);
 		if (ret)
 			return ret;
 	}
