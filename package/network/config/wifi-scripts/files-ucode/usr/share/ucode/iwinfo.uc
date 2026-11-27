@@ -57,6 +57,10 @@ const hardware_id_attrs = [
 	[ 'device', 1 ],
 	[ 'subsystem_vendor', 2 ],
 	[ 'subsystem_device', 3 ],
+	[ '../idVendor', 2 ],
+	[ '../idProduct', 3 ],
+	[ 'idVendor', 2 ],
+	[ 'idProduct', 3 ],
 ];
 
 function hardware_id_read(path) {
