@@ -92,6 +92,7 @@ static int dpns_mac_write(struct dpns_priv *priv, const struct dpns_mac *mac,
 	u32 data[DPNS_MAC_WORDS] = {};
 
 	if (mac) {
+		DPNS_SET(data, MAC_AGE_EN, mac->fdb);
 		DPNS_SET(data, MAC_DA_CML, DPNS_CML_FORWARD);
 		DPNS_SET(data, MAC_SA_CML, DPNS_CML_FORWARD);
 		DPNS_SET(data, MAC_L3_EN, mac->host);
@@ -123,13 +124,76 @@ static struct dpns_mac *dpns_mac_find(struct dpns_l2 *l2, const u8 *addr,
  * creating it if needed. @host marks the router's own addresses: such packets
  * go to the host port and through the L3 stage. Returns the entry number.
  */
-int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u16 vid, u32 ports,
-		 bool host)
+/* add an entry for @addr on VLAN @vid, with the lock held */
+static struct dpns_mac *dpns_mac_new(struct dpns_priv *priv, const u8 *addr,
+				     u16 vid, u32 ports, bool host, bool fdb)
 {
 	struct dpns_l2 *l2 = priv->l2;
 	struct dpns_mac *mac;
 	unsigned int i, slot;
 	int index, ret;
+
+	for (index = 1; index < DPNS_MAC_ENTRIES; index++)
+		if (!l2->mac[index])
+			break;
+	for (i = 0; i < DPNS_L2_SUB_TABLES; i++) {
+		slot = dpns_l2_hash_slot(addr, i);
+		if (!test_bit(slot, l2->slot_used))
+			break;
+	}
+	if (index == DPNS_MAC_ENTRIES || i == DPNS_L2_SUB_TABLES)
+		return ERR_PTR(-ENOSPC);
+
+	mac = kzalloc(sizeof(*mac), GFP_KERNEL);
+	if (!mac)
+		return ERR_PTR(-ENOMEM);
+	ether_addr_copy(mac->addr, addr);
+	mac->vid = vid;
+	mac->ports = ports;
+	mac->host = host;
+	mac->fdb = fdb;
+	mac->index = index;
+	mac->slot = slot;
+
+	/* the entry must be complete before the lookup can find it */
+	ret = dpns_mac_write(priv, mac, index);
+	if (!ret)
+		ret = dpns_l2_slot_write(priv, slot, index);
+	if (ret) {
+		kfree(mac);
+		return ERR_PTR(ret);
+	}
+	l2->mac[index] = mac;
+	set_bit(slot, l2->slot_used);
+	hash_add(l2->macs, &mac->node, ether_addr_to_u64(addr));
+	return mac;
+}
+
+/* remove an entry nothing uses any more, with the lock held */
+static void dpns_mac_free(struct dpns_priv *priv, struct dpns_mac *mac)
+{
+	struct dpns_l2 *l2 = priv->l2;
+
+	/* unreachable first, then the entry */
+	dpns_l2_slot_write(priv, mac->slot, 0);
+	dpns_mac_write(priv, NULL, mac->index);
+	clear_bit(mac->slot, l2->slot_used);
+	hash_del(&mac->node);
+	l2->mac[mac->index] = NULL;
+	kfree(mac);
+}
+
+/*
+ * Get the MAC table entry of @addr on VLAN @vid, reached through @ports,
+ * creating it if needed. @host marks the router's own addresses: such packets
+ * go to the host port and through the L3 stage. Returns the entry number.
+ */
+int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u16 vid, u32 ports,
+		 bool host)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_mac *mac;
+	int ret;
 
 	if (!is_valid_ether_addr(addr))
 		return -EINVAL;
@@ -147,44 +211,13 @@ int dpns_mac_get(struct dpns_priv *priv, const u8 *addr, u16 vid, u32 ports,
 		goto out;
 	}
 
-	for (index = 1; index < DPNS_MAC_ENTRIES; index++)
-		if (!l2->mac[index])
-			break;
-	for (i = 0; i < DPNS_L2_SUB_TABLES; i++) {
-		slot = dpns_l2_hash_slot(addr, i);
-		if (!test_bit(slot, l2->slot_used))
-			break;
-	}
-	if (index == DPNS_MAC_ENTRIES || i == DPNS_L2_SUB_TABLES) {
-		ret = -ENOSPC;
+	mac = dpns_mac_new(priv, addr, vid, ports, host, false);
+	if (IS_ERR(mac)) {
+		ret = PTR_ERR(mac);
 		goto out;
 	}
-
-	mac = kzalloc(sizeof(*mac), GFP_KERNEL);
-	if (!mac) {
-		ret = -ENOMEM;
-		goto out;
-	}
-	ether_addr_copy(mac->addr, addr);
-	mac->vid = vid;
-	mac->ports = ports;
-	mac->host = host;
 	mac->refs = 1;
-	mac->index = index;
-	mac->slot = slot;
-
-	/* the entry must be complete before the lookup can find it */
-	ret = dpns_mac_write(priv, mac, index);
-	if (!ret)
-		ret = dpns_l2_slot_write(priv, slot, index);
-	if (ret) {
-		kfree(mac);
-		goto out;
-	}
-	l2->mac[index] = mac;
-	set_bit(slot, l2->slot_used);
-	hash_add(l2->macs, &mac->node, ether_addr_to_u64(addr));
-	ret = index;
+	ret = mac->index;
 out:
 	mutex_unlock(&l2->lock);
 	return ret;
@@ -200,18 +233,86 @@ void dpns_mac_put(struct dpns_priv *priv, int index)
 
 	mutex_lock(&l2->lock);
 	mac = l2->mac[index];
-	if (WARN_ON(!mac) || --mac->refs)
-		goto out;
+	if (!WARN_ON(!mac || !mac->refs) && !--mac->refs && !mac->fdb)
+		dpns_mac_free(priv, mac);
+	mutex_unlock(&l2->lock);
+}
 
-	/* unreachable first, then the entry */
-	dpns_l2_slot_write(priv, mac->slot, 0);
-	dpns_mac_write(priv, NULL, index);
-	clear_bit(mac->slot, l2->slot_used);
-	hash_del(&mac->node);
-	l2->mac[index] = NULL;
-	kfree(mac);
+/*
+ * The bridge forwards to @addr (no VLAN) through @port: make that the entry
+ * of the address, which other users share. Returns the entry number.
+ */
+int dpns_mac_fdb_set(struct dpns_priv *priv, const u8 *addr, unsigned int port)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_mac *mac;
+	int ret;
+
+	if (!is_valid_ether_addr(addr))
+		return -EINVAL;
+
+	mutex_lock(&l2->lock);
+	mac = dpns_mac_find(l2, addr, 0);
+	if (mac) {
+		/* our own addresses stay with the host */
+		if (mac->host) {
+			ret = -EBUSY;
+			goto out;
+		}
+		/*
+		 * the bridge knows where the address is now: offloaded flows
+		 * to it (the users of a shared entry) follow it there
+		 */
+		mac->ports = BIT(port);
+		mac->fdb = true;
+		ret = dpns_mac_write(priv, mac, mac->index);
+		if (!ret)
+			ret = mac->index;
+		goto out;
+	}
+
+	mac = dpns_mac_new(priv, addr, 0, BIT(port), false, true);
+	ret = IS_ERR(mac) ? PTR_ERR(mac) : mac->index;
 out:
 	mutex_unlock(&l2->lock);
+	return ret;
+}
+
+void dpns_mac_fdb_clear(struct dpns_priv *priv, int index)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_mac *mac;
+
+	if (index <= 0 || index >= DPNS_MAC_ENTRIES)
+		return;
+
+	mutex_lock(&l2->lock);
+	mac = l2->mac[index];
+	if (WARN_ON(!mac || !mac->fdb))
+		goto out;
+	mac->fdb = false;
+	if (mac->refs)
+		dpns_mac_write(priv, mac, index);
+	else
+		dpns_mac_free(priv, mac);
+out:
+	mutex_unlock(&l2->lock);
+}
+
+/* has entry @index been used since the last call? */
+bool dpns_mac_hit(struct dpns_priv *priv, int index)
+{
+	u32 bit = BIT(index % 32), word;
+	bool hit;
+
+	mutex_lock(&priv->l2->lock);
+	word = dpns_r32(priv, SE_MAC_AGE(index / 32));
+	hit = word & bit;
+	if (hit)
+		dpns_rmw(priv, SE_MAC_AGE(index / 32), bit, 0);
+	mutex_unlock(&priv->l2->lock);
+
+	return hit;
 }
 
 static int dpns_intf_write(struct dpns_priv *priv, unsigned int index,

@@ -16,6 +16,7 @@ struct dentry;
 struct device;
 struct dpns_l2;
 struct dpns_nat;
+struct dpns_br;
 struct reset_control;
 struct seq_file;
 struct xgmac_dma_priv;
@@ -74,6 +75,7 @@ struct dpns_priv {
 	struct notifier_block netdev_nb;
 	struct dpns_l2 *l2;
 	struct dpns_nat *nat;
+	struct dpns_br *br;
 
 	/* serializes the search engine table access window */
 	spinlock_t table_lock;
@@ -115,6 +117,7 @@ static inline void dpns_rmw(struct dpns_priv *priv, unsigned int reg, u32 clr,
 
 int dpns_se_init(struct dpns_priv *priv);
 int dpns_se_port_tagged(struct dpns_priv *priv, unsigned int port, bool tagged);
+int dpns_se_port_l2_allow(struct dpns_priv *priv, unsigned int port, u32 ports);
 int dpns_se_port_qinq(struct dpns_priv *priv, unsigned int port, u16 svid,
 		      u16 cvid);
 int dpns_tmu_init(struct dpns_priv *priv);
@@ -128,6 +131,10 @@ void dpns_l2_exit(struct dpns_priv *priv);
 int dpns_nat_init(struct dpns_priv *priv);
 void dpns_nat_exit(struct dpns_priv *priv);
 void dpns_nat_show(struct dpns_priv *priv, struct seq_file *s);
+int dpns_br_init(struct dpns_priv *priv);
+void dpns_br_exit(struct dpns_priv *priv);
+void dpns_br_netdev_event(struct dpns_priv *priv, struct net_device *dev,
+			  unsigned long event, void *ptr);
 void dpns_debugfs_init(struct dpns_priv *priv);
 void dpns_debugfs_exit(struct dpns_priv *priv);
 

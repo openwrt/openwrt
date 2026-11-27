@@ -180,6 +180,10 @@ static int dpns_netdev_event(struct notifier_block *nb, unsigned long event,
 		return NOTIFY_DONE;
 	port = &priv->ports[id];
 
+	/* bridge membership, before the port is forgotten on unregister */
+	if (dev == bottom && port->dev)
+		dpns_br_netdev_event(priv, dev, event, ptr);
+
 	switch (event) {
 	case NETDEV_REGISTER:
 		if (dev == bottom)

@@ -277,16 +277,27 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 	if (ret)
 		return ret;
 
-	/* no L2 forwarding between the ports: the Linux bridge does it */
+	/* no L2 forwarding between the ports until they share a bridge */
 	DPNS_SET(iso, L2ISO_OFFLOAD, DPNS_ALL_PORTS);
-	for (i = 0; i < L2ISO_ENTRIES && !ret; i++) {
-		DPNS_SET(iso, L2ISO_ALLOW, i < L2ISO_PORT(0) ? DPNS_ALL_PORTS :
-					   BIT(DPNS_HOST_PORT));
+	DPNS_SET(iso, L2ISO_ALLOW, DPNS_ALL_PORTS);
+	for (i = 0; i < L2ISO_PORT(0) && !ret; i++)
 		ret = dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION, i, iso,
 				       L2ISO_WORDS);
-	}
+	for (i = L2ISO_PORT(0); i < L2ISO_ENTRIES && !ret; i++)
+		ret = dpns_se_port_l2_allow(priv, i - L2ISO_PORT(0), 0);
 
 	return ret;
+}
+
+/* let the NPU switch packets from @port to @ports (and to the host) */
+int dpns_se_port_l2_allow(struct dpns_priv *priv, unsigned int port, u32 ports)
+{
+	u32 iso[L2ISO_WORDS] = {};
+
+	DPNS_SET(iso, L2ISO_OFFLOAD, DPNS_ALL_PORTS);
+	DPNS_SET(iso, L2ISO_ALLOW, ports | BIT(DPNS_HOST_PORT));
+	return dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION, L2ISO_PORT(port),
+				iso, L2ISO_WORDS);
 }
 
 int dpns_se_init(struct dpns_priv *priv)
