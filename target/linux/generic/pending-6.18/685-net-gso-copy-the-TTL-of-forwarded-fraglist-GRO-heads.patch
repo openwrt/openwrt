@@ -1,0 +1,115 @@
+From c88ab8f8850b6bc0660825a46d940bef282f19fa Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 27 Nov 2026 07:56:18 +0000
+Subject: [PATCH] net: gso: copy the TTL of forwarded fraglist GRO heads
+
+skb_segment_list() copies only the MAC header of the head skb to the
+other segments. When a fraglist GRO packet is forwarded, only the head
+gets the decremented TTL (or hop limit), so all other segments leave the
+router with the TTL they arrived with.
+
+The *_gso_segment_list_csum() helpers already propagate addresses and
+ports changed by NAT from the head; propagate the TTL / hop limit as
+well, fixing up the IPv4 header checksum.
+
+Seen on a router forwarding UDP and TCP through the software flowtable
+with rx-gro-list enabled: 78 of 100 forwarded UDP packets still had
+TTL 64.
+
+Fixes: 9fd1ff5d2ac7 ("udp: Support UDP fraglist GRO/GSO.")
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ net/ipv4/tcp_offload.c   | 15 +++++++++++++++
+ net/ipv4/udp_offload.c   | 26 ++++++++++++++++++++++++++
+ net/ipv6/tcpv6_offload.c |  8 ++++++++
+ 3 files changed, 49 insertions(+)
+
+--- a/net/ipv4/tcp_offload.c
++++ b/net/ipv4/tcp_offload.c
+@@ -60,6 +60,21 @@ static struct sk_buff *__tcpv4_gso_segme
+ 	struct tcphdr *th2;
+ 	struct iphdr *iph2;
+ 
++	/*
++	 * skb_segment_list() only copies the MAC header of the head to the
++	 * other segments: the TTL the head got when it was forwarded must be
++	 * copied too.
++	 */
++	iph = ip_hdr(segs);
++	for (seg = segs->next; seg; seg = seg->next) {
++		iph2 = ip_hdr(seg);
++		if (iph2->ttl == iph->ttl)
++			continue;
++		csum_replace2(&iph2->check, htons(iph2->ttl << 8),
++			      htons(iph->ttl << 8));
++		iph2->ttl = iph->ttl;
++	}
++
+ 	seg = segs;
+ 	th = tcp_hdr(seg);
+ 	iph = ip_hdr(seg);
+--- a/net/ipv4/udp_offload.c
++++ b/net/ipv4/udp_offload.c
+@@ -374,12 +374,34 @@ static void __udpv4_gso_segment_csum(str
+ 	*oldip = *newip;
+ }
+ 
++/*
++ * skb_segment_list() only copies the MAC header of the head to the other
++ * segments: the TTL the head got when it was forwarded must be copied too.
++ */
++static void __udpv4_gso_segment_list_ttl(struct sk_buff *segs)
++{
++	const struct iphdr *iph = ip_hdr(segs);
++	struct sk_buff *seg;
++	struct iphdr *iph2;
++
++	for (seg = segs->next; seg; seg = seg->next) {
++		iph2 = ip_hdr(seg);
++		if (iph2->ttl == iph->ttl)
++			continue;
++		csum_replace2(&iph2->check, htons(iph2->ttl << 8),
++			      htons(iph->ttl << 8));
++		iph2->ttl = iph->ttl;
++	}
++}
++
+ static struct sk_buff *__udpv4_gso_segment_list_csum(struct sk_buff *segs)
+ {
+ 	struct sk_buff *seg;
+ 	struct udphdr *uh, *uh2;
+ 	struct iphdr *iph, *iph2;
+ 
++	__udpv4_gso_segment_list_ttl(segs);
++
+ 	seg = segs;
+ 	uh = udp_hdr(seg);
+ 	iph = ip_hdr(seg);
+@@ -437,6 +459,10 @@ static struct sk_buff *__udpv6_gso_segme
+ 	struct sk_buff *seg;
+ 	struct udphdr *uh2;
+ 
++	/* the hop limit of the forwarded head, see __udpv4_gso_segment_list_ttl() */
++	for (seg = segs->next; seg; seg = seg->next)
++		ipv6_hdr(seg)->hop_limit = ipv6_hdr(segs)->hop_limit;
++
+ 	seg = segs;
+ 	uh = udp_hdr(seg);
+ 	iph = ipv6_hdr(seg);
+--- a/net/ipv6/tcpv6_offload.c
++++ b/net/ipv6/tcpv6_offload.c
+@@ -133,6 +133,14 @@ static struct sk_buff *__tcpv6_gso_segme
+ 	struct tcphdr *th2;
+ 	struct ipv6hdr *iph2;
+ 
++	/*
++	 * skb_segment_list() only copies the MAC header of the head to the
++	 * other segments: the hop limit the head got when it was forwarded
++	 * must be copied too.
++	 */
++	for (seg = segs->next; seg; seg = seg->next)
++		ipv6_hdr(seg)->hop_limit = ipv6_hdr(segs)->hop_limit;
++
+ 	seg = segs;
+ 	th = tcp_hdr(seg);
+ 	iph = ipv6_hdr(seg);
