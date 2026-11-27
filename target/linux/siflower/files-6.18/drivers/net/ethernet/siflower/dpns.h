@@ -73,6 +73,8 @@ struct dpns_priv {
 	struct reset_control *npu2ddr_rst;
 	struct xgmac_dma_priv *dma;
 	struct dpns_port ports[DPNS_PHYS_PORTS];
+	/* handle of the offloaded root qdisc of each port, RTNL */
+	u32 tmu_root[DPNS_PHYS_PORTS];
 	struct notifier_block netdev_nb;
 	struct dpns_l2 *l2;
 	struct dpns_nat *nat;

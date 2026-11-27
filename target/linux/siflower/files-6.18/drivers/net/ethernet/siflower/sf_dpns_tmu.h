@@ -37,6 +37,7 @@
 #define TMU_SCHEDS			2
 #define TMU_SCHED(p, s)			(TMU_PORT(p) + 0x101000 + 0x40 * (s))
 #define TMU_SCH_CTRL			0x00
+#define  TMU_SCH_PQ			0
 #define TMU_SCH_Q_WEIGHT(q)		(0x10 + 4 * (q))
 #define TMU_SCH_QUEUE_ALLOC0		0x30
 #define TMU_SCH_QUEUE_ALLOC1		0x34
