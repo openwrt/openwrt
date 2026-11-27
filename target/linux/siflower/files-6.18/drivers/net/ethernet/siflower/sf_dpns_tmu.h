@@ -46,11 +46,20 @@
 #define TMU_SHAPERS			6
 #define TMU_SHAPER(p, s)		(TMU_PORT(p) + 0x101080 + 0x20 * (s))
 #define TMU_SHP_CTRL			0x00
+#define  TMU_SHP_EN			BIT(0)
+#define  TMU_SHP_CLK_DIV		GENMASK(31, 1)
+/* credit added per tick, bytes in 8.12 fixed point */
 #define TMU_SHP_WEIGHT			0x04
+#define  TMU_SHP_WEIGHT_MAX		GENMASK(19, 0)
+/* bytes, multiple of 1024 */
 #define TMU_SHP_MAX_CREDIT		0x08
+#define  TMU_SHP_MAX_CREDIT_BYTES	GENMASK(31, 10)
 #define TMU_SHP_CTRL2			0x0c
 #define  TMU_SHP_POS			GENMASK(5, 1)
 #define TMU_SHP_MIN_CREDIT		0x10
+#define TMU_SHP_CLK_DIV_MAX		15
+/* the shaper of the whole port */
+#define TMU_PORT_SHAPER			0
 
 #define TMU_TDQ(p)			(TMU_PORT(p) + 0x101140)
 #define TMU_TDQ_IFG			0x00

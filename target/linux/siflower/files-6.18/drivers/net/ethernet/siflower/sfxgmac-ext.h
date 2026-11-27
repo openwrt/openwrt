@@ -22,7 +22,11 @@
 	bool phy_supports_eee;			\
 	bool tx_lpi_enabled;			\
 	struct platform_device *pcs_dev;	\
-	void *dp_port;
+	void *dp_port;				\
+	/* qdisc offload, set by the DPNS driver for its ports; RTNL */	\
+	int (*npu_setup_tc)(void *npu, struct net_device *dev,		\
+			    enum tc_setup_type type, void *type_data);	\
+	void *npu;
 
 struct gmac_common {
 	GMAC_COMMON_STRUCT;
