@@ -208,6 +208,13 @@ static int dpns_flows_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(dpns_flows);
 
+static int dpns_acl_dbg_show(struct seq_file *s, void *unused)
+{
+	dpns_acl_show(s->private, s);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(dpns_acl_dbg);
+
 void dpns_debugfs_init(struct dpns_priv *priv)
 {
 	priv->debugfs = debugfs_create_dir("dpns", NULL);
@@ -215,6 +222,7 @@ void dpns_debugfs_init(struct dpns_priv *priv)
 	debugfs_create_file("regs", 0600, priv->debugfs, priv, &dpns_regs_fops);
 	debugfs_create_file("table", 0600, priv->debugfs, priv, &dpns_table_fops);
 	debugfs_create_file("flows", 0400, priv->debugfs, priv, &dpns_flows_fops);
+	debugfs_create_file("acl", 0400, priv->debugfs, priv, &dpns_acl_dbg_fops);
 }
 
 void dpns_debugfs_exit(struct dpns_priv *priv)

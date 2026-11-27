@@ -17,6 +17,7 @@ struct device;
 struct dpns_l2;
 struct dpns_nat;
 struct dpns_br;
+struct dpns_acl;
 struct reset_control;
 struct seq_file;
 struct xgmac_dma_priv;
@@ -76,6 +77,7 @@ struct dpns_priv {
 	struct dpns_l2 *l2;
 	struct dpns_nat *nat;
 	struct dpns_br *br;
+	struct dpns_acl *acl;
 
 	/* serializes the search engine table access window */
 	spinlock_t table_lock;
@@ -134,6 +136,9 @@ int dpns_nat_init(struct dpns_priv *priv);
 void dpns_nat_exit(struct dpns_priv *priv);
 void dpns_nat_show(struct dpns_priv *priv, struct seq_file *s);
 int dpns_br_init(struct dpns_priv *priv);
+int dpns_acl_init(struct dpns_priv *priv);
+void dpns_acl_exit(struct dpns_priv *priv);
+void dpns_acl_show(struct dpns_priv *priv, struct seq_file *s);
 void dpns_br_exit(struct dpns_priv *priv);
 void dpns_br_netdev_event(struct dpns_priv *priv, struct net_device *dev,
 			  unsigned long event, void *ptr);

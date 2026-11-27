@@ -146,11 +146,17 @@ static int dpns_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_nat;
 
+	ret = dpns_acl_init(priv);
+	if (ret)
+		goto err_br;
+
 	dpns_debugfs_init(priv);
 	platform_set_drvdata(pdev, priv);
 
 	return 0;
 
+err_br:
+	dpns_br_exit(priv);
 err_nat:
 	dpns_nat_exit(priv);
 err_ports:
@@ -165,6 +171,7 @@ static void dpns_remove(struct platform_device *pdev)
 	struct dpns_priv *priv = platform_get_drvdata(pdev);
 
 	dpns_debugfs_exit(priv);
+	dpns_acl_exit(priv);
 	dpns_br_exit(priv);
 	dpns_nat_exit(priv);
 	dpns_ports_exit(priv);
