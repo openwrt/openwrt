@@ -191,6 +191,9 @@ static int xgmac_dma_poll_rx(struct xgmac_rxq *rxq, int budget)
 		rdes0 = le32_to_cpu(rx.norm.des0);
 		/* get ivport */
 		id = FIELD_GET(XGMAC_RDES0_IVPORT, rdes0);
+		/* the field is wider than the port table */
+		if (unlikely(id >= ARRAY_SIZE(priv->ndevs)))
+			continue;
 		netdev = priv->ndevs[id];
 		if (unlikely(!netdev))
 			continue;
