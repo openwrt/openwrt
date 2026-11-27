@@ -466,6 +466,15 @@ define U-Boot/rongpin_rp_t113
   UENV:=t113.ttyS3
 endef
 
+define U-Boot/x98h
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Amediatech X98H
+  BUILD_DEVICES:=amediatech_x98h
+  DEPENDS:=+PACKAGE_u-boot-x98h:trusted-firmware-a-sunxi-h616
+  UENV:=h616
+  ATF:=h616
+endef
+
 UBOOT_TARGETS := \
 	mangopi_mqdual_t113 \
 	myir_myd_t113x-emmc \
@@ -530,7 +539,8 @@ UBOOT_TARGETS := \
 	Sinovoip_BPI_M3 \
 	sopine_baseboard \
 	orangepi_zero_plus \
-	libretech_all_h3_cc_h5
+	libretech_all_h3_cc_h5 \
+	x98h
 
 UBOOT_CONFIGURE_VARS += USE_PRIVATE_LIBGCC=yes
 

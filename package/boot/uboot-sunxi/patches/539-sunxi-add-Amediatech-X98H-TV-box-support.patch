@@ -1,0 +1,271 @@
+From aff4531c56d982123d8c1bcb98ec6aeeae874409 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 15:22:56 +0000
+Subject: [PATCH] sunxi: add Amediatech X98H TV box support
+
+The Amediatech X98H is a TV box with an H618 SoC, an AXP313A PMIC on
+R_I2C (the vendor boot0 reports it as AXP1530, its ID register 0x03
+reads 0x4b), 2 GiB of DDR3, 16 GiB of eMMC on MMC2, a microSD slot on
+MMC0 and its console on UART0 at PH0/PH1. Its product sticker names it
+Wudong X98H by Shenzhen Wudong Technology Co. Ltd.
+
+The DRAM settings are the parameter block of the vendor boot0, which
+reports DDR3 at 648 MHz with DRAM_VCC at 1500 mV: dx_odt 0x03030303,
+dx_dri 0x0e0e0e0e, ca_dri 0x1f12, odt_en 0x1, tpr0 0xc0001002, tpr2 0,
+tpr6 0x33808080, tpr10 0x2f1107, tpr11 0xddddcccc, tpr12 0xeddc7665.
+Its MR0 to MR3 match the values the DDR3-1333 timing code programs.
+The device tree describes what U-Boot uses: console, both MMC hosts,
+the PMIC, USB and the LEDs. The watchdog is started so that a boot
+which hangs after U-Boot proper resets the box.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ board/sunxi/MAINTAINERS                       |   5 +
+ configs/x98h_defconfig                        |  29 +++
+ .../src/arm64/allwinner/sun50i-h618-x98h.dts  | 193 ++++++++++++++++++
+ 3 files changed, 227 insertions(+)
+ create mode 100644 configs/x98h_defconfig
+ create mode 100644 dts/upstream/src/arm64/allwinner/sun50i-h618-x98h.dts
+
+--- a/board/sunxi/MAINTAINERS
++++ b/board/sunxi/MAINTAINERS
+@@ -627,6 +627,11 @@ M:	Andre Przywara <andre.przywara@arm.co
+ S:	Maintained
+ F:	configs/x96q_pro_plus_defconfig
+ 
++X98H TV BOX
++M:	Daniel Golle <daniel@makrotopia.org>
++S:	Maintained
++F:	configs/x98h_defconfig
++
+ YONES TOPTECH BD1078 BOARD
+ M:	Paul Kocialkowski <contact@paulk.fr>
+ S:	Maintained
+--- /dev/null
++++ b/configs/x98h_defconfig
+@@ -0,0 +1,29 @@
++CONFIG_ARM=y
++CONFIG_ARCH_SUNXI=y
++CONFIG_DEFAULT_DEVICE_TREE="allwinner/sun50i-h618-x98h"
++CONFIG_DRAM_CLK=648
++CONFIG_SPL=y
++CONFIG_DRAM_SUNXI_DX_ODT=0x03030303
++CONFIG_DRAM_SUNXI_DX_DRI=0x0e0e0e0e
++CONFIG_DRAM_SUNXI_CA_DRI=0x1f12
++CONFIG_DRAM_SUNXI_TPR0=0xc0001002
++CONFIG_DRAM_SUNXI_TPR6=0x33808080
++CONFIG_DRAM_SUNXI_TPR10=0x2f1107
++CONFIG_DRAM_SUNXI_TPR11=0xddddcccc
++CONFIG_DRAM_SUNXI_TPR12=0xeddc7665
++CONFIG_MACH_SUN50I_H616=y
++CONFIG_SUNXI_DRAM_H616_DDR3_1333=y
++CONFIG_MMC_SUNXI_SLOT_EXTRA=2
++CONFIG_R_I2C_ENABLE=y
++# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
++CONFIG_SPL_I2C=y
++CONFIG_SPL_SYS_I2C_LEGACY=y
++CONFIG_SYS_I2C_MVTWSI=y
++CONFIG_SYS_I2C_SLAVE=0x7f
++CONFIG_SYS_I2C_SPEED=400000
++CONFIG_SUPPORT_EMMC_BOOT=y
++CONFIG_AXP313_POWER=y
++CONFIG_AXP_DCDC3_VOLT=1500
++CONFIG_USB_EHCI_HCD=y
++CONFIG_USB_OHCI_HCD=y
++CONFIG_WATCHDOG_AUTOSTART=y
+--- /dev/null
++++ b/dts/upstream/src/arm64/allwinner/sun50i-h618-x98h.dts
+@@ -0,0 +1,193 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Copyright (C) 2026 Daniel Golle <daniel@makrotopia.org>
++ */
++
++/dts-v1/;
++
++#include "sun50i-h616.dtsi"
++#include "sun50i-h616-cpu-opp.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Amediatech X98H";
++	compatible = "amediatech,x98h", "allwinner,sun50i-h618";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-0 {
++			function = LED_FUNCTION_POWER;
++			color = <LED_COLOR_ID_RED>;
++			gpios = <&pio 7 6 GPIO_ACTIVE_HIGH>; /* PH6 */
++			default-state = "on";
++		};
++
++		led-1 {
++			function = LED_FUNCTION_STANDBY;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&pio 7 7 GPIO_ACTIVE_HIGH>; /* PH7 */
++		};
++	};
++
++	reg_vcc5v: vcc5v {
++		/* board wide 5V supply from the DC input */
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-5v";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		regulator-always-on;
++	};
++
++	reg_usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		vin-supply = <&reg_vcc5v>;
++		gpio = <&pio 7 8 GPIO_ACTIVE_HIGH>; /* PH8 */
++		enable-active-high;
++	};
++};
++
++&cpu0 {
++	cpu-supply = <&reg_dcdc2>;
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++&ehci1 {
++	status = "okay";
++};
++
++&ehci2 {
++	status = "okay";
++};
++
++&ehci3 {
++	status = "okay";
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_dldo1>;
++	cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>; /* PF6 */
++	disable-wp;
++	bus-width = <4>;
++	status = "okay";
++};
++
++&mmc2 {
++	vmmc-supply = <&reg_dldo1>;
++	vqmmc-supply = <&reg_aldo1>;
++	bus-width = <8>;
++	non-removable;
++	cap-mmc-hw-reset;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	status = "okay";
++};
++
++&ohci0 {
++	status = "okay";
++};
++
++&ohci1 {
++	status = "okay";
++};
++
++&ohci2 {
++	status = "okay";
++};
++
++&ohci3 {
++	status = "okay";
++};
++
++&r_i2c {
++	status = "okay";
++
++	axp313: pmic@36 {
++		compatible = "x-powers,axp313a";
++		reg = <0x36>;
++		#interrupt-cells = <1>;
++		interrupt-controller;
++
++		vin1-supply = <&reg_vcc5v>;
++		vin2-supply = <&reg_vcc5v>;
++		vin3-supply = <&reg_vcc5v>;
++
++		regulators {
++			reg_dcdc1: dcdc1 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <990000>;
++				regulator-name = "vdd-gpu-sys";
++			};
++
++			reg_dcdc2: dcdc2 {
++				regulator-always-on;
++				regulator-min-microvolt = <810000>;
++				regulator-max-microvolt = <1100000>;
++				regulator-name = "vdd-cpu";
++			};
++
++			reg_dcdc3: dcdc3 {
++				regulator-always-on;
++				regulator-min-microvolt = <1500000>;
++				regulator-max-microvolt = <1500000>;
++				regulator-name = "vdd-dram";
++			};
++
++			reg_aldo1: aldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++				regulator-name = "vcc-1v8-pll";
++			};
++
++			reg_dldo1: dldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "vcc-3v3-io-mmc";
++			};
++		};
++	};
++};
++
++&pio {
++	vcc-pc-supply = <&reg_aldo1>;
++	vcc-pf-supply = <&reg_dldo1>;
++	vcc-pg-supply = <&reg_aldo1>;
++	vcc-ph-supply = <&reg_dldo1>;
++	vcc-pi-supply = <&reg_dldo1>;
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_ph_pins>;
++	status = "okay";
++};
++
++&usbotg {
++	dr_mode = "host"; /* USB-A receptacle */
++	status = "okay";
++};
++
++&usbphy {
++	usb0_vbus-supply = <&reg_usb_vbus>;
++	status = "okay";
++};
