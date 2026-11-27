@@ -25,24 +25,27 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 
 --- a/arch/arm/mach-kirkwood/Kconfig
 +++ b/arch/arm/mach-kirkwood/Kconfig
-@@ -53,6 +53,9 @@ config TARGET_GOFLEXHOME
- config TARGET_NAS220
- 	bool "BlackArmor NAS220"
+@@ -137,6 +137,12 @@ config TARGET_NAS220
+ 	select KW88F6192
+ 	select KIRKWOOD_COMMON
  
 +config TARGET_NSA310
 +	bool "Zyxel NSA310 Board"
++	select FEROCEON_88FR131
++	select KW88F6281
++	select KIRKWOOD_COMMON
 +
  config TARGET_NSA310S
  	bool "Zyxel NSA310S"
- 
-@@ -86,6 +89,7 @@ source "board/raidsonic/ib62x0/Kconfig"
+ 	select FEROCEON_88FR131
+@@ -194,6 +200,7 @@ source "board/raidsonic/ib62x0/Kconfig"
  source "board/Seagate/dockstar/Kconfig"
  source "board/Seagate/goflexhome/Kconfig"
  source "board/Seagate/nas220/Kconfig"
 +source "board/zyxel/nsa310/Kconfig"
  source "board/zyxel/nsa310s/Kconfig"
+ source "board/zyxel/nsa325/Kconfig"
  source "board/alliedtelesis/SBx81LIFKW/Kconfig"
- source "board/alliedtelesis/SBx81LIFXCAT/Kconfig"
 --- /dev/null
 +++ b/board/zyxel/nsa310/Kconfig
 @@ -0,0 +1,12 @@
@@ -281,8 +284,8 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 + * MA 02110-1301 USA
 + */
 +
-+#include <common.h>
 +#include <miiphy.h>
++#include <bootstage.h>
 +#include <asm/arch/cpu.h>
 +#include <asm/arch/soc.h>
 +#include <asm/arch/mpp.h>
@@ -400,7 +403,7 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 +}
 +#endif /* CONFIG_RESET_PHY_R */
 +
-+#ifdef CONFIG_SHOW_BOOT_PROGRESS
++#if CONFIG_IS_ENABLED(BOOTSTAGE)
 +void show_boot_progress(int val)
 +{
 +	struct kwgpio_registers *gpio0 = (struct kwgpio_registers *)MVEBU_GPIO0_BASE;
@@ -505,58 +508,76 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 +#endif /* __NSA310_H */
 --- /dev/null
 +++ b/configs/nsa310_defconfig
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,66 @@
 +CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
 +CONFIG_SYS_DCACHE_OFF=y
 +CONFIG_ARCH_CPU_INIT=y
-+CONFIG_KIRKWOOD=y
-+CONFIG_SYS_TEXT_BASE=0x600000
-+CONFIG_TARGET_NSA310=y
-+CONFIG_IDENT_STRING="\nZyxel NSA310 1-Bay Power Media Server"
++CONFIG_SYS_THUMB_BUILD=y
++CONFIG_ARCH_KIRKWOOD=y
++CONFIG_SUPPORT_PASSING_ATAGS=y
++CONFIG_CMDLINE_TAG=y
++CONFIG_INITRD_TAG=y
++CONFIG_SYS_KWD_CONFIG="board/zyxel/nsa310/kwbimage.cfg"
++CONFIG_TEXT_BASE=0x600000
 +CONFIG_NR_DRAM_BANKS=2
++CONFIG_TARGET_NSA310=y
++CONFIG_ENV_SIZE=0x20000
++CONFIG_ENV_OFFSET=0xC0000
++CONFIG_DEFAULT_DEVICE_TREE="marvell/kirkwood-nsa310"
++CONFIG_SYS_LOAD_ADDR=0x800000
++CONFIG_IDENT_STRING="\nZyxel NSA310 1-Bay Power Media Server"
++CONFIG_PCI=y
++CONFIG_LTO=y
++CONFIG_SHOW_BOOT_PROGRESS=y
 +CONFIG_BOOTDELAY=3
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
++CONFIG_USE_PREBOOT=y
++CONFIG_RESET_PHY_R=y
 +CONFIG_SYS_PROMPT="NSA310> "
-+# CONFIG_CMD_IMLS is not set
-+# CONFIG_CMD_FLASH is not set
-+CONFIG_MVGBE=y
-+CONFIG_MII=y
-+CONFIG_SYS_NS16550=y
-+CONFIG_CMD_FDT=y
-+CONFIG_OF_LIBFDT=y
-+CONFIG_CMD_SETEXPR=y
++CONFIG_CMD_NAND=y
++CONFIG_CMD_PCI=y
++CONFIG_CMD_USB=y
 +CONFIG_CMD_DHCP=y
-+CONFIG_CMD_MII=y
-+CONFIG_CMD_PING=y
 +CONFIG_CMD_DNS=y
 +CONFIG_CMD_SNTP=y
-+CONFIG_CMD_USB=y
-+CONFIG_CMD_DATE=y
++CONFIG_CMD_MII=y
++CONFIG_CMD_PING=y
 +CONFIG_CMD_EXT2=y
 +CONFIG_CMD_EXT4=y
 +CONFIG_CMD_FAT=y
-+CONFIG_CMD_JFFS2=y
++CONFIG_CMD_MTDPARTS=y
++CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
++CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0x0c0000(uboot),0x80000(uboot_env),0x7ec0000(ubi)"
++CONFIG_CMD_UBI=y
++CONFIG_ISO_PARTITION=y
++CONFIG_EFI_PARTITION=y
++CONFIG_OF_CONTROL=y
++CONFIG_ENV_OVERWRITE=y
++CONFIG_ENV_IS_IN_NAND=y
++CONFIG_NETCONSOLE=y
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_SATA=y
++CONFIG_SATA_MV=y
++CONFIG_SYS_SATA_MAX_DEVICE=2
++CONFIG_LBA48=y
++CONFIG_SYS_64BIT_LBA=y
 +CONFIG_MTD=y
 +CONFIG_MTD_RAW_NAND=y
-+CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0x0c0000(uboot),0x80000(uboot_env),0x7ec0000(ubi)"
-+CONFIG_CMD_MTDPARTS=y
-+CONFIG_CMD_ENV=y
-+CONFIG_CMD_NAND=y
-+CONFIG_EFI_PARTITION=y
-+CONFIG_ENV_IS_IN_NAND=y
-+CONFIG_ENV_SIZE=0x20000
-+CONFIG_ENV_OFFSET=0xC0000
-+CONFIG_ENV_SECT_SIZE=0x20000
-+CONFIG_ENV_ADDR=0xC0000
-+CONFIG_CMD_UBI=y
++CONFIG_RTL8169=y
++CONFIG_PHYLIB=y
++CONFIG_PHY_REALTEK=y
++CONFIG_MII=y
++CONFIG_PCI_MVEBU=y
++CONFIG_DM_RTC=y
++CONFIG_RTC_MV=y
 +CONFIG_USB=y
 +CONFIG_USB_EHCI_HCD=y
 +CONFIG_USB_STORAGE=y
-+CONFIG_LZMA=y
-+CONFIG_LZO=y
-+CONFIG_SYS_LONGHELP=y
 --- /dev/null
 +++ b/include/configs/nsa310.h
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,46 @@
 +/* Copyright (C) 2015-2016 bodhi <mibodhi@gmail.com>
 + *
 + * Based on
@@ -590,24 +611,6 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 +#define _CONFIG_NSA310_H
 +
 +/*
-+ * High Level Configuration Options (easy to change)
-+ */
-+#define CONFIG_FEROCEON_88FR131		/* CPU Core subversion */
-+#define CONFIG_KW88F6281		/* SOC Name */
-+
-+#define CONFIG_SKIP_LOWLEVEL_INIT	/* disable board lowlevel_init */
-+
-+/*
-+ * Misc Configuration Options
-+ */
-+#define CONFIG_SHOW_BOOT_PROGRESS 1     /* boot progess display (LED's) */
-+
-+/*
-+ * Commands configuration
-+ */
-+#define CONFIG_PREBOOT
-+
-+/*
 + * mv-common.h should be defined after CMD configs since it used them
 + * to enable certain macros
 + */
@@ -616,47 +619,8 @@ NOTE: this patch is ready for upstream, LEDE-specific parts are in
 +/*
 + * Default environment variables
 + */
-+#define CONFIG_BOOTCOMMAND \
-+	"ubi part ubi; " \
-+	"ubi read 0x800000 kernel; " \
-+	"bootm 0x800000"
-+
-+#define CONFIG_EXTRA_ENV_SETTINGS \
++#define CFG_EXTRA_ENV_SETTINGS \
 +	"console=console=ttyS0,115200\0"	\
-+	"mtdids=nand0=orion_nand\0"		\
-+	"mtdparts="CONFIG_MTDPARTS_DEFAULT "\0"	\
 +	"bootargs_root=\0"
-+
-+/*
-+ * Ethernet Driver configuration
-+ */
-+#ifdef CONFIG_CMD_NET
-+#define CONFIG_NETCONSOLE
-+#define CONFIG_NET_MULTI
-+#define CONFIG_MVGBE_PORTS		{1, 0}	/* enable port 0 only */
-+#define CONFIG_PHY_BASE_ADR		0x1
-+#define CONFIG_RESET_PHY_R
-+#endif /* CONFIG_CMD_NET */
-+
-+/*
-+ * SATA Driver configuration
-+ */
-+#ifdef CONFIG_MVSATA_IDE
-+#define CONFIG_SYS_ATA_IDE0_OFFSET      MV_SATA_PORT0_OFFSET
-+#define CONFIG_SYS_ATA_IDE1_OFFSET      MV_SATA_PORT1_OFFSET
-+#endif /* CONFIG_MVSATA_IDE */
-+
-+/*
-+ * File system
-+ */
-+#define CONFIG_JFFS2_NAND
-+#define CONFIG_JFFS2_LZO
-+
-+/*
-+ *  Date Time
-+ */
-+#ifdef CONFIG_CMD_DATE
-+#define CONFIG_RTC_MV
-+#endif /* CONFIG_CMD_DATE */
 +
 +#endif /* _CONFIG_NSA310_H */
