@@ -114,6 +114,9 @@ static inline void dpns_rmw(struct dpns_priv *priv, unsigned int reg, u32 clr,
 }
 
 int dpns_se_init(struct dpns_priv *priv);
+int dpns_se_port_tagged(struct dpns_priv *priv, unsigned int port, bool tagged);
+int dpns_se_port_qinq(struct dpns_priv *priv, unsigned int port, u16 svid,
+		      u16 cvid);
 int dpns_tmu_init(struct dpns_priv *priv);
 void dpns_mib_update(struct dpns_priv *priv);
 const char *dpns_mib_name(unsigned int index);
