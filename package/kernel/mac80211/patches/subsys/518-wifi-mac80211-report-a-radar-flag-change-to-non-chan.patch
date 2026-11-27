@@ -1,0 +1,78 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 22 Nov 2026 19:35:25 +0100
+Subject: [PATCH] wifi: mac80211: report a radar flag change to non-chanctx drivers
+
+Since non-chanctx drivers use the emulated channel context ops,
+ieee80211_recalc_radar_chanctx() reports a change of the radar flag
+only through drv_change_chanctx(). ieee80211_emulate_change_chanctx()
+copies the flag into hw.conf.radar_enabled. Yet
+ieee80211_calc_hw_conf_chan() sets IEEE80211_CONF_CHANGE_CHANNEL only
+for a new channel, an off-channel change, a scan or a reconfiguration.
+
+A new channel context gets its radar flag only after it is added. A
+driver that reads the flag at a channel change thus misses it. An AP on
+a DFS channel then runs with no radar detection until a later channel
+change.
+
+Take the radar flag as part of the channel configuration, as before
+the emulation. Set IEEE80211_CONF_CHANGE_CHANNEL where it changes.
+
+Fixes: 0a44dfc07074 ("wifi: mac80211: simplify non-chanctx drivers")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -100,6 +100,7 @@ static u32 ieee80211_calc_hw_conf_chan(s
+ 	struct cfg80211_chan_def chandef = {};
+ 	struct cfg80211_chan_def *oper = NULL;
+ 	enum ieee80211_smps_mode smps_mode = IEEE80211_SMPS_STATIC;
++	bool radar_enabled = ctx && ctx->radar_enabled;
+ 	u32 changed = 0;
+ 	int power;
+ 	u32 offchannel_flag;
+@@ -149,8 +150,10 @@ static u32 ieee80211_calc_hw_conf_chan(s
+ 
+ 	/* force it also for scanning, since drivers might config differently */
+ 	if (offchannel_flag || local->scanning || local->in_reconfig ||
++	    local->hw.conf.radar_enabled != radar_enabled ||
+ 	    !cfg80211_chandef_identical(&local->hw.conf.chandef, &chandef)) {
+ 		local->hw.conf.chandef = chandef;
++		local->hw.conf.radar_enabled = radar_enabled;
+ 		changed |= IEEE80211_CONF_CHANGE_CHANNEL;
+ 	}
+ 
+@@ -278,8 +281,6 @@ int ieee80211_emulate_add_chanctx(struct
+ {
+ 	struct ieee80211_local *local = hw_to_local(hw);
+ 
+-	local->hw.conf.radar_enabled = ctx->radar_enabled;
+-
+ 	return _ieee80211_hw_conf_chan(local, ctx);
+ }
+ EXPORT_SYMBOL(ieee80211_emulate_add_chanctx);
+@@ -289,8 +290,6 @@ void ieee80211_emulate_remove_chanctx(st
+ {
+ 	struct ieee80211_local *local = hw_to_local(hw);
+ 
+-	local->hw.conf.radar_enabled = false;
+-
+ 	_ieee80211_hw_conf_chan(local, NULL);
+ }
+ EXPORT_SYMBOL(ieee80211_emulate_remove_chanctx);
+@@ -301,8 +300,6 @@ void ieee80211_emulate_change_chanctx(st
+ {
+ 	struct ieee80211_local *local = hw_to_local(hw);
+ 
+-	local->hw.conf.radar_enabled = ctx->radar_enabled;
+-
+ 	_ieee80211_hw_conf_chan(local, ctx);
+ }
+ EXPORT_SYMBOL(ieee80211_emulate_change_chanctx);
+@@ -317,7 +314,6 @@ int ieee80211_emulate_switch_vif_chanctx
+ 	if (n_vifs <= 0)
+ 		return -EINVAL;
+ 
+-	local->hw.conf.radar_enabled = vifs[0].new_ctx->radar_enabled;
+ 	_ieee80211_hw_conf_chan(local, vifs[0].new_ctx);
+ 
+ 	return 0;
