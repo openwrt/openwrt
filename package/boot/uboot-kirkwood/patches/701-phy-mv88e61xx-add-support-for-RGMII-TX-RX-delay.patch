@@ -14,12 +14,28 @@ Cc: Anatolij Gustschin <agust@denx.de>
 Cc: Tim Harvey <tharvey@gateworks.com>
 Signed-off-by: Pawel Dembicki <paweldembicki@gmail.com>
 ---
+ drivers/net/phy/Kconfig     |  6 ++++++
  drivers/net/phy/mv88e61xx.c | 11 ++++++++++-
- 1 file changed, 10 insertions(+), 1 deletion(-)
+ 2 files changed, 16 insertions(+), 1 deletion(-)
 
+--- a/drivers/net/phy/Kconfig
++++ b/drivers/net/phy/Kconfig
+@@ -73,6 +73,12 @@ config MV88E61XX_FIXED_PORTS
+ 	  These are ports without PHYs that may be wired directly to other
+ 	  serdes interfaces
+ 
++config MV88E61XX_CPU_PORT_RX_DELAY
++	bool "CPU Port RX Delay"
++
++config MV88E61XX_CPU_PORT_TX_DELAY
++	bool "CPU Port TX Delay"
++
+ endif # MV88E61XX_SWITCH
+ 
+ config PHYLIB_10G
 --- a/drivers/net/phy/mv88e61xx.c
 +++ b/drivers/net/phy/mv88e61xx.c
-@@ -94,6 +94,8 @@
+@@ -96,6 +96,8 @@
  #define PORT_REG_STATUS_CMODE_1000BASE_X	0x9
  #define PORT_REG_STATUS_CMODE_SGMII		0xa
  
@@ -28,7 +44,7 @@ Signed-off-by: Pawel Dembicki <paweldembicki@gmail.com>
  #define PORT_REG_PHYS_CTRL_PCS_AN_EN	BIT(10)
  #define PORT_REG_PHYS_CTRL_PCS_AN_RST	BIT(9)
  #define PORT_REG_PHYS_CTRL_FC_VALUE	BIT(7)
-@@ -747,9 +749,16 @@ static int mv88e61xx_fixed_port_setup(st
+@@ -741,9 +743,16 @@ static int mv88e61xx_fixed_port_setup(struct phy_device *phydev, u8 port)
  		       PORT_REG_PHYS_CTRL_SPD1000;
  	}
  

@@ -1,7 +1,16 @@
 --- a/configs/dns325_defconfig
 +++ b/configs/dns325_defconfig
-@@ -27,7 +27,7 @@ CONFIG_CMD_FAT=y
- CONFIG_CMD_JFFS2=y
+@@ -15,7 +15,7 @@
+ CONFIG_IDENT_STRING="\nD-Link DNS-325"
+ CONFIG_BOOTDELAY=3
+ CONFIG_USE_BOOTCOMMAND=y
+-CONFIG_BOOTCOMMAND="if test -n ${bootenv} && usb start; then if run loadbootenv; then echo Loaded environment ${bootenv} from usb;run importbootenv;fi;if test -n ${bootenvcmd}; then echo Running bootenvcmd ...;run bootenvcmd;fi;fi;run setnandbootenv subbootcmd;"
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
+ CONFIG_USE_PREBOOT=y
+ CONFIG_CONSOLE_MUX=y
+ # CONFIG_DISPLAY_BOARDINFO is not set
+@@ -34,7 +34,7 @@
+ CONFIG_CMD_FAT=y
  CONFIG_CMD_MTDPARTS=y
  CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
 -CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:896k(u-boot),128k(u-boot-env),5m(kernel),-(rootfs)"
@@ -11,17 +20,15 @@
  CONFIG_OF_CONTROL=y
 --- a/include/configs/dns325.h
 +++ b/include/configs/dns325.h
-@@ -66,46 +66,12 @@
+@@ -29,31 +29,7 @@
   */
  
- #define CONFIG_EXTRA_ENV_SETTINGS \
+ #define CFG_EXTRA_ENV_SETTINGS \
 -	"stdin=serial\0" \
 -	"stdout=serial\0" \
 -	"stderr=serial\0" \
 -	"loadaddr=0x800000\0" \
--	"autoload=no\0" \
 -	"console=ttyS0,115200\0" \
--	"mtdparts="CONFIG_MTDPARTS_DEFAULT \
 -	"optargs=\0" \
 -	"bootenv=uEnv.txt\0" \
 -	"importbootenv=echo Importing environment ...; " \
@@ -43,23 +50,7 @@
 -		"setenv bootenvroot ${nandroot}; " \
 -		"setenv bootenvrootfstype ${nandrootfstype}; " \
 -		"setenv bootenvloadimage ${nandloadimage}\0"
-+	"mtdids="CONFIG_MTDIDS_DEFAULT "\0" \
-+	"mtdparts="CONFIG_MTDPARTS_DEFAULT "\0"
- 
- #define CONFIG_BOOTCOMMAND \
--	"if test -n ${bootenv} && usb start; then " \
--		"if run loadbootenv; then " \
--			"echo Loaded environment ${bootenv} from usb;" \
--			"run importbootenv;" \
--		"fi;" \
--		"if test -n ${bootenvcmd}; then " \
--			"echo Running bootenvcmd ...;" \
--			"run bootenvcmd;" \
--		"fi;" \
--	"fi;" \
--	"run setnandbootenv subbootcmd;"
-+	"ubi part ubi; " \
-+	"ubi read 0x800000 kernel; " \
-+	"bootm 0x800000"
++	"console=console=ttyS0,115200\0" \
++	"bootargs_root=\0"
  
  #endif /* _CONFIG_DNS325_H */
