@@ -15,6 +15,12 @@
  * of a connection describe the same private/public/router triple, which is
  * the key the halves are paired by.
  *
+ * Routed IPv6 (no translation, "LF" in the NPU) uses one entry per
+ * direction, in the SNAT tables: an IPv6 entry takes a whole NAPT row.
+ * Packets only reach the NAT stage when their source MAC is in the MAC
+ * table, which holds when both directions are offloaded: the next hop of
+ * one is the source of the other.
+ *
  * Entries go to the internal NAPT table (8190 entries) and, once it is full,
  * to the external tables in DDR (24576 more). Up to 512 entries get a
  * hardware counter pair; the others only report activity.
@@ -33,6 +39,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <net/flow_offload.h>
+#include <net/ipv6.h>
 #include <net/pkt_cls.h>
 
 #include "dpns.h"
@@ -47,17 +54,24 @@ enum dpns_nat_dir {
 	DPNS_DNAT,		/* public -> router, destination rewritten */
 };
 
-/* the connection a NAPT entry translates, in network byte order */
+/*
+ * the connection a NAPT entry translates, in network byte order; IPv4
+ * addresses are in the last word, as in the hashed 5-tuple
+ */
 struct dpns_nat_key {
-	__be32 private_ip;
-	__be32 public_ip;
-	__be32 router_ip;
+	struct in6_addr private_ip;
+	struct in6_addr public_ip;
+	struct in6_addr router_ip;
 	__be16 private_port;
 	__be16 public_port;
 	__be16 router_port;
 	u8 proto;
-	u8 pad;
+	u8 flags;
+#define DPNS_KEY_V6		BIT(0)
+#define DPNS_KEY_LF		BIT(1)	/* routed, one direction */
 };
+
+#define V4(a)			((a).s6_addr32[3])
 
 struct dpns_nat_block;
 
@@ -113,9 +127,9 @@ struct dpns_nat {
 	/* visited bits read from the clear-on-read hardware registers */
 	u32 visited[DPNS_NAT_VISIT_REGS];
 	struct {
-		__be32 addr;
+		struct in6_addr addr;
 		unsigned int refs;
-	} rt_ip[DPNS_NAT_RT_IP4_NUM];
+	} rt_ip[DPNS_NAT_RT_IP4_NUM + DPNS_NAT_RT_IP6_NUM];
 	struct {
 		u8 port;
 		u16 vid;
@@ -194,11 +208,9 @@ static int dpns_nat_slot_write(struct dpns_priv *priv, enum dpns_nat_dir dir,
 struct dpns_nat_hash_tuple {
 	u8 proto;
 	__be16 sport;
-	__be32 sip_pad[3];
-	__be32 sip;
+	struct in6_addr sip;
 	__be16 dport;
-	__be32 dip_pad[3];
-	__be32 dip;
+	struct in6_addr dip;
 } __packed;
 
 static void dpns_nat_hash_tuple(const struct dpns_nat_key *key,
@@ -276,11 +288,11 @@ static void dpns_nat_ddr_write(struct dpns_priv *priv,
 		return;
 	}
 
-	DPNS_SET(data, ENAPT4_PUBLIC_IP, be32_to_cpu(e->key.public_ip));
+	DPNS_SET(data, ENAPT4_PUBLIC_IP, be32_to_cpu(V4(e->key.public_ip)));
 	DPNS_SET(data, ENAPT4_PUBLIC_PORT, be16_to_cpu(e->key.public_port));
-	DPNS_SET(data, ENAPT4_PRIVATE_IP, be32_to_cpu(e->key.private_ip));
+	DPNS_SET(data, ENAPT4_PRIVATE_IP, be32_to_cpu(V4(e->key.private_ip)));
 	DPNS_SET(data, ENAPT4_PRIVATE_PORT, be16_to_cpu(e->key.private_port));
-	DPNS_SET(data, ENAPT4_RT_IP, be32_to_cpu(e->key.router_ip));
+	DPNS_SET(data, ENAPT4_RT_IP, be32_to_cpu(V4(e->key.router_ip)));
 	DPNS_SET(data, ENAPT4_RT_PORT, be16_to_cpu(e->key.router_port));
 	DPNS_SET(data, ENAPT4_L4_UDP, e->key.proto == IPPROTO_UDP);
 	DPNS_SET(data, ENAPT4_VALID, 1);
@@ -305,6 +317,50 @@ static void dpns_nat_ddr_write(struct dpns_priv *priv,
 	WRITE_ONCE(dst[ENAPT4_VALID_WORD], cpu_to_le32(data[ENAPT4_VALID_WORD]));
 }
 
+static void dpns_nat_ip6_set(u32 *data, unsigned int offset,
+			     const struct in6_addr *addr)
+{
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		dpns_field_set(data, offset + 32 * i, 32,
+			       be32_to_cpu(addr->s6_addr32[3 - i]));
+}
+
+/* an IPv6 (routed) entry: the whole row, SNAT direction only */
+static int dpns_nat_entry6_write(struct dpns_priv *priv,
+				 const struct dpns_nat_entry *e)
+{
+	const struct dpns_nat_half *h = &e->half[DPNS_SNAT];
+	u32 data[NAPT6_WORDS] = {};
+
+	if (h->active) {
+		dpns_nat_ip6_set(data, NAPT6_PUBLIC_IP_OFS, &e->key.public_ip);
+		dpns_field_set(data, NAPT6_PUBLIC_PORT_OFS, 16,
+			       be16_to_cpu(e->key.public_port));
+		dpns_nat_ip6_set(data, NAPT6_PRIVATE_IP_OFS, &e->key.private_ip);
+		dpns_field_set(data, NAPT6_PRIVATE_PORT_OFS, 16,
+			       be16_to_cpu(e->key.private_port));
+		dpns_field_set(data, NAPT6_RT_IP_INDEX_OFS, 4, e->rt_ip);
+		dpns_field_set(data, NAPT6_RT_PORT_OFS, 16,
+			       be16_to_cpu(e->key.router_port));
+		dpns_field_set(data, NAPT6_L4_UDP_OFS, 1,
+			       e->key.proto == IPPROTO_UDP);
+		dpns_field_set(data, NAPT6_VALID_OFS, 1, 1);
+		dpns_field_set(data, NAPT6_SRTMAC_OFS, 6, h->intf);
+		dpns_field_set(data, NAPT6_PUBMAC_OFS, 11, h->nexthop);
+		if (e->mib >= 0) {
+			dpns_field_set(data, NAPT6_STAT_EN_OFS, 1, 1);
+			dpns_field_set(data, NAPT6_STAT_INDEX_OFS, 9, e->mib);
+		}
+		dpns_field_set(data, NAPT6_SOPORT_OFS, 5, h->oport);
+		dpns_field_set(data, NAPT6_V6_OFS, 1, 1);
+	}
+
+	return dpns_nat_write(priv, DPNS_NAT_NAPT01, e->nat_id >> 1, data,
+			      NAPT6_WORDS);
+}
+
 static int dpns_nat_entry_write(struct dpns_priv *priv,
 				const struct dpns_nat_entry *e)
 {
@@ -312,10 +368,13 @@ static int dpns_nat_entry_write(struct dpns_priv *priv,
 	const struct dpns_nat_half *d = &e->half[DPNS_DNAT];
 	u32 data[NAPT4_WORDS] = {};
 
+	if (e->key.flags & DPNS_KEY_V6)
+		return dpns_nat_entry6_write(priv, e);
+
 	if (s->active || d->active) {
-		DPNS_SET(data, NAPT4_PUBLIC_IP, be32_to_cpu(e->key.public_ip));
+		DPNS_SET(data, NAPT4_PUBLIC_IP, be32_to_cpu(V4(e->key.public_ip)));
 		DPNS_SET(data, NAPT4_PUBLIC_PORT, be16_to_cpu(e->key.public_port));
-		DPNS_SET(data, NAPT4_PRIVATE_IP, be32_to_cpu(e->key.private_ip));
+		DPNS_SET(data, NAPT4_PRIVATE_IP, be32_to_cpu(V4(e->key.private_ip)));
 		DPNS_SET(data, NAPT4_PRIVATE_PORT, be16_to_cpu(e->key.private_port));
 		DPNS_SET(data, NAPT4_RT_IP_INDEX, e->rt_ip);
 		DPNS_SET(data, NAPT4_RT_PORT, be16_to_cpu(e->key.router_port));
@@ -341,14 +400,17 @@ static int dpns_nat_entry_write(struct dpns_priv *priv,
 			      e->nat_id >> 1, data, NAPT4_WORDS);
 }
 
-static int dpns_nat_rt_ip_get(struct dpns_priv *priv, __be32 addr)
+static int dpns_nat_rt_ip_get(struct dpns_priv *priv,
+			      const struct in6_addr *addr, bool v6)
 {
 	struct dpns_nat *nat = priv->nat;
+	unsigned int first = v6 ? DPNS_NAT_RT_IP6_BASE : 0;
+	unsigned int num = v6 ? DPNS_NAT_RT_IP6_NUM : DPNS_NAT_RT_IP4_NUM;
 	int i, free = -1, ret;
-	u32 val;
+	u32 val[4];
 
-	for (i = 0; i < DPNS_NAT_RT_IP4_NUM; i++) {
-		if (nat->rt_ip[i].refs && nat->rt_ip[i].addr == addr) {
+	for (i = first; i < first + num; i++) {
+		if (nat->rt_ip[i].refs && ipv6_addr_equal(&nat->rt_ip[i].addr, addr)) {
 			nat->rt_ip[i].refs++;
 			return i;
 		}
@@ -358,15 +420,22 @@ static int dpns_nat_rt_ip_get(struct dpns_priv *priv, __be32 addr)
 	if (free < 0)
 		return -ENOSPC;
 
-	/* the two entries of a row look up their address in RAM 0 and 1 */
-	val = be32_to_cpu(addr);
-	ret = dpns_nat_write(priv, DPNS_NAT_RT_IP0, free, &val, 1);
-	if (!ret)
-		ret = dpns_nat_write(priv, DPNS_NAT_RT_IP1, free, &val, 1);
+	if (v6) {
+		/* least significant word first */
+		for (i = 0; i < 4; i++)
+			val[i] = be32_to_cpu(addr->s6_addr32[3 - i]);
+		ret = dpns_nat_write(priv, DPNS_NAT_RT_IP1, free, val, 4);
+	} else {
+		/* the two entries of a row look up their address in RAM 0 and 1 */
+		val[0] = be32_to_cpu(addr->s6_addr32[3]);
+		ret = dpns_nat_write(priv, DPNS_NAT_RT_IP0, free, val, 1);
+		if (!ret)
+			ret = dpns_nat_write(priv, DPNS_NAT_RT_IP1, free, val, 1);
+	}
 	if (ret)
 		return ret;
 
-	nat->rt_ip[free].addr = addr;
+	nat->rt_ip[free].addr = *addr;
 	nat->rt_ip[free].refs = 1;
 	return free;
 }
@@ -442,6 +511,7 @@ static void dpns_nat_mib_clear(struct dpns_priv *priv, unsigned int pair)
 static struct dpns_nat_entry *dpns_nat_entry_get(struct dpns_priv *priv,
 						 const struct dpns_nat_key *key)
 {
+	bool v6 = key->flags & DPNS_KEY_V6;
 	struct dpns_nat *nat = priv->nat;
 	struct dpns_nat_entry *e;
 	int id, ret;
@@ -451,7 +521,17 @@ static struct dpns_nat_entry *dpns_nat_entry_get(struct dpns_priv *priv,
 		return e;
 
 	/* NAT ids 0 and 1 are row 0, which the hash tables cannot point to */
-	id = find_next_zero_bit(nat->id_used, DPNS_NAPT_ENTRIES, 2);
+	if (v6) {
+		/* a whole row, internal tables only */
+		for (id = 2; id < DPNS_NAPT_ENTRIES; id += 2)
+			if (!test_bit(id, nat->id_used) &&
+			    !test_bit(id + 1, nat->id_used))
+				break;
+		if (id >= DPNS_NAPT_ENTRIES)
+			return ERR_PTR(-ENOSPC);
+	} else {
+		id = find_next_zero_bit(nat->id_used, DPNS_NAPT_ENTRIES, 2);
+	}
 	if (id >= DPNS_NAPT_ENTRIES) {
 		id = find_first_zero_bit(nat->ext_id_used,
 					 DPNS_NAT_IDS - DPNS_NAPT_ENTRIES);
@@ -469,7 +549,7 @@ static struct dpns_nat_entry *dpns_nat_entry_get(struct dpns_priv *priv,
 	e->half[DPNS_SNAT].entry = e;
 	e->half[DPNS_DNAT].entry = e;
 
-	ret = dpns_nat_rt_ip_get(priv, key->router_ip);
+	ret = dpns_nat_rt_ip_get(priv, &key->router_ip, v6);
 	if (ret < 0)
 		goto err_free;
 	e->rt_ip = ret;
@@ -486,10 +566,13 @@ static struct dpns_nat_entry *dpns_nat_entry_get(struct dpns_priv *priv,
 				     dpns_nat_entry_params);
 	if (ret)
 		goto err_put;
-	if (e->ext)
+	if (e->ext) {
 		set_bit(id - DPNS_NAPT_ENTRIES, nat->ext_id_used);
-	else
+	} else {
 		set_bit(id, nat->id_used);
+		if (v6)
+			set_bit(id + 1, nat->id_used);
+	}
 	nat->visited[id / 32] &= ~BIT(id % 32);
 
 	return e;
@@ -512,10 +595,13 @@ static void dpns_nat_entry_put(struct dpns_priv *priv, struct dpns_nat_entry *e)
 		return;
 
 	rhashtable_remove_fast(&nat->entries, &e->node, dpns_nat_entry_params);
-	if (e->ext)
+	if (e->ext) {
 		clear_bit(e->nat_id - DPNS_NAPT_ENTRIES, nat->ext_id_used);
-	else
+	} else {
 		clear_bit(e->nat_id, nat->id_used);
+		if (e->key.flags & DPNS_KEY_V6)
+			clear_bit(e->nat_id + 1, nat->id_used);
+	}
 	if (e->mib >= 0)
 		clear_bit(e->mib, nat->mib_used);
 	dpns_nat_rt_ip_put(priv, e->rt_ip);
@@ -577,7 +663,6 @@ static int dpns_nat_in_port(struct net *net, int ifindex)
 static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
-	struct flow_match_ipv4_addrs addrs;
 	struct flow_match_control control;
 	struct flow_match_meta meta;
 	struct flow_match_ports ports;
@@ -585,15 +670,15 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	const struct flow_action_entry *act;
 	/* mangle actions write 32-bit words: room for the last one */
 	u8 eth[ETH_HLEN + 2] = {};
+	struct in6_addr saddr = {}, daddr = {};
 	struct iphdr ip = {};
 	__be16 l4[2];
-	bool src, dst;
+	bool v6, src, dst;
 	int i, ret;
 
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC) ||
-	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
 		return -EOPNOTSUPP;
 
@@ -603,20 +688,39 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ENC_CONTROL))
 		return -EOPNOTSUPP;
 
-	flow_rule_match_control(rule, &control);
-	if (control.key->addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS)
-		return -EOPNOTSUPP;
-
 	flow_rule_match_basic(rule, &basic);
 	if (basic.key->ip_proto != IPPROTO_TCP &&
 	    basic.key->ip_proto != IPPROTO_UDP)
 		return -EOPNOTSUPP;
 
+	flow_rule_match_control(rule, &control);
+	switch (control.key->addr_type) {
+	case FLOW_DISSECTOR_KEY_IPV4_ADDRS: {
+		struct flow_match_ipv4_addrs addrs;
+
+		flow_rule_match_ipv4_addrs(rule, &addrs);
+		V4(saddr) = addrs.key->src;
+		V4(daddr) = addrs.key->dst;
+		v6 = false;
+		break;
+	}
+	case FLOW_DISSECTOR_KEY_IPV6_ADDRS: {
+		struct flow_match_ipv6_addrs addrs;
+
+		flow_rule_match_ipv6_addrs(rule, &addrs);
+		saddr = addrs.key->src;
+		daddr = addrs.key->dst;
+		v6 = true;
+		break;
+	}
+	default:
+		return -EOPNOTSUPP;
+	}
+
 	flow_rule_match_meta(rule, &meta);
-	flow_rule_match_ipv4_addrs(rule, &addrs);
 	flow_rule_match_ports(rule, &ports);
-	ip.saddr = addrs.key->src;
-	ip.daddr = addrs.key->dst;
+	ip.saddr = V4(saddr);
+	ip.daddr = V4(daddr);
 	l4[0] = ports.key->src;
 	l4[1] = ports.key->dst;
 
@@ -629,13 +733,15 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 				ret = dpns_nat_mangle(eth, sizeof(eth), act);
 				break;
 			case FLOW_ACT_MANGLE_HDR_TYPE_IP4:
-				ret = dpns_nat_mangle(&ip, sizeof(ip), act);
+				ret = v6 ? -EOPNOTSUPP :
+				      dpns_nat_mangle(&ip, sizeof(ip), act);
 				break;
 			case FLOW_ACT_MANGLE_HDR_TYPE_TCP:
 			case FLOW_ACT_MANGLE_HDR_TYPE_UDP:
 				ret = dpns_nat_mangle(l4, sizeof(l4), act);
 				break;
 			default:
+				/* including IPv6 translation (NAT66) */
 				ret = -EOPNOTSUPP;
 			}
 			if (ret)
@@ -651,32 +757,47 @@ static int dpns_nat_parse(struct flow_cls_offload *f, struct dpns_nat_rule *r)
 			return -EOPNOTSUPP;
 		}
 	}
+	if (!r->out)
+		return -EOPNOTSUPP;
 
-	src = ip.saddr != addrs.key->src || l4[0] != ports.key->src;
-	dst = ip.daddr != addrs.key->dst || l4[1] != ports.key->dst;
-	/* routing without NAT and double NAT are not handled here */
-	if (src == dst || !r->out)
+	src = ip.saddr != V4(saddr) || l4[0] != ports.key->src;
+	dst = ip.daddr != V4(daddr) || l4[1] != ports.key->dst;
+	/*
+	 * IPv4: NAT in one direction (routing without NAT would need the NPU
+	 * in IPv4 LF mode, which excludes NAT44); IPv6: routing only
+	 */
+	if (v6 ? src || dst : src == dst)
 		return -EOPNOTSUPP;
 
 	r->in_port = dpns_nat_in_port(dev_net(r->out), meta.key->ingress_ifindex);
 
 	memset(&r->key, 0, sizeof(r->key));
 	r->key.proto = basic.key->ip_proto;
-	if (src) {
+	if (v6) {
+		/* routed: "private" is the source, nothing is translated */
 		r->dir = DPNS_SNAT;
-		r->key.private_ip = addrs.key->src;
+		r->key.flags = DPNS_KEY_V6 | DPNS_KEY_LF;
+		r->key.private_ip = saddr;
 		r->key.private_port = ports.key->src;
-		r->key.public_ip = addrs.key->dst;
+		r->key.public_ip = daddr;
 		r->key.public_port = ports.key->dst;
-		r->key.router_ip = ip.saddr;
+		r->key.router_ip = saddr;
+		r->key.router_port = ports.key->src;
+	} else if (src) {
+		r->dir = DPNS_SNAT;
+		r->key.private_ip = saddr;
+		r->key.private_port = ports.key->src;
+		r->key.public_ip = daddr;
+		r->key.public_port = ports.key->dst;
+		V4(r->key.router_ip) = ip.saddr;
 		r->key.router_port = l4[0];
 	} else {
 		r->dir = DPNS_DNAT;
-		r->key.public_ip = addrs.key->src;
+		r->key.public_ip = saddr;
 		r->key.public_port = ports.key->src;
-		r->key.router_ip = addrs.key->dst;
+		r->key.router_ip = daddr;
 		r->key.router_port = ports.key->dst;
-		r->key.private_ip = ip.daddr;
+		V4(r->key.private_ip) = ip.daddr;
 		r->key.private_port = l4[1];
 	}
 	ether_addr_copy(r->h_dest, eth);
@@ -1061,13 +1182,26 @@ void dpns_nat_show(struct dpns_priv *priv, struct seq_file *s)
 		if (IS_ERR(h))
 			continue;
 		e = h->entry;
-		seq_printf(s, "%s id %u %s %pI4:%u %pI4:%u %pI4:%u port %u nexthop %d intf %d mib %d\n",
-			   dir_name[h - e->half], e->nat_id,
-			   e->key.proto == IPPROTO_UDP ? "udp" : "tcp",
-			   &e->key.private_ip, be16_to_cpu(e->key.private_port),
-			   &e->key.router_ip, be16_to_cpu(e->key.router_port),
-			   &e->key.public_ip, be16_to_cpu(e->key.public_port),
-			   h->oport, h->nexthop, h->intf, e->mib);
+		if (e->key.flags & DPNS_KEY_V6)
+			seq_printf(s, "route6 id %u %s [%pI6c]:%u [%pI6c]:%u",
+				   e->nat_id,
+				   e->key.proto == IPPROTO_UDP ? "udp" : "tcp",
+				   &e->key.private_ip,
+				   be16_to_cpu(e->key.private_port),
+				   &e->key.public_ip,
+				   be16_to_cpu(e->key.public_port));
+		else
+			seq_printf(s, "%s id %u %s %pI4:%u %pI4:%u %pI4:%u",
+				   dir_name[h - e->half], e->nat_id,
+				   e->key.proto == IPPROTO_UDP ? "udp" : "tcp",
+				   &V4(e->key.private_ip),
+				   be16_to_cpu(e->key.private_port),
+				   &V4(e->key.router_ip),
+				   be16_to_cpu(e->key.router_port),
+				   &V4(e->key.public_ip),
+				   be16_to_cpu(e->key.public_port));
+		seq_printf(s, " port %u nexthop %d intf %d mib %d%s\n", h->oport,
+			   h->nexthop, h->intf, e->mib, e->ext ? " ddr" : "");
 	}
 	rhashtable_walk_stop(&iter);
 	rhashtable_walk_exit(&iter);
@@ -1083,12 +1217,15 @@ static void dpns_nat_hw_init(struct dpns_priv *priv)
 	/* multicast is never translated */
 	dpns_rmw(priv, NPU_NAT_PKT_TYPE_IGNORE, 0,
 		 NAT_IGNORE_MCAST_SNAT | NAT_IGNORE_MCAST_DNAT);
-	/* symmetric NAPT: entries match the full 5-tuple of both directions */
+	/*
+	 * symmetric NAPT: entries match the full 5-tuple of both directions;
+	 * IPv4 is translated, IPv6 routed (LF)
+	 */
 	dpns_rmw(priv, NPU_NAT_IPV6_MASK_LEN67_HOST_MODE,
-		 NAT_TCP_HNAT_MODE | NAT_UDP_HNAT_MODE | NAT_V4LF_MODE_SET |
-		 NAT_V6LF_MODE_SET,
+		 NAT_TCP_HNAT_MODE | NAT_UDP_HNAT_MODE | NAT_V4LF_MODE_SET,
 		 FIELD_PREP(NAT_TCP_HNAT_MODE, DPNS_HNAT_SYMMETRIC) |
-		 FIELD_PREP(NAT_UDP_HNAT_MODE, DPNS_HNAT_SYMMETRIC));
+		 FIELD_PREP(NAT_UDP_HNAT_MODE, DPNS_HNAT_SYMMETRIC) |
+		 NAT_V6LF_MODE_SET);
 	/*
 	 * all internal hash sub-tables, external tables of 2 MiB with one
 	 * sub-table, visited bits cleared when read
@@ -1104,17 +1241,18 @@ static void dpns_nat_hw_init(struct dpns_priv *priv)
 		 FIELD_PREP(SE_NAT_ELKP_TABLE_SIZE, DPNS_ELKP_SIZE_2M) |
 		 FIELD_PREP(SE_NAT_UDP_HNAT_MODE, DPNS_HNAT_SYMMETRIC));
 	dpns_rmw(priv, SE_NAT_CONFIG1,
-		 SE_NAT_V6LF_EN | SE_NAT_V4LF_EN | SE_NAT_TCP_HNAT_MODE |
-		 SE_NAT_HASH_POLY_SEL_ALL,
+		 SE_NAT_V4LF_EN | SE_NAT_TCP_HNAT_MODE | SE_NAT_HASH_POLY_SEL_ALL,
+		 SE_NAT_V6LF_EN |
 		 FIELD_PREP(SE_NAT_TCP_HNAT_MODE, DPNS_HNAT_SYMMETRIC) |
 		 SE_NAT_HASH_POLY_SEL(0, 0) | SE_NAT_HASH_POLY_SEL(1, 1) |
 		 SE_NAT_HASH_POLY_SEL(2, 2) | SE_NAT_HASH_POLY_SEL(3, 3) |
 		 SE_NAT_HASH_POLY_SEL(4, 4) | SE_NAT_HASH_POLY_SEL(5, 5) |
 		 SE_NAT_HASH_POLY_SEL(6, 6) | SE_NAT_HASH_POLY_SEL(7, 7));
-	/* counter pairs per entry (mode 1), shared rate limiter */
+	/* counter pairs per entry (mode 1), shared rate limiter, LF full 5-tuple */
 	dpns_rmw(priv, SE_NAT_CONFIG5,
 		 SE_NAT_SPL_CMPT_LEN | SE_NAT_MIB_MODE | SE_NAT_SPL_CNT_MODE |
-		 SE_NAT_SPL_SOURCE,
+		 SE_NAT_SPL_SOURCE | SE_NAT_V6LF_MODE,
+		 FIELD_PREP(SE_NAT_V6LF_MODE, DPNS_LF_MODE_FULL) |
 		 FIELD_PREP(SE_NAT_SPL_CMPT_LEN, 24) |
 		 FIELD_PREP(SE_NAT_MIB_MODE, 1) |
 		 FIELD_PREP(SE_NAT_SPL_SOURCE, SE_NAT_SPL_SHARED));

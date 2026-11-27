@@ -95,8 +95,13 @@ enum dpns_nat_table_id {
 #define DPNS_NAT_IDS			32768
 #define DPNS_NAT_VISIT_REGS		(DPNS_NAT_IDS / 32)
 
-/* router (public) addresses, shared by both entries of a row */
+/*
+ * router (public) addresses: IPv4 in RAM 0 and 1 (indexes 0-7, one RAM per
+ * entry of a row), IPv6 in RAM 1 (indexes 8-15)
+ */
 #define DPNS_NAT_RT_IP4_NUM		8
+#define DPNS_NAT_RT_IP6_BASE		8
+#define DPNS_NAT_RT_IP6_NUM		8
 
 /*
  * Each direction has 8 hash sub-tables: 3 in the 8K entry "hash0" table and
@@ -104,6 +109,30 @@ enum dpns_nat_table_id {
  */
 #define DPNS_NAT_SUB_TABLES		8
 #define DPNS_NAT_HASH0_SIZE		0x2000
+
+/* LF (routing without NAT) lookup key: the full 5-tuple */
+#define DPNS_LF_MODE_FULL		7
+
+/* NAPT entry, IPv6: a whole row (table NAPT01), 14 words */
+#define DPNS_NAT_NAPT01			6
+#define NAPT6_WORDS			14
+#define NAPT6_PUBLIC_IP_OFS		0	/* 128 bits, least significant first */
+#define NAPT6_PUBLIC_PORT_OFS		128
+#define NAPT6_PRIVATE_IP_OFS		144
+#define NAPT6_PRIVATE_PORT_OFS		272
+#define NAPT6_RT_IP_INDEX_OFS		288
+#define NAPT6_RT_PORT_OFS		292
+#define NAPT6_L4_UDP_OFS		308
+#define NAPT6_VALID_OFS			309
+#define NAPT6_SRTMAC_OFS		310
+#define NAPT6_DRTMAC_OFS		316
+#define NAPT6_PRIMAC_OFS		322
+#define NAPT6_PUBMAC_OFS		333
+#define NAPT6_STAT_EN_OFS		348
+#define NAPT6_STAT_INDEX_OFS		349
+#define NAPT6_SOPORT_OFS		367
+#define NAPT6_DOPORT_OFS		372
+#define NAPT6_V6_OFS			377
 
 /* NAPT entry, IPv4 (6 words): bit offset and width of each field */
 #define NAPT4_WORDS			6
