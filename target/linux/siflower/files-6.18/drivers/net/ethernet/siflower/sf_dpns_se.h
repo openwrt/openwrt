@@ -71,6 +71,8 @@
 #define   SE_TCAM_EACL			4
 
 /* NPU pipeline stages */
+#define NPU_IVLAN_VID_MPP_CFG		0x008000
+#define  IVLAN_VID_PORT_BASED_EN	BIT(18)
 #define NPU_IVLAN_LKP_MPP_CFG1		0x00c004
 #define  IVLAN_LKP_OVID0_EN		BIT(11)
 #define  IVLAN_LKP_PORT_MISS_UP	BIT(10)

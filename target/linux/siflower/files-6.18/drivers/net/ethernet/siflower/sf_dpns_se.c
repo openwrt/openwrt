@@ -36,7 +36,8 @@
 #define EVACT_IDX_UNTAG			1
 #define EVACT_IDX_INTF			2
 #define EVACT_IDX_QINQ			3
-#define EVACT_IDX_UNTAG_PTR		56
+#define EVACT_IDX_UNTAG_PTR		56	/* untagged ports of the VLAN */
+#define EVACT_DEL_ALL			0x0fffffff
 
 /*
  * egress VLAN translation entry, one per port: match the VID (or any VID) of
@@ -105,12 +106,16 @@ static void dpns_se_init_regs(struct dpns_priv *priv)
 {
 	u32 clk = clk_get_rate(priv->clk);
 
-	/* port table, 64 entry VLAN lookup/translation tables, VID 0 = any */
+	/*
+	 * port and port VLAN tables, 64 entry VLAN lookup/translation tables,
+	 * VID 0 = any
+	 */
 	dpns_rmw(priv, SE_CONFIG0,
 		 SE_IVLKP_CFG_DISABLE | SE_IVLKP_CFG_ENTR_MINUS1 |
 		 SE_IVXLT_CFG_DISABLE | SE_IVXLT_CFG_ENTR_MINUS1 |
 		 SE_IPSPL_ZERO_LIMIT,
 		 SE_L2_VID_ZERO_MODE | SE_IPORT_TABLE_VALID |
+		 SE_PORTBV_TABLE_VALID |
 		 FIELD_PREP(SE_IVLKP_CFG_ENTR_MINUS1, 63) |
 		 FIELD_PREP(SE_IVXLT_CFG_ENTR_MINUS1, 63));
 	/* MAC hash sub-tables alternate between CRC-16 polynomials 0 and 1 */
@@ -139,6 +144,8 @@ static void dpns_se_init_regs(struct dpns_priv *priv)
 	 * no VID 0 lookup, VLAN filtering mode 2; unknown VLANs, ports outside
 	 * the VLAN and unknown destinations to the host
 	 */
+	/* port VLANs of VLAN-aware bridge ports, see dpns_se_port_pvid() */
+	dpns_rmw(priv, NPU_IVLAN_VID_MPP_CFG, 0, IVLAN_VID_PORT_BASED_EN);
 	dpns_rmw(priv, NPU_IVLAN_LKP_MPP_CFG1,
 		 IVLAN_LKP_OVID0_EN | IVLAN_LKP_PFM_MODE,
 		 FIELD_PREP(IVLAN_LKP_PFM_MODE, 2) | IVLAN_LKP_VLAN_MISS_UP |
@@ -196,7 +203,7 @@ int dpns_se_port_tagged(struct dpns_priv *priv, unsigned int port, bool tagged)
 /*
  * QinQ on @port: routed packets leaving it with the tag @cvid of their L3
  * interface get the outer tag @svid in front of it. Other packets miss the
- * entry, and get the tag of their interface (action EVACT_IDX_UNTAG_PTR).
+ * entry and are not translated.
  */
 int dpns_se_port_qinq(struct dpns_priv *priv, unsigned int port, u16 svid,
 		      u16 cvid)
@@ -242,7 +249,7 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_XLT, &act, 1);
 	if (ret)
 		return ret;
-	act = 0x0fffffff;	/* delete every tag */
+	act = EVACT_DEL_ALL;
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_UNTAG, &act, 1);
 	if (ret)
 		return ret;
@@ -257,8 +264,7 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_QINQ, &act, 1);
 	if (ret)
 		return ret;
-	act = evlan_act_entry(EVACT_REPLACE_INTF, EVACT_REPLACE_XLT,
-			      EVACT_REPLACE_INTF, EVACT_REPLACE_INTF);
+	act = EVACT_DEL_ALL;
 	ret = dpns_table_write(priv, DPNS_TABLE_EVLAN_ACT, EVACT_IDX_UNTAG_PTR, &act, 1);
 	if (ret)
 		return ret;
@@ -290,6 +296,41 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 }
 
 /* let the NPU switch packets from @port to @ports (and to the host) */
+/* port based VLAN entry: the tag added to untagged and priority tagged packets */
+#define IVPBV_WORDS			2
+#define IVPBV_UNTAGGED_ACT_OFS		6
+#define IVPBV_UNTAGGED_ACT_LEN		2
+#define IVPBV_PRIO_ACT_OFS		22
+#define IVPBV_PRIO_ACT_LEN		2
+#define IVPBV_IVID_OFS			38
+#define IVPBV_IVID_LEN			12
+#define IVPBV_OVID_OFS			50
+#define IVPBV_OVID_LEN			12
+#define IVPBV_VALID_OFS			63
+#define IVPBV_VALID_LEN			1
+#define IVPBV_ACT_REPLACE		1
+#define IVPBV_ACT_ADD			2
+
+/*
+ * Untagged and priority tagged packets received on @port belong to VLAN
+ * @pvid (a VLAN-aware bridge port), none for 0.
+ */
+int dpns_se_port_pvid(struct dpns_priv *priv, unsigned int port, u16 pvid)
+{
+	u32 pbv[IVPBV_WORDS] = {};
+
+	if (pvid) {
+		DPNS_SET(pbv, IVPBV_UNTAGGED_ACT, IVPBV_ACT_ADD);
+		DPNS_SET(pbv, IVPBV_PRIO_ACT, IVPBV_ACT_REPLACE);
+		DPNS_SET(pbv, IVPBV_IVID, pvid);
+		DPNS_SET(pbv, IVPBV_OVID, pvid);
+		DPNS_SET(pbv, IVPBV_VALID, 1);
+	}
+
+	return dpns_table_write(priv, DPNS_TABLE_IVLAN_PBV, port, pbv,
+				IVPBV_WORDS);
+}
+
 int dpns_se_port_l2_allow(struct dpns_priv *priv, unsigned int port, u32 ports)
 {
 	u32 iso[L2ISO_WORDS] = {};

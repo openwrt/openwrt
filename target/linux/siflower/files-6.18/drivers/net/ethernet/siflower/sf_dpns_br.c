@@ -2,8 +2,7 @@
 /*
  * Siflower SF21 DPNS bridge offload.
  *
- * The NPU switches unicast between the Ethernet ports of a VLAN-unaware
- * Linux bridge:
+ * The NPU switches unicast between the Ethernet ports of a Linux bridge:
  *
  * - The bridge learns from the frames the NPU hands to the host (unknown
  *   source or destination, broadcast and multicast), and floods them. Its
@@ -13,12 +12,19 @@
  *   used for the ageing time of the bridge are removed here, since the bridge
  *   no longer sees the frames.
  * - The L2 isolation table lets the NPU switch between ports of the same
- *   bridge only, and not between two isolated ports.
- *
- * VLAN-aware bridges stay in software.
+ *   bridge only, not between two isolated ports, and not to or from a port
+ *   the bridge does not forward on (STP).
+ * - In a VLAN-aware bridge, the VLANs of a port are NPU VLAN entries with the
+ *   port as a member, untagged where the bridge sends them untagged, and its
+ *   PVID is the port VLAN of untagged packets. Packets of VLANs the port is
+ *   not a member of go to the host, which drops them. FDB entries of all
+ *   VLANs of an address share one MAC table entry for any VLAN, since the
+ *   NPU hashes the address only: the address is expected on one port.
  */
+#include <linux/bitmap.h>
 #include <linux/etherdevice.h>
 #include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
 #include <linux/jiffies.h>
 #include <linux/list.h>
 #include <linux/netdevice.h>
@@ -36,6 +42,7 @@
 struct dpns_fdb {
 	struct list_head node;
 	u8 addr[ETH_ALEN];
+	u16 vid;
 	unsigned int port;
 	int mac;			/* MAC table entry, -1: not offloaded */
 	/* learned by the bridge: aged here, not by the bridge */
@@ -43,6 +50,13 @@ struct dpns_fdb {
 	/* not offloaded, and removed from the bridge: aged here */
 	bool returned;
 	unsigned long last_used;	/* jiffies */
+};
+
+/* VLANs of a bridge port */
+struct dpns_br_vlans {
+	DECLARE_BITMAP(member, VLAN_N_VID);
+	DECLARE_BITMAP(untagged, VLAN_N_VID);
+	u16 pvid;
 };
 
 struct dpns_br {
@@ -62,6 +76,12 @@ struct dpns_br {
 	u32 forwarding;
 	/* ports offloaded to their bridge, RTNL */
 	u32 offloaded;
+	/* VLANs of the ports in their bridge, and in the NPU; RTNL */
+	struct dpns_br_vlans vlans[DPNS_PHYS_PORTS];
+	struct dpns_br_vlans hw[DPNS_PHYS_PORTS];
+	/* MAC table entries read for ageing, and used, in one pass */
+	DECLARE_BITMAP(age_read, DPNS_MAC_ENTRIES);
+	DECLARE_BITMAP(age_hit, DPNS_MAC_ENTRIES);
 };
 
 struct dpns_br_work {
@@ -70,10 +90,11 @@ struct dpns_br_work {
 	struct net_device *dev;
 	unsigned long event;
 	u8 addr[ETH_ALEN];
+	u16 vid;
 	bool learned;
 };
 
-/* the bridge of @dev if it is one of our ports, in a VLAN-unaware bridge */
+/* the bridge of @dev if it is one of our ports */
 static struct net_device *dpns_br_of(struct dpns_priv *priv,
 				     struct net_device *dev)
 {
@@ -84,7 +105,7 @@ static struct net_device *dpns_br_of(struct dpns_priv *priv,
 		return NULL;
 
 	bridge = netdev_master_upper_dev_get_rcu(dev);
-	if (!bridge || !netif_is_bridge_master(bridge) || br_vlan_enabled(bridge))
+	if (!bridge || !netif_is_bridge_master(bridge))
 		return NULL;
 
 	return bridge;
@@ -123,29 +144,57 @@ static void dpns_br_isolation_update(struct dpns_priv *priv)
 	}
 }
 
-static struct dpns_fdb *dpns_fdb_find(struct dpns_br *br, const u8 *addr)
+/* the entry of @addr on VLAN @vid, or on any VLAN for a negative @vid */
+static struct dpns_fdb *dpns_fdb_find(struct dpns_br *br, const u8 *addr,
+				      int vid)
 {
 	struct dpns_fdb *fdb;
 
 	list_for_each_entry(fdb, &br->fdbs, node)
-		if (ether_addr_equal(fdb->addr, addr))
+		if (ether_addr_equal(fdb->addr, addr) &&
+		    (vid < 0 || fdb->vid == vid))
 			return fdb;
 
 	return NULL;
 }
 
+/* another offloaded entry of the address of @fdb, on any VLAN */
+static bool dpns_fdb_shared(struct dpns_br *br, const struct dpns_fdb *fdb)
+{
+	struct dpns_fdb *other;
+
+	list_for_each_entry(other, &br->fdbs, node)
+		if (other != fdb && other->mac > 0 &&
+		    ether_addr_equal(other->addr, fdb->addr))
+			return true;
+
+	return false;
+}
+
+/* remove @fdb from the MAC table; it stays in the list */
+static void dpns_fdb_unoffload(struct dpns_br *br, struct dpns_fdb *fdb)
+{
+	if (fdb->mac <= 0)
+		return;
+	/* the MAC table entry stays while another VLAN has the address */
+	if (!dpns_fdb_shared(br, fdb))
+		dpns_mac_fdb_clear(br->priv, fdb->mac);
+	fdb->mac = -1;
+}
+
 static void dpns_fdb_free(struct dpns_br *br, struct dpns_fdb *fdb)
 {
-	dpns_mac_fdb_clear(br->priv, fdb->mac);
+	dpns_fdb_unoffload(br, fdb);
 	list_del(&fdb->node);
 	kfree(fdb);
 }
 
 static void dpns_br_notify(unsigned long event, struct net_device *dev,
-			   const u8 *addr, bool offloaded)
+			   const u8 *addr, u16 vid, bool offloaded)
 {
 	struct switchdev_notifier_fdb_info info = {
 		.addr = addr,
+		.vid = vid,
 		.offloaded = offloaded,
 	};
 
@@ -198,7 +247,7 @@ static bool dpns_fdb_conflict(struct dpns_br *br, struct dpns_fdb *fdb,
 static void dpns_br_fdb_add(struct dpns_br *br, struct dpns_br_work *w,
 			    unsigned int port)
 {
-	struct dpns_fdb *fdb = dpns_fdb_find(br, w->addr);
+	struct dpns_fdb *fdb = dpns_fdb_find(br, w->addr, w->vid);
 	int ret;
 
 	if (!fdb) {
@@ -206,6 +255,7 @@ static void dpns_br_fdb_add(struct dpns_br *br, struct dpns_br_work *w,
 		if (!fdb)
 			return;
 		ether_addr_copy(fdb->addr, w->addr);
+		fdb->vid = w->vid;
 		fdb->mac = -1;
 		list_add(&fdb->node, &br->fdbs);
 	}
@@ -222,11 +272,14 @@ static void dpns_br_fdb_add(struct dpns_br *br, struct dpns_br_work *w,
 
 	ret = dpns_mac_fdb_set(br->priv, w->addr, port);
 	if (ret < 0) {
-		netdev_dbg(w->dev, "FDB entry %pM not offloaded: %d\n", w->addr, ret);
+		netdev_dbg(w->dev, "FDB entry %pM vid %u not offloaded: %d\n",
+			   w->addr, w->vid, ret);
+		/* an entry we offloaded before: the bridge takes it back */
 		if (fdb->mac > 0)
-			dpns_mac_fdb_clear(br->priv, fdb->mac);
-		list_del(&fdb->node);
-		kfree(fdb);
+			dpns_br_notify(fdb->learned ? SWITCHDEV_FDB_DEL_TO_BRIDGE :
+				       SWITCHDEV_FDB_OFFLOADED, w->dev, w->addr,
+				       w->vid, false);
+		dpns_fdb_free(br, fdb);
 		return;
 	}
 	fdb->mac = ret;
@@ -235,10 +288,11 @@ static void dpns_br_fdb_add(struct dpns_br *br, struct dpns_br_work *w,
 	fdb->returned = false;
 	fdb->last_used = jiffies;
 
-	dpns_br_notify(SWITCHDEV_FDB_OFFLOADED, w->dev, w->addr, true);
+	dpns_br_notify(SWITCHDEV_FDB_OFFLOADED, w->dev, w->addr, w->vid, true);
 	/* the bridge does not see the frames any more: we age the entry */
 	if (w->learned)
-		dpns_br_notify(SWITCHDEV_FDB_ADD_TO_BRIDGE, w->dev, w->addr, true);
+		dpns_br_notify(SWITCHDEV_FDB_ADD_TO_BRIDGE, w->dev, w->addr,
+			       w->vid, true);
 }
 
 static void dpns_br_work_fn(struct work_struct *work)
@@ -257,7 +311,7 @@ static void dpns_br_work_fn(struct work_struct *work)
 			dpns_br_fdb_add(br, w, port);
 		break;
 	case SWITCHDEV_FDB_DEL_TO_DEVICE:
-		fdb = dpns_fdb_find(br, w->addr);
+		fdb = dpns_fdb_find(br, w->addr, w->vid);
 		/* not when the address has moved on to another port */
 		if (fdb && fdb->port == port)
 			dpns_fdb_free(br, fdb);
@@ -282,8 +336,8 @@ static int dpns_br_event(struct notifier_block *nb, unsigned long event,
 	if (event != SWITCHDEV_FDB_ADD_TO_DEVICE &&
 	    event != SWITCHDEV_FDB_DEL_TO_DEVICE)
 		return NOTIFY_DONE;
-	/* no VLANs, and not the bridge's own addresses */
-	if (info->vid || info->is_local || !dpns_br_of(br->priv, dev))
+	/* not the bridge's own addresses */
+	if (info->is_local || !dpns_br_of(br->priv, dev))
 		return NOTIFY_DONE;
 
 	w = kzalloc(sizeof(*w), GFP_ATOMIC);
@@ -294,6 +348,7 @@ static int dpns_br_event(struct notifier_block *nb, unsigned long event,
 	w->dev = dev;
 	w->event = event;
 	ether_addr_copy(w->addr, info->addr);
+	w->vid = info->vid;
 	w->learned = !info->added_by_user;
 	dev_hold(dev);
 	queue_work(br->wq, &w->work);
@@ -301,7 +356,106 @@ static int dpns_br_event(struct notifier_block *nb, unsigned long event,
 	return NOTIFY_DONE;
 }
 
-/* port attributes, under RTNL */
+/*
+ * Give @port the NPU VLANs it has in its bridge while it is offloaded to a
+ * VLAN-aware bridge, none otherwise. RTNL.
+ */
+static void dpns_br_vlan_sync(struct dpns_br *br, unsigned int port)
+{
+	struct dpns_br_vlans *want = &br->vlans[port], *hw = &br->hw[port];
+	struct dpns_priv *priv = br->priv;
+	struct net_device *dev = priv->ports[port].dev, *bridge = NULL;
+	unsigned int vid;
+	bool aware, untagged;
+	u16 pvid;
+	int err;
+
+	ASSERT_RTNL();
+
+	rcu_read_lock();
+	if (dev && br->offloaded & BIT(port))
+		bridge = dpns_br_of(priv, dev);
+	aware = bridge && br_vlan_enabled(bridge);
+	rcu_read_unlock();
+
+	/* the port VLAN first, before its VLAN goes */
+	pvid = aware && test_bit(want->pvid, hw->member) ? want->pvid : 0;
+	if (pvid != hw->pvid && !dpns_se_port_pvid(priv, port, pvid))
+		hw->pvid = pvid;
+
+	for_each_set_bit(vid, hw->member, VLAN_N_VID) {
+		if (aware && test_bit(vid, want->member))
+			continue;
+		if (vid == hw->pvid && !dpns_se_port_pvid(priv, port, 0))
+			hw->pvid = 0;
+		dpns_vlan_put(priv, vid, port);
+		__clear_bit(vid, hw->member);
+		__clear_bit(vid, hw->untagged);
+	}
+	if (!aware)
+		return;
+
+	for_each_set_bit(vid, want->member, VLAN_N_VID) {
+		if (!test_bit(vid, hw->member)) {
+			err = dpns_vlan_get(priv, vid, port);
+			if (err) {
+				netdev_warn(dev, "VLAN %u not offloaded: %d\n",
+					    vid, err);
+				continue;
+			}
+			__set_bit(vid, hw->member);
+		}
+		untagged = test_bit(vid, want->untagged);
+		if (untagged != test_bit(vid, hw->untagged) &&
+		    !dpns_vlan_untagged(priv, vid, port, untagged))
+			__assign_bit(vid, hw->untagged, untagged);
+	}
+
+	pvid = test_bit(want->pvid, hw->member) ? want->pvid : 0;
+	if (pvid != hw->pvid && !dpns_se_port_pvid(priv, port, pvid))
+		hw->pvid = pvid;
+}
+
+/* a VLAN of a port in its bridge, under RTNL */
+static int dpns_br_port_vlan(struct dpns_br *br, unsigned long event,
+			     struct switchdev_notifier_port_obj_info *info)
+{
+	struct net_device *dev = switchdev_notifier_info_to_dev(&info->info);
+	const struct switchdev_obj_port_vlan *vlan;
+	struct dpns_br_vlans *v;
+	int port = dpns_port_id(dev);
+
+	if (info->obj->id != SWITCHDEV_OBJ_ID_PORT_VLAN || port < 0 ||
+	    br->priv->ports[port].dev != dev)
+		return NOTIFY_DONE;
+
+	vlan = SWITCHDEV_OBJ_PORT_VLAN(info->obj);
+	if (vlan->vid >= VLAN_N_VID)
+		return NOTIFY_DONE;
+	v = &br->vlans[port];
+	info->handled = true;
+
+	if (event == SWITCHDEV_PORT_OBJ_ADD) {
+		__set_bit(vlan->vid, v->member);
+		__assign_bit(vlan->vid, v->untagged,
+			     vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED);
+		if (vlan->flags & BRIDGE_VLAN_INFO_PVID)
+			v->pvid = vlan->vid;
+		else if (v->pvid == vlan->vid)
+			v->pvid = 0;
+	} else {
+		__clear_bit(vlan->vid, v->member);
+		__clear_bit(vlan->vid, v->untagged);
+		if (v->pvid == vlan->vid)
+			v->pvid = 0;
+	}
+
+	/* the bridge stays in charge: best effort */
+	dpns_br_vlan_sync(br, port);
+	return NOTIFY_OK;
+}
+
+/* port attributes and objects, under RTNL */
 static int dpns_br_blocking_event(struct notifier_block *nb,
 				  unsigned long event, void *ptr)
 {
@@ -311,6 +465,8 @@ static int dpns_br_blocking_event(struct notifier_block *nb,
 	const struct switchdev_attr *attr;
 	int port;
 
+	if (event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL)
+		return dpns_br_port_vlan(br, event, ptr);
 	if (event != SWITCHDEV_PORT_ATTR_SET)
 		return NOTIFY_DONE;
 
@@ -368,6 +524,8 @@ static void dpns_br_age(struct work_struct *work)
 
 	rtnl_lock();
 	mutex_lock(&br->lock);
+	/* the hit bit clears when read: once per entry for all its VLANs */
+	bitmap_zero(br->age_read, DPNS_MAC_ENTRIES);
 	list_for_each_entry_safe(fdb, tmp, &br->fdbs, node) {
 		if (!fdb->learned || (fdb->mac <= 0 && !fdb->returned))
 			continue;
@@ -378,7 +536,15 @@ static void dpns_br_age(struct work_struct *work)
 
 		ageing = clock_t_to_jiffies(br_get_ageing_time(bridge));
 		period = min(period, ageing / 2);
-		if (dpns_mac_hit(priv, fdb->mac)) {
+		if (fdb->returned) {
+			if (time_after_eq(jiffies, fdb->last_used + ageing))
+				dpns_fdb_free(br, fdb);
+			continue;
+		}
+		if (!__test_and_set_bit(fdb->mac, br->age_read))
+			__assign_bit(fdb->mac, br->age_hit,
+				     dpns_mac_hit(priv, fdb->mac));
+		if (test_bit(fdb->mac, br->age_hit)) {
 			fdb->last_used = jiffies;
 			continue;
 		}
@@ -386,7 +552,8 @@ static void dpns_br_age(struct work_struct *work)
 			continue;
 
 		/* the bridge does not tell us back */
-		dpns_br_notify(SWITCHDEV_FDB_DEL_TO_BRIDGE, dev, fdb->addr, false);
+		dpns_br_notify(SWITCHDEV_FDB_DEL_TO_BRIDGE, dev, fdb->addr,
+			       fdb->vid, false);
 		dpns_fdb_free(br, fdb);
 	}
 	mutex_unlock(&br->lock);
@@ -395,11 +562,15 @@ static void dpns_br_age(struct work_struct *work)
 	queue_delayed_work(br->wq, &br->age_work, max_t(unsigned long, period, HZ));
 }
 
+/* VLAN filtering of a bridge changed: VLANs and isolation of all ports */
 static void dpns_br_isolation_work(struct work_struct *work)
 {
 	struct dpns_br *br = container_of(work, struct dpns_br, isolation_work);
+	unsigned int p;
 
 	rtnl_lock();
+	for (p = 0; p < DPNS_PHYS_PORTS; p++)
+		dpns_br_vlan_sync(br, p);
 	dpns_br_isolation_update(br->priv);
 	rtnl_unlock();
 }
@@ -425,6 +596,10 @@ static void dpns_br_join(struct dpns_br *br, struct net_device *dev,
 	br->offloaded |= BIT(port);
 	if (br_port_flag_is_set(dev, BR_ISOLATED))
 		br->isolated |= BIT(port);
+	if (br_port_get_stp_state(dev) == BR_STATE_FORWARDING)
+		br->forwarding |= BIT(port);
+	/* the VLANs replayed while offloading */
+	dpns_br_vlan_sync(br, port);
 }
 
 static void dpns_br_leave(struct dpns_br *br, struct net_device *dev,
@@ -436,6 +611,9 @@ static void dpns_br_leave(struct dpns_br *br, struct net_device *dev,
 	switchdev_bridge_port_unoffload(dev, br->priv, &br->nb, &br->blocking_nb);
 	br->offloaded &= ~BIT(port);
 	br->isolated &= ~BIT(port);
+	br->forwarding &= ~BIT(port);
+	dpns_br_vlan_sync(br, port);
+	memset(&br->vlans[port], 0, sizeof(br->vlans[port]));
 }
 
 /* netdev events of the Ethernet port @dev, RTNL */
@@ -537,11 +715,7 @@ void dpns_br_exit(struct dpns_priv *priv)
 	/* the bridge ages its entries again, and switches in software */
 	mutex_lock(&br->lock);
 	list_for_each_entry_safe(fdb, tmp, &br->fdbs, node) {
-		dev = priv->ports[fdb->port].dev;
-		if (dev)
-			dpns_br_notify(fdb->learned ? SWITCHDEV_FDB_DEL_TO_BRIDGE :
-				       SWITCHDEV_FDB_OFFLOADED, dev, fdb->addr,
-				       false);
+		dpns_fdb_return(br, fdb);
 		dpns_fdb_free(br, fdb);
 	}
 	mutex_unlock(&br->lock);

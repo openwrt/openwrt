@@ -145,6 +145,8 @@ struct dpns_vlan {
 	u16 vid;
 	/* users per port; the entry is valid while any port has one */
 	unsigned int refs[DPNS_VLAN_PORTS];
+	/* ports that send the VLAN untagged (bridge VLANs) */
+	u32 untagged;
 };
 
 struct dpns_l2 {
@@ -178,6 +180,8 @@ int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid,
 void dpns_intf_put(struct dpns_priv *priv, int index);
 int dpns_vlan_get(struct dpns_priv *priv, u16 vid, unsigned int port);
 void dpns_vlan_put(struct dpns_priv *priv, u16 vid, unsigned int port);
+int dpns_vlan_untagged(struct dpns_priv *priv, u16 vid, unsigned int port,
+		       bool untagged);
 int dpns_qinq_get(struct dpns_priv *priv, unsigned int port, u16 svid,
 		  u16 cvid);
 void dpns_qinq_put(struct dpns_priv *priv, unsigned int port);
