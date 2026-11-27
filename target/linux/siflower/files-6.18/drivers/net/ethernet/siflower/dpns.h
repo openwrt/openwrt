@@ -14,7 +14,10 @@
 struct clk;
 struct dentry;
 struct device;
+struct dpns_l2;
+struct dpns_nat;
 struct reset_control;
+struct seq_file;
 struct xgmac_dma_priv;
 
 #define PKT_ERR_STG_CFG2		0x80038
@@ -69,6 +72,8 @@ struct dpns_priv {
 	struct xgmac_dma_priv *dma;
 	struct dpns_port ports[DPNS_PHYS_PORTS];
 	struct notifier_block netdev_nb;
+	struct dpns_l2 *l2;
+	struct dpns_nat *nat;
 
 	/* serializes the search engine table access window */
 	spinlock_t table_lock;
@@ -115,6 +120,11 @@ const char *dpns_mib_name(unsigned int index);
 int dpns_port_id(const struct net_device *dev);
 int dpns_ports_init(struct dpns_priv *priv);
 void dpns_ports_exit(struct dpns_priv *priv);
+int dpns_l2_init(struct dpns_priv *priv);
+void dpns_l2_exit(struct dpns_priv *priv);
+int dpns_nat_init(struct dpns_priv *priv);
+void dpns_nat_exit(struct dpns_priv *priv);
+void dpns_nat_show(struct dpns_priv *priv, struct seq_file *s);
 void dpns_debugfs_init(struct dpns_priv *priv);
 void dpns_debugfs_exit(struct dpns_priv *priv);
 

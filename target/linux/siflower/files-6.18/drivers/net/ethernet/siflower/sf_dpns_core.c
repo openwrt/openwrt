@@ -4,8 +4,9 @@
  *
  * The DPNS sits between the Ethernet MACs and the host DMA: every frame of
  * the Ethernet ports passes through it, so it must be initialized before the
- * MACs are opened. This driver brings it out of reset into a mode in which
- * all traffic is handed to the host.
+ * MACs are opened. Without offloaded flows all traffic is handed to the
+ * host; flowtable offload (sf_dpns_nat.c) lets the NPU forward NAT-ed
+ * connections by itself.
  */
 #include <linux/clk.h>
 #include <linux/device.h>
@@ -129,16 +130,28 @@ static int dpns_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = dpns_l2_init(priv);
+	if (ret)
+		goto err_hw;
+
 	ret = dpns_ports_init(priv);
-	if (ret) {
-		dpns_hw_stop(priv);
-		return ret;
-	}
+	if (ret)
+		goto err_hw;
+
+	ret = dpns_nat_init(priv);
+	if (ret)
+		goto err_ports;
 
 	dpns_debugfs_init(priv);
 	platform_set_drvdata(pdev, priv);
 
 	return 0;
+
+err_ports:
+	dpns_ports_exit(priv);
+err_hw:
+	dpns_hw_stop(priv);
+	return ret;
 }
 
 static void dpns_remove(struct platform_device *pdev)
@@ -146,7 +159,9 @@ static void dpns_remove(struct platform_device *pdev)
 	struct dpns_priv *priv = platform_get_drvdata(pdev);
 
 	dpns_debugfs_exit(priv);
+	dpns_nat_exit(priv);
 	dpns_ports_exit(priv);
+	dpns_l2_exit(priv);
 	dpns_hw_stop(priv);
 }
 
