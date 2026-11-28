@@ -8,7 +8,7 @@
 
 VIDEO_MENU:=Video Support
 
-FBDEV_TARGETS:=@(TARGET_bcm27xx||TARGET_sunxi||TARGET_x86_legacy||TARGET_x86_geode)
+FBDEV_TARGETS:=@(TARGET_bcm27xx||TARGET_x86_legacy||TARGET_x86_geode)
 
 #
 # Media
