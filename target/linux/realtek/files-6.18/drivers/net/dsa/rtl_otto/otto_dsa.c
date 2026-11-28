@@ -486,7 +486,7 @@ static u64 otto_dsa_83xx_mc_group_add_port(struct otto_dsa_priv *priv, int mc_gr
 	return portmask;
 }
 
-static u64 otto_dsa_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static u64 otto_dsa_83xx_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port)
 {
 	u64 portmask = priv->r->read_mcast_pmask(mc_group);
 
@@ -612,16 +612,9 @@ out:
 	return err;
 }
 
-static int otto_dsa_93xx_port_mdb_add(struct dsa_switch *ds, int port,
+static int otto_dsa_83xx_port_mdb_del(struct dsa_switch *ds, int port,
 				      const struct switchdev_obj_port_mdb *mdb,
 				      const struct dsa_db db)
-{
-	return -EOPNOTSUPP;
-}
-
-static int otto_dsa_port_mdb_del(struct dsa_switch *ds, int port,
-				 const struct switchdev_obj_port_mdb *mdb,
-				 const struct dsa_db db)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(mdb->addr);
@@ -651,7 +644,7 @@ static int otto_dsa_port_mdb_del(struct dsa_switch *ds, int port,
 
 	if (idx >= 0) {
 		pr_debug("Found entry index %d, key %d and bucket %d\n", idx, idx >> 2, idx & 3);
-		portmask = otto_dsa_mc_group_del_port(priv, e.mc_portmask_index, port);
+		portmask = otto_dsa_83xx_mc_group_del_port(priv, e.mc_portmask_index, port);
 		if (!portmask) {
 			e.valid = false;
 			priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
@@ -663,7 +656,7 @@ static int otto_dsa_port_mdb_del(struct dsa_switch *ds, int port,
 	idx = otto_l2_find_cam_entry(priv, seed, true, &e);
 
 	if (idx >= 0) {
-		portmask = otto_dsa_mc_group_del_port(priv, e.mc_portmask_index, port);
+		portmask = otto_dsa_83xx_mc_group_del_port(priv, e.mc_portmask_index, port);
 		if (!portmask) {
 			e.valid = false;
 			priv->r->write_cam(idx, &e);
@@ -820,7 +813,7 @@ const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_fdb_dump		= otto_fdb_port_dump,
 
 	.port_mdb_add		= otto_dsa_83xx_port_mdb_add,
-	.port_mdb_del		= otto_dsa_port_mdb_del,
+	.port_mdb_del		= otto_dsa_83xx_port_mdb_del,
 
 	.port_mirror_add	= otto_mirror_port_add,
 	.port_mirror_del	= otto_mirror_port_del,
@@ -879,9 +872,6 @@ const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_fdb_add		= otto_fdb_port_add,
 	.port_fdb_del		= otto_fdb_port_del,
 	.port_fdb_dump		= otto_fdb_port_dump,
-
-	.port_mdb_add		= otto_dsa_93xx_port_mdb_add,
-	.port_mdb_del		= otto_dsa_port_mdb_del,
 
 	.port_mirror_add	= otto_mirror_port_add,
 	.port_mirror_del	= otto_mirror_port_del,
