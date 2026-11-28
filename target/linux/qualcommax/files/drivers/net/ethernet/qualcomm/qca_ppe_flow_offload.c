@@ -17,6 +17,9 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/dsa/8021q.h>
+#include <linux/dsa/tag_qca.h>
+#include <linux/if_bridge.h>
 #include <linux/qca_edma.h>
 #include <linux/hash.h>
 #include <linux/if_pppox.h>
@@ -52,6 +55,15 @@ struct ppe_flow_data {
 	u16 ivid;
 	u16 pppoe_sid;
 	bool pppoe_valid;
+
+	/* The ifindex of a tag_8021q switch port the flow enters or leaves
+	 * by (struct ppe_sw_port), or 0; the VLAN the rule sends the flow in
+	 * on the egress port, 0 for none; and the egress port's size.
+	 */
+	int isw;
+	int osw;
+	u16 osw_vlan;
+	u32 sw_mtu;
 
 	struct net_device *odev;
 	/* The profile the entry is given; filled only where the flowtable
@@ -104,6 +116,11 @@ struct ppe_flow_entry {
 	u8 oport;
 	u16 ivid;
 	u16 ovid;
+	/* As in struct ppe_flow_data, with the VID the egress pushes. */
+	int isw;
+	int osw;
+	u16 osw_vlan;
+	u16 osw_vid;
 	u64 packets;
 	u64 bytes;
 	u64 unread_packets;
@@ -396,6 +413,175 @@ static bool ppe_flow_uplink_dev(struct qca_ppe_priv *priv, int ifindex)
 
 	return ifindex && ifindex == (priv->uplink_dev ?: priv->ul_shaper) &&
 	       priv->ul_port >= 0 && (priv->ul_shaper || priv->dl_shaper);
+}
+
+/* A switch whose tagger is built on tag_8021q names its ports with VLANs on
+ * the conduit (include/linux/dsa/8021q.h). Where the tagger sends and
+ * receives those VLANs as 802.1Q tags, a port of such a switch behind a port
+ * of this one is, to the PPE, a VLAN on that port: it routes on an uplink of
+ * (port, VID) as a VLAN device does, and a flow to it leaves with the VID
+ * pushed by the nexthop.
+ *
+ * Which TPID a tagger sends is the tagger's choice and not part of the
+ * tag_8021q API, so the taggers are named: those that send dsa_8021q_xmit()
+ * with ETH_P_8021Q, which this switch's ports, edge ports, parse as a C-tag,
+ * as vsc73xx-8021q and qca-8021q (QCA_8021Q_TPID) do.
+ */
+static bool ppe_sw_tagger_8021q(enum dsa_tag_protocol proto)
+{
+	switch (proto) {
+	case DSA_TAG_PROTO_VSC73XX_8021Q:
+	case DSA_TAG_PROTO_QCA_8021Q:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* What the flow code knows of @dev as a tag_8021q switch port, or false when
+ * it is none of this switch. The conduit is followed by the link to it, which
+ * is what NETDEV_CHANGEUPPER announces: DSA moves its own pointer after both
+ * events of a conduit change. A bridged port receives in the bridge VID, its
+ * PVID (dsa_tag_8021q_bridge_join()), and a flow to it is sent in the same
+ * VID, which the switch forwards by its FDB only with tx_fwd_offload.
+ */
+static bool ppe_sw_port_resolve(struct qca_ppe_priv *priv,
+				struct net_device *dev, struct ppe_sw_port *sp)
+{
+	struct net_device *lower;
+	struct list_head *iter;
+	struct dsa_port *dp, *cdp;
+
+	ASSERT_RTNL();
+
+	if (!dsa_user_dev_check(dev))
+		return false;
+	dp = dsa_port_from_netdev(dev);
+	if (IS_ERR(dp) || dp->ds == &priv->ds || !dp->ds->tag_8021q_ctx ||
+	    !ppe_sw_tagger_8021q(dp->cpu_dp->tag_ops->proto))
+		return false;
+
+	sp->port = QCA_PPE_MAX_PORTS;
+	netdev_for_each_lower_dev(dev, lower, iter) {
+		cdp = dsa_port_from_netdev(lower);
+		if (!IS_ERR(cdp) && cdp->ds == &priv->ds)
+			sp->port = cdp->index;
+	}
+	if (sp->port == QCA_PPE_MAX_PORTS)
+		return false;
+
+	sp->vid = dsa_tag_8021q_standalone_vid(dp);
+	sp->br = 0;
+	if (dp->bridge) {
+		if (!dp->bridge->tx_fwd_offload)
+			return false;
+		sp->vid = dsa_tag_8021q_bridge_vid(dp->bridge->num);
+		sp->br = dp->bridge->dev->ifindex;
+	}
+
+	return true;
+}
+
+static const struct ppe_sw_port *ppe_sw_port_get(struct qca_ppe_priv *priv,
+						 int ifindex)
+{
+	lockdep_assert_held(&priv->flow_lock);
+
+	return ifindex ? xa_load(&priv->sw_ports, ifindex) : NULL;
+}
+
+/* The VLAN a flow sent untagged by the rule out of @dev, a port of the
+ * VLAN-aware bridge @br, is in, or 0 when that is not known. A bridge VLAN
+ * the port sends untagged has no tag in the rule (DEV_PATH_BR_VLAN_UNTAG_HW):
+ * the bridge leaves the tag on and the switch takes it off at the port, so
+ * the rule does not say which VLAN it is. The flow is routed in one of the
+ * bridge's own VLANs, its PVID or the VLAN of one of its VLAN devices; only
+ * when exactly one of those is untagged on the port is it the flow's.
+ */
+static u16 ppe_sw_port_untagged_vid(struct net_device *dev,
+				    struct net_device *br)
+{
+	struct bridge_vlan_info info;
+	struct net_device *upper;
+	struct list_head *iter;
+	u16 vid = 0, v;
+
+	if (!br_vlan_get_pvid_rcu(br, &v) && v &&
+	    !br_vlan_get_info_rcu(dev, v, &info) &&
+	    info.flags & BRIDGE_VLAN_INFO_UNTAGGED)
+		vid = v;
+
+	netdev_for_each_upper_dev_rcu(br, upper, iter) {
+		if (!is_vlan_dev(upper) ||
+		    vlan_dev_vlan_proto(upper) != htons(ETH_P_8021Q))
+			continue;
+		v = vlan_dev_vlan_id(upper);
+		if (v == vid || br_vlan_get_info_rcu(dev, v, &info) ||
+		    !(info.flags & BRIDGE_VLAN_INFO_UNTAGGED))
+			continue;
+		if (vid)
+			return 0;
+		vid = v;
+	}
+
+	return vid;
+}
+
+/* The VID the frames of the switch port @ifindex carry on the conduit in its
+ * VLAN @vlan, 0 for its untagged traffic, received or, with @tx, sent; 0 when
+ * the PPE cannot carry them. A standalone port is its standalone VID and a
+ * port of a VLAN-unaware bridge the bridge VID; a VLAN-aware bridge's VLANs
+ * go over the conduit as they are (tag_8021q.c, the comment above
+ * dsa_tag_8021q_bridge_join()), untagged traffic received in the port's PVID
+ * and untagged traffic sent in the VLAN that ppe_sw_port_untagged_vid()
+ * finds. A bridge VLAN is never one of the tag_8021q range, which the
+ * switches refuse as one (qca8k, vsc73xx), so vid_is_dsa_8021q() tells the
+ * two apart. An 802.1Q upper of a port outside a VLAN-aware bridge goes over
+ * the conduit in two 802.1Q tags, the port's VID outside the upper's
+ * (qca_8021q_xmit()), and an uplink here is keyed on one, so its flows stay
+ * in software.
+ *
+ * The bridge's VLAN mode and the PVID are read as they are now: neither
+ * change is announced to a netdev notifier, and a flow built on the previous
+ * VID gets the frames that now carry another to the host, whose flowtable
+ * then replaces it (ppe_flow_offload_replace()).
+ */
+static u16 ppe_sw_port_vid(int ifindex, const struct ppe_sw_port *sp, u16 vlan,
+			   bool tx)
+{
+	struct net_device *dev, *br;
+	u16 vid = 0;
+
+	if (!sp->br)
+		return vlan ? 0 : sp->vid;
+
+	rcu_read_lock();
+	dev = dev_get_by_index_rcu(&init_net, ifindex);
+	br = dev ? netdev_master_upper_dev_get_rcu(dev) : NULL;
+	if (!br || br->ifindex != sp->br)
+		vid = 0;
+	else if (!br_vlan_enabled(br))
+		vid = vlan ? 0 : sp->vid;
+	else if (vlan)
+		vid = vlan;
+	else if (tx)
+		vid = ppe_sw_port_untagged_vid(dev, br);
+	else if (br_vlan_get_pvid_rcu(dev, &vid))
+		vid = 0;
+	rcu_read_unlock();
+
+	return vid;
+}
+
+/* The VID a shaped uplink on the VLAN @vlan of the switch port @ifindex is
+ * keyed on and sends in, 0 when the two differ.
+ */
+static u16 ppe_sw_port_uplink_vid(int ifindex, const struct ppe_sw_port *sp,
+				  u16 vlan)
+{
+	u16 vid = ppe_sw_port_vid(ifindex, sp, vlan, false);
+
+	return vid == ppe_sw_port_vid(ifindex, sp, vlan, true) ? vid : 0;
 }
 
 static int ppe_uplink_find(struct qca_ppe_priv *priv, int port, u16 vid)
@@ -721,6 +907,31 @@ static int ppe_flow_vlan_uplink_get(struct qca_ppe_priv *priv, int iport,
 	return ppe_uplink_get(priv, iport, vid, mac, dp->user->mtu);
 }
 
+/* A tag_8021q switch port routes on an uplink of its own as well, addressed
+ * to the port or to its bridge, at the port's size.
+ */
+static int ppe_flow_sw_uplink_get(struct qca_ppe_priv *priv, int iport,
+				  u16 vid, int ifindex)
+{
+	struct net_device *dev, *br;
+	u8 mac[ETH_ALEN];
+	u32 mtu;
+
+	rcu_read_lock();
+	dev = dev_get_by_index_rcu(&init_net, ifindex);
+	if (!dev) {
+		rcu_read_unlock();
+		return -EOPNOTSUPP;
+	}
+	br = netif_is_bridge_port(dev) ?
+	     netdev_master_upper_dev_get_rcu(dev) : NULL;
+	ether_addr_copy(mac, (br ?: dev)->dev_addr);
+	mtu = READ_ONCE(dev->mtu);
+	rcu_read_unlock();
+
+	return ppe_uplink_get(priv, iport, vid, mac, mtu);
+}
+
 /* The flow lookup only runs on packets the L3 stage accepted, and nothing in
  * the L2 half of this driver sets that up: the ingress interface has to route,
  * and the frame's destination address has to match a MY_MAC entry. Both are
@@ -731,7 +942,7 @@ static int ppe_flow_vlan_uplink_get(struct qca_ppe_priv *priv, int iport,
  * index keeps the two in step without a second allocator.
  */
 static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
-				  u16 vid, struct ppe_flow_entry *entry)
+				  u16 vid, int sw, struct ppe_flow_entry *entry)
 {
 	struct dsa_port *dp = dsa_to_port(&priv->ds, iport);
 	u32 words[PPE_MY_MAC_WORDS] = {};
@@ -750,6 +961,11 @@ static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
 	ret = ppe_uplink_find(priv, iport, vid);
 	if (ret >= 0) {
 		priv->uplink[ret].ref++;
+	} else if (sw) {
+		/* Never a bridge VLAN of the conduit's port, whatever its VID */
+		ret = ppe_flow_sw_uplink_get(priv, iport, vid, sw);
+		if (ret < 0)
+			return ret;
 	} else if (vid && ppe_flow_ingress_vsi(priv, iport, vid) < 0) {
 		ret = ppe_flow_vlan_uplink_get(priv, iport, vid);
 		if (ret < 0)
@@ -889,6 +1105,21 @@ static void ppe_flow_drop_port(struct qca_ppe_priv *priv, int port)
 			ppe_flow_drop(priv, entry);
 }
 
+/* Whether a flow's side, the port @port or the tag_8021q switch port @sw, is
+ * a bridge port. A switch port that is no longer known counts as one: its
+ * flows go when it does (ppe_sw_port_set()).
+ */
+static bool ppe_flow_side_bridged(struct qca_ppe_priv *priv, int port, int sw)
+{
+	const struct ppe_sw_port *sp;
+
+	if (!sw)
+		return priv->port_br_dev[port];
+
+	sp = ppe_sw_port_get(priv, sw);
+	return !sp || sp->br;
+}
+
 /* Only the flows of one direction change path when its shaper does: those
  * already handed to a shaper of it, and those it would now take, by the rules
  * of ppe_flow_shape().
@@ -905,11 +1136,13 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
 		if (upload)
 			hit = entry->xdev & PPE_XDEV_UL ||
 			      (entry->oport != QCA_PPE_CPU_PORT &&
-			       !priv->port_br_dev[entry->oport]);
+			       !ppe_flow_side_bridged(priv, entry->oport,
+						      entry->osw));
 		else
 			hit = entry->xdev & PPE_XDEV_DL ||
 			      entry->in_uplink >= 0 ||
-			      !priv->port_br_dev[entry->iport];
+			      !ppe_flow_side_bridged(priv, entry->iport,
+						     entry->isw);
 		if (hit)
 			ppe_flow_drop(priv, entry);
 	}
@@ -919,15 +1152,24 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
  * switch, the way the flowtable resolves a device: down through PPPoE and
  * VLAN to a port of this switch. A path that does not reach one leaves
  * ul_port at -1. Returns whether it changed.
+ *
+ * A VLAN-aware bridge's hop names the bridge VLAN the path is in, its PVID
+ * or that of the VLAN device above it (br_vlan_fill_forward_path_pvid()),
+ * and a bridged tag_8021q switch port carries that VLAN on the conduit
+ * whatever its untagged flag. Neither the bridge's VLAN filtering, its PVID
+ * nor a port's VLANs are announced to a netdev notifier, so a path that ends
+ * at such a port is walked again whenever a flow is installed
+ * (ppe_flow_shaper_recheck()).
  */
 static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 {
-	int port = -1, vid = 0, sid = 0, i;
+	int port = -1, vid = 0, sid = 0, sw = 0, br_vlan = 0, i;
 	u64 h_dest = 0, h_source = 0;
 	struct net_device_path_ctx ctx = {};
 	struct net_device_path_stack stack;
+	const struct ppe_sw_port *sp;
 	struct net_device *dev;
-	bool changed;
+	bool changed, br_walk = false;
 
 	lockdep_assert_held(&priv->flow_lock);
 
@@ -951,24 +1193,57 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 					h_source = ether_addr_to_u64(path->dev->dev_addr);
 				}
 				break;
+			case DEV_PATH_BRIDGE:
+				if (path->bridge.vlan_id)
+					br_vlan = path->bridge.vlan_proto ==
+						  htons(ETH_P_8021Q) ?
+						  path->bridge.vlan_id : -1;
+				break;
 			case DEV_PATH_DSA:
 				dp = dsa_port_from_netdev((struct net_device *)path->dev);
-				if (!IS_ERR(dp) && dp->ds == &priv->ds)
-					port = path->dsa.port;
 				if (!h_source)
 					h_source = ether_addr_to_u64(path->dev->dev_addr);
-				break;
+				if (!IS_ERR(dp) && dp->ds == &priv->ds) {
+					port = path->dsa.port;
+					break;
+				}
+				/* A port of another switch is the uplink only
+				 * as a tag_8021q switch port with no VLAN
+				 * device above it, whose VID in the bridge's
+				 * 802.1Q VLAN, if any, is the uplink's VLAN.
+				 * The path ends there: the conduit's own hop
+				 * after it is not the uplink.
+				 */
+				sp = ppe_sw_port_get(priv, path->dev->ifindex);
+				port = -1;
+				if (sp && !vid && br_vlan >= 0) {
+					sw = path->dev->ifindex;
+					vid = ppe_sw_port_uplink_vid(sw, sp,
+								     br_vlan);
+					if (vid)
+						port = sp->port;
+					br_walk = sp->br;
+				}
+				goto out;
 			default:
 				break;
 			}
 		}
 	}
+out:
 	rcu_read_unlock();
 
 	if (port < 0)
 		vid = sid = 0;
 	changed = port != priv->ul_port || vid != priv->ul_vid ||
-		  sid != priv->ul_sid;
+		  sid != priv->ul_sid || sw != priv->ul_sw;
+	priv->ul_sw = sw;
+	/* A walk that stops short of any port, whoever runs it, may be a
+	 * bridge that no longer carries the VLAN to the port it ended at
+	 * before, and that bridge is walked again until it does.
+	 */
+	priv->ul_br_walk = br_walk ||
+			   (priv->ul_br_walk && port < 0 && !sw);
 	WRITE_ONCE(priv->ul_port, port);
 	WRITE_ONCE(priv->ul_vid, vid);
 	WRITE_ONCE(priv->ul_sid, sid);
@@ -976,6 +1251,24 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 	WRITE_ONCE(priv->ul_h_source, h_source);
 
 	return changed;
+}
+
+/* A path that ends at a bridged tag_8021q switch port took its VLAN from the
+ * bridge's VLAN filtering, its PVID and the port's VLANs as they were, and no
+ * event says when they change: the path is walked again before a flow is
+ * built. A bridge that no longer carries the VLAN to the port ends the walk
+ * short of any port, and ppe_flow_shaper_path() keeps it walked again until
+ * the VLAN is back, which is not announced either.
+ */
+static void ppe_flow_shaper_recheck(struct qca_ppe_priv *priv)
+{
+	if (!priv->ul_br_walk)
+		return;
+
+	if (ppe_flow_shaper_path(priv)) {
+		ppe_flow_shaper_drop(priv, true);
+		ppe_flow_shaper_drop(priv, false);
+	}
 }
 
 /* A shaper is named, and the device of that name can go and come back with
@@ -1031,6 +1324,115 @@ static void ppe_flow_shaper_track(struct qca_ppe_priv *priv,
 	}
 }
 
+/* Drop the flows that enter or leave by the tag_8021q switch port @ifindex;
+ * the flowtable reinstalls those still live from what the port is now.
+ */
+static void ppe_sw_port_drop(struct qca_ppe_priv *priv, int ifindex)
+{
+	struct ppe_flow_entry *entry, *tmp;
+
+	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+		if (entry->isw == ifindex || entry->osw == ifindex)
+			ppe_flow_drop(priv, entry);
+}
+
+/* The flowtable callbacks run without rtnl, so they do not follow DSA's
+ * pointers: what they need of a tag_8021q switch port is kept here, under
+ * rtnl, from the events that change it. A flow through the port is built from
+ * its conduit, VLAN, bridge, address and size, and goes when one of them
+ * changes or the port goes down.
+ *
+ * The port is kept only while it is up, and resolved again when it comes up:
+ * DSA changes a tree's tagging protocol only while all its ports and conduits
+ * are down (dsa_tree_change_tag_proto()), and announces the change to no
+ * netdev notifier, so the NETDEV_UP that follows is the first event to see
+ * the new tagger. Returns whether @dev is or was such a port.
+ */
+static bool ppe_sw_port_set(struct qca_ppe_priv *priv,
+			    struct net_device *dev, unsigned long event)
+{
+	struct ppe_sw_port *sp, now;
+	bool ok;
+
+	sp = xa_load(&priv->sw_ports, dev->ifindex);
+	ok = event != NETDEV_UNREGISTER && netif_running(dev) &&
+	     ppe_sw_port_resolve(priv, dev, &now);
+
+	if (sp && (!ok || sp->vid != now.vid || sp->br != now.br ||
+		   sp->port != now.port || event == NETDEV_CHANGEMTU ||
+		   event == NETDEV_CHANGEADDR))
+		ppe_sw_port_drop(priv, dev->ifindex);
+
+	if (!ok) {
+		if (sp) {
+			xa_erase(&priv->sw_ports, dev->ifindex);
+			kfree(sp);
+		}
+		return !!sp;
+	}
+	if (sp) {
+		*sp = now;
+		return true;
+	}
+
+	sp = kmemdup(&now, sizeof(now), GFP_KERNEL);
+	if (sp && xa_err(xa_store(&priv->sw_ports, dev->ifindex, sp,
+				  GFP_KERNEL)))
+		kfree(sp);
+
+	return true;
+}
+
+/* The shaped uplink can sit on a tag_8021q switch port, and is resolved
+ * through the port's entry (ppe_flow_shaper_path()).
+ */
+static void ppe_sw_port_update(struct qca_ppe_priv *priv,
+			       struct net_device *dev, unsigned long event)
+{
+	if (ppe_sw_port_set(priv, dev, event) && ppe_flow_shaper_path(priv)) {
+		ppe_flow_shaper_drop(priv, true);
+		ppe_flow_shaper_drop(priv, false);
+	}
+}
+
+static void ppe_sw_port_event(struct qca_ppe_priv *priv, struct net_device *dev,
+			      unsigned long event, void *ptr)
+{
+	struct ppe_sw_port *sp;
+	unsigned long i;
+
+	ASSERT_RTNL();
+	lockdep_assert_held(&priv->flow_lock);
+	lockdep_assert_held(&priv->vlan_lock);
+
+	if (!net_eq(dev_net(dev), &init_net))
+		return;
+
+	/* A conduit change is announced on the conduits only: the user port
+	 * is their upper.
+	 */
+	if (event == NETDEV_CHANGEUPPER) {
+		struct netdev_notifier_changeupper_info *info = ptr;
+
+		if (dsa_user_dev_check(info->upper_dev))
+			ppe_sw_port_update(priv, info->upper_dev, event);
+	}
+
+	/* The address a bridged port's flows are sent to is the bridge's,
+	 * and the bridge's size is its ports'.
+	 */
+	if (netif_is_bridge_master(dev)) {
+		if (event == NETDEV_CHANGEADDR || event == NETDEV_CHANGEMTU)
+			xa_for_each(&priv->sw_ports, i, sp)
+				if (sp->br == dev->ifindex)
+					ppe_sw_port_drop(priv, i);
+		return;
+	}
+
+	if (dsa_user_dev_check(dev))
+		ppe_sw_port_update(priv, dev, event);
+}
+
 /* Each half of the size check follows the device that owns it: the routing
  * domain's MRU follows the device that routes for the port, and the egress size
  * a flow was built with follows the port itself.
@@ -1055,6 +1457,15 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 	struct ppe_flow_entry *entry, *tmp;
 	struct dsa_port *dp;
 	int i;
+
+	if (event == NETDEV_REGISTER || event == NETDEV_UNREGISTER ||
+	    event == NETDEV_UP || event == NETDEV_DOWN ||
+	    event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEMTU ||
+	    event == NETDEV_CHANGEADDR) {
+		guard(mutex)(&priv->flow_lock);
+		guard(mutex)(&priv->vlan_lock);
+		ppe_sw_port_event(priv, dev, event, ptr);
+	}
 
 	if (event == NETDEV_REGISTER || event == NETDEV_UNREGISTER ||
 	    event == NETDEV_CHANGENAME || event == NETDEV_UP) {
@@ -1209,11 +1620,11 @@ static bool ppe_cpu_xmit_ok(const struct ppe_flow_data *data)
  * second routed port, a DMZ or another VLAN on the WAN port is not, and its
  * flows stay in hardware. Until the path is known, any routed port is.
  */
-static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, u16 vid,
-			       u16 sid, bool upload)
+static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, int sw,
+			       u16 vid, u16 sid, bool upload)
 {
 	if (priv->ul_port < 0)
-		return !priv->port_br_dev[port];
+		return !ppe_flow_side_bridged(priv, port, sw);
 
 	return port == priv->ul_port && vid == priv->ul_vid &&
 	       (!upload || sid == priv->ul_sid);
@@ -1235,7 +1646,7 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 	int ul = READ_ONCE(priv->ul_shaper), dl = READ_ONCE(priv->dl_shaper);
 
 	if (ul && port != QCA_PPE_CPU_PORT &&
-	    ppe_flow_on_uplink(priv, port,
+	    ppe_flow_on_uplink(priv, port, data->osw,
 			       data->vlan_valid ? data->vlan_id : 0,
 			       data->pppoe_valid ? data->pppoe_sid : 0, true)) {
 		entry->xdev = ul | PPE_XDEV_UL;
@@ -1247,7 +1658,8 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 	 * is added after the shaper, as the VLAN stack would.
 	 */
 	if (dl && !data->pppoe_valid &&
-	    ppe_flow_on_uplink(priv, entry->iport, data->ivid, 0, false)) {
+	    ppe_flow_on_uplink(priv, entry->iport, data->isw, data->ivid, 0,
+			       false)) {
 		if (port != QCA_PPE_CPU_PORT) {
 			entry->xdev = data->odev->ifindex;
 			entry->xport = port + 1;
@@ -1981,6 +2393,12 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 	odp = dsa_to_port(&priv->ds, port);
 	eg_mtu = odp->user->mtu + ETH_HLEN +
 		 (data->vlan_valid && push ? VLAN_HLEN : 0);
+	/* For a tag_8021q switch port the conduit stands in, and is larger
+	 * by the tag; the switch port's own size is the one that counts.
+	 */
+	if (data->sw_mtu)
+		eg_mtu = min_t(u32, eg_mtu, data->sw_mtu + ETH_HLEN +
+					    (push ? VLAN_HLEN : 0));
 	/* A flow handed to a host device leaves at that device's size: the
 	 * uplink's, which for PPPoE is under the port's, or for a flow routed
 	 * out of the CPU port the size of the device outside the switch, not
@@ -2128,7 +2546,8 @@ static int ppe_flow_alloc_egress(struct qca_ppe_priv *priv,
 	    (data->vlan_valid && !priv->port_br_dev[port])) {
 		ret = ppe_uplink_get(priv, port,
 				     data->vlan_valid ? data->vlan_id : 0,
-				     data->eth.h_source, odp->user->mtu);
+				     data->eth.h_source,
+				     data->sw_mtu ?: odp->user->mtu);
 		if (ret < 0)
 			goto err;
 		entry->uplink = ret;
@@ -2183,7 +2602,7 @@ static void ppe_flow_dev_add(struct net_device *dev, bool rx, u32 pkts,
 		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, pkts);
 		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, bytes);
 		u64_stats_update_end(&s->syncp);
-	} else if (netif_is_bridge_master(dev)) {
+	} else if (netif_is_bridge_master(dev) || dsa_user_dev_check(dev)) {
 		struct pcpu_sw_netstats *s = this_cpu_ptr(dev->tstats);
 
 		u64_stats_update_begin(&s->syncp);
@@ -2211,6 +2630,44 @@ static void ppe_flow_account_side(struct qca_ppe_priv *priv, int port,
 	}
 }
 
+/* Neither a tag_8021q switch port, nor its bridge, nor the VLAN interface of
+ * the flow's VLAN on either saw what the hardware forwarded through it. @vid
+ * is the VID on the conduit, a VLAN of the bridge unless it is one of the
+ * tag_8021q range (ppe_sw_port_vid()). The port is credited unless its
+ * switch counts for it.
+ */
+static void ppe_flow_account_sw(int ifindex, u16 vid, bool rx, u32 pkts,
+				u64 bytes)
+{
+	struct net_device *dev, *br;
+	struct dsa_port *dp;
+
+	dev = dev_get_by_index_rcu(&init_net, ifindex);
+	if (!dev)
+		return;
+
+	dp = dsa_port_from_netdev(dev);
+	if (!IS_ERR(dp) && !dp->ds->ops->get_stats64)
+		ppe_flow_dev_add(dev, rx, pkts, bytes);
+	br = netdev_master_upper_dev_get_rcu(dev);
+	if (br)
+		ppe_flow_dev_add(br, rx, pkts, bytes);
+
+	/* The VLAN device is the bridge's, or an upper of the port itself */
+	if (vid && !vid_is_dsa_8021q(vid)) {
+		struct net_device *vdev = NULL;
+
+		if (br)
+			vdev = __vlan_find_dev_deep_rcu(br, htons(ETH_P_8021Q),
+							vid);
+		if (!vdev)
+			vdev = __vlan_find_dev_deep_rcu(dev, htons(ETH_P_8021Q),
+							vid);
+		if (vdev)
+			ppe_flow_dev_add(vdev, rx, pkts, bytes);
+	}
+}
+
 /* What the hardware forwarded never crossed the software interfaces on the
  * way: the bridge a port is in and the VLAN interface of the VLAN the frame
  * carries, received on the ingress side and sent on the egress side. Their
@@ -2235,10 +2692,20 @@ static void ppe_flow_account(struct qca_ppe_priv *priv,
 	entry->unread_bytes += bytes;
 
 	rcu_read_lock();
-	ppe_flow_account_side(priv, entry->iport, entry->ivid, true, pkts,
-			      bytes);
-	ppe_flow_account_side(priv, entry->oport, entry->ovid, false, pkts,
-			      bytes);
+	if (entry->isw)
+		ppe_flow_account_sw(entry->isw, entry->ivid, true, pkts, bytes);
+	else
+		ppe_flow_account_side(priv, entry->iport, entry->ivid, true,
+				      pkts, bytes);
+	/* An upload handed to a shaper on another device is sent by the host
+	 * through the port, which counts it there.
+	 */
+	if (!entry->osw)
+		ppe_flow_account_side(priv, entry->oport, entry->ovid, false,
+				      pkts, bytes);
+	else if ((entry->xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH)) != PPE_XDEV_UL)
+		ppe_flow_account_sw(entry->osw, entry->osw_vid, false, pkts,
+				    bytes);
 	rcu_read_unlock();
 }
 
@@ -2354,6 +2821,21 @@ static int ppe_flow_reject(struct qca_ppe_priv *priv, enum ppe_flow_reject why)
 	return -EOPNOTSUPP;
 }
 
+/* The VID a flow out of a tag_8021q switch port would push now, 0 for a flow
+ * out of anything else: a refresh reinstalls one built on an older VID.
+ */
+static u16 ppe_flow_sw_egress_vid(struct qca_ppe_priv *priv,
+				  const struct ppe_flow_entry *entry)
+{
+	const struct ppe_sw_port *sp = ppe_sw_port_get(priv, entry->osw);
+
+	if (!entry->osw)
+		return 0;
+
+	return sp ? ppe_sw_port_vid(entry->osw, sp, entry->osw_vlan, true) :
+		    U16_MAX;
+}
+
 static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 				    struct flow_cls_offload *f)
 {
@@ -2364,11 +2846,14 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	struct ppe_flow_entry *entry;
 	struct ppe_flow_data data = {};
 	struct flow_action_entry *act;
+	const struct ppe_sw_port *sp = NULL;
 	bool snat, dnat, v6, uplink_in = false;
 	int i, ret, nfw, nhw, iport;
 
 	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
+
+	ppe_flow_shaper_recheck(priv);
 
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
@@ -2390,7 +2875,15 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		    ppe_flow_uplink_dev(priv, match.key->ingress_ifindex)) {
 			iport = priv->ul_port;
 			data.ivid = priv->ul_vid;
+			data.isw = priv->ul_sw;
 			uplink_in = true;
+		}
+		/* So are the tag_8021q switch ports */
+		sp = iport < 0 ?
+		     ppe_sw_port_get(priv, match.key->ingress_ifindex) : NULL;
+		if (sp) {
+			iport = sp->port;
+			data.isw = match.key->ingress_ifindex;
 		}
 		if (iport < 0)
 			return ppe_flow_reject(priv, PPE_REJECT_INGRESS_PORT);
@@ -2413,6 +2906,23 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		data.ivid = match.key->vlan_id;
 	}
 
+	/* A tag_8021q switch port is the VLAN its frames carry on the conduit.
+	 * A flow the port can no longer carry, which a refresh of one built
+	 * before a change of the bridge's VLAN filtering may be, gives up the
+	 * entry it holds.
+	 */
+	if (sp) {
+		data.ivid = ppe_sw_port_vid(data.isw, sp, data.ivid, false);
+		if (!data.ivid) {
+			entry = rhashtable_lookup_fast(&priv->flow_table,
+						       &f->cookie,
+						       ppe_flow_ht_params);
+			if (entry)
+				ppe_flow_free(priv, entry);
+			return ppe_flow_reject(priv, PPE_REJECT_INGRESS_VLAN);
+		}
+	}
+
 	/* A replace for a cookie already held is the kernel refreshing a flow
 	 * whose packets it saw in the software path. If the hardware entry is
 	 * intact and its port still classifies into the VSI it is keyed on, the
@@ -2425,6 +2935,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 				       ppe_flow_ht_params);
 	if (entry) {
 		if (entry->src_if == ppe_flow_src_if(priv, iport, data.ivid) &&
+		    ppe_flow_sw_egress_vid(priv, entry) == entry->osw_vid &&
 		    ppe_flow_entry_age(priv, entry) >= 0)
 			return 0;
 
@@ -2523,6 +3034,21 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		if (data.vlan_valid || data.pppoe_valid || !dp->user)
 			return ppe_flow_reject(priv, PPE_REJECT_ACTION);
 
+		/* On a tag_8021q switch port the flow is the port's, at the
+		 * port's size, as below.
+		 */
+		if (priv->ul_sw) {
+			struct net_device *swdev;
+
+			rcu_read_lock();
+			swdev = dev_get_by_index_rcu(&init_net, priv->ul_sw);
+			data.sw_mtu = swdev ? READ_ONCE(swdev->mtu) : 0;
+			rcu_read_unlock();
+			if (!data.sw_mtu)
+				return ppe_flow_reject(priv, PPE_REJECT_ACTION);
+			data.osw = priv->ul_sw;
+		}
+
 		data.odev = dp->user;
 		data.vlan_id = priv->ul_vid;
 		data.vlan_valid = !!priv->ul_vid;
@@ -2535,6 +3061,30 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 			u64_to_ether_addr(priv->ul_h_dest, data.eth.h_dest);
 			u64_to_ether_addr(priv->ul_h_source, data.eth.h_source);
 		}
+	}
+
+	/* A flow out of a tag_8021q switch port leaves by the conduit's port
+	 * with the port's VID pushed. Past the conduit the switch reads the
+	 * VID and the tag is gone; one the rule pushes itself would be a
+	 * second tag.
+	 */
+	sp = data.odev && net_eq(dev_net(data.odev), &init_net) &&
+	     ppe_flow_port_by_ifindex(priv, data.odev->ifindex) < 0 ?
+	     ppe_sw_port_get(priv, data.odev->ifindex) : NULL;
+	if (sp) {
+		struct dsa_port *dp = dsa_to_port(&priv->ds, sp->port);
+		u16 vlan = data.vlan_valid ? data.vlan_id : 0;
+		u16 vid = ppe_sw_port_vid(data.odev->ifindex, sp, vlan, true);
+
+		if (!vid || !dp->user)
+			return ppe_flow_reject(priv, PPE_REJECT_ACTION);
+
+		data.osw = data.odev->ifindex;
+		data.osw_vlan = vlan;
+		data.sw_mtu = READ_ONCE(data.odev->mtu);
+		data.odev = dp->user;
+		data.vlan_id = vid;
+		data.vlan_valid = true;
 	}
 
 	if (!data.odev || !is_valid_ether_addr(data.eth.h_source) ||
@@ -2633,6 +3183,10 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	entry->in_uplink = -1;
 	entry->session = -1;
 	entry->iport = iport;
+	entry->isw = data.isw;
+	entry->osw = data.osw;
+	entry->osw_vlan = data.osw_vlan;
+	entry->osw_vid = data.osw ? data.vlan_id : 0;
 	entry->proto = data.l4proto;
 	entry->port[0] = data.sport_new;
 	entry->port[1] = data.dport_new;
@@ -2645,7 +3199,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		entry->addr.v4[1] = data.v4_dst_new;
 	}
 
-	ret = ppe_flow_alloc_ingress(priv, iport, data.ivid, entry);
+	ret = ppe_flow_alloc_ingress(priv, iport, data.ivid, data.isw, entry);
 	if (ret) {
 		priv->flow_reject[ret == -EOPNOTSUPP ? PPE_REJECT_INGRESS_VLAN :
 				  PPE_REJECT_RESOURCE]++;
@@ -3078,6 +3632,7 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 		return -ENOMEM;
 
 	INIT_LIST_HEAD(&priv->flow_list);
+	xa_init(&priv->sw_ports);
 
 	ret = ppe_shaper_md_alloc(priv);
 	if (ret)
@@ -3107,6 +3662,8 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 {
 	struct ppe_flow_entry *entry, *tmp;
+	struct ppe_sw_port *sp;
+	unsigned long idx;
 	int i;
 
 	unregister_netdevice_notifier(&priv->netdev_nb);
@@ -3117,6 +3674,9 @@ void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
 		ppe_flow_free(priv, entry);
 	}
+	xa_for_each(&priv->sw_ports, idx, sp)
+		kfree(sp);
+	xa_destroy(&priv->sw_ports);
 	mutex_unlock(&priv->vlan_lock);
 	mutex_unlock(&priv->flow_lock);
 	/* The entries' callbacks are code of this module. */
