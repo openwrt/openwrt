@@ -28,7 +28,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -286,7 +286,8 @@ fail_remove_idr:
+@@ -346,7 +346,8 @@ static void ath11k_dp_tx_drop_queued(str
  
  static void ath11k_dp_tx_free_txbuf(struct ath11k_base *ab, u8 mac_id,
  				    int msdu_id,
@@ -38,16 +38,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ath11k *ar;
  	struct sk_buff *msdu;
-@@ -307,6 +308,8 @@ static void ath11k_dp_tx_free_txbuf(stru
+@@ -367,6 +368,8 @@ static void ath11k_dp_tx_free_txbuf(stru
  	dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
  
  	ar = ab->pdevs[mac_id].ar;
 +	__set_bit(mac_id * IEEE80211_NUM_ACS + skb_get_queue_mapping(msdu),
 +		  push);
- 	ieee80211_free_txskb(ar->hw, msdu);
+ 	ath11k_dp_tx_drop_queued(ar, msdu);
  
  	if (atomic_dec_and_test(&ar->dp.num_tx_pending))
-@@ -352,7 +355,8 @@ void ath11k_dp_tx_free_pending(struct at
+@@ -416,7 +419,8 @@ void ath11k_dp_tx_free_pending(struct at
  static void
  ath11k_dp_tx_htt_tx_complete_buf(struct ath11k_base *ab,
  				 struct dp_tx_ring *tx_ring,
@@ -57,16 +57,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ieee80211_tx_status status = {};
  	struct sk_buff *msdu;
-@@ -375,6 +379,8 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
- 	info = IEEE80211_SKB_CB(msdu);
- 
- 	ar = skb_cb->ar;
+@@ -446,6 +450,8 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+ 	vif = skb_cb->vif;
+ 	flags = skb_cb->flags;
+ 	memcpy(sta_addr, skb_cb->sta_addr, ETH_ALEN);
 +	__set_bit(ar->pdev_idx * IEEE80211_NUM_ACS +
 +		  skb_get_queue_mapping(msdu), push);
  
  	if (atomic_dec_and_test(&ar->dp.num_tx_pending))
  		wake_up(&ar->dp.tx_empty_waitq);
-@@ -426,7 +432,8 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+@@ -498,7 +504,8 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
  static void
  ath11k_dp_tx_process_htt_tx_complete(struct ath11k_base *ab,
  				     void *desc, u8 mac_id,
@@ -76,7 +76,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct htt_tx_wbm_completion *status_desc;
  	struct ath11k_dp_htt_wbm_tx_status ts = {};
-@@ -451,12 +458,12 @@ ath11k_dp_tx_process_htt_tx_complete(str
+@@ -523,12 +530,12 @@ ath11k_dp_tx_process_htt_tx_complete(str
  		else
  			ts.peer_id = HTT_INVALID_PEER_ID;
  
@@ -91,7 +91,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		break;
  	case HAL_WBM_REL_HTT_TX_COMP_STATUS_MEC_NOTIFY:
  		/* This event is to be handled only when the driver decides to
-@@ -736,9 +743,10 @@ void ath11k_dp_tx_completion_handler(str
+@@ -817,9 +824,10 @@ void ath11k_dp_tx_completion_handler(str
  	struct sk_buff *msdu;
  	struct hal_tx_status ts = {};
  	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
@@ -103,7 +103,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	spin_lock_bh(&status_ring->lock);
  
-@@ -782,7 +790,7 @@ void ath11k_dp_tx_completion_handler(str
+@@ -863,7 +871,7 @@ void ath11k_dp_tx_completion_handler(str
  			ath11k_dp_tx_process_htt_tx_complete(ab,
  							     (void *)tx_status,
  							     mac_id, msdu_id,
@@ -112,7 +112,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			continue;
  		}
  
-@@ -798,12 +806,23 @@ void ath11k_dp_tx_completion_handler(str
+@@ -879,12 +887,23 @@ void ath11k_dp_tx_completion_handler(str
  		spin_unlock(&tx_ring->tx_idr_lock);
  
  		ar = ab->pdevs[mac_id].ar;
@@ -138,7 +138,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_dp_tx_send_reo_cmd(struct ath11k_base *ab, struct dp_rx_tid *rx_tid,
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10186,6 +10186,13 @@ static void ath11k_mac_op_wake_tx_queue(
+@@ -10189,6 +10189,13 @@ static void ath11k_mac_op_wake_tx_queue(
  	ath11k_mac_schedule_txq(hw->priv, txq->ac);
  }
  

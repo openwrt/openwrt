@@ -25,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -718,6 +718,8 @@ struct ath11k {
+@@ -720,6 +720,8 @@ struct ath11k {
  	 * other contexts that drive it
  	 */
  	spinlock_t txq_lock[IEEE80211_NUM_ACS];
@@ -36,7 +36,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* should never be NULL; needed for regular htt rx */
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -818,8 +818,18 @@ void ath11k_dp_tx_completion_handler(str
+@@ -899,8 +899,18 @@ void ath11k_dp_tx_completion_handler(str
  	/* A completion returns the airtime the frame was charged, which is
  	 * what an airtime-limited station in that access category is waiting
  	 * on. The arrivals that would otherwise start a round are themselves
@@ -79,10 +79,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		return ret;
  	}
  
- 	if (control->sta)
-@@ -6545,6 +6545,15 @@ static void ath11k_mac_op_tx(struct ieee
+ 	if (control->sta) {
+@@ -6548,6 +6548,15 @@ static void ath11k_mac_op_tx(struct ieee
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
- 		ieee80211_free_txskb(ar->hw, skb);
+ 		ath11k_dp_tx_drop(ar, control->sta, skb);
  	}
 +
 +	return ret;
@@ -96,7 +96,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_drain_tx(struct ath11k *ar)
-@@ -10083,6 +10092,26 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10086,6 +10095,26 @@ static int ath11k_mac_op_sta_state(struc
  	return ret;
  }
  
@@ -123,7 +123,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_mac_tx_push_txq(struct ath11k *ar, struct ieee80211_txq *txq)
  {
  	struct ieee80211_tx_control control = {
-@@ -10094,6 +10123,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10097,6 +10126,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct sk_buff *skb;
  	u32 ring_selector;
  	int num_free;
@@ -131,7 +131,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u8 ring_id;
  
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
-@@ -10103,7 +10133,8 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10106,7 +10136,8 @@ static int ath11k_mac_tx_push_txq(struct
  
  	/* ieee80211_tx_dequeue() applies the airtime queue limit, so a
  	 * selection ends where that limit binds or the queue empties. A full
@@ -141,7 +141,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	 */
  	while (1) {
  		if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH,
-@@ -10118,7 +10149,9 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10121,7 +10152,9 @@ static int ath11k_mac_tx_push_txq(struct
  
  		if (num_free == 0) {
  			spin_unlock_bh(&tx_ring->wake_tx_lock);
@@ -152,7 +152,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  
  		skb = ieee80211_tx_dequeue(hw, txq);
-@@ -10127,9 +10160,13 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10130,9 +10163,13 @@ static int ath11k_mac_tx_push_txq(struct
  			break;
  		}
  

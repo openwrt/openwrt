@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (ab->hw_params.ring_mask->rx_err[grp_id]) {
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -734,7 +734,8 @@ static inline void ath11k_dp_tx_status_p
+@@ -815,7 +815,8 @@ static inline void ath11k_dp_tx_status_p
  		ts->rate_stats = 0;
  }
  
@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ath11k *ar;
  	struct ath11k_dp *dp = &ab->dp;
-@@ -744,6 +745,7 @@ void ath11k_dp_tx_completion_handler(str
+@@ -825,6 +826,7 @@ void ath11k_dp_tx_completion_handler(str
  	struct hal_tx_status ts = {};
  	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
  	unsigned long push = 0;
@@ -58,7 +58,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 *desc;
  	u32 msdu_id;
  	u8 mac_id, i;
-@@ -772,10 +774,13 @@ void ath11k_dp_tx_completion_handler(str
+@@ -853,10 +855,13 @@ void ath11k_dp_tx_completion_handler(str
  
  	spin_unlock_bh(&status_ring->lock);
  
@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		tx_ring->tx_status_tail =
  			ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail);
  		tx_status = &tx_ring->tx_status[tx_ring->tx_status_tail];
-@@ -833,6 +838,8 @@ void ath11k_dp_tx_completion_handler(str
+@@ -914,6 +919,8 @@ void ath11k_dp_tx_completion_handler(str
  	for_each_set_bit(i, &push, ab->num_radios * IEEE80211_NUM_ACS)
  		ath11k_mac_tx_push_pending(ab->pdevs[i / IEEE80211_NUM_ACS].ar,
  					   i % IEEE80211_NUM_ACS);
@@ -92,5 +92,5 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +int ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id,
 +				    int budget);
  void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
- int ath11k_dp_tx_send_reo_cmd(struct ath11k_base *ab, struct dp_rx_tid *rx_tid,
- 			      enum hal_reo_cmd_type type,
+ void ath11k_dp_tx_drop(struct ath11k *ar, struct ieee80211_sta *sta,
+ 		       struct sk_buff *msdu);
