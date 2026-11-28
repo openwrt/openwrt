@@ -1621,6 +1621,11 @@ static void ppe_flow_slot_clear(struct qca_ppe_priv *priv,
 struct ppe_shaper {
 	struct qca_ppe_priv *priv;
 	struct net_device *conduit;
+	/* By shaper queue: a frame of the batch the qdisc is handing over went
+	 * into the conduit's ring with netdev_xmit_more() set, so the ring's
+	 * doorbell is still to ring (ppe_shaper_held_set()).
+	 */
+	unsigned long held;
 };
 
 static const struct net_device_ops ppe_shaper_ops;
@@ -1717,6 +1722,29 @@ void ppe_shaper_tx_wake(struct dsa_switch *ds, unsigned int queue)
 	}
 }
 
+/* What ppe_shaper_conduit_xmit() leaves for the end of the batch. A queue
+ * past the bits of @held is always taken as holding frames.
+ */
+static void ppe_shaper_held_set(struct ppe_shaper *sh, u16 sq, bool held)
+{
+	if (sq >= BITS_PER_LONG)
+		return;
+	if (held) {
+		if (!test_bit(sq, &sh->held))
+			set_bit(sq, &sh->held);
+	} else if (test_bit(sq, &sh->held)) {
+		clear_bit(sq, &sh->held);
+	}
+}
+
+static bool ppe_shaper_held_take(struct ppe_shaper *sh, u16 sq)
+{
+	if (sq >= BITS_PER_LONG)
+		return true;
+
+	return test_bit(sq, &sh->held) && test_and_clear_bit(sq, &sh->held);
+}
+
 /* Into the conduit's ring for switch port @port, as the conduit's own
  * transmit would be called from its qdisc, on the queue of the ring the
  * frame arrived on. A full ring leaves the frame in the shaper's qdisc,
@@ -1751,18 +1779,43 @@ static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 		rc = NETDEV_TX_BUSY;
 	else
 		rc = qca_edma_port_xmit(skb, conduit, port);
+	/* The refusal ends the batch. A queue the conduit stopped has had its
+	 * doorbell rung; one that is only frozen may still hold the batch's
+	 * earlier frames.
+	 */
+	if (unlikely(rc == NETDEV_TX_BUSY) && !netif_tx_queue_stopped(txq))
+		qca_edma_port_flush(conduit, qi);
 	__netif_tx_unlock(txq);
 
 	if (unlikely(rc == NETDEV_TX_BUSY)) {
+		ppe_shaper_held_set(sh, sq, false);
 		skb->dev = dev;
 		skb_set_queue_mapping(skb, sq);
 		atomic_inc(&sh->priv->shaper_busy);
 		ppe_shaper_wait(dev, sq, qi);
 		return NETDEV_TX_BUSY;
 	}
+	ppe_shaper_held_set(sh, sq, netdev_xmit_more());
 	dev_sw_netstats_tx_add(dev, 1, len);
 
 	return NETDEV_TX_OK;
+}
+
+/* A frame of a batch that does not go into the conduit's ring rings the
+ * doorbell for the frames of the batch before it when it is the last.
+ */
+static void ppe_shaper_conduit_flush(struct net_device *conduit, u16 qi)
+{
+	struct netdev_queue *txq;
+
+	if (unlikely(qi >= conduit->real_num_tx_queues))
+		qi %= conduit->real_num_tx_queues;
+	txq = netdev_get_tx_queue(conduit, qi);
+
+	__netif_tx_lock(txq, smp_processor_id());
+	if (!netif_tx_queue_stopped(txq))
+		qca_edma_port_flush(conduit, qi);
+	__netif_tx_unlock(txq);
 }
 
 /* What the host routed to a PPPoE uplink, redirected here from its egress:
@@ -1849,6 +1902,7 @@ static int ppe_shaper_port_get(struct qca_ppe_priv *priv,
 static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct ppe_shaper *sh = netdev_priv(dev);
+	bool more = netdev_xmit_more();
 	struct net_device *to = NULL;
 	int port;
 
@@ -1859,6 +1913,10 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	if (skb->redirected)
 		to = dev_get_by_index_rcu(dev_net(dev), skb->skb_iif);
 	if (unlikely(!to)) {
+		if (!more &&
+		    ppe_shaper_held_take(sh, skb_get_queue_mapping(skb)))
+			ppe_shaper_conduit_flush(sh->conduit,
+						 skb_get_queue_mapping(skb));
 		dev_core_stats_tx_dropped_inc(dev);
 		kfree_skb(skb);
 		return NETDEV_TX_OK;
@@ -1869,6 +1927,14 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 		if (port >= 0)
 			return ppe_shaper_conduit_xmit(skb, dev, port);
 	}
+
+	/* more was read on entry: the transmit this frame is handed to
+	 * below sets the flag for its own batch. Only a batch that left a
+	 * frame in the conduit's ring takes the conduit's locks here.
+	 */
+	if (!more && ppe_shaper_held_take(sh, skb_get_queue_mapping(skb)))
+		ppe_shaper_conduit_flush(sh->conduit,
+					 skb_get_queue_mapping(skb));
 
 	/* As an ifb hands a frame on: tc and netfilter are skipped on the
 	 * way out, so that the redirect that brought it is not taken again.

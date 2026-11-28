@@ -3639,6 +3639,26 @@ bool qca_edma_port_xmit_ready(struct net_device *conduit, unsigned int queue)
 }
 EXPORT_SYMBOL_GPL(qca_edma_port_xmit_ready);
 
+/**
+ * qca_edma_port_flush - hand the engine the frames held back for more
+ * @conduit: the EDMA conduit
+ * @queue: the transmit queue qca_edma_port_xmit() was called on
+ *
+ * A frame sent while netdev_xmit_more() said that more would follow waits
+ * in the ring for the doorbell of the next one. A caller whose batch ends
+ * without such a frame, or with one it did not send here, rings it here.
+ */
+void qca_edma_port_flush(struct net_device *conduit, unsigned int queue)
+{
+	struct edma_priv *priv;
+
+	if (conduit->netdev_ops != &edma_netdev_ops)
+		return;
+	priv = netdev_priv(conduit);
+	edma_tx_flush(&priv->q[queue % priv->num_queues]);
+}
+EXPORT_SYMBOL_GPL(qca_edma_port_flush);
+
 /* What a parked frame needs to be sent later, kept in its control buffer: the
  * frame is the driver's from the moment it is parked.
  */

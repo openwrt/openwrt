@@ -53,6 +53,7 @@ void qca_edma_switch_unregister(struct net_device *conduit);
 netdev_tx_t qca_edma_port_xmit(struct sk_buff *skb, struct net_device *conduit,
 			       unsigned int port);
 bool qca_edma_port_xmit_ready(struct net_device *conduit, unsigned int queue);
+void qca_edma_port_flush(struct net_device *conduit, unsigned int queue);
 /* What qca_edma_src_xmit() did with a frame it took. */
 #define QCA_EDMA_SRC_SENT	0
 #define QCA_EDMA_SRC_PARKED	1
