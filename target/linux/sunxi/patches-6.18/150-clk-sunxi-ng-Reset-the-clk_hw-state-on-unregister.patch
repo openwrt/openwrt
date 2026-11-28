@@ -1,0 +1,84 @@
+From d9c9f4f1bb3a993da4488c709c7137713279e785 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 29 Nov 2026 01:32:43 +0000
+Subject: [PATCH] clk: sunxi-ng: Reset the clk_hw state on unregister
+
+The CCU descriptors are static, but the clk core consumes them: it
+clears clk_hw::init on registration and leaves clk_hw::core and
+clk_hw::clk pointing to freed memory on unregistration. After an unbind
+or a failed probe, the next probe of the same CCU dereferences the
+NULL init in sunxi_ccu_probe(), and with init restored, children named
+by hw pointer are parented to the freed core of a parent registered
+after them. The driver core unbinds a CCU whenever one of its suppliers
+goes away, so a CCU fed by a clock from a module hits this when that
+module is reloaded. Save each init pointer before registering, and put
+it back and clear core and clk after unregistering.
+
+Fixes: 9bec2b9c6134 ("clk: sunxi-ng: Unregister clocks/resets when unbinding")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu_common.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+--- a/drivers/clk/sunxi-ng/ccu_common.c
++++ b/drivers/clk/sunxi-ng/ccu_common.c
+@@ -18,6 +18,7 @@
+ 
+ struct sunxi_ccu {
+ 	const struct sunxi_ccu_desc	*desc;
++	const struct clk_init_data	**init;
+ 	spinlock_t			lock;
+ 	struct ccu_reset		reset;
+ };
+@@ -117,6 +118,10 @@ static int sunxi_ccu_probe(struct sunxi_
+ 	int i, j, ret;
+ 
+ 	ccu->desc = desc;
++	ccu->init = kcalloc(desc->hw_clks->num, sizeof(*ccu->init),
++			    GFP_KERNEL);
++	if (!ccu->init)
++		return -ENOMEM;
+ 
+ 	spin_lock_init(&ccu->lock);
+ 
+@@ -137,6 +142,8 @@ static int sunxi_ccu_probe(struct sunxi_
+ 		if (!hw)
+ 			continue;
+ 
++		/* the clk core clears hw->init, a later probe needs it back */
++		ccu->init[j] = hw->init;
+ 		name = hw->init->name;
+ 		if (dev)
+ 			ret = clk_hw_register(dev, hw);
+@@ -144,6 +151,7 @@ static int sunxi_ccu_probe(struct sunxi_
+ 			ret = of_clk_hw_register(node, hw);
+ 		if (ret) {
+ 			pr_err("Couldn't register clock %d - %s\n", j, name);
++			hw->init = ccu->init[j];
+ 			goto err_clk_unreg;
+ 		}
+ 	}
+@@ -192,7 +200,11 @@ err_clk_unreg:
+ 		if (!hw)
+ 			continue;
+ 		clk_hw_unregister(hw);
++		hw->init = ccu->init[j];
++		hw->core = NULL;
++		hw->clk = NULL;
+ 	}
++	kfree(ccu->init);
+ 	return ret;
+ }
+ 
+@@ -211,7 +223,11 @@ static void devm_sunxi_ccu_release(struc
+ 		if (!hw)
+ 			continue;
+ 		clk_hw_unregister(hw);
++		hw->init = ccu->init[i];
++		hw->core = NULL;
++		hw->clk = NULL;
+ 	}
++	kfree(ccu->init);
+ }
+ 
+ int devm_sunxi_ccu_probe(struct device *dev, void __iomem *reg,
