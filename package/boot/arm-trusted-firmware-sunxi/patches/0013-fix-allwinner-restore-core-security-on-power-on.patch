@@ -1,0 +1,34 @@
+From 0f2083f9df6effc585a4b2d037c89774f461ed54 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Thu, 8 Oct 2026 10:02:40 +1100
+Subject: [PATCH] fix(allwinner): restore core security on power-on
+
+On SoCs utilizing the A523/A733 PPU power scheme (such as the Allwinner
+A733), power cycling a CPU core causes its hardware Security Permission
+Controller (SPC) decode port to revert to Secure-only mode.
+
+When a core is brought online via PSCI CPU_ON, invoke
+sunxi_security_setup_core() in sunxi_pwr_domain_on_finish() so that the
+newly powered-on core's decode port is re-configured for non-secure
+execution before entering the OS, avoiding full peripheral security
+re-initialization.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Assisted-by: Antigravity:gemini-3.8-flash
+Change-Id: Ia4b79c6d7ac8becdabb6baa0ebfbe2485f70b670
+(cherry picked from commit d62a14f9614cce87dbdc3dcc5b1bdb9f7295e280)
+---
+ plat/allwinner/common/sunxi_native_pm_a523.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/plat/allwinner/common/sunxi_native_pm_a523.c
++++ b/plat/allwinner/common/sunxi_native_pm_a523.c
+@@ -71,6 +71,8 @@ static void sunxi_pwr_domain_on_finish(c
+ {
+ 	unsigned int core = plat_my_core_pos();
+ 
++	sunxi_security_setup_core(core);
++
+ 	mmio_clrbits_32(HOTPLUG_CONTROL_REG(core), GIC_WAKEUP_DISABLE);
+ }
+ 

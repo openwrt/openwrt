@@ -1,40 +1,46 @@
-From e019f64d91ff7c2dfbbfe7f76a14f240761b9edc Mon Sep 17 00:00:00 2001
+From 0849a5ef154f0f973b771f2e6b81029a86c85b43 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Sun, 12 Jan 2025 21:48:24 +0100
-Subject: [PATCH 8/8] feat(allwinner): add A523 support
+Subject: [PATCH] feat(allwinner): add A523 support
 
-The Allwinner A523 features two clusters with four Cortex-A55 cores
-each, also use an Arm GIC-600 for the interrupt controller. The memory
-map changes a bit, but most of the peripherals are compatible as far as
-TF-A is concerned.
-An exception are the CPU ops, which turn the power of cores on or off,
-they use a separate implementation, dictated by the DSU interconnect.
+The Allwinner A523 features eight Cortex-A55 cores in a single DynamIQ
+cluster, behind an Arm GIC-600 interrupt controller. The memory map
+changes a bit, though most peripherals remain compatible as far as TF-A
+is concerned. An exception is core power management, where each core
+sits in its own PPU power domain controlled via R_CPUCFG and DSU PPU
+registers.
 
-Add a new build platform, enabling the Cortex-A55 cores, and provide an
-A55 specific Makefile snippet. Describe the new memory map, and add the
-new CPU ops implementation.
+Add the new sun55i_a523 build platform, separated Cortex-A55 and shared
+GICv3/DSU Makefile snippets so heterogeneous DynamIQ parts can reuse
+the power and interrupt setup, the memory map definitions, and the
+native PPU-based PSCI implementation.
 
-Change-Id: I10d5bd1224e21593ab96ec62b986e01b141bf8d8
+Change-Id: Ida55295f273ba26f9006b692bb9b3df0a7945ea1
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
 Signed-off-by: Andre Przywara <andre.przywara@arm.com>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+(cherry picked from commit 2419559c9042eeb0786cbc9841a15d58d8e91da8)
 ---
- docs/plat/allwinner.rst                       |   2 +
- plat/allwinner/common/allwinner-common-a55.mk |  25 ++++
+ docs/plat/allwinner.rst                       |  12 +-
+ plat/allwinner/common/allwinner-common-a55.mk |  12 ++
+ .../common/allwinner-common-gicv3.mk          |  20 +++
  plat/allwinner/common/include/plat_macros.S   |   4 +
+ .../common/include/sunxi_cpucfg_ncat2.h       |   3 +
  plat/allwinner/common/include/sunxi_def.h     |   1 +
- plat/allwinner/common/sunxi_bl31_setup.c      |  15 +++
- plat/allwinner/common/sunxi_native_pm_a55.c   | 118 ++++++++++++++++++
+ plat/allwinner/common/sunxi_bl31_setup.c      |  21 ++++
+ plat/allwinner/common/sunxi_native_pm_a523.c  | 117 ++++++++++++++++++
  plat/allwinner/common/sunxi_security.c        |  17 +++
  .../allwinner/sun55i_a523/include/sunxi_ccu.h |  14 +++
  .../sun55i_a523/include/sunxi_cpucfg.h        |   7 ++
- .../sun55i_a523/include/sunxi_mmap.h          |  50 ++++++++
+ .../sun55i_a523/include/sunxi_mmap.h          |  51 ++++++++
  .../allwinner/sun55i_a523/include/sunxi_spc.h |  17 +++
  plat/allwinner/sun55i_a523/platform.mk        |  25 ++++
  .../allwinner/sun55i_a523/sunxi_idle_states.c |  11 ++
- plat/allwinner/sun55i_a523/sunxi_power.c      |  20 +++
- 14 files changed, 326 insertions(+)
+ plat/allwinner/sun55i_a523/sunxi_power.c      |  17 +++
+ 16 files changed, 347 insertions(+), 2 deletions(-)
  create mode 100644 plat/allwinner/common/allwinner-common-a55.mk
- create mode 100644 plat/allwinner/common/sunxi_native_pm_a55.c
+ create mode 100644 plat/allwinner/common/allwinner-common-gicv3.mk
+ create mode 100644 plat/allwinner/common/sunxi_native_pm_a523.c
  create mode 100644 plat/allwinner/sun55i_a523/include/sunxi_ccu.h
  create mode 100644 plat/allwinner/sun55i_a523/include/sunxi_cpucfg.h
  create mode 100644 plat/allwinner/sun55i_a523/include/sunxi_mmap.h
@@ -45,18 +51,35 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 
 --- a/docs/plat/allwinner.rst
 +++ b/docs/plat/allwinner.rst
-@@ -27,6 +27,8 @@ There is one build target per supported
- +------+-------------------+
- | R329 | sun50i_r329       |
- +------+-------------------+
-+| A523 | sun55i_a523       |
-++------+-------------------+
+@@ -23,6 +23,8 @@ There is one build target per supported
+ +-------------------+-------------------------------+
+ | sun50i_r329       | R329                          |
+ +-------------------+-------------------------------+
++| sun55i_a523       | A523, A527, T527, H728        |
+++-------------------+-------------------------------+
  
  To build with the default settings for a particular SoC:
  
+@@ -86,8 +88,14 @@ See the respective `U-Boot documentation
+ Memory layout
+ -------------
+ 
+-A64, H5 and H6 SoCs
+-~~~~~~~~~~~~~~~~~~~
++A64, H5, H6, and A523 SoCs
++~~~~~~~~~~~~~~~~~~~~~~~~~~
++
++On the A523, SRAM A2 is 144 KB, with U-Boot SPL loaded into the lower section.
++BL31 is loaded at offset 0x14000 (0x00054000), using ``SEPARATE_NOBITS_REGION := 1``
++so that uninitialized data (BSS and stacks) resides in SRAM A1
++(0x00021000–0x00040000).
++
+ 
+ BL31 lives in SRAM A2, which is documented to be accessible from secure
+ world only. Since this SRAM region is very limited (48 KB), we take
 --- /dev/null
 +++ b/plat/allwinner/common/allwinner-common-a55.mk
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,12 @@
 +#
 +# Copyright (c) 2025, ARM Limited and Contributors. All rights reserved.
 +#
@@ -65,19 +88,29 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +
 +BL31_SOURCES		+=	lib/cpus/${ARCH}/cortex_a55.S
 +
-+ifeq (${SUNXI_PSCI_USE_NATIVE},1)
-+BL31_SOURCES		+=	${AW_PLAT}/common/sunxi_native_pm_a55.c
-+endif
-+
-+# A55 cores use GIC-600
-+USE_GIC_DRIVER			:=	3
-+GICV3_SUPPORT_GIC600		:=	1
-+
-+# ARISC SCP not yet supported
-+SUNXI_PSCI_USE_SCPI		:=	0
-+
 +# Enable workarounds for Cortex-A55 errata. Allwinner uses at least r2p0.
 +ERRATA_A55_1530923		:=	1
++
++include plat/allwinner/common/allwinner-common-gicv3.mk
+--- /dev/null
++++ b/plat/allwinner/common/allwinner-common-gicv3.mk
+@@ -0,0 +1,20 @@
++#
++# Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++#
++
++# Everything Allwinner's GICv3 / DynamIQ SoCs share, whichever cores they pair:
++# each core sits in its own PPU power domain, behind a GIC-600, in one cluster
++# that is coherent in hardware.
++
++ifeq (${SUNXI_PSCI_USE_NATIVE},1)
++BL31_SOURCES		+=	${AW_PLAT}/common/sunxi_native_pm_a523.c
++endif
++
++USE_GIC_DRIVER			:=	3
++GICV3_SUPPORT_GIC600		:=	1
 +
 +USE_COHERENT_MEM		:=	0
 +WARMBOOT_ENABLE_DCACHE_EARLY	:=	1
@@ -96,9 +129,21 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
  	mov_imm	x16, SUNXI_GICD_BASE
  	arm_print_gic_regs
  	.endm
+--- a/plat/allwinner/common/include/sunxi_cpucfg_ncat2.h
++++ b/plat/allwinner/common/include/sunxi_cpucfg_ncat2.h
+@@ -20,6 +20,9 @@
+ #define SUNXI_CPUCFG_RVBAR_LO_REG(n)	(SUNXI_CPUCFG_BASE + 0x0040 + (n) * 8)
+ #define SUNXI_CPUCFG_RVBAR_HI_REG(n)	(SUNXI_CPUCFG_BASE + 0x0044 + (n) * 8)
+ 
++#define SUNXI_CPU_INITARCH_REG(n)	(SUNXI_CPUCFG_BASE + 0x0020 + (n) * 4)
++#define SUNXI_CPU_INITARCH_AA64		BIT(0)
++
+ #define SUNXI_POWERON_RST_REG(c)	(SUNXI_R_CPUCFG_BASE + 0x0040 + (c) * 4)
+ #define SUNXI_POWEROFF_GATING_REG(c)	(SUNXI_R_CPUCFG_BASE + 0x0044 + (c) * 4)
+ #define SUNXI_CPU_POWER_CLAMP_REG(c, n)	(SUNXI_R_CPUCFG_BASE + 0x0050 + \
 --- a/plat/allwinner/common/include/sunxi_def.h
 +++ b/plat/allwinner/common/include/sunxi_def.h
-@@ -19,6 +19,7 @@
+@@ -20,6 +20,7 @@
  #define SUNXI_SOC_H6			0x1728
  #define SUNXI_SOC_H616			0x1823
  #define SUNXI_SOC_R329			0x1851
@@ -130,7 +175,26 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
  /*
   * Try to find a DTB loaded in memory by previous stages.
   *
-@@ -123,6 +131,9 @@ void bl31_platform_setup(void)
+@@ -100,8 +108,18 @@ void bl31_early_platform_setup2(u_regist
+ void bl31_plat_arch_setup(void)
+ {
+ 	sunxi_configure_mmu_el3(0);
++
++#if USE_GIC_DRIVER == 3
++	gic_set_gicr_frames(sunxi_gicr_base_addrs);
++#endif
+ }
+ 
++#if USE_GIC_DRIVER == 3
++void plat_gic_pre_pcpu_init(unsigned int cpu_idx)
++{
++}
++#endif
++
+ void bl31_platform_setup(void)
+ {
+ 	const char *soc_name;
+@@ -126,6 +144,9 @@ void bl31_platform_setup(void)
  	case SUNXI_SOC_R329:
  		soc_name = "R329";
  		break;
@@ -140,25 +204,16 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
  	default:
  		soc_name = "unknown";
  		break;
-@@ -166,6 +177,10 @@ void bl31_platform_setup(void)
- 
- 	sunxi_pmic_setup(soc_id, fdt);
- 
-+#if USE_GIC_DRIVER == 3
-+	gic_set_gicr_frames(sunxi_gicr_base_addrs);
-+#endif
-+
- 	INFO("BL31: Platform setup done\n");
- }
- 
 --- /dev/null
-+++ b/plat/allwinner/common/sunxi_native_pm_a55.c
-@@ -0,0 +1,118 @@
++++ b/plat/allwinner/common/sunxi_native_pm_a523.c
+@@ -0,0 +1,117 @@
 +/*
 + * Copyright (c) 2025, ARM Limited and Contributors. All rights reserved.
 + *
 + * SPDX-License-Identifier: BSD-3-Clause
 + */
++
++#include <platform_def.h>
 +
 +#include <arch_helpers.h>
 +#include <common/debug.h>
@@ -167,17 +222,16 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +#include <lib/utils_def.h>
 +#include <plat/common/platform.h>
 +
-+#include <platform_def.h>
 +#include <sunxi_cpucfg.h>
 +#include <sunxi_mmap.h>
 +#include <sunxi_private.h>
 +
 +#define SUNXI_WDOG0_SRST_REG		(SUNXI_R_WDOG_BASE + 0x0008)
 +
-+#define SUNXI_INITARCH_REG(n)		(SUNXI_CPUCFG_BASE + 0x0020 + (n) * 4)
 +#define HOTPLUG_CONTROL_REG(n)		(SUNXI_R_CPUCFG_BASE + 0x200 + (n) * 4)
 +#define HOTPLUG_POWERMODE_REG(n)	(SUNXI_R_CPUCFG_BASE + 0x220 + (n) * 4)
-+#define PPU_PWSR(n)			(SUNXI_R_CPUCFG_BASE + (n) * 0x1000 + 0x1008)
++/* PPU 0 is the cluster DSU; core PPUs start at index 1. */
++#define PPU_PWSR(n)			(SUNXI_PPU_BASE + (n) * 0x1000 + 0x0008)
 +
 +#define STATE_ON			8
 +#define STATE_OFF			0
@@ -186,8 +240,6 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +#define POWER_ON			BIT(0)
 +
 +#define HOTPLUG_EN			BIT(0)
-+
-+#define AARCH64				BIT(0)
 +
 +static void sunxi_cpu_off(u_register_t mpidr)
 +{
@@ -202,7 +254,7 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +{
 +	unsigned int core = MPIDR_AFFLVL1_VAL(mpidr);
 +
-+	mmio_setbits_32(SUNXI_INITARCH_REG(core), AARCH64);
++	mmio_setbits_32(SUNXI_CPU_INITARCH_REG(core), SUNXI_CPU_INITARCH_AA64);
 +
 +	while ((mmio_read_32(PPU_PWSR(core + 1)) & 0xf) != STATE_OFF)
 +		;
@@ -241,7 +293,7 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +
 +	/* Turn off all CPUs */
 +	for (cluster = 0; cluster < PLATFORM_CLUSTER_COUNT; ++cluster) {
-+		for (core = 0; core < PLATFORM_MAX_CPUS_PER_CLUSTER; ++core) {
++		for (core = 0; core < PLATFORM_CORE_COUNT; ++core) {
 +			u_register_t mpidr = (cluster << MPIDR_AFF2_SHIFT) |
 +					     (core    << MPIDR_AFF1_SHIFT) |
 +					     BIT(24) | BIT(31);
@@ -325,7 +377,7 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +#include <sunxi_cpucfg_ncat2.h>
 --- /dev/null
 +++ b/plat/allwinner/sun55i_a523/include/sunxi_mmap.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +/*
 + * Copyright (c) 2025, ARM Limited and Contributors. All rights reserved.
 + *
@@ -368,6 +420,7 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +#define SUNXI_R_WDOG_BASE		0x07020400
 +#define SUNXI_R_PIO_BASE		0x07022000
 +#define SUNXI_R_CPUCFG_BASE		0x07050000
++#define SUNXI_PPU_BASE			0x07051000
 +#define SUNXI_R_UART_BASE		0x07080000
 +#define SUNXI_R_I2C_BASE		0x07081400
 +#define SUNXI_MSGBOX_BASE		0x07094000
@@ -409,8 +462,8 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +ARM_ARCH_MAJOR := 8
 +ARM_ARCH_MINOR := 2
 +
-+# There are 8 cores in 1 cluster
-+PLATFORM_MAX_CPUS_PER_CLUSTER := 8
++# There are eight cores
++SUNXI_CPU_COUNT := 8
 +
 +SUNXI_SETUP_REGULATORS := 0
 +
@@ -422,7 +475,7 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +include plat/allwinner/common/allwinner-common.mk
 +include plat/allwinner/common/allwinner-common-a55.mk
 +
-+# Put NOBITS memory in the first 64K of SRAM A2, overwriting U-Boot's SPL.
++# Put NOBITS memory in SRAM A1.
 +SEPARATE_NOBITS_REGION	:=	1
 --- /dev/null
 +++ b/plat/allwinner/sun55i_a523/sunxi_idle_states.c
@@ -440,16 +493,13 @@ Signed-off-by: Andre Przywara <andre.przywara@arm.com>
 +};
 --- /dev/null
 +++ b/plat/allwinner/sun55i_a523/sunxi_power.c
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,17 @@
 +/*
 + * Copyright (c) 2025, ARM Limited and Contributors. All rights reserved.
 + *
 + * SPDX-License-Identifier: BSD-3-Clause
 + */
 +
-+#include <platform_def.h>
-+#include <sunxi_mmap.h>
-+#include <sunxi_cpucfg.h>
 +#include <sunxi_private.h>
 +
 +int sunxi_pmic_setup(uint16_t socid, const void *fdt)

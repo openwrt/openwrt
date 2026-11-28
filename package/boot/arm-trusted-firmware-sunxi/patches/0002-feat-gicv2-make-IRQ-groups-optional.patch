@@ -1,12 +1,14 @@
-From 3dfc3c078fc5525f3a30332aeb685d055b736385 Mon Sep 17 00:00:00 2001
+From c662fe734e275eef84ddc8bb2d117b1615371e25 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Mon, 27 Oct 2025 20:18:59 +0100
-Subject: [PATCH 2/8] feat(gicv2): Make IRQ groups optional
+Subject: [PATCH] feat(gicv2): make IRQ groups optional
 
 Not all platforms define Group 0 interrupts. Make G0 and G1S groups
 optional so such platforms can use generic driver.
 
+Change-Id: I4320afcfb514f6aef0c4a1bcbec847772233cd34
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+(cherry picked from commit f20dcb11ff3311de2cda80b09909bb6f2c79ae18)
 ---
  drivers/arm/gic/v2/gicv2_base.c | 4 ++++
  1 file changed, 4 insertions(+)

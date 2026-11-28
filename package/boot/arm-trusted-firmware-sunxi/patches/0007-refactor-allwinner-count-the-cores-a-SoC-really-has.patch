@@ -1,0 +1,89 @@
+From 4161a0c660ec76791ada1fc0cc611cea9714ed13 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 2 Sep 2026 10:30:18 +0200
+Subject: [PATCH] refactor(allwinner): count the cores a SoC really has
+
+PLATFORM_MAX_CPUS_PER_CLUSTER was read two ways: as the width of the
+core field of an MPIDR, and as the number of cores that are actually
+there. The two parted company on the R329, which has two cores and was
+told it had four, so powering the other cores off walked over two that
+do not exist.
+
+Every Allwinner SoC supported here places its cores in a single affinity
+level, so only the second reading is ever needed. Name it for that, and
+give the R329 its real number.
+
+The value is turned into a define where it is defaulted, so a platform
+has to pick its own before including the common makefile; say so, since
+the mistake is silent.
+
+Change-Id: Ied27ac243df0e48fe2ab86f153a0868fcf4ec86e
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+(cherry picked from commit 84dea75338457df150853ef3bf9e7476207d518d)
+---
+ plat/allwinner/common/allwinner-common.mk    | 6 ++++++
+ plat/allwinner/common/include/platform_def.h | 4 +---
+ plat/allwinner/common/sunxi_cpu_ops_a53.c    | 2 +-
+ plat/allwinner/common/sunxi_topology.c       | 2 +-
+ plat/allwinner/sun50i_r329/platform.mk       | 3 +++
+ 5 files changed, 12 insertions(+), 5 deletions(-)
+
+--- a/plat/allwinner/common/allwinner-common.mk
++++ b/plat/allwinner/common/allwinner-common.mk
+@@ -99,3 +99,9 @@ SEPARATE_CODE_AND_RODATA	:=	1
+ 
+ # BL31 gets loaded alongside BL33 (U-Boot) by U-Boot's SPL
+ RESET_TO_BL31			:=	1
++
++# Most Allwinner SoCs have four cores, but not all. A platform that differs
++# says so before including this file: the value is baked into a define right
++# here, so a later assignment would never reach the code.
++SUNXI_CPU_COUNT			?=	4
++$(eval $(call add_define,SUNXI_CPU_COUNT))
+--- a/plat/allwinner/common/include/platform_def.h
++++ b/plat/allwinner/common/include/platform_def.h
+@@ -70,9 +70,7 @@
+ #define PLAT_PHY_ADDR_SPACE_SIZE	(1ULL << 32)
+ 
+ #define PLATFORM_CLUSTER_COUNT		U(1)
+-#define PLATFORM_CORE_COUNT		(PLATFORM_CLUSTER_COUNT * \
+-					 PLATFORM_MAX_CPUS_PER_CLUSTER)
+-#define PLATFORM_MAX_CPUS_PER_CLUSTER	U(4)
++#define PLATFORM_CORE_COUNT		SUNXI_CPU_COUNT
+ #define PLATFORM_STACK_SIZE		(0x1000 / PLATFORM_CORE_COUNT)
+ 
+ #ifndef SPD_none
+--- a/plat/allwinner/common/sunxi_cpu_ops_a53.c
++++ b/plat/allwinner/common/sunxi_cpu_ops_a53.c
+@@ -140,7 +140,7 @@ void sunxi_cpu_power_off_others(void)
+ 	unsigned int core;
+ 
+ 	for (cluster = 0; cluster < PLATFORM_CLUSTER_COUNT; ++cluster) {
+-		for (core = 0; core < PLATFORM_MAX_CPUS_PER_CLUSTER; ++core) {
++		for (core = 0; core < PLATFORM_CORE_COUNT; ++core) {
+ 			u_register_t mpidr = (cluster << MPIDR_AFF1_SHIFT) |
+ 					     (core    << MPIDR_AFF0_SHIFT) |
+ 					     BIT(31);
+--- a/plat/allwinner/common/sunxi_topology.c
++++ b/plat/allwinner/common/sunxi_topology.c
+@@ -15,7 +15,7 @@ static const unsigned char plat_power_do
+ 	/* One node for each cluster */
+ 	PLATFORM_CLUSTER_COUNT,
+ 	/* One set of CPUs per cluster */
+-	PLATFORM_MAX_CPUS_PER_CLUSTER,
++	PLATFORM_CORE_COUNT,
+ };
+ 
+ /*
+--- a/plat/allwinner/sun50i_r329/platform.mk
++++ b/plat/allwinner/sun50i_r329/platform.mk
+@@ -4,6 +4,9 @@
+ # SPDX-License-Identifier: BSD-3-Clause
+ #
+ 
++# The R329 pairs just two cores.
++SUNXI_CPU_COUNT		:=	2
++
+ # Without a management processor there is no SCPI support.
+ SUNXI_PSCI_USE_SCPI	:=	0
+ SUNXI_PSCI_USE_NATIVE	:=	1
