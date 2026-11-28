@@ -1141,10 +1141,12 @@ static bool edma_gro_fits(const struct edma_gro *g, const struct edma_tcp *t,
 	const struct edma_tcp *h = &g->t;
 	unsigned int optlen;
 
-	/* A forwarded frame list is the stack's own form, whose segments carry
-	 * the same flags (tcp_gro_receive()), as edma_tx_fraglist() expects
-	 * when it makes one TSO frame of it. A routed one goes only to the
-	 * switch driver's upload shaper, which cuts it with skb_segment_list()
+	/* A frame list without a link header of its own, forwarded or routed
+	 * into a download shaper, may reach edma_tx_fraglist() whole, which
+	 * makes one TSO frame of it from its head's header: its segments carry
+	 * the same flags, as the stack's own lists do (tcp_gro_receive()). One
+	 * with the uplink's link header goes only to the switch driver's
+	 * upload shaper, which cuts it with skb_segment_list()
 	 * (ppe_shaper_features_check()); that keeps each segment's own TCP
 	 * header, so its last segment may push.
 	 */
@@ -1546,6 +1548,8 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 	if (!ops)
 		return false;
 
+	g->gso.flist = false;
+
 	skb->dev = priv->netdev;
 	if (flow & EDMA_GRO_FWD) {
 		struct net_device *dev = ops->port_dev ?
@@ -1558,9 +1562,14 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 		return false;
 	} else {
 		/* A routed frame with a link header of its own keeps it, and
-		 * its checksum, in a frame list.
+		 * its checksum, in a frame list. So does one whose egress
+		 * may cut the aggregate in software: skb_segment_list() then
+		 * gives back the frames received, each of which returns its
+		 * buffer to the page pool once sent, where skb_segment() would
+		 * share the fragments' pages with the segments and so take
+		 * them out of the pool.
 		 */
-		flist = !!t->ph;
+		flist = t->ph || g->gso.flist;
 	}
 	if ((g->gso.features & need) != need || g->gso.max_segs < 2)
 		return false;
