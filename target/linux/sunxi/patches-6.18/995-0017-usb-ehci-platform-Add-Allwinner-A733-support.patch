@@ -1,0 +1,35 @@
+From 1d971e8c5bd1667ae2a07359a5ca58d43db1eea2 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Sun, 13 Dec 2026 12:31:21 +1100
+Subject: [PATCH] usb: ehci-platform: Add Allwinner A733 support
+
+The Allwinner A733 EHCI controllers require five clocks (USB subsystem
+AHB, companion OHCI AHB, EHCI AHB, companion OHCI 12 MHz, and MSI-Lite2
+MBUS DMA) and use the standalone allwinner,sun60i-a733-ehci compatible.
+
+Increase EHCI_MAX_CLKS from 4 to 5 and match allwinner,sun60i-a733-ehci.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/usb/host/ehci-platform.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/usb/host/ehci-platform.c
++++ b/drivers/usb/host/ehci-platform.c
+@@ -39,7 +39,7 @@
+ #include "ehci.h"
+ 
+ #define DRIVER_DESC "EHCI generic platform driver"
+-#define EHCI_MAX_CLKS 4
++#define EHCI_MAX_CLKS 5
+ #define hcd_to_ehci_priv(h) ((struct ehci_platform_priv *)hcd_to_ehci(h)->priv)
+ 
+ #define BCM_USB_FIFO_THRESHOLD	0x00800040
+@@ -481,6 +481,7 @@ static int __maybe_unused ehci_platform_
+ }
+ 
+ static const struct of_device_id vt8500_ehci_ids[] = {
++	{ .compatible = "allwinner,sun60i-a733-ehci", },
+ 	{ .compatible = "via,vt8500-ehci", },
+ 	{ .compatible = "wm,prizm-ehci", },
+ 	{ .compatible = "generic-ehci", },

@@ -1,0 +1,41 @@
+From 026b486afb9cb06b0d436e0a99b7b703ecbe452d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 17 Dec 2026 09:45:50 +0000
+Subject: [PATCH] mfd: axp20x: Register AXP318 SWOUTs ahead of the LDOs
+
+The regulator driver registers the AXP318 regulators in the order of
+this enum, which places SWOUT1 and SWOUT2 after all LDOs. An LDO group
+can be supplied from a switch, as BLDO is from SWOUT2 on the Orange Pi
+4 Pro, and the regulator core fails to register an always-on regulator
+whose supply does not exist yet. The whole regulator probe then fails,
+and as every retry registers in the same order, the PMIC regulators
+never appear. Move the switches next to the DCDCs, where the other AXP
+PMICs place their DC1SW, so they are registered before any LDO they
+can supply.
+
+Fixes: d0ba303a2bb4 ("regulator: axp20x: add support for the AXP318W")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ include/linux/mfd/axp20x.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/include/linux/mfd/axp20x.h
++++ b/include/linux/mfd/axp20x.h
+@@ -584,6 +584,8 @@ enum {
+ 	AXP318_DCDC7,
+ 	AXP318_DCDC8,
+ 	AXP318_DCDC9,
++	AXP318_SWOUT1,
++	AXP318_SWOUT2,
+ 	AXP318_ALDO1,
+ 	AXP318_ALDO2,
+ 	AXP318_ALDO3,
+@@ -612,8 +614,6 @@ enum {
+ 	AXP318_ELDO4,
+ 	AXP318_ELDO5,
+ 	AXP318_ELDO6,
+-	AXP318_SWOUT1,
+-	AXP318_SWOUT2,
+ 	AXP318_RTC_LDO,
+ 	AXP318_REG_ID_MAX,
+ };

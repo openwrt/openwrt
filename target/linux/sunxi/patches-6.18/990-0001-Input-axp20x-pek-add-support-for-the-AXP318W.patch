@@ -1,0 +1,50 @@
+From 6eee39b6091c234d9480d5ed2c93d4df85543329 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 06:31:33 +0000
+Subject: [PATCH] Input: axp20x-pek - add support for the AXP318W
+
+The power key of the AXP318W reports through the same pair of edge
+interrupts as the other PMICs of the family, while register 0x36,
+which backs the startup and shutdown time attributes, is the voltage
+control of DLDO3 on this chip. Add a platform id that carries no time
+tables, and show the two attributes only for variants that have them.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/input/misc/axp20x-pek.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+--- a/drivers/input/misc/axp20x-pek.c
++++ b/drivers/input/misc/axp20x-pek.c
+@@ -193,7 +193,20 @@ static struct attribute *axp20x_attrs[]
+ 	&dev_attr_shutdown.attr,
+ 	NULL,
+ };
+-ATTRIBUTE_GROUPS(axp20x);
++
++static umode_t axp20x_attr_is_visible(struct kobject *kobj,
++				      struct attribute *attr, int n)
++{
++	struct axp20x_pek *axp20x_pek = dev_get_drvdata(kobj_to_dev(kobj));
++
++	return axp20x_pek->info ? attr->mode : 0;
++}
++
++static const struct attribute_group axp20x_group = {
++	.attrs = axp20x_attrs,
++	.is_visible = axp20x_attr_is_visible,
++};
++__ATTRIBUTE_GROUPS(axp20x);
+ 
+ static irqreturn_t axp20x_pek_irq(int irq, void *pwr)
+ {
+@@ -393,6 +406,9 @@ static const struct platform_device_id a
+ 		.name = "axp221-pek",
+ 		.driver_data = (kernel_ulong_t)&axp221_info,
+ 	},
++	{
++		.name = "axp318-pek",
++	},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(platform, axp_pek_id_match);

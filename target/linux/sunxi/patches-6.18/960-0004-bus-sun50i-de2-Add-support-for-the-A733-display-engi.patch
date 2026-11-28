@@ -1,0 +1,100 @@
+From f9f9f74d9107464c8fbc2ec20a82f0066b19127e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:09:32 +0000
+Subject: [PATCH] bus: sun50i-de2: Add support for the A733 display engine
+
+The display engine of the A733 has no SRAM section. Its blocks share a
+reset, an AHB master gate and a memory bus gate, which have to be
+released and running before any child device touches its registers.
+Take them from the bus node for the A733 and claim the SRAM section for
+the other SoCs only.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/bus/sun50i-de2.c | 56 +++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 50 insertions(+), 6 deletions(-)
+
+--- a/drivers/bus/sun50i-de2.c
++++ b/drivers/bus/sun50i-de2.c
+@@ -5,19 +5,44 @@
+  * Copyright (C) 2018 Icenowy Zheng <icenowy@aosc.io>
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
++#include <linux/reset.h>
+ #include <linux/soc/sunxi/sunxi_sram.h>
+ 
++struct sun50i_de2_bus_quirks {
++	bool	has_sram;
++};
++
+ static int sun50i_de2_bus_probe(struct platform_device *pdev)
+ {
++	const struct sun50i_de2_bus_quirks *quirks;
+ 	struct device_node *np = pdev->dev.of_node;
++	struct reset_control *rstc;
++	struct clk_bulk_data *clks;
+ 	int ret;
+ 
+-	ret = sunxi_sram_claim(&pdev->dev);
+-	if (ret)
+-		return dev_err_probe(&pdev->dev, ret,
+-				     "Couldn't map SRAM to device\n");
++	quirks = device_get_match_data(&pdev->dev);
++
++	if (quirks->has_sram) {
++		ret = sunxi_sram_claim(&pdev->dev);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret,
++					     "Couldn't map SRAM to device\n");
++	} else {
++		rstc = devm_reset_control_get_exclusive_deasserted(&pdev->dev,
++								   NULL);
++		if (IS_ERR(rstc))
++			return dev_err_probe(&pdev->dev, PTR_ERR(rstc),
++					     "Couldn't get reset control\n");
++
++		ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &clks);
++		if (ret < 0)
++			return dev_err_probe(&pdev->dev, ret,
++					     "Couldn't get clocks\n");
++	}
+ 
+ 	of_platform_populate(np, NULL, NULL, &pdev->dev);
+ 
+@@ -26,11 +51,30 @@ static int sun50i_de2_bus_probe(struct p
+ 
+ static void sun50i_de2_bus_remove(struct platform_device *pdev)
+ {
+-	sunxi_sram_release(&pdev->dev);
++	const struct sun50i_de2_bus_quirks *quirks;
++
++	quirks = device_get_match_data(&pdev->dev);
++
++	if (quirks->has_sram)
++		sunxi_sram_release(&pdev->dev);
+ }
+ 
++static const struct sun50i_de2_bus_quirks sun50i_a64_de2_bus_quirks = {
++	.has_sram = true,
++};
++
++static const struct sun50i_de2_bus_quirks sun60i_a733_de_bus_quirks = {
++};
++
+ static const struct of_device_id sun50i_de2_bus_of_match[] = {
+-	{ .compatible = "allwinner,sun50i-a64-de2", },
++	{
++		.compatible = "allwinner,sun50i-a64-de2",
++		.data = &sun50i_a64_de2_bus_quirks,
++	},
++	{
++		.compatible = "allwinner,sun60i-a733-de352",
++		.data = &sun60i_a733_de_bus_quirks,
++	},
+ 	{ /* sentinel */ }
+ };
+ 

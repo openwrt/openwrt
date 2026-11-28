@@ -1,0 +1,250 @@
+From 044119f53aa7aea9e3a93afb5eb18c86aaa3e335 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 21:27:52 +0000
+Subject: [PATCH 05/12] phy: allwinner: sun60i-combophy: Add Combo PHY 0 for
+ USB 3.1
+
+Add the USB 3.1 mode of Combo PHY 0. The PMA register sequence is the
+one of the BSP driver bsp/drivers/phy/sunxi-cadence-combophy.c,
+combo0_usb_param_config(), for a connector of fixed orientation. The
+waits are those of combo0_usb_phy_reset() in the same file: 1 ms after
+asserting and after releasing the PHY reset (COMBOPHY0_RST_DELAY_US),
+and a poll for the PMA ready bit every 5 us for up to 5 ms
+(COMBOPHY0_READY_POLL_US, COMBOPHY0_READY_TIMEOUT_US).
+
+The whole bring-up runs in init: the DWC3 core resets itself between
+phy_init() and phy_power_on() and needs the PIPE clock of the PHY for
+that.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/phy/allwinner/phy-sun60i-combophy.c | 190 ++++++++++++++++++++
+ 1 file changed, 190 insertions(+)
+
+--- a/drivers/phy/allwinner/phy-sun60i-combophy.c
++++ b/drivers/phy/allwinner/phy-sun60i-combophy.c
+@@ -8,6 +8,7 @@
+ #include <linux/array_size.h>
+ #include <linux/bitops.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/io.h>
+ #include <linux/mfd/syscon.h>
+@@ -35,6 +36,28 @@
+ #define SERDES_COMB1_PIPE_REG		0x6c44
+ #define SERDES_COMB1_PIPE_PCIE_SEL	BIT(0)
+ 
++/* Combo PHY 0 top register offsets (within SerDes syscon) */
++#define COMBOPHY0_LINK_CTRL0_REG	0x1000
++#define COMBOPHY0_TYPEC_CONN_DIR	BIT(12)
++#define COMBOPHY0_DP_LINK_RST_N		BIT(8)
++#define COMBOPHY0_PIPE_LINK_RST_N	BIT(4)
++#define COMBOPHY0_RST_N			BIT(0)
++#define COMBOPHY0_LINK_CTRL1_REG	0x1004
++#define COMBOPHY0_REFCLK_SEL		(BIT(24) | BIT(20) | BIT(0))
++#define COMBOPHY0_LINK_CTRL2_REG	0x1008
++#define COMBOPHY0_IDDQ_EN		(BIT(1) | BIT(0))
++#define COMBOPHY0_LINK_CTRL3_REG	0x100c
++#define COMBOPHY0_XCVR_POWER_STATE_A0	BIT(4)
++#define COMBOPHY0_XCVR_POWER_STATE	GENMASK(9, 4)
++#define COMBOPHY0_XCVR_PLLCLK_EN	BIT(0)
++#define COMBOPHY0_LINK_STATUS_REG	0x1900
++#define COMBOPHY0_CMN_READY		BIT(0)
++#define SERDES_DP_TXDW_CONV_REG		0x6004
++#define SERDES_DP_TXDW_CONV_EN		(GENMASK(11, 4) | BIT(0))
++#define SERDES_USB3_PIPE_CLK_MAP_REG	0x6100
++#define SERDES_USB3_PIPE_RXD_MAP_REG	0x6104
++#define SERDES_USB3_PIPE_MAP		GENMASK(3, 0)
++
+ /* Combo PHY 1 top register offsets (within SerDes syscon) */
+ #define COMBOPHY_TOP_OFFSET		0x2000
+ #define COMBOPHY_LINK_RST_REG		(COMBOPHY_TOP_OFFSET + 0x0000)
+@@ -59,6 +82,10 @@
+ 
+ #define COMBOPHY_SERDES_CLK_RATE	100000000UL
+ #define COMBOPHY_PLL_LOCK_TIMEOUT_US	50000
++/* Waits of combo0_usb_phy_reset() in the BSP sunxi-cadence-combophy.c */
++#define COMBOPHY0_RST_DELAY_US		1000
++#define COMBOPHY0_READY_POLL_US		5
++#define COMBOPHY0_READY_TIMEOUT_US	5000
+ 
+ enum sun60i_combophy_clk_id {
+ 	CLK_ID_SERDES,
+@@ -306,6 +333,165 @@ static const struct phy_ops sun60i_combo
+ 	.owner		= THIS_MODULE,
+ };
+ 
++/*
++ * Combo PHY 0 USB 3.1 sequence of the Allwinner BSP for a connector of
++ * fixed orientation with spread spectrum clocking, taken from
++ * combo0_usb_param_config() in bsp/drivers/phy/sunxi-cadence-combophy.c.
++ * The order of the writes is the one of the BSP.
++ */
++static const struct phy_reg_val cphy0_usb3_regs[] = {
++	{ 0x00044, 0x001a }, { 0x00054, 0x0034 }, { 0x00058, 0x00da },
++	{ 0x00064, 0x0034 }, { 0x00068, 0x00da }, { 0x000c8, 0x0082 },
++	{ 0x000ca, 0x0082 }, { 0x000e8, 0x001a }, { 0x00208, 0x0020 },
++	{ 0x0020a, 0x0007 }, { 0x00218, 0x0020 }, { 0x0021a, 0x0007 },
++	{ 0x00228, 0x030c }, { 0x0022a, 0x0007 }, { 0x00248, 0x0007 },
++	{ 0x0024a, 0x0003 }, { 0x0024c, 0x000f }, { 0x00250, 0x0132 },
++	{ 0x10088, 0x001a }, { 0x10488, 0x001a }, { 0x10888, 0x001a },
++	{ 0x10c88, 0x001a }, { 0x1008a, 0x0082 }, { 0x1048a, 0x0082 },
++	{ 0x1088a, 0x0082 }, { 0x10c8a, 0x0082 }, { 0x10098, 0x001a },
++	{ 0x10498, 0x001a }, { 0x10898, 0x001a }, { 0x10c98, 0x001a },
++	{ 0x1009a, 0x0082 }, { 0x1049a, 0x0082 }, { 0x1089a, 0x0082 },
++	{ 0x10c9a, 0x0082 }, { 0x08246, 0x0a28 }, { 0x08646, 0x0a28 },
++	{ 0x08a46, 0x0a28 }, { 0x08e46, 0x0a28 }, { 0x00342, 0x8600 },
++	{ 0x00382, 0x0601 }, { 0x089ca, 0x0012 }, { 0x08dca, 0x0012 },
++	{ 0x081cc, 0x0000 }, { 0x085cc, 0x0000 }, { 0x081ce, 0x0001 },
++	{ 0x085ce, 0x0001 }, { 0x081ca, 0x0012 }, { 0x085ca, 0x0012 },
++	{ 0x081ca, 0x0041 }, { 0x085ca, 0x0041 }, { 0x089cc, 0x0001 },
++	{ 0x08dcc, 0x0001 }, { 0x089ce, 0x0000 }, { 0x08dce, 0x0000 },
++	{ 0x089ca, 0x0019 }, { 0x08dca, 0x0019 }, { 0x00128, 0x0004 },
++	{ 0x001a8, 0x0004 }, { 0x00348, 0x0509 }, { 0x00388, 0x0509 },
++	{ 0x0034a, 0x0f00 }, { 0x0038a, 0x0f00 }, { 0x0034c, 0x0f08 },
++	{ 0x0038c, 0x0f08 }, { 0x00120, 0x0180 }, { 0x001a0, 0x019f },
++	{ 0x00122, 0x9d8a }, { 0x001a2, 0x6276 }, { 0x00124, 0x0002 },
++	{ 0x001a4, 0x0002 }, { 0x00126, 0x0102 }, { 0x001a6, 0x0116 },
++	{ 0x00340, 0x0002 }, { 0x00380, 0x0002 }, { 0x00130, 0x0001 },
++	{ 0x001b0, 0x0001 }, { 0x00132, 0x045f }, { 0x001b2, 0x04c4 },
++	{ 0x00134, 0x006b }, { 0x001b4, 0x006a }, { 0x00136, 0x0004 },
++	{ 0x001b6, 0x0004 }, { 0x00108, 0x0104 }, { 0x00188, 0x0104 },
++	{ 0x0010a, 0x0005 }, { 0x0018a, 0x0005 }, { 0x0010c, 0x0337 },
++	{ 0x0018c, 0x0337 }, { 0x00110, 0x0335 }, { 0x00190, 0x0335 },
++	{ 0x00104, 0x0003 }, { 0x00184, 0x0003 }, { 0x00138, 0x00cf },
++	{ 0x001b8, 0x00cf }, { 0x0013c, 0x00ce }, { 0x001bc, 0x00ce },
++	{ 0x0013e, 0x0005 }, { 0x001be, 0x0005 }, { 0x18020, 0x5100 },
++	{ 0x18022, 0x0100 }, { 0x18022, 0x010f }, { 0x18030, 0x0a0a },
++	{ 0x18034, 0x1008 }, { 0x18036, 0x0010 }, { 0x00082, 0x8200 },
++	{ 0x0008e, 0x8200 }, { 0x08e00, 0x00ff }, { 0x08e02, 0x04af },
++	{ 0x08e04, 0x04ae }, { 0x08e06, 0x04ae }, { 0x10800, 0x091d },
++	{ 0x10802, 0x091d }, { 0x10804, 0x0900 }, { 0x10806, 0x0000 },
++	{ 0x08c80, 0x2a84 }, { 0x08c9a, 0x0011 }, { 0x10920, 0x000c },
++	{ 0x10a10, 0x0009 }, { 0x10a92, 0x0c02 }, { 0x10aee, 0x06f6 },
++	{ 0x10af0, 0x4606 }, { 0x089d6, 0x0006 }, { 0x10ae2, 0x0519 },
++	{ 0x10ae4, 0x0519 }, { 0x10bd0, 0x1002 }, { 0x10bca, 0x0b98 },
++	{ 0x10bc4, 0x0c01 }, { 0x10bc6, 0x0000 }, { 0x10bea, 0x0000 },
++	{ 0x10be8, 0x0311 }, { 0x10bfe, 0x0000 }, { 0x10ffe, 0x0000 },
++	{ 0x10900, 0x010a }, { 0x10904, 0x0003 }, { 0x08dd4, 0x00ff },
++	{ 0x089d4, 0x00ff }, { 0x08200, 0x02ff }, { 0x08202, 0x06af },
++	{ 0x08204, 0x06ae }, { 0x08206, 0x06ae }, { 0x10400, 0x0d1d },
++	{ 0x10402, 0x0d1d }, { 0x10404, 0x0d00 }, { 0x10406, 0x0500 },
++	{ 0x08080, 0x2a82 }, { 0x0809a, 0x0014 }, { 0x10520, 0x0013 },
++	{ 0x10610, 0x0000 }, { 0x10692, 0x0c02 }, { 0x106ee, 0x0330 },
++	{ 0x106f0, 0x0300 }, { 0x085d6, 0x0003 }, { 0x106e2, 0x0019 },
++	{ 0x106e4, 0x0019 }, { 0x107d0, 0x1004 }, { 0x107ca, 0x00f9 },
++	{ 0x107c4, 0x0c01 }, { 0x107c6, 0x0002 }, { 0x107ea, 0x0000 },
++	{ 0x107e8, 0x0031 }, { 0x107fe, 0x0001 }, { 0x103fe, 0x0002 },
++	{ 0x10500, 0x018c }, { 0x10504, 0x0003 }, { 0x081d4, 0x000f },
++	{ 0x085d4, 0x00f0 }, { 0x1c006, 0x0001 }, { 0x00206, 0x007f },
++	{ 0x00216, 0x007f },
++};
++
++static int sun60i_combophy0_exit(struct phy *phy)
++{
++	struct sun60i_combophy *combophy = phy_get_drvdata(phy);
++
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			  COMBOPHY0_DP_LINK_RST_N | COMBOPHY0_PIPE_LINK_RST_N |
++			  COMBOPHY0_RST_N);
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL3_REG,
++			  COMBOPHY0_XCVR_POWER_STATE |
++			  COMBOPHY0_XCVR_PLLCLK_EN);
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL1_REG,
++			  COMBOPHY0_REFCLK_SEL);
++	regmap_set_bits(combophy->serdes, SERDES_USB3_PIPE_CLK_MAP_REG,
++			SERDES_USB3_PIPE_MAP);
++	regmap_set_bits(combophy->serdes, SERDES_USB3_PIPE_RXD_MAP_REG,
++			SERDES_USB3_PIPE_MAP);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL2_REG,
++			COMBOPHY0_IDDQ_EN);
++	sun60i_combophy_disable(combophy);
++
++	return 0;
++}
++
++/* The controller needs the PIPE clock for its soft reset, ahead of power_on. */
++static int sun60i_combophy0_init(struct phy *phy)
++{
++	struct sun60i_combophy *combophy = phy_get_drvdata(phy);
++	u32 val;
++	int ret;
++	int i;
++
++	ret = sun60i_combophy_enable(combophy);
++	if (ret)
++		return ret;
++
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL2_REG,
++			  COMBOPHY0_IDDQ_EN);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL1_REG,
++			COMBOPHY0_REFCLK_SEL);
++	regmap_clear_bits(combophy->serdes, SERDES_USB3_PIPE_CLK_MAP_REG,
++			  SERDES_USB3_PIPE_MAP);
++	regmap_clear_bits(combophy->serdes, SERDES_USB3_PIPE_RXD_MAP_REG,
++			  SERDES_USB3_PIPE_MAP);
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			  COMBOPHY0_TYPEC_CONN_DIR);
++
++	for (i = 0; i < ARRAY_SIZE(cphy0_usb3_regs); i++)
++		writew(cphy0_usb3_regs[i].val,
++		       combophy->phy_base + cphy0_usb3_regs[i].off);
++
++	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			  COMBOPHY0_RST_N);
++	fsleep(COMBOPHY0_RST_DELAY_US);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			COMBOPHY0_RST_N);
++	regmap_set_bits(combophy->serdes, SERDES_DP_TXDW_CONV_REG,
++			SERDES_DP_TXDW_CONV_EN);
++	fsleep(COMBOPHY0_RST_DELAY_US);
++
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			COMBOPHY0_PIPE_LINK_RST_N);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL3_REG,
++			COMBOPHY0_XCVR_PLLCLK_EN);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL3_REG,
++			COMBOPHY0_XCVR_POWER_STATE_A0);
++	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
++			COMBOPHY0_DP_LINK_RST_N);
++
++	ret = regmap_read_poll_timeout(combophy->serdes,
++				       COMBOPHY0_LINK_STATUS_REG, val,
++				       val & COMBOPHY0_CMN_READY,
++				       COMBOPHY0_READY_POLL_US,
++				       COMBOPHY0_READY_TIMEOUT_US);
++	if (ret) {
++		dev_err(combophy->dev,
++			"Combo PHY 0 not ready (status=0x%08x)\n", val);
++		sun60i_combophy0_exit(phy);
++	}
++
++	return ret;
++}
++
++static const struct phy_ops sun60i_combophy0_ops = {
++	.init		= sun60i_combophy0_init,
++	.exit		= sun60i_combophy0_exit,
++	.owner		= THIS_MODULE,
++};
++
++static const struct sun60i_combophy_data sun60i_combophy0_data = {
++	.ops		= &sun60i_combophy0_ops,
++	.phy_type	= PHY_TYPE_USB3,
++};
++
+ static const struct sun60i_combophy_data sun60i_combophy1_data = {
+ 	.ops		= &sun60i_combophy_ops,
+ 	.phy_type	= PHY_TYPE_PCIE,
+@@ -383,6 +569,10 @@ static int sun60i_combophy_probe(struct
+ 
+ static const struct of_device_id sun60i_combophy_of_match[] = {
+ 	{
++		.compatible = "allwinner,sun60i-a733-combophy0",
++		.data = &sun60i_combophy0_data,
++	},
++	{
+ 		.compatible = "allwinner,sun60i-a733-combophy1",
+ 		.data = &sun60i_combophy1_data,
+ 	},

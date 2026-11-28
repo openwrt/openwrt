@@ -1,0 +1,29 @@
+From 5381f304e46079c758353aee89099ab2762babbf Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:37:03 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add R_I2C2 pins on port L
+
+PL10 and PL11 carry the third I2C bus of the low power domain as
+their function 3. Add a pin group for boards that use the bus there.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1058,6 +1058,13 @@
+ 				function = "r_i2c1";
+ 				allwinner,pinmux = <3>;
+ 			};
++
++			/omit-if-no-ref/
++			r_i2c2_pl_pins: r-i2c2-pl-pins {
++				pins = "PL10", "PL11";
++				function = "r_i2c2";
++				allwinner,pinmux = <3>;
++			};
+ 		};
+ 
+ 		pck600: power-controller@7060000 {

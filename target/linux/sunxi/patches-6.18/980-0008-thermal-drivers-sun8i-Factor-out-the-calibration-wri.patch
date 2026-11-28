@@ -1,0 +1,124 @@
+From b163df90c96735d1e9b3ac8e7c5a721861189ece Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:45:48 +0000
+Subject: [PATCH] thermal/drivers/sun8i: Factor out the calibration write
+
+The H6 and A523 calibration functions end with the same range check
+and register update for the per sensor calibration value. Move that
+part into a helper for further variants of this register layout to
+share.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/thermal/sun8i_thermal.c | 62 +++++++++++++--------------------
+ 1 file changed, 25 insertions(+), 37 deletions(-)
+
+--- a/drivers/thermal/sun8i_thermal.c
++++ b/drivers/thermal/sun8i_thermal.c
+@@ -241,10 +241,30 @@ static int sun8i_h3_ths_calibrate(struct
+ 	return 0;
+ }
+ 
++static void sun50i_h6_ths_calib_write(struct ths_device *tmdev, int id,
++				      int cdata)
++{
++	int offset = (id % 2) * 16;
++
++	if (cdata & ~TEMP_CALIB_MASK) {
++		/*
++		 * Calibration value more than 12-bit, but calibration
++		 * register is 12-bit. In this case, ths hardware can
++		 * still work without calibration, although the data
++		 * won't be so accurate.
++		 */
++		dev_warn(tmdev->dev, "sensor%d is not calibrated.\n", id);
++		return;
++	}
++
++	regmap_update_bits(tmdev->regmap,
++			   SUN50I_H6_THS_TEMP_CALIB + (id / 2 * 4),
++			   TEMP_CALIB_MASK << offset, cdata << offset);
++}
++
+ static int sun50i_h6_ths_calibrate(struct ths_device *tmdev,
+ 				   u16 *caldata, int callen)
+ {
+-	struct device *dev = tmdev->dev;
+ 	int i, ft_temp;
+ 
+ 	if (!caldata[0])
+@@ -274,7 +294,7 @@ static int sun50i_h6_ths_calibrate(struc
+ 	ft_temp = (caldata[0] & FT_TEMP_MASK) * 100;
+ 
+ 	for (i = 0; i < tmdev->chip->sensor_num; i++) {
+-		int sensor_reg, sensor_temp, cdata, offset;
++		int sensor_reg, sensor_temp, cdata;
+ 
+ 		if (i == 3)
+ 			sensor_reg = (caldata[1] >> 12)
+@@ -293,22 +313,7 @@ static int sun50i_h6_ths_calibrate(struc
+ 		 */
+ 		cdata = CALIBRATE_DEFAULT -
+ 			((sensor_temp - ft_temp) * 10 / tmdev->chip->scale);
+-		if (cdata & ~TEMP_CALIB_MASK) {
+-			/*
+-			 * Calibration value more than 12-bit, but calibration
+-			 * register is 12-bit. In this case, ths hardware can
+-			 * still work without calibration, although the data
+-			 * won't be so accurate.
+-			 */
+-			dev_warn(dev, "sensor%d is not calibrated.\n", i);
+-			continue;
+-		}
+-
+-		offset = (i % 2) * 16;
+-		regmap_update_bits(tmdev->regmap,
+-				   SUN50I_H6_THS_TEMP_CALIB + (i / 2 * 4),
+-				   TEMP_CALIB_MASK << offset,
+-				   cdata << offset);
++		sun50i_h6_ths_calib_write(tmdev, i, cdata);
+ 	}
+ 
+ 	return 0;
+@@ -338,7 +343,6 @@ static int sun50i_h6_ths_calibrate(struc
+ static int sun55i_a523_ths_calibrate(struct ths_device *tmdev,
+ 				     u16 *caldata, int callen)
+ {
+-	struct device *dev = tmdev->dev;
+ 	int i, ft_temp;
+ 
+ 	if (!caldata[0])
+@@ -347,7 +351,7 @@ static int sun55i_a523_ths_calibrate(str
+ 	ft_temp = (((caldata[2] << 8) | (caldata[1] >> 8)) & FT_TEMP_MASK) * 100;
+ 
+ 	for (i = 0; i < tmdev->chip->sensor_num; i++) {
+-		int sensor_reg, sensor_temp, cdata, offset;
++		int sensor_reg, sensor_temp, cdata;
+ 		/*
+ 		 * Chips ths0 and ths1 have common parameters for value
+ 		 * calibration. To separate them we can use the number of
+@@ -383,23 +387,7 @@ static int sun55i_a523_ths_calibrate(str
+ 		 */
+ 		cdata = CALIBRATE_DEFAULT -
+ 			((sensor_temp - ft_temp) / SUN55I_A523_SCALE_ABOVE);
+-
+-		if (cdata & ~TEMP_CALIB_MASK) {
+-			/*
+-			 * Calibration value more than 12-bit, but calibration
+-			 * register is 12-bit. In this case, ths hardware can
+-			 * still work without calibration, although the data
+-			 * won't be so accurate.
+-			 */
+-			dev_warn(dev, "sensor%d is not calibrated.\n", i);
+-			continue;
+-		}
+-
+-		offset = (i % 2) * 16;
+-		regmap_update_bits(tmdev->regmap,
+-				   SUN50I_H6_THS_TEMP_CALIB + (i / 2 * 4),
+-				   TEMP_CALIB_MASK << offset,
+-				   cdata << offset);
++		sun50i_h6_ths_calib_write(tmdev, i, cdata);
+ 	}
+ 
+ 	return 0;

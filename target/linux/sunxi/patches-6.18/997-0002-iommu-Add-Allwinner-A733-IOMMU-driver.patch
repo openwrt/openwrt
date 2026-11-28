@@ -1,0 +1,1009 @@
+From cdb982d0ba7cb7473efa059ee63e583864907df7 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 20:39:46 +0000
+Subject: [PATCH 2/5] iommu: Add Allwinner A733 IOMMU driver
+
+The A733 routes its display engine, video codecs and camera interface
+through two instances of a new IOMMU. Each instance translates 34 bit
+I/O virtual addresses for up to six master ports through one two-level
+page table with 4 MiB directory entries and 4 KiB pages.
+
+All masters of an instance share one IOMMU group, and ports left out of
+the active domain stay in bypass. A CPU access to the registers of a
+port stalls the bus unless the power domain of its master is on and the
+memory bus gate of that master is open. A genpd notifier tracks the
+domains and programs a port whenever its domain comes up. Every access
+to a port opens its gate just for that access, since a gate held while
+the domain is on would keep the memory bus of a master without a power
+domain, such as USB, clocked for good. The reset stays deasserted, as
+the boot loader leaves it, and the clocks of the IOMMU itself run only
+while a paging domain is attached. System suspend stops the IOMMU and
+resume programs it again from the attached domain.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/iommu/Kconfig        |   8 +
+ drivers/iommu/Makefile       |   1 +
+ drivers/iommu/sun60i-iommu.c | 949 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 958 insertions(+)
+ create mode 100644 drivers/iommu/sun60i-iommu.c
+
+--- a/drivers/iommu/Kconfig
++++ b/drivers/iommu/Kconfig
+@@ -255,6 +255,14 @@ config SUN55I_IOMMU
+ 	help
+ 	  Support for the IOMMU introduced in the Allwinner A523 SoCs.
+ 
++config SUN60I_IOMMU
++	bool "Allwinner A733 IOMMU Support"
++	depends on HAS_DMA
++	depends on (ARCH_SUNXI && ARM64) || (COMPILE_TEST && 64BIT)
++	select IOMMU_API
++	help
++	  Support for the IOMMU introduced in the Allwinner A733 SoCs.
++
+ config TEGRA_IOMMU_SMMU
+ 	bool "NVIDIA Tegra SMMU Support"
+ 	depends on ARCH_TEGRA
+--- a/drivers/iommu/Makefile
++++ b/drivers/iommu/Makefile
+@@ -24,6 +24,7 @@ obj-$(CONFIG_OMAP_IOMMU) += omap-iommu.o
+ obj-$(CONFIG_OMAP_IOMMU_DEBUG) += omap-iommu-debug.o
+ obj-$(CONFIG_ROCKCHIP_IOMMU) += rockchip-iommu.o
+ obj-$(CONFIG_SUN50I_IOMMU) += sun50i-iommu.o
++obj-$(CONFIG_SUN60I_IOMMU) += sun60i-iommu.o
+ obj-$(CONFIG_TEGRA_IOMMU_SMMU) += tegra-smmu.o
+ obj-$(CONFIG_EXYNOS_IOMMU) += exynos-iommu.o
+ obj-$(CONFIG_FSL_PAMU) += fsl_pamu.o fsl_pamu_domain.o
+--- /dev/null
++++ b/drivers/iommu/sun60i-iommu.c
+@@ -0,0 +1,949 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A733 IOMMU driver
++ *
++ * Each instance translates for up to six masters ("ports") through one
++ * two-level page table: a 16 KiB directory of 4096 entries, each covering
++ * 4 MiB through a 4 KiB table of 1024 entries. I/O virtual and physical
++ * addresses are 34 bits wide.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/err.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iommu.h>
++#include <linux/module.h>
++#include <linux/notifier.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_domain.h>
++#include <linux/pm_runtime.h>
++#include <linux/reset.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++
++#include "iommu-pages.h"
++
++#define IOMMU_RESET_REG			0x010
++#define IOMMU_RESET_RELEASE_ALL			0xffffffff
++#define IOMMU_ENABLE_REG		0x014
++#define IOMMU_ENABLE_ENABLE			BIT(0)
++#define IOMMU_TTB_REG			0x020
++#define IOMMU_TTB_SHIFT				14
++#define IOMMU_TLB_FLUSH_REG		0x030
++#define IOMMU_TLB_FLUSH_ALL			GENMASK(1, 0)
++#define IOMMU_TLB_IVLD_MODE_REG		0x040
++#define IOMMU_TLB_IVLD_START_REG	0x044
++#define IOMMU_TLB_IVLD_END_REG		0x048
++#define IOMMU_TLB_IVLD_ENABLE_REG	0x054
++#define IOMMU_PC_IVLD_MODE_REG		0x060
++#define IOMMU_PC_IVLD_START_REG		0x068
++#define IOMMU_PC_IVLD_ENABLE_REG	0x06c
++#define IOMMU_PC_IVLD_END_REG		0x070
++#define IOMMU_IVLD_MODE_RANGE			BIT(0)
++#define IOMMU_IVLD_ENABLE_ENABLE		BIT(0)
++#define IOMMU_INT_ENABLE_REG		0x080
++#define IOMMU_INT_CLR_REG		0x084
++#define IOMMU_INT_L1PG				BIT(0)
++#define IOMMU_INT_L2PG				BIT(1)
++#define IOMMU_INT_STA_REG		0x088
++#define IOMMU_INT_STA_PORT_MASK			GENMASK(5, 0)
++#define IOMMU_INT_STA_L1PG			BIT(16)
++#define IOMMU_INT_STA_L2PG			BIT(17)
++#define IOMMU_INT_ERR_ADDR_L1_REG	0x08c
++#define IOMMU_INT_ERR_ADDR_L2_REG	0x094
++#define IOMMU_L1PG_INT_REG		0x0b0
++#define IOMMU_L2PG_INT_REG		0x0b4
++#define IOMMU_PG_INT_PREFETCH			BIT(31)
++
++#define IOMMU_PORT_REG(port, reg)	(0x400 + (port) * 0x200 + (reg))
++#define IOMMU_PORT_BYPASS_REG		0x004
++#define IOMMU_PORT_TLB_FLUSH_REG	0x018
++#define IOMMU_PORT_INT_ENABLE_REG	0x030
++#define IOMMU_PORT_INT_CLR_REG		0x034
++#define IOMMU_PORT_INT_ERR_ADDR_REG	0x03c
++
++#define IOMMU_NUM_PORTS			6
++
++#define SUN60I_IOVA_BITS		34
++#define SUN60I_IOVA_DTE_MASK		GENMASK_ULL(33, 22)
++#define SUN60I_IOVA_PTE_MASK		GENMASK_ULL(21, 12)
++#define SUN60I_IOVA_PAGE_MASK		GENMASK_ULL(11, 0)
++
++#define NUM_DT_ENTRIES			4096
++#define DT_SIZE				(NUM_DT_ENTRIES * sizeof(u32))
++#define NUM_PT_ENTRIES			1024
++#define PT_SIZE				(NUM_PT_ENTRIES * sizeof(u32))
++
++#define SUN60I_ENTRY_ADDR_LOW		GENMASK(31, 12)
++#define SUN60I_ENTRY_ADDR_HIGH		GENMASK(9, 8)
++#define SUN60I_DTE_ATTRS		GENMASK(1, 0)
++#define SUN60I_DTE_VALID		1
++#define SUN60I_PTE_WRITABLE		BIT(3)
++#define SUN60I_PTE_READABLE		BIT(2)
++#define SUN60I_PTE_VALID		BIT(1)
++
++/*
++ * DRAM starts at 1 GiB. Entries naming the first gigabyte address the
++ * memory at 16 GiB and above, so that 16 GiB of DRAM are covered.
++ */
++#define SUN60I_PHYS_BASE		SZ_1G
++#define SUN60I_PHYS_WRAP		BIT_ULL(34)
++
++struct sun60i_iommu;
++
++static const char * const sun60i_iommu_clk_names[] = {
++	"ahb", "apb", "mbus-sys", "mbus",
++};
++
++struct sun60i_iommu_port {
++	struct notifier_block nb;
++	struct sun60i_iommu *iommu;
++	struct device *pd_dev;
++	struct clk *gate;
++	bool powered;
++	bool translate;
++};
++
++struct sun60i_iommu {
++	struct iommu_device iommu;
++
++	/* Protects the registers, the domain pointer and the port state */
++	spinlock_t lock;
++
++	struct device *dev;
++	void __iomem *base;
++	struct clk_bulk_data clks[ARRAY_SIZE(sun60i_iommu_clk_names)];
++
++	struct iommu_group *group;
++	struct iommu_domain *domain;
++	bool enabled;
++	struct sun60i_iommu_port ports[IOMMU_NUM_PORTS];
++};
++
++struct sun60i_iommu_domain {
++	struct iommu_domain domain;
++	struct sun60i_iommu *iommu;
++	u32 *dt;
++};
++
++static struct sun60i_iommu_domain *to_sun60i_domain(struct iommu_domain *domain)
++{
++	return container_of(domain, struct sun60i_iommu_domain, domain);
++}
++
++static u32 sun60i_mk_entry(u64 phys)
++{
++	if (phys >= SUN60I_PHYS_WRAP)
++		phys -= SUN60I_PHYS_WRAP;
++
++	return (lower_32_bits(phys) & SUN60I_ENTRY_ADDR_LOW) |
++	       FIELD_PREP(SUN60I_ENTRY_ADDR_HIGH, upper_32_bits(phys));
++}
++
++static u64 sun60i_entry_get_address(u32 entry)
++{
++	u64 phys;
++
++	phys = (u64)FIELD_GET(SUN60I_ENTRY_ADDR_HIGH, entry) << 32 |
++	       (entry & SUN60I_ENTRY_ADDR_LOW);
++	if (phys < SUN60I_PHYS_BASE)
++		phys += SUN60I_PHYS_WRAP;
++
++	return phys;
++}
++
++static bool sun60i_dte_is_valid(u32 dte)
++{
++	return (dte & SUN60I_DTE_ATTRS) == SUN60I_DTE_VALID;
++}
++
++static u32 *sun60i_dte_get_page_table(u32 dte)
++{
++	return phys_to_virt(sun60i_entry_get_address(dte));
++}
++
++static u32 sun60i_mk_pte(u64 phys, int prot)
++{
++	u32 pte = sun60i_mk_entry(phys) | SUN60I_PTE_VALID;
++
++	if (prot & IOMMU_READ)
++		pte |= SUN60I_PTE_READABLE;
++	if (prot & IOMMU_WRITE)
++		pte |= SUN60I_PTE_WRITABLE;
++
++	return pte;
++}
++
++static void *sun60i_iommu_table_alloc(struct sun60i_iommu *iommu, size_t size,
++				      gfp_t gfp)
++{
++	dma_addr_t dma;
++	void *table;
++
++	table = iommu_alloc_pages_sz(gfp | GFP_DMA32, size);
++	if (!table)
++		return NULL;
++
++	dma = dma_map_single(iommu->dev, table, size, DMA_TO_DEVICE);
++	if (dma_mapping_error(iommu->dev, dma)) {
++		iommu_free_pages(table);
++		return NULL;
++	}
++
++	return table;
++}
++
++static void sun60i_iommu_table_free(struct sun60i_iommu *iommu, void *table,
++				    size_t size)
++{
++	dma_unmap_single(iommu->dev, virt_to_phys(table), size, DMA_TO_DEVICE);
++	iommu_free_pages(table);
++}
++
++static void sun60i_iommu_table_sync(struct sun60i_iommu *iommu, u32 *entry,
++				    unsigned int count)
++{
++	dma_sync_single_for_device(iommu->dev, virt_to_phys(entry),
++				   count * sizeof(*entry), DMA_TO_DEVICE);
++}
++
++static bool sun60i_iommu_is_enabled(struct sun60i_iommu *iommu)
++{
++	return iommu->enabled;
++}
++
++static void __iomem *sun60i_iommu_port_reg(struct sun60i_iommu_port *port,
++					   unsigned int reg)
++{
++	struct sun60i_iommu *iommu = port->iommu;
++
++	return iommu->base + IOMMU_PORT_REG(port - iommu->ports, reg);
++}
++
++static bool sun60i_iommu_port_get(struct sun60i_iommu_port *port)
++{
++	if (!port->powered || !port->gate)
++		return false;
++
++	return !clk_enable(port->gate);
++}
++
++static void sun60i_iommu_port_put(struct sun60i_iommu_port *port)
++{
++	/* Complete the posted port writes before the gate closes. */
++	readl(sun60i_iommu_port_reg(port, IOMMU_PORT_BYPASS_REG));
++	clk_disable(port->gate);
++}
++
++static void sun60i_iommu_port_setup(struct sun60i_iommu_port *port)
++{
++	if (!sun60i_iommu_port_get(port))
++		return;
++
++	writel(!port->translate,
++	       sun60i_iommu_port_reg(port, IOMMU_PORT_BYPASS_REG));
++	writel(1, sun60i_iommu_port_reg(port, IOMMU_PORT_INT_ENABLE_REG));
++
++	sun60i_iommu_port_put(port);
++}
++
++static int sun60i_iommu_port_notify(struct notifier_block *nb,
++				    unsigned long action, void *data)
++{
++	struct sun60i_iommu_port *port;
++	struct sun60i_iommu *iommu;
++	unsigned long flags;
++
++	port = container_of(nb, struct sun60i_iommu_port, nb);
++	iommu = port->iommu;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	if (action == GENPD_NOTIFY_ON) {
++		port->powered = true;
++		if (sun60i_iommu_is_enabled(iommu))
++			sun60i_iommu_port_setup(port);
++	} else if (action == GENPD_NOTIFY_PRE_OFF) {
++		port->powered = false;
++	}
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	return NOTIFY_OK;
++}
++
++static void sun60i_iommu_request(struct sun60i_iommu *iommu, unsigned int reg,
++				 u32 val)
++{
++	writel(val, iommu->base + reg);
++	/* Only some of the request bits clear by themselves. */
++	if (readl(iommu->base + reg))
++		writel(0, iommu->base + reg);
++}
++
++static void sun60i_iommu_flush_all_tlb(struct sun60i_iommu *iommu)
++{
++	struct sun60i_iommu_port *port;
++	unsigned int i;
++
++	assert_spin_locked(&iommu->lock);
++
++	for (i = 0; i < IOMMU_NUM_PORTS; i++) {
++		port = &iommu->ports[i];
++		if (!sun60i_iommu_port_get(port))
++			continue;
++
++		writel(1, sun60i_iommu_port_reg(port, IOMMU_PORT_TLB_FLUSH_REG));
++		sun60i_iommu_port_put(port);
++	}
++	sun60i_iommu_request(iommu, IOMMU_TLB_FLUSH_REG, IOMMU_TLB_FLUSH_ALL);
++}
++
++static void sun60i_iommu_zap_range(struct sun60i_iommu *iommu,
++				   unsigned long start, unsigned long last)
++{
++	assert_spin_locked(&iommu->lock);
++
++	writel(start >> 12, iommu->base + IOMMU_TLB_IVLD_START_REG);
++	writel(last >> 12, iommu->base + IOMMU_TLB_IVLD_END_REG);
++	sun60i_iommu_request(iommu, IOMMU_TLB_IVLD_ENABLE_REG,
++			     IOMMU_IVLD_ENABLE_ENABLE);
++
++	writel(start >> 22, iommu->base + IOMMU_PC_IVLD_START_REG);
++	writel(last >> 22, iommu->base + IOMMU_PC_IVLD_END_REG);
++	sun60i_iommu_request(iommu, IOMMU_PC_IVLD_ENABLE_REG,
++			     IOMMU_IVLD_ENABLE_ENABLE);
++}
++
++static void sun60i_iommu_flush_iotlb_all(struct iommu_domain *domain)
++{
++	struct sun60i_iommu *iommu = to_sun60i_domain(domain)->iommu;
++	unsigned long flags;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	if (iommu->enabled && iommu->domain == domain)
++		sun60i_iommu_flush_all_tlb(iommu);
++	spin_unlock_irqrestore(&iommu->lock, flags);
++}
++
++static void sun60i_iommu_sync_range(struct iommu_domain *domain,
++				    unsigned long start, unsigned long last)
++{
++	struct sun60i_iommu *iommu = to_sun60i_domain(domain)->iommu;
++	unsigned long flags;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	if (iommu->enabled && iommu->domain == domain)
++		sun60i_iommu_zap_range(iommu, start, last);
++	spin_unlock_irqrestore(&iommu->lock, flags);
++}
++
++static int sun60i_iommu_iotlb_sync_map(struct iommu_domain *domain,
++				       unsigned long iova, size_t size)
++{
++	sun60i_iommu_sync_range(domain, iova, iova + size - 1);
++
++	return 0;
++}
++
++static void sun60i_iommu_iotlb_sync(struct iommu_domain *domain,
++				    struct iommu_iotlb_gather *gather)
++{
++	if (gather->start <= gather->end)
++		sun60i_iommu_sync_range(domain, gather->start, gather->end);
++}
++
++static int sun60i_iommu_enable(struct sun60i_iommu *iommu,
++			       struct sun60i_iommu_domain *sun60i_domain)
++{
++	unsigned long flags;
++	unsigned int i;
++	int ret;
++
++	if (!sun60i_iommu_is_enabled(iommu)) {
++		ret = clk_bulk_prepare_enable(ARRAY_SIZE(iommu->clks),
++					      iommu->clks);
++		if (ret)
++			return ret;
++	}
++
++	spin_lock_irqsave(&iommu->lock, flags);
++
++	iommu->domain = &sun60i_domain->domain;
++	iommu->enabled = true;
++
++	writel(virt_to_phys(sun60i_domain->dt) >> IOMMU_TTB_SHIFT,
++	       iommu->base + IOMMU_TTB_REG);
++	writel(IOMMU_IVLD_MODE_RANGE, iommu->base + IOMMU_TLB_IVLD_MODE_REG);
++	writel(IOMMU_IVLD_MODE_RANGE, iommu->base + IOMMU_PC_IVLD_MODE_REG);
++	writel(IOMMU_INT_L1PG | IOMMU_INT_L2PG,
++	       iommu->base + IOMMU_INT_ENABLE_REG);
++
++	for (i = 0; i < IOMMU_NUM_PORTS; i++)
++		sun60i_iommu_port_setup(&iommu->ports[i]);
++
++	sun60i_iommu_flush_all_tlb(iommu);
++	writel(IOMMU_ENABLE_ENABLE, iommu->base + IOMMU_ENABLE_REG);
++
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	return 0;
++}
++
++static void sun60i_iommu_disable(struct sun60i_iommu *iommu)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++
++	writel(0, iommu->base + IOMMU_ENABLE_REG);
++	writel(0, iommu->base + IOMMU_INT_ENABLE_REG);
++	writel(0, iommu->base + IOMMU_TTB_REG);
++	iommu->enabled = false;
++
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	clk_bulk_disable_unprepare(ARRAY_SIZE(iommu->clks), iommu->clks);
++}
++
++static u32 *sun60i_dte_get_or_alloc_page_table(struct sun60i_iommu_domain *sun60i_domain,
++					       unsigned long iova, gfp_t gfp)
++{
++	struct sun60i_iommu *iommu = sun60i_domain->iommu;
++	u32 *page_table;
++	u32 *dte_addr;
++	u32 old_dte;
++	u32 dte;
++
++	dte_addr = &sun60i_domain->dt[FIELD_GET(SUN60I_IOVA_DTE_MASK, iova)];
++	dte = READ_ONCE(*dte_addr);
++	if (sun60i_dte_is_valid(dte))
++		return sun60i_dte_get_page_table(dte);
++
++	page_table = sun60i_iommu_table_alloc(iommu, PT_SIZE, gfp);
++	if (!page_table)
++		return ERR_PTR(-ENOMEM);
++
++	dte = sun60i_mk_entry(virt_to_phys(page_table)) | SUN60I_DTE_VALID;
++	old_dte = cmpxchg(dte_addr, 0, dte);
++	if (old_dte) {
++		sun60i_iommu_table_free(iommu, page_table, PT_SIZE);
++		return sun60i_dte_get_page_table(old_dte);
++	}
++
++	sun60i_iommu_table_sync(iommu, dte_addr, 1);
++
++	return page_table;
++}
++
++static int sun60i_iommu_map(struct iommu_domain *domain, unsigned long iova,
++			    phys_addr_t paddr, size_t size, size_t count,
++			    int prot, gfp_t gfp, size_t *mapped)
++{
++	struct sun60i_iommu_domain *sun60i_domain = to_sun60i_domain(domain);
++	struct sun60i_iommu *iommu = sun60i_domain->iommu;
++	u32 *page_table, *pte_addr;
++	unsigned int index, i;
++	u64 phys = paddr;
++
++	index = FIELD_GET(SUN60I_IOVA_PTE_MASK, iova);
++	count = min(count, NUM_PT_ENTRIES - index);
++
++	if (phys < SUN60I_PHYS_BASE ||
++	    phys + count * size > SUN60I_PHYS_WRAP + SUN60I_PHYS_BASE)
++		return -ERANGE;
++
++	page_table = sun60i_dte_get_or_alloc_page_table(sun60i_domain, iova, gfp);
++	if (IS_ERR(page_table))
++		return PTR_ERR(page_table);
++
++	pte_addr = &page_table[index];
++	for (i = 0; i < count; i++) {
++		if (pte_addr[i] & SUN60I_PTE_VALID)
++			break;
++		pte_addr[i] = sun60i_mk_pte(phys + i * size, prot);
++	}
++	sun60i_iommu_table_sync(iommu, pte_addr, i);
++	*mapped = i * size;
++
++	return i < count ? -EBUSY : 0;
++}
++
++static size_t sun60i_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
++				 size_t size, size_t count,
++				 struct iommu_iotlb_gather *gather)
++{
++	struct sun60i_iommu_domain *sun60i_domain = to_sun60i_domain(domain);
++	struct sun60i_iommu *iommu = sun60i_domain->iommu;
++	unsigned int index, i;
++	u32 *pte_addr;
++	u32 dte;
++
++	dte = sun60i_domain->dt[FIELD_GET(SUN60I_IOVA_DTE_MASK, iova)];
++	if (!sun60i_dte_is_valid(dte))
++		return 0;
++
++	index = FIELD_GET(SUN60I_IOVA_PTE_MASK, iova);
++	count = min(count, NUM_PT_ENTRIES - index);
++
++	pte_addr = sun60i_dte_get_page_table(dte) + index;
++	for (i = 0; i < count; i++) {
++		if (!(pte_addr[i] & SUN60I_PTE_VALID))
++			break;
++		pte_addr[i] = 0;
++	}
++	if (!i)
++		return 0;
++
++	sun60i_iommu_table_sync(iommu, pte_addr, i);
++	iommu_iotlb_gather_add_range(gather, iova, i * size);
++
++	return i * size;
++}
++
++static phys_addr_t sun60i_iommu_iova_to_phys(struct iommu_domain *domain,
++					     dma_addr_t iova)
++{
++	struct sun60i_iommu_domain *sun60i_domain = to_sun60i_domain(domain);
++	u32 dte, pte;
++
++	dte = sun60i_domain->dt[FIELD_GET(SUN60I_IOVA_DTE_MASK, iova)];
++	if (!sun60i_dte_is_valid(dte))
++		return 0;
++
++	pte = sun60i_dte_get_page_table(dte)[FIELD_GET(SUN60I_IOVA_PTE_MASK, iova)];
++	if (!(pte & SUN60I_PTE_VALID))
++		return 0;
++
++	return sun60i_entry_get_address(pte) +
++	       FIELD_GET(SUN60I_IOVA_PAGE_MASK, iova);
++}
++
++static struct iommu_domain *sun60i_iommu_domain_alloc_paging(struct device *dev)
++{
++	struct sun60i_iommu *iommu = dev_iommu_priv_get(dev);
++	struct sun60i_iommu_domain *sun60i_domain;
++
++	sun60i_domain = kzalloc(sizeof(*sun60i_domain), GFP_KERNEL);
++	if (!sun60i_domain)
++		return NULL;
++
++	sun60i_domain->dt = sun60i_iommu_table_alloc(iommu, DT_SIZE, GFP_KERNEL);
++	if (!sun60i_domain->dt) {
++		kfree(sun60i_domain);
++		return NULL;
++	}
++
++	sun60i_domain->iommu = iommu;
++	sun60i_domain->domain.pgsize_bitmap = SZ_4K;
++	sun60i_domain->domain.geometry.aperture_start = 0;
++	sun60i_domain->domain.geometry.aperture_end = DMA_BIT_MASK(SUN60I_IOVA_BITS);
++	sun60i_domain->domain.geometry.force_aperture = true;
++
++	return &sun60i_domain->domain;
++}
++
++static void sun60i_iommu_domain_free(struct iommu_domain *domain)
++{
++	struct sun60i_iommu_domain *sun60i_domain = to_sun60i_domain(domain);
++	struct sun60i_iommu *iommu = sun60i_domain->iommu;
++	unsigned int i;
++	u32 dte;
++
++	for (i = 0; i < NUM_DT_ENTRIES; i++) {
++		dte = sun60i_domain->dt[i];
++		if (sun60i_dte_is_valid(dte))
++			sun60i_iommu_table_free(iommu,
++						sun60i_dte_get_page_table(dte),
++						PT_SIZE);
++	}
++
++	sun60i_iommu_table_free(iommu, sun60i_domain->dt, DT_SIZE);
++	kfree(sun60i_domain);
++}
++
++static bool sun60i_iommu_set_translate(struct sun60i_iommu *iommu,
++				       struct device *dev, bool translate)
++{
++	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
++	struct sun60i_iommu_port *port;
++	unsigned long flags;
++	bool busy = false;
++	unsigned int i;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	for (i = 0; i < fwspec->num_ids; i++) {
++		port = &iommu->ports[fwspec->ids[i]];
++		port->translate = translate;
++		if (sun60i_iommu_is_enabled(iommu))
++			sun60i_iommu_port_setup(port);
++	}
++	for (i = 0; i < IOMMU_NUM_PORTS; i++)
++		busy |= iommu->ports[i].translate;
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	return busy;
++}
++
++static int sun60i_iommu_identity_attach(struct iommu_domain *identity_domain,
++					struct device *dev,
++					struct iommu_domain *old)
++{
++	struct sun60i_iommu *iommu = dev_iommu_priv_get(dev);
++	unsigned long flags;
++
++	if (sun60i_iommu_set_translate(iommu, dev, false))
++		return 0;
++
++	if (sun60i_iommu_is_enabled(iommu))
++		sun60i_iommu_disable(iommu);
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	iommu->domain = identity_domain;
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	return 0;
++}
++
++static struct iommu_domain_ops sun60i_iommu_identity_ops = {
++	.attach_dev = sun60i_iommu_identity_attach,
++};
++
++static struct iommu_domain sun60i_iommu_identity_domain = {
++	.type = IOMMU_DOMAIN_IDENTITY,
++	.ops = &sun60i_iommu_identity_ops,
++};
++
++static int sun60i_iommu_attach_device(struct iommu_domain *domain,
++				      struct device *dev,
++				      struct iommu_domain *old)
++{
++	struct sun60i_iommu_domain *sun60i_domain = to_sun60i_domain(domain);
++	struct sun60i_iommu *iommu = dev_iommu_priv_get(dev);
++	int ret;
++
++	if (sun60i_domain->iommu != iommu)
++		return -EINVAL;
++
++	if (iommu->domain != domain) {
++		ret = sun60i_iommu_enable(iommu, sun60i_domain);
++		if (ret)
++			return ret;
++	}
++
++	sun60i_iommu_set_translate(iommu, dev, true);
++
++	return 0;
++}
++
++static struct iommu_device *sun60i_iommu_probe_device(struct device *dev)
++{
++	struct sun60i_iommu *iommu = dev_iommu_priv_get(dev);
++
++	if (!iommu)
++		return ERR_PTR(-ENODEV);
++
++	return &iommu->iommu;
++}
++
++static struct iommu_group *sun60i_iommu_device_group(struct device *dev)
++{
++	struct sun60i_iommu *iommu = dev_iommu_priv_get(dev);
++
++	return iommu_group_ref_get(iommu->group);
++}
++
++static int sun60i_iommu_of_xlate(struct device *dev,
++				 const struct of_phandle_args *args)
++{
++	struct platform_device *iommu_pdev = of_find_device_by_node(args->np);
++	struct sun60i_iommu *iommu = platform_get_drvdata(iommu_pdev);
++	u32 id = args->args[0];
++
++	put_device(&iommu_pdev->dev);
++
++	if (id >= IOMMU_NUM_PORTS || !iommu->ports[id].gate)
++		return -EINVAL;
++
++	if (dev_iommu_priv_get(dev) && dev_iommu_priv_get(dev) != iommu)
++		return -EINVAL;
++
++	dev_iommu_priv_set(dev, iommu);
++
++	return iommu_fwspec_add_ids(dev, &id, 1);
++}
++
++static const struct iommu_ops sun60i_iommu_ops = {
++	.identity_domain = &sun60i_iommu_identity_domain,
++	.device_group	= sun60i_iommu_device_group,
++	.domain_alloc_paging = sun60i_iommu_domain_alloc_paging,
++	.of_xlate	= sun60i_iommu_of_xlate,
++	.probe_device	= sun60i_iommu_probe_device,
++	.default_domain_ops = &(const struct iommu_domain_ops) {
++		.attach_dev	= sun60i_iommu_attach_device,
++		.flush_iotlb_all = sun60i_iommu_flush_iotlb_all,
++		.iotlb_sync_map = sun60i_iommu_iotlb_sync_map,
++		.iotlb_sync	= sun60i_iommu_iotlb_sync,
++		.iova_to_phys	= sun60i_iommu_iova_to_phys,
++		.map_pages	= sun60i_iommu_map,
++		.unmap_pages	= sun60i_iommu_unmap,
++		.free		= sun60i_iommu_domain_free,
++	}
++};
++
++static u64 sun60i_iommu_read_addr(void __iomem *reg)
++{
++	return (u64)readl(reg + 4) << 32 | readl(reg);
++}
++
++static irqreturn_t sun60i_iommu_irq(int irq, void *dev_id)
++{
++	u32 status, l1_status, l2_status, ports, clear = 0;
++	struct sun60i_iommu *iommu = dev_id;
++	struct sun60i_iommu_port *port;
++	void __iomem *addr_reg;
++	bool prefetch = false;
++	const char *what;
++	unsigned int i;
++	u64 iova = 0;
++
++	spin_lock(&iommu->lock);
++
++	if (!sun60i_iommu_is_enabled(iommu)) {
++		spin_unlock(&iommu->lock);
++		return IRQ_NONE;
++	}
++
++	status = readl(iommu->base + IOMMU_INT_STA_REG);
++	l1_status = readl(iommu->base + IOMMU_L1PG_INT_REG);
++	l2_status = readl(iommu->base + IOMMU_L2PG_INT_REG);
++	ports = (status | l1_status | l2_status) & IOMMU_INT_STA_PORT_MASK;
++
++	if (!(status & (IOMMU_INT_STA_L1PG | IOMMU_INT_STA_L2PG)) && !ports) {
++		spin_unlock(&iommu->lock);
++		return IRQ_NONE;
++	}
++
++	if (status & IOMMU_INT_STA_L2PG) {
++		what = "invalid page table entry";
++		prefetch = l2_status & IOMMU_PG_INT_PREFETCH;
++		iova = sun60i_iommu_read_addr(iommu->base +
++					      IOMMU_INT_ERR_ADDR_L2_REG);
++	} else if (status & IOMMU_INT_STA_L1PG) {
++		what = "invalid directory entry";
++		prefetch = l1_status & IOMMU_PG_INT_PREFETCH;
++		iova = sun60i_iommu_read_addr(iommu->base +
++					      IOMMU_INT_ERR_ADDR_L1_REG);
++	} else {
++		what = "permission fault";
++		port = &iommu->ports[__ffs(ports)];
++		if (sun60i_iommu_port_get(port)) {
++			addr_reg = sun60i_iommu_port_reg(port,
++							 IOMMU_PORT_INT_ERR_ADDR_REG);
++			iova = sun60i_iommu_read_addr(addr_reg);
++			sun60i_iommu_port_put(port);
++		}
++	}
++
++	if (!prefetch)
++		dev_err_ratelimited(iommu->dev, "%s at %#llx (ports %#x)\n",
++				    what, iova, ports);
++
++	if (status & IOMMU_INT_STA_L1PG)
++		clear |= IOMMU_INT_L1PG;
++	if (status & IOMMU_INT_STA_L2PG)
++		clear |= IOMMU_INT_L2PG;
++	writel(clear, iommu->base + IOMMU_INT_CLR_REG);
++
++	for (i = 0; i < IOMMU_NUM_PORTS; i++) {
++		port = &iommu->ports[i];
++		if (!(ports & BIT(i)) || !sun60i_iommu_port_get(port))
++			continue;
++
++		writel(1, sun60i_iommu_port_reg(port, IOMMU_PORT_INT_CLR_REG));
++		sun60i_iommu_port_put(port);
++	}
++
++	writel(~ports, iommu->base + IOMMU_RESET_REG);
++	writel(IOMMU_RESET_RELEASE_ALL, iommu->base + IOMMU_RESET_REG);
++
++	spin_unlock(&iommu->lock);
++
++	return IRQ_HANDLED;
++}
++
++static void sun60i_iommu_port_detach(void *data)
++{
++	struct sun60i_iommu_port *port = data;
++
++	dev_pm_genpd_remove_notifier(port->pd_dev);
++	dev_pm_domain_detach(port->pd_dev, false);
++}
++
++static int sun60i_iommu_port_init(struct sun60i_iommu *iommu, unsigned int index)
++{
++	struct sun60i_iommu_port *port = &iommu->ports[index];
++	struct device *dev = iommu->dev;
++	unsigned long flags;
++	char name[8];
++	int ret;
++
++	port->iommu = iommu;
++
++	snprintf(name, sizeof(name), "port%u", index);
++	port->gate = devm_clk_get_optional_prepared(dev, name);
++	if (IS_ERR(port->gate))
++		return PTR_ERR(port->gate);
++
++	port->pd_dev = dev_pm_domain_attach_by_name(dev, name);
++	if (IS_ERR(port->pd_dev))
++		return PTR_ERR(port->pd_dev);
++
++	if (!port->pd_dev) {
++		port->powered = true;
++		return 0;
++	}
++
++	port->nb.notifier_call = sun60i_iommu_port_notify;
++	ret = dev_pm_genpd_add_notifier(port->pd_dev, &port->nb);
++	if (ret) {
++		dev_pm_domain_detach(port->pd_dev, false);
++		return ret;
++	}
++
++	ret = devm_add_action_or_reset(dev, sun60i_iommu_port_detach, port);
++	if (ret)
++		return ret;
++
++	/* No notification is sent for a domain that is already on. */
++	ret = pm_runtime_resume_and_get(port->pd_dev);
++	if (ret)
++		return ret;
++
++	spin_lock_irqsave(&iommu->lock, flags);
++	port->powered = true;
++	spin_unlock_irqrestore(&iommu->lock, flags);
++
++	pm_runtime_put(port->pd_dev);
++
++	return 0;
++}
++
++static int sun60i_iommu_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct reset_control *reset;
++	struct sun60i_iommu *iommu;
++	unsigned int i;
++	int ret, irq;
++
++	iommu = devm_kzalloc(dev, sizeof(*iommu), GFP_KERNEL);
++	if (!iommu)
++		return -ENOMEM;
++
++	spin_lock_init(&iommu->lock);
++	iommu->domain = &sun60i_iommu_identity_domain;
++	iommu->dev = dev;
++	platform_set_drvdata(pdev, iommu);
++
++	iommu->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(iommu->base))
++		return PTR_ERR(iommu->base);
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	for (i = 0; i < ARRAY_SIZE(iommu->clks); i++)
++		iommu->clks[i].id = sun60i_iommu_clk_names[i];
++
++	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(iommu->clks), iommu->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get clocks\n");
++
++	reset = devm_reset_control_get_exclusive_deasserted(dev, NULL);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset), "failed to get reset\n");
++
++	for (i = 0; i < IOMMU_NUM_PORTS; i++) {
++		ret = sun60i_iommu_port_init(iommu, i);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to set up port %u\n", i);
++	}
++
++	ret = devm_request_irq(dev, irq, sun60i_iommu_irq, 0, dev_name(dev),
++			       iommu);
++	if (ret)
++		return ret;
++
++	iommu->group = iommu_group_alloc();
++	if (IS_ERR(iommu->group))
++		return PTR_ERR(iommu->group);
++
++	ret = iommu_device_sysfs_add(&iommu->iommu, dev, NULL, dev_name(dev));
++	if (ret)
++		goto err_put_group;
++
++	ret = iommu_device_register(&iommu->iommu, &sun60i_iommu_ops, dev);
++	if (ret)
++		goto err_remove_sysfs;
++
++	return 0;
++
++err_remove_sysfs:
++	iommu_device_sysfs_remove(&iommu->iommu);
++err_put_group:
++	iommu_group_put(iommu->group);
++
++	return ret;
++}
++
++static int sun60i_iommu_suspend_noirq(struct device *dev)
++{
++	struct sun60i_iommu *iommu = dev_get_drvdata(dev);
++
++	if (sun60i_iommu_is_enabled(iommu))
++		sun60i_iommu_disable(iommu);
++
++	return 0;
++}
++
++static int sun60i_iommu_resume_noirq(struct device *dev)
++{
++	struct sun60i_iommu *iommu = dev_get_drvdata(dev);
++
++	if (iommu->domain->type == IOMMU_DOMAIN_IDENTITY)
++		return 0;
++
++	return sun60i_iommu_enable(iommu, to_sun60i_domain(iommu->domain));
++}
++
++static const struct dev_pm_ops sun60i_iommu_pm_ops = {
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(sun60i_iommu_suspend_noirq,
++				  sun60i_iommu_resume_noirq)
++};
++
++static const struct of_device_id sun60i_iommu_dt[] = {
++	{ .compatible = "allwinner,sun60i-a733-iommu", },
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(of, sun60i_iommu_dt);
++
++static struct platform_driver sun60i_iommu_driver = {
++	.probe		= sun60i_iommu_probe,
++	.driver		= {
++		.name			= "sun60i-iommu",
++		.of_match_table		= sun60i_iommu_dt,
++		.pm			= pm_sleep_ptr(&sun60i_iommu_pm_ops),
++		.suppress_bind_attrs	= true,
++	}
++};
++builtin_platform_driver(sun60i_iommu_driver);
++
++MODULE_DESCRIPTION("Allwinner A733 IOMMU driver");

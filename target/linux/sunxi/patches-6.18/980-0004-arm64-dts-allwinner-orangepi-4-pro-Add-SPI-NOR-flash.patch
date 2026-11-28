@@ -1,0 +1,36 @@
+From cd17320d666ffa4ad1113122b76a62fb6cb007e8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:37:18 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add SPI NOR flash
+
+The board carries an XM25QU128C 16 MiB SPI NOR flash on the first chip
+select of SPI0, powered from the 1.8 V port C rail. Enable the
+controller and describe the flash.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../dts/allwinner/sun60i-a733-orangepi-4-pro.dts    | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -565,6 +565,19 @@
+ 	clock-names = "bus", "hosc", "ahb", "ext-osc32k";
+ };
+ 
++&spi0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi0_pc_pins>, <&spi0_pc_cs0_pin>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <50000000>;
++		vcc-supply = <&reg_cldo5>;
++	};
++};
++
+ &uart0 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&uart0_pb_pins>;

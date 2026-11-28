@@ -1,0 +1,185 @@
+From 2a2e6f71ffc7bc5c5e51535abf5f754e0ddfc17f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:33:29 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Complete the board
+ description
+
+Enable what the SoC nodes allow on this board: the GPU, both USB 2.0
+host ports with their PHY and the M.2 PCIe slot with its PL3 power
+switch and PD22 reset.
+
+Banks PH and PJ are supplied at 1.8 V, from CLDO5 and BLDO2, and bank
+PM from CLDO1, so name those as the bank supplies and keep BLDO2 on.
+The GPU, the video engine and the SID controller have no driver that
+requests their supply, so DCDC4, ELDO2 and DLDO1 stay on, as does
+SWOUT1, which feeds the Ethernet PHY and the 3.3 V peripherals.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 68 ++++++++++++++++---
+ 1 file changed, 60 insertions(+), 8 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -47,6 +47,20 @@
+ 		regulator-min-microvolt = <5000000>;
+ 		regulator-max-microvolt = <5000000>;
+ 	};
++
++	reg_vcc3v3_pcie: regulator-3v3-pcie {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc3v3-pcie";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&r_pio 0 3 GPIO_ACTIVE_HIGH>; /* PL3 */
++		enable-active-high;
++		vin-supply = <&reg_vcc5v>;
++	};
++};
++
++&combophy1 {
++	status = "okay";
+ };
+ 
+ &cpu0 {
+@@ -81,6 +95,18 @@
+ 	cpu-supply = <&reg_dcdc3>;
+ };
+ 
++&ehci0 {
++	status = "okay";
++};
++
++&ehci1 {
++	status = "okay";
++};
++
++&gpu {
++	status = "okay";
++};
++
+ &hosc {
+ 	clock-frequency = <26000000>;
+ };
+@@ -118,6 +144,20 @@
+ 	status = "okay";
+ };
+ 
++&ohci0 {
++	status = "okay";
++};
++
++&ohci1 {
++	status = "okay";
++};
++
++&pcie {
++	reset-gpios = <&pio 3 22 GPIO_ACTIVE_LOW>; /* PD22 */
++	vpcie3v3-supply = <&reg_vcc3v3_pcie>;
++	status = "okay";
++};
++
+ &pio {
+ 	vcc-pb-supply = <&reg_swout2>;	/* via VCC-IO */
+ 	vcc-pc-supply = <&reg_cldo5>;
+@@ -125,8 +165,8 @@
+ 	vcc-pe-supply = <&reg_bldo1>;
+ 	vcc-pf-supply = <&reg_swout2>;	/* via VCC-IO */
+ 	vcc-pg-supply = <&reg_dcdc1>;
+-	vcc-ph-supply = <&reg_swout2>;	/* via VCC-IO */
+-	vcc-pj-supply = <&reg_swout1>;
++	vcc-ph-supply = <&reg_cldo5>;
++	vcc-pj-supply = <&reg_bldo2>;
+ 	vcc-pk-supply = <&reg_bldo1>;
+ };
+ 
+@@ -174,10 +214,11 @@
+ 				regulator-max-microvolt = <1800000>;
+ 			};
+ 
+-			bldo2 {
+-				regulator-name = "vcc-lvds-lcd";
++			reg_bldo2: bldo2 {
++				regulator-name = "vcc-pd-pj";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <1800000>;
++				regulator-always-on;
+ 			};
+ 
+ 			bldo3 {
+@@ -198,7 +239,7 @@
+ 				regulator-max-microvolt = <1800000>;
+ 			};
+ 
+-			cldo1 {
++			reg_cldo1: cldo1 {
+ 				regulator-name = "vdd18-lpddr";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <1800000>;
+@@ -251,10 +292,12 @@
+ 				regulator-always-on;
+ 			};
+ 
+-			dcdc4 {
++			/* The GPU driver has no supply of its own to request. */
++			reg_dcdc4: dcdc4 {
+ 				regulator-name = "vdd-gpu";
+ 				regulator-min-microvolt = <800000>;
+ 				regulator-max-microvolt = <960000>;
++				regulator-always-on;
+ 			};
+ 
+ 			reg_dcdc5: dcdc5 {
+@@ -292,10 +335,12 @@
+ 				regulator-always-on;
+ 			};
+ 
++			/* The SID driver has no supply of its own to request. */
+ 			dldo1 {
+ 				regulator-name = "vcc-efuse";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <1800000>;
++				regulator-always-on;
+ 			};
+ 
+ 			dldo2 {
+@@ -321,10 +366,12 @@
+ 				regulator-always-on;
+ 			};
+ 
++			/* The video engine driver has no supply of its own to request. */
+ 			eldo2 {
+ 				regulator-name = "vdd-ve";
+ 				regulator-min-microvolt = <800000>;
+ 				regulator-max-microvolt = <800000>;
++				regulator-always-on;
+ 			};
+ 
+ 			eldo3 { };
+@@ -346,7 +393,8 @@
+ 			};
+ 
+ 			reg_swout1: swout1 {
+-				regulator-name = "vcc-3v3-phy-pd-pj";
++				regulator-name = "vcc-3v3-phy-dev-lcd";
++				regulator-always-on;
+ 			};
+ 
+ 			reg_swout2: swout2 {
+@@ -373,7 +421,7 @@
+ 	 * Specifying the supply would create a circular dependency.
+ 	 *	vcc-pl-supply = <&reg_aldo1>;
+ 	 */
+-	vcc-pm-supply = <&reg_aldo1>;
++	vcc-pm-supply = <&reg_cldo1>;
+ 
+ 	r_i2c2_pl_pins: r-i2c2-pl-pins {
+ 		pins = "PL10", "PL11";
+@@ -393,3 +441,7 @@
+ 	pinctrl-0 = <&uart0_pb_pins>;
+ 	status = "okay";
+ };
++
++&usbphy {
++	status = "okay";
++};

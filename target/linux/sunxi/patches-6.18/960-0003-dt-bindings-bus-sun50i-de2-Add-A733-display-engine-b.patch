@@ -1,0 +1,97 @@
+From 8a7cab3e6e059f8f965c35be0ae4b3b894808475 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:09:31 +0000
+Subject: [PATCH] dt-bindings: bus: sun50i-de2: Add A733 display engine bus
+
+The display engine of the Allwinner A733 has no SRAM section to claim.
+Its register space sits in a power domain and behind a reset, an AHB
+master gate and a memory bus gate that are common to all blocks of the
+engine. Describe them on the bus node. Like those of the H616, its
+mixers have a second register range for the top block, so child nodes
+of the A733 bus may have two reg entries.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bus/allwinner,sun50i-a64-de2.yaml         | 44 ++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 2 deletions(-)
+
+--- a/Documentation/devicetree/bindings/bus/allwinner,sun50i-a64-de2.yaml
++++ b/Documentation/devicetree/bindings/bus/allwinner,sun50i-a64-de2.yaml
+@@ -23,6 +23,7 @@ properties:
+   compatible:
+     oneOf:
+       - const: allwinner,sun50i-a64-de2
++      - const: allwinner,sun60i-a733-de352
+       - items:
+           - const: allwinner,sun50i-h6-de3
+           - const: allwinner,sun50i-a64-de2
+@@ -43,6 +44,22 @@ properties:
+           - description: phandle to SRAM
+           - description: register value for device
+ 
++  clocks:
++    items:
++      - description: AHB master gate of the display engine
++      - description: Memory bus gate of the display engine
++
++  clock-names:
++    items:
++      - const: ahb
++      - const: mbus
++
++  resets:
++    maxItems: 1
++
++  power-domains:
++    maxItems: 1
++
+   ranges: true
+ 
+ patternProperties:
+@@ -64,7 +81,9 @@ allOf:
+         properties:
+           compatible:
+             contains:
+-              const: allwinner,sun50i-h616-de33
++              enum:
++                - allwinner,sun50i-h616-de33
++                - allwinner,sun60i-a733-de352
+     then:
+       patternProperties:
+         "@[0-9a-f]+$":
+@@ -72,13 +91,34 @@ allOf:
+             reg:
+               maxItems: 1
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: allwinner,sun60i-a733-de352
++    then:
++      properties:
++        allwinner,sram: false
++      required:
++        - clocks
++        - clock-names
++        - resets
++        - power-domains
++    else:
++      properties:
++        clocks: false
++        clock-names: false
++        resets: false
++        power-domains: false
++      required:
++        - allwinner,sram
++
+ required:
+   - compatible
+   - reg
+   - "#address-cells"
+   - "#size-cells"
+   - ranges
+-  - allwinner,sram
+ 
+ additionalProperties: false
+ 

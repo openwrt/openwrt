@@ -1,0 +1,41 @@
+From b2875d490230d446869d0bba2c26471ee77dd795 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:52:13 +0000
+Subject: [PATCH] drm/bridge: dw-hdmi: Let the glue name a Synopsys PHY type
+
+A controller may be configured to report a vendor PHY in its
+configuration ID register although a Synopsys PHY is attached to it
+through the internal PHY interface. The Allwinner A733 is such a case.
+The generic power sequencing and I2C access apply to it unchanged, so
+let the platform data state the PHY type to use when the register
+reads as vendor PHY.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 3 +++
+ include/drm/bridge/dw_hdmi.h              | 2 ++
+ 2 files changed, 5 insertions(+)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -3196,6 +3196,9 @@ static int dw_hdmi_detect_phy(struct dw_
+ 				DW_HDMI_PHY_VENDOR_PHY :
+ 				hdmi_readb(hdmi, HDMI_CONFIG2_ID);
+ 
++	if (phy_type == DW_HDMI_PHY_VENDOR_PHY && hdmi->plat_data->phy_type)
++		phy_type = hdmi->plat_data->phy_type;
++
+ 	if (phy_type == DW_HDMI_PHY_VENDOR_PHY) {
+ 		/* Vendor PHYs require support from the glue layer. */
+ 		if (!hdmi->plat_data->phy_ops || !hdmi->plat_data->phy_name) {
+--- a/include/drm/bridge/dw_hdmi.h
++++ b/include/drm/bridge/dw_hdmi.h
+@@ -155,6 +155,8 @@ struct dw_hdmi_plat_data {
+ 	unsigned int phy_force_vendor;
+ 
+ 	/* Synopsys PHY support */
++	/* Type of a Synopsys PHY whose controller reports a vendor PHY */
++	u8 phy_type;
+ 	const struct dw_hdmi_mpll_config *mpll_cfg;
+ 	const struct dw_hdmi_curr_ctrl *cur_ctr;
+ 	const struct dw_hdmi_phy_config *phy_config;

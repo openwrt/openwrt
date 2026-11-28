@@ -1,0 +1,387 @@
+From d1fe2639425c121f811f73fd948dea2477ad9a19 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Tue, 4 Nov 2025 19:09:39 +0100
+Subject: [PATCH] drm/sun4i: mixer: split out layer config
+
+Later special plane only driver for DE33 will provide separate
+configuration. This change will also help layer driver migrate away from
+mixer structure.
+
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Tested-by: Ryan Walklin <ryan@testtoast.com>
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20251104180942.61538-28-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_csc.c       |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     | 152 +++++++++++++++---------
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |  33 +++--
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c  |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.c |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c  |   8 +-
+ 6 files changed, 123 insertions(+), 76 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -240,7 +240,7 @@ void sun8i_csc_config(struct sun8i_layer
+ 		return;
+ 	}
+ 
+-	base = ccsc_base[layer->mixer->cfg->ccsc][layer->channel];
++	base = ccsc_base[layer->mixer->cfg->lay_cfg.ccsc][layer->channel];
+ 
+ 	sun8i_csc_setup(layer->regs, base,
+ 			mode, state->color_encoding,
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -703,137 +703,173 @@ static void sun8i_mixer_remove(struct pl
+ }
+ 
+ static const struct sun8i_mixer_cfg sun8i_a83t_mixer0_cfg = {
+-	.ccsc		= CCSC_MIXER0_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun8i_a83t_mixer1_cfg = {
+-	.ccsc		= CCSC_MIXER1_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER1_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0x3,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0x3,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 1,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun8i_h3_mixer0_cfg = {
+-	.ccsc		= CCSC_MIXER0_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 432000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun8i_r40_mixer0_cfg = {
+-	.ccsc		= CCSC_MIXER0_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun8i_r40_mixer1_cfg = {
+-	.ccsc		= CCSC_MIXER1_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER1_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0x3,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0x3,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 1,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun8i_v3s_mixer_cfg = {
+-	.de_type = SUN8I_MIXER_DE2,
+-	.vi_num = 2,
+-	.ui_num = 1,
+-	.vi_scaler_num	= 2,
+-	.scaler_mask = 0x3,
+-	.scanline_yuv = 2048,
+-	.ccsc = CCSC_MIXER0_LAYOUT,
+-	.mod_rate = 150000000,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 2,
++		.scaler_mask	= 0x3,
++		.scanline_yuv	= 2048,
++	},
++	.de_type	= SUN8I_MIXER_DE2,
++	.mod_rate	= 150000000,
++	.vi_num		= 2,
++	.ui_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun20i_d1_mixer0_cfg = {
+-	.ccsc		= CCSC_D1_MIXER0_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_D1_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0x3,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0x3,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 1,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun20i_d1_mixer1_cfg = {
+-	.ccsc		= CCSC_MIXER1_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER1_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0x1,
++		.scanline_yuv	= 1024,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0x1,
+-	.scanline_yuv	= 1024,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 0,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun50i_a64_mixer0_cfg = {
+-	.ccsc		= CCSC_MIXER0_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER0_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 4096,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 4096,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun50i_a64_mixer1_cfg = {
+-	.ccsc		= CCSC_MIXER1_LAYOUT,
++	.lay_cfg = {
++		.ccsc		= CCSC_MIXER1_LAYOUT,
++		.de_type	= SUN8I_MIXER_DE2,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0x3,
++		.scanline_yuv	= 2048,
++		.de2_fcc_alpha	= 1,
++	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0x3,
+-	.scanline_yuv	= 2048,
+-	.de2_fcc_alpha	= 1,
+ 	.ui_num		= 1,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun50i_h6_mixer0_cfg = {
++	.lay_cfg = {
++		.de_type	= SUN8I_MIXER_DE3,
++		.vi_scaler_num	= 1,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 4096,
++	},
+ 	.de_type	= SUN8I_MIXER_DE3,
+ 	.mod_rate	= 600000000,
+-	.vi_scaler_num	= 1,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 4096,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ };
+ 
+ static const struct sun8i_mixer_cfg sun50i_h616_mixer0_cfg = {
++	.lay_cfg = {
++		.de_type	= SUN8I_MIXER_DE33,
++		.scaler_mask	= 0xf,
++		.scanline_yuv	= 4096,
++	},
+ 	.de_type	= SUN8I_MIXER_DE33,
+ 	.mod_rate	= 600000000,
+-	.scaler_mask	= 0xf,
+-	.scanline_yuv	= 4096,
+ 	.ui_num		= 3,
+ 	.vi_num		= 1,
+ 	.map		= {0, 6, 7, 8},
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -164,34 +164,45 @@ enum sun8i_mixer_type {
+ };
+ 
+ /**
+- * struct sun8i_mixer_cfg - mixer HW configuration
+- * @vi_num: number of VI channels
+- * @ui_num: number of UI channels
++ * struct sun8i_layer_cfg - layer configuration
+  * @vi_scaler_num: Number of VI scalers. Used on DE2 and DE3.
+  * @scaler_mask: bitmask which tells which channel supports scaling
+  *	First, scaler supports for VI channels is defined and after that, scaler
+  *	support for UI channels. For example, if mixer has 2 VI channels without
+  *	scaler and 2 UI channels with scaler, bitmask would be 0xC.
+  * @ccsc: select set of CCSC base addresses from the enumeration above.
+- * @mod_rate: module clock rate that needs to be set in order to have
+- *	a functional block.
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @scaline_yuv: size of a scanline for VI scaler for YUV formats.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+  *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
+- * @map: channel map for DE variants processing YUV separately (DE33)
+  */
+-struct sun8i_mixer_cfg {
+-	int		vi_num;
+-	int		ui_num;
++struct sun8i_layer_cfg {
+ 	unsigned int	vi_scaler_num;
+ 	int		scaler_mask;
+ 	int		ccsc;
+-	unsigned long	mod_rate;
+ 	unsigned int	de_type;
+ 	unsigned int	scanline_yuv;
+ 	unsigned int	de2_fcc_alpha : 1;
+-	unsigned int	map[6];
++};
++
++/**
++ * struct sun8i_mixer_cfg - mixer HW configuration
++ * @lay_cfg: layer configuration
++ * @vi_num: number of VI channels
++ * @ui_num: number of UI channels
++ * @de_type: sun8i_mixer_type enum representing the display engine generation.
++ * @mod_rate: module clock rate that needs to be set in order to have
++ *	a functional block.
++ * @map: channel map for DE variants processing YUV separately (DE33)
++ */
++
++struct sun8i_mixer_cfg {
++	struct sun8i_layer_cfg	lay_cfg;
++	int			vi_num;
++	int			ui_num;
++	unsigned int		de_type;
++	unsigned long		mod_rate;
++	unsigned int		map[6];
+ };
+ 
+ struct sun8i_mixer {
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -190,7 +190,7 @@ static int sun8i_ui_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->mixer->cfg->scaler_mask & BIT(layer->channel)) {
++	if (layer->mixer->cfg->lay_cfg.scaler_mask & BIT(layer->channel)) {
+ 		min_scale = SUN8I_UI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_UI_SCALER_SCALE_MAX;
+ 	}
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
+@@ -91,7 +91,7 @@ static const u32 lan2coefftab16[240] = {
+ 
+ static u32 sun8i_ui_scaler_base(struct sun8i_mixer *mixer, int channel)
+ {
+-	int offset = mixer->cfg->vi_scaler_num;
++	int offset = mixer->cfg->lay_cfg.vi_scaler_num;
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		return DE3_VI_SCALER_UNIT_BASE +
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -53,7 +53,7 @@ static void sun8i_vi_layer_update_attrib
+ 	regmap_write(layer->regs,
+ 		     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay), val);
+ 
+-	if (mixer->cfg->de2_fcc_alpha) {
++	if (mixer->cfg->lay_cfg.de2_fcc_alpha) {
+ 		regmap_write(layer->regs,
+ 			     SUN8I_MIXER_FCC_GLOBAL_ALPHA_REG,
+ 			     SUN8I_MIXER_FCC_GLOBAL_ALPHA(state->alpha >> 8));
+@@ -152,7 +152,7 @@ static void sun8i_vi_layer_update_coord(
+ 		}
+ 
+ 		/* it seems that every RGB scaler has buffer for 2048 pixels */
+-		scanline = subsampled ? mixer->cfg->scanline_yuv : 2048;
++		scanline = subsampled ? mixer->cfg->lay_cfg.scanline_yuv : 2048;
+ 
+ 		if (src_w > scanline) {
+ 			DRM_DEBUG_DRIVER("Using horizontal coarse scaling\n");
+@@ -278,7 +278,7 @@ static int sun8i_vi_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->mixer->cfg->scaler_mask & BIT(layer->channel)) {
++	if (layer->mixer->cfg->lay_cfg.scaler_mask & BIT(layer->channel)) {
+ 		min_scale = SUN8I_VI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
+ 	}
+@@ -452,7 +452,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 		return ERR_PTR(ret);
+ 	}
+ 
+-	if (mixer->cfg->de2_fcc_alpha || mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
++	if (mixer->cfg->lay_cfg.de2_fcc_alpha || mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		ret = drm_plane_create_alpha_property(&layer->plane);
+ 		if (ret) {
+ 			dev_err(drm->dev, "Couldn't add alpha property\n");

@@ -1,0 +1,66 @@
+From 6394f468e86a6827a99b2622eeadbef5622a2c72 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:29:24 +0000
+Subject: [PATCH] clk: sunxi-ng: a733: Do not retune audio PLLs for I2S
+
+The I2S module clocks select between outputs of the two audio PLLs,
+which are meant to run at the base rates of the 44.1 kHz and the
+48 kHz sample rate families. With CLK_SET_RATE_PARENT set, a rate
+request retunes whichever PLL can reach it, so PLL_AUDIO0 ends up at
+24.576 MHz after the first 48 kHz stream and the 22.5792 MHz of the
+other family is then approximated from PLL_AUDIO1, 1422 Hz off. The
+result depends on the order of the streams and on which controllers
+are in use.
+
+Drop the flag from the I2S clocks, so that they only pick the parent
+and the divider.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -1159,21 +1159,21 @@ static SUNXI_CCU_M_HW_WITH_MUX_GATE(i2sp
+ 				    0, 5,	/* M */
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++				    0);
+ static SUNXI_CCU_GATE_DATA(bus_i2spcm0_clk, "bus-i2spcm0", hosc, 0x120c, BIT(0), 0);
+ 
+ static SUNXI_CCU_M_HW_WITH_MUX_GATE(i2spcm1_clk, "i2spcm1", i2spcm_parents, 0x1210,
+ 				    0, 5,	/* M */
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++				    0);
+ static SUNXI_CCU_GATE_DATA(bus_i2spcm1_clk, "bus-i2spcm1", hosc, 0x121c, BIT(0), 0);
+ 
+ static SUNXI_CCU_M_HW_WITH_MUX_GATE(i2spcm2_clk, "i2spcm2", i2spcm_parents, 0x1220,
+ 				    0, 5,	/* M */
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++				    0);
+ 
+ static const struct clk_hw *i2spcm2_asrc_parents[] = {
+ 	&pll_audio0_4x_clk.common.hw,
+@@ -1194,14 +1194,14 @@ static SUNXI_CCU_M_HW_WITH_MUX_GATE(i2sp
+ 				    0, 5,	/* M */
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++				    0);
+ static SUNXI_CCU_GATE_DATA(bus_i2spcm3_clk, "bus-i2spcm3", hosc, 0x123c, BIT(0), 0);
+ 
+ static SUNXI_CCU_M_HW_WITH_MUX_GATE(i2spcm4_clk, "i2spcm4", i2spcm_parents, 0x1240,
+ 				    0, 5,	/* M */
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+-				    CLK_SET_RATE_PARENT);
++				    0);
+ static SUNXI_CCU_GATE_DATA(bus_i2spcm4_clk, "bus-i2spcm4", hosc, 0x124c, BIT(0), 0);
+ 
+ static const struct clk_hw *audio_parents[] = {

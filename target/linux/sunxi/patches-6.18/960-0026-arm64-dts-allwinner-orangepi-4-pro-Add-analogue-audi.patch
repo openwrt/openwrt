@@ -1,0 +1,87 @@
+From 93405d8e2885e7e69218e55bd80bea040d99ef23 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:06:24 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add analogue audio
+
+The ES8389 is wired to I2S4 on PK0 to PK4 and takes its master clock
+from PK1, so I2S4 provides bit and frame clock. HPOL and HPOR feed the
+3.5 mm jack, whose switch contact releases HP_DET_L on PJ24 to its
+pull-up while a plug is inserted, and the AW8735 speaker amplifier,
+enabled by SPK_CTL on PB8. INPUT1 carries the headset microphone,
+INPUT2 the on-board one. Describe this as a simple audio card. The card
+depends on the I2S4 node and with it on the DMA controller node.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 46 +++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -69,6 +69,39 @@
+ 		vin-supply = <&reg_vcc5v>;
+ 	};
+ 
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "ES8389";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,bitclock-master = <&sound_cpu>;
++		simple-audio-card,frame-master = <&sound_cpu>;
++		simple-audio-card,mclk-fs = <256>;
++		simple-audio-card,aux-devs = <&speaker_amp>;
++		simple-audio-card,hp-det-gpios = <&pio 9 24 GPIO_ACTIVE_HIGH>; /* PJ24 */
++		simple-audio-card,widgets =
++			"Headphone", "Headphones",
++			"Microphone", "Headset Microphone",
++			"Microphone", "Onboard Microphone",
++			"Speaker", "Speaker";
++		simple-audio-card,routing =
++			"Headphones", "HPOL",
++			"Headphones", "HPOR",
++			"Speaker Amp INL", "HPOL",
++			"Speaker Amp INR", "HPOR",
++			"Speaker", "Speaker Amp OUTL",
++			"Speaker", "Speaker Amp OUTR",
++			"INPUT1", "Headset Microphone",
++			"INPUT2", "Onboard Microphone";
++
++		sound_cpu: simple-audio-card,cpu {
++			sound-dai = <&i2s4>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&es8389>;
++		};
++	};
++
+ 	sound-hdmi {
+ 		compatible = "simple-audio-card";
+ 		simple-audio-card,format = "i2s";
+@@ -86,6 +119,13 @@
+ 		};
+ 	};
+ 
++	speaker_amp: audio-amplifier {
++		compatible = "simple-audio-amplifier";
++		enable-gpios = <&pio 1 8 GPIO_ACTIVE_HIGH>; /* PB8 */
++		sound-name-prefix = "Speaker Amp";
++		VCC-supply = <&reg_vcc5v>;
++	};
++
+ 	wifi_pwrseq: wifi-pwrseq {
+ 		compatible = "mmc-pwrseq-simple";
+ 		reset-gpios = <&r_pio 1 1 GPIO_ACTIVE_LOW>; /* PM1 */
+@@ -194,6 +234,12 @@
+ 	};
+ };
+ 
++&i2s4 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2s4_pk_pins>, <&i2s4_pk_mclk_pin>;
++	status = "okay";
++};
++
+ &mdio0 {
+ 	ext_rgmii_phy: ethernet-phy@1 {
+ 		compatible = "ethernet-phy-ieee802.3-c22";

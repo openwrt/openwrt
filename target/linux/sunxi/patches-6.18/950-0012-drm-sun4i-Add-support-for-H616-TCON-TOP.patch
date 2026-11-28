@@ -1,0 +1,79 @@
+From dc0da1d603e603c476df1e781cce9b34a8137dcc Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Thu, 26 Nov 2026 22:44:25 +0100
+Subject: [PATCH] drm/sun4i: Add support for H616 TCON TOP
+
+TCON TOP in H616 is similar to R40, with the exception of missing DSI
+and a different position of the TCON TV1 clock gate, which sits right
+after the TCON TV0 gate (bit 21 instead of bit 24).
+
+Make the TCON TV1 gate position a quirk and add support for H616.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_tcon_top.c | 13 ++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_tcon_top.h |  3 ++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_tcon_top.c
++++ b/drivers/gpu/drm/sun4i/sun8i_tcon_top.c
+@@ -18,6 +18,7 @@
+ struct sun8i_tcon_top_quirks {
+ 	bool has_tcon_tv1;
+ 	bool has_dsi;
++	u8 tcon_tv1_gate;
+ };
+ 
+ static bool sun8i_tcon_top_node_is_tcon_top(struct device_node *node)
+@@ -200,7 +201,7 @@ static int sun8i_tcon_top_bind(struct de
+ 		clk_data->hws[CLK_TCON_TOP_TV1] =
+ 			sun8i_tcon_top_register_gate(dev, "tcon-tv1", regs,
+ 						     &tcon_top->reg_lock,
+-						     TCON_TOP_TCON_TV1_GATE, i++);
++						     quirks->tcon_tv1_gate, i++);
+ 
+ 	if (quirks->has_dsi)
+ 		clk_data->hws[CLK_TCON_TOP_DSI] =
+@@ -268,6 +269,7 @@ static void sun8i_tcon_top_remove(struct
+ static const struct sun8i_tcon_top_quirks sun8i_r40_tcon_top_quirks = {
+ 	.has_tcon_tv1	= true,
+ 	.has_dsi	= true,
++	.tcon_tv1_gate	= TCON_TOP_R40_TCON_TV1_GATE,
+ };
+ 
+ static const struct sun8i_tcon_top_quirks sun20i_d1_tcon_top_quirks = {
+@@ -278,6 +280,11 @@ static const struct sun8i_tcon_top_quirk
+ 	/* Nothing special */
+ };
+ 
++static const struct sun8i_tcon_top_quirks sun50i_h616_tcon_top_quirks = {
++	.has_tcon_tv1	= true,
++	.tcon_tv1_gate	= TCON_TOP_H616_TCON_TV1_GATE,
++};
++
+ /* sun4i_drv uses this list to check if a device node is a TCON TOP */
+ const struct of_device_id sun8i_tcon_top_of_table[] = {
+ 	{
+@@ -292,6 +299,10 @@ const struct of_device_id sun8i_tcon_top
+ 		.compatible = "allwinner,sun50i-h6-tcon-top",
+ 		.data = &sun50i_h6_tcon_top_quirks
+ 	},
++	{
++		.compatible = "allwinner,sun50i-h616-tcon-top",
++		.data = &sun50i_h616_tcon_top_quirks
++	},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, sun8i_tcon_top_of_table);
+--- a/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
++++ b/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
+@@ -17,7 +17,8 @@
+ 
+ #define TCON_TOP_GATE_SRC_REG		0x20
+ #define TCON_TOP_HDMI_SRC_MSK			GENMASK(29, 28)
+-#define TCON_TOP_TCON_TV1_GATE			24
++#define TCON_TOP_R40_TCON_TV1_GATE		24
++#define TCON_TOP_H616_TCON_TV1_GATE		21
+ #define TCON_TOP_TCON_TV0_GATE			20
+ #define TCON_TOP_TCON_DSI_GATE			16
+ 

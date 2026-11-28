@@ -1,0 +1,26 @@
+From ba24dc2d0dadb3f5103227f5c6a135fd2c40696a Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:08:54 +0000
+Subject: [PATCH] dt-bindings: clock: sun8i-de2: Add A733 DE 3.52 clock unit
+
+The display engine of the Allwinner A733, version 3.52 according to the
+vendor BSP, has a clock and reset unit at the same place as the H616
+DE33 one. The gate and reset bits of the second mixer and of the
+write-back unit sit at other positions, so it needs a compatible of its
+own.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../devicetree/bindings/clock/allwinner,sun8i-a83t-de2-clk.yaml  | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/clock/allwinner,sun8i-a83t-de2-clk.yaml
++++ b/Documentation/devicetree/bindings/clock/allwinner,sun8i-a83t-de2-clk.yaml
+@@ -26,6 +26,7 @@ properties:
+       - const: allwinner,sun50i-h5-de2-clk
+       - const: allwinner,sun50i-h6-de3-clk
+       - const: allwinner,sun50i-h616-de33-clk
++      - const: allwinner,sun60i-a733-de352-clk
+       - items:
+           - const: allwinner,sun8i-r40-de2-clk
+           - const: allwinner,sun8i-h3-de2-clk

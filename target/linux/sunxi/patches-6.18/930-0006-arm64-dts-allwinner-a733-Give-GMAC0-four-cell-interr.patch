@@ -1,0 +1,31 @@
+From f01efcb398c860480150a09dd223272409df3b7e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:30:48 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Give GMAC0 four-cell interrupts
+
+The GIC of the A733 takes four interrupt cells, the last one selecting
+a PPI partition. The four GMAC0 interrupts are written with three cells
+each, which parses as three unrelated interrupts. Add the fourth cell.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -578,10 +578,10 @@
+ 				     "snps,dwmac-5.20";
+ 			reg = <0x04500000 0x8000>,
+ 			      <0x04508000 0x100>;
+-			interrupts = <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH>,
+-				     <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH>,
+-				     <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>,
+-				     <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
++			interrupts = <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			interrupt-names = "macirq", "eth_lpi",
+ 					  "tx-queue-0", "rx-queue-0";
+ 			clocks = <&ccu CLK_BUS_GMAC0>,

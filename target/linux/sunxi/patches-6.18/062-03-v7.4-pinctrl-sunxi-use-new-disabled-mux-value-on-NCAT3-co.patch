@@ -1,0 +1,38 @@
+From b891bac4c57b0780237524719ed3d60135322641 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 11 Dec 2026 20:02:57 +1100
+Subject: [PATCH] pinctrl: sunxi: use new disabled mux value on NCAT3
+ controllers
+
+NCAT3 pin controllers (such as Allwinner A733) use 0xf
+(SUN4I_FUNC_DISABLED_NEW) as the reset pin mux value, matching NCAT2.
+
+sunxi_pinctrl_irq_request_resources() only checks
+SUNXI_PINCTRL_NCAT2_REG_LAYOUT when selecting disabled_mux. On NCAT3,
+it compares against SUN4I_FUNC_DISABLED_OLD (0x7), leaves reset pins
+disabled, and fails gpiochip_lock_as_irq() with -ENODEV.
+
+Check SUNXI_PINCTRL_NCAT3_REG_LAYOUT alongside
+SUNXI_PINCTRL_NCAT2_REG_LAYOUT so reset pins switch to GPIO input
+before locking as IRQs.
+
+Fixes: 3fa025dfe1e7 ("pinctrl: sunxi: support A733 generation MMIO register layout")
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Reviewed-by: Andre Przywara <andre.przywara@arm.com>
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/pinctrl/sunxi/pinctrl-sunxi.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
+@@ -1138,7 +1138,8 @@ static int sunxi_pinctrl_irq_request_res
+ 	muxval = (readl(pctl->membase + reg) & mask) >> shift;
+ 
+ 	/* Change muxing to GPIO INPUT mode if at reset value */
+-	if (pctl->flags & SUNXI_PINCTRL_NCAT2_REG_LAYOUT)
++	if (pctl->flags & (SUNXI_PINCTRL_NCAT2_REG_LAYOUT |
++			   SUNXI_PINCTRL_NCAT3_REG_LAYOUT))
+ 		disabled_mux = SUN4I_FUNC_DISABLED_NEW;
+ 	else
+ 		disabled_mux = SUN4I_FUNC_DISABLED_OLD;

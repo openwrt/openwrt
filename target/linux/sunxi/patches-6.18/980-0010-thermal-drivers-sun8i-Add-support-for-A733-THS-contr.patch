@@ -1,0 +1,120 @@
+From 3a6d3a933cb6a74e5d7e8d073652758c4ca842df Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:46:36 +0000
+Subject: [PATCH] thermal/drivers/sun8i: Add support for A733 THS controller
+
+The A733 thermal sensor controller has the register layout of the H6
+with five sensors. The conversion from the raw value is piecewise
+linear with the constants of the vendor BSP, and the calibration data
+are the factory test temperature and five readings packed as 12 bit
+fields into the efuse from offset 0x44. Raise the sensor limit to five
+and add the variant.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/thermal/sun8i_thermal.c | 59 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 1 deletion(-)
+
+--- a/drivers/thermal/sun8i_thermal.c
++++ b/drivers/thermal/sun8i_thermal.c
+@@ -25,7 +25,7 @@
+ 
+ #include "thermal_hwmon.h"
+ 
+-#define MAX_SENSOR_NUM	4
++#define MAX_SENSOR_NUM	5
+ 
+ #define FT_TEMP_MASK				GENMASK(11, 0)
+ #define TEMP_CALIB_MASK				GENMASK(11, 0)
+@@ -65,6 +65,12 @@
+ #define SUN55I_A523_SCALE_ABOVE			74
+ #define SUN55I_A523_SCALE_BELOW			65
+ 
++#define SUN60I_A733_DELIMITER			1769
++#define SUN60I_A733_OFFSET_ABOVE		2822
++#define SUN60I_A733_OFFSET_BELOW		2835
++#define SUN60I_A733_SCALE_ABOVE			62
++#define SUN60I_A733_SCALE_BELOW			59
++
+ struct tsensor {
+ 	struct ths_device		*tmdev;
+ 	struct thermal_zone_device	*tzd;
+@@ -129,6 +135,15 @@ static int sun55i_a523_calc_temp(struct
+ 		return SUN55I_A523_SCALE_BELOW * (SUN55I_A523_OFFSET_BELOW - reg);
+ }
+ 
++static int sun60i_a733_calc_temp(struct ths_device *tmdev,
++				 int id, int reg)
++{
++	if (reg > SUN60I_A733_DELIMITER)
++		return SUN60I_A733_SCALE_ABOVE * (SUN60I_A733_OFFSET_ABOVE - reg);
++	else
++		return SUN60I_A733_SCALE_BELOW * (SUN60I_A733_OFFSET_BELOW - reg);
++}
++
+ static int sun8i_ths_get_temp(struct thermal_zone_device *tz, int *temp)
+ {
+ 	struct tsensor *s = thermal_zone_device_priv(tz);
+@@ -393,6 +408,36 @@ static int sun55i_a523_ths_calibrate(str
+ 	return 0;
+ }
+ 
++/* The efuse holds six packed 12 bit fields: FT temperature, sensors 0 to 4. */
++static int sun60i_a733_ths_calibrate(struct ths_device *tmdev,
++				     u16 *caldata, int callen)
++{
++	int sensor_reg[MAX_SENSOR_NUM];
++	int sensor_temp, cdata;
++	int i, ft_temp;
++
++	if (callen < 10 || !(caldata[0] & FT_TEMP_MASK))
++		return -EINVAL;
++
++	ft_temp = (caldata[0] & FT_TEMP_MASK) * 100;
++
++	sensor_reg[0] = (caldata[0] >> 12) | (caldata[1] << 4);
++	sensor_reg[1] = (caldata[1] >> 8) | (caldata[2] << 8);
++	sensor_reg[2] = caldata[2] >> 4;
++	sensor_reg[3] = caldata[3];
++	sensor_reg[4] = (caldata[3] >> 12) | (caldata[4] << 4);
++
++	for (i = 0; i < tmdev->chip->sensor_num; i++) {
++		sensor_temp = tmdev->chip->calc_temp(tmdev, i,
++						     sensor_reg[i] & TEMP_CALIB_MASK);
++		cdata = CALIBRATE_DEFAULT -
++			((sensor_temp - ft_temp) / SUN60I_A733_SCALE_ABOVE);
++		sun50i_h6_ths_calib_write(tmdev, i, cdata);
++	}
++
++	return 0;
++}
++
+ static int sun8i_ths_calibrate(struct ths_device *tmdev)
+ {
+ 	struct nvmem_cell *calcell = NULL;
+@@ -841,6 +886,17 @@ static const struct ths_thermal_chip sun
+ 	.calc_temp = sun55i_a523_calc_temp,
+ };
+ 
++static const struct ths_thermal_chip sun60i_a733_ths = {
++	.sensor_num = 5,
++	.has_bus_clk_reset = true,
++	.has_mod_clk = true,
++	.temp_data_base = SUN50I_H6_THS_TEMP_DATA,
++	.calibrate = sun60i_a733_ths_calibrate,
++	.init = sun50i_h6_thermal_init,
++	.irq_ack = sun50i_h6_irq_ack,
++	.calc_temp = sun60i_a733_calc_temp,
++};
++
+ static const struct of_device_id of_ths_match[] = {
+ 	{ .compatible = "allwinner,sun8i-a83t-ths", .data = &sun8i_a83t_ths },
+ 	{ .compatible = "allwinner,sun8i-h3-ths", .data = &sun8i_h3_ths },
+@@ -853,6 +909,7 @@ static const struct of_device_id of_ths_
+ 	{ .compatible = "allwinner,sun50i-h616-ths", .data = &sun50i_h616_ths },
+ 	{ .compatible = "allwinner,sun55i-a523-ths0", .data = &sun55i_a523_ths0 },
+ 	{ .compatible = "allwinner,sun55i-a523-ths1", .data = &sun55i_a523_ths1 },
++	{ .compatible = "allwinner,sun60i-a733-ths", .data = &sun60i_a733_ths },
+ 	{ /* sentinel */ },
+ };
+ MODULE_DEVICE_TABLE(of, of_ths_match);

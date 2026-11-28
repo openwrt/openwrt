@@ -1,0 +1,33 @@
+From beb5c3add70d845cdf601f7a4058b575e5628104 Mon Sep 17 00:00:00 2001
+From: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Date: Tue, 1 Dec 2026 07:50:34 -0300
+Subject: [PATCH] dt-bindings: serial: snps-dw-apb-uart: Add Allwinner A733
+
+The Allwinner A733 UART is a DesignWare APB UART, but it needs
+SoC-specific handling so the driver can avoid stopping its clock during
+termios changes.
+
+Add an A733-specific compatible, with "snps,dw-apb-uart" as the
+fallback.
+
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Reviewed-by: Alastair D'Silva <alastair@d-silva.org>
+Reviewed-by: Andre Przywara <andre.przywara@arm.com>
+Tested-by: Alastair D'Silva <alastair@d-silva.org> # OrangePi 4 Pro
+Link: https://patch.msgid.link/20261201105034.19895-1-vinicius.eduardo.pedrosa@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml
++++ b/Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml
+@@ -51,6 +51,7 @@ properties:
+           - const: renesas,rzn1-uart
+       - items:
+           - enum:
++              - allwinner,sun60i-a733-uart
+               - brcm,bcm11351-dw-apb-uart
+               - brcm,bcm21664-dw-apb-uart
+               - rockchip,px30-uart

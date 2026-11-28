@@ -1,0 +1,107 @@
+From b2ccee518235bb67b5b02ea588cbda475c57cffd Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 28 Nov 2026 20:19:30 +0000
+Subject: [PATCH] clk: sunxi-ng: a733: Parent bus gates behind MSI-Lite0
+
+The A733 User Manual v1.00, memory map (chapter 2), places GMAC0, DMAC0
+and the crypto engine behind the MSI-Lite0 bridge, whose AHB side is
+gated by ahb-msi-lite0 and whose memory side by mbus-msi-lite0. With
+ahb-msi-lite0 cleared, register access to all three fails: GMAC0's
+MAC_Version reads 0, and writes to the CE task descriptor address and
+to a DMAC0 channel descriptor address read back 0. With mbus-msi-lite0
+cleared, neither DMA master reaches memory: on an Orange Pi 4 Pro an
+I2S3 playback gets no DMAC0 interrupt, and the GMAC0 DMA software reset
+never completes ("Failed to reset the dma"). No consumer binding has a
+slot for the bridge gates, so they are switched off with the unused
+clocks.
+
+Make ahb-msi-lite0 the parent of bus-gmac0, bus-dma0, bus-ce and
+bus-ce-sys, and mbus-msi-lite0 the parent of mbus-gmac0, mbus-dma0 and
+mbus-ce, the way ahb-store and mbus-store parent the storage controller
+gates, so that the bus and memory bus clocks of these devices open the
+bridge.
+
+Fixes: ed757071ac3d ("clk: sunxi-ng: a733: Add bus clock gates")
+Link: https://lore.kernel.org/r/3226b5c8-c10b-457f-85e4-a3dc43d31d1f@proton.me
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 23 ++++++++++++++++-------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -569,6 +569,9 @@ static SUNXI_CCU_GATE_HWS(ahb_usb_sys_cl
+ 			  0x5c0, BIT(9), 0);
+ static SUNXI_CCU_GATE_HWS(ahb_msi_lite0_clk, "ahb-msi-lite0", ahb_hws,
+ 			  0x5c0, BIT(16), 0);
++static const struct clk_hw *ahb_msi_lite0_hws[] = {
++	&ahb_msi_lite0_clk.common.hw
++};
+ 
+ /* This gate controls access to the storage controller MMIO registers. */
+ static SUNXI_CCU_GATE_HWS(ahb_store_clk, "ahb-store", ahb_hws,
+@@ -599,6 +602,9 @@ static SUNXI_CCU_GATE_HWS(mbus_serdes_cl
+ 			  0x5e0, BIT(28), 0);
+ static SUNXI_CCU_GATE_HWS(mbus_msi_lite0_clk, "mbus-msi-lite0", mbus_hws,
+ 			  0x5e0, BIT(29), 0);
++static const struct clk_hw *mbus_msi_lite0_hws[] = {
++	&mbus_msi_lite0_clk.common.hw
++};
+ 
+ /* Keep enabled for the storage controller DMA paths. */
+ static SUNXI_CCU_GATE_HWS(mbus_store_clk, "mbus-store", mbus_hws,
+@@ -608,11 +614,11 @@ static const struct clk_hw *mbus_store_h
+ static SUNXI_CCU_GATE_HWS(mbus_msi_lite2_clk, "mbus-msi-lite2", mbus_hws,
+ 			  0x5e0, BIT(31), 0);
+ 
+-static SUNXI_CCU_GATE_HWS(mbus_dma0_clk, "mbus-dma0", mbus_hws,
++static SUNXI_CCU_GATE_HWS(mbus_dma0_clk, "mbus-dma0", mbus_msi_lite0_hws,
+ 			  0x5e4, BIT(0), 0);
+ static SUNXI_CCU_GATE_HWS(mbus_ve_enc0_clk, "mbus-ve-enc0", mbus_hws,
+ 			  0x5e4, BIT(1), 0);
+-static SUNXI_CCU_GATE_HWS(mbus_ce_clk, "mbus-ce", mbus_hws,
++static SUNXI_CCU_GATE_HWS(mbus_ce_clk, "mbus-ce", mbus_msi_lite0_hws,
+ 			  0x5e4, BIT(2), 0);
+ static SUNXI_CCU_GATE_HWS(mbus_dma1_clk, "mbus-dma1", mbus_hws,
+ 			  0x5e4, BIT(3), 0);
+@@ -622,7 +628,7 @@ static SUNXI_CCU_GATE_HWS(mbus_csi_clk,
+ 			  0x5e4, BIT(8), 0);
+ static SUNXI_CCU_GATE_HWS(mbus_isp_clk, "mbus-isp", mbus_hws,
+ 			  0x5e4, BIT(9), 0);
+-static SUNXI_CCU_GATE_HWS(mbus_gmac0_clk, "mbus-gmac0", mbus_hws,
++static SUNXI_CCU_GATE_HWS(mbus_gmac0_clk, "mbus-gmac0", mbus_msi_lite0_hws,
+ 			  0x5e4, BIT(11), 0);
+ /* Undocumented, taken from the vendor kernel. */
+ static SUNXI_CCU_GATE_HWS(mbus_gmac1_clk, "mbus-gmac1", mbus_hws,
+@@ -630,7 +636,7 @@ static SUNXI_CCU_GATE_HWS(mbus_gmac1_clk
+ static SUNXI_CCU_GATE_HWS(mbus_ve_dec0_clk, "mbus-ve-dec0", mbus_hws,
+ 			  0x5e4, BIT(18), 0);
+ 
+-static SUNXI_CCU_GATE_HWS(bus_dma0_clk, "bus-dma0", ahb_hws,
++static SUNXI_CCU_GATE_HWS(bus_dma0_clk, "bus-dma0", ahb_msi_lite0_hws,
+ 			  0x704, BIT(0), 0);
+ static SUNXI_CCU_GATE_HWS(bus_dma1_clk, "bus-dma1", ahb_hws,
+ 			  0x70c, BIT(0), 0);
+@@ -836,8 +842,10 @@ static SUNXI_CCU_M_HW_WITH_MUX_GATE(ce_c
+ 				    24, 3,	/* mux */
+ 				    BIT(31),	/* gate */
+ 				    0);
+-static SUNXI_CCU_GATE_HWS(bus_ce_clk, "bus-ce", ahb_hws, 0xac4, BIT(0), 0);
+-static SUNXI_CCU_GATE_HWS(bus_ce_sys_clk, "bus-ce-sys", ahb_hws, 0xac4, BIT(1), 0);
++static SUNXI_CCU_GATE_HWS(bus_ce_clk, "bus-ce", ahb_msi_lite0_hws,
++			  0xac4, BIT(0), 0);
++static SUNXI_CCU_GATE_HWS(bus_ce_sys_clk, "bus-ce-sys", ahb_msi_lite0_hws,
++			  0xac4, BIT(1), 0);
+ 
+ static const struct clk_hw *npu_parents[] = {
+ 	&pll_npu_clk.common.hw,
+@@ -1378,7 +1386,8 @@ static SUNXI_CCU_M_HWS_WITH_GATE(gmac0_p
+ 				 0, 5,		/* M */
+ 				 BIT(31),	/* gate */
+ 				 0);
+-static SUNXI_CCU_GATE_HWS(bus_gmac0_clk, "bus-gmac0", ahb_hws, 0x141c, BIT(0), 0);
++static SUNXI_CCU_GATE_HWS(bus_gmac0_clk, "bus-gmac0", ahb_msi_lite0_hws,
++			  0x141c, BIT(0), 0);
+ 
+ /* Undocumented, taken from the vendor kernel. */
+ static SUNXI_CCU_M_HWS_WITH_GATE(gmac1_phy_clk, "gmac1-phy", pll_periph0_150M_hws, 0x1420,

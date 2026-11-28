@@ -1,0 +1,40 @@
+From 0c98115d539364806191578dfd262a03b364dd84 Mon Sep 17 00:00:00 2001
+From: Enzo Adriano <enzo.adriano.code@gmail.com>
+Date: Thu, 3 Dec 2026 11:24:58 -0500
+Subject: [PATCH] dt-bindings: arm: sunxi: document Radxa Cubie A7A, A7S and
+ A7Z
+
+The Radxa Cubie A7A, A7S and A7Z are single board computers based on
+the Allwinner A733 SoC.
+
+Add their board compatibles to the Allwinner platform binding.
+
+Link: https://lore.kernel.org/r/20261111134919.90264-2-vinicius.eduardo.pedrosa@gmail.com
+Co-developed-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Reviewed-by: Andre Przywara <andre.przywara@arm.com>
+Signed-off-by: Enzo Adriano <enzo.adriano.code@gmail.com>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+Link: https://patch.msgid.link/20261203-a733-cubie-a7s-dt-v7-1@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ Documentation/devicetree/bindings/arm/sunxi.yaml | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/Documentation/devicetree/bindings/arm/sunxi.yaml
++++ b/Documentation/devicetree/bindings/arm/sunxi.yaml
+@@ -850,6 +850,14 @@ properties:
+           - const: radxa,cubie-a5e
+           - const: allwinner,sun55i-a527
+ 
++      - description: Radxa Cubie A7A, A7S and A7Z
++        items:
++          - enum:
++              - radxa,cubie-a7a
++              - radxa,cubie-a7s
++              - radxa,cubie-a7z
++          - const: allwinner,sun60i-a733
++
+       - description: Remix Mini PC
+         items:
+           - const: jide,remix-mini-pc
