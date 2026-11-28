@@ -1482,8 +1482,9 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 		return QCA_PPE_CPU_PORT;
 	}
 
-	/* A download to a tagged LAN VLAN comes to the CPU untagged: the tag
-	 * is added after the shaper, as the VLAN stack would.
+	/* A download to a tagged LAN VLAN comes to the CPU untagged:
+	 * ppe_flow_xmit() adds the tag, as the VLAN stack would, whether the
+	 * frame then goes through the shaper or straight to its device.
 	 */
 	if (dl && !data->pppoe_valid &&
 	    ppe_flow_on_uplink(priv, entry->iport, data->ivid, 0, false)) {
@@ -2293,14 +2294,15 @@ bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow)
 	 * to an ifb: the ifb sends it on to skb_iif once its qdisc lets it go.
 	 * The driver's own shaper device sends a frame for a switch port to
 	 * the conduit instead. A shaper that has gone away leaves the frame
-	 * unshaped, not lost.
+	 * unshaped, not lost. The LAN VLAN tag is the egress's, so the frame
+	 * carries it either way.
 	 */
 	if (xdev & PPE_XDEV_DL) {
+		if (entry->vid)
+			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q),
+					       entry->vid);
 		shaper = rcu_dereference_bh(priv->dl_ndev);
 		if (likely(shaper && netif_running(shaper))) {
-			if (entry->vid)
-				__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q),
-						       entry->vid);
 			skb->dev = shaper;
 			if (xport && ppe_shaper_is(shaper)) {
 				ppe_shaper_port_set(priv, skb, xport - 1);
