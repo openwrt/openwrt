@@ -1,0 +1,21 @@
+From f68070b1ee3e4f3433f7e4f5b7c614c092f0f62d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:51:17 +0000
+Subject: [PATCH] sunxi: orangepi-4-pro: start the watchdog
+
+Start the SoC watchdog when U-Boot comes up, so that an operating
+system which hangs before it has taken over the watchdog resets the
+board. U-Boot services it for as long as it runs itself.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ configs/orangepi_4_pro_defconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/configs/orangepi_4_pro_defconfig
++++ b/configs/orangepi_4_pro_defconfig
+@@ -34,3 +34,4 @@ CONFIG_AXP_DLDO1_VOLT=1800
+ CONFIG_AXP_ELDO1_VOLT=1075
+ CONFIG_USB_EHCI_HCD=y
+ CONFIG_USB_OHCI_HCD=y
++CONFIG_WATCHDOG_AUTOSTART=y
