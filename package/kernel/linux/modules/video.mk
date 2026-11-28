@@ -111,7 +111,8 @@ $(eval $(call KernelPackage,backlight-pwm))
 define KernelPackage/fb
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Framebuffer and framebuffer console support
-  DEPENDS:=video-support $(FBDEV_TARGETS) +PACKAGE_kmod-backlight:kmod-backlight
+  DEPENDS:=video-support $(FBDEV_TARGETS) +PACKAGE_kmod-backlight:kmod-backlight \
+	+PACKAGE_kmod-videomode:kmod-videomode
   KCONFIG:= \
 	CONFIG_FB \
 	CONFIG_FB_DEVICE=y \
@@ -322,6 +323,23 @@ endef
 $(eval $(call KernelPackage,hdmi))
 
 
+define KernelPackage/videomode
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Display timing and videomode helpers
+  HIDDEN:=1
+  KCONFIG:=CONFIG_VIDEOMODE_HELPERS
+  FILES:=$(LINUX_DIR)/drivers/video/videomode-helpers.ko
+  AUTOLOAD:=$(call AutoProbe,videomode-helpers)
+endef
+
+define KernelPackage/videomode/description
+  Helpers to read display timings from the device tree and convert them
+  into video modes.
+endef
+
+$(eval $(call KernelPackage,videomode))
+
+
 define KernelPackage/drm
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Direct Rendering Manager (DRM) support
@@ -438,6 +456,24 @@ define KernelPackage/drm-mipi-dbi/description
 endef
 
 $(eval $(call KernelPackage,drm-mipi-dbi))
+
+
+define KernelPackage/drm-videomode
+  SUBMENU:=$(VIDEO_MENU)
+  HIDDEN:=1
+  TITLE:=DRM videomode conversion helpers
+  DEPENDS:=+kmod-drm +kmod-videomode
+  KCONFIG:=CONFIG_DRM_VIDEOMODE_HELPERS
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/drm_videomode.ko
+  AUTOLOAD:=$(call AutoProbe,drm_videomode)
+endef
+
+define KernelPackage/drm-videomode/description
+  Conversions between videomode, device tree display timings and DRM
+  display modes.
+endef
+
+$(eval $(call KernelPackage,drm-videomode))
 
 
 define KernelPackage/drm-sched
@@ -815,7 +851,7 @@ $(eval $(call KernelPackage,drm-ivpu))
 define KernelPackage/drm-imx
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Freescale i.MX DRM support
-  DEPENDS:=@TARGET_imx +kmod-drm-kms-helper
+  DEPENDS:=@TARGET_imx +kmod-drm-kms-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_IMX \
 	CONFIG_IMX_IPUV3_CORE \
 	CONFIG_RESET_CONTROLLER=y \
@@ -878,7 +914,7 @@ $(eval $(call KernelPackage,drm-imx-ldb))
 define KernelPackage/drm-panel-mipi-dbi
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Generic MIPI DBI LCD panel
-  DEPENDS:=+kmod-drm-mipi-dbi +kmod-drm-dma-helper
+  DEPENDS:=+kmod-drm-mipi-dbi +kmod-drm-dma-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_PANEL_MIPI_DBI
   FILES:= \
 	$(LINUX_DIR)/drivers/gpu/drm/tiny/panel-mipi-dbi.ko
@@ -912,7 +948,8 @@ $(eval $(call KernelPackage,drm-panel-backlight-quirks))
 define KernelPackage/drm-panel-simple
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Simple (non-eDP) TFT panels
-  DEPENDS:=@USES_DEVICETREE @USES_PM +kmod-drm +kmod-backlight
+  DEPENDS:=@USES_DEVICETREE @USES_PM +kmod-drm +kmod-backlight \
+	+kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_PANEL_SIMPLE \
 	CONFIG_DRM_PANEL=y
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/panel/panel-simple.ko
@@ -970,7 +1007,7 @@ define KernelPackage/drm-xen-frontend
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Xen para-virtualised frontend DRM support
   DEPENDS:=@(TARGET_x86_64||TARGET_x86_generic||TARGET_layerscape_armv8_64b) \
-	video-support +kmod-drm-kms-helper
+	video-support +kmod-drm-kms-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_XEN_FRONTEND
   FILES:= \
 	$(LINUX_DIR)/drivers/xen/xen-front-pgdir-shbuf.ko \
