@@ -128,6 +128,8 @@ struct ppe_flow_entry {
 struct ppe_flow_block {
 	struct qca_ppe_priv *priv;
 	struct flow_block *block;
+	/* The namespace of the flowtable, which its ingress ifindex is in */
+	struct net *net;
 };
 
 static const struct rhashtable_params ppe_flow_ht_params = {
@@ -375,12 +377,17 @@ static int ppe_flow_mangle_ipv4(const struct flow_action_entry *act,
 	return 0;
 }
 
-static int ppe_flow_port_by_ifindex(struct qca_ppe_priv *priv, int ifindex)
+/* An ifindex names a device only within its namespace, and a port can be
+ * moved to another one.
+ */
+static int ppe_flow_port_by_ifindex(struct qca_ppe_priv *priv,
+				    const struct net *net, int ifindex)
 {
 	struct dsa_port *dp;
 
 	dsa_switch_for_each_user_port(dp, &priv->ds)
-		if (dp->user && dp->user->ifindex == ifindex)
+		if (dp->user && dp->user->ifindex == ifindex &&
+		    net_eq(dev_net(dp->user), net))
 			return dp->index;
 
 	return -EOPNOTSUPP;
@@ -1420,12 +1427,15 @@ MODULE_PARM_DESC(cpu_xmit,
 /* A flow out of a device the switch cannot reach, such as a Wi-Fi interface,
  * is still routed by the PPE. Its frames come to the CPU finished, and the
  * driver only queues them on the device. The device has to take Ethernet
- * frames as the nexthop builds them, with no tag or session to push.
+ * frames as the nexthop builds them, with no tag or session to push, and be
+ * one of the initial namespace, which the transmit side looks its ifindex up
+ * in.
  */
 static bool ppe_cpu_xmit_ok(const struct ppe_flow_data *data)
 {
 	return ppe_cpu_xmit && data->odev->type == ARPHRD_ETHER &&
-	       !data->vlan_valid && !data->pppoe_valid;
+	       !data->vlan_valid && !data->pppoe_valid &&
+	       net_eq(dev_net(data->odev), &init_net);
 }
 
 /* Whether a flow's side of the switch is the shaped uplink: the port, VLAN
@@ -1457,6 +1467,10 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 			  struct ppe_flow_entry *entry, int port)
 {
 	int ul = READ_ONCE(priv->ul_shaper), dl = READ_ONCE(priv->dl_shaper);
+
+	/* The shapers and the uplink are devices of the initial namespace */
+	if (!net_eq(dev_net(data->odev), &init_net))
+		return port;
 
 	if (ul && port != QCA_PPE_CPU_PORT &&
 	    ppe_flow_on_uplink(priv, port,
@@ -2554,7 +2568,8 @@ static int ppe_flow_alloc_egress(struct qca_ppe_priv *priv,
 	int port, nh_port, ret;
 	bool push;
 
-	port = ppe_flow_port_by_ifindex(priv, data->odev->ifindex);
+	port = ppe_flow_port_by_ifindex(priv, dev_net(data->odev),
+					data->odev->ifindex);
 	if (port < 0 && ppe_cpu_xmit_ok(data)) {
 		port = QCA_PPE_CPU_PORT;
 		ppe_flow_xdev_set(priv, entry, data->odev->ifindex);
@@ -2871,14 +2886,14 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		struct flow_match_meta match;
 
 		flow_rule_match_meta(rule, &match);
-		/* Compare against our own ports rather than looking the index
-		 * up, which keeps this correct without knowing the namespace
-		 * the flowtable belongs to. A flow that did not arrive on a
-		 * switch port, Wi-Fi included, has no source port to match.
+		/* The index is the flowtable's, in the flowtable's namespace,
+		 * and the uplink device is one of the initial namespace. A
+		 * flow that did not arrive on a switch port, Wi-Fi included,
+		 * has no source port to match.
 		 */
-		iport = ppe_flow_port_by_ifindex(priv,
+		iport = ppe_flow_port_by_ifindex(priv, fb->net,
 						 match.key->ingress_ifindex);
-		if (iport < 0 &&
+		if (iport < 0 && net_eq(fb->net, &init_net) &&
 		    ppe_flow_uplink_dev(priv, match.key->ingress_ifindex)) {
 			iport = priv->ul_port;
 			data.ivid = priv->ul_vid;
@@ -2886,8 +2901,9 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		}
 		/* A bridge port outside the switch is classified into the
 		 * bridge's VSI by its virtual port, as the switch's own are.
+		 * Virtual ports are devices of the initial namespace.
 		 */
-		if (iport < 0) {
+		if (iport < 0 && net_eq(fb->net, &init_net)) {
 			int vport;
 
 			if (!ppe_vp_ingress(priv, match.key->ingress_ifindex,
@@ -3032,7 +3048,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	 * its VLAN devices, such as IPTV's, on the port's own path.
 	 */
 	if (data.odev && net_eq(dev_net(data.odev), &init_net) &&
-	    ppe_flow_port_by_ifindex(priv, data.odev->ifindex) < 0 &&
+	    ppe_flow_port_by_ifindex(priv, &init_net, data.odev->ifindex) < 0 &&
 	    ppe_flow_uplink_dev(priv, data.odev->ifindex)) {
 		struct dsa_port *dp = dsa_to_port(&priv->ds, priv->ul_port);
 
@@ -3057,7 +3073,8 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	    !is_valid_ether_addr(data.eth.h_dest))
 		return ppe_flow_reject(priv, PPE_REJECT_L2);
 
-	i = ppe_flow_port_by_ifindex(priv, data.odev->ifindex);
+	i = ppe_flow_port_by_ifindex(priv, dev_net(data.odev),
+				     data.odev->ifindex);
 	if (i >= 0 && ppe_port_host_qdisc(priv, i))
 		return ppe_flow_reject(priv, PPE_REJECT_HOST_QDISC);
 
@@ -3406,6 +3423,7 @@ int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 			return -ENOMEM;
 		fb->priv = priv;
 		fb->block = f->block;
+		fb->net = f->net;
 
 		block_cb = flow_block_cb_alloc(ppe_flow_block_cb, priv, fb,
 					       ppe_flow_block_release);
