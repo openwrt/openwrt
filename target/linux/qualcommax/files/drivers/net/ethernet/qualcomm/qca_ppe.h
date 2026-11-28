@@ -241,6 +241,10 @@
 /* --- IPR: the ingress parser (base 0x002000; 0x1e0000 only on APPE) --- */
 #define PPE_IPR_BASE			0x002000
 
+/* Whether the parser reads a port's outer 802.1ad tag as an S-tag (core) */
+#define PPE_PORT_PARSING(port)		(PPE_IPR_BASE + (port) * 0x4)
+#define   PPE_PORT_PARSING_CORE		BIT(0)
+
 /* Eight TCP flag patterns, two to a register; a packet whose flags match a
  * pattern under its mask raises exception PPE_EXCEP_TCP_FLAGS(n).
  */
@@ -289,6 +293,8 @@
 #define   PPE_XLT_PORT_BMP		GENMASK(8, 1)
 #define   PPE_XLT_SKEY_FMT		GENMASK(11, 9)
 #define   PPE_XLT_SKEY_UNTAGGED		1
+#define   PPE_XLT_SKEY_VID_INCL		BIT(12)
+#define   PPE_XLT_SKEY_VID		GENMASK(24, 13)
 #define   PPE_XLT_CKEY_FMT_0		BIT(31)
 
 #define PPE_XLT_RULE_W1(idx)		(PPE_IVLAN_BASE + 0x2000 + (idx) * 0x10 + 0x4)
@@ -297,6 +303,7 @@
 #define   PPE_XLT_CKEY_VID		GENMASK(14, 3)
 
 #define PPE_XLT_ACTION_TBL(idx)		(PPE_IVLAN_BASE + 0x4000 + (idx) * 0x10)
+#define   PPE_XLT_SVID_CMD		GENMASK(2, 1)
 #define   PPE_XLT_CVID_CMD		GENMASK(16, 15)
 #define   PPE_XLT_CVID			GENMASK(28, 17)
 
@@ -322,6 +329,8 @@
 #define   PPE_EG_XLT_CKEY_FMT		GENMASK(8, 6)
 
 #define PPE_EG_XLT_ACTION(idx)		(PPE_PTX_BASE + 0xd000 + (idx) * 0x8)
+#define   PPE_EG_XLT_SVID_CMD		GENMASK(2, 1)
+#define   PPE_EG_XLT_SVID		GENMASK(14, 3)
 #define   PPE_EG_XLT_CVID_CMD		GENMASK(16, 15)
 #define   PPE_EG_XLT_CVID		GENMASK(28, 17)
 #define   PPE_EG_XLT_CVID_ADD		1
@@ -344,6 +353,7 @@
 #define   PPE_EG_QUEUE_CNT_EN		BIT(2)
 
 #define PPE_PORT_EG_VLAN(port)		(PPE_PTX_BASE + 0x420 + (port) * 0x4)
+#define   PPE_PORT_EG_VLAN_CORE		BIT(0)
 #define   PPE_PORT_EG_VLAN_CTAG_MODE	GENMASK(2, 1)
 #define   PPE_PORT_EG_VLAN_STAG_MODE	GENMASK(4, 3)
 #define   PPE_PORT_EG_VSI_TAG_EN	BIT(5)
@@ -840,6 +850,10 @@
 #define   PPE_NEXTHOP_PORT_LEN		8
 #define   PPE_NEXTHOP_POST_L3_IF_OFF	9
 #define   PPE_NEXTHOP_POST_L3_IF_LEN	8
+#define   PPE_NEXTHOP_STAG_FMT_OFF	18
+#define   PPE_NEXTHOP_STAG_FMT_LEN	1
+#define   PPE_NEXTHOP_SVID_OFF		19
+#define   PPE_NEXTHOP_SVID_LEN		12
 #define   PPE_NEXTHOP_CTAG_FMT_OFF	31
 #define   PPE_NEXTHOP_CTAG_FMT_LEN	1
 #define   PPE_NEXTHOP_CVID_OFF		32
@@ -1321,6 +1335,10 @@ struct ppe_res {
 struct ppe_uplink {
 	u16 ref;
 	u16 vid;
+	/* The S-tag VID the uplink is keyed on, the C-tag inside being vid
+	 * or none, or 0 for an uplink keyed on the C-tag alone.
+	 */
+	u16 svid;
 	u8 port;
 	s8 vsi;
 	s8 mymac;
@@ -1337,11 +1355,15 @@ struct ppe_uplink {
  *	 instead (ppe_sw_port_vid()).
  * @br: ifindex of the bridge the port is in, or 0.
  * @port: the port of this switch the conduit is.
+ * @stag: the tagger sends the VLAN in an 802.1ad tag, the S-tag, with a
+ *	  user's 802.1Q VLAN inside as the C-tag; the conduit's port is then a
+ *	  core port (ppe_sw_core_set()).
  */
 struct ppe_sw_port {
 	u16 vid;
 	int br;
 	u8 port;
+	bool stag;
 };
 
 struct ppe_pppoe_session {
@@ -1563,6 +1585,11 @@ struct qca_ppe_priv {
 	 * bridged ul_sw, or such a walk stopped short of any port since.
 	 */
 	bool ul_br_walk;
+	/* The VLAN above ul_sw on the path, and the S-tag VID of the uplink
+	 * when ul_sw's switch tags in 802.1ad (ul_vid is then the C-tag's).
+	 */
+	u16 ul_sw_vlan;
+	u16 ul_svid;
 	/* The PPPoE peer's address and the uplink's own, as u64, for upload
 	 * frames the shaper device builds itself; read locklessly.
 	 */
@@ -1575,6 +1602,8 @@ struct qca_ppe_priv {
 	 * written from the netdev notifier under rtnl and both flow locks.
 	 */
 	struct xarray sw_ports;
+	/* How many of them an 802.1ad tagging switch has behind each port */
+	u8 sw_core[QCA_PPE_MAX_PORTS];
 	u32 flow_reject[PPE_REJECT_MAX];
 	u32 flow_offloaded;
 	u32 flow_reinstalled;
