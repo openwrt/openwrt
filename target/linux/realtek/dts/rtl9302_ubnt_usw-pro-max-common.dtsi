@@ -150,6 +150,18 @@
 		output-low;
 		line-name = "phy-reset";
 	};
+
+	/*
+	 * Keep GPIO 21 (the touchscreen MCU's reset pin) low so the screen stays
+	 * off. Nothing in OpenWrt drives it, so otherwise it just shows "Restart
+	 * required..." forever. Remove this if a driver for the screen is ever added.
+	 */
+	lcm_reset_hog {
+		gpio-hog;
+		gpios = <21 GPIO_ACTIVE_LOW>;
+		output-high;
+		line-name = "lcm-reset";
+	};
 };
 
 &i2c_mst1 {
