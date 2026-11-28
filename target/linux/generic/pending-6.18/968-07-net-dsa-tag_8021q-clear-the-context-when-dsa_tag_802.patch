@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:54:16 +0100
+Subject: [PATCH] net: dsa: tag_8021q: clear the context when
+ dsa_tag_8021q_register() fails
+
+dsa_tag_8021q_register() points ds->tag_8021q_ctx at the new context
+before it sets the ports up, and on a failure frees the context but
+leaves the pointer. A driver that tests the pointer later, to know
+whether tag_8021q is in use, then tears down a freed context:
+dsa_tag_8021q_unregister() reads ctx->proto and walks ctx->vlans, then
+frees the context a second time. The ports that were set up before the
+failing one also keep their standalone VLAN, on the user port, the CPU
+port and the conduit's RX filter, and the CPU port entries of the
+context are leaked.
+
+Tear down the ports that were set up when one fails, free the CPU and
+DSA port entries the failing port left, and clear ds->tag_8021q_ctx
+before freeing the context.
+
+The setup fails when the driver's tag_8021q_vlan_add() fails, an MDIO or
+SPI error for a switch behind such a bus, or when an allocation fails.
+
+Found by an LLM review (Claude), and reproduced in QEMU with dsa_loop.
+
+Fixes: e095493091e8 ("net: dsa: tag_8021q: avoid leaking ctx on dsa_tag_8021q_register() error path")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/tag_8021q.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+--- a/net/dsa/tag_8021q.c
++++ b/net/dsa/tag_8021q.c
+@@ -398,11 +398,17 @@ static int dsa_tag_8021q_setup(struct ds
+ 			dev_err(ds->dev,
+ 				"Failed to setup VLAN tagging for port %d: %pe\n",
+ 				port, ERR_PTR(err));
+-			return err;
++			goto rollback;
+ 		}
+ 	}
+ 
+ 	return 0;
++
++rollback:
++	while (port-- > 0)
++		dsa_tag_8021q_port_teardown(ds, port);
++
++	return err;
+ }
+ 
+ static void dsa_tag_8021q_teardown(struct dsa_switch *ds)
+@@ -417,6 +423,7 @@ static void dsa_tag_8021q_teardown(struc
+ 
+ int dsa_tag_8021q_register(struct dsa_switch *ds, __be16 proto)
+ {
++	struct dsa_tag_8021q_vlan *v, *n;
+ 	struct dsa_8021q_context *ctx;
+ 	int err;
+ 
+@@ -438,6 +445,13 @@ int dsa_tag_8021q_register(struct dsa_sw
+ 	return 0;
+ 
+ err_free:
++	/* The CPU and DSA port entries of the port that failed */
++	list_for_each_entry_safe(v, n, &ctx->vlans, list) {
++		list_del(&v->list);
++		kfree(v);
++	}
++
++	ds->tag_8021q_ctx = NULL;
+ 	kfree(ctx);
+ 	return err;
+ }

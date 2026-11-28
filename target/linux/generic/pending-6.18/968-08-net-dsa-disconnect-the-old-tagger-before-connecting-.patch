@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:54:17 +0100
+Subject: [PATCH] net: dsa: disconnect the old tagger before connecting the new
+ one
+
+dsa_tree_bind_tag_proto() connects the new tagger to every switch of
+the tree, then disconnects the old one. A tagger that keeps private data
+allocates it in its connect callback and stores it in ds->tagger_data,
+and frees ds->tagger_data in its disconnect callback. When the old and
+the new tagger both do that, the new one's data is in ds->tagger_data by
+the time the old one is disconnected, and the old one frees it: the new
+tagger then runs on freed memory, or on NULL, and the old data leaks.
+
+qca8k's taggers are such a pair once qca-8021q keeps the management
+handlers of tag_qca, and so are ocelot and ocelot-8021q with one more
+connect callback. With dsa_loop given both tag_qca and ocelot-8021q (a
+test-only change), switching qca -> ocelot-8021q -> qca makes
+ocelot_8021q_disconnect() tear down the kthread worker of a struct
+qca_tagger_data.
+
+Disconnect the old tagger first, then connect the new one, and on a
+failure connect the old one again. The tree's user ports and conduits
+are down while the protocol changes (dsa_tree_change_tag_proto()), so no
+frame passes through either tagger in between.
+
+Found by an LLM review (Claude) of the qca-8021q series.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/dsa.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+--- a/net/dsa/dsa.c
++++ b/net/dsa/dsa.c
+@@ -965,6 +965,14 @@ static int dsa_tree_bind_tag_proto(struc
+ 	struct dsa_notifier_tag_proto_info info;
+ 	int err;
+ 
++	/* Disconnect the old tagger first: the old and the new one may both
++	 * keep their data in ds->tagger_data, and the old one frees what it
++	 * finds there. The user ports and their conduits are down, so no
++	 * frame passes through either tagger in between.
++	 */
++	info.tag_ops = old_tag_ops;
++	dsa_tree_notify(dst, DSA_NOTIFIER_TAG_PROTO_DISCONNECT, &info);
++
+ 	dst->tag_ops = tag_ops;
+ 
+ 	/* Notify the switches from this tree about the connection
+@@ -975,10 +983,6 @@ static int dsa_tree_bind_tag_proto(struc
+ 	if (err && err != -EOPNOTSUPP)
+ 		goto out_disconnect;
+ 
+-	/* Notify the old tagger about the disconnection from this tree */
+-	info.tag_ops = old_tag_ops;
+-	dsa_tree_notify(dst, DSA_NOTIFIER_TAG_PROTO_DISCONNECT, &info);
+-
+ 	return 0;
+ 
+ out_disconnect:
+@@ -986,6 +990,10 @@ out_disconnect:
+ 	dsa_tree_notify(dst, DSA_NOTIFIER_TAG_PROTO_DISCONNECT, &info);
+ 	dst->tag_ops = old_tag_ops;
+ 
++	/* Back to the old tagger */
++	info.tag_ops = old_tag_ops;
++	dsa_tree_notify(dst, DSA_NOTIFIER_TAG_PROTO_CONNECT, &info);
++
+ 	return err;
+ }
+ 

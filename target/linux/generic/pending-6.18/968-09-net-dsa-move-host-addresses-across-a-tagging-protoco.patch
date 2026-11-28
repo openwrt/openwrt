@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:54:18 +0100
+Subject: [PATCH] net: dsa: move host addresses across a tagging protocol
+ change
+
+dsa_switch_supports_uc_filtering() and dsa_switch_supports_mc_filtering()
+read ds->fdb_isolation each time a user port syncs or unsyncs a unicast
+or multicast address, and a driver may set fdb_isolation only for some of
+its tagging protocols: qca8k gets FDB isolation from qca-8021q, which
+names each port and bridge by a VLAN, and not from tag_qca. The user
+ports are down while the protocol changes, but their address lists stay
+synced. An address synced under one protocol is then unsynced under the
+other: dsa_user_unsync_mc() returns before it deletes a host MDB entry
+installed with FDB isolation, which stays in the CPU port's list and in
+the switch, or it deletes one that was never installed, which fails with
+-ENOENT.
+
+Unsync the user ports' addresses before the driver changes the protocol
+and sync them again afterwards, as dsa_port_change_conduit() does around
+the change of the CPU port. On a failed change they are synced back
+under the old protocol.
+
+Found by an LLM review (Claude) of the qca-8021q series, which is the
+first driver whose fdb_isolation depends on the tagging protocol.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/switch.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+--- a/net/dsa/switch.c
++++ b/net/dsa/switch.c
+@@ -882,9 +882,16 @@ static int dsa_switch_change_tag_proto(s
+ 
+ 	ASSERT_RTNL();
+ 
++	/* What the switch needs for host addresses, such as fdb_isolation,
++	 * can depend on the tagging protocol: take the user ports' synced
++	 * addresses off before the change and put them back after it.
++	 */
++	dsa_switch_for_each_user_port(dp, ds)
++		dsa_user_unsync_ha(dp->user);
++
+ 	err = ds->ops->change_tag_protocol(ds, tag_ops->proto);
+ 	if (err)
+-		return err;
++		goto out_sync_ha;
+ 
+ 	dsa_switch_for_each_cpu_port(cpu_dp, ds)
+ 		dsa_port_set_tag_protocol(cpu_dp, tag_ops);
+@@ -902,7 +909,11 @@ static int dsa_switch_change_tag_proto(s
+ 		dsa_user_change_mtu(user, user->mtu);
+ 	}
+ 
+-	return 0;
++out_sync_ha:
++	dsa_switch_for_each_user_port(dp, ds)
++		dsa_user_sync_ha(dp->user);
++
++	return err;
+ }
+ 
+ /* We use the same cross-chip notifiers to inform both the tagger side, as well

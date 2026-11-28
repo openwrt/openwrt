@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:58:34 +0100
+Subject: [PATCH] net: dsa: look a bridge VID up among the ports of VLAN-aware
+ bridges
+
+dsa_find_designated_bridge_port_by_vid() is the last step of
+dsa_tag_8021q_find_user(): it hands a frame whose VID is not a tag_8021q
+one to the first forwarding port of a bridge that has the VID. It asks
+the bridge, and a VLAN-unaware bridge answers yes for its default VLAN
+as well: every port of it holds VID 1 as PVID. A switch that carries a
+VLAN-aware bridge's VLANs as they are, next to a VLAN-unaware bridge in
+tag_8021q VLANs, then gets a frame in VID 1 of the VLAN-aware bridge
+delivered to a port of the VLAN-unaware one, whichever comes first in
+the port list.
+
+Only a port of a VLAN-aware bridge can be what such a VID stands for:
+the VLANs of a VLAN-unaware bridge are not on the wire. Skip the other
+ports. For sja1105, whose VLAN awareness is global, nothing changes; for
+vsc73xx, a frame in a VID that no VLAN-aware bridge has is now dropped
+instead of reaching a port of a VLAN-unaware bridge.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/tag.h | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/net/dsa/tag.h
++++ b/net/dsa/tag.h
+@@ -201,7 +201,11 @@ dsa_find_designated_bridge_port_by_vid(s
+ 		if (dp->type != DSA_PORT_TYPE_USER)
+ 			continue;
+ 
+-		if (!READ_ONCE(dp->bridge))
++		/* A VLAN-unaware bridge has VLANs too, VID 1 as PVID on every
++		 * port by default, but they are not on the wire: only a port
++		 * of a VLAN-aware bridge can be what the VID stands for.
++		 */
++		if (!READ_ONCE(dp->bridge) || !dsa_port_is_vlan_filtering(dp))
+ 			continue;
+ 
+ 		if (dp->stp_state != BR_STATE_LEARNING &&
