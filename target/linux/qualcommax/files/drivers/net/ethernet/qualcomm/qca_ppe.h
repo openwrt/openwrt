@@ -1592,16 +1592,23 @@ struct qca_ppe_priv {
 	char uplink_name[IFNAMSIZ];
 	/* Where the uplink device meets the switch: the port, and the VLAN and
 	 * PPPoE session on it, zero for none. ul_port is -1 while the path is
-	 * not known. Written under flow_lock.
+	 * not known. ul_dev is the uplink_dev the path was resolved for, zero
+	 * when the upload shaper's device stood in. Written under flow_lock
+	 * and ul_seq.
 	 */
+	int ul_dev;
 	int ul_port;
 	u16 ul_vid;
 	u16 ul_sid;
 	/* The PPPoE peer's address and the uplink's own, as u64, for upload
-	 * frames the shaper device builds itself; read locklessly.
+	 * frames the shaper device builds itself.
 	 */
 	u64 ul_h_dest;
 	u64 ul_h_source;
+	/* Lets the shaper's transmit path, which does not take flow_lock, read
+	 * the uplink's path above as one.
+	 */
+	seqlock_t ul_seq;
 	u16 l3_if_ref[PPE_VSI_MAX];
 	struct ppe_uplink uplink[PPE_PPPOE_SESSIONS];
 	struct ppe_pppoe_session pppoe[PPE_PPPOE_SESSIONS];

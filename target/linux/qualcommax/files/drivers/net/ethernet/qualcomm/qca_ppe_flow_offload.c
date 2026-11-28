@@ -1104,11 +1104,14 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 		vid = sid = 0;
 	changed = port != priv->ul_port || vid != priv->ul_vid ||
 		  sid != priv->ul_sid;
+	write_seqlock_bh(&priv->ul_seq);
+	priv->ul_dev = priv->uplink_dev;
 	WRITE_ONCE(priv->ul_port, port);
-	WRITE_ONCE(priv->ul_vid, vid);
-	WRITE_ONCE(priv->ul_sid, sid);
-	WRITE_ONCE(priv->ul_h_dest, h_dest);
-	WRITE_ONCE(priv->ul_h_source, h_source);
+	priv->ul_vid = vid;
+	priv->ul_sid = sid;
+	priv->ul_h_dest = h_dest;
+	priv->ul_h_source = h_source;
+	write_sequnlock_bh(&priv->ul_seq);
 
 	return changed;
 }
@@ -1833,6 +1836,33 @@ static void ppe_shaper_conduit_flush(struct net_device *conduit, u16 qi)
 	__netif_tx_unlock(txq);
 }
 
+/* The uplink's path as ppe_flow_shaper_path() last wrote it, for a reader
+ * that does not hold flow_lock.
+ */
+struct ppe_ul_path {
+	u64 h_dest;
+	u64 h_source;
+	int dev;
+	int port;
+	u16 vid;
+	u16 sid;
+};
+
+static void ppe_flow_ul_read(struct qca_ppe_priv *priv, struct ppe_ul_path *ul)
+{
+	unsigned int seq;
+
+	do {
+		seq = read_seqbegin(&priv->ul_seq);
+		ul->dev = priv->ul_dev;
+		ul->port = priv->ul_port;
+		ul->vid = priv->ul_vid;
+		ul->sid = priv->ul_sid;
+		ul->h_dest = priv->ul_h_dest;
+		ul->h_source = priv->ul_h_source;
+	} while (read_seqretry(&priv->ul_seq, seq));
+}
+
 /* What the host routed to a PPPoE uplink, redirected here from its egress:
  * built the way the switch builds an offloaded upload frame, with the
  * session, the VLAN tag and the port the uplink's own path resolves to, so
@@ -1842,15 +1872,15 @@ static void ppe_shaper_conduit_flush(struct net_device *conduit, u16 qi)
 static int ppe_shaper_ul_frame(struct qca_ppe_priv *priv, struct sk_buff *skb,
 			       struct net_device *to, struct net_device *conduit)
 {
-	int port = READ_ONCE(priv->ul_port);
-	u16 sid = READ_ONCE(priv->ul_sid), vid = READ_ONCE(priv->ul_vid);
+	struct ppe_ul_path ul;
 	struct pppoe_hdr *ph;
 	struct ethhdr *eth;
 	__be16 proto;
 	int len;
 
-	if (to->ifindex != READ_ONCE(priv->uplink_dev) ||
-	    to->type != ARPHRD_PPP || port < 0 || !sid || skb_is_gso(skb) ||
+	ppe_flow_ul_read(priv, &ul);
+	if (to->ifindex != ul.dev ||
+	    to->type != ARPHRD_PPP || ul.port < 0 || !ul.sid || skb_is_gso(skb) ||
 	    skb->from_ingress || skb_network_offset(skb))
 		return -1;
 
@@ -1873,18 +1903,18 @@ static int ppe_shaper_ul_frame(struct qca_ppe_priv *priv, struct sk_buff *skb,
 	ph->ver = 1;
 	ph->type = 1;
 	ph->code = 0;
-	ph->sid = htons(sid);
+	ph->sid = htons(ul.sid);
 	ph->length = htons(len + sizeof(proto));
 	eth = __skb_push(skb, ETH_HLEN);
-	u64_to_ether_addr(READ_ONCE(priv->ul_h_dest), eth->h_dest);
-	u64_to_ether_addr(READ_ONCE(priv->ul_h_source), eth->h_source);
+	u64_to_ether_addr(ul.h_dest, eth->h_dest);
+	u64_to_ether_addr(ul.h_source, eth->h_source);
 	eth->h_proto = htons(ETH_P_PPP_SES);
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_PPP_SES);
-	if (vid)
-		__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), vid);
+	if (ul.vid)
+		__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), ul.vid);
 
-	return port;
+	return ul.port;
 }
 
 static void ppe_shaper_port_set(struct qca_ppe_priv *priv, struct sk_buff *skb,
@@ -3669,6 +3699,7 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 	priv->flow_slot = devm_kcalloc(dev, priv->data->num_flow_entries,
 				       sizeof(*priv->flow_slot), GFP_KERNEL);
 	priv->ul_port = -1;
+	seqlock_init(&priv->ul_seq);
 	if (!priv->eg_l3_if || !priv->pub_ip || !priv->nexthop ||
 	    !priv->host_ref || !priv->my_mac || !priv->flow_slot)
 		return -ENOMEM;
