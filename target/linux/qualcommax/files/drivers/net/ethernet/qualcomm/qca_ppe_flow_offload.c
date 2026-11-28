@@ -2402,9 +2402,14 @@ static netdev_features_t ppe_shaper_features_check(struct sk_buff *skb,
 		features &= ~NETIF_F_GSO_MASK;
 
 	features = vlan_features_check(skb, features);
-	if (ppe_shaper_port_get(sh->priv, skb) < 0 &&
-	    ppe_vp_shaper_port(sh->priv, skb) < 0)
-		return features;
+	if (ppe_shaper_port_get(sh->priv, skb) < 0) {
+		/* Only a frame for a switch port is sent as a frame list
+		 * whole; any other leaves the shaper as before, cut.
+		 */
+		features &= ~NETIF_F_GSO_FRAGLIST;
+		if (ppe_vp_shaper_port(sh->priv, skb) < 0)
+			return features;
+	}
 
 	features = netdev_intersect_features(features, conduit->features);
 	if (conduit->netdev_ops->ndo_features_check)
@@ -2538,10 +2543,13 @@ static void ppe_shaper_setup(struct net_device *dev)
 	ether_setup(dev);
 	dev->tx_queue_len = 32;
 	dev->features |= PPE_SHAPER_FEATURES;
+	/* for a switch port's frame only (ppe_shaper_features_check()) */
+	dev->features |= NETIF_F_GSO_FRAGLIST;
 	dev->hw_features |= dev->features;
 	dev->hw_enc_features |= dev->features;
 	dev->vlan_features |= PPE_SHAPER_FEATURES & ~(NETIF_F_HW_VLAN_CTAG_TX |
 						      NETIF_F_HW_VLAN_STAG_TX);
+	dev->vlan_features |= NETIF_F_GSO_FRAGLIST;
 	dev->flags |= IFF_NOARP;
 	dev->flags &= ~IFF_MULTICAST;
 	dev->priv_flags &= ~IFF_TX_SKB_SHARING;
@@ -2718,7 +2726,10 @@ static enum ppe_flow_frame ppe_flow_frame_of(const struct ppe_flow_entry *entry,
  * PPE built whole for the driver's own upload shaper device takes it with the
  * limits of that device, which cuts it into its frames
  * (ppe_shaper_features_check()) and gives each its own PPPoE length; any
- * other upload flow is not merged: the uplink is shaped per frame.
+ * other upload flow is not merged: the uplink is shaped per frame. A
+ * download for a switch port behind the driver's own shaper device is merged
+ * into a frame list (@gso's flist), which the shaper's qdisc cuts back into
+ * the frames received, and which the conduit sends whole as one TSO frame.
  *
  * Called from the EDMA NAPI poll.
  *
@@ -2744,6 +2755,7 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 	if (!dev || !netif_running(dev))
 		return false;
 
+	gso->flist = false;
 	if ((xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH | PPE_XDEV_VPQ)) ==
 	    (PPE_XDEV_UL | PPE_XDEV_PUSH)) {
 		if (!ppe_shaper_is(dev))
@@ -2784,6 +2796,12 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 			gso->features &= shaper->features;
 			gso->max_segs = min(gso->max_segs, shaper->gso_max_segs);
 			gso->max_size = min(gso->max_size, shaper->gso_max_size);
+			/* The shaper's qdisc may cut the frame; whole, it goes
+			 * into the conduit's ring, which sends a frame list as
+			 * one TSO frame.
+			 */
+			gso->flist = entry->xport && ppe_shaper_is(shaper) &&
+				     (gso->features & NETIF_F_GSO_FRAGLIST);
 		}
 	}
 
