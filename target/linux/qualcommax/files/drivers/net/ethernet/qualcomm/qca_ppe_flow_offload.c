@@ -393,6 +393,16 @@ static int ppe_flow_port_by_ifindex(struct qca_ppe_priv *priv,
 	return -EOPNOTSUPP;
 }
 
+/* Whether the uplink's VLAN, if it has one, is the single 802.1Q tag that the
+ * switch side builds and matches: the uplink this driver sets up keys on the
+ * C-tag VID and pushes a C-tag, and a flow whose tag is another protocol stays
+ * in software (ppe_flow_offload_replace()).
+ */
+static bool ppe_flow_ul_ctag(const struct qca_ppe_priv *priv)
+{
+	return !priv->ul_vid || priv->ul_tpid == htons(ETH_P_8021Q);
+}
+
 /* A flowtable flow ends at the first device of its path with a qdisc or a tc
  * hook, which on a shaped uplink is the WAN's L3 device: the shaper's
  * redirect sits there, in a clsact that ends both directions of the flow.
@@ -409,7 +419,8 @@ static bool ppe_flow_uplink_dev(struct qca_ppe_priv *priv, int ifindex)
 	lockdep_assert_held(&priv->flow_lock);
 
 	return ifindex && ifindex == (priv->uplink_dev ?: priv->ul_shaper) &&
-	       priv->ul_port >= 0 && (priv->ul_shaper || priv->dl_shaper);
+	       priv->ul_port >= 0 && ppe_flow_ul_ctag(priv) &&
+	       (priv->ul_shaper || priv->dl_shaper);
 }
 
 static int ppe_uplink_find(struct qca_ppe_priv *priv, int port, u16 vid)
@@ -1054,11 +1065,19 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
  * switch, the way the flowtable resolves a device: down through PPPoE and
  * VLAN to a port of this switch. A path that does not reach one leaves
  * ul_port at -1. Returns whether it changed.
+ *
+ * The VLAN is the one the frames carry on the port, as the walk leaves it in
+ * the path context: a VLAN device adds its tag, and a VLAN-filtering bridge
+ * adds its PVID's tag for a port that is a tagged member of it or takes the
+ * tag off for a port that is an untagged one (br_fill_forward_path()). With
+ * two tags on the port only the topmost VID and no protocol are recorded, as
+ * nothing that builds the uplink's frames puts on more than one tag.
  */
 static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 {
 	int port = -1, vid = 0, sid = 0, i;
 	u64 h_dest = 0, h_source = 0;
+	__be16 tpid = 0;
 	struct net_device_path_ctx ctx = {};
 	struct net_device_path_stack stack;
 	struct net_device *dev;
@@ -1081,10 +1100,9 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 				h_dest = ether_addr_to_u64(path->encap.h_dest);
 				break;
 			case DEV_PATH_VLAN:
-				if (!vid) {
-					vid = path->encap.id;
+			case DEV_PATH_BRIDGE:
+				if (!h_source)
 					h_source = ether_addr_to_u64(path->dev->dev_addr);
-				}
 				break;
 			case DEV_PATH_DSA:
 				dp = dsa_port_from_netdev((struct net_device *)path->dev);
@@ -1100,14 +1118,19 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 	}
 	rcu_read_unlock();
 
-	if (port < 0)
-		vid = sid = 0;
+	if (port < 0) {
+		sid = 0;
+	} else if (ctx.num_vlans) {
+		vid = ctx.vlan[0].id;
+		tpid = ctx.num_vlans == 1 ? ctx.vlan[0].proto : 0;
+	}
 	changed = port != priv->ul_port || vid != priv->ul_vid ||
-		  sid != priv->ul_sid;
+		  tpid != priv->ul_tpid || sid != priv->ul_sid;
 	write_seqlock_bh(&priv->ul_seq);
 	priv->ul_dev = priv->uplink_dev;
 	WRITE_ONCE(priv->ul_port, port);
 	priv->ul_vid = vid;
+	priv->ul_tpid = tpid;
 	priv->ul_sid = sid;
 	priv->ul_h_dest = h_dest;
 	priv->ul_h_source = h_source;
@@ -1452,8 +1475,11 @@ static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, u16 vid,
 	if (priv->ul_port < 0)
 		return !priv->port_br_dev[port];
 
+	/* The VLAN of a flow in hardware is an 802.1Q one: a flow with the
+	 * same VID under another protocol is not the uplink's.
+	 */
 	return port == priv->ul_port && vid == priv->ul_vid &&
-	       (!upload || sid == priv->ul_sid);
+	       ppe_flow_ul_ctag(priv) && (!upload || sid == priv->ul_sid);
 }
 
 /* The PPE has no queue that can run CAKE or an L4S AQM: it drops on a
@@ -1845,6 +1871,7 @@ struct ppe_ul_path {
 	int dev;
 	int port;
 	u16 vid;
+	__be16 tpid;
 	u16 sid;
 };
 
@@ -1857,6 +1884,7 @@ static void ppe_flow_ul_read(struct qca_ppe_priv *priv, struct ppe_ul_path *ul)
 		ul->dev = priv->ul_dev;
 		ul->port = priv->ul_port;
 		ul->vid = priv->ul_vid;
+		ul->tpid = priv->ul_tpid;
 		ul->sid = priv->ul_sid;
 		ul->h_dest = priv->ul_h_dest;
 		ul->h_source = priv->ul_h_source;
@@ -1867,7 +1895,9 @@ static void ppe_flow_ul_read(struct qca_ppe_priv *priv, struct ppe_ul_path *ul)
  * built the way the switch builds an offloaded upload frame, with the
  * session, the VLAN tag and the port the uplink's own path resolves to, so
  * that it too goes straight to the conduit rather than through the PPP,
- * PPPoE, VLAN and switch port devices. Anything else goes the ifb way.
+ * PPPoE, VLAN and switch port devices. The tag is the uplink VLAN's own,
+ * 802.1Q or 802.1ad. Anything else, a path with two VLANs included, goes the
+ * ifb way.
  */
 static int ppe_shaper_ul_frame(struct qca_ppe_priv *priv, struct sk_buff *skb,
 			       struct net_device *to, struct net_device *conduit)
@@ -1880,7 +1910,8 @@ static int ppe_shaper_ul_frame(struct qca_ppe_priv *priv, struct sk_buff *skb,
 
 	ppe_flow_ul_read(priv, &ul);
 	if (to->ifindex != ul.dev ||
-	    to->type != ARPHRD_PPP || ul.port < 0 || !ul.sid || skb_is_gso(skb) ||
+	    to->type != ARPHRD_PPP || ul.port < 0 || !ul.sid ||
+	    (ul.vid && !ul.tpid) || skb_is_gso(skb) ||
 	    skb->from_ingress || skb_network_offset(skb))
 		return -1;
 
@@ -1912,7 +1943,7 @@ static int ppe_shaper_ul_frame(struct qca_ppe_priv *priv, struct sk_buff *skb,
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_PPP_SES);
 	if (ul.vid)
-		__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), ul.vid);
+		__vlan_hwaccel_put_tag(skb, ul.tpid, ul.vid);
 
 	return ul.port;
 }

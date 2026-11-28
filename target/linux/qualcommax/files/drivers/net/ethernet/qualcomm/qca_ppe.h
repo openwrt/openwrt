@@ -1592,13 +1592,15 @@ struct qca_ppe_priv {
 	char uplink_name[IFNAMSIZ];
 	/* Where the uplink device meets the switch: the port, and the VLAN and
 	 * PPPoE session on it, zero for none. ul_port is -1 while the path is
-	 * not known. ul_dev is the uplink_dev the path was resolved for, zero
-	 * when the upload shaper's device stood in. Written under flow_lock
-	 * and ul_seq.
+	 * not known. ul_tpid is the VLAN's protocol, zero when the port
+	 * carries more than one tag. ul_dev is the uplink_dev the path was resolved
+	 * for, zero when the upload shaper's device stood in. Written under
+	 * flow_lock and ul_seq.
 	 */
 	int ul_dev;
 	int ul_port;
 	u16 ul_vid;
+	__be16 ul_tpid;
 	u16 ul_sid;
 	/* The PPPoE peer's address and the uplink's own, as u64, for upload
 	 * frames the shaper device builds itself.
