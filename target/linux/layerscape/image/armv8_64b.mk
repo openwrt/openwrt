@@ -289,6 +289,19 @@ define Device/watchguard_firebox-t40
 endef
 TARGET_DEVICES += watchguard_firebox-t40
 
+define Device/watchguard_firebox-t45
+  $(Device/watchguard_firebox-t40)
+  DEVICE_MODEL := Firebox T45
+  SUPPORTED_DEVICES := watchguard,firebox-t45
+  DEVICE_DTS := fsl-ls1043a-watchguard-firebox-t45
+  # KERNEL uses := in the T40 block, so repeat it to pick up the T45 DTS
+  KERNEL := kernel-bin | gzip | fit gzip $$(DEVICE_DTS_DIR)/$$(DEVICE_DTS).dtb
+  KERNEL_INITRAMFS := kernel-bin | gzip | fit gzip $$(DEVICE_DTS_DIR)/$$(DEVICE_DTS).dtb with-initrd
+  T40_KERNEL_FILENAME := kernel_T25_T45_prod.itb
+  DEVICE_PACKAGES += kmod-hwmon-pwmfan kmod-pwm-fsl-ftm
+endef
+TARGET_DEVICES += watchguard_firebox-t45
+
 define Device/fsl_ls1046a-frwy
   DEVICE_VENDOR := NXP
   DEVICE_MODEL := FRWY-LS1046A
