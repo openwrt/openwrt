@@ -305,11 +305,28 @@ endef
 $(eval $(call KernelPackage,cec-core))
 
 
+define KernelPackage/hdmi
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=HDMI infoframe helpers
+  HIDDEN:=1
+  KCONFIG:=CONFIG_HDMI
+  FILES:=$(LINUX_DIR)/drivers/video/hdmi.ko
+  AUTOLOAD:=$(call AutoProbe,hdmi)
+endef
+
+define KernelPackage/hdmi/description
+  Helpers to pack and unpack HDMI infoframes, used by DRM, ASoC and V4L2
+  drivers.
+endef
+
+$(eval $(call KernelPackage,hdmi))
+
+
 define KernelPackage/drm
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Direct Rendering Manager (DRM) support
   HIDDEN:=1
-  DEPENDS:=+kmod-dma-buf +kmod-i2c-core +PACKAGE_kmod-backlight:kmod-backlight
+  DEPENDS:=+kmod-dma-buf +kmod-hdmi +kmod-i2c-core +PACKAGE_kmod-backlight:kmod-backlight
   KCONFIG:=CONFIG_DRM
   FILES:= \
 	$(LINUX_DIR)/drivers/gpu/drm/drm.ko \

@@ -779,7 +779,7 @@ define KernelPackage/sound-soc-hdmi-codec
   HIDDEN:=1
   KCONFIG:=CONFIG_SND_SOC_HDMI_CODEC
   FILES:=$(LINUX_DIR)/sound/soc/codecs/snd-soc-hdmi-codec.ko
-  DEPENDS:=+kmod-sound-soc-core
+  DEPENDS:=+kmod-sound-soc-core +kmod-hdmi
   AUTOLOAD:=$(call AutoProbe,snd-soc-hdmi-codec)
   $(call AddDepends/sound)
 endef

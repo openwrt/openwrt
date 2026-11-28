@@ -115,7 +115,7 @@ $(eval $(call KernelPackage,video-rockchip-rga))
 
 define KernelPackage/video-synopsys-hdmirx
   TITLE:=Synopsys DesignWare HDMI receiver support
-  DEPENDS:=@TARGET_rockchip +kmod-video-dma-contig +kmod-cec-core
+  DEPENDS:=@TARGET_rockchip +kmod-video-dma-contig +kmod-cec-core +kmod-hdmi
   KCONFIG:= \
 	CONFIG_VIDEO_SYNOPSYS_HDMIRX \
 	CONFIG_VIDEO_SYNOPSYS_HDMIRX_LOAD_DEFAULT_EDID=y
