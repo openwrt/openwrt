@@ -918,9 +918,20 @@ static int xgmac_ethtool_set_pauseparam(struct net_device *dev,
 }
 
 
+/* counters of the port in the NPU, while the DPNS driver drives it */
+static const char xgmac_npu_stats[GMAC_NPU_STATS][ETH_GSTRING_LEN] = {
+	"npu_rx_packets",
+	"npu_rx_bytes",
+	"npu_rx_dropped",
+	"npu_rx_rate_limited",
+	"npu_tx_packets",
+	"npu_tx_dropped",
+};
+
 static void xgmac_ethtool_get_strings(struct net_device *dev, u32 stringset,
 				      u8 *data)
 {
+	struct xgmac_priv *priv = netdev_priv(dev);
 	int i;
 
 	if (stringset != ETH_SS_STATS)
@@ -930,6 +941,8 @@ static void xgmac_ethtool_get_strings(struct net_device *dev, u32 stringset,
 		memcpy(data, xgmac_mib[i].name, ETH_GSTRING_LEN);
 		data += ETH_GSTRING_LEN;
 	}
+	if (priv->npu_get_stats)
+		memcpy(data, xgmac_npu_stats, sizeof(xgmac_npu_stats));
 }
 
 static void xgmac_ethtool_get_stats(struct net_device *dev,
@@ -941,6 +954,9 @@ static void xgmac_ethtool_get_stats(struct net_device *dev,
 	xgmac_mib_sync(priv);
 	memcpy(data, priv->mib_cache, sizeof(priv->mib_cache));
 	xgmac_mib_sync_end(priv);
+
+	if (priv->npu_get_stats)
+		priv->npu_get_stats(priv->npu, dev, data + ARRAY_SIZE(xgmac_mib));
 }
 
 static int xgmac_ethtool_reset(struct net_device *dev, u32 *flags)
@@ -960,9 +976,12 @@ static int xgmac_ethtool_reset(struct net_device *dev, u32 *flags)
 
 static int xgmac_ethtool_get_sset_count(struct net_device *dev, int stringset)
 {
+	struct xgmac_priv *priv = netdev_priv(dev);
+
 	switch (stringset) {
 	case ETH_SS_STATS:
-		return ARRAY_SIZE(xgmac_mib);
+		return ARRAY_SIZE(xgmac_mib) +
+		       (priv->npu_get_stats ? GMAC_NPU_STATS : 0);
 	default:
 		return -EOPNOTSUPP;
 	}
