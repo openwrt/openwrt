@@ -7,7 +7,7 @@ define KernelPackage/drm-rockchip
 	+kmod-drm-dma-helper \
 	+kmod-drm-display-helper +kmod-drm-analogix-dp \
 	+kmod-drm-dw-dp +kmod-drm-dw-hdmi +kmod-drm-dw-hdmi-qp \
-	+kmod-drm-dw-mipi-dsi +kmod-drm-dw-mipi-dsi2
+	+kmod-drm-dw-mipi-dsi +kmod-drm-dw-mipi-dsi2 +kmod-phy-mipi-dphy
   KCONFIG:= \
 	CONFIG_DRM_ROCKCHIP \
 	CONFIG_ROCKCHIP_VOP=y \
@@ -74,7 +74,7 @@ $(eval $(call KernelPackage,phy-rockchip-samsung-dcphy))
 define KernelPackage/phy-rockchip-inno-csidphy
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Rockchip Innosilicon MIPI CSI DPHY
-  DEPENDS:=@TARGET_rockchip
+  DEPENDS:=@TARGET_rockchip +kmod-phy-mipi-dphy
   KCONFIG:=CONFIG_PHY_ROCKCHIP_INNO_CSIDPHY
   FILES:=$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-inno-csidphy.ko
   AUTOLOAD:=$(call AutoProbe,phy-rockchip-inno-csidphy)
@@ -129,7 +129,7 @@ $(eval $(call KernelPackage,video-synopsys-hdmirx))
 
 define KernelPackage/video-dw-mipi-csi2rx
   TITLE:=Synopsys DesignWare MIPI CSI-2 receiver
-  DEPENDS:=@TARGET_rockchip +kmod-video-fwnode
+  DEPENDS:=@TARGET_rockchip +kmod-video-fwnode +kmod-phy-mipi-dphy
   KCONFIG:=CONFIG_VIDEO_DW_MIPI_CSI2RX
   FILES:=$(LINUX_DIR)/drivers/media/platform/synopsys/dw-mipi-csi2rx.ko
   AUTOLOAD:=$(call AutoProbe,dw-mipi-csi2rx)

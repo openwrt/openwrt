@@ -493,6 +493,23 @@ endef
 $(eval $(call KernelPackage,drm-videomode))
 
 
+define KernelPackage/phy-mipi-dphy
+  SUBMENU:=$(VIDEO_MENU)
+  HIDDEN:=1
+  TITLE:=MIPI D-PHY configuration helpers
+  KCONFIG:=CONFIG_GENERIC_PHY_MIPI_DPHY
+  FILES:=$(LINUX_DIR)/drivers/phy/phy-core-mipi-dphy.ko
+  AUTOLOAD:=$(call AutoProbe,phy-core-mipi-dphy)
+endef
+
+define KernelPackage/phy-mipi-dphy/description
+  Helpers that compute and validate MIPI D-PHY timings for D-PHY, DSI
+  and CSI-2 drivers.
+endef
+
+$(eval $(call KernelPackage,phy-mipi-dphy))
+
+
 define KernelPackage/drm-sched
   SUBMENU:=$(VIDEO_MENU)
   HIDDEN:=1
