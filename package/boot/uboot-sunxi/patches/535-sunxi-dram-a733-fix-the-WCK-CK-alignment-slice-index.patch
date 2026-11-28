@@ -1,0 +1,63 @@
+From 309b0dbd64119420314c6a780065dfc01921d973 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 13:00:51 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the WCK/CK alignment slice index
+
+pmu_cal_wck_ck_align_pulse_send() builds the channel and rank bit index
+as (ch << 1) + rank, where the PHY firmware in the vendor boot0 uses
+ch + (rank << 1). In the coarse step sweeps, the shift selection and
+the result lookup it also uses the return value of the swizzle sampler
+as the slice index, where the vendor firmware uses slice_idx_first.
+
+Use the indices the vendor firmware uses.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_deskew.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/pmu_deskew.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_deskew.c
+@@ -2364,7 +2364,7 @@ void pmu_cal_wck_ck_align_pulse_send(u32
+ 	ch_mask = (u8)(1U << ch);
+ 	pmu_vref_signed_direction_pulse_dispatch(ch_mask, 5U);
+ 
+-	ch_rank_idx = (ch << 1) + rank;
++	ch_rank_idx = ch + (rank << 1);
+ 	test_bit = dq_swap_mask & (1U << ch_rank_idx);
+ 	slice_idx_first = slice_start + (test_bit != 0U);
+ 	slice_idx_other = slice_start + (test_bit == 0U);
+@@ -2373,7 +2373,7 @@ void pmu_cal_wck_ck_align_pulse_send(u32
+ 
+ 	if ((u8)dq_swizzle_mask == 1U) {
+ 		pmu_vref_signed_direction_pulse_dispatch(ch_mask, 6U);
+-		if ((u8)pmu_dbyte_coarse_step_mask_sweep(dq_swizzle_mask,
++		if ((u8)pmu_dbyte_coarse_step_mask_sweep(slice_idx_first,
+ 							 4U, ch) == 7U)
+ 			step_flag_b = 1U;
+ 	}
+@@ -2400,13 +2400,13 @@ void pmu_cal_wck_ck_align_pulse_send(u32
+ 
+ 		tap_val = (iter < 8U) ? (s8)(-tap) : (s8)(tap & 7);
+ 
+-		target_step = pmu_dbyte_coarse_step_mask_sweep(dq_swizzle_mask, 4U, ch);
++		target_step = pmu_dbyte_coarse_step_mask_sweep(slice_idx_first, 4U, ch);
+ 		if (pmu_lane_mask_bit_get(rank, ch) != 0U)
+ 			target_step |= (u8)pmu_dbyte_coarse_step_mask_sweep(slice_idx_other,
+ 								 4U, ch);
+ 
+ 		for (s = slice_start; s <= slice_end; s++) {
+-			u32 val = target_step >> ((s == dq_swizzle_mask) ? 2U : 4U);
++			u32 val = target_step >> ((s == slice_idx_first) ? 2U : 4U);
+ 			u16 bit0 = (u16)(val & 1U);
+ 			u16 bit1 = (u16)((val >> 1) & 1U);
+ 
+@@ -2452,7 +2452,7 @@ void pmu_cal_wck_ck_align_pulse_send(u32
+ 	}
+ 
+ 	val_other = scan_result[slice_idx_other];
+-	val_swiz = scan_result[dq_swizzle_mask];
++	val_swiz = scan_result[slice_idx_first];
+ 
+ 	val_comb = (u8)(((fold_res(val_other) & 0x0f) << 4) |
+ 			(fold_res(val_swiz) & 0x0f));

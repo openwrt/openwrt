@@ -1,0 +1,36 @@
+From a5b77dc50d455905071c335fb41c13bf2ddf6751 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 17:50:41 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the eye scan delay registers
+
+pmu_cal_margin_matrix_scan_eval() selects the delay registers to sweep
+from the wrong mode flags. In the per-bit write scan it sweeps CSR 0x50
+where the two per-bit delays CSR 0x4e and 0x4f are meant, so those keep
+their reset value and CSR 0x50 is left at the end of its range.
+
+Select the step register and the high margin register from the flags
+of the scan mode. On the Orange Pi 4 Pro CSR 0x50 then ends up at the
+value the vendor firmware programs and the per-bit delays are trained.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_eye.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/pmu_eye.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_eye.c
+@@ -2529,12 +2529,12 @@ void pmu_cal_margin_matrix_scan_eval(u32
+ 	is_pm0_mode1 = (is_pm_0 && is_mode_1);
+ 	is_cond_or_m0 = is_pm0_mode1 || mode_zero_cond;
+ 	is_mode0_pm1 = (is_mode_0 && is_pm_1);
+-	step_val = is_mode0_pm1 ? lo_margin_val : 0x50U;
++	step_val = is_cond_or_m0 ? lo_margin_val : 0x50U;
+ 	is_eval_active = is_mode0_pm1 || is_cond_or_m0;
+ 	timing_reg_alt_b = is_eval_active ? step_val : 0x51U;
+ 
+ 	alt_reg_sel = (is_mode_1 && is_pm_1) || is_eval_active;
+-	hi_margin_val = alt_reg_sel ? 0x4fU : 0x4eU;
++	hi_margin_val = mode_zero_cond ? 0x4fU : 0x4eU;
+ 	pass_reg_a = alt_reg_sel || (is_mode_0 && is_pm_2);
+ 	keep_pass_regs = pass_reg_a || (is_pm_2 && is_mode_1);
+ 

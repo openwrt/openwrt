@@ -1,0 +1,486 @@
+From 73e27bb5edcea3668cf8339d21a797ba95e6998d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 17:50:41 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the CA delay pre-initialisation
+
+pmu_cal_rx_en_pre_init() scans and programs the wrong AC slice. It
+derives the slice from the slice count, reads the scan step from the
+low byte of the step configuration and indexes the initial step table
+by rank, so the CA delays of channel 1 keep their reset value. It also
+rewrites the analogue power, pad driver and CKE registers during the
+scan and accepts a lane without any passing delay.
+
+Record the active AC slice in pmu_cal_channel_rank_config_get() and use
+it for the scan and the initial step table, take the step from the high
+byte of the step configuration, leave the power and CKE registers
+alone and assert that every CA lane has a window. The CA delays of both
+channels then end up within one step of those the vendor firmware
+produces on the Orange Pi 4 Pro.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/dwc_ddrphy_pmu_regs.h |   3 +
+ arch/arm/mach-sunxi/pmu/pmu_telemetry.c       |   1 +
+ arch/arm/mach-sunxi/pmu/pmu_train.c           | 360 +++++++-----------
+ 3 files changed, 140 insertions(+), 224 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/dwc_ddrphy_pmu_regs.h
++++ b/arch/arm/mach-sunxi/pmu/dwc_ddrphy_pmu_regs.h
+@@ -72,6 +72,7 @@
+ #define PMU_DMEM_ANALOG_CFG		0x80000015UL /* Byte: Analog cfg flag */
+ #define PMU_DMEM_RX_CLK_EN		0x80000019UL /* Byte: Receiver clock enable flag */
+ #define PMU_DMEM_CAL_STEP_CONFIG	0x8000001aUL /* Half: Calibration step configuration */
++#define PMU_DMEM_CAL_STEP_CONFIG_HI	0x8000001bUL /* Byte: Step configuration, high byte */
+ #define PMU_DMEM_DESKEW_LIM		0x8000001cUL /* Byte: Dual-rank deskew cfg */
+ #define PMU_DMEM_CH0_DQ_WIDTH		0x80000024UL /* Byte: Total DQ bit width Ch0 */
+ #define PMU_DMEM_CH0_ANALOG_EN		0x80000025UL /* Byte: Ch0 analog power enable */
+@@ -133,6 +134,7 @@
+ #define PMU_DMEM_SLICE_CNT_LIMIT	0x80000b20UL /* Base: Slice cnt limit array */
+ #define PMU_DMEM_SLICE_IMP_CFG		0x80000b24UL /* Base: Sec rank slice map */
+ #define PMU_DMEM_TIMING_LIM		0x80000b64UL /* Byte: Gate timing limit */
++#define PMU_DMEM_ACTIVE_SLICE		0x80000b66UL /* Byte: Active AC slice index */
+ #define PMU_DMEM_ACTIVE_RANK		0x80000b67UL /* Byte: Active rank / byte index */
+ #define PMU_DMEM_CH_RANGE		0x80000b68UL /* Base: Active ch [min, max] */
+ #define PMU_DMEM_CH_ACTIVE_RANGE	0x80000b6aUL /* Base: Primary ch [min, max] */
+@@ -446,6 +448,7 @@
+ #define PMU_ERR_DESKEW_SAMPLE_CHECK	0x01160000UL
+ #define PMU_ERR_RX_FIFO_SCAN_OVERFLOW	0x011c0000UL
+ #define PMU_ERR_LPCA_CLK_GATE_PRECOND	0x01280000UL
++#define PMU_ERR_LPCA_NO_CA_WINDOW	0x01390000UL
+ #define PMU_ERR_AC_STEP_COORD_ADJUST	0x019f0003UL
+ #define PMU_ERR_BIST_PATTERN_IDX_INVALID	0x01a40001UL
+ #define PMU_ERR_BIST_VALIDATION_MODE	0x01a50000UL
+--- a/arch/arm/mach-sunxi/pmu/pmu_telemetry.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_telemetry.c
+@@ -565,6 +565,7 @@ u32 pmu_cal_channel_rank_config_get(u32
+ 		return 1U;
+ 
+ 	*out_num_slices = (u8)(is_ch1 + 1U);
++	dmem_write8(PMU_DMEM_ACTIVE_SLICE, (u8)is_ch1);
+ 	return 0U;
+ }
+ 
+--- a/arch/arm/mach-sunxi/pmu/pmu_train.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_train.c
+@@ -2370,160 +2370,60 @@ static void pmu_rx_en_build_swizzle_map(
+ 	}
+ }
+ 
+-/**
+- * pmu_rx_en_poll_rx_fifo_ranks() - Execute dual-scan multi-rank RX FIFO polling
+- * @ch0_rank: Active rank mask for Channel 0
+- * @ch1_rank: Active rank mask for Channel 1
+- * @initial_step: Output 4-element signed initial delay step array
+- * @scan_matrix: Output 3584-byte eye scan matrix
+- *
+- * Return: Updated active slice count (1 or 2).
+- */
+-static u32 pmu_rx_en_poll_rx_fifo_ranks(u8 ch0_rank, u8 ch1_rank,
+-					s8 *initial_step, u8 *scan_matrix)
+-{
+-	u32 num_slices = (ch1_rank != 0) ? 2 : 1;
+-	u32 idx;
+-
+-	for (idx = 0; idx < 4; idx++) {
+-		u16 out_cfg;
+-		u8 out_mode_sel;
+-		u8 out_num_slices;
+-		u32 csr_offset;
+-		u32 reg_base;
+-		u8 channel;
+-		u8 rank;
+-		s8 ret;
+-
+-		if (pmu_cal_channel_rank_config_get(idx, &out_cfg,
+-						    &out_mode_sel,
+-						    &out_num_slices) != 0)
+-			continue;
+-
+-		num_slices = (u32)out_num_slices;
+-		dmem_write8(PMU_DMEM_AC_CAL_ACTIVE, 1);
+-		pmu_phy_mode_cfg_dispatch(num_slices);
+-
+-		/* Re-assert both analog receiver power rails */
+-		phy_write16(PHY_REG_CH0_ANALOG_PWR, (u16)ch0_rank);
+-		phy_write16(PHY_REG_CH1_ANALOG_PWR, (u16)ch1_rank);
+-
+-		channel = out_num_slices - 1U;
+-		rank = dmem_read8(PMU_DMEM_ACTIVE_RANK);
+-		csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
+-		reg_base = (((u32)channel << 12) | csr_offset) << 1;
+-
+-		phy_write16(PHY_AC_GATE_CTRL_RESET | reg_base, 0);
+-		phy_write16(PHY_AC_BASE_OFFSET_CTRL | reg_base, 0);
+-
+-		/* Primary Scan: enable_scan = 1 */
+-		ret = pmu_cal_dbyte_rx_fifo_reset_poll(channel,
+-						       (u32)out_mode_sel, 1,
+-						       scan_matrix);
+-		initial_step[((u32)rank << 1) + (u32)out_cfg] = ret;
+-
+-		/* Baseline Scan: enable_scan = 0, first arg is out_mode_sel */
+-		(void)pmu_cal_dbyte_rx_fifo_reset_poll(channel,
+-						       (u32)out_mode_sel, 0,
+-						       scan_matrix);
+-	}
+-
+-	return num_slices;
+-}
++#define PMU_RX_SCAN_MATRIX_BYTES	3584U
+ 
+ /**
+- * pmu_rx_en_search_and_commit_slice() - Find 256-tap eye centers and commit AC slice delays
+- * @s: Slice index (0 or 1)
++ * pmu_cal_ca_window_search() - Find the centre of the widest passing CA window
++ * @lane_scan: 256-entry scan row of one CA lane, zero marks a passing delay
+  * @step: Normalized step stride (1, 2, 4, or 8)
+- * @swizzle_map: 14-byte pin-to-lane swizzle lookup table
+- * @initial_step: 4-element signed initial delay step array
+- * @scan_matrix: 3584-byte eye scan matrix
++ * @base: Base delay offset of the AC slice
++ * @center: Output centre delay of the selected window
++ * @no_window: Set to 1 if the lane has no passing delay
+  */
+-static void pmu_rx_en_search_and_commit_slice(u32 s, u8 step,
+-					      const u8 *swizzle_map,
+-					      const s8 *initial_step,
+-					      const u8 *scan_matrix)
++static void pmu_cal_ca_window_search(const u8 *lane_scan, u32 step, s32 base,
++				     u16 *center, u32 *no_window)
+ {
+-	u16 center_delay[7];
+-	s32 base_delay = (dmem_read8(PMU_DMEM_CAL_STEP_CONFIG) &
+-			  BIT(3)) ? 0 : 0x40;
+-	s32 lower_bound = base_delay - 128;
+-	s32 upper_bound = base_delay + 128;
+-	u32 csr_offset;
+-	u32 s_base;
+-	s32 dly0, dly1;
+-	u32 ca;
+-
+-	for (ca = 0; ca < 7; ca++) {
+-		u32 best_start = 0;
+-		u32 best_len = 0;
+-		u32 run_start = 0;
+-		u32 cur_len = 0;
+-		u32 in_run = 0;
+-		u32 delay;
+-
+-		for (delay = 0; delay < 256; delay += step) {
+-			u32 mat_idx = s * 1792 + ca * 256 + delay;
+-
+-			if (scan_matrix[mat_idx] == 0) {
+-				if (!in_run) {
+-					run_start = delay;
+-					cur_len = 0;
+-					in_run = 1;
+-				}
+-				cur_len += step;
+-			} else if (in_run) {
+-				if (cur_len > best_len && delay >= 129) {
+-					best_start = run_start;
+-					best_len = cur_len + step;
+-				}
+-				in_run = 0;
+-				cur_len = 0;
++	u16 best_start = 0U;
++	u16 best_len = 0U;
++	u16 cur_len = 0U;
++	u16 run_start = 0xffU;
++	u32 delay;
++	s32 pos;
++
++	for (delay = 0U; delay <= 0xffU; delay += step) {
++		if (run_start == 0xffU) {
++			if (lane_scan[delay] == 0U) {
++				run_start = (u16)delay;
++				cur_len = 0U;
+ 			}
+-		}
+-
+-		if (in_run &&
+-		    (cur_len > best_len || (best_len == 0 && cur_len != 0))) {
+-			best_start = run_start;
+-			best_len = cur_len + step;
+-		}
+-
+-		if (best_len == 0) {
+-			/* Nominal midpoint fallback (0x40) */
+-			center_delay[ca] = 0x40;
++		} else if (lane_scan[delay] == 0U) {
++			cur_len += (u16)step;
+ 		} else {
+-			s32 center = (s32)best_start +
+-				     (s32)((best_len & ~1U) / 2) +
+-				     lower_bound;
+-
+-			if (center < 0)
+-				center = 0;
+-			if (center > upper_bound)
+-				center = upper_bound;
+-			center_delay[ca] = (u16)center;
++			if (best_len < cur_len && delay >= 0x81U) {
++				best_len = (u16)(cur_len + step);
++				best_start = run_start;
++			}
++			run_start = 0xffU;
+ 		}
+ 	}
+ 
+-	/* Commit Calibrated Delays to Physical AC Slice */
+-	csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
+-	for (ca = 0; ca < 7; ca++) {
+-		u8 mapped_lane = swizzle_map[s * 7 + ca];
+-		u32 addr = PHY_AC_PIN_DELAY_BASE |
+-			   ((csr_offset | (s << 12) |
+-			     ((u32)mapped_lane << 8)) << 1);
++	if (best_len == 0U && cur_len != 0U) {
++		best_len = (u16)(cur_len + step);
++		best_start = run_start;
++	}
+ 
+-		phy_write16(addr, center_delay[ca]);
++	if (best_len == 0U) {
++		*no_window = 1U;
++		return;
+ 	}
+ 
+-	csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
+-	s_base = (csr_offset | (s << 12)) << 1;
+-	dly0 = base_delay + (s32)initial_step[s * 2 + 0];
+-	dly1 = base_delay + (s32)initial_step[s * 2 + 1];
+-	phy_write16(PHY_AC_MASTER_DESKEW0 | s_base,
+-		    (dly0 < 0) ? 0 : (u16)dly0);
+-	phy_write16(PHY_AC_MASTER_DESKEW1 | s_base,
+-		    (dly1 < 0) ? 0 : (u16)dly1);
+-	phy_write16(PHY_AC_BASE_OFFSET_CTRL | s_base, (u16)base_delay);
++	pos = (s16)(((best_len & 0xfffeU) >> 1) + (u32)(base + 0xff80) +
++		    best_start);
++	if (pos < 0)
++		pos = 0;
++	else if (pos > base + 0x80)
++		pos = base + 0x80;
++	*center = (u16)pos;
+ }
+ 
+ /**
+@@ -2532,83 +2432,60 @@ static void pmu_rx_en_search_and_commit_
+  * Orchestrates initial Command-Address (CA) timing calibration across active
+  * DRAM channels, ranks, and Address/Command (AC) slices:
+  *
+- * 1. Checks active channel rank flags (`0x80000025` and `0x80000040`), verifies
+- *    the pre-condition clock gating flag (`0x80000001`), powers both Channel 0
+- *    and Channel 1 analog receiver rails (`0x900400e4` and `0x900400e6`),
+- *    enables AC macro pad drivers (`0x900e00ca = 0x01ff`), asserts Master CKE
+- *    (`0x9004000e |= 0x0100`), and enables DBYTE broadcast calibration strobe
+- *    gating.
+- * 2. Backs up the 6-byte AC PHY descriptor block from DCCM `0x8000099c`,
+- *    enforcing the Cold-Boot Zero-Token APB Bus Guard (`0x0001008bUL` fallback
+- *    when `token == 0`), and streams it to PHY registers.
+- * 3. Normalizes the 4-bit calibration step configuration (`0x8000041a`) into a
+- *    one-hot power-of-2 stride (`1`, `2`, `4`, or `8`) at `0x8000047c` and
+- *    zero-initializes the 3,584-byte raw eye scan matrix.
+- * 4. Remaps calibration structure masks and reads hardware AC pin swizzle
+- *    registers (`0x90060120` and conditionally `0x90062120`, with strict `< 7`
+- *    pin bounds on both slices) into `swizzle_map[14]`.
+- * 5. Iterates across ranks `0..3` using a 16-bit halfword `out_cfg` output
+- *    pointer, re-asserts analog receiver power rails after
+- *    `pmu_phy_mode_cfg_dispatch`, resets AC slice timing registers, and
+- *    executes dual-phase 3-argument RX FIFO reset polling to populate
+- *    `initial_step[4]` and `scan_matrix[3584]`.
++ * 1. Enables DBYTE broadcast calibration strobe gating, clears the scan
++ *    matrix and verifies the pre-condition clock gating flag (`0x80000001`).
++ * 2. Normalizes the 4-bit calibration step configuration (`0x8000001b`) into a
++ *    one-hot power-of-2 stride (`1`, `2`, `4`, or `8`) at `0x8000047c`.
++ * 3. Backs up the 6-byte AC PHY descriptor block and streams it to PHY
++ *    registers.
++ * 4. Reads hardware AC pin swizzle registers (`0x90060120` and conditionally
++ *    `0x90062120`, with strict `< 7` pin bounds on both slices) into
++ *    `swizzle_map[14]` and remaps calibration structure masks.
++ * 5. Iterates across ranks `0..3`, resets the timing registers of the AC
++ *    slice selected by `pmu_cal_channel_rank_config_get()`, and executes
++ *    dual-phase RX FIFO reset polling to populate `initial_step[4]` and
++ *    `scan_matrix[3584]`.
+  * 6. Clears AC profile lane registers (`0x9007e002` with `ca << 8` stride) and
+  *    master register (`0x9007e004`), then pulses the primary calibration strobe.
+- * 7. Executes a 256-tap contiguous zero-run eye window search (`delay >= 129`
+- *    threshold, nominal midpoint fallback `0x40`) and
+- *    programs per-lane AC delays and master deskew registers.
+- * 8. Pulses primary and secondary calibration strobes, restores the 6-byte AC
+- *    PHY descriptor backup, disables DBYTE broadcast strobe gating, and
+- *    re-asserts Master CKE (`0x9004000e |= 0x0100`).
++ * 7. Searches each CA lane for its widest passing window and programs
++ *    per-lane AC delays and master deskew registers.
++ * 8. Asserts that every lane had a window, pulses primary and secondary
++ *    calibration strobes, restores the 6-byte AC PHY descriptor backup, and
++ *    disables DBYTE broadcast strobe gating.
+  */
+-#define PMU_RX_SCAN_MATRIX_BYTES	3584U
+-
+ static void pmu_cal_rx_en_pre_init(void)
+ {
+ 	u8 *scan_matrix = (u8 *)dmem_ptr(PMU_DMEM_RX_SCAN_MATRIX);
+-	u8 swizzle_map[14] = { 0 };
+-	s8 initial_step[4] = { 0 };
+ 	u8 descriptor_backup[6];
+-	u8 ch0_rank;
+-	u8 ch1_rank;
++	u16 center_delay[7];
++	u8 swizzle_map[14];
++	s8 initial_step[4];
++	u8 out_num_slices = 0U;
++	u8 out_mode_sel = 0U;
++	u32 no_window = 0U;
++	u16 out_cfg = 0U;
++	u32 csr_offset;
++	u32 reg_base;
+ 	u8 raw_step;
+-	u32 num_slices;
+-	u32 ch_offset;
++	u32 slice;
++	s32 base;
++	s32 dly;
+ 	u8 step;
++	u32 idx;
+ 	u32 ca;
+ 	u32 s;
++	s8 ret;
+ 
+-	ch0_rank = dmem_read8(PMU_DMEM_CH0_ANALOG_EN);
+-	ch1_rank = dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG);
+-	if (ch0_rank == 0 && ch1_rank == 0)
+-		return;
+-
+-	/* Pre-condition clock gate check */
+-	if ((dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & BIT(3)) != 0) {
+-		pmu_assert_or_halt(0, PMU_ERR_LPCA_CLK_GATE_PRECOND);
+-		return;
+-	}
+-
+-	/* Retain analog receiver power rails continuously */
+-	phy_write16(PHY_REG_CH0_ANALOG_PWR, (u16)ch0_rank);
+-	phy_write16(PHY_REG_CH1_ANALOG_PWR, (u16)ch1_rank);
+-
+-	/* Activate AC macro pad drivers & assert Master CKE */
+-	phy_write16(PHY_REG_AC_TX_EN_BCAST, 0x01ff);
+-	phy_write16(PHY_REG_MASTER_CFG,
+-		    phy_read16(PHY_REG_MASTER_CFG) | 0x0100);
+-
+-	/* Enable DBYTE broadcast strobe gating */
+ 	pmu_dbyte_cal_strobe_pulse_seq(1, 2047, 0);
++	memset(scan_matrix, 0, PMU_RX_SCAN_MATRIX_BYTES);
++	memset(swizzle_map, 0, sizeof(swizzle_map));
++	memset(initial_step, 0, sizeof(initial_step));
++	memset(center_delay, 0, sizeof(center_delay));
+ 
+-	/* Save 6-byte AC PHY register 0x0001008b descriptor */
+-	memset(descriptor_backup, 0, sizeof(descriptor_backup));
+-	descriptor_backup[0] = 0x8bU;
+-	descriptor_backup[2] = 0x01U;
+-	pmu_phy_reg_buffer_stream(descriptor_backup, 1, 1);
++	pmu_assert_or_halt(!(dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & BIT(3)),
++			   PMU_ERR_LPCA_CLK_GATE_PRECOND);
+ 
+-	/* One-hot power-of-2 step stride normalization */
+-	raw_step = dmem_read8(PMU_DMEM_STEP_CFG_RAW) >> 4;
++	raw_step = dmem_read8(PMU_DMEM_CAL_STEP_CONFIG_HI) >> 4;
+ 	if (raw_step & 8U)
+ 		step = 8U;
+ 	else if (raw_step & 4U)
+@@ -2619,39 +2496,74 @@ static void pmu_cal_rx_en_pre_init(void)
+ 		step = 1U;
+ 	dmem_write8(PMU_DMEM_NORM_STEP_STRIDE, step);
+ 
+-	memset(scan_matrix, 0, PMU_RX_SCAN_MATRIX_BYTES);
++	memset(descriptor_backup, 0, sizeof(descriptor_backup));
++	descriptor_backup[0] = 0x8bU;
++	descriptor_backup[2] = 0x01U;
++	pmu_phy_reg_buffer_stream(descriptor_backup, 1, 1);
++
++	pmu_rx_en_build_swizzle_map(swizzle_map,
++				    dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG));
+ 	pmu_cal_struct_mask_remap();
+ 
+-	/* Phase 2-3: Build swizzle map and run dual-scan RX FIFO polling */
+-	pmu_rx_en_build_swizzle_map(swizzle_map, ch1_rank);
+-	num_slices = pmu_rx_en_poll_rx_fifo_ranks(ch0_rank, ch1_rank,
+-						  initial_step, scan_matrix);
+-
+-	/* Phase 4: Clear AC Profile Registers with ca << 8 stride */
+-	ch_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
+-	for (ca = 0; ca < 7; ca++) {
+-		u32 addr = PHY_AC_PROFILE_LANE_BASE |
+-			   ((ch_offset | (ca << 8)) << 1);
++	for (idx = 0; idx < 4; idx++) {
++		if (pmu_cal_channel_rank_config_get(idx, &out_cfg,
++						    &out_mode_sel,
++						    &out_num_slices) != 0)
++			continue;
++
++		dmem_write8(PMU_DMEM_AC_CAL_ACTIVE, 1);
++		pmu_phy_mode_cfg_dispatch(out_num_slices);
+ 
+-		phy_write16(addr, 0);
++		slice = dmem_read8(PMU_DMEM_ACTIVE_SLICE);
++		reg_base = ((slice << 12) | pmu_sdata()->active_csr_offset) << 1;
++		phy_write16(PHY_AC_GATE_CTRL_RESET | reg_base, 0);
++		phy_write16(PHY_AC_BASE_OFFSET_CTRL | reg_base, 0);
++
++		ret = (s8)pmu_cal_dbyte_rx_fifo_reset_poll(slice, out_mode_sel,
++							   1, scan_matrix);
++		initial_step[out_cfg + 2U * dmem_read8(PMU_DMEM_ACTIVE_SLICE)] = ret;
++		(void)pmu_cal_dbyte_rx_fifo_reset_poll(dmem_read8(PMU_DMEM_ACTIVE_SLICE),
++						       out_mode_sel, 0,
++						       scan_matrix);
+ 	}
+-	phy_write16(PHY_AC_PROFILE_MASTER_CTRL | (ch_offset << 1), 0);
++
++	csr_offset = pmu_sdata()->active_csr_offset;
++	for (ca = 0; ca < 7; ca++)
++		phy_write16(PHY_AC_PROFILE_LANE_BASE |
++			    ((csr_offset | (ca << 8)) << 1), 0);
++	phy_write16(PHY_AC_PROFILE_MASTER_CTRL | (csr_offset << 1), 0);
+ 	pmu_phy_cal_trig_pulse();
+ 
+-	/* Phase 5: 256-Tap Eye Margin Search with delay >= 129 Bias */
+-	for (s = 0; s < num_slices; s++)
+-		pmu_rx_en_search_and_commit_slice(s, step, swizzle_map,
+-						  initial_step, scan_matrix);
++	for (s = 0; s < out_num_slices; s++) {
++		base = (dmem_read8(PMU_DMEM_CAL_STEP_CONFIG_HI) & BIT(3)) ? 0 : 0x40;
++
++		for (ca = 0; ca < 7; ca++)
++			pmu_cal_ca_window_search(scan_matrix + s * 1792U +
++						 ca * 256U, step, base,
++						 &center_delay[ca], &no_window);
++
++		csr_offset = pmu_sdata()->active_csr_offset;
++		for (ca = 0; ca < 7; ca++)
++			phy_write16(PHY_AC_PIN_DELAY_BASE |
++				    ((csr_offset | (s << 12) |
++				      ((u32)swizzle_map[s * 7U + ca] << 8)) << 1),
++				    center_delay[ca]);
++
++		reg_base = (pmu_sdata()->active_csr_offset | (s << 12)) << 1;
++		dly = base + (s32)initial_step[s * 2U];
++		phy_write16(PHY_AC_MASTER_DESKEW0 | reg_base,
++			    (dly < 0) ? 0 : (u16)dly);
++		dly = base + (s32)initial_step[s * 2U + 1U];
++		phy_write16(PHY_AC_MASTER_DESKEW1 | reg_base,
++			    (dly < 0) ? 0 : (u16)dly);
++		phy_write16(PHY_AC_BASE_OFFSET_CTRL | reg_base, (u16)base);
++	}
+ 
+-	/* Phase 6: Epilogue, Strobes, Descriptor Restore & Master CKE Re-Assertion */
++	pmu_assert_or_halt(no_window == 0U, PMU_ERR_LPCA_NO_CA_WINDOW);
+ 	pmu_phy_cal_trig_pulse();
+ 	pmu_phy_sec_cal_strobe_pulse();
+ 	pmu_phy_reg_buffer_stream(descriptor_backup, 1, 0);
+ 	pmu_dbyte_cal_strobe_pulse_seq(0, 0, 0);
+-
+-	/* Re-assert Master CKE */
+-	phy_write16(PHY_REG_MASTER_CFG,
+-		    phy_read16(PHY_REG_MASTER_CFG) | 0x0100);
+ }
+ 
+ /**

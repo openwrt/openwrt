@@ -1,0 +1,271 @@
+From b95bb19855b2026a42aa26cf2bf4432ce39a4f8d Mon Sep 17 00:00:00 2001
+From: Yixun Lan <dlan@gentoo.org>
+Date: Fri, 13 Nov 2026 13:32:19 +1100
+Subject: [PATCH] clock: a733: implement support for mmc/uart
+
+Add peripheral base addresses and SPL clock initialization support for
+UART, I2C, MMC, MBUS, and ZQ/pad resistor calibration on the Allwinner
+A733 SoC.
+
+Link: https://lore.kernel.org/r/20260113-01-a733-soc-support-v3-4-f19dcd098f60@gentoo.org
+Signed-off-by: Yixun Lan <dlan@gentoo.org>
+[Alastair: fix CPUCFG/WDT bases and PLL6 factor, add MBUS/RESCAL,
+ I2C BGR, and PLL1 guard]
+Co-developed-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ .../include/asm/arch-sunxi/clock_sun50i_h6.h  | 19 +++++
+ .../include/asm/arch-sunxi/cpu_sunxi_ncat2.h  | 42 ++++++++--
+ arch/arm/mach-sunxi/clock_sun50i_h6.c         | 81 +++++++++++++++++--
+ 3 files changed, 128 insertions(+), 14 deletions(-)
+
+--- a/arch/arm/include/asm/arch-sunxi/clock_sun50i_h6.h
++++ b/arch/arm/include/asm/arch-sunxi/clock_sun50i_h6.h
+@@ -29,13 +29,30 @@
+ #define CCU_NAND0_CLK_CFG		0x810
+ #define CCU_NAND1_CLK_CFG		0x814
+ #define CCU_H6_NAND_GATE_RESET		0x82c
++#if defined(CONFIG_MACH_SUN60I_A733)
++#define CCU_MMC0_CLK_CFG		0x0d00
++#define CCU_MMC1_CLK_CFG		0x0d10
++#define CCU_MMC2_CLK_CFG		0x0d20
++#else
+ #define CCU_MMC0_CLK_CFG		0x830
+ #define CCU_MMC1_CLK_CFG		0x834
+ #define CCU_MMC2_CLK_CFG		0x838
++#endif
+ #define CCU_H6_MMC_GATE_RESET		0x84c
+ #define CCU_H6_UART_GATE_RESET		0x90c
+ #define CCU_H6_I2C_GATE_RESET		0x91c
+ 
++/* A733 CCU register offsets */
++#define CCU_A733_PLL6_CFG		0x0a0
++#define CCU_A733_APB_UART_CFG		0x538
++#define CCU_A733_MMC_CLK_STRIDE		0x10
++#define CCU_A733_MMC_BGR_BASE		0x0d0c
++#define CCU_A733_MMC_BGR_REG(n)		(CCU_A733_MMC_BGR_BASE + (n) * CCU_A733_MMC_CLK_STRIDE)
++#define CCU_A733_UART_BGR_BASE		0x0e00
++#define CCU_A733_UART_BGR_REG(n)	(CCU_A733_UART_BGR_BASE + (n) * 4)
++#define CCU_A733_I2C_BGR_BASE		0x0e80
++#define CCU_A733_I2C_BGR_REG(n)		(CCU_A733_I2C_BGR_BASE + (n) * 4)
++
+ /* A523 CPU PLL offsets */
+ #define CPC_CPUA_PLL_CTRL		0x04
+ #define CPC_DSU_PLL_CTRL		0x08
+@@ -69,6 +86,8 @@
+ #define CCM_PLL5_CTRL_DIV2(div0)	((div0) << 1)
+ 
+ /* pll6 bit field */
++#define CCM_A733_PLL6_CTRL_P0_SHIFT	20
++#define CCM_A733_PLL6_CTRL_P0_MASK	(0x7 << CCM_A733_PLL6_CTRL_P0_SHIFT)
+ #define CCM_PLL6_CTRL_P0_SHIFT		16
+ #define CCM_PLL6_CTRL_P0_MASK		(0x7 << CCM_PLL6_CTRL_P0_SHIFT)
+ #define CCM_PLL6_CTRL_N_SHIFT		8
+--- a/arch/arm/include/asm/arch-sunxi/cpu_sunxi_ncat2.h
++++ b/arch/arm/include/asm/arch-sunxi/cpu_sunxi_ncat2.h
+@@ -7,19 +7,32 @@
+ #ifndef _SUNXI_CPU_SUNXI_NCAT2_H
+ #define _SUNXI_CPU_SUNXI_NCAT2_H
+ 
++#if defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_CCM_BASE			0x02002000
++#define SUNXI_WDT_BASE			0x02050000
++#define SUNXI_TIMER_BASE		0x02052000
++#define SUNXI_TWI0_BASE			0x02510000
++#define SUNXI_TWI1_BASE			0x02511000
++#define SUNXI_TWI2_BASE			0x02512000
++#define SUNXI_TWI3_BASE			0x02513000
++#else
+ #define SUNXI_CCM_BASE			0x02001000
+ #define SUNXI_TIMER_BASE		0x02050000
+-
+ #define SUNXI_TWI0_BASE			0x02502000
+ #define SUNXI_TWI1_BASE			0x02502400
+ #define SUNXI_TWI2_BASE			0x02502800
+ #define SUNXI_TWI3_BASE			0x02502C00
++#endif
+ 
+ #define SUNXI_SRAMC_BASE		0x03000000
+ /* SID address space starts at 0x03006000, but e-fuse is at offset 0x200 */
+ #define SUNXI_SIDC_BASE			0x03006000
+ #define SUNXI_SID_BASE			0x03006200
++#ifdef CONFIG_MACH_SUN60I_A733
++#define SUNXI_GIC600_BASE		0x03400000
++#else
+ #define SUNXI_GIC400_BASE		0x03020000
++#endif
+ 
+ #ifdef CONFIG_MACH_SUN55I_A523
+ #define SUNXI_DRAM_COM_BASE		0x03120000
+@@ -31,24 +44,37 @@
+ #define SUNXI_MMC1_BASE			0x04021000
+ #define SUNXI_MMC2_BASE			0x04022000
+ 
+-#ifndef CONFIG_MACH_SUN55I_A523
+-#define SUNXI_R_CPUCFG_BASE		0x07000400
+-#endif
+ #define SUNXI_PRCM_BASE			0x07010000
++#if defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_R_WDOG_BASE		0x07021000
++#else
+ #define SUNXI_R_WDOG_BASE		0x07020400
+-#ifdef CONFIG_MACH_SUN55I_A523
++#endif
++#if defined(CONFIG_MACH_SUN55I_A523) || defined(CONFIG_MACH_SUN60I_A733)
+ #define SUNXI_R_CPUCFG_BASE		0x07050000
++#else
++#define SUNXI_R_CPUCFG_BASE		0x07000400
+ #endif
++#if defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_R_TWI_BASE		0x07083000
++#else
+ #define SUNXI_R_TWI_BASE		0x07081400
++#endif
+ #define SUNXI_RTC_BASE			0x07090000
+ 
+-#ifdef CONFIG_MACH_SUN55I_A523
++#if defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_CPUCFG_BASE		0x08000000
++#define SUNXI_CPU_DA_DDR_CTRL_REG	(SUNXI_CPUCFG_BASE + 0x0200)
++#define SUNXI_CLU0_CPU0_CTRL_REG	(SUNXI_CPUCFG_BASE + 0x1000)
++#define SUNXI_CLUSTER_CFG_BASE		0x08860000
++#define SUNXI_CPU_PLL_CFG_BASE		0x08870000
++#elif defined(CONFIG_MACH_SUN55I_A523)
+ #define SUNXI_CPUCFG_BASE		0x08815000
++#define SUNXI_CPU_PLL_CFG_BASE		0x08817000
+ #else
+ #define SUNXI_CPUCFG_BASE		0x09010000
+-#endif
+-
+ #define SUNXI_CPU_PLL_CFG_BASE		0x08817000
++#endif
+ 
+ #ifndef __ASSEMBLY__
+ void sunxi_board_init(void);
+--- a/arch/arm/mach-sunxi/clock_sun50i_h6.c
++++ b/arch/arm/mach-sunxi/clock_sun50i_h6.c
+@@ -11,8 +11,47 @@
+ #endif
+ 
+ #ifdef CONFIG_XPL_BUILD
++#ifdef CONFIG_MACH_SUN60I_A733
++#define SUNXI_CCU_MBUS_MAT_CLK_GATING		(SUNXI_CCM_BASE + 0x05c0UL)
++#define SUNXI_CCU_MBUS_MAT_CLK_GATING_VAL	0x110103ffU
++#define SUNXI_CCU_MBUS_MAT_CLK_ENABLE		(SUNXI_CCM_BASE + 0x05e0UL)
++#define SUNXI_CCU_MBUS_MAT_CLK_ENABLE_VAL	0xf1055803U
++#define SUNXI_CCU_MBUS_MASTER_GATE		(SUNXI_CCM_BASE + 0x05e4UL)
++#define SUNXI_CCU_MBUS_MASTER_GATE_VAL		0x0007ffffU
++
++#define SUNXI_SYSCTRL_RESCAL_CTRL		(SUNXI_SRAMC_BASE + 0x0160UL)
++#define SUNXI_SYSCTRL_RESCAL_CTRL_EN		BIT(8)
++#define SUNXI_SYSCTRL_RESCAL_CAL		(SUNXI_SRAMC_BASE + 0x0168UL)
++#define SUNXI_SYSCTRL_RESCAL_CAL_MASK		0xffU
++
++/*
++ * On A733, the BROM configures PLL_PERIPH0 and APB/AXI root dividers before
++ * SPL entry, while TF-A BL31 (sunxi_security_setup) configures TrustZone SPC,
++ * CCU/PRCM security switches, and IOMMU bypass before Non-Secure EL2 entry.
++ * SPL only needs to ungate the MBUS matrix clocks and enable SYSCTRL ZQ/pad
++ * resistor calibration prior to LPDDR5 training.
++ */
++static void sunxi_a733_bus_and_rescal_init(void)
++{
++	writel(SUNXI_CCU_MBUS_MAT_CLK_GATING_VAL,
++	       (void __iomem *)SUNXI_CCU_MBUS_MAT_CLK_GATING);
++	writel(SUNXI_CCU_MBUS_MAT_CLK_ENABLE_VAL,
++	       (void __iomem *)SUNXI_CCU_MBUS_MAT_CLK_ENABLE);
++	writel(SUNXI_CCU_MBUS_MASTER_GATE_VAL,
++	       (void __iomem *)SUNXI_CCU_MBUS_MASTER_GATE);
++
++	setbits_le32((void __iomem *)SUNXI_SYSCTRL_RESCAL_CTRL,
++		     SUNXI_SYSCTRL_RESCAL_CTRL_EN);
++	clrbits_le32((void __iomem *)SUNXI_SYSCTRL_RESCAL_CAL,
++		     SUNXI_SYSCTRL_RESCAL_CAL_MASK);
++}
++#endif
++
+ void clock_init_safe(void)
+ {
++#ifdef CONFIG_MACH_SUN60I_A733
++	sunxi_a733_bus_and_rescal_init();
++#else
+ 	void *const ccm = (void *)SUNXI_CCM_BASE;
+ 	void *const prcm = (void *)SUNXI_PRCM_BASE;
+ 
+@@ -72,12 +111,26 @@ void clock_init_safe(void)
+ 		writel(MBUS_CLK_SRC_PLL6X2 | MBUS_CLK_M(3),
+ 		       ccm + CCU_H6_MBUS_CFG);
+ 	}
++#endif
+ }
+ 
+ void clock_init_uart(void)
+ {
+ 	void *const ccm = (void *)SUNXI_CCM_BASE;
+ 
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733)) {
++		/* A733: APB_UART clock source is OSC24M / 1 */
++		writel(APB2_CLK_SRC_OSC24M |
++		       APB2_CLK_RATE_N_1 |
++		       APB2_CLK_RATE_M(1),
++		       ccm + CCU_A733_APB_UART_CFG);
++
++		/* Deassert reset and enable clock gate for console UART */
++		setbits_le32(ccm + CCU_A733_UART_BGR_REG(CONFIG_CONS_INDEX - 1),
++			     BIT(RESET_SHIFT) | BIT(GATE_SHIFT));
++		return;
++	}
++
+ 	/* uart clock source is apb2 */
+ 	writel(APB2_CLK_SRC_OSC24M|
+ 	       APB2_CLK_RATE_N_1|
+@@ -199,6 +252,10 @@ void clock_set_pll1(unsigned int clk)
+ 
+ 	clk /= 24000000;
+ 
++	/* BROM and TF-A configure cluster PLLs on A733 */
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733))
++		return;
++
+ 	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523))
+ 		clock_a523_set_cpu_plls(clk);
+ 	else
+@@ -217,6 +274,9 @@ int clock_twi_onoff(int port, int state)
+ 	if (port == 5) {
+ 		shift = 0;
+ 		ptr = prcm + CCU_PRCM_I2C_GATE_RESET;
++	} else if (IS_ENABLED(CONFIG_MACH_SUN60I_A733)) {
++		shift = 0;
++		ptr = ccm + CCU_A733_I2C_BGR_REG(port);
+ 	} else {
+ 		shift = port;
+ 		ptr = ccm + CCU_H6_I2C_GATE_RESET;
+@@ -236,13 +296,22 @@ int clock_twi_onoff(int port, int state)
+ unsigned int clock_get_pll6(void)
+ {
+ 	void *const ccm = (void *)SUNXI_CCM_BASE;
+-	uint32_t rval = readl(ccm + CCU_H6_PLL6_CFG);
+-	int n = ((rval & CCM_PLL6_CTRL_N_MASK) >> CCM_PLL6_CTRL_N_SHIFT) + 1;
+-	int div2 = ((rval & CCM_PLL6_CTRL_DIV2_MASK) >>
+-		    CCM_PLL6_CTRL_DIV2_SHIFT) + 1;
+-	int div1, m;
++	int div1, div2, m, n;
++	u32 rval;
++
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733))
++		rval = readl(ccm + CCU_A733_PLL6_CFG);
++	else
++		rval = readl(ccm + CCU_H6_PLL6_CFG);
+ 
+-	if (IS_ENABLED(CONFIG_SUNXI_GEN_NCAT2)) {
++	n = ((rval & CCM_PLL6_CTRL_N_MASK) >> CCM_PLL6_CTRL_N_SHIFT) + 1;
++	div2 = ((rval & CCM_PLL6_CTRL_DIV2_MASK) >>
++		CCM_PLL6_CTRL_DIV2_SHIFT) + 1;
++
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733)) {
++		div1 = ((rval & CCM_A733_PLL6_CTRL_P0_MASK) >>
++			CCM_A733_PLL6_CTRL_P0_SHIFT) + 1;
++	} else if (IS_ENABLED(CONFIG_SUNXI_GEN_NCAT2)) {
+ 		div1 = ((rval & CCM_PLL6_CTRL_P0_MASK) >>
+ 			CCM_PLL6_CTRL_P0_SHIFT) + 1;
+ 	} else {

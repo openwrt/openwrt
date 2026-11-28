@@ -1,0 +1,2768 @@
+From fef2557b412850f1c6ab93d3a6faf342bf0ee202 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:28 +1100
+Subject: [PATCH] sunxi: dram: a733: Add ARC PMU training state machine
+
+Add the stage dispatcher, ZQ pad calibration, and multi-rank parameter
+commit routines for the Allwinner A733 DDR PHY ARC EM4 firmware.
+
+Written from clean-room hardware register and JEDEC JESD209-5 protocol
+specifications (see doc/board/allwinner/a733-pmu.rst).
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_train.c | 2748 +++++++++++++++++++++++++++
+ 1 file changed, 2748 insertions(+)
+ create mode 100644 arch/arm/mach-sunxi/pmu/pmu_train.c
+
+--- /dev/null
++++ b/arch/arm/mach-sunxi/pmu/pmu_train.c
+@@ -0,0 +1,2748 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Copyright (C) 2026 Alastair D'Silva <alastair@d-silva.org>
++ *
++ * Allwinner A733 Synopsys DDR PHY PMU Top-Level Calibration Dispatch Helpers
++ */
++
++#include "pmu_fw.h"
++
++static void pmu_cal_ca_train_step(void);
++static void pmu_cal_ca_vref_step(u32 arg0);
++static u32 pmu_cal_dbyte_impedance_fine_tune(void);
++static void pmu_cal_multi_branch_dispatch(u16 *out_desc, u32 flags, u32 opcode, u32 dispatch_param,
++					  u32 val_arg0, u32 val_arg1, u32 flag_mode);
++static void pmu_cal_multi_param_step_commit(u32 param_table, u32 step_val, u32 eval_mask,
++					    u32 filter_mask, u32 slice_flags);
++static void pmu_cal_phase_delay_tracker_update(void);
++static int pmu_cal_scaled_step_exec(int count, u32 flags);
++static void pmu_cal_rx_en_pre_init(void);
++static void pmu_cal_post_deskew_finalize(void);
++static void pmu_cal_zq_pad_init(void);
++static void pmu_cal_state_restore_offset_prog(void);
++static void pmu_cal_timing_margin_eval(void);
++static u32 pmu_cal_zq_pad_calibration(u32 is_primary);
++static void pmu_multiparam_cal_dispatch(void);
++static void pmu_phy_deskew_reset_strobe(void);
++static void pmu_train_dispatcher(void);
++
++/**
++ * pmu_cal_slice_mask_eval() - Dispatch CA Vref or deskew engine by DCCM 0x0b bit 2
++ * @table_buf: Pointer to slice descriptor buffer for margin evaluation
++ *
++ * Return: Result returned by pmu_window_centroid_calc(@table_buf, 0) when bit 2
++ *         of DCCM 0x8000000b is set, or pmu_eye_margin_window_search(@table_buf, 0)
++ *         when clear.
++ */
++u32 pmu_cal_slice_mask_eval(void *table_buf)
++{
++	if (*(__volatile__ u8 *)(PMU_DMEM_BASE + PMU_DMEM_CAL_SELECT_FLAGS) & 0x04U)
++		return pmu_window_centroid_calc(table_buf);
++	return pmu_eye_margin_window_search(table_buf, 0U);
++}
++
++/**
++ * pmu_cal_training_flags_gate_update() - Update gate/mode status bits in descriptor
++ * @descriptor: Pointer to calibration control descriptor byte array
++ */
++void pmu_cal_training_flags_gate_update(u8 *descriptor)
++{
++	u32 cfg_bit13;
++
++	descriptor[11] &= 0x87U;
++	descriptor[1] &= (u8)~0x08U;
++	descriptor[19] &= (u8)~0x0cU;
++
++	cfg_bit13 = descriptor[13];
++	if (pmu_dmem_training_flags_eval() != 0U) {
++		u32 d3 = descriptor[3];
++
++		cfg_bit13 |= 0x20U;
++		d3 |= 0x80U;
++		descriptor[3] = (u8)d3;
++	}
++
++	descriptor[20] = 2U;
++	descriptor[13] = (u8)(cfg_bit13 & ~(1U << 4));
++	descriptor[16] = 0x40U;
++	descriptor[17] |= 0x38U;
++	descriptor[18] &= 0x03U;
++	descriptor[28] &= (u8)~(1U << 5);
++	descriptor += 20;
++	descriptor[21] &= 0x1fU;
++}
++
++/**
++ * pmu_cal_tracker_reset_and_apb_zero() - Stream halfword results to PHY CSR 0x90082000
++ * @buf: Pointer to 16-bit halfword array to stream
++ * @len: Number of 16-bit halfwords to stream (minimum 1)
++ */
++void pmu_cal_tracker_reset_and_apb_zero(const void *buf, u32 len)
++{
++	const u16 *src = (const u16 *)buf;
++	u16 marker = pmu_sdata()->cal_marker_b;
++	u32 reg_addr = PHY_REG_CSR_RESULT_STREAM | ((u32)marker << 1);
++	u32 i = 0U;
++	u16 updated;
++
++	do {
++		*(__volatile__ u16 *)reg_addr = *src++;
++		reg_addr += 2U;
++		i++;
++	} while (i < len);
++
++	updated = (u16)(len + marker);
++	pmu_sdata()->cal_marker_a = updated;
++	pmu_sdata()->cal_marker_b = updated;
++}
++
++/**
++ * pmu_cal_scaled_step_exec() - Execute scaled calibration step count wrapper
++ * @count: Signed calibration step count (returns @count immediately if < 1)
++ * @flags: Control flags (bit 9 or DCCM 0x80000469 selects mode 0 vs mode 1)
++ *
++ * Return: Updated 16-bit calibration marker from pmu_cal_tracker_step_advance(), or
++ *         @count when @count < 1.
++ */
++static int pmu_cal_scaled_step_exec(int count, u32 flags)
++{
++	u16 saved_marker;
++	u16 res;
++	int quotient;
++	u32 mode;
++
++	u16 cbt_state = pmu_sdata()->cbt_state;
++
++	if (count < 1)
++		return count;
++
++	quotient = cbt_state ? (count / (int)cbt_state) : count;
++	saved_marker = pmu_sdata()->cal_marker_a;
++	mode = ((flags & 0x0200UL) != 0UL || pmu_sdata()->step_mode_ovr != 0U) ?
++	       0U : 1U;
++
++	res = pmu_cal_tracker_step_advance(saved_marker, (u16)quotient, mode);
++	pmu_sdata()->cal_marker_a = res;
++	return (int)res;
++}
++
++/**
++ * pmu_cal_window_params_dispatch() - Pack 4-byte window parameters into 22-halfword tracker
++ * @params_buf: Pointer to 4-byte window parameter array
++ * @base_val: Base halfword value placed at index 5 and/or 13
++ * @mode_flags: Bitmask (bit 0 sets buf[5], bit 1 sets buf[13])
++ *
++ * Return: Result from pmu_cal_tracker_csr_commit(buf).
++ */
++u32 pmu_cal_window_params_dispatch(const u8 *params_buf, u16 base_val, u32 mode_flags)
++{
++	u16 buf[22];
++	u16 *b = memset(buf, 0, sizeof(buf));
++
++	b[3] = params_buf[0];
++	b[4] = params_buf[1];
++	b[11] = params_buf[2];
++	b[12] = params_buf[3];
++
++	if ((mode_flags & 1U) != 0U)
++		b[5] = base_val;
++	if ((mode_flags & 2U) != 0U)
++		b[13] = base_val;
++
++	return pmu_cal_tracker_csr_commit(b);
++}
++
++/**
++ * pmu_dly_reg_offset_select() - Select delay register offset by rank and mode
++ * @rank: Target rank index (0 or non-zero)
++ * @unused: Fallback direction selector when operating mode >= 3
++ * @direction: Sweep direction selector when operating mode == 2
++ *
++ * Return: Selected register index in {0x4e, 0x4f, 0x50, 0x51}.
++ */
++u32 pmu_dly_reg_offset_select(u32 rank, u32 unused, u32 direction)
++{
++	u32 mode = pmu_phy_query_operating_mode();
++	u32 base = (rank == 0U) ? 0x4fU : 0x4eU;
++	u32 dir_sel = (mode == 2U) ? direction : unused;
++
++	if (mode == 1U || (mode >= 2U && dir_sel != 0U))
++		base += 2U;
++
++	return base;
++}
++
++/**
++ * pmu_cal_state_restore_offset_prog() - Configure calibration strobe and Vref latch CSRs
++ */
++static void pmu_cal_state_restore_offset_prog(void)
++{
++	__volatile__ u16 *b5e = (__volatile__ u16 *)PHY_REG_PUB_SEC_BASE;
++	__volatile__ u16 *restore_trig_reg;
++	u32 cal_mode_val;
++	u16 vref_val;
++
++	cal_mode_val = pmu_cal_mode_flag_get();
++	pmu_delay_us(0U, 0x40U);
++	b5e[0x620 >> 1] = 1U;
++	b5e[0x1f0 >> 1] = 1U;
++
++	vref_val = *(__volatile__ const u16 *)PHY_REG_GATE_STAT;
++
++	if (cal_mode_val != 0U) {
++		b5e[0x186 >> 1] = 1U;
++	} else {
++		__volatile__ u16 *clk_gate_reg;
++		u16 cal_code;
++
++		vref_val &= 496U;
++		b5e[0x092 >> 1] = vref_val | (1U << 10);
++		pmu_delay_us(1000U, 0U);
++		pmu_delay_us(1000000U, 0U);
++		b5e[0x1c0 >> 1] = 1U;
++		vref_val |= (1U << 9);
++		clk_gate_reg = (__volatile__ u16 *)PHY_REG_MASTER_BASE;
++		cal_code = clk_gate_reg[0x19e >> 1];
++		b5e[0x186 >> 1] = 1U;
++		b5e[0x1c0 >> 1] = 0U;
++		b5e[0x092 >> 1] = vref_val;
++		clk_gate_reg[(0x09c >> 1) + pmu_sdata()->active_csr_offset] =
++			cal_code & 0x1fU;
++	}
++
++	restore_trig_reg = (__volatile__ u16 *)PHY_REG_CAL_RESTORE_TRIG;
++	if (pmu_sdata()->freq_mode != 0U)
++		restore_trig_reg += 5;
++	*restore_trig_reg = 1U;
++}
++
++/**
++ * pmu_freq_scaled_timing_step_calc() - Compute frequency-scaled timing parameter step
++ *
++ * Return: Clamped 8-bit timing step count (minimum 4).
++ */
++u32 pmu_freq_scaled_timing_step_calc(void)
++{
++	u32 mr19_mode = pmu_is_lpddr4();
++	u32 mr22_nibble = pmu_mr22_bit4_check();
++	u32 ps = (mr19_mode != 0U) ? 19000U :
++		 ((mr22_nibble != 0U) ? 16000U : 12000U);
++	u32 steps;
++
++	if (*(__volatile__ const u8 *)PMU_DMEM_DESKEW_LIM == 0U)
++		ps += 2000U;
++
++	steps = pmu_freq_delay_step_calc(ps, 0U);
++	if (steps < 4U)
++		steps = 4U;
++
++	return (u8)steps;
++}
++
++/**
++ * pmu_cal_dbyte_impedance_fine_tune() - Build primary/secondary rank slice maps
++ *
++ * Return: Always 1.
++ */
++static u32 pmu_cal_dbyte_impedance_fine_tune(void)
++{
++	const __volatile__ u8 *low =
++		(const __volatile__ u8 *)PMU_DMEM_DESKEW_LIM;
++	__volatile__ u8 *slice_imp_tbl = (__volatile__ u8 *)PMU_DMEM_SLICE_IMP_CFG;
++	u32 rank_count = (pmu_phy_cal_stat_read() >> 6) & 0x3U;
++	u32 num_channels = pmu_sdata()->active_ch_cnt;
++	u32 rank, ch;
++
++	for (rank = 0U; rank < rank_count; rank++) {
++		for (ch = 0U; ch < num_channels; ch++) {
++			u8 rank_mask = (ch != 0U) ? low[36] : low[9];
++			const __volatile__ u8 *lanes;
++			u32 base_off;
++			u32 lane_start;
++			u32 lane_end;
++			__volatile__ u8 *pri;
++			__volatile__ u8 *sec;
++			u32 bit_query;
++			u32 swap;
++			u32 cur;
++
++			if ((rank_mask & (1U << rank)) == 0U)
++				continue;
++
++			lanes = slice_imp_tbl + ((ch != 0U) ? 0x48U : 0x46U);
++			lane_start = lanes[0];
++			lane_end = lanes[1];
++			base_off = (ch << 4) + (rank << 3);
++
++			pri = slice_imp_tbl + 0x20U + base_off;
++			sec = slice_imp_tbl + base_off;
++			bit_query = pmu_lane_mask_bit_get(ch, rank);
++			swap = ((low[0xe5] >> (rank + (ch << 1))) & 1U);
++
++			for (cur = lane_start; cur <= lane_end; cur += 2U) {
++				if (bit_query != 0U) {
++					*pri++ = (u8)cur;
++					*pri++ = (u8)(cur + 1U);
++				} else {
++					*pri++ = (u8)(cur + swap);
++					*sec++ = (u8)(cur + (swap ^ 1U));
++				}
++			}
++		}
++	}
++
++	return 1U;
++}
++
++/**
++ * pmu_cal_marker_win_step_prog() - Program calibration marker pair and window step diff
++ * @marker0: First 16-bit calibration marker value
++ * @marker1: Second 16-bit calibration marker value
++ * @win_param: Window base halfword parameter
++ * @win_mode: Window mode byte
++ */
++void pmu_cal_marker_win_step_prog(u32 marker0, u32 marker1, u32 win_param,
++				  u32 win_mode)
++{
++	u32 buf_word = (win_mode & 0xffU) * 0x0101U;
++	u32 mode = (win_mode == 0U) ? 3U : 1U;
++
++	pmu_cal_marker_pair_set((u16)(marker0));
++	pmu_cal_window_params_dispatch((const u8 *)&buf_word, (u16)(win_param), (u16)(mode));
++	pmu_cal_marker_pair_set((u16)(marker1));
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++}
++
++/**
++ * pmu_pack_phase_desc() - Pack a 2-bit phase selector and 5-bit value into a 7-bit descriptor field
++ * @p: 2-bit phase selector placed in bits [5:4]
++ * @v: 5-bit value with bit 4 placed in bit 6 and bits [3:0] placed in bits [3:0]
++ *
++ * Return: Packed 16-bit descriptor field.
++ */
++static __always_inline u16 pmu_pack_phase_desc(u32 p, u32 v)
++{
++	return (u16)(((v << 2) & 0x40U) | ((p << 3) & 0x30U) | (v & 0x0fU));
++}
++
++/**
++ * pmu_cal_encode_opcode_pair() - Encode primary d3/d4 words for a calibration opcode
++ * @opcode: Calibration opcode (0..47)
++ * @dispatch_param: Opcode-specific parameter word
++ * @val_arg0: Primary value argument
++ * @flag_mode: Mode selector (0 vs non-zero)
++ * @d3_out: Output pointer for descriptor word 3
++ * @d4_out: Output pointer for descriptor word 4
++ */
++static void pmu_cal_encode_opcode_pair(u32 opcode, u32 dispatch_param,
++				       u32 val_arg0, u32 flag_mode,
++				       u16 *d3_out, u16 *d4_out)
++{
++	u16 xbfu_val = (u16)((dispatch_param >> 8) & 0x7fU);
++	u16 d3 = 0U, d4 = 0U;
++
++	switch (opcode) {
++	case 0:
++		if (flag_mode != 0U) {
++			d4 = (u16)(dispatch_param & 0x7fU);
++			d3 = (u16)(((dispatch_param >> 4) & 0x78U) | 3U);
++		} else {
++			d4 = (u16)(val_arg0 | ((dispatch_param >> 7) & 0x70U));
++			d3 = (u16)(((dispatch_param >> 11) & 0x78U) | 7U);
++		}
++		break;
++	case 1:
++		d4 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d3 = (u16)(((dispatch_param << 3) & 0x08U) |
++			   ((dispatch_param >> 1) & 0x1cU) | 1U);
++		break;
++	case 2:
++		d4 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d3 = (u16)(((dispatch_param << 3) & 0x08U) |
++			   ((dispatch_param >> 1) & 0x18U) | 5U);
++		break;
++	case 3:
++		d4 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d3 = (u16)(((dispatch_param << 3) & 0x08U) |
++			   ((dispatch_param >> 1) & 0x18U) | 6U);
++		break;
++	case 4:
++		d4 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d3 = (u16)(((dispatch_param >> 1) & 0x18U) | 4U);
++		break;
++	case 5:
++		d4 = (u16)(val_arg0 & 0x7fU);
++		d3 = (u16)(((dispatch_param >> 3) & 0x70U) | 0x0cU);
++		break;
++	case 6:
++		if (flag_mode == 0U) {
++			d4 = (u16)(val_arg0 & 0x7fU);
++			d3 = 0x58U;
++		} else {
++			d4 = (u16)(dispatch_param & 0x7fU);
++			d3 = (u16)(((dispatch_param >> 1) & 0x40U) | 8U);
++		}
++		break;
++	case 7:
++	case 39:
++		break;
++	case 8:
++	case 27:
++		d3 = 0x78U;
++		d4 = (u16)(val_arg0 & 0x0fU);
++		break;
++	case 10:
++	case 17:
++		d3 = 0x38U;
++		d4 = (u16)(val_arg0 & 0x07U);
++		break;
++	case 11:
++		d3 = 0x68U;
++		d4 = (u16)((dispatch_param << 5) & 0x60U);
++		break;
++	case 12:
++		d3 = 0x28U;
++		break;
++	case 14:
++		if (flag_mode == 0U) {
++			d4 = xbfu_val;
++			d3 = 0x58U;
++		} else {
++			d4 = (u16)(dispatch_param & 0x7fU);
++			d3 = (u16)(((dispatch_param >> 1) & 0x40U) | 8U);
++		}
++		break;
++	case 15:
++		d4 = (u16)(val_arg0 & 0x7fU);
++		d3 = 0x18U;
++		break;
++	case 16:
++		d3 = 0x38U;
++		d4 = (u16)((val_arg0 & 0x07U) | 0x40U);
++		break;
++	case 25:
++		d4 = (u16)(dispatch_param & 0x7fU);
++		d3 = (u16)(((dispatch_param >> 1) & 0x40U) | 0x30U);
++		break;
++	case 26:
++		d3 = 0x78U;
++		d4 = (u16)((val_arg0 & 0x0fU) | 0x40U);
++		break;
++	case 28:
++		d4 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d3 = (u16)(((dispatch_param >> 1) & 0x1cU) |
++			   ((dispatch_param << 3) & 0x08U) | 2U);
++		break;
++	case 29:
++		d3 = 0x58U;
++		d4 = 0x58U;
++		break;
++	case 30:
++		d3 = xbfu_val;
++		d4 = xbfu_val;
++		break;
++	case 31:
++		d3 = (u16)(((dispatch_param >> 1) & 0x40U) | 8U);
++		d4 = d3;
++		break;
++	case 32:
++	case 38:
++		d3 = (u16)(dispatch_param & 0x7fU);
++		d4 = d3;
++		break;
++	case 33:
++		d3 = 0x18U;
++		break;
++	case 34:
++		d4 = xbfu_val;
++		break;
++	case 35:
++		d3 = (u16)(((dispatch_param >> 3) & 0x70U) | 0x0cU);
++		d4 = d3;
++		break;
++	case 36:
++		d3 = (u16)(val_arg0 & 0x7fU);
++		d4 = d3;
++		break;
++	case 37:
++		d3 = (u16)(((dispatch_param >> 1) & 0x40U) | 0x30U);
++		d4 = d3;
++		break;
++	case 40:
++		d3 = (flag_mode == 0U) ? 0x40U : 0U;
++		break;
++	case 41:
++		d3 = 0x60U;
++		break;
++	case 42:
++		d3 = 0x20U;
++		break;
++	case 43:
++		d3 = 0x50U;
++		break;
++	case 44:
++		d3 = 0x38U;
++		d4 = 0x38U;
++		break;
++	case 45:
++		d3 = (u16)((val_arg0 & 7U) | 0x40U);
++		d4 = d3;
++		break;
++	case 46:
++		d3 = (u16)(((dispatch_param << 3) & 0x08U) |
++			   ((dispatch_param >> 1) & 0x1cU) | 1U);
++		d4 = d3;
++		break;
++	case 47:
++		d3 = pmu_pack_phase_desc(dispatch_param, val_arg0);
++		d4 = d3;
++		break;
++	default:
++		break;
++	}
++
++	*d3_out = d3;
++	*d4_out = d4;
++}
++
++/**
++ * pmu_cal_multi_branch_dispatch() - Format 8-halfword calibration command descriptor
++ * @out_desc: Output 8-halfword descriptor buffer
++ * @flags: Command flag bitmask
++ * @opcode: Calibration opcode (0..47)
++ * @dispatch_param: Opcode-specific parameter word
++ * @val_arg0: Primary value argument
++ * @val_arg1: Secondary value / slice mask argument
++ * @flag_mode: Mode selector (0 vs non-zero)
++ */
++static noinline void pmu_cal_multi_branch_dispatch(u16 *out_desc, u32 flags,
++						   u32 opcode, u32 dispatch_param,
++						   u32 val_arg0, u32 val_arg1,
++						   u32 flag_mode)
++{
++	u16 fc = 0U;
++
++	out_desc[0] = 0U;
++	out_desc[1] = 0U;
++	out_desc[2] = 0U;
++	out_desc[6] = 0U;
++	out_desc[7] = 0U;
++
++	if (opcode <= 0x2fU)
++		pmu_cal_encode_opcode_pair(opcode, dispatch_param, val_arg0,
++					   flag_mode, &out_desc[3],
++					   &out_desc[4]);
++
++	if ((flags & (1U << 16)) != 0U ||
++	    (opcode == 0x28U && flag_mode != 0U))
++		out_desc[5] = 0U;
++	else
++		out_desc[5] = (u16)(val_arg1 & 3U);
++
++	if ((flags & (1U << 20)) != 0U)
++		out_desc[7] = 13U;
++	else if ((flags & (1U << 21)) != 0U)
++		out_desc[7] = 0xd0U;
++	else if ((flags & (1U << 22)) != 0U)
++		out_desc[7] = 0xd00U;
++	else if ((flags & (1U << 23)) != 0U)
++		out_desc[7] = 8U;
++	else if ((flags & (1U << 24)) != 0U)
++		out_desc[7] = 0x80U;
++	else if ((flags & (1U << 25)) != 0U)
++		out_desc[7] = 1024U;
++	else if ((flags & (1U << 26)) != 0U)
++		out_desc[7] = 256U;
++	else if ((flags & (1U << 27)) != 0U)
++		out_desc[7] = 512U;
++
++	if ((flags & (1U << 19)) != 0U)
++		out_desc[7] |= 0x1000U;
++
++	if (opcode == 3U || opcode == 4U || opcode == 28U || opcode == 41U) {
++		fc = 4U;
++	} else if (opcode == 1U || opcode == 2U ||
++		   opcode == 33U || opcode == 34U) {
++		fc = ((flags & (1U << 3)) != 0U) ? 0U : 2U;
++		if ((flags & 0x0cU) == 0x0cU)
++			fc |= 1U;
++	}
++
++	if ((flags & (1U << 18)) != 0U)
++		fc |= 3U;
++
++	if ((flags & (1U << 15)) != 0U)
++		out_desc[2] = 1U;
++
++	if ((flags & (1U << 12)) != 0U)
++		fc |= 8U;
++
++	out_desc[6] = fc;
++
++	if ((flags & (1U << 6)) != 0U || (val_arg1 & (1U << 1)) != 0U)
++		out_desc[0] = 1U;
++}
++
++/**
++ * pmu_scatter_slice_quad() - Scatter 4 per-slice profile bytes into a 4x54-byte slice matrix
++ * @buf: Destination 216-byte (4 x 54-byte) slice timing matrix buffer
++ * @off: Column offset within each 54-byte slice row (0..53)
++ * @src: Source 4-byte per-slice array in DCCM
++ */
++static __always_inline void pmu_scatter_slice_quad(u8 *buf, u32 off,
++						   const __volatile__ u8 *src)
++{
++	buf[off] = src[0];
++	buf[off + PMU_SLICE_DESC_SIZE] = src[1];
++	buf[off + (2U * PMU_SLICE_DESC_SIZE)] = src[2];
++	buf[off + (3U * PMU_SLICE_DESC_SIZE)] = src[3];
++}
++
++/**
++ * pmu_cal_timing_table_matrix_init() - Unpack 29 slice profile quads into 4-slice matrix
++ * @buf: Destination 216-byte (4 x 54-byte) slice timing matrix buffer
++ */
++void pmu_cal_timing_table_matrix_init(u8 *buf)
++{
++	const __volatile__ u8 *src =
++		(const __volatile__ u8 *)PMU_DMEM_SLICE_PROFILE;
++
++	memset(buf, 0, PMU_SLICE_DESC_TOTAL_BYTES);
++
++	pmu_scatter_slice_quad(buf, 1U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 2U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 3U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 10U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 11U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 12U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 13U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 14U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 15U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 16U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 17U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 18U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 19U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 20U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 21U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 22U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 24U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 25U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 26U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 27U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 28U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 30U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 31U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 32U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 33U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 34U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 37U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 40U, src); src += 4;
++	pmu_scatter_slice_quad(buf, 41U, src);
++
++	buf[46] = 0U;
++	buf[100] = 0U;
++	buf[154] = 0U;
++	buf[208] = 0U;
++}
++
++/**
++ * pmu_cal_zq_pad_init() - Initialize Stage 8 pad configuration and log telemetry
++ */
++static void pmu_cal_zq_pad_init(void)
++{
++	u32 stat = pmu_phy_cal_stat_read();
++	u32 channels = (stat >> 4) & 3U;
++	u32 rank_metric = channels * (stat & 0x0fU);
++	u8 rank1_en;
++	u32 pad_cfg;
++	u32 val_8;
++	u16 pub_ctl;
++	u8 ctl_bit;
++	u8 pll_ratio;
++
++	pmu_sdata()->active_ch_cnt = channels;
++	pmu_sdata()->active_slice_cnt = rank_metric;
++
++	rank1_en = dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG);
++
++	if (rank1_en != 0U) {
++		pad_cfg = ((rank_metric << 2) & 248U) +
++			  dmem_read8(PMU_DMEM_CH1_DQ_WIDTH);
++	} else {
++		pad_cfg = dmem_read8(PMU_DMEM_CH0_DQ_WIDTH);
++		if (channels == 2U) {
++			rank_metric >>= 1;
++			pmu_sdata()->active_slice_cnt = rank_metric;
++		}
++	}
++
++	val_8 = (u32)((u8)pad_cfg + 7U) >> 3;
++	pmu_sdata()->dbyte_slice_cnt = (u8)val_8;
++
++	pub_ctl = *(__volatile__ const u16 *)PHY_REG_PUB_CFG;
++	ctl_bit = 1U & ~((u8)(pub_ctl >> 2));
++	pmu_cal_win_bounds_clear();
++	pmu_sdata()->timer_shift = ctl_bit;
++
++	phy_write16(PHY_REG_PAD_CAL_CTRL, 1U);
++	phy_write16(PHY_REG_SEC_PUB_CTRL1, 1U);
++	phy_write16(PHY_REG_SEC_PUB_CTRL0, 0U);
++
++	pll_ratio = dmem_read8(PMU_DMEM_PLL_RATIO);
++	pmu_cbt_config_set(pll_ratio);
++
++	if (dmem_read16(PMU_DMEM_SEQ_CTRL) != 1U &&
++	    (dmem_read8(PMU_DMEM_PSTATE_FLAGS) & 0xf0U) == 0x20U)
++		pmu_rank_shadow_status_sample();
++
++	if (dmem_read8(PMU_DMEM_AC_PROFILE_EN_ADDR & 0xffffU) != 0U)
++		pmu_cal_vref_trim_cfg_latch();
++}
++
++struct pmu_dly_line_entry {
++	u16 word_val;
++	u16 pad;
++};
++
++/**
++ * pmu_cal_delay_accum_dispatch() - Unpack, align, and pack 4-group LCDL coarse/fine pairs
++ * @dram_type: Active DRAM type identifier
++ * @count: Number of active slice entries (clamped to 4)
++ * @slice_base: Pointer to delay line entry matrix
++ */
++void pmu_cal_delay_accum_dispatch(u32 dram_type, u32 count, void *slice_base)
++{
++	u8 cand[4][4][2];
++	u8 thresh1[4];
++	u8 thresh2[4];
++	u32 max_grp1 = 0U;
++	u32 max_grp2 = 0U;
++	struct pmu_dly_line_entry (*buf)[2] =
++		(struct pmu_dly_line_entry (*)[2])slice_base;
++	u32 use_max;
++	u32 i, g, k;
++
++	if (count == 0U)
++		return;
++	if (count > 4U)
++		count = 4U;
++
++	for (i = 0U; i < count; i++) {
++		u8 d[4];
++		u32 m1, m2;
++
++		for (g = 0U; g < 4U; g++) {
++			u16 v = buf[g][i].word_val;
++
++			cand[g][i][0] = (u8)(v >> 6);
++			cand[g][i][1] = (u8)(v & 0x3fU);
++			pmu_adjust_step_limit(cand[g][i], g >> 1);
++		}
++
++		pmu_eye_margin_step_align(cand[0][i], cand[1][i], 2U);
++		pmu_eye_margin_step_align(cand[2][i], cand[3][i], 2U);
++
++		for (g = 0U; g < 4U; g++) {
++			u8 c = cand[g][i][1];
++
++			d[g] = (c < 65U) ? (64U - c) : (c - 64U);
++		}
++
++		m1 = (d[0] > d[1]) ? d[0] : d[1];
++		m2 = (d[2] > d[3]) ? d[2] : d[3];
++		thresh1[i] = (u8)m1;
++		thresh2[i] = (u8)m2;
++		if (m1 > max_grp1)
++			max_grp1 = m1;
++		if (m2 > max_grp2)
++			max_grp2 = m2;
++	}
++
++	use_max = (dram_type < 4U && dram_type != 2U &&
++		   *(__volatile__ const u8 *)PMU_DMEM_CAL_OVERRIDE == 0U);
++
++	for (k = 0U; k < count; k++) {
++		u32 t1 = use_max ? max_grp1 : thresh1[k];
++		u32 t2 = use_max ? max_grp2 : thresh2[k];
++
++		pmu_cal_lcdl_coarse_fine_pair_pack(k, t1, t2,
++						   cand[2][k], cand[3][k],
++						   cand[0][k], cand[1][k],
++						   slice_base);
++	}
++}
++
++/**
++ * pmu_cal_pulse_clear_slot1() - Zero the second 8-halfword command slot in trk_words
++ * @trk_words: Base pointer to the 38-halfword command buffer at 0x80000d9c
++ */
++static void pmu_cal_pulse_clear_slot1(u16 *trk_words)
++{
++	__volatile__ u32 *slot1 = (__volatile__ u32 *)trk_words + 4;
++
++	slot1[0] = 0U;
++	slot1[1] = 0U;
++	slot1[2] = 0U;
++	slot1[3] = 0U;
++}
++
++/**
++ * pmu_cal_pulse_handle_type6() - Format and commit a fast-path type-6 pulse
++ * @marker_bytes: Tracker state pointer at pmu_gp + 88
++ * @phase_id: Target phase count
++ * @param_code: Calibration parameter code
++ * @tap_idx: Delay tap / register index
++ * @slice_mask: Target slice or rank bitmask
++ *
++ * Return: Residual step difference after committing the type-6 tracker descriptor.
++ */
++static int pmu_cal_pulse_handle_type6(__volatile__ u8 *marker_bytes, u32 phase_id,
++				      u32 param_code, u32 tap_idx,
++				      u32 slice_mask)
++{
++	__volatile__ u16 *alt_trk = (__volatile__ u16 *)PMU_DMEM_ALT_TRACKER;
++	u16 a5_low = (u16)(slice_mask & 3U);
++	u16 a5_shift = a5_low >> 1;
++	u16 marker_a = *(__volatile__ u16 *)marker_bytes;
++	u32 cbt_state;
++
++	alt_trk[0] = a5_shift;
++	alt_trk[3] = 0x58U;
++	alt_trk[4] = (u16)tap_idx;
++	alt_trk[5] = a5_low;
++	alt_trk[8] = a5_shift;
++	alt_trk[11] = (u16)(((param_code >> 1) & 64U) | 8U);
++	alt_trk[12] = (u16)(param_code & 0x7fU);
++	alt_trk[13] = a5_low;
++	*(__volatile__ u16 *)marker_bytes = marker_a + 8U;
++
++	pmu_cal_tracker_csr_commit(alt_trk);
++	cbt_state = marker_bytes[2];
++	if ((marker_a & 7U) == 0U)
++		cbt_state <<= 1;
++
++	return (int)phase_id - (int)cbt_state;
++}
++
++/**
++ * pmu_cal_pulse_handle_extra() - Format and advance a multi-step extra pulse
++ * @marker_bytes: Tracker state pointer at pmu_gp + 88
++ * @trk_words: Base pointer to the 38-halfword command buffer at 0x80000d9c
++ * @cmd_flags: In/out pointer to command control flags
++ * @pulse_type: Pulse opcode / sequence type
++ * @phase_id: Phase count after marker_cfg adjustment
++ * @param_code: Calibration parameter code
++ * @tap_idx: Delay tap / register index
++ * @slice_mask: Target slice or rank bitmask
++ * @extra: Multi-step pulse count
++ */
++static void pmu_cal_pulse_handle_extra(__volatile__ u8 *marker_bytes, u16 *trk_words,
++				       u32 *cmd_flags, u32 pulse_type,
++				       u32 phase_id, u32 param_code,
++				       u32 tap_idx, u32 slice_mask, u32 extra)
++{
++	u16 marker_a = *(__volatile__ u16 *)marker_bytes;
++	u32 cbt_state;
++	int sub1_diff;
++
++	if ((marker_a & 7U) == 4U) {
++		pmu_cal_pulse_clear_slot1(trk_words);
++		*(__volatile__ u16 *)marker_bytes = marker_a + 4U;
++		pmu_cal_marker_status_update();
++	}
++
++	if (marker_bytes[3] == 0U)
++		marker_bytes[3] = marker_bytes[4];
++
++	pmu_cal_multi_branch_dispatch(trk_words, *cmd_flags, pulse_type,
++				      param_code, tap_idx, slice_mask, 0U);
++
++	if (pmu_check_stage(pulse_type) == 1U)
++		pmu_cal_multi_branch_dispatch(trk_words + 8, *cmd_flags, pulse_type,
++					      param_code, tap_idx, slice_mask,
++					      1U);
++	else
++		pmu_cal_pulse_clear_slot1(trk_words);
++
++	trk_words[17] = (u16)extra;
++	cbt_state = marker_bytes[2];
++	marker_a = *(__volatile__ u16 *)marker_bytes;
++	*(__volatile__ u16 *)marker_bytes = marker_a + 8U;
++	sub1_diff = (int)phase_id - (int)(cbt_state << 1);
++
++	if (sub1_diff < 1) {
++		trk_words[18] = 3U;
++	} else {
++		int div_val;
++		u16 cur_m;
++
++		trk_words[18] = 2U;
++		pmu_cal_marker_status_update();
++		cbt_state = marker_bytes[2];
++		div_val = cbt_state ?
++			  ((sub1_diff + (int)cbt_state - 1) / (int)cbt_state) :
++			  0;
++		cur_m = *(__volatile__ u16 *)marker_bytes;
++		*(__volatile__ u16 *)marker_bytes =
++			pmu_cal_tracker_step_advance(cur_m, (u16)div_val, 0U);
++		*cmd_flags |= (1U << 11);
++	}
++}
++
++/**
++ * pmu_cal_sequence_pulse_send() - Master calibration pulse sequence dispatcher
++ * @cmd_flags: Command control flags
++ * @pulse_type: Pulse opcode / sequence type
++ * @phase_id: Phase count or step target
++ * @param_code: Calibration parameter code
++ * @tap_idx: Delay tap / register index
++ * @slice_mask: Target slice or rank bitmask
++ * @extra: Non-zero for multi-step pulse dispatch
++ *
++ * Return: Calibration marker verification status.
++ */
++noinline u32 pmu_cal_sequence_pulse_send(u32 cmd_flags, u32 pulse_type,
++					 u32 phase_id, u32 param_code,
++					 u32 tap_idx, u32 slice_mask,
++					 u32 extra)
++{
++	__volatile__ u8 *marker_bytes = (__volatile__ u8 *)&pmu_sdata()->cal_marker_a;
++	u16 *trk_words = (u16 *)pmu_tracker();
++	int step_diff;
++
++	while (1) {
++		u8 marker_cfg = marker_bytes[0x13];
++		u16 marker_a;
++		u32 chk;
++
++		if (pulse_type == 6U && marker_cfg != 0U) {
++			step_diff = pmu_cal_pulse_handle_type6(marker_bytes, phase_id,
++							       param_code,
++							       tap_idx,
++							       slice_mask);
++			goto apply_out_mask;
++		}
++
++		if (marker_bytes[0x10] == 1U) {
++			u32 stage = pmu_check_stage(pulse_type);
++			u8 prefix = (stage == 1U) ? 0xf0U : 0x30U;
++
++			marker_bytes[8] = prefix + (marker_bytes[8] >> 4);
++		}
++
++		if ((cmd_flags & (1U << 8)) != 0U)
++			trk_words[16] |= (1U << 1);
++		if ((cmd_flags & (1U << 13)) != 0U)
++			trk_words[16] |= (1U << 0);
++
++		marker_a = *(__volatile__ u16 *)marker_bytes;
++
++		if (extra != 0U) {
++			if (marker_cfg == 0U)
++				phase_id++;
++			pmu_cal_pulse_handle_extra(marker_bytes, trk_words, &cmd_flags,
++						   pulse_type, phase_id,
++						   param_code, tap_idx,
++						   slice_mask, extra);
++			goto out_set3;
++		}
++
++		if ((marker_a & 7U) == 0U) {
++			if (marker_bytes[3] == 0U)
++				marker_bytes[3] = marker_bytes[4];
++
++			pmu_cal_multi_branch_dispatch(trk_words, cmd_flags,
++						      pulse_type, param_code,
++						      tap_idx, slice_mask, 0U);
++			if (marker_cfg == 0U)
++				phase_id++;
++
++			*(__volatile__ u16 *)marker_bytes =
++				*(__volatile__ u16 *)marker_bytes + 4U;
++			if ((cmd_flags & (1U << 9)) != 0U)
++				trk_words[18] |= (1U << 1);
++
++			step_diff = (int)phase_id - (int)marker_bytes[2];
++			if (pmu_check_stage(pulse_type) == 1U) {
++				pmu_cal_multi_branch_dispatch(trk_words + 8,
++							      cmd_flags,
++							      pulse_type,
++							      param_code,
++							      tap_idx,
++							      slice_mask, 1U);
++				*(__volatile__ u16 *)marker_bytes =
++					*(__volatile__ u16 *)marker_bytes + 4U;
++				pmu_cal_marker_verify();
++				step_diff -= (int)marker_bytes[2];
++			}
++			goto apply_out_mode3;
++		}
++
++		if ((marker_a & 7U) != 4U)
++			break;
++
++		if ((cmd_flags & (1U << 9)) != 0U || marker_bytes[4] != marker_bytes[3] ||
++		    trk_words[18] != 0U) {
++			pmu_cal_pulse_clear_slot1(trk_words);
++			*(__volatile__ u16 *)marker_bytes = marker_a + 4U;
++			pmu_cal_marker_status_update();
++			continue;
++		}
++
++		chk = pmu_check_stage(pulse_type);
++		pmu_cal_multi_branch_dispatch(trk_words + 8, cmd_flags, pulse_type,
++					      param_code, tap_idx, slice_mask,
++					      0U);
++		if (marker_cfg == 0U)
++			phase_id++;
++		*(__volatile__ u16 *)marker_bytes = *(__volatile__ u16 *)marker_bytes + 4U;
++
++		if (chk == 0U) {
++			step_diff = (int)phase_id - (int)marker_bytes[2];
++			if (step_diff >= 1) {
++				pmu_cal_marker_status_update();
++				pmu_cal_scaled_step_exec(step_diff, cmd_flags);
++			}
++			if ((cmd_flags & (1U << 11)) != 0U)
++				trk_words[18] |= (1U << 0);
++			break;
++		}
++
++		pmu_cal_marker_status_update();
++		pmu_cal_multi_branch_dispatch(trk_words, cmd_flags, pulse_type,
++					      param_code, tap_idx, slice_mask,
++					      1U);
++		*(__volatile__ u16 *)marker_bytes = *(__volatile__ u16 *)marker_bytes + 4U;
++		step_diff = (int)phase_id - ((int)marker_bytes[2] << 1);
++apply_out_mask:
++		pmu_cal_scaled_step_exec(step_diff, cmd_flags);
++		break;
++apply_out_mode3:
++		pmu_cal_scaled_step_exec(step_diff, cmd_flags);
++out_set3:
++		marker_bytes[3] = marker_bytes[4];
++		break;
++	}
++
++	pmu_cal_marker_verify_and_buffer_clear(cmd_flags);
++	return 0U;
++}
++
++/**
++ * pmu_cal_pulse_seq_coordinator() - Coordinate rank calibration pulse sequence
++ * @ch_idx: Target channel index (0 or 1)
++ * @rank: Target rank index
++ * @param1: Frequency ratio parameter and tap 14/15 value
++ * @flags: Bitmask controlling tap 14 (bit 0) and tap 15 (bit 1) pulses
++ */
++void pmu_cal_pulse_seq_coordinator(u32 ch_idx, u32 rank, u32 param1, u32 flags)
++{
++	u32 ratio = pmu_freq_ratio_mult(0xfaU);
++	u32 offset;
++	u8 seq_ctrl_lo;
++	u32 mask1;
++	u8 mask;
++	u32 b;
++
++	pmu_cal_strobe_pulse_init();
++
++	offset = (ch_idx * 2U + rank) * PMU_SLICE_DESC_SIZE;
++	seq_ctrl_lo = *(__volatile__ const u8 *)
++		(PMU_DMEM_CAL_STRUCT_ADDR + offset + 0x10U);
++
++	mask1 = 1U << rank;
++	mask = (u8)((mask1 << 2) | mask1);
++
++	pmu_cal_sequence_pulse_send(0U, 6U, 0x22U, seq_ctrl_lo | (1U << 6),
++				    16U, mask, 0U);
++
++	ratio >>= 1;
++	for (b = 0U; b < 2U; b++) {
++		if (((flags >> b) & 1U) != 0U) {
++			u32 r = (b == 0U) ? (ratio + 8U) : ratio;
++
++			pmu_cal_sequence_pulse_send(0U, 7U, 2U, 0U, 0U, 0U,
++						    (u8)r);
++			pmu_cal_sequence_pulse_send(0U, 6U, 0x22U, param1,
++						    14U + b, mask, 0U);
++		}
++	}
++
++	pmu_cal_sequence_pulse_send(0U, 7U, 2U, 0U, 0U, 0U, (u8)ratio);
++	pmu_cal_sequence_pulse_send(0U, 7U, 2U, 0U, 0U, 0U, 0x28U);
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++}
++
++/**
++ * pmu_phy_ac_lane_timing_delay_set() - Program AC lane timing delay sequence
++ * @lane: Target AC lane selector
++ *
++ * Return: Updated step stride minus 1.
++ */
++u16 pmu_phy_ac_lane_timing_delay_set(u32 lane)
++{
++	u32 zero = 0U;
++	u32 i;
++	u32 stride;
++
++	pmu_cal_marker_pair_set((u16)(800U));
++
++	pmu_cal_sequence_pulse_send(0x09U << 19, 5U, 0x0cU, 512U,
++				    zero, lane, zero);
++	for (i = 0U; i < 3U; i++) {
++		pmu_cal_sequence_pulse_send(0U, 6U, 2U, 3U >> i, 0x1aU,
++					    lane, zero);
++		if (i < 2U)
++			pmu_clk_ratio_pulse_trigger();
++	}
++
++	pmu_cal_pad_timing_delay_set(0U, 0x22U, 0U);
++
++	pmu_cal_sequence_pulse_send(0U, 5U, 4U, 896U, zero, lane, zero);
++	pmu_cal_sequence_pulse_send(0x80U | (1U << 19), 7U, 4U, 0U,
++				    zero, zero, zero);
++
++	stride = pmu_cal_stride_get();
++	return (u16)(stride - 1U);
++}
++
++/**
++ * pmu_cal_pulse_burst_send() - Send repeated calibration pulse burst
++ * @burst_type: Non-zero for bit 27 command flag, 0 for bit 26 command flag
++ * @count: Number of burst pulses to send
++ * @slice: Slice selector (bit 1 mapped to bit 6)
++ */
++void pmu_cal_pulse_burst_send(u32 burst_type, u32 count, u32 slice)
++{
++	u32 zero = 0U;
++	u32 base;
++	u32 cmd;
++	u32 i;
++
++	if (count == 0U)
++		return;
++
++	base = (slice << 5) & 64U;
++	cmd = base | ((burst_type != 0U) ? (1U << 27) : (1U << 26));
++
++	for (i = 0U; i < count; i++)
++		pmu_cal_sequence_pulse_send(cmd, 7U, 0U, 0U,
++					    zero, zero, zero);
++}
++
++/**
++ * pmu_multiphase_pulse_seq_repeat() - Repeat multiphase pulse sequence
++ * @phase_cmd: Pulse opcode
++ * @param_val: Parameter code
++ * @slice: Slice mask
++ * @count: Repeat count
++ */
++void pmu_multiphase_pulse_seq_repeat(u32 phase_cmd, u32 param_val, u32 slice,
++				     u32 count)
++{
++	u32 zero = 0U;
++	__volatile__ u32 saved_param = param_val;
++	__volatile__ u32 saved_slice = slice;
++
++	while (count-- != 0U)
++		pmu_cal_sequence_pulse_send(0U, phase_cmd, 0U, saved_param,
++					    zero, saved_slice, zero);
++}
++
++/**
++ * pmu_phy_deskew_reset_strobe() - Issue PHY deskew reset strobe across active channels
++ */
++static void pmu_phy_deskew_reset_strobe(void)
++{
++	u32 zero = 0U;
++	u8 ch1_en_mask;
++	u8 ch0_en_mask;
++	u32 mask;
++
++	ch1_en_mask = *(__volatile__ const u8 *)PMU_DMEM_CH1_ACTIVE_FLAG;
++	ch0_en_mask = *(__volatile__ const u8 *)PMU_DMEM_CH0_ANALOG_EN;
++	pmu_cal_strobe_pulse_init();
++	mask = (ch1_en_mask | ch0_en_mask) & 3U;
++	pmu_cal_sequence_pulse_send(0x80U, 0x0bU, 0x20U, 0U,
++				    zero, mask, zero);
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++	pmu_hw_timer_delay(0x14U);
++}
++
++/**
++ * pmu_cal_multi_rank_timing_step() - Step multi-rank timing parameters across 21-entry table
++ * @rank_mode: Active rank mode mask
++ * @steps_table: Pointer to per-step timing table
++ * @eval_error_mask: Non-zero to evaluate lane error mask at completion
++ * @skip_mask_low: Skip bitmask for indices 0..31
++ * @skip_mask_high: Skip bitmask for indices 32..63
++ * @check_settle_flags: Non-zero to check settle flags on step 0
++ */
++noinline void pmu_cal_multi_rank_timing_step(u32 rank_mode, u32 steps_table,
++					     u32 eval_error_mask,
++					     u32 skip_mask_low,
++					     u32 skip_mask_high,
++					     u32 check_settle_flags)
++{
++	u32 zero = 0U;
++	const u8 *tbl = (const u8 *)(uintptr_t)steps_table;
++	u32 rank_bit = 1U << (1U & ~rank_mode);
++	u32 i;
++
++	pmu_cal_strobe_pulse_init();
++
++	for (i = 0U; i < 21U; i++) {
++		u8 cal_idx = pmu_sdata()->cal_seq_map[i];
++		u32 bit = 1U << (cal_idx & 31U);
++		u8 step_val;
++		u16 mult = 0U;
++
++		if ((cal_idx < 32U ? (bit & skip_mask_low) :
++				     (bit & skip_mask_high)) != 0U)
++			continue;
++
++		step_val = tbl[cal_idx];
++
++		if (i == 4U)
++			pmu_cal_sequence_pulse_send(zero, 0x10U, 4U, zero,
++						    zero, rank_mode, zero);
++
++		pmu_cal_sequence_pulse_send(zero, 6U, zero, step_val,
++					    cal_idx, rank_mode, zero);
++		pmu_cal_pad_timing_delay_set(zero, 0x22U, zero);
++
++		if (i == 0U) {
++			if (check_settle_flags != 0U &&
++			    ((tbl[1] & 0x08U) != 0U ||
++			     (tbl[0x14] & 0x0fU) != 0U)) {
++				pmu_cal_slice_step_diff_latch(zero, 1U);
++				pmu_cal_strobe_pulse_init();
++				pmu_cal_dbyte_bcast_pulse_width_clear(tbl);
++				continue;
++			}
++			mult = 200U;
++		} else {
++			if (i == 15U &&
++			    ((dmem_read8(PMU_DMEM_CH0_ANALOG_EN) |
++			      dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG)) &
++			     rank_bit) != 0U) {
++				pmu_cal_sequence_pulse_send(zero, 6U, zero,
++							    step_val | 0x80U,
++								cal_idx,
++								rank_mode,
++								zero);
++				pmu_cal_pad_timing_delay_set(zero, 0x22U, zero);
++			}
++			if ((i | 1U) == 0x11U)
++				mult = 250U;
++		}
++
++		if (mult != 0U) {
++			u8 pll_ratio = dmem_read8(PMU_DMEM_PLL_RATIO);
++			u16 freq;
++			u32 result;
++
++			if (pll_ratio == 0U)
++				pll_ratio = 2U;
++			freq = dmem_read16(PMU_DMEM_DRAM_FREQ_MHZ);
++			result = ((u32)freq * mult) /
++				 ((u32)pll_ratio * 2000U) + 1U;
++			pmu_cal_pad_timing_delay_set(zero, (u16)result, zero);
++		}
++	}
++
++	pmu_cal_pad_timing_delay_set(zero, 0x41U, zero);
++	pmu_cal_slice_step_diff_latch(zero, 1U);
++
++	if (eval_error_mask != 0U)
++		pmu_dbyte_lane_error_mask_calc(zero, rank_mode);
++}
++
++static __always_inline void
++pmu_cal_phase_delay_tracker_slice_update_inline(u32 rank_idx,
++						u32 active_csr_offset,
++						u32 csr_step_off,
++						u32 slice_param_off)
++{
++	u32 rank_shift = (rank_idx & 0xffU) << 12;
++	u32 slice_reg_base = (active_csr_offset | rank_shift) << 1;
++	u32 rank_csr_off = (rank_idx & 0xffU) << 13;
++	__volatile__ u16 *s_base =
++		(__volatile__ u16 *)(PHY_REG_DBYTE_BASE + slice_reg_base);
++	__volatile__ u16 *r_base =
++		(__volatile__ u16 *)(PHY_REG_DBYTE_BASE + rank_csr_off);
++	u16 snap[5];
++	u16 eye_strobe_val;
++	u16 period_meas_val;
++	u32 delay_threshold;
++	u32 phase_idx = 5U;
++	u16 dram_freq;
++	u32 p;
++	__volatile__ u16 *target_csr_p;
++	u16 saved_ctrl;
++	u16 current_csr_val;
++	u32 delay_cnt;
++
++	for (p = 0U; p < 5U; p++)
++		snap[p] = s_base[0xd0U + p];
++
++	eye_strobe_val = r_base[0xacU];
++	r_base[0xacU] = eye_strobe_val | 1U;
++	r_base[0xacU] = eye_strobe_val & ~1U;
++
++	period_meas_val = r_base[0xd5U];
++
++	delay_threshold = ((u32)period_meas_val * 14U) / 100U;
++	dram_freq = *(__volatile__ const u16 *)PMU_DMEM_DRAM_FREQ_MHZ;
++
++	for (p = 0U; p < 5U; p++) {
++		u16 curr = snap[p];
++
++		if (dram_freq < 3200U) {
++			if ((u32)period_meas_val < ((u32)curr * 2U)) {
++				phase_idx = p;
++				break;
++			}
++		} else {
++			u32 idx = (p == 0U) ? 1U : p;
++			s32 diff = (s32)snap[idx] - (s32)snap[idx - 1U] -
++				   (s32)period_meas_val;
++
++			if (((u32)curr * 2U) >= (u32)period_meas_val &&
++			    diff <= (s32)delay_threshold &&
++			    diff >= -(s32)delay_threshold) {
++				phase_idx = p;
++				break;
++			}
++		}
++	}
++	pmu_assert_or_halt(phase_idx != 5U,
++			   (dram_freq < 3200U) ? PMU_ERR_ZQ_CAL_LOW_FREQ :
++						 PMU_ERR_ZQ_CAL_HIGH_FREQ);
++
++	target_csr_p = (__volatile__ u16 *)
++		(PHY_REG_DBYTE_BASE + ((rank_shift | slice_param_off) << 1));
++	s_base[0xadU] = (u8)phase_idx;
++
++	saved_ctrl = *target_csr_p;
++	*target_csr_p = saved_ctrl | (u16)csr_step_off;
++
++	current_csr_val = s_base[0x0fU];
++	s_base[0x0fU] = (current_csr_val & ~3U) | 1U;
++
++	delay_cnt = ((s_base[0x14U] << 1) & 510U) * 160U;
++	pmu_hw_timer_delay((delay_cnt << 2) + 0x28U);
++
++	*target_csr_p = saved_ctrl & ~(u16)csr_step_off;
++	s_base[0x0fU] = current_csr_val & ~1U;
++
++	eye_strobe_val = r_base[0xacU];
++	r_base[0xacU] = eye_strobe_val | 1U;
++	r_base[0xacU] = eye_strobe_val & ~1U;
++
++	s_base[0xafU] = r_base[0xd6U];
++}
++
++/**
++ * pmu_cal_phase_delay_tracker_update() - Backup RFIFO CSRs and update WCK phase delay tracker
++ */
++static void pmu_cal_phase_delay_tracker_update(void)
++{
++	u8 flag = *(__volatile__ const u8 *)PMU_DMEM_CLK_GATE_FLAG;
++	u16 wck_ctrl;
++	u8 freq_mode;
++	u32 csr_offset;
++	u32 wck_mode_param;
++	u32 wck_reg_param;
++	u32 slice_off;
++	u32 bcast_wck_addr;
++	u32 bcast_gate_addr;
++	u32 dbyte_gate_addr;
++	u16 dbyte_gate_val;
++	u32 slice_csr_b;
++	u32 slice_csr_a;
++	u16 master_dly_val;
++	u16 eye_ctrl_val;
++	u16 hi_margin_val;
++	__volatile__ u8 *slice_bounds;
++	u8 rank0_start;
++	u8 rank0_end;
++	u8 rank1_start;
++	u8 rank1_end;
++	u32 pass;
++	u32 rank_idx;
++	u16 dly_cnt_val;
++	u32 delay_count;
++
++	if ((flag & 0x20U) != 0U) {
++		__volatile__ const u16 *src =
++			(__volatile__ const u16 *)PHY_REG_RFIFO_CFG;
++		__volatile__ u16 *dst =
++			(__volatile__ u16 *)PMU_DMEM_RFIFO_BAK;
++		u32 slice_offset = pmu_sdata()->active_csr_offset;
++		__volatile__ const u16 *src_s = (__volatile__ const u16 *)
++			(PHY_REG_ZQ_STAT + (slice_offset << 1));
++
++		*dst++ = *src++;
++		*dst++ = *src++;
++		*dst++ = *src++;
++		*dst++ = src[1];
++		dst[0] = src_s[0];
++		dst[1] = src_s[1];
++		dst[2] = src_s[2];
++	}
++
++	phy_write16(PHY_REG_MASTER_CAL_CTRL, 1U);
++	phy_write16(PHY_REG_AC_PAT_CTRL, 0U);
++	phy_write16(PHY_REG_BIST_PLL_CFG, 0U);
++
++	wck_ctrl = ((flag & 0x80U) != 0U) ? 0U : (flag & 1U);
++	*(__volatile__ u16 *)PHY_REG_RFIFO_SUPPRESS = wck_ctrl;
++	*(__volatile__ u16 *)PHY_REG_CH0_RANK_CFG =
++		*(__volatile__ const u8 *)PMU_DMEM_CH0_ANALOG_EN;
++	*(__volatile__ u16 *)PHY_REG_CH1_RANK_CFG =
++		*(__volatile__ const u8 *)PMU_DMEM_CH1_ACTIVE_FLAG;
++
++	if (*(__volatile__ const u8 *)PMU_DMEM_RX_CLK_EN == 0U) {
++		u32 active_slices;
++
++		pmu_cal_dbyte_delay_backup_all_ch();
++		active_slices = pmu_sdata()->active_slice_cnt;
++		if (active_slices != 0U) {
++			u32 i;
++
++			for (i = 0U; i < active_slices; i++) {
++				__volatile__ u16 *reg = (__volatile__ u16 *)
++					(PHY_REG_DBYTE_WCK_DLY +
++					 i * PHY_DBYTE_SLICE_STRIDE);
++
++				*reg &= 0x0cU;
++			}
++		}
++	}
++
++	pmu_phy_clk_phase_toggle_pulse();
++	pmu_pll_clk_gate_cfg();
++
++	if (*(__volatile__ const u16 *)PMU_DMEM_DRAM_FREQ_MHZ < 1600U)
++		goto out;
++
++	if (pmu_is_lpddr5() != 0U)
++		goto out;
++
++	freq_mode = pmu_sdata()->freq_mode;
++	csr_offset = pmu_sdata()->active_csr_offset;
++
++	if (freq_mode < 2U) {
++		wck_mode_param = 2U;
++		wck_reg_param = csr_offset | 0x14U;
++	} else if (freq_mode < 4U) {
++		wck_mode_param = 2U;
++		wck_reg_param = 0x56U;
++	} else {
++		wck_mode_param = 1U;
++		wck_reg_param = csr_offset | 87U;
++	}
++
++	slice_off = csr_offset << 1;
++	bcast_wck_addr = PHY_REG_DBYTE_BCAST_WCK;
++	*(__volatile__ u16 *)bcast_wck_addr = 0x1000U;
++
++	bcast_gate_addr = PHY_REG_DBYTE_BCAST_XCVR_GATE | slice_off;
++	dbyte_gate_addr = PHY_REG_DBYTE_XCVR_GATE | slice_off;
++	dbyte_gate_val = *(__volatile__ const u16 *)dbyte_gate_addr;
++
++	slice_csr_b = PHY_REG_DBYTE_BASE | (wck_reg_param << 1);
++	*(__volatile__ u16 *)bcast_gate_addr = (dbyte_gate_val & ~7U) | 6U;
++
++	slice_csr_a = PHY_REG_DBYTE_BCAST_BASE | (wck_reg_param << 1);
++	master_dly_val = *(__volatile__ const u16 *)slice_csr_b;
++	master_dly_val &= (u16)~wck_mode_param;
++	*(__volatile__ u16 *)slice_csr_a = master_dly_val;
++
++	eye_ctrl_val = *(__volatile__ const u16 *)PHY_REG_DBYTE_EYE_CTRL;
++	*(__volatile__ u16 *)PHY_REG_DBYTE_BCAST_EYE = eye_ctrl_val & ~1U;
++
++	hi_margin_val = *(__volatile__ const u16 *)dbyte_gate_addr;
++	*(__volatile__ u16 *)bcast_gate_addr = hi_margin_val | 5U;
++	pmu_hw_timer_delay(0x3000U);
++
++	*(__volatile__ u16 *)bcast_gate_addr = (hi_margin_val & ~5U) | 4U;
++
++	slice_bounds = (__volatile__ u8 *)PMU_DMEM_CH_RANGE;
++	rank0_start = slice_bounds[2];
++	rank0_end = slice_bounds[3];
++	rank1_start = slice_bounds[4];
++	rank1_end = slice_bounds[5];
++
++	slice_bounds[0] = rank0_start;
++	slice_bounds[1] = rank0_end;
++
++	for (pass = 0U; pass < 2U; pass++) {
++		u32 r_start = (pass == 0U) ? 0U : (u32)rank1_start;
++		u32 r_end = (pass == 0U) ? (u32)rank0_end : (u32)rank1_end;
++
++		if (pass == 0U && rank0_end == 255U)
++			continue;
++		for (rank_idx = r_start; rank_idx <= r_end; rank_idx++)
++			pmu_cal_phase_delay_tracker_slice_update_inline(rank_idx,
++									csr_offset,
++									wck_mode_param,
++									wck_reg_param);
++	}
++
++	master_dly_val = *(__volatile__ const u16 *)slice_csr_b;
++	*(__volatile__ u16 *)slice_csr_a = master_dly_val | (u16)wck_mode_param;
++
++	dbyte_gate_val = *(__volatile__ const u16 *)dbyte_gate_addr;
++	*(__volatile__ u16 *)bcast_gate_addr = (dbyte_gate_val & ~3U) | 1U;
++
++	dly_cnt_val = *(__volatile__ const u16 *)(PHY_REG_DBYTE_DELAY_CNT |
++						slice_off);
++	delay_count = ((dly_cnt_val << 1) & 510U) * 160U;
++	pmu_hw_timer_delay((delay_count << 2) + 0x28U);
++
++	dbyte_gate_val &= ~1U;
++	master_dly_val &= (u16)~wck_mode_param;
++	*(__volatile__ u16 *)slice_csr_a = master_dly_val;
++	*(__volatile__ u16 *)bcast_gate_addr = dbyte_gate_val;
++
++out:
++	pmu_pll_lock_freq_tier_cfg();
++}
++
++/**
++ * pmu_rank_mask_multiparam_dispatch() - Update shadow fields and dispatch multi-rank timing step
++ * @channel: Target channel index (0 or 1)
++ * @rank: Target rank index (0 or 1)
++ * @shadow_update: Non-zero to save and mask shadow fields, 0 to restore
++ */
++void pmu_rank_mask_multiparam_dispatch(u32 channel, u32 rank, u32 shadow_update)
++{
++	u8 *base = (u8 *)PMU_DMEM_CAL_STRUCT_ADDR;
++
++	if (shadow_update != 0U) {
++		pmu_cal_eye_table_save(base, 0x12U);
++		pmu_cal_lane_mask_or_all((u32)(uintptr_t)base, 0x12U, 0x80U);
++	} else {
++		pmu_cal_eye_table_restore(base, 0x12U);
++	}
++
++	pmu_cal_multi_rank_timing_step((u8)(5U << channel),
++				       (u32)(uintptr_t)base +
++					   rank * (2U * PMU_SLICE_DESC_SIZE) +
++					   channel * PMU_SLICE_DESC_SIZE,
++					   0U, 0xfffbffffUL, 0xffffffffUL, 0U);
++	pmu_delay_us(20000U, 0U);
++}
++
++/**
++ * pmu_train_run_dev_init() - Execute device initialization and LPCA pre-init stage
++ * @dmem0: Base pointer to PMU DMEM byte array
++ * @dmem_words: Base pointer to PMU DMEM halfword array
++ * @seq_ctrl: Active training sequence control bitmask
++ * @clk_gate_flag: Clock gating configuration byte from DMEM
++ */
++static void pmu_train_run_dev_init(__volatile__ u8 *dmem0,
++				   __volatile__ u16 *dmem_words,
++				   u16 seq_ctrl, u8 clk_gate_flag)
++{
++	u32 clk_sync_flag = (clk_gate_flag >> 7) & 1U;
++	u32 clamp;
++	u32 clamp_limit;
++
++	pmu_phy_pll_lock_init();
++	if (!(dmem0[PMU_DMEM_CAL_DISABLE] | clk_sync_flag))
++		phy_write16(PHY_REG_PHY_STATUS, 2U);
++
++	pmu_cal_zq_pad_init();
++	pmu_phy_pll_clock_divider_align();
++	pmu_cal_phase_delay_tracker_update();
++	pmu_cal_strobe_pulse_init();
++	pmu_cal_pad_timing_delay_set(0U, 4U, 0U);
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++	pmu_phy_dbyte_broadcast_enable();
++	pmu_cal_lane_window_margin_eval(clk_sync_flag);
++	dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 1U;
++	pmu_cal_rx_dqs_delay_center();
++	if (clk_sync_flag == 0U)
++		pmu_cal_dbyte_impedance_fine_tune();
++
++	if (seq_ctrl & PMU_SEQ_LPCA_INIT) {
++		pmu_cal_rx_en_pre_init();
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x1000U;
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x9000U;
++		pmu_post_cmd_conditional_dispatch(0x0dU);
++	}
++	if (clk_sync_flag == 0U)
++		pmu_multiparam_cal_dispatch();
++
++	pmu_cal_strobe_pulse_init();
++	clamp = pmu_cal_delay_line_accum_dispatch(0x3a98U, 0U);
++	clamp_limit = ((u8)clamp > 8U) ? (u8)clamp : 8U;
++	pmu_cal_sequence_pulse_send(0U, 7U, clamp_limit, 0U, 0U, 0U, 0U);
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++	pmu_post_cmd_conditional_dispatch(0U);
++	pmu_sdata()->cal_active_flag = 0U;
++	dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x8001U;
++}
++
++/**
++ * pmu_train_run_lane_win_sweep() - Execute lane window sweep and LCDL trace dump
++ * @dmem0: Base pointer to PMU DMEM byte array
++ * @dmem_words: Base pointer to PMU DMEM halfword array
++ */
++static void pmu_train_run_lane_win_sweep(__volatile__ u8 *dmem0,
++					 __volatile__ u16 *dmem_words)
++{
++	u8 clk_gate;
++	u8 lane_sweep_ctrl;
++	u32 active_cnt = 0U;
++	u32 wide_range;
++
++	clk_gate = dmem0[PMU_DMEM_CLK_GATE_FLAG & 0xffffU];
++	lane_sweep_ctrl = dmem0[PMU_DMEM_LANE_SWEEP_CTRL];
++	if (lane_sweep_ctrl >> 6)
++		active_cnt = (1U << (clk_gate & 3U)) - 1U;
++
++	wide_range = (lane_sweep_ctrl >> 6) ? 1U : 0U;
++	dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 1024U;
++	pmu_cal_lane_window_sweep_coordinator(active_cnt, wide_range);
++	dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x8400U;
++	pmu_post_cmd_conditional_dispatch(0x0eU);
++}
++
++/**
++ * pmu_train_run_bist_and_dqs_deskew() - Run BIST search window and DQS deskew sweeps
++ * @dmem0: Base pointer to PMU DMEM byte array
++ * @seq_ctrl: Active training sequence control bitmask
++ */
++static void pmu_train_run_bist_and_dqs_deskew(__volatile__ u8 *dmem0,
++					      u16 seq_ctrl)
++{
++	if (seq_ctrl & PMU_SEQ_BIST_SEARCH_WIN) {
++		u32 train_step_lim =
++			(pmu_dmem_training_flags_eval() == 0U) ? 0xffU : 511U;
++		u32 train_lane_mask =
++			(dmem0[PMU_DMEM_CLK_GATE_FLAG & 0xffffU] & 4U) ? 0U : 0x0fU;
++		u16 saved_cal_cfg = pmu_sdata()->cal_save_cfg;
++
++		if (saved_cal_cfg & (1U << 5)) {
++			pmu_cal_multi_lane_deskew_sweep(2U, train_lane_mask,
++							train_step_lim);
++			if (dmem0[PMU_DMEM_TRAIN_PARAM_CTRL] & (1U << 4))
++				pmu_cal_multi_lane_deskew_sweep(3U,
++								train_lane_mask,
++								train_step_lim);
++		}
++	}
++
++	if (seq_ctrl & PMU_SEQ_STAGE_DQS) {
++		u32 train_loop_lim;
++		u32 train_step_mask;
++		u16 saved_cal_cfg;
++
++		pmu_cal_zq_pad_calibration(0U);
++		train_loop_lim =
++			(pmu_dmem_training_flags_eval() == 0U) ? 0xffU : 511U;
++		train_step_mask =
++			(dmem0[PMU_DMEM_CLK_GATE_FLAG & 0xffffU] & 4U) ? 0U : 0x0fU;
++		saved_cal_cfg = pmu_sdata()->cal_save_cfg;
++		if (saved_cal_cfg & (1U << 6)) {
++			pmu_cal_multi_lane_deskew_sweep(1U, train_step_mask,
++							train_loop_lim);
++			pmu_cal_multi_lane_deskew_sweep(0U, train_step_mask,
++							train_loop_lim);
++		}
++	}
++}
++
++/**
++ * pmu_sdata_init() - Initialize PMU .sdata scalars and stage sequence map in DCCM
++ */
++static void pmu_sdata_init(void)
++{
++	dmem_write8(PMU_DMEM_METRIC_TABLE_ENTRIES, 5U);
++	dmem_write8(PMU_DMEM_2D_STEP_PARAM, 4U);
++	dmem_write8(PMU_DMEM_CBT_STATE, 4U);
++	dmem_write8(PMU_DMEM_CBT_CONFIG, 4U);
++
++	dmem_write32(PMU_DMEM_CAL_CMD_TABLE, 0x180f0e0cUL);
++	dmem_write8(PMU_DMEM_CAL_CMD_TABLE + 4U, 0x1eU);
++
++	dmem_write32(PMU_DMEM_CAL_SEQ_MAP + 0x00U, 0x02011210UL);
++	dmem_write32(PMU_DMEM_CAL_SEQ_MAP + 0x04U, 0x1c0a1403UL);
++	dmem_write32(PMU_DMEM_CAL_SEQ_MAP + 0x08U, 0x0b112e29UL);
++	dmem_write32(PMU_DMEM_CAL_SEQ_MAP + 0x0cU, 0x0c19160dUL);
++	dmem_write32(PMU_DMEM_CAL_SEQ_MAP + 0x10U, 0x1e180f0eUL);
++	dmem_write8(PMU_DMEM_CAL_SEQ_MAP + 0x14U, 0x13U);
++}
++
++/**
++ * pmu_train_dispatcher() - Dispatch active training stages per sequence_ctrl
++ */
++static void pmu_train_dispatcher(void)
++{
++	__volatile__ u8 *dmem0 = (__volatile__ u8 *)PMU_DMEM_BASE;
++	__volatile__ u16 *dmem_words;
++	__volatile__ u16 *pub_ctl = (__volatile__ u16 *)PHY_REG_PUB_CTL;
++	u32 scratch_csr;
++	u8 pstate_cfg;
++	u32 ch_offset = 0U;
++	u16 seq_ctrl;
++	u32 ch_bcast_csr;
++	u16 master_phy_status;
++	u8 clk_gate_flag;
++	u32 pll_ratio;
++	u32 denom;
++	u32 window;
++	u8 train_feature_mask;
++	u32 flag_profile3 = 0U;
++
++	__asm__ __volatile__("flag %0" : : "r"(0x6000));
++	dmem_words = (__volatile__ u16 *)dmem0;
++	pmu_sdata_init();
++
++	phy_write16(PHY_REG_MASTER_INIT_CTRL, 1U);
++
++	if ((dmem0[PMU_DMEM_CLK_GATE_FLAG & 0xffffU] & 1U) != 0U) {
++		phy_write16(PHY_REG_PLL_STATUS, 0U);
++		phy_write16(PHY_REG_DBYTE_BCAST_PWR_GATE, 0U);
++		phy_write16(PHY_REG_MASTER_PWR_GATE, 0U);
++		phy_write16(PHY_REG_MASTER_COARSE_CFG, 0U);
++		phy_write16(PHY_REG_MASTER_PWR_GATE, 3U);
++	}
++
++	pmu_phy_clk_gate_sync_pulse();
++	pmu_cbt_step_stat_set();
++
++	pmu_sdata()->fw_version_id = PMU_FW_VERSION_ID;
++	pmu_cmd_code_map_log(*pub_ctl, 0U);
++
++	scratch_csr = PHY_REG_CSR_SCRATCH_BASE +
++		      ((pmu_sdata()->freq_mode != 0U) ? 10U : 0U);
++	phy_write16(scratch_csr, PHY_CSR_SCRATCH_MAGIC_LO);
++	phy_write16(scratch_csr + 2U, PHY_CSR_SCRATCH_MAGIC_HI);
++	if (phy_read16(scratch_csr) != PHY_CSR_SCRATCH_MAGIC_LO ||
++	    phy_read16(scratch_csr + 2U) != PHY_CSR_SCRATCH_MAGIC_HI)
++		pmu_assert_or_halt(0U, PMU_ERR_CSR_BUS_ACCESS_FAULT);
++
++	pstate_cfg = dmem_read8(PMU_DMEM_PSTATE_FLAGS);
++	if (!(pstate_cfg & 0x80U))
++		ch_offset = ((u32)pstate_cfg << 20) & 0x100000UL;
++	pmu_sdata()->active_csr_offset = ch_offset;
++
++	seq_ctrl = dmem_words[PMU_DMEM_SEQUENCE_CTRL >> 1];
++	ch_bcast_csr = PHY_REG_DBYTE_BCAST_MODE | (ch_offset << 1);
++	master_phy_status = phy_read16((PHY_REG_MASTER_BASE | 0x0012UL) |
++				       (ch_offset << 1));
++	clk_gate_flag = dmem0[PMU_DMEM_CLK_GATE_FLAG & 0xffffU];
++
++	pll_ratio = dmem_read8(PMU_DMEM_PLL_RATIO);
++	if (pll_ratio == 0U)
++		pll_ratio = 2U;
++	denom = pll_ratio * 220U;
++	window = (dmem_words[PMU_DMEM_DRAM_FREQ_OFF >> 1] + denom - 1U) / denom;
++
++	dmem0[PMU_DMEM_AC_STEP_FLAG] = 1U;
++	dmem0[PMU_DMEM_SEARCH_WINDOW_SCALE] = 4U;
++	dmem0[PMU_DMEM_SEARCH_WINDOW_STEPS] = (u8)window;
++
++	pmu_cal_search_win_init((u32)(uintptr_t)(dmem0 + PMU_DMEM_SEARCH_WIN_COARSE));
++	pmu_cal_search_win_init((u32)(uintptr_t)(dmem0 + PMU_DMEM_SEARCH_WIN_FINE));
++
++	if (seq_ctrl & PMU_SEQ_DEV_INIT)
++		pmu_train_run_dev_init(dmem0, dmem_words, seq_ctrl,
++				       clk_gate_flag);
++
++	pmu_cal_pad_impedance_lock();
++
++	if (seq_ctrl & PMU_SEQ_STAGE_VREF)
++		pmu_cal_ca_vref_step(1U);
++	if (seq_ctrl & PMU_SEQ_STAGE_DCD)
++		pmu_cal_ca_train_step();
++
++	train_feature_mask = (u8)dmem_words[PMU_DMEM_TRAIN_FEATURE_MASK >> 1];
++	if (pmu_phy_query_operating_mode() == 3U && (seq_ctrl & PMU_SEQ_ZQ_CAL) &&
++	    !(train_feature_mask & 2U)) {
++		phy_write16(ch_bcast_csr, 0U);
++		flag_profile3 = 1U;
++	}
++
++	if (seq_ctrl & PMU_SEQ_STAGE_DQS)
++		pmu_cal_zq_pad_calibration(1U);
++
++	if (seq_ctrl & PMU_SEQ_SEARCH_WIN) {
++		pmu_cal_search_win_init((u32)(uintptr_t)(dmem0 + PMU_DMEM_SEARCH_WIN_FINE));
++		pmu_sdata()->cal_active_flag = 1U;
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x0040U;
++		pmu_cal_vref_dac_step_adjust(0x13U);
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x8040U;
++		pmu_post_cmd_conditional_dispatch(6U);
++		pmu_sdata()->cal_active_flag = 0U;
++	}
++
++	train_feature_mask = (u8)dmem_words[PMU_DMEM_TRAIN_FEATURE_MASK >> 1];
++	if (!(train_feature_mask & 1U) && (seq_ctrl & PMU_SEQ_SEARCH_WIN)) {
++		if (!(train_feature_mask & 8U) && (seq_ctrl & PMU_SEQ_STAGE_VREF))
++			pmu_cal_ca_vref_step(1U);
++		if ((seq_ctrl & PMU_SEQ_STAGE_DCD) && !(train_feature_mask & 0x10U))
++			pmu_cal_ca_train_step();
++		if ((seq_ctrl & PMU_SEQ_STAGE_DQS) && !(train_feature_mask & 0x20U))
++			pmu_cal_zq_pad_calibration(1U);
++	}
++
++	if (seq_ctrl & PMU_SEQ_ZQ_CAL) {
++		if (dmem_read8(PMU_DMEM_MR20_ADDR) & 3U) {
++			dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x0080U;
++			pmu_cal_vref_dac_step_adjust(0x11U);
++			dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x8080U;
++			pmu_post_cmd_conditional_dispatch(10U);
++		}
++
++		if (!(seq_ctrl & PMU_SEQ_DESKEW_SWEEP))
++			pmu_sdata()->iter_count = 0U;
++	}
++
++	train_feature_mask = (u8)dmem_words[PMU_DMEM_TRAIN_FEATURE_MASK >> 1];
++	if (!(train_feature_mask & 2U) && (seq_ctrl & PMU_SEQ_ZQ_CAL)) {
++		if (flag_profile3)
++			phy_write16(ch_bcast_csr, 4U);
++		if (seq_ctrl & PMU_SEQ_STAGE_DQS)
++			pmu_cal_zq_pad_calibration(1U);
++	}
++
++	if (seq_ctrl & PMU_SEQ_LANE_WIN_SWEEP)
++		pmu_train_run_lane_win_sweep(dmem0, dmem_words);
++
++	if (seq_ctrl != PMU_SEQ_DEV_INIT)
++		pmu_cal_bist_search_win_setup(!(seq_ctrl & PMU_SEQ_BIST_SEARCH_WIN));
++
++	if (seq_ctrl & PMU_SEQ_DESKEW_SWEEP) {
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 256U;
++		pmu_cal_vref_dac_step_adjust(0x12U);
++		dmem_words[PMU_DMEM_TRAIN_MODE >> 1] = 0x8100U;
++		pmu_post_cmd_conditional_dispatch(0x0bU);
++		pmu_sdata()->iter_count = 0U;
++
++		if (!(dmem_words[PMU_DMEM_TRAIN_FEATURE_MASK >> 1] & 4U) &&
++		    seq_ctrl != PMU_SEQ_DEV_INIT)
++			pmu_cal_bist_search_win_setup(!(seq_ctrl & PMU_SEQ_BIST_SEARCH_WIN));
++	}
++
++	if (seq_ctrl == PMU_SEQ_DEV_INIT &&
++	    dmem0[PMU_DMEM_CAL_DISABLE] == 0U)
++		pmu_cal_vref_dac_step_adjust(0x0fU);
++
++	pmu_train_run_bist_and_dqs_deskew(dmem0, seq_ctrl);
++
++	if (seq_ctrl & PMU_SEQ_MARGIN_STEP)
++		pmu_cal_timing_margin_eval();
++
++	pmu_cal_post_deskew_finalize();
++
++	if (seq_ctrl != PMU_SEQ_DEV_INIT) {
++		u8 pstate_val = dmem_read8(PMU_DMEM_PSTATE_FLAGS);
++
++		if (pstate_val & 0x80U)
++			pmu_cal_phase_detector_edge_align();
++		else if ((pstate_val & 0x30U) == 0x20U)
++			pmu_cal_dbyte_deskew_fine_tune(0U);
++		else if ((pstate_val & 0x30U) == 0x10U)
++			pmu_cal_dbyte_deskew_fine_tune(1U);
++	}
++
++	pmu_phy_dbyte_cfg_unpack();
++	phy_write16((PHY_REG_PUB_SEC_BASE | 0x0012UL) | (ch_offset << 1),
++		    master_phy_status);
++	pmu_mailbox_post_cmd_dispatch(PMU_STATUS_SUCCESS);
++	__asm__ __volatile__("mov_s r0, 0\n\tsr r0, [0x21]\n\tbrk_s\n1: b_s 1b\n");
++	__builtin_unreachable();
++}
++
++/**
++ * pmu_cal_multi_rank_step_commit() - Commit multi-rank calibration steps with AC profile setup
++ * @rank_mode: Active rank selector bitmask
++ * @steps_table: Base address of per-step calibration table
++ * @eval_error_mask: Non-zero to evaluate DBYTE lane error mask at completion
++ * @skip_mask_low: Skip bitmask for step indices 0..31
++ * @skip_mask_high: Skip bitmask for step indices 32..63
++ * @pulse_coarse_pre: Non-zero to send coarse pre-pulse before each step
++ * @check_settle_flags: Non-zero to check settle flags on step 0
++ */
++noinline void pmu_cal_multi_rank_step_commit(u32 rank_mode, u32 steps_table,
++					     u32 eval_error_mask,
++					     u32 skip_mask_low,
++					     u32 skip_mask_high,
++					     u32 pulse_coarse_pre,
++					     u32 check_settle_flags)
++{
++	__volatile__ const u8 *dmem = (__volatile__ const u8 *)PMU_DMEM_BASE;
++	u32 rank_sel = rank_mode;
++	u32 rank_bit = 1U << (1U & ~rank_sel);
++	u32 i;
++
++	pmu_ac_lane_profile_setup();
++	pmu_cal_strobe_pulse_init();
++	pmu_cal_pad_timing_delay_set(0U, 5U, 1U);
++
++	for (i = 0U; i < 21U; i++) {
++		u8 cal_idx = pmu_sdata()->cal_seq_map[i];
++		u32 bit = 1U << (cal_idx & 31U);
++		u32 skip = (cal_idx < 32U) ? skip_mask_low : skip_mask_high;
++		u8 step_val;
++
++		if ((bit & skip) != 0U)
++			continue;
++
++		step_val = ((const u8 *)(uintptr_t)steps_table)[cal_idx];
++
++		if (pulse_coarse_pre != 0U)
++			pmu_cal_pad_timing_delay_set(0U, 0x1eU, 1U);
++
++		if (i == 4U) {
++			pmu_cal_margin_dir_get();
++			pmu_cal_sequence_pulse_send(0U, 0x2cU, 0U, 0U, 0U,
++						    rank_sel, 0U);
++			pmu_cal_sequence_pulse_send(0U, 0x2dU, 0U, 0U, 0U,
++						    rank_sel, 0U);
++			pmu_cal_margin_dir_get();
++		}
++
++		pmu_dbyte_cal_step_latch(cal_idx, step_val, rank_sel);
++
++		if (i == 0U) {
++			if (check_settle_flags != 0U) {
++				const u8 *st = (const u8 *)(uintptr_t)steps_table;
++				u8 init_done_flag = st[1];
++				u8 post_cal_flag = st[0x14];
++
++				if ((init_done_flag & 0x08U) != 0U ||
++				    (post_cal_flag & 0x0fU) != 0U) {
++					pmu_cbt_3phase_pulse_seq();
++					pmu_cal_slice_step_diff_latch(0U, 1U);
++					pmu_cal_strobe_pulse_init();
++					pmu_cal_pad_timing_delay_set(0U, 5U, 1U);
++					pmu_cal_dbyte_bcast_pulse_width_clear(st);
++				}
++			}
++			pmu_cal_pad_timing_delay_set(0U, 0x18U, 1U);
++		} else if (i == 15U &&
++			   (dmem[PMU_DMEM_CH_RANGE & 0xffffU] & rank_bit) != 0U) {
++			pmu_cal_margin_dir_get();
++			pmu_dbyte_cal_step_latch(cal_idx, step_val | 0x80U,
++						 rank_sel);
++		}
++
++		pmu_cal_margin_dir_get();
++	}
++
++	pmu_cbt_3phase_pulse_seq();
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++
++	if (eval_error_mask != 0U)
++		pmu_dbyte_lane_error_mask_calc(1U, rank_sel);
++
++	pmu_phy_profile_param_program();
++}
++
++static void pmu_cal_multi_rank_step_dispatch(u32 rank_mode, u32 steps_table,
++					     u32 eval_error_mask,
++					     u32 skip_mask_low,
++					     u32 skip_mask_high,
++					     u32 check_settle_flags)
++{
++	if (dmem_read8(PMU_DMEM_AC_CAL_ACTIVE) != 0U &&
++	    (dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & (1U << 3)) == 0U)
++		pmu_cal_multi_rank_step_commit(rank_mode, steps_table,
++					       eval_error_mask, skip_mask_low,
++					       skip_mask_high, 0U,
++					       check_settle_flags);
++	else
++		pmu_cal_multi_rank_timing_step(rank_mode, steps_table,
++					       eval_error_mask, skip_mask_low,
++					       skip_mask_high,
++					       check_settle_flags);
++}
++
++/**
++ * pmu_multirank_slice_cal_dispatch() - Dispatch calibration steps across enabled channels and ranks
++ * @table_ptr: Base pointer to 4-slice calibration table
++ * @eval_error_mask: Non-zero to evaluate lane error masks
++ * @skip_mask_low: Skip bitmask for step indices 0..31
++ * @skip_mask_high: Skip bitmask for step indices 32..63
++ * @ch_enable_mask: Active rank bitmask
++ * @check_settle_flags: Non-zero to check settle flags on step 0
++ */
++void pmu_multirank_slice_cal_dispatch(void *table_ptr, u32 eval_error_mask,
++				      u32 skip_mask_low, s32 skip_mask_high,
++				      u32 ch_enable_mask,
++				      u32 check_settle_flags)
++{
++	u32 rank;
++	u32 freq_pt;
++
++	for (rank = 0U; rank < 2U; rank++) {
++		u32 bit = 1U << rank;
++		u32 rank_mask = 5U << rank;
++
++		for (freq_pt = 0U; freq_pt < 2U; freq_pt++) {
++			u32 mask = (freq_pt == 0U) ?
++				   dmem_read8(PMU_DMEM_CH0_ANALOG_EN) :
++				   dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG);
++
++			if (((ch_enable_mask & bit) & mask) != 0U) {
++				u32 addr = (u32)(uintptr_t)table_ptr +
++					   freq_pt * (2U * PMU_SLICE_DESC_SIZE) +
++					   rank * PMU_SLICE_DESC_SIZE;
++
++				pmu_phy_mode_cfg_dispatch(1U << freq_pt);
++				pmu_cal_multi_rank_step_dispatch((u8)rank_mask,
++								 addr,
++								 eval_error_mask,
++								 skip_mask_low,
++								 (u32)skip_mask_high,
++								 check_settle_flags);
++			}
++		}
++	}
++
++	pmu_phy_mode_cfg_dispatch(3U);
++}
++
++/**
++ * pmu_cal_multi_param_step_commit() - Commit multi-parameter step for active channel and rank
++ * @param_table: Base address of per-step calibration table
++ * @step_val: Non-zero to evaluate lane error mask
++ * @eval_mask: Skip bitmask for step indices 0..31
++ * @filter_mask: Skip bitmask for step indices 32..63
++ * @slice_flags: Non-zero to check settle flags on step 0
++ */
++static void pmu_cal_multi_param_step_commit(u32 param_table, u32 step_val,
++					    u32 eval_mask, u32 filter_mask,
++					    u32 slice_flags)
++{
++	pmu_phy_mode_cfg_dispatch(3U);
++	pmu_cal_multi_rank_step_dispatch(0x0fU, param_table, step_val,
++					 eval_mask, filter_mask, slice_flags);
++}
++
++/**
++ * pmu_cal_post_deskew_finalize() - Finalize Stage 39 calibration results and lane deskew
++ */
++static void pmu_cal_post_deskew_finalize(void)
++{
++	u8 *p_buf;
++	u8 cal_buf[PMU_SLICE_DESC_TOTAL_BYTES];
++	const u8 *cs;
++	u8 num_entries;
++	const u8 *cmd_table;
++	const u8 *dly;
++	u32 i;
++	u32 k;
++	u8 dram_type;
++	__volatile__ u16 *dq_dly;
++
++	p_buf = cal_buf;
++	pmu_cal_timing_table_matrix_init(p_buf);
++
++	cs = (const u8 *)PMU_DMEM_CAL_STRUCT_ADDR;
++	if (((cs[3] | cs[0x16]) & 0x40U) != ((p_buf[3] | p_buf[0x16]) & 0x40U))
++		pmu_phy_reg_offset_diff_adjust(0U);
++
++	pmu_cal_lane_mask_and_all((u32)(uintptr_t)p_buf, 0x13U, 0xf3U);
++	pmu_cal_lane_mask_or_all((u32)(uintptr_t)p_buf, 0x10U, 0x45U);
++
++	num_entries = dmem_read8(PMU_DMEM_METRIC_TABLE_ENTRIES);
++	cmd_table = (const u8 *)pmu_sdata()->cal_cmd_tbl;
++	dly = (const u8 *)PMU_DMEM_DESKEW_STAT_TBL;
++
++	for (i = 0U; i < num_entries; i++) {
++		u8 idx = cmd_table[i];
++
++		p_buf[idx] = *dly++;
++		p_buf[idx + PMU_SLICE_DESC_SIZE] = *dly++;
++		p_buf[idx + (2U * PMU_SLICE_DESC_SIZE)] = *dly++;
++		p_buf[idx + (3U * PMU_SLICE_DESC_SIZE)] = *dly++;
++	}
++
++	pmu_multirank_slice_cal_dispatch(p_buf, 1U, 0x800U, 0, 0xffU, 0U);
++
++	pmu_cal_lane_mask_and_all((u32)(uintptr_t)p_buf, 0x10U, 0xbcU);
++	if (!(p_buf[0x1c] & 0x20U))
++		pmu_cal_lane_mask_or_all((u32)(uintptr_t)p_buf, 0x1cU, 2U);
++
++	pmu_multirank_slice_cal_dispatch(p_buf, 1U, 0xfffeffffUL, -1,
++					 0xffU, 0U);
++
++	pmu_phy_deskew_reset_strobe();
++	pmu_cal_strobe_pulse_init();
++
++	if (!(p_buf[0x1cU] & 0x20U))
++		pmu_cal_sequence_pulse_send(0U, 6U, 0x22U,
++					    p_buf[0x1cU] | 2U,
++					    28U, 15U, 0U);
++
++	for (k = 0U; k < 2U; k++)
++		pmu_cal_sequence_pulse_send(0U, k ? 7U : 0x28U,
++					    k ? 0x1eU : 2U, 0U, 0U,
++					    k ? 0U : 3U, 0U);
++	pmu_cal_slice_step_diff_latch(0U, 1U);
++
++	if (dmem_read8(PMU_DMEM_TRAIN_PARAM_CTRL) & 0x10U)
++		phy_write16(PHY_REG_DBYTE_BCAST_PULSE |
++			    (pmu_sdata()->active_csr_offset << 1), 1U);
++
++	pmu_phy_pll_lock_init();
++	phy_write16((PHY_REG_MASTER_BASE | 0x00dcUL), 0U);
++
++	dram_type = dmem_read8(PMU_DMEM_CAL_DISABLE);
++	if (dram_type == 0U) {
++		u8 ch_idx;
++
++		for (ch_idx = 0U; ch_idx < 2U; ch_idx++) {
++			bool active = (ch_idx != 0U) ?
++				(dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG) != 0U) :
++				(dmem_read8(PMU_DMEM_CH0_ANALOG_EN) != 0U);
++
++			if (active) {
++				pmu_phy_mode_cfg_dispatch(ch_idx + 1U);
++				pmu_cal_lane_deskew_sweep_exec(ch_idx);
++			}
++		}
++	}
++
++	pmu_phy_mode_cfg_dispatch(3U);
++	dmem_write8(PMU_DMEM_CAL_BYTE, 0U);
++
++	if (dram_type == 0U)
++		pmu_phy_cal_strobe_latch_setup();
++
++	dq_dly = (__volatile__ u16 *)PHY_REG_DBYTE_BCAST_DQ_DLY2;
++	dq_dly[0] = 0U;
++	dq_dly[1] = 0U;
++
++	if (dmem_read8(PMU_DMEM_CAL_DISABLE) == 0U &&
++	    (dmem_read16(PMU_DMEM_SEQ_CTRL) & 0x0400U) != 0U)
++		pmu_cal_vref_search_center_update();
++
++	pmu_cal_state_restore_offset_prog();
++}
++
++/**
++ * pmu_cal_vref_dac_step_adjust() - Dispatch per-stage Vref DAC and delay step adjustments
++ * @stage_step: Stage step selector (0..19)
++ */
++void pmu_cal_vref_dac_step_adjust(u32 stage_step)
++{
++	u32 vref_dac_mode = ((stage_step | 2U) != 6U) ? 1U : 0U;
++	u32 freq_pt = 0x0fU;
++	u8 type_flags_lo;
++	u8 ch_mask;
++	u32 channel;
++
++	if (dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & (1U << 2)) {
++		u32 mode = pmu_phy_query_operating_mode();
++
++		if ((stage_step & ~1U) == 4U && mode == 3U)
++			freq_pt = 5U;
++		else
++			freq_pt = 0U;
++	}
++
++	type_flags_lo = dmem_read8(PMU_DMEM_DRAM_TYPE_FLAGS) & 7U;
++	if (type_flags_lo != 0U && stage_step < 0x13U &&
++	    (0x601f0UL & (1UL << stage_step)))
++		freq_pt = (1U << type_flags_lo) - 1U;
++
++	ch_mask = dmem_read8(PMU_DMEM_CH0_RANK_EN) |
++		  dmem_read8(PMU_DMEM_CH1_RANK_EN);
++
++	for (channel = 0U; channel < 2U; channel++) {
++		u32 rank;
++
++		if (!(ch_mask & (1U << channel)))
++			continue;
++
++		dmem_write8(PMU_DMEM_CAL_BYTE, (u8)channel);
++
++		for (rank = 0U; rank < 2U; rank++) {
++			u32 rank_vref_status = 0U;
++			u8 vref_eval_buf[80];
++
++			if (stage_step < 0x13U &&
++			    (0x701f8UL & (1UL << stage_step)))
++				rank_vref_status =
++					pmu_dmem_training_flags_eval();
++
++			if (!pmu_channel_rank_avail_check(rank, channel))
++				continue;
++
++			if ((u32)(stage_step - 4U) < 5U) {
++				if (channel != 0U || rank != 0U)
++					continue;
++			}
++
++			pmu_phy_cal_trig_pulse();
++			memset(vref_eval_buf, 0, sizeof(vref_eval_buf));
++
++			switch (stage_step) {
++			case 0U:
++				pmu_cal_timing_margin_envelope_scan(channel,
++								    rank,
++								    vref_eval_buf);
++				pmu_cal_search_win_max_calc(channel, rank, 1U);
++				break;
++			case 1U:
++				pmu_cal_rank_deskew_matrix_commit(channel,
++								  rank,
++								  vref_eval_buf);
++				break;
++			case 4U:
++			case 5U:
++			case 6U:
++			case 7U: {
++				u32 commit_param =
++					(rank_vref_status == 0U) ? 0xffU : 511U;
++				u32 mode_cfg = 0U;
++
++				if ((stage_step & ~1U) == 6U) {
++					if (dmem_read8(PMU_DMEM_BIST_PATTERN_LO) != 0U ||
++					    dmem_read8(PMU_DMEM_BIST_PATTERN_HI) != 0U ||
++					    dmem_read8(PMU_DMEM_DESKEW_OFFSET_OVERRIDE) != 0U)
++						mode_cfg = 7U;
++					else
++						mode_cfg = 4U;
++				}
++				pmu_cal_rank_param_commit(freq_pt, mode_cfg,
++							  commit_param,
++							  vref_dac_mode);
++				break;
++			}
++			case 8U: {
++				u8 mr3_flags = dmem_read8(PMU_DMEM_VREF_FLAG_SIGNED);
++				u8 mr13_cfg = dmem_read8(PMU_DMEM_VREF_DAC_CTRL);
++				u8 mr22_cfg = dmem_read8(PMU_DMEM_TRAIN_PARAM_CTRL);
++				u32 cond = ((mr3_flags >> 6) & 1U) |
++					   ((mr3_flags >> 7) & 1U) |
++					   ((mr22_cfg >> 6) & 1U) |
++					   (!(mr13_cfg & 0x20U) ? 1U : 0U);
++				u32 step_limit = (cond == 0U) ? 0xffU : 511U;
++				u32 commit_param =
++					((mr22_cfg & 0x10U) << 5) | step_limit;
++
++				pmu_cal_rank_param_commit(freq_pt, 0U, commit_param,
++							  2U);
++				break;
++			}
++			case 15U: {
++				u16 vref_steps_buf[4];
++
++				pmu_cal_slice_step_diff_commit(channel,
++							       vref_steps_buf,
++							       1U);
++				break;
++			}
++			case 16U:
++				pmu_cal_slice_deskew_result_commit(channel,
++								   vref_eval_buf,
++								   rank_vref_status);
++				pmu_cal_search_win_max_calc(channel, rank, 0U);
++				break;
++			case 17U:
++				pmu_cal_rank_rx_en_delay_commit(channel,
++								(u16)freq_pt,
++								rank_vref_status,
++								0x11U);
++				break;
++			case 18U:
++				pmu_cal_rank_rx_en_delay_commit(channel,
++								(u16)freq_pt,
++								rank_vref_status,
++								0x12U);
++				break;
++			case 19U:
++				pmu_cal_wck_ck_align_pulse_send(channel, rank);
++				break;
++			default:
++				break;
++			}
++		}
++
++		if ((u32)(stage_step - 0x11U) < 2U)
++			dmem_write16(PMU_DMEM_ITER_COUNT,
++				     dmem_read16(PMU_DMEM_ITER_COUNT) + 1U);
++
++		pmu_phy_mode_cfg_dispatch(3U);
++	}
++
++	if (dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & (1U << 6))
++		pmu_slice_deskew_pulse_seq(stage_step);
++
++	if ((u32)(stage_step - 0x11U) < 2U) {
++		if (dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & (1U << 6))
++			pmu_slice_metric_scan_and_program();
++	}
++
++	dmem_write8(PMU_DMEM_TRAIN_MODE_HI, 0U);
++}
++
++/**
++ * pmu_multiparam_cal_dispatch() - Dispatch multi-parameter calibration structure updates
++ */
++static void pmu_multiparam_cal_dispatch(void)
++{
++	uintptr_t cal_addr =
++		(PMU_DMEM_BASE | PMU_DMEM_CAL_STRUCT_BASE);
++	const u8 *param =
++		(const u8 *)(PMU_DMEM_BASE | PMU_DMEM_SLICE_PROFILE_TABLE);
++	u8 *cal = (u8 *)cal_addr;
++
++	pmu_cal_lane_mask_or_all(cal_addr, 1U, param[0] & 8U);
++	pmu_cal_lane_mask_and_all(cal_addr, 0x14U, 0U);
++
++	pmu_cal_lane_mask_or_all(cal_addr, 0x14U, param[52] & 0x0fU);
++
++	if ((dmem_read8(PMU_DMEM_CAL_MODE) & 1U) &&
++	    (*(const __volatile__ u8 *)(PMU_DMEM_BASE | PMU_DMEM_LANE_ACTIVE_FLAGS) != 0U)) {
++		const u8 *src =
++			(const u8 *)(PMU_DMEM_BASE | PMU_DMEM_DELAY_CAL_RESULTS);
++		u8 s0;
++		u8 s1;
++		u8 s2;
++		u8 s3;
++
++		s0 = src[0];
++		s1 = src[1];
++		s2 = src[2];
++		s3 = src[3];
++		cal[0x78] = s2;
++		cal[0x0c] = s0;
++		cal[0x42] = s1;
++		cal[0xae] = s3;
++	}
++
++	pmu_cal_lane_mask_and_all(cal_addr, 0x10U, 0xfbU);
++	pmu_cal_lane_mask_or_all(cal_addr, 0x10U, 0x41U);
++
++	pmu_multirank_slice_cal_dispatch((void *)cal_addr, 0U, 0U, 0,
++					 0xffU, 0U);
++
++	pmu_cal_lane_mask_or_all(cal_addr, 0x10U, 4U);
++	pmu_cal_multi_param_step_commit(cal_addr, 0U, 0xfffeffffUL,
++					0xffffffffUL, 1U);
++}
++
++/**
++ * pmu_main_wrapper() - Dispatch top-level PMU training sequencer
++ *
++ * Return: Always 0.
++ */
++int pmu_main_wrapper(void)
++{
++	pmu_train_dispatcher();
++	return 0;
++}
++
++/**
++ * pmu_rx_en_build_swizzle_map() - Populate AC pin swizzle lookup map
++ * @swizzle_map: Output 14-byte pin-to-lane swizzle array
++ * @ch1_rank: Non-zero if Channel 1 is active
++ */
++static void pmu_rx_en_build_swizzle_map(u8 *swizzle_map, u8 ch1_rank)
++{
++	u32 ca;
++
++	for (ca = 0; ca < 7; ca++) {
++		u16 pin = phy_read16(PHY_AC_SWIZZLE_S0_BASE + (ca << 1));
++
++		if (pin < 7)
++			swizzle_map[pin] = (u8)ca;
++	}
++	if (ch1_rank != 0) {
++		for (ca = 0; ca < 7; ca++) {
++			u16 pin = phy_read16(PHY_AC_SWIZZLE_S1_BASE +
++					     (ca << 1));
++
++			if (pin < 7)
++				swizzle_map[pin + 7] = (u8)ca;
++		}
++	}
++}
++
++/**
++ * pmu_rx_en_poll_rx_fifo_ranks() - Execute dual-scan multi-rank RX FIFO polling
++ * @ch0_rank: Active rank mask for Channel 0
++ * @ch1_rank: Active rank mask for Channel 1
++ * @initial_step: Output 4-element signed initial delay step array
++ * @scan_matrix: Output 3584-byte eye scan matrix
++ *
++ * Return: Updated active slice count (1 or 2).
++ */
++static u32 pmu_rx_en_poll_rx_fifo_ranks(u8 ch0_rank, u8 ch1_rank,
++					s8 *initial_step, u8 *scan_matrix)
++{
++	u32 num_slices = (ch1_rank != 0) ? 2 : 1;
++	u32 idx;
++
++	for (idx = 0; idx < 4; idx++) {
++		u16 out_cfg;
++		u8 out_mode_sel;
++		u8 out_num_slices;
++		u32 csr_offset;
++		u32 reg_base;
++		u8 channel;
++		u8 rank;
++		s8 ret;
++
++		if (pmu_cal_channel_rank_config_get(idx, &out_cfg,
++						    &out_mode_sel,
++						    &out_num_slices) != 0)
++			continue;
++
++		num_slices = (u32)out_num_slices;
++		dmem_write8(PMU_DMEM_AC_CAL_ACTIVE, 1);
++		pmu_phy_mode_cfg_dispatch(num_slices);
++
++		/* Re-assert both analog receiver power rails */
++		phy_write16(PHY_REG_CH0_ANALOG_PWR, (u16)ch0_rank);
++		phy_write16(PHY_REG_CH1_ANALOG_PWR, (u16)ch1_rank);
++
++		channel = out_num_slices - 1U;
++		rank = dmem_read8(PMU_DMEM_ACTIVE_RANK);
++		csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
++		reg_base = (((u32)channel << 12) | csr_offset) << 1;
++
++		phy_write16(PHY_AC_GATE_CTRL_RESET | reg_base, 0);
++		phy_write16(PHY_AC_BASE_OFFSET_CTRL | reg_base, 0);
++
++		/* Primary Scan: enable_scan = 1 */
++		ret = pmu_cal_dbyte_rx_fifo_reset_poll(channel,
++						       (u32)out_mode_sel, 1,
++						       scan_matrix);
++		initial_step[((u32)rank << 1) + (u32)out_cfg] = ret;
++
++		/* Baseline Scan: enable_scan = 0, first arg is out_mode_sel */
++		(void)pmu_cal_dbyte_rx_fifo_reset_poll(channel,
++						       (u32)out_mode_sel, 0,
++						       scan_matrix);
++	}
++
++	return num_slices;
++}
++
++/**
++ * pmu_rx_en_search_and_commit_slice() - Find 256-tap eye centers and commit AC slice delays
++ * @s: Slice index (0 or 1)
++ * @step: Normalized step stride (1, 2, 4, or 8)
++ * @swizzle_map: 14-byte pin-to-lane swizzle lookup table
++ * @initial_step: 4-element signed initial delay step array
++ * @scan_matrix: 3584-byte eye scan matrix
++ */
++static void pmu_rx_en_search_and_commit_slice(u32 s, u8 step,
++					      const u8 *swizzle_map,
++					      const s8 *initial_step,
++					      const u8 *scan_matrix)
++{
++	u16 center_delay[7];
++	s32 base_delay = (dmem_read8(PMU_DMEM_CAL_STEP_CONFIG) &
++			  BIT(3)) ? 0 : 0x40;
++	s32 lower_bound = base_delay - 128;
++	s32 upper_bound = base_delay + 128;
++	u32 csr_offset;
++	u32 s_base;
++	s32 dly0, dly1;
++	u32 ca;
++
++	for (ca = 0; ca < 7; ca++) {
++		u32 best_start = 0;
++		u32 best_len = 0;
++		u32 run_start = 0;
++		u32 cur_len = 0;
++		u32 in_run = 0;
++		u32 delay;
++
++		for (delay = 0; delay < 256; delay += step) {
++			u32 mat_idx = s * 1792 + ca * 256 + delay;
++
++			if (scan_matrix[mat_idx] == 0) {
++				if (!in_run) {
++					run_start = delay;
++					cur_len = 0;
++					in_run = 1;
++				}
++				cur_len += step;
++			} else if (in_run) {
++				if (cur_len > best_len && delay >= 129) {
++					best_start = run_start;
++					best_len = cur_len + step;
++				}
++				in_run = 0;
++				cur_len = 0;
++			}
++		}
++
++		if (in_run &&
++		    (cur_len > best_len || (best_len == 0 && cur_len != 0))) {
++			best_start = run_start;
++			best_len = cur_len + step;
++		}
++
++		if (best_len == 0) {
++			/* Nominal midpoint fallback (0x40) */
++			center_delay[ca] = 0x40;
++		} else {
++			s32 center = (s32)best_start +
++				     (s32)((best_len & ~1U) / 2) +
++				     lower_bound;
++
++			if (center < 0)
++				center = 0;
++			if (center > upper_bound)
++				center = upper_bound;
++			center_delay[ca] = (u16)center;
++		}
++	}
++
++	/* Commit Calibrated Delays to Physical AC Slice */
++	csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
++	for (ca = 0; ca < 7; ca++) {
++		u8 mapped_lane = swizzle_map[s * 7 + ca];
++		u32 addr = PHY_AC_PIN_DELAY_BASE |
++			   ((csr_offset | (s << 12) |
++			     ((u32)mapped_lane << 8)) << 1);
++
++		phy_write16(addr, center_delay[ca]);
++	}
++
++	csr_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
++	s_base = (csr_offset | (s << 12)) << 1;
++	dly0 = base_delay + (s32)initial_step[s * 2 + 0];
++	dly1 = base_delay + (s32)initial_step[s * 2 + 1];
++	phy_write16(PHY_AC_MASTER_DESKEW0 | s_base,
++		    (dly0 < 0) ? 0 : (u16)dly0);
++	phy_write16(PHY_AC_MASTER_DESKEW1 | s_base,
++		    (dly1 < 0) ? 0 : (u16)dly1);
++	phy_write16(PHY_AC_BASE_OFFSET_CTRL | s_base, (u16)base_delay);
++}
++
++/**
++ * pmu_cal_rx_en_pre_init() - Stage 1 Command Bus Training / CA Pre-Initialization
++ *
++ * Orchestrates initial Command-Address (CA) timing calibration across active
++ * DRAM channels, ranks, and Address/Command (AC) slices:
++ *
++ * 1. Checks active channel rank flags (`0x80000025` and `0x80000040`), verifies
++ *    the pre-condition clock gating flag (`0x80000001`), powers both Channel 0
++ *    and Channel 1 analog receiver rails (`0x900400e4` and `0x900400e6`),
++ *    enables AC macro pad drivers (`0x900e00ca = 0x01ff`), asserts Master CKE
++ *    (`0x9004000e |= 0x0100`), and enables DBYTE broadcast calibration strobe
++ *    gating.
++ * 2. Backs up the 6-byte AC PHY descriptor block from DCCM `0x8000099c`,
++ *    enforcing the Cold-Boot Zero-Token APB Bus Guard (`0x0001008bUL` fallback
++ *    when `token == 0`), and streams it to PHY registers.
++ * 3. Normalizes the 4-bit calibration step configuration (`0x8000041a`) into a
++ *    one-hot power-of-2 stride (`1`, `2`, `4`, or `8`) at `0x8000047c` and
++ *    zero-initializes the 3,584-byte raw eye scan matrix.
++ * 4. Remaps calibration structure masks and reads hardware AC pin swizzle
++ *    registers (`0x90060120` and conditionally `0x90062120`, with strict `< 7`
++ *    pin bounds on both slices) into `swizzle_map[14]`.
++ * 5. Iterates across ranks `0..3` using a 16-bit halfword `out_cfg` output
++ *    pointer, re-asserts analog receiver power rails after
++ *    `pmu_phy_mode_cfg_dispatch`, resets AC slice timing registers, and
++ *    executes dual-phase 3-argument RX FIFO reset polling to populate
++ *    `initial_step[4]` and `scan_matrix[3584]`.
++ * 6. Clears AC profile lane registers (`0x9007e002` with `ca << 8` stride) and
++ *    master register (`0x9007e004`), then pulses the primary calibration strobe.
++ * 7. Executes a 256-tap contiguous zero-run eye window search (`delay >= 129`
++ *    threshold, nominal midpoint fallback `0x40`) and
++ *    programs per-lane AC delays and master deskew registers.
++ * 8. Pulses primary and secondary calibration strobes, restores the 6-byte AC
++ *    PHY descriptor backup, disables DBYTE broadcast strobe gating, and
++ *    re-asserts Master CKE (`0x9004000e |= 0x0100`).
++ */
++#define PMU_RX_SCAN_MATRIX_BYTES	3584U
++
++static void pmu_cal_rx_en_pre_init(void)
++{
++	u8 *scan_matrix = (u8 *)dmem_ptr(PMU_DMEM_RX_SCAN_MATRIX);
++	u8 swizzle_map[14] = { 0 };
++	s8 initial_step[4] = { 0 };
++	u8 descriptor_backup[6];
++	u8 ch0_rank;
++	u8 ch1_rank;
++	u8 raw_step;
++	u32 num_slices;
++	u32 ch_offset;
++	u8 step;
++	u32 ca;
++	u32 s;
++
++	ch0_rank = dmem_read8(PMU_DMEM_CH0_ANALOG_EN);
++	ch1_rank = dmem_read8(PMU_DMEM_CH1_ACTIVE_FLAG);
++	if (ch0_rank == 0 && ch1_rank == 0)
++		return;
++
++	/* Pre-condition clock gate check */
++	if ((dmem_read8(PMU_DMEM_CLK_GATE_FLAG) & BIT(3)) != 0) {
++		pmu_assert_or_halt(0, PMU_ERR_LPCA_CLK_GATE_PRECOND);
++		return;
++	}
++
++	/* Retain analog receiver power rails continuously */
++	phy_write16(PHY_REG_CH0_ANALOG_PWR, (u16)ch0_rank);
++	phy_write16(PHY_REG_CH1_ANALOG_PWR, (u16)ch1_rank);
++
++	/* Activate AC macro pad drivers & assert Master CKE */
++	phy_write16(PHY_REG_AC_TX_EN_BCAST, 0x01ff);
++	phy_write16(PHY_REG_MASTER_CFG,
++		    phy_read16(PHY_REG_MASTER_CFG) | 0x0100);
++
++	/* Enable DBYTE broadcast strobe gating */
++	pmu_dbyte_cal_strobe_pulse_seq(1, 2047, 0);
++
++	/* Save 6-byte AC PHY register 0x0001008b descriptor */
++	memset(descriptor_backup, 0, sizeof(descriptor_backup));
++	descriptor_backup[0] = 0x8bU;
++	descriptor_backup[2] = 0x01U;
++	pmu_phy_reg_buffer_stream(descriptor_backup, 1, 1);
++
++	/* One-hot power-of-2 step stride normalization */
++	raw_step = dmem_read8(PMU_DMEM_STEP_CFG_RAW) >> 4;
++	if (raw_step & 8U)
++		step = 8U;
++	else if (raw_step & 4U)
++		step = 4U;
++	else if (raw_step & 2U)
++		step = 2U;
++	else
++		step = 1U;
++	dmem_write8(PMU_DMEM_NORM_STEP_STRIDE, step);
++
++	memset(scan_matrix, 0, PMU_RX_SCAN_MATRIX_BYTES);
++	pmu_cal_struct_mask_remap();
++
++	/* Phase 2-3: Build swizzle map and run dual-scan RX FIFO polling */
++	pmu_rx_en_build_swizzle_map(swizzle_map, ch1_rank);
++	num_slices = pmu_rx_en_poll_rx_fifo_ranks(ch0_rank, ch1_rank,
++						  initial_step, scan_matrix);
++
++	/* Phase 4: Clear AC Profile Registers with ca << 8 stride */
++	ch_offset = dmem_read32(PMU_DMEM_ACTIVE_CH_OFFSET);
++	for (ca = 0; ca < 7; ca++) {
++		u32 addr = PHY_AC_PROFILE_LANE_BASE |
++			   ((ch_offset | (ca << 8)) << 1);
++
++		phy_write16(addr, 0);
++	}
++	phy_write16(PHY_AC_PROFILE_MASTER_CTRL | (ch_offset << 1), 0);
++	pmu_phy_cal_trig_pulse();
++
++	/* Phase 5: 256-Tap Eye Margin Search with delay >= 129 Bias */
++	for (s = 0; s < num_slices; s++)
++		pmu_rx_en_search_and_commit_slice(s, step, swizzle_map,
++						  initial_step, scan_matrix);
++
++	/* Phase 6: Epilogue, Strobes, Descriptor Restore & Master CKE Re-Assertion */
++	pmu_phy_cal_trig_pulse();
++	pmu_phy_sec_cal_strobe_pulse();
++	pmu_phy_reg_buffer_stream(descriptor_backup, 1, 0);
++	pmu_dbyte_cal_strobe_pulse_seq(0, 0, 0);
++
++	/* Re-assert Master CKE */
++	phy_write16(PHY_REG_MASTER_CFG,
++		    phy_read16(PHY_REG_MASTER_CFG) | 0x0100);
++}
++
++/**
++ * pmu_cal_ca_vref_step() - Execute Stage 2 Command/Address Vref adjustment step
++ * @arg0: Pass selector (0 for initial pass, non-zero for secondary pass)
++ */
++static void pmu_cal_ca_vref_step(u32 arg0)
++{
++	u32 step;
++	u32 post_cmd;
++
++	step = (arg0 == 0) ? 2 : 1;
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 2;
++	pmu_cal_vref_dac_step_adjust(step);
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 0x8002;
++
++	post_cmd = (arg0 != 0) ? 1 : 0xfe;
++	pmu_post_cmd_conditional_dispatch(post_cmd);
++}
++
++/**
++ * pmu_cal_ca_train_step() - Execute Stage 3 Command/Address training step
++ *
++ * Selects CA Vref DAC adjustment mode and post-command dispatch index based
++ * on protocol bits [1:0] at DCCM 0x8000008e, bracketed by Stage 3 mode
++ * assertions (0x0004 -> 0x8004) at DCCM 0x80000014.
++ */
++static void pmu_cal_ca_train_step(void)
++{
++	u8 flag = dmem_read8(PMU_DMEM_MR20_ADDR);
++	u32 post_cmd;
++
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 4;
++
++	if ((flag & 3) != 0) {
++		pmu_cal_vref_dac_step_adjust(0);
++		post_cmd = 2;
++	} else {
++		pmu_cal_vref_dac_step_adjust(0x10);
++		post_cmd = 5;
++	}
++
++	pmu_post_cmd_conditional_dispatch(post_cmd);
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 0x8004;
++}
++
++/**
++ * pmu_cal_zq_pad_calibration() - Execute Stage 4 Master PUB ZQ pad calibration
++ * @is_primary: Non-zero for primary pass, 0 for secondary post-deskew pass
++ *
++ * Return: Stage 4 completion mode word (0x8008).
++ */
++static u32 pmu_cal_zq_pad_calibration(u32 is_primary)
++{
++	dmem_write16(PMU_DMEM_TRAIN_MODE, 8U);
++
++	if (dmem_read16(PMU_DMEM_DRAM_FREQ_OFF) > 0xc7fU && !is_primary) {
++		pmu_sdata()->high_freq_flag = 1;
++		if ((dmem_read8(PMU_DMEM_CAL_MISC_FLAGS) & 0x20U) == 0U)
++			pmu_sdata()->high_freq_flag = 0;
++	}
++
++	pmu_sdata()->cal_active_flag = !is_primary;
++
++	if (is_primary) {
++		if (!pmu_stage_slice_flag_check())
++			pmu_cal_vref_dac_step_adjust(7);
++		pmu_cal_vref_dac_step_adjust(6);
++		pmu_post_cmd_conditional_dispatch(0xfd);
++	} else {
++		pmu_cal_vref_dac_step_adjust(5);
++		pmu_cal_vref_dac_step_adjust(4);
++		pmu_post_cmd_conditional_dispatch(3);
++	}
++
++	pmu_sdata()->cal_active_flag = 0;
++	dmem_write16(PMU_DMEM_TRAIN_MODE, 0x8008U);
++	return 0x8008;
++}
++
++/**
++ * pmu_cal_timing_margin_eval() - Execute Stage 10 timing margin evaluation
++ *
++ * Configures PHY mode 3, updates PMU_DMEM_TRAIN_MODE (0x0200 -> 0x8200),
++ * clears PMU_DMEM_MARGIN_STAT, and dispatches post-command 9.
++ */
++static void pmu_cal_timing_margin_eval(void)
++{
++	pmu_phy_mode_cfg_dispatch(3);
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 0x0200;
++	*(__volatile__ u16 *)PMU_DMEM_TRAIN_MODE_ADDR = 0x8200;
++	*(__volatile__ u8 *)PMU_DMEM_MARGIN_STAT = 0;
++	pmu_post_cmd_conditional_dispatch(9);
++}

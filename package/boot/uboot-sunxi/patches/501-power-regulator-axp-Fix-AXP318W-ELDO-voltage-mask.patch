@@ -1,0 +1,37 @@
+From f8d9735d482cdbd116bf3dc0a6e408494add0e0e Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:11 +1100
+Subject: [PATCH] power: regulator: axp: Fix AXP318W ELDO voltage mask
+
+On AXP318W, ELDO1-ELDO6 span 500 mV to 1500 mV in 25 mV steps (40 steps,
+selectors 0x00..0x28), requiring a 6-bit selector mask (0x3f) rather
+than the 5-bit mask (0x1f, max 0x1f -> 1275 mV) currently listed in
+axp318_regulators[].
+
+Fixes: 71f07932756f ("power: regulator: add AXP318W support")
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/power/regulator/axp_regulator.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+--- a/drivers/power/regulator/axp_regulator.c
++++ b/drivers/power/regulator/axp_regulator.c
+@@ -227,12 +227,12 @@ static const struct axp_regulator_plat a
+ 	{  "dldo4", 0x22, BIT(3), 0x37, 0x1f,  500, 3400, 100, NA },
+ 	{  "dldo5", 0x22, BIT(4), 0x38, 0x1f,  500, 3400, 100, NA },
+ 	{  "dldo6", 0x22, BIT(5), 0x39, 0x1f,  500, 3400, 100, NA },
+-	{  "eldo1", 0x22, BIT(6), 0x3a, 0x1f,  500, 1500,  25, NA },
+-	{  "eldo2", 0x22, BIT(7), 0x3b, 0x1f,  500, 1500,  25, NA },
+-	{  "eldo3", 0x23, BIT(0), 0x3c, 0x1f,  500, 1500,  25, NA },
+-	{  "eldo4", 0x23, BIT(1), 0x3d, 0x1f,  500, 1500,  25, NA },
+-	{  "eldo5", 0x23, BIT(2), 0x3e, 0x1f,  500, 1500,  25, NA },
+-	{  "eldo6", 0x23, BIT(3), 0x3f, 0x1f,  500, 1500,  25, NA },
++	{  "eldo1", 0x22, BIT(6), 0x3a, 0x3f,  500, 1500,  25, NA },
++	{  "eldo2", 0x22, BIT(7), 0x3b, 0x3f,  500, 1500,  25, NA },
++	{  "eldo3", 0x23, BIT(0), 0x3c, 0x3f,  500, 1500,  25, NA },
++	{  "eldo4", 0x23, BIT(1), 0x3d, 0x3f,  500, 1500,  25, NA },
++	{  "eldo5", 0x23, BIT(2), 0x3e, 0x3f,  500, 1500,  25, NA },
++	{  "eldo6", 0x23, BIT(3), 0x3f, 0x3f,  500, 1500,  25, NA },
+ 	{ "swout1", 0x11, BIT(3),   NA,   NA,   NA,   NA,  NA, NA },
+ 	{ "swout2", 0x11, BIT(4),   NA,   NA,   NA,   NA,  NA, NA },
+ 	{ }

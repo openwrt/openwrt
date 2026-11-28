@@ -1,0 +1,39 @@
+From 14c34611f922e1ca0ba44d863bdcefb7f33f1cf1 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 12:24:10 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the Vref direction pulse arguments
+
+pmu_vref_signed_direction_pulse_dispatch() passes its rank mask to
+pmu_cal_sequence_pulse_send() as the tap index, and in the second pulse
+its step code as the extra argument. The PHY firmware in the vendor
+boot0 passes the step code as the tap index and the rank mask as the
+slice mask, with the extra argument zero, so the pulses go to the wrong
+register and ranks.
+
+Pass the arguments in the order the vendor firmware uses. On the Orange
+Pi 4 Pro (4 GiB, dual rank) this removes the write training failures
+with assert 0x00a20003 on rank 1.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_eye.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/pmu_eye.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_eye.c
+@@ -1439,12 +1439,12 @@ void pmu_vref_signed_direction_pulse_dis
+ 
+ 	cmd = zero;
+ 	cmd |= (1U << 21);
+-	pmu_cal_sequence_pulse_send(cmd, 5U, 1U, 256U, slice_target,
+-				    zero, zero);
++	pmu_cal_sequence_pulse_send(cmd, 5U, 1U, 256U, zero,
++				    slice_target, zero);
+ 	cmd = 0x80U;
+ 	cmd |= (1U << 18);
+ 	pmu_cal_sequence_pulse_send(cmd, 0x0fU, 0x20U, zero,
+-				    slice_target, zero, vref_step);
++				    vref_step, slice_target, zero);
+ 
+ 	pmu_cal_slice_step_diff_latch(zero, 1U);
+ 	*(__volatile__ u16 *)PHY_REG_DBYTE_BCAST_VREF = 1U;

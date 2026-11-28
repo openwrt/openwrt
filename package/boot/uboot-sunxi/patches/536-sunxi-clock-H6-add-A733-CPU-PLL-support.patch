@@ -1,0 +1,154 @@
+From aa8bd834d988fd5a46a5602616ed568061377531 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 12 Dec 2026 18:08:38 +0000
+Subject: [PATCH] sunxi: clock: H6: add A733 CPU PLL support
+
+clock_set_pll1() returns early on the A733 on the assumption that the
+boot ROM and TF-A set up the cluster PLLs. TF-A does not touch them, and
+the boot ROM leaves the A55 cluster and the DSU at 494 MHz and the A76
+PLL disabled, so CPUs 6 and 7 run from the 26 MHz oscillator.
+
+Program the A76, DSU and A55 PLLs in that order, the cluster of the boot
+CPU last, each domain running from the oscillator while its PLL changes.
+The A733 PLLs take N without the offset of the H6 and A523 and latch it
+through the update bit. The default rates are the A733 vendor kernel's
+speed-bin independent entries, 1200 MHz for the clusters and 792 MHz for
+the DSU, rounded down to multiples of 26 MHz as its clock driver does.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../include/asm/arch-sunxi/clock_sun50i_h6.h  | 10 +++++
+ arch/arm/mach-sunxi/Kconfig                   | 11 +++++
+ arch/arm/mach-sunxi/clock_sun50i_h6.c         | 44 ++++++++++++++++---
+ 3 files changed, 59 insertions(+), 6 deletions(-)
+
+--- a/arch/arm/include/asm/arch-sunxi/clock_sun50i_h6.h
++++ b/arch/arm/include/asm/arch-sunxi/clock_sun50i_h6.h
+@@ -61,6 +61,13 @@
+ #define CPC_CPUB_CLK_REG		0x64
+ #define CPC_DSU_CLK_REG			0x6c
+ 
++/* A733 CPU PLL offsets, one page per PLL, clock mux and divider at +0x1c */
++#define CPC_A733_CPUL_PLL_CTRL 0x1000
++#define CPC_A733_CPUB_PLL_CTRL 0x2000
++#define CPC_A733_DSU_PLL_CTRL 0x3000
++#define CPC_A733_PLL_CLK_REG 0x1c
++#define CPC_A733_PLL_REF_HZ 26000000
++
+ /* PLL bit fields */
+ #define CCM_PLL_CTRL_EN			BIT(31)
+ #define CCM_PLL_LDO_EN			BIT(30)
+@@ -71,11 +78,14 @@
+ #define CCM_PLL1_CTRL_P(p)		((p) << 16)
+ #define CCM_PLL1_CTRL_N_MASK		GENMASK(15, 8)
+ #define CCM_PLL1_CTRL_N(n)		(((n) - 1) << 8)
++#define CCM_A733_PLL_CTRL_N(n) ((n) << 8)
+ 
+ /* A523 CPU clock fields */
+ #define CPU_CLK_SRC_HOSC		(0 << 24)
+ #define CPU_CLK_SRC_CPUPLL		(3 << 24)
+ #define CPU_CLK_CTRL_P(p)		((p) << 16)
++#define CPU_CLK_SRC_MASK (7 << 24)
++#define CPU_CLK_CTRL_P_MASK (3 << 16)
+ #define CPU_CLK_APB_DIV(n)		(((n) - 1) << 8)
+ #define CPU_CLK_PERI_DIV(m1)		(((m1) - 1) << 2)
+ #define CPU_CLK_AXI_DIV(m)		(((m) - 1) << 0)
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -901,11 +901,22 @@ endif
+ config SYS_CLK_FREQ
+ 	default 408000000 if MACH_SUNIV
+ 	default 792000000 if MACH_SUN55I_A523
++	default 1196000000 if MACH_SUN60I_A733
+ 	default 816000000 if MACH_SUN50I || MACH_SUN50I_H5
+ 	default 888000000 if MACH_SUN50I_H6
+ 	default 912000000 if MACH_SUN7I
+ 	default 1008000000
+ 
++config SYS_DSU_CLK_FREQ
++	int "DSU clock frequency"
++	depends on MACH_SUN60I_A733
++	default 780000000
++	help
++	  Frequency the SPL programs into the DSU PLL of the cluster. The
++	  default is the 792 MHz entry of the A733 vendor kernel's DSU table,
++	  which needs 800 mV, rounded down to a multiple of the 26 MHz
++	  oscillator as the vendor's clock driver does.
++
+ config SYS_CONFIG_NAME
+ 	default "suniv" if MACH_SUNIV
+ 	default "sun4i" if MACH_SUN4I
+--- a/arch/arm/mach-sunxi/clock_sun50i_h6.c
++++ b/arch/arm/mach-sunxi/clock_sun50i_h6.c
+@@ -169,7 +169,10 @@ static void clock_set_pll(u32 *reg, unsi
+ 	}
+ 
+ 	val &= ~(CCM_PLL1_CTRL_N_MASK | GENMASK(3, 0) | GENMASK(21, 16));
+-	val |= CCM_PLL1_CTRL_N(n);
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733))
++		val |= CCM_A733_PLL_CTRL_N(n);
++	else
++		val |= CCM_PLL1_CTRL_N(n);
+ 	writel(val, reg);			/* program parameter */
+ 
+ 	val |= CCM_PLL_CTRL_EN;
+@@ -178,7 +181,8 @@ static void clock_set_pll(u32 *reg, unsi
+ 	writel(val, reg);			/* enable PLL */
+ 
+ 	val |= CCM_PLL_LOCK_EN;
+-	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523))
++	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523) ||
++	    IS_ENABLED(CONFIG_MACH_SUN60I_A733))
+ 		val |= CCM_PLL1_UPDATE;
+ 	writel(val, reg);			/* start locking process */
+ 
+@@ -244,17 +248,45 @@ static void clock_h6_set_cpu_pll(unsigne
+ 	writel(val, ccm + CCU_H6_CPU_AXI_CFG);
+ }
+ 
++#ifdef CONFIG_MACH_SUN60I_A733
++static void clock_a733_set_cpu_pll(void *pll, unsigned int clk)
++{
++	void *const clk_reg = pll + CPC_A733_PLL_CLK_REG;
++
++	/* Run the domain from the oscillator while its PLL changes */
++	clrsetbits_le32(clk_reg, CPU_CLK_SRC_MASK | CPU_CLK_CTRL_P_MASK,
++			CPU_CLK_SRC_HOSC);
++
++	clock_set_pll(pll, clk / CPC_A733_PLL_REF_HZ);
++
++	clrsetbits_le32(clk_reg, CPU_CLK_SRC_MASK | CPU_CLK_CTRL_P_MASK,
++			CPU_CLK_SRC_CPUPLL | CPU_CLK_CTRL_P(0));
++}
++
++/* The cluster of the boot CPU goes last, after the idle one and the DSU. */
++static void clock_a733_set_cpu_plls(unsigned int clk)
++{
++	void *const cpc = (void *)SUNXI_CPU_PLL_CFG_BASE;
++
++	clock_a733_set_cpu_pll(cpc + CPC_A733_CPUB_PLL_CTRL, clk);
++	clock_a733_set_cpu_pll(cpc + CPC_A733_DSU_PLL_CTRL,
++			       CONFIG_SYS_DSU_CLK_FREQ);
++	clock_a733_set_cpu_pll(cpc + CPC_A733_CPUL_PLL_CTRL, clk);
++}
++#endif
++
+ void clock_set_pll1(unsigned int clk)
+ {
+ 	/* Do not support clocks < 288MHz as they need factor P */
+ 	if (clk < 288000000)
+ 		clk = 288000000;
+ 
+-	clk /= 24000000;
++#ifdef CONFIG_MACH_SUN60I_A733
++	clock_a733_set_cpu_plls(clk);
++	return;
++#endif
+ 
+-	/* BROM and TF-A configure cluster PLLs on A733 */
+-	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733))
+-		return;
++	clk /= 24000000;
+ 
+ 	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523))
+ 		clock_a523_set_cpu_plls(clk);

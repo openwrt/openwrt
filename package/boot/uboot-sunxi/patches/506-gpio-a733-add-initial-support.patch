@@ -1,0 +1,177 @@
+From 3503672cd5eb3e41db66eddd3873675e03c2c244 Mon Sep 17 00:00:00 2001
+From: Yixun Lan <dlan@gentoo.org>
+Date: Fri, 13 Nov 2026 13:32:16 +1100
+Subject: [PATCH] gpio: a733: add initial support
+
+In A733 SoC, the main GPIO register layout has changed: Port B begins at
+offset 0x100 (leaving a 0x80-byte virtual Port A slot at offset 0x80)
+with a 0x80-byte bank stride and DRV/PULL offsets at 0x20/0x30, whereas
+R-PIO (0x07025000) retains the NCAT2 0x30-byte bank stride and DRV/PULL
+offsets at 0x14/0x24.
+
+Introduce CONFIG_SUNXI_A733_PINCTRL to support both main PIO and R-PIO
+bank addressing, 4-bit drive strength masks, and UART0 PB0/PB9 mux
+constants.
+
+Signed-off-by: Yixun Lan <dlan@gentoo.org>
+Link: https://lore.kernel.org/r/20260113-01-a733-soc-support-v3-6-f19dcd098f60@gentoo.org
+[Alastair: preserve NCAT2 DRV/PULL offsets for R-PIO, fix 4-bit DRV mask
+ and preprocessor guards, add PB0/PB9 UART0 mux defines]
+Co-developed-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/gpio/Kconfig      |  7 ++++++
+ drivers/gpio/sunxi_gpio.c | 49 +++++++++++++++++++++++++++++++--------
+ include/sunxi_gpio.h      | 10 +++++++-
+ 3 files changed, 55 insertions(+), 11 deletions(-)
+
+--- a/drivers/gpio/Kconfig
++++ b/drivers/gpio/Kconfig
+@@ -471,6 +471,13 @@ config SUNXI_NEW_PINCTRL
+ 	  The Allwinner D1 and other new SoCs use a different register map
+ 	  for the GPIO block, which we need to know about in the SPL.
+ 
++config SUNXI_A733_PINCTRL
++	bool
++	depends on SUNXI_GPIO
++	help
++	  The Allwinner A733 uses a 0x80-byte bank stride starting at offset
++	  0x80 for main PIO while retaining 0x30-byte banks for R-PIO.
++
+ config XILINX_GPIO
+ 	bool "Xilinx GPIO driver"
+ 	depends on DM_GPIO
+--- a/drivers/gpio/sunxi_gpio.c
++++ b/drivers/gpio/sunxi_gpio.c
+@@ -38,22 +38,48 @@
+ 
+ #define GPIO_DAT_REG_OFFSET	0x10
+ 
+-#define GPIO_DRV_REG_OFFSET	0x14
+-
+ /*		Newer SoCs use a slightly different register layout */
+-#ifdef CONFIG_SUNXI_NEW_PINCTRL
++#if defined(CONFIG_SUNXI_NEW_PINCTRL) || defined(CONFIG_SUNXI_A733_PINCTRL)
+ /* pin drive strength: 4 bits per pin */
+ #define GPIO_DRV_INDEX(pin)	((pin) / 8)
+ #define GPIO_DRV_OFFSET(pin)	(((pin) % 8) * 4)
++#define GPIO_DRV_MASK		0xfU
+ 
+-#define GPIO_PULL_REG_OFFSET	0x24
++/*
++ * On A733, main PIO (0x02000000) places DRV at 0x20 and PULL at 0x30, whereas
++ * R-PIO (0x07025000) retains the NCAT2 layout (DRV at 0x14, PULL at 0x24).
++ */
++static inline u32 gpio_drv_reg_offset(void *bank_base)
++{
++	if (IS_ENABLED(CONFIG_SUNXI_A733_PINCTRL) &&
++	    (uintptr_t)bank_base < SUNXI_R_PIO_BASE)
++		return 0x20;
++	return 0x14;
++}
++
++static inline u32 gpio_pull_reg_offset(void *bank_base)
++{
++	if (IS_ENABLED(CONFIG_SUNXI_A733_PINCTRL) &&
++	    (uintptr_t)bank_base < SUNXI_R_PIO_BASE)
++		return 0x30;
++	return 0x24;
++}
+ 
+ #else /* older generation pin controllers */
+ /* pin drive strength: 2 bits per pin */
+ #define GPIO_DRV_INDEX(pin)	((pin) / 16)
+ #define GPIO_DRV_OFFSET(pin)	(((pin) % 16) * 2)
++#define GPIO_DRV_MASK		0x3U
++
++static inline u32 gpio_drv_reg_offset(void *bank_base)
++{
++	return 0x14;
++}
+ 
+-#define GPIO_PULL_REG_OFFSET	0x1c
++static inline u32 gpio_pull_reg_offset(void *bank_base)
++{
++	return 0x1c;
++}
+ #endif
+ 
+ #define GPIO_PULL_INDEX(pin)	(((pin) & 0x1f) >> 4)
+@@ -65,12 +91,15 @@ static void* BANK_TO_GPIO(int bank)
+ 
+ 	if (bank < SUNXI_GPIO_L) {
+ 		pio_base = (void *)(uintptr_t)SUNXI_PIO_BASE;
++		if (IS_ENABLED(CONFIG_SUNXI_A733_PINCTRL))
++			return pio_base + SUN60I_A733_PINCTRL_BANK_OFFSET +
++			       bank * SUN60I_A733_PINCTRL_BANK_SIZE;
++		return pio_base + bank * SUNXI_PINCTRL_BANK_SIZE;
+ 	} else {
+ 		pio_base = (void *)(uintptr_t)SUNXI_R_PIO_BASE;
+ 		bank -= SUNXI_GPIO_L;
++		return pio_base + bank * SUNXI_PINCTRL_BANK_SIZE;
+ 	}
+-
+-	return pio_base + bank * SUNXI_PINCTRL_BANK_SIZE;
+ }
+ 
+ void sunxi_gpio_set_cfgbank(void *bank_base, int pin_offset, u32 val)
+@@ -136,8 +165,8 @@ void sunxi_gpio_set_drv_bank(void *bank_
+ 	u32 index = GPIO_DRV_INDEX(pin_offset);
+ 	u32 offset = GPIO_DRV_OFFSET(pin_offset);
+ 
+-	clrsetbits_le32(bank_base + GPIO_DRV_REG_OFFSET + index * 4,
+-			0x3U << offset, val << offset);
++	clrsetbits_le32(bank_base + gpio_drv_reg_offset(bank_base) + index * 4,
++			GPIO_DRV_MASK << offset, val << offset);
+ }
+ 
+ void sunxi_gpio_set_pull(u32 pin, u32 val)
+@@ -153,7 +182,7 @@ void sunxi_gpio_set_pull_bank(void *bank
+ 	u32 index = GPIO_PULL_INDEX(pin_offset);
+ 	u32 offset = GPIO_PULL_OFFSET(pin_offset);
+ 
+-	clrsetbits_le32(bank_base + GPIO_PULL_REG_OFFSET + index * 4,
++	clrsetbits_le32(bank_base + gpio_pull_reg_offset(bank_base) + index * 4,
+ 			0x3U << offset, val << offset);
+ }
+ 
+--- a/include/sunxi_gpio.h
++++ b/include/sunxi_gpio.h
+@@ -19,6 +19,9 @@
+ #elif defined(CONFIG_SUN50I_GEN_H6)
+ #define SUNXI_PIO_BASE		0x0300b000
+ #define SUNXI_R_PIO_BASE	0x07022000
++#elif defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_PIO_BASE		0x02000000
++#define SUNXI_R_PIO_BASE	0x07025000
+ #elif defined(CONFIG_SUNXI_GEN_NCAT2)
+ #define SUNXI_PIO_BASE		0x02000000
+ #define SUNXI_R_PIO_BASE	0x07022000
+@@ -117,6 +120,8 @@ enum sunxi_gpio_number {
+ #define SUN8I_A83T_GPB_UART0	2
+ #define SUN8I_V3S_GPB_UART0	3
+ #define SUN50I_GPB_UART0	4
++#define SUN60I_A733_GPB0_UART0	3
++#define SUN60I_A733_GPB9_UART0	2
+ 
+ #define SUNXI_GPC_NAND		2
+ #define SUNXI_GPC_SPI0		3
+@@ -169,7 +174,7 @@ enum sunxi_gpio_number {
+ 
+ #define SUN9I_GPN_R_RSB		3
+ 
+-#ifdef CONFIG_SUNXI_NEW_PINCTRL
++#if defined(CONFIG_SUNXI_NEW_PINCTRL) || defined(CONFIG_SUNXI_A733_PINCTRL)
+ 	#define SUNXI_PINCTRL_BANK_SIZE	0x30
+ 	#define SUNXI_GPIO_DISABLE	0xf
+ #else
+@@ -177,6 +182,9 @@ enum sunxi_gpio_number {
+ 	#define SUNXI_GPIO_DISABLE	0x7
+ #endif
+ 
++#define SUN60I_A733_PINCTRL_BANK_OFFSET	0x80
++#define SUN60I_A733_PINCTRL_BANK_SIZE	0x80
++
+ /* GPIO pin pull-up/down config */
+ #define SUNXI_GPIO_PULL_DISABLE	0
+ #define SUNXI_GPIO_PULL_UP	1

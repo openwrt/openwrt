@@ -1,0 +1,41 @@
+From bc25e7846f364b85d858965d97d9a08f661fdb50 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:15 +1100
+Subject: [PATCH] mmc: sunxi: Scale data transfer timeout with transfer size
+
+sunxi_mmc_send_cmd_common() currently uses a hardcoded 120 ms timeout
+when waiting for SUNXI_MMC_RINT_DATA_OVER or
+SUNXI_MMC_RINT_AUTO_COMMAND_DONE. Large multi-block reads at the initial
+400 kHz card identification clock (or across slower eMMC/SD bus modes)
+easily exceed 120 ms and time out spuriously.
+
+Scale the data completion timeout dynamically with transfer byte count
+(~4 ms per KiB above the 120 ms floor), clamped to UINT_MAX to prevent
+32-bit truncation, and fix the debug message typo/format specifier.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/mmc/sunxi_mmc.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+--- a/drivers/mmc/sunxi_mmc.c
++++ b/drivers/mmc/sunxi_mmc.c
+@@ -417,8 +417,16 @@ static int sunxi_mmc_send_cmd_common(str
+ 		goto out;
+ 
+ 	if (data) {
+-		timeout_msecs = 120;
+-		debug("cacl timeout %x msec\n", timeout_msecs);
++		/*
++		 * Scale timeout with transfer size (~4 ms per KiB) so large
++		 * multi-block transfers at 400 kHz card-init clock do not
++		 * hit a fixed 120 ms ceiling, clamping to UINT_MAX.
++		 */
++		u64 calc_msecs = 120ULL + (((u64)bytecnt * 4ULL) >> 10);
++
++		timeout_msecs = (calc_msecs > UINT_MAX) ? UINT_MAX :
++				(unsigned int)calc_msecs;
++		debug("calc timeout %u msec\n", timeout_msecs);
+ 		error = mmc_rint_wait(priv, mmc, timeout_msecs,
+ 				      data->blocks > 1 ?
+ 				      SUNXI_MMC_RINT_AUTO_COMMAND_DONE :
