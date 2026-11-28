@@ -14,9 +14,11 @@
  * offloaded.
  */
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
 #include <linux/list.h>
+#include <linux/math64.h>
 #include <linux/netdevice.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -36,6 +38,8 @@
 #define  SE_TCAM_OPT_ADDR		GENMASK(4, 0)
 #define SE_TCAM_WDATA(i)		(0x190040 + 4 * (i))
 #define SE_TCAM_RDATA(i)		(0x190080 + 4 * (i))
+/* period of the ACL rate limiters, in NPU clock cycles minus one */
+#define SE_TCAM_SPL_TIMER		0x190010
 #define SE_TCAM_CONFIG3			0x190014
 #define  SE_TCAM_SPL_ZERO_LIMIT		BIT(0)
 #define DPNS_TCAM_TIMEOUT_US		1000
@@ -50,6 +54,14 @@
 #define TCAM_LINES			16
 /* key mode 3 of table 1: the 576-bit key of ACL mode 7 */
 #define TCAM_KMD_ACL_MODE7		(3 << 2 | 1)
+/*
+ * Rate limiters of the ACL rules: they pass a number of packets per period
+ * of SE_TCAM_SPL_TIMER, whatever their size, and drop the others.
+ */
+#define TCAM_SPL_ID			72
+#define TCAM_SPLS			32
+#define TCAM_SPL_MAX			GENMASK(23, 0)
+#define TCAM_SPL_PER_SEC		10	/* periods */
 
 #define NPU_IACL_MPP_CFG0		0x02c000
 #define  IACL_IPV6_EN			BIT(26)
@@ -101,9 +113,12 @@
 /* policy */
 #define ACL_ACT_PASS			0
 #define ACL_ACT_DROP			1
+#define ACL_ACT_SPL			7	/* pass within the rate limiter */
 /* pkt_ctrl of pass: the priority (TMU queue) of the packet */
 #define ACL_CTRL_PRIO			GENMASK(8, 6)
 #define ACL_CTRL_PRIO_EN		BIT(9)
+/* pkt_ctrl of the rate limiter policy: its index */
+#define ACL_CTRL_SPL			GENMASK(4, 0)
 
 struct dpns_acl_rule {
 	struct list_head node;
@@ -112,6 +127,9 @@ struct dpns_acl_rule {
 	/* the key and the "don't care" bits of the line */
 	u32 key[ACL_WORDS];
 	u32 mask[ACL_WORDS];
+	/* police action: packets per second, and its rate limiter or -1 */
+	u64 rate;
+	int spl;
 };
 
 /* what a TCAM line holds */
@@ -136,6 +154,7 @@ struct dpns_acl {
 	struct mutex lock;
 	struct dpns_acl_table table[2];	/* ingress, egress */
 	struct list_head block_cb_list;
+	DECLARE_BITMAP(spl_used, TCAM_SPLS);
 };
 
 /* the tc block of a port direction */
@@ -175,6 +194,52 @@ static int dpns_tcam_write(struct dpns_priv *priv, unsigned int blk,
 	}
 
 	return 0;
+}
+
+/* set rate limiter @index to @packets per period */
+static int dpns_tcam_spl_write(struct dpns_priv *priv, unsigned int index,
+			       u32 packets)
+{
+	dpns_w32(priv, SE_TCAM_WDATA(0), packets);
+	return dpns_tcam_op(priv, SE_TCAM_OPT_WR |
+			    FIELD_PREP(SE_TCAM_OPT_ID, TCAM_SPL_ID) |
+			    FIELD_PREP(SE_TCAM_OPT_ADDR, index));
+}
+
+/* a rate limiter for @rule, with the lock held */
+static int dpns_acl_spl_get(struct dpns_acl *acl, struct dpns_acl_rule *rule,
+			    struct netlink_ext_ack *extack)
+{
+	u64 packets = DIV_ROUND_UP_ULL(rule->rate, TCAM_SPL_PER_SEC);
+	int index, ret;
+
+	if (!rule->rate)
+		return 0;
+	if (packets > TCAM_SPL_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "Police rate too high for the NPU");
+		return -EOPNOTSUPP;
+	}
+	index = find_first_zero_bit(acl->spl_used, TCAM_SPLS);
+	if (index == TCAM_SPLS) {
+		NL_SET_ERR_MSG_MOD(extack, "No rate limiter left");
+		return -ENOSPC;
+	}
+	ret = dpns_tcam_spl_write(acl->priv, index, packets);
+	if (ret)
+		return ret;
+
+	__set_bit(index, acl->spl_used);
+	rule->spl = index;
+	DPNS_SET(rule->key, ACL_PKT_CTRL, FIELD_PREP(ACL_CTRL_SPL, index));
+	return 0;
+}
+
+static void dpns_acl_spl_put(struct dpns_acl *acl, struct dpns_acl_rule *rule)
+{
+	if (rule->spl < 0)
+		return;
+	__clear_bit(rule->spl, acl->spl_used);
+	rule->spl = -1;
 }
 
 static int dpns_acl_line_mode(struct dpns_priv *priv, unsigned int block,
@@ -424,7 +489,7 @@ static int dpns_acl_parse_action(struct flow_cls_offload *f,
 	 * The TCAM can also send packets to the host, redirect and mirror
 	 * them, but only packets the NPU forwards itself: the packets it
 	 * hands to the host (the first ones of every connection) are lost.
-	 * These actions and rate limits stay in software.
+	 * These actions stay in software.
 	 */
 	flow_action_for_each(i, act, &fr->action) {
 		switch (act->id) {
@@ -441,8 +506,21 @@ static int dpns_acl_parse_action(struct flow_cls_offload *f,
 			ctrl = FIELD_PREP(ACL_CTRL_PRIO, act->priority) |
 			       ACL_CTRL_PRIO_EN;
 			break;
+		case FLOW_ACTION_POLICE:
+			/* the NPU counts packets, not bytes */
+			if (act->police.rate_bytes_ps ||
+			    act->police.rate_pkt_ps < TCAM_SPL_PER_SEC ||
+			    act->police.exceed.act_id != FLOW_ACTION_DROP ||
+			    (act->police.notexceed.act_id != FLOW_ACTION_PIPE &&
+			     act->police.notexceed.act_id != FLOW_ACTION_ACCEPT)) {
+				NL_SET_ERR_MSG_MOD(extack, "Police: packet rate, drop the excess");
+				return -EOPNOTSUPP;
+			}
+			policy = ACL_ACT_SPL;
+			rule->rate = act->police.rate_pkt_ps;
+			break;
 		default:
-			NL_SET_ERR_MSG_MOD(extack, "Only drop, accept and priority are offloaded");
+			NL_SET_ERR_MSG_MOD(extack, "Action not offloaded");
 			return -EOPNOTSUPP;
 		}
 	}
@@ -486,6 +564,7 @@ static int dpns_acl_replace(struct dpns_acl_block *ab,
 		return -ENOMEM;
 	rule->cookie = f->cookie;
 	rule->prio = f->common.prio;
+	rule->spl = -1;
 	memset(rule->mask, 0xff, sizeof(rule->mask));
 	/* the port of the block */
 	if (ab->egress)
@@ -509,6 +588,9 @@ static int dpns_acl_replace(struct dpns_acl_block *ab,
 		ret = -ENOSPC;
 		goto err_unlock;
 	}
+	ret = dpns_acl_spl_get(ab->acl, rule, extack);
+	if (ret)
+		goto err_unlock;
 
 	/* after the rules of the same or a higher priority (lower number) */
 	list_for_each_entry(pos, &t->rules, node)
@@ -522,6 +604,7 @@ static int dpns_acl_replace(struct dpns_acl_block *ab,
 		list_del(&rule->node);
 		t->count--;
 		dpns_acl_sync(ab->acl, t);
+		dpns_acl_spl_put(ab->acl, rule);
 		goto err_unlock;
 	}
 	mutex_unlock(&ab->acl->lock);
@@ -546,6 +629,7 @@ static int dpns_acl_destroy(struct dpns_acl_block *ab,
 		list_del(&rule->node);
 		t->count--;
 		dpns_acl_sync(ab->acl, t);
+		dpns_acl_spl_put(ab->acl, rule);
 		kfree(rule);
 	}
 	mutex_unlock(&ab->acl->lock);
@@ -591,6 +675,7 @@ static void dpns_acl_block_release(void *cb_priv)
 			continue;
 		list_del(&rule->node);
 		t->count--;
+		dpns_acl_spl_put(ab->acl, rule);
 		kfree(rule);
 		changed = true;
 	}
@@ -680,6 +765,8 @@ static void dpns_acl_hw_init(struct dpns_priv *priv)
 	dpns_w32(priv, NPU_EACL_MPP_CFG1, EACL_SPL_DROP_EN | EACL_IVPORTS);
 	dpns_w32(priv, NPU_EACL_MPP_CFG2, EACL_OVPORTS);
 	dpns_rmw(priv, SE_TCAM_CONFIG3, 0, SE_TCAM_SPL_ZERO_LIMIT);
+	dpns_w32(priv, SE_TCAM_SPL_TIMER,
+		 clk_get_rate(priv->clk) / TCAM_SPL_PER_SEC - 1);
 }
 
 /* read the 9-byte slices at @addr of block @blk */
