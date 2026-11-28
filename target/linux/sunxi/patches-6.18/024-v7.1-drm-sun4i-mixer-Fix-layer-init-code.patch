@@ -1,0 +1,33 @@
+From 744629904c68bde847c31819f23482d09152f810 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 18 Feb 2026 19:34:54 +0100
+Subject: [PATCH] drm/sun4i: mixer: Fix layer init code
+
+Code refactoring dropped extra NULL sentinel entry at the end of the drm
+planes array.
+
+Add it back.
+
+Reported-by: Chen-Yu Tsai <wens@kernel.org>
+Closes: https://lore.kernel.org/linux-sunxi/CAGb2v65wY2pF6sR+0JgnpLa4ysvjght5hAKDa1RUyo=zEKXreg@mail.gmail.com/
+Fixes: 4fa45b04a47d ("drm/sun4i: layer: move num of planes calc out of layer code")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Link: https://patch.msgid.link/20260218183454.7881-1-jernej.skrabec@gmail.com
+[wens@kernel.org: Fix "Fixes" commit hash]
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -320,7 +320,7 @@ static struct drm_plane **sun8i_layers_i
+ 	unsigned int phy_index;
+ 	int i;
+ 
+-	planes = devm_kcalloc(drm->dev, plane_cnt, sizeof(*planes), GFP_KERNEL);
++	planes = devm_kcalloc(drm->dev, plane_cnt + 1, sizeof(*planes), GFP_KERNEL);
+ 	if (!planes)
+ 		return ERR_PTR(-ENOMEM);
+ 

@@ -1,0 +1,27 @@
+From 5f7c8f0877efea7d5396ed5e126ff414d6936f64 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:33:32 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add MMC aliases
+
+The microSD slot and the SDIO Wi-Fi module are probed asynchronously
+and take the host indices in the order they finish, so mmc0 and mmc1
+swap between boots. Block device names and the sysfs path of the
+wireless device follow the index. Add aliases to give the microSD slot
+index 0 and the SDIO host index 1.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -17,6 +17,8 @@
+ 
+ 	aliases {
+ 		ethernet0 = &gmac0;
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
+ 		serial0 = &uart0;
+ 	};
+ 

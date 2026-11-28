@@ -1,0 +1,197 @@
+From b3ddd09437b433c35205a79504414d992d397780 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:15:22 +0000
+Subject: [PATCH] drm/sun4i: tcon: Add support for the A733 TCON TV
+
+The TV timing controller of the A733 has no input and scaler size
+registers. Register 0x98 holds the vertical total in half lines in its
+low 17 bits and a flag for CEA mode 39, the 1080i50 mode with 1250
+lines, in bit 31. Writing the scaler size there would set a wrong
+vertical total.
+
+The sync polarities sit in the channel 0 polarity register, where the
+vendor BSP also sets the clock inversion bit. The data lines towards
+the HDMI transmitter have tristate and polarity registers of their own
+at 0x330 to 0x33c which the BSP clears together with the pixel depth
+mode at 0x340, and it leaves the pin mapping bit of the global control
+register alone. Do the same.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 80 ++++++++++++++++++++----------
+ drivers/gpu/drm/sun4i/sun4i_tcon.h | 10 ++++
+ 2 files changed, 65 insertions(+), 25 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -20,6 +20,7 @@
+ #include <drm/drm_bridge.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_crtc.h>
++#include <drm/drm_edid.h>
+ #include <drm/drm_encoder.h>
+ #include <drm/drm_modes.h>
+ #include <drm/drm_of.h>
+@@ -629,15 +630,40 @@ static void sun4i_tcon1_mode_set(struct
+ 			   SUN4I_TCON1_CTL_INTERLACE_ENABLE,
+ 			   val);
+ 
+-	/* Set the input resolution */
+-	regmap_write(tcon->regs, SUN4I_TCON1_BASIC0_REG,
+-		     SUN4I_TCON1_BASIC0_X(mode->crtc_hdisplay) |
+-		     SUN4I_TCON1_BASIC0_Y(mode->crtc_vdisplay));
+-
+-	/* Set the upscaling resolution */
+-	regmap_write(tcon->regs, SUN4I_TCON1_BASIC1_REG,
+-		     SUN4I_TCON1_BASIC1_X(mode->crtc_hdisplay) |
+-		     SUN4I_TCON1_BASIC1_Y(mode->crtc_vdisplay));
++	/*
++	 * The vertical resolution needs to be doubled in all
++	 * cases. We could use crtc_vtotal and always multiply by two,
++	 * but that leads to a rounding error in interlace when vtotal
++	 * is odd.
++	 *
++	 * This happens with TV's PAL for example, where vtotal will
++	 * be 625, crtc_vtotal 312, and thus crtc_vtotal * 2 will be
++	 * 624, which apparently confuses the hardware.
++	 *
++	 * To work around this, we will always use vtotal, and
++	 * multiply by two only if we're not in interlace.
++	 */
++	vtotal = mode->vtotal;
++	if (!(mode->flags & DRM_MODE_FLAG_INTERLACE))
++		vtotal = vtotal * 2;
++
++	if (tcon->quirks->sun60i_tv) {
++		val = SUN60I_TCON_TV_BASIC1_V_TOTAL(vtotal);
++		if (drm_match_cea_mode(mode) == 39)
++			val |= SUN60I_TCON_TV_BASIC1_VIC39;
++
++		regmap_write(tcon->regs, SUN4I_TCON1_BASIC1_REG, val);
++	} else {
++		/* Set the input resolution */
++		regmap_write(tcon->regs, SUN4I_TCON1_BASIC0_REG,
++			     SUN4I_TCON1_BASIC0_X(mode->crtc_hdisplay) |
++			     SUN4I_TCON1_BASIC0_Y(mode->crtc_vdisplay));
++
++		/* Set the upscaling resolution */
++		regmap_write(tcon->regs, SUN4I_TCON1_BASIC1_REG,
++			     SUN4I_TCON1_BASIC1_X(mode->crtc_hdisplay) |
++			     SUN4I_TCON1_BASIC1_Y(mode->crtc_vdisplay));
++	}
+ 
+ 	/* Set the output resolution */
+ 	regmap_write(tcon->regs, SUN4I_TCON1_BASIC2_REG,
+@@ -656,23 +682,6 @@ static void sun4i_tcon1_mode_set(struct
+ 	DRM_DEBUG_DRIVER("Setting vertical total %d, backporch %d\n",
+ 			 mode->crtc_vtotal, bp);
+ 
+-	/*
+-	 * The vertical resolution needs to be doubled in all
+-	 * cases. We could use crtc_vtotal and always multiply by two,
+-	 * but that leads to a rounding error in interlace when vtotal
+-	 * is odd.
+-	 *
+-	 * This happens with TV's PAL for example, where vtotal will
+-	 * be 625, crtc_vtotal 312, and thus crtc_vtotal * 2 will be
+-	 * 624, which apparently confuses the hardware.
+-	 *
+-	 * To work around this, we will always use vtotal, and
+-	 * multiply by two only if we're not in interlace.
+-	 */
+-	vtotal = mode->vtotal;
+-	if (!(mode->flags & DRM_MODE_FLAG_INTERLACE))
+-		vtotal = vtotal * 2;
+-
+ 	/* Set vertical display timings */
+ 	regmap_write(tcon->regs, SUN4I_TCON1_BASIC4_REG,
+ 		     SUN4I_TCON1_BASIC4_V_TOTAL(vtotal) |
+@@ -690,6 +699,9 @@ static void sun4i_tcon1_mode_set(struct
+ 	if (tcon->quirks->polarity_in_ch0) {
+ 		val = 0;
+ 
++		if (tcon->quirks->sun60i_tv)
++			val |= SUN4I_TCON0_IO_POL_DCLK_DRIVE_NEGEDGE;
++
+ 		if (mode->flags & DRM_MODE_FLAG_PHSYNC)
+ 			val |= SUN4I_TCON0_IO_POL_HSYNC_POSITIVE;
+ 
+@@ -710,6 +722,9 @@ static void sun4i_tcon1_mode_set(struct
+ 		regmap_write(tcon->regs, SUN4I_TCON1_IO_POL_REG, val);
+ 	}
+ 
++	if (tcon->quirks->sun60i_tv)
++		return;
++
+ 	/* Map output pins to channel 1 */
+ 	regmap_update_bits(tcon->regs, SUN4I_TCON_GCTL_REG,
+ 			   SUN4I_TCON_GCTL_IOMAP_MASK,
+@@ -1299,6 +1314,14 @@ static int sun4i_tcon_bind(struct device
+ 				   SUN4I_TCON_GCTL_PAD_SEL,
+ 				   SUN4I_TCON_GCTL_PAD_SEL);
+ 
++	if (tcon->quirks->sun60i_tv) {
++		regmap_write(tcon->regs, SUN60I_TCON_TV_DATA_IO_POL0_REG, 0);
++		regmap_write(tcon->regs, SUN60I_TCON_TV_DATA_IO_POL1_REG, 0);
++		regmap_write(tcon->regs, SUN60I_TCON_TV_DATA_IO_TRI0_REG, 0);
++		regmap_write(tcon->regs, SUN60I_TCON_TV_DATA_IO_TRI1_REG, 0);
++		regmap_write(tcon->regs, SUN60I_TCON_TV_PIXEL_DEPTH_REG, 0);
++	}
++
+ 	list_add_tail(&tcon->list, &drv->tcon_list);
+ 
+ 	return 0;
+@@ -1592,6 +1615,12 @@ static const struct sun4i_tcon_quirks su
+ 	.set_mux		= sun8i_r40_tcon_tv_set_mux,
+ };
+ 
++static const struct sun4i_tcon_quirks sun60i_a733_tv_quirks = {
++	.has_channel_1		= true,
++	.polarity_in_ch0	= true,
++	.sun60i_tv		= true,
++};
++
+ /* sun4i_drv uses this list to check if a device node is a TCON */
+ const struct of_device_id sun4i_tcon_of_table[] = {
+ 	{ .compatible = "allwinner,sun4i-a10-tcon", .data = &sun4i_a10_quirks },
+@@ -1613,6 +1642,7 @@ const struct of_device_id sun4i_tcon_of_
+ 	{ .compatible = "allwinner,sun20i-d1-tcon-lcd", .data = &sun20i_d1_lcd_quirks },
+ 	{ .compatible = "allwinner,sun20i-d1-tcon-tv", .data = &sun8i_r40_tv_quirks },
+ 	{ .compatible = "allwinner,sun50i-h616-tcon-tv", .data = &sun50i_h616_tv_quirks },
++	{ .compatible = "allwinner,sun60i-a733-tcon-tv", .data = &sun60i_a733_tv_quirks },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_tcon_of_table);
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.h
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.h
+@@ -139,6 +139,9 @@
+ #define SUN4I_TCON1_BASIC1_X(width)			((((width) - 1) & 0xfff) << 16)
+ #define SUN4I_TCON1_BASIC1_Y(height)			(((height) - 1) & 0xfff)
+ 
++#define SUN60I_TCON_TV_BASIC1_VIC39			BIT(31)
++#define SUN60I_TCON_TV_BASIC1_V_TOTAL(total)		((total) & 0x1ffff)
++
+ #define SUN4I_TCON1_BASIC2_REG			0x9c
+ #define SUN4I_TCON1_BASIC2_X(width)			((((width) - 1) & 0xfff) << 16)
+ #define SUN4I_TCON1_BASIC2_Y(height)			(((height) - 1) & 0xfff)
+@@ -194,6 +197,12 @@
+ #define SUN4I_TCON0_CPU_TRI2_START_DELAY(delay)		(((delay) & 0xffff) << 16)
+ #define SUN4I_TCON0_CPU_TRI2_TRANS_START_SET(set)	((set) & 0xfff)
+ 
++#define SUN60I_TCON_TV_DATA_IO_POL0_REG		0x330
++#define SUN60I_TCON_TV_DATA_IO_POL1_REG		0x334
++#define SUN60I_TCON_TV_DATA_IO_TRI0_REG		0x338
++#define SUN60I_TCON_TV_DATA_IO_TRI1_REG		0x33c
++#define SUN60I_TCON_TV_PIXEL_DEPTH_REG		0x340
++
+ #define SUN4I_TCON_SAFE_PERIOD_REG		0x1f0
+ #define SUN4I_TCON_SAFE_PERIOD_NUM(num)			(((num) & 0xfff) << 16)
+ #define SUN4I_TCON_SAFE_PERIOD_MODE(mode)		((mode) & 0x3)
+@@ -245,6 +254,7 @@ struct sun4i_tcon_quirks {
+ 	bool	supports_lvds;   /* Does the TCON support an LVDS output? */
+ 	bool	polarity_in_ch0; /* some tcon1 channels have polarity bits in tcon0 pol register */
+ 	bool	hdmi_pad;	/* h616 has to enable pad for HDMI */
++	bool	sun60i_tv;	/* a733 tcon tv has no scaler and no pin mapping */
+ 	u8	dclk_min_div;	/* minimum divider for TCON0 DCLK */
+ 
+ 	/* callback to handle tcon muxing options */

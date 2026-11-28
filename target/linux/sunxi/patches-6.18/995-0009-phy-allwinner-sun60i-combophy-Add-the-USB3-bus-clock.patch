@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 11:58:51 +0000
+Subject: [PATCH] phy: allwinner: sun60i-combophy: Add the USB3 bus clock
+
+The A733 DWC3 reads its ID register at probe, before it initialises any
+PHY, through two bus gates in the SerDes top register block. With the
+gates closed the read returns a value other than the DWC3 ID and the
+probe fails. The gates need the SerDes AHB and memory bus clocks and
+the SerDes reset behind them, which Combo PHY 0 holds.
+
+Register the gates as a clock of Combo PHY 0. Its prepare takes the
+SerDes clocks and reset and opens both gates, unprepare closes them.
+The controller lists the clock, so the clock framework keeps it from
+probing before Combo PHY 0, independent of device link ordering. The
+clock is registered last in probe, so no consumer can hold it from a
+Combo PHY 0 whose probe then fails.
+---
+ drivers/phy/allwinner/Kconfig               |  1 +
+ drivers/phy/allwinner/phy-sun60i-combophy.c | 81 ++++++++++++++++++++-
+ 2 files changed, 79 insertions(+), 3 deletions(-)
+
+--- a/drivers/phy/allwinner/Kconfig
++++ b/drivers/phy/allwinner/Kconfig
+@@ -88,6 +88,7 @@ config PHY_SUN60I_U2PHY
+ config PHY_SUN60I_COMBOPHY
+ 	tristate "Allwinner A733 (sun60i) Cadence Combo PHY driver"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
++	depends on COMMON_CLK
+ 	depends on HAS_IOMEM && OF
+ 	depends on RESET_CONTROLLER
+ 	select GENERIC_PHY
+--- a/drivers/phy/allwinner/phy-sun60i-combophy.c
++++ b/drivers/phy/allwinner/phy-sun60i-combophy.c
+@@ -8,6 +8,7 @@
+ #include <linux/array_size.h>
+ #include <linux/bitops.h>
+ #include <linux/clk.h>
++#include <linux/clk-provider.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/io.h>
+@@ -58,6 +59,7 @@
+ #define SERDES_USB3_PIPE_RXD_MAP_REG	0x6104
+ #define SERDES_USB3_PIPE_MAP		GENMASK(3, 0)
+ #define SERDES_USB3_BGR_REG		0x0008
++#define SERDES_USB3_BUS_EN		(BIT(17) | BIT(16))
+ #define SERDES_USB3_U2PHY_RST_N		BIT(4)
+ 
+ /* Combo PHY 1 top register offsets (within SerDes syscon) */
+@@ -100,6 +102,7 @@ enum sun60i_combophy_clk_id {
+ struct sun60i_combophy_data {
+ 	const struct phy_ops *ops;
+ 	u32 phy_type;
++	bool provides_usb3_bus;
+ };
+ 
+ struct sun60i_combophy {
+@@ -109,6 +112,7 @@ struct sun60i_combophy {
+ 	void __iomem *phy_base;
+ 	struct clk_bulk_data clks[NUM_COMBOPHY_CLKS];
+ 	struct reset_control *rst;
++	struct clk_hw usb3_bus_hw;
+ 	struct phy *phy;
+ };
+ 
+@@ -496,8 +500,9 @@ static const struct phy_ops sun60i_combo
+ };
+ 
+ static const struct sun60i_combophy_data sun60i_combophy0_data = {
+-	.ops		= &sun60i_combophy0_ops,
+-	.phy_type	= PHY_TYPE_USB3,
++	.ops			= &sun60i_combophy0_ops,
++	.phy_type		= PHY_TYPE_USB3,
++	.provides_usb3_bus	= true,
+ };
+ 
+ static const struct sun60i_combophy_data sun60i_combophy1_data = {
+@@ -521,6 +526,65 @@ static struct phy *sun60i_combophy_xlate
+ 	return combophy->phy;
+ }
+ 
++static struct sun60i_combophy *to_sun60i_combophy(struct clk_hw *hw)
++{
++	return container_of(hw, struct sun60i_combophy, usb3_bus_hw);
++}
++
++/* Opening only one of the two gates hangs the bus on the next access. */
++static int sun60i_combophy_usb3_bus_prepare(struct clk_hw *hw)
++{
++	struct sun60i_combophy *combophy = to_sun60i_combophy(hw);
++	int ret;
++
++	ret = sun60i_combophy_enable(combophy);
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(combophy->serdes, SERDES_USB3_BGR_REG,
++			      SERDES_USB3_BUS_EN);
++	if (ret)
++		sun60i_combophy_disable(combophy);
++
++	return ret;
++}
++
++static void sun60i_combophy_usb3_bus_unprepare(struct clk_hw *hw)
++{
++	struct sun60i_combophy *combophy = to_sun60i_combophy(hw);
++
++	regmap_clear_bits(combophy->serdes, SERDES_USB3_BGR_REG,
++			  SERDES_USB3_BUS_EN);
++	sun60i_combophy_disable(combophy);
++}
++
++static const struct clk_ops sun60i_combophy_usb3_bus_ops = {
++	.prepare	= sun60i_combophy_usb3_bus_prepare,
++	.unprepare	= sun60i_combophy_usb3_bus_unprepare,
++};
++
++static int sun60i_combophy_usb3_bus_register(struct sun60i_combophy *combophy)
++{
++	struct device *dev = combophy->dev;
++	struct clk_init_data init = {};
++	int ret;
++
++	init.name = devm_kasprintf(dev, GFP_KERNEL, "%s-usb3-bus",
++				   dev_name(dev));
++	if (!init.name)
++		return -ENOMEM;
++
++	init.ops = &sun60i_combophy_usb3_bus_ops;
++	combophy->usb3_bus_hw.init = &init;
++
++	ret = devm_clk_hw_register(dev, &combophy->usb3_bus_hw);
++	if (ret)
++		return ret;
++
++	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get,
++					   &combophy->usb3_bus_hw);
++}
++
+ static int sun60i_combophy_probe(struct platform_device *pdev)
+ {
+ 	struct sun60i_combophy *combophy;
+@@ -572,7 +636,18 @@ static int sun60i_combophy_probe(struct
+ 	phy_set_drvdata(combophy->phy, combophy);
+ 
+ 	provider = devm_of_phy_provider_register(dev, sun60i_combophy_xlate);
+-	return PTR_ERR_OR_ZERO(provider);
++	if (IS_ERR(provider))
++		return PTR_ERR(provider);
++
++	if (!combophy->data->provides_usb3_bus)
++		return 0;
++
++	ret = sun60i_combophy_usb3_bus_register(combophy);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "failed to register the USB 3.1 bus clock\n");
++
++	return 0;
+ }
+ 
+ static const struct of_device_id sun60i_combophy_of_match[] = {

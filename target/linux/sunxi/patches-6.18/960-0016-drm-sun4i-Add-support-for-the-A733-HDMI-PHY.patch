@@ -1,0 +1,645 @@
+From eeb453024c42ab4d4da1a5fdf5e22fa22ea1098b Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:20:32 +0000
+Subject: [PATCH] drm/sun4i: Add support for the A733 HDMI PHY
+
+The HDMI PHY of the A733 is a Synopsys HDMI 2.0 TX PHY whose PLL
+settings live in registers 0x06, 0x10 and 0x11, so the generic
+configuration of the DesignWare driver does not fit and a
+configuration callback writes them. The values per pixel clock band
+and the drive settings are those of the 8 bit columns of the vendor
+BSP, with a clock between two bands taking the higher one.
+
+The glue block has a PLL which multiplies the oscillator by 1 to 256,
+optionally halves the input and divides by 1 to 128. It is the pixel
+clock source of the transmitter and of TCON TV0, so it is registered as
+a clock provider at probe, and the bus clock, the register clock and
+the reset are held from then on. The VCO range of 1260 to 2418 MHz, the
+regulator and phase interpolator settings, the 20 ms lock timeout and
+the 20 us settling time before the output is ungated are taken from
+the BSP, as no documentation of the PLL is available.
+
+The termination reference is set to the resistor on the board, which
+is what the BSP does unless a board asks for the internal calibration.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/Makefile              |   1 +
+ drivers/gpu/drm/sun4i/sun60i_hdmi_phy_clk.c | 265 ++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h       |  56 +++++
+ drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c      | 173 ++++++++++++-
+ 4 files changed, 493 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/gpu/drm/sun4i/sun60i_hdmi_phy_clk.c
+
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -13,6 +13,7 @@ sun4i-drm-hdmi-y		+= sun4i_hdmi_tmds_clk
+ sun8i-drm-hdmi-y		+= sun8i_dw_hdmi.o
+ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy.o
+ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy_clk.o
++sun8i-drm-hdmi-y		+= sun60i_hdmi_phy_clk.o
+ 
+ sun8i-mixer-y			+= sun8i_mixer.o sun8i_ui_layer.o \
+ 				   sun8i_vi_layer.o sun8i_ui_scaler.o \
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun60i_hdmi_phy_clk.c
+@@ -0,0 +1,265 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Pixel clock PLL of the Allwinner A733 HDMI PHY
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/math64.h>
++
++#include "sun8i_dw_hdmi.h"
++
++#define SUN60I_PHY_PLL_N_MAX		256
++#define SUN60I_PHY_PLL_P_MAX		128
++#define SUN60I_PHY_PLL_M_MAX		2
++
++/* lowest and highest VCO rate the vendor BSP runs the PLL at */
++#define SUN60I_PHY_PLL_VCO_MIN		1260000000ULL
++#define SUN60I_PHY_PLL_VCO_MAX		2418000000ULL
++
++/* regulator setting the vendor BSP uses for every rate */
++#define SUN60I_PHY_PLL_LDO_VSET		5
++#define SUN60I_PHY_PLL_PI_CFG		3
++
++/* lock wait and settling time before the output is ungated, vendor BSP */
++#define SUN60I_PHY_PLL_LOCK_TIMEOUT_US	20000
++#define SUN60I_PHY_PLL_STABLE_US	20
++
++struct sun60i_phy_clk {
++	struct clk_hw		hw;
++	struct sun8i_hdmi_phy	*phy;
++};
++
++struct sun60i_phy_pll_cfg {
++	unsigned int	n;
++	unsigned int	m;
++	unsigned int	p;
++};
++
++static inline struct sun60i_phy_clk *hw_to_sun60i_phy_clk(struct clk_hw *hw)
++{
++	return container_of(hw, struct sun60i_phy_clk, hw);
++}
++
++static unsigned long sun60i_phy_pll_rate(unsigned long parent_rate,
++					 const struct sun60i_phy_pll_cfg *cfg)
++{
++	return div_u64((u64)parent_rate * cfg->n, cfg->m * cfg->p);
++}
++
++static unsigned long sun60i_phy_pll_find(unsigned long rate,
++					 unsigned long parent_rate,
++					 struct sun60i_phy_pll_cfg *best)
++{
++	unsigned long best_diff = ULONG_MAX, diff;
++	struct sun60i_phy_pll_cfg cfg;
++	u64 vco, best_vco = 0;
++
++	for (cfg.m = 1; cfg.m <= SUN60I_PHY_PLL_M_MAX; cfg.m++) {
++		for (cfg.n = 1; cfg.n <= SUN60I_PHY_PLL_N_MAX; cfg.n++) {
++			vco = div_u64((u64)parent_rate * cfg.n, cfg.m);
++			if (vco < SUN60I_PHY_PLL_VCO_MIN ||
++			    vco > SUN60I_PHY_PLL_VCO_MAX)
++				continue;
++
++			cfg.p = clamp_t(u64, DIV_ROUND_CLOSEST_ULL(vco, rate),
++					1, SUN60I_PHY_PLL_P_MAX);
++			diff = abs_diff(sun60i_phy_pll_rate(parent_rate, &cfg),
++					rate);
++			if (diff > best_diff ||
++			    (diff == best_diff && vco <= best_vco))
++				continue;
++
++			best_diff = diff;
++			best_vco = vco;
++			*best = cfg;
++		}
++	}
++
++	if (!best_vco)
++		return 0;
++
++	return sun60i_phy_pll_rate(parent_rate, best);
++}
++
++static int sun60i_phy_clk_determine_rate(struct clk_hw *hw,
++					 struct clk_rate_request *req)
++{
++	struct sun60i_phy_pll_cfg cfg;
++	unsigned long rate;
++
++	if (!req->rate)
++		return -EINVAL;
++
++	rate = sun60i_phy_pll_find(req->rate, req->best_parent_rate, &cfg);
++	if (!rate)
++		return -EINVAL;
++
++	req->rate = rate;
++
++	return 0;
++}
++
++static unsigned long sun60i_phy_clk_recalc_rate(struct clk_hw *hw,
++						unsigned long parent_rate)
++{
++	struct sun60i_phy_clk *priv = hw_to_sun60i_phy_clk(hw);
++	struct sun60i_phy_pll_cfg cfg;
++	u32 val;
++
++	regmap_read(priv->phy->regs, SUN60I_HDMI_PHY_PLL_CTRL_REG, &val);
++
++	cfg.n = FIELD_GET(SUN60I_HDMI_PHY_PLL_CTRL_N_MSK, val) + 1;
++	cfg.p = FIELD_GET(SUN60I_HDMI_PHY_PLL_CTRL_P_MSK, val) + 1;
++	cfg.m = (val & SUN60I_HDMI_PHY_PLL_CTRL_INPUT_DIV2) ? 2 : 1;
++
++	return sun60i_phy_pll_rate(parent_rate, &cfg);
++}
++
++static void sun60i_phy_clk_gate(struct sun60i_phy_clk *priv)
++{
++	regmap_clear_bits(priv->phy->regs, SUN60I_HDMI_PHY_PLL_CTRL_REG,
++			  SUN60I_HDMI_PHY_PLL_CTRL_OUTPUT_GATE);
++}
++
++static int sun60i_phy_clk_ungate(struct sun60i_phy_clk *priv)
++{
++	struct regmap *regs = priv->phy->regs;
++	u32 val;
++	int ret;
++
++	regmap_set_bits(regs, SUN60I_HDMI_PHY_PLL_CTRL_REG,
++			SUN60I_HDMI_PHY_PLL_CTRL_EN |
++			SUN60I_HDMI_PHY_PLL_CTRL_LDO_EN);
++	regmap_set_bits(regs, SUN60I_HDMI_PHY_CLK_REG,
++			SUN60I_HDMI_PHY_CLK_LEVEL_SHIFTER_GATE);
++	regmap_set_bits(regs, SUN60I_HDMI_PHY_PLL_CTRL_REG,
++			SUN60I_HDMI_PHY_PLL_CTRL_LOCK_EN);
++
++	ret = regmap_read_poll_timeout(regs, SUN60I_HDMI_PHY_PLL_STS_REG, val,
++				       val & SUN60I_HDMI_PHY_PLL_STS_LOCK, 0,
++				       SUN60I_PHY_PLL_LOCK_TIMEOUT_US);
++	if (ret)
++		return ret;
++
++	udelay(SUN60I_PHY_PLL_STABLE_US);
++
++	regmap_set_bits(regs, SUN60I_HDMI_PHY_PLL_CTRL_REG,
++			SUN60I_HDMI_PHY_PLL_CTRL_OUTPUT_GATE);
++
++	return 0;
++}
++
++static int sun60i_phy_clk_is_prepared(struct clk_hw *hw)
++{
++	struct sun60i_phy_clk *priv = hw_to_sun60i_phy_clk(hw);
++	u32 val;
++
++	regmap_read(priv->phy->regs, SUN60I_HDMI_PHY_PLL_CTRL_REG, &val);
++
++	return !!(val & SUN60I_HDMI_PHY_PLL_CTRL_OUTPUT_GATE);
++}
++
++static int sun60i_phy_clk_set_rate(struct clk_hw *hw, unsigned long rate,
++				   unsigned long parent_rate)
++{
++	struct sun60i_phy_clk *priv = hw_to_sun60i_phy_clk(hw);
++	struct regmap *regs = priv->phy->regs;
++	struct sun60i_phy_pll_cfg cfg;
++	bool ungated;
++	u32 val;
++
++	if (!sun60i_phy_pll_find(rate, parent_rate, &cfg))
++		return -EINVAL;
++
++	ungated = sun60i_phy_clk_is_prepared(hw);
++	sun60i_phy_clk_gate(priv);
++
++	val = FIELD_PREP(SUN60I_HDMI_PHY_PLL_CTRL_N_MSK, cfg.n - 1) |
++	      FIELD_PREP(SUN60I_HDMI_PHY_PLL_CTRL_P_MSK, cfg.p - 1);
++	if (cfg.m == 2)
++		val |= SUN60I_HDMI_PHY_PLL_CTRL_INPUT_DIV2;
++
++	regmap_update_bits(regs, SUN60I_HDMI_PHY_PLL_CTRL_REG,
++			   SUN60I_HDMI_PHY_PLL_CTRL_INPUT_DIV2 |
++			   SUN60I_HDMI_PHY_PLL_CTRL_LOCK_MODE_MSK |
++			   SUN60I_HDMI_PHY_PLL_CTRL_N_MSK |
++			   SUN60I_HDMI_PHY_PLL_CTRL_P_MSK, val);
++
++	regmap_write(regs, SUN60I_HDMI_PHY_PLL_LDO_REG,
++		     SUN60I_HDMI_PHY_PLL_LDO_EN |
++		     SUN60I_HDMI_PHY_PLL_LDO_VCO_START_EN |
++		     FIELD_PREP(SUN60I_HDMI_PHY_PLL_LDO_VSET_MSK,
++				SUN60I_PHY_PLL_LDO_VSET));
++	regmap_write(regs, SUN60I_HDMI_PHY_PLL_PAT0_REG,
++		     SUN60I_HDMI_PHY_PLL_PAT0_SIG_DELT_PAT_EN);
++	regmap_write(regs, SUN60I_HDMI_PHY_PLL_PAT1_REG,
++		     FIELD_PREP(SUN60I_HDMI_PHY_PLL_PAT1_PI_CFG_MSK,
++				SUN60I_PHY_PLL_PI_CFG));
++
++	if (!ungated)
++		return 0;
++
++	return sun60i_phy_clk_ungate(priv);
++}
++
++static int sun60i_phy_clk_prepare(struct clk_hw *hw)
++{
++	return sun60i_phy_clk_ungate(hw_to_sun60i_phy_clk(hw));
++}
++
++static void sun60i_phy_clk_unprepare(struct clk_hw *hw)
++{
++	sun60i_phy_clk_gate(hw_to_sun60i_phy_clk(hw));
++}
++
++static const struct clk_ops sun60i_phy_clk_ops = {
++	.determine_rate	= sun60i_phy_clk_determine_rate,
++	.recalc_rate	= sun60i_phy_clk_recalc_rate,
++	.set_rate	= sun60i_phy_clk_set_rate,
++
++	.prepare	= sun60i_phy_clk_prepare,
++	.unprepare	= sun60i_phy_clk_unprepare,
++	.is_prepared	= sun60i_phy_clk_is_prepared,
++};
++
++unsigned long sun60i_phy_clk_round_rate(struct sun8i_hdmi_phy *phy,
++					unsigned long rate)
++{
++	struct clk_hw *parent = clk_hw_get_parent(phy->pixel_pll);
++	struct sun60i_phy_pll_cfg cfg;
++
++	if (!parent || !rate)
++		return 0;
++
++	return sun60i_phy_pll_find(rate, clk_hw_get_rate(parent), &cfg);
++}
++
++int sun60i_phy_clk_create(struct sun8i_hdmi_phy *phy, struct device *dev)
++{
++	static const struct clk_parent_data parent = { .fw_name = "hosc" };
++	struct clk_init_data init = { };
++	struct sun60i_phy_clk *priv;
++	int ret;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	init.name = "hdmi-phy-pll";
++	init.ops = &sun60i_phy_clk_ops;
++	init.parent_data = &parent;
++	init.num_parents = 1;
++
++	priv->phy = phy;
++	priv->hw.init = &init;
++	phy->pixel_pll = &priv->hw;
++
++	ret = devm_clk_hw_register(dev, &priv->hw);
++	if (ret)
++		return ret;
++
++	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get,
++					   &priv->hw);
++}
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+@@ -145,11 +145,62 @@
+ 
+ #define SUN8I_HDMI_PHY_CEC_REG		0x003c
+ 
++#define SUN60I_HDMI_PHY_CFG_REG		0x0000
++#define SUN60I_HDMI_PHY_CFG_RESET		BIT(0)
++#define SUN60I_HDMI_PHY_CFG_PDDQ		BIT(1)
++#define SUN60I_HDMI_PHY_CFG_TXPWRON		BIT(2)
++#define SUN60I_HDMI_PHY_CFG_ENHPDRXSENSE	BIT(4)
++
++#define SUN60I_HDMI_PHY_PLL_CTRL_REG	0x0020
++#define SUN60I_HDMI_PHY_PLL_CTRL_INPUT_DIV2	BIT(1)
++#define SUN60I_HDMI_PHY_PLL_CTRL_LOCK_MODE_MSK	GENMASK(7, 5)
++#define SUN60I_HDMI_PHY_PLL_CTRL_N_MSK		GENMASK(15, 8)
++#define SUN60I_HDMI_PHY_PLL_CTRL_P_MSK		GENMASK(22, 16)
++#define SUN60I_HDMI_PHY_PLL_CTRL_OUTPUT_GATE	BIT(27)
++#define SUN60I_HDMI_PHY_PLL_CTRL_LOCK_EN	BIT(29)
++#define SUN60I_HDMI_PHY_PLL_CTRL_LDO_EN		BIT(30)
++#define SUN60I_HDMI_PHY_PLL_CTRL_EN		BIT(31)
++
++#define SUN60I_HDMI_PHY_CLK_REG		0x0024
++#define SUN60I_HDMI_PHY_CLK_LEVEL_SHIFTER_GATE	BIT(7)
++#define SUN60I_HDMI_PHY_CLK_SRC_CCU		BIT(8)
++
++#define SUN60I_HDMI_PHY_PLL_LDO_REG	0x0028
++#define SUN60I_HDMI_PHY_PLL_LDO_VCO_START_EN	BIT(12)
++#define SUN60I_HDMI_PHY_PLL_LDO_VSET_MSK	GENMASK(16, 14)
++#define SUN60I_HDMI_PHY_PLL_LDO_EN		BIT(17)
++
++#define SUN60I_HDMI_PHY_PLL_PAT0_REG	0x002c
++#define SUN60I_HDMI_PHY_PLL_PAT0_SIG_DELT_PAT_EN	BIT(31)
++
++#define SUN60I_HDMI_PHY_PLL_PAT1_REG	0x0030
++#define SUN60I_HDMI_PHY_PLL_PAT1_PI_CFG_MSK	GENMASK(30, 28)
++
++#define SUN60I_HDMI_PHY_PLL_STS_REG	0x0040
++#define SUN60I_HDMI_PHY_PLL_STS_LOCK		BIT(0)
++
++/* in the system control block */
++#define SUN60I_SYS_RESCAL_CTRL_REG	0x0160
++#define SUN60I_SYS_RESCAL_CTRL_HDMI_RES_SEL	BIT(12)
++#define SUN60I_SYS_RES0_CTRL_REG	0x0164
++#define SUN60I_SYS_RES0_CTRL_HDMI_MSK		GENMASK(31, 24)
++
++/* Synopsys HDMI 2.0 TX PHY registers, reached through the PHY I2C master */
++#define SUN60I_SNPS_PHY_OPMODE_PLLCFG	0x06
++#define SUN60I_SNPS_PHY_CKSYMTXCTRL	0x09
++#define SUN60I_SNPS_PHY_VLEVCTRL	0x0e
++#define SUN60I_SNPS_PHY_PLLCURRGMPCTRL	0x10
++#define SUN60I_SNPS_PHY_PLLDIVCTRL	0x11
++#define SUN60I_SNPS_PHY_TXTERM		0x19
++
+ struct sun8i_hdmi_phy;
+ 
+ struct sun8i_hdmi_phy_variant {
+ 	bool has_phy_clk;
+ 	bool has_second_pll;
++	bool has_pixel_pll;
++	int (*phy_configure)(struct dw_hdmi *hdmi, void *data,
++			     unsigned long mpixelclock);
+ 	const struct dw_hdmi_curr_ctrl *cur_ctr;
+ 	const struct dw_hdmi_mpll_config *mpll_cfg;
+ 	const struct dw_hdmi_phy_config *phy_cfg;
+@@ -163,9 +214,11 @@ struct sun8i_hdmi_phy {
+ 	struct clk			*clk_phy;
+ 	struct clk			*clk_pll0;
+ 	struct clk			*clk_pll1;
++	struct clk_hw			*pixel_pll;
+ 	struct device			*dev;
+ 	unsigned int			rcal;
+ 	struct regmap			*regs;
++	struct regmap			*syscon;
+ 	struct reset_control		*rst_phy;
+ 	const struct sun8i_hdmi_phy_variant *variant;
+ };
+@@ -206,5 +259,8 @@ void sun8i_hdmi_phy_set_ops(struct sun8i
+ 
+ int sun8i_phy_clk_create(struct sun8i_hdmi_phy *phy, struct device *dev,
+ 			 bool second_parent);
++int sun60i_phy_clk_create(struct sun8i_hdmi_phy *phy, struct device *dev);
++unsigned long sun60i_phy_clk_round_rate(struct sun8i_hdmi_phy *phy,
++					unsigned long rate);
+ 
+ #endif /* _SUN8I_DW_HDMI_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c
++++ b/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -283,6 +284,77 @@ static const struct dw_hdmi_phy_config s
+ 	{ ~0UL,      0x0000, 0x0000, 0x0000 }
+ };
+ 
++struct sun60i_hdmi_phy_pll_params {
++	unsigned long mpixelclock;
++	u16 opmode_pllcfg;
++	u16 pllcurrgmpctrl;
++	u16 plldivctrl;
++};
++
++struct sun60i_hdmi_phy_drive_params {
++	unsigned long mpixelclock;
++	u16 txterm;
++	u16 vlevctrl;
++	u16 cksymtxctrl;
++};
++
++static const struct sun60i_hdmi_phy_pll_params sun60i_a733_pll_params[] = {
++	{  35500000, 0x0003, 0x0283, 0x0628 },
++	{  44900000, 0x0003, 0x0285, 0x0228 },
++	{  71000000, 0x0002, 0x1183, 0x0614 },
++	{  90000000, 0x0002, 0x1142, 0x0214 },
++	{ 118000000, 0x0001, 0x20c0, 0x060a },
++	{ 180000000, 0x0001, 0x2080, 0x020a },
++	{ 237600000, 0x0000, 0x3040, 0x0605 },
++	{ 330000000, 0x0000, 0x3041, 0x0205 },
++	{ 432000000, 0x0640, 0x3041, 0x0205 },
++	{ 594000000, 0x0640, 0x3080, 0x0005 },
++};
++
++static const struct sun60i_hdmi_phy_drive_params sun60i_a733_drive_params[] = {
++	{ 165000000, 0x0007, 0x8160, 0x8188 },
++	{ 340000000, 0x0004, 0x8040, 0x8e85 },
++	{ 600000000, 0x0000, 0x80c0, 0x82f6 },
++};
++
++static int sun60i_a733_hdmi_phy_configure(struct dw_hdmi *hdmi, void *data,
++					  unsigned long mpixelclock)
++{
++	const struct sun60i_hdmi_phy_drive_params *drive = NULL;
++	const struct sun60i_hdmi_phy_pll_params *pll = NULL;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sun60i_a733_pll_params); i++) {
++		if (mpixelclock <= sun60i_a733_pll_params[i].mpixelclock) {
++			pll = &sun60i_a733_pll_params[i];
++			break;
++		}
++	}
++
++	for (i = 0; i < ARRAY_SIZE(sun60i_a733_drive_params); i++) {
++		if (mpixelclock < sun60i_a733_drive_params[i].mpixelclock) {
++			drive = &sun60i_a733_drive_params[i];
++			break;
++		}
++	}
++
++	if (!pll || !drive)
++		return -EINVAL;
++
++	dw_hdmi_phy_i2c_write(hdmi, pll->opmode_pllcfg,
++			      SUN60I_SNPS_PHY_OPMODE_PLLCFG);
++	dw_hdmi_phy_i2c_write(hdmi, pll->pllcurrgmpctrl,
++			      SUN60I_SNPS_PHY_PLLCURRGMPCTRL);
++	dw_hdmi_phy_i2c_write(hdmi, pll->plldivctrl,
++			      SUN60I_SNPS_PHY_PLLDIVCTRL);
++	dw_hdmi_phy_i2c_write(hdmi, drive->txterm, SUN60I_SNPS_PHY_TXTERM);
++	dw_hdmi_phy_i2c_write(hdmi, drive->vlevctrl, SUN60I_SNPS_PHY_VLEVCTRL);
++	dw_hdmi_phy_i2c_write(hdmi, drive->cksymtxctrl,
++			      SUN60I_SNPS_PHY_CKSYMTXCTRL);
++
++	return 0;
++}
++
+ static void sun8i_hdmi_phy_set_polarity(struct sun8i_hdmi_phy *phy,
+ 					const struct drm_display_mode *mode)
+ {
+@@ -579,6 +651,24 @@ static void sun50i_hdmi_phy_init_h6(stru
+ 			   0xffff0000, 0x80c00000);
+ }
+ 
++static void sun60i_hdmi_phy_init_a733(struct sun8i_hdmi_phy *phy)
++{
++	/* The termination reference is the resistor on the board */
++	regmap_set_bits(phy->syscon, SUN60I_SYS_RESCAL_CTRL_REG,
++			SUN60I_SYS_RESCAL_CTRL_HDMI_RES_SEL);
++	regmap_clear_bits(phy->syscon, SUN60I_SYS_RES0_CTRL_REG,
++			  SUN60I_SYS_RES0_CTRL_HDMI_MSK);
++
++	regmap_set_bits(phy->regs, SUN60I_HDMI_PHY_CFG_REG,
++			SUN60I_HDMI_PHY_CFG_RESET |
++			SUN60I_HDMI_PHY_CFG_PDDQ |
++			SUN60I_HDMI_PHY_CFG_TXPWRON |
++			SUN60I_HDMI_PHY_CFG_ENHPDRXSENSE);
++
++	regmap_clear_bits(phy->regs, SUN60I_HDMI_PHY_CLK_REG,
++			  SUN60I_HDMI_PHY_CLK_SRC_CCU);
++}
++
+ static void sun8i_hdmi_phy_init_a83t(struct sun8i_hdmi_phy *phy)
+ {
+ 	sun8i_hdmi_phy_unlock(phy);
+@@ -739,6 +829,9 @@ void sun8i_hdmi_phy_set_ops(struct sun8i
+ 		plat_data->phy_ops = variant->phy_ops;
+ 		plat_data->phy_name = "sun8i_dw_hdmi_phy";
+ 		plat_data->phy_data = phy;
++	} else if (variant->phy_configure) {
++		plat_data->configure_phy = variant->phy_configure;
++		plat_data->phy_type = DW_HDMI_PHY_DWC_HDMI20_TX_PHY;
+ 	} else {
+ 		plat_data->mpll_cfg = variant->mpll_cfg;
+ 		plat_data->cur_ctr = variant->cur_ctr;
+@@ -754,6 +847,14 @@ static const struct regmap_config sun8i_
+ 	.name		= "phy"
+ };
+ 
++static const struct regmap_config sun60i_hdmi_phy_regmap_config = {
++	.reg_bits	= 32,
++	.val_bits	= 32,
++	.reg_stride	= 4,
++	.max_register	= SUN60I_HDMI_PHY_PLL_STS_REG,
++	.name		= "phy"
++};
++
+ static const struct sun8i_hdmi_phy_variant sun8i_a83t_hdmi_phy = {
+ 	.phy_ops = &sun8i_a83t_hdmi_phy_ops,
+ 	.phy_init = &sun8i_hdmi_phy_init_a83t,
+@@ -792,6 +893,12 @@ static const struct sun8i_hdmi_phy_varia
+ 	.phy_init = &sun50i_hdmi_phy_init_h6,
+ };
+ 
++static const struct sun8i_hdmi_phy_variant sun60i_a733_hdmi_phy = {
++	.has_pixel_pll = true,
++	.phy_configure = sun60i_a733_hdmi_phy_configure,
++	.phy_init = sun60i_hdmi_phy_init_a733,
++};
++
+ static const struct of_device_id sun8i_hdmi_phy_of_table[] = {
+ 	{
+ 		.compatible = "allwinner,sun8i-a83t-hdmi-phy",
+@@ -817,9 +924,60 @@ static const struct of_device_id sun8i_h
+ 		.compatible = "allwinner,sun50i-h616-hdmi-phy",
+ 		.data = &sun50i_h616_hdmi_phy,
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-hdmi-phy",
++		.data = &sun60i_a733_hdmi_phy,
++	},
+ 	{ /* sentinel */ }
+ };
+ 
++static void sun60i_hdmi_phy_pll_release(void *data)
++{
++	struct sun8i_hdmi_phy *phy = data;
++
++	clk_disable_unprepare(phy->clk_mod);
++	clk_disable_unprepare(phy->clk_bus);
++	reset_control_assert(phy->rst_phy);
++}
++
++/* The pixel PLL has consumers before the HDMI controller binds */
++static int sun60i_hdmi_phy_pll_init(struct sun8i_hdmi_phy *phy)
++{
++	struct device *dev = phy->dev;
++	int ret;
++
++	phy->syscon = syscon_regmap_lookup_by_phandle(dev->of_node,
++						      "allwinner,syscon");
++	if (IS_ERR(phy->syscon))
++		return dev_err_probe(dev, PTR_ERR(phy->syscon),
++				     "Could not get the system control regmap\n");
++
++	ret = reset_control_deassert(phy->rst_phy);
++	if (ret)
++		return ret;
++
++	ret = clk_prepare_enable(phy->clk_bus);
++	if (ret)
++		goto err_assert_rst_phy;
++
++	ret = clk_prepare_enable(phy->clk_mod);
++	if (ret)
++		goto err_disable_clk_bus;
++
++	ret = devm_add_action_or_reset(dev, sun60i_hdmi_phy_pll_release, phy);
++	if (ret)
++		return ret;
++
++	return sun60i_phy_clk_create(phy, dev);
++
++err_disable_clk_bus:
++	clk_disable_unprepare(phy->clk_bus);
++err_assert_rst_phy:
++	reset_control_assert(phy->rst_phy);
++
++	return ret;
++}
++
+ int sun8i_hdmi_phy_get(struct sun8i_dw_hdmi *hdmi, struct device_node *node)
+ {
+ 	struct platform_device *pdev = of_find_device_by_node(node);
+@@ -846,6 +1004,7 @@ static int sun8i_hdmi_phy_probe(struct p
+ 	struct device *dev = &pdev->dev;
+ 	struct sun8i_hdmi_phy *phy;
+ 	void __iomem *regs;
++	int ret;
+ 
+ 	phy = devm_kzalloc(dev, sizeof(*phy), GFP_KERNEL);
+ 	if (!phy)
+@@ -859,8 +1018,12 @@ static int sun8i_hdmi_phy_probe(struct p
+ 		return dev_err_probe(dev, PTR_ERR(regs),
+ 				     "Couldn't map the HDMI PHY registers\n");
+ 
+-	phy->regs = devm_regmap_init_mmio(dev, regs,
+-					  &sun8i_hdmi_phy_regmap_config);
++	if (phy->variant->has_pixel_pll)
++		phy->regs = devm_regmap_init_mmio(dev, regs,
++						  &sun60i_hdmi_phy_regmap_config);
++	else
++		phy->regs = devm_regmap_init_mmio(dev, regs,
++						  &sun8i_hdmi_phy_regmap_config);
+ 	if (IS_ERR(phy->regs))
+ 		return dev_err_probe(dev, PTR_ERR(phy->regs),
+ 				     "Couldn't create the HDMI PHY regmap\n");
+@@ -894,6 +1057,12 @@ static int sun8i_hdmi_phy_probe(struct p
+ 		return dev_err_probe(dev, PTR_ERR(phy->rst_phy),
+ 				     "Could not get phy reset control\n");
+ 
++	if (phy->variant->has_pixel_pll) {
++		ret = sun60i_hdmi_phy_pll_init(phy);
++		if (ret)
++			return ret;
++	}
++
+ 	platform_set_drvdata(pdev, phy);
+ 
+ 	return 0;

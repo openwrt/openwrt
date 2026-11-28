@@ -1,0 +1,39 @@
+From 6ec24e1ff52508e4a904651eaa55f0c2805c79b2 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:37:56 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add HYM8563 RTC
+
+The clock output of the HYM8563 real time clock on R_I2C2 is the
+32.768 kHz low power clock of the Wi-Fi and Bluetooth module, so hand
+that clock to the module's power sequence, which keeps the output
+running while the module is powered. Run R_I2C2 in fast mode, which
+the RTC supports.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -130,6 +130,8 @@
+ 
+ 	wifi_pwrseq: wifi-pwrseq {
+ 		compatible = "mmc-pwrseq-simple";
++		clocks = <&hym8563>;
++		clock-names = "ext_clock";
+ 		reset-gpios = <&r_pio 1 1 GPIO_ACTIVE_LOW>; /* PM1 */
+ 	};
+ };
+@@ -536,9 +538,10 @@
+ &r_i2c2 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&r_i2c2_pl_pins>;
++	clock-frequency = <400000>;
+ 	status = "okay";
+ 
+-	rtc@51 {
++	hym8563: rtc@51 {
+ 		compatible = "haoyu,hym8563";
+ 		reg = <0x51>;
+ 		#clock-cells = <0>;

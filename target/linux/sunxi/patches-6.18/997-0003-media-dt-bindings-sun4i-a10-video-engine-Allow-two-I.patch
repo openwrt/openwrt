@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 20:39:59 +0000
+Subject: [PATCH] media: dt-bindings: sun4i-a10-video-engine: Allow two IOMMUs
+
+The video decoder of the A733 reaches memory through two ports of the
+IOMMU, as the video engines of the H6 and H616 do. Take both entries of
+the iommus property on the A733 as well.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bindings/media/allwinner,sun4i-a10-video-engine.yaml         | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
++++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
+@@ -109,6 +109,7 @@ allOf:
+           contains:
+             enum:
+               - allwinner,sun50i-h6-video-engine
++              - allwinner,sun60i-a733-video-engine
+     then:
+       properties:
+         iommus:

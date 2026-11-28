@@ -1,0 +1,65 @@
+From 9d8ef4e1e7e5d2cfe2a391b23270fc54085e1786 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Mon, 30 Nov 2026 12:29:59 +1100
+Subject: [PATCH] net: stmmac: dwmac-sun55i: Invert RGMII RX clock on A733
+ GMAC210
+
+A733 GMAC210 requires RX clock inversion (SYSCON_ERXIE, BIT(4) in glue
+offset 0x00) for standard RGMII timing. Without ERXIE set, RX requires
+~3.8-4.1 ns of total delay (almost half a 125 MHz clock period) instead
+of standard 2 ns RGMII-ID timing.
+
+With ERXIE enabled, RX timing is satisfied without PHY or MAC RX delay
+chains. Downgrade PHY_INTERFACE_MODE_RGMII_ID to
+PHY_INTERFACE_MODE_RGMII_TXID (and RGMII_RXID to RGMII) so the PHY only
+applies TX delay and boards do not need rx-internal-delay-ps overrides.
+
+Assisted-by: LLM
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+[v1 glue: set SYSCON_ERXIE next to the per-compatible etcs_rgmii]
+---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
+@@ -34,7 +34,8 @@
+ #define SYSCON_ETXDC_MASK		GENMASK(12, 10)
+ #define SYSCON_ERXDC_MASK		GENMASK(9, 5)
+ /* EMAC PHY Interface Type */
+-#define SYSCON_EPIT			BIT(2) /* 1: RGMII, 0: MII */
++#define SYSCON_ERXIE		BIT(4) /* 1: invert RX clock */
++#define SYSCON_EPIT		BIT(2) /* 1: RGMII, 0: MII */
+ #define SYSCON_ETCS_MASK		GENMASK(1, 0)
+ #define SYSCON_ETCS_MII		0x0
+ #define SYSCON_ETCS_EXT_GMII	0x1
+@@ -52,6 +53,7 @@ struct sun55i_gmac_data {
+ 	u32 offset;
+ 	u32 etcs_rgmii;
+ 	bool has_clk_gate;
++	bool rx_clk_inv;
+ };
+ 
+ struct sun55i_gmac {
+@@ -158,6 +160,13 @@ static int sun55i_gmac200_parse_config(s
+ 	case PHY_INTERFACE_MODE_RGMII_ID:
+ 	case PHY_INTERFACE_MODE_RGMII_RXID:
+ 		reg |= SYSCON_EPIT | data->etcs_rgmii;
++		if (data->rx_clk_inv) {
++			reg |= SYSCON_ERXIE;
++			if (plat->phy_interface == PHY_INTERFACE_MODE_RGMII_ID)
++				plat->phy_interface = PHY_INTERFACE_MODE_RGMII_TXID;
++			else if (plat->phy_interface == PHY_INTERFACE_MODE_RGMII_RXID)
++				plat->phy_interface = PHY_INTERFACE_MODE_RGMII;
++		}
+ 		break;
+ 	case PHY_INTERFACE_MODE_RMII:
+ 		reg |= SYSCON_RMII_EN;
+@@ -292,6 +301,7 @@ static const struct sun55i_gmac_data sun
+ 	.rxdly_step_ps = 180,
+ 	.etcs_rgmii = SYSCON_ETCS_INT_GMII,
+ 	.has_clk_gate = true,
++	.rx_clk_inv = true,
+ };
+ 
+ static const struct of_device_id sun55i_gmac200_match[] = {
