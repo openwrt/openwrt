@@ -1,7 +1,7 @@
-From 653b8680b2af40c8cde66b56134bd8a2be4f610a Mon Sep 17 00:00:00 2001
+From 1d8a4d68ba4363ef57f39cf2f580b81782ac39e8 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Sun, 12 Jan 2025 21:33:53 +0100
-Subject: [PATCH 1/8] refactor(allwinner): split cortex-a53 and gicv2 config
+Subject: [PATCH] refactor(allwinner): split cortex-a53 and gicv2 config
 
 Till now all Allwinner 64-bit SoC were Cortex-A53 and used GICv2. In
 preparation for newer cores with newer GIC split out those settings to
@@ -9,6 +9,7 @@ separate mk file.
 
 Change-Id: Ic5e2bd5034c87bc7fe1f64e1867a369fe700848c
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+(cherry picked from commit 2deac7aad9b3f9f2c39911767dd68e83569b2c07)
 ---
  plat/allwinner/common/allwinner-common-a53.mk | 20 +++++++++++++++++++
  plat/allwinner/common/allwinner-common.mk     | 13 ------------

@@ -1,0 +1,508 @@
+From b47947c90d5bbc5667869c172a4b27d5f40cc096 Mon Sep 17 00:00:00 2001
+From: Parthiban Nallathambi <parthiban@linumiz.com>
+Date: Tue, 13 May 2025 14:04:59 +0530
+Subject: [PATCH] feat(allwinner): add support for allwinner A133 SoC
+
+Add support for Allwinner A133 SoC. Although A133 comes with A2,
+the size of SRAM A2 section is limited i.e 64KB. So running all
+functional part of BL31 needs custom changes to reduce the size.
+
+Instead of running from SRAM, support is added to run from DRAM
+as like H616. This port is tested with both AXP707 and AXP717 PMIC,
+multi-core booting and reset handling works.
+
+The newly introduced build target sun50i_a133 is aimed to support the
+following Allwinner SoCs:
+- A100
+- A133
+- A133P
+- R818
+- T800
+
+While here, mention H64 and H700 SoCs as well.
+
+Change-Id: I94605240ef9e4b1ac9078a8b0f692ffe8b9d1094
+Co-developed-by: Alexander Sverdlin <alexander.sverdlin@gmail.com>
+Signed-off-by: Parthiban Nallathambi <parthiban@linumiz.com>
+Signed-off-by: Alexander Sverdlin <alexander.sverdlin@gmail.com>
+(cherry picked from commit a584e8632a7aacab26b2a46d0d8dc18b794eb5f5)
+---
+ docs/plat/allwinner.rst                       |  47 +++--
+ plat/allwinner/common/include/sunxi_def.h     |   1 +
+ plat/allwinner/common/sunxi_bl31_setup.c      |   3 +
+ plat/allwinner/common/sunxi_common.c          |   8 +
+ .../allwinner/sun50i_a133/include/sunxi_ccu.h |  14 ++
+ .../sun50i_a133/include/sunxi_cpucfg.h        |  47 +++++
+ .../sun50i_a133/include/sunxi_mmap.h          |  48 +++++
+ .../allwinner/sun50i_a133/include/sunxi_spc.h |  16 ++
+ plat/allwinner/sun50i_a133/platform.mk        |  18 ++
+ .../allwinner/sun50i_a133/sunxi_idle_states.c |  11 ++
+ plat/allwinner/sun50i_a133/sunxi_power.c      | 181 ++++++++++++++++++
+ 11 files changed, 370 insertions(+), 24 deletions(-)
+ create mode 100644 plat/allwinner/sun50i_a133/include/sunxi_ccu.h
+ create mode 100644 plat/allwinner/sun50i_a133/include/sunxi_cpucfg.h
+ create mode 100644 plat/allwinner/sun50i_a133/include/sunxi_mmap.h
+ create mode 100644 plat/allwinner/sun50i_a133/include/sunxi_spc.h
+ create mode 100644 plat/allwinner/sun50i_a133/platform.mk
+ create mode 100644 plat/allwinner/sun50i_a133/sunxi_idle_states.c
+ create mode 100644 plat/allwinner/sun50i_a133/sunxi_power.c
+
+--- a/docs/plat/allwinner.rst
++++ b/docs/plat/allwinner.rst
+@@ -10,23 +10,19 @@ Building TF-A
+ 
+ There is one build target per supported SoC:
+ 
+-+------+-------------------+
+-| SoC  | TF-A build target |
+-+======+===================+
+-| A64  | sun50i_a64        |
+-+------+-------------------+
+-| H5   | sun50i_a64        |
+-+------+-------------------+
+-| H6   | sun50i_h6         |
+-+------+-------------------+
+-| H616 | sun50i_h616       |
+-+------+-------------------+
+-| H313 | sun50i_h616       |
+-+------+-------------------+
+-| T507 | sun50i_h616       |
+-+------+-------------------+
+-| R329 | sun50i_r329       |
+-+------+-------------------+
+++-------------------+-------------------------------+
++| TF-A build target | Supported SoCs                |
+++===================+===============================+
++| sun50i_a133       | A100, A133, A133P, R818, T800 |
+++-------------------+-------------------------------+
++| sun50i_a64        | A64, H5, H64                  |
+++-------------------+-------------------------------+
++| sun50i_h6         | H6                            |
+++-------------------+-------------------------------+
++| sun50i_h616       | H313, H616, H700, T507        |
+++-------------------+-------------------------------+
++| sun50i_r329       | R329                          |
+++-------------------+-------------------------------+
+ 
+ To build with the default settings for a particular SoC:
+ 
+@@ -123,14 +119,17 @@ The mapping we use on those SoCs is as f
+    0 64K         16M       160M    192M  256M             virtual address
+ 
+ 
+-H616 SoC
+-~~~~~~~~
++A133, H616 SoCs
++~~~~~~~~~~~~~~~
+ 
+-The H616 lacks the secure SRAM region present on the other SoCs, also
+-lacks the "ARISC" management processor (SCP) we use. BL31 thus needs to
+-run from DRAM, which prevents our compressed virtual memory map described
+-above. Since running in DRAM also lifts the restriction of the limited
+-SRAM size, we use the normal 1:1 mapping with 32 bits worth of virtual
++The H616 lacks the secure SRAM region present on the other SoCs, also lacks the
++"ARISC" management processor (SCP) we use.
++
++In A133 the size of SRAM A2 section is limited to 64KB.
++
++BL31 thus needs to run from DRAM, which prevents our compressed virtual memory
++map described above. Since running in DRAM also lifts the restriction of the
++limited SRAM size, we use the normal 1:1 mapping with 32 bits worth of virtual
+ address space. So the virtual addresses used in BL31 match the physical
+ addresses as presented above.
+ 
+--- a/plat/allwinner/common/include/sunxi_def.h
++++ b/plat/allwinner/common/include/sunxi_def.h
+@@ -15,6 +15,7 @@
+ #define SUNXI_UART0_CLK_IN_HZ		SUNXI_OSC24M_CLK_IN_HZ
+ 
+ #define SUNXI_SOC_A64			0x1689
++#define SUNXI_SOC_A133			0x1855
+ #define SUNXI_SOC_H5			0x1718
+ #define SUNXI_SOC_H6			0x1728
+ #define SUNXI_SOC_H616			0x1823
+--- a/plat/allwinner/common/sunxi_bl31_setup.c
++++ b/plat/allwinner/common/sunxi_bl31_setup.c
+@@ -117,6 +117,9 @@ void bl31_platform_setup(void)
+ 	case SUNXI_SOC_A64:
+ 		soc_name = "A64/H64/R18";
+ 		break;
++	case SUNXI_SOC_A133:
++		soc_name = "A133";
++		break;
+ 	case SUNXI_SOC_H5:
+ 		soc_name = "H5";
+ 		break;
+--- a/plat/allwinner/common/sunxi_common.c
++++ b/plat/allwinner/common/sunxi_common.c
+@@ -119,6 +119,14 @@ int sunxi_init_platform_r_twi(uint16_t s
+ 		pin_func = 0x22;
+ 		device_bit = BIT(6);
+ 		break;
++	case SUNXI_SOC_A133:
++		if (use_rsb) {
++			return -ENODEV;
++		}
++		pin_func = 0x22;
++		device_bit = BIT(16);
++		reset_offset = 0x19c;
++		break;
+ 	case SUNXI_SOC_H6:
+ 	case SUNXI_SOC_H616:
+ 		pin_func = use_rsb ? 0x22 : 0x33;
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/include/sunxi_ccu.h
+@@ -0,0 +1,14 @@
++/*
++ * Copyright (c) 2020-2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_CCU_H
++#define SUNXI_CCU_H
++
++#define SUNXI_CCU_SEC_SWITCH_REG	(SUNXI_CCU_BASE + 0x0f00)
++
++#define SUNXI_R_PRCM_SEC_SWITCH_REG	(SUNXI_R_PRCM_BASE + 0x0290)
++
++#endif /* SUNXI_CCU_H */
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/include/sunxi_cpucfg.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright (c) 2020-2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_CPUCFG_H
++#define SUNXI_CPUCFG_H
++
++#include <plat/common/platform.h>
++#include <sunxi_mmap.h>
++
++/* c = cluster, n = core */
++#define SUNXI_CPUCFG_CLS_CTRL_REG0(c)	(SUNXI_CPUCFG_BASE + 0x0010)
++#define SUNXI_CPUCFG_CLS_CTRL_REG1(c)	(SUNXI_CPUCFG_BASE + 0x0014)
++#define SUNXI_CPUCFG_CACHE_CFG_REG	(SUNXI_CPUCFG_BASE + 0x0024)
++#define SUNXI_CPUCFG_DBG_REG0		(SUNXI_CPUCFG_BASE + 0x00c0)
++
++#define SUNXI_CPUCFG_RST_CTRL_REG(c)	(SUNXI_CPUCFG_BASE + 0x0000)
++#define SUNXI_CPUCFG_GEN_CTRL_REG0(c)	(SUNXI_CPUSUBSYS_BASE + 0x0000)
++
++#define SUNXI_C0_CPU_CTRL_REG(n)	(SUNXI_CPUCFG_BASE + 0x0060 + (n) * 4)
++
++#define SUNXI_CPU_CTRL_REG(n)		(SUNXI_CPUSUBSYS_BASE + 0x20 + (n) * 4)
++#define SUNXI_ALT_RVBAR_LO_REG(n)	(SUNXI_CPUSUBSYS_BASE + 0x40 + (n) * 8)
++#define SUNXI_ALT_RVBAR_HI_REG(n)	(SUNXI_CPUSUBSYS_BASE + 0x44 + (n) * 8)
++#define SUNXI_CPUCFG_RVBAR_LO_REG	SUNXI_ALT_RVBAR_LO_REG
++#define SUNXI_CPUCFG_RVBAR_HI_REG	SUNXI_ALT_RVBAR_HI_REG
++
++#define SUNXI_POWERON_RST_REG(c)	(SUNXI_R_CPUCFG_BASE + 0x0040 + (c) * 4)
++#define SUNXI_POWEROFF_GATING_REG(c)	(SUNXI_R_CPUCFG_BASE + 0x0044 + (c) * 4)
++#define SUNXI_CPU_POWER_CLAMP_REG(c, n)	(SUNXI_R_CPUCFG_BASE + 0x0050 + \
++					(c) * 0x10 + (n) * 4)
++#define SUNXI_CPU_UNK_REG(n)		(SUNXI_R_CPUCFG_BASE + 0x0070 + (n) * 4)
++
++#define SUNXI_CPUIDLE_EN_REG		(SUNXI_R_CPUCFG_BASE + 0x0100)
++#define SUNXI_CORE_CLOSE_REG		(SUNXI_R_CPUCFG_BASE + 0x0104)
++
++#define SUNXI_AA64nAA32_REG		SUNXI_CPUCFG_GEN_CTRL_REG0
++#define SUNXI_AA64nAA32_OFFSET		4
++
++static inline bool sunxi_cpucfg_has_per_cluster_regs(void)
++{
++	return plat_get_soc_revision() < 5;
++}
++
++#endif /* SUNXI_CPUCFG_H */
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/include/sunxi_mmap.h
+@@ -0,0 +1,48 @@
++/*
++ * Copyright (c) 2020-2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_MMAP_H
++#define SUNXI_MMAP_H
++
++/* Memory regions */
++#define SUNXI_SRAM_BASE			SUNXI_SRAM_A1_BASE
++#define SUNXI_SRAM_SIZE			(SUNXI_SRAM_A2_BASE + \
++					 SUNXI_SRAM_A2_SIZE - \
++					 SUNXI_SRAM_A1_BASE)
++#define SUNXI_SRAM_A1_BASE		0x00020000
++#define SUNXI_SRAM_A1_SIZE		0x00004000
++#define SUNXI_SRAM_A2_BASE		0x00100000
++#define SUNXI_SRAM_A2_SIZE		0x00014000
++#define SUNXI_SRAM_C_BASE		0x00024000
++#define SUNXI_SRAM_C_SIZE		0x00021000
++#define SUNXI_DEV_BASE			0x01000000
++#define SUNXI_DEV_SIZE			0x09000000
++#define SUNXI_DRAM_BASE			0x40000000
++#define SUNXI_DRAM_VIRT_BASE		SUNXI_DRAM_BASE
++
++/* Memory-mapped devices */
++#define SUNXI_SYSCON_BASE		0x03000000
++#define SUNXI_CCU_BASE			0x03001000
++#define SUNXI_DMA_BASE			0x03002000
++#define SUNXI_MSGBOX_BASE		0x03003000
++#define SUNXI_SPC_BASE			0x03008000
++#define SUNXI_WDOG_BASE			0x030090a0
++#define SUNXI_PIO_BASE			0x0300b000
++#define SUNXI_GICD_BASE			0x03021000
++#define SUNXI_GICC_BASE			0x03022000
++#define SUNXI_UART0_BASE		0x05000000
++#define SUNXI_UART1_BASE		0x05000400
++#define SUNXI_UART2_BASE		0x05000800
++#define SUNXI_UART3_BASE		0x05000c00
++#define SUNXI_R_CPUCFG_BASE		0x07000400
++#define SUNXI_R_PRCM_BASE		0x07010000
++#define SUNXI_R_PIO_BASE		0x07022000
++#define SUNXI_R_WDOG_BASE		SUNXI_WDOG_BASE
++#define SUNXI_R_I2C_BASE		0x07081400
++#define SUNXI_CPUSUBSYS_BASE		0x08100000
++#define SUNXI_CPUCFG_BASE		0x09010000
++
++#endif /* SUNXI_MMAP_H */
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/include/sunxi_spc.h
+@@ -0,0 +1,16 @@
++/*
++ * Copyright (c) 2020-2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_SPC_H
++#define SUNXI_SPC_H
++
++#define SUNXI_SPC_NUM_PORTS		14
++
++#define SUNXI_SPC_DECPORT_STA_REG(p)	(SUNXI_SPC_BASE + 0x0000 + 0x10 * (p))
++#define SUNXI_SPC_DECPORT_SET_REG(p)	(SUNXI_SPC_BASE + 0x0004 + 0x10 * (p))
++#define SUNXI_SPC_DECPORT_CLR_REG(p)	(SUNXI_SPC_BASE + 0x0008 + 0x10 * (p))
++
++#endif /* SUNXI_SPC_H */
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/platform.mk
+@@ -0,0 +1,18 @@
++#
++# Copyright (c) 2020-2026, ARM Limited and Contributors. All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++#
++
++SUNXI_BL31_IN_DRAM	:=	1
++
++# SCPI support requires the SCP firmware, which is still a work in progress.
++SUNXI_PSCI_USE_SCPI	:=	0
++SUNXI_PSCI_USE_NATIVE	:=	1
++
++# The differences between the platform are covered by the include files.
++include plat/allwinner/common/allwinner-common.mk
++include plat/allwinner/common/allwinner-common-a53.mk
++
++BL31_SOURCES		+=	common/fdt_wrappers.c		\
++				drivers/mentor/i2c/mi2cv.c
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/sunxi_idle_states.c
+@@ -0,0 +1,11 @@
++/*
++ * Copyright (c) 2025-2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include <sunxi_private.h>
++
++const struct psci_cpu_idle_state sunxi_idle_states[] = {
++	{}
++};
+--- /dev/null
++++ b/plat/allwinner/sun50i_a133/sunxi_power.c
+@@ -0,0 +1,181 @@
++/*
++ * Copyright (c) 2020-2026, Arm Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include <errno.h>
++#include <string.h>
++
++#include <libfdt.h>
++
++#include <arch_helpers.h>
++#include <common/debug.h>
++#include <common/fdt_wrappers.h>
++#include <drivers/allwinner/axp.h>
++#include <drivers/mentor/mi2cv.h>
++#include <lib/mmio.h>
++
++#include <sunxi_cpucfg.h>
++#include <sunxi_def.h>
++#include <sunxi_mmap.h>
++#include <sunxi_private.h>
++
++static uint16_t pmic_bus_addr;
++
++static enum pmic_type {
++	UNKNOWN,
++	AXP717,
++	AXP803,
++} pmic;
++
++int axp_read(uint8_t reg)
++{
++	uint8_t val = 0;
++	int ret;
++
++	ret = i2c_write(pmic_bus_addr, 0, 0, &reg, 1);
++	if (ret == 0) {
++		ret = i2c_read(pmic_bus_addr, 0, 0, &val, 1);
++	}
++	if (ret) {
++		ERROR("PMIC: Cannot read PMIC register %02x\n", reg);
++		return ret;
++	}
++
++	return val;
++}
++
++int axp_write(uint8_t reg, uint8_t val)
++{
++	int ret;
++
++	ret = i2c_write(pmic_bus_addr, reg, 1, &val, 1);
++	if (ret) {
++		ERROR("PMIC: Cannot write PMIC register %02x\n", reg);
++	}
++
++	return ret;
++}
++
++static int pmic_bus_init(uint16_t socid)
++{
++	int ret;
++
++	ret = sunxi_init_platform_r_twi(socid, false);
++	if (ret) {
++		INFO("Could not init platform bus: %d\n", ret);
++		pmic = UNKNOWN;
++		return ret;
++	}
++
++	/* initialise mi2cv driver */
++	i2c_init((void *)SUNXI_R_I2C_BASE);
++
++	return 0;
++}
++
++int sunxi_pmic_setup(uint16_t socid, const void *fdt)
++{
++	int node, ret;
++	uint32_t reg;
++
++	if (!fdt) {
++		INFO("No DTB, skipping PMIC detection and setup\n");
++		return -ENOENT;
++	}
++
++	node = fdt_node_offset_by_compatible(fdt, 0, "x-powers,axp717");
++	if (node >= 0) {
++		pmic = AXP717;
++	}
++
++	if (pmic == UNKNOWN) {
++		node = fdt_node_offset_by_compatible(fdt, 0, "x-powers,axp803");
++		if (node >= 0) {
++			pmic = AXP803;
++		}
++	}
++
++	if (pmic == UNKNOWN) {
++		INFO("PMIC: No known PMIC in DT, skipping setup.\n");
++		return -ENODEV;
++	}
++
++	if (fdt_read_uint32(fdt, node, "reg", &reg)) {
++		ERROR("PMIC: PMIC DT node does not contain reg property.\n");
++		return -EINVAL;
++	}
++
++	pmic_bus_addr = reg;
++	INFO("Probing for PMIC on %s\n", "I2C");
++
++	ret = pmic_bus_init(socid);
++	if (ret) {
++		return ret;
++	}
++
++	ret = axp_read(0x03);
++	switch (ret & 0xcf) {
++	case 0xcf: /* version reg not implemented on AXP717 */
++		if (pmic == AXP717) {
++			INFO("PMIC: found AXP717\n");
++			/* no regulators to set up, U-Boot takes care of this */
++		} else {
++			pmic = UNKNOWN;
++		}
++		break;
++	case 0x41:
++		if (pmic == AXP803) {
++			INFO("PMIC: found AXP803\n");
++		} else {
++			pmic = UNKNOWN;
++		}
++	}
++
++	if (pmic == UNKNOWN) {
++		INFO("Incompatible or unknown PMIC found.\n");
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++void sunxi_power_down(void)
++{
++	int ret;
++
++	if (pmic == UNKNOWN) {
++		return;
++	}
++
++	/* Re-initialise after rich OS might have used it. */
++	ret = pmic_bus_init(SUNXI_SOC_A133);
++	if (ret) {
++		return;
++	}
++
++	switch (pmic) {
++	case AXP717:
++		axp_setbits(0x27, BIT(0));
++		break;
++	case AXP803:
++		axp_setbits(0x32, BIT(7));
++		break;
++	default:
++		break;
++	}
++}
++
++void sunxi_cpu_power_off_self(void)
++{
++	u_register_t mpidr = read_mpidr();
++	unsigned int core  = MPIDR_AFFLVL0_VAL(mpidr);
++
++	/* Enable the CPUIDLE hardware (only really needs to be done once). */
++	mmio_write_32(SUNXI_CPUIDLE_EN_REG, 0x16aa0000);
++	mmio_write_32(SUNXI_CPUIDLE_EN_REG, 0xaa160001);
++
++	/* Trigger power off for this core. */
++	mmio_write_32(SUNXI_CORE_CLOSE_REG, BIT_32(core));
++}

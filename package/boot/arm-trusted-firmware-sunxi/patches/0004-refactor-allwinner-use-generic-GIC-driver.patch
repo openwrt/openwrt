@@ -1,12 +1,14 @@
-From 4f788f7dd4d3582d6a754af33b85696980363284 Mon Sep 17 00:00:00 2001
+From 6a2b0034d29cf6c25a9344db25c850b966b3788d Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Mon, 27 Oct 2025 20:22:36 +0100
-Subject: [PATCH 3/8] refactor(allwinner): use generic GIC driver
+Subject: [PATCH] refactor(allwinner): use generic GIC driver
 
 Using generic GIC driver simplifies code a lot and also allows us to
 introduce GICv3 platform more easily later.
 
+Change-Id: I336ca34e6144d015b202d23b685b5d0a725f1e60
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+(cherry picked from commit 3aafad5d9c67607e2f05bdec1a427dd172187c74)
 ---
  plat/allwinner/common/allwinner-common-a53.mk |  7 ++--
  plat/allwinner/common/include/platform_def.h  |  3 ++
@@ -64,7 +66,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  /*
   * Try to find a DTB loaded in memory by previous stages.
   *
-@@ -149,12 +143,6 @@ void bl31_platform_setup(void)
+@@ -152,12 +146,6 @@ void bl31_platform_setup(void)
  		NOTICE("BL31: No DTB found.\n");
  	}
  

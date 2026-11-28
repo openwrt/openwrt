@@ -1,7 +1,7 @@
-From a36c863db5fbbfb85cb509ce23955fbad29e5a63 Mon Sep 17 00:00:00 2001
+From 52c2a5e696a036b0791032a787ea916136099f49 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Mon, 27 Oct 2025 20:34:52 +0100
-Subject: [PATCH 4/8] refactor(allwinner): Make native PM A53 specific
+Subject: [PATCH] refactor(allwinner): make native PM A53 specific
 
 Native PM callbacks are tailored to A53 based SoCs. With new A55
 platform, concept is slightly changed.
@@ -9,7 +9,10 @@ platform, concept is slightly changed.
 Mark current native PM as A53 specific. Later, A55 specific variant will
 be added.
 
+Change-Id: I0b75f51eae5968bc2ccc86fc0b14d9b84b6fbe16
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+(cherry picked from commit 0a17cab7ca362eb6b4ad5b21060ee8003fcec29c)
 ---
  plat/allwinner/common/allwinner-common-a53.mk                | 5 +++++
  plat/allwinner/common/allwinner-common.mk                    | 5 -----
