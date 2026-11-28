@@ -1,0 +1,188 @@
+From 818de802b6fd8a3fda46d9af4881a79739e63ad2 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Thu, 26 Nov 2026 22:44:24 +0100
+Subject: [PATCH] dt-bindings: display: Add H616 display engine compatibles
+
+Allwinner H616 contains a display engine 3.3. It features two mixers and
+four TCONs (2x LCD, 2x TV). Supported outputs are LCD, LVDS, HDMI and
+CVBS.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ .../bus/allwinner,sun50i-a64-de2.yaml         | 20 ++++++++++-
+ .../allwinner,sun4i-a10-display-engine.yaml   |  4 ++-
+ .../display/allwinner,sun4i-a10-tcon.yaml     |  7 ++++
+ .../display/allwinner,sun8i-a83t-dw-hdmi.yaml |  4 +++
+ .../allwinner,sun8i-a83t-hdmi-phy.yaml        |  1 +
+ .../display/allwinner,sun8i-r40-tcon-top.yaml | 33 +++++++++++++++++++
+ 6 files changed, 67 insertions(+), 2 deletions(-)
+
+--- a/Documentation/devicetree/bindings/bus/allwinner,sun50i-a64-de2.yaml
++++ b/Documentation/devicetree/bindings/bus/allwinner,sun50i-a64-de2.yaml
+@@ -26,6 +26,9 @@ properties:
+       - items:
+           - const: allwinner,sun50i-h6-de3
+           - const: allwinner,sun50i-a64-de2
++      - items:
++          - const: allwinner,sun50i-h616-de33
++          - const: allwinner,sun50i-a64-de2
+ 
+   reg:
+     maxItems: 1
+@@ -49,11 +52,26 @@ patternProperties:
+     additionalProperties: true
+     properties:
+       reg:
+-        maxItems: 1
++        minItems: 1
++        maxItems: 2
+ 
+     required:
+       - reg
+ 
++allOf:
++  - if:
++      not:
++        properties:
++          compatible:
++            contains:
++              const: allwinner,sun50i-h616-de33
++    then:
++      patternProperties:
++        "@[0-9a-f]+$":
++          properties:
++            reg:
++              maxItems: 1
++
+ required:
+   - compatible
+   - reg
+--- a/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-display-engine.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-display-engine.yaml
+@@ -65,6 +65,7 @@ properties:
+       - allwinner,sun20i-d1-display-engine
+       - allwinner,sun50i-a64-display-engine
+       - allwinner,sun50i-h6-display-engine
++      - allwinner,sun50i-h616-display-engine
+ 
+   allwinner,pipelines:
+     $ref: /schemas/types.yaml#/definitions/phandle-array
+@@ -74,7 +75,7 @@ properties:
+       maxItems: 1
+     description: |
+       Available display engine frontends (DE 1.0) or mixers (DE
+-      2.0/3.0) available.
++      2.0/3.0/3.3) available.
+ 
+ required:
+   - compatible
+@@ -96,6 +97,7 @@ if:
+           - allwinner,sun9i-a80-display-engine
+           - allwinner,sun20i-d1-display-engine
+           - allwinner,sun50i-a64-display-engine
++          - allwinner,sun50i-h616-display-engine
+ 
+ then:
+   properties:
+--- a/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
+@@ -36,6 +36,7 @@ properties:
+       - const: allwinner,sun9i-a80-tcon-tv
+       - const: allwinner,sun20i-d1-tcon-lcd
+       - const: allwinner,sun20i-d1-tcon-tv
++      - const: allwinner,sun50i-h616-tcon-tv
+ 
+       - items:
+           - enum:
+@@ -59,6 +60,11 @@ properties:
+               - allwinner,sun50i-h6-tcon-tv
+           - const: allwinner,sun8i-r40-tcon-tv
+ 
++      - items:
++          - enum:
++              - allwinner,sun50i-h616-tcon-lcd
++          - const: allwinner,sun8i-r40-tcon-lcd
++
+   reg:
+     maxItems: 1
+ 
+@@ -256,6 +262,7 @@ allOf:
+               - allwinner,sun8i-r40-tcon-tv
+               - allwinner,sun9i-a80-tcon-tv
+               - allwinner,sun20i-d1-tcon-tv
++              - allwinner,sun50i-h616-tcon-tv
+ 
+     then:
+       properties:
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-dw-hdmi.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-dw-hdmi.yaml
+@@ -29,6 +29,10 @@ properties:
+       - const: allwinner,sun50i-h6-dw-hdmi
+ 
+       - items:
++          - const: allwinner,sun50i-h616-dw-hdmi
++          - const: allwinner,sun50i-h6-dw-hdmi
++
++      - items:
+           - enum:
+               - allwinner,sun8i-h3-dw-hdmi
+               - allwinner,sun8i-r40-dw-hdmi
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-hdmi-phy.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-hdmi-phy.yaml
+@@ -21,6 +21,7 @@ properties:
+       - allwinner,sun8i-r40-hdmi-phy
+       - allwinner,sun50i-a64-hdmi-phy
+       - allwinner,sun50i-h6-hdmi-phy
++      - allwinner,sun50i-h616-hdmi-phy
+ 
+   reg:
+     maxItems: 1
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-r40-tcon-top.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-r40-tcon-top.yaml
+@@ -43,6 +43,7 @@ properties:
+       - allwinner,sun8i-r40-tcon-top
+       - allwinner,sun20i-d1-tcon-top
+       - allwinner,sun50i-h6-tcon-top
++      - allwinner,sun50i-h616-tcon-top
+ 
+   reg:
+     maxItems: 1
+@@ -201,6 +202,38 @@ allOf:
+           items:
+             - description: TCON TV0 output clock name
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: allwinner,sun50i-h616-tcon-top
++
++    then:
++      properties:
++        clocks:
++          items:
++            - description: The TCON TOP interface clock
++            - description: The TCON TOP TV0 clock
++            - description: The TCON TOP TVE0 clock
++            - description: The TCON TOP TV1 clock
++
++        clock-names:
++          items:
++            - const: bus
++            - const: tcon-tv0
++            - const: tve0
++            - const: tcon-tv1
++
++        clock-output-names:
++          items:
++            - description: TCON TV0 output clock name
++            - description: TCON TV1 output clock name
++
++        ports:
++          required:
++            - port@2
++            - port@3
++
+ examples:
+   - |
+     #include <dt-bindings/interrupt-controller/arm-gic.h>

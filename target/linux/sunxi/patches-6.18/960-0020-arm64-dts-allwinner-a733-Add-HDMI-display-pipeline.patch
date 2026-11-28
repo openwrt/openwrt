@@ -1,0 +1,231 @@
+From 2dbf422c3296538d100911e07fc5c74813a40b39 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:23:16 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add HDMI display pipeline
+
+Add the display engine with its clock unit, planes and first mixer,
+the display subsystem top block of the TV timing controllers, TCON
+TV0, the HDMI transmitter with its PHY and the system controller the
+PHY needs.
+
+The display engine clock runs at 600 MHz from PLL_DE as in the vendor
+BSP. The PLL of the HDMI PHY is given a valid rate before its first
+consumer enables it, as its dividers are not known to be usable after
+reset.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 174 ++++++++++++++++++
+ 1 file changed, 174 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1,13 +1,16 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+ 
+ #include <dt-bindings/clock/allwinner,sun60i-a733-ccu.h>
++#include <dt-bindings/clock/allwinner,sun60i-a733-dpss-top.h>
+ #include <dt-bindings/clock/allwinner,sun60i-a733-r-ccu.h>
+ #include <dt-bindings/clock/sun6i-rtc.h>
++#include <dt-bindings/clock/sun8i-de2.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/phy/phy.h>
+ #include <dt-bindings/power/allwinner,sun60i-a733-pck-600.h>
+ #include <dt-bindings/reset/allwinner,sun60i-a733-ccu.h>
+ #include <dt-bindings/reset/allwinner,sun60i-a733-r-ccu.h>
++#include <dt-bindings/reset/sun8i-de2.h>
+ 
+ / {
+ 	#address-cells = <2>;
+@@ -111,6 +114,12 @@
+ 		};
+ 	};
+ 
++	de: display-engine {
++		compatible = "allwinner,sun60i-a733-display-engine";
++		allwinner,pipelines = <&mixer0>;
++		status = "disabled";
++	};
++
+ 	hosc: clock-hosc {
+ 		compatible = "fixed-clock";
+ 		#clock-cells = <0>;
+@@ -538,6 +547,12 @@
+ 			status = "disabled";
+ 		};
+ 
++		syscon: syscon@3000000 {
++			compatible = "allwinner,sun60i-a733-system-controller",
++				     "syscon";
++			reg = <0x03000000 0x1000>;
++		};
++
+ 		gic: interrupt-controller@3400000 {
+ 			compatible = "arm,gic-v3";
+ 			reg = <0x03400000 0x10000>, <0x03460000 0x100000>;
+@@ -646,6 +661,165 @@
+ 			};
+ 		};
+ 
++		bus@5000000 {
++			compatible = "allwinner,sun60i-a733-de352";
++			reg = <0x05000000 0x400000>;
++			clocks = <&ccu CLK_AHB_DE>, <&ccu CLK_MBUS_DESYS>;
++			clock-names = "ahb", "mbus";
++			resets = <&ccu RST_BUS_DE_SYS>;
++			power-domains = <&pck600 PD_DE_SYS>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			ranges = <0 0x05000000 0x400000>;
++
++			display_clocks: clock@8000 {
++				compatible = "allwinner,sun60i-a733-de352-clk";
++				reg = <0x8000 0x100>;
++				clocks = <&ccu CLK_BUS_DE0>, <&ccu CLK_DE0>;
++				clock-names = "bus", "mod";
++				resets = <&ccu RST_BUS_DE0>;
++				assigned-clocks = <&ccu CLK_DE0>;
++				assigned-clock-parents = <&ccu CLK_PLL_DE_3X>;
++				assigned-clock-rates = <600000000>;
++				#clock-cells = <1>;
++				#reset-cells = <1>;
++			};
++
++			planes: planes@100000 {
++				compatible = "allwinner,sun60i-a733-de352-planes";
++				reg = <0x100000 0x180000>;
++				allwinner,plane-mapping = <&display_clocks>;
++			};
++
++			mixer0: mixer@280000 {
++				compatible = "allwinner,sun60i-a733-de352-mixer-0";
++				reg = <0x280000 0x20000>, <0x8100 0x40>;
++				reg-names = "display", "top";
++				clocks = <&display_clocks CLK_BUS_MIXER0>,
++					 <&display_clocks CLK_MIXER0>;
++				clock-names = "bus", "mod";
++				resets = <&display_clocks RST_MIXER0>;
++				allwinner,planes = <&planes>;
++
++				ports {
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					mixer0_out: port@1 {
++						#address-cells = <1>;
++						#size-cells = <0>;
++						reg = <1>;
++
++						mixer0_out_tcon_tv0: endpoint@4 {
++							reg = <4>;
++							remote-endpoint = <&tcon_tv0_in_mixer0>;
++						};
++					};
++				};
++			};
++		};
++
++		dpss_top1: clock-controller@5510000 {
++			compatible = "allwinner,sun60i-a733-dpss-top";
++			reg = <0x05510000 0x1000>;
++			clocks = <&ccu CLK_BUS_DPSS_TOP1>,
++				 <&ccu CLK_AHB_VID_COUT1>,
++				 <&hdmi_phy>, <&ccu CLK_HDMI_TV>;
++			clock-names = "bus", "ahb", "hdmi-phy", "hdmi-tv";
++			resets = <&ccu RST_BUS_DPSS_TOP1>,
++				 <&ccu RST_BUS_VIDEO_OUT1>;
++			reset-names = "dpss", "bus";
++			power-domains = <&pck600 PD_VO1>;
++			#clock-cells = <1>;
++		};
++
++		hdmi: hdmi@5520000 {
++			compatible = "allwinner,sun60i-a733-dw-hdmi";
++			reg = <0x05520000 0x10000>;
++			reg-io-width = <1>;
++			interrupts = <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_HDMI_TV>, <&ccu CLK_HDMI_SFR>,
++				 <&dpss_top1 CLK_DPSS_HDMI>,
++				 <&ccu CLK_HDMI_CEC>;
++			clock-names = "iahb", "isfr", "tmds", "cec";
++			resets = <&ccu RST_BUS_HDMI_MAIN>;
++			reset-names = "ctrl";
++			phys = <&hdmi_phy>;
++			phy-names = "phy";
++			power-domains = <&pck600 PD_VO1>;
++			#sound-dai-cells = <0>;
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				hdmi_in: port@0 {
++					reg = <0>;
++
++					hdmi_in_tcon_tv0: endpoint {
++						remote-endpoint = <&tcon_tv0_out_hdmi>;
++					};
++				};
++
++				hdmi_out: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
++		hdmi_phy: hdmi-phy@5600000 {
++			compatible = "allwinner,sun60i-a733-hdmi-phy";
++			reg = <0x05600000 0x100>;
++			clocks = <&ccu CLK_BUS_HDMI_TV>, <&ccu CLK_HDMI_SFR>,
++				 <&hosc>;
++			clock-names = "bus", "mod", "hosc";
++			resets = <&ccu RST_BUS_HDMI_SUB>;
++			reset-names = "phy";
++			power-domains = <&pck600 PD_VO1>;
++			assigned-clocks = <&hdmi_phy>;
++			assigned-clock-rates = <148500000>;
++			allwinner,syscon = <&syscon>;
++			#clock-cells = <0>;
++			#phy-cells = <0>;
++			status = "disabled";
++		};
++
++		tcon_tv0: lcd-controller@5730000 {
++			compatible = "allwinner,sun60i-a733-tcon-tv";
++			reg = <0x05730000 0x1000>;
++			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_TCON_TV0>,
++				 <&dpss_top1 CLK_DPSS_TCON_TV0>;
++			clock-names = "ahb", "tcon-ch1";
++			resets = <&ccu RST_BUS_TCON_TV0>;
++			reset-names = "lcd";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				tcon_tv0_in: port@0 {
++					reg = <0>;
++
++					tcon_tv0_in_mixer0: endpoint {
++						remote-endpoint = <&mixer0_out_tcon_tv0>;
++					};
++				};
++
++				tcon_tv0_out: port@1 {
++					#address-cells = <1>;
++					#size-cells = <0>;
++					reg = <1>;
++
++					tcon_tv0_out_hdmi: endpoint@1 {
++						reg = <1>;
++						remote-endpoint = <&hdmi_in_tcon_tv0>;
++					};
++				};
++			};
++		};
++
+ 		serdes: syscon@6c00000 {
+ 			compatible = "allwinner,sun60i-a733-serdes-syscon",
+ 				     "syscon";

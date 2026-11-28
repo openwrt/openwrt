@@ -1,0 +1,56 @@
+From 41d35c621247b815c8ae231da57df1c0c8d184ad Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:50:28 +0000
+Subject: [PATCH] media: dt-bindings: sun4i-a10-video-engine: Add A733
+
+The video decoder of the Allwinner A733 sits in a power domain of its
+own, and no SRAM section is known that it would have to claim. Add its
+compatible with these two differences.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner,sun4i-a10-video-engine.yaml     | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
++++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
+@@ -24,6 +24,7 @@ properties:
+       - allwinner,sun50i-a64-video-engine
+       - allwinner,sun50i-h5-video-engine
+       - allwinner,sun50i-h6-video-engine
++      - allwinner,sun60i-a733-video-engine
+ 
+   reg:
+     maxItems: 1
+@@ -60,6 +61,9 @@ properties:
+       - description: VE port on IOMMU
+       - description: VE_R port on IOMMU
+ 
++  power-domains:
++    maxItems: 1
++
+   memory-region:
+     maxItems: 1
+     description:
+@@ -83,7 +87,20 @@ required:
+   - clocks
+   - clock-names
+   - resets
+-  - allwinner,sram
++
++if:
++  properties:
++    compatible:
++      contains:
++        const: allwinner,sun60i-a733-video-engine
++then:
++  properties:
++    allwinner,sram: false
++  required:
++    - power-domains
++else:
++  required:
++    - allwinner,sram
+ 
+ allOf:
+   - if:

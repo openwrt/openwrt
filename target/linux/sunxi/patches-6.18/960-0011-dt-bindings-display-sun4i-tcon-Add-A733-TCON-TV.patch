@@ -1,0 +1,33 @@
+From fa36d2540068b3436f3ff5ef7949c3dbae8a2ed1 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:15:22 +0000
+Subject: [PATCH] dt-bindings: display: sun4i-tcon: Add A733 TCON TV
+
+The TV timing controller of the Allwinner A733 has lost the scaler size
+registers of its predecessors and keeps the vertical total in the place
+of one of them, so it cannot fall back to an older compatible. It takes
+a bus clock and the pixel clock like the other TV timing controllers.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml   | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
+@@ -37,6 +37,7 @@ properties:
+       - const: allwinner,sun20i-d1-tcon-lcd
+       - const: allwinner,sun20i-d1-tcon-tv
+       - const: allwinner,sun50i-h616-tcon-tv
++      - const: allwinner,sun60i-a733-tcon-tv
+ 
+       - items:
+           - enum:
+@@ -263,6 +264,7 @@ allOf:
+               - allwinner,sun9i-a80-tcon-tv
+               - allwinner,sun20i-d1-tcon-tv
+               - allwinner,sun50i-h616-tcon-tv
++              - allwinner,sun60i-a733-tcon-tv
+ 
+     then:
+       properties:

@@ -1,0 +1,84 @@
+From d2d20bb1f1767c6dc9b1d32b946214a42f6b40c0 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 06:46:00 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add critical thermal trips
+
+Give each of the five thermal zones a critical trip point at 110 C,
+the limit the vendor BSP uses for all sensors, so that the system
+shuts down before the SoC overheats.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 34 +++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -168,6 +168,12 @@
+ 					type = "passive";
+ 					hysteresis = <2000>;
+ 				};
++
++				cpub_critical: cpu-trip-2 {
++					temperature = <110000>;
++					type = "critical";
++					hysteresis = <0>;
++				};
+ 			};
+ 		};
+ 
+@@ -175,12 +181,28 @@
+ 			polling-delay-passive = <0>;
+ 			polling-delay = <0>;
+ 			thermal-sensors = <&ths 1>;
++
++			trips {
++				ddr_critical: ddr-trip-0 {
++					temperature = <110000>;
++					type = "critical";
++					hysteresis = <0>;
++				};
++			};
+ 		};
+ 
+ 		npu-thermal {
+ 			polling-delay-passive = <0>;
+ 			polling-delay = <0>;
+ 			thermal-sensors = <&ths 2>;
++
++			trips {
++				npu_critical: npu-trip-0 {
++					temperature = <110000>;
++					type = "critical";
++					hysteresis = <0>;
++				};
++			};
+ 		};
+ 
+ 		cpul-thermal {
+@@ -200,6 +222,12 @@
+ 					type = "passive";
+ 					hysteresis = <2000>;
+ 				};
++
++				cpul_critical: cpu-trip-2 {
++					temperature = <110000>;
++					type = "critical";
++					hysteresis = <0>;
++				};
+ 			};
+ 		};
+ 
+@@ -220,6 +248,12 @@
+ 					type = "passive";
+ 					hysteresis = <2000>;
+ 				};
++
++				gpu_critical: gpu-trip-2 {
++					temperature = <110000>;
++					type = "critical";
++					hysteresis = <0>;
++				};
+ 			};
+ 		};
+ 	};

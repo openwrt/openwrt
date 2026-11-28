@@ -1,0 +1,59 @@
+From 39a0c3e912728bd80e44b99f000af370f026f9f6 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:05:21 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add ES8389 codec
+
+The Audio Codec sheet of the V1.3.2 schematic labels U85 an ES8388, but
+the part fitted is an Everest ES8389: its chip ID registers read 0x83
+0x89. It sits on I2C7 (PJ22, PJ23) at address 0x10. Its digital supply
+hangs on VCC-1V8-AUDIO from BLDO4, its analogue supply on the 3.3 V
+rail of SWOUT2. The codec has no oscillator; its MCLK pin is wired to
+PK1, the master clock output of I2S4, so the I2S4 module clock is its
+mclk. That clock is assigned 24.576 MHz, a master clock rate of the
+48 kHz family, because a sound card hands the rate it reads at setup
+to the codec, which accepts only the rates of its sample rate families.
+Name BLDO4 after its rail and add the codec node.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 22 +++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -127,6 +127,24 @@
+ 	status = "okay";
+ };
+ 
++&i2c7 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c7_pj_pins>;
++	status = "okay";
++
++	es8389: audio-codec@10 {
++		compatible = "everest,es8389";
++		reg = <0x10>;
++		clocks = <&ccu CLK_I2SPCM4>;
++		clock-names = "mclk";
++		assigned-clocks = <&ccu CLK_I2SPCM4>;
++		assigned-clock-rates = <24576000>;
++		vdda-supply = <&reg_swout2>;
++		vddd-supply = <&reg_bldo4>;
++		#sound-dai-cells = <0>;
++	};
++};
++
+ &mdio0 {
+ 	ext_rgmii_phy: ethernet-phy@1 {
+ 		compatible = "ethernet-phy-ieee802.3-c22";
+@@ -241,8 +259,8 @@
+ 				regulator-max-microvolt = <1200000>;
+ 			};
+ 
+-			bldo4 {
+-				regulator-name = "vdd08-hdmi";
++			reg_bldo4: bldo4 {
++				regulator-name = "vcc-1v8-audio";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <1800000>;
+ 			};

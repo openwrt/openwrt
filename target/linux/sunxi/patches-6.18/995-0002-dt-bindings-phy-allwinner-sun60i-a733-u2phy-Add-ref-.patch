@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 11:57:06 +0000
+Subject: [PATCH] dt-bindings: phy: allwinner,sun60i-a733-u2phy: Add ref clock
+
+The USB 2.0 PHY of the A733 USB 3.1 controller produces its UTMI clock
+only while its reference clock, USB2_U2_REF of the CCU, is running.
+Without that clock the DWC3 core soft reset never completes, as
+DCTL.CSFTRST waits for the PHY clocks. Describe it as the third clock
+of the PHY.
+---
+ .../bindings/phy/allwinner,sun60i-a733-u2phy.yaml          | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-u2phy.yaml
++++ b/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-u2phy.yaml
+@@ -20,11 +20,13 @@ properties:
+     items:
+       - description: OTG bus clock
+       - description: USB subsystem AHB clock
++      - description: PHY reference clock
+ 
+   clock-names:
+     items:
+       - const: bus
+       - const: ahb
++      - const: ref
+ 
+   resets:
+     maxItems: 1
+@@ -51,8 +53,9 @@ examples:
+         compatible = "allwinner,sun60i-a733-u2phy";
+         reg = <0x06b00000 0x800>;
+         clocks = <&ccu CLK_BUS_OTG>,
+-                 <&ccu CLK_AHB_USB_SYS>;
+-        clock-names = "bus", "ahb";
++                 <&ccu CLK_AHB_USB_SYS>,
++                 <&ccu CLK_USB2_U2_REF>;
++        clock-names = "bus", "ahb", "ref";
+         resets = <&ccu RST_BUS_OTG>;
+         #phy-cells = <0>;
+     };

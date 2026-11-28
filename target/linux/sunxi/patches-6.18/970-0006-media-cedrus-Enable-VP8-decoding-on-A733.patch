@@ -1,0 +1,26 @@
+From 236892e38263d981ba09544e1905cafe0afdcd48 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:08:02 +0000
+Subject: [PATCH] media: cedrus: Enable VP8 decoding on A733
+
+The H.264 engine of the A733 carries the VP8 decoder of the earlier
+video engines. Advertise the capability so that the VP8 frame format
+and its control are offered.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -658,7 +658,8 @@ static const struct cedrus_variant sun60
+ 			  CEDRUS_CAPABILITY_MPEG2_DEC |
+ 			  CEDRUS_CAPABILITY_H264_DEC |
+ 			  CEDRUS_CAPABILITY_H265_DEC |
+-			  CEDRUS_CAPABILITY_H265_10_DEC,
++			  CEDRUS_CAPABILITY_H265_10_DEC |
++			  CEDRUS_CAPABILITY_VP8_DEC,
+ 	.mod_rate	= 600000000,
+ 	.no_sram	= true,
+ };

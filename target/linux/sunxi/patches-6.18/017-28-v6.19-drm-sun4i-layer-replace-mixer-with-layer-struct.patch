@@ -1,0 +1,476 @@
+From bb1d2ddee5c45017e6b6e50c9eda02cb2bd600b6 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Tue, 4 Nov 2025 19:09:40 +0100
+Subject: [PATCH] drm/sun4i: layer: replace mixer with layer struct
+
+This allows to almost completely decouple layer code from mixer. This is
+important for DE33.
+
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Tested-by: Ryan Walklin <ryan@testtoast.com>
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20251104180942.61538-29-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_csc.c       |  4 ++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     |  6 +++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     | 27 ++++++++++-----------
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c  | 24 +++++++++----------
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.h  |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.c | 16 ++++++-------
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c  | 31 ++++++++++++-------------
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.h  |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 19 +++++++--------
+ 9 files changed, 66 insertions(+), 67 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -233,14 +233,14 @@ void sun8i_csc_config(struct sun8i_layer
+ 	u32 mode = sun8i_csc_get_mode(state);
+ 	u32 base;
+ 
+-	if (layer->mixer->cfg->de_type == SUN8I_MIXER_DE3) {
++	if (layer->cfg->de_type == SUN8I_MIXER_DE3) {
+ 		sun8i_de3_ccsc_setup(layer->regs, layer->channel,
+ 				     mode, state->color_encoding,
+ 				     state->color_range);
+ 		return;
+ 	}
+ 
+-	base = ccsc_base[layer->mixer->cfg->lay_cfg.ccsc][layer->channel];
++	base = ccsc_base[layer->cfg->ccsc][layer->channel];
+ 
+ 	sun8i_csc_setup(layer->regs, base,
+ 			mode, state->color_encoding,
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -338,7 +338,8 @@ static struct drm_plane **sun8i_layers_i
+ 
+ 		layer = sun8i_vi_layer_init_one(drm, mixer, type,
+ 						mixer->engine.regs, i,
+-						phy_index, plane_cnt);
++						phy_index, plane_cnt,
++						&mixer->cfg->lay_cfg);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev,
+ 				"Couldn't initialize overlay plane\n");
+@@ -363,7 +364,8 @@ static struct drm_plane **sun8i_layers_i
+ 
+ 		layer = sun8i_ui_layer_init_one(drm, mixer, type,
+ 						mixer->engine.regs, index,
+-						phy_index, plane_cnt);
++						phy_index, plane_cnt,
++						&mixer->cfg->lay_cfg);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev, "Couldn't initialize %s plane\n",
+ 				i ? "overlay" : "primary");
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -225,13 +225,14 @@ enum {
+ };
+ 
+ struct sun8i_layer {
+-	struct drm_plane	plane;
+-	struct sun8i_mixer	*mixer;
+-	int			type;
+-	int			index;
+-	int			channel;
+-	int			overlay;
+-	struct regmap		*regs;
++	struct drm_plane		plane;
++	struct sun8i_mixer		*mixer;
++	int				type;
++	int				index;
++	int				channel;
++	int				overlay;
++	struct regmap			*regs;
++	const struct sun8i_layer_cfg	*cfg;
+ };
+ 
+ static inline struct sun8i_layer *
+@@ -260,14 +261,14 @@ sun8i_blender_regmap(struct sun8i_mixer
+ }
+ 
+ static inline u32
+-sun8i_channel_base(struct sun8i_mixer *mixer, int channel)
++sun8i_channel_base(struct sun8i_layer *layer)
+ {
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
+-		return DE33_CH_BASE + channel * DE33_CH_SIZE;
+-	else if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
+-		return DE3_CH_BASE + channel * DE3_CH_SIZE;
++	if (layer->cfg->de_type == SUN8I_MIXER_DE33)
++		return DE33_CH_BASE + layer->channel * DE33_CH_SIZE;
++	else if (layer->cfg->de_type == SUN8I_MIXER_DE3)
++		return DE3_CH_BASE + layer->channel * DE3_CH_SIZE;
+ 	else
+-		return DE2_CH_BASE + channel * DE2_CH_SIZE;
++		return DE2_CH_BASE + layer->channel * DE2_CH_SIZE;
+ }
+ 
+ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format);
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -27,10 +27,9 @@
+ 
+ static void sun8i_ui_layer_disable(struct sun8i_layer *layer)
+ {
+-	struct sun8i_mixer *mixer = layer->mixer;
+-	u32 ch_base = sun8i_channel_base(mixer, layer->channel);
++	u32 ch_base = sun8i_channel_base(layer);
+ 
+-	regmap_write(mixer->engine.regs,
++	regmap_write(layer->regs,
+ 		     SUN8I_MIXER_CHAN_UI_LAYER_ATTR(ch_base, layer->overlay), 0);
+ }
+ 
+@@ -38,11 +37,10 @@ static void sun8i_ui_layer_update_attrib
+ 					     struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	const struct drm_format_info *fmt;
+ 	u32 val, ch_base, hw_fmt;
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 	fmt = state->fb->format;
+ 	sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
+ 
+@@ -61,7 +59,6 @@ static void sun8i_ui_layer_update_coord(
+ 					struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	u32 src_w, src_h, dst_w, dst_h;
+ 	u32 outsize, insize;
+ 	u32 hphase, vphase;
+@@ -70,7 +67,7 @@ static void sun8i_ui_layer_update_coord(
+ 	DRM_DEBUG_DRIVER("Updating UI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 
+ 	src_w = drm_rect_width(&state->src) >> 16;
+ 	src_h = drm_rect_height(&state->src) >> 16;
+@@ -102,7 +99,7 @@ static void sun8i_ui_layer_update_coord(
+ 		hscale = state->src_w / state->crtc_w;
+ 		vscale = state->src_h / state->crtc_h;
+ 
+-		if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
++		if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
+ 			sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase,
+ 					      state->fb->format);
+@@ -114,7 +111,7 @@ static void sun8i_ui_layer_update_coord(
+ 		}
+ 	} else {
+ 		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
+-		if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
++		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+ 			sun8i_vi_scaler_enable(layer, false);
+ 		else
+ 			sun8i_ui_scaler_enable(layer, false);
+@@ -125,14 +122,13 @@ static void sun8i_ui_layer_update_buffer
+ 					 struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	struct drm_framebuffer *fb = state->fb;
+ 	struct drm_gem_dma_object *gem;
+ 	dma_addr_t dma_addr;
+ 	u32 ch_base;
+ 	int bpp;
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 
+ 	/* Get the physical address of the buffer in memory */
+ 	gem = drm_fb_dma_get_gem_obj(fb, 0);
+@@ -190,7 +186,7 @@ static int sun8i_ui_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->mixer->cfg->lay_cfg.scaler_mask & BIT(layer->channel)) {
++	if (layer->cfg->scaler_mask & BIT(layer->channel)) {
+ 		min_scale = SUN8I_UI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_UI_SCALER_SCALE_MAX;
+ 	}
+@@ -266,7 +262,8 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    enum drm_plane_type type,
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+-					    int plane_cnt)
++					    int plane_cnt,
++					    const struct sun8i_layer_cfg *cfg)
+ {
+ 	struct sun8i_layer *layer;
+ 	int ret;
+@@ -281,6 +278,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 	layer->channel = phy_index;
+ 	layer->overlay = 0;
+ 	layer->regs = regs;
++	layer->cfg = cfg;
+ 
+ 	/* possible crtcs are set later */
+ 	ret = drm_universal_plane_init(drm, &layer->plane, 0,
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -54,5 +54,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    enum drm_plane_type type,
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+-					    int plane_cnt);
++					    int plane_cnt,
++					    const struct sun8i_layer_cfg *cfg);
+ #endif /* _SUN8I_UI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
+@@ -89,18 +89,18 @@ static const u32 lan2coefftab16[240] = {
+ 	0x0b1c1603, 0x0d1c1502, 0x0e1d1401, 0x0f1d1301,
+ };
+ 
+-static u32 sun8i_ui_scaler_base(struct sun8i_mixer *mixer, int channel)
++static u32 sun8i_ui_scaler_base(struct sun8i_layer *layer)
+ {
+-	int offset = mixer->cfg->lay_cfg.vi_scaler_num;
++	int offset = layer->cfg->vi_scaler_num;
+ 
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
++	if (layer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		return DE3_VI_SCALER_UNIT_BASE +
+ 		       DE3_VI_SCALER_UNIT_SIZE * offset +
+-		       DE3_UI_SCALER_UNIT_SIZE * (channel - offset);
++		       DE3_UI_SCALER_UNIT_SIZE * (layer->channel - offset);
+ 	else
+ 		return DE2_VI_SCALER_UNIT_BASE +
+ 		       DE2_VI_SCALER_UNIT_SIZE * offset +
+-		       DE2_UI_SCALER_UNIT_SIZE * (channel - offset);
++		       DE2_UI_SCALER_UNIT_SIZE * (layer->channel - offset);
+ }
+ 
+ static int sun8i_ui_scaler_coef_index(unsigned int step)
+@@ -129,10 +129,9 @@ static int sun8i_ui_scaler_coef_index(un
+ 
+ void sun8i_ui_scaler_enable(struct sun8i_layer *layer, bool enable)
+ {
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	u32 val, base;
+ 
+-	base = sun8i_ui_scaler_base(mixer, layer->channel);
++	base = sun8i_ui_scaler_base(layer);
+ 
+ 	if (enable)
+ 		val = SUN8I_SCALER_GSU_CTRL_EN |
+@@ -147,12 +146,11 @@ void sun8i_ui_scaler_setup(struct sun8i_
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase)
+ {
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	u32 insize, outsize;
+ 	int i, offset;
+ 	u32 base;
+ 
+-	base = sun8i_ui_scaler_base(mixer, layer->channel);
++	base = sun8i_ui_scaler_base(layer);
+ 
+ 	hphase <<= SUN8I_UI_SCALER_PHASE_FRAC - 16;
+ 	vphase <<= SUN8I_UI_SCALER_PHASE_FRAC - 16;
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -20,10 +20,9 @@
+ 
+ static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
+ {
+-	struct sun8i_mixer *mixer = layer->mixer;
+-	u32 ch_base = sun8i_channel_base(mixer, layer->channel);
++	u32 ch_base = sun8i_channel_base(layer);
+ 
+-	regmap_write(mixer->engine.regs,
++	regmap_write(layer->regs,
+ 		     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay), 0);
+ }
+ 
+@@ -31,11 +30,10 @@ static void sun8i_vi_layer_update_attrib
+ 					     struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	const struct drm_format_info *fmt;
+ 	u32 val, ch_base, hw_fmt;
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 	fmt = state->fb->format;
+ 	sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
+ 
+@@ -43,7 +41,7 @@ static void sun8i_vi_layer_update_attrib
+ 	if (!fmt->is_yuv)
+ 		val |= SUN8I_MIXER_CHAN_VI_LAYER_ATTR_RGB_MODE;
+ 	val |= SUN8I_MIXER_CHAN_VI_LAYER_ATTR_EN;
+-	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
++	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA(state->alpha >> 8);
+ 		val |= (state->alpha == DRM_BLEND_ALPHA_OPAQUE) ?
+ 			SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA_MODE_PIXEL :
+@@ -53,7 +51,7 @@ static void sun8i_vi_layer_update_attrib
+ 	regmap_write(layer->regs,
+ 		     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay), val);
+ 
+-	if (mixer->cfg->lay_cfg.de2_fcc_alpha) {
++	if (layer->cfg->de2_fcc_alpha) {
+ 		regmap_write(layer->regs,
+ 			     SUN8I_MIXER_FCC_GLOBAL_ALPHA_REG,
+ 			     SUN8I_MIXER_FCC_GLOBAL_ALPHA(state->alpha >> 8));
+@@ -77,7 +75,7 @@ static void sun8i_vi_layer_update_coord(
+ 	DRM_DEBUG_DRIVER("Updating VI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 
+ 	src_w = drm_rect_width(&state->src) >> 16;
+ 	src_h = drm_rect_height(&state->src) >> 16;
+@@ -152,7 +150,7 @@ static void sun8i_vi_layer_update_coord(
+ 		}
+ 
+ 		/* it seems that every RGB scaler has buffer for 2048 pixels */
+-		scanline = subsampled ? mixer->cfg->lay_cfg.scanline_yuv : 2048;
++		scanline = subsampled ? layer->cfg->scanline_yuv : 2048;
+ 
+ 		if (src_w > scanline) {
+ 			DRM_DEBUG_DRIVER("Using horizontal coarse scaling\n");
+@@ -194,7 +192,6 @@ static void sun8i_vi_layer_update_buffer
+ 					 struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	struct drm_framebuffer *fb = state->fb;
+ 	const struct drm_format_info *format = fb->format;
+ 	struct drm_gem_dma_object *gem;
+@@ -203,7 +200,7 @@ static void sun8i_vi_layer_update_buffer
+ 	u32 ch_base;
+ 	int i;
+ 
+-	ch_base = sun8i_channel_base(mixer, layer->channel);
++	ch_base = sun8i_channel_base(layer);
+ 
+ 	/* Adjust x and y to be dividable by subsampling factor */
+ 	src_x = (state->src.x1 >> 16) & ~(format->hsub - 1);
+@@ -278,7 +275,7 @@ static int sun8i_vi_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->mixer->cfg->lay_cfg.scaler_mask & BIT(layer->channel)) {
++	if (layer->cfg->scaler_mask & BIT(layer->channel)) {
+ 		min_scale = SUN8I_VI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
+ 	}
+@@ -414,7 +411,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    enum drm_plane_type type,
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+-					    int plane_cnt)
++					    int plane_cnt,
++					    const struct sun8i_layer_cfg *cfg)
+ {
+ 	u32 supported_encodings, supported_ranges;
+ 	unsigned int format_count;
+@@ -432,8 +430,9 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 	layer->channel = phy_index;
+ 	layer->overlay = 0;
+ 	layer->regs = regs;
++	layer->cfg = cfg;
+ 
+-	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
++	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		formats = sun8i_vi_layer_de3_formats;
+ 		format_count = ARRAY_SIZE(sun8i_vi_layer_de3_formats);
+ 	} else {
+@@ -452,7 +451,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 		return ERR_PTR(ret);
+ 	}
+ 
+-	if (mixer->cfg->lay_cfg.de2_fcc_alpha || mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
++	if (layer->cfg->de2_fcc_alpha || layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		ret = drm_plane_create_alpha_property(&layer->plane);
+ 		if (ret) {
+ 			dev_err(drm->dev, "Couldn't add alpha property\n");
+@@ -469,7 +468,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 
+ 	supported_encodings = BIT(DRM_COLOR_YCBCR_BT601) |
+ 			      BIT(DRM_COLOR_YCBCR_BT709);
+-	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3)
++	if (layer->cfg->de_type >= SUN8I_MIXER_DE3)
+ 		supported_encodings |= BIT(DRM_COLOR_YCBCR_BT2020);
+ 
+ 	supported_ranges = BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -59,5 +59,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    enum drm_plane_type type,
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+-					    int plane_cnt);
++					    int plane_cnt,
++					    const struct sun8i_layer_cfg *cfg);
+ #endif /* _SUN8I_VI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -833,17 +833,17 @@ static const u32 bicubic4coefftab32[480]
+ 	0x1012110d, 0x1012110d, 0x1013110c, 0x1013110c,
+ };
+ 
+-static u32 sun8i_vi_scaler_base(struct sun8i_mixer *mixer, int channel)
++static u32 sun8i_vi_scaler_base(struct sun8i_layer *layer)
+ {
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
++	if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+ 		return DE33_VI_SCALER_UNIT_BASE +
+-		       DE33_CH_SIZE * channel;
+-	else if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
++		       DE33_CH_SIZE * layer->channel;
++	else if (layer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		return DE3_VI_SCALER_UNIT_BASE +
+-		       DE3_VI_SCALER_UNIT_SIZE * channel;
++		       DE3_VI_SCALER_UNIT_SIZE * layer->channel;
+ 	else
+ 		return DE2_VI_SCALER_UNIT_BASE +
+-		       DE2_VI_SCALER_UNIT_SIZE * channel;
++		       DE2_VI_SCALER_UNIT_SIZE * layer->channel;
+ }
+ 
+ static int sun8i_vi_scaler_coef_index(unsigned int step)
+@@ -920,7 +920,7 @@ void sun8i_vi_scaler_enable(struct sun8i
+ {
+ 	u32 val, base;
+ 
+-	base = sun8i_vi_scaler_base(layer->mixer, layer->channel);
++	base = sun8i_vi_scaler_base(layer);
+ 
+ 	if (enable)
+ 		val = SUN8I_SCALER_VSU_CTRL_EN |
+@@ -937,12 +937,11 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+ 			   const struct drm_format_info *format)
+ {
+-	struct sun8i_mixer *mixer = layer->mixer;
+ 	u32 chphase, cvphase;
+ 	u32 insize, outsize;
+ 	u32 base;
+ 
+-	base = sun8i_vi_scaler_base(mixer, layer->channel);
++	base = sun8i_vi_scaler_base(layer);
+ 
+ 	hphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+ 	vphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+@@ -966,7 +965,7 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 		cvphase = vphase;
+ 	}
+ 
+-	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
++	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		u32 val;
+ 
+ 		if (format->hsub == 1 && format->vsub == 1)

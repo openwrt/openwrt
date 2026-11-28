@@ -1,0 +1,32 @@
+From 2f8e02bf2c902f1cd995dbd770c6c13ee8e65349 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Mon, 30 Nov 2026 11:52:42 +1100
+Subject: [PATCH] arm64: dts: allwinner: sun60i-a733: Add PCK-600 power domain
+ controller
+
+Add the PCK-600 power domain controller node to sun60i-a733.dtsi.
+The 0xb000 register window covers the 11 power domains (0x1000 each).
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Link: https://patch.msgid.link/20261130005242.3366676-1-alastair@d-silva.org
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -595,6 +595,13 @@
+ 			};
+ 		};
+ 
++		pck600: power-controller@7060000 {
++			compatible = "allwinner,sun60i-a733-pck-600";
++			reg = <0x07060000 0xb000>;
++			clocks = <&r_ccu CLK_BUS_R_PPU>;
++			#power-domain-cells = <1>;
++		};
++
+ 		r_uart0: serial@7080000 {
+ 			compatible = "allwinner,sun60i-a733-uart",
+ 				     "snps,dw-apb-uart";

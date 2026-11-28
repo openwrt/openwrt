@@ -1,0 +1,104 @@
+From a432b0e47a6e02ddd7f490509413f1db9d6cd80f Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Sun, 13 Dec 2026 12:31:23 +1100
+Subject: [PATCH] arm64: dts: allwinner: sun60i-a733: Add USB 2.0 host nodes
+
+Add the usbphy, ehci0, ohci0, ehci1, and ohci1 nodes for the Allwinner
+A733 SoC.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 82 +++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -626,6 +626,88 @@
+ 			status = "disabled";
+ 		};
+ 
++		usbphy: phy@4100400 {
++			compatible = "allwinner,sun60i-a733-usb-phy";
++			reg = <0x04100400 0x100>,
++			      <0x04101800 0x100>,
++			      <0x04200800 0x100>;
++			reg-names = "phy_ctrl",
++				    "pmu0",
++				    "pmu1";
++			clocks = <&ccu CLK_USB01_REF>,
++				 <&ccu CLK_USB01_REF>,
++				 <&ccu CLK_BUS_OTG>;
++			clock-names = "usb0_phy",
++				      "usb1_phy",
++				      "bus";
++			resets = <&ccu RST_USB_PHY0>,
++				 <&ccu RST_USB_PHY1>;
++			reset-names = "usb0_reset",
++				      "usb1_reset";
++			#phy-cells = <1>;
++			status = "disabled";
++		};
++
++		ehci0: usb@4101000 {
++			compatible = "allwinner,sun60i-a733-ehci";
++			reg = <0x04101000 0x100>;
++			interrupts = <GIC_SPI 157 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_BUS_OHCI0>,
++				 <&ccu CLK_BUS_EHCI0>,
++				 <&ccu CLK_USB_OHCI0>,
++				 <&ccu CLK_MBUS_MSI_LITE2>;
++			resets = <&ccu RST_BUS_OHCI0>,
++				 <&ccu RST_BUS_EHCI0>;
++			phys = <&usbphy 0>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		ohci0: usb@4101400 {
++			compatible = "allwinner,sun60i-a733-ohci";
++			reg = <0x04101400 0x100>;
++			interrupts = <GIC_SPI 158 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_BUS_OHCI0>,
++				 <&ccu CLK_USB_OHCI0>,
++				 <&ccu CLK_MBUS_MSI_LITE2>;
++			resets = <&ccu RST_BUS_OHCI0>;
++			phys = <&usbphy 0>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		ehci1: usb@4200000 {
++			compatible = "allwinner,sun60i-a733-ehci";
++			reg = <0x04200000 0x100>;
++			interrupts = <GIC_SPI 159 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_BUS_OHCI1>,
++				 <&ccu CLK_BUS_EHCI1>,
++				 <&ccu CLK_USB_OHCI1>,
++				 <&ccu CLK_MBUS_MSI_LITE2>;
++			resets = <&ccu RST_BUS_OHCI1>,
++				 <&ccu RST_BUS_EHCI1>;
++			phys = <&usbphy 1>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		ohci1: usb@4200400 {
++			compatible = "allwinner,sun60i-a733-ohci";
++			reg = <0x04200400 0x100>;
++			interrupts = <GIC_SPI 160 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_BUS_OHCI1>,
++				 <&ccu CLK_USB_OHCI1>,
++				 <&ccu CLK_MBUS_MSI_LITE2>;
++			resets = <&ccu RST_BUS_OHCI1>;
++			phys = <&usbphy 1>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
+ 		r_ccu: clock-controller@7010000 {
+ 			compatible = "allwinner,sun60i-a733-r-ccu";
+ 			reg = <0x07010000 0x250>;

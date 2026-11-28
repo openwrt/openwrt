@@ -1,0 +1,23 @@
+From 604dee95e2d54d03101b07d8e331d258c2730ca4 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:23:15 +0000
+Subject: [PATCH] dt-bindings: display: sun4i: Add A733 display engine
+
+Add the compatible of the display pipeline of the Allwinner A733. Only
+the first mixer is described so far, which gives one pipeline.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bindings/display/allwinner,sun4i-a10-display-engine.yaml     | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-display-engine.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-display-engine.yaml
+@@ -66,6 +66,7 @@ properties:
+       - allwinner,sun50i-a64-display-engine
+       - allwinner,sun50i-h6-display-engine
+       - allwinner,sun50i-h616-display-engine
++      - allwinner,sun60i-a733-display-engine
+ 
+   allwinner,pipelines:
+     $ref: /schemas/types.yaml#/definitions/phandle-array

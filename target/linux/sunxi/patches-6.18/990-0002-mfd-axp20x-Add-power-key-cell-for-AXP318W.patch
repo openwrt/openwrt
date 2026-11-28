@@ -1,0 +1,36 @@
+From 02d7b50bf766cfae9f1262747f03a33b883f3335 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 06:31:33 +0000
+Subject: [PATCH] mfd: axp20x: Add power key cell for AXP318W
+
+The AXP318W signals the rising and falling edge of its power key
+through two interrupts. Add a cell with these resources for the power
+key input driver.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/mfd/axp20x.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -398,6 +398,11 @@ static const struct resource axp313a_pek
+ 	DEFINE_RES_IRQ_NAMED(AXP313A_IRQ_PEK_FAL_EDGE, "PEK_DBF"),
+ };
+ 
++static const struct resource axp318_pek_resources[] = {
++	DEFINE_RES_IRQ_NAMED(AXP318_IRQ_PEK_RIS_EDGE, "PEK_DBR"),
++	DEFINE_RES_IRQ_NAMED(AXP318_IRQ_PEK_FAL_EDGE, "PEK_DBF"),
++};
++
+ static const struct resource axp717_pek_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(AXP717_IRQ_PEK_RIS_EDGE, "PEK_DBR"),
+ 	DEFINE_RES_IRQ_NAMED(AXP717_IRQ_PEK_FAL_EDGE, "PEK_DBF"),
+@@ -1135,6 +1140,7 @@ static const struct mfd_cell axp313a_cel
+ 
+ static const struct mfd_cell axp318_cells[] = {
+ 	MFD_CELL_NAME("axp20x-regulator"),
++	MFD_CELL_RES("axp318-pek", axp318_pek_resources),
+ };
+ 
+ static const struct mfd_cell axp717_cells[] = {

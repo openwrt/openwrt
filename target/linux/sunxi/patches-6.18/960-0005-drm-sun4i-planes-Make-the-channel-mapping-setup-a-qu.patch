@@ -1,0 +1,142 @@
+From a7ecc270c84fa7b72432029dacf1a452e4364ea5 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:10:47 +0000
+Subject: [PATCH] drm/sun4i: planes: Make the channel mapping setup a quirk
+
+The location and the layout of the registers which route channels to
+mixers and to blender ports depend on the revision of the display
+engine. Only the encoding of the port to channel map is common. Split
+that part out and call the rest through the quirks, so that other
+revisions can provide their own.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 77 +++++++++++++++------------
+ drivers/gpu/drm/sun4i/sun50i_planes.h |  2 +
+ 2 files changed, 46 insertions(+), 33 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -16,6 +16,48 @@
+ #include "sun8i_ui_layer.h"
+ #include "sun8i_vi_layer.h"
+ 
++static void sun50i_planes_init_port_mapping(struct sun50i_planes *planes,
++					    unsigned int reg)
++{
++	const struct sun50i_planes_quirks *quirks = planes->quirks;
++	unsigned int i, j;
++	u32 mapping;
++
++	for (j = 0; j < MAX_DISP; j++) {
++		mapping = 0;
++		for (i = 0; i < quirks->def_map[j].num_ch; i++) {
++			unsigned int ch = quirks->def_map[j].map[i];
++
++			if (ch >= UI_PLANE_OFFSET)
++				ch += 2;
++
++			mapping |= ch << (i * 4);
++		}
++		regmap_write(planes->mapping, reg + j * 4, mapping);
++	}
++}
++
++static void sun50i_h616_planes_init_mapping(struct sun50i_planes *planes)
++{
++	const struct sun50i_planes_quirks *quirks = planes->quirks;
++	unsigned int i, j;
++	u32 mapping;
++
++	mapping = 0;
++	for (j = 0; j < MAX_DISP; j++)
++		for (i = 0; i < quirks->def_map[j].num_ch; i++) {
++			unsigned int ch = quirks->def_map[j].map[i];
++
++			if (ch < UI_PLANE_OFFSET)
++				mapping |= j << (ch * 2);
++			else
++				mapping |= j << ((ch - UI_PLANE_OFFSET) * 2 + 16);
++		}
++	regmap_write(planes->mapping, SUNXI_DE33_DE_CHN2CORE_MUX_REG, mapping);
++
++	sun50i_planes_init_port_mapping(planes, SUNXI_DE33_DE_PORT02CHN_MUX_REG);
++}
++
+ static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
+ 	.def_map = {
+ 		{
+@@ -36,6 +78,7 @@ static const struct sun50i_planes_quirks
+ 		.scaler_mask    = 0,
+ 		.scanline_yuv	= 4096,
+ 	},
++	.init_mapping = sun50i_h616_planes_init_mapping,
+ };
+ 
+ static const struct of_device_id sun50i_planes_of_table[] = {
+@@ -122,38 +165,6 @@ sun50i_planes_setup(struct device *dev,
+ 	return drm_planes;
+ }
+ 
+-static void sun50i_planes_init_mapping(struct sun50i_planes *planes)
+-{
+-	const struct sun50i_planes_quirks *quirks = planes->quirks;
+-	unsigned int i, j;
+-	u32 mapping;
+-
+-	mapping = 0;
+-	for (j = 0; j < MAX_DISP; j++)
+-		for (i = 0; i < quirks->def_map[j].num_ch; i++) {
+-			unsigned int ch = quirks->def_map[j].map[i];
+-
+-			if (ch < UI_PLANE_OFFSET)
+-				mapping |= j << (ch * 2);
+-			else
+-				mapping |= j << ((ch - UI_PLANE_OFFSET) * 2 + 16);
+-		}
+-	regmap_write(planes->mapping, SUNXI_DE33_DE_CHN2CORE_MUX_REG, mapping);
+-
+-	for (j = 0; j < MAX_DISP; j++) {
+-		mapping = 0;
+-		for (i = 0; i < quirks->def_map[j].num_ch; i++) {
+-			unsigned int ch = quirks->def_map[j].map[i];
+-
+-			if (ch >= UI_PLANE_OFFSET)
+-				ch += 2;
+-
+-			mapping |= ch << (i * 4);
+-		}
+-		regmap_write(planes->mapping, SUNXI_DE33_DE_PORT02CHN_MUX_REG + j * 4, mapping);
+-	}
+-}
+-
+ static const struct regmap_config sun50i_planes_regmap_config = {
+ 	.name		= "planes",
+ 	.reg_bits	= 32,
+@@ -210,7 +221,7 @@ static int sun50i_planes_probe(struct pl
+ 	if (IS_ERR(planes->regs))
+ 		return PTR_ERR(planes->regs);
+ 
+-	sun50i_planes_init_mapping(planes);
++	planes->quirks->init_mapping(planes);
+ 
+ 	dev_set_drvdata(dev, planes);
+ 
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.h
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
+@@ -17,6 +17,7 @@
+ 
+ struct regmap;
+ struct drm_device;
++struct sun50i_planes;
+ 
+ struct default_map {
+ 	unsigned int map[MAX_CHANNELS];
+@@ -26,6 +27,7 @@ struct default_map {
+ struct sun50i_planes_quirks {
+ 	struct default_map	def_map[MAX_DISP];
+ 	struct sun8i_layer_cfg	cfg;
++	void			(*init_mapping)(struct sun50i_planes *planes);
+ };
+ 
+ struct sun50i_planes {

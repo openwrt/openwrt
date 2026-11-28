@@ -1,0 +1,28 @@
+From 8dc697aabf7c49f1d40351f21e13a22ee030f508 Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Fri, 31 Jul 2026 18:21:45 +0200
+Subject: [PATCH] dt-bindings: mmc: sunxi: add compatible string for Allwinner
+ A733 MMC0/1/2
+
+The A733 MMC0/1/2 controllers are compatible with the D1 ones.
+Add an A733-specific compatible string, with the D1 as fallback.
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+---
+ .../devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml      | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml
++++ b/Documentation/devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml
+@@ -56,7 +56,9 @@ properties:
+           - const: allwinner,sun50i-h616-mmc
+           - const: allwinner,sun50i-a100-mmc
+       - items:
+-          - const: allwinner,sun55i-a523-mmc
++          - enum:
++              - allwinner,sun55i-a523-mmc
++              - allwinner,sun60i-a733-mmc
+           - const: allwinner,sun20i-d1-mmc
+ 
+   reg:

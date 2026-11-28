@@ -1,0 +1,33 @@
+From 1a3121e9a0e5a987d5ae53eb6cfa87256ba6add3 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 20:40:08 +0000
+Subject: [PATCH 5/5] arm64: dts: allwinner: a733: Use IOMMU for mixer and
+ decoder
+
+Attach the display mixer and the video decoder to their IOMMU ports.
+Their frame buffers are then allocated from ordinary pages and mapped
+into a contiguous I/O virtual range, so that neither needs a CMA pool.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -286,6 +286,7 @@
+ 			clock-names = "ahb", "mod", "ram";
+ 			resets = <&ccu RST_BUS_VE_DEC0>;
+ 			power-domains = <&pck600 PD_VE_DEC>;
++			iommus = <&iommu1 0>, <&iommu1 1>;
+ 		};
+ 
+ 		pio: pinctrl@2000000 {
+@@ -967,6 +968,7 @@
+ 					 <&display_clocks CLK_MIXER0>;
+ 				clock-names = "bus", "mod";
+ 				resets = <&display_clocks RST_MIXER0>;
++				iommus = <&iommu1 2>;
+ 				allwinner,planes = <&planes>;
+ 
+ 				ports {

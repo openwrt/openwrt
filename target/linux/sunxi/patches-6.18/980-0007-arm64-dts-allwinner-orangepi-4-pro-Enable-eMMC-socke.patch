@@ -1,0 +1,43 @@
+From e44d5e99fb4c906c0badf1aad0820694569f273a Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:37:57 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable eMMC socket
+
+The board has a socket for an eMMC module on MMC2 with an eight bit
+bus. The module is fed from the 3.3 V I/O rail and signals at the
+1.8 V level of port C. Enable the host and give it the third MMC
+index.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../dts/allwinner/sun60i-a733-orangepi-4-pro.dts     | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -19,6 +19,7 @@
+ 		ethernet0 = &gmac0;
+ 		mmc0 = &mmc0;
+ 		mmc1 = &mmc1;
++		mmc2 = &mmc2;
+ 		serial0 = &uart0;
+ 	};
+ 
+@@ -275,6 +276,17 @@
+ 	status = "okay";
+ };
+ 
++&mmc2 {
++	bus-width = <8>;
++	cap-mmc-hw-reset;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	non-removable;
++	vmmc-supply = <&reg_swout2>;
++	vqmmc-supply = <&reg_cldo5>;
++	status = "okay";
++};
++
+ &ohci0 {
+ 	status = "okay";
+ };

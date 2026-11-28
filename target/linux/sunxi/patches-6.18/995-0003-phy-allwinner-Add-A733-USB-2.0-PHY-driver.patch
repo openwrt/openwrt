@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 6 Dec 2026 12:43:40 +0000
+Subject: [PATCH] phy: allwinner: Add A733 USB 2.0 PHY driver
+
+Add a driver for the USB 2.0 PHY of the A733 USB 3.1 controller,
+described by the allwinner,sun60i-a733-u2phy binding. init programs the
+control and tuning registers with the bus, AHB and reference clocks of
+the PHY running; the tuning word is the one of the BSP device tree. The
+reference clock must run before the PHY reset is released, or the PHY
+produces no UTMI clock and the DWC3 core soft reset never completes.
+The PHY reset sits in the SerDes top register block, outside this node.
+---
+ drivers/phy/allwinner/Kconfig            |  11 ++
+ drivers/phy/allwinner/Makefile           |   1 +
+ drivers/phy/allwinner/phy-sun60i-u2phy.c | 137 +++++++++++++++++++++++
+ 3 files changed, 149 insertions(+)
+ create mode 100644 drivers/phy/allwinner/phy-sun60i-u2phy.c
+
+--- a/drivers/phy/allwinner/Kconfig
++++ b/drivers/phy/allwinner/Kconfig
+@@ -74,6 +74,17 @@ config AW_INNO_COMBOPHY
+ 	help
+ 	  Enable this to support the Allwinner PCIe/USB3.0 combo PHY
+ 	  with INNOSILICON IP block.
++
++config PHY_SUN60I_U2PHY
++	tristate "Allwinner A733 USB 2.0 PHY driver"
++	depends on ARCH_SUNXI || COMPILE_TEST
++	depends on COMMON_CLK
++	depends on HAS_IOMEM && OF
++	select GENERIC_PHY
++	help
++	  Enable this to support the USB 2.0 transceiver of the
++	  USB 3.1 controller in Allwinner A733 (sun60i) SoCs.
++
+ config PHY_SUN60I_COMBOPHY
+ 	tristate "Allwinner A733 (sun60i) Cadence Combo PHY driver"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
+--- a/drivers/phy/allwinner/Makefile
++++ b/drivers/phy/allwinner/Makefile
+@@ -6,3 +6,4 @@ obj-$(CONFIG_PHY_SUN50I_USB3)		+= phy-su
+ obj-$(CONFIG_AC200_PHY_CTL)		+= ac200-ephy-ctl.o
+ obj-$(CONFIG_AW_INNO_COMBOPHY)	+= sunxi-inno-combophy.o
+ obj-$(CONFIG_PHY_SUN60I_COMBOPHY)	+= phy-sun60i-combophy.o
++obj-$(CONFIG_PHY_SUN60I_U2PHY)		+= phy-sun60i-u2phy.o
+--- /dev/null
++++ b/drivers/phy/allwinner/phy-sun60i-u2phy.c
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A733 (sun60i) USB 2.0 PHY driver of the USB 3.1 controller
++ *
++ * Based on the Allwinner BSP driver bsp/drivers/usb/dwc3/phy-sunxi-plat.c
++ * Copyright (c) 2022 Allwinner Technology Co., Ltd.
++ */
++
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/err.h>
++#include <linux/io.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/phy/phy.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++
++#define SUN60I_PHYCTL			0x10
++#define SUN60I_PHYCTL_OTGDISABLE	BIT(10)
++#define SUN60I_PHYCTL_VBUSVLDEXT	BIT(5)
++#define SUN60I_PHYCTL_SIDDQ		BIT(3)
++
++#define SUN60I_PHYTUNE			0x18
++/* Tuning word of the BSP device tree, sun60iw2p1.dtsi, aw,phy_tune_param */
++#define SUN60I_PHYTUNE_A733		0x143338d6
++
++enum sun60i_u2phy_clk_id {
++	CLK_ID_BUS,
++	CLK_ID_AHB,
++	CLK_ID_REF,
++	NUM_CLKS,
++};
++
++struct sun60i_u2phy {
++	struct clk_bulk_data clks[NUM_CLKS];
++	void __iomem *regs;
++};
++
++static int sun60i_u2phy_init(struct phy *_phy)
++{
++	struct sun60i_u2phy *phy = phy_get_drvdata(_phy);
++	u32 val;
++	int ret;
++
++	ret = clk_bulk_prepare_enable(NUM_CLKS, phy->clks);
++	if (ret)
++		return ret;
++
++	val = readl(phy->regs + SUN60I_PHYCTL);
++	val |= SUN60I_PHYCTL_OTGDISABLE | SUN60I_PHYCTL_VBUSVLDEXT;
++	val &= ~SUN60I_PHYCTL_SIDDQ;
++	writel(val, phy->regs + SUN60I_PHYCTL);
++
++	writel(SUN60I_PHYTUNE_A733, phy->regs + SUN60I_PHYTUNE);
++
++	return 0;
++}
++
++static int sun60i_u2phy_exit(struct phy *_phy)
++{
++	struct sun60i_u2phy *phy = phy_get_drvdata(_phy);
++	u32 val;
++
++	val = readl(phy->regs + SUN60I_PHYCTL);
++	val &= ~(SUN60I_PHYCTL_OTGDISABLE | SUN60I_PHYCTL_VBUSVLDEXT);
++	val |= SUN60I_PHYCTL_SIDDQ;
++	writel(val, phy->regs + SUN60I_PHYCTL);
++
++	clk_bulk_disable_unprepare(NUM_CLKS, phy->clks);
++
++	return 0;
++}
++
++static const struct phy_ops sun60i_u2phy_ops = {
++	.init		= sun60i_u2phy_init,
++	.exit		= sun60i_u2phy_exit,
++	.owner		= THIS_MODULE,
++};
++
++static int sun60i_u2phy_probe(struct platform_device *pdev)
++{
++	struct phy_provider *phy_provider;
++	struct device *dev = &pdev->dev;
++	struct reset_control *reset;
++	struct sun60i_u2phy *phy;
++	struct phy *generic_phy;
++	int ret;
++
++	phy = devm_kzalloc(dev, sizeof(*phy), GFP_KERNEL);
++	if (!phy)
++		return -ENOMEM;
++
++	phy->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(phy->regs))
++		return PTR_ERR(phy->regs);
++
++	phy->clks[CLK_ID_BUS].id = "bus";
++	phy->clks[CLK_ID_AHB].id = "ahb";
++	phy->clks[CLK_ID_REF].id = "ref";
++	ret = devm_clk_bulk_get(dev, NUM_CLKS, phy->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get clocks\n");
++
++	reset = devm_reset_control_get_shared_deasserted(dev, NULL);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset),
++				     "failed to get reset control\n");
++
++	generic_phy = devm_phy_create(dev, NULL, &sun60i_u2phy_ops);
++	if (IS_ERR(generic_phy))
++		return dev_err_probe(dev, PTR_ERR(generic_phy),
++				     "failed to create PHY\n");
++
++	phy_set_drvdata(generic_phy, phy);
++	phy_provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
++
++	return PTR_ERR_OR_ZERO(phy_provider);
++}
++
++static const struct of_device_id sun60i_u2phy_of_match[] = {
++	{ .compatible = "allwinner,sun60i-a733-u2phy" },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, sun60i_u2phy_of_match);
++
++static struct platform_driver sun60i_u2phy_driver = {
++	.probe	= sun60i_u2phy_probe,
++	.driver	= {
++		.of_match_table	= sun60i_u2phy_of_match,
++		.name		= "sun60i-u2phy",
++	}
++};
++module_platform_driver(sun60i_u2phy_driver);
++
++MODULE_DESCRIPTION("Allwinner A733 USB 3.1 controller USB 2.0 PHY driver");
++MODULE_LICENSE("GPL");

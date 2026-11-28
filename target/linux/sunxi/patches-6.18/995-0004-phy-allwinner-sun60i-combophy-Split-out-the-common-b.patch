@@ -1,0 +1,151 @@
+From 04044f654b2884ff1c0f8db92e055edcab6550f8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 21:27:52 +0000
+Subject: [PATCH 03/12] phy: allwinner: sun60i-combophy: Split out the common
+ bring-up
+
+Runtime PM, clocks and the SerDes reset are the same for both combo
+PHYs of the A733, while the lane setup differs. Move the common part of
+init and exit into helpers and select the PHY operations and the PHY
+type through match data.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/phy/allwinner/phy-sun60i-combophy.c | 61 ++++++++++++++++-----
+ 1 file changed, 46 insertions(+), 15 deletions(-)
+
+--- a/drivers/phy/allwinner/phy-sun60i-combophy.c
++++ b/drivers/phy/allwinner/phy-sun60i-combophy.c
+@@ -68,7 +68,13 @@ enum sun60i_combophy_clk_id {
+ 	NUM_COMBOPHY_CLKS,
+ };
+ 
++struct sun60i_combophy_data {
++	const struct phy_ops *ops;
++	u32 phy_type;
++};
++
+ struct sun60i_combophy {
++	const struct sun60i_combophy_data *data;
+ 	struct device *dev;
+ 	struct regmap *serdes;
+ 	void __iomem *phy_base;
+@@ -138,9 +144,8 @@ static const struct phy_reg_val cphy_ana
+ 	{ 0x103fe, 0x0001 },
+ };
+ 
+-static int sun60i_combophy_init(struct phy *phy)
++static int sun60i_combophy_enable(struct sun60i_combophy *combophy)
+ {
+-	struct sun60i_combophy *combophy = phy_get_drvdata(phy);
+ 	int ret;
+ 
+ 	ret = pm_runtime_resume_and_get(combophy->dev);
+@@ -160,6 +165,32 @@ static int sun60i_combophy_init(struct p
+ 	if (ret)
+ 		goto err_clks;
+ 
++	return 0;
++
++err_clks:
++	clk_bulk_disable_unprepare(NUM_COMBOPHY_CLKS, combophy->clks);
++err_pm:
++	pm_runtime_put_sync(combophy->dev);
++
++	return ret;
++}
++
++static void sun60i_combophy_disable(struct sun60i_combophy *combophy)
++{
++	reset_control_assert(combophy->rst);
++	clk_bulk_disable_unprepare(NUM_COMBOPHY_CLKS, combophy->clks);
++	pm_runtime_put_sync(combophy->dev);
++}
++
++static int sun60i_combophy_init(struct phy *phy)
++{
++	struct sun60i_combophy *combophy = phy_get_drvdata(phy);
++	int ret;
++
++	ret = sun60i_combophy_enable(combophy);
++	if (ret)
++		return ret;
++
+ 	/* Route SerDes subsystem and PIPE interface to PCIe */
+ 	regmap_update_bits(combophy->serdes, SERDES_PCIE_BGR_REG,
+ 			   SERDES_PCIE_BGR_DEASSERT, SERDES_PCIE_BGR_DEASSERT);
+@@ -175,13 +206,6 @@ static int sun60i_combophy_init(struct p
+ 		     SERDES_AXI2TO1_TH_DEFAULT);
+ 
+ 	return 0;
+-
+-err_clks:
+-	clk_bulk_disable_unprepare(NUM_COMBOPHY_CLKS, combophy->clks);
+-err_pm:
+-	pm_runtime_put_sync(combophy->dev);
+-
+-	return ret;
+ }
+ 
+ static int sun60i_combophy_exit(struct phy *phy)
+@@ -198,9 +222,7 @@ static int sun60i_combophy_exit(struct p
+ 			  SERDES_CTRL0_PCIE_EN);
+ 	regmap_clear_bits(combophy->serdes, SERDES_PCIE_BGR_REG,
+ 			  SERDES_PCIE_BGR_DEASSERT);
+-	reset_control_assert(combophy->rst);
+-	clk_bulk_disable_unprepare(NUM_COMBOPHY_CLKS, combophy->clks);
+-	pm_runtime_put_sync(combophy->dev);
++	sun60i_combophy_disable(combophy);
+ 
+ 	return 0;
+ }
+@@ -284,6 +306,11 @@ static const struct phy_ops sun60i_combo
+ 	.owner		= THIS_MODULE,
+ };
+ 
++static const struct sun60i_combophy_data sun60i_combophy1_data = {
++	.ops		= &sun60i_combophy_ops,
++	.phy_type	= PHY_TYPE_PCIE,
++};
++
+ static struct phy *sun60i_combophy_xlate(struct device *dev,
+ 					 const struct of_phandle_args *args)
+ {
+@@ -292,7 +319,7 @@ static struct phy *sun60i_combophy_xlate
+ 	if (args->args_count != 1)
+ 		return ERR_PTR(-EINVAL);
+ 
+-	if (args->args[0] != PHY_TYPE_PCIE) {
++	if (args->args[0] != combophy->data->phy_type) {
+ 		dev_err(dev, "Unsupported PHY type %u\n", args->args[0]);
+ 		return ERR_PTR(-EINVAL);
+ 	}
+@@ -311,6 +338,7 @@ static int sun60i_combophy_probe(struct
+ 	if (!combophy)
+ 		return -ENOMEM;
+ 
++	combophy->data = of_device_get_match_data(dev);
+ 	combophy->dev = dev;
+ 	dev_set_drvdata(dev, combophy);
+ 
+@@ -342,7 +370,7 @@ static int sun60i_combophy_probe(struct
+ 	if (ret)
+ 		return ret;
+ 
+-	combophy->phy = devm_phy_create(dev, NULL, &sun60i_combophy_ops);
++	combophy->phy = devm_phy_create(dev, NULL, combophy->data->ops);
+ 	if (IS_ERR(combophy->phy))
+ 		return dev_err_probe(dev, PTR_ERR(combophy->phy),
+ 				     "failed to create phy\n");
+@@ -354,7 +382,10 @@ static int sun60i_combophy_probe(struct
+ }
+ 
+ static const struct of_device_id sun60i_combophy_of_match[] = {
+-	{ .compatible = "allwinner,sun60i-a733-combophy1" },
++	{
++		.compatible = "allwinner,sun60i-a733-combophy1",
++		.data = &sun60i_combophy1_data,
++	},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun60i_combophy_of_match);

@@ -1,0 +1,24 @@
+From e400f553826cd462cbfb17768d2c579a0458ecbc Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:23:16 +0000
+Subject: [PATCH] drm/sun4i: Add compatible for A733 display engine
+
+The display pipeline of the A733 consists of the DE 3.52 mixer, the
+TV timing controller and the HDMI transmitter, all of which the
+existing graph walk finds. Add its compatible.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_drv.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_drv.c
++++ b/drivers/gpu/drm/sun4i/sun4i_drv.c
+@@ -437,6 +437,7 @@ static const struct of_device_id sun4i_d
+ 	{ .compatible = "allwinner,sun50i-a64-display-engine" },
+ 	{ .compatible = "allwinner,sun50i-h6-display-engine" },
+ 	{ .compatible = "allwinner,sun50i-h616-display-engine" },
++	{ .compatible = "allwinner,sun60i-a733-display-engine" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_drv_of_table);

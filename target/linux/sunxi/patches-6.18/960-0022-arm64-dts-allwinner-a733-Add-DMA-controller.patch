@@ -1,0 +1,34 @@
+From dec4050b09c4947eea8afb8e0e8dc43e220701a3 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:27:27 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add DMA controller
+
+Add the DMA controller of the A733, which has 16 channels and 64
+request lines.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -661,6 +661,18 @@
+ 			};
+ 		};
+ 
++		dma: dma-controller@4601000 {
++			compatible = "allwinner,sun60i-a733-dma";
++			reg = <0x04601000 0x2000>;
++			interrupts = <GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_DMA0>, <&ccu CLK_MBUS_DMA0>;
++			clock-names = "bus", "mbus";
++			dma-channels = <16>;
++			dma-requests = <64>;
++			resets = <&ccu RST_BUS_DMA0>;
++			#dma-cells = <1>;
++		};
++
+ 		bus@5000000 {
+ 			compatible = "allwinner,sun60i-a733-de352";
+ 			reg = <0x05000000 0x400000>;

@@ -1,0 +1,24 @@
+From 3da2757efe6d85d66e984889a7f84a2c0082581f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:46:36 +0000
+Subject: [PATCH] dt-bindings: thermal: sun8i: Add A733 thermal sensor
+
+The A733 has one thermal sensor controller with five sensors, for the
+two CPU clusters, the GPU, the NPU and the DRAM interface. It takes a
+bus clock and a module clock, and a single calibration cell.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../devicetree/bindings/thermal/allwinner,sun8i-a83t-ths.yaml    | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/thermal/allwinner,sun8i-a83t-ths.yaml
++++ b/Documentation/devicetree/bindings/thermal/allwinner,sun8i-a83t-ths.yaml
+@@ -26,6 +26,7 @@ properties:
+       - allwinner,sun50i-h616-ths
+       - allwinner,sun55i-a523-ths0
+       - allwinner,sun55i-a523-ths1
++      - allwinner,sun60i-a733-ths
+ 
+   clocks:
+     minItems: 1

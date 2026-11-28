@@ -1,0 +1,35 @@
+From 0250c90d3cabf997741abb638d6d2c764b731cd6 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 10 Dec 2026 19:52:22 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Name the Ethernet PHY
+ ID
+
+The reset line of the YT8531 is described on the PHY node, so the MDIO
+core releases it only once the PHY device exists. Unbinding the GMAC
+driver removes the PHY device, which asserts the reset and leaves it
+asserted. On the next bind, fwnode_mdiobus_register_phy() reads the
+PHY ID registers while the PHY is still in reset and registers no PHY,
+so the interface cannot attach.
+
+Give the ID of the YT8531 in the compatible, as ethernet-phy.yaml
+allows for a PHY whose ID cannot be read. The MDIO core then creates
+the PHY device without reading the ID and releases the reset before
+the driver probes.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -269,7 +269,8 @@
+ 
+ &mdio0 {
+ 	ext_rgmii_phy: ethernet-phy@1 {
+-		compatible = "ethernet-phy-ieee802.3-c22";
++		compatible = "ethernet-phy-id4f51.e91b",
++			     "ethernet-phy-ieee802.3-c22";
+ 		reg = <1>;
+ 		clocks = <&ccu CLK_GMAC0_PHY>;
+ 		motorcomm,clk-out-frequency-hz = <125000000>;

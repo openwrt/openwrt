@@ -1,0 +1,32 @@
+From 5f1d67b91b9c80c63c1ad3c27498468c7d8d46a8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:04:20 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable Bluetooth UART
+
+The Bluetooth half of the wireless module U4 talks HCI over UART1 on
+PG6 to PG9 with hardware flow control, as the WIFI/BT-SDIO and A733
+GPIO sheets of the V1.3.2 schematic show. No serdev driver binds to
+the controller, so enable the UART for a line discipline attached from
+user space.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts      | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -456,6 +456,13 @@
+ 	status = "okay";
+ };
+ 
++&uart1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pg_pins>, <&uart1_pg_rts_cts_pins>;
++	uart-has-rtscts;
++	status = "okay";
++};
++
+ &usbphy {
+ 	status = "okay";
+ };

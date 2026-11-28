@@ -1,0 +1,73 @@
+From 31b3748d076a62bc68c92ceb7deb6f3fb5654505 Mon Sep 17 00:00:00 2001
+From: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Date: Tue, 8 Dec 2026 10:53:32 -0300
+Subject: [PATCH] phy: sun4i-usb: don't touch PHY0 from the detect work after
+ phy_exit()
+
+sun4i_usb_phy0_id_vbus_det_scan() drops the PHY0 mutex before it
+forces the session end, sets the PMU passby bits and re-routes PHY0,
+and doesn't check phy0_init again. phy_exit() takes the same mutex and
+can finish in that window: the work then writes PMU and OTG routing
+registers of a PHY that was already shut down, and sets the passby bits
+sun4i_usb_phy_exit() has just cleared.
+
+Do those accesses under the mutex and only while phy0_init is still
+set. The extcon notifications stay outside the lock as before. A
+work that was already running when PHY0 is exited and initialised
+again may still apply one sample taken before the exit, as it did
+before. The run that init queues samples again and corrects it.
+
+This race was found by code inspection while reviewing the PHY0
+clock lifetime. It has not been reproduced on hardware. The change
+was checked with an interleaving model and a W=1 build.
+
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+---
+ drivers/phy/allwinner/phy-sun4i-usb.c | 34 +++++++++++++++++----------
+ 1 file changed, 21 insertions(+), 13 deletions(-)
+
+--- a/drivers/phy/allwinner/phy-sun4i-usb.c
++++ b/drivers/phy/allwinner/phy-sun4i-usb.c
+@@ -648,21 +648,29 @@ static void sun4i_usb_phy0_id_vbus_det_s
+ 	if (id_notify) {
+ 		extcon_set_state_sync(data->extcon, EXTCON_USB_HOST,
+ 					!id_det);
+-		/* When leaving host mode force end the session here */
+-		if (force_session_end && id_det == 1) {
+-			mutex_lock(&phy0->mutex);
+-			sun4i_usb_phy0_set_vbus_detect(phy0, 0);
+-			msleep(1000);
+-			sun4i_usb_phy0_set_vbus_detect(phy0, 1);
+-			mutex_unlock(&phy0->mutex);
+-		}
+ 
+-		/* Enable PHY0 passby for host mode only. */
+-		sun4i_usb_phy_passby(phy, !id_det);
++		/*
++		 * phy_exit() may have run since the unlock above, and it
++		 * holds the same mutex: only touch PHY0 while it is still
++		 * initialised.
++		 */
++		mutex_lock(&phy0->mutex);
++		if (data->phy0_init) {
++			/* When leaving host mode force end the session here */
++			if (force_session_end && id_det == 1) {
++				sun4i_usb_phy0_set_vbus_detect(phy0, 0);
++				msleep(1000);
++				sun4i_usb_phy0_set_vbus_detect(phy0, 1);
++			}
++
++			/* Enable PHY0 passby for host mode only. */
++			sun4i_usb_phy_passby(phy, !id_det);
+ 
+-		/* Re-route PHY0 if necessary */
+-		if (data->cfg->phy0_dual_route)
+-			sun4i_usb_phy0_reroute(data, id_det);
++			/* Re-route PHY0 if necessary */
++			if (data->cfg->phy0_dual_route)
++				sun4i_usb_phy0_reroute(data, id_det);
++		}
++		mutex_unlock(&phy0->mutex);
+ 	}
+ 
+ 	if (vbus_notify)

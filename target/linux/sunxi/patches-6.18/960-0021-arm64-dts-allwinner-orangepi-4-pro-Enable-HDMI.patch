@@ -1,0 +1,76 @@
+From 2f82b1920e10f143190f3d0338cf1b81d7885fec Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:23:16 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable HDMI
+
+The board has an HDMI type A connector wired to the HDMI transmitter
+of the SoC. The 1.8 V supply of the transmitter comes from CLDO2 of
+the PMIC.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 32 ++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -30,6 +30,17 @@
+ 		clock-frequency = <32768>;
+ 	};
+ 
++	hdmi-connector {
++		compatible = "hdmi-connector";
++		type = "a";
++
++		port {
++			hdmi_con_in: endpoint {
++				remote-endpoint = <&hdmi_out_con>;
++			};
++		};
++	};
++
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
+@@ -100,6 +111,10 @@
+ 	cpu-supply = <&reg_dcdc3>;
+ };
+ 
++&de {
++	status = "okay";
++};
++
+ &ehci0 {
+ 	status = "okay";
+ };
+@@ -112,6 +127,21 @@
+ 	status = "okay";
+ };
+ 
++&hdmi {
++	hvcc-supply = <&reg_cldo2>;
++	status = "okay";
++};
++
++&hdmi_out {
++	hdmi_out_con: endpoint {
++		remote-endpoint = <&hdmi_con_in>;
++	};
++};
++
++&hdmi_phy {
++	status = "okay";
++};
++
+ &hosc {
+ 	clock-frequency = <26000000>;
+ };
+@@ -276,7 +306,7 @@
+ 				regulator-always-on;
+ 			};
+ 
+-			cldo2 {
++			reg_cldo2: cldo2 {
+ 				regulator-name = "vcc18-hdmi";
+ 				regulator-min-microvolt = <1800000>;
+ 				regulator-max-microvolt = <1800000>;

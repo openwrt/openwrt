@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 13:35:26 +0000
+Subject: [PATCH] soc: sunxi: sram: Fix the A733 register set
+
+The HDMI resistor selection of the A733 uses two registers of the
+system control block: bit 12 of 0x160 selects the external resistor and
+bits 31:24 of 0x164 are cleared with it. Make 0x164 accessible next to
+0x160. The A733 GMAC has its glue registers in its own address range,
+so nothing on this SoC uses the EMAC clock registers at 0x30; stop
+exposing them.
+---
+ drivers/soc/sunxi/sunxi_sram.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+--- a/drivers/soc/sunxi/sunxi_sram.c
++++ b/drivers/soc/sunxi/sunxi_sram.c
+@@ -321,7 +321,6 @@ static const struct sunxi_sramc_variant
+ };
+ 
+ static const struct sunxi_sramc_variant sun60i_a733_sramc_variant = {
+-	.num_emac_clocks = 2,
+ 	.has_rescal_ctrl = true,
+ };
+ 
+@@ -329,6 +328,7 @@ static const struct sunxi_sramc_variant
+ #define SUNXI_SRAM_EMAC_CLOCK_REG	0x30
+ #define SUNXI_SYS_LDO_CTRL_REG		0x150
+ #define SUNXI_SYS_RESCAL_CTRL_REG	0x160
++#define SUNXI_SYS_RES0_CTRL_REG		0x164
+ 
+ static bool sunxi_sram_regmap_accessible_reg(struct device *dev,
+ 					     unsigned int reg)
+@@ -342,7 +342,8 @@ static bool sunxi_sram_regmap_accessible
+ 		return true;
+ 	if (reg == SUNXI_SYS_LDO_CTRL_REG && variant->has_ldo_ctrl)
+ 		return true;
+-	if (reg == SUNXI_SYS_RESCAL_CTRL_REG && variant->has_rescal_ctrl)
++	if ((reg == SUNXI_SYS_RESCAL_CTRL_REG ||
++	     reg == SUNXI_SYS_RES0_CTRL_REG) && variant->has_rescal_ctrl)
+ 		return true;
+ 
+ 	return false;
+@@ -367,7 +368,7 @@ static const struct regmap_config sunxi_
+ 	.val_bits       = 32,
+ 	.reg_stride     = 4,
+ 	/* last defined register */
+-	.max_register   = SUNXI_SYS_RESCAL_CTRL_REG,
++	.max_register   = SUNXI_SYS_RES0_CTRL_REG,
+ 	/* other devices have no business accessing other registers */
+ 	.readable_reg	= sunxi_sram_regmap_accessible_reg,
+ 	.writeable_reg	= sunxi_sram_regmap_accessible_reg,

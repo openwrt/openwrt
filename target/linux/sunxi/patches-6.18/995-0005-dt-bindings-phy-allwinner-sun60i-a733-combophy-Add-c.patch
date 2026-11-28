@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Mon, 30 Nov 2026 16:33:57 +1100
+Subject: [PATCH] dt-bindings: phy: allwinner,sun60i-a733-combophy: Add
+ combophy0 USB 3.0 support
+
+Add the combophy0 compatible string and clarify #phy-cells usage.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ .../phy/allwinner,sun60i-a733-combophy.yaml   | 29 +++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+--- a/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-combophy.yaml
++++ b/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-combophy.yaml
+@@ -17,7 +17,9 @@ description: |
+ 
+ properties:
+   compatible:
+-    const: allwinner,sun60i-a733-combophy1
++    enum:
++      - allwinner,sun60i-a733-combophy0
++      - allwinner,sun60i-a733-combophy1
+ 
+   reg:
+     maxItems: 1
+@@ -50,9 +52,32 @@ properties:
+   phy-supply:
+     description: 1.8V SerDes PHY power supply
+ 
++  orientation-switch:
++    description:
++      Indicates the PHY handles USB Type-C lane orientation switching.
++    type: boolean
++
++  port:
++    $ref: /schemas/graph.yaml#/properties/port
++    description:
++      OF graph port connecting to a USB Type-C connector for orientation
++      switching.
++
+   "#phy-cells":
+     const: 1
+-    description: PHY type (e.g. PHY_TYPE_PCIE from dt-bindings/phy/phy.h)
++    description: |
++      PHY type from <dt-bindings/phy/phy.h> (e.g. PHY_TYPE_USB3 for
++      combophy0, PHY_TYPE_PCIE for combophy1).
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: allwinner,sun60i-a733-combophy1
++    then:
++      properties:
++        orientation-switch: false
++        port: false
+ 
+ required:
+   - compatible

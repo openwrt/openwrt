@@ -1,0 +1,105 @@
+From c6d21e8bb03ed0fecd25ef9c75c4a09ab886bce6 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 15 Nov 2026 07:10:55 +0100
+Subject: [PATCH] clk: sunxi-ng: de2: Fix Display Engine 3.3 definitions
+
+Positions of clocks and resets changed when version 3.3 was introduced.
+However, old positions still work, just by luck.
+
+Note that DE 3.3 actually has only one bus clock, which is shared among
+all cores, even though it is named BUS_MIXER0.
+
+Fix Display Engine 3.3 resets and clocks according vendor driver.
+
+Fixes: be0e9a372787 ("clk: sunxi-ng: ccu: add Display Engine 3.3 (DE33) support")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20261115061102.229680-2-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun8i-de2.c | 39 +++++++++++++++++++++++++---
+ 1 file changed, 36 insertions(+), 3 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun8i-de2.c
++++ b/drivers/clk/sunxi-ng/ccu-sun8i-de2.c
+@@ -36,6 +36,13 @@ static SUNXI_CCU_GATE(wb_clk,		"wb",		"w
+ static SUNXI_CCU_GATE(rot_clk,		"rot",		"rot-div",
+ 		      0x00, BIT(3), CLK_SET_RATE_PARENT);
+ 
++static SUNXI_CCU_GATE(mixer0_h616_clk,	"mixer0",	"de",
++		      0x04, BIT(0), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE(mixer1_h616_clk,	"mixer1",	"de",
++		      0x04, BIT(1), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE(wb_h616_clk,	"wb",		"de",
++		      0x04, BIT(4), CLK_SET_RATE_PARENT);
++
+ static SUNXI_CCU_M(mixer0_div_clk, "mixer0-div", "de", 0x0c, 0, 4,
+ 		   CLK_SET_RATE_PARENT);
+ static SUNXI_CCU_M(mixer1_div_clk, "mixer1-div", "de", 0x0c, 4, 4,
+@@ -54,6 +61,9 @@ static SUNXI_CCU_M(wb_div_a83_clk, "wb-d
+ static SUNXI_CCU_M(rot_div_a83_clk, "rot-div", "pll-de", 0x0c, 0x0c, 4,
+ 		   CLK_SET_RATE_PARENT);
+ 
++static SUNXI_CCU_GATE(bus_mixer0_h616_clk, "bus-mixer0", "bus-de",
++		      0x08, BIT(0), 0);
++
+ static struct ccu_common *sun8i_de2_ccu_clks[] = {
+ 	&mixer0_clk.common,
+ 	&mixer1_clk.common,
+@@ -74,6 +84,12 @@ static struct ccu_common *sun8i_de2_ccu_
+ 	&mixer1_div_a83_clk.common,
+ 	&wb_div_a83_clk.common,
+ 	&rot_div_a83_clk.common,
++
++	&mixer0_h616_clk.common,
++	&mixer1_h616_clk.common,
++	&wb_h616_clk.common,
++
++	&bus_mixer0_h616_clk.common
+ };
+ 
+ static struct clk_hw_onecell_data sun8i_a83t_de2_hw_clks = {
+@@ -147,6 +163,17 @@ static struct clk_hw_onecell_data sun50i
+ 	.num	= CLK_NUMBER_WITH_ROT,
+ };
+ 
++static struct clk_hw_onecell_data sun50i_h616_de33_hw_clks = {
++	.hws	= {
++		[CLK_MIXER0]		= &mixer0_h616_clk.common.hw,
++		[CLK_MIXER1]		= &mixer1_h616_clk.common.hw,
++		[CLK_WB]		= &wb_h616_clk.common.hw,
++
++		[CLK_BUS_MIXER0]	= &bus_mixer0_h616_clk.common.hw,
++	},
++	.num	= CLK_NUMBER_WITHOUT_ROT,
++};
++
+ static const struct ccu_reset_map sun8i_a83t_de2_resets[] = {
+ 	[RST_MIXER0]	= { 0x08, BIT(0) },
+ 	/*
+@@ -180,6 +207,12 @@ static const struct ccu_reset_map sun50i
+ 	[RST_WB]	= { 0x08, BIT(2) },
+ };
+ 
++static const struct ccu_reset_map sun50i_h616_de33_resets[] = {
++	[RST_MIXER0]	= { 0x00, BIT(0) },
++	[RST_MIXER1]	= { 0x00, BIT(1) },
++	[RST_WB]	= { 0x00, BIT(4) },
++};
++
+ static const struct sunxi_ccu_desc sun8i_a83t_de2_clk_desc = {
+ 	.ccu_clks	= sun8i_de2_ccu_clks,
+ 	.num_ccu_clks	= ARRAY_SIZE(sun8i_de2_ccu_clks),
+@@ -244,10 +277,10 @@ static const struct sunxi_ccu_desc sun50
+ 	.ccu_clks	= sun8i_de2_ccu_clks,
+ 	.num_ccu_clks	= ARRAY_SIZE(sun8i_de2_ccu_clks),
+ 
+-	.hw_clks	= &sun8i_h3_de2_hw_clks,
++	.hw_clks	= &sun50i_h616_de33_hw_clks,
+ 
+-	.resets		= sun50i_h5_de2_resets,
+-	.num_resets	= ARRAY_SIZE(sun50i_h5_de2_resets),
++	.resets		= sun50i_h616_de33_resets,
++	.num_resets	= ARRAY_SIZE(sun50i_h616_de33_resets),
+ };
+ 
+ static int sunxi_de2_clk_probe(struct platform_device *pdev)

@@ -1,0 +1,135 @@
+From d796dcfbc177c3970a6bba340ad7c6542f0dfd9e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:20:32 +0000
+Subject: [PATCH] dt-bindings: display: sun8i-dw-hdmi: Add A733 HDMI and PHY
+
+The Allwinner A733 has a DesignWare HDMI 2.0 transmitter with a
+Synopsys PHY. The glue block next to it contains a PLL fed from the
+oscillator which generates the pixel clock for the transmitter and for
+the TV timing controller, so the PHY node is a clock provider. Both
+blocks sit in a power domain, and the PHY needs the system controller
+for the selection of its termination reference.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../display/allwinner,sun8i-a83t-dw-hdmi.yaml |  7 +++
+ .../allwinner,sun8i-a83t-hdmi-phy.yaml        | 56 ++++++++++++++++++-
+ 2 files changed, 62 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-dw-hdmi.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-dw-hdmi.yaml
+@@ -27,6 +27,7 @@ properties:
+     oneOf:
+       - const: allwinner,sun8i-a83t-dw-hdmi
+       - const: allwinner,sun50i-h6-dw-hdmi
++      - const: allwinner,sun60i-a733-dw-hdmi
+ 
+       - items:
+           - const: allwinner,sun50i-h616-dw-hdmi
+@@ -92,6 +93,12 @@ properties:
+     description:
+       The VCC power supply of the controller
+ 
++  power-domains:
++    maxItems: 1
++
++  "#sound-dai-cells":
++    const: 0
++
+   ports:
+     $ref: /schemas/graph.yaml#/properties/ports
+ 
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-hdmi-phy.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-hdmi-phy.yaml
+@@ -22,6 +22,7 @@ properties:
+       - allwinner,sun50i-a64-hdmi-phy
+       - allwinner,sun50i-h6-hdmi-phy
+       - allwinner,sun50i-h616-hdmi-phy
++      - allwinner,sun60i-a733-hdmi-phy
+ 
+   reg:
+     maxItems: 1
+@@ -39,15 +40,27 @@ properties:
+     items:
+       - const: bus
+       - const: mod
+-      - const: pll-0
++      - enum: [ pll-0, hosc ]
+       - const: pll-1
+ 
++  "#clock-cells":
++    const: 0
++
+   resets:
+     maxItems: 1
+ 
+   reset-names:
+     const: phy
+ 
++  power-domains:
++    maxItems: 1
++
++  allwinner,syscon:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Phandle of the system control block, which holds the selection of
++      the termination reference resistor.
++
+ required:
+   - compatible
+   - reg
+@@ -56,6 +69,46 @@ required:
+   - resets
+   - reset-names
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: allwinner,sun60i-a733-hdmi-phy
++    then:
++      properties:
++        clocks:
++          minItems: 3
++          maxItems: 3
++          description:
++            The third clock is the oscillator, which is the reference of
++            the pixel clock PLL the PHY provides.
++
++        clock-names:
++          items:
++            - const: bus
++            - const: mod
++            - const: hosc
++
++      required:
++        - "#clock-cells"
++        - power-domains
++        - allwinner,syscon
++
++    else:
++      properties:
++        "#clock-cells": false
++        power-domains: false
++        allwinner,syscon: false
++
++        clock-names:
++          items:
++            - const: bus
++            - const: mod
++            - const: pll-0
++            - const: pll-1
++          minItems: 2
++
+ if:
+   properties:
+     compatible:
+@@ -79,6 +132,7 @@ else:
+           enum:
+             - allwinner,sun8i-h3-hdmi-phy
+             - allwinner,sun50i-a64-hdmi-phy
++            - allwinner,sun60i-a733-hdmi-phy
+ 
+   then:
+     properties:

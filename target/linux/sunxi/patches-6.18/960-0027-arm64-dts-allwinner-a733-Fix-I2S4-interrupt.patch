@@ -1,0 +1,26 @@
+From 0f4996b51da118de9eeb6f4f8c51187dd207cb80 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:25:31 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Fix I2S4 interrupt
+
+The interrupt of I2S4 is SPI 29. Enabling its transmit FIFO empty
+interrupt raises that line and no other in the pending registers of the
+interrupt controller, and the line drops again when the interrupt is
+disabled.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -565,7 +565,7 @@
+ 			compatible = "allwinner,sun60i-a733-i2s",
+ 				     "allwinner,sun50i-r329-i2s";
+ 			reg = <0x02536000 0x1000>;
+-			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH 0>;
++			interrupts = <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2SPCM4>, <&ccu CLK_I2SPCM4>;
+ 			clock-names = "apb", "mod";
+ 			resets = <&ccu RST_BUS_I2SPCM4>;

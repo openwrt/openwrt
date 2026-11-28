@@ -1,0 +1,31 @@
+From 06b9713c7c2457ad67e4a44179209aa3a36bdbf7 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 10 Dec 2026 16:32:00 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Use rgmii-id on GMAC0
+
+With phy-mode "rgmii" and MAC delays of 2160 ps on TX and 3780 ps on
+RX, GMAC0 on the V1.3.2 board loses about 2 % of the frames it
+transmits. The A733 glue inverts the RX clock and passes rgmii-id on
+to the PHY as rgmii-txid, so describe the link as rgmii-id without MAC
+delays: the YT8531C delays TX, and the inverted clock samples RX.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -119,11 +119,9 @@
+ &gmac0 {
+ 	assigned-clocks = <&ccu CLK_GMAC0_PHY>;
+ 	assigned-clock-rates = <25000000>;
+-	phy-mode = "rgmii"; /* MAC applies TX and RX delays */
++	phy-mode = "rgmii-id";
+ 	phy-handle = <&ext_rgmii_phy>;
+ 	phy-supply = <&reg_swout1>;
+-	tx-internal-delay-ps = <2160>;
+-	rx-internal-delay-ps = <3780>;
+ 	status = "okay";
+ };
+ 

@@ -1,0 +1,108 @@
+From 50099939f0faff2259f98c2d150069eae14c5d98 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:50:28 +0000
+Subject: [PATCH] media: cedrus: Add A733 variant
+
+The video decoder of the A733 keeps the top level register layout and
+the engine numbers of its predecessors. Add a variant with the MPEG-2,
+H.264 and H.265 engines and the module clock at 600 MHz, below the
+624 MHz the vendor BSP runs it at.
+
+No SRAM section is described for this SoC, so let a variant skip the
+claim.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c    | 13 +++++++++++++
+ drivers/staging/media/sunxi/cedrus/cedrus.h    |  2 ++
+ drivers/staging/media/sunxi/cedrus/cedrus_hw.c | 17 +++++++++++------
+ 3 files changed, 26 insertions(+), 6 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -653,6 +653,15 @@ static const struct cedrus_variant sun50
+ 	.mod_rate	= 600000000,
+ };
+ 
++static const struct cedrus_variant sun60i_a733_cedrus_variant = {
++	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++			  CEDRUS_CAPABILITY_MPEG2_DEC |
++			  CEDRUS_CAPABILITY_H264_DEC |
++			  CEDRUS_CAPABILITY_H265_DEC,
++	.mod_rate	= 600000000,
++	.no_sram	= true,
++};
++
+ static const struct of_device_id cedrus_dt_match[] = {
+ 	{
+ 		.compatible = "allwinner,sun4i-a10-video-engine",
+@@ -698,6 +707,10 @@ static const struct of_device_id cedrus_
+ 		.compatible = "allwinner,sun50i-h6-video-engine",
+ 		.data = &sun50i_h6_cedrus_variant,
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-video-engine",
++		.data = &sun60i_a733_cedrus_variant,
++	},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, cedrus_dt_match);
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -175,6 +175,7 @@ struct cedrus_dec_ops {
+ struct cedrus_variant {
+ 	unsigned int	capabilities;
+ 	unsigned int	mod_rate;
++	bool		no_sram;
+ };
+ 
+ struct cedrus_dev {
+@@ -198,6 +199,7 @@ struct cedrus_dev {
+ 	struct reset_control	*rstc;
+ 
+ 	unsigned int		capabilities;
++	bool			has_sram;
+ 
+ 	struct delayed_work	watchdog_work;
+ };
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -273,11 +273,14 @@ int cedrus_hw_probe(struct cedrus_dev *d
+ 		return ret;
+ 	}
+ 
+-	ret = sunxi_sram_claim(dev->dev);
+-	if (ret) {
+-		dev_err(dev->dev, "Failed to claim SRAM\n");
++	dev->has_sram = !variant->no_sram;
++	if (dev->has_sram) {
++		ret = sunxi_sram_claim(dev->dev);
++		if (ret) {
++			dev_err(dev->dev, "Failed to claim SRAM\n");
+ 
+-		goto err_mem;
++			goto err_mem;
++		}
+ 	}
+ 
+ 	dev->ahb_clk = devm_clk_get(dev->dev, "ahb");
+@@ -339,7 +342,8 @@ int cedrus_hw_probe(struct cedrus_dev *d
+ err_pm:
+ 	pm_runtime_disable(dev->dev);
+ err_sram:
+-	sunxi_sram_release(dev->dev);
++	if (dev->has_sram)
++		sunxi_sram_release(dev->dev);
+ err_mem:
+ 	of_reserved_mem_device_release(dev->dev);
+ 
+@@ -352,7 +356,8 @@ void cedrus_hw_remove(struct cedrus_dev
+ 	if (!pm_runtime_status_suspended(dev->dev))
+ 		cedrus_hw_suspend(dev->dev);
+ 
+-	sunxi_sram_release(dev->dev);
++	if (dev->has_sram)
++		sunxi_sram_release(dev->dev);
+ 
+ 	of_reserved_mem_device_release(dev->dev);
+ }

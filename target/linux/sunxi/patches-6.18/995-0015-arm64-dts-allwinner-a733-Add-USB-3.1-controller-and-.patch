@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 6 Dec 2026 12:44:35 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add USB 3.1 controller and PHYs
+
+Add the DesignWare USB 3.1 controller of the SerDes subsystem, its USB
+2.0 PHY and Combo PHY 0, which carries its SuperSpeed lanes, as
+described by the allwinner,sun60i-a733-dwc3, -u2phy and -combophy0
+bindings. The DWC3 quirks are those of the BSP device tree. The speed
+is limited to 5 Gbit/s: at 10 Gbit/s the controller needs its inverted
+sync header setting, which the DWC3 driver cannot apply. The USB 2.0
+PHY reference clock is fed from the 24 MHz oscillator.
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 66 +++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1037,12 +1037,78 @@
+ 			};
+ 		};
+ 
++		dwc3: usb@6a00000 {
++			compatible = "allwinner,sun60i-a733-dwc3";
++			reg = <0x06a00000 0x100000>;
++			interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_USB2>,
++				 <&ccu CLK_USB2_MF>,
++				 <&ccu CLK_USB2_SUSPEND>,
++				 <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_USB2_U3_UTMI>,
++				 <&ccu CLK_USB2_U2_PIPE>,
++				 <&ccu CLK_USB2_SYS>,
++				 <&ccu CLK_MBUS_MSI_LITE2>,
++				 <&combophy0>;
++			clock-names = "bus_early", "ref", "suspend", "ahb",
++				      "utmi", "pipe", "sys", "mbus", "usb3-bus";
++			assigned-clocks = <&ccu CLK_USB2_SUSPEND>,
++					  <&ccu CLK_USB2_MF>;
++			assigned-clock-parents = <&ccu CLK_SYS_24M>,
++						 <&ccu CLK_SYS_24M>;
++			assigned-clock-rates = <24000000>, <24000000>;
++			resets = <&ccu RST_BUS_USB2>;
++			power-domains = <&pck600 PD_USB2>;
++			phys = <&u2phy>, <&combophy0 PHY_TYPE_USB3>;
++			phy-names = "usb2-phy", "usb3-phy";
++			maximum-speed = "super-speed";
++			phy_type = "utmi";
++			snps,dis_enblslpm_quirk;
++			snps,dis-u1-entry-quirk;
++			snps,dis-u2-entry-quirk;
++			snps,dis_u2_susphy_quirk;
++			snps,dis_u3_susphy_quirk;
++			status = "disabled";
++		};
++
++		u2phy: phy@6b00000 {
++			compatible = "allwinner,sun60i-a733-u2phy";
++			reg = <0x06b00000 0x800>;
++			clocks = <&ccu CLK_BUS_OTG>, <&ccu CLK_AHB_USB_SYS>,
++				 <&ccu CLK_USB2_U2_REF>;
++			clock-names = "bus", "ahb", "ref";
++			assigned-clocks = <&ccu CLK_USB2_U2_REF>;
++			assigned-clock-parents = <&ccu CLK_SYS_24M>;
++			resets = <&ccu RST_BUS_OTG>;
++			#phy-cells = <0>;
++			status = "disabled";
++		};
++
+ 		serdes: syscon@6c00000 {
+ 			compatible = "allwinner,sun60i-a733-serdes-syscon",
+ 				     "syscon";
+ 			reg = <0x06c00000 0x8000>;
+ 		};
+ 
++		combophy0: phy@6c80000 {
++			compatible = "allwinner,sun60i-a733-combophy0";
++			reg = <0x06c80000 0x20000>;
++			clocks = <&ccu CLK_SERDES_PHY>,
++				 <&ccu CLK_AHB_SERDES>,
++				 <&ccu CLK_MBUS_SERDES>,
++				 <&rtc CLK_HOSC_SERDES0>;
++			clock-names = "serdes", "ahb", "mbus", "ref";
++			assigned-clocks = <&ccu CLK_SERDES_PHY>;
++			assigned-clock-parents = <&ccu CLK_PLL_PERIPH0_600M>;
++			assigned-clock-rates = <100000000>;
++			resets = <&ccu RST_BUS_SERDES>;
++			power-domains = <&pck600 PD_PCIE>;
++			#clock-cells = <0>;
++			#phy-cells = <1>;
++			allwinner,serdes-syscon = <&serdes>;
++			status = "disabled";
++		};
++
+ 		combophy1: phy@6ca0000 {
+ 			compatible = "allwinner,sun60i-a733-combophy1";
+ 			reg = <0x06ca0000 0x20000>;

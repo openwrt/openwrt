@@ -1,0 +1,182 @@
+From 6d0eec03dc2a80ea78c4038520515be8c9cfc266 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:12:00 +0000
+Subject: [PATCH] drm/sun4i: planes: Add support for the A733 DE 3.52
+
+The DE 3.52 of the A733 has three video and four UI channels in the
+slots the DE33 uses. The channel to mixer assignment takes four bits
+per channel in one register for the video and one for the UI channels,
+and the port to channel map of the blenders starts at 0x30.
+
+The first mixer gets all channels but the last UI one, which is the
+default assignment of the vendor BSP. The first UI channel is listed
+second, where the primary plane is taken from.
+
+The top block also has a mux which selects the TCON each mixer drives.
+Add sun50i_planes_set_output() for the mixer driver to program it. A
+mixer which held the requested TCON before is disconnected, as two
+mixers cannot feed one TCON.
+
+The engine has 0x3000 pixels of line buffer, of which each mixer gets
+0x800 after reset, less than a 3840 pixel wide line. Give the
+first mixer the 0x2000 a single mixer can use and the second one the
+rest, and set the memory bus urgency depth the vendor BSP uses.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 80 +++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun50i_planes.h | 21 +++++++
+ 2 files changed, 101 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -3,6 +3,7 @@
+ 
+ #include <drm/drm_device.h>
+ 
++#include <linux/bitfield.h>
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
+@@ -81,11 +82,65 @@ static const struct sun50i_planes_quirks
+ 	.init_mapping = sun50i_h616_planes_init_mapping,
+ };
+ 
++static void sun60i_a733_planes_init_mapping(struct sun50i_planes *planes)
++{
++	const struct sun50i_planes_quirks *quirks = planes->quirks;
++	u32 vi_mapping = 0, ui_mapping = 0;
++	unsigned int i, j;
++
++	for (j = 0; j < MAX_DISP; j++)
++		for (i = 0; i < quirks->def_map[j].num_ch; i++) {
++			unsigned int ch = quirks->def_map[j].map[i];
++
++			if (ch < UI_PLANE_OFFSET)
++				vi_mapping |= j << (ch * 4);
++			else
++				ui_mapping |= j << ((ch - UI_PLANE_OFFSET) * 4);
++		}
++	regmap_write(planes->mapping, SUNXI_DE352_VCH2CORE_MUX_REG, vi_mapping);
++	regmap_write(planes->mapping, SUNXI_DE352_UCH2CORE_MUX_REG, ui_mapping);
++
++	sun50i_planes_init_port_mapping(planes, SUNXI_DE352_PORT02CHN_MUX_REG);
++
++	regmap_write(planes->mapping, SUNXI_DE352_BUF_DEPTH_REG(0),
++		     SUNXI_DE352_BUF_DEPTH_MIXER0);
++	regmap_write(planes->mapping, SUNXI_DE352_BUF_DEPTH_REG(1),
++		     SUNXI_DE352_BUF_DEPTH_MIXER1);
++	regmap_update_bits(planes->mapping, SUNXI_DE352_URGENCY_REG,
++			   SUNXI_DE352_URGENCY_DEPTH_MSK,
++			   FIELD_PREP(SUNXI_DE352_URGENCY_DEPTH_MSK,
++				      SUNXI_DE352_URGENCY_DEPTH));
++}
++
++static const struct sun50i_planes_quirks sun60i_a733_planes_quirks = {
++	.def_map = {
++		{
++			.map = {0, 6, 1, 2, 7, 8},
++			.num_ch = 6,
++		},
++		{
++			.map = {9},
++			.num_ch = 1,
++		},
++	},
++	.cfg = {
++		.de_type	= SUN8I_MIXER_DE33,
++		.scaler_mask    = 0,
++		.scanline_yuv	= 4096,
++	},
++	.init_mapping = sun60i_a733_planes_init_mapping,
++	.has_tcon_mux = true,
++};
++
+ static const struct of_device_id sun50i_planes_of_table[] = {
+ 	{
+ 		.compatible = "allwinner,sun50i-h616-de33-planes",
+ 		.data = &sun50i_h616_planes_quirks
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-de352-planes",
++		.data = &sun60i_a733_planes_quirks
++	},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun50i_planes_of_table);
+@@ -165,6 +220,31 @@ sun50i_planes_setup(struct device *dev,
+ 	return drm_planes;
+ }
+ 
++int sun50i_planes_set_output(struct device *dev, unsigned int mixer,
++			     unsigned int tcon)
++{
++	struct sun50i_planes *planes = dev_get_drvdata(dev);
++	unsigned int i;
++	u32 val;
++
++	if (!planes->quirks->has_tcon_mux)
++		return 0;
++
++	if (mixer >= MAX_DISP || tcon >= SUNXI_DE352_DE2TCON_MUX_NONE)
++		return -EINVAL;
++
++	regmap_read(planes->mapping, SUNXI_DE352_DE2TCON_MUX_REG, &val);
++
++	for (i = 0; i < MAX_DISP; i++)
++		if (i != mixer && ((val >> (i * 4)) & 0xf) == tcon)
++			val |= SUNXI_DE352_DE2TCON_MUX_MASK(i);
++
++	val &= ~SUNXI_DE352_DE2TCON_MUX_MASK(mixer);
++	val |= tcon << (mixer * 4);
++
++	return regmap_write(planes->mapping, SUNXI_DE352_DE2TCON_MUX_REG, val);
++}
++
+ static const struct regmap_config sun50i_planes_regmap_config = {
+ 	.name		= "planes",
+ 	.reg_bits	= 32,
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.h
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
+@@ -11,6 +11,24 @@
+ #define SUNXI_DE33_DE_PORT02CHN_MUX_REG	0x28
+ #define SUNXI_DE33_DE_PORT12CHN_MUX_REG	0x2c
+ 
++#define SUNXI_DE352_DE2TCON_MUX_REG	0x10
++#define SUNXI_DE352_VCH2CORE_MUX_REG	0x28
++#define SUNXI_DE352_UCH2CORE_MUX_REG	0x2c
++#define SUNXI_DE352_PORT02CHN_MUX_REG	0x30
++
++#define SUNXI_DE352_BUF_DEPTH_REG(disp)	(0x50 + (disp) * 4)
++#define SUNXI_DE352_URGENCY_REG		0x80
++#define SUNXI_DE352_URGENCY_DEPTH_MSK		GENMASK(31, 16)
++
++/* 0x3000 pixels of line buffer, of which one mixer can use 0x2000 */
++#define SUNXI_DE352_BUF_DEPTH_MIXER0		0x2000
++#define SUNXI_DE352_BUF_DEPTH_MIXER1		0x1000
++/* value of the vendor BSP */
++#define SUNXI_DE352_URGENCY_DEPTH		2048
++
++#define SUNXI_DE352_DE2TCON_MUX_MASK(disp)	(0xf << ((disp) * 4))
++#define SUNXI_DE352_DE2TCON_MUX_NONE		0xf
++
+ #define MAX_DISP	2
+ #define MAX_CHANNELS	8
+ #define UI_PLANE_OFFSET	6
+@@ -28,6 +46,7 @@ struct sun50i_planes_quirks {
+ 	struct default_map	def_map[MAX_DISP];
+ 	struct sun8i_layer_cfg	cfg;
+ 	void			(*init_mapping)(struct sun50i_planes *planes);
++	bool			has_tcon_mux;
+ };
+ 
+ struct sun50i_planes {
+@@ -39,6 +58,8 @@ struct sun50i_planes {
+ struct drm_plane **
+ sun50i_planes_setup(struct device *dev, struct drm_device *drm,
+ 		    unsigned int mixer);
++int sun50i_planes_set_output(struct device *dev, unsigned int mixer,
++			     unsigned int tcon);
+ 
+ extern struct platform_driver sun50i_planes_platform_driver;
+ 
