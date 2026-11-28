@@ -8,6 +8,9 @@
  */
 #include <linux/array_size.h>
 #include <linux/mutex.h>
+#include <linux/netdevice.h>
+#include <linux/sprintf.h>
+#include <linux/string.h>
 
 #include "dpns.h"
 
@@ -411,4 +414,43 @@ void dpns_mib_update(struct dpns_priv *priv)
 		priv->port_mib[i].bytes += dpns_r32(priv, NPU_MIB_NCI_RD_DATA2) |
 			(u64)dpns_r32(priv, NPU_MIB_NCI_RD_DATA3) << 32;
 	}
+}
+
+/* the accumulated counter named @fmt with port @port, 0 if unknown */
+static u64 dpns_mib_port(struct dpns_priv *priv, const char *fmt,
+			 unsigned int port)
+{
+	char name[32];
+	unsigned int i;
+
+	snprintf(name, sizeof(name), fmt, port);
+	for (i = 0; i < ARRAY_SIZE(dpns_mib_names); i++)
+		if (dpns_mib_names[i] && !strcmp(dpns_mib_names[i], name))
+			return priv->mib[i];
+
+	return 0;
+}
+
+/*
+ * The counters of port @dev in the NPU for "ethtool -S", in the order of
+ * GMAC_NPU_STATS: received packets and bytes, received packets dropped, and
+ * dropped by a rate limiter, packets sent, and dropped by the traffic manager.
+ */
+void dpns_port_get_stats(void *npu, struct net_device *dev, u64 *data)
+{
+	struct dpns_priv *priv = npu;
+	int port = dpns_port_id(dev);
+
+	if (port < 0)
+		return;
+
+	mutex_lock(&priv->mib_lock);
+	dpns_mib_update(priv);
+	data[0] = priv->port_mib[port].packets;
+	data[1] = priv->port_mib[port].bytes;
+	data[2] = dpns_mib_port(priv, "pkt_rcv_drop_port%u", port);
+	data[3] = dpns_mib_port(priv, "pkt_rcv_drop_spl%u", port);
+	data[4] = dpns_mib_port(priv, "tmu_port%u_phy_tran", port);
+	data[5] = dpns_mib_port(priv, "tmu_port%u_phy_drop_rclm", port);
+	mutex_unlock(&priv->mib_lock);
 }

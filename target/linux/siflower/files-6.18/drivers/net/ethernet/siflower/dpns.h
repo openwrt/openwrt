@@ -130,6 +130,7 @@ int dpns_tmu_setup_tc(void *npu, struct net_device *dev,
 		      enum tc_setup_type type, void *type_data);
 void dpns_mib_update(struct dpns_priv *priv);
 const char *dpns_mib_name(unsigned int index);
+void dpns_port_get_stats(void *npu, struct net_device *dev, u64 *data);
 int dpns_port_id(const struct net_device *dev);
 int dpns_ports_init(struct dpns_priv *priv);
 void dpns_ports_exit(struct dpns_priv *priv);

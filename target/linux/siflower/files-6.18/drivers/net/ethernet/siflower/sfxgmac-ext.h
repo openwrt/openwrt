@@ -26,7 +26,13 @@
 	/* qdisc offload, set by the DPNS driver for its ports; RTNL */	\
 	int (*npu_setup_tc)(void *npu, struct net_device *dev,		\
 			    enum tc_setup_type type, void *type_data);	\
+	/* GMAC_NPU_STATS counters of the port in the NPU; RTNL */	\
+	void (*npu_get_stats)(void *npu, struct net_device *dev,	\
+			      u64 *data);				\
 	void *npu;
+
+/* counters of npu_get_stats(), named in the Ethernet driver */
+#define GMAC_NPU_STATS	6
 
 struct gmac_common {
 	GMAC_COMMON_STRUCT;

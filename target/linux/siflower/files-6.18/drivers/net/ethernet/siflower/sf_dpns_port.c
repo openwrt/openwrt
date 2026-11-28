@@ -159,13 +159,14 @@ static void dpns_port_update(struct dpns_port *port, bool gone)
 		kfree_rcu(old, rcu);
 }
 
-/* the port's qdiscs go to the traffic manager while we drive it, RTNL */
+/* qdiscs to the traffic manager and NPU counters while we drive the port, RTNL */
 static void dpns_port_tc(struct dpns_port *port, bool on)
 {
 	struct gmac_common *gmac = netdev_priv(port->dev);
 
 	gmac->npu = on ? port->priv : NULL;
 	gmac->npu_setup_tc = on ? dpns_tmu_setup_tc : NULL;
+	gmac->npu_get_stats = on ? dpns_port_get_stats : NULL;
 }
 
 static struct net_device *dpns_bottom_dev(struct net_device *dev)
