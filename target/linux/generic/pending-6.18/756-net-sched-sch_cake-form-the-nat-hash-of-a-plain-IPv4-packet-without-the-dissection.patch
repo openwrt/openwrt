@@ -1,0 +1,111 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] net/sched: sch_cake: form the nat hash of a plain IPv4 packet without the dissection
+
+In nat mode a packet for which nf_ct_get_tuple_skb() finds a tuple takes
+the full path of cake_hash(): skb_flow_dissect_flow_keys(), the rewrite
+of the keys from the tuple, and flow_hash_from_keys() for the flow and
+both hosts. The shortcut for a packet of an active flow does not apply,
+since a flow whose keys the tuple rewrites is stored under the hash of
+the rewritten keys. On a NAT router that is every forwarded IPv4 packet
+that carries its conntrack, such as the TCP ACKs of a download leaving
+through the WAN qdisc.
+
+For a plain IPv4 TCP or UDP packet the keys need no dissection. Read the
+IP header and the ports as the dissector does and fill the same keys,
+rewrite them from the tuple with cake_update_flowkeys(), and form the
+flow hash from them, or take skb->hash when the tuple leaves them as
+they are, as the full path does. When the flow already holds an active
+queue, or the mode reads no host hash, the packet goes there with no
+dissection and one hash instead of three.
+
+The keys are those the dissector gives. With skb->protocol ETH_P_IP and
+no VLAN tag in the skb, __skb_flow_dissect() starts at the IPv4 header
+at the network offset; for a header of at least five words that is not
+a fragment it sets the addresses and their type, the protocol, and for
+TCP and UDP the ports skb_flow_get_ports() reads behind the header, and
+fills no other key of flow_keys_dissector (no VLAN key without a tag, no
+flow label for IPv4, no GRE key). struct flow_keys is zeroed first in
+both. A flow dissector BPF program attached to the namespace of the
+device or to init_net replaces that parse, so such a packet takes the
+full path, as does any other packet: IP options are read through, but a
+fragment, another protocol, a tag or an encapsulation are refused. The
+host hashes, read only when a queue is allocated, still come from the
+full path for a flow without an active queue.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -773,6 +773,46 @@ static bool cake_flow_active(const struc
+ 	return false;
+ }
+ 
++/* Fills @keys as skb_flow_dissect_flow_keys() would for a packet that is
++ * plain IPv4 TCP or UDP, and refuses any other. For such a packet the
++ * dissector sets the addresses, their type, the protocols and the ports
++ * that skb_flow_get_ports() reads behind the IP header, and leaves every
++ * other key of struct flow_keys zero: no VLAN key without a tag, no flow
++ * label for IPv4, no GRE key, and nothing past TCP or UDP. A flow
++ * dissector program, which may fill the keys its own way, also refuses it.
++ */
++static bool cake_ipv4_keys(const struct sk_buff *skb, struct flow_keys *keys)
++{
++	int nhoff = skb_network_offset(skb);
++	const struct iphdr *iph;
++	struct iphdr _iph;
++
++	if (skb->protocol != htons(ETH_P_IP) || skb_vlan_tag_present(skb) ||
++	    !skb->dev)
++		return false;
++
++	if (rcu_access_pointer(init_net.bpf.run_array[NETNS_BPF_FLOW_DISSECTOR]) ||
++	    rcu_access_pointer(dev_net(skb->dev)->bpf.run_array[NETNS_BPF_FLOW_DISSECTOR]))
++		return false;
++
++	iph = skb_header_pointer(skb, nhoff, sizeof(_iph), &_iph);
++	if (!iph || iph->ihl < 5 || ip_is_fragment(iph) ||
++	    (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP))
++		return false;
++
++	memset(keys, 0, sizeof(*keys));
++	nhoff += iph->ihl * 4;
++	keys->control.thoff = min_t(u32, min_t(u32, nhoff, skb->len), U16_MAX);
++	keys->control.addr_type = FLOW_DISSECTOR_KEY_IPV4_ADDRS;
++	keys->basic.n_proto = htons(ETH_P_IP);
++	keys->basic.ip_proto = iph->protocol;
++	keys->addrs.v4addrs.src = iph->saddr;
++	keys->addrs.v4addrs.dst = iph->daddr;
++	keys->ports.ports = skb_flow_get_ports(skb, nhoff, iph->protocol,
++					       NULL, 0);
++	return true;
++}
++
+ static u32 cake_hash(struct cake_tin_data *q, const struct sk_buff *skb,
+ 		     int flow_mode, u16 flow_override, u16 host_override)
+ {
+@@ -799,6 +839,25 @@ static u32 cake_hash(struct cake_tin_dat
+ 	if (nat_enabled)
+ 		nat_found = cake_nat_lookup(&nat, skb);
+ 
++	/* A tuple that rewrites the keys stores the packet under the hash of
++	 * the rewritten keys, which the full path below forms from the
++	 * dissected keys. For a packet cake_ipv4_keys() reads as the
++	 * dissector would, the same rewrite of the same keys gives the same
++	 * hash; a flow that already holds an active queue then needs no host
++	 * hash, as for the shortcut below.
++	 */
++	if (nat_found && hash_flows && cake_ipv4_keys(skb, &keys)) {
++		bool skbhash = !cake_update_flowkeys(&keys, &nat, skb) &&
++			       use_skbhash;
++		u32 hash = skbhash ? skb->hash : flow_hash_from_keys(&keys);
++
++		if (!hash_hosts || cake_flow_active(q, hash)) {
++			use_skbhash = skbhash;
++			flow_hash = hash;
++			goto skip_hash;
++		}
++	}
++
+ 	/* Without a conntrack tuple to rewrite the keys from, the SKB hash is
+ 	 * the flow hash. The host hashes are only read when a queue is newly
+ 	 * allocated to the flow, so a packet of a flow that already holds an
