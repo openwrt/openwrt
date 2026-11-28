@@ -454,3 +454,15 @@ void dpns_port_get_stats(void *npu, struct net_device *dev, u64 *data)
 	data[5] = dpns_mib_port(priv, "tmu_port%u_phy_drop_rclm", port);
 	mutex_unlock(&priv->mib_lock);
 }
+
+/* packets the traffic manager dropped on @port */
+u64 dpns_port_tx_dropped(struct dpns_priv *priv, unsigned int port)
+{
+	u64 n;
+
+	mutex_lock(&priv->mib_lock);
+	dpns_mib_update(priv);
+	n = dpns_mib_port(priv, "tmu_port%u_phy_drop_rclm", port);
+	mutex_unlock(&priv->mib_lock);
+	return n;
+}

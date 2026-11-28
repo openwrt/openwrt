@@ -11,6 +11,7 @@
 #include <linux/math64.h>
 #include <net/pkt_cls.h>
 #include <net/pkt_sched.h>
+#include <net/red.h>
 
 #include "dpns.h"
 #include "sf_dpns_tmu.h"
@@ -52,8 +53,8 @@ static void dpns_tmu_reset_port(struct dpns_priv *priv, unsigned int p)
 		u32 base = TMU_QUEUE(p, q);
 
 		dpns_w32(priv, base + TMU_QUEUE_CFG0,
-			 FIELD_PREP(TMU_QUEUE_MAX, 0x11f) |
-			 FIELD_PREP(TMU_QUEUE_DROP_TYPE, 0));
+			 FIELD_PREP(TMU_QUEUE_MAX, TMU_QUEUE_MAX_DEFAULT) |
+			 FIELD_PREP(TMU_QUEUE_DROP_TYPE, TMU_QUEUE_MIX_TAIL_DROP));
 		dpns_w32(priv, base + TMU_QUEUE_CFG1, 0);
 		dpns_w32(priv, base + TMU_QUEUE_CFG2, 0);
 		dpns_w32(priv, base + TMU_QUEUE_STS0, 0);
@@ -317,23 +318,145 @@ static int dpns_tmu_ets(struct dpns_priv *priv, unsigned int port,
 	return 0;
 }
 
+/* RED thresholds are bytes, the queues count packets */
+#define DPNS_RED_PKT_BYTES	1500
+
+static void dpns_tmu_queues_drop(struct dpns_priv *priv, unsigned int port,
+				 u32 cfg0, u32 cfg1, u32 cfg2)
+{
+	unsigned int q;
+
+	for (q = 0; q < TMU_QUEUES; q++) {
+		dpns_w32(priv, TMU_QUEUE(port, q) + TMU_QUEUE_CFG1, cfg1);
+		dpns_w32(priv, TMU_QUEUE(port, q) + TMU_QUEUE_CFG2, cfg2);
+		dpns_w32(priv, TMU_QUEUE(port, q) + TMU_QUEUE_CFG0, cfg0);
+	}
+}
+
+/* the drops since the last call, for the STATS (0) or XSTATS (1) request */
+static u64 dpns_tmu_red_drops(struct dpns_priv *priv, unsigned int port,
+			      unsigned int which)
+{
+	u64 now = dpns_port_tx_dropped(priv, port);
+	u64 n = now - priv->tmu_red_drops[port][which];
+
+	priv->tmu_red_drops[port][which] = now;
+	return n;
+}
+
+/*
+ * RED at the root of a port, or under its TBF: WRED on all its queues. The
+ * probability rises in 8 stages between the thresholds, converted to full
+ * sized packets, up to the maximum probability; above the upper threshold
+ * the queue drops everything. The drop count is that of the whole port.
+ */
+/* a RED qdisc that goes away, or whose change was refused */
+static void dpns_tmu_red_clear(struct dpns_priv *priv, unsigned int port,
+			       u32 handle)
+{
+	/* the parent TBF may already be gone; a new qdisc may be there */
+	if (handle != priv->tmu_red[port])
+		return;
+	priv->tmu_red[port] = 0;
+	dpns_tmu_queues_drop(priv, port,
+			     FIELD_PREP(TMU_QUEUE_MAX, TMU_QUEUE_MAX_DEFAULT) |
+			     FIELD_PREP(TMU_QUEUE_DROP_TYPE, TMU_QUEUE_MIX_TAIL_DROP),
+			     0, 0);
+}
+
+static int dpns_tmu_red(struct dpns_priv *priv, unsigned int port,
+			struct tc_red_qopt_offload *qopt)
+{
+	struct tc_red_qopt_offload_params *p = &qopt->set;
+	u32 min, max, cfg[2] = {}, prob;
+	unsigned int i;
+
+	switch (qopt->command) {
+	case TC_RED_REPLACE:
+		break;
+	case TC_RED_DESTROY:
+		dpns_tmu_red_clear(priv, port, qopt->handle);
+		return 0;
+	case TC_RED_STATS:
+		if (qopt->handle != priv->tmu_red[port])
+			return -EOPNOTSUPP;
+		qopt->stats.qstats->drops += dpns_tmu_red_drops(priv, port, 0);
+		return 0;
+	case TC_RED_XSTATS:
+		if (qopt->handle != priv->tmu_red[port])
+			return -EOPNOTSUPP;
+		qopt->xstats->prob_drop += dpns_tmu_red_drops(priv, port, 1);
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	if (!dpns_tmu_parent_ok(priv, port, qopt->parent) || p->is_ecn ||
+	    p->is_nodrop)
+		return -EOPNOTSUPP;
+
+	min = max(DIV_ROUND_UP(p->min, DPNS_RED_PKT_BYTES), 1U);
+	max = min_t(u32, DIV_ROUND_UP(p->max, DPNS_RED_PKT_BYTES),
+		    FIELD_MAX(TMU_QUEUE_MAX));
+	if (min >= max)
+		return -EINVAL;
+
+	/*
+	 * p->probability is the maximum probability times 2^32; stage i gets
+	 * (i + 1) / 8 of it, in 1/32 steps, rounded.
+	 */
+	for (i = 0; i < TMU_WRED_STAGES; i++) {
+		prob = ((u64)p->probability * (i + 1) *
+			(BIT(TMU_WRED_PROB_BITS) / TMU_WRED_STAGES) + BIT_ULL(31)) >> 32;
+		prob = min_t(u32, prob, GENMASK(TMU_WRED_PROB_BITS - 1, 0));
+		cfg[i / TMU_WRED_STAGES_CFG1] |=
+			prob << (TMU_WRED_PROB_BITS * (i % TMU_WRED_STAGES_CFG1));
+	}
+
+	priv->tmu_red_drops[port][0] = dpns_port_tx_dropped(priv, port);
+	priv->tmu_red_drops[port][1] = priv->tmu_red_drops[port][0];
+	dpns_tmu_queues_drop(priv, port,
+			     FIELD_PREP(TMU_QUEUE_DROP_TYPE, TMU_QUEUE_WRED) |
+			     FIELD_PREP(TMU_QUEUE_MAX, max) |
+			     FIELD_PREP(TMU_QUEUE_MIN, min),
+			     cfg[0], cfg[1]);
+	priv->tmu_red[port] = qopt->handle;
+	return 0;
+}
+
 /* qdisc offload for the Ethernet ports, called by their driver with RTNL */
 int dpns_tmu_setup_tc(void *npu, struct net_device *dev,
 		      enum tc_setup_type type, void *type_data)
 {
+	struct tc_prio_qopt_offload *prio = type_data;
+	struct tc_ets_qopt_offload *ets = type_data;
+	struct tc_red_qopt_offload *red = type_data;
 	struct dpns_priv *priv = npu;
 	int port = dpns_port_id(dev);
+	int ret;
 
 	if (port < 0)
 		return -EOPNOTSUPP;
 
+	/* a refused change of the qdisc in hardware takes it out of hardware */
 	switch (type) {
 	case TC_SETUP_QDISC_TBF:
 		return dpns_tmu_tbf(priv, port, type_data);
 	case TC_SETUP_QDISC_PRIO:
-		return dpns_tmu_prio(priv, port, type_data);
+		ret = dpns_tmu_prio(priv, port, prio);
+		if (ret && prio->command == TC_PRIO_REPLACE)
+			dpns_tmu_sched_clear(priv, port, prio->handle, type);
+		return ret;
 	case TC_SETUP_QDISC_ETS:
-		return dpns_tmu_ets(priv, port, type_data);
+		ret = dpns_tmu_ets(priv, port, ets);
+		if (ret && ets->command == TC_ETS_REPLACE)
+			dpns_tmu_sched_clear(priv, port, ets->handle, type);
+		return ret;
+	case TC_SETUP_QDISC_RED:
+		ret = dpns_tmu_red(priv, port, red);
+		if (ret && red->command == TC_RED_REPLACE)
+			dpns_tmu_red_clear(priv, port, red->handle);
+		return ret;
 	default:
 		return -EOPNOTSUPP;
 	}

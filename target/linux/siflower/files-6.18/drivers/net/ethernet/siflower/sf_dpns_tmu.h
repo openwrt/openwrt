@@ -25,10 +25,19 @@
 #define TMU_QUEUE(p, q)			(TMU_PORT(p) + 0x100000 + 0x20 * (q))
 #define TMU_QUEUE_CFG0			0x00
 #define  TMU_QUEUE_DROP_TYPE		GENMASK(1, 0)
+#define   TMU_QUEUE_MIX_TAIL_DROP	0
 #define   TMU_QUEUE_TAIL_DROP		1
+#define   TMU_QUEUE_WRED		2
+/* packets: the tail drop limit, and where WRED starts dropping */
 #define  TMU_QUEUE_MAX			GENMASK(18, 8)
-#define TMU_QUEUE_CFG1			0x04
-#define TMU_QUEUE_CFG2			0x08
+#define  TMU_QUEUE_MIN			GENMASK(30, 20)
+#define  TMU_QUEUE_MAX_DEFAULT		0x11f
+/* WRED drop probability of the 8 stages between MIN and MAX, 5 bits each */
+#define TMU_QUEUE_CFG1			0x04	/* stages 0-5 */
+#define TMU_QUEUE_CFG2			0x08	/* stages 6-7 */
+#define  TMU_WRED_STAGES		8
+#define  TMU_WRED_STAGES_CFG1		6
+#define  TMU_WRED_PROB_BITS		5
 #define TMU_QUEUE_STS0			0x0c
 #define TMU_QUEUE_STS1			0x10
 #define TMU_QUEUE_STS2			0x14

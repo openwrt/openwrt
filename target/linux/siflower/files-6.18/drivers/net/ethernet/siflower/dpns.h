@@ -75,6 +75,12 @@ struct dpns_priv {
 	struct dpns_port ports[DPNS_PHYS_PORTS];
 	/* handle of the offloaded root qdisc of each port, RTNL */
 	u32 tmu_root[DPNS_PHYS_PORTS];
+	/* handles of the offloaded PRIO/ETS and RED of a port, 0 for none */
+	u32 tmu_sched[DPNS_PHYS_PORTS];
+	enum tc_setup_type tmu_sched_type[DPNS_PHYS_PORTS];
+	u32 tmu_red[DPNS_PHYS_PORTS];
+	/* traffic manager drops of a port when its RED qdisc read them */
+	u64 tmu_red_drops[DPNS_PHYS_PORTS][2];
 	struct notifier_block netdev_nb;
 	struct dpns_l2 *l2;
 	struct dpns_nat *nat;
@@ -131,6 +137,7 @@ int dpns_tmu_setup_tc(void *npu, struct net_device *dev,
 void dpns_mib_update(struct dpns_priv *priv);
 const char *dpns_mib_name(unsigned int index);
 void dpns_port_get_stats(void *npu, struct net_device *dev, u64 *data);
+u64 dpns_port_tx_dropped(struct dpns_priv *priv, unsigned int port);
 int dpns_port_id(const struct net_device *dev);
 int dpns_ports_init(struct dpns_priv *priv);
 void dpns_ports_exit(struct dpns_priv *priv);
