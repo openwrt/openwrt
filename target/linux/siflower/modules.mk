@@ -29,3 +29,19 @@ define KernelPackage/phy-sf21-usb/description
 endef
 
 $(eval $(call KernelPackage,phy-sf21-usb))
+
+define KernelPackage/hwmon-sf21-pvt
+  TITLE:=Siflower SF21 PVT monitor
+  KCONFIG:=CONFIG_SENSORS_SF21_PVT
+  DEPENDS:=@TARGET_siflower_sf21 +kmod-hwmon-core
+  SUBMENU:=$(HWMON_MENU)
+  FILES:=$(LINUX_DIR)/drivers/hwmon/sf21-pvt.ko
+  AUTOLOAD:=$(call AutoProbe,sf21-pvt)
+endef
+
+define KernelPackage/hwmon-sf21-pvt/description
+  Support for the temperature sensor and the voltage monitor of the
+  Siflower SF21A6826 and SF21H8898 SoCs.
+endef
+
+$(eval $(call KernelPackage,hwmon-sf21-pvt))
