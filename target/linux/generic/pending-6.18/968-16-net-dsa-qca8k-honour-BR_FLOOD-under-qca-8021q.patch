@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 19:02:14 +0100
+Subject: [PATCH] net: dsa: qca8k: honour BR_FLOOD under qca-8021q
+
+Under qca-8021q the switch floods for the bridge: the CPU sends a flood
+once, into the bridge's VLAN, and the flood masks of GLOBAL_FW_CTRL1
+decide which ports get unknown unicast, multicast and broadcast. Take a
+bridge port whose BR_FLOOD is off out of the unknown unicast mask, and
+accept BR_FLOOD under qca-8021q.
+
+The masks are one per switch, for all VLANs and all sources, so such a
+port gets no unknown unicast from the CPU either. That matches the
+bridge, which floods no unknown unicast to a port with BR_FLOOD off,
+including its own. BR_MCAST_FLOOD and BR_BCAST_FLOOD stay refused: the
+bridge still sends its own multicast and broadcast to a port with those
+flags off (IPv6 router advertisements, ARP requests, BPDUs), and a mask
+without the port would drop them.
+
+The design follows Stanislaw Pal's qca-8021q driver for OpenWrt, which
+keeps per-port flood maps.
+
+[OpenWrt 6.18: the CPU part of the masks is every CPU port (711-02).]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/dsa/qca/qca8k-8xxx.c   | 22 ++-----------
+ drivers/net/dsa/qca/qca8k-common.c | 52 +++++++++++++++++++++++++++++-
+ drivers/net/dsa/qca/qca8k.h        |  6 ++++
+ 3 files changed, 59 insertions(+), 21 deletions(-)
+
+--- a/drivers/net/dsa/qca/qca8k-8xxx.c
++++ b/drivers/net/dsa/qca/qca8k-8xxx.c
+@@ -1950,26 +1950,6 @@ static int qca8k_set_hdr_ctrl(struct qca
+ 	return 0;
+ }
+ 
+-/* The ports that get the frames the switch floods. With the Atheros header
+- * the CPU addresses every frame to its ports, so floods only go to the CPU
+- * ports. Under qca-8021q the CPU sends a frame into a VLAN and the switch
+- * floods it, so the user ports are added; the VLAN table and the port-based
+- * VLAN members keep each flood inside its standalone or bridge VLAN.
+- */
+-static int qca8k_set_flood_mask(struct qca8k_priv *priv)
+-{
+-	u32 cpu = dsa_cpu_ports(priv->ds), mask = cpu;
+-
+-	if (priv->tag_8021q)
+-		mask |= dsa_user_ports(priv->ds);
+-
+-	return qca8k_write(priv, QCA8K_REG_GLOBAL_FW_CTRL1,
+-			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_IGMP_DP_MASK, cpu) |
+-			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_BC_DP_MASK, mask) |
+-			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_MC_DP_MASK, mask) |
+-			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_UC_DP_MASK, mask));
+-}
+-
+ /* Back to what the switch had before qca8k_tag_8021q_setup(). Every step is
+  * tried, so that one failed write leaves as little of qca-8021q behind as
+  * possible; the first error is returned.
+@@ -2040,6 +2020,7 @@ static int qca8k_tag_8021q_setup(struct
+ 	priv->tag_8021q = true;
+ 	qca8k_update_mgmt_conduit(priv);
+ 	priv->vlan_aware_map = 0;
++	priv->uc_flood_off = 0;
+ 	memset(priv->tag_8021q_pvid, 0, sizeof(priv->tag_8021q_pvid));
+ 	memset(priv->tag_8021q_bridge_vid, 0,
+ 	       sizeof(priv->tag_8021q_bridge_vid));
+@@ -2291,6 +2272,7 @@ qca8k_setup(struct dsa_switch *ds)
+ 	}
+ 
+ 	/* Forward all unknown frames to all CPU ports for Linux processing */
++	priv->flood_cpu_mask = dsa_cpu_ports(ds);
+ 	ret = qca8k_set_flood_mask(priv);
+ 	if (ret)
+ 		return ret;
+--- a/drivers/net/dsa/qca/qca8k-common.c
++++ b/drivers/net/dsa/qca/qca8k-common.c
+@@ -685,11 +685,50 @@ static int qca8k_update_port_member(stru
+ 	return ret;
+ }
+ 
++/* The ports that get the frames the switch floods. With the Atheros header
++ * the CPU addresses every frame to its ports, so floods only go to the CPU
++ * ports.
++ * Under qca-8021q the CPU sends a frame into a VLAN and the switch floods
++ * it, so the user ports are added, except for unknown unicast those whose
++ * bridge port flag turned it off; the VLAN table and the port-based VLAN
++ * members keep each flood inside its standalone or bridge VLAN.
++ */
++int qca8k_set_flood_mask(struct qca8k_priv *priv)
++{
++	u32 cpu = priv->flood_cpu_mask, uc = cpu, mc = cpu, bc = cpu;
++	u32 user = dsa_user_ports(priv->ds);
++
++	if (priv->tag_8021q) {
++		uc |= user & ~priv->uc_flood_off;
++		mc |= user;
++		bc |= user;
++	}
++
++	return qca8k_write(priv, QCA8K_REG_GLOBAL_FW_CTRL1,
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_IGMP_DP_MASK, cpu) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_BC_DP_MASK, bc) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_MC_DP_MASK, mc) |
++			   FIELD_PREP(QCA8K_GLOBAL_FW_CTRL1_UC_DP_MASK, uc));
++}
++
+ int qca8k_port_pre_bridge_flags(struct dsa_switch *ds, int port,
+ 				struct switchdev_brport_flags flags,
+ 				struct netlink_ext_ack *extack)
+ {
+-	if (flags.mask & ~(BR_LEARNING | BR_ISOLATED))
++	struct qca8k_priv *priv = ds->priv;
++	unsigned long supported = BR_LEARNING | BR_ISOLATED;
++
++	/* Under qca-8021q the switch floods for the bridge, with one mask
++	 * per kind of flood for all VLANs and all sources. The bridge never
++	 * floods unknown unicast to a port with BR_FLOOD off, its own
++	 * either, so that mask can follow BR_FLOOD. It does flood its own
++	 * multicast and broadcast to ports with BR_MCAST_FLOOD and
++	 * BR_BCAST_FLOOD off, which the masks cannot tell apart.
++	 */
++	if (priv->tag_8021q)
++		supported |= BR_FLOOD;
++
++	if (flags.mask & ~supported)
+ 		return -EINVAL;
+ 
+ 	return 0;
+@@ -722,6 +761,17 @@ int qca8k_port_bridge_flags(struct dsa_s
+ 		if (ret)
+ 			return ret;
+ 	}
++
++	if (flags.mask & BR_FLOOD) {
++		if (flags.val & BR_FLOOD)
++			priv->uc_flood_off &= ~BIT(port);
++		else
++			priv->uc_flood_off |= BIT(port);
++
++		ret = qca8k_set_flood_mask(priv);
++		if (ret)
++			return ret;
++	}
+ 
+ 	return 0;
+ }
+--- a/drivers/net/dsa/qca/qca8k.h
++++ b/drivers/net/dsa/qca/qca8k.h
+@@ -501,6 +501,11 @@ struct qca8k_priv {
+ 	unsigned long br_vlans[QCA8K_NUM_PORTS][BITS_TO_LONGS(VLAN_N_VID)];
+ 	unsigned long br_untagged[QCA8K_NUM_PORTS][BITS_TO_LONGS(VLAN_N_VID)];
+ 	u8 vlan_aware_map;
++	/* The CPU port that gets the floods, and the bridge ports that do
++	 * not get unknown unicast under qca-8021q
++	 */
++	u32 flood_cpu_mask;
++	u8 uc_flood_off;
+ 	struct qca8k_mgmt_eth_data mgmt_eth_data;
+ 	struct qca8k_mib_eth_data mib_eth_data;
+ 	struct qca8k_mdio_cache mdio_cache;
+@@ -563,6 +568,7 @@ int qca8k_set_mac_eee(struct dsa_switch
+ 
+ /* Common bridge function */
+ void qca8k_port_stp_state_set(struct dsa_switch *ds, int port, u8 state);
++int qca8k_set_flood_mask(struct qca8k_priv *priv);
+ int qca8k_port_pre_bridge_flags(struct dsa_switch *ds, int port,
+ 				struct switchdev_brport_flags flags,
+ 				struct netlink_ext_ack *extack);

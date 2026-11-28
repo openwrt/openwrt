@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:54:14 +0100
+Subject: [PATCH] net: dsa: do not take a bridge number past the end of the
+ bitmap
+
+The bridge numbers in use are bits of dsa_fwd_offloading_bridges, one
+unsigned long, and dsa_bridge_num_get() searches it with
+find_next_zero_bit() over DSA_MAX_NUM_OFFLOADING_BRIDGES, which is
+BITS_PER_LONG. When every bit is taken, find_next_zero_bit() returns
+the size of the bitmap, and only "bridge_num > max" stands between that
+and set_bit(). mxl862xx sets max_num_bridges to 48
+(MXL862XX_MAX_BRIDGES), so on a 32-bit kernel the 32nd offloaded bridge
+gets number 32 and set_bit() writes past dsa_fwd_offloading_bridges.
+
+Refuse a number at or past the size of the bitmap; the port is then
+bridged in software, as one beyond the switch's limit is.
+
+Found by an LLM review (Claude).
+
+Fixes: f5e165e72b29 ("net: dsa: track unique bridge numbers across all DSA switch trees")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/dsa.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/net/dsa/dsa.c
++++ b/net/dsa/dsa.c
+@@ -158,7 +158,8 @@ unsigned int dsa_bridge_num_get(const st
+ 		bridge_num = find_next_zero_bit(&dsa_fwd_offloading_bridges,
+ 						DSA_MAX_NUM_OFFLOADING_BRIDGES,
+ 						1);
+-		if (bridge_num > max)
++		if (bridge_num >= DSA_MAX_NUM_OFFLOADING_BRIDGES ||
++		    bridge_num > max)
+ 			return 0;
+ 
+ 		set_bit(bridge_num, &dsa_fwd_offloading_bridges);
