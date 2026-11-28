@@ -28,5 +28,5 @@ Signed-off-by: Dim Fish <dimfish@gmail.com>
 +		SPINAND_PROG_LOAD_1S_1S_4S_OP(true, 0, NULL, 0),
 +		SPINAND_PROG_LOAD_1S_1S_1S_OP(true, 0, NULL, 0));
  
- static int f35sqa002g_ooblayout_ecc(struct mtd_info *mtd, int section,
- 				    struct mtd_oob_region *region)
+ static SPINAND_OP_VARIANTS(fs35nd01g_read_cache_variants,
+ 		SPINAND_PAGE_READ_FROM_CACHE_1S_1S_1S_OP(0, 1, NULL, 0, 0));
