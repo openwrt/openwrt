@@ -913,10 +913,12 @@ define KernelPackage/dsa-qca8k
   KCONFIG:= \
 	CONFIG_NET_DSA_QCA8K \
 	CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT=y \
-	CONFIG_NET_DSA_TAG_QCA
+	CONFIG_NET_DSA_TAG_QCA \
+	CONFIG_NET_DSA_TAG_QCA_8021Q
   FILES:= \
 	$(LINUX_DIR)/drivers/net/dsa/qca/qca8k.ko \
-	$(LINUX_DIR)/net/dsa/tag_qca.ko
+	$(LINUX_DIR)/net/dsa/tag_qca.ko \
+	$(LINUX_DIR)/net/dsa/tag_qca_8021q.ko
   AUTOLOAD:=$(call AutoLoad,42,qca8k,1)
 endef
 
