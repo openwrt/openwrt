@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:55:00 +0100
+Subject: [PATCH] wifi: ath11k: take the rate of a TB PPDU from its UL user info
+
+A trigger-based HE PPDU, the uplink of HE stations answering a trigger,
+carries no HE-SIG-A SU, so no TLV parser sets its NSS, while the PPDU
+end user stats mark it HE from the preamble type. A monitor interface
+then hands mac80211 an HE rate with NSS 0, which mac80211 refuses with
+"Rate marked as an HE rate but data is invalid: MCS: 0, NSS: 0" and a
+dropped frame; an IPQ8074 AP logged this with an HE160 client uploading.
+
+The PPDU end user stats TLV of each user carries that user's uplink
+OFDMA info, which ath11k already stores in ul_ofdma_user_v0_word0/1 but
+never reads; the words sit where ath12k reads them and decodes NSS and
+MCS (HAL_RX_UL_OFDMA_USER_INFO_V0_*). Decode them for each user, as
+ath12k_dp_mon_rx_process_ulofdma() does, and keep with them the peer
+that the user's MPDU start TLV names. A PPDU of one user takes that
+user's rate. The MPDUs of a PPDU of several users carry no user index on
+their way to a monitor interface, so such a PPDU keeps no rate of its
+own, and the per-station statistics count it at the rate of the user
+whose peer they credit.
+
+This changes the per-station rx_stats in debugfs too. The PPDU end user
+stats TLV reaches the status ring only with extd_rx_stats enabled or a
+monitor interface running; then a trigger-based PPDU now counts under
+its user's NSS and MCS, where it counted under MCS 0 and no NSS before.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c  | 13 ++--
+ drivers/net/wireless/ath/ath11k/hal_rx.c | 80 +++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath11k/hal_rx.h | 20 ++++++
+ 3 files changed, 108 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2900,6 +2900,7 @@ static void ath11k_dp_rx_update_peer_sta
+ {
+ 	struct ath11k_rx_peer_stats *rx_stats = arsta->rx_stats;
+ 	u32 num_msdu;
++	u8 nss, mcs;
+ 	int i;
+ 
+ 	if (!rx_stats)
+@@ -2924,11 +2925,15 @@ static void ath11k_dp_rx_update_peer_sta
+ 		ppdu_info->tid = IEEE80211_NUM_TIDS;
+ 	}
+ 
+-	if (ppdu_info->nss > 0 && ppdu_info->nss <= HAL_RX_MAX_NSS)
+-		rx_stats->nss_count[ppdu_info->nss - 1] += num_msdu;
++	nss = ppdu_info->nss;
++	mcs = ppdu_info->mcs;
++	ath11k_hal_rx_ul_peer_rate(ppdu_info, ppdu_info->peer_id, &nss, &mcs);
+ 
+-	if (ppdu_info->mcs <= HAL_RX_MAX_MCS)
+-		rx_stats->mcs_count[ppdu_info->mcs] += num_msdu;
++	if (nss > 0 && nss <= HAL_RX_MAX_NSS)
++		rx_stats->nss_count[nss - 1] += num_msdu;
++
++	if (mcs <= HAL_RX_MAX_MCS)
++		rx_stats->mcs_count[mcs] += num_msdu;
+ 
+ 	if (ppdu_info->gi < HAL_RX_GI_MAX)
+ 		rx_stats->gi_count[ppdu_info->gi] += num_msdu;
+--- a/drivers/net/wireless/ath/ath11k/hal_rx.c
++++ b/drivers/net/wireless/ath/ath11k/hal_rx.c
+@@ -806,7 +806,6 @@ void ath11k_hal_reo_init_cmd_ring(struct
+ 	}
+ }
+ 
+-#define HAL_MAX_UL_MU_USERS	37
+ static inline void
+ ath11k_hal_rx_handle_ofdma_info(void *rx_tlv,
+ 				struct hal_rx_user_status *rx_user_status)
+@@ -818,6 +817,78 @@ ath11k_hal_rx_handle_ofdma_info(void *rx
+ 	rx_user_status->ul_ofdma_user_v0_word1 = __le32_to_cpu(ppdu_end_user->info10);
+ }
+ 
++/* A trigger-based uplink PPDU carries no HE-SIG-A SU, which is where
++ * the NSS and MCS of an HE PPDU come from otherwise. The uplink OFDMA info
++ * of each user gives that user's; keep them per user, as ath12k does.
++ */
++static void
++ath11k_hal_rx_ul_ofdma_rate(struct hal_rx_user_status *rx_user_status,
++			    struct hal_rx_mon_ppdu_info *ppdu_info, u32 userid)
++{
++	struct hal_rx_ul_user_rate *ul = &ppdu_info->ul_users[userid];
++	u32 w0 = rx_user_status->ul_ofdma_user_v0_word0;
++	u32 w1 = rx_user_status->ul_ofdma_user_v0_word1;
++
++	if (!u32_get_bits(w0, HAL_RX_UL_OFDMA_USER_INFO_V0_W0_VALID) ||
++	    u32_get_bits(w0, HAL_RX_UL_OFDMA_USER_INFO_V0_W0_VER))
++		return;
++
++	if (!ul->nss)
++		ppdu_info->num_ul_rates++;
++	ul->nss = u32_get_bits(w1, HAL_RX_UL_OFDMA_USER_INFO_V0_W1_NSS) + 1;
++	ul->mcs = u32_get_bits(w1, HAL_RX_UL_OFDMA_USER_INFO_V0_W1_MCS);
++}
++
++/* The rate of a trigger-based PPDU of one user is that user's. The MPDUs of
++ * a PPDU of several users carry no user index on their way to a monitor
++ * interface, so no one rate is the PPDU's then.
++ */
++static void ath11k_hal_rx_ul_ppdu_rate(struct hal_rx_mon_ppdu_info *ppdu_info)
++{
++	int i;
++
++	if (!ppdu_info->he_flags || ppdu_info->nss ||
++	    ppdu_info->num_ul_rates != 1)
++		return;
++
++	for (i = 0; i < HAL_MAX_UL_MU_USERS; i++) {
++		if (ppdu_info->ul_users[i].nss) {
++			ppdu_info->nss = ppdu_info->ul_users[i].nss;
++			ppdu_info->mcs = ppdu_info->ul_users[i].mcs;
++			return;
++		}
++	}
++}
++
++/**
++ * ath11k_hal_rx_ul_peer_rate() - rate of a peer in a trigger-based PPDU
++ * @ppdu_info: the parsed PPDU
++ * @peer_id: the peer
++ * @nss: set to the peer's NSS when its user has an uplink OFDMA rate
++ * @mcs: set to the peer's MCS then
++ *
++ * For a PPDU without a rate of its own, take the rate of the user whose MPDU
++ * start named @peer_id.
++ */
++void ath11k_hal_rx_ul_peer_rate(const struct hal_rx_mon_ppdu_info *ppdu_info,
++				u16 peer_id, u8 *nss, u8 *mcs)
++{
++	const struct hal_rx_ul_user_rate *ul;
++	int i;
++
++	if (!ppdu_info->he_flags || ppdu_info->nss)
++		return;
++
++	for (i = 0; i < HAL_MAX_UL_MU_USERS; i++) {
++		ul = &ppdu_info->ul_users[i];
++		if (ul->nss && ul->has_peer && ul->peer_id == peer_id) {
++			*nss = ul->nss;
++			*mcs = ul->mcs;
++			return;
++		}
++	}
++}
++
+ static inline void
+ ath11k_hal_rx_populate_byte_count(void *rx_tlv, void *ppduinfo,
+ 				  struct hal_rx_user_status *rx_user_status)
+@@ -944,6 +1015,8 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+ 				&ppdu_info->userstats;
+ 
+ 			ath11k_hal_rx_handle_ofdma_info(tlv_data, rxuser_stats);
++			ath11k_hal_rx_ul_ofdma_rate(rxuser_stats, ppdu_info,
++						    userid);
+ 			ath11k_hal_rx_populate_mu_user_info(tlv_data, ppdu_info,
+ 							    rxuser_stats);
+ 		}
+@@ -1469,6 +1542,10 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+ 				(struct hal_rx_mpdu_info *)tlv_data;
+ 
+ 		ppdu_info->peer_id = ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info);
++		if (userid < HAL_MAX_UL_MU_USERS) {
++			ppdu_info->ul_users[userid].peer_id = ppdu_info->peer_id;
++			ppdu_info->ul_users[userid].has_peer = true;
++		}
+ 		break;
+ 	}
+ 	case HAL_RXPCU_PPDU_END_INFO: {
+@@ -1486,6 +1563,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+ 		return HAL_RX_MON_STATUS_BUF_DONE;
+ 	case HAL_RX_PPDU_END_STATUS_DONE:
+ 	case 0:
++		ath11k_hal_rx_ul_ppdu_rate(ppdu_info);
+ 		return HAL_RX_MON_STATUS_PPDU_DONE;
+ 	default:
+ 		break;
+--- a/drivers/net/wireless/ath/ath11k/hal_rx.h
++++ b/drivers/net/wireless/ath/ath11k/hal_rx.h
+@@ -122,6 +122,16 @@ struct hal_sw_mon_ring_entries {
+ 	bool drop_ppdu;
+ };
+ 
++#define HAL_MAX_UL_MU_USERS	37
++
++/* rate of a user of a trigger-based PPDU, and the peer its MPDU start names */
++struct hal_rx_ul_user_rate {
++	u16 peer_id;
++	u8 mcs;
++	u8 nss;		/* 0: no uplink OFDMA rate */
++	bool has_peer;
++};
++
+ struct hal_rx_mon_ppdu_info {
+ 	u32 ppdu_id;
+ 	u32 ppdu_ts;
+@@ -191,6 +201,9 @@ struct hal_rx_mon_ppdu_info {
+ 	u8 rxpcu_filter_pass;
+ 	char rssi_chain[8][8];
+ 	struct hal_rx_user_status userstats;
++	/* uplink OFDMA rate of each user of a trigger-based PPDU */
++	struct hal_rx_ul_user_rate ul_users[HAL_MAX_UL_MU_USERS];
++	u8 num_ul_rates;
+ };
+ 
+ #define HAL_RX_PPDU_START_INFO0_PPDU_ID		GENMASK(15, 0)
+@@ -203,6 +216,11 @@ struct hal_rx_ppdu_start {
+ 
+ #define HAL_RX_PPDU_END_USER_STATS_INFO0_MPDU_CNT_FCS_ERR	GENMASK(25, 16)
+ 
++#define HAL_RX_UL_OFDMA_USER_INFO_V0_W0_VALID		BIT(30)
++#define HAL_RX_UL_OFDMA_USER_INFO_V0_W0_VER		BIT(31)
++#define HAL_RX_UL_OFDMA_USER_INFO_V0_W1_NSS		GENMASK(2, 0)
++#define HAL_RX_UL_OFDMA_USER_INFO_V0_W1_MCS		GENMASK(6, 3)
++
+ #define HAL_RX_PPDU_END_USER_STATS_INFO1_MPDU_CNT_FCS_OK	GENMASK(8, 0)
+ #define HAL_RX_PPDU_END_USER_STATS_INFO1_FC_VALID		BIT(9)
+ #define HAL_RX_PPDU_END_USER_STATS_INFO1_QOS_CTRL_VALID		BIT(10)
+@@ -512,6 +530,8 @@ enum hal_rx_mon_status
+ ath11k_hal_rx_parse_mon_status(struct ath11k_base *ab,
+ 			       struct hal_rx_mon_ppdu_info *ppdu_info,
+ 			       struct sk_buff *skb);
++void ath11k_hal_rx_ul_peer_rate(const struct hal_rx_mon_ppdu_info *ppdu_info,
++				u16 peer_id, u8 *nss, u8 *mcs);
+ 
+ #define REO_QUEUE_DESC_MAGIC_DEBUG_PATTERN_0 0xDDBEEF
+ #define REO_QUEUE_DESC_MAGIC_DEBUG_PATTERN_1 0xADBEEF
