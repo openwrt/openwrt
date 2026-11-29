@@ -19,7 +19,7 @@ The PHY reset sits in the SerDes top register block, outside this node.
 
 --- a/drivers/phy/allwinner/Kconfig
 +++ b/drivers/phy/allwinner/Kconfig
-@@ -74,6 +74,17 @@ config AW_INNO_COMBOPHY
+@@ -65,6 +65,17 @@ config AW_INNO_COMBOPHY
  	help
  	  Enable this to support the Allwinner PCIe/USB3.0 combo PHY
  	  with INNOSILICON IP block.
@@ -39,8 +39,8 @@ The PHY reset sits in the SerDes top register block, outside this node.
  	depends on ARCH_SUNXI || COMPILE_TEST
 --- a/drivers/phy/allwinner/Makefile
 +++ b/drivers/phy/allwinner/Makefile
-@@ -6,3 +6,4 @@ obj-$(CONFIG_PHY_SUN50I_USB3)		+= phy-su
- obj-$(CONFIG_AC200_PHY_CTL)		+= ac200-ephy-ctl.o
+@@ -5,3 +5,4 @@ obj-$(CONFIG_PHY_SUN9I_USB)		+= phy-sun9
+ obj-$(CONFIG_PHY_SUN50I_USB3)		+= phy-sun50i-usb3.o
  obj-$(CONFIG_AW_INNO_COMBOPHY)	+= sunxi-inno-combophy.o
  obj-$(CONFIG_PHY_SUN60I_COMBOPHY)	+= phy-sun60i-combophy.o
 +obj-$(CONFIG_PHY_SUN60I_U2PHY)		+= phy-sun60i-u2phy.o

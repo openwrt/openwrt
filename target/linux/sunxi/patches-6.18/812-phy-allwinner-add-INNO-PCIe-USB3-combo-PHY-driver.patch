@@ -1,7 +1,7 @@
-From 8f29026cbbb6caa351d0b6e9faf2b705acb17648 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Marvin Wewer <mwewer37@proton.me>
-Date: Fri, 27 Jun 2025 12:40:09 +0200
-Subject: [PATCH 5038/5039] phy: allwinner: add INNO PCIe/USB3 combo PHY driver
+Date: Fri, 27 Nov 2026 02:33:13 +0000
+Subject: [PATCH] phy: allwinner: add INNO PCIe/USB3 combo PHY driver
 
 Signed-off-by: Marvin Wewer <mwewer37@proton.me>
 ---
@@ -13,10 +13,10 @@ Signed-off-by: Marvin Wewer <mwewer37@proton.me>
 
 --- a/drivers/phy/allwinner/Kconfig
 +++ b/drivers/phy/allwinner/Kconfig
-@@ -66,3 +66,11 @@ config AC200_PHY_CTL
- 	  Enable this to support the Ethernet PHY operation of the AC200
- 	  mixed signal chip. This driver just enables and configures the
- 	  PHY, the PHY itself is supported by a standard driver.
+@@ -57,3 +57,11 @@ config PHY_SUN50I_USB3
+ 	  part of Allwinner H6 SoC.
+ 
+ 	  This driver controls each individual USB 2+3 host PHY combo.
 +
 +config AW_INNO_COMBOPHY
 +	tristate "Allwinner INNO COMBO PHY Driver"
@@ -27,10 +27,10 @@ Signed-off-by: Marvin Wewer <mwewer37@proton.me>
 +	  with INNOSILICON IP block.
 --- a/drivers/phy/allwinner/Makefile
 +++ b/drivers/phy/allwinner/Makefile
-@@ -4,3 +4,4 @@ obj-$(CONFIG_PHY_SUN6I_MIPI_DPHY)	+= phy
+@@ -3,3 +3,4 @@ obj-$(CONFIG_PHY_SUN4I_USB)		+= phy-sun4
+ obj-$(CONFIG_PHY_SUN6I_MIPI_DPHY)	+= phy-sun6i-mipi-dphy.o
  obj-$(CONFIG_PHY_SUN9I_USB)		+= phy-sun9i-usb.o
  obj-$(CONFIG_PHY_SUN50I_USB3)		+= phy-sun50i-usb3.o
- obj-$(CONFIG_AC200_PHY_CTL)		+= ac200-ephy-ctl.o
 +obj-$(CONFIG_AW_INNO_COMBOPHY)	+= sunxi-inno-combophy.o
 --- /dev/null
 +++ b/drivers/phy/allwinner/sunxi-inno-combophy.c

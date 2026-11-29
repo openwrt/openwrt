@@ -23,15 +23,15 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
 
 --- a/Documentation/devicetree/bindings/net/allwinner,sun8i-a83t-emac.yaml
 +++ b/Documentation/devicetree/bindings/net/allwinner,sun8i-a83t-emac.yaml
-@@ -22,6 +22,7 @@ select:
-           - allwinner,sun8i-v3s-emac
+@@ -23,6 +23,7 @@ select:
            - allwinner,sun50i-a64-emac
+           - allwinner,sun50i-h616-emac1
            - allwinner,sun55i-a523-gmac200
 +          - allwinner,sun60i-a733-gmac210
    required:
      - compatible
  
-@@ -44,25 +45,38 @@ properties:
+@@ -46,25 +47,38 @@ properties:
        - items:
            - const: allwinner,sun55i-a523-gmac200
            - const: snps,dwmac-4.20a
@@ -74,7 +74,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  
    phy-supply:
      description: PHY regulator
-@@ -87,7 +101,6 @@ required:
+@@ -89,7 +103,6 @@ required:
    - reset-names
    - phy-handle
    - phy-mode
@@ -82,7 +82,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  
  allOf:
    - $ref: snps,dwmac.yaml#
-@@ -220,35 +233,109 @@ allOf:
+@@ -233,35 +246,109 @@ allOf:
        properties:
          compatible:
            contains:
@@ -197,7 +197,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
          power-domains: false
  
  
-@@ -413,5 +500,34 @@ examples:
+@@ -426,5 +513,34 @@ examples:
                  reg = <1>;
              };
          };

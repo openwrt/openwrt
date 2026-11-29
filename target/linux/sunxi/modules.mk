@@ -96,6 +96,22 @@ endef
 
 $(eval $(call KernelPackage,sun4i-emac))
 
+define KernelPackage/phy-xpowers-acx00
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=X-Powers AC200/AC300 Ethernet PHY support
+  DEPENDS:=@TARGET_sunxi_cortexa53 +kmod-libphy +kmod-phy-package
+  KCONFIG:=CONFIG_XPOWERS_ACX00_PHY
+  FILES:=$(LINUX_DIR)/drivers/net/phy/xpowers/xpowers-acx00.ko
+  AUTOLOAD:=$(call AutoLoad,18,xpowers-acx00,1)
+endef
+
+define KernelPackage/phy-xpowers-acx00/description
+  Fast Ethernet PHY of the X-Powers AC200 and AC300 companion chips,
+  which are co-packaged with some Allwinner H6 and H616 SoCs.
+endef
+
+$(eval $(call KernelPackage,phy-xpowers-acx00))
+
 define KernelPackage/sound-soc-sunxi
   TITLE:=AllWinner built-in SoC sound support
   KCONFIG:=CONFIG_SND_SUN4I_CODEC
