@@ -67,26 +67,26 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_net: net {
+		led_net: led-net {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN_ONLINE;
 			gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
 		};
 
-		module {
+		led-module {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_MOBILE;
 			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function =  LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;

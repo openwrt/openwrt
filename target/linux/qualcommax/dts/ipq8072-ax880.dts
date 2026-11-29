@@ -48,18 +48,18 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_system: system {
+		led_system: led-system {
 			color = "red";
 			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = "green";
 			linux,default-trigger = "phy0tpt";
 			gpios = <&tlmm 2 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = "blue";
 			linux,default-trigger = "phy1tpt";
 			gpios = <&tlmm 9 GPIO_ACTIVE_HIGH>;
