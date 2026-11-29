@@ -1,0 +1,54 @@
+From a9013ff34c625af35f286c803b316bcab03e6daf Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 17:58:14 +0100
+Subject: [PATCH ath-next] wifi: ath11k: ignore the PPDU ID format indication
+
+Firmware WLAN.HK.2.12-01460 on IPQ8074 sends HTT T2H message 0x30 each
+time it starts, at boot and after a firmware recovery. ath11k has no
+case for it and logs a warning every time:
+
+  ath11k c000000.wifi: htt event 48 not handled
+
+The same line is in a user's boot log with WLAN.HK.2.9.0.1-02146, the
+firmware linux-firmware ships for IPQ8074.
+
+The message is HTT_T2H_PPDU_ID_FMT_IND in Qualcomm's public fw-api
+(fw/htt.h). It tells the host which bits of a PPDU ID hold the hardware
+scheduler's command ID, ring, sequence index, link and MAC ID. ath11k
+only compares PPDU IDs as whole values and never splits one into these
+fields, so it has no use for the layout. Name the message and drop it
+without the warning.
+
+Found on the bench, from the warning in the kernel log. No security
+impact.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp.h    | 1 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 3 +++
+ 2 files changed, 4 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -1033,6 +1033,7 @@ enum htt_t2h_msg_type {
+ 	HTT_T2H_MSG_TYPE_PPDU_STATS_IND = 0x1d,
+ 	HTT_T2H_MSG_TYPE_EXT_STATS_CONF = 0x1c,
+ 	HTT_T2H_MSG_TYPE_BKPRESSURE_EVENT_IND = 0x24,
++	HTT_T2H_MSG_TYPE_PPDU_ID_FMT_IND = 0x30,
+ };
+ 
+ #define HTT_TARGET_VERSION_MAJOR 3
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1747,6 +1747,9 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+ 	case HTT_T2H_MSG_TYPE_BKPRESSURE_EVENT_IND:
+ 		ath11k_htt_backpressure_event_handler(ab, skb);
+ 		break;
++	case HTT_T2H_MSG_TYPE_PPDU_ID_FMT_IND:
++		/* ath11k uses PPDU IDs only as whole values */
++		break;
+ 	default:
+ 		ath11k_warn(ab, "htt event %d not handled\n", type);
+ 		break;
