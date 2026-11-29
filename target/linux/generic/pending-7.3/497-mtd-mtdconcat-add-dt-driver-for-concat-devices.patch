@@ -35,8 +35,8 @@ Signed-off-by: Bernhard Frauendienst <kernel@nospam.obeliks.de>
  drivers/mtd/Makefile                |   3 +
  drivers/mtd/composite/Kconfig       |  12 +++
  drivers/mtd/composite/Makefile      |   6 ++
- drivers/mtd/composite/virt_concat.c | 128 ++++++++++++++++++++++++++++
- 5 files changed, 151 insertions(+)
+ drivers/mtd/composite/virt_concat.c | 132 ++++++++++++++++++++++++++++
+ 5 files changed, 155 insertions(+)
  create mode 100644 drivers/mtd/composite/Kconfig
  create mode 100644 drivers/mtd/composite/Makefile
  create mode 100644 drivers/mtd/composite/virt_concat.c
@@ -65,7 +65,7 @@ Signed-off-by: Bernhard Frauendienst <kernel@nospam.obeliks.de>
 +menu "Composite MTD device drivers"
 +	depends on MTD!=n
 +
-+config MTD_VIRT_CONCAT
++config MTD_OF_VIRT_CONCAT
 +	tristate "Virtual concat MTD device"
 +	help
 +	  This driver allows creation of a virtual MTD concat device, which
@@ -82,10 +82,10 @@ Signed-off-by: Bernhard Frauendienst <kernel@nospam.obeliks.de>
 +# linux/drivers/mtd/composite/Makefile
 +#
 +
-+obj-$(CONFIG_MTD_VIRT_CONCAT)   += virt_concat.o
++obj-$(CONFIG_MTD_OF_VIRT_CONCAT)   += virt_concat.o
 --- /dev/null
 +++ b/drivers/mtd/composite/virt_concat.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,132 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Virtual concat MTD device driver
@@ -97,8 +97,8 @@ Signed-off-by: Bernhard Frauendienst <kernel@nospam.obeliks.de>
 +#include <linux/platform_device.h>
 +#include <linux/module.h>
 +#include <linux/device.h>
-+#include <linux/mtd/concat.h>
 +#include <linux/mtd/mtd.h>
++#include <linux/mtd/concat.h>
 +#include <linux/mtd/partitions.h>
 +#include <linux/of.h>
 +#include <linux/mod_devicetable.h>
@@ -183,7 +183,12 @@ Signed-off-by: Bernhard Frauendienst <kernel@nospam.obeliks.de>
 +
 +	info->cmtd->dev.parent = &pdev->dev;
 +	mtd_set_of_node(info->cmtd, node);
-+	mtd_device_register(info->cmtd, NULL, 0);
++	err = mtd_device_register(info->cmtd, NULL, 0);
++	if (err) {
++		mtd_concat_destroy(info->cmtd);
++		info->cmtd = NULL;
++		goto err_remove;
++	}
 +
 +	return 0;
 +
