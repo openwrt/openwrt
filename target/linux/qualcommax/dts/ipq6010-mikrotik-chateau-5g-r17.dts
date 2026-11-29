@@ -44,7 +44,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 16 GPIO_ACTIVE_LOW>;
@@ -55,13 +55,13 @@
 		 * know; an unsupported code makes the whole node fail to probe,
 		 * taking the reset button with it.
 		 */
-		mode {
+		button-mode {
 			label = "mode";
 			linux,code = <BTN_0>;
 			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 0 GPIO_ACTIVE_LOW>;
