@@ -1,0 +1,31 @@
+From 10f65c23ec3b8f6ec1aedeb79f6f12c105c1f669 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 16:42:44 +0100
+Subject: [PATCH wireless-next v2 2/7] wifi: mac80211: use the ampdu argument
+ of ieee80211_calc_expected_tx_airtime()
+
+Since ieee80211_rate_expected_tx_airtime() was split out,
+ieee80211_calc_expected_tx_airtime() passes true to it and ignores its
+own ampdu argument. ieee80211_tx_dequeue() passes false for a frame on
+the VO queue, which AQL is then charged as part of an A-MPDU: its PHY
+overhead is divided by 2 to 64 instead of charged in full.
+
+Pass ampdu on.
+
+Fixes: 094dc1619cb0 ("wifi: mac80211: factor out part of ieee80211_calc_expected_tx_airtime")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/airtime.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/net/mac80211/airtime.c
++++ b/net/mac80211/airtime.c
+@@ -842,7 +842,7 @@ u32 ieee80211_calc_expected_tx_airtime(s
+ 		u32 duration;
+ 
+ 		duration = ieee80211_rate_expected_tx_airtime(hw, tx_rate, ri,
+-							      band, true, len);
++							      band, ampdu, len);
+ 		duration /= 1024;
+ 
+ 		return max_t(u32, duration, 4);
