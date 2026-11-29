@@ -15,7 +15,6 @@
  */
 
 #include <linux/module.h>
-#include <linux/version.h>
 #include <linux/kmod.h>
 
 #include <linux/workqueue.h>
@@ -495,7 +494,7 @@ static int gpio_keys_button_probe(struct platform_device *pdev,
 			goto out;
 		}
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0) || IS_ENABLED(CONFIG_GPIOLIB_LEGACY)
+#if IS_ENABLED(CONFIG_GPIOLIB_LEGACY)
 		if (gpio_is_valid(button->gpio)) {
 			/* legacy platform data... but is it the lookup table? */
 			bdata->gpiod = devm_gpiod_get_index(dev, desc, i,
