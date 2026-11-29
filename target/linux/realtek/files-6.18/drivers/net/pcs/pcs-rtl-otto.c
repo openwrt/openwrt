@@ -170,6 +170,7 @@
 #define RTPCS_931X_SERDES_MODE_CTRL		(0x13cc)
 #define RTPCS_931X_SDS_USXGMII_SUBMODE		(0x13e8)
 #define RTPCS_931X_PS_SERDES_OFF_MODE_CTRL_ADDR	(0x13F4)
+#define  RTPCS_931X_GATED_SDS_CLK(id)		BIT(id)
 #define RTPCS_931X_ISR_SERDES_RXIDLE		(0x12f8)
 
 /* Paged SerDes registers */
@@ -624,7 +625,8 @@ struct rtpcs_sds_ops {
 	int (*set_pll_select)(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode,
 			      enum rtpcs_sds_pll_type pll);
 	int (*reset_cmu)(struct rtpcs_serdes *sds, enum rtpcs_sds_pll_type pll);
-	int (*set_power)(struct rtpcs_serdes *sds, bool on);
+	/* Quiesce the SerDes without changing mode or PLL allocation. */
+	int (*set_power_down)(struct rtpcs_serdes *sds, bool down);
 
 	int (*config_polarity)(struct rtpcs_serdes *sds, unsigned int tx_pol,
 			       unsigned int rx_pol);
@@ -1613,12 +1615,12 @@ static const s16 rtpcs_93xx_sds_hw_mode_vals[RTPCS_SDS_MODE_MAX] = {
 	[RTPCS_SDS_MODE_USXGMII]		= RTPCS_93XX_SDS_MODE_USXGMII,
 };
 
-static int rtpcs_93xx_sds_set_analog_power(struct rtpcs_serdes *sds, bool on)
+static int rtpcs_93xx_sds_set_analog_power_down(struct rtpcs_serdes *sds, bool down)
 {
 	int power_down, rx_enable;
 
-	power_down = on ? RTL93XX_FRC_PDOWN_UNFORCED : RTL93XX_FRC_PDOWN_FORCE_DOWN;
-	rx_enable = on ? RTL93XX_FRC_RX_EN_FORCE_ON : RTL93XX_FRC_RX_EN_FORCE_OFF;
+	power_down = down ? RTL93XX_FRC_PDOWN_FORCE_DOWN : RTL93XX_FRC_PDOWN_UNFORCED;
+	rx_enable = down ? RTL93XX_FRC_RX_EN_FORCE_OFF : RTL93XX_FRC_RX_EN_FORCE_ON;
 
 	return rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
 				    RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
@@ -1881,7 +1883,7 @@ static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 	if (ret < 0)
 		return ret;
 
-	ret = sds->ops->set_power(sds, false);
+	ret = sds->ops->set_power_down(sds, true);
 	if (ret < 0)
 		return ret;
 
@@ -1900,7 +1902,7 @@ static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 	ret = sds->ops->set_hw_mode(sds, hw_mode, submode);
 
 out_power_up:
-	power_ret = sds->ops->set_power(sds, true);
+	power_ret = sds->ops->set_power_down(sds, false);
 
 	return ret < 0 ? ret : power_ret;
 }
@@ -2570,7 +2572,7 @@ static int rtpcs_930x_sds_deactivate(struct rtpcs_serdes *sds)
 	int ret;
 
 	/* Power down the SerDes core analog block. */
-	ret = rtpcs_93xx_sds_set_analog_power(sds, false);
+	ret = rtpcs_93xx_sds_set_analog_power_down(sds, true);
 	if (ret)
 		return ret;
 
@@ -2597,7 +2599,7 @@ static int rtpcs_930x_sds_activate(struct rtpcs_serdes *sds)
 	int ret;
 
 	/* Power up the SerDes core analog block and reset its RX path. */
-	ret = rtpcs_93xx_sds_set_analog_power(sds, true);
+	ret = rtpcs_93xx_sds_set_analog_power_down(sds, false);
 	if (ret)
 		return ret;
 
@@ -3970,13 +3972,18 @@ static int rtpcs_931x_sds_rxeq_dfe_disable_5g(struct rtpcs_serdes *sds)
 				    RTL931X_LOAD_IN_INIT_ALL, RTL931X_LOAD_IN_INIT_ALL);
 }
 
-static int rtpcs_931x_sds_power(struct rtpcs_serdes *sds, bool power_on)
+static int rtpcs_931x_sds_set_clock_enabled(struct rtpcs_serdes *sds, bool enabled)
 {
-	u32 en_val = power_on ? 0 : BIT(sds->id);
+	u32 en_val = enabled ? 0 : RTPCS_931X_GATED_SDS_CLK(sds->id);
 
 	return regmap_write_bits(sds->ctrl->map,
 				 RTPCS_931X_PS_SERDES_OFF_MODE_CTRL_ADDR,
-				 BIT(sds->id), en_val);
+				 RTPCS_931X_GATED_SDS_CLK(sds->id), en_val);
+}
+
+static int rtpcs_931x_sds_set_power_down(struct rtpcs_serdes *sds, bool down)
+{
+	return rtpcs_931x_sds_set_clock_enabled(sds, !down);
 }
 
 static int rtpcs_931x_sds_apply_ip_mode(struct rtpcs_serdes *sds,
@@ -4012,7 +4019,7 @@ static int rtpcs_931x_sds_deactivate(struct rtpcs_serdes *sds)
 {
 	int ret;
 
-	ret = rtpcs_93xx_sds_set_analog_power(sds, false);
+	ret = rtpcs_93xx_sds_set_analog_power_down(sds, true);
 	if (ret)
 		return ret;
 
@@ -4021,7 +4028,7 @@ static int rtpcs_931x_sds_deactivate(struct rtpcs_serdes *sds)
 	if (ret)
 		return ret;
 
-	ret = rtpcs_931x_sds_power(sds, false);
+	ret = rtpcs_931x_sds_set_clock_enabled(sds, false);
 	if (ret)
 		return ret;
 
@@ -4040,11 +4047,11 @@ static int rtpcs_931x_sds_activate(struct rtpcs_serdes *sds)
 			return ret;
 	}
 
-	ret = rtpcs_93xx_sds_set_analog_power(sds, true);
+	ret = rtpcs_93xx_sds_set_analog_power_down(sds, false);
 	if (ret)
 		return ret;
 
-	return rtpcs_931x_sds_power(sds, true);
+	return rtpcs_931x_sds_set_clock_enabled(sds, true);
 }
 
 static void rtpcs_931x_sds_10g_ana_pre(struct rtpcs_serdes *sds)
@@ -5033,12 +5040,12 @@ static int rtpcs_sds_reconfigure_attachment(struct rtpcs_serdes *sds)
 		return 0;
 
 	/* Preserve the interface mode while changing the analog attachment settings. */
-	ret = sds->ops->set_power(sds, false);
+	ret = sds->ops->set_power_down(sds, true);
 	if (ret < 0)
 		return ret;
 
 	ret = sds->ops->config_attachment(sds, sds->attachment, sds->hw_mode);
-	power_ret = sds->ops->set_power(sds, true);
+	power_ret = sds->ops->set_power_down(sds, false);
 
 	return ret < 0 ? ret : power_ret;
 }
@@ -5508,7 +5515,7 @@ static const struct rtpcs_sds_ops rtpcs_930x_sds_ops = {
 	.get_pll_select		= rtpcs_930x_sds_get_pll_select,
 	.set_pll_select		= rtpcs_930x_sds_set_pll_select,
 	.reset_cmu		= rtpcs_930x_sds_reset_cmu,
-	.set_power		= rtpcs_93xx_sds_set_analog_power,
+	.set_power_down		= rtpcs_93xx_sds_set_analog_power_down,
 	.config_polarity	= rtpcs_930x_sds_config_polarity,
 	.deactivate		= rtpcs_930x_sds_deactivate,
 	.activate		= rtpcs_930x_sds_activate,
@@ -5547,7 +5554,7 @@ static const struct rtpcs_sds_ops rtpcs_931x_sds_ops = {
 	.restart_autoneg	= rtpcs_generic_sds_restart_autoneg,
 	.get_pll_select		= rtpcs_931x_sds_get_pll_select,
 	.set_pll_select		= rtpcs_931x_sds_set_pll_select,
-	.set_power		= rtpcs_931x_sds_power,
+	.set_power_down		= rtpcs_931x_sds_set_power_down,
 	.config_polarity	= rtpcs_931x_sds_config_polarity,
 	.deactivate		= rtpcs_931x_sds_deactivate,
 	.activate		= rtpcs_931x_sds_activate,
