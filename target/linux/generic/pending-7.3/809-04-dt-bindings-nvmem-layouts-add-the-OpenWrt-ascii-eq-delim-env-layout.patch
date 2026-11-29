@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 18:30:00 +0100
+Subject: [PATCH] dt-bindings: nvmem: layouts: add the OpenWrt ascii-eq-delim-env layout
+
+OpenWrt's ascii-env layout driver (generic pending 809) parses name=value
+text and creates a cell per variable; generic pending 809-01 lets such a
+cell carry the mac-base compatible. Describe the layout and list it among
+the nvmem layouts.
+
+A mac-base cell of this layout has no reg: its offset is found at run
+time. fixed-cell.yaml selects every mac-base node and requires reg, so
+require it there only of a node with a unit address. Fixed layouts and
+nvmem cells keep requiring it: their cells are matched by unit address.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+---
+--- /dev/null
++++ b/Documentation/devicetree/bindings/nvmem/layouts/ascii-eq-delim-env.yaml
+@@ -0,0 +1,53 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/nvmem/layouts/ascii-eq-delim-env.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: NVMEM layout of ASCII name=value lines
++
++maintainers:
++  - Julius Bairaktaris <julius@bairaktaris.de>
++
++description:
++  The NVMEM content is ASCII text of name=value lines, as some vendor boot
++  loaders store device information. OpenWrt's ascii-env layout driver
++  (generic pending 809) parses it at run time and creates one cell per
++  variable. A child node describes a variable to consumers; it is matched by
++  its node name or by its label.
++
++properties:
++  compatible:
++    const: ascii-eq-delim-env
++
++patternProperties:
++  "^(?!compatible$)[a-zA-Z0-9_-]+$":
++    type: object
++    description: A variable, named by the node name or by label.
++    additionalProperties: false
++
++    properties:
++      compatible:
++        const: mac-base
++
++      label:
++        description: Name of the variable, when the node name cannot be.
++
++      "#nvmem-cell-cells":
++        const: 1
++
++additionalProperties: false
++
++required:
++  - compatible
++
++examples:
++  - |
++    nvmem-layout {
++        compatible = "ascii-eq-delim-env";
++
++        hw_mac_addr {
++            compatible = "mac-base";
++            #nvmem-cell-cells = <1>;
++        };
++    };
+--- a/Documentation/devicetree/bindings/nvmem/layouts/nvmem-layout.yaml
++++ b/Documentation/devicetree/bindings/nvmem/layouts/nvmem-layout.yaml
+@@ -18,6 +18,7 @@ description: |
+   perform their parsing. The nvmem-layout container is here to describe these.
+ 
+ oneOf:
++  - $ref: ascii-eq-delim-env.yaml
+   - $ref: fixed-layout.yaml
+   - $ref: kontron,sl28-vpd.yaml
+   - $ref: onie,tlv-layout.yaml
+--- a/Documentation/devicetree/bindings/nvmem/layouts/fixed-cell.yaml
++++ b/Documentation/devicetree/bindings/nvmem/layouts/fixed-cell.yaml
+@@ -48,8 +48,12 @@ allOf:
+           const: 1
+       required:
+         - "#nvmem-cell-cells"
+-
+-required:
+-  - reg
++  - if:
++      properties:
++        $nodename:
++          pattern: "@"
++    then:
++      required:
++        - reg
+ 
+ additionalProperties: true
