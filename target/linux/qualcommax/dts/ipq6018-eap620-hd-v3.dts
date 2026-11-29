@@ -31,7 +31,6 @@
 
 &mdio {
 	rtl8211f_4: ethernet-phy@4 {
-		reg = <4>;
 		compatible = "ethernet-phy-ieee802.3-c22";
 	};
 };
@@ -40,11 +39,6 @@
 	gpio-reserved-ranges = <20 1>;
 };
 
-&swport5 {
-	phy-handle = <&rtl8211f_4>;
-};
-
 &wifi {
 	qcom,calibration-variant = "TP-Link-EAP620-HD-v3";
-	status = "okay";
 };
