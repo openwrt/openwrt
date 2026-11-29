@@ -1,0 +1,65 @@
+From ee657738cdefb2e48e872742df977291eb9b8c0c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:35:13 +0100
+Subject: [PATCH ath-next v5 10/15] wifi: ath11k: check the pdev id of an RX
+ buffer cookie
+
+The cookie of an RX buffer carries a 3-bit pdev id. Three RX paths take it
+from the descriptor and use it unchecked as an index into ab->pdevs[],
+which has 3 entries, and into arrays on their stacks. An id of 3 or more
+reads and writes past them, and an id without a radio gives a NULL pointer.
+
+Skip such an entry with a warning, and return the link descriptor of a
+single fragment.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Fixes: acc79d981c14 ("ath11k: Perform per-msdu rx processing")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2816,6 +2816,12 @@ try_again:
+ 		if (unlikely(buf_id == 0))
+ 			continue;
+ 
++		if (unlikely(mac_id >= ab->num_radios)) {
++			ath11k_warn(ab, "frame rx with invalid pdev %d\n",
++				    mac_id);
++			continue;
++		}
++
+ 		ar = ab->pdevs[mac_id].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 		spin_lock_bh(&rx_ring->idr_lock);
+@@ -4004,6 +4010,15 @@ int ath11k_dp_process_rx_err(struct ath1
+ 			mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID,
+ 					   msdu_cookies[i]);
+ 
++			if (unlikely(mac_id >= ab->num_radios)) {
++				ath11k_warn(ab, "rx err buf with invalid pdev %d\n",
++					    mac_id);
++				if (!drop)
++					ath11k_dp_rx_link_desc_return(ab, desc,
++								      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
++				continue;
++			}
++
+ 			ar = ab->pdevs[mac_id].ar;
+ 
+ 			if (!ath11k_dp_process_rx_err_buf(ar, desc, buf_id, drop)) {
+@@ -4301,6 +4316,12 @@ int ath11k_dp_rx_process_wbm_err(struct
+ 		buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, err_info.cookie);
+ 		mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID, err_info.cookie);
+ 
++		if (unlikely(mac_id >= ab->num_radios)) {
++			ath11k_warn(ab, "wbm err buf with invalid pdev %d\n",
++				    mac_id);
++			continue;
++		}
++
+ 		ar = ab->pdevs[mac_id].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 
