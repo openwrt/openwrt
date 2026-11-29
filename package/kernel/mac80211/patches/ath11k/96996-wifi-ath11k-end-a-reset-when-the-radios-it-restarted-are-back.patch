@@ -70,7 +70,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2693,11 +2693,16 @@ void ath11k_core_firmware_going_down(str
+@@ -2695,11 +2695,16 @@ void ath11k_core_firmware_going_down(str
  }
  EXPORT_SYMBOL(ath11k_core_firmware_going_down);
  
@@ -89,7 +89,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  
  	for (i = 0; i < ab->num_radios; i++) {
  		pdev = &ab->pdevs[i];
-@@ -2733,27 +2738,163 @@ static void ath11k_core_post_reconfigure
+@@ -2735,27 +2740,163 @@ static void ath11k_core_post_reconfigure
  			break;
  		}
  
@@ -256,7 +256,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  
  	complete(&ab->restart_completed);
  }
-@@ -2761,7 +2902,7 @@ static void ath11k_core_restart(struct w
+@@ -2763,7 +2904,7 @@ static void ath11k_core_restart(struct w
  static void ath11k_core_reset(struct work_struct *work)
  {
  	struct ath11k_base *ab = container_of(work, struct ath11k_base, reset_work);
@@ -265,7 +265,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	long time_left;
  
  	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
-@@ -2781,7 +2922,11 @@ static void ath11k_core_reset(struct wor
+@@ -2783,7 +2924,11 @@ static void ath11k_core_reset(struct wor
  	    time_before(jiffies, ab->reset_fail_timeout))
  		return;
  
@@ -277,7 +277,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  
  	if (reset_count > 1) {
  		/* Sometimes it happened another reset worker before the previous one
-@@ -2790,37 +2935,49 @@ static void ath11k_core_reset(struct wor
+@@ -2792,37 +2937,49 @@ static void ath11k_core_reset(struct wor
  		 */
  		ath11k_warn(ab, "already resetting count %d\n", reset_count);
  

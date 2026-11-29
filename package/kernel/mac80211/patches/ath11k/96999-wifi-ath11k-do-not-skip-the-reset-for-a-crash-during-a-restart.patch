@@ -81,7 +81,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2628,6 +2628,7 @@ void ath11k_core_restart_reconfiguring(s
+@@ -2630,6 +2630,7 @@ void ath11k_core_restart_reconfiguring(s
  				   i);
  	}
  }
@@ -89,7 +89,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  
  /**
   * ath11k_core_recovery_start() - note that the firmware is back for a recovery
-@@ -2990,6 +2991,26 @@ static void ath11k_core_reset_fail(struc
+@@ -2992,6 +2993,26 @@ static void ath11k_core_reset_fail(struc
  }
  
  /**
@@ -116,7 +116,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
   * ath11k_core_reset_radio_done() - report a radio to the reset that counted it
   * @ar: radio
   *
-@@ -3120,7 +3141,21 @@ static void ath11k_core_reset(struct wor
+@@ -3122,7 +3143,21 @@ static void ath11k_core_reset(struct wor
  	reset_count = atomic_inc_return(&ab->reset_count);
  	spin_unlock_bh(&ab->base_lock);
  
@@ -139,7 +139,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  		/* Sometimes it happened another reset worker before the previous one
  		 * completed, then the second reset worker will destroy the previous one,
  		 * thus below is to avoid that.
-@@ -3130,8 +3165,13 @@ static void ath11k_core_reset(struct wor
+@@ -3132,8 +3167,13 @@ static void ath11k_core_reset(struct wor
  		time_left = wait_for_completion_timeout(&ab->reset_complete,
  							ATH11K_RESET_TIMEOUT_HZ);
  
@@ -155,7 +155,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  			ath11k_dbg(ab, ATH11K_DBG_BOOT, "to skip reset\n");
  			atomic_dec(&ab->reset_count);
  			return;
-@@ -3158,15 +3198,22 @@ static void ath11k_core_reset(struct wor
+@@ -3160,15 +3200,22 @@ static void ath11k_core_reset(struct wor
  	ab->is_reset = true;
  	atomic_set(&ab->reset_radios, 0);
  	reinit_completion(&ab->recovery_start);
