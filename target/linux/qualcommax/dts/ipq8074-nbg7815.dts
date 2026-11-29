@@ -130,8 +130,6 @@
 
 
 &blsp1_spi1 {
-	pinctrl-0 = <&spi_0_pins>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	flash@0 {
@@ -444,8 +442,6 @@
 };
 
 &blsp1_i2c2 {
-	pinctrl-0 = <&i2c_0_pins>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	/* front panel RGB LEDs, 6 pcs. */
@@ -797,8 +793,6 @@
 	status = "okay";
 	/* unstable, problem with the hs400 > h200 speed switch */
 	/delete-property/ mmc-hs400-1_8v;
-	mmc-hs200-1_8v;
-	mmc-ddr-1_8v;
 	vqmmc-supply = <&l11>;
 };
 
