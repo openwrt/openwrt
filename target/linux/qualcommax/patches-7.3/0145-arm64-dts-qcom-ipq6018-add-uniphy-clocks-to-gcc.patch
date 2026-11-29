@@ -4,12 +4,13 @@ Date: Wed, 16 Sep 2026 18:07:28 +0200
 Subject: [PATCH] arm64: dts: qcom: ipq6018: add UNIPHY clocks to GCC
 
 Add the UNIPHY RX and TX clocks as inputs of GCC so its RCGs can use
-them as their clock parents.
+them as their clock parents, and list them in the GCC binding.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq6018.dtsi | 15 +++++++++++++--
- 1 file changed, 13 insertions(+), 2 deletions(-)
+ .../devicetree/bindings/clock/qcom,gcc-ipq6018.yaml | 10 ++++++++++
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi               | 15 +++++++++++++--
+ 2 files changed, 23 insertions(+), 2 deletions(-)
 
 --- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
@@ -42,3 +43,30 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  			#clock-cells = <1>;
  			#reset-cells = <1>;
  		};
+--- a/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
+@@ -27,14 +27,24 @@ properties:
+     const: qcom,gcc-ipq6018
+ 
+   clocks:
++    minItems: 2
+     items:
+       - description: board XO clock
+       - description: sleep clock
++      - description: UNIPHY0 RX clock
++      - description: UNIPHY0 TX clock
++      - description: UNIPHY1 RX clock
++      - description: UNIPHY1 TX clock
+ 
+   clock-names:
++    minItems: 2
+     items:
+       - const: xo
+       - const: sleep_clk
++      - const: uniphy0_gcc_rx_clk
++      - const: uniphy0_gcc_tx_clk
++      - const: uniphy1_gcc_rx_clk
++      - const: uniphy1_gcc_tx_clk
+ 
+   '#power-domain-cells': false
+ 
