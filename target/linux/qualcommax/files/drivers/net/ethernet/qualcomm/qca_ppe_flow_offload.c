@@ -851,7 +851,7 @@ static void ppe_flow_entry_free_rcu(struct rcu_head *head)
 	struct ppe_flow_entry *entry = container_of(head, struct ppe_flow_entry,
 						    rcu);
 
-	if (entry->ct)
+	if (IS_ENABLED(CONFIG_NETFILTER) && entry->ct)
 		nf_conntrack_put(&((struct nf_conn *)(entry->ct & ~1UL))->ct_general);
 	kfree(entry);
 }
