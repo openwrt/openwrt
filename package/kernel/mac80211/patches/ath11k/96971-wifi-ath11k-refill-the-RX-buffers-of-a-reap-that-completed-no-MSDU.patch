@@ -20,7 +20,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2888,9 +2888,6 @@ try_again:
+@@ -2893,9 +2893,6 @@ try_again:
  
  	spin_unlock_bh(&srng->lock);
  
@@ -30,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	for (i = 0; i < ab->num_radios; i++) {
  		if (!num_buffs_reaped[i])
  			continue;
-@@ -2903,7 +2900,7 @@ try_again:
+@@ -2908,7 +2905,7 @@ try_again:
  		ath11k_dp_rxbufs_replenish(ab, i, rx_ring, num_buffs_reaped[i],
  					   ab->hw_params.hal_params->rx_buf_rbm);
  	}

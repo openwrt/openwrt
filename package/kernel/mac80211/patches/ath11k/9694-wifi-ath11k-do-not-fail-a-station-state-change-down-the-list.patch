@@ -145,7 +145,7 @@ v2: with the firmware up, delete the peer after the vdev stop when the
  	if (ab->hw_params.vdev_start_delay &&
  	    arvif->vdev_type == WMI_VDEV_TYPE_MONITOR)
  		ath11k_wmi_vdev_down(ar, arvif->vdev_id);
-@@ -10003,27 +10053,44 @@ static int ath11k_mac_station_remove(str
+@@ -10006,27 +10056,44 @@ static int ath11k_mac_station_remove(str
  {
  	struct ath11k_base *ab = ar->ab;
  	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
@@ -201,7 +201,7 @@ v2: with the firmware up, delete the peer after the vdev stop when the
  
  	ath11k_mac_dec_num_stations(arvif, sta);
  	ath11k_mac_station_cleanup(sta);
-@@ -10169,6 +10236,14 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10172,6 +10239,14 @@ static int ath11k_mac_op_sta_state(struc
  				    sta->addr);
  	}
  

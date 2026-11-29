@@ -32,7 +32,7 @@ v2: new in v2.
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10041,7 +10041,6 @@ static int ath11k_mac_station_remove(str
+@@ -10044,7 +10044,6 @@ static int ath11k_mac_station_remove(str
  {
  	struct ath11k_base *ab = ar->ab;
  	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
@@ -40,7 +40,7 @@ v2: new in v2.
  	int ret = 0;
  
  	if (ab->hw_params.vdev_start_delay &&
-@@ -10058,18 +10057,12 @@ static int ath11k_mac_station_remove(str
+@@ -10061,18 +10060,12 @@ static int ath11k_mac_station_remove(str
  	 * The firmware needs the BSS peer to handle a vdev stop. If the early
  	 * stop failed while the firmware is up, the peer is deleted after the
  	 * stop in ath11k_mac_op_unassign_vif_chanctx(). Until then it stays
@@ -60,7 +60,7 @@ v2: new in v2.
  	} else {
  		ret = ath11k_peer_delete(ar, arvif->vdev_id, sta->addr);
  		if (ret)
-@@ -10086,6 +10079,28 @@ static int ath11k_mac_station_remove(str
+@@ -10089,6 +10082,28 @@ static int ath11k_mac_station_remove(str
  	return ret;
  }
  
@@ -89,7 +89,7 @@ v2: new in v2.
  static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
  				   struct ieee80211_vif *vif,
  				   struct ieee80211_sta *sta,
-@@ -10134,12 +10149,17 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10137,12 +10152,17 @@ static int ath11k_mac_op_sta_state(struc
  
  		mutex_lock(&ar->ab->tbl_mtx_lock);
  		spin_lock_bh(&ar->ab->base_lock);
@@ -109,7 +109,7 @@ v2: new in v2.
  			list_del(&peer->list);
  			kfree(peer);
  			ar->num_peers--;
-@@ -10257,6 +10277,7 @@ static const struct ieee80211_ops ath11k
+@@ -10260,6 +10280,7 @@ static const struct ieee80211_ops ath11k
  	.set_key                        = ath11k_mac_op_set_key,
  	.set_rekey_data	                = ath11k_mac_op_set_rekey_data,
  	.sta_state                      = ath11k_mac_op_sta_state,

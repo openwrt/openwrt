@@ -350,7 +350,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  };
  
  enum ath11k_monitor_flags {
-@@ -720,6 +722,11 @@ struct ath11k {
+@@ -721,6 +723,11 @@ struct ath11k {
  	u32 chan_tx_pwr;
  	u32 num_stations;
  	u32 max_num_stations;
@@ -362,7 +362,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	/* To synchronize concurrent synchronous mac80211 callback operations,
  	 * concurrent debugfs configuration and concurrent FW statistics events.
  	 */
-@@ -1044,7 +1051,11 @@ struct ath11k_base {
+@@ -1045,7 +1052,11 @@ struct ath11k_base {
  	struct workqueue_struct *workqueue_aux;
  	struct work_struct reset_work;
  	atomic_t reset_count;
@@ -375,7 +375,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	bool is_reset;
  	struct completion reset_complete;
  	struct completion reconfigure_complete;
-@@ -1304,6 +1315,7 @@ void ath11k_core_free_bdf(struct ath11k_
+@@ -1305,6 +1316,7 @@ void ath11k_core_free_bdf(struct ath11k_
  int ath11k_core_check_dt(struct ath11k_base *ath11k);
  int ath11k_core_check_smbios(struct ath11k_base *ab);
  void ath11k_core_halt(struct ath11k *ar);

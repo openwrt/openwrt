@@ -19,7 +19,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2096,26 +2096,26 @@ static void ath11k_dp_rx_h_undecap_nwifi
+@@ -2101,26 +2101,26 @@ static void ath11k_dp_rx_h_undecap_nwifi
  	ether_addr_copy(ieee80211_get_SA(hdr), sa);
  }
  
@@ -56,7 +56,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	hdr = (void *)msdu->data;
  
-@@ -2153,6 +2153,8 @@ static void ath11k_dp_rx_h_undecap_raw(s
+@@ -2158,6 +2158,8 @@ static void ath11k_dp_rx_h_undecap_raw(s
  			(void *)msdu->data, hdr_len);
  		skb_pull(msdu, crypto_len);
  	}
@@ -65,7 +65,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void *ath11k_dp_rx_h_find_rfc1042(struct ath11k *ar,
-@@ -2234,11 +2236,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
+@@ -2239,11 +2241,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
  		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
  }
  
@@ -82,7 +82,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	u8 *first_hdr;
  	u8 decap;
-@@ -2253,9 +2255,8 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2258,9 +2260,8 @@ static void ath11k_dp_rx_h_undecap(struc
  					     enctype, status);
  		break;
  	case DP_RX_DECAP_TYPE_RAW:
@@ -94,7 +94,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	case DP_RX_DECAP_TYPE_ETHERNET2_DIX:
  		ehdr = (struct ethhdr *)msdu->data;
  
-@@ -2279,6 +2280,8 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2284,6 +2285,8 @@ static void ath11k_dp_rx_h_undecap(struc
  		/* TODO: Handle undecap for these formats */
  		break;
  	}
@@ -103,7 +103,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static struct ath11k_peer *
-@@ -2364,6 +2367,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+@@ -2369,6 +2372,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	u8 peer_addr[ETH_ALEN] __aligned(2);
  	u32 err_bitmap;
  	u8 decap;
@@ -111,7 +111,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* PN for multicast packets will be checked in mac80211 */
  	rxcb = ATH11K_SKB_RXCB(msdu);
-@@ -2433,8 +2437,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+@@ -2438,8 +2442,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	}
  
  	ath11k_dp_rx_h_csum_offload(ar, msdu);
@@ -124,7 +124,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!is_decrypted || fill_crypto_hdr)
  		return 0;
-@@ -3455,8 +3461,11 @@ mic_fail:
+@@ -3460,8 +3466,11 @@ mic_fail:
  	}
  
  	ath11k_dp_rx_h_ppdu(ar, rx_desc, rxs);
@@ -138,7 +138,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ieee80211_rx(ar->hw, msdu);
  	return -EINVAL;
  }
-@@ -4239,8 +4248,9 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -4244,8 +4253,9 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
  			 RX_FLAG_DECRYPTED);
  
