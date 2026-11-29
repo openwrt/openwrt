@@ -359,8 +359,6 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
-
 	bridge@0,0 {
 		reg = <0x00000000 0 0 0 0>;
 		#address-cells = <3>;
@@ -374,6 +372,10 @@
 			reg = <0x00010000 0 0 0 0>;
 			qcom,calibration-variant = "Yuncore-AX850";
 		};
+	};
+
+	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
 	};
 };
 

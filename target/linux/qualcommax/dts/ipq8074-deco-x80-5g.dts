@@ -263,7 +263,6 @@ to suit the TP-Link Deco X80-5G target */
 	};
 };
 
-
 &cluster_thermal {
 	trips {
 		cluster_high: cluster-high {
@@ -298,7 +297,6 @@ to suit the TP-Link Deco X80-5G target */
 		};
 	};
 };
-
 
 &tlmm {
 	button_pins: button-state {
@@ -499,9 +497,10 @@ to suit the TP-Link Deco X80-5G target */
 	status = "okay";
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
-	perst-gpio = <&tlmm 58 GPIO_ACTIVE_LOW>;
 
 	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
 		modem@0,0 {
 			reg = <0x10000 0x00 0x00 0x00 0x00>;
 		};
