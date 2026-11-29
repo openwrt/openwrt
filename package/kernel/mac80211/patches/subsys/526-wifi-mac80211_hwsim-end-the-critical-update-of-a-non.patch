@@ -1,0 +1,93 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 19:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: end the critical update of a
+ nontransmitted BSSID
+
+mac80211 ends the Critical Update flag of a nontransmitted BSSID in the
+Beacon frames of ieee80211_beacon_get(). The EMA path of the beacon
+timer builds its Beacon frames from templates, which keep the DTIM
+Count of each profile as user space gives it.
+
+Report the end of each tracked profile in a Beacon frame that the timer
+sends at a DTIM of the nontransmitted BSSID, which follows from the TSF
+and the DTIM period of that BSSID, as for the transmitted BSSID. Declare
+NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE on an MLO radio.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -3561,6 +3561,54 @@ static void __mac80211_hwsim_beacon_tx(s
+ 		ieee80211_links_removed(vif, expired);
+ }
+ 
++struct hwsim_mbssid_crit_update_data {
++	struct ieee80211_bss_conf *tx_conf;
++	u64 tbtt;
++	u64 bcn_int;
++	u8 bssid_index;
++	u32 crit_update_id;
++};
++
++static void hwsim_mbssid_crit_update_done_iter(void *_data, u8 *mac,
++					       struct ieee80211_vif *vif)
++{
++	struct hwsim_mbssid_crit_update_data *data = _data;
++	struct ieee80211_bss_conf *conf;
++	unsigned int link_id;
++
++	for_each_vif_active_link(vif, conf, link_id) {
++		if (!conf->nontransmitted ||
++		    conf->bssid_index != data->bssid_index ||
++		    rcu_access_pointer(conf->tx_bss_conf) != data->tx_conf ||
++		    !hwsim_tbtt_is_dtim(data->tbtt, data->bcn_int,
++					conf->dtim_period))
++			continue;
++
++		ieee80211_crit_update_done(vif, link_id, data->crit_update_id);
++	}
++}
++
++static void hwsim_mbssid_crit_update_done(struct ieee80211_hw *hw,
++					  struct ieee80211_bss_conf *tx_conf,
++					  u64 tbtt, u64 bcn_int,
++					  struct ieee80211_mutable_offsets *offs)
++{
++	struct hwsim_mbssid_crit_update_data data = {
++		.tx_conf = tx_conf,
++		.tbtt = tbtt,
++		.bcn_int = bcn_int,
++	};
++	int i;
++
++	for (i = 0; i < offs->n_mbssid_crit_update; i++) {
++		data.bssid_index = offs->mbssid_crit_update[i].bssid_index;
++		data.crit_update_id = offs->mbssid_crit_update[i].crit_update_id;
++		ieee80211_iterate_active_interfaces_atomic(hw,
++				IEEE80211_IFACE_ITER_NORMAL,
++				hwsim_mbssid_crit_update_done_iter, &data);
++	}
++}
++
+ static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
+ 				     struct ieee80211_vif *vif)
+ {
+@@ -3622,6 +3670,9 @@ static void mac80211_hwsim_beacon_tx(voi
+ 			if (dtim && ema->bcn[i].offs.crit_update_id)
+ 				ieee80211_crit_update_done(vif, link_id,
+ 					ema->bcn[i].offs.crit_update_id);
++			hwsim_mbssid_crit_update_done(hw, link_conf, tbtt,
++						      link_data->beacon_int,
++						      &ema->bcn[i].offs);
+ 			__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif,
+ 						   tbtt, skb);
+ 			ema->bcn[i].skb = NULL; /* Already freed */
+@@ -7687,6 +7738,8 @@ static int mac80211_hwsim_new_radio(stru
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
++		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_NEG_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
