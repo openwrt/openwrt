@@ -25,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -4155,7 +4155,8 @@ static bool ath11k_dp_rx_h_reo_err(struc
+@@ -4160,7 +4160,8 @@ static bool ath11k_dp_rx_h_reo_err(struc
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
  	bool drop = false;
  
@@ -35,7 +35,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	switch (rxcb->err_code) {
  	case HAL_REO_DEST_RING_ERROR_CODE_DESC_ADDR_ZERO:
-@@ -4226,7 +4227,8 @@ static bool ath11k_dp_rx_h_rxdma_err(str
+@@ -4231,7 +4232,8 @@ static bool ath11k_dp_rx_h_rxdma_err(str
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
  	bool drop;
  
@@ -45,7 +45,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	switch (rxcb->err_code) {
  	case HAL_REO_ENTR_RING_RXDMA_ECODE_TKIP_MIC_ERR:
-@@ -4435,7 +4437,8 @@ int ath11k_dp_process_rxdma_err(struct a
+@@ -4440,7 +4442,8 @@ int ath11k_dp_process_rxdma_err(struct a
  		rxdma_err_code =
  			FIELD_GET(HAL_REO_ENTR_RING_INFO1_RXDMA_ERROR_CODE,
  				  entr_ring->info1);

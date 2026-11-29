@@ -17,7 +17,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2571,6 +2571,8 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2576,6 +2576,8 @@ static void ath11k_dp_rx_deliver_msdu(st
  	struct ieee80211_sta *pubsta = NULL;
  	struct ath11k_peer *peer;
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
@@ -26,7 +26,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u8 decap = DP_RX_DECAP_TYPE_RAW;
  	bool is_mcbc = rxcb->is_mcbc;
  	bool is_eapol = rxcb->is_eapol;
-@@ -2588,15 +2590,21 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2593,15 +2595,21 @@ static void ath11k_dp_rx_deliver_msdu(st
  
  	spin_lock_bh(&ar->ab->base_lock);
  	peer = ath11k_dp_rx_h_find_peer(ar->ab, msdu);

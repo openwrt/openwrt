@@ -26,7 +26,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -5452,6 +5452,7 @@ int ath11k_dp_rx_process_mon_status(stru
+@@ -5489,6 +5489,7 @@ int ath11k_dp_rx_process_mon_status(stru
  	struct ath11k_peer *peer;
  	struct ath11k_sta *arsta;
  	int num_buffs_reaped = 0;
@@ -34,7 +34,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 rx_buf_sz;
  	u16 log_type;
  	struct ath11k_mon_data *pmon = (struct ath11k_mon_data *)&ar->dp.mon_data;
-@@ -5519,6 +5520,16 @@ int ath11k_dp_rx_process_mon_status(stru
+@@ -5556,6 +5557,16 @@ int ath11k_dp_rx_process_mon_status(stru
  		arsta = ath11k_sta_to_arsta(peer->sta);
  		ath11k_dp_rx_update_peer_stats(arsta, ppdu_info);
  

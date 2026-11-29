@@ -39,7 +39,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2294,13 +2294,47 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
+@@ -2299,13 +2299,47 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
  	return peer;
  }
  
@@ -91,7 +91,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool is_decrypted = false;
  	struct ath11k_skb_rxcb *rxcb;
  	struct ieee80211_hdr *hdr;
-@@ -2325,11 +2359,16 @@ static void ath11k_dp_rx_h_mpdu(struct a
+@@ -2330,11 +2364,16 @@ static void ath11k_dp_rx_h_mpdu(struct a
  			enctype = peer->sec_type_grp;
  		else
  			enctype = peer->sec_type;
@@ -108,7 +108,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
  	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
  	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
-@@ -2363,13 +2402,15 @@ static void ath11k_dp_rx_h_mpdu(struct a
+@@ -2368,13 +2407,15 @@ static void ath11k_dp_rx_h_mpdu(struct a
  			       enctype, rx_status, is_decrypted);
  
  	if (!is_decrypted || fill_crypto_hdr)
@@ -125,7 +125,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
-@@ -2667,7 +2708,9 @@ static int ath11k_dp_rx_process_msdu(str
+@@ -2672,7 +2713,9 @@ static int ath11k_dp_rx_process_msdu(str
  	}
  
  	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
@@ -136,7 +136,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
  
-@@ -4063,7 +4106,8 @@ static int ath11k_dp_rx_h_null_q_desc(st
+@@ -4068,7 +4111,8 @@ static int ath11k_dp_rx_h_null_q_desc(st
  
  	ath11k_dp_rx_h_ppdu(ar, desc, status);
  

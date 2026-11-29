@@ -49,7 +49,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -578,6 +578,15 @@ struct ath11k_sta {
+@@ -579,6 +579,15 @@ struct ath11k_sta {
  	bool use_4addr_set;
  	u16 tcl_metadata;
  
@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u64 ps_start_time;
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -3279,6 +3279,10 @@ static int ath11k_dp_rx_h_verify_tkip_mi
+@@ -3284,6 +3284,10 @@ static int ath11k_dp_rx_h_verify_tkip_mi
  		key_idx = peer->mcast_keyidx;
  
  	key_conf = peer->keys[key_idx];
@@ -160,7 +160,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		switch (key->cipher) {
  		case WLAN_CIPHER_SUITE_TKIP:
  		case WLAN_CIPHER_SUITE_CCMP:
-@@ -10083,6 +10133,9 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10086,6 +10136,9 @@ static int ath11k_mac_op_sta_state(struc
  		}
  	} else if (old_state == IEEE80211_STA_AUTHORIZED &&
  		   new_state == IEEE80211_STA_ASSOC) {
@@ -170,7 +170,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		spin_lock_bh(&ar->ab->base_lock);
  
  		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
-@@ -10634,6 +10687,12 @@ static int __ath11k_mac_register(struct
+@@ -10637,6 +10690,12 @@ static int __ath11k_mac_register(struct
  
  	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
  	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_STA_TX_PWR);

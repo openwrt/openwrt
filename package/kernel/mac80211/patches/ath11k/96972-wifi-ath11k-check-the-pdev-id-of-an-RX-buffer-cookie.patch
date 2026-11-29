@@ -25,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2801,6 +2801,12 @@ try_again:
+@@ -2806,6 +2806,12 @@ try_again:
  		if (unlikely(buf_id == 0))
  			continue;
  
@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ar = ab->pdevs[mac_id].ar;
  		rx_ring = &ar->dp.rx_refill_buf_ring;
  		spin_lock_bh(&rx_ring->idr_lock);
-@@ -3990,6 +3996,12 @@ int ath11k_dp_process_rx_err(struct ath1
+@@ -3995,6 +4001,12 @@ int ath11k_dp_process_rx_err(struct ath1
  			mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID,
  					   msdu_cookies[i]);
  
@@ -51,7 +51,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ar = ab->pdevs[mac_id].ar;
  
  			if (!ath11k_dp_process_rx_err_buf(ar, desc, buf_id, drop)) {
-@@ -4284,6 +4296,12 @@ int ath11k_dp_rx_process_wbm_err(struct
+@@ -4289,6 +4301,12 @@ int ath11k_dp_rx_process_wbm_err(struct
  		buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, err_info.cookie);
  		mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID, err_info.cookie);
  
