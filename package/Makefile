@@ -242,7 +242,13 @@ ifdef CONFIG_JSON_CYCLONEDX_SBOM
 	); done
 endif
 endif
-	$(call sha256sums,$(OUTPUT_DIR)/packages/$(ARCH_PACKAGES),1)
+ifneq ($(CONFIG_PER_FEED_REPO),)
+	[ ! -d "$(OUTPUT_DIR)/packages/$(ARCH_PACKAGES)" ] || \
+		$(call sha256sums,$(OUTPUT_DIR)/packages/$(ARCH_PACKAGES),1)
+else
+	[ ! -d "$(PACKAGE_DIR)" ] || \
+		$(call sha256sums,$(PACKAGE_DIR))
+endif
 
 $(curdir)/flags-install:= -j1
 
