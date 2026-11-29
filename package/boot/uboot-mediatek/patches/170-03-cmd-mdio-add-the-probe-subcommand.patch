@@ -1,0 +1,436 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aleksei Sviridkin <f@lex.la>
+Date: Sat, 28 Nov 2026 13:36:15 +0300
+Subject: [PATCH 3/3] cmd: mdio: add the probe subcommand
+
+When the MAC reaches a switch through a fixed link, U-Boot never probes
+a PHY behind a switch port, so a driver that does its work in .config
+never runs. The Airoha EN8811H driver loads the PHY firmware there.
+Found on a Keenetic KN-1012 (MT7981, EN8811H behind an MT7531 port),
+whose Linux attaches the port before the root filesystem with the
+firmware is mounted, so the firmware has to come from U-Boot.
+
+"mdio probe <busname> <addr> [<interface>]" does what
+board/gdsys/a38x/ihs_phys.c does in board code: phy_find_by_mask(), set
+the interface, phy_config(). A PHY already on the bus is reused,
+because phy_find_by_mask() resets the bus first and a second probe
+would reset the PHY the first one configured. The interface is only
+set when given, so a second probe keeps it.
+
+phydev->dev stays unset, as there is no ethernet device. Drivers that
+dereference it in .config cannot be used this way, as the documentation
+says. On a driver model MDIO bus the PHY gets the child node with the
+matching reg.
+
+The sandbox MDIO device gets a Clause 22 register file and a PHY ID so
+that the tests can probe it.
+
+Tested on sandbox (ut dm, ut cmd) and on the KN-1012, where it runs
+from preboot and lan4 links at 1 Gbps.
+
+Assisted-by: LLM
+Signed-off-by: Aleksei Sviridkin <f@lex.la>
+---
+Link: https://lore.kernel.org/u-boot/20261129221519.80487-4-f@lex.la/
+---
+ arch/sandbox/dts/test.dts      |   4 ++
+ cmd/mdio.c                     |  75 +++++++++++++++++++++++++
+ doc/usage/cmd/mdio.rst         |  97 ++++++++++++++++++++++++++++++++
+ drivers/net/mdio_mux_sandbox.c |   2 +-
+ drivers/net/mdio_sandbox.c     |   8 ++-
+ test/cmd/Makefile              |   1 +
+ test/cmd/mdio.c                | 100 +++++++++++++++++++++++++++++++++
+ test/dm/mdio.c                 |   2 +-
+ test/dm/mdio_mux.c             |   2 +-
+ 9 files changed, 287 insertions(+), 4 deletions(-)
+ create mode 100644 doc/usage/cmd/mdio.rst
+ create mode 100644 test/cmd/mdio.c
+
+--- a/arch/sandbox/dts/test.dts
++++ b/arch/sandbox/dts/test.dts
+@@ -2075,6 +2075,10 @@
+ 		ethphy1: ethernet-phy@1 {
+ 			reg = <1>;
+ 		};
++
++		ethernet-phy@5 {
++			reg = <5>;
++		};
+ 	};
+ 
+ 	pm-bus-test {
+--- a/cmd/mdio.c
++++ b/cmd/mdio.c
+@@ -12,6 +12,8 @@
+ #include <dm.h>
+ #include <miiphy.h>
+ #include <phy.h>
++#include <dm/read.h>
++#include <linux/bitops.h>
+ 
+ static char last_op[2];
+ static uint last_data;
+@@ -189,6 +191,74 @@ static int extract_phy_range(char *const
+ 	return extract_range(argv[0], addrlo, addrhi);
+ }
+ 
++static ofnode mdio_phy_node(struct mii_dev *bus, uint addr)
++{
++	struct mdio_perdev_priv *pdata;
++	struct udevice *dev;
++	struct uclass *uc;
++	ofnode node;
++
++	if (uclass_get(UCLASS_MDIO, &uc))
++		return ofnode_null();
++
++	uclass_foreach_dev(dev, uc) {
++		pdata = dev_get_uclass_priv(dev);
++		if (!pdata || pdata->mii_bus != bus)
++			continue;
++
++		dev_for_each_subnode(node, dev)
++			if (ofnode_read_u32_default(node, "reg", PHY_MAX_ADDR) == addr)
++				return node;
++		break;
++	}
++
++	return ofnode_null();
++}
++
++static int mdio_probe_phy(int argc, char *const argv[])
++{
++	phy_interface_t interface = PHY_INTERFACE_MODE_NA;
++	struct phy_device *phydev;
++	struct mii_dev *bus;
++	ulong addr;
++	char *end;
++
++	if (argc < 2 || argc > 3)
++		return CMD_RET_USAGE;
++
++	addr = hextoul(argv[1], &end);
++	if (end == argv[1] || *end || addr >= PHY_MAX_ADDR)
++		return CMD_RET_USAGE;
++
++	if (argc == 3) {
++		interface = phy_interface_by_name(argv[2]);
++		if (interface == PHY_INTERFACE_MODE_MAX)
++			return CMD_RET_USAGE;
++	}
++
++	bus = miiphy_get_dev_by_name(argv[0]);
++	if (!bus) {
++		puts("No MDIO bus found\n");
++		return CMD_RET_FAILURE;
++	}
++
++	/* phy_find_by_mask() resets the bus, and with it every PHY on it */
++	phydev = bus->phymap[addr];
++	if (!phydev)
++		phydev = phy_find_by_mask(bus, BIT(addr));
++	if (!phydev) {
++		printf("No PHY found at %s:%lx\n", bus->name, addr);
++		return CMD_RET_FAILURE;
++	}
++
++	if (argc == 3)
++		phydev->interface = interface;
++	if (!ofnode_valid(phydev->node))
++		phydev->node = mdio_phy_node(bus, addr);
++
++	return phy_config(phydev) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
+ /* ---------------------------------------------------------------- */
+ static int do_mdio(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		   char *const argv[])
+@@ -209,6 +279,9 @@ static int do_mdio(struct cmd_tbl *cmdtp
+ 	dm_mdio_probe_devices();
+ #endif
+ 
++	if (!strcmp(argv[1], "probe"))
++		return mdio_probe_phy(argc - 2, &argv[2]);
++
+ 	/*
+ 	 * We use the last specified parameters, unless new ones are
+ 	 * entered.
+@@ -325,6 +398,8 @@ U_BOOT_CMD(
+ 		"read PHY's extended register at <devad>.<reg>\n"
+ 	"mdio wx <phydev> [<devad>.]<reg> <data> - "
+ 		"write PHY's extended register at <devad>.<reg>\n"
++	"mdio probe <busname> <addr> [<interface>] - "
++		"probe and configure the PHY at <addr>\n"
+ 	"<phydev> may be:\n"
+ 	"   <busname>  <addr>\n"
+ 	"   <addr>\n"
+--- /dev/null
++++ b/doc/usage/cmd/mdio.rst
+@@ -0,0 +1,97 @@
++.. SPDX-License-Identifier: GPL-2.0+:
++
++.. index::
++   single: mdio (command)
++
++mdio command
++============
++
++Synopsis
++--------
++
++::
++
++    mdio list
++    mdio read <phydev> [<devad>.]<reg>
++    mdio write <phydev> [<devad>.]<reg> <data>
++    mdio rx <phydev> [<devad>.]<reg>
++    mdio wx <phydev> [<devad>.]<reg> <data>
++    mdio probe <busname> <addr> [<interface>]
++
++Description
++-----------
++
++The mdio command accesses PHYs and other devices on MDIO buses.
++
++The 'mdio list' command lists the MDIO buses and the PHYs known on each of
++them.
++
++The 'mdio read' and 'mdio write' commands access a register of a device on an
++MDIO bus, as a Clause 22 register or, with <devad>, a Clause 45 register. The
++'mdio rx' and 'mdio wx' commands do the same through the extended register
++access of the PHY driver.
++
++phydev
++    the device to access: an ethernet device name, a bus name followed by an
++    address, or an address on the bus used last
++
++devad, reg
++    the MMD and the register, which may be ranges, e.g. 1-5.4-0x1f
++
++data
++    the value to write
++
++The 'mdio probe' command looks for a PHY at <addr> on the bus <busname> and
++configures it with its driver, without connecting it to an ethernet device.
++This runs the driver's configuration for a PHY that no ethernet device uses,
++such as a PHY behind a switch port, so that it can, for instance, load its
++firmware. If the bus is a driver model MDIO device, the child node whose reg
++property equals <addr> is used as the PHY's device tree node.
++On a bus that is not a driver model MDIO device the PHY has no device tree
++node, so its driver gets no properties from the device tree.
++
++If the PHY is already known on the bus, it is configured again without a bus
++reset. Otherwise the bus is reset first, as when an ethernet device connects a
++PHY, and that may reset the other PHYs on the bus too.
++
++Some PHY drivers use the ethernet device of the PHY when they configure it and
++cannot work without one. 'mdio probe' is meant for PHYs whose driver does not
++need it, such as the Airoha EN8811H.
++
++busname
++    name of the MDIO bus, as shown by 'mdio list'
++
++addr
++    the PHY address, in hexadecimal like the addresses of the other
++    subcommands: d is address 13
++
++interface
++    the PHY interface mode, as used by the phy-mode device tree property,
++    e.g. sgmii or 2500base-x. Without it, the PHY keeps the interface it has,
++    or none if it is not known yet.
++    An interface given for a PHY that an ethernet device already uses
++    replaces the one it has.
++
++Example
++-------
++
++::
++
++    => mdio probe mdio-test 5 2500base-x
++    => mdio list
++    mdio-test:
++    5 - Generic PHY
++    mdio-ch-test@0:
++    mdio-ch-test@1:
++
++Configuration
++-------------
++
++The mdio command is available if CONFIG_CMD_MDIO=y.
++
++Return value
++------------
++
++The return value $? is 0 (true) on success. 'mdio probe' sets it to 1 (false)
++if the arguments are invalid, the bus or the PHY is not found, or the PHY
++driver fails to configure the PHY.
+--- a/drivers/net/mdio_mux_sandbox.c
++++ b/drivers/net/mdio_mux_sandbox.c
+@@ -10,7 +10,7 @@
+ 
+ /* macros copied over from mdio_sandbox.c */
+ #define SANDBOX_PHY_ADDR	5
+-#define SANDBOX_PHY_REG_CNT	2
++#define SANDBOX_PHY_REG_CNT	32
+ 
+ struct mdio_mux_sandbox_priv {
+ 	int enabled;
+--- a/drivers/net/mdio_sandbox.c
++++ b/drivers/net/mdio_sandbox.c
+@@ -9,7 +9,8 @@
+ #include <miiphy.h>
+ 
+ #define SANDBOX_PHY_ADDR	5
+-#define SANDBOX_PHY_REG_CNT	2
++#define SANDBOX_PHY_REG_CNT	32
++#define SANDBOX_PHY_ID		0x01234567
+ 
+ struct mdio_sandbox_priv {
+ 	int enabled;
+@@ -30,6 +31,11 @@ static int mdio_sandbox_read(struct udev
+ 	if (reg < 0 || reg >= SANDBOX_PHY_REG_CNT)
+ 		return -ENODEV;
+ 
++	if (reg == MII_PHYSID1)
++		return SANDBOX_PHY_ID >> 16;
++	if (reg == MII_PHYSID2)
++		return SANDBOX_PHY_ID & 0xffff;
++
+ 	return priv->reg[reg];
+ }
+ 
+--- a/test/cmd/Makefile
++++ b/test/cmd/Makefile
+@@ -35,6 +35,7 @@ obj-$(CONFIG_CMD_SEAMA) += seama.o
+ ifdef CONFIG_SANDBOX
+ obj-$(CONFIG_CONSOLE_TRUETYPE) += font.o
+ obj-$(CONFIG_CMD_MBR) += mbr.o
++obj-$(CONFIG_CMD_MDIO) += mdio.o
+ obj-$(CONFIG_CMD_PINMUX) += pinmux.o
+ obj-$(CONFIG_CMD_PWM) += pwm.o
+ obj-$(CONFIG_CMD_READ) += rw.o
+--- /dev/null
++++ b/test/cmd/mdio.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <command.h>
++#include <dm.h>
++#include <miiphy.h>
++#include <dm/test.h>
++#include <test/test.h>
++#include <test/ut.h>
++
++static int dm_test_cmd_mdio_probe(struct unit_test_state *uts)
++{
++	struct phy_device *phydev;
++	struct mii_dev *bus;
++
++	ut_assertok(run_command("mdio probe mdio-test 5 2500base-x", 0));
++	ut_assert_console_end();
++
++	bus = miiphy_get_dev_by_name("mdio-test");
++	ut_assertnonnull(bus);
++	phydev = bus->phymap[5];
++	ut_assertnonnull(phydev);
++	ut_asserteq(PHY_INTERFACE_MODE_2500BASEX, phydev->interface);
++	ut_assert(ofnode_valid(phydev->node));
++	ut_asserteq_str("ethernet-phy@5", ofnode_get_name(phydev->node));
++	ut_assertnull(phydev->dev);
++
++	ut_assertok(run_command("mdio list", 0));
++	ut_assert_skip_to_line("mdio-test:");
++	ut_assert_nextline("5 - Generic PHY");
++
++	return 0;
++}
++DM_TEST(dm_test_cmd_mdio_probe, UTF_SCAN_FDT | UTF_CONSOLE);
++
++static int dm_test_cmd_mdio_probe_keep_interface(struct unit_test_state *uts)
++{
++	struct mii_dev *bus;
++
++	ut_assertok(run_command("mdio probe mdio-test 5 sgmii", 0));
++	ut_assertok(run_command("mdio probe mdio-test 5", 0));
++	ut_assert_console_end();
++
++	bus = miiphy_get_dev_by_name("mdio-test");
++	ut_assertnonnull(bus);
++	ut_assertnonnull(bus->phymap[5]);
++	ut_asserteq(PHY_INTERFACE_MODE_SGMII, bus->phymap[5]->interface);
++
++	return 0;
++}
++DM_TEST(dm_test_cmd_mdio_probe_keep_interface, UTF_SCAN_FDT | UTF_CONSOLE);
++
++/* the sandbox MDIO reset clears the registers */
++static int dm_test_cmd_mdio_probe_no_reset(struct unit_test_state *uts)
++{
++	struct phy_device *phydev;
++	struct udevice *dev;
++	struct mii_dev *bus;
++
++	ut_assertok(uclass_get_device_by_name(UCLASS_MDIO, "mdio-test", &dev));
++	ut_assertok(run_command("mdio probe mdio-test 5", 0));
++	bus = miiphy_get_dev_by_name("mdio-test");
++	ut_assertnonnull(bus);
++	phydev = bus->phymap[5];
++	ut_assertnonnull(phydev);
++
++	ut_assertok(dm_mdio_write(dev, 5, MDIO_DEVAD_NONE, 0x10, 0xabcd));
++	ut_assertok(run_command("mdio probe mdio-test 5", 0));
++	ut_assert_console_end();
++	ut_asserteq(0xabcd, dm_mdio_read(dev, 5, MDIO_DEVAD_NONE, 0x10));
++	ut_asserteq_ptr(phydev, bus->phymap[5]);
++
++	return 0;
++}
++DM_TEST(dm_test_cmd_mdio_probe_no_reset, UTF_SCAN_FDT | UTF_CONSOLE);
++
++static int dm_test_cmd_mdio_probe_errors(struct unit_test_state *uts)
++{
++	ut_asserteq(1, run_command("mdio probe mdio-test 20", 0));
++	ut_assert_nextline("mdio - MDIO utility commands");
++	console_record_reset();
++
++	ut_asserteq(1, run_command("mdio probe mdio-test 5x", 0));
++	ut_assert_nextline("mdio - MDIO utility commands");
++	console_record_reset();
++
++	ut_asserteq(1, run_command("mdio probe mdio-test 5 bogus", 0));
++	ut_assert_nextline("mdio - MDIO utility commands");
++	console_record_reset();
++
++	ut_asserteq(1, run_command("mdio probe mdio-test 6", 0));
++	ut_assert_nextline("No PHY found at mdio-test:6");
++	ut_assert_console_end();
++
++	ut_asserteq(1, run_command("mdio probe no-such-bus 5", 0));
++	ut_assert_nextline("No MDIO bus found");
++	ut_assert_console_end();
++
++	return 0;
++}
++DM_TEST(dm_test_cmd_mdio_probe_errors, UTF_SCAN_FDT | UTF_CONSOLE);
+--- a/test/dm/mdio.c
++++ b/test/dm/mdio.c
+@@ -14,7 +14,7 @@
+ 
+ /* macros copied over from mdio_sandbox.c */
+ #define SANDBOX_PHY_ADDR	5
+-#define SANDBOX_PHY_REG_CNT	2
++#define SANDBOX_PHY_REG_CNT	32
+ 
+ /* test using 1st register, 0 */
+ #define SANDBOX_PHY_REG		0
+--- a/test/dm/mdio_mux.c
++++ b/test/dm/mdio_mux.c
+@@ -13,7 +13,7 @@
+ 
+ /* macros copied over from mdio_sandbox.c */
+ #define SANDBOX_PHY_ADDR	5
+-#define SANDBOX_PHY_REG_CNT	2
++#define SANDBOX_PHY_REG_CNT	32
+ 
+ #define TEST_REG_VALUE		0xabcd
+ 
