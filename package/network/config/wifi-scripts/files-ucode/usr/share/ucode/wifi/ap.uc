@@ -811,6 +811,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 			append_raw('mld_emlsr=0');
 		if (config.mlo_emlmr === false)
 			append_raw('mld_emlmr=0');
+		if (config.mlo_emlsr_one_link)
+			append_raw('mld_emlsr_one_link=1');
 	}
 
 	if (config.default_macaddr)
