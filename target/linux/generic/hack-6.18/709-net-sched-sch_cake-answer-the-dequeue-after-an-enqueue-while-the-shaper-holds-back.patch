@@ -1,0 +1,171 @@
+From d5606c854431246d5573c56fff238fefe1915d4a Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 17:57:36 +0100
+Subject: [PATCH] net/sched: sch_cake: answer the dequeue after an enqueue while the shaper holds back
+
+__dev_xmit_skb() runs the qdisc after every enqueue. While the shaper
+holds the head back, which on a shaped bulk download is the case for
+most packets, that dequeue reads the clock, finds the head not due,
+counts an overlimit, finds the watchdog armed for the head and returns
+NULL. The enqueue just before it had read the clock and holds the qdisc
+lock throughout, so it can tell whether that dequeue will find the head
+held back.
+
+Let the enqueue record that, and let the dequeue that follows act on it
+without reading the clock: it counts the overlimit and rearms the
+watchdog as the full path does, and returns NULL. The enqueue only
+answers for the next dequeue when that dequeue is the one
+__dev_xmit_skb() runs in the same hold of the lock: the instance is the
+qdisc of its transmit queue, the qdisc is not running elsewhere, so that
+qdisc_run_begin() succeeds, and dequeue_skb() has no requeued or
+held-back skb to send first and finds the transmit queue running. The
+head must be due later than the start of the enqueue plus 5 us, meant
+to cover the rest of the enqueue and the way into the dequeue; an
+enqueue that split an aggregate, which takes longer, does not answer.
+Every dequeue clears the record whether it used it or not, and a
+dequeue without a record reads the clock as before.
+
+The record can still meet a head that is due. The rest of the enqueue,
+or an interrupt taken in it, can outlast the margin. And another CPU
+can freeze or stop the transmit queue without the qdisc lock
+(netif_tx_lock(), or a driver transmit reached past the qdisc) between
+the enqueue and dequeue_skb()'s check of the queue, which then returns
+before it dequeues; the record is then used by the next dequeue, the
+one the wake brings. That dequeue rearms the watchdog for the head as
+the full path does: qdisc_watchdog_schedule_range_ns() keeps a timer
+whose expiry lies within the slack after the head's time and starts any
+other one at that time, at once when it has passed. The head then
+leaves at most the slack later, the bound the slack itself sets.
+
+A cake_mq instance skips the rate sync in such a dequeue. The sync runs
+in the next dequeue, the one the watchdog brings, before that dequeue
+sends a packet, so every packet is sent at the rate it would have been
+sent at.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+OpenWrt only, not posted upstream.
+
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -236,6 +236,7 @@ struct cake_sched_data {
+ 	ktime_t		time_next_packet;
+ 	ktime_t		failsafe_next_packet;
+ 	u64		timer_slack;
++	bool		deq_throttled;
+ 	u64		rate_ns;
+ 	u16		rate_shft;
+ 	u16		overflow_timeout;
+@@ -2143,6 +2144,42 @@ hash:
+ 
+ static void cake_reconfigure(struct Qdisc *sch);
+ 
++/* How much later than the start of an enqueue the shaper must hold its head
++ * back for cake_enqueue_throttled() to answer for the dequeue after it.
++ */
++#define CAKE_DEQ_THROTTLED_MARGIN	(5 * NSEC_PER_USEC)
++
++/* Whether the dequeue that the transmit path runs right after this enqueue
++ * would find the shaper holding the head back, and so only rearm the
++ * watchdog. That dequeue follows in the same hold of the qdisc lock when
++ * this instance is the qdisc of its transmit queue (__dev_xmit_skb()), the
++ * qdisc is not running elsewhere, so that qdisc_run_begin() succeeds, and
++ * dequeue_skb() has no requeued or held-back skb to send first and finds
++ * the queue running. The shaper's times do not change in between, and only
++ * the clock moves on: the head must be due later than @now plus the margin.
++ * An enqueue that split an aggregate (more than one packet added) may have
++ * taken longer than the margin, and is not answered for. A head that is due
++ * all the same (a longer enqueue, or a queue frozen from another CPU so
++ * that dequeue_skb() returns before this dequeue and the next one uses the
++ * record) waits for the watchdog, at most the slack.
++ */
++static bool cake_enqueue_throttled(struct Qdisc *sch,
++				   const struct cake_sched_data *q,
++				   ktime_t now, u32 prev_qlen)
++{
++	ktime_t due = ktime_add_ns(now, CAKE_DEQ_THROTTLED_MARGIN);
++
++	return sch->q.qlen <= prev_qlen + 1 &&
++	       ktime_after(q->time_next_packet, due) &&
++	       ktime_after(q->failsafe_next_packet, due) &&
++	       rcu_access_pointer(sch->dev_queue->qdisc) == sch &&
++	       !qdisc_is_running(sch) &&
++	       skb_queue_empty(&sch->gso_skb) &&
++	       skb_queue_empty(&sch->skb_bad_txq) &&
++	       !((sch->flags & TCQ_F_ONETXQUEUE) &&
++		 netif_xmit_frozen_or_stopped(sch->dev_queue));
++}
++
+ static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
+ 			struct sk_buff **to_free)
+ {
+@@ -2151,6 +2188,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 	int len = qdisc_pkt_len(skb), ret;
+ 	struct sk_buff *ack = NULL;
+ 	ktime_t now = ktime_get();
++	u32 enq_qlen = sch->q.qlen;
+ 	bool same_flow = false, whole = false;
+ 	struct cake_tin_data *b;
+ 	struct cake_flow *flow;
+@@ -2158,6 +2196,8 @@ static s32 cake_enqueue(struct sk_buff *
+ 	s64 grown_bytes = 0;
+ 	u32 adjlen = 0;
+ 
++	q->deq_throttled = false;
++
+ 	/* choose flow to insert into */
+ 	idx = cake_classify(sch, &b, skb, q->config->flow_mode, &ret);
+ 	if (idx == 0) {
+@@ -2349,8 +2389,10 @@ static s32 cake_enqueue(struct sk_buff *
+ 	if (q->buffer_used > q->buffer_max_used)
+ 		q->buffer_max_used = q->buffer_used;
+ 
+-	if (q->buffer_used <= q->buffer_limit)
++	if (q->buffer_used <= q->buffer_limit) {
++		q->deq_throttled = cake_enqueue_throttled(sch, q, now, enq_qlen);
+ 		return NET_XMIT_SUCCESS;
++	}
+ 
+ 	prev_qlen = sch->q.qlen;
+ 	prev_backlog = sch->qstats.backlog;
+@@ -2628,14 +2670,31 @@ static struct sk_buff *cake_dequeue(stru
+ 	struct cake_sched_data *q = qdisc_priv(sch);
+ 	struct cake_tin_data *b = &q->tins[q->cur_tin];
+ 	enum skb_drop_reason reason;
+-	ktime_t now = ktime_get();
+ 	struct cake_flow *flow;
+ 	struct list_head *head;
+ 	bool first_flow = true;
+ 	struct sk_buff *skb;
+ 	u64 delay;
++	ktime_t now;
+ 	u32 len;
+ 
++	/* The enqueue just before found the shaper holding the head back for
++	 * this dequeue (cake_enqueue_throttled()): rearm the watchdog as below
++	 * without reading the clock. The rate sync this dequeue skips runs in
++	 * the next one, before that sends a packet.
++	 */
++	if (q->deq_throttled) {
++		q->deq_throttled = false;
++		if (sch->q.qlen) {
++			sch->qstats.overlimits++;
++			cake_watchdog_schedule(q,
++					       min(ktime_to_ns(q->time_next_packet),
++						   ktime_to_ns(q->failsafe_next_packet)));
++			return NULL;
++		}
++	}
++
++	now = ktime_get();
+ 	if (q->config->is_shared && q->rate_ns &&
+ 	    now - q->last_checked_active >= q->config->sync_time) {
+ 		struct net_device *dev = qdisc_dev(sch);
+@@ -2976,6 +3035,7 @@ static void cake_reset(struct Qdisc *sch
+ 	if (!q->tins)
+ 		return;
+ 
++	q->deq_throttled = false;
+ 	for (c = 0; c < CAKE_MAX_TINS; c++)
+ 		cake_clear_tin(sch, c);
+ }

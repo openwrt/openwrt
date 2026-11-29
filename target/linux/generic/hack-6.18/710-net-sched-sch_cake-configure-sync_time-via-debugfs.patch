@@ -36,16 +36,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  /* struct cobalt_params - contains codel and blue parameters
   * @interval:	codel initial drop rate
-@@ -2596,7 +2599,7 @@ static struct sk_buff *cake_dequeue(stru
- 	u32 len;
+@@ -2696,7 +2699,7 @@ static struct sk_buff *cake_dequeue(stru
  
+ 	now = ktime_get();
  	if (q->config->is_shared && q->rate_ns &&
 -	    now - q->last_checked_active >= q->config->sync_time) {
 +	    now - q->last_checked_active >= g_sync_time_ns) {
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
-@@ -4011,8 +4014,12 @@ static int __init cake_module_init(void)
+@@ -4115,8 +4118,12 @@ static int __init cake_module_init(void)
  		return ret;
  
  	ret = register_qdisc(&cake_mq_qdisc_ops);
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return ret;
  }
-@@ -4021,6 +4028,7 @@ static void __exit cake_module_exit(void
+@@ -4125,6 +4132,7 @@ static void __exit cake_module_exit(void
  {
  	unregister_qdisc(&cake_qdisc_ops);
  	unregister_qdisc(&cake_mq_qdisc_ops);
