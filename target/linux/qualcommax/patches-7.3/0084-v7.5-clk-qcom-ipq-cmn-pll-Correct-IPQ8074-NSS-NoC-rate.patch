@@ -1,3 +1,4 @@
+From 26ac51d85cd581b9897e1f1367423cfb3d80db01 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
 Date: Mon, 26 Oct 2026 13:08:12 +0100
 Subject: [PATCH] clk: qcom: ipq-cmn-pll: Correct IPQ8074 NSS NoC rate
@@ -15,17 +16,16 @@ Fixes: 4e36f8ab45c4 ("clk: qcom: ipq-cmn-pll: Add IPQ8074 SoC support")
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
 Reviewed-by: Abel Vesa <abel.vesa@oss.qualcomm.com>
-Link: https://lore.kernel.org/r/20261026120920.1667982-1-robimarko@gmail.com
+Tested-by: Julius Bairaktaris <julius@bairaktaris.de> # Xiaomi AX3600 (IPQ8074)
+Link: https://patch.msgid.link/20261026120920.1667982-1-robimarko@gmail.com
+Signed-off-by: Bjorn Andersson <andersson@kernel.org>
 ---
-Changes in v2:
-- New patch to correct the IPQ8074 NSS NoC bias clock rate.
-
  drivers/clk/qcom/ipq-cmn-pll.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 --- a/drivers/clk/qcom/ipq-cmn-pll.c
 +++ b/drivers/clk/qcom/ipq-cmn-pll.c
-@@ -237,7 +237,7 @@ static const struct cmn_pll_fixed_output
+@@ -132,7 +132,7 @@ static const struct cmn_pll_fixed_output
  
  static const struct cmn_pll_fixed_output_clk ipq8074_output_clks[] = {
  	CLK_PLL_OUTPUT(IPQ8074_BIAS_PLL_CC_CLK, "bias_pll_cc_clk", 300000000UL),
