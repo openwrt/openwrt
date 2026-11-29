@@ -1,0 +1,328 @@
+From 6c6fbe5cf34b2680afaaec3d63736cdd36ffccdc Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:19:40 +0100
+Subject: [PATCH ath-next v6 03/15] wifi: ath11k: drop decapped frames with a
+ source other than the station
+
+With Ethernet decap (frame_mode=2) ath11k does not compare the source
+address of a received MSDU with the station that sent it. The firmware
+passes the fourth address of a 4-address frame through as that source, also
+for a station the AP has not set up for 4-address use. Such a station can
+send under any address, and a bridge on the AP learns that address on the
+Wi-Fi port. mac80211 makes this check only for the A-MSDU subframes it
+splits itself.
+
+On an AP vdev, drop a frame whose source is not the address of the station,
+unless the station uses four addresses. mac80211 does not repeat
+sta_set_4addr() when it adds the stations again after a firmware recovery,
+keep use_4addr_set over that.
+
+hostapd sets up a WDS station when mac80211 reports a 4-address frame of
+it. Hand a 4-address frame with a foreign source to mac80211 with its
+802.11 header: on an AP interface mac80211 reports and drops it. It does
+not report a frame whose header announces an A-MSDU. The hardware has split
+the A-MSDU, so clear that bit.
+
+A frame can be shorter than an Ethernet header, check that where the length
+of a native Wi-Fi frame is checked.
+
+Compare the address after base_lock is dropped, because it is the first
+read of the payload and TX completions take the same lock. The RX and TX
+paths do not hold the lock use_4addr_set is written under, use READ_ONCE()
+and WRITE_ONCE() for it.
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.h  |   2 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 112 ++++++++++++++++++++----
+ drivers/net/wireless/ath/ath11k/dp_tx.c |   2 +-
+ drivers/net/wireless/ath/ath11k/mac.c   |   6 +-
+ 4 files changed, 101 insertions(+), 21 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -134,6 +134,8 @@ struct ath11k_skb_rxcb {
+ 	bool is_continuation;
+ 	bool is_mcbc;
+ 	bool is_eapol;
++	/* converted back to an 802.11 frame */
++	bool eth_native;
+ 	struct hal_rx_desc *rx_desc;
+ 	u8 err_rel_src;
+ 	u8 err_code;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2208,6 +2208,10 @@ static void ath11k_dp_rx_h_undecap_eth(s
+ 	hdr = (struct ieee80211_hdr *)msdu->data;
+ 	ether_addr_copy(ieee80211_get_DA(hdr), da);
+ 	ether_addr_copy(ieee80211_get_SA(hdr), sa);
++
++	/* The hardware has split the A-MSDU */
++	if (ieee80211_is_data_qos(hdr->frame_control))
++		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
+ }
+ 
+ static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
+@@ -2246,7 +2250,8 @@ static void ath11k_dp_rx_h_undecap(struc
+ 		/* PN for mcast packets will be validated in mac80211;
+ 		 * remove eth header and add 802.11 header.
+ 		 */
+-		if (ATH11K_SKB_RXCB(msdu)->is_mcbc && decrypted)
++		if ((ATH11K_SKB_RXCB(msdu)->is_mcbc && decrypted) ||
++		    ATH11K_SKB_RXCB(msdu)->eth_native)
+ 			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
+ 						   enctype, status);
+ 		break;
+@@ -2278,24 +2283,73 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
+ 	return peer;
+ }
+ 
+-static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+-				struct sk_buff *msdu,
+-				struct hal_rx_desc *rx_desc,
+-				struct ieee80211_rx_status *rx_status)
++/*
++ * The hardware takes the source of an Ethernet-decapped frame from address 4
++ * of a four-address frame, which a station can send although the access point
++ * did not set it up for four addresses.
++ */
++static bool ath11k_dp_rx_h_peer_is_3addr_sta(struct ath11k_base *ab,
++					     struct ath11k_peer *peer)
++{
++	struct ath11k_sta *arsta;
++
++	lockdep_assert_held(&ab->base_lock);
++
++	if (!peer->sta)
++		return false;
++
++	arsta = ath11k_sta_to_arsta(peer->sta);
++
++	return arsta->arvif->vdev_type == WMI_VDEV_TYPE_AP &&
++	       !READ_ONCE(arsta->use_4addr_set);
++}
++
++static bool ath11k_dp_rx_h_eth_sa_valid(struct sk_buff *msdu, const u8 *addr)
++{
++	struct ethhdr *eth = (struct ethhdr *)msdu->data;
++
++	return ether_addr_equal(eth->h_source, addr);
++}
++
++/*
++ * Only the descriptor of the first MSDU of an MPDU holds the 802.11 header. In
++ * the others the sender decides what is in its place.
++ */
++static bool ath11k_dp_rx_h_has_a4(struct ath11k_base *ab, struct sk_buff *msdu,
++				  struct hal_rx_desc *rx_desc)
++{
++	struct ieee80211_hdr *hdr;
++
++	if (!ATH11K_SKB_RXCB(msdu)->is_first_msdu)
++		return false;
++
++	hdr = (struct ieee80211_hdr *)ath11k_dp_rx_h_80211_hdr(ab, rx_desc);
++
++	return ieee80211_has_a4(hdr->frame_control);
++}
++
++static int ath11k_dp_rx_h_mpdu(struct ath11k *ar,
++			       struct sk_buff *msdu,
++			       struct hal_rx_desc *rx_desc,
++			       struct ieee80211_rx_status *rx_status)
+ {
+ 	bool  fill_crypto_hdr;
+ 	enum hal_encrypt_type enctype;
++	bool check_sa = false;
+ 	bool is_decrypted = false;
+ 	struct ath11k_skb_rxcb *rxcb;
+ 	struct ieee80211_hdr *hdr;
+ 	struct ath11k_peer *peer;
+ 	struct rx_attention *rx_attention;
++	u8 peer_addr[ETH_ALEN] __aligned(2);
+ 	u32 err_bitmap;
++	u8 decap;
+ 
+ 	/* PN for multicast packets will be checked in mac80211 */
+ 	rxcb = ATH11K_SKB_RXCB(msdu);
+ 	fill_crypto_hdr = ath11k_dp_rx_h_attn_is_mcbc(ar->ab, rx_desc);
+ 	rxcb->is_mcbc = fill_crypto_hdr;
++	decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc);
+ 
+ 	if (rxcb->is_mcbc) {
+ 		rxcb->peer_id = ath11k_dp_rx_h_mpdu_start_peer_id(ar->ab, rx_desc);
+@@ -2309,11 +2363,24 @@ static void ath11k_dp_rx_h_mpdu(struct a
+ 			enctype = peer->sec_type_grp;
+ 		else
+ 			enctype = peer->sec_type;
++		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
++		    ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer)) {
++			ether_addr_copy(peer_addr, peer->addr);
++			check_sa = true;
++		}
+ 	} else {
+ 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
+ 	}
+ 	spin_unlock_bh(&ar->ab->base_lock);
+ 
++	/* The payload is not in the cache yet: read it without base_lock */
++	if (check_sa && !ath11k_dp_rx_h_eth_sa_valid(msdu, peer_addr)) {
++		if (!ath11k_dp_rx_h_has_a4(ar->ab, msdu, rx_desc))
++			return -EINVAL;
++		/* mac80211 reports it to hostapd before it drops it */
++		rxcb->eth_native = true;
++	}
++
+ 	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
+ 	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
+ 	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
+@@ -2347,13 +2414,14 @@ static void ath11k_dp_rx_h_mpdu(struct a
+ 			       enctype, rx_status, is_decrypted);
+ 
+ 	if (!is_decrypted || fill_crypto_hdr)
+-		return;
++		return 0;
+ 
+-	if (ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc) !=
+-	    DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
++	if (decap != DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
+ 		hdr = (void *)msdu->data;
+ 		hdr->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+ 	}
++
++	return 0;
+ }
+ 
+ static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
+@@ -2490,6 +2558,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	u8 decap = DP_RX_DECAP_TYPE_RAW;
+ 	bool is_mcbc = rxcb->is_mcbc;
+ 	bool is_eapol = rxcb->is_eapol;
++	bool eth_native = rxcb->eth_native;
+ 
+ 	if (status->encoding == RX_ENC_HE &&
+ 	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
+@@ -2546,21 +2615,24 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	 * eapol packets are sent in slow path.
+ 	 */
+ 	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && !is_eapol &&
+-	    !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
++	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
+ 		rx_status->flag |= RX_FLAG_8023;
+ 
+ 	ieee80211_rx_napi(ar->hw, pubsta, msdu, napi);
+ }
+ 
+-static bool ath11k_dp_rx_check_nwifi_hdr_len_valid(struct ath11k_base *ab,
+-						   struct hal_rx_desc *rx_desc,
+-						   struct sk_buff *msdu)
++static bool ath11k_dp_rx_check_hdr_len_valid(struct ath11k_base *ab,
++					     struct hal_rx_desc *rx_desc,
++					     struct sk_buff *msdu)
+ {
+ 	struct ieee80211_hdr *hdr;
+ 	u8 decap_type;
+ 	u32 hdr_len;
+ 
+ 	decap_type = ath11k_dp_rx_h_msdu_start_decap_type(ab, rx_desc);
++	if (decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX)
++		return msdu->len >= ETH_HLEN;
++
+ 	if (decap_type != DP_RX_DECAP_TYPE_NATIVE_WIFI)
+ 		return true;
+ 
+@@ -2645,13 +2717,15 @@ static int ath11k_dp_rx_process_msdu(str
+ 		}
+ 	}
+ 
+-	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, rx_desc, msdu))) {
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, rx_desc, msdu))) {
+ 		ret = -EINVAL;
+ 		goto free_out;
+ 	}
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
+-	ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
++	ret = ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
++	if (ret)
++		goto free_out;
+ 
+ 	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
+ 
+@@ -3343,8 +3417,7 @@ mic_fail:
+ 		    RX_FLAG_IV_STRIPPED | RX_FLAG_DECRYPTED;
+ 	skb_pull(msdu, hal_rx_desc_sz);
+ 
+-	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ar->ab, rx_desc,
+-							     msdu))) {
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, rx_desc, msdu))) {
+ 		dev_kfree_skb_any(msdu);
+ 		return -EINVAL;
+ 	}
+@@ -4042,12 +4115,13 @@ static int ath11k_dp_rx_h_null_q_desc(st
+ 		skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
+ 	}
+ 
+-	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ar->ab, desc, msdu)))
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, desc, msdu)))
+ 		return -EINVAL;
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, desc, status);
+ 
+-	ath11k_dp_rx_h_mpdu(ar, msdu, desc, status);
++	if (ath11k_dp_rx_h_mpdu(ar, msdu, desc, status))
++		return -EINVAL;
+ 
+ 	rxcb->tid = ath11k_dp_rx_h_mpdu_start_tid(ar->ab, desc);
+ 
+@@ -4119,7 +4193,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ 	skb_put(msdu, hal_rx_desc_sz + l3pad_bytes + msdu_len);
+ 	skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
+ 
+-	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, desc, msdu)))
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, desc, msdu)))
+ 		return true;
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, desc, status);
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -144,7 +144,7 @@ tcl_ring_sel:
+ 
+ 	if (ieee80211_has_a4(hdr->frame_control) &&
+ 	    is_multicast_ether_addr(hdr->addr3) && arsta &&
+-	    arsta->use_4addr_set) {
++	    READ_ONCE(arsta->use_4addr_set)) {
+ 		ti.meta_data_flags = arsta->tcl_metadata;
+ 		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
+ 	} else {
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5377,7 +5377,7 @@ static void ath11k_mac_op_sta_set_4addr(
+ 
+ 	if (enabled && !arsta->use_4addr_set) {
+ 		ieee80211_queue_work(ar->hw, &arsta->set_4addr_wk);
+-		arsta->use_4addr_set = true;
++		WRITE_ONCE(arsta->use_4addr_set, true);
+ 	}
+ }
+ 
+@@ -10110,6 +10110,7 @@ static int ath11k_mac_op_sta_state(struc
+ 	enum ieee80211_ap_reg_power power_type;
+ 	struct cur_regulatory_info *reg_info;
+ 	struct ath11k_peer *peer;
++	bool use_4addr;
+ 	int ret = 0;
+ 
+ 	/* cancel must be done outside the mutex to avoid deadlock */
+@@ -10123,7 +10124,10 @@ static int ath11k_mac_op_sta_state(struc
+ 
+ 	if (old_state == IEEE80211_STA_NOTEXIST &&
+ 	    new_state == IEEE80211_STA_NONE) {
++		/* Not repeated when mac80211 adds the station after a recovery */
++		use_4addr = arsta->use_4addr_set;
+ 		memset(arsta, 0, sizeof(*arsta));
++		arsta->use_4addr_set = use_4addr;
+ 		arsta->arvif = arvif;
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
