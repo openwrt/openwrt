@@ -1,0 +1,126 @@
+From 76e8d26966dc99480598cba30f21d29d754113ba Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 30 Nov 2026 00:11:56 +0100
+Subject: [PATCH] wifi: ath11k: free the IRQs requested before a failure in PCI
+ IRQ setup
+
+When ath11k_pcic_ext_irq_config() cannot get or request the IRQ of a
+DP group, it frees the dummy netdevs of the groups set up so far but
+not the IRQs it requested for them, and the NAPI it added stays
+registered until free_netdev(). ath11k_pcic_config_irq() returns the
+error without freeing the CE IRQs, and it returns a failure of the CE
+loop the same way. Both callers, ath11k_pci_probe() and
+ath11k_ahb_probe() for a hybrid bus device, then skip
+ath11k_pcic_free_irq() on their error path, so the handlers stay
+attached to the interrupt lines after the probe has failed.
+
+Unwind what was set up, as commit 8ab38bbac022 ("wifi: ath11k: fix
+resource leak on error in ext IRQ setup") did for the AHB IRQ setup:
+free the IRQs and the NAPI of the failing group and of the groups
+before it, with the IRQ count of the failing group cut to the IRQs it
+requested, and the CE IRQs requested before a CE or DP failure.
+
+Fixes: 7f4beda2ba03 ("ath11k: pci: add HAL, CE and core initialisation")
+Fixes: d4ecb90b3857 ("ath11k: enable DP interrupt setup for QCA6390")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/pcic.c | 36 +++++++++++++++++++++-----
+ 1 file changed, 30 insertions(+), 6 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -341,17 +341,33 @@ static void ath11k_pcic_free_ext_irq(str
+ 	}
+ }
+ 
+-void ath11k_pcic_free_irq(struct ath11k_base *ab)
++static void ath11k_pcic_free_ext_irq_grp(struct ath11k_base *ab,
++					 struct ath11k_ext_irq_grp *irq_grp)
++{
++	int j;
++
++	for (j = 0; j < irq_grp->num_irq; j++)
++		free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
++
++	netif_napi_del(&irq_grp->napi);
++	free_netdev(irq_grp->napi_ndev);
++}
++
++static void ath11k_pcic_free_ce_irqs(struct ath11k_base *ab, int max_idx)
+ {
+ 	int i, irq_idx;
+ 
+-	for (i = 0; i < ab->hw_params.ce_count; i++) {
++	for (i = 0; i < max_idx; i++) {
+ 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
+ 			continue;
+ 		irq_idx = ATH11K_PCI_IRQ_CE0_OFFSET + i;
+ 		free_irq(ab->irq_num[irq_idx], &ab->ce.ce_pipe[i]);
+ 	}
++}
+ 
++void ath11k_pcic_free_irq(struct ath11k_base *ab)
++{
++	ath11k_pcic_free_ce_irqs(ab, ab->hw_params.ce_count);
+ 	ath11k_pcic_free_ext_irq(ab);
+ }
+ EXPORT_SYMBOL(ath11k_pcic_free_irq);
+@@ -645,9 +661,11 @@ static int ath11k_pcic_ext_irq_config(st
+ 			if (ret) {
+ 				ath11k_err(ab, "failed request irq %d: %d\n",
+ 					   vector, ret);
++				/* only the IRQs before this one are requested */
++				irq_grp->num_irq = j;
+ 				for (n = 0; n <= i; n++) {
+ 					irq_grp = &ab->ext_irq_grp[n];
+-					free_netdev(irq_grp->napi_ndev);
++					ath11k_pcic_free_ext_irq_grp(ab, irq_grp);
+ 				}
+ 				return ret;
+ 			}
+@@ -658,11 +676,12 @@ static int ath11k_pcic_ext_irq_config(st
+ 	return 0;
+ fail_irq:
+ 	/* i ->napi_ndev was properly allocated. Free it also */
++	irq_grp->num_irq = j;
+ 	i += 1;
+ fail_allocate:
+ 	for (n = 0; n < i; n++) {
+ 		irq_grp = &ab->ext_irq_grp[n];
+-		free_netdev(irq_grp->napi_ndev);
++		ath11k_pcic_free_ext_irq_grp(ab, irq_grp);
+ 	}
+ 	return ret;
+ }
+@@ -693,8 +712,10 @@ int ath11k_pcic_config_irq(struct ath11k
+ 
+ 		msi_data = (msi_data_idx % msi_data_count) + msi_irq_start;
+ 		irq = ath11k_pcic_get_msi_irq(ab, msi_data);
+-		if (irq < 0)
++		if (irq < 0) {
++			ath11k_pcic_free_ce_irqs(ab, i);
+ 			return irq;
++		}
+ 
+ 		ce_pipe = &ab->ce.ce_pipe[i];
+ 
+@@ -707,6 +728,7 @@ int ath11k_pcic_config_irq(struct ath11k
+ 		if (ret) {
+ 			ath11k_err(ab, "failed to request irq %d: %d\n",
+ 				   irq_idx, ret);
++			ath11k_pcic_free_ce_irqs(ab, i);
+ 			return ret;
+ 		}
+ 
+@@ -717,8 +739,10 @@ int ath11k_pcic_config_irq(struct ath11k
+ 	}
+ 
+ 	ret = ath11k_pcic_ext_irq_config(ab);
+-	if (ret)
++	if (ret) {
++		ath11k_pcic_free_ce_irqs(ab, ab->hw_params.ce_count);
+ 		return ret;
++	}
+ 
+ 	return 0;
+ }
