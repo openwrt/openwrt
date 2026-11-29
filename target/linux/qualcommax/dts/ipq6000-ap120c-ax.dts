@@ -69,22 +69,22 @@
 };
 
 &tlmm {
-	btcoex_pins: btcoex_pinmux {
-		mux_0 {
+	btcoex_pins: btcoex-state {
+		mux-0-pins {
 			pins = "gpio51";
 			function = "pta1_1";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
 
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio52";
 			function = "pta1_2";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
 
-		mux_2 {
+		mux-2-pins {
 			pins = "gpio53";
 			function = "pta1_0";
 			drive-strength = <6>;
@@ -92,43 +92,43 @@
 		};
 	};
 
-	btrstint_pins: btrstint_pinmux {
+	btrstint_pins: btrstint-state {
 		pins = "gpio78", "gpio79";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	button_pins: button_pinmux {
+	button_pins: button-state {
 		pins = "gpio9";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	hsuart_pins: hsuart_pinmux {
+	hsuart_pins: hsuart-state {
 		pins = "gpio71", "gpio72", "gpio69", "gpio70";
 		function = "blsp1_uart";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	led_pins: led_pinmux {
+	led_pins: led-state {
 		pins = "gpio35", "gpio37", "gpio55";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
 	};
 
-	mdio_pins: mdio_pinmux {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -136,7 +136,7 @@
 		};
 	};
 
-	spi_pins: spi_pinmux {
+	spi_pins: spi-state {
 		pins = "gpio38", "gpio39", "gpio40", "gpio41";
 		function = "blsp0_spi";
 		drive-strength = <8>;
