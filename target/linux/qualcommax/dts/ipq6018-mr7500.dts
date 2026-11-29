@@ -63,8 +63,7 @@
 		led-0 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_USB;
-			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
-			pwms = <&pwm 1 650000>;
+			pwms = <&pwm 1 650000 0>;
 			max-brightness = <255>;
 			trigger-sources = <&usb3_port1>, <&usb3_port2>;
 			linux,default-trigger = "usbport";
@@ -73,7 +72,7 @@
 		led_system_red: led-1 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_INDICATOR;
-			pwms = <&pwm 2 1250000>;
+			pwms = <&pwm 2 1250000 0>;
 			max-brightness = <255>;
 			panic-indicator;
 		};
@@ -81,14 +80,14 @@
 		led_system_green: led-2 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_INDICATOR;
-			pwms = <&pwm 3 1250000>;
+			pwms = <&pwm 3 1250000 0>;
 			max-brightness = <255>;
 		};
 
 		led_system_blue: led-3 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
-			pwms = <&pwm 0 1250000>;
+			pwms = <&pwm 0 1250000 0>;
 			max-brightness = <255>;
 		};
 	};
@@ -206,7 +205,6 @@
 &pwm {
 	pinctrl-0 = <&pwm_pins>;
 	pinctrl-names = "default";
-	#pwm-cells = <2>;
 	status = "okay";
 };
 
