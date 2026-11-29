@@ -646,6 +646,7 @@ const ubus_obj = {
 			ifname: "",
 			macaddr: "",
 			static: false,
+			exact: false,
 			share: "",
 			any_radio: false,
 			num_global: 0,

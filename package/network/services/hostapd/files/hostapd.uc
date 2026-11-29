@@ -1,7 +1,7 @@
 let libubus = require("ubus");
 import * as uloop from "uloop";
 import { open, readfile, access } from "fs";
-import { wdev_remove, is_equal, vlist_new, phy_is_fullmac, phy_open, wdev_set_radio_mask, wdev_set_up, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, mld_prev_match } from "common";
+import { wdev_remove, is_equal, vlist_new, phy_is_fullmac, phy_open, wdev_set_radio_mask, wdev_set_up, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, macaddr_mbssid, mld_prev_match } from "common";
 
 let ubus = libubus.connect(null, 60);
 
@@ -204,32 +204,60 @@ function bss_macaddr_name(group, bss)
 }
 
 // A link carries the MLD address where the configuration names it as its
-// BSSID. A generated MLD address comes from radio 0 (mld_add_bss()).
-function bss_mld_share(phydev, bss)
+// BSSID. A generated MLD address comes from radio 0 (mld_add_bss()), outside
+// the address plan of a multiple BSSID set.
+function bss_mld_share(phydev, config, bss)
 {
 	if (!bss.mld_ap)
 		return null;
 	if (bss.bssid && bss.bssid == bss.mld_bssid)
 		return bss.ifname;
-	if (!phydev.radio && bss.default_macaddr &&
+	if (!phydev.radio && !config.mbssid && bss.default_macaddr &&
 	    hostapd.data.mld[bss.ifname]?.default_macaddr)
 		return bss.ifname;
 
 	return null;
 }
 
-function bss_macaddr_args(phydev, config, bss)
+// netifd's address table gives each set one block of 16 addresses
+const MBSSID_MAX_BSS = 16;
+
+// n of the Max BSSID Indicator, as hostapd_max_bssid_indicator() counts it
+function iface_mbssid_bits(config)
 {
+	let bits = 0;
+
+	for (let num = length(config.bss) - 1; num > 0; num >>= 1)
+		bits++;
+
+	return max(bits, 1);
+}
+
+function bss_mbssid_macaddr(config, idx)
+{
+	if (!config.mbssid || !idx || !config.bss[0].bssid)
+		return null;
+
+	return macaddr_mbssid(lc(config.bss[0].bssid), idx, iface_mbssid_bits(config));
+}
+
+function bss_macaddr_args(phydev, config, idx)
+{
+	let bss = config.bss[idx];
 	let data = {
 		group: phydev.name,
 		ifname: bss.ifname,
-		share: bss_mld_share(phydev, bss),
+		share: bss_mld_share(phydev, config, bss),
 		num_global: config.num_global_macaddr,
 		macaddr_base: config.macaddr_base,
 		mbssid: config.mbssid,
 	};
+	let derived = bss_mbssid_macaddr(config, idx);
 
-	if (!bss.default_macaddr) {
+	if (derived) {
+		data.macaddr = derived;
+		data.exact = true;
+	} else if (!bss.default_macaddr) {
 		data.macaddr = bss.bssid;
 		data.static = true;
 	} else if (data.share) {
@@ -239,23 +267,26 @@ function bss_macaddr_args(phydev, config, bss)
 	return data;
 }
 
-function bss_macaddr_get(phydev, config, bss, prev)
+function bss_macaddr_get(phydev, config, idx, prev)
 {
-	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss),
-				     bss_macaddr_args(phydev, config, bss));
+	let bss = config.bss[idx];
+	let args = bss_macaddr_args(phydev, config, idx);
+	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss), args);
 	if (ret.macaddr)
 		return ret.macaddr;
 
-	let addr = ret.transport ? (bss.default_macaddr ? prev : bss.bssid) : null;
-	hostapd.printf(`No MAC address from netifd for ${bss.ifname} on phy ${phydev.name}: ${ret.error}${addr ? ", using " + addr : ""}`);
+	let addr;
+	if (ret.transport)
+		addr = args.exact ? args.macaddr : (bss.default_macaddr ? prev : bss.bssid);
+	hostapd.printf(`No MAC address from netifd for ${bss.ifname} on phy ${phydev.name}: ${ret.error}${ret.holder ? ", held by " + ret.holder : ""}${addr ? ", using " + addr : ""}`);
 
 	return addr;
 }
 
-function bss_macaddr_entry(phydev, bss, from)
+function bss_macaddr_entry(phydev, config, bss, from)
 {
 	return phydev.macaddr_sync_entry(bss.bssid, {
-		share: bss_mld_share(phydev, bss),
+		share: bss_mld_share(phydev, config, bss),
 		static: !bss.default_macaddr,
 		from,
 	});
@@ -283,7 +314,7 @@ function iface_macaddr_sync(phydev, config)
 	let list = {};
 
 	for (let bss in config.bss)
-		list[bss_macaddr_name(phydev.name, bss)] = bss_macaddr_entry(phydev, bss);
+		list[bss_macaddr_name(phydev.name, bss)] = bss_macaddr_entry(phydev, config, bss);
 
 	macaddr_sync_defer(ubus, "hostapd", phydev.name, list,
 			   iface_macaddr_options(config));
@@ -535,8 +566,9 @@ function iface_restart(phydev, config, old_config)
 	}
 
 	iface_macaddr_prune(phydev.name, config);
-	for (let bss in config.bss) {
-		let addr = bss_macaddr_get(phydev, config, bss, prev_bssid[bss.ifname]);
+	for (let i = 0; i < length(config.bss); i++) {
+		let bss = config.bss[i];
+		let addr = bss_macaddr_get(phydev, config, i, prev_bssid[bss.ifname]);
 		if (addr) {
 			bss.bssid = addr;
 			continue;
@@ -1091,6 +1123,17 @@ function iface_channel_switch(name, config)
 	return true;
 }
 
+// hostapd cannot change the address of a running BSS
+function iface_mbssid_moved(config, bss_list_cfg)
+{
+	for (let i = 1; i < length(config.bss); i++)
+		if (bss_list_cfg[i] &&
+		    lc(config.bss[i].bssid ?? "") != bss_mbssid_macaddr(config, i))
+			return true;
+
+	return false;
+}
+
 function bss_list_prev_macaddr(bss_list, old_bss_list)
 {
 	let old = {};
@@ -1133,7 +1176,7 @@ function iface_macaddr_move(phydev, config, old_config, bss_list_cfg)
 				continue;
 			}
 
-			list[name] = bss_macaddr_entry(phydev, bss,
+			list[name] = bss_macaddr_entry(phydev, config, bss,
 				prev ? bss_macaddr_name(phydev.name, prev) : null);
 		}
 	}
@@ -1367,6 +1410,11 @@ function iface_reload_config(name, phydev, config, old_config)
 		return false;
 	}
 
+	if (config.mbssid && iface_mbssid_moved(config, bss_list_cfg)) {
+		hostapd.printf("BSSID Index of a BSS changed with MBSSID enabled");
+		return false;
+	}
+
 	// A BSS cannot change between plain and MLD link in place, because
 	// hostapd_bss_setup_multi_link() only runs when a BSS is allocated. A
 	// rename to an MLD name fails as well, since bss_check_mld() already
@@ -1384,7 +1432,7 @@ function iface_reload_config(name, phydev, config, old_config)
 	if (length(bss_list) == 0 && !first_bss_converts) {
 		// can't change the bssid of the first bss
 		let mld_addr = config.bss[0].default_macaddr &&
-			bss_mld_share(phydev, config.bss[0]) &&
+			bss_mld_share(phydev, config, config.bss[0]) &&
 			config.bss[0].mld_bssid;
 		if (mld_addr && old_config.bss[0].bssid != mld_addr) {
 			hostapd.printf(`MLD address of first interface changed: ${lc(old_config.bss[0].bssid)} -> ${lc(mld_addr)}`);
@@ -1472,7 +1520,7 @@ function iface_reload_config(name, phydev, config, old_config)
 		if (bsscfg.bssid)
 			continue;
 
-		let addr = bss_macaddr_get(phydev, config, bsscfg);
+		let addr = bss_macaddr_get(phydev, config, i);
 		if (!addr) {
 			hostapd.printf(`Failed to get a MAC address for phy ${name}`);
 			return false;
@@ -1995,6 +2043,25 @@ function iface_load_config(phy, radio, filename)
 	for (let bss in config.bss)
 		if (!bss.bssid)
 			bss.default_macaddr = true;
+
+	if (config.mbssid && length(config.bss) > MBSSID_MAX_BSS) {
+		let name = radio != null ? `${phy}.${radio}` : phy;
+
+		for (let bss in slice(config.bss, MBSSID_MAX_BSS))
+			hostapd.printf(`No MAC address for ${bss.ifname} on phy ${name}: exhausted, no BSSID Index above ${MBSSID_MAX_BSS - 1}`);
+		config.bss = slice(config.bss, 0, MBSSID_MAX_BSS);
+	}
+
+	// A station finds a nontransmitted BSSID only by its BSSID Index.
+	for (let i = 1; config.mbssid && i < length(config.bss); i++) {
+		let bss = config.bss[i];
+		if (bss.default_macaddr)
+			continue;
+
+		hostapd.printf(`BSSID ${bss.bssid} of ${bss.ifname} ignored with MBSSID enabled`);
+		delete bss.bssid;
+		bss.default_macaddr = true;
+	}
 
 	return config;
 }
