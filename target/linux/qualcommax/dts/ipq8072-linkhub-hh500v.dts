@@ -146,15 +146,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -162,7 +162,7 @@
 		};
 	};
 
-	button_pins: button-pins {
+	button_pins: button-state {
 		bias-pull-up;
 		drive-strength = <8>;
 		function = "gpio";
@@ -173,27 +173,27 @@
 		pins = "gpio48", "gpio49";
 	};
 
-	modem_pins: modem-pins {
-		modem_power_on {
+	modem_pins: modem-state {
+		modem-power-on-pins {
 			bias-pull-up;
 			drive-strength = <8>;
 			output-high;
 			pins = "gpio30";
 		};
 
-		modem_reset {
+		modem-reset-pins {
 			drive-strength = <8>;
 			output-high;
 			pins = "gpio29";
 		};
 
-		modem_edl {
+		modem-edl-pins {
 			output-high;
 			pins = "gpio46";
 		};
 	};
 
-	pcie0_default_state: pcie0_wake_gpio {
+	pcie0_default_state: pcie0-wake-state {
 			bias-pull-up;
 			drive-strength = <8>;
 			function = "pcie0_wake";
