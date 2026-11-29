@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2564,6 +2564,45 @@ static void ath11k_update_11d(struct wor
+@@ -2566,6 +2566,45 @@ static void ath11k_update_11d(struct wor
  	}
  }
  
@@ -98,7 +98,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
  {
  	struct ath11k *ar;
-@@ -2715,7 +2754,18 @@ static int ath11k_core_post_reconfigure_
+@@ -2717,7 +2756,18 @@ static int ath11k_core_post_reconfigure_
  			restarting++;
  			break;
  		case ATH11K_STATE_RESTARTED:
@@ -118,7 +118,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			fallthrough;
  		case ATH11K_STATE_WEDGED:
  			ath11k_warn(ab,
-@@ -2729,7 +2779,8 @@ static int ath11k_core_post_reconfigure_
+@@ -2731,7 +2781,8 @@ static int ath11k_core_post_reconfigure_
  
  		mutex_unlock(&ar->conf_mutex);
  	}
@@ -128,7 +128,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return restarting;
  }
-@@ -3026,6 +3077,8 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -3028,6 +3079,8 @@ struct ath11k_base *ath11k_core_alloc(st
  		return NULL;
  
  	init_completion(&ab->driver_recovery);

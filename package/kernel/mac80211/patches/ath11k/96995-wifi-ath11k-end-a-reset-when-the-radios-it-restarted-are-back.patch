@@ -36,7 +36,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2684,11 +2684,12 @@ void ath11k_core_firmware_going_down(str
+@@ -2686,11 +2686,12 @@ void ath11k_core_firmware_going_down(str
  }
  EXPORT_SYMBOL(ath11k_core_firmware_going_down);
  
@@ -51,7 +51,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	for (i = 0; i < ab->num_radios; i++) {
  		pdev = &ab->pdevs[i];
-@@ -2703,6 +2704,7 @@ static void ath11k_core_post_reconfigure
+@@ -2705,6 +2706,7 @@ static void ath11k_core_post_reconfigure
  			ar->state = ATH11K_STATE_RESTARTING;
  			ath11k_core_halt(ar);
  			ieee80211_restart_hw(ar->hw);
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			break;
  		case ATH11K_STATE_OFF:
  			ath11k_warn(ab,
-@@ -2710,6 +2712,7 @@ static void ath11k_core_post_reconfigure
+@@ -2712,6 +2714,7 @@ static void ath11k_core_post_reconfigure
  				    i);
  			break;
  		case ATH11K_STATE_RESTARTING:
@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			break;
  		case ATH11K_STATE_RESTARTED:
  			ar->state = ATH11K_STATE_WEDGED;
-@@ -2727,11 +2730,30 @@ static void ath11k_core_post_reconfigure
+@@ -2729,11 +2732,30 @@ static void ath11k_core_post_reconfigure
  		mutex_unlock(&ar->conf_mutex);
  	}
  	complete(&ab->driver_recovery);
@@ -98,7 +98,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  
  	ret = ath11k_core_reconfigure_on_crash(ab);
-@@ -2740,10 +2762,18 @@ static void ath11k_core_restart(struct w
+@@ -2742,10 +2764,18 @@ static void ath11k_core_restart(struct w
  		return;
  	}
  
@@ -119,7 +119,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ath11k_core_post_reconfigure_recovery(ab);
  
  	complete(&ab->restart_completed);
-@@ -2806,12 +2836,13 @@ static void ath11k_core_reset(struct wor
+@@ -2808,12 +2838,13 @@ static void ath11k_core_reset(struct wor
  	ath11k_core_pre_reconfigure_recovery(ab);
  
  	reinit_completion(&ab->reconfigure_complete);

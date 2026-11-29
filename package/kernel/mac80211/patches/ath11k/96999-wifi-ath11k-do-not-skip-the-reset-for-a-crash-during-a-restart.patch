@@ -62,7 +62,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2825,8 +2825,12 @@ static void ath11k_core_restart(struct w
+@@ -2827,8 +2827,12 @@ static void ath11k_core_restart(struct w
  	 * clear is_reset before a second read.
  	 */
  	is_reset = READ_ONCE(ab->is_reset);
@@ -76,7 +76,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* No radio reports back to end a reset that restarted none */
  	if (is_reset && !ab->reset_radios)
-@@ -2862,7 +2866,21 @@ static void ath11k_core_reset(struct wor
+@@ -2864,7 +2868,21 @@ static void ath11k_core_reset(struct wor
  
  	reset_count = atomic_inc_return(&ab->reset_count);
  
@@ -99,7 +99,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		/* Sometimes it happened another reset worker before the previous one
  		 * completed, then the second reset worker will destroy the previous one,
  		 * thus below is to avoid that.
-@@ -2873,28 +2891,43 @@ static void ath11k_core_reset(struct wor
+@@ -2875,28 +2893,43 @@ static void ath11k_core_reset(struct wor
  		time_left = wait_for_completion_timeout(&ab->reset_complete,
  							ATH11K_RESET_TIMEOUT_HZ);
  
