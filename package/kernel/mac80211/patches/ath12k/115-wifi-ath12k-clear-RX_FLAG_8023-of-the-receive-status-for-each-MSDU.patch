@@ -1,0 +1,33 @@
+From ffefb370c82a217a2ca3f128b3acb88cc2d4c68a Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:17:13 +0100
+Subject: [PATCH ath-next v5 06/15] wifi: ath12k: clear RX_FLAG_8023 of the
+ receive status for each MSDU
+
+ath12k_dp_rx_h_undecap() sets RX_FLAG_8023 in the receive status that all
+MSDUs of a REO reap share, and nothing clears it. Every MSDU after the
+first 802.3 one reaches mac80211 with the flag, also one that carries an
+802.11 header, such as an EAPOL or a decrypted group-addressed frame.
+mac80211 then reads the 802.11 header as an Ethernet header, and the frame
+is lost.
+
+Clear the flag for each MSDU.
+
+Fixes: c4aa897fe234 ("wifi: ath12k: Handle DP_RX_DECAP_TYPE_8023 type in Rx path")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -386,7 +386,8 @@ static int ath12k_wifi7_dp_rx_h_mpdu(str
+ 			     RX_FLAG_MMIC_STRIPPED |
+ 			     RX_FLAG_MIC_STRIPPED |
+ 			     RX_FLAG_ICV_STRIPPED |
+-			     RX_FLAG_PN_VALIDATED);
++			     RX_FLAG_PN_VALIDATED |
++			     RX_FLAG_8023);
+ 
+ 	if (err_bitmap & HAL_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;
