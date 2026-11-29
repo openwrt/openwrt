@@ -25,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -727,6 +727,11 @@ struct ath11k {
+@@ -728,6 +728,11 @@ struct ath11k {
  	 */
  	spinlock_t data_lock;
  
@@ -39,7 +39,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ieee80211_channel *rx_channel;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10170,13 +10170,12 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10173,13 +10173,12 @@ static int ath11k_mac_op_sta_state(struc
  	return ret;
  }
  
@@ -55,7 +55,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct dp_tx_ring *tx_ring;
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
-@@ -10189,6 +10188,10 @@ static void ath11k_mac_op_wake_tx_queue(
+@@ -10192,6 +10191,10 @@ static void ath11k_mac_op_wake_tx_queue(
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
  	tcl_ring = &ar->ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
  
@@ -66,7 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	while (1) {
  		if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH,
  				      &ar->ab->dev_flags)))
-@@ -10202,7 +10205,7 @@ static void ath11k_mac_op_wake_tx_queue(
+@@ -10205,7 +10208,7 @@ static void ath11k_mac_op_wake_tx_queue(
  
  		if (num_free == 0) {
  			spin_unlock_bh(&tx_ring->wake_tx_lock);
@@ -75,7 +75,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  
  		skb = ieee80211_tx_dequeue(hw, txq);
-@@ -10215,6 +10218,34 @@ static void ath11k_mac_op_wake_tx_queue(
+@@ -10218,6 +10221,34 @@ static void ath11k_mac_op_wake_tx_queue(
  
  		spin_unlock_bh(&tx_ring->wake_tx_lock);
  	}
@@ -110,7 +110,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static const struct ieee80211_ops ath11k_ops = {
-@@ -10916,7 +10947,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -10919,7 +10950,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  	struct ath11k *ar;
  	struct ath11k_pdev *pdev;
  	int ret;
@@ -119,7 +119,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
  		return 0;
-@@ -10950,6 +10981,9 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -10953,6 +10984,9 @@ int ath11k_mac_allocate(struct ath11k_ba
  
  		pdev->ar = ar;
  		spin_lock_init(&ar->data_lock);

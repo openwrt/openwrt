@@ -33,7 +33,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -1758,6 +1758,20 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+@@ -1763,6 +1763,20 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
  	dev_kfree_skb_any(skb);
  }
  
@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_dp_rx_msdu_coalesce(struct ath11k *ar,
  				      struct sk_buff_head *msdu_list,
  				      struct sk_buff *first, struct sk_buff *last,
-@@ -1769,7 +1783,7 @@ static int ath11k_dp_rx_msdu_coalesce(st
+@@ -1774,7 +1788,7 @@ static int ath11k_dp_rx_msdu_coalesce(st
  	int buf_first_hdr_len, buf_first_len;
  	struct hal_rx_desc *ldesc;
  	int space_extra, rem_len, buf_len;
@@ -63,7 +63,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
  
  	/* As the msdu is spread across multiple rx buffers,
-@@ -1780,9 +1794,8 @@ static int ath11k_dp_rx_msdu_coalesce(st
+@@ -1785,9 +1799,8 @@ static int ath11k_dp_rx_msdu_coalesce(st
  	buf_first_len = DP_RX_BUFFER_SIZE - buf_first_hdr_len;
  
  	if (WARN_ON_ONCE(msdu_len <= buf_first_len)) {
@@ -75,7 +75,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	ldesc = (struct hal_rx_desc *)last->data;
-@@ -1804,20 +1817,12 @@ static int ath11k_dp_rx_msdu_coalesce(st
+@@ -1809,20 +1822,12 @@ static int ath11k_dp_rx_msdu_coalesce(st
  	space_extra = msdu_len - (buf_first_len + skb_tailroom(first));
  	if (space_extra > 0 &&
  	    (pskb_expand_head(first, 0, space_extra, GFP_ATOMIC) < 0)) {
@@ -98,7 +98,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		rxcb = ATH11K_SKB_RXCB(skb);
  		is_continuation = rxcb->is_continuation;
  		if (is_continuation)
-@@ -1842,6 +1847,14 @@ static int ath11k_dp_rx_msdu_coalesce(st
+@@ -1847,6 +1852,14 @@ static int ath11k_dp_rx_msdu_coalesce(st
  			break;
  	}
  

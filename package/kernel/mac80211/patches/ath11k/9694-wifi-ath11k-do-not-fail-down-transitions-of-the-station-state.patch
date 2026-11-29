@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	ret = ath11k_clear_peer_keys(arvif, sta->addr);
-@@ -10003,10 +10001,8 @@ static int ath11k_mac_station_remove(str
+@@ -10006,10 +10004,8 @@ static int ath11k_mac_station_remove(str
  	    arvif->is_started &&
  	    arvif->vdev_type != WMI_VDEV_TYPE_AP) {
  		ret = ath11k_mac_stop_vdev_early(ar->hw, vif);
@@ -66,7 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	ath11k_dp_peer_cleanup(ar, arvif->vdev_id, sta->addr);
-@@ -10163,6 +10159,10 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10166,6 +10162,10 @@ static int ath11k_mac_op_sta_state(struc
  				    sta->addr);
  	}
  

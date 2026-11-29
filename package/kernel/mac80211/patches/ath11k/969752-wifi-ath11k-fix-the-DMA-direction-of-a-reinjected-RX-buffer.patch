@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		dev_kfree_skb_any(skb);
  	}
  
-@@ -2835,9 +2846,7 @@ try_again:
+@@ -2840,9 +2851,7 @@ try_again:
  		spin_unlock_bh(&rx_ring->idr_lock);
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
@@ -65,7 +65,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		num_buffs_reaped[mac_id]++;
  
-@@ -3579,7 +3588,7 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -3584,7 +3593,7 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  
  	paddr = dma_map_single(ab->dev, defrag_skb->data,
  			       defrag_skb->len + skb_tailroom(defrag_skb),
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (dma_mapping_error(ab->dev, paddr))
  		return -ENOMEM;
  
-@@ -3645,7 +3654,7 @@ err_free_idr:
+@@ -3650,7 +3659,7 @@ err_free_idr:
  	spin_unlock_bh(&rx_refill_ring->idr_lock);
  err_unmap_dma:
  	dma_unmap_single(ab->dev, paddr, defrag_skb->len + skb_tailroom(defrag_skb),
@@ -83,7 +83,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return ret;
  }
  
-@@ -3866,7 +3875,6 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -3871,7 +3880,6 @@ ath11k_dp_process_rx_err_buf(struct ath1
  	struct ath11k_pdev_dp *dp = &ar->dp;
  	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
  	struct sk_buff *msdu;
@@ -91,7 +91,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct hal_rx_desc *rx_desc;
  	u8 *hdr_status;
  	u16 msdu_len;
-@@ -3884,10 +3892,7 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -3889,10 +3897,7 @@ ath11k_dp_process_rx_err_buf(struct ath1
  	idr_remove(&rx_ring->bufs_idr, buf_id);
  	spin_unlock_bh(&rx_ring->idr_lock);
  
@@ -103,7 +103,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (drop) {
  		dev_kfree_skb_any(msdu);
-@@ -4331,9 +4336,7 @@ int ath11k_dp_rx_process_wbm_err(struct
+@@ -4336,9 +4341,7 @@ int ath11k_dp_rx_process_wbm_err(struct
  		spin_unlock_bh(&rx_ring->idr_lock);
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
@@ -114,7 +114,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		num_buffs_reaped[mac_id]++;
  		total_num_buffs_reaped++;
-@@ -4401,7 +4404,6 @@ int ath11k_dp_process_rxdma_err(struct a
+@@ -4406,7 +4409,6 @@ int ath11k_dp_process_rxdma_err(struct a
  	u32 msdu_cookies[HAL_NUM_RX_MSDUS_PER_LINK_DESC];
  	enum hal_rx_buf_return_buf_manager rbm;
  	enum hal_reo_entr_rxdma_ecode rxdma_err_code;
@@ -122,7 +122,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct sk_buff *skb;
  	struct hal_reo_entrance_ring *entr_ring;
  	void *desc;
-@@ -4456,10 +4458,7 @@ int ath11k_dp_process_rxdma_err(struct a
+@@ -4461,10 +4463,7 @@ int ath11k_dp_process_rxdma_err(struct a
  			idr_remove(&rx_ring->bufs_idr, buf_id);
  			spin_unlock_bh(&rx_ring->idr_lock);
  
@@ -134,7 +134,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			dev_kfree_skb_any(skb);
  
  			num_buf_freed++;
-@@ -4930,10 +4929,7 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
+@@ -4935,10 +4934,7 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
  			}
  			rxcb = ATH11K_SKB_RXCB(msdu);
  			if (!rxcb->unmapped) {
@@ -146,7 +146,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				rxcb->unmapped = 1;
  			}
  			if (drop_mpdu) {
-@@ -5585,10 +5581,7 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
+@@ -5590,10 +5586,7 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
  
  			rxcb = ATH11K_SKB_RXCB(msdu);
  			if (!rxcb->unmapped) {
