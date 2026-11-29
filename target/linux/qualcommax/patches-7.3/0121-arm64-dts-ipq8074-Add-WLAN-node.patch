@@ -10,12 +10,12 @@ Add the required DT node to enable the built-in radios.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq8074.dtsi | 111 ++++++++++++++++++++++++++
- 1 file changed, 111 insertions(+)
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 113 ++++++++++++++++++++++++++
+ 1 file changed, 113 insertions(+)
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -1103,6 +1103,117 @@
+@@ -1102,6 +1102,119 @@
  				};
  			};
  		};
@@ -27,6 +27,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +			interrupts = <GIC_SPI 320 IRQ_TYPE_EDGE_RISING>,
 +				     <GIC_SPI 319 IRQ_TYPE_EDGE_RISING>,
 +				     <GIC_SPI 318 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 317 IRQ_TYPE_EDGE_RISING>,
 +				     <GIC_SPI 316 IRQ_TYPE_EDGE_RISING>,
 +				     <GIC_SPI 315 IRQ_TYPE_EDGE_RISING>,
 +				     <GIC_SPI 314 IRQ_TYPE_EDGE_RISING>,
@@ -79,6 +80,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +			interrupt-names = "misc-pulse1",
 +					  "misc-latch",
 +					  "sw-exception",
++					  "watchdog",
 +					  "ce0",
 +					  "ce1",
 +					  "ce2",
