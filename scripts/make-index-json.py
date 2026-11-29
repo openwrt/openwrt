@@ -66,15 +66,23 @@ def parse_opkg(text: str) -> dict:
     packages: dict = {}
 
     parser: email.parser.Parser = email.parser.Parser()
-    chunks: list[str] = text.strip().split("\n\n")
+    chunks: list[str] = text.replace("\r\n", "\n").strip().split("\n\n")
     for chunk in chunks:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+
         package: dict = parser.parsestr(chunk, headersonly=True)
-        package_name: str = package["Package"]
+        package_name: str = package.get("Package", "").strip()
+        package_version: str = package.get("Version", "").strip()
+        if not package_name or not package_version:
+            raise ValueError("Package record must contain Package and Version fields")
+
         package_abi = package.get("ABIVersion")
         if package_abi:
             package_name = removesuffix(package_name, package_abi)
 
-        packages[package_name] = package["Version"]
+        packages[package_name] = package_version
 
     return packages
 
