@@ -1,0 +1,210 @@
+From c57fb3de14307bc07933dc9bf0bed56f678bcf50 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 11 Oct 2026 17:09:05 +0200
+Subject: [PATCH] ipmr: set up GSO state for tunnel vifs
+
+ip_encap() pushes the outer IPv4 header but does not set SKB_GSO_IPXIP4,
+skb->encapsulation or the inner headers. A GSO packet forwarded to a
+VIFF_TUNNEL vif is then rejected by ipip_gso_segment() and dropped in
+validate_xmit_skb(), after being counted as sent. A device with UDP
+segmentation offload is handed a GSO packet whose transport header
+points at the inner IP header.
+
+Call iptunnel_handle_offloads() and skb_set_inner_ipproto() as
+ipip_tunnel_xmit() does, reserve one outer IP ID per segment as
+iptunnel_xmit() does, and set the outer length with iph_set_totlen(),
+since a GSO packet plus the outer header can exceed 64 KB.
+
+A packet that is already encapsulated keeps the inner header offsets
+and skb->inner_protocol of its own tunnel, and ip_encap() cannot
+describe the header it adds without overwriting them: GRE and UDP
+tunnel segmentation would read the payload type that ip_encap() sets,
+and a device that segments IPXIP4 packets itself, such as i40e, would
+prepare only the outermost and the innermost of three IP headers. An
+ipip device offers no tunnel offloads, so validate_xmit_skb() segments
+such a GSO packet in software before ipip_tunnel_xmit() adds its header.
+Do the same in ipmr_queue_fwd_xmit() and ipmr_queue_output_xmit() and
+send each segment on its own. The vif flags are read once per packet,
+so that a GSO packet that was not segmented does not reach ip_encap()
+when the vif becomes a tunnel vif meanwhile.
+
+Complete the pending checksum of an encapsulated packet that is not GSO
+with skb_csum_hwoffload_help(), as validate_xmit_skb() does for an ipip
+device, which also computes an SCTP CRC32c. This is done after the last
+use of the IP header pointer, as completing it can reallocate the head.
+
+Tested in QEMU with network namespaces and veth: 1000 datagrams per
+case in FOU carrying SIT or IPIP, in IPIP, GRE and VXLAN, aggregated by
+GRO on the router and routed by an MFC entry to a plain and a tunnel
+vif, whose underlay segments in software or offers segmentation (10
+cases). On net 2 of the 10 cases deliver every datagram to both vifs
+with distinct outer IP IDs (2 runs); with this change all 10, with
+valid checksums, and the underlay is handed no GSO packet with three
+IP headers (5 runs, one with KASAN). 50 SCTP INIT chunks encapsulated
+in IPIP by a tc BPF program and routed to a tunnel vif arrive with a
+valid CRC32c (5 runs).
+
+iptunnel_handle_offloads() keeps SKB_GSO_TCP_FIXEDID of a TCP GSO
+packet that is not encapsulated, so the bit then applies to the added
+outer header, whose DF bit is clear. That holds for every caller of
+iptunnel_handle_offloads(); "net: keep the TCP fixed-ID flags on the
+header they describe", posted for net-next, clears the bit there.
+
+Fixes: 9fd1ff5d2ac7 ("udp: Support UDP fraglist GRO/GSO.")
+Link: https://lore.kernel.org/all/c57fb3de14307bc07933dc9bf0bed56f678bcf50.1795882892.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/ipv4/ipmr.c | 78 ++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 70 insertions(+), 8 deletions(-)
+
+--- a/net/ipv4/ipmr.c
++++ b/net/ipv4/ipmr.c
+@@ -1839,6 +1839,10 @@ static void ip_encap(struct net *net, st
+ 	struct iphdr *iph;
+ 	const struct iphdr *old_iph = ip_hdr(skb);
+ 
++	/* skb_cow() in ipmr_prepare_xmit() leaves no header to unclone */
++	iptunnel_handle_offloads(skb, SKB_GSO_IPXIP4);
++	skb_set_inner_ipproto(skb, IPPROTO_IPIP);
++
+ 	skb_push(skb, sizeof(struct iphdr));
+ 	skb->transport_header = skb->network_header;
+ 	skb_reset_network_header(skb);
+@@ -1852,8 +1856,8 @@ static void ip_encap(struct net *net, st
+ 	iph->saddr	=	saddr;
+ 	iph->protocol	=	IPPROTO_IPIP;
+ 	iph->ihl	=	5;
+-	iph->tot_len	=	htons(skb->len);
+-	ip_select_ident(net, skb, NULL);
++	iph_set_totlen(iph, skb->len);
++	ip_select_ident_segs(net, skb, NULL, skb_shinfo(skb)->gso_segs ?: 1);
+ 	ip_send_check(iph);
+ 
+ 	memset(&(IPCB(skb)->opt), 0, sizeof(IPCB(skb)->opt));
+@@ -1898,7 +1902,8 @@ static bool ipmr_forward_offloaded(struc
+ /* Processing handlers for ipmr_forward, under rcu_read_lock() */
+ 
+ static int ipmr_prepare_xmit(struct net *net, struct mr_table *mrt,
+-			     struct sk_buff *skb, int vifi)
++			     struct sk_buff *skb, int vifi,
++			     unsigned short flags)
+ {
+ 	const struct iphdr *iph = ip_hdr(skb);
+ 	struct vif_device *vif = &mrt->vif_table[vifi];
+@@ -1911,7 +1916,7 @@ static int ipmr_prepare_xmit(struct net
+ 	if (!vif_dev)
+ 		return -1;
+ 
+-	if (vif->flags & VIFF_REGISTER) {
++	if (flags & VIFF_REGISTER) {
+ 		WRITE_ONCE(vif->pkt_out, vif->pkt_out + 1);
+ 		WRITE_ONCE(vif->bytes_out, vif->bytes_out + skb->len);
+ 		DEV_STATS_ADD(vif_dev, tx_bytes, skb->len);
+@@ -1920,7 +1925,7 @@ static int ipmr_prepare_xmit(struct net
+ 		return -1;
+ 	}
+ 
+-	if (vif->flags & VIFF_TUNNEL) {
++	if (flags & VIFF_TUNNEL) {
+ 		rt = ip_route_output_ports(net, &fl4, NULL,
+ 					   vif->remote, vif->local,
+ 					   0, 0,
+@@ -1955,6 +1960,17 @@ static int ipmr_prepare_xmit(struct net
+ 		return -1;
+ 	}
+ 
++	/* Complete the pending checksum of an encapsulated packet, as for
++	 * a packet sent through an ipip device. This may reallocate the
++	 * head: no pointer into it is used after this point.
++	 */
++	if ((flags & VIFF_TUNNEL) && skb->encapsulation &&
++	    skb->ip_summed == CHECKSUM_PARTIAL &&
++	    skb_csum_hwoffload_help(skb, 0)) {
++		ip_rt_put(rt);
++		return -1;
++	}
++
+ 	WRITE_ONCE(vif->pkt_out, vif->pkt_out + 1);
+ 	WRITE_ONCE(vif->bytes_out, vif->bytes_out + skb->len);
+ 
+@@ -1965,7 +1981,7 @@ static int ipmr_prepare_xmit(struct net
+ 	/* FIXME: forward and output firewalls used to be called here.
+ 	 * What do we do with netfilter? -- RR
+ 	 */
+-	if (vif->flags & VIFF_TUNNEL) {
++	if (flags & VIFF_TUNNEL) {
+ 		ip_encap(net, skb, vif->local, vif->remote);
+ 		/* FIXME: extra output firewall step used to be here. --RR */
+ 		DEV_STATS_INC(vif_dev, tx_packets);
+@@ -1975,15 +1991,49 @@ static int ipmr_prepare_xmit(struct net
+ 	return 0;
+ }
+ 
++/* ip_encap() describes its IPIP header with the inner header offsets of
++ * the skb, which an encapsulated packet already uses for its own tunnel.
++ * An ipip device offers no tunnel offloads, so validate_xmit_skb()
++ * segments such a GSO packet before ipip_tunnel_xmit() adds the header.
++ * Do the same for a tunnel vif.
++ */
++static bool ipmr_needs_segment(const struct sk_buff *skb, unsigned short flags)
++{
++	return (flags & VIFF_TUNNEL) && skb->encapsulation && skb_is_gso(skb);
++}
++
++static struct sk_buff *ipmr_segment(struct sk_buff *skb)
++{
++	struct sk_buff *segs = skb_gso_segment(skb, 0);
++
++	if (IS_ERR_OR_NULL(segs)) {
++		kfree_skb(skb);
++		return NULL;
++	}
++	consume_skb(skb);
++	return segs;
++}
++
+ static void ipmr_queue_fwd_xmit(struct net *net, struct mr_table *mrt,
+ 				int in_vifi, struct sk_buff *skb, int vifi)
+ {
++	unsigned short flags = READ_ONCE(mrt->vif_table[vifi].flags);
++	struct sk_buff *segs, *next;
+ 	struct rtable *rt;
+ 
+ 	if (ipmr_forward_offloaded(skb, mrt, in_vifi, vifi))
+ 		goto out_free;
+ 
+-	if (ipmr_prepare_xmit(net, mrt, skb, vifi))
++	if (ipmr_needs_segment(skb, flags)) {
++		segs = ipmr_segment(skb);
++		skb_list_walk_safe(segs, skb, next) {
++			skb_mark_not_on_list(skb);
++			ipmr_queue_fwd_xmit(net, mrt, in_vifi, skb, vifi);
++		}
++		return;
++	}
++
++	if (ipmr_prepare_xmit(net, mrt, skb, vifi, flags))
+ 		goto out_free;
+ 
+ 	rt = skb_rtable(skb);
+@@ -2012,7 +2062,19 @@ out_free:
+ static void ipmr_queue_output_xmit(struct net *net, struct mr_table *mrt,
+ 				   struct sk_buff *skb, int vifi)
+ {
+-	if (ipmr_prepare_xmit(net, mrt, skb, vifi))
++	unsigned short flags = READ_ONCE(mrt->vif_table[vifi].flags);
++	struct sk_buff *segs, *next;
++
++	if (ipmr_needs_segment(skb, flags)) {
++		segs = ipmr_segment(skb);
++		skb_list_walk_safe(segs, skb, next) {
++			skb_mark_not_on_list(skb);
++			ipmr_queue_output_xmit(net, mrt, skb, vifi);
++		}
++		return;
++	}
++
++	if (ipmr_prepare_xmit(net, mrt, skb, vifi, flags))
+ 		goto out_free;
+ 
+ 	ip_mc_output(net, NULL, skb);
