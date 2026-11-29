@@ -1,0 +1,794 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Copyright (C) 2026 Julius Bairaktaris <julius@bairaktaris.de>
+"""
+Check the kernel config fragments of OpenWrt targets against the kernel's own
+kconfig, for every target and subtarget in one run.
+
+usage: scripts/kconfig-check.py [--target T[/S]]... [--kernel default|testing|all|X.Y]
+                                [--all] [--json] [-j N] [--dl-dir DIR] [--work-dir DIR]
+                                [--staging-dir DIR] [--keep]
+
+For each target/subtarget and kernel version, the kernel config is assembled the
+way Kernel/Configure/Default in include/kernel-defaults.mk does it: scripts/kconfig.pl
+over LINUX_KCONFIG_LIST, the KALLSYMS lines, the KCONFIG overrides of the kernel
+packages as scripts/package-metadata.pl writes them for a .config that selects no
+package, and the initramfs edit. The values the build system uses (KERNEL_PATCHVER,
+KERNEL_TESTING_PATCHVER, LINUX_KARCH, the patch and files directories) are read from
+the target's own Makefile through make.
+
+The kernel source is the release tarball from the download directory with the
+generic files and patches applied once per kernel version, and each target's files
+and patches applied on a hard-linked copy (scripts/patch-kernel.sh, as a build
+without QUILT does). Then the kernel's conf is run with ARCH=LINUX_KARCH:
+
+  MISSING     a visible symbol without a value that conf --oldconfig asks for
+              (conf --listnewconfig also lists the only visible entry of a choice,
+              which is taken without asking). The kernel build runs syncconfig,
+              which asks the same, and stops there (FAIL_ON_UNCONFIGURED, kconfig
+              hack patch 205) unless stdin and stdout are a terminal.
+  DEAD        the symbol is unknown to this kernel's kconfig for that ARCH
+              (KCONFIG_WARN_UNKNOWN_SYMBOLS); the detail says whether any Kconfig
+              file of the tree defines it.
+
+With --all, also:
+
+  INEFFECTIVE the value requested by the line is the one in effect, but
+              olddefconfig sets another (unmet dependency, no prompt, select).
+  REDUNDANT   a target or subtarget line repeats the value it overrides.
+  DUPLICATE   a symbol set twice in one fragment.
+
+A line shared by several subtargets (generic and target config) is reported as
+DEAD or INEFFECTIVE only if that holds in every subtarget using it; with --target,
+fragments whose subtargets were not all checked are not judged for these two, and
+the generic config-X.Y is judged only when every target uses kernel X.Y.
+
+Not covered: values set through CONFIG_KERNEL_* of the OpenWrt .config (symbols
+with a KERNEL_ option in config/Config-kernel.in are skipped), symbols that become
+visible only when a package's KCONFIG enables something, env/kernel-config, and the
+initramfs settings. Kconfig results that depend on the compiler (cc-option,
+as-instr, CC_IS_*) need the target toolchain: an OpenWrt toolchain found under
+--staging-dir is used, otherwise the host compiler, and MISSING and INEFFECTIVE
+findings on symbols whose definition tests the toolchain are then marked; a marked
+MISSING does not set the exit status.
+
+Exit status: 0 no MISSING, 1 MISSING found, 2 error, 130 interrupted.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+USAGE = ('scripts/kconfig-check.py [--target T[/S]]... [--kernel default|testing|all|X.Y]\n'
+         '       [--all] [--json] [-j N] [--dl-dir DIR] [--work-dir DIR] [--staging-dir DIR] [--keep]')
+TOPDIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+SET_RE = re.compile(r'^CONFIG_(.+?)=(.+)')
+UNSET_RE = re.compile(r'^# CONFIG_(.+?) is not set')
+DEF_RE = re.compile(r'^\s*(?:menu)?config\s+([A-Za-z0-9_]+)\s*$')
+BLOCK_END_RE = re.compile(r'^\s*(?:(?:menu)?config|choice|endchoice|menu|endmenu|if|endif|'
+                          r'source|rsource|osource|orsource|comment|mainmenu)\b')
+TOOLCHAIN_RE = re.compile(r'\$\(|\b(?:CC|AS|LD|GCC|CLANG|RUSTC|TOOLCHAIN|PAHOLE)_[A-Z0-9_]+\b')
+UNKNOWN_RE = re.compile(r'warning: unknown symbol: (\S+)')
+# what conf --oldconfig asks for: "prompt (SYM) [N/m/y/?] (NEW) ", and the new entries of a
+# choice it asks for ("choice[1-N?]: "); a choice with one visible entry is not asked
+ASK_RE = re.compile(r'\((\w+)\) \[[^\]\n]*\] \(NEW\)')
+CHOICE_NEW_RE = re.compile(r'^\s*>?\s*\d+\. .*\((\w+)\) \(NEW\)$')
+
+
+def asked(out):
+    syms, block = set(ASK_RE.findall(out)), []
+    for line in out.splitlines():
+        m = CHOICE_NEW_RE.match(line)
+        if m:
+            block.append(m.group(1))
+        elif line.strip().startswith('choice['):
+            if line.strip().startswith('choice[1-'):
+                syms.update(block)
+            block = []
+    return syms
+
+DUMP_VARS = (
+    ('VERSION', '$(LINUX_VERSION)'), ('SOURCE', '$(LINUX_SOURCE)'),
+    ('KARCH', '$(LINUX_KARCH)'), ('ARCH', '$(ARCH)'),
+    # not $(ARCH_PACKAGES): rules.mk takes that from the .config of the tree, which may be
+    # configured for another target
+    ('ARCHPKG', '$(ARCH)$(if $(CPU_TYPE),_$(CPU_TYPE))$(if $(CPU_SUBTYPE),+$(CPU_SUBTYPE))'),
+    ('PATCHVER', '$(KERNEL_PATCHVER)'), ('TESTING', '$(KERNEL_TESTING_PATCHVER)'),
+    ('SUBTARGETS', '$(SUBTARGETS)'), ('KCONFIG', '$(LINUX_KCONFIG_LIST)'),
+    ('BACKPORT', '$(GENERIC_BACKPORT_DIR)'), ('PENDING', '$(GENERIC_PATCH_DIR)'),
+    ('HACK', '$(GENERIC_HACK_DIR)'), ('PATCH', '$(PATCH_DIR)'), ('FILES', '$(kernel_files)'),
+)
+
+
+WORK_TMP = None
+STOP = threading.Event()
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def clean_env(extra=None):
+    env = dict(os.environ)
+    for k in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'GNUMAKEFLAGS', 'KCONFIG_CONFIG', 'ARCH',
+              'CROSS_COMPILE', 'O', 'KBUILD_OUTPUT'):
+        env.pop(k, None)
+    env['LC_ALL'] = 'C'
+    # the host tools include/prereq-build.mk found (GNU make, cp, tar, patch), as the build uses
+    host_bin = os.path.join(TOPDIR, 'staging_dir', 'host', 'bin')
+    if os.path.isdir(host_bin):
+        env['PATH'] = host_bin + os.pathsep + env.get('PATH', '')
+    if WORK_TMP:
+        # compiler temporaries go to the work dir, not to a possibly small /tmp
+        env['TMPDIR'] = WORK_TMP
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run(cmd, cwd=None, env=None, logf=None):
+    p = subprocess.run(cmd, cwd=cwd, env=env or clean_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True, errors='replace')
+    if logf:
+        with open(logf, 'a') as f:
+            f.write('$ %s\n%s' % (' '.join(cmd), p.stdout))
+    return p
+
+
+def make_dump(target, tmpdir, subtarget=None, testing=False, dump=False):
+    # $(info) prints the values without a shell, so no quoting is involved
+    recipe = 'kcc-dump: ; @:' + ''.join(' $(info %s=%s)' % (k, v) for k, v in DUMP_VARS)
+    cmd = ['make', '-s', '--no-print-directory', '-C',
+           os.path.join(TOPDIR, 'target', 'linux', target), '--eval=' + recipe, 'kcc-dump',
+           'TOPDIR=' + TOPDIR, 'TARGET_BUILD=1', 'TMP_DIR=' + tmpdir,
+           # include/host.mk provides these in a configured tree; uml depends on them
+           'HOST_OS=' + os.uname().sysname, 'HOST_ARCH=' + os.uname().machine]
+    if dump:
+        cmd.append('DUMP=1')
+    if subtarget:
+        cmd.append('SUBTARGET=' + subtarget)
+    if testing:
+        cmd.append('CONFIG_TESTING_KERNEL=y')
+    p = subprocess.run(cmd, env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True, errors='replace')
+    out = {}
+    for line in p.stdout.splitlines():
+        k, sep, v = line.partition('=')
+        if sep and k in dict(DUMP_VARS):
+            out[k] = v.strip()
+    if p.returncode or 'VERSION' not in out:
+        raise RuntimeError('make -C target/linux/%s%s failed:\n%s' % (
+            target, '/' + subtarget if subtarget else '', p.stderr.strip()[-2000:]))
+    out['FILES'] = re.findall(r'"([^"]+)"', out.get('FILES', ''))
+    out['KCONFIG'] = [f for f in out.get('KCONFIG', '').split()
+                      if not f.startswith(os.path.join(TOPDIR, 'env') + os.sep)]
+    return out
+
+
+def parse_fragment(path):
+    """[(lineno, sym, value)] with the line patterns of scripts/kconfig.pl."""
+    out = []
+    with open(path, errors='replace') as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip('\n')
+            m = SET_RE.match(line)
+            if m:
+                out.append((n, m.group(1), m.group(2)))
+                continue
+            m = UNSET_RE.match(line)
+            if m:
+                out.append((n, m.group(1), 'n'))
+    return out
+
+
+def parse_config(path):
+    vals = {}
+    for _, sym, val in parse_fragment(path):
+        vals[sym] = val
+    return vals
+
+
+def same_value(a, b):
+    if a == b:
+        return True
+    try:
+        return int(a, 0) == int(b, 0)
+    except (TypeError, ValueError):
+        return False
+
+
+def kconfig_index(src):
+    """Symbols defined by any Kconfig file of src, and those whose definition tests the toolchain."""
+    defined, tool = {}, set()
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if not d.startswith('.')]
+        for fn in files:
+            if not fn.startswith('Kconfig'):
+                continue
+            path = os.path.join(root, fn)
+            try:
+                lines = open(path, errors='replace').read().split('\n')
+            except OSError:
+                continue
+            cur, helpind = None, -1
+            for line in lines:
+                if helpind != -1:
+                    if not line.strip():
+                        continue
+                    ind = len(line.expandtabs(8)) - len(line.expandtabs(8).lstrip())
+                    if helpind is None:
+                        helpind = ind
+                    if ind >= helpind and ind > 0:
+                        continue
+                    helpind = -1
+                if re.match(r'\s*(?:---)?help(?:---)?\s*$', line):
+                    helpind, cur = None, None
+                    continue
+                m = DEF_RE.match(line)
+                if m:
+                    cur = m.group(1)
+                    defined.setdefault(cur, os.path.relpath(path, src))
+                    continue
+                if BLOCK_END_RE.match(line):
+                    cur = None
+                elif cur and TOOLCHAIN_RE.search(line):
+                    tool.add(cur)
+    return defined, tool
+
+
+def find_toolchain(staging, archpkg, arch):
+    if not staging or not archpkg:
+        return None
+    # the prefix is handed to a make that runs in the prepared kernel tree
+    staging = os.path.abspath(staging)
+    # the target's own toolchain, else one for the same ARCH: kconfig only probes the
+    # compiler's target architecture and version, not CPU tuning
+    # TOOLCHAIN_DIR_NAME (rules.mk): toolchain-<arch>_<cpu>[+<subtype>][_<mips64 abi>]_gcc-<ver>_<libc>
+    dirs = sorted(glob.glob(os.path.join(staging, 'toolchain-%s_gcc-*' % archpkg)))
+    dirs += sorted(glob.glob(os.path.join(staging, 'toolchain-%s_*_gcc-*' % archpkg)))
+    dirs += sorted(glob.glob(os.path.join(staging, 'toolchain-%s_*' % arch)))
+    for d in dirs:
+        # the libc-suffixed name is the one TARGET_CROSS names (e.g. aarch64-openwrt-linux-musl-)
+        cands = sorted(glob.glob(os.path.join(d, 'bin', '*-openwrt-linux*-gcc')), key=len, reverse=True)
+        for gcc in cands:
+            if os.access(gcc, os.X_OK):
+                return gcc[:-3]
+    return None
+
+
+class Prep:
+    """Prepared kernel sources: one per kernel version, one hard-linked copy per target."""
+
+    def __init__(self, work, dl_dirs):
+        self.work, self.dl_dirs = work, dl_dirs
+        self.lock = threading.Lock()
+        self.locks = {}
+        self.done = {}
+
+    def _lock(self, key):
+        with self.lock:
+            return self.locks.setdefault(key, threading.Lock())
+
+    @staticmethod
+    def copy_files(dirs, dst):
+        for d in dirs:
+            if os.path.isdir(d):
+                # --remove-destination: never write through a hard link into the base tree
+                p = run(['cp', '-a', '--remove-destination', d.rstrip('/') + '/.', dst + '/'])
+                if p.returncode:
+                    raise RuntimeError('cp %s: %s' % (d, p.stdout.strip()))
+
+    @staticmethod
+    def patch_dir(src, pdir, logf):
+        if not os.path.isdir(pdir) or not os.listdir(pdir):
+            return
+        series = os.path.join(pdir, 'series')
+        script = os.path.join(TOPDIR, 'scripts', 'patch-kernel.sh')
+        names = [None]
+        if os.path.isfile(series) and os.path.getsize(series):
+            names = [n for n in (re.sub(r'#.*', '', l).strip() for l in open(series))
+                     if re.search(r'[a-zA-Z0-9]', n)]
+        for name in names:
+            p = run(['sh', script, src, pdir] + ([name] if name else []),
+                    env=clean_env({'PATCH': 'patch'}), logf=logf)
+            if p.returncode:
+                raise RuntimeError('patch failed in %s, see %s:\n%s' % (
+                    pdir, logf, '\n'.join(p.stdout.splitlines()[-8:])))
+
+    @staticmethod
+    def touched(pdirs):
+        files = set()
+        for d in pdirs:
+            for p in glob.glob(os.path.join(d, '*')):
+                try:
+                    for line in open(p, errors='replace'):
+                        if line.startswith('+++ '):
+                            files.add(line[4:].split('\t')[0].strip().split('/', 1)[-1])
+                except OSError:
+                    pass
+        return files
+
+    def base(self, info):
+        gen_files = [f for f in info['FILES'] if '/target/linux/generic/' in f + '/']
+        pdirs = (info['BACKPORT'], info['PENDING'], info['HACK'])
+        key = ('base', info['VERSION'], tuple(gen_files), pdirs)
+        with self._lock(key):
+            if key in self.done:
+                return self.done[key]
+            tar = next((os.path.join(d, info['SOURCE']) for d in self.dl_dirs
+                        if os.path.isfile(os.path.join(d, info['SOURCE']))), None)
+            if not tar:
+                raise RuntimeError('%s not found in %s (make target/linux/download)' % (
+                    info['SOURCE'], ' '.join(self.dl_dirs)))
+            top = os.path.join(self.work, 'linux-%s-base' % info['VERSION'])
+            shutil.rmtree(top, ignore_errors=True)
+            os.makedirs(top)
+            log('kconfig-check: unpacking %s and applying the generic patches' % info['SOURCE'])
+            p = run(['tar', '-C', top, '-xf', tar])
+            if p.returncode:
+                raise RuntimeError('tar %s: %s' % (tar, p.stdout))
+            src = os.path.join(top, os.listdir(top)[0])
+            logf = os.path.join(self.work, 'patch-%s-generic.log' % info['VERSION'])
+            self.copy_files(gen_files, src)
+            for d in pdirs:
+                self.patch_dir(src, d, logf)
+            self.done[key] = (src, self.touched(pdirs))
+            return self.done[key]
+
+    def target(self, name, info):
+        tgt_files = [f for f in info['FILES'] if '/target/linux/generic/' not in f + '/']
+        key = ('target', info['VERSION'], tuple(info['FILES']), info['BACKPORT'],
+               info['PENDING'], info['HACK'], info['PATCH'])
+        with self._lock(key):
+            if key in self.done:
+                return self.done[key]
+            base, touched = self.base(info)
+            dst = os.path.join(self.work, 'linux-%s-%s' % (info['VERSION'], name))
+            shutil.rmtree(dst, ignore_errors=True)
+            logf = os.path.join(self.work, 'patch-%s-%s.log' % (info['VERSION'], name))
+            overlap = False
+            for d in tgt_files:
+                for root, _, files in os.walk(d):
+                    for fn in files:
+                        if os.path.relpath(os.path.join(root, fn), d) in touched:
+                            overlap = True
+            if overlap:
+                # the build copies target files before the generic patches: redo all of it
+                log('kconfig-check: %s: files overlap generic patches, full preparation' % name)
+                os.makedirs(dst)
+                tar = next(os.path.join(d, info['SOURCE']) for d in self.dl_dirs
+                           if os.path.isfile(os.path.join(d, info['SOURCE'])))
+                p = run(['tar', '-C', dst, '-xf', tar, '--strip-components=1'])
+                if p.returncode:
+                    raise RuntimeError('tar %s: %s' % (tar, p.stdout))
+                self.copy_files(info['FILES'], dst)
+                for d in (info['BACKPORT'], info['PENDING'], info['HACK']):
+                    self.patch_dir(dst, d, logf)
+            else:
+                p = run(['cp', '-al', base, dst])
+                if p.returncode:
+                    raise RuntimeError('cp -al: %s' % p.stdout)
+                self.copy_files(tgt_files, dst)
+            self.patch_dir(dst, info['PATCH'], logf)
+            self.done[key] = (dst, kconfig_index(dst), threading.Lock())
+            return self.done[key]
+
+
+def package_overrides(work, kvers, tmpdir):
+    """{kver: file}: .config.override as package-metadata.pl writes it when no package is selected."""
+    top = os.path.join(TOPDIR, 'package')
+    dirs = set()
+    for root, _, files in os.walk(top, followlinks=True):
+        for fn in files:
+            if fn != 'Makefile' and not fn.endswith('.mk'):
+                continue
+            try:
+                text = open(os.path.join(root, fn), errors='replace').read()
+            except OSError:
+                continue
+            if re.search(r'^\s*KCONFIG\s*[:+?]?=', text, re.M):
+                d = root
+                while d != top and not os.path.isfile(os.path.join(d, 'Makefile')):
+                    d = os.path.dirname(d)
+                if d != top:
+                    dirs.add(d)
+    pkginfo = os.path.join(work, 'packageinfo')
+    with open(pkginfo, 'w') as f:
+        for d in sorted(dirs):
+            p = subprocess.run(['make', '-s', '--no-print-directory', '-r', '-C', d, 'DUMP=1',
+                                'TOPDIR=' + TOPDIR, 'TMP_DIR=' + tmpdir], env=clean_env(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, errors='replace')
+            if p.returncode:
+                raise RuntimeError('make -C %s DUMP=1 failed:\n%s' % (d, p.stderr.strip()[-2000:]))
+            f.write(p.stdout + '\n')
+    out = {}
+    for kver in kvers:
+        out[kver] = os.path.join(work, 'override-%s' % kver)
+        with open(out[kver], 'w') as f:
+            p = subprocess.run(['perl', os.path.join(TOPDIR, 'scripts', 'package-metadata.pl'),
+                                'kconfig', pkginfo, os.devnull, kver], env=clean_env(),
+                               stdout=f, stderr=subprocess.PIPE, universal_newlines=True)
+        if p.returncode:
+            raise RuntimeError('package-metadata.pl kconfig: %s' % p.stderr)
+    return out
+
+
+def assemble(info, override, out):
+    """The kernel .config as Kernel/Configure/Default writes it (without CONFIG_KERNEL_*)."""
+    files = info['KCONFIG']
+    script = os.path.join(TOPDIR, 'scripts', 'kconfig.pl')
+    p = subprocess.run(['perl', script] + ['+'] * (len(files) - 1) + files, env=clean_env(),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if p.returncode:
+        raise RuntimeError('kconfig.pl: %s' % p.stderr)
+    target = p.stdout + '# CONFIG_KALLSYMS_ALL is not set\nCONFIG_KALLSYMS_UNCOMPRESSED=y\n'
+    with open(out + '.target', 'w') as f:
+        f.write(target)
+    p = subprocess.run(['perl', script, 'm+', '+', out + '.target', '/dev/null', override],
+                       env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True)
+    if p.returncode:
+        raise RuntimeError('kconfig.pl: %s' % p.stderr)
+    lines = [l for l in p.stdout.splitlines() if 'INITRAMFS' not in l]
+    lines += ['CONFIG_INITRAMFS_SOURCE=""', '# CONFIG_INITRAMFS_FORCE is not set',
+              '# CONFIG_INITRAMFS_PRESERVE_MTIME is not set']
+    with open(out, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def kconf(src, objdir, karch, cross, cfg, goal):
+    env = clean_env({'KCONFIG_WARN_UNKNOWN_SYMBOLS': '1'})
+    if cross:
+        env['STAGING_DIR'] = os.path.dirname(os.path.dirname(os.path.dirname(cross)))
+    cmd = ['make', '-s', '-C', src, 'O=' + objdir, 'ARCH=' + karch, 'KCONFIG_CONFIG=' + cfg, goal]
+    if cross:
+        cmd.insert(-1, 'CROSS_COMPILE=' + cross)
+    return run(cmd, env=env)
+
+
+def check_one(prep, work, staging, overrides, job):
+    target, sub, kver, info = job
+    name = target + ('/' + sub if sub else '')
+    src, (defined, tool), olock = prep.target(target, info)
+    tag = re.sub(r'[^A-Za-z0-9_.-]', '_', '%s-%s-%s' % (kver, name, info['KARCH']))
+    cfg = os.path.join(work, 'cfg', tag + '.config')
+    os.makedirs(os.path.dirname(cfg), exist_ok=True)
+    assemble(info, overrides[kver], cfg)
+    cross = find_toolchain(staging, info['ARCHPKG'], info['ARCH'])
+    objdir = src + '.obj-' + info['KARCH']
+    with olock:
+        new = kconf(src, objdir, info['KARCH'], cross, cfg, 'listnewconfig')
+        # the build runs syncconfig, which asks as oldconfig does; stdin is /dev/null here
+        shutil.copy(cfg, cfg + '.oldconfig')
+        ask = kconf(src, objdir, info['KARCH'], cross, cfg + '.oldconfig', 'oldconfig')
+        shutil.copy(cfg, cfg + '.olddef')
+        old = kconf(src, objdir, info['KARCH'], cross, cfg + '.olddef', 'olddefconfig')
+    if new.returncode or ask.returncode or old.returncode:
+        raise RuntimeError('%s: kconfig failed:\n%s' % (name, (new.stdout + ask.stdout + old.stdout)[-3000:]))
+    missing, asks = {}, asked(ask.stdout)
+    for line in new.stdout.splitlines():
+        m = SET_RE.match(line) or UNSET_RE.match(line)
+        if m and m.group(1) in asks:
+            missing[m.group(1)] = m.group(2) if m.re is SET_RE else 'n'
+    unknown = set(UNKNOWN_RE.findall(old.stdout))
+    return {'name': name, 'target': target, 'sub': sub, 'kver': kver, 'info': info,
+            'requested': parse_config(cfg), 'result': parse_config(cfg + '.olddef'),
+            'missing': missing, 'unknown': unknown, 'defined': defined, 'tool': tool,
+            'cross': cross}
+
+
+def owner_of(path):
+    rel = os.path.relpath(path, os.path.join(TOPDIR, 'target', 'linux'))
+    parts = rel.split(os.sep)
+    return 'generic' if parts[0] == 'generic' else '/'.join(parts[:-1])
+
+
+def analyse(runs, all_users, kernel_opts, generic_complete):
+    findings = []
+
+    def add(owner, kver, cls, sym, detail, counts=False):
+        findings.append({'owner': owner, 'kernel': kver, 'class': cls, 'symbol': 'CONFIG_' + sym,
+                         'detail': detail, 'counts': counts})
+
+    skip = lambda s: s in kernel_opts or 'INITRAMFS' in s
+    suppressed = [0]
+    frags = {}
+    for r in runs:
+        for f in r['info']['KCONFIG']:
+            frags.setdefault((r['kver'], f), []).append(r)
+    # static checks per fragment: DUPLICATE, REDUNDANT
+    seen_files = {}
+    for kver, f in sorted(frags):
+        lines = parse_fragment(f)
+        rel = os.path.relpath(f, TOPDIR)
+        first = {}
+        for n, sym, _ in lines:
+            if sym in first:
+                add(owner_of(f), kver, 'DUPLICATE', sym, '%s:%d and :%d' % (rel, first[sym], n))
+            first[sym] = n
+        seen_files[(kver, f)] = lines
+    for r in runs:
+        files = r['info']['KCONFIG']
+        before = {}
+        for i, f in enumerate(files):
+            vals = {}
+            for n, sym, val in seen_files[(r['kver'], f)]:
+                vals[sym] = (n, val)
+            if i:
+                for sym, (n, val) in vals.items():
+                    if sym in before and same_value(before[sym][1], val):
+                        add(owner_of(f), r['kver'], 'REDUNDANT', sym, '%s:%d repeats %s:%d (%s)' % (
+                            os.path.relpath(f, TOPDIR), n, os.path.relpath(before[sym][0], TOPDIR),
+                            before[sym][2], val))
+            for sym, (n, val) in vals.items():
+                before[sym] = (f, val, n)
+    # dynamic checks per line, over the subtargets using the fragment
+    for (kver, f), users in sorted(frags.items()):
+        owner = owner_of(f)
+        rel = os.path.relpath(f, TOPDIR)
+        total = all_users.get((kver, f), len(users))
+        if owner == 'generic' and not generic_complete.get(kver):
+            # targets still on another kernel use symbols the generic config keeps for them
+            log('kconfig-check: generic config-%s: DEAD/INEFFECTIVE not judged, not every '
+                'target uses kernel %s' % (kver, kver))
+            continue
+        if len(users) < total:
+            # a shared line is judged over all subtargets using it: not all were checked
+            suppressed[0] += 1
+            continue
+        last = {}
+        for n, sym, val in seen_files[(kver, f)]:
+            last[sym] = (n, val)
+        for sym, (n, val) in sorted(last.items()):
+            if skip(sym):
+                continue
+            if all(sym in r['unknown'] for r in users):
+                # whether kconfig knows a symbol does not depend on the compiler
+                where = users[0]['defined'].get(sym)
+                why = ('unknown symbol' if not where else
+                       'not in the kconfig of ARCH=%s, defined in %s' % (
+                           ','.join(sorted({r['info']['KARCH'] for r in users})), where))
+                add(owner, kver, 'DEAD', sym, '%s:%d %s' % (rel, n, why))
+                continue
+            host = any(not r['cross'] for r in users) and any(sym in r['tool'] for r in users)
+            mark = ' [toolchain-dependent, host compiler]' if host else ''
+            final = [r for r in users if r['requested'].get(sym) is not None
+                     and same_value(r['requested'][sym], val) and sym not in r['unknown']]
+            final = [r for r in final if _last_file(r, sym) == f]
+            if not final:
+                continue
+            bad = [r for r in final if not same_value(r['result'].get(sym, 'n'), val)]
+            if bad and len(bad) == len(final):
+                got = sorted({r['result'].get(sym, 'unset (not visible)') for r in bad})
+                add(owner, kver, 'INEFFECTIVE', sym, '%s:%d requests %s, kconfig sets %s%s' % (
+                    rel, n, val, '/'.join(got), mark))
+    # MISSING, per subtarget, folded into the target when all its subtargets miss it
+    bytarget = {}
+    for r in runs:
+        bytarget.setdefault((r['kver'], r['target']), []).append(r)
+    for (kver, target), rs in sorted(bytarget.items()):
+        syms = sorted(set().union(*(r['missing'] for r in rs)))
+        for sym in syms:
+            if skip(sym):
+                continue
+            has = [r for r in rs if sym in r['missing']]
+            host = any(not r['cross'] and sym in r['tool'] for r in has)
+            mark = ' [toolchain-dependent, host compiler]' if host else ''
+            dflt = '/'.join(sorted({r['missing'][sym] for r in has}))
+            if len(has) == len(rs) and len(rs) > 1 or not rs[0]['sub']:
+                add(target, kver, 'MISSING', sym, 'no value, kconfig default %s%s' % (dflt, mark),
+                    counts=not host)
+            else:
+                for r in has:
+                    add(r['name'], kver, 'MISSING', sym, 'no value, kconfig default %s%s' % (
+                        r['missing'][sym], mark), counts=not host)
+    if suppressed[0]:
+        log('kconfig-check: DEAD/INEFFECTIVE not judged for %d shared fragments: '
+            'not all of their subtargets were checked' % suppressed[0])
+    # REDUNDANT is found once per fragment pair and subtarget: fold duplicates
+    uniq, out = set(), []
+    for x in findings:
+        k = (x['owner'], x['kernel'], x['class'], x['symbol'], x['detail'])
+        if k not in uniq:
+            uniq.add(k)
+            out.append(x)
+    return out
+
+
+def _last_file(r, sym):
+    """The fragment whose line for sym is the one in effect for run r."""
+    lastf = None
+    for f in r['info']['KCONFIG']:
+        if sym in fragment_symbols(f):
+            lastf = f
+    return lastf
+
+
+_frag_cache = {}
+
+
+def fragment_symbols(f):
+    if f not in _frag_cache:
+        _frag_cache[f] = {s for _, s, _ in parse_fragment(f)}
+    return _frag_cache[f]
+
+
+def kernel_options():
+    path = os.path.join(TOPDIR, 'config', 'Config-kernel.in')
+    try:
+        return set(re.findall(r'^\s*config\s+KERNEL_(\w+)', open(path).read(), re.M))
+    except OSError:
+        return set()
+
+
+def plan(selected, kernel, tmpdir):
+    targets = sorted(d for d in os.listdir(os.path.join(TOPDIR, 'target', 'linux'))
+                     if d != 'generic' and os.path.isfile(os.path.join(TOPDIR, 'target', 'linux', d, 'Makefile')))
+    want = {}
+    for s in selected:
+        t, _, sub = s.partition('/')
+        if t not in targets:
+            raise RuntimeError('no target %s' % t)
+        want.setdefault(t, set()).add(sub or None)
+    jobs, users, kvers, buildable = [], {}, {}, set()
+    for t in targets:
+        top = make_dump(t, tmpdir, dump=True)
+        if not top.get('PATCHVER'):
+            log('kconfig-check: %s: no kernel version, not buildable on this host, skipped' % t)
+            continue
+        buildable.add(t)
+        for v in (top['PATCHVER'], top['TESTING']):
+            if v:
+                kvers.setdefault(v, set()).add(t)
+        vers = []
+        if kernel in ('default', 'all'):
+            vers.append((top['PATCHVER'], False))
+        if kernel in ('testing', 'all') and top['TESTING'] and top['TESTING'] != top['PATCHVER']:
+            vers.append((top['TESTING'], True))
+        if kernel not in ('default', 'testing', 'all'):
+            if top['PATCHVER'] == kernel:
+                vers.append((kernel, False))
+            elif top['TESTING'] == kernel:
+                vers.append((kernel, True))
+        subs = top['SUBTARGETS'].split() or [None]
+        for kver, testing in vers:
+            for sub in subs:
+                info = make_dump(t, tmpdir, sub, testing)
+                for f in info['KCONFIG']:
+                    users[(kver, f)] = users.get((kver, f), 0) + 1
+                if t in want and None not in want[t] and sub not in want[t]:
+                    continue
+                if want and t not in want:
+                    continue
+                jobs.append((t, sub, kver, info))
+    return jobs, users, {v: ts == buildable for v, ts in kvers.items()}
+
+
+def report(findings, show_all, as_json, runs, elapsed, disk):
+    order = ['MISSING', 'DEAD'] + (['INEFFECTIVE', 'REDUNDANT', 'DUPLICATE'] if show_all else [])
+    findings = [x for x in findings if x['class'] in order]
+    findings.sort(key=lambda x: (x['owner'], x['kernel'], order.index(x['class']), x['symbol']))
+    counts = {c: sum(x['class'] == c for x in findings) for c in order}
+    compilers = {r['name'] + ' ' + r['kver']: r['cross'] + 'gcc' if r['cross'] else 'host'
+                 for r in runs}
+    if as_json:
+        json.dump({'counts': counts, 'findings': findings, 'compilers': compilers,
+                   'runs': len(runs), 'seconds': round(elapsed), 'work_bytes': disk},
+                  sys.stdout, indent=1)
+        print()
+    else:
+        for x in findings:
+            print('%s %s %s %s %s' % (x['owner'], x['kernel'], x['class'], x['symbol'], x['detail']))
+    host = sorted(k for k, v in compilers.items() if v == 'host')
+    log('kconfig-check: %d subtarget runs, %s; %ds, work dir peak %.1f GiB' % (
+        len(runs), ', '.join('%d %s' % (counts[c], c) for c in order), elapsed, disk / 2**30))
+    if host:
+        log('kconfig-check: host compiler for %d of %d runs (no toolchain in the staging dir): '
+            'toolchain-dependent symbols may differ from a real build' % (len(host), len(runs)))
+    return 1 if any(x['counts'] for x in findings) else 0
+
+
+def du(path):
+    total, seen = 0, set()
+    for root, _, files in os.walk(path):
+        for fn in files:
+            try:
+                st = os.lstat(os.path.join(root, fn))
+            except OSError:
+                continue
+            if st.st_ino not in seen:
+                seen.add(st.st_ino)
+                total += st.st_blocks * 512
+    return total
+
+
+def main():
+    ap = argparse.ArgumentParser(usage=USAGE, description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--target', action='append', default=[], metavar='T[/S]')
+    ap.add_argument('--kernel', default='default', metavar='default|testing|all|X.Y')
+    ap.add_argument('--all', action='store_true', help='also report INEFFECTIVE, REDUNDANT, DUPLICATE')
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('-j', type=int, default=1, dest='jobs')
+    ap.add_argument('--dl-dir', action='append', default=[])
+    ap.add_argument('--work-dir')
+    ap.add_argument('--staging-dir', default=os.path.join(TOPDIR, 'staging_dir'))
+    ap.add_argument('--keep', action='store_true', help='keep the prepared sources')
+    a = ap.parse_args()
+    start = time.time()
+    dl = a.dl_dir or [os.environ.get('DL_DIR') or os.path.join(TOPDIR, 'dl')]
+    work = a.work_dir or os.path.join(TOPDIR, 'tmp', 'kconfig-check')
+    os.makedirs(work, exist_ok=True)
+    work = tempfile.mkdtemp(prefix='run.', dir=work)
+    global WORK_TMP
+    WORK_TMP = os.path.join(work, 'tmp')
+    os.makedirs(WORK_TMP)
+
+    def terminate(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
+    ex = ThreadPoolExecutor(max(1, a.jobs))
+    try:
+        tmpinfo = os.path.join(work, 'tmpinfo')
+        jobs, users, complete = plan(a.target, a.kernel, tmpinfo)
+        if not jobs:
+            log('kconfig-check: nothing to check')
+            return 2
+        for src in sorted({j[3]['SOURCE'] for j in jobs}):
+            if not any(os.path.isfile(os.path.join(d, src)) for d in dl):
+                raise RuntimeError('%s not found in %s (download it, or pass --dl-dir)' % (
+                    src, ' '.join(dl)))
+        overrides = package_overrides(work, sorted({j[2] for j in jobs}), tmpinfo)
+        log('kconfig-check: %d subtarget runs, work dir %s' % (len(jobs), work))
+        prep = Prep(work, dl)
+        runs, errors = [], []
+
+        def one(job):
+            if STOP.is_set():
+                return None
+            try:
+                r = check_one(prep, work, a.staging_dir, overrides, job)
+                log('kconfig-check: %s %s done' % (r['name'], r['kver']))
+                return r
+            except Exception as e:
+                errors.append(str(e))
+                log('kconfig-check: %s' % e)
+                return None
+        for f in [ex.submit(one, j) for j in jobs]:
+            r = f.result()
+            if r:
+                runs.append(r)
+        disk = du(work)
+        findings = analyse(runs, users, kernel_options(), complete)
+        rc = report(findings, a.all, a.json, runs, time.time() - start, disk)
+        return 2 if errors else rc
+    except RuntimeError as e:
+        log('kconfig-check: %s' % e)
+        return 2
+    except KeyboardInterrupt:
+        STOP.set()
+        log('kconfig-check: interrupted')
+        return 130
+    finally:
+        # running jobs end on their own (or on the terminal's SIGINT), queued ones are skipped
+        STOP.set()
+        ex.shutdown(wait=True)
+        if not a.keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
