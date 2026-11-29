@@ -976,6 +976,9 @@ static const struct phylink_pcs_ops qca_uniphy_pcs_ops = {
 };
 
 static const struct of_device_id qca_uniphy_of_match[] = {
+	{ .compatible = "qcom,ipq5018-uniphy", .data = &ipq5018_data },
+	{ .compatible = "qcom,ipq6018-uniphy", .data = &ipq6018_data },
+	{ .compatible = "qcom,ipq8074-uniphy", .data = &ipq8074_data },
 	{ .compatible = "qualcomm,ipq5018-uniphy", .data = &ipq5018_data },
 	{ .compatible = "qualcomm,ipq6018-uniphy", .data = &ipq6018_data },
 	{ .compatible = "qualcomm,ipq8074-uniphy", .data = &ipq8074_data },
