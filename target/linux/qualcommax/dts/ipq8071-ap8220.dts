@@ -42,27 +42,27 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_power: power {
+		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 46 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy0radio";
 		};
 
-		bluetooth {
+		led-bluetooth {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_BLUETOOTH;
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
