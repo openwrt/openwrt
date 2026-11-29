@@ -56,15 +56,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -72,7 +72,7 @@
 		};
 	};
 
-	mdio_gpio_pins: mdio-gpio-pins {
+	mdio_gpio_pins: mdio-gpio-state {
 		pins = "gpio37", "gpio44";
 		function = "gpio";
 		bias-pull-up;
