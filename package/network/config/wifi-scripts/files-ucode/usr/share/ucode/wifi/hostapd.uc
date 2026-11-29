@@ -489,6 +489,7 @@ function device_capabilities(config) {
 
 	phy_capabilities.ht_capa = band.ht_capa ?? 0;
 	phy_capabilities.vht_capa = band.vht_capa ?? 0;
+	phy_capabilities.freqs = band.freqs ?? [];
 	phy_capabilities.he_mac_cap = [];
 	phy_capabilities.he_phy_cap = [];
 	phy_capabilities.eht_phy_cap = [];
@@ -503,6 +504,24 @@ function device_capabilities(config) {
 	phy_features.ftm_responder = device_extended_features(phy.extended_features, NL80211_EXT_FEATURE_ENABLE_FTM_RESPONDER);
 	phy_features.radar_background = device_extended_features(phy.extended_features, NL80211_EXT_FEATURE_RADAR_BACKGROUND);
 	phy_features.cipher_gcmp256 = iface.phy_cipher_gcmp256(phy);
+}
+
+/* Is there a 160 MHz block that ACS can use with acs_exclude_dfs?
+ * hostapd's bw_160[] has 36-64, 100-128 and 149-177 at 5 GHz, and ACS
+ * needs all eight channels enabled, allowed at 160 MHz, without NO-IR
+ * and, with the option, without radar detection.
+ */
+function dfs_free_160mhz_block() {
+	for (let first in [ 5180, 5500, 5745 ]) {
+		let usable = filter(phy_capabilities.freqs, (f) =>
+			f.freq >= first && f.freq <= first + 140 && !((f.freq - first) % 20) &&
+			!f.disabled && !f.no_ir && !f.radar && !f.no_160mhz);
+
+		if (length(usable) == 8)
+			return true;
+	}
+
+	return false;
 }
 
 function generate(config) {
@@ -537,6 +556,13 @@ function generate(config) {
 		delete config.enable_background_radar;
 	else
 		set_default(config, 'enable_background_radar', false);
+
+	/* without such a block, acs_exclude_dfs leaves ACS no channel and
+	 * the radio stays down
+	 */
+	if (config.band == '5g' && config.htmode in [ 'VHT160', 'HE160', 'EHT160' ] &&
+	    !dfs_free_160mhz_block())
+		delete config.acs_exclude_dfs;
 
 	append_vars(config, [ 'acs_chan_bias', 'acs_exclude_dfs', 'enable_background_radar' ]);
 
