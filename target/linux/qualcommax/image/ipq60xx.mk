@@ -192,6 +192,20 @@ define Device/linksys_mr7500
 endef
 TARGET_DEVICES += linksys_mr7500
 
+define Device/mercku_m6
+	$(call Device/FitImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := Mercku
+	DEVICE_MODEL := M6
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	SOC := ipq6000
+	DEVICE_DTS := ipq6000-mercku-m6
+	DEVICE_DTS_CONFIG := config@cp03-c1
+	DEVICE_PACKAGES := ipq-wifi-mercku_m6 kmod-leds-pwm
+endef
+TARGET_DEVICES += mercku_m6
+
 define Device/mikrotik_chateau-5g-r17-ax
 	$(call Device/UbiFit)
 	KERNEL := kernel-bin | mikrotik-lzma-loader

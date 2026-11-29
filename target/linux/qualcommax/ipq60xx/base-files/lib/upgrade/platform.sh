@@ -66,6 +66,84 @@ qihoo_bootconfig_toggle_rootfs() {
 	return 0
 }
 
+mercku_m6_bank_is_openwrt() {
+	local mtdnum ubidev
+
+	mtdnum=$(find_mtd_index "$1")
+	[ -n "$mtdnum" ] || return 1
+	ubidev=$(nand_find_ubi "$1")
+	if [ -z "$ubidev" ]; then
+		ubiattach --mtdn="$mtdnum" >/dev/null 2>&1 || return 1
+		ubidev=$(nand_find_ubi "$1")
+	fi
+
+	[ -n "$ubidev" ] && \
+	[ -n "$(nand_find_volume "$ubidev" rootfs)" ] && \
+	[ -z "$(nand_find_volume "$ubidev" ubi_rootfs)" ]
+}
+
+mercku_m6_check_ubi_ids() {
+	local ubidev=$(nand_find_ubi "$CI_UBIPART")
+
+	# The kernel mounts root=/dev/ubiblock0_1
+	[ -n "$ubidev" ] && \
+	[ "$(cat /sys/class/ubi/${ubidev}_0/name)" = "kernel" ] && \
+	[ "$(cat /sys/class/ubi/${ubidev}_1/name)" = "rootfs" ] && \
+	[ "$(cat /sys/class/ubi/${ubidev}_2/name)" = "rootfs_data" ]
+}
+
+mercku_m6_bootconfig_set() {
+	local part mtdidx tempfile
+
+	for part in 0:bootconfig 0:bootconfig1; do
+		mtdidx=$(find_mtd_index "$part")
+		[ -n "$mtdidx" ] || return 1
+		tempfile=/tmp/mtd"$mtdidx".bin
+
+		cat /dev/mtd"$mtdidx" > "$tempfile" || return 1
+		validate_bootconfig_magic "$tempfile" || return 1
+		set_bootconfig_primaryboot "$tempfile" "rootfs" "$1" || return 1
+		# mtd splits a partition name on ':', pass the device node
+		mtd write "$tempfile" /dev/mtd"$mtdidx" || return 1
+	done
+}
+
+mercku_m6_do_upgrade() {
+	local mtdidx primaryboot
+
+	# The boot chain names the rootfs bank that BOOTCONFIG selects
+	# "rootfs" and the other one "rootfs_1". If the selected bank
+	# already holds OpenWrt, upgrade it in place. Otherwise it holds
+	# the vendor firmware: install to the other bank and select it,
+	# so the vendor firmware is never overwritten.
+	if mercku_m6_bank_is_openwrt rootfs; then
+		CI_UBIPART=rootfs
+		primaryboot=
+	else
+		CI_UBIPART=rootfs_1
+		mtdidx=$(find_mtd_index 0:bootconfig)
+		[ -n "$mtdidx" ] && cat /dev/mtd"$mtdidx" > /tmp/bootconfig.bin && \
+			primaryboot=$(get_bootconfig_primaryboot /tmp/bootconfig.bin rootfs)
+		case "$primaryboot" in
+		0) primaryboot=1 ;;
+		1) primaryboot=0 ;;
+		*)
+			echo "cannot read rootfs primaryboot"
+			nand_do_upgrade_failed
+			;;
+		esac
+		remove_oem_ubi_volume wifi_fw
+		remove_oem_ubi_volume ubi_rootfs
+	fi
+
+	sync
+	nand_do_flash_file "$1" && \
+		mercku_m6_check_ubi_ids && \
+		{ [ -z "$primaryboot" ] || mercku_m6_bootconfig_set "$primaryboot"; } && \
+		nand_do_upgrade_success
+	nand_do_upgrade_failed
+}
+
 tplink_get_boot_part() {
 	local cur_boot_part
 	local args
@@ -275,6 +353,9 @@ platform_do_upgrade() {
 		linksys_mr_pre_upgrade "$1"
 		remove_oem_ubi_volume squashfs
 		nand_do_upgrade "$1"
+		;;
+	mercku,m6)
+		mercku_m6_do_upgrade "$1"
 		;;
 	tplink,eap610-outdoor|\
 	tplink,eap620-hd-v2|\
