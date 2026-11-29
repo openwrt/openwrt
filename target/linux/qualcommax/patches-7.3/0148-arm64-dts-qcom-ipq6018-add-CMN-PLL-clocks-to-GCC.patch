@@ -10,14 +10,16 @@ not add references for the CMN PLL bias clocks, leaving the GCC RCGs
 that use them without their clock parents.
 
 Pass both CMN PLL bias outputs to GCC by phandle and name so the clock
-driver can resolve these parents through its firmware clock lookups.
+driver can resolve these parents through its firmware clock lookups,
+and list them in the GCC binding.
 
 Fixes: 5df1a6ab80ab ("qualcommax: ipq60xx: pass UNIPHY clocks directly to GCC")
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 
 ---
- arch/arm64/boot/dts/qcom/ipq6018.dtsi | 9 +++++++--
- 1 file changed, 7 insertions(+), 2 deletions(-)
+ .../devicetree/bindings/clock/qcom,gcc-ipq6018.yaml | 4 ++++
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi               | 9 +++++++--
+ 2 files changed, 11 insertions(+), 2 deletions(-)
 
 --- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
@@ -49,3 +51,23 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  			#clock-cells = <1>;
  			#reset-cells = <1>;
  		};
+--- a/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
+@@ -35,6 +35,8 @@ properties:
+       - description: UNIPHY0 TX clock
+       - description: UNIPHY1 RX clock
+       - description: UNIPHY1 TX clock
++      - description: 300 MHz bias clock from the CMN PLL
++      - description: NSS NoC bias clock from the CMN PLL
+ 
+   clock-names:
+     minItems: 2
+@@ -45,6 +47,8 @@ properties:
+       - const: uniphy0_gcc_tx_clk
+       - const: uniphy1_gcc_rx_clk
+       - const: uniphy1_gcc_tx_clk
++      - const: bias_pll_cc_clk
++      - const: bias_pll_nss_noc_clk
+ 
+   '#power-domain-cells': false
+ 
