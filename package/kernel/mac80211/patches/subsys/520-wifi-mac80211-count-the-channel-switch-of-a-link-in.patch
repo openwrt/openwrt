@@ -1,0 +1,349 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 08:00:00 +0100
+Subject: [PATCH] wifi: mac80211: count the channel switch of a link in the
+ beacons of its partners
+
+With NL80211_ATTR_CNTDWN_OFFS_STA_PROF, the beacon of an AP MLD link
+holds the counters of the channel switch of another link in the per-STA
+profile of that link. Keep their offsets with the beacon, also for a
+beacon update without a tail and for the beacon that follows a channel
+switch or a colour change, and write into each Beacon frame that
+mac80211 builds the count of the switching link at its most recent
+TBTT, and 0 when it does not switch, as the standard requires.
+
+The links can share a TBTT, and the driver can build the partner's
+Beacon before the switching link's own Beacon of that TBTT, which lowers
+the counter. Take the counter as lowered by one, but not below 1, where
+the next Beacon of the switching link is due: where seven eighths of its
+beacon interval passed since mac80211 last built one. The Beacon frames
+of two links can be built on two CPUs, so the partner reads the counter
+of the switching link, the time of its last Beacon and the current time
+under a lock of that link.
+
+The rule assumes that the driver builds the Beacon of each link at the
+same lead to its TBTT. A partner TBTT less than an eighth of the beacon
+interval before the switching TBTT counts as the same TBTT and gets the
+next count, and where the last Beacon of the switching link was built
+more than an eighth of the interval later than the partner's, the
+partner gets a count one too high. The driver cannot build the Beacon
+of the switching link first instead: where two links switch, it cannot
+tell which of them carries the count of the other.
+
+A nontransmitted BSSID sends no Beacon of its own, while the transmitted
+BSSID of its set counts down for the whole radio. For a switching link
+that is a nontransmitted BSSID, take the counter and the time of the
+last Beacon from that transmitted BSSID, also of a set that is no AP
+MLD, while it switches as well. A failed switch request can leave it on
+the old channel, and its counter then holds no count or the count of a
+colour change.
+
+A driver that sends Beacon frames from a template gets the offsets in
+ieee80211_mutable_offsets and keeps the counters in the device; mac80211
+writes the counter into a template as it is.
+
+A management frame that user space sends with these counters, such as a
+Probe Response on one link while another link switches, gets the count
+of the most recent Beacon of the switching link, as the Channel Switch
+Count of the link itself does in ieee80211_mgmt_tx(). The frame is not
+built for a TBTT, so the count needs no lowering.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5876,6 +5876,11 @@ void ieee80211_report_low_ack(struct iee
+  * @cntdwn_counter_offs: array of IEEE80211_MAX_CNTDWN_COUNTERS_NUM offsets
+  *	to countdown counters.  This array can contain zero values which
+  *	should be ignored.
++ * @sta_prof_cntdwn_offs: offsets of the channel switch counters in the
++ *	per-STA profiles of the other links of the AP MLD, by the link ID of
++ *	the other link; zero values should be ignored. The driver sets each to
++ *	the counter of the other link while that link switches its channel,
++ *	and to 0 otherwise, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
+  * @mbssid_off: position of the multiple bssid element
+  * @crit_update_id: ID of the critical update whose Critical Update flag the
+  *	beacon carries (%NL80211_ATTR_CRIT_UPDATE_ID), 0 if mac80211 tracks no
+@@ -5886,6 +5891,8 @@ struct ieee80211_mutable_offsets {
+ 	u16 tim_length;
+ 
+ 	u16 cntdwn_counter_offs[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
++	u16 sta_prof_cntdwn_offs[IEEE80211_MLD_MAX_NUM_LINKS]
++				[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
+ 	u16 mbssid_off;
+ 	u32 crit_update_id;
+ };
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -1501,6 +1501,26 @@ static s64 ieee80211_link_crit_update_ne
+ 	return old;
+ }
+ 
++static void
++ieee80211_assign_sta_prof_cntdwn(struct beacon_data *new,
++				 const struct beacon_data *old,
++				 const struct cfg80211_beacon_data *params)
++{
++	BUILD_BUG_ON(sizeof(new->sta_prof_cntdwn_offs) !=
++		     sizeof(params->sta_prof_cntdwn_offs));
++
++	if (old) {
++		new->sta_prof_cntdwn_links = old->sta_prof_cntdwn_links;
++		memcpy(new->sta_prof_cntdwn_offs, old->sta_prof_cntdwn_offs,
++		       sizeof(new->sta_prof_cntdwn_offs));
++		return;
++	}
++
++	new->sta_prof_cntdwn_links = params->sta_prof_cntdwn_links;
++	memcpy(new->sta_prof_cntdwn_offs, params->sta_prof_cntdwn_offs,
++	       sizeof(new->sta_prof_cntdwn_offs));
++}
++
+ static int
+ ieee80211_assign_beacon(struct ieee80211_sub_if_data *sdata,
+ 			struct ieee80211_link_data *link,
+@@ -1608,6 +1628,9 @@ ieee80211_assign_beacon(struct ieee80211
+ 		if (old)
+ 			memcpy(new->tail, old->tail, new_tail_len);
+ 
++	ieee80211_assign_sta_prof_cntdwn(new, params->tail ? NULL : old,
++					 params);
++
+ 	err = ieee80211_set_probe_resp(sdata, params->probe_resp,
+ 				       params->probe_resp_len, csa, cca, link);
+ 	if (err < 0) {
+@@ -4498,6 +4521,9 @@ cfg80211_beacon_dup(struct cfg80211_beac
+ 	/* might copy -1, meaning no changes requested */
+ 	new_beacon->ftm_responder = beacon->ftm_responder;
+ 	new_beacon->crit_update_id = beacon->crit_update_id;
++	new_beacon->sta_prof_cntdwn_links = beacon->sta_prof_cntdwn_links;
++	memcpy(new_beacon->sta_prof_cntdwn_offs, beacon->sta_prof_cntdwn_offs,
++	       sizeof(new_beacon->sta_prof_cntdwn_offs));
+ 	if (beacon->lci) {
+ 		new_beacon->lci_len = beacon->lci_len;
+ 		new_beacon->lci = pos;
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -297,6 +297,9 @@ struct beacon_data {
+ 	struct ieee80211_meshconf_ie *meshconf;
+ 	u16 cntdwn_counter_offsets[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
+ 	u8 cntdwn_current_counter;
++	u16 sta_prof_cntdwn_links;
++	u16 sta_prof_cntdwn_offs[IEEE80211_MLD_MAX_NUM_LINKS]
++				[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
+ 	struct cfg80211_mbssid_elems *mbssid_ies;
+ 	struct cfg80211_rnr_elems *rnr_ies;
+ 	/* IEEE80211_CRIT_UPDATE() of the critical update of the beacon */
+@@ -1156,6 +1159,11 @@ struct ieee80211_link_data_ap {
+ 
+ 	/* IEEE80211_ADV_TTLM_DURATION_SET | duration, or 0 */
+ 	u32 adv_ttlm_duration;
++
++	/* protects the countdown counter of beacon and beacon_pulled */
++	spinlock_t cntdwn_lock;
++	/* boottime ns of the last beacon pull that was no template */
++	u64 beacon_pulled;
+ };
+ 
+ struct ieee80211_link_data {
+@@ -2326,6 +2334,9 @@ int ieee80211_apvlan_sync_sta_links(stru
+ /* tx handling */
+ void ieee80211_clear_tx_pending(struct ieee80211_local *local);
+ void ieee80211_tx_pending(struct tasklet_struct *t);
++void ieee80211_mgmt_tx_sta_prof_cntdwn(struct ieee80211_sub_if_data *sdata,
++				       struct cfg80211_mgmt_tx_params *params,
++				       u8 *data);
+ netdev_tx_t ieee80211_monitor_start_xmit(struct sk_buff *skb,
+ 					 struct net_device *dev);
+ netdev_tx_t ieee80211_subif_start_xmit(struct sk_buff *skb,
+--- a/net/mac80211/link.c
++++ b/net/mac80211/link.c
+@@ -125,6 +125,8 @@ void ieee80211_link_setup(struct ieee802
+ {
+ 	if (link->sdata->vif.type == NL80211_IFTYPE_STATION)
+ 		ieee80211_mgd_setup_link(link);
++	else if (link->sdata->vif.type == NL80211_IFTYPE_AP)
++		spin_lock_init(&link->u.ap.cntdwn_lock);
+ }
+ 
+ void ieee80211_link_init(struct ieee80211_sub_if_data *sdata,
+--- a/net/mac80211/offchannel.c
++++ b/net/mac80211/offchannel.c
+@@ -1031,6 +1031,9 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 		rcu_read_unlock();
+ 	}
+ 
++	if (sdata->vif.type == NL80211_IFTYPE_AP)
++		ieee80211_mgmt_tx_sta_prof_cntdwn(sdata, params, data);
++
+ 	IEEE80211_SKB_CB(skb)->flags = flags;
+ 	IEEE80211_SKB_CB(skb)->control.flags |= IEEE80211_TX_CTRL_DONT_USE_RATE_MASK;
+ 
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -5467,6 +5467,102 @@ static int ieee80211_beacon_add_tim(stru
+ 	return 0;
+ }
+ 
++/* the beacon of a nontransmitted BSSID is not sent, so it does not count */
++static struct ieee80211_link_data *
++ieee80211_sta_prof_cntdwn_link(struct ieee80211_link_data *link)
++{
++	struct ieee80211_bss_conf *tx_conf;
++
++	if (!link->conf->nontransmitted)
++		return link;
++
++	tx_conf = rcu_dereference(link->conf->tx_bss_conf);
++	if (!tx_conf)
++		return NULL;
++
++	return rcu_dereference(vif_to_sdata(tx_conf->vif)->link[tx_conf->link_id]);
++}
++
++static u8 ieee80211_sta_prof_cntdwn(struct ieee80211_link_data *link,
++				    bool is_template)
++{
++	struct beacon_data *beacon;
++	u64 bi, age;
++	u8 count;
++
++	if (!link->conf->csa_active)
++		return 0;
++
++	link = ieee80211_sta_prof_cntdwn_link(link);
++	if (!link || !link->conf->csa_active)
++		return 0;
++
++	if (is_template) {
++		beacon = rcu_dereference(link->u.ap.beacon);
++		return beacon ? beacon->cntdwn_current_counter : 0;
++	}
++
++	spin_lock_bh(&link->u.ap.cntdwn_lock);
++	beacon = rcu_dereference(link->u.ap.beacon);
++	count = beacon ? beacon->cntdwn_current_counter : 0;
++	age = ktime_get_boottime_ns() - link->u.ap.beacon_pulled;
++	spin_unlock_bh(&link->u.ap.cntdwn_lock);
++
++	bi = ieee80211_tu_to_usec(link->conf->beacon_int) * NSEC_PER_USEC;
++	if (count > 1 && age >= bi - bi / 8)
++		count--;
++
++	return count;
++}
++
++static void
++ieee80211_sta_prof_cntdwn_write(struct ieee80211_sub_if_data *sdata,
++				unsigned long links,
++				u16 (*cntdwn_offs)[IEEE80211_MAX_CNTDWN_COUNTERS_NUM],
++				u8 *buf, size_t len, bool is_template)
++{
++	unsigned int link_id;
++	int i;
++
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		struct ieee80211_link_data *link;
++		u8 count = 0;
++
++		link = rcu_dereference(sdata->link[link_id]);
++		if (link)
++			count = ieee80211_sta_prof_cntdwn(link, is_template);
++
++		for (i = 0; i < IEEE80211_MAX_CNTDWN_COUNTERS_NUM; i++) {
++			u16 offs = cntdwn_offs[link_id][i];
++
++			if (offs && !WARN_ON_ONCE(offs >= len))
++				buf[offs] = count;
++		}
++	}
++}
++
++static void ieee80211_set_beacon_sta_prof_cntdwn(struct ieee80211_sub_if_data *sdata,
++						 struct beacon_data *beacon,
++						 bool is_template)
++{
++	ieee80211_sta_prof_cntdwn_write(sdata, beacon->sta_prof_cntdwn_links,
++					beacon->sta_prof_cntdwn_offs,
++					beacon->tail, beacon->tail_len,
++					is_template);
++}
++
++void ieee80211_mgmt_tx_sta_prof_cntdwn(struct ieee80211_sub_if_data *sdata,
++				       struct cfg80211_mgmt_tx_params *params,
++				       u8 *data)
++{
++	rcu_read_lock();
++	/* a frame carries the count of the newest Beacon frame of each link */
++	ieee80211_sta_prof_cntdwn_write(sdata, params->sta_prof_cntdwn_links,
++					params->sta_prof_cntdwn_offs, data,
++					params->len, true);
++	rcu_read_unlock();
++}
++
+ static void ieee80211_set_beacon_cntdwn(struct ieee80211_sub_if_data *sdata,
+ 					struct beacon_data *beacon,
+ 					struct ieee80211_link_data *link)
+@@ -5742,6 +5838,23 @@ int ieee80211_encrypt_tx_skb(struct sk_b
+ EXPORT_SYMBOL_GPL(ieee80211_encrypt_tx_skb);
+ 
+ static void
++ieee80211_beacon_sta_prof_offs(struct beacon_data *beacon,
++			       struct ieee80211_mutable_offsets *offs,
++			       u16 csa_off_base)
++{
++	unsigned long links = beacon->sta_prof_cntdwn_links;
++	unsigned int link_id;
++	int i;
++
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS)
++		for (i = 0; i < IEEE80211_MAX_CNTDWN_COUNTERS_NUM; i++)
++			if (beacon->sta_prof_cntdwn_offs[link_id][i])
++				offs->sta_prof_cntdwn_offs[link_id][i] =
++					csa_off_base +
++					beacon->sta_prof_cntdwn_offs[link_id][i];
++}
++
++static void
+ ieee80211_beacon_get_finish(struct ieee80211_hw *hw,
+ 			    struct ieee80211_vif *vif,
+ 			    struct ieee80211_link_data *link,
+@@ -5769,6 +5882,8 @@ ieee80211_beacon_get_finish(struct ieee8
+ 
+ 			offs->cntdwn_counter_offs[i] = csa_off_base + csa_off;
+ 		}
++
++		ieee80211_beacon_sta_prof_offs(beacon, offs, csa_off_base);
+ 	}
+ 
+ 	band = chanctx_conf->def.chan->band;
+@@ -5913,11 +6028,16 @@ __ieee80211_beacon_get_ap(struct ieee802
+ {
+ 	struct ieee80211_local *local = hw_to_local(hw);
+ 	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
++	bool stamp = !is_template &&
++		     (ieee80211_vif_is_mld(vif) || beacon->mbssid_ies);
+ 	struct ieee80211_if_ap *ap = &sdata->u.ap;
+ 	struct sk_buff *skb = NULL;
+ 	u16 csa_off_base = 0;
+ 	int mbssid_len;
+ 
++	if (stamp)
++		spin_lock_bh(&link->u.ap.cntdwn_lock);
++
+ 	if (beacon->cntdwn_counter_offsets[0]) {
+ 		if (!is_template)
+ 			ieee80211_beacon_update_cntdwn(vif, link->link_id);
+@@ -5925,6 +6045,13 @@ __ieee80211_beacon_get_ap(struct ieee802
+ 		ieee80211_set_beacon_cntdwn(sdata, beacon, link);
+ 	}
+ 
++	if (stamp) {
++		link->u.ap.beacon_pulled = ktime_get_boottime_ns();
++		spin_unlock_bh(&link->u.ap.cntdwn_lock);
++	}
++
++	ieee80211_set_beacon_sta_prof_cntdwn(sdata, beacon, is_template);
++
+ 	/* headroom, head length,
+ 	 * tail length, maximum TIM length and multiple BSSID length
+ 	 */

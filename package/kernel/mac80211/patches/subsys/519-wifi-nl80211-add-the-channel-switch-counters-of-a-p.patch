@@ -1,0 +1,326 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 08:00:00 +0100
+Subject: [PATCH] wifi: nl80211: add the channel switch counters of a partner
+ link
+
+While an affiliated AP of an AP MLD switches its channel, each other AP
+of the AP MLD carries the Channel Switch Announcement, Extended Channel
+Switch Announcement and Max Channel Switch Time elements of that AP in
+the per-STA profile of that AP in the Basic Multi-Link element of its
+Beacon and Probe Response frames, with the timing of the switching AP
+(IEEE 802.11be-2024). User space builds those beacons, but only the
+stack below it sees the TBTTs of the switching link, so the count in the
+beacons of the other links stays at the value of their last update.
+
+Add an attribute with which user space gives, in the beacon of a link,
+the offsets of the counters that count for another link, by the link ID
+of that link, and an extended feature with which the driver declares
+that it keeps each of them at the count of that link, and at 0 while
+that link does not switch. The attribute goes with any beacon, so that
+the beacons of a channel switch or a colour change of a link can carry
+the counters of another switch as well.
+
+User space sends the Probe Responses of a link with NL80211_CMD_FRAME,
+so take the attribute there too, with the offsets in the frame, under
+the same extended feature. Check each offset against the frame length,
+as for the offsets of the own counters, and each link ID against the
+links of the interface.
+
+Pass the link ID of the request to nl80211_parse_beacon(), since the
+beacons nested in a channel switch or a colour change request carry no
+link ID of their own.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1424,6 +1424,9 @@ struct cfg80211_rnr_elems {
+ 	} elem[] __counted_by(cnt);
+ };
+ 
++/* a Channel Switch Announcement and an Extended Channel Switch Announcement */
++#define CFG80211_MAX_STA_PROF_CNTDWN	2
++
+ /**
+  * struct cfg80211_beacon_data - beacon data
+  * @link_id: the link ID for the AP MLD link sending this beacon
+@@ -1466,6 +1469,11 @@ struct cfg80211_rnr_elems {
+  * @crit_update_id: ID of the critical update to which the Critical Update
+  *	flag in @head belongs, 0 if none is given, see
+  *	%NL80211_ATTR_CRIT_UPDATE_ID
++ * @sta_prof_cntdwn_links: links of the AP MLD whose channel switch counters
++ *	@tail carries in their per-STA profiles
++ * @sta_prof_cntdwn_offs: offsets in @tail of those counters, by the link ID
++ *	of the link they count for; zero values are to be ignored, see
++ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF
+  */
+ struct cfg80211_beacon_data {
+ 	unsigned int link_id;
+@@ -1499,6 +1507,10 @@ struct cfg80211_beacon_data {
+ 	const struct ieee80211_uhr_operation *uhr_oper;
+ 
+ 	u32 crit_update_id;
++
++	u16 sta_prof_cntdwn_links;
++	u16 sta_prof_cntdwn_offs[IEEE80211_MLD_MAX_NUM_LINKS]
++				[CFG80211_MAX_STA_PROF_CNTDWN];
+ };
+ 
+ struct mac_address {
+@@ -4044,6 +4056,11 @@ struct cfg80211_update_ft_ies_params {
+  *	that the link ID isn't validated (much), it's in range but the
+  *	link might not exist (or be used by the receiver STA)
+  * @no_sta: set if the frame should not be transmitted using an existing STA
++ * @sta_prof_cntdwn_links: links of the AP MLD whose channel switch counters
++ *	the frame carries in their per-STA profiles
++ * @sta_prof_cntdwn_offs: offsets in @buf of those counters, by the link ID
++ *	of the link they count for; zero values are to be ignored, see
++ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF
+  */
+ struct cfg80211_mgmt_tx_params {
+ 	struct ieee80211_channel *chan;
+@@ -4057,6 +4074,9 @@ struct cfg80211_mgmt_tx_params {
+ 	const u16 *csa_offsets;
+ 	int link_id;
+ 	bool no_sta;
++	u16 sta_prof_cntdwn_links;
++	u16 sta_prof_cntdwn_offs[IEEE80211_MLD_MAX_NUM_LINKS]
++				[CFG80211_MAX_STA_PROF_CNTDWN];
+ };
+ 
+ /**
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -3461,6 +3461,15 @@ enum nl80211_commands {
+  *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
+  *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
+  *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
++ * @NL80211_ATTR_CNTDWN_OFFS_STA_PROF: The channel switch counters that the
++ *	beacon or a management frame of an AP MLD link carries for other links
++ *	of the AP MLD, in their per-STA profiles in the Basic Multi-Link
++ *	element. A nested array; each entry has the %NL80211_ATTR_MLO_LINK_ID
++ *	of the other link and %NL80211_ATTR_CNTDWN_OFFS_BEACON, the offsets of
++ *	its counters in the beacon tail, or in the frame of %NL80211_ATTR_FRAME.
++ *	Valid in each beacon of %NL80211_CMD_START_AP, %NL80211_CMD_SET_BEACON,
++ *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
++ *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
+  *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+@@ -4083,6 +4092,7 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_AP_REMOVAL_TSF,
+ 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
+ 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
++	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
+ 
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+@@ -7560,6 +7570,11 @@ enum nl80211_feature_flags {
+  *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
+  *	%NL80211_CMD_SET_TID_TO_LINK_MAPPING on the AP interface: it sends the
+  *	frames of each TID only on the links the mapping gives for it.
++ * @NL80211_EXT_FEATURE_STA_PROF_CNTDWN: The driver takes
++ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF in beacons and in
++ *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
++ *	switch count of the other link, and to 0 while that link does not
++ *	switch.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7651,6 +7666,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MSCS,
+ 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
+ 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
++	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -1146,6 +1146,8 @@ static const struct nla_policy nl80211_p
+ 	[NL80211_ATTR_AP_REMOVAL_TSF] = { .type = NLA_U64 },
+ 	[NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME] = { .type = NLA_U64 },
+ 	[NL80211_ATTR_AP_REMOVAL_LINK_TBTT] = { .type = NLA_U64 },
++	[NL80211_ATTR_CNTDWN_OFFS_STA_PROF] =
++		NLA_POLICY_NESTED_ARRAY(nl80211_policy),
+ };
+ 
+ /* policy for the key attributes */
+@@ -6753,8 +6755,69 @@ static int nl80211_calculate_ap_operatio
+ 	return 0;
+ }
+ 
++static int nl80211_parse_sta_prof_cntdwn(struct cfg80211_registered_device *rdev,
++					 struct nlattr *attr, int own_link_id,
++					 size_t len, u16 *links,
++					 u16 (*cntdwn_offs)[CFG80211_MAX_STA_PROF_CNTDWN],
++					 struct netlink_ext_ack *extack)
++{
++	struct nlattr **tb __free(kfree) = NULL;
++	struct nlattr *entry;
++	int rem;
++
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
++		return -EOPNOTSUPP;
++
++	tb = kcalloc(NL80211_ATTR_MAX + 1, sizeof(*tb), GFP_KERNEL);
++	if (!tb)
++		return -ENOMEM;
++
++	nla_for_each_nested(entry, attr, rem) {
++		const u16 *offs;
++		unsigned int i, n;
++		u8 link_id;
++		int err;
++
++		err = nla_parse_nested(tb, NL80211_ATTR_MAX, entry, NULL,
++				       extack);
++		if (err)
++			return err;
++
++		if (!tb[NL80211_ATTR_MLO_LINK_ID] ||
++		    !tb[NL80211_ATTR_CNTDWN_OFFS_BEACON]) {
++			NL_SET_BAD_ATTR(extack, entry);
++			return -EINVAL;
++		}
++
++		link_id = nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
++		n = nla_len(tb[NL80211_ATTR_CNTDWN_OFFS_BEACON]) / sizeof(u16);
++		if (link_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
++		    link_id == own_link_id || (*links & BIT(link_id)) || !n ||
++		    n > CFG80211_MAX_STA_PROF_CNTDWN ||
++		    nla_len(tb[NL80211_ATTR_CNTDWN_OFFS_BEACON]) % sizeof(u16)) {
++			NL_SET_BAD_ATTR(extack, entry);
++			return -EINVAL;
++		}
++
++		offs = nla_data(tb[NL80211_ATTR_CNTDWN_OFFS_BEACON]);
++		for (i = 0; i < n; i++) {
++			if (!offs[i] || offs[i] >= len) {
++				NL_SET_BAD_ATTR(extack, entry);
++				return -EINVAL;
++			}
++
++			cntdwn_offs[link_id][i] = offs[i];
++		}
++
++		*links |= BIT(link_id);
++	}
++
++	return 0;
++}
++
+ static int nl80211_parse_beacon(struct cfg80211_registered_device *rdev,
+-				struct nlattr *attrs[],
++				struct nlattr *attrs[], unsigned int link_id,
+ 				struct cfg80211_beacon_data *bcn,
+ 				struct ieee80211_channel *chan,
+ 				struct netlink_ext_ack *extack)
+@@ -6764,7 +6827,7 @@ static int nl80211_parse_beacon(struct c
+ 
+ 	memset(bcn, 0, sizeof(*bcn));
+ 
+-	bcn->link_id = nl80211_link_id(attrs);
++	bcn->link_id = link_id;
+ 
+ 	if (attrs[NL80211_ATTR_BEACON_HEAD]) {
+ 		bcn->head = nla_data(attrs[NL80211_ATTR_BEACON_HEAD]);
+@@ -6854,6 +6917,16 @@ static int nl80211_parse_beacon(struct c
+ 			nla_get_u32(attrs[NL80211_ATTR_CRIT_UPDATE_ID]);
+ 	}
+ 
++	if (attrs[NL80211_ATTR_CNTDWN_OFFS_STA_PROF]) {
++		err = nl80211_parse_sta_prof_cntdwn(rdev,
++				attrs[NL80211_ATTR_CNTDWN_OFFS_STA_PROF],
++				bcn->link_id, bcn->tail_len,
++				&bcn->sta_prof_cntdwn_links,
++				bcn->sta_prof_cntdwn_offs, extack);
++		if (err)
++			return err;
++	}
++
+ 	if (attrs[NL80211_ATTR_MBSSID_ELEMS]) {
+ 		struct cfg80211_mbssid_elems *mbssid =
+ 			nl80211_parse_mbssid_elems(&rdev->wiphy,
+@@ -7406,7 +7479,7 @@ static int nl80211_start_ap(struct sk_bu
+ 		goto out;
+ 	}
+ 
+-	err = nl80211_parse_beacon(rdev, info->attrs, &params->beacon,
++	err = nl80211_parse_beacon(rdev, info->attrs, link_id, &params->beacon,
+ 				   params->chandef.chan, info->extack);
+ 	if (err)
+ 		goto out;
+@@ -7587,7 +7660,7 @@ static int nl80211_set_beacon(struct sk_
+ 	if (!params)
+ 		return -ENOMEM;
+ 
+-	err = nl80211_parse_beacon(rdev, info->attrs, &params->beacon,
++	err = nl80211_parse_beacon(rdev, info->attrs, link_id, &params->beacon,
+ 				   wdev->links[link_id].ap.chandef.chan,
+ 				   info->extack);
+ 	if (err)
+@@ -12378,7 +12451,8 @@ static int nl80211_channel_switch(struct
+ 	if (!need_new_beacon)
+ 		goto skip_beacons;
+ 
+-	err = nl80211_parse_beacon(rdev, info->attrs, &params.beacon_after,
++	err = nl80211_parse_beacon(rdev, info->attrs, link_id,
++				   &params.beacon_after,
+ 				   params.chandef.chan, info->extack);
+ 	if (err)
+ 		goto free;
+@@ -12395,7 +12469,7 @@ static int nl80211_channel_switch(struct
+ 	if (err)
+ 		goto free;
+ 
+-	err = nl80211_parse_beacon(rdev, csa_attrs, &params.beacon_csa,
++	err = nl80211_parse_beacon(rdev, csa_attrs, link_id, &params.beacon_csa,
+ 				   wdev->links[link_id].ap.chandef.chan,
+ 				   info->extack);
+ 	if (err)
+@@ -14940,6 +15014,23 @@ static int nl80211_tx_mgmt(struct sk_buf
+ 	if (err)
+ 		return err;
+ 
++	if (info->attrs[NL80211_ATTR_CNTDWN_OFFS_STA_PROF]) {
++		struct nlattr *attr = info->attrs[NL80211_ATTR_CNTDWN_OFFS_STA_PROF];
++
++		err = nl80211_parse_sta_prof_cntdwn(rdev, attr, params.link_id,
++						    params.len,
++						    &params.sta_prof_cntdwn_links,
++						    params.sta_prof_cntdwn_offs,
++						    info->extack);
++		if (err)
++			return err;
++
++		if (params.sta_prof_cntdwn_links & ~wdev->valid_links) {
++			NL_SET_BAD_ATTR(info->extack, attr);
++			return -EINVAL;
++		}
++	}
++
+ 	if (!params.dont_wait_for_ack) {
+ 		msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+ 		if (!msg)
+@@ -19401,7 +19492,8 @@ static int nl80211_color_change(struct s
+ 	if (!wdev->links[params.link_id].ap.beacon_interval)
+ 		return -EINVAL;
+ 
+-	err = nl80211_parse_beacon(rdev, info->attrs, &params.beacon_next,
++	err = nl80211_parse_beacon(rdev, info->attrs, params.link_id,
++				   &params.beacon_next,
+ 				   wdev->links[params.link_id].ap.chandef.chan,
+ 				   info->extack);
+ 	if (err)
+@@ -19417,7 +19509,8 @@ static int nl80211_color_change(struct s
+ 	if (err)
+ 		goto out;
+ 
+-	err = nl80211_parse_beacon(rdev, tb, &params.beacon_color_change,
++	err = nl80211_parse_beacon(rdev, tb, params.link_id,
++				   &params.beacon_color_change,
+ 				   wdev->links[params.link_id].ap.chandef.chan,
+ 				   info->extack);
+ 	if (err)
