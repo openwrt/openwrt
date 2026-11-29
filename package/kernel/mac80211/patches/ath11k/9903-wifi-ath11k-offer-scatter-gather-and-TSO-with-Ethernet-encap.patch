@@ -1,0 +1,70 @@
+From 3a7e24111e6dafe2912f5cd9c58ff2c981107f78 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:05:17 +0100
+Subject: [PATCH ath-next v2 6/9] wifi: ath11k: offer scatter-gather and TSO
+ with Ethernet encap
+
+Tell mac80211 that the frames its netdevs send with Ethernet encap may
+be TCP batches with fragments (NETIF_F_SG, TSO and TSO6, up to 16
+segments), on a device whose TCL takes them (IPQ8074). mac80211 segments
+them in software on every other path. As ath11k enables airtime queue
+limits, mac80211 also segments a batch whose airtime estimate is more
+than it can charge to one frame, or whose station has no known rate
+yet. A batch that is dropped returns its airtime charge to its station
+through ath11k_dp_tx_drop(), as the other dropped encap frames do.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c |  6 ++++++
+ drivers/net/wireless/ath/ath11k/dp_tx.h |  1 +
+ drivers/net/wireless/ath/ath11k/mac.c   | 12 ++++++++++++
+ 3 files changed, 19 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -15,6 +15,12 @@
+ #include "peer.h"
+ #include "mac.h"
+ 
++/* Whether the netdevs of this device offer TSO and scatter-gather */
++bool ath11k_dp_tx_tso_wanted(struct ath11k_base *ab)
++{
++	return ab->hw_params.tx_tso;
++}
++
+ static enum hal_tcl_encap_type
+ ath11k_dp_tx_get_encap_type(struct ath11k_vif *arvif, struct sk_buff *skb)
+ {
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -22,6 +22,7 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+ 		 struct ath11k_sta *arsta, struct sk_buff *skb, int held_ring);
+ bool ath11k_dp_tx_idr_has_room(struct dp_tx_ring *tx_ring, int n);
++bool ath11k_dp_tx_tso_wanted(struct ath11k_base *ab);
+ int ath11k_dp_tx_gso(struct ath11k *ar, struct ath11k_vif *arvif,
+ 		     struct ieee80211_sta *sta, struct sk_buff *skb,
+ 		     int held_ring);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10884,6 +10884,18 @@ static int __ath11k_mac_register(struct
+ 	if (ath11k_mac_eth_mode(ab)) {
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_TX_ENCAP_OFFLOAD);
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_RX_DECAP_OFFLOAD);
++
++		/*
++		 * The TCL takes a TCP batch whole, with its payload in
++		 * fragments, when the frame goes out with Ethernet encap.
++		 */
++		if (ath11k_dp_tx_tso_wanted(ab)) {
++			ar->hw->encap_netdev_features = NETIF_F_SG |
++							NETIF_F_TSO |
++							NETIF_F_TSO6;
++			ar->hw->encap_gso_max_segs =
++				ATH11K_DP_TX_TSO_MAX_SEGS;
++		}
+ 	}
+ 
+ 	if (cap->nss_ratio_enabled)
