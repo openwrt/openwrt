@@ -22,7 +22,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
 ---
 --- a/Documentation/devicetree/bindings/net/wireless/qcom,ath11k.yaml
 +++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath11k.yaml
-@@ -21,6 +21,7 @@ properties:
+@@ -21,12 +21,13 @@ properties:
        - qcom,ipq6018-wifi
        - qcom,wcn6750-wifi
        - qcom,ipq5018-wifi
@@ -30,7 +30,14 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  
    reg:
      maxItems: 1
-@@ -268,6 +269,29 @@ allOf:
+ 
+   interrupts:
+-    minItems: 32
++    minItems: 13
+     maxItems: 52
+ 
+   interrupt-names:
+@@ -265,6 +266,33 @@ allOf:
              - description: interrupt event for ring DP20
              - description: interrupt event for ring DP21
              - description: interrupt event for ring DP22
@@ -57,6 +64,10 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
 +            - description: interrupt event for ring DP6
 +            - description: interrupt event for ring DP7
 +            - description: interrupt event for ring DP8
++    else:
++      properties:
++        interrupts:
++          minItems: 32
  
  examples:
    - |
