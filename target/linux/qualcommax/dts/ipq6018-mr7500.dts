@@ -60,7 +60,7 @@
 	leds {
 		compatible = "pwm-leds";
 
-		led-usb {
+		led-0 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_USB;
 			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
@@ -70,7 +70,7 @@
 			linux,default-trigger = "usbport";
 		};
 
-		led_system_red: led-red {
+		led_system_red: led-1 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_INDICATOR;
 			pwms = <&pwm 2 1250000>;
@@ -78,14 +78,14 @@
 			panic-indicator;
 		};
 
-		led_system_green: led-green {
+		led_system_green: led-2 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_INDICATOR;
 			pwms = <&pwm 3 1250000>;
 			max-brightness = <255>;
 		};
 
-		led_system_blue: led-blue {
+		led_system_blue: led-3 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
 			pwms = <&pwm 0 1250000>;
