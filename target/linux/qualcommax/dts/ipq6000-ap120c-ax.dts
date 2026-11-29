@@ -46,20 +46,20 @@
 		pinctrl-0 = <&led_pins>;
 		pinctrl-names = "default";
 
-		led_status_green: status {
+		led_status_green: led-status {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 55 GPIO_ACTIVE_LOW>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
