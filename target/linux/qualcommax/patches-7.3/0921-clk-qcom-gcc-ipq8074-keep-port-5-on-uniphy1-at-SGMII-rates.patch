@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: André Valentin <avalentin@marcant.net>
+Date: Sun, 08 Nov 2026 08:23:02 +0100
+Subject: [PATCH] clk: qcom: gcc-ipq8074: keep port 5 on uniphy1 at SGMII rates
+
+Port 5 can be clocked from uniphy1, which runs at 312.5 MHz with the
+PHY in 2500BASE-X and at 125 MHz in SGMII. The port 5 RX and TX
+frequency tables serve uniphy1 only at 312.5 MHz: 125 MHz lists
+uniphy1 / 2.5 and then uniphy0 / 1, 25 MHz lists uniphy1 / 12.5 and
+then uniphy0 / 5. __clk_rcg2_select_conf() takes the first config that
+gives the rate exactly, so once uniphy1 runs at 125 MHz, a 1G or 100M
+rate that reaches the RCG moves the port onto uniphy0 whenever uniphy0
+runs at 125 MHz, and otherwise leaves it on uniphy1 at 50 MHz (1G) or
+10 MHz (100M).
+
+Add uniphy1 / 1 to the 125 MHz configs and uniphy1 / 5 to the 25 MHz
+configs. They go after the existing uniphy1 entries, which serve uniphy1
+at 312.5 MHz, so that 2500BASE-X keeps its divider, and before uniphy0.
+
+The port 6 tables already list uniphy2 / 1 and uniphy2 / 5 next to
+uniphy2 / 2.5 and uniphy2 / 12.5.
+
+Suggested-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://lore.kernel.org/r/20261108072302.2311227-3-avalentin@marcant.net
+Signed-off-by: André Valentin <avalentin@marcant.net>
+---
+--- a/drivers/clk/qcom/gcc-ipq8074.c
++++ b/drivers/clk/qcom/gcc-ipq8074.c
+@@ -1679,11 +1679,13 @@ static struct clk_regmap_div nss_port4_t
+ 
+ static const struct freq_conf ftbl_nss_port5_rx_clk_src_25[] = {
+ 	C(P_UNIPHY1_RX, 12.5, 0, 0),
++	C(P_UNIPHY1_RX, 5, 0, 0),
+ 	C(P_UNIPHY0_RX, 5, 0, 0),
+ };
+ 
+ static const struct freq_conf ftbl_nss_port5_rx_clk_src_125[] = {
+ 	C(P_UNIPHY1_RX, 2.5, 0, 0),
++	C(P_UNIPHY1_RX, 1, 0, 0),
+ 	C(P_UNIPHY0_RX, 1, 0, 0),
+ };
+ 
+@@ -1749,11 +1751,13 @@ static struct clk_regmap_div nss_port5_r
+ 
+ static const struct freq_conf ftbl_nss_port5_tx_clk_src_25[] = {
+ 	C(P_UNIPHY1_TX, 12.5, 0, 0),
++	C(P_UNIPHY1_TX, 5, 0, 0),
+ 	C(P_UNIPHY0_TX, 5, 0, 0),
+ };
+ 
+ static const struct freq_conf ftbl_nss_port5_tx_clk_src_125[] = {
+ 	C(P_UNIPHY1_TX, 2.5, 0, 0),
++	C(P_UNIPHY1_TX, 1, 0, 0),
+ 	C(P_UNIPHY0_TX, 1, 0, 0),
+ };
+ 
