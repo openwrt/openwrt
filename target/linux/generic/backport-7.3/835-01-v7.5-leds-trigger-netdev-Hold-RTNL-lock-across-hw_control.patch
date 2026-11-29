@@ -65,7 +65,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  
  	if (ret < 0)
  		return ret;
-@@ -760,6 +762,7 @@ static int netdev_trig_activate(struct l
+@@ -763,6 +765,7 @@ static int netdev_trig_activate(struct l
  	 * Init already enabled mode in hw control.
  	 */
  	if (supports_hw_control(led_cdev)) {
@@ -73,7 +73,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  		dev = led_cdev->hw_control_get_device(led_cdev);
  		if (dev) {
  			const char *name = dev_name(dev);
-@@ -771,6 +774,7 @@ static int netdev_trig_activate(struct l
+@@ -774,6 +777,7 @@ static int netdev_trig_activate(struct l
  			if (!rc)
  				trigger_data->mode = mode;
  		}
