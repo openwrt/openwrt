@@ -1,0 +1,60 @@
+From 599c27032759a459cd5c981c4d0767e89af8eeab Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:03:36 +0100
+Subject: [PATCH wireless-next v4 6/8] wifi: mac80211: take the TID of an 802.3
+ frame from the driver
+
+OpenWrt note: subsys/441 already documents skb->priority for
+RX_FLAG_8023 under NL80211_EXT_FEATURE_MSCS; the sentence of this patch
+replaces that part of it, and the no_flow_learn part of 441 stays.
+
+__ieee80211_rx_handle_8023() clears struct ieee80211_rx_data and never
+sets seqno_idx, so ieee80211_rx_8023() counts every frame received with
+RX_FLAG_8023 in rx_stats.msdu[0], whatever its TID. The native path
+takes the TID from the QoS header, which an 802.3 frame no longer has.
+
+ieee80211_parse_qos() also puts the TID into skb->priority (0 for a TID
+above 7), and mt76_rx_convert() already sets skb->priority from the QoS
+control of every frame it passes up, 802.3 ones included. Take
+seqno_idx from skb->priority on the 802.3 path, so a driver passes the
+TID in the field the native path fills, and document that for
+RX_FLAG_8023. A value above 7 counts on TID 0. ath11k and ath12k, the
+other drivers that set RX_FLAG_8023, leave skb->priority at the 0 of a
+new skb until the next two patches, which counts their frames on TID 0
+as before.
+
+skb->priority does not tell a non-QoS frame from one of TID 0, so on
+this path a non-QoS Data frame counts on TID 0, where the native path
+counts it in msdu[IEEE80211_NUM_TIDS].
+
+Fixes: 80a915ec4427 ("mac80211: add rx decapsulation offload support")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -1644,8 +1644,10 @@ ieee80211_tx_info_clear_status(struct ie
+  *	in &struct ieee80211_rx_status.  Note that if this value isn't
+  *	known the frame shouldn't be reported.
+  * @RX_FLAG_8023: the frame has an 802.3 header (decap offload performed by
+- *	hardware or driver). With %NL80211_EXT_FEATURE_MSCS, the driver sets
+- *	skb->priority to the TID of a QoS Data frame and sets
++ *	hardware or driver). The driver sets skb->priority to the TID of a QoS
++ *	Data frame (0 to 7) and to 0 otherwise; mac80211 counts the frame on
++ *	that TID in the station statistics, and on TID 0 for any other value.
++ *	With %NL80211_EXT_FEATURE_MSCS, the driver also sets
+  *	&ieee80211_rx_status.no_flow_learn where it applies.
+  * @RX_FLAG_RADIOTAP_VHT: VHT radiotap data is present
+  */
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5517,6 +5517,11 @@ static void __ieee80211_rx_handle_8023(s
+ 	rx.local = local;
+ 	rx.list = list;
+ 	rx.link_id = -1;
++	/*
++	 * The driver puts the TID into skb->priority, as ieee80211_parse_qos()
++	 * does on the native path; the MSDU count of the station is per TID.
++	 */
++	rx.seqno_idx = skb->priority < IEEE80211_NUM_UPS ? skb->priority : 0;
+ 
+ 	I802_DEBUG_INC(local->dot11ReceivedFragmentCount);
+ 
