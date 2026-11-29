@@ -1,0 +1,245 @@
+From 5df968371e925f9b2dfc9a394e24237149856098 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:10:22 +0100
+Subject: [PATCH] wifi: ath11k: read the device ring pointers only when they are needed
+
+The ring pointers the device writes live in coherent DMA memory, which
+is uncached on SoCs without hardware coherency such as IPQ8074, so each
+read of one is a round trip to DDR. ath11k_hal_srng_access_begin() reads
+the tail pointer of a source ring on every call, and
+ath11k_hal_srng_access_end() reads the tail pointer of a source ring or
+the head pointer of a destination ring on every call, only to keep a
+copy for the ring dump. The dump prints the live pointer next to the
+cached one already.
+
+Do not read the pointer in access_end() and drop the copy. For a source
+ring, read the tail pointer into cached_tp when the cached value leaves
+no room instead of in access_begin(): in src_get_next_entry(),
+src_reap_next(), src_next_peek() and src_peek() before they report a
+full or empty ring, and in the two CE paths that call
+src_num_free(false) before they report fewer free entries than they
+need. ath11k_mac_tx_push_txq() sizes its run from src_num_free(false)
+and never reaches src_get_next_entry() once that count is too small, so
+it reads the pointer as well before it takes the TCL ring for full.
+Destination rings still read the head pointer in access_begin().
+
+A cached tail pointer that lags behind the device only makes the ring
+look fuller than it is. The ring is never used past the real tail,
+because the tail only moves forward and every decision that the ring is
+full is made after a read of the pointer. The shadow register update
+reads tp_addr itself, and no other code used the copy.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/ce.c  |  6 ++--
+ drivers/net/wireless/ath/ath11k/hal.c | 54 +++++++++++++++++++++--------------
+ drivers/net/wireless/ath/ath11k/hal.h |  6 ----
+ drivers/net/wireless/ath/ath11k/mac.c |  3 ++
+ 4 files changed, 40 insertions(+), 29 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/ce.c
++++ b/drivers/net/wireless/ath/ath11k/ce.c
+@@ -290,7 +290,8 @@ static int ath11k_ce_rx_buf_enqueue_pipe
+ 
+ 	ath11k_hal_srng_access_begin(ab, srng);
+ 
+-	if (unlikely(ath11k_hal_srng_src_num_free(ab, srng, false) < 1)) {
++	if (unlikely(ath11k_hal_srng_src_num_free(ab, srng, false) < 1 &&
++		     ath11k_hal_srng_src_num_free(ab, srng, true) < 1)) {
+ 		ret = -ENOSPC;
+ 		goto exit;
+ 	}
+@@ -760,7 +761,8 @@ int ath11k_ce_send(struct ath11k_base *a
+ 
+ 	ath11k_hal_srng_access_begin(ab, srng);
+ 
+-	if (unlikely(ath11k_hal_srng_src_num_free(ab, srng, false) < 1)) {
++	if (unlikely(ath11k_hal_srng_src_num_free(ab, srng, false) < 1 &&
++		     ath11k_hal_srng_src_num_free(ab, srng, true) < 1)) {
+ 		ath11k_hal_srng_access_end(ab, srng);
+ 		ret = -ENOBUFS;
+ 		goto err_unlock;
+--- a/drivers/net/wireless/ath/ath11k/hal.c
++++ b/drivers/net/wireless/ath/ath11k/hal.c
+@@ -704,6 +704,19 @@ int ath11k_hal_srng_dst_num_free(struct
+ 		return (srng->ring_size - tp + hp) / srng->entry_size;
+ }
+ 
++/*
++ * The device writes the tail pointer of a source ring to coherent DMA
++ * memory, which is uncached on SoCs without hardware coherency, so each
++ * read of it goes to DDR. The ring reads it only when the cached copy
++ * leaves no room: a stale tail only makes the ring look fuller than it is.
++ */
++static u32 ath11k_hal_srng_src_sync_tp(struct hal_srng *srng)
++{
++	srng->u.src_ring.cached_tp = READ_ONCE(*srng->u.src_ring.tp_addr);
++
++	return srng->u.src_ring.cached_tp;
++}
++
+ /* Returns number of available entries in src ring */
+ int ath11k_hal_srng_src_num_free(struct ath11k_base *ab, struct hal_srng *srng,
+ 				 bool sync_hw_ptr)
+@@ -715,8 +728,7 @@ int ath11k_hal_srng_src_num_free(struct
+ 	hp = srng->u.src_ring.hp;
+ 
+ 	if (sync_hw_ptr) {
+-		tp = *srng->u.src_ring.tp_addr;
+-		srng->u.src_ring.cached_tp = tp;
++		tp = ath11k_hal_srng_src_sync_tp(srng);
+ 	} else {
+ 		tp = srng->u.src_ring.cached_tp;
+ 	}
+@@ -743,7 +755,8 @@ u32 *ath11k_hal_srng_src_get_next_entry(
+ 	 */
+ 	next_hp = (srng->u.src_ring.hp + srng->entry_size) % srng->ring_size;
+ 
+-	if (next_hp == srng->u.src_ring.cached_tp)
++	if (next_hp == srng->u.src_ring.cached_tp &&
++	    next_hp == ath11k_hal_srng_src_sync_tp(srng))
+ 		return NULL;
+ 
+ 	desc = srng->ring_base_vaddr + srng->u.src_ring.hp;
+@@ -771,7 +784,8 @@ u32 *ath11k_hal_srng_src_reap_next(struc
+ 	next_reap_hp = (srng->u.src_ring.reap_hp + srng->entry_size) %
+ 		       srng->ring_size;
+ 
+-	if (next_reap_hp == srng->u.src_ring.cached_tp)
++	if (next_reap_hp == srng->u.src_ring.cached_tp &&
++	    next_reap_hp == ath11k_hal_srng_src_sync_tp(srng))
+ 		return NULL;
+ 
+ 	desc = srng->ring_base_vaddr + next_reap_hp;
+@@ -805,7 +819,8 @@ u32 *ath11k_hal_srng_src_next_peek(struc
+ 
+ 	next_hp = (srng->u.src_ring.hp + srng->entry_size) % srng->ring_size;
+ 
+-	if (next_hp != srng->u.src_ring.cached_tp)
++	if (next_hp != srng->u.src_ring.cached_tp ||
++	    next_hp != ath11k_hal_srng_src_sync_tp(srng))
+ 		return srng->ring_base_vaddr + next_hp;
+ 
+ 	return NULL;
+@@ -813,10 +828,14 @@ u32 *ath11k_hal_srng_src_next_peek(struc
+ 
+ u32 *ath11k_hal_srng_src_peek(struct ath11k_base *ab, struct hal_srng *srng)
+ {
++	u32 next_hp;
++
+ 	lockdep_assert_held(&srng->lock);
+ 
+-	if (((srng->u.src_ring.hp + srng->entry_size) % srng->ring_size) ==
+-	    srng->u.src_ring.cached_tp)
++	next_hp = (srng->u.src_ring.hp + srng->entry_size) % srng->ring_size;
++
++	if (next_hp == srng->u.src_ring.cached_tp &&
++	    next_hp == ath11k_hal_srng_src_sync_tp(srng))
+ 		return NULL;
+ 
+ 	return srng->ring_base_vaddr + srng->u.src_ring.hp;
+@@ -828,10 +847,11 @@ void ath11k_hal_srng_access_begin(struct
+ 
+ 	lockdep_assert_held(&srng->lock);
+ 
+-	if (srng->ring_dir == HAL_SRNG_DIR_SRC) {
+-		srng->u.src_ring.cached_tp =
+-			*(volatile u32 *)srng->u.src_ring.tp_addr;
+-	} else {
++	/*
++	 * A source ring reads its tail pointer when it needs it, see
++	 * ath11k_hal_srng_src_sync_tp().
++	 */
++	if (srng->ring_dir == HAL_SRNG_DIR_DST) {
+ 		hp = READ_ONCE(*srng->u.dst_ring.hp_addr);
+ 
+ 		if (hp != srng->u.dst_ring.cached_hp) {
+@@ -860,15 +880,12 @@ void ath11k_hal_srng_access_end(struct a
+ 		 * hence written to a shared memory location that is read by FW
+ 		 */
+ 		if (srng->ring_dir == HAL_SRNG_DIR_SRC) {
+-			srng->u.src_ring.last_tp =
+-				*(volatile u32 *)srng->u.src_ring.tp_addr;
+ 			/* Make sure descriptor is written before updating the
+ 			 * head pointer.
+ 			 */
+ 			dma_wmb();
+ 			WRITE_ONCE(*srng->u.src_ring.hp_addr, srng->u.src_ring.hp);
+ 		} else {
+-			srng->u.dst_ring.last_hp = *srng->u.dst_ring.hp_addr;
+ 			/* Make sure descriptor is read before updating the
+ 			 * tail pointer.
+ 			 */
+@@ -877,8 +894,6 @@ void ath11k_hal_srng_access_end(struct a
+ 		}
+ 	} else {
+ 		if (srng->ring_dir == HAL_SRNG_DIR_SRC) {
+-			srng->u.src_ring.last_tp =
+-				*(volatile u32 *)srng->u.src_ring.tp_addr;
+ 			/* Assume implementation use an MMIO write accessor
+ 			 * which has the required wmb() so that the descriptor
+ 			 * is written before the updating the head pointer.
+@@ -888,7 +903,6 @@ void ath11k_hal_srng_access_end(struct a
+ 					   (unsigned long)ab->mem,
+ 					   srng->u.src_ring.hp);
+ 		} else {
+-			srng->u.dst_ring.last_hp = *srng->u.dst_ring.hp_addr;
+ 			/* Make sure descriptor is read before updating the
+ 			 * tail pointer.
+ 			 */
+@@ -1439,19 +1453,17 @@ void ath11k_hal_dump_srng_stats(struct a
+ 
+ 		if (srng->ring_dir == HAL_SRNG_DIR_SRC)
+ 			ath11k_err(ab,
+-				   "src srng id %u hp %u, reap_hp %u, cur tp %u, cached tp %u last tp %u napi processed before %ums\n",
++				   "src srng id %u hp %u, reap_hp %u, cur tp %u, cached tp %u napi processed before %ums\n",
+ 				   srng->ring_id, srng->u.src_ring.hp,
+ 				   srng->u.src_ring.reap_hp,
+ 				   *srng->u.src_ring.tp_addr, srng->u.src_ring.cached_tp,
+-				   srng->u.src_ring.last_tp,
+ 				   jiffies_to_msecs(jiffies - srng->timestamp));
+ 		else if (srng->ring_dir == HAL_SRNG_DIR_DST)
+ 			ath11k_err(ab,
+-				   "dst srng id %u tp %u, cur hp %u, cached hp %u last hp %u napi processed before %ums\n",
++				   "dst srng id %u tp %u, cur hp %u, cached hp %u napi processed before %ums\n",
+ 				   srng->ring_id, srng->u.dst_ring.tp,
+ 				   *srng->u.dst_ring.hp_addr,
+ 				   srng->u.dst_ring.cached_hp,
+-				   srng->u.dst_ring.last_hp,
+ 				   jiffies_to_msecs(jiffies - srng->timestamp));
+ 	}
+ }
+--- a/drivers/net/wireless/ath/ath11k/hal.h
++++ b/drivers/net/wireless/ath/ath11k/hal.h
+@@ -608,9 +608,6 @@ struct hal_srng {
+ 
+ 			/* max transfer size */
+ 			u16 max_buffer_length;
+-
+-			/* head pointer at access end */
+-			u32 last_hp;
+ 		} dst_ring;
+ 
+ 		struct {
+@@ -634,9 +631,6 @@ struct hal_srng {
+ 
+ 			/* Low threshold - in number of ring entries */
+ 			u32 low_threshold;
+-
+-			/* tail pointer at access end */
+-			u32 last_tp;
+ 		} src_ring;
+ 	} u;
+ };
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10345,6 +10345,9 @@ again:
+ 	spin_lock_bh(&tcl_ring->lock);
+ 	ath11k_hal_srng_access_begin(ar->ab, tcl_ring);
+ 	num_free = ath11k_hal_srng_src_num_free(ar->ab, tcl_ring, false);
++	/* the cached tail pointer can lag the device */
++	if (num_free < reserve)
++		num_free = ath11k_hal_srng_src_num_free(ar->ab, tcl_ring, true);
+ 	avail = num_free;
+ 
+ 	ret = 0;
