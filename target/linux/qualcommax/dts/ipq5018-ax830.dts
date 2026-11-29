@@ -45,20 +45,20 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_system: system {
+		led_system: led-system {
 			function = LED_FUNCTION_POWER;
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			function = LED_FUNCTION_WLAN_2GHZ;
 			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&tlmm 33 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy0radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			function = LED_FUNCTION_WLAN_5GHZ;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
