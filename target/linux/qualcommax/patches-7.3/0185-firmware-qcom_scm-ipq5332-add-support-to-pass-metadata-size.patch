@@ -1,57 +1,71 @@
-From 9d67219c941458fd26eb474d25f9a6b2525876ca Mon Sep 17 00:00:00 2001
-From: Manikanta Mylavarapu <quic_mmanikan@quicinc.com>
-Date: Tue, 21 Oct 2025 15:38:28 +0400
-Subject: [PATCH v6 1/8] firmware: qcom_scm: ipq5332: add support to pass metadata size
-MIME-Version: 1.0
-Content-Type: text/plain; charset="utf-8"
-Content-Transfer-Encoding: 7bit
-Message-Id: <20251021-ipq5018-wifi-v6-1-c55c547df6fc@outlook.com>
+From: Manikanta Mylavarapu <manikanta.mylavarapu@oss.qualcomm.com>
+Subject: [PATCH] firmware: qcom_scm: ipq5332: add support to pass metadata size
+Date: Mon, 03 Aug 2026 16:16:07 +0530
 
 IPQ5332 security software running under trustzone requires metadata size.
 With new command support added in TrustZone that includes a size parameter,
 pass metadata size as well.
 
 Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
-Signed-off-by: Manikanta Mylavarapu <quic_mmanikan@quicinc.com>
+Signed-off-by: Manikanta Mylavarapu <manikanta.mylavarapu@oss.qualcomm.com>
 Signed-off-by: Gokul Sriram Palanisamy <gokul.sriram.p@oss.qualcomm.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Tested-by: Vignesh Viswanathan <vignesh.viswanathan@oss.qualcomm.com>
+Signed-off-by: Varadarajan Narayanan <varadarajan.narayanan@oss.qualcomm.com>
+Reviewed-by: Mukesh Ojha <mukesh.ojha@oss.qualcomm.com>
+Link: https://patch.msgid.link/20260803-rproc-v14-1-a1f87b0b0ad2@oss.qualcomm.com
+[OpenWrt: the hunk that changes the Gunyah watchdog error print from %ld
+ to %pe is dropped: it keeps PTR_ERR() as the argument, which does not
+ build with -Werror=format, and is unrelated to this change]
 ---
- drivers/firmware/qcom/qcom_scm.c | 17 +++++++++++++----
+ drivers/firmware/qcom/qcom_scm.c | 14 +++++++++++---
  drivers/firmware/qcom/qcom_scm.h |  1 +
- 2 files changed, 14 insertions(+), 4 deletions(-)
+ 2 files changed, 12 insertions(+), 3 deletions(-)
 
 --- a/drivers/firmware/qcom/qcom_scm.c
 +++ b/drivers/firmware/qcom/qcom_scm.c
-@@ -627,9 +627,6 @@ int qcom_scm_pas_init_image(u32 pas_id,
- 	int ret;
+@@ -578,7 +578,7 @@ static void qcom_scm_set_download_mode(s
+ 
+ static int __qcom_scm_pas_init_image(struct device *dev, u32 pas_id,
+ 				     dma_addr_t mdata_phys,
+-				     struct qcom_scm_res *res)
++				     struct qcom_scm_res *res, size_t size)
+ {
  	struct qcom_scm_desc desc = {
  		.svc = QCOM_SCM_SVC_PIL,
--		.cmd = QCOM_SCM_PIL_PAS_INIT_IMAGE,
--		.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_VAL, QCOM_SCM_RW),
--		.args[0] = pas_id,
- 		.owner = ARM_SMCCC_OWNER_SIP,
- 	};
- 	struct qcom_scm_res res;
-@@ -661,7 +658,19 @@ int qcom_scm_pas_init_image(u32 pas_id,
- 	if (ret)
- 		goto disable_clk;
+@@ -599,6 +599,14 @@ static int __qcom_scm_pas_init_image(str
  
--	desc.args[1] = mdata_phys;
+ 	desc.args[1] = mdata_phys;
+ 
 +	if (__qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_PIL,
 +					 QCOM_SCM_PIL_PAS_INIT_IMAGE_V2)) {
 +		desc.cmd = QCOM_SCM_PIL_PAS_INIT_IMAGE_V2;
-+		desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW, QCOM_SCM_VAL);
-+		desc.args[0] = pas_id;
-+		desc.args[1] = mdata_phys;
++		desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL);
 +		desc.args[2] = size;
-+	} else {
-+		desc.cmd = QCOM_SCM_PIL_PAS_INIT_IMAGE;
-+		desc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_VAL, QCOM_SCM_RW);
-+		desc.args[0] = pas_id;
-+		desc.args[1] = mdata_phys;
 +	}
- 
- 	ret = qcom_scm_call(__scm->dev, &desc, &res);
++
+ 	ret = qcom_scm_call(dev, &desc, res);
  	qcom_scm_bw_disable();
+ 
+@@ -624,7 +632,7 @@ static int qcom_scm_pas_prep_and_init_im
+ 	memcpy(mdata_buf, metadata, size);
+ 	mdata_phys = qcom_tzmem_to_phys(mdata_buf);
+ 
+-	ret = __qcom_scm_pas_init_image(dev, ctx->pas_id, mdata_phys, &res);
++	ret = __qcom_scm_pas_init_image(dev, ctx->pas_id, mdata_phys, &res, size);
+ 	if (ret < 0)
+ 		qcom_tzmem_free(mdata_buf);
+ 	else
+@@ -663,7 +671,7 @@ static int qcom_scm_pas_init_image(struc
+ 
+ 	memcpy(mdata_buf, metadata, size);
+ 
+-	ret = __qcom_scm_pas_init_image(dev, pas_id, mdata_phys, &res);
++	ret = __qcom_scm_pas_init_image(dev, pas_id, mdata_phys, &res, size);
+ 	if (ret < 0 || !ctx) {
+ 		dma_free_coherent(dev, size, mdata_buf, mdata_phys);
+ 	} else if (ctx) {
 --- a/drivers/firmware/qcom/qcom_scm.h
 +++ b/drivers/firmware/qcom/qcom_scm.h
 @@ -105,6 +105,7 @@ int qcom_scm_shm_bridge_enable(struct de
@@ -59,6 +73,6 @@ Signed-off-by: Gokul Sriram Palanisamy <gokul.sriram.p@oss.qualcomm.com>
  #define QCOM_SCM_PIL_PAS_IS_SUPPORTED	0x07
  #define QCOM_SCM_PIL_PAS_MSS_RESET	0x0a
 +#define QCOM_SCM_PIL_PAS_INIT_IMAGE_V2	0x1a
+ #define QCOM_SCM_PIL_PAS_GET_RSCTABLE	0x21
  
  #define QCOM_SCM_SVC_IO			0x05
- #define QCOM_SCM_IO_READ		0x01
