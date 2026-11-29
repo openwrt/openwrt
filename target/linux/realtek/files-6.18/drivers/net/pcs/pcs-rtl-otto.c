@@ -728,6 +728,7 @@ struct rtpcs_config {
 	const struct phylink_pcs_ops *pcs_ops;
 	const struct rtpcs_sds_ops *sds_ops;
 	enum rtpcs_page phy_page;	/* page mirroring standard PHY registers (BMCR, ...) */
+	enum rtpcs_page sym_err_page;	/* digital symbol-error counters */
 	const s16 *sds_hw_mode_vals;   /* enum rtpcs_sds_mode, -1 = unsupported */
 
 	int (*init)(struct rtpcs_ctrl *ctrl);
@@ -1843,6 +1844,71 @@ static int rtpcs_93xx_sds_set_analog_power_down(struct rtpcs_serdes *sds, bool d
 	return rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
 				    RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
 				    power_down | rx_enable);
+}
+
+/* Caller holds ctrl->lock across channel selection and counter access. */
+static int rtpcs_93xx_sds_sym_err_get(struct rtpcs_serdes *sds,
+				      enum rtpcs_sds_mode hw_mode)
+{
+	enum rtpcs_page page = sds->ctrl->cfg->sym_err_page;
+	u32 value;
+	int ret;
+
+	if (hw_mode == RTPCS_SDS_MODE_USXGMII &&
+	    sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GQXGMII) {
+		/* No counter is known for QXGMII; calibration relies on link status. */
+		return 0;
+	}
+
+	if (hw_mode == RTPCS_SDS_MODE_10GBASER ||
+	    (hw_mode == RTPCS_SDS_MODE_USXGMII &&
+	     sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII)) {
+		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
+		if (ret < 0)
+			return ret;
+
+		return FIELD_GET(GENMASK(7, 0), ret);
+	}
+
+	switch (hw_mode) {
+	case RTPCS_SDS_MODE_QSGMII:
+	case RTPCS_SDS_MODE_XSGMII:
+		/* ALL_SYMBOLERR_CNT_NEW */
+		ret = rtpcs_sds_read(sds, page, SDS_EXT_REG01);
+		if (ret < 0)
+			return ret;
+
+		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
+
+		ret = rtpcs_sds_read(sds, page, SDS_EXT_REG00);
+		if (ret < 0)
+			return ret;
+
+		return value | ret;
+	case RTPCS_SDS_MODE_100BASEX:
+	case RTPCS_SDS_MODE_1000BASEX:
+	case RTPCS_SDS_MODE_2500BASEX:
+	case RTPCS_SDS_MODE_SGMII:
+	case RTPCS_SDS_MODE_USXGMII:
+		/* MUX_SYMBOLERR_CNT_NEW, channel 0 */
+		ret = rtpcs_sds_write_mask(sds, page, SDS_EXT_REG24, GENMASK(2, 0), 0);
+		if (ret < 0)
+			return ret;
+
+		ret = rtpcs_sds_read(sds, page, SDS_EXT_REG03);
+		if (ret < 0)
+			return ret;
+
+		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
+
+		ret = rtpcs_sds_read(sds, page, SDS_EXT_REG02);
+		if (ret < 0)
+			return ret;
+
+		return value | ret;
+	default:
+		return -EINVAL;
+	}
 }
 
 static int rtpcs_93xx_sds_rxcal_ready(struct rtpcs_serdes *sds)
@@ -3353,63 +3419,6 @@ static int rtpcs_930x_sds_sym_err_reset(struct rtpcs_serdes *sds,
 	return 0;
 }
 
-static int rtpcs_930x_sds_sym_err_get(struct rtpcs_serdes *sds,
-				      enum rtpcs_sds_mode hw_mode)
-{
-	u32 value;
-	int ret;
-
-	if (hw_mode == RTPCS_SDS_MODE_USXGMII &&
-	    sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GQXGMII) {
-		/* No counter is known for QXGMII; calibration relies on link status. */
-		return 0;
-	}
-
-	if (hw_mode == RTPCS_SDS_MODE_10GBASER ||
-	    (hw_mode == RTPCS_SDS_MODE_USXGMII &&
-	     sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII)) {
-		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
-		if (ret < 0)
-			return ret;
-
-		return FIELD_GET(GENMASK(7, 0), ret);
-	}
-
-	switch (hw_mode) {
-	case RTPCS_SDS_MODE_QSGMII:
-	case RTPCS_SDS_MODE_XSGMII:
-		/* ALL_SYMBOLERR_CNT_NEW */
-		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG01);
-		if (ret < 0)
-			return ret;
-
-		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
-
-		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG00);
-		if (ret < 0)
-			return ret;
-
-		return value | ret;
-	default:
-		/* MUX_SYMBOLERR_CNT_NEW, channel 0 */
-		ret = rtpcs_sds_write_mask(sds, PAGE_SDS_EXT, SDS_EXT_REG24, GENMASK(2, 0), 0);
-		if (ret < 0)
-			return ret;
-
-		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG03);
-		if (ret < 0)
-			return ret;
-
-		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
-
-		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG02);
-		if (ret < 0)
-			return ret;
-
-		return value | ret;
-	}
-}
-
 static int rtpcs_930x_sds_check_calibration(struct rtpcs_serdes *sds,
 					    enum rtpcs_sds_mode hw_mode)
 {
@@ -3419,9 +3428,9 @@ static int rtpcs_930x_sds_check_calibration(struct rtpcs_serdes *sds,
 	rtpcs_930x_sds_sym_err_reset(sds, hw_mode);
 	rtpcs_930x_sds_sym_err_reset(sds, hw_mode);
 
-	errors1 = rtpcs_930x_sds_sym_err_get(sds, hw_mode);
+	errors1 = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
 	usleep_range(1000, 2000);
-	errors2 = rtpcs_930x_sds_sym_err_get(sds, hw_mode);
+	errors2 = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
 
 	dev_dbg(sds->ctrl->dev, "SerDes %u: RX calibration symbol errors %u -> %u\n",
 		sds->id, errors1, errors2);
@@ -3847,42 +3856,6 @@ static int rtpcs_931x_sds_op_xsg_write_mask(struct rtpcs_serdes *sds, enum rtpcs
 		return ret;
 
 	return __rtpcs_sds_write_mask(sds->ctrl, sds->id, DIGI_2(page), regnum, mask, value);
-}
-
-static int rtpcs_931x_sds_fiber_get_symerr(struct rtpcs_serdes *sds,
-					   enum rtpcs_sds_mode hw_mode)
-{
-	u32 value;
-	int ret;
-
-	switch (hw_mode) {
-	case RTPCS_SDS_MODE_10GBASER:
-		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
-		if (ret < 0)
-			return ret;
-
-		return FIELD_GET(GENMASK(7, 0), ret);
-	case RTPCS_SDS_MODE_100BASEX:
-	case RTPCS_SDS_MODE_1000BASEX:
-		ret = rtpcs_sds_write_mask(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG24,
-					   GENMASK(2, 0), 0);
-		if (ret < 0)
-			return ret;
-
-		ret = rtpcs_sds_read(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG03);
-		if (ret < 0)
-			return ret;
-
-		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
-
-		ret = rtpcs_sds_read(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG02);
-		if (ret < 0)
-			return ret;
-
-		return value | ret;
-	default:
-		return -EINVAL;
-	}
 }
 
 static void rtpcs_931x_sds_clear_symerr(struct rtpcs_serdes *sds,
@@ -4336,7 +4309,7 @@ static int rtpcs_931x_sds_rxcal_fiber_adapt(struct rtpcs_serdes *sds)
 	for (i = 0; i < 8; i++) {
 		rtpcs_931x_sds_clear_symerr(sds, RTPCS_SDS_MODE_10GBASER);
 		msleep(300);
-		symerr = rtpcs_931x_sds_fiber_get_symerr(sds, RTPCS_SDS_MODE_10GBASER);
+		symerr = rtpcs_93xx_sds_sym_err_get(sds, RTPCS_SDS_MODE_10GBASER);
 		if (symerr < 0) {
 			dev_err(dev, "SerDes %u: RX calibration symbol-error read failed: %d\n",
 				sds->id, symerr);
@@ -4440,7 +4413,7 @@ static int rtpcs_931x_sds_rxcal_dac_adapt(struct rtpcs_serdes *sds)
 	for (i = 0; i < 8; i++) {
 		rtpcs_931x_sds_clear_symerr(sds, RTPCS_SDS_MODE_10GBASER);
 		msleep(300);
-		symerr = rtpcs_931x_sds_fiber_get_symerr(sds, RTPCS_SDS_MODE_10GBASER);
+		symerr = rtpcs_93xx_sds_sym_err_get(sds, RTPCS_SDS_MODE_10GBASER);
 		if (symerr < 0)
 			return symerr;
 
@@ -5687,6 +5660,7 @@ static const struct rtpcs_config rtpcs_930x_cfg = {
 	.pcs_ops		= &rtpcs_pcs_ops,
 	.sds_ops		= &rtpcs_930x_sds_ops,
 	.phy_page		= PAGE_FIB,
+	.sym_err_page		= PAGE_SDS_EXT,
 	.sds_hw_mode_vals	= rtpcs_93xx_sds_hw_mode_vals,
 	.init			= rtpcs_93xx_init,
 	.sds_probe		= rtpcs_930x_sds_probe,
@@ -5728,6 +5702,7 @@ static const struct rtpcs_config rtpcs_931x_cfg = {
 	.pcs_ops		= &rtpcs_pcs_ops,
 	.sds_ops		= &rtpcs_931x_sds_ops,
 	.phy_page		= DIGI_1(PAGE_FIB),
+	.sym_err_page		= DIGI_1(PAGE_SDS_EXT),
 	.sds_hw_mode_vals	= rtpcs_93xx_sds_hw_mode_vals,
 	.init			= rtpcs_931x_init,
 	.sds_probe		= rtpcs_931x_sds_probe,
