@@ -269,12 +269,6 @@
 
 	flash@0 {
 		reg = <0>;
-		/*
-		 * U-boot looks for "n25q128a11" node,
-		 * if we don't have it, it will spit out the following warning:
-		 * "ipq: fdt fixup unable to find compatible node".
-		 */
-		linux,modalias = "m25p80", "mx30uf2g18ac", "n25q128a11";
 		compatible = "micron,n25q128a11", "jedec,spi-nor";
 		spi-max-frequency = <50000000>;
 
