@@ -1,0 +1,92 @@
+From 758dcea92de26bf4b0680ec75b701df4413613f4 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:56 +0100
+Subject: net: pse-pd: pd692x0: release the manager power budget through devres
+
+pd692x0 reserves a power budget on each manager's supply in
+setup_pi_matrix(), but gives it back only on that function's own errors
+and in remove(). If probe fails later, or the request fails for one
+manager after others succeeded, the budget stays reserved on vmain. Each
+probe retry, e.g. after -EPROBE_DEFER, reserves it again until nothing
+is left.
+
+Release the budget from a devm action instead, and drop the explicit
+release calls.
+
+Found by code inspection. Not reproduced.
+
+Fixes: 1c67f9c54cdc ("net: pse-pd: pd692x0: Fix power budget leak in manager setup error path")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-14-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pd692x0.c | 22 +++++++++++++++-------
+ 1 file changed, 15 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/pse-pd/pd692x0.c
++++ b/drivers/net/pse-pd/pd692x0.c
+@@ -1224,8 +1224,9 @@ static void pd692x0_of_put_managers(stru
+ 	}
+ }
+ 
+-static void pd692x0_managers_free_pw_budget(struct pd692x0_priv *priv)
++static void pd692x0_managers_free_pw_budget(void *data)
+ {
++	struct pd692x0_priv *priv = data;
+ 	int i;
+ 
+ 	for (i = 0; i < PD692X0_MAX_MANAGERS; i++) {
+@@ -1279,31 +1280,39 @@ static int pd692x0_setup_pi_matrix(struc
+ 	if (ret)
+ 		goto err_of_managers;
+ 
++	/* Frees whatever pd692x0_req_managers_pw_budget() manages to
++	 * request, on any later probe failure and on unbind. Added after
++	 * the manager regulators so that it runs before devres unregisters
++	 * them and their supply goes away.
++	 */
++	ret = devm_add_action_or_reset(&priv->client->dev,
++				       pd692x0_managers_free_pw_budget, priv);
++	if (ret)
++		goto err_of_managers;
++
+ 	ret = pd692x0_req_managers_pw_budget(priv);
+ 	if (ret)
+ 		goto err_of_managers;
+ 
+ 	ret = pd692x0_set_ports_matrix(priv, manager);
+ 	if (ret)
+-		goto err_managers_req_pw;
++		goto err_of_managers;
+ 
+ 	/* Do not init the conf if it is already saved */
+ 	if (!priv->cfg_saved) {
+ 		ret = pd692x0_hw_conf_init(priv);
+ 		if (ret)
+-			goto err_managers_req_pw;
++			goto err_of_managers;
+ 
+ 		ret = pd692x0_save_user_byte(priv);
+ 		if (ret)
+-			goto err_managers_req_pw;
++			goto err_of_managers;
+ 	}
+ 
+ 	pd692x0_of_put_managers(priv, manager);
+ 	kfree(manager);
+ 	return 0;
+ 
+-err_managers_req_pw:
+-	pd692x0_managers_free_pw_budget(priv);
+ err_of_managers:
+ 	pd692x0_of_put_managers(priv, manager);
+ err_free_manager:
+@@ -1855,7 +1864,6 @@ static void pd692x0_i2c_remove(struct i2
+ {
+ 	struct pd692x0_priv *priv = i2c_get_clientdata(client);
+ 
+-	pd692x0_managers_free_pw_budget(priv);
+ 	firmware_upload_unregister(priv->fwl);
+ }
+ 
