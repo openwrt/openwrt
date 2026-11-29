@@ -1,0 +1,45 @@
+From 7fc087a7dca19c1534773fde04b3f4089e281828 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 14 Nov 2026 23:20:37 +0100
+Subject: [PATCH ath-next v2 1/2] wifi: ath11k: request firmware-2.bin directly
+
+ath11k requests the optional firmware-2.bin with
+firmware_request_nowarn() and uses API 1 when the request fails.
+firmware_request_nowarn() only silences the kernel's warning. It does
+not set FW_OPT_NOFALLBACK_SYSFS, so with
+CONFIG_FW_LOADER_USER_HELPER_FALLBACK=y, as OpenWrt sets, the lookup of
+a missing file falls back to sysfs and sends a firmware uevent. OpenWrt's
+procd hotplug handler answers it and logs "Could not find firmware
+/lib/firmware/ath11k/IPQ8074/hw2.0/firmware-2.bin: No such file or
+directory" each time the driver loads on an IPQ8074 device that ships no
+firmware-2.bin.
+
+Request the file with request_firmware_direct(), which sets
+FW_OPT_NOFALLBACK_SYSFS, so a missing file is not passed to user space.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460
+
+Closes: https://github.com/openwrt/openwrt/issues/24743
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/fw.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/fw.c
++++ b/drivers/net/wireless/ath/ath11k/fw.c
+@@ -16,10 +16,12 @@ static int ath11k_fw_request_firmware_ap
+ 	struct ath11k_fw_ie *hdr;
+ 	const u8 *data;
+ 	__le32 *timestamp;
++	char path[100];
+ 
+-	ab->fw.fw = ath11k_core_firmware_request(ab, name);
+-	if (IS_ERR(ab->fw.fw)) {
+-		ret = PTR_ERR(ab->fw.fw);
++	ath11k_core_create_firmware_path(ab, name, path, sizeof(path));
++
++	ret = request_firmware_direct(&ab->fw.fw, path, ab->dev);
++	if (ret) {
+ 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "failed to load %s: %d\n", name, ret);
+ 		ab->fw.fw = NULL;
+ 		return ret;
