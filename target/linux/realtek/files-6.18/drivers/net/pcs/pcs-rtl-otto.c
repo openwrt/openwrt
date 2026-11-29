@@ -4078,17 +4078,6 @@ static int rtpcs_931x_sds_rxcal_init(struct rtpcs_serdes *sds)
 	return 0;
 }
 
-/*
- * Disable DFE auto-adapt on the companion 5G analog block before
- * calibrating this lane's 10G LEQ/DFE. Used by the vendor SDK's
- * PHY-attached and PCB-adapt calibration paths.
- */
-static int rtpcs_931x_sds_rxeq_dfe_disable_5g(struct rtpcs_serdes *sds)
-{
-	return rtpcs_sds_write_mask(sds, PAGE_ANA_5G0, ANA_SPD_REG15,
-				    RTL931X_LOAD_IN_INIT_ALL, RTL931X_LOAD_IN_INIT_ALL);
-}
-
 static int rtpcs_931x_sds_set_clock_enabled(struct rtpcs_serdes *sds, bool enabled)
 {
 	u32 en_val = enabled ? 0 : RTPCS_931X_GATED_SDS_CLK(sds->id);
@@ -4212,7 +4201,9 @@ static int rtpcs_931x_sds_rxcal_leq_adapt(struct rtpcs_serdes *sds)
 	rtpcs_sds_write_bits(sds, PAGE_ANA_10G, ANA_SPD_REG13, 1, 0, 0x0);   /* undocumented */
 	rtpcs_sds_write_bits(sds, PAGE_ANA_10G, ANA_SPD_REG13, 13, 13, 0x0); /* undocumented */
 
-	rtpcs_931x_sds_rxeq_dfe_disable_5g(sds);
+	/* Disable DFE auto-adaptation on the 5G analog block. */
+	rtpcs_sds_write_mask(sds, PAGE_ANA_5G0, ANA_SPD_REG15,
+			     RTL931X_LOAD_IN_INIT_ALL, RTL931X_LOAD_IN_INIT_ALL);
 
 	rtpcs_931x_sds_rxeq_leq_set_adapt(sds, false);
 	rtpcs_931x_sds_rx_reset(sds);
