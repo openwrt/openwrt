@@ -35,7 +35,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  	bool			wakeup_source;
 +	struct clk		*ref_clk;
  
- 	qcom = devm_kzalloc(&pdev->dev, sizeof(*qcom), GFP_KERNEL);
+ 	qcom = devm_kzalloc_obj(&pdev->dev, *qcom);
  	if (!qcom)
 @@ -698,6 +699,14 @@ static int dwc3_qcom_probe(struct platfo
  			qcom->current_role = USB_ROLE_DEVICE;
