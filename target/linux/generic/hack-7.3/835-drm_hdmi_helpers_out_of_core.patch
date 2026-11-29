@@ -114,7 +114,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	select REGMAP_I2C
 --- a/drivers/gpu/drm/display/Kconfig
 +++ b/drivers/gpu/drm/display/Kconfig
-@@ -95,6 +95,7 @@ config DRM_DISPLAY_HDMI_CEC_NOTIFIER_HELPER
+@@ -95,6 +95,7 @@ config DRM_DISPLAY_HDMI_CEC_NOTIFIER_HEL
  
  config DRM_DISPLAY_HDMI_HELPER
  	bool
@@ -133,7 +133,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static inline bool is_eotf_supported(u8 output_eotf, u8 sink_eotf)
  {
  	return sink_eotf & BIT(output_eotf);
-@@ -197,6 +199,297 @@ void drm_hdmi_avi_infoframe_content_type(struct hdmi_avi_infoframe *frame,
+@@ -197,6 +199,297 @@ void drm_hdmi_avi_infoframe_content_type
  }
  EXPORT_SYMBOL(drm_hdmi_avi_infoframe_content_type);
  
@@ -441,7 +441,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  struct cea_sad;
  struct drm_atomic_commit;
-@@ -304,6 +305,9 @@ void drm_edid_cta_sad_get(const struct cea_sad *cta_sad, u8 *sad);
+@@ -304,6 +305,9 @@ void drm_edid_cta_sad_get(const struct c
  void drm_edid_cta_sad_set(struct cea_sad *cta_sad, const u8 *sad);
  ssize_t drm_edid_connector_property_show(struct drm_connector *connector,
  					 char *buf, loff_t off, size_t count);
@@ -462,7 +462,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  {
  	const struct drm_display_mode *mode = cea_mode_for_vic(video_code);
  
-@@ -4434,11 +4434,13 @@ static enum hdmi_picture_aspect drm_get_cea_aspect_ratio(const u8 video_code)
+@@ -4434,11 +4434,13 @@ static enum hdmi_picture_aspect drm_get_
  
  	return HDMI_PICTURE_ASPECT_NONE;
  }
@@ -477,7 +477,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  /*
   * Calculate the alternate clock for HDMI modes (those from the HDMI vendor
-@@ -4489,7 +4491,7 @@ static u8 drm_match_hdmi_mode_clock_tolerance(const struct drm_display_mode *to_
+@@ -4489,7 +4491,7 @@ static u8 drm_match_hdmi_mode_clock_tole
   *
   * Returns the HDMI Video ID (VIC) of the mode or 0 if it isn't one.
   */
@@ -486,7 +486,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  {
  	unsigned int match_flags = DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_FLAGS;
  	u8 vic;
-@@ -4515,6 +4517,7 @@ static u8 drm_match_hdmi_mode(const struct drm_display_mode *to_match)
+@@ -4515,6 +4517,7 @@ static u8 drm_match_hdmi_mode(const stru
  	}
  	return 0;
  }
@@ -494,7 +494,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  static bool drm_valid_hdmi_vic(u8 vic)
  {
-@@ -6090,22 +6093,6 @@ static void update_cta_y420cmdb(struct drm_connector *connector, u64 y420cmdb_ma
+@@ -6090,22 +6093,6 @@ static void update_cta_y420cmdb(struct d
  	}
  }
  
@@ -517,7 +517,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  /* CTA-861-H YCbCr 4:2:0 Video Data Block (CTA Y420VDB) */
  static void parse_cta_y420vdb(struct drm_connector *connector,
  			      const struct cea_db *db)
-@@ -7341,281 +7328,6 @@ int drm_add_modes_noedid(struct drm_connector *connector,
+@@ -7341,281 +7328,6 @@ int drm_add_modes_noedid(struct drm_conn
  }
  EXPORT_SYMBOL(drm_add_modes_noedid);
  
