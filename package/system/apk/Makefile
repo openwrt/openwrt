@@ -63,6 +63,7 @@ MESON_COMMON_ARGS = \
 
 MESON_HOST_ARGS += \
 	$(MESON_COMMON_ARGS) \
+	-Durl_backend=wget \
 	-Dcrypto_backend=openssl
 
 MESON_ARGS += \
