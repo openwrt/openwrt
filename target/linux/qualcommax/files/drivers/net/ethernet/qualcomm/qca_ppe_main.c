@@ -3362,6 +3362,8 @@ static const struct ppe_data ipq8074_ppe_data = {
 };
 
 static const struct of_device_id qca_ppe_of_match[] = {
+	{ .compatible = "qcom,ipq6018-ppe", .data = &ipq6018_ppe_data },
+	{ .compatible = "qcom,ipq8074-ppe", .data = &ipq8074_ppe_data },
 	{ .compatible = "qualcomm,ipq6018-ppe", .data = &ipq6018_ppe_data },
 	{ .compatible = "qualcomm,ipq8074-ppe", .data = &ipq8074_ppe_data },
 	{},
