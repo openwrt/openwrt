@@ -1613,6 +1613,18 @@ static const s16 rtpcs_93xx_sds_hw_mode_vals[RTPCS_SDS_MODE_MAX] = {
 	[RTPCS_SDS_MODE_USXGMII]		= RTPCS_93XX_SDS_MODE_USXGMII,
 };
 
+static int rtpcs_93xx_sds_set_analog_power(struct rtpcs_serdes *sds, bool on)
+{
+	int power_down, rx_enable;
+
+	power_down = on ? RTL93XX_FRC_PDOWN_UNFORCED : RTL93XX_FRC_PDOWN_FORCE_DOWN;
+	rx_enable = on ? RTL93XX_FRC_RX_EN_FORCE_ON : RTL93XX_FRC_RX_EN_FORCE_OFF;
+
+	return rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
+				    RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
+				    power_down | rx_enable);
+}
+
 static int rtpcs_93xx_sds_rxcal_ready(struct rtpcs_serdes *sds)
 {
 	struct rtpcs_serdes *even_sds = rtpcs_sds_get_even(sds);
@@ -2475,18 +2487,6 @@ static int rtpcs_930x_sds_wait_clock_ready(struct rtpcs_serdes *sds)
 	return -EBUSY;
 }
 
-static int rtpcs_930x_sds_set_power(struct rtpcs_serdes *sds, bool on)
-{
-	int power_down, rx_enable;
-
-	power_down = on ? RTL93XX_FRC_PDOWN_UNFORCED : RTL93XX_FRC_PDOWN_FORCE_DOWN;
-	rx_enable = on ? RTL93XX_FRC_RX_EN_FORCE_ON : RTL93XX_FRC_RX_EN_FORCE_OFF;
-
-	return rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
-				    RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
-				    power_down | rx_enable);
-}
-
 static void rtpcs_930x_sds_reset_state_machine(struct rtpcs_serdes *sds)
 {
 	rtpcs_sds_write_mask(sds, PAGE_TGR_PRO_0, TGR_PRO_0_REG02, RTL93XX_SM_RESET,
@@ -2570,7 +2570,7 @@ static int rtpcs_930x_sds_deactivate(struct rtpcs_serdes *sds)
 	int ret;
 
 	/* Power down the SerDes core analog block. */
-	ret = rtpcs_930x_sds_set_power(sds, false);
+	ret = rtpcs_93xx_sds_set_analog_power(sds, false);
 	if (ret)
 		return ret;
 
@@ -2597,7 +2597,7 @@ static int rtpcs_930x_sds_activate(struct rtpcs_serdes *sds)
 	int ret;
 
 	/* Power up the SerDes core analog block and reset its RX path. */
-	ret = rtpcs_930x_sds_set_power(sds, true);
+	ret = rtpcs_93xx_sds_set_analog_power(sds, true);
 	if (ret)
 		return ret;
 
@@ -4012,9 +4012,7 @@ static int rtpcs_931x_sds_deactivate(struct rtpcs_serdes *sds)
 {
 	int ret;
 
-	ret = rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
-				   RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
-				   RTL93XX_FRC_PDOWN_FORCE_DOWN | RTL93XX_FRC_RX_EN_FORCE_OFF);
+	ret = rtpcs_93xx_sds_set_analog_power(sds, false);
 	if (ret)
 		return ret;
 
@@ -4042,9 +4040,7 @@ static int rtpcs_931x_sds_activate(struct rtpcs_serdes *sds)
 			return ret;
 	}
 
-	ret = rtpcs_sds_write_mask(sds, PAGE_ANA_MISC, ANA_MISC_REG00,
-				   RTL93XX_FRC_PDOWN | RTL93XX_FRC_RX_EN,
-				   RTL93XX_FRC_PDOWN_UNFORCED | RTL93XX_FRC_RX_EN_FORCE_ON);
+	ret = rtpcs_93xx_sds_set_analog_power(sds, true);
 	if (ret)
 		return ret;
 
@@ -5512,7 +5508,7 @@ static const struct rtpcs_sds_ops rtpcs_930x_sds_ops = {
 	.get_pll_select		= rtpcs_930x_sds_get_pll_select,
 	.set_pll_select		= rtpcs_930x_sds_set_pll_select,
 	.reset_cmu		= rtpcs_930x_sds_reset_cmu,
-	.set_power		= rtpcs_930x_sds_set_power,
+	.set_power		= rtpcs_93xx_sds_set_analog_power,
 	.config_polarity	= rtpcs_930x_sds_config_polarity,
 	.deactivate		= rtpcs_930x_sds_deactivate,
 	.activate		= rtpcs_930x_sds_activate,
