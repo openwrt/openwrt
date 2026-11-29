@@ -90,15 +90,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -106,7 +106,7 @@
 		};
 	};
 
-	i2c_pins: i2c-pins {
+	i2c_pins: i2c-state {
 		pins = "gpio0", "gpio2";
 		function = "blsp5_i2c";
 		drive-strength = <8>;

@@ -59,8 +59,8 @@
 };
 
 &tlmm {
-	button_pins: button_pins {
-		mux {
+	button_pins: button-state {
+		mux-pins {
 			pins = "gpio37", "gpio46";
 			function = "gpio";
 			drive-strength = <8>;
@@ -68,22 +68,22 @@
 		};
 	};
 
-	i2c_pins: i2c-pins {
+	i2c_pins: i2c-state {
 		pins = "gpio21", "gpio22";
 		function = "blsp4_i2c1";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -91,8 +91,8 @@
 		};
 	};
 
-	usb_pwr_pins: usb_pwr_pins {
-		mux {
+	usb_pwr_pins: usb-pwr-state {
+		mux-pins {
 			pins = "gpio29";
 			function = "gpio";
 			drive-strength = <8>;
