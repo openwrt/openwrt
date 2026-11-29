@@ -1,0 +1,36 @@
+From d1e25868c63b7a60c843da26130e1f907ebcfdfe Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:46 +0100
+Subject: net: pse-pd: fix module refcount leak in pse_control_get_internal()
+
+pse_control_get_internal() takes a module reference, but when
+pse_pi_is_hw_enabled() fails, it skips module_put(). This happens on
+any I2C or UART error. Each time, one more reference leaks, and the
+PSE driver can no longer be unloaded.
+
+Send this error path to put_module, like the regulator_get_exclusive()
+error path.
+
+Found by code inspection. Not reproduced.
+
+Fixes: ffef61d6d273 ("net: pse-pd: Add support for budget evaluation strategies")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Acked-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-4-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -1426,7 +1426,7 @@ pse_control_get_internal(struct pse_cont
+ 	 */
+ 	ret = pse_pi_is_hw_enabled(pcdev, index);
+ 	if (ret < 0)
+-		goto free_psec;
++		goto put_module;
+ 
+ 	pcdev->pi[index].admin_state_enabled = ret;
+ 	psec->ps = regulator_get_exclusive(pcdev->dev,

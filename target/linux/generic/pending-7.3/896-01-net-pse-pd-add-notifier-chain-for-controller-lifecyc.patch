@@ -1,34 +1,38 @@
 From: Corey Leavitt <corey@leavitt.info>
+Date: Sun,  4 Oct 2026 18:42:13 +0200
+Subject: [PATCH net-next v8 1/7] net: pse-pd: add notifier chain for controller lifecycle events
 
 Introduce a blocking notifier chain that allows other subsystems to be
 informed when a PSE controller is registered or unregistered, and
 provide pse_register_notifier() / pse_unregister_notifier() as the
 subscriber interface.
 
-Subsequent patches will use this to let the phy subsystem own the
+A follow-up change uses this to let the phy subsystem own the
 phydev->psec lifecycle directly, decoupling PSE lookup from
 fwnode_mdiobus_register_phy() and removing the probe-time
 -EPROBE_DEFER coupling that currently exists between mdio, phy and
 pse-pd when the PSE controller driver is modular.
 
-A blocking chain (rather than atomic) is used because callbacks will
-take rtnl_lock and call back into pse_core via of_pse_control_get().
+A blocking chain (rather than atomic) is used because callbacks sleep.
+The phy subscriber takes a mutex, and of_pse_control_get() queries the
+controller hardware, over i2c or a UART on most drivers. The contract
+also lets a subscriber take rtnl, which is why a controller driver must
+not hold it across pse_controller_register() or
+pse_controller_unregister().
 
 The enum pse_controller_event is placed outside the
 IS_ENABLED(CONFIG_PSE_CONTROLLER) guard so that subscribers compiled
-into a kernel without PSE support can still reference the event
-values in dead-code paths without breaking the build.
+into a kernel without PSE support can still reference the event values
+in dead-code paths without breaking the build.
 
-This patch is pure infrastructure: nothing fires events yet, and
-nothing subscribes. No observable behavior change.
+This is pure infrastructure: nothing fires events yet, and nothing
+subscribes. No observable behavior change.
 
 Signed-off-by: Corey Leavitt <corey@leavitt.info>
 Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
+Link: https://lore.kernel.org/all/20261004164219.1161294-2-github@szelinsky.de/
 ---
- drivers/net/pse-pd/pse_core.c | 34 ++++++++++++++++++++++++++++++++++
- include/linux/pse-pd/pse.h    | 32 ++++++++++++++++++++++++++++++++
- 2 files changed, 66 insertions(+)
 
 --- a/drivers/net/pse-pd/pse_core.c
 +++ b/drivers/net/pse-pd/pse_core.c
@@ -90,7 +94,7 @@ Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  
  /* C33 PSE extended state and substate. */
  struct ethtool_c33_pse_ext_state_info {
-@@ -337,6 +338,24 @@ enum pse_budget_eval_strategies {
+@@ -342,6 +343,25 @@ enum pse_budget_eval_strategies {
  	PSE_BUDGET_EVAL_STRAT_DYNAMIC	= 1 << 2,
  };
  
@@ -102,10 +106,11 @@ Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
 + *
 + * @PSE_REGISTERED: controller added to pse_controller_list and
 + *	resolvable by of_pse_control_get().
-+ * @PSE_UNREGISTERED: controller about to be removed from
-+ *	pse_controller_list. Subscribers holding pse_control references
-+ *	targeting it must drop them before returning and must not
-+ *	acquire new references for it.
++ * @PSE_UNREGISTERED: controller already taken off pse_controller_list, so
++ *	no longer resolvable, but still valid to dereference for the
++ *	duration of the callback. Subscribers holding pse_control
++ *	references targeting it must drop them before returning and must
++ *	not acquire new references for it.
 + */
 +enum pse_controller_event {
 +	PSE_REGISTERED,
@@ -115,7 +120,7 @@ Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  #if IS_ENABLED(CONFIG_PSE_CONTROLLER)
  int pse_controller_register(struct pse_controller_dev *pcdev);
  void pse_controller_unregister(struct pse_controller_dev *pcdev);
-@@ -366,6 +385,9 @@ int pse_ethtool_set_prio(struct pse_cont
+@@ -371,6 +391,9 @@ int pse_ethtool_set_prio(struct pse_cont
  bool pse_has_podl(struct pse_control *psec);
  bool pse_has_c33(struct pse_control *psec);
  
@@ -125,7 +130,7 @@ Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  #else
  
  static inline struct pse_control *of_pse_control_get(struct device_node *node,
-@@ -416,6 +438,16 @@ static inline bool pse_has_c33(struct ps
+@@ -421,6 +444,16 @@ static inline bool pse_has_c33(struct ps
  	return false;
  }
  
