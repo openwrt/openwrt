@@ -1,12 +1,16 @@
 #include <dt-bindings/clock/qcom,ipq6018-cmn-pll.h>
 
-&soc {
-	cmn_pll_ref_clk: cmn-pll-ref-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <48000000>;
-		#clock-cells = <0>;
+/ {
+	clocks {
+		cmn_pll_ref_clk: cmn-pll-ref-clk {
+			compatible = "fixed-clock";
+			clock-frequency = <48000000>;
+			#clock-cells = <0>;
+		};
 	};
+};
 
+&soc {
 	cmn_pll: clock-controller@9b000 {
 		compatible = "qcom,ipq6018-cmn-pll";
 		reg = <0x0 0x0009b000 0x0 0x800>;
