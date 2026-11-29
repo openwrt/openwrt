@@ -2112,7 +2112,8 @@ static netdev_features_t ppe_shaper_features_check(struct sk_buff *skb,
  * received on it; anything else came by a redirect and names the device to
  * hand it on to in skb_iif, as for an ifb, which drops the rest.
  */
-static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
+static netdev_tx_t __ppe_shaper_xmit(struct sk_buff *skb,
+				     struct net_device *dev)
 {
 	struct ppe_shaper *sh = netdev_priv(dev);
 	bool more = netdev_xmit_more();
@@ -2183,6 +2184,23 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 	return NETDEV_TX_OK;
+}
+
+/* The device counts what its qdisc hands it as received and what it passes
+ * on as sent, as an ifb does, so that a tool written for the ifb it stands in
+ * for reads the shaped rate from either counter. A frame the conduit refuses
+ * goes back to the qdisc and is counted when it comes again.
+ */
+static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
+{
+	unsigned int len = skb->len;
+	netdev_tx_t rc;
+
+	rc = __ppe_shaper_xmit(skb, dev);
+	if (rc == NETDEV_TX_OK)
+		dev_sw_netstats_rx_add(dev, len);
+
+	return rc;
 }
 
 static const struct net_device_ops ppe_shaper_ops = {
