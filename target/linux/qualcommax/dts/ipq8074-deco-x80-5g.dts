@@ -76,21 +76,21 @@ to suit the TP-Link Deco X80-5G target */
 		/*note the LED's defined here are not individual they are a single combined RGB element used for status functions.
 		To mimic the OEM default behaviour green and red are switched on from boot to indicate yellow (power on).*/
 
-		led_system_green: green {
+		led_system_green: led-green {
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			default-state = "on";
 		};
 
-		led_system_red: red {
+		led_system_red: led-red {
 			gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_STATUS;
 			default-state = "on";
 		};
 
-		led_system_blue: blue {
+		led_system_blue: led-blue {
 			gpios = <&tlmm 52 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
