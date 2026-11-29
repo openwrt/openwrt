@@ -31,7 +31,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -5180,6 +5180,9 @@ ath11k_dp_rx_update_radiotap_he_mu(struc
+@@ -5185,6 +5185,9 @@ ath11k_dp_rx_update_radiotap_he_mu(struc
  	rtap_buf[rtap_len] = rx_status->he_RU[3];
  }
  
@@ -41,7 +41,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_update_radiotap(struct ath11k *ar,
  				   struct hal_rx_mon_ppdu_info *ppduinfo,
  				   struct sk_buff *mon_skb,
-@@ -5194,23 +5197,38 @@ static void ath11k_update_radiotap(struc
+@@ -5199,23 +5202,38 @@ static void ath11k_update_radiotap(struc
  	if (ppduinfo->nss)
  		rxs->nss = ppduinfo->nss;
  

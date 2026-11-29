@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	user_rate = &usr_stats->rate;
  	flags = HTT_USR_RATE_PREAMBLE(user_rate->rate_flags);
-@@ -1490,6 +1495,22 @@ ath11k_update_per_peer_tx_stats(struct a
+@@ -1495,6 +1500,22 @@ ath11k_update_per_peer_tx_stats(struct a
  
  	arsta->txrate.bw = ath11k_mac_bw_to_mac80211_bw(bw);
  	arsta->tx_duration += tx_duration;
@@ -77,7 +77,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* PPDU stats reported for mgmt packet doesn't have valid tx bytes.
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10746,6 +10746,8 @@ static int __ath11k_mac_register(struct
+@@ -10749,6 +10749,8 @@ static int __ath11k_mac_register(struct
  
  	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
  	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_AQL);
