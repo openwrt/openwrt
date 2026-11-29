@@ -1,0 +1,70 @@
+From: Ziyang Huang <hzyitc@outlook.com>
+Date: Thu, 26 Nov 2026 11:56:51 +0100
+Subject: [PATCH 2/3] soc: qcom: smp2p: kick WCSS after restart when requested
+
+IPQ8074 and IPQ6018 WCSS need another outbound kick after a remoteproc
+restart. On IPQ8074, ath11k starts WCSS, stops it for coldboot
+calibration, and then starts it again. The first start succeeds, but
+the second times out waiting for the SMP2P ready indication.
+
+The first start gets an outbound kick from qcom_smp2p_probe(). The
+SMP2P driver remains bound across the restart, so this kick is not
+repeated. WCSS waits for another kick before raising its inbound
+slave-kernel ready bit.
+
+When the SSR ACK feature is negotiated, qcom_smp2p_check_ssr()
+resets last_value to zero before inbound entries are processed. If
+slave-kernel is also zero, qcom_smp2p_notify_in() sees no change and
+skips it. Kick the peer before the unchanged-value check when an
+inbound entry is zero.
+
+Limit this behavior to WCSS links with qcom,wcss-restart-kick. Other
+SMP2P links do not need a kick for a zero inbound value.
+
+Signed-off-by: Ziyang Huang <hzyitc@outlook.com>
+Co-developed-by: Robert Marko <robimarko@gmail.com>
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+Link: https://lore.kernel.org/r/20261126105722.188103-2-robimarko@gmail.com
+---
+---
+ drivers/soc/qcom/smp2p.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/soc/qcom/smp2p.c
++++ b/drivers/soc/qcom/smp2p.c
+@@ -128,6 +128,7 @@ struct smp2p_entry {
+  * @ssr_ack_enabled: SMP2P_FEATURE_SSR_ACK feature is supported and was enabled
+  * @ssr_ack: current cached state of the local ack bit
+  * @negotiation_done: whether negotiating finished
++ * @wcss_restart_kick: kick WCSS when an inbound entry returns to zero
+  * @local_pid:	processor id of the inbound edge
+  * @remote_pid:	processor id of the outbound edge
+  * @ipc_regmap:	regmap for the outbound ipc
+@@ -151,6 +152,7 @@ struct qcom_smp2p {
+ 	bool ssr_ack_enabled;
+ 	bool ssr_ack;
+ 	bool negotiation_done;
++	bool wcss_restart_kick;
+ 
+ 	unsigned local_pid;
+ 	unsigned remote_pid;
+@@ -325,6 +327,10 @@ static void qcom_smp2p_notify_in(struct
+ 
+ 		trace_smp2p_notify_in(entry, status, val);
+ 
++		/* Some WCSS firmware needs a kick after restarting. */
++		if (smp2p->wcss_restart_kick && val == 0)
++			qcom_smp2p_kick(smp2p);
++
+ 		/* No changes of this entry? */
+ 		if (!status)
+ 			continue;
+@@ -641,6 +647,8 @@ static int qcom_smp2p_probe(struct platf
+ 		return -ENOMEM;
+ 
+ 	smp2p->dev = &pdev->dev;
++	smp2p->wcss_restart_kick =
++		of_property_read_bool(pdev->dev.of_node, "qcom,wcss-restart-kick");
+ 	INIT_LIST_HEAD(&smp2p->inbound);
+ 	INIT_LIST_HEAD(&smp2p->outbound);
+ 

@@ -16,8 +16,8 @@ firmware.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq8074.dtsi | 71 ++++++++++++++++++++++++++++
- 1 file changed, 71 insertions(+)
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 72 ++++++++++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
@@ -36,10 +36,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +
 +		qcom,local-pid = <0>;
 +		qcom,remote-pid = <1>;
++		qcom,wcss-restart-kick;
 +
 +		wcss_smp2p_out: master-kernel {
 +			qcom,entry-name = "master-kernel";
-+			qcom,smp2p-feature-ssr-ack;
 +			#qcom,smem-state-cells = <1>;
 +		};
 +
