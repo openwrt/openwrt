@@ -1,0 +1,121 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 11:53:23 +0100
+Subject: [PATCH] MBSSID: answer a probe for a non-TX SSID as that BSS
+
+A Probe Request frame to the transmitted BSSID that names the SSID of a
+nontransmitted BSS gets its answer from the transmitted BSS in its own
+name. The checks after the SSID match (interworking, the ubus hook) use
+the configuration of the transmitted BSS.
+
+IEEE Std 802.11-2024, 11.1.4.3.4 lets the transmitted BSS answer a
+request that names the SSID of any member of the set; the answer is for
+that member. A request with the wildcard BSSID and the same SSID reaches
+the handler of the nontransmitted BSS, which answers as that BSS. Go on
+with the matched BSS, so that a request gets the same answer whatever
+BSSID of the set it names. Only an exact match of a nontransmitted BSS
+gives the answer to that BSS. A wildcard match, for example through an
+empty entry of an SSID List element, does not end the search for an
+exact match of a later BSS, and without one the transmitted BSS answers,
+as before. The ACL and RSSI checks before the SSID match
+stay those of the transmitted BSS. A multi-link probe request keeps the
+BSS that received it: its AP MLD ID is the one that the addressed BSS
+uses, and a request without an AP MLD ID targets the AP MLD of the
+addressed BSS.
+
+The Multiple BSSID element of the response took the BSS that answers as
+its reference and left the Basic Multi-Link element out of that BSS's
+profile, because the body carries the element of the reference. The
+body carries the element of the AP MLD that a multi-link probe request
+names, else that of the transmitted BSS. So a nontransmitted AP MLD
+that answered a request with the wildcard BSSID gave no Basic
+Multi-Link element of its own, and a station joined it without MLO.
+Build the profiles with the same reference as the body, the AP MLD of a
+multi-link probe request or else the transmitted BSS, so the profile of
+the matched BSS keeps its Basic Multi-Link element.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -771,11 +771,11 @@ static void hostapd_free_probe_resp_para
+ static size_t hostapd_probe_resp_elems_len(struct hostapd_data *hapd,
+ 					   struct probe_resp_params *params)
+ {
+-	struct hostapd_data *hapd_probed = params->mld_ap ? params->mld_ap :
+-		hapd;
++	struct hostapd_data *hapd_probed;
+ 	size_t buflen = 0;
+ 
+ 	hapd = hostapd_mbssid_get_tx_bss(hapd);
++	hapd_probed = params->mld_ap ? params->mld_ap : hapd;
+ 
+ #ifdef CONFIG_WPS
+ 	if (hapd->wps_probe_resp_ie)
+@@ -867,12 +867,12 @@ static u8 * hostapd_probe_resp_fill_elem
+ 					  struct probe_resp_params *params,
+ 					  u8 *pos, size_t len)
+ {
+-	struct hostapd_data *hapd_probed = params->mld_ap ? params->mld_ap :
+-		hapd;
++	struct hostapd_data *hapd_probed;
+ 	u8 *csa_pos;
+ 	u8 *epos;
+ 
+ 	hapd = hostapd_mbssid_get_tx_bss(hapd);
++	hapd_probed = params->mld_ap ? params->mld_ap : hapd;
+ 	epos = pos + len;
+ 
+ 	*pos++ = WLAN_EID_SSID;
+@@ -1521,6 +1521,7 @@ void handle_probe_req(struct hostapd_dat
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+ 		      int ssi_signal, bool no_sta)
+ {
++	struct hostapd_data *hapd_rx = hapd;
+ 	struct ieee802_11_elems elems;
+ 	const u8 *ie;
+ 	size_t ie_len;
+@@ -1680,17 +1681,24 @@ void handle_probe_req(struct hostapd_dat
+ 		 * non-TX BSSs' SSID. */
+ 		if (!(mgmt->da[0] & 0x01 || mgmt->bssid[0] & 0x01)) {
+ 			for (i = 0; i < hapd->iface->num_bss; i++) {
++				enum ssid_match_result bss_res;
++
+ 				if (hapd->iface->bss[i] == hapd)
+ 					continue;
+ 
+-				res = ssid_match(hapd->iface->bss[i],
+-						 elems.ssid, elems.ssid_len,
+-						 elems.ssid_list,
+-						 elems.ssid_list_len,
+-						 elems.short_ssid_list,
+-						 elems.short_ssid_list_len);
+-				if (res != NO_SSID_MATCH)
++				bss_res = ssid_match(hapd->iface->bss[i],
++						     elems.ssid, elems.ssid_len,
++						     elems.ssid_list,
++						     elems.ssid_list_len,
++						     elems.short_ssid_list,
++						     elems.short_ssid_list_len);
++				if (bss_res == EXACT_SSID_MATCH) {
++					hapd = hapd->iface->bss[i];
++					res = bss_res;
+ 					break;
++				}
++				if (bss_res != NO_SSID_MATCH)
++					res = bss_res;
+ 			}
+ 		}
+ 	}
+@@ -1821,10 +1829,10 @@ void handle_probe_req(struct hostapd_dat
+ 	os_memset(&params, 0, sizeof(params));
+ 
+ #ifdef CONFIG_IEEE80211BE
+-	if (hapd->conf->mld_ap && elems.probe_req_mle &&
++	if (hapd_rx->conf->mld_ap && elems.probe_req_mle &&
+ 	    parse_ml_probe_req((struct ieee80211_eht_ml *) elems.probe_req_mle,
+ 			       elems.probe_req_mle_len, &mld_id, &links)) {
+-		hostapd_fill_probe_resp_ml_params(hapd, &params, mgmt,
++		hostapd_fill_probe_resp_ml_params(hapd_rx, &params, mgmt,
+ 						  mld_id, links);
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
