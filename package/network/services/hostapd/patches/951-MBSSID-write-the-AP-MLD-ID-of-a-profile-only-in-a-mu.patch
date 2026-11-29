@@ -1,0 +1,172 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 15:30:00 +0100
+Subject: [PATCH] MBSSID: write the AP MLD ID of a profile only in a multi-link
+ probe response
+
+The Basic Multi-Link element of a Nontransmitted BSSID Profile carries
+the AP MLD ID in every frame. IEEE Std 802.11be-2024, 9.4.2.322.2.2 sets
+the AP MLD ID Present subfield to 0 when the element is included in a
+Beacon frame or in a Probe Response frame that is not a multi-link probe
+response. In those frames a station takes the AP MLD ID of a
+nontransmitted BSSID from the BSSID Index of its profile (9.4.2.169.2).
+
+Write the AP MLD ID in a profile only where the Probe Response frame
+answers a multi-link probe request. The length of each profile follows
+the same choice, so the split of the Multiple BSSID elements and the
+element count of the Beacon frame stay equal to what is written.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -627,7 +627,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ 
+ 	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	len = hostapd_eid_mbssid_len(tx_bss, WLAN_FC_STYPE_BEACON, &elem_count,
+-				     NULL, 0, NULL, &rnr_len);
++				     NULL, 0, NULL, false, &rnr_len);
+ 	if (!len || (iface->conf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 		     elem_count > iface->ema_max_periodicity))
+ 		goto fail;
+@@ -651,7 +651,8 @@ ieee802_11_build_ap_params_mbssid(struct
+ 	}
+ 
+ 	end = hostapd_eid_mbssid(tx_bss, elem, elem + len, WLAN_FC_STYPE_BEACON,
+-				 elem_count, elem_offset, NULL, 0, NULL, rnr_elem,
++				 elem_count, elem_offset, NULL, 0, NULL, false,
++				 rnr_elem,
+ 				 &rnr_elem_count, rnr_elem_offset, rnr_len);
+ 
+ 	params->mbssid.mbssid_tx_iface = tx_bss->conf->iface;
+@@ -846,7 +847,8 @@ static size_t hostapd_probe_resp_elems_l
+ 					 NULL,
+ 					 params->known_bss,
+ 					 params->known_bss_len,
+-					 params->ssid_bss, NULL);
++					 params->ssid_bss, !!params->mld_info,
++					 NULL);
+ 	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
+ 				      !params->req);
+ 
+@@ -915,7 +917,8 @@ static u8 * hostapd_probe_resp_fill_elem
+ 	pos = hostapd_eid_mbssid(hapd_probed, pos, epos,
+ 				 WLAN_FC_STYPE_PROBE_RESP, 0,
+ 				 NULL, params->known_bss, params->known_bss_len,
+-				 params->ssid_bss, NULL, NULL, NULL, 0);
++				 params->ssid_bss, !!params->mld_info,
++				 NULL, NULL, NULL, 0);
+ 	pos = hostapd_eid_rm_enabled_capab(hapd, pos, epos - pos);
+ 	pos = hostapd_get_mde(hapd, pos, epos - pos);
+ 
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -13096,7 +13096,8 @@ static size_t hostapd_eid_mbssid_elem_le
+ 					  u32 frame_type, size_t *bss_index,
+ 					  const u8 *known_bss,
+ 					  size_t known_bss_len,
+-					  struct hostapd_data *ssid_bss)
++					  struct hostapd_data *ssid_bss,
++					  bool ml_probe_resp)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t len, i, tx_xrate_len;
+@@ -13172,7 +13173,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		if (bss->conf->mld_ap &&
+ 		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
+ 			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
+-				bss, NULL, true, false);
++				bss, NULL, ml_probe_resp, false);
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 		if (ie_count)
+@@ -13198,7 +13199,8 @@ static size_t hostapd_eid_mbssid_elem_le
+ size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
+ 			      u8 *elem_count, const u8 *known_bss,
+ 			      size_t known_bss_len,
+-			      struct hostapd_data *ssid_bss, size_t *rnr_len)
++			      struct hostapd_data *ssid_bss,
++			      bool ml_probe_resp, size_t *rnr_len)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t len = 0, bss_index = 1;
+@@ -13239,7 +13241,8 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 
+ 		len += hostapd_eid_mbssid_elem_len(hapd_probed, frame_type,
+ 						   &bss_index, known_bss,
+-						   known_bss_len, ssid_bss);
++						   known_bss_len, ssid_bss,
++						   ml_probe_resp);
+ 
+ 		if (frame_type == WLAN_FC_STYPE_BEACON)
+ 			*elem_count += 1;
+@@ -13272,7 +13275,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 				    u32 frame_type, u8 max_bssid_indicator,
+ 				    size_t *bss_index, u8 elem_count,
+ 				    const u8 *known_bss, size_t known_bss_len,
+-				    struct hostapd_data *ssid_bss)
++				    struct hostapd_data *ssid_bss,
++				    bool ml_probe_resp)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t i, tx_xrate_len;
+@@ -13370,7 +13374,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		if (bss->conf->mld_ap &&
+ 		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
+ 			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
+-							      true, false);
++							      ml_probe_resp,
++							      false);
+ #endif /* CONFIG_IEEE80211BE */
+ 		if (ie_count) {
+ 			*eid++ = WLAN_EID_EXTENSION;
+@@ -13403,8 +13408,9 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+ 			const u8 *known_bss, size_t known_bss_len,
+-			struct hostapd_data *ssid_bss, u8 *rnr_eid,
+-			u8 *rnr_count, u8 **rnr_offset, size_t rnr_len)
++			struct hostapd_data *ssid_bss, bool ml_probe_resp,
++			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
++			size_t rnr_len)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t bss_index = 1, cur_len = 0;
+@@ -13438,7 +13444,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			hapd_probed, eid, end, frame_stype,
+ 			hostapd_max_bssid_indicator(hapd),
+ 			&bss_index, elem_count, known_bss, known_bss_len,
+-			ssid_bss);
++			ssid_bss, ml_probe_resp);
+ 	}
+ 
+ 	while (bss_index < hapd->iface->num_bss) {
+@@ -13460,7 +13466,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 					      hostapd_max_bssid_indicator(hapd),
+ 					      &bss_index, elem_count,
+ 					      known_bss, known_bss_len,
+-					      ssid_bss);
++					      ssid_bss, ml_probe_resp);
+ 
+ 		if (add_rnr) {
+ 			struct mbssid_ie_profiles skip_profiles = {
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -296,13 +296,15 @@ u16 copy_sta_eht_capab(struct hostapd_da
+ size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd, u32 frame_type,
+ 			      u8 *elem_count, const u8 *known_bss,
+ 			      size_t known_bss_len,
+-			      struct hostapd_data *ssid_bss, size_t *rnr_len);
++			      struct hostapd_data *ssid_bss,
++			      bool ml_probe_resp, size_t *rnr_len);
+ u8 * hostapd_eid_mbssid(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+ 			const u8 *known_bss, size_t known_bss_len,
+-			struct hostapd_data *ssid_bss, u8 *rnr_eid,
+-			u8 *rnr_count, u8 **rnr_offset, size_t rnr_len);
++			struct hostapd_data *ssid_bss, bool ml_probe_resp,
++			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
++			size_t rnr_len);
+ bool hostapd_is_multiple_link_mld(struct hostapd_data *hapd);
+ int sae_password_bind(struct hostapd_data *hapd, const u8 *addr,
+ 		      const char *password);
