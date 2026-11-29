@@ -1,0 +1,1639 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 09:00:00 +0100
+Subject: [PATCH] AP MLD: announce the channel switch of an affiliated AP on
+ its partner links
+
+While an affiliated AP of an AP MLD switches its channel, IEEE Std
+802.11be-2024, 35.3.11 has each other affiliated AP carry the Channel
+Switch Announcement, Extended Channel Switch Announcement and Max
+Channel Switch Time elements of that AP in the Per-STA Profile of that
+AP in the Basic Multi-Link element of its Beacon and Probe Response
+frames, with the count of the switching AP. The partner links put only
+the BSS Parameters Change Count and the Critical Update flag of the
+switch into their frames, so a non-AP MLD that listens on a partner
+link learned neither the new channel nor the count.
+
+Where the driver declares NL80211_EXT_FEATURE_STA_PROF_CNTDWN, build
+that Per-STA Profile for each other link with a channel switch in
+progress: a partial profile with the Link ID, a STA Info field of its
+length alone and the three elements, without a Capability Information
+field (35.3.4.4). Give the offsets of its counters in the beacon tail
+with NL80211_ATTR_CNTDWN_OFFS_STA_PROF, so that the driver keeps them at
+the count of the switching link, also in the beacons of a channel
+switch or a colour change of the partner link. The partner links take
+the profile with their critical update for the switch once the driver
+took the switch, and lose it with the beacon update at the end of the
+switch. These beacon updates skip a partner link that counts a channel
+switch or a colour change of its own.
+
+After the target switch time, 35.3.11 keeps only the Max Channel Switch
+Time element in the profile until the switching AP resumes on the new
+channel, and has the Reduced Neighbor Report name the target operating
+class and channel. A driver can end the switch well after that time.
+A timer at the latest target switch time, count + 1 beacon intervals
+after the start, rebuilds the partner links with that profile and
+with the target channel in their Reduced Neighbor Report element. hostapd
+does not know the TBTT of the switching link, and mac80211 puts the
+count less one into the first Beacon frame, so on a mac80211 software
+beacon driver the partner links follow up to two beacon intervals after
+the target switch time. The Switch Time stays the fixed estimate.
+
+35.3.11 asks for the elements in every Probe Response frame, so an ML
+Probe Response frame carries the profile of each switching link whose
+complete profile it does not carry, also in the Basic Multi-Link element
+of a probed nontransmitted AP MLD and in that of the transmitted BSSID
+beside it. A requested switching link keeps its complete profile, which
+holds the elements of its own Probe Response frame.
+
+hostapd builds a Probe Response frame with the count at the start of the
+switch. It gives the offsets of the profile counters with the frame to
+send_mlme, and the nl80211 driver puts them into NL80211_CMD_FRAME with
+NL80211_ATTR_CNTDWN_OFFS_STA_PROF, so that the driver writes the count
+of the switching link at its most recent TBTT. The driver takes those
+link IDs as links of the interface that sends the frame. The
+transmitted BSSID sends the response of each BSSID of its set, and the
+offsets are those of its own Basic Multi-Link element, so the response
+of a nontransmitted BSSID gives them too. The profiles of a probed
+nontransmitted AP MLD give no offsets. Those, the complete profile of a
+requested switching link, and every Probe Response frame on a kernel
+that takes the attribute with beacons only keep the start count.
+
+35.3.3.3 asks for the elements of 35.3.11 in the complete profile of a
+reported AP in a (Re)Association Response frame. Put the three elements
+of a switching link, or the Max Channel Switch Time element alone after
+the target switch time, after the elements of Table 9-65 and before the
+Non-Inheritance element. A Link Reconfiguration Response frame does not
+carry them. hostapd writes a count that it estimates from the start of
+the switch, one less for each beacon interval, which can be one off
+since it does not know the TBTT of the link. It keeps the position of
+each counter with the profile, maps it through the fragmentation of the
+Per-STA Profile subelement and of the Multi-Link element, and gives the
+offsets with the frame to send_mlme as for a Probe Response frame, so
+that the driver writes the count of the most recent TBTT. A FILS
+response keeps the estimate: its AEAD covers the counters.
+
+Set All Updates Included in the MLD Parameters of the Reduced Neighbor
+Report entry of the switching AP (35.3.10) while the latest increment of
+its BSS Parameters Change Count is its channel switch and the frame
+carries its updated elements. Each frame builder passes to
+hostapd_eid_rnr() the APs whose Basic Multi-Link element in the frame
+carries the profiles of the switch, and, for an ML Probe Response
+frame, the links whose complete profiles it carries. Every other
+increment of the count clears the state, and a switch that the driver
+refused restores it with the count. A colour change is no update of
+35.3.11 and gives 0 (Annex AH.7). After the target switch time the
+profile holds the Max Channel Switch Time element, which 35.3.11 selects
+then, so the subfield stays 1.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -571,6 +571,138 @@ static u8 * hostapd_eid_max_cs_time(stru
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* Subelement header, STA Control, STA Info, then the elements */
++#define HOSTAPD_ML_CS_PROFILE_MAX_LEN (2 + 2 + 1 + HOSTAPD_ML_CS_ELEMS_MAX_LEN)
++
++static bool hostapd_ml_cs_profiles_capable(struct hostapd_data *hapd)
++{
++	return hapd->conf->mld_ap && hapd->mld &&
++		(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN);
++}
++
++
++bool hostapd_ml_cs_profile_link(struct hostapd_data *hapd,
++				struct hostapd_data *link_bss)
++{
++	return hostapd_ml_cs_profiles_capable(hapd) && link_bss != hapd &&
++		link_bss->started && link_bss->csa_in_progress;
++}
++
++
++/* While an affiliated AP of the AP MLD switches its channel, the Per-STA
++ * Profile of that AP carries its CSA, ECSA and Max Channel Switch Time
++ * elements, and the last alone after the target switch time (IEEE Std
++ * 802.11be-2024, 35.3.11). counter gets the Channel Switch Count of each
++ * element written. */
++u8 * hostapd_eid_ml_cs(struct hostapd_data *link_bss, u8 *eid, u8 **counter)
++{
++	u8 *end;
++	int n = 0;
++
++	if (!link_bss->cs_past_target) {
++		end = hostapd_eid_csa(link_bss, eid);
++		if (end != eid && counter)
++			counter[n++] = end - 1;
++		eid = end;
++		end = hostapd_eid_ecsa(link_bss, eid);
++		if (end != eid && counter)
++			counter[n++] = end - 1;
++		eid = end;
++	}
++
++	return hostapd_eid_max_cs_time(link_bss, eid);
++}
++
++
++/* A partial profile holds only the elements of the switch, with no Capability
++ * Information field (35.3.4.4). A link of complete_links has its complete
++ * profile, with those elements, in the same Basic Multi-Link element. */
++static void hostapd_ml_cs_profiles_build(struct hostapd_data *hapd,
++					 struct hostapd_ml_cs_profiles *cs,
++					 u16 complete_links)
++{
++	struct hostapd_data *link_bss;
++
++	os_memset(cs, 0, sizeof(*cs));
++
++	if (!hostapd_ml_cs_profiles_capable(hapd))
++		return;
++
++	for_each_mld_link(link_bss, hapd) {
++		u8 prof[HOSTAPD_ML_CS_PROFILE_MAX_LEN], *pos;
++		u8 *counter[2] = { NULL, NULL };
++		u8 link_id = link_bss->mld_link_id;
++		size_t base;
++		int n;
++
++		if (!hostapd_ml_cs_profile_link(hapd, link_bss) ||
++		    (complete_links & BIT(link_id)))
++			continue;
++
++		pos = prof;
++		*pos++ = MULTI_LINK_SUB_ELEM_ID_PER_STA_PROFILE;
++		pos++;
++		WPA_PUT_LE16(pos, link_id & BASIC_MLE_STA_CTRL_LINK_ID_MASK);
++		pos += 2;
++		/* STA Info Length */
++		*pos++ = 1;
++
++		if (!cs->buf)
++			cs->buf = wpabuf_alloc(MAX_NUM_MLD_LINKS * sizeof(prof));
++		if (!cs->buf)
++			return;
++		base = wpabuf_len(cs->buf);
++
++		pos = hostapd_eid_ml_cs(link_bss, pos, counter);
++		for (n = 0; n < 2 && counter[n]; n++)
++			cs->buf_offs[link_id][n] = base + counter[n] - prof;
++
++		prof[1] = pos - prof - 2;
++		wpabuf_put_data(cs->buf, prof, pos - prof);
++	}
++}
++
++
++static size_t hostapd_ml_cs_profiles_max_len(struct hostapd_data *hapd)
++{
++	struct hostapd_data *link_bss;
++	size_t len = 0;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return 0;
++
++	for_each_mld_link(link_bss, hapd)
++		if (link_bss != hapd && link_bss->csa_in_progress)
++			len += HOSTAPD_ML_CS_PROFILE_MAX_LEN;
++
++	/* Fragment headers of the Multi-Link element */
++	return len + len / 255 * 2 + 2;
++}
++
++
++void hostapd_ml_cs_profiles_offs(const struct hostapd_ml_cs_profiles *cs,
++				 size_t base, u16 offs[MAX_NUM_MLD_LINKS][2])
++{
++	int i, j;
++
++	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
++		for (j = 0; j < 2; j++) {
++			if (cs->elem_offs[i][j])
++				offs[i][j] = base + cs->elem_offs[i][j];
++		}
++	}
++}
++
++
++static void hostapd_ml_cs_profiles_free(struct hostapd_ml_cs_profiles *cs)
++{
++	wpabuf_free(cs->buf);
++	cs->buf = NULL;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static u8 * hostapd_eid_supported_op_classes(struct hostapd_data *hapd, u8 *eid)
+ {
+ 	u8 op_class, channel;
+@@ -748,6 +880,8 @@ struct probe_resp_params {
+ 	size_t resp_len;
+ 	u8 *csa_pos;
+ 	u8 *ecsa_pos;
++	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs, here in resp */
++	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
+ 	const u8 *known_bss;
+ 	u8 known_bss_len;
+ 
+@@ -774,6 +908,65 @@ static void hostapd_free_probe_resp_para
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* The links whose complete profiles the Basic Multi-Link element of an ML
++ * Probe Response frame carries */
++static u16 hostapd_ml_probe_links(const struct mld_info *info)
++{
++	u16 links = 0;
++	int i;
++
++	for (i = 0; info && i < MAX_NUM_MLD_LINKS; i++)
++		if (info->links[i].valid)
++			links |= BIT(i);
++
++	return links;
++}
++
++
++/* The Basic Multi-Link element of hapd in a Probe Response frame carries the
++ * Per-STA Profiles of a channel switch also in an ML Probe Response frame, for
++ * the switching links whose complete profiles it does not carry (IEEE Std
++ * 802.11be-2024, 35.3.11) */
++static size_t hostapd_probe_resp_ml_len(struct hostapd_data *hapd,
++					struct mld_info *info,
++					bool include_mld_id, bool tmpl)
++{
++	struct hostapd_ml_cs_profiles cs;
++	size_t len;
++
++	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
++	len = hostapd_eid_eht_ml_beacon_len(hapd, info, include_mld_id, tmpl,
++					    &cs);
++	hostapd_ml_cs_profiles_free(&cs);
++
++	return len;
++}
++
++
++/* The counters of params name links of hapd's AP MLD; NULL params where the
++ * element belongs to another AP MLD */
++static u8 * hostapd_probe_resp_ml(struct hostapd_data *hapd,
++				  struct mld_info *info, u8 *pos,
++				  bool include_mld_id, bool tmpl,
++				  struct probe_resp_params *params)
++{
++	struct hostapd_ml_cs_profiles cs;
++	u8 *start = pos;
++
++	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
++	pos = hostapd_eid_eht_ml_beacon(hapd, info, pos, include_mld_id, tmpl,
++					&cs);
++	if (params)
++		hostapd_ml_cs_profiles_offs(&cs, start - (u8 *) params->resp,
++					    params->sta_prof_cntdwn_offs);
++	hostapd_ml_cs_profiles_free(&cs);
++
++	return pos;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static size_t hostapd_probe_resp_elems_len(struct hostapd_data *hapd,
+ 					   struct probe_resp_params *params)
+ {
+@@ -817,19 +1010,19 @@ static size_t hostapd_probe_resp_elems_l
+ 			buflen += EHT_OPER_DISABLED_SUBCHAN_BITMAP_SIZE;
+ 
+ 		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
+-			buflen += hostapd_eid_eht_ml_beacon_len(
+-				params->mld_ap, params->mld_info,
+-				!!params->mld_ap, !params->req);
++			buflen += hostapd_probe_resp_ml_len(
++				params->mld_ap, params->mld_info, true,
++				!params->req);
+ 
+ 			if (hapd->conf->mld_ap)
+-				buflen += hostapd_eid_eht_ml_beacon_len(
++				buflen += hostapd_probe_resp_ml_len(
+ 					hapd, NULL, false, !params->req);
+ 
+ 			/* For Max Channel Switch Time element during channel
+ 			 * switch */
+ 			buflen += 6;
+ 		} else if (hapd->conf->mld_ap) {
+-			buflen += hostapd_eid_eht_ml_beacon_len(
++			buflen += hostapd_probe_resp_ml_len(
+ 				hapd, params->mld_info, false, !params->req);
+ 
+ 			/* For Max Channel Switch Time element during channel
+@@ -871,6 +1064,28 @@ static size_t hostapd_probe_resp_elems_l
+ }
+ 
+ 
++/* The Basic Multi-Link element of the transmitted BSSID carries the Per-STA
++ * Profiles of a channel switch. In an ML Probe Response frame, that of the
++ * probed AP MLD carries them too, beside the complete profiles of the
++ * requested links. */
++static void hostapd_probe_resp_rnr_cs(struct probe_resp_params *params,
++				      struct hostapd_rnr_cs *cs)
++{
++	os_memset(cs, 0, sizeof(*cs));
++	hostapd_rnr_cs_add(cs, 0);
++#ifdef CONFIG_IEEE80211BE
++	if (!params->mld_info)
++		return;
++
++	if (params->mld_ap) {
++		cs->ml_probe_idx = hostapd_mbssid_get_bss_index(params->mld_ap);
++		hostapd_rnr_cs_add(cs, cs->ml_probe_idx);
++	}
++	cs->ml_probe_links = hostapd_ml_probe_links(params->mld_info);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ static u8 * hostapd_probe_resp_fill_elems(struct hostapd_data *hapd,
+ 					  struct probe_resp_params *params,
+ 					  u8 *pos, size_t len)
+@@ -878,6 +1093,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 	struct hostapd_data *hapd_probed;
+ 	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd) ||
+ 		(!params->offload && params->ssid_bss != hapd);
++	struct hostapd_rnr_cs rnr_cs;
+ 	u8 *csa_pos;
+ 	u8 *epos;
+ 
+@@ -972,8 +1188,9 @@ static u8 * hostapd_probe_resp_fill_elem
+ 
+ 	pos = hostapd_eid_chsw_wrapper(hapd, pos);
+ 
++	hostapd_probe_resp_rnr_cs(params, &rnr_cs);
+ 	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_PROBE_RESP, true,
+-			      !params->req);
++			      !params->req, &rnr_cs);
+ 	pos = hostapd_eid_fils_indic(hapd, pos, 0);
+ 
+ 	/* Max Channel Switch Time element */
+@@ -1005,19 +1222,20 @@ static u8 * hostapd_probe_resp_fill_elem
+ #ifdef CONFIG_IEEE80211BE
+ 	if (hostapd_is_eht_enabled(hapd)) {
+ 		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
+-			pos = hostapd_eid_eht_ml_beacon(
+-				params->mld_ap, params->mld_info,
+-				pos, !!params->mld_ap, !params->req);
++			pos = hostapd_probe_resp_ml(params->mld_ap,
++						    params->mld_info, pos, true,
++						    !params->req, NULL);
+ 
+ 			if (hapd->conf->mld_ap)
+-				pos = hostapd_eid_eht_ml_beacon(
+-					hapd, NULL, pos, false, !params->req);
++				pos = hostapd_probe_resp_ml(hapd, NULL, pos,
++							    false,
++							    !params->req,
++							    params);
+ 
+ 		} else if (hapd->conf->mld_ap) {
+-			pos = hostapd_eid_eht_ml_beacon(hapd,
+-							params->mld_info,
+-							pos, false,
+-							!params->req);
++			pos = hostapd_probe_resp_ml(hapd, params->mld_info, pos,
++						    false, !params->req,
++						    params);
+ 		}
+ 
+ 		pos = hostapd_eid_eht_capab(hapd, pos, IEEE80211_MODE_AP);
+@@ -1899,10 +2117,13 @@ void handle_probe_req(struct hostapd_dat
+ 				params.ecsa_pos - (u8 *) params.resp;
+ 	}
+ 
++	/* The counters are those of the transmitted BSSID, whose links are the
++	 * links of the interface that sends the frame */
+ 	ret = hostapd_drv_send_mgmt_resp(hostapd_mbssid_get_tx_bss(hapd),
+ 					 params.resp, params.resp_len, noack,
+ 					 csa_offs_len ? csa_offs : NULL,
+-					 csa_offs_len, 0, no_sta);
++					 csa_offs_len, params.sta_prof_cntdwn_offs,
++					 0, no_sta);
+ 
+ 	if (ret < 0)
+ 		wpa_printf(MSG_INFO, "handle_probe_req: send failed");
+@@ -2317,7 +2538,8 @@ static u8 * hostapd_gen_fils_discovery(s
+ 	/* Fill in the Length field value */
+ 	*length_pos = pos - (length_pos + 1);
+ 
+-	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_ACTION, true, true);
++	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_ACTION, true, true,
++			      NULL);
+ 
+ 	/* FILS Indication element */
+ 	if (buf_len) {
+@@ -2370,6 +2592,7 @@ int ieee802_11_build_ap_params(struct ho
+ 	u16 capab_info;
+ 	u8 *pos, *tailpos, *tailend, *csa_pos;
+ 	bool complete = false;
++	struct hostapd_rnr_cs rnr_cs;
+ #endif /* NEED_AP_MLME */
+ 
+ 	os_memset(params, 0, sizeof(*params));
+@@ -2417,6 +2640,7 @@ int ieee802_11_build_ap_params(struct ho
+ 		 */
+ 		if (hapd->conf->mld_ap) {
+ 			tail_len += 256;
++			tail_len += hostapd_ml_cs_profiles_max_len(hapd);
+ 			tail_len +=
+ 				hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
+ 
+@@ -2564,8 +2788,9 @@ int ieee802_11_build_ap_params(struct ho
+ 
+ 	tailpos = hostapd_eid_chsw_wrapper(hapd, tailpos);
+ 
++	hostapd_rnr_cs_beacon(hapd, &rnr_cs);
+ 	tailpos = hostapd_eid_rnr(hapd, tailpos, WLAN_FC_STYPE_BEACON, true,
+-				  true);
++				  true, &rnr_cs);
+ 	tailpos = hostapd_eid_fils_indic(hapd, tailpos, 0);
+ 
+ 	/* Max Channel Switch Time element */
+@@ -2597,10 +2822,18 @@ int ieee802_11_build_ap_params(struct ho
+ 
+ #ifdef CONFIG_IEEE80211BE
+ 	if (hostapd_is_eht_enabled(hapd)) {
+-		if (hapd->conf->mld_ap)
++		if (hapd->conf->mld_ap) {
++			struct hostapd_ml_cs_profiles cs;
++			u8 *ml_pos = tailpos;
++
++			hostapd_ml_cs_profiles_build(hapd, &cs, 0);
+ 			tailpos = hostapd_eid_eht_ml_beacon(hapd, NULL,
+ 							    tailpos, false,
+-							    true);
++							    true, &cs);
++			hostapd_ml_cs_profiles_offs(&cs, ml_pos - tail,
++						    params->sta_prof_cntdwn_offs);
++			hostapd_ml_cs_profiles_free(&cs);
++		}
+ 		tailpos = hostapd_eid_eht_capab(hapd, tailpos,
+ 						IEEE80211_MODE_AP);
+ 		tailpos = hostapd_eid_eht_operation(hapd, tailpos);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -941,6 +941,66 @@ void hostapd_mld_beacons_update(struct h
+ }
+ 
+ 
++/* From the target switch time on, the partner links announce the switch with
++ * the Max Channel Switch Time element alone and report the target channel
++ * (IEEE Std 802.11be-2024, 35.3.11), until the driver finishes the switch. */
++static void hostapd_cs_target_time(void *eloop_ctx, void *timeout_ctx)
++{
++	struct hostapd_data *hapd = eloop_ctx;
++
++	if (!hapd->csa_in_progress)
++		return;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Target switch time of link_id=%u, channel switch not finished",
++		   hapd->mld_link_id);
++	hapd->cs_past_target = true;
++	hostapd_mld_beacons_update(hapd);
++}
++
++
++/* hostapd does not know the TBTT of the switching link. The first Beacon frame
++ * of the switch carries the count (a firmware countdown) or the count less one
++ * (mac80211), so the target switch time lies at most count + 1 beacon
++ * intervals after the start; the partner links follow up to two intervals
++ * after it. */
++static void hostapd_cs_target_time_arm(struct hostapd_data *hapd)
++{
++	unsigned int usec;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	os_get_reltime(&hapd->cs_start);
++	usec = (hapd->cs_count + 1) * hapd->iconf->beacon_int * 1024;
++	eloop_register_timeout(usec / 1000000, usec % 1000000,
++			       hostapd_cs_target_time, hapd, NULL);
++}
++
++
++/* The count for a frame whose counters the driver does not write. Without the
++ * TBTT of the link it can be one off. */
++u8 hostapd_cs_count_estimate(struct hostapd_data *hapd)
++{
++	struct os_reltime now, age;
++	unsigned int passed;
++
++	os_get_reltime(&now);
++	os_reltime_sub(&now, &hapd->cs_start, &age);
++	passed = (age.sec * 1000000ULL + age.usec) /
++		(hapd->iconf->beacon_int * 1024);
++
++	return passed < hapd->cs_count ? hapd->cs_count - passed : 1;
++}
++
++
++static void hostapd_cs_target_time_cancel(struct hostapd_data *hapd)
++{
++	eloop_cancel_timeout(hostapd_cs_target_time, hapd, NULL);
++	hapd->cs_past_target = false;
++}
++
++
+ /* bss[0] holds the driver handle of the interface and its enabled state. */
+ static void hostapd_link_remove_first_bss(struct hostapd_data *hapd)
+ {
+@@ -1553,6 +1613,7 @@ void hostapd_mld_bss_param_change(struct
+ 	hapd->eht_mld_bss_param_change++;
+ 	if (hapd->eht_mld_bss_param_change == 255)
+ 		hapd->eht_mld_bss_param_change = 0;
++	hapd->eht_mld_bpcc_channel_switch = false;
+ 
+ 	wpa_printf(MSG_DEBUG,
+ 		   "MLD: Critical update of link_id=%u, BSS Parameters Change Count %u",
+@@ -2307,6 +2368,10 @@ void hostapd_free_hapd_data(struct hosta
+ 	eloop_cancel_timeout(hostapd_ocv_check_csa_sa_query, hapd, NULL);
+ #endif /* CONFIG_OCV */
+ 
++#ifdef CONFIG_IEEE80211BE
++	hostapd_cs_target_time_cancel(hapd);
++#endif /* CONFIG_IEEE80211BE */
++
+ #ifdef CONFIG_SAE
+ 	{
+ 		struct hostapd_sae_commit_queue *q;
+@@ -6329,6 +6394,8 @@ int hostapd_build_beacon_data(struct hos
+ #ifdef CONFIG_IEEE80211BE
+ 	if (hapd->eht_mld_crit_update)
+ 		beacon->crit_update_id = hapd->eht_mld_crit_update_id;
++	os_memcpy(beacon->sta_prof_cntdwn_offs, params.sta_prof_cntdwn_offs,
++		  sizeof(beacon->sta_prof_cntdwn_offs));
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
+@@ -6764,6 +6831,9 @@ void hostapd_cleanup_cs_params(struct ho
+ 	hapd->csa_in_progress = 0;
+ 	hapd->cs_c_off_ecsa_beacon = 0;
+ 	hapd->cs_c_off_ecsa_proberesp = 0;
++#ifdef CONFIG_IEEE80211BE
++	hostapd_cs_target_time_cancel(hapd);
++#endif /* CONFIG_IEEE80211BE */
+ }
+ 
+ 
+@@ -6821,6 +6891,7 @@ static void hostapd_switch_refused(struc
+  * AP MLD before a channel switch or a colour change */
+ struct hostapd_switch_crit_update {
+ 	u8 bss_param_change;
++	bool channel_switch;
+ 	bool active[MAX_NUM_MLD_LINKS];
+ 	u32 id[MAX_NUM_MLD_LINKS];
+ };
+@@ -6831,7 +6902,8 @@ struct hostapd_switch_crit_update {
+  * the command carry, so they start before the build */
+ static void
+ hostapd_switch_crit_update_start(struct hostapd_data *hapd,
+-				 struct hostapd_switch_crit_update *saved)
++				 struct hostapd_switch_crit_update *saved,
++				 bool channel_switch)
+ {
+ #ifdef CONFIG_IEEE80211BE
+ 	struct hostapd_data *link_bss;
+@@ -6840,6 +6912,7 @@ hostapd_switch_crit_update_start(struct
+ 		return;
+ 
+ 	saved->bss_param_change = hapd->eht_mld_bss_param_change;
++	saved->channel_switch = hapd->eht_mld_bpcc_channel_switch;
+ 	for_each_mld_link(link_bss, hapd) {
+ 		saved->active[link_bss->mld_link_id] =
+ 			link_bss->eht_mld_crit_update;
+@@ -6847,6 +6920,7 @@ hostapd_switch_crit_update_start(struct
+ 			link_bss->eht_mld_crit_update_id;
+ 	}
+ 	hostapd_mld_bss_param_change(hapd);
++	hapd->eht_mld_bpcc_channel_switch = channel_switch;
+ #endif /* CONFIG_IEEE80211BE */
+ }
+ 
+@@ -6873,6 +6947,7 @@ hostapd_switch_crit_update_end(struct ho
+ 		   "MLD: No critical update of link_id=%u, BSS Parameters Change Count %u",
+ 		   hapd->mld_link_id, saved->bss_param_change);
+ 	hapd->eht_mld_bss_param_change = saved->bss_param_change;
++	hapd->eht_mld_bpcc_channel_switch = saved->channel_switch;
+ 	for_each_mld_link(link_bss, hapd) {
+ 		link_bss->eht_mld_crit_update =
+ 			saved->active[link_bss->mld_link_id];
+@@ -6894,7 +6969,7 @@ int hostapd_switch_channel(struct hostap
+ 		return -1;
+ 	}
+ 
+-	hostapd_switch_crit_update_start(hapd, &crit_update);
++	hostapd_switch_crit_update_start(hapd, &crit_update, true);
+ 	ret = hostapd_fill_csa_settings(hapd, settings);
+ 	if (ret) {
+ 		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
+@@ -6917,6 +6992,9 @@ int hostapd_switch_channel(struct hostap
+ 	}
+ 
+ 	hapd->csa_in_progress = 1;
++#ifdef CONFIG_IEEE80211BE
++	hostapd_cs_target_time_arm(hapd);
++#endif /* CONFIG_IEEE80211BE */
+ 	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
+ 	return 0;
+ }
+@@ -7114,7 +7192,7 @@ int hostapd_cca_start(struct hostapd_ifa
+ 		bss->cca_color = color;
+ 		bss->cca_count = 10;
+ 
+-		hostapd_switch_crit_update_start(bss, &crit_update);
++		hostapd_switch_crit_update_start(bss, &crit_update, false);
+ 		ret = hostapd_fill_cca_settings(bss, &settings);
+ 		if (ret) {
+ 			hostapd_switch_crit_update_end(bss, &crit_update, ret);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -373,6 +373,8 @@ struct hostapd_data {
+ 	unsigned int cs_c_off_beacon;
+ 	unsigned int cs_c_off_proberesp;
+ 	int csa_in_progress;
++	bool cs_past_target;
++	struct os_reltime cs_start;
+ 	unsigned int cs_c_off_ecsa_beacon;
+ 	unsigned int cs_c_off_ecsa_proberesp;
+ 
+@@ -533,6 +535,9 @@ struct hostapd_data {
+ 
+ #ifdef CONFIG_IEEE80211BE
+ 	u8 eht_mld_bss_param_change;
++	/* The latest increment of the BSS Parameters Change Count is the
++	 * channel switch of this link */
++	bool eht_mld_bpcc_channel_switch;
+ 	struct hostapd_mld *mld;
+ 	struct dl_list link;
+ 	u8 mld_link_id;
+@@ -621,6 +626,17 @@ struct hostapd_sta_info {
+ /**
+  * struct hostapd_mld - hostapd per-mld data structure
+  */
++/* Per-STA Profile subelements of the other links of the AP MLD that switch
++ * their channel, for the Basic Multi-Link element of a Beacon or Probe
++ * Response frame */
++struct hostapd_ml_cs_profiles {
++	struct wpabuf *buf;
++	/* the channel switch counters by link ID: offsets in buf, and offsets
++	 * from the start of the Basic Multi-Link element; 0 if none */
++	u16 buf_offs[MAX_NUM_MLD_LINKS][2];
++	u16 elem_offs[MAX_NUM_MLD_LINKS][2];
++};
++
+ struct hostapd_mld {
+ 	char name[IFNAMSIZ + 1];
+ 	u8 mld_addr[ETH_ALEN];
+@@ -958,6 +974,7 @@ void
+ hostapd_switch_channel_fallback(struct hostapd_iface *iface,
+ 				const struct hostapd_freq_params *freq_params);
+ void hostapd_cleanup_cs_params(struct hostapd_data *hapd);
++u8 hostapd_cs_count_estimate(struct hostapd_data *hapd);
+ void hostapd_periodic_iface(struct hostapd_iface *iface);
+ int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
+ bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -27,6 +27,7 @@ struct sae_pt;
+ struct sae_password_entry;
+ struct mld_info;
+ struct mld_link_info;
++struct hostapd_ml_cs_profiles;
+ struct rsn_pmksa_cache_entry;
+ 
+ enum link_parse_type {
+@@ -124,9 +125,10 @@ void hostapd_get_eht_capab(struct hostap
+ 			   size_t len);
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *mld_info,
+-			       u8 *eid, bool include_mld_id, bool tmpl);
++			       u8 *eid, bool include_mld_id, bool tmpl,
++			       struct hostapd_ml_cs_profiles *cs);
+ u8 * hostapd_eid_eht_ml_assoc(struct hostapd_data *hapd, struct sta_info *info,
+-			      u8 *eid);
++			      u8 *eid, struct hostapd_ml_cs_profiles *cs);
+ size_t hostapd_eid_eht_ml_assoc_len(struct hostapd_data *hapd,
+ 				    struct sta_info *info);
+ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
+@@ -137,7 +139,8 @@ size_t hostapd_eid_eht_basic_ml_len(stru
+ 				    bool include_mld_id, bool include_pbcc);
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id, bool tmpl);
++				     bool include_mld_id, bool tmpl,
++				     const struct hostapd_ml_cs_profiles *cs);
+ struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd);
+ const u8 * hostapd_process_ml_auth(struct hostapd_data *hapd,
+ 				   const struct ieee80211_mgmt *mgmt,
+@@ -280,8 +283,24 @@ u16 check_ext_capab(struct hostapd_data
+ 		    const u8 *ext_capab_ie, size_t ext_capab_ie_len);
+ size_t hostapd_eid_rnr_len(struct hostapd_data *hapd, u32 type,
+ 			   bool include_mld_params, bool tmpl);
++
++/* The APs of the reporting interface, by BSS index, whose Basic Multi-Link
++ * element in a frame carries the Per-STA Profiles of the channel switch of
++ * their partner links, and the links whose complete profiles the Basic
++ * Multi-Link element of the AP of ml_probe_idx carries in an ML Probe
++ * Response frame */
++struct hostapd_rnr_cs {
++	u8 aps[32];
++	unsigned int ml_probe_idx;
++	u16 ml_probe_links;
++};
++
++void hostapd_rnr_cs_add(struct hostapd_rnr_cs *cs, size_t idx);
++void hostapd_rnr_cs_beacon(struct hostapd_data *hapd,
++			   struct hostapd_rnr_cs *cs);
+ u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
+-		     bool include_mld_params, bool tmpl);
++		     bool include_mld_params, bool tmpl,
++		     const struct hostapd_rnr_cs *cs);
+ int ieee802_11_set_radius_info(struct hostapd_data *hapd, struct sta_info *sta,
+ 			       int res, struct radius_sta *info);
+ size_t hostapd_eid_eht_capab_len(struct hostapd_data *hapd,
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -438,9 +438,57 @@ static u8 hostapd_eht_ml_common_info_len
+ }
+ 
+ 
+-u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
++/* The offset from the element start of the octet at pos of the Multi-Link
++ * element data after the fragmentation in hostapd_eid_eht_basic_ml() */
++static u16 hostapd_eid_eht_ml_frag_pos(size_t pos)
++{
++	if (pos < 254)
++		return 3 + pos;
++	return pos + 3 + 2 * ((pos - 254) / 255 + 1);
++}
++
++
++static void hostapd_eid_eht_ml_cs_place(struct hostapd_ml_cs_profiles *cs,
++					size_t start)
++{
++	int i, j;
++
++	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
++		for (j = 0; j < 2; j++) {
++			if (cs->buf_offs[i][j])
++				cs->elem_offs[i][j] = hostapd_eid_eht_ml_frag_pos(
++					start + cs->buf_offs[i][j]);
++		}
++	}
++}
++
++
++/* The counters of the complete profile of link, whose STA Profile starts at
++ * start of the Multi-Link element data with first octets before its first
++ * Fragment subelement */
++static void hostapd_eid_eht_ml_cs_link(struct hostapd_ml_cs_profiles *cs,
++				       const struct mld_link_info *link,
++				       u8 link_id, size_t start, size_t first)
++{
++	size_t off;
++	int i;
++
++	for (i = 0; i < 2; i++) {
++		off = link->resp_cs_offs[i];
++		if (!off || off >= link->resp_sta_profile_len)
++			continue;
++		if (off >= first)
++			off += 2 * ((off - first) / 255 + 1);
++		cs->elem_offs[link_id][i] =
++			hostapd_eid_eht_ml_frag_pos(start + off);
++	}
++}
++
++
++static u8 * hostapd_eid_eht_basic_ml(struct hostapd_data *hapd,
+ 				     u8 *eid, struct mld_info *mld_info,
+-				     bool include_mld_id, bool include_bpcc)
++				     bool include_mld_id, bool include_bpcc,
++				     struct hostapd_ml_cs_profiles *cs)
+ {
+ 	struct wpabuf *buf;
+ 	u16 control;
+@@ -557,7 +605,7 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		wpabuf_put_u8(buf, 0);
+ 
+ 	if (!mld_info)
+-		goto out;
++		goto cs_profiles;
+ 
+ 	/* Add link info for the other links */
+ 	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
+@@ -646,6 +694,11 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		if (!link->resp_sta_profile)
+ 			continue;
+ 
++		if (cs)
++			hostapd_eid_eht_ml_cs_link(cs, link, link_id,
++						   wpabuf_len(buf),
++						   255 - sta_info_len);
++
+ 		/* Fragment the sub element if needed */
+ 		if (total_len <= 255) {
+ 			wpabuf_put_data(buf, link->resp_sta_profile,
+@@ -677,7 +730,12 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		}
+ 	}
+ 
+-out:
++cs_profiles:
++	if (cs && cs->buf && wpabuf_tailroom(buf) >= wpabuf_len(cs->buf)) {
++		hostapd_eid_eht_ml_cs_place(cs, wpabuf_len(buf));
++		wpabuf_put_buf(buf, cs->buf);
++	}
++
+ 	/* Fragment the Multi-Link element, if needed */
+ 	len = wpabuf_len(buf);
+ 	ptr = wpabuf_head(buf);
+@@ -716,6 +774,15 @@ out:
+ }
+ 
+ 
++u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
++				     u8 *eid, struct mld_info *mld_info,
++				     bool include_mld_id, bool include_bpcc)
++{
++	return hostapd_eid_eht_basic_ml(hapd, eid, mld_info, include_mld_id,
++					include_bpcc, NULL);
++}
++
++
+ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
+ 				    struct sta_info *info,
+ 				    bool include_mld_id, bool include_bpcc)
+@@ -885,7 +952,8 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+ 
+ static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id, bool include_bpcc)
++				     bool include_mld_id, bool include_bpcc,
++				     const struct hostapd_ml_cs_profiles *cs)
+ {
+ 	size_t len = 0;
+ 	size_t eht_ml_len = 2 + hostapd_eht_ml_common_info_len(hapd);
+@@ -924,6 +992,9 @@ static size_t hostapd_eid_eht_ml_len(str
+ 		eht_ml_len += 2 + (sta_len - 1) / 255 * 2;
+ 	}
+ 
++	if (cs && cs->buf)
++		eht_ml_len += wpabuf_len(cs->buf);
++
+ 	/* EID_EXT_MULTI_LINK (1) + Element data */
+ 	len += 1 + eht_ml_len;
+ 
+@@ -941,23 +1012,24 @@ static size_t hostapd_eid_eht_ml_len(str
+ 
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *info,
+-			       u8 *eid, bool include_mld_id, bool tmpl)
++			       u8 *eid, bool include_mld_id, bool tmpl,
++			       struct hostapd_ml_cs_profiles *cs)
+ {
+-	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, info, include_mld_id,
+-					      false);
++	eid = hostapd_eid_eht_basic_ml(hapd, eid, info, include_mld_id, false,
++				       cs);
+ 	return hostapd_eid_eht_reconf_ml(hapd, eid, tmpl);
+ }
+ 
+ 
+ 
+ u8 * hostapd_eid_eht_ml_assoc(struct hostapd_data *hapd, struct sta_info *info,
+-			      u8 *eid)
++			      u8 *eid, struct hostapd_ml_cs_profiles *cs)
+ {
+ 	if (!ap_sta_peer_is_mld(hapd, info))
+ 		return eid;
+ 
+-	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, &info->mld_info,
+-					      false, true);
++	eid = hostapd_eid_eht_basic_ml(hapd, eid, &info->mld_info, false, true,
++				       cs);
+ 	ap_sta_free_sta_profile(&info->mld_info);
+ 	return hostapd_eid_eht_reconf_ml(hapd, eid, false);
+ }
+@@ -976,9 +1048,10 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
+ 
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id, bool tmpl)
++				     bool include_mld_id, bool tmpl,
++				     const struct hostapd_ml_cs_profiles *cs)
+ {
+-	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false) +
++	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false, cs) +
+ 		hostapd_eid_eht_reconf_ml_len(hapd, tmpl);
+ }
+ 
+@@ -2117,7 +2190,7 @@ hostapd_send_link_reconf_resp(struct hos
+ 		 * once mac80211 is fixed to match the standard (or this comment
+ 		 * be removed if the standard is modified to match
+ 		 * implementation). */
+-		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true);
++		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true, NULL);
+ 		len += mle_len;
+ 	}
+ 
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2022,6 +2022,13 @@ struct wpa_driver_ap_params {
+ 	u32 crit_update_id;
+ 
+ 	/**
++	 * sta_prof_cntdwn_offs - Offsets in the tail of the channel switch
++	 * counters in the Per-STA Profile of each other link of the AP MLD, by
++	 * its link ID, 0 if none (see WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN)
++	 */
++	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
++
++	/**
+ 	 * psk - PSK passed to the driver for 4-way handshake offload
+ 	 */
+ 	u8 psk[PMK_LEN];
+@@ -2702,6 +2709,9 @@ struct wpa_driver_capa {
+ /** Driver applies the TID-to-link mapping negotiated with a non-AP MLD, see
+  * set_sta_ttlm */
+ #define WPA_DRIVER_FLAGS2_AP_NEG_TTLM		0x0000200000000000ULL
++/** Driver keeps the channel switch counters in the Per-STA Profiles of other
++ * links of the AP MLD at the count of those links, see sta_prof_cntdwn_offs */
++#define WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN	0x0000400000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -3198,6 +3208,9 @@ struct beacon_data {
+ 	/* ID of the critical update of the Critical Update flag in head, 0 if
+ 	 * none (see WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE) */
+ 	u32 crit_update_id;
++
++	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs */
++	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
+ };
+ 
+ /**
+@@ -4057,6 +4070,9 @@ struct wpa_driver_ops {
+ 	 * driver decide
+ 	 * @csa_offs: Array of CSA offsets or %NULL
+ 	 * @csa_offs_len: Number of elements in csa_offs
++	 * @sta_prof_cntdwn_offs: Offsets in the frame of the channel switch
++	 *	counters in the Per-STA Profiles of other links of the AP MLD, by
++	 *	link ID, 0 if none, or %NULL (see WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN)
+ 	 * @no_encrypt: Do not encrypt frame even if appropriate key exists
+ 	 *	(used only for testing purposes)
+ 	 * @wait: Time to wait off-channel for a response (in ms), or zero
+@@ -4067,7 +4083,8 @@ struct wpa_driver_ops {
+ 	 */
+ 	int (*send_mlme)(void *priv, const u8 *data, size_t data_len,
+ 			 int noack, unsigned int freq, const u16 *csa_offs,
+-			 size_t csa_offs_len, int no_encrypt,
++			 size_t csa_offs_len,
++			 const u16 (*sta_prof_cntdwn_offs)[2], int no_encrypt,
+ 			 unsigned int wait, int link_id, bool no_sta);
+ 
+ 	/**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -183,8 +183,9 @@ static int nl80211_send_frame_cmd(struct
+ 				  const u8 *buf, size_t buf_len,
+ 				  int save_cookie, int no_cck, int no_ack,
+ 				  int offchanok, const u16 *csa_offs,
+-				  size_t csa_offs_len, int link_id,
+-				  bool no_sta);
++				  size_t csa_offs_len,
++				  const u16 (*sta_prof_cntdwn_offs)[2],
++				  int link_id, bool no_sta);
+ static int wpa_driver_nl80211_probe_req_report(struct i802_bss *bss,
+ 					       int report);
+ 
+@@ -5079,8 +5080,10 @@ static int wpa_driver_nl80211_send_mlme(
+ 					int offchanok,
+ 					unsigned int wait_time,
+ 					const u16 *csa_offs,
+-					size_t csa_offs_len, int no_encrypt,
+-					int link_id, bool no_sta)
++					size_t csa_offs_len,
++					const u16 (*sta_prof_cntdwn_offs)[2],
++					int no_encrypt, int link_id,
++					bool no_sta)
+ {
+ 	struct wpa_driver_nl80211_data *drv = bss->drv;
+ 	struct ieee80211_mgmt *mgmt;
+@@ -5213,7 +5216,8 @@ send_frame_cmd:
+ 	wpa_printf(MSG_DEBUG, "nl80211: send_mlme -> send_frame_cmd");
+ 	res = nl80211_send_frame_cmd(bss, freq, wait_time, data, data_len,
+ 				     use_cookie, no_cck, noack, offchanok,
+-				     csa_offs, csa_offs_len, link_id, no_sta);
++				     csa_offs, csa_offs_len,
++				     sta_prof_cntdwn_offs, link_id, no_sta);
+ 	if (!res)
+ 		drv->send_frame_link_id = link_id;
+ 
+@@ -5901,6 +5905,44 @@ static int nl80211_put_freq_params(struc
+ }
+ 
+ 
++static int nl80211_put_sta_prof_cntdwn(struct nl_msg *msg,
++				       const u16 offs[MAX_NUM_MLD_LINKS][2])
++{
++	struct nlattr *attr = NULL, *entry;
++	int link_id, num = 0;
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		size_t len;
++
++		if (!offs[link_id][0])
++			continue;
++
++		if (!attr) {
++			attr = nla_nest_start(msg,
++					      NL80211_ATTR_CNTDWN_OFFS_STA_PROF);
++			if (!attr)
++				return -ENOBUFS;
++		}
++
++		len = offs[link_id][1] ? 2 * sizeof(u16) : sizeof(u16);
++		wpa_printf(MSG_DEBUG,
++			   "nl80211: Per-STA Profile counters of link_id=%d at %u %u",
++			   link_id, offs[link_id][0], offs[link_id][1]);
++		entry = nla_nest_start(msg, ++num);
++		if (!entry ||
++		    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link_id) ||
++		    nla_put(msg, NL80211_ATTR_CNTDWN_OFFS_BEACON, len,
++			    offs[link_id]))
++			return -ENOBUFS;
++		nla_nest_end(msg, entry);
++	}
++
++	if (attr)
++		nla_nest_end(msg, attr);
++	return 0;
++}
++
++
+ static int wpa_driver_nl80211_set_ap(void *priv,
+ 				     struct wpa_driver_ap_params *params)
+ {
+@@ -5988,6 +6030,9 @@ static int wpa_driver_nl80211_set_ap(voi
+ 			goto fail;
+ 	}
+ 
++	if (nl80211_put_sta_prof_cntdwn(msg, params->sta_prof_cntdwn_offs))
++		goto fail;
++
+ 	if (params->proberesp && params->proberesp_len) {
+ 		wpa_hexdump(MSG_DEBUG, "nl80211: proberesp (offload)",
+ 			    params->proberesp, params->proberesp_len);
+@@ -9458,7 +9503,8 @@ static int i802_sta_deauth(void *priv, c
+ 	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
+ 					    IEEE80211_HDRLEN +
+ 					    sizeof(mgmt.u.deauth), 0, 0, 0, 0,
+-					    0, NULL, 0, 0, link_id, false);
++					    0, NULL, 0, NULL, 0, link_id,
++					    false);
+ }
+ 
+ 
+@@ -9485,7 +9531,8 @@ static int i802_sta_disassoc(void *priv,
+ 	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
+ 					    IEEE80211_HDRLEN +
+ 					    sizeof(mgmt.u.disassoc), 0, 0, 0, 0,
+-					    0, NULL, 0, 0, link_id, false);
++					    0, NULL, 0, NULL, 0, link_id,
++					    false);
+ }
+ 
+ 
+@@ -10294,8 +10341,9 @@ static int nl80211_send_frame_cmd(struct
+ 				  const u8 *buf, size_t buf_len,
+ 				  int save_cookie, int no_cck, int no_ack,
+ 				  int offchanok, const u16 *csa_offs,
+-				  size_t csa_offs_len, int link_id,
+-				  bool no_sta)
++				  size_t csa_offs_len,
++				  const u16 (*sta_prof_cntdwn_offs)[2],
++				  int link_id, bool no_sta)
+ {
+ 	struct wpa_driver_nl80211_data *drv = bss->drv;
+ 	struct nl_msg *msg;
+@@ -10319,6 +10367,8 @@ static int nl80211_send_frame_cmd(struct
+ 	    (no_ack && nla_put_flag(msg, NL80211_ATTR_DONT_WAIT_FOR_ACK)) ||
+ 	    (csa_offs && nla_put(msg, NL80211_ATTR_CSA_C_OFFSETS_TX,
+ 				 csa_offs_len * sizeof(u16), csa_offs)) ||
++	    (sta_prof_cntdwn_offs &&
++	     nl80211_put_sta_prof_cntdwn(msg, sta_prof_cntdwn_offs)) ||
+ 	    nla_put(msg, NL80211_ATTR_FRAME, buf_len, buf) ||
+ 	    (no_sta && nla_put_flag(msg, NL80211_ATTR_FRAME_NO_STA)))
+ 		goto fail;
+@@ -10452,12 +10502,13 @@ static int wpa_driver_nl80211_send_actio
+ 	if (is_ap_interface(drv->nlmode))
+ 		ret = wpa_driver_nl80211_send_mlme(bss, buf, 24 + data_len,
+ 						   0, freq, no_cck, offchanok,
+-						   wait_time, NULL, 0, 0,
++						   wait_time, NULL, 0, NULL, 0,
+ 						   link_id, false);
+ 	else
+ 		ret = nl80211_send_frame_cmd(bss, freq, wait_time, buf,
+ 					     24 + data_len, 1, no_cck, 0,
+-					     offchanok, NULL, 0, link_id, false);
++					     offchanok, NULL, 0, NULL, link_id,
++					     false);
+ 
+ 	os_free(buf);
+ 	return ret;
+@@ -11773,7 +11824,7 @@ static void nl80211_send_null_frame(stru
+ 	os_memcpy(nulldata.hdr.IEEE80211_SA_FROMDS, own_addr, ETH_ALEN);
+ 
+ 	if (wpa_driver_nl80211_send_mlme(bss, (u8 *) &nulldata, size, 0, 0, 0,
+-					 0, 0, NULL, 0, 0, -1, false) < 0)
++					 0, 0, NULL, 0, NULL, 0, -1, false) < 0)
+ 		wpa_printf(MSG_DEBUG, "nl80211_send_null_frame: Failed to "
+ 			   "send poll frame");
+ }
+@@ -12367,14 +12418,15 @@ static int driver_nl80211_send_mlme(void
+ 				    size_t data_len, int noack,
+ 				    unsigned int freq,
+ 				    const u16 *csa_offs, size_t csa_offs_len,
++				    const u16 (*sta_prof_cntdwn_offs)[2],
+ 				    int no_encrypt, unsigned int wait,
+ 				    int link_id, bool no_sta)
+ {
+ 	struct i802_bss *bss = priv;
+ 	return wpa_driver_nl80211_send_mlme(bss, data, data_len, noack,
+ 					    freq, 0, 0, wait, csa_offs,
+-					    csa_offs_len, no_encrypt, link_id,
+-					    no_sta);
++					    csa_offs_len, sta_prof_cntdwn_offs,
++					    no_encrypt, link_id, no_sta);
+ }
+ 
+ 
+@@ -12754,7 +12806,8 @@ static int set_beacon_data(struct nl_msg
+ 		     settings->probe_resp_len, settings->probe_resp)) ||
+ 	    (settings->crit_update_id &&
+ 	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
+-			 settings->crit_update_id)))
++			 settings->crit_update_id)) ||
++	    nl80211_put_sta_prof_cntdwn(msg, settings->sta_prof_cntdwn_offs))
+ 		return -ENOBUFS;
+ 
+ #ifdef CONFIG_IEEE80211AX
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -626,6 +626,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_AP_NEG_TTLM))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_NEG_TTLM;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_SCHED_SCAN_RELATIVE_RSSI))
+ 		capa->flags |= WPA_DRIVER_FLAGS_SCHED_SCAN_RELATIVE_RSSI;
+ 	if (ext_feature_isset(ext_features, len,
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -3469,6 +3469,15 @@ enum nl80211_commands {
+  *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
+  *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
+  *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
++ * @NL80211_ATTR_CNTDWN_OFFS_STA_PROF: The channel switch counters that the
++ *	beacon or a management frame of an AP MLD link carries for other links
++ *	of the AP MLD, in their per-STA profiles in the Basic Multi-Link
++ *	element. A nested array; each entry has the %NL80211_ATTR_MLO_LINK_ID
++ *	of the other link and %NL80211_ATTR_CNTDWN_OFFS_BEACON, the offsets of
++ *	its counters in the beacon tail, or in the frame of %NL80211_ATTR_FRAME.
++ *	Valid in each beacon of %NL80211_CMD_START_AP, %NL80211_CMD_SET_BEACON,
++ *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
++ *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
+  *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+@@ -4091,6 +4100,7 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_AP_REMOVAL_TSF,
+ 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
+ 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
++	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
+ 
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+@@ -7579,6 +7589,11 @@ enum nl80211_feature_flags {
+  *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
+  *	%NL80211_CMD_SET_TID_TO_LINK_MAPPING on the AP interface: it sends the
+  *	frames of each TID only on the links the mapping gives for it.
++ * @NL80211_EXT_FEATURE_STA_PROF_CNTDWN: The driver takes
++ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF in beacons and in
++ *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
++ *	switch count of the other link, and to 0 while that link does not
++ *	switch.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7670,6 +7685,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MSCS,
+ 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
+ 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
++	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -1073,7 +1073,8 @@ static int send_auth_reply(struct hostap
+ 			if (hostapd_drv_send_mgmt_resp(hapd,
+ 						       sta->sae_postponed_commit,
+ 						       sta->sae_postponed_commit_len,
+-						       0, NULL, 0, 0, no_sta) < 0)
++						       0, NULL, 0, NULL, 0,
++						       no_sta) < 0)
+ 				wpa_printf(MSG_INFO, "send_auth_reply: send failed");
+ 			else
+ 				sta->last_tx_auth_status =
+@@ -1151,7 +1152,7 @@ static int send_auth_reply(struct hostap
+ 
+ #endif /* CONFIG_IEEE8021X_AUTH */
+ 
+-	if (hostapd_drv_send_mgmt_resp(hapd, reply, rlen, 0, NULL, 0, 0,
++	if (hostapd_drv_send_mgmt_resp(hapd, reply, rlen, 0, NULL, 0, NULL, 0,
+ 				       no_sta) < 0) {
+ 		wpa_printf(MSG_INFO, "send_auth_reply: send failed");
+ 	} else {
+@@ -8356,6 +8357,10 @@ void ieee80211_ml_build_assoc_resp(struc
+ 	u8 ie_count, ext_count, *prof_elems;
+ 	const u8 *rsne = NULL, *rsnxe = NULL;
+ 	bool inherit = false;
++	u8 *counter[2] = { NULL, NULL };
++	int n;
++
++	os_memset(link->resp_cs_offs, 0, sizeof(link->resp_cs_offs));
+ 
+ 	/* Capability Info */
+ 	WPA_PUT_LE16(p, hostapd_own_capab_info(hapd));
+@@ -8384,6 +8389,21 @@ void ieee80211_ml_build_assoc_resp(struc
+ 	if (inherit)
+ 		ieee80211_ml_non_inherit(assoc_hapd, assoc_sta, prof_elems,
+ 					 p - prof_elems, eid_bmap, ext_bmap);
++
++	/* In a (Re)Association Response frame, the elements of the channel
++	 * switch of the link follow those of Table 9-65 (IEEE Std
++	 * 802.11be-2024, 35.3.3.3) */
++	if (inherit && hostapd_ml_cs_profile_link(assoc_hapd, hapd) &&
++	    (size_t) (buf + buflen - p) >= HOSTAPD_ML_CS_ELEMS_MAX_LEN)
++		p = hostapd_eid_ml_cs(hapd, p, counter);
++
++	/* The driver writes the count where it gets the offsets; the estimate
++	 * stays in a frame that it cannot change */
++	for (n = 0; n < 2 && counter[n]; n++) {
++		*counter[n] = hostapd_cs_count_estimate(hapd);
++		link->resp_cs_offs[n] = counter[n] - buf;
++	}
++
+ 	ie_count = ml_bmap_to_ids(eid_bmap, non_inherit_ie);
+ 	ext_count = ml_bmap_to_ids(ext_bmap, non_inherit_ext);
+ 
+@@ -8664,7 +8684,7 @@ static void send_deauth(struct hostapd_d
+ 	reply.u.deauth.reason_code = host_to_le16(reason_code);
+ 
+ 	if (hostapd_drv_send_mgmt_resp(hapd, &reply, send_len, 0, NULL, 0,
+-				       no_encrypt, no_sta) < 0)
++				       NULL, no_encrypt, no_sta) < 0)
+ 		wpa_printf(MSG_INFO, "Failed to send deauth: %s",
+ 			   strerror(errno));
+ }
+@@ -8823,6 +8843,8 @@ static u16 send_assoc_resp(struct hostap
+ 	size_t buflen;
+ 	struct ieee80211_mgmt *reply;
+ 	u8 *p;
++	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs, here in reply */
++	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2] = { { 0 } };
+ 	u16 res = WLAN_STATUS_SUCCESS;
+ 
+ 	buflen = sizeof(struct ieee80211_mgmt) + 1224;
+@@ -9032,8 +9054,15 @@ rsnxe_done:
+ 
+ #ifdef CONFIG_IEEE80211BE
+ 	if (hostapd_is_eht_enabled(hapd)) {
+-		if (hapd->conf->mld_ap)
+-			p = hostapd_eid_eht_ml_assoc(hapd, sta, p);
++		if (hapd->conf->mld_ap) {
++			struct hostapd_ml_cs_profiles cs;
++			u8 *ml_pos = p;
++
++			os_memset(&cs, 0, sizeof(cs));
++			p = hostapd_eid_eht_ml_assoc(hapd, sta, p, &cs);
++			hostapd_ml_cs_profiles_offs(&cs, ml_pos - buf,
++						    sta_prof_cntdwn_offs);
++		}
+ 		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
+ 		p = hostapd_eid_eht_operation(hapd, p);
+ 		if (ap_sta_peer_is_mld(hapd, sta)) {
+@@ -9286,11 +9315,15 @@ rsnxe_done:
+ 			res = WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 			goto done;
+ 		}
++
++		/* The AAD of the AEAD covers the counters */
++		os_memset(sta_prof_cntdwn_offs, 0,
++			  sizeof(sta_prof_cntdwn_offs));
+ 	}
+ #endif /* CONFIG_FILS */
+ 
+-	if (hostapd_drv_send_mgmt_resp(hapd, reply, send_len, 0, NULL, 0, 0,
+-				       no_sta) < 0) {
++	if (hostapd_drv_send_mgmt_resp(hapd, reply, send_len, 0, NULL, 0,
++				       sta_prof_cntdwn_offs, 0, no_sta) < 0) {
+ 		wpa_printf(MSG_INFO, "Failed to send assoc resp: %s",
+ 			   strerror(errno));
+ 		res = WLAN_STATUS_UNSPECIFIED_FAILURE;
+@@ -12362,6 +12395,13 @@ static bool hostapd_rnr_get_bss_info(str
+ 			     mld_update, reporting_hapd, bss, match_idx))
+ 		return false;
+ 
++	/* IEEE Std 802.11be-2024, 35.3.11 */
++	if (bss->cs_past_target) {
++		*op_class = bss->iface->cs_oper_class;
++		*channel = bss->cs_freq_params.channel;
++		return true;
++	}
++
+ 	hostapd_get_oper_chan_info_of_bss(bss, &bss_chwidth, &seg0, &seg1);
+ 	secondary_channel = bss->iconf->secondary_channel;
+ 
+@@ -12714,12 +12754,56 @@ static u8 * hostapd_eid_nr_db(struct hos
+ }
+ 
+ 
++void hostapd_rnr_cs_add(struct hostapd_rnr_cs *cs, size_t idx)
++{
++	if (idx / 8 < sizeof(cs->aps))
++		cs->aps[idx / 8] |= BIT(idx % 8);
++}
++
++
++/* A Beacon frame carries the Basic Multi-Link element of the transmitted
++ * BSSID with the Per-STA Profiles of a channel switch */
++void hostapd_rnr_cs_beacon(struct hostapd_data *hapd,
++			   struct hostapd_rnr_cs *cs)
++{
++	os_memset(cs, 0, sizeof(*cs));
++	hostapd_rnr_cs_add(cs, 0);
++}
++
++
++#ifdef CONFIG_IEEE80211BE
++/* All Updates Included: the latest critical update of the reported AP of the
++ * same AP MLD is its channel switch, and the frame carries the updated
++ * elements in its Per-STA Profile (IEEE Std 802.11be-2024, 35.3.10). */
++static bool hostapd_rnr_all_updates(const struct hostapd_rnr_cs *cs,
++				    struct hostapd_data *reporting_hapd,
++				    u8 match_idx, struct hostapd_data *bss)
++{
++	struct hostapd_data *ap;
++
++	if (!cs || match_idx == 255 || !bss->eht_mld_bpcc_channel_switch)
++		return false;
++
++	if (match_idx == cs->ml_probe_idx &&
++	    (cs->ml_probe_links & BIT(bss->mld_link_id)))
++		return bss->csa_in_progress;
++
++	if (!(cs->aps[match_idx / 8] & BIT(match_idx % 8)))
++		return false;
++
++	ap = reporting_hapd->iconf->mbssid ?
++		reporting_hapd->iface->bss[match_idx] : reporting_hapd;
++	return hostapd_ml_cs_profile_link(ap, bss);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static bool hostapd_eid_rnr_bss(struct hostapd_data *hapd,
+ 				struct hostapd_data *reporting_hapd,
+ 				size_t i, u8 *tbtt_count, size_t *len,
+ 				u8 **pos, u8 **tbtt_count_pos, u8 tbtt_info_len,
+ 				u8 op_class, u8 channel,
+-				u8 match_idx)
++				u8 match_idx, const struct hostapd_rnr_cs *cs)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	struct hostapd_data *bss = iface->bss[i];
+@@ -12793,6 +12877,8 @@ static bool hostapd_eid_rnr_bss(struct h
+ 			(MAX_NUM_MLD_LINKS | 0xF0);
+ 		/* BPCC (Bit 3 to Bit 0) */
+ 		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;
++		if (hostapd_rnr_all_updates(cs, reporting_hapd, match_idx, bss))
++			*eid |= RNR_TBTT_INFO_MLD_PARAM2_ALL_UPDATE_INC;
+ 		/* IEEE Std 802.11be-2024, 35.3.7.2.4 */
+ 		if (hostapd_adv_ttlm_link_disabled(bss))
+ 			*eid |= RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED;
+@@ -12821,7 +12907,8 @@ static u8 * hostapd_eid_rnr_iface(struct
+ 				  struct hostapd_data *reporting_hapd,
+ 				  u8 *eid, size_t *current_len,
+ 				  struct mbssid_ie_profiles *skip_profiles,
+-				  bool mld_update, bool tmpl)
++				  bool mld_update, bool tmpl,
++				  const struct hostapd_rnr_cs *cs)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	size_t i;
+@@ -12908,7 +12995,7 @@ repeat_rnr:
+ 						&tbtt_count, &len, &eid,
+ 						&tbtt_count_pos, tbtt_info_len,
+ 						op_class, channel,
+-						match_idx)) {
++						match_idx, cs)) {
+ 				group_pending = true;
+ 				break;
+ 			}
+@@ -12972,7 +13059,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+ 			continue;
+ 
+ 		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
+-					    current_len, NULL, false, tmpl);
++					    current_len, NULL, false, tmpl, NULL);
+ 	}
+ 
+ 	return eid;
+@@ -12982,7 +13069,8 @@ static u8 * hostapd_eid_rnr_colocation(s
+ static u8 * hostapd_eid_rnr_mlo(struct hostapd_data *hapd, u32 type,
+ 				u8 *eid,
+ 				struct mbssid_ie_profiles *skip_profiles,
+-				size_t *current_len, bool tmpl)
++				size_t *current_len, bool tmpl,
++				const struct hostapd_rnr_cs *cs)
+ {
+ #ifdef CONFIG_IEEE80211BE
+ 	struct hostapd_iface *iface;
+@@ -13004,7 +13092,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+ 
+ 		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
+ 					    current_len, skip_profiles, true,
+-					    tmpl);
++					    tmpl, cs);
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+@@ -13013,7 +13101,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+ 
+ 
+ u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
+-		     bool include_mld_params, bool tmpl)
++		     bool include_mld_params, bool tmpl,
++		     const struct hostapd_rnr_cs *cs)
+ {
+ 	u8 *eid_start = eid;
+ 	size_t current_len = 0;
+@@ -13033,13 +13122,13 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+ 		    !hapd->iconf->mbssid)
+ 			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
+ 						    &current_len, NULL, false,
+-						    tmpl);
++						    tmpl, NULL);
+ 		break;
+ 	case WLAN_FC_STYPE_ACTION:
+ 		if (hapd->iface->num_bss > 1 && mode == STANDALONE_6GHZ)
+ 			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
+ 						    &current_len, NULL, false,
+-						    tmpl);
++						    tmpl, NULL);
+ 		break;
+ 	default:
+ 		return eid_start;
+@@ -13051,7 +13140,7 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+ 	    (type != WLAN_FC_STYPE_BEACON ||
+ 	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
+ 		eid = hostapd_eid_rnr_mlo(hapd, type, eid, NULL, &current_len,
+-					  tmpl);
++					  tmpl, cs);
+ 
+ 	if (eid == eid_start + 2)
+ 		return eid_start;
+@@ -13416,6 +13505,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 	size_t bss_index = 1, cur_len = 0;
+ 	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
+ 	bool add_rnr;
++	struct hostapd_rnr_cs rnr_cs;
+ 
+ 	if (!hapd->iconf->mbssid ||
+ 	    (frame_stype != WLAN_FC_STYPE_BEACON &&
+@@ -13431,6 +13521,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 		frame_stype == WLAN_FC_STYPE_BEACON &&
+ 		rnr_eid && rnr_count && rnr_offset && rnr_len;
++	hostapd_rnr_cs_beacon(hapd, &rnr_cs);
+ 
+ 	/*
+ 	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
+@@ -13479,10 +13570,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			rnr_eid = hostapd_eid_rnr_iface(
+ 				hapd, hostapd_mbssid_get_tx_bss(hapd),
+ 				rnr_eid, &cur_len, &skip_profiles, false,
+-				true);
++				true, NULL);
+ 			rnr_eid = hostapd_eid_rnr_mlo(
+ 				hostapd_mbssid_get_tx_bss(hapd), frame_stype,
+-				rnr_eid, &skip_profiles, &cur_len, true);
++				rnr_eid, &skip_profiles, &cur_len, true,
++				&rnr_cs);
+ 		}
+ 
+ 		if (start_bss_index == bss_index)
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -39,7 +39,22 @@ u8 * hostapd_get_rsn_override_elems(stru
+ 				    size_t len);
+ size_t hostapd_get_rsn_override_elems_len(struct hostapd_data *hapd);
+ 
++#ifdef CONFIG_IEEE80211BE
++/* CSA, ECSA, Max Channel Switch Time */
++#define HOSTAPD_ML_CS_ELEMS_MAX_LEN (5 + 6 + 6)
++
++bool hostapd_ml_cs_profile_link(struct hostapd_data *hapd,
++				struct hostapd_data *link_bss);
++u8 * hostapd_eid_ml_cs(struct hostapd_data *link_bss, u8 *eid, u8 **counter);
++#endif /* CONFIG_IEEE80211BE */
++
+ u8 * hostapd_unsol_bcast_probe_resp(struct hostapd_data *hapd,
+ 				    struct unsol_bcast_probe_resp *ubpr);
+ 
++#ifdef CONFIG_IEEE80211BE
++struct hostapd_ml_cs_profiles;
++void hostapd_ml_cs_profiles_offs(const struct hostapd_ml_cs_profiles *cs,
++				 size_t base, u16 offs[MAX_NUM_MLD_LINKS][2]);
++#endif /* CONFIG_IEEE80211BE */
++
+ #endif /* BEACON_H */
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -976,6 +976,7 @@ int hostapd_drv_set_key(const char *ifna
+ int hostapd_drv_send_mgmt_resp(struct hostapd_data *hapd,
+ 			  const void *msg, size_t len, int noack,
+ 			  const u16 *csa_offs, size_t csa_offs_len,
++			  const u16 (*sta_prof_cntdwn_offs)[2],
+ 			  int no_encrypt, bool drv_no_sta)
+ {
+ 	int link_id = -1;
+@@ -996,7 +997,8 @@ int hostapd_drv_send_mgmt_resp(struct ho
+ 	if (!hapd->driver || !hapd->driver->send_mlme || !hapd->drv_priv)
+ 		return 0;
+ 	return hapd->driver->send_mlme(hapd->drv_priv, msg, len, noack, 0,
+-				       csa_offs, csa_offs_len, no_encrypt, 0,
++				       csa_offs, csa_offs_len,
++				       sta_prof_cntdwn_offs, no_encrypt, 0,
+ 				       link_id, drv_no_sta);
+ }
+ 
+@@ -1007,7 +1009,8 @@ int hostapd_drv_send_mlme(struct hostapd
+ 			  int no_encrypt)
+ {
+ 	return hostapd_drv_send_mgmt_resp(hapd, msg, len, noack, csa_offs,
+-					  csa_offs_len, no_encrypt, false);
++					  csa_offs_len, NULL, no_encrypt,
++					  false);
+ }
+ 
+ 
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -113,6 +113,7 @@ int hostapd_drv_set_key(const char *ifna
+ int hostapd_drv_send_mgmt_resp(struct hostapd_data *hapd,
+ 			       const void *msg, size_t len, int noack,
+ 			       const u16 *csa_offs, size_t csa_offs_len,
++			       const u16 (*sta_prof_cntdwn_offs)[2],
+ 			       int no_encrypt, bool drv_no_sta);
+ int hostapd_drv_send_mlme(struct hostapd_data *hapd,
+ 			  const void *msg, size_t len, int noack,
+--- a/wpa_supplicant/driver_i.h
++++ b/wpa_supplicant/driver_i.h
+@@ -341,7 +341,8 @@ static inline int wpa_drv_send_mlme(stru
+ 	if (wpa_s->driver->send_mlme)
+ 		return wpa_s->driver->send_mlme(wpa_s->drv_priv,
+ 						data, data_len, noack,
+-						freq, NULL, 0, 0, wait, -1, false);
++						freq, NULL, 0, NULL, 0, wait, -1,
++						false);
+ 	return -1;
+ }
+ 
+--- a/src/ap/mld.h
++++ b/src/ap/mld.h
+@@ -22,6 +22,8 @@ struct mld_link_info {
+ 	u16 status;
+ 	u16 resp_sta_profile_len;
+ 	u8 *resp_sta_profile;
++	/* Channel switch counters in resp_sta_profile; 0 if none */
++	u16 resp_cs_offs[2];
+ };
+ 
+ struct mld_info {
