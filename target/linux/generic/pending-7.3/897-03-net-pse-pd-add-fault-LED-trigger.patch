@@ -1,4 +1,3 @@
-From 631a975306fb701e2fe656883f4df6e3c06d7d85 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Sun, 4 Oct 2026 08:27:31 +0100
 Subject: [PATCH 1/3] net: pse-pd: add fault LED trigger
@@ -14,26 +13,59 @@ triggers: the event path and the regulator enable and disable paths.
 
 Assisted-by: LLM
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+[Julius Bairaktaris: ported to the v6 LED triggers of 897-02: the trigger
+ state is kept in pse_core.c and read only while an LED is bound
+ (nr_fault), and "fault" is registered with "delivering", only for a
+ controller with an IRQ or polling, as only events report the power
+ status]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- drivers/net/pse-pd/pse_core.c | 39 +++++++++++++++++++++++++++++++----
- include/linux/pse-pd/pse.h    |  4 ++++
- 2 files changed, 39 insertions(+), 4 deletions(-)
-
 --- a/drivers/net/pse-pd/pse_core.c
 +++ b/drivers/net/pse-pd/pse_core.c
-@@ -753,18 +753,19 @@ static int _pse_pi_delivery_power_sw_pw_
+@@ -771,41 +771,49 @@ static int _pse_pi_delivery_power_sw_pw_
+  *
+  * @delivering: LED trigger for the power delivering state
+  * @enabled: LED trigger for the admin enabled state
++ * @fault: LED trigger for the power fault state
+  * @pcdev: the PSE controller of the PI
+  * @id: PI index
+  * @nr_delivering: number of LEDs bound to @delivering
+  * @nr_enabled: number of LEDs bound to @enabled
++ * @nr_fault: number of LEDs bound to @fault
+  * @last_delivering: last delivering state, for change detection
+  * @last_enabled: last enabled state, for change detection
++ * @last_fault: last fault state, for change detection
+  *
+- * @nr_delivering and @nr_enabled are changed under pcdev->lock.
++ * @nr_delivering, @nr_enabled and @nr_fault are changed under pcdev->lock.
+  */
+ struct pse_pi_led_triggers {
+ 	struct led_trigger delivering;
+ 	struct led_trigger enabled;
++	struct led_trigger fault;
+ 	struct pse_controller_dev *pcdev;
+ 	int id;
+ 	unsigned int nr_delivering;
+ 	unsigned int nr_enabled;
++	unsigned int nr_fault;
+ 	bool last_delivering;
+ 	bool last_enabled;
++	bool last_fault;
+ };
  
  #if IS_ENABLED(CONFIG_LEDS_TRIGGERS)
  /**
-- * pse_pi_get_states - Fetch current delivering/enabled state for a PI
-+ * pse_pi_get_states - Fetch current delivering/enabled/fault state for a PI
+- * pse_pi_get_states - Read the delivering and enabled state of a PI
++ * pse_pi_get_states - Read the delivering, enabled and fault state of a PI
   * @pcdev: PSE controller device
   * @id: PI index
-  * @delivering: out, set to true if PI is currently delivering power
-  * @enabled: out, set to true if PI is administratively enabled
-+ * @fault: out, set to true if PI reports a power fault
+  * @delivering: out, true if the PI delivers power. NULL to not read it.
+  * @enabled: out, true if the PI is admin enabled, as ethtool reports it.
+  *	     NULL to not read it.
++ * @fault: out, true if the power status is fault or otherfault, or error
++ *	   for PoDL. NULL to not read it.
   *
-  * Queries hardware via the controller ops. Caller must hold pcdev->lock.
+  * Reading a state can be slow, so read only the ones asked for.
   *
   * Return: 0 on success, negative errno on failure.
   */
@@ -41,102 +73,145 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -			     bool *delivering, bool *enabled)
 +			     bool *delivering, bool *enabled, bool *fault)
  {
- 	struct pse_pw_status pw_status = {};
  	struct pse_admin_state admin_state = {};
-@@ -785,6 +786,10 @@ static int pse_pi_get_states(struct pse_
- 		ETHTOOL_C33_PSE_ADMIN_STATE_ENABLED ||
- 		admin_state.podl_admin_state ==
- 		ETHTOOL_PODL_PSE_ADMIN_STATE_ENABLED;
-+	*fault = pw_status.c33_pw_status == ETHTOOL_C33_PSE_PW_D_STATUS_FAULT ||
-+		 pw_status.c33_pw_status ==
-+			 ETHTOOL_C33_PSE_PW_D_STATUS_OTHERFAULT ||
-+		 pw_status.podl_pw_status == ETHTOOL_PODL_PSE_PW_D_STATUS_ERROR;
+ 	struct pse_pw_status pw_status = {};
+@@ -813,16 +821,25 @@ static int pse_pi_get_states(struct pse_
  
- 	return 0;
- }
-@@ -803,7 +808,7 @@ static int pse_pi_get_states(struct pse_
+ 	lockdep_assert_held(&pcdev->lock);
+ 
+-	if (delivering) {
++	if (delivering || fault) {
+ 		ret = pcdev->ops->pi_get_pw_status(pcdev, id, &pw_status);
+ 		if (ret)
+ 			return ret;
++	}
+ 
++	if (delivering)
+ 		*delivering = pw_status.c33_pw_status ==
+ 			      ETHTOOL_C33_PSE_PW_D_STATUS_DELIVERING ||
+ 			      pw_status.podl_pw_status ==
+ 			      ETHTOOL_PODL_PSE_PW_D_STATUS_DELIVERING;
+-	}
++
++	if (fault)
++		*fault = pw_status.c33_pw_status ==
++			 ETHTOOL_C33_PSE_PW_D_STATUS_FAULT ||
++			 pw_status.c33_pw_status ==
++			 ETHTOOL_C33_PSE_PW_D_STATUS_OTHERFAULT ||
++			 pw_status.podl_pw_status ==
++			 ETHTOOL_PODL_PSE_PW_D_STATUS_ERROR;
+ 
+ 	if (!enabled)
+ 		return 0;
+@@ -859,7 +876,7 @@ static int pse_pi_get_states(struct pse_
  static void pse_led_update(struct pse_controller_dev *pcdev, int id)
  {
  	struct pse_pi_led_triggers *trigs;
--	bool delivering, enabled;
-+	bool delivering, enabled, fault;
+-	bool delivering = false, enabled = false;
++	bool delivering = false, enabled = false, fault = false;
  
- 	if (!pcdev->pi_led_trigs)
- 		return;
-@@ -812,7 +817,7 @@ static void pse_led_update(struct pse_co
- 	if (!trigs->delivering.name)
+ 	lockdep_assert_held(&pcdev->lock);
+ 
+@@ -870,12 +887,13 @@ static void pse_led_update(struct pse_co
+ 	/* No LED bound. This also covers a PI that is not described and
+ 	 * a trigger that is not registered.
+ 	 */
+-	if (!trigs->nr_delivering && !trigs->nr_enabled)
++	if (!trigs->nr_delivering && !trigs->nr_enabled && !trigs->nr_fault)
  		return;
  
--	if (pse_pi_get_states(pcdev, id, &delivering, &enabled))
-+	if (pse_pi_get_states(pcdev, id, &delivering, &enabled, &fault))
+ 	if (pse_pi_get_states(pcdev, id,
+ 			      trigs->nr_delivering ? &delivering : NULL,
+-			      trigs->nr_enabled ? &enabled : NULL))
++			      trigs->nr_enabled ? &enabled : NULL,
++			      trigs->nr_fault ? &fault : NULL))
  		return;
  
- 	if (trigs->last_delivering != delivering) {
-@@ -826,6 +831,11 @@ static void pse_led_update(struct pse_co
+ 	if (trigs->nr_delivering && trigs->last_delivering != delivering) {
+@@ -889,25 +907,30 @@ static void pse_led_update(struct pse_co
  		led_trigger_event(&trigs->enabled,
  				  enabled ? LED_FULL : LED_OFF);
  	}
 +
-+	if (trigs->last_fault != fault) {
++	if (trigs->nr_fault && trigs->last_fault != fault) {
 +		trigs->last_fault = fault;
 +		led_trigger_event(&trigs->fault, fault ? LED_FULL : LED_OFF);
 +	}
  }
  
- /* Sync a freshly-bound LED to the cached trigger state. Without these
-@@ -855,6 +865,15 @@ static int pse_led_enabled_activate(stru
- 	return 0;
+ /* An LED was bound to @trig, at registration or later from sysfs. Read
+  * its state, as pse_led_update() skips a trigger while no LED is bound
+- * to it. Only touch @trig: the other trigger may not be registered.
++ * to it. Only touch @trig: the others may not be registered.
+  */
+ static void pse_led_activate(struct pse_pi_led_triggers *trigs,
+ 			     struct led_trigger *trig, unsigned int *nr,
+ 			     bool *last, struct led_classdev *led_cdev)
+ {
+-	bool is_delivering = trig == &trigs->delivering;
+ 	struct pse_controller_dev *pcdev = trigs->pcdev;
+ 	bool state;
+ 
+ 	mutex_lock(&pcdev->lock);
+ 	(*nr)++;
+ 	if (!pse_pi_get_states(pcdev, trigs->id,
+-			       is_delivering ? &state : NULL,
+-			       is_delivering ? NULL : &state)) {
++			       trig == &trigs->delivering ? &state : NULL,
++			       trig == &trigs->enabled ? &state : NULL,
++			       trig == &trigs->fault ? &state : NULL)) {
+ 		if (*last != state) {
+ 			*last = state;
+ 			led_trigger_event(trig, state ? LED_FULL : LED_OFF);
+@@ -961,7 +984,31 @@ static void pse_led_enabled_deactivate(s
+ 	mutex_unlock(&trigs->pcdev->lock);
  }
  
+-/* "delivering" follows the PD, which only an event source reports. */
 +static int pse_led_fault_activate(struct led_classdev *led_cdev)
 +{
-+	struct pse_pi_led_triggers *trigs = container_of(
-+		led_cdev->trigger, struct pse_pi_led_triggers, fault);
++	struct pse_pi_led_triggers *trigs =
++		container_of(led_cdev->trigger, struct pse_pi_led_triggers,
++			     fault);
 +
-+	led_set_brightness(led_cdev, trigs->last_fault ? LED_FULL : LED_OFF);
++	pse_led_activate(trigs, &trigs->fault, &trigs->nr_fault,
++			 &trigs->last_fault, led_cdev);
 +	return 0;
 +}
 +
- static int pse_led_triggers_register(struct pse_controller_dev *pcdev)
++static void pse_led_fault_deactivate(struct led_classdev *led_cdev)
++{
++	struct pse_pi_led_triggers *trigs =
++		container_of(led_cdev->trigger, struct pse_pi_led_triggers,
++			     fault);
++
++	mutex_lock(&trigs->pcdev->lock);
++	trigs->nr_fault--;
++	mutex_unlock(&trigs->pcdev->lock);
++}
++
++/* "delivering" follows the PD and "fault" the power status, which only
++ * an event source reports.
++ */
+ static int pse_led_delivering_register(struct pse_controller_dev *pcdev)
  {
  	struct device *dev = pcdev->dev;
-@@ -901,6 +920,18 @@ static int pse_led_triggers_register(str
- 			trigs->enabled.name = NULL;
+@@ -985,6 +1032,18 @@ static int pse_led_delivering_register(s
+ 		ret = devm_led_trigger_register(dev, &trigs->delivering);
+ 		if (ret)
  			return ret;
- 		}
 +
-+		trigs->fault.name = devm_kasprintf(
-+			dev, GFP_KERNEL, "pse-%s:port%d:fault", dev_id, i);
++		trigs->fault.name = devm_kasprintf(dev, GFP_KERNEL,
++						   "pse-%s:port%d:fault",
++						   dev_name(dev), i);
 +		if (!trigs->fault.name)
 +			return -ENOMEM;
 +		trigs->fault.activate = pse_led_fault_activate;
++		trigs->fault.deactivate = pse_led_fault_deactivate;
 +
 +		ret = devm_led_trigger_register(dev, &trigs->fault);
-+		if (ret) {
-+			trigs->fault.name = NULL;
++		if (ret)
 +			return ret;
-+		}
  	}
  
  	return 0;
---- a/include/linux/pse-pd/pse.h
-+++ b/include/linux/pse-pd/pse.h
-@@ -273,14 +273,18 @@ struct pse_pi {
-  *
-  * @delivering: LED trigger for power delivering state
-  * @enabled: LED trigger for admin enabled state
-+ * @fault: LED trigger for power fault state
-  * @last_delivering: cached delivering state for change detection
-  * @last_enabled: cached enabled state for change detection
-+ * @last_fault: cached fault state for change detection
-  */
- struct pse_pi_led_triggers {
- 	struct led_trigger delivering;
- 	struct led_trigger enabled;
-+	struct led_trigger fault;
- 	bool last_delivering;
- 	bool last_enabled;
-+	bool last_fault;
- };
- 
- /**

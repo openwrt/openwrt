@@ -1,0 +1,52 @@
+From d4917898edb16d8146b58c70507b2082979fae66 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:47 +0100
+Subject: net: pse-pd: do not keep a failed IRQ in pcdev->irq
+
+devm_pse_irq_helper() keeps the IRQ number in pcdev->irq even when the
+IRQ request failed. The failed probe then runs
+pse_controller_unregister(), which calls disable_irq() on that line. If
+another device owns it, that device stops getting interrupts.
+
+Clear pcdev->irq when the request fails. It is now set before the
+request, because pse_isr() can run as soon as the IRQ is enabled and
+pse_pw_d_is_sw_pw_control() reads it.
+
+Found by code inspection. Not reproduced.
+
+Fixes: ffef61d6d273 ("net: pse-pd: Add support for budget evaluation strategies")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Acked-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-5-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -1343,14 +1343,20 @@ int devm_pse_irq_helper(struct pse_contr
+ 	if (!h->notifs_mask)
+ 		return -ENOMEM;
+ 
++	/* pse_isr() can run as soon as the IRQ is enabled, and
++	 * pse_pw_d_is_sw_pw_control() reads pcdev->irq.
++	 */
++	pcdev->irq = irq;
+ 	ret = devm_request_threaded_irq(dev, irq, NULL, pse_isr,
+ 					IRQF_ONESHOT | irq_flags,
+ 					irq_name, h);
+-	if (ret)
++	if (ret) {
++		pcdev->irq = 0;
+ 		dev_err(pcdev->dev, "Failed to request IRQ %d\n", irq);
++		return ret;
++	}
+ 
+-	pcdev->irq = irq;
+-	return ret;
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(devm_pse_irq_helper);
+ 
