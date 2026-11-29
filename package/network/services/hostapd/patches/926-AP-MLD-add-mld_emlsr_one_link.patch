@@ -1,0 +1,262 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 12:00:00 +0100
+Subject: [PATCH] AP MLD: add mld_emlsr_one_link
+
+IEEE Std 802.11be-2024, 35.3.17 lets a non-AP MLD enable EMLSR with a
+single link in the EMLSR Link Bitmap only where its AP MLD sets EMLSR
+Enablement On One Link Support in the Extended MLD Capabilities And
+Operations subfield of the Basic Multi-Link element. hostapd never
+writes that subfield, so no non-AP MLD may run EMLSR on one link.
+
+Read the Extended MLD Capabilities And Operations of the interface type
+from the driver (NL80211_ATTR_EXT_MLD_CAPA_AND_OPS), and add the per-BSS
+key mld_emlsr_one_link, 0 by default. With 1, the Basic Multi-Link
+element carries the subfield with that bit where the driver declares it
+and the EML Capabilities advertise EMLSR. The other bits of the driver
+value stay out: hostapd implements none of their procedures, and the
+Recommended Max Simultaneous Links is reserved in most frames.
+
+The subfield follows the AP MLD ID in the Common Info, and its Present
+bit is set only for a nonzero value (9.4.2.322.2.3). The common info
+length counts it, so every frame and every length that the element
+goes into follows.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -5293,6 +5293,8 @@ static int hostapd_config_fill(struct ho
+ 		bss->mld_emlsr = !!atoi(pos);
+ 	} else if (os_strcmp(buf, "mld_emlmr") == 0) {
+ 		bss->mld_emlmr = !!atoi(pos);
++	} else if (os_strcmp(buf, "mld_emlsr_one_link") == 0) {
++		bss->mld_emlsr_one_link = !!atoi(pos);
+ 	} else if (os_strcmp(buf, "mld_addr") == 0) {
+ 		if (hwaddr_aton(pos, bss->mld_addr)) {
+ 			wpa_printf(MSG_ERROR, "Line %d: Invalid mld_addr",
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -1190,6 +1190,16 @@ wmm_ac_vo_acm=0
+ #mld_emlsr=1
+ #mld_emlmr=1
+ 
++# AP MLD EMLSR Enablement On One Link Support
++# 1 sets the EMLSR Enablement On One Link Support subfield of the Extended MLD
++# Capabilities And Operations where the driver supports it and the EML
++# Capabilities advertise EMLSR. A non-AP MLD may then enable EMLSR with a single
++# link in the EMLSR Link Bitmap. The value is one for the AP MLD, so every
++# affiliated AP of an AP MLD must have the same value.
++# 0 = do not advertise it (default)
++# 1 = advertise it where the driver supports it
++#mld_emlsr_one_link=0
++
+ # Disable EHT-MCS 15 RX
+ # If set to 1, the MCS15 Disable subfield in the EHT Operation element is set
+ # to 1, disabling EHT-MCS 15. If set to 0, the subfield is set to 0, enabling
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1030,6 +1030,7 @@ struct hostapd_bss_config {
+ 	/* Advertise the EMLSR and the EMLMR support of the driver */
+ 	bool mld_emlsr;
+ 	bool mld_emlmr;
++	bool mld_emlsr_one_link;
+ 
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	/*
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -1380,7 +1380,8 @@ void hostapd_get_mld_capa(struct hostapd
+ 
+ 	hapd->driver->get_mld_capab(hapd->drv_priv, WPA_IF_AP_BSS,
+ 				    &iface->mld_eml_capa,
+-				    &iface->mld_mld_capa);
++				    &iface->mld_mld_capa,
++				    &iface->mld_ext_mld_capa);
+ }
+ 
+ 
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -720,7 +720,7 @@ struct hostapd_iface {
+ 	const u8 *extended_capa, *extended_capa_mask;
+ 	unsigned int extended_capa_len;
+ 
+-	u16 mld_eml_capa, mld_mld_capa;
++	u16 mld_eml_capa, mld_mld_capa, mld_ext_mld_capa;
+ 
+ 	unsigned int drv_max_acl_mac_addrs;
+ 
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -410,12 +410,31 @@ static u16 hostapd_eht_ml_eml_capa(struc
+ }
+ 
+ 
++/*
++ * The Extended MLD Capabilities And Operations of the AP MLD, 0 where the
++ * element omits them (IEEE Std 802.11be-2024, 9.4.2.322.2.3)
++ */
++static u16 hostapd_eht_ml_ext_mld_capa(struct hostapd_data *hapd)
++{
++	if (!hapd->conf->mld_emlsr_one_link ||
++	    !(hostapd_eht_ml_eml_capa(hapd) & EHT_ML_EML_CAPA_EMLSR_SUPP))
++		return 0;
++
++	return hapd->iface->mld_ext_mld_capa &
++		EHT_ML_EXT_MLD_CAPA_EMLSR_ENA_ONE_LINK;
++}
++
++
+ static u8 hostapd_eht_ml_common_info_len(struct hostapd_data *hapd)
+ {
++	u8 len = EHT_ML_COMMON_INFO_LEN;
++
+ 	if (!hostapd_eht_ml_eml_capa(hapd))
+-		return EHT_ML_COMMON_INFO_LEN - 2;
++		len -= 2;
++	if (hostapd_eht_ml_ext_mld_capa(hapd))
++		len += 2;
+ 
+-	return EHT_ML_COMMON_INFO_LEN;
++	return len;
+ }
+ 
+ 
+@@ -432,7 +451,7 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 	u8 common_info_len;
+ 	u16 mld_cap;
+ 	u8 max_simul_links, active_links;
+-	u16 mld_eml_capa;
++	u16 mld_eml_capa, ext_mld_capa;
+ 
+ 	/*
+ 	 * As the Multi-Link element can exceed the size of 255 bytes need to
+@@ -443,6 +462,7 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		return pos;
+ 
+ 	mld_eml_capa = hostapd_eht_ml_eml_capa(hapd);
++	ext_mld_capa = hostapd_eht_ml_ext_mld_capa(hapd);
+ 
+ 	/* Multi-Link Control field */
+ 	control = MULTI_LINK_CONTROL_TYPE_BASIC |
+@@ -451,14 +471,18 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		BASIC_MULTI_LINK_CTRL_PRES_MLD_CAPA;
+ 	if (mld_eml_capa)
+ 		control |= BASIC_MULTI_LINK_CTRL_PRES_EML_CAPA;
++	if (ext_mld_capa)
++		control |= BASIC_MULTI_LINK_CTRL_PRES_EXT_MLD_CAP;
+ 
+ 	/*
+ 	 * Set the basic Multi-Link common information. The common info
+-	 * length is 13 with the EML Capabilities and 11 without them, see
++	 * length is 13 with the EML Capabilities and 11 without them, and 2
++	 * more with the Extended MLD Capabilities And Operations, see
+ 	 * hostapd_eht_ml_common_info_len(). It follows from the present fields:
+ 	 * Length (1) + MLD address (6) + Link ID (1) +
+ 	 * BSS Parameters Change Count (1) + EML Capabilities (2) +
+-	 * MLD Capabilities and Operations (2)
++	 * MLD Capabilities and Operations (2) +
++	 * Extended MLD Capabilities And Operations (2)
+ 	 */
+ 	common_info_len = hostapd_eht_ml_common_info_len(hapd);
+ 
+@@ -521,6 +545,13 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 		wpabuf_put_u8(buf, hostapd_get_mld_id(hapd));
+ 	}
+ 
++	if (control & BASIC_MULTI_LINK_CTRL_PRES_EXT_MLD_CAP) {
++		wpa_printf(MSG_DEBUG,
++			   "MLD: Extended MLD Capabilities and Operations=0x%x",
++			   ext_mld_capa);
++		wpabuf_put_le16(buf, ext_mld_capa);
++	}
++
+ 	/* Currently hard-code Enhanced Critical Updates Information to zero */
+ 	if (hostapd_is_uhr_enabled(hapd))
+ 		wpabuf_put_u8(buf, 0);
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -5721,10 +5721,13 @@ struct wpa_driver_ops {
+ 	 * @type: Interface type for which to get MLD capabilities
+ 	 * @eml_capa: EML capabilities
+ 	 * @mld_capa_and_ops: MLD Capabilities and Operations
++	 * @ext_mld_capa_and_ops: Extended MLD Capabilities and Operations, or
++	 *	%NULL
+ 	 * Returns: 0 on success or -1 on failure
+ 	 */
+ 	int (*get_mld_capab)(void *priv, enum wpa_driver_if_type type,
+-			     u16 *eml_capa, u16 *mld_capa_and_ops);
++			     u16 *eml_capa, u16 *mld_capa_and_ops,
++			     u16 *ext_mld_capa_and_ops);
+ 
+ 	/**
+ 	 * p2p_lo_start - Start offloading P2P listen to device
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -15820,7 +15820,8 @@ static int nl80211_get_ext_capab(void *p
+ 
+ 
+ static int nl80211_get_mld_capab(void *priv, enum wpa_driver_if_type type,
+-				 u16 *eml_capa, u16 *mld_capa_and_ops)
++				 u16 *eml_capa, u16 *mld_capa_and_ops,
++				 u16 *ext_mld_capa_and_ops)
+ {
+ 	struct i802_bss *bss = priv;
+ 	struct wpa_driver_nl80211_data *drv = bss->drv;
+@@ -15835,6 +15836,8 @@ static int nl80211_get_mld_capab(void *p
+ 	/* By default, set to zero */
+ 	*eml_capa = 0;
+ 	*mld_capa_and_ops = 0;
++	if (ext_mld_capa_and_ops)
++		*ext_mld_capa_and_ops = 0;
+ 
+ 	/* Replace the default value if a per-interface type value exists */
+ 	for (i = 0; i < drv->num_iface_capa; i++) {
+@@ -15842,6 +15845,9 @@ static int nl80211_get_mld_capab(void *p
+ 			*eml_capa = drv->iface_capa[i].eml_capa;
+ 			*mld_capa_and_ops =
+ 				drv->iface_capa[i].mld_capa_and_ops;
++			if (ext_mld_capa_and_ops)
++				*ext_mld_capa_and_ops =
++					drv->iface_capa[i].ext_mld_capa_and_ops;
+ 			break;
+ 		}
+ 	}
+--- a/src/drivers/driver_nl80211.h
++++ b/src/drivers/driver_nl80211.h
+@@ -152,6 +152,7 @@ struct wpa_driver_nl80211_data {
+ 		unsigned int ext_capa_len;
+ 		u16 eml_capa;
+ 		u16 mld_capa_and_ops;
++		u16 ext_mld_capa_and_ops;
+ 	} iface_capa[NL80211_IFTYPE_MAX];
+ 	unsigned int num_iface_capa;
+ 	unsigned int unique_drv_id;
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -956,6 +956,14 @@ static void wiphy_info_extended_capab(st
+ 			   "nl80211: EML Capability: 0x%x MLD Capability: 0x%x",
+ 			   capa->eml_capa, capa->mld_capa_and_ops);
+ 
++		if (tb1[NL80211_ATTR_EXT_MLD_CAPA_AND_OPS]) {
++			capa->ext_mld_capa_and_ops =
++				nla_get_u16(tb1[NL80211_ATTR_EXT_MLD_CAPA_AND_OPS]);
++			wpa_printf(MSG_DEBUG,
++				   "nl80211: Extended MLD Capability: 0x%x",
++				   capa->ext_mld_capa_and_ops);
++		}
++
+ 		drv->num_iface_capa++;
+ 		if (drv->num_iface_capa == NL80211_IFTYPE_MAX)
+ 			break;
+--- a/wpa_supplicant/driver_i.h
++++ b/wpa_supplicant/driver_i.h
+@@ -1094,7 +1094,7 @@ static inline int wpa_drv_get_mld_capa(s
+ 	if (!wpa_s->driver->get_mld_capab)
+ 		return -1;
+ 	return wpa_s->driver->get_mld_capab(wpa_s->drv_priv, type,
+-					    mld_eml_capa, mld_mld_capa);
++					    mld_eml_capa, mld_mld_capa, NULL);
+ }
+ 
+ static inline int wpa_drv_p2p_lo_start(struct wpa_supplicant *wpa_s,

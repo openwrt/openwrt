@@ -834,7 +834,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return eid;
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -762,7 +762,22 @@ out:
+@@ -793,7 +793,22 @@ out:
  }
  
  
@@ -858,7 +858,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	size_t len = 0;
  	struct hostapd_data *link_bss;
-@@ -771,7 +786,7 @@ static size_t hostapd_eid_eht_reconf_ml_
+@@ -802,7 +817,7 @@ static size_t hostapd_eid_eht_reconf_ml_
  		return 0;
  
  	for_each_mld_link(link_bss, hapd)
@@ -867,7 +867,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			len += 2 + 5;
  
  	/* Element header (3), Multi-Link Control (2), Common Info (1) */
-@@ -782,13 +797,14 @@ static size_t hostapd_eid_eht_reconf_ml_
+@@ -813,13 +828,14 @@ static size_t hostapd_eid_eht_reconf_ml_
  }
  
  
@@ -885,7 +885,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return eid;
  
  	wpa_printf(MSG_DEBUG, "MLD: Reconfiguration ML: Adding element");
-@@ -808,7 +824,8 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+@@ -839,7 +855,8 @@ static u8 * hostapd_eid_eht_reconf_ml(st
  
  	/* Add the per station profiles */
  	for_each_mld_link(other_hapd, hapd) {
@@ -895,7 +895,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		/* Subelement ID is 0 */
-@@ -824,7 +841,7 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+@@ -855,7 +872,7 @@ static u8 * hostapd_eid_eht_reconf_ml(st
  		/* STA profile length */
  		*pos++ = 3;
  
@@ -904,7 +904,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		pos += 2;
  	}
  
-@@ -893,11 +910,11 @@ static size_t hostapd_eid_eht_ml_len(str
+@@ -924,11 +941,11 @@ static size_t hostapd_eid_eht_ml_len(str
  
  u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
  			       struct mld_info *info,
@@ -918,7 +918,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -911,7 +928,7 @@ u8 * hostapd_eid_eht_ml_assoc(struct hos
+@@ -942,7 +959,7 @@ u8 * hostapd_eid_eht_ml_assoc(struct hos
  	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, &info->mld_info,
  					      false, true);
  	ap_sta_free_sta_profile(&info->mld_info);
@@ -927,7 +927,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -922,16 +939,16 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
+@@ -953,16 +970,16 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
  		return 0;
  
  	return hostapd_eid_eht_basic_ml_len(hapd, info, false, true) +
@@ -981,7 +981,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_capab_len(struct hostapd_data *hapd,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -8043,6 +8043,10 @@ union wpa_event_data {
+@@ -8046,6 +8046,10 @@ union wpa_event_data {
  	 * @tsf: TSF of the link at the TBTT of its removal
  	 * @tbtt_valid: Whether @tbtt_age_us is set
  	 * @tbtt_age_us: Time since the TBTT of the removal, negative before it
@@ -992,7 +992,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 */
  	struct ap_removal_timer_started {
  		u8 link_id;
-@@ -8050,6 +8054,8 @@ union wpa_event_data {
+@@ -8053,6 +8057,8 @@ union wpa_event_data {
  		u64 tsf;
  		bool tbtt_valid;
  		s64 tbtt_age_us;
