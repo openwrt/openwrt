@@ -8,27 +8,35 @@ driver. Describe the remote processor with its secure PIL compatible and
 provide the firmware name used to locate the WCSS firmware. Enable the
 QDSS_AT clock required while loading that firmware.
 
+[OpenWrt: aligned with the v14 secure WCSS PIL binding: one reg entry,
+ no resets, smem states ordered "stop", "shutdown"; the driver maps no
+ reg, requests no reset and looks up "stop" by name; the glink edge has no
+ IPCRTR channel child, as in the binding: qrtr binds the IPCRTR rpmsg
+ device by its id_table, and without an of_node the device announces the
+ rpmsg:IPCRTR modalias that qrtr-smd declares]
+
 Use IRQ_TYPE_NONE for the SMP2P interrupt specifiers, since these are
 mailbox notification channels rather than hardware interrupts with a
 configurable trigger type.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq6018.dtsi | 29 ++++++++++++++++-------------
- 1 file changed, 9 insertions(+), 9 deletions(-)
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi | 41 +++++++++++++++-------------------------
+ 1 file changed, 15 insertions(+), 26 deletions(-)
 
 --- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
-@@ -834,16 +834,18 @@
+@@ -834,39 +834,28 @@
  		};
  
  		q6v5_wcss: remoteproc@cd00000 {
 -			compatible = "qcom,ipq6018-wcss-pil";
+-			reg = <0x0 0x0cd00000 0x0 0x4040>,
+-			      <0x0 0x004ab000 0x0 0x20>;
+-			reg-names = "qdsp6",
+-				    "rmb";
 +			compatible = "qcom,ipq6018-wcss-sec-pil";
- 			reg = <0x0 0x0cd00000 0x0 0x4040>,
- 			      <0x0 0x004ab000 0x0 0x20>;
- 			reg-names = "qdsp6",
- 				    "rmb";
++			reg = <0x0 0x0cd00000 0x0 0x4040>;
 +			firmware-name = "IPQ6018/q6_fw.mdt", "IPQ6018/m3_fw.mdt";
 +
  			interrupts-extended = <&intc GIC_SPI 325 IRQ_TYPE_EDGE_RISING>,
@@ -43,16 +51,44 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  			interrupt-names = "wdog",
  					  "fatal",
  					  "ready",
-@@ -858,10 +860,8 @@
- 				      "wcss_reset",
- 				      "wcss_q6_reset";
+ 					  "handover",
+ 					  "stop-ack";
  
+-			resets = <&gcc GCC_WCSSAON_RESET>,
+-				 <&gcc GCC_WCSS_BCR>,
+-				 <&gcc GCC_WCSS_Q6_BCR>;
+-
+-			reset-names = "wcss_aon_reset",
+-				      "wcss_reset",
+-				      "wcss_q6_reset";
+-
 -			clocks = <&gcc GCC_PRNG_AHB_CLK>;
 -			clock-names = "prng";
 -
 -			qcom,halt-regs = <&tcsr 0x18000 0x1b000 0xe000>;
+-
+-			qcom,smem-states = <&wcss_smp2p_out 0>,
+-					   <&wcss_smp2p_out 1>;
+-			qcom,smem-state-names = "shutdown",
+-						"stop";
 +			clocks = <&gcc GCC_PRNG_AHB_CLK>, <&gcc GCC_QDSS_AT_CLK>;
 +			clock-names = "prng", "qdss" ;
++
++			qcom,smem-states = <&wcss_smp2p_out 1>,
++					   <&wcss_smp2p_out 0>;
++			qcom,smem-state-names = "stop",
++						"shutdown";
  
- 			qcom,smem-states = <&wcss_smp2p_out 0>,
- 					   <&wcss_smp2p_out 1>;
+ 			memory-region = <&q6_region>;
+ 
+@@ -875,10 +864,6 @@
+ 				label = "rtr";
+ 				qcom,remote-pid = <1>;
+ 				mboxes = <&apcs_glb 8>;
+-
+-				qrtr_requests {
+-					qcom,glink-channels = "IPCRTR";
+-				};
+ 			};
+ 		};
+ 
