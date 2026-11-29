@@ -307,8 +307,10 @@ static int ppe_offload_show(struct seq_file *s, void *data)
 	seq_printf(s, "%-24s %u\n", "stale", priv->flow_stale);
 	seq_printf(s, "%-24s %u\n", "xmit_drop",
 		   atomic_read(&priv->flow_xmit_drop));
-	seq_printf(s, "%-24s %u\n", "xmit_stale",
-		   atomic_read(&priv->flow_xmit_stale));
+	seq_printf(s, "%-24s %u\n", "xmit_other_flow",
+		   atomic_read(&priv->flow_xmit_other_flow));
+	seq_printf(s, "%-24s %u\n", "xmit_unparsed",
+		   atomic_read(&priv->flow_xmit_unparsed));
 	seq_printf(s, "%-24s %u\n", "shaper_miss",
 		   atomic_read(&priv->flow_shaper_miss));
 	seq_printf(s, "%-24s %u\n", "shaper_busy",

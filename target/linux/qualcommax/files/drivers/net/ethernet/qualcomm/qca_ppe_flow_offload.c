@@ -2138,10 +2138,18 @@ static bool ppe_flow_push_parse(struct sk_buff *skb, u16 vid)
  * PPE routed before its flow's entry was deleted may be read after the index
  * went to another flow. The PPE wrote its flow's translated tuple into it,
  * so a frame whose tuple is not the entry's is another flow's. An IPv6 frame
- * with an extension header is told by its addresses alone.
+ * with an extension header is told by its addresses alone. A frame whose
+ * headers end before the tuple, or that carries neither IPv4 nor IPv6, is
+ * told neither way.
  */
-static bool ppe_flow_frame_is(const struct ppe_flow_entry *entry,
-			      const struct sk_buff *skb)
+enum ppe_flow_frame {
+	PPE_FRAME_OF_FLOW,
+	PPE_FRAME_OTHER_FLOW,
+	PPE_FRAME_UNPARSED,
+};
+
+static enum ppe_flow_frame ppe_flow_frame_of(const struct ppe_flow_entry *entry,
+					     const struct sk_buff *skb)
 {
 	unsigned int len = skb_headlen(skb), off = ETH_HLEN;
 	const u8 *d = skb->data;
@@ -2150,11 +2158,11 @@ static bool ppe_flow_frame_is(const struct ppe_flow_entry *entry,
 	int i;
 
 	if (len < ETH_HLEN)
-		return false;
+		return PPE_FRAME_UNPARSED;
 	type = ((const struct ethhdr *)d)->h_proto;
 	for (i = 0; i < 2 && eth_type_vlan(type); i++) {
 		if (len < off + VLAN_HLEN)
-			return false;
+			return PPE_FRAME_UNPARSED;
 		type = ((const struct vlan_hdr *)(d + off))->h_vlan_encapsulated_proto;
 		off += VLAN_HLEN;
 	}
@@ -2162,43 +2170,48 @@ static bool ppe_flow_frame_is(const struct ppe_flow_entry *entry,
 		__be16 ppp;
 
 		if (len < off + PPPOE_SES_HLEN)
-			return false;
+			return PPE_FRAME_UNPARSED;
 		ppp = *(const __be16 *)(d + off + sizeof(struct pppoe_hdr));
 		type = ppp == htons(PPP_IP) ? htons(ETH_P_IP) :
 		       ppp == htons(PPP_IPV6) ? htons(ETH_P_IPV6) : 0;
 		off += PPPOE_SES_HLEN;
 	}
 
-	if (type == htons(ETH_P_IP) && !entry->v6) {
+	if (type == htons(ETH_P_IP)) {
 		const struct iphdr *iph = (const void *)(d + off);
 
-		if (len < off + sizeof(*iph) || iph->ihl < 5 ||
-		    iph->protocol != entry->proto ||
+		if (len < off + sizeof(*iph) || iph->ihl < 5)
+			return PPE_FRAME_UNPARSED;
+		if (entry->v6 || iph->protocol != entry->proto ||
 		    iph->saddr != entry->addr.v4[0] ||
 		    iph->daddr != entry->addr.v4[1])
-			return false;
+			return PPE_FRAME_OTHER_FLOW;
 		off += iph->ihl * 4;
-	} else if (type == htons(ETH_P_IPV6) && entry->v6) {
+	} else if (type == htons(ETH_P_IPV6)) {
 		const struct ipv6hdr *ip6h = (const void *)(d + off);
 
-		if (len < off + sizeof(*ip6h) ||
+		if (len < off + sizeof(*ip6h))
+			return PPE_FRAME_UNPARSED;
+		if (!entry->v6 ||
 		    !ipv6_addr_equal(&ip6h->saddr, &entry->addr.v6[0]) ||
 		    !ipv6_addr_equal(&ip6h->daddr, &entry->addr.v6[1]))
-			return false;
+			return PPE_FRAME_OTHER_FLOW;
 		if (ip6h->nexthdr != entry->proto)
-			return ipv6_ext_hdr(ip6h->nexthdr);
+			return ipv6_ext_hdr(ip6h->nexthdr) ? PPE_FRAME_OF_FLOW :
+							     PPE_FRAME_OTHER_FLOW;
 		off += sizeof(*ip6h);
 	} else {
-		return false;
+		return PPE_FRAME_UNPARSED;
 	}
 
 	if (entry->proto == IPPROTO_GRE)
-		return true;
+		return PPE_FRAME_OF_FLOW;
 	if (len < off + sizeof(entry->port))
-		return false;
+		return PPE_FRAME_UNPARSED;
 	ports = (const __be16 *)(d + off);
 
-	return ports[0] == entry->port[0] && ports[1] == entry->port[1];
+	return ports[0] == entry->port[0] && ports[1] == entry->port[1] ?
+	       PPE_FRAME_OF_FLOW : PPE_FRAME_OTHER_FLOW;
 }
 
 /**
@@ -2232,7 +2245,8 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 	if (flow >= priv->data->num_flow_entries)
 		return false;
 	entry = rcu_dereference_bh(priv->flow_slot[flow]);
-	if (!entry || entry->xport || !ppe_flow_frame_is(entry, skb))
+	if (!entry || entry->xport ||
+	    ppe_flow_frame_of(entry, skb) != PPE_FRAME_OF_FLOW)
 		return false;
 	xdev = entry->xdev;
 	if (xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
@@ -2286,6 +2300,7 @@ bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow)
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 	struct net_device *dev, *shaper, *uplink;
 	const struct ppe_flow_entry *entry;
+	enum ppe_flow_frame match;
 	u64 xdev;
 	int up;
 	u8 xport;
@@ -2295,8 +2310,11 @@ bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow)
 	entry = rcu_dereference_bh(priv->flow_slot[flow]);
 	if (!entry)
 		return false;
-	if (unlikely(!ppe_flow_frame_is(entry, skb))) {
-		atomic_inc(&priv->flow_xmit_stale);
+	match = ppe_flow_frame_of(entry, skb);
+	if (unlikely(match != PPE_FRAME_OF_FLOW)) {
+		atomic_inc(match == PPE_FRAME_OTHER_FLOW ?
+			   &priv->flow_xmit_other_flow :
+			   &priv->flow_xmit_unparsed);
 		return false;
 	}
 	xdev = entry->xdev;
