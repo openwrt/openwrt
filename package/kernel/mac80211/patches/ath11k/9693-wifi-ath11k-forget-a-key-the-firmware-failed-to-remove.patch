@@ -1,0 +1,65 @@
+From 6bcfb1d908f055c51ec3eed5d982aaa93344ab1c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 8 Nov 2026 11:23:16 +0100
+Subject: [PATCH ath-next v3 1/2] wifi: ath11k: forget a key the firmware
+ failed to remove
+
+mac80211 frees a key after set_key() with DISABLE_KEY whatever the
+driver returns. When the WMI command to remove the key fails, ath11k
+returns before it clears peer->keys[], so the peer keeps a pointer to
+the freed key. While the firmware is down, removing a station frees its
+keys this way, and the following ASSOC -> AUTH transition passes the
+freed keys to ath11k_install_key() from ath11k_clear_peer_keys().
+
+Clear the host reference to a disabled key also when the firmware
+command fails, and still return the first error to mac80211.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -4550,6 +4550,7 @@ static int ath11k_mac_op_set_key(struct
+ 	bool keep_ptk;
+ 	const u8 *peer_addr;
+ 	int ret = 0;
++	int pn_ret;
+ 	u32 flags = 0;
+ 
+ 	/* BIP needs to be done in software */
+@@ -4658,17 +4659,25 @@ static int ath11k_mac_op_set_key(struct
+ 
+ 	if (!keep_ptk &&
+ 	    (flags == WMI_KEY_PAIRWISE || cmd == SET_KEY || is_ap_with_no_sta)) {
++		/*
++		 * mac80211 frees a disabled key whatever this returns, so
++		 * forget it below even if the firmware did not remove it.
++		 */
+ 		ret = ath11k_install_key(arvif, key, cmd, peer_addr, flags);
+ 		if (ret) {
+ 			ath11k_warn(ab, "ath11k_install_key failed (%d)\n", ret);
+-			goto exit;
++			if (cmd == SET_KEY)
++				goto exit;
+ 		}
+ 
+-		ret = ath11k_dp_peer_rx_pn_replay_config(arvif, peer_addr, cmd, key);
+-		if (ret) {
++		pn_ret = ath11k_dp_peer_rx_pn_replay_config(arvif, peer_addr, cmd, key);
++		if (pn_ret) {
+ 			ath11k_warn(ab, "failed to offload PN replay detection %d\n",
+-				    ret);
+-			goto exit;
++				    pn_ret);
++			if (!ret)
++				ret = pn_ret;
++			if (cmd == SET_KEY)
++				goto exit;
+ 		}
+ 
+ 		if (flags == WMI_KEY_GROUP && cmd == SET_KEY && is_ap_with_no_sta)
