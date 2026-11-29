@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 18:30:00 +0100
+Subject: [PATCH] dt-bindings: gpio: document the OpenWrt gpio-export node
+
+OpenWrt's gpio-export driver (hack 800) binds to "gpio-export"
+and reads gpios, gpio-export,name, gpio-export,output and
+gpio-export,direction_may_change from each child. Describe them so
+dtbs_check knows the node, and let the "gpio-export," prefix pass the
+vendor prefix check like the other non-vendor prefixes: the property
+names are the driver's interface, used by about 200 OpenWrt board files.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+---
+--- /dev/null
++++ b/Documentation/devicetree/bindings/gpio/gpio-export.yaml
+@@ -0,0 +1,64 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/gpio/gpio-export.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Named GPIO exports (OpenWrt)
++
++maintainers:
++  - Julius Bairaktaris <julius@bairaktaris.de>
++
++description:
++  Each child node names GPIOs that userspace sets and reads under the name
++  the child gives. A GPIO is set as output with the given raw value when
++  gpio-export,output is present, else as input. With CONFIG_GPIO_SYSFS,
++  OpenWrt's gpio-export driver (generic hack 800) exports them through the
++  GPIO sysfs interface; without it, OpenWrt's gpio-switch requests and holds
++  them through the GPIO character device.
++
++properties:
++  compatible:
++    const: gpio-export
++
++required:
++  - compatible
++
++additionalProperties:
++  type: object
++  additionalProperties: false
++
++  properties:
++    gpios:
++      minItems: 1
++      description: The GPIOs to export.
++
++    gpio-export,name:
++      $ref: /schemas/types.yaml#/definitions/string
++      description: Name of the export; the node name when absent.
++
++    gpio-export,output:
++      $ref: /schemas/types.yaml#/definitions/uint32
++      enum: [0, 1]
++      description: Configure the GPIOs as output with this raw value.
++
++    gpio-export,direction_may_change:
++      type: boolean
++      description: Allow user space to change the direction.
++
++  required:
++    - gpios
++
++examples:
++  - |
++    #include <dt-bindings/gpio/gpio.h>
++
++    gpio-export {
++        compatible = "gpio-export";
++
++        modem-power {
++            gpio-export,name = "modem_power";
++            gpio-export,output = <1>;
++            gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
++        };
++    };
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -16,7 +16,7 @@ properties: {}
+ patternProperties:
+   # Prefixes which are not vendors, but followed the pattern
+   # DO NOT ADD NEW PROPERTIES TO THIS LIST
+-  "^(at25|bm|devbus|dmacap|dsa|exynos|fsi[ab]|gpio-fan|gpio-key|gpio|gpmc|hdmi|i2c-gpio),.*": true
++  "^(at25|bm|devbus|dmacap|dsa|exynos|fsi[ab]|gpio-export|gpio-fan|gpio-key|gpio|gpmc|hdmi|i2c-gpio),.*": true
+   "^(keypad|m25p|max8952|max8997|max8998|mpmc),.*": true
+   "^(pciclass|pinctrl-single|#pinctrl-single|PowerPC),.*": true
+   "^(pl022|pxa-mmc|rcar_sound|rotary-encoder|s5m8767|sdhci),.*": true

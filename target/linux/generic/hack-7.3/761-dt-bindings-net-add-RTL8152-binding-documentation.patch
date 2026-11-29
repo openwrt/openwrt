@@ -8,13 +8,13 @@ adapters.
 
 Signed-off-by: David Bauer <mail@david-bauer.net>
 ---
- .../bindings/net/realtek,rtl8152.yaml         | 36 +++++++++++++++++++
- 1 file changed, 36 insertions(+)
+ .../bindings/net/realtek,rtl8152.yaml         | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/net/realtek,rtl8152.yaml
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/realtek,rtl8152.yaml
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +# SPDX-License-Identifier: GPL-2.0
 +%YAML 1.2
 +---
@@ -39,6 +39,7 @@ Signed-off-by: David Bauer <mail@david-bauer.net>
 +
 +  realtek,led-data:
 +    description: Value to be written to the LED configuration register.
++    $ref: /schemas/types.yaml#/definitions/uint32
 +
 +required:
 +  - compatible
@@ -51,4 +52,3 @@ Signed-off-by: David Bauer <mail@david-bauer.net>
 +      reg = <2>;
 +      realtek,led-data = <0x87>;
 +    };
-\ No newline at end of file
