@@ -845,12 +845,6 @@ static int rtpcs_generic_sds_op_write_mask(struct rtpcs_serdes *sds, enum rtpcs_
 
 /* Convenience helpers */
 
-static int rtpcs_sds_read_bits(struct rtpcs_serdes *sds, enum rtpcs_page page, int regnum,
-			       int bithigh, int bitlow)
-{
-	return sds->ops->read(sds, page, regnum, bithigh, bitlow);
-}
-
 static int rtpcs_sds_write_bits(struct rtpcs_serdes *sds, enum rtpcs_page page, int regnum,
 				int bithigh, int bitlow, u16 value)
 {
@@ -3379,9 +3373,8 @@ static int rtpcs_930x_sds_sym_err_reset(struct rtpcs_serdes *sds,
 		}
 		fallthrough;
 	case RTPCS_SDS_MODE_10GBASER:
-		/* Read twice to clear */
-		rtpcs_sds_read(sds, PAGE_TGR_STD_1, 0x1);
-		rtpcs_sds_read(sds, PAGE_TGR_STD_1, 0x1);
+		/* Discard the read-to-clear 10G block-error count. */
+		rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
 		return 0;
 
 	case RTPCS_SDS_MODE_XSGMII:
@@ -3887,8 +3880,8 @@ static void rtpcs_931x_sds_clear_symerr(struct rtpcs_serdes *sds,
 		rtpcs_sds_write_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x2, 15, 0, 0x0);
 		break;
 	case RTPCS_SDS_MODE_10GBASER:
-		/* to be verified: clear on read? */
-		rtpcs_sds_read_bits(sds, PAGE_TGR_STD_1, 0x1, 7, 0);
+		/* Discard the read-to-clear 10G block-error count. */
+		rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
 		break;
 	case RTPCS_SDS_MODE_OFF:
 	default:
