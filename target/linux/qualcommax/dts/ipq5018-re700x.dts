@@ -65,35 +65,35 @@
 		 * power 31, wps-red 32, wps-blue 22, wlan2g 33, wlan5g 34
 		 * (all active-high). The stock DTB LED GPIOs were all wrong.
 		 */
-		led_power: power {
+		led_power: led-power {
 			gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			default-state = "on";
 		};
 
-		led_wps_red: wps-red {
+		led_wps_red: led-wps-red {
 			gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_WPS;
 			default-state = "off";
 		};
 
-		led_wps_blue: wps-blue {
+		led_wps_blue: led-wps-blue {
 			gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_WPS;
 			default-state = "off";
 		};
 
-		led_wlan2g: wlan-2g {
+		led_wlan2g: led-wlan-2g {
 			gpios = <&tlmm 33 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			default-state = "off";
 		};
 
-		led_wlan5g: wlan-5g {
+		led_wlan5g: led-wlan-5g {
 			gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_5GHZ;
