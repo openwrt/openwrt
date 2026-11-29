@@ -34,7 +34,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 
 --- a/drivers/net/phy/phy_device.c
 +++ b/drivers/net/phy/phy_device.c
-@@ -1855,6 +1855,7 @@ int phy_attach_direct(struct net_device
+@@ -1859,6 +1859,7 @@ int phy_attach_direct(struct net_device
  	struct mii_bus *bus = phydev->mdio.bus;
  	struct device *d = &phydev->mdio.dev;
  	struct module *ndev_owner = NULL;
@@ -42,7 +42,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	int err;
  
  	/* For Ethernet device drivers that register their own MDIO bus, we
-@@ -2002,6 +2003,7 @@ error:
+@@ -2006,6 +2007,7 @@ error:
  
  error_module_put:
  	module_put(d->driver->owner);

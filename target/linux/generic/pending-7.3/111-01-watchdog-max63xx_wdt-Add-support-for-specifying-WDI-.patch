@@ -71,7 +71,7 @@ Notes:
  #include <linux/platform_device.h>
  #include <linux/spinlock.h>
  #include <linux/io.h>
-@@ -50,6 +53,9 @@ struct max63xx_wdt {
+@@ -49,6 +52,9 @@ struct max63xx_wdt {
  	void __iomem *base;
  	spinlock_t lock;
  
@@ -81,7 +81,7 @@ Notes:
  	/* WDI and WSET bits write access routines */
  	void (*ping)(struct max63xx_wdt *wdt);
  	void (*set)(struct max63xx_wdt *wdt, u8 set);
-@@ -155,6 +161,13 @@ static const struct watchdog_info max63x
+@@ -154,6 +160,13 @@ static const struct watchdog_info max63x
  	.identity = "max63xx Watchdog",
  };
  
@@ -95,7 +95,7 @@ Notes:
  static void max63xx_mmap_ping(struct max63xx_wdt *wdt)
  {
  	u8 val;
-@@ -226,6 +239,13 @@ static int max63xx_wdt_probe(struct plat
+@@ -225,6 +238,13 @@ static int max63xx_wdt_probe(struct plat
  	if (err)
  		return err;
  
