@@ -3983,6 +3983,12 @@ static int rtpcs_931x_sds_set_clock_enabled(struct rtpcs_serdes *sds, bool enabl
 
 static int rtpcs_931x_sds_set_power_down(struct rtpcs_serdes *sds, bool down)
 {
+	int ret;
+
+	ret = rtpcs_93xx_sds_set_analog_power_down(sds, down);
+	if (ret)
+		return ret;
+
 	return rtpcs_931x_sds_set_clock_enabled(sds, !down);
 }
 
