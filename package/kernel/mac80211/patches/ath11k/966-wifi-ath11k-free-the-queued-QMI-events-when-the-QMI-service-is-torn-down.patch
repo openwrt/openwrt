@@ -1,0 +1,44 @@
+From 5dbfc89d42d827d64e6edc543b166da21cd0dba2 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 21 Nov 2026 19:46:08 +0100
+Subject: [PATCH ath-next v3 11/13] wifi: ath11k: free the queued QMI events
+ when the QMI service is torn down
+
+ath11k_qmi_deinit_service() releases the QMI handle, cancels the event
+work and destroys its workqueue, but frees no event still on
+qmi->event_list. Releasing the handle reports the exit of every server
+it knew, so ath11k_qmi_ops_del_server() queues a SERVER_EXIT event there
+on every removal with a known server, and the event work stops early
+once ATH11K_FLAG_UNREGISTERING is set and leaves the rest of the list.
+These events are leaked.
+
+Free the events left on the list once the handle is released and the
+work is cancelled, when nothing can add or take one any more.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/qmi.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/qmi.c
++++ b/drivers/net/wireless/ath/ath11k/qmi.c
+@@ -3424,9 +3424,18 @@ err_release_handle:
+ 
+ void ath11k_qmi_deinit_service(struct ath11k_base *ab)
+ {
++	struct ath11k_qmi_driver_event *event, *tmp;
++
+ 	qmi_handle_release(&ab->qmi.handle);
+ 	cancel_work_sync(&ab->qmi.event_work);
+ 	destroy_workqueue(ab->qmi.event_wq);
++
++	/* The handle is released and the work gone: free what is left */
++	list_for_each_entry_safe(event, tmp, &ab->qmi.event_list, list) {
++		list_del(&event->list);
++		kfree(event);
++	}
++
+ 	ath11k_qmi_m3_free(ab);
+ 	ath11k_qmi_free_target_mem_chunk(ab);
+ }

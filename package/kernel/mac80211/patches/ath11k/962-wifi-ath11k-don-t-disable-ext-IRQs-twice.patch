@@ -1,0 +1,70 @@
+From 5080e1ec0ae8ee7e69026ad04b6bba118520c0c6 Mon Sep 17 00:00:00 2001
+From: Florian Maurer <fmaurer@disroot.org>
+Date: Sun, 1 Nov 2026 12:58:01 +0000
+Subject: [PATCH ath-next v3 06/13] wifi: ath11k: don't disable ext IRQs twice
+
+ath11k_core_reconfigure_on_crash() disables the IRQs at the start of
+every firmware recovery and ath11k_core_qmi_firmware_ready() enables
+them again at its end. If a recovery fails, they stay disabled. The
+next recovery disables them again, so the disable depth of the ext
+IRQs goes to two and the single enable_irq() leaves them masked. The
+DP rings would then not be serviced after an otherwise successful
+recovery.
+
+This is the same kind of imbalance as the one fixed for suspend/resume
+by commit e56c9d429ba0 ("wifi: ath11k: fix unbalanced IRQ enable/disable
+during suspend/resume"), but caused by a failed recovery.
+
+NAPI already handles this: it is only disabled if it is enabled. The
+ext IRQs are only enabled together with NAPI, so only disable them if
+NAPI is enabled as well. The pcic ext IRQ code has the same pattern, so
+change it there too. The PCI CE IRQs (ath11k_pcic_ce_irqs_disable())
+can have the same imbalance after a failed recovery; they are not
+changed here. The AHB CE IRQs are not affected, as they are enabled
+and disabled through register bits without a disable depth.
+
+On IPQ8074 (AHB) this shows up when a failed recovery (forced with a
+test patch) is followed by another firmware crash: the recovery reports
+success, but TX completions stop, TX fails with "failed to transmit
+frame -12" and the firmware asserts again repeatedly. With this change
+the same sequence recovered 3 out of 3 times. The pcic change is
+compile-tested only.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: f7a74e131d3f ("wifi: ath11k: disable interrupts during firmware crash recovery")
+Signed-off-by: Florian Maurer <fmaurer@disroot.org>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/ahb.c  | 4 ++--
+ drivers/net/wireless/ath/ath11k/pcic.c | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -247,9 +247,9 @@ static void __ath11k_ahb_ext_irq_disable
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+-		ath11k_ahb_ext_grp_disable(irq_grp);
+-
++		/* The IRQs are only enabled together with NAPI */
+ 		if (irq_grp->napi_enabled) {
++			ath11k_ahb_ext_grp_disable(irq_grp);
+ 			napi_synchronize(&irq_grp->napi);
+ 			napi_disable(&irq_grp->napi);
+ 			irq_grp->napi_enabled = false;
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -464,9 +464,9 @@ static void __ath11k_pcic_ext_irq_disabl
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+-		ath11k_pcic_ext_grp_disable(irq_grp);
+-
++		/* The IRQs are only enabled together with NAPI */
+ 		if (irq_grp->napi_enabled) {
++			ath11k_pcic_ext_grp_disable(irq_grp);
+ 			napi_synchronize(&irq_grp->napi);
+ 			napi_disable(&irq_grp->napi);
+ 			irq_grp->napi_enabled = false;
