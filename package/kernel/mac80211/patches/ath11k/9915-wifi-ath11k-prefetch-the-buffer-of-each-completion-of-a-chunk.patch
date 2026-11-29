@@ -1,0 +1,65 @@
+From e70b4b15eb486470227da451aadb80075292a33b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:09:31 +0100
+Subject: [PATCH] wifi: ath11k: prefetch the buffer of each completion of a chunk
+
+The completion handler parses a chunk of up to 16 completions, then
+returns their ids under one hold of tx_idr_lock. Each return reads and
+writes the id's entry in the buffer table, which is cold by then. The id
+gives the entry's address without another load, so prefetch it for
+writing as each completion of the chunk is parsed; the returns then find
+the entries arriving instead of missing on each in turn.
+
+The prefetch of the frames two ahead covers the first two cache lines of
+the sk_buff, while the prefetch of the shared info one ahead computes its
+address from the end and head fields, which lie in the third and fourth
+line (offsets 188 and 192 in an arm64 build). Prefetch those two lines
+with the first two.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -1790,6 +1790,14 @@ int ath11k_dp_tx_completion_handler(stru
+ 			it->seg.skb = NULL;
+ 			it->seg.len = 0;
+ 
++			/*
++			 * The id gives the address of the table entry that
++			 * the release below writes: start its load for the
++			 * whole chunk at once.
++			 */
++			if (likely(it->msdu_id < DP_TX_IDR_SIZE - 1))
++				prefetchw(&tx_ring->bufs[it->msdu_id]);
++
+ 			/* A firmware release frees its frame as soon as it is
+ 			 * processed, and that frame can be the batch the TQM
+ 			 * completions read before it in this chunk still
+@@ -1817,6 +1825,24 @@ int ath11k_dp_tx_completion_handler(stru
+ 		for (k = 0; k < n; k++) {
+ 			struct ath11k_dp_tx_compl_item *it = &items[k];
+ 
++			/*
++			 * The buffers of the next frames are cold: the id
++			 * table held only their pointers. The address of the
++			 * shared info, prefetched for k + 1 below, is read
++			 * from the buffer's end and head fields, which sit
++			 * past its second cache line.
++			 */
++			if (k + 2 < n && items[k + 2].msdu) {
++				u8 *p = (u8 *)items[k + 2].msdu;
++
++				prefetch(p);
++				prefetch(p + L1_CACHE_BYTES);
++				prefetch(p + 2 * L1_CACHE_BYTES);
++				prefetch(p + 3 * L1_CACHE_BYTES);
++			}
++			if (k + 1 < n && items[k + 1].msdu)
++				prefetch(skb_shinfo(items[k + 1].msdu));
++
+ 			if (unlikely(it->ts.buf_rel_source ==
+ 				     HAL_WBM_REL_SRC_MODULE_FW)) {
+ 				ath11k_dp_tx_process_htt_tx_complete(ab,
