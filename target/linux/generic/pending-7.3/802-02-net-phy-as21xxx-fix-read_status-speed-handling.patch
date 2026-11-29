@@ -25,7 +25,7 @@ Link: https://lore.kernel.org/all/20261028073024.25175-3-ansuelsmth@gmail.com/
 
 --- a/drivers/net/phy/as21xxx.c
 +++ b/drivers/net/phy/as21xxx.c
-@@ -649,6 +649,7 @@ static int as21xxx_read_link(struct phy_
+@@ -650,6 +650,7 @@ static int as21xxx_read_link(struct phy_
  	 */
  	if (*bmcr & BMCR_ANRESTART) {
  		phydev->link = 0;
@@ -33,7 +33,7 @@ Link: https://lore.kernel.org/all/20261028073024.25175-3-ansuelsmth@gmail.com/
  		return 0;
  	}
  
-@@ -670,7 +671,7 @@ static int as21xxx_read_link(struct phy_
+@@ -671,7 +672,7 @@ static int as21xxx_read_link(struct phy_
  
  static int as21xxx_read_c22_lpa(struct phy_device *phydev)
  {
@@ -42,7 +42,7 @@ Link: https://lore.kernel.org/all/20261028073024.25175-3-ansuelsmth@gmail.com/
  
  	/* MII_STAT1000 are only filled in the mapped C22
  	 * in C45, use that to fill lpagb values and check.
-@@ -697,13 +698,22 @@ static int as21xxx_read_c22_lpa(struct p
+@@ -698,13 +699,22 @@ static int as21xxx_read_c22_lpa(struct p
  	mii_stat1000_mod_linkmode_lpa_t(phydev->lp_advertising,
  					lpagb);
  
@@ -65,7 +65,7 @@ Link: https://lore.kernel.org/all/20261028073024.25175-3-ansuelsmth@gmail.com/
  
  	ret = as21xxx_read_link(phydev, &bmcr);
  	if (ret)
-@@ -718,57 +728,63 @@ static int as21xxx_read_status(struct ph
+@@ -719,57 +729,63 @@ static int as21xxx_read_status(struct ph
  	phydev->pause = 0;
  	phydev->asym_pause = 0;
  
