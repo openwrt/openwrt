@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:40:00 +0100
+Subject: [PATCH] dt-bindings: remoteproc: qcom,multipd-pil: add IPQ5018
+
+The OpenWrt IPQ5018 boards with a QCN6122 radio describe the Q6 as
+"qcom,ipq5018-q6-mpd" (0814). Document it: up to three firmware names
+(the driver reads up to MAX_FIRMWARE, 3: Q6, IPQ5018 M3, QCN6122 M3),
+the sleep and AHB interconnect clocks the driver enables in bulk, and
+the boot-args cells it copies to SMEM as one byte each. The IPQ5332 and
+IPQ9574 descriptions stay as they were.
+
+Give each qcom,smem-states entry its size (a phandle and one cell):
+dt-schema rejects phandle-array items with a description only.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/remoteproc/qcom,multipd-pil.yaml
++++ b/Documentation/devicetree/bindings/remoteproc/qcom,multipd-pil.yaml
+@@ -19,6 +19,7 @@ description:
+ properties:
+   compatible:
+     enum:
++      - qcom,ipq5018-q6-mpd
+       - qcom,ipq5332-q6-mpd
+       - qcom,ipq9574-q6-mpd
+ 
+@@ -26,8 +27,22 @@ properties:
+     maxItems: 1
+ 
+   firmware-name:
++    minItems: 1
++    maxItems: 3
++
++  clocks:
++    maxItems: 2
++
++  clock-names:
+     maxItems: 2
+ 
++  boot-args:
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    description:
++      Boot arguments the root protection domain passes to the firmware
++      through SMEM, one byte per cell, in groups of six per user PD (bus
++      type, length, user PD ID, reset GPIO and two reserved cells).
++
+   interrupts:
+     items:
+       - description: Watchdog interrupt
+@@ -49,7 +64,9 @@ properties:
+     description: States used by the AP to signal the remote processor
+     items:
+       - description: Shutdown Q6
++        maxItems: 2
+       - description: Stop Q6
++        maxItems: 2
+ 
+   qcom,smem-state-names:
+     description:
+@@ -104,8 +121,11 @@ patternProperties:
+         description: States used by the AP to signal the remote processor
+         items:
+           - description: Shutdown WCSS pd
++            maxItems: 2
+           - description: Stop WCSS pd
++            maxItems: 2
+           - description: Spawn WCSS pd
++            maxItems: 2
+ 
+       qcom,smem-state-names:
+         description:
+@@ -134,6 +154,33 @@ required:
+   - qcom,smem-state-names
+   - memory-region
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qcom,ipq5018-q6-mpd
++    then:
++      properties:
++        clocks:
++          items:
++            - description: sleep clock
++            - description: AHB interconnect clock
++        clock-names:
++          items:
++            - const: sleep
++            - const: interconnect
++      required:
++        - clocks
++        - clock-names
++    else:
++      properties:
++        firmware-name:
++          maxItems: 2
++        clocks: false
++        clock-names: false
++        boot-args: false
++
+ additionalProperties: false
+ 
+ examples:
