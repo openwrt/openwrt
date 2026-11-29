@@ -391,9 +391,10 @@
 	status = "okay";
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
-	perst-gpio = <&tlmm 58 GPIO_ACTIVE_LOW>;
 
 	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
 		modem@0,0 {
 			reg = <0x10000 0x00 0x00 0x00 0x00>;
 		};
