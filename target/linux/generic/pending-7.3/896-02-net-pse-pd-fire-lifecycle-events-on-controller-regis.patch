@@ -1,26 +1,79 @@
 From: Corey Leavitt <corey@leavitt.info>
+Date: Sun,  4 Oct 2026 18:42:14 +0200
+Subject: [PATCH net-next v8 2/7] net: pse-pd: fire lifecycle events on controller register/unregister
 
-Hook the newly-introduced pse_controller_notifier chain so that
-pse_controller_register() fires PSE_REGISTERED after the controller
-has been added to pse_controller_list (i.e. is now resolvable by
-of_pse_control_get()), and pse_controller_unregister() fires
-PSE_UNREGISTERED before the controller is removed from the list
-(while it is still valid to dereference from a subscriber's
-pse_control pointer targeting it).
+Hook the pse_controller_notifier chain so that pse_controller_register()
+fires PSE_REGISTERED after the controller has been added to
+pse_controller_list (i.e. is now resolvable by of_pse_control_get()),
+and pse_controller_unregister() fires PSE_UNREGISTERED once it has been
+taken back off, while pcdev and everything a subscriber's pse_control
+points at are still valid to dereference.
 
-With no subscribers yet, this is observably a no-op. A later change
-wires the phy subsystem in as the first subscriber.
+No subscriber exists yet, so the event itself does nothing. The
+reordering of pse_controller_unregister() around it is not a no-op,
+though: it closes a teardown race that is reachable today, with no
+subscriber involved.
+
+The frees move to the bottom. pse_flush_pw_ds() and pse_release_pis()
+are currently the first two statements, ahead of disable_irq() and
+cancel_work_sync(), so a concurrent of_pse_control_get() and the
+notification worker can reach pcdev->pi[] after pse_release_pis() has
+freed it, and so can pse_isr() for a driver that requests its irq
+before registering. They also have to stay below the event, because the
+release path a subscriber runs reads pcdev->pi[] and pi->pw_d->supply.
+
+The controller is unlinked before the event and before anything is
+freed. of_pse_control_get() walks pse_controller_list and dereferences
+pcdev->pi[] through of_pse_match_pi(). Subscribers are handed pcdev as
+the event data and do not need it on the list, so taking it off first
+costs nothing and closes that race for every caller.
+
+disable_irq() moves up for the same reason: pse_isr() queues
+notifications and reaches pcdev->pi, and nothing after it re-enables
+the interrupt. On tps23881, the only in-tree user of
+devm_pse_irq_helper(), the irq is requested after
+devm_pse_controller_register(), so devres has already run free_irq()
+by the time this runs. The move is what makes the ordering hold for a
+driver that requests its irq earlier.
+
+cancel_work_sync() moves above the frees but stays below the event. A
+subscriber dropping the last pse_control reference reaches
+__pse_control_release(), which calls regulator_disable() if the PI is
+still on. With the static budget strategy that retries any port on the
+same power domain waiting for power, and if the domain is still over
+budget it sheds a lower priority port through pse_disable_pi_pol(),
+which queues a notification and calls schedule_work(). Draining the
+worker before the event would leave work queued behind it, racing the
+kfifo_free() below. Draining after it also keeps the worker's own
+transient reference, taken by pse_control_find_by_id(), from becoming
+the last one after pse_release_pis() has freed the array.
+
+That retry can also call ops->pi_enable() through
+_pse_pi_delivery_power_sw_pw_ctrl(), so a port on the controller being
+torn down can be energised from inside the event. The driver is still
+attached at that point - the event runs before pse_release_pis() and
+before devres unwinds the PI regulators - so the call is legal.
+
+The drain is not yet final on its own. A pse_control holder that does
+not subscribe - every phy today, since fwnode_mdio hands out handles
+that only phy_device_remove() releases - can still reach
+pse_disable_pi_pol() from the ethtool path and queue work after it.
+That is how the tree behaves today and this does not widen it; it is
+closed once phylib releases its handles in the event under a common
+lock.
 
 Signed-off-by: Corey Leavitt <corey@leavitt.info>
+Co-developed-by: Carlo Szelinsky <github@szelinsky.de>
 Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
+Link: https://lore.kernel.org/all/20261004164219.1161294-3-github@szelinsky.de/
+[Julius Bairaktaris: rebased onto the net-next teardown fixes 374589c02b1f..9e83fadf3887: pse_controller_unregister() keeps their order (unregistering flag, disable_irq(), unlink) and fires the event after the unlink and before cancel_work_sync(), the merged order the v8 cover letter gives; the PI array is freed by devres since 83683cb6ae01]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- drivers/net/pse-pd/pse_core.c | 6 ++++++
- 1 file changed, 6 insertions(+)
 
 --- a/drivers/net/pse-pd/pse_core.c
 +++ b/drivers/net/pse-pd/pse_core.c
-@@ -1145,6 +1145,9 @@ int pse_controller_register(struct pse_c
+@@ -1206,6 +1206,9 @@ int pse_controller_register(struct pse_c
  	list_add(&pcdev->list, &pse_controller_list);
  	mutex_unlock(&pse_list_mutex);
  
@@ -28,15 +81,31 @@ Tested-by: Jonas Jelonek <jelonek.jonas@gmail.com>
 +				     PSE_REGISTERED, pcdev);
 +
  	return 0;
- }
- EXPORT_SYMBOL_GPL(pse_controller_register);
-@@ -1155,6 +1158,9 @@ EXPORT_SYMBOL_GPL(pse_controller_registe
-  */
- void pse_controller_unregister(struct pse_controller_dev *pcdev)
- {
+ 
+ free_kfifo:
+@@ -1234,12 +1237,23 @@ void pse_controller_unregister(struct ps
+ 	 */
+ 	if (pcdev->irq)
+ 		disable_irq(pcdev->irq);
+-	/* Unlink before the PI array is freed: of_pse_control_get() walks
+-	 * the list and reads pcdev->pi[].
++	/* Unlink before the event and before the PI array is freed:
++	 * of_pse_control_get() walks the list and reads pcdev->pi[].
++	 * Subscribers are handed pcdev as the event data, so the notifier
++	 * does not need it on the list.
+ 	 */
+ 	mutex_lock(&pse_list_mutex);
+ 	list_del(&pcdev->list);
+ 	mutex_unlock(&pse_list_mutex);
++
 +	blocking_notifier_call_chain(&pse_controller_notifier,
 +				     PSE_UNREGISTERED, pcdev);
 +
++	/* After the event, not before. A subscriber dropping the last
++	 * pse_control reference reaches __pse_control_release() ->
++	 * regulator_disable() -> _pse_pi_disable(), so a cancel_work_sync()
++	 * placed above the walk would not cover what the walk queues.
++	 */
+ 	cancel_work_sync(&pcdev->ntf_work);
  	pse_flush_pw_ds(pcdev);
- 	if (pcdev->irq)
- 		disable_irq(pcdev->irq);
+ 	kfifo_free(&pcdev->ntf_fifo);

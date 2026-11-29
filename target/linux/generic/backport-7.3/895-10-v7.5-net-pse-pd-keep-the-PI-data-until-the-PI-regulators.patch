@@ -1,0 +1,75 @@
+From 83683cb6ae015d20b96cf63b07dd2c7605a2e5d3 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:53 +0100
+Subject: net: pse-pd: keep the PI data until the PI regulators are gone
+
+pse_controller_unregister() frees the PI array, but the PI regulators
+are only unregistered after it, by devres. Until then their ops still
+run, for example on a read of the regulator's sysfs "state" or when a
+consumer enables or disables the PI, and they read the freed array.
+
+Free the PI array from a devm action that is added before the PI
+regulators, so devres frees it after them. This also frees it when
+registration fails, where it was leaked before.
+A consumer that still holds the PI after the unbind is an older
+problem that this patch does not fix, see the cover letter.
+
+This needs "net: pse-pd: do not tie a shared power domain to its
+creator's devres" and "net: pse-pd: stop async event sources before
+freeing PI data in unregister". Without them, the regulator ops still
+reach a freed power domain, or a kfifo and work item that are already
+torn down.
+
+Triggered in QEMU (arm64, KASAN) with a test-only PSE controller:
+reading the PI regulators' sysfs "state" while the controller unbinds
+gives
+
+  BUG: KASAN: slab-use-after-free in pse_pi_is_enabled+0x294/0x2d4
+
+With this patch it is gone.
+
+Fixes: d83e13761d5b ("net: pse-pd: Use regulator framework within PSE framework")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-11-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -149,6 +149,11 @@ static void pse_release_pis(struct pse_c
+ 	kfree(pcdev->pi);
+ }
+ 
++static void devm_pse_release_pis(void *data)
++{
++	pse_release_pis(data);
++}
++
+ /**
+  * of_load_pse_pis - load all the PSE PIs
+  * @pcdev: a pointer to the PSE controller device
+@@ -1122,6 +1127,13 @@ int pse_controller_register(struct pse_c
+ 	if (ret)
+ 		return ret;
+ 
++	/* The PI regulator ops use pcdev->pi until devres unregisters the
++	 * regulators, so free it from devres too, after them.
++	 */
++	ret = devm_add_action_or_reset(pcdev->dev, devm_pse_release_pis, pcdev);
++	if (ret)
++		return ret;
++
+ 	if (pcdev->ops->setup_pi_matrix) {
+ 		ret = pcdev->ops->setup_pi_matrix(pcdev);
+ 		if (ret)
+@@ -1192,7 +1204,6 @@ void pse_controller_unregister(struct ps
+ 	mutex_unlock(&pse_list_mutex);
+ 	cancel_work_sync(&pcdev->ntf_work);
+ 	pse_flush_pw_ds(pcdev);
+-	pse_release_pis(pcdev);
+ 	kfifo_free(&pcdev->ntf_fifo);
+ }
+ EXPORT_SYMBOL_GPL(pse_controller_unregister);
