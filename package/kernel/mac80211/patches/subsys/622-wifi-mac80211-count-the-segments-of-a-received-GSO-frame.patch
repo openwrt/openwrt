@@ -1,0 +1,127 @@
+From c7dda15340a1b9c2536eb63f91ccc2d2850b90c2 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:11:30 +0100
+Subject: [PATCH] wifi: mac80211: count the segments of a received GSO frame
+
+A driver with RX decap offload can merge consecutive TCP segments of a
+station into one GSO frame, as GRO does later in the stack. mac80211
+counts it as one packet and misses the headers of the merged segments,
+so the counters of the station and of the netdev come out too low.
+
+Count the segments and their headers.
+
+Link: https://lore.kernel.org/linux-wireless/20261222192245.297995-2-julius@bairaktaris.de/
+[ OpenWrt: 502 moved the station counters into
+  ieee80211_fast_rx_stats_update(). It gets the segments and the bytes of
+  their headers, and one segment from the A-MSDU caller. ]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/rx.c |   44 +++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 37 insertions(+), 7 deletions(-)
+
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -20,6 +20,7 @@
+ #include <linux/export.h>
+ #include <linux/kcov.h>
+ #include <linux/bitops.h>
++#include <linux/tcp.h>
+ #include <kunit/visibility.h>
+ #include <net/mac80211.h>
+ #include <net/ieee80211_radiotap.h>
+@@ -5130,7 +5131,7 @@ static struct ieee80211_sta_rx_stats *
+ ieee80211_fast_rx_stats_update(struct ieee80211_fast_rx *fast_rx,
+ 			       struct link_sta_info *link_sta,
+ 			       struct ieee80211_rx_status *status,
+-			       int orig_len)
++			       int orig_len, unsigned int segs)
+ {
+ 	struct ieee80211_sta_rx_stats *stats;
+ 
+@@ -5167,8 +5168,8 @@ ieee80211_fast_rx_stats_update(struct ie
+ 	stats->last_rx = jiffies;
+ 	stats->last_rate = sta_stats_encode_rate(status);
+ 
+-	stats->fragments++;
+-	stats->packets++;
++	stats->fragments += segs;
++	stats->packets += segs;
+ 
+ 	u64_stats_update_begin(&stats->syncp);
+ 	u64_stats_add(&stats->bytes, orig_len);
+@@ -5177,6 +5178,28 @@ ieee80211_fast_rx_stats_update(struct ie
+ 	return stats;
+ }
+ 
++/* @extra: bytes of the headers that merging the segments removed */
++static unsigned int ieee80211_rx_8023_segs(struct sk_buff *skb,
++					   unsigned int *extra)
++{
++	unsigned int segs, hdrlen;
++
++	*extra = 0;
++	if (!skb_is_gso(skb) || !skb_is_gso_tcp(skb) ||
++	    !skb_transport_header_was_set(skb))
++		return 1;
++
++	hdrlen = skb_transport_offset(skb) + sizeof(struct tcphdr);
++	if (skb_headlen(skb) < hdrlen)
++		return 1;
++
++	segs = max_t(unsigned int, skb_shinfo(skb)->gso_segs, 1);
++	hdrlen += tcp_hdrlen(skb) - sizeof(struct tcphdr);
++	*extra = (segs - 1) * hdrlen;
++
++	return segs;
++}
++
+ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
+ 			      struct ieee80211_fast_rx *fast_rx,
+ 			      int orig_len)
+@@ -5189,6 +5212,8 @@ static void ieee80211_rx_8023(struct iee
+ 	struct ethhdr *ehdr = (struct ethhdr *)skb->data;
+ 	void *sa = skb->data + ETH_ALEN;
+ 	void *da = skb->data;
++	struct pcpu_sw_netstats *tstats;
++	unsigned int segs, extra;
+ 
+ 	if (rx->link_id >= 0) {
+ 		link_sta = rcu_dereference(sta->link[rx->link_id]);
+@@ -5200,12 +5225,17 @@ static void ieee80211_rx_8023(struct iee
+ 		link_sta = &sta->deflink;
+ 	}
+ 
++	segs = ieee80211_rx_8023_segs(skb, &extra);
+ 	stats = ieee80211_fast_rx_stats_update(fast_rx, link_sta, status,
+-					       orig_len);
++					       orig_len + extra, segs);
+ 
+ 	skb->dev = fast_rx->dev;
+ 
+-	dev_sw_netstats_rx_add(fast_rx->dev, skb->len);
++	tstats = this_cpu_ptr(fast_rx->dev->tstats);
++	u64_stats_update_begin(&tstats->syncp);
++	u64_stats_add(&tstats->rx_packets, segs);
++	u64_stats_add(&tstats->rx_bytes, skb->len + extra);
++	u64_stats_update_end(&tstats->syncp);
+ 
+ 	/* The seqno index has the same property as needed
+ 	 * for the rx_msdu field, i.e. it is IEEE80211_NUM_TIDS
+@@ -5213,7 +5243,7 @@ static void ieee80211_rx_8023(struct iee
+ 	 * frame, so count MSDUs.
+ 	 */
+ 	u64_stats_update_begin(&stats->syncp);
+-	u64_stats_inc(&stats->msdu[rx->seqno_idx]);
++	u64_stats_add(&stats->msdu[rx->seqno_idx], segs);
+ 	u64_stats_update_end(&stats->syncp);
+ 
+ 	if (status->no_flow_learn)
+@@ -5358,7 +5388,7 @@ static bool ieee80211_invoke_fast_rx(str
+ 
+ 	if (status->rx_flags & IEEE80211_RX_AMSDU) {
+ 		ieee80211_fast_rx_stats_update(fast_rx, rx->link_sta, status,
+-					       orig_len);
++					       orig_len, 1);
+ 
+ 		if (__ieee80211_rx_h_amsdu(rx, snap_offs - hdrlen) !=
+ 		    RX_QUEUED)
