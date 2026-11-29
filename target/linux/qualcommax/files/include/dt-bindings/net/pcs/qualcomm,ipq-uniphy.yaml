@@ -19,10 +19,21 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - qualcomm,ipq5018-uniphy
-      - qualcomm,ipq6018-uniphy
-      - qualcomm,ipq8074-uniphy
+    oneOf:
+      - items:
+          - const: qcom,ipq5018-uniphy
+          - const: qualcomm,ipq5018-uniphy
+      - items:
+          - const: qcom,ipq6018-uniphy
+          - const: qualcomm,ipq6018-uniphy
+      - items:
+          - const: qcom,ipq8074-uniphy
+          - const: qualcomm,ipq8074-uniphy
+      - enum:
+          - qualcomm,ipq5018-uniphy
+          - qualcomm,ipq6018-uniphy
+          - qualcomm,ipq8074-uniphy
+        deprecated: true
 
   reg:
     maxItems: 1
@@ -120,7 +131,7 @@ examples:
     #include <dt-bindings/net/qca-uniphy.h>
 
     ethernet-pcs@7a10000 {
-        compatible = "qualcomm,ipq8074-uniphy";
+        compatible = "qcom,ipq8074-uniphy", "qualcomm,ipq8074-uniphy";
         reg = <0x7a10000 0x10000>;
 
         clocks = <&gcc GCC_UNIPHY1_AHB_CLK>,
@@ -145,7 +156,7 @@ examples:
     #include <dt-bindings/net/qca-uniphy.h>
 
     ethernet-pcs@7a00000 {
-        compatible = "qualcomm,ipq6018-uniphy";
+        compatible = "qcom,ipq6018-uniphy", "qualcomm,ipq6018-uniphy";
         reg = <0x7a00000 0x10000>;
         qcom,psgmii;
 
@@ -183,7 +194,7 @@ examples:
     #include <dt-bindings/net/qca-uniphy.h>
 
     ethernet-pcs@98000 {
-        compatible = "qualcomm,ipq5018-uniphy";
+        compatible = "qcom,ipq5018-uniphy", "qualcomm,ipq5018-uniphy";
         reg = <0x00098000 0x800>;
         #clock-cells = <1>;
         clocks = <&gcc GCC_UNIPHY_AHB_CLK>,

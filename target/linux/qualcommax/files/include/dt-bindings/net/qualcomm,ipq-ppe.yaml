@@ -23,9 +23,17 @@ $ref: dsa.yaml#
 
 properties:
   compatible:
-    enum:
-      - qualcomm,ipq6018-ppe
-      - qualcomm,ipq8074-ppe
+    oneOf:
+      - items:
+          - const: qcom,ipq6018-ppe
+          - const: qualcomm,ipq6018-ppe
+      - items:
+          - const: qcom,ipq8074-ppe
+          - const: qualcomm,ipq8074-ppe
+      - enum:
+          - qualcomm,ipq6018-ppe
+          - qualcomm,ipq8074-ppe
+        deprecated: true
 
   reg:
     maxItems: 1
@@ -207,7 +215,7 @@ examples:
     };
 
     ppe@3a000000 {
-        compatible = "qualcomm,ipq8074-ppe";
+        compatible = "qcom,ipq8074-ppe", "qualcomm,ipq8074-ppe";
         reg = <0x3a000000 0xa00000>;
 
         clocks = <&gcc GCC_CMN_12GPLL_AHB_CLK>,
