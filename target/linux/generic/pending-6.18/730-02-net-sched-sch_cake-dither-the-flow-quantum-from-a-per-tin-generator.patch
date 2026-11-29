@@ -1,0 +1,65 @@
+From fba54a71f2b106ca0abb7a937f295549cf1a8975 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 25 Oct 2026 15:33:22 +0100
+Subject: [PATCH] net/sched: sch_cake: dither the flow quantum
+ from a per-tin generator
+
+CAKE adds a random 16-bit value to every flow quantum it hands out, so
+that the scaled quantum does not accumulate a rounding error. That is a
+get_random_u16() each time a flow's deficit is refilled or a sparse flow
+is activated, about once per full-sized packet of a bulk flow, while the
+dithering needs no more than a uniform value.
+
+Draw the value from a prandom state in the tin instead, seeded from
+get_random_u64() when the qdisc is created. The tin is only touched
+under the qdisc lock, so the state needs no locking of its own.
+
+On a Xiaomi AX3600 (IPQ8074, OpenWrt's 6.18 kernel) shaping at 330/168
+Mbit/s with 8 TCP streams, this took 6.4 % fewer cycles per packet on
+the download and 4.3 % on the upload (3 runs each; the noise between
+identical arms was about 3 %).
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -60,6 +60,7 @@
+ #include <linux/init.h>
+ #include <linux/skbuff.h>
+ #include <linux/jhash.h>
++#include <linux/prandom.h>
+ #include <linux/slab.h>
+ #include <linux/vmalloc.h>
+ #include <linux/reciprocal_div.h>
+@@ -156,6 +157,7 @@ struct cake_tin_data {
+ 	u16	overflow_idx[CAKE_QUEUES];
+ 	struct cake_host hosts[CAKE_QUEUES]; /* for triple isolation */
+ 	u16	flow_quantum;
++	struct rnd_state dither;
+ 
+ 	struct cobalt_params cparams;
+ 	u32	drop_overlimit;
+@@ -695,11 +697,12 @@ static u16 cake_get_flow_quantum(struct
+ 		host_load = max(host_load,
+ 				q->hosts[flow->dsthost].dsthost_bulk_flow_count);
+ 
+-	/* The get_random_u16() is a way to apply dithering to avoid
+-	 * accumulating roundoff errors
++	/* The random addend is a way to apply dithering to avoid
++	 * accumulating roundoff errors. It only has to be uniform, so it
++	 * comes from the tin's own generator rather than the system's.
+ 	 */
+ 	return (q->flow_quantum * quantum_div[host_load] +
+-		get_random_u16()) >> 16;
++		(u16)prandom_u32_state(&q->dither)) >> 16;
+ }
+ 
+ static u32 cake_hash(struct cake_tin_data *q, const struct sk_buff *skb,
+@@ -2910,6 +2913,7 @@ static int cake_init(struct Qdisc *sch,
+ 		INIT_LIST_HEAD(&b->new_flows);
+ 		INIT_LIST_HEAD(&b->old_flows);
+ 		INIT_LIST_HEAD(&b->decaying_flows);
++		prandom_seed_state(&b->dither, get_random_u64());
+ 		b->sparse_flow_count = 0;
+ 		b->bulk_flow_count = 0;
+ 		b->decaying_flow_count = 0;
