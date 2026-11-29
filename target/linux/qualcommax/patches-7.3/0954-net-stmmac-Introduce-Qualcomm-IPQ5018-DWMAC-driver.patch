@@ -25,3 +25,114 @@
  obj-$(CONFIG_DWMAC_IPQ806X)	+= dwmac-ipq806x.o
  obj-$(CONFIG_DWMAC_LPC18XX)	+= dwmac-lpc18xx.o
  obj-$(CONFIG_DWMAC_MEDIATEK)	+= dwmac-mediatek.o
+--- /dev/null
++++ b/Documentation/devicetree/bindings/net/qcom,ipq5018-gmac.yaml
+@@ -0,0 +1,108 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/net/qcom,ipq5018-gmac.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm IPQ5018 DWMAC Ethernet controller
++
++maintainers:
++  - George Moussalem <george.moussalem@outlook.com>
++
++description:
++  The IPQ5018 has two Synopsys DWMAC 3.7 Ethernet controllers. GMAC0 is
++  wired to the internal GE PHY over SGMII; GMAC1 reaches an external PHY or
++  switch through the UNIPHY PCS in SGMII, 1000BASE-X or 2500BASE-X mode.
++
++select:
++  properties:
++    compatible:
++      contains:
++        const: qcom,ipq5018-gmac
++  required:
++    - compatible
++
++allOf:
++  - $ref: snps,dwmac.yaml#
++
++properties:
++  compatible:
++    items:
++      - const: qcom,ipq5018-gmac
++      - const: snps,dwmac
++
++  reg:
++    maxItems: 1
++
++  reg-names:
++    const: stmmaceth
++
++  clocks:
++    items:
++      - description: GMAC system clock
++      - description: GMAC configuration clock
++      - description: PTP reference clock
++      - description: SNOC AHB clock
++      - description: SNOC AXI clock
++      - description: GMAC RX clock
++      - description: GMAC TX clock
++
++  clock-names:
++    items:
++      - const: stmmaceth
++      - const: pclk
++      - const: ptp_ref
++      - const: ahb
++      - const: axi
++      - const: rx
++      - const: tx
++
++  interrupts:
++    maxItems: 1
++
++  interrupt-names:
++    const: macirq
++
++  resets:
++    maxItems: 1
++
++  reset-names:
++    const: stmmaceth
++
++required:
++  - compatible
++  - reg
++  - clocks
++  - clock-names
++  - interrupts
++  - interrupt-names
++  - resets
++  - reset-names
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/qcom,gcc-ipq5018.h>
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/reset/qcom,gcc-ipq5018.h>
++
++    ethernet@39d00000 {
++        compatible = "qcom,ipq5018-gmac", "snps,dwmac";
++        reg = <0x39d00000 0x10000>;
++        reg-names = "stmmaceth";
++        clocks = <&gcc GCC_GMAC1_SYS_CLK>,
++                 <&gcc GCC_GMAC1_CFG_CLK>,
++                 <&gcc GCC_GMAC1_PTP_CLK>,
++                 <&gcc GCC_SNOC_GMAC1_AHB_CLK>,
++                 <&gcc GCC_SNOC_GMAC1_AXI_CLK>,
++                 <&gcc GCC_GMAC1_RX_CLK>,
++                 <&gcc GCC_GMAC1_TX_CLK>;
++        clock-names = "stmmaceth", "pclk", "ptp_ref", "ahb", "axi", "rx", "tx";
++        resets = <&gcc GCC_GMAC1_BCR>;
++        reset-names = "stmmaceth";
++        interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>;
++        interrupt-names = "macirq";
++        pcs-handle = <&uniphy0>;
++        phy-mode = "sgmii";
++    };
