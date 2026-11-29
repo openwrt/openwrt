@@ -103,9 +103,9 @@
 };
 
 &tlmm {
-	pwm_pins: pwm_pinmux {
+	pwm_pins: pwm-state {
 		/*LED_B*/
-		mux_0 {
+		mux-0-pins {
 			pins = "gpio29";
 			function = "pwm03";
 			drive-strength = <8>;
@@ -113,7 +113,7 @@
 		};
 
 		/*LED_USB*/
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio30";
 			function = "pwm13";
 			drive-strength = <8>;
@@ -121,7 +121,7 @@
 		};
 
 		/*LED_R*/
-		mux_2 {
+		mux-2-pins {
 			pins = "gpio31";
 			function = "pwm23";
 			drive-strength = <8>;
@@ -129,7 +129,7 @@
 		};
 
 		/*LED_G*/
-		mux_3 {
+		mux-3-pins {
 			pins = "gpio32";
 			function = "pwm33";
 			drive-strength = <8>;
@@ -137,21 +137,21 @@
 		};
 	};
 
-	extcon_usb_pins: extcon_usb_pins {
+	extcon_usb_pins: extcon-usb-state {
 		pins = "gpio26";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
 	};
 
-	button_pins: button_pins {
-		wps_button {
+	button_pins: button-state {
+		wps-button-pins {
 			pins = "gpio37";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
-		reset_button {
+		reset-button-pins {
 			pins = "gpio56";
 			function = "gpio";
 			drive-strength = <8>;
@@ -159,14 +159,14 @@
 		};
 	};
 
-	mdio_pins: mdio_pinmux {
-		mux_0 {
+	mdio_pins: mdio-state {
+		mux-0-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -174,27 +174,27 @@
 		};
 	};
 
-	hsuart_pins: hsuart_pins {
+	hsuart_pins: hsuart-state {
 		pins = "gpio71", "gpio72", "gpio69", "gpio70";
 		function = "blsp1_uart";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	btcoex_pins: btcoex_pins {
-		mux_0 {
+	btcoex_pins: btcoex-state {
+		mux-0-pins {
 			pins = "gpio51";
 			function = "pta1_1";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio53";
 			function = "pta1_0";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
-		mux_2 {
+		mux-2-pins {
 			pins = "gpio52";
 			function = "pta1_2";
 			drive-strength = <6>;

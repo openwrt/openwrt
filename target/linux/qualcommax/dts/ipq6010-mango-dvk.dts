@@ -55,15 +55,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -71,15 +71,15 @@
 		};
 	};
 
-	spi_0_pins: spi-0-pins {
+	spi_0_pins: spi-0-state {
 		pins = "gpio38", "gpio39", "gpio40", "gpio41";
 		function = "blsp0_spi";
 		drive-strength = <8>;
 		bias-pull-down;
 	};
 
-	led_pins: led_pins {
-		leds {
+	led_pins: led-state {
+		leds-pins {
 			pins = "gpio66", "gpio67";
 			function = "gpio";
 			drive-strength = <8>;
@@ -87,8 +87,8 @@
 		};
 	};
 
-	sd_pins: sd_pins {
-		sd_cd {
+	sd_pins: sd-state {
+		sd-cd-pins {
 			 pins = "gpio62";
 			 function = "gpio";
 			 drive-strength = <8>;

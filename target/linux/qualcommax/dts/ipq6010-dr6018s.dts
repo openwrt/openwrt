@@ -101,15 +101,15 @@
 	/* TZ has exclusive control over GPIO20. */
 	gpio-reserved-ranges = <20 1>;
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -130,7 +130,7 @@
 		bias-pull-down;
 	};
 
-	led_pins: led-pins {
+	led_pins: led-state {
 		pins = "gpio35", "gpio37", "gpio61", "gpio73";
 		function = "gpio";
 		drive-strength = <8>;
