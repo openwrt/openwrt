@@ -435,7 +435,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	if (!ab->workqueue)
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -691,6 +691,16 @@ struct ath11k {
+@@ -692,6 +692,16 @@ struct ath11k {
  	u8 mac_addr[ETH_ALEN];
  	struct ath11k_he ar_he;
  	enum ath11k_state state;
@@ -452,7 +452,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	bool supports_6ghz;
  	struct {
  		struct completion started;
-@@ -1043,7 +1053,18 @@ struct ath11k_base {
+@@ -1044,7 +1054,18 @@ struct ath11k_base {
  	struct ath11k_soc_dp_stats soc_stats;
  
  	unsigned long dev_flags;
@@ -472,7 +472,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	struct workqueue_struct *workqueue;
  	struct work_struct restart_work;
  	struct work_struct update_11d_work;
-@@ -1315,6 +1336,11 @@ void ath11k_core_free_bdf(struct ath11k_
+@@ -1316,6 +1337,11 @@ void ath11k_core_free_bdf(struct ath11k_
  int ath11k_core_check_dt(struct ath11k_base *ath11k);
  int ath11k_core_check_smbios(struct ath11k_base *ab);
  void ath11k_core_halt(struct ath11k *ar);

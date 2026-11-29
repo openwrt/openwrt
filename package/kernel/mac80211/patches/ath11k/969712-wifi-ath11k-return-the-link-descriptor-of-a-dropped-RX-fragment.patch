@@ -24,7 +24,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -3873,6 +3873,9 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -3878,6 +3878,9 @@ ath11k_dp_process_rx_err_buf(struct ath1
  		ath11k_warn(ar->ab, "rx err buf with invalid buf_id %d\n",
  			    buf_id);
  		spin_unlock_bh(&rx_ring->idr_lock);
@@ -34,7 +34,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return -EINVAL;
  	}
  
-@@ -3890,15 +3893,11 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -3895,15 +3898,11 @@ ath11k_dp_process_rx_err_buf(struct ath1
  	}
  
  	rcu_read_lock();
@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	rx_desc = (struct hal_rx_desc *)msdu->data;
  	msdu_len = ath11k_dp_rx_h_msdu_start_msdu_len(ar->ab, rx_desc);
-@@ -3909,17 +3908,18 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -3914,17 +3913,18 @@ ath11k_dp_process_rx_err_buf(struct ath1
  				sizeof(struct ieee80211_hdr));
  		ath11k_dbg_dump(ar->ab, ATH11K_DBG_DATA, NULL, "", rx_desc,
  				sizeof(struct hal_rx_desc));
@@ -80,7 +80,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  exit:
  	rcu_read_unlock();
  	return 0;
-@@ -3990,7 +3990,7 @@ int ath11k_dp_process_rx_err(struct ath1
+@@ -3995,7 +3995,7 @@ int ath11k_dp_process_rx_err(struct ath1
  		/* Process only rx fragments with one msdu per link desc below, and drop
  		 * msdu's indicated due to error reasons.
  		 */

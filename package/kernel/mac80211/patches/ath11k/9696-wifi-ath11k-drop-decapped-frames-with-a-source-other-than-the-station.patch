@@ -53,7 +53,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u8 err_code;
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2208,6 +2208,10 @@ static void ath11k_dp_rx_h_undecap_eth(s
+@@ -2213,6 +2213,10 @@ static void ath11k_dp_rx_h_undecap_eth(s
  	hdr = (struct ieee80211_hdr *)msdu->data;
  	ether_addr_copy(ieee80211_get_DA(hdr), da);
  	ether_addr_copy(ieee80211_get_SA(hdr), sa);
@@ -64,7 +64,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
-@@ -2246,7 +2250,8 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2251,7 +2255,8 @@ static void ath11k_dp_rx_h_undecap(struc
  		/* PN for mcast packets will be validated in mac80211;
  		 * remove eth header and add 802.11 header.
  		 */
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
  						   enctype, status);
  		break;
-@@ -2278,24 +2283,73 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
+@@ -2283,24 +2288,73 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
  	return peer;
  }
  
@@ -152,7 +152,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (rxcb->is_mcbc) {
  		rxcb->peer_id = ath11k_dp_rx_h_mpdu_start_peer_id(ar->ab, rx_desc);
-@@ -2309,11 +2363,24 @@ static void ath11k_dp_rx_h_mpdu(struct a
+@@ -2314,11 +2368,24 @@ static void ath11k_dp_rx_h_mpdu(struct a
  			enctype = peer->sec_type_grp;
  		else
  			enctype = peer->sec_type;
@@ -177,7 +177,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
  	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
  	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
-@@ -2347,13 +2414,14 @@ static void ath11k_dp_rx_h_mpdu(struct a
+@@ -2352,13 +2419,14 @@ static void ath11k_dp_rx_h_mpdu(struct a
  			       enctype, rx_status, is_decrypted);
  
  	if (!is_decrypted || fill_crypto_hdr)
@@ -195,7 +195,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
-@@ -2490,6 +2558,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2495,6 +2563,7 @@ static void ath11k_dp_rx_deliver_msdu(st
  	u8 decap = DP_RX_DECAP_TYPE_RAW;
  	bool is_mcbc = rxcb->is_mcbc;
  	bool is_eapol = rxcb->is_eapol;
@@ -203,7 +203,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (status->encoding == RX_ENC_HE &&
  	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
-@@ -2546,21 +2615,24 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2551,21 +2620,24 @@ static void ath11k_dp_rx_deliver_msdu(st
  	 * eapol packets are sent in slow path.
  	 */
  	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && !is_eapol &&
@@ -232,7 +232,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (decap_type != DP_RX_DECAP_TYPE_NATIVE_WIFI)
  		return true;
  
-@@ -2645,13 +2717,15 @@ static int ath11k_dp_rx_process_msdu(str
+@@ -2650,13 +2722,15 @@ static int ath11k_dp_rx_process_msdu(str
  		}
  	}
  
@@ -250,7 +250,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
  
-@@ -3343,8 +3417,7 @@ mic_fail:
+@@ -3348,8 +3422,7 @@ mic_fail:
  		    RX_FLAG_IV_STRIPPED | RX_FLAG_DECRYPTED;
  	skb_pull(msdu, hal_rx_desc_sz);
  
@@ -260,7 +260,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		dev_kfree_skb_any(msdu);
  		return -EINVAL;
  	}
-@@ -4042,12 +4115,13 @@ static int ath11k_dp_rx_h_null_q_desc(st
+@@ -4047,12 +4120,13 @@ static int ath11k_dp_rx_h_null_q_desc(st
  		skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
  	}
  
@@ -276,7 +276,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	rxcb->tid = ath11k_dp_rx_h_mpdu_start_tid(ar->ab, desc);
  
-@@ -4119,7 +4193,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -4124,7 +4198,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  	skb_put(msdu, hal_rx_desc_sz + l3pad_bytes + msdu_len);
  	skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
  
@@ -307,7 +307,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  }
  
-@@ -10110,6 +10110,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10113,6 +10113,7 @@ static int ath11k_mac_op_sta_state(struc
  	enum ieee80211_ap_reg_power power_type;
  	struct cur_regulatory_info *reg_info;
  	struct ath11k_peer *peer;
@@ -315,7 +315,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret = 0;
  
  	/* cancel must be done outside the mutex to avoid deadlock */
-@@ -10123,7 +10124,10 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10126,7 +10127,10 @@ static int ath11k_mac_op_sta_state(struc
  
  	if (old_state == IEEE80211_STA_NOTEXIST &&
  	    new_state == IEEE80211_STA_NONE) {
