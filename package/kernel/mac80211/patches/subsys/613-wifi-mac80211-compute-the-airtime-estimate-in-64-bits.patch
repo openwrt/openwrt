@@ -1,0 +1,51 @@
+From 6bfa7192ddaaa2b57edd56f64a423712124d9283 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 13:21:59 +0100
+Subject: [PATCH wireless-next v3 1/8] wifi: mac80211: compute the airtime
+ estimate in 64 bits
+
+ieee80211_calc_rx_airtime() and ieee80211_rate_expected_tx_airtime()
+multiply the duration of an AVG_PKT_SIZE frame, in 1/1024 us, by the
+frame length in a u32. The product is the airtime in us times 2^20, so
+it wraps once the airtime reaches 4096 us. At HT MCS0 a 4096 byte
+A-MPDU comes out as 945 us instead of 5041 us.
+
+mt76x0, mt76x2 and mt7603 compute RX airtime in software and pass the
+length of a whole A-MPDU to ieee80211_calc_rx_airtime(), so a station
+that sends at a low rate is charged a fraction of its airtime.
+
+Do the multiplication in 64 bits. Where it did not wrap, the result is
+the same.
+
+Found by the hosted Sashiko review of v1.
+
+Fixes: db3e1c40cf2f ("mac80211: Import airtime calculation code from mt76")
+Fixes: f01cfbaf9b29 ("mac80211: improve AQL aggregation estimation for low data rates")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/airtime.c |    7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+--- a/net/mac80211/airtime.c
++++ b/net/mac80211/airtime.c
+@@ -614,9 +614,7 @@ u32 ieee80211_calc_rx_airtime(struct iee
+ 	if (!duration)
+ 		return 0;
+ 
+-	duration *= len;
+-	duration /= AVG_PKT_SIZE;
+-	duration /= 1024;
++	duration = div_u64(mul_u32_u32(duration, len), AVG_PKT_SIZE * 1024);
+ 
+ 	return duration + overhead;
+ }
+@@ -811,8 +809,7 @@ u32 ieee80211_rate_expected_tx_airtime(s
+ 	else
+ 		agg_shift = 6;
+ 
+-	duration *= len;
+-	duration /= AVG_PKT_SIZE;
++	duration = div_u64(mul_u32_u32(duration, len), AVG_PKT_SIZE);
+ 	duration += (overhead * 1024 >> agg_shift);
+ 
+ 	return duration;
