@@ -313,12 +313,21 @@
 	};
 
 	leds_pins: leds-state {
-		pins = "gpio26", "gpio35", "gpio32", "gpio25", "gpio34",
-		       "gpio24", "gpio31", "gpio33", "gpio30", "gpio10",
-		       "gpio11", "gpio12", "gpio40";
-		function = "gpio";
-		drive-strength = <8>;
-		bias-pull-down;
+		leds-a-pins {
+			pins = "gpio26", "gpio35", "gpio32", "gpio25",
+			       "gpio34", "gpio24", "gpio31";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		leds-b-pins {
+			pins = "gpio33", "gpio30", "gpio10", "gpio11",
+			       "gpio12", "gpio40";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
 	};
 
 	button_pins: button-state {
