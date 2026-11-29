@@ -1,0 +1,316 @@
+From 8dbc8fe1bb819749691cda6d290cea4c03c8962e Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 24 Aug 2026 15:38:05 +0200
+Subject: [PATCH ath-next v7 09/10] wifi: ath11k: stop a scheduling round when
+ the hardware is full
+
+A round dequeues a frame from mac80211 before ath11k_dp_tx() can refuse
+it, and ath11k_mac_tx() then frees it. ath11k_dp_tx() returns -ENOSPC
+when the ring's MSDU idr, DP_TX_IDR_SIZE - 1 ids, is full and -ENOMEM
+when no TCL descriptor is free or a DMA mapping fails. Without airtime
+queue limits, as with aql_enable off, nothing keeps the frames in flight
+below that.
+
+Count the ids in use per ring and end the round before a dequeue when
+the idr or the TCL ring has no room, so a frame leaves the queue only
+when it can be sent. A frame refused anyway, because one sent outside a
+round took the last slot, still ends the round and leaves the frames
+behind it queued; other errors concern only the frame. A category whose
+round ended this way may have nothing of its own in flight, so mark it
+and start its round from the next tx completion on the device.
+
+Such a completion is due only while a frame is pending, so the round
+ends only then. It marks the category before it reads the pending
+counts, and tx completion reads the marks after the fully ordered
+decrement of its frame's count, so either the round sees no frame
+pending and goes on, or a completion sees the mark. With no frame
+pending, a refused frame is dropped and the round goes on, as before.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.h  |  2 ++
+ drivers/net/wireless/ath/ath11k/dp.c    |  1 +
+ drivers/net/wireless/ath/ath11k/dp.h    |  6 +++-
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 55 ++++++++++++++++++++++++++++-----
+ drivers/net/wireless/ath/ath11k/dp_tx.h |  1 +
+ drivers/net/wireless/ath/ath11k/mac.c   | 54 +++++++++++++++++++++++++++-----
+ 6 files changed, 103 insertions(+), 16 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -731,6 +731,8 @@ struct ath11k {
+ 	 * other contexts that drive it
+ 	 */
+ 	spinlock_t txq_lock[IEEE80211_NUM_ACS];
++	/* access categories whose round ended for lack of room */
++	unsigned long txq_starved;
+ 
+ 	struct list_head arvifs;
+ 	/* should never be NULL; needed for regular htt rx */
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -1088,6 +1088,7 @@ int ath11k_dp_alloc(struct ath11k_base *
+ 
+ 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
+ 		idr_init(&dp->tx_ring[i].txbuf_idr);
++		atomic_set(&dp->tx_ring[i].num_txbuf, 0);
+ 		spin_lock_init(&dp->tx_ring[i].tx_idr_lock);
+ 		spin_lock_init(&dp->tx_ring[i].wake_tx_lock);
+ 		dp->tx_ring[i].tcl_data_ring_id = i;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -85,8 +85,12 @@ struct dp_tx_ring {
+ 	struct dp_srng tcl_data_ring;
+ 	struct dp_srng tcl_comp_ring;
+ 	struct idr txbuf_idr;
+-	/* Protects txbuf_idr and num_pending */
++	/* Protects txbuf_idr; num_txbuf changes with it and is read without */
+ 	spinlock_t tx_idr_lock;
++	/* MSDU ids in use, one per frame between ath11k_dp_tx() and its
++	 * completion
++	 */
++	atomic_t num_txbuf;
+ 	/* Serializes wake_tx_queue operations for this ring */
+ 	spinlock_t wake_tx_lock;
+ 	struct hal_wbm_release_ring *tx_status;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -79,6 +79,35 @@ enum hal_encrypt_type ath11k_dp_tx_get_e
+ 	}
+ }
+ 
++/* The caller holds tx_ring->tx_idr_lock. */
++static struct sk_buff *ath11k_dp_tx_idr_remove(struct dp_tx_ring *tx_ring,
++					       int msdu_id)
++{
++	struct sk_buff *msdu;
++
++	msdu = idr_remove(&tx_ring->txbuf_idr, msdu_id);
++	if (msdu)
++		atomic_dec(&tx_ring->num_txbuf);
++
++	return msdu;
++}
++
++/**
++ * ath11k_dp_tx_idr_has_room() - tell whether ath11k_dp_tx() can take a frame
++ * @tx_ring: the ring the frame would go to first
++ *
++ * ath11k_dp_tx() allocates the frame's MSDU id from the ring's idr, which
++ * holds DP_TX_IDR_SIZE - 1 ids and frees one when the frame completes. A
++ * caller that takes a frame from mac80211 only to have it refused for a full
++ * idr loses the frame, so it checks first.
++ *
++ * Return: true if the idr has an id free.
++ */
++bool ath11k_dp_tx_idr_has_room(struct dp_tx_ring *tx_ring)
++{
++	return atomic_read(&tx_ring->num_txbuf) < DP_TX_IDR_SIZE - 1;
++}
++
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+ 		 struct ath11k_sta *arsta, struct sk_buff *skb)
+ {
+@@ -123,6 +152,8 @@ tcl_ring_sel:
+ 	spin_lock_bh(&tx_ring->tx_idr_lock);
+ 	ret = idr_alloc(&tx_ring->txbuf_idr, skb, 0,
+ 			DP_TX_IDR_SIZE - 1, GFP_ATOMIC);
++	if (likely(ret >= 0))
++		atomic_inc(&tx_ring->num_txbuf);
+ 	spin_unlock_bh(&tx_ring->tx_idr_lock);
+ 
+ 	if (unlikely(ret < 0)) {
+@@ -274,8 +305,8 @@ fail_unmap_dma:
+ 
+ fail_remove_idr:
+ 	spin_lock_bh(&tx_ring->tx_idr_lock);
+-	idr_remove(&tx_ring->txbuf_idr,
+-		   FIELD_GET(DP_TX_DESC_ID_MSDU_ID, ti.desc_id));
++	ath11k_dp_tx_idr_remove(tx_ring,
++				FIELD_GET(DP_TX_DESC_ID_MSDU_ID, ti.desc_id));
+ 	spin_unlock_bh(&tx_ring->tx_idr_lock);
+ 
+ 	if (tcl_ring_retry)
+@@ -354,7 +385,7 @@ static void ath11k_dp_tx_free_txbuf(stru
+ 	struct ath11k_skb_cb *skb_cb;
+ 
+ 	spin_lock(&tx_ring->tx_idr_lock);
+-	msdu = idr_remove(&tx_ring->txbuf_idr, msdu_id);
++	msdu = ath11k_dp_tx_idr_remove(tx_ring, msdu_id);
+ 	spin_unlock(&tx_ring->tx_idr_lock);
+ 
+ 	if (unlikely(!msdu)) {
+@@ -400,7 +431,7 @@ void ath11k_dp_tx_free_pending(struct at
+ 
+ 		spin_lock_bh(&tx_ring->tx_idr_lock);
+ 		idr_for_each_entry(&tx_ring->txbuf_idr, msdu, msdu_id) {
+-			idr_remove(&tx_ring->txbuf_idr, msdu_id);
++			ath11k_dp_tx_idr_remove(tx_ring, msdu_id);
+ 			__skb_queue_tail(&pending, msdu);
+ 		}
+ 		spin_unlock_bh(&tx_ring->tx_idr_lock);
+@@ -433,7 +464,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+ 	u8 flags;
+ 
+ 	spin_lock(&tx_ring->tx_idr_lock);
+-	msdu = idr_remove(&tx_ring->txbuf_idr, ts->msdu_id);
++	msdu = ath11k_dp_tx_idr_remove(tx_ring, ts->msdu_id);
+ 	spin_unlock(&tx_ring->tx_idr_lock);
+ 
+ 	if (unlikely(!msdu)) {
+@@ -882,7 +913,7 @@ void ath11k_dp_tx_completion_handler(str
+ 		}
+ 
+ 		spin_lock(&tx_ring->tx_idr_lock);
+-		msdu = idr_remove(&tx_ring->txbuf_idr, msdu_id);
++		msdu = ath11k_dp_tx_idr_remove(tx_ring, msdu_id);
+ 		if (unlikely(!msdu)) {
+ 			ath11k_warn(ab, "tx completion for unknown msdu_id %d\n",
+ 				    msdu_id);
+@@ -905,8 +936,18 @@ void ath11k_dp_tx_completion_handler(str
+ 	/* A completion returns the airtime the frame was charged, which is
+ 	 * what an airtime-limited station in that access category is waiting
+ 	 * on. The arrivals that would otherwise start a round are themselves
+-	 * queued behind that limit.
++	 * queued behind that limit. It also frees the ring space and MSDU ids
++	 * that a round ended early on any radio is waiting on. The fully
++	 * ordered decrement of num_tx_pending orders the read of the mark
++	 * after the frame is counted done.
+ 	 */
++	for (i = 0; i < ab->num_radios; i++) {
++		ar = ab->pdevs[i].ar;
++		if (unlikely(READ_ONCE(ar->txq_starved)))
++			push |= xchg(&ar->txq_starved, 0) <<
++				(i * IEEE80211_NUM_ACS);
++	}
++
+ 	for_each_set_bit(i, &push, ab->num_radios * IEEE80211_NUM_ACS)
+ 		ath11k_mac_tx_push_pending(ab->pdevs[i / IEEE80211_NUM_ACS].ar,
+ 					   i % IEEE80211_NUM_ACS);
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -21,6 +21,7 @@ void ath11k_dp_tx_update_txcompl(struct
+ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab);
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+ 		 struct ath11k_sta *arsta, struct sk_buff *skb);
++bool ath11k_dp_tx_idr_has_room(struct dp_tx_ring *tx_ring);
+ void ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id);
+ void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
+ void ath11k_dp_tx_drop(struct ath11k *ar, struct ieee80211_sta *sta,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6586,9 +6586,9 @@ static int ath11k_mac_mgmt_tx(struct ath
+ 	return 0;
+ }
+ 
+-static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+-			     struct ieee80211_tx_control *control,
+-			     struct sk_buff *skb)
++static int ath11k_mac_tx(struct ieee80211_hw *hw,
++			 struct ieee80211_tx_control *control,
++			 struct sk_buff *skb)
+ {
+ 	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
+ 	struct ath11k *ar = hw->priv;
+@@ -6620,7 +6620,7 @@ static void ath11k_mac_op_tx(struct ieee
+ 				    ret);
+ 			ieee80211_free_txskb(ar->hw, skb);
+ 		}
+-		return;
++		return ret;
+ 	}
+ 
+ 	if (control->sta) {
+@@ -6634,6 +6634,15 @@ static void ath11k_mac_op_tx(struct ieee
+ 		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
+ 		ath11k_dp_tx_drop(ar, control->sta, skb);
+ 	}
++
++	return ret;
++}
++
++static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
++			     struct ieee80211_tx_control *control,
++			     struct sk_buff *skb)
++{
++	ath11k_mac_tx(hw, control, skb);
+ }
+ 
+ void ath11k_mac_drain_tx(struct ath11k *ar)
+@@ -10171,6 +10180,26 @@ static int ath11k_mac_op_sta_state(struc
+ 	return ret;
+ }
+ 
++/* A round that stops for lack of room is restarted by the next tx completion
++ * on the device, which reads the mark after counting its frame done. Mark
++ * first, then check that a frame is still pending, or no completion is due.
++ */
++static bool ath11k_mac_mark_txq_starved(struct ath11k *ar, u8 ac)
++{
++	struct ath11k_base *ab = ar->ab;
++	int i;
++
++	set_bit(ac, &ar->txq_starved);
++	/* pairs with the decrement of num_tx_pending in tx completion */
++	smp_mb__after_atomic();
++
++	for (i = 0; i < ab->num_radios; i++)
++		if (atomic_read(&ab->pdevs[i].ar->dp.num_tx_pending))
++			return true;
++
++	return false;
++}
++
+ static int ath11k_mac_tx_push_txq(struct ath11k *ar, struct ieee80211_txq *txq)
+ {
+ 	struct ieee80211_tx_control control = {
+@@ -10182,6 +10211,7 @@ static int ath11k_mac_tx_push_txq(struct
+ 	struct sk_buff *skb;
+ 	u32 ring_selector;
+ 	int num_free;
++	int ret;
+ 	u8 ring_id;
+ 
+ 	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
+@@ -10191,7 +10221,9 @@ static int ath11k_mac_tx_push_txq(struct
+ 
+ 	/* ieee80211_tx_dequeue() applies the airtime queue limit, so a
+ 	 * selection ends where that limit binds or the queue empties. A full
+-	 * TCL ring ends the whole round.
++	 * TCL ring or MSDU idr ends the whole round before a frame is taken
++	 * from the queue, and so does a frame the hardware refuses anyway,
++	 * as long as a frame in flight will restart it.
+ 	 */
+ 	while (1) {
+ 		if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH,
+@@ -10204,9 +10236,11 @@ static int ath11k_mac_tx_push_txq(struct
+ 		num_free = ath11k_hal_srng_src_num_free(ar->ab, tcl_ring, true);
+ 		spin_unlock_bh(&tcl_ring->lock);
+ 
+-		if (num_free == 0) {
++		if (num_free == 0 || !ath11k_dp_tx_idr_has_room(tx_ring)) {
+ 			spin_unlock_bh(&tx_ring->wake_tx_lock);
+-			return -ENOSPC;
++			if (ath11k_mac_mark_txq_starved(ar, txq->ac))
++				return -ENOSPC;
++			continue;
+ 		}
+ 
+ 		skb = ieee80211_tx_dequeue(hw, txq);
+@@ -10215,9 +10249,13 @@ static int ath11k_mac_tx_push_txq(struct
+ 			break;
+ 		}
+ 
+-		ath11k_mac_op_tx(hw, &control, skb);
++		ret = ath11k_mac_tx(hw, &control, skb);
+ 
+ 		spin_unlock_bh(&tx_ring->wake_tx_lock);
++
++		if (unlikely(ret == -ENOSPC || ret == -ENOMEM) &&
++		    ath11k_mac_mark_txq_starved(ar, txq->ac))
++			return ret;
+ 	}
+ 
+ 	return 0;
