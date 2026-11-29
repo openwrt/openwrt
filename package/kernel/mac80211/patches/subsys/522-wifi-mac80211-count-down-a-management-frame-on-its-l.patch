@@ -1,0 +1,55 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 11:40:00 +0100
+Subject: [PATCH] wifi: mac80211: count down a management frame on its link
+
+During a channel switch, hostapd sends its Probe Responses through
+ieee80211_mgmt_tx() with the offsets of the Channel Switch Count fields,
+and mac80211 writes the current count of the beacon at each offset.
+That code tests csa_active of vif.bss_conf and reads the beacon of the
+deflink.
+
+On an AP MLD neither belongs to a link: each link has its own link data
+and configuration, and the channel switch sets csa_active and the
+beacon of that link alone. A Probe Response of an AP MLD therefore
+keeps the count that hostapd wrote at the start of the switch, on
+every link, while its Beacon frames count down.
+
+Take the link that the frame is sent on, and use its csa_active and its
+beacon. An interface that is not an MLD keeps link_id -1 and uses the
+deflink, as before.
+
+Fixes: 1a96bb4e8a79 ("wifi: mac80211: start and finalize channel switch on link basis")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/offchannel.c
++++ b/net/mac80211/offchannel.c
+@@ -828,6 +828,7 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ {
+ 	struct ieee80211_sub_if_data *sdata = IEEE80211_WDEV_TO_SUB_IF(wdev);
+ 	struct ieee80211_local *local = sdata->local;
++	struct ieee80211_link_data *link = &sdata->deflink;
+ 	struct sk_buff *skb;
+ 	struct sta_info *sta = NULL;
+ 	const struct ieee80211_mgmt *mgmt = (void *)params->buf;
+@@ -1005,8 +1006,11 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 
+ 	data = skb_put_data(skb, params->buf, params->len);
+ 
++	if (link_id >= 0)
++		link = wiphy_dereference(local->hw.wiphy, sdata->link[link_id]);
++
+ 	/* Update CSA counters */
+-	if (sdata->vif.bss_conf.csa_active &&
++	if (link && link->conf->csa_active &&
+ 	    (sdata->vif.type == NL80211_IFTYPE_AP ||
+ 	     sdata->vif.type == NL80211_IFTYPE_MESH_POINT ||
+ 	     sdata->vif.type == NL80211_IFTYPE_ADHOC) &&
+@@ -1017,7 +1021,7 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 		rcu_read_lock();
+ 
+ 		if (sdata->vif.type == NL80211_IFTYPE_AP)
+-			beacon = rcu_dereference(sdata->deflink.u.ap.beacon);
++			beacon = rcu_dereference(link->u.ap.beacon);
+ 		else if (sdata->vif.type == NL80211_IFTYPE_ADHOC)
+ 			beacon = rcu_dereference(sdata->u.ibss.presp);
+ 		else if (ieee80211_vif_is_mesh(&sdata->vif))
