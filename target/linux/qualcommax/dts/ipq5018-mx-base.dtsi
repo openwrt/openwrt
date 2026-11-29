@@ -38,21 +38,21 @@
 		led_system_red: led-red {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_POWER;
-			pwms = <&pwm 3 1250000>;
+			pwms = <&pwm 3 1250000 0>;
 			max-brightness = <255>;
 		};
 
 		led-green {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
-			pwms = <&pwm 0 1250000>;
+			pwms = <&pwm 0 1250000 0>;
 			max-brightness = <255>;
 		};
 
 		led_system_blue: led-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
-			pwms = <&pwm 1 1250000>;
+			pwms = <&pwm 1 1250000 0>;
 			max-brightness = <255>;
 		};
 	};
@@ -81,7 +81,6 @@
 &pwm {
 	status = "okay";
 
-	#pwm-cells = <2>;
 	pinctrl-0 = <&pwm_pins>;
 	pinctrl-names = "default";
 };
