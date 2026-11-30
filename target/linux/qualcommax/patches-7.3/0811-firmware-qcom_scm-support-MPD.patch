@@ -16,7 +16,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
 
 --- a/include/linux/firmware/qcom/qcom_scm.h
 +++ b/include/linux/firmware/qcom/qcom_scm.h
-@@ -80,6 +80,9 @@ int qcom_scm_mem_protect_video_var(u32 c
+@@ -109,6 +109,9 @@ int qcom_scm_mem_protect_video_var(u32 c
  int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz, u64 *src,
  			const struct qcom_scm_vmperm *newvm,
  			unsigned int dest_cnt);
@@ -28,7 +28,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  
 --- a/drivers/firmware/qcom/qcom_scm.c
 +++ b/drivers/firmware/qcom/qcom_scm.c
-@@ -1018,6 +1018,85 @@ static bool qcom_scm_is_pas_available(vo
+@@ -1103,6 +1103,85 @@ static bool qcom_scm_is_pas_available(vo
  }
  
  /**
