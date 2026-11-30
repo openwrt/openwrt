@@ -1217,6 +1217,26 @@ define Device/dlink_dra-1360-a1
 endef
 TARGET_DEVICES += dlink_dra-1360-a1
 
+define Device/dragonglass_dgx25
+  $(Device/dsa-migration)
+  DEVICE_VENDOR := Dragonglass
+  DEVICE_MODEL := DGX25
+  DEVICE_PACKAGES := kmod-mt7915-firmware kmod-usb3
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | uImage lzma | pad-to 64k
+  IMAGE_SIZE := 15808k
+endef
+TARGET_DEVICES += dragonglass_dgx25
+
+define Device/dragonglass_dgx25-nand
+  $(Device/nand)
+  DEVICE_VENDOR := Dragonglass
+  DEVICE_MODEL := DGX25 NAND
+  DEVICE_PACKAGES := kmod-mt7915-firmware kmod-usb3
+  KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_INITRAMFS := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+endef
+TARGET_DEVICES += dragonglass_dgx25-nand
+
 define Device/dual-q_h721
   $(Device/dsa-migration)
   $(Device/uimage-lzma-loader)
