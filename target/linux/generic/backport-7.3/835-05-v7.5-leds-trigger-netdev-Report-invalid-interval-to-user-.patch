@@ -1,0 +1,50 @@
+From c016466c8c8b01af27ac66d97b64fa9c9e431a3d Mon Sep 17 00:00:00 2001
+From: Alexander Sverdlin <alexander.sverdlin@siemens.com>
+Date: Fri, 13 Nov 2026 21:19:32 +0100
+Subject: [PATCH] leds: trigger: netdev: Report invalid interval to user space
+
+interval_store() silently accepts out-of-range values: a write outside
+the [5, 10000] ms bounds returns the full count as if it succeeded, yet
+the interval is left unchanged.
+
+Reject out-of-range values with -EINVAL instead.
+
+Cc: stable@vger.kernel.org
+Fixes: 06f502f57d0d ("leds: trigger: Introduce a NETDEV trigger")
+Signed-off-by: Alexander Sverdlin <alexander.sverdlin@siemens.com>
+Link: https://patch.msgid.link/20261113201936.2645736-4-alexander.sverdlin@siemens.com
+Signed-off-by: Lee Jones <lee@kernel.org>
+---
+ drivers/leds/trigger/ledtrig-netdev.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -509,6 +509,10 @@ static ssize_t interval_store(struct dev
+ 	if (ret)
+ 		return ret;
+ 
++	/* impose some basic bounds on the timer interval */
++	if (value < 5 || value > 10000)
++		return -EINVAL;
++
+ 	mutex_lock(&trigger_data->lock);
+ 
+ 	if (trigger_data->hw_control) {
+@@ -516,13 +520,10 @@ static ssize_t interval_store(struct dev
+ 		return -EINVAL;
+ 	}
+ 
+-	/* impose some basic bounds on the timer interval */
+-	if (value >= 5 && value <= 10000) {
+-		cancel_delayed_work_sync(&trigger_data->work);
++	cancel_delayed_work_sync(&trigger_data->work);
+ 
+-		atomic_set(&trigger_data->interval, msecs_to_jiffies(value));
+-		set_baseline_state(trigger_data);	/* resets timer */
+-	}
++	atomic_set(&trigger_data->interval, msecs_to_jiffies(value));
++	set_baseline_state(trigger_data);	/* resets timer */
+ 
+ 	mutex_unlock(&trigger_data->lock);
+ 
