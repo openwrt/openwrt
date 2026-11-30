@@ -133,6 +133,47 @@ ifneq ($(ROOTFS_FILESYSTEM),)
 TARGET_FILESYSTEMS := $(filter $(ROOTFS_FILESYSTEM) $(ROOTFS_FILESYSTEM)-%,$(TARGET_FILESYSTEMS))
 endif
 
+# Get filesystems image will actually be built for. Exclude targz which never
+# embeds the kernel.
+#
+# $(1): image to get filesystems for
+define get_image_filesystems
+$(filter $(filter-out targz,$(TARGET_FILESYSTEMS)),\
+  $(filter $(or $(FILESYSTEMS/$(1)),$(FILESYSTEMS)),$(FILESYSTEMS)) \
+)
+endef
+
+# Return non-empty when an image embeds the kernel
+#
+# $(1): image to check
+define image_has_kernel
+$(strip \
+  $(if $(findstring append-ubi,$(IMAGE/$(1))), \
+    $(KERNEL_IN_UBI), \
+    $(findstring combined,$(1)) \
+      $(findstring append-kernel,$(IMAGE/$(1))) \
+      $(findstring combined,$(IMAGE/$(1))) \
+  ) \
+)
+endef
+
+# Return non-empty when one of the images that will be built embeds the kernel
+define is_kernel_in_images
+$(strip \
+  $(foreach image,$(IMAGES), \
+    $(if $(call get_image_filesystems,$(image)), \
+      $(if $(call image_has_kernel,$(image)),$(image)) \
+    ) \
+  ) \
+)
+endef
+
+ifeq ($(ROOTFS_FILESYSTEM),)
+  KERNEL_EXPORT = $(BIN_DIR)/$$(KERNEL_IMAGE)
+else
+  KERNEL_EXPORT = $$(if $$(call is_kernel_in_images),,$$(BIN_DIR)/$$(KERNEL_IMAGE))
+endif
+
 FS_64K := $(filter-out jffs2-%,$(TARGET_FILESYSTEMS)) jffs2-64k
 FS_128K := $(filter-out jffs2-%,$(TARGET_FILESYSTEMS)) jffs2-128k
 FS_256K := $(filter-out jffs2-%,$(TARGET_FILESYSTEMS)) jffs2-256k
@@ -739,7 +780,7 @@ define Device/Build/kernel
   ))
 
   $(KDIR)/$$(KERNEL_NAME):: image_prepare
-  $$(_TARGET): $$(if $$(KERNEL_INSTALL),$(BIN_DIR)/$$(KERNEL_IMAGE))
+  $$(_TARGET): $$(if $$(KERNEL_INSTALL),$(KERNEL_EXPORT))
   $(call Device/Export,$$(KDIR_KERNEL_IMAGE),$(1))
   $(BIN_DIR)/$$(KERNEL_IMAGE): $$(KDIR_KERNEL_IMAGE)
 	cp $$^ $$@
