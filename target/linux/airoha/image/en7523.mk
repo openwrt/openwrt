@@ -153,3 +153,18 @@ define Device/tplink_ex530v-v1
                      kmod-mt7915e kmod-mt7916-firmware airoha-en7523-kite-npu-firmware
 endef
 TARGET_DEVICES += tplink_ex530v-v1
+
+define Device/tplink_xx230v-v1
+  $(Device/Uboot-FitImage)
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := xx230v
+  DEVICE_VARIANT := v1
+  DEVICE_ALT0_VENDOR := TP-Link
+  DEVICE_ALT0_MODEL := xx530v
+  DEVICE_ALT0_VARIANT := v1
+  DEVICE_PACKAGES += kmod-usb-ohci kmod-usb2 \
+                     hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7915e kmod-mt7915-firmware kmod-mt7916-firmware \
+                     airoha-en7571-firmware airoha-en7523-kite-npu-firmware
+endef
+TARGET_DEVICES += tplink_xx230v-v1
