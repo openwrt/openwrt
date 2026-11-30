@@ -24,7 +24,7 @@ Link: https://patch.msgid.link/20260803-rproc-v14-1-a1f87b0b0ad2@oss.qualcomm.co
 
 --- a/drivers/firmware/qcom/qcom_scm.c
 +++ b/drivers/firmware/qcom/qcom_scm.c
-@@ -578,7 +578,7 @@ static void qcom_scm_set_download_mode(s
+@@ -598,7 +598,7 @@ EXPORT_SYMBOL_GPL(devm_qcom_scm_pas_cont
  
  static int __qcom_scm_pas_init_image(struct device *dev, u32 pas_id,
  				     dma_addr_t mdata_phys,
@@ -33,7 +33,7 @@ Link: https://patch.msgid.link/20260803-rproc-v14-1-a1f87b0b0ad2@oss.qualcomm.co
  {
  	struct qcom_scm_desc desc = {
  		.svc = QCOM_SCM_SVC_PIL,
-@@ -599,6 +599,14 @@ static int __qcom_scm_pas_init_image(str
+@@ -619,6 +619,14 @@ static int __qcom_scm_pas_init_image(str
  
  	desc.args[1] = mdata_phys;
  
@@ -48,7 +48,7 @@ Link: https://patch.msgid.link/20260803-rproc-v14-1-a1f87b0b0ad2@oss.qualcomm.co
  	ret = qcom_scm_call(dev, &desc, res);
  	qcom_scm_bw_disable();
  
-@@ -624,7 +632,7 @@ static int qcom_scm_pas_prep_and_init_im
+@@ -644,7 +652,7 @@ static int qcom_scm_pas_prep_and_init_im
  	memcpy(mdata_buf, metadata, size);
  	mdata_phys = qcom_tzmem_to_phys(mdata_buf);
  
@@ -57,7 +57,7 @@ Link: https://patch.msgid.link/20260803-rproc-v14-1-a1f87b0b0ad2@oss.qualcomm.co
  	if (ret < 0)
  		qcom_tzmem_free(mdata_buf);
  	else
-@@ -663,7 +671,7 @@ static int qcom_scm_pas_init_image(struc
+@@ -683,7 +691,7 @@ static int __qcom_scm_pas_init_image2(st
  
  	memcpy(mdata_buf, metadata, size);
  
