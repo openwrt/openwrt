@@ -94,7 +94,7 @@ Link: https://patch.msgid.link/20260702094846.17325-6-ansuelsmth@gmail.com
  
  	regmap_read(priv->map, EN7581_EFUSE_TEMP_OFFSET_REG, &efuse_calib_info);
  	if (efuse_calib_info) {
-@@ -430,13 +444,18 @@ static const struct regmap_config en7581
+@@ -430,12 +444,18 @@ static const struct regmap_config en7581
  	.val_bits		= 32,
  };
  
@@ -109,12 +109,11 @@ Link: https://patch.msgid.link/20260702094846.17325-6-ansuelsmth@gmail.com
  	struct device_node *chip_scu_np;
  	struct device *dev = &pdev->dev;
  	void __iomem *base;
--	int irq, ret;
-+	int i, irq, ret;
++	int i;
  
  	base = devm_platform_ioremap_resource(pdev, 0);
  	if (IS_ERR(base))
-@@ -455,6 +474,19 @@ static int en7581_thermal_probe(struct p
+@@ -454,6 +474,19 @@ static int en7581_thermal_probe(struct p
  	if (IS_ERR(priv->chip_scu))
  		return PTR_ERR(priv->chip_scu);
  

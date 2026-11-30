@@ -1,0 +1,14 @@
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -1849,7 +1849,11 @@ static int cfg80211_netdev_notifier_call
+ 		return NOTIFY_DONE;
+ 	}
+ 
++#if LINUX_VERSION_IS_GEQ(6,18,66)
++	wireless_nlevent_flush(dev_net(dev));
++#else
+ 	wireless_nlevent_flush();
++#endif
+ 
+ 	return NOTIFY_OK;
+ }

@@ -68,7 +68,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  	bool enable_monitor = false;
  
  	if (high != INT_MAX) {
-@@ -642,8 +652,9 @@ static int an7583_thermal_read_diodes(st
+@@ -644,8 +654,9 @@ static int an7583_thermal_read_diodes(st
  
  static int an7583_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
  {
@@ -80,7 +80,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  	int delta_diode, delta_gain;
  	int coeff, slope, offset;
  	int tries = AIROHA_THERMAL_MUX_TRIES;
-@@ -651,9 +662,6 @@ static int an7583_thermal_get_temp(struc
+@@ -653,9 +664,6 @@ static int an7583_thermal_get_temp(struc
  
  	int diode_zero, diode_d0, diode_d1;
  
@@ -90,7 +90,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  	coeff = an7583_thermal_coeff[sensor_idx];
  	slope = an7583_thermal_slope[sensor_idx];
  	offset = an7583_thermal_offset[sensor_idx];
-@@ -717,7 +725,7 @@ static int airoha_thermal_probe(struct p
+@@ -719,7 +727,7 @@ static int airoha_thermal_probe(struct p
  	const struct airoha_thermal_soc_data *soc_data;
  	struct airoha_thermal_priv *priv;
  	struct device *dev = &pdev->dev;
@@ -99,7 +99,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  
  	soc_data = device_get_match_data(dev);
  
-@@ -739,11 +747,31 @@ static int airoha_thermal_probe(struct p
+@@ -741,11 +749,31 @@ static int airoha_thermal_probe(struct p
  		return ret;
  
  	/* register of thermal sensor and get info from DT */
@@ -136,7 +136,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  	}
  
  	platform_set_drvdata(pdev, priv);
-@@ -751,7 +779,15 @@ static int airoha_thermal_probe(struct p
+@@ -753,7 +781,15 @@ static int airoha_thermal_probe(struct p
  	return soc_data->post_probe ? soc_data->post_probe(pdev) : 0;
  }
  
@@ -152,7 +152,7 @@ Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
  	.pllrg_protect = EN7581_SCU_THERMAL_PROTECT_KEY,
  	.thdev_ops = &en7581_thdev_ops,
  	.probe = &en7581_thermal_probe,
-@@ -759,6 +795,8 @@ static const struct airoha_thermal_soc_d
+@@ -761,6 +797,8 @@ static const struct airoha_thermal_soc_d
  };
  
  static const struct airoha_thermal_soc_data an7583_data = {
