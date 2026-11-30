@@ -29,7 +29,7 @@ Signed-off-by: Alan Gao <1226010136@qq.com>
 
 --- a/drivers/remoteproc/qcom_q6v5_mpd.c
 +++ b/drivers/remoteproc/qcom_q6v5_mpd.c
-@@ -99,6 +99,7 @@ struct userpd {
+@@ -100,6 +100,7 @@ struct userpd {
  struct wcss_data {
  	u32 pasid;
  	bool share_upd_info_to_q6;
@@ -37,7 +37,7 @@ Signed-off-by: Alan Gao <1226010136@qq.com>
  	u8 bootargs_version;
  };
  
-@@ -164,12 +165,16 @@ static int wcss_pd_start(struct rproc *r
+@@ -165,12 +166,16 @@ static int wcss_pd_start(struct rproc *r
  	struct rproc *rpd_rproc = dev_get_drvdata(upd->dev->parent);
  	struct q6_wcss *wcss = rpd_rproc->priv;
  	u32 pasid = (upd->pd_asid << 8) | UPD_SWID;
@@ -58,7 +58,7 @@ Signed-off-by: Alan Gao <1226010136@qq.com>
  	}
  
  	if (upd->q6.spawn_bit) {
-@@ -242,6 +247,8 @@ static int wcss_pd_stop(struct rproc *rp
+@@ -243,6 +248,8 @@ static int wcss_pd_stop(struct rproc *rp
  	struct rproc *rpd_rproc = dev_get_drvdata(upd->dev->parent);
  	struct q6_wcss *wcss = rpd_rproc->priv;
  	u32 pasid = (upd->pd_asid << 8) | UPD_SWID;
@@ -67,7 +67,7 @@ Signed-off-by: Alan Gao <1226010136@qq.com>
  	int ret;
  
  	if (rproc->state != RPROC_CRASHED && upd->q6.stop_bit) {
-@@ -260,10 +267,12 @@ static int wcss_pd_stop(struct rproc *rp
+@@ -261,10 +268,12 @@ static int wcss_pd_stop(struct rproc *rp
  		}
  	}
  
