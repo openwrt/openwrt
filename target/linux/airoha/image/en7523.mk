@@ -133,3 +133,12 @@ define Device/mitrastar_gpt-2742gx4x5v6
                      airoha-en7571-firmware
 endef
 TARGET_DEVICES += mitrastar_gpt-2742gx4x5v6
+
+define Device/skyworth_gn630v
+  $(Device/FitImage)
+  DEVICE_VENDOR := Skyworth
+  DEVICE_MODEL := GN630V
+  DEVICE_PACKAGES += hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7915e kmod-mt7916-firmware airoha-en7523-kite-npu-firmware
+endef
+TARGET_DEVICES += skyworth_gn630v
