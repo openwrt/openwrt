@@ -37,6 +37,7 @@ Available Commands:
 	clean:               Remove images and temporary build files
 	image:               Build an image (see below for more information).
 	manifest:            Show all packages that will be installed into the image
+	filesystems:         Show all filesystems this image builder was built with
 	package_whatdepends: Show which packages have a dependency on this
 	package_depends:     Show installation dependency of the package
 
@@ -396,6 +397,9 @@ manifest: FORCE
 		$(if $(PROFILE),USER_PROFILE="$(PROFILE_FILTER)") \
 		$(if $(PACKAGES),USER_PACKAGES="$(PACKAGES)"))
 
+filesystems:
+	@echo '$(strip $(IB_FILESYSTEMS))'
+
 package_whatdepends: FORCE
 ifeq ($(PACKAGE),)
 	@echo 'Variable `PACKAGE` is not set but required by `whatdepends`'
@@ -420,4 +424,4 @@ else
 	@$(APK) info --depends $(PACKAGE)
 endif
 
-.SILENT: help info image manifest package_whatdepends package_depends
+.SILENT: help info image manifest filesystems package_whatdepends package_depends
