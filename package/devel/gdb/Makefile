@@ -8,12 +8,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gdb
-PKG_VERSION:=16.3
+PKG_VERSION:=18.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=@GNU/gdb
-PKG_HASH:=bcfcd095528a987917acf9fff3f1672181694926cc18d609c99d0042c00224c5
+PKG_HASH:=cd9fc3fe2b47743840e42c1592d3d87f8302eb18639c0b8b4ba0898002e2348f
 
 PKG_BUILD_PARALLEL:=1
 PKG_INSTALL:=1
@@ -33,7 +33,7 @@ endef
 define Package/gdb
 $(call Package/gdb/Default)
   TITLE:=GNU Debugger
-  DEPENDS+=+libreadline +libncurses +zlib +libgmp +libmpfr
+  DEPENDS+=+libreadline +libncurses +zlib +libgmp +libmpfr +libatomic
 endef
 
 define Package/gdb/description
@@ -66,10 +66,8 @@ CONFIGURE_ARGS+= \
 	--disable-source-highlight \
 	--without-isl \
 	--without-xxhash \
-	--with-libgmp-prefix=$(STAGING_DIR)/usr
-
-CONFIGURE_VARS+= \
-	ac_cv_search_tgetent="$(TARGET_LDFLAGS) -lncurses -lreadline"
+	--with-gmp=$(STAGING_DIR)/usr \
+	--with-mpfr=$(STAGING_DIR)/usr
 
 TARGET_LDFLAGS+= \
 	$(INTL_LDFLAGS) $(if $(INTL_FULL),-lintl) \
