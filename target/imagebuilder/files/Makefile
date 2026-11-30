@@ -32,13 +32,13 @@ export SOURCE_DATE_EPOCH
 
 define Helptext
 Available Commands:
-	help:	This help text
-	info:	Show a list of available target profiles
-	clean:	Remove images and temporary build files
-	image:	Build an image (see below for more information).
-	manifest: Show all package that will be installed into the image
+	help:                This help text
+	info:                Show a list of available target profiles
+	clean:               Remove images and temporary build files
+	image:               Build an image (see below for more information).
+	manifest:            Show all packages that will be installed into the image
 	package_whatdepends: Show which packages have a dependency on this
-	package_depends: Show installation dependency of the package
+	package_depends:     Show installation dependency of the package
 
 image:
 	By default 'make image' will create an image with the default
