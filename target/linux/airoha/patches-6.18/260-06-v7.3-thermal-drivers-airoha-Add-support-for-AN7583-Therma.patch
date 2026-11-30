@@ -182,7 +182,7 @@ Link: https://patch.msgid.link/20260702094846.17325-8-ansuelsmth@gmail.com
  		field = devm_regmap_field_alloc(dev, priv->chip_scu,
  						en7581_chip_scu_fields[i]);
  		if (IS_ERR(field)) {
-@@ -519,6 +596,74 @@ static int en7581_thermal_post_probe(str
+@@ -521,6 +598,74 @@ static int en7581_thermal_post_probe(str
  	return 0;
  }
  
@@ -257,7 +257,7 @@ Link: https://patch.msgid.link/20260702094846.17325-8-ansuelsmth@gmail.com
  static int airoha_thermal_probe(struct platform_device *pdev)
  {
  	const struct airoha_thermal_soc_data *soc_data;
-@@ -533,6 +678,7 @@ static int airoha_thermal_probe(struct p
+@@ -535,6 +680,7 @@ static int airoha_thermal_probe(struct p
  		return -ENOMEM;
  
  	priv->pllrg_protect = soc_data->pllrg_protect;
@@ -265,7 +265,7 @@ Link: https://patch.msgid.link/20260702094846.17325-8-ansuelsmth@gmail.com
  
  	if (!soc_data->probe)
  		return -EINVAL;
-@@ -561,8 +707,15 @@ static const struct airoha_thermal_soc_d
+@@ -563,8 +709,15 @@ static const struct airoha_thermal_soc_d
  	.post_probe = &en7581_thermal_post_probe,
  };
  

@@ -109,7 +109,7 @@ Link: https://patch.msgid.link/20260929165209.69669-3-sochnev.v.74@gmail.com
  
  	/* Restore PLLRG value on exit */
  	regmap_write(priv->chip_scu, EN7581_PLLRG_PROTECT, pllrg);
-@@ -596,12 +614,40 @@ static int en7581_thermal_post_probe(str
+@@ -598,12 +616,40 @@ static int en7581_thermal_post_probe(str
  	return 0;
  }
  
@@ -150,7 +150,7 @@ Link: https://patch.msgid.link/20260929165209.69669-3-sochnev.v.74@gmail.com
  
  	int diode_zero, diode_d0, diode_d1;
  
-@@ -612,12 +658,14 @@ static int an7583_thermal_get_temp(struc
+@@ -614,12 +660,14 @@ static int an7583_thermal_get_temp(struc
  	slope = an7583_thermal_slope[sensor_idx];
  	offset = an7583_thermal_offset[sensor_idx];
  
@@ -171,7 +171,7 @@ Link: https://patch.msgid.link/20260929165209.69669-3-sochnev.v.74@gmail.com
  
  	delta_diode = diode_d1 - diode_d0;
  	delta_gain = (delta_diode * coeff) / 100 + (diode_zero - diode_d1);
-@@ -678,7 +726,10 @@ static int airoha_thermal_probe(struct p
+@@ -680,7 +728,10 @@ static int airoha_thermal_probe(struct p
  		return -ENOMEM;
  
  	priv->pllrg_protect = soc_data->pllrg_protect;
