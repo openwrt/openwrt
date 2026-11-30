@@ -4011,19 +4011,6 @@ static int rtpcs_931x_sds_set_power_down(struct rtpcs_serdes *sds, bool down)
 	return rtpcs_931x_sds_set_clock_enabled(sds, !down);
 }
 
-static int rtpcs_931x_sds_apply_mode_override(struct rtpcs_serdes *sds,
-					      enum rtpcs_sds_mode hw_mode)
-{
-	int ret;
-
-	rtpcs_931x_sds_clear_symerr(sds, hw_mode);
-	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
-	if (ret)
-		return ret;
-
-	return rtpcs_93xx_sds_set_mode_override(sds, hw_mode);
-}
-
 static int rtpcs_931x_sds_set_mode(struct rtpcs_serdes *sds,
 				   enum rtpcs_sds_mode hw_mode,
 				   enum rtpcs_sds_usxgmii_submode submode)
@@ -4033,7 +4020,12 @@ static int rtpcs_931x_sds_set_mode(struct rtpcs_serdes *sds,
 	if (hw_mode == RTPCS_SDS_MODE_OFF || hw_mode == RTPCS_SDS_MODE_XSGMII)
 		return rtpcs_93xx_sds_set_swcore_mode(sds, hw_mode, submode);
 
-	ret = rtpcs_931x_sds_apply_mode_override(sds, hw_mode);
+	rtpcs_931x_sds_clear_symerr(sds, hw_mode);
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
+	if (ret)
+		return ret;
+
+	ret = rtpcs_93xx_sds_set_mode_override(sds, hw_mode);
 	if (ret)
 		return ret;
 
