@@ -246,11 +246,19 @@ enum rtpcs_page {
 
 /* PAGE_SDS_EXT */
 
+#define SDS_EXT_REG00			0x00
+
+#define SDS_EXT_REG01			0x01
+
+#define SDS_EXT_REG02			0x02
+
 #define SDS_EXT_REG03			0x03
 #define  RTL838X_REG_CML_SEL		BIT(1)
 
 #define SDS_EXT_REG09			0x09
 #define  RTL838X_RX_EN_SELF		BIT(9)
+
+#define SDS_EXT_REG24			0x18
 
 #define SDS_EXT_REG29			0x1d
 #define  RTL838X_QSG_LINK_STS		GENMASK(8, 0)
@@ -270,6 +278,8 @@ enum rtpcs_page {
 
 #define TGR_STD_1_REG00			0x00
 #define  RTL93XX_10GBASE_R_T_RX_LINK	BIT(12)
+
+#define TGR_STD_1_REG01			0x01
 
 /* PAGE_TGR_PRO_0 */
 
@@ -3358,41 +3368,41 @@ static int rtpcs_930x_sds_sym_err_get(struct rtpcs_serdes *sds,
 	if (hw_mode == RTPCS_SDS_MODE_10GBASER ||
 	    (hw_mode == RTPCS_SDS_MODE_USXGMII &&
 	     sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII)) {
-		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, 0x1);
+		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
 		if (ret < 0)
 			return ret;
 
-		return ret & 0xff;
+		return FIELD_GET(GENMASK(7, 0), ret);
 	}
 
 	switch (hw_mode) {
 	case RTPCS_SDS_MODE_QSGMII:
 	case RTPCS_SDS_MODE_XSGMII:
 		/* ALL_SYMBOLERR_CNT_NEW */
-		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x1, 15, 8);
+		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG01);
 		if (ret < 0)
 			return ret;
 
-		value = (u32)ret << 16;
+		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
 
-		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x0, 15, 0);
+		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG00);
 		if (ret < 0)
 			return ret;
 
 		return value | ret;
 	default:
 		/* MUX_SYMBOLERR_CNT_NEW, channel 0 */
-		ret = rtpcs_sds_write_bits(sds, PAGE_SDS_EXT, 0x18, 2, 0, 0);
+		ret = rtpcs_sds_write_mask(sds, PAGE_SDS_EXT, SDS_EXT_REG24, GENMASK(2, 0), 0);
 		if (ret < 0)
 			return ret;
 
-		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x3, 15, 8);
+		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG03);
 		if (ret < 0)
 			return ret;
 
-		value = (u32)ret << 16;
+		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
 
-		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x2, 15, 0);
+		ret = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG02);
 		if (ret < 0)
 			return ret;
 
@@ -3847,20 +3857,25 @@ static int rtpcs_931x_sds_fiber_get_symerr(struct rtpcs_serdes *sds,
 
 	switch (hw_mode) {
 	case RTPCS_SDS_MODE_10GBASER:
-		return rtpcs_sds_read_bits(sds, PAGE_TGR_STD_1, 0x1, 7, 0);
+		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, TGR_STD_1_REG01);
+		if (ret < 0)
+			return ret;
+
+		return FIELD_GET(GENMASK(7, 0), ret);
 	case RTPCS_SDS_MODE_100BASEX:
 	case RTPCS_SDS_MODE_1000BASEX:
-		ret = rtpcs_sds_write_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x18, 2, 0, 0);
+		ret = rtpcs_sds_write_mask(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG24,
+					   GENMASK(2, 0), 0);
 		if (ret < 0)
 			return ret;
 
-		ret = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x3, 15, 8);
+		ret = rtpcs_sds_read(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG03);
 		if (ret < 0)
 			return ret;
 
-		value = (u32)ret << 16;
+		value = FIELD_GET(GENMASK(15, 8), ret) << 16;
 
-		ret = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x2, 15, 0);
+		ret = rtpcs_sds_read(sds, DIGI_1(PAGE_SDS_EXT), SDS_EXT_REG02);
 		if (ret < 0)
 			return ret;
 
