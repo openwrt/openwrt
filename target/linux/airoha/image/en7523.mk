@@ -142,3 +142,14 @@ define Device/skyworth_gn630v
                      kmod-mt7915e kmod-mt7916-firmware airoha-en7523-kite-npu-firmware
 endef
 TARGET_DEVICES += skyworth_gn630v
+
+define Device/tplink_ex530v-v1
+  $(Device/Uboot-FitImage)
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := ex530v
+  DEVICE_VARIANT := v1
+  DEVICE_PACKAGES += kmod-usb-ohci kmod-usb3 \
+                     hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7915e kmod-mt7916-firmware airoha-en7523-kite-npu-firmware
+endef
+TARGET_DEVICES += tplink_ex530v-v1

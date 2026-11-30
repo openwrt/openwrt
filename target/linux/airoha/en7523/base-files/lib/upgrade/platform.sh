@@ -81,7 +81,8 @@ platform_do_upgrade() {
   genexis,pixly_r1 |\
   genexis,rodimus_r1 |\
   genexis,zephyr |\
-  mitrastar,gpt-2742gx4x5v6)
+  mitrastar,gpt-2742gx4x5v6 |\
+  tplink,ex530v-v1)
     fit_do_upgrade "$1"
     ;;
   mikrotik,e50ug |\
@@ -108,7 +109,8 @@ platform_check_image() {
   genexis,pixly_r1 |\
   genexis,rodimus_r1 |\
   genexis,zephyr |\
-  mitrastar,gpt-2742gx4x5v6)
+  mitrastar,gpt-2742gx4x5v6 |\
+  tplink,ex530v-v1)
     fit_check_image "$1"
     return $?
     ;;
