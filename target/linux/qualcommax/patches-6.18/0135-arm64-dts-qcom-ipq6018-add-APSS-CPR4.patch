@@ -1,0 +1,323 @@
+From 0305af531bbff5f41b89c95de591db5c4e86c2dc Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 1 Dec 2026 15:54:03 +0100
+Subject: [PATCH 135/135] arm64: dts: qcom: ipq6018: add APSS CPR4
+
+Describe the APSS CPR4 controller, its fuses, and six voltage levels.
+Connect the CPU OPPs to those levels and select the MP5496 S2 supply
+for boards that use that PMIC. Allow S2 to reach the lower voltages
+used by the CPR controller.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi |  18 +-
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi        | 175 ++++++++++++++++++-
+ 2 files changed, 170 insertions(+), 23 deletions(-)
+
+--- a/arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi
+@@ -6,20 +6,8 @@
+ 
+ #include "ipq6018.dtsi"
+ 
+-&cpu0 {
+-	cpu-supply = <&mp5496_s2>;
+-};
+-
+-&cpu1 {
+-	cpu-supply = <&mp5496_s2>;
+-};
+-
+-&cpu2 {
+-	cpu-supply = <&mp5496_s2>;
+-};
+-
+-&cpu3 {
+-	cpu-supply = <&mp5496_s2>;
++&apc_cpr {
++	vdd-supply = <&mp5496_s2>;
+ };
+ 
+ &rpm_requests {
+@@ -27,7 +15,7 @@
+ 		compatible = "qcom,rpm-mp5496-regulators";
+ 
+ 		mp5496_s2: s2 {
+-			regulator-min-microvolt = <725000>;
++			regulator-min-microvolt = <600000>;
+ 			regulator-max-microvolt = <1062500>;
+ 			regulator-always-on;
+ 		};
+--- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
+@@ -43,6 +43,8 @@
+ 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
+ 			clock-names = "cpu";
+ 			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -55,6 +57,8 @@
+ 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
+ 			clock-names = "cpu";
+ 			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -67,6 +71,8 @@
+ 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
+ 			clock-names = "cpu";
+ 			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -79,6 +85,8 @@
+ 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
+ 			clock-names = "cpu";
+ 			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 			#cooling-cells = <2>;
+ 		};
+ 
+@@ -103,61 +111,95 @@
+ 
+ 		opp-864000000 {
+ 			opp-hz = /bits/ 64 <864000000>;
+-			opp-microvolt = <725000>;
++			required-opps = <&cpr_opp1>;
+ 			opp-supported-hw = <0xf>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1056000000 {
+ 			opp-hz = /bits/ 64 <1056000000>;
+-			opp-microvolt = <787500>;
++			required-opps = <&cpr_opp2>;
+ 			opp-supported-hw = <0xf>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1200000000 {
+ 			opp-hz = /bits/ 64 <1200000000>;
+-			opp-microvolt = <850000>;
++			required-opps = <&cpr_opp3>;
+ 			opp-supported-hw = <0x4>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1320000000 {
+ 			opp-hz = /bits/ 64 <1320000000>;
+-			opp-microvolt = <862500>;
++			required-opps = <&cpr_opp3>;
+ 			opp-supported-hw = <0x3>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1440000000 {
+ 			opp-hz = /bits/ 64 <1440000000>;
+-			opp-microvolt = <925000>;
++			required-opps = <&cpr_opp4>;
+ 			opp-supported-hw = <0x3>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1512000000 {
+ 			opp-hz = /bits/ 64 <1512000000>;
+-			opp-microvolt = <937500>;
++			required-opps = <&cpr_opp5>;
+ 			opp-supported-hw = <0x2>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1608000000 {
+ 			opp-hz = /bits/ 64 <1608000000>;
+-			opp-microvolt = <987500>;
++			required-opps = <&cpr_opp5>;
+ 			opp-supported-hw = <0x1>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 
+ 		opp-1800000000 {
+ 			opp-hz = /bits/ 64 <1800000000>;
+-			opp-microvolt = <1062500>;
++			required-opps = <&cpr_opp6>;
+ 			opp-supported-hw = <0x1>;
+ 			clock-latency-ns = <200000>;
+ 		};
+ 	};
+ 
++	cpr_opp_table: opp-table-cpr {
++		compatible = "operating-points-v2-qcom-level";
++
++		cpr_opp1: opp-1 {
++			opp-level = <1>;
++			qcom,opp-fuse-level = <1>;
++		};
++
++		cpr_opp2: opp-2 {
++			opp-level = <2>;
++			qcom,opp-fuse-level = <2>;
++		};
++
++		cpr_opp3: opp-3 {
++			opp-level = <3>;
++			qcom,opp-fuse-level = <2>;
++		};
++
++		cpr_opp4: opp-4 {
++			opp-level = <4>;
++			qcom,opp-fuse-level = <3>;
++		};
++
++		cpr_opp5: opp-5 {
++			opp-level = <5>;
++			qcom,opp-fuse-level = <3>;
++		};
++
++		cpr_opp6: opp-6 {
++			opp-level = <6>;
++			qcom,opp-fuse-level = <4>;
++		};
++	};
++
+ 	pmuv8: pmu {
+ 		compatible = "arm,cortex-a53-pmu";
+ 		interrupts = <GIC_PPI 7 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+@@ -328,6 +370,86 @@
+ 				reg = <0x135 0x1>;
+ 				bits = <7 1>;
+ 			};
++
++			cpr_efuse_revision: cpr-revision@25a {
++				reg = <0x25a 0x1>;
++				bits = <0 3>;
++			};
++
++			cpr_efuse_ro_sel0: rosel0@259 {
++				reg = <0x259 0x1>;
++				bits = <0 4>;
++			};
++
++			cpr_efuse_ro_sel1: rosel1@258 {
++				reg = <0x258 0x1>;
++				bits = <4 4>;
++			};
++
++			cpr_efuse_ro_sel2: rosel2@258 {
++				reg = <0x258 0x1>;
++				bits = <0 4>;
++			};
++
++			cpr_efuse_ro_sel3: rosel3@259 {
++				reg = <0x259 0x1>;
++				bits = <4 4>;
++			};
++
++			cpr_efuse_init_voltage0: ivoltage0@24a {
++				reg = <0x24a 0x1>;
++				bits = <2 6>;
++			};
++
++			cpr_efuse_init_voltage1: ivoltage1@249 {
++				reg = <0x249 0x2>;
++				bits = <4 6>;
++			};
++
++			cpr_efuse_init_voltage2: ivoltage2@248 {
++				reg = <0x248 0x2>;
++				bits = <6 6>;
++			};
++
++			cpr_efuse_init_voltage3: ivoltage3@248 {
++				reg = <0x248 0x1>;
++				bits = <0 6>;
++			};
++
++			cpr_efuse_quot0: quot0@254 {
++				reg = <0x254 0x2>;
++				bits = <0 12>;
++			};
++
++			cpr_efuse_quot1: quot1@252 {
++				reg = <0x252 0x2>;
++				bits = <4 12>;
++			};
++
++			cpr_efuse_quot2: quot2@251 {
++				reg = <0x251 0x2>;
++				bits = <0 12>;
++			};
++
++			cpr_efuse_quot3: quot3@255 {
++				reg = <0x255 0x2>;
++				bits = <4 12>;
++			};
++
++			cpr_efuse_quot1_offset: quot1-offset@24e {
++				reg = <0x24e 0x1>;
++				bits = <0 8>;
++			};
++
++			cpr_efuse_quot2_offset: quot2-offset@24d {
++				reg = <0x24d 0x1>;
++				bits = <0 8>;
++			};
++
++			cpr_efuse_quot3_offset: quot3-offset@24c {
++				reg = <0x24c 0x1>;
++				bits = <0 8>;
++			};
+ 		};
+ 
+ 		prng: qrng@e3000 {
+@@ -753,6 +875,43 @@
+ 			timeout-sec = <10>;
+ 		};
+ 
++		apc_cpr: power-controller@b018000 {
++			compatible = "qcom,ipq6018-cpr4";
++			reg = <0x0 0x0b018000 0x0 0x4000>;
++			interrupts = <GIC_SPI 15 IRQ_TYPE_EDGE_RISING>;
++			clocks = <&xo>;
++			qcom,apm-ctrl = <&apcs_glb>;
++			qcom,mem-acc-ctrl = <&tcsr>;
++			#power-domain-cells = <1>;
++			operating-points-v2 = <&cpr_opp_table>;
++			nvmem-cells = <&cpr_efuse_ro_sel0>,
++				      <&cpr_efuse_init_voltage0>,
++				      <&cpr_efuse_quot0>,
++				      <&cpr_efuse_ro_sel1>,
++				      <&cpr_efuse_init_voltage1>,
++				      <&cpr_efuse_quot1>,
++				      <&cpr_efuse_quot1_offset>,
++				      <&cpr_efuse_ro_sel2>,
++				      <&cpr_efuse_init_voltage2>,
++				      <&cpr_efuse_quot2>,
++				      <&cpr_efuse_quot2_offset>,
++				      <&cpr_efuse_ro_sel3>,
++				      <&cpr_efuse_init_voltage3>,
++				      <&cpr_efuse_quot3>,
++				      <&cpr_efuse_quot3_offset>,
++				      <&cpu_speed_bin>,
++				      <&cpr_efuse_revision>;
++			nvmem-cell-names = "cpr0_ring_osc1", "cpr0_init_voltage1",
++					   "cpr0_quotient1", "cpr0_ring_osc2",
++					   "cpr0_init_voltage2", "cpr0_quotient2",
++					   "cpr0_quotient_offset2", "cpr0_ring_osc3",
++					   "cpr0_init_voltage3", "cpr0_quotient3",
++					   "cpr0_quotient_offset3", "cpr0_ring_osc4",
++					   "cpr0_init_voltage4", "cpr0_quotient4",
++					   "cpr0_quotient_offset4", "speedbin",
++					   "fusing-revision";
++		};
++
+ 		apcs_glb: mailbox@b111000 {
+ 			compatible = "qcom,ipq6018-apcs-apps-global";
+ 			reg = <0x0 0x0b111000 0x0 0x1000>;
