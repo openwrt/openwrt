@@ -324,6 +324,10 @@ static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_m
 		return -ENOSPC;
 
 	priv->msts[index].msti = msti;
+
+	/* the slot still holds the port states of the previous instance */
+	otto_stp_slot_init(priv, old_mst_slot);
+
 	return old_mst_slot;
 }
 
