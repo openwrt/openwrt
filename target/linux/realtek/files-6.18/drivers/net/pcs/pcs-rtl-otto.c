@@ -656,8 +656,8 @@ struct rtpcs_serdes {
 	enum rtpcs_sds_type type;
 	DECLARE_BITMAP(supported_modes, RTPCS_SDS_MODE_MAX);
 	struct {
-		struct regmap_field *mac_mode;
-		struct regmap_field *mac_mode_force;	/* nullable, 931x only */
+		struct regmap_field *mode;
+		struct regmap_field *mode_force;	/* nullable, 931x only */
 		struct regmap_field *usxgmii_submode;	/* nullable, 93xx only */
 	} swcore_regs;
 	struct rtpcs_link *link[RTPCS_MAX_LINKS_PER_SDS];
@@ -1095,7 +1095,7 @@ static int rtpcs_sds_alloc_field(struct rtpcs_serdes *sds, struct regmap_field *
 	return PTR_ERR_OR_ZERO(*dst);
 }
 
-static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
+static int rtpcs_sds_set_swcore_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
 	const struct rtpcs_config *cfg = sds->ctrl->cfg;
 	int val, ret;
@@ -1107,12 +1107,12 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode 
 	if (val < 0)
 		return -EOPNOTSUPP;
 
-	ret = regmap_field_write(sds->swcore_regs.mac_mode, val);
+	ret = regmap_field_write(sds->swcore_regs.mode, val);
 	if (ret)
 		return ret;
 
-	if (sds->swcore_regs.mac_mode_force)
-		return regmap_field_write(sds->swcore_regs.mac_mode_force, 1);
+	if (sds->swcore_regs.mode_force)
+		return regmap_field_write(sds->swcore_regs.mode_force, 1);
 
 	return 0;
 }
@@ -1276,7 +1276,7 @@ static int rtpcs_838x_sds_set_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
 	u8 int_mode_shift, int_mode_val;
 	int ret;
 
-	ret = rtpcs_sds_set_mac_mode(sds, hw_mode);
+	ret = rtpcs_sds_set_swcore_mode(sds, hw_mode);
 	if (ret)
 		return ret;
 
@@ -1362,7 +1362,7 @@ static int rtpcs_838x_sds_probe(struct rtpcs_serdes *sds)
 	 * SDS_MODE_SEL packs 5-bit fields in reverse order: SDS 0 at [25:29],
 	 * SDS 5 at [0:4].
 	 */
-	return rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mac_mode,
+	return rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode,
 				     RTPCS_838X_SDS_MODE_SEL, lsb, lsb + 4);
 }
 
@@ -1465,7 +1465,7 @@ static int rtpcs_839x_sds_probe(struct rtpcs_serdes *sds)
 	u8 lsb = (id % 8) * 4;
 	int ret;
 
-	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mac_mode,
+	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode,
 				    RTPCS_839X_MAC_SERDES_IF_CTRL + (id / 8) * 4,
 				    lsb, lsb + 3);
 	if (ret)
@@ -1628,7 +1628,7 @@ static int rtpcs_839x_sds_set_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
 				   enum rtpcs_sds_usxgmii_submode submode)
 {
 	/* USXGMII not supported, thus no submode handling */
-	return rtpcs_sds_set_mac_mode(sds, hw_mode);
+	return rtpcs_sds_set_swcore_mode(sds, hw_mode);
 }
 
 /* RTL93XX */
@@ -2065,11 +2065,11 @@ static int rtpcs_93xx_sds_apply_usxgmii_submode(struct rtpcs_serdes *sds,
 	return regmap_field_write(sds->swcore_regs.usxgmii_submode, val);
 }
 
-static int rtpcs_93xx_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
+static int rtpcs_93xx_sds_set_swcore_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
 	int ret;
 
-	ret = rtpcs_sds_set_mac_mode(sds, hw_mode);
+	ret = rtpcs_sds_set_swcore_mode(sds, hw_mode);
 	if (ret)
 		return ret;
 	msleep(10);
@@ -2077,9 +2077,10 @@ static int rtpcs_93xx_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_
 	return 0;
 }
 
-static int rtpcs_93xx_sds_set_mac_driven_mode(struct rtpcs_serdes *sds,
-					      enum rtpcs_sds_mode hw_mode,
-					      enum rtpcs_sds_usxgmii_submode submode)
+/* Release the local override so switch-core mode selection drives the SerDes. */
+static int rtpcs_93xx_sds_set_swcore_driven_mode(struct rtpcs_serdes *sds,
+						 enum rtpcs_sds_mode hw_mode,
+						 enum rtpcs_sds_usxgmii_submode submode)
 {
 	int ret;
 
@@ -2088,14 +2089,15 @@ static int rtpcs_93xx_sds_set_mac_driven_mode(struct rtpcs_serdes *sds,
 	if (ret)
 		return ret;
 
-	ret = rtpcs_93xx_sds_set_mac_mode(sds, hw_mode);
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, hw_mode);
 	if (ret)
 		return ret;
 
 	return rtpcs_93xx_sds_apply_usxgmii_submode(sds, submode);
 }
 
-static int rtpcs_93xx_sds_set_ip_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
+/* Override switch-core mode selection through the SerDes-local mode field. */
+static int rtpcs_93xx_sds_set_mode_override(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
 	u16 prg_val;
 	int raw;
@@ -2278,7 +2280,7 @@ unlock:
 /* RTL930X */
 
 /* This mapping is not coherent so it cannot be expressed arithmetically */
-static const struct reg_field rtpcs_930x_mac_mode_fields[RTPCS_930X_SERDES_CNT] = {
+static const struct reg_field rtpcs_930x_swcore_mode_fields[RTPCS_930X_SERDES_CNT] = {
 	[0]  = REG_FIELD(RTPCS_930X_SDS_MODE_SEL_0,  0,  4),
 	[1]  = REG_FIELD(RTPCS_930X_SDS_MODE_SEL_0,  6, 10),
 	[2]  = REG_FIELD(RTPCS_930X_SDS_MODE_SEL_0, 12, 16),
@@ -2573,11 +2575,11 @@ static int rtpcs_930x_sds_set_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
 	case RTPCS_SDS_MODE_1000BASEX:
 	case RTPCS_SDS_MODE_2500BASEX:
 	case RTPCS_SDS_MODE_10GBASER:
-		ret = rtpcs_93xx_sds_set_ip_mode(sds, hw_mode);
+		ret = rtpcs_93xx_sds_set_mode_override(sds, hw_mode);
 		break;
 
 	default:
-		ret = rtpcs_93xx_sds_set_mac_driven_mode(sds, hw_mode, submode);
+		ret = rtpcs_93xx_sds_set_swcore_driven_mode(sds, hw_mode, submode);
 		break;
 	}
 	if (ret)
@@ -2602,12 +2604,12 @@ static int rtpcs_930x_sds_deactivate(struct rtpcs_serdes *sds)
 	if (ret)
 		return ret;
 
-	/* Force MAC and IP mode registers to OFF, leaving the SerDes inert. */
-	ret = rtpcs_93xx_sds_set_mac_mode(sds, RTPCS_SDS_MODE_OFF);
+	/* Select OFF through both the switch-core selector and the local override. */
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF);
 	if (ret)
 		return ret;
 
-	ret = rtpcs_93xx_sds_set_ip_mode(sds, RTPCS_SDS_MODE_OFF);
+	ret = rtpcs_93xx_sds_set_mode_override(sds, RTPCS_SDS_MODE_OFF);
 	if (ret)
 		return ret;
 
@@ -3656,10 +3658,10 @@ static int rtpcs_930x_sds_probe(struct rtpcs_serdes *sds)
 
 	rtpcs_93xx_sds_fill_caps(sds);
 
-	sds->swcore_regs.mac_mode = devm_regmap_field_alloc(dev, map,
-							    rtpcs_930x_mac_mode_fields[id]);
-	if (IS_ERR(sds->swcore_regs.mac_mode))
-		return PTR_ERR(sds->swcore_regs.mac_mode);
+	sds->swcore_regs.mode = devm_regmap_field_alloc(dev, map,
+							rtpcs_930x_swcore_mode_fields[id]);
+	if (IS_ERR(sds->swcore_regs.mode))
+		return PTR_ERR(sds->swcore_regs.mode);
 
 	/* submode only for 10G SerDes (id 2-9) */
 	if (sds->type == RTPCS_SDS_TYPE_10G) {
@@ -4018,17 +4020,17 @@ static int rtpcs_931x_sds_set_power_down(struct rtpcs_serdes *sds, bool down)
 	return rtpcs_931x_sds_set_clock_enabled(sds, !down);
 }
 
-static int rtpcs_931x_sds_apply_ip_mode(struct rtpcs_serdes *sds,
-					enum rtpcs_sds_mode hw_mode)
+static int rtpcs_931x_sds_apply_mode_override(struct rtpcs_serdes *sds,
+					      enum rtpcs_sds_mode hw_mode)
 {
 	int ret;
 
 	rtpcs_931x_sds_clear_symerr(sds, hw_mode);
-	ret = rtpcs_93xx_sds_set_mac_mode(sds, RTPCS_SDS_MODE_OFF);
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF);
 	if (ret)
 		return ret;
 
-	return rtpcs_93xx_sds_set_ip_mode(sds, hw_mode);
+	return rtpcs_93xx_sds_set_mode_override(sds, hw_mode);
 }
 
 static int rtpcs_931x_sds_set_mode(struct rtpcs_serdes *sds,
@@ -4038,9 +4040,9 @@ static int rtpcs_931x_sds_set_mode(struct rtpcs_serdes *sds,
 	int ret;
 
 	if (hw_mode == RTPCS_SDS_MODE_XSGMII)
-		return rtpcs_93xx_sds_set_mac_driven_mode(sds, hw_mode, submode);
+		return rtpcs_93xx_sds_set_swcore_driven_mode(sds, hw_mode, submode);
 
-	ret = rtpcs_931x_sds_apply_ip_mode(sds, hw_mode);
+	ret = rtpcs_931x_sds_apply_mode_override(sds, hw_mode);
 	if (ret)
 		return ret;
 
@@ -4785,17 +4787,17 @@ static int rtpcs_931x_sds_probe(struct rtpcs_serdes *sds)
 	rtpcs_93xx_sds_fill_caps(sds);
 
 	/*
-	 * Width is 7 bits (lsb..lsb+6) so every MAC mode write also clears
+	 * Width is 7 bits (lsb..lsb+6) so every switch-core mode write also clears
 	 * bit 5 (FEC enable) and bit 6 (10G speedup). These are mode-dependent
 	 * and not yet programmed here; keeping them cleared matches the
 	 * original 8-bit-wide write behaviour.
 	 */
-	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mac_mode,
+	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode,
 				    base, lsb, lsb + 6);
 	if (ret)
 		return ret;
 
-	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mac_mode_force,
+	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode_force,
 				    base, lsb + 7, lsb + 7);
 	if (ret)
 		return ret;
