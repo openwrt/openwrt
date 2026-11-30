@@ -231,3 +231,14 @@ define Device/quantum_q1000k-ubi
   SOC := an7581
 endef
 TARGET_DEVICES += quantum_q1000k-ubi
+
+define Device/skyworth_sk-g7220
+  $(Device/FitImage)
+  DEVICE_VENDOR := Skyworth
+  DEVICE_MODEL := SK-G7220
+  DEVICE_PACKAGES += kmod-usb-ohci kmod-usb2 kmod-usb3 \
+                     hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7996e kmod-mt7992-firmware airoha-an7581-npu-firmware \
+                     airoha-en8811h-firmware kmod-phy-airoha-en8811h
+endef
+TARGET_DEVICES += skyworth_sk-g7220
