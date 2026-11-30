@@ -83,7 +83,8 @@ platform_do_upgrade() {
   genexis,zephyr)
     fit_do_upgrade "$1"
     ;;
-  mikrotik,e50ug)
+  mikrotik,e50ug |\
+  mikrotik,e60iugs)
     platform_do_upgrade_mikrotik_nand "$1"
     ;;
   *)
