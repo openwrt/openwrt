@@ -9,10 +9,12 @@ required, both the q6 and m3 firmware files. As such, add support for
 loading up to 3 firmware files.
 
 Signed-off-by: George Moussalem <george.moussalem@outlook.com>
+[ rebased onto v14 of the driver, check the firmware-name allocation ]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
 +++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
-@@ -25,6 +25,8 @@
+@@ -21,6 +21,8 @@
  
  #define Q6_WAIT_TIMEOUT			(5 * HZ)
  
@@ -21,15 +23,15 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  struct wcss_sec {
  	struct device *dev;
  	struct qcom_rproc_glink glink_subdev;
-@@ -35,6 +37,7 @@ struct wcss_sec {
+@@ -31,6 +33,7 @@ struct wcss_sec {
  	void *mem_region;
  	size_t mem_size;
  	const struct wcss_data *desc;
 +	const char **firmware;
+ };
  
- 	struct mbox_client mbox_client;
- 	struct mbox_chan *mbox_chan;
-@@ -137,7 +140,8 @@ static int wcss_sec_load(struct rproc *r
+ struct wcss_data {
+@@ -110,13 +113,35 @@ static int wcss_sec_load(struct rproc *r
  {
  	struct wcss_sec *wcss = rproc->priv;
  	struct device *dev = wcss->dev;
@@ -37,50 +39,53 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
 +	const struct firmware *fw_hdl;
 +	int i, ret;
  
- 	if (wcss->desc->use_tmelcom) {
- 		wcss->metadata = qcom_mdt_read_metadata(fw, &wcss->metadata_len,
-@@ -161,6 +165,28 @@ static int wcss_sec_load(struct rproc *r
- 				    wcss->mem_phys, wcss->mem_size, &wcss->mem_reloc);
- 		if (ret)
- 			return ret;
-+
-+		for (i = 1; i < MAX_FIRMWARE; i++) {
-+			if (!wcss->firmware[i])
-+				continue;
-+
-+			ret = request_firmware(&fw_hdl, wcss->firmware[i], dev);
-+
-+			if (ret)
-+				continue;
-+
-+			ret = qcom_mdt_load_no_init(dev, fw_hdl, wcss->firmware[i],
-+						    wcss->mem_region, wcss->mem_phys,
-+						    wcss->mem_size, &wcss->mem_reloc);
-+
-+			release_firmware(fw_hdl);
-+
-+			if (ret) {
-+				dev_err(dev, "error %d loading firmware %s\n",
-+					ret, wcss->firmware[i]);
-+				return ret;
-+			}
-+		}
- 	}
+ 	ret = qcom_mdt_load(dev, fw, rproc->firmware, wcss->desc->pasid, wcss->mem_region,
+ 			    wcss->mem_phys, wcss->mem_size, &wcss->mem_reloc);
+ 	if (ret)
+ 		return ret;
  
++	for (i = 1; i < MAX_FIRMWARE; i++) {
++		if (!wcss->firmware[i])
++			continue;
++
++		ret = request_firmware(&fw_hdl, wcss->firmware[i], dev);
++		if (ret)
++			continue;
++
++		ret = qcom_mdt_load_no_init(dev, fw_hdl, wcss->firmware[i],
++					    wcss->mem_region, wcss->mem_phys,
++					    wcss->mem_size, &wcss->mem_reloc);
++
++		release_firmware(fw_hdl);
++
++		if (ret) {
++			dev_err(dev, "error %d loading firmware %s\n",
++				ret, wcss->firmware[i]);
++			return ret;
++		}
++	}
++
  	qcom_pil_info_store("wcss", wcss->mem_phys, wcss->mem_size);
-@@ -291,17 +317,20 @@ static int wcss_sec_probe(struct platfor
+ 
+ 	return 0;
+@@ -233,20 +258,25 @@ static int wcss_sec_alloc_memory_region(
+ static int wcss_sec_probe(struct platform_device *pdev)
+ {
+ 	const struct wcss_data *desc = of_device_get_match_data(&pdev->dev);
+-	const char *fw_name = NULL;
++	const char **firmware;
  	struct wcss_sec *wcss;
  	struct clk *sleep_clk;
  	struct clk *int_clk;
--	const char *fw_name = NULL;
-+	const char **firmware = NULL;
- 	const struct wcss_data *desc = of_device_get_match_data(&pdev->dev);
+ 	struct rproc *rproc;
  	int ret;
  
 -	ret = of_property_read_string(pdev->dev.of_node, "firmware-name",
 -				      &fw_name);
-+	firmware = devm_kcalloc(&pdev->dev, MAX_FIRMWARE,
-+				sizeof(*firmware), GFP_KERNEL);
++	firmware = devm_kcalloc(&pdev->dev, MAX_FIRMWARE, sizeof(*firmware),
++				GFP_KERNEL);
++	if (!firmware)
++		return -ENOMEM;
 +
 +	ret = of_property_read_string_array(pdev->dev.of_node, "firmware-name",
 +					    firmware, MAX_FIRMWARE);
@@ -93,7 +98,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  	if (!rproc) {
  		dev_err(&pdev->dev, "failed to allocate rproc\n");
  		return -ENOMEM;
-@@ -310,6 +339,7 @@ static int wcss_sec_probe(struct platfor
+@@ -255,6 +285,7 @@ static int wcss_sec_probe(struct platfor
  	wcss = rproc->priv;
  	wcss->dev = &pdev->dev;
  	wcss->desc = desc;
