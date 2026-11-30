@@ -1,0 +1,1083 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+#include <dt-bindings/clock/en7523-clk.h>
+
+#include <dt-bindings/reset/econet,en751221-scu.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/soc/airoha,scu-ssr.h>
+#include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/soc/airoha,soc-variant.h>
+
+/ {
+	compatible = "econet,en751221";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		qdma0_buf: qdma0-buf {
+			size = <0x00200000>;
+			alignment = <0x00010000>;
+			alloc-ranges = <0x00200000 0x0fe00000>;
+			no-map;
+		};
+
+		qdma1_buf: qdma1-buf {
+			size = <0x00800000>;
+			alignment = <0x00010000>;
+			alloc-ranges = <0x00200000 0x0fe00000>;
+			no-map;
+		};
+	};
+
+	aliases {
+		serial0 = &uart1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	hpt_clock: clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;  /* 200 MHz */
+	};
+
+	i2cclock: i2cclock@0 {
+		#clock-cells = <0>;
+		compatible = "fixed-clock";
+
+		/* 20 MHz */
+		clock-frequency = <20000000>;
+	};
+
+	cpus: cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "mips,mips34Kc";
+			reg = <0>;
+			clocks = <&scuclk EN7523_CLK_CPU>;
+			operating-points-v2 = <&cpu_opp_table>;
+		};
+
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "mips,mips34Kc";
+			reg = <1>;
+			clocks = <&scuclk EN7523_CLK_CPU>;
+			operating-points-v2 = <&cpu_opp_table>;
+		};
+	};
+
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		cpu_opp_700: opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+		};
+
+		cpu_opp_800: opp-800000000 {
+			opp-hz = /bits/ 64 <800000000>;
+		};
+
+		cpu_opp_900: opp-900000000 {
+			opp-hz = /bits/ 64 <900000000>;
+		};
+
+		cpu_opp_1000: opp-1000000000 {
+			opp-hz = /bits/ 64 <1000000000>;
+			turbo-mode;
+		};
+	};
+
+	cpuintc: interrupt-controller {
+		compatible = "mti,cpu-interrupt-controller";
+		interrupt-controller;
+		#address-cells = <0>;
+		#interrupt-cells = <1>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		interrupt-parent = <&intc>;
+
+		spi0: spi@1fa10000 {
+			compatible = "econet,en751221-spi";
+			reg = <0x1fa10000 0x140>;
+
+			clocks = <&scuclk EN7523_CLK_SPI>;
+			clock-names = "spi";
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		pcie_phy1: pcie-phy@1fac0000 {
+			compatible = "econet,en751221-pcie-phy1";
+			reg = <0x1fac0000 0x1000>;
+			#phy-cells = <0>;
+		};
+
+		pcie_phy0: pcie-phy@1faf2000 {
+			compatible = "econet,en751221-pcie-phy0";
+			reg = <0x1faf2000 0x1000>;
+			#phy-cells = <0>;
+		};
+
+		intc: interrupt-controller@1fb40000 {
+			compatible = "econet,en751221-intc";
+			reg = <0x1fb40000 0x100>;
+
+			interrupt-parent = <&cpuintc>;
+			interrupts = <2>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+
+			econet,shadow-interrupts = <7 2>, <8 3>, <13 12>, <30 29>;
+			econet,cpu-interrupt-map = <7 0>, <8 1>;
+		};
+
+		timer_hpt: timer@1fbf0400 {
+			compatible = "econet,en751221-timer";
+			reg = <0x1fbf0400 0x100>;
+
+			interrupts = <30>;
+			clocks = <&hpt_clock>;
+		};
+
+		dramc: memory-controller@1fb20000 {
+			compatible = "econet,en751221-dramc";
+			reg = <0x1fb20000 0x1000>;
+			reg-names = "dramc";
+			airoha,scu = <&scuclk>;
+		};
+
+		chip_scu: syscon@1fa20000 {
+			compatible = "airoha,chip-scu", "syscon";
+			reg = <0x1fa20000 0x400>;
+		};
+
+		scu_efuse: syscon@1fbf8200 {
+			compatible = "airoha,scu-efuse", "syscon";
+			reg = <0x1fbf8200 0x1c>;
+		};
+
+		gdma: dma-controller@1fb30000 {
+			compatible = "econet,en751221-gdma";
+			reg = <0x1fb30000 0x1000>;
+
+			resets = <&scuclk EN751221_GDMA_RST>;
+
+			#dma-cells = <1>;
+			dma-channels = <8>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+
+			gdma_channel0: dma-channel@0 {
+				reg = <0>;
+			};
+
+			gdma_channel1: dma-channel@1 {
+				reg = <1>;
+			};
+
+			gdma_channel2: dma-channel@2 {
+				reg = <2>;
+			};
+
+			gdma_channel3: dma-channel@3 {
+				reg = <3>;
+			};
+
+			gdma_channel4: dma-channel@4 {
+				reg = <4>;
+			};
+
+			gdma_channel5: dma-channel@5 {
+				reg = <5>;
+			};
+
+			gdma_channel6: dma-channel@6 {
+				reg = <6>;
+			};
+
+			gdma_channel7: dma-channel@7 {
+				reg = <7>;
+			};
+		};
+
+		scuclk: system-controller@1fb00000 {
+			compatible = "econet,en751221-scu", "syscon";
+			reg = <0x1fb00000 0x1000>;
+
+			airoha,chip-scu = <&chip_scu>;
+			airoha,scu-efuse = <&scu_efuse>;
+
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+
+		watchdog: watchdog@1fbf0100 {
+			compatible = "econet,en751221-wdt";
+			reg = <0x1fbf0100 0x3c>;
+
+			clocks = <&scuclk EN7523_CLK_BUS>;
+			clock-names = "bus";
+		};
+
+		crypto@1e004000 {
+			compatible = "inside-secure,safexcel-eip93ies";
+			reg = <0x1fb70000 0x1000>;
+
+			interrupts = <28>;
+		};
+
+		i2c0: i2c0@1fbf8000 {
+			// compatible = "airoha,en7523-i2c";
+			compatible = "mediatek,mt7621-i2c";
+			reg = <0x1fbf8000 0x100>;
+
+			clocks = <&i2cclock>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c_pins>;
+
+			/* 100 kHz */
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		pciecfg: pciecfg@1fb80000 {
+			compatible = "mediatek,generic-pciecfg", "syscon";
+			reg = <0x1fb80000 0x1000>;
+		};
+
+		pcie0: pcie@1fb81000 {
+			compatible = "econet,en7528-pcie";
+			device_type = "pci";
+			reg = <0x1fb81000 0x1000>;
+			reg-names = "port0";
+			linux,pci-domain = <0>;
+
+			#address-cells = <3>;
+			#size-cells = <2>;
+
+			interrupts = <23>;
+			interrupt-names = "pcie_irq";
+
+			clocks = <&scuclk EN7523_CLK_PCIE>;
+			clock-names = "sys_ck0";
+
+			phys = <&pcie_phy0>;
+			phy-names = "pcie-phy0";
+
+			bus-range = <0x00 0xff>;
+			ranges = <0x01000000 0 0x00000000 0x1f600000 0 0x00008000>,
+				 <0x82000000 0 0x20000000 0x20000000 0 0x08000000>;
+
+			status = "disabled";
+
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc0 0>,
+					<0 0 0 2 &pcie_intc0 1>,
+					<0 0 0 3 &pcie_intc0 2>,
+					<0 0 0 4 &pcie_intc0 3>;
+
+			pcie_intc0: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+
+			pcie0_slot0: pcie@0,0 {
+				reg = <0x0000 0 0 0 0>;
+				device_type = "pci";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+			};
+		};
+
+		pcie1: pcie@1fb83000 {
+			compatible = "econet,en7528-pcie";
+			device_type = "pci";
+			reg = <0x1fb83000 0x1000>;
+			reg-names = "port1";
+			linux,pci-domain = <1>;
+
+			#address-cells = <3>;
+			#size-cells = <2>;
+
+			interrupts = <24>;
+			interrupt-names = "pcie_irq";
+
+			clocks = <&scuclk EN7523_CLK_PCIE>;
+			clock-names = "sys_ck1";
+
+			phys = <&pcie_phy1>;
+			phy-names = "pcie-phy1";
+
+			bus-range = <0x00 0xff>;
+			ranges = <0x81000000 0 0x00000000 0x1f608000 0 0x00008000>,
+				 <0x82000000 0 0x28000000 0x28000000 0 0x08000000>;
+
+			status = "disabled";
+
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc1 0>,
+					<0 0 0 2 &pcie_intc1 1>,
+					<0 0 0 3 &pcie_intc1 2>,
+					<0 0 0 4 &pcie_intc1 3>;
+
+			pcie_intc1: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+
+			pcie1_slot1: pcie@1,0 {
+				reg = <0x0800 0 0 0 0>;
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+			};
+		};
+
+		usb0: usb@1fb90000 {
+			compatible = "mediatek,mt8173-xhci", "mediatek,mtk-xhci";
+			reg = <0x1fb90000 0x4000>,
+			      <0x1fa80700 0x100>;
+			reg-names = "mac", "ippc";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			interrupts = <17>;
+			usb3-lpm-capable;
+		};
+
+		uart1: serial@1fbf0000 {
+			compatible = "airoha,en7523-uart";
+			reg = <0x1fbf0000 0x30>;
+			reg-io-width = <4>;
+			reg-shift = <2>;
+			clock-frequency = <20000000>;
+	
+			interrupts = <0>;
+		};
+
+		system-controller@1fbf0200 {
+			compatible = "syscon", "simple-mfd";
+			reg = <0x1fbf0200 0xc0>;
+
+			pinctrl: pinctrl {
+				compatible = "econet,en751221-pinctrl";
+				airoha,chip-scu = <&chip_scu>;
+
+				interrupts = <10>;
+
+				gpio-controller;
+				#gpio-cells = <2>;
+				gpio-ranges = <&pinctrl 0 13 31>;
+
+				interrupt-controller;
+				#interrupt-cells = <2>;
+
+				i2c_pins: i2c-pins {
+					mux {
+						function = "pon_i2c";
+						groups = "pon_i2c";
+					};
+				};
+
+				pon_pinctrl: pon {
+					mux {
+						function = "pon";
+						groups = "pon";
+					};
+				};
+
+				pcm1_pins: pcm1-pins {
+					mux {
+						function = "pcm";
+						groups = "pcm1";
+					};
+				};
+
+				pcm2_pins: pcm2-pins {
+					mux {
+						function = "pcm";
+						groups = "pcm2";
+					};
+				};
+
+				pcm_spi_pins: pcm-spi-pins {
+					mux {
+						function = "pcm_spi";
+						groups = "pcm_spi", "pcm_spi_rst";
+					};
+				};
+
+				pcm_spi_cs4_pins: pcm-spi-cs4-pins {
+					mux {
+						function = "pcm_spi";
+						groups = "pcm_spi_cs4";
+					};
+				};
+			};
+		};
+
+		pcm0: pcm@1fbd0000 {
+			compatible = "econet,en751221-pcm";
+			reg = <0x1fbd0000 0x1000>;
+			reg-names = "pcm";
+
+			/* PCM1 input in the EN751221 interrupt controller. */
+			interrupts = <11>;
+
+			resets = <&scuclk EN751221_PCM1_RST>;
+			reset-names = "pcm";
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcm1_pins>;
+
+			/* read back from stock firmware; see pcm_asterisk docs/01 */
+			airoha,pcm-interface-control = <0xf5071306>;
+
+			/*
+			 * 16-bit slots at bit offsets 32, 48, 64, 80, 96, 112,
+			 * 128, 144. Two slots per register; low half is the even
+			 * slot, high half the odd one.
+			 */
+			airoha,tx-slot-config = <0x10301020 0x10501040
+						 0x10701060 0x10901080>;
+			airoha,rx-slot-config = <0x10301020 0x10501040
+						 0x10701060 0x10901080>;
+			airoha,dma-channel-mask = <0xff>;
+
+			status = "disabled";
+		};
+
+		/* Second PCM instance. Present in silicon; rarely wired up. */
+		pcm1: pcm@1fbd2000 {
+			compatible = "econet,en751221-pcm";
+			reg = <0x1fbd2000 0x1000>;
+			reg-names = "pcm";
+			/* PCM2 input; hwirq 33 is in the controller's second bank. */
+			interrupts = <33>;
+			resets = <&scuclk EN751221_PCM2_RST>;
+			reset-names = "pcm";
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcm2_pins>;
+			airoha,pcm-interface-control = <0xf5071306>;
+			status = "disabled";
+		};
+
+		/*
+		 * ZSI: the SLIC control channel multiplexed over the PCM bus.
+		 * It rides the pcm2 pins, so a board that enables this cannot
+		 * also mux pcm2 on pcm1 above.
+		 */
+		zsi0: zsi@1fbd1000 {
+			compatible = "econet,en751221-zsi";
+			reg = <0x1fbd1000 0x1000>;
+			reg-names = "zsi";
+
+			airoha,scu = <&scuclk>;
+			airoha,chip-scu = <&chip_scu>;
+			resets = <&scuclk EN751221_PCM1_ZSI_ISI_RST>;
+			reset-names = "zsi";
+
+			/*
+			 * Temporary compatibility path: the current MIPS clock provider
+			 * has no SLIC clock. These raw offsets are verified on EN751221
+			 * only and the driver rejects this property on other SoCs.
+			 */
+			airoha,legacy-scu-programming;
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcm_spi_pins>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/*
+			 * Inter-byte gap. The wrapper acknowledges a byte as soon
+			 * as it has sent it, but the SLIC still has to clock it
+			 * over the 8 kHz bus. Below about 2000 us the SLIC
+			 * mis-parses profile streams.
+			 */
+			airoha,zsi-gap-us = <5000>;
+
+			status = "disabled";
+		};
+
+		xpon_phy: phy@1faf0000 {
+			compatible = "econet,en751221-xpon-phy";
+			// reg = <0x1faf0000 0x5000>;
+			reg = <0x1faf0000 0x600>;
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&pon_pinctrl>;
+
+			resets = <&scuclk EN751221_XPON_PHY_RST>;
+			reset-names = "phy";
+
+			airoha,scu = <&scuclk>;
+			airoha,chip-scu = <&chip_scu>;
+
+			tx-disable-gpios = <&pinctrl 16 GPIO_ACTIVE_HIGH>;
+
+			#phy-cells = <0>;
+
+			status = "disabled";
+		};
+
+		xpon: xmac@1fb60000 {
+			compatible = "econet,en751221-xpon";
+
+			reg = <0x1fb60000 0x10000>,
+			      <0x1fa2ff24 0x4>;
+			reg-names = "mac", "tx-off";
+
+			interrupts = <18>;
+			interrupt-names = "dying-gasp";
+
+			resets = <&scuclk EN751221_XPON_MAC_RST>;
+			reset-names = "mac";
+
+			phys = <&xpon_phy>;
+			phy-names = "xpon";
+
+			ethernet = <&gdm2_pon>;
+			airoha,scu = <&scuclk>;
+		};
+
+		xdsl: dsl@1f900000 {
+			compatible = "econet,en751221-xdsl";
+			reg = <0x1f900000 0x10000>,
+			      <0x1fb62000 0x200>;
+			reg-names = "dmt", "ptm";
+
+			interrupts = <19>;
+			interrupt-names = "dmt";
+
+			resets = <&scuclk EN751221_DMT_RST>,
+			         <&scuclk EN751221_PTM_MAC_RST>;
+			reset-names = "dmt", "ptm";
+
+			ethernet = <&gdm2_xdsl>;
+			airoha,scu = <&scuclk>;
+
+			status = "disabled";
+		};
+
+		eth: ethernet@1fb50000 {
+			compatible = "econet,en751221-eth";
+			status = "disabled";
+			reg = <0x1fb50000 0x2600>,
+			      <0x1fb54000 0x1000>,
+			      <0x1fb55000 0x1000>,
+			      <0x1fbf9000 0x1000>;
+			reg-names = "fe", "qdma0", "qdma1", "gdmp";
+
+			memory-region = <&qdma0_buf>, <&qdma1_buf>;
+			memory-region-names = "qdma0-buf", "qdma1-buf";
+
+			interrupts = <21>, <22>;
+			interrupt-names = "qdma0", "qdma1";
+
+			resets = <&scuclk EN751221_FE_RST>,
+			         <&scuclk EN751221_FE_QDMA1_RST>,
+			         <&scuclk EN751221_FE_QDMA2_RST>,
+			         <&scuclk EN751221_GDMA_RST>,
+			         <&scuclk EN751221_FE_UNZIP_RST>,
+			         <&scuclk EN751221_GDMP_RST>;
+			reset-names = "fe", "pdma", "qdma", /* rename to pdma, qdma */
+			              "gdma", "fe-unzip", "gdmp";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gdm1: ethernet@1 {
+				compatible = "airoha,eth-mac";
+				reg = <1>;
+				phy-mode = "internal";
+				status = "disabled";
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+					pause;
+				};
+			};
+
+			ethernet@2 {
+				compatible = "airoha,eth-mac";
+				reg = <2>;
+
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				gdm2_pon: ethernet-port@0 {
+					compatible = "airoha,eth-pon";
+					reg = <0>;
+					airoha,xpon = <&xpon>;
+					phy-mode = "internal";
+					status = "disabled";
+				};
+
+				gdm2_xdsl: ethernet-port@1 {
+					compatible = "airoha,eth-xdsl";
+					reg = <1>;
+					phy-mode = "internal";
+					status = "disabled";
+				};
+			};
+		};
+
+		switch0: switch@1fb58000 {
+			compatible = "econet,en751221-switch";
+			reg = <0x1fb58000 0x8000>;
+			resets = <&scuclk EN751221_GSW_RST>;
+
+			status = "disabled";
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+			dsa,member = <0 0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				fsw_port0: port@0 {
+					reg = <0>;
+					phy-mode = "internal";
+					phy-handle = <&fsw_phy0>;
+					status = "disabled";
+					label = "lan1";
+				};
+
+				fsw_port1: port@1 {
+					reg = <1>;
+					phy-mode = "internal";
+					phy-handle = <&fsw_phy1>;
+					status = "disabled";
+					label = "lan2";
+				};
+
+				fsw_port2: port@2 {
+					reg = <2>;
+					phy-mode = "internal";
+					phy-handle = <&fsw_phy2>;
+					status = "disabled";
+					label = "lan3";
+				};
+
+				fsw_port3: port@3 {
+					reg = <3>;
+					phy-mode = "internal";
+					phy-handle = <&fsw_phy3>;
+					status = "disabled";
+					label = "lan4";
+				};
+
+				fsw_port4: port@4 {
+					reg = <4>;
+					phy-mode = "internal";
+					phy-handle = <&fsw_phy4>;
+					status = "disabled";
+					label = "lan5";
+				};
+
+				gport5: port@5 {
+					reg = <5>;
+					phy-mode = "trgmii";
+					link = <&mcm_port6>;
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+						pause;
+					};
+				};
+
+				port@6 {
+					reg = <6>;
+					label = "cpu";
+					ethernet = <&gdm1>;
+					phy-mode = "internal";
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+						pause;
+					};
+				};
+			};
+
+			mdio: mdio {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				fsw_phy0: ethernet-phy@8 {
+					compatible = "ethernet-phy-ieee802.3-c22";
+					reg = <8>;
+					phy-mode = "internal";
+					status = "disabled";
+
+					airoha,scu = <&scuclk>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						fsw_phy0_led0: led@0 {
+							reg = <0>;
+							function = LED_FUNCTION_LAN;
+							active-low;
+						};
+
+						fsw_phy0_led1: led@1 {
+							reg = <1>;
+							function = LED_FUNCTION_ACTIVITY;
+							status = "disabled";
+							active-low;
+						};
+					};
+				};
+
+				fsw_phy1: ethernet-phy@9 {
+					compatible = "ethernet-phy-ieee802.3-c22";
+					reg = <9>;
+					phy-mode = "internal";
+					status = "disabled";
+
+					airoha,scu = <&scuclk>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						fsw_phy1_led0: led@0 {
+							reg = <0>;
+							function = LED_FUNCTION_LAN;
+							active-low;
+						};
+
+						fsw_phy1_led1: led@1 {
+							reg = <1>;
+							function = LED_FUNCTION_ACTIVITY;
+							status = "disabled";
+							active-low;
+						};
+					};
+				};
+
+				fsw_phy2: ethernet-phy@10 {
+					compatible = "ethernet-phy-ieee802.3-c22";
+					reg = <10>;
+					phy-mode = "internal";
+					status = "disabled";
+
+					airoha,scu = <&scuclk>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						fsw_phy2_led0: led@0 {
+							reg = <0>;
+							function = LED_FUNCTION_LAN;
+							active-low;
+						};
+
+						fsw_phy2_led1: led@1 {
+							reg = <1>;
+							function = LED_FUNCTION_ACTIVITY;
+							status = "disabled";
+							active-low;
+						};
+					};
+				};
+
+				fsw_phy3: ethernet-phy@11 {
+					compatible = "ethernet-phy-ieee802.3-c22";
+					reg = <11>;
+					phy-mode = "internal";
+					status = "disabled";
+
+					airoha,scu = <&scuclk>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						fsw_phy3_led0: led@0 {
+							reg = <0>;
+							function = LED_FUNCTION_LAN;
+							active-low;
+						};
+
+						fsw_phy3_led1: led@1 {
+							reg = <1>;
+							function = LED_FUNCTION_ACTIVITY;
+							status = "disabled";
+							active-low;
+						};
+					};
+				};
+
+				fsw_phy4: ethernet-phy@12 {
+					compatible = "ethernet-phy-ieee802.3-c22";
+					reg = <12>;
+					phy-mode = "internal";
+					status = "disabled";
+
+					airoha,scu = <&scuclk>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						fsw_phy4_led0: led@0 {
+							reg = <0>;
+							function = LED_FUNCTION_LAN;
+							active-low;
+						};
+
+						fsw_phy4_led1: led@1 {
+							reg = <1>;
+							function = LED_FUNCTION_ACTIVITY;
+							status = "disabled";
+							active-low;
+						};
+					};
+				};
+
+				switch1: switch@1f {
+					compatible = "econet,en751221-switch";
+					reg = <0x1f>;
+					mediatek,mcm;
+					dsa,member = <0 1>;
+					status = "disabled";
+
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					ports {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						gsw_port0: port@0 {
+							reg = <0>;
+							phy-mode = "gmii";
+							phy-handle = <&gsw_phy0>;
+							status = "disabled";
+							label = "lan1";
+						};
+
+						gsw_port1: port@1 {
+							reg = <1>;
+							phy-mode = "gmii";
+							phy-handle = <&gsw_phy1>;
+							status = "disabled";
+							label = "lan2";
+						};
+
+						gsw_port2: port@2 {
+							reg = <2>;
+							phy-mode = "gmii";
+							phy-handle = <&gsw_phy2>;
+							status = "disabled";
+							label = "lan3";
+						};
+
+						gsw_port3: port@3 {
+							reg = <3>;
+							phy-mode = "gmii";
+							phy-handle = <&gsw_phy3>;
+							status = "disabled";
+							label = "lan4";
+						};
+
+						gsw_port4: port@4 {
+							reg = <4>;
+							phy-mode = "gmii";
+							phy-handle = <&gsw_phy4>;
+							status = "disabled";
+							label = "lan5";
+						};
+
+						mcm_port6: port@6 {
+							reg = <6>;
+							phy-mode = "trgmii";
+							link = <&gport5>;
+
+							fixed-link {
+								speed = <1000>;
+								full-duplex;
+								pause;
+							};
+						};
+					};
+
+					mdio {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						gsw_phy0: ethernet-phy@0 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <0>;
+
+							airoha,scu = <&scuclk>;
+
+							leds {
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								gsw_phy0_led0: led@0 {
+									reg = <0>;
+									function = LED_FUNCTION_LAN;
+									status = "disabled";
+									active-low;
+								};
+
+								gsw_phy0_led1: led@1 {
+									reg = <1>;
+									function = LED_FUNCTION_ACTIVITY;
+									status = "disabled";
+									active-low;
+								};
+							};
+						};
+
+						gsw_phy1: ethernet-phy@1 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <1>;
+
+							airoha,scu = <&scuclk>;
+
+							leds {
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								gsw_phy1_led0: led@0 {
+									reg = <0>;
+									function = LED_FUNCTION_LAN;
+									status = "disabled";
+									active-low;
+								};
+
+								gsw_phy1_led1: led@1 {
+									reg = <1>;
+									function = LED_FUNCTION_ACTIVITY;
+									status = "disabled";
+									active-low;
+								};
+							};
+						};
+
+						gsw_phy2: ethernet-phy@2 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <2>;
+
+							airoha,scu = <&scuclk>;
+
+							leds {
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								gsw_phy2_led0: led@0 {
+									reg = <0>;
+									function = LED_FUNCTION_LAN;
+									status = "disabled";
+									active-low;
+								};
+
+								gsw_phy2_led1: led@1 {
+									reg = <1>;
+									function = LED_FUNCTION_ACTIVITY;
+									status = "disabled";
+									active-low;
+								};
+							};
+						};
+
+						gsw_phy3: ethernet-phy@3 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <3>;
+
+							airoha,scu = <&scuclk>;
+
+							leds {
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								gsw_phy3_led0: led@0 {
+									reg = <0>;
+									function = LED_FUNCTION_LAN;
+									status = "disabled";
+									active-low;
+								};
+
+								gsw_phy3_led1: led@1 {
+									reg = <1>;
+									function = LED_FUNCTION_ACTIVITY;
+									status = "disabled";
+									active-low;
+								};
+							};
+						};
+
+						gsw_phy4: ethernet-phy@4 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <4>;
+
+							airoha,scu = <&scuclk>;
+
+							leds {
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								gsw_phy4_led0: led@0 {
+									reg = <0>;
+									function = LED_FUNCTION_LAN;
+									status = "disabled";
+									active-low;
+								};
+
+								gsw_phy4_led1: led@1 {
+									reg = <1>;
+									function = LED_FUNCTION_ACTIVITY;
+									status = "disabled";
+									active-low;
+								};
+							};
+						};
+					};
+				};
+			};
+		};
+	};
+};
