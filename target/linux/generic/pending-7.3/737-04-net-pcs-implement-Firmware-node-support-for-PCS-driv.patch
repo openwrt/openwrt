@@ -1,8 +1,9 @@
-From 22774fb22c2338b77208e081d5bacf93582e5bb0 Mon Sep 17 00:00:00 2001
-From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Thu, 13 Aug 2026 10:35:08 +0200
-Subject: [PATCH 03/12] net: pcs: implement Firmware node support for PCS
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 4/15] net: pcs: implement Firmware node support for PCS
  driver
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Tue, 17 Nov 2026 13:39:44 +0100
+Message-Id: <20261117123956.11981-5-ansuelsmth@gmail.com>
 
 Implement the foundation of Firmware node support for PCS driver.
 
@@ -47,6 +48,8 @@ added to the available_pcs array.
 Co-developed-by: Daniel Golle <daniel@makrotopia.org>
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-5-ansuelsmth@gmail.com/
+[ 7.3: Kconfig/Makefile hunks rebased onto 7.3's drivers/net/pcs, which lacks the RK3568 XPCS glue (b9e7cb89aa); the code added is that of the posted revision ]
 ---
  drivers/net/pcs/Kconfig          |   6 +
  drivers/net/pcs/Makefile         |   1 +
@@ -75,14 +78,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	select PHYLINK
 --- a/drivers/net/pcs/Makefile
 +++ b/drivers/net/pcs/Makefile
-@@ -1,6 +1,7 @@
- # SPDX-License-Identifier: GPL-2.0
- # Makefile for Linux PCS drivers
- 
-+obj-$(CONFIG_FWNODE_PCS)	+= pcs.o
+@@ -4,6 +4,7 @@
  pcs_xpcs-$(CONFIG_PCS_XPCS)	:= pcs-xpcs.o pcs-xpcs-plat.o \
  				   pcs-xpcs-nxp.o pcs-xpcs-wx.o
  
++obj-$(CONFIG_FWNODE_PCS)	+= pcs.o
+ obj-$(CONFIG_PCS_XPCS)		+= pcs_xpcs.o
+ obj-$(CONFIG_PCS_LYNX)		+= pcs-lynx.o
+ obj-$(CONFIG_PCS_MTK_LYNXI)	+= pcs-mtk-lynxi.o
 --- /dev/null
 +++ b/drivers/net/pcs/pcs.c
 @@ -0,0 +1,245 @@
@@ -207,7 +210,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		return -EINVAL;
 +
 +	if (name) {
-+		index = fwnode_property_match_string(fwnode, "pcs-names",
++		index = fwnode_property_match_string(fwnode, "pcs-handle-names",
 +						     name);
 +		if (index < 0)
 +			return index;
