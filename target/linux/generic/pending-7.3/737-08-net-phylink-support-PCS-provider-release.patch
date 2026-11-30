@@ -1,7 +1,8 @@
-From 6ad15d53719cb1a7f625017a5b75c9f9f31871ff Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 8/15] net: phylink: support PCS provider release
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Thu, 13 Aug 2026 10:35:10 +0200
-Subject: [PATCH 05/12] net: phylink: support PCS provider release
+Date: Tue, 17 Nov 2026 13:39:48 +0100
+Message-Id: <20261117123956.11981-9-ansuelsmth@gmail.com>
 
 Add support for release of fwnode PCS from a PCS provider.
 This works by creating a global notifier for the PCS provider and
@@ -29,14 +30,16 @@ even if the PHY link is not up for the in-band case.
 Finally a phylink resolve is triggered to handle the PCS removal.
 
 Protect every access of phylink pcs_list with state_mutex to handle async
-PCS provider release.
+PCS provider release and capabilities recalculation.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-9-ansuelsmth@gmail.com/
+[ 7.3: hunks rebased onto the 7.3 phylink, which lacks the phy_port series (b8335326fe and the commits around it); the code added is that of the posted revision ]
 ---
- drivers/net/pcs/pcs.c     |  47 +++++++++++++
- drivers/net/phy/phylink.c | 143 ++++++++++++++++++++++++++++++++++++--
- include/linux/pcs/pcs.h   |  69 ++++++++++++++++++
- 3 files changed, 252 insertions(+), 7 deletions(-)
+ drivers/net/pcs/pcs.c     |  47 +++++++++
+ drivers/net/phy/phylink.c | 203 ++++++++++++++++++++++++++++++++------
+ include/linux/pcs/pcs.h   |  69 +++++++++++++
+ 3 files changed, 289 insertions(+), 30 deletions(-)
 
 --- a/drivers/net/pcs/pcs.c
 +++ b/drivers/net/pcs/pcs.c
@@ -110,15 +113,26 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	struct fwnode_reference_args out_args;
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -12,6 +12,7 @@
+@@ -11,8 +11,10 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/lockdep.h>
  #include <linux/netdevice.h>
++#include <linux/notifier.h>
  #include <linux/of.h>
  #include <linux/of_mdio.h>
 +#include <linux/pcs/pcs.h>
  #include <linux/phy.h>
  #include <linux/phy_fixed.h>
  #include <linux/phylink.h>
-@@ -63,6 +64,7 @@ struct phylink {
+@@ -36,6 +38,7 @@ enum {
+ 	PCS_STATE_DOWN = 0,
+ 	PCS_STATE_STARTING,
+ 	PCS_STATE_STARTED,
++	PCS_STATE_DETACHING,
+ };
+ 
+ /**
+@@ -68,6 +71,7 @@ struct phylink {
  
  	/* List of available PCS */
  	struct list_head pcs_list;
@@ -126,88 +140,51 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/* What interface are supported by the current link.
  	 * Can change on removal or addition of new PCS.
-@@ -546,11 +548,15 @@ static int phylink_validate_mac_and_pcs(
- 	bool pcs_found = false;
- 	int ret;
+@@ -930,13 +934,15 @@ static int phylink_parse_fixedlink(struc
+ 			     pl->link_config.speed);
  
-+	mutex_lock(&pl->state_mutex);
+ 	mutex_lock(&pl->state_mutex);
 +
- 	/* Get the PCS for this interface mode */
- 	if (pl->mac_ops->mac_select_pcs) {
- 		pcs = pl->mac_ops->mac_select_pcs(pl->config, state->interface);
--		if (IS_ERR(pcs))
-+		if (IS_ERR(pcs)) {
-+			mutex_unlock(&pl->state_mutex);
- 			return PTR_ERR(pcs);
-+		}
- 
- 		pcs_found = !!pcs;
- 	/*
-@@ -574,6 +580,7 @@ static int phylink_validate_mac_and_pcs(
- 		 * error and backtrace rather than oopsing the kernel.
- 		 */
- 		if (!pcs->ops) {
-+			mutex_unlock(&pl->state_mutex);
- 			phylink_err(pl, "interface %s: uninitialised PCS\n",
- 				    phy_modes(state->interface));
- 			dump_stack();
-@@ -583,6 +590,7 @@ static int phylink_validate_mac_and_pcs(
- 		/* Recheck PCS to handle legacy way for .mac_select_pcs */
- 		ret = phylink_validate_pcs_interface(pcs, state->interface);
- 		if (ret) {
-+			mutex_unlock(&pl->state_mutex);
- 			phylink_err(pl, "selected PCS does not support %s\n",
- 				    phy_modes(state->interface));
- 			return -EINVAL;
-@@ -591,8 +599,10 @@ static int phylink_validate_mac_and_pcs(
- 		/* Validate the link parameters with the PCS */
- 		if (pcs->ops->pcs_validate) {
- 			ret = pcs->ops->pcs_validate(pcs, supported, state);
--			if (ret < 0 || phylink_is_empty_linkmode(supported))
-+			if (ret < 0 || phylink_is_empty_linkmode(supported)) {
-+				mutex_unlock(&pl->state_mutex);
- 				return -EINVAL;
-+			}
- 
- 			/* Ensure the advertising mask is a subset of the
- 			 * supported mask.
-@@ -602,6 +612,8 @@ static int phylink_validate_mac_and_pcs(
- 		}
- 	}
+ 	ret = phylink_parse_fixedlink_capabilities(pl, &pl->link_config);
+-	mutex_unlock(&pl->state_mutex);
+ 	if (ret)
+ 		phylink_warn(pl, "fixed link %s duplex %dMbps not recognised\n",
+ 			     pl->link_config.duplex == DUPLEX_FULL ? "full" : "half",
+ 			     pl->link_config.speed);
  
 +	mutex_unlock(&pl->state_mutex);
 +
- 	/* Then validate the link parameters with the MAC */
- 	if (pl->mac_ops->mac_get_caps)
- 		capabilities = pl->mac_ops->mac_get_caps(pl->config,
-@@ -998,6 +1010,9 @@ static unsigned int phylink_inband_caps(
+ 	pl->link_config.link = 1;
+ 	pl->link_config.an_complete = 1;
+ 
+@@ -1150,6 +1156,9 @@ static unsigned int phylink_inband_caps(
+ 					 phy_interface_t interface)
  {
- 	struct phylink_pcs *pcs;
- 	bool pcs_found = false;
+ 	struct phylink_pcs *pcs = NULL;
 +	int ret = 0;
 +
 +	mutex_lock(&pl->state_mutex);
  
  	if (pl->mac_ops->mac_select_pcs) {
  		pcs = pl->mac_ops->mac_select_pcs(pl->config,
-@@ -1012,9 +1027,14 @@ static unsigned int phylink_inband_caps(
- 		}
+@@ -1166,9 +1175,14 @@ static unsigned int phylink_inband_caps(
  	}
- 	if (!pcs_found)
+ 
+ 	if (IS_ERR_OR_NULL(pcs))
 -		return 0;
 +		goto exit;
 +
 +	ret = phylink_pcs_inband_caps(pcs, interface);
- 
--	return phylink_pcs_inband_caps(pcs, interface);
++
 +exit:
 +	mutex_unlock(&pl->state_mutex);
-+
+ 
+-	return phylink_pcs_inband_caps(pcs, interface);
 +	return ret;
  }
  
  static void phylink_pcs_poll_stop(struct phylink *pl)
-@@ -1555,7 +1575,9 @@ static void phylink_mac_initial_config(s
+@@ -1709,7 +1723,9 @@ static void phylink_mac_initial_config(s
  	phylink_apply_manual_flow(pl, &link_state);
  	if (phy)
  		mutex_lock(&phy->lock);
@@ -217,7 +194,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	if (phy)
  		mutex_unlock(&phy->lock);
  }
-@@ -1925,6 +1947,9 @@ static int phylink_fill_available_pcs(st
+@@ -2079,6 +2095,9 @@ static int phylink_fill_available_pcs(st
  	if (!pcss)
  		return -ENOMEM;
  
@@ -227,7 +204,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	ret = config->fill_available_pcs(config, pcss, config->num_possible_pcs);
  	if (ret < 0)
  		goto out;
-@@ -1939,11 +1964,89 @@ static int phylink_fill_available_pcs(st
+@@ -2098,6 +2117,8 @@ static int phylink_fill_available_pcs(st
  	}
  
  out:
@@ -236,14 +213,31 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	kfree(pcss);
  
  	return ret;
+@@ -2286,6 +2307,11 @@ static void phylink_update_capabilities(
+ 							config->interface);
+ 			linkmode_copy(pl->supported, supported);
+ 			linkmode_copy(pl->advertising, config->advertising);
++		} else {
++			/* No SFP modes remain usable with the current interfaces. */
++			linkmode_zero(pl->supported);
++			linkmode_zero(pl->advertising);
++			linkmode_zero(config->advertising);
+ 		}
+ 
+ 		goto exit;
+@@ -2361,6 +2387,133 @@ void phylink_update_mac_pause_capabiliti
  }
+ EXPORT_SYMBOL_GPL(phylink_update_mac_pause_capabilities);
  
 +static void phylink_del_pcs(struct phylink *pl, struct phylink_pcs *pcs)
 +{
++	ASSERT_RTNL();
++
 +	lockdep_assert_held(&pl->state_mutex);
 +
++	rcu_assign_pointer(pcs->phylink, NULL);
++	synchronize_rcu();
 +	list_del(&pcs->list);
-+	pcs->phylink = NULL;
 +
 +	/*
 +	 * Check if we are removing the PCS currently
@@ -259,9 +253,13 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		}
 +		if (pl->cfg_link_an_mode == MLO_AN_INBAND)
 +			timer_delete_sync(&pl->link_poll);
-+		phylink_pcs_disable(pl->pcs);
 +
-+		pl->force_major_config = true;
++		if (pl->pcs_state != PCS_STATE_DOWN)
++			phylink_pcs_disable(pl->pcs);
++
++		if (!pl->phylink_disable_state)
++			pl->force_major_config = true;
++
 +		WRITE_ONCE(pl->pcs, NULL);
 +	}
 +}
@@ -272,11 +270,19 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	struct phylink *pl = container_of(self, struct phylink, fwnode_pcs_nb);
 +	struct fwnode_pcs_provider *pp = data;
 +	struct phylink_pcs *pcs, *tmp;
++	struct phy_device *phydev;
 +	bool resolve = false;
 +
 +	rtnl_lock();
-+
++	mutex_lock(&pl->phydev_mutex);
++	phydev = pl->phydev;
++	if (phydev)
++		mutex_lock(&phydev->lock);
 +	mutex_lock(&pl->state_mutex);
++
++	/* phylink instance is being destroyed, ignore any event */
++	if (pl->pcs_state == PCS_STATE_DETACHING)
++		goto exit;
 +
 +	/*
 +	 * Loop all the PCS for phylink instance and check if
@@ -291,11 +297,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	}
 +
 +	/* Exit early if nothing has changed */
-+	if (!resolve) {
-+		mutex_unlock(&pl->state_mutex);
-+		rtnl_unlock();
-+		return NOTIFY_DONE;
-+	}
++	if (!resolve)
++		goto exit;
 +
 +	/* Refresh supported interfaces */
 +	phy_interface_copy(pl->supported_interfaces,
@@ -305,19 +308,67 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +				 pl->supported_interfaces,
 +				 pcs->supported_interfaces);
 +
-+	mutex_unlock(&pl->state_mutex);
++	/* Recalculate capabilities */
++	phylink_update_capabilities(pl, &pl->link_config);
 +
++exit:
++	mutex_unlock(&pl->state_mutex);
++	if (phydev)
++		mutex_unlock(&phydev->lock);
++	mutex_unlock(&pl->phydev_mutex);
 +	rtnl_unlock();
 +
-+	phylink_run_resolve(pl);
++	if (resolve)
++		phylink_run_resolve(pl);
 +
-+	return NOTIFY_OK;
++	return resolve ? NOTIFY_OK : NOTIFY_DONE;
++}
++
++static void phylink_detach_pcss(struct phylink *pl)
++{
++	struct phylink_pcs *pcs, *tmp;
++	bool rcu_sync = false;
++
++	mutex_lock(&pl->state_mutex);
++
++	pl->pcs_state = PCS_STATE_DETACHING;
++
++	/* Remove every PCS from phylink PCS list */
++	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list) {
++		rcu_assign_pointer(pcs->phylink, NULL);
++		list_del(&pcs->list);
++		rcu_sync = true;
++	}
++
++	if (pl->pcs) {
++		rcu_assign_pointer(pl->pcs->phylink, NULL);
++		WRITE_ONCE(pl->pcs, NULL);
++		rcu_sync = true;
++	}
++
++	if (rcu_sync)
++		synchronize_rcu();
++
++	mutex_unlock(&pl->state_mutex);
++
++	/* Unregister notifier for late PCS attach */
++	if (pl->fwnode_pcs_nb.notifier_call)
++		unregister_fwnode_pcs_notifier(&pl->fwnode_pcs_nb);
 +}
 +
  /**
   * phylink_create() - create a phylink instance
   * @config: a pointer to the target &struct phylink_config
-@@ -2032,10 +2135,18 @@ struct phylink *phylink_create(struct ph
+@@ -2382,7 +2535,7 @@ struct phylink *phylink_create(struct ph
+ 			       phy_interface_t iface,
+ 			       const struct phylink_mac_ops *mac_ops)
+ {
+-	struct phylink_pcs *tmp, *pcs;
++	struct phylink_pcs *pcs;
+ 	struct phylink *pl;
+ 	int ret;
+ 
+@@ -2451,10 +2604,18 @@ struct phylink *phylink_create(struct ph
  	__set_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state);
  	timer_setup(&pl->link_poll, phylink_fixed_poll, 0);
  
@@ -337,15 +388,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/* Link available PCS to phylink */
  	list_for_each_entry(pcs, &pl->pcs_list, list)
-@@ -2050,13 +2161,15 @@ struct phylink *phylink_create(struct ph
+@@ -2469,13 +2630,13 @@ struct phylink *phylink_create(struct ph
  				 pl->supported_interfaces,
  				 pcs->supported_interfaces);
  
-+	mutex_unlock(&pl->state_mutex);
+-	mutex_lock(&pl->state_mutex);
+ 	phylink_update_capabilities(pl, &pl->link_config);
 +
- 	linkmode_fill(pl->supported);
- 	linkmode_copy(pl->link_config.advertising, pl->supported);
- 	phylink_validate(pl, pl->supported, &pl->link_config);
+ 	mutex_unlock(&pl->state_mutex);
  
  	ret = phylink_parse_mode(pl, fwnode);
  	if (ret < 0)
@@ -354,45 +404,52 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	if (pl->cfg_link_an_mode == MLO_AN_FIXED) {
  		ret = phylink_parse_fixedlink(pl, fwnode);
-@@ -2075,11 +2188,17 @@ struct phylink *phylink_create(struct ph
+@@ -2494,14 +2655,10 @@ struct phylink *phylink_create(struct ph
  release_link_gpio:
  	if (pl->link_gpio)
  		gpiod_put(pl->link_gpio);
 -unlink_pcs_list:
+-	list_for_each_entry(pcs, &pl->pcs_list, list)
+-		rcu_assign_pointer(pcs->phylink, NULL);
+-
+-	synchronize_rcu();
+-
+-	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
+-		list_del(&pcs->list);
 +unregister_pcs_notify:
-+	if (pl->fwnode_pcs_nb.notifier_call)
-+		unregister_fwnode_pcs_notifier(&pl->fwnode_pcs_nb);
-+	/* PCS notifier might queue a resolve, cancel it */
++	phylink_detach_pcss(pl);
++	/* previous PCS notifier might have queued a resolve, cancel it */
 +	cancel_work_sync(&pl->resolve);
-+	mutex_lock(&pl->state_mutex);
- 	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list) {
- 		list_del(&pcs->list);
- 		pcs->phylink = NULL;
- 	}
-+	mutex_unlock(&pl->state_mutex);
  free_pl:
  	fwnode_handle_put(pl->fwnode);
  	kfree(pl);
-@@ -2104,14 +2223,22 @@ void phylink_destroy(struct phylink *pl)
+@@ -2520,28 +2677,14 @@ EXPORT_SYMBOL_GPL(phylink_create);
+  */
+ void phylink_destroy(struct phylink *pl)
+ {
+-	struct phylink_pcs *pcs, *tmp;
+-
+ 	sfp_bus_del_upstream(pl->sfp_bus);
  	if (pl->link_gpio)
  		gpiod_put(pl->link_gpio);
  
-+	/* Unregister notifier for late PCS attach */
-+	if (pl->fwnode_pcs_nb.notifier_call)
-+		unregister_fwnode_pcs_notifier(&pl->fwnode_pcs_nb);
-+
+-	/* Remove phylink instance from every PCS */
+-	list_for_each_entry(pcs, &pl->pcs_list, list)
+-		rcu_assign_pointer(pcs->phylink, NULL);
+-
+-	if (pl->pcs)
+-		rcu_assign_pointer(pl->pcs->phylink, NULL);
+-
+-	if (pl->pcs || !list_empty(&pl->pcs_list))
+-		synchronize_rcu();
++	phylink_detach_pcss(pl);
+ 
  	cancel_work_sync(&pl->resolve);
  
-+	mutex_lock(&pl->state_mutex);
-+
- 	/* Remove every PCS from phylink PCS list */
- 	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list) {
- 		pcs->phylink = NULL;
- 		list_del(&pcs->list);
- 	}
- 
-+	mutex_unlock(&pl->state_mutex);
-+
+-	/* Remove every PCS from phylink PCS list */
+-	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
+-		list_del(&pcs->list);
+-
  	fwnode_handle_put(pl->fwnode);
  
  	kfree(pl);

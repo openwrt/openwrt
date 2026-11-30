@@ -1,5 +1,8 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
-Subject: [PATCH] powerpc/lib: prefetch ahead in __csum_partial()
+Subject: [PATCH v3] powerpc/lib: prefetch ahead in __csum_partial()
+Date: Wed, 14 Oct 2026 12:48:17 -0700
+Message-Id: <20261014194818.11640-1-rosenp@gmail.com>
 
 __csum_partial() walks the buffer linearly and reads each cache line
 exactly once. On cores without a hardware prefetcher, such as the 464FP
@@ -9,10 +12,12 @@ so this is the common case for GRO checksum validation: when routing
 TCP with GRO enabled on a Meraki MX60, __csum_partial() takes about 30%
 of all cycles and is the top entry in the profile.
 
-Issue a dcbt several cache lines ahead in the main loop.
-dcbt is only a hint and never faults, so prefetching past the end of
-the buffer is harmless. Lines that are already cached, for example when
-checksumming data the CPU just wrote, are left untouched.
+Issue a dcbt MAX_COPY_PREFETCH cache lines ahead in the main loop,
+the same distance csum_partial_copy_generic() already uses. That is
+128 bytes on the 44x. dcbt is only a hint and never faults, so
+prefetching past the end of the buffer is harmless. Lines that are
+already cached, for example when checksumming data the CPU just wrote,
+are left untouched.
 
 Measured on a Meraki MX60 (APM82181 at 800 MHz), single TCP stream
 routed through a qca8k DSA switch, iperf3 median of 5. Only the dcbt
@@ -39,16 +44,22 @@ configuration (median of 3, Mbit/s):
 Prefetching the first lines before entering the loop made no
 measurable difference and is not done.
 
-Assisted-by: Claude:Opus-5.5
+Assisted-by: LLM
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://lore.kernel.org/all/20261014194818.11640-1-rosenp@gmail.com/
 ---
+ v3: use MAX_COPY_PREFETCH
+ v2: reword commit message and retest numbers.
+ arch/powerpc/lib/checksum_32.S | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
 --- a/arch/powerpc/lib/checksum_32.S
 +++ b/arch/powerpc/lib/checksum_32.S
 @@ -43,6 +43,7 @@ _GLOBAL(__csum_partial)
  	bdnz	2b
  21:	srwi.	r6,r4,4		/* # blocks of 4 words to do */
  	beq	3f
-+	li	r9,MAX_COPY_PREFETCH*L1_CACHE_BYTES	/* prefetch distance */
++	li	r9,MAX_COPY_PREFETCH*L1_CACHE_BYTES /* prefetch distance */
  	lwz	r0,4(r3)
  	mtctr	r6
  	lwz	r6,8(r3)
