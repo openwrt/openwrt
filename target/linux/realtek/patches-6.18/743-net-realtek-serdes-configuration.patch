@@ -1,3 +1,13 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Damien Dejean <dam.dejean@gmail.com>
+Date: Thu, 17 Jul 2025 16:52:40 +0200
+Subject: [PATCH] net: phy: realtek: add RTL8224 SerDes initialization
+
+Adds an initialization sequence for the RTL8224. It relies a lot on magic
+values, however it explicitely initializes the SerDes part of the chip.
+
+Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
+---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
 @@ -195,6 +195,41 @@
