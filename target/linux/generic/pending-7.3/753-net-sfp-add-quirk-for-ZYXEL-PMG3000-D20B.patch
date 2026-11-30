@@ -1,43 +1,75 @@
-From 79e5c67e6740b1652cdaf81820738fe6c3ba333b Mon Sep 17 00:00:00 2001
-From: Martin Ostertag <Martin.Ostertag@gmx.de>
-Date: Sun, 25 Oct 2026 19:35:06 +0100
-Subject: [PATCH] net: phy: sfp: add quirk for ZYXEL PMG3000-D20B
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v2] net: sfp: add quirk for ZYXEL PMG3000-D20B
+From: Martin Ostertag <martin.ostertag@gmx.de>
+Date: Mon, 26 Oct 2026 21:50:58 +0100
+Message-Id: <20261026205058.104746-1-martin.ostertag@gmx.de>
 
-Add a dedicated quirk for the ZYXEL PMG3000-D20B module.
+The ZYXEL PMG3000-D20B GPON SFP module reports LOS and TX_FAULT in a
+way that prevents the SFP state machine from initialising it. Its
+EEPROM also advertises autonegotiation support although the module does
+not implement it, and the module needs about 60 seconds before it is
+ready.
 
-The module reports LOS and TX fault in a way that prevents normal
-initialization, and it also needs the bad GPON startup delay in order
-to come up reliably.
+Ignore LOS and TX_FAULT, disable the advertised autonegotiation and use
+T_START_UP_BAD_GPON as the wait time before the module is assumed to be
+initialised.
 
-Use the existing GPON-specific fixups to ignore LOS, ignore TX fault,
-and apply T_START_UP_BAD_GPON.
+Tested with a ZYXEL PMG3000-D20B in an SFP cage.
 
-Signed-off-by: Martin Ostertag <Martin.Ostertag@gmx.de>
-Tested-by: Martin Ostertag <Martin.Ostertag@gmx.de>
+Signed-off-by: Martin Ostertag <martin.ostertag@gmx.de>
+Link: https://lore.kernel.org/all/20261026205058.104746-1-martin.ostertag@gmx.de/
 ---
- drivers/net/phy/sfp.c | 7 +++++++
- 1 file changed, 7 insertions(+)
+v2:
+- add sfp_fixup_long_wait() helper and use it instead of assigning
+  module_t_wait directly
+- document why module_t_start_up cannot be used for this module
+v1: https://lore.kernel.org/netdev/20261026135757.100139-1-martin.ostertag@gmx.de/
+
+ drivers/net/phy/sfp.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
 
 --- a/drivers/net/phy/sfp.c
 +++ b/drivers/net/phy/sfp.c
-@@ -427,6 +427,12 @@ static void sfp_fixup_nokia(struct sfp *
- 	sfp_fixup_ignore_los(sfp);
+@@ -396,6 +396,17 @@ static void sfp_fixup_long_startup(struc
+ 	sfp->module_t_start_up = T_START_UP_BAD_GPON;
+ }
+ 
++/*
++ * Some modules need a long time before they are ready, but keep
++ * TX_FAULT asserted. As TX_FAULT is ignored for those modules,
++ * module_t_start_up is not evaluated by the state machine, so use
++ * module_t_wait instead.
++ */
++static void sfp_fixup_long_wait(struct sfp *sfp)
++{
++	sfp->module_t_wait = T_START_UP_BAD_GPON;
++}
++
+ static void sfp_fixup_ignore_los(struct sfp *sfp)
+ {
+ 	/* This forces LOS to zero, so we ignore transitions */
+@@ -484,6 +495,13 @@ static void sfp_fixup_potron(struct sfp
+ 	sfp_fixup_ignore_hw(sfp, SFP_F_TX_FAULT | SFP_F_LOS);
  }
  
 +static void sfp_fixup_zyxel(struct sfp *sfp)
 +{
++	/* The LOS and TX_FAULT signals are not usable on this module. */
 +	sfp_fixup_ignore_tx_fault_and_los(sfp);
-+	sfp->module_t_wait = T_START_UP_BAD_GPON;
++	sfp_fixup_long_wait(sfp);
 +}
 +
- // For 10GBASE-T short-reach modules
- static void sfp_fixup_10gbaset_30m(struct sfp *sfp)
+ static void sfp_fixup_rollball_cc(struct sfp *sfp)
  {
-@@ -668,6 +674,7 @@ static const struct sfp_quirk sfp_quirks
+ 	sfp_fixup_rollball(sfp);
+@@ -668,6 +686,10 @@ static const struct sfp_quirk sfp_quirks
  
  	SFP_QUIRK_S("ZOERAX", "SFP-2.5G-T", sfp_quirk_oem_2_5g),
  	SFP_QUIRK_S("TP-LINK", "TL-SM410U", sfp_quirk_oem_2_5g),
-+	SFP_QUIRK("ZYXEL", "PMG3000-D20B", sfp_quirk_disable_autoneg, sfp_fixup_zyxel),
++
++	/* The module advertises autonegotiation it does not support. */
++	SFP_QUIRK("ZYXEL", "PMG3000-D20B", sfp_quirk_disable_autoneg,
++		  sfp_fixup_zyxel),
  };
  
  static size_t sfp_strlen(const char *str, size_t maxlen)

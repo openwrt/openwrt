@@ -1,7 +1,8 @@
-From deaf67561f6da66deb8dac96d35468d2b57c7d96 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 12/15] net: phylink: add .pcs_link_down PCS OP
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Thu, 13 Aug 2026 10:35:14 +0200
-Subject: [PATCH 09/12] net: phylink: add .pcs_link_down PCS OP
+Date: Tue, 17 Nov 2026 13:39:52 +0100
+Message-Id: <20261117123956.11981-13-ansuelsmth@gmail.com>
 
 Permit for PCS driver to define specific operation to tear down the link
 between the MAC and the PCS.
@@ -16,6 +17,7 @@ PCS driver will need to define .pcs_link_down to make use of this.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 Reviewed-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-13-ansuelsmth@gmail.com/
 ---
  drivers/net/phy/phylink.c |  9 +++++++++
  include/linux/phylink.h   | 12 ++++++++++++
@@ -23,7 +25,7 @@ Reviewed-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -990,6 +990,12 @@ static void phylink_pcs_link_up(struct p
+@@ -1138,6 +1138,12 @@ static void phylink_pcs_link_up(struct p
  		pcs->ops->pcs_link_up(pcs, neg_mode, interface, speed, duplex);
  }
  
@@ -36,7 +38,7 @@ Reviewed-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
  static void phylink_pcs_disable_eee(struct phylink_pcs *pcs)
  {
  	if (pcs && pcs->ops->pcs_disable_eee)
-@@ -1701,6 +1707,9 @@ static void phylink_link_down(struct phy
+@@ -1850,6 +1856,9 @@ static void phylink_link_down(struct phy
  
  	pl->mac_ops->mac_link_down(pl->config, pl->act_link_an_mode,
  				   pl->cur_interface);
