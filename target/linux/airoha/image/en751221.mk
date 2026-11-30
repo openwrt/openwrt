@@ -27,21 +27,6 @@ define Device/en751221_generic
 endef
 TARGET_DEVICES += en751221_generic
 
-define Device/genexis_platinum-4410
-  $(Device/tcboot_trx)
-  DEVICE_VENDOR := Genexis
-  DEVICE_MODEL := Platinum 4410
-  DEVICE_DTS := en751221_genexis_platinum-4410
-  # The factory boot ROM's `jump 80020000` executes this file directly.  A
-  # legacy uImage header would therefore be interpreted as MIPS instructions.
-  KERNEL_INITRAMFS := kernel-bin | append-dtb
-  IMAGES := tclinux.trx
-  IMAGE/tclinux.trx := append-kernel | lzma | tclinux-trx
-  # Keep Wi-Fi out of the 64 MiB bring-up profile.
-  DEVICE_PACKAGES :=
-endef
-TARGET_DEVICES += genexis_platinum-4410
-
 define Device/jiuzhou_en7526gt
   $(Device/tcboot_trx)
   DEVICE_VENDOR := Sichuan Jiuzhou
@@ -70,6 +55,21 @@ define Device/nokia_g140w-f
   DEVICE_PACKAGES := tcpdump ethtool ip-full i2c-tools
 endef
 TARGET_DEVICES += nokia_g140w-f
+
+define Device/genexis_platinum-4410
+  $(Device/tcboot_trx)
+  DEVICE_VENDOR := Genexis
+  DEVICE_MODEL := Platinum 4410
+  DEVICE_DTS := en751221_genexis_platinum-4410
+  # The factory boot ROM's `jump 80020000` executes this file directly.  A
+  # legacy uImage header would therefore be interpreted as MIPS instructions.
+  KERNEL_INITRAMFS := kernel-bin | append-dtb
+  IMAGES := tclinux.trx
+  IMAGE/tclinux.trx := append-kernel | lzma | tclinux-trx
+  # Keep Wi-Fi out of the 64 MiB bring-up profile.
+  DEVICE_PACKAGES :=
+endef
+TARGET_DEVICES += genexis_platinum-4410
 
 define Device/huawei_hg2821t-u
   $(Device/tcboot_trx)
@@ -141,6 +141,35 @@ define Device/tplink_archer-vr1200v-v2
     tplink-v2-header -R 0x400000
 endef
 TARGET_DEVICES += tplink_archer-vr1200v-v2
+
+# OpenWrt's U-Boot replaces the OEM bootloader: tcboot.bin (DDR stage plus
+# U-Boot) is in the 1 MiB "u-boot" partition, everything else is UBI. The
+# image is a FIT in the "fit" volume, booted with "bootm $loadaddr#config-1",
+# and fitblk maps the rootfs from inside it. The kernel is the self-extracting
+# vmlinuz.bin, stored uncompressed (this U-Boot has no LZMA), without an
+# appended DTB: an appended DTB would win over the one U-Boot passes, and
+# only the latter carries chosen/u-boot,version, which fitblk needs.
+define Device/tplink_archer-xr500v-v1
+  $(Device/FitVmlinux)
+  $(Device/EconetBootUboot)
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer XR500v
+  DEVICE_VARIANT := v1
+  DEVICE_DTS := en751221_tplink_archer-xr500v-v1
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  UBINIZE_OPTS := -E 5
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  KERNEL := kernel-bin
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := append-kernel | \
+    fit none $$(KDIR)/image-$$(DEVICE_DTS).dtb external-static-with-rootfs | \
+    append-metadata
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-mt76x2 wpad-basic-mbedtls \
+    fitblk uboot-envtools airoha-en7570-firmware
+endef
+TARGET_DEVICES += tplink_archer-xr500v-v1
 
 define Device/zyxel_pmg5617ga
   $(Device/tcboot_trx)
