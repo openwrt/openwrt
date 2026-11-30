@@ -1,0 +1,72 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: remoteproc: qcom: wcss-sec: unmap each coredump chunk after copying it
+
+wcss_sec_copy_segment() maps the whole segment on its first call and
+unmaps it only when called with offset + size > segment->size. The
+remoteproc core never does that: rproc_coredump_read() clamps each copy
+to what is left of the segment, and rproc_coredump() copies exactly
+segment->size. rproc_coredump_cleanup() then frees the segment with
+kfree() alone, so every coredump leaks one mapping per memory region.
+
+Map only the requested chunk and unmap it after the copy. On a mapping
+failure fill the chunk with 0xff, as rproc_copy_segment() does for a
+request it cannot serve. This drops the io_ptr member the series adds
+to struct rproc_dump_segment, which has no other user.
+
+Carried on top of v14 of the series until a new version fixes it; the
+hosted Sashiko review reported it on v14:
+https://lore.kernel.org/all/20260803110655.590AD1F000E9@smtp.kernel.org/
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -160,22 +160,18 @@ static void wcss_sec_copy_segment(struct
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+ 	struct device *dev = wcss->dev;
++	void __iomem *ptr;
+ 
+-	if (!segment->io_ptr)
+-		segment->io_ptr = ioremap_wc(segment->da, segment->size);
+-
+-	if (!segment->io_ptr) {
+-		dev_err(dev, "Failed to ioremap segment %pad size 0x%zx\n",
+-			&segment->da, segment->size);
++	ptr = ioremap_wc(segment->da + offset, size);
++	if (!ptr) {
++		dev_err(dev, "Failed to ioremap segment %pad offset 0x%zx size 0x%zx\n",
++			&segment->da, offset, size);
++		memset(dest, 0xff, size);
+ 		return;
+ 	}
+ 
+-	if (offset + size <= segment->size) {
+-		memcpy_fromio(dest, segment->io_ptr + offset, size);
+-	} else {
+-		iounmap(segment->io_ptr);
+-		segment->io_ptr = NULL;
+-	}
++	memcpy_fromio(dest, ptr, size);
++	iounmap(ptr);
+ }
+ 
+ static int wcss_sec_dump_segments(struct rproc *rproc,
+--- a/include/linux/remoteproc.h
++++ b/include/linux/remoteproc.h
+@@ -204,7 +204,6 @@ enum rproc_dump_mechanism {
+  * @node:	list node related to the rproc segment list
+  * @da:		device address of the segment
+  * @size:	size of the segment
+- * @io_ptr:	ptr to store the ioremapped dump segment
+  * @priv:	private data associated with the dump_segment
+  * @dump:	custom dump function to fill device memory segment associated
+  *		with coredump
+@@ -216,7 +215,6 @@ struct rproc_dump_segment {
+ 	dma_addr_t da;
+ 	size_t size;
+ 
+-	void __iomem *io_ptr;
+ 	void *priv;
+ 	void (*dump)(struct rproc *rproc, struct rproc_dump_segment *segment,
+ 		     void *dest, size_t offset, size_t size);
