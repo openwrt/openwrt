@@ -1,0 +1,1 @@
+TRX_ENDIAN := le
