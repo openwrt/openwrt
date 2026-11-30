@@ -31,6 +31,18 @@ define Device/dasan_h660gm-a-generic
 endef
 TARGET_DEVICES += dasan_h660gm-a-generic
 
+define Device/tplink_xc220-g3v
+  $(Device/FitVmlinux)
+  $(Device/EconetBootUboot)
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := XC220
+  DEVICE_VARIANT := G3v
+  DEVICE_PACKAGES += hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap kmod-mt7663-firmware-sta \
+                     airoha-en7571-firmware
+endef
+TARGET_DEVICES += tplink_xc220-g3v
+
 define Device/jiofiber_en7528
   $(call Device/tclinux-ubi)
   DEVICE_VENDOR := JioFiber
