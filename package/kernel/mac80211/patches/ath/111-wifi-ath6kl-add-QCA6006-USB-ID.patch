@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sun, 29 Nov 2026 23:03:40 +0100
+Subject: [PATCH] wifi: ath6kl: add QCA6006 USB ID
+
+The QCA6006 is an AR6006 hw1.1 on USB with the ID 0cf3:9372. It is the
+third radio of the Xiaomi AIoT AC2350 router and its second 2.4 GHz
+radio. Qualcomm's ath6kl-3.5 driver lists the same ID. Also declare
+the AR6006 firmware and board data files and name the AR6006 in the
+Kconfig help.
+
+It comes last in the series, so no bisect point binds the driver to
+the chip before the MAC address and band handling exist.
+
+Link: https://patch.msgid.link/20261130095042.41330-10-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/Kconfig | 4 ++--
+ drivers/net/wireless/ath/ath6kl/usb.c   | 3 +++
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/Kconfig
++++ b/drivers/net/wireless/ath/ath6kl/Kconfig
+@@ -5,7 +5,7 @@ config ATH6KL
+ 	depends on CFG80211
+ 	help
+ 	  This module adds core support for wireless adapters based on
+-	  Atheros AR6003 and AR6004 chipsets. You still need separate
++	  Atheros AR6003, AR6004 and AR6006 chipsets. You still need separate
+ 	  bus drivers for USB and SDIO to be able to use real devices.
+ 
+ 	  If you choose to build it as a module, it will be called
+@@ -31,7 +31,7 @@ config ATH6KL_USB
+ 	depends on USB
+ 	help
+ 	  This module adds support for wireless adapters based on
+-	  Atheros AR6004 chipset and chipsets based on it running over
++	  Atheros AR6004 and AR6006 chipsets running over
+ 	  USB. If you choose to build it as a module, it will be
+ 	  called ath6kl_usb.
+ 
+--- a/drivers/net/wireless/ath/ath6kl/usb.c
++++ b/drivers/net/wireless/ath/ath6kl/usb.c
+@@ -1217,6 +1217,7 @@ static int ath6kl_usb_pm_resume(struct u
+ static const struct usb_device_id ath6kl_usb_ids[] = {
+ 	{USB_DEVICE(0x0cf3, 0x9375)},
+ 	{USB_DEVICE(0x0cf3, 0x9374)},
++	{USB_DEVICE(0x0cf3, 0x9372)},
+ 	{USB_DEVICE(0x04da, 0x390d)},
+ 	{ /* Terminating entry */ },
+ };
+@@ -1251,3 +1252,5 @@ MODULE_FIRMWARE(AR6004_HW_1_2_DEFAULT_BO
+ MODULE_FIRMWARE(AR6004_HW_1_3_FW_DIR "/" AR6004_HW_1_3_FIRMWARE_FILE);
+ MODULE_FIRMWARE(AR6004_HW_1_3_BOARD_DATA_FILE);
+ MODULE_FIRMWARE(AR6004_HW_1_3_DEFAULT_BOARD_DATA_FILE);
++MODULE_FIRMWARE(AR6006_HW_1_1_FW_DIR "/" AR6006_HW_1_1_FIRMWARE_FILE);
++MODULE_FIRMWARE(AR6006_HW_1_1_BOARD_DATA_FILE);
