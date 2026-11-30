@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v3 1/4] net: phy: as21xxx: handle stale link status during
+ autoneg
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 28 Oct 2026 08:30:19 +0100
+Message-Id: <20261028073024.25175-2-ansuelsmth@gmail.com>
+
+When autonegotiation is restarted, MDIO_STAT1_ANEGCOMPLETE may be
+cleared before MDIO_STAT1_LSTATUS. In this case, the link status bit
+may still indicate link up even though autonegotiation has not
+completed.
+
+Force the link down when autonegotiation is enabled but has not
+completed, preventing as21xxx_read_status() from reporting a link up
+with an unknown or stale speed.
+
+Fixes: 830877d89edc ("net: phy: Add support for Aeonsemi AS21xxx PHYs")
+Reviewed-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261028073024.25175-2-ansuelsmth@gmail.com/
+---
+ drivers/net/phy/as21xxx.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/net/phy/as21xxx.c
++++ b/drivers/net/phy/as21xxx.c
+@@ -657,6 +657,13 @@ static int as21xxx_read_link(struct phy_
+ 		return status;
+ 
+ 	phydev->link = !!(status & MDIO_STAT1_LSTATUS);
++	phydev->autoneg_complete = !!(status & MDIO_AN_STAT1_COMPLETE);
++
++	/* Consider the case that autoneg was started and "aneg complete"
++	 * bit has been reset, but "link up" bit not yet.
++	 */
++	if (phydev->autoneg == AUTONEG_ENABLE && !phydev->autoneg_complete)
++		phydev->link = 0;
+ 
+ 	return 0;
+ }
