@@ -890,17 +890,19 @@ static void rteth_838x_set_rx_mode(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 
-	/* Flood all classes of RMA addresses (01-80-C2-00-00-{01..2F})
-	 * CTRL_0_FULL = GENMASK(21, 0) = 0x3FFFFF
-	 */
+	/* Trap the RMA classes of 01-80-C2-00-00-0X, flood the others (up to 2F) */
 	if (!(dev->flags & (IFF_PROMISC | IFF_ALLMULTI))) {
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, 0);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, 0);
 	}
 	if (dev->flags & IFF_ALLMULTI)
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 	if (dev->flags & IFF_PROMISC) {
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, GENMASK(14, 0));
 	}
 
