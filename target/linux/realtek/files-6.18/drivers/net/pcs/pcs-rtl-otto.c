@@ -2065,37 +2065,6 @@ static int rtpcs_93xx_sds_apply_usxgmii_submode(struct rtpcs_serdes *sds,
 	return regmap_field_write(sds->swcore_regs.usxgmii_submode, val);
 }
 
-static int rtpcs_93xx_sds_set_swcore_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
-{
-	int ret;
-
-	ret = rtpcs_sds_set_swcore_mode(sds, hw_mode);
-	if (ret)
-		return ret;
-	msleep(10);
-
-	return 0;
-}
-
-/* Release the local override so switch-core mode selection drives the SerDes. */
-static int rtpcs_93xx_sds_set_swcore_driven_mode(struct rtpcs_serdes *sds,
-						 enum rtpcs_sds_mode hw_mode,
-						 enum rtpcs_sds_usxgmii_submode submode)
-{
-	int ret;
-
-	ret = rtpcs_sds_write_mask(sds, PAGE_WDIG, WDIG_REG09,
-				   RTL93XX_FRC_SDS_MD_ON, 0);
-	if (ret)
-		return ret;
-
-	ret = rtpcs_93xx_sds_set_swcore_mode(sds, hw_mode);
-	if (ret)
-		return ret;
-
-	return rtpcs_93xx_sds_apply_usxgmii_submode(sds, submode);
-}
-
 /* Override switch-core mode selection through the SerDes-local mode field. */
 static int rtpcs_93xx_sds_set_mode_override(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
@@ -2112,6 +2081,30 @@ static int rtpcs_93xx_sds_set_mode_override(struct rtpcs_serdes *sds, enum rtpcs
 	prg_val = FIELD_PREP(RTL93XX_FRC_SDS_MD_VAL, raw) | RTL93XX_FRC_SDS_MD_ON;
 	return rtpcs_sds_write_mask(sds, PAGE_WDIG, WDIG_REG09,
 				    RTL93XX_FRC_SDS_MD_VAL | RTL93XX_FRC_SDS_MD_ON, prg_val);
+}
+
+static int rtpcs_93xx_sds_set_swcore_mode(struct rtpcs_serdes *sds,
+					  enum rtpcs_sds_mode hw_mode,
+					  enum rtpcs_sds_usxgmii_submode submode)
+{
+	int ret;
+
+	if (hw_mode != RTPCS_SDS_MODE_OFF) {
+		ret = rtpcs_sds_write_mask(sds, PAGE_WDIG, WDIG_REG09,
+					   RTL93XX_FRC_SDS_MD_ON, 0);
+		if (ret)
+			return ret;
+	}
+
+	ret = rtpcs_sds_set_swcore_mode(sds, hw_mode);
+	if (ret)
+		return ret;
+	msleep(10);
+
+	if (hw_mode == RTPCS_SDS_MODE_OFF)
+		return rtpcs_93xx_sds_set_mode_override(sds, RTPCS_SDS_MODE_OFF);
+
+	return rtpcs_93xx_sds_apply_usxgmii_submode(sds, submode);
 }
 
 static void rtpcs_93xx_sds_fill_caps(struct rtpcs_serdes *sds)
@@ -2579,7 +2572,7 @@ static int rtpcs_930x_sds_set_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
 		break;
 
 	default:
-		ret = rtpcs_93xx_sds_set_swcore_driven_mode(sds, hw_mode, submode);
+		ret = rtpcs_93xx_sds_set_swcore_mode(sds, hw_mode, submode);
 		break;
 	}
 	if (ret)
@@ -2604,12 +2597,7 @@ static int rtpcs_930x_sds_deactivate(struct rtpcs_serdes *sds)
 	if (ret)
 		return ret;
 
-	/* Select OFF through both the switch-core selector and the local override. */
-	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF);
-	if (ret)
-		return ret;
-
-	ret = rtpcs_93xx_sds_set_mode_override(sds, RTPCS_SDS_MODE_OFF);
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
 	if (ret)
 		return ret;
 
@@ -4026,7 +4014,7 @@ static int rtpcs_931x_sds_apply_mode_override(struct rtpcs_serdes *sds,
 	int ret;
 
 	rtpcs_931x_sds_clear_symerr(sds, hw_mode);
-	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF);
+	ret = rtpcs_93xx_sds_set_swcore_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
 	if (ret)
 		return ret;
 
@@ -4039,8 +4027,8 @@ static int rtpcs_931x_sds_set_mode(struct rtpcs_serdes *sds,
 {
 	int ret;
 
-	if (hw_mode == RTPCS_SDS_MODE_XSGMII)
-		return rtpcs_93xx_sds_set_swcore_driven_mode(sds, hw_mode, submode);
+	if (hw_mode == RTPCS_SDS_MODE_OFF || hw_mode == RTPCS_SDS_MODE_XSGMII)
+		return rtpcs_93xx_sds_set_swcore_mode(sds, hw_mode, submode);
 
 	ret = rtpcs_931x_sds_apply_mode_override(sds, hw_mode);
 	if (ret)
