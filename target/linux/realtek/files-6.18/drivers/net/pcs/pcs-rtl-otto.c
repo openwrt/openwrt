@@ -3343,29 +3343,61 @@ static int rtpcs_930x_sds_sym_err_reset(struct rtpcs_serdes *sds,
 	return 0;
 }
 
-static u32 rtpcs_930x_sds_sym_err_get(struct rtpcs_serdes *sds,
+static int rtpcs_930x_sds_sym_err_get(struct rtpcs_serdes *sds,
 				      enum rtpcs_sds_mode hw_mode)
 {
-	u32 v = 0;
+	u32 value;
+	int ret;
 
-	if (hw_mode == RTPCS_SDS_MODE_QSGMII || hw_mode == RTPCS_SDS_MODE_XSGMII) {
-		v = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x1, 15, 8) << 16; /* ALL_SYMBOLERR_CNT_NEW_23_16 */
-		v |= rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x0, 15, 0); /* ALL_SYMBOLERR_CNT_NEW_15_0 */
-	} else if (hw_mode == RTPCS_SDS_MODE_USXGMII &&
-		   sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GQXGMII) {
-		/* no known symbol error count for USXGMII QXGMII */
-	} else if (hw_mode == RTPCS_SDS_MODE_10GBASER || (hw_mode == RTPCS_SDS_MODE_USXGMII &&
-		   sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII)) {
-		v = rtpcs_sds_read(sds, PAGE_TGR_STD_1, 0x1);
-		v &= 0xff;
-	} else {
-		rtpcs_sds_write_bits(sds, PAGE_SDS_EXT, 24, 2, 0, 0);
-
-		v = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x3, 15, 8) << 16; /* MUX_SYMBOLERR_CNT_NEW_23_16 */
-		v |= rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x2, 15, 0); /* MUX_SYMBOLERR_CNT_NEW_15_0 */
+	if (hw_mode == RTPCS_SDS_MODE_USXGMII &&
+	    sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GQXGMII) {
+		/* No counter is known for QXGMII; calibration relies on link status. */
+		return 0;
 	}
 
-	return v;
+	if (hw_mode == RTPCS_SDS_MODE_10GBASER ||
+	    (hw_mode == RTPCS_SDS_MODE_USXGMII &&
+	     sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII)) {
+		ret = rtpcs_sds_read(sds, PAGE_TGR_STD_1, 0x1);
+		if (ret < 0)
+			return ret;
+
+		return ret & 0xff;
+	}
+
+	switch (hw_mode) {
+	case RTPCS_SDS_MODE_QSGMII:
+	case RTPCS_SDS_MODE_XSGMII:
+		/* ALL_SYMBOLERR_CNT_NEW */
+		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x1, 15, 8);
+		if (ret < 0)
+			return ret;
+
+		value = (u32)ret << 16;
+
+		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x0, 15, 0);
+		if (ret < 0)
+			return ret;
+
+		return value | ret;
+	default:
+		/* MUX_SYMBOLERR_CNT_NEW, channel 0 */
+		ret = rtpcs_sds_write_bits(sds, PAGE_SDS_EXT, 0x18, 2, 0, 0);
+		if (ret < 0)
+			return ret;
+
+		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x3, 15, 8);
+		if (ret < 0)
+			return ret;
+
+		value = (u32)ret << 16;
+
+		ret = rtpcs_sds_read_bits(sds, PAGE_SDS_EXT, 0x2, 15, 0);
+		if (ret < 0)
+			return ret;
+
+		return value | ret;
+	}
 }
 
 static int rtpcs_930x_sds_check_calibration(struct rtpcs_serdes *sds,
@@ -3810,25 +3842,32 @@ static int rtpcs_931x_sds_op_xsg_write_mask(struct rtpcs_serdes *sds, enum rtpcs
 static int rtpcs_931x_sds_fiber_get_symerr(struct rtpcs_serdes *sds,
 					   enum rtpcs_sds_mode hw_mode)
 {
-	int symerr, val, val2;
+	u32 value;
+	int ret;
 
 	switch (hw_mode) {
 	case RTPCS_SDS_MODE_10GBASER:
-		symerr = rtpcs_sds_read_bits(sds, PAGE_TGR_STD_1, 0x1, 7, 0);
-		break;
+		return rtpcs_sds_read_bits(sds, PAGE_TGR_STD_1, 0x1, 7, 0);
 	case RTPCS_SDS_MODE_100BASEX:
 	case RTPCS_SDS_MODE_1000BASEX:
-		rtpcs_sds_write_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x18, 2, 0, 0x0);
+		ret = rtpcs_sds_write_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x18, 2, 0, 0);
+		if (ret < 0)
+			return ret;
 
-		val = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x3, 15, 8);
-		val2 = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x2, 15, 0);
-		symerr = (val << 16) | val2;
-		break;
+		ret = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x3, 15, 8);
+		if (ret < 0)
+			return ret;
+
+		value = (u32)ret << 16;
+
+		ret = rtpcs_sds_read_bits(sds, DIGI_1(PAGE_SDS_EXT), 0x2, 15, 0);
+		if (ret < 0)
+			return ret;
+
+		return value | ret;
 	default:
-		symerr = -EINVAL;
+		return -EINVAL;
 	}
-
-	return symerr;
 }
 
 static void rtpcs_931x_sds_clear_symerr(struct rtpcs_serdes *sds,
