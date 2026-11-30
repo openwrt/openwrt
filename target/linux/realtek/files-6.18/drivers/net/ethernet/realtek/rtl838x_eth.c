@@ -762,11 +762,6 @@ static void rteth_838x_hw_stop(struct rteth_ctrl *ctrl)
 {
 	u32 val;
 
-	/* Block all ports. TODO: this is an unprotected table access */
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(0), 0x3000000);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(1), 0x0);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_CTRL_0, 1 << 15 | 2 << 12);
-
 	/* Disable FAST_AGE_OUT otherwise flush will hang */
 	regmap_clear_bits(ctrl->map, RTETH_838X_L2_CTRL_1, BIT(23));
 
