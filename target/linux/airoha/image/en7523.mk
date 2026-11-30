@@ -98,3 +98,11 @@ define Device/genexis_zephyr
                      kmod-mdio-gpio kmod-phy-realtek
 endef
 TARGET_DEVICES += genexis_zephyr
+
+define Device/mikrotik_e50ug
+  $(Device/RouterBoot)
+  DEVICE_MODEL := E50UG (hEX refresh)
+  ARTIFACT/uboot-bootloader.bin += | fill-zero 0x100000
+  DEVICE_PACKAGES += kmod-usb-ohci kmod-usb2 kmod-usb3
+endef
+TARGET_DEVICES += mikrotik_e50ug
