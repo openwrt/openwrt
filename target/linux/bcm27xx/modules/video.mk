@@ -253,7 +253,7 @@ define KernelPackage/drm-rp1-dsi
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-dsi/drm-rp1-dsi.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-dsi)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper +kmod-drm-mipi-dsi
+    +kmod-drm-dma-helper +kmod-drm-mipi-dsi
 endef
 
 define KernelPackage/drm-rp1-dsi/description
@@ -273,8 +273,7 @@ define KernelPackage/drm-rp1-dpi
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-dpi/drm-rp1-dpi.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-dpi)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper \
-    +kmod-rp1-pio
+    +kmod-drm-dma-helper +kmod-rp1-pio
 endef
 
 define KernelPackage/drm-rp1-dpi/description
@@ -296,7 +295,7 @@ define KernelPackage/drm-rp1-vec
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/rp1/rp1-vec/drm-rp1-vec.ko
   AUTOLOAD:=$(call AutoLoad,67,drm-rp1-vec)
   DEPENDS:=@TARGET_bcm27xx_bcm2712 +kmod-drm-vc4 \
-    +kmod-drm-dma-helper +kmod-drm-vram-helper
+    +kmod-drm-dma-helper
 endef
 
 define KernelPackage/drm-rp1-vec/description
