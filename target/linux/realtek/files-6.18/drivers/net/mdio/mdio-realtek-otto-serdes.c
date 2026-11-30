@@ -57,6 +57,9 @@ struct rtsds_config {
 	int sds_cnt;
 	int page_cnt;
 	int base;
+	u32 cmd_sds_mask;
+	u32 cmd_page_mask;
+	u32 cmd_reg_mask;
 	unsigned int post_op_delay_us;
 	int (*get_backing_sds)(int sds, int page);
 	int (*read)(struct rtsds_ctrl *ctrl, int sds, int page, int regnum);
@@ -318,9 +321,9 @@ static int rtsds_rt93xx_io(struct rtsds_ctrl *ctrl, int sds, int page, int regnu
 {
 	int ret, op, value;
 
-	op = FIELD_PREP(RTSDS_93XX_CMD_SDS_MASK, sds) |
-	     FIELD_PREP(RTSDS_93XX_CMD_PAGE_MASK, page) |
-	     FIELD_PREP(RTSDS_93XX_CMD_REG_MASK, regnum) |
+	op = field_prep(ctrl->cfg->cmd_sds_mask, sds) |
+	     field_prep(ctrl->cfg->cmd_page_mask, page) |
+	     field_prep(ctrl->cfg->cmd_reg_mask, regnum) |
 	     RTSDS_93XX_CMD_BUSY | cmd;
 
 	regmap_write(ctrl->map, ctrl->cfg->base, op);
@@ -571,6 +574,9 @@ static const struct rtsds_config rtsds_930x_cfg = {
 	.sds_cnt		= RTSDS_930X_SDS_CNT,
 	.page_cnt		= RTSDS_930X_PAGE_CNT,
 	.base			= RTSDS_930X_BASE,
+	.cmd_sds_mask		= RTSDS_93XX_CMD_SDS_MASK,
+	.cmd_page_mask		= RTSDS_93XX_CMD_PAGE_MASK,
+	.cmd_reg_mask		= RTSDS_93XX_CMD_REG_MASK,
 	/* RTL930x needs an idle interval between SerDes transactions. */
 	.post_op_delay_us	= 10,
 	.get_backing_sds	= rtsds_930x_get_backing_sds,
@@ -582,6 +588,9 @@ static const struct rtsds_config rtsds_931x_cfg = {
 	.sds_cnt		= RTSDS_931X_SDS_CNT,
 	.page_cnt		= RTSDS_931X_PAGE_CNT,
 	.base			= RTSDS_931X_BASE,
+	.cmd_sds_mask		= RTSDS_93XX_CMD_SDS_MASK,
+	.cmd_page_mask		= RTSDS_93XX_CMD_PAGE_MASK,
+	.cmd_reg_mask		= RTSDS_93XX_CMD_REG_MASK,
 	.get_backing_sds	= rtsds_931x_get_backing_sds,
 	.read			= rtsds_93xx_read,
 	.write			= rtsds_93xx_write,
