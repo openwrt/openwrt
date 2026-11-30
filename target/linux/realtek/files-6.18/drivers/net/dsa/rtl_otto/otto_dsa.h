@@ -9,6 +9,9 @@
 
 #include <linux/soc/realtek/otto_table.h>
 
+/* Highest port count of the supported families; headers below size arrays with it */
+#define OTTO_DSA_MAX_PORTS 57
+
 #include "otto_l2.h"
 #include "otto_lag.h"
 #include "otto_mac.h"
@@ -570,7 +573,7 @@ struct otto_dsa_priv {
 	struct dsa_switch *ds;
 	struct device *dev;
 	u16 family_id;
-	struct rtldsa_port ports[57];
+	struct rtldsa_port ports[OTTO_DSA_MAX_PORTS];
 	struct regmap *map;
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
