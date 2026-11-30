@@ -1,7 +1,8 @@
-From b55040cdb9b3011048908896f645274d85bb10f2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 9/15] net: phylink: support late PCS provider attach
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Thu, 13 Aug 2026 10:35:11 +0200
-Subject: [PATCH 06/12] net: phylink: support late PCS provider attach
+Date: Tue, 17 Nov 2026 13:39:49 +0100
+Message-Id: <20261117123956.11981-10-ansuelsmth@gmail.com>
 
 Add support for late PCS provider attachment to a phylink instance.
 Similar to FWNODE_PCS_PROVIDER_DEL, FWNODE_PCS_PROVIDER_ADD is added to
@@ -18,18 +19,21 @@ Such PCS is then linked to the phylink instance and the supported
 interfaces of the phylink instance get refreshed.
 
 If we are in a major_config_failed scenario an interface reconfiguration
-is triggered in the next phylink resolve.
+is triggered in the next phylink resolve with a new phylink resolve right
+after with the new AN mode reevaluated if a new PCS is selected.
 
 In the example scenario where the link was previously torn down due to
 removal of PCS, the link will be established again as the PCS came back
 and is now available to phylink.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-10-ansuelsmth@gmail.com/
+[ 7.3: hunks rebased onto the 7.3 phylink, which lacks the phy_port series (b8335326fe and the commits around it); the code added is that of the posted revision ]
 ---
- drivers/net/pcs/pcs.c     | 22 +++++++++++
- drivers/net/phy/phylink.c | 82 +++++++++++++++++++++++++++++++--------
- include/linux/pcs/pcs.h   | 31 +++++++++++++++
- 3 files changed, 118 insertions(+), 17 deletions(-)
+ drivers/net/pcs/pcs.c     |  22 ++++++++
+ drivers/net/phy/phylink.c | 110 ++++++++++++++++++++++++++++++--------
+ include/linux/pcs/pcs.h   |  31 +++++++++++
+ 3 files changed, 141 insertions(+), 22 deletions(-)
 
 --- a/drivers/net/pcs/pcs.c
 +++ b/drivers/net/pcs/pcs.c
@@ -71,11 +75,19 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  				 struct phylink_pcs *pl_pcs)
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -1928,6 +1928,27 @@ int phylink_set_fixed_link(struct phylin
+@@ -110,6 +110,7 @@ struct phylink {
+ 
+ 	struct sfp_bus *sfp_bus;
+ 	bool sfp_may_have_phy;
++	DECLARE_PHY_INTERFACE_MASK(sfp_module_interfaces);
+ 	DECLARE_PHY_INTERFACE_MASK(sfp_interfaces);
+ 	__ETHTOOL_DECLARE_LINK_MODE_MASK(sfp_support);
+ 	u8 sfp_port;
+@@ -2076,6 +2077,35 @@ int phylink_set_fixed_link(struct phylin
  }
  EXPORT_SYMBOL_GPL(phylink_set_fixed_link);
  
-+static void phylink_add_pcs(struct phylink *pl, struct phylink_pcs *pcs)
++static bool phylink_add_pcs(struct phylink *pl, struct phylink_pcs *pcs)
 +{
 +	struct phylink_pcs *tmp;
 +
@@ -86,44 +98,79 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	 */
 +	lockdep_assert_held(&pl->state_mutex);
 +
++	/* Make sure PCS is not already in the list */
 +	list_for_each_entry(tmp, &pl->pcs_list, list)
 +		if (tmp == pcs)
-+			return;
++			return false;
++
++	if (WARN(rcu_access_pointer(pcs->phylink),
++		 "%s: PCS already attached to a phylink instance\n",
++		 __func__))
++		return false;
 +
 +	list_add_tail(&pcs->list, &pl->pcs_list);
 +
 +	/* Link PCS to phylink */
-+	pcs->phylink = pl;
++	rcu_assign_pointer(pcs->phylink, pl);
++
++	return true;
 +}
 +
  static int phylink_fill_available_pcs(struct phylink *pl,
  				      struct phylink_config *config)
  {
-@@ -1960,7 +1981,7 @@ static int phylink_fill_available_pcs(st
+@@ -2108,12 +2138,7 @@ static int phylink_fill_available_pcs(st
  		if (!pcs)
  			continue;
  
+-		if (WARN(rcu_access_pointer(pcs->phylink),
+-			 "%s: PCS already attached to a phylink instance\n",
+-			 __func__))
+-			continue;
+-
 -		list_add_tail(&pcs->list, &pl->pcs_list);
 +		phylink_add_pcs(pl, pcs);
  	}
  
  out:
-@@ -2006,27 +2027,57 @@ static int pcs_provider_notify(struct no
- 	struct fwnode_pcs_provider *pp = data;
+@@ -2294,11 +2319,24 @@ static void phylink_update_capabilities(
+ 		goto exit;
+ 	}
+ 
+-	/* Revalidate the SFP module modes against every available interface. */
++	/* Revalidate SFP modes against interfaces currently supported by the
++	 * MAC and PCS. Keep the module's interface list intact so a later PCS
++	 * addition can make an interface usable again.
++	 */
+ 	if (pl->sfp_bus && !pl->phydev && config->interface &&
+-	    !phy_interface_empty(pl->sfp_interfaces)) {
++	    !phy_interface_empty(pl->sfp_module_interfaces)) {
+ 		__ETHTOOL_DECLARE_LINK_MODE_MASK(supported);
+ 
++		phy_interface_and(pl->sfp_interfaces,
++				  pl->sfp_module_interfaces,
++				  pl->supported_interfaces);
++		if (phy_interface_empty(pl->sfp_interfaces)) {
++			linkmode_zero(pl->supported);
++			linkmode_zero(pl->advertising);
++			linkmode_zero(config->advertising);
++			goto exit;
++		}
++
+ 		linkmode_copy(supported, pl->sfp_support);
+ 		linkmode_copy(config->advertising, pl->sfp_support);
+ 		if (!__phylink_validate_mask(pl, NULL, supported, config,
+@@ -2430,6 +2468,7 @@ static int pcs_provider_notify(struct no
  	struct phylink_pcs *pcs, *tmp;
+ 	struct phy_device *phydev;
  	bool resolve = false;
 +	int count, i;
  
--	rtnl_lock();
-+	/*
-+	 * On PCS provider deletion hold rtnl lock as one of
-+	 * PCS can be currently in use by the phylink instance
-+	 * and ethtool OPs can reference it.
-+	 */
-+	if (val == FWNODE_PCS_PROVIDER_DEL)
-+		rtnl_lock();
- 
- 	mutex_lock(&pl->state_mutex);
+ 	rtnl_lock();
+ 	mutex_lock(&pl->phydev_mutex);
+@@ -2442,16 +2481,44 @@ static int pcs_provider_notify(struct no
+ 	if (pl->pcs_state == PCS_STATE_DETACHING)
+ 		goto exit;
  
 -	/*
 -	 * Loop all the PCS for phylink instance and check if
@@ -137,16 +184,24 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		count = fwnode_phylink_pcs_count(pl->fwnode);
 +		for (i = 0; i < count; i++) {
 +			pcs = fwnode_pcs_get_from_provider(pp, pl->fwnode, i);
-+			if (IS_ERR(pcs))
++			if (IS_ERR_OR_NULL(pcs))
 +				continue;
 +
-+			phylink_add_pcs(pl, pcs);
-+			resolve = true;
++			/* Trigger a resolve only if a PCS is actually added */
++			if (phylink_add_pcs(pl, pcs))
++				resolve = true;
 +		}
 +
-+		/* Force an interface reconfig if major config fail */
-+		if (resolve && pl->major_config_failed)
++		/*
++		 * Force an interface reconfig if major config failed.
++		 * Configure link_failed to retrigger a resolve a
++		 * second time to reevaluate AN mode with the new
++		 * PCS if selected.
++		 */
++		if (resolve && pl->major_config_failed) {
 +			pl->force_major_config = true;
++			pl->link_failed = true;
++		}
 +
 +		break;
 +	case FWNODE_PCS_PROVIDER_DEL:
@@ -167,37 +222,50 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	}
  
  	/* Exit early if nothing has changed */
- 	if (!resolve) {
- 		mutex_unlock(&pl->state_mutex);
--		rtnl_unlock();
-+
-+		if (val == FWNODE_PCS_PROVIDER_DEL)
-+			rtnl_unlock();
-+
- 		return NOTIFY_DONE;
- 	}
- 
-@@ -2040,7 +2091,8 @@ static int pcs_provider_notify(struct no
- 
- 	mutex_unlock(&pl->state_mutex);
- 
--	rtnl_unlock();
-+	if (val == FWNODE_PCS_PROVIDER_DEL)
-+		rtnl_unlock();
- 
- 	phylink_run_resolve(pl);
- 
-@@ -2148,10 +2200,6 @@ struct phylink *phylink_create(struct ph
+@@ -2617,10 +2684,6 @@ struct phylink *phylink_create(struct ph
  
  	mutex_lock(&pl->state_mutex);
  
 -	/* Link available PCS to phylink */
 -	list_for_each_entry(pcs, &pl->pcs_list, list)
--		pcs->phylink = pl;
+-		rcu_assign_pointer(pcs->phylink, pl);
 -
  	phy_interface_copy(pl->supported_interfaces,
  			   pl->config->supported_interfaces);
  
+@@ -4378,6 +4441,7 @@ static int phylink_sfp_config_phy(struct
+ 
+ 	/* We're not using pl->sfp_interfaces, so clear it. */
+ 	phy_interface_zero(pl->sfp_interfaces);
++	phy_interface_zero(pl->sfp_module_interfaces);
+ 	linkmode_copy(support, phy->supported);
+ 
+ 	memset(&config, 0, sizeof(config));
+@@ -4439,7 +4503,7 @@ static int phylink_sfp_config_optical(st
+ 	 * the SFP module.
+ 	 */
+ 	phy_interface_and(pl->sfp_interfaces, pl->supported_interfaces,
+-			  pl->sfp_interfaces);
++			  pl->sfp_module_interfaces);
+ 	if (phy_interface_empty(pl->sfp_interfaces)) {
+ 		phylink_err(pl, "unsupported SFP module: no common interface modes\n");
+ 		return -EINVAL;
+@@ -4510,6 +4574,7 @@ static int phylink_sfp_module_insert(voi
+ 	ASSERT_RTNL();
+ 
+ 	caps = sfp_get_module_caps(pl->sfp_bus);
++	phy_interface_copy(pl->sfp_module_interfaces, caps->interfaces);
+ 	phy_interface_copy(pl->sfp_interfaces, caps->interfaces);
+ 	linkmode_copy(pl->sfp_support, caps->link_modes);
+ 	pl->sfp_may_have_phy = caps->may_have_phy;
+@@ -4527,6 +4592,7 @@ static void phylink_sfp_module_remove(vo
+ 	struct phylink *pl = upstream;
+ 
+ 	phy_interface_zero(pl->sfp_interfaces);
++	phy_interface_zero(pl->sfp_module_interfaces);
+ }
+ 
+ static int phylink_sfp_module_start(void *upstream)
 --- a/include/linux/pcs/pcs.h
 +++ b/include/linux/pcs/pcs.h
 @@ -5,6 +5,7 @@
@@ -224,10 +292,10 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 + * PCS providers. The caller must provide the provider responsible for the
 + * referenced PCS.
 + *
-+ * Returns: a pointer to the phylink_pcs or a negative error pointer. Can
-+ * return -ENODEV if the PCS is not present in global providers list (either
-+ * due to driver still needs to be probed or it failed to probe/removed) or
-+ * can return -EINVAL if the PCS provider doesn't expose any PCS for the fwnode.
++ * Returns: a pointer to the phylink_pcs, NULL or a negative error pointer. Can
++ * return -EINVAL if the PCS provider firmware node doesn't match the referenced
++ * firmware node or a negative error pointer (or NULL) from the PCS provider
++ * xlate function for the relevant firmware node and PCS handle index.
 + */
 +struct phylink_pcs *fwnode_pcs_get_from_provider(struct fwnode_pcs_provider *provider,
 +						 const struct fwnode_handle *fwnode,

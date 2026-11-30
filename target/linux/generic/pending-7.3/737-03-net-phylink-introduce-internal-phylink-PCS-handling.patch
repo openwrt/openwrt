@@ -1,7 +1,9 @@
-From fe834c8ce7a349f0941f1beca6e6f765f807b6f6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 3/15] net: phylink: introduce internal phylink PCS
+ handling
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Thu, 13 Aug 2026 10:35:07 +0200
-Subject: [PATCH 02/12] net: phylink: introduce internal phylink PCS handling
+Date: Tue, 17 Nov 2026 13:39:43 +0100
+Message-Id: <20261117123956.11981-4-ansuelsmth@gmail.com>
 
 Introduce internal handling of PCS for phylink. This is an alternative
 way to .mac_select_pcs that moves the selection logic of the PCS entirely
@@ -65,14 +67,16 @@ every MAC driver migrates to the new implementation to later deprecate
 and remove .mac_select_pcs.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-4-ansuelsmth@gmail.com/
+[ 7.3: hunks rebased onto the 7.3 phylink, which lacks the phy_port series (b8335326fe and the commits around it); the code added is that of the posted revision ]
 ---
- drivers/net/phy/phylink.c | 201 +++++++++++++++++++++++++++++++++-----
+ drivers/net/phy/phylink.c | 201 ++++++++++++++++++++++++++++++++++----
  include/linux/phylink.h   |  16 +++
- 2 files changed, 194 insertions(+), 23 deletions(-)
+ 2 files changed, 196 insertions(+), 21 deletions(-)
 
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -60,6 +60,9 @@ struct phylink {
+@@ -61,6 +61,9 @@ struct phylink {
  	/* The link configuration settings */
  	struct phylink_link_state link_config;
  
@@ -82,7 +86,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	/* What interface are supported by the current link.
  	 * Can change on removal or addition of new PCS.
  	 */
-@@ -517,12 +520,29 @@ static void phylink_validate_mask_caps(u
+@@ -518,6 +521,22 @@ static void phylink_validate_mask_caps(u
  	linkmode_and(state->advertising, state->advertising, mask);
  }
  
@@ -105,20 +109,10 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  static int phylink_validate_mac_and_pcs(struct phylink *pl,
  					unsigned long *supported,
  					struct phylink_link_state *state)
- {
--	struct phylink_pcs *pcs = NULL;
- 	unsigned long capabilities;
-+	struct phylink_pcs *pcs;
-+	bool pcs_found = false;
- 	int ret;
- 
- 	/* Get the PCS for this interface mode */
-@@ -530,9 +550,24 @@ static int phylink_validate_mac_and_pcs(
+@@ -531,6 +550,21 @@ static int phylink_validate_mac_and_pcs(
  		pcs = pl->mac_ops->mac_select_pcs(pl->config, state->interface);
  		if (IS_ERR(pcs))
  			return PTR_ERR(pcs);
-+
-+		pcs_found = !!pcs;
 +	/*
 +	 * Find a PCS in available PCS list for the requested interface.
 +	 *
@@ -126,20 +120,18 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	 * the requested interface.
 +	 */
 +	} else if (test_bit(state->interface, pl->config->pcs_interfaces)) {
-+		list_for_each_entry(pcs, &pl->pcs_list, list) {
-+			if (!phylink_validate_pcs_interface(pcs, state->interface)) {
-+				pcs_found = true;
++		struct phylink_pcs *tmp;
++
++		list_for_each_entry(tmp, &pl->pcs_list, list) {
++			if (!phylink_validate_pcs_interface(tmp, state->interface)) {
++				pcs = tmp;
 +				break;
 +			}
 +		}
  	}
  
--	if (pcs) {
-+	if (pcs_found) {
- 		/* The PCS, if present, must be setup before phylink_create()
- 		 * has been called. If the ops is not initialised, print an
- 		 * error and backtrace rather than oopsing the kernel.
-@@ -544,13 +579,10 @@ static int phylink_validate_mac_and_pcs(
+ 	if (pcs) {
+@@ -545,13 +579,10 @@ static int phylink_validate_mac_and_pcs(
  			return -EINVAL;
  		}
  
@@ -157,34 +149,34 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  				    phy_modes(state->interface));
  			return -EINVAL;
  		}
-@@ -964,12 +996,21 @@ static unsigned int phylink_inband_caps(
+@@ -964,12 +995,22 @@ static void phylink_pcs_enable_eee(struc
+ static unsigned int phylink_inband_caps(struct phylink *pl,
  					 phy_interface_t interface)
  {
- 	struct phylink_pcs *pcs;
-+	bool pcs_found = false;
+-	struct phylink_pcs *pcs;
++	struct phylink_pcs *pcs = NULL;
  
 -	if (!pl->mac_ops->mac_select_pcs)
 -		return 0;
--
--	pcs = pl->mac_ops->mac_select_pcs(pl->config, interface);
--	if (IS_ERR_OR_NULL(pcs))
 +	if (pl->mac_ops->mac_select_pcs) {
 +		pcs = pl->mac_ops->mac_select_pcs(pl->config,
 +						  interface);
-+		pcs_found = !!pcs;
 +	} else if (test_bit(interface, pl->config->pcs_interfaces)) {
-+		list_for_each_entry(pcs, &pl->pcs_list, list) {
-+			if (!phylink_validate_pcs_interface(pcs, interface)) {
-+				pcs_found = true;
++		struct phylink_pcs *tmp;
++
++		list_for_each_entry(tmp, &pl->pcs_list, list) {
++			if (!phylink_validate_pcs_interface(tmp, interface)) {
++				pcs = tmp;
 +				break;
 +			}
 +		}
 +	}
-+	if (!pcs_found)
+ 
+-	pcs = pl->mac_ops->mac_select_pcs(pl->config, interface);
+ 	if (IS_ERR_OR_NULL(pcs))
  		return 0;
  
- 	return phylink_pcs_inband_caps(pcs, interface);
-@@ -1265,10 +1306,36 @@ static void phylink_major_config(struct
+@@ -1266,10 +1307,36 @@ static void phylink_major_config(struct
  			pl->major_config_failed = true;
  			return;
  		}
@@ -196,22 +188,22 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	 * the requested interface.
 +	 */
 +	} else if (test_bit(state->interface, pl->config->pcs_interfaces)) {
-+		bool pcs_found = false;
++		struct phylink_pcs *tmp;
 +
-+		list_for_each_entry(pcs, &pl->pcs_list, list) {
-+			if (!phylink_validate_pcs_interface(pcs,
++		list_for_each_entry(tmp, &pl->pcs_list, list) {
++			if (!phylink_validate_pcs_interface(tmp,
 +							    state->interface)) {
-+				pcs_found = true;
++				pcs = tmp;
 +				break;
 +			}
 +		}
- 
--		pcs_changed = pl->pcs != pcs;
-+		if (!pcs_found) {
++
++		if (!pcs) {
 +			phylink_err(pl,
 +				    "couldn't find a PCS for %s\n",
 +				    phy_modes(state->interface));
-+
+ 
+-		pcs_changed = pl->pcs != pcs;
 +			pl->major_config_failed = true;
 +			return;
 +		}
@@ -222,20 +214,20 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	phylink_pcs_neg_mode(pl, pcs, state->interface, state->advertising);
  
  	phylink_dbg(pl, "major config, active %s/%s/%s\n",
-@@ -1295,13 +1362,15 @@ static void phylink_major_config(struct
+@@ -1296,13 +1363,15 @@ static void phylink_major_config(struct
  	if (pcs_changed) {
  		phylink_pcs_disable(pl->pcs);
  
 -		if (pl->pcs)
--			pl->pcs->phylink = NULL;
+-			rcu_assign_pointer(pl->pcs->phylink, NULL);
 +		if (pl->mac_ops->mac_select_pcs) {
 +			if (pl->pcs)
-+				pl->pcs->phylink = NULL;
++				rcu_assign_pointer(pl->pcs->phylink, NULL);
  
 -		if (pcs)
--			pcs->phylink = pl;
+-			rcu_assign_pointer(pcs->phylink, pl);
 +			if (pcs)
-+				pcs->phylink = pl;
++				rcu_assign_pointer(pcs->phylink, pl);
 +		}
  
 -		pl->pcs = pcs;
@@ -243,7 +235,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	}
  
  	if (pl->pcs)
-@@ -1836,6 +1905,44 @@ int phylink_set_fixed_link(struct phylin
+@@ -1837,6 +1906,49 @@ int phylink_set_fixed_link(struct phylin
  }
  EXPORT_SYMBOL_GPL(phylink_set_fixed_link);
  
@@ -276,6 +268,11 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		if (!pcs)
 +			continue;
 +
++		if (WARN(rcu_access_pointer(pcs->phylink),
++			 "%s: PCS already attached to a phylink instance\n",
++			 __func__))
++			continue;
++
 +		list_add_tail(&pcs->list, &pl->pcs_list);
 +	}
 +
@@ -286,9 +283,9 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +}
 +
  /**
-  * phylink_create() - create a phylink instance
-  * @config: a pointer to the target &struct phylink_config
-@@ -1857,9 +1964,20 @@ struct phylink *phylink_create(struct ph
+  * phylink_update_pause_state() - Update the phylink pause frame configuration
+  * @pl: a pointer to a &struct phylink instance
+@@ -1978,9 +2090,20 @@ struct phylink *phylink_create(struct ph
  			       phy_interface_t iface,
  			       const struct phylink_mac_ops *mac_ops)
  {
@@ -309,7 +306,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	/* Validate the supplied configuration */
  	if (phy_interface_empty(config->supported_interfaces)) {
  		dev_err(config->dev,
-@@ -1874,6 +1992,7 @@ struct phylink *phylink_create(struct ph
+@@ -1995,6 +2118,7 @@ struct phylink *phylink_create(struct ph
  	mutex_init(&pl->phydev_mutex);
  	mutex_init(&pl->state_mutex);
  	INIT_WORK(&pl->resolve, phylink_resolve);
@@ -317,7 +314,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	pl->config = config;
  	if (config->type == PHYLINK_NETDEV) {
-@@ -1911,16 +2030,31 @@ struct phylink *phylink_create(struct ph
+@@ -2032,16 +2156,31 @@ struct phylink *phylink_create(struct ph
  	__set_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state);
  	timer_setup(&pl->link_poll, phylink_fixed_poll, 0);
  
@@ -328,7 +325,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +	/* Link available PCS to phylink */
 +	list_for_each_entry(pcs, &pl->pcs_list, list)
-+		pcs->phylink = pl;
++		rcu_assign_pointer(pcs->phylink, pl);
 +
  	phy_interface_copy(pl->supported_interfaces,
  			   pl->config->supported_interfaces);
@@ -350,19 +347,22 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	if (pl->cfg_link_an_mode == MLO_AN_FIXED) {
  		ret = phylink_parse_fixedlink(pl, fwnode);
-@@ -1939,6 +2073,11 @@ struct phylink *phylink_create(struct ph
+@@ -2060,6 +2199,14 @@ struct phylink *phylink_create(struct ph
  release_link_gpio:
  	if (pl->link_gpio)
  		gpiod_put(pl->link_gpio);
 +unlink_pcs_list:
-+	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list) {
++	list_for_each_entry(pcs, &pl->pcs_list, list)
++		rcu_assign_pointer(pcs->phylink, NULL);
++
++	synchronize_rcu();
++
++	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
 +		list_del(&pcs->list);
-+		pcs->phylink = NULL;
-+	}
  free_pl:
  	kfree(pl);
  	return ERR_PTR(ret);
-@@ -1956,11 +2095,20 @@ EXPORT_SYMBOL_GPL(phylink_create);
+@@ -2077,16 +2224,28 @@ EXPORT_SYMBOL_GPL(phylink_create);
   */
  void phylink_destroy(struct phylink *pl)
  {
@@ -372,35 +372,36 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	if (pl->link_gpio)
  		gpiod_put(pl->link_gpio);
  
+-	if (pl->pcs) {
++	/* Remove phylink instance from every PCS */
++	list_for_each_entry(pcs, &pl->pcs_list, list)
++		rcu_assign_pointer(pcs->phylink, NULL);
++
++	if (pl->pcs)
+ 		rcu_assign_pointer(pl->pcs->phylink, NULL);
++
++	if (pl->pcs || !list_empty(&pl->pcs_list))
+ 		synchronize_rcu();
+-	}
+ 
  	cancel_work_sync(&pl->resolve);
 +
 +	/* Remove every PCS from phylink PCS list */
-+	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list) {
-+		pcs->phylink = NULL;
++	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
 +		list_del(&pcs->list);
-+	}
 +
  	kfree(pl);
  }
  EXPORT_SYMBOL_GPL(phylink_destroy);
-@@ -2445,8 +2593,15 @@ void phylink_pcs_change(struct phylink_p
- {
- 	struct phylink *pl = pcs->phylink;
+@@ -2574,7 +2733,7 @@ void phylink_pcs_change(struct phylink_p
+ 	rcu_read_lock();
  
+ 	pl = rcu_dereference(pcs->phylink);
 -	if (pl)
--		phylink_link_changed(pl, up, "pcs");
-+	/*
-+	 * Ignore PCS link state change if the PCS is not
-+	 * attached to a phylink instance or the phylink
-+	 * instance is not currently using this PCS.
-+	 */
-+	if (!pl || READ_ONCE(pl->pcs) != pcs)
-+		return;
-+
-+	phylink_link_changed(pl, up, "pcs");
- }
- EXPORT_SYMBOL_GPL(phylink_pcs_change);
++	if (pl && READ_ONCE(pl->pcs) == pcs)
+ 		phylink_link_changed(pl, up, "pcs");
  
+ 	rcu_read_unlock();
 --- a/include/linux/phylink.h
 +++ b/include/linux/phylink.h
 @@ -12,6 +12,7 @@ struct ethtool_cmd;
@@ -411,7 +412,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  enum {
  	MLO_PAUSE_NONE,
-@@ -151,12 +152,18 @@ enum phylink_op_type {
+@@ -151,6 +152,8 @@ enum phylink_op_type {
   *		     if MAC link is at %MLO_AN_FIXED mode.
   * @supported_interfaces: bitmap describing which PHY_INTERFACE_MODE_xxx
   *                        are supported by the MAC/PCS.
@@ -420,17 +421,18 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
   * @lpi_interfaces: bitmap describing which PHY interface modes can support
   *		    LPI signalling.
   * @mac_capabilities: MAC pause/speed/duplex capabilities.
-  * @lpi_capabilities: MAC speeds which can support LPI signalling
-  * @lpi_timer_default: Default EEE LPI timer setting.
-  * @eee_enabled_default: If set, EEE will be enabled by phylink at creation time
+@@ -160,6 +163,10 @@ enum phylink_op_type {
+  * @wol_phy_legacy: Use Wake-on-Lan with PHY even if phy_can_wakeup() is false
+  * @wol_phy_speed_ctrl: Use phy speed control on suspend/resume
+  * @wol_mac_support: Bitmask of MAC supported %WAKE_* options
 + * @num_possible_pcs: num of possible phylink_pcs PCS
 + * @fill_available_pcs: callback to fill the available PCS in the passed
 + *			array struct of phylink_pcs PCS available_pcs up to
 + *			num_possible_pcs.
-  * @wol_phy_legacy: Use Wake-on-Lan with PHY even if phy_can_wakeup() is false
-  * @wol_phy_speed_ctrl: Use phy speed control on suspend/resume
-  * @wol_mac_support: Bitmask of MAC supported %WAKE_* options
-@@ -172,12 +179,18 @@ struct phylink_config {
+  */
+ struct phylink_config {
+ 	struct device *dev;
+@@ -172,6 +179,7 @@ struct phylink_config {
  	void (*get_fixed_state)(struct phylink_config *config,
  				struct phylink_link_state *state);
  	DECLARE_PHY_INTERFACE_MASK(supported_interfaces);
@@ -438,19 +440,20 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	DECLARE_PHY_INTERFACE_MASK(lpi_interfaces);
  	unsigned long mac_capabilities;
  	unsigned long lpi_capabilities;
- 	u32 lpi_timer_default;
- 	bool eee_enabled_default;
- 
+@@ -182,6 +190,11 @@ struct phylink_config {
+ 	bool wol_phy_legacy;
+ 	bool wol_phy_speed_ctrl;
+ 	u32 wol_mac_support;
++
 +	unsigned int num_possible_pcs;
 +	int (*fill_available_pcs)(struct phylink_config *config,
 +				  struct phylink_pcs **available_pcs,
 +				  unsigned int num_possible_pcs);
-+
- 	/* Wake-on-Lan support */
- 	bool wol_phy_legacy;
- 	bool wol_phy_speed_ctrl;
+ };
+ 
+ void phylink_limit_mac_speed(struct phylink_config *config, u32 max_speed);
 @@ -497,6 +510,9 @@ struct phylink_pcs {
- 	struct phylink *phylink;
+ 	struct phylink __rcu *phylink;
  	bool poll;
  	bool rxc_always_on;
 +
