@@ -1098,7 +1098,7 @@ static int rtpcs_sds_alloc_field(struct rtpcs_serdes *sds, struct regmap_field *
 static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
 	const struct rtpcs_config *cfg = sds->ctrl->cfg;
-	int val;
+	int val, ret;
 
 	if (hw_mode >= RTPCS_SDS_MODE_MAX)
 		return -EINVAL;
@@ -1107,7 +1107,14 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode 
 	if (val < 0)
 		return -EOPNOTSUPP;
 
-	return regmap_field_write(sds->swcore_regs.mac_mode, val);
+	ret = regmap_field_write(sds->swcore_regs.mac_mode, val);
+	if (ret)
+		return ret;
+
+	if (sds->swcore_regs.mac_mode_force)
+		return regmap_field_write(sds->swcore_regs.mac_mode_force, 1);
+
+	return 0;
 }
 
 /* Caller holds ctrl->lock, including when invalidating state during shutdown. */
@@ -2066,12 +2073,6 @@ static int rtpcs_93xx_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_
 	if (ret)
 		return ret;
 	msleep(10);
-
-	if (sds->swcore_regs.mac_mode_force) {
-		ret = regmap_field_write(sds->swcore_regs.mac_mode_force, 1);
-		if (ret)
-			return ret;
-	}
 
 	return 0;
 }
