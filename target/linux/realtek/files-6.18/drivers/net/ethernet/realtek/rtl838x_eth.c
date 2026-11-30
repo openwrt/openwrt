@@ -444,7 +444,7 @@ static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 			   ctrl->cfg->tx_rx_enable, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port */
-	regmap_update_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, 0x3, 0x3);
+	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
 	/* Set Speed, duplex, flow control
 	 * RTETH_FORCE_EN | LINK_EN | RTETH_NWAY_EN | DUP_SEL
 	 * | SPD_SEL = 0b10 | FORCE_FC_EN | PHY_MASTER_SLV_MANUAL_EN
