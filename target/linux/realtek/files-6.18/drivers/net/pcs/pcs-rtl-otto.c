@@ -1110,6 +1110,31 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode 
 	return regmap_field_write(sds->swcore_regs.mac_mode, val);
 }
 
+/* Caller holds ctrl->lock, including when invalidating state during shutdown. */
+static void rtpcs_sds_set_cached_mode(struct rtpcs_serdes *sds,
+				      enum rtpcs_sds_mode hw_mode,
+				      enum rtpcs_sds_usxgmii_submode submode)
+{
+	sds->hw_mode = hw_mode;
+	sds->usxgmii_submode = submode;
+}
+
+static int rtpcs_sds_set_hw_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode,
+				 enum rtpcs_sds_usxgmii_submode submode)
+{
+	int ret;
+
+	lockdep_assert_held(&sds->ctrl->lock);
+
+	ret = sds->ops->set_hw_mode(sds, hw_mode, submode);
+	if (ret)
+		return ret;
+
+	rtpcs_sds_set_cached_mode(sds, hw_mode, submode);
+
+	return 0;
+}
+
 /* Variant-specific functions */
 
 /* RTL83XX */
@@ -1887,7 +1912,7 @@ static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 	if (ret < 0)
 		return ret;
 
-	ret = sds->ops->set_hw_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
+	ret = rtpcs_sds_set_hw_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
 	if (ret < 0)
 		goto out_power_up;
 
@@ -1899,7 +1924,7 @@ static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 	if (ret < 0)
 		goto out_power_up;
 
-	ret = sds->ops->set_hw_mode(sds, hw_mode, submode);
+	ret = rtpcs_sds_set_hw_mode(sds, hw_mode, submode);
 
 out_power_up:
 	power_ret = sds->ops->set_power_down(sds, false);
@@ -5018,8 +5043,7 @@ static void rtpcs_pcs_disable(struct phylink_pcs *pcs)
 			return;
 
 		ret = sds->ops->power_off(sds);
-		sds->hw_mode = RTPCS_SDS_MODE_OFF;
-		sds->usxgmii_submode = RTPCS_SDS_USXGMII_SM_NONE;
+		rtpcs_sds_set_cached_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
 		if (ret < 0)
 			dev_err(ctrl->dev, "SerDes %u: failed to power off: %d\n", sds->id, ret);
 		else
@@ -5131,12 +5155,9 @@ static int rtpcs_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 					return ret;
 			}
 
-			ret = sds->ops->set_hw_mode(sds, hw_mode, submode);
+			ret = rtpcs_sds_set_hw_mode(sds, hw_mode, submode);
 			if (ret < 0)
 				return ret;
-
-			sds->hw_mode = hw_mode;
-			sds->usxgmii_submode = submode;
 
 			ret = sds->ops->activate(sds);
 			if (ret < 0)
