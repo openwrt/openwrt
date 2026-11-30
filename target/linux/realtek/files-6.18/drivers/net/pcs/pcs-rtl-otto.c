@@ -1896,6 +1896,24 @@ static int rtpcs_93xx_sds_set_pll_config(struct rtpcs_serdes *sds, enum rtpcs_sd
 	return ret;
 }
 
+/* Override switch-core mode selection through the SerDes-local mode field. */
+static int rtpcs_93xx_sds_set_mode_override(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
+{
+	u16 prg_val;
+	int raw;
+
+	if (hw_mode >= RTPCS_SDS_MODE_MAX)
+		return -EINVAL;
+
+	raw = sds->ctrl->cfg->sds_hw_mode_vals[hw_mode];
+	if (raw < 0)
+		return -EOPNOTSUPP;
+
+	prg_val = FIELD_PREP(RTL93XX_FRC_SDS_MD_VAL, raw) | RTL93XX_FRC_SDS_MD_ON;
+	return rtpcs_sds_write_mask(sds, PAGE_WDIG, WDIG_REG09,
+				    RTL93XX_FRC_SDS_MD_VAL | RTL93XX_FRC_SDS_MD_ON, prg_val);
+}
+
 static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 					     enum rtpcs_sds_pll_type pll)
 {
@@ -1919,9 +1937,12 @@ static int rtpcs_93xx_sds_reconfigure_to_pll(struct rtpcs_serdes *sds,
 	if (ret < 0)
 		return ret;
 
-	ret = rtpcs_sds_set_hw_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
+	/* Temporarily force the local SerDes OFF while reconfiguring the PLL. */
+	ret = rtpcs_93xx_sds_set_mode_override(sds, RTPCS_SDS_MODE_OFF);
 	if (ret < 0)
 		goto out_power_up;
+
+	rtpcs_sds_set_cached_mode(sds, RTPCS_SDS_MODE_OFF, RTPCS_SDS_USXGMII_SM_NONE);
 
 	ret = rtpcs_93xx_sds_set_pll_config(sds, pll, speed);
 	if (ret < 0)
@@ -2063,24 +2084,6 @@ static int rtpcs_93xx_sds_apply_usxgmii_submode(struct rtpcs_serdes *sds,
 		return -EOPNOTSUPP;
 
 	return regmap_field_write(sds->swcore_regs.usxgmii_submode, val);
-}
-
-/* Override switch-core mode selection through the SerDes-local mode field. */
-static int rtpcs_93xx_sds_set_mode_override(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
-{
-	u16 prg_val;
-	int raw;
-
-	if (hw_mode >= RTPCS_SDS_MODE_MAX)
-		return -EINVAL;
-
-	raw = sds->ctrl->cfg->sds_hw_mode_vals[hw_mode];
-	if (raw < 0)
-		return -EOPNOTSUPP;
-
-	prg_val = FIELD_PREP(RTL93XX_FRC_SDS_MD_VAL, raw) | RTL93XX_FRC_SDS_MD_ON;
-	return rtpcs_sds_write_mask(sds, PAGE_WDIG, WDIG_REG09,
-				    RTL93XX_FRC_SDS_MD_VAL | RTL93XX_FRC_SDS_MD_ON, prg_val);
 }
 
 static int rtpcs_93xx_sds_set_swcore_mode(struct rtpcs_serdes *sds,
