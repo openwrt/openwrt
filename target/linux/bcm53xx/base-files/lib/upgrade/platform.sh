@@ -2,6 +2,7 @@ RAMFS_COPY_BIN='osafeloader oseama otrx truncate'
 
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=0
+[ "$(board_name)" != tplink,archer-c1200-v2 ] || REQUIRE_IMAGE_METADATA=1
 
 BCM53XX_FW_FORMAT=
 BCM53XX_FW_BOARD_ID=
@@ -215,6 +216,22 @@ platform_check_image() {
 		# NAND sysupgrade
 		return 0
 		;;
+	tplink,archer-c1200-v2)
+		local index part length
+		index="$(find_mtd_index firmware)"
+		part="/sys/class/mtd/mtd$index"
+		length="$(wc -c < "$1")"
+		if [ -z "$index" ] || [ "$(cat "$part/type" 2>/dev/null)" != nor ] ||
+		   [ "$(cat "$part/offset" 2>/dev/null)" != 524288 ] ||
+		   [ "$(cat "$part/size" 2>/dev/null)" != 15204352 ] ||
+		   [ "$length" -gt 15204352 ] || [ "$(get_magic_long "$1")" != 48445230 ]; then
+			echo "Archer C1200 v2: invalid firmware partition, image format or size"
+			notify_firmware_broken
+			return 1
+		fi
+		platform_other_check_image "$1"
+		return $?
+		;;
 	*)
 		platform_other_check_image "$1"
 		return $?
@@ -419,6 +436,10 @@ platform_do_upgrade() {
 	meraki,mx65)
 		REQUIRE_IMAGE_METADATA=1
 		nand_do_upgrade "$1"
+		;;
+	tplink,archer-c1200-v2)
+		# Keep OpenWrt metadata out of the firmware partition.
+		default_do_upgrade "$1" "/bin/busybox head -c $(get_le_long_at "$1" 4)"
 		;;
 	*)
 		platform_other_do_upgrade "$1"

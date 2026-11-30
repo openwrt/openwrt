@@ -609,6 +609,19 @@ define Device/tenda_ac9
 endef
 TARGET_DEVICES += tenda_ac9
 
+define Device/tplink_archer-c1200-v2
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer C1200
+  DEVICE_VARIANT := v2
+  DEVICE_PACKAGES := $(USB2_PACKAGES)
+  IMAGE_SIZE := 14848k
+  IMAGES := trx
+  IMAGE/trx := append-rootfs | trx-serial | append-metadata | check-size
+  KERNEL_INITRAMFS_SUFFIX := .bin
+  KERNEL_INITRAMFS := kernel-bin | append-dtb
+endef
+TARGET_DEVICES += tplink_archer-c1200-v2
+
 define Device/tplink_archer-c5-v2
   DEVICE_VENDOR := TP-Link
   DEVICE_MODEL := Archer C5
