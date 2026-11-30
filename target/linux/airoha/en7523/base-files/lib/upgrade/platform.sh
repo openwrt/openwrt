@@ -80,7 +80,8 @@ platform_do_upgrade() {
   genexis,laxy |\
   genexis,pixly_r1 |\
   genexis,rodimus_r1 |\
-  genexis,zephyr)
+  genexis,zephyr |\
+  mitrastar,gpt-2742gx4x5v6)
     fit_do_upgrade "$1"
     ;;
   mikrotik,e50ug |\
@@ -106,7 +107,8 @@ platform_check_image() {
   genexis,laxy |\
   genexis,pixly_r1 |\
   genexis,rodimus_r1 |\
-  genexis,zephyr)
+  genexis,zephyr |\
+  mitrastar,gpt-2742gx4x5v6)
     fit_check_image "$1"
     return $?
     ;;

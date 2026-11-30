@@ -123,3 +123,13 @@ define Device/mikrotik_e62iugs-2axd5axt
                      kmod-crypto-hw-eip93 kmod-mt7915e kmod-mt7916-firmware
 endef
 TARGET_DEVICES += mikrotik_e62iugs-2axd5axt
+
+define Device/mitrastar_gpt-2742gx4x5v6
+  $(Device/Uboot-FitImage)
+  DEVICE_VENDOR := MitraStar
+  DEVICE_MODEL := GPT-2742GX4X5v6
+  DEVICE_PACKAGES += hostapd-mbedtls wpa-supplicant-mbedtls \
+                     kmod-mt7915e kmod-mt7915-firmware airoha-en7523-kite-npu-firmware \
+                     airoha-en7571-firmware
+endef
+TARGET_DEVICES += mitrastar_gpt-2742gx4x5v6
