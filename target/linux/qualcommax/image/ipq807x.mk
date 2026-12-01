@@ -161,6 +161,28 @@ define Device/compex_wpq873
 endef
 TARGET_DEVICES += compex_wpq873
 
+define Device/datto_ap840
+	$(call Device/FitImage)
+	DEVICE_VENDOR := Datto
+	DEVICE_MODEL := AP840
+	DEVICE_DTS_CONFIG := config@hk01
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	SOC := ipq8074
+	# 0:HLOS and rootfs partition sizes; reject oversized images at build time
+	KERNEL_SIZE := 6144k
+	IMAGE_SIZE := 20224k
+	IMAGES += factory.bin
+	IMAGE/factory.bin := append-rootfs | pad-rootfs | check-size | \
+		datto-datchk-image ce_type=AP840
+	# pad-rootfs adds the JFFS2 EOF marker that "mtd -j" needs to append the
+	# settings backup during sysupgrade; keep it on the sysupgrade rootfs too
+	IMAGE/sysupgrade.bin/squashfs := append-rootfs | pad-rootfs | check-size | \
+		sysupgrade-tar rootfs=$$$$@ | append-metadata
+	DEVICE_PACKAGES := ipq-wifi-datto_ap840
+endef
+TARGET_DEVICES += datto_ap840
+
 define Device/dynalink_dl-wrx36
 	$(call Device/FitImage)
 	$(call Device/UbiFit)
