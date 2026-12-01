@@ -1,0 +1,198 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: advertise a TTLM of a nontransmitted
+ BSSID
+
+mac80211_hwsim runs an advertised TID-to-link mapping at the TBTTs of
+each beaconing link, so it refused the mapping of an AP MLD with a
+nontransmitted BSSID, which sends no Beacon frames of its own.
+
+Run the mapping of a nontransmitted BSSID at the TBTTs of its
+transmitted BSSID, before the Beacon frame is built, so that its
+profile carries the duration of that TBTT. Take its DTIM Beacon frames,
+which the switch time names, from the DTIM Count of its profile, or
+from the TSF in the EMA path, whose templates keep the count that user
+space gave. Declare NL80211_EXT_FEATURE_MBSSID_ADV_TTLM on an MLO radio.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -3654,6 +3654,120 @@ static void hwsim_mbssid_crit_update_don
+ 	}
+ }
+ 
++static bool hwsim_mbssid_profile_is_dtim(struct sk_buff *skb, u8 bssid_index)
++{
++	size_t hdr_len = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	const struct element *elem, *sub, *idx;
++
++	if (skb->len < hdr_len)
++		return false;
++
++	for_each_element_id(elem, WLAN_EID_MULTIPLE_BSSID,
++			    mgmt->u.beacon.variable, skb->len - hdr_len) {
++		if (elem->datalen < 1)
++			continue;
++
++		for_each_element_id(sub, 0, elem->data + 1, elem->datalen - 1) {
++			idx = cfg80211_find_elem(WLAN_EID_MULTI_BSSID_IDX,
++						 sub->data, sub->datalen);
++			if (idx && idx->datalen >= 3 &&
++			    idx->data[0] == bssid_index)
++				return !idx->data[2];
++		}
++	}
++
++	return false;
++}
++
++struct hwsim_mbssid_adv_ttlm_data {
++	struct mac80211_hwsim_data *data;
++	struct ieee80211_bss_conf *tx_conf;
++	struct sk_buff *skb;
++	u64 tbtt;
++	u64 bcn_int;
++	bool built;
++};
++
++/* A nontransmitted BSSID sends no Beacon frame of its own, so its advertised
++ * TID-to-link mapping follows the TBTTs of its transmitted BSSID, and its
++ * DTIM Beacon frames are those whose profile DTIM Count is 0.
++ */
++static void hwsim_mbssid_adv_ttlm_iter(void *_data, u8 *mac,
++				       struct ieee80211_vif *vif)
++{
++	struct hwsim_mbssid_adv_ttlm_data *data = _data;
++	struct ieee80211_bss_conf *conf;
++	unsigned int link_id;
++	bool dtim;
++
++	if (vif->type != NL80211_IFTYPE_AP)
++		return;
++
++	for_each_vif_active_link(vif, conf, link_id) {
++		if (!conf->nontransmitted ||
++		    rcu_access_pointer(conf->tx_bss_conf) != data->tx_conf)
++			continue;
++
++		if (!data->built) {
++			mac80211_hwsim_adv_ttlm_tbtt(data->data, vif, link_id,
++						     data->tbtt);
++			continue;
++		}
++
++		if (data->skb)
++			dtim = hwsim_mbssid_profile_is_dtim(data->skb,
++							    conf->bssid_index);
++		else
++			dtim = hwsim_tbtt_is_dtim(data->tbtt, data->bcn_int,
++						  conf->dtim_period);
++		if (dtim)
++			hwsim_adv_ttlm_dtim_set(vif, link_id, data->tbtt,
++						conf->dtim_period);
++	}
++}
++
++static void hwsim_mbssid_adv_ttlm(struct hwsim_mbssid_adv_ttlm_data *iter_data)
++{
++	ieee80211_iterate_active_interfaces_atomic(iter_data->data->hw,
++						   IEEE80211_IFACE_ITER_NORMAL,
++						   hwsim_mbssid_adv_ttlm_iter,
++						   iter_data);
++}
++
++static void hwsim_mbssid_adv_ttlm_tbtt(struct mac80211_hwsim_data *data,
++				       struct ieee80211_bss_conf *tx_conf,
++				       u64 tbtt)
++{
++	struct hwsim_mbssid_adv_ttlm_data iter_data = {
++		.data = data,
++		.tx_conf = tx_conf,
++		.tbtt = tbtt,
++	};
++
++	hwsim_mbssid_adv_ttlm(&iter_data);
++}
++
++/* An EMA Beacon frame is a template, so @skb is NULL and the DTIM follows
++ * from the TSF.
++ */
++static void hwsim_mbssid_adv_ttlm_dtim(struct mac80211_hwsim_data *data,
++				       struct ieee80211_bss_conf *tx_conf,
++				       u64 tbtt, u64 bcn_int,
++				       struct sk_buff *skb)
++{
++	struct hwsim_mbssid_adv_ttlm_data iter_data = {
++		.data = data,
++		.tx_conf = tx_conf,
++		.skb = skb,
++		.tbtt = tbtt,
++		.bcn_int = bcn_int,
++		.built = true,
++	};
++
++	hwsim_mbssid_adv_ttlm(&iter_data);
++}
++
+ static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
+ 				     struct ieee80211_vif *vif)
+ {
+@@ -3694,6 +3808,7 @@ static void mac80211_hwsim_beacon_tx(voi
+ 
+ 	if (vif->type == NL80211_IFTYPE_AP) {
+ 		mac80211_hwsim_adv_ttlm_tbtt(data, vif, link_id, tbtt);
++		hwsim_mbssid_adv_ttlm_tbtt(data, link_conf, tbtt);
+ 		ieee80211_beacon_tbtt_set(vif, link_id, tbtt);
+ 	}
+ 
+@@ -3711,6 +3826,8 @@ static void mac80211_hwsim_beacon_tx(voi
+ 		if (dtim)
+ 			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
+ 						link_conf->dtim_period);
++		hwsim_mbssid_adv_ttlm_dtim(data, link_conf, tbtt,
++					   link_data->beacon_int, NULL);
+ 
+ 		for (i = 0; i < ema->cnt; i++) {
+ 			skb = ema->bcn[i].skb;
+@@ -3736,6 +3853,9 @@ static void mac80211_hwsim_beacon_tx(voi
+ 		if (tim && tim->datalen >= 2 && !tim->data[0])
+ 			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
+ 						tim->data[1]);
++		if (vif->type == NL80211_IFTYPE_AP)
++			hwsim_mbssid_adv_ttlm_dtim(data, link_conf, tbtt,
++						   link_data->beacon_int, skb);
+ 		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, tbtt,
+ 					   skb);
+ 	}
+@@ -4425,20 +4545,10 @@ mac80211_hwsim_adv_ttlm_request(struct i
+ 	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
+ 	unsigned long valid_links = vif->valid_links;
+ 	struct mac80211_hwsim_data *data = hw->priv;
+-	struct ieee80211_bss_conf *link_conf;
+ 	unsigned int link_id;
+ 	u64 switch_tsf;
+ 	int ret;
+ 
+-	/* hwsim counts the mapping at the Beacon frames of a transmitted BSSID,
+-	 * and mac80211 updates the element of a nontransmitted BSSID in none
+-	 */
+-	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+-		link_conf = link_conf_dereference_protected(vif, link_id);
+-		if (link_conf && link_conf->nontransmitted)
+-			return -EOPNOTSUPP;
+-	}
+-
+ 	ret = hwsim_adv_ttlm_switch_tsf(data, ttlm, params->links,
+ 					params->switch_time, &switch_tsf);
+ 	if (ret)
+@@ -8006,6 +8116,8 @@ static int mac80211_hwsim_new_radio(stru
+ 				      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
+ 		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_EPCS);
+ 		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_MBSSID_ADV_TTLM);
++		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_NEG_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
