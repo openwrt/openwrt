@@ -610,8 +610,10 @@ static void otto_qos_930x_set_fc_thresholds(struct otto_dsa_priv *priv)
 }
 
 struct otto_qos_red_ops {
+	u8 thr_bits;
 	u32 (*tail_drop)(struct otto_dsa_priv *priv, int queue);
-	void (*queue_set)(struct otto_dsa_priv *priv, int queue, u32 cfg);
+	void (*queue_set)(struct otto_dsa_priv *priv, int queue,
+			  const struct otto_dsa_red_cfg *cfg);
 	void (*port_set)(struct otto_dsa_priv *priv, int port, bool enable);
 };
 
@@ -624,7 +626,7 @@ static u32 otto_qos_930x_red_tail_drop(struct otto_dsa_priv *priv, int queue)
 		thr = max(thr, FIELD_GET(RTL930X_FC_Q_EGR_DROP_THR_ON_MASK, v));
 	}
 
-	return FIELD_PREP(RTL930X_SWRED_MAX_MASK, thr) | FIELD_PREP(RTL930X_SWRED_MIN_MASK, thr);
+	return thr;
 }
 
 void otto_qos_930x_queue_drops_update(struct otto_dsa_priv *priv, int port)
@@ -644,10 +646,15 @@ void otto_qos_930x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 	}
 }
 
-static void otto_qos_930x_red_queue_set(struct otto_dsa_priv *priv, int queue, u32 cfg)
+static void otto_qos_930x_red_queue_set(struct otto_dsa_priv *priv, int queue,
+					const struct otto_dsa_red_cfg *cfg)
 {
+	u32 v = FIELD_PREP(RTL930X_SWRED_RATE_MASK, cfg->rate) |
+		FIELD_PREP(RTL930X_SWRED_MAX_MASK, cfg->max) |
+		FIELD_PREP(RTL930X_SWRED_MIN_MASK, cfg->min);
+
 	for (int dp = 0; dp < RTL930X_SWRED_DROP_PRECEDENCES; dp++)
-		regmap_write(priv->map, RTL930X_SWRED_QUEUE_DROP_CTRL(queue, dp), cfg);
+		regmap_write(priv->map, RTL930X_SWRED_QUEUE_DROP_CTRL(queue, dp), v);
 }
 
 static void otto_qos_930x_red_port_set(struct otto_dsa_priv *priv, int port, bool enable)
@@ -666,6 +673,7 @@ static void otto_qos_930x_red_port_set(struct otto_dsa_priv *priv, int port, boo
 }
 
 static const struct otto_qos_red_ops otto_qos_930x_red_ops = {
+	.thr_bits = 12,
 	.tail_drop = otto_qos_930x_red_tail_drop,
 	.queue_set = otto_qos_930x_red_queue_set,
 	.port_set = otto_qos_930x_red_port_set,
@@ -674,7 +682,7 @@ static const struct otto_qos_red_ops otto_qos_930x_red_ops = {
 static int otto_qos_red_apply(struct otto_dsa_priv *priv, int port,
 			      const struct otto_qos_red_ops *ops)
 {
-	u32 *wanted = priv->ports[port].red_cfg;
+	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
 	int ret = 0;
 
 	if (!memchr_inv(wanted, 0, sizeof(priv->red_cfg)))
@@ -688,9 +696,17 @@ static int otto_qos_red_apply(struct otto_dsa_priv *priv, int port,
 		}
 	} else {
 		for (int queue = 0; queue < RTL930X_SWRED_QUEUES; queue++) {
-			u32 cfg = queue < MAX_PRIOS ? wanted[queue] : 0;
+			struct otto_dsa_red_cfg cfg = {};
 
-			ops->queue_set(priv, queue, cfg ?: ops->tail_drop(priv, queue));
+			if (queue < MAX_PRIOS)
+				cfg = wanted[queue];
+
+			if (!cfg.max) {
+				cfg.max = ops->tail_drop(priv, queue);
+				cfg.min = cfg.max;
+			}
+
+			ops->queue_set(priv, queue, &cfg);
 		}
 
 		memcpy(priv->red_cfg, wanted, sizeof(priv->red_cfg));
@@ -714,14 +730,14 @@ static int otto_qos_red_set(struct otto_dsa_priv *priv, int port,
 			    const struct tc_red_qopt_offload_params **p,
 			    const struct otto_qos_red_ops *ops)
 {
-	u32 *wanted = priv->ports[port].red_cfg;
+	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
 	int ret, err = 0;
 
 	for (int queue = 0; queue < MAX_PRIOS && !err; queue++) {
 		u32 min, max;
 		u64 rate;
 
-		wanted[queue] = 0;
+		wanted[queue] = (struct otto_dsa_red_cfg){};
 		if (!p[queue])
 			continue;
 
@@ -729,13 +745,15 @@ static int otto_qos_red_set(struct otto_dsa_priv *priv, int port,
 		max = p[queue]->max / RTL930X_SWRED_PAGE_SIZE;
 		rate = ((u64)p[queue]->probability * RTL930X_SWRED_RATE_SCALE + U32_MAX) >> 32;
 
-		if (!min || min >= max || max > FIELD_MAX(RTL930X_SWRED_MAX_MASK) ||
+		if (!min || min >= max || max >= BIT(ops->thr_bits) ||
 		    !rate || rate > FIELD_MAX(RTL930X_SWRED_RATE_MASK))
 			err = -EINVAL;
 		else
-			wanted[queue] = FIELD_PREP(RTL930X_SWRED_RATE_MASK, rate) |
-					FIELD_PREP(RTL930X_SWRED_MAX_MASK, max) |
-					FIELD_PREP(RTL930X_SWRED_MIN_MASK, min);
+			wanted[queue] = (struct otto_dsa_red_cfg){
+				.min = min,
+				.max = max,
+				.rate = rate,
+			};
 	}
 
 	if (err)
