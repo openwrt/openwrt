@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7617,7 +7617,7 @@ u8 hostapd_get_mld_id(struct hostapd_dat
+@@ -7649,7 +7649,7 @@ u8 hostapd_get_mld_id(struct hostapd_dat
  	if (!hapd->conf->mld_ap)
  		return 255;
  
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -7813,8 +7813,14 @@ u16 hostapd_get_punct_bitmap(struct host
+@@ -7845,8 +7845,14 @@ u16 hostapd_get_punct_bitmap(struct host
  struct hostapd_data *
  hostapd_get_mbssid_bss_by_idx(struct hostapd_data *hapd, size_t idx)
  {
@@ -83,8 +83,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13242,7 +13246,7 @@ static size_t hostapd_eid_mbssid_elem_le
- 		u8 ie_count = 0;
+@@ -13279,7 +13283,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		bool non_inherit_ttlm = false;
  
  		if (!bss || !bss->conf || !bss->started ||
 -		    mbssid_known_bss(i, known_bss, known_bss_len))
@@ -92,8 +92,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		/*
-@@ -13420,7 +13424,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		u8 mbssindex;
+@@ -13464,7 +13468,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		bool non_inherit_ttlm = false;
  
  		if (!bss || !bss->conf || !bss->started ||
 -		    mbssid_known_bss(i, known_bss, known_bss_len))
