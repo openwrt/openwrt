@@ -1,0 +1,1402 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 22:00:00 +0100
+Subject: [PATCH] AP MLD: add EPCS priority access
+
+IEEE Std 802.11be-2024 lets an EPCS AP MLD give authorized non-AP MLDs
+priority access to the medium. hostapd has no AP MLD support for it: it
+copies the EPCS Priority Access Support bit of the driver into its EHT
+Capabilities element, registers none of the EPCS frames, and answers no
+EPCS Priority Access Enable Request.
+
+Add the per-BSS keys epcs, epcs_sta_file and epcs_ac_<ac>_<key>. With
+epcs=1, on an AP MLD whose driver declares NL80211_EXT_FEATURE_AP_EPCS:
+
+- The EHT Capabilities element sets EPCS Priority Access Support. With
+  EPCS off, hostapd clears that bit and the Unsolicited EPCS Priority
+  Access Parameter Update bit, which the driver can set.
+- An Enable Request of a non-AP MLD with management frame protection and
+  EPCS support gets SUCCESS where epcs_sta_file lists its MLD address and
+  EPCS_DENIED_UNAUTHORIZED where it does not. It gets EPCS_DENIED where
+  EPCS is off on a setup link, the station is not an MLD, the EPCS set
+  of a setup link gives no higher priority (see below), or the driver
+  refuses the state. SUCCESS enables the state in the driver, and the
+  Response carries the EPCS Priority Access Multi-Link element with a
+  Per-STA Profile for each setup link, which holds the EDCA Parameter
+  Set element of the link.
+- A Teardown of the station tears the state down. So do a new
+  association and the removal of the driver entry of the station. The
+  driver gets each teardown where it declares the feature, also after a
+  SET of epcs to 0 and on an association link with epcs=0.
+- The procedures that the AP MLD starts: an Enable Request with the
+  element, whose Response with SUCCESS enables the state where the
+  station still meets the conditions of a request; an unsolicited
+  Response to a station that sets the Unsolicited EPCS Priority Access
+  Parameter Update bit; and a Teardown.
+- A SET of epcs_sta_file reads the file again and sends a Teardown to
+  each enabled station that the new list leaves out.
+- A SET of epcs updates the Beacon frames of the BSS. Where it turns
+  EPCS of a link off, each enabled station with that setup link gets a
+  Teardown, as EPCS priority access holds on every setup link.
+- A driver call that fails, or a station that no longer meets the
+  conditions at its Response, leaves the station torn down, in hostapd
+  and in the driver. A station that can hold the enabled state, after
+  its Response to an Enable Request of the AP MLD, an unsolicited
+  Response, or a request in the enabled state, gets a Teardown.
+- When a Link Reconfiguration removes the association link, the EPCS
+  state, the pending Dialog Token and the token counter move with the
+  negotiated TID-to-link mapping state to the new association STA, so
+  that hostapd and the driver keep the same state.
+- EPCS priority access holds on every setup link of a non-AP MLD
+  (IEEE Std 802.11be-2024, 35.16.2.2.1). After the acknowledgement of a
+  Link Reconfiguration Response that adds a link to a non-AP MLD with
+  EPCS enabled, the driver gets the state of every setup link again,
+  and a station that supports the unsolicited parameter update gets an
+  unsolicited Enable Response with the set of each link, reported as an
+  update. Where the AP of the added link does not support EPCS priority
+  access, a mac80211 station ends EPCS at the link addition, and the AP
+  MLD ends it as well: a Teardown frame, the torn down state on every
+  link and the driver call. The AP MLD ends it the same way where the
+  EPCS set of the added link gives no higher priority. A station without
+  the unsolicited parameter update cannot get the set of the added link,
+  so it gets the same teardown.
+
+The EDCA parameter set of an AC comes from the four keys
+epcs_ac_<ac>_aifs, _cwmin, _cwmax and _txop_limit in the form of
+wmm_ac_*. Without them, the AIFSN and the TXOP limit come from the AP's
+own parameters of the AC (tx_queue_*), with an AIFSN of 2 at least, the
+lowest that an EDCA Parameter Record and a non-AP STA take (IEEE Std
+802.11-2024); ECWmin and ECWmax are each the lower of the AP's own value
+and one below the advertised value, so that the derived set gives
+priority in every AC. An AC with only some of the four keys, a
+configured AIFSN below 2, or a configured ECWmin above the configured
+ECWmax, is refused.
+
+IEEE Std 802.11be-2024 requires an AP with an EPCS non-AP MLD in the
+enabled state to announce EDCA parameters that give that station a
+higher priority. hostapd refuses a BSS whose EPCS set does not: no AC of
+the EPCS set may have a higher AIFSN, ECWmin or ECWmax than the
+advertised set, and one value of one AC must be lower. The set that
+hostapd derives without epcs_ac_* keys passes with the default
+parameters. hostapd also refuses a BSS whose EPCS set has an AIFSN above
+15: the AIFSN subfield of the record has 4 bits (IEEE Std 802.11-2024),
+and the driver would get a value that the frames do not carry.
+
+The regulatory WMM rules of the channel of a link limit the EPCS set of
+the link as they limit the advertised set, in the frames and in the
+driver. Where the limited set gives no higher priority than the limited
+advertised set, as the ETSI rules do with the default parameters, the AP
+MLD denies an Enable Request of a station with that setup link
+(EPCS_DENIED) and logs it. A Beacon update that changes the limited set
+of a link, as a channel switch can do, or that changes whether it gives
+a higher priority, gives the new state to the driver and an unsolicited
+Response to each enabled station that has the link and supports the
+unsolicited parameter update. IEEE Std 802.11be-2024 allows no update
+to another station, so it gets a Teardown, and so does a station whose
+sets give no higher priority now. An unchanged set sends nothing.
+
+A driver without NL80211_EXT_FEATURE_AP_EPCS keeps EPCS off, with a log
+line. The EPCS frames are intended for the MLD, so they go without a
+link. The EDCA Parameter Set element shares the parameter records of the
+WMM Parameter element.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -191,6 +191,61 @@ static int hostapd_config_read_maclist(c
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* A new file replaces the list of the earlier one */
++static int hostapd_config_epcs_sta_file(struct hostapd_bss_config *bss,
++					const char *fname)
++{
++	struct mac_acl_entry *list = NULL;
++	int num = 0;
++
++	if (hostapd_config_read_maclist(fname, &list, &num)) {
++		os_free(list);
++		return -1;
++	}
++
++	os_free(bss->epcs_sta);
++	bss->epcs_sta = list;
++	bss->num_epcs_sta = num;
++	return 0;
++}
++
++
++static int hostapd_config_epcs_ac(struct hostapd_bss_config *bss,
++				  const char *name, const char *val)
++{
++	static const char * const acs[4] = { "be_", "bk_", "vi_", "vo_" };
++	static const char * const keys[4] = {
++		"aifs", "cwmin", "cwmax", "txop_limit"
++	};
++	const char *pos = name + os_strlen("epcs_ac_");
++	int aci, key;
++
++	for (aci = 0; aci < 4; aci++) {
++		if (os_strncmp(pos, acs[aci], 3) == 0)
++			break;
++	}
++	if (aci == 4)
++		return -1;
++
++	for (key = 0; key < 4; key++) {
++		if (os_strcmp(pos + 3, keys[key]) == 0)
++			break;
++	}
++	if (key == 4)
++		return -1;
++
++	/* It takes the name after a prefix of the length of "wmm_ac_" */
++	if (hostapd_config_wmm_ac(bss->epcs_ac_params,
++				  pos - os_strlen("wmm_ac_"), val))
++		return -1;
++
++	bss->epcs_ac_keys |= BIT(4 * aci + key);
++	return 0;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ #ifdef EAP_SERVER
+ 
+ static int hostapd_config_eap_user_salted(struct hostapd_eap_user *user,
+@@ -5295,6 +5350,21 @@ static int hostapd_config_fill(struct ho
+ 		bss->mld_emlmr = !!atoi(pos);
+ 	} else if (os_strcmp(buf, "mld_emlsr_one_link") == 0) {
+ 		bss->mld_emlsr_one_link = !!atoi(pos);
++	} else if (os_strcmp(buf, "epcs") == 0) {
++		bss->epcs = !!atoi(pos);
++	} else if (os_strcmp(buf, "epcs_sta_file") == 0) {
++		if (hostapd_config_epcs_sta_file(bss, pos)) {
++			wpa_printf(MSG_ERROR,
++				   "Line %d: Failed to read epcs_sta_file '%s'",
++				   line, pos);
++			return 1;
++		}
++	} else if (os_strncmp(buf, "epcs_ac_", 8) == 0) {
++		if (hostapd_config_epcs_ac(bss, buf, pos)) {
++			wpa_printf(MSG_ERROR, "Line %d: Invalid %s '%s'",
++				   line, buf, pos);
++			return 1;
++		}
+ 	} else if (os_strcmp(buf, "mld_addr") == 0) {
+ 		if (hwaddr_aton(pos, bss->mld_addr)) {
+ 			wpa_printf(MSG_ERROR, "Line %d: Invalid mld_addr",
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -1483,6 +1483,13 @@ static int hostapd_ctrl_iface_set(struct
+ 			hostapd_disassoc_deny_mac(hapd);
+ 		} else if (os_strcasecmp(cmd, "accept_mac_file") == 0) {
+ 			hostapd_disassoc_accept_mac(hapd);
++#ifdef CONFIG_IEEE80211BE
++		} else if (os_strcasecmp(cmd, "epcs") == 0) {
++			hostapd_epcs_params_update(hapd);
++			ieee802_11_update_beacon(hapd);
++		} else if (os_strcasecmp(cmd, "epcs_sta_file") == 0) {
++			hostapd_epcs_sta_list_changed(hapd);
++#endif /* CONFIG_IEEE80211BE */
+ 		} else if (os_strcasecmp(cmd, "ssid") == 0) {
+ 			hostapd_neighbor_sync_own_report(hapd);
+ 		} else if (os_strncmp(cmd, "wme_ac_", 7) == 0 ||
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -1200,6 +1200,41 @@ wmm_ac_vo_acm=0
+ # 1 = advertise it where the driver supports it
+ #mld_emlsr_one_link=0
+ 
++# AP MLD EPCS priority access (IEEE Std 802.11be-2024, 35.16)
++# 1 advertises EPCS priority access where the driver applies it
++# (NL80211_EXT_FEATURE_AP_EPCS). The AP MLD answers an EPCS Priority Access
++# Enable Request of a non-AP MLD with management frame protection: SUCCESS for
++# a non-AP MLD whose MLD address epcs_sta_file lists, status 131 for another.
++# A SET of epcs_sta_file on the control interface reads the file again and
++# tears down the stations of the BSS that the new list leaves out.
++# 0 = off (default)
++# 1 = on
++#epcs=0
++# The MLD addresses of the authorized non-AP MLDs, one per line
++#epcs_sta_file=/etc/hostapd.epcs
++# The EDCA parameter set that a station applies while EPCS is enabled, and that
++# the driver gets for the station, for each AC as wmm_ac_*. An AC has all four
++# of aifs, cwmin, cwmax and txop_limit, or none of them; a part of them refuses
++# the configuration. An AC with none takes the AIFSN and TXOP limit
++# of the AP's own parameters of the AC (tx_queue_*), with an AIFSN of 2 at
++# least, the lowest value that a station can use; its ECWmin and ECWmax are
++# each the lower of the AP's own value and one below the advertised value
++# (wmm_ac_*, not below 0). A configured aifs below 2, or a configured cwmin
++# above the configured cwmax, refuses the configuration. With epcs=1 on an AP
++# MLD, an AIFSN above 15 in the set, configured or taken from tx_queue_*,
++# refuses the configuration: the AIFSN subfield has 4 bits. The set must also
++# give a higher priority than the advertised one (IEEE Std
++# 802.11be-2024, 35.16.3.2): no AC with an aifs, cwmin or cwmax above the
++# wmm_ac_* value, and one value below it in some AC; else the configuration is
++# refused. The regulatory WMM rules of the channel limit the set as they limit
++# the advertised one. Where the limited set of a setup link of a station gives
++# no higher priority, the AP MLD denies its EPCS Enable Request (status 132) and
++# tears down EPCS priority access of the station.
++#epcs_ac_vo_aifs=2
++#epcs_ac_vo_cwmin=1
++#epcs_ac_vo_cwmax=3
++#epcs_ac_vo_txop_limit=47
++
+ # Disable EHT-MCS 15 RX
+ # If set to 1, the MCS15 Disable subfield in the EHT Operation element is set
+ # to 1, disabling EHT-MCS 15. If set to 0, the subfield is set to 0, enabling
+--- a/src/ap/ap_config.c
++++ b/src/ap/ap_config.c
+@@ -863,6 +863,9 @@ void hostapd_config_free_bss(struct host
+ 	os_free(conf->erp_domain);
+ 	os_free(conf->accept_mac);
+ 	os_free(conf->deny_mac);
++#ifdef CONFIG_IEEE80211BE
++	os_free(conf->epcs_sta);
++#endif /* CONFIG_IEEE80211BE */
+ 	os_free(conf->nas_identifier);
+ 	if (conf->radius) {
+ 		hostapd_config_free_radius(conf->radius->auth_servers,
+@@ -1312,6 +1315,138 @@ static int hostapd_config_check_bss_wmm_
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++static int cw_to_ecw(int cw)
++{
++	int ecw = 0;
++
++	while (ecw < 15 && (1 << ecw) - 1 < cw)
++		ecw++;
++
++	return ecw;
++}
++
++
++/* The lowest AIFSN of an EDCA Parameter Record and of a non-AP STA, and the
++ * highest one of its 4-bit AIFSN subfield (IEEE Std 802.11-2024, 9.4.2.27) */
++#define EPCS_AIFSN_MIN 2
++#define EPCS_AIFSN_MAX 15
++
++/* An ECW one step below the advertised one, where the AP's own value is not
++ * lower already, so that an EPCS station gets priority in each AC */
++static int epcs_ecw(int txq_cw, int adv_ecw)
++{
++	return MIN(cw_to_ecw(txq_cw), MAX(adv_ecw - 1, 0));
++}
++
++
++/* The EPCS EDCA parameter set of a link in ACI order, as an EDCA Parameter
++ * Record carries it: a configured AC, else one derived from the AP's own
++ * parameters of the AC (tx_queue_*) and the advertised ones (wmm_ac_*) */
++void hostapd_epcs_ac_params(const struct hostapd_bss_config *bss,
++			    const struct hostapd_config *conf,
++			    struct hostapd_wmm_ac_params *params)
++{
++	static const int queue[4] = { 2, 3, 1, 0 };
++	const struct hostapd_wmm_ac_params *adv;
++	const struct hostapd_tx_queue_params *txq;
++	int aci;
++
++	for (aci = 0; aci < 4; aci++) {
++		if (((bss->epcs_ac_keys >> (4 * aci)) & 0xf) == 0xf) {
++			params[aci] = bss->epcs_ac_params[aci];
++			continue;
++		}
++
++		txq = &conf->tx_queue[queue[aci]];
++		adv = &bss->wmm_ac_params[aci];
++		os_memset(&params[aci], 0, sizeof(params[aci]));
++		params[aci].aifs = MAX(txq->aifs, EPCS_AIFSN_MIN);
++		params[aci].cwmin = epcs_ecw(txq->cwmin, adv->cwmin);
++		params[aci].cwmax = epcs_ecw(txq->cwmax, adv->cwmax);
++		params[aci].txop_limit = (txq->burst * 100 + 16) / 32;
++	}
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.3.2: the enabled EPCS stations are to get a
++ * higher priority than the advertised parameters give: no value of an AC
++ * above the advertised one, and a value below it */
++bool hostapd_epcs_ac_params_higher(const struct hostapd_wmm_ac_params *epcs,
++				   const struct hostapd_wmm_ac_params *adv)
++{
++	bool lower = false;
++	int aci;
++
++	for (aci = 0; aci < 4; aci++) {
++		if (epcs[aci].aifs > adv[aci].aifs ||
++		    epcs[aci].cwmin > adv[aci].cwmin ||
++		    epcs[aci].cwmax > adv[aci].cwmax)
++			return false;
++		if (epcs[aci].aifs < adv[aci].aifs ||
++		    epcs[aci].cwmin < adv[aci].cwmin ||
++		    epcs[aci].cwmax < adv[aci].cwmax)
++			lower = true;
++	}
++
++	return lower;
++}
++
++
++static int hostapd_config_check_epcs(struct hostapd_bss_config *bss,
++				     struct hostapd_config *conf)
++{
++	static const char * const acs[4] = { "be", "bk", "vi", "vo" };
++	struct hostapd_wmm_ac_params params[4];
++	int aci, keys;
++
++	for (aci = 0; aci < 4; aci++) {
++		keys = (bss->epcs_ac_keys >> (4 * aci)) & 0xf;
++		if (keys && keys != 0xf) {
++			wpa_printf(MSG_ERROR,
++				   "epcs_ac_%s needs aifs, cwmin, cwmax and txop_limit",
++				   acs[aci]);
++			return -1;
++		}
++		if (keys && bss->epcs_ac_params[aci].aifs < EPCS_AIFSN_MIN) {
++			wpa_printf(MSG_ERROR, "epcs_ac_%s_aifs below %d",
++				   acs[aci], EPCS_AIFSN_MIN);
++			return -1;
++		}
++		if (keys && bss->epcs_ac_params[aci].cwmin >
++		    bss->epcs_ac_params[aci].cwmax) {
++			wpa_printf(MSG_ERROR,
++				   "epcs_ac_%s_cwmin greater than epcs_ac_%s_cwmax",
++				   acs[aci], acs[aci]);
++			return -1;
++		}
++	}
++
++	if (!bss->epcs || !bss->mld_ap)
++		return 0;
++
++	hostapd_epcs_ac_params(bss, conf, params);
++	for (aci = 0; aci < 4; aci++) {
++		if (params[aci].aifs > EPCS_AIFSN_MAX) {
++			wpa_printf(MSG_ERROR,
++				   "EPCS: the EPCS AIFSN of AC %s of %s is above %d",
++				   acs[aci], bss->iface, EPCS_AIFSN_MAX);
++			return -1;
++		}
++	}
++
++	if (!hostapd_epcs_ac_params_higher(params, bss->wmm_ac_params)) {
++		wpa_printf(MSG_ERROR,
++			   "EPCS: the EPCS EDCA parameters of %s give no higher priority than the advertised wmm_ac_* ones: an AC with a higher AIFSN, ECWmin or ECWmax, or no lower value in any AC",
++			   bss->iface);
++		return -1;
++	}
++
++	return 0;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static int hostapd_config_check_bss(struct hostapd_bss_config *bss,
+ 				    struct hostapd_config *conf,
+ 				    int full_config)
+@@ -1592,6 +1727,9 @@ static int hostapd_config_check_bss(stru
+ 		wpa_printf(MSG_INFO,
+ 			   "Disabling bss_require_eht as IEEE 802.11be is disabled for this BSS");
+ 	}
++
++	if (hostapd_config_check_epcs(bss, conf))
++		return -1;
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ #ifdef CONFIG_IEEE80211BN
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1032,6 +1032,16 @@ struct hostapd_bss_config {
+ 	bool mld_emlmr;
+ 	bool mld_emlsr_one_link;
+ 
++	/* EPCS priority access of the AP MLD (IEEE Std 802.11be-2024, 35.16):
++	 * the MLD addresses of the authorized non-AP MLDs, and the EPCS EDCA
++	 * parameter set of the link in ACI order, which applies per AC where
++	 * epcs_ac_keys holds all four keys of the AC */
++	bool epcs;
++	struct mac_acl_entry *epcs_sta;
++	int num_epcs_sta;
++	struct hostapd_wmm_ac_params epcs_ac_params[4];
++	u16 epcs_ac_keys;
++
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	/*
+ 	 * If set indicate the AP as disabled in the RNR element included in the
+@@ -1537,6 +1547,11 @@ void hostapd_config_free_bss(struct host
+ void hostapd_config_free(struct hostapd_config *conf);
+ int hostapd_maclist_found(struct mac_acl_entry *list, int num_entries,
+ 			  const u8 *addr, struct vlan_description *vlan_id);
++void hostapd_epcs_ac_params(const struct hostapd_bss_config *bss,
++			    const struct hostapd_config *conf,
++			    struct hostapd_wmm_ac_params *params);
++bool hostapd_epcs_ac_params_higher(const struct hostapd_wmm_ac_params *epcs,
++				   const struct hostapd_wmm_ac_params *adv);
+ const u8 * hostapd_get_psk(const struct hostapd_bss_config *conf,
+ 			   const u8 *addr, const u8 *p2p_dev_addr,
+ 			   const u8 *prev_psk, int *vlan_id);
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -1113,7 +1113,16 @@ static bool hostapd_is_action_frame_link
+ 		default:
+ 			return false;
+ 		}
+-	/* TODO: Handle EHT/EPCS related action frames once the support is
++	case WLAN_ACTION_PROTECTED_EHT:
++		switch (sub_category) {
++		case WLAN_PROT_EHT_EPCS_ENABLE_REQUEST:
++		case WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE:
++		case WLAN_PROT_EHT_EPCS_ENABLE_TEARDOWN:
++			return true;
++		default:
++			return false;
++		}
++	/* TODO: Handle the other EHT related action frames once the support is
+ 	 * added. */
+ 	default:
+ 		return false;
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -173,6 +173,8 @@ int hostapd_drv_set_secure_ranging_ctx(s
+ #include "drivers/driver.h"
+ #include "scs.h"
+ 
++void hostapd_epcs_sta_removed(struct hostapd_data *hapd, const u8 *addr);
++
+ int hostapd_drv_wnm_oper(struct hostapd_data *hapd,
+ 			 enum wnm_oper oper, const u8 *peer,
+ 			 u8 *buf, u16 *buf_len);
+@@ -227,6 +229,10 @@ static inline int hostapd_drv_sta_remove
+ 	/* The driver drops the SCS and MSCS streams of the station with it */
+ 	hostapd_robust_av_sta_removed(hapd, addr);
+ #endif /* CONFIG_ROBUST_AV */
++#ifdef CONFIG_IEEE80211BE
++	/* The driver ends the EPCS state of the station with it */
++	hostapd_epcs_sta_removed(hapd, addr);
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!hapd->driver || !hapd->driver->sta_remove || !hapd->drv_priv)
+ 		return 0;
+ 	return hapd->driver->sta_remove(hapd->drv_priv, addr);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -3602,6 +3602,10 @@ setup_mld:
+ 	}
+ #endif /* CONFIG_NO_RADIUS */
+ 
++#ifdef CONFIG_IEEE80211BE
++	hostapd_epcs_setup(hapd);
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (hostapd_acl_init(hapd)) {
+ 		wpa_printf(MSG_ERROR, "ACL initialization failed.");
+ 		return -1;
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -11294,8 +11294,10 @@ skip_update:
+ 	hostapd_set_sta_flags(hapd, sta);
+ 
+ #ifdef CONFIG_IEEE80211BE
+-	if (ap_sta_is_mld(hapd, sta))
++	if (ap_sta_is_mld(hapd, sta)) {
+ 		hostapd_neg_ttlm_assoc_cb(hapd, sta);
++		hostapd_epcs_sta_reset(hapd, sta);
++	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -391,6 +391,16 @@ struct hostapd_neg_ttlm_pref;
+ int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
+ 				const struct hostapd_neg_ttlm_pref *pref,
+ 				size_t num);
++bool hostapd_epcs_active(struct hostapd_data *hapd);
++void hostapd_epcs_setup(struct hostapd_data *hapd);
++int hostapd_epcs_request(struct hostapd_data *hapd, const u8 *addr);
++int hostapd_epcs_update(struct hostapd_data *hapd, const u8 *addr);
++void hostapd_epcs_links_added(struct hostapd_data *hapd, struct sta_info *sta,
++			      u16 links);
++void hostapd_epcs_params_update(struct hostapd_data *hapd);
++int hostapd_epcs_teardown_request(struct hostapd_data *hapd, const u8 *addr);
++void hostapd_epcs_sta_list_changed(struct hostapd_data *hapd);
++void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta);
+ 
+ size_t hostapd_eid_eht_ml_tid_to_link_map_len(struct hostapd_data *hapd);
+ u8 * hostapd_eid_eht_ml_tid_to_link_map(struct hostapd_data *hapd, u8 *eid,
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -22,6 +22,7 @@
+ #include "ieee802_1x.h"
+ #include "robust_av.h"
+ #include "beacon.h"
++#include "wmm.h"
+ 
+ 
+ 
+@@ -78,6 +79,12 @@ u8 * hostapd_eid_eht_capab(struct hostap
+ 	if (!hostapd_scs_traffic_desc_supported(hapd, eht_cap->mac_cap))
+ 		cap->mac_cap &= ~host_to_le16(EHT_MACCAP_SCS_TRAFFIC_DESC);
+ #endif /* CONFIG_ROBUST_AV */
++	/* IEEE Std 802.11be-2024, 35.16.1 */
++	if (hostapd_epcs_active(hapd))
++		cap->mac_cap |= host_to_le16(EHT_MACCAP_EPCS_PRIO);
++	else
++		cap->mac_cap &= ~host_to_le16(EHT_MACCAP_EPCS_PRIO |
++					      EHT_MACCAP_UNSOL_EPCS_PRIO);
+ 	os_memcpy(cap->phy_cap, eht_cap->phy_cap, EHT_PHY_CAPAB_LEN);
+ 
+ 	if (!is_6ghz_op_class(hapd->iconf->op_class))
+@@ -1849,6 +1856,9 @@ struct sta_info * hostapd_ml_move_assoc_
+ 	assoc_sta->neg_ttlm_assoc_pref = sta->neg_ttlm_assoc_pref;
+ 	assoc_sta->neg_ttlm_pref_dflt = sta->neg_ttlm_pref_dflt;
+ 	assoc_sta->neg_ttlm_pref = sta->neg_ttlm_pref;
++	assoc_sta->epcs_enabled = sta->epcs_enabled;
++	assoc_sta->epcs_req_token = sta->epcs_req_token;
++	assoc_sta->epcs_token_alloc = sta->epcs_token_alloc;
+ 	return assoc_sta;
+ }
+ 
+@@ -1981,6 +1991,10 @@ void hostapd_link_reconf_resp_tx_status(
+ 		ap_free_link_sta(lhapd, lsta);
+ 	}
+ 
++	if (req_list->links_add_ok)
++		hostapd_epcs_links_added(assoc_hapd, assoc_sta,
++					 req_list->links_add_ok);
++
+ 	if (req_list->links_add_ok || req_list->links_del_ok)
+ 		hostapd_ubus_notify_sta_links(assoc_hapd, assoc_sta);
+ 
+@@ -3644,6 +3658,615 @@ static void hostapd_rx_neg_ttlm_teardown
+ }
+ 
+ 
++/* EPCS priority access of the AP MLD (IEEE Std 802.11be-2024, 35.16): only
++ * where the driver applies the state of a station */
++bool hostapd_epcs_active(struct hostapd_data *hapd)
++{
++	return hapd->conf->mld_ap && hapd->conf->epcs &&
++		(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_EPCS);
++}
++
++
++void hostapd_epcs_setup(struct hostapd_data *hapd)
++{
++	if (hapd->conf->mld_ap && hapd->conf->epcs &&
++	    !hostapd_epcs_active(hapd))
++		wpa_printf(MSG_INFO,
++			   "EPCS: %s: the driver does not apply EPCS priority access, which stays off",
++			   hapd->conf->iface);
++}
++
++
++/* The EPCS EDCA parameters of a link, limited by the regulatory WMM rules of
++ * its channel as the advertised ones are */
++static void hostapd_epcs_link_params(struct hostapd_data *link_bss,
++				     struct hostapd_wmm_ac_params *params)
++{
++	struct hostapd_wmm_ac_params conf[WMM_AC_NUM];
++
++	hostapd_epcs_ac_params(link_bss->conf, link_bss->iconf, conf);
++	wmm_calc_regulatory_limit(link_bss, conf, params);
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.3.2: the limited EPCS EDCA parameters of a
++ * link give a higher priority than the limited advertised ones */
++static bool hostapd_epcs_link_higher(struct hostapd_data *link_bss)
++{
++	struct hostapd_wmm_ac_params params[WMM_AC_NUM], adv[WMM_AC_NUM];
++
++	hostapd_epcs_link_params(link_bss, params);
++	wmm_calc_regulatory_limit(link_bss, link_bss->conf->wmm_ac_params, adv);
++	return hostapd_epcs_ac_params_higher(params, adv);
++}
++
++
++static void hostapd_epcs_link_edca(struct hostapd_data *link_bss, u8 link_id,
++				   struct epcs_link_edca *link)
++{
++	struct hostapd_wmm_ac_params params[WMM_AC_NUM];
++	int aci;
++
++	hostapd_epcs_link_params(link_bss, params);
++	link->link_id = link_id;
++	for (aci = 0; aci < WMM_AC_NUM; aci++) {
++		link->ac[aci].aifsn = params[aci].aifs;
++		link->ac[aci].cw_min = (1 << params[aci].cwmin) - 1;
++		link->ac[aci].cw_max = (1 << params[aci].cwmax) - 1;
++		link->ac[aci].txop_limit = params[aci].txop_limit;
++	}
++}
++
++
++static int hostapd_epcs_drv_set(struct hostapd_data *hapd,
++				struct sta_info *sta, bool enable)
++{
++	struct epcs_link_edca links[MAX_NUM_MLD_LINKS];
++	u16 setup_links = hostapd_sta_setup_links(sta);
++	struct hostapd_data *link_bss;
++	size_t num = 0;
++	int link_id;
++
++	if (!enable)
++		return hostapd_drv_set_sta_epcs(hapd, sta->addr, NULL, 0);
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		if (!(setup_links & BIT(link_id)))
++			continue;
++		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
++		if (!link_bss)
++			continue;
++		hostapd_epcs_link_edca(link_bss, link_id, &links[num++]);
++	}
++
++	return hostapd_drv_set_sta_epcs(hapd, sta->addr, links, num);
++}
++
++
++#define HOSTAPD_EPCS_ML_MAX 257
++#define HOSTAPD_EPCS_PROFILE_LEN \
++	(2 + BASIC_MLE_STA_CTRL_LEN + 2 + WMM_AC_NUM * \
++	 sizeof(struct wmm_ac_parameter) + 2)
++
++/*
++ * IEEE Std 802.11be-2024, 9.4.2.322.6: the EPCS Priority Access Multi-Link
++ * element with a Per-STA Profile subelement for each setup link, which holds
++ * the EDCA Parameter Set element of the link. The element holds ten profiles
++ * without fragmentation, so a link after the tenth gets none.
++ */
++static u8 * hostapd_eid_epcs_ml(struct hostapd_data *hapd,
++				struct sta_info *sta, u8 *eid)
++{
++	struct hostapd_wmm_ac_params params[WMM_AC_NUM];
++	u16 setup_links = hostapd_sta_setup_links(sta);
++	struct hostapd_data *link_bss;
++	u8 *pos = eid, *len, *sub_len;
++	int link_id;
++
++	*pos++ = WLAN_EID_EXTENSION;
++	len = pos++;
++	*pos++ = WLAN_EID_EXT_MULTI_LINK;
++	WPA_PUT_LE16(pos, MULTI_LINK_CONTROL_TYPE_PRIOR_ACCESS);
++	pos += MULTI_LINK_CONTROL_LEN;
++	*pos++ = 1 + ETH_ALEN;
++	os_memcpy(pos, hapd->mld->mld_addr, ETH_ALEN);
++	pos += ETH_ALEN;
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		if (!(setup_links & BIT(link_id)))
++			continue;
++		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
++		if (!link_bss ||
++		    pos + HOSTAPD_EPCS_PROFILE_LEN > eid + HOSTAPD_EPCS_ML_MAX)
++			continue;
++
++		*pos++ = MULTI_LINK_SUB_ELEM_ID_PER_STA_PROFILE;
++		sub_len = pos++;
++		WPA_PUT_LE16(pos, link_id & BASIC_MLE_STA_CTRL_LINK_ID_MASK);
++		pos += BASIC_MLE_STA_CTRL_LEN;
++		hostapd_epcs_link_params(link_bss, params);
++		pos = hostapd_eid_edca_param_set(pos, params);
++		*sub_len = pos - sub_len - 1;
++	}
++
++	*len = pos - len - 1;
++	return pos;
++}
++
++
++static int hostapd_epcs_send(struct hostapd_data *hapd, struct sta_info *sta,
++			     u8 action, u8 dialog_token, u16 status, bool ml)
++{
++	u8 buf[5 + HOSTAPD_EPCS_ML_MAX], *pos = buf;
++
++	*pos++ = WLAN_ACTION_PROTECTED_EHT;
++	*pos++ = action;
++	if (action != WLAN_PROT_EHT_EPCS_ENABLE_TEARDOWN)
++		*pos++ = dialog_token;
++	if (action == WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE) {
++		WPA_PUT_LE16(pos, status);
++		pos += 2;
++	}
++	if (ml)
++		pos = hostapd_eid_epcs_ml(hapd, sta, pos);
++
++	return hostapd_drv_send_action(hapd, hapd->iface->freq, 0, sta->addr,
++				       buf, pos - buf);
++}
++
++
++static void hostapd_epcs_notify(struct hostapd_data *hapd,
++				struct sta_info *sta, const char *cause,
++				const char *initiator, u16 status)
++{
++	wpa_printf(MSG_DEBUG,
++		   "EPCS: " MACSTR " %s: %s, initiator %s, status %u",
++		   MAC2STR(sta->addr),
++		   sta->epcs_enabled ? "enabled" : "torn down", cause,
++		   initiator ? initiator : "none", status);
++}
++
++
++static bool hostapd_epcs_sta_capable(struct sta_info *sta)
++{
++	return sta->eht_capab &&
++		(le_to_host16(sta->eht_capab->mac_cap) & EHT_MACCAP_EPCS_PRIO);
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.2.2.1 and 35.16.3.2: a setup link takes EPCS
++ * where its AP supports it and its EPCS EDCA parameters give a higher
++ * priority */
++static bool hostapd_epcs_link_ok(struct hostapd_data *link_bss)
++{
++	return hostapd_epcs_active(link_bss) &&
++		hostapd_epcs_link_higher(link_bss);
++}
++
++
++static bool hostapd_epcs_sta_links_ok(struct hostapd_data *hapd,
++				      struct sta_info *sta)
++{
++	u16 setup_links = hostapd_sta_setup_links(sta);
++	struct hostapd_data *link_bss;
++	int link_id;
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		if (!(setup_links & BIT(link_id)))
++			continue;
++		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
++		if (link_bss && !hostapd_epcs_link_ok(link_bss))
++			return false;
++	}
++
++	return true;
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.2.1 and 35.16.2.2.4: a listed non-AP MLD with
++ * EPCS and management frame protection, where each setup link takes EPCS */
++static u16 hostapd_epcs_sta_status(struct hostapd_data *hapd,
++				   struct sta_info *sta)
++{
++	if (!hostapd_epcs_active(hapd) || !(sta->flags & WLAN_STA_MFP) ||
++	    !hostapd_epcs_sta_capable(sta))
++		return WLAN_STATUS_EPCS_DENIED;
++
++	if (!hostapd_maclist_found(hapd->conf->epcs_sta,
++				   hapd->conf->num_epcs_sta, sta->addr, NULL))
++		return WLAN_STATUS_EPCS_DENIED_UNAUTHORIZED;
++
++	if (!hostapd_epcs_sta_links_ok(hapd, sta))
++		return WLAN_STATUS_EPCS_DENIED;
++
++	return WLAN_STATUS_SUCCESS;
++}
++
++
++static void hostapd_epcs_end(struct hostapd_data *hapd, struct sta_info *sta,
++			     bool send)
++{
++	sta->epcs_enabled = false;
++	if (send)
++		hostapd_epcs_send(hapd, sta, WLAN_PROT_EHT_EPCS_ENABLE_TEARDOWN,
++				  0, 0, false);
++	/* The driver holds the state also after a change of the epcs key */
++	if (hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_EPCS)
++		hostapd_epcs_drv_set(hapd, sta, false);
++}
++
++
++static void hostapd_epcs_teardown(struct hostapd_data *hapd,
++				  struct sta_info *sta, const char *cause,
++				  const char *initiator, bool send)
++{
++	sta->epcs_req_token = 0;
++	if (!sta->epcs_enabled)
++		return;
++
++	hostapd_epcs_end(hapd, sta, send);
++	hostapd_epcs_notify(hapd, sta, cause, initiator, WLAN_STATUS_SUCCESS);
++}
++
++
++static struct sta_info * hostapd_epcs_rx_sta(struct hostapd_data *hapd,
++					     const struct ieee80211_mgmt *mgmt,
++					     struct hostapd_data **assoc_hapd)
++{
++	struct sta_info *sta;
++
++	sta = ap_get_sta(hapd, mgmt->sa);
++	sta = hostapd_ml_get_assoc_sta(hapd, sta, assoc_hapd);
++	if (!sta || !(sta->flags & WLAN_STA_ASSOC))
++		return NULL;
++
++	return sta;
++}
++
++
++static void hostapd_rx_epcs_req(struct hostapd_data *hapd,
++				const struct ieee80211_mgmt *mgmt, size_t len)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++	bool drv_failed;
++	u8 dialog_token;
++	u16 status;
++
++	if (len < IEEE80211_HDRLEN + 3)
++		return;
++	dialog_token = ((const u8 *) mgmt)[IEEE80211_HDRLEN + 2];
++
++	sta = ap_get_sta(hapd, mgmt->sa);
++	if (sta && (sta->flags & WLAN_STA_ASSOC) && !ap_sta_is_mld(hapd, sta)) {
++		hostapd_epcs_send(hapd, sta, WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE,
++				  dialog_token, WLAN_STATUS_EPCS_DENIED, false);
++		return;
++	}
++
++	sta = hostapd_epcs_rx_sta(hapd, mgmt, &assoc_hapd);
++	if (!sta)
++		return;
++
++	status = hostapd_epcs_sta_status(assoc_hapd, sta);
++	drv_failed = status == WLAN_STATUS_SUCCESS &&
++		hostapd_epcs_drv_set(assoc_hapd, sta, true);
++	if (drv_failed)
++		status = WLAN_STATUS_EPCS_DENIED;
++
++	sta->epcs_req_token = 0;
++	hostapd_epcs_send(hapd, sta, WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE,
++			  dialog_token, status, status == WLAN_STATUS_SUCCESS);
++	if (status == WLAN_STATUS_SUCCESS)
++		sta->epcs_enabled = true;
++	else if (sta->epcs_enabled || drv_failed)
++		hostapd_epcs_end(assoc_hapd, sta, sta->epcs_enabled);
++	hostapd_epcs_notify(assoc_hapd, sta, "request", "sta", status);
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.2.2.3 c and d: the Response to a request of
++ * the AP MLD */
++static void hostapd_rx_epcs_resp(struct hostapd_data *hapd,
++				 const struct ieee80211_mgmt *mgmt, size_t len)
++{
++	const u8 *pos = (const u8 *) mgmt + IEEE80211_HDRLEN + 2;
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++	u16 status;
++
++	if (len < IEEE80211_HDRLEN + 5)
++		return;
++
++	sta = hostapd_epcs_rx_sta(hapd, mgmt, &assoc_hapd);
++	if (!sta || !sta->epcs_req_token || pos[0] != sta->epcs_req_token)
++		return;
++
++	sta->epcs_req_token = 0;
++	status = WPA_GET_LE16(pos + 1);
++	if (status == WLAN_STATUS_SUCCESS &&
++	    (hostapd_epcs_sta_status(assoc_hapd, sta) != WLAN_STATUS_SUCCESS ||
++	     hostapd_epcs_drv_set(assoc_hapd, sta, true))) {
++		hostapd_epcs_end(assoc_hapd, sta, true);
++		hostapd_epcs_notify(assoc_hapd, sta, "response", "ap",
++				    status);
++		return;
++	}
++
++	sta->epcs_enabled = status == WLAN_STATUS_SUCCESS;
++	hostapd_epcs_notify(assoc_hapd, sta, "response", "ap", status);
++}
++
++
++static void hostapd_rx_epcs_teardown(struct hostapd_data *hapd,
++				     const struct ieee80211_mgmt *mgmt)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++
++	sta = hostapd_epcs_rx_sta(hapd, mgmt, &assoc_hapd);
++	if (sta)
++		hostapd_epcs_teardown(assoc_hapd, sta, "teardown", "sta",
++				      false);
++}
++
++
++static struct sta_info * hostapd_epcs_sta(struct hostapd_data *hapd,
++					  const u8 *addr,
++					  struct hostapd_data **assoc_hapd)
++{
++	struct sta_info *sta;
++
++	sta = hostapd_ml_get_assoc_sta(hapd, ap_get_sta(hapd, addr),
++				       assoc_hapd);
++	if (!sta || !(sta->flags & WLAN_STA_ASSOC))
++		return NULL;
++
++	return sta;
++}
++
++
++/*
++ * IEEE Std 802.11be-2024, 35.16.2.2.3: an Enable Request of the AP MLD to a
++ * listed non-AP MLD in the torn down state. The Response ends it. Returns
++ * the Dialog Token, or a negative errno.
++ */
++int hostapd_epcs_request(struct hostapd_data *hapd, const u8 *addr)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++	u16 status;
++	u8 token;
++
++	sta = hostapd_epcs_sta(hapd, addr, &assoc_hapd);
++	if (!sta)
++		return -ENOENT;
++
++	status = hostapd_epcs_sta_status(assoc_hapd, sta);
++	if (status == WLAN_STATUS_EPCS_DENIED_UNAUTHORIZED)
++		return -EPERM;
++	if (status != WLAN_STATUS_SUCCESS)
++		return -EOPNOTSUPP;
++	if (sta->epcs_enabled)
++		return -EINVAL;
++
++	token = ++sta->epcs_token_alloc;
++	if (!token)
++		token = ++sta->epcs_token_alloc;
++
++	if (hostapd_epcs_send(assoc_hapd, sta,
++			      WLAN_PROT_EHT_EPCS_ENABLE_REQUEST, token, 0,
++			      true))
++		return -EIO;
++
++	sta->epcs_req_token = token;
++	return token;
++}
++
++
++static bool hostapd_epcs_sta_unsol(struct sta_info *sta)
++{
++	return hostapd_epcs_sta_capable(sta) &&
++		(le_to_host16(sta->eht_capab->mac_cap) &
++		 EHT_MACCAP_UNSOL_EPCS_PRIO);
++}
++
++
++static int hostapd_epcs_sta_update(struct hostapd_data *hapd,
++				   struct sta_info *sta)
++{
++	if (hostapd_epcs_drv_set(hapd, sta, true)) {
++		hostapd_epcs_teardown(hapd, sta, "update", "ap", true);
++		return -EIO;
++	}
++
++	if (hostapd_epcs_send(hapd, sta, WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE, 0,
++			      WLAN_STATUS_SUCCESS, true))
++		return -EIO;
++
++	hostapd_epcs_notify(hapd, sta, "update", "ap", WLAN_STATUS_SUCCESS);
++	return 0;
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.3.3.1: an unsolicited Response with the EDCA
++ * parameter sets of now */
++int hostapd_epcs_update(struct hostapd_data *hapd, const u8 *addr)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++
++	sta = hostapd_epcs_sta(hapd, addr, &assoc_hapd);
++	if (!sta)
++		return -ENOENT;
++	if (!hostapd_epcs_active(assoc_hapd) || !hostapd_epcs_sta_unsol(sta))
++		return -EOPNOTSUPP;
++	if (!sta->epcs_enabled)
++		return -EINVAL;
++
++	return hostapd_epcs_sta_update(assoc_hapd, sta);
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.2.2.1: EPCS priority access holds on every
++ * setup link, so a link that a Link Reconfiguration adds takes it, or ends it
++ * where the AP of the link does not support it (35.16.2.2.3), where its EPCS
++ * EDCA parameters give no higher priority (35.16.3.2), or where the station
++ * cannot get the set of the link in an unsolicited Response (35.16.3.3.1) */
++void hostapd_epcs_links_added(struct hostapd_data *hapd, struct sta_info *sta,
++			      u16 links)
++{
++	struct hostapd_data *link_bss;
++	int link_id;
++
++	if (!sta->epcs_enabled)
++		return;
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		if (!(links & BIT(link_id)))
++			continue;
++		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
++		if (!link_bss || !hostapd_epcs_link_ok(link_bss)) {
++			hostapd_epcs_teardown(hapd, sta, "update", "ap", true);
++			return;
++		}
++	}
++
++	if (hostapd_epcs_sta_unsol(sta))
++		hostapd_epcs_sta_update(hapd, sta);
++	else
++		hostapd_epcs_teardown(hapd, sta, "update", "ap", true);
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.3.3.1: only a station that supports the
++ * unsolicited parameter update can get the new set; any other one, and one
++ * whose sets give no higher priority now, is torn down */
++static void hostapd_epcs_link_changed(struct hostapd_data *hapd)
++{
++	struct hostapd_data *link_bss;
++	struct sta_info *sta;
++
++	for_each_mld_link(link_bss, hapd) {
++		for (sta = link_bss->sta_list; sta; sta = sta->next) {
++			if (!sta->epcs_enabled ||
++			    !(hostapd_sta_setup_links(sta) &
++			      BIT(hapd->mld_link_id)))
++				continue;
++
++			if (hostapd_epcs_sta_unsol(sta) &&
++			    hostapd_epcs_sta_status(link_bss, sta) ==
++			    WLAN_STATUS_SUCCESS)
++				hostapd_epcs_sta_update(link_bss, sta);
++			else
++				hostapd_epcs_teardown(link_bss, sta, "update",
++						      "ap", true);
++		}
++	}
++}
++
++
++/*
++ * The regulatory WMM rules of the channel of a link limit its EPCS EDCA
++ * parameters and the advertised ones, so a channel switch can change them or
++ * leave the EPCS set no higher priority (IEEE Std 802.11be-2024, 35.16.3.2):
++ * the enabled stations of the link get the new set or a Teardown. Where EPCS
++ * of the link goes off, they get a Teardown, as EPCS holds on every setup link
++ * (35.16.2.2.1).
++ */
++void hostapd_epcs_params_update(struct hostapd_data *hapd)
++{
++	struct hostapd_wmm_ac_params params[WMM_AC_NUM];
++	bool changed, higher;
++
++	if (!hostapd_epcs_active(hapd)) {
++		if (hapd->prev_epcs_set) {
++			hapd->prev_epcs_set = false;
++			hostapd_epcs_link_changed(hapd);
++		}
++		return;
++	}
++
++	hostapd_epcs_link_params(hapd, params);
++	higher = hostapd_epcs_link_higher(hapd);
++	if (hapd->prev_epcs_set && higher == hapd->prev_epcs_higher &&
++	    os_memcmp(params, hapd->prev_epcs, sizeof(params)) == 0)
++		return;
++
++	changed = hapd->prev_epcs_set;
++	os_memcpy(hapd->prev_epcs, params, sizeof(params));
++	hapd->prev_epcs_higher = higher;
++	hapd->prev_epcs_set = true;
++
++	if (!higher)
++		wpa_printf(MSG_INFO,
++			   "EPCS: %s: on %d MHz the EPCS EDCA parameters give no higher priority than the advertised ones, so EPCS priority access is denied",
++			   hapd->conf->iface, hapd->iface->freq);
++
++	if (changed)
++		hostapd_epcs_link_changed(hapd);
++}
++
++
++int hostapd_epcs_teardown_request(struct hostapd_data *hapd, const u8 *addr)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++
++	sta = hostapd_epcs_sta(hapd, addr, &assoc_hapd);
++	if (!sta)
++		return -ENOENT;
++	if (!sta->epcs_enabled)
++		return -EINVAL;
++
++	hostapd_epcs_teardown(assoc_hapd, sta, "teardown", "ap", true);
++	return 0;
++}
++
++
++/* A station that left the list of the BSS of its association link loses its
++ * authority (IEEE Std 802.11be-2024, 35.16.2.2.3 a) */
++void hostapd_epcs_sta_list_changed(struct hostapd_data *hapd)
++{
++	struct sta_info *sta;
++
++	for (sta = hapd->sta_list; sta; sta = sta->next) {
++		if (!sta->epcs_enabled ||
++		    hostapd_maclist_found(hapd->conf->epcs_sta,
++					  hapd->conf->num_epcs_sta, sta->addr,
++					  NULL))
++			continue;
++
++		hostapd_epcs_teardown(hapd, sta, "authorisation", "ap",
++				      true);
++	}
++}
++
++
++/* IEEE Std 802.11be-2024, 35.16.2.2.1 and 35.16.2.2.2 b: torn down at each
++ * association and with the driver entry of the station, which ends the state
++ * of the driver too */
++void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta)
++{
++	sta->epcs_req_token = 0;
++	if (!sta->epcs_enabled)
++		return;
++
++	sta->epcs_enabled = false;
++	hostapd_epcs_notify(hapd, sta, "disassociation", NULL,
++			    WLAN_STATUS_SUCCESS);
++}
++
++
++void hostapd_epcs_sta_removed(struct hostapd_data *hapd, const u8 *addr)
++{
++	struct sta_info *sta = ap_get_sta(hapd, addr);
++
++	if (sta)
++		hostapd_epcs_sta_reset(hapd, sta);
++}
++
++
+ void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
+ 					const struct ieee80211_mgmt *mgmt,
+ 					size_t len)
+@@ -3670,6 +4293,15 @@ void ieee802_11_rx_protected_eht_action(
+ 	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
+ 		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
+ 		return;
++	case WLAN_PROT_EHT_EPCS_ENABLE_REQUEST:
++		hostapd_rx_epcs_req(hapd, mgmt, len);
++		return;
++	case WLAN_PROT_EHT_EPCS_ENABLE_RESPONSE:
++		hostapd_rx_epcs_resp(hapd, mgmt, len);
++		return;
++	case WLAN_PROT_EHT_EPCS_ENABLE_TEARDOWN:
++		hostapd_rx_epcs_teardown(hapd, mgmt);
++		return;
+ 	}
+ 
+ 	wpa_printf(MSG_DEBUG,
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -398,6 +398,13 @@ struct sta_info {
+ 	bool neg_ttlm_assoc_pref;
+ 	bool neg_ttlm_pref_dflt;
+ 	struct eht_neg_ttlm neg_ttlm_pref;
++
++	/* EPCS priority access, on the station of the association link
++	 * (IEEE Std 802.11be-2024, 35.16.2): enabled, or a Dialog Token of an
++	 * Enable Request of the AP MLD that waits for its Response */
++	bool epcs_enabled;
++	u8 epcs_req_token;
++	u8 epcs_token_alloc;
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	u8 auth_reply_addr[ETH_ALEN];
+--- a/src/ap/wmm.c
++++ b/src/ap/wmm.c
+@@ -61,14 +61,14 @@ wmm_set_regulatory_limit(const struct ho
+ /*
+  * Calculate WMM regulatory limit if any.
+  */
+-static void wmm_calc_regulatory_limit(struct hostapd_data *hapd,
+-				      struct hostapd_wmm_ac_params *acp)
++void wmm_calc_regulatory_limit(struct hostapd_data *hapd,
++			       const struct hostapd_wmm_ac_params *conf,
++			       struct hostapd_wmm_ac_params *acp)
+ {
+ 	struct hostapd_hw_modes *mode = hapd->iface->current_mode;
+ 	int c;
+ 
+-	os_memcpy(acp, hapd->conf->wmm_ac_params,
+-		  sizeof(hapd->conf->wmm_ac_params));
++	os_memcpy(acp, conf, WMM_AC_NUM * sizeof(*acp));
+ 
+ 	for (c = 0; mode && c < mode->num_channels; c++) {
+ 		struct hostapd_channel_data *chan = &mode->channels[c];
+@@ -77,8 +77,7 @@ static void wmm_calc_regulatory_limit(st
+ 			continue;
+ 
+ 		if (chan->wmm_rules_valid)
+-			wmm_set_regulatory_limit(hapd->conf->wmm_ac_params,
+-						 acp, chan->wmm_rules);
++			wmm_set_regulatory_limit(conf, acp, chan->wmm_rules);
+ 		break;
+ 	}
+ }
+@@ -93,7 +92,7 @@ bool hostapd_wmm_params_update(struct ho
+ 	if (!hapd->conf->wmm_enabled)
+ 		return false;
+ 
+-	wmm_calc_regulatory_limit(hapd, acp);
++	wmm_calc_regulatory_limit(hapd, hapd->conf->wmm_ac_params, acp);
+ 	if (os_memcmp(acp, hapd->prev_wmm, sizeof(acp)) == 0)
+ 		return false;
+ 
+@@ -103,6 +102,37 @@ bool hostapd_wmm_params_update(struct ho
+ }
+ 
+ 
++/* A parameter record for each AC, in ACI order */
++static void wmm_ac_records(struct wmm_ac_parameter *ac,
++			   const struct hostapd_wmm_ac_params *acp)
++{
++	int e;
++
++	for (e = 0; e < WMM_AC_NUM; e++) {
++		ac[e].aci_aifsn = wmm_aci_aifsn(acp[e].aifs,
++						acp[e].admission_control_mandatory,
++						e);
++		ac[e].cw = wmm_ecw(acp[e].cwmin, acp[e].cwmax);
++		ac[e].txop_limit = host_to_le16(acp[e].txop_limit);
++	}
++}
++
++
++/* An EDCA Parameter Set element (IEEE Std 802.11-2024, 9.4.2.27) with the
++ * parameters of each AC in ACI order */
++u8 * hostapd_eid_edca_param_set(u8 *eid,
++				const struct hostapd_wmm_ac_params *acp)
++{
++	*eid++ = WLAN_EID_EDCA_PARAM_SET;
++	*eid++ = 2 + WMM_AC_NUM * sizeof(struct wmm_ac_parameter);
++	*eid++ = 0; /* QoS Info */
++	*eid++ = 0; /* Update EDCA Info */
++	wmm_ac_records((struct wmm_ac_parameter *) eid, acp);
++
++	return eid + WMM_AC_NUM * sizeof(struct wmm_ac_parameter);
++}
++
++
+ /*
+  * Add WMM Parameter Element to Beacon, Probe Response, and (Re)Association
+  * Response frames.
+@@ -113,13 +143,12 @@ u8 * hostapd_eid_wmm(struct hostapd_data
+ 	struct wmm_parameter_element *wmm =
+ 		(struct wmm_parameter_element *) (pos + 2);
+ 	struct hostapd_wmm_ac_params wmmp[WMM_AC_NUM];
+-	int e;
+ 
+ 	os_memset(wmmp, 0, sizeof(wmmp));
+ 
+ 	if (!hapd->conf->wmm_enabled)
+ 		return eid;
+-	wmm_calc_regulatory_limit(hapd, wmmp);
++	wmm_calc_regulatory_limit(hapd, hapd->conf->wmm_ac_params, wmmp);
+ 	eid[0] = WLAN_EID_VENDOR_SPECIFIC;
+ 	wmm->oui[0] = 0x00;
+ 	wmm->oui[1] = 0x50;
+@@ -135,17 +164,7 @@ u8 * hostapd_eid_wmm(struct hostapd_data
+ 
+ 	wmm->reserved = 0;
+ 
+-	/* fill in a parameter set record for each AC */
+-	for (e = 0; e < 4; e++) {
+-		struct wmm_ac_parameter *ac = &wmm->ac[e];
+-		struct hostapd_wmm_ac_params *acp = &wmmp[e];
+-
+-		ac->aci_aifsn = wmm_aci_aifsn(acp->aifs,
+-					      acp->admission_control_mandatory,
+-					      e);
+-		ac->cw = wmm_ecw(acp->cwmin, acp->cwmax);
+-		ac->txop_limit = host_to_le16(acp->txop_limit);
+-	}
++	wmm_ac_records(wmm->ac, wmmp);
+ 
+ 	pos = (u8 *) (wmm + 1);
+ 	eid[1] = pos - eid - 2; /* element length */
+--- a/src/ap/wmm.h
++++ b/src/ap/wmm.h
+@@ -12,8 +12,14 @@
+ 
+ struct ieee80211_mgmt;
+ struct wmm_tspec_element;
++struct hostapd_wmm_ac_params;
+ 
++void wmm_calc_regulatory_limit(struct hostapd_data *hapd,
++			       const struct hostapd_wmm_ac_params *conf,
++			       struct hostapd_wmm_ac_params *acp);
+ u8 * hostapd_eid_wmm(struct hostapd_data *hapd, u8 *eid);
++u8 * hostapd_eid_edca_param_set(u8 *eid,
++				const struct hostapd_wmm_ac_params *acp);
+ bool hostapd_wmm_params_update(struct hostapd_data *hapd);
+ int hostapd_eid_wmm_valid(struct hostapd_data *hapd, const u8 *eid,
+ 			  size_t len);
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -2873,6 +2873,7 @@ struct ieee80211_eht_operation {
+ #define EHT_MACCAP_MAX_MPDU_LEN_7991		BIT(6)
+ #define EHT_MACCAP_MAX_MPDU_LEN_11454		BIT(7)
+ #define EHT_MACCAP_MAX_AMPDU_LEN_EXP_EXT	BIT(8)
++#define EHT_MACCAP_UNSOL_EPCS_PRIO		BIT(14)
+ 
+ /* Figure 9-1074aq: EHT PHY Capabilities Information field format
+  * _IDX indicates the octet index within the field */
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3271,6 +3271,15 @@ static int nl80211_action_subscribe_ap(s
+ 	/* Protected EHT - TID-To-Link Mapping Teardown */
+ 	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x02", 2) < 0)
+ 		ret = -1;
++	/* Protected EHT - EPCS Priority Access Enable Request */
++	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x03", 2) < 0)
++		ret = -1;
++	/* Protected EHT - EPCS Priority Access Enable Response */
++	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x04", 2) < 0)
++		ret = -1;
++	/* Protected EHT - EPCS Priority Access Teardown */
++	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x05", 2) < 0)
++		ret = -1;
+ #endif /* CONFIG_IEEE80211BE */
+ #ifdef CONFIG_ROBUST_AV
+ 	/* Robust AV Streaming - SCS Request */
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -3231,6 +3231,7 @@ static void hostapd_beacon_param_update(
+ 	op = hostapd_beacon_op_update(hapd);
+ 	if ((wmm || op) && was_set)
+ 		hostapd_mld_bss_param_change(hapd);
++	hostapd_epcs_params_update(hapd);
+ #else /* CONFIG_IEEE80211BE */
+ 	hostapd_wmm_params_update(hapd);
+ #endif /* CONFIG_IEEE80211BE */
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -279,6 +279,11 @@ struct hostapd_data {
+ 
+ 	/* Previous WMM element information */
+ 	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
++	/* The EPCS EDCA parameters of the link at its last Beacon frames, and
++	 * whether they gave a higher priority than the advertised ones */
++	struct hostapd_wmm_ac_params prev_epcs[WMM_AC_NUM];
++	bool prev_epcs_higher;
++	bool prev_epcs_set;
+ 
+ 	/* Time Advertisement */
+ 	u8 time_update_counter;

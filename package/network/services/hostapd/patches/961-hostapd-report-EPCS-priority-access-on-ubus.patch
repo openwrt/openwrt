@@ -1,0 +1,203 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 22:00:00 +0100
+Subject: [PATCH] hostapd: report EPCS priority access on ubus
+
+Add the methods epcs_request, epcs_update and epcs_teardown {addr} to
+the objects of a BSS and of an AP MLD. Each runs the procedure of the AP
+MLD for the associated non-AP MLD addr, and epcs_request replies the
+Dialog Token of its Enable Request. An unlisted station gives
+PERMISSION_DENIED; EPCS off, or a station without EPCS support,
+management frame protection or, for epcs_update, the Unsolicited EPCS
+Priority Access Parameter Update bit gives NOT_SUPPORTED; a station in
+the other state gives INVALID_ARGUMENT, and an unknown one NOT_FOUND.
+
+The notification epcs {address, ifname, ap_mld_address, state, cause,
+initiator, status} reports each request of a non-AP MLD and each change
+of the EPCS state of a station. get_clients shows epcs for each non-AP
+MLD.
+
+The reload of the files of a BSS configuration also takes the list of
+epcs_sta_file and tears down the stations that the new list leaves out,
+so that a change of the list keeps the associations.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -3824,6 +3824,7 @@ static void hostapd_epcs_notify(struct h
+ 		   MAC2STR(sta->addr),
+ 		   sta->epcs_enabled ? "enabled" : "torn down", cause,
+ 		   initiator ? initiator : "none", status);
++	hostapd_ubus_notify_epcs(hapd, sta, cause, initiator, status);
+ }
+ 
+ 
+--- a/src/ap/ubus.c
++++ b/src/ap/ubus.c
+@@ -383,6 +383,7 @@ hostapd_ubus_sta_mld_add(struct hostapd_
+ 
+ 	blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
+ 	blobmsg_add_u32(&b, "assoc_link_id", assoc_sta->mld_assoc_link_id);
++	blobmsg_add_u8(&b, "epcs", assoc_sta->epcs_enabled);
+ 	links = blobmsg_open_array(&b, "links");
+ 	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
+ 		struct mld_link_info *link = &assoc_sta->mld_info.links[i];
+@@ -3026,6 +3027,68 @@ hostapd_bss_ttlm_negotiation(struct ubus
+ 
+ 	return 0;
+ }
++
++enum {
++	EPCS_ADDR,
++	__EPCS_MAX
++};
++
++static const struct blobmsg_policy epcs_policy[__EPCS_MAX] = {
++	[EPCS_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
++};
++
++static int hostapd_epcs_ubus_status(int ret)
++{
++	switch (ret) {
++	case -ENOENT:
++		return UBUS_STATUS_NOT_FOUND;
++	case -EPERM:
++		return UBUS_STATUS_PERMISSION_DENIED;
++	case -EOPNOTSUPP:
++		return UBUS_STATUS_NOT_SUPPORTED;
++	case -EINVAL:
++		return UBUS_STATUS_INVALID_ARGUMENT;
++	default:
++		return ret < 0 ? UBUS_STATUS_UNKNOWN_ERROR : UBUS_STATUS_OK;
++	}
++}
++
++/* IEEE Std 802.11be-2024, 35.16.2.2.3 and 35.16.3.3.1: the EPCS procedures
++ * that the AP MLD starts for the associated non-AP MLD addr. A request replies
++ * its Dialog Token; the epcs notification carries the outcome. */
++static int
++hostapd_bss_epcs(struct ubus_context *ctx, struct ubus_object *obj,
++		 struct ubus_request_data *req, const char *method,
++		 struct blob_attr *msg)
++{
++	struct hostapd_data *hapd = get_hapd_from_object(obj);
++	struct blob_attr *tb[__EPCS_MAX];
++	struct sta_info *sta;
++	u8 addr[ETH_ALEN];
++	int ret;
++
++	blobmsg_parse(epcs_policy, __EPCS_MAX, tb, blob_data(msg), blob_len(msg));
++
++	if (!tb[EPCS_ADDR] || hwaddr_aton(blobmsg_data(tb[EPCS_ADDR]), addr))
++		return UBUS_STATUS_INVALID_ARGUMENT;
++
++	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
++	if (!os_strcmp(method, "epcs_request"))
++		ret = hostapd_epcs_request(hapd, addr);
++	else if (!os_strcmp(method, "epcs_update"))
++		ret = hostapd_epcs_update(hapd, addr);
++	else
++		ret = hostapd_epcs_teardown_request(hapd, addr);
++
++	if (ret < 0 || os_strcmp(method, "epcs_request"))
++		return hostapd_epcs_ubus_status(ret);
++
++	blob_buf_init(&b, 0);
++	blobmsg_add_u32(&b, "dialog_token", ret);
++	ubus_send_reply(ctx, req, b.head);
++
++	return UBUS_STATUS_OK;
++}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ static const struct ubus_method bss_methods[] = {
+@@ -3050,6 +3113,9 @@ static const struct ubus_method bss_meth
+ #ifdef CONFIG_IEEE80211BE
+ 	UBUS_METHOD("ttlm_advertise", hostapd_bss_ttlm_advertise, adv_ttlm_policy),
+ 	UBUS_METHOD("ttlm_negotiation", hostapd_bss_ttlm_negotiation, neg_ttlm_policy),
++	UBUS_METHOD("epcs_request", hostapd_bss_epcs, epcs_policy),
++	UBUS_METHOD("epcs_update", hostapd_bss_epcs, epcs_policy),
++	UBUS_METHOD("epcs_teardown", hostapd_bss_epcs, epcs_policy),
+ #endif
+ #ifdef NEED_AP_MLME
+ 	UBUS_METHOD("switch_chan", hostapd_switch_chan, csa_policy),
+@@ -3897,6 +3963,32 @@ void hostapd_ubus_notify_robust_av(struc
+ }
+ #endif /* CONFIG_ROBUST_AV */
+ 
++#ifdef CONFIG_IEEE80211BE
++void hostapd_ubus_notify_epcs(struct hostapd_data *hapd, struct sta_info *sta,
++			      const char *cause, const char *initiator,
++			      u16 status)
++{
++	struct ubus_object *obj = hostapd_ubus_notify_obj(hapd);
++
++	if (!obj->has_subscribers)
++		return;
++
++	blob_buf_init(&b, 0);
++	blobmsg_add_macaddr(&b, "address", sta->addr);
++	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
++	if (hapd->mld)
++		blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
++	blobmsg_add_string(&b, "state",
++			   sta->epcs_enabled ? "enabled" : "torn-down");
++	blobmsg_add_string(&b, "cause", cause);
++	if (initiator)
++		blobmsg_add_string(&b, "initiator", initiator);
++	blobmsg_add_u32(&b, "status", status);
++
++	ubus_notify(ctx, obj, "epcs", b.head, -1);
++}
++#endif /* CONFIG_IEEE80211BE */
++
+ #ifdef CONFIG_APUP
+ void hostapd_ubus_notify_apup_newpeer(
+ 	struct hostapd_data *hapd, const u8 *addr, const char *ifname)
+--- a/src/ap/ubus.h
++++ b/src/ap/ubus.h
+@@ -126,6 +126,9 @@ void hostapd_ubus_notify_robust_av(struc
+ 				   const u8 *elem, size_t elem_len,
+ 				   u16 status, bool autonomous,
+ 				   bool configured);
++void hostapd_ubus_notify_epcs(struct hostapd_data *hapd, struct sta_info *sta,
++			      const char *cause, const char *initiator,
++			      u16 status);
+ 
+ #ifdef CONFIG_APUP
+ void hostapd_ubus_notify_apup_newpeer(
+@@ -279,6 +282,12 @@ hostapd_ubus_notify_robust_av(struct hos
+ {
+ }
+ 
++static inline void
++hostapd_ubus_notify_epcs(struct hostapd_data *hapd, struct sta_info *sta,
++			 const char *cause, const char *initiator, u16 status)
++{
++}
++
+ #endif
+ 
+ #endif
+--- a/src/ap/ucode.c
++++ b/src/ap/ucode.c
+@@ -6,6 +6,7 @@
+ #include "utils/base64.h"
+ #include "sta_info.h"
+ #include "beacon.h"
++#include "ieee802_11.h"
+ #include "hw_features.h"
+ #include "ap_drv_ops.h"
+ #include "dfs.h"
+@@ -373,6 +374,11 @@ uc_hostapd_bss_set_config(uc_vm_t *vm, s
+ 	} while (0)
+ 
+ 		swap_field(ssid.wpa_psk_file);
++#ifdef CONFIG_IEEE80211BE
++		swap_field(epcs_sta);
++		old_bss->num_epcs_sta = bss->num_epcs_sta;
++		hostapd_epcs_sta_list_changed(hapd);
++#endif /* CONFIG_IEEE80211BE */
+ 		ret = bss_reload_vlans(hapd, bss);
+ 		goto free;
+ 	}

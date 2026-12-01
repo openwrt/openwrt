@@ -36,6 +36,7 @@ hostapd.data.file_fields = {
 	private_key2: true,
 	dh_file: true,
 	eap_sim_db: true,
+	epcs_sta_file: true,
 };
 
 hostapd.data.iface_fields = {
@@ -704,6 +705,7 @@ function bss_remove_file_fields(config)
 	delete new_cfg.hash.wpa_psk_file;
 	delete new_cfg.hash.sae_password_file;
 	delete new_cfg.hash.vlan_file;
+	delete new_cfg.hash.epcs_sta_file;
 
 	return new_cfg;
 }
