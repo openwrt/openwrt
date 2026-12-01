@@ -372,6 +372,33 @@
 		"encryption": {
 			"type": "string"
 		},
+		"epcs": {
+			"description": "On an AP MLD, EPCS priority access (IEEE 802.11be) for the non-AP MLDs of epcs_sta, where the driver applies it",
+			"type": "boolean"
+		},
+		"epcs_edca_be": {
+			"description": "On an AP MLD with epcs, the EDCA parameters of AC_BE for a station with EPCS priority access: '<AIFSN> <ECWmin> <ECWmax> <TXOP limit in units of 32 us>', AIFSN 2 to 15, ECWmin and ECWmax 0 to 15, ECWmin not above ECWmax, TXOP limit 0 to 65535. Without it, hostapd derives the set from the AP's own and the advertised parameters of the AC. hostapd refuses the BSS where the sets of the four ACs give no higher priority than the advertised parameters: an AC with a higher AIFSN, ECWmin or ECWmax, or no lower value in any AC",
+			"type": "string"
+		},
+		"epcs_edca_bk": {
+			"description": "As epcs_edca_be, for AC_BK",
+			"type": "string"
+		},
+		"epcs_edca_vi": {
+			"description": "As epcs_edca_be, for AC_VI",
+			"type": "string"
+		},
+		"epcs_edca_vo": {
+			"description": "As epcs_edca_be, for AC_VO",
+			"type": "string"
+		},
+		"epcs_sta": {
+			"description": "On an AP MLD with epcs, the MLD addresses of the non-AP MLDs authorized for EPCS priority access",
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
 		"esr": {
 			"description": "Emergency services reachable",
 			"type": "boolean",

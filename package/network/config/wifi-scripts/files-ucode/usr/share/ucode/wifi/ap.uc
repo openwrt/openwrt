@@ -491,6 +491,55 @@ function iface_macfilter(config) {
 	file.close();
 }
 
+const EPCS_EDCA = /^([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)$/;
+
+/* IEEE Std 802.11-2024 9.4.2.27: AIFSN 2 to 15, ECWmin and ECWmax 0 to 15,
+ * ECWmin not above ECWmax */
+function epcs_edca_parse(val) {
+	let m = match(val, EPCS_EDCA);
+
+	if (!m || +m[1] < 2 || +m[1] > 15 || +m[2] > 15 || +m[3] > 15 ||
+	    +m[2] > +m[3] || +m[4] > 65535)
+		return null;
+
+	return m;
+}
+
+function iface_epcs(config) {
+	if (!config.mlo || !config.epcs)
+		return;
+
+	let path = `/var/run/hostapd-${config.ifname}.epcs`;
+	let file = fs.open(path, 'w');
+	if (!file) {
+		warn(`Failed to open ${path}\n`);
+		return;
+	}
+
+	file.write(join('\n', maclist_filter('epcs_sta', config.epcs_sta)) + '\n');
+	file.close();
+
+	append('epcs', 1);
+	append('epcs_sta_file', path);
+
+	for (let ac in [ 'be', 'bk', 'vi', 'vo' ]) {
+		let val = config[`epcs_edca_${ac}`];
+		if (val == null)
+			continue;
+
+		let m = epcs_edca_parse(val);
+		if (!m) {
+			warn(`Invalid epcs_edca_${ac} '${val}'\n`);
+			continue;
+		}
+
+		append(`epcs_ac_${ac}_aifs`, m[1]);
+		append(`epcs_ac_${ac}_cwmin`, m[2]);
+		append(`epcs_ac_${ac}_cwmax`, m[3]);
+		append(`epcs_ac_${ac}_txop_limit`, m[4]);
+	}
+}
+
 function iface_vlan(interface, config, vlans) {
 	let path = `/var/run/hostapd-${config.ifname}.vlan`;
 
@@ -828,6 +877,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 	}
 
 	append_vars(config, [ 'rsn_override_mlo_compat' ]);
+
+	iface_epcs(config);
 
 	/* raw options */
 	for (let raw in config.hostapd_bss_options)
