@@ -1,7 +1,7 @@
-From 3c5cd99f894c23650accf19fef18b5b9bbe83941 Mon Sep 17 00:00:00 2001
+From 57ea10cca3394ba5e3b14e9d8b05f0a8f564f7e0 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Sat, 8 Feb 2025 00:43:27 +0100
-Subject: [PATCH 10/10] clk: en7523: add support for Airoha AN7583 clock
+Date: Mon, 30 Nov 2026 19:12:53 +0100
+Subject: [PATCH 8/8] clk: en7523: add support for Airoha AN7583 clock
 
 Add support for Airoha AN7583 clock and reset.
 
@@ -10,24 +10,26 @@ different bits and additional base clocks. Also reset are different with
 the introduction of 2 dedicated MDIO line and drop of some reset lines.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261130181255.693022-9-ansuelsmth@gmail.com
+Signed-off-by: Brian Masney <masneyb@kernel.org>
 ---
- drivers/clk/clk-en7523.c | 264 +++++++++++++++++++++++++++++++++++++++
- 1 file changed, 264 insertions(+)
+ drivers/clk/clk-en7523.c | 239 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 239 insertions(+)
 
 --- a/drivers/clk/clk-en7523.c
 +++ b/drivers/clk/clk-en7523.c
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include <linux/reset-controller.h>
+ #include <linux/spinlock.h>
  #include <dt-bindings/clock/en7523-clk.h>
- #include <dt-bindings/reset/airoha,en7581-reset.h>
 +#include <dt-bindings/reset/airoha,an7583-reset.h>
- 
- #define RST_NR_PER_BANK			32
- 
-@@ -104,6 +105,14 @@ static const u32 bus7581_base[] = { 6000
- static const u32 npu7581_base[] = { 800000000, 750000000, 720000000, 600000000 };
- static const u32 crypto_base[] = { 540000000, 480000000 };
+ #include <dt-bindings/reset/airoha,en7523-reset.h>
+ #include <dt-bindings/reset/airoha,en7581-reset.h>
+ #include <dt-bindings/clock/econet,en751221-scu.h>
+@@ -253,6 +254,14 @@ static const u32 crypto_base[] = { 54000
  static const u32 emmc7581_base[] = { 200000000, 150000000 };
+ /* EN751221 */
+ static const u32 gsw751221_base[] = { 500000000, 250000000, 400000000, 200000000 };
 +/* AN7583 */
 +static const u32 gsw7583_base[] = { 540672000, 270336000, 400000000, 200000000 };
 +static const u32 emi7583_base[] = { 540672000, 480000000, 400000000, 300000000 };
@@ -39,7 +41,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  static const struct en_clk_desc en7523_base_clks[] = {
  	{
-@@ -306,6 +315,138 @@ static const struct en_clk_desc en7581_b
+@@ -437,6 +446,125 @@ static const struct en_clk_desc en7581_b
  	}
  };
  
@@ -56,8 +58,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 3,
 +		.div_shift = 0,
-+		.div_step = 1,
-+		.div_offset = 1,
 +	}, {
 +		.id = EN7523_CLK_EMI,
 +		.name = "emi",
@@ -70,8 +70,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 3,
 +		.div_shift = 0,
-+		.div_step = 1,
-+		.div_offset = 1,
 +	}, {
 +		.id = EN7523_CLK_BUS,
 +		.name = "bus",
@@ -84,8 +82,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 3,
 +		.div_shift = 0,
-+		.div_step = 1,
-+		.div_offset = 1,
++		.div_table = bus_div,
 +	}, {
 +		.id = EN7523_CLK_SLIC,
 +		.name = "slic",
@@ -99,8 +96,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		.div_reg = REG_SPI_CLK_DIV_SEL,
 +		.div_bits = 5,
 +		.div_shift = 24,
-+		.div_val0 = 20,
-+		.div_step = 2,
++		.div_table = slic_div,
 +	}, {
 +		.id = EN7523_CLK_SPI,
 +		.name = "spi",
@@ -114,8 +110,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		.div_reg = REG_SPI_CLK_DIV_SEL,
 +		.div_bits = 5,
 +		.div_shift = 8,
-+		.div_val0 = 40,
-+		.div_step = 2,
++		.div_table = spi_div,
 +	}, {
 +		.id = EN7523_CLK_NPU,
 +		.name = "npu",
@@ -128,8 +123,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 3,
 +		.div_shift = 0,
-+		.div_step = 1,
-+		.div_offset = 1,
 +	}, {
 +		.id = EN7523_CLK_CRYPTO,
 +		.name = "crypto",
@@ -158,8 +151,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 4,
 +		.div_shift = 15,
-+		.div_step = 1,
-+		.div_offset = 1,
 +	}, {
 +		.id = AN7583_CLK_MDIO1,
 +		.name = "mdio1",
@@ -170,16 +161,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +		.div_bits = 4,
 +		.div_shift = 19,
-+		.div_step = 1,
-+		.div_offset = 1,
 +	}
 +};
 +
  static const u16 en7581_rst_ofs[] = {
  	REG_RST_CTRL2,
  	REG_RST_CTRL1,
-@@ -369,6 +510,64 @@ static const u16 en7581_rst_map[] = {
- 	[EN7581_XPON_MAC_RST]		= RST_NR_PER_BANK + 31,
+@@ -612,6 +740,64 @@ static const u16 en751221_rst_map[] = {
+ 	[EN751221_USB_PHY_P1_RST]	= 3 * RST_NR_PER_BANK + 7,
  };
  
 +static const u16 an7583_rst_map[] = {
@@ -207,8 +196,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	[AN7583_EMMC_RST]		= 25,
 +	[AN7583_SOE_RST]		= 26,
 +	[AN7583_XFP_MAC_RST]		= 28,
-+	[AN7583_MDIO0]			= 30,
-+	[AN7583_MDIO1]			= 31,
++	[AN7583_MDIO0_RST]		= 30,
++	[AN7583_MDIO1_RST]		= 31,
 +	/* RST_CTRL1 */
 +	[AN7583_PCM1_ZSI_ISI_RST]	= RST_NR_PER_BANK + 0,
 +	[AN7583_FE_PDMA_RST]		= RST_NR_PER_BANK + 1,
@@ -240,44 +229,22 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	[AN7583_PCIC_PERSTOUT1_RST]	= 2 * RST_NR_PER_BANK + 26,
 +};
 +
- static u32 en7523_get_base_rate(const struct en_clk_desc *desc, u32 val)
- {
- 	if (!desc->base_bits)
-@@ -881,6 +1080,62 @@ static int en7581_clk_hw_init(struct pla
- 	return en7581_reset_register(&pdev->dev, clk_map);
+ static int en7581_reset_register(struct device *dev, void __iomem *base,
+ 				 const u16 *rst_map, int nr_resets,
+ 				 const u16 *rst_reg_ofs);
+@@ -1463,6 +1649,45 @@ static int en7581_clk_hw_init(struct pla
+ 	return en7581_serdes_phy_register(&pdev->dev);
  }
  
-+static int an7583_reset_register(struct device *dev, struct regmap *map)
-+{
-+	struct en_rst_data *rst_data;
-+
-+	rst_data = devm_kzalloc(dev, sizeof(*rst_data), GFP_KERNEL);
-+	if (!rst_data)
-+		return -ENOMEM;
-+
-+	rst_data->bank_ofs = en7581_rst_ofs;
-+	rst_data->idx_map = an7583_rst_map;
-+	rst_data->map = map;
-+
-+	rst_data->rcdev.nr_resets = ARRAY_SIZE(an7583_rst_map);
-+	rst_data->rcdev.of_xlate = en7523_reset_xlate;
-+	rst_data->rcdev.ops = &en7581_reset_ops;
-+	rst_data->rcdev.of_node = dev->of_node;
-+	rst_data->rcdev.of_reset_n_cells = 1;
-+	rst_data->rcdev.owner = THIS_MODULE;
-+	rst_data->rcdev.dev = dev;
-+
-+	return devm_reset_controller_register(dev, &rst_data->rcdev);
-+}
-+
 +static int an7583_clk_hw_init(struct platform_device *pdev,
-+			      const struct en_clk_soc_data *soc_data,
 +			      struct clk_hw_onecell_data *clk_data)
 +{
++	struct en_clk_priv *priv = platform_get_drvdata(pdev);
 +	struct device *dev = &pdev->dev;
-+	struct regmap *map, *clk_map;
++	struct regmap *map;
 +	void __iomem *base;
-+	int err;
++	u32 val;
++	int ret;
 +
 +	map = syscon_regmap_lookup_by_phandle(dev->of_node, "airoha,chip-scu");
 +	if (IS_ERR(map))
@@ -287,34 +254,39 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	if (IS_ERR(base))
 +		return PTR_ERR(base);
 +
-+	clk_map = devm_regmap_init_mmio(&pdev->dev, base, &en7523_clk_regmap_config);
-+	if (IS_ERR(clk_map))
-+		return PTR_ERR(clk_map);
++	priv->base = base;
 +
-+	err = en75xx_register_clocks(dev, soc_data, clk_data, map, clk_map);
-+	if (err)
-+		return err;
++	ret = en7581_register_clocks(dev, clk_data, map, base);
++	if (ret)
++		return ret;
 +
-+	regmap_clear_bits(clk_map, REG_NP_SCU_SSTR,
-+			  REG_PCIE_XSI0_SEL_MASK | REG_PCIE_XSI1_SEL_MASK);
-+	regmap_update_bits(clk_map, REG_NP_SCU_PCIC, REG_PCIE_CTRL,
-+			   FIELD_PREP(REG_PCIE_CTRL, 3));
++	val = readl(base + REG_RST_CTRL1);
++	val |= REG_PCIE_HB_RST;
++	writel(val, base + REG_RST_CTRL1);
++	val &= ~REG_PCIE_HB_RST;
++	writel(val, base + REG_RST_CTRL1);
 +
-+	return an7583_reset_register(dev, clk_map);
++	ret = en7581_reset_register(dev, base, an7583_rst_map,
++				    ARRAY_SIZE(an7583_rst_map),
++				    en7581_rst_ofs);
++	if (ret)
++		return ret;
++
++	return en7581_serdes_phy_register(dev);
 +}
 +
- static int en7523_clk_probe(struct platform_device *pdev)
+ static enum en_hir get_hw_id(void __iomem *np_base)
  {
- 	const struct en_clk_soc_data *soc_data;
-@@ -940,9 +1195,23 @@ static const struct en_clk_soc_data en75
+ 	u32 val = FIELD_GET(REG_HIR_MASK, readl(np_base + REG_HIR));
+@@ -1619,6 +1844,19 @@ static const struct en_clk_soc_data en75
  	.hw_init = en7581_clk_hw_init,
  };
  
 +static const struct en_clk_soc_data an7583_data = {
-+	.probe_child = true,
-+	.base_clks = an7583_base_clks,
 +	/* We increment num_clocks by 1 to account for additional PCIe clock */
 +	.num_clocks = ARRAY_SIZE(an7583_base_clks) + 1,
++	.base_clks = an7583_base_clks,
++	.num_base_clocks = ARRAY_SIZE(an7583_base_clks),
 +	.pcie_ops = {
 +		.is_enabled = en7581_pci_is_enabled,
 +		.enable = en7581_pci_enable,
@@ -323,10 +295,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	.hw_init = an7583_clk_hw_init,
 +};
 +
+ static const struct en_clk_soc_data en751221_data = {
+ 	.num_clocks = EN751221_MAX_CLKS,
+ 	.pcie_ops = {
+@@ -1633,6 +1871,7 @@ static const struct en_clk_soc_data en75
  static const struct of_device_id of_match_clk_en7523[] = {
  	{ .compatible = "airoha,en7523-scu", .data = &en7523_data },
  	{ .compatible = "airoha,en7581-scu", .data = &en7581_data },
 +	{ .compatible = "airoha,an7583-scu", .data = &an7583_data },
+ 	{ .compatible = "econet,en751221-scu", .data = &en751221_data },
  	{ /* sentinel */ }
  };
- 

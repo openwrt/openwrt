@@ -1,48 +1,92 @@
-From 12838dd20851a6eae67061c5f195f31981a4d8c1 Mon Sep 17 00:00:00 2001
+From 36c8a4a41e9419c895615df95ec07b6817922a38 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Wed, 28 May 2025 02:39:35 +0200
-Subject: [PATCH 09/10] dt-bindings: clock: airoha: Document support for AN7583
+Date: Mon, 30 Nov 2026 19:12:46 +0100
+Subject: [PATCH 1/8] dt-bindings: clock: airoha: Document support for AN7583
  clock
 
 Document support for Airoha AN7583 clock. This is based on the EN7523
-clock schema with the new requirement of the "airoha,chip-scu"
-(previously optional for EN7581).
+clock schema with the new requirement of the "airoha,chip-scu".
+
+The register for clock and reset for normal system and PCIe are scattered
+between the "SCU" and "chip SCU" registers (they are 2 different register
+block, the name is taken from the programming guide)
+
+- Chip SCU provide register access to some clk gate and clk rate
+- SCU provide register for reset, PCIe clock, other clock gate and PHY
+  SERDES.
+
+Upcoming and current airoha clock driver all follow this pattern of
+declaring one of the 2 register and use a sysconf for the other as the 2
+register block are tighlty coupled.
+
+EN7581 internally handle the syscon with a direct reference by the use of
+syscon_regmap_lookup_by_compatible while AN7583 wants to make this
+explicit in DT with the new "airoha,chip-scu" phandle.
+
+Similar to EN7581, also AN7583 permit the selection of the serdes line.
 
 Add additional binding for additional clock and reset lines.
 
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261130181255.693022-2-ansuelsmth@gmail.com
+Signed-off-by: Brian Masney <masneyb@kernel.org>
 ---
- .../bindings/clock/airoha,en7523-scu.yaml     |  9 +++
+ .../bindings/clock/airoha,en7523-scu.yaml     | 26 ++++++++
  include/dt-bindings/clock/en7523-clk.h        |  3 +
- .../dt-bindings/reset/airoha,an7583-reset.h   | 61 +++++++++++++++++++
- 3 files changed, 73 insertions(+)
+ .../dt-bindings/reset/airoha,an7583-reset.h   | 65 +++++++++++++++++++
+ 3 files changed, 94 insertions(+)
  create mode 100644 include/dt-bindings/reset/airoha,an7583-reset.h
 
 --- a/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
 +++ b/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
-@@ -32,6 +32,7 @@ properties:
+@@ -30,6 +30,7 @@ properties:
+   compatible:
+     items:
        - enum:
++          - airoha,an7583-scu
            - airoha,en7523-scu
            - airoha,en7581-scu
-+          - airoha,an7583-scu
  
-   reg:
-     items:
-@@ -75,6 +76,14 @@ allOf:
-         reg:
-           maxItems: 1
+@@ -49,6 +50,12 @@ properties:
+     description: ID of the controller reset line
+     const: 1
  
++  airoha,chip-scu:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: phandle to the Chip SCU providing the registers required
++      for configuring and read the base clock sources, dividers  and
++      clock gates.
++
+ required:
+   - compatible
+   - reg
+@@ -58,6 +65,25 @@ allOf:
+   - if:
+       properties:
+         compatible:
++          const: airoha,an7583-scu
++
++    then:
++      properties:
++        reg:
++          maxItems: 1
++
++      required:
++        - airoha,chip-scu
++        - '#reset-cells'
++        - '#phy-cells'
++
++    else:
++      properties:
++        airoha,chip-scu: false
++
 +  - if:
 +      properties:
 +        compatible:
-+          const: airoha,an7583-scu
-+    then:
-+      required:
-+        - airoha,chip-scu
-+
- additionalProperties: false
- 
- examples:
+           const: airoha,en7523-scu
+     then:
+       properties:
 --- a/include/dt-bindings/clock/en7523-clk.h
 +++ b/include/dt-bindings/clock/en7523-clk.h
 @@ -14,4 +14,7 @@
@@ -81,7 +125,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +#define AN7583_DUAL_HSI1_RST		12
 +#define AN7583_DUAL_HSI0_MAC_RST	13
 +#define AN7583_DUAL_HSI1_MAC_RST	14
-+#define AN7583_XPON_XFI_RST     	15
++#define AN7583_XPON_XFI_RST		15
 +#define AN7583_WDMA_RST			16
 +#define AN7583_WOE0_RST			17
 +#define AN7583_HSDMA_RST		18
@@ -89,8 +133,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +#define AN7583_EMMC_RST			20
 +#define AN7583_SOE_RST			21
 +#define AN7583_XFP_MAC_RST		22
-+#define AN7583_MDIO0                    23
-+#define AN7583_MDIO1                    24
++#define AN7583_MDIO0_RST		23
++#define AN7583_MDIO1_RST		24
 +/* RST_CTRL1 */
 +#define AN7583_PCM1_ZSI_ISI_RST		25
 +#define AN7583_FE_PDMA_RST		26
