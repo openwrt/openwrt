@@ -793,6 +793,52 @@ export function owe_transition(config, band) {
 	return config.encryption == 'owe' && !!config.owe_transition && band != '6g';
 };
 
+const BTWT_SCHED = /^[0-9]+ [0-9]+ [0-9]+ [0-9]+( (trigger|flow_type|recommendation)=[0-9]+)*$/;
+const BTWT_OPT_MAX = { trigger: 1, flow_type: 1, recommendation: 3 };
+
+/* hostapd adds a schedule within these limits alone, and a btwt line that it
+ * cannot parse fails the whole configuration */
+function btwt_sched_valid(sched) {
+	if (!match(sched, BTWT_SCHED))
+		return false;
+
+	let f = split(sched, ' ');
+	let id = +f[0], duration = +f[1], mantissa = +f[2], exponent = +f[3];
+	if (id > 31 || duration < 1 || duration > 255 || mantissa < 1 ||
+	    mantissa > 65535 || exponent > 31)
+		return false;
+
+	for (let opt in slice(f, 4)) {
+		let kv = split(opt, '=');
+		if (+kv[1] > BTWT_OPT_MAX[kv[0]])
+			return false;
+	}
+
+	/* the service periods are whole TUs apart */
+	return !((mantissa << exponent) % 1024);
+}
+
+/* hostapd knows the broadcast TWT keys with HE alone; one wifi-iface serves
+ * every link of an AP MLD */
+function iface_btwt(config, htmode) {
+	if (!wildcard(htmode ?? '', 'HE*') && !wildcard(htmode ?? '', 'EHT*'))
+		return;
+
+	if (!config.btwt) {
+		append('he_btwt_disabled', 1);
+		return;
+	}
+
+	for (let sched in config.btwt_sched) {
+		if (!btwt_sched_valid(sched)) {
+			warn(`Invalid btwt_sched '${sched}'\n`);
+			continue;
+		}
+
+		append('btwt', sched);
+	}
+}
+
 export function generate(interface, data, config, vlans, stas, phy_features) {
 	config.ctrl_interface = '/var/run/hostapd';
 
@@ -834,6 +880,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 	iface_ftm(config, phy_features);
 
 	iface_macfilter(config);
+
+	iface_btwt(config, data.config.htmode);
 
 	iface_vlan(interface, config, vlans);
 

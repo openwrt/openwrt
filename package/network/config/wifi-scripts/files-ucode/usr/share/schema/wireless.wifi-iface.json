@@ -195,6 +195,17 @@
 		"bssid_whitelist": {
 			"type": "array"
 		},
+		"btwt": {
+			"description": "Announce broadcast TWT (HE): set the Broadcast TWT Support bit and the schedules of btwt_sched",
+			"type": "boolean"
+		},
+		"btwt_sched": {
+			"description": "Broadcast TWT schedules, each '<id 0..31> <min_wake_dur 1..255> <wake_intv_mantissa 1..65535> <wake_intv_exp 0..31> [trigger=<0|1>] [flow_type=<0|1>] [recommendation=<0..3>]', with a wake interval (mantissa << exp us) that is a multiple of 1024",
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
 		"ca_cert": {
 			"description": "Specifies the path the CA certificate used for authentication",
 			"type": "string"
