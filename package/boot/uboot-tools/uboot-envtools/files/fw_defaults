@@ -1,5 +1,12 @@
 . /lib/functions/uci-defaults.sh
 
+# The early board_detect run from 10_indicate_preinit happens before
+# mount_root, without the /etc/fw_env.config created by 30_uboot-envtools,
+# and some devices have no such config at all. fw_printenv can then only
+# find the environment through NVMEM: check that silently instead of
+# letting fw_loadenv print error messages.
+[ -s /etc/fw_env.config ] || fw_printenv >/dev/null 2>&1 || exit 0
+
 fw_loadenv
 
 board_config_update
