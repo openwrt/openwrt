@@ -19,6 +19,20 @@ flow_offloading_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
 
 . /lib/functions.sh
 
+# The CPUs other than the one taking the interrupt of $1, as an RPS mask;
+# the second CPU when that cannot be read
+other_cpus() {
+	local irq cpu cpus
+
+	irq="$(awk -v dev="$1" '$NF == dev { sub(":", "", $1); print $1; exit }' /proc/interrupts)"
+	cpu="$(cat /proc/irq/$irq/effective_affinity_list 2>/dev/null)"
+	cpus="$(grep -c ^processor /proc/cpuinfo)"
+	case "$cpu" in
+	[0-9]|[0-9][0-9]) printf "%x" $(( ((1 << cpus) - 1) & ~(1 << cpu) )) ;;
+	*) echo 2 ;;
+	esac
+}
+
 case "$(board_name)" in
 meraki,mx65)
 	# WAN uses the second CPU port (eth0), LAN the first one (eth1): give
@@ -40,7 +54,9 @@ if [ ${flow_offloading_hw:-0} -gt 0 ]; then
 elif [ ${flow_offloading:-0} -gt 0 ]; then
 	# SW offloading
 	# br-lan setup doesn't seem to matter for offloading case
-	echo 2 > /sys/class/net/eth0/queues/rx-0/rps_cpus
+	# Steer to the CPU the interrupts do not take: on the same CPU RPS
+	# only costs throughput
+	other_cpus eth0 > /sys/class/net/eth0/queues/rx-0/rps_cpus
 else
 	# Default
 	echo 2 > /sys/class/net/br-lan/queues/rx-0/rps_cpus
