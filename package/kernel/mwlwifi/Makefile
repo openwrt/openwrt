@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mwlwifi
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_LICENSE:=ISC
 PKG_LICENSE_FILES:=
@@ -22,7 +22,7 @@ PKG_MIRROR_HASH:=b5464cf6d57d87f6ce5f13bd2320c7e7e671a3152a74f4ef004382f898b89ec
 PKG_MAINTAINER:=Imre Kaloz <kaloz@openwrt.org>
 PKG_BUILD_PARALLEL:=1
 PKG_FLAGS:=nonshared
-PKG_CONFIG_DEPENDS += CONFIG_MWLWIFI_8864_CSA_FIX
+PKG_CONFIG_DEPENDS += CONFIG_MWLWIFI_8864_CSA_FIX CONFIG_MWLWIFI_8864_BEACON_RATES
 
 include $(INCLUDE_DIR)/kernel.mk
 include $(INCLUDE_DIR)/package.mk
@@ -45,11 +45,23 @@ define KernelPackage/mwlwifi/config
       Operation before the first beacon after a firmware channel switch.
       Unknown input firmware is rejected. This does not change radar
       detection. See package/kernel/mwlwifi/firmware/README.md.
+
+  config MWLWIFI_8864_BEACON_RATES
+    bool "Use OFDM basic beacon rate when 2.4 GHz legacy rates are disabled"
+    depends on PACKAGE_mwlwifi-firmware-88w8864
+    default n
+    help
+      For a 2.4 GHz BSS advertising no CCK rates, use its lowest OFDM
+      basic rate. Any CCK support preserves the original 1 Mbit/s rate.
+      This follows the rates advertised by hostapd, including legacy_rates,
+      custom basic_rate/supported_rates and cell_density settings.
+      The 5 GHz path is unchanged. This is not beacon_rate UCI support.
 endef
 
-ifeq ($(CONFIG_MWLWIFI_8864_CSA_FIX),y)
+ifneq ($(filter y,$(CONFIG_MWLWIFI_8864_CSA_FIX) $(CONFIG_MWLWIFI_8864_BEACON_RATES)),)
 define Build/FirmwareFixups
 	$(STAGING_DIR_HOST)/bin/python3 $(CURDIR)/firmware/build-fixups.py \
+		$(if $(filter y,$(CONFIG_MWLWIFI_8864_BEACON_RATES)),--beacon-rates) $(if $(filter y,$(CONFIG_MWLWIFI_8864_CSA_FIX)),,--beacon-only) \
 		--cc "$(TARGET_CC)" --objcopy "$(TARGET_CROSS)objcopy" \
 		--nm "$(TARGET_CROSS)nm" \
 		$(PKG_BUILD_DIR)/bin/firmware/88W8864.bin \
@@ -95,7 +107,7 @@ endef
 
 define Package/mwlwifi-firmware-88w8864/install
 	$(call Package/mwlwifi-firmware/install,$(1),88W8864.bin)
-	$(if $(CONFIG_MWLWIFI_8864_CSA_FIX),$(INSTALL_DATA) $(PKG_BUILD_DIR)/bin/firmware/88W8864-fixed.bin $(1)/lib/firmware/mwlwifi/88W8864.bin)
+	$(if $(filter y,$(CONFIG_MWLWIFI_8864_CSA_FIX) $(CONFIG_MWLWIFI_8864_BEACON_RATES)),$(INSTALL_DATA) $(PKG_BUILD_DIR)/bin/firmware/88W8864-fixed.bin $(1)/lib/firmware/mwlwifi/88W8864.bin)
 endef
 
 define Package/mwlwifi-firmware-88w8897

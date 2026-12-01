@@ -73,12 +73,16 @@ def branch(address, target, link=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--beacon-rates', action='store_true')
+    parser.add_argument('--beacon-only', action='store_true', help='omit the CSA fix (requires --beacon-rates)')
     parser.add_argument('--cc', required=True)
     parser.add_argument('--objcopy', required=True)
     parser.add_argument('--nm', required=True)
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
+    if args.beacon_only and not args.beacon_rates:
+        parser.error("--beacon-only requires --beacon-rates")
     blob = args.input.read_bytes()
     if hashlib.sha256(blob).hexdigest() != PIN:
         raise SystemExit('Refusing to modify unknown 88W8864 firmware (requires original 7.2.9.27)')
@@ -89,14 +93,16 @@ def main():
     root = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as temp:
         elf, binary = Path(temp) / 'fixups.elf', Path(temp) / 'fixups.bin'
+        extra = ['-Wl,--undefined=beacon_patch', str(root / 'beacon-hook.S')] if args.beacon_rates else []
         subprocess.run(shlex.split(args.cc) + [
             '-Os', '-mthumb', '-mcpu=cortex-r4', '-mfloat-abi=soft',
             '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-fdata-sections',
             '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-nostdlib', '-static', '-no-pie', '-Wl,--build-id=none',
-            '-Wl,--gc-sections', '-Wl,--undefined=csa_patch',
+            '-Wl,--gc-sections', '-Wl,--entry=' + ('beacon_patch' if args.beacon_only else 'csa_patch'),
+            *([] if args.beacon_only else ['-Wl,--undefined=csa_patch']),
             '-Wl,-T,' + str(root / 'linker.ld'), str(root / 'fixups.c'),
-            '-o', str(elf)], check=True)
+            '-o', str(elf)] + extra, check=True)
         symbols = {}
         for line in subprocess.check_output(shlex.split(args.nm) + [str(elf)], text=True).splitlines():
             fields = line.split()
@@ -108,13 +114,18 @@ def main():
     # Original startup places heap/stack allocation after low-memory BSS.
     # Include the highest of the four original startup allocation pointers.
     allocation_span = 0xcb0
-    if end + allocation_span >= LIMIT or symbols.get('csa_patch') != START:
+    if end + allocation_span >= LIMIT or (not args.beacon_only and symbols.get('csa_patch') != START):
         raise SystemExit('Unexpected helper placement / insufficient allocator space')
     if image[0x9624:0x9628] != branch(0x9624, 0x955e):
         raise SystemExit('Unexpected CSA hook')
     modified = image + bytes(end - len(image))
     modified[START:START + len(code)] = code
-    modified[0x9624:0x9628] = branch(0x9624, symbols['csa_patch'])
+    if not args.beacon_only:
+        modified[0x9624:0x9628] = branch(0x9624, symbols['csa_patch'])
+    if args.beacon_rates:
+        if image[0x9406:0x9410] != bytes.fromhex('a86202f027f985f82b00'):
+            raise SystemExit('Unexpected beacon hook')
+        modified[0x9406:0x9410] = branch(0x9406, symbols['beacon_patch'], link=False) + bytes.fromhex('00bf') * 3
     struct.pack_into('<I', modified, 0x470, end)
     new_parts = [(addr, modified[addr:addr + len(data)]) for addr, data in parts]
     for addr in range(len(image), end, 508):
@@ -126,7 +137,7 @@ def main():
     args.output.write_bytes(output)
     report = dict(base_sha256=PIN, output_sha256=hashlib.sha256(output).hexdigest(),
                   helper_bytes=len(code), heap_base=hex(end), symbols=symbols,
-                  records=len(verified), fixups=['csa-vht'])
+                  records=len(verified), fixups=([] if args.beacon_only else ['csa-vht']) + (['beacon-basic-rates'] if args.beacon_rates else []))
     args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))
 

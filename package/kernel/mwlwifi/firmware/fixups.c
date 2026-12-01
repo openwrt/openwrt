@@ -54,3 +54,58 @@ void csa_patch(u32 vif)
         return;
     }
 }
+
+/* The beacon builder uses a 32-byte firmware header and 12 fixed beacon
+ * bytes. Its leading length excludes that header. The per-BSS descriptor
+ * owns 648 bytes; the frame starts at +48, leaving at most 600 bytes.
+ * Return the original rate word on malformed/ambiguous data or any CCK
+ * support. This preserves legacy behavior unless the BSS is OFDM-only.
+ */
+u32 beacon_rate(u32 word, volatile const u8 *frame)
+{
+    static const u8 ofdm[] = { 12, 18, 24, 36, 48, 72, 96, 108 };
+    u32 length = frame[0] | ((u32)frame[1] << 8);
+    u32 offset = 44, end, seen = 0, lowest = 255, index = 0;
+
+    if (length < 12 || length > 568)
+        return word;
+    end = length + 32;
+    while (offset < end) {
+        u32 id, size, i;
+        if (end - offset < 2)
+            return word;
+        id = frame[offset++];
+        size = frame[offset++];
+        if (size > end - offset)
+            return word;
+        if (id == 1 || id == 50) {
+            u32 mask = id == 1 ? 1 : 2;
+            /* This firmware emits an empty Extended Supported Rates IE
+             * when all rates fit in Supported Rates. It adds no rates.
+             */
+            if ((seen & mask) || (id == 1 && (!size || size > 8)))
+                return word;
+            seen |= mask;
+            for (i = 0; i < size; i++) {
+                u32 rate = frame[offset + i], value = rate & 127, j;
+                if (value == 2 || value == 4 || value == 11 || value == 22)
+                    return word;
+                /* HT/VHT/HE/EHT and SAE membership selectors are not rates. */
+                if ((rate & 128) && value >= 121)
+                    continue;
+                for (j = 0; j < 8 && ofdm[j] != value; j++)
+                    ;
+                if (j == 8)
+                    return word;
+                if ((rate & 128) && value < lowest) {
+                    lowest = value;
+                    index = j + 5; /* firmware indices 0..4 precede OFDM */
+                }
+            }
+        }
+        offset += size;
+    }
+    if (!(seen & 1) || lowest == 255)
+        return word;
+    return (word & ~0x7f00U) | (index << 8);
+}
