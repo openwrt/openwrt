@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/ethtool_netlink.h>
 #include <linux/of.h>
 #include <linux/phy.h>
 #include <linux/netdevice.h>
@@ -45,6 +46,9 @@
 #define RTL_PHYSR_SPEEDH		GENMASK(10, 9)
 #define RTL_PHYSR_MASTER		BIT(11)
 #define RTL_PHYSR_SPEED_MASK		(RTL_PHYSR_SPEEDL | RTL_PHYSR_SPEEDH)
+
+#define RTL821X_SRAM_ADDR		0x1b
+#define RTL821X_SRAM_DATA		0x1c
 
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
@@ -1186,6 +1190,139 @@ static int rtlgen_read_status(struct phy_device *phydev)
 	return 0;
 }
 
+/*
+ * Cable test (RTCT) of the RTL8218B family, as in the vendor SDK. It only runs with the link down,
+ * so the PHY is forced to 1000/Full without autonegotiation first; phylib restarts
+ * autonegotiation when the test is done.
+ */
+#define RTL821X_RTCT_CTRL		0x11	/* page RTL821X_PAGE_GPHY */
+#define   RTL821X_RTCT_START		BIT(0)
+#define   RTL821X_RTCT_PAIRS		GENMASK(7, 4)
+#define   RTL821X_RTCT_DONE		BIT(15)
+
+/* The status bits are laid out as on the RTL8224 */
+#define RTL821X_RTCT_STATUS(pair)	(0x802a + (pair) * 4)	/* SRAM */
+#define   RTL821X_RTCT_CROSS_SHORT	BIT(7)
+#define   RTL821X_RTCT_PAIR_DONE	BIT(6)
+#define   RTL821X_RTCT_OK		BIT(5)
+#define   RTL821X_RTCT_SHORT		BIT(4)
+#define   RTL821X_RTCT_OPEN		BIT(3)
+#define   RTL821X_RTCT_MISMATCH		GENMASK(2, 1)
+#define RTL821X_RTCT_LENGTH(pair)	(0x802c + (pair) * 4)	/* SRAM */
+#define   RTL821X_RTCT_LENGTH_MASK	GENMASK(13, 0)		/* in units of 1.25 cm */
+
+#define RTL821X_LINK_DOWN_POLL_US	(10 * USEC_PER_MSEC)
+#define RTL821X_LINK_DOWN_TIMEOUT_US	USEC_PER_SEC
+
+static int rtl821x_sram_read(struct phy_device *phydev, u16 addr)
+{
+	int oldpage, ret = 0;
+
+	oldpage = phy_select_page(phydev, RTL821X_PAGE_GPHY);
+	if (oldpage >= 0) {
+		ret = __phy_write(phydev, RTL821X_SRAM_ADDR, addr);
+		if (!ret)
+			ret = __phy_read(phydev, RTL821X_SRAM_DATA);
+	}
+
+	return phy_restore_page(phydev, oldpage, ret);
+}
+
+/* phylib does not restart autonegotiation when the start fails, so BMCR is restored then */
+static int rtl821x_cable_test_start(struct phy_device *phydev)
+{
+	int bmcr, bmsr, ret;
+
+	bmcr = phy_read(phydev, MII_BMCR);
+	if (bmcr < 0)
+		return bmcr;
+
+	ret = phy_write(phydev, MII_BMCR, (bmcr & ~(BMCR_ANENABLE | BMCR_SPEED100 | BMCR_SPEED10)) |
+			BMCR_SPEED1000 | BMCR_FULLDPLX);
+	if (ret)
+		return ret;
+
+	ret = phy_read_poll_timeout(phydev, MII_BMSR, bmsr, !(bmsr & BMSR_LSTATUS),
+				    RTL821X_LINK_DOWN_POLL_US, RTL821X_LINK_DOWN_TIMEOUT_US, true);
+	if (!ret)
+		ret = phy_modify_paged(phydev, RTL821X_PAGE_GPHY, RTL821X_RTCT_CTRL,
+				       RTL821X_RTCT_DONE, RTL821X_RTCT_START | RTL821X_RTCT_PAIRS);
+	if (ret)
+		phy_write(phydev, MII_BMCR, bmcr);
+
+	return ret;
+}
+
+static int rtl821x_cable_test_result(int status)
+{
+	if (!(status & RTL821X_RTCT_PAIR_DONE))
+		return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
+	if (status & RTL821X_RTCT_SHORT)
+		return ETHTOOL_A_CABLE_RESULT_CODE_SAME_SHORT;
+	if (status & RTL821X_RTCT_CROSS_SHORT)
+		return ETHTOOL_A_CABLE_RESULT_CODE_CROSS_SHORT;
+	if (status & RTL821X_RTCT_OPEN)
+		return ETHTOOL_A_CABLE_RESULT_CODE_OPEN;
+	if (status & RTL821X_RTCT_MISMATCH)
+		return ETHTOOL_A_CABLE_RESULT_CODE_IMPEDANCE_MISMATCH;
+	if (status & RTL821X_RTCT_OK)
+		return ETHTOOL_A_CABLE_RESULT_CODE_OK;
+
+	return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
+}
+
+static int rtl821x_cable_test_report_pair(struct phy_device *phydev, unsigned int pair)
+{
+	int status, length, result, ret;
+
+	status = rtl821x_sram_read(phydev, RTL821X_RTCT_STATUS(pair));
+	if (status < 0)
+		return status;
+
+	result = rtl821x_cable_test_result(status);
+	ret = ethnl_cable_test_result(phydev, pair, result);
+	if (ret || result == ETHTOOL_A_CABLE_RESULT_CODE_OK ||
+	    result == ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC)
+		return ret;
+
+	length = rtl821x_sram_read(phydev, RTL821X_RTCT_LENGTH(pair));
+	if (length < 0)
+		return length;
+
+	return ethnl_cable_test_fault_length(phydev, pair,
+					     FIELD_GET(RTL821X_RTCT_LENGTH_MASK, length) * 5 / 4);
+}
+
+static int rtl821x_cable_test_get_status(struct phy_device *phydev, bool *finished)
+{
+	int ret;
+
+	*finished = false;
+
+	ret = phy_read_paged(phydev, RTL821X_PAGE_GPHY, RTL821X_RTCT_CTRL);
+	if (ret < 0 || !(ret & RTL821X_RTCT_DONE))
+		return min(ret, 0);
+
+	*finished = true;
+
+	for (int pair = ETHTOOL_A_CABLE_PAIR_A; pair <= ETHTOOL_A_CABLE_PAIR_D; pair++) {
+		ret = rtl821x_cable_test_report_pair(phydev, pair);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+/* The test is of the copper side; a combo port must use copper */
+static int rtl8214fc_cable_test_start(struct phy_device *phydev)
+{
+	if (rtl8214fc_media_is_fibre(phydev))
+		return -EOPNOTSUPP;
+
+	return rtl821x_cable_test_start(phydev);
+}
+
 static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_EXACT(PHY_ID_RTL8214C),
@@ -1213,7 +1350,10 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		.match_phy_device = rtl8214fc_match_phy_device,
 		.name		= "Realtek RTL8214FC",
+		.cable_test_get_status = rtl821x_cable_test_get_status,
+		.cable_test_start = rtl8214fc_cable_test_start,
 		.config_aneg	= rtl8214fc_config_aneg,
+		.flags		= PHY_POLL_CABLE_TEST,
 		.get_features	= rtl8214fc_get_features,
 		.get_tunable    = rtl8214fc_get_tunable,
 		.probe		= rtl8214fc_phy_probe,
