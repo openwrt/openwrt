@@ -1,28 +1,28 @@
-From a18e130d6caff08ebc57a665e7ff8e4aa3c7cb3e Mon Sep 17 00:00:00 2001
+From 5131d5e6a97d4b080a996ed5d1d2f5090f8e394b Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
-Date: Mon, 12 Oct 2026 17:10:27 +0100
-Subject: [PATCH] dt-bindings: media: rockchip: Add Rockchip RKVENC v1 encoder
- binding
+Date: Sat, 14 Nov 2026 13:25:24 +0000
+Subject: [PATCH] dt-bindings: media: Add Rockchip RKVENC v1 video encoder
 
-Add the device tree binding for the Rockchip RKVENC v1 video encoder
-found in the RV1126/RV1109 ("vepu541") and RK3566/RK3568 ("vepu540")
-SoCs. The block encodes H.264 (AVC) and H.265 (HEVC) from raw
-YUV/RGB frames and reaches memory through an IOMMU.
+Add the binding of the RKVENC v1 video encoder found in the RV1109 and
+RV1126 ("vepu541") and in the RK3566 and RK3568 ("vepu540"). The block
+encodes H.264 and HEVC from raw frames and reaches memory through an
+IOMMU.
 
-Document the two compatible strings, the register space, the single
-interrupt, the axi/ahb/core clock and reset triplets, the power
-domain and the IOMMU phandle.
+Describe the register space, the interrupt, the AXI, AHB and core
+clocks and resets, the power domain and the IOMMU. The core clock is
+scaled between operating points with an optional supply, and the
+encoder is a cooling device of the thermal zones.
 
-Assisted-by: LLM
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- .../media/rockchip,rv1126-rkvenc.yaml         | 102 ++++++++++++++++++
- 1 file changed, 102 insertions(+)
+ .../media/rockchip,rv1126-rkvenc.yaml         | 104 ++++++++++++++++++
+ MAINTAINERS                                   |   7 ++
+ 2 files changed, 111 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/media/rockchip,rv1126-rkvenc.yaml
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/media/rockchip,rv1126-rkvenc.yaml
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,104 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -67,6 +67,14 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +  assigned-clock-rates: true
 +
++  operating-points-v2: true
++
++  venc-supply:
++    description: Supply of the encoder core, scaled with the operating points.
++
++  "#cooling-cells":
++    const: 2
++
 +  resets:
 +    items:
 +      - description: AXI reset
@@ -104,12 +112,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +    #include <dt-bindings/interrupt-controller/arm-gic.h>
 +    #include <dt-bindings/power/rockchip,rv1126-power.h>
 +
-+    venc_mmu: iommu@ffbb0800 {
-+        compatible = "rockchip,rv1126-iommu";
-+        reg = <0xffbb0800 0x100>;
-+        #iommu-cells = <0>;
-+    };
-+
 +    video-codec@ffbb0000 {
 +        compatible = "rockchip,rv1126-rkvenc";
 +        reg = <0xffbb0000 0xf00>;
@@ -125,3 +127,19 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +        power-domains = <&power RV1126_PD_VEPU>;
 +    };
 +...
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -22338,6 +22338,13 @@ S:	Maintained
+ F:	Documentation/devicetree/bindings/media/rockchip,vdec.yaml
+ F:	drivers/media/platform/rockchip/rkvdec/
+ 
++ROCKCHIP RKVENC VIDEO ENCODER DRIVER
++M:	Daniel Golle <daniel@makrotopia.org>
++L:	linux-media@vger.kernel.org
++L:	linux-rockchip@lists.infradead.org
++S:	Maintained
++F:	Documentation/devicetree/bindings/media/rockchip,rv1126-rkvenc.yaml
++
+ ROCKCHIP RK3308 INTERNAL AUDIO CODEC
+ M:	Luca Ceresoli <luca.ceresoli@bootlin.com>
+ S:	Maintained
