@@ -52,7 +52,7 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
  #define RTL8221B_PHYCR1				0xa430
  #define RTL8221B_PHYCR1_ALDPS_EN		BIT(2)
  #define RTL8221B_PHYCR1_ALDPS_XTAL_OFF_EN	BIT(12)
-@@ -3006,6 +3041,147 @@ static int rtl8224_get_base_addr(struct
+@@ -3007,6 +3042,147 @@ static int rtl8224_get_base_addr(struct
  	return 0;
  }
  
@@ -200,7 +200,7 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
  static int rtl8224_mdi_config_order(struct phy_device *phydev, u8 port_offset)
  {
  	struct device_node *np = phydev->mdio.dev.of_node;
-@@ -3066,6 +3242,10 @@ static int rtl8224_config_init(struct ph
+@@ -3067,6 +3243,10 @@ static int rtl8224_config_init(struct ph
  		return ret;
  
  	port_offset = phydev->mdio.addr - base_addr;

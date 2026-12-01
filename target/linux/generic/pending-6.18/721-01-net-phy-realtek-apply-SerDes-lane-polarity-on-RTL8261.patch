@@ -68,7 +68,7 @@ Signed-off-by: Simon Polack <spolack+git@mailbox.org>
  
  #define RTL822X_VND2_TO_PAGE(reg)		((reg) >> 4)
  #define RTL822X_VND2_TO_PAGE_REG(reg)		(16 + (((reg) & GENMASK(3, 0)) >> 1))
-@@ -237,6 +240,18 @@
+@@ -238,6 +241,18 @@
  #define RTL8261X_INT_ALDPS_CHG		BIT(9)
  #define RTL8261X_INT_JABBER		BIT(10)
  
@@ -87,7 +87,7 @@ Signed-off-by: Simon Polack <spolack+git@mailbox.org>
  #define RTL8261X_INT_MASK_DEFAULT	(RTL8261X_INT_AUTONEG_DONE | \
  					 RTL8261X_INT_LINK_CHG | \
  					 RTL8261X_INT_AUTONEG_ERROR | \
-@@ -662,18 +677,147 @@ static int rtl8261x_config_aneg(struct p
+@@ -663,18 +678,147 @@ static int rtl8261x_config_aneg(struct p
  	return 0;
  }
  
@@ -238,7 +238,7 @@ Signed-off-by: Simon Polack <spolack+git@mailbox.org>
  }
  
  static int rtl821x_probe(struct phy_device *phydev)
-@@ -1858,30 +2002,6 @@ static int rtl822xb_config_init(struct p
+@@ -1859,30 +2003,6 @@ static int rtl822xb_config_init(struct p
  	return rtl822x_set_serdes_option_mode(phydev, false);
  }
  
