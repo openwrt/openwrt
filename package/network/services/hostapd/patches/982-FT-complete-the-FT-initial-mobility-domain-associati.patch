@@ -1,0 +1,150 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 15:45:00 +0100
+Subject: [PATCH] FT: complete the FT initial mobility domain association of
+ an MLD
+
+wpa_auth_derive_ptk_ft() derives the PTK with the BSSID of the
+association link as AA, while wpa_supplicant takes the AP MLD address,
+as IEEE Std 802.11be-2024 requires between a non-AP MLD and an AP MLD.
+Message 2 of the FT 4-way handshake thus fails its MIC check, and a
+non-AP MLD that selects an FT AKM cannot associate. Message 3 of an MLD
+also lacks the RSNE with PMKR1Name and the MDE: both came only from the
+RSNE and MDE of the BSS, which message 3 of an MLD leaves out, and the
+failed PMKR1Name insertion stops message 3.
+
+Derive the FT keys from the AP MLD address and the MLD address of the
+station, as the 4-way handshake without FT does. In message 3 of an
+MLD, put PMKR1Name into the RSNE of each MLO Link KDE and add the MDE
+before the FTE.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -86,7 +86,7 @@ static const int dot11RSNAConfigPMKReaut
+ static const int dot11RSNAConfigSATimeout = 60;
+ 
+ 
+-static const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm)
++const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm)
+ {
+ #ifdef CONFIG_IEEE80211BE
+ 	if (sm->mld_assoc_link_id >= 0)
+@@ -96,7 +96,7 @@ static const u8 * wpa_auth_get_aa(const
+ }
+ 
+ 
+-static const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm)
++const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm)
+ {
+ #ifdef CONFIG_IEEE80211BE
+ 	if (sm->mld_assoc_link_id >= 0)
+@@ -4795,6 +4795,11 @@ static size_t wpa_auth_ml_kdes_len(struc
+ 			    WLAN_EID_RSN);
+ 		if (ie)
+ 			kde_len += 2 + ie[1];
++#ifdef CONFIG_IEEE80211R_AP
++		/* RSN Capabilities, PMKID Count and PMKR1Name */
++		if (ie && wpa_key_mgmt_ft(sm->wpa_key_mgmt))
++			kde_len += 2 + 2 + PMKID_LEN;
++#endif /* CONFIG_IEEE80211R_AP */
+ 
+ 		ie = get_ie(wpa_auth->wpa_ie, wpa_auth->wpa_ie_len,
+ 			    WLAN_EID_RSNX);
+@@ -4850,6 +4855,9 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
+ 		const u8 *rsne, *rsnxe, *rsnoe, *rsno2e, *rsnxoe;
+ 		size_t rsne_len, rsnxe_len, rsnoe_len, rsno2e_len, rsnxoe_len;
+ 		size_t kde_len;
++#ifdef CONFIG_IEEE80211R_AP
++		u8 ft_rsne[2 + 255];
++#endif /* CONFIG_IEEE80211R_AP */
+ 
+ 		wpa_auth = wpa_get_link_auth(sm->wpa_auth, link_id);
+ 		if (!wpa_auth)
+@@ -4859,6 +4867,22 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
+ 			     WLAN_EID_RSN);
+ 		rsne_len = rsne ? 2 + rsne[1] : 0;
+ 
++#ifdef CONFIG_IEEE80211R_AP
++		if (rsne && wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
++			if (rsne_len + 2 + 2 + PMKID_LEN > sizeof(ft_rsne))
++				return NULL;
++			os_memcpy(ft_rsne, rsne, rsne_len);
++			if (wpa_insert_pmkid(ft_rsne, &rsne_len,
++					     sm->pmk_r1_name, true) < 0) {
++				wpa_printf(MSG_ERROR,
++					   "FT: Failed to insert PMKR1Name into the RSNE of link %u",
++					   link_id);
++				return NULL;
++			}
++			rsne = ft_rsne;
++		}
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 		rsnxe = get_ie(wpa_auth->wpa_ie, wpa_auth->wpa_ie_len,
+ 			       WLAN_EID_RSNX);
+ 		rsnxe_len = rsnxe ? 2 + rsnxe[1] : 0;
+@@ -5302,7 +5326,7 @@ SM_STATE(WPA_PTK, PTKINITNEGOTIATING)
+ 		pos += wpa_ie_len;
+ 	}
+ #ifdef CONFIG_IEEE80211R_AP
+-	if (wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
++	if (wpa_key_mgmt_ft(sm->wpa_key_mgmt) && !is_mld) {
+ 		int res;
+ 		size_t elen;
+ 
+@@ -5337,6 +5361,16 @@ SM_STATE(WPA_PTK, PTKINITNEGOTIATING)
+ 	if (wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
+ 		int res;
+ 
++		if (is_mld) {
++			res = wpa_write_mdie(conf, pos, kde + kde_len - pos);
++			if (res < 0) {
++				wpa_printf(MSG_ERROR,
++					   "FT: Failed to insert MDE into EAPOL-Key Key Data");
++				goto done;
++			}
++			pos += res;
++		}
++
+ 		if (sm->assoc_resp_ftie &&
+ 		    kde + kde_len - pos >= 2 + sm->assoc_resp_ftie[1]) {
+ 			os_memcpy(pos, sm->assoc_resp_ftie,
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2239,17 +2239,18 @@ int wpa_auth_derive_ptk_ft(struct wpa_st
+ 	}
+ 
+ 	if (wpa_derive_pmk_r0(mpmk, mpmk_len, ssid, ssid_len, mdid,
+-			      r0kh, r0kh_len, sm->addr,
++			      r0kh, r0kh_len, wpa_auth_get_spa(sm),
+ 			      pmk_r0, pmk_r0_name,
+ 			      sm->wpa_key_mgmt) < 0 ||
+-	    wpa_derive_pmk_r1(pmk_r0, pmk_r0_len, pmk_r0_name, r1kh, sm->addr,
+-			      pmk_r1, sm->pmk_r1_name) < 0)
++	    wpa_derive_pmk_r1(pmk_r0, pmk_r0_len, pmk_r0_name, r1kh,
++			      wpa_auth_get_spa(sm), pmk_r1,
++			      sm->pmk_r1_name) < 0)
+ 		return -1;
+ 
+ 	return wpa_pmk_r1_to_ptk(pmk_r1, pmk_r1_len, sm->SNonce, sm->ANonce,
+-				 sm->addr, sm->wpa_auth->addr, sm->pmk_r1_name,
+-				 ptk, ptk_name, sm->wpa_key_mgmt, sm->pairwise,
+-				 kdk_len);
++				 wpa_auth_get_spa(sm), wpa_auth_get_aa(sm),
++				 sm->pmk_r1_name, ptk, ptk_name,
++				 sm->wpa_key_mgmt, sm->pairwise, kdk_len);
+ }
+ 
+ 
+--- a/src/ap/wpa_auth_i.h
++++ b/src/ap/wpa_auth_i.h
+@@ -340,6 +340,8 @@ int wpa_auth_for_each_auth(struct wpa_au
+ void wpa_auth_store_ptksa(struct wpa_authenticator *wpa_auth,
+ 			  const u8 *addr, int cipher,
+ 			  u32 life_time, const struct wpa_ptk *ptk);
++const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm);
++const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm);
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+ int wpa_write_mdie(struct wpa_auth_config *conf, u8 *buf, size_t len);
