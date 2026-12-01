@@ -322,6 +322,43 @@ function iface_macaddr_sync(phydev, config)
 			   iface_macaddr_options(config));
 }
 
+function wdev_macaddr(ifname)
+{
+	return lc(trim(readfile(`/sys/class/net/${ifname}/address`) ?? ""));
+}
+
+// hostapd sets the BSSID on the netdev of the first BSS and gives up when the
+// driver refuses it. A driver that cannot change the address, such as ath6kl,
+// leaves the netdev with the address it has, so a generated BSSID follows it.
+function bss_macaddr_follow_wdev(phydev, config, idx)
+{
+	let bss = config.bss[idx];
+	let bssid = lc(bss.bssid);
+	let addr = wdev_macaddr(bss.ifname);
+	if (!addr || addr == bssid)
+		return true;
+
+	if (!bss.default_macaddr) {
+		hostapd.printf(`${bss.ifname} keeps the address ${addr}, the requested ${bssid} cannot be set`);
+		return false;
+	}
+
+	// netifd gives another address when this one has a holder
+	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss), {
+		...bss_macaddr_args(phydev, config, idx),
+		macaddr: addr,
+	});
+	if (ret.macaddr != addr && !ret.transport) {
+		hostapd.printf(`${bss.ifname} keeps the address ${addr}, which netifd does not give to it`);
+		return false;
+	}
+
+	hostapd.printf(`${bss.ifname} keeps the address ${addr} of its netdev, not ${bssid}`);
+	bss.bssid = addr;
+
+	return true;
+}
+
 function iface_supplicant_start(phydev)
 {
 	ubus.defer("wpa_supplicant", "phy_set_state", {
@@ -396,6 +433,12 @@ function __iface_pending_next(pending, state, ret, data)
 			});
 			if (err) {
 				hostapd.printf(`Failed to create ${bss.ifname} on phy ${phy}: ${err}`);
+				iface_supplicant_start(phydev);
+				return null;
+			}
+
+			if (!bss_macaddr_follow_wdev(phydev, config, 0)) {
+				wdev_remove(bss.ifname);
 				iface_supplicant_start(phydev);
 				return null;
 			}
