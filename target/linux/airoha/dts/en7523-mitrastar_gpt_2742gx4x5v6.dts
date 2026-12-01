@@ -1,0 +1,460 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later OR MIT */
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "en7523.dtsi"
+
+/ {
+	model = "MitraStar GPT-2742GX4X5v6";
+	compatible = "mitrastar,gpt-2742gx4x5v6", "airoha,en7523";
+
+	chosen {
+		rootdisk = <&firmware>;
+		bootargs = "console=ttyS0,115200 earlycon ubi.block=0,fit root=/dev/fit0 rootwait";
+		stdout-path = "serial0:115200n8";
+	};
+
+	aliases {
+		serial0 = &uart1;
+		led-boot = &led_power;
+		led-failsafe = &led_pon;
+		led-upgrade = &led_pon;
+		led-running = &led_power;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&pinctrl 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+
+		wps5 {
+			label = "wps5";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&pinctrl 8 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+
+		wps2 {
+			label = "wps2";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&pinctrl 11 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		// red:internet
+		led_pon: led@3 {
+			function = LED_FUNCTION_WAN_ONLINE;
+			function-enumerator = <3>;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&pinctrl 3 GPIO_ACTIVE_HIGH>;
+		};
+
+		// blue:internet
+		led_power: led@10 {
+			function = LED_FUNCTION_WAN_ONLINE;
+			function-enumerator = <10>;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&pinctrl 10 GPIO_ACTIVE_LOW>;
+		};
+
+		// blue:wlan-2g
+		led@9 {
+			function = LED_FUNCTION_WLAN_2GHZ;
+			function-enumerator = <9>;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&pinctrl 9 GPIO_ACTIVE_LOW>;
+		};
+
+		// blue:wlan-5g
+		led@21 {
+			function = LED_FUNCTION_WLAN_5GHZ;
+			function-enumerator = <21>;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&pinctrl 21 GPIO_ACTIVE_LOW>;
+		};
+
+		// green:fxs
+		led@1 {
+			function = LED_FUNCTION_ACTIVITY;
+			function-enumerator = <1>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&pinctrl 1 GPIO_ACTIVE_LOW>;
+		};
+
+		// red:fxs
+		led@26 {
+			function = LED_FUNCTION_ACTIVITY;
+			function-enumerator = <26>;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&pinctrl 26 GPIO_ACTIVE_LOW>;
+		};
+
+		// blue:fxs
+		led@27 {
+			function = LED_FUNCTION_ACTIVITY;
+			function-enumerator = <27>;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&pinctrl 27 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	dxs_fxs: dxs-fxs {
+		compatible = "airoha,en75xx-dxs-fxs";
+		maxlinear,slic = <&dxs0>;
+		airoha,pcm = <&pcm0>;
+		airoha,pcm-channels = <0>;
+		/* PCLK selector 3 in the existing SoC PCM control = 2.048 MHz.
+		 * Edges/bit offsets follow the OEM IntelSlicInit (DXS viewpoint).
+		 */
+		clock-frequency = <2048000>;
+		maxlinear,pcm-tx-edge = <0>;
+		maxlinear,pcm-rx-edge = <1>;
+		maxlinear,pcm-tx-offset = <7>;
+		maxlinear,pcm-rx-offset = <1>;
+		/* Register access test only; no firmware/BBD download or linefeed. */
+		airoha,bringup-mode = "identify";
+		firmware-name = "airoha-voice/DXS_FW_mitrastar.bin";
+		maxlinear,bbd-firmware = "airoha-voice/DXS_BBD.bin";
+		maxlinear,dcdc-topology = "CIBB12";
+	};
+};
+
+/*
+Old maping NAND
+0x000000000000-0x000000080000 : "bootloader"
+0x000000080000-0x0000000c0000 : "romfile"
+0x0000000c0000-0x000005ac0000 : "tclinux"
+0x000005ac0000-0x00000b4c0000 : "tclinux_slave"
+0x00000b4c0000-0x00000b500000 : "second_romfile"
+0x00000b500000-0x00000c200000 : "data"
+0x00000c200000-0x00000eb80000 : "app"
+0x00000eb80000-0x00000edc0000 : "reservearea_backup" => art (0x240000)
+0x00000edc0000-0x00000f000000 : "reservearea"
+
+New Maping:
+	0x00000000-0x00100000 : BL1 + FIP (BL2 + BL31 + BL33)
+	0x00100000-           : UBI (uboot env{1,2} + ART (misc part) + fit (firmware))
+*/
+&spi0 {
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x000000 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "ubi";
+				compatible = "linux,ubi";
+				reg = <0x100000 0x000000>;
+
+				volumes {
+					ubi-volume-ubootenv {
+						volname = "ubootenv";
+						nvmem-layout {
+							compatible = "u-boot,env-redundant-bool";
+							env-size = <0x4000>;
+						};
+					};
+
+					ubi-volume-ubootenv2 {
+						volname = "ubootenv2";
+						nvmem-layout {
+							compatible = "u-boot,env-redundant-bool";
+							env-size = <0x4000>;
+
+							macaddr: ethaddr {
+								#nvmem-cell-cells = <1>;
+							};
+						};
+					};
+
+					ubi-volume-art {
+						volname = "art";
+						read-only;
+
+						nvmem-layout {
+							compatible = "fixed-layout";
+							#address-cells = <1>;
+							#size-cells = <1>;
+
+							mt76_eeprom_2g: eeprom@0 {
+								reg = <0x000000 0x1000>;
+							};
+
+							mt76_eeprom_5g: eeprom@20000 {
+								reg = <0x020000 0x1000>;
+							};
+
+							en7571_bob: bob@140477 {
+								reg = <0x140477 0x200>;
+							};
+						};
+					};
+
+					firmware: ubi-volume-firmware {
+						volname = "fit";
+						compatible = "denx,uimage";
+					};
+				};
+			};
+		};
+	};
+};
+
+/* DXS uses CSI over the PCM wrapper; the SoC nodes already exist. */
+&pinctrl {
+	mitra_dxs_csi_pins: mitra-dxs-csi-pins {
+		/* OEM CSI, devNum=1: PCM1 plus the dedicated reset pad.
+		 * Do not request PCM2/GPIO4..7, used by all four swpX_led1.
+		 */
+		bus-mux {
+			function = "pcm";
+			groups = "pcm1";
+		};
+		reset-mux {
+			function = "pcm_spi";
+			groups = "pcm_spi_rst";
+		};
+	};
+};
+
+&pcm0 {
+	/* CSI owns the shared pins. Do not select the default pcm1 state. */
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+
+	airoha,dma-channel-mask = <0x01>;
+	/* OEM: DXS RX byte slot 3, TX byte slot 4 -> SoC TX/RX 24/32 bits. */
+	airoha,tx-slot-config = <0x10301018 0x10501040 0x10701060 0x10901080>;
+	airoha,rx-slot-config = <0x10301020 0x10501040 0x10701060 0x10901080>;
+	status = "okay";
+};
+
+&zsi0 {
+	status = "disabled";
+};
+
+&isi0 {
+	compatible = "airoha,en7523-csi-spi";
+	/* Polling, one chip: do not claim INT or the optional CS1 pads.
+	 * INT overlaps the PON LED; CS1 overlaps the power LED in this pinctrl.
+	 */
+	pinctrl-0 = <&mitra_dxs_csi_pins>;
+	status = "okay";
+
+	dxs0: slic@0 {
+		compatible = "maxlinear,pef32001";
+		reg = <0>;
+		spi-max-frequency = <2000000>;
+		spi-cpol;
+		spi-cpha;
+		/* No reset GPIO/polarity inferred from the OEM logical GPIO IDs. */
+		reset-interval-ms = <10>;
+	};
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&pcie0_slot0 {
+	mt7915@0,0 {
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		nvmem-cells = <&mt76_eeprom_2g>;
+		nvmem-cell-names = "eeprom";
+		airoha,npu = <&npu>;
+		airoha,eth = <&eth>;
+
+		/* 2.4Ghz */
+		band@0 {
+			reg = <0>;
+			nvmem-cells = <&macaddr 0>;
+			nvmem-cell-names = "mac-address";
+		};
+	};
+};
+
+&pcie1_slot1 {
+	/* 5Ghz */
+	mt7915@0,0 {
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		nvmem-cells = <&mt76_eeprom_5g>;
+		nvmem-cell-names = "eeprom";
+		airoha,npu = <&npu>;
+		airoha,eth = <&eth>;
+
+		band@0 {
+			reg = <0>;
+			nvmem-cells = <&macaddr 2>;
+			nvmem-cell-names = "mac-address";
+		};
+	};
+};
+
+&npu {
+	status = "okay";
+
+	firmware-names = "rv32", "data";
+	firmware-name = "airoha/en7523_kite_npu_rv32.bin",
+                  "airoha/en7523_kite_npu_data.bin";
+};
+
+&eth {
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+
+	en7571: lddla@70 {
+		compatible = "airoha,en7571";
+		reg = <0x70>;
+
+		nvmem-cells = <&en7571_bob>;
+		nvmem-cell-names = "calibration";
+
+		#optical-frontend-cells = <0>;
+	};
+};
+
+&xpon_phy {
+	status = "okay";
+};
+
+&xpon {
+	status = "okay";
+	airoha,gpon-serial-from-mac;
+	omci-vendor-id = "MSTC";
+
+	optical-frontends = <&en7571>;
+	optical-frontend-names = "pon";
+};
+
+&gdm2_pon {
+	status = "okay";
+
+	nvmem-cells = <&macaddr 0>;
+	nvmem-cell-names = "mac-address";
+
+	openwrt,netdev-name = "pon0";
+};
+
+&gdm1 {
+	status = "okay";
+	nvmem-cells = <&macaddr 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&switch {
+	status = "okay";
+};
+
+&gsw_port1 {
+	label = "lan1";
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	status = "okay";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	status = "okay";
+};
+
+&gsw_port4 {
+	label = "lan4";
+	status = "okay";
+};
+
+&gsw_port6 {
+	nvmem-cells = <&macaddr 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_phy1 {
+	status = "okay";
+};
+
+&gsw_phy2 {
+	status = "okay";
+};
+
+&gsw_phy3 {
+	status = "okay";
+};
+
+&gsw_phy4 {
+	status = "okay";
+};
+
+&gsw_phy1_led0 {
+	status = "okay";
+	color = <LED_COLOR_ID_GREEN>;
+};
+
+&gsw_phy1_led1 {
+	status = "okay";
+	color = <LED_COLOR_ID_YELLOW>;
+};
+
+&gsw_phy2_led0 {
+	status = "okay";
+	color = <LED_COLOR_ID_GREEN>;
+};
+
+&gsw_phy2_led1 {
+	status = "okay";
+	color = <LED_COLOR_ID_YELLOW>;
+};
+
+&gsw_phy3_led0 {
+	status = "okay";
+	color = <LED_COLOR_ID_GREEN>;
+};
+
+&gsw_phy3_led1 {
+	status = "okay";
+	color = <LED_COLOR_ID_YELLOW>;
+};
+
+&gsw_phy4_led0 {
+	status = "okay";
+	color = <LED_COLOR_ID_GREEN>;
+};
+
+&gsw_phy4_led1 {
+	status = "okay";
+	color = <LED_COLOR_ID_YELLOW>;
+};

@@ -39,6 +39,12 @@ quantum,q1000k-ubi)
 	ucidef_set_led_netdev "lan1-yellow" "lan1" "yellow:lan" "lan1" "link_10 link_100"
 	ucidef_set_led_netdev "lan1-green" "lan1" "green:lan" "lan1" "link_1000 tx rx"
 	;;
+skyworth,sk-g7220)
+	ucidef_set_led_netdev "lan1" "lan1" "mt7530-0:0f:blue:lan-1" "lan1" "link tx rx"
+	ucidef_set_led_netdev "lan2" "lan2" "mt7530-0:0a:blue:lan-2" "lan2" "link tx rx"
+	ucidef_set_led_netdev "lan3" "lan3" "mt7530-0:0b:blue:lan-3" "lan3" "link tx rx"
+	ucidef_set_led_netdev "lan4" "lan4" "mt7530-0:0c:blue:lan-4" "lan4" "link tx rx"
+	;;
 esac
 
 board_config_flush
