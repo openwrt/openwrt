@@ -333,6 +333,52 @@ function iface_macaddr_sync(phydev, config)
 			   iface_macaddr_options(config));
 }
 
+function wdev_macaddr(ifname)
+{
+	return lc(trim(readfile(`/sys/class/net/${ifname}/address`) ?? ""));
+}
+
+// A driver that cannot change the address, such as ath6kl, leaves the netdev
+// with its own. A generated BSSID then follows it, a configured one cannot.
+function bss_macaddr_follow_wdev(phydev, config, idx)
+{
+	let bss = config.bss[idx];
+	let bssid = lc(bss.bssid);
+	let addr = wdev_macaddr(bss.ifname);
+	if (!addr || addr == bssid)
+		return true;
+
+	if (!bss.default_macaddr) {
+		hostapd.printf(`${bss.ifname} keeps the address ${addr}, the requested ${bssid} cannot be set`);
+		return false;
+	}
+
+	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss), {
+		...bss_macaddr_args(phydev, config, idx),
+		// Another BSS in this set may still hold the address.
+		exact: !!config.mbssid,
+		macaddr: addr,
+	});
+	if (ret.macaddr != addr && !ret.transport) {
+		hostapd.printf(`${bss.ifname} keeps the address ${addr}, which netifd does not give to it`);
+		return false;
+	}
+
+	hostapd.printf(`${bss.ifname} keeps the address ${addr} of its netdev, not ${bssid}`);
+	bss.bssid = addr;
+
+	// the other BSSIDs of an MBSSID set are made from the first one
+	for (let i = 1; config.mbssid && i < length(config.bss); i++) {
+		bssid = bss_macaddr_get(phydev, config, i);
+		if (!bssid)
+			return false;
+
+		config.bss[i].bssid = bssid;
+	}
+
+	return true;
+}
+
 function iface_supplicant_start(phydev)
 {
 	ubus.defer("wpa_supplicant", "phy_set_state", {
@@ -407,6 +453,13 @@ function __iface_pending_next(pending, state, ret, data)
 			});
 			if (err) {
 				hostapd.printf(`Failed to create ${bss.ifname} on phy ${phy}: ${err}`);
+				iface_supplicant_start(phydev);
+				return null;
+			}
+
+			if (!bss_macaddr_follow_wdev(phydev, config, 0)) {
+				wdev_remove(bss.ifname);
+				iface_macaddr_prune(phy, null);
 				iface_supplicant_start(phydev);
 				return null;
 			}
