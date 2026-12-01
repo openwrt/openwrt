@@ -771,7 +771,9 @@ sub gen_image_cyclonedxsbom() {
 	my @abipkgs = grep { defined $package{$_}->{abi_version} } keys %package;
 	foreach my $name (@abipkgs) {
 		my $pkg = $package{$name};
-		my $abipkg = $name . $pkg->{abi_version};
+		my $sep = ($name =~ /\d$/) ? "-" : "";
+		my $abipkg = $name . $sep . $pkg->{abi_version};
+
 		$abimap{$abipkg} = $name;
 	}
 
