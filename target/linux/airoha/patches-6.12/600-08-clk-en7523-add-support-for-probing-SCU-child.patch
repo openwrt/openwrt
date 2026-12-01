@@ -23,32 +23,29 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  #include <linux/mfd/syscon.h>
 +#include <linux/of_platform.h>
  #include <linux/platform_device.h>
- #include <linux/property.h>
- #include <linux/regmap.h>
-@@ -83,6 +84,7 @@ struct en_rst_data {
+ #include <linux/phy.h>
+ #include <linux/phy/phy.h>
+@@ -151,6 +152,7 @@ struct en_clk_priv {
  };
  
  struct en_clk_soc_data {
 +	bool probe_child;
  	u32 num_clocks;
+ 	u32 num_base_clocks;
  	const struct en_clk_desc *base_clks;
- 	const struct clk_ops pcie_ops;
-@@ -900,8 +902,19 @@ static int en7523_clk_probe(struct platf
- 	if (err)
- 		return err;
+@@ -1817,7 +1819,17 @@ static int en7523_clk_probe(struct platf
+ 	if (r)
+ 		return r;
  
--	return of_clk_add_hw_provider(dev->of_node, of_clk_hw_onecell_get,
--				      clk_data);
-+	err = of_clk_add_hw_provider(dev->of_node, of_clk_hw_onecell_get,
-+				     clk_data);
-+	if (err)
-+		return err;
+-	return of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
++	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
++	if (r)
++		return r;
 +
 +	if (soc_data->probe_child) {
-+		err = of_platform_populate(dev->of_node, NULL, NULL,
-+					   dev);
-+		if (err)
-+			return err;
++		r = of_platform_populate(node, NULL, NULL, &pdev->dev);
++		if (r)
++			return r;
 +	}
 +
 +	return 0;

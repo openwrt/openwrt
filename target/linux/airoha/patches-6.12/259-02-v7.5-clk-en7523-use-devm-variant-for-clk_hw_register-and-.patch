@@ -1,0 +1,91 @@
+From be847df3ce3ef8f912a2f76649e25e27b8c8f325 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 30 Nov 2026 19:12:47 +0100
+Subject: [PATCH 2/8] clk: en7523: use devm variant for clk_hw_register and
+ fixed clock
+
+Use devm variant for clk_hw_register and clk_hw_register_fixed_rate
+to correctly unregister the clocks on probe fails.
+
+This should never happen under normal condition but it's better to
+handle these cleanup.
+
+While at it also switch to dev_err instead of pr_err for register clock
+functions.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261130181255.693022-3-ansuelsmth@gmail.com
+Signed-off-by: Brian Masney <masneyb@kernel.org>
+---
+ drivers/clk/clk-en7523.c | 26 +++++++++++++-------------
+ 1 file changed, 13 insertions(+), 13 deletions(-)
+
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -651,7 +651,7 @@ static struct clk_hw *en7523_register_pc
+ 	if (init.ops->unprepare)
+ 		init.ops->unprepare(&cg->hw);
+ 
+-	if (clk_hw_register(dev, &cg->hw))
++	if (devm_clk_hw_register(dev, &cg->hw))
+ 		return NULL;
+ 
+ 	return &cg->hw;
+@@ -707,10 +707,10 @@ static void en7523_register_clocks(struc
+ 		val = readl(base + reg);
+ 		rate /= en7523_get_div(desc, val);
+ 
+-		hw = clk_hw_register_fixed_rate(dev, desc->name, NULL, 0, rate);
++		hw = devm_clk_hw_register_fixed_rate(dev, desc->name, NULL, 0, rate);
+ 		if (IS_ERR(hw)) {
+-			pr_err("Failed to register clk %s: %ld\n",
+-			       desc->name, PTR_ERR(hw));
++			dev_err(dev, "Failed to register clk %s: %ld\n",
++				desc->name, PTR_ERR(hw));
+ 			continue;
+ 		}
+ 
+@@ -755,24 +755,24 @@ static void en7581_register_clocks(struc
+ 
+ 		err = regmap_read(map, desc->base_reg, &val);
+ 		if (err) {
+-			pr_err("Failed reading fixed clk rate %s: %d\n",
+-			       desc->name, err);
++			dev_err(dev, "Failed reading fixed clk rate %s: %d\n",
++				desc->name, err);
+ 			continue;
+ 		}
+ 		rate = en7523_get_base_rate(desc, val);
+ 
+ 		err = regmap_read(map, reg, &val);
+ 		if (err) {
+-			pr_err("Failed reading fixed clk div %s: %d\n",
+-			       desc->name, err);
++			dev_err(dev, "Failed reading fixed clk div %s: %d\n",
++				desc->name, err);
+ 			continue;
+ 		}
+ 		rate /= en7523_get_div(desc, val);
+ 
+-		hw = clk_hw_register_fixed_rate(dev, desc->name, NULL, 0, rate);
++		hw = devm_clk_hw_register_fixed_rate(dev, desc->name, NULL, 0, rate);
+ 		if (IS_ERR(hw)) {
+-			pr_err("Failed to register clk %s: %ld\n",
+-			       desc->name, PTR_ERR(hw));
++			dev_err(dev, "Failed to register clk %s: %ld\n",
++				desc->name, PTR_ERR(hw));
+ 			continue;
+ 		}
+ 
+@@ -1104,9 +1104,9 @@ static void en751221_try_register_clk(st
+ 	if (WARN_ON_ONCE(key >= EN751221_MAX_CLKS))
+ 		return;
+ 
+-	hw = clk_hw_register_fixed_rate(dev, name, NULL, 0, rate);
++	hw = devm_clk_hw_register_fixed_rate(dev, name, NULL, 0, rate);
+ 	if (IS_ERR(hw))
+-		pr_err("Failed to register clk %s: %pe\n", name, hw);
++		dev_err(dev, "Failed to register clk %s: %pe\n", name, hw);
+ 	else
+ 		clk_data->hws[key] = hw;
+ }
