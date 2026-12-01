@@ -1285,6 +1285,7 @@ static void otto_tc_ets_clear_bands(struct rtldsa_port *pp)
 	pp->ets_children = 0;
 	for (int queue = 0; queue < MAX_PRIOS; queue++) {
 		pp->queue_tbf[queue].handle = 0;
+		pp->queue_tbf_prev[queue].handle = 0;
 		pp->queue_red[queue].handle = 0;
 		pp->queue_red_prev[queue].handle = 0;
 	}
@@ -1482,8 +1483,9 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 	const struct psched_ratecfg *rate = &qopt->replace_params.rate;
 	unsigned int band = TC_H_MIN(qopt->parent);
 	struct rtldsa_port *pp = &priv->ports[port];
-	struct rtldsa_tbf *tbf;
+	struct rtldsa_tbf *tbf, *prev;
 	bool replaced = false;
+	bool offloaded;
 	u32 max_size = 0;
 	int queue = -1;
 
@@ -1492,10 +1494,12 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 
 	if (qopt->parent == TC_H_ROOT) {
 		tbf = &pp->tbf;
+		prev = &pp->tbf_prev;
 	} else if (pp->ets_handle && TC_H_MAJ(qopt->parent) == pp->ets_handle &&
 		   band && band <= MAX_PRIOS) {
 		queue = MAX_PRIOS - band;
 		tbf = &pp->queue_tbf[queue];
+		prev = &pp->queue_tbf_prev[queue];
 	} else {
 		return -EOPNOTSUPP;
 	}
@@ -1503,8 +1507,10 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 	switch (qopt->command) {
 	case TC_TBF_REPLACE:
 		replaced = tbf->handle != qopt->handle;
-		if (replaced)
+		if (replaced) {
+			*prev = *tbf;
 			tbf->child = false;
+		}
 		tbf->handle = qopt->handle;
 		/* the limiters know no overhead, minimum size or ATM cells, so a TBF that
 		 * uses them gets no rate and stays in software
@@ -1517,9 +1523,17 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 		tbf->burst = min(max_size, priv->r->tc_max_burst);
 		break;
 	case TC_TBF_DESTROY:
+		if (prev->handle == qopt->handle) {
+			prev->handle = 0;
+			return 0;
+		}
 		if (tbf->handle != qopt->handle)
 			return 0;
-		tbf->handle = 0;
+		/* offloaded tells the apply below what the hardware holds now */
+		offloaded = tbf->offloaded;
+		*tbf = *prev;
+		tbf->offloaded = offloaded;
+		prev->handle = 0;
 		break;
 	case TC_TBF_STATS:
 		scoped_guard(mutex, &priv->reg_mutex) {
@@ -1549,6 +1563,8 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 
 		if (replaced && was_offloaded && tbf->offloaded)
 			otto_tc_qdisc_stats(priv, port, queue, &tbf->stats, NULL, false);
+		else if (qopt->command == TC_TBF_DESTROY && prev->offloaded && tbf->offloaded)
+			tbf->stats = prev->stats;
 	}
 
 	if (tbf->offloaded && max_size > tbf->burst)
