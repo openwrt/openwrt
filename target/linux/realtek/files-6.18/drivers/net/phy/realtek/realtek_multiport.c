@@ -39,6 +39,13 @@
 #define RTL821X_PAGE_PATCH		0x0b82
 #define RTL821X_MAC_SDS_PAGE(sds, page)	(0x404 + (sds) * 0x20 + (page))
 
+#define RTL_PHYSR			MII_RESV2
+#define RTL_PHYSR_DUPLEX		BIT(3)
+#define RTL_PHYSR_SPEEDL		GENMASK(5, 4)
+#define RTL_PHYSR_SPEEDH		GENMASK(10, 9)
+#define RTL_PHYSR_MASTER		BIT(11)
+#define RTL_PHYSR_SPEED_MASK		(RTL_PHYSR_SPEEDL | RTL_PHYSR_SPEEDH)
+
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
 
@@ -1110,6 +1117,75 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 	return phy_sfp_probe(phydev, &rtl8214fc_sfp_ops);
 }
 
+/* rtlgen_decode_physr() and rtlgen_read_status() are copies from realtek_main.c */
+static void rtlgen_decode_physr(struct phy_device *phydev, int val)
+{
+	/* bit 3
+	 * 0: Half Duplex
+	 * 1: Full Duplex
+	 */
+	if (val & RTL_PHYSR_DUPLEX)
+		phydev->duplex = DUPLEX_FULL;
+	else
+		phydev->duplex = DUPLEX_HALF;
+
+	switch (val & RTL_PHYSR_SPEED_MASK) {
+	case 0x0000:
+		phydev->speed = SPEED_10;
+		break;
+	case 0x0010:
+		phydev->speed = SPEED_100;
+		break;
+	case 0x0020:
+		phydev->speed = SPEED_1000;
+		break;
+	case 0x0200:
+		phydev->speed = SPEED_10000;
+		break;
+	case 0x0210:
+		phydev->speed = SPEED_2500;
+		break;
+	case 0x0220:
+		phydev->speed = SPEED_5000;
+		break;
+	default:
+		break;
+	}
+
+	/* bit 11
+	 * 0: Slave Mode
+	 * 1: Master Mode
+	 */
+	if (phydev->speed >= 1000) {
+		if (val & RTL_PHYSR_MASTER)
+			phydev->master_slave_state = MASTER_SLAVE_STATE_MASTER;
+		else
+			phydev->master_slave_state = MASTER_SLAVE_STATE_SLAVE;
+	} else {
+		phydev->master_slave_state = MASTER_SLAVE_STATE_UNSUPPORTED;
+	}
+}
+
+static int rtlgen_read_status(struct phy_device *phydev)
+{
+	int ret, val;
+
+	ret = genphy_read_status(phydev);
+	if (ret < 0)
+		return ret;
+
+	if (!phydev->link)
+		return 0;
+
+	val = phy_read(phydev, RTL_PHYSR);
+	if (val < 0)
+		return val;
+
+	rtlgen_decode_physr(phydev, val);
+
+	return 0;
+}
+
 static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_EXACT(PHY_ID_RTL8214C),
@@ -1171,6 +1247,7 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.probe		= rtl8218x_phy_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
+		.read_status	= rtlgen_read_status,
 		.resume		= genphy_resume,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
