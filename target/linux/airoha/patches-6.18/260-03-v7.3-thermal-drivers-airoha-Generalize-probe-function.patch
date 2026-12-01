@@ -1,16 +1,18 @@
-From 6c0f01b16687dc582f0470a5d5b20084fb3a290f Mon Sep 17 00:00:00 2001
+From 62f6a66189b161d475dbdb31055b3ce8963cc418 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Fri, 23 May 2025 19:48:32 +0200
-Subject: [PATCH 2/5] thermal/drivers: airoha: Generalize probe function
+Date: Thu, 2 Jul 2026 11:48:32 +0200
+Subject: [PATCH 3/6] thermal/drivers/airoha: Generalize probe function
 
 In preparation for support of Airoha AN7583, generalize the probe
-function to address for the 2 SoC differece.
+function to address for the 2 SoC difference.
 
 Implement a match_data struct where it's possible to define a more
 specific probe and post_probe function and specific thermal ops and
 pllrg protect value.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Signed-off-by: Daniel Lezcano <daniel.lezcano@kernel.org>
+Link: https://patch.msgid.link/20260702094846.17325-5-ansuelsmth@gmail.com
 ---
  drivers/thermal/airoha_thermal.c | 102 +++++++++++++++++++++++--------
  1 file changed, 75 insertions(+), 27 deletions(-)
@@ -94,8 +96,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +static void en7581_thermal_setup_adc_val(struct device *dev,
  					 struct airoha_thermal_priv *priv)
  {
- 	u32 efuse_calib_info, cpu_sensor;
-@@ -356,7 +368,7 @@ static void airoha_thermal_setup_adc_val
+ 	u32 efuse_calib_info = 0;
+@@ -357,7 +369,7 @@ static void airoha_thermal_setup_adc_val
  	}
  }
  
@@ -104,7 +106,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  {
  	/* Set measure mode */
  	regmap_write(priv->map, EN7581_TEMPMSRCTL0,
-@@ -411,30 +423,26 @@ static void airoha_thermal_setup_monitor
+@@ -412,30 +424,26 @@ static void airoha_thermal_setup_monitor
  		     FIELD_PREP(EN7581_ADC_POLL_INTVL, 146));
  }
  
@@ -139,7 +141,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	if (IS_ERR(priv->map))
  		return PTR_ERR(priv->map);
  
-@@ -454,18 +462,55 @@ static int airoha_thermal_probe(struct p
+@@ -455,18 +463,55 @@ static int airoha_thermal_probe(struct p
  		return irq;
  
  	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL,
@@ -199,7 +201,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	if (IS_ERR(priv->tz)) {
  		dev_err(dev, "register thermal zone sensor failed\n");
  		return PTR_ERR(priv->tz);
-@@ -473,15 +518,18 @@ static int airoha_thermal_probe(struct p
+@@ -474,15 +519,18 @@ static int airoha_thermal_probe(struct p
  
  	platform_set_drvdata(pdev, priv);
  

@@ -1,37 +1,32 @@
-From 0dd396285604645c1c70f3d1c15c693072534cfd Mon Sep 17 00:00:00 2001
+From 06a169d840a0d6ce03c230b115cef7d7cebcc2d4 Mon Sep 17 00:00:00 2001
 From: Vitaliy Sochnev <sochnev.v.74@gmail.com>
-Date: Sat, 12 Sep 2026 18:45:00 +0300
-Subject: [PATCH 2/2] thermal/drivers: airoha: read all three AN7583 sensors
+Date: Tue, 29 Sep 2026 19:52:09 +0300
+Subject: [PATCH 4/4] thermal/drivers/airoha: Register a thermal zone per
+ AN7583 sensor
 
-AN7583 has three temperature sensors and the driver carries the constants
-for all three, but registers one zone and reads only the bandgap one.
+AN7583 has three temperature sensors and the driver has constants for
+all of them, but it registers one zone and reads only the bandgap sensor.
 
-Measured through the ADC on a Nokia XG-040G-MF, idle then under load on
-both cores:
+Register a zone per sensor; the thermal sensor cell selects it. A device
+tree may describe fewer zones than sensors. EN7581 still registers one
+zone.
+
+Idle and with both cores loaded on a Nokia XG-040G-MF:
 
   bandgap  56.9 C -> 59.3 C
-  gbe      58.7 C -> 61.5 C
-  cpu      57.0 C -> 61.1 C
-
-The CPU sensor is a distinct device: its diode difference is 2066-2085
-where the other two give 1921-1941, and it responds to load about twice
-as hard.
-
-Register a zone per sensor and take the sensor from the zone. The
-bandgap sensor stays zone 0, so device trees with one zone keep reading
-it.
-
-Requires the preceding patch: three zones are three readers of the
-shared ADC.
+  GbE      58.7 C -> 61.5 C
+  CPU      57.0 C -> 61.1 C
 
 Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
+Signed-off-by: Daniel Lezcano <daniel.lezcano@kernel.org>
+Link: https://patch.msgid.link/20260929165209.69669-5-sochnev.v.74@gmail.com
 ---
- drivers/thermal/airoha_thermal.c | 62 ++++++++++++++++++++++++++------
- 1 file changed, 52 insertions(+), 10 deletions(-)
+ drivers/thermal/airoha_thermal.c | 64 +++++++++++++++++++++++++-------
+ 1 file changed, 51 insertions(+), 13 deletions(-)
 
 --- a/drivers/thermal/airoha_thermal.c
 +++ b/drivers/thermal/airoha_thermal.c
-@@ -246,6 +246,11 @@ enum airoha_thermal_chip_scu_field {
+@@ -245,6 +245,11 @@ enum airoha_thermal_chip_scu_field {
  	AIROHA_THERMAL_FIELD_MAX,
  };
  
@@ -43,18 +38,17 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  struct airoha_thermal_priv {
  	struct regmap *map;
  	struct regmap *chip_scu;
-@@ -266,6 +271,10 @@ struct airoha_thermal_priv {
+@@ -263,6 +268,9 @@ struct airoha_thermal_priv {
+ 
  struct airoha_thermal_soc_data {
  	u32 pllrg_protect;
- 
-+	/* Mux value per zone; NULL if the chip has no sensor mux */
++	/* Sensor mux value per zone, NULL without a sensor mux */
 +	const int *sensors;
 +	int num_sensors;
-+
+ 
  	const struct thermal_zone_device_ops *thdev_ops;
  	int (*probe)(struct platform_device *pdev,
- 		     struct airoha_thermal_priv *priv);
-@@ -362,7 +371,8 @@ static bool airoha_thermal_mux_holds(str
+@@ -348,7 +356,8 @@ static void airoha_set_thermal_mux(struc
  
  static int en7581_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
  {
@@ -64,7 +58,7 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  	int min_value, max_value, avg_value, value;
  	int i;
  
-@@ -388,7 +398,8 @@ static int en7581_thermal_get_temp(struc
+@@ -374,7 +383,8 @@ static int en7581_thermal_get_temp(struc
  static int en7581_thermal_set_trips(struct thermal_zone_device *tz, int low,
  				    int high)
  {
@@ -74,19 +68,29 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  	bool enable_monitor = false;
  
  	if (high != INT_MAX) {
-@@ -654,8 +665,9 @@ static int an7583_thermal_read_diodes(st
+@@ -642,8 +652,9 @@ static int an7583_thermal_read_diodes(st
  
  static int an7583_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
  {
 -	struct airoha_thermal_priv *priv = thermal_zone_device_priv(tz);
--	int sensor_idx = AN7583_BGP_TEMP_SENSOR;
+-	int sensor_idx;
 +	struct airoha_thermal_zone *zone = thermal_zone_device_priv(tz);
 +	struct airoha_thermal_priv *priv = zone->priv;
 +	int sensor_idx = zone->sensor;
  	int delta_diode, delta_gain;
  	int coeff, slope, offset;
+ 	int tries = AIROHA_THERMAL_MUX_TRIES;
+@@ -651,9 +662,6 @@ static int an7583_thermal_get_temp(struc
+ 
  	int diode_zero, diode_d0, diode_d1;
-@@ -728,7 +740,7 @@ static int airoha_thermal_probe(struct p
+ 
+-	/* Always read sensor AN7583_BGP_TEMP_SENSOR */
+-	sensor_idx = AN7583_BGP_TEMP_SENSOR;
+-
+ 	coeff = an7583_thermal_coeff[sensor_idx];
+ 	slope = an7583_thermal_slope[sensor_idx];
+ 	offset = an7583_thermal_offset[sensor_idx];
+@@ -717,7 +725,7 @@ static int airoha_thermal_probe(struct p
  	const struct airoha_thermal_soc_data *soc_data;
  	struct airoha_thermal_priv *priv;
  	struct device *dev = &pdev->dev;
@@ -95,7 +99,7 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  
  	soc_data = device_get_match_data(dev);
  
-@@ -747,11 +759,31 @@ static int airoha_thermal_probe(struct p
+@@ -739,11 +747,31 @@ static int airoha_thermal_probe(struct p
  		return ret;
  
  	/* register of thermal sensor and get info from DT */
@@ -113,8 +117,8 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
 +			return -ENOMEM;
 +
 +		zone->priv = priv;
-+		zone->sensor = soc_data->sensors ? soc_data->sensors[i]
-+						 : AIROHA_THERMAL_NO_MUX_SENSOR;
++		zone->sensor = soc_data->sensors ? soc_data->sensors[i] :
++						   AIROHA_THERMAL_NO_MUX_SENSOR;
 +
 +		tz = devm_thermal_of_zone_register(dev, i, zone,
 +						   soc_data->thdev_ops);
@@ -132,11 +136,11 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  	}
  
  	platform_set_drvdata(pdev, priv);
-@@ -759,7 +791,15 @@ static int airoha_thermal_probe(struct p
+@@ -751,7 +779,15 @@ static int airoha_thermal_probe(struct p
  	return soc_data->post_probe ? soc_data->post_probe(pdev) : 0;
  }
  
-+/* Zone order; the bandgap sensor stays zone 0 */
++/* The bandgap sensor stays zone 0 */
 +static const int an7583_zone_sensors[AN7583_NUM_SENSOR] = {
 +	AN7583_BGP_TEMP_SENSOR,
 +	AN7583_GBE_TEMP_SENSOR,
@@ -148,7 +152,7 @@ Signed-off-by: Vitaliy Sochnev <sochnev.v.74@gmail.com>
  	.pllrg_protect = EN7581_SCU_THERMAL_PROTECT_KEY,
  	.thdev_ops = &en7581_thdev_ops,
  	.probe = &en7581_thermal_probe,
-@@ -767,6 +807,8 @@ static const struct airoha_thermal_soc_d
+@@ -759,6 +795,8 @@ static const struct airoha_thermal_soc_d
  };
  
  static const struct airoha_thermal_soc_data an7583_data = {

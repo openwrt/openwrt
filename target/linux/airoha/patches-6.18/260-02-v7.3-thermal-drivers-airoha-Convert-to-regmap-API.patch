@@ -1,16 +1,18 @@
-From 7d55e75edc87022a4c1820588f70a80cebb13c5f Mon Sep 17 00:00:00 2001
+From a3137f1aa44cd431e495afb6a97ccc498b9ebe75 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Fri, 23 May 2025 19:34:54 +0200
-Subject: [PATCH 1/5] thermal: airoha: convert to regmap API
+Date: Thu, 2 Jul 2026 11:48:31 +0200
+Subject: [PATCH 2/6] thermal/drivers/airoha: Convert to regmap API
 
 In preparation for support of Airoha AN7583, convert the driver to
 regmap API. This is needed as Airoha AN7583 will be based on syscon
 regmap.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Signed-off-by: Daniel Lezcano <daniel.lezcano@kernel.org>
+Link: https://patch.msgid.link/20260702094846.17325-4-ansuelsmth@gmail.com
 ---
- drivers/thermal/airoha_thermal.c | 72 +++++++++++++++++++-------------
- 1 file changed, 42 insertions(+), 30 deletions(-)
+ drivers/thermal/airoha_thermal.c | 77 +++++++++++++++++++-------------
+ 1 file changed, 45 insertions(+), 32 deletions(-)
 
 --- a/drivers/thermal/airoha_thermal.c
 +++ b/drivers/thermal/airoha_thermal.c
@@ -53,9 +55,12 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	return 0;
  }
-@@ -302,7 +302,7 @@ static irqreturn_t airoha_thermal_irq(in
+@@ -300,9 +300,9 @@ static irqreturn_t airoha_thermal_irq(in
+ 	struct airoha_thermal_priv *priv = data;
+ 	enum thermal_notify_event event;
  	bool update = false;
- 	u32 status;
+-	u32 status;
++	u32 status = 0;
  
 -	status = readl(priv->base + EN7581_TEMPMONINTSTS);
 +	regmap_read(priv->map, EN7581_TEMPMONINTSTS, &status);
@@ -71,7 +76,16 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	if (update)
  		thermal_zone_device_update(priv->tz, event);
-@@ -336,11 +336,11 @@ static void airoha_thermal_setup_adc_val
+@@ -329,18 +329,19 @@ static irqreturn_t airoha_thermal_irq(in
+ static void airoha_thermal_setup_adc_val(struct device *dev,
+ 					 struct airoha_thermal_priv *priv)
+ {
+-	u32 efuse_calib_info, cpu_sensor;
++	u32 efuse_calib_info = 0;
++	u32 cpu_sensor = 0;
+ 
+ 	/* Setup thermal sensor to ADC mode and setup the mux to DIODE1 */
+ 	airoha_init_thermal_ADC_mode(priv);
  	/* sleep 10 ms for ADC to enable */
  	usleep_range(10 * USEC_PER_MSEC, 11 * USEC_PER_MSEC);
  
@@ -85,7 +99,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  		if (cpu_sensor) {
  			priv->default_slope = EN7581_SLOPE_X100_DIO_DEFAULT;
  			priv->init_temp = EN7581_INIT_TEMP_FTK_X10;
-@@ -359,8 +359,8 @@ static void airoha_thermal_setup_adc_val
+@@ -359,8 +360,8 @@ static void airoha_thermal_setup_adc_val
  static void airoha_thermal_setup_monitor(struct airoha_thermal_priv *priv)
  {
  	/* Set measure mode */
@@ -96,7 +110,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/*
  	 * Configure ADC valid reading addr
-@@ -375,15 +375,15 @@ static void airoha_thermal_setup_monitor
+@@ -375,15 +376,15 @@ static void airoha_thermal_setup_monitor
  	 * We set valid instead of volt as we don't enable valid/volt
  	 * split reading and AHB read valid addr in such case.
  	 */
@@ -116,7 +130,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/*
  	 * AHB supports max 12 bytes for ADC voltage. Shift the read
-@@ -391,40 +391,52 @@ static void airoha_thermal_setup_monitor
+@@ -391,40 +392,52 @@ static void airoha_thermal_setup_monitor
  	 * in the order of half a °C and is acceptable in the context
  	 * of triggering interrupt in critical condition.
  	 */
@@ -181,7 +195,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	chip_scu_np = of_parse_phandle(dev->of_node, "airoha,chip-scu", 0);
  	if (!chip_scu_np)
-@@ -462,8 +474,8 @@ static int airoha_thermal_probe(struct p
+@@ -462,8 +475,8 @@ static int airoha_thermal_probe(struct p
  	platform_set_drvdata(pdev, priv);
  
  	/* Enable LOW and HIGH interrupt */
