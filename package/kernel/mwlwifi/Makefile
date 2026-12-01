@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mwlwifi
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 PKG_LICENSE:=ISC
 PKG_LICENSE_FILES:=
@@ -22,6 +22,7 @@ PKG_MIRROR_HASH:=b5464cf6d57d87f6ce5f13bd2320c7e7e671a3152a74f4ef004382f898b89ec
 PKG_MAINTAINER:=Imre Kaloz <kaloz@openwrt.org>
 PKG_BUILD_PARALLEL:=1
 PKG_FLAGS:=nonshared
+PKG_CONFIG_DEPENDS += CONFIG_MWLWIFI_8864_CSA_FIX
 
 include $(INCLUDE_DIR)/kernel.mk
 include $(INCLUDE_DIR)/package.mk
@@ -33,6 +34,28 @@ define KernelPackage/mwlwifi
   FILES:=$(PKG_BUILD_DIR)/mwlwifi.ko
   AUTOLOAD:=$(call AutoLoad,50,mwlwifi)
 endef
+
+define KernelPackage/mwlwifi/config
+  config MWLWIFI_8864_CSA_FIX
+    bool "Experimental 88W8864 first-beacon VHT fix"
+    depends on PACKAGE_mwlwifi-firmware-88w8864
+    default n
+    help
+      Build a locally modified 7.2.9.27 RAM firmware image to update VHT
+      Operation before the first beacon after a firmware channel switch.
+      Unknown input firmware is rejected. This does not change radar
+      detection. See package/kernel/mwlwifi/firmware/README.md.
+endef
+
+ifeq ($(CONFIG_MWLWIFI_8864_CSA_FIX),y)
+define Build/FirmwareFixups
+	$(STAGING_DIR_HOST)/bin/python3 $(CURDIR)/firmware/build-fixups.py \
+		--cc "$(TARGET_CC)" --objcopy "$(TARGET_CROSS)objcopy" \
+		--nm "$(TARGET_CROSS)nm" \
+		$(PKG_BUILD_DIR)/bin/firmware/88W8864.bin \
+		$(PKG_BUILD_DIR)/bin/firmware/88W8864-fixed.bin
+endef
+endif
 
 NOSTDINC_FLAGS := \
 	$(KERNEL_NOSTDINC_FLAGS) \
@@ -49,6 +72,7 @@ define Build/Compile
 		M="$(PKG_BUILD_DIR)" \
 		NOSTDINC_FLAGS="$(NOSTDINC_FLAGS)" \
 		modules
+	$(call Build/FirmwareFixups)
 endef
 
 define Package/mwlwifi-firmware-default
@@ -71,6 +95,7 @@ endef
 
 define Package/mwlwifi-firmware-88w8864/install
 	$(call Package/mwlwifi-firmware/install,$(1),88W8864.bin)
+	$(if $(CONFIG_MWLWIFI_8864_CSA_FIX),$(INSTALL_DATA) $(PKG_BUILD_DIR)/bin/firmware/88W8864-fixed.bin $(1)/lib/firmware/mwlwifi/88W8864.bin)
 endef
 
 define Package/mwlwifi-firmware-88w8897
