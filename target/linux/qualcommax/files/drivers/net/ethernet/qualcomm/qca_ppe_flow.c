@@ -325,12 +325,16 @@ static int ppe_offload_show(struct seq_file *s, void *data)
 	guard(mutex)(&priv->vlan_lock);
 	for (i = 0; i < PPE_PPPOE_SESSIONS; i++) {
 		const struct ppe_uplink *up = &priv->uplink[i];
-		char name[24];
+		char name[36];
 
 		if (!up->ref)
 			continue;
-		snprintf(name, sizeof(name), "uplink_port%u_vid%u", up->port,
-			 up->vid);
+		if (up->svid)
+			snprintf(name, sizeof(name), "uplink_port%u_svid%u_vid%u",
+				 up->port, up->svid, up->vid);
+		else
+			snprintf(name, sizeof(name), "uplink_port%u_vid%u",
+				 up->port, up->vid);
 		seq_printf(s, "%-24s %u\n", name, up->ref);
 	}
 

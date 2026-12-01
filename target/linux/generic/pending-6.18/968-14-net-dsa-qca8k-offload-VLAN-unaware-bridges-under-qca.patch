@@ -1,0 +1,432 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 19:01:45 +0100
+Subject: [PATCH] net: dsa: qca8k: offload VLAN-unaware bridges under qca-8021q
+
+A port that joins a VLAN-unaware bridge takes the tag_8021q VLAN of the
+bridge as PVID, through dsa_tag_8021q_bridge_join(), next to the
+port-based VLAN membership the driver already sets. The switch then
+forwards between the ports of the bridge by itself, and the CPU sends
+the frames that the bridge forwards once, in the VLAN of the bridge,
+with TX forwarding offload. The standalone VLAN of the port stays
+installed, so the frames sent on the port itself still reach it alone.
+Bridge FDB and MDB entries for VID 0, the ones a VLAN-unaware bridge
+looks up, go into the VLAN of the bridge, the number of which the core
+now hands to the driver with FDB isolation; an entry in a VID of the
+bridge stays in that VID. Two bridges with the same address in the same
+VID then share one entry of the CPU port, which DSA keeps as two, so the
+driver counts the CPU port's entries and deletes one with the last of
+them.
+
+A TLS port puts every frame it receives in its tag_8021q VLAN, whatever
+VLAN tag the frame carries, so the switch cannot do the VLAN filtering
+of a VLAN-aware bridge. A port of a VLAN-aware bridge is left to the
+software bridge, as a standalone port of the switch, and a VLAN-unaware
+bridge with offloaded ports cannot turn VLAN filtering on, until the
+next patch gives such ports a mode of their own.
+
+A frame from a port of an offloaded bridge arrives in the VLAN of the
+bridge, which names the bridge and not the port, so the tagger hands it
+to the first forwarding port of the bridge (dsa_tag_8021q_find_user()).
+That holds for link-local frames as well: STP on such a bridge sees all
+BPDUs on one port. For the same reason a port with 802.1Q uppers is
+bridged in software, and an 802.1Q upper cannot be added to a port of an
+offloaded bridge: the upper of another bridge port would receive its
+frames.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/dsa/qca/qca8k-8xxx.c   |   7 +
+ drivers/net/dsa/qca/qca8k-common.c | 227 ++++++++++++++++++++++++++++-
+ drivers/net/dsa/qca/qca8k.h        |  14 ++
+ 3 files changed, 244 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/dsa/qca/qca8k-8xxx.c
++++ b/drivers/net/dsa/qca/qca8k-8xxx.c
+@@ -1984,6 +1984,8 @@ static int qca8k_tag_8021q_restore(struc
+ 		dsa_tag_8021q_unregister(ds);
+ 
+ 	ds->fdb_isolation = false;
++	qca8k_host_addrs_free(priv);
++	ds->max_num_bridges = 0;
+ 	priv->tag_8021q = false;
+ 
+ 	dsa_switch_for_each_port(dp, ds) {
+@@ -2099,7 +2101,9 @@ static int qca8k_tag_8021q_setup(struct
+ 	if (ret)
+ 		goto err;
+ 
++	/* A bridge is told apart by its number in the tag_8021q VLAN */
+ 	ds->fdb_isolation = true;
++	ds->max_num_bridges = DSA_TAG_8021Q_MAX_NUM_BRIDGES;
+ 
+ 	ret = dsa_tag_8021q_register(ds, htons(QCA_8021Q_TPID));
+ 	if (ret)
+@@ -2388,6 +2392,7 @@ static const struct dsa_switch_ops qca8k
+ 	.port_bridge_flags	= qca8k_port_bridge_flags,
+ 	.port_bridge_join	= qca8k_port_bridge_join,
+ 	.port_bridge_leave	= qca8k_port_bridge_leave,
++	.port_prechangeupper	= qca8k_port_prechangeupper,
+ 	.port_fast_age		= qca8k_port_fast_age,
+ 	.port_fdb_add		= qca8k_port_fdb_add,
+ 	.port_fdb_del		= qca8k_port_fdb_del,
+@@ -2474,6 +2479,8 @@ qca8k_sw_probe(struct mdio_device *mdiod
+ 	priv->ds->ops = &qca8k_switch_ops;
+ 	priv->ds->phylink_mac_ops = &qca8k_phylink_mac_ops;
+ 	mutex_init(&priv->reg_mutex);
++	INIT_LIST_HEAD(&priv->host_addrs);
++	mutex_init(&priv->host_addrs_lock);
+ 	dev_set_drvdata(&mdiodev->dev, priv);
+ 
+ 	return dsa_register_switch(priv->ds);
+--- a/drivers/net/dsa/qca/qca8k-common.c
++++ b/drivers/net/dsa/qca/qca8k-common.c
+@@ -10,6 +10,7 @@
+ #include <net/dsa.h>
+ #include <linux/if_bridge.h>
+ #include <linux/dsa/8021q.h>
++#include <linux/if_vlan.h>
+ 
+ #include "qca8k.h"
+ 
+@@ -725,18 +726,94 @@ int qca8k_port_bridge_flags(struct dsa_s
+ 	return 0;
+ }
+ 
++/* Under qca-8021q a user port is a TLS port: it puts every frame in its
++ * tag_8021q VLAN, whatever VLAN tag the frame carries, so the switch can
++ * forward for a VLAN-unaware bridge only. A port of a VLAN-aware bridge is
++ * bridged in software, as a standalone port of the switch.
++ *
++ * A frame from a port of an offloaded bridge reaches the CPU in the VLAN
++ * of the bridge, which names the bridge and not the port. The kernel would
++ * hand such a frame to the 802.1Q upper of whichever bridge port
++ * dsa_tag_8021q_find_user() picks, so a port with 802.1Q uppers is
++ * bridged in software too.
++ */
++static int qca8k_tag_8021q_can_bridge(struct dsa_switch *ds, int port,
++				      struct dsa_bridge bridge,
++				      struct netlink_ext_ack *extack)
++{
++	struct dsa_port *dp = dsa_to_port(ds, port);
++	struct net_device *brport_dev, *upper;
++	struct list_head *iter;
++	bool vlan_upper = false;
++
++	if (br_vlan_enabled(bridge.dev)) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "VLAN-aware bridging is not offloaded with the qca-8021q tagging protocol");
++		return -EOPNOTSUPP;
++	}
++
++	brport_dev = dsa_port_to_bridge_port(dp);
++
++	rcu_read_lock();
++	netdev_for_each_upper_dev_rcu(brport_dev, upper, iter) {
++		if (is_vlan_dev(upper)) {
++			vlan_upper = true;
++			break;
++		}
++	}
++	rcu_read_unlock();
++
++	if (vlan_upper) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "A port with 802.1Q uppers is not offloaded with the qca-8021q tagging protocol");
++		return -EOPNOTSUPP;
++	}
++
++	return 0;
++}
++
++int qca8k_port_prechangeupper(struct dsa_switch *ds, int port,
++			      struct netdev_notifier_changeupper_info *info)
++{
++	struct qca8k_priv *priv = ds->priv;
++	struct netlink_ext_ack *extack;
++
++	if (!priv->tag_8021q || !info->linking ||
++	    !is_vlan_dev(info->upper_dev) ||
++	    !dsa_port_bridge_dev_get(dsa_to_port(ds, port)))
++		return 0;
++
++	extack = netdev_notifier_info_to_extack(&info->info);
++	NL_SET_ERR_MSG_MOD(extack,
++			   "Cannot add an 802.1Q upper to a port of an offloaded bridge with the qca-8021q tagging protocol");
++	return -EBUSY;
++}
++
+ int qca8k_port_bridge_join(struct dsa_switch *ds, int port,
+ 			   struct dsa_bridge bridge,
+ 			   bool *tx_fwd_offload,
+ 			   struct netlink_ext_ack *extack)
+ {
+ 	struct qca8k_priv *priv = ds->priv;
++	int ret;
+ 
+-	/* Bridged in software for now */
+-	if (priv->tag_8021q)
+-		return -EOPNOTSUPP;
++	if (priv->tag_8021q) {
++		ret = qca8k_tag_8021q_can_bridge(ds, port, bridge, extack);
++		if (ret)
++			return ret;
++	}
++
++	ret = qca8k_update_port_member(priv, port, bridge.dev, true);
++	if (ret || !priv->tag_8021q)
++		return ret;
++
++	/* The port takes the tag_8021q VLAN of the bridge as PVID */
++	ret = dsa_tag_8021q_bridge_join(ds, port, bridge, tx_fwd_offload,
++					extack);
++	if (ret)
++		qca8k_update_port_member(priv, port, bridge.dev, false);
+ 
+-	return qca8k_update_port_member(priv, port, bridge.dev, true);
++	return ret;
+ }
+ 
+ void qca8k_port_bridge_leave(struct dsa_switch *ds, int port,
+@@ -745,6 +822,9 @@ void qca8k_port_bridge_leave(struct dsa_
+ 	struct qca8k_priv *priv = ds->priv;
+ 	int err;
+ 
++	if (priv->tag_8021q)
++		dsa_tag_8021q_bridge_leave(ds, port, bridge);
++
+ 	err = qca8k_update_port_member(priv, port, bridge.dev, false);
+ 	if (err)
+ 		dev_err(priv->dev,
+@@ -871,6 +951,15 @@ static int qca8k_db_vid(struct qca8k_pri
+ 	case DSA_DB_PORT:
+ 		*vid = dsa_tag_8021q_standalone_vid(db->dp);
+ 		return 0;
++	case DSA_DB_BRIDGE:
++		/* VID 0 is the bridge's tag_8021q VLAN, in which its ports
++		 * look addresses up while it is VLAN-unaware; a VID of the
++		 * bridge stays what it is. The mapping does not depend on
++		 * VLAN filtering, so an entry is deleted where it was added.
++		 */
++		if (!*vid)
++			*vid = dsa_tag_8021q_bridge_vid(db->bridge.num);
++		return 0;
+ 	default:
+ 		/* DSA_DB_CONDUIT is for a LAG of conduits, which qca8k
+ 		 * refuses under qca-8021q; nothing in DSA hands out
+@@ -880,6 +969,112 @@ static int qca8k_db_vid(struct qca8k_pri
+ 	}
+ }
+ 
++/* Under qca-8021q two entries that DSA keeps apart can be one entry of the
++ * switch: the same address of two bridges in one VID, both for the CPU
++ * port. They are counted, so that the switch keeps the entry until the
++ * last of them is deleted.
++ */
++static struct qca8k_host_addr *
++qca8k_host_addr_find(struct qca8k_priv *priv, int port, const u8 *addr,
++		     u16 vid)
++{
++	struct qca8k_host_addr *a;
++
++	list_for_each_entry(a, &priv->host_addrs, list)
++		if (a->port == port && a->vid == vid &&
++		    ether_addr_equal(a->addr, addr))
++			return a;
++
++	return NULL;
++}
++
++static int qca8k_host_addr_add(struct qca8k_priv *priv, int port,
++			       const u8 *addr, u16 vid, bool mc)
++{
++	struct qca8k_host_addr *a;
++	int ret = 0;
++
++	if (!vid)
++		vid = QCA8K_PORT_VID_DEF;
++
++	mutex_lock(&priv->host_addrs_lock);
++
++	a = qca8k_host_addr_find(priv, port, addr, vid);
++	if (a) {
++		a->refcount++;
++		goto out;
++	}
++
++	a = kzalloc_obj(*a);
++	if (!a) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	if (mc)
++		ret = qca8k_fdb_search_and_insert(priv, BIT(port), addr, vid,
++						  QCA8K_ATU_STATUS_STATIC);
++	else
++		ret = qca8k_fdb_add(priv, addr, BIT(port), vid,
++				    QCA8K_ATU_STATUS_STATIC);
++	if (ret) {
++		kfree(a);
++		goto out;
++	}
++
++	ether_addr_copy(a->addr, addr);
++	a->vid = vid;
++	a->port = port;
++	a->refcount = 1;
++	list_add(&a->list, &priv->host_addrs);
++
++out:
++	mutex_unlock(&priv->host_addrs_lock);
++	return ret;
++}
++
++static int qca8k_host_addr_del(struct qca8k_priv *priv, int port,
++			       const u8 *addr, u16 vid, bool mc)
++{
++	struct qca8k_host_addr *a;
++	int ret = 0;
++
++	if (!vid)
++		vid = QCA8K_PORT_VID_DEF;
++
++	mutex_lock(&priv->host_addrs_lock);
++
++	a = qca8k_host_addr_find(priv, port, addr, vid);
++	if (a && --a->refcount)
++		goto out;
++
++	if (a) {
++		list_del(&a->list);
++		kfree(a);
++	}
++
++	if (mc)
++		ret = qca8k_fdb_search_and_del(priv, BIT(port), addr, vid);
++	else
++		ret = qca8k_fdb_del(priv, addr, BIT(port), vid);
++
++out:
++	mutex_unlock(&priv->host_addrs_lock);
++	return ret;
++}
++
++void qca8k_host_addrs_free(struct qca8k_priv *priv)
++{
++	struct qca8k_host_addr *a, *tmp;
++
++	mutex_lock(&priv->host_addrs_lock);
++	list_for_each_entry_safe(a, tmp, &priv->host_addrs, list) {
++		list_del(&a->list);
++		kfree(a);
++	}
++	mutex_unlock(&priv->host_addrs_lock);
++}
++
+ int qca8k_port_fdb_add(struct dsa_switch *ds, int port,
+ 		       const unsigned char *addr, u16 vid,
+ 		       struct dsa_db db)
+@@ -920,6 +1115,9 @@ int qca8k_port_fdb_add(struct dsa_switch
+ 		return qca8k_fdb_purge_dynamic(priv, addr, vid);
+ 	}
+ 
++	if (priv->tag_8021q && dsa_is_cpu_port(ds, port))
++		return qca8k_host_addr_add(priv, port, addr, vid, false);
++
+ 	return qca8k_port_fdb_insert(priv, addr, port_mask, vid);
+ }
+ 
+@@ -939,6 +1137,9 @@ int qca8k_port_fdb_del(struct dsa_switch
+ 	    (dsa_is_cpu_port(ds, port) || dsa_is_dsa_port(ds, port)))
+ 		return 0;
+ 
++	if (priv->tag_8021q && dsa_is_cpu_port(ds, port))
++		return qca8k_host_addr_del(priv, port, addr, vid, false);
++
+ 	if (!vid)
+ 		vid = QCA8K_PORT_VID_DEF;
+ 
+@@ -984,6 +1185,9 @@ int qca8k_port_mdb_add(struct dsa_switch
+ 	if (ret)
+ 		return ret;
+ 
++	if (priv->tag_8021q && dsa_is_cpu_port(ds, port))
++		return qca8k_host_addr_add(priv, port, addr, vid, true);
++
+ 	if (!vid)
+ 		vid = QCA8K_PORT_VID_DEF;
+ 
+@@ -1004,6 +1208,9 @@ int qca8k_port_mdb_del(struct dsa_switch
+ 	if (ret)
+ 		return ret;
+ 
++	if (priv->tag_8021q && dsa_is_cpu_port(ds, port))
++		return qca8k_host_addr_del(priv, port, addr, vid, true);
++
+ 	if (!vid)
+ 		vid = QCA8K_PORT_VID_DEF;
+ 
+@@ -1108,6 +1315,18 @@ int qca8k_port_vlan_filtering(struct dsa
+ 	struct qca8k_priv *priv = ds->priv;
+ 	int ret;
+ 
++	/* The ports stay in secure lookup under qca-8021q, see
++	 * qca8k_tag_8021q_can_bridge() for why VLAN awareness is refused.
++	 */
++	if (priv->tag_8021q) {
++		if (!vlan_filtering)
++			return 0;
++
++		NL_SET_ERR_MSG_MOD(extack,
++				   "VLAN-aware bridging is not offloaded with the qca-8021q tagging protocol");
++		return -EOPNOTSUPP;
++	}
++
+ 	if (vlan_filtering) {
+ 		ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
+ 				QCA8K_PORT_LOOKUP_VLAN_MODE_MASK,
+--- a/drivers/net/dsa/qca/qca8k.h
++++ b/drivers/net/dsa/qca/qca8k.h
+@@ -452,6 +452,15 @@ struct qca8k_led {
+ 	struct led_classdev cdev;
+ };
+ 
++/* An address entry of the CPU port under qca-8021q, counted */
++struct qca8k_host_addr {
++	struct list_head list;
++	u8 addr[ETH_ALEN];
++	u16 vid;
++	int port;
++	unsigned int refcount;
++};
++
+ struct qca8k_priv {
+ 	u8 switch_id;
+ 	u8 switch_revision;
+@@ -479,6 +488,8 @@ struct qca8k_priv {
+ 	u32 service_tag;
+ 	u32 port_vlan_ctrl1[QCA8K_NUM_PORTS];
+ 	u32 port_lookup_vlan_mode[QCA8K_NUM_PORTS];
++	struct list_head host_addrs;
++	struct mutex host_addrs_lock; /* Protects host_addrs */
+ 	struct qca8k_mgmt_eth_data mgmt_eth_data;
+ 	struct qca8k_mib_eth_data mib_eth_data;
+ 	struct qca8k_mdio_cache mdio_cache;
+@@ -553,6 +564,8 @@ int qca8k_port_bridge_join(struct dsa_sw
+ 			   struct netlink_ext_ack *extack);
+ void qca8k_port_bridge_leave(struct dsa_switch *ds, int port,
+ 			     struct dsa_bridge bridge);
++int qca8k_port_prechangeupper(struct dsa_switch *ds, int port,
++			      struct netdev_notifier_changeupper_info *info);
+ 
+ /* Common port enable/disable function */
+ int qca8k_port_enable(struct dsa_switch *ds, int port,
+@@ -570,6 +583,7 @@ int qca8k_set_ageing_time(struct dsa_swi
+ /* Common FDB function */
+ int qca8k_port_fdb_insert(struct qca8k_priv *priv, const u8 *addr,
+ 			  u16 port_mask, u16 vid);
++void qca8k_host_addrs_free(struct qca8k_priv *priv);
+ int qca8k_port_fdb_add(struct dsa_switch *ds, int port,
+ 		       const unsigned char *addr, u16 vid,
+ 		       struct dsa_db db);

@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 18:58:33 +0100
+Subject: [PATCH] net: dsa: tag_8021q: keep the standalone VLAN of a bridged
+ port
+
+dsa_tag_8021q_bridge_join() removes the standalone tag_8021q VLAN from
+the user port and from the CPU port when the port joins a VLAN-unaware
+bridge. The taggers still use that VLAN for every frame that the bridge
+did not mark with offload_fwd_mark: a packet socket can send on the
+bridged port directly, the netfilter flowtable's FLOW_OFFLOAD_XMIT_DIRECT
+path hands its frames to the bridge port that the FDB names
+(nf_flow_queue_xmit()), and br_send_bpdu() sends STP BPDUs with
+dev_queue_xmit() on the port. Only br_forward.c marks frames for TX
+forwarding offload. A switch that admits a frame from the CPU port only
+in a VLAN the CPU port is a member of, such as the QCA8337 with secure
+VLAN lookup, drops all of these. On an ASUS RT-AX89X with the QCA8337
+behind a qca-8021q tagger, TCP flows from a bridged port stalled once the
+flowtable offloaded them, and worked with flow offloading off (Link).
+
+Leave the standalone VLAN installed while the port is bridged and only
+make the bridging VLAN the PVID. On leave, make the standalone VLAN the
+PVID again by telling the user port alone, which keeps the refcount of
+the CPU and DSA ports balanced, then delete the bridging VLAN as before.
+
+Frames received on the bridged port keep the bridging VLAN, because the
+PVID decides the classification of untagged traffic. A frame from the
+CPU in the standalone VLAN reaches the bridged port only, which is what
+precise TX asked for. It also does not bypass STP: the bridge sends
+nothing but BPDUs to a port that is not forwarding, and those it sends
+on the port itself already.
+
+For sja1105 and vsc73xx, the two other users of these helpers, a bridged
+port keeps one more entry in the VLAN table, and the leave re-adds a
+VLAN the port is already a member of, as PVID; both drivers' VLAN add
+paths take an existing member (vsc73xx_update_vlan_table() sets a bit in
+the port map).
+
+Link: https://github.com/openwrt/openwrt/pull/26141#issuecomment-6444417923
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/dsa/tag_8021q.c | 32 ++++++++++++++++----------------
+ 1 file changed, 16 insertions(+), 16 deletions(-)
+
+--- a/net/dsa/tag_8021q.c
++++ b/net/dsa/tag_8021q.c
+@@ -282,29 +282,26 @@ int dsa_switch_tag_8021q_vlan_del(struct
+  * have tag_8021q VLANs appended, just bridge VLANs.
+  *
+  * For tag_8021q implementations of the second type, this method is used to
+- * replace the standalone tag_8021q VLAN of a port with the tag_8021q VLAN to
+- * be used for VLAN-unaware bridging.
++ * make the tag_8021q VLAN of a VLAN-unaware bridge the PVID of a port. The
++ * standalone VLAN of the port stays installed: frames that the bridge does not
++ * mark with offload_fwd_mark (link-local frames, frames sent on the port's own
++ * net device, or by the netfilter flowtable's direct xmit) leave the tagger in
++ * it, and the switch delivers them only while the port and the CPU port are
++ * its members.
+  */
+ int dsa_tag_8021q_bridge_join(struct dsa_switch *ds, int port,
+ 			      struct dsa_bridge bridge, bool *tx_fwd_offload,
+ 			      struct netlink_ext_ack *extack)
+ {
+ 	struct dsa_port *dp = dsa_to_port(ds, port);
+-	u16 standalone_vid, bridge_vid;
++	u16 bridge_vid = dsa_tag_8021q_bridge_vid(bridge.num);
+ 	int err;
+ 
+-	/* Delete the standalone VLAN of the port and replace it with a
+-	 * bridging VLAN
+-	 */
+-	standalone_vid = dsa_tag_8021q_standalone_vid(dp);
+-	bridge_vid = dsa_tag_8021q_bridge_vid(bridge.num);
+-
++	/* The bridging VLAN becomes the PVID of the port */
+ 	err = dsa_port_tag_8021q_vlan_add(dp, bridge_vid, true);
+ 	if (err)
+ 		return err;
+ 
+-	dsa_port_tag_8021q_vlan_del(dp, standalone_vid, false);
+-
+ 	*tx_fwd_offload = true;
+ 
+ 	return 0;
+@@ -318,16 +315,19 @@ void dsa_tag_8021q_bridge_leave(struct d
+ 	u16 standalone_vid, bridge_vid;
+ 	int err;
+ 
+-	/* Delete the bridging VLAN of the port and replace it with a
+-	 * standalone VLAN
+-	 */
+ 	standalone_vid = dsa_tag_8021q_standalone_vid(dp);
+ 	bridge_vid = dsa_tag_8021q_bridge_vid(bridge.num);
+ 
+-	err = dsa_port_tag_8021q_vlan_add(dp, standalone_vid, false);
++	/* The standalone VLAN is still installed on the port, the CPU port
++	 * and the DSA ports (see dsa_tag_8021q_bridge_join()). Only make it
++	 * the PVID of the user port again, before the bridging VLAN goes.
++	 */
++	err = dsa_port_do_tag_8021q_vlan_add(dp, standalone_vid,
++					     BRIDGE_VLAN_INFO_UNTAGGED |
++					     BRIDGE_VLAN_INFO_PVID);
+ 	if (err) {
+ 		dev_err(ds->dev,
+-			"Failed to delete tag_8021q standalone VLAN %d from port %d: %pe\n",
++			"Failed to restore tag_8021q standalone VLAN %d as PVID of port %d: %pe\n",
+ 			standalone_vid, port, ERR_PTR(err));
+ 	}
+ 

@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 19:02:28 +0100
+Subject: [PATCH] net: dsa: qca8k: allow 802.1Q uppers on ports of a VLAN-aware
+ bridge
+
+Under qca-8021q a port of an offloaded bridge could not get an 802.1Q
+upper, and a port that had one was bridged in software. A port of a
+VLAN-aware bridge is no TLS port, so the switch looks a frame tagged with
+the upper's VID up in that VID, and the CPU port gets it with that VID
+as its tag: DSA puts the VID into the VLAN table for the port and the CPU
+port, as for every upper of a VLAN-aware port. The VID names the port as
+long as no other port of the switch has it, as a VLAN of the bridge or
+of an upper, since the VLAN table is one for all ports.
+
+Allow the upper then, at join and when it is added, and refuse the
+collision with an extack message naming the other port, both ways: an
+upper whose VID another port has, and a bridge VLAN that is another
+port's upper. The tagger hands a frame whose VID no bridge port has to
+the port with an upper of that VID.
+
+A port of a VLAN-unaware bridge stays without uppers: it is a TLS port,
+whose frames reach the CPU in the bridge's tag_8021q VLAN, which names
+the bridge and not the port, and the switch forwards a frame tagged with
+the upper's VID to the other ports of the bridge like any other.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/dsa/qca/qca8k-common.c | 121 +++++++++++++++++++++++++----
+ net/dsa/tag_qca_8021q.c            |  23 ++++++
+ 2 files changed, 128 insertions(+), 16 deletions(-)
+
+--- a/drivers/net/dsa/qca/qca8k-common.c
++++ b/drivers/net/dsa/qca/qca8k-common.c
+@@ -782,33 +782,93 @@ int qca8k_port_bridge_flags(struct dsa_s
+  * dsa_tag_8021q_find_user() picks, so a port with 802.1Q uppers is
+  * bridged in software too.
+  */
+-static int qca8k_tag_8021q_can_bridge(struct dsa_switch *ds, int port,
+-				      struct dsa_bridge bridge,
+-				      struct netlink_ext_ack *extack)
++/* An 802.1Q upper with this VID, or any for VLAN_N_VID, on the device
++ * that is the port's bridge port
++ */
++static bool qca8k_port_has_vlan_upper(struct dsa_port *dp, u16 vid)
+ {
+-	struct dsa_port *dp = dsa_to_port(ds, port);
+-	struct net_device *brport_dev, *upper;
++	struct net_device *upper, *dev;
+ 	struct list_head *iter;
+-	bool vlan_upper = false;
++	bool found = false;
+ 
+-	brport_dev = dsa_port_to_bridge_port(dp);
++	dev = dsa_port_to_bridge_port(dp) ?: dp->user;
+ 
+ 	rcu_read_lock();
+-	netdev_for_each_upper_dev_rcu(brport_dev, upper, iter) {
+-		if (is_vlan_dev(upper)) {
+-			vlan_upper = true;
++	netdev_for_each_upper_dev_rcu(dev, upper, iter) {
++		if (is_vlan_dev(upper) &&
++		    (vid == VLAN_N_VID || vlan_dev_vlan_id(upper) == vid)) {
++			found = true;
+ 			break;
+ 		}
+ 	}
+ 	rcu_read_unlock();
+ 
+-	if (vlan_upper) {
++	return found;
++}
++
++/* A port of a VLAN-aware bridge is no TLS port: the switch looks a frame
++ * tagged with an 802.1Q upper's VID up in that VID, and the CPU port gets
++ * it with that VID as its tag. The VID names the port only if no other
++ * port of the switch has it in the VLAN table, as a VLAN of the bridge or
++ * of an upper; the switch would forward between them otherwise.
++ */
++static int qca8k_tag_8021q_upper_vid_check(struct dsa_switch *ds, int port,
++					   u16 vid,
++					   struct netlink_ext_ack *extack)
++{
++	struct qca8k_priv *priv = ds->priv;
++	struct dsa_port *other;
++
++	dsa_switch_for_each_user_port(other, ds) {
++		if (other->index == port ||
++		    !(priv->vlan_aware_map & BIT(other->index)))
++			continue;
++
++		if (test_bit(vid, priv->br_vlans[other->index]) ||
++		    qca8k_port_has_vlan_upper(other, vid)) {
++			NL_SET_ERR_MSG_FMT_MOD(extack,
++					       "VID %u is in use on port %d, which shares the VLAN table",
++					       vid, other->index);
++			return -EBUSY;
++		}
++	}
++
++	return 0;
++}
++
++static int qca8k_tag_8021q_can_bridge(struct dsa_switch *ds, int port,
++				      struct dsa_bridge bridge,
++				      struct netlink_ext_ack *extack)
++{
++	struct dsa_port *dp = dsa_to_port(ds, port);
++	struct net_device *upper;
++	struct list_head *iter;
++	int ret = 0;
++
++	if (!qca8k_port_has_vlan_upper(dp, VLAN_N_VID))
++		return 0;
++
++	if (!br_vlan_enabled(bridge.dev)) {
+ 		NL_SET_ERR_MSG_MOD(extack,
+-				   "A port with 802.1Q uppers is not offloaded with the qca-8021q tagging protocol");
++				   "A port with 802.1Q uppers is not offloaded in a VLAN-unaware bridge with the qca-8021q tagging protocol");
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	return 0;
++	rcu_read_lock();
++	netdev_for_each_upper_dev_rcu(dsa_port_to_bridge_port(dp), upper,
++				      iter) {
++		if (!is_vlan_dev(upper))
++			continue;
++
++		ret = qca8k_tag_8021q_upper_vid_check(ds, port,
++						      vlan_dev_vlan_id(upper),
++						      extack);
++		if (ret)
++			break;
++	}
++	rcu_read_unlock();
++
++	return ret;
+ }
+ 
+ static int qca8k_tag_8021q_vlan_filtering(struct dsa_switch *ds, int port,
+@@ -821,14 +881,24 @@ int qca8k_port_prechangeupper(struct dsa
+ 	struct qca8k_priv *priv = ds->priv;
+ 	struct netlink_ext_ack *extack;
+ 
++	struct net_device *br;
++	u16 vid;
++
+ 	if (!priv->tag_8021q || !info->linking ||
+-	    !is_vlan_dev(info->upper_dev) ||
+-	    !dsa_port_bridge_dev_get(dsa_to_port(ds, port)))
++	    !is_vlan_dev(info->upper_dev))
++		return 0;
++
++	br = dsa_port_bridge_dev_get(dsa_to_port(ds, port));
++	if (!br)
+ 		return 0;
+ 
+ 	extack = netdev_notifier_info_to_extack(&info->info);
++	vid = vlan_dev_vlan_id(info->upper_dev);
++	if (br_vlan_enabled(br))
++		return qca8k_tag_8021q_upper_vid_check(ds, port, vid, extack);
++
+ 	NL_SET_ERR_MSG_MOD(extack,
+-			   "Cannot add an 802.1Q upper to a port of an offloaded bridge with the qca-8021q tagging protocol");
++			   "Cannot add an 802.1Q upper to a port of an offloaded VLAN-unaware bridge with the qca-8021q tagging protocol");
+ 	return -EBUSY;
+ }
+ 
+@@ -1531,6 +1601,7 @@ qca8k_tag_8021q_port_vlan_add(struct dsa
+ 	bool untagged = vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED;
+ 	bool pvid = vlan->flags & BRIDGE_VLAN_INFO_PVID;
+ 	struct qca8k_priv *priv = ds->priv;
++	struct net_device *br;
+ 	bool aware;
+ 	int ret;
+ 
+@@ -1546,6 +1617,24 @@ qca8k_tag_8021q_port_vlan_add(struct dsa
+ 	if (!dsa_is_user_port(ds, port))
+ 		return qca8k_vlan_add(priv, port, vlan->vid, false);
+ 
++	/* Not the VID of another port's 802.1Q upper */
++	br = dsa_port_bridge_dev_get(dsa_to_port(ds, port));
++	if (br && br_vlan_enabled(br)) {
++		struct dsa_port *other;
++
++		dsa_switch_for_each_user_port(other, ds) {
++			if (other->index == port ||
++			    !(priv->vlan_aware_map & BIT(other->index)) ||
++			    !qca8k_port_has_vlan_upper(other, vlan->vid))
++				continue;
++
++			NL_SET_ERR_MSG_FMT_MOD(extack,
++					       "VID %u is an 802.1Q upper of port %d, which shares the VLAN table",
++					       vlan->vid, other->index);
++			return -EBUSY;
++		}
++	}
++
+ 	aware = priv->vlan_aware_map & BIT(port);
+ 	if (aware) {
+ 		ret = qca8k_vlan_add(priv, port, vlan->vid, untagged);
+--- a/net/dsa/tag_qca_8021q.c
++++ b/net/dsa/tag_qca_8021q.c
+@@ -58,6 +58,27 @@ static struct sk_buff *qca_8021q_xmit(st
+ 			      (pcp << VLAN_PRIO_SHIFT) | vid);
+ }
+ 
++/* A VID that no bridge port has is the VID of an 802.1Q upper of a port of
++ * the VLAN-aware bridge, which qca8k gives to that port alone
++ */
++static struct net_device *qca_8021q_find_upper_port(struct net_device *conduit,
++						    u16 vid)
++{
++	struct dsa_port *cpu_dp = conduit->dsa_ptr;
++	struct dsa_port *dp;
++
++	list_for_each_entry(dp, &cpu_dp->dst->ports, list) {
++		if (!dsa_port_is_user(dp) || dp->cpu_dp != cpu_dp ||
++		    !dsa_port_is_vlan_filtering(dp))
++			continue;
++
++		if (__vlan_find_dev_deep_rcu(dp->user, htons(ETH_P_8021Q), vid))
++			return dp->user;
++	}
++
++	return NULL;
++}
++
+ static struct sk_buff *qca_8021q_rcv(struct sk_buff *skb,
+ 				     struct net_device *netdev)
+ {
+@@ -88,6 +109,8 @@ static struct sk_buff *qca_8021q_rcv(str
+ 
+ 	skb->dev = dsa_tag_8021q_find_user(netdev, src_port, switch_id,
+ 					   vid, vbid);
++	if (!skb->dev && vid >= 0)
++		skb->dev = qca_8021q_find_upper_port(netdev, vid);
+ 	if (unlikely(!skb->dev))
+ 		goto drop;
+ 
