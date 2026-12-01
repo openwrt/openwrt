@@ -1,31 +1,42 @@
-From e0095e21dd9179250c304d6df2643e9a50d48edb Mon Sep 17 00:00:00 2001
+From b5e699a21adf36206a826089b8e8011c6051a716 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Fri, 7 Feb 2025 13:25:28 +0100
-Subject: [PATCH 05/10] dt-bindings: phy: Add documentation for Airoha AN7581
- USB PHY
+Date: Tue, 3 Nov 2026 20:44:06 +0100
+Subject: [PATCH 3/3] dt-bindings: phy: Add documentation for Airoha AN7581 USB
+ PHY
 
 Add documentation for Airoha AN7581 USB PHY that describe the USB PHY
 for the USB controller.
 
 Airoha AN7581 SoC support a maximum of 2 USB port. The USB 2.0 mode is
 always supported. The USB 3.0 mode is optional and depends on the Serdes
-mode currently configured on the system for the USB port.
+mode currently configured on the system for the relevant USB port.
 
-If the airoha,serdes-port property is not declared, it's assumed USB 3.0
-mode is not supported, as the Serdes mode can't be validated.
+To correctly calibrate, the USB 2.0 port require correct value in
+"airoha,usb2-monitor-clk-sel" property. Both the 2 USB 2.0 port permit
+selecting one of the 4 monitor clock for calibration (internal clock not
+exposed to the system) but each port have only one of the 4 actually
+connected in HW hence the correct value needs to be specified in DT
+based on board and the physical port. Normally it's monitor clock 1 for
+USB1 and monitor clock 2 for USB2.
 
+To correctly setup the Serdes mode attached to the USB 3.0 mode, a phys
+property is required with the phandle pointing to the correct Serdes port
+provided by the SCU node. Providing the phys property is optional if USB
+3.0 is not used.
+
+Reviewed-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261103194410.6632-2-ansuelsmth@gmail.com
+Signed-off-by: Vinod Koul <vkoul@kernel.org>
 ---
- .../bindings/phy/airoha,an7581-usb-phy.yaml   | 83 +++++++++++++++++++
- MAINTAINERS                                   |  7 ++
- .../dt-bindings/phy/airoha,an7581-usb-phy.h   | 11 +++
- 3 files changed, 101 insertions(+)
+ .../bindings/phy/airoha,an7581-usb-phy.yaml   | 61 +++++++++++++++++++
+ MAINTAINERS                                   |  6 ++
+ 2 files changed, 67 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/phy/airoha,an7581-usb-phy.yaml
- create mode 100644 include/dt-bindings/phy/airoha,an7581-usb-phy.h
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/phy/airoha,an7581-usb-phy.yaml
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,61 @@
 +# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 +%YAML 1.2
 +---
@@ -42,10 +53,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +  Airoha AN7581 SoC support a maximum of 2 USB port. The USB 2.0 mode is
 +  always supported. The USB 3.0 mode is optional and depends on the Serdes
-+  mode currently configured on the system for the USB port.
-+
-+  If the airoha,serdes-port property is not declared, it's assumed USB 3.0
-+  mode is not supported, as the Serdes mode can't be validated.
++  mode currently configured on the system for the relevant USB port.
 +
 +properties:
 +  compatible:
@@ -54,23 +62,19 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +  reg:
 +    maxItems: 1
 +
-+
 +  airoha,usb2-monitor-clk-sel:
 +    description: Describe what oscillator across the available 4
 +      should be selected for USB 2.0 Slew Rate calibration.
 +    $ref: /schemas/types.yaml#/definitions/uint32
 +    enum: [0, 1, 2, 3]
 +
-+  airoha,serdes-port:
-+    description: Describe what Serdes Port is attached to the USB 3.0 port.
-+    $ref: /schemas/types.yaml#/definitions/uint32
-+    enum: [0, 1, 2, 3]
-+
-+  airoha,scu:
-+    description: Phandle to the SCU node for USB 3.0 Serdes mode validation.
-+    $ref: /schemas/types.yaml#/definitions/phandle
++  phys:
++    items:
++      - description: phandle to Serdes PHY. Optional if USB 3.0 is not used.
 +
 +  '#phy-cells':
++    description: The cell contains the mode, PHY_TYPE_USB2 or PHY_TYPE_USB3,
++      as defined in dt-bindings/phy/phy.h.
 +    const: 1
 +
 +required:
@@ -79,39 +83,24 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +  - airoha,usb2-monitor-clk-sel
 +  - '#phy-cells'
 +
-+dependentRequired:
-+  airoha,serdes-port: [ 'airoha,scu' ]
-+
 +additionalProperties: false
 +
 +examples:
 +  - |
-+    #include <dt-bindings/phy/airoha,an7581-usb-phy.h>
 +    #include <dt-bindings/soc/airoha,scu-ssr.h>
 +
 +    phy@1fac0000 {
 +        compatible = "airoha,an7581-usb-phy";
 +        reg = <0x1fac0000 0x10000>;
 +
-+        airoha,usb2-monitor-clk-sel = <AIROHA_USB2_MONCLK_SEL1>;
-+        airoha,scu = <&scu>;
-+        airoha,serdes-port = <AIROHA_SCU_SERDES_USB1>;
++        airoha,usb2-monitor-clk-sel = <1>;
++        phys = <&scu AIROHA_SCU_SERDES_USB1>;
 +
 +        #phy-cells = <1>;
 +    };
-+
-+    phy@1fae0000 {
-+        compatible = "airoha,an7581-usb-phy";
-+        reg = <0x1fae0000 0x10000>;
-+
-+        airoha,usb2-monitor-clk-sel = <AIROHA_USB2_MONCLK_SEL2>;
-+
-+        #phy-cells = <1>;
-+    };
-+
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -751,6 +751,13 @@ S:	Maintained
+@@ -751,6 +751,12 @@ S:	Maintained
  F:	Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
  F:	drivers/spi/spi-airoha-snfi.c
  
@@ -120,7 +109,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
 +S:	Maintained
 +F:	Documentation/devicetree/bindings/phy/airoha,an7581-usb-phy.yaml
-+F:	include/dt-bindings/phy/airoha,an7581-usb-phy.h
 +
  AIRSPY MEDIA DRIVER
  L:	linux-media@vger.kernel.org
