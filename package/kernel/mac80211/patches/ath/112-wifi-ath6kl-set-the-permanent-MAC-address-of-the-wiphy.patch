@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 30 Nov 2026 12:15:56 +0100
+Subject: [PATCH] wifi: ath6kl: set the permanent MAC address of the wiphy
+
+ath6kl never sets wiphy->perm_addr. /sys/class/ieee80211/phyN/macaddress
+then reads 00:00:00:00:00:00, while the netdev has the address the
+firmware reported. User space that takes interface addresses from the
+phy gets the zero address. OpenWrt does this for its access points,
+and ath6kl cannot change the address of its netdev afterwards.
+
+Copy the address from the ready event into wiphy->perm_addr before the
+wiphy is registered. ath6kl_init_hw_start() waits for that event, so
+the address is known by then.
+
+Fixes: bdcd81707973 ("Add ath6kl cleaned up driver")
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/20261130121620.27137-1-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -4060,6 +4060,8 @@ int ath6kl_cfg80211_init(struct ath6kl *
+ 		NL80211_PROBE_RESP_OFFLOAD_SUPPORT_WPS2 |
+ 		NL80211_PROBE_RESP_OFFLOAD_SUPPORT_P2P;
+ 
++	memcpy(wiphy->perm_addr, ar->mac_addr, ETH_ALEN);
++
+ 	ret = wiphy_register(wiphy);
+ 	if (ret < 0) {
+ 		ath6kl_err("couldn't register wiphy device\n");
