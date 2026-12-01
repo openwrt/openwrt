@@ -1,23 +1,15 @@
-From fadd22890b239e5a251dbe47367cfbeb1ea105f7 Mon Sep 17 00:00:00 2001
+From 7c6c29cea0ef6b810424381277bbdf1a98c31b8b Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
-Date: Fri, 7 Feb 2025 13:28:40 +0100
-Subject: [PATCH 07/10] phy: airoha: Add support for Airoha AN7581 USB PHY
+Date: Tue, 3 Nov 2026 20:44:08 +0100
+Subject: [PATCH 2/2] phy: airoha: Add support for Airoha AN7581 USB PHY
 
 Add support for Airoha AN7581 USB PHY driver. AN7581 supports up to 2
 USB port with USB 2.0 mode always supported and USB 3.0 mode available
 only if the Serdes port is correctly configured for USB 3.0.
 
-The second USB port on the SoC can be both used for USB 3.0 operation or
-PCIe. (toggled by the SCU SSR register and configured by the USB PHY
-driver)
-
 If the USB 3.0 mode is not configured, the modes needs to be also
 disabled in the xHCI node or the driver will report unsable clock and
 fail probe.
-
-Also USB 3.0 PHY instance are provided only if the airoha,serdes-port
-and airoha,scu property is defined in DT, if it's not then USB 3.0 PHY
-is assumed not supported.
 
 For USB 2.0 Slew Rate calibration, airoha,usb2-monitor-clk-sel is
 mandatory and is used to select the monitor clock for calibration.
@@ -25,38 +17,44 @@ mandatory and is used to select the monitor clock for calibration.
 Normally it's 1 for USB port 1 and 2 for USB port 2.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Reviewed-by: Manivannan Sadhasivam <manivannan.sadhasivam@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261103194410.6632-4-ansuelsmth@gmail.com
+Signed-off-by: Vinod Koul <vkoul@kernel.org>
 ---
  MAINTAINERS                         |   1 +
- drivers/phy/airoha/Kconfig          |  10 +
+ drivers/phy/airoha/Kconfig          |  11 +
  drivers/phy/airoha/Makefile         |   1 +
- drivers/phy/airoha/phy-airoha-usb.c | 597 ++++++++++++++++++++++++++++
- 4 files changed, 609 insertions(+)
- create mode 100644 drivers/phy/airoha/phy-airoha-usb.c
+ drivers/phy/airoha/phy-an7581-usb.c | 559 ++++++++++++++++++++++++++++
+ 4 files changed, 572 insertions(+)
+ create mode 100644 drivers/phy/airoha/phy-an7581-usb.c
 
---- a/MAINTAINERS
-+++ b/MAINTAINERS
-@@ -768,6 +768,7 @@ M:	Christian Marangi <ansuelsmth@gmail.c
- L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
- S:	Maintained
- F:	Documentation/devicetree/bindings/phy/airoha,an7581-usb-phy.yaml
-+F:	drivers/phy/airoha/phy-airoha-usb.c
- F:	include/dt-bindings/phy/airoha,an7581-usb-phy.h
+# diff --git a/MAINTAINERS b/MAINTAINERS
+# index 459bfd05807b..d188dd4407f8 100644
+# --- a/MAINTAINERS
+# +++ b/MAINTAINERS
+# @@ -810,6 +810,7 @@ M:	Christian Marangi <ansuelsmth@gmail.com>
+#  L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+#  S:	Maintained
+#  F:	Documentation/devicetree/bindings/phy/airoha,an7581-usb-phy.yaml
+# +F:	drivers/phy/airoha/phy-an7581-usb.c
  
- AIRSPY MEDIA DRIVER
+#  AIRSPY MEDIA DRIVER
+#  L:	linux-media@vger.kernel.org
 --- a/drivers/phy/airoha/Kconfig
 +++ b/drivers/phy/airoha/Kconfig
-@@ -11,3 +11,13 @@ config PHY_AIROHA_PCIE
- 	  Say Y here to add support for Airoha PCIe PHY driver.
+@@ -11,3 +11,14 @@ config PHY_AIROHA_AN7581_PCIE
+ 	  Say Y here to add support for Airoha AN7581 PCIe PHY driver.
  	  This driver create the basic PHY instance and provides initialize
  	  callback for PCIe GEN3 port.
 +
-+config PHY_AIROHA_USB
-+	tristate "Airoha USB PHY Driver"
++config PHY_AIROHA_AN7581_USB
++	tristate "Airoha AN7581 USB PHY Driver"
 +	depends on ARCH_AIROHA || COMPILE_TEST
 +	depends on OF
 +	select GENERIC_PHY
++	select REGMAP_MMIO
 +	help
-+	  Say 'Y' here to add support for Airoha USB PHY driver.
++	  Say 'Y' here to add support for Airoha AN7581 USB PHY driver.
 +	  This driver create the basic PHY instance and provides initialize
 +	  callback for USB port.
 --- a/drivers/phy/airoha/Makefile
@@ -64,11 +62,11 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 @@ -1,3 +1,4 @@
  # SPDX-License-Identifier: GPL-2.0
  
- obj-$(CONFIG_PHY_AIROHA_PCIE)		+= phy-airoha-pcie.o
-+obj-$(CONFIG_PHY_AIROHA_USB)		+= phy-airoha-usb.o
+ obj-$(CONFIG_PHY_AIROHA_AN7581_PCIE)	+= phy-an7581-pcie.o
++obj-$(CONFIG_PHY_AIROHA_AN7581_USB)	+= phy-an7581-usb.o
 --- /dev/null
-+++ b/drivers/phy/airoha/phy-airoha-usb.c
-@@ -0,0 +1,596 @@
++++ b/drivers/phy/airoha/phy-an7581-usb.c
+@@ -0,0 +1,559 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Author: Christian Marangi <ansuelsmth@gmail.com>
@@ -83,12 +81,6 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +#include <linux/phy/phy.h>
 +#include <linux/platform_device.h>
 +#include <linux/regmap.h>
-+
-+/* SCU */
-+#define AIROHA_SCU_SSTR				0x9c
-+#define   AIROHA_SCU_SSTR_USB_PCIE_SEL		BIT(3)
-+#define   AIROHA_SCU_SSTR_USB_PCIE_SEL_PCIE	FIELD_PREP_CONST(AIROHA_SCU_SSTR_USB_PCIE_SEL, 0x0)
-+#define   AIROHA_SCU_SSTR_USB_PCIE_SEL_USB	FIELD_PREP_CONST(AIROHA_SCU_SSTR_USB_PCIE_SEL, 0x1)
 +
 +/* U2PHY */
 +#define AIROHA_USB_PHY_FMCR0			0x100
@@ -195,32 +187,31 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +#define AIROHA_USB_PHY_FREQDET_SLEEP		1000 /* 1ms */
 +#define AIROHA_USB_PHY_FREQDET_TIMEOUT		(AIROHA_USB_PHY_FREQDET_SLEEP * 10)
 +
-+struct airoha_usb_phy_instance {
++struct an7581_usb_phy_instance {
 +	struct phy *phy;
 +	u32 type;
 +};
 +
-+enum airoha_usb_phy_instance_type {
++enum an7581_usb_phy_instance_type {
 +	AIROHA_PHY_USB2,
 +	AIROHA_PHY_USB3,
 +
 +	AIROHA_PHY_USB_MAX,
 +};
 +
-+struct airoha_usb_phy_priv {
++struct an7581_usb_phy_priv {
 +	struct device *dev;
 +	struct regmap *regmap;
-+	struct regmap *scu;
 +
 +	unsigned int monclk_sel;
-+	unsigned int serdes_port;
 +
-+	struct airoha_usb_phy_instance *phys[AIROHA_PHY_USB_MAX];
++	struct phy *serdes_phy;
++	struct an7581_usb_phy_instance *phys[AIROHA_PHY_USB_MAX];
 +};
 +
-+static void airoha_usb_phy_u2_slew_rate_calibration(struct airoha_usb_phy_priv *priv)
++static void an7581_usb_phy_u2_slew_rate_calibration(struct an7581_usb_phy_priv *priv)
 +{
-+	u32 fm_out;
++	u32 fm_out = 0;
 +	u32 srctrl;
 +
 +	/* Enable HS TX SR calibration */
@@ -285,7 +276,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +			   FIELD_PREP(AIROHA_USB_PHY_USB20_HSTX_SRCTRL, srctrl));
 +}
 +
-+static void airoha_usb_phy_u2_init(struct airoha_usb_phy_priv *priv)
++static void an7581_usb_phy_u2_init(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_update_bits(priv->regmap, AIROHA_USB_PHY_USBPHYACR4,
 +			   AIROHA_USB_PHY_USB20_FS_CR,
@@ -308,7 +299,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	regmap_clear_bits(priv->regmap, AIROHA_USB_PHY_USBPHYACR6,
 +			  AIROHA_USB_PHY_USB20_BC11_SW_EN);
 +
-+	airoha_usb_phy_u2_slew_rate_calibration(priv);
++	an7581_usb_phy_u2_slew_rate_calibration(priv);
 +
 +	regmap_set_bits(priv->regmap, AIROHA_USB_PHY_USBPHYACR6,
 +			AIROHA_USB_PHY_USB20_BC11_SW_EN);
@@ -320,7 +311,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 + * USB 3.0 mode can only work if USB serdes is correctly set.
 + * This is validated in xLate function.
 + */
-+static void airoha_usb_phy_u3_init(struct airoha_usb_phy_priv *priv)
++static void an7581_usb_phy_u3_init(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_update_bits(priv->regmap, AIROHA_USB_PHY_U3_PHYA_REG8,
 +			   AIROHA_USB_PHY_SSUSB_CDR_RST_DLY,
@@ -342,20 +333,22 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +			   FIELD_PREP(AIROHA_USB_PHY_SSUSB_PLL_SSC_DELTA1_U3, 0x43));
 +}
 +
-+static int airoha_usb_phy_init(struct phy *phy)
++static int an7581_usb_phy_init(struct phy *phy)
 +{
-+	struct airoha_usb_phy_instance *instance = phy_get_drvdata(phy);
-+	struct airoha_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	struct an7581_usb_phy_instance *instance = phy_get_drvdata(phy);
++	struct an7581_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	int ret;
 +
 +	switch (instance->type) {
 +	case PHY_TYPE_USB2:
-+		airoha_usb_phy_u2_init(priv);
++		an7581_usb_phy_u2_init(priv);
 +		break;
 +	case PHY_TYPE_USB3:
-+		if (phy_get_mode(phy) == PHY_MODE_PCIE)
-+			return 0;
++		ret = phy_set_mode(priv->serdes_phy, PHY_MODE_USB_DEVICE_SS);
++		if (ret)
++			return ret;
 +
-+		airoha_usb_phy_u3_init(priv);
++		an7581_usb_phy_u3_init(priv);
 +		break;
 +	default:
 +		return -EINVAL;
@@ -364,7 +357,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u2_power_on(struct airoha_usb_phy_priv *priv)
++static int an7581_usb_phy_u2_power_on(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_clear_bits(priv->regmap, AIROHA_USB_PHY_USBPHYACR6,
 +			  AIROHA_USB_PHY_USB20_BC11_SW_EN);
@@ -374,7 +367,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u3_power_on(struct airoha_usb_phy_priv *priv)
++static int an7581_usb_phy_u3_power_on(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_clear_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
 +			  AIROHA_USB_PHY_SSUSB_IP_SW_RST |
@@ -387,20 +380,17 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_power_on(struct phy *phy)
++static int an7581_usb_phy_power_on(struct phy *phy)
 +{
-+	struct airoha_usb_phy_instance *instance = phy_get_drvdata(phy);
-+	struct airoha_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	struct an7581_usb_phy_instance *instance = phy_get_drvdata(phy);
++	struct an7581_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
 +
 +	switch (instance->type) {
 +	case PHY_TYPE_USB2:
-+		airoha_usb_phy_u2_power_on(priv);
++		an7581_usb_phy_u2_power_on(priv);
 +		break;
 +	case PHY_TYPE_USB3:
-+		if (phy_get_mode(phy) == PHY_MODE_PCIE)
-+			return 0;
-+
-+		airoha_usb_phy_u3_power_on(priv);
++		an7581_usb_phy_u3_power_on(priv);
 +		break;
 +	default:
 +		return -EINVAL;
@@ -409,7 +399,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u2_power_off(struct airoha_usb_phy_priv *priv)
++static int an7581_usb_phy_u2_power_off(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_set_bits(priv->regmap, AIROHA_USB_PHY_USBPHYACR6,
 +			AIROHA_USB_PHY_USB20_BC11_SW_EN);
@@ -419,7 +409,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u3_power_off(struct airoha_usb_phy_priv *priv)
++static int an7581_usb_phy_u3_power_off(struct an7581_usb_phy_priv *priv)
 +{
 +	regmap_set_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
 +			AIROHA_USB_PHY_SSUSB_IP_SW_RST |
@@ -430,20 +420,17 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_power_off(struct phy *phy)
++static int an7581_usb_phy_power_off(struct phy *phy)
 +{
-+	struct airoha_usb_phy_instance *instance = phy_get_drvdata(phy);
-+	struct airoha_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	struct an7581_usb_phy_instance *instance = phy_get_drvdata(phy);
++	struct an7581_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
 +
 +	switch (instance->type) {
 +	case PHY_TYPE_USB2:
-+		airoha_usb_phy_u2_power_off(priv);
++		an7581_usb_phy_u2_power_off(priv);
 +		break;
 +	case PHY_TYPE_USB3:
-+		if (phy_get_mode(phy) == PHY_MODE_PCIE)
-+			return 0;
-+
-+		airoha_usb_phy_u3_power_off(priv);
++		an7581_usb_phy_u3_power_off(priv);
 +		break;
 +	default:
 +		return -EINVAL;
@@ -452,7 +439,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u2_set_mode(struct airoha_usb_phy_priv *priv,
++static int an7581_usb_phy_u2_set_mode(struct an7581_usb_phy_priv *priv,
 +				      enum phy_mode mode)
 +{
 +	u32 val;
@@ -464,11 +451,11 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	 */
 +	switch (mode) {
 +	case PHY_MODE_USB_DEVICE:
-+		val = AIROHA_USB_PHY_IDDIG;
++		val = AIROHA_USB_PHY_FORCE_IDDIG |
++		      AIROHA_USB_PHY_IDDIG;
 +		break;
 +	case PHY_MODE_USB_HOST:
-+		val = AIROHA_USB_PHY_FORCE_IDDIG |
-+		      AIROHA_USB_PHY_FORCE_IDDIG;
++		val = AIROHA_USB_PHY_FORCE_IDDIG;
 +		break;
 +	case PHY_MODE_USB_OTG:
 +		val = 0;
@@ -484,47 +471,24 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return 0;
 +}
 +
-+static int airoha_usb_phy_u3_set_mode(struct airoha_usb_phy_priv *priv,
-+				      enum phy_mode mode)
++static int an7581_usb_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 +{
-+	u32 sel;
-+
-+	/* Only USB2 supports PCIe mode */
-+	if (mode == PHY_MODE_PCIE &&
-+	    priv->serdes_port != AIROHA_SCU_SERDES_USB2)
-+		return -EINVAL;
-+
-+	if (mode == PHY_MODE_PCIE)
-+		sel = AIROHA_SCU_SSTR_USB_PCIE_SEL_PCIE;
-+	else
-+		sel = AIROHA_SCU_SSTR_USB_PCIE_SEL_USB;
-+
-+	regmap_update_bits(priv->scu, AIROHA_SCU_SSTR,
-+			   AIROHA_SCU_SSTR_USB_PCIE_SEL, sel);
-+
-+	return 0;
-+}
-+
-+static int airoha_usb_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
-+{
-+	struct airoha_usb_phy_instance *instance = phy_get_drvdata(phy);
-+	struct airoha_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	struct an7581_usb_phy_instance *instance = phy_get_drvdata(phy);
++	struct an7581_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
 +
 +	switch (instance->type) {
 +	case PHY_TYPE_USB2:
-+		return airoha_usb_phy_u2_set_mode(priv, mode);
-+	case PHY_TYPE_USB3:
-+		return airoha_usb_phy_u3_set_mode(priv, mode);
++		return an7581_usb_phy_u2_set_mode(priv, mode);
 +	default:
 +		return 0;
 +	}
 +}
 +
-+static struct phy *airoha_usb_phy_xlate(struct device *dev,
++static struct phy *an7581_usb_phy_xlate(struct device *dev,
 +					const struct of_phandle_args *args)
 +{
-+	struct airoha_usb_phy_priv *priv = dev_get_drvdata(dev);
-+	struct airoha_usb_phy_instance *instance = NULL;
++	struct an7581_usb_phy_priv *priv = dev_get_drvdata(dev);
++	struct an7581_usb_phy_instance *instance = NULL;
 +	unsigned int index, phy_type;
 +
 +	if (args->args_count != 1) {
@@ -550,30 +514,35 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		return ERR_PTR(-EINVAL);
 +	}
 +
++	if (instance->type == PHY_TYPE_USB3 && !priv->serdes_phy) {
++		dev_err(dev, "missing serdes phy for USB 3.0\n");
++		return ERR_PTR(-EINVAL);
++	}
++
 +	return instance->phy;
 +}
 +
 +static const struct phy_ops airoha_phy = {
-+	.init		= airoha_usb_phy_init,
-+	.power_on	= airoha_usb_phy_power_on,
-+	.power_off	= airoha_usb_phy_power_off,
-+	.set_mode	= airoha_usb_phy_set_mode,
++	.init		= an7581_usb_phy_init,
++	.power_on	= an7581_usb_phy_power_on,
++	.power_off	= an7581_usb_phy_power_off,
++	.set_mode	= an7581_usb_phy_set_mode,
 +	.owner		= THIS_MODULE,
 +};
 +
-+static const struct regmap_config airoha_usb_phy_regmap_config = {
++static const struct regmap_config an7581_usb_phy_regmap_config = {
 +	.reg_bits = 32,
 +	.val_bits = 32,
 +	.reg_stride = 4,
 +};
 +
-+static int airoha_usb_phy_probe(struct platform_device *pdev)
++static int an7581_usb_phy_probe(struct platform_device *pdev)
 +{
 +	struct phy_provider *phy_provider;
-+	struct airoha_usb_phy_priv *priv;
++	struct an7581_usb_phy_priv *priv;
 +	struct device *dev = &pdev->dev;
 +	unsigned int index;
-+	void *base;
++	void __iomem *base;
 +	int ret;
 +
 +	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
@@ -585,24 +554,24 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	ret = of_property_read_u32(dev->of_node, "airoha,usb2-monitor-clk-sel",
 +				   &priv->monclk_sel);
 +	if (ret)
-+		return dev_err_probe(dev, ret, "Monitor clock selection is mandatory for USB PHY calibration.\n");
++		return dev_err_probe(dev, ret, "Monitor clock selection is mandatory for USB PHY calibration\n");
 +
 +	if (priv->monclk_sel > 3)
-+		return dev_err_probe(dev, -EINVAL, "only 4 Monitor clock are selectable on the SoC.\n");
++		return dev_err_probe(dev, -EINVAL, "only 4 Monitor clock are selectable on the SoC\n");
 +
 +	base = devm_platform_ioremap_resource(pdev, 0);
 +	if (IS_ERR(base))
 +		return PTR_ERR(base);
 +
-+	priv->regmap = devm_regmap_init_mmio(dev, base, &airoha_usb_phy_regmap_config);
++	priv->regmap = devm_regmap_init_mmio(dev, base, &an7581_usb_phy_regmap_config);
 +	if (IS_ERR(priv->regmap))
 +		return PTR_ERR(priv->regmap);
 +
 +	platform_set_drvdata(pdev, priv);
 +
 +	for (index = 0; index < AIROHA_PHY_USB_MAX; index++) {
-+		enum airoha_usb_phy_instance_type phy_type;
-+		struct airoha_usb_phy_instance *instance;
++		struct an7581_usb_phy_instance *instance;
++		u32 phy_type;
 +
 +		switch (index) {
 +		case AIROHA_PHY_USB2:
@@ -613,18 +582,10 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +			break;
 +		}
 +
-+		/* Skip registering USB3 instance if not supported */
 +		if (phy_type == PHY_TYPE_USB3) {
-+			ret = of_property_read_u32(dev->of_node, "airoha,serdes-port",
-+						   &priv->serdes_port);
-+			if (ret)
-+				continue;
-+
-+			/* With Serdes Port property, SCU is required */
-+			priv->scu = syscon_regmap_lookup_by_phandle(dev->of_node,
-+								    "airoha,scu");
-+			if (IS_ERR(priv->scu))
-+				return dev_err_probe(dev, PTR_ERR(priv->scu), "failed to get SCU syscon.\n");
++			priv->serdes_phy = devm_phy_optional_get(dev, NULL);
++			if (IS_ERR(priv->serdes_phy))
++				return dev_err_probe(dev, PTR_ERR(priv->serdes_phy), "error on serdes phy for USB 3.0\n");
 +		}
 +
 +		instance = devm_kzalloc(dev, sizeof(*instance), GFP_KERNEL);
@@ -641,7 +602,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		phy_set_drvdata(instance->phy, instance);
 +	}
 +
-+	phy_provider = devm_of_phy_provider_register(&pdev->dev, airoha_usb_phy_xlate);
++	phy_provider = devm_of_phy_provider_register(&pdev->dev, an7581_usb_phy_xlate);
 +
 +	return PTR_ERR_OR_ZERO(phy_provider);
 +}
@@ -652,16 +613,16 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +};
 +MODULE_DEVICE_TABLE(of, airoha_phy_id_table);
 +
-+static struct platform_driver airoha_usb_driver = {
-+	.probe		= airoha_usb_phy_probe,
++static struct platform_driver an7581_usb_driver = {
++	.probe		= an7581_usb_phy_probe,
 +	.driver		= {
-+		.name	= "airoha-usb-phy",
++		.name	= "airoha-an7581-usb-phy",
 +		.of_match_table = airoha_phy_id_table,
 +	},
 +};
 +
-+module_platform_driver(airoha_usb_driver);
++module_platform_driver(an7581_usb_driver);
 +
++MODULE_DESCRIPTION("Airoha AN7581 USB PHY driver");
 +MODULE_AUTHOR("Christian Marangi <ansuelsmth@gmail.com>");
 +MODULE_LICENSE("GPL");
-+MODULE_DESCRIPTION("Airoha USB PHY driver");
