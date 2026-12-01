@@ -123,7 +123,6 @@ function wdev_create(phy, name, data)
 
 	nl80211.error();
 
-	let reused;
 	let reuse_ifname = find_reusable_wdev(phyidx);
 	if (reuse_ifname &&
 	    (reuse_ifname == name ||
@@ -131,7 +130,6 @@ function wdev_create(phy, name, data)
 		req.dev = req.ifname;
 		delete req.ifname;
 		nl80211.request(nl80211.const.NL80211_CMD_SET_INTERFACE, 0, req);
-		reused = true;
 	} else {
 		nl80211.request(
 			nl80211.const.NL80211_CMD_NEW_INTERFACE,
@@ -143,8 +141,8 @@ function wdev_create(phy, name, data)
 	if (error)
 		return error;
 
-	// nl80211_set_interface() ignores NL80211_ATTR_MAC
-	if (reused && data.macaddr)
+	// SET_INTERFACE and some NEW_INTERFACE handlers ignore NL80211_ATTR_MAC
+	if (data.macaddr)
 		netdev_macaddr_set(name, data.macaddr);
 
 	if (data.powersave != null) {
