@@ -137,7 +137,9 @@ struct rtldsa_port {
 	bool ets_offloaded;
 	struct otto_dsa_qdisc_stats ets_stats;
 	struct rtldsa_tbf tbf;
+	struct rtldsa_tbf tbf_prev;
 	struct rtldsa_tbf queue_tbf[MAX_PRIOS];
+	struct rtldsa_tbf queue_tbf_prev[MAX_PRIOS];
 	struct rtldsa_red red;
 	struct rtldsa_red red_prev;
 	struct rtldsa_red queue_red[MAX_PRIOS];
