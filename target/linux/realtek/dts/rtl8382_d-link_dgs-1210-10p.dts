@@ -54,19 +54,22 @@
 	};
 
 	leds {
-		link_act {
-			label = "green:link_act";
+		led-link-act {
+			function = "lan-mode";
+			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&gpio1 28 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
-		poe {
-			label = "green:poe";
+		led-poe {
+			function = "poe-mode";
+			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&gpio1 29 GPIO_ACTIVE_LOW>;
 		};
 
-		poe_max {
-			label = "yellow:poe_max";
+		led-poe-max {
+			function = "poe-max";
+			color = <LED_COLOR_ID_AMBER>;
 			gpios = <&gpio1 27 GPIO_ACTIVE_LOW>;
 		};
 	};
