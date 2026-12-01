@@ -1,0 +1,47 @@
+From b64d6b5ae79cebd13aef6f9afb284899768cbc46 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sun, 29 Nov 2026 09:44:40 +0100
+Subject: [PATCH] wifi: rtw89: fix 6 GHz peer rate lookup
+
+supp_rates[] is indexed by enum nl80211_band, not enum rtw89_band.
+On 6 GHz, RTW89_BAND_6G is 2 (60 GHz in nl80211), so the lookup in
+rtw89_core_get_data_rate() reads the 60 GHz entry instead of the 6 GHz
+one.
+
+Convert the band before indexing supp_rates[].
+
+Fixes: e5307c9cd7ee ("wifi: rtw89: set data lowest rate according to AP supported rate")
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Acked-by: Ping-Ke Shih <pkshih@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261129084440.57834-1-pepe.schlehofer@gmail.com
+---
+ drivers/net/wireless/realtek/rtw89/core.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -1050,6 +1050,7 @@ static u16 rtw89_core_get_data_rate(stru
+ 	enum rtw89_chanctx_idx idx = rtwvif_link->chanctx_idx;
+ 	const struct rtw89_chan *chan = rtw89_chan_get(rtwdev, idx);
+ 	struct ieee80211_link_sta *link_sta;
++	enum nl80211_band band;
+ 	u16 lowest_rate;
+ 	u16 rate;
+ 
+@@ -1069,12 +1070,13 @@ static u16 rtw89_core_get_data_rate(stru
+ 	rcu_read_lock();
+ 
+ 	link_sta = rtw89_sta_rcu_dereference_link(rtwsta_link, false);
+-	if (!link_sta->supp_rates[chan->band_type]) {
++	band = rtw89_hw_to_nl80211_band(chan->band_type);
++	if (!link_sta->supp_rates[band]) {
+ 		rate = lowest_rate;
+ 		goto out;
+ 	}
+ 
+-	rate = __ffs(link_sta->supp_rates[chan->band_type]) + lowest_rate;
++	rate = __ffs(link_sta->supp_rates[band]) + lowest_rate;
+ 
+ out:
+ 	rcu_read_unlock();
