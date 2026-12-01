@@ -2930,6 +2930,8 @@ define Device/tenbay_t-mb5eu-v01
   $(Device/uimage-lzma-loader)
   DEVICE_VENDOR := Tenbay
   DEVICE_MODEL := T-MB5EU-V01
+  DEVICE_ALT0_VENDOR := KuWfi
+  DEVICE_ALT0_MODEL := AX1800K
   DEVICE_DTS_CONFIG := config@1
   DEVICE_PACKAGES += kmod-mt7915-firmware kmod-usb3
   KERNEL_INITRAMFS := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
