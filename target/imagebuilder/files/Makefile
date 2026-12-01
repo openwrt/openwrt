@@ -1,10 +1,8 @@
 # Makefile for OpenWrt
 #
-# Copyright (C) 2007-2015 OpenWrt.org
+# Copyright (C) 2007-2026 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 TOPDIR:=${CURDIR}
 LC_ALL:=C
@@ -166,24 +164,6 @@ BUILD_PACKAGES+= \
   "kernel=$(KERNEL_VERSION)"
 endif
 
-# Get ABI version suffix for a package from an apk index
-#
-# 1: package name
-define GetABISuffix
-$(shell $(APK) query --fields tags --match provides $(1) | tr ' ' '\n' | grep '^openwrt:abiversion=' | cut -d= -f2)
-endef
-
-# Format packages by adding an ABI version suffix if found
-#
-# 1: list of packages
-define FormatPackages
-$(strip $(foreach pkg,$(strip $(subst ",,$(1))),
-  $(eval pkg_name:=$(firstword $(subst =, ,$(pkg))))
-  $(eval pkg_ver:=$(if $(findstring =,$(pkg)),=$(lastword $(subst =, ,$(pkg)))))
-  $(pkg_name)$(call GetABISuffix,$(pkg_name))$(pkg_ver)
-))
-endef
-
 IMAGE_MANIFEST:=$(TMP_DIR)/image_manifest
 
 PACKAGES:=
@@ -202,7 +182,7 @@ _call_image: staging_dir/host/.prereq-build
 	$(MAKE) -s json_overview_image_info
 	$(MAKE) -s checksum
 
-_call_manifest: FORCE
+_call_manifest: staging_dir/host/.prereq-build FORCE
 	rm -rf $(TARGET_DIR)
 	mkdir -p $(TARGET_DIR) $(BIN_DIR) $(TMP_DIR) $(DL_DIR)
 	$(MAKE) package_reload >/dev/null
@@ -258,6 +238,30 @@ else
 	@$(APK) list --size 2>/dev/null
 endif
 
+# Resolve underspecified package specs into concrete apk package names by
+# looking them up in apk index tags. This is needed to support resolving pinned
+# ABI-versioned packages without an ABI suffix, e.g. libsqlite3=3.53.1-r1
+# instead of libsqlite3-0=3.53.1-r1.
+#
+# apk query retrieves all packages that have an ABI tag.
+#
+# NB: Letting apk match on base package names from BUILD_PACKAGES against base
+#     names and provides makes the query slower.
+#
+# awk script does the actual resolution.
+ifneq ($(CONFIG_USE_APK),)
+package_install: RESOLVED_PACKAGES?=$(sort $(shell set -eo pipefail; \
+    $(APK) query \
+        --fields name,provider-priority,provides,tags \
+        --match tags 'openwrt:abiversion=*' | \
+    awk \
+        -f $(INCLUDE_DIR)/resolver.awk \
+        -v packages="$(BUILD_PACKAGES)" \
+        -v RS= \
+    ))
+endif
+
+# NB: .SHELLSTATUS requires GNU Make >=4.2
 package_install: FORCE
 	@echo
 	@echo Installing packages...
@@ -266,8 +270,13 @@ ifeq ($(CONFIG_USE_APK),)
 	$(OPKG) install $(wildcard $(PACKAGE_DIR)/kernel_*.ipk)
 	$(OPKG) install $(BUILD_PACKAGES)
 else
-	$(eval BUILD_PACKAGES:=$(call FormatPackages,$(BUILD_PACKAGES)))
-	$(APK) add --arch $(ARCH_PACKAGES) --no-scripts $(BUILD_PACKAGES)
+	@packages='$(RESOLVED_PACKAGES)'; \
+	status=$(.SHELLSTATUS); \
+	if [ "$$status" -ne 0 ]; then \
+		echo 'Failed to resolve packages' >&2; \
+		exit "$$status"; \
+	fi; \
+	$(APK) add --arch $(ARCH_PACKAGES) --no-scripts $$packages
 endif
 
 prepare_rootfs: FORCE
