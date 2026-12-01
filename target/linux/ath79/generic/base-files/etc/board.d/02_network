@@ -469,8 +469,7 @@ ath79_setup_interfaces()
 		ucidef_add_switch "switch0" \
 			"0@eth0" "2:lan" "3:wan"
 		;;
-	nec,wg800hp|\
-	xiaomi,aiot-ac2350)
+	nec,wg800hp)
 		ucidef_add_switch "switch0" \
 			"0@eth0" "2:lan" "3:lan" "4:lan" "1:wan"
 		;;
@@ -618,6 +617,9 @@ ath79_setup_interfaces()
 	ubnt,unifi-ap-pro)
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan" "2:lan"
+		;;
+	xiaomi,aiot-ac2350)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		;;
 	hiwifi,hc6361|\
 	xiaomi,mi-router-4q|\
