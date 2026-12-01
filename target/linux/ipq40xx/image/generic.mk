@@ -398,6 +398,28 @@ define Device/devolo_magic-2-wifi-next
 endef
 TARGET_DEVICES += devolo_magic-2-wifi-next
 
+define Device/dlink_covr-2200-a1
+	$(call Device/FitImageLzma)
+	DEVICE_VENDOR := D-Link
+	DEVICE_MODEL := COVR-2200
+	DEVICE_VARIANT := A1
+	SOC := qcom-ipq4019
+	DEVICE_DTS_CONFIG := config@1
+	BLOCKSIZE := 64k
+	KERNEL = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(DEVICE_DTS).dtb | pad-to $$(BLOCKSIZE)
+	KERNEL_SIZE := 5120k
+	IMAGE_SIZE := 27072k
+	IMAGES += factory.bin recovery.bin
+	# Pad the payload to a full block like the stock images (multiple of 2 KiB),
+	# which also keeps it decodable by the bootloader's recovery mode.
+	IMAGE/factory.bin := append-kernel | append-rootfs | pad-rootfs | \
+		pad-to $$(BLOCKSIZE) | check-size | dlink-tnw-image $$(DEVICE_MODEL) 00419100
+	IMAGE/recovery.bin := append-kernel | append-rootfs | pad-rootfs | check-size
+	IMAGE/sysupgrade.bin := append-kernel | append-rootfs | pad-rootfs | check-size | append-metadata
+	DEVICE_PACKAGES := ath10k-firmware-qca9888-ct ipq-wifi-dlink_covr-2200
+endef
+TARGET_DEVICES += dlink_covr-2200-a1
+
 define Device/dlink_dap-2610
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := D-Link
