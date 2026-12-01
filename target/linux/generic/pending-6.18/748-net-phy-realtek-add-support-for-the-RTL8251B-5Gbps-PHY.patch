@@ -1,0 +1,63 @@
+From 372c040dda6a6d6258c1e7ef595390af5f7092a1 Mon Sep 17 00:00:00 2001
+From: John-Michael Mulesa <jmulesa@gmail.com>
+Date: Tue, 1 Dec 2026 13:36:20 -0500
+Subject: [PATCH net-next 2/2] net: phy: realtek: add support for the RTL8251B
+ 5Gbps PHY
+
+The mass production RTL8251B reports the PHY ID 0x001cc86a, unlike the
+RTL8251BE engineering sample (0x001cc862) the driver already supports.
+
+On the Sirivision SR-S5G3008, an RTL9303 switch with eight RTL8251B,
+the switch's MDIO buses run Clause 45 only and Clause 22 accesses fail.
+Without a matching driver the PHYs bind to the generic Clause 45 driver.
+As devices-in-package bit 0 is set, phylib then falls back to Clause 22
+autonegotiation, which fails and leaves the PHY in the error state.
+
+Add a Clause 45 driver built from the helpers the RTL8224 driver already
+uses: standard MMD 7 advertisement and link status, with the 1000BASE-T
+registers and the resolved speed read through the vendor register
+mirror in MMD 31.
+
+The code and this changelog were drafted with the help of an AI coding
+assistant (Claude, claude-opus-5-5).
+
+Signed-off-by: John-Michael Mulesa <jmulesa@gmail.com>
+---
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -228,6 +228,7 @@
+ #define RTL_8221B_VB_CG				0x001cc849
+ #define RTL_8221B_VM_CG				0x001cc84a
+ #define RTL_8251BE				0x001cc862
++#define RTL_8251B				0x001cc86a
+ #define RTL_8261C				0x001cc890
+ #define RTL_8261C_CG				0x001cc898
+ #define RTL_8261CE_CG				0x001cc899
+@@ -2922,6 +2923,12 @@ static int rtl8251be_c45_match_phy_devic
+ 	return rtlgen_is_c45_match(phydev, RTL_8251BE, true);
+ }
+ 
++static int rtl8251b_c45_match_phy_device(struct phy_device *phydev,
++					 const struct phy_driver *phydrv)
++{
++	return rtlgen_is_c45_match(phydev, RTL_8251B, true);
++}
++
+ static int rtl8251l_match_phy_device(struct phy_device *phydev,
+ 				     const struct phy_driver *phydrv)
+ {
+@@ -4046,6 +4053,14 @@ static struct phy_driver realtek_drvs[]
+ 		.read_page	= rtl821x_read_page,
+ 		.write_page	= rtl821x_write_page,
+ 	}, {
++		.match_phy_device = rtl8251b_c45_match_phy_device,
++		.name		= "RTL8251B 5Gbps PHY",
++		.get_features	= rtl822x_c45_get_features,
++		.config_aneg	= rtl822x_c45_config_aneg,
++		.read_status	= rtl822x_c45_read_status,
++		.suspend	= genphy_c45_pma_suspend,
++		.resume		= rtlgen_c45_resume,
++	}, {
+ 		.match_phy_device = rtl_internal_nbaset_match_phy_device,
+ 		.name		= "Realtek Internal NBASE-T PHY",
+ 		.flags		= PHY_IS_INTERNAL,
