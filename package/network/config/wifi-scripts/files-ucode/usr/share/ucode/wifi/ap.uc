@@ -477,7 +477,7 @@ function iface_macfilter(config) {
 
 	let file = fs.open(path, 'w');
 	if (!file) {
-		warn(`Failed to open ${path}`);
+		warn(`Failed to open ${path}\n`);
 		return;
 	}
 
