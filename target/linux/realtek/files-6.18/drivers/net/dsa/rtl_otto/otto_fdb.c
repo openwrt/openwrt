@@ -284,7 +284,18 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 
 	mutex_lock(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+	/* The address may sit in the CAM while its hash bucket has room again */
+	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
+	if (idx < 0) {
+		idx = otto_l2_find_cam_entry(priv, seed, true, &e);
+		if (idx >= 0) {
+			otto_fdb_uc_entry_setup(&e, port, vid, mac);
+			priv->r->write_cam(idx, &e);
+			goto out;
+		}
+
+		idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+	}
 
 	/* Found an existing or empty entry */
 	if (idx >= 0) {
