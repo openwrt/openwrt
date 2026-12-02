@@ -1,0 +1,397 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 23:46:13 +0100
+Subject: [PATCH] wpa_supplicant: join and leave a broadcast TWT of the AP
+
+A TWT scheduled STA asks the AP for membership of a broadcast TWT with
+a TWT Setup frame and ends it with a TWT Teardown frame (IEEE Std
+802.11-2024, 26.8.3). wpa_supplicant can send neither: TWT_SETUP builds
+the individual TWT parameter set and exists only with
+CONFIG_TESTING_OPTIONS. The station's mac80211 does not take a TWT
+Setup frame from the AP either, so it returned the AP's response with
+the top bit of the category set.
+
+Add the control interface commands TWT_BCAST_JOIN <id> and
+TWT_BCAST_LEAVE <id>|all, outside the testing options. A join sends a
+Request TWT with one broadcast parameter set, which takes the trigger,
+flow type, wake interval and wake duration that the AP advertises for
+the ID in the Beacon frames of the current BSS. Both frames go in the
+Unprotected S1G category. Register TWT Setup and TWT Teardown frames
+of that category in station mode, and report each broadcast parameter
+set of a TWT Setup frame from the AP as TWT-BCAST-RESPONSE and each
+broadcast TWT Teardown frame as TWT-BCAST-TEARDOWN. TWT_BCAST_LEAVE all
+sends the Teardown All TWT field alone, since it makes the other
+subfields of the TWT Flow field reserved (IEEE Std 802.11-2024,
+9.6.24.9), and a received Teardown All TWT is reported whatever those
+subfields hold.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/common/wpa_ctrl.h
++++ b/src/common/wpa_ctrl.h
+@@ -188,6 +188,10 @@ extern "C" {
+ #define WPA_EVENT_SCS_RESULT "CTRL-EVENT-SCS-RESULT "
+ /* Event indicating DSCP policy */
+ #define WPA_EVENT_DSCP_POLICY "CTRL-EVENT-DSCP-POLICY "
++/** Broadcast TWT parameter set of a TWT Setup frame from the AP */
++#define WPA_EVENT_TWT_BCAST_RESPONSE "TWT-BCAST-RESPONSE "
++/** Broadcast TWT Teardown frame from the AP */
++#define WPA_EVENT_TWT_BCAST_TEARDOWN "TWT-BCAST-TEARDOWN "
+ 
+ /* WPS ER events */
+ #define WPS_EVENT_ER_AP_ADD "WPS-ER-AP-ADD "
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3163,6 +3163,12 @@ static int nl80211_mgmt_subscribe_non_ap
+ 	if (nl80211_register_action_frame(bss, (u8 *) "\x13\x05", 2) < 0)
+ 		ret = -1;
+ 
++	/* Unprotected S1G TWT Setup and TWT Teardown */
++	if (nl80211_register_action_frame(bss, (u8 *) "\x16\x06", 2) < 0)
++		ret = -1;
++	if (nl80211_register_action_frame(bss, (u8 *) "\x16\x07", 2) < 0)
++		ret = -1;
++
+ 	/* Protected QoS Management Action frame */
+ 	if (nl80211_register_action_frame(bss, (u8 *) "\x7e\x50\x6f\x9a\x1a",
+ 					  5) < 0)
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -9836,6 +9836,26 @@ done:
+ }
+ 
+ 
++static int wpas_ctrl_iface_twt_bcast(struct wpa_supplicant *wpa_s,
++				     const char *cmd, bool join)
++{
++	char *end;
++	long id;
++
++	if (!join && os_strcmp(cmd, "all") == 0)
++		return wpas_twt_bcast_leave(wpa_s, -1);
++
++	id = strtol(cmd, &end, 10);
++	if (end == cmd || *end || id < 0 || id > 31)
++		return -1;
++
++	if (join)
++		return wpas_twt_bcast_join(wpa_s, id);
++
++	return wpas_twt_bcast_leave(wpa_s, id);
++}
++
++
+ #ifdef CONFIG_TESTING_OPTIONS
+ 
+ static void wpas_ctrl_iface_mgmt_tx_cb(struct wpa_supplicant *wpa_s,
+@@ -14965,6 +14985,12 @@ char * wpa_supplicant_ctrl_iface_process
+ #endif /* CONFIG_AP && CONFIG_WNM_AP */
+ 	} else if (os_strcmp(buf, "FLUSH") == 0) {
+ 		wpa_supplicant_ctrl_iface_flush(wpa_s);
++	} else if (os_strncmp(buf, "TWT_BCAST_JOIN ", 15) == 0) {
++		if (wpas_ctrl_iface_twt_bcast(wpa_s, buf + 15, true))
++			reply_len = -1;
++	} else if (os_strncmp(buf, "TWT_BCAST_LEAVE ", 16) == 0) {
++		if (wpas_ctrl_iface_twt_bcast(wpa_s, buf + 16, false))
++			reply_len = -1;
+ 	} else if (os_strncmp(buf, "RADIO_WORK ", 11) == 0) {
+ 		reply_len = wpas_ctrl_radio_work(wpa_s, buf + 11, reply,
+ 						 reply_size);
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -6431,6 +6431,11 @@ static void wpas_event_rx_mgmt_action(st
+ 	}
+ #endif /* CONFIG_NO_WMM_AC */
+ 
++	if (category == WLAN_ACTION_UNPROTECTED_S1G) {
++		wpas_twt_rx_action(wpa_s, mgmt->sa, payload, plen);
++		return;
++	}
++
+ #ifdef CONFIG_IEEE80211R
+ 	if (category == WLAN_ACTION_FT) {
+ 		ft_rx_action(wpa_s, mgmt->da, mgmt->sa, payload, plen);
+--- a/wpa_supplicant/twt.c
++++ b/wpa_supplicant/twt.c
+@@ -9,8 +9,11 @@
+ #include "includes.h"
+ 
+ #include "utils/common.h"
++#include "common/ieee802_11_defs.h"
++#include "common/wpa_ctrl.h"
+ #include "wpa_supplicant_i.h"
+ #include "driver_i.h"
++#include "bss.h"
+ 
+ 
+ #ifdef CONFIG_TESTING_OPTIONS
+@@ -140,3 +143,210 @@ int wpas_twt_send_teardown(struct wpa_su
+ }
+ 
+ #endif /* CONFIG_TESTING_OPTIONS */
++
++
++/* Broadcast TWT Setup and TWT Teardown frames go in the Unprotected S1G
++ * category (IEEE Std 802.11-2024, 10.46.1) */
++#define TWT_BCAST_NEG_TYPE 3
++#define TWT_BCAST_SET_LEN 9
++/* The other subfields of the TWT Flow field are reserved with Teardown All
++ * TWT (IEEE Std 802.11-2024, 9.6.24.9) */
++#define TWT_FLOW_TEARDOWN_ALL BIT(7)
++
++static const u8 * wpas_twt_bcast_sets(const u8 *elem, u8 neg_type,
++				      const u8 **end)
++{
++	if (!elem || elem[1] < 1 + TWT_BCAST_SET_LEN ||
++	    ((elem[2] >> 2) & 0x3) != neg_type)
++		return NULL;
++
++	*end = elem + 2 + elem[1];
++	return elem + 3;
++}
++
++
++/* The parameter set of a Broadcast TWT ID in a broadcast TWT element of
++ * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
++static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
++					    u8 id)
++{
++	const u8 *pos, *end;
++
++	if (!wpa_s->current_bss)
++		return NULL;
++
++	pos = wpas_twt_bcast_sets(wpa_bss_get_ie_beacon(wpa_s->current_bss,
++							WLAN_EID_TWT),
++				  2, &end);
++	while (pos && end - pos >= TWT_BCAST_SET_LEN) {
++		u16 req_type = WPA_GET_LE16(pos);
++		u16 info = WPA_GET_LE16(pos + 7);
++		size_t len = TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
++
++		if (((info >> 3) & 0x1f) == id)
++			return pos;
++		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
++			break;
++		pos += len;
++	}
++
++	return NULL;
++}
++
++
++/**
++ * wpas_twt_bcast_join - Ask our AP for membership of a broadcast TWT
++ * @wpa_s: Pointer to wpa_supplicant
++ * @id: Broadcast TWT ID
++ * Returns: 0 in case of success, negative error code otherwise
++ *
++ * The request takes the parameters that the AP advertises for the ID in its
++ * Beacon frames, or none where the BSS entry holds no such set.
++ */
++int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id)
++{
++	const u8 *adv;
++	struct wpabuf *buf;
++	u16 req_type;
++	int ret = 0;
++
++	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
++		return -ENOTCONN;
++
++	buf = wpabuf_alloc(3 + 3 + TWT_BCAST_SET_LEN);
++	if (!buf)
++		return -ENOMEM;
++
++	adv = wpas_twt_bcast_advertised(wpa_s, id);
++	req_type = TWT_REQTYPE_REQUEST | TWT_REQTYPE_LAST_BCAST_PARAM;
++	if (adv)
++		req_type |= WPA_GET_LE16(adv) &
++			(TWT_REQTYPE_TRIGGER | TWT_REQTYPE_FLOWTYPE |
++			 TWT_REQTYPE_WAKE_INT_EXP);
++
++	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
++	wpabuf_put_u8(buf, S1G_ACT_TWT_SETUP);
++	if (!++wpa_s->twt_bcast_token)
++		wpa_s->twt_bcast_token = 1;
++	wpabuf_put_u8(buf, wpa_s->twt_bcast_token);
++	wpabuf_put_u8(buf, WLAN_EID_TWT);
++	wpabuf_put_u8(buf, 1 + TWT_BCAST_SET_LEN);
++	wpabuf_put_u8(buf, TWT_BCAST_NEG_TYPE << 2);
++	wpabuf_put_le16(buf, req_type);
++	wpabuf_put_le16(buf, 0); /* Target Wake Time of a Request TWT */
++	wpabuf_put_u8(buf, adv ? adv[4] : 0);
++	wpabuf_put_le16(buf, adv ? WPA_GET_LE16(adv + 5) : 0);
++	wpabuf_put_le16(buf, id << 3);
++
++	wpa_printf(MSG_DEBUG, "TWT: Join broadcast TWT ID %u%s", id,
++		   adv ? "" : " without advertised parameters");
++
++	if (wpa_drv_send_action(wpa_s, wpas_ap_action_freq(wpa_s), 0,
++				wpa_s->bssid, wpa_s->own_addr, wpa_s->bssid,
++				wpabuf_head(buf), wpabuf_len(buf), 0) < 0)
++		ret = -ECANCELED;
++
++	wpabuf_free(buf);
++	return ret;
++}
++
++
++/**
++ * wpas_twt_bcast_leave - Leave a broadcast TWT of our AP
++ * @wpa_s: Pointer to wpa_supplicant
++ * @id: Broadcast TWT ID, or -1 for every broadcast TWT
++ * Returns: 0 in case of success, negative error code otherwise
++ */
++int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id)
++{
++	u8 frame[3];
++
++	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
++		return -ENOTCONN;
++
++	frame[0] = WLAN_ACTION_UNPROTECTED_S1G;
++	frame[1] = S1G_ACT_TWT_TEARDOWN;
++	if (id < 0)
++		frame[2] = TWT_FLOW_TEARDOWN_ALL;
++	else
++		frame[2] = (TWT_BCAST_NEG_TYPE << 5) | (id & 0x1f);
++
++	wpa_printf(MSG_DEBUG, "TWT: Leave broadcast TWT %s%d",
++		   id < 0 ? "all " : "ID ", id < 0 ? 0 : id);
++
++	if (wpa_drv_send_action(wpa_s, wpas_ap_action_freq(wpa_s), 0,
++				wpa_s->bssid, wpa_s->own_addr, wpa_s->bssid,
++				frame, sizeof(frame), 0) < 0)
++		return -ECANCELED;
++
++	return 0;
++}
++
++
++static void wpas_twt_rx_setup(struct wpa_supplicant *wpa_s, const u8 *sa,
++			      const u8 *pos, const u8 *end)
++{
++	const u8 *set, *sets_end;
++
++	/* Dialog Token, Element ID, Length and Control */
++	if (end - pos < 4)
++		return;
++
++	set = wpas_twt_bcast_sets(pos + 1, TWT_BCAST_NEG_TYPE, &sets_end);
++	if (!set || pos[1] != WLAN_EID_TWT || sets_end > end) {
++		wpa_printf(MSG_DEBUG, "TWT: Ignore a TWT Setup frame of "
++			   MACSTR " without a broadcast TWT element",
++			   MAC2STR(sa));
++		return;
++	}
++
++	while (sets_end - set >= TWT_BCAST_SET_LEN) {
++		u16 req_type = WPA_GET_LE16(set);
++		u16 info = WPA_GET_LE16(set + 7);
++
++		wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_RESPONSE MACSTR
++			" id=%u setup_cmd=%u twt=0x%04x",
++			MAC2STR(sa), (info >> 3) & 0x1f, (req_type >> 1) & 0x7,
++			WPA_GET_LE16(set + 2));
++		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
++			break;
++		set += TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
++	}
++}
++
++
++/**
++ * wpas_twt_rx_action - Process a TWT Setup or TWT Teardown frame
++ * @wpa_s: Pointer to wpa_supplicant
++ * @sa: Source address of the frame
++ * @data: The frame body after the Category field
++ * @len: Length of data
++ */
++void wpas_twt_rx_action(struct wpa_supplicant *wpa_s, const u8 *sa,
++			const u8 *data, size_t len)
++{
++	const u8 *end = data + len;
++
++	if (len < 2)
++		return;
++
++	if (data[0] == S1G_ACT_TWT_SETUP) {
++		wpas_twt_rx_setup(wpa_s, sa, data + 1, end);
++		return;
++	}
++
++	if (data[0] != S1G_ACT_TWT_TEARDOWN)
++		return;
++
++	if (data[1] & TWT_FLOW_TEARDOWN_ALL) {
++		wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_TEARDOWN MACSTR
++			" all", MAC2STR(sa));
++		return;
++	}
++
++	if (((data[1] >> 5) & 0x3) != TWT_BCAST_NEG_TYPE)
++		return;
++
++	wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_TEARDOWN MACSTR " id=%u",
++		MAC2STR(sa), data[1] & 0x1f);
++}
+--- a/wpa_supplicant/wpa_cli.c
++++ b/wpa_supplicant/wpa_cli.c
+@@ -3011,6 +3011,20 @@ static int wpa_cli_cmd_twt_teardown(stru
+ }
+ 
+ 
++static int wpa_cli_cmd_twt_bcast_join(struct wpa_ctrl *ctrl, int argc,
++				      char *argv[])
++{
++	return wpa_cli_cmd(ctrl, "TWT_BCAST_JOIN", 1, argc, argv);
++}
++
++
++static int wpa_cli_cmd_twt_bcast_leave(struct wpa_ctrl *ctrl, int argc,
++				       char *argv[])
++{
++	return wpa_cli_cmd(ctrl, "TWT_BCAST_LEAVE", 1, argc, argv);
++}
++
++
+ static int wpa_cli_cmd_erp_flush(struct wpa_ctrl *ctrl, int argc, char *argv[])
+ {
+ 	return wpa_ctrl_command(ctrl, "ERP_FLUSH");
+@@ -4192,6 +4206,14 @@ static const struct wpa_cli_cmd wpa_cli_
+ 	  wpa_cli_cmd_twt_teardown, NULL, cli_cmd_flag_none,
+ 	  "[flags=<value>] = Send TWT Teardown frame"
+ 	},
++	{ "twt_bcast_join",
++	  wpa_cli_cmd_twt_bcast_join, NULL, cli_cmd_flag_none,
++	  "<id> = Ask the AP for membership of a broadcast TWT"
++	},
++	{ "twt_bcast_leave",
++	  wpa_cli_cmd_twt_bcast_leave, NULL, cli_cmd_flag_none,
++	  "<id>|all = Leave a broadcast TWT of the AP"
++	},
+ 	{ "erp_flush", wpa_cli_cmd_erp_flush, NULL, cli_cmd_flag_none,
+ 	  "= flush ERP keys" },
+ 	{ "mac_rand_scan",
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1721,6 +1721,8 @@ struct wpa_supplicant {
+ 	unsigned int multi_ap_backhaul:1;
+ 	unsigned int multi_ap_fronthaul:1;
+ 
++	u8 twt_bcast_token;
++
+ #ifndef CONFIG_NO_ROBUST_AV
+ 	struct robust_av_data robust_av;
+ 	bool mscs_setup_done;
+@@ -2025,6 +2027,10 @@ int wpas_twt_send_setup(struct wpa_suppl
+ 			bool flow_type, u8 flow_id, bool protection,
+ 			u8 twt_channel, u8 control);
+ int wpas_twt_send_teardown(struct wpa_supplicant *wpa_s, u8 flags);
++int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id);
++int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id);
++void wpas_twt_rx_action(struct wpa_supplicant *wpa_s, const u8 *sa,
++			const u8 *data, size_t len);
+ 
+ void wpas_rrm_reset(struct wpa_supplicant *wpa_s);
+ size_t wpas_rrm_build_capab_ie(struct wpa_supplicant *wpa_s, u8 *buf,
