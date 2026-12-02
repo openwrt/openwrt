@@ -400,7 +400,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  				       group->min_burst, group->frame_size, i);
 --- a/drivers/net/ethernet/microchip/sparx5/sparx5_ptp.c
 +++ b/drivers/net/ethernet/microchip/sparx5/sparx5_ptp.c
-@@ -274,6 +274,7 @@ static void sparx5_get_hwtimestamp(struc
+@@ -280,6 +280,7 @@ static void sparx5_get_hwtimestamp(struc
  				   u32 nsec)
  {
  	/* Read current PTP time to get seconds */
@@ -408,7 +408,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	unsigned long flags;
  	u32 curr_nsec;
  
-@@ -285,10 +286,10 @@ static void sparx5_get_hwtimestamp(struc
+@@ -291,10 +292,10 @@ static void sparx5_get_hwtimestamp(struc
  		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -422,7 +422,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  	ts->tv_nsec = nsec;
  
-@@ -440,8 +441,11 @@ static int sparx5_ptp_settime64(struct p
+@@ -446,8 +447,11 @@ static int sparx5_ptp_settime64(struct p
  {
  	struct sparx5_phc *phc = container_of(ptp, struct sparx5_phc, info);
  	struct sparx5 *sparx5 = phc->sparx5;
@@ -434,7 +434,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
  
  	/* Must be in IDLE mode before the time can be loaded */
-@@ -451,14 +455,14 @@ static int sparx5_ptp_settime64(struct p
+@@ -457,14 +461,14 @@ static int sparx5_ptp_settime64(struct p
  		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -453,7 +453,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  	/* Apply new values */
  	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_LOAD) |
-@@ -467,7 +471,7 @@ static int sparx5_ptp_settime64(struct p
+@@ -473,7 +477,7 @@ static int sparx5_ptp_settime64(struct p
  		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -462,7 +462,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  	spin_unlock_irqrestore(&sparx5->ptp_clock_lock, flags);
  
-@@ -478,10 +482,13 @@ int sparx5_ptp_gettime64(struct ptp_cloc
+@@ -484,10 +488,13 @@ int sparx5_ptp_gettime64(struct ptp_cloc
  {
  	struct sparx5_phc *phc = container_of(ptp, struct sparx5_phc, info);
  	struct sparx5 *sparx5 = phc->sparx5;
@@ -476,7 +476,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
  
  	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-@@ -490,12 +497,12 @@ int sparx5_ptp_gettime64(struct ptp_cloc
+@@ -496,12 +503,12 @@ int sparx5_ptp_gettime64(struct ptp_cloc
  		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -493,7 +493,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	ns &= PTP_PTP_TOD_NSEC_PTP_TOD_NSEC;
  
  	spin_unlock_irqrestore(&sparx5->ptp_clock_lock, flags);
-@@ -515,6 +522,9 @@ static int sparx5_ptp_adjtime(struct ptp
+@@ -521,6 +528,9 @@ static int sparx5_ptp_adjtime(struct ptp
  {
  	struct sparx5_phc *phc = container_of(ptp, struct sparx5_phc, info);
  	struct sparx5 *sparx5 = phc->sparx5;
@@ -503,7 +503,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  	if (delta > -(NSEC_PER_SEC / 2) && delta < (NSEC_PER_SEC / 2)) {
  		unsigned long flags;
-@@ -528,10 +538,10 @@ static int sparx5_ptp_adjtime(struct ptp
+@@ -534,10 +544,10 @@ static int sparx5_ptp_adjtime(struct ptp
  			 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  			 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  			 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -516,7 +516,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  		/* Adjust time with the value of PTP_TOD_NSEC */
  		spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_DELTA) |
-@@ -540,7 +550,7 @@ static int sparx5_ptp_adjtime(struct ptp
+@@ -546,7 +556,7 @@ static int sparx5_ptp_adjtime(struct ptp
  			 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
  			 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
  			 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
@@ -525,7 +525,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  		spin_unlock_irqrestore(&sparx5->ptp_clock_lock, flags);
  	} else {
-@@ -630,7 +640,7 @@ int sparx5_ptp_init(struct sparx5 *sparx
+@@ -636,7 +646,7 @@ int sparx5_ptp_init(struct sparx5 *sparx
  	/* Enable master counters */
  	spx5_wr(PTP_PTP_DOM_CFG_PTP_ENA_SET(0x7), sparx5, PTP_PTP_DOM_CFG);
  
@@ -534,7 +534,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  		port = sparx5->ports[i];
  		if (!port)
  			continue;
-@@ -646,7 +656,7 @@ void sparx5_ptp_deinit(struct sparx5 *sp
+@@ -652,7 +662,7 @@ void sparx5_ptp_deinit(struct sparx5 *sp
  	struct sparx5_port *port;
  	int i;
  
