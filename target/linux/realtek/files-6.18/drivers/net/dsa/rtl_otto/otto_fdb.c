@@ -530,6 +530,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int mc_group;
+	bool in_cam;
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
@@ -547,49 +548,36 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	mutex_lock(&priv->reg_mutex);
 
+	/* The entry may sit in the CAM while its hash bucket has room again */
+	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
+	if (idx < 0)
+		idx = otto_l2_find_cam_entry(priv, seed, true, &e);
+	if (idx >= 0) {
+		otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
+		goto out;
+	}
+
 	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+	in_cam = idx < 0;
+	if (in_cam)
+		idx = otto_l2_find_cam_entry(priv, seed, false, &e);
 
-	/* Found an existing or empty entry */
-	if (idx >= 0) {
-		if (e.valid) {
-			pr_debug("Found an existing entry %016llx, mc_group %d\n",
-				 ether_addr_to_u64(e.mac), e.mc_portmask_index);
-			otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		} else {
-			pr_debug("New entry for seed %016llx\n", seed);
-			mc_group = otto_fdb_mc_group_alloc(priv, port);
-			if (mc_group < 0) {
-				err = -ENOSPC;
-				goto out;
-			}
-			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-			priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
-		}
+	if (idx < 0) {
+		err = -ENOSPC;
 		goto out;
 	}
 
-	/* Hash buckets full, try CAM */
-	idx = otto_l2_find_cam_entry(priv, seed, false, &e);
-
-	if (idx >= 0) {
-		if (e.valid) {
-			pr_debug("Found existing CAM entry %016llx, mc_group %d\n",
-				 ether_addr_to_u64(e.mac), e.mc_portmask_index);
-			otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		} else {
-			pr_debug("New entry\n");
-			mc_group = otto_fdb_mc_group_alloc(priv, port);
-			if (mc_group < 0) {
-				err = -ENOSPC;
-				goto out;
-			}
-			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-			priv->r->write_cam(idx, &e);
-		}
+	mc_group = otto_fdb_mc_group_alloc(priv, port);
+	if (mc_group < 0) {
+		err = -ENOSPC;
 		goto out;
 	}
 
-	err = -ENOSPC;
+	otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
+	if (in_cam)
+		priv->r->write_cam(idx, &e);
+	else
+		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
 
 out:
 	mutex_unlock(&priv->reg_mutex);
