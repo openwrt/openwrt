@@ -28,6 +28,7 @@ define Package/gcc/Default
   CATEGORY:=Base system
   URL:=https://gcc.gnu.org/
   VERSION:=$(LIBGCC_VERSION)-r$(PKG_RELEASE)
+  CPE_ID:=cpe:/a:gnu:gcc
 endef
 
 define Package/libgcc
