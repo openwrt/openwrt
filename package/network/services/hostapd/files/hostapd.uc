@@ -835,6 +835,13 @@ const BSS_INPLACE_FIELDS = {
 		supported: bss_qos_map_ctrl,
 		apply: bss_qos_map_apply,
 	},
+	// One line per broadcast TWT schedule, so the apply takes all lines of
+	// the key; hostapd keeps an unchanged schedule and its members.
+	btwt: {
+		lines: true,
+		apply: (bss, ifname, value) =>
+			bss_ctrl_ok(bss, ifname, `BTWT_CONFIG ${join(";", value)}`),
+	},
 };
 
 function bss_inplace_field(bss, key)
@@ -871,6 +878,18 @@ function bss_inplace_changes(config, prev, bss, changed)
 		if (!bss_inplace_field(bss, val[0]))
 			inplace = false;
 		changes[val[0]] = { value: val[1] };
+	}
+
+	for (let key, change in changes) {
+		if (!BSS_INPLACE_FIELDS[key]?.lines)
+			continue;
+
+		change.value = [];
+		for (let line in data) {
+			let val = split(line, "=", 2);
+			if (val[0] == key)
+				push(change.value, val[1]);
+		}
 	}
 
 	return (inplace && length(changes)) ? changes : null;

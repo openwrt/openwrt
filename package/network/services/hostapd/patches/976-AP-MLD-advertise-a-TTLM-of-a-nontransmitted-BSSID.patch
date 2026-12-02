@@ -29,9 +29,6 @@ the driver flags and its transmitted BSSID), not on the other links of
 its AP MLD, so that the start of a link does not change the split
 either.
 
-nl80211_copy.h also takes NL80211_EXT_FEATURE_AP_BCAST_TWT from the
-kernel, since the new feature follows it there.
-
 Based on the MediaTek feed patch 0191 "mtk: hostapd: add 11v + adv-TTLM
 support" of Michael-CY Lee, reworked: a profile always carries the
 element of its AP MLD, so that its switch time and duration never come
@@ -109,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -3455,6 +3479,14 @@ bss_added:
+@@ -3458,6 +3482,14 @@ bss_added:
  #ifdef CONFIG_IEEE80211BE
  setup_mld:
  	if (hapd->conf->mld_ap && !first) {
@@ -126,17 +123,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			   ", own_addr=" MACSTR,
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1092,6 +1092,7 @@ int hostapd_link_remove(struct hostapd_d
- bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
- void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
- void hostapd_mld_bss_param_change(struct hostapd_data *hapd);
+@@ -1124,6 +1124,7 @@ void hostapd_btwt_beacon_stop(struct hos
+ void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
+ void hostapd_btwt_flush(struct hostapd_data *hapd);
+ void hostapd_btwt_config_apply(struct hostapd_data *hapd);
 +bool hostapd_adv_ttlm_link_capable(struct hostapd_data *link_bss);
  int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
  			     u32 switch_time, u32 duration);
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13211,6 +13211,42 @@ static size_t hostapd_mbssid_ext_capa(st
+@@ -13230,6 +13230,42 @@ static bool hostapd_mbssid_tx_twt(struct
  }
  
  
@@ -179,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
  					  u32 frame_type, size_t *bss_index,
  					  const u8 *known_bss,
-@@ -13238,8 +13274,9 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13258,8 +13294,9 @@ static size_t hostapd_eid_mbssid_elem_le
  	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
  		struct hostapd_data *bss = hapd->iface->bss[i];
  		const u8 *auth, *rsn = NULL, *rsnx = NULL;
@@ -190,7 +187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13293,11 +13330,17 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13316,11 +13353,17 @@ static size_t hostapd_eid_mbssid_elem_le
  		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  				bss, NULL, ml_probe_resp, false);
@@ -210,7 +207,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
  				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
-@@ -13398,7 +13441,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13421,7 +13464,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  				    bool ml_probe_resp)
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
@@ -218,11 +215,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	size_t i, tx_xrate_len, elem_len = 1;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
- 
-@@ -13415,9 +13458,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
+@@ -13439,9 +13482,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		u8 *eid_len_pos, *nontx_bss_start = eid;
  		const u8 *auth, *rsn = NULL, *rsnx = NULL;
- 		u8 ie_count = 0, non_inherit_ie[3];
+ 		u8 ie_count = 0, non_inherit_ie[4];
 -		size_t auth_len = 0, xrate_len;
 +		size_t auth_len = 0, xrate_len, ttlm_reserve = 0;
  		u16 capab_info;
@@ -231,7 +228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13496,20 +13540,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13522,20 +13566,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);
@@ -264,7 +261,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -402,6 +402,9 @@ int hostapd_epcs_teardown_request(struct
+@@ -410,6 +410,9 @@ int hostapd_epcs_teardown_request(struct
  void hostapd_epcs_sta_list_changed(struct hostapd_data *hapd);
  void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta);
  
@@ -276,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				       u16 stype);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -4362,10 +4362,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
+@@ -4365,10 +4365,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
  	if (!hapd->conf->mld_ap)
  		return 0;
  
@@ -291,10 +288,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -2738,6 +2738,10 @@ struct wpa_driver_capa {
- /** Driver applies the EPCS priority access state of a non-AP MLD, see
-  * set_sta_epcs */
- #define WPA_DRIVER_FLAGS2_AP_EPCS		0x0001000000000000ULL
+@@ -2741,6 +2741,10 @@ struct wpa_driver_capa {
+ /** Driver supports broadcast TWT schedules of an AP and keeps their Target
+  * Wake Time fields current in the Beacon frames, see add_btwt */
+ #define WPA_DRIVER_FLAGS2_AP_BCAST_TWT		0x0002000000000000ULL
 +/** Driver runs an advertised TTLM of an AP MLD where an affiliated AP of the
 + * AP MLD is a nontransmitted BSSID, and counts the Expected Duration in its
 + * profile down, see adv_ttlm_request */
@@ -304,9 +301,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * and 37.33) handling */
 --- a/src/drivers/driver_nl80211_capa.c
 +++ b/src/drivers/driver_nl80211_capa.c
-@@ -619,6 +619,9 @@ static void wiphy_info_ext_feature_flags
- 			      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE))
- 		capa->flags2 |= WPA_DRIVER_FLAGS2_MBSSID_CRIT_UPDATE;
+@@ -622,6 +622,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_AP_BCAST_TWT))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_BCAST_TWT;
  	if (ext_feature_isset(ext_features, len,
 +			      NL80211_EXT_FEATURE_MBSSID_ADV_TTLM))
 +		capa->flags2 |= WPA_DRIVER_FLAGS2_MBSSID_ADV_TTLM;
@@ -327,15 +324,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
   *	the requested mapping. Sent for each link of the AP MLD, with
   *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
-@@ -7645,6 +7647,18 @@ enum nl80211_feature_flags {
-  * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
-  *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
-  *	the AP MLD interface.
-+ * @NL80211_EXT_FEATURE_AP_BCAST_TWT: The driver supports broadcast TWT
-+ *	schedules on an AP (IEEE 802.11-2024, 26.8.3), set with
-+ *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
-+ *	keeps the Target Wake Time field of each broadcast TWT parameter set of
-+ *	a schedule current in the Beacon frames of the link.
+@@ -7678,6 +7680,13 @@ enum nl80211_feature_flags {
+  *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
+  *	keeps the Target Wake Time field of each broadcast TWT parameter set of
+  *	a schedule current in the Beacon frames of the link.
 + * @NL80211_EXT_FEATURE_MBSSID_ADV_TTLM: With
 + *	%NL80211_EXT_FEATURE_AP_ADV_TTLM, the driver also advertises a
 + *	TID-to-link mapping of an AP MLD where an affiliated AP of the AP MLD
@@ -343,15 +335,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	element of the AP MLD to the Nontransmitted BSSID Profile of that
 + *	affiliated AP, and the driver counts its Expected Duration field down
 + *	in the Beacon frames of the transmitted BSSID.
-  * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
-  *	answers an EPCS Priority Access Enable Request of the AP MLD with
-  *	%NL80211_CMD_EPCS_CFG.
-@@ -7742,6 +7756,8 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
- 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7774,6 +7783,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_EPCS,
-+	NL80211_EXT_FEATURE_AP_BCAST_TWT,
-+	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_EPCS_STA_RESP,
+ 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
++	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  
  	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
