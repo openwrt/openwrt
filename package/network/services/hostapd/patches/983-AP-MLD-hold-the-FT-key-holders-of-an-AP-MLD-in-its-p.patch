@@ -1,0 +1,472 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 12:00:00 +0100
+Subject: [PATCH] AP MLD: hold the FT key holders of an AP MLD in its primary
+ authenticator
+
+IEEE Std 802.11be-2024 puts the R0KH and the R1KH of an AP MLD into the
+SME of the AP MLD. The R1KH-ID is the MAC address of the entity that
+stores the PMK-R1, and the same address identifies the R1KH towards the
+STA and towards the R0KH. hostapd ran one R0KH and one R1KH for each
+affiliated AP instead: each link had its own PMK-R0 and PMK-R1 cache,
+advertised its link address as the R1KH-ID, and sent and accepted the
+frames of the R0KH-R1KH protocol only with its link address. A PMK-R1
+that another AP pushed to the AP MLD reached no link, and an FT
+authentication on a link other than the one that held the key failed.
+
+Give an AP MLD one R0KH and one R1KH:
+- the links share the FT key cache of the primary authenticator, as
+  they share the MLD-level PMKSA cache, and the cache moves to the next
+  primary authenticator with it;
+- r1_key_holder defaults to the AP MLD address;
+- the primary authenticator sends the frames of the R0KH-R1KH protocol
+  from the AP MLD address and alone accepts those to the AP MLD address
+  and to a group address, and the other links drop them;
+- the PMK-R1 pull and push of every link go through the primary
+  authenticator, and a pull response finds the STA on any link.
+
+A peer whose r0kh or r1kh entry names a link address of an AP MLD needs
+the AP MLD address instead. The FT Action frames over the DS keep the
+link addresses.
+
+The MediaTek feed patches 0158 "mtk: hostapd: FT: Add rrb frame support
+mld address", 0161 "mtk: hostapd: FT: Use primary wpa_auth to handle rrb
+in ml sta connect" and 0171 "mtk: hostapd: FT: Add rrb frame support
+remove sta" of Allen Ye served as references.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -3514,6 +3514,12 @@ setup_mld:
+ 			hapd->iconf->ieee80211ax;
+ 
+ #ifdef CONFIG_IEEE80211R_AP
++#ifdef CONFIG_IEEE80211BE
++	/* The R1KH of an AP MLD is one entity for all its links */
++	if (is_zero_ether_addr(conf->r1_key_holder) && conf->mld_ap &&
++	    hapd->mld)
++		os_memcpy(conf->r1_key_holder, hapd->mld->mld_addr, ETH_ALEN);
++#endif /* CONFIG_IEEE80211BE */
+ 	if (is_zero_ether_addr(conf->r1_key_holder))
+ 		os_memcpy(conf->r1_key_holder, hapd->own_addr, ETH_ALEN);
+ #endif /* CONFIG_IEEE80211R_AP */
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -181,7 +181,7 @@ static int wpa_get_link_sta_auth(struct
+ }
+ 
+ 
+-static struct wpa_authenticator *
++struct wpa_authenticator *
+ wpa_get_link_auth(struct wpa_authenticator *wpa_auth, int link_id)
+ {
+ 	struct wpa_get_link_auth_ctx ctx;
+@@ -212,7 +212,7 @@ static int wpa_get_primary_auth_cb(struc
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+-static struct wpa_authenticator *
++struct wpa_authenticator *
+ wpa_get_primary_auth(struct wpa_authenticator *wpa_auth)
+ {
+ #ifdef CONFIG_IEEE80211BE
+@@ -882,11 +882,16 @@ struct wpa_authenticator * wpa_init(cons
+ 			goto fail;
+ 		}
+ 		wpa_auth->ml_pmksa = pa->ml_pmksa;
++#ifdef CONFIG_IEEE80211R_AP
++		/* The R0KH and the R1KH of an AP MLD serve all its links */
++		wpa_auth->ft_pmk_cache = pa->ft_pmk_cache;
++#endif /* CONFIG_IEEE80211R_AP */
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+-	wpa_auth->ft_pmk_cache = wpa_ft_pmk_cache_init();
++	if (!wpa_auth->ft_pmk_cache)
++		wpa_auth->ft_pmk_cache = wpa_ft_pmk_cache_init();
+ 	if (!wpa_auth->ft_pmk_cache) {
+ 		wpa_printf(MSG_ERROR, "FT PMK cache initialization failed.");
+ 		goto fail;
+@@ -986,6 +991,10 @@ void wpa_deinit(struct wpa_authenticator
+ 	pmksa_cache_auth_deinit(wpa_auth->pmksa);
+ 
+ #ifdef CONFIG_IEEE80211BE
++	/* The other links of the AP MLD keep using the FT key cache */
++	if (wpa_auth->is_ml && !wpa_auth->primary_auth)
++		wpa_auth->ft_pmk_cache = NULL;
++
+ 	if (wpa_auth->is_ml && wpa_auth->primary_auth) {
+ 		next_pa = wpa_auth->cb->next_primary_auth(wpa_auth->cb_ctx);
+ 
+@@ -998,6 +1007,7 @@ void wpa_deinit(struct wpa_authenticator
+ 			 */
+ 			next_pa->primary_auth = true;
+ 			pmksa_cache_auth_set_ctx(next_pa->ml_pmksa, next_pa);
++			wpa_auth->ft_pmk_cache = NULL;
+ 			if (next_pa->conf.wpa_group_rekey)
+ 				eloop_register_timeout(
+ 					next_pa->conf.wpa_group_rekey,
+@@ -1007,7 +1017,8 @@ void wpa_deinit(struct wpa_authenticator
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+-	wpa_ft_pmk_cache_deinit(wpa_auth->ft_pmk_cache);
++	if (wpa_auth->ft_pmk_cache)
++		wpa_ft_pmk_cache_deinit(wpa_auth->ft_pmk_cache);
+ 	wpa_auth->ft_pmk_cache = NULL;
+ 	wpa_ft_deinit(wpa_auth);
+ #endif /* CONFIG_IEEE80211R_AP */
+--- a/src/ap/wpa_auth.h
++++ b/src/ap/wpa_auth.h
+@@ -610,6 +610,9 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+ 		       const u8 *dst_addr, u8 oui_suffix, const u8 *data,
+ 		       size_t data_len);
+ void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr);
++const u8 * wpa_ft_rrb_oui_addr(struct wpa_authenticator *wpa_auth);
++bool wpa_ft_rrb_oui_dst_match(struct wpa_authenticator *wpa_auth,
++			      const u8 *dst);
+ void wpa_ft_deinit(struct wpa_authenticator *wpa_auth);
+ void wpa_ft_sta_deinit(struct wpa_state_machine *sm);
+ int wpa_ft_fetch_pmk_r1(struct wpa_authenticator *wpa_auth,
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -640,6 +640,61 @@ static int wpa_ft_rrb_send(struct wpa_au
+ }
+ 
+ 
++static struct wpa_authenticator *
++wpa_ft_rrb_auth(struct wpa_authenticator *wpa_auth)
++{
++	struct wpa_authenticator *primary = wpa_get_primary_auth(wpa_auth);
++
++	return primary ? primary : wpa_auth;
++}
++
++
++const u8 * wpa_ft_rrb_oui_addr(struct wpa_authenticator *wpa_auth)
++{
++#ifdef CONFIG_IEEE80211BE
++	if (wpa_auth->is_ml)
++		return wpa_auth->mld_addr;
++#endif /* CONFIG_IEEE80211BE */
++	return wpa_auth->addr;
++}
++
++
++bool wpa_ft_rrb_oui_dst_match(struct wpa_authenticator *wpa_auth,
++			      const u8 *dst)
++{
++#ifdef CONFIG_IEEE80211BE
++	if (wpa_auth->is_ml && !wpa_auth->primary_auth)
++		return false;
++#endif /* CONFIG_IEEE80211BE */
++	return is_multicast_ether_addr(dst) ||
++		ether_addr_equal(dst, wpa_ft_rrb_oui_addr(wpa_auth));
++}
++
++
++static int wpa_ft_for_each_sta(struct wpa_authenticator *wpa_auth,
++			       int (*cb)(struct wpa_state_machine *sm,
++					 void *ctx),
++			       void *cb_ctx)
++{
++#ifdef CONFIG_IEEE80211BE
++	int link_id;
++
++	if (wpa_auth->is_ml) {
++		for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++			struct wpa_authenticator *link_auth;
++
++			link_auth = wpa_get_link_auth(wpa_auth, link_id);
++			if (link_auth &&
++			    wpa_auth_for_each_sta(link_auth, cb, cb_ctx))
++				return 1;
++		}
++		return 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
++	return wpa_auth_for_each_sta(wpa_auth, cb, cb_ctx);
++}
++
++
+ static int wpa_ft_rrb_oui_send(struct wpa_authenticator *wpa_auth,
+ 			       const u8 *dst, u8 oui_suffix,
+ 			       const u8 *data, size_t data_len)
+@@ -976,7 +1031,7 @@ wpa_ft_rrb_seq_req(struct wpa_authentica
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Send sequence number request from " MACSTR
+ 		   " to " MACSTR,
+-		   MAC2STR(wpa_auth->addr), MAC2STR(src_addr));
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(src_addr));
+ 	item = os_zalloc(sizeof(*item));
+ 	if (!item)
+ 		goto err;
+@@ -1012,7 +1067,8 @@ wpa_ft_rrb_seq_req(struct wpa_authentica
+ 	seq_req_auth[0].data = item->nonce;
+ 
+ 	if (wpa_ft_rrb_build(key, key_len, NULL, NULL, seq_req_auth, NULL,
+-			     wpa_auth->addr, FT_PACKET_R0KH_R1KH_SEQ_REQ,
++			     wpa_ft_rrb_oui_addr(wpa_auth),
++			     FT_PACKET_R0KH_R1KH_SEQ_REQ,
+ 			     &packet, &packet_len) < 0) {
+ 		item = NULL; /* some other seq resp might still accept this */
+ 		goto err;
+@@ -2041,7 +2097,8 @@ static void wpa_ft_expire_pull(void *elo
+ 	wpa_printf(MSG_DEBUG, "FT: Timeout pending pull request for " MACSTR,
+ 		   MAC2STR(sm->addr));
+ 	if (sm->ft_pending_pull_left_retries <= 0)
+-		wpa_ft_block_r0kh(sm->wpa_auth, sm->r0kh_id, sm->r0kh_id_len);
++		wpa_ft_block_r0kh(wpa_ft_rrb_auth(sm->wpa_auth), sm->r0kh_id,
++				  sm->r0kh_id_len);
+ 
+ 	/* cancel multiple timeouts */
+ 	eloop_cancel_timeout(wpa_ft_expire_pull, sm, NULL);
+@@ -2053,9 +2110,10 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 			      const u8 *ies, size_t ies_len,
+ 			      const u8 *pmk_r0_name)
+ {
++	struct wpa_authenticator *wpa_auth = wpa_ft_rrb_auth(sm->wpa_auth);
+ 	struct ft_remote_r0kh *r0kh, *r0kh_wildcard;
+ 	u8 *packet = NULL;
+-	const u8 *key, *f_r1kh_id = sm->wpa_auth->conf.r1_key_holder;
++	const u8 *key, *f_r1kh_id = wpa_auth->conf.r1_key_holder;
+ 	size_t packet_len, key_len;
+ 	struct ft_rrb_seq f_seq;
+ 	int tsecs, tusecs, first;
+@@ -2083,21 +2141,21 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 	if (sm->ft_pending_pull_left_retries <= 0)
+ 		return -1;
+ 	first = sm->ft_pending_pull_left_retries ==
+-		sm->wpa_auth->conf.rkh_pull_retries;
++		wpa_auth->conf.rkh_pull_retries;
+ 	sm->ft_pending_pull_left_retries--;
+ 
+-	wpa_ft_rrb_lookup_r0kh(sm->wpa_auth, sm->r0kh_id, sm->r0kh_id_len,
++	wpa_ft_rrb_lookup_r0kh(wpa_auth, sm->r0kh_id, sm->r0kh_id_len,
+ 			       &r0kh, &r0kh_wildcard);
+ 
+ 	/* Keep r0kh sufficiently long in the list for seq num check */
+-	r0kh_timeout = sm->wpa_auth->conf.rkh_pull_timeout / 1000 +
++	r0kh_timeout = wpa_auth->conf.rkh_pull_timeout / 1000 +
+ 		1 + ftRRBseqTimeout;
+ 	if (r0kh) {
+-		wpa_ft_rrb_r0kh_replenish(sm->wpa_auth, r0kh, r0kh_timeout);
++		wpa_ft_rrb_r0kh_replenish(wpa_auth, r0kh, r0kh_timeout);
+ 	} else if (r0kh_wildcard) {
+ 		wpa_printf(MSG_DEBUG, "FT: Using wildcard R0KH-ID");
+ 		/* r0kh->addr: updated by SEQ_RESP and wpa_ft_expire_pull */
+-		r0kh = wpa_ft_rrb_add_r0kh(sm->wpa_auth, r0kh_wildcard,
++		r0kh = wpa_ft_rrb_add_r0kh(wpa_auth, r0kh_wildcard,
+ 					   r0kh_wildcard->addr,
+ 					   sm->r0kh_id, sm->r0kh_id_len,
+ 					   r0kh_timeout);
+@@ -2112,7 +2170,7 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 			    sm->r0kh_id, sm->r0kh_id_len);
+ 		return -1;
+ 	}
+-	if (ether_addr_equal(r0kh->addr, sm->wpa_auth->addr)) {
++	if (ether_addr_equal(r0kh->addr, wpa_ft_rrb_oui_addr(wpa_auth))) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "FT: R0KH-ID points to self - no matching key available");
+ 		return -1;
+@@ -2124,14 +2182,14 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 	if (r0kh->seq->rx.num_last == 0) {
+ 		/* A sequence request will be sent out anyway when pull
+ 		 * response is received. Send it out now to avoid one RTT. */
+-		wpa_ft_rrb_seq_req(sm->wpa_auth, r0kh->seq, r0kh->addr,
++		wpa_ft_rrb_seq_req(wpa_auth, r0kh->seq, r0kh->addr,
+ 				   r0kh->id, r0kh->id_len, f_r1kh_id, key,
+ 				   key_len, NULL, 0, NULL, 0, NULL);
+ 	}
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 pull request from " MACSTR
+ 		   " to remote R0KH address " MACSTR,
+-		   MAC2STR(sm->wpa_auth->addr), MAC2STR(r0kh->addr));
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(r0kh->addr));
+ 
+ 	if (first &&
+ 	    random_get_bytes(sm->ft_pending_pull_nonce, FT_RRB_NONCE_LEN) < 0) {
+@@ -2146,7 +2204,8 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 	}
+ 
+ 	if (wpa_ft_rrb_build(key, key_len, req_enc, NULL, req_auth, NULL,
+-			     sm->wpa_auth->addr, FT_PACKET_R0KH_R1KH_PULL,
++			     wpa_ft_rrb_oui_addr(wpa_auth),
++			     FT_PACKET_R0KH_R1KH_PULL,
+ 			     &packet, &packet_len) < 0)
+ 		return -1;
+ 
+@@ -2158,11 +2217,11 @@ static int wpa_ft_pull_pmk_r1(struct wpa
+ 		return -1;
+ 	}
+ 
+-	tsecs = sm->wpa_auth->conf.rkh_pull_timeout / 1000;
+-	tusecs = (sm->wpa_auth->conf.rkh_pull_timeout % 1000) * 1000;
++	tsecs = wpa_auth->conf.rkh_pull_timeout / 1000;
++	tusecs = (wpa_auth->conf.rkh_pull_timeout % 1000) * 1000;
+ 	eloop_register_timeout(tsecs, tusecs, wpa_ft_expire_pull, sm, NULL);
+ 
+-	wpa_ft_rrb_oui_send(sm->wpa_auth, r0kh->addr, FT_PACKET_R0KH_R1KH_PULL,
++	wpa_ft_rrb_oui_send(wpa_auth, r0kh->addr, FT_PACKET_R0KH_R1KH_PULL,
+ 			    packet, packet_len);
+ 
+ 	os_free(packet);
+@@ -4181,7 +4240,7 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 pull response from " MACSTR
+ 		   " to " MACSTR,
+-		   MAC2STR(wpa_auth->addr), MAC2STR(src_addr));
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(src_addr));
+ 
+ 	resp[0].type = FT_RRB_S1KH_ID;
+ 	resp[0].len = f_s1kh_id_len;
+@@ -4209,12 +4268,13 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+ 	if (wpa_ft_fetch_pmk_r0(wpa_auth, f_s1kh_id, f_pmk_r0_name, &r0) < 0) {
+ 		wpa_printf(MSG_DEBUG, "FT: No matching PMK-R0-Name found");
+ 		ret = wpa_ft_rrb_build(key, key_len, resp, NULL, resp_auth,
+-				       NULL, wpa_auth->addr,
++				       NULL, wpa_ft_rrb_oui_addr(wpa_auth),
+ 				       FT_PACKET_R0KH_R1KH_RESP,
+ 				       &packet, &packet_len);
+ 	} else {
+ 		ret = wpa_ft_rrb_build_r0(key, key_len, resp, r0, f_r1kh_id,
+-					  f_s1kh_id, resp_auth, wpa_auth->addr,
++					  f_s1kh_id, resp_auth,
++					  wpa_ft_rrb_oui_addr(wpa_auth),
+ 					  FT_PACKET_R0KH_R1KH_RESP,
+ 					  &packet, &packet_len);
+ 	}
+@@ -4487,7 +4547,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+ 
+ 	os_memset(&ctx, 0, sizeof(ctx));
+ 	ctx.nonce = f_nonce;
+-	if (!wpa_auth_for_each_sta(wpa_auth, ft_get_sta_cb, &ctx)) {
++	if (!wpa_ft_for_each_sta(wpa_auth, ft_get_sta_cb, &ctx)) {
+ 		/* nonce not found */
+ 		wpa_printf(MSG_DEBUG, "FT: Invalid nonce");
+ 		return -1;
+@@ -4506,7 +4566,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+ 		return -1;
+ 
+ 	ctx.s1kh_id = s1kh_id;
+-	if (wpa_auth_for_each_sta(wpa_auth, ft_get_sta_cb, &ctx)) {
++	if (wpa_ft_for_each_sta(wpa_auth, ft_get_sta_cb, &ctx)) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "FT: Response to a pending pull request for " MACSTR,
+ 			   MAC2STR(ctx.sm->addr));
+@@ -4692,7 +4752,7 @@ static int wpa_ft_rrb_rx_seq_req(struct
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Send sequence number response from " MACSTR
+ 		   " to " MACSTR,
+-		   MAC2STR(wpa_auth->addr), MAC2STR(src_addr));
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(src_addr));
+ 
+ 	seq_resp_auth[0].type = FT_RRB_NONCE;
+ 	seq_resp_auth[0].len = f_nonce_len;
+@@ -4711,7 +4771,8 @@ static int wpa_ft_rrb_rx_seq_req(struct
+ 	seq_resp_auth[4].data = NULL;
+ 
+ 	if (wpa_ft_rrb_build(key, key_len, NULL, NULL, seq_resp_auth, NULL,
+-			     wpa_auth->addr, FT_PACKET_R0KH_R1KH_SEQ_RESP,
++			     wpa_ft_rrb_oui_addr(wpa_auth),
++			     FT_PACKET_R0KH_R1KH_SEQ_RESP,
+ 			     &packet, &packet_len) < 0)
+ 		goto out;
+ 
+@@ -4950,7 +5011,8 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+ 	wpa_printf(MSG_DEBUG, "FT: RRB-OUI(" MACSTR
+ 		   ") received frame from remote AP "
+ 		   MACSTR " oui_suffix=%u dst=" MACSTR,
+-		   MAC2STR(wpa_auth->addr), MAC2STR(src_addr), oui_suffix,
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(src_addr),
++		   oui_suffix,
+ 		   MAC2STR(dst_addr));
+ 	wpa_hexdump(MSG_MSGDUMP, "FT: RRB frame payload", data, data_len);
+ 
+@@ -5039,10 +5101,11 @@ static int wpa_ft_generate_pmk_r1(struct
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 push from " MACSTR
+ 		   " to remote R0KH address " MACSTR,
+-		   MAC2STR(wpa_auth->addr), MAC2STR(r1kh->addr));
++		   MAC2STR(wpa_ft_rrb_oui_addr(wpa_auth)), MAC2STR(r1kh->addr));
+ 
+ 	if (wpa_ft_rrb_build_r0(r1kh->key, sizeof(r1kh->key), push, pmk_r0,
+-				r1kh->id, s1kh_id, push_auth, wpa_auth->addr,
++				r1kh->id, s1kh_id, push_auth,
++				wpa_ft_rrb_oui_addr(wpa_auth),
+ 				FT_PACKET_R0KH_R1KH_PUSH,
+ 				&packet, &packet_len) < 0)
+ 		return -1;
+@@ -5057,10 +5120,12 @@ static int wpa_ft_generate_pmk_r1(struct
+ 
+ void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr)
+ {
+-	struct wpa_ft_pmk_cache *cache = wpa_auth->ft_pmk_cache;
++	struct wpa_ft_pmk_cache *cache;
+ 	struct wpa_ft_pmk_r0_sa *r0, *r0found = NULL;
+ 	struct ft_remote_r1kh *r1kh;
+ 
++	wpa_auth = wpa_ft_rrb_auth(wpa_auth);
++	cache = wpa_auth->ft_pmk_cache;
+ 	if (!wpa_auth->conf.pmk_r1_push)
+ 		return;
+ 	if (!wpa_auth->conf.r1kh_list)
+--- a/src/ap/wpa_auth_glue.c
++++ b/src/ap/wpa_auth_glue.c
+@@ -1135,8 +1135,8 @@ static int hostapd_wpa_auth_oui_iter(str
+ 			      src_hapd->conf->mobility_domain,
+ 			      MOBILITY_DOMAIN_ID_LEN) != 0)
+ 			continue; /* no matching FT SSID/mobility domain */
+-		if (!is_multicast_ether_addr(idata->dst_addr) &&
+-		    !ether_addr_equal(hapd->own_addr, idata->dst_addr))
++		if (!hapd->wpa_auth ||
++		    !wpa_ft_rrb_oui_dst_match(hapd->wpa_auth, idata->dst_addr))
+ 			continue; /* destination address does not match */
+ 
+ 		/* defer eth_p_oui_deliver until next eloop step as this is
+@@ -1156,7 +1156,8 @@ static int hostapd_wpa_auth_oui_iter(str
+ 			   MAC2STR(idata->dst_addr), idata->oui_suffix,
+ 			   (unsigned int) idata->data_len, data);
+ 
+-		os_memcpy(data->src_addr, src_hapd->own_addr, ETH_ALEN);
++		os_memcpy(data->src_addr, wpa_ft_rrb_oui_addr(src_hapd->wpa_auth),
++			  ETH_ALEN);
+ 		os_memcpy(data->dst_addr, idata->dst_addr, ETH_ALEN);
+ 		os_memcpy(data + 1, idata->data, idata->data_len);
+ 		data->data_len = idata->data_len;
+@@ -1217,7 +1218,8 @@ static int hostapd_wpa_auth_send_oui(voi
+ 	if (!oui_ctx)
+ 		return -1;
+ 
+-	return eth_p_oui_send(oui_ctx, hapd->own_addr, dst, data, data_len);
++	return eth_p_oui_send(oui_ctx, wpa_ft_rrb_oui_addr(hapd->wpa_auth), dst,
++			      data, data_len);
+ #else /* CONFIG_ETH_P_OUI */
+ 	return -1;
+ #endif /* CONFIG_ETH_P_OUI */
+@@ -1716,8 +1718,7 @@ static void hostapd_rrb_oui_receive(void
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: RRB received packet " MACSTR " -> "
+ 		   MACSTR, MAC2STR(src_addr), MAC2STR(dst_addr));
+-	if (!is_multicast_ether_addr(dst_addr) &&
+-	    !ether_addr_equal(hapd->own_addr, dst_addr))
++	if (!wpa_ft_rrb_oui_dst_match(hapd->wpa_auth, dst_addr))
+ 		return;
+ 	wpa_ft_rrb_oui_rx(hapd->wpa_auth, src_addr, dst_addr, oui_suffix, buf,
+ 			  len);
+--- a/src/ap/wpa_auth_i.h
++++ b/src/ap/wpa_auth_i.h
+@@ -342,6 +342,12 @@ void wpa_auth_store_ptksa(struct wpa_aut
+ 			  u32 life_time, const struct wpa_ptk *ptk);
+ const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm);
+ const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm);
++struct wpa_authenticator *
++wpa_get_primary_auth(struct wpa_authenticator *wpa_auth);
++#ifdef CONFIG_IEEE80211BE
++struct wpa_authenticator *
++wpa_get_link_auth(struct wpa_authenticator *wpa_auth, int link_id);
++#endif /* CONFIG_IEEE80211BE */
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+ int wpa_write_mdie(struct wpa_auth_config *conf, u8 *buf, size_t len);
