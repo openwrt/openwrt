@@ -676,7 +676,7 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 					  struct netlink_ext_ack *extack)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED;
+	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB;
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
 	if (priv->r->enable_learning)
@@ -744,6 +744,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 
 	/* Trap frames with an unknown source address on a locked port to the
 	 * CPU, so that an authenticator can inspect them and add an FDB entry.
+	 * With MAB, the bridge adds a locked entry for such an address itself.
 	 */
 	priv->r->set_l2_new_sa_trap(priv, port, !!(cached_flags & BR_PORT_LOCKED));
 
