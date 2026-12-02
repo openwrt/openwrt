@@ -42,6 +42,7 @@
 #define RTL821X_MAC_SDS_PAGE(sds, page)	(0x404 + (sds) * 0x20 + (page))
 
 #define RTL_PHYSR			MII_RESV2
+#define RTL_PHYSR_MDI			BIT(1)	/* else MDI-X */
 #define RTL_PHYSR_DUPLEX		BIT(3)
 #define RTL_PHYSR_SPEEDL		GENMASK(5, 4)
 #define RTL_PHYSR_SPEEDH		GENMASK(10, 9)
@@ -53,6 +54,8 @@
 
 #define RTL821X_PHYCR1			0x18
 #define RTL821X_PHYCR1_ALDPS_ENABLE	BIT(2)
+#define RTL821X_PHYCR1_MDI_MANUAL	BIT(9)
+#define RTL821X_PHYCR1_MDI		BIT(8)	/* with MDI_MANUAL, else MDI-X */
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
 
@@ -470,12 +473,20 @@ static int rtl8214fc_read_status(struct phy_device *phydev)
 	bool changed;
 	int ret;
 
+	phydev->mdix = ETH_TP_MDI_INVALID;
 	if (rtl8214fc_media_is_fibre(phydev)) {
 		phydev->port = PORT_FIBRE;
 		ret = genphy_c37_read_status(phydev, &changed);
 	} else {
 		phydev->port = PORT_TP;
 		ret = genphy_read_status(phydev);
+		if (!ret && phydev->link) {
+			ret = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL_PHYSR);
+			if (ret >= 0) {
+				phydev->mdix = ret & RTL_PHYSR_MDI ? ETH_TP_MDI : ETH_TP_MDI_X;
+				ret = 0;
+			}
+		}
 	}
 
 	/* Report a latched drop consumed by the recovery worker. */
@@ -900,6 +911,29 @@ static int rtl8214qf_read_status(struct phy_device *phydev)
 	return genphy_c37_read_status(phydev, &changed);
 }
 
+/* Returns 1 if the crossover mode of the copper side changed, 0 if not, or an error */
+static int rtl8214fc_config_mdix(struct phy_device *phydev)
+{
+	u16 val;
+
+	switch (phydev->mdix_ctrl) {
+	case ETH_TP_MDI:
+		val = RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI;
+		break;
+	case ETH_TP_MDI_X:
+		val = RTL821X_PHYCR1_MDI_MANUAL;
+		break;
+	case ETH_TP_MDI_AUTO:
+		val = 0;
+		break;
+	default:
+		return 0;
+	}
+
+	return phy_modify_paged_changed(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
+					RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI, val);
+}
+
 static int rtl8214fc_config_aneg(struct phy_device *phydev)
 {
 	int ret;
@@ -911,7 +945,9 @@ static int rtl8214fc_config_aneg(struct phy_device *phydev)
 		}
 		ret = genphy_c37_config_aneg(phydev);
 	} else {
-		ret = genphy_config_aneg(phydev);
+		ret = rtl8214fc_config_mdix(phydev);
+		if (ret >= 0)
+			ret = __genphy_config_aneg(phydev, ret);
 	}
 
 	return ret;
@@ -1300,6 +1336,7 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 
 	priv->phydev = phydev;
 	phydev->priv = priv;
+	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
 	INIT_DELAYED_WORK(&priv->fibre_rx_work, rtl8214fc_fibre_rx_work);
 	ret = devm_add_action_or_reset(dev, rtl8214fc_cancel_fibre_rx_work, priv);
 	if (ret)
