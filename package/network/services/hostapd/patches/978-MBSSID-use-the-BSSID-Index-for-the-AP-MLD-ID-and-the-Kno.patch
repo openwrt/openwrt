@@ -1,0 +1,103 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 12:00:00 +0100
+Subject: [PATCH] MBSSID: use the BSSID Index for the AP MLD ID and the Known
+ BSSID bitmap
+
+Since mbssid_index can set the BSSID Index of a nontransmitted BSSID,
+that index can differ from the position of the BSS in the set. The AP
+MLD ID of the Basic Multi-Link element and of the RNR, the lookup of
+the AP MLD ID of a multi-link probe request and the Known BSSID bitmap
+still use the position. IEEE Std 802.11be-2024 sets the AP MLD ID of a
+nontransmitted BSSID to its BSSID Index, and IEEE Std 802.11-2024 maps
+bit N of the Known BSSID bitmap to the BSSID Index N. A station that
+reads the AP MLD ID from the profile thus matches no RNR entry, and a
+probe that names an AP MLD ID or a known BSSID selects another BSS.
+
+Use the BSSID Index of the profile in all four places.
+
+Fixes: ce7b3c2caf5f ("MBSSID: Allow BSS Index and maximum number of BSSs to be configured")
+Fixes: 9cbd099c028f ("MBSSID: Handle RNR advertisement with MLO MBSSID")
+Fixes: f406756eb454 ("AP MLD: Add helper function to get non-TX BSS based on MBSSID index")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -7617,7 +7617,7 @@ u8 hostapd_get_mld_id(struct hostapd_dat
+ 	if (!hapd->conf->mld_ap)
+ 		return 255;
+ 
+-	return hostapd_mbssid_get_bss_index(hapd);
++	return hostapd_mbssid_get_bssid_index(hapd);
+ }
+ 
+ 
+@@ -7813,8 +7813,14 @@ u16 hostapd_get_punct_bitmap(struct host
+ struct hostapd_data *
+ hostapd_get_mbssid_bss_by_idx(struct hostapd_data *hapd, size_t idx)
+ {
+-	if (idx < hapd->iface->num_bss)
+-		return hapd->iface->bss[idx];
++	size_t i;
++
++	for (i = 0; i < hapd->iface->num_bss; i++) {
++		struct hostapd_data *bss = hapd->iface->bss[i];
++
++		if (hostapd_mbssid_get_bssid_index(bss) == idx)
++			return bss;
++	}
+ 
+ 	return NULL;
+ }
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -12871,7 +12871,9 @@ static bool hostapd_eid_rnr_bss(struct h
+ 		 *  b) Link ID advertised shall be 15.
+ 		 *  c) BPCC advertised shall be 255 */
+ 		/* MLD ID */
+-		*eid++ = match_idx;
++		*eid++ = match_idx < 255 ?
++			hostapd_mbssid_get_bssid_index(
++				reporting_hapd->iface->bss[match_idx]) : 255;
+ 		/* Link ID (Bit 3 to Bit 0)
+ 		 * BPCC (Bit 4 to Bit 7) */
+ 		*eid++ = match_idx < 255 ?
+@@ -13151,9 +13153,11 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+ }
+ 
+ 
+-static bool mbssid_known_bss(unsigned int i, const u8 *known_bss,
++static bool mbssid_known_bss(struct hostapd_data *bss, const u8 *known_bss,
+ 			     size_t known_bss_len)
+ {
++	unsigned int i = hostapd_mbssid_get_bssid_index(bss);
++
+ 	if (!known_bss || known_bss_len <= i / 8)
+ 		return false;
+ 	known_bss = &known_bss[i / 8];
+@@ -13179,7 +13183,7 @@ bool hostapd_mbssid_crit_update(struct h
+ 		struct hostapd_data *bss = iface->bss[i];
+ 
+ 		if (bss && bss->conf && bss->started &&
+-		    !mbssid_known_bss(i, known_bss, known_bss_len) &&
++		    !mbssid_known_bss(bss, known_bss, known_bss_len) &&
+ 		    hostapd_link_remove_critical_update(bss))
+ 			return true;
+ 	}
+@@ -13242,7 +13246,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		u8 ie_count = 0;
+ 
+ 		if (!bss || !bss->conf || !bss->started ||
+-		    mbssid_known_bss(i, known_bss, known_bss_len))
++		    mbssid_known_bss(bss, known_bss, known_bss_len))
+ 			continue;
+ 
+ 		/*
+@@ -13420,7 +13424,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		u8 mbssindex;
+ 
+ 		if (!bss || !bss->conf || !bss->started ||
+-		    mbssid_known_bss(i, known_bss, known_bss_len))
++		    mbssid_known_bss(bss, known_bss, known_bss_len))
+ 			continue;
+ 		conf = bss->conf;
+ 
