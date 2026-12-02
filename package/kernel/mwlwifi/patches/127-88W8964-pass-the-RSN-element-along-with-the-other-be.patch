@@ -1,0 +1,86 @@
+From 312d84c88bf6d43a7e5b05f6ce6977d8a423c24f Mon Sep 17 00:00:00 2001
+From: Anders Kaseorg <andersk@mit.edu>
+Date: Mon, 26 Oct 2026 07:45:08 +0000
+Subject: [PATCH] 88W8964: pass the RSN element along with the other beacon
+ elements
+
+With two BSSes on one radio whose RSN elements differ in length, the
+88W8964 firmware writes the RSN element from the BSS start command of
+both with the same length: the longer element keeps its length field,
+but everything past the shorter length is zeroed. For example, an RSNE
+with the SAE and FT-SAE AKMs next to one with only SAE loses half of
+its second AKM and its RSN capabilities, including "MFP required", so
+clients abort the 4-way handshake because the RSNE in message 3
+differs (reason 17). An RSNE with a group management cipher next to
+one without loses that cipher suite, so clients skip the network.
+
+Send the RSN element in the SET_IES element list instead, which the
+firmware copies as it is for each BSS, and leave it out of the BSS
+start command. The firmware then adds no RSN element of its own. The
+element ends up after the VHT Operation element rather than after
+Country, as the RSNX and Mobility Domain elements already do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Anders Kaseorg <andersk@mit.edu>
+[Georgi Valkov: use memcpy(), since db97edf2 has no mwl_fwcmd_append_ie();
+ check the length of the element list]
+Link: https://github.com/neheb/mwlwifi/pull/4
+Signed-off-by: Georgi Valkov <gvalkov@gmail.com>
+---
+ hif/fwcmd.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+--- a/hif/fwcmd.c
++++ b/hif/fwcmd.c
+@@ -579,6 +579,12 @@ static int mwl_fwcmd_set_ies(struct mwl_
+ 	if (beacon->ie_vht_len > sizeof(pcmd->ie_list_vht))
+ 		goto einval;
+ 
++	if (priv->chip_type == MWL8964 &&
++	    beacon->ie_meshid_len + beacon->ie_meshcfg_len +
++	    beacon->ie_meshchsw_len + beacon->ie_rsn48_len +
++	    beacon->ie_mde_len > sizeof(pcmd->ie_list_proprietary))
++		goto einval;
++
+ 	pcmd = (struct hostcmd_cmd_set_ies *)&priv->pcmd_buf[0];
+ 
+ 	mutex_lock(&priv->fwcmd_mutex);
+@@ -614,6 +620,16 @@ static int mwl_fwcmd_set_ies(struct mwl_
+ 		ie_list_len_proprietary += mwl_vif->beacon_info.ie_wmm_len;
+ 	}
+ 
++	/* The 88W8964 firmware cuts the RSN element from the BSS start
++	 * command of every BSS on the radio to the same length, so pass
++	 * it along with the other elements instead.
++	 */
++	if (priv->chip_type == MWL8964) {
++		memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
++		       beacon->ie_rsn48_ptr, beacon->ie_rsn48_len);
++		ie_list_len_proprietary += mwl_vif->beacon_info.ie_rsn48_len;
++	}
++
+ 	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
+ 	       beacon->ie_mde_ptr, beacon->ie_mde_len);
+ 	ie_list_len_proprietary += mwl_vif->beacon_info.ie_mde_len;
+@@ -665,7 +681,7 @@ static int mwl_fwcmd_set_ap_beacon(struc
+ 	if (mwl_vif->beacon_info.ie_rsn_len > sizeof(pcmd->start_cmd.rsn_ie))
+ 		goto ielenerr;
+ 
+-	if (mwl_vif->beacon_info.ie_rsn48_len >
++	if (priv->chip_type != MWL8964 && mwl_vif->beacon_info.ie_rsn48_len >
+ 	    sizeof(pcmd->start_cmd.rsn48_ie))
+ 		goto ielenerr;
+ 
+@@ -700,8 +716,10 @@ static int mwl_fwcmd_set_ap_beacon(struc
+ 	memcpy(&pcmd->start_cmd.rsn_ie, mwl_vif->beacon_info.ie_rsn_ptr,
+ 	       mwl_vif->beacon_info.ie_rsn_len);
+ 
+-	memcpy(&pcmd->start_cmd.rsn48_ie, mwl_vif->beacon_info.ie_rsn48_ptr,
+-	       mwl_vif->beacon_info.ie_rsn48_len);
++	if (priv->chip_type != MWL8964)
++		memcpy(&pcmd->start_cmd.rsn48_ie,
++		       mwl_vif->beacon_info.ie_rsn48_ptr,
++		       mwl_vif->beacon_info.ie_rsn48_len);
+ 
+ 	memcpy(pcmd->start_cmd.b_rate_set, mwl_vif->beacon_info.b_rate_set,
+ 	       SYSADPT_MAX_DATA_RATES_G);
