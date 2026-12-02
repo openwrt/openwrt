@@ -51,6 +51,8 @@
 #define RTL821X_SRAM_ADDR		0x1b
 #define RTL821X_SRAM_DATA		0x1c
 
+#define RTL821X_PHYCR1			0x18
+#define RTL821X_PHYCR1_ALDPS_ENABLE	BIT(2)
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
 
@@ -385,6 +387,8 @@ static void rtl8214fc_media_set(struct phy_device *phydev, bool set_fibre)
 static int rtl8214fc_set_tunable(struct phy_device *phydev,
 				 struct ethtool_tunable *tuna, const void *data)
 {
+	u16 val;
+
 	/*
 	 * The RTL8214FC driver usually detects insertion of SFP modules and automatically toggles
 	 * between copper and fiber. There may be cases where the user wants to switch the port on
@@ -398,6 +402,21 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 	case ETHTOOL_PHY_DOWNSHIFT:
 		rtl8214fc_media_set(phydev, !rtl8214fc_media_is_fibre(phydev));
 		return 0;
+	case ETHTOOL_PHY_EDPD:
+		/* Link down power saving (ALDPS) of the copper side, on after reset */
+		switch (*(const u16 *)data) {
+		case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
+			val = RTL821X_PHYCR1_ALDPS_ENABLE;
+			break;
+		case ETHTOOL_PHY_EDPD_DISABLE:
+			val = 0;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		return phy_modify_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
+					RTL821X_PHYCR1_ALDPS_ENABLE, val);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -406,8 +425,24 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 static int rtl8214fc_get_tunable(struct phy_device *phydev,
 				 struct ethtool_tunable *tuna, void *data)
 {
-	/* Needed to make rtl8214fc_set_tunable() work */
-	return 0;
+	int val;
+
+	switch (tuna->id) {
+	case ETHTOOL_PHY_DOWNSHIFT:
+		/* The media of the port, see rtl8214fc_set_tunable() */
+		*(u8 *)data = rtl8214fc_media_is_fibre(phydev);
+		return 0;
+	case ETHTOOL_PHY_EDPD:
+		val = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1);
+		if (val < 0)
+			return val;
+
+		*(u16 *)data = val & RTL821X_PHYCR1_ALDPS_ENABLE ?
+			       ETHTOOL_PHY_EDPD_DFLT_TX_MSECS : ETHTOOL_PHY_EDPD_DISABLE;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static int rtl8214fc_get_features(struct phy_device *phydev)
