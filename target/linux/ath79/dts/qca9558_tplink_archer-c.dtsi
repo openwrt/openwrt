@@ -18,27 +18,31 @@
 		compatible = "gpio-leds";
 
 		led_system: system {
-			label = "green:system";
+			color = <LED_COLOR_ID_GREEN>;
+			function = "system";
 			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
 		usb1 {
-			label = "green:usb1";
+			color = <LED_COLOR_ID_GREEN>;
+			function = "usb1";
 			gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
 			trigger-sources = <&hub_port1>;
 			linux,default-trigger = "usbport";
 		};
 
 		usb2 {
-			label = "green:usb2";
+			color = <LED_COLOR_ID_GREEN>;
+			function = "usb2";
 			gpios = <&gpio 18 GPIO_ACTIVE_LOW>;
 			trigger-sources = <&hub_port0>;
 			linux,default-trigger = "usbport";
 		};
 
 		qss {
-			label = "green:qss";
+			color = <LED_COLOR_ID_GREEN>;
+			function = "qss";
 			gpios = <&gpio 15 GPIO_ACTIVE_LOW>;
 		};
 	};
