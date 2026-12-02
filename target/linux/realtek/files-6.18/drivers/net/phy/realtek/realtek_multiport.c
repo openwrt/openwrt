@@ -341,7 +341,7 @@ static void rtl8214fc_power_set(struct phy_device *phydev, int port, bool on)
 
 static int rtl8214fc_suspend(struct phy_device *phydev)
 {
-	rtl8214fc_power_set(phydev, PORT_MII, false);
+	rtl8214fc_power_set(phydev, PORT_TP, false);
 	rtl8214fc_power_set(phydev, PORT_FIBRE, false);
 
 	return 0;
@@ -351,7 +351,7 @@ static int rtl8214fc_resume(struct phy_device *phydev)
 {
 	bool set_fibre = rtl8214fc_media_is_fibre(phydev);
 
-	rtl8214fc_power_set(phydev, PORT_MII, !set_fibre);
+	rtl8214fc_power_set(phydev, PORT_TP, !set_fibre);
 	rtl8214fc_power_set(phydev, PORT_FIBRE, set_fibre);
 
 	return 0;
@@ -379,7 +379,7 @@ static void rtl8214fc_media_set(struct phy_device *phydev, bool set_fibre)
 	phy_unlock_mdio_bus(phydev);
 
 	if (!phydev->suspended) {
-		rtl8214fc_power_set(phydev, PORT_MII, !set_fibre);
+		rtl8214fc_power_set(phydev, PORT_TP, !set_fibre);
 		rtl8214fc_power_set(phydev, PORT_FIBRE, set_fibre);
 	}
 }
@@ -474,7 +474,7 @@ static int rtl8214fc_read_status(struct phy_device *phydev)
 		phydev->port = PORT_FIBRE;
 		ret = genphy_c37_read_status(phydev, &changed);
 	} else {
-		phydev->port = PORT_MII; /* for now aligend with rest of code */
+		phydev->port = PORT_TP;
 		ret = genphy_read_status(phydev);
 	}
 
