@@ -36,9 +36,9 @@ cudy,m3000-v2-yt8821-ubootmod|\
 cudy,tr3000-v1-ubootmod|\
 cudy,wbr3000uax-v1-ubootmod|\
 cudy,wr3000e-v1-ubootmod|\
-cudy,wr3000s-v1-ubootmod|\
 cudy,wr3000h-v1-ubootmod|\
 cudy,wr3000p-v1-ubootmod|\
+cudy,wr3000s-v1-ubootmod|\
 glinet,gl-be10000-ubootmod|\
 h3c,magic-nx30-pro|\
 imou,hx21|\
@@ -88,18 +88,9 @@ huasifei,wh3000|\
 nradio,c8-668gl)
 	ubootenv_add_mmc "u-boot-env" "" "0x0" "0x80000"
 	;;
-glinet,gl-be14000)
-	envdev="$(find_mmc_part "u-boot-env")"
-	envcfg=/tmp/fw_env.config.detect
-	printf '%s 0x0 0x40000 0x40000 1\n%s 0x40000 0x40000 0x40000 1\n' \
-		"$envdev" "$envdev" > "$envcfg"
-	if [ -z "$(fw_printenv -c "$envcfg" 2>&1 >/dev/null)" ]; then
-		ubootenv_add_mmc "u-boot-env" "" "0x0" "0x40000" "0x40000" "1"
-		ubootenv_add_mmc "u-boot-env" "" "0x40000" "0x40000" "0x40000" "1"
-	else
-		ubootenv_add_mmc "u-boot-env" "" "0x0" "0x80000"
-	fi
-	rm -f "$envcfg"
+alwaylink,m01k43|\
+teltonika,rutc50)
+	ubootenv_add_mtd "u-boot-env" "0x0" "0x10000" "0x10000"
 	;;
 asiarf,ap7986-003|\
 cetron,ct3003|\
@@ -166,6 +157,19 @@ dlink,aquila-pro-ai-m60-a1)
 gatonetworks,gdsp)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x10000" "0x10000"
 	;;
+glinet,gl-be14000)
+	envdev="$(find_mmc_part "u-boot-env")"
+	envcfg=/tmp/fw_env.config.detect
+	printf '%s 0x0 0x40000 0x40000 1\n%s 0x40000 0x40000 0x40000 1\n' \
+		"$envdev" "$envdev" > "$envcfg"
+	if [ -z "$(fw_printenv -c "$envcfg" 2>&1 >/dev/null)" ]; then
+		ubootenv_add_mmc "u-boot-env" "" "0x0" "0x40000" "0x40000" "1"
+		ubootenv_add_mmc "u-boot-env" "" "0x40000" "0x40000" "0x40000" "1"
+	else
+		ubootenv_add_mmc "u-boot-env" "" "0x0" "0x80000"
+	fi
+	rm -f "$envcfg"
+	;;
 glinet,gl-mt3000)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x80000" "0x20000"
 	;;
@@ -193,10 +197,6 @@ smartrg,sdg-8733a|\
 smartrg,sdg-8734|\
 smartrg,sdg-9000)
 	ubootenv_add_mmc "u-boot-env" "mmcblk0" "0x0" "0x8000" "0x8000"
-	;;
-teltonika,rutc50|\
-alwaylink,m01k43)
-	ubootenv_add_mtd "u-boot-env" "0x0" "0x10000" "0x10000"
 	;;
 tplink,archer-ax80-v1|\
 tplink,archer-ax80-v1-eu|\

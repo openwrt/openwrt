@@ -8,8 +8,8 @@ touch /etc/config/ubootenv
 board=$(board_name)
 
 case "$board" in
-gw,imx8m*|\
-gateworks,imx8m*)
+gateworks,imx8m*|\
+gw,imx8m*)
 	# board boots from emmc boot0 hardware partition
 	ubootenv_add_uci_config /dev/mmcblk2boot0 0x3f0000 0x8000
 	ubootenv_add_uci_config /dev/mmcblk2boot0 0x3f8000 0x8000
