@@ -2482,7 +2482,11 @@ let main_obj = {
 			radio: 0,
 		},
 		call: function(req) {
-			let phy_list = req.args.phy ? [ phy_name(req.args.phy, req.args.radio) ] : keys(hostapd.data.config);
+			let name = phy_name(req.args.phy, req.args.radio);
+			if (name && !hostapd.data.config[name])
+				return libubus.STATUS_NOT_FOUND;
+
+			let phy_list = name ? [ name ] : keys(hostapd.data.config);
 			for (let phy_name in phy_list) {
 				let phy = hostapd.data.config[phy_name];
 				let config = iface_load_config(phy.phy, phy.radio_idx, phy.orig_file);
