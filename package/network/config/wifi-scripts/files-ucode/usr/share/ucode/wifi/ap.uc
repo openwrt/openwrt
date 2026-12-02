@@ -453,7 +453,7 @@ function iface_macfilter(config) {
 	}
 
 	if (config.maclist)
-		file.write(join('\n', config.maclist));
+		file.write(join('\n', config.maclist) + '\n');
 
 	let macfile = fs.readfile(config.macfile);
 	if (macfile)
