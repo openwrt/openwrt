@@ -80,6 +80,7 @@
 
 struct rtl821x_shared_priv {
 	int base_addr;
+	unsigned long ports;	/* the PHYs that joined, by their offset from base_addr */
 	bool setup_done;	/* the chip has been set up (RTL8214QF) */
 };
 
@@ -89,13 +90,18 @@ struct rtl8214fc_priv {
 	atomic_t link_down_latched;
 };
 
-static int rtl821x_package_join(struct phy_device *phydev, unsigned int ports)
+/*
+ * Joins the package of up to @phys PHYs of @phydev: that of its ethernet-phy-package node or,
+ * without one and unless @require_package, that at the address aligned to @phys.
+ */
+static int rtl821x_package_join(struct phy_device *phydev, unsigned int phys,
+				bool require_package)
 {
 	struct device *dev = &phydev->mdio.dev;
 	struct device_node *parent __free(device_node) = of_get_parent(dev->of_node);
 	struct rtl821x_shared_priv *shared_priv;
 	u32 addr = phydev->mdio.addr;
-	u32 base_addr = addr & ~(ports - 1);
+	u32 base_addr = addr & ~(phys - 1);
 	int ret;
 
 	if (of_node_name_eq(parent, "ethernet-phy-package")) {
@@ -103,11 +109,12 @@ static int rtl821x_package_join(struct phy_device *phydev, unsigned int ports)
 		if (ret)
 			return dev_err_probe(dev, ret, "Missing or invalid PHY package reg\n");
 
-		if (base_addr > PHY_MAX_ADDR - ports ||
-		    addr < base_addr || addr - base_addr >= ports)
+		if (addr < base_addr || addr - base_addr >= phys)
 			return dev_err_probe(dev, -EINVAL,
 					     "Invalid %u-port PHY package base %u for PHY %u\n",
-					     ports, base_addr, addr);
+					     phys, base_addr, addr);
+	} else if (require_package) {
+		return dev_err_probe(dev, -EINVAL, "PHY must be in an ethernet-phy-package node\n");
 	}
 
 	ret = devm_phy_package_join(dev, phydev, base_addr, sizeof(*shared_priv));
@@ -116,6 +123,7 @@ static int rtl821x_package_join(struct phy_device *phydev, unsigned int ports)
 
 	shared_priv = phy_package_get_priv(phydev);
 	shared_priv->base_addr = base_addr;
+	set_bit(addr - base_addr, &shared_priv->ports);
 
 	return 0;
 }
@@ -627,7 +635,7 @@ static int rtl8214qf_probe(struct phy_device *phydev)
 {
 	int ret;
 
-	ret = rtl821x_package_join(phydev, 4);
+	ret = rtl821x_package_join(phydev, 4, false);
 	if (ret)
 		return ret;
 
@@ -871,12 +879,12 @@ static const struct sfp_upstream_ops rtl8214fc_sfp_ops = {
 
 static int rtl8214c_phy_probe(struct phy_device *phydev)
 {
-	return rtl821x_package_join(phydev, 4);
+	return rtl821x_package_join(phydev, 4, false);
 }
 
 static int rtl8218x_phy_probe(struct phy_device *phydev)
 {
-	return rtl821x_package_join(phydev, 8);
+	return rtl821x_package_join(phydev, 8, false);
 }
 
 static int rtl821x_config_init(struct phy_device *phydev)
@@ -1071,7 +1079,7 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 	struct rtl8214fc_priv *priv;
 	int ret;
 
-	ret = rtl821x_package_join(phydev, 4);
+	ret = rtl821x_package_join(phydev, 4, false);
 	if (ret)
 		return ret;
 
