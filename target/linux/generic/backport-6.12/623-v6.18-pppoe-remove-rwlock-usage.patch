@@ -229,7 +229,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  		if (error < 0)
  			goto err_put;
  
-@@ -1056,11 +1068,11 @@ static inline struct pppox_sock *pppoe_g
+@@ -1057,11 +1069,11 @@ static inline struct pppox_sock *pppoe_g
  	int i;
  
  	for (i = 0; i < PPPOE_HASH_SIZE; i++) {
@@ -243,7 +243,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  		}
  	}
  
-@@ -1069,19 +1081,19 @@ out:
+@@ -1070,19 +1082,19 @@ out:
  }
  
  static void *pppoe_seq_start(struct seq_file *seq, loff_t *pos)
@@ -266,7 +266,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  
  	++*pos;
  	if (v == SEQ_START_TOKEN) {
-@@ -1089,14 +1101,15 @@ static void *pppoe_seq_next(struct seq_f
+@@ -1090,14 +1102,15 @@ static void *pppoe_seq_next(struct seq_f
  		goto out;
  	}
  	po = v;
@@ -285,7 +285,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  			if (po)
  				break;
  		}
-@@ -1107,10 +1120,9 @@ out:
+@@ -1108,10 +1121,9 @@ out:
  }
  
  static void pppoe_seq_stop(struct seq_file *seq, void *v)
@@ -298,7 +298,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  }
  
  static const struct seq_operations pppoe_seq_ops = {
-@@ -1153,7 +1165,7 @@ static __net_init int pppoe_init_net(str
+@@ -1154,7 +1166,7 @@ static __net_init int pppoe_init_net(str
  	struct pppoe_net *pn = pppoe_pernet(net);
  	struct proc_dir_entry *pde;
  

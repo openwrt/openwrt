@@ -6,7 +6,7 @@ Subject: [PATCH] UGW_SW-29163: ATM oam support
 ---
 --- a/drivers/net/ppp/ppp_generic.c
 +++ b/drivers/net/ppp/ppp_generic.c
-@@ -2993,6 +2993,24 @@ char *ppp_dev_name(struct ppp_channel *c
+@@ -3084,6 +3084,24 @@ char *ppp_dev_name(struct ppp_channel *c
  	return name;
  }
  
@@ -31,7 +31,7 @@ Subject: [PATCH] UGW_SW-29163: ATM oam support
  
  /*
   * Disconnect a channel from the generic layer.
-@@ -3668,6 +3686,7 @@ EXPORT_SYMBOL(ppp_unregister_channel);
+@@ -3759,6 +3777,7 @@ EXPORT_SYMBOL(ppp_unregister_channel);
  EXPORT_SYMBOL(ppp_channel_index);
  EXPORT_SYMBOL(ppp_unit_number);
  EXPORT_SYMBOL(ppp_dev_name);
@@ -41,7 +41,7 @@ Subject: [PATCH] UGW_SW-29163: ATM oam support
  EXPORT_SYMBOL(ppp_output_wakeup);
 --- a/include/linux/ppp_channel.h
 +++ b/include/linux/ppp_channel.h
-@@ -75,6 +75,9 @@ extern int ppp_unit_number(struct ppp_ch
+@@ -76,6 +76,9 @@ extern int ppp_unit_number(struct ppp_ch
  /* Get the device name associated with a channel, or NULL if none */
  extern char *ppp_dev_name(struct ppp_channel *);
  

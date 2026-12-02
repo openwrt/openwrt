@@ -32,7 +32,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 
 --- a/drivers/net/dsa/b53/b53_common.c
 +++ b/drivers/net/dsa/b53/b53_common.c
-@@ -2099,10 +2099,12 @@ static void b53_arl_search_read_25(struc
+@@ -2162,10 +2162,12 @@ static void b53_arl_search_read_25(struc
  				   struct b53_arl_entry *ent)
  {
  	u64 mac_vid;
@@ -96,7 +96,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  {
 --- a/drivers/net/dsa/b53/b53_regs.h
 +++ b/drivers/net/dsa/b53/b53_regs.h
-@@ -328,7 +328,7 @@
+@@ -345,7 +345,7 @@
  #define   ARLTBL_VID_MASK_25		0xff
  #define   ARLTBL_VID_MASK		0xfff
  #define   ARLTBL_DATA_PORT_ID_S_25	48
@@ -105,7 +105,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  #define   ARLTBL_VID_S_65		53
  #define   ARLTBL_AGE_25			BIT_ULL(61)
  #define   ARLTBL_STATIC_25		BIT_ULL(62)
-@@ -374,6 +374,12 @@
+@@ -391,6 +391,12 @@
  
  /* Single register search result on 5325/5365 */
  #define B53_ARL_SRCH_RSTL_0_MACVID_25	0x24
