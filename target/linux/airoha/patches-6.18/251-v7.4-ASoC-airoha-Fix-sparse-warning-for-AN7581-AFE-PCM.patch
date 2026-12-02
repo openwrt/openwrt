@@ -1,0 +1,48 @@
+From cc466c77059ea6ce734f909ff4b156b036334cc3 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Fri, 25 Sep 2026 18:59:17 +0200
+Subject: [PATCH] ASoC: airoha: Fix sparse warning for AN7581 AFE PCM
+
+Fix sparse warning reported by kernel bot:
+
+sparse warnings: (new ones prefixed by >>)
+>> sound/soc/mediatek/an7581/an7581-afe-pcm.c:144:30: sparse: sparse: symbol 'an7581_afe_fe_ops' was not declared. Should it be static?
+>> sound/soc/mediatek/an7581/an7581-afe-pcm.c:419:14: sparse: sparse: incorrect type in assignment (different address spaces) @@     expected void *base @@     got void [noderef] __iomem * @@
+   sound/soc/mediatek/an7581/an7581-afe-pcm.c:419:14: sparse:     expected void *base
+   sound/soc/mediatek/an7581/an7581-afe-pcm.c:419:14: sparse:     got void [noderef] __iomem *
+>> sound/soc/mediatek/an7581/an7581-afe-pcm.c:439:42: sparse: sparse: incorrect type in argument 3 (different address spaces) @@     expected void [noderef] __iomem *regs @@     got void *base @@
+   sound/soc/mediatek/an7581/an7581-afe-pcm.c:439:42: sparse:     expected void [noderef] __iomem *regs
+
+Make an7581_afe_fe_ops static and add __iomem for the base from
+devm_platform_ioremap_resource.
+
+Fixes: 4974ffa0d6c2 ("ASoC: airoha: Add AFE driver for Airoha AN7581")
+Reported-by: kernel test robot <lkp@intel.com>
+Closes: https://lore.kernel.org/oe-kbuild-all/202609242059.t4FlJzOz-lkp@intel.com/
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20260925165919.5407-1-ansuelsmth@gmail.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ sound/soc/mediatek/an7581/an7581-afe-pcm.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/sound/soc/mediatek/an7581/an7581-afe-pcm.c
++++ b/sound/soc/mediatek/an7581/an7581-afe-pcm.c
+@@ -141,7 +141,7 @@ static int an7581_afe_fe_startup(struct
+ 	return ret;
+ }
+ 
+-const struct snd_soc_dai_ops an7581_afe_fe_ops = {
++static const struct snd_soc_dai_ops an7581_afe_fe_ops = {
+ 	.startup	= an7581_afe_fe_startup,
+ 	.shutdown	= mtk_afe_fe_shutdown,
+ 	.hw_params	= mtk_afe_fe_hw_params,
+@@ -375,7 +375,7 @@ static int an7581_afe_pcm_dev_probe(stru
+ 	struct reset_control *reset;
+ 	struct mtk_base_afe *afe;
+ 	int i, irq_id, ret;
+-	void *base;
++	void __iomem *base;
+ 
+ 	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
+ 	if (!afe)
