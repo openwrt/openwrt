@@ -88,7 +88,8 @@ channel=${config.radio.channel}
 	for (let i = 0; i < length(config.bss); i++) {
 		let bss = config.bss[i];
 		let type = i > 0 ? "bss" : "interface";
-		let nasid = bss.nasid ?? replace(bss.bssid, ":", "");
+		let nasid = bss.nasid ??
+			replace(bss.mld_ap ? bss.mld_bssid : bss.bssid, ":", "");
 		let bssid = bss.bssid;
 		if (bss.mld_ap)
 			bssid += "\nmld_addr=" + bss.mld_bssid;
