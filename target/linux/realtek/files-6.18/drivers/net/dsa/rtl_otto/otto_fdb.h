@@ -15,6 +15,12 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		      const struct dsa_db db);
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		       dsa_fdb_dump_cb_t *cb, void *data);
+int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
+			  const struct switchdev_obj_port_mdb *mdb,
+			  const struct dsa_db db);
+int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
+			  const struct switchdev_obj_port_mdb *mdb,
+			  const struct dsa_db db);
 
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
