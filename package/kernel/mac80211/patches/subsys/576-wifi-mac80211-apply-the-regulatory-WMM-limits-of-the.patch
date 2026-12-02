@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -3738,7 +3738,7 @@ static int ieee80211_set_txq_params(stru
+@@ -3739,7 +3739,7 @@ static int ieee80211_set_txq_params(stru
  	 */
  	p.uapsd = false;
  
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (drv_conf_tx(local, link, params->ac, &p)) {
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1252,6 +1252,7 @@ struct ieee80211_link_data {
+@@ -1262,6 +1262,7 @@ struct ieee80211_link_data {
  		struct ieee80211_link_data_ap ap;
  	} u;
  
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_tx_queue_params tx_conf[IEEE80211_NUM_ACS];
  
  	struct ieee80211_bss_conf *conf;
-@@ -2614,9 +2615,11 @@ enum ieee80211_conn_bw_limit
+@@ -2637,9 +2638,11 @@ enum ieee80211_conn_bw_limit
  ieee80211_min_bw_limit_from_chandef(struct cfg80211_chan_def *chandef);
  int ieee80211_frame_duration(enum nl80211_band band, size_t len,
  			     int rate, int erp, int short_preamble);
@@ -197,7 +197,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	if (sdata->vif.type != NL80211_IFTYPE_MONITOR &&
-@@ -2141,8 +2150,7 @@ int ieee80211_reconfig(struct ieee80211_
+@@ -2143,8 +2152,7 @@ int ieee80211_reconfig(struct ieee80211_
  			fallthrough;
  		case NL80211_IFTYPE_AP: /* AP stations are handled later */
  			for (i = 0; i < IEEE80211_NUM_ACS; i++)

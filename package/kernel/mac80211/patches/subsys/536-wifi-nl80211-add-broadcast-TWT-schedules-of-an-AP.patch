@@ -1,0 +1,489 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: nl80211: add broadcast TWT schedules of an AP
+
+A TWT scheduling AP announces broadcast TWT schedules in its Beacon
+frames (IEEE Std 802.11-2024), and stations join a schedule with a TWT
+Setup frame. cfg80211 has no command for such a schedule, so the driver
+does not learn the schedules that user space announces.
+
+Add commands that add and delete a broadcast TWT schedule of an AP
+link, and an extended feature with which the driver declares support.
+User space keeps building the broadcast TWT element of the Beacon
+frames, since the element order, the critical update of an AP MLD and
+the profiles of nontransmitted BSSIDs belong to it. The driver keeps the
+Target Wake Time field of each parameter set current, since it changes
+with each service period.
+
+Only a Broadcast TWT Persistence of 255 is accepted: a schedule lasts
+until it is deleted or its link stops, because nothing counts the field
+down. The TWT Wake Interval must be a whole number of TUs, since the
+Target Wake Time field gives the start of a service period in TUs.
+The Broadcast TWT Recommendation must be one that the standard defines,
+0 to 3, and the Recommendation 1 or 2 needs trigger-enabled service
+periods, since the AP must then set the Trigger field.
+
+Co-developed-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Signed-off-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1943,6 +1943,34 @@ struct cfg80211_adv_ttlm_event {
+ };
+ 
+ /**
++ * struct cfg80211_broadcast_twt_settings - broadcast TWT schedule of an AP
++ *
++ * Used with %NL80211_CMD_ADD_BROADCAST_TWT, see
++ * &enum nl80211_broadcast_twt_attrs.
++ *
++ * @id: Broadcast TWT ID, 0 to 31
++ * @min_wake_dur: Nominal Minimum TWT Wake Duration, in units of 256 us
++ * @mantissa: TWT Wake Interval Mantissa
++ * @exp: TWT Wake Interval Exponent; the wake interval in us is
++ *	@mantissa * 2^@exp, a multiple of 1024
++ * @trigger: the service periods hold Trigger frames
++ * @unannounced: the service periods are unannounced
++ * @recommendation: Broadcast TWT Recommendation, 0 to 3; 1 and 2 only with
++ *	@trigger
++ * @persistence: Broadcast TWT Persistence, 255 (present until deleted)
++ */
++struct cfg80211_broadcast_twt_settings {
++	u8 id;
++	u8 min_wake_dur;
++	u16 mantissa;
++	u8 exp;
++	bool trigger;
++	bool unannounced;
++	u8 recommendation;
++	u8 persistence;
++};
++
++/**
+  * struct station_parameters - station parameters
+  *
+  * Used to change and create a new station.
+@@ -5670,6 +5698,14 @@ struct mgmt_frame_regs {
+  *	associated non-AP MLD with the given MLD address; %NULL @params sets
+  *	the default mapping. See %NL80211_CMD_SET_TID_TO_LINK_MAPPING.
+  *	(invoked with the wiphy mutex held)
++ * @add_btwt: add a broadcast TWT schedule to an AP link, see
++ *	%NL80211_CMD_ADD_BROADCAST_TWT. cfg80211 checks that the link beacons.
++ *	The schedule ends when the link stops: the driver removes it in
++ *	@stop_ap, since cfg80211 does not call @del_btwt then.
++ *	(invoked with the wiphy mutex held)
++ * @del_btwt: delete the broadcast TWT schedule with the given Broadcast TWT
++ *	ID from an AP link, see %NL80211_CMD_DEL_BROADCAST_TWT.
++ *	(invoked with the wiphy mutex held)
+  * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
+  *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
+  *	is requested or established. (invoked with the wiphy mutex held)
+@@ -6083,6 +6119,11 @@ struct cfg80211_ops {
+ 	int	(*set_sta_ttlm)(struct wiphy *wiphy, struct net_device *dev,
+ 				const u8 *mac,
+ 				struct cfg80211_ttlm_params *params);
++	int	(*add_btwt)(struct wiphy *wiphy, struct net_device *dev,
++			    unsigned int link_id,
++			    const struct cfg80211_broadcast_twt_settings *settings);
++	int	(*del_btwt)(struct wiphy *wiphy, struct net_device *dev,
++			    unsigned int link_id, u8 id);
+ 	int	(*adv_ttlm_request)(struct wiphy *wiphy, struct net_device *dev,
+ 				    struct cfg80211_adv_ttlm_params *params);
+ 	void	(*adv_ttlm_cancel)(struct wiphy *wiphy, struct net_device *dev,
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1651,6 +1651,21 @@
+  *	driver knows, so that user space can time a change of the beacon of
+  *	such a link to its last TBTT before the removal.
+  *
++ * @NL80211_CMD_ADD_BROADCAST_TWT: Add a broadcast TWT schedule to the AP link
++ *	given by %NL80211_ATTR_MLO_LINK_ID, with the parameters in
++ *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. The Broadcast TWT ID must not be
++ *	in use on the link, and the TWT Wake Interval must be a multiple of
++ *	1024 us. User space puts the broadcast TWT element in the Beacon
++ *	frames; the driver or mac80211 keeps its Target Wake Time fields
++ *	current. The schedule ends when the AP link stops, for
++ *	example at %NL80211_CMD_STOP_AP, at the removal of the link, when the
++ *	interface goes down, or at a suspend without WoWLAN. See
++ *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
++ * @NL80211_CMD_DEL_BROADCAST_TWT: Delete the broadcast TWT schedule whose
++ *	Broadcast TWT ID %NL80211_ATTR_BROADCAST_TWT_PARAMS gives from the AP
++ *	link given by %NL80211_ATTR_MLO_LINK_ID. The members of the schedule
++ *	lose their membership.
++ *
+  * @NL80211_CMD_MAX: highest used command number
+  * @__NL80211_CMD_AFTER_LAST: internal use
+  */
+@@ -1950,6 +1965,9 @@ enum nl80211_commands {
+ 
+ 	NL80211_CMD_AP_REMOVAL_TIMER_STARTED,
+ 
++	NL80211_CMD_ADD_BROADCAST_TWT,
++	NL80211_CMD_DEL_BROADCAST_TWT,
++
+ 	/* add new commands above here */
+ 
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3505,6 +3523,11 @@ enum nl80211_commands {
+  *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
+  *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
+  *
++ * @NL80211_ATTR_BROADCAST_TWT_PARAMS: Nested attribute with the parameters
++ *	of a broadcast TWT schedule, see &enum nl80211_broadcast_twt_attrs.
++ *	Used with %NL80211_CMD_ADD_BROADCAST_TWT and
++ *	%NL80211_CMD_DEL_BROADCAST_TWT.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4130,6 +4153,8 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MBSSID_CRIT_UPDATE,
+ 
++	NL80211_ATTR_BROADCAST_TWT_PARAMS,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+@@ -7629,6 +7654,11 @@ enum nl80211_feature_flags {
+  * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
+  *	answers an EPCS Priority Access Enable Request of the AP MLD with
+  *	%NL80211_CMD_EPCS_CFG.
++ * @NL80211_EXT_FEATURE_AP_BCAST_TWT: The driver supports broadcast TWT
++ *	schedules on an AP (IEEE 802.11-2024, 26.8.3), set with
++ *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
++ *	keeps the Target Wake Time field of each broadcast TWT parameter set of
++ *	a schedule current in the Beacon frames of the link.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7724,6 +7754,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
+ 	NL80211_EXT_FEATURE_AP_EPCS,
+ 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
++	NL80211_EXT_FEATURE_AP_BCAST_TWT,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+@@ -9662,4 +9693,50 @@ enum nl80211_nan_peer_map_attrs {
+ 
+ #define NL80211_NAN_SCHED_NOT_AVAIL_SLOT 0xff
+ 
++/**
++ * enum nl80211_broadcast_twt_attrs - parameters of a broadcast TWT schedule
++ *
++ * Nested in %NL80211_ATTR_BROADCAST_TWT_PARAMS. The service periods of a
++ * schedule are the TWT Wake Interval apart.
++ *
++ * @__NL80211_BROADCAST_TWT_ATTR_INVALID: Invalid
++ * @NL80211_BROADCAST_TWT_ATTR_ID: (u8) Broadcast TWT ID, 0 to 31. The only
++ *	attribute of %NL80211_CMD_DEL_BROADCAST_TWT.
++ * @NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR: (u8) Nominal Minimum TWT Wake
++ *	Duration in units of 256 us, at least 1
++ * @NL80211_BROADCAST_TWT_ATTR_MANTISSA: (u16) TWT Wake Interval Mantissa,
++ *	at least 1
++ * @NL80211_BROADCAST_TWT_ATTR_EXPONENT: (u8) TWT Wake Interval Exponent,
++ *	0 to 31; the TWT Wake Interval in us is the mantissa times 2 to the
++ *	power of the exponent, and must be a multiple of 1024
++ * @NL80211_BROADCAST_TWT_ATTR_TRIGGER: (flag) the service periods are
++ *	trigger-enabled
++ * @NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE: (flag) the service periods are
++ *	unannounced
++ * @NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION: (u8) Broadcast TWT
++ *	Recommendation, 0 to 3; 0 if absent. 1 and 2 need
++ *	%NL80211_BROADCAST_TWT_ATTR_TRIGGER.
++ * @NL80211_BROADCAST_TWT_ATTR_PERSISTENCE: (u8) Broadcast TWT Persistence;
++ *	only 255, a schedule that lasts until it is deleted, is supported, and
++ *	255 if absent
++ * @__NL80211_BROADCAST_TWT_ATTR_LAST: Internal
++ * @NL80211_BROADCAST_TWT_ATTR_MAX: Highest broadcast TWT attribute
++ */
++enum nl80211_broadcast_twt_attrs {
++	__NL80211_BROADCAST_TWT_ATTR_INVALID,
++
++	NL80211_BROADCAST_TWT_ATTR_ID,
++	NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR,
++	NL80211_BROADCAST_TWT_ATTR_MANTISSA,
++	NL80211_BROADCAST_TWT_ATTR_EXPONENT,
++	NL80211_BROADCAST_TWT_ATTR_TRIGGER,
++	NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE,
++	NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION,
++	NL80211_BROADCAST_TWT_ATTR_PERSISTENCE,
++
++	/* keep last */
++	__NL80211_BROADCAST_TWT_ATTR_LAST,
++	NL80211_BROADCAST_TWT_ATTR_MAX = __NL80211_BROADCAST_TWT_ATTR_LAST - 1,
++};
++
+ #endif /* __LINUX_NL80211_H */
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -670,6 +670,18 @@ nl80211_mbssid_crit_update_policy[NL8021
+ };
+ 
+ static const struct nla_policy
++nl80211_broadcast_twt_policy[NL80211_BROADCAST_TWT_ATTR_MAX + 1] = {
++	[NL80211_BROADCAST_TWT_ATTR_ID] = NLA_POLICY_MAX(NLA_U8, 31),
++	[NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR] = NLA_POLICY_MIN(NLA_U8, 1),
++	[NL80211_BROADCAST_TWT_ATTR_MANTISSA] = NLA_POLICY_MIN(NLA_U16, 1),
++	[NL80211_BROADCAST_TWT_ATTR_EXPONENT] = NLA_POLICY_MAX(NLA_U8, 31),
++	[NL80211_BROADCAST_TWT_ATTR_TRIGGER] = { .type = NLA_FLAG },
++	[NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE] = { .type = NLA_FLAG },
++	[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION] = NLA_POLICY_MAX(NLA_U8, 3),
++	[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE] = NLA_POLICY_MIN(NLA_U8, 255),
++};
++
++static const struct nla_policy
+ nl80211_sta_wme_policy[NL80211_STA_WME_MAX + 1] = {
+ 	[NL80211_STA_WME_UAPSD_QUEUES] = { .type = NLA_U8 },
+ 	[NL80211_STA_WME_MAX_SP] = { .type = NLA_U8 },
+@@ -1156,6 +1168,8 @@ static const struct nla_policy nl80211_p
+ 		NLA_POLICY_NESTED_ARRAY(nl80211_policy),
+ 	[NL80211_ATTR_MBSSID_CRIT_UPDATE] =
+ 		NLA_POLICY_NESTED_ARRAY(nl80211_mbssid_crit_update_policy),
++	[NL80211_ATTR_BROADCAST_TWT_PARAMS] =
++		NLA_POLICY_NESTED(nl80211_broadcast_twt_policy),
+ };
+ 
+ /* policy for the key attributes */
+@@ -20047,6 +20061,110 @@ nl80211_adv_ttlm_request(struct sk_buff
+ 	return err;
+ }
+ 
++static int nl80211_broadcast_twt_parse(struct genl_info *info,
++				       struct nlattr **tb,
++				       unsigned int *link_id)
++{
++	struct cfg80211_registered_device *rdev = info->user_ptr[0];
++	struct net_device *dev = info->user_ptr[1];
++	struct wireless_dev *wdev = dev->ieee80211_ptr;
++	int err;
++
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_AP_BCAST_TWT))
++		return -EOPNOTSUPP;
++
++	if (wdev->iftype != NL80211_IFTYPE_AP)
++		return -EOPNOTSUPP;
++
++	if (!info->attrs[NL80211_ATTR_BROADCAST_TWT_PARAMS])
++		return -EINVAL;
++
++	*link_id = nl80211_link_id(info->attrs);
++	if (!wdev->links[*link_id].ap.beacon_interval)
++		return -ENOLINK;
++
++	err = nla_parse_nested(tb, NL80211_BROADCAST_TWT_ATTR_MAX,
++			       info->attrs[NL80211_ATTR_BROADCAST_TWT_PARAMS],
++			       nl80211_broadcast_twt_policy, info->extack);
++	if (err)
++		return err;
++
++	if (!tb[NL80211_BROADCAST_TWT_ATTR_ID])
++		return -EINVAL;
++
++	return 0;
++}
++
++static int nl80211_add_broadcast_twt(struct sk_buff *skb,
++				     struct genl_info *info)
++{
++	struct cfg80211_registered_device *rdev = info->user_ptr[0];
++	struct nlattr *tb[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	struct cfg80211_broadcast_twt_settings settings = {};
++	struct net_device *dev = info->user_ptr[1];
++	unsigned int link_id;
++	int err;
++
++	err = nl80211_broadcast_twt_parse(info, tb, &link_id);
++	if (err)
++		return err;
++
++	if (!tb[NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR] ||
++	    !tb[NL80211_BROADCAST_TWT_ATTR_MANTISSA] ||
++	    !tb[NL80211_BROADCAST_TWT_ATTR_EXPONENT])
++		return -EINVAL;
++
++	settings.id = nla_get_u8(tb[NL80211_BROADCAST_TWT_ATTR_ID]);
++	settings.min_wake_dur =
++		nla_get_u8(tb[NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR]);
++	settings.mantissa = nla_get_u16(tb[NL80211_BROADCAST_TWT_ATTR_MANTISSA]);
++	settings.exp = nla_get_u8(tb[NL80211_BROADCAST_TWT_ATTR_EXPONENT]);
++	if (!IS_ALIGNED((u64)settings.mantissa << settings.exp, 1024)) {
++		NL_SET_ERR_MSG_ATTR(info->extack,
++				    tb[NL80211_BROADCAST_TWT_ATTR_MANTISSA],
++				    "TWT Wake Interval is not a multiple of 1024 us");
++		return -EINVAL;
++	}
++
++	settings.trigger = nla_get_flag(tb[NL80211_BROADCAST_TWT_ATTR_TRIGGER]);
++	settings.unannounced =
++		nla_get_flag(tb[NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE]);
++	settings.recommendation =
++		nla_get_u8_default(tb[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION],
++				   0);
++	settings.persistence =
++		nla_get_u8_default(tb[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE],
++				   255);
++
++	if ((settings.recommendation == 1 || settings.recommendation == 2) &&
++	    !settings.trigger) {
++		NL_SET_ERR_MSG_ATTR(info->extack,
++				    tb[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION],
++				    "Broadcast TWT Recommendation needs trigger-enabled service periods");
++		return -EINVAL;
++	}
++
++	return rdev_add_btwt(rdev, dev, link_id, &settings);
++}
++
++static int nl80211_del_broadcast_twt(struct sk_buff *skb,
++				     struct genl_info *info)
++{
++	struct cfg80211_registered_device *rdev = info->user_ptr[0];
++	struct nlattr *tb[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	struct net_device *dev = info->user_ptr[1];
++	unsigned int link_id;
++	int err;
++
++	err = nl80211_broadcast_twt_parse(info, tb, &link_id);
++	if (err)
++		return err;
++
++	return rdev_del_btwt(rdev, dev, link_id,
++			     nla_get_u8(tb[NL80211_BROADCAST_TWT_ATTR_ID]));
++}
++
+ static int nl80211_assoc_ml_reconf(struct sk_buff *skb, struct genl_info *info)
+ {
+ 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+@@ -21514,6 +21632,20 @@ static const struct genl_small_ops nl802
+ 		.flags = GENL_ADMIN_PERM,
+ 		.internal_flags = IFLAGS(NL80211_FLAG_NEED_WDEV_UP),
+ 	},
++	{
++		.cmd = NL80211_CMD_ADD_BROADCAST_TWT,
++		.doit = nl80211_add_broadcast_twt,
++		.flags = GENL_UNS_ADMIN_PERM,
++		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP |
++					 NL80211_FLAG_MLO_VALID_LINK_ID),
++	},
++	{
++		.cmd = NL80211_CMD_DEL_BROADCAST_TWT,
++		.doit = nl80211_del_broadcast_twt,
++		.flags = GENL_UNS_ADMIN_PERM,
++		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP |
++					 NL80211_FLAG_MLO_VALID_LINK_ID),
++	},
+ };
+ 
+ static struct genl_family nl80211_fam __ro_after_init = {
+--- a/net/wireless/rdev-ops.h
++++ b/net/wireless/rdev-ops.h
+@@ -1669,6 +1669,37 @@ rdev_adv_ttlm_cancel(struct cfg80211_reg
+ 	trace_rdev_return_void(wiphy);
+ }
+ 
++static inline int
++rdev_add_btwt(struct cfg80211_registered_device *rdev,
++	      struct net_device *dev, unsigned int link_id,
++	      const struct cfg80211_broadcast_twt_settings *settings)
++{
++	struct wiphy *wiphy = &rdev->wiphy;
++	int ret = -EOPNOTSUPP;
++
++	trace_rdev_add_btwt(wiphy, dev, link_id, settings);
++	if (rdev->ops->add_btwt)
++		ret = rdev->ops->add_btwt(wiphy, dev, link_id, settings);
++	trace_rdev_return_int(wiphy, ret);
++
++	return ret;
++}
++
++static inline int
++rdev_del_btwt(struct cfg80211_registered_device *rdev,
++	      struct net_device *dev, unsigned int link_id, u8 id)
++{
++	struct wiphy *wiphy = &rdev->wiphy;
++	int ret = -EOPNOTSUPP;
++
++	trace_rdev_del_btwt(wiphy, dev, link_id, id);
++	if (rdev->ops->del_btwt)
++		ret = rdev->ops->del_btwt(wiphy, dev, link_id, id);
++	trace_rdev_return_int(wiphy, ret);
++
++	return ret;
++}
++
+ static inline u32
+ rdev_get_radio_mask(struct cfg80211_registered_device *rdev,
+ 		    struct net_device *dev)
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -3321,6 +3321,65 @@ TRACE_EVENT(rdev_adv_ttlm_cancel,
+ 		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->cookie)
+ );
+ 
++TRACE_EVENT(rdev_add_btwt,
++	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
++		 unsigned int link_id,
++		 const struct cfg80211_broadcast_twt_settings *settings),
++	TP_ARGS(wiphy, netdev, link_id, settings),
++	TP_STRUCT__entry(
++		WIPHY_ENTRY
++		NETDEV_ENTRY
++		__field(unsigned int, link_id)
++		__field(u8, id)
++		__field(u8, min_wake_dur)
++		__field(u16, mantissa)
++		__field(u8, exp)
++		__field(bool, trigger)
++		__field(bool, unannounced)
++		__field(u8, recommendation)
++		__field(u8, persistence)
++	),
++	TP_fast_assign(
++		WIPHY_ASSIGN;
++		NETDEV_ASSIGN;
++		__entry->link_id = link_id;
++		__entry->id = settings->id;
++		__entry->min_wake_dur = settings->min_wake_dur;
++		__entry->mantissa = settings->mantissa;
++		__entry->exp = settings->exp;
++		__entry->trigger = settings->trigger;
++		__entry->unannounced = settings->unannounced;
++		__entry->recommendation = settings->recommendation;
++		__entry->persistence = settings->persistence;
++	),
++	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT
++		  ", link: %u, id: %u, min wake dur: %u, mantissa: %u, exp: %u, trigger: %d, unannounced: %d, recommendation: %u, persistence: %u",
++		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->link_id, __entry->id,
++		  __entry->min_wake_dur, __entry->mantissa, __entry->exp,
++		  __entry->trigger, __entry->unannounced,
++		  __entry->recommendation, __entry->persistence)
++);
++
++TRACE_EVENT(rdev_del_btwt,
++	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
++		 unsigned int link_id, u8 id),
++	TP_ARGS(wiphy, netdev, link_id, id),
++	TP_STRUCT__entry(
++		WIPHY_ENTRY
++		NETDEV_ENTRY
++		__field(unsigned int, link_id)
++		__field(u8, id)
++	),
++	TP_fast_assign(
++		WIPHY_ASSIGN;
++		NETDEV_ASSIGN;
++		__entry->link_id = link_id;
++		__entry->id = id;
++	),
++	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT ", link: %u, id: %u",
++		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->link_id, __entry->id)
++);
++
+ TRACE_EVENT(rdev_set_epcs,
+ 	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
+ 		 bool val),

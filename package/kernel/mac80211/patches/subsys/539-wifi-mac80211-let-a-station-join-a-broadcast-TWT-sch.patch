@@ -1,0 +1,1046 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: let a station join a broadcast TWT schedule
+
+A station asks to join a broadcast TWT schedule of its AP with a TWT
+Setup frame. mac80211 answered each such request with Reject TWT, and
+handled the frame only on an AP with individual TWT responder support.
+
+Accept a request for a schedule of the receiving link from a station
+that declares Broadcast TWT Support, once the driver added the station
+as a member, and answer with the parameters of the schedule. Reject it
+otherwise, and reject a Demand TWT whose parameters differ from those of
+the schedule, in the Wake Duration Unit of the request. The response
+keeps that unit where the durations of the schedules fit it. A station
+that declares Broadcast TWT Support joins the schedule with Broadcast
+TWT ID 0 when it is authorised, also when it is added authorised, since
+that schedule is for all stations of the BSS. Stations of an AP VLAN
+take part like the stations of its AP.
+
+The Target Wake Time of the response follows from the TSF of the link
+that received the request, and the affiliated APs of an AP MLD can have
+different TSFs. Add a driver op that gives the TSF of a link. A driver
+with broadcast TWT must implement it, or get_tsf if it does not support
+MLO. The Target Wake Time must name a service period that starts after
+the response is queued (IEEE Std 802.11-2024), so mac80211 reads the TSF
+after the driver added the members, right before it queues the response,
+and names the first service period at least 1 TU after that read.
+
+A station leaves a schedule with Reject TWT in a TWT Setup frame (a
+frame of only such sets gets no response), or with a TWT Teardown frame
+of Negotiation Type 3 or with Teardown All TWT. A Teardown All TWT also
+goes to the driver, as before, for its individual agreements. A station
+also leaves when it disassociates or loses the link, when the schedule
+is deleted, and when it does not acknowledge the response that accepted
+it. Members are added again after a hardware restart.
+
+A non-AP MLD does not join a schedule yet, since its request can name
+other links than the one that received it.
+
+Co-developed-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Signed-off-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Co-developed-by: Howard Hsu <howard-yh.hsu@mediatek.com>
+Signed-off-by: Howard Hsu <howard-yh.hsu@mediatek.com>
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/linux/ieee80211-he.h
++++ b/include/linux/ieee80211-he.h
+@@ -23,6 +23,16 @@
+ #define IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST	BIT(3)
+ #define IEEE80211_TWT_CONTROL_RX_DISABLED		BIT(4)
+ #define IEEE80211_TWT_CONTROL_WAKE_DUR_UNIT		BIT(5)
++#define IEEE80211_TWT_CONTROL_NEG_TYPE			GENMASK(3, 2)
++#define IEEE80211_TWT_CONTROL_LINK_ID_BITMAP		BIT(6)
++#define IEEE80211_TWT_CONTROL_ALIGNED			BIT(7)
++
++enum ieee80211_twt_neg_type {
++	IEEE80211_TWT_NEG_TYPE_INDIVIDUAL,
++	IEEE80211_TWT_NEG_TYPE_WAKE_TBTT,
++	IEEE80211_TWT_NEG_TYPE_BCAST,
++	IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP,
++};
+ 
+ #define IEEE80211_TWT_REQTYPE_REQUEST			BIT(0)
+ #define IEEE80211_TWT_REQTYPE_SETUP_CMD			GENMASK(3, 1)
+@@ -33,6 +43,17 @@
+ #define IEEE80211_TWT_REQTYPE_WAKE_INT_EXP		GENMASK(14, 10)
+ #define IEEE80211_TWT_REQTYPE_PROTECTION		BIT(15)
+ 
++#define IEEE80211_TWT_REQTYPE_LAST_BCAST_PARAM		BIT(5)
++#define IEEE80211_TWT_REQTYPE_BCAST_RECOMM		GENMASK(9, 7)
++
++#define IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC		BIT(0)
++#define IEEE80211_TWT_BCAST_INFO_ID			GENMASK(7, 3)
++#define IEEE80211_TWT_BCAST_INFO_PERSISTENCE		GENMASK(15, 8)
++
++#define IEEE80211_TWT_FLOW_ID				GENMASK(4, 0)
++#define IEEE80211_TWT_FLOW_NEG_TYPE			GENMASK(6, 5)
++#define IEEE80211_TWT_FLOW_TEARDOWN_ALL			BIT(7)
++
+ enum ieee80211_twt_setup_cmd {
+ 	TWT_SETUP_CMD_REQUEST,
+ 	TWT_SETUP_CMD_SUGGEST,
+@@ -52,6 +73,14 @@ struct ieee80211_twt_params {
+ 	u8 channel;
+ } __packed;
+ 
++struct ieee80211_twt_bcast_params {
++	__le16 req_type;
++	__le16 twt;
++	u8 min_twt_dur;
++	__le16 mantissa;
++	__le16 bcast_info;
++} __packed;
++
+ struct ieee80211_twt_setup {
+ 	u8 dialog_token;
+ 	u8 element_id;
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4417,9 +4417,10 @@ struct ieee80211_prep_tx_info {
+  *	Returns a negative error code on failure.
+  *	The callback can sleep.
+  *
+- * @get_tsf: Get the current TSF timer value from firmware/hardware. Currently,
+- *	this is only used for IBSS mode BSSID merging and debugging. Is not a
+- *	required function.
++ * @get_tsf: Get the current TSF timer value from firmware/hardware. This is
++ *	used for IBSS mode BSSID merging, for debugging and, without
++ *	@get_link_tsf, for the Target Wake Time field of a TWT Setup frame
++ *	that accepts a broadcast TWT request.
+  *	The callback can sleep.
+  *
+  * @set_tsf: Set the TSF timer to the specified value in the firmware/hardware.
+@@ -4439,6 +4440,12 @@ struct ieee80211_prep_tx_info {
+  *	TSF synchronization.
+  *	The callback can sleep.
+  *
++ * @get_link_tsf: Get the current TSF timer value of the given link from
++ *	firmware/hardware; @link_id is 0 for an interface that is not an MLD.
++ *	mac80211 uses it in place of @get_tsf for the Target Wake Time field
++ *	of a TWT Setup frame that accepts a broadcast TWT request.
++ *	The callback can sleep.
++ *
+  * @tx_last_beacon: Determine whether the last IBSS beacon was sent by us.
+  *	This is needed only for IBSS mode and the result of this function is
+  *	used to determine whether to reply to Probe Requests.
+@@ -4740,10 +4747,18 @@ struct ieee80211_prep_tx_info {
+  * @add_btwt: Add a broadcast TWT schedule to an AP link, see
+  *	%NL80211_CMD_ADD_BROADCAST_TWT. The driver can set @sched->start_tsf.
+  *	mac80211 calls it again for each schedule after a hardware restart,
+- *	with the @sched->start_tsf of the schedule. This callback can sleep.
++ *	with the @sched->start_tsf of the schedule. A driver that implements
++ *	this callback must also implement @get_link_tsf, or @get_tsf if it
++ *	does not support MLO. This callback can sleep.
+  * @del_btwt: Delete the broadcast TWT schedule with the given Broadcast TWT
+  *	ID from an AP link, also when the link stops. mac80211 removes the
+  *	members of the schedule before. This callback can sleep.
++ * @btwt_sta_add: Make a station link a member of the broadcast TWT schedule
++ *	with the given Broadcast TWT ID on its AP link. mac80211 refuses the
++ *	membership when the driver returns an error, and calls it again for
++ *	each membership after a hardware restart. This callback can sleep.
++ * @btwt_sta_remove: End the membership of a station link in the broadcast
++ *	TWT schedule with the given Broadcast TWT ID. This callback can sleep.
+  * @set_radar_background: Configure dedicated offchannel chain available for
+  *	radar/CAC detection on some hw. This chain can't be used to transmit
+  *	or receive frames and it is bounded to a running wdev.
+@@ -4956,6 +4971,8 @@ struct ieee80211_ops {
+ 	void (*offset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			   s64 offset);
+ 	void (*reset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif);
++	u64 (*get_link_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    unsigned int link_id);
+ 	int (*tx_last_beacon)(struct ieee80211_hw *hw);
+ 	void (*link_sta_statistics)(struct ieee80211_hw *hw,
+ 				    struct ieee80211_vif *vif,
+@@ -5257,6 +5274,11 @@ struct ieee80211_ops {
+ 			struct ieee80211_btwt_sched *sched);
+ 	void (*del_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			 struct ieee80211_bss_conf *link_conf, u8 id);
++	int (*btwt_sta_add)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    struct ieee80211_link_sta *link_sta, u8 id);
++	void (*btwt_sta_remove)(struct ieee80211_hw *hw,
++				struct ieee80211_vif *vif,
++				struct ieee80211_link_sta *link_sta, u8 id);
+ 	int (*set_radar_background)(struct ieee80211_hw *hw,
+ 				    struct cfg80211_chan_def *chandef);
+ 	int (*net_fill_forward_path)(struct ieee80211_hw *hw,
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -668,6 +668,8 @@ void drv_offset_tsf(struct ieee80211_loc
+ 		    s64 offset);
+ void drv_reset_tsf(struct ieee80211_local *local,
+ 		   struct ieee80211_sub_if_data *sdata);
++u64 drv_get_link_tsf(struct ieee80211_local *local,
++		     struct ieee80211_link_data *link);
+ 
+ static inline int drv_tx_last_beacon(struct ieee80211_local *local)
+ {
+@@ -1800,6 +1802,45 @@ static inline void drv_del_btwt(struct i
+ 	trace_drv_return_void(local);
+ }
+ 
++static inline int drv_btwt_sta_add(struct ieee80211_local *local,
++				   struct ieee80211_sub_if_data *sdata,
++				   struct ieee80211_link_sta *link_sta, u8 id)
++{
++	int ret = -EOPNOTSUPP;
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++	sdata = get_bss_sdata(sdata);
++	if (!check_sdata_in_driver(sdata))
++		return -EIO;
++
++	trace_drv_btwt_sta_add(local, sdata, link_sta, id);
++	if (local->ops->btwt_sta_add)
++		ret = local->ops->btwt_sta_add(&local->hw, &sdata->vif,
++					       link_sta, id);
++	trace_drv_return_int(local, ret);
++
++	return ret;
++}
++
++static inline void drv_btwt_sta_remove(struct ieee80211_local *local,
++				       struct ieee80211_sub_if_data *sdata,
++				       struct ieee80211_link_sta *link_sta,
++				       u8 id)
++{
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++	sdata = get_bss_sdata(sdata);
++	if (!check_sdata_in_driver(sdata))
++		return;
++
++	trace_drv_btwt_sta_remove(local, sdata, link_sta, id);
++	if (local->ops->btwt_sta_remove)
++		local->ops->btwt_sta_remove(&local->hw, &sdata->vif, link_sta,
++					    id);
++	trace_drv_return_void(local);
++}
++
+ static inline int drv_net_fill_forward_path(struct ieee80211_local *local,
+ 					    struct ieee80211_sub_if_data *sdata,
+ 					    struct ieee80211_sta *sta,
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2561,6 +2561,11 @@ int ieee80211_btwt_add(struct ieee80211_
+ int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id);
+ void ieee80211_btwt_flush(struct ieee80211_link_data *link);
+ void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);
++void ieee80211_btwt_accept_twts(struct ieee80211_btwt_list *list, u8 *pos,
++				const u8 *end, u64 tsf);
++void ieee80211_btwt_sta_authorized(struct sta_info *sta);
++void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id);
++void ieee80211_btwt_sta_reconfig(struct sta_info *sta);
+ void ieee80211_s1g_cap_to_sta_s1g_cap(struct ieee80211_sub_if_data *sdata,
+ 				      const struct ieee80211_s1g_cap *s1g_cap_ie,
+ 				      struct link_sta_info *link_sta);
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -3709,15 +3709,15 @@ ieee80211_process_rx_twt_action(struct i
+ {
+ 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)rx->skb->data;
+ 	struct ieee80211_sub_if_data *sdata = rx->sdata;
++	bool itwt, btwt;
+ 
+ 	/* TWT actions are only supported in AP for the moment */
+ 	if (sdata->vif.type != NL80211_IFTYPE_AP)
+ 		return false;
+ 
+-	if (!rx->local->ops->add_twt_setup)
+-		return false;
+-
+-	if (!rx->link->conf->twt_responder)
++	itwt = rx->local->ops->add_twt_setup && rx->link->conf->twt_responder;
++	btwt = rcu_access_pointer(rx->link->u.ap.btwt);
++	if (!itwt && !btwt)
+ 		return false;
+ 
+ 	if (!rx->sta)
+@@ -3744,13 +3744,28 @@ ieee80211_process_rx_twt_action(struct i
+ 				   twt->length)
+ 			break;
+ 
++		if (!(twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) &&
++		    !itwt)
++			break;
++
+ 		return true; /* queue the frame */
+ 	}
+-	case WLAN_S1G_TWT_TEARDOWN:
++	case WLAN_S1G_TWT_TEARDOWN: {
++		bool bcast;
++		u8 flow;
++
+ 		if (rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code) + 1)
+ 			break;
+ 
++		flow = mgmt->u.action.s1g.variable[0];
++		bcast = u8_get_bits(flow, IEEE80211_TWT_FLOW_NEG_TYPE) ==
++			IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP;
++		if (!(flow & IEEE80211_TWT_FLOW_TEARDOWN_ALL) &&
++		    (bcast ? !btwt : !itwt))
++			break;
++
+ 		return true; /* queue the frame */
++	}
+ 	default:
+ 		break;
+ 	}
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -108,6 +108,148 @@ ieee80211_btwt_find(struct ieee80211_btw
+ 	return NULL;
+ }
+ 
++static bool ieee80211_btwt_sta_capable(struct sta_info *sta)
++{
++	const struct ieee80211_sta_he_cap *he_cap = &sta->sta.deflink.he_cap;
++
++	return !sta->sta.mlo && he_cap->has_he &&
++	       (he_cap->he_cap_elem.mac_cap_info[2] &
++		IEEE80211_HE_MAC_CAP2_BCAST_TWT);
++}
++
++static int ieee80211_btwt_member_add(struct sta_info *sta,
++				     struct link_sta_info *link_sta, u8 id)
++{
++	int ret;
++
++	if (link_sta->btwt_member & BIT(id))
++		return 0;
++
++	ret = drv_btwt_sta_add(sta->local, sta->sdata, link_sta->pub, id);
++	if (!ret)
++		link_sta->btwt_member |= BIT(id);
++
++	return ret;
++}
++
++static void ieee80211_btwt_member_del(struct sta_info *sta,
++				      struct link_sta_info *link_sta, u8 id)
++{
++	if (!(link_sta->btwt_member & BIT(id)))
++		return;
++
++	drv_btwt_sta_remove(sta->local, sta->sdata, link_sta->pub, id);
++	link_sta->btwt_member &= ~BIT(id);
++}
++
++static void ieee80211_btwt_members_del(struct ieee80211_link_data *link,
++				       u8 id)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct sta_info *sta;
++
++	list_for_each_entry(sta, &sdata->local->sta_list, list) {
++		struct link_sta_info *link_sta;
++
++		if (sta->sdata->bss != &sdata->u.ap)
++			continue;
++
++		link_sta = sdata_dereference(sta->link[link->link_id], sdata);
++		if (link_sta)
++			ieee80211_btwt_member_del(sta, link_sta, id);
++	}
++}
++
++static void ieee80211_btwt_implicit_join(struct ieee80211_link_data *link,
++					 struct sta_info *sta)
++{
++	struct ieee80211_btwt_list *list;
++
++	if (!sta->uploaded || !ieee80211_btwt_sta_capable(sta) ||
++	    sta->deflink.link_id != link->link_id)
++		return;
++
++	list = sdata_dereference(link->u.ap.btwt, link->sdata);
++	if (ieee80211_btwt_find(list, 0))
++		ieee80211_btwt_member_add(sta, &sta->deflink, 0);
++}
++
++void ieee80211_btwt_sta_authorized(struct sta_info *sta)
++{
++	struct ieee80211_sub_if_data *sdata = get_bss_sdata(sta->sdata);
++	struct ieee80211_link_data *link;
++
++	if (sdata->vif.type != NL80211_IFTYPE_AP)
++		return;
++
++	link = sdata_dereference(sdata->link[sta->deflink.link_id], sdata);
++	if (link)
++		ieee80211_btwt_implicit_join(link, sta);
++}
++
++void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id)
++{
++	struct link_sta_info *link_sta;
++	unsigned long ids;
++	unsigned int i;
++	u8 id;
++
++	for (i = 0; i < ARRAY_SIZE(sta->link); i++) {
++		if (link_id >= 0 && i != link_id)
++			continue;
++
++		link_sta = sdata_dereference(sta->link[i], sta->sdata);
++		if (!link_sta)
++			continue;
++
++		ids = link_sta->btwt_member;
++		for_each_set_bit(id, &ids, 32)
++			ieee80211_btwt_member_del(sta, link_sta, id);
++	}
++}
++
++void ieee80211_btwt_sta_reconfig(struct sta_info *sta)
++{
++	struct link_sta_info *link_sta;
++	unsigned long ids;
++	unsigned int i;
++	u8 id;
++
++	for (i = 0; i < ARRAY_SIZE(sta->link); i++) {
++		link_sta = sdata_dereference(sta->link[i], sta->sdata);
++		if (!link_sta)
++			continue;
++
++		ids = link_sta->btwt_member;
++		for_each_set_bit(id, &ids, 32)
++			WARN_ON(drv_btwt_sta_add(sta->local, sta->sdata,
++						 link_sta->pub, id));
++	}
++}
++
++static u16
++ieee80211_btwt_target_wake_time(const struct ieee80211_btwt_sched *sched,
++				u64 tsf, bool strict)
++{
++	const struct cfg80211_broadcast_twt_settings *params = &sched->params;
++	u64 interval = (u64)params->mantissa << params->exp;
++	u64 next, rem;
++
++	if (tsf >= sched->start_tsf) {
++		div64_u64_rem(tsf - sched->start_tsf, interval, &rem);
++		next = rem ? tsf + interval - rem : tsf;
++	} else {
++		div64_u64_rem(sched->start_tsf - tsf, interval, &rem);
++		next = tsf + rem;
++	}
++
++	if (strict && next == tsf)
++		next += interval;
++
++	/* the field holds bits 10 to 25 of the TSF of the next SP start */
++	return (next >> 10) & 0xffff;
++}
++
+ static void ieee80211_btwt_set(struct ieee80211_link_data *link,
+ 			       struct ieee80211_btwt_list *list)
+ {
+@@ -158,6 +300,15 @@ int ieee80211_btwt_add(struct ieee80211_
+ 	new->sched[n] = sched;
+ 	ieee80211_btwt_set(link, new);
+ 
++	if (!settings->id) {
++		struct sta_info *sta;
++
++		list_for_each_entry(sta, &sdata->local->sta_list, list)
++			if (sta->sdata->bss == &sdata->u.ap &&
++			    test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++				ieee80211_btwt_implicit_join(link, sta);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -186,6 +337,7 @@ int ieee80211_btwt_del(struct ieee80211_
+ 				new->sched[n++] = old->sched[i];
+ 	}
+ 
++	ieee80211_btwt_members_del(link, id);
+ 	drv_del_btwt(sdata->local, sdata, link->conf, id);
+ 	ieee80211_btwt_set(link, new);
+ 
+@@ -202,9 +354,11 @@ void ieee80211_btwt_flush(struct ieee802
+ 	if (!list)
+ 		return;
+ 
+-	for (i = 0; i < list->n; i++)
++	for (i = 0; i < list->n; i++) {
++		ieee80211_btwt_members_del(link, list->sched[i].params.id);
+ 		drv_del_btwt(sdata->local, sdata, link->conf,
+ 			     list->sched[i].params.id);
++	}
+ 
+ 	ieee80211_btwt_set(link, NULL);
+ }
+@@ -231,6 +385,295 @@ void ieee80211_btwt_reconfig(struct ieee
+ 	ieee80211_btwt_set(link, list);
+ }
+ 
++static size_t ieee80211_btwt_set_len(const struct ieee80211_twt_bcast_params *p)
++{
++	if (le16_to_cpu(p->bcast_info) & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC)
++		return sizeof(*p) + 3;
++
++	return sizeof(*p);
++}
++
++static u8 *ieee80211_btwt_sets_end(u8 *pos, const u8 *end)
++{
++	while (pos + sizeof(struct ieee80211_twt_bcast_params) <= end) {
++		struct ieee80211_twt_bcast_params *p = (void *)pos;
++
++		pos += ieee80211_btwt_set_len(p);
++		if (pos > end)
++			return NULL;
++
++		if (le16_to_cpu(p->req_type) &
++		    IEEE80211_TWT_REQTYPE_LAST_BCAST_PARAM)
++			return pos;
++	}
++
++	return NULL;
++}
++
++static u8 *ieee80211_btwt_frame_sets_end(struct ieee80211_twt_setup *twt)
++{
++	if (!twt->length)
++		return NULL;
++
++	return ieee80211_btwt_sets_end(twt->params, twt->params + twt->length -
++					sizeof(twt->control));
++}
++
++#define IEEE80211_BTWT_DUR_PER_TU	(1024 / 256)
++
++static u8 ieee80211_btwt_set_id(const struct ieee80211_twt_bcast_params *p)
++{
++	return le16_get_bits(p->bcast_info, IEEE80211_TWT_BCAST_INFO_ID);
++}
++
++static struct ieee80211_btwt_sched *
++ieee80211_btwt_set_sched(struct ieee80211_btwt_list *list,
++			 const struct ieee80211_twt_bcast_params *p)
++{
++	return ieee80211_btwt_find(list, ieee80211_btwt_set_id(p));
++}
++
++static bool ieee80211_btwt_dur_in_tu(struct ieee80211_btwt_list *list,
++				     u8 *pos, const u8 *end)
++{
++	while (pos < end) {
++		struct ieee80211_twt_bcast_params *p = (void *)pos;
++		struct ieee80211_btwt_sched *sched;
++
++		pos += ieee80211_btwt_set_len(p);
++		sched = ieee80211_btwt_set_sched(list, p);
++		if (sched &&
++		    sched->params.min_wake_dur % IEEE80211_BTWT_DUR_PER_TU)
++			return false;
++	}
++
++	return true;
++}
++
++static bool ieee80211_btwt_demand_ok(const struct ieee80211_btwt_sched *sched,
++				     const struct ieee80211_twt_bcast_params *p,
++				     bool dur_tu)
++{
++	const struct cfg80211_broadcast_twt_settings *s = &sched->params;
++	u16 req = le16_to_cpu(p->req_type);
++	u16 dur = p->min_twt_dur;
++
++	if (dur_tu)
++		dur *= IEEE80211_BTWT_DUR_PER_TU;
++
++	return le16_to_cpu(p->mantissa) == s->mantissa &&
++	       u16_get_bits(req, IEEE80211_TWT_REQTYPE_WAKE_INT_EXP) == s->exp &&
++	       dur == s->min_wake_dur &&
++	       !!(req & IEEE80211_TWT_REQTYPE_TRIGGER) == s->trigger &&
++	       !!(req & IEEE80211_TWT_REQTYPE_FLOWTYPE) == s->unannounced;
++}
++
++static void ieee80211_btwt_accept(struct ieee80211_twt_bcast_params *p,
++				  const struct ieee80211_btwt_sched *sched,
++				  bool dur_tu)
++{
++	const struct cfg80211_broadcast_twt_settings *s = &sched->params;
++	u16 req = le16_to_cpu(p->req_type);
++
++	req &= IEEE80211_TWT_REQTYPE_LAST_BCAST_PARAM;
++	req |= u16_encode_bits(TWT_SETUP_CMD_ACCEPT,
++			       IEEE80211_TWT_REQTYPE_SETUP_CMD) |
++	       u16_encode_bits(s->trigger, IEEE80211_TWT_REQTYPE_TRIGGER) |
++	       u16_encode_bits(s->unannounced,
++			       IEEE80211_TWT_REQTYPE_FLOWTYPE) |
++	       u16_encode_bits(s->recommendation,
++			       IEEE80211_TWT_REQTYPE_BCAST_RECOMM) |
++	       u16_encode_bits(s->exp, IEEE80211_TWT_REQTYPE_WAKE_INT_EXP);
++
++	p->req_type = cpu_to_le16(req);
++	p->min_twt_dur = dur_tu ? s->min_wake_dur / IEEE80211_BTWT_DUR_PER_TU :
++				  s->min_wake_dur;
++	p->mantissa = cpu_to_le16(s->mantissa);
++	p->bcast_info =
++		cpu_to_le16(u16_encode_bits(s->id, IEEE80211_TWT_BCAST_INFO_ID) |
++			    u16_encode_bits(s->persistence,
++					    IEEE80211_TWT_BCAST_INFO_PERSISTENCE));
++}
++
++/* The margin covers the time from the TSF read to the queueing of the frame */
++#define IEEE80211_BTWT_ACCEPT_MARGIN_US	1024
++
++void ieee80211_btwt_accept_twts(struct ieee80211_btwt_list *list, u8 *pos,
++				const u8 *end, u64 tsf)
++{
++	tsf += IEEE80211_BTWT_ACCEPT_MARGIN_US;
++
++	while (pos < end) {
++		struct ieee80211_twt_bcast_params *p = (void *)pos;
++		struct ieee80211_btwt_sched *sched;
++		u16 twt;
++
++		pos += ieee80211_btwt_set_len(p);
++		if (le16_get_bits(p->req_type, IEEE80211_TWT_REQTYPE_SETUP_CMD) !=
++		    TWT_SETUP_CMD_ACCEPT)
++			continue;
++
++		sched = ieee80211_btwt_set_sched(list, p);
++		if (!sched)
++			continue;
++
++		twt = ieee80211_btwt_target_wake_time(sched, tsf, false);
++		p->twt = cpu_to_le16(twt);
++	}
++}
++
++static bool ieee80211_btwt_rx_set(struct ieee80211_link_data *link,
++				  struct sta_info *sta,
++				  struct ieee80211_btwt_list *list,
++				  struct ieee80211_twt_bcast_params *p,
++				  bool dur_tu, bool resp_dur_tu)
++{
++	u16 info = le16_to_cpu(p->bcast_info);
++	struct ieee80211_btwt_sched *sched;
++	u16 req = le16_to_cpu(p->req_type);
++	u8 cmd;
++
++	cmd = u16_get_bits(req, IEEE80211_TWT_REQTYPE_SETUP_CMD);
++	if (!(req & IEEE80211_TWT_REQTYPE_REQUEST) ||
++	    cmd > TWT_SETUP_CMD_DEMAND ||
++	    (info & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) ||
++	    !ieee80211_btwt_sta_capable(sta))
++		return false;
++
++	sched = ieee80211_btwt_set_sched(list, p);
++	if (!sched)
++		return false;
++
++	if (cmd == TWT_SETUP_CMD_DEMAND &&
++	    !ieee80211_btwt_demand_ok(sched, p, dur_tu))
++		return false;
++
++	if (ieee80211_btwt_member_add(sta, &sta->deflink, sched->params.id))
++		return false;
++
++	ieee80211_btwt_accept(p, sched, resp_dur_tu);
++
++	return true;
++}
++
++static void ieee80211_btwt_rx_setup(struct ieee80211_sub_if_data *sdata,
++				    struct sta_info *sta, struct sk_buff *skb)
++{
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
++	bool dur_tu, resp_dur_tu, respond = false, accepted = false;
++	struct ieee80211_btwt_list *list = NULL;
++	struct ieee80211_link_data *link;
++	u8 *pos = twt->params, *end;
++
++	if (u8_get_bits(twt->control, IEEE80211_TWT_CONTROL_NEG_TYPE) !=
++	    IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP ||
++	    twt->control & IEEE80211_TWT_CONTROL_LINK_ID_BITMAP)
++		return;
++
++	end = ieee80211_btwt_frame_sets_end(twt);
++	if (!end)
++		return;
++
++	link = sdata_dereference(sdata->link[sta->deflink.link_id], sdata);
++	if (link)
++		list = sdata_dereference(link->u.ap.btwt, sdata);
++
++	dur_tu = twt->control & IEEE80211_TWT_CONTROL_WAKE_DUR_UNIT;
++	resp_dur_tu = dur_tu && ieee80211_btwt_dur_in_tu(list, pos, end);
++
++	while (pos < end) {
++		struct ieee80211_twt_bcast_params *p = (void *)pos;
++
++		pos += ieee80211_btwt_set_len(p);
++		if (le16_get_bits(p->req_type, IEEE80211_TWT_REQTYPE_SETUP_CMD) ==
++		    TWT_SETUP_CMD_REJECT) {
++			ieee80211_btwt_member_del(sta, &sta->deflink,
++						  ieee80211_btwt_set_id(p));
++		} else {
++			respond = true;
++			if (ieee80211_btwt_rx_set(link, sta, list, p, dur_tu,
++						  resp_dur_tu)) {
++				accepted = true;
++				continue;
++			}
++		}
++
++		p->req_type &= ~cpu_to_le16(IEEE80211_TWT_REQTYPE_REQUEST |
++					    IEEE80211_TWT_REQTYPE_SETUP_CMD);
++		p->req_type |= le16_encode_bits(TWT_SETUP_CMD_REJECT,
++						IEEE80211_TWT_REQTYPE_SETUP_CMD);
++	}
++
++	/* a Reject TWT of a TWT scheduled STA gets no response */
++	if (!respond)
++		return;
++
++	twt->control &= ~(IEEE80211_TWT_CONTROL_WAKE_DUR_UNIT |
++			  IEEE80211_TWT_CONTROL_ALIGNED);
++	if (resp_dur_tu)
++		twt->control |= IEEE80211_TWT_CONTROL_WAKE_DUR_UNIT;
++
++	/* TWT Information not supported */
++	twt->control &= ~(IEEE80211_TWT_CONTROL_NDP |
++			  IEEE80211_TWT_CONTROL_RESP_MODE);
++	twt->control |= IEEE80211_TWT_CONTROL_RX_DISABLED;
++
++	/* read after the driver calls of the members, right before the queueing */
++	if (accepted) {
++		u64 tsf = drv_get_link_tsf(sdata->local, link);
++
++		ieee80211_btwt_accept_twts(list, twt->params, end,
++					   tsf == -1ULL ? 0 : tsf);
++	}
++
++	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
++}
++
++static void ieee80211_btwt_tx_setup_fail(struct ieee80211_sub_if_data *sdata,
++					 struct sta_info *sta,
++					 struct sk_buff *skb)
++{
++	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
++	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
++	u8 *pos = twt->params, *end;
++
++	end = ieee80211_btwt_frame_sets_end(twt);
++	if (!end)
++		return;
++
++	while (pos < end) {
++		struct ieee80211_twt_bcast_params *p = (void *)pos;
++		u16 req = le16_to_cpu(p->req_type);
++		u8 id, flow;
++
++		pos += ieee80211_btwt_set_len(p);
++		if (u16_get_bits(req, IEEE80211_TWT_REQTYPE_SETUP_CMD) !=
++		    TWT_SETUP_CMD_ACCEPT)
++			continue;
++
++		id = ieee80211_btwt_set_id(p);
++		ieee80211_btwt_member_del(sta, &sta->deflink, id);
++
++		flow = u8_encode_bits(id, IEEE80211_TWT_FLOW_ID) |
++		       u8_encode_bits(IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP,
++				      IEEE80211_TWT_FLOW_NEG_TYPE);
++		ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, mgmt->sa, flow);
++	}
++}
++
++static void ieee80211_btwt_rx_teardown(struct sta_info *sta, u8 flow)
++{
++	unsigned long ids = sta->deflink.btwt_member;
++	u8 id;
++
++	if (!(flow & IEEE80211_TWT_FLOW_TEARDOWN_ALL))
++		ids &= BIT(u8_get_bits(flow, IEEE80211_TWT_FLOW_ID));
++
++	for_each_set_bit(id, &ids, 32)
++		ieee80211_btwt_member_del(sta, &sta->deflink, id);
++}
++
+ static void
+ ieee80211_s1g_rx_twt_setup(struct ieee80211_sub_if_data *sdata,
+ 			   struct sta_info *sta, struct sk_buff *skb)
+@@ -239,27 +682,20 @@ ieee80211_s1g_rx_twt_setup(struct ieee80
+ 	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
+ 	struct ieee80211_twt_params *twt_agrt = (void *)twt->params;
+ 
+-	if (!(twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) &&
+-	    twt->length < sizeof(twt->control) + sizeof(*twt_agrt))
++	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) {
++		ieee80211_btwt_rx_setup(sdata, sta, skb);
++		return;
++	}
++
++	if (twt->length < sizeof(twt->control) + sizeof(*twt_agrt))
+ 		return;
+ 
+ 	twt_agrt->req_type &= cpu_to_le16(~IEEE80211_TWT_REQTYPE_REQUEST);
+ 
+-	/* broadcast TWT not supported yet */
+-	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) {
+-		twt_agrt->req_type &=
+-			~cpu_to_le16(IEEE80211_TWT_REQTYPE_SETUP_CMD);
+-		twt_agrt->req_type |=
+-			le16_encode_bits(TWT_SETUP_CMD_REJECT,
+-					 IEEE80211_TWT_REQTYPE_SETUP_CMD);
+-		goto out;
+-	}
+-
+ 	/* TWT Information not supported yet */
+ 	twt->control |= IEEE80211_TWT_CONTROL_RX_DISABLED;
+ 
+ 	drv_add_twt_setup(sdata->local, sdata, &sta->sta, twt);
+-out:
+ 	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
+ }
+ 
+@@ -268,9 +704,17 @@ ieee80211_s1g_rx_twt_teardown(struct iee
+ 			      struct sta_info *sta, struct sk_buff *skb)
+ {
+ 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
++	u8 flow = mgmt->u.action.s1g.variable[0];
++	bool all = flow & IEEE80211_TWT_FLOW_TEARDOWN_ALL;
+ 
+-	drv_twt_teardown_request(sdata->local, sdata, &sta->sta,
+-				 mgmt->u.action.s1g.variable[0]);
++	if (all || u8_get_bits(flow, IEEE80211_TWT_FLOW_NEG_TYPE) ==
++		   IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP) {
++		ieee80211_btwt_rx_teardown(sta, flow);
++		if (!all)
++			return;
++	}
++
++	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flow);
+ }
+ 
+ static void
+@@ -283,8 +727,10 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
+ 	u8 flowid = le16_get_bits(twt_agrt->req_type,
+ 				  IEEE80211_TWT_REQTYPE_FLOWID);
+ 
+-	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST)
++	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) {
++		ieee80211_btwt_tx_setup_fail(sdata, sta, skb);
+ 		return;
++	}
+ 
+ 	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flowid);
+ 
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -1011,6 +1011,10 @@ static int sta_info_insert_finish(struct
+ 
+ 	set_sta_flag(sta, WLAN_STA_INSERTED);
+ 
++	/* a move to AUTHORIZED before the insert had no station in the driver */
++	if (test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++		ieee80211_btwt_sta_authorized(sta);
++
+ 	/* accept BA sessions now */
+ 	clear_sta_flag(sta, WLAN_STA_BLOCK_BA);
+ 
+@@ -1493,6 +1497,7 @@ static int _sta_info_move_state(struct s
+ 			set_bit(WLAN_STA_AUTH, &sta->_flags);
+ 		} else if (sta->sta_state == IEEE80211_STA_ASSOC) {
+ 			ieee80211_sta_epcs_teardown(sta);
++			ieee80211_btwt_sta_remove(sta, -1);
+ 			clear_bit(WLAN_STA_ASSOC, &sta->_flags);
+ 			if (recalc) {
+ 				ieee80211_recalc_min_chandef(sta->sdata, -1);
+@@ -1550,9 +1555,11 @@ static int _sta_info_move_state(struct s
+ 				ieee80211_nan_update_ndi_carrier(sta->sdata);
+ 		}
+ 		if (sta->sdata->vif.type == NL80211_IFTYPE_AP_VLAN ||
+-		    sta->sdata->vif.type == NL80211_IFTYPE_AP)
++		    sta->sdata->vif.type == NL80211_IFTYPE_AP) {
+ 			cfg80211_send_layer2_update(sta->sdata->dev,
+ 						    sta->sta.addr);
++			ieee80211_btwt_sta_authorized(sta);
++		}
+ 		break;
+ 	default:
+ 		break;
+@@ -3637,6 +3644,8 @@ void ieee80211_sta_remove_link(struct st
+ 	if (link_sta)
+ 		ieee80211_link_sta_epcs_disable(sta, link_sta);
+ 
++	ieee80211_btwt_sta_remove(sta, link_id);
++
+ 	drv = sta_link_drv_stats_get(sta, link_id);
+ 
+ 	sta->sta.valid_links &= ~BIT(link_id);
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -483,6 +483,8 @@ struct ieee80211_fragment_cache {
+  *	and set to the corresponding vif LinkId for MLD STA
+  * @op_mode_nss: NSS limit as set by operating mode notification, or 0
+  * @capa_nss: NSS limit as determined by local and peer capabilities
++ * @btwt_member: bitmap of the Broadcast TWT IDs of the broadcast TWT
++ *	schedules of the AP link of which the station link is a member
+  * @link_hash_node: hash node for rhashtable
+  * @sta: Points to the STA info
+  * @gtk: group keys negotiated with this station, if any
+@@ -533,6 +535,8 @@ struct link_sta_info {
+ 
+ 	u8 op_mode_nss, capa_nss;
+ 
++	u32 btwt_member;
++
+ 	struct rhlist_head link_hash_node;
+ 
+ 	struct sta_info *sta;
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -1240,6 +1240,31 @@ DEFINE_EVENT(local_sdata_evt, drv_reset_
+ 	TP_ARGS(local, sdata)
+ );
+ 
++TRACE_EVENT(drv_get_link_tsf,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 unsigned int link_id),
++
++	TP_ARGS(local, sdata, link_id),
++
++	TP_STRUCT__entry(
++		LOCAL_ENTRY
++		VIF_ENTRY
++		__field(unsigned int, link_id)
++	),
++
++	TP_fast_assign(
++		LOCAL_ASSIGN;
++		VIF_ASSIGN;
++		__entry->link_id = link_id;
++	),
++
++	TP_printk(
++		LOCAL_PR_FMT  VIF_PR_FMT  " link_id:%u",
++		LOCAL_PR_ARG, VIF_PR_ARG, __entry->link_id
++	)
++);
++
+ DEFINE_EVENT(local_only_evt, drv_tx_last_beacon,
+ 	TP_PROTO(struct ieee80211_local *local),
+ 	TP_ARGS(local)
+@@ -2644,6 +2669,50 @@ DEFINE_EVENT(local_sdata_link_btwt, drv_
+ 	TP_ARGS(local, sdata, link_conf, id)
+ );
+ 
++DECLARE_EVENT_CLASS(local_sdata_link_sta_btwt,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_link_sta *link_sta, u8 id),
++
++	TP_ARGS(local, sdata, link_sta, id),
++
++	TP_STRUCT__entry(
++		LOCAL_ENTRY
++		VIF_ENTRY
++		STA_ENTRY
++		__field(u32, link_id)
++		__field(u8, id)
++	),
++
++	TP_fast_assign(
++		LOCAL_ASSIGN;
++		VIF_ASSIGN;
++		STA_NAMED_ASSIGN(link_sta->sta);
++		__entry->link_id = link_sta->link_id;
++		__entry->id = id;
++	),
++
++	TP_printk(
++		LOCAL_PR_FMT VIF_PR_FMT STA_PR_FMT " (link %d) id:%u",
++		LOCAL_PR_ARG, VIF_PR_ARG, STA_PR_ARG, __entry->link_id,
++		__entry->id
++	)
++);
++
++DEFINE_EVENT(local_sdata_link_sta_btwt, drv_btwt_sta_add,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_link_sta *link_sta, u8 id),
++	TP_ARGS(local, sdata, link_sta, id)
++);
++
++DEFINE_EVENT(local_sdata_link_sta_btwt, drv_btwt_sta_remove,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_link_sta *link_sta, u8 id),
++	TP_ARGS(local, sdata, link_sta, id)
++);
++
+ DEFINE_EVENT(sta_event, drv_net_fill_forward_path,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1747,6 +1747,7 @@ static void ieee80211_reconfig_stations(
+ 
+ 		ieee80211_sta_scs_reconfig(sta);
+ 		ieee80211_sta_epcs_reconfig(sta);
++		ieee80211_btwt_sta_reconfig(sta);
+ 	}
+ }
+ 
+--- a/net/mac80211/driver-ops.c
++++ b/net/mac80211/driver-ops.c
+@@ -313,6 +313,31 @@ void drv_reset_tsf(struct ieee80211_loca
+ 	trace_drv_return_void(local);
+ }
+ 
++u64 drv_get_link_tsf(struct ieee80211_local *local,
++		     struct ieee80211_link_data *link)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	u64 ret = -1ULL;
++
++	if (!local->ops->get_link_tsf) {
++		if (ieee80211_vif_is_mld(&sdata->vif))
++			return ret;
++
++		return drv_get_tsf(local, sdata);
++	}
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	if (!check_sdata_in_driver(sdata))
++		return ret;
++
++	trace_drv_get_link_tsf(local, sdata, link->link_id);
++	ret = local->ops->get_link_tsf(&local->hw, &sdata->vif, link->link_id);
++	trace_drv_return_u64(local, ret);
++	return ret;
++}
++
+ int drv_assign_vif_chanctx(struct ieee80211_local *local,
+ 			   struct ieee80211_sub_if_data *sdata,
+ 			   struct ieee80211_bss_conf *link_conf,
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -1164,6 +1164,11 @@ int ieee80211_register_hw(struct ieee802
+ 		     (local->ops->add_nan_func || local->ops->del_nan_func)))))
+ 		return -EINVAL;
+ 
++	if (WARN_ON(local->ops->add_btwt && !local->ops->get_link_tsf &&
++		    (!local->ops->get_tsf ||
++		     hw->wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO)))
++		return -EINVAL;
++
+ 	if (hw->wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO) {
+ 		/*
+ 		 * For drivers capable of doing MLO, assume modern driver
