@@ -425,6 +425,8 @@ struct rtldsa_config {
 	enum otto_table_id l2_cam_tbl;
 	/* An L3 next hop can name a CAM entry by its L2 index */
 	bool l2_cam_nexthop;
+	/* The L2 table takes MDB entries */
+	bool l2_mdb;
 	int trk_ctrl;
 	int trk_hash_ctrl;
 	int pri_sel_port_pri;
