@@ -24,14 +24,14 @@ case "$board" in
 fsl,T4240RDB)
 	local t4240_rootfs="$(platform_get_rootfs_device)"
 	case "$t4240_rootfs" in
-		mmcblk*)
-			ubootenv_add_uci_config "/dev/mmcblk0" "0x101000" "0x2000" "0x1000"
+	mmcblk*)
+		ubootenv_add_uci_config "/dev/mmcblk0" "0x101000" "0x2000" "0x1000"
 		;;
-		mtdblock*)
-			ubootenv_add_uci_config "/dev/mtd6" "0x0" "0x2000" "0x20000"
+	mtdblock*)
+		ubootenv_add_uci_config "/dev/mtd6" "0x0" "0x2000" "0x20000"
 		;;
-		*)
-			exit 1
+	*)
+		exit 1
 	esac
 	;;
 watchguard,firebox-m300)
