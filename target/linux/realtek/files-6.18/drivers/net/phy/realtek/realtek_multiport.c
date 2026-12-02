@@ -36,6 +36,11 @@
 #define RTL821X_PAGE_POWER		0x0a40
 #define RTL821X_PAGE_GPHY		0x0a42
 #define RTL821X_PAGE_MAC		0x0a43
+#define RTL821X_PAGE_EEE_ABLE		0x0a5c
+#define RTL821X_EEE_ABLE		0x12
+#define RTL821X_PAGE_EEE_ADV		0x0a5d
+#define RTL821X_EEE_ADV			0x10
+#define RTL821X_EEE_LPABLE		0x11
 #define RTL821X_PAGE_STATE		0x0b80
 #define RTL821X_PAGE_PATCH		0x0b82
 #define RTL821X_MAC_SDS_PAGE(sds, page)	(0x404 + (sds) * 0x20 + (page))
@@ -739,20 +744,75 @@ static int rtl821x_write_mmd(struct phy_device *phydev, int devnum, u16 regnum, 
 	return ret;
 }
 
+/*
+ * The RTL8214FC reports only 100BASE-TX in its EEE ability through clause 45, while the same
+ * register at its clause 22 page also has 1000BASE-T, as the vendor SDK uses it. So the EEE
+ * registers are taken from their pages instead.
+ */
+static int rtl8214fc_eee_page_reg(int devnum, u16 regnum, int *page, u32 *reg)
+{
+	if (devnum == MDIO_MMD_PCS && regnum == MDIO_PCS_EEE_ABLE) {
+		*page = RTL821X_PAGE_EEE_ABLE;
+		*reg = RTL821X_EEE_ABLE;
+	} else if (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV) {
+		*page = RTL821X_PAGE_EEE_ADV;
+		*reg = RTL821X_EEE_ADV;
+	} else if (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_LPABLE) {
+		*page = RTL821X_PAGE_EEE_ADV;
+		*reg = RTL821X_EEE_LPABLE;
+	} else {
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
 static int rtl8214fc_read_mmd(struct phy_device *phydev, int devnum, u16 regnum)
 {
+	int oldpage, page, ret, err;
+	u32 reg;
+
 	if (__rtl8214fc_media_is_fibre(phydev))
 		return -EOPNOTSUPP;
 
-	return rtl821x_read_mmd(phydev, devnum, regnum);
+	ret = rtl8214fc_eee_page_reg(devnum, regnum, &page, &reg);
+	if (ret)
+		return ret;
+
+	oldpage = rtl821x_read_page(phydev);
+	if (oldpage < 0)
+		return oldpage;
+
+	ret = __rtl821x_read_paged(phydev, page, reg);
+	err = rtl821x_write_page(phydev, oldpage);
+
+	return ret < 0 || err >= 0 ? ret : err;
 }
 
 static int rtl8214fc_write_mmd(struct phy_device *phydev, int devnum, u16 regnum, u16 val)
 {
+	int oldpage, page, ret, err;
+	u32 reg;
+
 	if (__rtl8214fc_media_is_fibre(phydev))
 		return -EOPNOTSUPP;
 
-	return rtl821x_write_mmd(phydev, devnum, regnum, val);
+	/* The ability and the link partner ability are read only */
+	if (devnum != MDIO_MMD_AN || regnum != MDIO_AN_EEE_ADV)
+		return -EOPNOTSUPP;
+
+	ret = rtl8214fc_eee_page_reg(devnum, regnum, &page, &reg);
+	if (ret)
+		return ret;
+
+	oldpage = rtl821x_read_page(phydev);
+	if (oldpage < 0)
+		return oldpage;
+
+	ret = __rtl821x_write_paged(phydev, page, reg, val);
+	err = rtl821x_write_page(phydev, oldpage);
+
+	return ret < 0 || err >= 0 ? ret : err;
 }
 
 static int rtl8214fc_sfp_insert(void *upstream, const struct sfp_eeprom_id *id)
@@ -1115,8 +1175,8 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 	phy_modify_paged(phydev, 0x8, 0x11, BIT(5), 0);
 	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_AUTO);
 
-	/* Disable EEE. 0xa5d/0x10 is the same as MDIO_MMD_AN / MDIO_AN_EEE_ADV */
-	phy_write_paged(phydev, 0xa5d, 0x10, 0x0000);
+	/* Disable EEE */
+	phy_write_paged(phydev, RTL821X_PAGE_EEE_ADV, RTL821X_EEE_ADV, 0);
 
 	return phy_sfp_probe(phydev, &rtl8214fc_sfp_ops);
 }
