@@ -1133,8 +1133,6 @@ u64 otto_l2_930x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 {
 	u32 r[3];
 	u32 idx;
-	u64 mac;
-	u64 seed;
 
 	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
 
@@ -1160,18 +1158,7 @@ u64 otto_l2_930x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 	if (!e->valid)
 		return 0;
 
-	mac = ((u64)e->mac[0]) << 40 |
-	      ((u64)e->mac[1]) << 32 |
-	      ((u64)e->mac[2]) << 24 |
-	      ((u64)e->mac[3]) << 16 |
-	      ((u64)e->mac[4]) << 8 |
-	      ((u64)e->mac[5]);
-
-	seed = otto_l2_930x_hash_seed(mac, e->rvid);
-	pr_debug("%s: mac %016llx, seed %016llx\n", __func__, mac, seed);
-
-	/* return vid with concatenated mac as unique id */
-	return seed;
+	return otto_l2_930x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
@@ -1199,8 +1186,7 @@ u64 otto_l2_930x_read_cam(int idx, struct otto_l2_entry *e)
 	if (!e->valid)
 		return 0;
 
-	/* return mac with concatenated vid as unique id */
-	return ((u64)r[0] << 28) | ((r[1] & 0xffff0000) >> 4) | e->vid;
+	return otto_l2_930x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_930x_write_cam(int idx, struct otto_l2_entry *e)
@@ -1522,8 +1508,6 @@ u64 otto_l2_931x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 {
 	u32 r[4];
 	u32 idx;
-	u64 mac;
-	u64 seed;
 
 	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
 
@@ -1549,18 +1533,7 @@ u64 otto_l2_931x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 	if (!e->valid)
 		return 0;
 
-	mac = ((u64)e->mac[0]) << 40 |
-	      ((u64)e->mac[1]) << 32 |
-	      ((u64)e->mac[2]) << 24 |
-	      ((u64)e->mac[3]) << 16 |
-	      ((u64)e->mac[4]) << 8 |
-	      ((u64)e->mac[5]);
-
-	seed = otto_l2_931x_hash_seed(mac, e->rvid);
-	pr_debug("%s: mac %016llx, seed %016llx\n", __func__, mac, seed);
-
-	/* return vid with concatenated mac as unique id */
-	return seed;
+	return otto_l2_931x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 u64 otto_l2_931x_read_cam(int idx, struct otto_l2_entry *e)
@@ -1572,8 +1545,7 @@ u64 otto_l2_931x_read_cam(int idx, struct otto_l2_entry *e)
 	if (!e->valid)
 		return 0;
 
-	/* return mac with concatenated fid as unique id */
-	return ((((u64)(r[0] & 0xffff) << 32) | (u64)r[1]) << 12) | e->vid;
+	return otto_l2_931x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_931x_write_cam(int idx, struct otto_l2_entry *e)
