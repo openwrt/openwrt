@@ -11,7 +11,7 @@ define Device/chinamobile_gs3101
   IMAGES := tclinux.trx sysupgrade.bin
   IMAGE/tclinux.trx := append-kernel | pad-to $$$$(KERNEL_SIZE) | append-ubi
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
-  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-econet-xpon
 endef
 TARGET_DEVICES += chinamobile_gs3101
 
@@ -60,7 +60,7 @@ define Device/smartfiber_xp8421-b
   DEVICE_DTS := en751221_smartfiber_xp8421-b
   IMAGES := tclinux.trx
   IMAGE/tclinux.trx := append-kernel | lzma | tclinux-trx
-  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-mt76x2
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-mt76x2 kmod-econet-xpon
 endef
 TARGET_DEVICES += smartfiber_xp8421-b
 
@@ -89,6 +89,6 @@ define Device/zyxel_pmg5617ga
   DEVICE_DTS := en751221_zyxel_pmg5617ga
   IMAGES := tclinux.trx
   IMAGE/tclinux.trx := append-kernel | lzma | tclinux-trx
-  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-mt76x2
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7603 kmod-mt76x2 kmod-econet-xpon
 endef
 TARGET_DEVICES += zyxel_pmg5617ga

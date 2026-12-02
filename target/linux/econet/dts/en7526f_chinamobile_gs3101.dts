@@ -148,6 +148,10 @@
 				#address-cells = <1>;
 				#size-cells = <1>;
 
+				calibration_reserve_c0447: calibration@c0447 {
+					reg = <0xc0447 0xa0>;
+				};
+
 				eeprom_reserve_140000: eeprom@140000 {
 					/* MT7592 */
 					reg = <0x140000 0x200>;
@@ -186,3 +190,36 @@
 	};
 };
 */
+
+&xpon_phy {
+	status = "okay";
+};
+
+&xpon {
+	status = "okay";
+
+	airoha,gpon-serial-from-mac;
+	omci-vendor-id = "GPON";
+	optical-frontends = <&en7571>;
+	optical-frontend-names = "pon";
+};
+
+&gmac1 {
+	status = "okay";
+	phy-mode = "internal";
+};
+
+&i2c0 {
+	status = "okay";
+
+	en7571: lddla@70 {
+		compatible = "airoha,en7571";
+		reg = <0x70>;
+
+		nvmem-cells = <&calibration_reserve_c0447>;
+		nvmem-cell-names = "calibration";
+		tx-disable-gpios = <&pinctrl 16 GPIO_ACTIVE_HIGH>;
+
+		#optical-frontend-cells = <0>;
+	};
+};

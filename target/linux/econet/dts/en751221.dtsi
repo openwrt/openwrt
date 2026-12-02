@@ -204,6 +204,29 @@
 		};
 	};
 
+	xpon: xmac@1fb60000 {
+		compatible = "econet,en751221-xpon";
+
+		reg = <0x1fb60000 0x10000>,
+			<0x1fa2ff24 0x4>;
+		reg-names = "mac", "tx-off";
+
+		interrupt-parent = <&intc>;
+		interrupts = <18>;
+		interrupt-names = "dying-gasp";
+
+		resets = <&scuclk EN751221_XPON_MAC_RST>;
+		reset-names = "mac";
+
+		phys = <&xpon_phy>;
+		phy-names = "xpon";
+
+		ethernet = <&gmac1>;
+		airoha,scu = <&scuclk>;
+
+		status = "disabled";
+	};
+
 	pciecfg: pciecfg@1fb80000 {
 		compatible = "mediatek,generic-pciecfg", "syscon";
 		reg = <0x1fb80000 0x1000>;

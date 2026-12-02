@@ -142,6 +142,28 @@
 	};
 };
 
+&xpon_phy {
+	status = "okay";
+};
+
+&xpon {
+	status = "okay";
+
+	airoha,gpon-serial-from-mac;
+	/* SmartFiber uses the generic "XPON" as their vendor ID */
+	omci-vendor-id = "XPON";
+	optical-frontends = <&en7571>;
+	optical-frontend-names = "pon";
+};
+
+&gmac1 {
+	status = "okay";
+
+	phy-mode = "internal";
+	nvmem-cells = <&macaddr_bootloader_ff48 1>;
+	nvmem-cell-names = "mac-address";
+};
+
 &i2c0 {
 	status = "okay";
 
