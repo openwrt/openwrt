@@ -1,9 +1,9 @@
-From 0305af531bbff5f41b89c95de591db5c4e86c2dc Mon Sep 17 00:00:00 2001
+From 3b316701a6f92fa3d695cad211a42140ddcfe5b8 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
 Date: Tue, 1 Dec 2026 15:54:03 +0100
-Subject: [PATCH 135/135] arm64: dts: qcom: ipq6018: add APSS CPR4
+Subject: [PATCH 135/135] arm64: dts: qcom: ipq6018: add APSS CPRv4
 
-Describe the APSS CPR4 controller, its fuses, and six voltage levels.
+Describe the APSS CPRv4 controller, its fuses, and six voltage levels.
 Connect the CPU OPPs to those levels and select the MP5496 S2 supply
 for boards that use that PMIC. Allow S2 to reach the lower voltages
 used by the CPR controller.
@@ -286,8 +286,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +			reg = <0x0 0x0b018000 0x0 0x4000>;
 +			interrupts = <GIC_SPI 15 IRQ_TYPE_EDGE_RISING>;
 +			clocks = <&xo>;
-+			qcom,apm-ctrl = <&apcs_glb>;
-+			qcom,mem-acc-ctrl = <&tcsr>;
 +			#power-domain-cells = <1>;
 +			operating-points-v2 = <&cpr_opp_table>;
 +			nvmem-cells = <&cpr_efuse_ro_sel0>,
@@ -316,6 +314,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +					   "cpr0_init_voltage4", "cpr0_quotient4",
 +					   "cpr0_quotient_offset4", "speedbin",
 +					   "fusing-revision";
++			qcom,apm-ctrl = <&apcs_glb>;
++			qcom,mem-acc-ctrl = <&tcsr>;
 +		};
 +
  		apcs_glb: mailbox@b111000 {

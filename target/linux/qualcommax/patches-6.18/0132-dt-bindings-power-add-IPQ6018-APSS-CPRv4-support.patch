@@ -1,9 +1,9 @@
-From a12e5d3af939cdfec3f61b835e05c8899a1b6ec1 Mon Sep 17 00:00:00 2001
+From b3f52735355c0b19c393001995729e13031dd635 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
 Date: Tue, 1 Dec 2026 15:53:44 +0100
-Subject: [PATCH 132/135] dt-bindings: power: qcom,cpr4: add IPQ6018 APSS
+Subject: [PATCH 132/135] dt-bindings: power: add IPQ6018 APSS CPRv4 support
 
-IPQ6018 uses the CPR4 APSS controller with four fuse corners, but its
+IPQ6018 uses the CPRv4 APSS controller with four fuse corners, but its
 fuse locations differ from IPQ8074. Document the extra speed bin and
 fuse revision cells and the TCSR memory access controller used at the
 highest CPU corner.
@@ -15,10 +15,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 
 --- a/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
 +++ b/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
-@@ -8,15 +8,18 @@ title: Qualcomm CPR4 voltage controller
+@@ -8,15 +8,18 @@ title: Qualcomm Core Power Reduction v4
  
  description:
-   Qualcomm CPR4 controllers measure ring oscillators in a voltage domain
+   Qualcomm CPRv4 controllers measure ring oscillators in a voltage domain
 -  and adjust the supply within limits derived from SoC fuses. The IPQ8074
 -  APSS controller provides one power domain for CPU performance states.
 +  and adjust the supply within limits derived from SoC fuses. The IPQ6018

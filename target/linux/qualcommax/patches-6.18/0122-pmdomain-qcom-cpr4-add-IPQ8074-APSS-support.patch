@@ -1,23 +1,40 @@
-From 7b9da7b5273a786a33204db600392584d3333b84 Mon Sep 17 00:00:00 2001
+From 548b7329fdf85351af50761745f58260dffc7606 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
-Date: Mon, 30 Nov 2026 14:46:08 +0100
-Subject: [PATCH 122/126] pmdomain: qcom: add IPQ8074 APSS CPR4 support
+Date: Tue, 1 Dec 2026 22:10:27 +0100
+Subject: [PATCH 122/126] pmdomain: qcom: cpr4: add IPQ8074 APSS support
 
-Add IPQ8074 CPU fuse corner data and select AC or HK OPPs from the
-SoC ID. Configure the APCS array power mux and switch its supply as
-CPR changes voltage across the mux threshold.
-
-The fuse and mux parameters are based on Qualcomm downstream IPQ807x
-CPR4 support.
+Add IPQ8074 APSS fuse corner data, ring oscillator scaling factors,
+and voltage limits to the CPRv4 driver. Select AC or HK CPU OPPs from
+the SoC ID and provide the IPQ8074 array power mux operations needed
+when the supply crosses its voltage threshold.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- drivers/pmdomain/qcom/cpr4.c | 127 +++++++++++++++++++++++++++++++++++
- 1 file changed, 127 insertions(+)
+ drivers/pmdomain/qcom/Kconfig |   5 +-
+ drivers/pmdomain/qcom/cpr4.c  | 120 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 123 insertions(+), 2 deletions(-)
 
+--- a/drivers/pmdomain/qcom/Kconfig
++++ b/drivers/pmdomain/qcom/Kconfig
+@@ -25,12 +25,13 @@ config QCOM_CPR4
+ 	depends on PM
+ 	depends on NVMEM
+ 	depends on REGULATOR
++	depends on QCOM_SMEM
+ 	select REGMAP
+ 	select PM_OPP
+ 	select PM_GENERIC_DOMAINS
+ 	help
+-	  Say Y here to enable CPRv4 voltage control on supported
+-	  Qualcomm SoCs. The controller uses ring oscillator measurements to
++	  Say Y here to enable CPRv4 voltage control on Qualcomm IPQ8074
++	  SoCs. The controller uses ring oscillator measurements to
+ 	  adjust the CPU supply voltage within the limits of each operating
+ 	  point. The driver reads calibration fuses and exposes voltage levels
+ 	  as power domain performance states for CPU frequency scaling.
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -25,9 +25,12 @@
+@@ -25,9 +25,11 @@
  #include <linux/regmap.h>
  #include <linux/regulator/consumer.h>
  #include <linux/slab.h>
@@ -26,11 +43,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  #include <linux/workqueue.h>
  
 +#include <dt-bindings/arm/qcom,ids.h>
-+
+ 
  enum voltage_change_dir {
  	NO_CHANGE,
- 	DOWN,
-@@ -87,6 +90,11 @@ struct corner_data {
+@@ -88,6 +90,11 @@ struct corner_data {
  #define CPR4_RO_COUNT				16
  #define CPR4_RO_MASK				GENMASK(CPR4_RO_COUNT - 1, 0)
  
@@ -42,7 +58,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  /* CPR register offsets shared with earlier controller revisions */
  #define CPR4_REG_CPR_CTL			0x4
  #define CPR4_CPR_CTL_LOOP_EN_MASK		BIT(0)
-@@ -818,6 +826,37 @@ static void cpr_corner_restore(struct cp
+@@ -819,6 +826,31 @@ static void cpr_corner_restore(struct cp
  	corner->last_uV = corner->uV;
  }
  
@@ -71,16 +87,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	return ret;
 +}
 +
-+/**
-+ * cpr_commit_state() - Set the newly requested voltage
-+ * @thread:     Structure holding CPR thread-specific parameters
-+ *
-+ * Return: IRQ_SUCCESS for success, IRQ_NONE if the CPR is disabled.
-+ */
- static int cpr_commit_state(struct cpr_thread *thread)
- {
- 	struct cpr_drv *drv = thread->drv;
-@@ -2020,6 +2059,31 @@ static int cpr4_resources_init(struct pl
+ /**
+  * cpr_commit_state() - Set the newly requested voltage
+  * @thread:     Structure holding CPR thread-specific parameters
+@@ -2027,6 +2059,31 @@ static int cpr4_resources_init(struct pl
  	return 0;
  }
  
@@ -112,7 +122,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  static int cpr_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -2168,7 +2232,70 @@ static void cpr_remove(struct platform_d
+@@ -2175,7 +2232,70 @@ static void cpr_remove(struct platform_d
  	debugfs_remove_recursive(drv->debugfs);
  }
  

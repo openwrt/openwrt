@@ -1,53 +1,74 @@
-From bd7bcbcc1d6cb4a06d399b4e0cd27ab3a8531bea Mon Sep 17 00:00:00 2001
-From: Robert Marko <robimarko@gmail.com>
-Date: Mon, 30 Nov 2026 14:46:02 +0100
-Subject: [PATCH 121/126] pmdomain: qcom: add CPR4 power domain driver
+From 944883d91e399fb1f813c482a45ec4f82ca3d2b5 Mon Sep 17 00:00:00 2001
+From: AngeloGioacchino Del Regno <angelogioacchino.delregno@somainline.org>
+Date: Tue, 1 Dec 2026 22:10:13 +0100
+Subject: [PATCH 121/126] pmdomain: qcom: add CPRv4 power domain driver
 
-Add the generic CPR4 controller, fuse, OPP, interrupt, and power
-domain handling. SoC-specific OPP selection and array power mux setup
-are supplied through descriptor callbacks.
+Add a power domain driver for Qualcomm CPRv4 controllers. Read
+calibration fuses, map OPPs to voltage corners, and handle CPR
+interrupts to adjust the supply voltage. Expose the corners as power
+domain performance states for CPU frequency scaling.
 
-Based on CPR3/CPR4 work by AngeloGioacchino Del Regno.
+Keep controller and SoC parameters in descriptors, including callbacks
+for SoC-specific OPP selection and array power mux control.
 
+Based on the CPR3+ driver by AngeloGioacchino Del Regno and Konrad
+Dybcio.
+
+[Konrad: rebase, a whole lot of cleanup/fixes]
+[Robert: retain CPRv4, remove CPRh support, and adapt for IPQ APSS.]
+
+Link: https://lore.kernel.org/r/20240708-topic-cpr3h-v15-9-5bc8b8936489@linaro.org
+Signed-off-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@somainline.org>
+Signed-off-by: Konrad Dybcio <konrad.dybcio@linaro.org>
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- drivers/pmdomain/qcom/Kconfig  |   10 +
- drivers/pmdomain/qcom/Makefile |    2 +
- drivers/pmdomain/qcom/cpr4.c   | 2187 ++++++++++++++++++++++++++++++++
- 3 files changed, 2199 insertions(+)
+ drivers/pmdomain/qcom/Kconfig  |   21 +
+ drivers/pmdomain/qcom/Makefile |    1 +
+ drivers/pmdomain/qcom/cpr4.c   | 2194 ++++++++++++++++++++++++++++++++
+ 3 files changed, 2216 insertions(+)
  create mode 100644 drivers/pmdomain/qcom/cpr4.c
 
 --- a/drivers/pmdomain/qcom/Kconfig
 +++ b/drivers/pmdomain/qcom/Kconfig
-@@ -17,6 +17,16 @@ config QCOM_CPR
+@@ -17,6 +17,27 @@ config QCOM_CPR
  	  To compile this driver as a module, choose M here: the module will
  	  be called qcom-cpr
  
 +config QCOM_CPR4
-+	tristate "Qualcomm CPR4 power domain support"
-+	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM && OF
-+	depends on NVMEM && REGULATOR
++	tristate "Qualcomm Core Power Reduction v4 (CPRv4) support"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on HAS_IOMEM
++	depends on OF
++	depends on PM
++	depends on NVMEM
++	depends on REGULATOR
++	select REGMAP
 +	select PM_OPP
 +	select PM_GENERIC_DOMAINS
-+	select PM_GENERIC_DOMAINS_OF
 +	help
-+	  Enable CPR4 closed-loop voltage control for Qualcomm CPU clusters.
++	  Say Y here to enable CPRv4 voltage control on supported
++	  Qualcomm SoCs. The controller uses ring oscillator measurements to
++	  adjust the CPU supply voltage within the limits of each operating
++	  point. The driver reads calibration fuses and exposes voltage levels
++	  as power domain performance states for CPU frequency scaling.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called cpr4.
 +
  config QCOM_RPMHPD
  	tristate "Qualcomm RPMh Power domain driver"
  	depends on QCOM_RPMH && QCOM_COMMAND_DB
 --- a/drivers/pmdomain/qcom/Makefile
 +++ b/drivers/pmdomain/qcom/Makefile
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,5 @@
  # SPDX-License-Identifier: GPL-2.0
  obj-$(CONFIG_QCOM_CPR)		+= cpr.o
-+obj-$(CONFIG_QCOM_CPR4)		+= qcom-cpr4.o
-+qcom-cpr4-y			:= cpr4.o
++obj-$(CONFIG_QCOM_CPR4)		+= cpr4.o
  obj-$(CONFIG_QCOM_RPMPD)	+= rpmpd.o
  obj-$(CONFIG_QCOM_RPMHPD)	+= rpmhpd.o
 --- /dev/null
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -0,0 +1,2187 @@
+@@ -0,0 +1,2194 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
@@ -77,6 +98,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +#include <linux/slab.h>
 +#include <linux/string.h>
 +#include <linux/workqueue.h>
++
 +
 +enum voltage_change_dir {
 +	NO_CHANGE,
@@ -868,6 +890,12 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	corner->last_uV = corner->uV;
 +}
 +
++/**
++ * cpr_commit_state() - Set the newly requested voltage
++ * @thread:     Structure holding CPR thread-specific parameters
++ *
++ * Return: IRQ_SUCCESS for success, IRQ_NONE if the CPR is disabled.
++ */
 +static int cpr_commit_state(struct cpr_thread *thread)
 +{
 +	struct cpr_drv *drv = thread->drv;

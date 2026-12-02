@@ -1,9 +1,9 @@
-From e82ff14aa240ae4b630548633bb4dab2d060f3c4 Mon Sep 17 00:00:00 2001
+From e09f667f723f8484c3e96a65c7d97c40fbd91d6e Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
 Date: Tue, 1 Dec 2026 15:53:51 +0100
-Subject: [PATCH 133/135] pmdomain: qcom: cpr4: add IPQ6018 APSS support
+Subject: [PATCH 133/135] pmdomain: qcom: add IPQ6018 APSS CPRv4 support
 
-Add IPQ6018 fuse, voltage, and ring oscillator parameters to the CPR4
+Add IPQ6018 fuse, voltage, and ring oscillator parameters to the CPRv4
 driver. Select CPR corners by the CPU speed bin and apply the voltage
 adjustments specified for fuse revisions 1 and 2.
 
@@ -13,20 +13,28 @@ memory access override when entering and leaving the highest level.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- drivers/pmdomain/qcom/Kconfig |   1 +
+ drivers/pmdomain/qcom/Kconfig |   5 +-
  drivers/pmdomain/qcom/cpr4.c  | 171 ++++++++++++++++++++++++++++++++--
- 2 files changed, 166 insertions(+), 6 deletions(-)
+ 2 files changed, 168 insertions(+), 8 deletions(-)
 
 --- a/drivers/pmdomain/qcom/Kconfig
 +++ b/drivers/pmdomain/qcom/Kconfig
-@@ -21,6 +21,7 @@ config QCOM_CPR4
- 	tristate "Qualcomm CPR4 power domain support"
- 	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM && OF
- 	depends on NVMEM && REGULATOR
+@@ -26,12 +26,13 @@ config QCOM_CPR4
+ 	depends on NVMEM
+ 	depends on REGULATOR
+ 	depends on QCOM_SMEM
 +	select MFD_SYSCON
+ 	select REGMAP
  	select PM_OPP
  	select PM_GENERIC_DOMAINS
- 	select PM_GENERIC_DOMAINS_OF
+ 	help
+-	  Say Y here to enable CPRv4 voltage control on Qualcomm IPQ8074
+-	  SoCs. The controller uses ring oscillator measurements to
++	  Say Y here to enable CPRv4 voltage control on Qualcomm IPQ8074 and
++	  IPQ6018 SoCs. The controller uses ring oscillator measurements to
+ 	  adjust the CPU supply voltage within the limits of each operating
+ 	  point. The driver reads calibration fuses and exposes voltage levels
+ 	  as power domain performance states for CPU frequency scaling.
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
 @@ -14,6 +14,7 @@
