@@ -2,6 +2,7 @@
 
 #include <dt-bindings/reset/econet,en751221-scu.h>
 #include <dt-bindings/clock/econet,en751221-scu.h>
+#include <dt-bindings/gpio/gpio.h>
 
 /dts-v1/;
 
@@ -66,6 +67,26 @@
 		#phy-cells = <0>;
 	};
 
+	xpon_phy: phy@1faf0000 {
+		compatible = "econet,en751221-xpon-phy";
+		reg = <0x1faf0000 0x600>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&pon_pinctrl>;
+
+		resets = <&scuclk EN751221_XPON_PHY_RST>;
+		reset-names = "phy";
+
+		airoha,scu = <&scuclk>;
+		airoha,chip-scu = <&chip_scu>;
+
+		tx-disable-gpios = <&pinctrl 16 GPIO_ACTIVE_HIGH>;
+
+		#phy-cells = <0>;
+
+		status = "disabled";
+	};
+
 	pcie_phy0: pcie-phy@1faf2000 {
 		compatible = "econet,en751221-pcie-gen1";
 		reg = <0x1faf2000 0x1000>;
@@ -97,11 +118,8 @@
 		resets = <&scuclk EN751221_FE_RST>,
 			 <&scuclk EN751221_FE_QDMA1_RST>,
 			 <&scuclk EN751221_FE_QDMA2_RST>,
-			 <&scuclk EN751221_GSW_RST>,
-			 <&scuclk EN751221_XPON_MAC_RST>,
-			 <&scuclk EN751221_XPON_PHY_RST>;
-		reset-names = "fe", "qdma0", "qdma1", "gsw",
-			      "xpon-mac", "xpon-phy";
+			 <&scuclk EN751221_GSW_RST>;
+		reset-names = "fe", "qdma0", "qdma1", "gsw";
 
 		#address-cells = <1>;
 		#size-cells = <0>;
