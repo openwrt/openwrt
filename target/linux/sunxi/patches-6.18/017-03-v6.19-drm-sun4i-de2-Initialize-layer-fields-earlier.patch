@@ -19,7 +19,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
 
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-@@ -304,6 +304,11 @@ struct sun8i_layer *sun8i_ui_layer_init_
+@@ -303,6 +303,11 @@ struct sun8i_layer *sun8i_ui_layer_init_
  	if (!layer)
  		return ERR_PTR(-ENOMEM);
  
@@ -31,7 +31,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  	if (index == 0)
  		type = DRM_PLANE_TYPE_PRIMARY;
  
-@@ -334,10 +339,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
+@@ -333,10 +338,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
  	}
  
  	drm_plane_helper_add(&layer->plane, &sun8i_ui_layer_helper_funcs);
@@ -44,7 +44,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  }
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -485,6 +485,11 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -484,6 +484,11 @@ struct sun8i_layer *sun8i_vi_layer_init_
  	if (!layer)
  		return ERR_PTR(-ENOMEM);
  
@@ -56,7 +56,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3) {
  		formats = sun8i_vi_layer_de3_formats;
  		format_count = ARRAY_SIZE(sun8i_vi_layer_de3_formats);
-@@ -543,10 +548,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -542,10 +547,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
  	}
  
  	drm_plane_helper_add(&layer->plane, &sun8i_vi_layer_helper_funcs);

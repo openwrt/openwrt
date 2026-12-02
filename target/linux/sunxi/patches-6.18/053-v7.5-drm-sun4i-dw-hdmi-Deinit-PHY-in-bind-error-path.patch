@@ -1,0 +1,32 @@
+From 39e407b553ec15d4a233b651531ad431ed7542be Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 4 Nov 2026 19:56:59 +0100
+Subject: [PATCH] drm/sun4i: dw-hdmi: Deinit PHY in bind error path
+
+sun8i_hdmi_phy_init() enables the PHY clocks and deasserts the PHY
+reset. When dw_hdmi_bind() fails afterwards, the error path doesn't
+undo that, so the clocks stay enabled and every further bind attempt
+enables them once more.
+
+Call sun8i_hdmi_phy_deinit() in the error path, like unbind does.
+
+Fixes: c64c8e04a12e ("drm/sun4i: dw-hdmi: Fix HDMI PHY clock setup")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Acked-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20261104185659.884455-1-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -205,6 +205,7 @@ static int sun8i_dw_hdmi_bind(struct dev
+ 
+ cleanup_encoder:
+ 	drm_encoder_cleanup(encoder);
++	sun8i_hdmi_phy_deinit(hdmi->phy);
+ err_disable_clk_tmds:
+ 	clk_disable_unprepare(hdmi->clk_tmds);
+ err_assert_ctrl_reset:

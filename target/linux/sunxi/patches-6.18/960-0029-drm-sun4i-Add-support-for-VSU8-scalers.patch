@@ -63,7 +63,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static int sun8i_ui_layer_atomic_check(struct drm_plane *plane,
  				       struct drm_atomic_state *state)
  {
-@@ -186,6 +196,14 @@ static int sun8i_ui_layer_atomic_check(s
+@@ -185,6 +195,14 @@ static int sun8i_ui_layer_atomic_check(s
  	if (ret)
  		return ret;
  
@@ -135,7 +135,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  		else
  			val = SUN50I_SCALER_VSU_SCALE_MODE_NORMAL;
  
-@@ -1003,6 +1035,15 @@ void sun8i_vi_scaler_setup(struct sun8i_
+@@ -1005,6 +1037,15 @@ void sun8i_vi_scaler_setup(struct sun8i_
  		     SUN8I_SCALER_VSU_CHPHASE(base), chphase);
  	regmap_write(layer->regs,
  		     SUN8I_SCALER_VSU_CVPHASE(base), cvphase);
@@ -148,18 +148,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		return;
 +	}
 +
-+	regmap_write(layer->regs, SUN60I_SCALER_VSU8_GLB_ALPHA(base),
++	regmap_write(layer->regs, SUN50I_SCALER_VSU_GLB_ALPHA(base),
 +		     layer->plane.state->alpha >> 8);
 +	sun8i_vi_scaler_set_coeff_vsu8(layer->regs, base,
 +				       hscale, vscale, format);
  }
---- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
-+++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
-@@ -36,6 +36,7 @@
- #define SUN50I_SCALER_VSU_EDSCL_CTRL(base)		((base) + 0x28)
- #define SUN50I_SCALER_VSU_ANGLE_THR(base)		((base) + 0x2c)
- #define SUN8I_SCALER_VSU_OUTSIZE(base)		((base) + 0x40)
-+#define SUN60I_SCALER_VSU8_GLB_ALPHA(base)	((base) + 0x44)
- #define SUN8I_SCALER_VSU_YINSIZE(base)		((base) + 0x80)
- #define SUN8I_SCALER_VSU_YHSTEP(base)		((base) + 0x88)
- #define SUN8I_SCALER_VSU_YVSTEP(base)		((base) + 0x8c)

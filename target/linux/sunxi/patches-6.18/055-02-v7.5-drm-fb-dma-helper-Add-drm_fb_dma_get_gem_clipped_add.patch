@@ -1,0 +1,112 @@
+From bd97c3c02f8255ae8fa8383228da8804240bfa2e Mon Sep 17 00:00:00 2001
+From: Chen-Yu Tsai <wenst@chromium.org>
+Date: Thu, 26 Nov 2026 15:12:50 +0800
+Subject: [PATCH] drm/fb-dma-helper: Add drm_fb_dma_get_gem_clipped_addr()
+
+drm_fb_dma_get_gem_addr() returns the DMA address to the "unclipped"
+framebuffer. However some display drivers want the "clipped" framebuffer
+instead, as they are also using the clipped coordinates to program the
+hardware.
+
+Some of these drivers are open-coding drm_fb_dma_get_gem_addr() with
+the source coordinates replaced, while others have been incorrectly
+converted to using drm_fb_dma_get_gem_addr(), which would end up
+causing incorrect parts of the framebuffer to be displayed if it were
+somehow clipped.
+
+Add drm_fb_dma_get_gem_clipped_addr(), a "clipped" version of
+drm_fb_dma_get_gem_addr() for these drivers to use.
+
+Cc: stable@vger.kernel.org # dependency for next patch
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Link: https://patch.msgid.link/20261126071314.253890-3-wenst@chromium.org
+Signed-off-by: Chen-Yu Tsai <wenst@chromium.org>
+---
+ drivers/gpu/drm/drm_fb_dma_helper.c | 50 ++++++++++++++++++++++++++---
+ include/drm/drm_fb_dma_helper.h     |  4 +++
+ 2 files changed, 50 insertions(+), 4 deletions(-)
+
+--- a/drivers/gpu/drm/drm_fb_dma_helper.c
++++ b/drivers/gpu/drm/drm_fb_dma_helper.c
+@@ -60,15 +60,16 @@ struct drm_gem_dma_object *drm_fb_dma_ge
+ EXPORT_SYMBOL_GPL(drm_fb_dma_get_gem_obj);
+ 
+ /**
+- * drm_fb_dma_get_gem_addr() - Get DMA (bus) address for framebuffer, for pixel
+- * formats where values are grouped in blocks this will get you the beginning of
+- * the block
++ * drm_fb_dma_get_gem_addr() - Get DMA (bus) address for unclipped framebuffer,
++ * for pixel formats where values are grouped in blocks this will get you the
++ * beginning of the block
+  * @fb: The framebuffer
+  * @state: Which state of drm plane
+  * @plane: Which plane
+- * Return the DMA GEM address for given framebuffer.
+  *
+  * This function will usually be called from the PLANE callback functions.
++ *
++ * Return: GEM DMA address for given framebuffer, unclipped.
+  */
+ dma_addr_t drm_fb_dma_get_gem_addr(struct drm_framebuffer *fb,
+ 				   struct drm_plane_state *state,
+@@ -87,6 +88,47 @@ dma_addr_t drm_fb_dma_get_gem_addr(struc
+ EXPORT_SYMBOL_GPL(drm_fb_dma_get_gem_addr);
+ 
+ /**
++ * drm_fb_dma_get_gem_clipped_addr() - Get DMA (bus) address for the start
++ * of the visible (CRTC-clipped) part of the framebuffer
++ * @fb: The framebuffer
++ * @state: Which state of drm plane
++ * @plane: Which plane
++ *
++ * A plane may be positioned partially off-screen, in which case it gets
++ * clipped to the visible CRTC area by drm_atomic_helper_check_plane_state()
++ * (populating the clipped coordinates in &drm_plane_state.src and
++ * &drm_plane_state.dst). For example, if a plane extends past the left or
++ * top edge of the screen, only its right and/or bottom portion is visible.
++ * Drivers whose hardware cannot clip by itself (i.e. accept negative
++ * destination coordinates) should use this helper instead of
++ * drm_fb_dma_get_gem_addr() so scanout starts from the visible portion of
++ * the framebuffer.
++ *
++ * For pixel formats where values are grouped in blocks, this returns the
++ * beginning of the block.
++ *
++ * This function will usually be called from the PLANE callback functions.
++ *
++ * Return: GEM DMA address for the visible part of the framebuffer.
++ */
++dma_addr_t drm_fb_dma_get_gem_clipped_addr(struct drm_framebuffer *fb,
++					   struct drm_plane_state *state,
++					   unsigned int plane)
++{
++	struct drm_gem_dma_object *obj;
++
++	obj = drm_fb_dma_get_gem_obj(fb, plane);
++	if (!obj)
++		return 0;
++
++	/* Use clipped source coordinates state->src.[xy]1 instead of state->src_[xy] */
++	return obj->dma_addr + drm_framebuffer_get_block_offset(fb, plane,
++								state->src.x1 >> 16,
++								state->src.y1 >> 16);
++}
++EXPORT_SYMBOL_GPL(drm_fb_dma_get_gem_clipped_addr);
++
++/**
+  * drm_fb_dma_sync_non_coherent - Sync GEM object to non-coherent backing
+  *	memory
+  * @drm: DRM device
+--- a/include/drm/drm_fb_dma_helper.h
++++ b/include/drm/drm_fb_dma_helper.h
+@@ -17,6 +17,10 @@ dma_addr_t drm_fb_dma_get_gem_addr(struc
+ 				   struct drm_plane_state *state,
+ 				   unsigned int plane);
+ 
++dma_addr_t drm_fb_dma_get_gem_clipped_addr(struct drm_framebuffer *fb,
++					   struct drm_plane_state *state,
++					   unsigned int plane);
++
+ void drm_fb_dma_sync_non_coherent(struct drm_device *drm,
+ 				  struct drm_plane_state *old_state,
+ 				  struct drm_plane_state *state);

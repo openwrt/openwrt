@@ -25,7 +25,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  };
  
  static bool sun8i_tcon_top_node_is_tcon_top(struct device_node *node)
-@@ -200,7 +201,7 @@ static int sun8i_tcon_top_bind(struct de
+@@ -247,7 +248,7 @@ static int sun8i_tcon_top_bind(struct de
  		clk_data->hws[CLK_TCON_TOP_TV1] =
  			sun8i_tcon_top_register_gate(dev, "tcon-tv1", regs,
  						     &tcon_top->reg_lock,
@@ -34,7 +34,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  
  	if (quirks->has_dsi)
  		clk_data->hws[CLK_TCON_TOP_DSI] =
-@@ -268,6 +269,7 @@ static void sun8i_tcon_top_remove(struct
+@@ -315,6 +316,7 @@ static void sun8i_tcon_top_remove(struct
  static const struct sun8i_tcon_top_quirks sun8i_r40_tcon_top_quirks = {
  	.has_tcon_tv1	= true,
  	.has_dsi	= true,
@@ -42,7 +42,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  };
  
  static const struct sun8i_tcon_top_quirks sun20i_d1_tcon_top_quirks = {
-@@ -278,6 +280,11 @@ static const struct sun8i_tcon_top_quirk
+@@ -325,6 +327,11 @@ static const struct sun8i_tcon_top_quirk
  	/* Nothing special */
  };
  
@@ -54,7 +54,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  /* sun4i_drv uses this list to check if a device node is a TCON TOP */
  const struct of_device_id sun8i_tcon_top_of_table[] = {
  	{
-@@ -292,6 +299,10 @@ const struct of_device_id sun8i_tcon_top
+@@ -339,6 +346,10 @@ const struct of_device_id sun8i_tcon_top
  		.compatible = "allwinner,sun50i-h6-tcon-top",
  		.data = &sun50i_h6_tcon_top_quirks
  	},
@@ -67,7 +67,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  MODULE_DEVICE_TABLE(of, sun8i_tcon_top_of_table);
 --- a/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_tcon_top.h
-@@ -17,7 +17,8 @@
+@@ -21,7 +21,8 @@
  
  #define TCON_TOP_GATE_SRC_REG		0x20
  #define TCON_TOP_HDMI_SRC_MSK			GENMASK(29, 28)

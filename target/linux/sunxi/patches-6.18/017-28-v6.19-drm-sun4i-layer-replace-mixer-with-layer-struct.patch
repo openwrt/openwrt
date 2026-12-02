@@ -188,7 +188,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  
  	/* Get the physical address of the buffer in memory */
  	gem = drm_fb_dma_get_gem_obj(fb, 0);
-@@ -190,7 +186,7 @@ static int sun8i_ui_layer_atomic_check(s
+@@ -189,7 +185,7 @@ static int sun8i_ui_layer_atomic_check(s
  	min_scale = DRM_PLANE_NO_SCALING;
  	max_scale = DRM_PLANE_NO_SCALING;
  
@@ -197,7 +197,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  		min_scale = SUN8I_UI_SCALER_SCALE_MIN;
  		max_scale = SUN8I_UI_SCALER_SCALE_MAX;
  	}
-@@ -266,7 +262,8 @@ struct sun8i_layer *sun8i_ui_layer_init_
+@@ -265,7 +261,8 @@ struct sun8i_layer *sun8i_ui_layer_init_
  					    enum drm_plane_type type,
  					    struct regmap *regs,
  					    int index, int phy_index,
@@ -207,7 +207,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  {
  	struct sun8i_layer *layer;
  	int ret;
-@@ -281,6 +278,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
+@@ -280,6 +277,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
  	layer->channel = phy_index;
  	layer->overlay = 0;
  	layer->regs = regs;
@@ -358,7 +358,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  
  	/* Adjust x and y to be dividable by subsampling factor */
  	src_x = (state->src.x1 >> 16) & ~(format->hsub - 1);
-@@ -278,7 +275,7 @@ static int sun8i_vi_layer_atomic_check(s
+@@ -277,7 +274,7 @@ static int sun8i_vi_layer_atomic_check(s
  	min_scale = DRM_PLANE_NO_SCALING;
  	max_scale = DRM_PLANE_NO_SCALING;
  
@@ -367,7 +367,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  		min_scale = SUN8I_VI_SCALER_SCALE_MIN;
  		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
  	}
-@@ -414,7 +411,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -413,7 +410,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
  					    enum drm_plane_type type,
  					    struct regmap *regs,
  					    int index, int phy_index,
@@ -377,7 +377,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  {
  	u32 supported_encodings, supported_ranges;
  	unsigned int format_count;
-@@ -432,8 +430,9 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -431,8 +429,9 @@ struct sun8i_layer *sun8i_vi_layer_init_
  	layer->channel = phy_index;
  	layer->overlay = 0;
  	layer->regs = regs;
@@ -388,7 +388,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  		formats = sun8i_vi_layer_de3_formats;
  		format_count = ARRAY_SIZE(sun8i_vi_layer_de3_formats);
  	} else {
-@@ -452,7 +451,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -451,7 +450,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
  		return ERR_PTR(ret);
  	}
  
@@ -397,7 +397,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  		ret = drm_plane_create_alpha_property(&layer->plane);
  		if (ret) {
  			dev_err(drm->dev, "Couldn't add alpha property\n");
-@@ -469,7 +468,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -468,7 +467,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
  
  	supported_encodings = BIT(DRM_COLOR_YCBCR_BT601) |
  			      BIT(DRM_COLOR_YCBCR_BT709);

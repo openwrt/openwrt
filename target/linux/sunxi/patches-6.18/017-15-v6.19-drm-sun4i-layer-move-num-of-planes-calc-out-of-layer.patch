@@ -60,7 +60,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  				i ? "overlay" : "primary");
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-@@ -268,10 +268,10 @@ static const uint64_t sun8i_layer_modifi
+@@ -267,10 +267,10 @@ static const uint64_t sun8i_layer_modifi
  struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
  					    struct sun8i_mixer *mixer,
  					    enum drm_plane_type type,
@@ -73,7 +73,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  	int ret;
  
  	layer = devm_kzalloc(drm->dev, sizeof(*layer), GFP_KERNEL);
-@@ -294,8 +294,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
+@@ -293,8 +293,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
  		return ERR_PTR(ret);
  	}
  
@@ -94,7 +94,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  #endif /* _SUN8I_UI_LAYER_H_ */
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -413,10 +413,11 @@ static const uint64_t sun8i_layer_modifi
+@@ -412,10 +412,11 @@ static const uint64_t sun8i_layer_modifi
  struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  					    struct sun8i_mixer *mixer,
  					    enum drm_plane_type type,
@@ -108,7 +108,7 @@ Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
  	struct sun8i_layer *layer;
  	const u32 *formats;
  	int ret;
-@@ -449,8 +450,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
+@@ -448,8 +449,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
  		return ERR_PTR(ret);
  	}
  

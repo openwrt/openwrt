@@ -1,0 +1,42 @@
+From 08a91f2a0664b73c2af9295ecbd441e852abe33c Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Mon, 3 Aug 2026 18:10:49 +0200
+Subject: [PATCH] drm/sun4i: Drop node references while building component list
+
+Two references are leaked every time the display pipeline is walked:
+the output port node in sun4i_drv_traverse_endpoints(), which was never
+released since the driver was introduced, and each node taken out of
+the endpoint fifo in sun4i_drv_probe(), which stopped being released
+when the fifo was introduced. The latter is still safe to drop right
+after processing, since drm_of_component_match_add() takes its own
+reference.
+
+Fixes: 9026e0d122ac ("drm: Add Allwinner A10 Display Engine support")
+Fixes: 8b11aaface2b ("drm/sun4i: Implement endpoint parsing using kfifo")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Acked-by: Chen-Yu Tsai <wens@kernel.org>
+Link: https://patch.msgid.link/759c74e3a22b97ca066ef7910ca4b91b852011e6.1785772659.git.jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_drv.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_drv.c
++++ b/drivers/gpu/drm/sun4i/sun4i_drv.c
+@@ -288,6 +288,8 @@ static void sun4i_drv_traverse_endpoints
+ 
+ 		kfifo_put(&list->fifo, remote);
+ 	}
++
++	of_node_put(port);
+ }
+ 
+ static int sun4i_drv_add_endpoints(struct device *dev,
+@@ -393,6 +395,7 @@ static int sun4i_drv_probe(struct platfo
+ 		/* process this endpoint */
+ 		ret = sun4i_drv_add_endpoints(&pdev->dev, &list, &match,
+ 					      endpoint);
++		of_node_put(endpoint);
+ 
+ 		/* sun4i_drv_add_endpoints can fail to allocate memory */
+ 		if (ret < 0)
