@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -11112,7 +11112,7 @@ static void handle_disassoc_cb(struct ho
+@@ -11148,7 +11148,7 @@ static void handle_disassoc_cb(struct ho
  		wpa_printf(MSG_DEBUG, "STA " MACSTR " did not acknowledge "
  			   "disassoc", MAC2STR(sta->addr));
  
@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -1275,19 +1275,30 @@ static void ap_sta_remove_in_other_bss(s
+@@ -1260,19 +1260,30 @@ static void ap_sta_remove_in_other_bss(s
  }
  
  
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ap_sta_disconnect_common(struct hostapd_data *hapd,
  				     struct sta_info *sta, unsigned int timeout,
  				     bool free_1x)
-@@ -2263,14 +2274,15 @@ void ap_sta_deauth_cb(struct hostapd_dat
+@@ -2248,14 +2259,15 @@ void ap_sta_deauth_cb(struct hostapd_dat
  }
  
  
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2289,6 +2301,7 @@ void ap_sta_clear_disconnect_timeouts(st
+@@ -2274,6 +2286,7 @@ void ap_sta_clear_disconnect_timeouts(st
  			   hapd->conf->iface, MAC2STR(sta->addr));
  	sta->flags &= ~(WLAN_STA_PENDING_DEAUTH_CB |
  			WLAN_STA_PENDING_DISASSOC_CB);
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	u16 auth_alg;
  
-@@ -521,7 +522,8 @@ static inline int ap_sta_is_authorized(s
+@@ -524,7 +525,8 @@ static inline int ap_sta_is_authorized(s
  }
  
  void ap_sta_deauth_cb(struct hostapd_data *hapd, struct sta_info *sta);

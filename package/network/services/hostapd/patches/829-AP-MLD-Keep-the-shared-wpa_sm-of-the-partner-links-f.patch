@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -7811,7 +7811,10 @@ out:
+@@ -7828,7 +7828,10 @@ out:
  		struct wpa_state_machine *sm = sta->wpa_sm;
  
  #ifdef CONFIG_IEEE80211BE
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		clear_wpa_sm_for_all_sta(hapd, sm);
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -7830,7 +7833,8 @@ out:
+@@ -7847,7 +7850,8 @@ out:
  		} else {
  			sta->wpa_sm = NULL;
  #ifdef CONFIG_IEEE80211BE

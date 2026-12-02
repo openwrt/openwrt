@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3164,6 +3164,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3165,6 +3165,10 @@ void hostapd_wpa_event(void *ctx, enum w
  		hostapd_link_remove_expired(
  			hapd, data->ap_removal_timer_expired.links);
  		break;
@@ -240,7 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (removal_offload && hapd->conf && hapd->conf->mld_ap && hapd->mld)
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -555,6 +555,12 @@ struct hostapd_data {
+@@ -557,6 +557,12 @@ struct hostapd_data {
  	bool eht_mld_link_removal_start_pending;
  	/* The return of the update that started the driver's count */
  	struct os_reltime eht_mld_link_removal_return;
@@ -253,7 +253,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* The first Beacon frame of this link waits for the expiry of an
  	 * offloaded removal of another link */
  	bool eht_mld_beacon_start_held;
-@@ -1058,6 +1064,9 @@ u64 hostapd_link_remove_ms(struct hostap
+@@ -1060,6 +1066,9 @@ u64 hostapd_link_remove_ms(struct hostap
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
  void hostapd_link_remove_expired(struct hostapd_data *hapd, u16 links);
@@ -275,7 +275,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -6982,6 +6982,14 @@ enum wpa_event_type {
+@@ -6984,6 +6984,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.ap_removal_timer_expired.
  	 */
  	EVENT_AP_REMOVAL_TIMER_EXPIRED,
@@ -290,7 +290,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8020,6 +8028,24 @@ union wpa_event_data {
+@@ -8027,6 +8035,24 @@ union wpa_event_data {
  	} ap_removal_timer_expired;
  
  	/**
@@ -325,7 +325,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -5128,7 +5129,7 @@ static void nl80211_crit_update_done_eve
+@@ -5135,7 +5136,7 @@ static void nl80211_crit_update_done_eve
  
  
  /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
@@ -334,7 +334,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct timespec ts;
  	u64 now;
-@@ -5157,9 +5158,8 @@ static void nl80211_adv_ttlm_event(struc
+@@ -5164,9 +5165,8 @@ static void nl80211_adv_ttlm_event(struc
  	data.adv_ttlm.link_id = NL80211_DRV_LINK_ID_NA;
  	data.adv_ttlm.cookie = nla_get_u64(tb[NL80211_ATTR_COOKIE]);
  	data.adv_ttlm.tbtt_valid =
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	switch (cmd) {
  	case NL80211_CMD_ADV_TTLM_STARTED:
-@@ -5192,6 +5192,40 @@ static void nl80211_adv_ttlm_event(struc
+@@ -5199,6 +5199,40 @@ static void nl80211_adv_ttlm_event(struc
  }
  
  
@@ -387,7 +387,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5476,6 +5510,10 @@ static void do_process_drv_event(struct
+@@ -5484,6 +5518,10 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_ADV_TTLM_ENDED:
  		nl80211_adv_ttlm_event(bss, cmd, tb);
  		break;

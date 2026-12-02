@@ -318,7 +318,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		free_beacon_data(&settings.beacon_after);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -271,6 +271,9 @@ struct hostapd_data {
+@@ -273,6 +273,9 @@ struct hostapd_data {
  	struct dl_list erp_keys; /* struct eap_server_erp_key */
  
  	int parameter_set_count;
@@ -328,7 +328,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Previous WMM element information */
  	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
-@@ -1062,6 +1065,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1064,6 +1067,7 @@ struct hostapd_data * hostapd_mld_get_li
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
@@ -399,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -12746,7 +12746,10 @@ static int set_beacon_data(struct nl_msg
+@@ -12751,7 +12751,10 @@ static int set_beacon_data(struct nl_msg
  		     settings->assocresp_ies_len, settings->assocresp_ies)) ||
  	    (settings->probe_resp &&
  	     nla_put(msg, NL80211_ATTR_PROBE_RESP,

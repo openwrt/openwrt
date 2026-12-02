@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				  const u8 *link_addr)
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -444,6 +444,8 @@ struct sta_info * ap_get_sta_mld_links(s
+@@ -448,6 +448,8 @@ struct sta_info * ap_get_sta_mld_links(s
  				       const u8 *addr,
  				       bool (*match)(struct hostapd_data *hapd,
  						     struct sta_info *sta));
@@ -131,4 +131,4 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					struct sta_info *sta);
  struct sta_info * ap_get_link_sta(struct hostapd_data *hapd,
  				  const u8 *link_addr);
- const u8 * ap_sta_link_addr(struct hostapd_data *hapd, struct sta_info *sta);
+ struct sta_info * ap_get_sta_p2p(struct hostapd_data *hapd, const u8 *addr);

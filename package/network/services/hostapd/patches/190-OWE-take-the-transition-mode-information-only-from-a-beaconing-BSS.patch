@@ -65,7 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee802_11_build_ap_params(struct hostapd_data *hapd,
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2624,6 +2624,7 @@ static void hostapd_iface_enable(struct
+@@ -2625,6 +2625,7 @@ static void hostapd_iface_enable(struct
  			hostapd_reconfig_encryption(hapd);
  		hapd->reenable_beacon = 1;
  		ieee802_11_set_beacon(hapd);
@@ -73,7 +73,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef NEED_AP_MLME
  	} else if (hapd->disabled && hapd->iface->cac_started) {
  		wpa_printf(MSG_DEBUG, "DFS: restarting pending CAC");
-@@ -2638,6 +2639,7 @@ static void hostapd_iface_disable(struct
+@@ -2639,6 +2640,7 @@ static void hostapd_iface_disable(struct
  	hostapd_free_stas(hapd);
  	wpa_msg(hapd->msg_ctx, MSG_INFO, INTERFACE_DISABLED);
  	hapd->disabled = 1;
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -856,6 +856,7 @@ void hostapd_cleanup_cs_params(struct ho
+@@ -858,6 +858,7 @@ void hostapd_cleanup_cs_params(struct ho
  void hostapd_periodic_iface(struct hostapd_iface *iface);
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);

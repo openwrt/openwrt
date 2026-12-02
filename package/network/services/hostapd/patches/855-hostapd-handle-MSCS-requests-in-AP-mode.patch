@@ -32,17 +32,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8524,6 +8524,9 @@ static u16 send_assoc_resp(struct hostap
- 	u16 res = WLAN_STATUS_SUCCESS;
+@@ -8542,6 +8542,9 @@ static u16 send_assoc_resp(struct hostap
+ 	bool drv_no_sta = false;
  
  	buflen = sizeof(struct ieee80211_mgmt) + 1224;
 +#ifdef CONFIG_ROBUST_AV
 +	buflen += 14; /* MSCS Descriptor element with an MSCS Status */
 +#endif /* CONFIG_ROBUST_AV */
- #ifdef CONFIG_FILS
- 	if (sta && sta->fils_hlp_resp)
- 		buflen += wpabuf_len(sta->fils_hlp_resp);
-@@ -8718,6 +8721,11 @@ static u16 send_assoc_resp(struct hostap
+ 
+ 	if (sta && sta->no_sta)
+ 		drv_no_sta = sta->no_sta;
+@@ -8740,6 +8743,11 @@ static u16 send_assoc_resp(struct hostap
  rsnxe_done:
  #endif /* CONFIG_TESTING_OPTIONS */
  
@@ -262,7 +262,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* SCS_H */
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -390,6 +390,7 @@ struct sta_info {
+@@ -394,6 +394,7 @@ struct sta_info {
  	u8 unsolicited_dialog_token;
  	struct dscp_policy_state dscp_state;
  	u8 scs_active[32]; /* bitmap of the SCSIDs with an active stream */
@@ -272,7 +272,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* (Re)Association Response frame with status success whose TX status
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -3235,6 +3235,9 @@ static int nl80211_action_subscribe_ap(s
+@@ -3236,6 +3236,9 @@ static int nl80211_action_subscribe_ap(s
  	/* Robust AV Streaming - SCS Request */
  	if (nl80211_register_action_frame(bss, (u8 *) "\x13\x00", 2) < 0)
  		ret = -1;

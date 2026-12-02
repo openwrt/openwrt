@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -6514,7 +6514,8 @@ static u16 check_wmm(struct hostapd_data
+@@ -6531,7 +6531,8 @@ static u16 check_wmm(struct hostapd_data
  }
  
  static u16 check_multi_ap(struct hostapd_data *hapd, struct sta_info *sta,
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct multi_ap_params multi_ap;
  	u16 status;
-@@ -6524,7 +6525,16 @@ static u16 check_multi_ap(struct hostapd
+@@ -6541,7 +6542,16 @@ static u16 check_multi_ap(struct hostapd
  	if (!hapd->conf->multi_ap)
  		return WLAN_STATUS_SUCCESS;
  
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!(hapd->conf->multi_ap & FRONTHAUL_BSS)) {
  			hostapd_logger(hapd, sta->addr,
  				       HOSTAPD_MODULE_IEEE80211,
-@@ -6536,11 +6546,6 @@ static u16 check_multi_ap(struct hostapd
+@@ -6553,11 +6563,6 @@ static u16 check_multi_ap(struct hostapd
  		return WLAN_STATUS_SUCCESS;
  	}
  
@@ -68,7 +68,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (multi_ap.capability && multi_ap.capability != MULTI_AP_BACKHAUL_STA)
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_INFO,
-@@ -6584,6 +6589,7 @@ static u16 check_multi_ap(struct hostapd
+@@ -6601,6 +6606,7 @@ static u16 check_multi_ap(struct hostapd
  			       "Backhaul STA tries to associate with fronthaul-only BSS");
  
  	sta->flags |= WLAN_STA_MULTI_AP;
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return WLAN_STATUS_SUCCESS;
  }
  
-@@ -7064,7 +7070,14 @@ static int __check_assoc_ies(struct host
+@@ -7081,7 +7087,14 @@ static int __check_assoc_ies(struct host
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
  
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
  
-@@ -8155,6 +8168,7 @@ int ieee80211_ml_process_link(struct hos
+@@ -8172,6 +8185,7 @@ int ieee80211_ml_process_link(struct hos
  	}
  
  	sta->flags |= origin_sta->flags | WLAN_STA_ASSOC_REQ_OK;

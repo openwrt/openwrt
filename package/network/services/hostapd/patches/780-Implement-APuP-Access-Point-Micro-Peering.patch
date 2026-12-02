@@ -405,7 +405,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  
  #ifdef CONFIG_FILS
  static struct wpabuf *
-@@ -6497,8 +6500,8 @@ static u16 check_multi_ap(struct hostapd
+@@ -6514,8 +6517,8 @@ static u16 check_multi_ap(struct hostapd
  }
  
  
@@ -416,7 +416,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  {
  	/* Supported rates not used in IEEE 802.11ad/DMG */
  	if (hapd->iface->current_mode &&
-@@ -6969,7 +6972,7 @@ static int __check_assoc_ies(struct host
+@@ -6986,7 +6989,7 @@ static int __check_assoc_ies(struct host
  			       elems->ext_capab_len);
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
@@ -425,7 +425,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
  
-@@ -9778,6 +9781,11 @@ static void handle_beacon(struct hostapd
+@@ -9813,6 +9816,11 @@ static void handle_beacon(struct hostapd
  				      0);
  
  	ap_list_process_beacon(hapd->iface, mgmt, &elems, fi);
@@ -450,7 +450,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  u16 copy_sta_vendor_vht(struct hostapd_data *hapd, struct sta_info *sta,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -4632,7 +4632,7 @@ struct wpa_driver_ops {
+@@ -4634,7 +4634,7 @@ struct wpa_driver_ops {
  	 * affiliated APs.
  	 */
  	int (*set_wds_sta)(void *priv, const u8 *addr, int ifname_id, int val,
@@ -461,7 +461,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  	 * send_action - Transmit an Action frame
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -9531,24 +9531,13 @@ int nl80211_has_ifidx(struct wpa_driver_
+@@ -9533,24 +9533,13 @@ int nl80211_has_ifidx(struct wpa_driver_
  
  
  static int i802_set_wds_sta(void *priv, const u8 *addr, int aid, int val,

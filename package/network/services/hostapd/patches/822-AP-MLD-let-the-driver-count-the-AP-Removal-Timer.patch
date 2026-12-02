@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.h
 +++ b/src/ap/ap_drv_ops.h
-@@ -400,6 +400,7 @@ static inline int hostapd_drv_stop_ap(st
+@@ -404,6 +404,7 @@ static inline int hostapd_drv_stop_ap(st
  	if (!hapd->driver || !hapd->driver->stop_ap || !hapd->drv_priv)
  		return 0;
  #ifdef CONFIG_IEEE80211BE
@@ -118,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3101,6 +3101,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3102,6 +3102,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -644,7 +644,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		free_beacon_data(&settings.beacon_after);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -544,6 +544,16 @@ struct hostapd_data {
+@@ -546,6 +546,16 @@ struct hostapd_data {
  	struct os_reltime eht_mld_link_removal_due;
  	bool eht_mld_link_removal_expired;
  	unsigned int eht_mld_link_removal_tx;
@@ -661,7 +661,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Critical Update flag set until EVENT_CRIT_UPDATE_DONE */
  	bool eht_mld_crit_update;
  	u32 eht_mld_crit_update_id;
-@@ -1030,6 +1040,9 @@ u64 hostapd_link_remove_expiry_ms(struct
+@@ -1032,6 +1042,9 @@ u64 hostapd_link_remove_expiry_ms(struct
  u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
@@ -684,7 +684,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -6872,6 +6876,14 @@ enum wpa_event_type {
+@@ -6874,6 +6878,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.adv_ttlm.
  	 */
  	EVENT_ADV_TTLM,
@@ -699,7 +699,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7895,6 +7907,15 @@ union wpa_event_data {
+@@ -7902,6 +7914,15 @@ union wpa_event_data {
  	} adv_ttlm;
  
  	/**
@@ -808,7 +808,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
  			       enum nl80211_commands cmd, bool qca_roam_auth,
  			       struct nlattr *status,
-@@ -5405,7 +5434,11 @@ static void do_process_drv_event(struct
+@@ -5413,7 +5442,11 @@ static void do_process_drv_event(struct
  		break;
  #endif /* CONFIG_IEEE80211AX */
  	case NL80211_CMD_LINKS_REMOVED:

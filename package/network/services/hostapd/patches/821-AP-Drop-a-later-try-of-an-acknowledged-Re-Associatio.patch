@@ -43,7 +43,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5656,6 +5656,58 @@ static bool assoc_resp_pending(struct st
+@@ -5666,6 +5666,58 @@ static bool assoc_resp_pending(struct st
  }
  
  
@@ -101,8 +101,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  static void handle_auth(struct hostapd_data *hapd,
  			const struct ieee80211_mgmt *mgmt, size_t len,
- 			int rssi, int from_queue)
-@@ -6054,8 +6106,10 @@ static void handle_auth(struct hostapd_d
+ 			int rssi, int from_queue, bool frame_no_sta)
+@@ -6067,8 +6119,10 @@ static void handle_auth(struct hostapd_d
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = WLAN_FC_STYPE_AUTH;
  	/* PASN does not start the association over */
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_MBO
  	sta->auth_rssi = rssi;
  #endif /* CONFIG_MBO */
-@@ -9266,6 +9320,14 @@ static void handle_assoc(struct hostapd_
+@@ -9300,6 +9354,14 @@ static void handle_assoc(struct hostapd_
  			       seq_ctrl);
  		return;
  	}
@@ -129,7 +129,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
  		WLAN_FC_STYPE_ASSOC_REQ;
-@@ -10580,6 +10642,8 @@ static void handle_assoc_cb(struct hosta
+@@ -10616,6 +10678,8 @@ static void handle_assoc_cb(struct hosta
  	wpabuf_free(sta->unacked_assoc_resp);
  	sta->unacked_assoc_resp = NULL;
  
@@ -140,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			       HOSTAPD_LEVEL_DEBUG,
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -513,6 +513,8 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -498,6 +498,8 @@ void ap_free_sta(struct hostapd_data *ha
  	sta->assoc_frame_taxonomy = NULL;
  #endif /* CONFIG_TAXONOMY */
  
@@ -149,7 +149,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ht40_intolerant_remove(hapd->iface, sta);
  
  #ifdef CONFIG_P2P
-@@ -1940,15 +1942,25 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
+@@ -1925,15 +1927,25 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
  }
  
  
@@ -190,7 +190,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_MBO
  	u8 cell_capa; /* 0 = unknown (not an MBO STA); otherwise,
-@@ -463,6 +467,7 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
+@@ -466,6 +470,7 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
  void ap_sta_disconnect(struct hostapd_data *hapd, struct sta_info *sta,
  		       const u8 *addr, u16 reason);
  

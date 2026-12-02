@@ -42,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -10885,6 +10885,7 @@ skip_update:
+@@ -10921,6 +10921,7 @@ skip_update:
  			   MAC2STR(sta->addr), ifname_id);
  		ret = hostapd_set_wds_sta(hapd, ifname_wds, sta->addr,
  					  ifname_id, 1);
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!ret)
  			hostapd_set_wds_encryption(hapd, sta, ifname_wds);
  	}
-@@ -11290,6 +11291,7 @@ void ieee802_11_rx_from_unknown(struct h
+@@ -11326,6 +11327,7 @@ void ieee802_11_rx_from_unknown(struct h
  			sta->flags |= WLAN_STA_WDS;
  			ret = hostapd_set_wds_sta(hapd, ifname_wds,
  						  sta->addr, ifname_id, 1);
@@ -60,7 +60,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  							   ifname_wds);
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -403,17 +403,10 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -388,17 +388,10 @@ void ap_free_sta(struct hostapd_data *ha
  	ap_sta_set_authorized(hapd, sta, 0);
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ap_sta_is_mld(hapd, sta)) {
  			struct hostapd_data *phapd;
  			struct sta_info *psta;
-@@ -424,6 +417,10 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -409,6 +402,10 @@ void ap_free_sta(struct hostapd_data *ha
  
  				psta = ap_get_sta(phapd, sta->addr);
  				if (psta) {
@@ -91,7 +91,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					remove = false;
  					break;
  				}
-@@ -454,7 +451,7 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -439,7 +436,7 @@ void ap_free_sta(struct hostapd_data *ha
  			~BIT((sta->aid - 1) % 32);
  
  #ifdef CONFIG_IEEE80211BE

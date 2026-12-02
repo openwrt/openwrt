@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @iface: Pointer to interface data
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -902,6 +902,7 @@ int hostapd_reload_iface(struct hostapd_
+@@ -904,6 +904,7 @@ int hostapd_reload_iface(struct hostapd_
  int hostapd_reload_bss_only(struct hostapd_data *bss);
  int hostapd_disable_iface(struct hostapd_iface *hapd_iface);
  void hostapd_bss_deinit_no_free(struct hostapd_data *hapd);
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_add_iface(struct hapd_interfaces *ifaces, char *buf);
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2412,6 +2412,28 @@ void hostapd_free_mld_partner_stas(struc
+@@ -2397,6 +2397,28 @@ void hostapd_free_mld_partner_stas(struc
  		ap_sta_remove_link_sta(hapd, sta);
  	}
  }
@@ -88,7 +88,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -536,6 +536,7 @@ void ap_sta_mld_info_copy(struct mld_inf
+@@ -539,6 +539,7 @@ void ap_sta_mld_info_copy(struct mld_inf
  void ap_free_link_sta(struct hostapd_data *lhapd, struct sta_info *lsta);
  void hostapd_free_link_stas(struct hostapd_data *hapd);
  void hostapd_free_mld_partner_stas(struct hostapd_data *hapd);

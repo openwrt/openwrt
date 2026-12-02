@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -10077,7 +10077,8 @@ static int handle_action(struct hostapd_
+@@ -10112,7 +10112,8 @@ static int handle_action(struct hostapd_
  	struct sta_info *sta;
  	u8 *action __maybe_unused;
  
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_DEBUG,
  			       "handle_action - too short payload (len=%lu)",
-@@ -10867,6 +10868,11 @@ skip_update:
+@@ -10903,6 +10904,11 @@ skip_update:
  
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
  		wpa_printf(MSG_DEBUG, "Enable 4-address WDS mode for STA "
  			   MACSTR " based on pending request",
-@@ -11095,6 +11101,14 @@ static void handle_action_cb(struct host
+@@ -11131,6 +11137,14 @@ static void handle_action_cb(struct host
  		hostapd_link_reconf_resp_tx_status(hapd, sta, mgmt, len, ok);
  		return;
  	}
@@ -456,10 +456,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct eht_neg_ttlm neg_ttlm_req;
  #endif /* CONFIG_IEEE80211BE */
  
- 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 	u8 auth_reply_addr[ETH_ALEN];
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -3230,6 +3230,12 @@ static int nl80211_action_subscribe_ap(s
+@@ -3231,6 +3231,12 @@ static int nl80211_action_subscribe_ap(s
  	/* Protected EHT - Link Reconfiguration Request */
  	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x0b", 2) < 0)
  		ret = -1;

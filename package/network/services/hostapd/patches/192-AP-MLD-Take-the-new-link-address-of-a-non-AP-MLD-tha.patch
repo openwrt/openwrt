@@ -1,26 +1,13 @@
 From: Felix Fietkau <nbd@nbd.name>
 Date: Tue, 4 Aug 2026 19:07:45 +0200
-Subject: [PATCH] AP MLD: Do not address Authentication replies to the MLD MAC address
+Subject: [PATCH] AP MLD: Take the new link address of a non-AP MLD that starts over
 
-For a non-AP MLD, handle_auth() addresses its reply to the MLD MAC
-address, and the driver must translate it to the link address of the
-peer. The driver has that link address from the last time the station
-was added to it. A non-AP MLD can change its affiliated STA addresses
-when it (re)associates to the AP MLD it is associated with (IEEE Std
-802.11be-2024, 12.2.11). If hostapd keeps the driver entry for the new
-attempt, the reply goes to the old link address and is never
-acknowledged. hostapd keeps the entry for an association with
-management frame protection, and for the entry that an earlier
-authentication added without an association (sta->added_unassoc). In
-the second case, handle_auth() also keeps mld_info.links[].peer_addr,
+A non-AP MLD can change its affiliated STA addresses when it
+(re)associates to the AP MLD it is associated with (IEEE Std
+802.11be-2024, 12.2.11). For the entry that an earlier authentication
+added to the driver without an association (sta->added_unassoc),
+handle_auth() keeps mld_info.links[].peer_addr of the earlier attempt,
 and add_associated_sta() programs the old link address again.
-
-Per 11.3.4.3, the reply goes to the affiliated STA that sent the frame
-with authentication transaction sequence number 1. An Authentication
-frame carries no Link Info (35.3.5.4), so use the source address of the
-received frame, like handle_assoc() does for the (Re)Association
-Response frame. The TX status of the reply then carries the link
-address, so handle_auth_cb() also looks up the station by it.
 
 If transaction 1 comes from a new link address while
 sta->added_unassoc is set, start over: record the new address in
@@ -31,14 +18,17 @@ association continues with the address the driver now has. If the
 driver translated the source address to the MLD MAC address, keep the
 recorded link address, since the frame does not show it. An
 association with management frame protection keeps its driver entry
-until the SA Query procedure ends.
+until the SA Query procedure ends it.
+
+The reply to a frame that the driver reports without a station goes to
+the link address that sent it, and so does its TX status, so
+handle_auth_cb() also looks up the station by its link address.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
-
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5583,6 +5583,21 @@ static void handle_auth_pasn(struct host
+@@ -5593,6 +5593,21 @@ static void handle_auth_pasn(struct host
  #endif /* CONFIG_PASN */
  
  
@@ -59,11 +49,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  static void handle_auth(struct hostapd_data *hapd,
  			const struct ieee80211_mgmt *mgmt, size_t len,
- 			int rssi, int from_queue)
-@@ -5598,7 +5613,10 @@ static void handle_auth(struct hostapd_d
- 	u16 seq_ctrl;
- 	struct radius_sta rad_info;
- 	const u8 *dst, *sa;
+ 			int rssi, int from_queue, bool frame_no_sta)
+@@ -5611,7 +5626,10 @@ static void handle_auth(struct hostapd_d
+ #ifdef CONFIG_IEEE80211BE
+ 	const u8 *mld_addr;
+ #endif /* CONFIG_IEEE80211BE */
 -	bool mld_sta = false;
 +	bool mld_sta = false, link_addr_changed = false;
 +#ifdef CONFIG_IEEE80211BE
@@ -72,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (len < IEEE80211_HDRLEN + sizeof(mgmt->u.auth)) {
  		wpa_printf(MSG_INFO, "handle_auth - too short payload (len=%lu)",
-@@ -5920,9 +5938,20 @@ static void handle_auth(struct hostapd_d
+@@ -5933,9 +5951,20 @@ static void handle_auth(struct hostapd_d
  	/* Set the non-AP MLD information based on the initial Authentication
  	 * frame. Once the STA entry has been added to the driver, the driver
  	 * will translate addresses in the frame and we need to avoid overriding
@@ -96,7 +86,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ap_sta_free_sta_profile(&sta->mld_info);
  		os_memset(&sta->mld_info, 0, sizeof(sta->mld_info));
  
-@@ -5939,7 +5968,7 @@ static void handle_auth(struct hostapd_d
+@@ -5952,7 +5981,7 @@ static void handle_auth(struct hostapd_d
  			os_memcpy(sta->mld_info.common_info.mld_addr, sa,
  				  ETH_ALEN);
  			os_memcpy(sta->mld_info.links[link_id].peer_addr,
@@ -105,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			os_memcpy(sta->mld_info.links[link_id].local_addr,
  				  hapd->own_addr, ETH_ALEN);
  		}
-@@ -5976,7 +6005,8 @@ static void handle_auth(struct hostapd_d
+@@ -5992,7 +6021,8 @@ static void handle_auth(struct hostapd_d
  	 *
  	 * If this is not the first transaction, in a multi-step authentication
  	 * algorithm, the station already exists in the driver
@@ -115,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 *
  	 * In mesh mode, the station was already added to the driver when the
  	 * NEW_PEER_CANDIDATE event is received.
-@@ -5993,7 +6023,8 @@ static void handle_auth(struct hostapd_d
+@@ -6009,7 +6039,8 @@ static void handle_auth(struct hostapd_d
  	if (FULL_AP_CLIENT_STATE_SUPP(hapd->iface->drv_flags) &&
  	    (!(sta->flags & WLAN_STA_MFP) || !ap_sta_is_authorized(sta)) &&
  	    !(hapd->conf->mesh & MESH_ENABLED) &&
@@ -125,19 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ap_sta_re_add(hapd, sta) < 0) {
  			resp = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
  			goto fail;
-@@ -6132,11 +6163,6 @@ static void handle_auth(struct hostapd_d
-  fail:
- 	dst = mgmt->sa;
- 
--#ifdef CONFIG_IEEE80211BE
--	if (ap_sta_is_mld(hapd, sta))
--		dst = sta->addr;
--#endif /* CONFIG_IEEE80211BE */
--
- 	reply_res = send_auth_reply(hapd, sta, dst, auth_alg,
- 				    auth_alg == WLAN_AUTH_SAE ?
- 				    auth_transaction : auth_transaction + 1,
-@@ -10164,6 +10190,10 @@ static void handle_auth_cb(struct hostap
+@@ -10195,6 +10226,10 @@ static void handle_auth_cb(struct hostap
  	bool success_status;
  
  	sta = ap_get_sta(hapd, mgmt->da);

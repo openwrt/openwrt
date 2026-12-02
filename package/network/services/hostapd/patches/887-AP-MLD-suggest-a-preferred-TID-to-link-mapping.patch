@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -592,6 +592,8 @@ struct hostapd_sta_info {
+@@ -594,6 +594,8 @@ struct hostapd_sta_info {
  };
  
  #ifdef CONFIG_IEEE80211BE
@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   * struct hostapd_mld - hostapd per-mld data structure
   */
-@@ -628,6 +630,16 @@ struct hostapd_mld {
+@@ -630,6 +632,16 @@ struct hostapd_mld {
  	struct os_reltime adv_ttlm_established;
  	u64 adv_ttlm_cookie;
  
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	char *ctrl_interface; /* Directory for UNIX domain sockets */
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8554,6 +8554,7 @@ static u16 send_assoc_resp(struct hostap
+@@ -8576,6 +8576,7 @@ static u16 send_assoc_resp(struct hostap
  		if (ap_sta_is_mld(hapd, sta)) {
  			buflen += hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  			buflen += hostapd_eid_eht_ml_assoc_len(hapd, sta);
@@ -521,7 +521,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2081,6 +2081,10 @@ void ap_sta_set_authorized_event(struct
+@@ -2066,6 +2066,10 @@ void ap_sta_set_authorized_event(struct
  
  	if (authorized)
  		hostapd_ucode_sta_connected(hapd, sta);
@@ -546,4 +546,4 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct eht_neg_ttlm neg_ttlm_pref;
  #endif /* CONFIG_IEEE80211BE */
  
- 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 	u8 auth_reply_addr[ETH_ALEN];

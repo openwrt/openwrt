@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.h
 +++ b/src/ap/ap_drv_ops.h
-@@ -490,6 +490,16 @@ static inline int hostapd_drv_link_add(s
+@@ -494,6 +494,16 @@ static inline int hostapd_drv_link_add(s
  
  }
  
@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -5866,6 +5866,17 @@ struct wpa_driver_ops {
+@@ -5868,6 +5868,17 @@ struct wpa_driver_ops {
  	bool (*is_drv_shared)(void *priv, int link_id);
  
  	/**
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @link_id: The link ID which the link STA is using
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -10787,6 +10787,28 @@ static void nl80211_remove_links(struct
+@@ -10791,6 +10791,28 @@ static void nl80211_remove_links(struct
  }
  
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_deinit_ap(void *priv)
  {
  	struct i802_bss *bss = priv;
-@@ -12118,7 +12140,6 @@ static int driver_nl80211_link_remove(vo
+@@ -12122,7 +12144,6 @@ static int driver_nl80211_link_remove(vo
  				      const char *ifname, u8 link_id)
  {
  	struct i802_bss *bss = priv;
@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (type == WPA_IF_AP_VLAN)
-@@ -12131,16 +12152,7 @@ static int driver_nl80211_link_remove(vo
+@@ -12135,16 +12156,7 @@ static int driver_nl80211_link_remove(vo
  		   "nl80211: Teardown AP(%s) link %d (type=%d ifname=%s links=0x%x)",
  		   bss->ifname, link_id, type, ifname, bss->valid_links);
  
@@ -142,7 +142,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!bss->valid_links) {
  		void *ctx = bss->ctx;
-@@ -12159,6 +12171,18 @@ static int driver_nl80211_link_remove(vo
+@@ -12163,6 +12175,18 @@ static int driver_nl80211_link_remove(vo
  }
  
  
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool nl80211_is_drv_shared(void *priv, int link_id)
  {
  	struct i802_bss *bss = priv;
-@@ -17413,6 +17437,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17418,6 +17442,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.is_drv_shared = nl80211_is_drv_shared,
  	.link_sta_remove = wpa_driver_nl80211_link_sta_remove,
  	.can_share_drv = wpa_driver_nl80211_can_share_drv,

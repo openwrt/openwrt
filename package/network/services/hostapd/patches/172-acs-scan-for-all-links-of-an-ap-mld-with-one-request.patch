@@ -300,7 +300,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2274,22 +2274,13 @@ static void hostapd_single_channel_get_s
+@@ -2275,22 +2275,13 @@ static void hostapd_single_channel_get_s
  }
  
  
@@ -327,7 +327,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	dl_list_for_each_safe(survey, tmp, &survey_results->survey_list,
  			      struct freq_survey, list) {
  		chan = hostapd_get_mode_channel(iface, survey->freq);
-@@ -2300,17 +2291,68 @@ void hostapd_event_get_survey(struct hos
+@@ -2301,17 +2292,68 @@ void hostapd_event_get_survey(struct hos
  		if (!(chan->flag & HOSTAPD_CHAN_SURVEY_LIST_INITIALIZED))
  			continue;
  
@@ -399,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef NEED_AP_MLME
  
  static void hostapd_event_iface_unavailable(struct hostapd_data *hapd)
-@@ -2887,6 +2929,8 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -2888,6 +2930,8 @@ void wpa_supplicant_event(void *ctx, enu
  			data->connect_failed_reason.code);
  		break;
  	case EVENT_SURVEY:

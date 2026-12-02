@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -1282,6 +1282,7 @@ static void ap_sta_disassoc_cb_timeout(v
+@@ -1267,6 +1267,7 @@ static void ap_sta_disassoc_cb_timeout(v
  
  	wpa_printf(MSG_DEBUG, "%s: Disassociation callback for STA " MACSTR,
  		   hapd->conf->iface, MAC2STR(sta->addr));
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_sta_remove(hapd, sta);
  	mlme_disassociate_indication(hapd, sta, sta->disassoc_reason);
  }
-@@ -1366,6 +1367,7 @@ static void ap_sta_deauth_cb_timeout(voi
+@@ -1351,6 +1352,7 @@ static void ap_sta_deauth_cb_timeout(voi
  
  	wpa_printf(MSG_DEBUG, "%s: Deauthentication callback for STA " MACSTR,
  		   hapd->conf->iface, MAC2STR(sta->addr));
@@ -40,7 +40,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_sta_remove(hapd, sta);
  	mlme_deauthenticate_indication(hapd, sta, sta->deauth_reason);
  }
-@@ -2256,7 +2258,6 @@ void ap_sta_deauth_cb(struct hostapd_dat
+@@ -2241,7 +2243,6 @@ void ap_sta_deauth_cb(struct hostapd_dat
  		wpa_printf(MSG_DEBUG, "Ignore deauth cb for test frame");
  		return;
  	}
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	eloop_cancel_timeout(ap_sta_deauth_cb_timeout, hapd, sta);
  	ap_sta_deauth_cb_timeout(hapd, sta);
  }
-@@ -2268,7 +2269,6 @@ void ap_sta_disassoc_cb(struct hostapd_d
+@@ -2253,7 +2254,6 @@ void ap_sta_disassoc_cb(struct hostapd_d
  		wpa_printf(MSG_DEBUG, "Ignore disassoc cb for test frame");
  		return;
  	}
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	eloop_cancel_timeout(ap_sta_disassoc_cb_timeout, hapd, sta);
  	ap_sta_disassoc_cb_timeout(hapd, sta);
  }
-@@ -2287,6 +2287,8 @@ void ap_sta_clear_disconnect_timeouts(st
+@@ -2272,6 +2272,8 @@ void ap_sta_clear_disconnect_timeouts(st
  			   "%s: Removed ap_sta_disassoc_cb_timeout timeout for "
  			   MACSTR,
  			   hapd->conf->iface, MAC2STR(sta->addr));

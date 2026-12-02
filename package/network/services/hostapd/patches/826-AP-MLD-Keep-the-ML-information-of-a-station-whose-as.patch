@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9128,6 +9128,7 @@ static void handle_assoc(struct hostapd_
+@@ -9157,6 +9157,7 @@ static void handle_assoc(struct hostapd_
  #ifdef CONFIG_IEEE80211BE
  	bool reset_prev_assoc = false;
  	struct wpa_state_machine *prev_wpa_sm = NULL;
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
-@@ -9385,6 +9386,7 @@ static void handle_assoc(struct hostapd_
+@@ -9420,6 +9421,7 @@ static void handle_assoc(struct hostapd_
  		reset_prev_assoc = true;
  		prev_wpa_sm = sta->wpa_sm;
  		sta->wpa_sm = NULL;
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -9655,6 +9657,14 @@ static void handle_assoc(struct hostapd_
+@@ -9690,6 +9692,14 @@ static void handle_assoc(struct hostapd_
  	if (sta)
  		assoc_resp_pending_set(sta, resp, reply_res);
  
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2404,6 +2404,19 @@ void ap_sta_free_sta_profile(struct mld_
+@@ -2389,6 +2389,19 @@ void ap_sta_free_sta_profile(struct mld_
  		info->links[i].resp_sta_profile = NULL;
  	}
  }
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -501,6 +501,7 @@ void ap_sta_set_mld(struct sta_info *sta
+@@ -504,6 +504,7 @@ void ap_sta_set_mld(struct sta_info *sta
  
  void ap_sta_free_sta_profile(struct mld_info *info);
  void ap_sta_free_ml_kem_data(struct eap_over_auth_data *auth_data);

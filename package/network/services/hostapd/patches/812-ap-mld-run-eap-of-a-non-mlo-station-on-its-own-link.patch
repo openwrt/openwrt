@@ -423,7 +423,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				  const u8 *link_addr)
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -416,6 +416,10 @@ int ap_for_each_sta(struct hostapd_data
+@@ -420,6 +420,10 @@ int ap_for_each_sta(struct hostapd_data
  			      void *ctx),
  		    void *ctx);
  struct sta_info * ap_get_sta(struct hostapd_data *hapd, const u8 *sta);
@@ -433,7 +433,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +						     struct sta_info *sta));
  struct sta_info * ap_get_link_sta(struct hostapd_data *hapd,
  				  const u8 *link_addr);
- const u8 * ap_sta_link_addr(struct hostapd_data *hapd, struct sta_info *sta);
+ struct sta_info * ap_get_sta_p2p(struct hostapd_data *hapd, const u8 *addr);
 --- a/src/eap_server/eap.h
 +++ b/src/eap_server/eap.h
 @@ -273,6 +273,10 @@ struct eap_config {

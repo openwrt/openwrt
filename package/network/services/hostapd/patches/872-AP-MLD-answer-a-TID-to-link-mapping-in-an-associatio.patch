@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -7177,6 +7177,9 @@ static int __check_assoc_ies(struct host
+@@ -7194,6 +7194,9 @@ static int __check_assoc_ies(struct host
  			resp = hostapd_process_ml_assoc_req(hapd, elems, sta);
  			if (resp != WLAN_STATUS_SUCCESS)
  				goto out;
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  	}
  #endif /* CONFIG_IEEE80211BE */
-@@ -8732,10 +8735,12 @@ rsnxe_done:
+@@ -8754,10 +8757,12 @@ rsnxe_done:
  			p = hostapd_eid_eht_ml_assoc(hapd, sta, p);
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
@@ -161,4 +161,4 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	bool neg_ttlm_assoc_reject;
  #endif /* CONFIG_IEEE80211BE */
  
- 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 	u8 auth_reply_addr[ETH_ALEN];

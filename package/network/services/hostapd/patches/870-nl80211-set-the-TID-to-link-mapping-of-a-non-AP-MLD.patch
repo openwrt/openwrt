@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -5936,6 +5939,16 @@ struct wpa_driver_ops {
+@@ -5938,6 +5941,16 @@ struct wpa_driver_ops {
  				u32 duration, u64 *cookie);
  
  	/**
@@ -138,7 +138,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @link_id: Link ID to match
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -11204,6 +11204,9 @@ static int nl80211_set_param(void *priv,
+@@ -11208,6 +11208,9 @@ static int nl80211_set_param(void *priv,
  	if (os_strstr(param, "full_ap_client_state=0"))
  		drv->capa.flags &= ~WPA_DRIVER_FLAGS_FULL_AP_CLIENT_STATE;
  
@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (os_strstr(param, "no_rrm=1")) {
  		drv->no_rrm = 1;
  
-@@ -12153,6 +12156,35 @@ static int nl80211_adv_ttlm_request(void
+@@ -12157,6 +12160,35 @@ static int nl80211_adv_ttlm_request(void
  }
  
  
@@ -184,7 +184,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
  				      const char *ifname, u8 link_id)
  {
-@@ -17607,6 +17639,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17612,6 +17644,7 @@ const struct wpa_driver_ops wpa_driver_n
  #ifdef CONFIG_IEEE80211BE
  	.link_remove = driver_nl80211_link_remove,
  	.adv_ttlm_request = nl80211_adv_ttlm_request,

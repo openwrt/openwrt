@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7662,6 +7662,12 @@ union wpa_event_data {
+@@ -7669,6 +7669,12 @@ union wpa_event_data {
  		size_t data_len;
  		enum frame_encryption encrypted;
  		int link_id;
@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} eapol_rx;
  
  	/**
-@@ -8251,13 +8257,14 @@ static inline void drv_event_eapol_rx(vo
+@@ -8258,13 +8264,14 @@ static inline void drv_event_eapol_rx(vo
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = FRAME_ENCRYPTION_UNKNOWN;
  	event.eapol_rx.link_id = -1;
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	union wpa_event_data event;
  	os_memset(&event, 0, sizeof(event));
-@@ -8266,6 +8273,7 @@ static inline void drv_event_eapol_rx2(v
+@@ -8273,6 +8280,7 @@ static inline void drv_event_eapol_rx2(v
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = encrypted;
  	event.eapol_rx.link_id = link_id;
@@ -60,7 +60,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -4369,9 +4369,13 @@ static void nl80211_sta_opmode_change_ev
+@@ -4376,9 +4376,13 @@ static void nl80211_sta_opmode_change_ev
  }
  
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 ethertype;
  	enum frame_encryption encrypted;
  	int link_id;
-@@ -4401,7 +4405,22 @@ static void nl80211_control_port_frame(s
+@@ -4408,7 +4412,22 @@ static void nl80211_control_port_frame(s
  		drv_event_eapol_rx2(bss->ctx, src_addr,
  				    nla_data(tb[NL80211_ATTR_FRAME]),
  				    nla_len(tb[NL80211_ATTR_FRAME]),

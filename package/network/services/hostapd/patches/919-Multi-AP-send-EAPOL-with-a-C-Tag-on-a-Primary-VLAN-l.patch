@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.h
 +++ b/src/ap/ap_drv_ops.h
-@@ -224,6 +224,17 @@ static inline int hostapd_drv_sta_remove
+@@ -228,6 +228,17 @@ static inline int hostapd_drv_sta_remove
  	return hapd->driver->sta_remove(hapd->drv_priv, addr);
  }
  
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		      const u8 *buf, size_t len, u8 *mic, u16 pasn_group);
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -4451,6 +4451,11 @@ nl80211_control_port_frame_tx_status(str
+@@ -4458,6 +4458,11 @@ nl80211_control_port_frame_tx_status(str
  	event.eapol_tx_status.dst = frame;
  	event.eapol_tx_status.data = frame + ETH_HLEN;
  	event.eapol_tx_status.data_len = len - ETH_HLEN;

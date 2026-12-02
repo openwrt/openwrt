@@ -18,7 +18,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.h
 +++ b/src/ap/ap_drv_ops.h
-@@ -446,7 +446,8 @@ static inline int hostapd_drv_channel_in
+@@ -450,7 +450,8 @@ static inline int hostapd_drv_channel_in
  {
  	if (!hapd->driver || !hapd->driver->channel_info)
  		return -1;
@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static inline int
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1096,6 +1096,15 @@ static inline bool hostapd_mld_is_first_
+@@ -1098,6 +1098,15 @@ static inline bool hostapd_mld_is_first_
  
  #endif /* CONFIG_IEEE80211BE */
  
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @hapd: BSS context
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -5076,10 +5076,12 @@ struct wpa_driver_ops {
+@@ -5078,10 +5078,12 @@ struct wpa_driver_ops {
  	/**
  	 * channel_info - Get parameters of the current operating channel
  	 * @priv: Private driver interface data
@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/**
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -2076,18 +2076,46 @@ int nl80211_get_link_noise(struct i802_b
+@@ -2077,18 +2077,46 @@ int nl80211_get_link_noise(struct i802_b
  }
  
  
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (tb[NL80211_ATTR_WIPHY_FREQ])
  		chan_info->frequency =
  			nla_get_u32(tb[NL80211_ATTR_WIPHY_FREQ]);
-@@ -2129,14 +2157,19 @@ static int get_channel_info(struct nl_ms
+@@ -2130,14 +2158,19 @@ static int get_channel_info(struct nl_ms
  }
  
  
@@ -167,7 +167,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "Mesh MPM: Failed to get channel info for OCI element");
  			goto fail;
-@@ -1321,7 +1321,7 @@ void mesh_mpm_action_rx(struct wpa_suppl
+@@ -1322,7 +1322,7 @@ void mesh_mpm_action_rx(struct wpa_suppl
  			int tx_chanwidth;
  			int tx_seg1_idx;
  

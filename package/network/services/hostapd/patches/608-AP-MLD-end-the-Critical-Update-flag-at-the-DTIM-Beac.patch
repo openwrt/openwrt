@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	info = (struct hostapd_channel_info) {
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3086,6 +3086,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3087,6 +3087,10 @@ void hostapd_wpa_event(void *ctx, enum w
  			   hapd->conf->iface);
  		hostapd_mld_interface_freed(hapd);
  		break;
@@ -160,7 +160,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(hapd->probereq_cb);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -544,6 +544,9 @@ struct hostapd_data {
+@@ -546,6 +546,9 @@ struct hostapd_data {
  	struct os_reltime eht_mld_link_removal_due;
  	bool eht_mld_link_removal_expired;
  	unsigned int eht_mld_link_removal_tx;
@@ -170,7 +170,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_NAN_USD
-@@ -997,6 +1000,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -999,6 +1002,7 @@ struct hostapd_data * hostapd_mld_get_li
  					       u8 link_id);
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
@@ -204,7 +204,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -6821,6 +6831,14 @@ enum wpa_event_type {
+@@ -6823,6 +6833,14 @@ enum wpa_event_type {
  	 * is not exposed through this event interface.
  	 */
  	EVENT_ROAM_STATUS,
@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7808,6 +7826,16 @@ union wpa_event_data {
+@@ -7815,6 +7833,16 @@ union wpa_event_data {
  	} bss_color_collision;
  
  	/**
@@ -248,7 +248,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -5912,6 +5912,14 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -5914,6 +5914,14 @@ static int wpa_driver_nl80211_set_ap(voi
  			goto fail;
  	}
  
@@ -285,7 +285,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -5032,6 +5033,39 @@ static void nl80211_start_ap(struct i802
+@@ -5039,6 +5040,39 @@ static void nl80211_start_ap(struct i802
  }
  
  
@@ -325,7 +325,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5304,6 +5338,9 @@ static void do_process_drv_event(struct
+@@ -5312,6 +5346,9 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_LINKS_REMOVED:
  		mlme_event_link_removal(drv, tb[NL80211_ATTR_MLO_LINKS]);
  		break;

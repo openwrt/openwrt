@@ -261,7 +261,7 @@ probe/assoc/auth requests via object subscribe.
  
  #define OCE_STA_CFON_ENABLED(hapd) \
  	((hapd->conf->oce & OCE_STA_CFON) && \
-@@ -198,6 +199,7 @@ struct hostapd_data {
+@@ -200,6 +201,7 @@ struct hostapd_data {
  	struct hostapd_iface *iface;
  	struct hostapd_config *iconf;
  	struct hostapd_bss_config *conf;
@@ -269,7 +269,7 @@ probe/assoc/auth requests via object subscribe.
  	int interface_added; /* virtual interface added for this BSS */
  	unsigned int started:1;
  	unsigned int disabled:1;
-@@ -835,6 +837,7 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -837,6 +839,7 @@ hostapd_alloc_bss_data(struct hostapd_if
  		       struct hostapd_bss_config *bss);
  int hostapd_setup_interface(struct hostapd_iface *iface);
  int hostapd_setup_interface_complete(struct hostapd_iface *iface, int err);
@@ -279,7 +279,7 @@ probe/assoc/auth requests via object subscribe.
  struct hostapd_iface * hostapd_alloc_iface(void);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -2664,6 +2664,11 @@ static void handle_auth_sae(struct hosta
+@@ -2673,6 +2673,11 @@ static void handle_auth_sae(struct hosta
  
  			if (sae_check_confirm(sta->sae, var, var_len,
  					      NULL) < 0) {
@@ -291,7 +291,7 @@ probe/assoc/auth requests via object subscribe.
  				if (sae_password_track_fail(hapd, sta)) {
  					wpa_printf(MSG_DEBUG,
  						   "SAE: Reject mismatching Confirm so that another password can be attempted by "
-@@ -5605,7 +5610,7 @@ static void handle_auth(struct hostapd_d
+@@ -5615,7 +5620,7 @@ static void handle_auth(struct hostapd_d
  	u16 auth_alg, auth_transaction, status_code;
  	u16 resp = WLAN_STATUS_SUCCESS;
  	struct sta_info *sta = NULL;
@@ -300,9 +300,9 @@ probe/assoc/auth requests via object subscribe.
  	u16 fc;
  	const u8 *challenge = NULL;
  	u8 resp_ies[2 + WLAN_AUTH_CHALLENGE_LEN];
-@@ -5647,6 +5652,11 @@ static void handle_auth(struct hostapd_d
- 	else
- 		sa = mgmt->sa;
+@@ -5660,6 +5665,11 @@ static void handle_auth(struct hostapd_d
+ 		sa = mld_addr;
+ 	}
  #endif /* CONFIG_IEEE80211BE */
 +	struct hostapd_ubus_request req = {
 +		.type = HOSTAPD_UBUS_AUTH_REQ,
@@ -312,7 +312,7 @@ probe/assoc/auth requests via object subscribe.
  
  	auth_alg = le_to_host16(mgmt->u.auth.auth_alg);
  	auth_transaction = le_to_host16(mgmt->u.auth.auth_transaction);
-@@ -5838,6 +5848,13 @@ static void handle_auth(struct hostapd_d
+@@ -5851,6 +5861,13 @@ static void handle_auth(struct hostapd_d
  		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
  		goto fail;
  	}
@@ -326,7 +326,7 @@ probe/assoc/auth requests via object subscribe.
  	if (res == HOSTAPD_ACL_PENDING)
  		return;
  
-@@ -8979,7 +8996,7 @@ static void handle_assoc(struct hostapd_
+@@ -9006,7 +9023,7 @@ static void handle_assoc(struct hostapd_
  	int resp = WLAN_STATUS_SUCCESS;
  	u16 reply_res = WLAN_STATUS_UNSPECIFIED_FAILURE;
  	const u8 *pos;
@@ -335,7 +335,7 @@ probe/assoc/auth requests via object subscribe.
  	struct sta_info *sta;
  	u8 *tmp = NULL;
  #ifdef CONFIG_FILS
-@@ -9268,6 +9285,11 @@ static void handle_assoc(struct hostapd_
+@@ -9303,6 +9320,11 @@ static void handle_assoc(struct hostapd_
  		left = res;
  	}
  #endif /* CONFIG_FILS */
@@ -347,7 +347,7 @@ probe/assoc/auth requests via object subscribe.
  
  	/* followed by SSID and Supported rates; and HT capabilities if 802.11n
  	 * is used */
-@@ -9385,6 +9407,7 @@ static void handle_assoc(struct hostapd_
+@@ -9420,6 +9442,7 @@ static void handle_assoc(struct hostapd_
  
  #ifdef CONFIG_TAXONOMY
  	taxonomy_sta_info_assoc_req(hapd, sta, pos, left);
@@ -355,7 +355,7 @@ probe/assoc/auth requests via object subscribe.
  #endif /* CONFIG_TAXONOMY */
  
  	sta->pending_wds_enable = 0;
-@@ -9398,6 +9421,13 @@ static void handle_assoc(struct hostapd_
+@@ -9433,6 +9456,13 @@ static void handle_assoc(struct hostapd_
  	}
  #endif /* CONFIG_FILS */
  
@@ -369,7 +369,7 @@ probe/assoc/auth requests via object subscribe.
   fail:
  #ifdef CONFIG_IEEE80211BE
  	if (reset_prev_assoc)
-@@ -9654,6 +9684,7 @@ static void handle_disassoc(struct hosta
+@@ -9689,6 +9719,7 @@ static void handle_disassoc(struct hosta
  			   (unsigned long) len);
  		return;
  	}
@@ -377,7 +377,7 @@ probe/assoc/auth requests via object subscribe.
  
  	sta = ap_get_sta(hapd, mgmt->sa);
  	if (!sta) {
-@@ -9685,6 +9716,8 @@ static void handle_deauth(struct hostapd
+@@ -9720,6 +9751,8 @@ static void handle_deauth(struct hostapd
  	/* Clear the PTKSA cache entries for PASN */
  	ptksa_cache_flush(hapd->ptksa, mgmt->sa, WPA_CIPHER_NONE);
  
@@ -410,7 +410,7 @@ probe/assoc/auth requests via object subscribe.
  		wpa_printf(MSG_DEBUG, "RRM action %u is not supported",
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -456,6 +456,8 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -441,6 +441,8 @@ void ap_free_sta(struct hostapd_data *ha
  	sta->probe_ie_taxonomy = NULL;
  	wpabuf_free(sta->assoc_ie_taxonomy);
  	sta->assoc_ie_taxonomy = NULL;
@@ -419,7 +419,7 @@ probe/assoc/auth requests via object subscribe.
  #endif /* CONFIG_TAXONOMY */
  
  	ht40_intolerant_remove(hapd->iface, sta);
-@@ -760,6 +762,7 @@ void ap_handle_timer(void *eloop_ctx, vo
+@@ -745,6 +747,7 @@ void ap_handle_timer(void *eloop_ctx, vo
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_INFO, "deauthenticated due to "
  			       "local deauth request");
@@ -427,7 +427,7 @@ probe/assoc/auth requests via object subscribe.
  		ap_free_sta(hapd, sta);
  		return;
  	}
-@@ -928,6 +931,7 @@ skip_poll:
+@@ -913,6 +916,7 @@ skip_poll:
  		mlme_deauthenticate_indication(
  			hapd, sta,
  			WLAN_REASON_PREV_AUTH_NOT_VALID);
@@ -435,7 +435,7 @@ probe/assoc/auth requests via object subscribe.
  		ap_free_sta(hapd, sta);
  		break;
  	}
-@@ -1919,17 +1923,30 @@ void ap_sta_set_authorized_event(struct
+@@ -1904,17 +1908,30 @@ void ap_sta_set_authorized_event(struct
  		os_snprintf(buf, sizeof(buf), MACSTR, MAC2STR(sta->addr));
  
  	if (authorized) {
@@ -466,7 +466,7 @@ probe/assoc/auth requests via object subscribe.
  
  #ifdef CONFIG_P2P
  		if (wpa_auth_get_ip_addr(sta->wpa_sm, ip_addr_buf) == 0) {
-@@ -1941,6 +1958,13 @@ void ap_sta_set_authorized_event(struct
+@@ -1926,6 +1943,13 @@ void ap_sta_set_authorized_event(struct
  		}
  #endif /* CONFIG_P2P */
  
@@ -480,7 +480,7 @@ probe/assoc/auth requests via object subscribe.
  		keyid = ap_sta_wpa_get_keyid(hapd, sta);
  		if (keyid) {
  			os_snprintf(keyid_buf, sizeof(keyid_buf),
-@@ -1965,17 +1989,19 @@ void ap_sta_set_authorized_event(struct
+@@ -1950,17 +1974,19 @@ void ap_sta_set_authorized_event(struct
  				    " vlanid=%u", sta->vlan_id);
  #endif /* CONFIG_NO_VLAN */
  

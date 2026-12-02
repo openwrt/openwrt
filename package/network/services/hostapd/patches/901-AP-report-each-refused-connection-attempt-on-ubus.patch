@@ -96,24 +96,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int send_auth_reply(struct hostapd_data *hapd, struct sta_info *sta,
  			   const u8 *dst,
  			   u16 auth_alg, u16 auth_transaction, u16 resp,
-@@ -1140,6 +1159,8 @@ static void handle_auth_ft_finish(void *
+@@ -1144,6 +1163,8 @@ static void handle_auth_ft_finish(void *
  	struct sta_info *sta;
  	int reply_res;
  
 +	connect_refused_notify(hapd, dst, status, HOSTAPD_UBUS_RSN_ERROR_AUTH,
 +			       NULL, 0);
- 	reply_res = send_auth_reply(hapd, NULL, dst, WLAN_AUTH_FT,
- 				    auth_transaction, status, ies, ies_len,
- 				    "auth-ft-finish");
-@@ -2384,6 +2405,7 @@ static void handle_auth_sae(struct hosta
+ 	sta = ap_get_sta(hapd, dst);
+ 	reply_res = send_auth_reply(hapd, NULL,
+ 				    sta ? sta->auth_reply_addr : dst,
+@@ -2389,6 +2410,7 @@ static void handle_auth_sae(struct hosta
  	const u8 *pos, *end;
  	int sta_removed = 0;
  	bool success_status;
 +	bool key_mismatch = false;
+ 	const u8 *dst = NULL;
  
- 	if (!groups) {
- 		groups = default_groups;
-@@ -2683,11 +2705,8 @@ static void handle_auth_sae(struct hosta
+ 	if (sta)
+@@ -2692,11 +2714,8 @@ static void handle_auth_sae(struct hosta
  
  			if (sae_check_confirm(sta->sae, var, var_len,
  					      NULL) < 0) {
@@ -127,7 +127,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				if (sae_password_track_fail(hapd, sta)) {
  					wpa_printf(MSG_DEBUG,
  						   "SAE: Reject mismatching Confirm so that another password can be attempted by "
-@@ -2697,9 +2716,12 @@ static void handle_auth_sae(struct hosta
+@@ -2706,9 +2725,12 @@ static void handle_auth_sae(struct hosta
  						sta->sae->tmp->
  							try_other_password = 1;
  					resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
@@ -142,7 +142,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				goto reply;
  			}
  			sae_password_track_success(hapd, sta);
-@@ -2729,6 +2751,11 @@ reply:
+@@ -2738,6 +2760,11 @@ reply:
  		    !data && end - pos >= 2)
  			data = wpabuf_alloc_copy(pos, 2);
  
@@ -151,30 +151,30 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					       HOSTAPD_UBUS_RSN_ERROR_AUTH,
 +					       (const u8 *) &mgmt->u.auth,
 +					       len - IEEE80211_HDRLEN);
- 		send_auth_reply(hapd, sta, ap_sta_link_addr(hapd, sta),
+ 		send_auth_reply(hapd, sta, dst,
  				WLAN_AUTH_SAE,
  				auth_transaction, resp,
-@@ -4676,6 +4703,8 @@ static void handle_auth_fils_finish(stru
+@@ -4686,6 +4713,8 @@ static void handle_auth_fils_finish(stru
  	auth_alg = (pub ||
  		    resp == WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED) ?
  		WLAN_AUTH_FILS_SK_PFS : WLAN_AUTH_FILS_SK;
 +	connect_refused_notify(hapd, sta->addr, resp,
 +			       HOSTAPD_UBUS_RSN_ERROR_FILS, NULL, 0);
- 	send_auth_reply(hapd, sta, sta->addr, auth_alg, 2, resp,
+ 	send_auth_reply(hapd, sta, sta->auth_reply_addr, auth_alg, 2, resp,
  			data ? wpabuf_head(data) : (u8 *) "",
  			data ? wpabuf_len(data) : 0, "auth-fils-finish");
-@@ -6297,6 +6326,10 @@ static void handle_auth(struct hostapd_d
+@@ -6313,6 +6342,10 @@ static void handle_auth(struct hostapd_d
   fail:
- 	dst = mgmt->sa;
+ 	dst = frame_no_sta ? mgmt->sa : sa;
  
 +	connect_refused_notify(hapd, sa, resp,
 +			       HOSTAPD_UBUS_RSN_ERROR_AUTH,
 +			       (const u8 *) &mgmt->u.auth,
 +			       len - IEEE80211_HDRLEN);
- 	reply_res = send_auth_reply(hapd, sta, dst, auth_alg,
+ 	reply_res = send_auth_reply(hapd, sta, dst,
+ 				    auth_alg,
  				    auth_alg == WLAN_AUTH_SAE ?
- 				    auth_transaction : auth_transaction + 1,
-@@ -9700,6 +9733,10 @@ static void handle_assoc(struct hostapd_
+@@ -9735,6 +9768,10 @@ static void handle_assoc(struct hostapd_
  	}
  #endif /* CONFIG_TESTING_OPTIONS */
  
