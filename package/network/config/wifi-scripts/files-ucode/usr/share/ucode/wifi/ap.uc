@@ -427,6 +427,35 @@ function iface_ftm(config, phy_features) {
 	]);
 }
 
+const MACLIST_ADDR = /^-?[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/;
+const MACLIST_READ_LEN = 127;
+
+function maclist_read_valid(text) {
+	return substr(text, 0, 1) == '#' || match(text, MACLIST_ADDR);
+}
+
+/* hostapd_config_read_maclist() reads a line in parts of 127 bytes and checks
+ * each part as a line */
+function maclist_entry_valid(entry) {
+	for (let line in split(entry, '\n'))
+		for (let i = 0; i < length(line); i += MACLIST_READ_LEN)
+			if (!maclist_read_valid(substr(line, i, MACLIST_READ_LEN)))
+				return false;
+
+	return true;
+}
+
+/* hostapd_config_read_maclist() refuses the whole file for one invalid line */
+function maclist_filter(option, list) {
+	return filter(list ?? [], (entry) => {
+		if (maclist_entry_valid(entry))
+			return true;
+
+		warn(`Invalid ${option} entry '${entry}'\n`);
+		return false;
+	});
+}
+
 function iface_macfilter(config) {
 	let path = `/var/run/hostapd-${config.ifname}.maclist`;
 
@@ -452,8 +481,9 @@ function iface_macfilter(config) {
 		return;
 	}
 
-	if (config.maclist)
-		file.write(join('\n', config.maclist) + '\n');
+	let maclist = maclist_filter('maclist', config.maclist);
+	if (length(maclist))
+		file.write(join('\n', maclist) + '\n');
 
 	let macfile = fs.readfile(config.macfile);
 	if (macfile)
