@@ -2272,19 +2272,14 @@ static const struct rtpcs_sds_tx_config rtpcs_930x_sds_tx_config_2g5 = {
 	.main_amp = 0x9, .post_amp = 0x8, .impedance = 0x8
 };
 
+/* 10G links to fiber modules and PHYs, as the vendor SDK sets up fiber */
 static const struct rtpcs_sds_tx_config rtpcs_930x_sds_tx_config_10g = {
-	.main_amp = 0x10, .impedance = 0x8
+	.main_amp = 0x9, .impedance = 0x8
 };
 
-/*
- * PHY-attached 10G-class links (XSGMII, USXGMII): weaker than the fiber/DAC
- * value above since the far-end PHY equalizes on its own. main_amp reuses
- * the 1G/2.5G fiber override's value, also the vendor SDK's genuine-fiber
- * (non-DAC) 10G value; a non-adaptive receiver needing no more than this
- * should be a safe upper bound for a PHY that equalizes on top.
- */
-static const struct rtpcs_sds_tx_config rtpcs_930x_sds_tx_config_phy = {
-	.main_amp = 0x9, .impedance = 0x8
+/* Passive DACs need more drive; the vendor SDK uses this on every board */
+static const struct rtpcs_sds_tx_config rtpcs_930x_sds_tx_config_10g_dac = {
+	.main_amp = 0x10, .impedance = 0x8
 };
 
 /*
@@ -3584,9 +3579,11 @@ static int rtpcs_930x_sds_config_attachment(struct rtpcs_serdes *sds,
 		tx_cfg = &rtpcs_930x_sds_tx_config_2g5;
 		break;
 	case RTPCS_SDS_PLL_SPD_10000:
-		/* PHY-attached links need less drive than direct module connections. */
-		tx_cfg = (attachment == RTPCS_SDS_ATTACH_PHY) ? &rtpcs_930x_sds_tx_config_phy
-							      : &rtpcs_930x_sds_tx_config_10g;
+		if (attachment == RTPCS_SDS_ATTACH_DAC_SHORT ||
+		    attachment == RTPCS_SDS_ATTACH_DAC_LONG)
+			tx_cfg = &rtpcs_930x_sds_tx_config_10g_dac;
+		else
+			tx_cfg = &rtpcs_930x_sds_tx_config_10g;
 		break;
 	default:
 		return -EOPNOTSUPP;
