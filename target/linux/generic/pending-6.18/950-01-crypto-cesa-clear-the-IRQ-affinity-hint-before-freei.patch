@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 27 Nov 2026 20:40:43 -0800
+Subject: [PATCH] crypto: cesa - clear the IRQ affinity hint before freeing the
+ IRQ
+
+Commit 8dc981ba2fad ("crypto: cesa - remove irq_set_affinity_hint")
+dropped the calls that cleared the affinity hint on probe failure and
+removal, on the grounds that the IRQs are devm managed. devm only calls
+free_irq(), which does not clear the hint, and __free_irq() hits its
+WARN_ON_ONCE(desc->affinity_hint) when it finds one still set. So
+unbinding the device, or a probe that fails after the first engine's
+IRQ has been requested, triggers that warning.
+
+Clear the hint from a devm action registered right after the IRQ, so it
+runs before devm frees the IRQ. Switch to irq_set_affinity_and_hint(),
+which is what the deprecated irq_set_affinity_hint() wraps.
+
+Fixes: 8dc981ba2fad ("crypto: cesa - remove irq_set_affinity_hint")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/marvell/cesa/cesa.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/marvell/cesa/cesa.c
++++ b/drivers/crypto/marvell/cesa/cesa.c
+@@ -420,6 +420,13 @@ static void mv_cesa_release_sram(void *d
+ 				   cesa->sram_size, DMA_BIDIRECTIONAL, 0);
+ }
+ 
++static void mv_cesa_clear_affinity_hint(void *data)
++{
++	struct mv_cesa_engine *engine = data;
++
++	irq_update_affinity_hint(engine->irq, NULL);
++}
++
+ static int mv_cesa_probe(struct platform_device *pdev)
+ {
+ 	const struct mv_cesa_caps *caps = &orion_caps;
+@@ -532,7 +539,16 @@ static int mv_cesa_probe(struct platform
+ 
+ 		/* Set affinity */
+ 		cpu = cpumask_local_spread(engine->id, NUMA_NO_NODE);
+-		irq_set_affinity_hint(irq, get_cpu_mask(cpu));
++		irq_set_affinity_and_hint(irq, get_cpu_mask(cpu));
++
++		/*
++		 * free_irq() warns if the hint is still set. Registered after
++		 * the IRQ, so devm clears it before the IRQ is freed.
++		 */
++		ret = devm_add_action_or_reset(dev, mv_cesa_clear_affinity_hint,
++					       engine);
++		if (ret)
++			return ret;
+ 
+ 		crypto_init_queue(&engine->queue, CESA_CRYPTO_DEFAULT_MAX_QLEN);
+ 		atomic_set(&engine->load, 0);
