@@ -423,6 +423,8 @@ struct rtldsa_config {
 	u32 fib_entries;
 	enum otto_table_id l2_uc_tbl;
 	enum otto_table_id l2_cam_tbl;
+	/* The L2 table takes MDB entries */
+	bool l2_mdb;
 	int trk_ctrl;
 	int trk_hash_ctrl;
 	int pri_sel_port_pri;
