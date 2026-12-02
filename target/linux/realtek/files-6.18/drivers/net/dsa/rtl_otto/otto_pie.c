@@ -734,7 +734,7 @@ static int otto_pie_838x_write_action(u32 r[],  struct pie_rule *pr)
 	if (pr->cpupri_sel) { /* CPU Priority action */
 		if (fields_used >= 4)
 			return -1;
-		*aif-- = pr->nopri_data;
+		*aif-- = pr->cpupri_data;
 		fields_used++;
 	}
 
@@ -800,7 +800,7 @@ static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
 	if (pr->nopri_sel) /* Normal Priority action */
 		pr->nopri_data = *aif--;
 	if (pr->cpupri_sel) /* CPU Priority action */
-		pr->nopri_data = *aif--;
+		pr->cpupri_data = *aif--;
 	if (pr->otpid_sel) /* OTPID action */
 		pr->otpid_data = *aif--;
 	if (pr->itpid_sel) /* ITPID action */
