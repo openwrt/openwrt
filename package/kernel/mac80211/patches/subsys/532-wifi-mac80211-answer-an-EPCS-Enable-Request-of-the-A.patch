@@ -1,0 +1,527 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: cfg80211/mac80211: answer an EPCS Enable Request of the
+ AP MLD
+
+An AP MLD can ask an associated non-AP MLD to enable EPCS priority
+access with an EPCS Priority Access Enable Request frame. mac80211
+handles no such frame on a station interface, and user space does not
+register for it, so the frame goes back to the AP MLD as an unhandled
+Action frame. IEEE Std 802.11be-2024 gives the decision on the request
+to the SME of the non-AP MLD.
+
+Pass the request to user space through the registration for the
+Protected EHT Action frame, and let user space answer it with
+NL80211_CMD_EPCS_CFG on the station interface, with the Dialog Token of
+the request in NL80211_ATTR_TDLS_DIALOG_TOKEN and the status code in
+NL80211_ATTR_STATUS_CODE. Advertise that with
+NL80211_EXT_FEATURE_EPCS_STA_RESP.
+
+mac80211 keeps the last request of the AP MLD from its reception until
+the answer, a newer request or the disassociation, and drops it when no
+user space takes the frame. For an answer to that request it sends the
+EPCS Priority Access Enable Response frame with the status code. For a
+success, it also applies the EDCA parameter sets of the request as for
+a response and reports the change to user space; a success needs EPCS
+priority access support on every link, as an own request does. An
+answer while an own request is pending is refused.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -5684,6 +5684,10 @@ struct mgmt_frame_regs {
+  * @set_sta_epcs: for an AP MLD, set the EPCS priority access state of an
+  *	associated non-AP MLD, see %NL80211_CMD_EPCS_CFG.
+  *	(invoked with the wiphy mutex held)
++ * @epcs_ena_resp: for a station, answer the EPCS Priority Access Enable
++ *	Request of the AP MLD with the given Dialog Token and status code, see
++ *	%NL80211_CMD_EPCS_CFG.
++ *	(invoked with the wiphy mutex held)
+  * @get_radio_mask: get bitmask of radios in use.
+  *	(invoked with the wiphy mutex held)
+  * @assoc_ml_reconf: Request a non-AP MLO connection to perform ML
+@@ -6090,6 +6094,8 @@ struct cfg80211_ops {
+ 			    bool val);
+ 	int	(*set_sta_epcs)(struct wiphy *wiphy, struct net_device *dev,
+ 				struct cfg80211_sta_epcs_params *params);
++	int	(*epcs_ena_resp)(struct wiphy *wiphy, struct net_device *dev,
++				 u8 dialog_token, u16 status_code);
+ 	int	(*start_pd)(struct wiphy *wiphy, struct wireless_dev *wdev);
+ 	void	(*stop_pd)(struct wiphy *wiphy, struct wireless_dev *wdev);
+ };
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1435,6 +1435,16 @@
+  *	access torn down for the station on all links; user space then sends
+  *	the EPCS Priority Access Teardown frame. See
+  *	%NL80211_EXT_FEATURE_AP_EPCS.
++ *	On a station interface with %NL80211_ATTR_TDLS_DIALOG_TOKEN and
++ *	%NL80211_ATTR_STATUS_CODE, answer the EPCS Priority Access Enable
++ *	Request of the AP MLD that carries that Dialog Token: the driver sends
++ *	the EPCS Priority Access Enable Response frame with the status code
++ *	and, for status code 0 (success), enables EPCS priority access with the
++ *	EDCA parameter sets of the request. User space receives the request
++ *	through a registration for the Protected EHT Action frame (see
++ *	%NL80211_CMD_REGISTER_FRAME); without a registration the request goes
++ *	back to the AP MLD as an unhandled Action frame. See
++ *	%NL80211_EXT_FEATURE_EPCS_STA_RESP.
+  *
+  * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
+  *	user space about the next NAN Discovery Window (DW). User space may use
+@@ -2460,7 +2470,9 @@ enum nl80211_commands {
+  *	request, link setup confirm, link teardown, etc.). Values are
+  *	described in the TDLS (802.11z) specification.
+  * @NL80211_ATTR_TDLS_DIALOG_TOKEN: Non-zero token for uniquely identifying a
+- *	TDLS conversation between two devices.
++ *	TDLS conversation between two devices, or the Dialog Token of an EPCS
++ *	Priority Access Enable Request of the AP MLD, see
++ *	%NL80211_CMD_EPCS_CFG.
+  * @NL80211_ATTR_TDLS_OPERATION: High level TDLS operation; see
+  *	&enum nl80211_tdls_operation, represented as a u8.
+  * @NL80211_ATTR_TDLS_SUPPORT: A flag indicating the device can operate
+@@ -7614,6 +7626,9 @@ enum nl80211_feature_flags {
+  * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
+  *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
+  *	the AP MLD interface.
++ * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
++ *	answers an EPCS Priority Access Enable Request of the AP MLD with
++ *	%NL80211_CMD_EPCS_CFG.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7708,6 +7723,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
+ 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
+ 	NL80211_EXT_FEATURE_AP_EPCS,
++	NL80211_EXT_FEATURE_EPCS_STA_RESP,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6535,6 +6535,15 @@ ieee80211_set_epcs(struct wiphy *wiphy,
+ }
+ 
+ static int
++ieee80211_epcs_ena_resp(struct wiphy *wiphy, struct net_device *dev,
++			u8 dialog_token, u16 status_code)
++{
++	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++
++	return ieee80211_mgd_epcs_ena_resp(sdata, dialog_token, status_code);
++}
++
++static int
+ ieee80211_set_sta_epcs(struct wiphy *wiphy, struct net_device *dev,
+ 		       struct cfg80211_sta_epcs_params *params)
+ {
+@@ -6704,6 +6713,7 @@ const struct cfg80211_ops mac80211_confi
+ 	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
+ 	.set_epcs = ieee80211_set_epcs,
+ 	.set_sta_epcs = ieee80211_set_sta_epcs,
++	.epcs_ena_resp = ieee80211_epcs_ena_resp,
+ 	.nan_set_local_sched = ieee80211_set_local_nan_sched,
+ 	.nan_set_peer_sched = ieee80211_set_peer_nan_sched,
+ };
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -676,6 +676,9 @@ struct ieee80211_if_managed {
+ 	struct {
+ 		bool enabled;
+ 		u8 dialog_token;
++		/* the last Enable Request of the AP MLD, set in RX */
++		spinlock_t req_lock;
++		struct ieee80211_epcs_req *req;
+ 	} epcs;
+ 
+ 	struct {
+@@ -3135,6 +3138,12 @@ void ieee80211_check_wbrf_support(struct
+ void ieee80211_add_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
+ void ieee80211_remove_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
+ int ieee80211_mgd_set_epcs(struct ieee80211_sub_if_data *sdata, bool enable);
++void ieee80211_mgd_epcs_req_rx(struct ieee80211_sub_if_data *sdata,
++			       const struct ieee80211_mgmt *mgmt, size_t len);
++void ieee80211_mgd_epcs_req_drop(struct ieee80211_sub_if_data *sdata,
++				 u8 dialog_token);
++int ieee80211_mgd_epcs_ena_resp(struct ieee80211_sub_if_data *sdata,
++				u8 dialog_token, u16 status_code);
+ 
+ int ieee80211_mgd_assoc_ml_reconf(struct ieee80211_sub_if_data *sdata,
+ 				  struct cfg80211_ml_reconf_req *req);
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -882,6 +882,7 @@ struct ieee80211_hw *ieee80211_alloc_hw_
+ 			   NL80211_FEATURE_USERSPACE_MPM |
+ 			   NL80211_FEATURE_FULL_AP_CLIENT_STATE;
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_FILS_STA);
++	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_EPCS_STA_RESP);
+ 	wiphy_ext_feature_set(wiphy,
+ 			      NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211);
+ 	wiphy_ext_feature_set(wiphy,
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -4567,6 +4567,78 @@ static void ieee80211_ml_reconf_reset(st
+ 	}
+ }
+ 
++struct ieee80211_epcs_req {
++	u8 dialog_token;
++	size_t len;
++	u8 elems[] __counted_by(len);
++};
++
++static struct ieee80211_epcs_req *
++ieee80211_epcs_req_swap(struct ieee80211_sub_if_data *sdata,
++			struct ieee80211_epcs_req *req)
++{
++	struct ieee80211_epcs_req *old;
++
++	spin_lock_bh(&sdata->u.mgd.epcs.req_lock);
++	old = sdata->u.mgd.epcs.req;
++	sdata->u.mgd.epcs.req = req;
++	spin_unlock_bh(&sdata->u.mgd.epcs.req_lock);
++
++	return old;
++}
++
++static struct ieee80211_epcs_req *
++ieee80211_epcs_req_take(struct ieee80211_sub_if_data *sdata, u8 dialog_token)
++{
++	struct ieee80211_epcs_req *req;
++
++	spin_lock_bh(&sdata->u.mgd.epcs.req_lock);
++	req = sdata->u.mgd.epcs.req;
++	if (req && req->dialog_token == dialog_token)
++		sdata->u.mgd.epcs.req = NULL;
++	else
++		req = NULL;
++	spin_unlock_bh(&sdata->u.mgd.epcs.req_lock);
++
++	return req;
++}
++
++static void ieee80211_epcs_req_restore(struct ieee80211_sub_if_data *sdata,
++				       struct ieee80211_epcs_req *req)
++{
++	spin_lock_bh(&sdata->u.mgd.epcs.req_lock);
++	if (!sdata->u.mgd.epcs.req)
++		swap(sdata->u.mgd.epcs.req, req);
++	spin_unlock_bh(&sdata->u.mgd.epcs.req_lock);
++
++	kfree(req);
++}
++
++void ieee80211_mgd_epcs_req_rx(struct ieee80211_sub_if_data *sdata,
++			       const struct ieee80211_mgmt *mgmt, size_t len)
++{
++	const u8 *pos = mgmt->u.action.epcs.variable;
++	size_t elems_len = len - IEEE80211_MIN_ACTION_SIZE(epcs) - 1;
++	struct ieee80211_epcs_req *req = NULL;
++
++	if (pos[0]) {
++		req = kmalloc(struct_size(req, elems, elems_len), GFP_ATOMIC);
++		if (req) {
++			req->dialog_token = pos[0];
++			req->len = elems_len;
++			memcpy(req->elems, pos + 1, elems_len);
++		}
++	}
++
++	kfree(ieee80211_epcs_req_swap(sdata, req));
++}
++
++void ieee80211_mgd_epcs_req_drop(struct ieee80211_sub_if_data *sdata,
++				 u8 dialog_token)
++{
++	kfree(ieee80211_epcs_req_take(sdata, dialog_token));
++}
++
+ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
+ 				   u16 stype, u16 reason, bool tx,
+ 				   u8 *frame_buf)
+@@ -4821,6 +4893,7 @@ static void ieee80211_set_disassoc(struc
+ 
+ 	ifmgd->epcs.enabled = false;
+ 	ifmgd->epcs.dialog_token = 0;
++	kfree(ieee80211_epcs_req_swap(sdata, NULL));
+ 
+ 	memset(ifmgd->userspace_selectors, 0,
+ 	       sizeof(ifmgd->userspace_selectors));
+@@ -9637,6 +9710,7 @@ void ieee80211_sta_setup_sdata(struct ie
+ 	ifmgd->powersave = sdata->wdev.ps;
+ 	ifmgd->uapsd_queues = sdata->local->hw.uapsd_queues;
+ 	ifmgd->uapsd_max_sp_len = sdata->local->hw.uapsd_max_sp_len;
++	spin_lock_init(&ifmgd->epcs.req_lock);
+ 	/* Setup TDLS data */
+ 	spin_lock_init(&ifmgd->teardown_lock);
+ 	ifmgd->teardown_skb = NULL;
+@@ -10965,6 +11039,7 @@ void ieee80211_mgd_stop(struct ieee80211
+ 	ifmgd->assoc_req_ies = NULL;
+ 	ifmgd->assoc_req_ies_len = 0;
+ 	spin_unlock_bh(&ifmgd->teardown_lock);
++	kfree(ieee80211_epcs_req_swap(sdata, NULL));
+ 	timer_delete_sync(&ifmgd->timer);
+ }
+ 
+@@ -11739,13 +11814,38 @@ static bool ieee80211_mgd_epcs_supp(stru
+ 	return true;
+ }
+ 
+-int ieee80211_mgd_set_epcs(struct ieee80211_sub_if_data *sdata, bool enable)
++static struct sk_buff *
++ieee80211_epcs_alloc_frame(struct ieee80211_sub_if_data *sdata, u8 action,
++			   size_t body_len)
+ {
+-	int frame_len = IEEE80211_MIN_ACTION_SIZE(epcs) + (enable ? 1 : 0);
++	int frame_len = IEEE80211_MIN_ACTION_SIZE(epcs) + body_len;
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_mgmt *mgmt;
+ 	struct sk_buff *skb;
+ 
++	skb = dev_alloc_skb(local->hw.extra_tx_headroom + frame_len);
++	if (!skb)
++		return NULL;
++
++	skb_reserve(skb, local->hw.extra_tx_headroom);
++	mgmt = skb_put_zero(skb, frame_len);
++	mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
++					  IEEE80211_STYPE_ACTION);
++	memcpy(mgmt->da, sdata->vif.cfg.ap_addr, ETH_ALEN);
++	memcpy(mgmt->sa, sdata->vif.addr, ETH_ALEN);
++	memcpy(mgmt->bssid, sdata->vif.cfg.ap_addr, ETH_ALEN);
++
++	mgmt->u.action.category = WLAN_CATEGORY_PROTECTED_EHT;
++	mgmt->u.action.action_code = action;
++
++	return skb;
++}
++
++int ieee80211_mgd_set_epcs(struct ieee80211_sub_if_data *sdata, bool enable)
++{
++	struct ieee80211_mgmt *mgmt;
++	struct sk_buff *skb;
++
+ 	if (!ieee80211_vif_is_mld(&sdata->vif) ||
+ 	    (enable && !ieee80211_mgd_epcs_supp(sdata)))
+ 		return -EINVAL;
+@@ -11765,30 +11865,20 @@ int ieee80211_mgd_set_epcs(struct ieee80
+ 		ieee80211_epcs_changed(sdata, false);
+ 	}
+ 
+-	skb = dev_alloc_skb(local->hw.extra_tx_headroom + frame_len);
++	skb = ieee80211_epcs_alloc_frame(sdata,
++					 enable ?
++					 WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_REQ :
++					 WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_TEARDOWN,
++					 enable ? 1 : 0);
+ 	if (!skb)
+ 		return -ENOBUFS;
+ 
+-	skb_reserve(skb, local->hw.extra_tx_headroom);
+-	mgmt = skb_put_zero(skb, frame_len);
+-	mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
+-					  IEEE80211_STYPE_ACTION);
+-	memcpy(mgmt->da, sdata->vif.cfg.ap_addr, ETH_ALEN);
+-	memcpy(mgmt->sa, sdata->vif.addr, ETH_ALEN);
+-	memcpy(mgmt->bssid, sdata->vif.cfg.ap_addr, ETH_ALEN);
+-
+-	mgmt->u.action.category = WLAN_CATEGORY_PROTECTED_EHT;
++	mgmt = (void *)skb->data;
+ 	if (enable) {
+ 		u8 *pos = mgmt->u.action.epcs.variable;
+ 
+-		mgmt->u.action.action_code =
+-			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_REQ;
+-
+ 		*pos = ++sdata->u.mgd.dialog_token_alloc;
+ 		sdata->u.mgd.epcs.dialog_token = *pos;
+-	} else {
+-		mgmt->u.action.action_code =
+-			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_TEARDOWN;
+ 	}
+ 
+ 	ieee80211_tx_skb(sdata, skb);
+@@ -12016,6 +12106,62 @@ static void ieee80211_process_epcs_teard
+ 	ieee80211_epcs_changed(sdata, false);
+ }
+ 
++int ieee80211_mgd_epcs_ena_resp(struct ieee80211_sub_if_data *sdata,
++				u8 dialog_token, u16 status_code)
++{
++	struct ieee802_11_elems *elems __free(kfree) = NULL;
++	struct ieee80211_epcs_req *req __free(kfree) = NULL;
++	struct ieee80211_mgmt *mgmt;
++	struct sk_buff *skb;
++	u8 *pos;
++
++	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++
++	if (sdata->u.mgd.epcs.dialog_token)
++		return -EBUSY;
++
++	if (status_code == WLAN_STATUS_SUCCESS &&
++	    !ieee80211_mgd_epcs_supp(sdata))
++		return -EINVAL;
++
++	req = ieee80211_epcs_req_take(sdata, dialog_token);
++	if (!req)
++		return -ENOENT;
++
++	if (status_code == WLAN_STATUS_SUCCESS) {
++		elems = ieee802_11_parse_elems(req->elems, req->len,
++					       IEEE80211_FTYPE_MGMT |
++					       IEEE80211_STYPE_ACTION,
++					       NULL);
++		if (!elems) {
++			ieee80211_epcs_req_restore(sdata, no_free_ptr(req));
++			return -ENOMEM;
++		}
++	}
++
++	skb = ieee80211_epcs_alloc_frame(sdata,
++					 WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_RESP,
++					 IEEE80211_EPCS_ENA_RESP_BODY_LEN);
++	if (!skb) {
++		ieee80211_epcs_req_restore(sdata, no_free_ptr(req));
++		return -ENOBUFS;
++	}
++
++	mgmt = (void *)skb->data;
++	pos = mgmt->u.action.epcs.variable;
++	pos[0] = dialog_token;
++	put_unaligned_le16(status_code, pos + 1);
++	ieee80211_tx_skb(sdata, skb);
++
++	if (status_code != WLAN_STATUS_SUCCESS)
++		return 0;
++
++	ieee80211_ml_epcs(sdata, elems);
++	ieee80211_epcs_changed(sdata, true);
++
++	return 0;
++}
++
+ void ieee80211_sta_rx_queued_frame(struct ieee80211_sub_if_data *sdata,
+ 				   struct sk_buff *skb)
+ {
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4057,6 +4057,14 @@ ieee80211_rx_h_action(struct ieee80211_r
+ 			if (len < IEEE80211_MIN_ACTION_SIZE(ml_reconf_resp) + 3)
+ 				goto invalid;
+ 			goto queue;
++		case WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_REQ:
++			if (sdata->vif.type != NL80211_IFTYPE_STATION)
++				break;
++
++			if (len < IEEE80211_MIN_ACTION_SIZE(epcs) + 1)
++				goto invalid;
++			ieee80211_mgd_epcs_req_rx(sdata, mgmt, len);
++			break;
+ 		case WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_RESP:
+ 			if (sdata->vif.type != NL80211_IFTYPE_STATION)
+ 				break;
+@@ -4230,6 +4238,14 @@ ieee80211_rx_h_action_return(struct ieee
+ 	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN))
+ 		return RX_DROP_U_MALFORMED_ACTION;
+ 
++	if (sdata->vif.type == NL80211_IFTYPE_STATION &&
++	    mgmt->u.action.category == WLAN_CATEGORY_PROTECTED_EHT &&
++	    rx->skb->len >= IEEE80211_MIN_ACTION_SIZE(epcs) + 1 &&
++	    mgmt->u.action.action_code ==
++		WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_REQ)
++		ieee80211_mgd_epcs_req_drop(sdata,
++					    mgmt->u.action.epcs.variable[0]);
++
+ 	if (is_multicast_ether_addr(mgmt->da))
+ 		return RX_DROP_U_UNKNOWN_MCAST_ACTION;
+ 
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -20212,6 +20212,22 @@ static int nl80211_set_sta_epcs(struct c
+ 	return rdev_set_sta_epcs(rdev, dev, params);
+ }
+ 
++static int nl80211_epcs_ena_resp(struct cfg80211_registered_device *rdev,
++				 struct net_device *dev, struct genl_info *info)
++{
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_EPCS_STA_RESP))
++		return -EOPNOTSUPP;
++
++	if (!info->attrs[NL80211_ATTR_STATUS_CODE] ||
++	    info->attrs[NL80211_ATTR_EPCS])
++		return -EINVAL;
++
++	return rdev_epcs_ena_resp(rdev, dev,
++				  nla_get_u8(info->attrs[NL80211_ATTR_TDLS_DIALOG_TOKEN]),
++				  nla_get_u16(info->attrs[NL80211_ATTR_STATUS_CODE]));
++}
++
+ static int
+ nl80211_epcs_cfg(struct sk_buff *skb, struct genl_info *info)
+ {
+@@ -20230,6 +20246,9 @@ nl80211_epcs_cfg(struct sk_buff *skb, st
+ 	if (!wdev->connected)
+ 		return -ENOLINK;
+ 
++	if (info->attrs[NL80211_ATTR_TDLS_DIALOG_TOKEN])
++		return nl80211_epcs_ena_resp(rdev, dev, info);
++
+ 	val = nla_get_flag(info->attrs[NL80211_ATTR_EPCS]);
+ 
+ 	return rdev_set_epcs(rdev, dev, val);
+--- a/net/wireless/rdev-ops.h
++++ b/net/wireless/rdev-ops.h
+@@ -1728,4 +1728,20 @@ rdev_set_sta_epcs(struct cfg80211_regist
+ 	return ret;
+ }
+ 
++static inline int
++rdev_epcs_ena_resp(struct cfg80211_registered_device *rdev,
++		   struct net_device *dev, u8 dialog_token, u16 status_code)
++{
++	struct wiphy *wiphy = &rdev->wiphy;
++	int ret = -EOPNOTSUPP;
++
++	trace_rdev_epcs_ena_resp(wiphy, dev, dialog_token, status_code);
++	if (rdev->ops->epcs_ena_resp)
++		ret = rdev->ops->epcs_ena_resp(wiphy, dev, dialog_token,
++					       status_code);
++	trace_rdev_return_int(wiphy, ret);
++
++	return ret;
++}
++
+ #endif /* __CFG80211_RDEV_OPS */
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -3362,6 +3362,27 @@ TRACE_EVENT(rdev_set_sta_epcs,
+ 		  __entry->edca_links)
+ );
+ 
++TRACE_EVENT(rdev_epcs_ena_resp,
++	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
++		 u8 dialog_token, u16 status_code),
++	TP_ARGS(wiphy, netdev, dialog_token, status_code),
++	TP_STRUCT__entry(
++		WIPHY_ENTRY
++		NETDEV_ENTRY
++		__field(u8, dialog_token)
++		__field(u16, status_code)
++	),
++	TP_fast_assign(
++		WIPHY_ASSIGN;
++		NETDEV_ASSIGN;
++		__entry->dialog_token = dialog_token;
++		__entry->status_code = status_code;
++	),
++	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT ", dialog token: %u, status: %u",
++		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->dialog_token,
++		  __entry->status_code)
++);
++
+ /*************************************************************
+  *	     cfg80211 exported functions traces		     *
+  *************************************************************/

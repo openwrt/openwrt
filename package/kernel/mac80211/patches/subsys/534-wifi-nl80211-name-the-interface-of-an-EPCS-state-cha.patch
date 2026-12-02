@@ -1,0 +1,26 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: nl80211: name the interface of an EPCS state change
+
+cfg80211_epcs_changed() sends NL80211_CMD_EPCS_CFG without a wiphy
+index and without an interface index, so user space cannot tell which
+interface changed its EPCS state.
+
+Add both, as the other events of a station interface carry them.
+
+Fixes: 904c27734293 ("wifi: cfg80211: Add support for controlling EPCS")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -24614,7 +24614,9 @@ void cfg80211_epcs_changed(struct net_de
+ 		return;
+ 	}
+ 
+-	if (enabled && nla_put_flag(msg, NL80211_ATTR_EPCS))
++	if (nla_put_u32(msg, NL80211_ATTR_WIPHY, rdev->wiphy_idx) ||
++	    nla_put_u32(msg, NL80211_ATTR_IFINDEX, netdev->ifindex) ||
++	    (enabled && nla_put_flag(msg, NL80211_ATTR_EPCS)))
+ 		goto nla_put_failure;
+ 
+ 	genlmsg_end(msg, hdr);

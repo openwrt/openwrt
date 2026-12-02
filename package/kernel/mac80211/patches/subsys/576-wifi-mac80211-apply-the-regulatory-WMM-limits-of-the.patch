@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (drv_conf_tx(local, link, params->ac, &p)) {
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1249,6 +1249,7 @@ struct ieee80211_link_data {
+@@ -1252,6 +1252,7 @@ struct ieee80211_link_data {
  		struct ieee80211_link_data_ap ap;
  	} u;
  
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_tx_queue_params tx_conf[IEEE80211_NUM_ACS];
  
  	struct ieee80211_bss_conf *conf;
-@@ -2610,9 +2611,11 @@ enum ieee80211_conn_bw_limit
+@@ -2614,9 +2615,11 @@ enum ieee80211_conn_bw_limit
  ieee80211_min_bw_limit_from_chandef(struct cfg80211_chan_def *chandef);
  int ieee80211_frame_duration(enum nl80211_band band, size_t len,
  			     int rate, int erp, int short_preamble);
@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			       bool bss_notify, bool enable_qos);
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -4071,8 +4071,7 @@ __ieee80211_sta_handle_tspec_ac_params(s
+@@ -4074,8 +4074,7 @@ __ieee80211_sta_handle_tspec_ac_params(s
  		switch (tx_tspec->action) {
  		case TX_TSPEC_ACTION_STOP_DOWNGRADE:
  			/* take the original parameters */
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				link_err(&sdata->deflink,
  					 "failed to set TX queue parameters for queue %d\n",
  					 ac);
-@@ -4101,8 +4100,8 @@ __ieee80211_sta_handle_tspec_ac_params(s
+@@ -4104,8 +4103,8 @@ __ieee80211_sta_handle_tspec_ac_params(s
  			 */
  			if (non_acm_ac >= IEEE80211_NUM_ACS)
  				non_acm_ac = IEEE80211_AC_BK;
@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				link_err(&sdata->deflink,
  					 "failed to set TX queue parameters for queue %d\n",
  					 ac);
-@@ -4142,7 +4141,6 @@ static void ieee80211_sta_handle_tspec_a
+@@ -4145,7 +4144,6 @@ static void ieee80211_sta_handle_tspec_a
  void ieee80211_mgd_set_link_qos_params(struct ieee80211_link_data *link)
  {
  	struct ieee80211_sub_if_data *sdata = link->sdata;
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
  	struct ieee80211_tx_queue_params *params = link->tx_conf;
  	u8 ac;
-@@ -4155,7 +4153,7 @@ void ieee80211_mgd_set_link_qos_params(s
+@@ -4158,7 +4156,7 @@ void ieee80211_mgd_set_link_qos_params(s
  			 params[ac].txop, params[ac].uapsd,
  			 ifmgd->tx_tspec[ac].downgraded);
  		if (!ifmgd->tx_tspec[ac].downgraded &&
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			link_err(link,
  				 "failed to set TX queue parameters for AC %d\n",
  				 ac);
-@@ -4280,7 +4278,6 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4262,7 +4260,6 @@ ieee80211_sta_ac_params(struct ieee80211
  				  params[ac].cw_min, params[ac].cw_max, aci);
  			return false;
  		}
@@ -197,7 +197,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	if (sdata->vif.type != NL80211_IFTYPE_MONITOR &&
-@@ -2140,8 +2149,7 @@ int ieee80211_reconfig(struct ieee80211_
+@@ -2141,8 +2150,7 @@ int ieee80211_reconfig(struct ieee80211_
  			fallthrough;
  		case NL80211_IFTYPE_AP: /* AP stations are handled later */
  			for (i = 0; i < IEEE80211_NUM_ACS; i++)

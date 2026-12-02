@@ -1,0 +1,373 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: mac80211: pass the EPCS state of a station to the
+ driver
+
+The device of an AP MLD schedules the frames to an associated non-AP
+MLD, so only the driver can give the frames of a station with EPCS
+priority access enabled their priority.
+
+Add a driver op that sets the EPCS state of a link of a station, and
+implement the cfg80211 op of an AP MLD with it. A link for which user
+space gives no EDCA parameter set is enabled without one, since the
+EPCS Priority Access Multi-Link element can leave out the set of a
+link. Apply the regulatory WMM limits of the link to the set, as for
+the queue parameters of the AP. Keep the state of each link, so that it
+is set again after a hardware restart. Tear it down when the station
+disassociates, since EPCS priority access starts in the torn down state
+at each association, and on a link that the station loses. If the
+driver fails on one link, tear the state down on every link and fail
+the command; user space then ends EPCS priority access with a Teardown
+frame.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -2168,6 +2168,18 @@ enum ieee80211_neg_ttlm_res {
+ };
+ 
+ /**
++ * struct ieee80211_sta_epcs - EPCS priority access of a station link
++ *
++ * @edca_valid: @edca holds the EDCA parameter set of the link
++ * @edca: EDCA parameter set for the traffic of the station on the link,
++ *	indexed by &enum ieee80211_ac_numbers
++ */
++struct ieee80211_sta_epcs {
++	bool edca_valid;
++	struct ieee80211_tx_queue_params edca[IEEE80211_NUM_ACS];
++};
++
++/**
+  * struct ieee80211_vif - per-interface data
+  *
+  * Data in this structure is continually present for driver
+@@ -4761,6 +4773,12 @@ struct ieee80211_prep_tx_info {
+  *	again, and @ttlm maps every TID to all links of the station. A driver
+  *	that implements this sets %NL80211_EXT_FEATURE_AP_NEG_TTLM. This
+  *	callback can sleep.
++ * @sta_set_epcs: for an AP MLD, set the EPCS priority access state of a link
++ *	of the given non-AP MLD: enabled with @epcs, torn down with %NULL
++ *	@epcs. mac80211 tears the state down when the station disassociates
++ *	or loses the link, and sets it again after a hardware restart. A
++ *	driver that implements this sets %NL80211_EXT_FEATURE_AP_EPCS. This
++ *	callback can sleep.
+  * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping of the given
+  *	cookie, when a link of the AP MLD stops before its end. The driver
+  *	stops the mapping in the device and reports no further step of it;
+@@ -5248,6 +5266,9 @@ struct ieee80211_ops {
+ 	int (*set_sta_ttlm)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			    struct ieee80211_sta *sta,
+ 			    const struct ieee80211_neg_ttlm *ttlm);
++	int (*sta_set_epcs)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    struct ieee80211_link_sta *link_sta,
++			    const struct ieee80211_sta_epcs *epcs);
+ 	void (*prep_add_interface)(struct ieee80211_hw *hw,
+ 				   enum nl80211_iftype type);
+ 	int (*set_eml_op_mode)(struct ieee80211_hw *hw,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6535,6 +6535,30 @@ ieee80211_set_epcs(struct wiphy *wiphy,
+ }
+ 
+ static int
++ieee80211_set_sta_epcs(struct wiphy *wiphy, struct net_device *dev,
++		       struct cfg80211_sta_epcs_params *params)
++{
++	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++	struct sta_info *sta;
++
++	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++
++	if (sdata->vif.type != NL80211_IFTYPE_AP ||
++	    !ieee80211_vif_is_mld(&sdata->vif))
++		return -EOPNOTSUPP;
++
++	sta = sta_info_get_bss(sdata, params->mac);
++	if (!sta)
++		return -ENOENT;
++
++	if (!sta->sta.mlo || !test_sta_flag(sta, WLAN_STA_ASSOC) ||
++	    params->edca_links & ~sta->sta.valid_links)
++		return -EINVAL;
++
++	return ieee80211_sta_epcs_set(sta, params);
++}
++
++static int
+ ieee80211_set_local_nan_sched(struct wiphy *wiphy,
+ 			      struct wireless_dev *wdev,
+ 			      struct cfg80211_nan_local_sched *sched)
+@@ -6679,6 +6703,7 @@ const struct cfg80211_ops mac80211_confi
+ 	.get_radio_mask = ieee80211_get_radio_mask,
+ 	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
+ 	.set_epcs = ieee80211_set_epcs,
++	.set_sta_epcs = ieee80211_set_sta_epcs,
+ 	.nan_set_local_sched = ieee80211_set_local_nan_sched,
+ 	.nan_set_peer_sched = ieee80211_set_peer_nan_sched,
+ };
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -1900,6 +1900,30 @@ drv_set_sta_ttlm(struct ieee80211_local
+ 	return ret;
+ }
+ 
++static inline int
++drv_sta_set_epcs(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_link_sta *link_sta,
++		 const struct ieee80211_sta_epcs *epcs)
++{
++	int ret = -EOPNOTSUPP;
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	sdata = get_bss_sdata(sdata);
++	if (!check_sdata_in_driver(sdata))
++		return -EIO;
++
++	trace_drv_sta_set_epcs(local, sdata, link_sta, epcs);
++	if (local->ops->sta_set_epcs)
++		ret = local->ops->sta_set_epcs(&local->hw, &sdata->vif,
++					       link_sta, epcs);
++	trace_drv_return_int(local, ret);
++
++	return ret;
++}
++
+ static inline void
+ drv_adv_ttlm_cancel(struct ieee80211_local *local,
+ 		    struct ieee80211_sub_if_data *sdata, u64 cookie)
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -1492,6 +1492,7 @@ static int _sta_info_move_state(struct s
+ 		if (sta->sta_state == IEEE80211_STA_NONE) {
+ 			set_bit(WLAN_STA_AUTH, &sta->_flags);
+ 		} else if (sta->sta_state == IEEE80211_STA_ASSOC) {
++			ieee80211_sta_epcs_teardown(sta);
+ 			clear_bit(WLAN_STA_ASSOC, &sta->_flags);
+ 			if (recalc) {
+ 				ieee80211_recalc_min_chandef(sta->sdata, -1);
+@@ -3610,14 +3611,32 @@ static void sta_link_drv_stats_free(stru
+ 	kfree(link_sinfo);
+ }
+ 
++static void ieee80211_link_sta_epcs_disable(struct sta_info *sta,
++					    struct link_sta_info *link_sta)
++{
++	if (!link_sta->epcs_enabled)
++		return;
++
++	link_sta->epcs_enabled = false;
++	memset(&link_sta->epcs, 0, sizeof(link_sta->epcs));
++
++	if (sta->uploaded)
++		drv_sta_set_epcs(sta->local, sta->sdata, link_sta->pub, NULL);
++}
++
+ void ieee80211_sta_remove_link(struct sta_info *sta, unsigned int link_id)
+ {
+ 	struct ieee80211_sub_if_data *sdata = sta->sdata;
+ 	u16 old_links = sta->sta.valid_links;
++	struct link_sta_info *link_sta;
+ 	struct link_station_info *drv;
+ 
+ 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
+ 
++	link_sta = wiphy_dereference(sdata->local->hw.wiphy, sta->link[link_id]);
++	if (link_sta)
++		ieee80211_link_sta_epcs_disable(sta, link_sta);
++
+ 	drv = sta_link_drv_stats_get(sta, link_id);
+ 
+ 	sta->sta.valid_links &= ~BIT(link_id);
+@@ -3630,6 +3649,104 @@ void ieee80211_sta_remove_link(struct st
+ 	sta_link_drv_stats_free(drv);
+ }
+ 
++static void ieee80211_sta_epcs_edca(struct ieee80211_link_data *link,
++				    struct ieee80211_sta_epcs *epcs,
++				    const struct ieee80211_txq_params *txq)
++{
++	int ac;
++
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
++		struct ieee80211_tx_queue_params *p = &epcs->edca[ac];
++
++		p->txop = txq[ac].txop;
++		p->cw_min = txq[ac].cwmin;
++		p->cw_max = txq[ac].cwmax;
++		p->aifs = txq[ac].aifs;
++		ieee80211_regulatory_limit_wmm_params(link, p, ac);
++	}
++	epcs->edca_valid = true;
++}
++
++int ieee80211_sta_epcs_set(struct sta_info *sta,
++			   const struct cfg80211_sta_epcs_params *params)
++{
++	struct ieee80211_sub_if_data *sdata = get_bss_sdata(sta->sdata);
++	unsigned long links = sta->sta.valid_links;
++	struct ieee80211_local *local = sta->local;
++	unsigned int link_id;
++	int ret;
++
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	if (!params->enable) {
++		ieee80211_sta_epcs_teardown(sta);
++		return 0;
++	}
++
++	if (!sta->uploaded)
++		return -EIO;
++
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		struct ieee80211_sta_epcs epcs = {};
++		struct ieee80211_link_data *link;
++		struct link_sta_info *link_sta;
++
++		link_sta = wiphy_dereference(local->hw.wiphy,
++					     sta->link[link_id]);
++		link = wiphy_dereference(local->hw.wiphy, sdata->link[link_id]);
++		if (WARN_ON(!link_sta || !link))
++			continue;
++
++		if (params->edca_links & BIT(link_id))
++			ieee80211_sta_epcs_edca(link, &epcs,
++						params->edca[link_id]);
++
++		ret = drv_sta_set_epcs(local, sta->sdata, link_sta->pub, &epcs);
++		if (ret) {
++			ieee80211_sta_epcs_teardown(sta);
++			return ret;
++		}
++
++		link_sta->epcs = epcs;
++		link_sta->epcs_enabled = true;
++	}
++
++	return 0;
++}
++
++void ieee80211_sta_epcs_teardown(struct sta_info *sta)
++{
++	unsigned int link_id;
++
++	lockdep_assert_wiphy(sta->local->hw.wiphy);
++
++	for (link_id = 0; link_id < ARRAY_SIZE(sta->link); link_id++) {
++		struct link_sta_info *link_sta;
++
++		link_sta = wiphy_dereference(sta->local->hw.wiphy,
++					     sta->link[link_id]);
++		if (link_sta)
++			ieee80211_link_sta_epcs_disable(sta, link_sta);
++	}
++}
++
++void ieee80211_sta_epcs_reconfig(struct sta_info *sta)
++{
++	unsigned int link_id;
++
++	lockdep_assert_wiphy(sta->local->hw.wiphy);
++
++	for (link_id = 0; link_id < ARRAY_SIZE(sta->link); link_id++) {
++		struct link_sta_info *link_sta;
++
++		link_sta = wiphy_dereference(sta->local->hw.wiphy,
++					     sta->link[link_id]);
++		if (link_sta && link_sta->epcs_enabled)
++			drv_sta_set_epcs(sta->local, sta->sdata, link_sta->pub,
++					 &link_sta->epcs);
++	}
++}
++
+ static u8 ieee80211_sta_nss_capability(struct link_sta_info *link_sta)
+ {
+ 	u8 ht_rx_nss = 0, vht_rx_nss = 0, he_rx_nss = 0, eht_rx_nss = 0, rx_nss;
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -521,6 +521,9 @@ struct ieee80211_fragment_cache {
+  *	enablement
+  * @uhr_dbe_enabled: for STAs as clients to an AP interface indicates
+  *	DBE is enabled by the STA
++ * @epcs_enabled: for STAs as clients to an AP MLD interface, EPCS priority
++ *	access is enabled on this link with @epcs
++ * @epcs: EPCS priority access parameters of the link
+  * @debugfs_dir: debug filesystem directory dentry
+  * @pub: public (driver visible) link STA data
+  */
+@@ -576,6 +579,9 @@ struct link_sta_info {
+ 
+ 	bool uhr_dbe_enabled;
+ 
++	bool epcs_enabled;
++	struct ieee80211_sta_epcs epcs;
++
+ #ifdef CPTCFG_MAC80211_DEBUGFS
+ 	struct dentry *debugfs_dir;
+ #endif
+@@ -1099,6 +1105,11 @@ void ieee80211_sta_free_link(struct sta_
+ int ieee80211_sta_activate_link(struct sta_info *sta, unsigned int link_id);
+ void ieee80211_sta_remove_link(struct sta_info *sta, unsigned int link_id);
+ 
++int ieee80211_sta_epcs_set(struct sta_info *sta,
++			   const struct cfg80211_sta_epcs_params *params);
++void ieee80211_sta_epcs_teardown(struct sta_info *sta);
++void ieee80211_sta_epcs_reconfig(struct sta_info *sta);
++
+ void ieee80211_sta_ps_deliver_wakeup(struct sta_info *sta);
+ void ieee80211_sta_ps_deliver_poll_response(struct sta_info *sta);
+ void ieee80211_sta_ps_deliver_uapsd(struct sta_info *sta);
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -3454,6 +3454,36 @@ TRACE_EVENT(drv_set_sta_ttlm,
+ 		  LOCAL_PR_ARG, VIF_PR_ARG, STA_PR_ARG, __entry->valid)
+ );
+ 
++TRACE_EVENT(drv_sta_set_epcs,
++	    TP_PROTO(struct ieee80211_local *local,
++		     struct ieee80211_sub_if_data *sdata,
++		     struct ieee80211_link_sta *link_sta,
++		     const struct ieee80211_sta_epcs *epcs),
++
++	TP_ARGS(local, sdata, link_sta, epcs),
++
++	TP_STRUCT__entry(LOCAL_ENTRY
++			 VIF_ENTRY
++			 STA_ENTRY
++			 __field(u32, link_id)
++			 __field(bool, enable)
++			 __field(bool, edca_valid)
++	),
++
++	TP_fast_assign(LOCAL_ASSIGN;
++		       VIF_ASSIGN;
++		       STA_NAMED_ASSIGN(link_sta->sta);
++		       __entry->link_id = link_sta->link_id;
++		       __entry->enable = !!epcs;
++		       __entry->edca_valid = epcs && epcs->edca_valid;
++	),
++
++	TP_printk(LOCAL_PR_FMT ", " VIF_PR_FMT ", " STA_PR_FMT
++		  " (link %d) enable:%d edca:%d",
++		  LOCAL_PR_ARG, VIF_PR_ARG, STA_PR_ARG, __entry->link_id,
++		  __entry->enable, __entry->edca_valid)
++);
++
+ TRACE_EVENT(drv_neg_ttlm_res,
+ 	    TP_PROTO(struct ieee80211_local *local,
+ 		     struct ieee80211_sub_if_data *sdata,
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1746,6 +1746,7 @@ static void ieee80211_reconfig_stations(
+ 					      state + 1));
+ 
+ 		ieee80211_sta_scs_reconfig(sta);
++		ieee80211_sta_epcs_reconfig(sta);
+ 	}
+ }
+ 

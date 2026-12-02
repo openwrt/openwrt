@@ -1,0 +1,210 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: support EPCS priority access
+
+Implement the EPCS op of an AP MLD and declare
+NL80211_EXT_FEATURE_AP_EPCS on an MLO radio, so that the stack can be
+tested without hardware. Nothing here gives a frame priority, so the
+debugfs file epcs lists each station link with EPCS priority access
+enabled and the EDCA parameter set the op gave for it. An entry stays
+until the op disables it or the radio stops, so the file also shows a
+teardown that did not happen.
+
+Also set the Unsolicited EPCS Priority Access Parameter Update subfield
+for station interfaces, since mac80211 applies a parameter update that
+the AP MLD sends while EPCS priority access is enabled.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_i.h
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_i.h
+@@ -185,6 +185,10 @@ struct mac80211_hwsim_data {
+ 	/* accepted uplink SCS streams, changed under the wiphy mutex */
+ 	struct list_head ul_streams;
+ 
++	/* station links with EPCS priority access enabled */
++	struct mutex epcs_lock;
++	struct list_head epcs_links;
++
+ 	/* only used when pmsr capability is supplied */
+ 	struct cfg80211_pmsr_capabilities pmsr_capa;
+ 	struct cfg80211_pmsr_request *pmsr_request;
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -2889,6 +2889,24 @@ static void hwsim_ul_streams_del(struct
+ 	}
+ }
+ 
++struct hwsim_epcs_link {
++	struct list_head list;
++	u8 addr[ETH_ALEN];
++	u8 link_id;
++	struct ieee80211_sta_epcs epcs;
++};
++
++static void hwsim_epcs_links_del(struct mac80211_hwsim_data *data)
++{
++	struct hwsim_epcs_link *e, *tmp;
++
++	guard(mutex)(&data->epcs_lock);
++	list_for_each_entry_safe(e, tmp, &data->epcs_links, list) {
++		list_del(&e->list);
++		kfree(e);
++	}
++}
++
+ static int mac80211_hwsim_start(struct ieee80211_hw *hw)
+ {
+ 	struct mac80211_hwsim_data *data = hw->priv;
+@@ -2909,6 +2927,7 @@ static void mac80211_hwsim_stop(struct i
+ 		hrtimer_cancel(&data->link_data[i].beacon_timer);
+ 
+ 	hwsim_ul_streams_del(data, NULL, -1);
++	hwsim_epcs_links_del(data);
+ 
+ 	while (!skb_queue_empty(&data->pending))
+ 		ieee80211_free_txskb(hw, skb_dequeue(&data->pending));
+@@ -4461,6 +4480,82 @@ mac80211_hwsim_set_sta_ttlm(struct ieee8
+ 	return 0;
+ }
+ 
++static struct hwsim_epcs_link *
++hwsim_epcs_link_find(struct mac80211_hwsim_data *data,
++		     struct ieee80211_link_sta *link_sta)
++{
++	struct hwsim_epcs_link *e;
++
++	list_for_each_entry(e, &data->epcs_links, list) {
++		if (e->link_id == link_sta->link_id &&
++		    ether_addr_equal(e->addr, link_sta->sta->addr))
++			return e;
++	}
++
++	return NULL;
++}
++
++static int
++mac80211_hwsim_sta_set_epcs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    struct ieee80211_link_sta *link_sta,
++			    const struct ieee80211_sta_epcs *epcs)
++{
++	struct mac80211_hwsim_data *data = hw->priv;
++	struct hwsim_epcs_link *e;
++
++	guard(mutex)(&data->epcs_lock);
++	e = hwsim_epcs_link_find(data, link_sta);
++	if (!epcs) {
++		if (e) {
++			list_del(&e->list);
++			kfree(e);
++		}
++		return 0;
++	}
++
++	if (!e) {
++		e = kzalloc_obj(*e);
++		if (!e)
++			return -ENOMEM;
++
++		ether_addr_copy(e->addr, link_sta->sta->addr);
++		e->link_id = link_sta->link_id;
++		list_add_tail(&e->list, &data->epcs_links);
++	}
++
++	e->epcs = *epcs;
++
++	return 0;
++}
++
++static int hwsim_epcs_show(struct seq_file *s, void *unused)
++{
++	struct mac80211_hwsim_data *data = s->private;
++	struct hwsim_epcs_link *e;
++	int ac;
++
++	guard(mutex)(&data->epcs_lock);
++	list_for_each_entry(e, &data->epcs_links, list) {
++		seq_printf(s, "%pM %u", e->addr, e->link_id);
++		if (!e->epcs.edca_valid) {
++			seq_puts(s, " -\n");
++			continue;
++		}
++
++		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
++			const struct ieee80211_tx_queue_params *p;
++
++			p = &e->epcs.edca[ac];
++			seq_printf(s, " %u/%u/%u/%u", p->aifs, p->cw_min,
++				   p->cw_max, p->txop);
++		}
++		seq_putc(s, '\n');
++	}
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(hwsim_epcs);
++
+ #ifdef CPTCFG_NL80211_TESTMODE
+ /*
+  * This section contains example code for using netlink
+@@ -5926,6 +6021,7 @@ static const struct ieee80211_ops mac802
+ 	.adv_ttlm_request = mac80211_hwsim_adv_ttlm_request,
+ 	.adv_ttlm_cancel = mac80211_hwsim_adv_ttlm_cancel,
+ 	.set_sta_ttlm = mac80211_hwsim_set_sta_ttlm,
++	.sta_set_epcs = mac80211_hwsim_sta_set_epcs,
+ };
+ 
+ struct hwsim_new_radio_params {
+@@ -6174,6 +6270,8 @@ static const struct ieee80211_sband_ifty
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
++				.mac_cap_info[1] =
++					IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS,
+ 				.phy_cap_info[0] =
+ 					IEEE80211_EHT_PHY_CAP0_242_TONE_RU_GT20MHZ |
+ 					IEEE80211_EHT_PHY_CAP0_NDP_4_EHT_LFT_32_GI |
+@@ -6454,6 +6552,8 @@ static const struct ieee80211_sband_ifty
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
++				.mac_cap_info[1] =
++					IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS,
+ 				.phy_cap_info[0] =
+ 					IEEE80211_EHT_PHY_CAP0_242_TONE_RU_GT20MHZ |
+ 					IEEE80211_EHT_PHY_CAP0_NDP_4_EHT_LFT_32_GI |
+@@ -6777,6 +6877,8 @@ static const struct ieee80211_sband_ifty
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
++				.mac_cap_info[1] =
++					IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS,
+ 				.phy_cap_info[0] =
+ 					IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ |
+ 					IEEE80211_EHT_PHY_CAP0_242_TONE_RU_GT20MHZ |
+@@ -7531,6 +7633,8 @@ static int mac80211_hwsim_new_radio(stru
+ 
+ 	skb_queue_head_init(&data->pending);
+ 	INIT_LIST_HEAD(&data->ul_streams);
++	mutex_init(&data->epcs_lock);
++	INIT_LIST_HEAD(&data->epcs_links);
+ 
+ 	SET_IEEE80211_DEV(hw, data->dev);
+ 	if (!param->perm_addr) {
+@@ -7739,6 +7843,7 @@ static int mac80211_hwsim_new_radio(stru
+ 				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
++		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_EPCS);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_NEG_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+@@ -7971,6 +8076,8 @@ static int mac80211_hwsim_new_radio(stru
+ 			    &hwsim_fops_rx_rssi);
+ 	debugfs_create_u16("scs_status", 0600, data->debugfs,
+ 			   &data->scs_status);
++	debugfs_create_file("epcs", 0400, data->debugfs, data,
++			    &hwsim_epcs_fops);
+ 	debugfs_create_file("dfs_simulate_radar", 0222, data->debugfs,
+ 			    data, &hwsim_simulate_radar);
+ 	if (param->background_radar)
