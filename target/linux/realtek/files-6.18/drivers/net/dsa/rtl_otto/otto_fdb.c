@@ -324,7 +324,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		goto out;
 	}
 
-	err = -ENOTSUPP;
+	err = -ENOSPC;
 
 out:
 	mutex_unlock(&priv->reg_mutex);
