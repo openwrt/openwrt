@@ -496,8 +496,8 @@ static void otto_fdb_mc_entry_setup(struct otto_l2_entry *e, int vid, u64 mac, i
 
 	e->mc_portmask_index = mc_group;
 
-	e->rvid = e->vid = vid;
-	e->is_ip_mc = e->is_ipv6_mc = false;
+	e->rvid = vid;
+	e->vid = vid;
 	u64_to_ether_addr(mac, e->mac);
 }
 
@@ -559,7 +559,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			pr_debug("New entry for seed %016llx\n", seed);
 			mc_group = otto_fdb_mc_group_alloc(priv, port);
 			if (mc_group < 0) {
-				err = -ENOTSUPP;
+				err = -ENOSPC;
 				goto out;
 			}
 			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
@@ -580,7 +580,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			pr_debug("New entry\n");
 			mc_group = otto_fdb_mc_group_alloc(priv, port);
 			if (mc_group < 0) {
-				err = -ENOTSUPP;
+				err = -ENOSPC;
 				goto out;
 			}
 			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
@@ -589,7 +589,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 		goto out;
 	}
 
-	err = -ENOTSUPP;
+	err = -ENOSPC;
 
 out:
 	mutex_unlock(&priv->reg_mutex);
