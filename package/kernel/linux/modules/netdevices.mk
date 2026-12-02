@@ -394,7 +394,6 @@ define KernelPackage/phy-ax88796b
    DEPENDS:=+kmod-libphy
    FILES:=$(LINUX_DIR)/drivers/net/phy/ax88796b.ko
    AUTOLOAD:=$(call AutoProbe,ax88796b)
-   DEFAULT_VARIANT:=1
 endef
 
 define KernelPackage/phy-ax88796b/description
