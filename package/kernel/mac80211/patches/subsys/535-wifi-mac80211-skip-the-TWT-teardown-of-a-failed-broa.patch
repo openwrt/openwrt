@@ -1,0 +1,31 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: skip the TWT teardown of a failed broadcast
+ response
+
+mac80211 answers each broadcast TWT setup request with Reject TWT. When
+the station does not acknowledge that response,
+ieee80211_s1g_tx_twt_setup_fail() reads the Broadcast TWT Recommendation
+of the broadcast parameter set as an individual TWT flow ID. It then
+asks the driver to tear down that individual agreement and sends the
+station a TWT Teardown frame for it, so a station with an individual
+agreement of the same flow ID loses it.
+
+Only tear down an individual agreement after a failed individual
+response. A rejected broadcast request set up nothing to tear down.
+
+Fixes: f5a4c24e689f ("mac80211: introduce individual TWT support in AP mode")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -145,6 +145,9 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
+ 	u8 flowid = le16_get_bits(twt_agrt->req_type,
+ 				  IEEE80211_TWT_REQTYPE_FLOWID);
+ 
++	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST)
++		return;
++
+ 	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flowid);
+ 
+ 	ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, sdata->vif.addr,
