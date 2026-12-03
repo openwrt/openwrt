@@ -45,11 +45,18 @@ function wg_exists() {
 	return fs.access(WG, fs.F_OK);
 }
 
+// The commands below run without a shell, so their errors reach the log.
+// Checking for the link keeps a renew and the teardown of a link that is
+// already gone from logging one.
+function link_exists(iface) {
+	return fs.access(`/sys/class/net/${iface}`);
+}
+
 function ensure_key_is_generated(cursor, section_name) {
 	let private_key = cursor.get('network', section_name, 'private_key');
 
 	if (!private_key || private_key == 'generate') {
-		let proc = fs.popen(`${WG} genkey`);
+		let proc = fs.popen([ WG, 'genkey' ]);
 		if (!proc)
 			return null;
 
@@ -178,7 +185,7 @@ function resolves(host) {
 	if (match(host, /^[0-9.]+$/) || index(host, ':') >= 0)
 		return true;
 
-	let proc = fs.popen(sprintf("nslookup '%s' 2>/dev/null", replace(host, "'", "'\\''")), 'r');
+	let proc = fs.popen([ 'nslookup', host ], 'r');
 	if (!proc)
 		return false;
 
@@ -198,10 +205,11 @@ function proto_setup(proto) {
 	let iface = proto.iface;
 	let config = proto.config;
 
-	system(sprintf('ip link add dev %s type wireguard 2>/dev/null || true', iface));
+	if (!link_exists(iface))
+		system([ 'ip', 'link', 'add', 'dev', iface, 'type', 'wireguard' ]);
 
 	if (config.mtu)
-		system(sprintf('ip link set mtu %d dev %s', int(config.mtu), iface));
+		system([ 'ip', 'link', 'set', 'mtu', int(config.mtu), 'dev', iface ]);
 
 	let wg_config = '[Interface]\n';
 	wg_config += sprintf('PrivateKey=%s\n', config.private_key);
@@ -273,7 +281,7 @@ function proto_setup(proto) {
 		}
 	}
 
-	let wg_proc = fs.popen(sprintf('%s syncconf %s /dev/stdin', WG, iface), 'w');
+	let wg_proc = fs.popen([ WG, 'syncconf', iface, '/dev/stdin' ], 'w');
 	if (!wg_proc) {
 		warn('Failed to run wg syncconf for ', iface, '\n');
 		proto.setup_failed();
@@ -289,7 +297,7 @@ function proto_setup(proto) {
 		return;
 	}
 
-	system(sprintf('ip link set up dev %s', iface));
+	system([ 'ip', 'link', 'set', 'up', 'dev', iface ]);
 
 	let ipv4_addrs = [];
 	let ipv6_addrs = [];
@@ -329,7 +337,7 @@ function proto_setup(proto) {
 	}
 
 	if (config.nohostroute != '1') {
-		let endpoints_proc = fs.popen(sprintf('%s show %s endpoints', WG, iface));
+		let endpoints_proc = fs.popen([ WG, 'show', iface, 'endpoints' ]);
 		if (endpoints_proc) {
 			let endpoints_data = endpoints_proc.read('all');
 			endpoints_proc.close();
@@ -344,7 +352,7 @@ function proto_setup(proto) {
 					continue;
 
 				let endpoint = parts[1];
-				let addr_match = match(endpoint, regexp('\\[?([0-9.:a-f]+)\\]?:([0-9]+)'));
+				let addr_match = match(endpoint, /\[?([0-9.:a-f]+)\]?:([0-9]+)/);
 				if (addr_match && length(addr_match) > 1)
 					proto.add_host_dependency(addr_match[1], config.tunlink);
 			}
@@ -361,7 +369,8 @@ function proto_setup(proto) {
 function proto_teardown(proto) {
 	let iface = proto.iface;
 	watchdog_stop(iface);
-	system(sprintf('ip link del dev %s 2>/dev/null', iface));
+	if (link_exists(iface))
+		system([ 'ip', 'link', 'del', 'dev', iface ]);
 	proto.update_link(false);
 }
 
