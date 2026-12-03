@@ -1327,6 +1327,14 @@ define Device/teltonika_rutx-modem
 	DEVICE_PACKAGES += kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
 endef
 
+define Device/teltonika_rutx08
+	$(call Device/teltonika_rutx-common)
+	$(call Device/teltonika_rutx-nowifi)
+	DEVICE_MODEL := RUTX08
+	DEVICE_DTS := qcom-ipq4018-rutx08-stm32 qcom-ipq4018-rutx08
+endef
+TARGET_DEVICES += teltonika_rutx08
+
 define Device/teltonika_rutx10
 	$(call Device/teltonika_rutx-common)
 	DEVICE_MODEL := RUTX10
