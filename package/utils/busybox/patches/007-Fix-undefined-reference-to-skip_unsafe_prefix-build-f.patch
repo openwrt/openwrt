@@ -1,0 +1,48 @@
+From c8eb8614068a662271a5187d4876df1d8439a0ae Mon Sep 17 00:00:00 2001
+From: Denys Vlasenko <vda.linux@googlemail.com>
+Date: Wed, 29 Apr 2026 08:46:56 +0200
+Subject: [PATCH] Fix "undefined reference to 'skip_unsafe_prefix' build
+ failure
+
+Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
+[drop the util-linux/fdisk.c hunk, it is unrelated to this fix]
+---
+ archival/libarchive/Kbuild.src | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/archival/libarchive/Kbuild.src
++++ b/archival/libarchive/Kbuild.src
+@@ -12,6 +12,7 @@ COMMON_FILES:= \
+ 	data_extract_all.o \
+ 	data_extract_to_stdout.o \
+ \
++	unsafe_prefix.o \
+ 	unsafe_symlink_target.o \
+ \
+ 	filter_accept_all.o \
+@@ -32,7 +33,6 @@ COMMON_FILES:= \
+ DPKG_FILES:= \
+ 	unpack_ar_archive.o \
+ 	filter_accept_list_reassign.o \
+-	unsafe_prefix.o \
+ 	get_header_ar.o \
+ 	get_header_tar.o \
+ 	get_header_tar_gz.o \
+@@ -47,7 +47,7 @@ lib-$(CONFIG_DPKG_DEB)
+ 
+ lib-$(CONFIG_AR)                        += get_header_ar.o unpack_ar_archive.o
+ lib-$(CONFIG_CPIO)                      += get_header_cpio.o
+-lib-$(CONFIG_TAR)                       += get_header_tar.o unsafe_prefix.o
++lib-$(CONFIG_TAR)                       += get_header_tar.o
+ lib-$(CONFIG_FEATURE_TAR_TO_COMMAND)    += data_extract_to_command.o
+ lib-$(CONFIG_LZOP)                      += lzo1x_1.o lzo1x_1o.o lzo1x_d.o
+ lib-$(CONFIG_UNLZOP)                    += lzo1x_1.o lzo1x_1o.o lzo1x_d.o
+@@ -67,7 +67,7 @@ lib-$(CONFIG_FEATURE_UNZIP_XZ)
+ # 'gzip -d', gunzip or zcat selects FEATURE_GZIP_DECOMPRESS
+ lib-$(CONFIG_FEATURE_GZIP_DECOMPRESS)   += open_transformer.o decompress_gunzip.o
+ lib-$(CONFIG_UNCOMPRESS)                += open_transformer.o decompress_uncompress.o
+-lib-$(CONFIG_UNZIP)                     += open_transformer.o decompress_gunzip.o unsafe_prefix.o
++lib-$(CONFIG_UNZIP)                     += open_transformer.o decompress_gunzip.o
+ lib-$(CONFIG_RPM2CPIO)                  += open_transformer.o decompress_gunzip.o get_header_cpio.o
+ lib-$(CONFIG_RPM)                       += open_transformer.o decompress_gunzip.o get_header_cpio.o
+ lib-$(CONFIG_GZIP)                      += open_transformer.o
