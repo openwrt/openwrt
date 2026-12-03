@@ -17,12 +17,9 @@ conf->bss NULL. The next Beacon frame on that link dereferences it:
    ieee80211_iface_work+0x6d/0x190
    cfg80211_wiphy_work+0x88/0xb0
 
-An AP MLD reaches this by advertising an established TTLM that disables
-the link a station associates through, since it then includes that
-mapping in the Association Response (IEEE 802.11be-2024 35.3.7.2.3).
-A driver that moves the active links to the usable ones after the
-association, such as mac80211_hwsim, does so only after that Beacon
-frame.
+An AP MLD reaches this when it advertises an established TTLM that
+disables the link a station associates through, since it then includes
+that mapping in the Association Response.
 
 Associate with all links usable, and apply such a mapping right after
 the association as a pending switch through the TTLM work, like an
@@ -40,11 +37,12 @@ rejected link from the dormant links too, since a dormant link outside
 the valid links makes ieee80211_vif_set_links() drop all active links.
 
 Fixes: aebc29dec67a ("wifi: mac80211: apply advertised TTLM from association response")
+Fixes: aaba3cd33fc9 ("wifi: mac80211: Create resources for disabled links")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -4450,10 +4450,6 @@ static void ieee80211_set_associated(str
+@@ -4449,10 +4449,6 @@ static void ieee80211_set_associated(str
  		    assoc_data->link[link_id].status != WLAN_STATUS_SUCCESS)
  			continue;
  
@@ -55,7 +53,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		link = sdata_dereference(sdata->link[link_id], sdata);
  		if (WARN_ON(!link))
  			return;
-@@ -6985,6 +6981,53 @@ ieee80211_parse_adv_t2l(struct ieee80211
+@@ -6984,6 +6980,53 @@ ieee80211_parse_adv_t2l(struct ieee80211
  	return 0;
  }
  
@@ -109,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool ieee80211_assoc_success(struct ieee80211_sub_if_data *sdata,
  				    struct ieee80211_mgmt *mgmt,
  				    struct ieee802_11_elems *elems,
-@@ -7030,32 +7073,9 @@ static bool ieee80211_assoc_success(stru
+@@ -7029,32 +7072,9 @@ static bool ieee80211_assoc_success(stru
  			}
  		}
  
@@ -144,7 +142,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		ieee80211_vif_set_links(sdata, valid_links, dormant_links);
  	}
-@@ -7141,6 +7161,7 @@ static bool ieee80211_assoc_success(stru
+@@ -7140,6 +7160,7 @@ static bool ieee80211_assoc_success(stru
  	}
  
  	/* links might have changed due to rejected ones, set them again */
@@ -152,7 +150,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ieee80211_vif_set_links(sdata, valid_links, dormant_links);
  
  	rate_control_rate_init_all_links(sta);
-@@ -7174,6 +7195,10 @@ static bool ieee80211_assoc_success(stru
+@@ -7173,6 +7194,10 @@ static bool ieee80211_assoc_success(stru
  
  	ieee80211_set_associated(sdata, assoc_data, changed);
  

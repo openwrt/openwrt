@@ -11,10 +11,11 @@ RCU grace period. Each SET_STATION that clears the authorized flag
 blocks the caller for that time, once per station.
 
 A driver without a flush or flush_sta op gets no flush, as
-ieee80211_flush_queues() returns at once. The wait then keeps
-no frame from the air: a frame that concurrent TX hands to the driver
-can stay in its queue across a later key removal with or without it,
-and the key itself is freed only after the synchronize_net() of
+_sta_info_move_state() then calls ieee80211_flush_queues(), which
+returns at once. The wait then keeps no frame from the air: a frame that
+concurrent TX hands to the driver can stay in its queue across a later
+key removal with or without it, and the key itself is freed only after
+an RCU grace period, after the synchronize_net() of
 ieee80211_key_destroy() or __sta_info_destroy().
 
 Only wait where the driver can flush.

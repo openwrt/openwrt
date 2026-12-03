@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			       bool bss_notify, bool enable_qos);
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -4074,8 +4074,7 @@ __ieee80211_sta_handle_tspec_ac_params(s
+@@ -4073,8 +4073,7 @@ __ieee80211_sta_handle_tspec_ac_params(s
  		switch (tx_tspec->action) {
  		case TX_TSPEC_ACTION_STOP_DOWNGRADE:
  			/* take the original parameters */
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				link_err(&sdata->deflink,
  					 "failed to set TX queue parameters for queue %d\n",
  					 ac);
-@@ -4104,8 +4103,8 @@ __ieee80211_sta_handle_tspec_ac_params(s
+@@ -4103,8 +4102,8 @@ __ieee80211_sta_handle_tspec_ac_params(s
  			 */
  			if (non_acm_ac >= IEEE80211_NUM_ACS)
  				non_acm_ac = IEEE80211_AC_BK;
@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				link_err(&sdata->deflink,
  					 "failed to set TX queue parameters for queue %d\n",
  					 ac);
-@@ -4145,7 +4144,6 @@ static void ieee80211_sta_handle_tspec_a
+@@ -4144,7 +4143,6 @@ static void ieee80211_sta_handle_tspec_a
  void ieee80211_mgd_set_link_qos_params(struct ieee80211_link_data *link)
  {
  	struct ieee80211_sub_if_data *sdata = link->sdata;
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
  	struct ieee80211_tx_queue_params *params = link->tx_conf;
  	u8 ac;
-@@ -4158,7 +4156,7 @@ void ieee80211_mgd_set_link_qos_params(s
+@@ -4157,7 +4155,7 @@ void ieee80211_mgd_set_link_qos_params(s
  			 params[ac].txop, params[ac].uapsd,
  			 ifmgd->tx_tspec[ac].downgraded);
  		if (!ifmgd->tx_tspec[ac].downgraded &&
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			link_err(link,
  				 "failed to set TX queue parameters for AC %d\n",
  				 ac);
-@@ -4262,7 +4260,6 @@ ieee80211_sta_ac_params(struct ieee80211
+@@ -4261,7 +4259,6 @@ ieee80211_sta_ac_params(struct ieee80211
  				  params[ac].cw_min, params[ac].cw_max, aci);
  			return false;
  		}

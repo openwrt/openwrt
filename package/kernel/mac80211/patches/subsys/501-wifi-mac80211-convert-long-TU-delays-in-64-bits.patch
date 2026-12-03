@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_min_bw_limit_from_chandef(struct cfg80211_chan_def *chandef);
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -3513,7 +3513,7 @@ ieee80211_sta_process_chanswitch(struct
+@@ -3512,7 +3512,7 @@ ieee80211_sta_process_chanswitch(struct
  	/* we may have to handle timeout for deactivated link in software */
  	now = ktime_get_boottime();
  	csa_time_tu = (max_t(int, csa_ie.count, 1) - 1) * link->conf->beacon_int;
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ieee80211_vif_link_active(&sdata->vif, link->link_id) &&
  	    local->ops->channel_switch) {
-@@ -7834,7 +7834,7 @@ static void ieee80211_ml_reconfiguration
+@@ -7833,7 +7833,7 @@ static void ieee80211_ml_reconfiguration
  	sdata->u.mgd.removed_links |= removed_links;
  	wiphy_hrtimer_work_queue(sdata->local->hw.wiphy,
  				 &sdata->u.mgd.ml_reconf_work,

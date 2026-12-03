@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -6201,14 +6201,6 @@ static bool ieee80211_assoc_config_link(
+@@ -6200,14 +6200,6 @@ static bool ieee80211_assoc_config_link(
  			bss_conf->epcs_support = bss_conf->eht_support &&
  				!!(elems->eht_cap->fixed.mac_cap_info[0] &
  				   IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS);
@@ -42,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		} else {
  			bss_conf->eht_support = false;
  			bss_conf->epcs_support = false;
-@@ -6221,6 +6213,13 @@ static bool ieee80211_assoc_config_link(
+@@ -6220,6 +6212,13 @@ static bool ieee80211_assoc_config_link(
  		bss_conf->epcs_support = false;
  	}
  
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (elems->uhr_operation && elems->uhr_cap &&
  	    link->u.mgd.conn.mode >= IEEE80211_CONN_MODE_UHR) {
  		int omp_to_us;
-@@ -11727,7 +11726,8 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11726,7 +11725,8 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	struct ieee80211_mgmt *mgmt;
  	struct sk_buff *skb;
  
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -EINVAL;
  
  	if (sdata->u.mgd.epcs.enabled == enable &&
-@@ -11740,6 +11740,11 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11739,6 +11739,11 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	if (sdata->u.mgd.epcs.dialog_token && enable)
  		return -EALREADY;
  
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	skb = dev_alloc_skb(local->hw.extra_tx_headroom + frame_len);
  	if (!skb)
  		return -ENOBUFS;
-@@ -11764,9 +11769,6 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11763,9 +11768,6 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	} else {
  		mgmt->u.action.action_code =
  			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_TEARDOWN;

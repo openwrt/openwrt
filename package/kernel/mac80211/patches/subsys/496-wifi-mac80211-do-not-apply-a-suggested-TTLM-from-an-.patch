@@ -5,15 +5,13 @@ Subject: [PATCH] wifi: mac80211: do not apply a suggested TTLM from an
 
 ieee80211_assoc_success() takes every TTLM element of an Association
 Response as the established advertised TTLM. mac80211 adds no TTLM
-element to the request, but user space can. IEEE 802.11be-2024
-35.3.7.2.3 then gives the element of the response another meaning:
-where the AP MLD advertises no established TTLM and rejects the
-requested mapping, the element suggests a preferred mapping, and "the
-default TTLM shall be used during the association". The station instead
-applies the suggestion, and fails the association where the suggestion
-maps the TIDs to different links or holds one direction only, although
-"An ML (re)setup can be successful even if the TTLM negotiation
-embedded in the ML (re)setup procedure is not successful".
+element to the request, but user space can. The element of the response
+then has another meaning in IEEE 802.11be: where the AP MLD advertises
+no established TTLM and rejects the requested mapping, the element
+suggests a preferred mapping, and the default mapping applies. The
+station instead applies the suggestion. It fails the association where
+the suggestion maps the TIDs to different links or holds one direction
+only, although a rejected mapping does not fail the multi-link setup.
 
 Where the request carried a TTLM element and the Beacon or Probe
 Response frame of the association link holds no established TTLM, keep
@@ -29,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -6981,18 +6981,43 @@ ieee80211_parse_adv_t2l(struct ieee80211
+@@ -6980,18 +6980,43 @@ ieee80211_parse_adv_t2l(struct ieee80211
  	return 0;
  }
  
@@ -78,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_adv_ttlm_info *ttlm_info = &sdata->u.mgd.ttlm_info;
  
  	memset(ttlm_info, 0, sizeof(*ttlm_info));
-@@ -7000,6 +7025,15 @@ static bool ieee80211_assoc_adv_ttlm(str
+@@ -6999,6 +7024,15 @@ static bool ieee80211_assoc_adv_ttlm(str
  	if (!elems->ttlm_num)
  		return true;
  
@@ -94,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (elems->ttlm_num > 1) {
  		sdata_info(sdata,
  			   "More than one advertised TTLM in association response\n");
-@@ -7937,6 +7971,23 @@ static void ieee80211_process_adv_ttlm(s
+@@ -7936,6 +7970,23 @@ static void ieee80211_process_adv_ttlm(s
  			return;
  		}
  

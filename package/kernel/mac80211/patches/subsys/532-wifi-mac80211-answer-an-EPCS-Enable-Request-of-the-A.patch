@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wiphy_ext_feature_set(wiphy,
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -4567,6 +4567,78 @@ static void ieee80211_ml_reconf_reset(st
+@@ -4566,6 +4566,78 @@ static void ieee80211_ml_reconf_reset(st
  	}
  }
  
@@ -240,7 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
  				   u16 stype, u16 reason, bool tx,
  				   u8 *frame_buf)
-@@ -4821,6 +4893,7 @@ static void ieee80211_set_disassoc(struc
+@@ -4820,6 +4892,7 @@ static void ieee80211_set_disassoc(struc
  
  	ifmgd->epcs.enabled = false;
  	ifmgd->epcs.dialog_token = 0;
@@ -248,7 +248,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	memset(ifmgd->userspace_selectors, 0,
  	       sizeof(ifmgd->userspace_selectors));
-@@ -9637,6 +9710,7 @@ void ieee80211_sta_setup_sdata(struct ie
+@@ -9636,6 +9709,7 @@ void ieee80211_sta_setup_sdata(struct ie
  	ifmgd->powersave = sdata->wdev.ps;
  	ifmgd->uapsd_queues = sdata->local->hw.uapsd_queues;
  	ifmgd->uapsd_max_sp_len = sdata->local->hw.uapsd_max_sp_len;
@@ -256,7 +256,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Setup TDLS data */
  	spin_lock_init(&ifmgd->teardown_lock);
  	ifmgd->teardown_skb = NULL;
-@@ -10965,6 +11039,7 @@ void ieee80211_mgd_stop(struct ieee80211
+@@ -10964,6 +11038,7 @@ void ieee80211_mgd_stop(struct ieee80211
  	ifmgd->assoc_req_ies = NULL;
  	ifmgd->assoc_req_ies_len = 0;
  	spin_unlock_bh(&ifmgd->teardown_lock);
@@ -264,7 +264,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	timer_delete_sync(&ifmgd->timer);
  }
  
-@@ -11739,13 +11814,38 @@ static bool ieee80211_mgd_epcs_supp(stru
+@@ -11738,13 +11813,38 @@ static bool ieee80211_mgd_epcs_supp(stru
  	return true;
  }
  
@@ -305,7 +305,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!ieee80211_vif_is_mld(&sdata->vif) ||
  	    (enable && !ieee80211_mgd_epcs_supp(sdata)))
  		return -EINVAL;
-@@ -11765,30 +11865,20 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11764,30 +11864,20 @@ int ieee80211_mgd_set_epcs(struct ieee80
  		ieee80211_epcs_changed(sdata, false);
  	}
  
@@ -342,7 +342,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	ieee80211_tx_skb(sdata, skb);
-@@ -12016,6 +12106,62 @@ static void ieee80211_process_epcs_teard
+@@ -12015,6 +12105,62 @@ static void ieee80211_process_epcs_teard
  	ieee80211_epcs_changed(sdata, false);
  }
  

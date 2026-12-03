@@ -3,19 +3,22 @@ Date: Thu, 1 Oct 2026 22:21:22 +0200
 Subject: [PATCH] wifi: mac80211: keep the driver's counters of a removed
  station link
 
-When a link of an MLO station is removed, sta_accumulate_removed_link_stats()
-adds mac80211's own counters of the link to rem_link_stats, which then
-stands for the removed links in the station totals. mac80211 books the TX
-of an MLO station on the default link alone, so a driver that reports the
-TX counters of each link from link_sta_statistics, as sta_set_link_sinfo()
-prefers, makes the totals wrong at the removal: removing the default link
-adds the TX of every link once more, and removing another link drops its
-TX from the totals, which then fall.
+When a link of an MLO station is removed,
+sta_accumulate_removed_link_stats() adds mac80211's own counters of the
+link to rem_link_stats, which then stands for the removed links in the
+station totals. mac80211 books the TX of an MLO station on the default
+link alone, so a driver that reports the TX counters of each link from
+link_sta_statistics, as sta_set_link_sinfo() prefers, makes the totals
+wrong at the removal: removing the default link adds the TX of every
+link once more, and removing another link drops its TX from the totals,
+which then fall.
 
-Ask the driver for the counters of the link before drv_change_sta_links(),
-which may let it drop them, and take those it fills in place of
-mac80211's own when the link's counters are accumulated.
+Ask the driver for the counters of the link before
+drv_change_sta_links(), which may let it drop them, and take those it
+fills in place of mac80211's own when the link's counters are
+accumulated.
 
+Fixes: 505991fba9ec ("wifi: mac80211: extend support to fill link level sinfo structure")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
  net/mac80211/sta_info.c | 96 +++++++++++++++++++++++++++++++++++------

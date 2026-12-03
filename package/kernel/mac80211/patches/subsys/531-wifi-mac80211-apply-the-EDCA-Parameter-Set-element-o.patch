@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const struct ieee80211_vht_cap *vht_cap_elem;
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -3079,6 +3079,9 @@ static void ieee80211_chswitch_post_beac
+@@ -3078,6 +3078,9 @@ static void ieee80211_chswitch_post_beac
  		return;
  	}
  
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_sta = sta_info_get(sdata, sdata->vif.cfg.ap_addr);
  	if (WARN_ON(!ap_sta))
  		return;
-@@ -4163,50 +4166,36 @@ void ieee80211_mgd_set_link_qos_params(s
+@@ -4162,50 +4165,36 @@ void ieee80211_mgd_set_link_qos_params(s
  }
  
  /* MLME */
@@ -150,7 +150,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	memset(&params, 0, sizeof(params));
  
  	sdata->wmm_acm = 0;
-@@ -4222,9 +4211,6 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4221,9 +4210,6 @@ _ieee80211_sta_wmm_params(struct ieee802
  				sdata->wmm_acm |= BIT(1) | BIT(2); /* BK/- */
  			if (uapsd_queues & IEEE80211_WMM_IE_STA_QOSINFO_AC_BK)
  				uapsd = true;
@@ -160,7 +160,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  		case 2: /* AC_VI */
  			ac = IEEE80211_AC_VI;
-@@ -4232,9 +4218,6 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4231,9 +4217,6 @@ _ieee80211_sta_wmm_params(struct ieee802
  				sdata->wmm_acm |= BIT(4) | BIT(5); /* CL/VI */
  			if (uapsd_queues & IEEE80211_WMM_IE_STA_QOSINFO_AC_VI)
  				uapsd = true;
@@ -170,7 +170,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  		case 3: /* AC_VO */
  			ac = IEEE80211_AC_VO;
-@@ -4242,9 +4225,6 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4241,9 +4224,6 @@ _ieee80211_sta_wmm_params(struct ieee802
  				sdata->wmm_acm |= BIT(6) | BIT(7); /* VO/NC */
  			if (uapsd_queues & IEEE80211_WMM_IE_STA_QOSINFO_AC_VO)
  				uapsd = true;
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  		case 0: /* AC_BE */
  		default:
-@@ -4253,12 +4233,14 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4252,12 +4232,14 @@ _ieee80211_sta_wmm_params(struct ieee802
  				sdata->wmm_acm |= BIT(0) | BIT(3); /* BE/EE */
  			if (uapsd_queues & IEEE80211_WMM_IE_STA_QOSINFO_AC_BE)
  				uapsd = true;
@@ -198,7 +198,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		params[ac].aifs = pos[0] & 0x0f;
  
  		if (params[ac].aifs < 2) {
-@@ -4299,6 +4281,44 @@ _ieee80211_sta_wmm_params(struct ieee802
+@@ -4298,6 +4280,44 @@ _ieee80211_sta_wmm_params(struct ieee802
  	return true;
  }
  
@@ -243,7 +243,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool
  ieee80211_sta_wmm_params(struct ieee80211_local *local,
  			 struct ieee80211_link_data *link,
-@@ -11775,20 +11795,92 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11774,20 +11794,92 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	return 0;
  }
  
@@ -345,7 +345,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Directly parse the sub elements as the common information doesn't
  	 * hold any useful information.
-@@ -11832,15 +11924,34 @@ static void ieee80211_ml_epcs(struct iee
+@@ -11831,15 +11923,34 @@ static void ieee80211_ml_epcs(struct iee
  						    IEEE80211_FTYPE_MGMT |
  						    IEEE80211_STYPE_ACTION,
  						    NULL);

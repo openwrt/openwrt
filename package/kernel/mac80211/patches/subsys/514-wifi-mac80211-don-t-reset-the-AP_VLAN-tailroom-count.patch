@@ -19,8 +19,9 @@ When the AP_VLAN is deleted, ieee80211_free_keys() then warns:
 
 A removal of a software key of the AP in between can take the AP_VLAN
 counter below zero, and decrease_tailroom_need_count() then warns
-first. Reachable via a hardware restart while an AP_VLAN is up and the
-device leaves a key of its AP, such as an IGTK, to software.
+first. Reachable via a hardware restart while an AP_VLAN is up and a
+key of its AP needs tailroom, for example a key that the device does not
+offload.
 
 Have each running AP_VLAN count its own keys on top of the count that
 its AP sets, by restoring the keys of the AP_VLANs after those of all

@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wiphy->features |= NL80211_FEATURE_LOW_PRIORITY_SCAN |
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -9758,6 +9758,10 @@ void ieee80211_mgd_setup_link(struct iee
+@@ -9757,6 +9757,10 @@ void ieee80211_mgd_setup_link(struct iee
  	else if (sdata->u.mgd.reconf.add_links_data)
  		ether_addr_copy(link->conf->addr,
  				sdata->u.mgd.reconf.add_links_data->link[link_id].addr);
@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	else if (!is_valid_ether_addr(link->conf->addr))
  		eth_random_addr(link->conf->addr);
  }
-@@ -10151,6 +10155,8 @@ int ieee80211_mgd_auth(struct ieee80211_
+@@ -10150,6 +10154,8 @@ int ieee80211_mgd_auth(struct ieee80211_
  	       ETH_ALEN);
  	auth_data->bss = req->bss;
  	auth_data->link_id = req->link_id;
@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (req->auth_data_len >= 4) {
  		if (req->auth_type == NL80211_AUTHTYPE_SAE ||
-@@ -10175,6 +10181,15 @@ int ieee80211_mgd_auth(struct ieee80211_
+@@ -10174,6 +10180,15 @@ int ieee80211_mgd_auth(struct ieee80211_
  	cont_auth = ifmgd->auth_data && req->bss == ifmgd->auth_data->bss &&
  		    ifmgd->auth_data->link_id == req->link_id;
  
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (req->ie && req->ie_len) {
  		memcpy(&auth_data->data[auth_data->data_len],
  		       req->ie, req->ie_len);
-@@ -10501,6 +10516,26 @@ ieee80211_mgd_assoc_bss_has_mld_ext_capa
+@@ -10500,6 +10515,26 @@ ieee80211_mgd_assoc_bss_has_mld_ext_capa
  
  }
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
  			struct cfg80211_assoc_request *req)
  {
-@@ -10645,10 +10680,22 @@ int ieee80211_mgd_assoc(struct ieee80211
+@@ -10644,10 +10679,22 @@ int ieee80211_mgd_assoc(struct ieee80211
  				goto err_free;
  			}
  
@@ -131,7 +131,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			else
  				eth_random_addr(assoc_data->link[i].addr);
  			sband = local->hw.wiphy->bands[link_cbss->channel->band];
-@@ -10681,6 +10728,13 @@ int ieee80211_mgd_assoc(struct ieee80211
+@@ -10680,6 +10727,13 @@ int ieee80211_mgd_assoc(struct ieee80211
  			}
  		}
  
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		assoc_data->wmm = true;
  	} else {
  		struct ieee80211_supported_band *sband;
-@@ -10764,6 +10818,7 @@ int ieee80211_mgd_assoc(struct ieee80211
+@@ -10763,6 +10817,7 @@ int ieee80211_mgd_assoc(struct ieee80211
  	assoc_data->timeout_started = true;
  
  	assoc_data->assoc_link_id = assoc_link_id;
@@ -153,7 +153,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (req->ap_mld_addr) {
  		/* if there was no authentication, set up the link */
-@@ -10829,8 +10884,6 @@ int ieee80211_mgd_assoc(struct ieee80211
+@@ -10828,8 +10883,6 @@ int ieee80211_mgd_assoc(struct ieee80211
  	sdata->control_port_no_preauth = req->crypto.control_port_no_preauth;
  
  	/* kick off associate process */

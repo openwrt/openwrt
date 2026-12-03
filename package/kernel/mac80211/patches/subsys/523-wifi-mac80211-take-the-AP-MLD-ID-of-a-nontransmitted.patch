@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -3151,6 +3151,14 @@ ieee80211_sta_abort_chanswitch(struct ie
+@@ -3150,6 +3150,14 @@ ieee80211_sta_abort_chanswitch(struct ie
  	drv_abort_channel_switch(link);
  }
  
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct sta_csa_rnr_iter_data {
  	struct ieee80211_link_data *link;
  	struct ieee80211_channel *chan;
-@@ -3227,7 +3235,7 @@ ieee80211_sta_other_link_csa_disappeared
+@@ -3226,7 +3234,7 @@ ieee80211_sta_other_link_csa_disappeared
  	if (WARN_ON(!elems->ml_basic))
  		return;
  
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * So in order to do this, iterate the RNR element(s) and see
-@@ -3610,7 +3618,7 @@ ieee80211_mgd_update_bss_param_ch_cnt(st
+@@ -3609,7 +3617,7 @@ ieee80211_mgd_update_bss_param_ch_cnt(st
  	if (!elems->ml_basic)
  		return;
  

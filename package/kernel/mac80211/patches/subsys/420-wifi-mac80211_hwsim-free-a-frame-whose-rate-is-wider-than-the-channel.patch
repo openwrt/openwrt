@@ -8,6 +8,7 @@ than the channel width in use, but does not free the frame, so it leaks
 the skb and the frame never gets a TX status. Free it as the other drop
 paths of the function do.
 
+Fixes: 585625c955b1 ("mac80211_hwsim: check TX and STA bandwidth")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
  drivers/net/wireless/virtual/mac80211_hwsim_main.c | 4 +++-

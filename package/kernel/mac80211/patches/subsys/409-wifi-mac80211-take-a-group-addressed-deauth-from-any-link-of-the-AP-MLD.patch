@@ -12,22 +12,22 @@ address alone and drop the frame without a trace, unless the link
 address of that AP equals the AP MLD address. cfg80211 would drop it
 as well, as it compares the BSSID with the connected address.
 
-Deauthentication frames may be sent as group addressed frames
-(802.11-2024 12.3.3.1), and the destination deauthenticates with the
-originating MLD (802.11be 11.3.4.5). An AP that restarts a link
-flushes its stations and sends such a frame; a non-AP MLD associated
-on another link then keeps a dead association.
+Deauthentication frames may be sent as group addressed frames, and the
+destination deauthenticates with the originating MLD. An AP that
+restarts a link flushes its stations and sends such a frame; a non-AP
+MLD associated on another link then keeps a dead association.
 
 Name the sender of a group addressed deauthentication or disassociation
 frame by the AP MLD address when it comes from the BSSID of the link it
 was received on. The frame has passed the management frame protection
 checks at that point.
 
+Fixes: 81151ce462e5 ("wifi: mac80211: support MLO authentication/association with one link")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -5678,6 +5678,27 @@ const char *ieee80211_get_reason_code_st
+@@ -5677,6 +5677,27 @@ const char *ieee80211_get_reason_code_st
  	}
  }
  
@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_rx_mgmt_deauth(struct ieee80211_sub_if_data *sdata,
  				     struct ieee80211_mgmt *mgmt, size_t len)
  {
-@@ -11845,9 +11866,11 @@ void ieee80211_sta_rx_queued_frame(struc
+@@ -11844,9 +11865,11 @@ void ieee80211_sta_rx_queued_frame(struc
  		ieee80211_rx_mgmt_auth(sdata, mgmt, skb->len);
  		break;
  	case IEEE80211_STYPE_DEAUTH:

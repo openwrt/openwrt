@@ -12,13 +12,15 @@ it without the MLD aggregation that NL80211_CMD_GET_STATION applies.
 The received counters of the other links and the counters of removed
 links were missing.
 
-Fill the station info of a removed station as ieee80211_get_station()
+Fill the station info of a removed station as NL80211_CMD_GET_STATION
 does: allocate its links, then add the counters of removed links. Apply
 cfg80211_sta_set_mld_sinfo() before the notification is sent. As in
 NL80211_CMD_GET_STATION, a link whose interface link is already gone,
 which is the case when the interface removes the link and flushes its
 stations, or whose link info could not be allocated, is not counted.
 
+Fixes: 2d226d41db4b ("wifi: cfg80211: add statistics for providing overview for MLO station")
+Fixes: 505991fba9ec ("wifi: mac80211: extend support to fill link level sinfo structure")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
  net/mac80211/sta_info.c | 20 +++++++++++++++++++-
