@@ -78,7 +78,8 @@ case "$FIRMWARE" in
 	teltonika,rutx11|\
 	teltonika,rutx12|\
 	teltonika,rutx14|\
-	teltonika,rutx50)
+	teltonika,rutx50|\
+	teltonika,rutxr1)
 		caldata_extract "0:ART" 0x1000 0x2f20
 		ath10k_patch_mac $(macaddr_add $(mtd_get_mac_binary "0:CONFIG" 0x0) 2)
 		;;
@@ -149,7 +150,8 @@ case "$FIRMWARE" in
 	teltonika,rutx11|\
 	teltonika,rutx12|\
 	teltonika,rutx14|\
-	teltonika,rutx50)
+	teltonika,rutx50|\
+	teltonika,rutxr1)
 		caldata_extract "0:ART" 0x5000 0x2f20
 		ath10k_patch_mac $(macaddr_add $(mtd_get_mac_binary "0:CONFIG" 0x0) 3)
 		;;
