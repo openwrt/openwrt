@@ -12,9 +12,12 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/leds.h>
+#include <linux/leds-ipq.h>
+#include <linux/list.h>
 #include <linux/math.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -163,19 +166,36 @@ MODULE_DEVICE_TABLE(of, ipq_ledc_of_match);
 struct ipq_ledc {
 	void __iomem *base;
 	spinlock_t serial_lock;
+	struct ipq_ledc_provider *provider;
 	unsigned long blink_claimed;
 	u32 blink_divider;
 	u32 rate;
+	u32 active_low;
 };
 
 struct ipq_led {
 	struct led_classdev cdev;
 	struct device_node *node;
+	struct device_node *source;
 	struct ipq_ledc *ledc;
 	unsigned int index;
 	/* -1 means no generator; otherwise the hardware index is 0..3. */
 	int blink;
+	/* -1 when the output has no claim on a native source. */
+	int native_selector;
+	u32 port;
+	unsigned long rules;
 };
+
+struct ipq_ledc_provider {
+	struct list_head list;
+	struct device *dev;
+	const struct ipq_ledc_provider_ops *ops;
+	void *data;
+};
+
+static LIST_HEAD(ipq_ledc_providers);
+static DEFINE_MUTEX(ipq_ledc_providers_lock);
 
 struct ipq_ledc_config {
 	struct ipq_led *leds[IPQ_LEDC_OUTPUTS];
@@ -194,6 +214,89 @@ struct ipq_ledc_config {
 	bool strobe_inverted;
 };
 
+static void ipq_ledc_provider_unregister(void *data)
+{
+	struct ipq_ledc_provider *provider = data;
+
+	/* Managed device links unbind the LEDC consumer before its supplier. */
+	guard(mutex)(&ipq_ledc_providers_lock);
+	list_del(&provider->list);
+}
+
+int devm_ipq_ledc_register_provider(struct device *dev,
+				    const struct ipq_ledc_provider_ops *ops,
+				    void *data)
+{
+	struct ipq_ledc_provider *provider, *entry;
+
+	if (!dev->of_node || !ops || !ops->trigger || !ops->get_device ||
+	    !ops->select || !ops->release)
+		return -EINVAL;
+	provider = devm_kzalloc(dev, sizeof(*provider), GFP_KERNEL);
+	if (!provider)
+		return -ENOMEM;
+	provider->dev = dev;
+	provider->ops = ops;
+	provider->data = data;
+
+	scoped_guard(mutex, &ipq_ledc_providers_lock) {
+		list_for_each_entry(entry, &ipq_ledc_providers, list)
+			if (entry->dev->of_node == dev->of_node)
+				return -EBUSY;
+		list_add_tail(&provider->list, &ipq_ledc_providers);
+	}
+	return devm_add_action_or_reset(dev, ipq_ledc_provider_unregister, provider);
+}
+EXPORT_SYMBOL_GPL(devm_ipq_ledc_register_provider);
+
+static struct device_node *ipq_ledc_trigger_source(const struct device_node *led)
+{
+	if (of_count_phandle_with_args(led, "trigger-sources", "#trigger-source-cells") != 1)
+		return NULL;
+
+	return of_parse_phandle(led, "trigger-sources", 0);
+}
+
+static int ipq_ledc_parse_ess_port(struct device_node *port, struct device_node **supplier)
+{
+	struct device_node *ports __free(device_node) = of_get_parent(port);
+	struct device_node *sw __free(device_node) = of_get_parent(ports);
+
+	if (!of_device_is_available(port) || !of_device_is_available(ports) ||
+	    !(of_node_name_eq(ports, "ports") || of_node_name_eq(ports, "ethernet-ports")) ||
+	    !of_device_is_compatible(sw, "qca,ipq4019-qca8337n") || !of_device_is_available(sw))
+		return 0;
+
+	/* The controller's native Ethernet inputs come from one switch. */
+	if (*supplier)
+		return *supplier == sw ? 0 : -EINVAL;
+
+	*supplier = no_free_ptr(sw);
+	return 0;
+}
+
+static struct ipq_ledc_provider *ipq_ledc_get_provider(struct device *dev,
+						      struct device_node *np)
+{
+	struct ipq_ledc_provider *provider;
+
+	if (!np)
+		return NULL;
+
+	guard(mutex)(&ipq_ledc_providers_lock);
+	list_for_each_entry(provider, &ipq_ledc_providers, list) {
+		if (provider->dev->of_node != np)
+			continue;
+		if (!device_link_add(dev, provider->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+			return ERR_PTR(-EINVAL);
+		/* A link added after supplier unbind starts cannot pin the driver. */
+		if (READ_ONCE(provider->dev->links.status) == DL_DEV_DRIVER_BOUND)
+			return provider;
+		break;
+	}
+	return ERR_PTR(-EPROBE_DEFER);
+}
+
 static void ipq_ledc_update_bits(struct ipq_ledc *ledc, unsigned int cg,
 				 u32 mask, u32 value)
 {
@@ -203,6 +306,22 @@ static void ipq_ledc_update_bits(struct ipq_ledc *ledc, unsigned int cg,
 
 	if (val != old)
 		writel(val, reg);
+}
+
+static bool ipq_ledc_source_active_low(unsigned int source)
+{
+	return source >= IPQ_LEDC_ESS_FIRST && source <= IPQ_LEDC_ESS_LAST;
+}
+
+/* CG7 applies board polarity after source selection. ESS signals assert LOW. */
+static void ipq_ledc_polarity(struct ipq_led *led, bool source_active_low)
+{
+	u32 mask = BIT(led->index);
+	u32 invert = led->ledc->active_low & mask;
+
+	if (source_active_low)
+		invert ^= mask;
+	ipq_ledc_update_bits(led->ledc, 7, mask, invert);
 }
 
 static void ipq_ledc_blink_config(struct ipq_ledc *ledc, unsigned int blink,
@@ -239,18 +358,32 @@ static void ipq_ledc_blink_stop(struct ipq_led *led)
 	led->blink = -1;
 }
 
+/* Disconnect the output before returning its channel. */
+static void ipq_ledc_release_native(struct ipq_led *led)
+{
+	struct ipq_ledc_provider *provider = led->ledc->provider;
+
+	if (led->native_selector >= 0) {
+		provider->ops->release(provider->data, led->native_selector);
+		led->native_selector = -1;
+	}
+}
+
 static void ipq_ledc_output_set(struct ipq_led *led, bool on)
 {
 	struct ipq_ledc *ledc = led->ledc;
 	u32 mask = BIT(led->index);
 
-	if (led->blink >= 0) {
+	if (led->native_selector >= 0 || led->blink >= 0) {
 		ipq_ledc_update_bits(ledc, 5, mask, 0);
+		ipq_ledc_polarity(led, false);
 		ipq_ledc_blink_stop(led);
+		ipq_ledc_release_native(led);
 	}
 	ipq_ledc_update_bits(ledc, 6, mask, on ? mask : 0);
 }
 
+/* Only LEDs with a source selector have blink or native control callbacks. */
 static void ipq_ledc_connect_source(struct ipq_led *led, unsigned int source)
 {
 	struct ipq_ledc *ledc = led->ledc;
@@ -259,8 +392,27 @@ static void ipq_ledc_connect_source(struct ipq_led *led, unsigned int source)
 
 	ipq_ledc_update_bits(ledc, IPQ_LEDC_SOURCE_REG(led->index),
 			     IPQ_LEDC_SOURCE_MASK << shift, source << shift);
+	ipq_ledc_polarity(led, ipq_ledc_source_active_low(source));
 	ipq_ledc_update_bits(ledc, 6, mask, 0);
 	ipq_ledc_update_bits(ledc, 5, mask, mask);
+}
+
+/* The caller has released this output's previous route. */
+static int ipq_ledc_set_native_source(struct ipq_led *led, unsigned int source)
+{
+	struct ipq_ledc *ledc = led->ledc;
+
+	if (source > IPQ_LEDC_LAST_SOURCE)
+		return -EINVAL;
+	if (source >= IPQ_LEDC_BLINK0 && source < IPQ_LEDC_BLINK0 + IPQ_LEDC_BLINKS) {
+		int blink = source - IPQ_LEDC_BLINK0;
+
+		if (__test_and_set_bit(blink, &ledc->blink_claimed))
+			return -EBUSY;
+		led->blink = blink;
+	}
+	ipq_ledc_connect_source(led, source);
+	return 0;
 }
 
 static void ipq_ledc_release(void *data)
@@ -278,6 +430,65 @@ static void ipq_led_brightness_set(struct led_classdev *cdev,
 
 	guard(spinlock_irqsave)(&led->ledc->serial_lock);
 	ipq_ledc_output_set(led, brightness != LED_OFF);
+}
+
+static int ipq_led_hw_is_supported(struct led_classdev *cdev, unsigned long rules)
+{
+	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
+	struct ipq_ledc_provider *provider = led->ledc->provider;
+	int selector;
+
+	guard(spinlock_irqsave)(&led->ledc->serial_lock);
+	selector = provider->ops->select(provider->data, led->port, rules,
+					 led->native_selector, false);
+	if (selector < 0)
+		return selector;
+	return selector > IPQ_LEDC_LAST_SOURCE ? -EINVAL : 0;
+}
+
+static int ipq_led_hw_set(struct led_classdev *cdev, unsigned long rules)
+{
+	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
+	struct ipq_ledc *ledc = led->ledc;
+	struct ipq_ledc_provider *provider = ledc->provider;
+	int selector, ret;
+
+	guard(spinlock_irqsave)(&ledc->serial_lock);
+	if (led->native_selector >= 0 && led->rules == rules)
+		return 0;
+
+	ipq_ledc_output_set(led, false);
+
+	selector = provider->ops->select(provider->data, led->port, rules, -1, true);
+	if (selector < 0)
+		return selector;
+	ret = ipq_ledc_set_native_source(led, selector);
+	if (ret) {
+		provider->ops->release(provider->data, selector);
+		return ret;
+	}
+	led->rules = rules;
+	led->native_selector = selector;
+	return 0;
+}
+
+static int ipq_led_hw_get(struct led_classdev *cdev, unsigned long *rules)
+{
+	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
+
+	guard(spinlock_irqsave)(&led->ledc->serial_lock);
+	if (led->native_selector < 0)
+		return -EINVAL;
+	*rules = led->rules;
+	return 0;
+}
+
+static struct device *ipq_led_hw_device(struct led_classdev *cdev)
+{
+	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
+	struct ipq_ledc_provider *provider = led->ledc->provider;
+
+	return provider->ops->get_device(provider->data, led->port);
 }
 
 static void ipq_ledc_set_blink_divider(struct ipq_ledc *ledc, u32 divider)
@@ -412,6 +623,7 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 		ipq_ledc_set_blink_divider(ledc, timing.divider);
 	ipq_ledc_blink_config(ledc, blink, config);
 	ipq_ledc_connect_source(led, IPQ_LEDC_BLINK0 + blink);
+	ipq_ledc_release_native(led);
 
 	/* Round each phase separately, including for repeat requests. */
 	*delay_on = DIV_ROUND_CLOSEST_ULL((u64)timing.on * timing.divider * MSEC_PER_SEC,
@@ -428,10 +640,29 @@ fallback:
 
 static void ipq_led_init_callbacks(struct ipq_led *led)
 {
-	led->cdev.max_brightness = 1;
-	led->cdev.brightness_set = ipq_led_brightness_set;
-	if (led->index < IPQ_LEDC_SOURCE_OUTPUTS)
-		led->cdev.blink_set = ipq_led_blink_set;
+	struct device_node *source __free(device_node) = no_free_ptr(led->source);
+	struct ipq_ledc *ledc = led->ledc;
+	struct ipq_ledc_provider *provider = ledc->provider;
+	struct led_classdev *cdev = &led->cdev;
+	struct device *target;
+
+	cdev->max_brightness = 1;
+	cdev->brightness_set = ipq_led_brightness_set;
+	if (led->index >= IPQ_LEDC_SOURCE_OUTPUTS)
+		return;
+
+	cdev->blink_set = ipq_led_blink_set;
+	if (!provider || !source || of_property_read_u32(source, "reg", &led->port))
+		return;
+	target = provider->ops->get_device(provider->data, led->port);
+	if (!target || target->of_node != source)
+		return;
+
+	cdev->hw_control_trigger = provider->ops->trigger;
+	cdev->hw_control_is_supported = ipq_led_hw_is_supported;
+	cdev->hw_control_set = ipq_led_hw_set;
+	cdev->hw_control_get = ipq_led_hw_get;
+	cdev->hw_control_get_device = ipq_led_hw_device;
 }
 
 static u32 ipq_ledc_route_pin(u32 select, u32 pin, u32 signal)
@@ -449,6 +680,7 @@ static int ipq_ledc_configure(struct ipq_ledc *ledc,
 	u32 mode = IPQ_LEDC_MODE_BURST;
 
 	memset(init, 0, IPQ_LEDC_REGS * sizeof(*init));
+	ledc->active_low = config->active_low;
 
 	if (!config->clock_hz ||
 	    config->data_pin >= config->num_pins || config->clock_pin >= config->num_pins ||
@@ -544,9 +776,11 @@ static void ipq_led_put_nodes(struct device *dev, void *res)
 	struct ipq_led *led = res;
 
 	of_node_put(led->node);
+	of_node_put(led->source);
 }
 
-static int ipq_ledc_parse_leds(struct device *dev, struct ipq_ledc_config *config)
+static int ipq_ledc_parse_leds(struct device *dev, struct ipq_ledc_config *config,
+			       struct device_node **supplier)
 {
 	unsigned long described = 0;
 	int ret;
@@ -573,10 +807,21 @@ static int ipq_ledc_parse_leds(struct device *dev, struct ipq_ledc_config *confi
 		led->node = of_node_get(child);
 		led->index = index;
 		led->blink = -1;
+		led->native_selector = -1;
 		if (led_init_default_state_get(of_fwnode_handle(child)) == LEDS_DEFSTATE_ON)
 			led->cdev.brightness = 1;
 		devres_add(dev, led);
 		config->leds[config->num_leds++] = led;
+
+		if (IS_ENABLED(CONFIG_NET_DSA_QCA8K_IPQ4019_LEDS_SUPPORT) &&
+		    index < IPQ_LEDC_SOURCE_OUTPUTS) {
+			led->source = ipq_ledc_trigger_source(child);
+			if (!led->source)
+				continue;
+			ret = ipq_ledc_parse_ess_port(led->source, supplier);
+			if (ret)
+				return ret;
+		}
 	}
 	return 0;
 }
@@ -605,6 +850,7 @@ static void ipq_ledc_hw_init(struct ipq_ledc *ledc, const u32 *init)
 
 static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 rate)
 {
+	struct device_node *supplier __free(device_node) = NULL;
 	struct ipq_ledc_config config = { };
 	struct ipq_ledc *ledc;
 	u32 init[IPQ_LEDC_REGS];
@@ -619,12 +865,17 @@ static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 ra
 	ret = ipq_ledc_parse_config(dev, &config);
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid LED configuration\n");
-	ret = ipq_ledc_parse_leds(dev, &config);
+	ret = ipq_ledc_parse_leds(dev, &config, &supplier);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot prepare LEDs\n");
 	ret = ipq_ledc_configure(ledc, &config, init);
 	if (ret)
 		return dev_err_probe(dev, ret, "LED configuration out of range\n");
+
+	ledc->provider = ipq_ledc_get_provider(dev, supplier);
+	if (IS_ERR(ledc->provider))
+		return dev_err_probe(dev, PTR_ERR(ledc->provider),
+				     "cannot bind LED source provider\n");
 
 	spin_lock_init(&ledc->serial_lock);
 	ipq_ledc_hw_init(ledc, init);

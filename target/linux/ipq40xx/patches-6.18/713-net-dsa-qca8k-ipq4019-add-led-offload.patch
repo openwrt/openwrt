@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] net: dsa: qca8k: add IPQ4019 ESS LED offload
+
+Register the IPQ4019 DSA switch as a native activity provider for LEDC.
+Allocate ESS channels for each LED's fixed switch port at runtime and share
+matching rule patterns. Release native routes before DSA unregisters
+the associated ports.
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+---
+
+--- a/drivers/net/dsa/qca/Kconfig
++++ b/drivers/net/dsa/qca/Kconfig
+@@ -32,3 +32,12 @@ config NET_DSA_QCA8K_IPQ4019
+ 	help
+ 	  This enables support for the switch built-into Qualcomm Atheros
+ 	  IPQ4019 SoCs.
++
++config NET_DSA_QCA8K_IPQ4019_LEDS_SUPPORT
++	bool "Qualcomm IPQ4019 switch LED offload"
++	depends on NET_DSA_QCA8K_IPQ4019=y
++	depends on LEDS_IPQ=y
++	help
++	  Provide netdev trigger hardware offload for activity signals routed
++	  through the IPQ LED controller. Allocate ESS channels at runtime
++	  and share banks between LEDs using the same rule pattern.
+--- a/drivers/net/dsa/qca/Makefile
++++ b/drivers/net/dsa/qca/Makefile
+@@ -6,3 +6,5 @@ ifdef CONFIG_NET_DSA_QCA8K_LEDS_SUPPORT
+ qca8k-y				+= qca8k-leds.o
+ endif
+ obj-$(CONFIG_NET_DSA_QCA8K_IPQ4019)	+= qca8k-ipq4019.o qca8k-common.o
++
++obj-$(CONFIG_NET_DSA_QCA8K_IPQ4019_LEDS_SUPPORT) += qca8k-ipq4019-leds.o
+--- a/drivers/net/dsa/qca/qca8k-ipq4019.c
++++ b/drivers/net/dsa/qca/qca8k-ipq4019.c
+@@ -20,6 +20,7 @@
+ #include <linux/phylink.h>
+ 
+ #include "qca8k.h"
++#include "qca8k-ipq4019-leds.h"
+ 
+ static struct regmap_config qca8k_ipq4019_regmap_config = {
+ 	.reg_bits = 32,
+@@ -830,6 +831,11 @@ static const struct qca8k_match_data ipq
+ 	.mib_count = QCA8K_QCA833X_MIB_COUNT,
+ };
+ 
++static void qca8k_ipq4019_unregister_switch(void *data)
++{
++	dsa_unregister_switch(data);
++}
++
+ static int
+ qca8k_ipq4019_probe(struct platform_device *pdev)
+ {
+@@ -919,7 +925,16 @@ qca8k_ipq4019_probe(struct platform_devi
+ 		return ret;
+ 	platform_set_drvdata(pdev, priv);
+ 
+-	return dsa_register_switch(priv->ds);
++	ret = dsa_register_switch(priv->ds);
++	if (ret)
++		return ret;
++
++	/* Unregister the LED provider before its DSA netdevices. */
++	ret = devm_add_action_or_reset(dev, qca8k_ipq4019_unregister_switch, priv->ds);
++	if (ret)
++		return ret;
++
++	return qca8k_ipq4019_setup_leds(priv);
+ }
+ 
+ static void
+@@ -934,8 +949,6 @@ qca8k_ipq4019_remove(struct platform_dev
+ 	for (i = 0; i < QCA8K_IPQ4019_NUM_PORTS; i++)
+ 		qca8k_port_set_status(priv, i, 0);
+ 
+-	dsa_unregister_switch(priv->ds);
+-
+ 	platform_set_drvdata(pdev, NULL);
+ }
+ 
