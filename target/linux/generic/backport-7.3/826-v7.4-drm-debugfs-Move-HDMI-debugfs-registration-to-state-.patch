@@ -34,7 +34,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
 
 --- a/drivers/gpu/drm/display/drm_bridge_connector.c
 +++ b/drivers/gpu/drm/display/drm_bridge_connector.c
-@@ -263,6 +263,9 @@ static void drm_bridge_connector_debugfs_init(struct drm_connector *connector,
+@@ -263,6 +263,9 @@ static void drm_bridge_connector_debugfs
  		if (bridge->funcs->debugfs_init)
  			bridge->funcs->debugfs_init(bridge, root);
  	}
@@ -58,7 +58,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  #include <drm/drm_edid.h>
  #include <drm/drm_modes.h>
  #include <drm/drm_print.h>
-@@ -965,6 +967,159 @@ drm_hdmi_connector_mode_valid(struct drm_connector *connector,
+@@ -965,6 +967,159 @@ drm_hdmi_connector_mode_valid(struct drm
  }
  EXPORT_SYMBOL(drm_hdmi_connector_mode_valid);
  
@@ -220,7 +220,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  			   const char *type)
 --- a/drivers/gpu/drm/drm_debugfs.c
 +++ b/drivers/gpu/drm/drm_debugfs.c
-@@ -633,161 +633,6 @@ static const struct file_operations drm_connector_fops = {
+@@ -633,161 +633,6 @@ static const struct file_operations drm_
  	.write = connector_write
  };
  
@@ -382,7 +382,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  void drm_debugfs_connector_add(struct drm_connector *connector)
  {
  	struct drm_device *dev = connector->dev;
-@@ -815,8 +660,6 @@ void drm_debugfs_connector_add(struct drm_connector *connector)
+@@ -815,8 +660,6 @@ void drm_debugfs_connector_add(struct dr
  	debugfs_create_file("output_bpc", 0444, root, connector,
  			    &output_bpc_fops);
  
@@ -393,7 +393,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  }
 --- a/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
-@@ -292,6 +292,7 @@ static void sun4i_hdmi_connector_reset(struct drm_connector *connector)
+@@ -292,6 +292,7 @@ static void sun4i_hdmi_connector_reset(s
  }
  
  static const struct drm_connector_funcs sun4i_hdmi_connector_funcs = {
@@ -403,7 +403,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	.reset			= sun4i_hdmi_connector_reset,
 --- a/drivers/gpu/drm/vc4/vc4_hdmi.c
 +++ b/drivers/gpu/drm/vc4/vc4_hdmi.c
-@@ -513,6 +513,7 @@ static void vc4_hdmi_connector_reset(struct drm_connector *connector)
+@@ -513,6 +513,7 @@ static void vc4_hdmi_connector_reset(str
  }
  
  static const struct drm_connector_funcs vc4_hdmi_connector_funcs = {
@@ -421,7 +421,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  struct drm_atomic_commit;
  struct drm_connector;
  struct drm_connector_state;
-@@ -29,5 +30,7 @@ void drm_atomic_helper_connector_hdmi_force(struct drm_connector *connector);
+@@ -29,5 +30,7 @@ void drm_atomic_helper_connector_hdmi_fo
  enum drm_mode_status
  drm_hdmi_connector_mode_valid(struct drm_connector *connector,
  			      const struct drm_display_mode *mode);

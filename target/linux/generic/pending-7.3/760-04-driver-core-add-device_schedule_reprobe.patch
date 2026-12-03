@@ -52,7 +52,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #define to_device_private_parent(obj)	\
 --- a/drivers/base/dd.c
 +++ b/drivers/base/dd.c
-@@ -590,6 +590,40 @@ static ssize_t state_synced_show(struct
+@@ -591,6 +591,40 @@ static ssize_t state_synced_show(struct
  }
  static DEVICE_ATTR_RW(state_synced);
  
@@ -93,7 +93,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static void device_unbind_cleanup(struct device *dev)
  {
  	if (dev->driver->p_cb.post_unbind_rust)
-@@ -599,6 +633,7 @@ static void device_unbind_cleanup(struct
+@@ -600,6 +634,7 @@ static void device_unbind_cleanup(struct
  	kfree(dev->dma_range_map);
  	dev->dma_range_map = NULL;
  	device_set_driver(dev, NULL);
@@ -101,7 +101,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	dev_set_drvdata(dev, NULL);
  	dev_pm_domain_detach(dev, dev->power.detach_power_off);
  	if (dev->pm_domain && dev->pm_domain->dismiss)
-@@ -1436,3 +1471,139 @@ void driver_detach(const struct device_d
+@@ -1444,3 +1479,139 @@ void driver_detach(const struct device_d
  		put_device(dev);
  	}
  }
@@ -243,7 +243,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +EXPORT_SYMBOL_GPL(device_schedule_reprobe);
 --- a/include/linux/device.h
 +++ b/include/linux/device.h
-@@ -1314,6 +1314,8 @@ int  __must_check device_attach(struct d
+@@ -1320,6 +1320,8 @@ int  __must_check device_attach(struct d
  int __must_check driver_attach(const struct device_driver *drv);
  void device_initial_probe(struct device *dev);
  int __must_check device_reprobe(struct device *dev);
