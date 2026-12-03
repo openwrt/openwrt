@@ -189,6 +189,29 @@ function network_sign_data(ctx, name, network, pw_file, upload)
 	return true;
 }
 
+// unet-tool prints a host key with a post-quantum part as "<wireguard>:<sntrup761>"
+function network_generate_host_key(pqc)
+{
+	let key_file = mkstemp();
+	if (system(`unet-tool -g ${pqc ? "-Q" : ""} >&${key_file.fileno()}`))
+		return;
+
+	key_file.seek();
+	let pubkey_file = mkstemp();
+	if (system(`unet-tool -H -K - <&${key_file.fileno()} >&${pubkey_file.fileno()}`))
+		return;
+
+	let key = split(network_get_file_string(key_file), ":");
+	let pubkey = split(network_get_file_string(pubkey_file), ":");
+
+	return {
+		key: key[0],
+		pubkey: pubkey[0],
+		pqc_key: key[1],
+		pqc_pubkey: pubkey[1],
+	};
+}
+
 function network_create_uci(model, name, iface)
 {
 	model.run_hook("unet_create", name, iface);
@@ -365,22 +388,17 @@ function network_create(ctx, argv, named) {
 
 	let pubkey = network_get_pubkey(pw_file, network);
 
-	let hostkey_file = mkstemp();
-	if (system(`unet-tool -G >&${hostkey_file.fileno()}`))
+	let host_key = network_generate_host_key(named.pqc);
+	if (!host_key)
 		return ctx.command_failed("Failed to generate host key");
 
-	hostkey_file.seek();
-	let host_pubkey_file = mkstemp();
-	if (system(`unet-tool -H -K - <&${hostkey_file.fileno()} >&${host_pubkey_file.fileno()}`))
-		return ctx.command_failed("Failed to generate host public key");
-
-	let host_key = network_get_file_string(hostkey_file);
-	let host_pubkey = network_get_file_string(host_pubkey_file);
 	network.config.id = pubkey;
 
 	network.hosts[named.host] = {
-		key: host_pubkey,
+		key: host_key.pubkey,
 	};
+	if (host_key.pqc_pubkey)
+		network.hosts[named.host]["pqc-key"] = host_key.pqc_pubkey;
 
 	if (!network_sign_data(ctx, named.network, network, pw_file))
 		return;
@@ -390,7 +408,8 @@ function network_create(ctx, argv, named) {
 		metric: named.metric,
 		zone: named.zone,
 		domain: named.domain,
-		key: host_key,
+		key: host_key.key,
+		pqc_key: host_key.pqc_key,
 		auth_key: pubkey,
 		local_network: named["local-network"],
 		connect: named["connect"],
@@ -540,7 +559,12 @@ function network_invite_peer_update(model, ctx, msg)
 		return;
 
 	netdata.json.hosts[invite.name] ??= {};
-	netdata.json.hosts[invite.name].key = data.enroll_key;
+	let host = netdata.json.hosts[invite.name];
+	host.key = data.enroll_key;
+	if (data.enroll_pqc_key)
+		host["pqc-key"] = data.enroll_pqc_key;
+	else
+		delete host["pqc-key"];
 	netdata.changed = true;
 
 	let pw_file = network_get_string_file(netdata.password);
@@ -622,6 +646,7 @@ function network_join_peer_update(model, ctx, msg)
 		connect: joinreq.connect,
 		local_network: joinreq.local_network,
 		key: data.local_key,
+		pqc_key: data.local_pqc_key,
 		auth_key: data.enroll_key,
 	};
 
@@ -669,6 +694,7 @@ function network_join(ctx, argv, named)
 
 	let req = {
 		timeout: named.timeout,
+		pqc: named.pqc,
 	};
 
 	if (named["access-key"]) {
@@ -878,12 +904,23 @@ const network_new_password_arg = {
 	},
 };
 
+const network_pqc_arg = {
+	pqc: {
+		help: "Use a post-quantum (sntrup761) key exchange with peers that support it",
+		default: true,
+		args: {
+			type: "bool",
+		}
+	},
+};
+
 const network_config_args = editor.object_create_params(UnetConfigEdit);
 
 const network_create_args = {
 	...network_password_arg,
 	...network_config_args,
 	...network_local_args,
+	...network_pqc_arg,
 	host: {
 		help: "local host name",
 		default: "main",
@@ -931,6 +968,7 @@ const enroll_accept_arg = [{
 const network_join_args = {
 	...network_enroll_args,
 	...network_local_args,
+	...network_pqc_arg,
 };
 
 const network_invite_args = {
@@ -961,6 +999,12 @@ const host_editor = {
 		key: {
 			help: "Wireguard key",
 			required: true,
+			args: {
+				type: "string",
+			}
+		},
+		"pqc-key": {
+			help: "Post-quantum (sntrup761) public key",
 			args: {
 				type: "string",
 			}
