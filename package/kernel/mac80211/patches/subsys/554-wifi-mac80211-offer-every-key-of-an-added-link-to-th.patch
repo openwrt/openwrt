@@ -1,0 +1,52 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 23 Nov 2026 12:29:39 +0100
+Subject: [PATCH] wifi: mac80211: offer every key of an added link to the
+ driver
+
+ieee80211_key_switch_links() returns at the first key of an added link
+that fails to upload. The later keys of the added links are then never
+offered to the driver and stay in software crypto. A driver that calls
+ieee80211_hw_restart_disconnect() in its start after a hardware restart
+taints every key. A tainted key always fails, so the link switch of the
+reconfig hits the WARN_ON_ONCE() in _ieee80211_set_active_links().
+
+Skip tainted keys, since they are not used again. Go on past a key that
+fails and return the first error.
+
+Fixes: 3d9011029227 ("wifi: mac80211: implement link switching")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -1493,7 +1493,7 @@ int ieee80211_key_switch_links(struct ie
+ 			       unsigned long add_links_mask)
+ {
+ 	struct ieee80211_key *key;
+-	int ret;
++	int ret = 0, err;
+ 
+ 	list_for_each_entry(key, &sdata->key_list, list) {
+ 		if (key->conf.link_id < 0 ||
+@@ -1508,16 +1508,17 @@ int ieee80211_key_switch_links(struct ie
+ 
+ 	list_for_each_entry(key, &sdata->key_list, list) {
+ 		if (key->conf.link_id < 0 ||
+-		    !(add_links_mask & BIT(key->conf.link_id)))
++		    !(add_links_mask & BIT(key->conf.link_id)) ||
++		    key->flags & KEY_FLAG_TAINTED)
+ 			continue;
+ 
+ 		/* shouldn't happen for per-link keys */
+ 		WARN_ON(key->sta);
+ 
+-		ret = ieee80211_key_enable_hw_accel(key);
+-		if (ret)
+-			return ret;
++		err = ieee80211_key_enable_hw_accel(key);
++		if (err && !ret)
++			ret = err;
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
