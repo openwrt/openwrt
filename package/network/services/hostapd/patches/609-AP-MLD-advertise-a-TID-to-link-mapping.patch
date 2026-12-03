@@ -817,7 +817,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1567,6 +1567,42 @@
+@@ -1567,6 +1567,45 @@
   *	the critical update has an ID. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -825,10 +825,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
 + *	directions, to the links of %NL80211_ATTR_MLO_ADV_TTLM_LINKS. Each of
 + *	these links must beacon, and at least one link of the AP MLD must be
-+ *	outside the mapping. The mapping is established
++ *	outside the mapping. The mapping is established about
 + *	%NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TIME TUs after the request, at the
-+ *	TBTT the driver picks, and lasts %NL80211_ATTR_MLO_ADV_TTLM_DURATION
-+ *	TUs. The driver disables the other links while it is established and
++ *	TBTT of a DTIM Beacon frame of one of the links that the driver picks,
++ *	and lasts %NL80211_ATTR_MLO_ADV_TTLM_DURATION TUs. The driver
++ *	disables the other links while it is established and
 + *	returns to the default mapping at the end. User space adds the
 + *	TID-To-Link Mapping element to the Beacon and Probe Response frames of
 + *	each link. Once the mapping is established, the driver finds the
@@ -837,9 +838,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	frame. The reply carries %NL80211_ATTR_COOKIE, which each event of the
 + *	mapping carries as well. A request while a mapping is requested or
 + *	established fails with -EBUSY. If a link of the AP MLD stops before
-+ *	the end, cfg80211 cancels the mapping in the driver, sends
-+ *	%NL80211_CMD_ADV_TTLM_ENDED and drops the later events of the driver
-+ *	for that mapping. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
++ *	the end, cfg80211 cancels the mapping in the driver. The mapping lasts
++ *	until %NL80211_CMD_ADV_TTLM_ENDED. A device that cannot stop a mapping
++ *	keeps it until its regular end. When the interface goes down or
++ *	changes its type, cfg80211 sends %NL80211_CMD_ADV_TTLM_ENDED for a
++ *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
 + * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
 + *	the requested mapping. Sent for each link of the AP MLD, with
 + *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
@@ -860,7 +863,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1856,6 +1892,11 @@ enum nl80211_commands {
+@@ -1856,6 +1895,11 @@ enum nl80211_commands {
  
  	NL80211_CMD_CRIT_UPDATE_DONE,
  
@@ -872,7 +875,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3355,6 +3396,23 @@ enum nl80211_commands {
+@@ -3355,6 +3399,23 @@ enum nl80211_commands {
   *	%NL80211_CMD_CRIT_UPDATE_DONE. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -896,7 +899,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3963,6 +4021,12 @@ enum nl80211_attrs {
+@@ -3963,6 +4024,12 @@ enum nl80211_attrs {
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
  	NL80211_ATTR_CRIT_UPDATE_ID,
  
@@ -909,7 +912,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7321,6 +7385,16 @@ enum nl80211_feature_flags {
+@@ -7321,6 +7388,16 @@ enum nl80211_feature_flags {
   *	ID of the current critical update. The driver does not track the flag
   *	of a nontransmitted BSSID and reports no event for it.
   *
@@ -926,7 +929,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
   */
-@@ -7406,6 +7480,7 @@ enum nl80211_ext_feature_index {
+@@ -7406,6 +7483,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
