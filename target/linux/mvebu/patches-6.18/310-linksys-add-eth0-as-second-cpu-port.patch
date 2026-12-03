@@ -1,0 +1,21 @@
+--- a/arch/arm/boot/dts/marvell/armada-385-linksys.dtsi
++++ b/arch/arm/boot/dts/marvell/armada-385-linksys.dtsi
+@@ -208,6 +208,18 @@
+ 					full-duplex;
+ 				};
+ 			};
++
++			/* RGMII, delays strapped on the switch */
++			ethernet-port@6 {
++				reg = <6>;
++				phy-mode = "rgmii-id";
++				ethernet = <&eth0>;
++
++				fixed-link {
++					speed = <1000>;
++					full-duplex;
++				};
++			};
+ 		};
+ 	};
+ };

@@ -23,7 +23,9 @@ mvebu_setup_interfaces()
 		ucidef_set_interfaces_lan_wan "lan0 lan1 lan2 lan3 lan4" "eth2"
 		;;
 	fortinet,fg-30e|\
-	fortinet,fwf-30e|\
+	fortinet,fwf-30e)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		;;
 	linksys,wrt1200ac|\
 	linksys,wrt1900ac-v1|\
 	linksys,wrt1900ac-v2|\
@@ -31,6 +33,11 @@ mvebu_setup_interfaces()
 	linksys,wrt3200acm|\
 	linksys,wrt32x)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		ucidef_set_network_device_conduit "lan1" "eth0"
+		ucidef_set_network_device_conduit "lan2" "eth0"
+		ucidef_set_network_device_conduit "lan3" "eth0"
+		ucidef_set_network_device_conduit "lan4" "eth0"
+		ucidef_set_network_device_conduit "wan" "eth1"
 		;;
 	fortinet,fg-50e|\
 	fortinet,fg-51e|\
