@@ -56,7 +56,8 @@ avm,fritz5490|\
 avm,fritz5490-micron)
 	ucidef_set_led_netdev "fiber" "fiber" "green:fiber" "wan" "link"
 	;;
-bintec,rs123)
+bintec,rs123|\
+bintec,rs353)
 	for port in 00:lan3 01:lan4 02:lan5 11:lan2 13:lan1; do
 		phy="1e108000.switch-mii:${port%%:*}"
 		lan="${port#*:}"
