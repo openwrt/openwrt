@@ -529,7 +529,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_ADV_TTLM_REQUEST: Advertise a TID-to-link mapping of an AP
   *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
-@@ -3481,6 +3482,16 @@ enum nl80211_commands {
+@@ -3483,6 +3484,16 @@ enum nl80211_commands {
   *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
   *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
   *
@@ -546,7 +546,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4105,6 +4116,8 @@ enum nl80211_attrs {
+@@ -4107,6 +4118,8 @@ enum nl80211_attrs {
  	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
  	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
  
@@ -555,7 +555,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7571,8 +7584,8 @@ enum nl80211_feature_flags {
+@@ -7573,8 +7586,8 @@ enum nl80211_feature_flags {
   *	if there is none. After the DTIM Beacon frame, the driver keeps the
   *	flag out of the Beacon frames until a beacon update without the flag
   *	or with a new ID. User space keeps the flag until the event with the
@@ -566,7 +566,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_EXT_FEATURE_AP_ADV_TTLM: The driver advertises a TID-to-link
   *	mapping of an AP MLD with %NL80211_CMD_ADV_TTLM_REQUEST: it times the
-@@ -7605,6 +7618,18 @@ enum nl80211_feature_flags {
+@@ -7613,6 +7626,18 @@ enum nl80211_feature_flags {
   *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
   *	switch count of the other link, and to 0 while that link does not
   *	switch.
@@ -585,7 +585,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7697,6 +7722,7 @@ enum nl80211_ext_feature_index {
+@@ -7705,6 +7730,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
  	NL80211_EXT_FEATURE_AP_NEG_TTLM,
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
@@ -593,7 +593,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new features before the definition below */
  	NUM_NL80211_EXT_FEATURES,
-@@ -9440,6 +9466,33 @@ enum nl80211_mbssid_config_attributes {
+@@ -9448,6 +9474,33 @@ enum nl80211_mbssid_config_attributes {
  };
  
  /**

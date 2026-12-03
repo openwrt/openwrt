@@ -1204,7 +1204,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -3471,6 +3471,15 @@ enum nl80211_commands {
+@@ -3473,6 +3473,15 @@ enum nl80211_commands {
   *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
   *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
   *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
@@ -1220,7 +1220,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -4094,6 +4103,7 @@ enum nl80211_attrs {
+@@ -4096,6 +4105,7 @@ enum nl80211_attrs {
  	NL80211_ATTR_AP_REMOVAL_TSF,
  	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
  	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
@@ -1228,7 +1228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add attributes here, update the policy in nl80211.c */
  
-@@ -7590,6 +7600,11 @@ enum nl80211_feature_flags {
+@@ -7598,6 +7608,11 @@ enum nl80211_feature_flags {
   *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
   *	%NL80211_CMD_SET_TID_TO_LINK_MAPPING on the AP interface: it sends the
   *	frames of each TID only on the links the mapping gives for it.
@@ -1240,7 +1240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7681,6 +7696,7 @@ enum nl80211_ext_feature_index {
+@@ -7689,6 +7704,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,
  	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
  	NL80211_EXT_FEATURE_AP_NEG_TTLM,

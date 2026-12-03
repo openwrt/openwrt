@@ -49,9 +49,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #undef C2S
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1660,6 +1660,21 @@
-  *	driver knows, so that user space can time a change of the beacon of
-  *	such a link to its last TBTT before the removal.
+@@ -1662,6 +1662,21 @@
+  *	restart, the driver can report the start again, with the timing of the
+  *	new count.
   *
 + * @NL80211_CMD_ADD_BROADCAST_TWT: Add a broadcast TWT schedule to the AP link
 + *	given by %NL80211_ATTR_MLO_LINK_ID, with the parameters in
@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1959,6 +1974,9 @@ enum nl80211_commands {
+@@ -1961,6 +1976,9 @@ enum nl80211_commands {
  
  	NL80211_CMD_AP_REMOVAL_TIMER_STARTED,
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3515,6 +3533,11 @@ enum nl80211_commands {
+@@ -3517,6 +3535,11 @@ enum nl80211_commands {
   *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
   *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
   *
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4141,6 +4164,8 @@ enum nl80211_attrs {
+@@ -4143,6 +4166,8 @@ enum nl80211_attrs {
  
  	NL80211_ATTR_MBSSID_CRIT_UPDATE,
  
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7659,6 +7684,11 @@ enum nl80211_feature_flags {
+@@ -7667,6 +7692,11 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
   *	answers an EPCS Priority Access Enable Request of the AP MLD with
   *	%NL80211_CMD_EPCS_CFG.
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7754,6 +7784,7 @@ enum nl80211_ext_feature_index {
+@@ -7762,6 +7792,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_EPCS,
  	NL80211_EXT_FEATURE_EPCS_STA_RESP,
@@ -122,7 +122,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new features before the definition below */
  	NUM_NL80211_EXT_FEATURES,
-@@ -9704,4 +9735,50 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9712,4 +9743,50 @@ enum nl80211_nan_peer_map_attrs {
  
  #define NL80211_NAN_SCHED_NOT_AVAIL_SLOT 0xff
  
