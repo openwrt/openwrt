@@ -7,6 +7,7 @@
 
 struct otto_dsa_priv;
 struct otto_l2_entry;
+struct rtldsa_config;
 
 /* Hardware encodings for L2 action fields. 83xx fields are 2 bits, so only
  * the values 0-3 are valid there. 93xx fields are 3 bits.
@@ -63,6 +64,11 @@ int otto_l2_find_hash_entry(struct otto_dsa_priv *priv, u64 seed,
 			    bool must_exist, struct otto_l2_entry *e);
 int otto_l2_find_cam_entry(struct otto_dsa_priv *priv, u64 seed,
 			   bool must_exist, struct otto_l2_entry *e);
+int otto_l2_entries(const struct rtldsa_config *r);
+int otto_l2_cam_index(struct otto_dsa_priv *priv, int row);
+int otto_l2_find_entry(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
+void otto_l2_read_entry(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
+void otto_l2_write_entry(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid);
 u32 otto_l2_838x_hash_key(struct otto_dsa_priv *priv, u64 seed);

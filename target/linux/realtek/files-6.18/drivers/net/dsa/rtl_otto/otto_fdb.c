@@ -21,7 +21,7 @@
  */
 static struct rtldsa_l2_uc *otto_fdb_uc_lookup(struct otto_dsa_priv *priv, int idx)
 {
-	if (idx < 0 || idx >= priv->r->fib_entries)
+	if (idx < 0 || idx >= priv->l2_uc_entries)
 		return NULL;
 
 	return &priv->l2_uc_map[idx];
@@ -83,7 +83,7 @@ static void otto_fdb_uc_release_row(struct otto_dsa_priv *priv,
 	 */
 	e->vid = e->rvid;
 
-	priv->r->write_l2_entry_using_hash(priv, nh->l2_id >> 2, nh->l2_id & 0x3, e);
+	otto_l2_write_entry(priv, nh->l2_id, e);
 }
 
 /* Release a reference taken on a remembered index. The switch drops rows on
@@ -97,7 +97,7 @@ static void otto_fdb_uc_put_row(struct otto_dsa_priv *priv,
 {
 	struct otto_l2_entry e = {};
 
-	if (otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e) != nh->l2_id)
+	if (otto_l2_find_entry(priv, nh->l2_seed, &e) != nh->l2_id)
 		return;
 
 	if (!e.next_hop)
@@ -111,7 +111,7 @@ static void otto_fdb_uc_put_row(struct otto_dsa_priv *priv,
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
  * Called from the L3 layer
- * The index in the L2 hash table is filled into nh->l2_id;
+ * The index of the entry is filled into nh->l2_id
  */
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
@@ -127,21 +127,17 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 	 */
 	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
-	if (idx < 0) {
-		pr_err("%s: No more L2 forwarding entries available\n", __func__);
-		return -1;
-	}
+	idx = otto_l2_find_entry(priv, seed, &e);
 
 	/* With a next hop that has no port, an RTL930x delivers every forwarded
 	 * frame twice, once from the switch and once from the Linux stack, and
 	 * an RTL839x cuts the gateway off from the switch. A row invented here
 	 * would be static, and nothing would replace it: dsa_user_fdb_event()
 	 * drops an address the software bridge learns on an offloaded port
-	 * before the driver sees it. The caller traps the route, leaves the
-	 * slot to the address, and lets the switch learn it.
+	 * before the driver sees it. The caller traps the route and lets the
+	 * switch learn the address.
 	 */
-	if (!e.valid) {
+	if (idx < 0) {
 		if (nh->l2_installed)
 			otto_fdb_uc_put_row(priv, nh);
 		nh->l2_installed = false;
@@ -169,14 +165,14 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 		if (e.nh_route_id == nh->dmac_id)
 			return 0;
 		e.nh_route_id = nh->dmac_id;
-		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
+		otto_l2_write_entry(priv, idx, &e);
 		return 0;
 	}
 	e.next_hop = true;
 	e.nh_route_id = nh->dmac_id;		/* DMAC entry or route ID takes place of VID */
 	e.nh_vlan_target = false;
 
-	priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
+	otto_l2_write_entry(priv, idx, &e);
 
 	return 0;
 }
@@ -190,7 +186,7 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e) == nh->l2_id &&
+	return otto_l2_find_entry(priv, nh->l2_seed, &e) == nh->l2_id &&
 	       e.next_hop && e.port == nh->port;
 }
 
@@ -201,21 +197,17 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
-	u32 key = nh->l2_id >> 2;
-	int i = nh->l2_id & 0x3;
 	int idx;
 
 	guard(mutex)(&priv->reg_mutex);
-
-	dev_dbg(priv->dev, "next hop %d sits at key %d, index %d\n", nh->l2_id, key, i);
 
 	/* Search on the seed the installer claimed the row on, because the
 	 * caller replaces the address before every install. Landing on the
 	 * recorded index answers both questions at once: the row still holds
 	 * the address that was installed, and it is still the same row. A
-	 * negative index means the address has left the bucket altogether.
+	 * negative index means the address has left the table altogether.
 	 */
-	idx = otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e);
+	idx = otto_l2_find_entry(priv, nh->l2_seed, &e);
 	if (idx != nh->l2_id) {
 		dev_err(priv->dev, "next hop %d is at %d now, not removing it\n",
 			nh->l2_id, idx);
@@ -261,6 +253,41 @@ static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
 	u64_to_ether_addr(mac, e->mac);
 }
 
+/* The bridge puts its address into the entry at @idx, which holds @e */
+static void otto_fdb_uc_claim(struct otto_dsa_priv *priv, int idx,
+			      const struct otto_l2_entry *e)
+{
+	struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
+
+	if (!m)
+		return;
+
+	/* An entry nobody had claimed carries whatever its last owner left behind */
+	if (!e->valid)
+		*m = (struct rtldsa_l2_uc){};
+	m->fdb_ref = true;
+}
+
+/* The bridge takes its address out of the entry at @idx, which holds @e. A
+ * route still forwarding through the address keeps it, as the next hop it
+ * already is, reachable through no port of its own.
+ */
+static void otto_fdb_uc_disclaim(struct otto_dsa_priv *priv, int idx,
+				 struct otto_l2_entry *e)
+{
+	struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
+
+	if (m)
+		m->fdb_ref = false;
+
+	if (m && m->l3_refcount && e->next_hop) {
+		e->port = priv->r->port_ignore;
+		e->age = 0;
+	} else {
+		e->valid = false;
+	}
+}
+
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
@@ -289,6 +316,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	if (idx < 0) {
 		idx = otto_l2_find_cam_entry(priv, seed, true, &e);
 		if (idx >= 0) {
+			otto_fdb_uc_claim(priv, otto_l2_cam_index(priv, idx), &e);
 			otto_fdb_uc_entry_setup(&e, port, vid, mac);
 			priv->r->write_cam(idx, &e);
 			goto out;
@@ -299,17 +327,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 
 	/* Found an existing or empty entry */
 	if (idx >= 0) {
-		struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
-
-		if (m) {
-			/* A slot nobody had claimed carries whatever its last
-			 * owner left behind.
-			 */
-			if (!e.valid)
-				*m = (struct rtldsa_l2_uc){};
-			m->fdb_ref = true;
-		}
-
+		otto_fdb_uc_claim(priv, idx, &e);
 		otto_fdb_uc_entry_setup(&e, port, vid, mac);
 		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
 		goto out;
@@ -319,6 +337,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	idx = otto_l2_find_cam_entry(priv, seed, false, &e);
 
 	if (idx >= 0) {
+		otto_fdb_uc_claim(priv, otto_l2_cam_index(priv, idx), &e);
 		otto_fdb_uc_entry_setup(&e, port, vid, mac);
 		priv->r->write_cam(idx, &e);
 		goto out;
@@ -353,24 +372,9 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
 
 	if (idx >= 0) {
-		struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
-
 		pr_debug("Found entry index %d, key %d and bucket %d\n", idx, idx >> 2, idx & 3);
 
-		if (m)
-			m->fdb_ref = false;
-
-		/* A route still forwarding through this address keeps it, as
-		 * the next hop it already is, reachable through no port of its
-		 * own.
-		 */
-		if (m && m->l3_refcount && e.next_hop) {
-			e.port = priv->r->port_ignore;
-			e.age = 0;
-		} else {
-			e.valid = false;
-		}
-
+		otto_fdb_uc_disclaim(priv, idx, &e);
 		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
 		goto out;
 	}
@@ -379,7 +383,7 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	idx = otto_l2_find_cam_entry(priv, seed, true, &e);
 
 	if (idx >= 0) {
-		e.valid = false;
+		otto_fdb_uc_disclaim(priv, otto_l2_cam_index(priv, idx), &e);
 		priv->r->write_cam(idx, &e);
 		goto out;
 	}

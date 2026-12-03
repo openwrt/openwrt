@@ -165,10 +165,7 @@ enum l2_entry_type {
 	IP6_MULTICAST = 4,
 };
 
-/* What keeps one L2 unicast hash table entry alive. Only the hash table is
- * covered: the CAM is a table of its own with its own numbering, and a next
- * hop never lands there, so nothing shares a CAM entry.
- */
+/* What keeps one L2 unicast entry alive, by the index a next hop names it by */
 struct rtldsa_l2_uc {
 	bool fdb_ref:1;		/* written by an fdb handler */
 	u16 l3_refcount:15;	/* routes forwarding through it */
@@ -421,6 +418,8 @@ struct rtldsa_config {
 	u8 l2_bucket_size;
 	u16 n_mst;
 	u32 fib_entries;
+	/* Index of CAM entry 0 for a next hop; 0 if next hops cannot use the CAM */
+	u32 l2_cam_base;
 	enum otto_table_id l2_uc_tbl;
 	enum otto_table_id l2_cam_tbl;
 	int trk_ctrl;
@@ -636,6 +635,7 @@ struct otto_dsa_priv {
 	struct mutex counters_lock;
 
 	struct rtldsa_l2_uc *l2_uc_map;
+	int l2_uc_entries;
 
 	/**
 	 * @msts: MSTI to HW MST slot allocations. index 0 is for HW slot 1 because CIST is
