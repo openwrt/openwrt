@@ -1,0 +1,708 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 11:58:24 +0100
+Subject: [PATCH] AP MLD: FT reassociation of a non-AP MLD
+
+The FT protocol Reassociation of a non-AP MLD differs from the one of a
+non-MLD STA (IEEE Std 802.11be-2024): both MICs use the MLD addresses,
+the Request MIC covers the STA link address of each requested link, the
+Response MIC covers the RSNE with PMKR1Name and the RSNXE of the
+affiliated AP of each requested link that exists, accepted or rejected,
+and the AP link addresses (13.8.5), and the FTE carries an MLO GTK, MLO
+IGTK and MLO BIGTK subelement for each accepted link.
+hostapd checked and wrote the non-MLD form.
+
+Check and write the MLD form. Write the FTE of the Reassociation
+Response frame to a non-AP MLD as Fragment elements after its first 255
+octets (IEEE Std 802.11-2024), since the group keys of several links do
+not fit into one element. IEEE Std 802.11be-2024 Table 9-130 NOTE 2
+allows the fragments in that frame alone, so any other FTE with a body
+of more than 255 octets fails to build, with an INFO line that names its
+length. The FTE of a non-MLD STA with GCMP-256, BIP-GMAC-256 and beacon
+protection can have such a body. The Element Count of the Response MIC
+Control field counts each RSNE and RSNXE that the MIC covers.
+
+The affiliated AP of each other requested link takes the FT
+validation of the association link, since the per-STA profile of a
+link carries no FT elements.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -7852,8 +7852,11 @@ skip_pmkid_update:
+ 				goto out;
+ 			}
+ 
+-			resp = wpa_ft_validate_reassoc(sta->wpa_sm, ies,
+-						       ies_len);
++			/* The association link validates the FT elements of
++			 * a non-AP MLD for all its links */
++			if (!assoc_wpa_sm)
++				resp = wpa_ft_validate_reassoc(sta->wpa_sm, ies,
++							       ies_len);
+ 			if (resp != WLAN_STATUS_SUCCESS)
+ 				goto out;
+ 		}
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -4536,9 +4536,9 @@ void wpa_auth_ml_get_key_info(struct wpa
+ }
+ 
+ 
+-static void wpa_auth_get_ml_key_info(struct wpa_authenticator *wpa_auth,
+-				     struct wpa_auth_ml_key_info *info,
+-				     bool rekey, int vlan_id)
++void wpa_auth_get_ml_key_info(struct wpa_authenticator *wpa_auth,
++			      struct wpa_auth_ml_key_info *info,
++			      bool rekey, int vlan_id)
+ {
+ 	if (!wpa_auth->cb->get_ml_key_info)
+ 		return;
+@@ -4880,17 +4880,13 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+ 		if (rsne && wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
+-			if (rsne_len + 2 + 2 + PMKID_LEN > sizeof(ft_rsne))
+-				return NULL;
+-			os_memcpy(ft_rsne, rsne, rsne_len);
+-			if (wpa_insert_pmkid(ft_rsne, &rsne_len,
+-					     sm->pmk_r1_name, true) < 0) {
+-				wpa_printf(MSG_ERROR,
+-					   "FT: Failed to insert PMKR1Name into the RSNE of link %u",
+-					   link_id);
++			int res = wpa_ft_link_rsne(sm, wpa_auth, ft_rsne,
++						   sizeof(ft_rsne));
++
++			if (res < 0)
+ 				return NULL;
+-			}
+ 			rsne = ft_rsne;
++			rsne_len = res;
+ 		}
+ #endif /* CONFIG_IEEE80211R_AP */
+ 
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -852,14 +852,14 @@ int wpa_write_mdie(struct wpa_auth_confi
+ }
+ 
+ 
+-int wpa_write_ftie(struct wpa_auth_config *conf, int key_mgmt, size_t key_len,
+-		   const u8 *r0kh_id, size_t r0kh_id_len,
+-		   const u8 *anonce, const u8 *snonce,
+-		   u8 *buf, size_t len, const u8 *subelem,
+-		   size_t subelem_len, int rsnxe_used)
++static int wpa_write_fte(struct wpa_auth_config *conf, int key_mgmt,
++			 size_t key_len, const u8 *r0kh_id, size_t r0kh_id_len,
++			 const u8 *anonce, const u8 *snonce,
++			 u8 *buf, size_t len, const u8 *subelem,
++			 size_t subelem_len, int rsnxe_used, bool fragmentable)
+ {
+-	u8 *pos = buf, *ielen;
+-	size_t hdrlen;
++	u8 *pos = buf, *ielen, *frag;
++	size_t hdrlen, body_len, frag_hdrs, rem;
+ 	u16 mic_control = rsnxe_used ? FTE_MIC_CTRL_RSNXE_USED : 0;
+ 
+ 	if (key_mgmt == WPA_KEY_MGMT_FT_SAE_EXT_KEY &&
+@@ -876,8 +876,9 @@ int wpa_write_ftie(struct wpa_auth_confi
+ 	else
+ 		hdrlen = sizeof(struct rsn_ftie);
+ 
+-	if (len < 2 + hdrlen + 2 + FT_R1KH_ID_LEN + 2 + r0kh_id_len +
+-	    subelem_len)
++	body_len = hdrlen + 2 + FT_R1KH_ID_LEN + 2 + r0kh_id_len + subelem_len;
++	frag_hdrs = body_len > 255 ? 2 * ((body_len - 1) / 255) : 0;
++	if (len < 2 + body_len + frag_hdrs)
+ 		return -1;
+ 
+ 	*pos++ = WLAN_EID_FAST_BSS_TRANSITION;
+@@ -939,9 +940,53 @@ int wpa_write_ftie(struct wpa_auth_confi
+ 		pos += subelem_len;
+ 	}
+ 
+-	*ielen = pos - buf - 2;
++	body_len = pos - buf - 2;
++	if (body_len <= 255) {
++		*ielen = body_len;
++		return pos - buf;
++	}
++
++	/* Only the FTE of a Reassociation Response frame to a non-AP MLD is
++	 * fragmentable (IEEE Std 802.11be-2024, Table 9-130 NOTE 2) */
++	if (!fragmentable) {
++		wpa_printf(MSG_INFO,
++			   "FT: FTE body of %zu octets does not fit in one element",
++			   body_len);
++		return -1;
++	}
++
++	/* Split the FTE into Fragment elements (IEEE Std 802.11-2024, 10.28.11)
++	 * after its first 255 octets, which hold the MIC field. */
++	*ielen = 255;
++	frag = buf + 2 + 255;
++	rem = body_len - 255;
++	frag_hdrs = 2 * ((rem + 254) / 255);
++	os_memmove(frag + frag_hdrs, frag, rem);
++	pos = frag + frag_hdrs;
++	while (rem) {
++		size_t frag_len = rem > 255 ? 255 : rem;
++
++		*frag++ = WLAN_EID_FRAGMENT;
++		*frag++ = frag_len;
++		os_memmove(frag, pos, frag_len);
++		frag += frag_len;
++		pos += frag_len;
++		rem -= frag_len;
++	}
++
++	return frag - buf;
++}
+ 
+-	return pos - buf;
++
++int wpa_write_ftie(struct wpa_auth_config *conf, int key_mgmt, size_t key_len,
++		   const u8 *r0kh_id, size_t r0kh_id_len,
++		   const u8 *anonce, const u8 *snonce,
++		   u8 *buf, size_t len, const u8 *subelem,
++		   size_t subelem_len, int rsnxe_used)
++{
++	return wpa_write_fte(conf, key_mgmt, key_len, r0kh_id, r0kh_id_len,
++			     anonce, snonce, buf, len, subelem, subelem_len,
++			     rsnxe_used, false);
+ }
+ 
+ 
+@@ -2360,13 +2405,48 @@ static inline int wpa_auth_get_seqnum(st
+ }
+ 
+ 
++/* Length of a key after padding for AES Key Wrap (a multiple of 8 octets, at
++ * least 16 octets) and the wrap */
++static size_t wpa_ft_wrapped_key_len(size_t key_len)
++{
++	size_t pad_len = key_len % 8;
++
++	if (pad_len)
++		pad_len = 8 - pad_len;
++	if (key_len + pad_len < 16)
++		pad_len += 8;
++	return key_len + pad_len + 8;
++}
++
++
++static int wpa_ft_wrap_key(const u8 *kek, size_t kek_len, const u8 *key,
++			   size_t key_len, u8 *wrapped)
++{
++	u8 keybuf[WPA_GTK_MAX_LEN + 16];
++	size_t padded_len = wpa_ft_wrapped_key_len(key_len) - 8;
++	int ret;
++
++	if (padded_len > sizeof(keybuf))
++		return -1;
++
++	os_memcpy(keybuf, key, key_len);
++	if (padded_len > key_len) {
++		os_memset(keybuf + key_len, 0, padded_len - key_len);
++		keybuf[key_len] = 0xdd;
++	}
++	ret = aes_wrap(kek, kek_len, padded_len / 8, keybuf, wrapped);
++	forced_memzero(keybuf, sizeof(keybuf));
++	return ret;
++}
++
++
+ static u8 * wpa_ft_gtk_subelem(struct wpa_state_machine *sm, size_t *len,
+ 			       bool reassoc, int vlan_id)
+ {
+ 	u8 *subelem;
+ 	struct wpa_auth_config *conf = &sm->wpa_auth->conf;
+ 	struct wpa_group *gsm = sm->group;
+-	size_t subelem_len, pad_len;
++	size_t subelem_len;
+ 	const u8 *key;
+ 	size_t key_len;
+ 	u8 keybuf[WPA_GTK_MAX_LEN];
+@@ -2390,30 +2470,7 @@ static u8 * wpa_ft_gtk_subelem(struct wp
+ 	if (key_len > sizeof(keybuf))
+ 		return NULL;
+ 
+-	/*
+-	 * Pad key for AES Key Wrap if it is not multiple of 8 bytes or is less
+-	 * than 16 bytes.
+-	 */
+-	pad_len = key_len % 8;
+-	if (pad_len)
+-		pad_len = 8 - pad_len;
+-	if (key_len + pad_len < 16)
+-		pad_len += 8;
+-	if (pad_len && key_len < sizeof(keybuf)) {
+-		os_memcpy(keybuf, gsm->GTK[gsm->GN - 1], key_len);
+-		if (conf->disable_gtk) {
+-			/*
+-			 * Provide unique random GTK to each STA to prevent use
+-			 * of GTK in the BSS.
+-			 */
+-			if (random_get_bytes(keybuf, key_len) < 0)
+-				return NULL;
+-		}
+-		os_memset(keybuf + key_len, 0, pad_len);
+-		keybuf[key_len] = 0xdd;
+-		key_len += pad_len;
+-		key = keybuf;
+-	} else if (conf->disable_gtk) {
++	if (conf->disable_gtk) {
+ 		/*
+ 		 * Provide unique random GTK to each STA to prevent use of GTK
+ 		 * in the BSS.
+@@ -2429,18 +2486,20 @@ static u8 * wpa_ft_gtk_subelem(struct wp
+ 	 * Sub-elem ID[1] | Length[1] | Key Info[2] | Key Length[1] | RSC[8] |
+ 	 * Key[5..32].
+ 	 */
+-	subelem_len = 13 + key_len + 8;
++	subelem_len = 13 + wpa_ft_wrapped_key_len(key_len);
+ 	subelem = os_zalloc(subelem_len);
+-	if (subelem == NULL)
++	if (subelem == NULL) {
++		forced_memzero(keybuf, sizeof(keybuf));
+ 		return NULL;
++	}
+ 
+ 	subelem[0] = FTIE_SUBELEM_GTK;
+-	subelem[1] = 11 + key_len + 8;
++	subelem[1] = subelem_len - 2;
+ 	/* Key ID in B0-B1 of Key Info */
+ 	WPA_PUT_LE16(&subelem[2], gsm->GN & 0x03);
+ 	subelem[4] = gsm->GTK_len;
+ 	wpa_auth_get_seqnum(sm->wpa_auth, NULL, gsm->GN, subelem + 5);
+-	if (aes_wrap(kek, kek_len, key_len / 8, key, subelem + 13)) {
++	if (wpa_ft_wrap_key(kek, kek_len, key, key_len, subelem + 13)) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "FT: GTK subelem encryption failed: kek_len=%d",
+ 			   (int) kek_len);
+@@ -2565,6 +2624,222 @@ static u8 * wpa_ft_bigtk_subelem(struct
+ }
+ 
+ 
++int wpa_ft_link_rsne(struct wpa_state_machine *sm,
++		     struct wpa_authenticator *link_auth, u8 *buf, size_t len)
++{
++	const u8 *rsne;
++	size_t rsne_len;
++
++	rsne = get_ie(link_auth->wpa_ie, link_auth->wpa_ie_len, WLAN_EID_RSN);
++	if (!rsne)
++		return 0;
++
++	rsne_len = 2 + rsne[1];
++	if (rsne_len + 2 + 2 + PMKID_LEN > len)
++		return -1;
++	os_memcpy(buf, rsne, rsne_len);
++	if (wpa_insert_pmkid(buf, &rsne_len, sm->pmk_r1_name, true) < 0) {
++		wpa_printf(MSG_ERROR,
++			   "FT: Failed to insert PMKR1Name into the RSNE of "
++			   MACSTR, MAC2STR(link_auth->addr));
++		return -1;
++	}
++
++	return rsne_len;
++}
++
++
++#ifdef CONFIG_IEEE80211BE
++
++static u8 * wpa_ft_mlo_subelems(struct wpa_state_machine *sm, size_t *len,
++				int vlan_id)
++{
++	struct wpa_auth_ml_key_info info;
++	const u8 *kek;
++	size_t kek_len, buf_len = 0;
++	unsigned int i;
++	u8 link_id, *buf, *pos;
++
++	if (wpa_key_mgmt_fils(sm->wpa_key_mgmt)) {
++		kek = sm->PTK.kek2;
++		kek_len = sm->PTK.kek2_len;
++	} else {
++		kek = sm->PTK.kek;
++		kek_len = sm->PTK.kek_len;
++	}
++
++	os_memset(&info, 0, sizeof(info));
++	info.mgmt_frame_prot = sm->mgmt_frame_prot;
++	info.beacon_prot = sm->wpa_auth->conf.beacon_prot;
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		if (sm->mld_links[link_id].valid)
++			info.links[info.n_mld_links++].link_id = link_id;
++	}
++	wpa_auth_get_ml_key_info(sm->wpa_auth, &info, false, vlan_id);
++
++	for (i = 0; i < info.n_mld_links; i++) {
++		/* Sub-elem ID[1] | Length[1] | Key Info[2] | Link ID Info[1] |
++		 * Key Length[1] | RSC[8] | Wrapped Key */
++		if (info.links[i].gtk_len)
++			buf_len += 2 + 2 + 1 + 1 + 8 +
++				wpa_ft_wrapped_key_len(info.links[i].gtk_len);
++		/* Sub-elem ID[1] | Length[1] | Key ID[2] | IPN[6] |
++		 * Link ID Info[1] | Key Length[1] | Wrapped Key, the same for
++		 * the BIGTK */
++		if (info.links[i].igtk_len)
++			buf_len += 2 + 2 + 6 + 1 + 1 +
++				wpa_ft_wrapped_key_len(info.links[i].igtk_len);
++		if (info.links[i].bigtk && info.links[i].igtk_len)
++			buf_len += 2 + 2 + 6 + 1 + 1 +
++				wpa_ft_wrapped_key_len(info.links[i].igtk_len);
++	}
++
++	buf = os_zalloc(buf_len ? buf_len : 1);
++	if (!buf)
++		return NULL;
++	pos = buf;
++
++	for (i = 0; i < info.n_mld_links; i++) {
++		struct wpa_auth_ml_link_key_info *link = &info.links[i];
++
++		if (link->gtk_len) {
++			*pos++ = FTIE_SUBELEM_MLO_GTK;
++			*pos++ = 2 + 1 + 1 + 8 +
++				wpa_ft_wrapped_key_len(link->gtk_len);
++			WPA_PUT_LE16(pos, link->gtkidx & 0x03);
++			pos += 2;
++			*pos++ = link->link_id;
++			*pos++ = link->gtk_len;
++			os_memcpy(pos, link->pn, sizeof(link->pn));
++			pos += 8;
++			if (wpa_ft_wrap_key(kek, kek_len, link->gtk,
++					    link->gtk_len, pos))
++				goto fail;
++			pos += wpa_ft_wrapped_key_len(link->gtk_len);
++		}
++
++		if (link->igtk_len) {
++			*pos++ = FTIE_SUBELEM_MLO_IGTK;
++			*pos++ = 2 + 6 + 1 + 1 +
++				wpa_ft_wrapped_key_len(link->igtk_len);
++			WPA_PUT_LE16(pos, link->igtkidx);
++			pos += 2;
++			os_memcpy(pos, link->ipn, sizeof(link->ipn));
++			pos += sizeof(link->ipn);
++			*pos++ = link->link_id;
++			*pos++ = link->igtk_len;
++			if (wpa_ft_wrap_key(kek, kek_len, link->igtk,
++					    link->igtk_len, pos))
++				goto fail;
++			pos += wpa_ft_wrapped_key_len(link->igtk_len);
++		}
++
++		if (link->bigtk && link->igtk_len) {
++			*pos++ = FTIE_SUBELEM_MLO_BIGTK;
++			*pos++ = 2 + 6 + 1 + 1 +
++				wpa_ft_wrapped_key_len(link->igtk_len);
++			WPA_PUT_LE16(pos, link->bigtkidx);
++			pos += 2;
++			os_memcpy(pos, link->bipn, sizeof(link->bipn));
++			pos += sizeof(link->bipn);
++			*pos++ = link->link_id;
++			*pos++ = link->igtk_len;
++			if (wpa_ft_wrap_key(kek, kek_len, link->bigtk,
++					    link->igtk_len, pos))
++				goto fail;
++			pos += wpa_ft_wrapped_key_len(link->igtk_len);
++		}
++	}
++
++	*len = pos - buf;
++	return buf;
++
++fail:
++	wpa_printf(MSG_DEBUG, "FT: MLO group key subelement encryption failed");
++	bin_clear_free(buf, buf_len);
++	return NULL;
++}
++
++
++/* The MIC of a Reassociation Response frame of an MLD covers the RSNE with
++ * PMKR1Name and the RSNXE of each requested link that exists, accepted or not,
++ * and the AP link addresses, in increasing order of link ID (IEEE Std
++ * 802.11be-2024, 13.8.5). */
++static int wpa_ft_mlo_resp_mic_data(struct wpa_state_machine *sm,
++				    bool with_rsnxe, struct wpabuf **rsnes,
++				    struct wpabuf **rsnxes,
++				    struct wpabuf **ap_addrs,
++				    unsigned int *elem_count)
++{
++	u8 link_id;
++
++	*rsnes = wpabuf_alloc(MAX_NUM_MLD_LINKS * (2 + 255));
++	*rsnxes = wpabuf_alloc(MAX_NUM_MLD_LINKS * (2 + 255));
++	*ap_addrs = wpabuf_alloc(MAX_NUM_MLD_LINKS * ETH_ALEN);
++	if (!*rsnes || !*rsnxes || !*ap_addrs)
++		return -1;
++
++	*elem_count = 0;
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		struct mld_link *link = &sm->mld_links[link_id];
++		struct wpa_authenticator *link_auth;
++		u8 rsne[2 + 255];
++		const u8 *rsnxe;
++		int res;
++
++		if (!link->valid && !link->rejected)
++			continue;
++		/* A rejected link released its authenticator reference */
++		link_auth = link->valid ? link->wpa_auth :
++			wpa_get_link_auth(sm->wpa_auth, link_id);
++		if (!link_auth)
++			return -1;
++
++		res = wpa_ft_link_rsne(sm, link_auth, rsne, sizeof(rsne));
++		if (res <= 0)
++			return -1;
++		wpabuf_put_data(*rsnes, rsne, res);
++		(*elem_count)++;
++
++		rsnxe = get_ie(link_auth->wpa_ie, link_auth->wpa_ie_len,
++			       WLAN_EID_RSNX);
++		if (with_rsnxe && rsnxe) {
++			wpabuf_put_data(*rsnxes, rsnxe, 2 + rsnxe[1]);
++			(*elem_count)++;
++		}
++
++		wpabuf_put_data(*ap_addrs, link_auth->addr, ETH_ALEN);
++	}
++
++	return 0;
++}
++
++
++/* The MIC of a Reassociation Request frame of an MLD covers the STA link
++ * addresses of all the requested links, in increasing order of link ID
++ * (IEEE Std 802.11be-2024, 13.8.4). */
++static struct wpabuf * wpa_ft_mlo_req_mic_data(struct wpa_state_machine *sm)
++{
++	struct wpabuf *buf;
++	u8 link_id;
++
++	buf = wpabuf_alloc(MAX_NUM_MLD_LINKS * ETH_ALEN);
++	if (!buf)
++		return NULL;
++
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
++		struct mld_link *link = &sm->mld_links[link_id];
++
++		if (link->valid || link->rejected)
++			wpabuf_put_data(buf, link->peer_addr, ETH_ALEN);
++	}
++
++	return buf;
++}
++
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static u8 * wpa_ft_process_rdie(struct wpa_state_machine *sm,
+ 				u8 *pos, u8 *end, u8 id, u8 descr_count,
+ 				const u8 *ies, size_t ies_len)
+@@ -2701,6 +2976,9 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 	const u8 *kck;
+ 	size_t kck_len;
+ 	size_t key_len;
++	bool is_mld = false;
++	struct wpabuf *mlo_rsnes = NULL, *mlo_rsnxes = NULL;
++	struct wpabuf *mlo_ap_addrs = NULL;
+ 
+ 	if (sm == NULL)
+ 		return pos;
+@@ -2710,6 +2988,10 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 	if (!wpa_key_mgmt_ft(sm->wpa_key_mgmt))
+ 		return pos;
+ 
++#ifdef CONFIG_IEEE80211BE
++	is_mld = sm->mld_assoc_link_id >= 0;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	end = pos + max_len;
+ 
+ #ifdef CONFIG_TESTING_OPTIONS
+@@ -2775,8 +3057,14 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 
+ 	/* Fast BSS Transition Information */
+ 	if (auth_alg == WLAN_AUTH_FT) {
+-		subelem = wpa_ft_gtk_subelem(sm, &subelem_len, reassoc,
+-					     vlan_id);
++#ifdef CONFIG_IEEE80211BE
++		if (is_mld)
++			subelem = wpa_ft_mlo_subelems(sm, &subelem_len,
++						      vlan_id);
++		else
++#endif /* CONFIG_IEEE80211BE */
++			subelem = wpa_ft_gtk_subelem(sm, &subelem_len, reassoc,
++						     vlan_id);
+ 		if (!subelem) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "FT: Failed to add GTK subelement");
+@@ -2786,7 +3074,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 		r0kh_id_len = sm->r0kh_id_len;
+ 		anonce = sm->ANonce;
+ 		snonce = sm->SNonce;
+-		if (sm->mgmt_frame_prot) {
++		if (sm->mgmt_frame_prot && !is_mld) {
+ 			u8 *igtk;
+ 			size_t igtk_len;
+ 			u8 *nbuf;
+@@ -2808,7 +3096,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 			subelem_len += igtk_len;
+ 			os_free(igtk);
+ 		}
+-		if (sm->mgmt_frame_prot && conf->beacon_prot) {
++		if (sm->mgmt_frame_prot && conf->beacon_prot && !is_mld) {
+ 			u8 *bigtk;
+ 			size_t bigtk_len;
+ 			u8 *nbuf;
+@@ -2897,10 +3185,11 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 					      NULL, &psk_len, NULL))
+ 			key_len = psk_len;
+ 	}
+-	res = wpa_write_ftie(conf, sm->wpa_key_mgmt, key_len,
+-			     r0kh_id, r0kh_id_len,
+-			     anonce, snonce, pos, end - pos,
+-			     subelem, subelem_len, rsnxe_used);
++	res = wpa_write_fte(conf, sm->wpa_key_mgmt, key_len,
++			    r0kh_id, r0kh_id_len,
++			    anonce, snonce, pos, end - pos,
++			    subelem, subelem_len, rsnxe_used,
++			    is_mld && reassoc);
+ 	os_free(subelem);
+ 	if (res < 0)
+ 		return NULL;
+@@ -2966,6 +3255,29 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 	if (auth_alg == WLAN_AUTH_FT && rsnxe_len)
+ 		*elem_count += 1;
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (auth_alg == WLAN_AUTH_FT && is_mld) {
++		unsigned int count;
++
++		if (wpa_ft_mlo_resp_mic_data(sm, !omit_rsnxe, &mlo_rsnes,
++					     &mlo_rsnxes, &mlo_ap_addrs,
++					     &count) < 0) {
++			wpa_printf(MSG_DEBUG,
++				   "FT: Failed to collect the link data of the MIC");
++			pos = NULL;
++			goto fail;
++		}
++		*elem_count = 2 + count;
++		if (ric_start)
++			*elem_count += ieee802_11_ie_count(ric_start,
++							   pos - ric_start);
++		rsnie = wpabuf_mhead_u8(mlo_rsnes);
++		rsnie_len = wpabuf_len(mlo_rsnes);
++		rsnxe = wpabuf_mhead_u8(mlo_rsnxes);
++		rsnxe_len = wpabuf_len(mlo_rsnxes);
++	}
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (wpa_key_mgmt_fils(sm->wpa_key_mgmt)) {
+ 		kck = sm->PTK.kck2;
+ 		kck_len = sm->PTK.kck2_len;
+@@ -2975,12 +3287,12 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 	}
+ 	if (auth_alg == WLAN_AUTH_FT &&
+ 	    wpa_ft_mic(sm->wpa_key_mgmt, kck, kck_len,
+-		       sm->addr, sm->wpa_auth->addr, 6,
++		       wpa_auth_get_spa(sm), wpa_auth_get_aa(sm), 6,
+ 		       mdie, mdie_len, ftie, ftie_len,
+ 		       rsnie, rsnie_len,
+ 		       ric_start, ric_start ? pos - ric_start : 0,
+ 		       rsnxe_len ? rsnxe : NULL, rsnxe_len,
+-		       NULL,
++		       mlo_ap_addrs,
+ 		       fte_mic) < 0) {
+ 		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
+ 		pos = NULL;
+@@ -2996,6 +3308,9 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 	os_memcpy(sm->assoc_resp_ftie, ftie, ftie_len);
+ 
+ fail:
++	wpabuf_free(mlo_rsnes);
++	wpabuf_free(mlo_rsnxes);
++	wpabuf_free(mlo_ap_addrs);
+ 	wpa_ft_parse_ies_free(&parse);
+ 	return pos;
+ }
+@@ -3655,6 +3970,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+ 	size_t kck_len;
+ 	struct wpa_auth_config *conf;
+ 	int retval = WLAN_STATUS_UNSPECIFIED_FAILURE;
++	struct wpabuf *sta_addrs = NULL;
+ 
+ 	if (sm == NULL)
+ 		return WLAN_STATUS_UNSPECIFIED_FAILURE;
+@@ -3801,15 +4117,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
+ 		kck = sm->PTK.kck;
+ 		kck_len = sm->PTK.kck_len;
+ 	}
++#ifdef CONFIG_IEEE80211BE
++	if (sm->mld_assoc_link_id >= 0) {
++		sta_addrs = wpa_ft_mlo_req_mic_data(sm);
++		if (!sta_addrs)
++			goto out;
++	}
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (wpa_ft_mic(sm->wpa_key_mgmt, kck, kck_len,
+-		       sm->addr, sm->wpa_auth->addr, 5,
++		       wpa_auth_get_spa(sm), wpa_auth_get_aa(sm), 5,
+ 		       parse.mdie - 2, parse.mdie_len + 2,
+ 		       parse.ftie - 2, parse.ftie_len + 2,
+ 		       parse.rsn - 2, parse.rsn_len + 2,
+ 		       parse.ric, parse.ric_len,
+ 		       parse.rsnxe ? parse.rsnxe - 2 : NULL,
+ 		       parse.rsnxe ? parse.rsnxe_len + 2 : 0,
+-		       NULL,
++		       sta_addrs,
+ 		       mic) < 0) {
+ 		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
+ 		goto out;
+@@ -3818,7 +4142,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
+ 	if (os_memcmp_const(mic, parse.fte_mic, mic_len) != 0) {
+ 		wpa_printf(MSG_DEBUG, "FT: Invalid MIC in FTIE");
+ 		wpa_printf(MSG_DEBUG, "FT: addr=" MACSTR " auth_addr=" MACSTR,
+-			   MAC2STR(sm->addr), MAC2STR(sm->wpa_auth->addr));
++			   MAC2STR(wpa_auth_get_spa(sm)),
++			   MAC2STR(wpa_auth_get_aa(sm)));
++		if (sta_addrs)
++			wpa_hexdump_buf(MSG_MSGDUMP, "FT: STA link addresses",
++					sta_addrs);
+ 		wpa_hexdump(MSG_MSGDUMP, "FT: Received MIC",
+ 			    parse.fte_mic, mic_len);
+ 		wpa_hexdump(MSG_MSGDUMP, "FT: Calculated MIC", mic, mic_len);
+@@ -3886,6 +4214,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+ 
+ 	retval = WLAN_STATUS_SUCCESS;
+ out:
++	wpabuf_free(sta_addrs);
+ 	wpa_ft_parse_ies_free(&parse);
+ 	return retval;
+ }
+--- a/src/ap/wpa_auth_i.h
++++ b/src/ap/wpa_auth_i.h
+@@ -347,6 +347,9 @@ wpa_get_primary_auth(struct wpa_authenti
+ #ifdef CONFIG_IEEE80211BE
+ struct wpa_authenticator *
+ wpa_get_link_auth(struct wpa_authenticator *wpa_auth, int link_id);
++void wpa_auth_get_ml_key_info(struct wpa_authenticator *wpa_auth,
++			      struct wpa_auth_ml_key_info *info,
++			      bool rekey, int vlan_id);
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+@@ -371,6 +374,8 @@ void wpa_ft_pmk_cache_remove(struct wpa_
+ void wpa_ft_install_ptk(struct wpa_state_machine *sm, int retry);
+ int wpa_ft_store_pmk_fils(struct wpa_state_machine *sm, const u8 *pmk_r0,
+ 			  const u8 *pmk_r0_name);
++int wpa_ft_link_rsne(struct wpa_state_machine *sm,
++		     struct wpa_authenticator *link_auth, u8 *buf, size_t len);
+ #endif /* CONFIG_IEEE80211R_AP */
+ 
+ #endif /* WPA_AUTH_I_H */

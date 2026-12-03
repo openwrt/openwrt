@@ -1,0 +1,74 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 11:53:55 +0100
+Subject: [PATCH] AP MLD: FT authentication of a non-AP MLD
+
+hostapd handled an FT Authentication frame of a non-AP MLD as one of a
+non-MLD STA: auth_skip_fixed_fields() did not take WLAN_AUTH_FT, so
+handle_auth() did not read the MLD address of the Basic Multi-Link
+element. The FT processing then looked the PMK-R1 up under the link
+address of the STA and answered with status INVALID_PMKID, and the PTK
+used the link addresses where IEEE Std 802.11be-2024 uses the MLD
+addresses.
+
+Take the MLD address of a non-AP MLD from its Basic Multi-Link element,
+give the RSN authenticator the ML information before the FT processing,
+derive the PTK from the MLD addresses, and send the Basic Multi-Link
+element in the FT Authentication Response. The response carries no
+RSNXE, since IEEE Std 802.11be-2024 lists none in that frame.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -1200,7 +1200,7 @@ static void handle_auth_ft_finish(void *
+ 	connect_refused_notify(hapd, dst, status, HOSTAPD_UBUS_RSN_ERROR_AUTH,
+ 			       NULL, 0);
+ 	sta = ap_get_sta(hapd, dst);
+-	reply_res = send_auth_reply(hapd, NULL,
++	reply_res = send_auth_reply(hapd, sta,
+ 				    sta ? sta->auth_reply_addr : dst,
+ 				    sta && sta->no_sta, WLAN_AUTH_FT,
+ 				    auth_transaction, status, ies, ies_len,
+@@ -6488,6 +6488,12 @@ static void handle_auth(struct hostapd_d
+ 						      "FT", NULL))
+ 				goto fail;
+ 		}
++#ifdef CONFIG_IEEE80211BE
++		if (ap_sta_is_mld(hapd, sta))
++			wpa_auth_set_ml_info(sta->wpa_sm,
++					     sta->mld_assoc_link_id,
++					     &sta->mld_info);
++#endif /* CONFIG_IEEE80211BE */
+ 		wpa_ft_process_auth(sta->wpa_sm,
+ 				    auth_transaction, mgmt->u.auth.variable,
+ 				    len - IEEE80211_HDRLEN -
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1241,6 +1241,7 @@ static const u8 * auth_skip_fixed_fields
+ 	switch (auth_alg) {
+ 	case WLAN_AUTH_OPEN:
+ 	case WLAN_AUTH_EPPKE:
++	case WLAN_AUTH_FT:
+ 		return pos;
+ #ifdef CONFIG_IEEE8021X_AUTH
+ 	case WLAN_AUTH_802_1X: {
+@@ -1283,7 +1284,6 @@ static const u8 * auth_skip_fixed_fields
+ 		return pos;
+ #endif /* CONFIG_SAE */
+ 	/* TODO: Support additional algorithms that can be used for MLO */
+-	case WLAN_AUTH_FT:
+ 	case WLAN_AUTH_FILS_SK:
+ 	case WLAN_AUTH_FILS_SK_PFS:
+ 	case WLAN_AUTH_FILS_PK:
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -3526,7 +3526,8 @@ pmk_r1_derived:
+ 		kdk_len = 0;
+ 
+ 	if (wpa_pmk_r1_to_ptk(pmk_r1, pmk_r1_len, sm->SNonce, sm->ANonce,
+-			      sm->addr, sm->wpa_auth->addr, pmk_r1_name,
++			      wpa_auth_get_spa(sm), wpa_auth_get_aa(sm),
++			      pmk_r1_name,
+ 			      &sm->PTK, ptk_name, parse.key_mgmt,
+ 			      pairwise, kdk_len) < 0)
+ 		goto out;
