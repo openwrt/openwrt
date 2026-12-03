@@ -1392,6 +1392,7 @@ static int rtlgen_read_status(struct phy_device *phydev)
 #define   RTL821X_RTCT_SHORT		BIT(4)
 #define   RTL821X_RTCT_OPEN		BIT(3)
 #define   RTL821X_RTCT_MISMATCH		GENMASK(2, 1)
+#define   RTL821X_RTCT_LINE_DRIVER	BIT(0)	/* seen with the link partner off */
 #define RTL821X_RTCT_LENGTH(pair)	(0x802c + (pair) * 4)	/* SRAM */
 #define   RTL821X_RTCT_LENGTH_MASK	GENMASK(13, 0)		/* in units of 1.25 cm */
 
@@ -1445,7 +1446,7 @@ static int rtl821x_cable_test_result(int status)
 		return ETHTOOL_A_CABLE_RESULT_CODE_SAME_SHORT;
 	if (status & RTL821X_RTCT_CROSS_SHORT)
 		return ETHTOOL_A_CABLE_RESULT_CODE_CROSS_SHORT;
-	if (status & RTL821X_RTCT_OPEN)
+	if (status & (RTL821X_RTCT_OPEN | RTL821X_RTCT_LINE_DRIVER))
 		return ETHTOOL_A_CABLE_RESULT_CODE_OPEN;
 	if (status & RTL821X_RTCT_MISMATCH)
 		return ETHTOOL_A_CABLE_RESULT_CODE_IMPEDANCE_MISMATCH;
