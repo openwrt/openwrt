@@ -654,45 +654,64 @@ define Device/zyxel_nwax10ax_common
 	PAGESIZE := 2048
 	IMAGE_SIZE := 61440k
 	IMAGES += factory.bin
-	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
 endef
 
+# NWA110AX - Base device for IPQ8070
 define Device/zyxel_nwa110ax
 	$(call Device/zyxel_nwax10ax_common)
 	DEVICE_MODEL := NWA110AX
 	DEVICE_DTS_CONFIG := config@ac01
 	SOC := ipq8070
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa110ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 59e1
+	ZYXEL_MODEL_ID := 59e1 56e1
+	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
 endef
 TARGET_DEVICES += zyxel_nwa110ax
 
+# NWA210AX - Base device for IPQ8071
 define Device/zyxel_nwa210ax
 	$(call Device/zyxel_nwax10ax_common)
 	DEVICE_MODEL := NWA210AX
 	DEVICE_DTS_CONFIG := config@ac02
 	SOC := ipq8071
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa210ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 5ce1
+	ZYXEL_MODEL_ID := 5ce1 5be1 6ee1
+	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
 endef
 TARGET_DEVICES += zyxel_nwa210ax
 
+# WAX510D - Separate device (same hardware as NWA110AX, different model ID)
 define Device/zyxel_wax510d
 	$(call Device/zyxel_nwax10ax_common)
 	DEVICE_MODEL := WAX510D
 	DEVICE_DTS_CONFIG := config@ac01
 	SOC := ipq8070
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa110ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 59e1
+	ZYXEL_MODEL_ID := 56e1 59e1
+	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
 endef
 TARGET_DEVICES += zyxel_wax510d
 
+# WAX610D - Separate device (same hardware as NWA210AX, different model ID)
 define Device/zyxel_wax610d
 	$(call Device/zyxel_nwax10ax_common)
 	DEVICE_MODEL := WAX610D
 	DEVICE_DTS_CONFIG := config@ac02
 	SOC := ipq8071
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa210ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 5ce1
+	ZYXEL_MODEL_ID := 5be1 5ce1 6ee1
+	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
 endef
 TARGET_DEVICES += zyxel_wax610d
+
+# WAX630S - Separate device (same hardware as NWA210AX/WAX610D, different model ID)
+define Device/zyxel_wax630s
+	$(call Device/zyxel_nwax10ax_common)
+	DEVICE_MODEL := WAX630S
+	DEVICE_DTS_CONFIG := config@ac02
+	SOC := ipq8071
+	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa210ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
+	ZYXEL_MODEL_ID := 6ee1 5ce1 5be1
+	IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | zyxel-nwax10ax-fit
+endef
+TARGET_DEVICES += zyxel_wax630s
