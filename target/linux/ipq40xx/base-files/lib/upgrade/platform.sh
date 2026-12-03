@@ -245,6 +245,7 @@ platform_do_upgrade() {
 		nand_do_upgrade "$1"
 		;;
 	teltonika,rutx08|\
+	teltonika,rutx09|\
 	teltonika,rutx10|\
 	teltonika,rutx50|\
 	zte,mf18a|\
