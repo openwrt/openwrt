@@ -9,6 +9,7 @@ preinit_set_mac_address() {
 	teltonika,rutx08|\
 	teltonika,rutx09|\
 	teltonika,rutx10|\
+	teltonika,rutx11|\
 	teltonika,rutx50)
 		# Vendor Bootloader removes nvmem-cells from partition,
 		# so this needs to be done here.
