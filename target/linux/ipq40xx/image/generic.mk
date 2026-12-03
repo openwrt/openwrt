@@ -1361,6 +1361,14 @@ define Device/teltonika_rutx11
 endef
 TARGET_DEVICES += teltonika_rutx11
 
+define Device/teltonika_rutx12
+	$(call Device/teltonika_rutx-common)
+	$(call Device/teltonika_rutx-modem)
+	DEVICE_MODEL := RUTX12
+	DEVICE_DTS := qcom-ipq4018-rutx12-stm32 qcom-ipq4018-rutx12
+endef
+TARGET_DEVICES += teltonika_rutx12
+
 define Device/teltonika_rutx50
 	$(call Device/teltonika_rutx-common)
 	DEVICE_MODEL := RUTX50
