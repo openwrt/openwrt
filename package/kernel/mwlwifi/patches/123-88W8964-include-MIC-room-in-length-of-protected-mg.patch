@@ -5,8 +5,9 @@ Subject: 88W8964: include MIC room in length of protected mgmt frames
 
 For management frames, the 88W8964 TX descriptor carries the length of
 the frame after the DMA header. For a protected management frame, the
-firmware encrypts the frame and appends the 8-byte CCMP MIC, but the
-driver passes a length (and DMA mapping) that excludes the MIC.
+firmware encrypts the frame and appends the MIC (8 bytes for CCMP,
+16 bytes for CCMP-256, GCMP and GCMP-256), but the driver passes a
+length (and DMA mapping) that excludes the MIC.
 
 The vendor driver for this chip includes room for the MIC both in the
 descriptor length and in the DMA mapping. Without it, stations never
@@ -22,32 +23,33 @@ the frame rather than send it without the room.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: Anders Kaseorg <andersk@mit.edu>
+(use the MIC length of the key's cipher (icv_len), stored per frame)
+Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 ---
- hif/pcie/8964/tx_ndp.c | 23 +++++++++++++++++++++++
- 1 file changed, 23 insertions(+)
+ hif/pcie/8964/tx_ndp.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
 
 --- a/hif/pcie/8964/tx_ndp.c
 +++ b/hif/pcie/8964/tx_ndp.c
-@@ -41,6 +41,7 @@
- #define TX_CTRL_TYPE_DATA       BIT(0)
- #define TX_CTRL_EAPOL           BIT(1)
- #define TX_CTRL_TCP_ACK         BIT(2)
-+#define TX_CTRL_MIC_ROOM        BIT(3)
+@@ -52,6 +52,7 @@ struct pcie_tx_ctrl_ndp {
+ 	u32 tcp_dst_src;
+ 	u32 tcp_sn;
+ 	u16 qos;
++	u8 mic_room;
+ } __packed;
  
- /* Transmission information to transmit a socket buffer.
-  */
-@@ -461,6 +462,10 @@ void pcie_tx_done_ndp(struct ieee80211_h
+ static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
+@@ -464,6 +465,9 @@ void pcie_tx_done_ndp(struct ieee80211_h
  			dev_kfree_skb_any(skb);
  			goto bypass_ack;
  		} else {
-+			if (tx_ctrl->flags & TX_CTRL_MIC_ROOM)
-+				skb_trim(skb,
-+					 skb->len - IEEE80211_CCMP_MIC_LEN);
++			if (tx_ctrl->mic_room)
++				skb_trim(skb, skb->len - tx_ctrl->mic_room);
 +
  			/* Remove H/W dma header */
  			dma_data = (struct pcie_dma_data *)skb->data;
  
-@@ -521,6 +526,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
+@@ -524,6 +528,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
  	bool eapol_frame = false;
  	bool start_ba_session = false;
  	struct pcie_tx_ctrl_ndp *tx_ctrl;
@@ -55,16 +57,24 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  
  	tx_info = IEEE80211_SKB_CB(skb);
  	k_conf = tx_info->control.hw_key;
-@@ -603,6 +609,8 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
+@@ -606,6 +611,16 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
  		}
  
  		pcie_tx_encapsulate_frame(priv, skb, k_conf);
-+		if (k_conf && k_conf->cipher == WLAN_CIPHER_SUITE_CCMP)
-+			mic_room = IEEE80211_CCMP_MIC_LEN;
++		if (k_conf) {
++			switch (k_conf->cipher) {
++			case WLAN_CIPHER_SUITE_CCMP:
++			case WLAN_CIPHER_SUITE_CCMP_256:
++			case WLAN_CIPHER_SUITE_GCMP:
++			case WLAN_CIPHER_SUITE_GCMP_256:
++				mic_room = k_conf->icv_len;
++				break;
++			}
++		}
  	} else {
  		tid = qos & 0x7;
  		if (sta && sta->deflink.ht_cap.ht_supported && !eapol_frame &&
-@@ -660,12 +668,27 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
+@@ -663,12 +678,26 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
  		}
  	}
  
@@ -87,8 +97,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  	tx_ctrl->tx_que_priority = tx_que_priority;
  	tx_ctrl->hdrlen = ieee80211_hdrlen(wh->frame_control);
  	tx_ctrl->flags = 0;
-+	if (mic_room)
-+		tx_ctrl->flags |= TX_CTRL_MIC_ROOM;
++	tx_ctrl->mic_room = mic_room;
  	tx_ctrl->qos = qos;
  	if (!mgmtframe)
  		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;

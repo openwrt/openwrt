@@ -17,7 +17,7 @@ Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 
 --- a/core.c
 +++ b/core.c
-@@ -738,7 +738,11 @@ static irqreturn_t mwl_isr(int irq, void
+@@ -765,7 +765,11 @@ static irqreturn_t mwl_isr(int irq, void
  #ifdef timer_setup
  static void timer_routine(struct timer_list *t)
  {
@@ -29,7 +29,7 @@ Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
  	struct ieee80211_hw *hw = priv->hw;
  #else
  static void timer_routine(unsigned long data)
-@@ -975,7 +979,11 @@ static void mwl_wl_deinit(struct mwl_pri
+@@ -1016,7 +1020,11 @@ static void mwl_wl_deinit(struct mwl_pri
  {
  	struct ieee80211_hw *hw = priv->hw;
  
