@@ -1,0 +1,92 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 21 Nov 2026 16:05:38 +0100
+Subject: [PATCH] wifi: mac80211: do not free the virtual monitor in a failed
+ reconfig
+
+When drv_add_interface() fails for the virtual monitor in
+ieee80211_reconfig(), mac80211 clears local->monitor_sdata without
+local->iflist_mtx and frees the sdata after synchronize_net() alone.
+ieee80211_iterate_interfaces() reads the pointer under iflist_mtx and
+not under RCU, so a driver thread in it can call its iterator on the
+freed sdata. The channel context of the virtual monitor also stays on
+local->chanctx_list, since nothing releases it.
+
+Leave the virtual monitor in place, and fail the reconfig at once, as
+for any other interface whose add fails. The shutdown that follows
+frees the virtual monitor in ieee80211_del_virtual_monitor(), which
+unpublishes it under iflist_mtx and releases its channel context. As
+for every channel context after a failed reconfig, drv_remove_chanctx()
+warns on that release.
+
+Also mark the virtual monitor as not in the driver in
+ieee80211_handle_reconfig_failure(), as for the interfaces on
+local->interfaces. The teardown then does not call the driver for it.
+In a hardware restart with a failed drv_start(), the teardown called
+the driver to remove a virtual monitor that the driver no longer had.
+Until the shutdown, let the interface walks skip the virtual monitor
+under IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER, as they skip those
+interfaces. Where the add of a later interface fails, the rollback
+removes the virtual monitor from the driver with the interfaces added
+before, since the teardown no longer does.
+
+Fixes: 685fb72b63fa ("mac80211: iterate the virtual monitor interface")
+Fixes: 55de908ab292 ("mac80211: use channel contexts")
+Fixes: f6837ba8c98a ("mac80211: handle failed restart/resume better")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -781,6 +781,8 @@ static void __iterate_interfaces(struct
+ 				      lockdep_is_held(&local->hw.wiphy->mtx));
+ 	if (sdata && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF) &&
+ 	    (iter_flags & IEEE80211_IFACE_ITER_RESUME_ALL || !active_only ||
++	     sdata->flags & IEEE80211_SDATA_IN_DRIVER) &&
++	    (!(iter_flags & IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER) ||
+ 	     sdata->flags & IEEE80211_SDATA_IN_DRIVER))
+ 		iterator(data, sdata->vif.addr, &sdata->vif);
+ }
+@@ -858,6 +860,8 @@ __ieee80211_iterate_interfaces(struct ie
+ 
+ 	if (monitor && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF) &&
+ 	    (iter_flags & IEEE80211_IFACE_ITER_RESUME_ALL || !active_only ||
++	     monitor->flags & IEEE80211_SDATA_IN_DRIVER) &&
++	    (!(iter_flags & IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER) ||
+ 	     monitor->flags & IEEE80211_SDATA_IN_DRIVER))
+ 		return &monitor->vif;
+ 
+@@ -1702,6 +1706,10 @@ static void ieee80211_handle_reconfig_fa
+ 	list_for_each_entry(sdata, &local->interfaces, list)
+ 		sdata->flags &= ~IEEE80211_SDATA_IN_DRIVER;
+ 
++	sdata = wiphy_dereference(local->hw.wiphy, local->monitor_sdata);
++	if (sdata)
++		sdata->flags &= ~IEEE80211_SDATA_IN_DRIVER;
++
+ 	/* Mark channel contexts as not being in the driver any more to avoid
+ 	 * removing them from the driver during the shutdown process...
+ 	 */
+@@ -2011,9 +2019,8 @@ int ieee80211_reconfig(struct ieee80211_
+ 		WARN_ON(local->resuming);
+ 		res = drv_add_interface(local, sdata);
+ 		if (WARN_ON(res)) {
+-			RCU_INIT_POINTER(local->monitor_sdata, NULL);
+-			synchronize_net();
+-			kfree(sdata);
++			ieee80211_handle_reconfig_failure(local);
++			return res;
+ 		}
+ 	}
+ 
+@@ -2047,6 +2054,12 @@ int ieee80211_reconfig(struct ieee80211_
+ 			    ieee80211_sdata_running(sdata))
+ 				drv_remove_interface(local, sdata);
+ 		}
++
++		sdata = wiphy_dereference(local->hw.wiphy,
++					  local->monitor_sdata);
++		if (sdata && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
++			drv_remove_interface(local, sdata);
++
+ 		ieee80211_handle_reconfig_failure(local);
+ 		return res;
+ 	}
