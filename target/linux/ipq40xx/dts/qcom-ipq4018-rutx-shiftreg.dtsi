@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Teltonika RUTX boards with 74HC595 shift registers as I/O expander.
+ * This replaced the STM32 I/O expander on newer hardware revisions.
+ */
+
+#include "qcom-ipq4018-rutx.dtsi"
+
+#include <dt-bindings/leds/common.h>
+
+/ {
+	spi-gpio {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sck-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
+		num-chipselects = <1>;
+
+		shift_io: gpio@0 {
+			compatible = "fairchild,74hc595";
+			reg = <0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			/*
+			 * Some boards only populate two registers, the
+			 * third byte is shifted out without effect.
+			 */
+			registers-number = <3>;
+			spi-max-frequency = <10000000>;
+		};
+	};
+};
