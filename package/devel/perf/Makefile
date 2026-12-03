@@ -76,10 +76,6 @@ MAKE_FLAGS = \
 	O=$(PKG_BUILD_DIR) \
 	prefix=/usr
 
-ifneq ($(filter $(LINUX_KARCH),powerpc mips),)
-	MAKE_FLAGS += NO_AUXTRACE=1
-endif
-
 define Build/Compile
 	+$(MAKE) $(PKG_JOBS) $(MAKE_FLAGS) \
 		--no-print-directory \
