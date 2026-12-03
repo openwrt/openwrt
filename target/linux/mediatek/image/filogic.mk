@@ -3763,6 +3763,22 @@ define Device/totolink_x6000r
 endef
 TARGET_DEVICES += totolink_x6000r
 
+define Device/tplink_archer-ax55-pro-v2
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer AX55 Pro
+  DEVICE_VARIANT := v2
+  DEVICE_DTS := mt7981b-tplink-archer-ax55-pro-v2
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	kmod-phy-maxlinear kmod-usb3 kmod-usb-ledtrig-usbport
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 51200k
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += tplink_archer-ax55-pro-v2
+
 define Device/tplink_archer-ax80-v1
   DEVICE_VENDOR := TP-Link
   DEVICE_MODEL := Archer AX80

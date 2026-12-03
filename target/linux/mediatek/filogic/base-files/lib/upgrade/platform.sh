@@ -351,6 +351,7 @@ platform_do_upgrade() {
 	mercusys,mr80x-v3|\
 	mercusys,mr85x|\
 	mercusys,mr90x-v1|\
+	tplink,archer-ax55-pro-v2|\
 	tplink,archer-ax80-v1|\
 	tplink,archer-ax80-v1-eu|\
 	tplink,be450|\
