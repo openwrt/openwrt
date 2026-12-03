@@ -1,0 +1,59 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 21 Nov 2026 22:13:36 +0100
+Subject: [PATCH] wifi: mac80211: keep control port frames of the 802.3 path
+ local
+
+Since commit a8c4d76a8dd4 ("mac80211: do not accept/forward invalid
+EAPOL frames"), ieee80211_frame_allowed() accepts a control port frame
+only to the own address or the PAE group address.
+ieee80211_deliver_skb() also never forwards such a frame within the
+BSS. The 802.3 path applies neither rule: __ieee80211_rx_handle_8023()
+accepts a control port frame to any address, and ieee80211_rx_8023()
+forwards it. An AP thus forwards a decapsulated EAPOL frame to another
+station, or to all stations if the frame goes to the PAE group address.
+
+Apply both rules to every control port frame on the 802.3 path.
+
+Fixes: 80a915ec4427 ("mac80211: add rx decapsulation offload support")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5141,6 +5141,7 @@ static void ieee80211_rx_8023(struct iee
+ 	struct sta_info *sta = rx->sta;
+ 	struct link_sta_info *link_sta;
+ 	struct sk_buff *skb = rx->skb;
++	struct ethhdr *ehdr = (struct ethhdr *)skb->data;
+ 	void *sa = skb->data + ETH_ALEN;
+ 	void *da = skb->data;
+ 
+@@ -5172,7 +5173,8 @@ static void ieee80211_rx_8023(struct iee
+ 
+ 	ieee80211_flow_learn(rx);
+ 
+-	if (fast_rx->internal_forward) {
++	if (fast_rx->internal_forward &&
++	    ehdr->h_proto != fast_rx->control_port_protocol) {
+ 		struct sk_buff *xmit_skb = NULL;
+ 		if (is_multicast_ether_addr(da)) {
+ 			xmit_skb = skb_copy(skb, GFP_ATOMIC);
+@@ -5460,6 +5462,7 @@ static void __ieee80211_rx_handle_8023(s
+ 	struct ieee80211_fast_rx *fast_rx;
+ 	struct ieee80211_rx_data rx;
+ 	struct sta_info *sta;
++	struct ethhdr *ehdr;
+ 	int link_id = -1;
+ 
+ 	memset(&rx, 0, sizeof(rx));
+@@ -5495,6 +5498,11 @@ static void __ieee80211_rx_handle_8023(s
+ 	if (!fast_rx)
+ 		goto drop;
+ 
++	ehdr = (struct ethhdr *)skb->data;
++	if (ehdr->h_proto == fast_rx->control_port_protocol &&
++	    !ieee80211_is_control_port_dest(rx.sdata, ehdr->h_dest))
++		goto drop;
++
+ 	ieee80211_rx_8023(&rx, fast_rx, skb->len);
+ 	return;
+ 
