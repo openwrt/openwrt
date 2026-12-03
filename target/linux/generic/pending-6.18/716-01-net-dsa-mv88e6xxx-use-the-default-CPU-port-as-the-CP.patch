@@ -1,0 +1,41 @@
+From 444229d090ea2afddaf4cd39b2a451aecb5b0b48 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 7 Dec 2026 13:13:52 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: use the default CPU port as the CPU
+ destination
+
+The CPU destination for trapped frames and the ingress and egress
+monitor destinations are switch wide. mv88e6xxx_setup_upstream_port()
+programs them for every port that is its own upstream port, and since
+dsa_upstream_port() returns the port itself for a CPU port, every CPU
+port does so. With several CPU ports, the last one set up wins.
+
+On the Turris Omnia, whose 88E6176 has CPU ports 5 and 6, DSA assigns
+all user ports to port 5 and only brings up its conduit, but trapped
+frames such as IGMP/MLD reports and STP BPDUs are sent to port 6. If
+its conduit is down, they are dropped.
+
+Only program the switch wide destinations from the CPU port that the
+user ports use by default. Nothing changes with a single CPU port.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -3346,7 +3346,12 @@ static int mv88e6xxx_setup_upstream_port
+ 			return err;
+ 	}
+ 
+-	if (port == upstream_port) {
++	/* Trapped and mirrored frames go to a single, switch wide
++	 * destination. Every CPU port is its own upstream port, so with
++	 * several of them, only program the one the user ports use by
++	 * default rather than whichever CPU port is set up last.
++	 */
++	if (port == upstream_port && port == dsa_switch_upstream_port(ds)) {
+ 		if (chip->info->ops->set_cpu_port) {
+ 			err = chip->info->ops->set_cpu_port(chip,
+ 							    upstream_port);
