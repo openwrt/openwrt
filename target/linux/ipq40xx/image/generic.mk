@@ -1335,6 +1335,15 @@ define Device/teltonika_rutx08
 endef
 TARGET_DEVICES += teltonika_rutx08
 
+define Device/teltonika_rutx09
+	$(call Device/teltonika_rutx-common)
+	$(call Device/teltonika_rutx-nowifi)
+	$(call Device/teltonika_rutx-modem)
+	DEVICE_MODEL := RUTX09
+	DEVICE_DTS := qcom-ipq4018-rutx09-stm32 qcom-ipq4018-rutx09
+endef
+TARGET_DEVICES += teltonika_rutx09
+
 define Device/teltonika_rutx10
 	$(call Device/teltonika_rutx-common)
 	DEVICE_MODEL := RUTX10
