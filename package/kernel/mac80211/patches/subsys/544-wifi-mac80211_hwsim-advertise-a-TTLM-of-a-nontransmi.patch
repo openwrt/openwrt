@@ -18,7 +18,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -3654,6 +3654,120 @@ static void hwsim_mbssid_crit_update_don
+@@ -3691,6 +3691,120 @@ static void hwsim_mbssid_crit_update_don
  	}
  }
  
@@ -139,7 +139,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
  				     struct ieee80211_vif *vif)
  {
-@@ -3694,6 +3808,7 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3733,6 +3847,7 @@ static void mac80211_hwsim_beacon_tx(voi
  
  	if (vif->type == NL80211_IFTYPE_AP) {
  		mac80211_hwsim_adv_ttlm_tbtt(data, vif, link_id, tbtt);
@@ -147,7 +147,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ieee80211_beacon_tbtt_set(vif, link_id, tbtt);
  	}
  
-@@ -3711,6 +3826,8 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3750,6 +3865,8 @@ static void mac80211_hwsim_beacon_tx(voi
  		if (dtim)
  			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
  						link_conf->dtim_period);
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		for (i = 0; i < ema->cnt; i++) {
  			skb = ema->bcn[i].skb;
-@@ -3736,6 +3853,9 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3775,6 +3892,9 @@ static void mac80211_hwsim_beacon_tx(voi
  		if (tim && tim->datalen >= 2 && !tim->data[0])
  			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
  						tim->data[1]);
@@ -166,13 +166,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, tbtt,
  					   skb);
  	}
-@@ -4425,20 +4545,10 @@ mac80211_hwsim_adv_ttlm_request(struct i
+@@ -4473,20 +4593,10 @@ mac80211_hwsim_adv_ttlm_request(struct i
  	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
  	unsigned long valid_links = vif->valid_links;
  	struct mac80211_hwsim_data *data = hw->priv;
 -	struct ieee80211_bss_conf *link_conf;
+ 	u64 switch_tsf, busy;
  	unsigned int link_id;
- 	u64 switch_tsf;
  	int ret;
  
 -	/* hwsim counts the mapping at the Beacon frames of a transmitted BSSID,
@@ -184,10 +184,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -			return -EOPNOTSUPP;
 -	}
 -
- 	ret = hwsim_adv_ttlm_switch_tsf(data, ttlm, params->links,
+ 	ret = hwsim_adv_ttlm_switch_tsf(data, vif, params->links,
  					params->switch_time, &switch_tsf);
  	if (ret)
-@@ -8006,6 +8116,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -8056,6 +8166,8 @@ static int mac80211_hwsim_new_radio(stru
  				      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
  		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_EPCS);
  		wiphy_ext_feature_set(hw->wiphy,

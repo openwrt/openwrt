@@ -34,8 +34,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	(invoked with the wiphy mutex held)
   * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
   *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
-  *	is requested or established. (invoked with the wiphy mutex held)
-@@ -5966,6 +5970,9 @@ struct cfg80211_ops {
+  *	is requested or established. The driver reports each step with
+@@ -5972,6 +5976,9 @@ struct cfg80211_ops {
  				    struct cfg80211_set_hw_timestamp *hwts);
  	int	(*set_ttlm)(struct wiphy *wiphy, struct net_device *dev,
  			    struct cfg80211_ttlm_params *params);
@@ -175,7 +175,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_ASSOC_MLO_RECONF: For a non-AP MLD station, request to
   *      add/remove links to/from the association. To indicate link
-@@ -7513,6 +7518,11 @@ enum nl80211_feature_flags {
+@@ -7516,6 +7521,11 @@ enum nl80211_feature_flags {
   *	that stay again after the event. The expiry comes before the TBTT at
   *	which the timer reaches 0, and the removed links keep running until
   *	user space stops them.
@@ -187,7 +187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7603,6 +7613,7 @@ enum nl80211_ext_feature_index {
+@@ -7606,6 +7616,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,
  	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,

@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_ap_chanwidth: Set the AP (including P2P GO) mode channel width for the
   *	given interface This is used e.g. for dynamic HT 20/40 MHz channel width
   *	changes during the lifetime of the BSS.
-@@ -5834,6 +5850,13 @@ struct cfg80211_ops {
+@@ -5840,6 +5856,13 @@ struct cfg80211_ops {
  			       struct net_device *dev,
  			       struct cfg80211_qos_map *qos_map);
  
@@ -183,7 +183,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		 u8 tsid, const u8 *peer, u8 user_prio, u16 admitted_time),
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -7363,6 +7363,10 @@ enum nl80211_feature_flags {
+@@ -7366,6 +7366,10 @@ enum nl80211_feature_flags {
   *
   * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
   *	%NL80211_CMD_UPDATE_BEACON.
@@ -194,7 +194,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE: The driver clears the Critical
   *	Update flag (IEEE 802.11be-2024, 9.4.1.4) in the Beacon frames of an
   *	AP link after the next DTIM Beacon frame (35.3.10), and reports it with
-@@ -7473,6 +7477,8 @@ enum nl80211_ext_feature_index {
+@@ -7476,6 +7480,8 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_PROBE_AP,
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,

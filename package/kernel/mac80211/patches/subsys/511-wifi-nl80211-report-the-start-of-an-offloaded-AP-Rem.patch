@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11148,6 +11148,46 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11155,6 +11155,46 @@ cfg80211_6ghz_power_type(u8 control, u32
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
  
  /**
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @link_id: link ID of the AP link, 0 for an AP that is not an AP MLD
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1616,6 +1616,18 @@
+@@ -1619,6 +1619,18 @@
   *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
   *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
   *
@@ -94,7 +94,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1913,6 +1925,8 @@ enum nl80211_commands {
+@@ -1916,6 +1928,8 @@ enum nl80211_commands {
  	NL80211_CMD_ADV_TTLM_ESTABLISHED,
  	NL80211_CMD_ADV_TTLM_ENDED,
  
@@ -103,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3434,6 +3448,19 @@ enum nl80211_commands {
+@@ -3437,6 +3451,19 @@ enum nl80211_commands {
   *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
   *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
   *
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4052,6 +4079,11 @@ enum nl80211_attrs {
+@@ -4055,6 +4082,11 @@ enum nl80211_attrs {
  	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
  	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
  
@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7514,14 +7546,15 @@ enum nl80211_feature_flags {
+@@ -7517,14 +7549,15 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
   *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,

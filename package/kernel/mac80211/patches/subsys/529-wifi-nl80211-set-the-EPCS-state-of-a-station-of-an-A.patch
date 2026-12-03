@@ -47,8 +47,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * DOC: Scanning and BSS list handling
   *
   * The scanning process itself is fairly simple, but cfg80211 offers quite
-@@ -5662,6 +5681,9 @@ struct mgmt_frame_regs {
-  *	rejects a new request with -EBUSY until the device ended it.
+@@ -5668,6 +5687,9 @@ struct mgmt_frame_regs {
+  *	request. The driver ignores the cookie of a mapping that ended already.
   *	(invoked with the wiphy mutex held)
   * @set_epcs: Enable/Disable EPCS for station mode.
 + * @set_sta_epcs: for an AP MLD, set the EPCS priority access state of an
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @get_radio_mask: get bitmask of radios in use.
   *	(invoked with the wiphy mutex held)
   * @assoc_ml_reconf: Request a non-AP MLO connection to perform ML
-@@ -6066,6 +6088,8 @@ struct cfg80211_ops {
+@@ -6072,6 +6094,8 @@ struct cfg80211_ops {
  				   struct cfg80211_ml_reconf_req *req);
  	int	(*set_epcs)(struct wiphy *wiphy, struct net_device *dev,
  			    bool val);
@@ -86,7 +86,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
   *	user space about the next NAN Discovery Window (DW). User space may use
-@@ -3227,7 +3238,7 @@ enum nl80211_commands {
+@@ -3230,7 +3241,7 @@ enum nl80211_commands {
   *      to be removed from the MLO association.
   *
   * @NL80211_ATTR_EPCS: Flag attribute indicating that EPCS is enabled for a
@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_ATTR_EXT_MLD_CAPA_AND_OPS: Extended MLD capabilities and operations.
   *	For association and link reconfiguration, indicates extra capabilities
-@@ -7600,6 +7611,9 @@ enum nl80211_feature_flags {
+@@ -7603,6 +7614,9 @@ enum nl80211_feature_flags {
   *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
   *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
   *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7693,6 +7707,7 @@ enum nl80211_ext_feature_index {
+@@ -7696,6 +7710,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_NEG_TTLM,
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,

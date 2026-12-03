@@ -13,7 +13,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -8106,6 +8106,15 @@ unsigned int cfg80211_classify8021d(stru
+@@ -8113,6 +8113,15 @@ unsigned int cfg80211_classify8021d(stru
  				    struct cfg80211_qos_map *qos_map);
  
  /**
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @eid: element ID
 --- a/net/wireless/util.c
 +++ b/net/wireless/util.c
-@@ -1014,19 +1014,30 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1015,19 +1015,30 @@ unsigned int cfg80211_classify8021d(stru
  		return 0;
  	}
  
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				ret = i;
  				goto out;
  			}
-@@ -1037,7 +1048,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1038,7 +1049,7 @@ unsigned int cfg80211_classify8021d(stru
  	 * Most Significant Bits (MSBs) of the DSCP are used as the
  	 * corresponding L2 markings.
  	 */
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Handle specific DSCP values for which the default mapping (as
  	 * described above) doesn't adhere to the intended usage of the DSCP
-@@ -1050,7 +1061,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1051,7 +1062,7 @@ unsigned int cfg80211_classify8021d(stru
  	 * - Real-Time Interactive: CS4
  	 * - Signaling: CS5
  	 */
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case 10:
  	case 12:
  	case 14:
-@@ -1095,7 +1106,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1096,7 +1107,7 @@ unsigned int cfg80211_classify8021d(stru
  out:
  	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
  }

@@ -43,10 +43,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct ieee80211_vif - per-interface data
   *
   * Data in this structure is continually present for driver
-@@ -4761,6 +4773,12 @@ struct ieee80211_prep_tx_info {
-  *	again, and @ttlm maps every TID to all links of the station. A driver
-  *	that implements this sets %NL80211_EXT_FEATURE_AP_NEG_TTLM. This
-  *	callback can sleep.
+@@ -4768,6 +4780,12 @@ struct ieee80211_prep_tx_info {
+  *	applies the mapping again when it adds the station. A driver that
+  *	implements this sets %NL80211_EXT_FEATURE_AP_NEG_TTLM. This callback
+  *	can sleep.
 + * @sta_set_epcs: for an AP MLD, set the EPCS priority access state of a link
 + *	of the given non-AP MLD: enabled with @epcs, torn down with %NULL
 + *	@epcs. mac80211 tears the state down when the station disassociates
@@ -54,9 +54,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	driver that implements this sets %NL80211_EXT_FEATURE_AP_EPCS. This
 + *	callback can sleep.
   * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping of the given
-  *	cookie, when a link of the AP MLD stops before its end. The driver
-  *	stops the mapping in the device and reports no further step of it;
-@@ -5248,6 +5266,9 @@ struct ieee80211_ops {
+  *	cookie, when a link of the AP MLD stops before its end. cfg80211 calls
+  *	this once for a mapping. The driver stops the mapping in the device if
+@@ -5257,6 +5275,9 @@ struct ieee80211_ops {
  	int (*set_sta_ttlm)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			    struct ieee80211_sta *sta,
  			    const struct ieee80211_neg_ttlm *ttlm);

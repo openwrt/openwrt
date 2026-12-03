@@ -42,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct cfg80211_pmsr_request *pmsr_request;
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -1726,6 +1726,8 @@ static void mac80211_hwsim_write_tsf(str
+@@ -1727,6 +1727,8 @@ static void mac80211_hwsim_write_tsf(str
  struct hwsim_tx_cb {
  	int cookie;
  	u8 orig_addrs[sizeof_field(struct ieee80211_hdr, addrs)];
@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  static struct hwsim_tx_cb *hwsim_tx_cb(struct sk_buff *skb)
-@@ -1917,7 +1919,7 @@ static void mac80211_hwsim_tx_frame_nl(s
+@@ -1918,7 +1920,7 @@ static void mac80211_hwsim_tx_frame_nl(s
  				       struct sk_buff *my_skb,
  				       int dst_portid,
  				       struct ieee80211_channel *channel,
@@ -60,7 +60,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct sk_buff *skb;
  	struct mac80211_hwsim_data *data = hw->priv;
-@@ -2005,6 +2007,7 @@ static void mac80211_hwsim_tx_frame_nl(s
+@@ -2006,6 +2008,7 @@ static void mac80211_hwsim_tx_frame_nl(s
  	cookie = atomic_inc_return(&data->pending_cookie);
  	cb = hwsim_tx_cb(my_skb);
  	cb->cookie = cookie;
@@ -68,7 +68,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (orig_addrs)
  		memcpy(cb->orig_addrs, orig_addrs, sizeof(cb->orig_addrs));
  	else
-@@ -2768,7 +2771,7 @@ static void mac80211_hwsim_tx(struct iee
+@@ -2763,7 +2766,7 @@ static void mac80211_hwsim_tx(struct iee
  
  	if (_portid || hwsim_virtio_enabled)
  		return mac80211_hwsim_tx_frame_nl(hw, skb, _portid, channel,
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* NO wmediumd detected, perfect medium simulation */
  	data->tx_pkts++;
-@@ -2807,6 +2810,41 @@ void ieee80211_hwsim_wake_tx_queue(struc
+@@ -2802,6 +2805,41 @@ void ieee80211_hwsim_wake_tx_queue(struc
  		mac80211_hwsim_tx(hw, &control, skb);
  }
  
@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int mac80211_hwsim_start(struct ieee80211_hw *hw)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
-@@ -2826,6 +2864,8 @@ static void mac80211_hwsim_stop(struct i
+@@ -2821,6 +2859,8 @@ static void mac80211_hwsim_stop(struct i
  	for (i = 0; i < ARRAY_SIZE(data->link_data); i++)
  		hrtimer_cancel(&data->link_data[i].beacon_timer);
  
@@ -128,7 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	while (!skb_queue_empty(&data->pending))
  		ieee80211_free_txskb(hw, skb_dequeue(&data->pending));
  
-@@ -2905,9 +2945,8 @@ static void mac80211_hwsim_remove_interf
+@@ -2933,9 +2973,8 @@ static void mac80211_hwsim_remove_interf
  		mac80211_hwsim_config_mac_nl(hw, vif->addr, false);
  }
  
@@ -140,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct mac80211_hwsim_data *data = hw->priv;
  	u32 _portid = READ_ONCE(data->wmediumd);
-@@ -2920,7 +2959,8 @@ void mac80211_hwsim_tx_frame(struct ieee
+@@ -2948,7 +2987,8 @@ void mac80211_hwsim_tx_frame(struct ieee
  	}
  
  	if (_portid || hwsim_virtio_enabled)
@@ -150,7 +150,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	data->tx_pkts++;
  	data->tx_bytes += skb->len;
-@@ -2928,6 +2968,182 @@ void mac80211_hwsim_tx_frame(struct ieee
+@@ -2956,6 +2996,182 @@ void mac80211_hwsim_tx_frame(struct ieee
  	dev_kfree_skb(skb);
  }
  
@@ -333,7 +333,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u64 hwsim_tbtt_at_or_after(u64 tsf, u64 bcn_int)
  {
  	u64 rem;
-@@ -3536,6 +3752,7 @@ static int mac80211_hwsim_sta_remove(str
+@@ -3577,6 +3793,7 @@ static int mac80211_hwsim_sta_remove(str
  {
  	hwsim_check_magic(vif);
  	hwsim_clear_sta_magic(sta);
@@ -341,7 +341,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return 0;
  }
-@@ -5240,13 +5457,49 @@ static int mac80211_hwsim_sta_set_scs(st
+@@ -5290,13 +5507,49 @@ static int mac80211_hwsim_sta_set_scs(st
  				      u8 n_desc)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
@@ -391,7 +391,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  #ifdef CPTCFG_MAC80211_DEBUGFS
-@@ -6942,6 +7195,7 @@ static int mac80211_hwsim_new_radio(stru
+@@ -6992,6 +7245,7 @@ static int mac80211_hwsim_new_radio(stru
  	}
  
  	skb_queue_head_init(&data->pending);
@@ -399,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	SET_IEEE80211_DEV(hw, data->dev);
  	if (!param->perm_addr) {
-@@ -7647,6 +7901,11 @@ static int hwsim_tx_info_frame_received_
+@@ -7697,6 +7951,11 @@ static int hwsim_tx_info_frame_received_
  
  	mac80211_hwsim_monitor_rx(data2->hw, skb, data2->channel);
  

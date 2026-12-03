@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -2907,6 +2907,31 @@ static void hwsim_epcs_links_del(struct
+@@ -2902,6 +2902,31 @@ static void hwsim_epcs_links_del(struct
  	}
  }
  
@@ -73,7 +73,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int mac80211_hwsim_start(struct ieee80211_hw *hw)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
-@@ -2928,6 +2953,7 @@ static void mac80211_hwsim_stop(struct i
+@@ -2923,6 +2948,7 @@ static void mac80211_hwsim_stop(struct i
  
  	hwsim_ul_streams_del(data, NULL, -1);
  	hwsim_epcs_links_del(data);
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	while (!skb_queue_empty(&data->pending))
  		ieee80211_free_txskb(hw, skb_dequeue(&data->pending));
-@@ -3666,8 +3692,10 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3705,8 +3731,10 @@ static void mac80211_hwsim_beacon_tx(voi
  		tbtt -= rem;
  	}
  
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (link_conf->ema_ap) {
  		struct ieee80211_ema_beacons *ema;
-@@ -5932,6 +5960,125 @@ nomem:
+@@ -5982,6 +6010,125 @@ nomem:
  	return -ENOMEM;
  }
  
@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CPTCFG_MAC80211_DEBUGFS
  #define HWSIM_DEBUGFS_OPS					\
  	.link_add_debugfs = mac80211_hwsim_link_add_debugfs,
-@@ -5957,6 +6104,11 @@ nomem:
+@@ -6007,6 +6154,11 @@ nomem:
  	.conf_tx = mac80211_hwsim_conf_tx,			\
  	.get_survey = mac80211_hwsim_get_survey,		\
  	.sta_set_scs = mac80211_hwsim_sta_set_scs,		\
@@ -231,7 +231,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	CFG80211_TESTMODE_CMD(mac80211_hwsim_testmode_cmd)	\
  	.ampdu_action = mac80211_hwsim_ampdu_action,		\
  	.flush = mac80211_hwsim_flush,				\
-@@ -6230,7 +6382,8 @@ static const struct ieee80211_sband_ifty
+@@ -6280,7 +6432,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -241,7 +241,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -6348,7 +6501,8 @@ static const struct ieee80211_sband_ifty
+@@ -6398,7 +6551,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -251,7 +251,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -6510,7 +6664,8 @@ static const struct ieee80211_sband_ifty
+@@ -6560,7 +6714,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -261,7 +261,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -6645,7 +6800,8 @@ static const struct ieee80211_sband_ifty
+@@ -6695,7 +6850,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -271,7 +271,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -6835,7 +6991,8 @@ static const struct ieee80211_sband_ifty
+@@ -6885,7 +7041,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -6991,7 +7148,8 @@ static const struct ieee80211_sband_ifty
+@@ -7041,7 +7198,8 @@ static const struct ieee80211_sband_ifty
  				.mac_cap_info[2] =
  					IEEE80211_HE_MAC_CAP2_BSR |
  					IEEE80211_HE_MAC_CAP2_MU_CASCADING |
@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				.mac_cap_info[3] =
  					IEEE80211_HE_MAC_CAP3_OMI_CONTROL |
  					IEEE80211_HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_3,
-@@ -7799,6 +7957,9 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7849,6 +8007,9 @@ static int mac80211_hwsim_new_radio(stru
  	for (i = 0; i < ARRAY_SIZE(data->airtime); i++)
  		spin_lock_init(&data->airtime[i].lock);
  
@@ -301,7 +301,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	data->rx_rssi = DEFAULT_RX_RSSI;
  
  	INIT_DELAYED_WORK(&data->roc_start, hw_roc_start);
-@@ -7889,6 +8050,7 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7939,6 +8100,7 @@ static int mac80211_hwsim_new_radio(stru
  			      NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION);
  	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SCS);
  	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_MSCS);
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hw->wiphy->interface_modes = param->iftypes;
  
-@@ -8087,6 +8249,10 @@ static int mac80211_hwsim_new_radio(stru
+@@ -8137,6 +8299,10 @@ static int mac80211_hwsim_new_radio(stru
  	debugfs_create_file("simulate_incumbent_signal_interference", 0200,
  			    data->debugfs,
  			    data, &hwsim_simulate_incumbent_signal_fops);

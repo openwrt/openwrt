@@ -144,7 +144,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_radar_background: Configure dedicated offchannel chain available for
   *	radar/CAC detection on some hw. This chain can't be used to transmit
   *	or receive frames and it is bounded to a running wdev.
-@@ -4956,6 +4971,8 @@ struct ieee80211_ops {
+@@ -4965,6 +4980,8 @@ struct ieee80211_ops {
  	void (*offset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			   s64 offset);
  	void (*reset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif);
@@ -153,7 +153,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int (*tx_last_beacon)(struct ieee80211_hw *hw);
  	void (*link_sta_statistics)(struct ieee80211_hw *hw,
  				    struct ieee80211_vif *vif,
-@@ -5257,6 +5274,11 @@ struct ieee80211_ops {
+@@ -5266,6 +5283,11 @@ struct ieee80211_ops {
  			struct ieee80211_btwt_sched *sched);
  	void (*del_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			 struct ieee80211_bss_conf *link_conf, u8 id);

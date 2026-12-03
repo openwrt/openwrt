@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -5684,6 +5684,10 @@ struct mgmt_frame_regs {
+@@ -5690,6 +5690,10 @@ struct mgmt_frame_regs {
   * @set_sta_epcs: for an AP MLD, set the EPCS priority access state of an
   *	associated non-AP MLD, see %NL80211_CMD_EPCS_CFG.
   *	(invoked with the wiphy mutex held)
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @get_radio_mask: get bitmask of radios in use.
   *	(invoked with the wiphy mutex held)
   * @assoc_ml_reconf: Request a non-AP MLO connection to perform ML
-@@ -6090,6 +6094,8 @@ struct cfg80211_ops {
+@@ -6096,6 +6100,8 @@ struct cfg80211_ops {
  			    bool val);
  	int	(*set_sta_epcs)(struct wiphy *wiphy, struct net_device *dev,
  				struct cfg80211_sta_epcs_params *params);
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
   *	user space about the next NAN Discovery Window (DW). User space may use
-@@ -2459,7 +2469,9 @@ enum nl80211_commands {
+@@ -2462,7 +2472,9 @@ enum nl80211_commands {
   *	request, link setup confirm, link teardown, etc.). Values are
   *	described in the TDLS (802.11z) specification.
   * @NL80211_ATTR_TDLS_DIALOG_TOKEN: Non-zero token for uniquely identifying a
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_TDLS_OPERATION: High level TDLS operation; see
   *	&enum nl80211_tdls_operation, represented as a u8.
   * @NL80211_ATTR_TDLS_SUPPORT: A flag indicating the device can operate
-@@ -7614,6 +7626,9 @@ enum nl80211_feature_flags {
+@@ -7617,6 +7629,9 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
   *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
   *	the AP MLD interface.
@@ -90,7 +90,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7708,6 +7723,7 @@ enum nl80211_ext_feature_index {
+@@ -7711,6 +7726,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_EPCS,

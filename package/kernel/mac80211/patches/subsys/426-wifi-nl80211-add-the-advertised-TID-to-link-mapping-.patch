@@ -4,45 +4,48 @@ Subject: [PATCH] wifi: nl80211: add the advertised TID-to-link mapping of an AP
  MLD
 
 An AP MLD disables a link for all associated non-AP MLDs with an
-advertised TID-to-link mapping (IEEE 802.11be-2024 35.3.7.2.4). cfg80211
-handles the negotiated mapping of a station only, so user space cannot
-request an advertised one.
+advertised TID-to-link mapping (IEEE 802.11be-2024). cfg80211 handles
+the negotiated mapping of a station only, so user space cannot request
+an advertised one.
 
 The mapping depends on timing that user space does not see. It is
-established at a TBTT, the Mapping Switch Time field holds bits 10 to 25
-of the TSF of each link at that TBTT, and the Expected Duration field
-counts down in each Beacon frame once the mapping is established.
+established at the TBTT of a DTIM Beacon frame on one of the links of
+the AP MLD. The Mapping Switch Time field holds bits 10 to 25 of the TSF
+of each link at that TBTT. The Expected Duration field counts down in
+each Beacon frame once the mapping is established.
 
-Add a command with which user space requests a mapping of all TIDs to a
-set of links for a duration. Add an extended feature with which the
-driver declares that it times the switch and the end, disables the other
-links while the mapping is established and keeps the Expected Duration
-field current. The driver reports the Mapping Switch Time field of each
-link when it scheduled the mapping, then the establishment and the end,
-so that user space builds the element of each step.
+Add a command with which user space requests a mapping of all TIDs to
+links for a time. Add an extended feature for a driver that times the
+switch and the end. The driver disables the other links while the
+mapping is established, and keeps the Expected Duration field current.
+It reports the Mapping Switch Time field of each link when it scheduled
+the mapping, then the establishment and the end. User space builds the
+element of each step from these events.
 
 cfg80211 keeps one mapping per AP MLD. It rejects a request while
 another mapping is requested or established, and names the mapping with
-a cookie in the reply and in each event. The driver gets the cookie with
-the request and passes it back with each step, so that cfg80211 drops a
-late step of an earlier mapping. cfg80211 checks the cookie and sends
-the event of a step under the event lock of the interface, so that no
-step of a mapping follows the end of the mapping. A link that stops
-beaconing changes the
-links of the AP MLD, so cfg80211 then cancels the mapping in the driver
-with a new operation and ends it for user space.
+a cookie in the reply and in each event. The driver passes the cookie
+back with each step, so that cfg80211 drops a late step of an earlier
+mapping. A link that stops beaconing changes the links of the AP MLD, so
+cfg80211 then cancels the mapping in the driver with a new operation.
+The mapping ends for user space only with the end that the driver
+reports, since a device can keep a mapping that it cannot stop.
+
+An interface that goes down or changes its type has no BSS, so no
+mapping is in force. cfg80211 then ends a mapping that the driver did
+not end, and ignores a later report of it. This also covers a driver
+that cannot report any more, for example after a failed hardware
+restart.
 
 The remaining Expected Duration of a frame counts from the most recent
-TBTT (9.4.2.324), which user space does not see either. The driver
-reports the CLOCK_BOOTTIME of the TBTT at which the mapping was
-established, and with the start on each link that of the first TBTT of
-the link at or after it. CLOCK_BOOTTIME is the clock of the other
-nl80211 timestamps and the clock that user space reads without a TSF.
+TBTT, which user space does not see either. The driver reports the
+CLOCK_BOOTTIME of the TBTT at which the mapping was established. With
+the start on each link, it reports that of the first TBTT of the link at
+or after it. CLOCK_BOOTTIME is the clock of the other nl80211 timestamps
+and the clock that user space reads without a TSF.
 
 Each step enables or disables links, which is a critical update, so a
-request also needs NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE. The Mapping
-Switch Time field holds 16 bits of the TSF in TUs, which bounds the
-switch time to 0xffff TUs.
+request also needs NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -98,24 +101,30 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct station_parameters - station parameters
   *
   * Used to change and create a new station.
-@@ -5252,6 +5295,16 @@ struct mgmt_frame_regs {
+@@ -5252,6 +5295,22 @@ struct mgmt_frame_regs {
   *
   * @set_hw_timestamp: Enable/disable HW timestamping of TM/FTM frames.
   * @set_ttlm: set the TID to link mapping.
 + * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
 + *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
-+ *	is requested or established. (invoked with the wiphy mutex held)
++ *	is requested or established. The driver reports each step with
++ *	cfg80211_adv_ttlm_notify(). It also reports the end of a mapping that
++ *	the device lost, for example in a hardware restart, which cfg80211
++ *	does not see. When the interface goes down or changes its type,
++ *	cfg80211 ends the mapping itself and ignores a later report of it.
++ *	(invoked with the wiphy mutex held)
 + * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping with the given
-+ *	cookie. cfg80211 calls it when a link of the AP MLD stops before the
-+ *	end of the mapping, and then reports %NL80211_CMD_ADV_TTLM_ENDED
-+ *	itself. The driver stops the mapping in the device and reports no
-+ *	further step of it. A driver whose device cannot stop a mapping
-+ *	rejects a new request with -EBUSY until the device ended it.
++ *	cookie. cfg80211 calls it once, when a link of the AP MLD stops before
++ *	the end of the mapping. The driver stops the mapping in the device if
++ *	it can. It reports %NL80211_CMD_ADV_TTLM_ENDED when the device ended
++ *	the mapping, which can be at its regular end or after a hardware
++ *	restart. Until then, cfg80211 keeps the mapping and rejects a new
++ *	request. The driver ignores the cookie of a mapping that ended already.
 + *	(invoked with the wiphy mutex held)
   * @set_epcs: Enable/Disable EPCS for station mode.
   * @get_radio_mask: get bitmask of radios in use.
   *	(invoked with the wiphy mutex held)
-@@ -5638,6 +5691,10 @@ struct cfg80211_ops {
+@@ -5638,6 +5697,10 @@ struct cfg80211_ops {
  				    struct cfg80211_set_hw_timestamp *hwts);
  	int	(*set_ttlm)(struct wiphy *wiphy, struct net_device *dev,
  			    struct cfg80211_ttlm_params *params);
@@ -126,15 +135,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32	(*get_radio_mask)(struct wiphy *wiphy, struct net_device *dev);
  	int     (*assoc_ml_reconf)(struct wiphy *wiphy, struct net_device *dev,
  				   struct cfg80211_ml_reconf_req *req);
-@@ -7300,6 +7357,7 @@ struct wireless_dev {
+@@ -7300,6 +7363,8 @@ struct wireless_dev {
  			struct cfg80211_chan_def preset_chandef;
  			u8 ssid[IEEE80211_MAX_SSID_LEN];
  			u8 ssid_len;
 +			atomic64_t adv_ttlm_cookie;
++			u64 adv_ttlm_cancelled;
  		} ap;
  		struct {
  			struct cfg80211_internal_bss *current_bss;
-@@ -10769,6 +10827,19 @@ void cfg80211_crit_update_done(struct ne
+@@ -10769,6 +10834,19 @@ void cfg80211_crit_update_done(struct ne
  			       u32 crit_update_id);
  
  /**
@@ -286,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		.cmd = NL80211_CMD_ASSOC_MLO_RECONF,
  		.doit = nl80211_assoc_ml_reconf,
  		.flags = GENL_UNS_ADMIN_PERM,
-@@ -21565,6 +21667,125 @@ void cfg80211_crit_update_done(struct ne
+@@ -21565,6 +21667,142 @@ void cfg80211_crit_update_done(struct ne
  }
  EXPORT_SYMBOL(cfg80211_crit_update_done);
  
@@ -335,13 +345,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	return NULL;
 +}
 +
-+static void nl80211_send_adv_ttlm(struct net_device *dev, struct sk_buff *msg,
-+				  gfp_t gfp)
-+{
-+	genlmsg_multicast_netns(&nl80211_fam, wiphy_net(dev->ieee80211_ptr->wiphy),
-+				msg, 0, NL80211_MCGRP_MLME, gfp);
-+}
-+
 +void cfg80211_adv_ttlm_notify(struct net_device *dev,
 +			      const struct cfg80211_adv_ttlm_event *event,
 +			      gfp_t gfp)
@@ -358,21 +361,22 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		    event->cmd != NL80211_CMD_ADV_TTLM_ENDED))
 +		return;
 +
-+	if (WARN_ON(wdev->iftype != NL80211_IFTYPE_AP))
++	/* A late step of a mapping that ended. The interface down and a type
++	 * change end each mapping, and u.ap is void after a type change.
++	 */
++	if (wdev->iftype != NL80211_IFTYPE_AP || !event->cookie ||
++	    atomic64_read(cookie) != event->cookie)
 +		return;
 +
 +	if (WARN_ON(event->cmd == NL80211_CMD_ADV_TTLM_STARTED &&
 +		    !(wdev->valid_links & BIT(event->link_id))))
 +		return;
 +
-+	if (!event->cookie)
-+		return;
-+
 +	msg = nl80211_adv_ttlm_msg(dev, event, gfp);
-+	if (!msg)
-+		return;
 +
-+	/* the event goes out before the ENDED event of a stop, or not at all */
++	/* No event of a mapping goes out after the end of the mapping. The end
++	 * clears the cookie also where its event cannot go out.
++	 */
 +	spin_lock_irqsave(&wdev->event_lock, flags);
 +	if (atomic64_read(cookie) != event->cookie ||
 +	    (event->cmd == NL80211_CMD_ADV_TTLM_ENDED &&
@@ -382,7 +386,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return;
 +	}
 +
-+	nl80211_send_adv_ttlm(dev, msg, GFP_ATOMIC);
++	if (msg)
++		genlmsg_multicast_netns(&nl80211_fam, wiphy_net(wdev->wiphy),
++					msg, 0, NL80211_MCGRP_MLME, GFP_ATOMIC);
 +	spin_unlock_irqrestore(&wdev->event_lock, flags);
 +}
 +EXPORT_SYMBOL(cfg80211_adv_ttlm_notify);
@@ -390,11 +396,33 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +void nl80211_adv_ttlm_stop(struct cfg80211_registered_device *rdev,
 +			   struct wireless_dev *wdev)
 +{
++	u64 cookie = atomic64_read(&wdev->u.ap.adv_ttlm_cookie);
++
++	lockdep_assert_wiphy(wdev->wiphy);
++
++	/* the mapping lasts until the driver reports its end */
++	if (!cookie || cookie == wdev->u.ap.adv_ttlm_cancelled)
++		return;
++
++	wdev->u.ap.adv_ttlm_cancelled = cookie;
++	rdev_adv_ttlm_cancel(rdev, wdev->netdev, cookie);
++}
++
++/* An interface that went down or changes its type has no BSS, so no mapping
++ * is in force, and the driver need not report the end any more.
++ */
++void nl80211_adv_ttlm_drop(struct wireless_dev *wdev)
++{
 +	struct cfg80211_adv_ttlm_event event = {
 +		.cmd = NL80211_CMD_ADV_TTLM_ENDED,
 +	};
 +	unsigned long flags;
 +	struct sk_buff *msg;
++
++	lockdep_assert_wiphy(wdev->wiphy);
++
++	if (wdev->iftype != NL80211_IFTYPE_AP)
++		return;
 +
 +	spin_lock_irqsave(&wdev->event_lock, flags);
 +	event.cookie = atomic64_xchg(&wdev->u.ap.adv_ttlm_cookie, 0);
@@ -402,11 +430,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!event.cookie)
 +		return;
 +
-+	rdev_adv_ttlm_cancel(rdev, wdev->netdev, event.cookie);
-+
 +	msg = nl80211_adv_ttlm_msg(wdev->netdev, &event, GFP_KERNEL);
 +	if (msg)
-+		nl80211_send_adv_ttlm(wdev->netdev, msg, GFP_KERNEL);
++		genlmsg_multicast_netns(&nl80211_fam, wiphy_net(wdev->wiphy),
++					msg, 0, NL80211_MCGRP_MLME, GFP_KERNEL);
 +}
 +
  void nl80211_mlo_reconf_add_done(struct net_device *dev,
@@ -547,18 +574,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wdev->conn_owner_nlportid = 0;
 --- a/net/wireless/nl80211.h
 +++ b/net/wireless/nl80211.h
-@@ -120,6 +120,8 @@ nl80211_radar_notify(struct cfg80211_reg
+@@ -120,6 +120,9 @@ nl80211_radar_notify(struct cfg80211_reg
  		     struct net_device *netdev, gfp_t gfp);
  
  void nl80211_send_ap_stopped(struct wireless_dev *wdev, unsigned int link_id);
 +void nl80211_adv_ttlm_stop(struct cfg80211_registered_device *rdev,
 +			   struct wireless_dev *wdev);
++void nl80211_adv_ttlm_drop(struct wireless_dev *wdev);
  
  void cfg80211_free_coalesce(struct cfg80211_coalesce *coalesce);
  
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1556,6 +1556,42 @@
+@@ -1556,6 +1556,45 @@
   *	the critical update has an ID. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -566,10 +594,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
 + *	directions, to the links of %NL80211_ATTR_MLO_ADV_TTLM_LINKS. Each of
 + *	these links must beacon, and at least one link of the AP MLD must be
-+ *	outside the mapping. The mapping is established
++ *	outside the mapping. The mapping is established about
 + *	%NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TIME TUs after the request, at the
-+ *	TBTT the driver picks, and lasts %NL80211_ATTR_MLO_ADV_TTLM_DURATION
-+ *	TUs. The driver disables the other links while it is established and
++ *	TBTT of a DTIM Beacon frame of one of the links that the driver picks,
++ *	and lasts %NL80211_ATTR_MLO_ADV_TTLM_DURATION TUs. The driver
++ *	disables the other links while it is established and
 + *	returns to the default mapping at the end. User space adds the
 + *	TID-To-Link Mapping element to the Beacon and Probe Response frames of
 + *	each link. Once the mapping is established, the driver finds the
@@ -578,9 +607,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	frame. The reply carries %NL80211_ATTR_COOKIE, which each event of the
 + *	mapping carries as well. A request while a mapping is requested or
 + *	established fails with -EBUSY. If a link of the AP MLD stops before
-+ *	the end, cfg80211 cancels the mapping in the driver, sends
-+ *	%NL80211_CMD_ADV_TTLM_ENDED and drops the later events of the driver
-+ *	for that mapping. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
++ *	the end, cfg80211 cancels the mapping in the driver. The mapping lasts
++ *	until %NL80211_CMD_ADV_TTLM_ENDED. A device that cannot stop a mapping
++ *	keeps it until its regular end. When the interface goes down or
++ *	changes its type, cfg80211 sends %NL80211_CMD_ADV_TTLM_ENDED for a
++ *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
 + * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
 + *	the requested mapping. Sent for each link of the AP MLD, with
 + *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
@@ -601,7 +632,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1845,6 +1881,11 @@ enum nl80211_commands {
+@@ -1845,6 +1884,11 @@ enum nl80211_commands {
  
  	NL80211_CMD_CRIT_UPDATE_DONE,
  
@@ -613,7 +644,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3343,6 +3384,23 @@ enum nl80211_commands {
+@@ -3343,6 +3387,23 @@ enum nl80211_commands {
   *	%NL80211_CMD_CRIT_UPDATE_DONE. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -637,7 +668,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3951,6 +4009,12 @@ enum nl80211_attrs {
+@@ -3951,6 +4012,12 @@ enum nl80211_attrs {
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
  	NL80211_ATTR_CRIT_UPDATE_ID,
  
@@ -650,7 +681,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7298,6 +7362,16 @@ enum nl80211_feature_flags {
+@@ -7298,6 +7365,16 @@ enum nl80211_feature_flags {
   *	ID of the current critical update. The driver does not track the flag
   *	of a nontransmitted BSSID and reports no event for it.
   *
@@ -667,7 +698,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
   */
-@@ -7383,6 +7457,7 @@ enum nl80211_ext_feature_index {
+@@ -7383,6 +7460,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
@@ -675,3 +706,32 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new features before the definition below */
  	NUM_NL80211_EXT_FEATURES,
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -1759,6 +1759,8 @@ static int cfg80211_netdev_notifier_call
+ 	case NETDEV_DOWN:
+ 		wiphy_lock(&rdev->wiphy);
+ 		cfg80211_update_iface_num(rdev, wdev->iftype, -1);
++		/* after the driver removed the interface in ndo_stop */
++		nl80211_adv_ttlm_drop(wdev);
+ 		if (rdev->scan_req && rdev->scan_req->req.wdev == wdev) {
+ 			if (WARN_ON(!rdev->scan_req->notified &&
+ 				    (!rdev->int_scan_req ||
+--- a/net/wireless/util.c
++++ b/net/wireless/util.c
+@@ -21,6 +21,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/nospec.h>
+ #include "core.h"
++#include "nl80211.h"
+ #include "rdev-ops.h"
+ 
+ 
+@@ -1249,6 +1250,7 @@ int cfg80211_change_iface(struct cfg8021
+ 
+ 		cfg80211_process_rdev_events(rdev);
+ 		cfg80211_mlme_purge_registrations(dev->ieee80211_ptr);
++		nl80211_adv_ttlm_drop(dev->ieee80211_ptr);
+ 
+ 		memset(&dev->ieee80211_ptr->u, 0,
+ 		       sizeof(dev->ieee80211_ptr->u));
