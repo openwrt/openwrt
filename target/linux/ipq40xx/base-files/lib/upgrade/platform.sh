@@ -251,6 +251,7 @@ platform_do_upgrade() {
 	teltonika,rutx12|\
 	teltonika,rutx14|\
 	teltonika,rutx50|\
+	teltonika,rutxr1|\
 	zte,mf18a|\
 	zte,mf282plus|\
 	zte,mf286d|\

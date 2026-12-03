@@ -1388,6 +1388,14 @@ define Device/teltonika_rutx50
 endef
 TARGET_DEVICES += teltonika_rutx50
 
+define Device/teltonika_rutxr1
+	$(call Device/teltonika_rutx-common)
+	$(call Device/teltonika_rutx-modem)
+	DEVICE_MODEL := RUTXR1
+	DEVICE_DTS := qcom-ipq4018-rutxr1-stm32 qcom-ipq4018-rutxr1
+endef
+TARGET_DEVICES += teltonika_rutxr1
+
 define Device/tel_x1pro
 	$(call Device/FitImage)
 	DEVICE_VENDOR := Telco
