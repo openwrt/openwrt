@@ -3,8 +3,8 @@ From: Qingfang Deng <qingfang.deng@linux.dev>
 Date: Thu, 3 Dec 2026 15:24:54 +0800
 Subject: [PATCH] leds: add shared Qualcomm IPQ LED controller
 
-Drive serial shift registers on IPQ4019 and IPQ8074. Use the controller's
-four blink generators for timings that fit the shared timebase.
+Drive serial shift registers on IPQ4019 and IPQ8074. The LED controller
+can select a blink generator or an activity signal from the switch.
 
 Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
 
@@ -22,9 +22,9 @@ Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
 +	help
 +	  Enable the LED controller on IPQ4019 and IPQ8074.
 +	  Use it to drive LEDs connected through a serial shift register.
-+	  The four blink generators share a timebase. Timers the controller
-+	  can represent run in hardware. The LED core handles other timings.
-+	  The device tree supplies the shift clock and the output polarity.
++	  The four blink generators share a timebase. The LED core handles
++	  other timings in software. Ethernet LEDs can use native activity
++	  signals from the switch.
 +
  config LEDS_GPIO
  	tristate "LED Support for GPIO connected LEDs"
