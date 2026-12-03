@@ -726,6 +726,56 @@ function network_join(ctx, argv, named)
 	return ctx.ok("Join request started");
 }
 
+function network_pqc_enable(ctx, argv, named)
+{
+	let name = argv[0];
+	let cur = uci.cursor(null, null, "");
+
+	if (cur.get("network", name, "pqc_key") && !named.force)
+		return ctx.command_failed("Network %s already has a PQC key, a new key needs force", name);
+
+	let key = network_generate_host_key(true);
+	if (!key?.pqc_key)
+		return ctx.command_failed("Failed to generate PQC key");
+
+	cur.set("network", name, "pqc_key", key.pqc_key);
+	cur.commit();
+	system("reload_config");
+
+	return ctx.ok("PQC key added, import it into the network data with 'pqc-import'");
+}
+
+function network_pqc_import(ctx, argv, named)
+{
+	let status = get_network_status()[ctx.data.network];
+	if (!status)
+		return ctx.not_found("Network %s is not active", ctx.data.network);
+
+	let hosts = ctx.data.netdata.json.hosts;
+	let imported = [];
+	let pqc_keys = {};
+
+	for (let name, peer in status.peers)
+		pqc_keys[name] = peer.pqc_key_announced;
+	if (status.local_host)
+		pqc_keys[status.local_host] = status.local_pqc_key;
+
+	for (let name, key in pqc_keys) {
+		let host = hosts[name];
+		if (!host || !key || host["pqc-key"] == key)
+			continue;
+
+		host["pqc-key"] = key;
+		push(imported, name);
+	}
+
+	if (!length(imported))
+		return ctx.ok("No new PQC keys");
+
+	ctx.data.netdata.changed = true;
+	return ctx.list("Imported PQC keys, sign them with 'apply'", imported);
+}
+
 function network_edit_exit_hook()
 {
 	let ctx = this;
@@ -1247,6 +1297,10 @@ let UnetEdit = {
 			return ctx.ok("Invitation cancelled");
 		}
 	},
+	"pqc-import": {
+		help: "Add the PQC keys of the local host and of connected peers to the network data",
+		call: network_pqc_import,
+	},
 	dump: {
 		help: "Show network json data",
 		call: function(ctx) {
@@ -1352,6 +1406,9 @@ const Unet = {
 				return ctx.not_found();
 
 			let data = {};
+			if (model.cb.opt_pretty_print && status.pqc_local_error)
+				data["Local host"] = [ [ "PQC key error", status.pqc_local_error ] ];
+
 			for (let name, host in status.peers) {
 				let cur = [];
 
@@ -1359,6 +1416,9 @@ const Unet = {
 				if (model.cb.opt_pretty_print) {
 					data[`Host '${name}'`] = cur;
 					push(cur, [ "State", host.connected ? "connected" : "disconnected" ]);
+					push(cur, [ "PQC", host.pqc?.state ?? "off" ]);
+					if (host.pqc?.last_handshake_sec != null)
+						push(cur, [ "Last PQC handshake", time_format(host.pqc.last_handshake_sec) + " ago" ]);
 					if (!host.connected)
 						continue;
 
@@ -1404,6 +1464,19 @@ const Unet = {
 		help: "Delete network",
 		args: network_args,
 		call: network_delete,
+	},
+	"pqc-enable": {
+		help: "Add a PQC key to the local host of a network",
+		args: network_args,
+		named_args: {
+			force: {
+				help: "Replace an existing PQC key",
+				args: {
+					type: "bool",
+				}
+			},
+		},
+		call: network_pqc_enable,
 	},
 	edit: {
 		help: "Edit network",
