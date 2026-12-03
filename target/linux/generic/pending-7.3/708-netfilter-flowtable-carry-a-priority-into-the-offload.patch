@@ -92,7 +92,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (ret < 0)
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
-@@ -509,6 +509,12 @@ static int nf_flow_offload_forward(struc
+@@ -510,6 +510,12 @@ static int nf_flow_offload_forward(struc
  	ip_decrease_ttl(iph);
  	skb_clear_tstamp(skb);
  
@@ -105,7 +105,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
  		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
  
-@@ -1104,6 +1110,9 @@ static int nf_flow_offload_ipv6_forward(
+@@ -1106,6 +1112,9 @@ static int nf_flow_offload_ipv6_forward(
  	ip6h->hop_limit--;
  	skb_clear_tstamp(skb);
  
