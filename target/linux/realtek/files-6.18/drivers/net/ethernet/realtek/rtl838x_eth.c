@@ -595,6 +595,24 @@ static void rteth_free_rx_buffers(struct rteth_ctrl *ctrl)
 	}
 }
 
+/*
+ * RTL838x drops two bytes at every fragment boundary when an RX buffer starts at the 2-byte
+ * offset of RTETH_SKB_HEADROOM_FAST: it writes RTETH_SKB_FRAG_SIZE - 2 bytes into the buffer
+ * but advances the frame by RTETH_SKB_FRAG_SIZE, and the next fragment starts at the aligned
+ * address. A frame that fits into one buffer is not affected. So such SoCs use the fast,
+ * copy-free headroom as long as no frame of the current MTU can be split, and the slow one
+ * together with the copying skb builder otherwise. One buffer holds RTETH_SKB_FRAG_SIZE -
+ * NET_IP_ALIGN bytes at the fast offset.
+ */
+static unsigned int rteth_rx_headroom(struct rteth_ctrl *ctrl, int mtu)
+{
+	if (ctrl->cfg->skb_headroom == RTETH_SKB_HEADROOM_SLOW &&
+	    mtu + RTETH_FRAME_OVERHEAD <= RTETH_SKB_FRAG_SIZE - NET_IP_ALIGN)
+		return RTETH_SKB_HEADROOM_FAST;
+
+	return ctrl->cfg->skb_headroom;
+}
+
 static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 {
 	struct rteth_frag *frag;
@@ -610,6 +628,8 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 	 */
 	BUILD_BUG_ON(RTETH_SKB_HEADROOM_FAST + RTETH_SKB_FRAG_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RTETH_PPOOL_FRAG_SIZE);
+
+	ctrl->rx_headroom = rteth_rx_headroom(ctrl, ctrl->dev->mtu);
 
 	for (int r = 0; r < RTETH_RX_RINGS; r++) {
 		for (int i = 0; i < RTETH_RX_RING_SIZE; i++) {
@@ -628,7 +648,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 
 			frag->size = RTETH_SKB_FRAG_SIZE;
 			frag->dma = page_pool_get_dma_addr(page)
-				    + ctrl->cfg->skb_headroom + offset;
+				    + ctrl->rx_headroom + offset;
 			ctrl->rx_info[r].page[i] = page;
 			ctrl->rx_info[r].offset[i] = offset;
 			ctrl->rx_data[r].ring[i] = ctrl->rx_dma +
@@ -844,6 +864,24 @@ static int rteth_stop(struct net_device *dev)
 	return 0;
 }
 
+/*
+ * The RX buffers have to move to another headroom, which needs a NIC reset: run the stop/open
+ * cycle of rteth_reset_work(). Opening sets up the rings and both limits from the new MTU.
+ */
+static int rteth_restart_for_headroom(struct net_device *dev)
+{
+	int ret;
+
+	rteth_stop(dev);
+	ret = rteth_open(dev);
+	if (ret) {
+		netdev_err(dev, "restart for the new MTU failed: %d\n", ret);
+		netif_device_detach(dev);
+	}
+
+	return ret;
+}
+
 static int rteth_change_mtu(struct net_device *dev, int mtu)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
@@ -858,6 +896,9 @@ static int rteth_change_mtu(struct net_device *dev, int mtu)
 	/* Opening the interface programs both limits from the MTU, so leave the hardware alone */
 	if (!netif_running(dev))
 		return 0;
+
+	if (rteth_rx_headroom(ctrl, mtu) != ctrl->rx_headroom)
+		return rteth_restart_for_headroom(dev);
 
 	netdev_warn(dev, "changing the MTU may have unexpected effects under high receive load\n");
 
@@ -1142,7 +1183,7 @@ static struct sk_buff *rteth_create_skb_unaligned(struct rteth_rx_info *rx,
 	if (unlikely(!skb))
 		return NULL;
 
-	offset += rx->ctrl->cfg->skb_headroom;
+	offset += rx->ctrl->rx_headroom;
 	skb_put_data(skb, page_address(page) + offset, len);
 	if (len < frag_len)
 		skb_add_rx_frag(skb, 0, page, offset + len, frag_len - len,
@@ -1163,7 +1204,7 @@ static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
 	if (unlikely(!skb))
 		return NULL;
 
-	skb_reserve(skb, rx->ctrl->cfg->skb_headroom);
+	skb_reserve(skb, rx->ctrl->rx_headroom);
 	skb_put(skb, frag_len);
 
 	return skb;
@@ -1179,8 +1220,12 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	struct rteth_dsa_tag tag;
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->cfg->skb_headroom, frag->len);
-	skb = ctrl->cfg->create_skb(rx, page, offset, frag->len);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
+	/* With the fast headroom the frame is already aligned and in one buffer: no copy */
+	if (ctrl->rx_headroom == RTETH_SKB_HEADROOM_FAST)
+		skb = rteth_create_skb_aligned(rx, page, offset, frag->len);
+	else
+		skb = ctrl->cfg->create_skb(rx, page, offset, frag->len);
 	if (unlikely(!skb)) {
 		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
@@ -1205,7 +1250,7 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 
 static int rteth_append_skb(struct sk_buff *skb, struct rteth_rx_info *rx, unsigned int len)
 {
-	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->cfg->skb_headroom;
+	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->rx_headroom;
 	unsigned int nr_frags = skb_shinfo(skb)->nr_frags;
 	struct page *page = rx->page[rx->slot];
 
@@ -1259,6 +1304,16 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 			goto recycle;
 
 		/*
+		 * A split frame at the fast offset lost two bytes per boundary (see
+		 * rteth_rx_headroom()). The MTU should keep them out; drop one that comes
+		 * anyway instead of delivering corrupted data.
+		 */
+		if (unlikely(is_head && more && ctrl->rx_headroom != ctrl->cfg->skb_headroom)) {
+			rx_errors++;
+			goto recycle;
+		}
+
+		/*
 		 * Avoid complex error handling by allocating the new page before SKB consumption.
 		 * In case of failure drop the data and reuse the existing page.
 		 */
@@ -1296,7 +1351,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		rx_info->page[slot] = new_page;
 		rx_info->offset[slot] = new_offset;
 		frag->dma = page_pool_get_dma_addr(new_page) +
-			    new_offset + ctrl->cfg->skb_headroom;
+			    new_offset + ctrl->rx_headroom;
 recycle:
 		dma_wmb();
 		rx_data->ring[slot] = packet_dma | RTETH_RING_OWN_HW;
