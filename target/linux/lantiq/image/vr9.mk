@@ -331,6 +331,14 @@ define Device/bintec_rs123
 endef
 TARGET_DEVICES += bintec_rs123
 
+define Device/bintec_rs353
+  $(Device/bintec_boss)
+  DEVICE_MODEL := RS353
+  BINTEC_BOARD := rs353
+  DEVICE_PACKAGES += kmod-ath9k wpad-basic-mbedtls
+endef
+TARGET_DEVICES += bintec_rs353
+
 define Device/bt_homehub-v5a
   $(Device/dsa-migration)
   $(Device/NAND)
