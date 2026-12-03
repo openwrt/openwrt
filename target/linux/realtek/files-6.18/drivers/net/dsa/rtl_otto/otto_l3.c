@@ -1605,14 +1605,14 @@ static int otto_l3_v6_slot(struct otto_l3_ctrl *ctrl, int row)
  * matching row rather than the most specific one. A lookup carries the entry
  * type, so a block is only ever matched against its own family.
  */
-static int otto_l3_prefix_rows(struct otto_l3_ctrl *ctrl, u8 type, int at_least)
+static int otto_l3_prefix_rows(struct otto_l3_ctrl *ctrl, u8 type, int min_pref_len)
 {
 	struct otto_l3_route *q;
 	int n = 0;
 
 	list_for_each_entry(q, &ctrl->routes_list, list) {
 		if (!q->is_host_route && q->row >= 0 &&
-		    q->attr.type == type && q->prefix_len >= at_least)
+		    q->attr.type == type && q->prefix_len >= min_pref_len)
 			n++;
 	}
 
