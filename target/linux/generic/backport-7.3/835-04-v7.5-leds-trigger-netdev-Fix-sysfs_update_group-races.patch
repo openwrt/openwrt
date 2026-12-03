@@ -65,7 +65,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  
  	return size;
  }
-@@ -561,22 +564,23 @@ static umode_t netdev_trig_link_speed_vi
+@@ -564,22 +567,23 @@ static umode_t netdev_trig_link_speed_vi
  	 * Stop at the first matching entry as we care only to check if a particular
  	 * speed is supported and not the kind.
  	 */
@@ -105,7 +105,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  
  	return 0;
  }
-@@ -620,7 +624,6 @@ static const struct attribute_group netd
+@@ -623,7 +627,6 @@ static const struct attribute_group netd
  
  static const struct attribute_group *netdev_trig_groups[] = {
  	&netdev_trig_attrs_group,
@@ -113,7 +113,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	NULL,
  };
  
-@@ -668,10 +671,6 @@ static int netdev_trig_notify(struct not
+@@ -671,10 +674,6 @@ static int netdev_trig_notify(struct not
  		fallthrough;
  	case NETDEV_CHANGE:
  		get_device_state(trigger_data);
@@ -124,7 +124,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  		break;
  	}
  
-@@ -679,6 +678,12 @@ static int netdev_trig_notify(struct not
+@@ -682,6 +681,12 @@ static int netdev_trig_notify(struct not
  
  	mutex_unlock(&trigger_data->lock);
  
@@ -137,7 +137,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	return NOTIFY_DONE;
  }
  
-@@ -759,6 +764,7 @@ static int netdev_trig_activate(struct l
+@@ -762,6 +767,7 @@ static int netdev_trig_activate(struct l
  		return -ENOMEM;
  
  	mutex_init(&trigger_data->lock);
@@ -145,7 +145,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  
  	trigger_data->notifier.notifier_call = netdev_trig_notify;
  	trigger_data->notifier.priority = 10;
-@@ -794,12 +800,23 @@ static int netdev_trig_activate(struct l
+@@ -797,12 +803,23 @@ static int netdev_trig_activate(struct l
  
  	led_set_trigger_data(led_cdev, trigger_data);
  
@@ -173,7 +173,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	return rc;
  }
  
-@@ -809,6 +826,9 @@ static void netdev_trig_deactivate(struc
+@@ -812,6 +829,9 @@ static void netdev_trig_deactivate(struc
  
  	unregister_netdevice_notifier(&trigger_data->notifier);
  

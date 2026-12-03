@@ -47,7 +47,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #include <drm/drm_print.h>
  
  #include <linux/media-bus-format.h>
-@@ -2070,12 +2072,68 @@ void mipi_dsi_driver_unregister(struct mipi_dsi_driver *drv)
+@@ -2070,12 +2072,68 @@ void mipi_dsi_driver_unregister(struct m
  }
  EXPORT_SYMBOL(mipi_dsi_driver_unregister);
  
@@ -118,7 +118,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  MODULE_LICENSE("GPL and additional rights");
 --- a/drivers/gpu/drm/drm_of.c
 +++ b/drivers/gpu/drm/drm_of.c
-@@ -634,55 +634,3 @@ int drm_of_get_data_lanes_count_remote(const struct device_node *port,
+@@ -634,55 +634,3 @@ int drm_of_get_data_lanes_count_remote(c
  	return ret;
  }
  EXPORT_SYMBOL_GPL(drm_of_get_data_lanes_count_remote);
@@ -176,7 +176,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -#endif /* CONFIG_DRM_MIPI_DSI */
 --- a/drivers/gpu/drm/panel/panel-simple.c
 +++ b/drivers/gpu/drm/panel/panel-simple.c
-@@ -576,7 +576,7 @@ static int panel_simple_override_nondefault_lvds_datamapping(struct device *dev,
+@@ -576,7 +576,7 @@ static int panel_simple_override_nondefa
  
  static const struct panel_desc *panel_simple_get_desc(struct device *dev)
  {
@@ -185,7 +185,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	    dev_is_mipi_dsi(dev)) {
  		const struct panel_desc_dsi *dsi_desc;
  
-@@ -6599,7 +6599,7 @@ static int __init panel_simple_init(void)
+@@ -6599,7 +6599,7 @@ static int __init panel_simple_init(void
  	if (err < 0)
  		return err;
  
@@ -205,7 +205,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	platform_driver_unregister(&panel_simple_platform_driver);
 --- a/drivers/gpu/drm/panel/panel-sitronix-st7701.c
 +++ b/drivers/gpu/drm/panel/panel-sitronix-st7701.c
-@@ -1434,7 +1434,7 @@ static int __init st7701_driver_init(void)
+@@ -1434,7 +1434,7 @@ static int __init st7701_driver_init(voi
  			return err;
  	}
  

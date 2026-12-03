@@ -20,7 +20,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
 
 --- a/drivers/leds/trigger/ledtrig-netdev.c
 +++ b/drivers/leds/trigger/ledtrig-netdev.c
-@@ -509,6 +509,10 @@ static ssize_t interval_store(struct dev
+@@ -512,6 +512,10 @@ static ssize_t interval_store(struct dev
  	if (ret)
  		return ret;
  
@@ -31,7 +31,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	mutex_lock(&trigger_data->lock);
  
  	if (trigger_data->hw_control) {
-@@ -516,13 +520,10 @@ static ssize_t interval_store(struct dev
+@@ -519,13 +523,10 @@ static ssize_t interval_store(struct dev
  		return -EINVAL;
  	}
  

@@ -56,7 +56,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  		sblk = tnapi->hw_status;
  
  		if (tg3_flag(tp, ENABLE_RSS)) {
-@@ -17756,6 +17763,7 @@ static int tg3_init_one(struct pci_dev *
+@@ -17688,6 +17695,7 @@ static int tg3_init_one(struct pci_dev *
  	u64 dma_mask, persist_dma_mask;
  	netdev_features_t features = 0;
  	u8 addr[ETH_ALEN] __aligned(2);
@@ -64,7 +64,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  	err = pci_enable_device(pdev);
  	if (err) {
-@@ -17895,15 +17903,22 @@ static int tg3_init_one(struct pci_dev *
+@@ -17827,15 +17835,22 @@ static int tg3_init_one(struct pci_dev *
  		persist_dma_mask = dma_mask = DMA_BIT_MASK(64);
  
  	if (tg3_asic_rev(tp) == ASIC_REV_57766)
