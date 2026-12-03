@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config TELTONIKA_MNF
+	bool "Teltonika MNF device tree fixup"
+	depends on OF
+	help
+	  Teltonika devices share one device tree between hardware
+	  revisions and tag nodes that only exist on some of them with
+	  "tlt-mnf,*" properties. The vendor bootloader passes the
+	  manufacturing data (hwver=, device=, hwbranch=) on the kernel
+	  command line.
+
+	  Say Y to disable the device tree nodes that don't match the
+	  hardware before platform devices are created.
