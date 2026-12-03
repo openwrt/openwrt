@@ -1,0 +1,117 @@
+From 86a106cd74fe060a834a9a1ed07fd9ba54b4e328 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 14 Jun 2023 09:44:29 +0200
+Subject: wifi: ath11k: add support for QAM-256 in 2.4GHz 802.11n
+
+Ath11k supports non-standard QAM-256 in 2.4GHz in 802.11n. Advertise VHT
+capabilities on the 2.4GHz band and select the existing VHT20_2G/VHT40_2G
+phymodes for matching STAs.
+
+Store the firmware-provided 2GHz VHT capability and MCS map per band,
+because the pdev-wide VHT fields are overwritten while parsing 5GHz
+capabilities. Build the advertised MCS map like ath11k_create_vht_cap() does,
+using the configured chainmasks, and apply the usual transmit-beamforming and
+TX-STBC trimming to the 2GHz capability.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ drivers/net/wireless/ath/ath11k/core.h | 2 ++
+ drivers/net/wireless/ath/ath11k/mac.c | 49 +++++++++++++++++++++++++++++++++++++++++++++++--
+ drivers/net/wireless/ath/ath11k/wmi.c | 2 ++
+ 3 files changed, 51 insertions, 2 deletions
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -823,6 +823,8 @@
+ 	u32 he_cap_phy_info[PSOC_HOST_MAX_PHY_SIZE];
+ 	struct ath11k_ppe_threshold he_ppet;
+ 	u16 he_6ghz_capa;
++	u32 vht_cap_info;
++	u32 vht_mcs_info;
+ };
+ 
+ struct ath11k_pdev_cap {
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -2874,9 +2874,9 @@
+ 		} else if (sta->deflink.vht_cap.vht_supported &&
+ 			   !ath11k_peer_assoc_h_vht_masked(vht_mcs_mask)) {
+ 			if (sta->deflink.bandwidth == IEEE80211_STA_RX_BW_40)
+-				phymode = MODE_11AC_VHT40;
++				phymode = MODE_11AC_VHT40_2G;
+ 			else
+-				phymode = MODE_11AC_VHT20;
++				phymode = MODE_11AC_VHT20_2G;
+ 		} else if (sta->deflink.ht_cap.ht_supported &&
+ 			   !ath11k_peer_assoc_h_ht_masked(ht_mcs_mask)) {
+ 			if (sta->deflink.bandwidth == IEEE80211_STA_RX_BW_40)
+@@ -5745,6 +5745,48 @@
+ 	return vht_cap;
+ }
+ 
++static struct ieee80211_sta_vht_cap
++ath11k_create_vht_cap_2g(struct ath11k *ar, struct ath11k_pdev_cap *cap,
++			 u32 rate_cap_tx_chainmask, u32 rate_cap_rx_chainmask)
++{
++	struct ieee80211_sta_vht_cap vht_cap = {};
++	u16 fw_mcs, rxmcs_map, txmcs_map;
++	int i;
++
++	vht_cap.vht_supported = 1;
++	vht_cap.cap = cap->band[NL80211_BAND_2GHZ].vht_cap_info;
++	ath11k_set_vht_txbf_cap(ar, &vht_cap.cap);
++
++	/* The firmware MCS map is u32, but only the low 16 bits describe the
++	 * per-stream MCS support. Fall back to a conservative one-stream map
++	 * if the firmware does not provide usable values for 2.4 GHz.
++	 */
++	fw_mcs = cap->band[NL80211_BAND_2GHZ].vht_mcs_info & 0xffff;
++	if (!fw_mcs || fw_mcs == 0xffff)
++		fw_mcs = 0xfffe;
++
++	rxmcs_map = fw_mcs;
++	txmcs_map = fw_mcs;
++	for (i = 0; i < 8; i++) {
++		u16 stream = 3 << (i * 2);
++		u16 unsupported = IEEE80211_VHT_MCS_NOT_SUPPORTED << (i * 2);
++
++		if (i >= ar->num_rx_chains || !(rate_cap_rx_chainmask & BIT(i)))
++			rxmcs_map = (rxmcs_map & ~stream) | unsupported;
++		if (i >= ar->num_tx_chains || !(rate_cap_tx_chainmask & BIT(i)))
++			txmcs_map = (txmcs_map & ~stream) | unsupported;
++	}
++
++	if (rate_cap_tx_chainmask <= 1)
++		vht_cap.cap &= ~IEEE80211_VHT_CAP_TXSTBC;
++
++	vht_cap.vht_mcs.rx_mcs_map = cpu_to_le16(rxmcs_map);
++	vht_cap.vht_mcs.tx_mcs_map = cpu_to_le16(txmcs_map);
++	vht_cap.vendor_qam256_supported = true;
++
++	return vht_cap;
++}
++
+ static void ath11k_mac_setup_ht_vht_cap(struct ath11k *ar,
+ 					struct ath11k_pdev_cap *cap,
+ 					u32 *ht_cap_info)
+@@ -5764,6 +5806,9 @@
+ 			*ht_cap_info = ht_cap;
+ 		band->ht_cap = ath11k_create_ht_cap(ar, ht_cap,
+ 						    rate_cap_rx_chainmask);
++		band->vht_cap = ath11k_create_vht_cap_2g(ar, cap,
++						rate_cap_tx_chainmask,
++						rate_cap_rx_chainmask);
+ 	}
+ 
+ 	if (cap->supported_bands & WMI_HOST_WLAN_5G_CAP &&
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -445,6 +445,8 @@
+ 		cap_band->phy_id = mac_phy_caps->phy_id;
+ 		cap_band->max_bw_supported = mac_phy_caps->max_bw_supported_2g;
+ 		cap_band->ht_cap_info = mac_phy_caps->ht_cap_info_2g;
++		cap_band->vht_cap_info = mac_phy_caps->vht_cap_info_2g;
++		cap_band->vht_mcs_info = mac_phy_caps->vht_supp_mcs_2g;
+ 		cap_band->he_cap_info[0] = mac_phy_caps->he_cap_info_2g;
+ 		cap_band->he_cap_info[1] = mac_phy_caps->he_cap_info_2g_ext;
+ 		cap_band->he_mcs = mac_phy_caps->he_supp_mcs_2g;
