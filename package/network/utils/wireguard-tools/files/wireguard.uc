@@ -4,6 +4,18 @@
 import * as fs from 'fs';
 
 const WG = '/usr/bin/wg';
+const WG_WATCHDOG = '/usr/bin/wireguard_watchdog';
+
+// A peer using an IP address directly has nothing to re-resolve.
+function has_named_endpoint(peers) {
+	for (let peer in peers) {
+		let host = peer.endpoint_host;
+		if (host && !match(host, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) && index(host, ':') < 0)
+			return true;
+	}
+
+	return false;
+}
 
 function wg_exists() {
 	return fs.access(WG, fs.F_OK);
@@ -316,6 +328,9 @@ function proto_setup(proto) {
 	}
 
 	proto.update_link(true, link_data);
+
+	if (config.watchdog == '1' && has_named_endpoint(config.peers))
+		proto.run_command([ WG_WATCHDOG, iface ]);
 }
 
 function proto_teardown(proto) {
