@@ -10,6 +10,7 @@
 #include "otto_dsa.h"
 
 #define RTL838X_L2_CTRL_0			(0x3200)
+#define RTL838X_L2_CTRL_0_LUTCAM_EN		BIT(11)
 #define RTL839X_L2_CTRL_0			(0x3800)
 #define RTL930X_L2_CTRL				(0x8FD8)
 #define RTL931X_L2_CTRL				(0xC800)
@@ -447,6 +448,9 @@ void otto_l2_838x_write_mcast_pmask(int idx, u64 portmask)
 
 void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Look up the CAM as well, which takes the entries of a full hash bucket */
+	regmap_set_bits(priv->map, RTL838X_L2_CTRL_0, RTL838X_L2_CTRL_0_LUTCAM_EN);
+
 	/* Broadcast keeps ALL_PORTS (CPU included) so the local stack still
 	 * receives flooded BC. Unknown unicast uses FRONT_PORTS so FDB misses
 	 * are not DMA'd to the CPU.
