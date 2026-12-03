@@ -34,6 +34,8 @@
 #define RTL839X_RMK_PORT_DEI_TAG_CTRL(p)	(0x6A9C + (((p >> 5) << 2)))
 #define RTL839X_PRI_SEL_IPRI_REMAP		(0x1080)
 #define RTL838X_PRI_SEL_IPRI_REMAP		(0x5F8C)
+#define RTL838X_PRI_SEL_OPRI_DEI0_REMAP		(0x5F90)
+#define RTL838X_PRI_SEL_OPRI_DEI1_REMAP		(0x5F94)
 #define RTL839X_PRI_SEL_DEI2DP_REMAP		(0x10EC)
 #define RTL839X_RMK_DEI_CTRL			(0x6AA4)
 #define RTL839X_WRED_PORT_THR_CTRL(i)		(0x6084 + ((i) << 2))
@@ -440,6 +442,9 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	for (int p = 0; p < 8; p++)
 		v |= (dot1p_priority_remapping[p] & 0x7) << (p * 3);
 	regmap_write(priv->map, RTL838X_PRI_SEL_IPRI_REMAP, v);
+	/* The outer tag as well, with and without DEI; their reset swaps PCP 0 and 1 */
+	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI0_REMAP, v);
+	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI1_REMAP, v);
 
 	/* On all ports set scheduler type to WFQ */
 	for (int i = 0; i <= priv->r->cpu_port; i++)
