@@ -121,7 +121,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		*link_sta = rcu_dereference(sta->link[link_id]);
-@@ -2616,7 +2651,7 @@ static void mac80211_hwsim_tx(struct iee
+@@ -2617,7 +2652,7 @@ static void mac80211_hwsim_tx(struct iee
  				link_sta = rcu_dereference(sta->link[link]);
  		} else {
  			bss_conf = mac80211_hwsim_select_tx_link(data, vif, sta,
@@ -130,7 +130,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (link_sta) {
-@@ -3908,6 +3943,26 @@ mac80211_hwsim_adv_ttlm_cancel(struct ie
+@@ -3909,6 +3944,26 @@ mac80211_hwsim_adv_ttlm_cancel(struct ie
  	hwsim_adv_ttlm_end(vif, cookie);
  }
  
@@ -157,7 +157,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CPTCFG_NL80211_TESTMODE
  /*
   * This section contains example code for using netlink
-@@ -5331,6 +5386,7 @@ static const struct ieee80211_ops mac802
+@@ -5333,6 +5388,7 @@ static const struct ieee80211_ops mac802
  	.can_neg_ttlm = mac80211_hwsim_can_neg_ttlm,
  	.adv_ttlm_request = mac80211_hwsim_adv_ttlm_request,
  	.adv_ttlm_cancel = mac80211_hwsim_adv_ttlm_cancel,
@@ -165,7 +165,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct hwsim_new_radio_params {
-@@ -7139,6 +7195,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7141,6 +7197,8 @@ static int mac80211_hwsim_new_radio(stru
  				      NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
  		wiphy_ext_feature_set(hw->wiphy,
  				      NL80211_EXT_FEATURE_AP_ADV_TTLM);

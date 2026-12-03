@@ -18,7 +18,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -3691,6 +3691,120 @@ static void hwsim_mbssid_crit_update_don
+@@ -3692,6 +3692,120 @@ static void hwsim_mbssid_crit_update_don
  	}
  }
  
@@ -139,7 +139,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
  				     struct ieee80211_vif *vif)
  {
-@@ -3733,6 +3847,7 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3734,6 +3848,7 @@ static void mac80211_hwsim_beacon_tx(voi
  
  	if (vif->type == NL80211_IFTYPE_AP) {
  		mac80211_hwsim_adv_ttlm_tbtt(data, vif, link_id, tbtt);
@@ -147,7 +147,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ieee80211_beacon_tbtt_set(vif, link_id, tbtt);
  	}
  
-@@ -3750,6 +3865,8 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3751,6 +3866,8 @@ static void mac80211_hwsim_beacon_tx(voi
  		if (dtim)
  			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
  						link_conf->dtim_period);
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		for (i = 0; i < ema->cnt; i++) {
  			skb = ema->bcn[i].skb;
-@@ -3775,6 +3892,9 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3776,6 +3893,9 @@ static void mac80211_hwsim_beacon_tx(voi
  		if (tim && tim->datalen >= 2 && !tim->data[0])
  			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
  						tim->data[1]);
@@ -166,7 +166,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, tbtt,
  					   skb);
  	}
-@@ -4473,20 +4593,10 @@ mac80211_hwsim_adv_ttlm_request(struct i
+@@ -4474,20 +4594,10 @@ mac80211_hwsim_adv_ttlm_request(struct i
  	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
  	unsigned long valid_links = vif->valid_links;
  	struct mac80211_hwsim_data *data = hw->priv;
@@ -187,7 +187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hwsim_adv_ttlm_switch_tsf(data, vif, params->links,
  					params->switch_time, &switch_tsf);
  	if (ret)
-@@ -8055,6 +8165,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -8057,6 +8167,8 @@ static int mac80211_hwsim_new_radio(stru
  				      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
  		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_EPCS);
  		wiphy_ext_feature_set(hw->wiphy,

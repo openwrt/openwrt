@@ -5,23 +5,21 @@ Subject: [PATCH] wifi: mac80211_hwsim: send Basic Trigger frames for uplink
 
 mac80211_hwsim_sta_set_scs() accepts a descriptor with an uplink traffic
 description, but nothing on the air shows that the AP serves the stream.
-A device schedules such a stream in firmware (mt7996 passes the QoS
-Characteristics element to its MURU scheduler), and 802.11be 35.17 asks
-the AP to facilitate the uplink frames within the service interval,
-using Basic Trigger frames.
+A device schedules such a stream in firmware, and IEEE 802.11be asks the
+AP to facilitate the uplink frames within the service interval, using
+Basic Trigger frames.
 
 For each accepted uplink stream, send a Basic Trigger frame at its
 Minimum Service Interval on each link of the peer that the TX of other
 frames to the peer can use: an active link that is not in power save
-and that no advertised or negotiated TID-to-link mapping disables (IEEE
-802.11be-2024 35.3.7.2.1). The single User Info field allocates a
-242-tone RU to the peer's AID and gives the AC of the stream's TID as
-Preferred AC. TID values 8 to 15 are reserved, so the frame gives no
-recommendation (Preferred AC 0, 802.11-2024 26.5.2.2.4). A removal, a
-replacement of the SCSID, the removal of the station and a stop end the
-stream. The service interval has a floor of 1 ms, since the medium of a
-virtual bed relays each frame through user space. hwsim sends no HE TB
-PPDU, so the PHY subfields are nominal.
+and that no advertised or negotiated TID-to-link mapping disables. The
+single User Info field allocates a 242-tone RU to the peer's AID and
+gives the AC of the stream's TID as Preferred AC. TID values 8 to 15 are
+reserved, so the frame gives no recommendation for them (Preferred AC
+0). A removal, a replacement of the SCSID, the removal of the station
+and a stop end the stream. The service interval has a floor of 1 ms,
+since the medium of a virtual bed relays each frame through user space.
+hwsim sends no HE TB PPDU, so the PHY subfields are nominal.
 
 The frames are built by the driver, so their TX status from wmediumd is
 not reported to mac80211.
@@ -68,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (orig_addrs)
  		memcpy(cb->orig_addrs, orig_addrs, sizeof(cb->orig_addrs));
  	else
-@@ -2763,7 +2766,7 @@ static void mac80211_hwsim_tx(struct iee
+@@ -2764,7 +2767,7 @@ static void mac80211_hwsim_tx(struct iee
  
  	if (_portid || hwsim_virtio_enabled)
  		return mac80211_hwsim_tx_frame_nl(hw, skb, _portid, channel,
@@ -77,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* NO wmediumd detected, perfect medium simulation */
  	data->tx_pkts++;
-@@ -2802,6 +2805,41 @@ void ieee80211_hwsim_wake_tx_queue(struc
+@@ -2803,6 +2806,41 @@ void ieee80211_hwsim_wake_tx_queue(struc
  		mac80211_hwsim_tx(hw, &control, skb);
  }
  
@@ -119,7 +117,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int mac80211_hwsim_start(struct ieee80211_hw *hw)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
-@@ -2821,6 +2859,8 @@ static void mac80211_hwsim_stop(struct i
+@@ -2822,6 +2860,8 @@ static void mac80211_hwsim_stop(struct i
  	for (i = 0; i < ARRAY_SIZE(data->link_data); i++)
  		hrtimer_cancel(&data->link_data[i].beacon_timer);
  
@@ -128,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	while (!skb_queue_empty(&data->pending))
  		ieee80211_free_txskb(hw, skb_dequeue(&data->pending));
  
-@@ -2933,9 +2973,8 @@ static void mac80211_hwsim_remove_interf
+@@ -2934,9 +2974,8 @@ static void mac80211_hwsim_remove_interf
  		mac80211_hwsim_config_mac_nl(hw, vif->addr, false);
  }
  
@@ -140,7 +138,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct mac80211_hwsim_data *data = hw->priv;
  	u32 _portid = READ_ONCE(data->wmediumd);
-@@ -2948,7 +2987,8 @@ void mac80211_hwsim_tx_frame(struct ieee
+@@ -2949,7 +2988,8 @@ void mac80211_hwsim_tx_frame(struct ieee
  	}
  
  	if (_portid || hwsim_virtio_enabled)
@@ -150,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	data->tx_pkts++;
  	data->tx_bytes += skb->len;
-@@ -2956,6 +2996,182 @@ void mac80211_hwsim_tx_frame(struct ieee
+@@ -2957,6 +2997,182 @@ void mac80211_hwsim_tx_frame(struct ieee
  	dev_kfree_skb(skb);
  }
  
@@ -302,7 +300,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct hwsim_ul_stream *s;
 +	u8 tid;
 +
-+	s = kzalloc(sizeof(*s), GFP_KERNEL);
++	s = kzalloc_obj(*s);
 +	if (!s)
 +		return NULL;
 +
@@ -333,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u64 hwsim_tbtt_at_or_after(u64 tsf, u64 bcn_int)
  {
  	u64 rem;
-@@ -3577,6 +3793,7 @@ static int mac80211_hwsim_sta_remove(str
+@@ -3578,6 +3794,7 @@ static int mac80211_hwsim_sta_remove(str
  {
  	hwsim_check_magic(vif);
  	hwsim_clear_sta_magic(sta);
@@ -341,7 +339,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return 0;
  }
-@@ -5289,13 +5506,49 @@ static int mac80211_hwsim_sta_set_scs(st
+@@ -5291,13 +5508,49 @@ static int mac80211_hwsim_sta_set_scs(st
  				      u16 *status, u8 n_desc)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
@@ -391,7 +389,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  #ifdef CPTCFG_MAC80211_DEBUGFS
-@@ -6991,6 +7244,7 @@ static int mac80211_hwsim_new_radio(stru
+@@ -6993,6 +7246,7 @@ static int mac80211_hwsim_new_radio(stru
  	}
  
  	skb_queue_head_init(&data->pending);
@@ -399,7 +397,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	SET_IEEE80211_DEV(hw, data->dev);
  	if (!param->perm_addr) {
-@@ -7696,6 +7950,11 @@ static int hwsim_tx_info_frame_received_
+@@ -7698,6 +7952,11 @@ static int hwsim_tx_info_frame_received_
  
  	mac80211_hwsim_monitor_rx(data2->hw, skb, data2->channel);
  

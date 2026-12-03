@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!(sp->active_links_rx & BIT(link_id)))
  			continue;
  
-@@ -2771,11 +2796,16 @@ static void mac80211_hwsim_stop(struct i
+@@ -2772,11 +2797,16 @@ static void mac80211_hwsim_stop(struct i
  static int mac80211_hwsim_add_interface(struct ieee80211_hw *hw,
  					struct ieee80211_vif *vif)
  {
@@ -99,7 +99,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (vif->type != NL80211_IFTYPE_MONITOR)
  		mac80211_hwsim_config_mac_nl(hw, vif->addr, true);
  
-@@ -2823,6 +2853,34 @@ static int mac80211_hwsim_change_interfa
+@@ -2824,6 +2854,34 @@ static int mac80211_hwsim_change_interfa
  	return 0;
  }
  
@@ -134,7 +134,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mac80211_hwsim_remove_interface(
  	struct ieee80211_hw *hw, struct ieee80211_vif *vif)
  {
-@@ -2830,6 +2888,11 @@ static void mac80211_hwsim_remove_interf
+@@ -2831,6 +2889,11 @@ static void mac80211_hwsim_remove_interf
  		  __func__, ieee80211_vif_type_p2p(vif),
  		  vif->addr);
  	hwsim_check_magic(vif);
@@ -146,7 +146,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hwsim_clear_magic(vif);
  	if (vif->type != NL80211_IFTYPE_MONITOR)
  		mac80211_hwsim_config_mac_nl(hw, vif->addr, false);
-@@ -2858,6 +2921,130 @@ void mac80211_hwsim_tx_frame(struct ieee
+@@ -2859,6 +2922,130 @@ void mac80211_hwsim_tx_frame(struct ieee
  	dev_kfree_skb(skb);
  }
  
@@ -277,7 +277,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void __mac80211_hwsim_beacon_tx(struct ieee80211_bss_conf *link_conf,
  				       struct mac80211_hwsim_data *data,
  				       struct ieee80211_hw *hw,
-@@ -2894,6 +3081,7 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -2895,6 +3082,7 @@ static void mac80211_hwsim_beacon_tx(voi
  			     link_data[link_id]);
  	struct ieee80211_hw *hw = data->hw;
  	struct sk_buff *skb;
@@ -285,7 +285,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hwsim_check_magic(vif);
  
-@@ -2911,25 +3099,56 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -2912,25 +3100,56 @@ static void mac80211_hwsim_beacon_tx(voi
  	if (tx_bss_conf && tx_bss_conf != link_conf)
  		return;
  
@@ -343,7 +343,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, skb);
  	}
  
-@@ -3170,6 +3389,8 @@ static void mac80211_hwsim_link_info_cha
+@@ -3171,6 +3390,8 @@ static void mac80211_hwsim_link_info_cha
  		wiphy_dbg(hw->wiphy, "  BCN EN: %d (BI=%u)\n",
  			  info->enable_beacon, info->beacon_int);
  		vp->bcn_en = info->enable_beacon;
@@ -352,7 +352,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (data->started &&
  		    !hrtimer_active(&link_data->beacon_timer) &&
  		    info->enable_beacon) {
-@@ -3551,6 +3772,142 @@ mac80211_hwsim_can_neg_ttlm(struct ieee8
+@@ -3552,6 +3773,142 @@ mac80211_hwsim_can_neg_ttlm(struct ieee8
  	return NEG_TTLM_RES_ACCEPT;
  }
  
@@ -495,7 +495,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CPTCFG_NL80211_TESTMODE
  /*
   * This section contains example code for using netlink
-@@ -4105,6 +4462,8 @@ static int mac80211_hwsim_change_vif_lin
+@@ -4106,6 +4463,8 @@ static int mac80211_hwsim_change_vif_lin
  
  	wiphy_dbg(hw->wiphy, "%s:\n", __func__);
  
@@ -504,7 +504,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_set_bit(i, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
  		mac80211_hwsim_config_mac_nl(hw, old[i]->addr, false);
  		wiphy_dbg(hw->wiphy,
-@@ -4970,6 +5329,8 @@ static const struct ieee80211_ops mac802
+@@ -4972,6 +5331,8 @@ static const struct ieee80211_ops mac802
  	.link_sta_statistics = mac80211_hwsim_link_sta_statistics,
  	.sta_state = mac80211_hwsim_sta_state,
  	.can_neg_ttlm = mac80211_hwsim_can_neg_ttlm,
@@ -513,7 +513,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct hwsim_new_radio_params {
-@@ -6773,6 +7134,11 @@ static int mac80211_hwsim_new_radio(stru
+@@ -6775,6 +7136,11 @@ static int mac80211_hwsim_new_radio(stru
  		hw->wiphy->iftype_ext_capab = mac80211_hwsim_iftypes_ext_capa;
  		hw->wiphy->num_iftype_ext_capab =
  			ARRAY_SIZE(mac80211_hwsim_iftypes_ext_capa);
