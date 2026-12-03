@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Konstantin Meshkov <skyline@mail.ru>
+Subject: [PATCH] leds: trigger: netdev: stop software blink before hw control
+ mode
+
+When the netdev trigger switches to hardware control it programs the LED
+mode through hw_control_set().  A software blink timer or a brightness
+update queued by the LED core while the trigger was still running in
+software mode can land after that programming and overwrite the hardware
+mode with a plain on/off setting.
+
+Stop the software blink (which deletes the blink timer) and flush the
+pending brightness work before programming the hardware mode, so nothing
+from the software mode outlives the switch.
+
+This is triggered when the trigger attributes are reconfigured and pass
+through a mode that is not offloadable, momentarily falling back to
+software control.  On the Marvell 88E1116R this fixes the PHY LEDs
+staying dark or getting stuck on after boot.
+
+Signed-off-by: Konstantin Meshkov <skyline@mail.ru>
+
+---
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -98,6 +98,15 @@ static void set_baseline_state(struct le
+ 
+ 	/* Already validated, hw control is possible with the requested mode */
+ 	if (trigger_data->hw_control) {
++		/*
++		 * Make sure nothing from software mode outlives the switch to
++		 * hardware control: a pending blink timer or brightness update
++		 * would overwrite the programmed mode with a plain on/off
++		 * setting.
++		 */
++		led_stop_software_blink(led_cdev);
++		flush_work(&led_cdev->set_brightness_work);
++
+ 		led_cdev->hw_control_set(led_cdev, trigger_data->mode);
+ 
+ 		return;
