@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] leds: add shared Qualcomm IPQ LED controller
+
+Drive serial shift registers on IPQ4019 and IPQ8074. Use the controller's
+four blink generators for timings that fit the shared timebase.
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -390,6 +390,18 @@ config LEDS_PCA9532_GPIO
+ 	  To use a pin as gpio pca9532_type in pca9532_platform data needs to
+ 	  set to PCA9532_TYPE_GPIO.
+ 
++config LEDS_IPQ
++	tristate "Qualcomm IPQ LED controller"
++	depends on (ARCH_QCOM || COMPILE_TEST) && OF && COMMON_CLK && PINCTRL
++	depends on LEDS_CLASS
++	select LEDS_TRIGGERS
++	help
++	  Enable the LED controller on IPQ4019 and IPQ8074.
++	  Use it to drive LEDs connected through a serial shift register.
++	  The four blink generators share a timebase. Timers the controller
++	  can represent run in hardware. The LED core handles other timings.
++	  The device tree supplies the shift clock and the output polarity.
++
+ config LEDS_GPIO
+ 	tristate "LED Support for GPIO connected LEDs"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -125,3 +125,5 @@ obj-y					+= blink/
+ 
+ # Simatic LED drivers
+ obj-y					+= simatic/
++
++obj-$(CONFIG_LEDS_IPQ)		+= leds-ipq.o
