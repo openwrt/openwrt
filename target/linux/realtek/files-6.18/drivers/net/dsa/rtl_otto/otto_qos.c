@@ -21,6 +21,11 @@
 #define RTL838X_QM_PKT2CPU_INTPRI_MAP		(0x5F10)
 #define RTL839X_QM_PKT2CPU_INTPRI_MAP		(0x1154)
 #define RTL838X_PRI_SEL_TBL_CTRL(i)		(0x5FD8 + (((i) << 2)))
+#define RTL838X_PRI_SEL_TBL_CTRL_OTAG_MASK	GENMASK(18, 16)
+#define RTL838X_PRI_SEL_TBL_CTRL_ITAG_MASK	GENMASK(14, 12)
+#define RTL838X_PRI_SEL_TBL_CTRL_DSCP_MASK	GENMASK(10, 8)
+#define RTL838X_PRI_SEL_TBL_CTRL_PORT_OTAG_MASK	GENMASK(5, 3)
+#define RTL838X_PRI_SEL_TBL_CTRL_PORT_MASK	GENMASK(2, 0)
 #define RTL839X_PRI_SEL_TBL_CTRL(i)		(0x10D0 + (((i) << 2)))
 #define RTL838X_QM_PKT2CPU_INTPRI_1		(0x5F08)
 #define RTL838X_QM_PKT2CPU_INTPRI_2		(0x5F0C)
@@ -417,7 +422,11 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	/* Set default weight for calculating internal priority, in prio selection group 0
 	 * Port based (prio 3), Port outer-tag (4), DSCP (5), Inner Tag (6), Outer Tag (7)
 	 */
-	v = 3 | (4 << 3) | (5 << 6) | (6 << 9) | (7 << 12);
+	v = FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_PORT_MASK, 3) |
+	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_PORT_OTAG_MASK, 4) |
+	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_DSCP_MASK, 5) |
+	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_ITAG_MASK, 6) |
+	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
 	regmap_write(priv->map, RTL838X_PRI_SEL_TBL_CTRL(0), v);
 
 	/* Set the inner and outer priority one-to-one to re-marked outer dot1p priority */
