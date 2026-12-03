@@ -1,0 +1,109 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] net: dsa: mv88e6xxx: add support for port_change_conduit
+
+Boards such as the Linksys WRT AC series connect two CPU ports of the
+switch to the SoC. DSA can describe both, but mv88e6xxx does not
+implement port_change_conduit, so every user port is stuck on the first
+CPU port and the second ethernet interface carries no traffic.
+
+The CPU port a user port uses is decided by its port based VLAN map.
+Program only the assigned CPU port into it, both for standalone ports
+(which used the switch wide upstream port) and for bridged ports (which
+could egress every CPU port, so flooded frames would be received once
+per conduit), and implement port_change_conduit by reprogramming the map.
+
+Trapped management frames still go to the global CPU destination port.
+They are delivered by the tagger whichever conduit receives them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -1526,7 +1526,9 @@ static u16 mv88e6xxx_port_vlan(struct mv
+ 	struct dsa_switch *ds = chip->ds;
+ 	struct dsa_switch_tree *dst = ds->dst;
+ 	struct dsa_port *dp, *other_dp;
++	int upstream_port;
+ 	bool found = false;
++	bool local_user;
+ 	u16 pvlan;
+ 
+ 	/* dev is a physical switch */
+@@ -1567,18 +1569,27 @@ static u16 mv88e6xxx_port_vlan(struct mv
+ 
+ 	pvlan = 0;
+ 
++	/* With multiple CPU ports, a local user port must only reach the
++	 * CPU port it is assigned to, or flooded frames would be received
++	 * once per conduit.
++	 */
++	local_user = dev == ds->index && dp->type == DSA_PORT_TYPE_USER;
++	upstream_port = local_user ? dsa_upstream_port(ds, dp->index) :
++				     dsa_switch_upstream_port(ds);
++
+ 	/* Frames from standalone user ports can only egress on the
+ 	 * upstream port.
+ 	 */
+ 	if (!dsa_port_bridge_dev_get(dp))
+-		return BIT(dsa_switch_upstream_port(ds));
++		return BIT(upstream_port);
+ 
+ 	/* Frames from bridged user ports can egress any local DSA
+-	 * links and CPU ports, as well as any local member of their
+-	 * bridge group.
++	 * links and CPU ports (only their own CPU port for local user
++	 * ports), as well as any local member of their bridge group.
+ 	 */
+ 	dsa_switch_for_each_port(other_dp, ds)
+-		if (other_dp->type == DSA_PORT_TYPE_CPU ||
++		if ((other_dp->type == DSA_PORT_TYPE_CPU &&
++		     (!local_user || other_dp->index == upstream_port)) ||
+ 		    other_dp->type == DSA_PORT_TYPE_DSA ||
+ 		    dsa_port_bridge_same(dp, other_dp))
+ 			pvlan |= BIT(other_dp->index);
+@@ -1596,6 +1607,37 @@ static int mv88e6xxx_port_vlan_map(struc
+ 	return mv88e6xxx_port_set_vlan_map(chip, port, output_ports);
+ }
+ 
++static int mv88e6xxx_port_change_conduit(struct dsa_switch *ds, int port,
++					 struct net_device *conduit,
++					 struct netlink_ext_ack *extack)
++{
++	struct mv88e6xxx_chip *chip = ds->priv;
++	struct dsa_port *cpu_dp;
++	int err;
++
++	if (netif_is_lag_master(conduit)) {
++		NL_SET_ERR_MSG_MOD(extack, "LAG DSA conduit not supported");
++		return -EOPNOTSUPP;
++	}
++
++	cpu_dp = conduit->dsa_ptr;
++	if (cpu_dp->ds != ds) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Conduit must be attached to this switch");
++		return -EOPNOTSUPP;
++	}
++
++	/* DSA core has taken the port out of its bridge and only updates
++	 * dp->cpu_dp after this returns, so program the new CPU port
++	 * directly. Rejoining the bridge refreshes the map from dp->cpu_dp.
++	 */
++	mv88e6xxx_reg_lock(chip);
++	err = mv88e6xxx_port_set_vlan_map(chip, port, BIT(cpu_dp->index));
++	mv88e6xxx_reg_unlock(chip);
++
++	return err;
++}
++
+ static void mv88e6xxx_port_stp_state_set(struct dsa_switch *ds, int port,
+ 					 u8 state)
+ {
+@@ -7202,6 +7244,7 @@ static const struct dsa_switch_ops mv88e
+ 	.port_lag_change	= mv88e6xxx_port_lag_change,
+ 	.port_lag_join		= mv88e6xxx_port_lag_join,
+ 	.port_lag_leave		= mv88e6xxx_port_lag_leave,
++	.port_change_conduit	= mv88e6xxx_port_change_conduit,
+ 	.crosschip_lag_change	= mv88e6xxx_crosschip_lag_change,
+ 	.crosschip_lag_join	= mv88e6xxx_crosschip_lag_join,
+ 	.crosschip_lag_leave	= mv88e6xxx_crosschip_lag_leave,
