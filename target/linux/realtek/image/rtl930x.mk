@@ -566,13 +566,17 @@ define Device/zyxel_xgs1250-12-b1
 endef
 TARGET_DEVICES += zyxel_xgs1250-12-b1
 
-define Device/zyxel_xgs1930-28hp
+define Device/zyxel_xgs1930
   SOC := rtl9301
-  DEVICE_MODEL := XGS1930-28HP
   FLASH_ADDR := 0xb4260000
   IMAGE_SIZE := 30336k
   ZYNFW_ALIGN := 0x10000
   $(Device/zyxel_zynos)
+endef
+
+define Device/zyxel_xgs1930-28hp
+  DEVICE_MODEL := XGS1930-28HP
+  $(Device/zyxel_xgs1930)
   DEVICE_PACKAGES += kmod-hwmon-gpiofan kmod-pse-realtek-mcu-i2c
 endef
 TARGET_DEVICES += zyxel_xgs1930-28hp
