@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -3091,6 +3091,14 @@ struct ieee80211_txq {
+@@ -3089,6 +3089,14 @@ struct ieee80211_txq {
   *	ieee80211_sta_register_airtime() for each station and AC at a
   *	regular interval, also with an airtime of 0.
   *
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
   */
  enum ieee80211_hw_flags {
-@@ -3153,6 +3161,7 @@ enum ieee80211_hw_flags {
+@@ -3151,6 +3159,7 @@ enum ieee80211_hw_flags {
  	IEEE80211_HW_STRICT,
  	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
  	IEEE80211_HW_DEFERRED_AIRTIME_REPORT,
@@ -227,7 +227,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ch_switch.timestamp = 0;
  	ch_switch.device_timestamp = 0;
  	ch_switch.block_tx = params->block_tx;
-@@ -5863,6 +5973,7 @@ ieee80211_color_change(struct wiphy *wip
+@@ -5869,6 +5979,7 @@ ieee80211_color_change(struct wiphy *wip
  {
  	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
  	struct ieee80211_local *local = sdata->local;
@@ -235,7 +235,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_bss_conf *link_conf;
  	struct ieee80211_link_data *link;
  	u8 link_id = params->link_id;
-@@ -5890,6 +6001,15 @@ ieee80211_color_change(struct wiphy *wip
+@@ -5896,6 +6007,15 @@ ieee80211_color_change(struct wiphy *wip
  		err = -EBUSY;
  		goto out;
  	}
@@ -288,7 +288,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1308,6 +1308,12 @@ struct ieee80211_sub_if_data {
+@@ -1310,6 +1310,12 @@ struct ieee80211_sub_if_data {
  	struct wiphy_work links_removed_work;
  	atomic_t links_removed;
  
@@ -301,7 +301,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 restart_active_links;
  
  #ifdef CPTCFG_MAC80211_DEBUGFS
-@@ -2305,6 +2311,7 @@ void ieee80211_link_init(struct ieee8021
+@@ -2308,6 +2314,7 @@ void ieee80211_link_init(struct ieee8021
  void ieee80211_link_stop(struct ieee80211_link_data *link);
  int ieee80211_vif_set_links(struct ieee80211_sub_if_data *sdata,
  			    u16 new_links, u16 dormant_links);
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static inline void ieee80211_vif_clear_links(struct ieee80211_sub_if_data *sdata)
  {
  	ieee80211_vif_set_links(sdata, 0, 0);
-@@ -3013,6 +3020,8 @@ void ieee80211_free_chanctx(struct ieee8
+@@ -3016,6 +3023,8 @@ void ieee80211_free_chanctx(struct ieee8
  			    bool skip_idle_recalc);
  int ieee80211_chanctx_num_assigned(struct ieee80211_local *local,
  				   struct ieee80211_chanctx *ctx);
@@ -367,7 +367,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN)
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -7519,10 +7519,10 @@ enum nl80211_feature_flags {
+@@ -7527,10 +7527,10 @@ enum nl80211_feature_flags {
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
   *	35.3.6.3), in the Beacon frames of every link that carries the element,
   *	and reports its expiry with %NL80211_CMD_LINKS_REMOVED on the AP

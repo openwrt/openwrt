@@ -53,7 +53,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 n_tclas;
  	struct cfg80211_tclas tclas[] __counted_by(n_tclas);
  };
-@@ -4320,6 +4325,11 @@ struct cfg80211_scs_result {
+@@ -4311,6 +4316,11 @@ struct cfg80211_scs_desc {
   * @up_limit: ceiling for the assigned user priority, 0 to 7
   * @stream_timeout: minimum lifetime of a learned value, in TUs
   * @fields: classifier parameters, a bitmap of &enum cfg80211_flow_field
@@ -65,7 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct cfg80211_mscs_desc {
  	enum nl80211_scs_req_type req_type;
-@@ -4327,6 +4337,8 @@ struct cfg80211_mscs_desc {
+@@ -4318,6 +4328,8 @@ struct cfg80211_mscs_desc {
  	u8 up_limit;
  	u32 stream_timeout;
  	u32 fields;
@@ -74,10 +74,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /**
-@@ -5439,7 +5451,9 @@ struct mgmt_frame_regs {
-  *	a status code in the result entry of the same index. A declined add
-  *	or change leaves the previous classification of that SCSID in force.
-  *	A negative return fails the request as a whole.
+@@ -5432,7 +5444,9 @@ struct mgmt_frame_regs {
+  *	SCSID in force. cfg80211 answers an accepted removal with
+  *	%WLAN_STATUS_TCLAS_PROCESSING_TERMINATED. A negative return fails
+  *	the request as a whole.
 - * @set_mscs: Install, change or remove the MSCS of one peer.
 + * @set_mscs: Install, change or remove an MSCS of one peer. -ENOSPC, for a
 + *	peer that holds no room for another MSCS, is answered with a status
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	given interface This is used e.g. for dynamic HT 20/40 MHz channel width
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -636,6 +636,7 @@ nl80211_scs_desc_policy[NL80211_SCS_DESC
+@@ -635,6 +635,7 @@ nl80211_scs_desc_policy[NL80211_SCS_DESC
  	[NL80211_SCS_DESC_ATTR_TCLAS] = { .type = NLA_BINARY },
  	[NL80211_SCS_DESC_ATTR_QOS_CHAR] = { .type = NLA_BINARY },
  	[NL80211_SCS_DESC_ATTR_STATUS] = { .type = NLA_REJECT },
@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  static const struct nla_policy
-@@ -646,6 +647,8 @@ nl80211_mscs_desc_policy[NL80211_MSCS_DE
+@@ -644,6 +645,8 @@ nl80211_mscs_desc_policy[NL80211_MSCS_DE
  	[NL80211_MSCS_DESC_ATTR_UP_LIMIT] = NLA_POLICY_MAX(NLA_U8, 7),
  	[NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT] = { .type = NLA_U32 },
  	[NL80211_MSCS_DESC_ATTR_TCLAS_MASK] = { .type = NLA_BINARY },
@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  static const struct nla_policy
-@@ -18342,6 +18345,23 @@ static u16 nl80211_scs_status(int err)
+@@ -18327,6 +18330,23 @@ static u16 nl80211_scs_status(int err)
  	}
  }
  
@@ -128,7 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void nl80211_free_scs_desc(struct cfg80211_scs_desc **desc,
  				  unsigned int n)
  {
-@@ -18363,6 +18383,7 @@ nl80211_parse_scs_desc(struct nlattr *at
+@@ -18348,6 +18368,7 @@ nl80211_parse_scs_desc(struct nlattr *at
  	const struct ieee80211_qos_char_elem *qos_char = NULL;
  	struct nlattr *qos_attr, *tclas_attr;
  	struct cfg80211_scs_desc *desc;
@@ -136,7 +136,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bool wants_up = true;
  	int n_tclas = 0;
  	bool remove;
-@@ -18380,6 +18401,11 @@ nl80211_parse_scs_desc(struct nlattr *at
+@@ -18365,6 +18386,11 @@ nl80211_parse_scs_desc(struct nlattr *at
  		return ERR_PTR(-EINVAL);
  	}
  
@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	remove = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_REQ_TYPE]) ==
  		 NL80211_SCS_REQ_REMOVE;
  
-@@ -18416,6 +18442,7 @@ nl80211_parse_scs_desc(struct nlattr *at
+@@ -18401,6 +18427,7 @@ nl80211_parse_scs_desc(struct nlattr *at
  	desc->id = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_ID]);
  	desc->req_type = nla_get_u8(tb[NL80211_SCS_DESC_ATTR_REQ_TYPE]);
  	desc->up = nla_get_u8_default(tb[NL80211_SCS_DESC_ATTR_UP], 0);
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	desc->n_tclas = n_tclas;
  
  	if (!err && tclas_attr) {
-@@ -18643,6 +18670,12 @@ static int nl80211_set_mscs(struct sk_bu
+@@ -18637,6 +18664,12 @@ static int nl80211_set_mscs(struct sk_bu
  		return -EINVAL;
  	}
  
@@ -169,7 +169,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	desc.req_type = nla_get_u8(tb[NL80211_MSCS_DESC_ATTR_REQ_TYPE]);
  	remove = desc.req_type == NL80211_SCS_REQ_REMOVE;
  
-@@ -18677,6 +18710,11 @@ static int nl80211_set_mscs(struct sk_bu
+@@ -18679,6 +18712,11 @@ static int nl80211_set_mscs(struct sk_bu
  
  	err = rdev_set_mscs(rdev, dev,
  			    nla_data(info->attrs[NL80211_ATTR_MAC]), &desc);
@@ -178,12 +178,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		goto reply;
 +	}
 +
- 	if (err)
+ 	if (err) {
+ 		nlmsg_free(msg);
  		return err;
- 
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -6359,6 +6359,12 @@ enum nl80211_scs_req_type {
+@@ -6365,6 +6365,12 @@ enum nl80211_scs_req_type {
   * @NL80211_SCS_DESC_ATTR_QOS_CHAR: the whole QoS Characteristics element
   *	(binary), header included, as received over the air
   * @NL80211_SCS_DESC_ATTR_STATUS: IEEE status code (u16), kernel to userspace
@@ -196,7 +196,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @__NL80211_SCS_DESC_ATTR_AFTER_LAST: internal use
   * @NL80211_SCS_DESC_ATTR_MAX: highest attribute
-@@ -6371,6 +6377,7 @@ enum nl80211_scs_desc_attr {
+@@ -6377,6 +6383,7 @@ enum nl80211_scs_desc_attr {
  	NL80211_SCS_DESC_ATTR_TCLAS,
  	NL80211_SCS_DESC_ATTR_QOS_CHAR,
  	NL80211_SCS_DESC_ATTR_STATUS,
@@ -204,10 +204,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	__NL80211_SCS_DESC_ATTR_AFTER_LAST,
  	NL80211_SCS_DESC_ATTR_MAX = __NL80211_SCS_DESC_ATTR_AFTER_LAST - 1
-@@ -6391,6 +6398,15 @@ enum nl80211_scs_desc_attr {
+@@ -6399,6 +6406,15 @@ enum nl80211_scs_desc_attr {
   * @NL80211_MSCS_DESC_ATTR_TCLAS_MASK: one or more TCLAS Mask elements
-  *	(binary), as received over the air. Required for add and change,
-  *	rejected for remove.
+  *	(binary), as received over the air. An add or change without it,
+  *	or a remove with it, is declined with a status code.
 + * @NL80211_MSCS_DESC_ATTR_CLIENT: MAC address of a host behind a 4-address
 + *	peer (6 octets). The AP then learns from uplink MSDUs with that source
 + *	address and applies the result to downlink MSDUs with that
@@ -220,7 +220,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @__NL80211_MSCS_DESC_ATTR_AFTER_LAST: internal use
   * @NL80211_MSCS_DESC_ATTR_MAX: highest attribute
-@@ -6402,6 +6418,8 @@ enum nl80211_mscs_desc_attr {
+@@ -6410,6 +6426,8 @@ enum nl80211_mscs_desc_attr {
  	NL80211_MSCS_DESC_ATTR_UP_LIMIT,
  	NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT,
  	NL80211_MSCS_DESC_ATTR_TCLAS_MASK,

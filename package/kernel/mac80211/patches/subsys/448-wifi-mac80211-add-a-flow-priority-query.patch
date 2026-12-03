@@ -19,7 +19,8 @@ flow. The driver must leave such a flow to the software path.
 When no rule matches, the caller can pass the DSCP of a packet of the
 flow, and the answer is the QoS map priority for it, like the software
 path assigns to a frame that no rule matches. The DSCP is not part of
-the rule lookup, since it can differ between packets of the flow.
+the rule lookup, since it can differ between packets of the flow. A
+station without QoS gets priority 0, as on the transmit path.
 
 ieee80211_sta_flow_prio() refuses a flow with an undecided verdict
 also when a rule matched, since a rule that the flow cannot decide could
@@ -69,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include <linux/ieee80211.h>
  #include <net/cfg80211.h>
  #include "driver-ops.h"
-@@ -114,40 +115,24 @@ static void ieee80211_scs_sta_fill(struc
+@@ -117,40 +118,24 @@ static void ieee80211_scs_sta_fill(struc
  	}
  }
  
@@ -117,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	/* An SCS match takes precedence over the MSCS */
-@@ -155,20 +140,83 @@ bool ieee80211_flow_classify(struct sta_
+@@ -158,20 +143,88 @@ bool ieee80211_flow_classify(struct sta_
  		return false;
  
  	hkey.sta = sta;
@@ -179,9 +180,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct mac80211_qos_map *qos_map;
 +	bool match;
 +
-+	match = ieee80211_flow_lookup(sta, info, &verdict);
++	/* Like ieee80211_select_queue(), which sends these as best effort */
++	if (!pubsta->wme) {
++		*prio = 0;
 +
-+	/* A rule refers to a field that @info does not carry */
++		return 0;
++	}
++
++	match = ieee80211_flow_lookup(sta, info, &verdict);
 +	if (verdict.undecided)
 +		return -EOPNOTSUPP;
 +

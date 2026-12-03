@@ -40,7 +40,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return false;
  
  	/* only RFC 1042 SNAP */
-@@ -6846,6 +6850,7 @@ int ieee80211_tx_control_port(struct wip
+@@ -6843,6 +6847,7 @@ int ieee80211_tx_control_port(struct wip
  	struct sta_info *sta;
  	struct sk_buff *skb;
  	struct ethhdr *ehdr;
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32 ctrl_flags = 0;
  	u32 flags = 0;
  	int err;
-@@ -6853,14 +6858,19 @@ int ieee80211_tx_control_port(struct wip
+@@ -6850,14 +6855,19 @@ int ieee80211_tx_control_port(struct wip
  	/* mutex lock is only needed for incrementing the cookie counter */
  	lockdep_assert_wiphy(local->hw.wiphy);
  
@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ctrl_flags |= IEEE80211_TX_CTRL_PORT_CTRL_PROTO |
  			      IEEE80211_TX_CTRL_SKIP_MPATH_LOOKUP;
  
-@@ -6909,7 +6919,7 @@ int ieee80211_tx_control_port(struct wip
+@@ -6906,7 +6916,7 @@ int ieee80211_tx_control_port(struct wip
  	ehdr->h_proto = proto;
  
  	skb->dev = dev;

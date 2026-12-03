@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4740,6 +4740,15 @@ struct ieee80211_prep_tx_info {
+@@ -4763,6 +4763,15 @@ struct ieee80211_flow_stats {
   *	ends the mapping itself and ignores a later report of it. cfg80211
   *	calls this only while no mapping is requested or established. This
   *	callback can sleep.
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping of the given
   *	cookie, when a link of the AP MLD stops before its end. cfg80211 calls
   *	this once for a mapping. The driver stops the mapping in the device if
-@@ -5226,6 +5235,9 @@ struct ieee80211_ops {
+@@ -5248,6 +5257,9 @@ struct ieee80211_ops {
  				struct cfg80211_adv_ttlm_params *params);
  	void (*adv_ttlm_cancel)(struct ieee80211_hw *hw,
  				struct ieee80211_vif *vif, u64 cookie);
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int (*set_eml_op_mode)(struct ieee80211_hw *hw,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -6095,6 +6095,43 @@ ieee80211_adv_ttlm_request(struct wiphy
+@@ -6101,6 +6101,43 @@ ieee80211_adv_ttlm_request(struct wiphy
  	return drv_adv_ttlm_request(sdata->local, sdata, params);
  }
  
@@ -94,7 +94,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void
  ieee80211_adv_ttlm_cancel(struct wiphy *wiphy, struct net_device *dev,
  			  u64 cookie)
-@@ -6264,6 +6301,7 @@ const struct cfg80211_ops mac80211_confi
+@@ -6270,6 +6307,7 @@ const struct cfg80211_ops mac80211_confi
  	.set_ttlm = ieee80211_set_ttlm,
  	.adv_ttlm_request = ieee80211_adv_ttlm_request,
  	.adv_ttlm_cancel = ieee80211_adv_ttlm_cancel,
@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	.set_epcs = ieee80211_set_epcs,
 --- a/net/mac80211/driver-ops.h
 +++ b/net/mac80211/driver-ops.h
-@@ -1875,6 +1875,31 @@ drv_adv_ttlm_request(struct ieee80211_lo
+@@ -1876,6 +1876,31 @@ drv_adv_ttlm_request(struct ieee80211_lo
  	return ret;
  }
  

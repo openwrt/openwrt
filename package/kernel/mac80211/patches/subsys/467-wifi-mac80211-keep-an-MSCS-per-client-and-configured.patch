@@ -161,16 +161,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define AQM_TXQ_ENTRY_LEN 130
 --- a/net/mac80211/scs.c
 +++ b/net/mac80211/scs.c
-@@ -14,12 +14,16 @@
+@@ -14,15 +14,16 @@
  /* An hour, in TUs of 1024 microseconds */
  #define IEEE80211_MSCS_TIMEOUT_MAX_TU	3515625
  
 -/* Limit on learned MSCS entries per station */
-+/* Limit on MSCS per station */
 +#define IEEE80211_MSCS_MAX		16
-+
-+/* Limit on learned entries per MSCS */
  #define IEEE80211_MSCS_ENTRIES_MAX	64
+ 
+ /* The stream timeout is a minimum, so an entry may outlive it by this much */
+ #define IEEE80211_MSCS_GC_INTERVAL	HZ
  
 -/* The hashed bytes must hold no padding between the peer and the key */
 +/* The hashed bytes must hold no padding between the MSCS and the key */
@@ -181,7 +181,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  static const struct rhashtable_params flow_rht_params = {
  	.head_offset = offsetof(struct ieee80211_flow_entry, node),
-@@ -115,31 +119,24 @@ static void ieee80211_scs_sta_fill(struc
+@@ -118,31 +119,24 @@ static void ieee80211_scs_sta_fill(struc
  	}
  }
  
@@ -195,9 +195,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	struct ieee80211_mscs_sta *mscs;
  	struct ieee80211_flow_hkey hkey;
 -	struct ieee80211_scs_sta *scs;
- 
--	memset(verdict, 0, sizeof(*verdict));
 -
+-	memset(verdict, 0, sizeof(*verdict));
+ 
 -	scs = rcu_dereference(sta->scs);
 -	mscs = rcu_dereference(sta->mscs);
 +	if (!(info->present & BIT(CFG80211_FLOW_F_ETH_DA))) {
@@ -220,7 +220,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!cfg80211_flow_key_build(info, mscs->layout, CFG80211_FLOW_AS_IS,
  				     &hkey.key)) {
  		verdict->undecided = true;
-@@ -158,6 +155,34 @@ static bool ieee80211_flow_lookup(struct
+@@ -161,6 +155,30 @@ static bool ieee80211_flow_lookup(struct
  	return true;
  }
  
@@ -240,11 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			return true;
 +	}
 +
-+	/*
-+	 * An SCS match takes precedence over the MSCS. The list order gives
-+	 * an MSCS that the station requested precedence over a configured one
-+	 * (Wi-Fi EasyMesh 20.2.5).
-+	 */
++	/* An SCS match takes precedence over the MSCS */
 +	list_for_each_entry_rcu(mscs, &sta->mscs, list)
 +		if (ieee80211_mscs_lookup(sta, mscs, info, verdict))
 +			return true;
@@ -255,7 +251,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   * ieee80211_flow_classify - give an MSDU the user priority of its stream
   *
-@@ -172,7 +197,7 @@ bool ieee80211_flow_classify(struct sta_
+@@ -175,7 +193,7 @@ bool ieee80211_flow_classify(struct sta_
  	struct cfg80211_scs_verdict verdict;
  	struct cfg80211_flow_info info;
  
@@ -264,7 +260,27 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return false;
  
  	if (!cfg80211_flow_parse(skb, &info))
-@@ -277,19 +302,16 @@ static bool ieee80211_flow_entry_refresh
+@@ -260,6 +278,19 @@ ieee80211_flow_expired_find(struct ieee8
+ 	return NULL;
+ }
+ 
++static void ieee80211_flow_entry_flush(struct ieee80211_sub_if_data *sdata,
++				       struct sta_info *sta,
++				       struct ieee80211_mscs_sta *mscs,
++				       struct ieee80211_flow_entry *entry)
++{
++	struct ieee80211_flow_match match = {
++		.key = &entry->hkey.key,
++		.fields = mscs->layout,
++	};
++
++	drv_flow_offload_flush(sdata->local, sta->sdata, sta, &match);
++}
++
+ /*
+  * An expired entry survives while the hardware still forwards its flow. The
+  * offloaded uplink frames do not reach the learn path, so the flow is dropped
+@@ -293,18 +324,14 @@ static bool ieee80211_flow_entry_refresh
  }
  
  /* Return the time until the next entry expires, zero when none is left */
@@ -277,20 +293,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_flow_entry *entry;
 -	struct ieee80211_mscs_sta *mscs;
  	unsigned long delay = 0;
+ 	unsigned long now;
  
 -	mscs = wiphy_dereference(sta->local->hw.wiphy, sta->mscs);
 -	if (!mscs)
 -		return 0;
 -
--	/* Only this work and a new MSCS free entries, both under the wiphy
--	 * lock, so an entry stays valid while the driver is asked about it.
-+	/* Only this work and a change of the MSCS free entries, both under the
-+	 * wiphy lock, so an entry stays valid while the driver is asked about
-+	 * it.
- 	 */
- 	while (true) {
- 		spin_lock_bh(&mscs->lock);
-@@ -324,6 +346,25 @@ static unsigned long ieee80211_flow_gc_s
+ 	/*
+ 	 * Entries are freed only by this work and by an MSCS change, both under
+ 	 * the wiphy lock, so @entry stays valid outside the spinlock.
+@@ -342,6 +369,25 @@ static unsigned long ieee80211_flow_gc_s
  	return delay;
  }
  
@@ -316,27 +328,45 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_flow_gc_work(struct wiphy *wiphy, struct wiphy_work *work)
  {
  	struct ieee80211_sub_if_data *sdata;
-@@ -350,15 +391,10 @@ static void ieee80211_flow_gc_work(struc
+@@ -386,33 +432,16 @@ static void ieee80211_flow_gc_work(struc
+ 		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work, 1);
  }
  
- /* Tell the driver about every flow whose learned priority changed */
+-static void ieee80211_flow_entry_flush(struct ieee80211_sub_if_data *sdata,
+-				       struct sta_info *sta,
+-				       struct ieee80211_mscs_sta *mscs,
+-				       struct ieee80211_flow_entry *entry)
+-{
+-	struct ieee80211_flow_match match = {
+-		.key = &entry->hkey.key,
+-		.fields = mscs->layout,
+-	};
+-
+-	drv_flow_offload_flush(sdata->local, sta->sdata, sta, &match);
+-}
+-
+ /*
+  * Entries are freed only under the wiphy lock, so @entry stays valid outside
+  * the spinlock. Each flag that is set queues the work again, so one pass is
+  * enough.
+  */
 -static void ieee80211_flow_flush_sta(struct ieee80211_sub_if_data *sdata,
 -				     struct sta_info *sta)
 +static void ieee80211_flow_flush_mscs(struct ieee80211_sub_if_data *sdata,
 +				      struct sta_info *sta,
 +				      struct ieee80211_mscs_sta *mscs)
  {
+ 	struct ieee80211_flow_entry *entry;
 -	struct ieee80211_mscs_sta *mscs;
 -
 -	mscs = wiphy_dereference(sdata->local->hw.wiphy, sta->mscs);
 -	if (!mscs)
 -		return;
--
- 	while (true) {
- 		struct ieee80211_flow_entry *entry;
- 		struct cfg80211_flow_key key;
-@@ -384,6 +420,17 @@ static void ieee80211_flow_flush_sta(str
- 	}
+ 
+ 	spin_lock_bh(&mscs->lock);
+ 	list_for_each_entry(entry, &mscs->entries, list) {
+@@ -429,6 +458,17 @@ static void ieee80211_flow_flush_sta(str
+ 	spin_unlock_bh(&mscs->lock);
  }
  
 +static void ieee80211_flow_flush_sta(struct ieee80211_sub_if_data *sdata,
@@ -353,7 +383,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_flow_flush_work(struct wiphy *wiphy,
  				      struct wiphy_work *work)
  {
-@@ -439,7 +486,7 @@ static void ieee80211_flow_insert(struct
+@@ -498,7 +538,7 @@ static void ieee80211_flow_insert(struct
  	if (!entry)
  		return;
  
@@ -362,7 +392,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	entry->hkey.key = hkey->key;
  	entry->up = up;
  	entry->last_update = jiffies;
-@@ -448,8 +495,8 @@ static void ieee80211_flow_insert(struct
+@@ -507,8 +547,8 @@ static void ieee80211_flow_insert(struct
  
  	spin_lock_bh(&mscs->lock);
  
@@ -373,8 +403,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto drop;
  
  	if (mscs->n_entries >= IEEE80211_MSCS_ENTRIES_MAX)
-@@ -486,62 +533,71 @@ drop:
- 	kfree(entry);
+@@ -555,62 +595,71 @@ drop:
+ 		ieee80211_flow_flush_schedule(sdata);
  }
  
 +static void ieee80211_flow_learn_mscs(struct ieee80211_sub_if_data *sdata,
@@ -403,7 +433,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	WRITE_ONCE(entry->up, up);
 +	WRITE_ONCE(entry->flush, true);
-+	wiphy_work_queue(sdata->local->hw.wiphy, &sdata->bss->flow_flush_work);
++	ieee80211_flow_flush_schedule(sdata);
 +}
 +
  /**
@@ -434,16 +464,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 -	mscs = rcu_dereference(rx->sta->mscs);
 -	if (!mscs)
-+	if (up > 7 || is_multicast_ether_addr(eth->h_dest))
- 		return;
- 
+-		return;
+-
 -	if (up > 7 || !(mscs->up_bitmap & BIT(up)))
 -		return;
 -
 -	if (is_multicast_ether_addr(eth->h_dest) ||
 -	    !ether_addr_equal(eth->h_source, rx->sta->addr))
--		return;
--
++	if (up > 7 || is_multicast_ether_addr(eth->h_dest))
+ 		return;
+ 
 -	if (!cfg80211_flow_parse(rx->skb, &info))
 -		return;
 +	list_for_each_entry_rcu(mscs, &rx->sta->mscs, list) {
@@ -477,7 +507,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
-@@ -645,12 +701,41 @@ free:
+@@ -717,12 +766,40 @@ free:
  	return ret;
  }
  
@@ -500,7 +530,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +static void ieee80211_mscs_free(struct ieee80211_if_ap *ap,
 +				struct ieee80211_mscs_sta *mscs)
 +{
-+	/* The entries were keyed with this MSCS */
 +	spin_lock_bh(&mscs->lock);
 +	mscs->removed = true;
 +	ieee80211_flow_purge(ap, mscs);
@@ -520,7 +549,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32 tu;
  
  	lockdep_assert_wiphy(wiphy);
-@@ -663,39 +748,57 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -735,39 +812,57 @@ int ieee80211_set_mscs(struct wiphy *wip
  	if (!sta)
  		return -ENOENT;
  
@@ -600,10 +629,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
 +flush:
- 	drv_flow_offload_flush(sdata->local, sdata, sta, NULL, 0);
+ 	drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
  
  	return 0;
-@@ -727,7 +830,7 @@ void ieee80211_sta_scs_reconfig(struct s
+@@ -800,7 +895,7 @@ void ieee80211_sta_scs_reconfig(struct s
  
  void ieee80211_sta_scs_free(struct sta_info *sta)
  {
@@ -612,7 +641,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_scs_sta *scs;
  
  	/* Nothing can reach the station any more, so no lock is needed */
-@@ -735,11 +838,9 @@ void ieee80211_sta_scs_free(struct sta_i
+@@ -808,11 +903,9 @@ void ieee80211_sta_scs_free(struct sta_i
  	RCU_INIT_POINTER(sta->scs, NULL);
  	kvfree(scs);
  
@@ -662,7 +691,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 - * @lock: protects @entries and @n_entries
 - * @entries: the learned entries of this station, for teardown
 + * @lock: protects @removed, @entries and @n_entries
-+ * @entries: the learned entries of this MSCS, for teardown
++ * @entries: the learned entries of this MSCS, for expiry and teardown
   * @n_entries: number of entries in @entries
   */
  struct ieee80211_mscs_sta {

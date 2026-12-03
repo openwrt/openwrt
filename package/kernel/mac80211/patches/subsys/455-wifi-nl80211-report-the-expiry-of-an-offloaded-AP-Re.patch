@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11085,6 +11085,10 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11098,6 +11098,10 @@ cfg80211_6ghz_power_type(u8 control, u32
   * AP MLD removing the corresponding affiliated APs with Multi-Link
   * reconfiguration. Note that it's not valid to remove all links, in this
   * case disconnect instead.
@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -21973,23 +21973,32 @@ void cfg80211_links_removed(struct net_d
+@@ -21978,23 +21978,32 @@ void cfg80211_links_removed(struct net_d
  	struct wiphy *wiphy = wdev->wiphy;
  	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
  	struct sk_buff *msg;
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7483,6 +7487,17 @@ enum nl80211_feature_flags {
+@@ -7491,6 +7495,17 @@ enum nl80211_feature_flags {
   *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
   *	enables is a critical update (35.3.10), so the request also needs
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7572,6 +7587,7 @@ enum nl80211_ext_feature_index {
+@@ -7580,6 +7595,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MSCS,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,

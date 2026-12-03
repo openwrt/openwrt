@@ -341,8 +341,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return 0;
  }
-@@ -5290,13 +5507,49 @@ static int mac80211_hwsim_sta_set_scs(st
- 				      u8 n_desc)
+@@ -5289,13 +5506,49 @@ static int mac80211_hwsim_sta_set_scs(st
+ 				      u16 *status, u8 n_desc)
  {
  	struct mac80211_hwsim_data *data = hw->priv;
 +	struct hwsim_ul_stream **streams;
@@ -350,7 +350,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	for (i = 0; i < n_desc; i++)
  		if (desc[i]->qos_char)
- 			res[i].status = data->scs_status;
+ 			status[i] = data->scs_status;
  
 +	streams = kcalloc(n_desc, sizeof(*streams), GFP_KERNEL);
 +	if (!streams)
@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	/* allocate first, so that a failure leaves every stream as it was */
 +	for (i = 0; i < n_desc; i++) {
-+		if (res[i].status || !hwsim_scs_desc_uplink(desc[i]))
++		if (status[i] || !hwsim_scs_desc_uplink(desc[i]))
 +			continue;
 +
 +		streams[i] = hwsim_ul_stream_alloc(hw, vif, sta, desc[i]);
@@ -367,7 +367,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
 +
 +	for (i = 0; i < n_desc; i++) {
-+		if (res[i].status)
++		if (status[i])
 +			continue;
 +
 +		hwsim_ul_streams_del(data, sta, desc[i]->id);
@@ -391,7 +391,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  #ifdef CPTCFG_MAC80211_DEBUGFS
-@@ -6992,6 +7245,7 @@ static int mac80211_hwsim_new_radio(stru
+@@ -6991,6 +7244,7 @@ static int mac80211_hwsim_new_radio(stru
  	}
  
  	skb_queue_head_init(&data->pending);
@@ -399,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	SET_IEEE80211_DEV(hw, data->dev);
  	if (!param->perm_addr) {
-@@ -7697,6 +7951,11 @@ static int hwsim_tx_info_frame_received_
+@@ -7696,6 +7950,11 @@ static int hwsim_tx_info_frame_received_
  
  	mac80211_hwsim_monitor_rx(data2->hw, skb, data2->channel);
  

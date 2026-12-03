@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -5976,6 +5976,10 @@ void ieee80211_report_low_ack(struct iee
+@@ -5998,6 +5998,10 @@ void ieee80211_report_low_ack(struct iee
   * @mbssid_crit_update.bssid_index: BSSID Index of the profile
   * @mbssid_crit_update.crit_update_id: ID of the critical update of the
   *	nontransmitted BSSID, as @crit_update_id is for the beacon
@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct ieee80211_mutable_offsets {
  	u16 tim_offset;
-@@ -5993,6 +5997,8 @@ struct ieee80211_mutable_offsets {
+@@ -6015,6 +6019,8 @@ struct ieee80211_mutable_offsets {
  		u8 bssid_index;
  		u32 crit_update_id;
  	} mbssid_crit_update[IEEE80211_MAX_MBSSID_CRIT_UPDATE];
@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /**
-@@ -6236,6 +6242,22 @@ void ieee80211_adv_ttlm_duration_set(str
+@@ -6258,6 +6264,22 @@ void ieee80211_adv_ttlm_duration_set(str
  				     unsigned int link_id, s32 duration);
  
  /**
@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @vif: &struct ieee80211_vif pointer from the add_interface callback.
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -6028,6 +6028,24 @@ void ieee80211_adv_ttlm_duration_set(str
+@@ -6034,6 +6034,24 @@ void ieee80211_adv_ttlm_duration_set(str
  }
  EXPORT_SYMBOL_GPL(ieee80211_adv_ttlm_duration_set);
  
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1212,6 +1212,8 @@ struct ieee80211_link_data_ap {
+@@ -1214,6 +1214,8 @@ struct ieee80211_link_data_ap {
  	u64 beacon_pulled;
  
  	struct ieee80211_btwt_list __rcu *btwt;
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2566,6 +2568,9 @@ void ieee80211_btwt_accept_twts(struct i
+@@ -2569,6 +2571,9 @@ void ieee80211_btwt_accept_twts(struct i
  void ieee80211_btwt_sta_authorized(struct sta_info *sta);
  void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id);
  void ieee80211_btwt_sta_reconfig(struct sta_info *sta);
@@ -185,7 +185,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     bool dur_tu)
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -6161,6 +6161,32 @@ static void ieee80211_beacon_adv_ttlm(st
+@@ -6158,6 +6158,32 @@ static void ieee80211_beacon_adv_ttlm(st
  	}
  }
  
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static struct sk_buff *
  __ieee80211_beacon_get_ap(struct ieee80211_hw *hw,
  			  struct ieee80211_vif *vif,
-@@ -6238,6 +6264,7 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6235,6 +6261,7 @@ __ieee80211_beacon_get_ap(struct ieee802
  		skb_put_data(skb, beacon->tail, beacon->tail_len);
  
  	ieee80211_beacon_adv_ttlm(link, skb);

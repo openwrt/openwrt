@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -11155,6 +11155,46 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -11172,6 +11172,46 @@ cfg80211_6ghz_power_type(u8 control, u32
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
  
  /**
@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7517,14 +7549,15 @@ enum nl80211_feature_flags {
+@@ -7525,14 +7557,15 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
   *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -1142,6 +1142,10 @@ static const struct nla_policy nl80211_p
+@@ -1140,6 +1140,10 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_adv_ttlm_range[1]),
  	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF] = { .type = NLA_U16 },
  	[NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME] = { .type = NLA_U64 },
@@ -172,7 +172,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* policy for the key attributes */
-@@ -22120,6 +22124,96 @@ void cfg80211_links_removed(struct net_d
+@@ -22126,6 +22130,96 @@ void cfg80211_links_removed(struct net_d
  }
  EXPORT_SYMBOL(cfg80211_links_removed);
  

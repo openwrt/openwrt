@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -5097,6 +5097,34 @@ struct ieee80211_ops {
+@@ -5095,6 +5095,36 @@ struct ieee80211_ops {
  			  struct cfg80211_pmsr_request *request);
  	void (*abort_pmsr)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			   struct cfg80211_pmsr_request *request);
@@ -33,17 +33,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	 * advertises %NL80211_EXT_FEATURE_SCS. Without it, every descriptor
 +	 * with a QoS Characteristics element is declined.
 +	 *
-+	 * - The results arrive zeroed, which means accepted. Write only
-+	 *   refusals, in the result entry of the same index.
++	 * - The @status entries arrive zeroed, which means accepted. Write
++	 *   only refusals, as IEEE status codes, at the index of the
++	 *   descriptor.
 +	 * - Decline a descriptor only when its traffic description cannot
-+	 *   be served. mac80211 classifies frames in software either way.
++	 *   be served. mac80211 classifies the frames of an accepted
++	 *   descriptor in software.
 +	 * - A declined add or change keeps the previous descriptor of that
-+	 *   SCSID. An accepted one without a traffic description replaces
-+	 *   the device state of that SCSID.
-+	 * - A removal only drops driver state, the result is ignored. A
++	 *   SCSID. An accepted add or change without a traffic description
++	 *   ends the device stream of that SCSID.
++	 * - A removal only drops driver state, the status is ignored. A
 +	 *   station going away drops its rules without a call.
 +	 * - After a hardware restart every stored rule is passed again as
-+	 *   an add, one per call, and the result is ignored.
++	 *   an add, one per call, and the status is ignored.
 +	 * - A negative return fails the whole request and leaves the rule
 +	 *   set unchanged, so the driver must leave the device as it was.
 +	 * - The descriptors belong to the MLD, not to one link.
@@ -53,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	int (*sta_set_scs)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 +			   struct ieee80211_sta *sta,
 +			   struct cfg80211_scs_desc * const *desc,
-+			   struct cfg80211_scs_result *res, u8 n_desc);
++			   u16 *status, u8 n_desc);
  	int (*set_tid_config)(struct ieee80211_hw *hw,
  			      struct ieee80211_vif *vif,
  			      struct ieee80211_sta *sta,
@@ -67,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				  struct ieee80211_sub_if_data *sdata,
 +				  struct sta_info *sta,
 +				  struct cfg80211_scs_desc * const *desc,
-+				  struct cfg80211_scs_result *res, u8 n_desc)
++				  u16 *status, u8 n_desc)
 +{
 +	int ret;
 +
@@ -83,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	trace_drv_sta_set_scs(local, sdata, &sta->sta, n_desc);
 +	ret = local->ops->sta_set_scs(&local->hw, &sdata->vif, &sta->sta, desc,
-+				      res, n_desc);
++				      status, n_desc);
 +	trace_drv_return_int(local, ret);
 +
 +	return ret;
@@ -94,8 +96,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2283,6 +2283,7 @@ int ieee80211_set_scs(struct wiphy *wiph
- 		      struct cfg80211_scs_result *res, u8 n_desc);
+@@ -2285,6 +2285,7 @@ int ieee80211_set_scs(struct wiphy *wiph
+ 		      u16 *status, u8 n_desc);
  int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
  		       const u8 *peer, struct cfg80211_mscs_desc *desc);
 +void ieee80211_sta_scs_reconfig(struct sta_info *sta);
@@ -112,16 +114,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include "ieee80211_i.h"
  #include "sta_info.h"
  
-@@ -39,6 +40,8 @@ static void *ieee80211_scs_rule_copy(con
+@@ -42,6 +43,8 @@ static void *ieee80211_scs_rule_copy(con
  	struct cfg80211_scs_desc *dst = pos;
  
  	memcpy(dst, src, len);
-+	/* A stored rule is always handed back to the driver as an install */
++	/* A restart replays the stored rule to the driver as an add */
 +	dst->req_type = NL80211_SCS_REQ_ADD;
  	pos += len;
  
  	if (src->qos_char_len) {
-@@ -63,39 +66,52 @@ static u8 ieee80211_scs_rule_find(struct
+@@ -66,39 +69,52 @@ static u8 ieee80211_scs_rule_find(struct
  	return i;
  }
  
@@ -143,8 +145,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 -	head = ALIGN(struct_size(scs, rule, n_rules), __alignof__(**rule));
 +/*
-+ * Size for every rule that can end up in the set, so that no allocation
-+ * fails after the driver programmed the accepted descriptors.
++ * Size for every rule that can end up in the set, so that nothing can fail
++ * once the request is applied.
 + */
 +static size_t ieee80211_scs_sta_size(const struct ieee80211_scs_sta *old,
 +				     struct cfg80211_scs_desc * const *desc,
@@ -193,7 +195,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /**
-@@ -369,7 +385,9 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -400,7 +416,9 @@ int ieee80211_set_scs(struct wiphy *wiph
  	struct ieee80211_scs_sta *scs, *old;
  	struct cfg80211_scs_desc **rule;
  	struct sta_info *sta;
@@ -203,7 +205,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	lockdep_assert_wiphy(wiphy);
  
-@@ -380,11 +398,32 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -415,11 +433,32 @@ int ieee80211_set_scs(struct wiphy *wiph
  	old = wiphy_dereference(wiphy, sta->scs);
  
  	/* One rule per SCSID bounds the size of the new set */
@@ -224,7 +226,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
 +
 +	if (sdata->local->ops->sta_set_scs && sta->uploaded) {
-+		ret = drv_sta_set_scs(sdata->local, sdata, sta, desc, res,
++		ret = drv_sta_set_scs(sdata->local, sdata, sta, desc, status,
 +				      n_desc);
 +		if (ret)
 +			goto free;
@@ -232,17 +234,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		/* Without a driver, no traffic description can be served */
 +		for (i = 0; i < n_desc; i++)
 +			if (desc[i]->qos_char)
-+				res[i].status = WLAN_STATUS_REQUEST_DECLINED;
++				status[i] = WLAN_STATUS_REQUEST_DECLINED;
 +	}
 +
  	if (old) {
  		n_rules = old->n_rules;
  		memcpy(rule, old->rule, n_rules * sizeof(*rule));
-@@ -406,22 +445,35 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -440,22 +479,35 @@ int ieee80211_set_scs(struct wiphy *wiph
  			continue;
  		}
  
-+		if (res[i].status != WLAN_STATUS_SUCCESS)
++		if (status[i] != WLAN_STATUS_SUCCESS)
 +			continue;
 +
  		if (at < n_rules)
@@ -277,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
-@@ -478,6 +530,30 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -512,6 +564,31 @@ int ieee80211_set_mscs(struct wiphy *wip
  	return 0;
  }
  
@@ -297,11 +299,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!scs)
 +		return;
 +
-+	/* One rule per call, so no result array has to be allocated */
++	/* One rule per call, so no status array has to be allocated */
 +	for (i = 0; i < scs->n_rules; i++) {
-+		struct cfg80211_scs_result res = {};
++		u16 status = 0;
 +
-+		drv_sta_set_scs(local, sta->sdata, sta, &scs->rule[i], &res, 1);
++		drv_sta_set_scs(local, sta->sdata, sta, &scs->rule[i], &status,
++				1);
 +	}
 +}
 +

@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define WLAN_CAPABILITY_SPECTRUM_MGMT	(1<<8)
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -5877,6 +5877,7 @@ void ieee80211_tx_status_irqsafe(struct
+@@ -5899,6 +5899,7 @@ void ieee80211_tx_status_irqsafe(struct
  void ieee80211_report_low_ack(struct ieee80211_sta *sta, u32 num_packets);
  
  #define IEEE80211_MAX_CNTDWN_COUNTERS_NUM 2
@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  /**
   * struct ieee80211_mutable_offsets - mutable beacon offsets
-@@ -5894,6 +5895,16 @@ void ieee80211_report_low_ack(struct iee
+@@ -5916,6 +5917,16 @@ void ieee80211_report_low_ack(struct iee
   * @crit_update_id: ID of the critical update whose Critical Update flag the
   *	beacon carries (%NL80211_ATTR_CRIT_UPDATE_ID), 0 if mac80211 tracks no
   *	flag in it or user space gave no ID. See ieee80211_crit_update_done().
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct ieee80211_mutable_offsets {
  	u16 tim_offset;
-@@ -5904,6 +5915,13 @@ struct ieee80211_mutable_offsets {
+@@ -5926,6 +5937,13 @@ struct ieee80211_mutable_offsets {
  				[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
  	u16 mbssid_off;
  	u32 crit_update_id;
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /**
-@@ -6169,7 +6187,15 @@ void ieee80211_adv_ttlm_duration_set(str
+@@ -6191,7 +6209,15 @@ void ieee80211_adv_ttlm_duration_set(str
   * for example by passing the ID of the last template that the device
   * accepted before the report.
   * For Beacon frames from ieee80211_beacon_get(), mac80211 does this itself.
@@ -341,7 +341,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	pos = (u8 *)(new_beacon + 1);
-@@ -5891,6 +6027,24 @@ void ieee80211_adv_ttlm_duration_set(str
+@@ -5897,6 +6033,24 @@ void ieee80211_adv_ttlm_duration_set(str
  }
  EXPORT_SYMBOL_GPL(ieee80211_adv_ttlm_duration_set);
  
@@ -366,7 +366,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_crit_update_done_work(struct wiphy *wiphy,
  				     struct wiphy_work *work)
  {
-@@ -5898,6 +6052,7 @@ void ieee80211_crit_update_done_work(str
+@@ -5904,6 +6058,7 @@ void ieee80211_crit_update_done_work(str
  		container_of(work, struct ieee80211_link_data,
  			     crit_update_done_work);
  	struct ieee80211_sub_if_data *sdata = link->sdata;
@@ -374,7 +374,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	s64 crit_update;
  
  	lockdep_assert_wiphy(wiphy);
-@@ -5909,11 +6064,84 @@ void ieee80211_crit_update_done_work(str
+@@ -5915,11 +6070,84 @@ void ieee80211_crit_update_done_work(str
  		return;
  
  	/* the beacon template of the driver still holds the flag */
@@ -481,7 +481,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct probe_resp {
  	struct rcu_head rcu_head;
  	int len;
-@@ -1140,6 +1149,34 @@ static inline u32 ieee80211_crit_update_
+@@ -1142,6 +1151,34 @@ static inline u32 ieee80211_crit_update_
  	return (u64)val >> 32;
  }
  
@@ -518,7 +518,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_link_data_ap {
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -5982,6 +5982,151 @@ static void ieee80211_beacon_crit_update
+@@ -5979,6 +5979,151 @@ static void ieee80211_beacon_crit_update
  	}
  }
  
@@ -670,7 +670,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_beacon_adv_ttlm(struct ieee80211_link_data *link,
  				      struct sk_buff *skb)
  {
-@@ -6080,6 +6225,9 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6077,6 +6222,9 @@ __ieee80211_beacon_get_ap(struct ieee802
  		if (mbssid_len) {
  			ieee80211_beacon_add_mbssid(skb, beacon, ema_index);
  			offs->mbssid_off = skb->len - mbssid_len;

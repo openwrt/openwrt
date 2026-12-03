@@ -504,7 +504,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_set_bit(i, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
  		mac80211_hwsim_config_mac_nl(hw, old[i]->addr, false);
  		wiphy_dbg(hw->wiphy,
-@@ -4971,6 +5330,8 @@ static const struct ieee80211_ops mac802
+@@ -4970,6 +5329,8 @@ static const struct ieee80211_ops mac802
  	.link_sta_statistics = mac80211_hwsim_link_sta_statistics,
  	.sta_state = mac80211_hwsim_sta_state,
  	.can_neg_ttlm = mac80211_hwsim_can_neg_ttlm,
@@ -513,7 +513,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct hwsim_new_radio_params {
-@@ -6774,6 +7135,11 @@ static int mac80211_hwsim_new_radio(stru
+@@ -6773,6 +7134,11 @@ static int mac80211_hwsim_new_radio(stru
  		hw->wiphy->iftype_ext_capab = mac80211_hwsim_iftypes_ext_capa;
  		hw->wiphy->num_iftype_ext_capab =
  			ARRAY_SIZE(mac80211_hwsim_iftypes_ext_capa);

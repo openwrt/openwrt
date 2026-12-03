@@ -11,8 +11,8 @@ whole into a single allocation that holds the rules and their QoS
 Characteristics octets, so that a reader holds one pointer with one
 lifetime.
 
-An accepted removal is answered with TCLAS_PROCESSING_TERMINATED, the
-status code reserved for it, whether or not a rule with that SCSID
+Only an AP classifies the downlink, so set_scs refuses other interface
+types. A removal is accepted whether or not a rule with that SCSID
 existed.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* SCS and MSCS */
 +int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 +		      const u8 *peer, struct cfg80211_scs_desc * const *desc,
-+		      struct cfg80211_scs_result *res, u8 n_desc);
++		      u16 *status, u8 n_desc);
 +int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
 +		       const u8 *peer, struct cfg80211_mscs_desc *desc);
 +void ieee80211_sta_scs_free(struct sta_info *sta);
@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_link_init(struct ieee80211_sub_if_data *sdata,
 --- /dev/null
 +++ b/net/mac80211/scs.c
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,206 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Stream classification service (SCS) and mirrored SCS (MSCS)
@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
 +		      const u8 *peer, struct cfg80211_scs_desc * const *desc,
-+		      struct cfg80211_scs_result *res, u8 n_desc)
++		      u16 *status, u8 n_desc)
 +{
 +	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
 +	struct ieee80211_scs_sta *scs, *old;
@@ -157,6 +157,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	u8 i, n_rules = 0;
 +
 +	lockdep_assert_wiphy(wiphy);
++
++	/* Only an AP classifies the downlink */
++	if (!sdata->bss)
++		return -EOPNOTSUPP;
 +
 +	sta = sta_info_get_bss(sdata, peer);
 +	if (!sta)
@@ -179,9 +183,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		u8 at = ieee80211_scs_rule_find(rule, n_rules, desc[i]->id);
 +
 +		if (desc[i]->req_type == NL80211_SCS_REQ_REMOVE) {
-+			/* A removal is answered even when no rule matched */
-+			res[i].status = WLAN_STATUS_TCLAS_PROCESSING_TERMINATED;
-+
++			/* A driver cannot refuse a removal, see @sta_set_scs */
++			status[i] = WLAN_STATUS_SUCCESS;
 +			if (at < n_rules) {
 +				n_rules--;
 +				memmove(&rule[at], &rule[at + 1],

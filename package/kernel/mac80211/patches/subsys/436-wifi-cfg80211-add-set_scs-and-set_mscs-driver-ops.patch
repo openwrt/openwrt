@@ -9,8 +9,8 @@ Userspace sets the SCS and Mirrored SCS capability bits based on the
 feature flags.
 
 One SCS Request frame can carry several descriptors with different
-request types, so set_scs takes an array and answers each descriptor in
-a result entry of the same index. A declined change leaves the previous
+request types, so set_scs takes an array and answers each descriptor
+with a status code at the same index. A declined change leaves the previous
 classification of that SCSID in force. A negative return fails the
 request as a whole. A peer has at most one active MSCS, so set_mscs
 returns a single status.
@@ -19,44 +19,30 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -4304,6 +4304,15 @@ struct cfg80211_scs_desc {
- };
- 
- /**
-+ * struct cfg80211_scs_result - result for one SCS descriptor
-+ *
-+ * @status: IEEE status code
-+ */
-+struct cfg80211_scs_result {
-+	u16 status;
-+};
-+
-+/**
-  * struct cfg80211_mscs_desc - the MSCS of one peer
-  *
-  * @req_type: add, remove or change
-@@ -5421,6 +5430,13 @@ struct mgmt_frame_regs {
+@@ -5421,6 +5421,15 @@ struct mgmt_frame_regs {
   *
   * @set_qos_map: Set QoS mapping information to the driver
   *
 + * @set_scs: Add, change or remove SCS descriptors of one peer. Userspace
 + *	handles the action frame exchange. Each descriptor is answered with
-+ *	a status code in the result entry of the same index. A declined add
-+ *	or change leaves the previous classification of that SCSID in force.
-+ *	A negative return fails the request as a whole.
++ *	an IEEE status code in the @status entry of the same index. A
++ *	declined add or change leaves the previous classification of that
++ *	SCSID in force. cfg80211 answers an accepted removal with
++ *	%WLAN_STATUS_TCLAS_PROCESSING_TERMINATED. A negative return fails
++ *	the request as a whole.
 + * @set_mscs: Install, change or remove the MSCS of one peer.
 + *
   * @set_ap_chanwidth: Set the AP (including P2P GO) mode channel width for the
   *	given interface This is used e.g. for dynamic HT 20/40 MHz channel width
   *	changes during the lifetime of the BSS.
-@@ -5840,6 +5856,13 @@ struct cfg80211_ops {
+@@ -5840,6 +5849,13 @@ struct cfg80211_ops {
  			       struct net_device *dev,
  			       struct cfg80211_qos_map *qos_map);
  
 +	int	(*set_scs)(struct wiphy *wiphy, struct net_device *dev,
 +			   const u8 *peer,
 +			   struct cfg80211_scs_desc * const *desc,
-+			   struct cfg80211_scs_result *res, u8 n_desc);
++			   u16 *status, u8 n_desc);
 +	int	(*set_mscs)(struct wiphy *wiphy, struct net_device *dev,
 +			    const u8 *peer, struct cfg80211_mscs_desc *desc);
 +
@@ -91,13 +77,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +static inline int rdev_set_scs(struct cfg80211_registered_device *rdev,
 +			       struct net_device *dev, const u8 *peer,
 +			       struct cfg80211_scs_desc * const *desc,
-+			       struct cfg80211_scs_result *res, u8 n_desc)
++			       u16 *status, u8 n_desc)
 +{
 +	int ret = -EOPNOTSUPP;
 +
 +	if (rdev->ops->set_scs) {
 +		trace_rdev_set_scs(&rdev->wiphy, dev, peer, n_desc);
-+		ret = rdev->ops->set_scs(&rdev->wiphy, dev, peer, desc, res,
++		ret = rdev->ops->set_scs(&rdev->wiphy, dev, peer, desc, status,
 +					 n_desc);
 +		trace_rdev_return_int(&rdev->wiphy, ret);
 +	}
@@ -166,13 +152,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		WIPHY_ASSIGN;
 +		NETDEV_ASSIGN;
 +		MAC_ASSIGN(peer, peer);
-+		__entry->fields = desc ? desc->fields : 0;
-+		__entry->stream_timeout = desc ? desc->stream_timeout : 0;
-+		__entry->up_bitmap = desc ? desc->up_bitmap : 0;
-+		__entry->up_limit = desc ? desc->up_limit : 0;
++		__entry->fields = desc->fields;
++		__entry->stream_timeout = desc->stream_timeout;
++		__entry->up_bitmap = desc->up_bitmap;
++		__entry->up_limit = desc->up_limit;
 +	),
 +	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT
-+		  ", %pM, fields %x, UP bitmap %x, UP limit %d, timeout %d",
++		  ", %pM, fields %x, UP bitmap %x, UP limit %d, timeout %u",
 +		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->peer, __entry->fields,
 +		  __entry->up_bitmap, __entry->up_limit,
 +		  __entry->stream_timeout)

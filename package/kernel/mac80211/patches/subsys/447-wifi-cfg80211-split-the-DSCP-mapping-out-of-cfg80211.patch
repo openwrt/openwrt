@@ -3,20 +3,56 @@ Date: Tue, 13 Oct 2026 11:57:36 +0200
 Subject: [PATCH] wifi: cfg80211: split the DSCP mapping out of
  cfg80211_classify8021d()
 
-A driver that passes the DSCP mapping to its firmware, or that
-classifies an offloaded flow, has a DSCP but no frame to pass to
-cfg80211_classify8021d(). Move the QoS map lookup and the RFC 8325
-default mapping into cfg80211_dscp_to_up(), so that a caller can map a
-DSCP without a frame.
+A driver that passes the DSCP mapping to its firmware has a DSCP but no
+frame to pass to cfg80211_classify8021d(). The same applies to a driver
+that classifies an offloaded flow. Move the QoS map lookup and the
+RFC 8325 default mapping into cfg80211_dscp_to_up(). A caller can then
+map a DSCP without a frame.
+
+Also add cfg80211_classify8021d_dscp(), which reports the DSCP that the
+classification read. A caller that compares the priority with the
+default mapping of that DSCP then does not read the IP header again.
+cfg80211_classify8021d() becomes an inline wrapper of it.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -8113,6 +8113,15 @@ unsigned int cfg80211_classify8021d(stru
- 				    struct cfg80211_qos_map *qos_map);
+@@ -8097,13 +8097,42 @@ bool ieee80211_get_8023_tunnel_proto(con
+ int ieee80211_strip_8023_mesh_hdr(struct sk_buff *skb);
  
  /**
++ * cfg80211_classify8021d_dscp - determine the 802.1p/1d tag and the DSCP
++ * @skb: the data frame
++ * @qos_map: Interworking QoS mapping or %NULL if not in use
++ * @dscp: receives the DSCP that the classification read, 0 to 63, or -1
++ *	if it read none
++ *
++ * Like cfg80211_classify8021d(), for a caller that also needs the DSCP.
++ *
++ * Return: The 802.1p/1d tag.
++ */
++unsigned int cfg80211_classify8021d_dscp(struct sk_buff *skb,
++					 struct cfg80211_qos_map *qos_map,
++					 int *dscp);
++
++/**
+  * cfg80211_classify8021d - determine the 802.1p/1d tag for a data frame
+  * @skb: the data frame
+  * @qos_map: Interworking QoS mapping or %NULL if not in use
+  * Return: The 802.1p/1d tag.
+  */
+-unsigned int cfg80211_classify8021d(struct sk_buff *skb,
+-				    struct cfg80211_qos_map *qos_map);
++static inline unsigned int
++cfg80211_classify8021d(struct sk_buff *skb, struct cfg80211_qos_map *qos_map)
++{
++	int dscp;
++
++	return cfg80211_classify8021d_dscp(skb, qos_map, &dscp);
++}
++
++/**
 + * cfg80211_dscp_to_up - map a DSCP to a user priority
 + * @dscp: the DSCP, 0 to 63
 + * @qos_map: Interworking QoS mapping or %NULL for the RFC 8325 default
@@ -24,22 +60,54 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + */
 +unsigned int cfg80211_dscp_to_up(unsigned int dscp,
 +				 const struct cfg80211_qos_map *qos_map);
-+
-+/**
+ 
+ /**
   * cfg80211_find_elem_match - match information element and byte array in data
-  *
-  * @eid: element ID
 --- a/net/wireless/util.c
 +++ b/net/wireless/util.c
-@@ -1015,19 +1015,30 @@ unsigned int cfg80211_classify8021d(stru
+@@ -962,13 +962,16 @@ void ieee80211_amsdu_to_8023s(struct sk_
+ EXPORT_SYMBOL(ieee80211_amsdu_to_8023s);
+ 
+ /* Given a data frame determine the 802.1p/1d tag to use. */
+-unsigned int cfg80211_classify8021d(struct sk_buff *skb,
+-				    struct cfg80211_qos_map *qos_map)
++unsigned int cfg80211_classify8021d_dscp(struct sk_buff *skb,
++					 struct cfg80211_qos_map *qos_map,
++					 int *dscp)
+ {
+-	unsigned int dscp;
++	unsigned int dsfield;
+ 	unsigned char vlan_priority;
+ 	unsigned int ret;
+ 
++	*dscp = -1;
++
+ 	/* skb->priority values from 256->263 are magic values to
+ 	 * directly indicate a specific 802.1d priority.  This is used
+ 	 * to allow 802.1d priority to be passed directly in from VLAN
+@@ -990,10 +993,10 @@ unsigned int cfg80211_classify8021d(stru
+ 
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_IP):
+-		dscp = ipv4_get_dsfield(ip_hdr(skb)) & 0xfc;
++		dsfield = ipv4_get_dsfield(ip_hdr(skb)) & 0xfc;
+ 		break;
+ 	case htons(ETH_P_IPV6):
+-		dscp = ipv6_get_dsfield(ipv6_hdr(skb)) & 0xfc;
++		dsfield = ipv6_get_dsfield(ipv6_hdr(skb)) & 0xfc;
+ 		break;
+ 	case htons(ETH_P_MPLS_UC):
+ 	case htons(ETH_P_MPLS_MC): {
+@@ -1015,19 +1018,31 @@ unsigned int cfg80211_classify8021d(stru
  		return 0;
  	}
  
-+	ret = cfg80211_dscp_to_up(dscp >> 2, qos_map);
++	*dscp = dsfield >> 2;
++	ret = cfg80211_dscp_to_up(*dscp, qos_map);
 +out:
 +	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
 +}
-+EXPORT_SYMBOL(cfg80211_classify8021d);
++EXPORT_SYMBOL(cfg80211_classify8021d_dscp);
 +
 +unsigned int cfg80211_dscp_to_up(unsigned int dscp,
 +				 const struct cfg80211_qos_map *qos_map)
@@ -66,7 +134,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				ret = i;
  				goto out;
  			}
-@@ -1038,7 +1049,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1038,7 +1053,7 @@ unsigned int cfg80211_classify8021d(stru
  	 * Most Significant Bits (MSBs) of the DSCP are used as the
  	 * corresponding L2 markings.
  	 */
@@ -75,7 +143,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Handle specific DSCP values for which the default mapping (as
  	 * described above) doesn't adhere to the intended usage of the DSCP
-@@ -1051,7 +1062,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1051,7 +1066,7 @@ unsigned int cfg80211_classify8021d(stru
  	 * - Real-Time Interactive: CS4
  	 * - Signaling: CS5
  	 */
@@ -84,7 +152,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case 10:
  	case 12:
  	case 14:
-@@ -1096,7 +1107,7 @@ unsigned int cfg80211_classify8021d(stru
+@@ -1096,7 +1111,7 @@ unsigned int cfg80211_classify8021d(stru
  out:
  	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
  }

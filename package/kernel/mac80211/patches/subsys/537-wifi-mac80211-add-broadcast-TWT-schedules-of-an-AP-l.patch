@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4080,6 +4080,22 @@ enum ieee80211_reconfig_type {
+@@ -4078,6 +4078,22 @@ enum ieee80211_reconfig_type {
  };
  
  /**
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct ieee80211_prep_tx_info - prepare TX information
   * @duration: if non-zero, hint about the required duration,
   *	only used with the mgd_prepare_tx() method.
-@@ -4721,6 +4737,13 @@ struct ieee80211_prep_tx_info {
+@@ -4744,6 +4760,13 @@ struct ieee80211_flow_stats {
   *	twt structure.
   * @twt_teardown_request: Update the hw with TWT teardown request received
   *	from the peer.
@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_radar_background: Configure dedicated offchannel chain available for
   *	radar/CAC detection on some hw. This chain can't be used to transmit
   *	or receive frames and it is bounded to a running wdev.
-@@ -5238,6 +5261,11 @@ struct ieee80211_ops {
+@@ -5260,6 +5283,11 @@ struct ieee80211_ops {
  			      struct ieee80211_twt_setup *twt);
  	void (*twt_teardown_request)(struct ieee80211_hw *hw,
  				     struct ieee80211_sta *sta, u8 flowid);
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ieee80211_stop_mbssid_link(sdata, link_conf);
  	RCU_INIT_POINTER(link_conf->tx_bss_conf, NULL);
-@@ -6516,6 +6517,35 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
+@@ -6522,6 +6523,35 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
  }
  
  static int
@@ -120,7 +120,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_assoc_ml_reconf(struct wiphy *wiphy, struct net_device *dev,
  			  struct cfg80211_ml_reconf_req *req)
  {
-@@ -6708,6 +6738,8 @@ const struct cfg80211_ops mac80211_confi
+@@ -6714,6 +6744,8 @@ const struct cfg80211_ops mac80211_confi
  	.set_ttlm = ieee80211_set_ttlm,
  	.adv_ttlm_request = ieee80211_adv_ttlm_request,
  	.adv_ttlm_cancel = ieee80211_adv_ttlm_cancel,
@@ -131,7 +131,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
 --- a/net/mac80211/driver-ops.h
 +++ b/net/mac80211/driver-ops.h
-@@ -1764,6 +1764,42 @@ static inline void drv_twt_teardown_requ
+@@ -1765,6 +1765,42 @@ static inline void drv_twt_teardown_requ
  	trace_drv_return_void(local);
  }
  
@@ -176,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1182,6 +1182,12 @@ ieee80211_mbssid_link(struct ieee80211_l
+@@ -1184,6 +1184,12 @@ ieee80211_mbssid_link(struct ieee80211_l
  
  #define IEEE80211_ADV_TTLM_DURATION_SET	BIT(31)
  
@@ -189,7 +189,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_link_data_ap {
  	struct beacon_data __rcu *beacon;
  	struct probe_resp __rcu *probe_resp;
-@@ -1204,6 +1210,8 @@ struct ieee80211_link_data_ap {
+@@ -1206,6 +1212,8 @@ struct ieee80211_link_data_ap {
  	spinlock_t cntdwn_lock;
  	/* boottime ns of the last beacon pull that was no template */
  	u64 beacon_pulled;
@@ -198,7 +198,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2548,6 +2556,11 @@ void ieee80211_s1g_rx_twt_action(struct
+@@ -2551,6 +2559,11 @@ void ieee80211_s1g_rx_twt_action(struct
  				 struct sk_buff *skb);
  void ieee80211_s1g_status_twt_action(struct ieee80211_sub_if_data *sdata,
  				     struct sk_buff *skb);

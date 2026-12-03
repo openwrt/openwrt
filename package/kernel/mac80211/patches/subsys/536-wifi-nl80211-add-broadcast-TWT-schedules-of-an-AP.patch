@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct station_parameters - station parameters
   *
   * Used to change and create a new station.
-@@ -5670,6 +5698,14 @@ struct mgmt_frame_regs {
+@@ -5667,6 +5695,14 @@ struct mgmt_frame_regs {
   *	associated non-AP MLD with the given MLD address; %NULL @params sets
   *	the default mapping. See %NL80211_CMD_SET_TID_TO_LINK_MAPPING.
   *	(invoked with the wiphy mutex held)
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
   *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
   *	is requested or established. The driver reports each step with
-@@ -6089,6 +6125,11 @@ struct cfg80211_ops {
+@@ -6086,6 +6122,11 @@ struct cfg80211_ops {
  	int	(*set_sta_ttlm)(struct wiphy *wiphy, struct net_device *dev,
  				const u8 *mac,
  				struct cfg80211_ttlm_params *params);
@@ -146,7 +146,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7632,6 +7657,11 @@ enum nl80211_feature_flags {
+@@ -7640,6 +7665,11 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
   *	answers an EPCS Priority Access Enable Request of the AP MLD with
   *	%NL80211_CMD_EPCS_CFG.
@@ -158,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7727,6 +7757,7 @@ enum nl80211_ext_feature_index {
+@@ -7735,6 +7765,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_EPCS,
  	NL80211_EXT_FEATURE_EPCS_STA_RESP,
@@ -166,7 +166,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new features before the definition below */
  	NUM_NL80211_EXT_FEATURES,
-@@ -9665,4 +9696,50 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9673,4 +9704,50 @@ enum nl80211_nan_peer_map_attrs {
  
  #define NL80211_NAN_SCHED_NOT_AVAIL_SLOT 0xff
  
@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* __LINUX_NL80211_H */
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -670,6 +670,18 @@ nl80211_mbssid_crit_update_policy[NL8021
+@@ -668,6 +668,18 @@ nl80211_mbssid_crit_update_policy[NL8021
  };
  
  static const struct nla_policy
@@ -238,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  nl80211_sta_wme_policy[NL80211_STA_WME_MAX + 1] = {
  	[NL80211_STA_WME_UAPSD_QUEUES] = { .type = NLA_U8 },
  	[NL80211_STA_WME_MAX_SP] = { .type = NLA_U8 },
-@@ -1156,6 +1168,8 @@ static const struct nla_policy nl80211_p
+@@ -1154,6 +1166,8 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_NESTED_ARRAY(nl80211_policy),
  	[NL80211_ATTR_MBSSID_CRIT_UPDATE] =
  		NLA_POLICY_NESTED_ARRAY(nl80211_mbssid_crit_update_policy),
@@ -247,7 +247,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* policy for the key attributes */
-@@ -20047,6 +20061,110 @@ nl80211_adv_ttlm_request(struct sk_buff
+@@ -20053,6 +20067,110 @@ nl80211_adv_ttlm_request(struct sk_buff
  	return err;
  }
  
@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_assoc_ml_reconf(struct sk_buff *skb, struct genl_info *info)
  {
  	struct cfg80211_registered_device *rdev = info->user_ptr[0];
-@@ -21514,6 +21632,20 @@ static const struct genl_small_ops nl802
+@@ -21520,6 +21638,20 @@ static const struct genl_small_ops nl802
  		.flags = GENL_ADMIN_PERM,
  		.internal_flags = IFLAGS(NL80211_FLAG_NEED_WDEV_UP),
  	},

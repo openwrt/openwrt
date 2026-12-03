@@ -9,8 +9,10 @@ classifier parameters wins, with the count defined in 11.25.2 of IEEE
 802.11-2024. An equal count keeps the first descriptor.
 
 A filter classifier cannot be answered from the flow key, so it reads
-the frame again, at the IPv4 payload or at the occurrence of the named
-IPv6 next header. Without a frame it does not match.
+the frame again. It follows the IPv4 and IPv6 header chain, also for
+IPv6 inside IPv4, to the named instance of the protocol. A later
+fragment of a datagram holds none of the headers behind the first one,
+so it does not match. Without a frame the classifier does not match.
 
 Add struct cfg80211_scs_desc, which holds the part of a parsed
 descriptor that the evaluator reads.
@@ -62,12 +64,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * NAN uses two interface types:
 --- a/net/wireless/scs.c
 +++ b/net/wireless/scs.c
-@@ -690,3 +690,195 @@ bool cfg80211_flow_key_build(const struc
+@@ -697,3 +697,212 @@ bool cfg80211_flow_key_build(const struc
  	return true;
  }
  EXPORT_SYMBOL(cfg80211_flow_key_build);
 +
-+/* Find the payload behind the @instance-th occurrence of the protocol */
 +static bool tclas_filter_offset(const struct cfg80211_flow_info *info,
 +				const struct cfg80211_tclas_filter *f,
 +				unsigned int *off)
@@ -83,19 +84,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +		iph = skb_header_pointer(info->skb, pos, sizeof(*iph),
 +					 &iph_buf);
-+		if (!iph || iph->protocol != f->protocol || f->instance)
++		if (!iph || iph->ihl < 5 || iph->frag_off & htons(IP_OFFSET))
 +			return false;
 +
-+		*off = pos + iph->ihl * 4;
++		pos += iph->ihl * 4;
++		if (iph->protocol == f->protocol && instance++ == f->instance) {
++			*off = pos;
 +
-+		return true;
++			return true;
++		}
++
++		/* IPv6 inside IPv4 continues the chain (9.4.2.29) */
++		if (iph->protocol != IPPROTO_IPV6)
++			return false;
++	} else if (info->key.ip_version != 6) {
++		return false;
 +	}
 +
-+	if (info->key.ip_version != 6)
-+		return false;
-+
 +	ip6h = skb_header_pointer(info->skb, pos, sizeof(*ip6h), &ip6h_buf);
-+	if (!ip6h)
++	if (!ip6h || ip6h->version != 6)
 +		return false;
 +
 +	nexthdr = ip6h->nexthdr;
@@ -113,14 +120,26 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (!ipv6_ext_hdr(nexthdr) || nexthdr == NEXTHDR_NONE)
 +			return false;
 +
++		if (nexthdr == NEXTHDR_FRAGMENT) {
++			struct frag_hdr fh_buf, *fh;
++
++			/* A later fragment has none of the headers behind this */
++			fh = skb_header_pointer(info->skb, pos, sizeof(*fh),
++						&fh_buf);
++			if (!fh || fh->frag_off & htons(IP6_OFFSET))
++				return false;
++
++			nexthdr = fh->nexthdr;
++			pos += sizeof(*fh);
++			continue;
++		}
++
 +		hdr = skb_header_pointer(info->skb, pos, sizeof(*hdr),
 +					 &hdr_buf);
 +		if (!hdr)
 +			return false;
 +
-+		if (nexthdr == NEXTHDR_FRAGMENT)
-+			pos += 8;
-+		else if (nexthdr == NEXTHDR_AUTH)
++		if (nexthdr == NEXTHDR_AUTH)
 +			pos += ipv6_authlen(hdr);
 +		else
 +			pos += ipv6_optlen(hdr);

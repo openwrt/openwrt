@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * DOC: Scanning and BSS list handling
   *
   * The scanning process itself is fairly simple, but cfg80211 offers quite
-@@ -5668,6 +5687,9 @@ struct mgmt_frame_regs {
+@@ -5665,6 +5684,9 @@ struct mgmt_frame_regs {
   *	request. The driver ignores the cookie of a mapping that ended already.
   *	(invoked with the wiphy mutex held)
   * @set_epcs: Enable/Disable EPCS for station mode.
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @get_radio_mask: get bitmask of radios in use.
   *	(invoked with the wiphy mutex held)
   * @assoc_ml_reconf: Request a non-AP MLO connection to perform ML
-@@ -6072,6 +6094,8 @@ struct cfg80211_ops {
+@@ -6069,6 +6091,8 @@ struct cfg80211_ops {
  				   struct cfg80211_ml_reconf_req *req);
  	int	(*set_epcs)(struct wiphy *wiphy, struct net_device *dev,
  			    bool val);
@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_ATTR_EXT_MLD_CAPA_AND_OPS: Extended MLD capabilities and operations.
   *	For association and link reconfiguration, indicates extra capabilities
-@@ -7603,6 +7614,9 @@ enum nl80211_feature_flags {
+@@ -7611,6 +7622,9 @@ enum nl80211_feature_flags {
   *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
   *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
   *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7696,6 +7710,7 @@ enum nl80211_ext_feature_index {
+@@ -7704,6 +7718,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_NEG_TTLM,
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NUM_NL80211_EXT_FEATURES,
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -20112,6 +20112,106 @@ out:
+@@ -20118,6 +20118,106 @@ out:
  	return err;
  }
  
@@ -222,7 +222,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  nl80211_epcs_cfg(struct sk_buff *skb, struct genl_info *info)
  {
-@@ -20120,6 +20220,9 @@ nl80211_epcs_cfg(struct sk_buff *skb, st
+@@ -20126,6 +20226,9 @@ nl80211_epcs_cfg(struct sk_buff *skb, st
  	struct wireless_dev *wdev = dev->ieee80211_ptr;
  	bool val;
  
