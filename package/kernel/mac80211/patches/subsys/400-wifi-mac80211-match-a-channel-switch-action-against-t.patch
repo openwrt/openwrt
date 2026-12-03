@@ -3,26 +3,90 @@ Date: Mon, 08 Sep 2026 06:00:00 +0000
 Subject: [PATCH] wifi: mac80211: match a channel switch action against the
  receiving link
 
-ieee80211_rx_h_action() compares the BSSID of an extended channel switch
-announcement against sdata->deflink.u.mgd.bssid. An MLO association does
-not use the default link, so that field holds the zero address and the
-frame is never queued.
+ieee80211_rx_h_action() compares the BSSID of a Channel Switch
+Announcement or Extended Channel Switch Announcement frame with
+sdata->deflink.u.mgd.bssid. An MLO association does not use the default
+link, so that field holds the zero address, and the station drops every
+such frame of its AP MLD. A group addressed frame that passed would
+still be dropped in ieee80211_sta_rx_queued_frame(), which compares the
+BSSID with the AP MLD address.
 
-Use the BSSID of the link the frame arrived on. ieee80211_rx_data_set_sta()
-always sets rx->link, and for a non-MLO association it points at the
-default link, so this keeps the current behaviour there.
+Match an individually addressed frame against the AP address, which
+ieee80211_prepare_and_rx_handle() writes into its BSSID for an MLO
+association. Match a group addressed frame against the BSSID of the
+link it was received on, and give it the AP MLD address as sender, like
+a group addressed deauthentication, so that the channel switch of that
+link is processed. For a non-MLO association both addresses are the
+BSSID, as before.
 
+Fixes: 81151ce462e5 ("wifi: mac80211: support MLO authentication/association with one link")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -11855,6 +11855,14 @@ void ieee80211_sta_rx_queued_frame(struc
+ 		ieee80211_rx_mgmt_assoc_resp(sdata, mgmt, skb->len);
+ 		break;
+ 	case IEEE80211_STYPE_ACTION:
++		switch (mgmt->u.action.category) {
++		case WLAN_CATEGORY_SPECTRUM_MGMT:
++		case WLAN_CATEGORY_PUBLIC:
++		case WLAN_CATEGORY_PROTECTED_DUAL_OF_ACTION:
++			ieee80211_mgd_group_addrs_to_mld(link, mgmt);
++			break;
++		}
++
+ 		if (!sdata->u.mgd.associated ||
+ 		    !ether_addr_equal(mgmt->bssid, sdata->vif.cfg.ap_addr))
+ 			break;
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -3731,7 +3731,7 @@ ieee80211_rx_h_action(struct ieee80211_r
+@@ -3624,6 +3624,19 @@ ieee80211_process_rx_twt_action(struct i
+ 	return false;
+ }
+ 
++/*
++ * ieee80211_prepare_and_rx_handle() gives an individually addressed frame
++ * of an MLO association the AP MLD address as BSSID.
++ */
++static const u8 *ieee80211_rx_mgd_bssid(struct ieee80211_rx_data *rx,
++					const struct ieee80211_mgmt *mgmt)
++{
++	if (is_multicast_ether_addr(mgmt->da))
++		return rx->link->u.mgd.bssid;
++
++	return rx->sdata->vif.cfg.ap_addr;
++}
++
+ static ieee80211_rx_result debug_noinline
+ ieee80211_rx_h_action(struct ieee80211_rx_data *rx)
+ {
+@@ -3731,7 +3744,8 @@ ieee80211_rx_h_action(struct ieee80211_r
  			break;
  		if (!rx->sta)
  			break;
 -		if (!ether_addr_equal(mgmt->bssid, sdata->deflink.u.mgd.bssid))
-+		if (!ether_addr_equal(mgmt->bssid, rx->link->u.mgd.bssid))
++		if (!ether_addr_equal(mgmt->bssid,
++				      ieee80211_rx_mgd_bssid(rx, mgmt)))
  			break;
  		if (mgmt->u.action.action_code !=
  				WLAN_PUB_ACTION_EXT_CHANSW_ANN)
+@@ -3820,7 +3834,7 @@ ieee80211_rx_h_action(struct ieee80211_r
+ 			ieee80211_process_measurement_req(sdata, mgmt, len);
+ 			goto handled;
+ 		case WLAN_ACTION_SPCT_CHL_SWITCH: {
+-			u8 *bssid;
++			const u8 *bssid;
+ 			if (len < IEEE80211_MIN_ACTION_SIZE(chan_switch))
+ 				break;
+ 
+@@ -3830,7 +3844,7 @@ ieee80211_rx_h_action(struct ieee80211_r
+ 				break;
+ 
+ 			if (sdata->vif.type == NL80211_IFTYPE_STATION)
+-				bssid = sdata->deflink.u.mgd.bssid;
++				bssid = ieee80211_rx_mgd_bssid(rx, mgmt);
+ 			else if (sdata->vif.type == NL80211_IFTYPE_ADHOC)
+ 				bssid = sdata->u.ibss.bssid;
+ 			else if (sdata->vif.type == NL80211_IFTYPE_MESH_POINT)
