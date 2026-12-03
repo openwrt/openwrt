@@ -29,7 +29,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 
 --- a/hif/pcie/8964/tx_ndp.c
 +++ b/hif/pcie/8964/tx_ndp.c
-@@ -436,16 +436,17 @@ void pcie_tx_done_ndp(struct ieee80211_h
+@@ -439,16 +439,17 @@ void pcie_tx_done_ndp(struct ieee80211_h
  
  		index = le32_to_cpu(ptx_ring_done->user);
  		ptx_ring_done->user = 0;
@@ -49,7 +49,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  		}
  		dma_unmap_single(&(pcie_priv->pdev)->dev,
  				 desc->pphys_tx_buflist[index],
-@@ -491,9 +492,10 @@ void pcie_tx_done_ndp(struct ieee80211_h
+@@ -493,9 +494,10 @@ void pcie_tx_done_ndp(struct ieee80211_h
  		ieee80211_tx_status_skb(hw, skb);
  
  bypass_ack:
