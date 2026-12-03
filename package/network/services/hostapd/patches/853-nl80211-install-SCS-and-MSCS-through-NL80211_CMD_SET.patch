@@ -338,8 +338,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	descriptors of the peer given by %NL80211_ATTR_MAC, as requested in an
 + *	SCS Request frame. The descriptors are in
 + *	%NL80211_ATTR_SCS_DESCRIPTORS. The reply repeats the attribute with
-+ *	the identifier and the status code of each descriptor. A declined
-+ *	descriptor does not make the command fail.
++ *	the identifier and the status code of each descriptor, in the order
++ *	of the request. A declined descriptor does not make the command fail.
 + * @NL80211_CMD_SET_MSCS: Install, change or remove the mirrored stream
 + *	classification service of the peer given by %NL80211_ATTR_MAC, as
 + *	requested in an MSCS Request frame or a (Re)Association Request. The
@@ -382,7 +382,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NL80211_ATTR_CRIT_UPDATE_ID,
  
  	NL80211_ATTR_MLO_ADV_TTLM_LINKS,
-@@ -6326,6 +6350,87 @@ enum nl80211_tx_power_setting {
+@@ -6326,6 +6350,95 @@ enum nl80211_tx_power_setting {
  };
  
  /**
@@ -406,15 +406,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * enum nl80211_scs_desc_attr - one SCS descriptor
 + *
 + * @__NL80211_SCS_DESC_ATTR_INVALID: invalid
-+ * @NL80211_SCS_DESC_ATTR_ID: SCSID (u8, 1 to 255)
++ * @NL80211_SCS_DESC_ATTR_ID: SCSID (u8, 1 to 255). An SCSID of 0 is
++ *	declined with a status code.
 + * @NL80211_SCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
++ *	&enum nl80211_scs_req_type). Other values are declined with a status
++ *	code.
 + * @NL80211_SCS_DESC_ATTR_UP: user priority to assign to a matching MSDU
 + *	(u8, 0 to 7), from the Intra-Access Category Priority element.
-+ *	Required for a downlink descriptor or one without
-+ *	%NL80211_SCS_DESC_ATTR_QOS_CHAR, and rejected otherwise.
++ *	Required for an add or change of a downlink descriptor or of one
++ *	without %NL80211_SCS_DESC_ATTR_QOS_CHAR, and declined with a status
++ *	code for any other add or change. A removal ignores it.
 + * @NL80211_SCS_DESC_ATTR_TCLAS: one or more TCLAS elements and at most one
-+ *	TCLAS Processing element (binary), as received over the air
++ *	TCLAS Processing element (binary), as received over the air.
++ *	Required for an add or change of a downlink descriptor or of one
++ *	without %NL80211_SCS_DESC_ATTR_QOS_CHAR, and declined with a status
++ *	code for any other add or change. A removal ignores it.
 + * @NL80211_SCS_DESC_ATTR_QOS_CHAR: the whole QoS Characteristics element
 + *	(binary), header included, as received over the air
 + * @NL80211_SCS_DESC_ATTR_STATUS: IEEE status code (u16), kernel to userspace
@@ -440,16 +446,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *
 + * @__NL80211_MSCS_DESC_ATTR_INVALID: invalid
 + * @NL80211_MSCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
++ *	&enum nl80211_scs_req_type). Other values are declined with a status
++ *	code.
 + * @NL80211_MSCS_DESC_ATTR_UP_BITMAP: user priorities that the AP learns
-+ *	from, one bit each (u8)
++ *	from, one bit each (u8). Required for an add or change.
 + * @NL80211_MSCS_DESC_ATTR_UP_LIMIT: ceiling for the assigned user priority
-+ *	(u8, 0 to 7)
++ *	(u8, 0 to 7). 7 when absent.
 + * @NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT: minimum lifetime of a learned
-+ *	value, in TUs (u32)
++ *	value, in TUs (u32). An add or change without it, or with 0, is
++ *	declined with a status code.
 + * @NL80211_MSCS_DESC_ATTR_TCLAS_MASK: one or more TCLAS Mask elements
-+ *	(binary), as received over the air. Required for add and change,
-+ *	rejected for remove.
++ *	(binary), as received over the air. An add or change without it,
++ *	or a remove with it, is declined with a status code.
 + *
 + * @__NL80211_MSCS_DESC_ATTR_AFTER_LAST: internal use
 + * @NL80211_MSCS_DESC_ATTR_MAX: highest attribute
