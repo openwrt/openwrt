@@ -19,8 +19,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  src/drivers/driver_nl80211_event.c | 21 ++++++++++++++++++++-
  2 files changed, 29 insertions(+), 2 deletions(-)
 
-diff --git a/src/drivers/driver.h b/src/drivers/driver.h
-index ba20b3e4c2f4..b7d4ee9efd49 100644
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
 @@ -7524,6 +7524,12 @@ union wpa_event_data {
@@ -36,7 +34,7 @@ index ba20b3e4c2f4..b7d4ee9efd49 100644
  	} eapol_rx;
  
  	/**
-@@ -8100,13 +8106,14 @@ static inline void drv_event_eapol_rx(void *ctx, const u8 *src, const u8 *data,
+@@ -8100,13 +8106,14 @@ static inline void drv_event_eapol_rx(vo
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = FRAME_ENCRYPTION_UNKNOWN;
  	event.eapol_rx.link_id = -1;
@@ -52,7 +50,7 @@ index ba20b3e4c2f4..b7d4ee9efd49 100644
  {
  	union wpa_event_data event;
  	os_memset(&event, 0, sizeof(event));
-@@ -8115,6 +8122,7 @@ static inline void drv_event_eapol_rx2(void *ctx, const u8 *src, const u8 *data,
+@@ -8115,6 +8122,7 @@ static inline void drv_event_eapol_rx2(v
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = encrypted;
  	event.eapol_rx.link_id = link_id;
@@ -60,11 +58,9 @@ index ba20b3e4c2f4..b7d4ee9efd49 100644
  	wpa_supplicant_event(ctx, EVENT_EAPOL_RX, &event);
  }
  
-diff --git a/src/drivers/driver_nl80211_event.c b/src/drivers/driver_nl80211_event.c
-index afec6b795402..7b9542fc8161 100644
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -4197,9 +4197,13 @@ static void nl80211_sta_opmode_change_event(struct wpa_driver_nl80211_data *drv,
+@@ -4201,9 +4201,13 @@ static void nl80211_sta_opmode_change_ev
  }
  
  
@@ -78,7 +74,7 @@ index afec6b795402..7b9542fc8161 100644
  	u16 ethertype;
  	enum frame_encryption encrypted;
  	int link_id;
-@@ -4229,7 +4233,22 @@ static void nl80211_control_port_frame(struct i802_bss *bss, struct nlattr **tb)
+@@ -4233,7 +4237,22 @@ static void nl80211_control_port_frame(s
  		drv_event_eapol_rx2(bss->ctx, src_addr,
  				    nla_data(tb[NL80211_ATTR_FRAME]),
  				    nla_len(tb[NL80211_ATTR_FRAME]),

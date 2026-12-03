@@ -206,7 +206,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1342,6 +1342,11 @@
+@@ -1400,6 +1400,11 @@
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
   *      %NL80211_ATTR_MLO_TTLM_ULINK attributes are used to specify the
   *      TID to Link mapping for downlink/uplink traffic.
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_ASSOC_MLO_RECONF: For a non-AP MLD station, request to
   *      add/remove links to/from the association. To indicate link
-@@ -7416,6 +7421,11 @@ enum nl80211_feature_flags {
+@@ -7513,6 +7518,11 @@ enum nl80211_feature_flags {
   *	after the event. The expiry comes before the TBTT at
   *	which the timer reaches 0, and the removed links keep running until
   *	user space stops them.
@@ -230,7 +230,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7506,6 +7516,7 @@ enum nl80211_ext_feature_index {
+@@ -7603,6 +7613,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_SCS,
  	NL80211_EXT_FEATURE_MSCS,
  	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,

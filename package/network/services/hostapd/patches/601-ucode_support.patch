@@ -45,14 +45,14 @@ as adding/removing interfaces.
 @@ -8994,6 +9000,8 @@ void wpa_supplicant_deinit(struct wpa_gl
  	wifi_display_deinit(global);
  #endif /* CONFIG_WIFI_DISPLAY */
-
+ 
 +	wpas_ucode_terminate();
 +
  	while (global->ifaces)
  		wpa_supplicant_remove_iface(global, global->ifaces, 1);
-
+ 
 @@ -9002,6 +9010,8 @@ void wpa_supplicant_deinit(struct wpa_gl
-
+ 
  	wpas_notify_supplicant_deinitialized(global);
  
 +	wpas_ucode_free();
@@ -908,7 +908,7 @@ as adding/removing interfaces.
  	.sta_add = wpa_driver_nl80211_sta_add,
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -1276,6 +1276,7 @@ static void mlme_event_ch_switch(struct
+@@ -1280,6 +1280,7 @@ static void mlme_event_ch_switch(struct
  				 struct nlattr *bw, struct nlattr *cf1,
  				 struct nlattr *cf2,
  				 struct nlattr *punct_bitmap,
@@ -916,7 +916,7 @@ as adding/removing interfaces.
  				 int finished)
  {
  	struct i802_bss *bss;
-@@ -1341,6 +1342,8 @@ static void mlme_event_ch_switch(struct
+@@ -1345,6 +1346,8 @@ static void mlme_event_ch_switch(struct
  		data.ch_switch.cf1 = nla_get_u32(cf1);
  	if (cf2)
  		data.ch_switch.cf2 = nla_get_u32(cf2);
@@ -925,7 +925,7 @@ as adding/removing interfaces.
  
  	if (link) {
  		data.ch_switch.link_id = nla_get_u8(link);
-@@ -4970,6 +4973,7 @@ static void do_process_drv_event(struct
+@@ -4974,6 +4977,7 @@ static void do_process_drv_event(struct
  				     tb[NL80211_ATTR_CENTER_FREQ1],
  				     tb[NL80211_ATTR_CENTER_FREQ2],
  				     tb[NL80211_ATTR_PUNCT_BITMAP],
@@ -933,7 +933,7 @@ as adding/removing interfaces.
  				     0);
  		break;
  	case NL80211_CMD_CH_SWITCH_NOTIFY:
-@@ -4982,6 +4986,7 @@ static void do_process_drv_event(struct
+@@ -4986,6 +4990,7 @@ static void do_process_drv_event(struct
  				     tb[NL80211_ATTR_CENTER_FREQ1],
  				     tb[NL80211_ATTR_CENTER_FREQ2],
  				     tb[NL80211_ATTR_PUNCT_BITMAP],

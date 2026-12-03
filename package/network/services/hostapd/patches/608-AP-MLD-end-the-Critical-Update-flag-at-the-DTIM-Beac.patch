@@ -254,10 +254,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(NL80211_CMD_START_PD)
  	C2S(NL80211_CMD_STOP_PD)
 +	C2S(NL80211_CMD_CRIT_UPDATE_DONE)
- 	C2S(__NL80211_CMD_AFTER_LAST)
- 	}
- #undef C2S
-@@ -4826,6 +4827,39 @@ process_incumbt_intf_event:
+ 	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
+@@ -4830,6 +4831,39 @@ process_incumbt_intf_event:
  }
  
  
@@ -297,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5098,6 +5132,9 @@ static void do_process_drv_event(struct
+@@ -5102,6 +5136,9 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_LINKS_REMOVED:
  		mlme_event_link_removal(drv, tb[NL80211_ATTR_MLO_LINKS]);
  		break;
@@ -337,10 +337,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			    params->proberesp, params->proberesp_len);
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1457,6 +1457,14 @@
-  *	and multiple can be nested in %NL80211_ATTR_MLO_LINKS but then the
-  *	update isn't atomic if any failures happen.
-  *	Only supported with %NL80211_EXT_FEATURE_UPDATE_BEACON.
+@@ -1548,6 +1548,14 @@
+  *	addresses (%NL80211_ATTR_MLO_LINKS, each nested link with
+  *	%NL80211_ATTR_MLO_LINK_ID, %NL80211_ATTR_BSSID and %NL80211_ATTR_MAC).
+  *
 + * @NL80211_CMD_CRIT_UPDATE_DONE: Notify user space that the Critical Update
 + *	flag is clear in the Beacon frames of an AP link, after the DTIM Beacon
 + *	frame that followed the start of the critical update. The event carries
@@ -352,15 +352,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1738,6 +1746,7 @@ enum nl80211_commands {
- 	NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS,
+@@ -1835,6 +1843,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_EXECUTE_SMD_TRANSITION,
+ 	NL80211_CMD_COMPLETED_SMD_TRANSITION,
  
- 	NL80211_CMD_UPDATE_BEACON,
 +	NL80211_CMD_CRIT_UPDATE_DONE,
- 
++
  	/* add new commands above here */
  
-@@ -3230,6 +3239,12 @@ enum nl80211_commands {
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3326,6 +3336,12 @@ enum nl80211_commands {
   *
   * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
   *	requires protected TWT support (flag attribute)
@@ -373,7 +374,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -3837,6 +3852,7 @@ enum nl80211_attrs {
+@@ -3933,6 +3949,7 @@ enum nl80211_attrs {
  	NL80211_ATTR_CIP_CAPABILITIES,
  
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
@@ -381,7 +382,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add attributes here, update the policy in nl80211.c */
  
-@@ -7169,6 +7185,21 @@ enum nl80211_feature_flags {
+@@ -7265,6 +7282,21 @@ enum nl80211_feature_flags {
   *
   * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
   *	%NL80211_CMD_UPDATE_BEACON.
@@ -403,7 +404,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7254,6 +7285,7 @@ enum nl80211_ext_feature_index {
+@@ -7350,6 +7382,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_PROBE_AP,
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,

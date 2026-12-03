@@ -693,10 +693,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	C2S(NL80211_CMD_ADV_TTLM_STARTED)
 +	C2S(NL80211_CMD_ADV_TTLM_ESTABLISHED)
 +	C2S(NL80211_CMD_ADV_TTLM_ENDED)
- 	C2S(__NL80211_CMD_AFTER_LAST)
- 	}
- #undef C2S
-@@ -4860,6 +4865,71 @@ static void nl80211_crit_update_done_eve
+ 	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
+@@ -4864,6 +4869,71 @@ static void nl80211_crit_update_done_eve
  }
  
  
@@ -768,7 +768,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5135,6 +5205,11 @@ static void do_process_drv_event(struct
+@@ -5139,6 +5209,11 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_CRIT_UPDATE_DONE:
  		nl80211_crit_update_done_event(bss, tb);
  		break;
@@ -817,7 +817,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			    u8 type, u16 auth_transaction, u16 status,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1465,6 +1465,42 @@
+@@ -1556,6 +1556,42 @@
   *	the critical update has an ID. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -860,8 +860,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1748,6 +1784,11 @@ enum nl80211_commands {
- 	NL80211_CMD_UPDATE_BEACON,
+@@ -1845,6 +1881,11 @@ enum nl80211_commands {
+ 
  	NL80211_CMD_CRIT_UPDATE_DONE,
  
 +	NL80211_CMD_ADV_TTLM_REQUEST,
@@ -872,7 +872,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3246,6 +3287,23 @@ enum nl80211_commands {
+@@ -3343,6 +3384,23 @@ enum nl80211_commands {
   *	%NL80211_CMD_CRIT_UPDATE_DONE. See
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
   *
@@ -896,7 +896,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3854,6 +3912,12 @@ enum nl80211_attrs {
+@@ -3951,6 +4009,12 @@ enum nl80211_attrs {
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
  	NL80211_ATTR_CRIT_UPDATE_ID,
  
@@ -909,7 +909,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7201,6 +7265,16 @@ enum nl80211_feature_flags {
+@@ -7298,6 +7362,16 @@ enum nl80211_feature_flags {
   *	ID of the current critical update. The driver does not track the flag
   *	of a nontransmitted BSSID and reports no event for it.
   *
@@ -926,7 +926,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
   */
-@@ -7286,6 +7360,7 @@ enum nl80211_ext_feature_index {
+@@ -7383,6 +7457,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,

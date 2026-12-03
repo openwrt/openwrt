@@ -729,7 +729,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -942,15 +942,12 @@ out:
+@@ -946,15 +946,12 @@ out:
  #endif /* CONFIG_DRIVER_NL80211_QCA */
  
  
@@ -748,7 +748,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	nla_for_each_nested(link, mlo_links, rem_links) {
  		struct nlattr *tb[NL80211_ATTR_MAX + 1];
  		int link_id;
-@@ -965,9 +962,23 @@ static void mlme_event_link_removal(stru
+@@ -969,9 +966,23 @@ static void mlme_event_link_removal(stru
  		if (link_id >= MAX_NUM_MLD_LINKS)
  			continue;
  
@@ -773,7 +773,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	drv->sta_mlo_info.valid_links &= ~removed_links;
  	drv->sta_mlo_info.req_links &= ~removed_links;
  
-@@ -983,6 +994,24 @@ static void mlme_event_link_removal(stru
+@@ -987,6 +998,24 @@ static void mlme_event_link_removal(stru
  }
  
  
@@ -798,7 +798,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
  			       enum nl80211_commands cmd, bool qca_roam_auth,
  			       struct nlattr *status,
-@@ -5199,7 +5228,11 @@ static void do_process_drv_event(struct
+@@ -5203,7 +5232,11 @@ static void do_process_drv_event(struct
  		break;
  #endif /* CONFIG_IEEE80211AX */
  	case NL80211_CMD_LINKS_REMOVED:
@@ -813,7 +813,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nl80211_crit_update_done_event(bss, tb);
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1333,6 +1333,10 @@
+@@ -1391,6 +1391,10 @@
   *	setup links due to AP MLD removing the corresponding affiliated APs with
   *	Multi-Link reconfiguration. %NL80211_ATTR_MLO_LINKS is used to provide
   *	information about the removed STA MLD setup links.
@@ -824,7 +824,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7274,6 +7278,21 @@ enum nl80211_feature_flags {
+@@ -7371,6 +7375,21 @@ enum nl80211_feature_flags {
   *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
   *	enables is a critical update (35.3.10), so the request also needs
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
@@ -846,7 +846,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7361,6 +7380,9 @@ enum nl80211_ext_feature_index {
+@@ -7458,6 +7477,9 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,

@@ -325,12 +325,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(NL80211_CMD_ADV_TTLM_ENDED)
 +	C2S(NL80211_CMD_SET_SCS)
 +	C2S(NL80211_CMD_SET_MSCS)
- 	C2S(__NL80211_CMD_AFTER_LAST)
- 	}
- #undef C2S
+ 	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1505,6 +1505,18 @@
+@@ -1596,6 +1596,18 @@
   *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
   *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
   *
@@ -349,7 +349,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1793,6 +1805,9 @@ enum nl80211_commands {
+@@ -1890,6 +1902,9 @@ enum nl80211_commands {
  	NL80211_CMD_ADV_TTLM_ESTABLISHED,
  	NL80211_CMD_ADV_TTLM_ENDED,
  
@@ -359,7 +359,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3308,6 +3323,12 @@ enum nl80211_commands {
+@@ -3405,6 +3420,12 @@ enum nl80211_commands {
   *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
   *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
   *
@@ -372,7 +372,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3922,6 +3943,9 @@ enum nl80211_attrs {
+@@ -4019,6 +4040,9 @@ enum nl80211_attrs {
  	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
  	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
  
@@ -382,7 +382,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -6203,6 +6227,87 @@ enum nl80211_tx_power_setting {
+@@ -6300,6 +6324,87 @@ enum nl80211_tx_power_setting {
  };
  
  /**

@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!msg)
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1333,6 +1333,10 @@
+@@ -1391,6 +1391,10 @@
   *	setup links due to AP MLD removing the corresponding affiliated APs with
   *	Multi-Link reconfiguration. %NL80211_ATTR_MLO_LINKS is used to provide
   *	information about the removed STA MLD setup links.
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7383,6 +7387,17 @@ enum nl80211_feature_flags {
+@@ -7480,6 +7484,17 @@ enum nl80211_feature_flags {
   *	service, configured with %NL80211_CMD_SET_SCS.
   * @NL80211_EXT_FEATURE_MSCS: Driver supports the mirrored stream
   *	classification service, configured with %NL80211_CMD_SET_MSCS.
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7472,6 +7487,7 @@ enum nl80211_ext_feature_index {
+@@ -7569,6 +7584,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,
  	NL80211_EXT_FEATURE_SCS,
  	NL80211_EXT_FEATURE_MSCS,

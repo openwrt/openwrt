@@ -322,10 +322,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(NL80211_CMD_SET_SCS)
  	C2S(NL80211_CMD_SET_MSCS)
 +	C2S(NL80211_CMD_AP_REMOVAL_TIMER_STARTED)
- 	C2S(__NL80211_CMD_AFTER_LAST)
- 	}
- #undef C2S
-@@ -4935,7 +4936,7 @@ static void nl80211_crit_update_done_eve
+ 	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
+ 	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
+@@ -4939,7 +4940,7 @@ static void nl80211_crit_update_done_eve
  
  
  /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
@@ -334,7 +334,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct timespec ts;
  	u64 now;
-@@ -4964,9 +4965,8 @@ static void nl80211_adv_ttlm_event(struc
+@@ -4968,9 +4969,8 @@ static void nl80211_adv_ttlm_event(struc
  	data.adv_ttlm.link_id = NL80211_DRV_LINK_ID_NA;
  	data.adv_ttlm.cookie = nla_get_u64(tb[NL80211_ATTR_COOKIE]);
  	data.adv_ttlm.tbtt_valid =
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	switch (cmd) {
  	case NL80211_CMD_ADV_TTLM_STARTED:
-@@ -4999,6 +4999,40 @@ static void nl80211_adv_ttlm_event(struc
+@@ -5003,6 +5003,40 @@ static void nl80211_adv_ttlm_event(struc
  }
  
  
@@ -387,7 +387,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5283,6 +5317,10 @@ static void do_process_drv_event(struct
+@@ -5287,6 +5321,10 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_ADV_TTLM_ENDED:
  		nl80211_adv_ttlm_event(bss, cmd, tb);
  		break;
@@ -400,7 +400,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1522,6 +1522,15 @@
+@@ -1613,6 +1613,15 @@
   *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
   *	the status code in %NL80211_ATTR_STATUS_CODE.
   *
@@ -416,7 +416,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1813,6 +1822,8 @@ enum nl80211_commands {
+@@ -1910,6 +1919,8 @@ enum nl80211_commands {
  	NL80211_CMD_SET_SCS,
  	NL80211_CMD_SET_MSCS,
  
@@ -425,7 +425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3334,6 +3345,15 @@ enum nl80211_commands {
+@@ -3431,6 +3442,15 @@ enum nl80211_commands {
   * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
   *	attributes. Used with %NL80211_CMD_SET_MSCS.
   *
@@ -441,7 +441,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3951,6 +3971,10 @@ enum nl80211_attrs {
+@@ -4048,6 +4068,10 @@ enum nl80211_attrs {
  	NL80211_ATTR_SCS_DESCRIPTORS,
  	NL80211_ATTR_MSCS_DESCRIPTOR,
  
@@ -452,7 +452,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7413,14 +7437,15 @@ enum nl80211_feature_flags {
+@@ -7510,14 +7534,15 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
   *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
