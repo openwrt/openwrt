@@ -3,33 +3,35 @@ Date: Wed, 28 Oct 2026 18:00:00 +0100
 Subject: [PATCH] wifi: mac80211_hwsim: count the AP Removal Timer
 
 An AP MLD announces the removal of an affiliated AP with a
-Reconfiguration Multi-Link element in the Beacon frames of its links,
-whose AP Removal Timer is decremented by 1 in each subsequent Beacon
-frame (IEEE 802.11be-2024 35.3.6.3). User space sees no TBTT, so where
-it counts the timer itself, a delay of the host repeats a count in
-successive Beacon frames, and the catch-up then skips counts.
+Reconfiguration Multi-Link element in the Beacon frames of its links.
+Its AP Removal Timer goes down by 1 in each later Beacon frame (IEEE
+802.11be-2024). User space sees no TBTT. Where it counts the timer
+itself, a delay of the host repeats a count in successive Beacon frames,
+and the catch-up then skips counts.
 
 Declare NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD on a radio with
-MLO and count the timer per TBTT. The first Beacon frame of the removed
-link that carries the element fixes the removal TBTT from its count; a
-later template does not move it. Each Beacon frame of a link of the AP
-MLD then carries the TBTTs of the removed link left up to that TBTT.
-After the Beacon frame of the removed link with the count 1, report the
-expiry with ieee80211_links_removed(), and send no Beacon frame of that
-link at or after the removal TBTT while its template still carries the
-element. A late beacon timer skips TBTTs, so where it skips the one with
-the count 1, the first TBTT after it reports the expiry. The removal
-ends where the template of the link drops the element, or where the
-link goes.
+MLO. Count the timer per TBTT from the first Beacon frame of the removed
+link that announces the removal. Report the expiry with
+ieee80211_links_removed() after the Beacon frame with the count 1.
 
-The count is written before the driver protects the frame, so the BIP
-MIC covers it.
+A removed link without Beacon frames, for example after user space
+stopped its BSS, takes its count from a Beacon frame of a partner link.
+It counts its own TBTTs, from the beacon interval that its link_conf
+keeps. The partner link reports its expiry.
+
+The count goes on across a hardware restart, since hwsim keeps the state
+of a removal when mac80211 adds the interface again. hwsim does not
+count the AP Removal Timer of a nontransmitted BSSID and reports no
+expiry for it.
+
+hwsim writes the count before it protects the frame, so the BIP MIC
+covers it.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -253,6 +253,16 @@ struct hwsim_adv_ttlm {
+@@ -253,6 +253,17 @@ struct hwsim_adv_ttlm {
  	u64 dtim_tsf[IEEE80211_MLD_MAX_NUM_LINKS];
  };
  
@@ -37,6 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * (IEEE 802.11be-2024 35.3.6.3): the removal TBTT of each link in @links
 + */
 +struct hwsim_ap_removal {
++	/* Later members are protected by this lock */
 +	spinlock_t lock;
 +	u16 links;
 +	u16 expired;
@@ -46,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct hwsim_vif_priv {
  	u32 magic;
  	u32 skip_beacons[IEEE80211_MLD_MAX_NUM_LINKS];
-@@ -261,6 +271,7 @@ struct hwsim_vif_priv {
+@@ -261,6 +272,7 @@ struct hwsim_vif_priv {
  	bool bcn_en;
  	u16 aid;
  	struct hwsim_adv_ttlm adv_ttlm;
@@ -54,40 +57,62 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  #define HWSIM_VIF_MAGIC	0x69537748
-@@ -2892,6 +2903,8 @@ static int mac80211_hwsim_add_interface(
+@@ -2892,6 +2904,10 @@ static int mac80211_hwsim_add_interface(
  
  	memset(&vp->adv_ttlm, 0, sizeof(vp->adv_ttlm));
  	spin_lock_init(&vp->adv_ttlm.lock);
-+	memset(&vp->ap_removal, 0, sizeof(vp->ap_removal));
++	/* A removal goes on across a restart, which adds the interface again.
++	 * mac80211 clears the private data when the interface goes down.
++	 */
 +	spin_lock_init(&vp->ap_removal.lock);
  
  	if (vif->type != NL80211_IFTYPE_MONITOR)
  		mac80211_hwsim_config_mac_nl(hw, vif->addr, true);
-@@ -3308,34 +3321,166 @@ ended:
+@@ -3308,34 +3324,212 @@ ended:
  		ieee80211_adv_ttlm_notify(vif, &event, GFP_ATOMIC);
  }
  
++/* the link_conf of a link that sends no Beacon frames, or NULL */
++static struct ieee80211_bss_conf *
++hwsim_ap_removal_silent(struct ieee80211_vif *vif, unsigned int link_id)
++{
++	struct ieee80211_bss_conf *conf;
++
++	conf = rcu_dereference(vif->link_conf[link_id]);
++	return conf && !conf->enable_beacon ? conf : NULL;
++}
++
 +/* The removal TBTT of a link is anchored at its first Beacon frame that
-+ * announces the removal, and a later template does not move it.
++ * announces the removal, or at that of a partner where the removed link sends
++ * none, and a later template does not move it. A link without Beacon frames
++ * counts its TBTTs from the beacon interval of its BSS, which
++ * ieee80211_stop_ap() leaves in its link_conf.
 + */
-+static void hwsim_ap_removal_timer_write(struct mac80211_hwsim_data *data,
-+					 struct hwsim_ap_removal *rem,
-+					 unsigned int link_id, u64 tbtt,
-+					 unsigned int removed, u8 *timer)
++static void
++hwsim_ap_removal_timer_write(struct mac80211_hwsim_data *data,
++			     struct hwsim_ap_removal *rem,
++			     unsigned int link_id, u64 tbtt,
++			     unsigned int removed, u8 *timer,
++			     const struct ieee80211_bss_conf *silent)
 +{
 +	u32 bcn_int = data->link_data[removed].beacon_int;
 +	u16 count = get_unaligned_le16(timer);
 +	u64 left = 0;
++	u32 offs;
 +
++	if (silent)
++		bcn_int = silent->beacon_int * 1024;
 +	if (!bcn_int)
 +		return;
 +
 +	if (!(rem->links & BIT(removed))) {
-+		if (removed != link_id || !count)
++		if ((removed != link_id && !silent) || !count)
 +			return;
 +
++		/* from the last TBTT of the removed link at or before this one */
++		div_u64_rem(tbtt, bcn_int, &offs);
 +		rem->links |= BIT(removed);
-+		rem->tbtt[removed] = tbtt + (u64)count * bcn_int;
++		rem->tbtt[removed] = tbtt - offs + (u64)count * bcn_int;
 +		return;
 +	}
 +
@@ -119,10 +144,32 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (tbtt + bcn_int >= rem->tbtt[link_id] &&
 +	    !(rem->expired & BIT(link_id))) {
 +		rem->expired |= BIT(link_id);
-+		*expired = BIT(link_id);
++		*expired |= BIT(link_id);
 +	}
 +
 +	return tbtt < rem->tbtt[link_id];
++}
++
++/* A removed link that sends no Beacon frames gets its expiry at the TBTT of a
++ * link that still announces the removal, as a device reports it from its own
++ * timer.
++ */
++static void hwsim_ap_removal_silent_tbtt(struct ieee80211_vif *vif,
++					 struct hwsim_ap_removal *rem,
++					 u16 announced, u64 tbtt, u32 bcn_int,
++					 u16 *expired)
++{
++	unsigned long links = rem->links & announced & ~rem->expired;
++	unsigned int removed;
++
++	for_each_set_bit(removed, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		if (!hwsim_ap_removal_silent(vif, removed) ||
++		    tbtt + bcn_int < rem->tbtt[removed])
++			continue;
++
++		rem->expired |= BIT(removed);
++		*expired |= BIT(removed);
++	}
 +}
 +
 +static bool mac80211_hwsim_ap_removal_tbtt(struct mac80211_hwsim_data *data,
@@ -179,13 +226,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +			announced |= BIT(removed);
 +			hwsim_ap_removal_timer_write(data, rem, link_id, tbtt,
-+						     removed, timer);
++						     removed, timer,
++						     hwsim_ap_removal_silent(vif, removed));
 +		}
 +	}
 +
 +	send = hwsim_ap_removal_link_tbtt(rem, link_id, tbtt,
 +					  data->link_data[link_id].beacon_int,
 +					  announced & BIT(link_id), expired);
++	hwsim_ap_removal_silent_tbtt(vif, rem, announced & ~BIT(link_id), tbtt,
++				     data->link_data[link_id].beacon_int,
++				     expired);
 +
 +	spin_unlock_bh(&rem->lock);
 +
@@ -226,7 +277,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 -	if (ieee80211_encrypt_tx_skb(skb) < 0) {
 +		mac80211_hwsim_tx_frame(hw, skb,
-+				rcu_dereference(link_conf->chanctx_conf)->def.chan);
++					rcu_dereference(link_conf->chanctx_conf)->def.chan);
 +	} else {
  		dev_kfree_skb(skb);
 -		return;
@@ -246,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
-@@ -3402,7 +3547,7 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3402,7 +3596,7 @@ static void mac80211_hwsim_beacon_tx(voi
  				ieee80211_crit_update_done(vif, link_id,
  							   ema->bcn[i].offs.crit_update_id);
  			__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif,
@@ -255,7 +306,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			ema->bcn[i].skb = NULL; /* Already freed */
  		}
  		ieee80211_beacon_free_ema_list(ema);
-@@ -3417,7 +3562,8 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3417,7 +3611,8 @@ static void mac80211_hwsim_beacon_tx(voi
  		if (tim && tim->datalen >= 2 && !tim->data[0])
  			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
  						tim->data[1]);
@@ -265,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	while ((skb = ieee80211_get_buffered_bc(hw, vif)) != NULL) {
-@@ -4740,6 +4886,7 @@ static int mac80211_hwsim_change_vif_lin
+@@ -4740,6 +4935,7 @@ static int mac80211_hwsim_change_vif_lin
  					   u16 old_links, u16 new_links,
  					   struct ieee80211_bss_conf *old[IEEE80211_MLD_MAX_NUM_LINKS])
  {
@@ -273,7 +324,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	unsigned long rem = old_links & ~new_links;
  	unsigned long add = new_links & ~old_links;
  	int i;
-@@ -4753,6 +4900,11 @@ static int mac80211_hwsim_change_vif_lin
+@@ -4753,6 +4949,11 @@ static int mac80211_hwsim_change_vif_lin
  
  	hwsim_adv_ttlm_dtim_clear(vif, rem | add);
  
@@ -285,7 +336,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_set_bit(i, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
  		mac80211_hwsim_config_mac_nl(hw, old[i]->addr, false);
  		wiphy_dbg(hw->wiphy,
-@@ -7469,6 +7621,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7469,6 +7670,8 @@ static int mac80211_hwsim_new_radio(stru
  				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
  		wiphy_ext_feature_set(hw->wiphy,
  				      NL80211_EXT_FEATURE_AP_NEG_TTLM);

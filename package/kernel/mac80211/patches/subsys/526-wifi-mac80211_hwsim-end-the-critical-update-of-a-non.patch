@@ -17,7 +17,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -3599,6 +3599,54 @@ static void __mac80211_hwsim_beacon_tx(s
+@@ -3610,6 +3610,54 @@ static void __mac80211_hwsim_beacon_tx(s
  		ieee80211_links_removed(vif, expired);
  }
  
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
  				     struct ieee80211_vif *vif)
  {
-@@ -3662,6 +3710,9 @@ static void mac80211_hwsim_beacon_tx(voi
+@@ -3673,6 +3721,9 @@ static void mac80211_hwsim_beacon_tx(voi
  			if (dtim && ema->bcn[i].offs.crit_update_id)
  				ieee80211_crit_update_done(vif, link_id,
  							   ema->bcn[i].offs.crit_update_id);
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif,
  						   tbtt, skb);
  			ema->bcn[i].skb = NULL; /* Already freed */
-@@ -7738,6 +7789,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7749,6 +7800,8 @@ static int mac80211_hwsim_new_radio(stru
  		wiphy_ext_feature_set(hw->wiphy,
  				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
  		wiphy_ext_feature_set(hw->wiphy,

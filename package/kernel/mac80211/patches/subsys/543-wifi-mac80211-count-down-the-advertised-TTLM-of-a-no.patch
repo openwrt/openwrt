@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4830,8 +4830,11 @@ struct ieee80211_flow_stats {
+@@ -4849,8 +4849,11 @@ struct ieee80211_flow_stats {
   *	device lost, for example in a hardware restart, which cfg80211 does
   *	not see. When the interface goes down or changes its type, cfg80211
   *	ends the mapping itself and ignores a later report of it. cfg80211
@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_sta_ttlm: for an AP MLD, apply the TID-to-link mapping negotiated with
   *	the given non-AP MLD: send the frames of each TID only on the links
   *	@ttlm gives for it. Without @ttlm->valid, the default mapping applies
-@@ -6256,7 +6259,10 @@ void ieee80211_adv_ttlm_notify(struct ie
+@@ -6277,7 +6280,10 @@ void ieee80211_adv_ttlm_notify(struct ie
   * writes @duration into the Expected Duration field of each TID-To-Link
   * Mapping element without the Mapping Switch Time field. mac80211 writes it
   * before it protects the Beacon frame, so a driver that gets its Beacon
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -1952,6 +1952,13 @@ static int ieee80211_start_ap(struct wip
+@@ -1993,6 +1993,13 @@ static int ieee80211_start_ap(struct wip
  	if (old)
  		return -EALREADY;
  
@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	err = ieee80211_ap_removal_check(link, &params->beacon, true, &removal);
  	if (err)
  		return err;
-@@ -6109,6 +6116,9 @@ ieee80211_mbssid_profile_parse(const str
+@@ -6155,6 +6162,9 @@ ieee80211_mbssid_profile_parse(const str
  	if (sub->id != 0)
  		return false;
  
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_element(elem, sub->data, sub->datalen) {
  		if (elem->id == WLAN_EID_NON_TX_BSSID_CAP &&
  		    elem->datalen >= 2 && !profile->capab)
-@@ -6486,11 +6496,19 @@ ieee80211_adv_ttlm_request(struct wiphy
+@@ -6538,11 +6548,19 @@ ieee80211_adv_ttlm_request(struct wiphy
  			   struct cfg80211_adv_ttlm_params *params)
  {
  	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);

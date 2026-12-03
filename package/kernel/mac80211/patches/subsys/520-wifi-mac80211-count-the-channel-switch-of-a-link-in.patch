@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -5907,6 +5907,11 @@ void ieee80211_report_low_ack(struct iee
+@@ -5928,6 +5928,11 @@ void ieee80211_report_low_ack(struct iee
   * @cntdwn_counter_offs: array of IEEE80211_MAX_CNTDWN_COUNTERS_NUM offsets
   *	to countdown counters.  This array can contain zero values which
   *	should be ignored.
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @mbssid_off: position of the multiple bssid element
   * @crit_update_id: ID of the critical update whose Critical Update flag the
   *	beacon carries (%NL80211_ATTR_CRIT_UPDATE_ID), 0 if mac80211 tracks no
-@@ -5917,6 +5922,8 @@ struct ieee80211_mutable_offsets {
+@@ -5938,6 +5943,8 @@ struct ieee80211_mutable_offsets {
  	u16 tim_length;
  
  	u16 cntdwn_counter_offs[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
@@ -111,7 +111,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	err = ieee80211_set_probe_resp(sdata, params->probe_resp,
  				       params->probe_resp_len, csa, cca, link);
  	if (err < 0) {
-@@ -4498,6 +4521,9 @@ cfg80211_beacon_dup(struct cfg80211_beac
+@@ -4539,6 +4562,9 @@ cfg80211_beacon_dup(struct cfg80211_beac
  	/* might copy -1, meaning no changes requested */
  	new_beacon->ftm_responder = beacon->ftm_responder;
  	new_beacon->crit_update_id = beacon->crit_update_id;
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2329,6 +2337,9 @@ int ieee80211_apvlan_sync_sta_links(stru
+@@ -2332,6 +2340,9 @@ int ieee80211_apvlan_sync_sta_links(stru
  /* tx handling */
  void ieee80211_clear_tx_pending(struct ieee80211_local *local);
  void ieee80211_tx_pending(struct tasklet_struct *t);

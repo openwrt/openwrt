@@ -3,16 +3,15 @@ Date: Sat, 14 Nov 2026 18:45:00 +0100
 Subject: [PATCH] wifi: mac80211: let a driver report the start of an AP
  Removal Timer
 
-Add ieee80211_ap_removal_timer_started(), with which a driver that
-counts the AP Removal Timer reports the count and the TBTT that it
-applies to each removed link, so that user space times the removal from
-them.
+Add ieee80211_ap_removal_timer_started() for a driver that counts the AP
+Removal Timer. The driver reports the count and the TBTT of each removed
+link with it, so that user space times the removal from them.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -6207,6 +6207,25 @@ void ieee80211_crit_update_done(struct i
+@@ -6228,6 +6228,27 @@ void ieee80211_crit_update_done(struct i
  void ieee80211_links_removed(struct ieee80211_vif *vif, u16 links);
  
  /**
@@ -26,7 +25,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * with the count that it puts on air and the TBTT at which it removes the
 + * link, before it calls ieee80211_links_removed() for the link. Where it
 + * knows them, it gives the next TBTT of the other links as well. mac80211
-+ * reports it with %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
++ * reports it with %NL80211_CMD_AP_REMOVAL_TIMER_STARTED. After a hardware
++ * restart, the driver can report the start again, with the timing of the new
++ * count.
 + *
 + * This function can be called from any context.
 + */
@@ -40,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @vif: &struct ieee80211_vif pointer from the add_interface callback.
 --- a/net/mac80211/iface.c
 +++ b/net/mac80211/iface.c
-@@ -1948,6 +1948,16 @@ void ieee80211_links_removed(struct ieee
+@@ -1949,6 +1949,16 @@ void ieee80211_links_removed(struct ieee
  }
  EXPORT_SYMBOL_GPL(ieee80211_links_removed);
  
@@ -54,6 +55,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +EXPORT_SYMBOL_GPL(ieee80211_ap_removal_timer_started);
 +
- void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links)
+ void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links,
+ 			      bool expired)
  {
- 	lockdep_assert_wiphy(sdata->local->hw.wiphy);

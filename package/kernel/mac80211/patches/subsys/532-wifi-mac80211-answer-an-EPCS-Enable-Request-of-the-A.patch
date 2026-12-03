@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
   *	user space about the next NAN Discovery Window (DW). User space may use
-@@ -2462,7 +2472,9 @@ enum nl80211_commands {
+@@ -2464,7 +2474,9 @@ enum nl80211_commands {
   *	request, link setup confirm, link teardown, etc.). Values are
   *	described in the TDLS (802.11z) specification.
   * @NL80211_ATTR_TDLS_DIALOG_TOKEN: Non-zero token for uniquely identifying a
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_TDLS_OPERATION: High level TDLS operation; see
   *	&enum nl80211_tdls_operation, represented as a u8.
   * @NL80211_ATTR_TDLS_SUPPORT: A flag indicating the device can operate
-@@ -7625,6 +7637,9 @@ enum nl80211_feature_flags {
+@@ -7635,6 +7647,9 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
   *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
   *	the AP MLD interface.
@@ -90,7 +90,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7719,6 +7734,7 @@ enum nl80211_ext_feature_index {
+@@ -7729,6 +7744,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_EPCS,
@@ -100,7 +100,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NUM_NL80211_EXT_FEATURES,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -6541,6 +6541,15 @@ ieee80211_set_epcs(struct wiphy *wiphy,
+@@ -6593,6 +6593,15 @@ ieee80211_set_epcs(struct wiphy *wiphy,
  }
  
  static int
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_set_sta_epcs(struct wiphy *wiphy, struct net_device *dev,
  		       struct cfg80211_sta_epcs_params *params)
  {
-@@ -6710,6 +6719,7 @@ const struct cfg80211_ops mac80211_confi
+@@ -6762,6 +6771,7 @@ const struct cfg80211_ops mac80211_confi
  	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
  	.set_epcs = ieee80211_set_epcs,
  	.set_sta_epcs = ieee80211_set_sta_epcs,
@@ -136,7 +136,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} epcs;
  
  	struct {
-@@ -3138,6 +3141,12 @@ void ieee80211_check_wbrf_support(struct
+@@ -3141,6 +3144,12 @@ void ieee80211_check_wbrf_support(struct
  void ieee80211_add_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
  void ieee80211_remove_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
  int ieee80211_mgd_set_epcs(struct ieee80211_sub_if_data *sdata, bool enable);

@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4078,6 +4078,22 @@ enum ieee80211_reconfig_type {
+@@ -4092,6 +4092,22 @@ enum ieee80211_reconfig_type {
  };
  
  /**
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct ieee80211_prep_tx_info - prepare TX information
   * @duration: if non-zero, hint about the required duration,
   *	only used with the mgd_prepare_tx() method.
-@@ -4744,6 +4760,13 @@ struct ieee80211_flow_stats {
+@@ -4758,6 +4774,13 @@ struct ieee80211_flow_stats {
   *	twt structure.
   * @twt_teardown_request: Update the hw with TWT teardown request received
   *	from the peer.
@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_radar_background: Configure dedicated offchannel chain available for
   *	radar/CAC detection on some hw. This chain can't be used to transmit
   *	or receive frames and it is bounded to a running wdev.
-@@ -5260,6 +5283,11 @@ struct ieee80211_ops {
+@@ -5279,6 +5302,11 @@ struct ieee80211_ops {
  			      struct ieee80211_twt_setup *twt);
  	void (*twt_teardown_request)(struct ieee80211_hw *hw,
  				     struct ieee80211_sta *sta, u8 flowid);
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int (*net_fill_forward_path)(struct ieee80211_hw *hw,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -2401,6 +2401,7 @@ static int ieee80211_stop_ap(struct wiph
+@@ -2442,6 +2442,7 @@ static int ieee80211_stop_ap(struct wiph
  	link_conf->unsol_bcast_probe_resp_interval = 0;
  
  	__sta_info_flush(sdata, true, link_id, NULL);
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ieee80211_stop_mbssid_link(sdata, link_conf);
  	RCU_INIT_POINTER(link_conf->tx_bss_conf, NULL);
-@@ -6522,6 +6523,35 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
+@@ -6574,6 +6575,35 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
  }
  
  static int
@@ -120,7 +120,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_assoc_ml_reconf(struct wiphy *wiphy, struct net_device *dev,
  			  struct cfg80211_ml_reconf_req *req)
  {
-@@ -6714,6 +6744,8 @@ const struct cfg80211_ops mac80211_confi
+@@ -6766,6 +6796,8 @@ const struct cfg80211_ops mac80211_confi
  	.set_ttlm = ieee80211_set_ttlm,
  	.adv_ttlm_request = ieee80211_adv_ttlm_request,
  	.adv_ttlm_cancel = ieee80211_adv_ttlm_cancel,
@@ -198,7 +198,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2551,6 +2559,11 @@ void ieee80211_s1g_rx_twt_action(struct
+@@ -2554,6 +2562,11 @@ void ieee80211_s1g_rx_twt_action(struct
  				 struct sk_buff *skb);
  void ieee80211_s1g_status_twt_action(struct ieee80211_sub_if_data *sdata,
  				     struct sk_buff *skb);

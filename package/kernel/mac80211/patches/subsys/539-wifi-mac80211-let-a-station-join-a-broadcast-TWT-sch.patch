@@ -97,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 element_id;
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4440,9 +4440,10 @@ struct ieee80211_flow_stats {
+@@ -4454,9 +4454,10 @@ struct ieee80211_flow_stats {
   *	Returns a negative error code on failure.
   *	The callback can sleep.
   *
@@ -111,7 +111,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	The callback can sleep.
   *
   * @set_tsf: Set the TSF timer to the specified value in the firmware/hardware.
-@@ -4462,6 +4463,12 @@ struct ieee80211_flow_stats {
+@@ -4476,6 +4477,12 @@ struct ieee80211_flow_stats {
   *	TSF synchronization.
   *	The callback can sleep.
   *
@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @tx_last_beacon: Determine whether the last IBSS beacon was sent by us.
   *	This is needed only for IBSS mode and the result of this function is
   *	used to determine whether to reply to Probe Requests.
-@@ -4763,10 +4770,18 @@ struct ieee80211_flow_stats {
+@@ -4777,10 +4784,18 @@ struct ieee80211_flow_stats {
   * @add_btwt: Add a broadcast TWT schedule to an AP link, see
   *	%NL80211_CMD_ADD_BROADCAST_TWT. The driver can set @sched->start_tsf.
   *	mac80211 calls it again for each schedule after a hardware restart,
@@ -144,7 +144,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_radar_background: Configure dedicated offchannel chain available for
   *	radar/CAC detection on some hw. This chain can't be used to transmit
   *	or receive frames and it is bounded to a running wdev.
-@@ -4988,6 +5003,8 @@ struct ieee80211_ops {
+@@ -5007,6 +5022,8 @@ struct ieee80211_ops {
  	void (*offset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			   s64 offset);
  	void (*reset_tsf)(struct ieee80211_hw *hw, struct ieee80211_vif *vif);
@@ -153,7 +153,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int (*tx_last_beacon)(struct ieee80211_hw *hw);
  	void (*link_sta_statistics)(struct ieee80211_hw *hw,
  				    struct ieee80211_vif *vif,
-@@ -5288,6 +5305,11 @@ struct ieee80211_ops {
+@@ -5307,6 +5324,11 @@ struct ieee80211_ops {
  			struct ieee80211_btwt_sched *sched);
  	void (*del_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			 struct ieee80211_bss_conf *link_conf, u8 id);
@@ -224,7 +224,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2564,6 +2564,11 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -2567,6 +2567,11 @@ int ieee80211_btwt_add(struct ieee80211_
  int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id);
  void ieee80211_btwt_flush(struct ieee80211_link_data *link);
  void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);

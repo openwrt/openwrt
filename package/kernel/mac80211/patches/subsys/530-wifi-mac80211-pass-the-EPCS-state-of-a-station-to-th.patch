@@ -43,7 +43,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct ieee80211_vif - per-interface data
   *
   * Data in this structure is continually present for driver
-@@ -4791,6 +4803,12 @@ struct ieee80211_flow_stats {
+@@ -4810,6 +4822,12 @@ struct ieee80211_flow_stats {
   *	applies the mapping again when it adds the station. A driver that
   *	implements this sets %NL80211_EXT_FEATURE_AP_NEG_TTLM. This callback
   *	can sleep.
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping of the given
   *	cookie, when a link of the AP MLD stops before its end. cfg80211 calls
   *	this once for a mapping. The driver stops the mapping in the device if
-@@ -5279,6 +5297,9 @@ struct ieee80211_ops {
+@@ -5300,6 +5318,9 @@ struct ieee80211_ops {
  	int (*set_sta_ttlm)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			    struct ieee80211_sta *sta,
  			    const struct ieee80211_neg_ttlm *ttlm);
@@ -68,7 +68,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int (*set_eml_op_mode)(struct ieee80211_hw *hw,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -6541,6 +6541,30 @@ ieee80211_set_epcs(struct wiphy *wiphy,
+@@ -6593,6 +6593,30 @@ ieee80211_set_epcs(struct wiphy *wiphy,
  }
  
  static int
@@ -99,7 +99,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_set_local_nan_sched(struct wiphy *wiphy,
  			      struct wireless_dev *wdev,
  			      struct cfg80211_nan_local_sched *sched)
-@@ -6685,6 +6709,7 @@ const struct cfg80211_ops mac80211_confi
+@@ -6737,6 +6761,7 @@ const struct cfg80211_ops mac80211_confi
  	.get_radio_mask = ieee80211_get_radio_mask,
  	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
  	.set_epcs = ieee80211_set_epcs,
@@ -109,7 +109,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
 --- a/net/mac80211/driver-ops.h
 +++ b/net/mac80211/driver-ops.h
-@@ -1901,6 +1901,30 @@ drv_set_sta_ttlm(struct ieee80211_local
+@@ -1922,6 +1922,30 @@ drv_set_sta_ttlm(struct ieee80211_local
  	return ret;
  }
  
@@ -324,7 +324,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_sta_ps_deliver_uapsd(struct sta_info *sta);
 --- a/net/mac80211/trace.h
 +++ b/net/mac80211/trace.h
-@@ -3454,6 +3454,36 @@ TRACE_EVENT(drv_set_sta_ttlm,
+@@ -3479,6 +3479,36 @@ TRACE_EVENT(drv_set_sta_ttlm,
  		  LOCAL_PR_ARG, VIF_PR_ARG, STA_PR_ARG, __entry->valid)
  );
  

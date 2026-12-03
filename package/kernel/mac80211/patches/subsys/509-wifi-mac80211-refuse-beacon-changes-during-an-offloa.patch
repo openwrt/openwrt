@@ -3,45 +3,90 @@ Date: Sat, 14 Nov 2026 17:00:00 +0100
 Subject: [PATCH] wifi: mac80211: refuse beacon changes during an offloaded AP
  removal
 
-A driver with NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD can take the
-AP Removal Timer of each new beacon of the AP MLD as a new start of its
-count. Such a driver keeps the beacons it had when the removal started
-and drops a later change, which user space does not see. A channel
-switch or a colour change of the AP MLD then cannot complete during the
-countdown either.
+A device with NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD can restart
+its count of the AP Removal Timer. It does so when the beacon of a link
+stops during the countdown. It then puts a wrong count on air until the
+expiry.
+
+A device can also take the offset of the timer from the beacons that
+started the removal. It then writes the timer into a later beacon at
+that offset. A driver for such a device keeps those beacons and drops a
+later change, which user space does not see. A channel switch or a
+colour change of the AP MLD then cannot complete during the countdown
+either.
 
 Add a hardware flag with which the driver has mac80211 refuse these
-requests until it reports the expiry, as mac80211 refuses a beacon
-change during a channel switch. The removal starts with the first beacon
-that announces it in a Reconfiguration Multi-Link element, and each link
-takes one such beacon. A removal does not start while a link of the AP
-MLD switches its channel or colour, since the beacon that ends the
-switch would come during the countdown. A channel switch is refused for
-every user of a channel context that a link of the AP MLD uses, since
-the context switches only where each user switches, and a colour change
-likewise, since user space changes the colour of the BSSs of a channel
-together.
+requests until it reports the expiry. mac80211 also refuses the start
+of a link until then. It refuses a beacon change during a channel switch
+in the same way.
+
+The removal starts with the first beacon that announces it in a
+Reconfiguration Multi-Link element. Each link takes one such beacon.
+
+A removal does not start while a link of the AP MLD switches its channel
+or colour. The beacon that ends the switch would come during the
+countdown. mac80211 sets the beacons of a switch without the hold. It
+thus refuses a channel switch or a colour change whose beacons announce
+a new removal.
+
+During a removal, a channel switch is refused for every user of the
+channel contexts of the AP MLD. The context switches only where each
+user switches. A colour change is refused likewise, since user space
+changes the colour of the BSSs of a channel together.
+
+The device counts the removal of one link at a time. mac80211 thus also
+refuses a beacon that announces the removal of more than one new link.
+The same holds for the removal of a new link while another removal runs.
+
+A device can also be unable to count the timer of a link, for example
+at a beacon interval that it cannot time. Add the driver op
+can_start_ap_removal(), which mac80211 calls before the hold of a new
+removal starts. If the driver refuses, mac80211 refuses the beacon with
+-EOPNOTSUPP and starts no hold, so user space sees the error. A driver
+without the op counts every removal.
+
+mac80211 also refuses the start of a link whose own beacon announces the
+removal of that link. Such a link has no stations to warn, and the
+driver could not check it, since its beacon interval is not set yet.
+
+A beacon that repeats the links of the running removal stays allowed. A
+beacon that still announces an expired removal starts no hold until the
+link goes.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -3089,6 +3089,14 @@ struct ieee80211_txq {
+@@ -3089,6 +3089,28 @@ struct ieee80211_txq {
   *	ieee80211_sta_register_airtime() for each station and AC at a
   *	regular interval, also with an airtime of 0.
   *
-+ * @IEEE80211_HW_AP_REMOVAL_BEACON_HOLD: The driver counts the AP Removal
++ * @IEEE80211_HW_AP_REMOVAL_BEACON_HOLD: The device counts the AP Removal
 + *	Timer of %NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD from the beacons
-+ *	of the AP MLD it has when the removal starts, and takes the timer of a
-+ *	later beacon as a new start. mac80211 then refuses a beacon that would
-+ *	replace one of them, the start of a link, and a channel switch or a
-+ *	colour change on the channel of a link of the AP MLD, until the driver
-+ *	reports the expiry with ieee80211_links_removed().
++ *	of the AP MLD that it has when the removal starts. It writes the timer
++ *	into a later beacon at an offset that it takes from them, and it
++ *	restarts its count when a beacon is disabled, so a later beacon can
++ *	leave a wrong count on air until the expiry. mac80211 then refuses a
++ *	beacon that would replace a beacon that announces the removal, the
++ *	start of a link, and a channel switch or a colour change on the channel
++ *	of a link of the AP MLD, until the driver reports the expiry with
++ *	ieee80211_links_removed(). The device counts the removal of one link at
++ *	a time, so mac80211 also refuses a beacon that announces the removal of
++ *	more than one new link, or of a new link while another removal runs.
++ *	It refuses a new removal that the driver cannot count, see
++ *	&ieee80211_ops.can_start_ap_removal, and the start of a link whose own
++ *	beacon announces the removal of that link. A beacon that repeats the
++ *	links of the running removal stays allowed.
++ *	After the expiry, a beacon that still announces the removal starts no
++ *	new one until the link goes.
++ *	mac80211 sets the beacons of a channel switch or a colour change
++ *	without this hold, so it also refuses a channel switch or a colour
++ *	change whose beacons announce a new removal.
 + *
   * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
   */
  enum ieee80211_hw_flags {
-@@ -3151,6 +3159,7 @@ enum ieee80211_hw_flags {
+@@ -3151,6 +3173,7 @@ enum ieee80211_hw_flags {
  	IEEE80211_HW_STRICT,
  	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
  	IEEE80211_HW_DEFERRED_AIRTIME_REPORT,
@@ -49,23 +94,43 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* keep last, obviously */
  	NUM_IEEE80211_HW_FLAGS
+@@ -4735,6 +4758,11 @@ struct ieee80211_flow_stats {
+  *	resolve a path for hardware flow offloading
+  * @can_activate_links: Checks if a specific active_links bitmap is
+  *	supported by the driver.
++ * @can_start_ap_removal: With %IEEE80211_HW_AP_REMOVAL_BEACON_HOLD, checks
++ *	if the device can count the AP Removal Timer of the given valid links
++ *	of an AP MLD, whose removal a beacon announces for the first time. If
++ *	not, mac80211 refuses the beacon with -EOPNOTSUPP and starts no hold.
++ *	This callback can sleep.
+  * @change_vif_links: Change the valid links on an interface, note that while
+  *	removing the old link information is still valid (link_conf pointer),
+  *	but may immediately disappear after the function returns. The old or
+@@ -5243,6 +5271,8 @@ struct ieee80211_ops {
+ 	bool (*can_activate_links)(struct ieee80211_hw *hw,
+ 				   struct ieee80211_vif *vif,
+ 				   u16 active_links);
++	bool (*can_start_ap_removal)(struct ieee80211_hw *hw,
++				     struct ieee80211_vif *vif, u16 links);
+ 	int (*change_vif_links)(struct ieee80211_hw *hw,
+ 				struct ieee80211_vif *vif,
+ 				u16 old_links, u16 new_links,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -1678,6 +1678,100 @@ static u8 ieee80211_num_beaconing_links(
+@@ -1678,6 +1678,141 @@ static u8 ieee80211_num_beaconing_links(
  	return num;
  }
  
 +/* The links whose removal the Reconfiguration Multi-Link element of a beacon
 + * announces with an AP Removal Timer (IEEE 802.11be-2024, 35.3.6.3)
 + */
-+static u16
-+ieee80211_beacon_ap_removal_links(const struct cfg80211_beacon_data *beacon)
++static u16 ieee80211_beacon_ap_removal_links(const u8 *tail, size_t tail_len)
 +{
 +	const struct element *elem, *sub;
 +	u16 links = 0;
 +
-+	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK, beacon->tail,
-+			       beacon->tail_len) {
++	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK, tail,
++			       tail_len) {
 +		const u8 *mle = elem->data + 1;
 +		size_t mle_len = elem->datalen - 1;
 +
@@ -113,26 +178,68 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* With IEEE80211_HW_AP_REMOVAL_BEACON_HOLD, a link keeps the beacon that
 + * announces a removal, and no link starts, until the driver reports the
 + * expiry. A removal does not start during a switch, whose last beacon would
-+ * come during the countdown.
++ * come during the countdown. The device counts the removal of one link at a
++ * time, and an expired removal that a beacon still announces is no new one.
++ * A link that starts has no stations to announce its own removal to, and its
++ * settings that the driver checks are not set yet.
 + */
 +static int ieee80211_ap_removal_check(struct ieee80211_link_data *link,
 +				      const struct cfg80211_beacon_data *beacon,
 +				      bool start, u16 *announced)
 +{
 +	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_local *local = sdata->local;
++	u16 new;
 +
 +	*announced = 0;
-+	if (!ieee80211_hw_check(&sdata->local->hw, AP_REMOVAL_BEACON_HOLD))
++	if (!ieee80211_hw_check(&local->hw, AP_REMOVAL_BEACON_HOLD))
 +		return 0;
 +
 +	if (sdata->ap_removal_links &&
 +	    (start || (sdata->ap_removal_bcn_links & BIT(link->link_id))))
 +		return -EBUSY;
 +
-+	*announced = ieee80211_beacon_ap_removal_links(beacon);
-+	if ((*announced & ~sdata->ap_removal_links) &&
-+	    ieee80211_vif_switching(sdata))
++	*announced = ieee80211_beacon_ap_removal_links(beacon->tail,
++						       beacon->tail_len) &
++		     sdata->vif.valid_links & ~sdata->ap_removal_expired;
++	new = *announced & ~sdata->ap_removal_links;
++	if (!new)
++		return 0;
++
++	if (hweight16(new) > 1 || sdata->ap_removal_links)
++		return -EOPNOTSUPP;
++
++	if (start && (new & BIT(link->link_id)))
++		return -EOPNOTSUPP;
++
++	if (!drv_can_start_ap_removal(local, sdata, new))
++		return -EOPNOTSUPP;
++
++	if (ieee80211_vif_switching(sdata))
 +		return -EBUSY;
++
++	return 0;
++}
++
++/* mac80211 sets the beacons of a switch without the hold of a removal, and
++ * the last of them would come during the countdown
++ */
++static int
++ieee80211_ap_removal_switch_check(struct ieee80211_sub_if_data *sdata,
++				  const struct cfg80211_beacon_data *during,
++				  const struct cfg80211_beacon_data *after)
++{
++	u16 announced;
++
++	if (!ieee80211_hw_check(&sdata->local->hw, AP_REMOVAL_BEACON_HOLD))
++		return 0;
++
++	announced = ieee80211_beacon_ap_removal_links(during->tail,
++						      during->tail_len);
++	announced |= ieee80211_beacon_ap_removal_links(after->tail,
++						       after->tail_len);
++	if (announced & ~(sdata->ap_removal_links | sdata->ap_removal_expired))
++		return -EOPNOTSUPP;
 +
 +	return 0;
 +}
@@ -152,7 +259,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int ieee80211_start_ap(struct wiphy *wiphy, struct net_device *dev,
  			      struct cfg80211_ap_settings *params)
  {
-@@ -1700,6 +1794,7 @@ static int ieee80211_start_ap(struct wip
+@@ -1700,6 +1835,7 @@ static int ieee80211_start_ap(struct wip
  		.oper = params->chandef,
  		.require_npca = true,
  	};
@@ -160,7 +267,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 tsf;
  
  	lockdep_assert_wiphy(local->hw.wiphy);
-@@ -1714,6 +1809,10 @@ static int ieee80211_start_ap(struct wip
+@@ -1714,6 +1850,10 @@ static int ieee80211_start_ap(struct wip
  	if (old)
  		return -EALREADY;
  
@@ -171,7 +278,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	link->smps_mode = IEEE80211_SMPS_OFF;
  
  	link->needed_rx_chains = sdata->local->rx_chains;
-@@ -1969,6 +2068,7 @@ static int ieee80211_start_ap(struct wip
+@@ -1969,6 +2109,7 @@ static int ieee80211_start_ap(struct wip
  
  	ieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_SSID);
  	ieee80211_link_info_change_notify(sdata, link, changed);
@@ -179,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ieee80211_num_beaconing_links(sdata) <= 1)
  		netif_carrier_on(dev);
-@@ -1995,6 +2095,7 @@ static int ieee80211_change_beacon(struc
+@@ -1995,6 +2136,7 @@ static int ieee80211_change_beacon(struc
  	int err;
  	struct ieee80211_bss_conf *link_conf;
  	u64 changed = 0;
@@ -187,7 +294,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	lockdep_assert_wiphy(wiphy);
  
-@@ -2014,6 +2115,10 @@ static int ieee80211_change_beacon(struc
+@@ -2014,6 +2156,10 @@ static int ieee80211_change_beacon(struc
  	if (!old)
  		return -ENOENT;
  
@@ -198,7 +305,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	err = ieee80211_assign_beacon(sdata, link, beacon, NULL, NULL,
  				      &changed);
  	if (err < 0)
-@@ -2051,6 +2156,7 @@ static int ieee80211_change_beacon(struc
+@@ -2051,6 +2197,7 @@ static int ieee80211_change_beacon(struc
  	}
  
  	ieee80211_link_info_change_notify(sdata, link, changed);
@@ -206,7 +313,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -4793,14 +4899,18 @@ __ieee80211_channel_switch(struct wiphy
+@@ -4793,14 +4940,23 @@ __ieee80211_channel_switch(struct wiphy
  		goto out;
  	}
  
@@ -215,6 +322,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		err = -EBUSY;
 +		goto out;
 +	}
++
++	err = ieee80211_ap_removal_switch_check(sdata, &params->beacon_csa,
++						&params->beacon_after);
++	if (err)
++		goto out;
 +
  	err = ieee80211_set_unsol_bcast_probe_resp(sdata,
  						   &params->unsol_bcast_probe_resp,
@@ -227,30 +339,38 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ch_switch.timestamp = 0;
  	ch_switch.device_timestamp = 0;
  	ch_switch.block_tx = params->block_tx;
-@@ -5869,6 +5979,7 @@ ieee80211_color_change(struct wiphy *wip
+@@ -5869,8 +6025,10 @@ ieee80211_color_change(struct wiphy *wip
  {
  	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
  	struct ieee80211_local *local = sdata->local;
 +	struct ieee80211_chanctx_conf *conf;
  	struct ieee80211_bss_conf *link_conf;
  	struct ieee80211_link_data *link;
++	struct ieee80211_chanctx *ctx;
  	u8 link_id = params->link_id;
-@@ -5896,6 +6007,15 @@ ieee80211_color_change(struct wiphy *wip
- 		err = -EBUSY;
+ 	u64 changed = 0;
+ 	int err;
+@@ -5897,6 +6055,20 @@ ieee80211_color_change(struct wiphy *wip
  		goto out;
  	}
-+
+ 
 +	/* user space changes the colour of the BSSs of a channel together */
 +	conf = wiphy_dereference(wiphy, link_conf->chanctx_conf);
-+	if (conf &&
-+	    ieee80211_chanctx_ap_removal_held(local,
-+			container_of(conf, struct ieee80211_chanctx, conf))) {
++	ctx = conf ? container_of(conf, struct ieee80211_chanctx, conf) : NULL;
++	if (ctx && ieee80211_chanctx_ap_removal_held(local, ctx)) {
 +		err = -EBUSY;
 +		goto out;
 +	}
- 
++
++	err = ieee80211_ap_removal_switch_check(sdata,
++						&params->beacon_color_change,
++						&params->beacon_next);
++	if (err)
++		goto out;
++
  	err = ieee80211_set_unsol_bcast_probe_resp(sdata,
  						   &params->unsol_bcast_probe_resp,
+ 						   link, link_conf, &changed);
 --- a/net/mac80211/chan.c
 +++ b/net/mac80211/chan.c
 @@ -200,6 +200,22 @@ int ieee80211_chanctx_num_assigned(struc
@@ -288,28 +408,31 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1310,6 +1310,12 @@ struct ieee80211_sub_if_data {
+@@ -1310,6 +1310,14 @@ struct ieee80211_sub_if_data {
  	struct wiphy_work links_removed_work;
  	atomic_t links_removed;
  
 +	/* with IEEE80211_HW_AP_REMOVAL_BEACON_HOLD: the links whose removal
-+	 * the beacons announce, and the links whose beacon announces it
++	 * the beacons announce, the links whose beacon announces it, and the
++	 * links whose removal expired, until they go
 +	 */
 +	u16 ap_removal_links;
 +	u16 ap_removal_bcn_links;
++	u16 ap_removal_expired;
 +
  	u16 restart_active_links;
  
  #ifdef CPTCFG_MAC80211_DEBUGFS
-@@ -2308,6 +2314,7 @@ void ieee80211_link_init(struct ieee8021
+@@ -2308,6 +2316,8 @@ void ieee80211_link_init(struct ieee8021
  void ieee80211_link_stop(struct ieee80211_link_data *link);
  int ieee80211_vif_set_links(struct ieee80211_sub_if_data *sdata,
  			    u16 new_links, u16 dormant_links);
-+void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links);
++void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links,
++			      bool expired);
  static inline void ieee80211_vif_clear_links(struct ieee80211_sub_if_data *sdata)
  {
  	ieee80211_vif_set_links(sdata, 0, 0);
-@@ -3016,6 +3023,8 @@ void ieee80211_free_chanctx(struct ieee8
+@@ -3016,6 +3026,8 @@ void ieee80211_free_chanctx(struct ieee8
  			    bool skip_idle_recalc);
  int ieee80211_chanctx_num_assigned(struct ieee80211_local *local,
  				   struct ieee80211_chanctx *ctx);
@@ -320,31 +443,38 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			const u8 *peer, int link_id,
 --- a/net/mac80211/iface.c
 +++ b/net/mac80211/iface.c
-@@ -880,6 +880,7 @@ static int ieee80211_stop(struct net_dev
+@@ -880,6 +880,8 @@ static int ieee80211_stop(struct net_dev
  	wiphy_work_cancel(sdata->local->hw.wiphy, &sdata->activate_links_work);
  	wiphy_work_cancel(sdata->local->hw.wiphy, &sdata->links_removed_work);
  	atomic_set(&sdata->links_removed, 0);
-+	ieee80211_ap_removal_end(sdata, sdata->ap_removal_links);
++	ieee80211_ap_removal_end(sdata, sdata->ap_removal_links |
++					sdata->ap_removal_expired, false);
  
  	/* Close the dependent MBSSID interfaces with wiphy lock as we may be
  	 * terminating its partner links too in case of MLD.
-@@ -1924,6 +1925,9 @@ static void ieee80211_links_removed_work
+@@ -1924,6 +1926,9 @@ static void ieee80211_links_removed_work
  	u16 links = atomic_xchg(&sdata->links_removed, 0);
  	u16 valid_links = sdata->wdev.valid_links;
  
 +	/* before user space hears of the expiry, which sets the beacons */
-+	ieee80211_ap_removal_end(sdata, links);
++	ieee80211_ap_removal_end(sdata, links, true);
 +
  	/* a link that user space removed meanwhile is gone already */
  	links &= valid_links;
  	if (!ieee80211_sdata_running(sdata) || !links || links == valid_links)
-@@ -1944,6 +1948,16 @@ void ieee80211_links_removed(struct ieee
+@@ -1944,6 +1949,22 @@ void ieee80211_links_removed(struct ieee
  }
  EXPORT_SYMBOL_GPL(ieee80211_links_removed);
  
-+void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links)
++void ieee80211_ap_removal_end(struct ieee80211_sub_if_data *sdata, u16 links,
++			      bool expired)
 +{
 +	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++
++	if (expired)
++		sdata->ap_removal_expired |= links & sdata->ap_removal_links;
++	else
++		sdata->ap_removal_expired &= ~links;
 +
 +	sdata->ap_removal_links &= ~links;
 +	sdata->ap_removal_bcn_links &= ~links;
@@ -361,24 +491,98 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ieee80211_tear_down_links(sdata, to_free, rem);
  
  		ieee80211_set_vif_links_bitmaps(sdata, new_links, dormant_links);
-+		ieee80211_ap_removal_end(sdata, rem);
++		ieee80211_ap_removal_end(sdata, rem, false);
  
  		/* tell the driver */
  		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN)
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -7527,10 +7527,10 @@ enum nl80211_feature_flags {
+@@ -7527,10 +7527,20 @@ enum nl80211_feature_flags {
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
   *	35.3.6.3), in the Beacon frames of every link that carries the element,
   *	and reports its expiry with %NL80211_CMD_LINKS_REMOVED on the AP
-- *	interface. User space sets the beacons with the element once. Until
-- *	the expiry, the driver can keep later beacon updates of the links of
-- *	the AP MLD from the device, so user space sets the beacons of the links
-- *	that stay again after the event. The expiry comes before the TBTT at
-+ *	interface. Until the expiry, a beacon update, the start of a link, a
-+ *	channel switch and a colour change of the AP MLD can fail with
-+ *	-EBUSY, so user space sets the beacons of the links that stay again
-+ *	after the event. The expiry comes before the TBTT at
-  *	which the timer reaches 0, and the removed links keep running until
-  *	user space stops them.
+- *	interface. User space sets the beacons with the element once. The
+- *	expiry comes before the TBTT at which the timer reaches 0, and the
+- *	removed links stay valid until user space removes them. A device can
+- *	stop the transmissions of a removed link at its removal TBTT.
++ *	interface. User space sets the beacons with the element once. Until
++ *	the expiry, a beacon update and the start of a link of the AP MLD can
++ *	fail with -EBUSY. User space thus sets the beacons of the links that
++ *	stay again after the event. A channel switch or a colour change of any
++ *	interface on the channel of a link of the AP MLD can fail with -EBUSY
++ *	too. A beacon that announces the removal of a second link, while a
++ *	removal runs or in the same beacon, can fail with -EOPNOTSUPP. A
++ *	channel switch or a colour change whose beacons announce a removal can
++ *	fail with -EOPNOTSUPP too, and so can a beacon that announces a removal
++ *	that the device cannot count, or the start of a link whose beacon
++ *	announces the removal of that link. The expiry comes before the TBTT at
++ *	which the timer reaches 0, and the removed links stay valid until user
++ *	space removes them. A device can stop the transmissions of a removed
++ *	link at its removal TBTT.
   * @NL80211_EXT_FEATURE_AP_NEG_TTLM: The driver applies the TID-to-link
+  *	mapping that an AP MLD negotiated with an associated non-AP MLD
+  *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -1826,6 +1826,27 @@ static inline bool drv_can_activate_link
+ 	return ret;
+ }
+ 
++static inline bool
++drv_can_start_ap_removal(struct ieee80211_local *local,
++			 struct ieee80211_sub_if_data *sdata, u16 links)
++{
++	bool ret = true;
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	if (!check_sdata_in_driver(sdata))
++		return false;
++
++	trace_drv_can_start_ap_removal(local, sdata, links);
++	if (local->ops->can_start_ap_removal)
++		ret = local->ops->can_start_ap_removal(&local->hw, &sdata->vif,
++						       links);
++	trace_drv_return_bool(local, ret);
++
++	return ret;
++}
++
+ int drv_change_vif_links(struct ieee80211_local *local,
+ 			 struct ieee80211_sub_if_data *sdata,
+ 			 u16 old_links, u16 new_links,
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -2660,6 +2660,31 @@ TRACE_EVENT(drv_can_activate_links,
+ 	)
+ );
+ 
++TRACE_EVENT(drv_can_start_ap_removal,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 u16 links),
++
++	TP_ARGS(local, sdata, links),
++
++	TP_STRUCT__entry(
++		LOCAL_ENTRY
++		VIF_ENTRY
++		__field(u16, links)
++	),
++
++	TP_fast_assign(
++		LOCAL_ASSIGN;
++		VIF_ASSIGN;
++		__entry->links = links;
++	),
++
++	TP_printk(
++		LOCAL_PR_FMT VIF_PR_FMT " links:0x%04x",
++		LOCAL_PR_ARG, VIF_PR_ARG, __entry->links
++	)
++);
++
+ TRACE_EVENT(drv_change_vif_links,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,
