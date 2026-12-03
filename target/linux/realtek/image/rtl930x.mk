@@ -574,6 +574,12 @@ define Device/zyxel_xgs1930
   $(Device/zyxel_zynos)
 endef
 
+define Device/zyxel_xgs1930-28
+  DEVICE_MODEL := XGS1930-28
+  $(Device/zyxel_xgs1930)
+endef
+TARGET_DEVICES += zyxel_xgs1930-28
+
 define Device/zyxel_xgs1930-28hp
   DEVICE_MODEL := XGS1930-28HP
   $(Device/zyxel_xgs1930)
