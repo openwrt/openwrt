@@ -1,0 +1,43 @@
+From 09f2684fa4881ba16f337a113b62c5b887a8c471 Mon Sep 17 00:00:00 2001
+From: Joshua Covington <joshuacov@gmail.com>
+Date: Fri, 4 Dec 2026 12:05:56 +0000
+Subject: [PATCH] awk: do not treat "\0" in a string literal as end of program
+
+Commit 15666f3e9a0b "awk: fix 1-byte heap-buffer-overflow in
+next_token() string parse" made next_token() raise "Unexpected end
+of string" whenever nextchar() returns NUL. But nextchar() also
+returns NUL for the valid escapes "\0", "\000" and "\x00", so
+programs such as
+
+	awk 'BEGIN { s = "\0"; print length(s) }'
+
+now fail to parse, while before that commit they ran.
+
+A NUL read from the program text leaves pp just past it, while a
+NUL decoded from an escape leaves pp just past the last escape
+digit. Only treat the first case as end of input.
+
+function                                             old     new   delta
+next_token                                           988    1000     +12
+
+Signed-off-by: Joshua Covington <joshuacov@gmail.com>
+---
+ editors/awk.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/editors/awk.c
++++ b/editors/awk.c
+@@ -1223,9 +1223,11 @@ static uint32_t next_token(uint32_t expe
+ 				c = *s++ = nextchar(&pp);
+ 				/* awk 'BEGIN { print "unterminated\
+ 				 * '
+-				 * results in NUL here after nextchar() eats \<newline>
++				 * results in NUL here after nextchar() eats \<newline>.
++				 * But "\0", "\000" and "\x00" also decode to NUL:
++				 * only a NUL read from the program text ends the string.
+ 				 */
+-				if (c == '\0')
++				if (c == '\0' && pp[-1] == '\0')
+ 					syntax_error(EMSG_UNEXP_EOS);
+ 				p = pp;
+ 			}
