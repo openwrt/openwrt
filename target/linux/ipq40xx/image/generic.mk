@@ -1328,23 +1328,12 @@ define Device/teltonika_rutx-modem
 endef
 
 define Device/teltonika_rutx10
-	$(call Device/FitImage)
-	$(call Device/UbiFit)
-	DEVICE_VENDOR := Teltonika
+	$(call Device/teltonika_rutx-common)
 	DEVICE_MODEL := RUTX10
-	SUPPORTED_TELTONIKA_DEVICES := teltonika,rutx
-	SUPPORTED_TELTONIKA_HW_MODS := W25N02KV NAND_GD5F2GXX EG060K RUTX_V12
-	SOC := qcom-ipq4018
-	DEVICE_DTS_CONFIG := config@5
-	KERNEL_INSTALL := 1
-	BLOCKSIZE := 128k
-	PAGESIZE := 2048
-	FILESYSTEMS := squashfs
-	IMAGE/factory.ubi := append-ubi | qsdk-ipq-factory-nand | append-teltonika-metadata
-	DEVICE_PACKAGES := kmod-btusb
+	DEVICE_DTS := qcom-ipq4018-rutx10-stm32 qcom-ipq4018-rutx10
+	DEVICE_PACKAGES += kmod-btusb
 endef
-# Missing DSA Setup
-#TARGET_DEVICES += teltonika_rutx10
+TARGET_DEVICES += teltonika_rutx10
 
 define Device/teltonika_rutx50
 	$(call Device/teltonika_rutx-common)
