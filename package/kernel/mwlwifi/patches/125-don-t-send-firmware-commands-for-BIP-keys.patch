@@ -14,19 +14,24 @@ from the AP: on a WRT3200ACM (88W8964), a wireless client's ARP
 request for another wireless client is never answered (also reported
 for the 88W8864 in #362).
 
-Return 1 for AES_CMAC before talking to the firmware at all.
+Return 1 for all BIP ciphers (AES_CMAC, and BIP_CMAC_256, BIP_GMAC_128
+and BIP_GMAC_256 advertised for the 88W8964) before talking to the
+firmware at all. For the latter three, this also avoids the
+-ENOTSUPP from mwl_fwcmd_encryption_set_cmd_info().
 
 Based on neheb/mwlwifi commit cd43e4f by Rosen Penev.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: Anders Kaseorg <andersk@mit.edu>
+(also skip BIP-CMAC-256, BIP-GMAC-128 and BIP-GMAC-256)
+Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 ---
- mac80211.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ mac80211.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
 
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -522,6 +522,14 @@ static int mwl_mac80211_set_key(struct i
+@@ -554,6 +554,19 @@ static int mwl_mac80211_set_key(struct i
  	mwl_vif = mwl_dev_get_vif(vif);
  	addr = sta ? sta->addr : vif->addr;
  
@@ -35,9 +40,14 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 +	 * the BSS address would override the encryption type set for the
 +	 * GTK, and break group addressed traffic.
 +	 */
-+	if (key->cipher == WLAN_CIPHER_SUITE_AES_CMAC)
++	switch (key->cipher) {
++	case WLAN_CIPHER_SUITE_AES_CMAC:
++	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
++	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
++	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
 +		return 1;
++	}
 +
  	if (cmd_param == SET_KEY) {
- 		if ((key->cipher == WLAN_CIPHER_SUITE_WEP40) ||
- 		    (key->cipher == WLAN_CIPHER_SUITE_WEP104)) {
+ 		switch (key->cipher) {
+ 		case WLAN_CIPHER_SUITE_WEP40:
