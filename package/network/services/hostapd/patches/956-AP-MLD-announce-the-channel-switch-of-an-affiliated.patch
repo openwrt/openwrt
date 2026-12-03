@@ -556,7 +556,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Critical update of link_id=%u, BSS Parameters Change Count %u",
-@@ -2307,6 +2368,10 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2308,6 +2369,10 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_ocv_check_csa_sa_query, hapd, NULL);
  #endif /* CONFIG_OCV */
  
@@ -567,7 +567,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_SAE
  	{
  		struct hostapd_sae_commit_queue *q;
-@@ -6332,6 +6397,8 @@ int hostapd_build_beacon_data(struct hos
+@@ -6341,6 +6406,8 @@ int hostapd_build_beacon_data(struct hos
  #ifdef CONFIG_IEEE80211BE
  	if (hapd->eht_mld_crit_update)
  		beacon->crit_update_id = hapd->eht_mld_crit_update_id;
@@ -576,7 +576,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
-@@ -6767,6 +6834,9 @@ void hostapd_cleanup_cs_params(struct ho
+@@ -6776,6 +6843,9 @@ void hostapd_cleanup_cs_params(struct ho
  	hapd->csa_in_progress = 0;
  	hapd->cs_c_off_ecsa_beacon = 0;
  	hapd->cs_c_off_ecsa_proberesp = 0;
@@ -586,7 +586,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6824,6 +6894,7 @@ static void hostapd_switch_refused(struc
+@@ -6833,6 +6903,7 @@ static void hostapd_switch_refused(struc
   * AP MLD before a channel switch or a colour change */
  struct hostapd_switch_crit_update {
  	u8 bss_param_change;
@@ -594,7 +594,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bool active[MAX_NUM_MLD_LINKS];
  	u32 id[MAX_NUM_MLD_LINKS];
  };
-@@ -6834,7 +6905,8 @@ struct hostapd_switch_crit_update {
+@@ -6843,7 +6914,8 @@ struct hostapd_switch_crit_update {
   * the command carry, so they start before the build */
  static void
  hostapd_switch_crit_update_start(struct hostapd_data *hapd,
@@ -604,7 +604,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_data *link_bss;
-@@ -6843,6 +6915,7 @@ hostapd_switch_crit_update_start(struct
+@@ -6852,6 +6924,7 @@ hostapd_switch_crit_update_start(struct
  		return;
  
  	saved->bss_param_change = hapd->eht_mld_bss_param_change;
@@ -612,7 +612,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_mld_link(link_bss, hapd) {
  		saved->active[link_bss->mld_link_id] =
  			link_bss->eht_mld_crit_update;
-@@ -6850,6 +6923,7 @@ hostapd_switch_crit_update_start(struct
+@@ -6859,6 +6932,7 @@ hostapd_switch_crit_update_start(struct
  			link_bss->eht_mld_crit_update_id;
  	}
  	hostapd_mld_bss_param_change(hapd);
@@ -620,7 +620,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  }
  
-@@ -6876,6 +6950,7 @@ hostapd_switch_crit_update_end(struct ho
+@@ -6885,6 +6959,7 @@ hostapd_switch_crit_update_end(struct ho
  		   "MLD: No critical update of link_id=%u, BSS Parameters Change Count %u",
  		   hapd->mld_link_id, saved->bss_param_change);
  	hapd->eht_mld_bss_param_change = saved->bss_param_change;
@@ -628,7 +628,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_mld_link(link_bss, hapd) {
  		link_bss->eht_mld_crit_update =
  			saved->active[link_bss->mld_link_id];
-@@ -6897,7 +6972,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6906,7 +6981,7 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -637,7 +637,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_fill_csa_settings(hapd, settings);
  	if (ret) {
  		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
-@@ -6920,6 +6995,9 @@ int hostapd_switch_channel(struct hostap
+@@ -6929,6 +7004,9 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -647,7 +647,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
  	return 0;
  }
-@@ -7117,7 +7195,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7126,7 +7204,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -658,7 +658,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_switch_crit_update_end(bss, &crit_update, ret);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -373,6 +373,8 @@ struct hostapd_data {
+@@ -375,6 +375,8 @@ struct hostapd_data {
  	unsigned int cs_c_off_beacon;
  	unsigned int cs_c_off_proberesp;
  	int csa_in_progress;
@@ -667,7 +667,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	unsigned int cs_c_off_ecsa_beacon;
  	unsigned int cs_c_off_ecsa_proberesp;
  
-@@ -533,6 +535,9 @@ struct hostapd_data {
+@@ -535,6 +537,9 @@ struct hostapd_data {
  
  #ifdef CONFIG_IEEE80211BE
  	u8 eht_mld_bss_param_change;
@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_mld *mld;
  	struct dl_list link;
  	u8 mld_link_id;
-@@ -621,6 +626,17 @@ struct hostapd_sta_info {
+@@ -623,6 +628,17 @@ struct hostapd_sta_info {
  /**
   * struct hostapd_mld - hostapd per-mld data structure
   */
@@ -695,7 +695,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct hostapd_mld {
  	char name[IFNAMSIZ + 1];
  	u8 mld_addr[ETH_ALEN];
-@@ -958,6 +974,7 @@ void
+@@ -961,6 +977,7 @@ void
  hostapd_switch_channel_fallback(struct hostapd_iface *iface,
  				const struct hostapd_freq_params *freq_params);
  void hostapd_cleanup_cs_params(struct hostapd_data *hapd);
@@ -1519,7 +1519,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13416,6 +13505,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13420,6 +13509,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	size_t bss_index = 1, cur_len = 0;
  	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
  	bool add_rnr;
@@ -1527,7 +1527,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hapd->iconf->mbssid ||
  	    (frame_stype != WLAN_FC_STYPE_BEACON &&
-@@ -13431,6 +13521,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13435,6 +13525,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		frame_stype == WLAN_FC_STYPE_BEACON &&
  		rnr_eid && rnr_count && rnr_offset && rnr_len;
@@ -1535,7 +1535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
-@@ -13479,10 +13570,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13483,10 +13574,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
  				rnr_eid, &cur_len, &skip_profiles, false,

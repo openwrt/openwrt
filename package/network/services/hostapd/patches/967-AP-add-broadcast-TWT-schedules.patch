@@ -589,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2313,6 +2313,9 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2314,6 +2314,9 @@ void hostapd_free_hapd_data(struct hosta
  	accounting_deinit(hapd);
  	hostapd_deinit_wpa(hapd);
  	vlan_deinit(hapd);
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_acl_deinit(hapd);
  	hostapd_bss_radius_deinit(hapd);
  
-@@ -3702,6 +3705,10 @@ setup_mld:
+@@ -3711,6 +3714,10 @@ setup_mld:
  		}
  	}
  
@@ -610,7 +610,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_drv_none(hapd) && vlan_init(hapd)) {
  		wpa_printf(MSG_ERROR, "VLAN initialization failed.");
  		return -1;
-@@ -5008,6 +5015,9 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -5017,6 +5024,9 @@ hostapd_alloc_bss_data(struct hostapd_if
  	dl_list_init(&hapd->sae_commit_queue);
  #endif /* CONFIG_SAE */
  	dl_list_init(&hapd->erp_keys);
@@ -648,7 +648,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   * struct hostapd_data - hostapd per-BSS data structure
   */
-@@ -391,6 +410,8 @@ struct hostapd_data {
+@@ -393,6 +412,8 @@ struct hostapd_data {
  	unsigned int cca_c_off_proberesp;
  	struct os_reltime first_color_collision;
  	struct os_reltime last_color_collision;
@@ -657,7 +657,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  #ifdef CONFIG_P2P
-@@ -1092,6 +1113,17 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1095,6 +1116,17 @@ int hostapd_link_remove(struct hostapd_d
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
  void hostapd_mld_bss_param_change(struct hostapd_data *hapd);
@@ -738,7 +738,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		size_t auth_len = 0, xrate_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13486,6 +13510,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13490,6 +13514,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_RSN;
  		if (tx_xrate_len && !xrate_len)
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
