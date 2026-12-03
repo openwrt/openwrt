@@ -6,6 +6,7 @@ preinit_set_mac_address() {
 		base_mac=$(cat /sys/class/net/eth0/address)
 		ip link set dev eth1 address $(macaddr_add "$base_mac" 1)
 		;;
+	teltonika,rutx08|\
 	teltonika,rutx10|\
 	teltonika,rutx50)
 		# Vendor Bootloader removes nvmem-cells from partition,
