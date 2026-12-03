@@ -4,10 +4,37 @@ DEVICE_VARS += RAS_BOARD RAS_ROOTFS_SIZE RAS_VERSION
 DEVICE_VARS += WRGG_DEVNAME WRGG_SIGNATURE
 DEVICE_VARS += SUPPORTED_TELTONIKA_DEVICES
 DEVICE_VARS += SUPPORTED_TELTONIKA_HW_MODS
+DEVICE_VARS += SUPPORTED_TELTONIKA_IO_EXPANDERS
 
 define Build/netgear-fit-padding
 	./netgear-fit-padding.py $@ $@.new
 	mv $@.new $@
+endef
+
+# Teltonika U-Boot boots the "conf_mdtb@N" FIT configuration whose
+# description matches "<model>[_STM32]". <model> is taken from the mnf_name
+# U-Boot environment variable (e.g. "11" for RUTX11, "R1" for RUTXR1) and
+# "_STM32" is appended if the STM32 I/O expander answers on I2C. Since v2.27
+# there is no fallback to DEVICE_DTS_CONFIG anymore.
+#
+# U-Boot versions without this selection boot DEVICE_DTS_CONFIG, which uses
+# the first DTB of DEVICE_DTS. They only exist on boards with the STM32 I/O
+# expander: the stock firmware ships the device trees of both variants in one
+# image and relies on the selection, so the STM32 variant is listed first.
+teltonika_mdtb_desc = $(subst -STM32,_STM32,$(call toupper,$(patsubst qcom-ipq4018-rutx%,%,$(1))))
+
+# Node names use '@' like the vendor images (kernel@1, fdt@1, ...).
+define Build/teltonika-mdtb-fit
+	$(TOPDIR)/scripts/mkits.sh \
+		-D $(DEVICE_NAME) -o $@.its -k $@ \
+		-C $(word 1,$(1)) -l @ \
+		-d $(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb \
+		$(foreach i,$(shell seq $(words $(DEVICE_DTS))), \
+			-M conf_mdtb@$(i):$(call teltonika_mdtb_desc,$(word $(i),$(DEVICE_DTS))):$(KDIR)/image-$(word $(i),$(DEVICE_DTS)).dtb) \
+		-a $(KERNEL_LOADADDR) -e $(if $(KERNEL_ENTRY),$(KERNEL_ENTRY),$(KERNEL_LOADADDR)) \
+		-c $(DEVICE_DTS_CONFIG) \
+		-A $(LINUX_KARCH) -v $(LINUX_VERSION)
+	$(call Build/fit-image,$(1))
 endef
 
 define Device/FitImage
@@ -1272,6 +1299,34 @@ define Device/sophos_apx120
 endef
 TARGET_DEVICES += sophos_apx120
 
+define Device/teltonika_rutx-common
+	DEVICE_VENDOR := Teltonika
+	SOC := qcom-ipq4018
+	KERNEL_SUFFIX := -uImage.itb
+	KERNEL = kernel-bin | gzip | teltonika-mdtb-fit gzip
+	KERNEL_NAME := Image
+	$(call Device/UbiFit)
+	DEVICE_DTS_CONFIG := config@5
+	KERNEL_INSTALL := 1
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	FILESYSTEMS := squashfs
+	SUPPORTED_TELTONIKA_DEVICES := teltonika,rutx
+	SUPPORTED_TELTONIKA_HW_MODS := W25N02KV NAND_GD5F2GXX EG060K RUTX_V12
+	SUPPORTED_TELTONIKA_IO_EXPANDERS := stm32 shiftreg_1
+	IMAGE/factory.ubi := append-ubi | qsdk-ipq-factory-nand | append-teltonika-metadata
+	DEVICE_PACKAGES := kmod-gpio-nxp-74hc164 kmod-spi-gpio kmod-gpio-tlt-stm32
+endef
+
+define Device/teltonika_rutx-nowifi
+	DEVICE_PACKAGES += -kmod-ath10k-ct -ath10k-firmware-qca4019-ct \
+		-wpad-basic-mbedtls
+endef
+
+define Device/teltonika_rutx-modem
+	DEVICE_PACKAGES += kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
+endef
+
 define Device/teltonika_rutx10
 	$(call Device/FitImage)
 	$(call Device/UbiFit)
@@ -1292,18 +1347,13 @@ endef
 #TARGET_DEVICES += teltonika_rutx10
 
 define Device/teltonika_rutx50
-	$(call Device/FitImage)
-	$(call Device/UbiFit)
-	DEVICE_VENDOR := Teltonika
+	$(call Device/teltonika_rutx-common)
 	DEVICE_MODEL := RUTX50
-	SOC := qcom-ipq4018
-	DEVICE_DTS_CONFIG := config@5
-	KERNEL_INSTALL := 1
-	BLOCKSIZE := 128k
-	PAGESIZE := 2048
-	FILESYSTEMS := squashfs
+	DEVICE_DTS := qcom-ipq4018-rutx50
 	IMAGE/factory.ubi := append-ubi
-	DEVICE_PACKAGES := kmod-gpio-nxp-74hc164 kmod-spi-gpio kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
+	# only available with shift registers, no STM32 expander driver needed
+	DEVICE_PACKAGES := kmod-gpio-nxp-74hc164 kmod-spi-gpio
+	$(call Device/teltonika_rutx-modem)
 endef
 TARGET_DEVICES += teltonika_rutx50
 
