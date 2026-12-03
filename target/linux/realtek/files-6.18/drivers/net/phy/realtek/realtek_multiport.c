@@ -1566,8 +1566,11 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_MODEL(PHY_ID_RTL8218B_I),
 		.name		= "Realtek RTL8218B (internal)",
+		.cable_test_get_status = rtl821x_cable_test_get_status,
+		.cable_test_start = rtl821x_cable_test_start,
 		.config_init	= rtl821x_config_init,
 		.features	= PHY_GBIT_FEATURES,
+		.flags		= PHY_POLL_CABLE_TEST,
 		.probe		= rtl8218x_phy_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
