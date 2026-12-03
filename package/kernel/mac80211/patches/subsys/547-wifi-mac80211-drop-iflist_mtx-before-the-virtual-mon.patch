@@ -1,0 +1,72 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 21 Nov 2026 15:23:11 +0100
+Subject: [PATCH] wifi: mac80211: drop iflist_mtx before the virtual monitor
+ driver calls
+
+Since commit 646262c71aca ("wifi: mac80211: remove debugfs dir for
+virtual monitor"), ieee80211_del_virtual_monitor() holds
+local->iflist_mtx across ieee80211_link_release_channel() and
+drv_remove_interface(). Both calls reach ops of the driver, which can
+take a lock of the driver. A driver that walks the interfaces with
+ieee80211_iterate_active_interfaces() under that lock takes the locks
+in the opposite order and can deadlock with this path.
+
+That order also leaves the virtual monitor visible to __ieee80211_tx()
+under RCU until after drv_remove_interface(). A monitor frame can thus
+reach drv_tx() with the vif that the driver removed.
+
+Unpublish the virtual monitor under iflist_mtx, and wait for the RCU
+readers, before the driver calls, as before that commit.
+drv_remove_interface() then no longer finds the virtual monitor in
+local->monitor_sdata. Skip the debugfs recreation for a monitor
+interface without a netdev instead, since only the virtual monitor has
+none.
+
+This also covers the error path of ieee80211_add_virtual_monitor(). It
+clears local->monitor_sdata before drv_remove_interface(), so the old
+test created debugfs entries for the virtual monitor that the error
+path then frees.
+
+Fixes: 646262c71aca ("wifi: mac80211: remove debugfs dir for virtual monitor")
+Cc: stable@vger.kernel.org
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/driver-ops.c
++++ b/net/mac80211/driver-ops.c
+@@ -119,9 +119,10 @@ void drv_remove_interface(struct ieee802
+ 	/*
+ 	 * Remove driver debugfs entries.
+ 	 * The virtual monitor interface doesn't get a debugfs
+-	 * entry, so it's exempt here.
++	 * entry, so it's exempt here. It is the only monitor
++	 * interface without a netdev.
+ 	 */
+-	if (sdata != rcu_access_pointer(local->monitor_sdata))
++	if (sdata->vif.type != NL80211_IFTYPE_MONITOR || sdata->dev)
+ 		ieee80211_debugfs_recreate_netdev(sdata,
+ 						  sdata->vif.valid_links);
+ 
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1377,16 +1377,16 @@ void ieee80211_del_virtual_monitor(struc
+ 	}
+ 
+ 	clear_bit(SDATA_STATE_RUNNING, &sdata->state);
+-	ieee80211_link_release_channel(&sdata->deflink);
+-
+-	if (ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
+-		drv_remove_interface(local, sdata);
+-
+ 	RCU_INIT_POINTER(local->monitor_sdata, NULL);
+ 	mutex_unlock(&local->iflist_mtx);
+ 
+ 	synchronize_net();
+ 
++	ieee80211_link_release_channel(&sdata->deflink);
++
++	if (ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
++		drv_remove_interface(local, sdata);
++
+ 	kfree(sdata);
+ }
+ 
