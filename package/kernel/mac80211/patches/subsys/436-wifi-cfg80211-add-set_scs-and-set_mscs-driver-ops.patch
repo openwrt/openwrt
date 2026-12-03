@@ -183,23 +183,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		 u8 tsid, const u8 *peer, u8 user_prio, u16 admitted_time),
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -7388,6 +7388,10 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
-  *	enables is a critical update (35.3.10), so the request also needs
-  *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
+@@ -7363,6 +7363,10 @@ enum nl80211_feature_flags {
+  *
+  * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
+  *	%NL80211_CMD_UPDATE_BEACON.
 + * @NL80211_EXT_FEATURE_SCS: Driver supports the stream classification
 + *	service, configured with %NL80211_CMD_SET_SCS.
 + * @NL80211_EXT_FEATURE_MSCS: Driver supports the mirrored stream
 + *	classification service, configured with %NL80211_CMD_SET_MSCS.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7475,6 +7479,8 @@ enum nl80211_ext_feature_index {
+  * @NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE: The driver clears the Critical
+  *	Update flag (IEEE 802.11be-2024, 9.4.1.4) in the Beacon frames of an
+  *	AP link after the next DTIM Beacon frame (35.3.10), and reports it with
+@@ -7473,6 +7477,8 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_PROBE_AP,
+ 	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
- 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
 +	NL80211_EXT_FEATURE_SCS,
 +	NL80211_EXT_FEATURE_MSCS,
+ 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
+ 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
  
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

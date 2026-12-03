@@ -400,9 +400,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1624,6 +1624,15 @@
-  *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
-  *	the status code in %NL80211_ATTR_STATUS_CODE.
+@@ -1623,6 +1623,15 @@
+  *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
+  *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
   *
 + * @NL80211_CMD_AP_REMOVAL_TIMER_STARTED: Notify user space that the driver
 + *	started to count the AP Removal Timer of an affiliated AP of an AP MLD,
@@ -416,18 +416,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1921,6 +1930,8 @@ enum nl80211_commands {
- 	NL80211_CMD_SET_SCS,
- 	NL80211_CMD_SET_MSCS,
+@@ -1920,6 +1929,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_ADV_TTLM_ESTABLISHED,
+ 	NL80211_CMD_ADV_TTLM_ENDED,
  
 +	NL80211_CMD_AP_REMOVAL_TIMER_STARTED,
 +
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3443,6 +3454,15 @@ enum nl80211_commands {
-  * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
-  *	attributes. Used with %NL80211_CMD_SET_MSCS.
+@@ -3442,6 +3453,15 @@ enum nl80211_commands {
+  *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
+  *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
   *
 + * @NL80211_ATTR_AP_REMOVAL_COUNT: u16 AP Removal Timer that the first Beacon
 + *	frame of the removal of the link of %NL80211_ATTR_MLO_LINK_ID carries,
@@ -442,8 +442,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
 @@ -4060,6 +4080,10 @@ enum nl80211_attrs {
- 	NL80211_ATTR_SCS_DESCRIPTORS,
- 	NL80211_ATTR_MSCS_DESCRIPTOR,
+ 	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
+ 	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
  
 +	NL80211_ATTR_AP_REMOVAL_COUNT,
 +	NL80211_ATTR_AP_REMOVAL_TSF,

@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct mac_address {
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1567,7 +1567,8 @@
+@@ -1578,7 +1578,8 @@
   *	%NL80211_ATTR_WIPHY, %NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV, for an
   *	AP MLD %NL80211_ATTR_MLO_LINK_ID, and %NL80211_ATTR_CRIT_UPDATE_ID if
   *	the critical update has an ID. See
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_ADV_TTLM_REQUEST: Advertise a TID-to-link mapping of an AP
   *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
-@@ -3471,6 +3472,16 @@ enum nl80211_commands {
+@@ -3470,6 +3471,16 @@ enum nl80211_commands {
   *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
   *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
   *
@@ -108,7 +108,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7537,8 +7550,8 @@ enum nl80211_feature_flags {
+@@ -7541,8 +7554,8 @@ enum nl80211_feature_flags {
   *	if there is none. After the DTIM Beacon frame, the driver keeps the
   *	flag out of the Beacon frames until a beacon update without the flag
   *	or with a new ID. User space keeps the flag until the event with the

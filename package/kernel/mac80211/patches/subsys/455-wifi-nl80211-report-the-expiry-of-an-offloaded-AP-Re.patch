@@ -88,9 +88,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
 @@ -7480,6 +7484,17 @@ enum nl80211_feature_flags {
-  *	service, configured with %NL80211_CMD_SET_SCS.
-  * @NL80211_EXT_FEATURE_MSCS: Driver supports the mirrored stream
-  *	classification service, configured with %NL80211_CMD_SET_MSCS.
+  *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
+  *	enables is a critical update (35.3.10), so the request also needs
+  *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
 + * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
 + *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
 + *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
@@ -106,9 +106,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
 @@ -7569,6 +7584,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
- 	NL80211_EXT_FEATURE_SCS,
  	NL80211_EXT_FEATURE_MSCS,
+ 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
+ 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
 +	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
  
  	/* add new features before the definition below */

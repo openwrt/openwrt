@@ -75,9 +75,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @link_id: link ID of the AP link, 0 for an AP that is not an AP MLD
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1617,6 +1617,18 @@
-  *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
-  *	the status code in %NL80211_ATTR_STATUS_CODE.
+@@ -1616,6 +1616,18 @@
+  *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
+  *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
   *
 + * @NL80211_CMD_AP_REMOVAL_TIMER_STARTED: Notify user space that the driver
 + *	started to count the AP Removal Timer of an affiliated AP of an AP MLD,
@@ -94,18 +94,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1914,6 +1926,8 @@ enum nl80211_commands {
- 	NL80211_CMD_SET_SCS,
- 	NL80211_CMD_SET_MSCS,
+@@ -1913,6 +1925,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_ADV_TTLM_ESTABLISHED,
+ 	NL80211_CMD_ADV_TTLM_ENDED,
  
 +	NL80211_CMD_AP_REMOVAL_TIMER_STARTED,
 +
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3435,6 +3449,19 @@ enum nl80211_commands {
-  * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
-  *	attributes. Used with %NL80211_CMD_SET_MSCS.
+@@ -3434,6 +3448,19 @@ enum nl80211_commands {
+  *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
+  *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
   *
 + * @NL80211_ATTR_AP_REMOVAL_COUNT: u16 AP Removal Timer that the first Beacon
 + *	frame of the removal of the link of %NL80211_ATTR_MLO_LINK_ID carries,
@@ -124,8 +124,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
 @@ -4052,6 +4079,11 @@ enum nl80211_attrs {
- 	NL80211_ATTR_SCS_DESCRIPTORS,
- 	NL80211_ATTR_MSCS_DESCRIPTOR,
+ 	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
+ 	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
  
 +	NL80211_ATTR_AP_REMOVAL_COUNT,
 +	NL80211_ATTR_AP_REMOVAL_TSF,
@@ -162,9 +162,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
 @@ -1142,6 +1142,10 @@ static const struct nla_policy nl80211_p
- 		NLA_POLICY_NESTED_ARRAY(nl80211_scs_desc_policy),
- 	[NL80211_ATTR_MSCS_DESCRIPTOR] =
- 		NLA_POLICY_NESTED(nl80211_mscs_desc_policy),
+ 		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_adv_ttlm_range[1]),
+ 	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF] = { .type = NLA_U16 },
+ 	[NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME] = { .type = NLA_U64 },
 +	[NL80211_ATTR_AP_REMOVAL_COUNT] = { .type = NLA_U16 },
 +	[NL80211_ATTR_AP_REMOVAL_TSF] = { .type = NLA_U64 },
 +	[NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME] = { .type = NLA_U64 },

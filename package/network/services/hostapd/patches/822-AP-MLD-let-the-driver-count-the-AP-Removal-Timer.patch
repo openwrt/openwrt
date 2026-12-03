@@ -834,14 +834,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7394,6 +7398,21 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
-  *	enables is a critical update (35.3.10), so the request also needs
-  *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
+@@ -7369,6 +7373,10 @@ enum nl80211_feature_flags {
+  *
+  * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
+  *	%NL80211_CMD_UPDATE_BEACON.
 + * @NL80211_EXT_FEATURE_SCS: Driver supports the stream classification
 + *	service, configured with %NL80211_CMD_SET_SCS.
 + * @NL80211_EXT_FEATURE_MSCS: Driver supports the mirrored stream
 + *	classification service, configured with %NL80211_CMD_SET_MSCS.
+  * @NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE: The driver clears the Critical
+  *	Update flag (IEEE 802.11be-2024, 9.4.1.4) in the Beacon frames of an
+  *	AP link after the next DTIM Beacon frame (35.3.10), and reports it with
+@@ -7394,6 +7402,17 @@ enum nl80211_feature_flags {
+  *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
+  *	enables is a critical update (35.3.10), so the request also needs
+  *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
 + * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
 + *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
 + *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
@@ -856,12 +863,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7481,6 +7500,9 @@ enum nl80211_ext_feature_index {
+@@ -7479,8 +7498,11 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_PROBE_AP,
+ 	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
- 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
 +	NL80211_EXT_FEATURE_SCS,
 +	NL80211_EXT_FEATURE_MSCS,
+ 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
+ 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
 +	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
  
  	/* add new features before the definition below */
