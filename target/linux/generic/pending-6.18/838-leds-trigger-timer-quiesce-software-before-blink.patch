@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] leds: trigger: timer: drain software brightness before reconfiguration
+
+A timer delay write can leave queued brightness work from an earlier
+zero-delay request or software blink. Starting hardware blinking before
+that work runs lets the old brightness callback stop the new generator.
+This was observed on an LEDC LED with brightness_set_blocking: writing
+delay_on=0, delay_off=250, delay_on=250 left the LED off despite 250/250
+being reported in sysfs.
+
+Stop the software timer and drain brightness work before programming the
+new request. Keep both delays in local values because stopping the old
+software timer clears the class-device delay fields. Trigger activation
+already drains this work in led_trigger_set().
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+--- a/drivers/leds/trigger/ledtrig-timer.c
++++ b/drivers/leds/trigger/ledtrig-timer.c
+@@ -14,6 +14,19 @@
+ #include <linux/ctype.h>
+ #include <linux/slab.h>
+ #include <linux/leds.h>
++#include "../leds.h"
++
++/* Keep pending software brightness writes ahead of the new blink request. */
++static void timer_trig_blink_set(struct led_classdev *led_cdev,
++				 unsigned long delay_on, unsigned long delay_off)
++{
++	/* Save both delays by value: stopping software blinking clears them. */
++	led_stop_software_blink(led_cdev);
++	flush_work(&led_cdev->set_brightness_work);
++	led_blink_set(led_cdev, &delay_on, &delay_off);
++	led_cdev->blink_delay_on = delay_on;
++	led_cdev->blink_delay_off = delay_off;
++}
+ 
+ static ssize_t led_delay_on_show(struct device *dev,
+ 		struct device_attribute *attr, char *buf)
+@@ -34,8 +47,7 @@ static ssize_t led_delay_on_store(struct
+ 	if (ret)
+ 		return ret;
+ 
+-	led_blink_set(led_cdev, &state, &led_cdev->blink_delay_off);
+-	led_cdev->blink_delay_on = state;
++	timer_trig_blink_set(led_cdev, state, led_cdev->blink_delay_off);
+ 
+ 	return size;
+ }
+@@ -59,8 +71,7 @@ static ssize_t led_delay_off_store(struc
+ 	if (ret)
+ 		return ret;
+ 
+-	led_blink_set(led_cdev, &led_cdev->blink_delay_on, &state);
+-	led_cdev->blink_delay_off = state;
++	timer_trig_blink_set(led_cdev, led_cdev->blink_delay_on, state);
+ 
+ 	return size;
+ }
