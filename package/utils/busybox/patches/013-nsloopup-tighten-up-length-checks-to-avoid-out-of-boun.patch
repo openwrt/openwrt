@@ -1,0 +1,71 @@
+From c64ffa2e2b98e76e8f27c90d12f05d6239422011 Mon Sep 17 00:00:00 2001
+From: Denys Vlasenko <vda.linux@googlemail.com>
+Date: Sat, 7 Nov 2026 20:30:35 +0100
+Subject: [PATCH] nsloopup: tighten up length checks to avoid out-of-bounds
+ reads
+
+function                                             old     new   delta
+parse_reply                                          979    1030     +51
+
+Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
+---
+ networking/nslookup.c | 17 ++++++++++-------
+ 1 file changed, 10 insertions(+), 7 deletions(-)
+
+--- a/networking/nslookup.c
++++ b/networking/nslookup.c
+@@ -721,7 +721,7 @@ static NOINLINE int parse_reply(const un
+ 	int i, n, rdlen;
+ 	const char *format = NULL;
+ 	char astr[INET6_ADDRSTRLEN], dname[MAXDNAME];
+-	const unsigned char *cp;
++	const unsigned char *start, *cp;
+ 
+ 	header = (HEADER *)msg;
+ 	if (!header->aa)
+@@ -809,6 +809,10 @@ static NOINLINE int parse_reply(const un
+ 			}
+ 			n = *(unsigned char *)ns_rr_rdata(rr);
+ 			if (n > 0) {
++				if (rdlen <= n) {
++					//printf("TXT record too short\n");
++					return -1;
++				}
+ 				memset(dname, 0, sizeof(dname));
+ 				memcpy(dname, ns_rr_rdata(rr) + 1, n);
+ 				printf("%s\ttext = \"%s\"\n", ns_rr_name(rr), dname);
+@@ -839,10 +843,9 @@ static NOINLINE int parse_reply(const un
+ 				dbg("SOA record too short:%d\n", rdlen);
+ 				return -1;
+ 			}
+-
+ 			printf("%s\n", ns_rr_name(rr));
+ 
+-			cp = ns_rr_rdata(rr);
++			start = cp = ns_rr_rdata(rr);
+ 			n = ns_name_uncompress(ns_msg_base(handle), ns_msg_end(handle),
+ 			                       cp, dname, sizeof(dname));
+ 			if (n < 0) {
+@@ -863,18 +866,18 @@ static NOINLINE int parse_reply(const un
+ 			printf("\tmail addr = %s\n", dname);
+ 			cp += n;
+ 
++			if (rdlen < (cp - start) + 20) {
++				dbg("SOA record too short:%d\n", rdlen);
++				return -1;
++			}
+ 			printf("\tserial = %lu\n", ns_get32(cp));
+ 			cp += 4;
+-
+ 			printf("\trefresh = %lu\n", ns_get32(cp));
+ 			cp += 4;
+-
+ 			printf("\tretry = %lu\n", ns_get32(cp));
+ 			cp += 4;
+-
+ 			printf("\texpire = %lu\n", ns_get32(cp));
+ 			cp += 4;
+-
+ 			printf("\tminimum = %lu\n", ns_get32(cp));
+ 			break;
+ 
