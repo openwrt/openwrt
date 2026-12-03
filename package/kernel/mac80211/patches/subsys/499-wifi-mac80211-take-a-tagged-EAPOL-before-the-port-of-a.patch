@@ -65,7 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (rx->sdata->vif.type == NL80211_IFTYPE_AP &&
-@@ -2675,9 +2705,10 @@ static bool ieee80211_is_control_port_de
+@@ -2676,9 +2706,10 @@ static bool ieee80211_control_port_dest_
  
  /*
   * A Multi-AP backhaul with a Primary VLAN sends EAPOL with a C-Tag on a
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  static bool ieee80211_is_tagged_control_port(struct ieee80211_rx_data *rx,
  					     struct sk_buff *skb,
-@@ -2688,26 +2719,11 @@ static bool ieee80211_is_tagged_control_
+@@ -2689,26 +2720,11 @@ static bool ieee80211_is_tagged_control_
  	const __be16 *inner;
  	__be16 _inner;
  

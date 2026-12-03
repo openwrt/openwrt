@@ -37,18 +37,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include <linux/rcupdate.h>
  #include <linux/export.h>
  #include <linux/kcov.h>
-@@ -2662,6 +2663,61 @@ ieee80211_drop_unencrypted_mgmt(struct i
+@@ -2662,6 +2663,62 @@ ieee80211_drop_unencrypted_mgmt(struct i
  }
  EXPORT_SYMBOL_IF_MAC80211_KUNIT(ieee80211_drop_unencrypted_mgmt);
  
-+static bool ieee80211_is_control_port_dest(struct ieee80211_sub_if_data *sdata,
-+					   const u8 *addr)
++static bool ieee80211_control_port_dest_ok(struct ieee80211_rx_data *rx,
++					   const struct ethhdr *ehdr)
 +{
-+	static const u8 pae_group_addr[ETH_ALEN] __aligned(2)
-+		= { 0x01, 0x80, 0xC2, 0x00, 0x00, 0x03 };
++	static const u8 pae_group_addr[ETH_ALEN] __aligned(2) = {
++		0x01, 0x80, 0xC2, 0x00, 0x00, 0x03
++	};
 +
-+	return ieee80211_is_our_addr(sdata, addr, NULL) ||
-+	       ether_addr_equal(addr, pae_group_addr);
++	return ieee80211_is_our_addr(rx->sdata, ehdr->h_dest, NULL) ||
++	       ether_addr_equal(ehdr->h_dest, pae_group_addr);
 +}
 +
 +/*
@@ -93,13 +94,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!inner || *inner != sdata->control_port_protocol)
 +		return false;
 +
-+	return ieee80211_is_control_port_dest(rx->sdata, ehdr->h_dest);
++	return ieee80211_control_port_dest_ok(rx, ehdr);
 +}
 +
  static ieee80211_rx_result
  __ieee80211_data_to_8023(struct ieee80211_rx_data *rx, bool *port_control)
  {
-@@ -2695,7 +2751,8 @@ __ieee80211_data_to_8023(struct ieee8021
+@@ -2695,7 +2752,8 @@ __ieee80211_data_to_8023(struct ieee8021
  	ehdr = (struct ethhdr *) rx->skb->data;
  	if (ehdr->h_proto == rx->sdata->control_port_protocol)
  		*port_control = true;
@@ -109,7 +110,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return RX_DROP_U_NOT_PORT_CONTROL;
  
  	return RX_CONTINUE;
-@@ -2735,8 +2792,6 @@ bool ieee80211_is_our_addr(struct ieee80
+@@ -2735,8 +2793,6 @@ bool ieee80211_is_our_addr(struct ieee80
   */
  static bool ieee80211_frame_allowed(struct ieee80211_rx_data *rx, __le16 fc)
  {
@@ -118,31 +119,31 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ethhdr *ehdr = (struct ethhdr *) rx->skb->data;
  
  	/*
-@@ -2745,8 +2800,10 @@ static bool ieee80211_frame_allowed(stru
+@@ -2745,8 +2801,10 @@ static bool ieee80211_frame_allowed(stru
  	 * all other destination addresses for them.
  	 */
  	if (unlikely(ehdr->h_proto == rx->sdata->control_port_protocol))
 -		return ieee80211_is_our_addr(rx->sdata, ehdr->h_dest, NULL) ||
 -		       ether_addr_equal(ehdr->h_dest, pae_group_addr);
-+		return ieee80211_is_control_port_dest(rx->sdata, ehdr->h_dest);
++		return ieee80211_control_port_dest_ok(rx, ehdr);
 +
 +	if (ieee80211_is_tagged_control_port(rx, rx->skb, ehdr, ETH_HLEN))
 +		return true;
  
  	if (ieee80211_802_1x_port_control(rx) ||
  	    ieee80211_drop_unencrypted(rx, fc))
-@@ -2760,14 +2817,22 @@ static void ieee80211_deliver_skb_to_loc
+@@ -2760,14 +2818,22 @@ static void ieee80211_deliver_skb_to_loc
  {
  	struct ieee80211_sub_if_data *sdata = rx->sdata;
  	struct net_device *dev = sdata->dev;
 +	bool tagged;
++
++	tagged = ieee80211_is_tagged_control_port(rx, skb, eth_hdr(skb), 0);
  
 -	if (unlikely((skb->protocol == sdata->control_port_protocol ||
 -		     (skb->protocol == cpu_to_be16(ETH_P_PREAUTH) &&
 -		      !sdata->control_port_no_preauth)) &&
 -		     sdata->control_port_over_nl80211)) {
-+	tagged = ieee80211_is_tagged_control_port(rx, skb, eth_hdr(skb), 0);
-+
 +	if (unlikely(tagged ||
 +		     ((skb->protocol == sdata->control_port_protocol ||
 +		       (skb->protocol == cpu_to_be16(ETH_P_PREAUTH) &&
