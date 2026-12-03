@@ -9,6 +9,7 @@
 #include <linux/bitmap.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
+#include <linux/gpio/consumer.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/leds.h>
@@ -19,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/slab.h>
@@ -165,12 +167,48 @@ MODULE_DEVICE_TABLE(of, ipq_ledc_of_match);
 
 struct ipq_ledc {
 	void __iomem *base;
-	spinlock_t serial_lock;
+	/* The mode is fixed at probe. Only parallel operations can enter pinctrl. */
+	union {
+		spinlock_t serial_lock;
+		struct mutex parallel_lock;
+	};
 	struct ipq_ledc_provider *provider;
 	unsigned long blink_claimed;
 	u32 blink_divider;
 	u32 rate;
 	u32 active_low;
+	bool serial;
+};
+
+static void ipq_ledc_lock(struct ipq_ledc *ledc, unsigned long *flags)
+{
+	if (ledc->serial)
+		spin_lock_irqsave(&ledc->serial_lock, *flags);
+	else
+		mutex_lock(&ledc->parallel_lock);
+}
+
+static void ipq_ledc_unlock(struct ipq_ledc *ledc, unsigned long flags)
+{
+	if (ledc->serial)
+		spin_unlock_irqrestore(&ledc->serial_lock, flags);
+	else
+		mutex_unlock(&ledc->parallel_lock);
+}
+
+DEFINE_LOCK_GUARD_1(ipq_ledc, struct ipq_ledc,
+		    ipq_ledc_lock(_T->lock, &_T->flags),
+		    ipq_ledc_unlock(_T->lock, _T->flags),
+		    unsigned long flags)
+
+struct ipq_ledc_pins {
+	struct device dev;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *gpio_state;
+	struct pinctrl_state *hardware;
+	struct gpio_desc *gpio;
+	bool active_low;
+	bool hardware_active;
 };
 
 struct ipq_led {
@@ -178,6 +216,7 @@ struct ipq_led {
 	struct device_node *node;
 	struct device_node *source;
 	struct ipq_ledc *ledc;
+	struct ipq_ledc_pins *pins;
 	unsigned int index;
 	/* -1 means no generator; otherwise the hardware index is 0..3. */
 	int blink;
@@ -209,6 +248,7 @@ struct ipq_ledc_config {
 	u32 strobe_pin;
 	u32 strobe_slot;
 	u32 active_low;
+	bool serial;
 	bool clock_inverted;
 	bool strobe_enabled;
 	bool strobe_inverted;
@@ -324,27 +364,6 @@ static void ipq_ledc_polarity(struct ipq_led *led, bool source_active_low)
 	ipq_ledc_update_bits(led->ledc, 7, mask, invert);
 }
 
-static void ipq_ledc_blink_config(struct ipq_ledc *ledc, unsigned int blink,
-				u8 config)
-{
-	void __iomem *reg = ledc->base + IPQ_LEDC_CG(9);
-	u32 shift = IPQ_LEDC_BLINK_SHIFT(blink);
-	u32 val = readl(reg);
-	u8 old = val >> shift;
-
-	/* Repeated throughput updates must not restart an unchanged pattern. */
-	if (config == old)
-		return;
-
-	/* Restart on a shorter period to avoid waiting for a 16-bit counter wrap. */
-	if ((old & config & IPQ_LEDC_BLINK_ENABLE) &&
-	    (config & IPQ_LEDC_BLINK_FREQ) > (old & IPQ_LEDC_BLINK_FREQ))
-		writel(val & ~(IPQ_LEDC_BLINK_ENABLE << shift), reg);
-
-	val &= ~(IPQ_LEDC_BLINK_MASK << shift);
-	writel(val | ((u32)config << shift), reg);
-}
-
 /* Each active generator has one output owner. */
 static void ipq_ledc_blink_stop(struct ipq_led *led)
 {
@@ -353,7 +372,7 @@ static void ipq_ledc_blink_stop(struct ipq_led *led)
 	if (led->blink < 0)
 		return;
 
-	ipq_ledc_blink_config(ledc, led->blink, 0);
+	ipq_ledc_update_bits(ledc, 9, IPQ_LEDC_BLINK_MASK << IPQ_LEDC_BLINK_SHIFT(led->blink), 0);
 	__clear_bit(led->blink, &ledc->blink_claimed);
 	led->blink = -1;
 }
@@ -369,41 +388,132 @@ static void ipq_ledc_release_native(struct ipq_led *led)
 	}
 }
 
-static void ipq_ledc_output_set(struct ipq_led *led, bool on)
+/* GPIO descriptor ownership and pinmux changes are protected by parallel_lock. */
+static int ipq_ledc_gpio_set(struct ipq_ledc_pins *pins, bool on)
+{
+	bool was_hardware = pins->hardware_active;
+	struct gpio_desc *gpio;
+	int ret;
+
+	if (pins->gpio)
+		return gpiod_set_value_cansleep(pins->gpio, on);
+
+	ret = pinctrl_select_state(pins->pinctrl, pins->gpio_state);
+	if (ret)
+		return ret;
+	pins->hardware_active = false;
+	/* Check polarity before setting the initial logical output value. */
+	gpio = gpiod_get(&pins->dev, NULL, GPIOD_ASIS);
+	if (IS_ERR(gpio)) {
+		ret = PTR_ERR(gpio);
+		goto restore;
+	}
+	if (gpiod_is_active_low(gpio) != pins->active_low) {
+		dev_err(&pins->dev, "GPIO and LED polarities disagree\n");
+		ret = -EINVAL;
+		goto put_gpio;
+	}
+	ret = gpiod_direction_output(gpio, on);
+	if (ret)
+		goto put_gpio;
+	pins->gpio = gpio;
+	return 0;
+
+put_gpio:
+	gpiod_put(gpio);
+restore:
+	/* A failed handoff must not stop the source still owned by this LED. */
+	if (was_hardware) {
+		if (pinctrl_select_state(pins->pinctrl, pins->hardware))
+			dev_err(&pins->dev, "cannot restore LEDC mux after GPIO failure\n");
+		else
+			pins->hardware_active = true;
+	}
+	return ret;
+}
+
+static int ipq_ledc_output_set(struct ipq_led *led, bool on)
 {
 	struct ipq_ledc *ledc = led->ledc;
+	bool routed = led->native_selector >= 0 || led->blink >= 0;
 	u32 mask = BIT(led->index);
+	int ret;
 
-	if (led->native_selector >= 0 || led->blink >= 0) {
-		ipq_ledc_update_bits(ledc, 5, mask, 0);
-		ipq_ledc_polarity(led, false);
+	if (ledc->serial) {
+		if (routed) {
+			ipq_ledc_update_bits(ledc, 5, mask, 0);
+			ipq_ledc_polarity(led, false);
+		}
+		ipq_ledc_update_bits(ledc, 6, mask, on ? mask : 0);
+	} else {
+		ret = ipq_ledc_gpio_set(led->pins, on);
+		if (ret)
+			return ret;
+	}
+
+	/* Release ownership only after the output is under software control. */
+	if (routed) {
 		ipq_ledc_blink_stop(led);
 		ipq_ledc_release_native(led);
 	}
-	ipq_ledc_update_bits(ledc, 6, mask, on ? mask : 0);
+	return 0;
 }
 
 /* Only LEDs with a source selector have blink or native control callbacks. */
-static void ipq_ledc_connect_source(struct ipq_led *led, unsigned int source)
+static int ipq_ledc_connect_source(struct ipq_led *led, unsigned int source)
 {
+	struct ipq_ledc_pins *pins = led->pins;
 	struct ipq_ledc *ledc = led->ledc;
 	u32 shift = IPQ_LEDC_SOURCE_SHIFT(led->index);
 	u32 mask = BIT(led->index);
+	int ret;
 
 	ipq_ledc_update_bits(ledc, IPQ_LEDC_SOURCE_REG(led->index),
 			     IPQ_LEDC_SOURCE_MASK << shift, source << shift);
-	ipq_ledc_polarity(led, ipq_ledc_source_active_low(source));
-	ipq_ledc_update_bits(ledc, 6, mask, 0);
-	ipq_ledc_update_bits(ledc, 5, mask, mask);
+	if (ledc->serial) {
+		ipq_ledc_polarity(led, ipq_ledc_source_active_low(source));
+		ipq_ledc_update_bits(ledc, 6, mask, 0);
+		ipq_ledc_update_bits(ledc, 5, mask, mask);
+		return 0;
+	}
+	if (pins->hardware_active)
+		return 0;
+
+	/* TLMM must not have a GPIO owner while selecting a peripheral mux. */
+	if (pins->gpio) {
+		gpiod_put(pins->gpio);
+		pins->gpio = NULL;
+	}
+	ret = pinctrl_select_state(pins->pinctrl, pins->hardware);
+	if (!ret) {
+		pins->hardware_active = true;
+		return 0;
+	}
+	/* The GPIO was held inactive before handing the pad to the LEDC. */
+	if (ipq_ledc_gpio_set(pins, false))
+		dev_err(&pins->dev, "cannot restore GPIO after LEDC mux failure\n");
+	return ret;
+}
+
+static int ipq_ledc_validate_source(struct ipq_led *led, unsigned int source)
+{
+	/* Direct pins expose the native source before CG7 polarity correction. */
+	if (led->pins && led->pins->active_low != ipq_ledc_source_active_low(source))
+		return -EOPNOTSUPP;
+	if (source > IPQ_LEDC_LAST_SOURCE)
+		return -EINVAL;
+	return 0;
 }
 
 /* The caller has released this output's previous route. */
 static int ipq_ledc_set_native_source(struct ipq_led *led, unsigned int source)
 {
 	struct ipq_ledc *ledc = led->ledc;
+	int ret;
 
-	if (source > IPQ_LEDC_LAST_SOURCE)
-		return -EINVAL;
+	ret = ipq_ledc_validate_source(led, source);
+	if (ret)
+		return ret;
 	if (source >= IPQ_LEDC_BLINK0 && source < IPQ_LEDC_BLINK0 + IPQ_LEDC_BLINKS) {
 		int blink = source - IPQ_LEDC_BLINK0;
 
@@ -411,16 +521,22 @@ static int ipq_ledc_set_native_source(struct ipq_led *led, unsigned int source)
 			return -EBUSY;
 		led->blink = blink;
 	}
-	ipq_ledc_connect_source(led, source);
-	return 0;
+	ret = ipq_ledc_connect_source(led, source);
+	if (ret)
+		ipq_ledc_blink_stop(led);
+	return ret;
 }
 
 static void ipq_ledc_release(void *data)
 {
 	struct ipq_led *led = data;
 
-	guard(spinlock_irqsave)(&led->ledc->serial_lock);
-	ipq_ledc_output_set(led, false);
+	guard(ipq_ledc)(led->ledc);
+	if (ipq_ledc_output_set(led, false)) {
+		dev_err(&led->pins->dev, "cannot deactivate parallel output\n");
+		ipq_ledc_blink_stop(led);
+		ipq_ledc_release_native(led);
+	}
 }
 
 static void ipq_led_brightness_set(struct led_classdev *cdev,
@@ -432,18 +548,27 @@ static void ipq_led_brightness_set(struct led_classdev *cdev,
 	ipq_ledc_output_set(led, brightness != LED_OFF);
 }
 
+static int ipq_led_brightness_set_blocking(struct led_classdev *cdev,
+					   enum led_brightness brightness)
+{
+	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
+
+	guard(mutex)(&led->ledc->parallel_lock);
+	return ipq_ledc_output_set(led, brightness != LED_OFF);
+}
+
 static int ipq_led_hw_is_supported(struct led_classdev *cdev, unsigned long rules)
 {
 	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
 	struct ipq_ledc_provider *provider = led->ledc->provider;
 	int selector;
 
-	guard(spinlock_irqsave)(&led->ledc->serial_lock);
+	guard(ipq_ledc)(led->ledc);
 	selector = provider->ops->select(provider->data, led->port, rules,
 					 led->native_selector, false);
 	if (selector < 0)
 		return selector;
-	return selector > IPQ_LEDC_LAST_SOURCE ? -EINVAL : 0;
+	return ipq_ledc_validate_source(led, selector);
 }
 
 static int ipq_led_hw_set(struct led_classdev *cdev, unsigned long rules)
@@ -453,11 +578,13 @@ static int ipq_led_hw_set(struct led_classdev *cdev, unsigned long rules)
 	struct ipq_ledc_provider *provider = ledc->provider;
 	int selector, ret;
 
-	guard(spinlock_irqsave)(&ledc->serial_lock);
+	guard(ipq_ledc)(ledc);
 	if (led->native_selector >= 0 && led->rules == rules)
 		return 0;
 
-	ipq_ledc_output_set(led, false);
+	ret = ipq_ledc_output_set(led, false);
+	if (ret)
+		return ret;
 
 	selector = provider->ops->select(provider->data, led->port, rules, -1, true);
 	if (selector < 0)
@@ -476,7 +603,7 @@ static int ipq_led_hw_get(struct led_classdev *cdev, unsigned long *rules)
 {
 	struct ipq_led *led = container_of(cdev, struct ipq_led, cdev);
 
-	guard(spinlock_irqsave)(&led->ledc->serial_lock);
+	guard(ipq_ledc)(led->ledc);
 	if (led->native_selector < 0)
 		return -EINVAL;
 	*rules = led->rules;
@@ -560,6 +687,43 @@ static int ipq_ledc_blink_find(u32 on, u32 off, u32 divider,
 	return best_error == U64_MAX ? -EINVAL : 0;
 }
 
+static int ipq_ledc_start_blink(struct ipq_led *led, unsigned int blink,
+				const struct ipq_ledc_blink *timing)
+{
+	struct ipq_ledc *ledc = led->ledc;
+	void __iomem *reg = ledc->base + IPQ_LEDC_CG(9);
+	u32 shift = IPQ_LEDC_BLINK_SHIFT(blink);
+	u32 val = readl(reg);
+	u8 old = val >> shift;
+	u8 config = IPQ_LEDC_BLINK_ENABLE | FIELD_PREP(IPQ_LEDC_BLINK_FREQ, timing->freq) |
+		    FIELD_PREP(IPQ_LEDC_BLINK_DUTY, timing->duty);
+	bool retune = timing->divider != ledc->blink_divider;
+	int ret;
+
+	if (led->pins && (retune || old != config)) {
+		ret = ipq_ledc_gpio_set(led->pins, false);
+		if (ret)
+			return ret;
+	}
+
+	__set_bit(blink, &ledc->blink_claimed);
+	led->blink = blink;
+	if (retune)
+		ipq_ledc_set_blink_divider(ledc, timing->divider);
+
+	if (old != config) {
+		/* Restart a shorter period to avoid a 16-bit counter wrap. */
+		if ((old & IPQ_LEDC_BLINK_ENABLE) &&
+		    (config & IPQ_LEDC_BLINK_FREQ) > (old & IPQ_LEDC_BLINK_FREQ))
+			writel(val & ~(IPQ_LEDC_BLINK_ENABLE << shift), reg);
+
+		val &= ~(IPQ_LEDC_BLINK_MASK << shift);
+		writel(val | ((u32)config << shift), reg);
+	}
+
+	return ipq_ledc_connect_source(led, IPQ_LEDC_BLINK0 + blink);
+}
+
 static int ipq_led_blink_set(struct led_classdev *cdev,
 			      unsigned long *delay_on, unsigned long *delay_off)
 {
@@ -569,11 +733,10 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 	unsigned long on = *delay_on, off = *delay_off;
 	u32 max_ticks = IPQ_LEDC_MAX_PHASE_TICKS;
 	u32 max_delay;
-	u8 config;
-	bool retune;
-	int blink, ret;
+	bool invert = led->pins && led->pins->active_low;
+	int blink, ret, err;
 
-	guard(spinlock_irqsave)(&ledc->serial_lock);
+	guard(ipq_ledc)(ledc);
 	if (!on && !off)
 		on = off = 250;
 
@@ -586,6 +749,9 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 	}
 	on = DIV_ROUND_CLOSEST_ULL((u64)on * ledc->rate, MSEC_PER_SEC);
 	off = DIV_ROUND_CLOSEST_ULL((u64)off * ledc->rate, MSEC_PER_SEC);
+	/* Parallel active-low lamps light during the generator's LOW phase. */
+	if (invert)
+		swap(on, off);
 
 	blink = led->blink;
 	ret = ipq_ledc_blink_find(on, off, ledc->blink_divider, &timing);
@@ -605,7 +771,6 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 			goto fallback;
 		}
 	}
-	retune = timing.divider != ledc->blink_divider;
 
 	if (blink < 0) {
 		blink = find_first_zero_bit(&ledc->blink_claimed, IPQ_LEDC_BLINKS);
@@ -615,17 +780,14 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 		}
 	}
 
-	config = IPQ_LEDC_BLINK_ENABLE | FIELD_PREP(IPQ_LEDC_BLINK_FREQ, timing.freq) |
-		 FIELD_PREP(IPQ_LEDC_BLINK_DUTY, timing.duty);
-	__set_bit(blink, &ledc->blink_claimed);
-	led->blink = blink;
-	if (retune)
-		ipq_ledc_set_blink_divider(ledc, timing.divider);
-	ipq_ledc_blink_config(ledc, blink, config);
-	ipq_ledc_connect_source(led, IPQ_LEDC_BLINK0 + blink);
+	ret = ipq_ledc_start_blink(led, blink, &timing);
+	if (ret)
+		goto fallback;
 	ipq_ledc_release_native(led);
 
 	/* Round each phase separately, including for repeat requests. */
+	if (invert)
+		swap(timing.on, timing.off);
 	*delay_on = DIV_ROUND_CLOSEST_ULL((u64)timing.on * timing.divider * MSEC_PER_SEC,
 					ledc->rate);
 	*delay_off = DIV_ROUND_CLOSEST_ULL((u64)timing.off * timing.divider * MSEC_PER_SEC,
@@ -634,8 +796,8 @@ static int ipq_led_blink_set(struct led_classdev *cdev,
 
 fallback:
 	/* Stop the old pattern before LED core starts its software timer. */
-	ipq_ledc_output_set(led, false);
-	return ret;
+	err = ipq_ledc_output_set(led, false);
+	return err ? err : ret;
 }
 
 static void ipq_led_init_callbacks(struct ipq_led *led)
@@ -647,7 +809,10 @@ static void ipq_led_init_callbacks(struct ipq_led *led)
 	struct device *target;
 
 	cdev->max_brightness = 1;
-	cdev->brightness_set = ipq_led_brightness_set;
+	if (ledc->serial)
+		cdev->brightness_set = ipq_led_brightness_set;
+	else
+		cdev->brightness_set_blocking = ipq_led_brightness_set_blocking;
 	if (led->index >= IPQ_LEDC_SOURCE_OUTPUTS)
 		return;
 
@@ -680,7 +845,12 @@ static int ipq_ledc_configure(struct ipq_ledc *ledc,
 	u32 mode = IPQ_LEDC_MODE_BURST;
 
 	memset(init, 0, IPQ_LEDC_REGS * sizeof(*init));
+	ledc->serial = config->serial;
 	ledc->active_low = config->active_low;
+	init[11] = pin_select;
+	/* Mode 0 exposes direct sources independently of the serial clock enable. */
+	if (!config->serial)
+		return 0;
 
 	if (!config->clock_hz ||
 	    config->data_pin >= config->num_pins || config->clock_pin >= config->num_pins ||
@@ -731,6 +901,21 @@ static int ipq_ledc_configure(struct ipq_ledc *ledc,
 	return 0;
 }
 
+static bool ipq_ledc_has_serial_settings(struct device_node *np)
+{
+	static const char * const serial_properties[] = {
+		"qcom,serial-clock-hz", "qcom,serial-frame-interval-us",
+		"qcom,serial-shift-bits", "qcom,serial-data-pin",
+		"qcom,serial-clock-idle-high", "qcom,serial-strobe-pin",
+		"qcom,serial-strobe-slot", "qcom,serial-strobe-active-low",
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(serial_properties); i++)
+		if (of_property_present(np, serial_properties[i]))
+			return true;
+	return false;
+}
+
 static int ipq_ledc_parse_config(struct device *dev, struct ipq_ledc_config *config)
 {
 	struct device_node *np = dev->of_node;
@@ -738,8 +923,17 @@ static int ipq_ledc_parse_config(struct device *dev, struct ipq_ledc_config *con
 
 	config->num_pins = (uintptr_t)device_get_match_data(dev);
 	ret = of_property_read_u32(np, "qcom,serial-clock-pin", &config->clock_pin);
-	if (ret)
+	if (ret && ret != -EINVAL)
 		return ret;
+	config->serial = !ret;
+	if (!config->serial) {
+		/* Incomplete serial descriptions must not silently drive direct pins. */
+		if (ipq_ledc_has_serial_settings(np))
+			return -EINVAL;
+		config->num_outputs = config->num_pins;
+		return 0;
+	}
+
 	ret = of_property_read_u32(np, "qcom,serial-clock-hz", &config->clock_hz);
 	if (ret)
 		return ret;
@@ -816,7 +1010,7 @@ static int ipq_ledc_parse_leds(struct device *dev, struct ipq_ledc_config *confi
 		if (IS_ENABLED(CONFIG_NET_DSA_QCA8K_IPQ4019_LEDS_SUPPORT) &&
 		    index < IPQ_LEDC_SOURCE_OUTPUTS) {
 			led->source = ipq_ledc_trigger_source(child);
-			if (!led->source)
+			if (!led->source || (!config->serial && !active_low))
 				continue;
 			ret = ipq_ledc_parse_ess_port(led->source, supplier);
 			if (ret)
@@ -832,6 +1026,9 @@ static void ipq_ledc_disable(void *data)
 	u32 val = readl(ledc->base + IPQ_LEDC_CG(0));
 
 	writel(val & ~IPQ_LEDC_CLK_ENABLE, ledc->base + IPQ_LEDC_CG(0));
+	/* Parallel pads have already been disconnected by output release. */
+	if (!ledc->serial)
+		writel(0, ledc->base + IPQ_LEDC_CG(9));
 }
 
 static void ipq_ledc_hw_init(struct ipq_ledc *ledc, const u32 *init)
@@ -846,6 +1043,84 @@ static void ipq_ledc_hw_init(struct ipq_ledc *ledc, const u32 *init)
 	writel(init[11], ledc->base + IPQ_LEDC_CG(11));
 	/* Do not shift partially initialized source, polarity or timing values. */
 	writel(init[0], ledc->base + IPQ_LEDC_CG(0));
+}
+
+static void ipq_ledc_pins_release(struct device *dev)
+{
+	struct ipq_ledc_pins *pins = container_of(dev, struct ipq_ledc_pins, dev);
+
+	of_node_put(dev->of_node);
+	kfree(pins);
+}
+
+static void ipq_ledc_pins_put(void *data)
+{
+	struct ipq_ledc_pins *pins = data;
+
+	if (pins->gpio)
+		gpiod_put(pins->gpio);
+	pinctrl_put(pins->pinctrl);
+	device_unregister(&pins->dev);
+}
+
+static struct ipq_ledc_pins *
+ipq_ledc_pins_get(struct device *dev, struct ipq_led *led, bool active_low)
+{
+	struct ipq_ledc_pins *pins;
+	int ret;
+
+	pins = kzalloc(sizeof(*pins), GFP_KERNEL);
+	if (!pins)
+		return ERR_PTR(-ENOMEM);
+	pins->active_low = active_low;
+
+	/* Each LED needs an independent pinctrl state and firmware-node lookup. */
+	device_initialize(&pins->dev);
+	pins->dev.parent = dev;
+	pins->dev.of_node = of_node_get(led->node);
+	pins->dev.release = ipq_ledc_pins_release;
+	ret = dev_set_name(&pins->dev, "%s:led%u", dev_name(dev), led->index);
+	if (ret)
+		goto put_device;
+	ret = device_add(&pins->dev);
+	if (ret)
+		goto put_device;
+	ret = gpiod_count(&pins->dev, NULL);
+	if (ret != 1) {
+		if (ret >= 0)
+			ret = -EINVAL;
+		goto unregister_device;
+	}
+	pins->pinctrl = pinctrl_get(&pins->dev);
+	if (IS_ERR(pins->pinctrl)) {
+		ret = PTR_ERR(pins->pinctrl);
+		goto unregister_device;
+	}
+	pins->gpio_state = pinctrl_lookup_state(pins->pinctrl, "gpio");
+	if (IS_ERR(pins->gpio_state)) {
+		ret = PTR_ERR(pins->gpio_state);
+		goto put_pinctrl;
+	}
+	pins->hardware = pinctrl_lookup_state(pins->pinctrl, "ledc");
+	if (IS_ERR(pins->hardware)) {
+		ret = PTR_ERR(pins->hardware);
+		goto put_pinctrl;
+	}
+	/* Hold every described pad inactive before changing controller mode. */
+	ret = ipq_ledc_gpio_set(pins, false);
+	if (ret)
+		goto put_pinctrl;
+	ret = devm_add_action_or_reset(dev, ipq_ledc_pins_put, pins);
+	return ret ? ERR_PTR(ret) : pins;
+
+put_pinctrl:
+	pinctrl_put(pins->pinctrl);
+unregister_device:
+	device_unregister(&pins->dev);
+	return ERR_PTR(ret);
+put_device:
+	put_device(&pins->dev);
+	return ERR_PTR(ret);
 }
 
 static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 rate)
@@ -877,7 +1152,24 @@ static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 ra
 		return dev_err_probe(dev, PTR_ERR(ledc->provider),
 				     "cannot bind LED source provider\n");
 
-	spin_lock_init(&ledc->serial_lock);
+	if (ledc->serial) {
+		spin_lock_init(&ledc->serial_lock);
+	} else {
+		ret = devm_mutex_init(dev, &ledc->parallel_lock);
+		if (ret)
+			return ret;
+
+		for (unsigned int i = 0; i < config.num_leds; i++) {
+			struct ipq_led *led = config.leds[i];
+
+			led->pins = ipq_ledc_pins_get(dev, led,
+						      config.active_low & BIT(led->index));
+			if (IS_ERR(led->pins))
+				return dev_err_probe(dev, PTR_ERR(led->pins),
+						     "cannot get GPIO/mux for %pOF\n", led->node);
+		}
+	}
+
 	ipq_ledc_hw_init(ledc, init);
 	ret = devm_add_action_or_reset(dev, ipq_ledc_disable, ledc);
 	if (ret)
@@ -894,9 +1186,11 @@ static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 ra
 
 		ipq_led_init_callbacks(led);
 		if (led->cdev.brightness) {
-			guard(spinlock_irqsave)(&ledc->serial_lock);
+			guard(ipq_ledc)(ledc);
 
-			ipq_ledc_output_set(led, true);
+			ret = ipq_ledc_output_set(led, true);
+			if (ret)
+				return ret;
 		}
 		ret = devm_led_classdev_register_ext(dev, &led->cdev, &init_data);
 		if (ret)
