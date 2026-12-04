@@ -1,0 +1,40 @@
+From ebb89391ff86f7d4b7281c7fd039debdd0af466e Mon Sep 17 00:00:00 2001
+From: Henry Zhang <henryzhang62@gmail.com>
+Date: Wed, 25 Nov 2026 13:13:58 -0800
+Subject: [PATCH] drm/bridge: tc358762: Set pre_enabled in pre_enable
+
+Commit 645dde2f12d6 ("drm/bridge: tc358762: revert move ops to enable")
+moved tc358762_init() from tc358762_enable() back into
+tc358762_pre_enable() and dropped the "ctx->pre_enabled = true"
+assignment that ended the old pre_enable. Mainline still has it.
+
+pre_enabled now stays false, so tc358762_post_disable() always returns
+early: the vddc regulator is enabled on every pre_enable but never
+disabled, and the reset GPIO is never asserted again. Unbinding the
+driver while the display is enabled then warns in _regulator_put():
+
+  WARNING: ... at drivers/regulator/core.c:2460 _regulator_put+0x58/0x68
+  ...
+   devm_regulator_release+0x1c/0x30
+   ...
+   tc358762_driver_exit+0x18/0x38a0 [tc358762]
+
+Set pre_enabled again at the end of tc358762_pre_enable().
+
+Fixes: 645dde2f12d6 ("drm/bridge: tc358762: revert move ops to enable")
+Signed-off-by: Henry Zhang <henryzhang62@gmail.com>
+---
+ drivers/gpu/drm/bridge/tc358762.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/gpu/drm/bridge/tc358762.c
++++ b/drivers/gpu/drm/bridge/tc358762.c
+@@ -205,6 +205,8 @@ static void tc358762_pre_enable(struct d
+ 	ret = tc358762_init(ctx);
+ 	if (ret < 0)
+ 		dev_err(ctx->dev, "error initializing bridge (%d)\n", ret);
++
++	ctx->pre_enabled = true;
+ }
+ 
+ static int tc358762_attach(struct drm_bridge *bridge,

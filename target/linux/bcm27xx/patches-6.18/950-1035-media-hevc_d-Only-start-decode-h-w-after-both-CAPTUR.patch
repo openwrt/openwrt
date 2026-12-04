@@ -1,0 +1,60 @@
+From 4c6ca3138d3c78ec15d04d037abb645173bd5616 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 15:50:52 +0000
+Subject: [PATCH] media/hevc_d: Only start decode h/w after both
+ CAPTURE and OUTPUT have started
+
+Starting the h/w and therefore keeping decode context based only on OUTPUT
+streaming state allows CAPTURE formats to change without the context
+changing. This allows for missized buffers. Fix so the h/w is shutdown if
+either stream is off.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../raspberrypi/hevc_dec/hevc_d_video.c       | 21 +++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
+@@ -529,6 +529,17 @@ static int hevc_d_buf_prepare(struct vb2
+ 	return 0;
+ }
+ 
++static bool other_q_started(struct hevc_d_ctx *ctx, struct vb2_queue *vq)
++{
++	struct vb2_queue *other_vq;
++
++	other_vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++				   V4L2_TYPE_IS_OUTPUT(vq->type) ?
++					V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE :
++					V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	return vb2_start_streaming_called(other_vq);
++}
++
+ static int hevc_d_start_streaming(struct vb2_queue *vq, unsigned int count)
+ {
+ 	struct hevc_d_ctx *ctx = vb2_get_drv_priv(vq);
+@@ -537,7 +548,8 @@ static int hevc_d_start_streaming(struct
+ 
+ 	v4l2_m2m_update_start_streaming_state(ctx->fh.m2m_ctx, vq);
+ 
+-	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++	/* Only start if we have both OUTPUT and CAPTURE streaming */
++	if (other_q_started(ctx, vq)) {
+ 		ret = hevc_d_hw_pm_get(dev);
+ 		if (ret)
+ 			goto fail_cleanup;
+@@ -562,7 +574,12 @@ static void hevc_d_stop_streaming(struct
+ 	struct hevc_d_ctx *ctx = vb2_get_drv_priv(vq);
+ 	struct hevc_d_dev *dev = ctx->dev;
+ 
+-	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++	/*
++	 * Stop if we stop any stream
++	 * Some decoder resource allocation is based off source and destination
++	 * formats and this prevents old badly sized buffers being used.
++	 */
++	if (other_q_started(ctx, vq)) {
+ 		hevc_d_h265_stop(ctx);
+ 		hevc_d_hw_pm_put(dev);
+ 	}
