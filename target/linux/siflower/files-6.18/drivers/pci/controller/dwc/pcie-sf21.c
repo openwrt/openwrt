@@ -17,6 +17,7 @@
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/resource.h>
 #include <linux/signal.h>
 #include <linux/types.h>
@@ -297,6 +298,14 @@ static int sf_pcie_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(sf_pcie->reset_gpio),
 				     "unable to get reset gpio\n");
 	}
+
+	/*
+	 * Power up the slot while PERST# is still asserted. host_init waits
+	 * at least 100 ms (T_PVPERL) before releasing PERST#.
+	 */
+	ret = devm_regulator_get_enable_optional(dev, "vpcie3v3");
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "failed to enable vpcie3v3 supply\n");
 
 	sf_pcie->pciesys = syscon_regmap_lookup_by_phandle(
 		pdev->dev.of_node, "siflower,pcie-sysm");
