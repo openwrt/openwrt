@@ -1,0 +1,61 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 11:26:16 +0100
+Subject: [PATCH] hostapd: add the restricted TWT schedules to ubus
+
+btwt_add takes dl_tid and ul_tid, the TID bitmaps of a restricted TWT
+schedule (recommendation 4), all TIDs by default; another schedule
+refuses them. btwt_list gives the TID bitmaps of a restricted schedule
+and the member count that the driver reported for it.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ubus.c
++++ b/src/ap/ubus.c
+@@ -3101,6 +3101,8 @@ enum {
+ 	BTWT_TRIGGER,
+ 	BTWT_FLOW_TYPE,
+ 	BTWT_RECOMMENDATION,
++	BTWT_DL_TID,
++	BTWT_UL_TID,
+ 	__BTWT_MAX
+ };
+ 
+@@ -3113,6 +3115,8 @@ static const struct blobmsg_policy btwt_
+ 	[BTWT_TRIGGER] = { "trigger", BLOBMSG_TYPE_BOOL },
+ 	[BTWT_FLOW_TYPE] = { "flow_type", BLOBMSG_TYPE_BOOL },
+ 	[BTWT_RECOMMENDATION] = { "recommendation", BLOBMSG_TYPE_INT32 },
++	[BTWT_DL_TID] = { "dl_tid", BLOBMSG_TYPE_INT32 },
++	[BTWT_UL_TID] = { "ul_tid", BLOBMSG_TYPE_INT32 },
+ };
+ 
+ /* A schedule belongs to one link of an AP MLD, so the object of an AP MLD
+@@ -3203,6 +3207,17 @@ hostapd_bss_btwt_add(struct ubus_context
+ 				  &param.recommendation))
+ 		return UBUS_STATUS_INVALID_ARGUMENT;
+ 
++	if (param.recommendation == TWT_BCAST_RECOMMENDATION_RTWT) {
++		param.dl_tids = 0xff;
++		param.ul_tids = 0xff;
++	} else if (tb[BTWT_DL_TID] || tb[BTWT_UL_TID]) {
++		return UBUS_STATUS_INVALID_ARGUMENT;
++	}
++
++	if (!hostapd_ubus_btwt_u8(tb[BTWT_DL_TID], 255, &param.dl_tids) ||
++	    !hostapd_ubus_btwt_u8(tb[BTWT_UL_TID], 255, &param.ul_tids))
++		return UBUS_STATUS_INVALID_ARGUMENT;
++
+ 	param.wake_intv_mantissa = mantissa;
+ 	if (tb[BTWT_TRIGGER])
+ 		param.trigger = blobmsg_get_bool(tb[BTWT_TRIGGER]);
+@@ -3260,6 +3275,11 @@ static void hostapd_ubus_btwt_list_bss(s
+ 				   entry->configured ? "config" : "runtime");
+ 		blobmsg_add_u8(&b, "active", entry->active);
+ 		blobmsg_add_u8(&b, "terminating", entry->ending);
++		if (param->recommendation == TWT_BCAST_RECOMMENDATION_RTWT) {
++			blobmsg_add_u32(&b, "dl_tid", param->dl_tids);
++			blobmsg_add_u32(&b, "ul_tid", param->ul_tids);
++			blobmsg_add_u32(&b, "members", entry->members);
++		}
+ 		blobmsg_close_table(&b, t);
+ 	}
+ }
