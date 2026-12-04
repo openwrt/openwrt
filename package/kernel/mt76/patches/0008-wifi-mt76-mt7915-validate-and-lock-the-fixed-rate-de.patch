@@ -1,0 +1,47 @@
+From 8ffdb2c7bf224932d34e0d6eb731ca0d4a56a8b8 Mon Sep 17 00:00:00 2001
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Tue, 13 Oct 2026 21:00:00 +0200
+Subject: [PATCH] wifi: mt76: mt7915: validate and lock the fixed rate
+ debugfs write
+
+mt7915_sta_fixed_rate_set() is the only debugfs write handler in mt7915
+that does not take dev->mt76.mutex, and
+mt7915_mcu_set_fixed_rate_ctrl() takes neither the mutex nor an RCU
+read lock either.
+
+The GI and HE LTF values are parsed straight from the user and are
+shifted into the rate mask by mt7915_mcu_sta_phy_fill(). Reject the
+values the documented ranges do not allow and hold the device mutex
+across the command. The bandwidth is bounded by the caller already.
+
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+ mt7915/debugfs.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1415,6 +1415,12 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
+ 	if (kstrtouint(bw_str, 10, &bw) || bw > CMD_CBW_160MHZ)
+ 		return -EINVAL;
+ 
++	/* gi and he_ltf are shifted into the rate mask, keep them to the
++	 * documented values
++	 */
++	if (gi > 2 || he_ltf > 2)
++		return -EINVAL;
++
+ 	phy.bw = bw;
+ 	mt7915_mcu_sta_phy_fill(&phy, sta->deflink.he_cap.has_he, gi, he_ltf,
+ 				phy.bw || phy.ldpc);
+@@ -1422,7 +1428,10 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
+ 
+ out:
+ 	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
++
++	mutex_lock(&dev->mt76.mutex);
+ 	ret = mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, &msta->wcid, &phy, field);
++	mutex_unlock(&dev->mt76.mutex);
+ 	if (ret)
+ 		return -EFAULT;
+ 
