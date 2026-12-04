@@ -1,0 +1,42 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: fix tx retry and failure counting
+
+Every retry was also counted as a failure, and before TX_FREE v3 the count
+field is the tx latency, not the number of attempts.
+
+Taken from the patch of Chad Monroe <chad@monroe.io> (feed-wifi-master
+9012), without removing the WED test: with the WED the PPDU TXS reports
+already count both.
+---
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -953,21 +953,21 @@ mt7915_mac_tx_free(struct mt7915_dev *de
+ 		}
+ 
+ 		if (!mtk_wed_device_active(&mdev->mmio.wed) && wcid) {
+-			u32 tx_retries = 0, tx_failed = 0, count;
++			u32 count;
+ 
+ 			if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3)) {
+ 				count = FIELD_GET(MT_TX_FREE_COUNT_V3, info);
+-				tx_retries = count ? count - 1 : 0;
+-				tx_failed = tx_retries +
++				if (count)
++					wcid->stats.tx_retries += count - 1;
++				wcid->stats.tx_failed +=
+ 					!!FIELD_GET(MT_TX_FREE_STAT_V3, info);
+ 			} else if (!v3 && (info & MT_TX_FREE_MPDU_HEADER)) {
+-				count = FIELD_GET(MT_TX_FREE_COUNT, info);
+-				tx_retries = count ? count - 1 : 0;
+-				tx_failed = tx_retries +
++				/* no attempt count before v3: the field
++				 * holds the tx latency
++				 */
++				wcid->stats.tx_failed +=
+ 					!!FIELD_GET(MT_TX_FREE_STAT, info);
+ 			}
+-			wcid->stats.tx_retries += tx_retries;
+-			wcid->stats.tx_failed += tx_failed;
+ 		}
+ 
+ 		if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3))

@@ -1,0 +1,24 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: send STA_REC_BF only when the station entry is created
+
+It was sent on association and again on authorization, which according to
+MediaTek makes the firmware clear the MU flag and MU sounding fail
+(softmac_mt76 3bd44fa).  Tied to the creation of the entry instead of the
+CONNECT state, as the WDS path creates an entry of an authorized station.
+---
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -2097,8 +2097,11 @@ int __mt7915_mcu_add_sta(struct mt7915_d
+ 				      conn_state, newly);
+ 	/* tag order is in accordance with firmware dependency. */
+ 	if (sta && conn_state != CONN_STATE_DISCONNECT) {
+-		/* starec bfer */
+-		mt7915_mcu_sta_bfer_tlv(dev, skb, vif, sta);
++		/* starec bfer: only when the entry is created, sent again on
++		 * authorization the firmware drops the MU flag
++		 */
++		if (newly)
++			mt7915_mcu_sta_bfer_tlv(dev, skb, vif, sta);
+ 		/* starec ht */
+ 		mt7915_mcu_sta_ht_tlv(skb, vif, sta);
+ 		/* starec vht */

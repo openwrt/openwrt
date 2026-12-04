@@ -1,0 +1,118 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: bound the airtime deltas by the time passed
+
+A firmware counter that claims more airtime than passed since the last read
+charges the station for airtime it did not use and reports the channel
+busier than it can be.
+
+Reduced to the paths this driver has, after the patch of Chad Monroe
+<chad@monroe.io> (feed-wifi-master 9009).
+---
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -110,7 +110,7 @@ static void mt7915_mac_sta_poll(struct m
+ 
+ 	while (true) {
+ 		bool clear = false;
+-		u32 addr, val;
++		u32 addr, val, max_us;
+ 		u16 idx;
+ 		s8 rssi[4];
+ 		u8 bw;
+@@ -133,6 +133,8 @@ static void mt7915_mac_sta_poll(struct m
+ 
+ 		/* refresh peer's airtime reporting */
+ 		addr = mt7915_mac_wtbl_lmac_addr(dev, idx, 20);
++		max_us = mt7915_airtime_max_us(msta->airtime_read);
++		msta->airtime_read = jiffies;
+ 
+ 		for (i = 0; i < IEEE80211_NUM_ACS; i++) {
+ 			u32 tx_last = msta->airtime_ac[i];
+@@ -144,12 +146,14 @@ static void mt7915_mac_sta_poll(struct m
+ 			if (msta->airtime_ac[i] <= tx_last)
+ 				tx_time[i] = 0;
+ 			else
+-				tx_time[i] = msta->airtime_ac[i] - tx_last;
++				tx_time[i] = min(msta->airtime_ac[i] - tx_last,
++						 max_us);
+ 
+ 			if (msta->airtime_ac[i + 4] <= rx_last)
+ 				rx_time[i] = 0;
+ 			else
+-				rx_time[i] = msta->airtime_ac[i + 4] - rx_last;
++				rx_time[i] = min(msta->airtime_ac[i + 4] -
++						 rx_last, max_us);
+ 
+ 			if ((tx_last | rx_last) & BIT(30))
+ 				clear = true;
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -4138,6 +4138,7 @@ int mt7915_mcu_get_chan_mib_info(struct
+ 	static const u32 *offs;
+ 	int i, ret, len, offs_cc;
+ 	u64 cc_tx;
++	u32 max_us;
+ 
+ 	/* strict order */
+ 	if (is_mt7915(&dev->mt76)) {
+@@ -4194,13 +4195,21 @@ int mt7915_mcu_get_chan_mib_info(struct
+ 
+ 	cc_tx = state_ts->cc_tx + max_t(s32, cc_tx - state_ts->cc_tx, 0);
+ 
+-	state->cc_tx += cc_tx - state_ts->cc_tx;
+-	state->cc_bss_rx += __res_u64(2) - state_ts->cc_bss_rx;
+-	state->cc_rx += __res_u64(2) + __res_u64(3) - state_ts->cc_rx;
+-	state->cc_busy += __res_u64(0) + cc_tx + __res_u64(2) + __res_u64(3) -
+-			  state_ts->cc_busy;
++	/* a counter that went back, or claims more than the time passed,
++	 * would report a channel busier than it can be
++	 */
++	max_us = mt7915_airtime_max_us(phy->state_ts_read);
++#define __delta(cur, prev) \
++	((cur) < (prev) ? 0 : min_t(u64, (cur) - (prev), max_us))
++	state->cc_tx += __delta(cc_tx, state_ts->cc_tx);
++	state->cc_bss_rx += __delta(__res_u64(2), state_ts->cc_bss_rx);
++	state->cc_rx += __delta(__res_u64(2) + __res_u64(3), state_ts->cc_rx);
++	state->cc_busy += __delta(__res_u64(0) + cc_tx + __res_u64(2) +
++				  __res_u64(3), state_ts->cc_busy);
++#undef __delta
+ 
+ out:
++	phy->state_ts_read = jiffies;
+ 	state_ts->cc_tx = cc_tx;
+ 	state_ts->cc_bss_rx = __res_u64(2);
+ 	state_ts->cc_rx = __res_u64(2) + __res_u64(3);
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -152,6 +152,7 @@ struct mt7915_sta {
+ 	struct list_head rc_list;
+ 	u32 airtime_ac[8];
+ 	u16 airtime_idx;
++	unsigned long airtime_read;
+ 
+ 	int ack_signal;
+ 	struct ewma_avg_signal avg_ack_signal;
+@@ -246,6 +247,7 @@ struct mt7915_phy {
+ 
+ 	struct mt76_mib_stats mib;
+ 	struct mt76_channel_state state_ts;
++	unsigned long state_ts_read;
+ 
+ 	bool counter_reset;
+ 	bool sku_limit_en:1;
+@@ -610,6 +612,15 @@ int mt7915_mcu_set_radar_th(struct mt791
+ int mt7915_mcu_set_muru_ctrl(struct mt7915_dev *dev, u32 cmd, u32 val);
+ int mt7915_mcu_apply_group_cal(struct mt7915_dev *dev);
+ int mt7915_mcu_apply_tx_dpd(struct mt7915_phy *phy);
++/* The airtime that can have been counted since @last: the time passed, plus
++ * a tick for the sample taken before jiffies are read
++ */
++static inline u32 mt7915_airtime_max_us(unsigned long last)
++{
++	return jiffies_to_usecs(min_t(unsigned long, jiffies - last + 1,
++				      60 * HZ));
++}
++
+ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch);
+ int mt7915_mcu_get_temperature(struct mt7915_phy *phy, int *temp);
+ int mt7915_mcu_set_thermal_throttling(struct mt7915_phy *phy, u8 state);

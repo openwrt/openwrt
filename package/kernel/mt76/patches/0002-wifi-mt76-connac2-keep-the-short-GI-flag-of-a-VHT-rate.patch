@@ -1,0 +1,29 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Tue, 13 Oct 2026 21:00:00 +0200
+Subject: [PATCH] wifi: mt76: connac2: keep the short GI flag of a VHT rate
+
+mt76_connac2_mac_fill_txs() builds the TX rate of a station in a local
+struct and stores it in wcid->rate. A TXS event does not report the guard
+interval, so the short GI flag that the station poll read from the WTBL
+has to be carried over. This is done for HT rates but not for VHT rates,
+so each TXS event of a VHT station clears the flag until the next poll
+sets it again, and the reported TX rate changes between short and long
+GI.
+
+Carry the flag over for VHT rates too.
+
+Fixes: 9908d98ae72c ("mt76: mt7915: report tx rate directly from tx status")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/mt76_connac_mac.c
++++ b/mt76_connac_mac.c
+@@ -814,6 +814,8 @@ bool mt76_connac2_mac_fill_txs(struct mt
+ 			return false;
+ 
+ 		rate.flags = RATE_INFO_FLAGS_VHT_MCS;
++		if (wcid->rate.flags & RATE_INFO_FLAGS_SHORT_GI)
++			rate.flags |= RATE_INFO_FLAGS_SHORT_GI;
+ 		break;
+ 	case MT_PHY_TYPE_HE_SU:
+ 	case MT_PHY_TYPE_HE_EXT_SU:
