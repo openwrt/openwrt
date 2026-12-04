@@ -2,6 +2,16 @@
 
 include ./common.mk
 
+define Device/d-link_dgs-1250-52xmp
+  SOC := rtl9311
+  DEVICE_VENDOR := D-Link
+  DEVICE_MODEL := DGS-1250-52XMP
+  IMAGE_SIZE := 24576k
+  DEVICE_PACKAGES := kmod-eeprom-at24 kmod-pse-realtek-mcu-uart
+  $(Device/kernel-lzma)
+endef
+TARGET_DEVICES += d-link_dgs-1250-52xmp
+
 define Device/hasivo_f5800w-12s-plus
   SOC := rtl9313
   DEVICE_VENDOR := Hasivo
