@@ -1316,17 +1316,35 @@ dnsmasq_start()
 	procd_close_instance
 }
 
+# Does this host resolve through the instance?
+dnsmasq_localuse()
+{
+	local noresolv resolvfile localuse=1
+
+	config_get_bool noresolv "$1" noresolv 0
+	config_get resolvfile "$1" resolvfile /tmp/resolv.conf.d/resolv.conf.auto
+
+	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
+	config_get_bool localuse "$1" localuse "$localuse"
+	[ "$localuse" -gt 0 ]
+}
+
 dnsmasq_stop()
 {
 	local cfg="$1"
-	local noresolv resolvfile localuse=1
+	local others=""
 
-	config_get_bool noresolv "$cfg" noresolv 0
-	config_get resolvfile "$cfg" "resolvfile"
+	# When only one of several instances is stopped, another one that
+	# this host resolves through may still be running.
+	[ -n "$instance" ] && {
+		check_other() {
+			[ "$1" != "$cfg" ] && dnsmasq_localuse "$1" &&
+				service_running "$1" && others=1
+		}
+		config_foreach check_other dnsmasq
+	}
 
-	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
-	config_get_bool localuse "$cfg" localuse "$localuse"
-	[ "$localuse" -gt 0 ] && {
+	dnsmasq_localuse "$cfg" && [ -z "$others" ] && {
 		ln -sf resolv.conf.auto "$RESOLVCONF.$cfg"
 		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
 		dnsmasq_resolvconf_link
