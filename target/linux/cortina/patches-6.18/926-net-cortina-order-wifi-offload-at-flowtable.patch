@@ -1,0 +1,861 @@
+From 478c5a8d7945bd6ff5ed3b4007c5a83a6b1a0adf Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 1 Dec 2026 00:49:45 +0300
+Subject: [PATCH] net: cortina: order Wi-Fi forwarding at its flowtable hook
+
+Run the Wi-Fi receive callback at the selected nftables flowtable.
+Allow observation on a miss, but require a validated software lookup
+and the matching hardware receipt before submitting to DMA.
+
+Publish the callback only after BIND, fence it at UNBIND and retire
+the RCU link. Recheck hardware rules when a wireless member leaves.
+Match the bounded header before allocating a copy and revalidate the
+receipt under the TX fence before publishing it.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../ethernet/cortina/cs7542-flowtable.rst          |    8 +
+ drivers/net/ethernet/cortina/cs752x_ne.c           |    4 -
+ drivers/net/ethernet/cortina/cs7542_fe_live.c      |    8 +
+ drivers/net/ethernet/cortina/cs7542_ft_live.c      |   12 +-
+ drivers/net/ethernet/cortina/cs_fe_native.inc      |    8 +
+ drivers/net/ethernet/cortina/cs_wfo_input.inc      |   80 +++++++-------
+ drivers/net/ethernet/cortina/cs_wfo_native.inc     |  115 ++++++++++++++------
+ drivers/net/ethernet/cortina/cs_wfo_observe.inc    |  106 +++++++++++-------
+ drivers/net/ethernet/cortina/cs_wfo_receipt.h      |    2 
+ include/linux/cs7542_ft_live.h                     |    2 
+ include/linux/cs7542_wfo_native.h                  |   18 +--
+ net/netfilter/nf_flow_table_ip.c                   |   60 ++++++++++
+ 12 files changed, 284 insertions(+), 139 deletions(-)
+
+--- a/Documentation/networking/device_drivers/ethernet/cortina/cs7542-flowtable.rst
++++ b/Documentation/networking/device_drivers/ethernet/cortina/cs7542-flowtable.rst
+@@ -25,6 +25,14 @@ in software. IPv6 route and NDP changes
+ ICMPv6 Packet Too Big messages. The native Wi-Fi paths described below
+ extend the physical wired-port frontend without changing NAT66 policy.
+ 
++The wireless receive path runs in the selected nftables flowtable
++hook. A miss can record the original Ethernet addresses. Injection
++requires a hit that passes the flowtable's protocol, route and MTU
++checks and an active receipt for that same binding. When the device is
++unbound, the driver withdraws packet admission before rechecking live
++hardware rules. A second table on the same wireless interface uses the
++normal flowtable path.
++
+ TCP admission additionally requires an established conntrack state. The
+ flowtable supplies that state together with the route MTU. SYN, FIN,
+ fragments, IP options, low TTL and packets outside the admitted length
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -1323,7 +1323,7 @@ static netdev_tx_t cs_ne_start_xmit(stru
+ static const struct net_device_ops cs_ne_netdev_ops;
+ 
+ int cs7542_ne_wfo_setup_tc(struct net_device *conduit, u32 wireless_ifindex,
+-			   int type, void *data)
++			   int type, void *data, u64 *identity)
+ {
+ #ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+ 	struct cs_ne_port *port;
+@@ -1335,7 +1335,7 @@ int cs7542_ne_wfo_setup_tc(struct net_de
+ 	if (port->id != 1)
+ 		return -EXDEV;
+ 	return cs7542_ft_live_setup_wireless(port->live, wireless_ifindex,
+-					    type, data);
++					    type, data, identity);
+ #else
+ 	return -EOPNOTSUPP;
+ #endif
+--- a/drivers/net/ethernet/cortina/cs7542_fe_live.c
++++ b/drivers/net/ethernet/cortina/cs7542_fe_live.c
+@@ -54,17 +54,18 @@ struct cs_wfo_live_receipt {
+ 	bool admitting;
+ };
+ 
++struct cs_wfo_ingress;
+ struct cs_wfo_endpoint {
+ 	struct net_device __rcu *dev;
+ 	struct cs7542_fe_live *owner;
+-	struct nf_hook_ops hook;
++	struct cs_wfo_ingress __rcu *ingress;
+ 	/* Serializes ingress observations and link pause/cache invalidation. */
+ 	spinlock_t cache_lock;
+ 	struct cs_wfo_cached_input cache[32];
+ 	u64 epoch;
+ 	u16 label;
+ 	u8 kind;
+-	bool injecting, hook_registered, paused;
++	bool injecting, paused;
+ };
+ #endif
+ #include "cs_fe_acl_guard.h"
+@@ -135,7 +136,8 @@ static void cs_wfo_remove(struct cs7542_
+ static void cs_wfo_link(struct cs7542_fe_live *owner,
+ 			struct net_device *dev, bool up);
+ static struct net_device *cs_wfo_path(struct cs7542_fe_live *owner,
+-				      const struct cs7542_fe_native_request *request, u64 epoch);
++				      const struct cs7542_fe_native_request *request,
++				      u64 epoch, u64 block);
+ static int cs_wfo_arm(struct cs7542_fe_live *owner, unsigned int slot,
+ 		      const struct cs_wfo_receipt_seed *seed, u64 generation);
+ #else
+--- a/drivers/net/ethernet/cortina/cs7542_ft_live.c
++++ b/drivers/net/ethernet/cortina/cs7542_ft_live.c
+@@ -270,7 +270,7 @@ struct cs7542_ft_live *cs7542_ft_live_cr
+ }
+ 
+ static int cs_live_setup_member(struct cs7542_ft_live *live, int type,
+-				void *data, u32 wireless)
++				void *data, u32 wireless, u64 *identity)
+ {
+ 	struct flow_block_offload *block = data;
+ 	struct flow_block_cb *callback;
+@@ -341,6 +341,8 @@ static int cs_live_setup_member(struct c
+ 				binding->wireless[member].users++;
+ 			}
+ 			binding->users++;
++			if (identity)
++				*identity = binding->identity;
+ 			break;
+ 		}
+ 		if (binding_count == CS_LIVE_MAX_BINDINGS ||
+@@ -362,6 +364,8 @@ static int cs_live_setup_member(struct c
+ 		}
+ 		binding->live = live;
+ 		binding->identity = ++next_identity;
++		if (identity)
++			*identity = binding->identity;
+ 		binding->users = 1;
+ 		if (wireless) {
+ 			binding->wireless[0].ifindex = wireless;
+@@ -409,15 +413,15 @@ int cs7542_ft_live_setup(struct cs7542_f
+ {
+ 	if (!live)
+ 		return -EOPNOTSUPP;
+-	return cs_live_setup_member(live, type, data, 0);
++	return cs_live_setup_member(live, type, data, 0, NULL);
+ }
+ 
+ int cs7542_ft_live_setup_wireless(struct cs7542_ft_live *live, u32 ifindex,
+-				  int type, void *data)
++				  int type, void *data, u64 *identity)
+ {
+ 	if (!ifindex)
+ 		return -EINVAL;
+-	return cs_live_setup_member(live, type, data, ifindex);
++	return cs_live_setup_member(live, type, data, ifindex, identity);
+ }
+ 
+ int cs7542_ft_live_quiesce(struct cs7542_ft_live *live)
+--- a/drivers/net/ethernet/cortina/cs_fe_native.inc
++++ b/drivers/net/ethernet/cortina/cs_fe_native.inc
+@@ -382,7 +382,7 @@ static int cs_native_replace(struct cs75
+ 	gen = atomic64_read(&cs_native_generation);
+ 	if (wireless_epoch) {
+ 		mutex_lock(&owner->lock);
+-		conduit = cs_wfo_path(owner, r, wireless_epoch);
++		conduit = cs_wfo_path(owner, r, wireless_epoch, block);
+ 		if (!IS_ERR(conduit)) {
+ 			dev_hold(conduit);
+ 			held_conduit = true;
+@@ -413,7 +413,7 @@ static int cs_native_replace(struct cs75
+ 	     gen != atomic64_read(&cs_native_scanned)))
+ 		err = -EAGAIN;
+ 	if (!err && wireless_epoch &&
+-	    cs_wfo_path(owner, r, wireless_epoch) != conduit)
++	    cs_wfo_path(owner, r, wireless_epoch, block) != conduit)
+ 		err = -ESTALE;
+ 	if (!err) {
+ 		slot = cs_native_slot(owner, block, cookie);
+@@ -450,6 +450,7 @@ static int cs_native_replace(struct cs75
+ 	if (wireless_epoch) {
+ 		seed.rule = r->rule;
+ 		seed.epoch = wireless_epoch;
++		seed.block = block;
+ 		seed.ingress_ifindex = r->ingress_ifindex;
+ 		seed.egress_ifindex = r->egress_ifindex;
+ 		ether_addr_copy(seed.ingress_smac, r->ingress_smac);
+@@ -534,7 +535,8 @@ static int cs_native_scan(bool revoke_al
+ 			if (!flow->block ||
+ 			    (!revoke_all &&
+ 			     !IS_ERR(flow->wireless_epoch ?
+-				cs_wfo_path(owner, &flow->path, flow->wireless_epoch) :
++				cs_wfo_path(owner, &flow->path, flow->wireless_epoch,
++					    flow->block) :
+ 				cs_native_path(&flow->path))))
+ 				continue;
+ 			err = cs_native_cut(owner, flow);
+--- a/drivers/net/ethernet/cortina/cs_wfo_input.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_input.inc
+@@ -17,24 +17,47 @@ static bool cs_wfo_input_plain(struct sk
+ 	return true;
+ }
+ 
+-static bool cs_wfo_try_inject(struct cs_wfo_endpoint *ep, struct sk_buff *skb)
++static struct cs_wfo_live_receipt *
++cs_wfo_input_match(const struct cs_wfo_ingress *ingress,
++		   const struct cs_wfo_packet *packet)
+ {
++	struct cs_wfo_endpoint *ep = ingress->endpoint;
++	struct cs7542_fe_live *owner = ep->owner;
++	unsigned int i;
++
++	for (i = 0; i < CS_WFO_RECEIPTS; i++) {
++		struct cs_wfo_live_receipt *live = rcu_dereference(owner->wfo_receipts[i]);
++
++		if (live && READ_ONCE(live->admitting) && live->identity.wireless_input &&
++		    live->identity.label == ep->label &&
++		    live->identity.path.block == ingress->identity &&
++		    live->identity.path.epoch == ep->epoch &&
++		    live->identity.path.ingress_ifindex == ingress->dev->ifindex &&
++		    cs_wfo_packet_match(packet, &live->identity.path.rule,
++					live->identity.path.ingress_smac, false))
++			return live;
++	}
++	return NULL;
++}
++
++static bool cs_wfo_try_inject(const struct cs_wfo_ingress *ingress,
++			      struct sk_buff *skb, struct cs_wfo_packet *packet)
++{
++	struct cs_wfo_endpoint *ep = ingress->endpoint;
+ 	struct cs7542_fe_live *owner = ep->owner;
+-	struct net_device *dev = rcu_dereference(ep->dev), *conduit;
+ 	struct cs_wfo_live_receipt *live;
+-	struct cs_wfo_packet packet;
++	struct net_device *conduit;
+ 	struct sk_buff *copy;
+-	unsigned int bytes, i;
++	unsigned int bytes;
+ 	bool sent = false;
+ 
+-	if (!dev || !READ_ONCE(ep->injecting) || READ_ONCE(ep->paused) ||
+-	    skb->dev != dev || !netif_running(dev) || !netif_carrier_ok(dev) ||
+-	    !cs_wfo_plain_device(dev) || !cs_wfo_input_plain(skb) ||
+-	    skb_vlan_tag_present(skb) || skb_is_gso(skb) ||
+-	    skb->ip_summed == CHECKSUM_PARTIAL || skb->len > 1500 ||
+-	    !skb_mac_header_was_set(skb) || skb_headroom(skb) < ETH_HLEN ||
+-	    skb_mac_header(skb) != skb->data - ETH_HLEN)
++	if (!READ_ONCE(ep->injecting) || packet->hop_limit <= 1 ||
++	    !cs_wfo_input_plain(skb))
++		return false;
++	live = cs_wfo_input_match(ingress, packet);
++	if (!live)
+ 		return false;
++
+ 	bytes = skb->len + ETH_HLEN;
+ 	copy = alloc_skb(NET_SKB_PAD + NET_IP_ALIGN + bytes + 4, GFP_ATOMIC);
+ 	if (!copy)
+@@ -42,38 +65,21 @@ static bool cs_wfo_try_inject(struct cs_
+ 	skb_reserve(copy, NET_SKB_PAD + NET_IP_ALIGN);
+ 	skb_put(copy, bytes + 4);
+ 	if (skb_copy_bits(skb, -ETH_HLEN, copy->data, bytes) ||
+-	    !cs_wfo_packet_decode(copy->data, bytes, bytes, true, &packet) ||
+-	    packet.hop_limit <= 1 ||
++	    !cs_wfo_packet_decode(copy->data, bytes, bytes, true, packet) ||
+ 	    cs_wfo_frame_encode(copy->data, bytes + 4, copy->data, bytes,
+ 				 READ_ONCE(ep->label)) < 0)
+ 		goto free;
+-	/* No owner mutex or RTNL in a packet callback. Owner removal unregisters
+-	 * this hook and waits for network readers before dropping conduit refs.
+-	 * Lock order: producer fence -> native shared TX lock, never the reverse.
+-	 */
++
++	/* Withdrawal and UNBIND both close the producer before retiring state. */
+ 	spin_lock_bh(&owner->wfo_tx_lock);
+ 	conduit = READ_ONCE(owner->ports[1]);
+-	if (!READ_ONCE(ep->injecting) || READ_ONCE(ep->paused) ||
+-	    READ_ONCE(owner->closing) || !READ_ONCE(owner->online) || !conduit ||
+-	    !netif_running(conduit) || !netif_carrier_ok(conduit) ||
+-	    !cs_wfo_plain_device(dev))
+-		goto unlock;
+-	for (i = 0; i < CS_WFO_RECEIPTS; i++) {
+-		live = rcu_dereference(owner->wfo_receipts[i]);
+-		if (!live || !live->admitting || !live->identity.wireless_input ||
+-		    live->identity.label != ep->label ||
+-		    live->identity.path.epoch != ep->epoch ||
+-		    live->identity.path.ingress_ifindex != dev->ifindex ||
+-		    !cs_wfo_packet_match(&packet, &live->identity.path.rule,
+-				 live->identity.path.ingress_smac, false))
+-			continue;
+-		/* The native producer owns the copy only on success. DMA-map/ring
+-		 * pressure errors leave it ours and leave the original untouched.
+-		 */
++	if (rcu_access_pointer(ep->ingress) == ingress &&
++	    READ_ONCE(ep->injecting) && !READ_ONCE(ep->paused) &&
++	    !READ_ONCE(owner->closing) && READ_ONCE(owner->online) && conduit &&
++	    netif_running(conduit) && netif_carrier_ok(conduit) &&
++	    cs_wfo_plain_device(ingress->dev) &&
++	    cs_wfo_input_match(ingress, packet) == live)
+ 		sent = !cs7542_ne_wfo_xmit(conduit, copy, ep->label);
+-		break;
+-	}
+-unlock:
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+ 	if (sent) {
+ 		consume_skb(skb);
+--- a/drivers/net/ethernet/cortina/cs_wfo_native.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_native.inc
+@@ -2,6 +2,7 @@
+ /* Built-in endpoint ownership; packet admission is added separately. */
+ #include <linux/if_arp.h>
+ #include <linux/pci.h>
++#include <linux/rculist.h>
+ #include <linux/rcupdate.h>
+ #include <linux/unaligned.h>
+ #include <linux/cs7542_wfo_native.h>
+@@ -21,12 +22,37 @@ static bool cs_wfo_plain_device(const st
+ 	return true;
+ }
+ 
++struct cs_wfo_ingress {
++	struct hlist_node node;
++	struct rcu_head rcu;
++	struct cs_wfo_endpoint *endpoint;
++	const struct flow_block *block;
++	const struct net_device *dev;
++	u64 identity;
++};
++
++static DEFINE_SPINLOCK(cs_wfo_ingress_lock);
++static HLIST_HEAD(cs_wfo_ingresses);
++
++static bool cs_wfo_ingress_is(const struct cs_wfo_endpoint *ep, u64 identity)
++{
++	const struct cs_wfo_ingress *ingress;
++	bool matched;
++
++	rcu_read_lock();
++	ingress = rcu_dereference(ep->ingress);
++	matched = ingress && ingress->identity == identity;
++	rcu_read_unlock();
++	return matched;
++}
++
+ #include "cs_wfo_input.inc"
+ #include "cs_wfo_observe.inc"
+ 
+ /* Owner lock + RTNL; wireless identity is attested by the native PCI driver. */
+ static struct net_device *cs_wfo_path(struct cs7542_fe_live *owner,
+-				      const struct cs7542_fe_native_request *request, u64 epoch)
++				      const struct cs7542_fe_native_request *request,
++				      u64 epoch, u64 block)
+ {
+ 	const struct cs_fe_rule *rule = &request->rule;
+ 	bool input = cs_fe_link_cpu_nat(&rule->ingress);
+@@ -63,7 +89,8 @@ static struct net_device *cs_wfo_path(st
+ 		if (rcu_dereference_protected(candidate->dev,
+ 					      lockdep_is_held(&owner->lock)) == wireless &&
+ 		    !READ_ONCE(candidate->paused) && candidate->epoch == epoch &&
+-		    cpu->rx_qca_meta == (0x8000 | candidate->label)) {
++		    cpu->rx_qca_meta == (0x8000 | candidate->label) &&
++		    cs_wfo_ingress_is(candidate, block)) {
+ 			ep = candidate;
+ 			break;
+ 		}
+@@ -141,7 +168,8 @@ static int cs_wfo_arm(struct cs7542_fe_l
+ 	synchronize_net();
+ 	spin_lock_bh(&owner->wfo_tx_lock);
+ 	if (READ_ONCE(ep->paused) || !netif_running(dev) || !netif_carrier_ok(dev) ||
+-	    !cs_wfo_plain_device(dev) || generation != (u64)atomic64_read(&cs_native_generation)) {
++	    !cs_wfo_ingress_is(ep, seed->block) || !cs_wfo_plain_device(dev) ||
++	    generation != (u64)atomic64_read(&cs_native_generation)) {
+ 		error = -ESTALE;
+ 	} else {
+ 		live->admitting = true;
+@@ -187,8 +215,8 @@ static void cs_wfo_remove(struct cs7542_
+ 		if (!registered || (dev && registered != dev))
+ 			continue;
+ 		cs_wfo_endpoint_fence(ep);
++		cs_wfo_ingress_remove(NULL, registered, ep);
+ 		rcu_assign_pointer(ep->dev, NULL);
+-		cs_wfo_observe_stop(ep);
+ 		held[i] = registered;
+ 		changed = true;
+ 	}
+@@ -299,11 +327,11 @@ static int cs_wfo_label_drain(void *cont
+ 	return error;
+ }
+ 
+-int cs7542_fe_live_wfo_register(struct cs7542_fe_live *owner,
++static int cs_wfo_endpoint_register(struct cs7542_fe_live *owner,
+ 			      struct net_device *conduit,
+ 			      struct pci_dev *pci, struct net_device *wireless,
+ 			      enum cs7542_wfo_vif_kind kind,
+-			      struct cs7542_wfo_endpoint_info *info)
++			      struct cs_wfo_endpoint **result, bool *created)
+ {
+ 	struct cs_wfo_endpoint *ep = NULL;
+ 	struct device *parent;
+@@ -311,7 +339,7 @@ int cs7542_fe_live_wfo_register(struct c
+ 	int error = -ENODEV;
+ 
+ 	ASSERT_RTNL();
+-	if (!owner || !conduit || !pci || !wireless || !info ||
++	if (!owner || !conduit || !pci || !wireless ||
+ 	    (kind != CS7542_WFO_STATION && kind != CS7542_WFO_AP) ||
+ 	    pci->vendor != PCI_VENDOR_ID_ATHEROS ||
+ 	    (pci->device != 0x0033 && pci->device != 0x003c) ||
+@@ -339,8 +367,8 @@ int cs7542_fe_live_wfo_register(struct c
+ 			candidate->dev, lockdep_is_held(&owner->lock));
+ 
+ 		if (registered == wireless) {
+-			if (candidate->kind != kind) {
+-				error = -ESTALE;
++			if (candidate->kind != kind || rcu_access_pointer(candidate->ingress)) {
++				error = -EOPNOTSUPP;
+ 				goto unlock;
+ 			}
+ 			ep = candidate;
+@@ -363,24 +391,17 @@ int cs7542_fe_live_wfo_register(struct c
+ 	ep->paused = !netif_running(wireless) || !netif_carrier_ok(wireless);
+ 	ep->owner = owner;
+ 	dev_hold(wireless);
+-	error = cs_wfo_observe_start(ep, wireless);
+-	if (error) {
+-		dev_put(wireless);
+-		goto unlock;
+-	}
++	spin_lock_init(&ep->cache_lock);
++	memset(ep->cache, 0, sizeof(ep->cache));
+ 	rcu_assign_pointer(ep->dev, wireless);
++	*created = true;
+ found:
+-	*info = (struct cs7542_wfo_endpoint_info) {
+-		.epoch = ep->epoch,
+-		.ifindex = wireless->ifindex,
+-		.label = ep->label,
+-	};
++	*result = ep;
+ 	error = 0;
+ unlock:
+ 	mutex_unlock(&owner->lock);
+ 	return error;
+ }
+-EXPORT_SYMBOL_GPL(cs7542_fe_live_wfo_register);
+ 
+ int cs7542_fe_live_wfo_endpoint(struct cs7542_fe_live *owner, u32 ifindex,
+ 			      struct cs7542_wfo_endpoint_info *out)
+@@ -401,7 +422,8 @@ int cs7542_fe_live_wfo_endpoint(struct c
+ 		struct net_device *dev = rcu_dereference_protected(ep->dev,
+ 						lockdep_is_held(&owner->lock));
+ 
+-		if (dev && !READ_ONCE(ep->paused) && dev->ifindex == ifindex &&
++		if (dev && rcu_access_pointer(ep->ingress) && !READ_ONCE(ep->paused) &&
++		    dev->ifindex == ifindex &&
+ 		    netif_running(dev) &&
+ 		    netif_carrier_ok(dev) && cs_wfo_plain_device(dev)) {
+ 			*out = (struct cs7542_wfo_endpoint_info) {
+@@ -425,26 +447,36 @@ int cs7542_wfo_setup_tc(struct pci_dev *
+ #if IS_ENABLED(CONFIG_CS7542_FT_LIVE_BRIDGE)
+ 	struct flow_block_offload *block = data;
+ 	struct cs7542_fe_live *owner, *found = NULL;
+-	struct cs7542_wfo_endpoint_info info;
++	struct cs_wfo_ingress *ingress;
++	struct cs_wfo_endpoint *ep;
+ 	struct net_device *conduit = NULL;
++	bool created = false;
+ 	int error = -ENODEV;
+ 
+-	if (type != TC_SETUP_FT || !block || !wireless ||
++	if (type != TC_SETUP_FT || !block || !block->block || !wireless ||
+ 	    block->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS ||
+ 	    !block->net || !net_eq(block->net, &init_net) ||
+ 	    !net_eq(dev_net(wireless), &init_net))
+ 		return -EOPNOTSUPP;
+-	if (block->command == FLOW_BLOCK_UNBIND)
++	if (block->command == FLOW_BLOCK_UNBIND) {
++		if (cs_wfo_ingress_remove(block->block, wireless, NULL))
++			cs_native_changed(CS_NATIVE_RECHECK_FDB, false);
+ 		return cs7542_ft_live_setup_wireless(NULL, wireless->ifindex,
+-						     type, data);
++						     type, data, NULL);
++	}
+ 	if (block->command != FLOW_BLOCK_BIND)
+ 		return -EOPNOTSUPP;
+ 	/* nft holds its flow-block writer, not RTNL. Never wait on RTNL
+ 	 * here: netdevice teardown takes those locks in the other order.
+-	 * Retained UNBIND above only edits mutex-protected metadata.
++	 * UNBIND above fences packet readers without taking RTNL.
+ 	 */
+ 	if (!rtnl_trylock())
+-		return -EBUSY;
++		return -EOPNOTSUPP;
++	ingress = kzalloc(sizeof(*ingress), GFP_KERNEL);
++	if (!ingress) {
++		rtnl_unlock();
++		return -EOPNOTSUPP;
++	}
+ 	mutex_lock(&cs_fe_live_owners_lock);
+ 	list_for_each_entry(owner, &cs_fe_live_owners, node) {
+ 		mutex_lock(&owner->lock);
+@@ -466,18 +498,36 @@ int cs7542_wfo_setup_tc(struct pci_dev *
+ owners_unlock:
+ 	mutex_unlock(&cs_fe_live_owners_lock);
+ 	if (!error)
+-		error = cs7542_fe_live_wfo_register(found, conduit, pci,
+-						 wireless, kind, &info);
++		error = cs_wfo_endpoint_register(found, conduit, pci, wireless,
++						 kind, &ep, &created);
+ 	/* Never acquire live_lock while holding an FE owner mutex. */
+ 	if (!error)
+ 		error = cs7542_ne_wfo_setup_tc(conduit, wireless->ifindex,
+-					    type, data);
++					      type, data, &ingress->identity);
++	if (!error) {
++		ingress->block = block->block;
++		ingress->dev = wireless;
++		ingress->endpoint = ep;
++		mutex_lock(&found->lock);
++		if (rcu_access_pointer(ep->dev) == wireless && !found->closing)
++			cs_wfo_ingress_publish(ingress);
++		else
++			kfree(ingress);
++		mutex_unlock(&found->lock);
++	} else {
++		kfree(ingress);
++		if (created) {
++			mutex_lock(&found->lock);
++			cs_wfo_remove(found, wireless);
++			mutex_unlock(&found->lock);
++		}
++	}
+ 	if (conduit)
+ 		dev_put(conduit);
+ 	if (found)
+ 		cs7542_fe_live_put(found);
+ 	rtnl_unlock();
+-	return error;
++	return error ? -EOPNOTSUPP : 0;
+ #else
+ 	return -EOPNOTSUPP;
+ #endif
+@@ -541,7 +591,8 @@ bool cs7542_fe_live_wfo_receive(struct c
+ 		    !cs_wfo_plain_device(dev))
+ 			continue;
+ 		if (receipt &&
+-		    (receipt->label != label || receipt->path.epoch != READ_ONCE(ep->epoch) ||
++		    ((edited && !cs_wfo_ingress_is(ep, receipt->path.block)) ||
++		     receipt->label != label || receipt->path.epoch != READ_ONCE(ep->epoch) ||
+ 		     (edited ? receipt->path.egress_ifindex :
+ 			       receipt->path.ingress_ifindex) != dev->ifindex))
+ 			continue;
+--- a/drivers/net/ethernet/cortina/cs_wfo_observe.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_observe.inc
+@@ -15,35 +15,33 @@ static unsigned int cs_wfo_cache_index(c
+ 	return jhash2(key, ARRAY_SIZE(key), ep->label) % ARRAY_SIZE(ep->cache);
+ }
+ 
+-static unsigned int cs_wfo_observe(void *private, struct sk_buff *skb,
+-				  const struct nf_hook_state *state)
++static bool cs_wfo_observe(const struct cs_wfo_ingress *ingress,
++			   struct sk_buff *skb, bool forward)
+ {
+-	struct cs_wfo_endpoint *ep = private;
+-	struct net_device *dev = rcu_dereference(ep->dev);
++	struct cs_wfo_endpoint *ep = ingress->endpoint;
++	const struct net_device *dev = ingress->dev;
+ 	struct cs_wfo_cached_input *entry;
+ 	struct cs_wfo_packet packet;
+ 	u8 header[114];
+ 	unsigned int bytes;
+ 
+-	if (state->in == dev && cs_wfo_try_inject(ep, skb))
+-		return NF_STOLEN;
+-	if (!dev || READ_ONCE(ep->paused) || state->in != dev || skb->dev != dev ||
+-	    !netif_running(dev) || !netif_carrier_ok(dev) ||
+-	    !cs_wfo_plain_device(dev) ||
+-	    skb_vlan_tag_present(skb) || skb_is_gso(skb) ||
++	if (rcu_access_pointer(ep->ingress) != ingress || READ_ONCE(ep->paused) ||
++	    skb->dev != dev || !netif_running(dev) || !netif_carrier_ok(dev) ||
++	    !cs_wfo_plain_device(dev) || skb_vlan_tag_present(skb) || skb_is_gso(skb) ||
+ 	    skb->ip_summed == CHECKSUM_PARTIAL ||
+ 	    skb->len > 1500 || !skb_mac_header_was_set(skb) ||
+ 	    skb_headroom(skb) < ETH_HLEN ||
+ 	    skb_mac_header(skb) != skb->data - ETH_HLEN)
+-		return NF_ACCEPT;
++		return false;
+ 	bytes = min_t(unsigned int, sizeof(header), skb->len + ETH_HLEN);
+ 	if (skb_copy_bits(skb, -ETH_HLEN, header, bytes) ||
+-	    !cs_wfo_packet_decode(header, bytes, skb->len + ETH_HLEN,
+-				  false, &packet))
+-		return NF_ACCEPT;
++	    !cs_wfo_packet_decode(header, bytes, skb->len + ETH_HLEN, false, &packet))
++		return false;
++	if (forward && cs_wfo_try_inject(ingress, skb, &packet))
++		return true;
+ 	entry = &ep->cache[cs_wfo_cache_index(ep, &packet)];
+ 	spin_lock_bh(&ep->cache_lock);
+-	if (READ_ONCE(ep->paused))
++	if (rcu_access_pointer(ep->ingress) != ingress || READ_ONCE(ep->paused))
+ 		goto unlock;
+ 	if (!entry->valid || !time_before(jiffies, entry->expires)) {
+ 		entry->packet = packet;
+@@ -59,9 +57,22 @@ static unsigned int cs_wfo_observe(void
+ 	entry->expires = jiffies + 2 * HZ;
+ unlock:
+ 	spin_unlock_bh(&ep->cache_lock);
+-	return NF_ACCEPT;
++	return false;
+ }
+ 
++bool cs7542_wfo_ingress(const struct flow_block *block, struct sk_buff *skb,
++		      const struct net_device *in, bool forward)
++{
++	struct cs_wfo_ingress *ingress;
++
++	hlist_for_each_entry_rcu(ingress, &cs_wfo_ingresses, node)
++		if (ingress->block == block && ingress->dev == in)
++			return cs_wfo_observe(ingress, skb, forward);
++
++	return false;
++}
++EXPORT_SYMBOL_GPL(cs7542_wfo_ingress);
++
+ static void cs_wfo_observe_pause(struct cs_wfo_endpoint *ep, bool paused)
+ {
+ 	spin_lock_bh(&ep->cache_lock);
+@@ -70,34 +81,45 @@ static void cs_wfo_observe_pause(struct
+ 	spin_unlock_bh(&ep->cache_lock);
+ }
+ 
+-static int cs_wfo_observe_start(struct cs_wfo_endpoint *ep,
+-			       struct net_device *dev)
++static void cs_wfo_ingress_publish(struct cs_wfo_ingress *ingress)
+ {
+-	int error;
++	struct cs_wfo_endpoint *ep = ingress->endpoint;
+ 
+-	spin_lock_init(&ep->cache_lock);
+-	memset(ep->cache, 0, sizeof(ep->cache));
+-	ep->hook = (struct nf_hook_ops) {
+-		.hook = cs_wfo_observe,
+-		.dev = dev,
+-		.priv = ep,
+-		.pf = NFPROTO_NETDEV,
+-		.hooknum = NF_NETDEV_INGRESS,
+-		.priority = NF_IP_PRI_FIRST,
+-	};
+-	error = nf_register_net_hook(&init_net, &ep->hook);
+-	if (!error)
+-		ep->hook_registered = true;
+-	return error;
+-}
+-
+-static void cs_wfo_observe_stop(struct cs_wfo_endpoint *ep)
+-{
+-	if (ep->hook_registered) {
+-		nf_unregister_net_hook(&init_net, &ep->hook);
+-		ep->hook_registered = false;
++	spin_lock_bh(&cs_wfo_ingress_lock);
++	rcu_assign_pointer(ep->ingress, ingress);
++	hlist_add_head_rcu(&ingress->node, &cs_wfo_ingresses);
++	spin_unlock_bh(&cs_wfo_ingress_lock);
++}
++
++static bool cs_wfo_ingress_remove(const struct flow_block *block,
++				   const struct net_device *dev,
++				   struct cs_wfo_endpoint *endpoint)
++{
++	struct cs_wfo_ingress *ingress;
++	bool removed = false;
++
++	spin_lock_bh(&cs_wfo_ingress_lock);
++	hlist_for_each_entry(ingress, &cs_wfo_ingresses, node) {
++		struct cs_wfo_endpoint *ep = ingress->endpoint;
++
++		if (ingress->dev != dev || (block && ingress->block != block) ||
++		    (endpoint && ep != endpoint))
++			continue;
++
++		spin_lock(&ep->owner->wfo_tx_lock);
++		spin_lock(&ep->cache_lock);
++		WRITE_ONCE(ep->injecting, false);
++		RCU_INIT_POINTER(ep->ingress, NULL);
++		memset(ep->cache, 0, sizeof(ep->cache));
++		spin_unlock(&ep->cache_lock);
++		spin_unlock(&ep->owner->wfo_tx_lock);
++		hlist_del_rcu(&ingress->node);
++		kfree_rcu(ingress, rcu);
++		removed = true;
++		break;
+ 	}
+-	/* Enclosing removal supplies synchronize_net before slot/dev release. */
++	spin_unlock_bh(&cs_wfo_ingress_lock);
++	return removed;
+ }
+ 
+ int cs7542_fe_live_wfo_lookup(struct cs7542_fe_live *owner, u32 ifindex,
+@@ -127,7 +149,7 @@ int cs7542_fe_live_wfo_lookup(struct cs7
+ 						lockdep_is_held(&owner->lock));
+ 		struct cs_wfo_cached_input *entry;
+ 
+-		if (!dev || READ_ONCE(ep->paused) || dev->ifindex != ifindex ||
++		if (!dev || !rcu_access_pointer(ep->ingress) || READ_ONCE(ep->paused) || dev->ifindex != ifindex ||
+ 		    !netif_running(dev) ||
+ 		    !netif_carrier_ok(dev) || !cs_wfo_plain_device(dev))
+ 			continue;
+--- a/drivers/net/ethernet/cortina/cs_wfo_receipt.h
++++ b/drivers/net/ethernet/cortina/cs_wfo_receipt.h
+@@ -19,7 +19,7 @@
+ /* Owner-built immutable identity, never supplied as an external row handle. */
+ struct cs_wfo_receipt_seed {
+ 	struct cs_fe_rule rule;
+-	unsigned long long epoch;
++	unsigned long long epoch, block;
+ 	u32 ingress_ifindex, egress_ifindex;
+ 	u8 ingress_smac[6];
+ };
+--- a/include/linux/cs7542_ft_live.h
++++ b/include/linux/cs7542_ft_live.h
+@@ -55,7 +55,7 @@ struct cs7542_ft_live *cs7542_ft_live_cr
+ int cs7542_ft_live_setup(struct cs7542_ft_live *live, int type, void *data);
+ /* Built-in wireless bridge only. NULL live is valid for a retained UNBIND. */
+ int cs7542_ft_live_setup_wireless(struct cs7542_ft_live *live, u32 ifindex,
+-				  int type, void *data);
++				  int type, void *data, u64 *identity);
+ /*
+  * Stop all CPU callback access before freeing the conduit. No owner MMIO
+  * lifetime promise: backend FE owner stop/reset is a separate ordered step.
+--- a/include/linux/cs7542_wfo_native.h
++++ b/include/linux/cs7542_wfo_native.h
+@@ -50,17 +50,11 @@ int cs7542_fe_live_wfo_lookup(struct cs7
+ 			      const struct cs_fe_rule *rule,
+ 			      struct cs7542_wfo_observation *out);
+ 
+-/*
+- * RTNL held, ordinary kernel objects only. The native wireless driver attests
+- * its vif kind; the built-in owner checks PCI ancestry and issues a label.
+- * No backports cfg80211/wiphy layout crosses this boundary. Registration
+- * does not grant packet admission or the WFO FE capability.
+- */
+-int cs7542_fe_live_wfo_register(struct cs7542_fe_live *owner,
+-				struct net_device *conduit,
+-				struct pci_dev *pci, struct net_device *wireless,
+-				enum cs7542_wfo_vif_kind kind,
+-				struct cs7542_wfo_endpoint_info *info);
++struct flow_block;
++
++/* Called from the selected nftables flowtable, under the network RCU read lock. */
++bool cs7542_wfo_ingress(const struct flow_block *block, struct sk_buff *skb,
++		      const struct net_device *in, bool forward);
+ 
+ /* Native NE NAPI only, skb still contains its full Ethernet header. */
+ bool cs7542_fe_live_wfo_receive(struct cs7542_fe_live *owner,
+@@ -81,6 +75,6 @@ int cs7542_wfo_setup_tc(struct pci_dev *
+ 			enum cs7542_wfo_vif_kind kind, int type, void *data);
+ /* Built-in NE adapter, validates the conduit before accessing private data. */
+ int cs7542_ne_wfo_setup_tc(struct net_device *conduit, u32 wireless_ifindex,
+-			   int type, void *data);
++			   int type, void *data, u64 *identity);
+ 
+ #endif
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <linux/kernel.h>
++#include <linux/cs7542_wfo_native.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/netfilter.h>
+@@ -376,6 +377,44 @@ nf_flow_offload_lookup(struct nf_flowtab
+ 	return flow_offload_lookup(flow_table, &tuple);
+ }
+ 
++/* Once the normal route, MTU and state checks pass, the hardware callback
++ * may consume the unchanged packet. A table miss is observation-only.
++ */
++#define NF_FLOW_FORWARD_CONSUMED 2
++
++static bool nf_flow_offload_cortina(struct nf_flowtable *flow_table,
++				    struct sk_buff *skb, const struct net_device *in,
++				    bool forward)
++{
++	if (!IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) || !in->ieee80211_ptr ||
++	    !nf_flowtable_hw_offload(flow_table))
++		return false;
++
++	return cs7542_wfo_ingress(&flow_table->flow_block, skb, in, forward);
++}
++
++static bool nf_flow_offload_cortina_forward(struct nf_flowtable *flow_table,
++					    struct flow_offload *flow,
++					    const struct flow_offload_tuple *tuple,
++					    struct sk_buff *skb,
++					    const struct net_device *in)
++{
++	unsigned int len = skb->len;
++
++	if (!IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) || flow->priority ||
++	    !test_bit(NF_FLOW_HW, &flow->flags) ||
++	    (tuple->xmit_type != FLOW_OFFLOAD_XMIT_NEIGH &&
++	     tuple->xmit_type != FLOW_OFFLOAD_XMIT_DIRECT) ||
++	    !nf_flow_offload_cortina(flow_table, skb, in, true))
++		return false;
++
++	flow_offload_refresh(flow_table, flow, false);
++	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
++		nf_ct_acct_update(flow->ct, tuple->dir, len);
++
++	return true;
++}
++
+ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 				   struct nf_flowtable *flow_table,
+ 				   struct flow_offload_tuple_rhash *tuplehash,
+@@ -403,6 +442,12 @@ static int nf_flow_offload_forward(struc
+ 		return 0;
+ 	}
+ 
++	if (IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) &&
++	    (!READ_ONCE(dev_net(skb->dev)->ipv4.sysctl_ip_fwd_update_priority) ||
++	     !rt_tos2priority(iph->tos)) &&
++	    nf_flow_offload_cortina_forward(flow_table, flow, &tuplehash->tuple, skb, ctx->in))
++		return NF_FLOW_FORWARD_CONSUMED;
++
+ 	if (skb_try_make_writable(skb, thoff + ctx->hdrsize))
+ 		return -1;
+ 
+@@ -447,10 +492,14 @@ nf_flow_offload_ip_hook(void *priv, stru
+ 	int ret;
+ 
+ 	tuplehash = nf_flow_offload_lookup(&ctx, flow_table, skb);
+-	if (!tuplehash)
++	if (!tuplehash) {
++		nf_flow_offload_cortina(flow_table, skb, state->in, false);
+ 		return NF_ACCEPT;
++	}
+ 
+ 	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb);
++	if (ret == NF_FLOW_FORWARD_CONSUMED)
++		return NF_STOLEN;
+ 	if (ret < 0)
+ 		return NF_DROP;
+ 	else if (ret == 0)
+@@ -699,6 +748,9 @@ static int nf_flow_offload_ipv6_forward(
+ 		return 0;
+ 	}
+ 
++	if (nf_flow_offload_cortina_forward(flow_table, flow, &tuplehash->tuple, skb, ctx->in))
++		return NF_FLOW_FORWARD_CONSUMED;
++
+ 	if (skb_try_make_writable(skb, thoff + ctx->hdrsize))
+ 		return -1;
+ 
+@@ -756,10 +808,14 @@ nf_flow_offload_ipv6_hook(void *priv, st
+ 	int ret;
+ 
+ 	tuplehash = nf_flow_offload_ipv6_lookup(&ctx, flow_table, skb);
+-	if (tuplehash == NULL)
++	if (!tuplehash) {
++		nf_flow_offload_cortina(flow_table, skb, state->in, false);
+ 		return NF_ACCEPT;
++	}
+ 
+ 	ret = nf_flow_offload_ipv6_forward(&ctx, flow_table, tuplehash, skb);
++	if (ret == NF_FLOW_FORWARD_CONSUMED)
++		return NF_STOLEN;
+ 	if (ret < 0)
+ 		return NF_DROP;
+ 	else if (ret == 0)
