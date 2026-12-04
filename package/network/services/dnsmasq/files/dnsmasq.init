@@ -1428,8 +1428,42 @@ start_service() {
 }
 
 reload_service() {
+	local instance="$1"
+	local cfg running=""
+
+	# The configuration file and what procd holds of the instance, less
+	# the state of its process
+	instance_sum() {
+		{
+			cat "${BASECONFIGFILE}.$1" 2>/dev/null
+			ubus call service list '{ "name": "dnsmasq", "verbose": true }' |
+				jsonfilter -e "@.dnsmasq.instances['$1']" |
+				sed -E 's/"(running|pid|exit_code)": *[^,}]*,? *//g'
+		} | md5sum | cut -d" " -f1
+	}
+
+	check_running() {
+		service_running "$1" && running="$running $1:$(instance_sum "$1")"
+	}
+
+	if [ -n "$instance" ]; then
+		check_running "$instance"
+	else
+		config_load dhcp
+		config_foreach check_running dnsmasq
+	fi
+
 	rc_procd start_service "$@"
-	procd_send_signal dnsmasq "$@"
+
+	# SIGHUP makes a running instance read its hosts files again. An
+	# instance that this reload starts, or that procd restarts because
+	# its configuration file or its parameters have changed, has just
+	# read them, and the signal would reach it before dnsmasq runs in
+	# its jail. That ends the instance or leaves it without a listener.
+	for cfg in $running; do
+		[ "${cfg#*:}" = "$(instance_sum "${cfg%%:*}")" ] &&
+			procd_send_signal dnsmasq "${cfg%%:*}"
+	done
 }
 
 stop_service() {
