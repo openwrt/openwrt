@@ -147,7 +147,7 @@ u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port)
 
 	regmap_read(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(port), &rate);
 
-	return rate & 0x3fff;
+	return rate & RTL838X_SCHED_P_EGR_RATE_MAX;
 }
 
 /* Sets the rate limit, 10MBit/s is equal to a rate value of 625 */
