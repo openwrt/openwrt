@@ -1,0 +1,37 @@
+From: Patryk Czaniecki <patrykczaniecki2k@proton.me>
+Subject: [PATCH] net: dsa: yt922x: fix SerDes mode field for base-X modes
+
+YT922x keeps the SerDes interface mode in bits 6:4 of the SDS register
+(YT922X_SERDES_MODE_M), but the YT92XX_SERDES_MODE_{REVSGMII,1000BASEX,
+100BASEX,2500BASEX} values were built with YT921X_SERDES_MODE(), which
+targets bits 9:7. yt922x_port_config() clears bits 6:4 and ORs in the
+value, so these modes were silently programmed as SGMII (mode 0).
+
+As a result 1000base-X and 2500base-X SFP modules never got a working
+link on the SFP port of the GL.iNet GL-BE14000: the PCS read back
+sds=0x0000 for 1000base-X, and the link partner answered Clause 37
+autonegotiation with SGMII code words.
+
+Build the values with YT922X_SERDES_MODE(). Tested on GL-BE14000 with
+a Huawei MA5671A GPON SFP (FS-mod firmware, Huawei identity): 2500base-X
+links reliably after cold boot, reboot and module reboot, 2 Gbps WAN.
+
+Signed-off-by: Patryk Czaniecki <patrykczaniecki2k@proton.me>
+---
+--- a/drivers/net/dsa/yt921x.h
++++ b/drivers/net/dsa/yt921x.h
+@@ -881,10 +881,10 @@
+ #define  YT922X_SERDES_MODE_M			GENMASK(6, 4)
+ #define   YT922X_SERDES_MODE(x)				FIELD_PREP(YT922X_SERDES_MODE_M, (x))
+ #define YT92XX_SERDES_MODE_SGMII		YT922X_SERDES_MODE(0)
+-#define YT92XX_SERDES_MODE_REVSGMII		YT921X_SERDES_MODE(1)
+-#define YT92XX_SERDES_MODE_1000BASEX		YT921X_SERDES_MODE(2)
+-#define YT92XX_SERDES_MODE_100BASEX		YT921X_SERDES_MODE(3)
+-#define YT92XX_SERDES_MODE_2500BASEX		YT921X_SERDES_MODE(4)
++#define YT92XX_SERDES_MODE_REVSGMII		YT922X_SERDES_MODE(1)
++#define YT92XX_SERDES_MODE_1000BASEX		YT922X_SERDES_MODE(2)
++#define YT92XX_SERDES_MODE_100BASEX		YT922X_SERDES_MODE(3)
++#define YT92XX_SERDES_MODE_2500BASEX		YT922X_SERDES_MODE(4)
+ #define YT92XX_SERDES_MODE_USXGMII		YT922X_SERDES_MODE(6)
+ #define YT92XX_SERDES_MODE_10GBASER		YT922X_SERDES_MODE(6)
+ #define YT922X_PORT_NUM			9
