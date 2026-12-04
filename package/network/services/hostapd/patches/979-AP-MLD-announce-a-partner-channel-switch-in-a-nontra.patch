@@ -1,0 +1,390 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 02:00:00 +0100
+Subject: [PATCH] AP MLD: announce a partner channel switch in a nontransmitted
+ BSSID profile
+
+Where an affiliated AP of an AP MLD is a nontransmitted BSSID and
+another affiliated AP switches its channel, IEEE Std 802.11be-2024,
+35.3.11 has the transmitted BSSID carry the Channel Switch Announcement,
+Extended Channel Switch Announcement and Max Channel Switch Time
+elements of the switching AP in its Per-STA Profile, in the Basic
+Multi-Link element of the Nontransmitted BSSID Profile. The profile
+carried the Basic Multi-Link element without that Per-STA Profile.
+
+Add the Per-STA Profiles of the switching partner links to the Basic
+Multi-Link element of each such profile, where the driver declares
+NL80211_EXT_FEATURE_STA_PROF_CNTDWN. The driver finds the counters in
+the profile and keeps them at the count of the switching link.
+
+The profile grows by one Per-STA Profile for the length of the switch.
+Reserve room for one in the length of the Multiple BSSID element, from
+the configuration and the driver of the BSS alone, as for the TID-To-Link
+Mapping element, so that a switch does not move the profile to another
+element or change the count of EMA elements.
+
+A Probe Response frame carries a profile that the Known BSSID element of
+the request names while a partner link of its AP MLD switches, so that
+the frame carries the elements of the switch (IEEE Std 802.11-2024,
+11.1.3.8.3 asks for the profiles not known to the STA at a minimum). The
+Nontransmitted BSSIDs Critical Update Flag of the frame takes the same
+profiles. A Reduced Neighbor Report entry of a partner of such a profile
+sets All Updates Included as for the own Basic Multi-Link element, where
+the frame carries the profile.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -572,9 +572,6 @@ static u8 * hostapd_eid_max_cs_time(stru
+ 
+ 
+ #ifdef CONFIG_IEEE80211BE
+-/* Subelement header, STA Control, STA Info, then the elements */
+-#define HOSTAPD_ML_CS_PROFILE_MAX_LEN (2 + 2 + 1 + HOSTAPD_ML_CS_ELEMS_MAX_LEN)
+-
+ static bool hostapd_ml_cs_profiles_capable(struct hostapd_data *hapd)
+ {
+ 	return hapd->conf->mld_ap && hapd->mld &&
+@@ -618,9 +615,9 @@ u8 * hostapd_eid_ml_cs(struct hostapd_da
+ /* A partial profile holds only the elements of the switch, with no Capability
+  * Information field (35.3.4.4). A link of complete_links has its complete
+  * profile, with those elements, in the same Basic Multi-Link element. */
+-static void hostapd_ml_cs_profiles_build(struct hostapd_data *hapd,
+-					 struct hostapd_ml_cs_profiles *cs,
+-					 u16 complete_links)
++void hostapd_ml_cs_profiles_build(struct hostapd_data *hapd,
++				  struct hostapd_ml_cs_profiles *cs,
++				  u16 complete_links)
+ {
+ 	struct hostapd_data *link_bss;
+ 
+@@ -695,7 +692,7 @@ void hostapd_ml_cs_profiles_offs(const s
+ }
+ 
+ 
+-static void hostapd_ml_cs_profiles_free(struct hostapd_ml_cs_profiles *cs)
++void hostapd_ml_cs_profiles_free(struct hostapd_ml_cs_profiles *cs)
+ {
+ 	wpabuf_free(cs->buf);
+ 	cs->buf = NULL;
+@@ -1104,16 +1101,19 @@ static size_t hostapd_probe_resp_elems_l
+ }
+ 
+ 
+-/* The Basic Multi-Link element of the transmitted BSSID carries the Per-STA
+- * Profiles of a channel switch. In an ML Probe Response frame, that of the
+- * probed AP MLD carries them too, beside the complete profiles of the
+- * requested links. */
+-static void hostapd_probe_resp_rnr_cs(struct probe_resp_params *params,
++/* The Basic Multi-Link elements of the transmitted BSSID and of the
++ * nontransmitted BSSID profiles carry the Per-STA Profiles of a channel switch.
++ * In an ML Probe Response frame, that of the probed AP MLD carries them too,
++ * beside the complete profiles of the requested links. */
++static void hostapd_probe_resp_rnr_cs(struct hostapd_data *hapd_probed,
++				      struct probe_resp_params *params,
+ 				      struct hostapd_rnr_cs *cs)
+ {
+ 	os_memset(cs, 0, sizeof(*cs));
+ 	hostapd_rnr_cs_add(cs, 0);
+ #ifdef CONFIG_IEEE80211BE
++	hostapd_mbssid_rnr_cs(hapd_probed, WLAN_FC_STYPE_PROBE_RESP,
++			      params->known_bss, params->known_bss_len, cs);
+ 	if (!params->mld_info)
+ 		return;
+ 
+@@ -1228,7 +1228,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 
+ 	pos = hostapd_eid_chsw_wrapper(hapd, pos);
+ 
+-	hostapd_probe_resp_rnr_cs(params, &rnr_cs);
++	hostapd_probe_resp_rnr_cs(hapd_probed, params, &rnr_cs);
+ 	pos = hostapd_eid_rnr(hapd, pos, WLAN_FC_STYPE_PROBE_RESP, true,
+ 			      !params->req, &rnr_cs);
+ 	pos = hostapd_eid_fils_indic(hapd, pos, 0);
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -42,10 +42,18 @@ size_t hostapd_get_rsn_override_elems_le
+ #ifdef CONFIG_IEEE80211BE
+ /* CSA, ECSA, Max Channel Switch Time */
+ #define HOSTAPD_ML_CS_ELEMS_MAX_LEN (5 + 6 + 6)
++/* Subelement header, STA Control, STA Info, then the elements */
++#define HOSTAPD_ML_CS_PROFILE_MAX_LEN (2 + 2 + 1 + HOSTAPD_ML_CS_ELEMS_MAX_LEN)
++
++struct hostapd_ml_cs_profiles;
+ 
+ bool hostapd_ml_cs_profile_link(struct hostapd_data *hapd,
+ 				struct hostapd_data *link_bss);
+ u8 * hostapd_eid_ml_cs(struct hostapd_data *link_bss, u8 *eid, u8 **counter);
++void hostapd_ml_cs_profiles_build(struct hostapd_data *hapd,
++				  struct hostapd_ml_cs_profiles *cs,
++				  u16 complete_links);
++void hostapd_ml_cs_profiles_free(struct hostapd_ml_cs_profiles *cs);
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ u8 * hostapd_unsol_bcast_probe_resp(struct hostapd_data *hapd,
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -12763,13 +12763,17 @@ void hostapd_rnr_cs_add(struct hostapd_r
+ }
+ 
+ 
+-/* A Beacon frame carries the Basic Multi-Link element of the transmitted
+- * BSSID with the Per-STA Profiles of a channel switch */
++/* A Beacon frame carries the Basic Multi-Link elements of the transmitted
++ * BSSID and of each nontransmitted BSSID profile with the Per-STA Profiles of
++ * a channel switch */
+ void hostapd_rnr_cs_beacon(struct hostapd_data *hapd,
+ 			   struct hostapd_rnr_cs *cs)
+ {
+ 	os_memset(cs, 0, sizeof(*cs));
+ 	hostapd_rnr_cs_add(cs, 0);
++#ifdef CONFIG_IEEE80211BE
++	hostapd_mbssid_rnr_cs(hapd, WLAN_FC_STYPE_BEACON, NULL, 0, cs);
++#endif /* CONFIG_IEEE80211BE */
+ }
+ 
+ 
+@@ -13166,6 +13170,74 @@ static bool mbssid_known_bss(struct host
+ 
+ 
+ #ifdef CONFIG_IEEE80211BE
++/* While a partner link of the AP MLD of the BSS switches its channel, the
++ * profile stays in the frame also where the STA knows it, so that the frame
++ * carries the elements of the switch (IEEE Std 802.11be-2024, 35.3.11; IEEE
++ * Std 802.11-2024, 11.1.3.8.3 asks for the unknown profiles at a minimum) */
++static bool mbssid_profile_cs(struct hostapd_data *bss)
++{
++	struct hostapd_data *link_bss;
++
++	if (!bss->conf->mld_ap || !bss->mld)
++		return false;
++
++	for_each_mld_link(link_bss, bss)
++		if (hostapd_ml_cs_profile_link(bss, link_bss))
++			return true;
++
++	return false;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
++static bool mbssid_profile_skip(struct hostapd_data *bss, const u8 *known_bss,
++				size_t known_bss_len)
++{
++	if (!bss || !bss->conf || !bss->started)
++		return true;
++#ifdef CONFIG_IEEE80211BE
++	if (mbssid_profile_cs(bss))
++		return false;
++#endif /* CONFIG_IEEE80211BE */
++	return mbssid_known_bss(bss, known_bss, known_bss_len);
++}
++
++
++#ifdef CONFIG_IEEE80211BE
++/* For ML Probe Response frame, the solicited hapd's MLE will be in the frame
++ * body */
++static bool mbssid_profile_ml(struct hostapd_data *bss,
++			      struct hostapd_data *hapd, u32 frame_type)
++{
++	return bss->conf->mld_ap &&
++		(bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP);
++}
++
++
++/* The nontransmitted BSSID profiles of a frame carry the Basic Multi-Link
++ * element of their AP MLD with the Per-STA Profiles of a channel switch */
++void hostapd_mbssid_rnr_cs(struct hostapd_data *hapd_probed, u32 frame_type,
++			   const u8 *known_bss, size_t known_bss_len,
++			   struct hostapd_rnr_cs *cs)
++{
++	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
++	size_t i;
++
++	if (!hapd->iconf->mbssid)
++		return;
++
++	for (i = 1; i < hapd->iface->num_bss; i++) {
++		struct hostapd_data *bss = hapd->iface->bss[i];
++
++		if (!mbssid_profile_skip(bss, known_bss, known_bss_len) &&
++		    mbssid_profile_ml(bss, hapd_probed, frame_type))
++			hostapd_rnr_cs_add(cs, i);
++	}
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
++#ifdef CONFIG_IEEE80211BE
+ /* The Nontransmitted BSSIDs Critical Update Flag of a transmitted BSSID
+  * affiliated with an AP MLD covers the profiles of the same frame (IEEE Std
+  * 802.11be-2024, 9.4.1.4) */
+@@ -13182,8 +13254,7 @@ bool hostapd_mbssid_crit_update(struct h
+ 	for (i = 1; i < iface->num_bss; i++) {
+ 		struct hostapd_data *bss = iface->bss[i];
+ 
+-		if (bss && bss->conf && bss->started &&
+-		    !mbssid_known_bss(bss, known_bss, known_bss_len) &&
++		if (!mbssid_profile_skip(bss, known_bss, known_bss_len) &&
+ 		    hostapd_link_remove_critical_update(bss))
+ 			return true;
+ 	}
+@@ -13267,6 +13338,27 @@ static size_t hostapd_mbssid_ttlm(struct
+ 
+ 	return len;
+ }
++
++
++/* The reserve keeps a channel switch of a partner link from moving the
++ * profile to another element; it depends on the BSS alone */
++static size_t hostapd_mbssid_ml_cs(struct hostapd_data *bss,
++				   struct hostapd_ml_cs_profiles *cs,
++				   size_t *reserve)
++{
++	size_t len;
++
++	hostapd_ml_cs_profiles_build(bss, cs, 0);
++	len = cs->buf ? wpabuf_len(cs->buf) : 0;
++
++	*reserve = 0;
++	if (bss->conf->mld_ap &&
++	    (bss->iface->drv_flags2 & WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN) &&
++	    len < HOSTAPD_ML_CS_PROFILE_MAX_LEN)
++		*reserve = HOSTAPD_ML_CS_PROFILE_MAX_LEN - len;
++
++	return len;
++}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+@@ -13299,11 +13391,11 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+ 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
+ 		size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
++		size_t cs_reserve = 0;
+ 		u8 ie_count = 0;
+ 		bool non_inherit_ttlm = false;
+ 
+-		if (!bss || !bss->conf || !bss->started ||
+-		    mbssid_known_bss(bss, known_bss, known_bss_len))
++		if (mbssid_profile_skip(bss, known_bss, known_bss_len))
+ 			continue;
+ 
+ 		/*
+@@ -13351,12 +13443,15 @@ static size_t hostapd_eid_mbssid_elem_le
+ 			ie_count++;
+ 
+ #ifdef CONFIG_IEEE80211BE
+-		/* For ML Probe Response frame, the solicited hapd's MLE will
+-		 * be in the frame body */
+-		if (bss->conf->mld_ap &&
+-		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
++		if (mbssid_profile_ml(bss, hapd, frame_type)) {
++			struct hostapd_ml_cs_profiles cs;
++
+ 			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
+ 				bss, NULL, ml_probe_resp, false);
++			nontx_profile_len += hostapd_mbssid_ml_cs(bss, &cs,
++								  &cs_reserve);
++			hostapd_ml_cs_profiles_free(&cs);
++		}
+ 
+ 		nontx_profile_len += hostapd_mbssid_ttlm(
+ 			bss, tx_bss, frame_type, ie_count, buf,
+@@ -13367,7 +13462,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ 			nontx_profile_len += 4 + ie_count + 1 +
+ 				non_inherit_ttlm;
+ 
+-		nontx_profile_len += ttlm_reserve;
++		nontx_profile_len += ttlm_reserve + cs_reserve;
+ 		if (len + nontx_profile_len > 255) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
+@@ -13486,13 +13581,12 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		u8 *eid_len_pos, *nontx_bss_start = eid;
+ 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
+ 		u8 ie_count = 0, non_inherit_ie[4];
+-		size_t auth_len = 0, xrate_len, ttlm_reserve = 0;
++		size_t auth_len = 0, xrate_len, ttlm_reserve = 0, cs_reserve = 0;
+ 		u16 capab_info;
+ 		u8 mbssindex;
+ 		bool non_inherit_ttlm = false;
+ 
+-		if (!bss || !bss->conf || !bss->started ||
+-		    mbssid_known_bss(bss, known_bss, known_bss_len))
++		if (mbssid_profile_skip(bss, known_bss, known_bss_len))
+ 			continue;
+ 		conf = bss->conf;
+ 
+@@ -13567,13 +13661,15 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
+ 			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
+ #ifdef CONFIG_IEEE80211BE
+-		/* For ML Probe Response frame, the solicited hapd's MLE will
+-		 * be in the frame body */
+-		if (bss->conf->mld_ap &&
+-		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
+-			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
+-							      ml_probe_resp,
+-							      false);
++		if (mbssid_profile_ml(bss, hapd, frame_type)) {
++			struct hostapd_ml_cs_profiles cs;
++
++			hostapd_mbssid_ml_cs(bss, &cs, &cs_reserve);
++			eid = hostapd_eid_eht_basic_ml(bss, eid, NULL,
++						       ml_probe_resp, false,
++						       &cs);
++			hostapd_ml_cs_profiles_free(&cs);
++		}
+ 
+ 		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
+ 					   &non_inherit_ttlm, &ttlm_reserve);
+@@ -13592,7 +13688,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 
+ 		*eid_len_pos = (eid - eid_len_pos) - 1;
+ 
+-		elem_len += eid - nontx_bss_start + ttlm_reserve;
++		elem_len += eid - nontx_bss_start + ttlm_reserve + cs_reserve;
+ 		if (elem_len > 255) {
+ 			eid = nontx_bss_start;
+ 			break;
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -134,6 +134,10 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
+ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
+ 				     u8 *eid, struct mld_info *mld_info,
+ 				     bool include_mld_id, bool include_bpcc);
++u8 * hostapd_eid_eht_basic_ml(struct hostapd_data *hapd,
++			      u8 *eid, struct mld_info *mld_info,
++			      bool include_mld_id, bool include_bpcc,
++			      struct hostapd_ml_cs_profiles *cs);
+ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
+ 				    struct sta_info *info,
+ 				    bool include_mld_id, bool include_pbcc);
+@@ -306,6 +310,9 @@ struct hostapd_rnr_cs {
+ void hostapd_rnr_cs_add(struct hostapd_rnr_cs *cs, size_t idx);
+ void hostapd_rnr_cs_beacon(struct hostapd_data *hapd,
+ 			   struct hostapd_rnr_cs *cs);
++void hostapd_mbssid_rnr_cs(struct hostapd_data *hapd_probed, u32 frame_type,
++			   const u8 *known_bss, size_t known_bss_len,
++			   struct hostapd_rnr_cs *cs);
+ u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
+ 		     bool include_mld_params, bool tmpl,
+ 		     const struct hostapd_rnr_cs *cs);
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -495,10 +495,10 @@ static void hostapd_eid_eht_ml_cs_link(s
+ }
+ 
+ 
+-static u8 * hostapd_eid_eht_basic_ml(struct hostapd_data *hapd,
+-				     u8 *eid, struct mld_info *mld_info,
+-				     bool include_mld_id, bool include_bpcc,
+-				     struct hostapd_ml_cs_profiles *cs)
++u8 * hostapd_eid_eht_basic_ml(struct hostapd_data *hapd,
++			      u8 *eid, struct mld_info *mld_info,
++			      bool include_mld_id, bool include_bpcc,
++			      struct hostapd_ml_cs_profiles *cs)
+ {
+ 	struct wpabuf *buf;
+ 	u16 control;
