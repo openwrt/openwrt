@@ -34,7 +34,7 @@ Signed-off-by: Michael Zavertkin <misha.zavertkin@mail.ru>
  
  	i2c->sda_num = chan->sda_num;
  	return 0;
-@@ -495,6 +497,9 @@ static int rtl9300_i2c_probe(struct plat
+@@ -501,6 +503,9 @@ static int rtl9300_i2c_probe(struct plat
  		scl_num = 0;
  	i2c->scl_num = (u8)scl_num;
  
@@ -44,7 +44,7 @@ Signed-off-by: Michael Zavertkin <misha.zavertkin@mail.ru>
  	platform_set_drvdata(pdev, i2c);
  
  	drv_data = device_get_match_data(i2c->dev);
-@@ -653,6 +658,7 @@ static const struct of_device_id i2c_rtl
+@@ -658,6 +663,7 @@ static const struct of_device_id i2c_rtl
  	{ .compatible = "realtek,rtl9312-i2c", .data = (void *) &rtl9310_i2c_drv_data },
  	{ .compatible = "realtek,rtl9313-i2c", .data = (void *) &rtl9310_i2c_drv_data },
  	{ .compatible = "realtek,rtl9607-i2c", .data = (void *) &rtl9607_i2c_drv_data },
