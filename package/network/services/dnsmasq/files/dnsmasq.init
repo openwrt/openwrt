@@ -180,8 +180,16 @@ append_connmark_allowlist() {
 	xappend "--connmark-allowlist=$1"
 }
 
+# An interface that is not up has no layer 3 device. The device of its
+# configuration is the same one for most protocols, and with the name of the
+# interface in its place dnsmasq would not leave out a notinterface entry.
+listen_device() {
+	network_get_device "$1" "$2" || network_get_physdev "$1" "$2" ||
+		eval "$1=\$2"
+}
+
 append_interface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--interface=$ifname"
 }
 
@@ -190,7 +198,7 @@ append_listenaddress() {
 }
 
 append_notinterface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--except-interface=$ifname"
 }
 
@@ -1338,6 +1346,20 @@ add_interface_trigger()
 	[ -n "$interface" ] && [ $ignore -eq 0 ] && trigger_interfaces="$trigger_interfaces $interface"
 }
 
+add_listen_trigger()
+{
+	local interface interfaces notinterfaces ifname
+
+	# The device of a listed interface is looked up when the configuration
+	# is written. Write it again once an interface that was not up is.
+	config_get interfaces "$1" interface
+	config_get notinterfaces "$1" notinterface
+	for interface in $interfaces $notinterfaces; do
+		network_get_device ifname "$interface" ||
+			trigger_interfaces="$trigger_interfaces $interface"
+	done
+}
+
 add_vrf_trigger()
 {
 	local vrf interface
@@ -1361,6 +1383,7 @@ service_triggers()
 	config_load dhcp
 	config_foreach add_interface_trigger dhcp
 	config_foreach add_interface_trigger relay
+	config_foreach add_listen_trigger dnsmasq
 	config_foreach add_vrf_trigger dnsmasq
 
 	for interface in $(printf '%s\n' $trigger_interfaces | sort -u); do
