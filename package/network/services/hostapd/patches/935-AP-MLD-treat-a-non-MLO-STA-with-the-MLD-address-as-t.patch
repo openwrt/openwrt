@@ -483,7 +483,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG, "%s: Removing STA " MACSTR " from kernel driver",
  		   hapd->conf->iface, MAC2STR(sta->addr));
  	if (hostapd_drv_sta_remove(hapd, sta->addr) &&
-@@ -2410,8 +2418,8 @@ void ap_sta_link_event(struct hostapd_da
+@@ -2419,8 +2427,8 @@ void ap_sta_link_event(struct hostapd_da
  }
  
  
@@ -494,7 +494,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tmp_hapd;
  
-@@ -2594,6 +2602,24 @@ bool ap_sta_is_mld(struct hostapd_data *
+@@ -2603,6 +2611,24 @@ bool ap_sta_is_mld(struct hostapd_data *
  #else /* CONFIG_IEEE80211BE */
  	return false;
  #endif /* CONFIG_IEEE80211BE */
@@ -535,7 +535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Negotiated TID-to-link mapping, on the station of the association
  	 * link (IEEE Std 802.11be-2024, 35.3.7.2.3) */
-@@ -540,11 +547,15 @@ void ap_sta_delayed_1x_auth_fail_disconn
+@@ -541,11 +548,15 @@ void ap_sta_delayed_1x_auth_fail_disconn
  					    unsigned timeout);
  int ap_sta_pending_delayed_1x_auth_fail_disconnect(struct hostapd_data *hapd,
  						   struct sta_info *sta);

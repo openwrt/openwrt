@@ -40,7 +40,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_sta_remove(hapd, sta);
  	mlme_deauthenticate_indication(hapd, sta, sta->deauth_reason);
  }
-@@ -2251,7 +2253,6 @@ void ap_sta_deauth_cb(struct hostapd_dat
+@@ -2260,7 +2262,6 @@ void ap_sta_deauth_cb(struct hostapd_dat
  		wpa_printf(MSG_DEBUG, "Ignore deauth cb for test frame");
  		return;
  	}
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	eloop_cancel_timeout(ap_sta_deauth_cb_timeout, hapd, sta);
  	ap_sta_deauth_cb_timeout(hapd, sta);
  }
-@@ -2263,7 +2264,6 @@ void ap_sta_disassoc_cb(struct hostapd_d
+@@ -2272,7 +2273,6 @@ void ap_sta_disassoc_cb(struct hostapd_d
  		wpa_printf(MSG_DEBUG, "Ignore disassoc cb for test frame");
  		return;
  	}
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	eloop_cancel_timeout(ap_sta_disassoc_cb_timeout, hapd, sta);
  	ap_sta_disassoc_cb_timeout(hapd, sta);
  }
-@@ -2282,6 +2282,8 @@ void ap_sta_clear_disconnect_timeouts(st
+@@ -2291,6 +2291,8 @@ void ap_sta_clear_disconnect_timeouts(st
  			   "%s: Removed ap_sta_disassoc_cb_timeout timeout for "
  			   MACSTR,
  			   hapd->conf->iface, MAC2STR(sta->addr));

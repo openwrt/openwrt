@@ -406,6 +406,7 @@ hostapd_ubus_sta_security_add(struct sta_info *sta)
 {
 	struct wpa_state_machine *sm = sta->wpa_sm;
 	int akm, pairwise, proto;
+	const char *auth_alg;
 	void *security;
 
 	if (!(sta->flags & WLAN_STA_AUTHORIZED) || !sm)
@@ -420,6 +421,9 @@ hostapd_ubus_sta_security_add(struct sta_info *sta)
 	security = blobmsg_open_table(&b, "security");
 	blobmsg_add_string(&b, "akm", wpa_key_mgmt_txt(akm, proto));
 	blobmsg_add_string(&b, "pairwise_cipher", wpa_cipher_txt(pairwise));
+	auth_alg = ap_sta_auth_alg_txt(sta->auth_alg);
+	if (auth_alg)
+		blobmsg_add_string(&b, "auth_alg", auth_alg);
 	blobmsg_close_table(&b, security);
 }
 
