@@ -376,21 +376,38 @@ probe/assoc/auth requests via object subscribe.
  		ap_free_sta(hapd, sta);
  		break;
  	}
-@@ -1884,17 +1888,30 @@ void ap_sta_set_authorized_event(struct
+@@ -1857,6 +1861,26 @@ bool ap_sta_set_authorized_flag(struct h
+ }
+ 
+ 
++const char * ap_sta_auth_alg_txt(u16 auth_alg)
++{
++	static const char * const auth_algs[] = {
++		[WLAN_AUTH_OPEN] = "open",
++		[WLAN_AUTH_SHARED_KEY] = "shared",
++		[WLAN_AUTH_FT] = "ft",
++		[WLAN_AUTH_SAE] = "sae",
++		[WLAN_AUTH_FILS_SK] = "fils-sk",
++		[WLAN_AUTH_FILS_SK_PFS] = "fils-sk-pfs",
++		[WLAN_AUTH_FILS_PK] = "fils-pk",
++		[WLAN_AUTH_PASN] = "pasn",
++	};
++
++	if (auth_alg < ARRAY_SIZE(auth_algs))
++		return auth_algs[auth_alg];
++
++	return NULL;
++}
++
++
+ void ap_sta_set_authorized_event(struct hostapd_data *hapd,
+ 				 struct sta_info *sta, int authorized)
+ {
+@@ -1884,17 +1908,20 @@ void ap_sta_set_authorized_event(struct
  		os_snprintf(buf, sizeof(buf), MACSTR, MAC2STR(sta->addr));
  
  	if (authorized) {
-+		static const char * const auth_algs[] = {
-+			[WLAN_AUTH_OPEN] = "open",
-+			[WLAN_AUTH_SHARED_KEY] = "shared",
-+			[WLAN_AUTH_FT] = "ft",
-+			[WLAN_AUTH_SAE] = "sae",
-+			[WLAN_AUTH_FILS_SK] = "fils-sk",
-+			[WLAN_AUTH_FILS_SK_PFS] = "fils-sk-pfs",
-+			[WLAN_AUTH_FILS_PK] = "fils-pk",
-+			[WLAN_AUTH_PASN] = "pasn",
-+		};
-+		const char *auth_alg = NULL;
++		const char *auth_alg;
  		const u8 *dpp_pkhash;
  		const char *keyid;
  		char dpp_pkhash_buf[100];
@@ -407,12 +424,11 @@ probe/assoc/auth requests via object subscribe.
  
  #ifdef CONFIG_P2P
  		if (wpa_auth_get_ip_addr(sta->wpa_sm, ip_addr_buf) == 0) {
-@@ -1906,6 +1923,13 @@ void ap_sta_set_authorized_event(struct
+@@ -1906,6 +1933,12 @@ void ap_sta_set_authorized_event(struct
  		}
  #endif /* CONFIG_P2P */
  
-+		if (sta->auth_alg < ARRAY_SIZE(auth_algs))
-+			auth_alg = auth_algs[sta->auth_alg];
++		auth_alg = ap_sta_auth_alg_txt(sta->auth_alg);
 +
 +		if (auth_alg)
 +			os_snprintf(alg_buf, sizeof(alg_buf),
@@ -421,7 +437,7 @@ probe/assoc/auth requests via object subscribe.
  		keyid = ap_sta_wpa_get_keyid(hapd, sta);
  		if (keyid) {
  			os_snprintf(keyid_buf, sizeof(keyid_buf),
-@@ -1930,17 +1954,19 @@ void ap_sta_set_authorized_event(struct
+@@ -1930,17 +1963,19 @@ void ap_sta_set_authorized_event(struct
  				    " vlanid=%u", sta->vlan_id);
  #endif /* CONFIG_NO_VLAN */
  
@@ -463,6 +479,14 @@ probe/assoc/auth requests via object subscribe.
  	struct os_reltime backlogged_until;
  #endif /* CONFIG_AIRTIME_POLICY */
  
+@@ -428,6 +430,7 @@ void ap_sta_disconnect(struct hostapd_da
+ 
+ bool ap_sta_set_authorized_flag(struct hostapd_data *hapd, struct sta_info *sta,
+ 				int authorized);
++const char * ap_sta_auth_alg_txt(u16 auth_alg);
+ void ap_sta_set_authorized_event(struct hostapd_data *hapd,
+ 				 struct sta_info *sta, int authorized);
+ bool ap_sta_set_authorized(struct hostapd_data *hapd,
 --- a/src/ap/vlan_init.c
 +++ b/src/ap/vlan_init.c
 @@ -22,6 +22,7 @@
