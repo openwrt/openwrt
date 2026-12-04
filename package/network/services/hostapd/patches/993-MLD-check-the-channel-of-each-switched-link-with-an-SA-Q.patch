@@ -1,0 +1,748 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 20:00:00 +0100
+Subject: [PATCH] MLD: check the channel of each switched link with an SA
+ Query
+
+After a channel switch, a STA with OCV starts the SA Query procedure on
+the new channel once it can transmit there (IEEE Std 802.11-2024
+11.9.3.2), and an AP with OCV disconnects a STA that does not (11.8.8.2).
+IEEE Std 802.11be-2024 does not change either rule for the STAs of an
+MLD, and a STA of a link that a TID-to-link mapping disables sends
+nothing on that link (35.3.7.2.1).
+
+wpa_supplicant started the procedure only for the channel switch of the
+association link, on any link with a channel. Start it for the channel
+switch of each link, on that link and with its OCI. The procedures run
+one after the other, since the SME runs one SA Query at a time. A link
+that is not active has no channel. For a dormant link, which a mapping
+disables, the procedure waits until the link is active again; the
+driver reports the active and the dormant links once after the
+association and at each change (NL80211_CMD_LINKS_CHANGED). For a link
+that the driver keeps inactive by its own choice, the procedure starts
+at once on an active link, with the OCI of that link, as before; the AP
+checks the OCI against the link that receives the frame (12.2.10). A
+running procedure whose link becomes inactive stops and goes back to
+the queue. disable_sa_query also suppresses these procedures, for tests.
+The queue belongs to one association: a new association, also a roam
+without a disassociation event, clears it, and a procedure from it
+starts only while the association is complete, not before the 4-way
+handshake. A queued procedure that meets a rekey starts when the
+association is complete again.
+
+hostapd set the post-CSA deadline also where a mapping disables the
+switched link for the station, which then cannot meet it. Remember the
+switch of such a link instead, start the deadline when an advertised or
+a negotiated mapping enables the link again, and stop a running deadline
+when a mapping disables the link before the SA Query arrives. Each
+station gets a deadline of its own, so that the start of one does not
+move the end of another. The deadline of a non-AP MLD is on the entry
+of its association link, and an SA Query Request on any of its links
+meets it, since the request for a link that is not active goes on
+another link.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1486,27 +1486,22 @@ void hostapd_event_ch_switch(struct host
+ 	    !(hapd->iface->drv_flags2 &
+ 	      WPA_DRIVER_FLAGS2_SA_QUERY_OFFLOAD_AP)) {
+ 		struct sta_info *sta;
+-		bool check_sa_query = false;
+ 
+ 		for (sta = hapd->sta_list; sta; sta = sta->next) {
+ 			/* A stock non-AP MLD sends the post-CSA SA Query only
+ 			 * for a switch of its association link */
+-			if (hostapd_sta_is_link_sta(hapd, sta))
++			if (hostapd_sta_is_link_sta(hapd, sta) ||
++			    !wpa_auth_uses_ocv(sta->wpa_sm) ||
++			    (sta->flags & WLAN_STA_WNM_SLEEP_MODE))
+ 				continue;
+ 
+-			if (wpa_auth_uses_ocv(sta->wpa_sm) &&
+-			    !(sta->flags & WLAN_STA_WNM_SLEEP_MODE)) {
+-				sta->post_csa_sa_query = 1;
+-				check_sa_query = true;
++			if (hostapd_ocv_sta_link_disabled(hapd, sta)) {
++				hostapd_ocv_csa_deadline_stop(hapd, sta);
++				sta->post_csa_sa_query_pending = 1;
++				continue;
+ 			}
+-		}
+ 
+-		if (check_sa_query) {
+-			wpa_printf(MSG_DEBUG,
+-				   "OCV: Check post-CSA SA Query initiation in 15 seconds");
+-			eloop_register_timeout(15, 0,
+-					       hostapd_ocv_check_csa_sa_query,
+-					       hapd, NULL);
++			hostapd_ocv_csa_deadline_start(hapd, sta);
+ 		}
+ 	}
+ #endif /* CONFIG_OCV */
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -2061,6 +2061,10 @@ static void hostapd_adv_ttlm_update(stru
+ 		hostapd_mld_crit_update_start(hapd);
+ 	hostapd_mld_beacons_update(hapd);
+ 	hostapd_ubus_notify_adv_ttlm(hapd);
++#ifdef CONFIG_OCV
++	if (links_changed)
++		hostapd_ocv_csa_links_update(hapd);
++#endif /* CONFIG_OCV */
+ }
+ 
+ 
+@@ -2419,10 +2423,6 @@ void hostapd_free_hapd_data(struct hosta
+ #endif /* CONFIG_NO_RRM */
+ 	fils_hlp_deinit(hapd);
+ 
+-#ifdef CONFIG_OCV
+-	eloop_cancel_timeout(hostapd_ocv_check_csa_sa_query, hapd, NULL);
+-#endif /* CONFIG_OCV */
+-
+ #ifdef CONFIG_IEEE80211BE
+ 	hostapd_cs_target_time_cancel(hapd);
+ #endif /* CONFIG_IEEE80211BE */
+@@ -6282,7 +6282,9 @@ void hostapd_new_assoc_sta(struct hostap
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+-	sta->post_csa_sa_query = 0;
++#ifdef CONFIG_OCV
++	hostapd_ocv_csa_deadline_stop(hapd, sta);
++#endif /* CONFIG_OCV */
+ 
+ #ifdef CONFIG_P2P
+ 	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
+@@ -7608,24 +7610,90 @@ void hostapd_periodic_iface(struct hosta
+ 
+ 
+ #ifdef CONFIG_OCV
+-void hostapd_ocv_check_csa_sa_query(void *eloop_ctx, void *timeout_ctx)
++static void hostapd_ocv_csa_sa_query_timeout(void *eloop_ctx,
++					     void *timeout_ctx)
+ {
+ 	struct hostapd_data *hapd = eloop_ctx;
+-	struct sta_info *sta;
++	struct sta_info *sta = timeout_ctx;
++
++	sta->post_csa_sa_query = 0;
++	wpa_printf(MSG_DEBUG, "OCV: OCVC STA " MACSTR
++		   " did not start SA Query after CSA - disconnect",
++		   MAC2STR(sta->addr));
++	ap_sta_disconnect(hapd, sta, sta->addr,
++			  WLAN_REASON_PREV_AUTH_NOT_VALID);
++}
+ 
+-	wpa_printf(MSG_DEBUG, "OCV: Post-CSA SA Query initiation check");
++
++void hostapd_ocv_csa_deadline_start(struct hostapd_data *hapd,
++				    struct sta_info *sta)
++{
++	wpa_printf(MSG_DEBUG, "OCV: Check post-CSA SA Query initiation of "
++		   MACSTR " in 15 seconds", MAC2STR(sta->addr));
++	sta->post_csa_sa_query = 1;
++	sta->post_csa_sa_query_pending = 0;
++	eloop_cancel_timeout(hostapd_ocv_csa_sa_query_timeout, hapd, sta);
++	eloop_register_timeout(15, 0, hostapd_ocv_csa_sa_query_timeout, hapd,
++			       sta);
++}
++
++
++void hostapd_ocv_csa_deadline_stop(struct hostapd_data *hapd,
++				   struct sta_info *sta)
++{
++	sta->post_csa_sa_query = 0;
++	sta->post_csa_sa_query_pending = 0;
++	eloop_cancel_timeout(hostapd_ocv_csa_sa_query_timeout, hapd, sta);
++}
++
++
++/* IEEE Std 802.11-2024, 11.9.3.2: a STA starts the post-CSA SA Query once it
++ * can transmit on the new channel, and a STA of a link that a mapping disables
++ * sends nothing on it (IEEE Std 802.11be-2024, 35.3.7.2.1) */
++bool hostapd_ocv_sta_link_disabled(struct hostapd_data *hapd,
++				   struct sta_info *sta)
++{
++#ifdef CONFIG_IEEE80211BE
++	return ap_sta_is_mld(hapd, sta) &&
++		hostapd_mld_sta_tx_link_id(hapd, sta) != hapd->mld_link_id;
++#else /* CONFIG_IEEE80211BE */
++	return false;
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
++static void hostapd_ocv_csa_link_update(struct hostapd_data *hapd)
++{
++	struct sta_info *sta;
+ 
+ 	for (sta = hapd->sta_list; sta; sta = sta->next) {
+-		if (!sta->post_csa_sa_query)
+-			continue;
++		bool disabled = hostapd_ocv_sta_link_disabled(hapd, sta);
+ 
+-		wpa_printf(MSG_DEBUG, "OCV: OCVC STA " MACSTR
+-			   " did not start SA Query after CSA - disconnect",
+-			   MAC2STR(sta->addr));
+-		ap_sta_disconnect(hapd, sta, sta->addr,
+-				  WLAN_REASON_PREV_AUTH_NOT_VALID);
++		if (disabled && sta->post_csa_sa_query) {
++			hostapd_ocv_csa_deadline_stop(hapd, sta);
++			sta->post_csa_sa_query_pending = 1;
++		} else if (!disabled && sta->post_csa_sa_query_pending) {
++			hostapd_ocv_csa_deadline_start(hapd, sta);
++		}
+ 	}
+ }
++
++
++/* A link that a TID-to-link mapping enables again starts the deadline of the
++ * channel switches it had while disabled, and one that it disables again stops
++ * a deadline */
++void hostapd_ocv_csa_links_update(struct hostapd_data *hapd)
++{
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	for_each_mld_link(link_bss, hapd)
++		hostapd_ocv_csa_link_update(link_bss);
++#endif /* CONFIG_IEEE80211BE */
++}
+ #endif /* CONFIG_OCV */
+ 
+ 
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -1017,7 +1017,13 @@ void hostapd_periodic_iface(struct hosta
+ int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
+ bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
+ void hostapd_owe_update_trans(struct hostapd_iface *iface);
+-void hostapd_ocv_check_csa_sa_query(void *eloop_ctx, void *timeout_ctx);
++void hostapd_ocv_csa_deadline_start(struct hostapd_data *hapd,
++				    struct sta_info *sta);
++void hostapd_ocv_csa_deadline_stop(struct hostapd_data *hapd,
++				   struct sta_info *sta);
++bool hostapd_ocv_sta_link_disabled(struct hostapd_data *hapd,
++				   struct sta_info *sta);
++void hostapd_ocv_csa_links_update(struct hostapd_data *hapd);
+ int hostapd_check_max_sta(struct hostapd_data *hapd);
+ 
+ void hostapd_switch_color(struct hostapd_data *hapd, u64 bitmap);
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -3324,6 +3324,9 @@ static int hostapd_neg_ttlm_apply(struct
+ 
+ 	wpa_printf(MSG_DEBUG, "MLD: Negotiated TTLM of " MACSTR " %s",
+ 		   MAC2STR(sta->addr), ttlm ? "set" : "cleared");
++#ifdef CONFIG_OCV
++	hostapd_ocv_csa_links_update(hapd);
++#endif /* CONFIG_OCV */
+ 	return 0;
+ }
+ 
+--- a/src/ap/ieee802_11_shared.c
++++ b/src/ap/ieee802_11_shared.c
+@@ -339,8 +339,19 @@ void ieee802_11_sa_query_action(struct h
+ #endif /* CONFIG_OCV */
+ 
+ 	if (action_type == WLAN_SA_QUERY_REQUEST) {
+-		if (sta)
+-			sta->post_csa_sa_query = 0;
++#ifdef CONFIG_OCV
++		if (sta) {
++			struct hostapd_data *assoc_hapd = hapd;
++			struct sta_info *assoc_sta;
++
++			/* The post-CSA deadline of a non-AP MLD is on its
++			 * association link, and a request on any link meets it */
++			assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta,
++							     &assoc_hapd);
++			hostapd_ocv_csa_deadline_stop(assoc_hapd,
++						      assoc_sta ? assoc_sta : sta);
++		}
++#endif /* CONFIG_OCV */
+ 		ieee802_11_send_sa_query_resp(hapd, sa, trans_id);
+ 		return;
+ 	}
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -554,6 +554,9 @@ void ap_free_sta(struct hostapd_data *ha
+ 	ap_sta_clear_disconnect_timeouts(hapd, sta);
+ 	ap_sta_clear_assoc_timeout(hapd, sta);
+ 	sae_clear_retransmit_timer(hapd, sta);
++#ifdef CONFIG_OCV
++	hostapd_ocv_csa_deadline_stop(hapd, sta);
++#endif /* CONFIG_OCV */
+ 
+ 	ieee802_1x_free_station(hapd, sta);
+ 
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -188,6 +188,8 @@ struct sta_info {
+ 	unsigned int external_dh_updated:1;
+ 	unsigned int post_csa_sa_query:1;
+ 	unsigned int deauth_follows_disassoc:1;
++	/* channel switch of a link that a mapping disabled for the STA */
++	unsigned int post_csa_sa_query_pending:1;
+ 
+ 	u16 auth_alg;
+ 
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -7146,6 +7146,14 @@ enum wpa_event_type {
+ 	 * Described in wpa_event_data.btwt_members.
+ 	 */
+ 	EVENT_BTWT_MEMBERS,
++
++	/**
++	 * EVENT_LINKS_CHANGED - The active or the dormant links of the
++	 * association of a non-AP MLD changed
++	 *
++	 * Described in wpa_event_data.links_changed.
++	 */
++	EVENT_LINKS_CHANGED,
+ };
+ 
+ 
+@@ -8247,6 +8255,17 @@ union wpa_event_data {
+ 	} btwt_members;
+ 
+ 	/**
++	 * struct links_changed - Data for EVENT_LINKS_CHANGED
++	 * @active_links: Bitmap of the active links, which have a channel
++	 * @dormant_links: Bitmap of the links that a TID-to-link mapping
++	 *	disables
++	 */
++	struct links_changed {
++		u16 active_links;
++		u16 dormant_links;
++	} links_changed;
++
++	/**
+ 	 * struct pasn_auth - Data for EVENT_PASN_AUTH
+ 	 */
+ 	struct pasn_auth pasn_auth;
+--- a/src/drivers/driver_common.c
++++ b/src/drivers/driver_common.c
+@@ -118,6 +118,7 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(BTWT_ENDED);
+ 	E2S(BTWT_STARTED);
+ 	E2S(BTWT_MEMBERS);
++	E2S(LINKS_CHANGED);
+ 	}
+ 
+ 	return "UNKNOWN";
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -217,6 +217,7 @@ static const char * nl80211_command_to_s
+ 	C2S(NL80211_CMD_ADD_BROADCAST_TWT)
+ 	C2S(NL80211_CMD_DEL_BROADCAST_TWT)
+ 	C2S(NL80211_CMD_BROADCAST_TWT_MEMBERS)
++	C2S(NL80211_CMD_LINKS_CHANGED)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S
+@@ -5129,6 +5130,30 @@ static void nl80211_btwt_members_event(s
+ }
+ 
+ 
++static void nl80211_links_changed_event(struct i802_bss *bss,
++					struct nlattr *tb[])
++{
++	union wpa_event_data data;
++
++	if (!tb[NL80211_ATTR_MLO_ACTIVE_LINKS] ||
++	    !tb[NL80211_ATTR_MLO_DORMANT_LINKS])
++		return;
++
++	os_memset(&data, 0, sizeof(data));
++	data.links_changed.active_links =
++		nla_get_u16(tb[NL80211_ATTR_MLO_ACTIVE_LINKS]);
++	data.links_changed.dormant_links =
++		nla_get_u16(tb[NL80211_ATTR_MLO_DORMANT_LINKS]);
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Links changed - active 0x%x dormant 0x%x",
++		   data.links_changed.active_links,
++		   data.links_changed.dormant_links);
++
++	wpa_supplicant_event(bss->ctx, EVENT_LINKS_CHANGED, &data);
++}
++
++
+ /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
+ static bool nl80211_tbtt_age(struct nlattr *attr, s64 *age_us)
+ {
+@@ -5593,6 +5618,10 @@ static void do_process_drv_event(struct
+ 		if (is_ap_interface(drv->nlmode))
+ 			nl80211_btwt_members_event(bss, tb);
+ 		break;
++	case NL80211_CMD_LINKS_CHANGED:
++		if (is_sta_interface(drv->nlmode))
++			nl80211_links_changed_event(bss, tb);
++		break;
+ 	case NL80211_CMD_ASSOC_MLO_RECONF:
+ 		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
+ 		break;
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -1709,6 +1709,16 @@
+  *	MLD. Not sent when the schedule is deleted; at a stop of the link, the
+  *	removal of the last member station sends it with 0 members.
+  *
++ * @NL80211_CMD_LINKS_CHANGED: Notification that the active or the dormant
++ *	links of a non-AP MLD changed during its association, for example by a
++ *	TID-to-link mapping of the AP MLD or by the driver.
++ *	It is also sent once after a successful MLO association, after the
++ *	association result. One change of the links can come as more than one
++ *	notification.
++ *	%NL80211_ATTR_MLO_ACTIVE_LINKS and %NL80211_ATTR_MLO_DORMANT_LINKS give
++ *	the new links. A link that is not active has no channel, and its
++ *	affiliated STA transmits nothing on it.
++ *
+  * @NL80211_CMD_MAX: highest used command number
+  * @__NL80211_CMD_AFTER_LAST: internal use
+  */
+@@ -2012,6 +2022,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_DEL_BROADCAST_TWT,
+ 	NL80211_CMD_BROADCAST_TWT_MEMBERS,
+ 
++	NL80211_CMD_LINKS_CHANGED,
++
+ 	/* add new commands above here */
+ 
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3579,6 +3591,12 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
+  *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
+  *
++ * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
++ *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
++ * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
++ *	MLD (u16), which a TID-to-link mapping disables, in
++ *	%NL80211_CMD_LINKS_CHANGED.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4209,6 +4227,9 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MLO_LINK_ADDR,
+ 
++	NL80211_ATTR_MLO_ACTIVE_LINKS,
++	NL80211_ATTR_MLO_DORMANT_LINKS,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -8035,6 +8035,16 @@ void supplicant_event(void *ctx, enum wp
+ 				wpa_s, WPA_BSS_FREQ_CHANGED_FLAG,
+ 				wpa_s->links[data->ch_switch.link_id].bss);
+ 		}
++
++		if (wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME)
++			sme_event_link_ch_switch(wpa_s,
++						 data->ch_switch.link_id);
++		break;
++	case EVENT_LINKS_CHANGED:
++		if (data && (wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME))
++			sme_event_links_changed(
++				wpa_s, data->links_changed.active_links,
++				data->links_changed.dormant_links);
+ 		break;
+ 	case EVENT_CH_SWITCH_STARTED:
+ 	case EVENT_CH_SWITCH:
+--- a/wpa_supplicant/sme.c
++++ b/wpa_supplicant/sme.c
+@@ -52,6 +52,7 @@ static void sme_auth_timer(void *eloop_c
+ static void sme_assoc_timer(void *eloop_ctx, void *timeout_ctx);
+ static void sme_obss_scan_timeout(void *eloop_ctx, void *timeout_ctx);
+ static void sme_stop_sa_query(struct wpa_supplicant *wpa_s);
++static void sme_sa_query_link_resume(struct wpa_supplicant *wpa_s);
+ static int sme_validate_basic_mle(const struct ieee802_11_elems *elems,
+ 				  const u8 *addr);
+ #ifdef CONFIG_IEEE8021X_AUTH
+@@ -5573,6 +5574,10 @@ void sme_associate(struct wpa_supplicant
+ 
+ 	/* Save auth type, in case we need to retry after comeback timer. */
+ 	wpa_s->sme.assoc_auth_type = auth_type;
++	wpa_s->sme.dormant_links = 0;
++	wpa_s->sme.sa_query_links = 0;
++	wpa_s->sme.sa_query_inactive_links = 0;
++	wpa_s->sme.sa_query_link_set = false;
+ 
+ #ifdef CONFIG_FILS
+ 	if (auth_type == WLAN_AUTH_FILS_SK ||
+@@ -6554,6 +6559,9 @@ void sme_state_changed(struct wpa_suppli
+ 	}
+ 	if (wpa_s->wpa_state != WPA_AUTHENTICATING)
+ 		eloop_cancel_timeout(sme_auth_timer, wpa_s, NULL);
++	/* The queued post-CSA SA Queries wait while a rekey runs */
++	if (wpa_s->wpa_state == WPA_COMPLETED && wpa_s->sme.sa_query_links)
++		sme_sa_query_link_resume(wpa_s);
+ }
+ 
+ 
+@@ -6573,6 +6581,9 @@ void sme_clear_on_disassoc(struct wpa_su
+ 	sme_802_1x_auth_data_free(wpa_s);
+ #endif /* CONFIG_IEEE8021X_AUTH */
+ 	sme_stop_sa_query(wpa_s);
++	wpa_s->sme.sa_query_links = 0;
++	wpa_s->sme.sa_query_inactive_links = 0;
++	wpa_s->sme.dormant_links = 0;
+ }
+ 
+ 
+@@ -6908,6 +6919,20 @@ static int sme_check_sa_query_timeout(st
+ }
+ 
+ 
++static int sme_sa_query_channel_info(struct wpa_supplicant *wpa_s,
++				     struct wpa_channel_info *ci)
++{
++	if (!wpa_s->sme.sa_query_link_set)
++		return wpas_ap_oci_channel_info(wpa_s, ci);
++
++	if (wpa_drv_channel_info(wpa_s, wpa_s->sme.sa_query_link_id, ci) ||
++	    !ci->frequency)
++		return -1;
++
++	return 0;
++}
++
++
+ static void sme_send_sa_query_req(struct wpa_supplicant *wpa_s,
+ 				  const u8 *trans_id)
+ {
+@@ -6927,7 +6952,7 @@ static void sme_send_sa_query_req(struct
+ 	if (wpa_sm_ocv_enabled(wpa_s->wpa)) {
+ 		struct wpa_channel_info ci;
+ 
+-		if (wpas_ap_oci_channel_info(wpa_s, &ci) != 0) {
++		if (sme_sa_query_channel_info(wpa_s, &ci) != 0) {
+ 			wpa_printf(MSG_WARNING,
+ 				   "Failed to get channel info for OCI element in SA Query Request frame");
+ 			return;
+@@ -7017,6 +7042,7 @@ static void sme_stop_sa_query(struct wpa
+ 	os_free(wpa_s->sme.sa_query_trans_id);
+ 	wpa_s->sme.sa_query_trans_id = NULL;
+ 	wpa_s->sme.sa_query_count = 0;
++	wpa_s->sme.sa_query_link_set = false;
+ }
+ 
+ 
+@@ -7055,23 +7081,145 @@ void sme_event_unprot_disconnect(struct
+ }
+ 
+ 
+-void sme_event_ch_switch(struct wpa_supplicant *wpa_s)
++static void sme_sa_query_start_delayed(struct wpa_supplicant *wpa_s)
+ {
+ 	unsigned int usec;
+ 	u32 _rand;
+ 
++	if (os_get_random((u8 *) &_rand, sizeof(_rand)) < 0)
++		_rand = os_random();
++	usec = _rand % (sa_query_ch_switch_max_delay + 1);
++	eloop_register_timeout(0, usec, sme_sa_query_timer, wpa_s, NULL);
++}
++
++
++static bool sme_post_csa_sa_query_enabled(struct wpa_supplicant *wpa_s)
++{
+ 	if (wpa_s->wpa_state != WPA_COMPLETED ||
+ 	    !wpa_sm_ocv_enabled(wpa_s->wpa))
++		return false;
++#ifdef CONFIG_TESTING_OPTIONS
++	if (wpa_s->disable_sa_query)
++		return false;
++#endif /* CONFIG_TESTING_OPTIONS */
++	return true;
++}
++
++
++void sme_event_ch_switch(struct wpa_supplicant *wpa_s)
++{
++	/* The channel switch of each link of an MLD, the association link
++	 * included, takes sme_event_link_ch_switch() */
++	if (wpa_s->valid_links || !sme_post_csa_sa_query_enabled(wpa_s))
+ 		return;
+ 
+ 	wpa_dbg(wpa_s, MSG_DEBUG,
+ 		"SME: Channel switch completed - trigger new SA Query to verify new operating channel");
+ 	sme_stop_sa_query(wpa_s);
++	sme_sa_query_start_delayed(wpa_s);
++}
+ 
+-	if (os_get_random((u8 *) &_rand, sizeof(_rand)) < 0)
+-		_rand = os_random();
+-	usec = _rand % (sa_query_ch_switch_max_delay + 1);
+-	eloop_register_timeout(0, usec, sme_sa_query_timer, wpa_s, NULL);
++
++static bool sme_sa_query_running(struct wpa_supplicant *wpa_s)
++{
++	return wpa_s->sme.sa_query_count > 0 ||
++		eloop_is_timeout_registered(sme_sa_query_timer, wpa_s, NULL);
++}
++
++
++/* A link that is not active, for example one that a TID-to-link mapping
++ * disables, has no channel, and its STA sends no frame on it (IEEE Std
++ * 802.11be-2024, 35.3.7.2.1) */
++static bool sme_link_has_channel(struct wpa_supplicant *wpa_s, int link_id)
++{
++	struct wpa_channel_info ci;
++
++	return (wpa_s->valid_links & BIT(link_id)) &&
++		!wpa_drv_channel_info(wpa_s, link_id, &ci) && ci.frequency;
++}
++
++
++/* A dormant link waits until it is active again. A link that is
++ * inactive by the choice of the driver gets the SA Query on an active link,
++ * with the OCI of that link (IEEE Std 802.11-2024, 12.2.10). */
++static void sme_sa_query_link_next(struct wpa_supplicant *wpa_s)
++{
++	int link_id;
++
++	if (!sme_post_csa_sa_query_enabled(wpa_s))
++		return;
++
++	for_each_link(wpa_s->sme.sa_query_links, link_id) {
++		bool active = sme_link_has_channel(wpa_s, link_id);
++
++		wpa_s->sme.sa_query_links &= ~BIT(link_id);
++		if (!(wpa_s->valid_links & BIT(link_id)))
++			continue;
++
++		if (!active && (wpa_s->sme.dormant_links & BIT(link_id))) {
++			wpa_dbg(wpa_s, MSG_DEBUG,
++				"SME: SA Query for the channel switch of link %d waits for the link to become active",
++				link_id);
++			wpa_s->sme.sa_query_inactive_links |= BIT(link_id);
++			continue;
++		}
++
++		if (active)
++			wpa_dbg(wpa_s, MSG_DEBUG,
++				"SME: Channel switch of link %d completed - trigger new SA Query to verify its new operating channel",
++				link_id);
++		else
++			wpa_dbg(wpa_s, MSG_DEBUG,
++				"SME: Channel switch of inactive link %d completed - trigger new SA Query on an active link",
++				link_id);
++		wpa_s->sme.sa_query_link_set = active;
++		wpa_s->sme.sa_query_link_id = link_id;
++		sme_sa_query_start_delayed(wpa_s);
++		return;
++	}
++}
++
++
++static void sme_sa_query_link_resume(struct wpa_supplicant *wpa_s)
++{
++	if (!sme_sa_query_running(wpa_s))
++		sme_sa_query_link_next(wpa_s);
++}
++
++
++/* IEEE Std 802.11-2024, 11.9.3.2 for each affiliated STA: the SA Query starts
++ * once the STA can transmit on the new channel */
++void sme_event_link_ch_switch(struct wpa_supplicant *wpa_s, int link_id)
++{
++	if (!sme_post_csa_sa_query_enabled(wpa_s))
++		return;
++
++	wpa_s->sme.sa_query_links |= BIT(link_id);
++	sme_sa_query_link_resume(wpa_s);
++}
++
++
++void sme_event_links_changed(struct wpa_supplicant *wpa_s, u16 active_links,
++			     u16 dormant_links)
++{
++	u16 ready;
++
++	wpa_s->sme.dormant_links = dormant_links;
++
++	if (wpa_s->sme.sa_query_link_set &&
++	    !(active_links & BIT(wpa_s->sme.sa_query_link_id))) {
++		wpa_dbg(wpa_s, MSG_DEBUG,
++			"SME: Link %d became inactive - stop its SA Query",
++			wpa_s->sme.sa_query_link_id);
++		wpa_s->sme.sa_query_links |= BIT(wpa_s->sme.sa_query_link_id);
++		sme_stop_sa_query(wpa_s);
++	}
++
++	wpa_s->sme.sa_query_inactive_links &= wpa_s->valid_links;
++	ready = wpa_s->sme.sa_query_inactive_links & active_links;
++	wpa_s->sme.sa_query_inactive_links &= ~ready;
++	wpa_s->sme.sa_query_links |= ready;
++	sme_sa_query_link_resume(wpa_s);
+ }
+ 
+ 
+@@ -7161,6 +7309,7 @@ static void sme_process_sa_query_respons
+ 	wpa_dbg(wpa_s, MSG_DEBUG, "SME: Reply to pending SA Query received "
+ 		"from " MACSTR, MAC2STR(sa));
+ 	sme_stop_sa_query(wpa_s);
++	sme_sa_query_link_next(wpa_s);
+ }
+ 
+ 
+--- a/wpa_supplicant/sme.h
++++ b/wpa_supplicant/sme.h
+@@ -31,6 +31,9 @@ void sme_event_disassoc(struct wpa_suppl
+ void sme_event_unprot_disconnect(struct wpa_supplicant *wpa_s, const u8 *sa,
+ 				 const u8 *da, u16 reason_code);
+ void sme_event_ch_switch(struct wpa_supplicant *wpa_s);
++void sme_event_link_ch_switch(struct wpa_supplicant *wpa_s, int link_id);
++void sme_event_links_changed(struct wpa_supplicant *wpa_s, u16 active_links,
++			     u16 dormant_links);
+ void sme_sa_query_rx(struct wpa_supplicant *wpa_s, const u8 *da, const u8 *sa,
+ 		     const u8 *data, size_t len, int link_id);
+ void sme_state_changed(struct wpa_supplicant *wpa_s);
+@@ -111,6 +114,17 @@ static inline void sme_event_ch_switch(s
+ {
+ }
+ 
++static inline void sme_event_link_ch_switch(struct wpa_supplicant *wpa_s,
++					    int link_id)
++{
++}
++
++static inline void sme_event_links_changed(struct wpa_supplicant *wpa_s,
++					   u16 active_links,
++					   u16 dormant_links)
++{
++}
++
+ static inline void sme_state_changed(struct wpa_supplicant *wpa_s)
+ {
+ }
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1161,6 +1161,16 @@ struct wpa_supplicant {
+ 					* sa_query_count octets of pending
+ 					* SA Query transaction identifiers */
+ 		struct os_reltime sa_query_start;
++		bool sa_query_link_set; /* SA Query in progress on
++					 * sa_query_link_id for its channel
++					 * switch */
++		u8 sa_query_link_id;
++		u16 sa_query_links; /* links whose channel switch waits for an
++				     * SA Query */
++		u16 sa_query_inactive_links; /* of those, dormant links that
++					      * wait to become active */
++		u16 dormant_links; /* from the last EVENT_LINKS_CHANGED of the
++				    * association */
+ 		struct os_reltime last_unprot_disconnect;
+ 		enum { HT_SEC_CHAN_UNKNOWN,
+ 		       HT_SEC_CHAN_ABOVE,

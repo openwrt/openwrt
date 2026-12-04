@@ -1,14 +1,15 @@
 From: Felix Fietkau <nbd@nbd.name>
 Date: Fri, 30 Oct 2026 12:00:00 +0100
-Subject: [PATCH] AP MLD: expect no SA Query of a non-AP MLD after a channel
- switch
+Subject: [PATCH] AP MLD: expect the post-CSA SA Query of a non-AP MLD on its
+ association link
 
 After a channel switch, hostapd_event_ch_switch() marks each OCV station
 of the BSS and disconnects it after 15 s unless an SA Query Request
-arrives on that link. A non-AP MLD gets the channel from protected Beacon
-frames of the setup link (IEEE Std 802.11be-2024 12.2.10), and
-wpa_supplicant sends no SA Query for a switch on a link other than the
-association link. Mark no non-AP MLD.
+arrives on that link (IEEE Std 802.11-2024 11.8.8.2). wpa_supplicant
+reports the channel switch of a non-AP MLD, and starts the SA Query,
+only for the association link, so a switch of another link disconnected
+an OCV non-AP MLD. Mark a non-AP MLD only where the switched link is its
+association link.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -18,9 +19,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		bool check_sa_query = false;
  
  		for (sta = hapd->sta_list; sta; sta = sta->next) {
-+			/* An MLD validates a channel change from the Beacon
-+			 * frames of the setup link (802.11be 12.2.10) */
-+			if (ap_sta_is_mld(hapd, sta))
++			/* A stock non-AP MLD sends the post-CSA SA Query only
++			 * for a switch of its association link */
++			if (hostapd_sta_is_link_sta(hapd, sta))
 +				continue;
 +
  			if (wpa_auth_uses_ocv(sta->wpa_sm) &&
