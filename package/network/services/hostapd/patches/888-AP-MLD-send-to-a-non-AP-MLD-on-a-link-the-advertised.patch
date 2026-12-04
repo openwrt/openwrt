@@ -11,20 +11,24 @@ link. IEEE Std 802.11be-2024, 35.3.7.2.1: "If a link is disabled for a
 non-AP MLD, it shall not be used for individually addressed frame
 exchange ..., including Management and Control frames". A non-AP MLD
 that associated through such a link suspends it (35.3.7.2.1,
-35.3.7.2.4) and misses message 3 of the 4-way handshake, so the
-association fails.
+35.3.7.2.4) and does not receive these frames.
 
 A negotiated mapping disables links in the same way. Send such a frame
 on the link of the hapd where the mappings enable it, else on the first
 setup link of the station that the established advertised mapping and
-the negotiated mapping enable: the EAPOL frames before the
-station is authorized and the frames of hostapd_drv_send_mlme(),
-hostapd_drv_sta_deauth() and hostapd_drv_sta_disassoc() with that link,
+the negotiated mapping enable: the frames of hostapd_drv_send_mlme(),
+hostapd_drv_sta_deauth() and hostapd_drv_sta_disassoc() and the EAPOL
+frames of ieee802_1x_send() to an authorized station with that link,
 and the Action frames on its frequency, since mac80211 sends a frame to
 an MLO station on the link whose channel is the frequency of the frame.
 A station that is not yet associated keeps the link of its frame
 exchange, and a frame from the address of a link stays on that link,
 since mac80211 sends it nowhere else without a remain-on-channel.
+
+The EAPOL frames of a station that is not authorized stay on the
+association link. IEEE Std 802.11be-2024 12.7.6.1 sends each message of
+the 4-way handshake on the link of the latest (Re)Association exchange
+while RSNA is not established (13.4.2 for the FT 4-way handshake).
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
@@ -98,12 +102,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -340,6 +340,8 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -340,6 +340,10 @@ void hostapd_link_reconf_resp_tx_status(
  					const struct ieee80211_mgmt *mgmt,
  					size_t len, int ok);
  u16 hostapd_mld_neg_ttlm_capa(struct hostapd_data *hapd);
 +int hostapd_mld_sta_tx_link_id(struct hostapd_data *hapd,
 +			       struct sta_info *sta);
++int hostapd_mld_sta_eapol_link_id(struct hostapd_data *hapd,
++				  struct sta_info *sta);
  void hostapd_neg_ttlm_resp_tx_status(struct hostapd_data *hapd,
  				     struct sta_info *sta,
  				     const struct ieee80211_mgmt *mgmt,
@@ -120,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u16 hostapd_neg_ttlm_links(const struct eht_neg_ttlm *ttlm)
  {
  	u16 links = 0;
-@@ -2911,6 +2915,37 @@ static u16 hostapd_neg_ttlm_links(const
+@@ -2911,6 +2915,49 @@ static u16 hostapd_neg_ttlm_links(const
  }
  
  
@@ -155,6 +161,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
++/* Before RSNA, the EAPOL frames use the association link (IEEE Std
++ * 802.11be-2024, 12.7.6.1) */
++int hostapd_mld_sta_eapol_link_id(struct hostapd_data *hapd,
++				  struct sta_info *sta)
++{
++	if (!sta || !(sta->flags & WLAN_STA_AUTHORIZED))
++		return hapd->mld_link_id;
++
++	return hostapd_mld_sta_tx_link_id(hapd, sta);
++}
++
++
  /* The map of one TID: setup links of the station alone, none that an
   * advertised mapping disables for all TIDs (35.3.7.2.4), and with support
   * value 1 the map of TID 0 for every TID (35.3.7.2.3) */
@@ -166,18 +184,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
 -		link_id = hapd->conf->mld_ap ? hapd->mld_link_id : -1;
 +		if (hapd->conf->mld_ap)
-+			link_id = hostapd_mld_sta_tx_link_id(hapd, sta);
++			link_id = hostapd_mld_sta_eapol_link_id(hapd, sta);
  #endif /* CONFIG_IEEE80211BE */
  		hostapd_drv_hapd_send_eapol(
  			hapd, sta->addr, buf, len,
---- a/src/ap/wpa_auth_glue.c
-+++ b/src/ap/wpa_auth_glue.c
-@@ -736,6 +736,8 @@ int hostapd_wpa_auth_send_eapol(void *ct
- 		if (ap_sta_is_mld(hapd, sta) &&
- 		    (sta->flags & WLAN_STA_AUTHORIZED))
- 			link_id = -1;
-+		else if (hapd->conf->mld_ap)
-+			link_id = hostapd_mld_sta_tx_link_id(hapd, sta);
- #endif /* CONFIG_IEEE80211BE */
- 	}
- 

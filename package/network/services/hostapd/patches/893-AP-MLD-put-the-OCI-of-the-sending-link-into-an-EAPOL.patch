@@ -6,9 +6,9 @@ Subject: [PATCH] AP MLD: put the OCI of the sending link into an EAPOL-Key
 The authenticator of a non-AP MLD runs on the association link. It puts
 the OCI of that link into EAPOL-Key message 3/4, and validates message
 2/4 and group message 2/2 against that link. hostapd sends these frames
-on the link that an established advertised TID-to-link mapping enables,
-and to an authorized non-AP MLD on a link that the driver picks. The
-station can answer on any link. Group message 1/2 to a non-AP MLD
+to a non-AP MLD that is not authorized on the association link, and to
+an authorized non-AP MLD on a link that the driver picks. The station
+can answer on any link. Group message 1/2 to a non-AP MLD
 carries no OCI KDE at all, so a station with OCV refuses it with "did
 not receive mandatory OCI".
 
@@ -458,7 +458,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (ap_sta_is_mld(hapd, sta) && (sta->flags & WLAN_STA_AUTHORIZED) &&
 +	    !ocv)
 +		return -1;
-+	return hostapd_mld_sta_tx_link_id(hapd, sta);
++	return hostapd_mld_sta_eapol_link_id(hapd, sta);
 +#else /* CONFIG_IEEE80211BE */
 +	return -1;
 +#endif /* CONFIG_IEEE80211BE */
@@ -488,7 +488,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_TESTING_OPTIONS
  	if (hapd->ext_eapol_frame_io) {
-@@ -730,19 +758,12 @@ int hostapd_wpa_auth_send_eapol(void *ct
+@@ -730,17 +758,12 @@ int hostapd_wpa_auth_send_eapol(void *ct
  #endif /* CONFIG_TESTING_OPTIONS */
  
  	sta = ap_get_sta(hapd, addr);
@@ -499,8 +499,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -		if (ap_sta_is_mld(hapd, sta) &&
 -		    (sta->flags & WLAN_STA_AUTHORIZED))
 -			link_id = -1;
--		else if (hapd->conf->mld_ap)
--			link_id = hostapd_mld_sta_tx_link_id(hapd, sta);
 -#endif /* CONFIG_IEEE80211BE */
 -	}
  
@@ -511,7 +509,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -1150,10 +1171,24 @@ static int hostapd_wpa_auth_send_oui(voi
+@@ -1148,10 +1171,24 @@ static int hostapd_wpa_auth_send_oui(voi
  }
  
  
@@ -538,7 +536,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hostapd_drv_channel_info(hapd, ci);
  }
  
-@@ -1226,16 +1261,17 @@ static int hostapd_wpa_auth_update_vlan(
+@@ -1224,16 +1261,17 @@ static int hostapd_wpa_auth_update_vlan(
  
  
  #ifdef CONFIG_OCV
@@ -561,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					"Failed to get STA info to validate received OCI");
  		return -1;
  	}
-@@ -1860,6 +1896,7 @@ int hostapd_setup_wpa(struct hostapd_dat
+@@ -1858,6 +1896,7 @@ int hostapd_setup_wpa(struct hostapd_dat
  		.send_ether = hostapd_wpa_auth_send_ether,
  		.send_oui = hostapd_wpa_auth_send_oui,
  		.channel_info = hostapd_channel_info,

@@ -510,7 +510,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -391,6 +391,16 @@ struct hostapd_neg_ttlm_pref;
+@@ -393,6 +393,16 @@ struct hostapd_neg_ttlm_pref;
  int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
  				const struct hostapd_neg_ttlm_pref *pref,
  				size_t num);
@@ -571,7 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (req_list->links_add_ok || req_list->links_del_ok)
  		hostapd_ubus_notify_sta_links(assoc_hapd, assoc_sta);
  
-@@ -3644,6 +3658,615 @@ static void hostapd_rx_neg_ttlm_teardown
+@@ -3656,6 +3670,615 @@ static void hostapd_rx_neg_ttlm_teardown
  }
  
  
@@ -1187,7 +1187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -3670,6 +4293,15 @@ void ieee802_11_rx_protected_eht_action(
+@@ -3682,6 +4305,15 @@ void ieee802_11_rx_protected_eht_action(
  	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
  		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
  		return;

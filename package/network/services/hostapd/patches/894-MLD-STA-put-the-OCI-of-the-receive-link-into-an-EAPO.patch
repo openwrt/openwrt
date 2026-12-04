@@ -5,10 +5,10 @@ Subject: [PATCH] MLD STA: put the OCI of the receive link into an EAPOL-Key
 
 The supplicant puts the OCI of the association link into EAPOL-Key
 message 2/4 and group message 2/2, and validates message 3/4 and group
-message 1/2 against that link. An AP MLD sends them on another link
-where an established advertised TID-to-link mapping disables the
-association link. wpa_supplicant_rx_eapol() drops the receive link that
-the driver reports.
+message 1/2 against that link. An AP MLD sends group message 1/2 on
+another link where an established advertised TID-to-link mapping
+disables the association link. wpa_supplicant_rx_eapol() drops the
+receive link that the driver reports.
 
 Validate the OCI of a received EAPOL-Key frame against the link that
 received it, and send the reply with the OCI of that link on that link
