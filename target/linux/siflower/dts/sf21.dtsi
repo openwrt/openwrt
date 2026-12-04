@@ -202,74 +202,102 @@
 		ranges;
 		interrupt-parent = <&plic>;
 
-		pcie0: pcie@00200000 {
-			compatible = "siflower,sf21-pcie";
-			status = "disabled";
-			reg = <0x0 0x00000000 0x0 0x200000>,
-			      <0x0 0x00200000 0x0 0x100000>,
-			      <0x0 0x00300000 0x0 0x080000>,
-			      <0x0 0x00380000 0x0 0x080000>,
-			      <0x0 0xa0000000 0x0 0x080000>;
-			reg-names = "dbi", "elbi", "atu", "dma", "config";
-			clocks = <&topcrm CLK_SERDES_CSR>,
-				 <&topcrm CLK_PCIE_REFP>,
-				 <&topcrm CLK_PCIEPLL_FOUT3>;
-			clock-names = "csr", "ref", "phy";
-			#address-cells = <3>;
+		/*
+		 * The interconnect subtracts 0xa0000000 from requests to the
+		 * PCIe0 slave port, so the controller sees its outbound window
+		 * at address 0. The controller registers are given child
+		 * addresses above 4 GiB so they don't overlap the window.
+		 */
+		bus@a0000000 {
+			compatible = "simple-bus";
+			#address-cells = <2>;
 			#size-cells = <2>;
-			device_type = "pci";
-			bus-range = <0x0 0xff>;
-			ranges = <0x81000000 0x0 0xa0080000 0x0 0xa0080000 0x0 0x00080000>, /* downstream I/O 256KB */
-				 <0x82000000 0x0 0xa0100000 0x0 0xa0100000 0x0 0x2ff00000>; /* non-prefetchable memory */
-			siflower,ctlr-idx = <0>;
-			num-viewport = <8>;
-			interrupts = <124 IRQ_TYPE_LEVEL_HIGH>,
-					<160 IRQ_TYPE_LEVEL_HIGH>, <161 IRQ_TYPE_LEVEL_HIGH>, <162 IRQ_TYPE_LEVEL_HIGH>, <163 IRQ_TYPE_LEVEL_HIGH>, <164 IRQ_TYPE_LEVEL_HIGH>, <165 IRQ_TYPE_LEVEL_HIGH>, <166 IRQ_TYPE_LEVEL_HIGH>, <167 IRQ_TYPE_LEVEL_HIGH>;
-			interrupt-names = "intr", "msi0", "msi1", "msi2", "msi3", "msi4", "msi5", "msi6", "msi7";
-			#interrupt-cells = <1>;
-			interrupt-map-mask = <0 0 0 7>;
-			interrupt-map = <0 0 0 1 &plic 151 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 2 &plic 150 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 3 &plic 149 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 4 &plic 148 IRQ_TYPE_EDGE_RISING>;
-			siflower,pcie-sysm = <&pcie_phy>;
-			phys = <&pcie_phy0>;
-			linux,pci-domain = <0>;
+			ranges = <0x0 0x00000000 0x0 0xa0000000 0x0 0x30000000>,
+				 <0x1 0x00000000 0x0 0x00000000 0x0 0x00400000>;
+
+			pcie0: pcie@100000000 {
+				compatible = "siflower,sf21-pcie";
+				status = "disabled";
+				reg = <0x1 0x00000000 0x0 0x200000>,
+				      <0x1 0x00200000 0x0 0x100000>,
+				      <0x1 0x00300000 0x0 0x080000>,
+				      <0x1 0x00380000 0x0 0x080000>,
+				      <0x0 0x00000000 0x0 0x080000>;
+				reg-names = "dbi", "elbi", "atu", "dma", "config";
+				clocks = <&topcrm CLK_SERDES_CSR>,
+					 <&topcrm CLK_PCIE_REFP>,
+					 <&topcrm CLK_PCIEPLL_FOUT3>;
+				clock-names = "csr", "ref", "phy";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				device_type = "pci";
+				bus-range = <0x0 0xff>;
+				ranges = <0x81000000 0x0 0xa0080000 0x0 0x00080000 0x0 0x00080000>, /* downstream I/O 256KB */
+					 <0x82000000 0x0 0xa0100000 0x0 0x00100000 0x0 0x2ff00000>; /* non-prefetchable memory */
+				siflower,ctlr-idx = <0>;
+				num-viewport = <8>;
+				interrupts = <124 IRQ_TYPE_LEVEL_HIGH>,
+						<160 IRQ_TYPE_LEVEL_HIGH>, <161 IRQ_TYPE_LEVEL_HIGH>, <162 IRQ_TYPE_LEVEL_HIGH>, <163 IRQ_TYPE_LEVEL_HIGH>, <164 IRQ_TYPE_LEVEL_HIGH>, <165 IRQ_TYPE_LEVEL_HIGH>, <166 IRQ_TYPE_LEVEL_HIGH>, <167 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "intr", "msi0", "msi1", "msi2", "msi3", "msi4", "msi5", "msi6", "msi7";
+				#interrupt-cells = <1>;
+				interrupt-map-mask = <0 0 0 7>;
+				interrupt-map = <0 0 0 1 &plic 151 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 2 &plic 150 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 3 &plic 149 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 4 &plic 148 IRQ_TYPE_EDGE_RISING>;
+				siflower,pcie-sysm = <&pcie_phy>;
+				phys = <&pcie_phy0>;
+				linux,pci-domain = <0>;
+			};
 		};
 
-		pcie1: pcie@04200000 {
-			compatible = "siflower,sf21-pcie";
-			status = "disabled";
-			reg = <0x0 0x04000000 0x0 0x200000>,
-			      <0x0 0x04200000 0x0 0x100000>,
-			      <0x0 0x04300000 0x0 0x080000>,
-			      <0x0 0x04380000 0x0 0x080000>,
-			      <0x0 0xd0000000 0x0 0x080000>;
-			reg-names = "dbi", "elbi", "atu", "dma", "config";
-			clocks = <&topcrm CLK_SERDES_CSR>,
-				 <&topcrm CLK_PCIE_REFP>,
-				 <&topcrm CLK_PCIEPLL_FOUT3>;
-			clock-names = "csr", "ref", "phy";
-			#address-cells = <3>;
+		/*
+		 * The interconnect subtracts 0xd0000000 from requests to the
+		 * PCIe1 slave port, so the controller sees its outbound window
+		 * at address 0. The controller registers are given child
+		 * addresses above 4 GiB so they don't overlap the window.
+		 */
+		bus@d0000000 {
+			compatible = "simple-bus";
+			#address-cells = <2>;
 			#size-cells = <2>;
-			device_type = "pci";
-			bus-range = <0x0 0xff>;
-			ranges = <0x81000000 0x0 0xd0080000 0x0 0xd0080000 0x0 0x00080000>, /* downstream I/O 256KB */
-				 <0x82000000 0x0 0xd0100000 0x0 0xd0100000 0x0 0x2ff00000>; /* non-prefetchable memory */
-			siflower,ctlr-idx = <1>;
-			num-viewport = <8>;
-			interrupts = <125 IRQ_TYPE_LEVEL_HIGH>,
-					<168 IRQ_TYPE_LEVEL_HIGH>, <169 IRQ_TYPE_LEVEL_HIGH>, <170 IRQ_TYPE_LEVEL_HIGH>, <171 IRQ_TYPE_LEVEL_HIGH>, <172 IRQ_TYPE_LEVEL_HIGH>, <173 IRQ_TYPE_LEVEL_HIGH>, <174 IRQ_TYPE_LEVEL_HIGH>, <175 IRQ_TYPE_LEVEL_HIGH>;
-			interrupt-names = "intr", "msi0", "msi1", "msi2", "msi3", "msi4", "msi5", "msi6", "msi7";
-			#interrupt-cells = <1>;
-			interrupt-map-mask = <0 0 0 7>;
-			interrupt-map = <0 0 0 1 &plic 159 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 2 &plic 158 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 3 &plic 157 IRQ_TYPE_EDGE_RISING>,
-					<0 0 0 4 &plic 156 IRQ_TYPE_EDGE_RISING>;
-			siflower,pcie-sysm = <&pcie_phy>;
-			phys = <&pcie_phy1>;
-			linux,pci-domain = <1>;
+			ranges = <0x0 0x00000000 0x0 0xd0000000 0x0 0x30000000>,
+				 <0x1 0x04000000 0x0 0x04000000 0x0 0x00400000>;
+
+			pcie1: pcie@104000000 {
+				compatible = "siflower,sf21-pcie";
+				status = "disabled";
+				reg = <0x1 0x04000000 0x0 0x200000>,
+				      <0x1 0x04200000 0x0 0x100000>,
+				      <0x1 0x04300000 0x0 0x080000>,
+				      <0x1 0x04380000 0x0 0x080000>,
+				      <0x0 0x00000000 0x0 0x080000>;
+				reg-names = "dbi", "elbi", "atu", "dma", "config";
+				clocks = <&topcrm CLK_SERDES_CSR>,
+					 <&topcrm CLK_PCIE_REFP>,
+					 <&topcrm CLK_PCIEPLL_FOUT3>;
+				clock-names = "csr", "ref", "phy";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				device_type = "pci";
+				bus-range = <0x0 0xff>;
+				ranges = <0x81000000 0x0 0xd0080000 0x0 0x00080000 0x0 0x00080000>, /* downstream I/O 256KB */
+					 <0x82000000 0x0 0xd0100000 0x0 0x00100000 0x0 0x2ff00000>; /* non-prefetchable memory */
+				siflower,ctlr-idx = <1>;
+				num-viewport = <8>;
+				interrupts = <125 IRQ_TYPE_LEVEL_HIGH>,
+						<168 IRQ_TYPE_LEVEL_HIGH>, <169 IRQ_TYPE_LEVEL_HIGH>, <170 IRQ_TYPE_LEVEL_HIGH>, <171 IRQ_TYPE_LEVEL_HIGH>, <172 IRQ_TYPE_LEVEL_HIGH>, <173 IRQ_TYPE_LEVEL_HIGH>, <174 IRQ_TYPE_LEVEL_HIGH>, <175 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "intr", "msi0", "msi1", "msi2", "msi3", "msi4", "msi5", "msi6", "msi7";
+				#interrupt-cells = <1>;
+				interrupt-map-mask = <0 0 0 7>;
+				interrupt-map = <0 0 0 1 &plic 159 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 2 &plic 158 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 3 &plic 157 IRQ_TYPE_EDGE_RISING>,
+						<0 0 0 4 &plic 156 IRQ_TYPE_EDGE_RISING>;
+				siflower,pcie-sysm = <&pcie_phy>;
+				phys = <&pcie_phy1>;
+				linux,pci-domain = <1>;
+			};
 		};
 
 		topcrm: clock-controller@0ce00400 {

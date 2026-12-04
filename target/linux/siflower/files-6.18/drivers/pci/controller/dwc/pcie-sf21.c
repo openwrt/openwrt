@@ -173,19 +173,6 @@ static void sf_pcie_set_reset(struct sf_pcie *pcie, bool assert) {
 	regmap_field_write(pcie->pciesys_reg[POWER_UP_RSTN], !assert);
 }
 
-/*
- * The bus interconnect subtracts address offset from the request
- * before sending it to PCIE slave port. Since DT puts config space
- * at the beginning, we can obtain the address offset from there and
- * subtract it.
- */
-static u64 sf_pcie_cpu_addr_fixup(struct dw_pcie *pci, u64 cpu_addr)
-{
-	struct dw_pcie_rp *pp = &pci->pp;
-
-	return cpu_addr - pp->cfg0_base;
-}
-
 static int sf_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -261,7 +248,6 @@ static void sf_pcie_stop_link(struct dw_pcie *pci) {
 }
 
 static const struct dw_pcie_ops dw_pcie_ops = {
-	.cpu_addr_fixup = sf_pcie_cpu_addr_fixup,
 	.start_link = sf_pcie_start_link,
 	.stop_link = sf_pcie_stop_link,
 };
@@ -280,6 +266,8 @@ static int sf_pcie_probe(struct platform_device *pdev)
 
 	sf_pcie->pci.dev = dev;
 	sf_pcie->pci.ops = &dw_pcie_ops;
+	/* the interconnect address offset is described by DT "ranges" */
+	sf_pcie->pci.use_parent_dt_ranges = true;
 	sf_pcie->pci.pp.ops = &sf_pcie_host_ops;
 
 	platform_set_drvdata(pdev, sf_pcie);
