@@ -311,6 +311,8 @@ static int sf_pcie_probe(struct platform_device *pdev)
 	if (IS_ERR(sf_pcie->elbi)) {
 		return PTR_ERR(sf_pcie->elbi);
 	}
+	/* let the DWC core reuse this mapping instead of requesting it again */
+	sf_pcie->pci.elbi_base = sf_pcie->elbi;
 
 	ret = of_property_read_u32(node, "siflower,ctlr-idx", &ctlr_id);
 	if (ret) {
