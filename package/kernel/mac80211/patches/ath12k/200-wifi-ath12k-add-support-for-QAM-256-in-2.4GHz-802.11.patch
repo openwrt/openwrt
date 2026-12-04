@@ -1,0 +1,149 @@
+From 8f3b2c1d4e5f60718293a4b5c6d7e8f901234567 Mon Sep 17 00:00:00 2001
+From: Shine- GH <4c.fce2@proton.me>
+Date: Fri, 4 Dec 2026 10:00:00 +0100
+Subject: wifi: ath12k: add support for QAM-256 in 2.4GHz 802.11n
+
+Ath12k firmware reports 2 GHz VHT capabilities and MCS maps, but the driver
+never consumes those fields and does not advertise VHT on 2.4 GHz.
+
+Store the firmware-provided 2 GHz VHT capability and MCS map in the per-band
+capability structure, because the pdev-wide VHT fields are overwritten with
+5 GHz values. Advertise VHT capabilities on the 2.4 GHz band and select the
+existing VHT20_2G/VHT40_2G phymodes for matching STAs.
+
+Build the advertised MCS map from the firmware map and trim streams beyond
+the number of TX/RX chains or outside the configured chainmasks, so disabled
+antennas are not advertised to peers. Apply the usual transmit-beamforming
+and TX-STBC trimming, and drop the 160 MHz and extended-NSS-BW capability
+bits, which have no meaning on 2.4 GHz.
+
+Only advertise 2.4 GHz VHT when the firmware provides a capability block,
+and clear the capability otherwise, so no zeroed VHT IE is advertised.
+Setting vendor_qam256_supported opts in to the non-standard QAM-256
+extension handled by mac80211.
+
+Authored-by: LLM (based on the ath11k implementation)
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ core.h                                            |   2 ++
+ mac.c                                             |  62 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ wmi.c                                             |   2 ++
+ 3 files changed, 64 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -811,6 +811,8 @@
+ 	u32 phy_id;
+ 	u32 max_bw_supported;
+ 	u32 ht_cap_info;
++	u32 vht_cap_info;
++	u32 vht_mcs_info;
+ 	u32 he_cap_info[2];
+ 	u32 he_mcs;
+ 	u32 he_cap_phy_info[PSOC_HOST_MAX_PHY_SIZE];
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -3214,9 +3214,9 @@
+ 		} else if (link_sta->vht_cap.vht_supported &&
+ 		    !ath12k_peer_assoc_h_vht_masked(vht_mcs_mask)) {
+ 			if (link_sta->bandwidth == IEEE80211_STA_RX_BW_40)
+-				phymode = MODE_11AC_VHT40;
++				phymode = MODE_11AC_VHT40_2G;
+ 			else
+-				phymode = MODE_11AC_VHT20;
++				phymode = MODE_11AC_VHT20_2G;
+ 		} else if (link_sta->ht_cap.ht_supported &&
+ 			   !ath12k_peer_assoc_h_ht_masked(ht_mcs_mask)) {
+ 			if (link_sta->bandwidth == IEEE80211_STA_RX_BW_40)
+@@ -8567,6 +8567,9 @@
+ 	if (rate_cap_tx_chainmask <= 1)
+ 		vht_cap.cap &= ~IEEE80211_VHT_CAP_TXSTBC;
+ 
++	/* The highest-rate fields are informational; like the 5 GHz path,
++	 * leave them zero and let peers derive rates from the MCS maps.
++	 */
+ 	vht_cap.vht_mcs.rx_mcs_map = cpu_to_le16(rxmcs_map);
+ 	vht_cap.vht_mcs.tx_mcs_map = cpu_to_le16(txmcs_map);
+ 
+@@ -8579,6 +8582,52 @@
+ 	return vht_cap;
+ }
+ 
++static struct ieee80211_sta_vht_cap
++ath12k_create_vht_cap_2g(struct ath12k *ar, struct ath12k_pdev_cap *cap,
++			 u32 rate_cap_tx_chainmask, u32 rate_cap_rx_chainmask)
++{
++	struct ieee80211_sta_vht_cap vht_cap = {};
++	u16 fw_mcs, rxmcs_map, txmcs_map;
++	int i;
++
++	vht_cap.vht_supported = 1;
++	vht_cap.cap = cap->band[NL80211_BAND_2GHZ].vht_cap_info;
++	ath12k_set_vht_txbf_cap(ar, &vht_cap.cap);
++
++	/* 2.4 GHz has no 160 MHz or 80+80 channel width */
++	vht_cap.cap &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK |
++			 IEEE80211_VHT_CAP_EXT_NSS_BW_MASK);
++
++	/* As on ath11k, the low 16 bits of the firmware field hold the VHT
++	 * MCS map (2 bits per stream). Fall back to a conservative one-stream
++	 * MCS 0-9 map if the firmware does not provide usable 2 GHz values.
++	 */
++	fw_mcs = cap->band[NL80211_BAND_2GHZ].vht_mcs_info & 0xffff;
++	if (!fw_mcs || fw_mcs == 0xffff)
++		fw_mcs = 0xfffe;
++
++	rxmcs_map = fw_mcs;
++	txmcs_map = fw_mcs;
++	for (i = 0; i < 8; i++) {
++		u16 stream = 3 << (i * 2);
++		u16 unsupported = IEEE80211_VHT_MCS_NOT_SUPPORTED << (i * 2);
++
++		if (i >= ar->num_rx_chains || !(rate_cap_rx_chainmask & BIT(i)))
++			rxmcs_map = (rxmcs_map & ~stream) | unsupported;
++		if (i >= ar->num_tx_chains || !(rate_cap_tx_chainmask & BIT(i)))
++			txmcs_map = (txmcs_map & ~stream) | unsupported;
++	}
++
++	if (rate_cap_tx_chainmask <= 1)
++		vht_cap.cap &= ~IEEE80211_VHT_CAP_TXSTBC;
++
++	vht_cap.vht_mcs.rx_mcs_map = cpu_to_le16(rxmcs_map);
++	vht_cap.vht_mcs.tx_mcs_map = cpu_to_le16(txmcs_map);
++	vht_cap.vendor_qam256_supported = true;
++
++	return vht_cap;
++}
++
+ static void ath12k_mac_setup_ht_vht_cap(struct ath12k *ar,
+ 					struct ath12k_pdev_cap *cap,
+ 					u32 *ht_cap_info)
+@@ -8598,6 +8647,15 @@
+ 			*ht_cap_info = ht_cap;
+ 		band->ht_cap = ath12k_create_ht_cap(ar, ht_cap,
+ 						    rate_cap_rx_chainmask);
++		/* Only advertise 2.4 GHz VHT when firmware provides a
++		 * capability block, otherwise a zeroed VHT IE is advertised.
++		 */
++		if (cap->band[NL80211_BAND_2GHZ].vht_cap_info)
++			band->vht_cap = ath12k_create_vht_cap_2g(ar, cap,
++							rate_cap_tx_chainmask,
++							rate_cap_rx_chainmask);
++		else
++			memset(&band->vht_cap, 0, sizeof(band->vht_cap));
+ 	}
+ 
+ 	if (cap->supported_bands & WMI_HOST_WLAN_5GHZ_CAP) {
+
+--- a/drivers/net/wireless/ath/ath12k/wmi.c
++++ b/drivers/net/wireless/ath/ath12k/wmi.c
+@@ -545,6 +545,8 @@
+ 		cap_band->phy_id = le32_to_cpu(mac_caps->phy_id);
+ 		cap_band->max_bw_supported = le32_to_cpu(mac_caps->max_bw_supported_2g);
+ 		cap_band->ht_cap_info = le32_to_cpu(mac_caps->ht_cap_info_2g);
++		cap_band->vht_cap_info = le32_to_cpu(mac_caps->vht_cap_info_2g);
++		cap_band->vht_mcs_info = le32_to_cpu(mac_caps->vht_supp_mcs_2g);
+ 		cap_band->he_cap_info[0] = le32_to_cpu(mac_caps->he_cap_info_2g);
+ 		cap_band->he_cap_info[1] = le32_to_cpu(mac_caps->he_cap_info_2g_ext);
+ 		cap_band->he_mcs = le32_to_cpu(mac_caps->he_supp_mcs_2g);
