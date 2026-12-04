@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
-@@ -4536,9 +4536,9 @@ void wpa_auth_ml_get_key_info(struct wpa
+@@ -4553,9 +4553,9 @@ void wpa_auth_ml_get_key_info(struct wpa
  }
  
  
@@ -58,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	if (!wpa_auth->cb->get_ml_key_info)
  		return;
-@@ -4880,17 +4880,13 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
+@@ -4897,17 +4897,13 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
  
  #ifdef CONFIG_IEEE80211R_AP
  		if (rsne && wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
@@ -687,7 +687,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/wpa_auth_i.h
 +++ b/src/ap/wpa_auth_i.h
-@@ -347,6 +347,9 @@ wpa_get_primary_auth(struct wpa_authenti
+@@ -348,6 +348,9 @@ wpa_get_primary_auth(struct wpa_authenti
  #ifdef CONFIG_IEEE80211BE
  struct wpa_authenticator *
  wpa_get_link_auth(struct wpa_authenticator *wpa_auth, int link_id);
@@ -697,7 +697,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_IEEE80211R_AP
-@@ -371,6 +374,8 @@ void wpa_ft_pmk_cache_remove(struct wpa_
+@@ -372,6 +375,8 @@ void wpa_ft_pmk_cache_remove(struct wpa_
  void wpa_ft_install_ptk(struct wpa_state_machine *sm, int retry);
  int wpa_ft_store_pmk_fils(struct wpa_state_machine *sm, const u8 *pmk_r0,
  			  const u8 *pmk_r0_name);

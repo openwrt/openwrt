@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211R_AP */
 --- a/src/ap/wpa_auth.h
 +++ b/src/ap/wpa_auth.h
-@@ -610,6 +610,9 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+@@ -611,6 +611,9 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
  		       const u8 *dst_addr, u8 oui_suffix, const u8 *data,
  		       size_t data_len);
  void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr);
@@ -457,7 +457,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			  len);
 --- a/src/ap/wpa_auth_i.h
 +++ b/src/ap/wpa_auth_i.h
-@@ -342,6 +342,12 @@ void wpa_auth_store_ptksa(struct wpa_aut
+@@ -343,6 +343,12 @@ void wpa_auth_store_ptksa(struct wpa_aut
  			  u32 life_time, const struct wpa_ptk *ptk);
  const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm);
  const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm);
