@@ -109,7 +109,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  
  #ifdef CONFIG_APUP
  #	include "apup.h"
-@@ -6405,6 +6406,9 @@ static u8 * ieee80211_ml_link_elems(stru
+@@ -6440,6 +6441,9 @@ static u8 * ieee80211_ml_link_elems(stru
  	if (sta && (sta->flags & WLAN_STA_WMM))
  		p = hostapd_eid_wmm(hapd, p);
  
@@ -119,14 +119,14 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  	return ml_put_buf(p, end, hapd->conf->assocresp_elements);
  }
  
-@@ -7336,6 +7340,7 @@ rsnxe_done:
+@@ -7381,6 +7385,7 @@ rsnxe_done:
  #endif /* CONFIG_P2P_MANAGER */
  
- 	p = hostapd_eid_mbo(hapd, p, buf + buflen - p);
+ 	p = hostapd_eid_mbo(hapd, p, end - p);
 +	p = hostapd_eid_wfa_capab(hapd, sta, p);
  
  	if (hapd->conf->assocresp_elements &&
- 	    (size_t) (buf + buflen - p) >=
+ 	    (size_t) (end - p) >= wpabuf_len(hapd->conf->assocresp_elements)) {
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
 @@ -174,6 +174,9 @@ int hostapd_get_he_twt_responder(struct
@@ -141,7 +141,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  		       const u8 *buf, size_t len, int ack);
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -1342,3 +1342,46 @@ void hostapd_wfa_capab(struct hostapd_da
+@@ -1366,3 +1366,46 @@ void hostapd_wfa_capab(struct hostapd_da
  	if (gen_capa)
  		hostapd_wfa_gen_capab(hapd, sta, gen_capa + 2, gen_capa[1]);
  }

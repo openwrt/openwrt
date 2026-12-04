@@ -33,7 +33,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memcpy(cap->phy_cap, eht_cap->phy_cap, EHT_PHY_CAPAB_LEN);
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -1380,6 +1380,11 @@ u8 * hostapd_eid_wfa_capab(struct hostap
+@@ -1404,6 +1404,11 @@ u8 * hostapd_eid_wfa_capab(struct hostap
  	    ap_pmf_enabled(hapd->conf) &&
  	    (!sta || (sta->flags & WLAN_STA_DSCP_POLICY)))
  		capab |= WFA_CAPA_QM_DSCP_POLICY | WFA_CAPA_QM_UNSOLIC_DSCP;

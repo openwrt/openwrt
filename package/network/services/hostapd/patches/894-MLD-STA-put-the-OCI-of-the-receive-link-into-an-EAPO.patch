@@ -184,7 +184,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211R
  	sm->ft_completed = 0;
  #endif /* CONFIG_IEEE80211R */
-@@ -4465,6 +4485,7 @@ struct wpa_sm * wpa_sm_init(struct wpa_s
+@@ -4470,6 +4490,7 @@ struct wpa_sm * wpa_sm_init(struct wpa_s
  	dl_list_init(&sm->pmksa_candidates);
  	sm->renew_snonce = 1;
  	sm->ctx = ctx;
@@ -192,7 +192,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	sm->dot11RSNAConfigPMKLifetime = 43200;
  	sm->dot11RSNAConfigPMKReauthThreshold = 70;
-@@ -6805,7 +6826,7 @@ struct wpabuf * fils_build_assoc_req(str
+@@ -6825,7 +6846,7 @@ struct wpabuf * fils_build_assoc_req(str
  		struct wpa_channel_info ci;
  		u8 *pos;
  
@@ -201,7 +201,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "FILS: Failed to get channel info for OCI element");
  			wpabuf_free(buf);
-@@ -7037,7 +7058,7 @@ int fils_process_assoc_resp(struct wpa_s
+@@ -7057,7 +7078,7 @@ int fils_process_assoc_resp(struct wpa_s
  	if (wpa_sm_ocv_enabled(sm)) {
  		struct wpa_channel_info ci;
  
@@ -230,7 +230,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	void (*transition_disable)(void *ctx, u8 bitmap);
  	void (*store_ptk)(void *ctx, const u8 *addr, int cipher,
  			  u32 life_time, const struct wpa_ptk *ptk);
-@@ -245,7 +245,8 @@ int wpa_parse_wpa_ie(const u8 *wpa_ie, s
+@@ -246,7 +246,8 @@ int wpa_parse_wpa_ie(const u8 *wpa_ie, s
  void wpa_sm_aborted_cached(struct wpa_sm *sm);
  void wpa_sm_aborted_external_cached(struct wpa_sm *sm);
  int wpa_sm_rx_eapol(struct wpa_sm *sm, const u8 *src_addr,
@@ -240,7 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int wpa_sm_parse_own_wpa_ie(struct wpa_sm *sm, struct wpa_ie_data *data);
  int wpa_sm_pmksa_cache_list(struct wpa_sm *sm, char *buf, size_t len);
  struct rsn_pmksa_cache_entry * wpa_sm_pmksa_cache_head(struct wpa_sm *sm);
-@@ -462,7 +463,8 @@ static inline void wpa_sm_aborted_extern
+@@ -467,7 +468,8 @@ static inline void wpa_sm_aborted_extern
  
  static inline int wpa_sm_rx_eapol(struct wpa_sm *sm, const u8 *src_addr,
  				  const u8 *buf, size_t len,
@@ -280,7 +280,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	enum sae_pwe sae_pwe; /* SAE PWE generation options */
  
  	unsigned int sae_pk:1; /* whether SAE-PK is used */
-@@ -308,10 +309,12 @@ static inline int wpa_sm_get_bssid(struc
+@@ -310,10 +311,12 @@ static inline int wpa_sm_get_bssid(struc
  }
  
  static inline int wpa_sm_ether_send(struct wpa_sm *sm, const u8 *dest,
@@ -295,7 +295,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static inline int wpa_sm_get_beacon_ie(struct wpa_sm *sm)
-@@ -503,12 +506,12 @@ static inline void wpa_sm_fils_hlp_rx(st
+@@ -505,12 +508,12 @@ static inline void wpa_sm_fils_hlp_rx(st
  		sm->ctx->fils_hlp_rx(sm->ctx->ctx, dst, src, pkt, pkt_len);
  }
  
@@ -310,7 +310,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static inline void wpa_sm_transition_disable(struct wpa_sm *sm, u8 bitmap)
-@@ -554,7 +557,7 @@ static inline void wpa_sm_ssid_verified(
+@@ -556,7 +559,7 @@ static inline void wpa_sm_ssid_verified(
  
  int wpa_eapol_key_send(struct wpa_sm *sm, struct wpa_ptk *ptk,
  		       int ver, const u8 *dest, u16 proto,
@@ -361,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -10155,7 +10155,8 @@ static int wpas_ctrl_iface_eapol_rx(stru
+@@ -10164,7 +10164,8 @@ static int wpas_ctrl_iface_eapol_rx(stru
  		return -1;
  	}
  
@@ -371,7 +371,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(buf);
  
  	return 0;
-@@ -10193,7 +10194,7 @@ static int wpas_ctrl_iface_eapol_tx(stru
+@@ -10202,7 +10203,7 @@ static int wpas_ctrl_iface_eapol_tx(stru
  
  	prev = wpa_s->ext_eapol_frame_io;
  	wpa_s->ext_eapol_frame_io = 0;
@@ -399,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static inline int wpa_drv_hapd_send_eapol(struct wpa_supplicant *wpa_s,
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -5027,7 +5027,8 @@ static int wpa_supplicant_event_assoc(st
+@@ -5011,7 +5011,8 @@ static int wpa_supplicant_event_assoc(st
  				wpa_s, wpa_s->pending_eapol_rx_src,
  				wpabuf_head(wpa_s->pending_eapol_rx),
  				wpabuf_len(wpa_s->pending_eapol_rx),
@@ -409,7 +409,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  		wpabuf_free(wpa_s->pending_eapol_rx);
  		wpa_s->pending_eapol_rx = NULL;
-@@ -7483,7 +7484,8 @@ void supplicant_event(void *ctx, enum wp
+@@ -7467,7 +7468,8 @@ void supplicant_event(void *ctx, enum wp
  		wpa_supplicant_rx_eapol(wpa_s, data->eapol_rx.src,
  					data->eapol_rx.data,
  					data->eapol_rx.data_len,
@@ -448,7 +448,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (wpa_s->l2)
  		return l2_packet_send(wpa_s->l2, addr, ETH_P_EAPOL, data,
-@@ -802,7 +802,8 @@ static int ibss_rsn_process_rx_eapol(str
+@@ -807,7 +807,8 @@ static int ibss_rsn_process_rx_eapol(str
  		peer->authentication_status |= IBSS_RSN_AUTH_EAPOL_BY_PEER;
  		wpa_printf(MSG_DEBUG, "RSN: IBSS RX EAPOL for Supplicant from "
  			   MACSTR, MAC2STR(peer->addr));
@@ -482,7 +482,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct msghdr msg;
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -6249,6 +6249,7 @@ static int wpa_supplicant_set_driver(str
+@@ -6321,6 +6321,7 @@ static int wpa_supplicant_set_driver(str
   * @buf: EAPOL data starting from the EAPOL header (i.e., no Ethernet header)
   * @len: Length of the EAPOL data
   * @encrypted: Whether the frame was encrypted
@@ -490,7 +490,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * This function is called for each received EAPOL frame. Most driver
   * interfaces rely on more generic OS mechanism for receiving frames through
-@@ -6258,7 +6259,7 @@ static int wpa_supplicant_set_driver(str
+@@ -6330,7 +6331,7 @@ static int wpa_supplicant_set_driver(str
   */
  void wpa_supplicant_rx_eapol(void *ctx, const u8 *src_addr,
  			     const u8 *buf, size_t len,
@@ -499,7 +499,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_supplicant *wpa_s = ctx;
  	const u8 *connected_addr = wpa_s->valid_links ?
-@@ -6315,6 +6316,7 @@ void wpa_supplicant_rx_eapol(void *ctx,
+@@ -6387,6 +6388,7 @@ void wpa_supplicant_rx_eapol(void *ctx,
  			os_memcpy(wpa_s->pending_eapol_rx_src, src_addr,
  				  ETH_ALEN);
  			wpa_s->pending_eapol_encrypted = encrypted;
@@ -507,7 +507,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  		return;
  	}
-@@ -6407,7 +6409,7 @@ void wpa_supplicant_rx_eapol(void *ctx,
+@@ -6479,7 +6481,7 @@ void wpa_supplicant_rx_eapol(void *ctx,
  	wpa_drv_poll(wpa_s);
  	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE_PSK)) {
  		if (wpa_sm_rx_eapol(wpa_s->wpa, src_addr, buf, len,
@@ -516,7 +516,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_AP
  		    !wpa_s->ap_iface &&
  #endif /* CONFIG_AP */
-@@ -6437,7 +6439,7 @@ static void wpa_supplicant_rx_eapol_cb(v
+@@ -6509,7 +6511,7 @@ static void wpa_supplicant_rx_eapol_cb(v
  				       const u8 *buf, size_t len)
  {
  	wpa_supplicant_rx_eapol(ctx, src_addr, buf, len,
@@ -525,7 +525,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6525,7 +6527,8 @@ static void wpa_supplicant_rx_eapol_brid
+@@ -6597,7 +6599,8 @@ static void wpa_supplicant_rx_eapol_brid
  	wpa_dbg(wpa_s, MSG_DEBUG, "RX EAPOL from " MACSTR " to " MACSTR
  		" (bridge)", MAC2STR(src_addr), MAC2STR(eth->h_dest));
  	wpa_supplicant_rx_eapol(wpa_s, src_addr, buf + sizeof(*eth),
@@ -537,7 +537,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -1049,6 +1049,7 @@ struct wpa_supplicant {
+@@ -1054,6 +1054,7 @@ struct wpa_supplicant {
  	struct os_reltime pending_eapol_rx_time;
  	u8 pending_eapol_rx_src[ETH_ALEN];
  	enum frame_encryption pending_eapol_encrypted;
@@ -545,7 +545,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	unsigned int last_eapol_matches_bssid:1;
  	unsigned int eapol_failed:1;
  	unsigned int eap_expected_failure:1;
-@@ -1902,7 +1903,7 @@ int wpa_supplicant_scard_init(struct wpa
+@@ -1913,7 +1914,7 @@ int wpa_supplicant_scard_init(struct wpa
  void wpa_supplicant_terminate_proc(struct wpa_global *global);
  void wpa_supplicant_rx_eapol(void *ctx, const u8 *own_addr,
  			     const u8 *buf, size_t len,
@@ -587,7 +587,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(msg);
  	return res;
  }
-@@ -491,9 +492,9 @@ static u8 * _wpa_alloc_eapol(void *wpa_s
+@@ -501,9 +502,9 @@ static u8 * _wpa_alloc_eapol(void *wpa_s
  
  
  static int _wpa_ether_send(void *wpa_s, const u8 *dest, u16 proto,
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -1306,12 +1307,12 @@ static void wpa_supplicant_fils_hlp_rx(v
+@@ -1317,12 +1318,12 @@ static void wpa_supplicant_fils_hlp_rx(v
  }
  
  

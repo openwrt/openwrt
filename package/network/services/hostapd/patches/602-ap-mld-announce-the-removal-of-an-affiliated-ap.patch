@@ -223,7 +223,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_NAN_USD
-@@ -998,6 +998,7 @@ int hostapd_mbssid_get_bss_index(struct
+@@ -1003,6 +1003,7 @@ int hostapd_mbssid_get_bss_index(struct
  struct hostapd_data * hostapd_mld_get_link_bss(struct hostapd_data *hapd,
  					       u8 link_id);
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
@@ -233,7 +233,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 hostapd_get_mld_id(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -748,7 +748,6 @@ out:
+@@ -763,7 +763,6 @@ out:
  static size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd)
  {
  	size_t len = 0;
@@ -241,7 +241,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_data *link_bss;
  
  	if (!hapd->conf->mld_ap || !hapd->mld)
-@@ -761,7 +760,6 @@ static size_t hostapd_eid_eht_reconf_ml_
+@@ -776,7 +775,6 @@ static size_t hostapd_eid_eht_reconf_ml_
  	/* Element header (3), Multi-Link Control (2), Common Info (1) */
  	if (len)
  		len += 3 + 2 + 1;
@@ -249,7 +249,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return len;
  }
-@@ -769,7 +767,6 @@ static size_t hostapd_eid_eht_reconf_ml_
+@@ -784,7 +782,6 @@ static size_t hostapd_eid_eht_reconf_ml_
  
  static u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid)
  {
@@ -257,7 +257,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_data *other_hapd;
  	u16 control;
  	u8 *pos = eid;
-@@ -818,9 +815,6 @@ static u8 * hostapd_eid_eht_reconf_ml(st
+@@ -833,9 +830,6 @@ static u8 * hostapd_eid_eht_reconf_ml(st
  
  	wpa_hexdump(MSG_DEBUG, "MLD: Reconfiguration ML", eid, eid[1] + 2);
  	return pos;

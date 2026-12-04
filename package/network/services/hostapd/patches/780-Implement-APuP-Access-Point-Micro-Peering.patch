@@ -53,7 +53,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5263,6 +5263,15 @@ static int hostapd_config_fill(struct ho
+@@ -5265,6 +5265,15 @@ static int hostapd_config_fill(struct ho
  #endif /* CONFIG_IEEE80211BE */
  	} else if (os_strcmp(buf, "i2r_lmr_policy") == 0) {
  		conf->i2r_lmr_policy = atoi(pos);
@@ -71,10 +71,10 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  			   "Line %d: unknown configuration item '%s'",
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1025,6 +1025,35 @@ struct hostapd_bss_config {
- 	unsigned int pmksa_caching_privacy:1;
- 	unsigned int eap_using_authentication_frames:1;
+@@ -1027,6 +1027,35 @@ struct hostapd_bss_config {
  #endif /* CONFIG_ENC_ASSOC  */
+ 
+ 	unsigned int gas_max_peers;
 +
 +#ifdef CONFIG_APUP
 +	/**
@@ -403,7 +403,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  
  #ifdef CONFIG_FILS
  static struct wpabuf *
-@@ -5035,8 +5038,8 @@ static u16 check_multi_ap(struct hostapd
+@@ -5070,8 +5073,8 @@ static u16 check_multi_ap(struct hostapd
  }
  
  
@@ -414,7 +414,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  {
  	/* Supported rates not used in IEEE 802.11ad/DMG */
  	if (hapd->iface->current_mode &&
-@@ -5504,7 +5507,7 @@ static int __check_assoc_ies(struct host
+@@ -5539,7 +5542,7 @@ static int __check_assoc_ies(struct host
  			       elems->ext_capab_len);
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
@@ -423,7 +423,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
  
-@@ -8155,6 +8158,11 @@ static void handle_beacon(struct hostapd
+@@ -8199,6 +8202,11 @@ static void handle_beacon(struct hostapd
  				      0);
  
  	ap_list_process_beacon(hapd->iface, mgmt, &elems, fi);
@@ -459,7 +459,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  	 * send_action - Transmit an Action frame
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -9382,24 +9382,13 @@ int nl80211_has_ifidx(struct wpa_driver_
+@@ -9390,24 +9390,13 @@ int nl80211_has_ifidx(struct wpa_driver_
  
  
  static int i802_set_wds_sta(void *priv, const u8 *addr, int aid, int val,

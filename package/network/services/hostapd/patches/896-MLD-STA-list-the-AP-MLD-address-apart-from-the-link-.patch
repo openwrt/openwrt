@@ -279,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			pos += ret;
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -5186,7 +5186,8 @@ static void wpa_supplicant_event_disasso
+@@ -5170,7 +5170,8 @@ static void wpa_supplicant_event_disasso
  		bssid = wpa_s->bssid;
  		if (is_zero_ether_addr(bssid))
  			bssid = wpa_s->pending_bssid;
@@ -289,7 +289,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpas_auth_failed(wpa_s, "WRONG_KEY", wpa_s->pending_bssid);
  		wpas_notify_psk_mismatch(wpa_s);
  	}
-@@ -5330,7 +5331,9 @@ wpa_supplicant_event_michael_mic_failure
+@@ -5314,7 +5315,9 @@ wpa_supplicant_event_michael_mic_failure
  		/* initialize countermeasures */
  		wpa_s->countermeasures = 1;
  
@@ -341,7 +341,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(wpa_s->last_con_fail_realm);
  	wpa_s->last_con_fail_realm = NULL;
  	wpa_s->last_con_fail_realm_len = 0;
-@@ -9189,7 +9197,8 @@ void wpas_connection_failed(struct wpa_s
+@@ -9278,7 +9286,8 @@ void wpas_connection_failed(struct wpa_s
  	 * Add the failed BSSID into the ignore list and speed up next scan
  	 * attempt if there could be other APs that could accept association.
  	 */

@@ -8,7 +8,7 @@ as adding/removing interfaces.
 
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -1292,6 +1292,7 @@ void wpa_supplicant_set_state(struct wpa
+@@ -1339,6 +1339,7 @@ void wpa_supplicant_set_state(struct wpa
  		sme_sched_obss_scan(wpa_s, 0);
  	}
  	wpa_s->wpa_state = state;
@@ -16,7 +16,7 @@ as adding/removing interfaces.
  
  	if (state == WPA_COMPLETED && new_connection &&
  	    wpa_s->conf->wfa_gen_capa == WFA_GEN_CAPA_PROTECTED &&
-@@ -8585,6 +8586,8 @@ struct wpa_supplicant * wpa_supplicant_a
+@@ -8673,6 +8674,8 @@ struct wpa_supplicant * wpa_supplicant_a
  	}
  #endif /* CONFIG_P2P */
  
@@ -25,7 +25,7 @@ as adding/removing interfaces.
  	return wpa_s;
  }
  
-@@ -8611,6 +8614,8 @@ int wpa_supplicant_remove_iface(struct w
+@@ -8699,6 +8702,8 @@ int wpa_supplicant_remove_iface(struct w
  	struct wpa_supplicant *parent = wpa_s->parent;
  #endif /* CONFIG_MESH */
  
@@ -34,7 +34,7 @@ as adding/removing interfaces.
  	/* Remove interface from the global list of interfaces */
  	prev = global->ifaces;
  	if (prev == wpa_s) {
-@@ -8930,6 +8935,7 @@ struct wpa_global * wpa_supplicant_init(
+@@ -9019,6 +9024,7 @@ struct wpa_global * wpa_supplicant_init(
  
  	eloop_register_timeout(WPA_SUPPLICANT_CLEANUP_INTERVAL, 0,
  			       wpas_periodic, global, NULL);
@@ -42,17 +42,17 @@ as adding/removing interfaces.
  
  	return global;
  }
-@@ -8994,6 +9000,8 @@ void wpa_supplicant_deinit(struct wpa_gl
+@@ -9083,6 +9089,8 @@ void wpa_supplicant_deinit(struct wpa_gl
  	wifi_display_deinit(global);
  #endif /* CONFIG_WIFI_DISPLAY */
-
+ 
 +	wpas_ucode_terminate();
 +
  	while (global->ifaces)
  		wpa_supplicant_remove_iface(global, global->ifaces, 1);
-
-@@ -9002,6 +9010,8 @@ void wpa_supplicant_deinit(struct wpa_gl
-
+ 
+@@ -9091,6 +9099,8 @@ void wpa_supplicant_deinit(struct wpa_gl
+ 
  	wpas_notify_supplicant_deinitialized(global);
  
 +	wpas_ucode_free();
@@ -78,7 +78,7 @@ as adding/removing interfaces.
  
  extern const char *const wpa_supplicant_version;
  extern const char *const wpa_supplicant_license;
-@@ -762,6 +764,7 @@ struct wpa_supplicant {
+@@ -767,6 +769,7 @@ struct wpa_supplicant {
  	unsigned char own_addr[ETH_ALEN];
  	unsigned char perm_addr[ETH_ALEN];
  	char ifname[100];
@@ -86,7 +86,7 @@ as adding/removing interfaces.
  	u8 hw_dfs_domain;
  #ifdef CONFIG_MATCH_IFACE
  	int matched;
-@@ -1647,6 +1650,8 @@ struct wpa_supplicant {
+@@ -1658,6 +1661,8 @@ struct wpa_supplicant {
  	unsigned int enabled_4addr_mode:1;
  	unsigned int multi_bss_support:1;
  	unsigned int drv_authorized_port:1;
@@ -438,7 +438,7 @@ as adding/removing interfaces.
  	int interface_added; /* virtual interface added for this BSS */
  	unsigned int started:1;
  	unsigned int disabled:1;
-@@ -603,6 +610,7 @@ struct hostapd_mld {
+@@ -608,6 +615,7 @@ struct hostapd_mld {
   */
  struct hostapd_iface {
  	struct hapd_interfaces *interfaces;
@@ -446,7 +446,7 @@ as adding/removing interfaces.
  	void *owner;
  	char *config_fname;
  	struct hostapd_config *conf;
-@@ -850,11 +858,17 @@ struct hostapd_iface * hostapd_init(stru
+@@ -855,11 +863,17 @@ struct hostapd_iface * hostapd_init(stru
  struct hostapd_iface *
  hostapd_interface_init_bss(struct hapd_interfaces *interfaces, const char *phy,
  			   const char *config_fname, int debug);
@@ -466,7 +466,7 @@ as adding/removing interfaces.
  int hostapd_reload_bss_only(struct hostapd_data *bss);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -764,12 +764,17 @@ const char * sae_get_password(struct hos
+@@ -799,12 +799,17 @@ const char * sae_get_password(struct hos
  			      struct sae_pt **s_pt,
  			      const struct sae_pk **s_pk)
  {
@@ -485,7 +485,7 @@ as adding/removing interfaces.
  	/* With sae_track_password functionality enabled, try to first find the
  	 * next viable wildcard-address password if a password identifier was
  	 * not used. Select an wildcard-addr entry if the STA is known to have
-@@ -831,12 +836,22 @@ const char * sae_get_password(struct hos
+@@ -866,12 +871,22 @@ const char * sae_get_password(struct hos
  		pt = hapd->conf->ssid.pt;
  	}
  
@@ -512,7 +512,7 @@ as adding/removing interfaces.
  		}
  	}
  
-@@ -3442,6 +3457,9 @@ int ieee802_11_set_radius_info(struct ho
+@@ -3477,6 +3492,9 @@ int ieee802_11_set_radius_info(struct ho
  	char *identity = info->identity;
  	char *radius_cui = info->radius_cui;
  
@@ -522,7 +522,7 @@ as adding/removing interfaces.
  	if (vlan_id->notempty &&
  	    !hostapd_vlan_valid(hapd->conf->vlan, vlan_id)) {
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_RADIUS,
-@@ -3457,11 +3475,12 @@ int ieee802_11_set_radius_info(struct ho
+@@ -3492,11 +3510,12 @@ int ieee802_11_set_radius_info(struct ho
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_RADIUS,
  			       HOSTAPD_LEVEL_INFO, "VLAN ID %d", sta->vlan_id);
  
@@ -539,7 +539,7 @@ as adding/removing interfaces.
  
  	os_free(sta->identity);
  	if (identity)
-@@ -4640,6 +4659,12 @@ static void handle_auth(struct hostapd_d
+@@ -4675,6 +4694,12 @@ static void handle_auth(struct hostapd_d
  		goto fail;
  	}
  
@@ -570,7 +570,7 @@ as adding/removing interfaces.
  void ap_free_sta(struct hostapd_data *hapd, struct sta_info *sta)
  {
  #ifndef CONFIG_NO_VLAN
-@@ -612,6 +621,8 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -602,6 +611,8 @@ void ap_free_sta(struct hostapd_data *ha
  	os_free(sta->eap_auth_data.rsnxe);
  #endif /* CONFIG_IEEE8021X_AUTH */
  
@@ -579,7 +579,7 @@ as adding/removing interfaces.
  	os_free(sta);
  }
  
-@@ -1872,6 +1883,8 @@ void ap_sta_set_authorized_event(struct
+@@ -1856,6 +1867,8 @@ void ap_sta_set_authorized_event(struct
  #endif /* CONFIG_P2P */
  	const u8 *ip_ptr = NULL;
  
@@ -590,7 +590,7 @@ as adding/removing interfaces.
  		if (sta->p2p_ie != NULL &&
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -209,6 +209,9 @@ struct sta_info {
+@@ -208,6 +208,9 @@ struct sta_info {
  	int vlan_id_bound; /* updated by ap_sta_bind_vlan() */
  	 /* PSKs from RADIUS authentication server */
  	struct hostapd_sta_wpa_psk_short *psk;
@@ -600,7 +600,7 @@ as adding/removing interfaces.
  
  	char *identity; /* User-Name from RADIUS */
  	char *radius_cui; /* Chargeable-User-Identity from RADIUS */
-@@ -392,6 +395,7 @@ struct sta_info * ap_get_link_sta(struct
+@@ -385,6 +388,7 @@ struct sta_info * ap_get_link_sta(struct
  const u8 * ap_sta_link_addr(struct hostapd_data *hapd, struct sta_info *sta);
  struct sta_info * ap_get_sta_p2p(struct hostapd_data *hapd, const u8 *addr);
  void ap_sta_hash_add(struct hostapd_data *hapd, struct sta_info *sta);
@@ -680,7 +680,7 @@ as adding/removing interfaces.
  	 * set_sta_vlan - Bind a station into a specific interface (AP only)
  	 * @priv: Private driver interface data
  	 * @ifname: Interface (main or virtual BSS or VLAN)
-@@ -7432,6 +7451,7 @@ union wpa_event_data {
+@@ -7433,6 +7452,7 @@ union wpa_event_data {
  
  	/**
  	 * struct ch_switch
@@ -688,7 +688,7 @@ as adding/removing interfaces.
  	 * @freq: Frequency of new channel in MHz
  	 * @ht_enabled: Whether this is an HT channel
  	 * @ch_offset: Secondary channel offset
-@@ -7442,6 +7462,7 @@ union wpa_event_data {
+@@ -7443,6 +7463,7 @@ union wpa_event_data {
  	 * @punct_bitmap: Puncturing bitmap
  	 */
  	struct ch_switch {
@@ -768,7 +768,7 @@ as adding/removing interfaces.
  	nl_cb_set(bss->nl_cb, NL_CB_SEQ_CHECK, NL_CB_CUSTOM,
  		  no_seq_check, NULL);
  	nl_cb_set(bss->nl_cb, NL_CB_VALID, NL_CB_CUSTOM,
-@@ -9522,6 +9543,7 @@ static void *i802_init(struct hostapd_da
+@@ -9530,6 +9551,7 @@ static void *i802_init(struct hostapd_da
  	char master_ifname[IFNAMSIZ];
  	int ifindex, br_ifindex = 0;
  	int br_added = 0;
@@ -776,7 +776,7 @@ as adding/removing interfaces.
  
  	bss = wpa_driver_nl80211_drv_init(hapd, params->ifname,
  					  params->global_priv, 1,
-@@ -9582,21 +9604,17 @@ static void *i802_init(struct hostapd_da
+@@ -9590,21 +9612,17 @@ static void *i802_init(struct hostapd_da
  	    (params->num_bridge == 0 || !params->bridge[0]))
  		add_ifidx(drv, br_ifindex, drv->ifindex);
  
@@ -808,7 +808,7 @@ as adding/removing interfaces.
  	}
  
  	if (drv->capa.flags2 & WPA_DRIVER_FLAGS2_CONTROL_PORT_RX) {
-@@ -9999,6 +10017,50 @@ static int wpa_driver_nl80211_if_remove(
+@@ -10007,6 +10025,50 @@ static int wpa_driver_nl80211_if_remove(
  	return 0;
  }
  
@@ -859,7 +859,7 @@ as adding/removing interfaces.
  
  static int cookie_handler(struct nl_msg *msg, void *arg)
  {
-@@ -11948,6 +12010,37 @@ static bool nl80211_is_drv_shared(void *
+@@ -11967,6 +12029,37 @@ static bool nl80211_is_drv_shared(void *
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -897,7 +897,7 @@ as adding/removing interfaces.
  static int driver_nl80211_send_mlme(void *priv, const u8 *data,
  				    size_t data_len, int noack,
  				    unsigned int freq,
-@@ -16788,6 +16881,8 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -16807,6 +16900,8 @@ const struct wpa_driver_ops wpa_driver_n
  	.set_acl = wpa_driver_nl80211_set_acl,
  	.if_add = wpa_driver_nl80211_if_add,
  	.if_remove = driver_nl80211_if_remove,
@@ -908,7 +908,7 @@ as adding/removing interfaces.
  	.sta_add = wpa_driver_nl80211_sta_add,
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -1276,6 +1276,7 @@ static void mlme_event_ch_switch(struct
+@@ -1289,6 +1289,7 @@ static void mlme_event_ch_switch(struct
  				 struct nlattr *bw, struct nlattr *cf1,
  				 struct nlattr *cf2,
  				 struct nlattr *punct_bitmap,
@@ -916,7 +916,7 @@ as adding/removing interfaces.
  				 int finished)
  {
  	struct i802_bss *bss;
-@@ -1341,6 +1342,8 @@ static void mlme_event_ch_switch(struct
+@@ -1354,6 +1355,8 @@ static void mlme_event_ch_switch(struct
  		data.ch_switch.cf1 = nla_get_u32(cf1);
  	if (cf2)
  		data.ch_switch.cf2 = nla_get_u32(cf2);
@@ -925,7 +925,7 @@ as adding/removing interfaces.
  
  	if (link) {
  		data.ch_switch.link_id = nla_get_u8(link);
-@@ -4970,6 +4973,7 @@ static void do_process_drv_event(struct
+@@ -5026,6 +5029,7 @@ static void do_process_drv_event(struct
  				     tb[NL80211_ATTR_CENTER_FREQ1],
  				     tb[NL80211_ATTR_CENTER_FREQ2],
  				     tb[NL80211_ATTR_PUNCT_BITMAP],
@@ -933,7 +933,7 @@ as adding/removing interfaces.
  				     0);
  		break;
  	case NL80211_CMD_CH_SWITCH_NOTIFY:
-@@ -4982,6 +4986,7 @@ static void do_process_drv_event(struct
+@@ -5038,6 +5042,7 @@ static void do_process_drv_event(struct
  				     tb[NL80211_ATTR_CENTER_FREQ1],
  				     tb[NL80211_ATTR_CENTER_FREQ2],
  				     tb[NL80211_ATTR_PUNCT_BITMAP],
@@ -1040,7 +1040,7 @@ as adding/removing interfaces.
  	for (ssid = group; ssid; ssid = only_first_ssid ? NULL : ssid->pnext) {
  		if (wpa_scan_res_ok(wpa_s, ssid, match_ssid, match_ssid_len,
  				    bss, bssid_ignore_count, debug_print, link))
-@@ -3161,8 +3168,8 @@ fail:
+@@ -3145,8 +3152,8 @@ fail:
  static void multi_ap_process_assoc_resp(struct wpa_supplicant *wpa_s,
  					const u8 *ies, size_t ies_len)
  {
@@ -1050,7 +1050,7 @@ as adding/removing interfaces.
  	u16 status;
  
  	wpa_s->multi_ap_ie = 0;
-@@ -3173,13 +3180,13 @@ static void multi_ap_process_assoc_resp(
+@@ -3157,13 +3164,13 @@ static void multi_ap_process_assoc_resp(
  		return;
  
  	status = check_multi_ap_ie(elems.multi_ap + 4, elems.multi_ap_len - 4,
@@ -1067,7 +1067,7 @@ as adding/removing interfaces.
  				       MULTI_AP_FRONTHAUL_BSS);
  	wpa_s->multi_ap_ie = 1;
  }
-@@ -5983,6 +5990,13 @@ static void wpas_event_rx_mgmt_action(st
+@@ -5967,6 +5974,13 @@ static void wpas_event_rx_mgmt_action(st
  	}
  #endif /* CONFIG_WNM */
  
@@ -1081,7 +1081,7 @@ as adding/removing interfaces.
  #ifdef CONFIG_GAS
  	if ((mgmt->u.action.category == WLAN_ACTION_PUBLIC ||
  	     mgmt->u.action.category == WLAN_ACTION_PROTECTED_DUAL) &&
-@@ -6806,6 +6820,7 @@ void supplicant_event(void *ctx, enum wp
+@@ -6790,6 +6804,7 @@ void supplicant_event(void *ctx, enum wp
  		event_to_string(event), event);
  #endif /* CONFIG_NO_STDOUT_DEBUG */
  
@@ -1117,7 +1117,7 @@ as adding/removing interfaces.
  
  
  static void hostapd_dpp_reply_wait_timeout(void *eloop_ctx, void *timeout_ctx);
-@@ -3018,6 +3019,9 @@ void hostapd_dpp_rx_action(struct hostap
+@@ -3020,6 +3021,9 @@ void hostapd_dpp_rx_action(struct hostap
  	wpa_msg(hapd->msg_ctx, MSG_INFO, DPP_EVENT_RX "src=" MACSTR
  		" freq=%u type=%d", MAC2STR(src), freq, type);
  
@@ -1127,7 +1127,7 @@ as adding/removing interfaces.
  #ifdef CONFIG_DPP2
  	if (dpp_relay_rx_action(hapd->iface->interfaces->dpp,
  				src, hdr, buf, len, freq, NULL, NULL,
-@@ -3117,13 +3121,19 @@ void hostapd_dpp_rx_action(struct hostap
+@@ -3119,13 +3123,19 @@ void hostapd_dpp_rx_action(struct hostap
  
  struct wpabuf *
  hostapd_dpp_gas_req_handler(struct hostapd_data *hapd, const u8 *sa,
@@ -1164,7 +1164,7 @@ as adding/removing interfaces.
  int hostapd_dpp_configurator_remove(struct hostapd_data *hapd, const char *id);
 --- a/src/ap/gas_serv.c
 +++ b/src/ap/gas_serv.c
-@@ -1826,8 +1826,8 @@ static void gas_serv_rx_gas_initial_req(
+@@ -1883,8 +1883,8 @@ static void gas_serv_rx_gas_initial_req(
  	if (dpp) {
  		struct wpabuf *msg;
  
@@ -1185,7 +1185,7 @@ as adding/removing interfaces.
  
  
  static int wpas_dpp_listen_start(struct wpa_supplicant *wpa_s,
-@@ -4145,6 +4146,9 @@ void wpas_dpp_rx_action(struct wpa_suppl
+@@ -4157,6 +4158,9 @@ void wpas_dpp_rx_action(struct wpa_suppl
  		return;
  	}
  	wpa_hexdump(MSG_MSGDUMP, "DPP: Received message attributes", buf, len);
@@ -1205,7 +1205,7 @@ as adding/removing interfaces.
  
  
  #ifdef CONFIG_WPS_UPNP
-@@ -719,6 +720,17 @@ static int hostapd_wps_cred_cb(void *ctx
+@@ -745,6 +746,17 @@ static int hostapd_wps_cred_cb(void *ctx
  }
  
  
@@ -1223,7 +1223,7 @@ as adding/removing interfaces.
  static void hostapd_wps_reenable_ap_pin(void *eloop_data, void *user_ctx)
  {
  	struct hostapd_data *hapd = eloop_data;
-@@ -1096,6 +1108,7 @@ int hostapd_init_wps(struct hostapd_data
+@@ -1122,6 +1134,7 @@ int hostapd_init_wps(struct hostapd_data
  		return -1;
  
  	wps->cred_cb = hostapd_wps_cred_cb;

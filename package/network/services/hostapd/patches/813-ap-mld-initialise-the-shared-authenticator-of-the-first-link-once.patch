@@ -65,19 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef EAP_TLS_FUNCS
  	if (hapd->conf->eap_server &&
  	    (hapd->conf->ca_cert || hapd->conf->server_cert ||
-@@ -522,8 +530,10 @@ int authsrv_init(struct hostapd_data *ha
- 
- #ifdef RADIUS_SERVER
- 	if (hapd->conf->radius_server_clients &&
--	    hostapd_setup_radius_srv(hapd))
-+	    hostapd_setup_radius_srv(hapd)) {
-+		authsrv_deinit(hapd);
- 		return -1;
-+	}
- #endif /* RADIUS_SERVER */
- 
- 	return 0;
-@@ -537,6 +547,19 @@ int authsrv_init(struct hostapd_data *ha
+@@ -540,6 +548,19 @@ int authsrv_init(struct hostapd_data *ha
  void authsrv_mld_first_bss_moved(struct hostapd_data *old,
  				 struct hostapd_data *first)
  {
@@ -206,7 +194,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_1x.c
 +++ b/src/ap/ieee802_1x.c
-@@ -2648,6 +2648,12 @@ int ieee802_1x_init(struct hostapd_data
+@@ -2651,6 +2651,12 @@ int ieee802_1x_init(struct hostapd_data
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -219,7 +207,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memset(&conf, 0, sizeof(conf));
  	conf.eap_cfg = hapd->eap_cfg;
  	conf.ctx = hapd;
-@@ -2688,12 +2694,12 @@ int ieee802_1x_init(struct hostapd_data
+@@ -2691,12 +2697,12 @@ int ieee802_1x_init(struct hostapd_data
  
  	if ((hapd->conf->ieee802_1x || hapd->conf->wpa) &&
  	    hostapd_set_drv_ieee8021x(hapd, hapd->conf->iface, 1))
@@ -234,7 +222,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_NO_RADIUS */
  
  #ifdef CONFIG_WEP
-@@ -2708,11 +2714,15 @@ int ieee802_1x_init(struct hostapd_data
+@@ -2711,11 +2717,15 @@ int ieee802_1x_init(struct hostapd_data
  		ieee802_1x_rekey(hapd, NULL);
  
  		if (!hapd->eapol_auth->default_wep_key)
@@ -251,7 +239,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2734,11 +2744,15 @@ void ieee802_1x_erp_flush(struct hostapd
+@@ -2737,11 +2747,15 @@ void ieee802_1x_erp_flush(struct hostapd
  void ieee802_1x_mld_first_bss_moved(struct hostapd_data *old,
  				    struct hostapd_data *first)
  {

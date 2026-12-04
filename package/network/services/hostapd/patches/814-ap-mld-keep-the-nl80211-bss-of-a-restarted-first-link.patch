@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -5783,6 +5783,17 @@ struct wpa_driver_ops {
+@@ -5784,6 +5784,17 @@ struct wpa_driver_ops {
  	bool (*is_drv_shared)(void *priv, int link_id);
  
  	/**
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @link_id: The link ID which the link STA is using
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -10631,6 +10631,28 @@ static void nl80211_remove_links(struct
+@@ -10646,6 +10646,28 @@ static void nl80211_remove_links(struct
  }
  
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_deinit_ap(void *priv)
  {
  	struct i802_bss *bss = priv;
-@@ -11958,7 +11980,6 @@ static int driver_nl80211_link_remove(vo
+@@ -11977,7 +11999,6 @@ static int driver_nl80211_link_remove(vo
  				      const char *ifname, u8 link_id)
  {
  	struct i802_bss *bss = priv;
@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (type == WPA_IF_AP_VLAN)
-@@ -11971,16 +11992,7 @@ static int driver_nl80211_link_remove(vo
+@@ -11990,16 +12011,7 @@ static int driver_nl80211_link_remove(vo
  		   "nl80211: Teardown AP(%s) link %d (type=%d ifname=%s links=0x%x)",
  		   bss->ifname, link_id, type, ifname, bss->valid_links);
  
@@ -142,7 +142,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!bss->valid_links) {
  		void *ctx = bss->ctx;
-@@ -11999,6 +12011,18 @@ static int driver_nl80211_link_remove(vo
+@@ -12018,6 +12030,18 @@ static int driver_nl80211_link_remove(vo
  }
  
  
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool nl80211_is_drv_shared(void *priv, int link_id)
  {
  	struct i802_bss *bss = priv;
-@@ -17061,6 +17085,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17080,6 +17104,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.is_drv_shared = nl80211_is_drv_shared,
  	.link_sta_remove = wpa_driver_nl80211_link_sta_remove,
  	.can_share_drv = wpa_driver_nl80211_can_share_drv,

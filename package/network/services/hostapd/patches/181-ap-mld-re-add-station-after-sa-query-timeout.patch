@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -4576,15 +4576,8 @@ static void handle_auth(struct hostapd_d
+@@ -4611,15 +4611,8 @@ static void handle_auth(struct hostapd_d
  				  hapd->own_addr, ETH_ALEN);
  		}
  
@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -7213,6 +7206,10 @@ static void handle_assoc(struct hostapd_
+@@ -7260,6 +7253,10 @@ static void handle_assoc(struct hostapd_
  	int omit_rsnxe = 0;
  	bool set_beacon = false;
  	bool mld_addrs_not_translated = false;
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
  				      sizeof(mgmt->u.assoc_req))) {
-@@ -7429,6 +7426,26 @@ static void handle_assoc(struct hostapd_
+@@ -7476,6 +7473,26 @@ static void handle_assoc(struct hostapd_
  		goto fail;
  	}
  
@@ -90,7 +90,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
  	 * sta->capability is used in check_assoc_ies() for RRM enabled
  	 * capability element.
-@@ -7481,6 +7498,16 @@ static void handle_assoc(struct hostapd_
+@@ -7528,6 +7545,16 @@ static void handle_assoc(struct hostapd_
  		goto fail;
  	}
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->listen_interval = listen_interval;
  
  	if (hapd->iface->current_mode &&
-@@ -7566,6 +7593,10 @@ static void handle_assoc(struct hostapd_
+@@ -7613,6 +7640,10 @@ static void handle_assoc(struct hostapd_
  #endif /* CONFIG_FILS */
  
   fail:
@@ -171,7 +171,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -484,6 +484,11 @@ void clear_wpa_sm_for_each_partner_link(
+@@ -477,6 +477,11 @@ void clear_wpa_sm_for_each_partner_link(
  					struct sta_info *psta);
  void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
  			      struct wpa_state_machine *wpa_sm);

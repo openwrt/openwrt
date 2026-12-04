@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -6165,39 +6165,50 @@ static int check_assoc_ies(struct hostap
+@@ -6200,39 +6200,50 @@ static int check_assoc_ies(struct hostap
  
  #ifdef CONFIG_IEEE80211BE
  
@@ -138,7 +138,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		p = hostapd_eid_spatial_reuse(hapd, p);
  		p = hostapd_eid_he_mu_edca_parameter_set(hapd, p);
  		p = hostapd_eid_he_6ghz_band_cap(hapd, p);
-@@ -6208,15 +6219,162 @@ void ieee80211_ml_build_assoc_resp(struc
+@@ -6243,15 +6254,162 @@ void ieee80211_ml_build_assoc_resp(struc
  	}
  
  	p = hostapd_eid_ext_capab(hapd, p, false);
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  out:
-@@ -6346,7 +6504,7 @@ out:
+@@ -6381,7 +6539,7 @@ out:
  	link->status = status;
  
  	if (!offload && type != LINK_PARSE_RECONF)
@@ -318,7 +318,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "MLD: link: status=%u", status);
  	if (status != WLAN_STATUS_SUCCESS) {
-@@ -6428,12 +6586,14 @@ int hostapd_process_assoc_ml_info(struct
+@@ -6463,12 +6621,14 @@ int hostapd_process_assoc_ml_info(struct
  
  			link->status = WLAN_STATUS_UNSPECIFIED_FAILURE;
  			if (!offload)
@@ -349,7 +349,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					const struct ieee80211_mgmt *mgmt,
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1965,7 +1965,8 @@ hostapd_send_link_reconf_resp(struct hos
+@@ -1980,7 +1980,8 @@ hostapd_send_link_reconf_resp(struct hos
  				continue;
  
  			link->valid = true;
