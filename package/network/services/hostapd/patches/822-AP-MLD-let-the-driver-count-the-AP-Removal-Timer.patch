@@ -108,7 +108,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3050,6 +3050,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3063,6 +3063,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -651,7 +651,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Critical Update flag set until EVENT_CRIT_UPDATE_DONE */
  	bool eht_mld_crit_update;
  	u32 eht_mld_crit_update_id;
-@@ -1034,6 +1044,9 @@ u64 hostapd_link_remove_expiry_ms(struct
+@@ -1039,6 +1049,9 @@ u64 hostapd_link_remove_expiry_ms(struct
  u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
@@ -674,7 +674,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  
  #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -6751,6 +6755,14 @@ enum wpa_event_type {
+@@ -6752,6 +6756,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.adv_ttlm.
  	 */
  	EVENT_ADV_TTLM,
@@ -689,7 +689,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7757,6 +7769,15 @@ union wpa_event_data {
+@@ -7758,6 +7770,15 @@ union wpa_event_data {
  	} adv_ttlm;
  
  	/**
@@ -773,7 +773,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	drv->sta_mlo_info.valid_links &= ~removed_links;
  	drv->sta_mlo_info.req_links &= ~removed_links;
  
-@@ -983,6 +994,24 @@ static void mlme_event_link_removal(stru
+@@ -996,6 +1007,24 @@ static void mlme_event_link_removal(stru
  }
  
  
@@ -798,7 +798,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
  			       enum nl80211_commands cmd, bool qca_roam_auth,
  			       struct nlattr *status,
-@@ -5199,7 +5228,11 @@ static void do_process_drv_event(struct
+@@ -5255,7 +5284,11 @@ static void do_process_drv_event(struct
  		break;
  #endif /* CONFIG_IEEE80211AX */
  	case NL80211_CMD_LINKS_REMOVED:

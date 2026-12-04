@@ -26,7 +26,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -2571,12 +2571,9 @@ static int hostapd_ctrl_iface_color_chan
+@@ -2573,12 +2573,9 @@ static int hostapd_ctrl_iface_color_chan
  					   const char *pos)
  {
  #ifdef NEED_AP_MLME
@@ -40,7 +40,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	color = strtol(pos, &end, 10);
  	if (pos == end || color < 0 || color > 63) {
-@@ -2623,38 +2620,18 @@ static int hostapd_ctrl_iface_color_chan
+@@ -2625,38 +2622,18 @@ static int hostapd_ctrl_iface_color_chan
  		return -1;
  	}
  
@@ -193,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -968,6 +968,7 @@ int hostapd_build_beacon_data(struct hos
+@@ -973,6 +973,7 @@ int hostapd_build_beacon_data(struct hos
  void free_beacon_data(struct beacon_data *beacon);
  int hostapd_fill_cca_settings(struct hostapd_data *hapd,
  			      struct cca_settings *settings);

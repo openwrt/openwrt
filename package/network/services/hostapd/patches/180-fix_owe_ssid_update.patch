@@ -243,7 +243,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct wpabuf *wps_beacon_ie;
  	struct wpabuf *wps_probe_resp_ie;
  #ifdef CONFIG_WPS
-@@ -853,6 +859,7 @@ hostapd_switch_channel_fallback(struct h
+@@ -858,6 +864,7 @@ hostapd_switch_channel_fallback(struct h
  void hostapd_cleanup_cs_params(struct hostapd_data *hapd);
  void hostapd_periodic_iface(struct hostapd_iface *iface);
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
@@ -253,7 +253,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_switch_color(struct hostapd_data *hapd, u64 bitmap);
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -873,10 +873,22 @@ u8 hostapd_mbo_ie_len(struct hostapd_dat
+@@ -897,10 +897,22 @@ u8 hostapd_mbo_ie_len(struct hostapd_dat
  
  
  #ifdef CONFIG_OWE
@@ -279,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  #endif /* CONFIG_OWE */
  
-@@ -884,9 +896,13 @@ static int hostapd_eid_owe_trans_enabled
+@@ -908,9 +920,13 @@ static int hostapd_eid_owe_trans_enabled
  size_t hostapd_eid_owe_trans_len(struct hostapd_data *hapd)
  {
  #ifdef CONFIG_OWE
@@ -295,7 +295,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #else /* CONFIG_OWE */
  	return 0;
  #endif /* CONFIG_OWE */
-@@ -898,13 +914,14 @@ u8 * hostapd_eid_owe_trans(struct hostap
+@@ -922,13 +938,14 @@ u8 * hostapd_eid_owe_trans(struct hostap
  {
  #ifdef CONFIG_OWE
  	u8 *pos = eid;
@@ -314,7 +314,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return pos;
  
  	elen = hostapd_eid_owe_trans_len(hapd);
-@@ -919,12 +936,11 @@ u8 * hostapd_eid_owe_trans(struct hostap
+@@ -943,12 +960,11 @@ u8 * hostapd_eid_owe_trans(struct hostap
  	WPA_PUT_BE24(pos, OUI_WFA);
  	pos += 3;
  	*pos++ = OWE_OUI_TYPE;

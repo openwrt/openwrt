@@ -124,7 +124,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  #endif /* CONFIG_ROBUST_AV */
  
  
-@@ -4772,6 +4862,9 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4774,6 +4864,9 @@ static int hostapd_ctrl_iface_receive_pr
  	} else if (os_strncmp(buf, "DSCP_POLICY ", 12) == 0) {
  		if (hostapd_ctrl_iface_set_dscp_policy(hapd, buf + 12))
  			reply_len = -1;
@@ -195,7 +195,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  };
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9213,6 +9213,27 @@ skip_update:
+@@ -9289,6 +9289,27 @@ skip_update:
  		sta->pending_eapol_rx = NULL;
  	}
  
@@ -434,7 +434,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  #endif /* ROBUST_AV_H */
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -101,6 +101,12 @@ struct mld_info {
+@@ -100,6 +100,12 @@ struct mld_info {
  	struct mld_link_info links[MAX_NUM_MLD_LINKS];
  };
  
@@ -447,7 +447,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  struct sta_info {
  	struct sta_info *next; /* next entry in sta list */
  	struct sta_info *hnext; /* next entry in hash table list */
-@@ -380,6 +386,8 @@ struct sta_info {
+@@ -373,6 +379,8 @@ struct sta_info {
  	struct hostapd_dscp_policy **policies;
  	unsigned int num_dscp_policies;
  	bool dscp_reset;

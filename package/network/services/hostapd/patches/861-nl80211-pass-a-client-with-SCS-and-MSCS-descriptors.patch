@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -13053,7 +13053,10 @@ static int nl80211_set_scs(void *priv, c
+@@ -13072,7 +13072,10 @@ static int nl80211_set_scs(void *priv, c
  		     desc->tclas)) ||
  	    (desc->qos_char &&
  	     nla_put(msg, NL80211_SCS_DESC_ATTR_QOS_CHAR, desc->qos_char_len,
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nlmsg_free(msg);
  		return -ENOBUFS;
  	}
-@@ -13111,7 +13114,12 @@ static int nl80211_set_mscs(void *priv,
+@@ -13130,7 +13133,12 @@ static int nl80211_set_mscs(void *priv,
  			desc->stream_timeout) ||
  	    (desc->tclas_mask &&
  	     nla_put(msg, NL80211_MSCS_DESC_ATTR_TCLAS_MASK,
