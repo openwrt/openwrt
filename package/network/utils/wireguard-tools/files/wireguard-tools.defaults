@@ -1,0 +1,11 @@
+if grep -q '/usr/bin/wireguard_watchdog' /etc/crontabs/root 2>/dev/null; then
+	sed -i '\|/usr/bin/wireguard_watchdog|d' /etc/crontabs/root
+	sections=$(uci show network | sed -n "/\.proto='wireguard'$/s/^network\.\([^\.]*\)\.proto=.*/\1/p")
+	set -- $sections
+	if [ "$#" -eq 1 ]; then
+		uci set "network.$1.watchdog=1"
+		uci commit network
+	else
+		logger -p user.warn -t wireguard-tools "cron watchdog removed; set option watchdog '1' on the wireguard interfaces that need it"
+	fi
+fi

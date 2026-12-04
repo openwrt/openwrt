@@ -58,6 +58,8 @@ define Package/wireguard-tools/install
 	$(INSTALL_BIN) ./files/wireguard_watchdog $(1)/usr/bin/
 	$(INSTALL_DIR) $(1)/lib/netifd/proto/
 	$(INSTALL_DATA) ./files/wireguard.uc $(1)/lib/netifd/proto/
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_DATA) ./files/wireguard-tools.defaults $(1)/etc/uci-defaults/16_wireguard-tools
 endef
 
 $(eval $(call BuildPackage,wireguard-tools))
