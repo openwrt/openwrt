@@ -77,7 +77,6 @@ static const struct reg_field pcie1_sysm_regs[SYSM_REGFIELD_MAX] = {
 
 struct sf_pcie {
 	struct dw_pcie			pci;
-	void __iomem			*elbi;
 	struct clk			*csr_clk;
 	struct clk			*ref_clk;
 	struct phy			*phy;
@@ -158,12 +157,12 @@ static void sf_pcie_ltssm_set_en(struct sf_pcie *pcie, bool enable)
 {
 	u32 val;
 
-	val = readl(pcie->elbi + ELBI_REG0);
+	val = readl(pcie->pci.elbi_base + ELBI_REG0);
 	if (enable)
 		val |= APP_LTSSM_ENABLE;
 	else
 		val &= ~APP_LTSSM_ENABLE;
-	writel(val, pcie->elbi + ELBI_REG0);
+	writel(val, pcie->pci.elbi_base + ELBI_REG0);
 }
 
 static void sf_pcie_set_reset(struct sf_pcie *pcie, bool assert) {
@@ -306,11 +305,6 @@ static int sf_pcie_probe(struct platform_device *pdev)
 	sf_pcie->phy = devm_phy_get(dev, NULL);
 	if (IS_ERR(sf_pcie->phy))
 		return PTR_ERR(sf_pcie->phy);
-
-	sf_pcie->elbi = devm_platform_ioremap_resource_byname(pdev, "elbi");
-	if (IS_ERR(sf_pcie->elbi)) {
-		return PTR_ERR(sf_pcie->elbi);
-	}
 
 	ret = of_property_read_u32(node, "siflower,ctlr-idx", &ctlr_id);
 	if (ret) {
