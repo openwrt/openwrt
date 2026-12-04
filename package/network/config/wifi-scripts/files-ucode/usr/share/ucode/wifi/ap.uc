@@ -793,8 +793,18 @@ export function owe_transition(config, band) {
 	return config.encryption == 'owe' && !!config.owe_transition && band != '6g';
 };
 
-const BTWT_SCHED = /^[0-9]+ [0-9]+ [0-9]+ [0-9]+( (trigger|flow_type|recommendation)=[0-9]+)*$/;
-const BTWT_OPT_MAX = { trigger: 1, flow_type: 1, recommendation: 3 };
+const BTWT_SCHED = /^[0-9]+ [0-9]+ [0-9]+ [0-9]+( (trigger|flow_type|recommendation|dl_tid|ul_tid)=[0-9]+)*$/;
+const BTWT_OPT_MAX = { trigger: 1, flow_type: 1, recommendation: 4, dl_tid: 255, ul_tid: 255 };
+const BTWT_RECOMMENDATION_RTWT = 4;
+
+/* A restricted TWT schedule takes the IDs 1 to 30 and TID bitmaps of at least
+ * one TID; no other schedule takes TID bitmaps */
+function btwt_tids_valid(id, opts) {
+	if (opts.recommendation != BTWT_RECOMMENDATION_RTWT)
+		return opts.dl_tid == null && opts.ul_tid == null;
+
+	return id >= 1 && id <= 30 && opts.dl_tid !== 0 && opts.ul_tid !== 0;
+}
 
 /* hostapd adds a schedule within these limits alone, and a btwt line that it
  * cannot parse fails the whole configuration */
@@ -808,11 +818,17 @@ function btwt_sched_valid(sched) {
 	    mantissa > 65535 || exponent > 31)
 		return false;
 
+	/* hostapd reads the first occurrence of an option */
+	let opts = {};
 	for (let opt in slice(f, 4)) {
 		let kv = split(opt, '=');
 		if (+kv[1] > BTWT_OPT_MAX[kv[0]])
 			return false;
+		opts[kv[0]] ??= +kv[1];
 	}
+
+	if (!btwt_tids_valid(id, opts))
+		return false;
 
 	/* the service periods are whole TUs apart */
 	return !((mantissa << exponent) % 1024);

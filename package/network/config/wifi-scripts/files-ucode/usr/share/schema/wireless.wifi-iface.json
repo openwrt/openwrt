@@ -200,7 +200,7 @@
 			"type": "boolean"
 		},
 		"btwt_sched": {
-			"description": "Broadcast TWT schedules, each '<id 0..31> <min_wake_dur 1..255> <wake_intv_mantissa 1..65535> <wake_intv_exp 0..31> [trigger=<0|1>] [flow_type=<0|1>] [recommendation=<0..3>]', with a wake interval (mantissa << exp us) that is a multiple of 1024",
+			"description": "Broadcast TWT schedules, each '<id 0..31> <min_wake_dur 1..255> <wake_intv_mantissa 1..65535> <wake_intv_exp 0..31> [trigger=<0|1>] [flow_type=<0|1>] [recommendation=<0..4>] [dl_tid=<1..255>] [ul_tid=<1..255>]', with a wake interval (mantissa << exp us) that is a multiple of 1024; recommendation 4 is a restricted TWT schedule (EHT) with an id of 1..30 and the TID bitmaps dl_tid and ul_tid (all TIDs by default), which no other schedule takes",
 			"type": "array",
 			"items": {
 				"type": "string"
