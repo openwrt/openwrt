@@ -918,11 +918,7 @@ dnsmasq_start()
 	config_get_bool disabled "$cfg" disabled 0
 	[ "$disabled" -gt 0 ] && return 0
 
-	# The VRF and the interfaces of the instance are not known at boot, and
-	# without them it would collide with the other instances. The interface
-	# triggers start it later.
 	config_get vrf "$cfg" vrf
-	[ -n "$BOOT" ] && [ -n "$vrf" ] && return 0
 
 	# reset list of DOMAINS, DNS servers and EXTRA mounts (for each dnsmasq instance)
 	DNS_SERVERS=""
@@ -1070,10 +1066,8 @@ dnsmasq_start()
 		config_list_foreach "$cfg" "connmark_allowlist" append_connmark_allowlist
 	}
 
-	[ -n "$BOOT" ] || {
-		config_list_foreach "$cfg" "interface" append_interface
-		config_list_foreach "$cfg" "notinterface" append_notinterface
-	}
+	config_list_foreach "$cfg" "interface" append_interface
+	config_list_foreach "$cfg" "notinterface" append_notinterface
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
@@ -1231,7 +1225,7 @@ dnsmasq_start()
 	config_foreach filter_dnsmasq domain dhcp_domain_add "$cfg"
 	config_foreach filter_dnsmasq hostrecord dhcp_hostrecord_add "$cfg"
 	config_foreach filter_dnsmasq dnsrr dhcp_dnsrr_add "$cfg"
-	[ -n "$BOOT" ] || config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
+	config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
 
 	echo >> "$CONFIGFILE_TMP"
 	config_foreach filter_dnsmasq srvhost dhcp_srv_add "$cfg"
@@ -1248,13 +1242,13 @@ dnsmasq_start()
 		# Enable RA feature for when/if it is constructed,
 		# and RA is selected per interface pool (RA, DHCP, or both),
 		# but no one (should) want RA broadcast in syslog
-		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 		xappend "--enable-ra"
 		xappend "--quiet-ra"
 		append_bool "$cfg" quietdhcp "--quiet-dhcp6"
 
 	elif [ "$DNSMASQ_DHCP_VER" -gt 0 ] ; then
-		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 	fi
 
 
@@ -1351,8 +1345,8 @@ add_vrf_trigger()
 	config_get vrf "$1" vrf
 	[ -n "$vrf" ] || return 0
 
-	# The instance is not started at boot. Its interfaces may have no
-	# dhcp section, and without interfaces any interface has to start it.
+	# The interfaces of the instance may have no dhcp section, and
+	# without interfaces any interface has to start it.
 	config_get interface "$1" interface
 	[ -n "$interface" ] || vrf_trigger=1
 	trigger_interfaces="$trigger_interfaces $interface"
@@ -1373,10 +1367,18 @@ service_triggers()
 		procd_add_interface_trigger "interface.*" "$interface" /etc/init.d/dnsmasq reload
 	done
 
-	[ -n "$vrf_trigger" ] &&
+	# Nothing is started at boot. The first interface that comes up starts
+	# the service, also when no section names an interface. That reload
+	# sets the triggers again, without this one.
+	[ -n "$vrf_trigger$BOOT" ] &&
 		procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/dnsmasq reload
 }
 
+# No device has an address before netifd runs, not even the loopback
+# device, so dnsmasq could not answer anyone. Its interfaces are not known
+# either, and without them it would take the DNS port on every address that
+# appears, also on those that are meant for another server. Only set the
+# triggers at boot.
 boot()
 {
 	BOOT=1
@@ -1389,6 +1391,8 @@ start_service() {
 	local first_instance=""
 
 	. /lib/functions/network.sh
+
+	[ -n "$BOOT" ] && return 0
 
 	config_cb() {
 		local type="$1"
