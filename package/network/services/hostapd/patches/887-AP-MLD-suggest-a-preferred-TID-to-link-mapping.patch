@@ -371,7 +371,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		sta->neg_ttlm_req_pending = false;
  }
  
-@@ -3131,13 +3266,27 @@ void hostapd_neg_ttlm_assoc_req(struct h
+@@ -3143,13 +3278,27 @@ void hostapd_neg_ttlm_assoc_req(struct h
  }
  
  
@@ -403,7 +403,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    (hostapd_neg_ttlm_links(&sta->neg_ttlm_req) &
  	     ~hostapd_sta_setup_links(sta))) {
  		sta->neg_ttlm_assoc = false;
-@@ -3147,17 +3296,62 @@ u8 * hostapd_eid_neg_ttlm_assoc(struct h
+@@ -3159,17 +3308,62 @@ u8 * hostapd_eid_neg_ttlm_assoc(struct h
  			   " rejected for a refused link", MAC2STR(sta->addr));
  	}
  
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -3200,6 +3394,45 @@ void hostapd_neg_ttlm_adv_request(struct
+@@ -3212,6 +3406,45 @@ void hostapd_neg_ttlm_adv_request(struct
  }
  
  

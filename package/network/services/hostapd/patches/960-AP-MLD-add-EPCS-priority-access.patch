@@ -571,7 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (req_list->links_add_ok || req_list->links_del_ok)
  		hostapd_ubus_notify_sta_links(assoc_hapd, assoc_sta);
  
-@@ -3656,6 +3670,615 @@ static void hostapd_rx_neg_ttlm_teardown
+@@ -3668,6 +3682,615 @@ static void hostapd_rx_neg_ttlm_teardown
  }
  
  
@@ -1187,7 +1187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -3682,6 +4305,15 @@ void ieee802_11_rx_protected_eht_action(
+@@ -3694,6 +4317,15 @@ void ieee802_11_rx_protected_eht_action(
  	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
  		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
  		return;

@@ -24,6 +24,14 @@ A mapping that names a link the response refuses is rejected with the
 default mapping as the preferred one, since the link status is known
 only when the response is built.
 
+A mapping that maps no TID to the link of the request is rejected as
+well. Before RSNA, IEEE Std 802.11be-2024 12.7.6.1 sends each message of
+the 4-way handshake on the link of the latest (Re)Association exchange,
+while 35.3.7.2.1 keeps individually addressed frames off a disabled
+link. The default mapping then applies during the association
+(35.3.7.2.3), and the station can request the mapping again once the
+handshake is complete.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
@@ -68,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_ml_tid_to_link_map_len(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -3089,12 +3089,80 @@ void hostapd_neg_ttlm_resp_tx_status(str
+@@ -3089,12 +3089,92 @@ void hostapd_neg_ttlm_resp_tx_status(str
  }
  
  
@@ -91,6 +99,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		sta->neg_ttlm_assoc = true;
 +	else
 +		sta->neg_ttlm_assoc_reject = true;
++
++	/* Before RSNA, the 4-way handshake uses the association link (IEEE Std
++	 * 802.11be-2024, 12.7.6.1), which a disabled link cannot (35.3.7.2.1) */
++	if (sta->neg_ttlm_assoc && !sta->neg_ttlm_req_dflt &&
++	    !(hostapd_neg_ttlm_links(&sta->neg_ttlm_req) &
++	      BIT(hapd->mld_link_id))) {
++		sta->neg_ttlm_assoc = false;
++		sta->neg_ttlm_assoc_reject = true;
++		wpa_printf(MSG_DEBUG,
++			   "MLD: TTLM in the association request of " MACSTR
++			   " disables the association link", MAC2STR(sta->addr));
++	}
 +
 +	wpa_printf(MSG_DEBUG,
 +		   "MLD: TTLM in the association request of " MACSTR " %s",
