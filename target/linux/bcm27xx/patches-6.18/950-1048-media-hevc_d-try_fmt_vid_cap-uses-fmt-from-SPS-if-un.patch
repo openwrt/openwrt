@@ -1,0 +1,34 @@
+From 1ba3aa509a076f12aeb82c8536682f1db452d246 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Fri, 20 Nov 2026 11:40:13 +0000
+Subject: [PATCH] media/hevc_d: try_fmt_vid_cap uses fmt from SPS if
+ unmatched
+
+Pick a format that matches the SPS (if set) in hevc_d_try_fmt_vid_cap
+if what the user set is unsupported or bad rather than leaving bad and
+always fixing up to NV12MT_COL128
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
+@@ -375,6 +375,8 @@ static int hevc_d_try_fmt_vid_cap(struct
+ 		if (f->fmt.pix_mp.pixelformat == pixelformat)
+ 			break;
+ 	}
++	if (!pixelformat)
++		f->fmt.pix_mp.pixelformat = pixelformat_from_sps(sps, 0);
+ 
+ 	/*
+ 	 * We don't have any way of finding out colourspace so believe
+@@ -383,7 +385,6 @@ static int hevc_d_try_fmt_vid_cap(struct
+ 	if (f->fmt.pix_mp.colorspace == V4L2_COLORSPACE_DEFAULT)
+ 		copy_color(&f->fmt.pix_mp, &ctx->src_fmt);
+ 
+-	f->fmt.pix_mp.pixelformat = pixelformat;
+ 	hevc_d_prepare_dst_format(&f->fmt.pix_mp);
+ 	return 0;
+ }

@@ -1,0 +1,32 @@
+From c9052a63bb0e133439573d6eb78cfa98c36f19bf Mon Sep 17 00:00:00 2001
+From: Dave Stevenson <dave.stevenson@raspberrypi.com>
+Date: Thu, 3 Dec 2026 15:55:16 +0000
+Subject: [PATCH] drm: vc4: Use dma_dev when determining whether a buffer is
+ from swiotlb
+
+Upstream have reworked associating which dma device should be used for
+allocations and hence ranges. This requires the downstream patch to
+reject allocations through swiotlb to be updated to match.
+
+Fixes: 356662cda96f ("drm: vc4: Block swiotlb bounce buffers being imported as dmabuf")
+
+Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
+---
+ drivers/gpu/drm/vc4/vc4_drv.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/vc4/vc4_drv.c
++++ b/drivers/gpu/drm/vc4/vc4_drv.c
+@@ -182,9 +182,10 @@ vc4_prime_import_sg_table(struct drm_dev
+ 			  struct dma_buf_attachment *attach,
+ 			  struct sg_table *sgt)
+ {
+-	phys_addr_t phys = dma_to_phys(dev->dev, sg_dma_address(sgt->sgl));
++	struct device *dma_dev = drm_dev_dma_dev(dev);
++	phys_addr_t phys = dma_to_phys(dma_dev, sg_dma_address(sgt->sgl));
+ 
+-	if (swiotlb_find_pool(dev->dev, phys))
++	if (swiotlb_find_pool(dma_dev, phys))
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	return drm_gem_dma_prime_import_sg_table(dev, attach, sgt);
