@@ -415,6 +415,8 @@ struct rtldsa_config {
 	/* The PIE takes ingress tc flower rules */
 	bool pie_cls_flower;
 	bool pie_mirror_group;
+	/* trap as redirect to MC_PMASK_CPU_PORT_IDX instead of to the CPU port ID */
+	bool pie_trap_by_pmask;
 	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;

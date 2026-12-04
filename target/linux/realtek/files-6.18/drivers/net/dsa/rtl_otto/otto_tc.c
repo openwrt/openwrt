@@ -307,8 +307,16 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 		case FLOW_ACTION_TRAP:
 			dev_dbg(priv->dev, "action TRAP\n");
 			flow->rule.fwd_sel = true;
-			flow->rule.fwd_data = priv->r->cpu_port;
-			flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+			if (priv->r->pie_trap_by_pmask) {
+				/* A redirect to the CPU port ID acts as a copy here,
+				 * a redirect to a portmask with only the CPU does not
+				 */
+				flow->rule.fwd_data = MC_PMASK_CPU_PORT_IDX;
+				flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PMASK;
+			} else {
+				flow->rule.fwd_data = priv->r->cpu_port;
+				flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+			}
 			otto_tc_flow_bypass_all(flow);
 			break;
 

@@ -56,6 +56,7 @@ enum otto_l2_action {
 #define RTL931X_MC_PMASK_FRONT_PORTS (GENMASK_ULL(RTL931X_CPU_PORT - 1, 0))
 #define MC_PMASK_ALL_PORTS_IDX		(MAX_MC_PMASKS - 1)
 #define MC_PMASK_FRONT_PORTS_IDX	(MAX_MC_PMASKS - 2)
+#define MC_PMASK_CPU_PORT_IDX		(MAX_MC_PMASKS - 3)
 
 /* Returns the L2 ageing time in seconds. */
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
