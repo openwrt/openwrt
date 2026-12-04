@@ -12,6 +12,7 @@
 #include "otto_dsa.h"
 
 #define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
+#define RTL838X_SCHED_P_EGR_RATE_MAX		GENMASK(17, 0)
 
 /* QoS */
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
@@ -456,12 +457,18 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI0_REMAP, v);
 	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI1_REMAP, v);
 
-	/* On all ports set scheduler type to WFQ */
-	for (int i = 0; i <= priv->r->cpu_port; i++)
+	/*
+	 * On all ports set scheduler type to WFQ. WFQ needs the egress leaky bucket of the
+	 * port: without it the port serves its queues in strict priority and ignores the
+	 * weights. Set the rate to the maximum, which does not limit, so that no rate left
+	 * behind takes effect with the bucket.
+	 */
+	for (int i = 0; i <= priv->r->cpu_port; i++) {
 		regmap_write(priv->map, RTL838X_SCHED_P_TYPE_CTRL(i), 0);
-
-	/* Enable egress scheduler for CPU-Port */
-	regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(priv->r->cpu_port), BIT(8), BIT(8));
+		regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(i),
+			     RTL838X_SCHED_P_EGR_RATE_MAX);
+		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
+	}
 
 	/* Enable egress drop allways on */
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
