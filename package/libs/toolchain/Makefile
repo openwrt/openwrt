@@ -28,6 +28,7 @@ define Package/gcc/Default
   CATEGORY:=Base system
   URL:=https://gcc.gnu.org/
   VERSION:=$(LIBGCC_VERSION)-r$(PKG_RELEASE)
+  CPE_ID:=cpe:/a:gnu:gcc
 endef
 
 define Package/libgcc
@@ -260,6 +261,14 @@ define Package/libc/Default
   VERSION:=$(LIBC_VERSION)-r$(PKG_RELEASE)
   DEPENDS:=+libgcc
   URL:=$(LIBC_URL)
+  # we should make CPE_ID and LICENSE depend on musl/glibc choice.
+  # however, a simple logic like the following doesn't work because,
+  # when we generate .packageinfo, CONFIG_xxx is not available yet.
+  #   CPE_ID:=$(if $(CONFIG_USE_MUSL),cpe:/a:musl-libc:musl,cpe:/a:gnu:glibc)
+  #   LICENSE:=$(if $(CONFIG_USE_MUSL),MIT,LGPL-2.1-or-later)
+  # for now, just assume musl.
+  CPE_ID:=cpe:/a:musl-libc:musl
+  LICENSE:=MIT
 endef
 
 
