@@ -1535,7 +1535,8 @@ function iface_reload_config(name, phydev, config, old_config)
 				hostapd.printf(`Could not update config data files for bss ${ifname}`);
 				return false;
 			} else {
-				bss.ctrl("RELOAD_WPA_PSK");
+				if (!is_equal(prev_cfg.hash.wpa_psk_file, config.bss[i].hash.wpa_psk_file))
+					bss.ctrl("RELOAD_WPA_PSK");
 				continue;
 			}
 		}
