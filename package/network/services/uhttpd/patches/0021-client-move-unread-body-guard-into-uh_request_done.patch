@@ -1,0 +1,71 @@
+From d6205aad61763b5e5d86441164b3aeed83294e7f Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Mon, 3 Aug 2026 10:11:20 +0200
+Subject: client: move unread-body guard into uh_request_done()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+uh_request_done() returns a keep-alive connection to CLIENT_STATE_INIT
+without checking whether the request body was consumed. Handlers that
+do not set d->data_send (static files, HEAD, GET /ubus, etc.) leave
+the body in the ustream, causing it to be parsed as the next request
+— classic CL.0 request smuggling.
+
+Move the existing guard from uh_client_error() into uh_request_done()
+so all success paths are covered, making the error-path copy redundant.
+
+Fixes: GHSA-c2wg-hcff-hqrm
+Signed-off-by: Jo-Philipp Wich <jo@mein.io>
+---
+ client.c | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+--- a/client.c
++++ b/client.c
+@@ -124,11 +124,21 @@ static void uh_poll_connection(struct cl
+ 
+ void uh_request_done(struct client *cl)
+ {
++	struct http_request *r = &cl->request;
++
+ 	uh_chunk_eof(cl);
+ 	uh_dispatch_done(cl);
+ 	blob_buf_init(&cl->hdr_response, 0);
+ 	memset(&cl->dispatch, 0, sizeof(cl->dispatch));
+ 
++	/* Close the connection even when keep alive is set, when it
++	 * contains a request body, as it was not read and we are
++	 * currently out of sync. Without handling this the body will be
++	 * interpreted as part of the next request.
++	 */
++	if (r->transfer_chunked || r->content_length > 0)
++		cl->request.connection_close = true;
++
+ 	if (!conf.http_keepalive || cl->request.connection_close)
+ 		return uh_connection_close(cl);
+ 
+@@ -140,7 +150,6 @@ void uh_request_done(struct client *cl)
+ void __printf(4, 5)
+ uh_client_error(struct client *cl, int code, const char *summary, const char *fmt, ...)
+ {
+-	struct http_request *r = &cl->request;
+ 	va_list arg;
+ 
+ 	uh_http_header(cl, code, summary);
+@@ -154,15 +163,6 @@ uh_client_error(struct client *cl, int c
+ 		va_end(arg);
+ 	}
+ 
+-	/* Close the connection even when keep alive is set, when it
+-	 * contains a request body, as it was not read and we are
+-	 * currently out of sync. Without handling this the body will be
+-	 * interpreted as part of the next request. The alternative
+-	 * would be to read and discard the request body here.
+-	 */
+-	if (r->transfer_chunked || r->content_length > 0)
+-		cl->request.connection_close = true;
+-
+ 	uh_request_done(cl);
+ }
+ 

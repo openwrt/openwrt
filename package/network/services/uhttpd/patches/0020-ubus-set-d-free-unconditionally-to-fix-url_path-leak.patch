@@ -1,0 +1,40 @@
+From 42e30caa704e4e6e28fc7412e0006959eb247c44 Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Mon, 3 Aug 2026 10:04:53 +0200
+Subject: ubus: set d->free unconditionally to fix url_path leak
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+uh_ubus_handle_request() allocates du->url_path for every HTTP method,
+but only the POST branch installed d->free = uh_ubus_request_free — the
+sole code path that frees it. For all other methods, request_done()
+zeroes the dispatch struct, NULLing url_path without freeing it.
+
+Fix by setting d->free unconditionally; uh_ubus_request_free already
+guards all other fields against uninitialized state.
+
+Fixes: GHSA-83vv-qrc6-h3hx
+Signed-off-by: Jo-Philipp Wich <jo@mein.io>
+---
+ ubus.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/ubus.c
++++ b/ubus.c
+@@ -972,6 +972,7 @@ static void uh_ubus_handle_request(struc
+ 		chr[0] = '\0';
+ 
+ 	du->legacy = false;
++	d->free = uh_ubus_request_free;
+ 
+ 	switch (cl->request.method)
+ 	{
+@@ -982,7 +983,6 @@ static void uh_ubus_handle_request(struc
+ 		d->data_send = uh_ubus_data_send;
+ 		d->data_done = uh_ubus_handle_post;
+ 		d->close_fds = uh_ubus_close_fds;
+-		d->free = uh_ubus_request_free;
+ 		du->jstok = json_tokener_new();
+ 		return;
+ 

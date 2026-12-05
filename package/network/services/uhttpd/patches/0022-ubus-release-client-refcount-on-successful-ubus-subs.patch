@@ -1,0 +1,29 @@
+From 3c48b9e17d2086f9756b97e5825c2ebdf3ed233a Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Mon, 3 Aug 2026 10:13:52 +0200
+Subject: ubus: release client refcount on successful /ubus/subscribe
+
+uh_ubus_handle_get_subscribe() takes a client reference but never
+releases it on the success path, so cl->refcount stays >= 1 forever.
+This prevents client_close() from freeing the client and unregistering
+the ubus subscriber, eventually exhausting max_connections and wedging
+the listener.
+
+Fix by adding the missing uh_client_unref() before return.
+
+Fixes: GHSA-wvgh-cm54-q6f6
+Signed-off-by: Jo-Philipp Wich <jo@mein.io>
+---
+ ubus.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/ubus.c
++++ b/ubus.c
+@@ -410,6 +410,7 @@ static void uh_ubus_handle_get_subscribe
+ 	/* Ensure cleanup on client disconnect */
+ 	cl->dispatch.free = uh_ubus_subscription_free;
+ 
++	uh_client_unref(cl);
+ 	return;
+ 
+ err_unregister:

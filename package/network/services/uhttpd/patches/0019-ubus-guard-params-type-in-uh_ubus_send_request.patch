@@ -1,0 +1,32 @@
+From e76736e5676fb25536b27d45865eb4153c68aca3 Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Mon, 3 Aug 2026 10:01:38 +0200
+Subject: ubus: guard params type in uh_ubus_send_request()
+
+The JSON-RPC policy accepts params as any blobmsg type (BLOBMSG_TYPE_UNSPEC),
+but uh_ubus_send_request() iterates it with blobmsg_for_each_attr() as if it
+were always a container. A scalar params causes the iterator to reinterpret
+payload bytes as a struct blob_attr header, leading to an out-of-bounds read
+in strcmp() and a ~4 GiB out-of-bounds write in memcpy().
+
+Fix by rejecting non-table params before entering the loop.
+
+Fixes: GHSA-2mpg-6wp5-435p
+Signed-off-by: Jo-Philipp Wich <jo@mein.io>
+---
+ ubus.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/ubus.c
++++ b/ubus.c
+@@ -570,6 +570,10 @@ static void uh_ubus_send_request(struct
+ 	int ret, rem;
+ 
+ 	blob_buf_init(&req, 0);
++
++	if (args && blobmsg_type(args) != BLOBMSG_TYPE_TABLE)
++		return uh_ubus_json_rpc_error(cl, ERROR_PARAMS);
++
+ 	blobmsg_for_each_attr(cur, args, rem) {
+ 		if (!strcmp(blobmsg_name(cur), "ubus_rpc_session"))
+ 			return uh_ubus_json_rpc_error(cl, ERROR_PARAMS);
