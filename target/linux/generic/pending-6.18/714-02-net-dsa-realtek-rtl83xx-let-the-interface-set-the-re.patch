@@ -1,0 +1,58 @@
+From 5c1eaa239947a22b477ce5719bee78859428b360 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 10 Nov 2026 19:43:50 +0100
+Subject: [PATCH] net: dsa: realtek: rtl83xx: let the interface set the regmap
+ geometry
+
+rtl83xx_probe() creates two register maps, priv->map and
+priv->map_nolock, from the same configuration. Both maps use 10-bit
+register addresses, 16-bit values and a register stride of 1. This is
+the layout of the SMI and MDIO interfaces of the RTL8365MB and
+RTL8366RB.
+
+The RTL837x switches use a different layout:
+
+  - 16-bit register addresses
+  - 32-bit values
+  - a register stride of 4
+
+Add the fields reg_bits, val_bits and reg_stride to struct
+realtek_interface_info. rtl83xx_probe() uses each field only when it is
+not 0, otherwise it keeps the current value. The existing SMI and MDIO
+interfaces leave the fields at 0, so their register maps do not change.
+The RTL837x MDIO interface, which is added later in this series, sets
+the fields.
+---
+ drivers/net/dsa/realtek/rtl83xx.c | 7 +++++++
+ drivers/net/dsa/realtek/rtl83xx.h | 4 ++++
+ 2 files changed, 11 insertions(+)
+
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -191,6 +191,13 @@ rtl83xx_probe(struct device *dev,
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
++	if (interface_info->reg_bits)
++		rc.reg_bits = interface_info->reg_bits;
++	if (interface_info->val_bits)
++		rc.val_bits = interface_info->val_bits;
++	if (interface_info->reg_stride)
++		rc.reg_stride = interface_info->reg_stride;
++
+ 	rc.lock_arg = priv;
+ 	priv->map = devm_regmap_init(dev, NULL, priv, &rc);
+ 	if (IS_ERR(priv->map)) {
+--- a/drivers/net/dsa/realtek/rtl83xx.h
++++ b/drivers/net/dsa/realtek/rtl83xx.h
+@@ -6,6 +6,10 @@
+ struct realtek_interface_info {
+ 	int (*reg_read)(void *ctx, u32 reg, u32 *val);
+ 	int (*reg_write)(void *ctx, u32 reg, u32 val);
++	/* Register map geometry, 0 selects the SMI / MDIO default */
++	unsigned int reg_bits;
++	unsigned int val_bits;
++	unsigned int reg_stride;
+ };
+ 
+ void rtl83xx_lock(void *ctx);

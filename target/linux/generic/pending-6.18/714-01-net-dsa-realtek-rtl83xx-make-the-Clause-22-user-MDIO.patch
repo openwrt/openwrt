@@ -1,0 +1,43 @@
+From 0159df1848b4c9d426ebeae162d01920a1a0d7fe Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 10 Nov 2026 19:06:57 +0100
+Subject: [PATCH] net: dsa: realtek: rtl83xx: make the Clause 22 user MDIO ops
+ optional
+
+rtl83xx_setup_user_mdio() sets the Clause 45 callbacks of the user MDIO
+bus only when the chip driver provides the phy_read_c45 and
+phy_write_c45 hooks. It always sets the Clause 22 callbacks. A driver
+whose PHYs use only Clause 45 therefore gets a bus whose Clause 22
+callbacks call a NULL hook.
+
+Set the Clause 22 callbacks only when the chip driver provides the
+phy_read and phy_write hooks, in the same way as for Clause 45.
+mdiobus_register() still rejects a bus that has only one callback of a
+pair, or no read callback. rtl8365mb and rtl8366rb provide both Clause
+22 hooks, so their user MDIO bus does not change.
+
+The RTL8372N driver, which is added later in this series, provides only
+the Clause 45 hooks. In a hardware test, the PHY access unit of the
+RTL8372N did not complete Clause 22 commands. With the Clause 45 bit of
+the command cleared, each command ended with fail code 4 and data
+0xffff, at PHY addresses 1 and 4. Clause 45 commands to the same PHYs
+succeeded.
+---
+ drivers/net/dsa/realtek/rtl83xx.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -109,8 +109,10 @@ int rtl83xx_setup_user_mdio(struct dsa_s
+ 
+ 	bus->priv = priv;
+ 	bus->name = "Realtek user MII";
+-	bus->read = rtl83xx_user_mdio_read;
+-	bus->write = rtl83xx_user_mdio_write;
++	if (priv->ops->phy_read)
++		bus->read = rtl83xx_user_mdio_read;
++	if (priv->ops->phy_write)
++		bus->write = rtl83xx_user_mdio_write;
+ 	if (priv->ops->phy_read_c45)
+ 		bus->read_c45 = rtl83xx_user_mdio_read_c45;
+ 	if (priv->ops->phy_write_c45)

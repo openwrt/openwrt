@@ -1,0 +1,75 @@
+From c4f0072a2442345cc021e8445b1690497b0a0570 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Sun, 6 Dec 2026 02:52:24 +0100
+Subject: [PATCH] dt-bindings: net: dsa: realtek,rtl8372n: add the external
+ MDIO bus
+
+The RTL8372N has a second MDIO bus for PHYs outside the switch, such as
+the PHY behind a SerDes port. On the Ubiquiti UniFi Cloud Gateway Fiber,
+a Realtek RTL8261 10GBASE-T PHY on this bus serves port 3. The
+integrated PHYs of ports 4 to 7 are not on this bus.
+
+Add an optional mdio-external node for this bus. The reg of a PHY in this
+node is its MDIO address. The node name is the one of
+motorcomm,yt921x.yaml.
+---
+ .../bindings/net/dsa/realtek,rtl8372n.yaml    | 35 +++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/dsa/realtek,rtl8372n.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/realtek,rtl8372n.yaml
+@@ -55,6 +55,24 @@ properties:
+         required:
+           - compatible
+ 
++  mdio-external:
++    $ref: /schemas/net/mdio.yaml#
++    unevaluatedProperties: false
++    description:
++      External MDIO bus, for PHYs outside the switch such as the PHY behind a
++      SerDes port. Clause 45 access only. The reg of a PHY is its MDIO
++      address.
++
++    patternProperties:
++      "@[0-9a-f]+$":
++        type: object
++        properties:
++          compatible:
++            contains:
++              const: ethernet-phy-ieee802.3-c45
++        required:
++          - compatible
++
+   ethernet-ports:
+     type: object
+     patternProperties:
+@@ -87,6 +105,13 @@ examples:
+                 #address-cells = <1>;
+                 #size-cells = <0>;
+ 
++                ethernet-port@3 {
++                    reg = <3>;
++                    phy-handle = <&phy1>;
++                    phy-mode = "usxgmii";
++                    managed = "in-band-status";
++                };
++
+                 ethernet-port@4 {
+                     reg = <4>;
+                     phy-handle = <&phy4>;
+@@ -147,5 +172,15 @@ examples:
+                     reg = <7>;
+                 };
+             };
++
++            mdio-external {
++                #address-cells = <1>;
++                #size-cells = <0>;
++
++                phy1: ethernet-phy@1 {
++                    compatible = "ethernet-phy-ieee802.3-c45";
++                    reg = <1>;
++                };
++            };
+         };
+     };

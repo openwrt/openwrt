@@ -1,0 +1,140 @@
+From 3018ebd1da24a8256adb207d11497de9a4e86115 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Thu, 26 Nov 2026 17:42:32 +0100
+Subject: [PATCH] net: dsa: realtek: rtl8372n: add a devlink region for the
+ VLAN table
+
+Add a read-only devlink region "vlan" that holds a snapshot of the
+switch VLAN table: one raw 32-bit table word per VID, 4096 entries.
+It shows the member, untagged and IVL state as the hardware has it,
+which helps to compare the table with what the bridge configured.
+
+  devlink region new mdio_bus/<bus>:<addr>/vlan snapshot 1
+  devlink region dump mdio_bus/<bus>:<addr>/vlan snapshot 1
+---
+ drivers/net/dsa/realtek/rtl8372n.c | 77 +++++++++++++++++++++++++++++-
+ 1 file changed, 76 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/dsa/realtek/rtl8372n.c
++++ b/drivers/net/dsa/realtek/rtl8372n.c
+@@ -26,6 +26,7 @@
+ #include <linux/phy.h>
+ #include <linux/phylink.h>
+ #include <linux/regmap.h>
++#include <linux/slab.h>
+ #include <linux/unaligned.h>
+ #include <linux/wordpart.h>
+ #include <net/dsa.h>
+@@ -360,6 +361,7 @@ struct rtl8372n {
+ 	u32 chip_ver;
+ 	struct rtl8372n_pcs pcs[2];	/* one per SerDes */
+ 	u16 pvid[RTL8372N_NUM_PORTS];	/* the bridge's PVID, 0 = none (rtnl) */
++	struct devlink_region *vlan_region;
+ };
+ 
+ /* Wait until the SerDes access unit has finished its last command */
+@@ -1158,6 +1160,8 @@ static int rtl8372n_setup_smi(struct rea
+ 				  RTL8372N_SMI_CTRL_MDC_EN);
+ }
+ 
++static int rtl8372n_setup_regions(struct dsa_switch *ds);
++
+ /* The external MDIO bus is optional: only boards with external PHYs use it */
+ static int rtl8372n_setup_ext_mdio(struct realtek_priv *priv)
+ {
+@@ -1248,9 +1252,16 @@ static int rtl8372n_setup(struct dsa_swi
+ 	}
+ 
+ 	ret = rtl8372n_setup_ext_mdio(priv);
+-	if (ret)
++	if (ret) {
+ 		dev_err(ds->dev, "external MDIO bus setup failed: %pe\n",
+ 			ERR_PTR(ret));
++		return ret;
++	}
++
++	ret = rtl8372n_setup_regions(ds);
++	if (ret)
++		dev_err(ds->dev, "devlink region setup failed: %pe\n",
++			ERR_PTR(ret));
+ 
+ 	return ret;
+ }
+@@ -1581,6 +1592,69 @@ static int rtl8372n_vlan_set_port(struct
+ 	return rtl8372n_vlan_write(priv, vid, val);
+ }
+ 
++/* Snapshot of the VLAN table for devlink, one raw table word per VID */
++static int rtl8372n_region_vlan_snapshot(struct devlink *dl,
++					 const struct devlink_region_ops *ops,
++					 struct netlink_ext_ack *extack,
++					 u8 **data)
++{
++	struct dsa_switch *ds = dsa_devlink_to_ds(dl);
++	struct realtek_priv *priv = ds->priv;
++	u32 *table;
++	int ret;
++	u16 vid;
++
++	table = kmalloc_objs(*table, VLAN_N_VID);
++	if (!table)
++		return -ENOMEM;
++
++	for (vid = 0; vid < VLAN_N_VID; vid++) {
++		ret = rtl8372n_vlan_read(priv, vid, &table[vid]);
++		if (ret) {
++			kfree(table);
++			return ret;
++		}
++	}
++
++	*data = (u8 *)table;
++
++	return 0;
++}
++
++static const struct devlink_region_ops rtl8372n_region_vlan_ops = {
++	.name = "vlan",
++	.snapshot = rtl8372n_region_vlan_snapshot,
++	.destructor = kfree,
++};
++
++static int rtl8372n_setup_regions(struct dsa_switch *ds)
++{
++	struct realtek_priv *priv = ds->priv;
++	struct devlink_region *region;
++	struct rtl8372n *chip;
++
++	chip = priv->chip_data;
++
++	region = dsa_devlink_region_create(ds, &rtl8372n_region_vlan_ops, 1,
++					   VLAN_N_VID * sizeof(u32));
++	if (IS_ERR(region))
++		return PTR_ERR(region);
++
++	chip->vlan_region = region;
++
++	return 0;
++}
++
++static void rtl8372n_teardown(struct dsa_switch *ds)
++{
++	struct realtek_priv *priv = ds->priv;
++	struct rtl8372n *chip;
++
++	chip = priv->chip_data;
++
++	dsa_devlink_region_destroy(chip->vlan_region);
++}
++
+ /* Untagged frames go to the bridge's PVID only while the port filters by
+  * VLAN. Otherwise they get no VLAN, and their addresses are keyed by the
+  * filtering ID of the port.
+@@ -2158,6 +2232,7 @@ static int rtl8372n_port_vlan_filtering(
+ static const struct dsa_switch_ops rtl8372n_switch_ops = {
+ 	.get_tag_protocol = rtl8372n_get_tag_protocol,
+ 	.setup = rtl8372n_setup,
++	.teardown = rtl8372n_teardown,
+ 	.phylink_get_caps = rtl8372n_phylink_get_caps,
+ 	.port_enable = rtl8372n_port_enable,
+ 	.port_disable = rtl8372n_port_disable,
