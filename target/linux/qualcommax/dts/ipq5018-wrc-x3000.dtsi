@@ -17,7 +17,7 @@
 		led-failsafe = &led_power_red;
 		led-running = &led_power_green;
 		led-upgrade = &led_power_green;
-		label-mac-device = <&gmac0>;
+		label-mac-device = &gmac0;
 	};
 
 	chosen {
@@ -127,10 +127,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -148,7 +144,6 @@
 		/* strength=8 breaks NAND I/O, use 4 instead */
 		nand-ecc-strength = <4>;
 		nand-ecc-step-size = <512>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -229,8 +224,6 @@
 	ethernet-switch@18 {
 		compatible = "qca,qca8337";
 		reg = <0x18>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;

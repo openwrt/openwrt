@@ -37,7 +37,7 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -73,15 +73,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -89,8 +89,8 @@
 		};
 	};
 
-	button_pins: button_pins {
-		reset_button {
+	button_pins: button-state {
+		reset-button-pins {
 			pins = "gpio66";
 			function = "gpio";
 			drive-strength = <8>;

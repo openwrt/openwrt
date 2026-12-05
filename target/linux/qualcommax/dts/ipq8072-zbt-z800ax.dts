@@ -51,13 +51,13 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
@@ -67,26 +67,26 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_net: net {
+		led_net: led-net {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN_ONLINE;
 			gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
 		};
 
-		module {
+		led-module {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_MOBILE;
 			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function =  LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
@@ -96,8 +96,8 @@
 };
 
 &tlmm {
-	button_pins: button-pins {
-		mux {
+	button_pins: button-state {
+		mux-pins {
 			pins = "gpio34", "gpio46";
 			function = "gpio";
 			drive-strength = <8>;
@@ -105,15 +105,15 @@
 		};
 	};
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -123,9 +123,6 @@
 };
 
 &blsp1_spi1 {
-	pinctrl-0 = <&spi_0_pins>;
-	pinctrl-names = "default";
-	cs-select = <0>;
 	status = "okay";
 
 	flash@0 {

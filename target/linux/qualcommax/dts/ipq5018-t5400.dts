@@ -26,7 +26,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -85,7 +85,6 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-ecc-strength = <4>;
 		nand-ecc-step-size = <512>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -350,9 +349,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+
 		wifi@0,0 {
 			status = "okay";
 

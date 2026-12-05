@@ -22,7 +22,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -173,8 +173,6 @@
 	switch0: ethernet-switch@11 {
 		compatible = "qca,qca8337";
 		reg = <0x11>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;
@@ -234,10 +232,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -255,7 +249,6 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-ecc-strength = <4>;
 		nand-ecc-step-size = <512>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -312,7 +305,7 @@
 		};
 	};
 
-	leds_pins: leds-pins {
+	leds_pins: leds-state {
 		pins = "gpio1", "gpio27", "gpio28", "gpio30",
 		       "gpio33", "gpio34", "gpio35", "gpio46";
 		function = "gpio";
@@ -320,7 +313,7 @@
 		bias-pull-down;
 	};
 
-	button_pins: button-pins {
+	button_pins: button-state {
 		pins = "gpio22", "gpio38";
 		function = "gpio";
 		drive-strength = <8>;
@@ -410,9 +403,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+
 		wifi@0,0 {
 			status = "okay";
 
@@ -436,8 +429,10 @@
 &pcie1 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
-	wake-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+	pcie@0 {
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		wake-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+	};
 };
 
 &q6v5_wcss {

@@ -24,7 +24,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -33,13 +33,13 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_WPS_BUTTON>;
@@ -51,82 +51,82 @@
 		pinctrl-0 = <&leds_pins>;
 		pinctrl-names = "default";
 
-		led_power_red: R1 {
+		led_power_red: led-r1 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_power_green: G1 {
+		led_power_green: led-g1 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_power_blue: B1 {
+		led_power_blue: led-b1 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
 		};
 
-		R2 {
+		led-r2 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		};
 
-		G2 {
+		led-g2 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
 		};
 
-		B2 {
+		led-b2 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
 		};
 
-		R3 {
+		led-r3 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 		};
 
-		G3 {
+		led-g3 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
 		};
 
-		B3 {
+		led-b3 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 24 GPIO_ACTIVE_HIGH>;
 		};
 
-		R4 {
+		led-r4 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_WLAN_6GHZ;
 			gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy2radio";
 		};
 
-		G4 {
+		led-g4 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 33 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy0radio";
 		};
 
-		B4 {
+		led-b4 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		G5 {
+		led-g5 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WPS;
 			gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
@@ -193,8 +193,6 @@
 	ethernet-switch@17 {
 		compatible = "qca,qca8337";
 		reg = <0x17>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;
@@ -258,10 +256,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -275,7 +269,6 @@
 		compatible = "spi-nand";
 		reg = <0>;
 		nand-ecc-engine = <&qpic_nand>;
-		nand-bus-width = <8>;
 		nand-ecc-strength = <4>;
 		nand-ecc-step-size = <512>;
 
@@ -315,16 +308,25 @@
 		};
 	};
 
-	leds_pins: leds-pins {
-		pins = "gpio26", "gpio35", "gpio32", "gpio25", "gpio34",
-		       "gpio24", "gpio31", "gpio33", "gpio30", "gpio10",
-		       "gpio11", "gpio12", "gpio40";
-		function = "gpio";
-		drive-strength = <8>;
-		bias-pull-down;
+	leds_pins: leds-state {
+		leds-a-pins {
+			pins = "gpio26", "gpio35", "gpio32", "gpio25",
+			       "gpio34", "gpio24", "gpio31";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		leds-b-pins {
+			pins = "gpio33", "gpio30", "gpio10", "gpio11",
+			       "gpio12", "gpio40";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
 	};
 
-	button_pins: button-pins {
+	button_pins: button-state {
 		pins = "gpio22", "gpio38";
 		function = "gpio";
 		drive-strength = <8>;

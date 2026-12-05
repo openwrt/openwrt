@@ -23,7 +23,7 @@
 	};
 
 	chosen {
-		bootargs = "ubi.mtd=ubi root=/dev/ubiblock0_0 swiotlb=1 coherent_pool=2M";
+		bootargs = "ubi.mtd=ubi root=/dev/ubiblock0_0 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -60,7 +60,7 @@
 		enable-active-high;
 	};
 
-	led_spi {
+	spi {
 		compatible = "spi-gpio";
 		pinctrl-0 = <&spi_gpio_pins>;
 		pinctrl-names = "default";
@@ -166,8 +166,6 @@
 	ethernet-switch@11 {
 		compatible = "qca,qca8337";
 		reg = <0x11>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;
@@ -232,7 +230,7 @@
 };
 
 &tlmm {
-	button_pins: button-pins {
+	button_pins: button-state {
 		pins = "gpio13", "gpio17", "gpio39";
 		function = "gpio";
 		drive-strength = <8>;
@@ -285,7 +283,7 @@
 		bias-disable;
 	};
 
-	spi_gpio_pins: spi-gpio-pins {
+	spi_gpio_pins: spi-gpio-state {
 		pins = "gpio18", "gpio40", "gpio46";
 		function = "gpio";
 		drive-strength = <2>;
@@ -330,7 +328,6 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-ecc-strength = <4>;
 		nand-ecc-step-size = <512>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "fixed-partitions";
@@ -368,10 +365,6 @@
 };
 
 &prng {
-	status = "okay";
-};
-
-&qfprom {
 	status = "okay";
 };
 

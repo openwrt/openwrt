@@ -47,7 +47,7 @@
 	leds {
 		compatible = "gpio-leds";
 
-		usb {
+		led-usb {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_USB;
 			gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
@@ -67,8 +67,8 @@
 };
 
 &tlmm {
-	hsuart_pins: hsuart-pins {
-		mux {
+	hsuart_pins: hsuart-state {
+		mux-pins {
 			pins = "gpio69", "gpio70",
 				"gpio71", "gpio72";
 			function = "blsp1_uart";
@@ -77,8 +77,8 @@
 		};
 	};
 
-	i2c_pins: i2c-pins {
-		mux {
+	i2c_pins: i2c-state {
+		mux-pins {
 			pins = "gpio42", "gpio43";
 			function = "blsp2_i2c";
 			drive-strength = <8>;

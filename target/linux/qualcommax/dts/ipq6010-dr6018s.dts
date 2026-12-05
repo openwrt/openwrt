@@ -29,7 +29,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -41,27 +41,27 @@
 		pinctrl-0 = <&led_pins>;
 		pinctrl-names = "default";
 
-		led_status: status {
+		led_status: led-status {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 		};
 
-		wlan_2g: wlan-2g {
+		wlan_2g: led-wlan-2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
 			function-enumerator = <0>;
 			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 		};
 
-		wlan_5g: wlan-5g {
+		wlan_5g: led-wlan-5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
 			function-enumerator = <1>;
 			gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
 		};
 
-		led_lan: lan {
+		led_lan: led-lan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_LAN;
 			gpios = <&tlmm 73 GPIO_ACTIVE_LOW>;
@@ -101,15 +101,15 @@
 	/* TZ has exclusive control over GPIO20. */
 	gpio-reserved-ranges = <20 1>;
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -130,7 +130,7 @@
 		bias-pull-down;
 	};
 
-	led_pins: led-pins {
+	led_pins: led-state {
 		pins = "gpio35", "gpio37", "gpio61", "gpio73";
 		function = "gpio";
 		drive-strength = <8>;

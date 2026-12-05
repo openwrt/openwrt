@@ -44,13 +44,13 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 		};
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
@@ -60,35 +60,34 @@
 	leds {
 		compatible = "pwm-leds";
 
-		usb {
+		led-0 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_USB;
-			gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
-			pwms = <&pwm 1 650000>;
+			pwms = <&pwm 1 650000 0>;
 			max-brightness = <255>;
 			trigger-sources = <&usb3_port1>, <&usb3_port2>;
 			linux,default-trigger = "usbport";
 		};
 
-		led_system_red: red {
+		led_system_red: led-1 {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_INDICATOR;
-			pwms = <&pwm 2 1250000>;
+			pwms = <&pwm 2 1250000 0>;
 			max-brightness = <255>;
 			panic-indicator;
 		};
 
-		led_system_green: green {
+		led_system_green: led-2 {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_INDICATOR;
-			pwms = <&pwm 3 1250000>;
+			pwms = <&pwm 3 1250000 0>;
 			max-brightness = <255>;
 		};
 
-		led_system_blue: blue {
+		led_system_blue: led-3 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
-			pwms = <&pwm 0 1250000>;
+			pwms = <&pwm 0 1250000 0>;
 			max-brightness = <255>;
 		};
 	};
@@ -103,9 +102,9 @@
 };
 
 &tlmm {
-	pwm_pins: pwm_pinmux {
+	pwm_pins: pwm-state {
 		/*LED_B*/
-		mux_0 {
+		mux-0-pins {
 			pins = "gpio29";
 			function = "pwm03";
 			drive-strength = <8>;
@@ -113,7 +112,7 @@
 		};
 
 		/*LED_USB*/
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio30";
 			function = "pwm13";
 			drive-strength = <8>;
@@ -121,7 +120,7 @@
 		};
 
 		/*LED_R*/
-		mux_2 {
+		mux-2-pins {
 			pins = "gpio31";
 			function = "pwm23";
 			drive-strength = <8>;
@@ -129,7 +128,7 @@
 		};
 
 		/*LED_G*/
-		mux_3 {
+		mux-3-pins {
 			pins = "gpio32";
 			function = "pwm33";
 			drive-strength = <8>;
@@ -137,21 +136,21 @@
 		};
 	};
 
-	extcon_usb_pins: extcon_usb_pins {
+	extcon_usb_pins: extcon-usb-state {
 		pins = "gpio26";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
 	};
 
-	button_pins: button_pins {
-		wps_button {
+	button_pins: button-state {
+		wps-button-pins {
 			pins = "gpio37";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
-		reset_button {
+		reset-button-pins {
 			pins = "gpio56";
 			function = "gpio";
 			drive-strength = <8>;
@@ -159,14 +158,14 @@
 		};
 	};
 
-	mdio_pins: mdio_pinmux {
-		mux_0 {
+	mdio_pins: mdio-state {
+		mux-0-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -174,27 +173,27 @@
 		};
 	};
 
-	hsuart_pins: hsuart_pins {
+	hsuart_pins: hsuart-state {
 		pins = "gpio71", "gpio72", "gpio69", "gpio70";
 		function = "blsp1_uart";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	btcoex_pins: btcoex_pins {
-		mux_0 {
+	btcoex_pins: btcoex-state {
+		mux-0-pins {
 			pins = "gpio51";
 			function = "pta1_1";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
-		mux_1 {
+		mux-1-pins {
 			pins = "gpio53";
 			function = "pta1_0";
 			drive-strength = <6>;
 			bias-pull-down;
 		};
-		mux_2 {
+		mux-2-pins {
 			pins = "gpio52";
 			function = "pta1_2";
 			drive-strength = <6>;
@@ -206,7 +205,6 @@
 &pwm {
 	pinctrl-0 = <&pwm_pins>;
 	pinctrl-names = "default";
-	#pwm-cells = <2>;
 	status = "okay";
 };
 
@@ -216,7 +214,7 @@
 	reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
-	ethernet-phy-package {
+	ethernet-phy-package@0 {
 		#address-cells = <1>;
 		#size-cells = <0>;
 		compatible = "qcom,qca8075-package";
@@ -447,10 +445,6 @@
 	dmas = <&blsp_dma 2>, <&blsp_dma 3>;
 	dma-names = "tx", "rx";
 	status = "okay";
-	bluetooth { // doesn't work
-		compatible = "csr,8811";
-		enable-gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
-	};
 };
 
 &qpic_bam {
@@ -475,8 +469,6 @@
 
 				nvmem-layout {
 					compatible = "ascii-eq-delim-env";
-					#address-cells = <1>;
-					#size-cells = <1>;
 
 					hw_mac_addr: hw_mac_addr {
 						compatible = "mac-base";

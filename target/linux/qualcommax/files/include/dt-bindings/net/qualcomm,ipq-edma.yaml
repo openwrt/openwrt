@@ -18,9 +18,17 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - qualcomm,ipq6018-edma
-      - qualcomm,ipq8074-edma
+    oneOf:
+      - items:
+          - const: qcom,ipq6018-edma
+          - const: qualcomm,ipq6018-edma
+      - items:
+          - const: qcom,ipq8074-edma
+          - const: qualcomm,ipq8074-edma
+      - enum:
+          - qualcomm,ipq6018-edma
+          - qualcomm,ipq8074-edma
+        deprecated: true
 
   reg:
     maxItems: 1
@@ -83,7 +91,7 @@ examples:
     #include <dt-bindings/interrupt-controller/arm-gic.h>
 
     edma@3ab00000 {
-        compatible = "qualcomm,ipq8074-edma";
+        compatible = "qcom,ipq8074-edma", "qualcomm,ipq8074-edma";
         reg = <0x3ab00000 0xb0000>;
 
         interrupts = <GIC_SPI 345 IRQ_TYPE_LEVEL_HIGH>,

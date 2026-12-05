@@ -63,27 +63,28 @@
 	keys {
 		compatible = "gpio-keys";
 
-		wlan {
+		button-wlan {
 			label = "wlan";
 			linux,code = <KEY_WLAN>;
 			gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 62 GPIO_ACTIVE_LOW>;
 		};
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
 		};
 	};
 
-	led-spi {
+	spi {
 		compatible = "spi-gpio";
+		num-chipselects = <1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -104,53 +105,53 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_power: power {
+		led_power: led-power {
 			function = LED_FUNCTION_POWER;
 			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&led_gpio 0 GPIO_ACTIVE_HIGH>;
 		};
 
-		wifi {
+		led-wifi {
 			label = "green:wifi";
 			gpios = <&led_gpio 1 GPIO_ACTIVE_HIGH>;
 		};
 
-		internet {
+		led-internet {
 			label = "green:internet";
 			gpios = <&led_gpio 2 GPIO_ACTIVE_HIGH>;
 		};
 
-		5g-red {
+		led-5g-red {
 			label = "red:5g";
 			gpios = <&led_gpio 3 GPIO_ACTIVE_LOW>;
 		};
 
-		5g-green {
+		led-5g-green {
 			label = "green:5g";
 			gpios = <&led_gpio 4 GPIO_ACTIVE_LOW>;
 		};
 
-		5g-blue {
+		led-5g-blue {
 			label = "blue:5g";
 			gpios = <&led_gpio 5 GPIO_ACTIVE_LOW>;
 		};
 
-		signal-red {
+		led-signal-red {
 			label = "red:signal";
 			gpios = <&led_gpio 6 GPIO_ACTIVE_LOW>;
 		};
 
-		signal-green {
+		led-signal-green {
 			label = "green:signal";
 			gpios = <&led_gpio 8 GPIO_ACTIVE_LOW>;
 		};
 
-		signal-blue {
+		led-signal-blue {
 			label = "blue:signal";
 			gpios = <&led_gpio 9 GPIO_ACTIVE_LOW>;
 		};
 
-		phone {
+		led-phone {
 			label = "green:phone";
 			gpios = <&led_gpio 11 GPIO_ACTIVE_HIGH>;
 		};
@@ -167,15 +168,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;

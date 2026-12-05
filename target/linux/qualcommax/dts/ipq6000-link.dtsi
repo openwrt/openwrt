@@ -24,13 +24,13 @@
 	keys {
 		compatible = "gpio-keys";
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
 		};
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
@@ -42,20 +42,20 @@
 		To mimic the OEM default behaviour red are switched on from boot */
 		compatible = "gpio-leds";
 
-		led_status_red: status-red {
+		led_status_red: led-status-red {
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_STATUS;
 			default-state = "on";
 		};
 
-		led_status_green: status-green {
+		led_status_green: led-status-green {
 			gpios = <&tlmm 70 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 		};
 
-		led_status_blue: status-blue {
+		led_status_blue: led-status-blue {
 			gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
@@ -66,15 +66,15 @@
 &tlmm {
 	gpio-reserved-ranges = <20 1>;
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
