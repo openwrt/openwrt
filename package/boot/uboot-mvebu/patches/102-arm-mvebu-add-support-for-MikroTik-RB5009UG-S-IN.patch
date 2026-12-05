@@ -23,8 +23,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  arch/arm/dts/armada-7040-rb5009.dts           | 241 ++++++++++++++++++
  arch/arm/mach-mvebu/arm64-common.c            |  10 +-
  .../mvebu_armada-8k/mikrotik-rb5009.env       |  52 ++++
- configs/mvebu_rb5009_defconfig                |  96 +++++++
- 5 files changed, 397 insertions(+), 3 deletions(-)
+ configs/mvebu_rb5009_defconfig                |  95 +++++++
+ 5 files changed, 396 insertions(+), 3 deletions(-)
  create mode 100644 arch/arm/dts/armada-7040-rb5009.dts
  create mode 100644 board/Marvell/mvebu_armada-8k/mikrotik-rb5009.env
  create mode 100644 configs/mvebu_rb5009_defconfig
@@ -359,15 +359,14 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	bootm ${loadaddr};
 --- /dev/null
 +++ b/configs/mvebu_rb5009_defconfig
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,95 @@
 +CONFIG_ARM=y
++CONFIG_POSITION_INDEPENDENT=y
 +CONFIG_ARCH_CPU_INIT=y
 +CONFIG_ARCH_MVEBU=y
 +CONFIG_TEXT_BASE=0x0
 +CONFIG_NR_DRAM_BANKS=2
 +CONFIG_ENV_SOURCE_FILE="mikrotik-rb5009"
-+CONFIG_HAS_CUSTOM_SYS_INIT_SP_ADDR=y
-+CONFIG_CUSTOM_SYS_INIT_SP_ADDR=0xff0000
 +CONFIG_TARGET_MVEBU_ARMADA_8K=y
 +CONFIG_ENV_SIZE=0x20000
 +CONFIG_ENV_OFFSET=0xfe0000
