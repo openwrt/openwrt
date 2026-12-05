@@ -164,11 +164,17 @@
 
 &ethernet {
 	status = "okay";
+};
+
+&gmac0 {
 	nvmem-cells = <&macaddr_devdata_d>;
 	nvmem-cell-names = "mac-address";
+	phy-mode = "rgmii";
 
-	port@0 {
-		mediatek,fixed-link = <1000 1 1 1>;
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+		pause;
 	};
 };
 

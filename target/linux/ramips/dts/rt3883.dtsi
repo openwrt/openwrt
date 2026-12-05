@@ -346,6 +346,7 @@
 		reg = <0x10100000 0x10000>;
 
 		clocks = <&sysc RT3883_CLK_ETHERNET>;
+		clock-names = "fe";
 
 		resets = <&sysc 21>;
 		reset-names = "fe";
@@ -353,9 +354,15 @@
 		interrupt-parent = <&cpuintc>;
 		interrupts = <5>;
 
-		port@0 {
-			compatible = "mediatek,eth-port";
+		gmac0: mac@0 {
+			compatible = "mediatek,eth-mac";
 			reg = <0>;
+		};
+
+		gmac1: mac@1 {
+			compatible = "mediatek,eth-mac";
+			reg = <1>;
+			status = "disabled";
 		};
 
 		mdio-bus {
