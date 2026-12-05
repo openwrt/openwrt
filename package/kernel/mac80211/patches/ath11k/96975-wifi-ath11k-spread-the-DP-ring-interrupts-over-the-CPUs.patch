@@ -1,0 +1,156 @@
+From a9daa46b8ce8fb64fda9f34fe48ae54458df1649 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 28 Oct 2026 08:41:26 +0100
+Subject: [PATCH] wifi: ath11k: spread the DP ring interrupts over the CPUs
+
+ath11k gives each DP interrupt group its own MSI vector when the device
+grants the full set (ath11k_msi_config[] in pcic.c), but leaves their
+affinity at the default. Every REO destination ring and TX completion
+ring interrupt then runs on the same CPU, and the spread the hardware
+gives received frames over the four REO rings is lost before the stack
+sees them.
+
+Place each REO destination ring interrupt on its own CPU and each TX
+completion ring interrupt on the CPU after its ring number. Only the
+chips used in access points take this, marked by spread_dp_irqs in
+their hw_params:
+
+- QCN9074 on PCI, with 8 DP vectors.
+- QCN6122, the IPQ5018 companion on the hybrid bus. ath11k_ahb reaches
+  the same code through ath11k_pcic_config_irq(), and its DP vectors
+  are platform interrupts. It has 8 DP vectors for 10 groups, so the
+  last two groups share the vectors of groups 0 and 1 and are not
+  placed. On the dual-core IPQ5018, cpumask_local_spread() wraps the
+  CPU numbers.
+
+QCA6390, WCN6855, QCA2066, QCA6698AQ and WCN6750 keep the default
+affinity, as now. They are Wi-Fi and Bluetooth combination chips
+(hci_qca binds their Bluetooth) used in clients, the chips for which
+ath11k enables idle power save, where waking fewer CPUs saves power.
+
+Only groups with a vector of their own are placed; with a single shared
+MSI vector nothing changes. The affinity hint is cleared before each
+free_irq(), which warns while one is set. Every group is freed through
+ath11k_pcic_free_ext_irq_grp(), on teardown and in the error paths of
+the IRQ setup, so that is where the hint is cleared.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/hw.h
++++ b/drivers/net/wireless/ath/ath11k/hw.h
+@@ -219,6 +219,7 @@ struct ath11k_hw_params {
+ 	bool fixed_mem_region;
+ 	bool static_window_map;
+ 	bool hybrid_bus_type;
++	bool spread_dp_irqs;
+ 	bool fixed_fw_mem;
+ 	bool support_off_channel_tx;
+ 	bool supports_multi_bssid;
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -461,6 +461,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.fixed_mem_region = false,
+ 		.static_window_map = true,
+ 		.hybrid_bus_type = false,
++		.spread_dp_irqs = true,
+ 		.fixed_fw_mem = false,
+ 		.support_off_channel_tx = false,
+ 		.supports_multi_bssid = false,
+@@ -1063,6 +1064,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.fixed_mem_region = true,
+ 		.static_window_map = true,
+ 		.hybrid_bus_type = true,
++		.spread_dp_irqs = true,
+ 		.fw_mem_mode = 1,
+ 		.supports_sta_ps = false,
+ 		.dbr_debug_support = true,
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -326,33 +326,30 @@ void ath11k_pcic_get_ce_msi_idx(struct a
+ }
+ EXPORT_SYMBOL(ath11k_pcic_get_ce_msi_idx);
+ 
+-static void ath11k_pcic_free_ext_irq(struct ath11k_base *ab)
+-{
+-	int i, j;
+-
+-	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+-		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+-
+-		for (j = 0; j < irq_grp->num_irq; j++)
+-			free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
+-
+-		netif_napi_del(&irq_grp->napi);
+-		free_netdev(irq_grp->napi_ndev);
+-	}
+-}
+-
+ static void ath11k_pcic_free_ext_irq_grp(struct ath11k_base *ab,
+ 					 struct ath11k_ext_irq_grp *irq_grp)
+ {
+ 	int j;
+ 
+-	for (j = 0; j < irq_grp->num_irq; j++)
+-		free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
++	for (j = 0; j < irq_grp->num_irq; j++) {
++		int irq = ab->irq_num[irq_grp->irqs[j]];
++
++		irq_update_affinity_hint(irq, NULL);
++		free_irq(irq, irq_grp);
++	}
+ 
+ 	netif_napi_del(&irq_grp->napi);
+ 	free_netdev(irq_grp->napi_ndev);
+ }
+ 
++static void ath11k_pcic_free_ext_irq(struct ath11k_base *ab)
++{
++	int i;
++
++	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++)
++		ath11k_pcic_free_ext_irq_grp(ab, &ab->ext_irq_grp[i]);
++}
++
+ static void ath11k_pcic_free_ce_irqs(struct ath11k_base *ab, int max_idx)
+ {
+ 	int i, irq_idx;
+@@ -594,6 +591,27 @@ ath11k_pcic_get_msi_irq(struct ath11k_ba
+ 	return ab->pci.ops->get_msi_irq(ab, vector);
+ }
+ 
++static void ath11k_pcic_ext_irq_set_affinity(struct ath11k_base *ab,
++					     int grp_id, int irq)
++{
++	const struct ath11k_hw_ring_mask *ring_mask = ab->hw_params.ring_mask;
++	unsigned int cpu;
++
++	/* Put each REO destination ring, over which the hardware hashes
++	 * the received frames, on its own CPU, and each TX completion ring
++	 * on the CPU after its number.
++	 */
++	if (ring_mask->rx[grp_id])
++		cpu = __ffs(ring_mask->rx[grp_id]);
++	else if (ring_mask->tx[grp_id])
++		cpu = __ffs(ring_mask->tx[grp_id]) + 1;
++	else
++		return;
++
++	cpu = cpumask_local_spread(cpu, dev_to_node(ab->dev));
++	irq_set_affinity_and_hint(irq, cpumask_of(cpu));
++}
++
+ static int ath11k_pcic_ext_irq_config(struct ath11k_base *ab)
+ {
+ 	int i, j, n, ret, num_vectors = 0;
+@@ -669,6 +687,11 @@ static int ath11k_pcic_ext_irq_config(st
+ 				}
+ 				return ret;
+ 			}
++
++			if (ab->hw_params.spread_dp_irqs &&
++			    test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags) &&
++			    i < num_vectors)
++				ath11k_pcic_ext_irq_set_affinity(ab, i, irq);
+ 		}
+ 		ath11k_pcic_ext_grp_disable(irq_grp);
+ 	}
