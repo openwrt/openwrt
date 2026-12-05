@@ -183,7 +183,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wnm_bss_keep_alive_deinit(wpa_s);
  
  #ifdef CONFIG_IBSS_RSN
-@@ -8141,6 +8142,14 @@ void supplicant_event(void *ctx, enum wp
+@@ -8198,6 +8199,14 @@ void supplicant_event(void *ctx, enum wp
  #endif /* CONFIG_PR */
  		break;
  	case EVENT_EAPOL_RX:
@@ -210,7 +210,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	dl_list_init(&wpa_s->fils_hlp_req);
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -1098,6 +1098,7 @@ struct wpa_supplicant {
+@@ -1099,6 +1099,7 @@ struct wpa_supplicant {
  	enum frame_encryption pending_eapol_encrypted;
  	int pending_eapol_link_id;
  	unsigned int last_eapol_matches_bssid:1;

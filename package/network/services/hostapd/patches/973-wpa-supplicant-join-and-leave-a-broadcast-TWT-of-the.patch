@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  						 reply_size);
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6431,6 +6431,11 @@ static void wpas_event_rx_mgmt_action(st
+@@ -6488,6 +6488,11 @@ static void wpas_event_rx_mgmt_action(st
  	}
  #endif /* CONFIG_NO_WMM_AC */
  
@@ -375,7 +375,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	{ "mac_rand_scan",
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -1721,6 +1721,8 @@ struct wpa_supplicant {
+@@ -1722,6 +1722,8 @@ struct wpa_supplicant {
  	unsigned int multi_ap_backhaul:1;
  	unsigned int multi_ap_fronthaul:1;
  
@@ -384,7 +384,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifndef CONFIG_NO_ROBUST_AV
  	struct robust_av_data robust_av;
  	bool mscs_setup_done;
-@@ -2025,6 +2027,10 @@ int wpas_twt_send_setup(struct wpa_suppl
+@@ -2026,6 +2028,10 @@ int wpas_twt_send_setup(struct wpa_suppl
  			bool flow_type, u8 flow_id, bool protection,
  			u8 twt_channel, u8 control);
  int wpas_twt_send_teardown(struct wpa_supplicant *wpa_s, u8 flags);
