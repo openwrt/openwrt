@@ -714,7 +714,7 @@ void otto_stats_get_strings(struct dsa_switch *ds, int port, u32 stringset, u8 *
 	if (stringset != ETH_SS_STATS)
 		return;
 
-	if (port < 0 || port >= priv->r->cpu_port)
+	if (port < 0 || port > priv->r->cpu_port)
 		return;
 
 	mib_desc = priv->r->mib_desc;
@@ -730,7 +730,7 @@ void otto_stats_get_ethtool(struct dsa_switch *ds, int port,
 	const struct otto_stats_mib_desc *mib_desc;
 	const struct otto_stats_mib_item *mib_item;
 
-	if (port < 0 || port >= priv->r->cpu_port)
+	if (port < 0 || port > priv->r->cpu_port)
 		return;
 
 	mib_desc = priv->r->mib_desc;
@@ -747,7 +747,7 @@ int otto_stats_get_sset_count(struct dsa_switch *ds, int port, int sset)
 	if (sset != ETH_SS_STATS)
 		return 0;
 
-	if (port < 0 || port >= priv->r->cpu_port)
+	if (port < 0 || port > priv->r->cpu_port)
 		return 0;
 
 	return priv->r->mib_desc->list_count;
