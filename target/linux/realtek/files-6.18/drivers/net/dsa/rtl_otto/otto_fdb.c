@@ -71,10 +71,11 @@ static void otto_fdb_uc_release_row(struct otto_dsa_priv *priv,
 	if (m && m->l3_refcount)
 		return;
 
-	/* The bridge put this address here as well, so the entry stays; it
-	 * just stops being a next hop.
+	/* Unless the bridge holds the entry or the switch learnt it on a port,
+	 * it goes with its last route; otherwise it just stops being a next hop.
 	 */
-	if (e->is_static && (!m || !m->fdb_ref))
+	if ((!m || !m->fdb_ref) &&
+	    (e->is_static || e->port == priv->r->port_ignore))
 		e->valid = false;
 	e->next_hop = false;
 	/* A DMAC entry or a route id takes that field on the families that
@@ -351,11 +352,13 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 		/* A route still forwarding through this address keeps it, as
 		 * the next hop it already is, reachable through no port of its
-		 * own.
+		 * own. It turns dynamic, as a flush of the port leaves it, so
+		 * that the switch learns the address again where it shows up.
 		 */
 		if (m && m->l3_refcount && e.next_hop) {
 			e.port = priv->r->port_ignore;
 			e.age = 0;
+			e.is_static = false;
 		} else {
 			e.valid = false;
 		}
