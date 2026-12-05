@@ -18,12 +18,16 @@ Signed-off-by: Gioacchino Mazzurco <gio@polymathes.cc>
  BSSID, send it the Block Ack frames with that BSSID too: a peer that only
  accepts the BSSID of its own BSS ignores the others and no aggregation is
  set up. Retry the sessions whose requests went unanswered before]
+[federico@briata.org: do not read the category of a protected frame whose CCMP
+ header the driver left in the body (RX_FLAG_IV_STRIPPED not set, as ath12k does
+ for robust management frames): let it through on the peer addressing pattern
+ and check after ieee80211_rx_h_decrypt() that it is a Block Ack action]
 Signed-off-by: Federico Briata <federico@briata.org>
 ---
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -4508,6 +4508,82 @@ static inline int ieee80211_bssid_match(
- 	       is_broadcast_ether_addr(raddr);
+@@ -3521,6 +3521,74 @@ ieee80211_rx_check_bss_color_collision(s
+ 	}
  }
  
 +/* Block Ack requests sent with our BSSID went unanswered: retry them now. */
@@ -51,17 +55,90 @@ Signed-off-by: Federico Briata <federico@briata.org>
 +	}
 +}
 +
++/*
++ * ieee80211_accept_4addr_peer_ba() lets a protected frame of an APuP peer
++ * through without knowing its category. Once decrypted, such a frame must be a
++ * Block Ack action, anything else is dropped.
++ */
++static bool ieee80211_apup_peer_ba_invalid(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct sta_info *sta = rx->sta;
++	size_t min_len;
++
++	if (!sta || sta->sdata->vif.type != NL80211_IFTYPE_AP_VLAN ||
++	    !sta->sdata->wdev.use_4addr ||
++	    ieee80211_is_our_addr(rx->sdata, mgmt->bssid, NULL) ||
++	    !ether_addr_equal(mgmt->bssid, sta->sta.addr))
++		return false;
++
++	if (rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code) ||
++	    mgmt->u.action.category != WLAN_CATEGORY_BACK)
++		return true;
++
++	switch (mgmt->u.action.action_code) {
++	case WLAN_ACTION_ADDBA_REQ:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
++		break;
++	case WLAN_ACTION_ADDBA_RESP:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
++		break;
++	case WLAN_ACTION_DELBA:
++		min_len = IEEE80211_MIN_ACTION_SIZE(delba);
++		break;
++	default:
++		return true;
++	}
++
++	if (rx->skb->len < min_len)
++		return true;
++
++	/* decrypted, so genuine: the peer uses its own BSSID */
++	ieee80211_apup_peer_bssid_learned(sta);
++	return false;
++}
++
+ static ieee80211_rx_result debug_noinline
+ ieee80211_rx_h_mgmt_check(struct ieee80211_rx_data *rx)
+ {
+@@ -3546,6 +3614,11 @@ ieee80211_rx_h_mgmt_check(struct ieee802
+ 	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(category))
+ 		return RX_DROP_U_RUNT_ACTION;
+ 
++	if (ieee80211_is_action(mgmt->frame_control) &&
++	    ieee80211_has_protected(mgmt->frame_control) &&
++	    ieee80211_apup_peer_ba_invalid(rx))
++		return RX_DROP_U_MALFORMED_ACTION;
++
+ 	/* Drop non-broadcast Beacon frames */
+ 	if (ieee80211_is_beacon(mgmt->frame_control) &&
+ 	    !is_broadcast_ether_addr(mgmt->da))
+@@ -4508,6 +4581,77 @@ static inline int ieee80211_bssid_match(
+ 	       is_broadcast_ether_addr(raddr);
+ }
+ 
 +/* APuP peers keep their own BSSID instead of associating to ours. */
 +static bool ieee80211_accept_4addr_peer_ba(struct ieee80211_rx_data *rx)
 +{
 +	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(rx->skb);
 +	struct sta_info *sta = rx->sta;
 +	struct ieee80211_sub_if_data *vlan;
++	/*
++	 * The CCMP header is still in front of the body of a protected frame
++	 * whose IV the driver did not strip, so its category cannot be read
++	 * before ieee80211_rx_h_decrypt(): ieee80211_apup_peer_ba_invalid()
++	 * checks it afterwards.
++	 */
++	bool prot = ieee80211_has_protected(mgmt->frame_control) &&
++		    !(status->flag & RX_FLAG_IV_STRIPPED);
 +	size_t min_len;
 +
 +	if (!ieee80211_is_action(mgmt->frame_control) ||
-+	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code) ||
-+	    mgmt->u.action.category != WLAN_CATEGORY_BACK)
++	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code))
++		return false;
++
++	if (!prot && mgmt->u.action.category != WLAN_CATEGORY_BACK)
 +		return false;
 +
 +	if (!sta || !test_sta_flag(sta, WLAN_STA_ASSOC) ||
@@ -77,27 +154,36 @@ Signed-off-by: Federico Briata <federico@briata.org>
 +	    !ether_addr_equal(mgmt->bssid, sta->sta.addr))
 +		return false;
 +
-+	switch (mgmt->u.action.action_code) {
-+	case WLAN_ACTION_ADDBA_REQ:
-+		min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
-+		break;
-+	case WLAN_ACTION_ADDBA_RESP:
-+		min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
-+		break;
-+	case WLAN_ACTION_DELBA:
-+		min_len = IEEE80211_MIN_ACTION_SIZE(delba);
-+		break;
-+	default:
-+		return false;
++	if (prot) {
++		/* The shortest Block Ack action plus the CCMP header and MIC */
++		min_len = IEEE80211_MIN_ACTION_SIZE(delba) +
++			  IEEE80211_CCMP_HDR_LEN + IEEE80211_CCMP_MIC_LEN;
++	} else {
++		switch (mgmt->u.action.action_code) {
++		case WLAN_ACTION_ADDBA_REQ:
++			min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
++			break;
++		case WLAN_ACTION_ADDBA_RESP:
++			min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
++			break;
++		case WLAN_ACTION_DELBA:
++			min_len = IEEE80211_MIN_ACTION_SIZE(delba);
++			break;
++		default:
++			return false;
++		}
 +	}
 +	if (rx->skb->len < min_len)
 +		return false;
 +
-+	/* the peer uses its own BSSID: use it in the frames sent to it too */
-+	ieee80211_apup_peer_bssid_learned(sta);
++	/* use the peer BSSID in the frames sent to it; with PMF only after decryption */
++	if (!ieee80211_has_protected(mgmt->frame_control) &&
++	    !test_sta_flag(sta, WLAN_STA_MFP))
++		ieee80211_apup_peer_bssid_learned(sta);
 +
-+	pr_debug("mac80211: %s APuP BA peer-BSSID exception accepted peer=%pM action=%u SA=%pM DA=%pM BSSID=%pM\n",
-+		vlan->name, sta->sta.addr, mgmt->u.action.action_code,
++	pr_debug("mac80211: %s APuP BA peer-BSSID exception accepted peer=%pM action=%d prot=%d SA=%pM DA=%pM BSSID=%pM\n",
++		vlan->name, sta->sta.addr,
++		prot ? -1 : mgmt->u.action.action_code, prot,
 +		mgmt->sa, mgmt->da, mgmt->bssid);
 +	return true;
 +}
@@ -105,7 +191,7 @@ Signed-off-by: Federico Briata <federico@briata.org>
  static bool ieee80211_accept_frame(struct ieee80211_rx_data *rx)
  {
  	struct ieee80211_sub_if_data *sdata = rx->sdata;
-@@ -4598,6 +4674,12 @@ static bool ieee80211_accept_frame(struc
+@@ -4598,6 +4742,12 @@ static bool ieee80211_accept_frame(struc
  		if (!is_broadcast_ether_addr(bssid) &&
  		    !ieee80211_is_our_addr(sdata, bssid, NULL)) {
  			/*
