@@ -29,7 +29,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 
 --- a/core.h
 +++ b/core.h
-@@ -375,6 +375,7 @@ struct beacon_info {
+@@ -376,6 +376,7 @@ struct beacon_info {
  	u8 *ie_rsn_ptr;
  	u8 *ie_rsn48_ptr;
  	u8 *ie_mde_ptr;
@@ -37,7 +37,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  	u8 *ie_ht_ptr;
  	u8 *ie_vht_ptr;
  	u8 *ie_country_ptr;
-@@ -386,6 +387,7 @@ struct beacon_info {
+@@ -395,6 +396,7 @@ struct beacon_info {
  	u8 ie_rsn_len;
  	u8 ie_rsn48_len;
  	u8 ie_mde_len;
@@ -47,7 +47,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  	u8 ie_country_len;
 --- a/hif/fwcmd.c
 +++ b/hif/fwcmd.c
-@@ -488,6 +488,10 @@ static void mwl_fwcmd_parse_beacon(struc
+@@ -492,6 +492,10 @@ static void mwl_fwcmd_parse_beacon(struc
  			beacon_info->ie_mde_len = (elen + 2);
  			beacon_info->ie_mde_ptr = (pos - 2);
  			break;
@@ -58,7 +58,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  		case WLAN_EID_HT_CAPABILITY:
  		case WLAN_EID_HT_OPERATION:
  		case WLAN_EID_OVERLAP_BSS_SCAN_PARAM:
-@@ -614,6 +618,13 @@ static int mwl_fwcmd_set_ies(struct mwl_
+@@ -645,6 +649,13 @@ static int mwl_fwcmd_set_ies(struct mwl_
  	       beacon->ie_mde_ptr, beacon->ie_mde_len);
  	ie_list_len_proprietary += mwl_vif->beacon_info.ie_mde_len;
  
@@ -69,6 +69,6 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 +		ie_list_len_proprietary += beacon->ie_rsnx_len;
 +	}
 +
- 	pcmd->ie_list_len_proprietary = cpu_to_le16(ie_list_len_proprietary);
- 
- 	if (mwl_hif_exec_cmd(priv->hw, HOSTCMD_CMD_SET_IES)) {
+ 	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
+ 	       beacon->ie_vendor_ptr, beacon->ie_vendor_len);
+ 	ie_list_len_proprietary += mwl_vif->beacon_info.ie_vendor_len;

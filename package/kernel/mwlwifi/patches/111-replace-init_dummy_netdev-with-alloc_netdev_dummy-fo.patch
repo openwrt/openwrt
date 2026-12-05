@@ -16,7 +16,7 @@ Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 
 --- a/hif/pcie/dev.h
 +++ b/hif/pcie/dev.h
-@@ -583,7 +583,11 @@ struct pcie_priv {
+@@ -584,7 +584,11 @@ struct pcie_priv {
  	struct tasklet_struct tx_task;
  	struct tasklet_struct tx_done_task;
  	/* NAPI */
@@ -48,7 +48,7 @@ Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
  	pcie_priv->txq_limit = PCIE_TX_QUEUE_LIMIT;
  	pcie_priv->txq_wake_threshold = PCIE_TX_WAKE_Q_THRESHOLD;
  	pcie_priv->recv_limit = PCIE_RECEIVE_LIMIT;
-@@ -310,8 +316,15 @@ static int pcie_init_8864(struct ieee802
+@@ -311,8 +317,15 @@ static int pcie_init_8864(struct ieee802
  	tasklet_init(&pcie_priv->tx_done_task, (void *)pcie_8864_tx_done_task, (unsigned long)hw);
  	tasklet_disable(&pcie_priv->tx_done_task);
  	spin_lock_init(&pcie_priv->tx_desc_lock);
