@@ -1,0 +1,166 @@
+From 4afebf2dc6288fe16a02e9c7d41b1c347145a3fc Mon Sep 17 00:00:00 2001
+From: Gioacchino Mazzurco <gio@polymathes.cc>
+Date: Tue, 22 Sep 2026 13:39:00 +0000
+Subject: [PATCH] wifi: mac80211: Allow peer-BSSID Block Ack for APuP
+
+APuP creates stations from peer AP beacons without joining a common BSS.
+The peers use AP_VLAN 4-address interfaces and retain distinct BSSIDs.
+Their Block Ack action frames carry the transmitting AP's BSSID.
+
+Accept these frames only from an associated, authorized station bound to
+a 4-address AP_VLAN, addressed to us, with source and BSSID matching the
+peer. Validate the action and length before bypassing the foreign-BSSID
+and TDLS action filters. Subsequent RX checks remain in place. There is
+no explicit APuP station flag, so match the peer addressing pattern.
+
+Signed-off-by: Gioacchino Mazzurco <gio@polymathes.cc>
+[federico@briata.org: do not read the category of a protected frame whose CCMP
+ header the driver left in the body (RX_FLAG_IV_STRIPPED not set, as ath12k does
+ for robust management frames): let it through on the peer addressing pattern
+ and check after ieee80211_rx_h_decrypt() that it is a Block Ack action]
+---
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -3521,6 +3521,44 @@ ieee80211_rx_check_bss_color_collision(s
+ 	}
+ }
+ 
++/*
++ * ieee80211_accept_4addr_peer_ba() lets a protected frame of an APuP peer
++ * through without knowing its category. Once decrypted, such a frame must be a
++ * Block Ack action, anything else is dropped.
++ */
++static bool ieee80211_apup_peer_ba_invalid(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct sta_info *sta = rx->sta;
++	size_t min_len;
++
++	if (!sta || sta->sdata->vif.type != NL80211_IFTYPE_AP_VLAN ||
++	    !sta->sdata->wdev.use_4addr ||
++	    ieee80211_is_our_addr(rx->sdata, mgmt->bssid, NULL) ||
++	    !ether_addr_equal(mgmt->bssid, sta->sta.addr))
++		return false;
++
++	if (rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code) ||
++	    mgmt->u.action.category != WLAN_CATEGORY_BACK)
++		return true;
++
++	switch (mgmt->u.action.action_code) {
++	case WLAN_ACTION_ADDBA_REQ:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
++		break;
++	case WLAN_ACTION_ADDBA_RESP:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
++		break;
++	case WLAN_ACTION_DELBA:
++		min_len = IEEE80211_MIN_ACTION_SIZE(delba);
++		break;
++	default:
++		return true;
++	}
++
++	return rx->skb->len < min_len;
++}
++
+ static ieee80211_rx_result debug_noinline
+ ieee80211_rx_h_mgmt_check(struct ieee80211_rx_data *rx)
+ {
+@@ -3546,6 +3584,11 @@ ieee80211_rx_h_mgmt_check(struct ieee802
+ 	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(category))
+ 		return RX_DROP_U_RUNT_ACTION;
+ 
++	if (ieee80211_is_action(mgmt->frame_control) &&
++	    ieee80211_has_protected(mgmt->frame_control) &&
++	    ieee80211_apup_peer_ba_invalid(rx))
++		return RX_DROP_U_MALFORMED_ACTION;
++
+ 	/* Drop non-broadcast Beacon frames */
+ 	if (ieee80211_is_beacon(mgmt->frame_control) &&
+ 	    !is_broadcast_ether_addr(mgmt->da))
+@@ -4508,6 +4551,72 @@ static inline int ieee80211_bssid_match(
+ 	       is_broadcast_ether_addr(raddr);
+ }
+ 
++/* APuP peers keep their own BSSID instead of associating to ours. */
++static bool ieee80211_accept_4addr_peer_ba(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(rx->skb);
++	struct sta_info *sta = rx->sta;
++	struct ieee80211_sub_if_data *vlan;
++	/*
++	 * The CCMP header is still in front of the body of a protected frame
++	 * whose IV the driver did not strip, so its category cannot be read
++	 * before ieee80211_rx_h_decrypt(): ieee80211_apup_peer_ba_invalid()
++	 * checks it afterwards.
++	 */
++	bool prot = ieee80211_has_protected(mgmt->frame_control) &&
++		    !(status->flag & RX_FLAG_IV_STRIPPED);
++	size_t min_len;
++
++	if (!ieee80211_is_action(mgmt->frame_control) ||
++	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code))
++		return false;
++
++	if (!prot && mgmt->u.action.category != WLAN_CATEGORY_BACK)
++		return false;
++
++	if (!sta || !test_sta_flag(sta, WLAN_STA_ASSOC) ||
++	    !test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++		return false;
++
++	vlan = sta->sdata;
++	if (vlan->vif.type != NL80211_IFTYPE_AP_VLAN ||
++	    !vlan->wdev.use_4addr ||
++	    rcu_access_pointer(vlan->u.vlan.sta) != sta ||
++	    !ieee80211_is_our_addr(rx->sdata, mgmt->da, &rx->link_id) ||
++	    !ether_addr_equal(mgmt->sa, sta->sta.addr) ||
++	    !ether_addr_equal(mgmt->bssid, sta->sta.addr))
++		return false;
++
++	if (prot) {
++		/* The shortest Block Ack action plus the CCMP header and MIC */
++		min_len = IEEE80211_MIN_ACTION_SIZE(delba) +
++			  IEEE80211_CCMP_HDR_LEN + IEEE80211_CCMP_MIC_LEN;
++	} else {
++		switch (mgmt->u.action.action_code) {
++		case WLAN_ACTION_ADDBA_REQ:
++			min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
++			break;
++		case WLAN_ACTION_ADDBA_RESP:
++			min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
++			break;
++		case WLAN_ACTION_DELBA:
++			min_len = IEEE80211_MIN_ACTION_SIZE(delba);
++			break;
++		default:
++			return false;
++		}
++	}
++	if (rx->skb->len < min_len)
++		return false;
++
++	pr_debug("mac80211: %s APuP BA peer-BSSID exception accepted peer=%pM action=%d prot=%d SA=%pM DA=%pM BSSID=%pM\n",
++		vlan->name, sta->sta.addr,
++		prot ? -1 : mgmt->u.action.action_code, prot,
++		mgmt->sa, mgmt->da, mgmt->bssid);
++	return true;
++}
++
+ static bool ieee80211_accept_frame(struct ieee80211_rx_data *rx)
+ {
+ 	struct ieee80211_sub_if_data *sdata = rx->sdata;
+@@ -4598,6 +4707,12 @@ static bool ieee80211_accept_frame(struc
+ 		if (!is_broadcast_ether_addr(bssid) &&
+ 		    !ieee80211_is_our_addr(sdata, bssid, NULL)) {
+ 			/*
++			 * Return now: the later action-frame check would also reject a
++			 * peer BSSID that differs from our address.
++			 */
++			if (ieee80211_accept_4addr_peer_ba(rx))
++				return true;
++			/*
+ 			 * Accept public action frames even when the
+ 			 * BSSID doesn't match, this is used for P2P
+ 			 * and location updates. Note that mac80211
