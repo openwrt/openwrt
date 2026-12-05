@@ -176,7 +176,8 @@ jiorouter,ax6000-jidu6j01)
 	envdev=/dev/$(nand_find_volume "$envubi" u-boot-env)
 	ubootenv_add_uci_config "$envdev" "0x0" "0x80000" "0x1f000" "5"
 	;;
-ltc,vl7m19k)
+ltc,vl7m19k|\
+netis,n6-v2-stock)
 	. /lib/upgrade/nand.sh
 	envubi=$(nand_find_ubi ubi)
 	envdev=/dev/$(nand_find_volume "$envubi" u-boot-env)
