@@ -494,7 +494,8 @@ int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 	u32 val;
 	int err;
 
-	val = BIT(26) | BIT(23) | (port << 5);
+	/* STS, PORT_CMP and ENTRY_TYPE: only dynamic unicast entries of the port */
+	val = BIT(26) | BIT(23) | BIT(22) | (port << 5);
 	if (vid >= 0)
 		val |= BIT(24) | (vid << 10);
 
