@@ -1,0 +1,60 @@
+From 23c554dab493725a35686d853d32c57b767e6afa Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Sat, 5 Dec 2026 15:02:51 +0300
+Subject: [PATCH] net: cortina: return consumed RX descriptors during NAPI
+ polling
+
+Sustained receive traffic can use almost the entire CPU XRAM ring.
+Publish the consumer pointer in eight-packet batches after copying
+each packet and returning its DMA buffers. Keep the final update for
+short and incomplete batches.
+
+Retain the DDR-arrival guard and refresh the write pointer when the
+poll reaches its previous snapshot of the ring tail.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_ne.c | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -206,6 +206,7 @@
+ #define CS_NE_RX_DMA_SHIFT		12
+ #define CS_NE_RX_BUF_SIZE		SZ_4K
+ #define CS_NE_RX_MAX_BUFS		4
++#define CS_NE_RX_PUBLISH_BATCH		8
+ 
+ static const u16 cs_ne_xram_rx_units[CS_NE_RX_INSTANCES] = {
+ 	525, 525, 525, 7, 7, 7, 91, 91, 56
+@@ -1087,19 +1088,21 @@ static int cs_ne_rx_poll(struct napi_str
+ 		}
+ 		port->rx_owned_polls = 0;
+ 		next = FIELD_GET(XR_NEXT_LINK, w1);
+-		if (next == wr &&
+-		    (ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK) == wr) {
+-			/*
+-			 * The next link reaches the unchanged hardware write pointer:
+-			 * this is the current tail packet. Retain the vendor's 16us
+-			 * DDR-arrival guard before reading its header and payload.
+-			 * NAPI softirq context cannot use a sleeping delay here.
+-			 */
+-			udelay(CS_NE_RX_TAIL_SETTLE_US);
++		if (next == wr) {
++			wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
++			/* Retain the DDR-arrival guard at the hardware tail. */
++			if (next == wr)
++				udelay(CS_NE_RX_TAIL_SETTLE_US);
+ 		}
+ 		rd = next;
+ 		cs_ne_rx_packet(port, desc, w1);
+ 		done++;
++
++		/* Return consumed slots before a busy poll fills XRAM. */
++		if (done % CS_NE_RX_PUBLISH_BATCH == 0 && done < budget && rd != wr) {
++			cs_ne_rx_kick(ne);
++			ni_wr(ne, NI_CPUXRAM_CPU_CFG_RX(port->id), rd);
++		}
+ 	}
+ 	cs_ne_rx_kick(ne);
+ 	ni_wr(ne, NI_CPUXRAM_CPU_CFG_RX(port->id), rd);
