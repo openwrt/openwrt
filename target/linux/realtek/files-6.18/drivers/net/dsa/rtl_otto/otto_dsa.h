@@ -9,6 +9,9 @@
 
 #include <linux/soc/realtek/otto_table.h>
 
+/* Highest port count of the supported families; headers below size arrays with it */
+#define OTTO_DSA_MAX_PORTS 57
+
 #include "otto_l2.h"
 #include "otto_lag.h"
 #include "otto_mac.h"
@@ -549,6 +552,17 @@ struct rtldsa_config {
 	void (*prepare_lag_fdb)(struct otto_l2_entry *e, int lag_group);
 	int (*lag_set_port_members)(struct otto_dsa_priv *priv, int group, u64 members,
 				    struct netdev_lag_upper_info *info);
+	/**
+	 * @lag_tx_uses_member_mask: Write only LAG members with lag_tx_enabled
+	 * to the trunk member mask and keep the others blocking in hardware
+	 * STP.
+	 */
+	bool lag_tx_uses_member_mask;
+	/**
+	 * @lag_offload_l34: Offload bonds with xmit_hash_policy layer3+4; the
+	 * hash setup of this family programs the L4 port bits.
+	 */
+	bool lag_offload_l34;
 	int (*lag_setup_algomask)(struct otto_dsa_priv *priv, int group,
 				  struct netdev_lag_upper_info *info);
 	int (*lag_set_distribution_algorithm)(struct otto_dsa_priv *priv,
@@ -570,7 +584,7 @@ struct otto_dsa_priv {
 	struct dsa_switch *ds;
 	struct device *dev;
 	u16 family_id;
-	struct rtldsa_port ports[57];
+	struct rtldsa_port ports[OTTO_DSA_MAX_PORTS];
 	struct regmap *map;
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
