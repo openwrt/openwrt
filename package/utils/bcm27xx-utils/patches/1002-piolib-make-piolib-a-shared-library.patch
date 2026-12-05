@@ -11,20 +11,18 @@ downstream packaging ships libpio.so as its own component.
 
 - add_library(pio SHARED ...) instead of following
   BUILD_SHARED_LIBS.
-- install(): add LIBRARY DESTINATION alongside ARCHIVE
-  DESTINATION so the .so is actually installed.
 - README.md: drop piolib from the BUILD_SHARED_LIBS-controlled
   list and note that it is always shared.
 
 Signed-off-by: Joshua Covington <joshuacov@gmail.com>
 ---
  README.md             | 2 +-
- piolib/CMakeLists.txt | 7 +++++--
- 2 files changed, 6 insertions(+), 3 deletions(-)
+ piolib/CMakeLists.txt | 5 ++++-
+ 2 files changed, 5 insertions(+), 2 deletions(-)
 
 --- a/README.md
 +++ b/README.md
-@@ -44,6 +44,6 @@ A collection of scripts and simple appli
+@@ -45,6 +45,6 @@ A collection of scripts and simple appli
  Install the prerequisites with "sudo sh prerequisites.sh" - you need at least version 3.10 of cmake. Run the following commands to build and install everything, or see the README files in the subdirectories to just build utilities individually:
  
   - *cmake .*
@@ -34,7 +32,7 @@ Signed-off-by: Joshua Covington <joshuacov@gmail.com>
   - *sudo make install*
 --- a/piolib/CMakeLists.txt
 +++ b/piolib/CMakeLists.txt
-@@ -19,7 +19,10 @@ if (CMAKE_COMPILER_IS_GNUCC)
+@@ -25,7 +25,10 @@ if (CMAKE_COMPILER_IS_GNUCC)
     add_definitions (-ffunction-sections)
  endif ()
  
@@ -46,12 +44,3 @@ Signed-off-by: Joshua Covington <joshuacov@gmail.com>
  target_include_directories(pio PUBLIC include)
  set_target_properties(pio PROPERTIES SOVERSION 0)
  
-@@ -34,7 +37,7 @@ set(INCLUDE_FILES
-     "pico/stdlib.h"
- )
- 
--install(TARGETS pio ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT piolib)
-+install(TARGETS pio LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT piolib)
- foreach ( file ${INCLUDE_FILES} )
-     get_filename_component( dir ${file} DIRECTORY )
-     install( FILES "include/${file}" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/piolib/${dir}" COMPONENT piolib)
