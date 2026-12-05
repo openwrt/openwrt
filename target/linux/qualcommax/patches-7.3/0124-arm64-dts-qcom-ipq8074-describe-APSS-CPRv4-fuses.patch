@@ -1,18 +1,19 @@
-From 04d2fc6a551bbd972a6428059b45ce79cb9de9d7 Mon Sep 17 00:00:00 2001
+From 61baf1797cc178dc19cdf4f51f9848c88c4bfd03 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
-Date: Fri, 6 May 2022 22:38:24 +0200
-Subject: [PATCH] arm64: dts: qcom: ipq8074: add QFPROM fuses
+Date: Mon, 30 Nov 2026 14:06:23 +0100
+Subject: [PATCH 124/126] arm64: dts: qcom: ipq8074: describe APSS CPRv4 fuses
 
-Add the QFPROM node and CPR fuses.
+Add the CPU speed bin, ring oscillator, initial voltage, and target
+quotient fuse cells used by the CPU OPP table and APSS CPRv4 driver.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq8074.dtsi | 107 ++++++++++++++++++++++++++
- 1 file changed, 107 insertions(+)
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 81 +++++++++++++++++++++++++++
+ 1 file changed, 81 insertions(+)
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -345,6 +345,106 @@
+@@ -306,6 +306,87 @@
  			reg = <0x000a4000 0x2000>;
  			#address-cells = <1>;
  			#size-cells = <1>;
@@ -20,26 +21,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +			cpr_efuse_speedbin: speedbin@125 {
 +				reg = <0x125 0x1>;
 +				bits = <0 3>;
-+			};
-+
-+			cpr_efuse_boost_cfg: boost_cfg@125 {
-+				reg = <0x125 0x1>;
-+				bits = <3 3>;
-+			};
-+
-+			cpr_efuse_misc_volt_adj: misc_volt_adj@125 {
-+				reg = <0x125 0x1>;
-+				bits = <3 3>;
-+			};
-+
-+			cpr_efuse_boost_volt: boost_volt@126 {
-+				reg = <0x126 0x1>;
-+				bits = <6 1>;
-+			};
-+
-+			cpr_efuse_revision: revision@23e {
-+				reg = <0x23e 0x1>;
-+				bits = <5 3>;
 +			};
 +
 +			cpr_efuse_ro_sel0: rosel0@249 {
@@ -102,20 +83,21 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +				bits = <4 12>;
 +			};
 +
-+			cpr_efuse_quot0_offset: quot0_offset@23d {
++			cpr_efuse_quot1_offset: quot1-offset@23d {
 +				reg = <0x23d 0x2>;
 +				bits = <6 7>;
 +			};
 +
-+			cpr_efuse_quot1_offset: quot1_offset@23c {
++			cpr_efuse_quot2_offset: quot2-offset@23c {
 +				reg = <0x23c 0x2>;
 +				bits = <7 7>;
 +			};
 +
-+			cpr_efuse_quot2_offset: quot2_offset@23c {
++			cpr_efuse_quot3_offset: quot3-offset@23c {
 +				reg = <0x23c 0x1>;
 +				bits = <0 7>;
 +			};
++
  		};
  
  		prng: rng@e3000 {

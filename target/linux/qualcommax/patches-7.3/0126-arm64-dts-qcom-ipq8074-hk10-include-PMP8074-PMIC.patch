@@ -1,0 +1,24 @@
+From 9a3dcb0e5db0fa69ea366e65fa6b181c58b264bc Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Mon, 30 Nov 2026 22:25:56 +0100
+Subject: [PATCH 126/126] arm64: dts: qcom: ipq8074-hk10: include PMP8074 PMIC
+
+Include the PMP8074 companion PMIC description on HK10 boards. This
+provides the S3 regulator referenced by the APSS CPRv4 controller and
+allows the HK10-C1 and HK10-C2 device trees to compile.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/ipq8074-hk10.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/qcom/ipq8074-hk10.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074-hk10.dtsi
+@@ -5,6 +5,7 @@
+ /dts-v1/;
+ 
+ #include "ipq8074.dtsi"
++#include "pmp8074.dtsi"
+ #include <dt-bindings/gpio/gpio.h>
+ 
+ / {

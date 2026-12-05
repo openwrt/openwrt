@@ -1,0 +1,98 @@
+From b3f52735355c0b19c393001995729e13031dd635 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 1 Dec 2026 15:53:44 +0100
+Subject: [PATCH 132/135] dt-bindings: power: add IPQ6018 APSS CPRv4 support
+
+IPQ6018 uses the CPRv4 APSS controller with four fuse corners, but its
+fuse locations differ from IPQ8074. Document the extra speed bin and
+fuse revision cells and the TCSR memory access controller used at the
+highest CPU corner.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ .../bindings/power/avs/qcom,cpr4.yaml         | 39 +++++++++++++++++--
+ 1 file changed, 36 insertions(+), 3 deletions(-)
+
+--- a/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
++++ b/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
+@@ -8,15 +8,18 @@ title: Qualcomm Core Power Reduction v4
+ 
+ description:
+   Qualcomm CPRv4 controllers measure ring oscillators in a voltage domain
+-  and adjust the supply within limits derived from SoC fuses. The IPQ8074
+-  APSS controller provides one power domain for CPU performance states.
++  and adjust the supply within limits derived from SoC fuses. The IPQ6018
++  and IPQ8074 APSS controllers provide one power domain for CPU performance
++  states.
+ 
+ maintainers:
+   - Robert Marko <robimarko@gmail.com>
+ 
+ properties:
+   compatible:
+-    const: qcom,ipq8074-cpr4
++    enum:
++      - qcom,ipq6018-cpr4
++      - qcom,ipq8074-cpr4
+ 
+   reg:
+     maxItems: 1
+@@ -33,12 +36,17 @@ properties:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: APCS global block containing the APSS array power mux
+ 
++  qcom,mem-acc-ctrl:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: TCSR block controlling IPQ6018 APSS memory access
++
+   '#power-domain-cells':
+     const: 1
+ 
+   operating-points-v2: true
+ 
+   nvmem-cells:
++    minItems: 15
+     items:
+       - description: Fuse corner 1 ring oscillator
+       - description: Fuse corner 1 initial voltage
+@@ -55,8 +63,11 @@ properties:
+       - description: Fuse corner 4 initial voltage
+       - description: Fuse corner 4 target quotient
+       - description: Fuse corner 4 quotient offset
++      - description: IPQ6018 CPU speed bin
++      - description: IPQ6018 CPR fusing revision
+ 
+   nvmem-cell-names:
++    minItems: 15
+     items:
+       - const: cpr0_ring_osc1
+       - const: cpr0_init_voltage1
+@@ -73,6 +84,28 @@ properties:
+       - const: cpr0_init_voltage4
+       - const: cpr0_quotient4
+       - const: cpr0_quotient_offset4
++      - const: speedbin
++      - const: fusing-revision
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: qcom,ipq6018-cpr4
++    then:
++      required:
++        - qcom,mem-acc-ctrl
++      properties:
++        nvmem-cells:
++          minItems: 17
++        nvmem-cell-names:
++          minItems: 17
++    else:
++      properties:
++        nvmem-cells:
++          maxItems: 15
++        nvmem-cell-names:
++          maxItems: 15
+ 
+ required:
+   - compatible
