@@ -2277,6 +2277,34 @@ define Device/huasifei_wh3000r-nand
 endef
 TARGET_DEVICES += huasifei_wh3000r-nand
 
+define Device/ikuai_q3000
+  DEVICE_VENDOR := iKuai
+  DEVICE_MODEL := IK-Q3000
+  DEVICE_DTS := mt7981b-ikuai-q3000
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  NAND_SIZE := 128m
+  IMAGE_SIZE := 65536k
+  KERNEL_IN_UBI := 1
+  FILESYSTEMS := squashfs
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | \
+	check-size $$$$(UBI_NAND_SIZE_LIMIT) - 5m
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+ifeq ($(IB),)
+ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
+  IMAGES += recovery.bin
+  IMAGE/recovery.bin := append-image-stage initramfs-recovery.itb | \
+	sysupgrade-tar kernel=$$$$@ | check-size $$$$(IMAGE_SIZE)
+endif
+endif
+endef
+TARGET_DEVICES += ikuai_q3000
+
 define Device/imou_hx21
   DEVICE_VENDOR := Imou
   DEVICE_MODEL := HX21
