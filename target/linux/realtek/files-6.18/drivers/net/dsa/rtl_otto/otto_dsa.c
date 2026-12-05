@@ -97,6 +97,8 @@ static void otto_dsa_83xx_mc_pmasks_setup(struct otto_dsa_priv *priv)
 	priv->r->write_mcast_pmask(MC_PMASK_ALL_PORTS_IDX, ~0);
 	priv->r->write_mcast_pmask(MC_PMASK_FRONT_PORTS_IDX,
 				   GENMASK_ULL(priv->r->cpu_port - 1, 0));
+	/* Only the CPU port, for PIE rules that trap to the CPU (otto_tc.c) */
+	priv->r->write_mcast_pmask(MC_PMASK_CPU_PORT_IDX, BIT_ULL(priv->r->cpu_port));
 }
 
 static void otto_dsa_setup_bpdu_traps(struct otto_dsa_priv *priv)
@@ -459,12 +461,14 @@ void rtldsa_port_fast_age(struct dsa_switch *ds, int port)
 
 static int otto_dsa_83xx_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 {
-	/* Reserve the two highest indices for ALL_PORTS / FRONT_PORTS floods. */
+	/* Reserve the three highest indices for the ALL_PORTS / FRONT_PORTS floods and
+	 * the CPU port trap.
+	 */
 	int mc_group = find_first_zero_bit(priv->mc_group_bm,
-					   MC_PMASK_FRONT_PORTS_IDX);
+					   MC_PMASK_CPU_PORT_IDX);
 	u64 portmask;
 
-	if (mc_group >= MC_PMASK_FRONT_PORTS_IDX)
+	if (mc_group >= MC_PMASK_CPU_PORT_IDX)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
