@@ -1,0 +1,32 @@
+From 8ffd2709c1699694eebc6b9ef1a087bc4bb81e6b Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Wed, 25 Nov 2026 15:56:54 +0530
+Subject: [PATCH] mtd: spi-nor: spansion: add SPI_NOR_HAS_LOCK to s25fl064k
+
+The s25fl064k entry also matches the Winbond W25Q64, which has the same
+ID. Both protect blocks with the BP0-2 and TB bits of the status
+register. Commit 3b1fba74306b ("mtd: spi-nor: winbond: W25Q64JV-Q/N:
+Fill locking information") set SPI_NOR_HAS_LOCK and SPI_NOR_HAS_TB on
+the winbond w25q64 entry, but that entry is never used for this ID, as
+the spansion table is searched first. Set both flags on the s25fl064k
+entry too.
+
+Without SPI_NOR_HAS_LOCK the block protection is never cleared, so on a
+W25Q64 that ships fully protected, erases and writes silently fail.
+
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Link: https://lore.kernel.org/all/20261201071521.216993-1-naresh.solanki.2011@gmail.com/
+---
+ drivers/mtd/spi-nor/spansion.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/mtd/spi-nor/spansion.c
++++ b/drivers/mtd/spi-nor/spansion.c
+@@ -1048,6 +1048,7 @@ static const struct flash_info spansion_
+ 		.id = SNOR_ID(0xef, 0x40, 0x17),
+ 		.name = "s25fl064k",
+ 		.size = SZ_8M,
++		.flags = SPI_NOR_HAS_LOCK | SPI_NOR_HAS_TB,
+ 		.no_sfdp_flags = SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_READ,
+ 	}
+ };
