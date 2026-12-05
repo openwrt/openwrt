@@ -426,7 +426,9 @@ define Device/airtel_aap4221zy
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 256k
   PAGESIZE := 4096
-  IMAGE_SIZE := 131072k
+  DEVICE_COMPAT_VERSION := 2.0
+  DEVICE_COMPAT_MESSAGE := The flash layout changed (ubi and ubi2 are merged). Boot the initramfs image over tftp and run sysupgrade -n.
+  IMAGE_SIZE := 465408k
   KERNEL_IN_UBI := 1
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
