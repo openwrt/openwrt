@@ -127,3 +127,146 @@ define KernelPackage/sound-soc-sunxi-spdif/description
 endef
 
 $(eval $(call KernelPackage,sound-soc-sunxi-spdif))
+
+define KernelPackage/phy-sun6i-mipi-dphy
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner MIPI D-PHY support
+  DEPENDS:=@TARGET_sunxi +kmod-phy-mipi-dphy
+  KCONFIG:=CONFIG_PHY_SUN6I_MIPI_DPHY
+  FILES:=$(LINUX_DIR)/drivers/phy/allwinner/phy-sun6i-mipi-dphy.ko
+  AUTOLOAD:=$(call AutoProbe,phy-sun6i-mipi-dphy,1)
+endef
+
+define KernelPackage/phy-sun6i-mipi-dphy/description
+  MIPI D-PHY of the Allwinner A31 and later SoCs, which serves the MIPI
+  DSI transmitter and the MIPI CSI-2 receiver.
+endef
+
+$(eval $(call KernelPackage,phy-sun6i-mipi-dphy))
+
+define KernelPackage/drm-sun4i
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner display engine DRM support
+  DEPENDS:=@TARGET_sunxi video-support +kmod-drm-kms-helper \
+	+kmod-drm-dma-helper \
+	+PACKAGE_kmod-drm-sun8i-mixer:kmod-drm-sun8i-tcon-top
+  KCONFIG:=CONFIG_DRM_SUN4I
+  FILES:= \
+	$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i-drm.ko \
+	$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i-tcon.ko \
+	$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i_tv.ko \
+	$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun6i_drc.ko \
+	$(if $(CONFIG_DRM_SUN4I_BACKEND),$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i-frontend.ko)
+  AUTOLOAD:=$(call AutoProbe,sun4i-drm sun4i-tcon sun4i_tv sun6i_drc \
+	$(if $(CONFIG_DRM_SUN4I_BACKEND),sun4i-frontend),1)
+endef
+
+define KernelPackage/drm-sun4i/description
+  Direct Rendering Manager (DRM) support for the display engine of
+  Allwinner SoCs with its TCON timing controllers, the TV encoder and
+  the dynamic range controller, and the Display Engine 1.0 frontend
+  where the backend is built.
+endef
+
+$(eval $(call KernelPackage,drm-sun4i))
+
+define KernelPackage/drm-sun4i-backend
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner Display Engine 1.0 backend support
+  DEPENDS:=@TARGET_sunxi @arm +kmod-drm-sun4i
+  KCONFIG:=CONFIG_DRM_SUN4I_BACKEND
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i-backend.ko
+  AUTOLOAD:=$(call AutoProbe,sun4i-backend,1)
+endef
+
+define KernelPackage/drm-sun4i-backend/description
+  Backend of the original Allwinner Display Engine, which blends the
+  layers and feeds a TCON on the A10, A13, A20, A23, A31 and A33. The
+  frontend, which scales them, is built along with the display engine
+  core.
+endef
+
+$(eval $(call KernelPackage,drm-sun4i-backend))
+
+define KernelPackage/drm-sun4i-hdmi
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner A10/A20/A31 HDMI support
+  DEPENDS:=@TARGET_sunxi @arm +kmod-drm-sun4i +kmod-drm-display-helper
+  KCONFIG:= \
+	CONFIG_DRM_SUN4I_HDMI \
+	CONFIG_DRM_SUN4I_HDMI_CEC=n
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun4i-drm-hdmi.ko
+  AUTOLOAD:=$(call AutoProbe,sun4i-drm-hdmi,1)
+endef
+
+define KernelPackage/drm-sun4i-hdmi/description
+  HDMI controller of the Allwinner A10, A10s, A20 and A31.
+endef
+
+$(eval $(call KernelPackage,drm-sun4i-hdmi))
+
+define KernelPackage/drm-sun6i-dsi
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner MIPI DSI support
+  DEPENDS:=@TARGET_sunxi +kmod-drm-sun4i +kmod-phy-sun6i-mipi-dphy \
+	+kmod-drm-mipi-dsi +kmod-lib-crc-ccitt
+  KCONFIG:=CONFIG_DRM_SUN6I_DSI
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun6i_mipi_dsi.ko
+  AUTOLOAD:=$(call AutoProbe,sun6i_mipi_dsi,1)
+endef
+
+define KernelPackage/drm-sun6i-dsi/description
+  MIPI DSI transmitter of the Allwinner A31, A64 and A100.
+endef
+
+$(eval $(call KernelPackage,drm-sun6i-dsi))
+
+define KernelPackage/drm-sun8i-tcon-top
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner TCON TOP support
+  HIDDEN:=1
+  DEPENDS:=@TARGET_sunxi
+  KCONFIG:=CONFIG_DRM_SUN8I_TCON_TOP
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun8i_tcon_top.ko
+  AUTOLOAD:=$(call AutoProbe,sun8i_tcon_top,1)
+endef
+
+define KernelPackage/drm-sun8i-tcon-top/description
+  Allwinner TCON TOP, which routes the mixers, TCONs and HDMI of the
+  R40, H6 and H616 display pipelines.
+endef
+
+$(eval $(call KernelPackage,drm-sun8i-tcon-top))
+
+define KernelPackage/drm-sun8i-mixer
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner Display Engine 2.0 and 3.x mixer support
+  DEPENDS:=@TARGET_sunxi +kmod-drm-sun4i +kmod-drm-sun8i-tcon-top
+  KCONFIG:=CONFIG_DRM_SUN8I_MIXER
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun8i-mixer.ko
+  AUTOLOAD:=$(call AutoProbe,sun8i-mixer,1)
+endef
+
+define KernelPackage/drm-sun8i-mixer/description
+  Mixer and planes of the Allwinner Display Engine 2.0, 3.0, 3.3 and
+  3.52, which blend the layers and feed a TCON.
+endef
+
+$(eval $(call KernelPackage,drm-sun8i-mixer))
+
+define KernelPackage/drm-sun8i-dw-hdmi
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Allwinner DesignWare HDMI support
+  DEPENDS:=@TARGET_sunxi +kmod-drm-sun4i +kmod-drm-dw-hdmi \
+	+PACKAGE_kmod-drm-sun8i-mixer:kmod-drm-sun8i-tcon-top
+  KCONFIG:=CONFIG_DRM_SUN8I_DW_HDMI
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/sun4i/sun8i-drm-hdmi.ko
+  AUTOLOAD:=$(call AutoProbe,sun8i-drm-hdmi,1)
+endef
+
+define KernelPackage/drm-sun8i-dw-hdmi/description
+  Allwinner glue and HDMI PHY drivers for the Synopsys DesignWare HDMI
+  transmitter of SoCs with a Display Engine 2.0 or later.
+endef
+
+$(eval $(call KernelPackage,drm-sun8i-dw-hdmi))
