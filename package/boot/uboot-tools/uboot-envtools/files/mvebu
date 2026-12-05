@@ -50,10 +50,6 @@ globalscale,mochabin)
 		ubootenv_add_uci_config "/dev/mtd0" "0x3f0000" "0x10000" "0x10000" "1"
 	fi
 	;;
-marvell,armada8040-mcbin-doubleshot|\
-marvell,armada8040-mcbin-singleshot)
-	ubootenv_add_uci_config "/dev/mtd0" "0x3f0000" "0x10000" "0x10000" "1"
-	;;
 linksys,wrt1200ac|\
 linksys,wrt1900ac-v2|\
 linksys,wrt1900acs)
@@ -66,13 +62,17 @@ linksys,wrt3200acm|\
 linksys,wrt32x)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x20000" "0x20000"
 	;;
-methode,udpu|\
-methode,edpu)
+marvell,armada8040-mcbin-doubleshot|\
+marvell,armada8040-mcbin-singleshot)
+	ubootenv_add_uci_config "/dev/mtd0" "0x3f0000" "0x10000" "0x10000" "1"
+	;;
+methode,edpu|\
+methode,udpu)
 	idx="$(find_mtd_index u-boot-env)"
 	if [ -n "$idx" ]; then
-	ubootenv_add_uci_config "/dev/mtd$idx" "0x0" "0x10000" "0x10000" "1"
+		ubootenv_add_uci_config "/dev/mtd$idx" "0x0" "0x10000" "0x10000" "1"
 	else
-	ubootenv_add_uci_config "/dev/mtd0" "0x180000" "0x10000" "0x10000"
+		ubootenv_add_uci_config "/dev/mtd0" "0x180000" "0x10000" "0x10000"
 	fi
 	;;
 synology,ds213j)
