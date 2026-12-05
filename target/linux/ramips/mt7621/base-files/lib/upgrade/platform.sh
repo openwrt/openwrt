@@ -96,6 +96,7 @@ platform_do_upgrade() {
 	dlink,dir-3060-a1|\
 	dlink,dir-853-a3|\
 	dlink,dir-x1860-b1|\
+	dragonglass,dgx25-nand|\
 	edup,ep-rt2960s|\
 	edup,ep-rt2983|\
 	elecom,wmc-x1800gst|\
@@ -164,6 +165,7 @@ platform_do_upgrade() {
 	zyxel,nwa55axe)
 		nand_do_upgrade "$1"
 		;;
+
 	buffalo,wsr-2533dhpl2|\
 	buffalo,wsr-2533dhpls)
 		buffalo_do_upgrade "$1"
@@ -171,6 +173,14 @@ platform_do_upgrade() {
 	dna,valokuitu-plus-ex400|\
 	genexis,pulse-ex400)
 		inteno_do_upgrade "$1"
+		;;
+	dragonglass,dgx25)
+		# NOR SPI flash: extract kernel+root from sysupgrade tar
+		# and pipe to mtd (default_do_upgrade not available in initramfs)
+		local board_dir=$(tar tf "$1" | grep -m 1 '^sysupgrade-.*/$')
+		board_dir="${board_dir%/}"
+		(tar xOf "$1" "$board_dir/kernel"; tar xOf "$1" "$board_dir/root") | \
+			mtd write - firmware
 		;;
 	elecom,wrc-x1800gs)
 		[ "$(fw_printenv -n bootmenu_delay)" != "0" ] || \
