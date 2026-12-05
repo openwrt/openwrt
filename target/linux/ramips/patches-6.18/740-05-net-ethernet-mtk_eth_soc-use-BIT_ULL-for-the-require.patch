@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Fri, 4 Dec 2026 23:53:58 +0800
+Subject: [PATCH] net: ethernet: mtk_eth_soc: use BIT_ULL() for the required
+ clocks
+
+Prepare for RT3883, which requires the fe clock.
+
+required_clks is a u64, but mtk_probe() tests it with BIT().
+With fe (11) required, along with top_netsys_warp_sel (43),
+the probe fails.
+
+Use BIT_ULL().
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -5728,7 +5728,7 @@ static int mtk_probe(struct platform_dev
+ 				err = -EPROBE_DEFER;
+ 				goto err_wed_exit;
+ 			}
+-			if (eth->soc->required_clks & BIT(i)) {
++			if (eth->soc->required_clks & BIT_ULL(i)) {
+ 				dev_err(&pdev->dev, "clock %s not found\n",
+ 					mtk_clks_source_name[i]);
+ 				err = -EINVAL;
