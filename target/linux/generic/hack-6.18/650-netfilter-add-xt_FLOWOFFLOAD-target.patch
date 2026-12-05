@@ -17,7 +17,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -312,6 +312,11 @@ void nf_flow_table_free(struct nf_flowta
+@@ -310,6 +310,11 @@ void nf_flow_table_free(struct nf_flowta
  
  void flow_offload_teardown(struct flow_offload *flow);
  
@@ -51,15 +51,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#endif /* _XT_FLOWOFFLOAD_H */
 --- a/net/netfilter/Kconfig
 +++ b/net/netfilter/Kconfig
-@@ -725,7 +725,6 @@ config NF_FLOW_TABLE
- 	tristate "Netfilter flow table module"
+@@ -726,7 +726,6 @@ config NF_FLOW_TABLE
+ 	depends on BRIDGE || !BRIDGE_VLAN_FILTERING
  	depends on NETFILTER_INGRESS
  	depends on NF_CONNTRACK
 -	depends on NF_TABLES
  	help
  	  This option adds the flow table core infrastructure.
  
-@@ -1031,6 +1030,15 @@ config NETFILTER_XT_TARGET_NOTRACK
+@@ -1032,6 +1031,15 @@ config NETFILTER_XT_TARGET_NOTRACK
  	depends on NETFILTER_ADVANCED
  	select NETFILTER_XT_TARGET_CT
  
@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include <net/netfilter/nf_flow_table.h>
  #include <net/netfilter/nf_conntrack.h>
  #include <net/netfilter/nf_conntrack_core.h>
-@@ -425,8 +424,7 @@ flow_offload_lookup(struct nf_flowtable
+@@ -423,8 +422,7 @@ flow_offload_lookup(struct nf_flowtable
  }
  EXPORT_SYMBOL_GPL(flow_offload_lookup);
  
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		      void (*iter)(struct nf_flowtable *flowtable,
  				   struct flow_offload *flow, void *data),
  		      void *data)
-@@ -644,6 +642,7 @@ static void nf_flow_offload_gc_step(stru
+@@ -642,6 +640,7 @@ static void nf_flow_offload_gc_step(stru
  		nf_flow_offload_stats(flow_table, flow);
  	}
  }
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- /dev/null
 +++ b/net/netfilter/xt_FLOWOFFLOAD.c
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,798 @@
 +/*
 + * Copyright (C) 2018-2021 Felix Fietkau <nbd@nbd.name>
 + *
@@ -128,6 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#include <linux/netfilter.h>
 +#include <linux/netfilter/xt_FLOWOFFLOAD.h>
 +#include <linux/if_vlan.h>
++#include <linux/if_bridge.h>
 +#include <net/ip.h>
 +#include <net/netfilter/nf_conntrack.h>
 +#include <net/netfilter/nf_conntrack_extend.h>
@@ -158,7 +159,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		__be16	proto;
 +	} encap[NF_FLOW_TABLE_ENCAP_MAX];
 +	u8 num_encaps;
-+	u8 ingress_vlans;
 +	u8 h_source[ETH_ALEN];
 +	u8 h_dest[ETH_ALEN];
 +	enum flow_offload_xmit_type xmit_type;
@@ -415,6 +415,48 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	return q && q->handle && q->enqueue && !(q->flags & TCQ_F_BUILTIN);
 +}
 +
++/* As nft_dev_br_pvid_untagged(): the lookup leaves out only the untagged
++ * pvid of the port.
++ */
++static bool nf_dev_br_pvid_untagged(const struct net_device_path_stack *stack,
++				    int i)
++{
++	struct bridge_vlan_info vinfo;
++
++	if (i + 1 >= stack->num_paths ||
++	    br_vlan_get_info_rcu(stack->path[i + 1].dev,
++				 stack->path[i].bridge.vlan_id, &vinfo))
++		return false;
++
++	return (vinfo.flags & BRIDGE_VLAN_INFO_PVID) &&
++	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++}
++
++/* As nft_dev_br_keep_untagged(): an untagged frame from the port belongs to
++ * its pvid, which the bridge must have untagged.
++ */
++static bool nf_dev_br_keep_untagged(const struct net_device_path_stack *stack,
++				    const struct nf_forward_info *info,
++				    int i)
++{
++	const struct net_device_path *path = &stack->path[i];
++	struct bridge_vlan_info vinfo;
++	u16 pvid;
++
++	if (info->num_encaps &&
++	    info->encap[info->num_encaps - 1].id == path->bridge.vlan_id &&
++	    info->encap[info->num_encaps - 1].proto == path->bridge.vlan_proto)
++		return true;
++
++	if (i + 1 >= stack->num_paths ||
++	    br_vlan_get_pvid_rcu(stack->path[i + 1].dev, &pvid) ||
++	    br_vlan_get_info_rcu(path->dev, pvid, &vinfo))
++		return false;
++
++	return (vinfo.flags & BRIDGE_VLAN_INFO_BRENTRY) &&
++	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++}
++
 +static int nf_dev_path_info(const struct net_device_path_stack *stack,
 +			    struct nf_forward_info *info,
 +			    unsigned char *ha)
@@ -468,12 +510,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
 +
 +			switch (path->bridge.vlan_mode) {
-+			case DEV_PATH_BR_VLAN_UNTAG_HW:
-+				if (info->num_encaps == 0)
-+					return -1;
-+
-+				info->ingress_vlans |= BIT(info->num_encaps - 1);
-+				break;
 +			case DEV_PATH_BR_VLAN_TAG:
 +				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
 +					return -1;
@@ -482,12 +518,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
 +				info->num_encaps++;
 +				break;
++			case DEV_PATH_BR_VLAN_UNTAG_HW:
 +			case DEV_PATH_BR_VLAN_UNTAG:
-+				if (WARN_ON_ONCE(info->num_encaps-- == 0))
++				if (info->num_encaps == 0 ||
++				    !nf_dev_br_pvid_untagged(stack, i))
 +					return -1;
 +
++				info->num_encaps--;
 +				break;
 +			case DEV_PATH_BR_VLAN_KEEP:
++				if (br_vlan_enabled(path->dev) &&
++				    !nf_dev_br_keep_untagged(stack, info, i))
++					return -1;
 +				break;
 +			}
 +			break;
@@ -574,7 +616,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		route->tuple[!dir].in.encap[i].proto = info.encap[i].proto;
 +	}
 +	route->tuple[!dir].in.num_encaps = info.num_encaps;
-+	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
 +
 +	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
 +		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
