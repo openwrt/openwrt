@@ -22,6 +22,7 @@
 #define   MDIO_CTRL_DONE		BIT(0)
 #define   MDIO_CTRL_START		BIT(7)
 
+#define CS75XX_MDIO_POLL_US		20
 #define CS75XX_MDIO_TIMEOUT_US		10000
 
 struct cs75xx_mdio {
@@ -34,7 +35,8 @@ static int cs75xx_mdio_wait(struct cs75xx_mdio *priv)
 	int ret;
 
 	ret = readl_poll_timeout(priv->base + PER_MDIO_CTRL, val,
-				 val & MDIO_CTRL_DONE, 1, CS75XX_MDIO_TIMEOUT_US);
+				 val & MDIO_CTRL_DONE, CS75XX_MDIO_POLL_US,
+				 CS75XX_MDIO_TIMEOUT_US);
 	if (!ret)
 		writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);
 	return ret;
