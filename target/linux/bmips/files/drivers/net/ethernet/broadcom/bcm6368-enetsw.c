@@ -20,7 +20,6 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
-#include <linux/version.h>
 
 /* TODO: Bigger frames may work but we do not trust that they are safe on all
  * platforms so more research is needed, a max frame size of 2048 has been
@@ -324,11 +323,7 @@ static int bcm6368_enetsw_refill_rx(struct net_device *ndev, bool napi_mode)
  */
 static void bcm6368_enetsw_refill_rx_timer(struct timer_list *t)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,16,0)
-	struct bcm6368_enetsw *priv = from_timer(priv, t, rx_timeout);
-#else
 	struct bcm6368_enetsw *priv = timer_container_of(priv, t, rx_timeout);
-#endif
 	struct net_device *ndev = priv->net_dev;
 
 	spin_lock(&priv->rx_lock);
