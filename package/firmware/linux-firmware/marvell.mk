@@ -1,4 +1,4 @@
-Package/mwl8k-firmware = $(call Package/firmware-default,Firmware for Marvell 88W8366/88W8687 TopDog PCIe WiFi ICs,,LICENCE.Marvell)
+Package/mwl8k-firmware = $(call Package/firmware-default,Firmware for Marvell 88W8366/88W8687/88W8764 TopDog PCIe WiFi ICs,,LICENCE.Marvell)
 define Package/mwl8k-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/mwl8k
 	$(INSTALL_DATA) \
@@ -7,6 +7,7 @@ define Package/mwl8k-firmware/install
 		$(PKG_BUILD_DIR)/mwl8k/helper_8366.fw \
 		$(PKG_BUILD_DIR)/mwl8k/fmimage_8687.fw \
 		$(PKG_BUILD_DIR)/mwl8k/helper_8687.fw \
+		$(PKG_BUILD_DIR)/mwl8k/fmimage_8764_ap-1.fw \
 		$(1)/lib/firmware/mwl8k/
 endef
 $(eval $(call BuildPackage,mwl8k-firmware))

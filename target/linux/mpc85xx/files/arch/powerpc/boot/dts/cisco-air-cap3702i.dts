@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Device Tree Source for Cisco Aironet 3702i (AIR-CAP3702I / AIR-SAP3702I)
+ * Platform: Cisco AP3G2 ("Montserrat" Board)
+ *
+ * Hardware Components:
+ *   - SoC: Freescale (NXP) QorIQ P1023 (Dual-core PowerPC e500v2 @ 800MHz, FMan v2)
+ *   - RAM: 512 MiB DDR3 (0x00000000 to 0x20000000)
+ *   - Flash: 64 MiB NOR Flash on eLBC (Spansion MirrorBit)
+ *   - Ethernet: Freescale FMan v2 dTSEC0 (Independent Mode) with Marvell 88E1111/88E1510 PHY
+ *   - Radio 0: Marvell PCIe 802.11b/g/n (Hammer, mwl8k)
+ *   - Radio 1: Marvell 88W8864 PCIe 802.11ac Wave 1 (Triggerfish, mwlwifi)
+ *   - EEPROM: AT24C02 at I2C0 0x50 (base MAC at offset 0x1a)
+ *   - UART: NS16550 UART @ 9600 baud
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+/*
+ * Secondary-core boot page + ePAPR spin table, installed by cisco-smp-loader
+ * before the OpenWrt boot wrapper starts.
+ */
+/memreserve/ 0x0ff00000 0x00001000;
+
+/ {
+	model = "Cisco Aironet 3702i (AIR-CAP3702I)";
+	compatible = "cisco,air-cap3702i", "fsl,P1023";
+
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &serial0;
+		ethernet0 = &enet0;
+		label-mac-device = &enet0;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,9600 pci=realloc";
+		bootargs-override = "console=ttyS0,9600 pci=realloc";
+		stdout-path = "serial0:9600n8";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		PowerPC,P1020@0 {
+			device_type = "cpu";
+			reg = <0x0>;
+			next-level-cache = <&L2>;
+			bus-frequency = <320000000>;
+			clock-frequency = <800000000>;
+			timebase-frequency = <40000000>;
+		};
+
+		PowerPC,P1020@1 {
+			device_type = "cpu";
+			reg = <0x1>;
+			next-level-cache = <&L2>;
+			bus-frequency = <320000000>;
+			clock-frequency = <800000000>;
+			timebase-frequency = <40000000>;
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x0ff00800>;
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	localbus@e0005000 {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		compatible = "fsl,p1020-elbc", "fsl,elbc", "simple-bus";
+		reg = <0x0 0xe0005000 0x0 0x1000>;
+		ranges = <0x0 0x0 0x0 0xe8000000 0x04000000>; /* 64 MiB NOR window (LAW00) */
+
+		flash@0 {
+			compatible = "cfi-flash";
+			reg = <0x0 0x0 0x04000000>; /* 64 MiB NOR Flash */
+			bank-width = <2>;
+			device-width = <2>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "flashfs_low";
+					reg = <0x00000000 0x03800000>;
+					read-only;
+				};
+
+				partition@3800000 {
+					label = "rootfs_data";
+					reg = <0x03800000 0x00400000>;
+				};
+
+				partition@3c00000 {
+					label = "rommon_env";
+					reg = <0x03c00000 0x00400000>;
+					read-only;
+				};
+			};
+		};
+	};
+
+	soc: soc@e0000000 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		device_type = "soc";
+		compatible = "fsl,p1020-immr", "simple-bus";
+		/* 2 MiB P1023 CCSR window covering peripherals (0x0..0xfffff) and FMan (0x100000..0x1fffff) */
+		ranges = <0x0 0x0 0xe0000000 0x200000>;
+		bus-frequency = <320000000>;
+
+		serial0: serial@4500 {
+			cell-index = <0>;
+			device_type = "serial";
+			compatible = "fsl,ns16550", "ns16550";
+			reg = <0x4500 0x100>;
+			clock-frequency = <320000000>;
+			current-speed = <9600>;
+			interrupts = <42 2>;
+			interrupt-parent = <&mpic>;
+		};
+
+		mpic: pic@40000 {
+			interrupt-controller;
+			#address-cells = <0>;
+			#interrupt-cells = <2>;
+			reg = <0x40000 0x40000>;
+			compatible = "fsl,mpic";
+			device_type = "open-pic";
+		};
+
+		L2: l2-cache-controller@20000 {
+			compatible = "fsl,p1020-l2-cache-controller";
+			reg = <0x20000 0x1000>;
+			cache-line-size = <32>;
+			cache-size = <0x40000>; /* 256 KiB L2 */
+			interrupt-parent = <&mpic>;
+			interrupts = <16 2>;
+		};
+
+		enet0: ethernet@100000 {
+			compatible = "fsl,p1023-fman-im";
+			reg = <0x100000 0x100000>;
+			phy-handle = <&phy0>;
+			phy-connection-type = "rgmii-id";
+			nvmem-cells = <&macaddr_eeprom_1a>;
+			nvmem-cell-names = "mac-address";
+		};
+
+		mdio@1e1120 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "fsl,fman-mdio";
+			reg = <0x1e1120 0xee0>;
+
+			phy0: ethernet-phy@0 {
+				reg = <0x0>;
+				compatible = "marvell,88e1510", "ethernet-phy-ieee802.3-c22";
+			};
+		};
+
+		i2c0: i2c@3000 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			cell-index = <0>;
+			compatible = "fsl-i2c";
+			reg = <0x3000 0x100>;
+			interrupts = <43 2>;
+			interrupt-parent = <&mpic>;
+			dfsrr;
+
+			eeprom@50 {
+				compatible = "atmel,24c02";
+				reg = <0x50>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					macaddr_eeprom_1a: mac-address@1a {
+						reg = <0x1a 0x6>;
+					};
+				};
+			};
+		};
+
+		i2c1: i2c@3100 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			cell-index = <1>;
+			compatible = "fsl-i2c";
+			reg = <0x3100 0x100>;
+			interrupts = <43 2>;
+			interrupt-parent = <&mpic>;
+			dfsrr;
+		};
+
+		gpio0: gpio-controller@fc00 {
+			#gpio-cells = <2>;
+			compatible = "fsl,pq3-gpio";
+			reg = <0xfc00 0x100>;
+			interrupts = <47 2>;
+			interrupt-parent = <&mpic>;
+			gpio-controller;
+
+			/*
+			 * Cisco AP3G2 ("Montserrat") radio power and reset GPIOs
+			 * on P1023 GPIO0 (big-endian bit numbering, 0 = MSB):
+			 *   GPIO 1  (0x40000000): 2.4 GHz radio (Hammer) reset, active-low
+			 *   GPIO 3  (0x10000000): 5 GHz radio (Triggerfish) reset, active-low
+			 *   GPIO 9  (0x00400000): Radio power rail 0 enable, active-high
+			 *   GPIO 10 (0x00200000): Radio power rail 1 enable, active-high
+			 *
+			 * Drive power rails high and release both active-low radio resets.
+			 */
+			radio-power-en0-hog {
+				gpio-hog;
+				gpios = <9 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-power-en0";
+			};
+
+			radio-power-en1-hog {
+				gpio-hog;
+				gpios = <10 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-power-en1";
+			};
+
+			radio-24g-reset-hog {
+				gpio-hog;
+				gpios = <1 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-24g-reset-n";
+			};
+
+			radio-5g-reset-hog {
+				gpio-hog;
+				gpios = <3 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-5g-reset-n";
+			};
+		};
+	};
+
+	pci0: pcie@e0009000 {
+		compatible = "fsl,mpc8548-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		reg = <0x0 0xe0009000 0x0 0x1000>;
+		bus-range = <0 255>;
+		clock-frequency = <33333333>;
+		interrupt-parent = <&mpic>;
+		interrupts = <16 2>;
+
+		ranges = <0x2000000 0x0 0x80000000 0 0x80000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc10000 0x0 0x10000>;
+
+		pcie@0 {
+			reg = <0 0 0 0 0>;
+			#interrupt-cells = <1>;
+			#size-cells = <2>;
+			#address-cells = <3>;
+			device_type = "pci";
+			interrupts = <16 2>;
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				0000 0x0 0x0 0x1 &mpic 4 2
+				0000 0x0 0x0 0x2 &mpic 5 2
+				0000 0x0 0x0 0x3 &mpic 6 2
+				0000 0x0 0x0 0x4 &mpic 7 2
+			>;
+			ranges = <0x2000000 0x0 0x80000000
+				  0x2000000 0x0 0x80000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+		};
+	};
+
+	pci1: pcie@e000a000 {
+		compatible = "fsl,mpc8548-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		reg = <0x0 0xe000a000 0x0 0x1000>;
+		bus-range = <0 255>;
+		clock-frequency = <33333333>;
+		interrupt-parent = <&mpic>;
+		interrupts = <16 2>;
+
+		ranges = <0x2000000 0x0 0xa0000000 0 0xa0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc20000 0x0 0x10000>;
+
+		pcie@0 {
+			reg = <0 0 0 0 0>;
+			#interrupt-cells = <1>;
+			#size-cells = <2>;
+			#address-cells = <3>;
+			device_type = "pci";
+			interrupts = <16 2>;
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				/*
+				 * P1023 routing: controller @a000 -> MPIC external IRQ 0..3.
+				 * INTA on IRQ 0 verified on hardware (mwl8k); B..D per SoC convention.
+				 */
+				0000 0x0 0x0 0x1 &mpic 0 2
+				0000 0x0 0x0 0x2 &mpic 1 2
+				0000 0x0 0x0 0x3 &mpic 2 2
+				0000 0x0 0x0 0x4 &mpic 3 2
+			>;
+			ranges = <0x2000000 0x0 0xa0000000
+				  0x2000000 0x0 0xa0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+		};
+	};
+
+	pci2: pcie@e000b000 {
+		compatible = "fsl,mpc8548-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		reg = <0x0 0xe000b000 0x0 0x1000>;
+		bus-range = <0 255>;
+		clock-frequency = <33333333>;
+		interrupt-parent = <&mpic>;
+		interrupts = <16 2>;
+
+		ranges = <0x2000000 0x0 0xc0000000 0 0xc0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc30000 0x0 0x10000>;
+
+		pcie@0 {
+			reg = <0 0 0 0 0>;
+			#interrupt-cells = <1>;
+			#size-cells = <2>;
+			#address-cells = <3>;
+			device_type = "pci";
+			interrupts = <16 2>;
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				0000 0x0 0x0 0x1 &mpic 8 2
+				0000 0x0 0x0 0x2 &mpic 9 2
+				0000 0x0 0x0 0x3 &mpic 10 2
+				0000 0x0 0x0 0x4 &mpic 11 2
+			>;
+			ranges = <0x2000000 0x0 0xc0000000
+				  0x2000000 0x0 0xc0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+		};
+	};
+};
