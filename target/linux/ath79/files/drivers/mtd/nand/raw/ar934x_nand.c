@@ -406,12 +406,15 @@ static void ar934x_nfc_get_addr(struct ar934x_nfc *nfc, int column,
 			a0 |= ((page_addr >> 8) & 0xff) << 16;
 			a0 |= ((page_addr >> 16) & 0xff) << 24;
 		} else {
-			a0 = column & 0x0FFF;
+			a0 = column & 0xffff;
 			a0 |= (page_addr & 0xffff) << 16;
 
 			if (nfc->addr_count0 > 4)
 				a1 = (page_addr >> 16) & 0xf;
 		}
+	} else {
+		/* READID / PARAM: single address cycle */
+		a0 = column & 0xff;
 	}
 
 	*addr0 = a0;
@@ -506,17 +509,18 @@ retry:
 	return err;
 }
 
-static int ar934x_nfc_send_readid(struct ar934x_nfc *nfc, unsigned command)
+static int ar934x_nfc_send_readid(struct ar934x_nfc *nfc, unsigned int command,
+				 int column)
 {
 	u32 cmd_reg;
 	int err;
 
-	nfc_dbg(nfc, "readid, cmd:%02x\n", command);
+	nfc_dbg(nfc, "readid, cmd:%02x col:%x\n", command, column);
 
 	cmd_reg = AR934X_NFC_CMD_SEQ_1C1AXR;
 	cmd_reg |= (command & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
 
-	err = ar934x_nfc_do_rw_command(nfc, -1, -1, AR934X_NFC_ID_BUF_SIZE,
+	err = ar934x_nfc_do_rw_command(nfc, column, -1, AR934X_NFC_ID_BUF_SIZE,
 				       cmd_reg, nfc->ctrl_reg, false);
 
 	nfc_debug_data("[id] ", nfc->buf, AR934X_NFC_ID_BUF_SIZE);
@@ -647,7 +651,7 @@ static void ar934x_nfc_cmdfunc(struct nand_chip *nand, unsigned int command,
 
 	case NAND_CMD_READID:
 		nfc->read_id = true;
-		ar934x_nfc_send_readid(nfc, command);
+		ar934x_nfc_send_readid(nfc, command, column);
 		break;
 
 	case NAND_CMD_READ0:
@@ -1104,6 +1108,7 @@ static int ar934x_nfc_init_tail(struct mtd_info *mtd)
 	case 16:
 	case 64:
 	case 128:
+	case 224:
 		ar934x_nfc_wr(nfc, AR934X_NFC_REG_SPARE_SIZE, mtd->oobsize);
 		break;
 
@@ -1251,6 +1256,46 @@ static const struct mtd_ooblayout_ops ar934x_nfc_ecclayout_ops = {
 	.free = ar934x_nfc_ooblayout_free,
 };
 
+/*
+ * 4096-byte pages are split into eight 512-byte ECC sectors, each protected
+ * by a 7-byte BCH-4 code (8 * 7 = 56 ECC bytes). The controller writes those
+ * bytes contiguously starting at nfc->ecc_oob_pos, matching the 2048-byte
+ * layout's base offset of 20.
+ */
+static int ar934x_nfc_ooblayout_ecc_4k(struct mtd_info *mtd, int section,
+				       struct mtd_oob_region *oobregion)
+{
+	if (section)
+		return -ERANGE;
+
+	oobregion->offset = 20;
+	oobregion->length = 56;
+
+	return 0;
+}
+
+static int ar934x_nfc_ooblayout_free_4k(struct mtd_info *mtd, int section,
+					struct mtd_oob_region *oobregion)
+{
+	switch (section) {
+	case 0:
+		oobregion->offset = 4;
+		oobregion->length = 16;
+		return 0;
+	case 1:
+		oobregion->offset = 76;
+		oobregion->length = mtd->oobsize - 76;
+		return 0;
+	default:
+		return -ERANGE;
+	}
+}
+
+static const struct mtd_ooblayout_ops ar934x_nfc_ecclayout_4k_ops = {
+	.ecc = ar934x_nfc_ooblayout_ecc_4k,
+	.free = ar934x_nfc_ooblayout_free_4k,
+};
+
 static int ar934x_nfc_setup_hwecc(struct ar934x_nfc *nfc)
 {
 	struct nand_chip *nand = &nfc->nand_chip;
@@ -1270,6 +1315,13 @@ static int ar934x_nfc_setup_hwecc(struct ar934x_nfc *nfc)
 		nand->ecc.bytes = 7;
 		nand->ecc.strength = 4;
 		mtd_set_ooblayout(mtd, &ar934x_nfc_ecclayout_ops);
+		break;
+
+	case 4096:
+		nand->ecc.size = 512;
+		nand->ecc.bytes = 7;
+		nand->ecc.strength = 4;
+		mtd_set_ooblayout(mtd, &ar934x_nfc_ecclayout_4k_ops);
 		break;
 
 	default:
@@ -1324,7 +1376,7 @@ static int ar934x_nfc_attach_chip(struct nand_chip *nand)
 		return ret;
 
 	if (nand->ecc.engine_type == NAND_ECC_ENGINE_TYPE_ON_HOST) {
-		if (mtd->writesize == 2048)
+		if (mtd->writesize == 2048 || mtd->writesize == 4096)
 			nand->options |= NAND_NO_SUBPAGE_WRITE;
 
 		ret = ar934x_nfc_setup_hwecc(nfc);

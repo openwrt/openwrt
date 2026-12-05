@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pyllyukko <pyllyukko@maimed.org>
+Date: Sun, 21 Dec 2026 21:50:00 +0200
+Subject: mtd: rawnand: add Micron MT29F16G08ABABA full-ID entry
+
+The Micron MT29F16G08ABABA (device ID 0x48) is not in nand_flash_ids[]
+and its extended ID decodes to the wrong geometry (256 KiB erase block
+and 128 byte OOB instead of 512 KiB and 224 bytes). Add a static
+full-ID entry for it.
+
+Signed-off-by: pyllyukko <pyllyukko@maimed.org>
+---
+--- a/drivers/mtd/nand/raw/nand_ids.c
++++ b/drivers/mtd/nand/raw/nand_ids.c
+@@ -26,6 +26,9 @@ struct nand_flash_dev nand_flash_ids[] =
+ 	 * listed by full ID. We list them first so that we can easily identify
+ 	 * the most specific match.
+ 	 */
++	{"MT29F16G08ABABA 16G 3.3V 8-bit",
++		{ .id = {0x2c, 0x48, 0x00, 0x26, 0x89} },
++		  SZ_4K, SZ_2K, SZ_512K, 0, 5, 224, NAND_ECC_INFO(4, SZ_512) },
+ 	{"TC58NVG0S3E 1G 3.3V 8-bit",
+ 		{ .id = {0x98, 0xd1, 0x90, 0x15, 0x76, 0x14, 0x01, 0x00} },
+ 		  SZ_2K, SZ_128, SZ_128K, 0, 8, 64, NAND_ECC_INFO(1, SZ_512), },
