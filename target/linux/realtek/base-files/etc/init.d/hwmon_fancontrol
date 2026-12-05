@@ -112,6 +112,35 @@ dlink_dgs_1250() {
 	echo 57000 > "$path_temp_hwmon/temp1_max_hyst"
 }
 
+tcn75_hwmon() {
+	local dev found
+
+	for dev in /sys/class/hwmon/hwmon*; do
+		[ "$(cat "$dev/name" 2>/dev/null)" = tcn75 ] || continue
+		[ -z "$found" ] || {
+			logger -t hwmon_fancontrol "Multiple TCN75 sensors found"
+			return 1
+		}
+		found="$dev"
+	done
+
+	[ -n "$found" ] || {
+		logger -t hwmon_fancontrol "TCN75 sensor not found"
+		return 1
+	}
+	printf '%s\n' "$found"
+}
+
+dlink_dgs_1250_52xmp() {
+	local path_to_hwmon
+
+	path_to_hwmon="$(tcn75_hwmon)" || return 1
+
+	# Write temp1_max before temp1_max_hyst, which must stay below it.
+	echo 51000 > "$path_to_hwmon/temp1_max"
+	echo 46000 > "$path_to_hwmon/temp1_max_hyst"
+}
+
 # Find the LM63 independent of the I2C bus and hwmon device number.
 lm63_hwmon() {
 	local dev found
@@ -209,6 +238,9 @@ boot() {
 		;;
 	d-link,dgs-1250-28x)
 		dlink_dgs_1250
+		;;
+	d-link,dgs-1250-52xmp)
+		dlink_dgs_1250_52xmp
 		;;
 	horaco,zx-swtgw2c48ns)
 		# Duty 40 (the stock idle speed) from 45 C, full speed at 71.67 C;
