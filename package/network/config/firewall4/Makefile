@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=firewall4
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/firewall4.git
@@ -27,8 +27,9 @@ define Package/firewall4
 	+nftables-json \
 	+ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci
   EXTRA_DEPENDS:=ucode (>=2022.03.22)
-  PROVIDES:=uci-firewall
-  DEFAULT_VARIANT:=1
+  PROVIDES:=@uci-firewall
+  DEFAULT_PROVIDER:=1
+  CONFLICTS:=firewall
 endef
 
 define Package/firewall4/description
