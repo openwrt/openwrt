@@ -1,0 +1,86 @@
+From cba7942a012ae6b6e258c55ef9ebe22c2cb01f61 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Sat, 5 Dec 2026 14:39:10 +0300
+Subject: [PATCH] net: cortina: accept PAUSE on fixed asymmetric links
+
+The switch can send PAUSE to the CPU port when an attached Ethernet
+receiver backs up the egress queue. Ignoring those frames lets the
+CPU drive the switch into congestion drops.
+
+Describe this direction in the Almond+ fixed links to the QCA8337 and
+enable PAUSE reception when the fixed partner advertises asymmetric
+PAUSE alone. Keep PAUSE transmission disabled because the controller
+shares a source address prefix across MACs.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../dts/cortina/cs7542-securifi-almondplus.dts  |  2 ++
+ drivers/net/ethernet/cortina/cs752x_ne.c        | 17 ++++++++++++++---
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -360,6 +360,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+@@ -373,6 +374,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -280,6 +280,7 @@ struct cs_ne_port {
+ 	 * netif_running() is already true while ndo_open() can still fail.
+ 	 */
+ 	bool opened;
++	bool fixed_rx_pause;
+ 	bool registered;
+ };
+ 
+@@ -1452,10 +1453,13 @@ static void cs_ne_mac_link_up(struct phy
+ 		val |= NI_MAC_SPEED_10;
+ 	if (duplex != DUPLEX_FULL)
+ 		val |= NI_MAC_HALF_DUPLEX;
+-	/* CONFIG0 flow control stays disabled. NI has one shared MAC prefix
+-	 * for the source of generated pause frames on all ports.
++	/* Honor PAUSE from a fixed-link partner without generating it.
++	 * All MACs share the source address prefix used for TX PAUSE.
+ 	 */
+-	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p), NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX, val);
++	if (mode != MLO_AN_FIXED || duplex != DUPLEX_FULL || !port->fixed_rx_pause)
++		val |= NI_MAC_RX_FLOW_DISABLE;
++	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p),
++	       NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX | NI_MAC_RX_FLOW_DISABLE, val);
+ 	ni_rmw(ne, NI_ETH_INT_CONFIG1, NI_INT_CFG_GE_MASK(p),
+ 	       NI_INT_CFG_GE(p, speed == SPEED_1000 ? NI_INT_CFG_RGMII_1000 :
+ 			     NI_INT_CFG_RGMII_100));
+@@ -1691,6 +1695,7 @@ static int cs_ne_cache_addresses(struct
+ 
+ static int cs_ne_probe_port(struct cs_ne *ne, struct device_node *np)
+ {
++	struct device_node *fixed_link;
+ 	struct device *dev = ne->dev;
+ 	struct cs_ne_port *port;
+ 	struct net_device *ndev;
+@@ -1723,6 +1728,12 @@ static int cs_ne_probe_port(struct cs_ne
+ 	if (ret)
+ 		return ret;
+ 
++	/* An asym-pause-only partner can send PAUSE on a fixed link. */
++	fixed_link = of_get_child_by_name(np, "fixed-link");
++	port->fixed_rx_pause = of_property_read_bool(fixed_link, "asym-pause") &&
++			       !of_property_read_bool(fixed_link, "pause");
++	of_node_put(fixed_link);
++
+ 	eth_hw_addr_set(ndev, ne->addresses[id]);
+ 	if (ne->random_addresses & BIT(id))
+ 		ndev->addr_assign_type = NET_ADDR_RANDOM;
