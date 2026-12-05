@@ -25,6 +25,7 @@ define Device/asus_rt-n65u
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-N65U
   DEVICE_PACKAGES := kmod-usb3 kmod-usb-ledtrig-usbport kmod-switch-rtl8367b
+  BROKEN := y
 endef
 TARGET_DEVICES += asus_rt-n65u
 
@@ -75,6 +76,7 @@ define Device/engenius_esr600h
   DEVICE_VENDOR := EnGenius
   DEVICE_MODEL := ESR600H
   DEVICE_PACKAGES := kmod-usb-ohci kmod-usb2 uboot-envtools
+  BROKEN := y
 endef
 TARGET_DEVICES += engenius_esr600h
 
@@ -85,6 +87,7 @@ define Device/loewe_wmdr-143n
   DEVICE_MODEL := WMDR-143N
   SUPPORTED_DEVICES += wmdr-143n
   DEFAULT := n
+  BROKEN := y
 endef
 TARGET_DEVICES += loewe_wmdr-143n
 
@@ -95,6 +98,7 @@ define Device/omnima_hpm
   DEVICE_MODEL := HPM
   DEVICE_PACKAGES := kmod-usb-ohci kmod-usb2
   SUPPORTED_DEVICES += hpm
+  BROKEN := y
 endef
 TARGET_DEVICES += omnima_hpm
 
@@ -122,6 +126,7 @@ define Device/sitecom_wlr-6000
   DEVICE_MODEL := WLR-6000
   DEVICE_PACKAGES := kmod-usb-ohci kmod-usb2
   SUPPORTED_DEVICES += wlr-6000
+  BROKEN := y
 endef
 TARGET_DEVICES += sitecom_wlr-6000
 
@@ -133,6 +138,7 @@ define Device/trendnet_tew-691gr
   DEVICE_VENDOR := TRENDnet
   DEVICE_MODEL := TEW-691GR
   SUPPORTED_DEVICES += tew-691gr
+  BROKEN := y
 endef
 TARGET_DEVICES += trendnet_tew-691gr
 
@@ -144,5 +150,6 @@ define Device/trendnet_tew-692gr
   DEVICE_VENDOR := TRENDnet
   DEVICE_MODEL := TEW-692GR
   SUPPORTED_DEVICES += tew-692gr
+  BROKEN := y
 endef
 TARGET_DEVICES += trendnet_tew-692gr
