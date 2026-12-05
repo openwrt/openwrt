@@ -184,6 +184,58 @@ int otto_l2_find_cam_entry(struct otto_dsa_priv *priv, u64 seed,
 	return idx;
 }
 
+/* The unicast entries a next hop can name: the hash table and, if it can, the CAM */
+int otto_l2_entries(const struct rtldsa_config *r)
+{
+	int cam_rows;
+
+	if (!r->l2_cam_base)
+		return r->fib_entries;
+
+	cam_rows = otto_table_rows(r->l2_cam_tbl);
+
+	return cam_rows < 0 ? cam_rows : r->l2_cam_base + cam_rows;
+}
+
+/* A next hop names an entry of the hash table as (bucket << 2) | slot and one
+ * of the CAM as l2_cam_base + row, or cannot name it: then this returns -1.
+ */
+int otto_l2_cam_index(struct otto_dsa_priv *priv, int row)
+{
+	return priv->r->l2_cam_base && row >= 0 ? priv->r->l2_cam_base + row : -1;
+}
+
+/* The index of the entry for @seed that a next hop can name, or -1 */
+int otto_l2_find_entry(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e)
+{
+	int idx = otto_l2_find_hash_entry(priv, seed, true, e);
+
+	if (idx >= 0 || !priv->r->l2_cam_base)
+		return idx;
+
+	return otto_l2_cam_index(priv, otto_l2_find_cam_entry(priv, seed, true, e));
+}
+
+void otto_l2_read_entry(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	u32 cam_base = priv->r->l2_cam_base;
+
+	if (cam_base && idx >= cam_base)
+		priv->r->read_cam(idx - cam_base, e);
+	else
+		priv->r->read_l2_entry_using_hash(idx >> 2, idx & 0x3, e);
+}
+
+void otto_l2_write_entry(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	u32 cam_base = priv->r->l2_cam_base;
+
+	if (cam_base && idx >= cam_base)
+		priv->r->write_cam(idx - cam_base, e);
+	else
+		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+}
+
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid)
 {
 	return mac << 12 | vid;

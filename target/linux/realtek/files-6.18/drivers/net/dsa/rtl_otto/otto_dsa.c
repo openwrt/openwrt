@@ -1162,7 +1162,10 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 				     "no switch register map\n");
 
 	memset(priv->lag_primary, -1, sizeof(priv->lag_primary));
-	priv->l2_uc_map = devm_kcalloc(dev, r->fib_entries, sizeof(*priv->l2_uc_map),
+	priv->l2_uc_entries = otto_l2_entries(r);
+	if (priv->l2_uc_entries < 0)
+		return priv->l2_uc_entries;
+	priv->l2_uc_map = devm_kcalloc(dev, priv->l2_uc_entries, sizeof(*priv->l2_uc_map),
 				       GFP_KERNEL);
 	if (!priv->l2_uc_map)
 		return -ENOMEM;

@@ -2601,7 +2601,7 @@ int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop 
 	 * neighbour on exactly the physical port selected by the flowtable.
 	 */
 	mutex_lock(ctrl->lock);
-	idx = otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e);
+	idx = otto_l2_find_entry(priv, nh->l2_seed, &e);
 	if (idx != nh->l2_id || !e.next_hop || e.port != port || e.is_trunk ||
 	    e.stack_dev || e.block_da || e.suspended) {
 		err = -EAGAIN;
@@ -4629,7 +4629,7 @@ static int otto_l3_930x_nexthop_show(struct seq_file *m, void *v)
 		 "NH_ID DMAC_IDX INTF  VID SMAC              V NH STATIC TRK PORT MAC               RVID NH_RID\n");
 
 	rows = otto_table_rows(RTL9300_TBL_L3_NEXTHOP);
-	l2_rows = otto_table_rows(RTL9300_TBL_L2_UC);
+	l2_rows = otto_l2_entries(priv->r);
 	if (rows < 0 || l2_rows < 0)
 		return rows < 0 ? rows : l2_rows;
 
@@ -4667,7 +4667,7 @@ static int otto_l3_930x_nexthop_show(struct seq_file *m, void *v)
 			continue;
 		}
 
-		priv->r->read_l2_entry_using_hash(dmac_idx >> 2, dmac_idx & 0x3, &e);
+		otto_l2_read_entry(priv, dmac_idx, &e);
 		if (!e.valid) {
 			seq_puts(m, " 0  -      -   -    -                 -    -      -\n");
 			continue;
