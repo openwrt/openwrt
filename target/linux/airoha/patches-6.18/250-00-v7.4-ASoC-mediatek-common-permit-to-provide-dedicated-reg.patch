@@ -22,7 +22,7 @@ Signed-off-by: Mark Brown <broonie@kernel.org>
 
 --- a/sound/soc/mediatek/common/mtk-afe-fe-dai.c
 +++ b/sound/soc/mediatek/common/mtk-afe-fe-dai.c
-@@ -204,11 +204,15 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
+@@ -206,11 +206,15 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
  	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
  	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
  	unsigned int counter = runtime->period_size;
@@ -38,7 +38,7 @@ Signed-off-by: Mark Brown <broonie@kernel.org>
  	switch (cmd) {
  	case SNDRV_PCM_TRIGGER_START:
  	case SNDRV_PCM_TRIGGER_RESUME:
-@@ -220,7 +224,7 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
+@@ -222,7 +226,7 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
  		}
  
  		/* set irq counter */
@@ -47,7 +47,7 @@ Signed-off-by: Mark Brown <broonie@kernel.org>
  				       irq_data->irq_cnt_maskbit, counter,
  				       irq_data->irq_cnt_shift);
  
-@@ -230,12 +234,12 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
+@@ -232,12 +236,12 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
  		if (fs < 0)
  			return -EINVAL;
  
@@ -62,7 +62,7 @@ Signed-off-by: Mark Brown <broonie@kernel.org>
  				       1, 1, irq_data->irq_en_shift);
  
  		return 0;
-@@ -248,10 +252,10 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
+@@ -250,10 +254,10 @@ int mtk_afe_fe_trigger(struct snd_pcm_su
  		}
  
  		/* disable interrupt */
