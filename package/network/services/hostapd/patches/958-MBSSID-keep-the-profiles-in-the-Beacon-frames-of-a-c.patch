@@ -1,0 +1,200 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 03:00:00 +0100
+Subject: [PATCH] MBSSID: keep the profiles in the Beacon frames of a channel
+ switch and a colour change
+
+nl80211_switch_channel() and nl80211_switch_color() gave the beacon of
+the countdown without the Multiple BSSID elements: set_beacon_data()
+skipped nl80211_mbssid() for NL80211_ATTR_CSA_IES and
+NL80211_ATTR_COLOR_CHANGE_ELEMS. mac80211 builds the countdown Beacon
+frames from that beacon alone and refuses a beacon change while the
+countdown runs, so the Beacon frames of a transmitted BSSID carried no
+nontransmitted BSSID profile from the start of the switch to its end. A
+station of a nontransmitted BSSID then received no Beacon frame of its
+BSS, and so no announcement of the switch, which it inherits from the
+transmitted BSSID (IEEE Std 802.11-2024).
+
+Give the Multiple BSSID elements, the EMA RNR elements and the critical
+update IDs of the profiles with the countdown beacon, as with the beacon
+after the switch. The kernel parses them in NL80211_ATTR_CSA_IES and
+NL80211_ATTR_COLOR_CHANGE_ELEMS as in a beacon change.
+
+A multiple BSSID set has one BSS color, and a nontransmitted BSSID
+inherits the BSS Color Change Announcement and HE Operation elements of
+the transmitted BSSID (IEEE Std 802.11-2024). Their inclusion and their
+change at the end are critical updates of each member that inherits
+them (IEEE Std 802.11be-2024). hostapd started a colour change on each
+BSS of the set, and mac80211 refuses it on a nontransmitted BSSID, so a
+nontransmitted BSS did not count its critical update. Start the colour
+change of a set on the transmitted BSSID alone: count the critical
+update of each started member before the build, so that the countdown
+beacons carry its new count and critical update ID in its profile, and
+put every member into the countdown once the driver took the command.
+At the end, take every member out of the countdown before the first
+rebuild, so that the build of the transmitted BSSID compares no member
+in its countdown state and the end counts once for each member.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -2677,6 +2677,16 @@ static void hostapd_event_color_change(s
+ 		}
+ 
+ 		bss->cca_in_progress = 0;
++	}
++
++	/* The Beacon frames of a transmitted BSSID carry the parameters of each
++	 * member of its multiple BSSID set, so all members leave the countdown
++	 * before the first build */
++	for (i = 0; i < hapd->iface->num_bss; i++) {
++		bss = hapd->iface->bss[i];
++		if (bss->cca_color == 0)
++			continue;
++
+ 		if (ieee802_11_set_beacon(bss)) {
+ 			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
+ 			bss->cca_in_progress = 1;
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -7223,50 +7223,93 @@ int hostapd_fill_cca_settings(struct hos
+ }
+ 
+ 
+-/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
+- * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
+- * and in any Beacon frame rebuilt during the countdown. */
+-int hostapd_cca_start(struct hostapd_iface *iface, u8 color)
++static bool hostapd_cca_set_member(struct hostapd_data *tx_bss,
++				   struct hostapd_data *bss)
+ {
+-	u8 was_disabled = iface->conf->he_op.he_bss_color_disabled;
+-	unsigned int started = 0;
++	return bss == tx_bss ||
++		(bss->started && hostapd_mbssid_get_tx_bss(bss) == tx_bss);
++}
++
++
++/* A multiple BSSID set has one BSS color, and the BSS Color Change
++ * Announcement and HE Operation elements of the transmitted BSSID apply to
++ * each nontransmitted BSSID (IEEE Std 802.11-2024, 26.17.3.1 and 9.4.2.44), so
++ * the driver takes the colour change of the set on the transmitted BSSID. Its
++ * beacons carry the profile of each member, with the critical update of that
++ * member (IEEE Std 802.11be-2024, 11.2.3.14 NOTE 4). */
++static int hostapd_cca_set_start(struct hostapd_data *tx_bss, u8 color)
++{
++	struct hostapd_iface *iface = tx_bss->iface;
++	struct hostapd_switch_crit_update *crit_update;
++	struct cca_settings settings;
+ 	size_t i;
++	int ret;
+ 
+-	hostapd_bss_color_disabled_set(iface, 1);
++	crit_update = os_calloc(iface->num_bss, sizeof(*crit_update));
++	if (!crit_update)
++		return -1;
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
+ 		struct hostapd_data *bss = iface->bss[i];
+-		struct hostapd_switch_crit_update crit_update;
+-		struct cca_settings settings;
+-		int ret;
+ 
+-		os_memset(&settings, 0, sizeof(settings));
++		if (!hostapd_cca_set_member(tx_bss, bss))
++			continue;
++
+ 		hostapd_cleanup_cca_params(bss);
+ 		bss->cca_color = color;
+ 		bss->cca_count = 10;
++		hostapd_switch_crit_update_start(bss, &crit_update[i], false);
++	}
+ 
+-		hostapd_switch_crit_update_start(bss, &crit_update, false);
+-		ret = hostapd_fill_cca_settings(bss, &settings);
+-		if (ret) {
+-			hostapd_switch_crit_update_end(bss, &crit_update, ret);
+-			hostapd_cleanup_cca_params(bss);
+-			continue;
+-		}
+-
+-		ret = hostapd_drv_switch_color(bss, &settings);
+-		if (ret) {
+-			hostapd_switch_refused(bss, "colour change", ret);
+-			hostapd_cleanup_cca_params(bss);
+-		} else {
+-			started++;
+-		}
+-		hostapd_switch_crit_update_end(bss, &crit_update, ret);
++	os_memset(&settings, 0, sizeof(settings));
++	ret = hostapd_fill_cca_settings(tx_bss, &settings);
++	if (!ret) {
++		ret = hostapd_drv_switch_color(tx_bss, &settings);
++		if (ret)
++			hostapd_switch_refused(tx_bss, "colour change", ret);
+ 
+ 		free_beacon_data(&settings.beacon_cca);
+ 		free_beacon_data(&settings.beacon_after);
+ 		os_free(settings.ubpr.unsol_bcast_probe_resp_tmpl);
+ 	}
+ 
++	for (i = iface->num_bss; i-- > 0; ) {
++		struct hostapd_data *bss = iface->bss[i];
++
++		if (!hostapd_cca_set_member(tx_bss, bss))
++			continue;
++
++		if (ret)
++			hostapd_cleanup_cca_params(bss);
++		else
++			bss->cca_in_progress = true;
++		hostapd_switch_crit_update_end(bss, &crit_update[i], ret);
++	}
++
++	os_free(crit_update);
++	return ret;
++}
++
++
++/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
++ * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
++ * and in any Beacon frame rebuilt during the countdown. */
++int hostapd_cca_start(struct hostapd_iface *iface, u8 color)
++{
++	u8 was_disabled = iface->conf->he_op.he_bss_color_disabled;
++	unsigned int started = 0;
++	size_t i;
++
++	hostapd_bss_color_disabled_set(iface, 1);
++
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *bss = iface->bss[i];
++
++		if (hostapd_mbssid_get_tx_bss(bss) == bss &&
++		    !hostapd_cca_set_start(bss, color))
++			started++;
++	}
++
+ 	if (started)
+ 		return 0;
+ 
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -12968,7 +12968,7 @@ static int nl80211_switch_channel(void *
+ 	if (!beacon_csa)
+ 		goto fail;
+ 
+-	ret = set_beacon_data(msg, &settings->beacon_csa, true);
++	ret = set_beacon_data(msg, &settings->beacon_csa, false);
+ 	if (ret)
+ 		goto error;
+ 
+@@ -13056,7 +13056,7 @@ static int nl80211_switch_color(void *pr
+ 		goto error;
+ 	}
+ 
+-	ret = set_beacon_data(msg, &settings->beacon_cca, true);
++	ret = set_beacon_data(msg, &settings->beacon_cca, false);
+ 	if (ret)
+ 		goto error;
+ 
