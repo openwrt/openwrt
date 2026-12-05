@@ -123,21 +123,33 @@ static void
 hostapd_bss_del_ban(void *eloop_data, void *user_ctx)
 {
 	struct ubus_banned_client *ban = eloop_data;
-	struct hostapd_data *hapd = user_ctx;
+	struct hostapd_ubus_bss *ubus = user_ctx;
 
-	avl_delete(&hapd->ubus.banned, &ban->avl);
+	avl_delete(&ubus->banned, &ban->avl);
 	free(ban);
+}
+
+static void
+hostapd_bss_flush_bans(struct hostapd_ubus_bss *ubus)
+{
+	struct ubus_banned_client *ban, *tmp;
+
+	avl_for_each_element_safe(&ubus->banned, ban, avl, tmp) {
+		eloop_cancel_timeout(hostapd_bss_del_ban, ban, ubus);
+		hostapd_bss_del_ban(ban, ubus);
+	}
 }
 
 static void
 hostapd_bss_ban_client(struct hostapd_data *hapd, u8 *addr, int time)
 {
+	struct hostapd_ubus_bss *ubus = &hapd->ubus;
 	struct ubus_banned_client *ban;
 
 	if (time < 0)
 		time = 0;
 
-	ban = avl_find_element(&hapd->ubus.banned, addr, ban, avl);
+	ban = avl_find_element(&ubus->banned, addr, ban, avl);
 	if (!ban) {
 		if (!time)
 			return;
@@ -145,16 +157,16 @@ hostapd_bss_ban_client(struct hostapd_data *hapd, u8 *addr, int time)
 		ban = os_zalloc(sizeof(*ban));
 		memcpy(ban->addr, addr, sizeof(ban->addr));
 		ban->avl.key = ban->addr;
-		avl_insert(&hapd->ubus.banned, &ban->avl);
+		avl_insert(&ubus->banned, &ban->avl);
 	} else {
-		eloop_cancel_timeout(hostapd_bss_del_ban, ban, hapd);
+		eloop_cancel_timeout(hostapd_bss_del_ban, ban, ubus);
 		if (!time) {
-			hostapd_bss_del_ban(ban, hapd);
+			hostapd_bss_del_ban(ban, ubus);
 			return;
 		}
 	}
 
-	eloop_register_timeout(0, time * 1000, hostapd_bss_del_ban, ban, hapd);
+	eloop_register_timeout(0, time * 1000, hostapd_bss_del_ban, ban, ubus);
 }
 
 static int
@@ -1361,20 +1373,58 @@ int hostapd_ubus_handle_link_measurement(struct hostapd_data *hapd, const u8 *da
 static int
 hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent, bool abridged,
 		    u16 disassoc_timer, u8 validity_period, u8 dialog_token,
-		    struct blob_attr *neighbors, u8 mbo_reason, u8 cell_pref, u8 reassoc_delay)
+		    struct blob_attr *neighbors, bool mbo, u8 mbo_reason, u8 cell_pref,
+		    u16 reassoc_delay)
 {
 	struct blob_attr *cur;
 	struct sta_info *sta;
 	int nr_len = 0;
 	int rem;
+	int ret;
 	u8 *nr = NULL;
 	u8 req_mode = 0;
-	u8 mbo[10];
+	u8 mbo_buf[10];
 	size_t mbo_len = 0;
 
 	sta = ap_get_sta(hapd, addr);
 	if (!sta)
 		return UBUS_STATUS_NOT_FOUND;
+
+#ifdef CONFIG_MBO
+	/* Only describe the transition in MBO terms when the caller asked for
+	 * it. Building the attributes unconditionally put whatever the caller
+	 * left unset into the frame. */
+	if (mbo) {
+		u8 *mbo_pos = mbo_buf;
+
+		if (mbo_reason > MBO_TRANSITION_REASON_PREMIUM_AP)
+			return UBUS_STATUS_INVALID_ARGUMENT;
+
+		if (cell_pref != MBO_CELL_PREF_EXCLUDED &&
+		    cell_pref != MBO_CELL_PREF_NO_USE &&
+		    cell_pref != MBO_CELL_PREF_USE)
+			return UBUS_STATUS_INVALID_ARGUMENT;
+
+		if (reassoc_delay && !disassoc_imminent)
+			return UBUS_STATUS_INVALID_ARGUMENT;
+
+		*mbo_pos++ = MBO_ATTR_ID_TRANSITION_REASON;
+		*mbo_pos++ = 1;
+		*mbo_pos++ = mbo_reason;
+		*mbo_pos++ = MBO_ATTR_ID_CELL_DATA_PREF;
+		*mbo_pos++ = 1;
+		*mbo_pos++ = cell_pref;
+
+		if (reassoc_delay) {
+			*mbo_pos++ = MBO_ATTR_ID_ASSOC_RETRY_DELAY;
+			*mbo_pos++ = 2;
+			WPA_PUT_LE16(mbo_pos, reassoc_delay);
+			mbo_pos += 2;
+		}
+
+		mbo_len = mbo_pos - mbo_buf;
+	}
+#endif
 
 	if (neighbors) {
 		u8 *nr_cur;
@@ -1405,7 +1455,7 @@ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent,
 			*nr_cur++ = WLAN_EID_NEIGHBOR_REPORT;
 			*nr_cur++ = (u8) len;
 			if (hexstr2bin(blobmsg_data(cur), nr_cur, len)) {
-				free(nr);
+				os_free(nr);
 				return UBUS_STATUS_INVALID_ARGUMENT;
 			}
 
@@ -1422,40 +1472,11 @@ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent,
 	if (disassoc_imminent)
 		req_mode |= WNM_BSS_TM_REQ_DISASSOC_IMMINENT;
 
-#ifdef CONFIG_MBO
-	u8 *mbo_pos = mbo;
+	ret = wnm_send_bss_tm_req(hapd, sta, req_mode, disassoc_timer, validity_period, NULL,
+				  dialog_token, NULL, nr, nr_len, mbo_len ? mbo_buf : NULL, mbo_len);
+	os_free(nr);
 
-	if (mbo_reason > MBO_TRANSITION_REASON_PREMIUM_AP)
-		return UBUS_STATUS_INVALID_ARGUMENT;
-
-	if (cell_pref != 0 && cell_pref != 1 && cell_pref != 255)
-		return UBUS_STATUS_INVALID_ARGUMENT;
-
-	if (reassoc_delay > 65535 || (reassoc_delay && !disassoc_imminent))
-		return UBUS_STATUS_INVALID_ARGUMENT;
-
-	*mbo_pos++ = MBO_ATTR_ID_TRANSITION_REASON;
-	*mbo_pos++ = 1;
-	*mbo_pos++ = mbo_reason;
-	*mbo_pos++ = MBO_ATTR_ID_CELL_DATA_PREF;
-	*mbo_pos++ = 1;
-	*mbo_pos++ = cell_pref;
-
-	if (reassoc_delay) {
-		*mbo_pos++ = MBO_ATTR_ID_ASSOC_RETRY_DELAY;
-		*mbo_pos++ = 2;
-		WPA_PUT_LE16(mbo_pos, reassoc_delay);
-		mbo_pos += 2;
-	}
-
-	mbo_len = mbo_pos - mbo;
-#endif
-
-	if (wnm_send_bss_tm_req(hapd, sta, req_mode, disassoc_timer, validity_period, NULL,
-				dialog_token, NULL, nr, nr_len, mbo_len ? mbo : NULL, mbo_len))
-		return UBUS_STATUS_UNKNOWN_ERROR;
-
-	return 0;
+	return ret ? UBUS_STATUS_UNKNOWN_ERROR : 0;
 }
 
 enum {
@@ -1503,9 +1524,10 @@ hostapd_bss_transition_request(struct ubus_context *ctx, struct ubus_object *obj
 	u32 dialog_token = 1;
 	bool abridged;
 	bool da_imminent;
-	u8 mbo_reason;
-	u8 cell_pref;
-	u8 reassoc_delay;
+	bool mbo = false;
+	u32 mbo_reason = MBO_TRANSITION_REASON_UNSPECIFIED;
+	u32 cell_pref = MBO_CELL_PREF_NO_USE;
+	u32 reassoc_delay = 0;
 
 	blobmsg_parse(bss_tr_policy, __BSS_TR_DISASSOC_MAX, tb, blob_data(msg), blob_len(msg));
 
@@ -1528,18 +1550,31 @@ hostapd_bss_transition_request(struct ubus_context *ctx, struct ubus_object *obj
 	abridged = !!(tb[BSS_TR_ABRIDGED] && blobmsg_get_bool(tb[BSS_TR_ABRIDGED]));
 
 #ifdef CONFIG_MBO
-	if (tb[BSS_TR_MBO_REASON])
+	if (tb[BSS_TR_MBO_REASON]) {
 		mbo_reason = blobmsg_get_u32(tb[BSS_TR_MBO_REASON]);
+		mbo = true;
+	}
 
-	if (tb[BSS_TR_CELL_PREF])
+	if (tb[BSS_TR_CELL_PREF]) {
 		cell_pref = blobmsg_get_u32(tb[BSS_TR_CELL_PREF]);
+		mbo = true;
+	}
 
-	if (tb[BSS_TR_REASSOC_DELAY])
+	if (tb[BSS_TR_REASSOC_DELAY]) {
 		reassoc_delay = blobmsg_get_u32(tb[BSS_TR_REASSOC_DELAY]);
+		mbo = true;
+	}
+
+	if (mbo_reason > 0xff || cell_pref > 0xff || reassoc_delay > 0xffff)
+		return UBUS_STATUS_INVALID_ARGUMENT;
 #endif
 
+	if (dialog_token > 0xff || valid_period > 0xff || da_timer > 0xffff)
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
 	return hostapd_bss_tr_send(hapd, addr, da_imminent, abridged, da_timer, valid_period,
-				   dialog_token, tb[BSS_TR_NEIGHBORS], mbo_reason, cell_pref, reassoc_delay);
+				   dialog_token, tb[BSS_TR_NEIGHBORS], mbo, mbo_reason, cell_pref,
+				   reassoc_delay);
 }
 #endif
 
@@ -1809,13 +1844,13 @@ void hostapd_ubus_free_bss(struct hostapd_data *hapd)
 		return;
 #endif
 
-	if (!ctx)
-		return;
-
-	if (obj->id) {
+	if (ctx && obj->id) {
 		ubus_remove_object(ctx, obj);
 		hostapd_ubus_ref_dec();
 	}
+
+	if (name)
+		hostapd_bss_flush_bans(&hapd->ubus);
 
 	free(name);
 	obj->name = NULL;
