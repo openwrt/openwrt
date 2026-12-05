@@ -58,6 +58,22 @@ define Build/tplink-re700x-factory
 	mv $@.factory $@
 endef
 
+define Device/airtel_aap321nk
+	$(call Device/FitImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := Airtel
+	DEVICE_MODEL := AAP321NK
+	SOC := ipq5018
+	KERNEL_IN_UBI := 1
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	NAND_SIZE := 256m
+	DEVICE_DTS_CONFIG := config@mp03.5-c1
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		ipq-wifi-airtel_aap321nk
+endef
+TARGET_DEVICES += airtel_aap321nk
+
 define Device/avm_fritzbox-4050
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := AVM
