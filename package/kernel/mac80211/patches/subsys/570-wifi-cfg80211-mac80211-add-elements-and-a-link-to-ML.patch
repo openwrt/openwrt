@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	control EPCS configuration. Used to notify userland on the current state
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -11419,7 +11419,8 @@ disconnect:
+@@ -11422,7 +11422,8 @@ disconnect:
  static struct sk_buff *
  ieee80211_build_ml_reconf_req(struct ieee80211_sub_if_data *sdata,
  			      struct ieee80211_mgd_assoc_data *add_links_data,
@@ -65,7 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct ieee80211_local *local = sdata->local;
  	struct ieee80211_mgmt *mgmt;
-@@ -11503,6 +11504,8 @@ ieee80211_build_ml_reconf_req(struct iee
+@@ -11506,6 +11507,8 @@ ieee80211_build_ml_reconf_req(struct iee
  							 elems_len);
  	}
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	skb = alloc_skb(size, GFP_KERNEL);
  	if (!skb)
  		return NULL;
-@@ -11640,6 +11643,9 @@ ieee80211_build_ml_reconf_req(struct iee
+@@ -11643,6 +11646,9 @@ ieee80211_build_ml_reconf_req(struct iee
  
  	ieee80211_fragment_element(skb, ml_elem_len, WLAN_EID_FRAGMENT);
  
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	info = IEEE80211_SKB_CB(skb);
  	info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
  
-@@ -11668,6 +11674,10 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+@@ -11671,6 +11677,10 @@ int ieee80211_mgd_assoc_ml_reconf(struct
  	    sdata->u.mgd.reconf.removed_links)
  		return -EBUSY;
  
@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	added_links = 0;
  	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
  		if (!req->add_links[link_id].bss)
-@@ -11827,7 +11837,8 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+@@ -11830,7 +11840,8 @@ int ieee80211_mgd_assoc_ml_reconf(struct
  	 */
  	skb = ieee80211_build_ml_reconf_req(sdata, data, req->rem_links,
  					    cpu_to_le16(req->ext_mld_capa_ops |
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!skb) {
  		err = -ENOMEM;
  		goto err_free;
-@@ -11855,7 +11866,7 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+@@ -11858,7 +11869,7 @@ int ieee80211_mgd_assoc_ml_reconf(struct
  	sdata_info(sdata, "mlo: reconf: adding=0x%x, removed=0x%x\n",
  		   added_links, req->rem_links);
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sdata->u.mgd.reconf.add_links_data = data;
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -20352,6 +20352,20 @@ static int nl80211_assoc_ml_reconf(struc
+@@ -20354,6 +20354,20 @@ static int nl80211_assoc_ml_reconf(struc
  		req.ext_mld_capa_ops =
  			nla_get_u16(info->attrs[NL80211_ATTR_EXT_MLD_CAPA_AND_OPS]);
  

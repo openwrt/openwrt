@@ -1,0 +1,79 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 05 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211: report a change of the active links of a non-AP MLD
+
+Report each change of the active or the dormant links of a station
+interface to cfg80211, whether a TID-to-link mapping or the driver
+changes them.
+
+Report changes only while the interface is associated, and report the
+links once after a successful MLO association, after its result. User
+space thus learns which links a mapping of the AP MLD disables from the
+start, without the intermediate states of the setup. The end of an
+association is not reported, since user space learns of it from the
+disconnection.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/link.c
++++ b/net/mac80211/link.c
+@@ -292,6 +292,21 @@ static int ieee80211_check_dup_link_addr
+ 	return 0;
+ }
+ 
++static void ieee80211_vif_links_notify(struct ieee80211_sub_if_data *sdata,
++				       u16 old_active, u16 old_dormant)
++{
++	if (sdata->vif.type != NL80211_IFTYPE_STATION ||
++	    !sdata->u.mgd.associated)
++		return;
++
++	if (sdata->vif.active_links == old_active &&
++	    sdata->vif.dormant_links == old_dormant)
++		return;
++
++	cfg80211_links_changed(sdata->dev, sdata->vif.active_links,
++			       sdata->vif.dormant_links);
++}
++
+ static void ieee80211_set_vif_links_bitmaps(struct ieee80211_sub_if_data *sdata,
+ 					    u16 valid_links, u16 dormant_links)
+ {
+@@ -334,6 +349,7 @@ static int ieee80211_vif_update_links(st
+ {
+ 	u16 old_links = sdata->vif.valid_links;
+ 	u16 old_active = sdata->vif.active_links;
++	u16 old_dormant = sdata->vif.dormant_links;
+ 	unsigned long add = new_links & ~old_links;
+ 	unsigned long rem = old_links & ~new_links;
+ 	unsigned long sta_rem = rem;
+@@ -482,6 +498,8 @@ static int ieee80211_vif_update_links(st
+ 	for_each_set_bit(link_id, &sta_rem, IEEE80211_MLD_MAX_NUM_LINKS)
+ 		sta_info_flush(sdata, link_id);
+ 
++	ieee80211_vif_links_notify(sdata, old_active, old_dormant);
++
+ 	/* use deflink/bss_conf again if and only if there are no more links */
+ 	use_deflink = new_links == 0;
+ 
+@@ -718,6 +736,8 @@ int ieee80211_set_active_links(struct ie
+ 		ret = _ieee80211_set_active_links(sdata, active_links);
+ 	}
+ 
++	ieee80211_vif_links_notify(sdata, old_active, sdata->vif.dormant_links);
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(ieee80211_set_active_links);
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -7584,6 +7584,9 @@ static void ieee80211_rx_mgmt_assoc_resp
+ 	resp.req_ies = ifmgd->assoc_req_ies;
+ 	resp.req_ies_len = ifmgd->assoc_req_ies_len;
+ 	cfg80211_rx_assoc_resp(sdata->dev, &resp);
++	if (info.success && ieee80211_vif_is_mld(&sdata->vif))
++		cfg80211_links_changed(sdata->dev, sdata->vif.active_links,
++				       sdata->vif.dormant_links);
+ notify_driver:
+ 	drv_mgd_complete_tx(sdata->local, sdata, &info);
+ 	kfree(elems);
