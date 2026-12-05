@@ -217,6 +217,13 @@ append_addnhosts() {
 	xappend "--addn-hosts=$1"
 }
 
+append_hostsdir() {
+	# must exist at start for the jail mount and for dnsmasq to watch it
+	mkdir -p "$1"
+	append_extramount "$1"
+	xappend "--hostsdir=$1"
+}
+
 append_bogusnxdomain() {
 	xappend "--bogus-nxdomain=$1"
 }
@@ -425,7 +432,7 @@ dhcp_this_host_add() {
 	local ifname="$2"
 	local mode="$3"
 	local routerstub routername ifdashname
-	local lanaddr lanaddr6 lanaddrs6 ulaprefix
+	local lanaddr lanaddr6 lanaddrs6
 
 	if [ "$mode" -gt 0 ] ; then
 		ifdashname="${ifname//./-}"
@@ -446,9 +453,9 @@ dhcp_this_host_add() {
 			append_interface_name "$routername" "$ifname"
 
 		else
-			# This uses a static host file entry for only limited addresses.
+			# This uses static host file entries for the first IPv4 address
+			# and all ULAs (fc00::/7) of the interface.
 			# Use dnsmasq option "--expandhosts" to enable FQDN on host files.
-			ulaprefix="$(uci_get network @globals[0] ula_prefix)"
 			network_get_ipaddr lanaddr "$net"
 			network_get_ipaddrs6 lanaddrs6 "$net"
 
@@ -456,17 +463,36 @@ dhcp_this_host_add() {
 				dhcp_domain_add "" "$routername" "$lanaddr"
 			fi
 
-			if [ -n "$ulaprefix" ] && [ -n "$lanaddrs6" ] ; then
-				for lanaddr6 in $lanaddrs6 ; do
-					case "$lanaddr6" in
-					"${ulaprefix%%:/*}"*)
-						dhcp_domain_add "" "$routername" "$lanaddr6"
-						;;
-					esac
-				done
-			fi
+			for lanaddr6 in $lanaddrs6 ; do
+				case "$lanaddr6" in
+				fc*|fd*) dhcp_domain_add "" "$routername" "$lanaddr6" ;;
+				esac
+			done
 		fi
 	fi
+}
+
+# The router host name for a dhcp section when dnsmasq doesn't serve DHCP
+# (e.g. odhcpd does), as dhcp_add() adds it but also without an IPv4 subnet
+dhcp_this_host_cfg() {
+	local cfg="$1"
+	local net ifname ignore proto
+
+	config_get net "$cfg" interface
+	[ -n "$net" ] || return 0
+
+	network_get_device ifname "$net" || return 0
+
+	config_get_bool ignore "$cfg" ignore 0
+	[ "$ignore" -gt 0 ] && {
+		dhcp_this_host_add "$net" "$ifname" "$ADD_WAN_FQDN"
+		return 0
+	}
+
+	network_get_protocol proto "$net" || return 0
+	[ static = "$proto" ] || return 0
+
+	dhcp_this_host_add "$net" "$ifname" "$ADD_LOCAL_FQDN"
 }
 
 dhcp_tag_add() {
@@ -1072,12 +1098,15 @@ dnsmasq_start()
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
-		append EXTRA_MOUNT "$HOSTFILE"
 	else
 		xappend "--hostsdir=$HOSTFILE_DIR"
-		append EXTRA_MOUNT "$HOSTFILE_DIR"
 	fi
+	# Mount the directory even if only one file in it is read: files are
+	# replaced by renaming, and a file mounted on its own would keep the
+	# old version in the jail
+	append EXTRA_MOUNT "$HOSTFILE_DIR"
 	config_list_foreach "$cfg" "addnhosts" append_addnhosts
+	config_list_foreach "$cfg" "hostsdir" append_hostsdir
 	config_list_foreach "$cfg" "bogusnxdomain" append_bogusnxdomain
 	append_parm "$cfg" "leasefile" "--dhcp-leasefile" "/tmp/dhcp.leases"
 
@@ -1250,6 +1279,8 @@ dnsmasq_start()
 
 	elif [ "$DNSMASQ_DHCP_VER" -gt 0 ] ; then
 		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+	else
+		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_this_host_cfg "$cfg"
 	fi
 
 
