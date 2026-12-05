@@ -1,0 +1,24 @@
+From 6242086bb1767294c114391f64425d1ce79570ed Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 1 Dec 2026 15:53:57 +0100
+Subject: [PATCH 134/135] cpufreq: qcom: attach CPRv4 domain for IPQ6018
+
+Attach the CPU devices to the CPR power domain so their required OPPs
+request the matching CPR performance state during frequency changes.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -452,6 +452,8 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq6018 = {
+ 	.get_version = qcom_cpufreq_ipq6018_name_version,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
+ };
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8064 = {

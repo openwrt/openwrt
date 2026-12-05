@@ -14,34 +14,34 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -48,6 +48,7 @@
- 			enable-method = "psci";
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
+@@ -51,6 +51,7 @@
+ 			operating-points-v2 = <&cpu_opp_table>;
+ 			power-domains = <&apc_cpr 0>;
+ 			power-domain-names = "cpr";
 +			#cooling-cells = <2>;
  		};
  
  		cpu1: cpu@1 {
-@@ -58,6 +59,7 @@
- 			next-level-cache = <&l2_0>;
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
+@@ -64,6 +65,7 @@
+ 			operating-points-v2 = <&cpu_opp_table>;
+ 			power-domains = <&apc_cpr 0>;
+ 			power-domain-names = "cpr";
 +			#cooling-cells = <2>;
  		};
  
  		cpu2: cpu@2 {
-@@ -68,6 +70,7 @@
- 			next-level-cache = <&l2_0>;
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
+@@ -77,6 +79,7 @@
+ 			operating-points-v2 = <&cpu_opp_table>;
+ 			power-domains = <&apc_cpr 0>;
+ 			power-domain-names = "cpr";
 +			#cooling-cells = <2>;
  		};
  
  		cpu3: cpu@3 {
-@@ -78,6 +81,7 @@
- 			next-level-cache = <&l2_0>;
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
+@@ -90,6 +93,7 @@
+ 			operating-points-v2 = <&cpu_opp_table>;
+ 			power-domains = <&apc_cpr 0>;
+ 			power-domain-names = "cpr";
 +			#cooling-cells = <2>;
  		};
  
