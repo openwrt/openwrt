@@ -1,0 +1,75 @@
+From f3dd5a16ed2759b9b4625fbfa9c312968fdb9eaa Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 20:30:01 +0100
+Subject: [PATCH] netfilter: flowtable: check the pvid of a port that
+ keeps the bridge vlan
+
+With the address on a vlan filtering bridge itself, the forward path
+takes the bridge PVID and reports a port that sends that VLAN untagged
+as DEV_PATH_BR_VLAN_KEEP: the flow carries no VLAN. An untagged frame
+from the port belongs to the PVID of the port in the bridge, and it
+reaches the bridge device untagged only if the bridge has that VLAN
+untagged as well. If it does not, the frame still matches the flow and
+is routed with the flow's route and NAT, out of the VLAN it came from.
+
+KEEP is also what a bridge without VLAN filtering reports, and what a
+port reports that sends the VLAN of a VLAN device on the bridge tagged.
+In both the frames from the port carry what the flow expects; the second
+is the case where the last VLAN of the flow is the bridge VLAN. For a
+port that sends the VLAN untagged, require the bridge itself to have the
+PVID of the port as an untagged VLAN. When that is not the bridge PVID,
+the forward path still looks the host up in the bridge PVID, so the flow
+exists only when the bridge knows the host there, from a static entry or
+from tagged frames.
+
+Fixes: e990cef6516d ("netfilter: flowtable: add bridge vlan filtering support")
+Link: https://lore.kernel.org/all/20261219113041.2591059-4-julius@bairaktaris.de/
+[6.18: the error exit of nft_dev_path_info() is a return of -1]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -207,6 +207,33 @@ static bool nft_dev_br_pvid_untagged(con
+ 	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
+ }
+ 
++/* A port keeps the vlan of a vlan device on the bridge, which it sends
++ * tagged, or the bridge pvid, which it sends untagged. In the second case it
++ * takes an untagged frame into its own pvid, and the frame reaches the bridge
++ * untagged, as the flow expects, only if the bridge has that vlan untagged.
++ */
++static bool nft_dev_br_keep_untagged(const struct net_device_path_stack *stack,
++				     const struct nft_forward_info *info,
++				     int i)
++{
++	const struct net_device_path *path = &stack->path[i];
++	struct bridge_vlan_info vinfo;
++	u16 pvid;
++
++	if (info->num_encaps &&
++	    info->encap[info->num_encaps - 1].id == path->bridge.vlan_id &&
++	    info->encap[info->num_encaps - 1].proto == path->bridge.vlan_proto)
++		return true;
++
++	if (i + 1 >= stack->num_paths ||
++	    br_vlan_get_pvid_rcu(stack->path[i + 1].dev, &pvid) ||
++	    br_vlan_get_info_rcu(path->dev, pvid, &vinfo))
++		return false;
++
++	return (vinfo.flags & BRIDGE_VLAN_INFO_BRENTRY) &&
++	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++}
++
+ static int nft_dev_path_info(const struct net_device_path_stack *stack,
+ 			     struct nft_forward_info *info,
+ 			     unsigned char *ha, struct nf_flowtable *flowtable)
+@@ -287,6 +314,9 @@ static int nft_dev_path_info(const struc
+ 				info->num_encaps--;
+ 				break;
+ 			case DEV_PATH_BR_VLAN_KEEP:
++				if (br_vlan_enabled(path->dev) &&
++				    !nft_dev_br_keep_untagged(stack, info, i))
++					return -1;
+ 				break;
+ 			}
+ 			info->bridge_path = 1;
