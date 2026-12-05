@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					      size_t data_len, int encrypt,
 --- a/src/ap/wpa_auth_glue.c
 +++ b/src/ap/wpa_auth_glue.c
-@@ -734,6 +734,52 @@ static int hostapd_wpa_auth_eapol_link_i
+@@ -737,6 +737,52 @@ static int hostapd_wpa_auth_eapol_link_i
  }
  
  
@@ -103,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_wpa_auth_send_eapol(void *ctx, const u8 *addr,
  				const u8 *data, size_t data_len,
  				int encrypt)
-@@ -761,6 +807,10 @@ int hostapd_wpa_auth_send_eapol(void *ct
+@@ -764,6 +810,10 @@ int hostapd_wpa_auth_send_eapol(void *ct
  	if (sta)
  		flags = hostapd_sta_flags_to_drv(sta->flags);
  
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		      const u8 *buf, size_t len, u8 *mic, u16 pasn_group);
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -4450,6 +4450,11 @@ nl80211_control_port_frame_tx_status(str
+@@ -4451,6 +4451,11 @@ nl80211_control_port_frame_tx_status(str
  	event.eapol_tx_status.dst = frame;
  	event.eapol_tx_status.data = frame + ETH_HLEN;
  	event.eapol_tx_status.data_len = len - ETH_HLEN;
@@ -183,7 +183,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wnm_bss_keep_alive_deinit(wpa_s);
  
  #ifdef CONFIG_IBSS_RSN
-@@ -8119,6 +8120,14 @@ void supplicant_event(void *ctx, enum wp
+@@ -8133,6 +8134,14 @@ void supplicant_event(void *ctx, enum wp
  #endif /* CONFIG_PR */
  		break;
  	case EVENT_EAPOL_RX:
