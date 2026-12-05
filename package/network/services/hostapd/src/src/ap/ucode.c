@@ -952,24 +952,57 @@ uc_hostapd_iface_csa_in_progress(uc_vm_t *vm, size_t nargs)
 	return ucv_boolean_new(hostapd_csa_in_progress(iface));
 }
 
+static uc_value_t *
+hostapd_ucode_freq_info(int freq, int sec_channel, u8 seg0_idx)
+{
+	uc_value_t *ret = ucv_object_new(vm);
+
+	ucv_object_add(ret, "frequency", ucv_int64_new(freq));
+	ucv_object_add(ret, "sec_channel", ucv_int64_new(sec_channel));
+	ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(seg0_idx));
+
+	return ret;
+}
+
 /* The channel the interface runs, which a channel switch hostapd made by
  * itself (a radar) moves away from the one its configuration names. */
 static uc_value_t *
 uc_hostapd_iface_freq_running(uc_vm_t *vm, size_t nargs)
 {
 	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
-	uc_value_t *ret;
 
 	if (!iface || !iface->freq)
 		return NULL;
 
-	ret = ucv_object_new(vm);
-	ucv_object_add(ret, "frequency", ucv_int64_new(iface->freq));
-	ucv_object_add(ret, "sec_channel", ucv_int64_new(iface->conf->secondary_channel));
-	ucv_object_add(ret, "center_seg0_idx",
-		       ucv_int64_new(hostapd_get_oper_centr_freq_seg0_idx(iface->conf)));
+	return hostapd_ucode_freq_info(iface->freq,
+				       iface->conf->secondary_channel,
+				       hostapd_get_oper_centr_freq_seg0_idx(iface->conf));
+}
 
-	return ret;
+/* The channel that a running channel switch moves the interface to: the
+ * interface keeps the old channel until the switch finishes. */
+static uc_value_t *
+uc_hostapd_iface_freq_switching(uc_vm_t *vm, size_t nargs)
+{
+	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
+	struct hostapd_freq_params *cs;
+	u8 seg0_idx = 0;
+	size_t i;
+
+	if (!iface)
+		return NULL;
+
+	for (i = 0; i < iface->num_bss; i++) {
+		if (!iface->bss[i]->csa_in_progress)
+			continue;
+
+		cs = &iface->bss[i]->cs_freq_params;
+		ieee80211_freq_to_chan(cs->center_freq1, &seg0_idx);
+		return hostapd_ucode_freq_info(cs->freq, cs->sec_channel_offset,
+					       seg0_idx);
+	}
+
+	return NULL;
 }
 
 static uc_value_t *
@@ -1567,6 +1600,7 @@ int hostapd_ucode_init(struct hapd_interfaces *ifaces)
 		{ "switch_channel", uc_hostapd_iface_switch_channel },
 		{ "csa_in_progress", uc_hostapd_iface_csa_in_progress },
 		{ "freq_running", uc_hostapd_iface_freq_running },
+		{ "freq_switching", uc_hostapd_iface_freq_switching },
 		{ "cac", uc_hostapd_iface_cac },
 	};
 

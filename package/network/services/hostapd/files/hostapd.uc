@@ -1231,14 +1231,14 @@ function iface_start_failed(name)
 // Whether the interface runs the channel `config` names already. A channel
 // switch hostapd makes by itself, after a radar, leaves the stored config on
 // the channel it left, so a config that names the channel it moved to is no
-// change of channel.
+// change of channel. A running channel switch ends on its target channel.
 function iface_runs_channel(name, config)
 {
 	let iface = hostapd.interfaces[name];
 	if (!iface || iface.state() != "ENABLED" || !config.radio.frequency)
 		return false;
 
-	let running = iface.freq_running();
+	let running = iface.csa_in_progress() ? iface.freq_switching() : iface.freq_running();
 	let wanted = iface_freq_info(iface, config, { frequency: config.radio.frequency });
 	if (!running || !wanted)
 		return false;

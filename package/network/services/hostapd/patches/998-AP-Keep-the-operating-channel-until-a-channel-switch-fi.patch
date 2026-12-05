@@ -1,0 +1,74 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 23:00:00 +0100
+Subject: [PATCH] AP: Keep the operating channel until a channel switch finishes
+
+hostapd_event_ch_switch() updated iface->freq, the channel, the operating
+class and the channel width of the configuration already for
+EVENT_CH_SWITCH_STARTED. The AP keeps operating on the old channel until
+the driver reports EVENT_CH_SWITCH, so everything that hostapd builds in
+the countdown named the target channel: the Reduced Neighbor Report of
+the partner links of an AP MLD, the operation elements of Probe Response
+and (Re)Association Response frames, the frequency of transmitted Action
+frames and the STATUS output. IEEE Std 802.11be-2024, 35.3.11 requires
+the partner links to report the initial channel until the target switch
+time. driver_nl80211 and the AP mode of wpa_supplicant already update
+their channel only at the end of the switch.
+
+Update the configuration only for EVENT_CH_SWITCH. The started event
+keeps its log line and its CTRL-EVENT-STARTED-CHANNEL-SWITCH message.
+Since the CHAN_SWITCH configuration (VHT, HE and EHT) is now taken only
+at the end of the switch, clear it when the last switch of the interface
+ends without one, so that a failed or stopped switch does not leave it
+to a later one.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1305,7 +1305,6 @@ void hostapd_event_ch_switch(struct host
+ 
+ 	/* Check if any of configured channels require DFS */
+ 	is_dfs0 = hostapd_is_dfs_required(hapd->iface);
+-	hapd->iface->freq = freq;
+ 
+ 	channel = hostapd_hw_get_channel(hapd, freq);
+ 	if (!channel) {
+@@ -1315,6 +1314,13 @@ void hostapd_event_ch_switch(struct host
+ 		return;
+ 	}
+ 
++	/* The interface operates on the old channel until the switch
++	 * finishes */
++	if (!finished)
++		goto event;
++
++	hapd->iface->freq = freq;
++
+ 	switch (width) {
+ 	case CHAN_WIDTH_80:
+ 		chwidth = CONF_OPER_CHWIDTH_80MHZ;
+@@ -1439,6 +1445,7 @@ void hostapd_event_ch_switch(struct host
+ 				VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
+ 	}
+ 
++event:
+ 	is_dfs = ieee80211_is_dfs(freq, hapd->iface->hw_features,
+ 				  hapd->iface->num_hw_features);
+ 
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -6940,6 +6940,14 @@ void hostapd_cleanup_cs_params(struct ho
+ #ifdef CONFIG_IEEE80211BE
+ 	hostapd_cs_target_time_cancel(hapd);
+ #endif /* CONFIG_IEEE80211BE */
++
++	/* The end of a switch of another BSS of the interface still takes the
++	 * CHAN_SWITCH configuration */
++	if (hostapd_csa_in_progress(hapd->iface))
++		return;
++	hapd->iconf->ch_switch_vht_config = 0;
++	hapd->iconf->ch_switch_he_config = 0;
++	hapd->iconf->ch_switch_eht_config = 0;
+ }
+ 
+ 
