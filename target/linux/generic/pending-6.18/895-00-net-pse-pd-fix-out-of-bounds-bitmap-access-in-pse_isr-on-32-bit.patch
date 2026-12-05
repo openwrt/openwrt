@@ -40,7 +40,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  };
  
  /**
-@@ -1247,7 +1248,6 @@ static int pse_set_config_isr(struct pse
+@@ -1244,7 +1245,6 @@ static int pse_set_config_isr(struct pse
  static irqreturn_t pse_isr(int irq, void *data)
  {
  	struct pse_controller_dev *pcdev;
@@ -48,7 +48,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	struct pse_irq_desc *desc;
  	struct pse_irq *h = data;
  	int ret, i;
-@@ -1257,14 +1257,15 @@ static irqreturn_t pse_isr(int irq, void
+@@ -1254,14 +1254,15 @@ static irqreturn_t pse_isr(int irq, void
  
  	/* Clear notifs mask */
  	memset(h->notifs, 0, pcdev->nr_lines * sizeof(*h->notifs));
@@ -67,7 +67,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  		unsigned long notifs, rnotifs;
  		struct pse_ntf ntf = {};
  
-@@ -1340,6 +1341,10 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1337,6 +1338,10 @@ int devm_pse_irq_helper(struct pse_contr
  	if (!h->notifs)
  		return -ENOMEM;
  
