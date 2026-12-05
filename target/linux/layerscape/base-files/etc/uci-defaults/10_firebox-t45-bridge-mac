@@ -1,0 +1,32 @@
+#
+# Copyright (C) 2026 OpenWrt.org
+#
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+set_bridge_mac() {
+	local cfg="$1"
+	local name macaddr
+
+	config_get name "$cfg" name
+	[ "$name" = "br-lan" ] || return
+
+	config_get macaddr "$cfg" macaddr
+	[ -z "$macaddr" ] || return
+
+	uci set network."$cfg".macaddr="$2"
+}
+
+case "$(board_name)" in
+watchguard,firebox-t45)
+	lan1_mac=$(mtd_get_mac_text wg-cfg0 0x1844)
+	[ -n "$lan1_mac" ] || exit 0
+
+	config_load network
+	config_foreach set_bridge_mac device "$lan1_mac"
+	uci commit network
+	;;
+esac
+
+exit 0

@@ -58,6 +58,7 @@ platform_do_upgrade_t40() {
 	local fit_img
 	local has_rootfs
 	local has_kernel
+	local kernel_name="${2:-kernel_T20_T40_prod.itb}"
 
 	if [ "$(identify_magic_long "$(get_magic_long "$tar_file" cat)")" = "gzip" ]; then
 		tar_opt="z"
@@ -104,11 +105,11 @@ platform_do_upgrade_t40() {
 		echo "Unable to mount T40 boot partition"
 		return 1
 	}
-	cp -f "$fit_img" /mnt/kernel_T20_T40_prod.itb.new || {
+	cp -f "$fit_img" "/mnt/$kernel_name.new" || {
 		umount /mnt
 		return 1
 	}
-	mv -f /mnt/kernel_T20_T40_prod.itb.new /mnt/kernel_T20_T40_prod.itb || {
+	mv -f "/mnt/$kernel_name.new" "/mnt/$kernel_name" || {
 		umount /mnt
 		return 1
 	}
@@ -144,7 +145,8 @@ platform_copy_config() {
 	local board=$(board_name)
 
 	case "$board" in
-	watchguard,firebox-t40)
+	watchguard,firebox-t40 | \
+	watchguard,firebox-t45)
 		echo "Saving config backup..."
 		[ "$T40_ROOT_DEV" -a "$T40_ROOTFS_BLOCKS" ] || {
 			echo "Unable to determine T40 config destination"
@@ -182,6 +184,7 @@ platform_check_image() {
 	fsl,ls1028a-rdb | \
 	fsl,ls1028a-rdb-sdboot | \
 	watchguard,firebox-t40 | \
+	watchguard,firebox-t45 | \
 	fsl,ls1043a-rdb | \
 	fsl,ls1043a-rdb-sdboot | \
 	fsl,ls1046a-frwy | \
@@ -215,6 +218,9 @@ platform_do_upgrade() {
 		;;
 	watchguard,firebox-t40)
 		platform_do_upgrade_t40 "${1}"
+		;;
+	watchguard,firebox-t45)
+		platform_do_upgrade_t40 "${1}" kernel_T25_T45_prod.itb
 		;;
 	fsl,ls1012a-frdm | \
 	fsl,ls1012a-rdb | \
