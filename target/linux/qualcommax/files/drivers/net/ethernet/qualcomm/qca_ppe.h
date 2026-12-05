@@ -657,6 +657,12 @@
 #define PPE_L3_BASE			0x200000
 
 #define PPE_L3_VP_PORT_TBL(port)	(PPE_L3_BASE + 0x1000 + (port) * 0x10)
+/* A port's own L3 interface, in the first word, taken ahead of the one the
+ * port's VSI names (L3_VSI_TBL). On IPQ807x a frame a VLAN translation rule
+ * puts in another VSI routes on that VSI's interface even while this is bound.
+ */
+#define   PPE_L3_VP_L3_IF_VALID		BIT(0)
+#define   PPE_L3_VP_L3_IF		GENMASK(8, 1)
 #define   PPE_L3_VP_VSI_VALID		BIT(9)
 #define   PPE_L3_VP_VSI			GENMASK(14, 10)
 
@@ -1213,6 +1219,11 @@
 
 #define PPE_VSI_MAX			32
 #define PPE_VSI_INVALID			U32_MAX
+/* The ingress L3 interfaces: one per VSI, numbered as the VSI, then one per
+ * port for a port outside every bridge. Egress interfaces are allocated above.
+ */
+#define PPE_PORT_L3_IF(port)		(PPE_VSI_MAX + (port))
+#define PPE_L3_IF_FIXED			PPE_PORT_L3_IF(QCA_PPE_MAX_PORTS)
 #define PPE_DEFAULT_MTU			1514
 #define PPE_MAX_FRAME_SIZE		12288
 #define PPE_AGE_UNIT_MS			8000
@@ -1979,6 +1990,9 @@ enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
 				    struct sk_buff *skb,
 				    struct metadata_dst *md);
 void ppe_flow_purge_vsi(struct qca_ppe_priv *priv, u32 vsi);
+void ppe_flow_port_l3_if_sync(struct qca_ppe_priv *priv, int port);
+void ppe_flow_port_l3_if_init(struct qca_ppe_priv *priv, int port);
+void ppe_flow_port_l3_if_mtu(struct qca_ppe_priv *priv, int port, int mtu);
 void ppe_flow_drop_vp(struct qca_ppe_priv *priv, int vp,
 		      const struct net_device *br);
 void ppe_flow_offload_exit(struct qca_ppe_priv *priv);
@@ -1986,6 +2000,7 @@ void ppe_flow_offload_exit(struct qca_ppe_priv *priv);
 struct qca_ppe_bridge_vsi *bridge_vsi_find(struct qca_ppe_priv *priv,
 					   struct net_device *br_dev);
 void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi);
+void ppe_port_l3_if_set(struct qca_ppe_priv *priv, int port, bool valid);
 void ppe_port_mru_mtu_set(struct qca_ppe_priv *priv, int port, u32 frame_size);
 
 int ppe_vp_init(struct qca_ppe_priv *priv);
