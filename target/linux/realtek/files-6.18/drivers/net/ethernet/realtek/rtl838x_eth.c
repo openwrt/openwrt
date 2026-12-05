@@ -1517,6 +1517,13 @@ static int rteth_setup_tc(struct net_device *dev, enum tc_setup_type type, void 
 	return ds->ops->port_setup_tc(ds, dp->index, type, type_data);
 }
 
+/* Regular traffic on TX ring 0, control traffic on TX ring 1 */
+static u16 rteth_select_queue(struct net_device *dev, struct sk_buff *skb,
+			      struct net_device *sb_dev)
+{
+	return skb->priority == TC_PRIO_CONTROL ? 1 : 0;
+}
+
 static const struct net_device_ops rteth_netdev_ops = {
 	.ndo_open		= rteth_open,
 	.ndo_stop		= rteth_stop,
@@ -1527,6 +1534,7 @@ static const struct net_device_ops rteth_netdev_ops = {
 	.ndo_set_rx_mode	= rteth_set_rx_mode,
 	.ndo_tx_timeout		= rteth_tx_timeout,
 	.ndo_setup_tc		= rteth_setup_tc,
+	.ndo_select_queue	= rteth_select_queue,
 };
 
 static const struct rteth_cfg rteth_838x_cfg = {
