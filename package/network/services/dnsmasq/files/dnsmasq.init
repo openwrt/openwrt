@@ -932,8 +932,6 @@ dnsmasq_start()
 	CONFIGFILE_TMP="${CONFIGFILE}.$$"
 	HOSTFILE="${BASEHOSTFILE}.${cfg}"
 	HOSTFILE_DIR="$(dirname "$HOSTFILE")"
-	# a dotfile, which is ignored by the dnsmasq instances watching HOSTFILE_DIR
-	HOSTFILE_TMP="${HOSTFILE_DIR}/.$(basename "$HOSTFILE").$$"
 	BASEDHCPSTAMPFILE_CFG="${BASEDHCPSTAMPFILE}.${cfg}"
 
 	# before we can call xappend
@@ -944,6 +942,13 @@ dnsmasq_start()
 	mkdir -p /var/lib/misc
 	chown root:dnsmasq /var/run/dnsmasq
 	chmod 0775 /var/run/dnsmasq
+
+	# a dotfile, which is ignored by the dnsmasq instances watching
+	# HOSTFILE_DIR, under a name nobody else can create first: odhcpd
+	# writes its hosts files to the same directory
+	HOSTFILE_TMP="$(mktemp "${HOSTFILE_DIR}/.$(basename "$HOSTFILE").XXXXXX")" ||
+		return 1
+	chmod 0644 "$HOSTFILE_TMP"
 
 	echo "# auto-generated config file from /etc/config/dhcp" > "$CONFIGFILE_TMP"
 	echo "# auto-generated config file from /etc/config/dhcp" > "$HOSTFILE_TMP"
