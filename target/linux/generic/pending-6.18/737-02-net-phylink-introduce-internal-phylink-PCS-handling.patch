@@ -205,13 +205,13 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +				break;
 +			}
 +		}
- 
--		pcs_changed = pl->pcs != pcs;
++
 +		if (!pcs_found) {
 +			phylink_err(pl,
 +				    "couldn't find a PCS for %s\n",
 +				    phy_modes(state->interface));
-+
+ 
+-		pcs_changed = pl->pcs != pcs;
 +			pl->major_config_failed = true;
 +			return;
 +		}
@@ -383,7 +383,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	kfree(pl);
  }
  EXPORT_SYMBOL_GPL(phylink_destroy);
-@@ -2435,8 +2583,15 @@ void phylink_pcs_change(struct phylink_p
+@@ -2438,8 +2586,15 @@ void phylink_pcs_change(struct phylink_p
  {
  	struct phylink *pl = pcs->phylink;
  
