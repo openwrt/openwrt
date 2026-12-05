@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_APUP
  #	include "apup.h"
-@@ -8627,6 +8628,12 @@ static int handle_action(struct hostapd_
+@@ -8671,6 +8672,12 @@ static int handle_action(struct hostapd_
  		ieee802_11_rx_protected_eht_action(hapd, mgmt, len);
  		return 1;
  #endif /* CONFIG_IEEE80211BE */
@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#endif /* SCS_H */
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -388,6 +388,7 @@ struct sta_info {
+@@ -381,6 +381,7 @@ struct sta_info {
  	bool dscp_reset;
  	u8 unsolicited_dialog_token;
  	struct dscp_policy_state dscp_state;
@@ -368,7 +368,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -3208,6 +3208,11 @@ static int nl80211_action_subscribe_ap(s
+@@ -3209,6 +3209,11 @@ static int nl80211_action_subscribe_ap(s
  	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x0b", 2) < 0)
  		ret = -1;
  #endif /* CONFIG_IEEE80211BE */
@@ -392,7 +392,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  CFLAGS += -DEAP_SERVER -DEAP_SERVER_IDENTITY
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1668,6 +1668,11 @@ struct sta_info * hostapd_ml_move_assoc_
+@@ -1683,6 +1683,11 @@ struct sta_info * hostapd_ml_move_assoc_
  
  	wpa_reset_assoc_sm_info(assoc_sta->wpa_sm, (*assoc_hapd)->wpa_auth,
  				link_id);

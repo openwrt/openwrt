@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3035,6 +3035,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3048,6 +3048,10 @@ void hostapd_wpa_event(void *ctx, enum w
  			   hapd->conf->iface);
  		hostapd_mld_interface_freed(hapd);
  		break;
@@ -159,7 +159,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_NAN_USD
-@@ -1001,6 +1004,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1006,6 +1009,7 @@ struct hostapd_data * hostapd_mld_get_li
  					       u8 link_id);
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  
  #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -6700,6 +6710,14 @@ enum wpa_event_type {
+@@ -6701,6 +6711,14 @@ enum wpa_event_type {
  	 * measurement session identified by the cookie has ended.
  	 */
  	EVENT_PEER_MEASUREMENT_COMPLETE,
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7670,6 +7688,16 @@ union wpa_event_data {
+@@ -7671,6 +7689,16 @@ union wpa_event_data {
  	} bss_color_collision;
  
  	/**
@@ -257,7 +257,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -4826,6 +4827,39 @@ process_incumbt_intf_event:
+@@ -4882,6 +4883,39 @@ static void nl80211_start_ap(struct i802
  }
  
  
@@ -297,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5098,6 +5132,9 @@ static void do_process_drv_event(struct
+@@ -5154,6 +5188,9 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_LINKS_REMOVED:
  		mlme_event_link_removal(drv, tb[NL80211_ATTR_MLO_LINKS]);
  		break;
@@ -320,7 +320,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (cmode &&
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -5886,6 +5886,14 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -5887,6 +5887,14 @@ static int wpa_driver_nl80211_set_ap(voi
  			goto fail;
  	}
  

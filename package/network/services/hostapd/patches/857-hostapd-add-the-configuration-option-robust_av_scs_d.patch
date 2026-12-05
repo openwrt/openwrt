@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5275,6 +5275,8 @@ static int hostapd_config_fill(struct ho
+@@ -5277,6 +5277,8 @@ static int hostapd_config_fill(struct ho
  #ifdef CONFIG_ROBUST_AV
  	} else if (os_strcmp(buf, "enable_dscp_policy_capa") == 0) {
  		bss->enable_dscp_policy_capa = atoi(pos);
@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_ERROR,
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3568,6 +3568,13 @@ own_ip_addr=127.0.0.1
+@@ -3571,6 +3571,13 @@ own_ip_addr=127.0.0.1
  # 1 = enabled
  #enable_dscp_policy_capa=0
  #
@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1056,6 +1056,7 @@ struct hostapd_bss_config {
+@@ -1058,6 +1058,7 @@ struct hostapd_bss_config {
  #endif /* CONFIG_APUP */
  #ifdef CONFIG_ROBUST_AV
  	bool enable_dscp_policy_capa;
@@ -85,20 +85,20 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include "ieee802_11.h"
  
  
-@@ -535,6 +536,13 @@ u8 * hostapd_eid_ext_capab(struct hostap
- 			*pos &= ~0x08;
- 		if (i == 2 && !hapd->iconf->mbssid)
- 			*pos &= ~0x40;
-+#ifdef CONFIG_ROBUST_AV
-+		/* Bit 54 - SCS, bit 85 - Mirrored SCS */
-+		if (i == 6 && hostapd_is_robust_av_scs_disabled(hapd))
-+			*pos &= ~0x40;
-+		if (i == 10 && hostapd_is_robust_av_scs_disabled(hapd))
-+			*pos &= ~0x20;
-+#endif /* CONFIG_ROBUST_AV */
- 	}
+@@ -527,6 +528,13 @@ static void hostapd_clear_ext_capab_byte
  
- 	while (len > 0 && eid[1 + len] == 0) {
+ 	if (idx == 2 && !hapd->iconf->mbssid)
+ 		*pos &= ~0x40;
++#ifdef CONFIG_ROBUST_AV
++	/* Bit 54 - SCS, bit 85 - Mirrored SCS */
++	if (idx == 6 && hostapd_is_robust_av_scs_disabled(hapd))
++		*pos &= ~0x40;
++	if (idx == 10 && hostapd_is_robust_av_scs_disabled(hapd))
++		*pos &= ~0x20;
++#endif /* CONFIG_ROBUST_AV */
+ }
+ 
+ 
 --- a/src/ap/scs.c
 +++ b/src/ap/scs.c
 @@ -37,6 +37,19 @@ static struct sta_info * robust_av_sta(s

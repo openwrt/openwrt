@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3113,6 +3113,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3126,6 +3126,10 @@ void hostapd_wpa_event(void *ctx, enum w
  		hostapd_link_remove_expired(
  			hapd, data->ap_removal_timer_expired.links);
  		break;
@@ -253,7 +253,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* The first Beacon frame of this link waits for the expiry of an
  	 * offloaded removal of another link */
  	bool eht_mld_beacon_start_held;
-@@ -1062,6 +1068,9 @@ u64 hostapd_link_remove_ms(struct hostap
+@@ -1067,6 +1073,9 @@ u64 hostapd_link_remove_ms(struct hostap
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
  void hostapd_link_remove_expired(struct hostapd_data *hapd, u16 links);
@@ -275,7 +275,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -6861,6 +6861,14 @@ enum wpa_event_type {
+@@ -6862,6 +6862,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.ap_removal_timer_expired.
  	 */
  	EVENT_AP_REMOVAL_TIMER_EXPIRED,
@@ -290,7 +290,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7882,6 +7890,24 @@ union wpa_event_data {
+@@ -7883,6 +7891,24 @@ union wpa_event_data {
  	} ap_removal_timer_expired;
  
  	/**
@@ -325,7 +325,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -4935,7 +4936,7 @@ static void nl80211_crit_update_done_eve
+@@ -4991,7 +4992,7 @@ static void nl80211_crit_update_done_eve
  
  
  /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
@@ -334,7 +334,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct timespec ts;
  	u64 now;
-@@ -4964,9 +4965,8 @@ static void nl80211_adv_ttlm_event(struc
+@@ -5020,9 +5021,8 @@ static void nl80211_adv_ttlm_event(struc
  	data.adv_ttlm.link_id = NL80211_DRV_LINK_ID_NA;
  	data.adv_ttlm.cookie = nla_get_u64(tb[NL80211_ATTR_COOKIE]);
  	data.adv_ttlm.tbtt_valid =
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	switch (cmd) {
  	case NL80211_CMD_ADV_TTLM_STARTED:
-@@ -4999,6 +4999,40 @@ static void nl80211_adv_ttlm_event(struc
+@@ -5055,6 +5055,40 @@ static void nl80211_adv_ttlm_event(struc
  }
  
  
@@ -387,7 +387,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5283,6 +5317,10 @@ static void do_process_drv_event(struct
+@@ -5339,6 +5373,10 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_ADV_TTLM_ENDED:
  		nl80211_adv_ttlm_event(bss, cmd, tb);
  		break;

@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memcpy(cap->phy_cap, eht_cap->phy_cap, EHT_PHY_CAPAB_LEN);
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -435,6 +435,10 @@ static void hostapd_ext_capab_byte(struc
+@@ -437,6 +437,10 @@ static void hostapd_ext_capab_byte(struc
  	case 6: /* Bits 48-55 */
  		if (hapd->conf->ssid.utf8_ssid)
  			*pos |= 0x01; /* Bit 48 - UTF-8 SSID */
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	case 7: /* Bits 56-63 */
  		break;
-@@ -480,6 +484,10 @@ static void hostapd_ext_capab_byte(struc
+@@ -482,6 +486,10 @@ static void hostapd_ext_capab_byte(struc
  		if (mbssid_complete)
  			*pos |= 0x01; /* Bit 80 - Complete List of NonTxBSSID
  				       * Profiles */

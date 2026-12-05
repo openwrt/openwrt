@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -15880,7 +15880,10 @@ nl80211_send_link_reconfig_request(void
+@@ -15899,7 +15899,10 @@ nl80211_send_link_reconfig_request(void
  		    nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN,
  			    info->add_link_bssid[link_id]) ||
  		    nla_put_u32(msg, NL80211_ATTR_WIPHY_FREQ,
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nla_nest_end(msg, attr);
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -12672,6 +12672,8 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12681,6 +12681,8 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  {
  	const char *pos, *add_pos, *dlt_pos;
  	struct wpa_mlo_reconfig_info info;
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int link_id;
  
  	add_pos = os_strstr(cmd, "add=");
-@@ -12687,8 +12689,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12696,8 +12698,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		return -1;
  	}
  
@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (add_pos) {
  		pos = add_pos + 4;
-@@ -12741,6 +12742,14 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12750,6 +12751,14 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		} while (pos && pos != add_pos);
  	}
  
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/wpa_supplicant/sme.c
 +++ b/wpa_supplicant/sme.c
-@@ -4395,21 +4395,14 @@ mscs_fail:
+@@ -4396,21 +4396,14 @@ mscs_fail:
  
  	if (ssid && ssid->multi_ap_backhaul_sta) {
  		size_t multi_ap_ie_len;
@@ -130,7 +130,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -3828,6 +3828,21 @@ int wpas_populate_wfa_capa(struct wpa_su
+@@ -3877,6 +3877,21 @@ int wpas_populate_wfa_capa(struct wpa_su
  }
  
  
@@ -152,7 +152,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE8021X_AUTH
  static bool wpas_set_802_1x_auth_alg(struct wpa_supplicant *wpa_s,
  				     struct wpa_bss *bss,
-@@ -4464,17 +4479,10 @@ mscs_end:
+@@ -4515,17 +4530,10 @@ mscs_end:
  
  	if (ssid->multi_ap_backhaul_sta) {
  		size_t multi_ap_ie_len;
@@ -174,7 +174,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -1922,6 +1922,7 @@ int wpas_build_ext_capab(struct wpa_supp
+@@ -1933,6 +1933,7 @@ int wpas_build_ext_capab(struct wpa_supp
  int wpas_populate_wfa_capa(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
  			   u8 *wpa_ie, size_t wpa_ie_len,
  			   size_t max_wpa_ie_len);

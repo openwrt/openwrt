@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9164,6 +9164,7 @@ skip_update:
+@@ -9208,6 +9208,7 @@ skip_update:
  			   MAC2STR(sta->addr), sta->aid);
  		ret = hostapd_set_wds_sta(hapd, ifname_wds, sta->addr,
  					  sta->aid, 1);
@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!ret)
  			hostapd_set_wds_encryption(hapd, sta, ifname_wds);
  	}
-@@ -9534,6 +9535,7 @@ void ieee802_11_rx_from_unknown(struct h
+@@ -9578,6 +9579,7 @@ void ieee802_11_rx_from_unknown(struct h
  			sta->flags |= WLAN_STA_WDS;
  			ret = hostapd_set_wds_sta(hapd, ifname_wds,
  						  sta->addr, sta->aid, 1);
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				}
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -166,6 +166,7 @@ struct sta_info {
+@@ -165,6 +165,7 @@ struct sta_info {
  	unsigned int ecsa_supported:1;
  	unsigned int added_unassoc:1;
  	unsigned int pending_wds_enable:1;

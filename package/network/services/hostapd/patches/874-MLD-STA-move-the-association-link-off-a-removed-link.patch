@@ -77,9 +77,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "nl80211: Removed MLO links bitmap: 0x%x",
  		   removed_links);
-@@ -984,6 +995,9 @@ static void mlme_event_link_removal(stru
- 	drv->sta_mlo_info.valid_links &= ~removed_links;
- 	drv->sta_mlo_info.req_links &= ~removed_links;
+@@ -997,6 +1008,9 @@ static void mlme_event_link_removal(stru
+ 		}
+ 	}
  
 +	if (removed_links & BIT(drv->sta_mlo_info.assoc_link_id))
 +		nl80211_mlo_assoc_link_move(drv);
@@ -89,7 +89,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6764,6 +6764,10 @@ static void wpas_link_reconfig(struct wp
+@@ -6748,6 +6748,10 @@ static void wpas_link_reconfig(struct wp
  		return;
  	}
  

@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void wpa_bss_update_end(struct wpa_supplicant *wpa_s, struct scan_info *info,
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -12767,7 +12767,11 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12776,7 +12776,11 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		info.add_link_ies_len = len;
  	}
  
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_s->mlo_assoc_link_id = 0;
  	os_memset(wpa_s->ap_mld_addr, 0, ETH_ALEN);
  	for (i = 0; i < MAX_NUM_MLD_LINKS; i++)
-@@ -6754,8 +6755,24 @@ static void wpas_setup_link_reconfig(str
+@@ -6738,8 +6739,24 @@ static void wpas_setup_link_reconfig(str
  }
  
  
@@ -181,7 +181,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 bssid[ETH_ALEN];
  
  	if (wpa_drv_get_bssid(wpa_s, bssid) < 0) {
-@@ -6791,6 +6808,11 @@ static void wpas_link_reconfig(struct wp
+@@ -6775,6 +6792,11 @@ static void wpas_link_reconfig(struct wp
  	    wpa_s->links[wpa_s->mlo_assoc_link_id].freq)
  		wpa_s->assoc_freq = wpa_s->links[wpa_s->mlo_assoc_link_id].freq;
  
@@ -195,7 +195,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -818,6 +818,11 @@ struct wpa_supplicant {
+@@ -823,6 +823,11 @@ struct wpa_supplicant {
  		unsigned int max_nss_tx:4;
  		enum chan_width channel_bandwidth;
  	} links[MAX_NUM_MLD_LINKS];

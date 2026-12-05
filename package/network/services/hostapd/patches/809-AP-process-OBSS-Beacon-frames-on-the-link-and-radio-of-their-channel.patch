@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8152,6 +8152,10 @@ static void handle_beacon(struct hostapd
+@@ -8196,6 +8196,10 @@ static void handle_beacon(struct hostapd
  		return;
  	}
  
@@ -70,11 +70,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 nl80211_get_link_id_from_link(struct i802_bss *bss, struct i802_link *link);
 +s8 nl80211_get_link_id_by_freq(struct i802_bss *bss, unsigned int freq);
  int nl80211_remove_link(struct i802_bss *bss, int link_id);
- void nl80211_update_active_links(struct i802_bss *bss, int link_id);
- int nl80211_has_ifidx(struct wpa_driver_nl80211_data *drv, int ifidx,
+ void nl80211_update_active_links(struct i802_bss *bss, int link_id,
+ 				 bool set_active_links);
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -1836,8 +1836,7 @@ static void mlme_event_link_addition(str
+@@ -1849,8 +1849,7 @@ static void mlme_event_link_addition(str
  }
  
  

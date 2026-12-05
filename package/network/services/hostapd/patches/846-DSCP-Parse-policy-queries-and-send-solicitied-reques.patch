@@ -21,7 +21,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8350,6 +8350,33 @@ static void handle_beacon(struct hostapd
+@@ -8394,6 +8394,33 @@ static void handle_beacon(struct hostapd
  }
  
  
@@ -55,7 +55,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  static int hostapd_action_vs(struct hostapd_data *hapd,
  			     struct sta_info *sta,
  			     const struct ieee80211_mgmt *mgmt, size_t len,
-@@ -8372,6 +8399,16 @@ static int hostapd_action_vs(struct host
+@@ -8416,6 +8443,16 @@ static int hostapd_action_vs(struct host
  	case WFA_CAPAB_VENDOR_TYPE:
  		hostapd_wfa_capab(hapd, sta, pos, end);
  		return 0;

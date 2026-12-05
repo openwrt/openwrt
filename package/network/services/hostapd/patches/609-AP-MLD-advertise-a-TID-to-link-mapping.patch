@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_get_seqnum(const char *ifname, struct hostapd_data *hapd,
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3039,6 +3039,9 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3052,6 +3052,9 @@ void hostapd_wpa_event(void *ctx, enum w
  		hostapd_crit_update_done(hapd, data->crit_update_done.link_id,
  					 data->crit_update_done.id);
  		break;
@@ -385,7 +385,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_NAN_USD
-@@ -602,6 +608,17 @@ struct hostapd_mld {
+@@ -607,6 +613,17 @@ struct hostapd_mld {
  	struct hostapd_data *fbss;
  	struct dl_list links; /* List head of all affiliated links */
  
@@ -403,7 +403,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ctrl_sock;
  	struct dl_list ctrl_dst;
  	char *ctrl_interface; /* Directory for UNIX domain sockets */
-@@ -1005,6 +1022,12 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1010,6 +1027,12 @@ struct hostapd_data * hostapd_mld_get_li
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
@@ -418,7 +418,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -7031,7 +7031,9 @@ rsnxe_done:
+@@ -7076,7 +7076,9 @@ rsnxe_done:
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
  		if (ap_sta_is_mld(hapd, sta))
@@ -429,7 +429,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -10346,6 +10348,9 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -10390,6 +10392,9 @@ static bool hostapd_eid_rnr_bss(struct h
  			(MAX_NUM_MLD_LINKS | 0xF0);
  		/* BPCC (Bit 3 to Bit 0) */
  		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;
@@ -441,7 +441,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			*eid |= RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED;
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -2832,11 +2832,62 @@ void ieee802_11_rx_protected_eht_action(
+@@ -2847,11 +2847,62 @@ void ieee802_11_rx_protected_eht_action(
  }
  
  
@@ -504,7 +504,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	/*
  	 * Allocate enough space for mld_indicate_disabled. i.e.:
-@@ -2850,7 +2901,8 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
+@@ -2865,7 +2916,8 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
  }
  
  
@@ -514,7 +514,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_TESTING_OPTIONS
  	struct hostapd_data *other_hapd;
-@@ -2858,10 +2910,15 @@ u8 * hostapd_eid_eht_ml_tid_to_link_map(
+@@ -2873,10 +2925,15 @@ u8 * hostapd_eid_eht_ml_tid_to_link_map(
  	u16 ttlm = 0;
  #endif /* CONFIG_TESTING_OPTIONS */
  	u8 *pos = eid;
@@ -542,7 +542,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  
  #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -5751,6 +5754,18 @@ struct wpa_driver_ops {
+@@ -5752,6 +5755,18 @@ struct wpa_driver_ops {
  			   const char *ifname, u8 link_id);
  
  	/**
@@ -561,7 +561,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * is_drv_shared - Check whether the driver interface is shared
  	 * @priv: Private driver interface data from init()
  	 * @link_id: Link ID to match
-@@ -6718,6 +6733,13 @@ enum wpa_event_type {
+@@ -6719,6 +6734,13 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.crit_update_done.
  	 */
  	EVENT_CRIT_UPDATE_DONE,
@@ -575,7 +575,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7698,6 +7720,32 @@ union wpa_event_data {
+@@ -7699,6 +7721,32 @@ union wpa_event_data {
  	} crit_update_done;
  
  	/**
@@ -620,7 +620,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -11927,6 +11927,34 @@ static int driver_nl80211_if_remove(void
+@@ -11946,6 +11946,34 @@ static int driver_nl80211_if_remove(void
  
  #ifdef CONFIG_IEEE80211BE
  
@@ -655,7 +655,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
  				      const char *ifname, u8 link_id)
  {
-@@ -17025,6 +17053,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17044,6 +17072,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.link_add = nl80211_link_add,
  #ifdef CONFIG_IEEE80211BE
  	.link_remove = driver_nl80211_link_remove,
@@ -696,7 +696,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -4860,6 +4865,71 @@ static void nl80211_crit_update_done_eve
+@@ -4916,6 +4921,71 @@ static void nl80211_crit_update_done_eve
  }
  
  
@@ -768,7 +768,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5135,6 +5205,11 @@ static void do_process_drv_event(struct
+@@ -5191,6 +5261,11 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_CRIT_UPDATE_DONE:
  		nl80211_crit_update_done_event(bss, tb);
  		break;

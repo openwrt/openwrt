@@ -94,7 +94,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  		if (c < 0)
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2654,8 +2654,8 @@ static void hostapd_mld_iface_disable(st
+@@ -2655,8 +2655,8 @@ static void hostapd_mld_iface_disable(st
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -105,7 +105,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
-@@ -3030,7 +3030,7 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -3043,7 +3043,7 @@ void wpa_supplicant_event(void *ctx, enu
  }
  
  
@@ -127,7 +127,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7812,8 +7812,8 @@ union wpa_event_data {
+@@ -7813,8 +7813,8 @@ union wpa_event_data {
   * Driver wrapper code should call this function whenever an event is received
   * from the driver.
   */
@@ -138,7 +138,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  
  /**
   * wpa_supplicant_event_global - Report a driver event for wpa_supplicant
-@@ -7825,7 +7825,7 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -7826,7 +7826,7 @@ void wpa_supplicant_event(void *ctx, enu
   * Same as wpa_supplicant_event(), but we search for the interface in
   * wpa_global.
   */
@@ -254,7 +254,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  wpa_cli.exe: wpa_cli
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -14234,7 +14234,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14243,7 +14243,7 @@ char * wpa_supplicant_ctrl_iface_process
  		if (wpas_ctrl_iface_coloc_intf_report(wpa_s, buf + 18))
  			reply_len = -1;
  #endif /* CONFIG_WNM */
@@ -263,7 +263,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  	} else if (os_strncmp(buf, "DISASSOC_IMMINENT ", 18) == 0) {
  		if (ap_ctrl_iface_disassoc_imminent(wpa_s, buf + 18))
  			reply_len = -1;
-@@ -14244,7 +14244,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14253,7 +14253,7 @@ char * wpa_supplicant_ctrl_iface_process
  	} else if (os_strncmp(buf, "BSS_TM_REQ ", 11) == 0) {
  		if (ap_ctrl_iface_bss_tm_req(wpa_s, buf + 11))
  			reply_len = -1;
@@ -309,7 +309,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  	os_memset(&eapol_test, 0, sizeof(eapol_test));
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6770,8 +6770,8 @@ static int wpas_pasn_auth(struct wpa_sup
+@@ -6754,8 +6754,8 @@ static int wpas_pasn_auth(struct wpa_sup
  #endif /* CONFIG_PASN */
  
  
@@ -320,7 +320,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  {
  	struct wpa_supplicant *wpa_s = ctx;
  	int resched;
-@@ -7813,7 +7813,7 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -7797,7 +7797,7 @@ void wpa_supplicant_event(void *ctx, enu
  }
  
  
@@ -362,7 +362,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  	os_memset(&global, 0, sizeof(global));
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -8453,7 +8453,6 @@ struct wpa_interface * wpa_supplicant_ma
+@@ -8541,7 +8541,6 @@ struct wpa_interface * wpa_supplicant_ma
  	return NULL;
  }
  
@@ -370,7 +370,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  /**
   * wpa_supplicant_match_existing - Match existing interfaces
   * @global: Pointer to global data from wpa_supplicant_init()
-@@ -8488,6 +8487,11 @@ static int wpa_supplicant_match_existing
+@@ -8576,6 +8575,11 @@ static int wpa_supplicant_match_existing
  
  #endif /* CONFIG_MATCH_IFACE */
  
@@ -382,7 +382,7 @@ This allows building both hostapd and wpa_supplicant as a single binary
  
  /**
   * wpa_supplicant_add_iface - Add a new network interface
-@@ -8744,6 +8748,8 @@ struct wpa_global * wpa_supplicant_init(
+@@ -8832,6 +8836,8 @@ struct wpa_global * wpa_supplicant_init(
  #ifndef CONFIG_NO_WPA_MSG
  	wpa_msg_register_ifname_cb(wpa_supplicant_msg_ifname_cb);
  #endif /* CONFIG_NO_WPA_MSG */

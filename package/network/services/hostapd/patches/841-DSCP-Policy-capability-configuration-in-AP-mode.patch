@@ -16,7 +16,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5272,6 +5272,10 @@ static int hostapd_config_fill(struct ho
+@@ -5274,6 +5274,10 @@ static int hostapd_config_fill(struct ho
  		os_strlcpy(bss->apup_peer_ifname_prefix,
  		           pos, sizeof(bss->apup_peer_ifname_prefix));
  #endif // def CONFIG_APUP
@@ -29,7 +29,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  			   "Line %d: unknown configuration item '%s'",
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3553,6 +3553,22 @@ own_ip_addr=127.0.0.1
+@@ -3556,6 +3556,22 @@ own_ip_addr=127.0.0.1
  # These elements are added after the 'vendor_elements'.
  #presp_elements=
  
@@ -54,7 +54,7 @@ Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
  # Above configuration is using the default interface (wlan#, or multi-SSID VLAN
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1054,6 +1054,9 @@ struct hostapd_bss_config {
+@@ -1056,6 +1056,9 @@ struct hostapd_bss_config {
  	 */
  	char apup_peer_ifname_prefix[IFNAMSIZ + 1];
  #endif /* CONFIG_APUP */

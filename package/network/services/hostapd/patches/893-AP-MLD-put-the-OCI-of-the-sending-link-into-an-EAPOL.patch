@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2159,7 +2159,7 @@ static void hostapd_event_eapol_rx(struc
+@@ -2160,7 +2160,7 @@ static void hostapd_event_eapol_rx(struc
  		hapd = orig_hapd;
  	}
  
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* HOSTAPD */
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -2884,7 +2884,7 @@ static void handle_auth_802_1x(struct ho
+@@ -2919,7 +2919,7 @@ static void handle_auth_802_1x(struct ho
  
  	/* Forward the extracted EAP PDU to AS */
  	ieee802_1x_receive(hapd, sta->addr, (const u8 *) eapol_pdu,
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return;
  
  fail:
-@@ -6228,7 +6228,7 @@ skip_wpa_ies:
+@@ -6263,7 +6263,7 @@ skip_wpa_ies:
  			goto out;
  		}
  
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  channel_width_to_int(ci.chanwidth),
  					  ci.seg1_idx, &tx_chanwidth,
  					  &tx_seg1_idx) < 0) {
-@@ -9286,7 +9286,8 @@ skip_update:
+@@ -9330,7 +9330,8 @@ skip_update:
  				hapd, mgmt->da,
  				wpabuf_head(sta->pending_eapol_rx->buf),
  				wpabuf_len(sta->pending_eapol_rx->buf),
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		os_free(sta->pending_eapol_rx);
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -87,9 +87,19 @@ void ieee802_11_send_sa_query_req(struct
+@@ -89,9 +89,19 @@ void ieee802_11_send_sa_query_req(struct
  
  #ifdef CONFIG_OCV
  	if (sta && wpa_auth_uses_ocv(sta->wpa_sm)) {
@@ -108,7 +108,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "Failed to get channel info for OCI element in SA Query Request");
  			return;
-@@ -307,6 +317,7 @@ void ieee802_11_sa_query_action(struct h
+@@ -309,6 +319,7 @@ void ieee802_11_sa_query_action(struct h
  		}
  
  		if (get_sta_tx_parameters(sta->wpa_sm,
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  channel_width_to_int(ci.chanwidth),
  					  ci.seg1_idx, &tx_chanwidth,
  					  &tx_seg1_idx) < 0)
-@@ -345,6 +356,25 @@ void ieee802_11_sa_query_action(struct h
+@@ -347,6 +358,25 @@ void ieee802_11_sa_query_action(struct h
  
  	/* MLME-SAQuery.confirm */
  
@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -66,6 +66,7 @@ struct pending_eapol_rx {
+@@ -65,6 +65,7 @@ struct pending_eapol_rx {
  	struct wpabuf *buf;
  	struct os_reltime rx_time;
  	enum frame_encryption encrypted;
@@ -331,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  channel_width_to_int(ci.chanwidth),
  					  ci.seg1_idx, &tx_chanwidth,
  					  &tx_seg1_idx) < 0)
-@@ -4385,7 +4400,7 @@ static int ocv_oci_add(struct wpa_state_
+@@ -4384,7 +4399,7 @@ static int ocv_oci_add(struct wpa_state_
  	if (!wpa_auth_uses_ocv(sm))
  		return 0;
  
@@ -340,7 +340,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_WARNING,
  			   "Failed to get channel info for OCI element");
  		return -1;
-@@ -5775,12 +5790,18 @@ SM_STATE(WPA_PTK_GROUP, REKEYNEGOTIATING
+@@ -5774,12 +5789,18 @@ SM_STATE(WPA_PTK_GROUP, REKEYNEGOTIATING
  	} else if (sm->wpa == WPA_VERSION_WPA2 && is_mld) {
  		kde_len = wpa_auth_ml_group_kdes_len(sm, KDE_ALL_LINKS);
  		if (kde_len) {
@@ -359,7 +359,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			kde_len = pos - kde_buf;
  		}
  #endif /* CONFIG_IEEE80211BE */
-@@ -5843,14 +5864,15 @@ SM_STATE(WPA_PTK_GROUP, REKEYESTABLISHED
+@@ -5842,14 +5863,15 @@ SM_STATE(WPA_PTK_GROUP, REKEYESTABLISHED
  		int tx_chanwidth;
  		int tx_seg1_idx;
  
@@ -415,7 +415,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		       struct wpa_state_machine *sm,
 --- a/src/ap/wpa_auth_ft.c
 +++ b/src/ap/wpa_auth_ft.c
-@@ -771,7 +771,7 @@ static int wpa_channel_info(struct wpa_a
+@@ -772,7 +772,7 @@ static int wpa_channel_info(struct wpa_a
  {
  	if (!wpa_auth->cb->channel_info)
  		return -1;
@@ -424,7 +424,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  #endif /* CONFIG_OCV */
  
-@@ -3683,7 +3683,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3797,7 +3797,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  			goto out;
  		}
  
@@ -602,7 +602,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/wpa_supplicant/ibss_rsn.c
 +++ b/wpa_supplicant/ibss_rsn.c
-@@ -814,7 +814,7 @@ static int ibss_rsn_process_rx_eapol(str
+@@ -819,7 +819,7 @@ static int ibss_rsn_process_rx_eapol(str
  
  		wpa_printf(MSG_DEBUG, "RSN: IBSS RX EAPOL for Authenticator "
  			   "from "MACSTR, MAC2STR(peer->addr));
