@@ -1,0 +1,261 @@
+From 7abc960054ebbe7f7c68adf9c6270aa753c83bc5 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:55 +0100
+Subject: net: pse-pd: use each PI's own supply handle for the power budget
+
+A power domain shared by several controllers holds one supply handle.
+Its consumer device is a PI regulator of the controller that created
+the domain. When that controller unbinds, devres frees the regulator,
+but the other controllers still use the domain and its handle, which
+now points at a freed device. Reading the regulator summary in debugfs
+then reads freed memory.
+
+The domain does not need a handle of its own. The budget is counted in
+the supply's regulator_dev, and each PI regulator already holds a
+handle to that supply, which lives as long as the PI regulator. Use
+that handle for the budget, and drop the domain's handle.
+pse_flush_pw_ds() clears a PI's pw_d before devres unregisters the PI
+regulator, so the budget is never used through a handle that is gone.
+
+To find the domain of a new PI, compare its supply with the supply of a
+PI already in the domain. For this, keep a list of the PIs of each
+domain under pse_pw_d_mutex, which pse_flush_pw_ds() now holds for its
+whole loop.
+
+Triggered in QEMU (arm64, KASAN) with two test-only PSE controllers on
+one supply: after the one that created the domain unbinds, reading
+/sys/kernel/debug/regulator/regulator_summary gives
+
+  BUG: KASAN: slab-use-after-free in regulator_summary_show_subtree+0x770/0x9c4
+
+With this patch the report is gone. A second test, where one controller
+changes its power limit in a loop while the other one unbinds, is clean
+too.
+
+Fixes: 50f8b341d268 ("net: pse-pd: Add support for PSE power domains")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-13-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 70 ++++++++++++++++++++-----------------------
+ include/linux/pse-pd/pse.h    |  2 ++
+ 2 files changed, 35 insertions(+), 37 deletions(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -47,16 +47,17 @@ struct pse_control {
+ /**
+  * struct pse_power_domain - a PSE power domain
+  * @id: ID of the power domain
+- * @supply: Power supply the Power Domain
+  * @refcnt: Number of gets of this pse_power_domain
+  * @budget_eval_strategy: Current power budget evaluation strategy of the
+  *			  power domain
++ * @pis: PIs that use the power domain, under pse_pw_d_mutex. The supply
++ *	 handles of their regulators all point at the same supply.
+  */
+ struct pse_power_domain {
+ 	int id;
+-	struct regulator *supply;
+ 	struct kref refcnt;
+ 	u32 budget_eval_strategy;
++	struct list_head pis;
+ };
+ 
+ static int of_load_single_pse_pi_pairset(struct device_node *node,
+@@ -446,7 +447,7 @@ static void pse_pi_deallocate_pw_budget(
+ 	if (!pi->pw_d || !pi->pw_allocated_mW)
+ 		return;
+ 
+-	regulator_free_power_budget(pi->pw_d->supply, pi->pw_allocated_mW);
++	regulator_free_power_budget(pi->rdev->supply, pi->pw_allocated_mW);
+ 	pi->pw_allocated_mW = 0;
+ }
+ 
+@@ -559,7 +560,8 @@ pse_pi_allocate_pw_budget_static_prio(st
+ 	int ret, _prio;
+ 
+ 	_prio = pcdev->nr_lines;
+-	while (regulator_request_power_budget(pi->pw_d->supply, pw_req) == -ERANGE) {
++	while (regulator_request_power_budget(pi->rdev->supply, pw_req) ==
++	       -ERANGE) {
+ 		if (_prio <= pi->prio) {
+ 			NL_SET_ERR_MSG_FMT(extack,
+ 					   "PI %d: not enough power budget available",
+@@ -894,24 +896,17 @@ devm_pse_pi_regulator_register(struct ps
+ }
+ 
+ /* Release for a put made with pse_pw_d_mutex already held. */
+-static void pse_pw_d_release_locked(struct kref *kref)
++static void pse_pw_d_release(struct kref *kref)
+ {
+ 	struct pse_power_domain *pw_d = container_of(kref,
+ 						     struct pse_power_domain,
+ 						     refcnt);
+ 
+ 	lockdep_assert_held(&pse_pw_d_mutex);
+-	regulator_put(pw_d->supply);
+ 	xa_erase(&pse_pw_d_map, pw_d->id);
+ 	kfree(pw_d);
+ }
+ 
+-static void __pse_pw_d_release(struct kref *kref)
+-{
+-	pse_pw_d_release_locked(kref);
+-	mutex_unlock(&pse_pw_d_mutex);
+-}
+-
+ /* Clear pi[id].pw_d before the domain's reference is dropped. The PI
+  * regulator ops and pse_isr() hold pcdev->lock while they use it.
+  */
+@@ -928,6 +923,14 @@ pse_pi_take_pw_d(struct pse_controller_d
+ 	return pw_d;
+ }
+ 
++/* Drop @pi from @pw_d, with pse_pw_d_mutex held */
++static void pse_pw_d_leave(struct pse_power_domain *pw_d, struct pse_pi *pi)
++{
++	lockdep_assert_held(&pse_pw_d_mutex);
++	list_del(&pi->pw_d_node);
++	kref_put(&pw_d->refcnt, pse_pw_d_release);
++}
++
+ /**
+  * pse_flush_pw_ds - flush all PSE power domains of a PSE
+  * @pcdev: a pointer to the initialized PSE controller device
+@@ -937,18 +940,13 @@ static void pse_flush_pw_ds(struct pse_c
+ 	struct pse_power_domain *pw_d;
+ 	int i;
+ 
++	mutex_lock(&pse_pw_d_mutex);
+ 	for (i = 0; i < pcdev->nr_lines; i++) {
+ 		pw_d = pse_pi_take_pw_d(pcdev, i);
+-		if (!pw_d)
+-			continue;
+-
+-		pw_d = xa_load(&pse_pw_d_map, pw_d->id);
+-		if (!pw_d)
+-			continue;
+-
+-		kref_put_mutex(&pw_d->refcnt, __pse_pw_d_release,
+-			       &pse_pw_d_mutex);
++		if (pw_d)
++			pse_pw_d_leave(pw_d, &pcdev->pi[i]);
+ 	}
++	mutex_unlock(&pse_pw_d_mutex);
+ }
+ 
+ /**
+@@ -956,8 +954,8 @@ static void pse_flush_pw_ds(struct pse_c
+  *
+  * A power domain is shared by every controller whose PIs sit on the same
+  * supply, so it must not be tied to the lifetime of the controller that
+- * happened to create it. It is freed by pse_pw_d_release_locked() on the
+- * last kref_put().
++ * happened to create it. It is freed by pse_pw_d_release() on the last
++ * kref_put().
+  *
+  * Return: Pointer to the newly allocated PSE power domain or error pointers
+  */
+@@ -996,7 +994,6 @@ static int pse_register_pw_ds(struct pse
+ 	for (i = 0; i < pcdev->nr_lines; i++) {
+ 		struct regulator_dev *rdev = pcdev->pi[i].rdev;
+ 		struct pse_power_domain *pw_d;
+-		struct regulator *supply;
+ 		bool present = false;
+ 		unsigned long index;
+ 
+@@ -1007,10 +1004,15 @@ static int pse_register_pw_ds(struct pse
+ 			continue;
+ 
+ 		xa_for_each(&pse_pw_d_map, index, pw_d) {
++			struct pse_pi *pi = list_first_entry(&pw_d->pis,
++							     struct pse_pi,
++							     pw_d_node);
++
+ 			/* Power supply already registered as a PSE power
+ 			 * domain.
+ 			 */
+-			if (regulator_is_equal(pw_d->supply, rdev->supply)) {
++			if (regulator_is_equal(pi->rdev->supply,
++					       rdev->supply)) {
+ 				present = true;
+ 				pcdev->pi[i].pw_d = pw_d;
+ 				break;
+@@ -1018,6 +1020,7 @@ static int pse_register_pw_ds(struct pse
+ 		}
+ 		if (present) {
+ 			kref_get(&pw_d->refcnt);
++			list_add_tail(&pcdev->pi[i].pw_d_node, &pw_d->pis);
+ 			continue;
+ 		}
+ 
+@@ -1027,20 +1030,13 @@ static int pse_register_pw_ds(struct pse
+ 			goto out;
+ 		}
+ 
+-		supply = regulator_get(&rdev->dev, rdev->supply_name);
+-		if (IS_ERR(supply)) {
+-			xa_erase(&pse_pw_d_map, pw_d->id);
+-			kfree(pw_d);
+-			ret = PTR_ERR(supply);
+-			goto out;
+-		}
+-
+-		pw_d->supply = supply;
+ 		if (pcdev->supp_budget_eval_strategies)
+ 			pw_d->budget_eval_strategy = pcdev->supp_budget_eval_strategies;
+ 		else
+ 			pw_d->budget_eval_strategy = PSE_BUDGET_EVAL_STRAT_DISABLED;
+ 		kref_init(&pw_d->refcnt);
++		INIT_LIST_HEAD(&pw_d->pis);
++		list_add_tail(&pcdev->pi[i].pw_d_node, &pw_d->pis);
+ 		pcdev->pi[i].pw_d = pw_d;
+ 	}
+ 
+@@ -1050,7 +1046,7 @@ out:
+ 		struct pse_power_domain *pw_d = pse_pi_take_pw_d(pcdev, i);
+ 
+ 		if (pw_d)
+-			kref_put(&pw_d->refcnt, pse_pw_d_release_locked);
++			pse_pw_d_leave(pw_d, &pcdev->pi[i]);
+ 	}
+ 	mutex_unlock(&pse_pw_d_mutex);
+ 	return ret;
+@@ -1935,7 +1931,7 @@ static int pse_pi_update_pw_budget(struc
+ 	if (!pw_diff) {
+ 		goto out;
+ 	} else if (pw_diff > 0) {
+-		ret = regulator_request_power_budget(pi->pw_d->supply, pw_diff);
++		ret = regulator_request_power_budget(pi->rdev->supply, pw_diff);
+ 		if (ret) {
+ 			NL_SET_ERR_MSG_FMT(extack,
+ 					   "PI %d: not enough power budget available",
+@@ -1944,7 +1940,7 @@ static int pse_pi_update_pw_budget(struc
+ 		}
+ 
+ 	} else {
+-		regulator_free_power_budget(pi->pw_d->supply, -pw_diff);
++		regulator_free_power_budget(pi->rdev->supply, -pw_diff);
+ 	}
+ 	pi->pw_allocated_mW = pw_req;
+ 	*updated = true;
+--- a/include/linux/pse-pd/pse.h
++++ b/include/linux/pse-pd/pse.h
+@@ -247,6 +247,7 @@ struct pse_pi_pairset {
+  * @rdev: regulator represented by the PSE PI
+  * @admin_state_enabled: PI enabled state
+  * @pw_d: Power domain of the PSE PI
++ * @pw_d_node: entry in the list of PIs that use @pw_d
+  * @prio: Priority of the PSE PI. Used in static budget evaluation strategy
+  * @isr_pd_detected: PSE PI detection status managed by the interruption
+  *		     handler. This variable is relevant when the power enabled
+@@ -261,6 +262,7 @@ struct pse_pi {
+ 	struct regulator_dev *rdev;
+ 	bool admin_state_enabled;
+ 	struct pse_power_domain *pw_d;
++	struct list_head pw_d_node;
+ 	int prio;
+ 	bool isr_pd_detected;
+ 	int pw_allocated_mW;

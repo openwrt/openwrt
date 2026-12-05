@@ -1,0 +1,50 @@
+From 3bbb278ccc730eff7cce925157b0a375438a2325 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:45 +0100
+Subject: net: pse-pd: remove dead pi_get_admin_state() checks
+
+pse_controller_register() already fails when a driver has no
+pi_get_admin_state() callback. So the checks for it in
+pse_pi_is_enabled() and pse_control_get_internal() are never true.
+Remove them.
+
+No functional change. It makes the next patch, which fixes an error
+path in pse_control_get_internal(), smaller.
+
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Acked-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-3-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 10 ----------
+ 1 file changed, 10 deletions(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -412,13 +412,8 @@ static bool pse_pw_d_is_sw_pw_control(st
+ static int pse_pi_is_enabled(struct regulator_dev *rdev)
+ {
+ 	struct pse_controller_dev *pcdev = rdev_get_drvdata(rdev);
+-	const struct pse_controller_ops *ops;
+ 	int id, ret;
+ 
+-	ops = pcdev->ops;
+-	if (!ops->pi_get_admin_state)
+-		return -EOPNOTSUPP;
+-
+ 	id = rdev_get_id(rdev);
+ 	mutex_lock(&pcdev->lock);
+ 	if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[id].pw_d)) {
+@@ -1425,11 +1420,6 @@ pse_control_get_internal(struct pse_cont
+ 		goto free_psec;
+ 	}
+ 
+-	if (!pcdev->ops->pi_get_admin_state) {
+-		ret = -EOPNOTSUPP;
+-		goto free_psec;
+-	}
+-
+ 	/* Initialize admin_state_enabled before the regulator_get. This
+ 	 * aims to have the right value reported in the first is_enabled
+ 	 * call in case of control managed by software.
