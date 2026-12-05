@@ -1153,7 +1153,10 @@ define KernelPackage/nfnetlink
   SUBMENU:=$(NF_MENU)
   TITLE:=Netlink-based userspace interface
   FILES:=$(foreach mod,$(NFNETLINK-m),$(LINUX_DIR)/net/$(mod).ko)
-  KCONFIG:=$(KCONFIG_NFNETLINK)
+  KCONFIG:= \
+	CONFIG_NETFILTER=y \
+	$(KCONFIG_NFNETLINK:%=%@lt7.2) \
+	$(KCONFIG_NFNETLINK:%=%=y@ge7.2)
   AUTOLOAD:=$(call AutoProbe,$(notdir $(NFNETLINK-m)))
 endef
 
