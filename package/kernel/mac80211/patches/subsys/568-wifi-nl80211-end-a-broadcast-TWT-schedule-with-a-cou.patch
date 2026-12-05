@@ -1,0 +1,468 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 05 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: nl80211: end a broadcast TWT schedule with a countdown
+
+A broadcast TWT schedule of an AP has the Broadcast TWT Persistence 255,
+and NL80211_CMD_DEL_BROADCAST_TWT ends it at once. The parameter set
+leaves the Beacon frames at the next update, with no announcement.
+IEEE 802.11-2024 requires an AP that ends a broadcast TWT schedule to
+show its parameter set with Reject TWT and a persistence that counts the
+TBTTs that remain. A member that misses Beacon frames keeps the schedule
+for the persistence plus one TBTT after the last Beacon frame it
+received.
+
+Accept a persistence of 0 to 254, with 3 where user space gives none,
+and refuse 255, a schedule with no end. NL80211_CMD_DEL_BROADCAST_TWT
+now starts the countdown of the schedule and fails with -EALREADY while
+the countdown runs. NL80211_CMD_ADD_BROADCAST_TWT fails with -EBUSY for
+the Broadcast TWT ID of such a schedule, until the end is reported and
+user space removed its parameter set from the Beacon frames.
+
+After the Beacon frame with the persistence 0, the driver calls the new
+cfg80211_btwt_ended(). It sends NL80211_CMD_DEL_BROADCAST_TWT on the
+"mlme" multicast group, with the Broadcast TWT ID and, for an AP MLD, the
+link ID. User space then removes the parameter set from the Beacon
+frames.
+
+Another AP of the co-hosted BSSID set announces a restricted TWT
+schedule with a parameter set of the Broadcast TWT ID 31, and during
+the countdown that set shows Reject TWT and a persistence that counts
+the TBTTs of the announcing AP (IEEE 802.11be-2024). User space cannot
+write that count for each TBTT. The new NL80211_ATTR_BTWT_ID31_SOURCES
+names for each such set in a beacon tail the AP of the schedule, by
+interface index and link ID, the Broadcast TWT ID of the schedule and
+the offset of the persistence octet of the set, in at most 28 entries,
+the restricted sets that one TWT element holds. A driver that writes
+the count declares NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN. The
+attribute is valid in each beacon of NL80211_CMD_START_AP,
+NL80211_CMD_SET_BEACON, NL80211_CMD_CHANNEL_SWITCH and
+NL80211_CMD_COLOR_CHANGE_REQUEST.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1447,6 +1447,31 @@ struct cfg80211_mbssid_crit_update {
+ 	} entry[] __counted_by(cnt);
+ };
+ 
++/* the restricted TWT parameter sets of 9 octets that one TWT element holds */
++#define CFG80211_BTWT_ID31_MAX_SOURCES	28
++
++/**
++ * struct cfg80211_btwt_id31_sources - sources of the restricted TWT parameter
++ *	sets with the Broadcast TWT ID 31 in a beacon tail
++ * @cnt: number of entries
++ * @entry: one entry for each such set, see %NL80211_ATTR_BTWT_ID31_SOURCES
++ * @entry.ifindex: interface index of the AP of the schedule
++ * @entry.link_id: link ID of the AP link of the schedule, 0 for an AP that
++ *	is not an AP MLD
++ * @entry.id: Broadcast TWT ID of the schedule
++ * @entry.offset: offset in the tail of the Broadcast TWT Persistence octet
++ *	of the set
++ */
++struct cfg80211_btwt_id31_sources {
++	unsigned int cnt;
++	struct {
++		int ifindex;
++		u8 link_id;
++		u8 id;
++		u16 offset;
++	} entry[] __counted_by(cnt);
++};
++
+ /**
+  * struct cfg80211_beacon_data - beacon data
+  * @link_id: the link ID for the AP MLD link sending this beacon
+@@ -1496,6 +1521,8 @@ struct cfg80211_mbssid_crit_update {
+  *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF
+  * @mbssid_crit_update: critical updates of the nontransmitted BSSIDs in
+  *	@mbssid_ies, or %NULL
++ * @btwt_id31_sources: sources of the restricted TWT parameter sets with the
++ *	Broadcast TWT ID 31 in @tail, or %NULL
+  */
+ struct cfg80211_beacon_data {
+ 	unsigned int link_id;
+@@ -1535,6 +1562,7 @@ struct cfg80211_beacon_data {
+ 				[CFG80211_MAX_STA_PROF_CNTDWN];
+ 
+ 	struct cfg80211_mbssid_crit_update *mbssid_crit_update;
++	struct cfg80211_btwt_id31_sources *btwt_id31_sources;
+ };
+ 
+ struct mac_address {
+@@ -1958,7 +1986,9 @@ struct cfg80211_adv_ttlm_event {
+  * @recommendation: Broadcast TWT Recommendation, 0 to 4; 1 and 2 only with
+  *	@trigger; 4 makes the schedule a restricted TWT schedule (IEEE Std
+  *	802.11be-2024)
+- * @persistence: Broadcast TWT Persistence, 255 (present until deleted)
++ * @persistence: Broadcast TWT Persistence, 0 to 254: the value of the Beacon
++ *	frames while the schedule lasts, and the start of the countdown at its
++ *	delete
+  * @dl_tids: TIDs of a restricted TWT schedule that the AP accepts as
+  *	latency sensitive traffic in the downlink, 0 for another schedule
+  * @ul_tids: as @dl_tids, for the uplink
+@@ -5715,8 +5745,11 @@ struct mgmt_frame_regs {
+  *	The schedule ends when the link stops: the driver removes it in
+  *	@stop_ap, since cfg80211 does not call @del_btwt then.
+  *	(invoked with the wiphy mutex held)
+- * @del_btwt: delete the broadcast TWT schedule with the given Broadcast TWT
+- *	ID from an AP link, see %NL80211_CMD_DEL_BROADCAST_TWT.
++ * @del_btwt: start the countdown that ends the broadcast TWT schedule with
++ *	the given Broadcast TWT ID on an AP link, see
++ *	%NL80211_CMD_DEL_BROADCAST_TWT; -EALREADY if it runs. The driver reports
++ *	the Beacon frame with the Broadcast TWT Persistence 0 with
++ *	cfg80211_btwt_ended().
+  *	(invoked with the wiphy mutex held)
+  * @adv_ttlm_request: advertise a TID-to-link mapping of an AP MLD, see
+  *	%NL80211_CMD_ADV_TTLM_REQUEST. cfg80211 calls it only while no mapping
+@@ -11374,6 +11407,20 @@ void cfg80211_btwt_members(struct net_de
+ 			   u8 id, u32 members);
+ 
+ /**
++ * cfg80211_btwt_ended - notify the end of the countdown of a broadcast TWT
++ *	schedule
++ * @dev: network device of the AP
++ * @link_id: link ID of the AP link, 0 for an AP that is not an AP MLD
++ * @id: Broadcast TWT ID of the schedule
++ *
++ * The driver calls this after the Beacon frame that shows the schedule with
++ * Reject TWT and the Broadcast TWT Persistence 0, see
++ * %NL80211_CMD_DEL_BROADCAST_TWT, or when a hardware restart ends a schedule
++ * in its countdown. It must be called with the wiphy mutex held.
++ */
++void cfg80211_btwt_ended(struct net_device *dev, unsigned int link_id, u8 id);
++
++/**
+  * cfg80211_links_changed - notify that the links of a non-AP MLD changed
+  * @dev: network device of the station
+  * @active_links: bitmap of the active links
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1660,13 +1660,16 @@
+  * @NL80211_CMD_ADD_BROADCAST_TWT: Add a broadcast TWT schedule to the AP link
+  *	given by %NL80211_ATTR_MLO_LINK_ID, with the parameters in
+  *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. The Broadcast TWT ID must not be
+- *	in use on the link, and the TWT Wake Interval must be a multiple of
+- *	1024 us. User space puts the broadcast TWT element in the Beacon
+- *	frames; the driver or mac80211 keeps its Target Wake Time fields
+- *	current. The schedule ends when the AP link stops, for
+- *	example at %NL80211_CMD_STOP_AP, at the removal of the link, when the
+- *	interface goes down, or at a suspend without WoWLAN. The reply holds
+- *	%NL80211_BROADCAST_TWT_ATTR_START_TSF in
++ *	in use on the link (-EEXIST, or -EBUSY while the schedule of that ID is
++ *	in the countdown of %NL80211_CMD_DEL_BROADCAST_TWT; after the
++ *	notification of its end and a Beacon update without its parameter set,
++ *	the add ends that schedule at once and takes the ID), and the TWT Wake
++ *	Interval must be a multiple of 1024 us. User space puts the broadcast
++ *	TWT element in the Beacon frames; the driver or mac80211 keeps its
++ *	Target Wake Time fields current. The schedule ends when the AP link
++ *	stops, for example at %NL80211_CMD_STOP_AP, at the removal of the link,
++ *	when the interface goes down, or at a suspend without WoWLAN. The reply
++ *	holds %NL80211_BROADCAST_TWT_ATTR_START_TSF in
+  *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. User space writes the Target Wake
+  *	Time field of a restricted TWT schedule, see
+  *	%NL80211_EXT_FEATURE_AP_RESTRICTED_TWT. Where a hardware restart moved
+@@ -1679,8 +1682,19 @@
+  *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
+  * @NL80211_CMD_DEL_BROADCAST_TWT: Delete the broadcast TWT schedule whose
+  *	Broadcast TWT ID %NL80211_ATTR_BROADCAST_TWT_PARAMS gives from the AP
+- *	link given by %NL80211_ATTR_MLO_LINK_ID. The members of the schedule
+- *	lose their membership.
++ *	link given by %NL80211_ATTR_MLO_LINK_ID. The schedule ends with a
++ *	countdown: the Beacon frames show its parameter set with Reject TWT and
++ *	a Broadcast TWT Persistence that goes down by one at each TBTT, from
++ *	the persistence of the schedule to 0. The members keep their membership
++ *	and a join request gets Reject TWT. After the Beacon frame with 0, this
++ *	command is sent as a notification on the "mlme" multicast group, with
++ *	the Broadcast TWT ID and, for an AP MLD, %NL80211_ATTR_MLO_LINK_ID; user
++ *	space then removes the parameter set from the Beacon frames. The
++ *	schedule and its memberships end with the first Beacon frame without
++ *	the parameter set. The command fails with -EALREADY for a schedule in
++ *	its countdown. A stop of the link ends the schedule at once, with no
++ *	notification; a hardware restart ends a schedule in its countdown, with
++ *	the notification.
+  *
+  * @NL80211_CMD_BROADCAST_TWT_MEMBERS: Notification that the first station
+  *	joined a broadcast TWT schedule of an AP link, or that the last member
+@@ -3570,6 +3584,24 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
+  *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
+  *
++ * @NL80211_ATTR_BTWT_ID31_SOURCES: The sources of the restricted TWT
++ *	parameter sets with the Broadcast TWT ID 31 in the beacon tail, each of
++ *	which announces a restricted TWT schedule of another AP. A nested array
++ *	of at most 28 entries, the restricted TWT parameter sets that one TWT
++ *	element holds; each entry has the %NL80211_ATTR_IFINDEX of the AP of the
++ *	schedule, its %NL80211_ATTR_MLO_LINK_ID for an AP MLD, the Broadcast TWT
++ *	ID of the schedule as %NL80211_BROADCAST_TWT_ATTR_ID in
++ *	%NL80211_ATTR_BROADCAST_TWT_PARAMS, and the offset in the beacon tail of
++ *	the Broadcast TWT Persistence octet of the set as the one entry of
++ *	%NL80211_ATTR_CNTDWN_OFFS_BEACON. While the schedule is in the countdown
++ *	of %NL80211_CMD_DEL_BROADCAST_TWT, the driver writes into that octet the
++ *	count of the TBTTs of the link that remain before the schedule ends, at
++ *	most the persistence of the schedule; user space writes Reject TWT into
++ *	the set. Valid in each beacon of %NL80211_CMD_START_AP,
++ *	%NL80211_CMD_SET_BEACON, %NL80211_CMD_CHANNEL_SWITCH and
++ *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
++ *	%NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN.
++ *
+  * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
+  *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
+  * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
+@@ -4206,6 +4238,8 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MLO_LINK_ADDR,
+ 
++	NL80211_ATTR_BTWT_ID31_SOURCES,
++
+ 	NL80211_ATTR_MLO_ACTIVE_LINKS,
+ 	NL80211_ATTR_MLO_DORMANT_LINKS,
+ 
+@@ -7749,6 +7783,10 @@ enum nl80211_feature_flags {
+  *	to 25 of %NL80211_BROADCAST_TWT_ATTR_START_TSF into it, the start of
+  *	the first service period. User space puts the restricted TWT parameter
+  *	sets into a TWT element that holds no other parameter set.
++ * @NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN: The driver counts down the
++ *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
++ *	Broadcast TWT ID 31 that announce a schedule of another AP in its
++ *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7848,6 +7886,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
+ 	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
++	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+@@ -9811,9 +9850,10 @@ enum nl80211_nan_peer_map_attrs {
+  *	%NL80211_BROADCAST_TWT_ATTR_TRIGGER. 4 makes the schedule a restricted
+  *	TWT schedule, with a Broadcast TWT ID of 1 to 30, which needs
+  *	%NL80211_EXT_FEATURE_AP_RESTRICTED_TWT.
+- * @NL80211_BROADCAST_TWT_ATTR_PERSISTENCE: (u8) Broadcast TWT Persistence;
+- *	only 255, a schedule that lasts until it is deleted, is supported, and
+- *	255 if absent
++ * @NL80211_BROADCAST_TWT_ATTR_PERSISTENCE: (u8) Broadcast TWT Persistence,
++ *	0 to 254, 3 if absent: the value of the Beacon frames while the
++ *	schedule lasts, and the start of the countdown of
++ *	%NL80211_CMD_DEL_BROADCAST_TWT. 255, a schedule with no end, is refused.
+  * @NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP: (u8) TIDs of a restricted TWT
+  *	schedule that a member can set up as latency sensitive traffic in the
+  *	downlink, at least one; all TIDs if absent. Refused for a schedule that
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -677,7 +677,7 @@ nl80211_broadcast_twt_policy[NL80211_BRO
+ 	[NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE] = { .type = NLA_FLAG },
+ 	[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION] =
+ 		NLA_POLICY_MAX(NLA_U8, IEEE80211_TWT_BCAST_RECOMM_RTWT),
+-	[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE] = NLA_POLICY_MIN(NLA_U8, 255),
++	[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE] = NLA_POLICY_MAX(NLA_U8, 254),
+ 	[NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP] = NLA_POLICY_MIN(NLA_U8, 1),
+ 	[NL80211_BROADCAST_TWT_ATTR_UL_TID_BITMAP] = NLA_POLICY_MIN(NLA_U8, 1),
+ 	[NL80211_BROADCAST_TWT_ATTR_START_TSF] = { .type = NLA_REJECT },
+@@ -1174,6 +1174,8 @@ static const struct nla_policy nl80211_p
+ 	[NL80211_ATTR_BROADCAST_TWT_PARAMS] =
+ 		NLA_POLICY_NESTED(nl80211_broadcast_twt_policy),
+ 	[NL80211_ATTR_MLO_LINK_ADDR] = NLA_POLICY_EXACT_LEN(ETH_ALEN),
++	[NL80211_ATTR_BTWT_ID31_SOURCES] =
++		NLA_POLICY_NESTED_ARRAY(nl80211_policy),
+ 	[NL80211_ATTR_MLO_ACTIVE_LINKS] = { .type = NLA_U16 },
+ 	[NL80211_ATTR_MLO_DORMANT_LINKS] = { .type = NLA_U16 },
+ };
+@@ -6685,6 +6687,87 @@ inval:
+ 	return ERR_PTR(-EINVAL);
+ }
+ 
++static int nl80211_parse_counter_offsets(struct cfg80211_registered_device *rdev,
++					 const u8 *data, size_t datalen,
++					 int first_count, struct nlattr *attr,
++					 const u16 **offsets, unsigned int *n_offsets);
++
++static struct cfg80211_btwt_id31_sources *
++nl80211_parse_btwt_id31_sources(struct cfg80211_registered_device *rdev,
++				struct nlattr *attrs,
++				const struct cfg80211_beacon_data *bcn,
++				struct netlink_ext_ack *extack)
++{
++	struct nlattr *btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	struct cfg80211_btwt_id31_sources *srcs;
++	struct nlattr **tb __free(kfree) = NULL;
++	struct nlattr *entry;
++	int rem, n = 0, i;
++
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN))
++		return ERR_PTR(-EOPNOTSUPP);
++
++	nla_for_each_nested(entry, attrs, rem)
++		n++;
++
++	if (!n || n > CFG80211_BTWT_ID31_MAX_SOURCES)
++		return ERR_PTR(-EINVAL);
++
++	tb = kcalloc(NL80211_ATTR_MAX + 1, sizeof(*tb), GFP_KERNEL);
++	if (!tb)
++		return ERR_PTR(-ENOMEM);
++
++	srcs = kzalloc_flex(*srcs, entry, n);
++	if (!srcs)
++		return ERR_PTR(-ENOMEM);
++	srcs->cnt = n;
++
++	n = 0;
++	nla_for_each_nested(entry, attrs, rem) {
++		unsigned int n_offs;
++		const u16 *offs;
++		u8 link_id;
++
++		if (nla_parse_nested(tb, NL80211_ATTR_MAX, entry, NULL,
++				     extack) ||
++		    !tb[NL80211_ATTR_IFINDEX] ||
++		    !tb[NL80211_ATTR_BROADCAST_TWT_PARAMS] ||
++		    nla_parse_nested(btwt, NL80211_BROADCAST_TWT_ATTR_MAX,
++				     tb[NL80211_ATTR_BROADCAST_TWT_PARAMS],
++				     nl80211_broadcast_twt_policy, extack) ||
++		    !btwt[NL80211_BROADCAST_TWT_ATTR_ID] ||
++		    nl80211_parse_counter_offsets(rdev, bcn->tail,
++						  bcn->tail_len, -1,
++						  tb[NL80211_ATTR_CNTDWN_OFFS_BEACON],
++						  &offs, &n_offs) ||
++		    n_offs != 1)
++			goto inval;
++
++		for (i = 0; i < n; i++)
++			if (srcs->entry[i].offset == offs[0])
++				goto inval;
++
++		link_id = nla_get_u8_default(tb[NL80211_ATTR_MLO_LINK_ID], 0);
++		if (link_id >= IEEE80211_MLD_MAX_NUM_LINKS)
++			goto inval;
++
++		srcs->entry[n].ifindex = nla_get_u32(tb[NL80211_ATTR_IFINDEX]);
++		srcs->entry[n].link_id = link_id;
++		srcs->entry[n].id =
++			nla_get_u8(btwt[NL80211_BROADCAST_TWT_ATTR_ID]);
++		srcs->entry[n].offset = offs[0];
++		n++;
++	}
++
++	return srcs;
++
++inval:
++	NL_SET_BAD_ATTR(extack, entry);
++	kfree(srcs);
++	return ERR_PTR(-EINVAL);
++}
++
+ static struct cfg80211_rnr_elems *
+ nl80211_parse_rnr_elems(struct wiphy *wiphy, struct nlattr *attrs,
+ 			struct netlink_ext_ack *extack)
+@@ -7053,6 +7136,18 @@ static int nl80211_parse_beacon(struct c
+ 		bcn->mbssid_crit_update = crit;
+ 	}
+ 
++	if (attrs[NL80211_ATTR_BTWT_ID31_SOURCES]) {
++		struct cfg80211_btwt_id31_sources *srcs;
++
++		srcs = nl80211_parse_btwt_id31_sources(rdev,
++						       attrs[NL80211_ATTR_BTWT_ID31_SOURCES],
++						       bcn, extack);
++		if (IS_ERR(srcs))
++			return PTR_ERR(srcs);
++
++		bcn->btwt_id31_sources = srcs;
++	}
++
+ 	err = nl80211_calculate_ap_operation(attrs, bcn, extack);
+ 	if (err)
+ 		return err;
+@@ -7723,6 +7818,7 @@ out:
+ 	kfree(params->acl);
+ 	kfree(params->beacon.mbssid_ies);
+ 	kfree(params->beacon.mbssid_crit_update);
++	kfree(params->beacon.btwt_id31_sources);
+ 	if (params->mbssid_config.tx_wdev &&
+ 	    params->mbssid_config.tx_wdev->netdev &&
+ 	    params->mbssid_config.tx_wdev->netdev != dev)
+@@ -7813,6 +7909,7 @@ static int nl80211_set_beacon(struct sk_
+ out:
+ 	kfree(params->beacon.mbssid_ies);
+ 	kfree(params->beacon.mbssid_crit_update);
++	kfree(params->beacon.btwt_id31_sources);
+ 	kfree(params->beacon.rnr_ies);
+ 	kfree(params);
+ 	return err;
+@@ -12640,6 +12737,8 @@ free:
+ 	kfree(params.beacon_csa.mbssid_ies);
+ 	kfree(params.beacon_after.mbssid_crit_update);
+ 	kfree(params.beacon_csa.mbssid_crit_update);
++	kfree(params.beacon_after.btwt_id31_sources);
++	kfree(params.beacon_csa.btwt_id31_sources);
+ 	kfree(params.beacon_after.rnr_ies);
+ 	kfree(params.beacon_csa.rnr_ies);
+ 	kfree(csa_attrs);
+@@ -19725,6 +19824,8 @@ out:
+ 	kfree(params.beacon_color_change.mbssid_ies);
+ 	kfree(params.beacon_next.mbssid_crit_update);
+ 	kfree(params.beacon_color_change.mbssid_crit_update);
++	kfree(params.beacon_next.btwt_id31_sources);
++	kfree(params.beacon_color_change.btwt_id31_sources);
+ 	kfree(params.beacon_next.rnr_ies);
+ 	kfree(params.beacon_color_change.rnr_ies);
+ 	kfree(tb);
+@@ -20228,7 +20329,7 @@ static int nl80211_add_broadcast_twt(str
+ 				   0);
+ 	settings.persistence =
+ 		nla_get_u8_default(tb[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE],
+-				   255);
++				   3);
+ 
+ 	err = nl80211_restricted_twt_parse(info, tb, &settings);
+ 	if (err)
+@@ -24981,6 +25082,17 @@ void cfg80211_btwt_members(struct net_de
+ }
+ EXPORT_SYMBOL(cfg80211_btwt_members);
+ 
++void cfg80211_btwt_ended(struct net_device *dev, unsigned int link_id, u8 id)
++{
++	lockdep_assert_wiphy(dev->ieee80211_ptr->wiphy);
++
++	trace_cfg80211_btwt_ended(dev, link_id, id);
++
++	nl80211_send_btwt_event(dev, link_id, NL80211_CMD_DEL_BROADCAST_TWT,
++				id, NULL, NULL);
++}
++EXPORT_SYMBOL(cfg80211_btwt_ended);
++
+ void cfg80211_links_changed(struct net_device *dev, u16 active_links,
+ 			    u16 dormant_links)
+ {
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -4626,6 +4626,23 @@ TRACE_EVENT(cfg80211_btwt_members,
+ 		  __entry->members)
+ );
+ 
++TRACE_EVENT(cfg80211_btwt_ended,
++	TP_PROTO(struct net_device *netdev, unsigned int link_id, u8 id),
++	TP_ARGS(netdev, link_id, id),
++	TP_STRUCT__entry(
++		NETDEV_ENTRY
++		__field(unsigned int, link_id)
++		__field(u8, id)
++	),
++	TP_fast_assign(
++		NETDEV_ASSIGN;
++		__entry->link_id = link_id;
++		__entry->id = id;
++	),
++	TP_printk(NETDEV_PR_FMT ", link: %u, id: %u",
++		  NETDEV_PR_ARG, __entry->link_id, __entry->id)
++);
++
+ TRACE_EVENT(cfg80211_links_changed,
+ 	TP_PROTO(struct net_device *netdev, u16 active_links,
+ 		 u16 dormant_links),

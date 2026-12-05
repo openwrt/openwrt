@@ -18,7 +18,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -3508,11 +3508,19 @@ struct cfg80211_assoc_link {
+@@ -3538,11 +3538,19 @@ struct cfg80211_assoc_link {
   * @rem_links: bitmap of links to remove
   * @ext_mld_capa_ops: extended MLD capabilities and operations set by
   *	userspace for the ML reconfiguration action frame
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sdata->u.mgd.reconf.add_links_data = data;
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -20354,6 +20354,20 @@ static int nl80211_assoc_ml_reconf(struc
+@@ -20455,6 +20455,20 @@ static int nl80211_assoc_ml_reconf(struc
  		req.ext_mld_capa_ops =
  			nla_get_u16(info->attrs[NL80211_ATTR_EXT_MLD_CAPA_AND_OPS]);
  

@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -3787,7 +3787,7 @@ static int ieee80211_set_txq_params(stru
+@@ -3807,7 +3807,7 @@ static int ieee80211_set_txq_params(stru
  	 */
  	p.uapsd = false;
  
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (drv_conf_tx(local, link, params->ac, &p)) {
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1268,6 +1268,7 @@ struct ieee80211_link_data {
+@@ -1310,6 +1310,7 @@ struct ieee80211_link_data {
  		struct ieee80211_link_data_ap ap;
  	} u;
  
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_tx_queue_params tx_conf[IEEE80211_NUM_ACS];
  
  	struct ieee80211_bss_conf *conf;
-@@ -2648,9 +2649,11 @@ enum ieee80211_conn_bw_limit
+@@ -2700,9 +2701,11 @@ enum ieee80211_conn_bw_limit
  ieee80211_min_bw_limit_from_chandef(struct cfg80211_chan_def *chandef);
  int ieee80211_frame_duration(enum nl80211_band band, size_t len,
  			     int rate, int erp, int short_preamble);
