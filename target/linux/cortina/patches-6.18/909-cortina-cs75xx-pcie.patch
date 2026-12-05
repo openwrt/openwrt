@@ -1,4 +1,4 @@
-From 5283106b5b0e3264a8b555f2d23182819f499f9f Mon Sep 17 00:00:00 2001
+From bb35ec4c454eb8ccbd16d69800900dfa59923b89 Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
 Date: Mon, 23 Nov 2026 22:09:26 +0300
 Subject: [PATCH] PCI: add CS7542 PHY and host driver hooks
@@ -9,15 +9,23 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 
 Shared reset domains are provided by the posted common global provider (013).
 
-Upstream-Status: Pending [https://lore.kernel.org/all/20261123-b4-cs7542-pcie-v2-0-f589a9cd0bef@gmail.com/]
-The link identifies the latest posted v2. Root-Port/PERST and sequence
-review follow-up is prepared locally for a later revision, not yet posted.
-Preserve Linux6.18's MSI-domain field and lack of keep_rp_msi_en.
+Upstream-Status: Pending [https://lore.kernel.org/all/20261205-b4-cs7542-pcie-v4-0-6d0101b281b4@gmail.com/]
+The driver also includes follow-up fixes for early MSI programming,
+legacy INTx and locking across secondary bus reset. On Linux 6.18
+use its MSI-domain field and the backported Root Port reset callback.
+Export the multiplexed MSI handler for modular Cortina host glue.
 
 The PCIe host consumes reset controls. The global provider selects the
 reset controller framework.
 Link: https://lore.kernel.org/all/f5d30781ae9502cd76ee2b6757f96a0e5ffa8b71.camel@pengutronix.de/
 ---
+ drivers/pci/controller/dwc/Kconfig                | 11 +++++++++++
+ drivers/pci/controller/dwc/Makefile               |  1 +
+ drivers/pci/controller/dwc/pcie-designware-host.c |  1 +
+ drivers/phy/Kconfig                               | 11 +++++++++++
+ drivers/phy/Makefile                              |  1 +
+ 5 files changed, 25 insertions(+)
+
 --- a/drivers/pci/controller/dwc/Kconfig
 +++ b/drivers/pci/controller/dwc/Kconfig
 @@ -93,6 +93,17 @@ config PCIE_BT1
@@ -38,12 +46,6 @@ Link: https://lore.kernel.org/all/f5d30781ae9502cd76ee2b6757f96a0e5ffa8b71.camel
  config PCI_IMX6
  	bool
  
-@@ -518,4 +529,5 @@ config PCIE_VISCONTI_HOST
- 	  Say Y here if you want PCIe controller support on Toshiba Visconti SoC.
- 	  This driver supports TMPV7708 SoC.
- 
-+
- endmenu
 --- a/drivers/pci/controller/dwc/Makefile
 +++ b/drivers/pci/controller/dwc/Makefile
 @@ -6,6 +6,7 @@ obj-$(CONFIG_PCIE_DW_EP) += pcie-designw
@@ -79,3 +81,13 @@ Link: https://lore.kernel.org/all/f5d30781ae9502cd76ee2b6757f96a0e5ffa8b71.camel
  					   ti/		\
  					   xilinx/
 +obj-$(CONFIG_PHY_CS7542_PCIE) += phy-cs7542-pcie.o
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -83,6 +83,7 @@ void dw_handle_msi_irq(struct dw_pcie_rp
+ 			generic_handle_demux_domain_irq(pp->irq_domain, irq_off + pos);
+ 	}
+ }
++EXPORT_SYMBOL_GPL(dw_handle_msi_irq);
+ 
+ /* Chained MSI interrupt service routine */
+ static void dw_chained_msi_isr(struct irq_desc *desc)
