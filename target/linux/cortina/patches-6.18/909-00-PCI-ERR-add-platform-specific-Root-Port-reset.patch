@@ -25,6 +25,10 @@ Reviewed-by: Frank Li <Frank.Li@nxp.com>
 Link: https://patch.msgid.link/20260729-pci-port-reset-v9-2-53570b92064d@oss.qualcomm.com
 
 (backported from commit 3fc686d550f6dba3f4fd53aec173b6dee15e7f98)
+
+The controller callback saves the Root Port state before resetting it.
+The PCI core restores the saved state if the callback succeeds.
+
 Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 ---
  drivers/pci/pci.c      | 13 +++++++++++++
