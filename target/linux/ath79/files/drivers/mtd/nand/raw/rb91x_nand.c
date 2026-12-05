@@ -19,7 +19,6 @@
 #include <linux/mtd/partitions.h>
 #include <linux/platform_device.h>
 #include <linux/gpio/consumer.h>
-#include <linux/version.h>
 
 #include <asm/mach-ath79/ar71xx_regs.h>
 
