@@ -1,0 +1,670 @@
+From: Federico Briata <federico@briata.org>
+Subject: [PATCH] APuP: authenticate the peers with SAE
+
+APuP peers do not associate and a WPA BSS derives their pairwise key from the
+PSK. A BSS with wpa_key_mgmt=SAE has no PSK, so its peers were ignored.
+
+With SAE the peer is added to hostapd only and the SAE exchange runs on its
+beacon. The exchange uses the mesh branches of the SAE state machine, where
+both Commit and Confirm are sent at once, frames are retransmitted and a peer
+that starts again is removed and added back. Only the mesh code of
+wpa_supplicant sets the retransmission period: it is zero with hostapd, which
+sends all the retransmissions back to back and abandons the exchange within a
+few milliseconds, so the period is set when the BSS starts.
+
+Only the peer with the lowest address starts the exchange and the other one
+answers its Commit, so that a pair of peers runs a single exchange. The
+Authentication frames carry the address of the AP that receives them as BSSID,
+because mac80211 drops frames with a foreign BSSID, and SAE frames from
+unknown senders are dropped.
+
+When the exchange succeeds the peer is brought up as before and its pairwise
+key is derived from the SAE PMK instead of the PSK. A peer that does not
+complete the exchange in time is removed and tried again on its next beacon.
+
+Nothing tells the peer that starts the exchange when the other one loses its
+station while the session is still the same, so the one that answers would wait
+for ever. If the Commit does not come in time it starts the exchange itself,
+once: the peer that still has the station receives the Commit in the Accepted
+state, removes the station and starts again.
+
+With PMF on both ends an SAE peer is marked as an MFP station, so that the
+robust management frames exchanged with it, like Block Ack, are protected with
+the pairwise key. A BSS that requires PMF drops the peers that do not support
+it, a BSS that only supports it keeps them without protection.
+
+The protected Block Ack frames of a peer reach the receiver with the BSSID of
+the peer, so the receiving mac80211 has to let them through its BSSID filter
+like the unprotected ones: without that the peer cannot aggregate towards it.
+
+Upstream-Status: Pending
+---
+--- a/src/ap/apup.c
++++ b/src/ap/apup.c
+@@ -24,7 +24,9 @@
+ #include "sta_info.h"
+ #include "common/wpa_common.h"
+ #include "common/ieee802_11_common.h"
++#include "common/sae.h"
+ #include "crypto/random.h"
++#include "utils/eloop.h"
+ 
+ #ifdef UBUS_SUPPORT
+ #	include "ubus.h"
+@@ -41,6 +43,46 @@
+ /* vendor type (4) + version (1) + nonce */
+ #define APUP_SESSION_IE_LEN (4 + 1 + WPA_NONCE_LEN)
+ 
++/* Seconds a peer may take to complete the SAE exchange */
++#define APUP_SAE_TIMEOUT 10
++
++/* Milliseconds between SAE retransmissions. The 40 ms of the standard is
++ * meant for peers that have their commit ready: here the peer that answers
++ * still has to derive the PWE, which can take a few hundred ms on small CPUs. */
++#define APUP_SAE_RETRANS_PERIOD 500
++
++bool apup_sae_enabled(struct hostapd_data *hapd)
++{
++#ifdef CONFIG_SAE
++	return hapd->conf->wpa &&
++		(hapd->conf->wpa_key_mgmt & WPA_KEY_MGMT_SAE);
++#else
++	return false;
++#endif
++}
++
++/* The pairwise key of a peer can be derived from a PSK or from SAE */
++static bool apup_has_key_source(struct hostapd_data *hapd)
++{
++	if (!hapd->conf->wpa)
++		return true;
++
++	if (apup_sae_enabled(hapd))
++		return sae_get_password(hapd, NULL, NULL, 0, NULL, NULL,
++					NULL) != NULL;
++
++	return hapd->conf->ssid.wpa_psk != NULL;
++}
++
++/* Only one of the two peers starts the exchange: when both do, each one
++ * ignores the Commit of the other during the time its own attempt backs off
++ * and they never complete. The other peer answers when the Commit arrives. */
++static bool apup_sae_initiator(struct hostapd_data *hapd,
++                               const struct sta_info *sta)
++{
++	return os_memcmp(hapd->own_addr, sta->addr, ETH_ALEN) < 0;
++}
++
+ void apup_init_session(struct hostapd_data *hapd)
+ {
+ 	struct hostapd_bss_config *conf = hapd->conf;
+@@ -48,9 +90,17 @@
+ 
+ 	conf->apup_session_nonce_set = false;
+ 
+-	if (conf->wpa && !conf->ssid.wpa_psk)
++#ifdef CONFIG_SAE
++	/* Only the mesh code of wpa_supplicant sets the retransmission period.
++	 * Left at zero, hostapd would send all the retransmissions back to back
++	 * and give up on the exchange within a few milliseconds. */
++	if (apup_sae_enabled(hapd) && hapd->dot11RSNASAERetransPeriod <= 0)
++		hapd->dot11RSNASAERetransPeriod = APUP_SAE_RETRANS_PERIOD;
++#endif /* CONFIG_SAE */
++
++	if (!apup_has_key_source(hapd))
+ 		wpa_printf(MSG_ERROR,
+-		           "APuP: WPA needs a PSK, peers are ignored");
++		           "APuP: WPA needs a PSK or a SAE password, peers are ignored");
+ 
+ 	if (random_get_bytes(conf->apup_session_nonce, WPA_NONCE_LEN) < 0) {
+ 		wpa_printf(MSG_ERROR, "APuP: Failed to generate session nonce");
+@@ -110,6 +160,12 @@
+ 	       !os_memcmp(sta->apup_peer_nonce, peer_nonce, WPA_NONCE_LEN);
+ }
+ 
++static int apup_peer_up(struct hostapd_data *hapd, struct sta_info *sta_ret,
++			const struct ieee80211_mgmt *mgmt, size_t len,
++			const struct ieee802_11_elems *elems,
++			const u8 *pmk, size_t pmk_len, unsigned int akmp);
++static int apup_sae_start(struct hostapd_data *hapd, struct sta_info *sta);
++
+ void apup_process_beacon(struct hostapd_data *hapd,
+               const struct ieee80211_mgmt *mgmt, size_t len,
+               const struct ieee802_11_elems *elems )
+@@ -126,10 +182,10 @@
+ 	        os_memcmp(elems->ssid, hapd->conf->ssid.ssid, elems->ssid_len))
+ 		return;
+ 
+-	/* The key is derived from the PSK: without one a peer would be
+-	 * authorized with no pairwise key and mac80211 would accept its
+-	 * unencrypted frames */
+-	if (hapd->conf->wpa && !hapd->conf->ssid.wpa_psk)
++	/* The key is derived from the PSK or from SAE: without a key source a
++	 * peer would be authorized with no pairwise key and mac80211 would
++	 * accept its unencrypted frames */
++	if (!apup_has_key_source(hapd))
+ 		return;
+ 
+ 	const u8 *peer_nonce = apup_peer_session_nonce(mgmt, len);
+@@ -160,6 +216,68 @@
+ 		sta_ret->apup_peer_nonce_set = true;
+ 	}
+ 
++	if (apup_sae_enabled(hapd)) {
++		/* The peer is brought up when the SAE exchange completes */
++		sta_ret->apup_peer = true;
++		wpabuf_free(sta_ret->apup_beacon);
++		sta_ret->apup_beacon = wpabuf_alloc_copy(mgmt, len);
++		if (!sta_ret->apup_beacon ||
++		    (apup_sae_initiator(hapd, sta_ret) &&
++		     apup_sae_start(hapd, sta_ret) < 0)) {
++			wpa_printf(MSG_INFO,
++			           "apup_process_beacon(...) Failed to start SAE with APuP peer");
++			ap_free_sta(hapd, sta_ret);
++			return;
++		}
++
++		eloop_register_timeout(APUP_SAE_TIMEOUT, 0, apup_sae_timeout,
++		                       hapd, sta_ret);
++		return;
++	}
++
++	/* The head of the PSK list is the last line of wpa_psk_file, which can be
++	 * the key of a single station: take the one that applies to this peer */
++	if (apup_peer_up(hapd, sta_ret, mgmt, len, elems,
++	                 hapd->conf->wpa ?
++	                 hostapd_get_psk(hapd->conf, mgmt->bssid, NULL, NULL,
++	                                 NULL) : NULL,
++	                 PMK_LEN, hapd->conf->wpa_key_mgmt) < 0)
++		ap_free_sta(hapd, sta_ret);
++}
++
++/* Whether the robust management frames exchanged with the peer, like the Block
++ * Ack ones, have to be protected with the pairwise key: 1 yes, 0 no, -1 when
++ * PMF is required and the peer cannot do it */
++static int apup_peer_pmf(struct hostapd_data *hapd,
++                         const struct ieee802_11_elems *elems)
++{
++	struct wpa_ie_data rsn;
++	bool peer_pmf = false;
++
++	if (hapd->conf->ieee80211w == NO_MGMT_FRAME_PROTECTION)
++		return 0;
++
++	if (elems->rsn_ie &&
++	    wpa_parse_wpa_ie_rsn(elems->rsn_ie - 2, elems->rsn_ie_len + 2,
++	                         &rsn) == 0)
++		peer_pmf = rsn.capabilities &
++		           (WPA_CAPABILITY_MFPC | WPA_CAPABILITY_MFPR);
++
++	if (peer_pmf)
++		return 1;
++
++	return hapd->conf->ieee80211w == MGMT_FRAME_PROTECTION_REQUIRED ? -1 : 0;
++}
++
++/* Returns 0 on success; on failure the caller has to remove the station */
++static int apup_peer_up(struct hostapd_data *hapd, struct sta_info *sta_ret,
++			const struct ieee80211_mgmt *mgmt, size_t len,
++			const struct ieee802_11_elems *elems,
++			const u8 *pmk, size_t pmk_len, unsigned int akmp)
++{
++	const u8 *peer_nonce = sta_ret->apup_peer_nonce_set ?
++		sta_ret->apup_peer_nonce : NULL;
++
+ 	/* TODO: this has been added just to making compiler happy after breaking
+ 	 * changes introduced in 11a607d12 and 7855b6d60 to support
+ 	 * IEEE80211BE Multi Link Operation. Look at these commits with more time and
+@@ -179,8 +297,7 @@
+ 	{
+ 		wpa_printf(MSG_INFO,
+ 		           "apup_process_beacon(...) Failed to add APuP peer station");
+-		ap_free_sta(hapd, sta_ret);
+-		return;
++		return -1;
+ 	}
+ 
+ 	sta_ret->flags |= WLAN_STA_AUTH;
+@@ -228,8 +345,7 @@
+ 	if (hostapd_get_aid(hapd, sta_ret) < 0)
+ 	{
+ 		wpa_printf(MSG_INFO, "apup_process_beacon(...) No room for more AIDs");
+-		ap_free_sta(hapd, sta_ret);
+-		return;
++		return -1;
+ 	}
+ 
+ 	sta_ret->flags |= WLAN_STA_ASSOC_REQ_OK;
+@@ -240,6 +356,20 @@
+ 
+ 	sta_ret->flags |= WLAN_STA_AUTH | WLAN_STA_ASSOC;
+ 
++	/* An SAE peer is a PMF peer when both ends use PMF */
++	if (akmp == WPA_KEY_MGMT_SAE) {
++		int pmf = apup_peer_pmf(hapd, elems);
++
++		if (pmf < 0) {
++			wpa_printf(MSG_INFO,
++			           "APuP: peer " MACSTR " does not support the required PMF",
++			           MAC2STR(mgmt->bssid));
++			return -1;
++		}
++		if (pmf)
++			sta_ret->flags |= WLAN_STA_MFP;
++	}
++
+ 	/* Then set the paramethers */
+ 	if (hostapd_sta_add(
+ 	            hapd, mgmt->bssid, sta_ret->aid,
+@@ -260,8 +390,7 @@
+ 	{
+ 		wpa_printf(MSG_INFO,
+ 		           "apup_process_beacon(...) Failed to set APuP peer station");
+-		ap_free_sta(hapd, sta_ret);
+-		return;
++		return -1;
+ 	}
+ 
+ 	ap_sta_set_authorized(hapd, sta_ret, 1);
+@@ -281,20 +410,18 @@
+ 		if (sta_ret->ifname_wds)
+ 			hostapd_set_wds_sta(hapd, NULL, sta_ret->addr,
+ 			                    sta_ret->aid, 0);
+-		ap_free_sta(hapd, sta_ret);
+-		return;
++		return -1;
+ 	}
+ 
+ 	sta_ret->flags |= WLAN_STA_WDS;
+ 	os_free(sta_ret->ifname_wds);
+ 	sta_ret->ifname_wds = os_strdup(mIfname);
+ 
+-	if (hapd->conf->wpa && hapd->conf->ssid.wpa_psk) {
++	if (hapd->conf->wpa) {
+ 		int cipher = wpa_pick_pairwise_cipher(hapd->conf->wpa_pairwise, 0);
+ 		u8 zero_nonce[WPA_NONCE_LEN];
+ 		const u8 *own_n = zero_nonce, *peer_n = zero_nonce;
+ 		bool per_session = peer_nonce && hapd->conf->apup_session_nonce_set;
+-		const u8 *psk;
+ 		struct wpa_ptk ptk;
+ 		int ret;
+ 
+@@ -307,14 +434,11 @@
+ 			peer_n = peer_nonce;
+ 		}
+ 
+-		/* The head of the PSK list is the last line of wpa_psk_file, which can be
+-		 * the key of a single station: take the one that applies to this peer */
+-		psk = hostapd_get_psk(hapd->conf, mgmt->bssid, NULL, NULL, NULL);
+-		ret = psk ? wpa_pmk_to_ptk(psk, PMK_LEN,
++		ret = pmk ? wpa_pmk_to_ptk(pmk, pmk_len,
+ 		                           "Pairwise key expansion",
+ 		                           hapd->own_addr, mgmt->bssid,
+ 		                           own_n, peer_n, &ptk,
+-		                           hapd->conf->wpa_key_mgmt,
++		                           akmp,
+ 		                           cipher, NULL, 0, 0) : -1;
+ 		if (!ret)
+ 			ret = hostapd_drv_set_key(hapd->conf->iface, hapd, wpa_cipher_to_alg(cipher),
+@@ -325,8 +449,7 @@
+ 			wpa_printf(MSG_ERROR,
+ 			           "apup_process_beacon(...) Failed to install the PTK for APuP peer " MACSTR ", removing it",
+ 			           MAC2STR(mgmt->bssid));
+-			ap_free_sta(hapd, sta_ret);
+-			return;
++			return -1;
+ 		}
+ 		wpa_printf(MSG_INFO, "apup_process_beacon(...) Injected %s PTK for APuP peer",
+ 		           per_session ? "per-session" : "static");
+@@ -344,4 +467,127 @@
+ #ifdef UCODE_SUPPORT
+ 	hostapd_ucode_apup_newpeer(hapd, mIfname);
+ #endif
++
++	return 0;
++}
++
++#ifdef CONFIG_SAE
++/* Sends the first Commit to a peer whose beacon was just seen, the SAE state
++ * machine takes it from there. See apup_sae_initiator() for who calls this. */
++static int apup_sae_start(struct hostapd_data *hapd, struct sta_info *sta)
++{
++	int *groups = hapd->conf->sae_groups;
++	const char *password;
++
++	password = sae_get_password(hapd, sta, NULL, 0, NULL, NULL,
++				    NULL);
++	if (!password) {
++		wpa_printf(MSG_INFO, "APuP: No SAE password available");
++		return -1;
++	}
++
++	sta->sae = os_zalloc(sizeof(*sta->sae));
++	if (!sta->sae)
++		return -1;
++
++	if (sae_set_group(sta->sae, groups && groups[0] > 0 ? groups[0] : 19) < 0) {
++		wpa_printf(MSG_INFO, "APuP: Failed to select the SAE group");
++		return -1;
++	}
++
++	if (sae_prepare_commit(hapd->own_addr, sta->addr, (const u8 *) password,
++	                       os_strlen(password), sta->sae) < 0) {
++		wpa_printf(MSG_INFO, "APuP: Failed to prepare the SAE commit");
++		return -1;
++	}
++
++	if (auth_sae_init_committed(hapd, sta) < 0) {
++		wpa_printf(MSG_INFO, "APuP: Failed to send the SAE commit");
++		return -1;
++	}
++
++	wpa_printf(MSG_INFO, "APuP: Started SAE with peer " MACSTR,
++	           MAC2STR(sta->addr));
++	return 0;
++}
++
++void apup_sae_accepted(struct hostapd_data *hapd, struct sta_info *sta)
++{
++	const struct ieee80211_mgmt *mgmt;
++	struct ieee802_11_elems elems;
++	size_t len, hdr_len;
++
++	if (!sta->apup_peer || !sta->apup_beacon || !sta->sae)
++		return;
++
++	/* The station cannot be freed here: the caller is still using it */
++	eloop_cancel_timeout(apup_sae_timeout, hapd, sta);
++
++	mgmt = wpabuf_head(sta->apup_beacon);
++	len = wpabuf_len(sta->apup_beacon);
++	hdr_len = IEEE80211_HDRLEN + sizeof(mgmt->u.beacon);
++	if (len < hdr_len ||
++	    ieee802_11_parse_elems(mgmt->u.beacon.variable, len - hdr_len,
++	                           &elems, 0) == ParseFailed ||
++	    apup_peer_up(hapd, sta, mgmt, len, &elems, sta->sae->pmk,
++	                 sta->sae->pmk_len, WPA_KEY_MGMT_SAE) < 0) {
++		wpa_printf(MSG_INFO,
++		           "APuP: Failed to bring up peer " MACSTR " after SAE",
++		           MAC2STR(sta->addr));
++		eloop_register_timeout(0, 0, apup_sae_timeout, hapd, sta);
++		return;
++	}
++
++	wpabuf_free(sta->apup_beacon);
++	sta->apup_beacon = NULL;
++	wpa_printf(MSG_INFO, "APuP: SAE completed with peer " MACSTR,
++	           MAC2STR(sta->addr));
++}
++
++void apup_sae_timeout(void *eloop_ctx, void *timeout_ctx)
++{
++	struct hostapd_data *hapd = eloop_ctx;
++	struct sta_info *sta = timeout_ctx;
++
++	if (sta->apup_peer && !sta->apup_beacon)
++		return;
++
++	/* The peer that has to start the exchange has not done it: it may still
++	 * consider this peer up after this side lost it, as nothing tells it
++	 * otherwise. Start the exchange from here, once: a Commit received in the
++	 * Accepted state makes the peer remove the station and start again. */
++	if (!apup_sae_initiator(hapd, sta) && !sta->apup_sae_restarted) {
++		wpa_printf(MSG_INFO,
++			   "APuP: peer " MACSTR " did not start SAE, starting it",
++			   MAC2STR(sta->addr));
++		sta->apup_sae_restarted = true;
++		sae_clear_retransmit_timer(hapd, sta);
++		sae_clear_data(sta->sae);
++		os_free(sta->sae);
++		sta->sae = NULL;
++		if (apup_sae_start(hapd, sta) == 0) {
++			eloop_register_timeout(APUP_SAE_TIMEOUT, 0,
++					       apup_sae_timeout, hapd, sta);
++			return;
++		}
++	}
++
++	wpa_printf(MSG_INFO,
++	           "APuP: SAE with peer " MACSTR " did not complete, removing it",
++	           MAC2STR(sta->addr));
++	ap_free_sta(hapd, sta);
++}
++#else /* CONFIG_SAE */
++static int apup_sae_start(struct hostapd_data *hapd, struct sta_info *sta)
++{
++	return -1;
++}
++
++void apup_sae_accepted(struct hostapd_data *hapd, struct sta_info *sta)
++{
++}
++
++void apup_sae_timeout(void *eloop_ctx, void *timeout_ctx)
++{
+ }
++#endif /* CONFIG_SAE */
+--- a/src/ap/apup.h
++++ b/src/ap/apup.h
+@@ -16,6 +16,8 @@
+ #include "hostapd.h"
+ #include "common/ieee802_11_defs.h"
+ 
++struct sta_info;
++
+ /** When beacons from other Access Point are received, if the SSID is matching
+  * add them as APuP peers (aka WDS STA to our own AP) the same happens on the
+  * peer when receiving our beacons */
+@@ -26,3 +28,15 @@
+ /** Generate this BSS session nonce and add it to the beacon vendor elements.
+  * Must run before beacons start. */
+ void apup_init_session(struct hostapd_data *hapd);
++
++/** Called when the SAE exchange with a peer succeeds: the pairwise key is
++ * derived from the SAE PMK and the peer is brought up */
++void apup_sae_accepted(struct hostapd_data *hapd, struct sta_info *sta);
++
++/** The SAE exchange with the peer did not complete in time: drop the station
++ * so that the next beacon starts a new attempt */
++void apup_sae_timeout(void *eloop_ctx, void *timeout_ctx);
++
++/** True if this BSS authenticates its APuP peers with SAE instead of a
++ * pre-shared key */
++bool apup_sae_enabled(struct hostapd_data *hapd);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -408,6 +408,12 @@
+ 	os_memcpy(reply->da, dst, ETH_ALEN);
+ 	os_memcpy(reply->sa, sa, ETH_ALEN);
+ 	os_memcpy(reply->bssid, sa, ETH_ALEN);
++#ifdef CONFIG_APUP
++	/* An APuP peer is not part of our BSS and mac80211 drops the frames that
++	 * carry a foreign BSSID: address the frame to the BSS of the receiver */
++	if (sta && sta->apup_peer)
++		os_memcpy(reply->bssid, dst, ETH_ALEN);
++#endif /* CONFIG_APUP */
+ 
+ 	reply->u.auth.auth_alg = host_to_le16(auth_alg);
+ 	reply->u.auth.auth_transaction = host_to_le16(auth_transaction);
+@@ -581,6 +587,14 @@
+ 
+ #ifdef CONFIG_SAE
+ 
++#ifdef CONFIG_APUP
++/* APuP peers are equals and both start the exchange, as in a mesh */
++#define SAE_MESH_LIKE(hapd) \
++	(((hapd)->conf->mesh & MESH_ENABLED) || (hapd)->conf->apup)
++#else /* CONFIG_APUP */
++#define SAE_MESH_LIKE(hapd) ((hapd)->conf->mesh & MESH_ENABLED)
++#endif /* CONFIG_APUP */
++
+ static void sae_set_state(struct sta_info *sta, enum sae_state state,
+ 			  const char *reason)
+ {
+@@ -830,7 +844,7 @@
+ 			continue;
+ 		password = pw->password;
+ 		pt = pw->pt;
+-		if (!(hapd->conf->mesh & MESH_ENABLED))
++		if (!(SAE_MESH_LIKE(hapd)))
+ 			pk = pw->pk;
+ 		break;
+ 	}
+@@ -1272,7 +1286,7 @@
+ static void sae_set_retransmit_timer(struct hostapd_data *hapd,
+ 				     struct sta_info *sta)
+ {
+-	if (!(hapd->conf->mesh & MESH_ENABLED))
++	if (!(SAE_MESH_LIKE(hapd)))
+ 		return;
+ 
+ 	eloop_cancel_timeout(auth_sae_retransmit_timer, hapd, sta);
+@@ -1378,6 +1392,10 @@
+ 				tmp->pw_id, tmp->pw_id_len);
+ 		}
+ 	}
++#ifdef CONFIG_APUP
++	if (sta->apup_peer)
++		apup_sae_accepted(hapd, sta);
++#endif /* CONFIG_APUP */
+ }
+ 
+ 
+@@ -1452,7 +1470,7 @@
+ 			 * overridden with explicit configuration so that the
+ 			 * infrastructure BSS case sends both frames together.
+ 			 */
+-			immediate_confirm = (hapd->conf->mesh & MESH_ENABLED) ||
++			immediate_confirm = (SAE_MESH_LIKE(hapd)) ||
+ 				hapd->conf->sae_confirm_immediate;
+ 
+ 			/* If sae_track_password is enabled and the STA has not
+@@ -1509,7 +1527,7 @@
+ 			sae_set_state(sta, SAE_CONFIRMED, "Sent Confirm");
+ 			sta->sae->sync = 0;
+ 			sae_set_retransmit_timer(hapd, sta);
+-		} else if (hapd->conf->mesh & MESH_ENABLED) {
++		} else if (SAE_MESH_LIKE(hapd)) {
+ 			/*
+ 			 * In mesh case, follow SAE finite state machine and
+ 			 * send Commit now, if sync count allows.
+@@ -1570,7 +1588,7 @@
+ 		break;
+ 	case SAE_ACCEPTED:
+ 		if (auth_transaction == WLAN_AUTH_TR_SEQ_SAE_COMMIT &&
+-		    (hapd->conf->mesh & MESH_ENABLED)) {
++		    (SAE_MESH_LIKE(hapd))) {
+ 			wpa_printf(MSG_DEBUG, "SAE: remove the STA (" MACSTR
+ 				   ") doing reauthentication",
+ 				   MAC2STR(sta->addr));
+@@ -1837,7 +1855,7 @@
+ 			       "start SAE authentication (RX commit, status=%u (%s))",
+ 			       status_code, status2str(status_code));
+ 
+-		if ((hapd->conf->mesh & MESH_ENABLED) &&
++		if ((SAE_MESH_LIKE(hapd)) &&
+ 		    status_code == WLAN_STATUS_ANTI_CLOGGING_TOKEN_REQ &&
+ 		    sta->sae->tmp) {
+ 			pos = mgmt->u.auth.variable;
+@@ -1887,7 +1905,7 @@
+ 			return;
+ 		}
+ 
+-		if ((hapd->conf->mesh & MESH_ENABLED) &&
++		if ((SAE_MESH_LIKE(hapd)) &&
+ 		    status_code ==
+ 		    WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED &&
+ 		    sta->sae->tmp) {
+@@ -1906,7 +1924,7 @@
+ 			return;
+ 		}
+ 
+-		if (!(hapd->conf->mesh & MESH_ENABLED) &&
++		if (!(SAE_MESH_LIKE(hapd)) &&
+ 		    sta->sae->state == SAE_COMMITTED) {
+ 			/* This is needed in the infrastructure BSS case to
+ 			 * address a sequence where a STA entry may remain in
+@@ -2001,7 +2019,7 @@
+ 				sta->sae->group,
+ 				sta->addr, h2e);
+ 			resp = WLAN_STATUS_ANTI_CLOGGING_TOKEN_REQ;
+-			if (hapd->conf->mesh & MESH_ENABLED)
++			if (SAE_MESH_LIKE(hapd))
+ 				sae_set_state(sta, SAE_NOTHING,
+ 					      "Request anti-clogging token case in mesh");
+ 			goto reply;
+@@ -2017,7 +2035,7 @@
+ 		if (status_code != WLAN_STATUS_SUCCESS)
+ 			goto remove_sta;
+ 		if (sta->sae->state >= SAE_CONFIRMED ||
+-		    !(hapd->conf->mesh & MESH_ENABLED)) {
++		    !(SAE_MESH_LIKE(hapd))) {
+ 			const u8 *var;
+ 			size_t var_len;
+ 			u16 peer_send_confirm;
+@@ -4590,6 +4608,17 @@
+ 		}
+ #endif /* CONFIG_MESH */
+ 
++#ifdef CONFIG_APUP
++		if (hapd->conf->apup && auth_alg == WLAN_AUTH_SAE) {
++			/* Peers are created from their beacons: if the frame
++			 * is dropped the peer repeats it */
++			wpa_printf(MSG_DEBUG, "APuP peer " MACSTR
++				   " not yet known - drop SAE frame",
++				   MAC2STR(sa));
++			return;
++		}
++#endif /* CONFIG_APUP */
++
+ 		sta = ap_sta_add(hapd, sa);
+ 		if (!sta) {
+ 			wpa_printf(MSG_DEBUG, "ap_sta_add() failed");
+@@ -4697,6 +4726,9 @@
+ 	if (FULL_AP_CLIENT_STATE_SUPP(hapd->iface->drv_flags) &&
+ 	    (!(sta->flags & WLAN_STA_MFP) || !ap_sta_is_authorized(sta)) &&
+ 	    !(hapd->conf->mesh & MESH_ENABLED) &&
++#ifdef CONFIG_APUP
++	    !sta->apup_peer &&
++#endif /* CONFIG_APUP */
+ 	    (!sta->added_unassoc || link_addr_changed) &&
+ 	    auth_alg != WLAN_AUTH_PASN) {
+ 		if (ap_sta_re_add(hapd, sta) < 0) {
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -32,6 +32,9 @@
+ #include "vlan_init.h"
+ #include "p2p_hostapd.h"
+ #include "ap_drv_ops.h"
++#ifdef CONFIG_APUP
++#include "apup.h"
++#endif /* CONFIG_APUP */
+ #include "gas_serv.h"
+ #include "wnm_ap.h"
+ #include "mbo_ap.h"
+@@ -565,6 +568,10 @@
+ 	sae_clear_data(sta->sae);
+ 	os_free(sta->sae);
+ #endif /* CONFIG_SAE */
++#ifdef CONFIG_APUP
++	eloop_cancel_timeout(apup_sae_timeout, hapd, sta);
++	wpabuf_free(sta->apup_beacon);
++#endif /* CONFIG_APUP */
+ 
+ 	mbo_ap_sta_free(sta);
+ 	os_free(sta->supp_op_classes);
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -110,6 +110,12 @@
+ #ifdef CONFIG_APUP
+ 	u8 apup_peer_nonce[32];
+ 	bool apup_peer_nonce_set;
++	/* Created from a peer beacon: SAE frames use the peer address as BSSID */
++	bool apup_peer;
++	/* Beacon of a peer whose SAE exchange is still running */
++	struct wpabuf *apup_beacon;
++	/* The SAE exchange was started by this side although the peer should */
++	bool apup_sae_restarted;
+ #endif /* CONFIG_APUP */
+ 	u16 disconnect_reason_code; /* RADIUS server override */
+ 	u32 flags; /* Bitfield of WLAN_STA_* */
