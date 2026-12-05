@@ -28,6 +28,9 @@
 #define RTPCS_RXMON_POLL_MS			500
 #define RTPCS_RXMON_DOWN_SAMPLES		3
 #define RTPCS_RXMON_RECOVERY_MS			30000
+#define RTPCS_RXIDLE_MS				30000
+#define RTPCS_RXIDLE_SLOW_MS			300000
+#define RTPCS_RXIDLE_MAX_STEPS			2
 
 #define RTPCS_SPEED_10				0
 #define RTPCS_SPEED_100				1
@@ -672,6 +675,8 @@ struct rtpcs_serdes {
 	struct delayed_work cali_work;
 	enum rtpcs_rx_phase rx_phase;
 	u8 rxcal_tries;
+	u8 rxidle_steps;
+	u64 rxidle_after;
 	struct delayed_work linkmon_work;
 	u8 rxmon_down;
 	u64 rxmon_recovery_after;
@@ -707,6 +712,7 @@ struct rtpcs_config {
 	int mac_rx_pause_sts;
 	int mac_tx_pause_sts;
 	u8 serdes_count;
+	bool rxidle_recover;	/* redo the attachment setup of a DAC lane stuck RX idle */
 
 	const struct phylink_pcs_ops *pcs_ops;
 	const struct rtpcs_sds_ops *sds_ops;
@@ -2159,6 +2165,8 @@ static void rtpcs_93xx_sds_arm_rxcal(struct rtpcs_serdes *sds, unsigned int dela
 	lockdep_assert_held(&sds->ctrl->lock);
 
 	sds->rxcal_tries = 0;
+	sds->rxidle_after = get_jiffies_64() +
+			    msecs_to_jiffies(delay_ms + RTPCS_RXIDLE_MS);
 	WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_CALIBRATION);
 	mod_delayed_work(system_wq, &sds->cali_work, msecs_to_jiffies(delay_ms));
 }
@@ -2182,6 +2190,49 @@ static void rtpcs_93xx_sds_arm_linkmon(struct rtpcs_serdes *sds)
 	}
 }
 
+static int rtpcs_sds_reconfigure_attachment(struct rtpcs_serdes *sds);
+
+/* A passive DAC has no LOS, so only this wait sees a lane stuck RX idle. */
+static void rtpcs_93xx_sds_rxidle_recover(struct rtpcs_serdes *sds)
+{
+	struct device *dev = sds->ctrl->dev;
+	bool slow;
+	int ret;
+
+	lockdep_assert_held(&sds->ctrl->lock);
+
+	if (!sds->ctrl->cfg->rxidle_recover ||
+	    (sds->attachment != RTPCS_SDS_ATTACH_DAC_SHORT &&
+	     sds->attachment != RTPCS_SDS_ATTACH_DAC_LONG) ||
+	    time_before64(get_jiffies_64(), sds->rxidle_after))
+		return;
+
+	slow = sds->rxidle_steps >= RTPCS_RXIDLE_MAX_STEPS;
+	if (!slow)
+		sds->rxidle_steps++;
+
+	if (slow)
+		dev_dbg(dev, "SerDes %u: RX idle with module present, reconfiguring attachment\n",
+			sds->id);
+	else
+		dev_info(dev, "SerDes %u: RX idle with module present, reconfiguring attachment\n",
+			 sds->id);
+	if (sds->rxidle_steps == RTPCS_RXIDLE_MAX_STEPS && !slow)
+		dev_info(dev, "SerDes %u: no RX signal, retrying every %ld s\n", sds->id,
+			 RTPCS_RXIDLE_SLOW_MS / MSEC_PER_SEC);
+
+	ret = rtpcs_sds_reconfigure_attachment(sds);
+	if (!ret)
+		ret = sds->ops->post_config(sds, sds->hw_mode);
+	if (ret < 0)
+		dev_err(dev, "SerDes %u: reconfiguring attachment failed: %d\n", sds->id, ret);
+
+	/* post_config() re-arms the calibration and its deadline, so set ours last. */
+	sds->rxidle_after = get_jiffies_64() +
+			    msecs_to_jiffies(sds->rxidle_steps < RTPCS_RXIDLE_MAX_STEPS ?
+					     RTPCS_RXIDLE_MS : RTPCS_RXIDLE_SLOW_MS);
+}
+
 static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 {
 	struct rtpcs_serdes *sds;
@@ -2201,10 +2252,14 @@ static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 		dev_err_ratelimited(sds->ctrl->dev, "SerDes %u: RX calibration readiness check failed: %d\n",
 				    sds->id, ret);
 	if (ret <= 0) {
+		if (!ret)
+			rtpcs_93xx_sds_rxidle_recover(sds);
 		schedule_delayed_work(&sds->cali_work, msecs_to_jiffies(RTPCS_RXCAL_POLL_MS));
 		goto unlock;
 	}
 
+	/* RX is ready: the idle episode is over, whatever the calibration does. */
+	sds->rxidle_steps = 0;
 	sds->rxcal_tries++;
 	ret = sds->ops->rx_calibrate(sds);
 	dev_dbg(sds->ctrl->dev, "SerDes %u: RX calibration attempt %u/%u returned %d\n",
@@ -5117,6 +5172,7 @@ static int rtpcs_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 			/* invalidating run due to configuration change */
 			WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_IDLE);
 			sds->rxmon_down = 0;
+			sds->rxidle_steps = 0;
 		}
 
 		if (mode_changed) {
@@ -5587,6 +5643,7 @@ static const struct rtpcs_config rtpcs_931x_cfg = {
 	.mac_rx_pause_sts	= RTPCS_931X_MAC_RX_PAUSE_STS,
 	.mac_tx_pause_sts	= RTPCS_931X_MAC_TX_PAUSE_STS,
 	.serdes_count		= RTPCS_931X_SERDES_CNT,
+	.rxidle_recover		= true,
 	.pcs_ops		= &rtpcs_pcs_ops,
 	.sds_ops		= &rtpcs_931x_sds_ops,
 	.phy_page		= DIGI_1(PAGE_FIB),
