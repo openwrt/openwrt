@@ -1,0 +1,64 @@
+From 6f07a9885afc3288befe995ea4890be83f23f31d Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Mon, 30 Nov 2026 17:37:45 -0800
+Subject: [PATCH] mwlwifi: fix big-endian VHT rx_mcs_map and TX descriptor DMA
+ barrier
+
+Fix two architecture-correctness bugs exposed on big-endian PowerPC
+hosts (mpc85xx):
+
+1. In mwl_fwcmd_set_new_stn_add() and mwl_fwcmd_set_new_stn_add_sc4(),
+   replace the raw 32-bit pointer dereference of vht_mcs.rx_mcs_map with
+   explicit le16_to_cpu() conversions of rx_mcs_map and rx_highest so
+   big-endian hosts pass the same value as little-endian hosts without
+   byte-swapping the two 16-bit fields.
+2. Add dma_wmb() before writing EAGLE_TXD_STATUS_FW_OWNED in
+   pcie_tx_skb() so descriptor fields are visible to DMA before handing
+   ownership to firmware.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+ hif/fwcmd.c        | 10 ++++++----
+ hif/pcie/8864/tx.c |  1 +
+ 2 files changed, 7 insertions(+), 4 deletions(-)
+
+--- a/hif/fwcmd.c
++++ b/hif/fwcmd.c
+@@ -2197,8 +2197,11 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
+ 		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
+ 			<< (sta->deflink.rx_nss * 2);
+ 		pcmd->peer_info.vht_max_rx_mcs =
+-			cpu_to_le32((*((u32 *)
+-			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
++			cpu_to_le32((u32)le16_to_cpu(
++					sta->deflink.vht_cap.vht_mcs.rx_mcs_map) |
++				    ((u32)le16_to_cpu(
++					sta->deflink.vht_cap.vht_mcs.rx_highest) << 16) |
++				    rx_mcs_map_mask);
+ 		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
+ 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
+ 	}
+@@ -2284,8 +2287,11 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
+ 		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
+ 			<< (sta->deflink.rx_nss * 2);
+ 		pcmd->peer_info.vht_max_rx_mcs =
+-			cpu_to_le32((*((u32 *)
+-			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
++			cpu_to_le32((u32)le16_to_cpu(
++					sta->deflink.vht_cap.vht_mcs.rx_mcs_map) |
++				    ((u32)le16_to_cpu(
++					sta->deflink.vht_cap.vht_mcs.rx_highest) << 16) |
++				    rx_mcs_map_mask);
+ 		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
+ 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
+ 	}
+--- a/hif/pcie/8864/tx.c
++++ b/hif/pcie/8864/tx.c
+@@ -291,6 +291,7 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
+ 		return;
+ 	}
+ 	tx_desc->pkt_ptr = cpu_to_le32(dma);
++	dma_wmb();
+ 	tx_desc->status = cpu_to_le32(EAGLE_TXD_STATUS_FW_OWNED);
+ 	/* make sure all the memory transactions done by cpu were completed */
+ 	wmb();	/*Data Memory Barrier*/
