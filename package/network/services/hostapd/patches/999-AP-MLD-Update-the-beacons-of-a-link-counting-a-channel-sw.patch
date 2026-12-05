@@ -1,0 +1,568 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 23:30:00 +0100
+Subject: [PATCH] AP MLD: Update the beacons of a link counting a channel switch
+
+A link of an AP MLD that counts down its own channel switch carries the
+Per-STA Profile of each other link that switches at the same time, with
+its CSA, ECSA and Max Channel Switch Time elements. hostapd builds the
+countdown beacon and the beacon after the switch at the start of the
+switch and refuses every later beacon update of a link in that state.
+When a partner link finishes its switch or passes its target switch
+time, the counting link keeps a profile that no longer applies until
+its own switch ends: on air during its countdown, and in its first
+beacons on the new channel. When a partner link starts a channel switch
+or a colour change, the counting link lacks the new BSS Parameters
+Change Count of that link, and for a channel switch also its profile,
+until its own switch ends.
+
+Where the driver declares NL80211_EXT_FEATURE_CSA_BEACON_UPDATE, rebuild
+both beacons of each counting partner link at the start of a channel
+switch or a colour change that the driver took, at the end of a switch
+and at its target switch time, and give them to the driver with
+NL80211_CMD_SET_BEACON in the attribute layout of
+NL80211_CMD_CHANNEL_SWITCH. The driver keeps the count of the running
+switch. Where the driver ended the switch meanwhile, it answers -ESRCH.
+hostapd then sends no plain beacon update: it still holds the link in
+its channel switch until it handles the end event, so a plain beacon
+would carry the CSA and ECSA elements on the new channel, and the end
+event rebuilds the beacons a moment later.
+
+mac80211 ends the switches of links that wait for channel context
+reservations together, so the end of a switch meets another counting
+link only where the driver started that link's switch after the
+reservation of the first had ended; the target switch time meets it
+in either case.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -357,6 +357,16 @@ static inline int hostapd_drv_switch_cha
+ 	return hapd->driver->switch_channel(hapd->drv_priv, settings);
+ }
+ 
++static inline int hostapd_drv_update_csa_beacons(struct hostapd_data *hapd,
++						 struct csa_settings *settings)
++{
++	if (!hapd->driver || !hapd->driver->update_csa_beacons ||
++	    !hapd->drv_priv)
++		return -EOPNOTSUPP;
++
++	return hapd->driver->update_csa_beacons(hapd->drv_priv, settings);
++}
++
+ #ifdef CONFIG_IEEE80211AX
+ static inline int hostapd_drv_switch_color(struct hostapd_data *hapd,
+ 					   struct cca_settings *settings)
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1462,6 +1462,9 @@ event:
+ 	    freq == hapd->cs_freq_params.freq) {
+ 		hostapd_cleanup_cs_params(hapd);
+ 		ieee802_11_set_beacon(hapd);
++#ifdef CONFIG_IEEE80211BE
++		hostapd_mld_csa_beacons_update(hapd);
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FINISHED
+ 			"freq=%d dfs=%d", freq, is_dfs);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -978,6 +978,7 @@ static void hostapd_cs_target_time(void
+ 		   hapd->mld_link_id);
+ 	hapd->cs_past_target = true;
+ 	hostapd_mld_beacons_update(hapd);
++	hostapd_mld_csa_beacons_update(hapd);
+ }
+ 
+ 
+@@ -6800,17 +6801,67 @@ hostapd_chan_width_from_freq_params(stru
+ }
+ 
+ 
+-static int hostapd_fill_csa_settings(struct hostapd_data *hapd,
++/* The beacon after the switch, built on the target channel, and the beacon
++ * while the switch runs */
++static int hostapd_csa_beacons_build(struct hostapd_data *hapd,
+ 				     struct csa_settings *settings)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	struct hostapd_freq_params old_freq;
+ 	int ret;
++
++	os_memset(&old_freq, 0, sizeof(old_freq));
++	ret = hostapd_change_config_freq(iface->bss[0], iface->conf,
++					 &settings->freq_params,
++					 &old_freq);
++	if (ret)
++		return ret;
++
++	ret = hostapd_build_beacon_data(hapd, &settings->beacon_after);
++
++	/* change back the configuration */
++	if (hostapd_change_config_freq(iface->bss[0], iface->conf,
++				       &old_freq, NULL) < 0)
++		wpa_printf(MSG_INFO,
++			   "Failed to switch back to old frequency after preparing beacon data for CSA");
++
++	if (ret)
++		return ret;
++
++	/* set channel switch parameters for csa ie */
++	hapd->cs_freq_params = settings->freq_params;
++	hapd->cs_count = settings->cs_count;
++	hapd->cs_block_tx = settings->block_tx;
++
++	ret = hostapd_build_beacon_data(hapd, &settings->beacon_csa);
++	if (ret) {
++		free_beacon_data(&settings->beacon_after);
++		return ret;
++	}
++
++	settings->counter_offset_beacon[0] = hapd->cs_c_off_beacon;
++	settings->counter_offset_presp[0] = hapd->cs_c_off_proberesp;
++	settings->counter_offset_beacon[1] = hapd->cs_c_off_ecsa_beacon;
++	settings->counter_offset_presp[1] = hapd->cs_c_off_ecsa_proberesp;
++	settings->link_id = -1;
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap)
++		settings->link_id = hapd->mld_link_id;
++#endif /* CONFIG_IEEE80211BE */
++
++	return 0;
++}
++
++
++static int hostapd_fill_csa_settings(struct hostapd_data *hapd,
++				     struct csa_settings *settings)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	int ret;
+ 	enum oper_chan_width chanwidth;
+ 	u8 chan;
+ 	int sec_channel_offset;
+ 
+-	os_memset(&old_freq, 0, sizeof(old_freq));
+ 	if (!iface || !iface->freq || hapd->csa_in_progress)
+ 		return -1;
+ 
+@@ -6885,51 +6936,69 @@ static int hostapd_fill_csa_settings(str
+ 
+ 	settings->freq_params.channel = chan;
+ 
+-	ret = hostapd_change_config_freq(iface->bss[0], iface->conf,
+-					 &settings->freq_params,
+-					 &old_freq);
++	ret = hostapd_csa_beacons_build(hapd, settings);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = hostapd_build_beacon_data(hapd, &settings->beacon_after);
++#ifdef CONFIG_IEEE80211AX
++	settings->ubpr.unsol_bcast_probe_resp_tmpl =
++		hostapd_unsol_bcast_probe_resp(hapd, &settings->ubpr);
++#endif /* CONFIG_IEEE80211AX */
+ 
+-	/* change back the configuration */
+-	if (hostapd_change_config_freq(iface->bss[0], iface->conf,
+-				       &old_freq, NULL) < 0)
+-		wpa_printf(MSG_INFO,
+-			   "Failed to switch back to old frequency after preparing beacon data for CSA");
++	return 0;
++}
+ 
+-	if (ret)
+-		return ret;
+ 
+-	/* set channel switch parameters for csa ie */
+-	hapd->cs_freq_params = settings->freq_params;
+-	hapd->cs_count = settings->cs_count;
+-	hapd->cs_block_tx = settings->block_tx;
++#ifdef CONFIG_IEEE80211BE
++/* The beacons of a running channel switch of the link, for a change of the
++ * other links of its AP MLD, which a link that counts takes from no other
++ * beacon update */
++static void hostapd_csa_beacons_update(struct hostapd_data *hapd)
++{
++	struct csa_settings settings;
++	int ret;
+ 
+-	ret = hostapd_build_beacon_data(hapd, &settings->beacon_csa);
+-	if (ret) {
+-		free_beacon_data(&settings->beacon_after);
+-		return ret;
+-	}
++	if (!hapd->csa_in_progress || !hapd->started ||
++	    !(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_CSA_BEACON_UPDATE))
++		return;
+ 
+-	settings->counter_offset_beacon[0] = hapd->cs_c_off_beacon;
+-	settings->counter_offset_presp[0] = hapd->cs_c_off_proberesp;
+-	settings->counter_offset_beacon[1] = hapd->cs_c_off_ecsa_beacon;
+-	settings->counter_offset_presp[1] = hapd->cs_c_off_ecsa_proberesp;
+-	settings->link_id = -1;
+-#ifdef CONFIG_IEEE80211BE
+-	if (hapd->conf->mld_ap)
+-		settings->link_id = hapd->mld_link_id;
+-#endif /* CONFIG_IEEE80211BE */
++	os_memset(&settings, 0, sizeof(settings));
++	settings.freq_params = hapd->cs_freq_params;
++	settings.cs_count = hapd->cs_count;
++	settings.block_tx = hapd->cs_block_tx;
++	if (hostapd_csa_beacons_build(hapd, &settings))
++		return;
+ 
+-#ifdef CONFIG_IEEE80211AX
+-	settings->ubpr.unsol_bcast_probe_resp_tmpl =
+-		hostapd_unsol_bcast_probe_resp(hapd, &settings->ubpr);
+-#endif /* CONFIG_IEEE80211AX */
++	ret = hostapd_drv_update_csa_beacons(hapd, &settings);
++	free_beacon_data(&settings.beacon_csa);
++	free_beacon_data(&settings.beacon_after);
+ 
+-	return 0;
++	/* The driver ended the switch, and the end rebuilds the beacons */
++	if (ret == -ESRCH)
++		wpa_printf(MSG_DEBUG,
++			   "%s: No running channel switch to update",
++			   hapd->conf->iface);
++	else if (ret)
++		wpa_printf(MSG_INFO,
++			   "%s: Failed to update the channel switch beacons: %d",
++			   hapd->conf->iface, ret);
++}
++
++
++void hostapd_mld_csa_beacons_update(struct hostapd_data *hapd)
++{
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	for_each_mld_link(link_bss, hapd) {
++		if (link_bss != hapd)
++			hostapd_csa_beacons_update(link_bss);
++	}
+ }
++#endif /* CONFIG_IEEE80211BE */
++
+ 
+ 
+ void hostapd_cleanup_cs_params(struct hostapd_data *hapd)
+@@ -7059,6 +7128,7 @@ hostapd_switch_crit_update_end(struct ho
+ 
+ 	if (!ret) {
+ 		hostapd_mld_beacons_update(hapd);
++		hostapd_mld_csa_beacons_update(hapd);
+ 		return;
+ 	}
+ 
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -1159,6 +1159,7 @@ u64 hostapd_link_remove_ms(struct hostap
+ u16 hostapd_link_remove_tbtt_count(struct hostapd_data *hapd);
+ bool hostapd_link_removed(struct hostapd_data *hapd);
+ void hostapd_mld_beacons_update(struct hostapd_data *hapd);
++void hostapd_mld_csa_beacons_update(struct hostapd_data *hapd);
+ void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
+ void hostapd_link_remove_expired(struct hostapd_data *hapd, u16 links);
+ void hostapd_link_remove_timer_started(struct hostapd_data *hapd,
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2792,6 +2792,8 @@ struct wpa_driver_capa {
+  * with the Broadcast TWT Recommendation 4, and reports their member count with
+  * EVENT_BTWT_MEMBERS */
+ #define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
++/** Driver replaces the beacons of a running channel switch */
++#define WPA_DRIVER_FLAGS2_CSA_BEACON_UPDATE	0x0020000000000000ULL
+ /** Driver writes the Broadcast TWT Persistence of a restricted TWT parameter
+  * set with the Broadcast TWT ID 31 whose schedule of another AP counts down to
+  * its end, see wpa_driver_ap_params::btwt_id31 */
+@@ -5384,6 +5386,15 @@ struct wpa_driver_ops {
+ 	int (*switch_channel)(void *priv, struct csa_settings *settings);
+ 
+ 	/**
++	 * update_csa_beacons - Replace the beacons of a running channel switch
++	 * @priv: Private driver interface data
++	 * @settings: The beacons of the switch and their counter offsets
++	 * Returns: 0 on success, -ESRCH where the link counts down no channel
++	 * switch, another negative value on failure
++	 */
++	int (*update_csa_beacons)(void *priv, struct csa_settings *settings);
++
++	/**
+ 	 * switch_color - Announce color switch and migrate the BSS to the
+ 	 * given color
+ 	 * @priv: Private driver interface data
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -13051,46 +13051,17 @@ static int set_beacon_data(struct nl_msg
+ }
+ 
+ 
+-static int nl80211_switch_channel(void *priv, struct csa_settings *settings)
++/*
++ * Remove empty counters, assuming Probe Response and Beacon frame counters
++ * match, and return the number of counters. This implementation assumes that
++ * there are only two counters.
++ */
++static int nl80211_csa_counters(struct wpa_driver_nl80211_data *drv,
++				struct csa_settings *settings)
+ {
+-	struct nl_msg *msg;
+-	struct i802_bss *bss = priv;
+-	struct wpa_driver_nl80211_data *drv = bss->drv;
+-	struct nlattr *beacon_csa;
+-	int ret = -ENOBUFS;
+-	int csa_off_len = 0;
++	int csa_off_len;
+ 	int i;
+ 
+-	wpa_printf(MSG_DEBUG,
+-		   "nl80211: Channel switch request (cs_count=%u block_tx=%u freq=%d channel=%d sec_channel_offset=%d width=%d cf1=%d cf2=%d puncturing_bitmap=0x%04x link_id=%d%s%s%s)",
+-		   settings->cs_count, settings->block_tx,
+-		   settings->freq_params.freq,
+-		   settings->freq_params.channel,
+-		   settings->freq_params.sec_channel_offset,
+-		   settings->freq_params.bandwidth,
+-		   settings->freq_params.center_freq1,
+-		   settings->freq_params.center_freq2,
+-		   settings->freq_params.punct_bitmap,
+-		   settings->link_id,
+-		   settings->freq_params.ht_enabled ? " ht" : "",
+-		   settings->freq_params.vht_enabled ? " vht" : "",
+-		   settings->freq_params.he_enabled ? " he" : "");
+-
+-	if (!(drv->capa.flags & WPA_DRIVER_FLAGS_AP_CSA)) {
+-		wpa_printf(MSG_DEBUG, "nl80211: Driver does not support channel switch command");
+-		return -EOPNOTSUPP;
+-	}
+-
+-	if (drv->nlmode != NL80211_IFTYPE_AP &&
+-	    drv->nlmode != NL80211_IFTYPE_P2P_GO &&
+-	    drv->nlmode != NL80211_IFTYPE_MESH_POINT)
+-		return -EOPNOTSUPP;
+-
+-	/*
+-	 * Remove empty counters, assuming Probe Response and Beacon frame
+-	 * counters match. This implementation assumes that there are only two
+-	 * counters.
+-	 */
+ 	if (settings->counter_offset_beacon[0] &&
+ 	    !settings->counter_offset_beacon[1]) {
+ 		csa_off_len = 1;
+@@ -13137,36 +13108,30 @@ static int nl80211_switch_channel(void *
+ 			return -EINVAL;
+ 	}
+ 
+-	if (!(msg = nl80211_bss_msg(bss, 0, NL80211_CMD_CHANNEL_SWITCH)) ||
+-	    nla_put_u32(msg, NL80211_ATTR_CH_SWITCH_COUNT,
+-			settings->cs_count))
+-		goto fail;
++	return csa_off_len;
++}
+ 
+-	ret = nl80211_put_freq_params(msg, &settings->freq_params, bss);
+-	if (ret)
+-		goto error;
+ 
+-	if ((settings->block_tx &&
+-	     nla_put_flag(msg, NL80211_ATTR_CH_SWITCH_BLOCK_TX)) ||
+-	    (drv->nlmode == NL80211_IFTYPE_MESH_POINT && drv->mesh_handle_dfs &&
+-	     nla_put_flag(msg, NL80211_ATTR_HANDLE_DFS)) ||
+-	    (settings->link_id != NL80211_DRV_LINK_ID_NA &&
+-	     nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, settings->link_id)))
+-		goto fail;
++/* The beacon after the switch, and in NL80211_ATTR_CSA_IES the beacon while
++ * the switch runs */
++static int nl80211_put_csa_beacons(struct nl_msg *msg,
++				   struct csa_settings *settings,
++				   int csa_off_len)
++{
++	struct nlattr *beacon_csa;
++	int ret;
+ 
+-	/* beacon_after params */
+ 	ret = set_beacon_data(msg, &settings->beacon_after, false);
+ 	if (ret)
+-		goto error;
++		return ret;
+ 
+-	/* beacon_csa params */
+ 	beacon_csa = nla_nest_start(msg, NL80211_ATTR_CSA_IES);
+ 	if (!beacon_csa)
+-		goto fail;
++		return -ENOBUFS;
+ 
+ 	ret = set_beacon_data(msg, &settings->beacon_csa, false);
+ 	if (ret)
+-		goto error;
++		return ret;
+ 
+ 	if (nla_put(msg, NL80211_ATTR_CSA_C_OFF_BEACON,
+ 		    csa_off_len * sizeof(u16),
+@@ -13175,9 +13140,70 @@ static int nl80211_switch_channel(void *
+ 	     nla_put(msg, NL80211_ATTR_CSA_C_OFF_PRESP,
+ 		     csa_off_len * sizeof(u16),
+ 		     settings->counter_offset_presp)))
+-		goto fail;
++		return -ENOBUFS;
+ 
+ 	nla_nest_end(msg, beacon_csa);
++	return 0;
++}
++
++
++static int nl80211_switch_channel(void *priv, struct csa_settings *settings)
++{
++	struct nl_msg *msg;
++	struct i802_bss *bss = priv;
++	struct wpa_driver_nl80211_data *drv = bss->drv;
++	int ret = -ENOBUFS;
++	int csa_off_len;
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Channel switch request (cs_count=%u block_tx=%u freq=%d channel=%d sec_channel_offset=%d width=%d cf1=%d cf2=%d puncturing_bitmap=0x%04x link_id=%d%s%s%s)",
++		   settings->cs_count, settings->block_tx,
++		   settings->freq_params.freq,
++		   settings->freq_params.channel,
++		   settings->freq_params.sec_channel_offset,
++		   settings->freq_params.bandwidth,
++		   settings->freq_params.center_freq1,
++		   settings->freq_params.center_freq2,
++		   settings->freq_params.punct_bitmap,
++		   settings->link_id,
++		   settings->freq_params.ht_enabled ? " ht" : "",
++		   settings->freq_params.vht_enabled ? " vht" : "",
++		   settings->freq_params.he_enabled ? " he" : "");
++
++	if (!(drv->capa.flags & WPA_DRIVER_FLAGS_AP_CSA)) {
++		wpa_printf(MSG_DEBUG, "nl80211: Driver does not support channel switch command");
++		return -EOPNOTSUPP;
++	}
++
++	if (drv->nlmode != NL80211_IFTYPE_AP &&
++	    drv->nlmode != NL80211_IFTYPE_P2P_GO &&
++	    drv->nlmode != NL80211_IFTYPE_MESH_POINT)
++		return -EOPNOTSUPP;
++
++	csa_off_len = nl80211_csa_counters(drv, settings);
++	if (csa_off_len < 0)
++		return csa_off_len;
++
++	if (!(msg = nl80211_bss_msg(bss, 0, NL80211_CMD_CHANNEL_SWITCH)) ||
++	    nla_put_u32(msg, NL80211_ATTR_CH_SWITCH_COUNT,
++			settings->cs_count))
++		goto fail;
++
++	ret = nl80211_put_freq_params(msg, &settings->freq_params, bss);
++	if (ret)
++		goto error;
++
++	if ((settings->block_tx &&
++	     nla_put_flag(msg, NL80211_ATTR_CH_SWITCH_BLOCK_TX)) ||
++	    (drv->nlmode == NL80211_IFTYPE_MESH_POINT && drv->mesh_handle_dfs &&
++	     nla_put_flag(msg, NL80211_ATTR_HANDLE_DFS)) ||
++	    (settings->link_id != NL80211_DRV_LINK_ID_NA &&
++	     nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, settings->link_id)))
++		goto fail;
++
++	ret = nl80211_put_csa_beacons(msg, settings, csa_off_len);
++	if (ret)
++		goto error;
+ 
+ #ifdef CONFIG_IEEE80211AX
+ 	if (settings->ubpr.unsol_bcast_probe_resp_interval &&
+@@ -13201,6 +13227,49 @@ error:
+ }
+ 
+ 
++static int nl80211_update_csa_beacons(void *priv,
++				      struct csa_settings *settings)
++{
++	struct i802_bss *bss = priv;
++	struct wpa_driver_nl80211_data *drv = bss->drv;
++	struct nl_msg *msg;
++	int csa_off_len;
++	int ret;
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Update of the channel switch beacons (link_id=%d)",
++		   settings->link_id);
++
++	if (!(drv->capa.flags2 & WPA_DRIVER_FLAGS2_CSA_BEACON_UPDATE))
++		return -EOPNOTSUPP;
++
++	csa_off_len = nl80211_csa_counters(drv, settings);
++	if (csa_off_len < 0)
++		return csa_off_len;
++
++	msg = nl80211_bss_msg(bss, 0, NL80211_CMD_SET_BEACON);
++	if (!msg ||
++	    (settings->link_id != NL80211_DRV_LINK_ID_NA &&
++	     nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, settings->link_id))) {
++		nlmsg_free(msg);
++		return -ENOBUFS;
++	}
++
++	ret = nl80211_put_csa_beacons(msg, settings, csa_off_len);
++	if (ret) {
++		nlmsg_free(msg);
++		return ret;
++	}
++
++	ret = send_and_recv_cmd(drv, msg);
++	if (ret)
++		wpa_printf(MSG_DEBUG,
++			   "nl80211: Update of the channel switch beacons failed err=%d (%s)",
++			   ret, strerror(-ret));
++	return ret;
++}
++
++
+ #ifdef CONFIG_IEEE80211AX
+ static int nl80211_switch_color(void *priv, struct cca_settings *settings)
+ {
+@@ -18016,6 +18085,7 @@ const struct wpa_driver_ops wpa_driver_n
+ 	.get_survey = wpa_driver_nl80211_get_survey,
+ 	.status = wpa_driver_nl80211_status,
+ 	.switch_channel = nl80211_switch_channel,
++	.update_csa_beacons = nl80211_update_csa_beacons,
+ #ifdef CONFIG_IEEE80211AX
+ 	.switch_color = nl80211_switch_color,
+ 	.add_btwt = nl80211_add_btwt,
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -631,6 +631,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_CSA_BEACON_UPDATE))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_CSA_BEACON_UPDATE;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN;
+ 	if (ext_feature_isset(ext_features, len,
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -7798,6 +7798,11 @@ enum nl80211_feature_flags {
+  *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
+  *	Broadcast TWT ID 31 that announce a schedule of another AP in its
+  *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
++ * @NL80211_EXT_FEATURE_CSA_BEACON_UPDATE: The driver accepts
++ *	%NL80211_CMD_SET_BEACON with %NL80211_ATTR_CSA_IES, which replaces the
++ *	beacons of a running channel switch and keeps its count. Where the
++ *	link counts down no channel switch (no switch, a switch with a count
++ *	of 0 or 1, or a color change), the command fails with -ESRCH.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7898,6 +7903,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
+ 	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
++	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
