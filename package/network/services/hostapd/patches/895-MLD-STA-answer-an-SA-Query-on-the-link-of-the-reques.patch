@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6012,7 +6012,8 @@ static void wpas_event_rx_mgmt_action(struct wpa_supplicant *wpa_s,
+@@ -6363,7 +6363,8 @@ static void wpas_event_rx_mgmt_action(st
  
  #ifdef CONFIG_SME
  	if (category == WLAN_ACTION_SA_QUERY) {
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_SME */
 --- a/wpa_supplicant/sme.c
 +++ b/wpa_supplicant/sme.c
-@@ -5592,12 +5592,26 @@ void sme_event_ch_switch(struct wpa_supplicant *wpa_s)
+@@ -6858,12 +6858,26 @@ void sme_event_ch_switch(struct wpa_supp
  }
  
  
@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_dbg(wpa_s, MSG_DEBUG, "SME: Sending SA Query Response to "
  		MACSTR, MAC2STR(wpa_s->bssid));
-@@ -5605,12 +5619,18 @@ static void sme_process_sa_query_request(struct wpa_supplicant *wpa_s,
+@@ -6871,12 +6885,18 @@ static void sme_process_sa_query_request
  	resp[0] = WLAN_ACTION_SA_QUERY;
  	resp[1] = WLAN_SA_QUERY_RESPONSE;
  	os_memcpy(resp + 2, data + 1, WLAN_SA_QUERY_TR_ID_LEN);
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "Failed to get channel info for OCI element in SA Query Response frame");
  			return;
-@@ -5633,11 +5653,8 @@ static void sme_process_sa_query_request(struct wpa_supplicant *wpa_s,
+@@ -6899,11 +6919,8 @@ static void sme_process_sa_query_request
  	}
  #endif /* CONFIG_OCV */
  
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_msg(wpa_s, MSG_INFO,
  			"SME: Failed to send SA Query Response");
  }
-@@ -5678,8 +5695,10 @@ static void sme_process_sa_query_response(struct wpa_supplicant *wpa_s,
+@@ -6944,8 +6961,10 @@ static void sme_process_sa_query_respons
  
  
  void sme_sa_query_rx(struct wpa_supplicant *wpa_s, const u8 *da, const u8 *sa,
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (len < 1 + WLAN_SA_QUERY_TR_ID_LEN)
  		return;
  	if (is_multicast_ether_addr(da)) {
-@@ -5705,7 +5724,7 @@ void sme_sa_query_rx(struct wpa_supplicant *wpa_s, const u8 *da, const u8 *sa,
+@@ -6971,7 +6990,7 @@ void sme_sa_query_rx(struct wpa_supplica
  			return;
  		}
  
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "Failed to get channel info to validate received OCI in SA Query Action frame");
  			return;
-@@ -5724,7 +5743,7 @@ void sme_sa_query_rx(struct wpa_supplicant *wpa_s, const u8 *da, const u8 *sa,
+@@ -6990,7 +7009,7 @@ void sme_sa_query_rx(struct wpa_supplica
  #endif /* CONFIG_OCV */
  
  	if (data[0] == WLAN_SA_QUERY_REQUEST)
@@ -125,7 +125,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/wpa_supplicant/sme.h
 +++ b/wpa_supplicant/sme.h
-@@ -32,7 +32,7 @@ void sme_event_unprot_disconnect(struct wpa_supplicant *wpa_s, const u8 *sa,
+@@ -32,7 +32,7 @@ void sme_event_unprot_disconnect(struct
  				 const u8 *da, u16 reason_code);
  void sme_event_ch_switch(struct wpa_supplicant *wpa_s);
  void sme_sa_query_rx(struct wpa_supplicant *wpa_s, const u8 *da, const u8 *sa,

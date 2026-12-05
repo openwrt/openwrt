@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1962,9 +1962,9 @@ static struct hostapd_data * get_hapd_bs
+@@ -1963,9 +1963,9 @@ static struct hostapd_data * get_hapd_bs
  
  static void hostapd_rx_from_unknown_sta(struct hostapd_data *hapd,
  					const u8 *bssid, const u8 *addr,
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (hapd == NULL || hapd == HAPD_BROADCAST)
  		return;
  
-@@ -2743,7 +2743,8 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -2794,7 +2794,8 @@ void wpa_supplicant_event(void *ctx, enu
  		hapd = switch_link_hapd(hapd, data->rx_from_unknown.link_id);
  		hostapd_rx_from_unknown_sta(hapd, data->rx_from_unknown.bssid,
  					    data->rx_from_unknown.addr,

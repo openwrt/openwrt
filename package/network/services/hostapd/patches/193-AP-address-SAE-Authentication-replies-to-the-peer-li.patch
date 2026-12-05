@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -1092,7 +1092,7 @@ static int auth_sae_send_commit(struct h
+@@ -1713,7 +1713,7 @@ static int auth_sae_send_commit(struct h
  		status = hapd->conf->sae_commit_status;
  	}
  #endif /* CONFIG_TESTING_OPTIONS */
@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    WLAN_AUTH_SAE, 1,
  				    status, wpabuf_head(data),
  				    wpabuf_len(data), "sae-send-commit");
-@@ -1113,7 +1113,7 @@ static int auth_sae_send_confirm(struct
+@@ -1734,7 +1734,7 @@ static int auth_sae_send_confirm(struct
  	if (data == NULL)
  		return WLAN_STATUS_UNSPECIFIED_FAILURE;
  
@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    WLAN_AUTH_SAE, 2,
  				    WLAN_STATUS_SUCCESS, wpabuf_head(data),
  				    wpabuf_len(data), "sae-send-confirm");
-@@ -2068,7 +2068,7 @@ reply:
+@@ -2705,7 +2705,7 @@ reply:
  		    !data && end - pos >= 2)
  			data = wpabuf_alloc_copy(pos, 2);
  
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				data ? wpabuf_head(data) : (u8 *) "",
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -95,6 +95,21 @@ struct sta_info * ap_get_link_sta(struct
+@@ -96,6 +96,21 @@ struct sta_info * ap_get_link_sta(struct
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -391,6 +391,7 @@ int ap_for_each_sta(struct hostapd_data
+@@ -415,6 +415,7 @@ int ap_for_each_sta(struct hostapd_data
  struct sta_info * ap_get_sta(struct hostapd_data *hapd, const u8 *sta);
  struct sta_info * ap_get_link_sta(struct hostapd_data *hapd,
  				  const u8 *link_addr);

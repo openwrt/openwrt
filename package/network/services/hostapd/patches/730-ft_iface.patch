@@ -8,9 +8,9 @@ a VLAN interface on top of the bridge, instead of using the bridge directly
 
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -3202,6 +3202,8 @@ static int hostapd_config_fill(struct ho
- 		wpa_printf(MSG_INFO,
- 			   "Line %d: Obsolete peerkey parameter ignored", line);
+@@ -3229,6 +3229,8 @@ static int hostapd_config_fill(struct ho
+ 			return 1;
+ 		}
  #ifdef CONFIG_IEEE80211R_AP
 +	} else if (os_strcmp(buf, "ft_iface") == 0) {
 +		os_strlcpy(bss->ft_iface, pos, sizeof(bss->ft_iface));
@@ -19,7 +19,7 @@ a VLAN interface on top of the bridge, instead of using the bridge directly
  		    hexstr2bin(pos, bss->mobility_domain,
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -285,6 +285,7 @@ struct airtime_sta_weight {
+@@ -284,6 +284,7 @@ struct airtime_sta_weight {
  struct hostapd_bss_config {
  	char iface[IFNAMSIZ + 1];
  	char bridge[IFNAMSIZ + 1];
@@ -29,7 +29,7 @@ a VLAN interface on top of the bridge, instead of using the bridge directly
  	int bridge_hairpin; /* hairpin_mode on bridge members */
 --- a/src/ap/wpa_auth_glue.c
 +++ b/src/ap/wpa_auth_glue.c
-@@ -1930,8 +1930,12 @@ int hostapd_setup_wpa(struct hostapd_dat
+@@ -1936,8 +1936,12 @@ int hostapd_setup_wpa(struct hostapd_dat
  	    wpa_key_mgmt_ft(hapd->conf->wpa_key_mgmt)) {
  		const char *ft_iface;
  

@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ctrl_iface_ap.c
 +++ b/src/ap/ctrl_iface_ap.c
-@@ -682,7 +682,7 @@ int hostapd_ctrl_iface_deauthenticate(st
+@@ -696,7 +696,7 @@ int hostapd_ctrl_iface_deauthenticate(st
  		if (sta)
  			ap_sta_deauthenticate(hapd, sta, reason);
  		else if (addr[0] == 0xff)
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return 0;
-@@ -747,7 +747,7 @@ int hostapd_ctrl_iface_disassociate(stru
+@@ -761,7 +761,7 @@ int hostapd_ctrl_iface_disassociate(stru
  		if (sta)
  			ap_sta_disassociate(hapd, sta, reason);
  		else if (addr[0] == 0xff)
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2440,6 +2440,15 @@ void hostapd_free_link_sta_mlds(struct h
+@@ -2451,6 +2451,15 @@ void hostapd_free_link_sta_mlds(struct h
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -445,6 +445,7 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -456,6 +456,7 @@ void ap_free_sta(struct hostapd_data *ha
  void ap_free_sta_all_links(struct hostapd_data *hapd, struct sta_info *sta);
  void ap_sta_ip6addr_del(struct hostapd_data *hapd, struct sta_info *sta);
  void hostapd_free_stas(struct hostapd_data *hapd);

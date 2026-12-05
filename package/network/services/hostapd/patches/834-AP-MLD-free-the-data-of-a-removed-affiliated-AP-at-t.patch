@@ -73,6 +73,27 @@ expiry (hostapd_disable_iface()).
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -742,7 +742,7 @@ int hostapd_set_freq(struct hostapd_data
+ 	if (hostapd_set_freq_params(&data, &info))
+ 		return -1;
+ 
+-	if (hapd->driver == NULL)
++	if (hapd->driver == NULL || hapd->drv_priv == NULL)
+ 		return 0;
+ 	if (hapd->driver->set_freq == NULL)
+ 		return 0;
+@@ -1193,7 +1193,8 @@ int hostapd_start_dfs_cac(struct hostapd
+ 		.eht.punct_bitmap = hostapd_get_punct_bitmap(hapd, false),
+ 	};
+ 
+-	if (!hapd->driver || !hapd->driver->start_dfs_cac || !cmode)
++	if (!hapd->driver || !hapd->driver->start_dfs_cac || !hapd->drv_priv ||
++	    !cmode)
+ 		return 0;
+ 
+ 	if (!iface->conf->ieee80211h) {
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -740,6 +740,39 @@ void hostapd_mld_beacons_update(struct h
@@ -134,7 +155,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_mld_beacons_update(hapd);
  
  	hostapd_ucode_bss_cb(hapd, "bss_link_removed");
-@@ -4318,6 +4362,8 @@ void hostapd_interface_free(struct hosta
+@@ -4329,6 +4373,8 @@ void hostapd_interface_free(struct hosta
  		if (iface->bss[j])
  			hostapd_mld_ref_dec(iface->bss[j]);
  #endif /* CONFIG_IEEE80211BE */
@@ -143,24 +164,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "%s: free hapd %p",
  			   __func__, iface->bss[j]);
  		os_free(iface->bss[j]);
---- a/src/ap/ap_drv_ops.c
-+++ b/src/ap/ap_drv_ops.c
-@@ -703,7 +703,7 @@ int hostapd_set_freq(struct hostapd_data
- 				    NULL, hostapd_get_punct_bitmap(hapd)))
- 		return -1;
- 
--	if (hapd->driver == NULL)
-+	if (hapd->driver == NULL || hapd->drv_priv == NULL)
- 		return 0;
- 	if (hapd->driver->set_freq == NULL)
- 		return 0;
-@@ -1129,7 +1129,8 @@ int hostapd_start_dfs_cac(struct hostapd
- 	int res;
- 	struct hostapd_hw_modes *cmode = iface->current_mode;
- 
--	if (!hapd->driver || !hapd->driver->start_dfs_cac || !cmode)
-+	if (!hapd->driver || !hapd->driver->start_dfs_cac || !hapd->drv_priv ||
-+	    !cmode)
- 		return 0;
- 
- 	if (!iface->conf->ieee80211h) {

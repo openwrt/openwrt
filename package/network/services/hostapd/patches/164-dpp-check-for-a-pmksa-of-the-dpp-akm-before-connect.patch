@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/wpa_supplicant/bss.c
 +++ b/wpa_supplicant/bss.c
-@@ -1968,6 +1968,29 @@ u16 wpa_bss_get_usable_links(struct wpa_
+@@ -2051,6 +2051,29 @@ u16 wpa_bss_get_usable_links(struct wpa_
  
  
  /**
@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @bss: BSS table entry
 --- a/wpa_supplicant/bss.h
 +++ b/wpa_supplicant/bss.h
-@@ -228,6 +228,8 @@ void calculate_update_time(const struct
+@@ -229,6 +229,8 @@ void calculate_update_time(const struct
  
  u16 wpa_bss_get_usable_links(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
  			     struct wpa_ssid *ssid, u16 *missing_links);
@@ -70,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u16 wpa_bss_parse_reconf_ml_element(struct wpa_supplicant *wpa_s,
 --- a/wpa_supplicant/dpp_supplicant.c
 +++ b/wpa_supplicant/dpp_supplicant.c
-@@ -4565,24 +4565,54 @@ static int wpas_dpp_start_private_peer_i
+@@ -4581,24 +4581,54 @@ static int wpas_dpp_start_private_peer_i
  #endif /* CONFIG_DPP3 */
  
  
@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int wpas_dpp_controller_start(struct wpa_supplicant *wpa_s, const char *cmd);
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -1574,9 +1574,9 @@ skip_assoc_disallow:
+@@ -1782,9 +1782,9 @@ skip_assoc_disallow:
  #endif /* CONFIG_MBO */
  
  #ifdef CONFIG_DPP
@@ -163,7 +163,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (debug_print)
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -3999,8 +3999,7 @@ static u8 * wpas_populate_assoc_ies(
+@@ -4850,8 +4850,7 @@ static u8 * wpas_populate_assoc_ies(
  		const u8 *addr = bss->bssid;
  
  		if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME) &&

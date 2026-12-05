@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1897,6 +1897,7 @@ hostapd_ml_process_reconf_link(struct ho
+@@ -1878,6 +1878,7 @@ hostapd_ml_process_reconf_link(struct ho
  	}
  	wpa_auth_set_ml_info(lsta->wpa_sm, lsta->mld_assoc_link_id,
  			     &lsta->mld_info);
@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -1692,7 +1692,7 @@ void ap_sta_set_link_vlan(struct hostapd
+@@ -1703,7 +1703,7 @@ void ap_sta_set_link_vlan(struct hostapd
  
  
  static int ap_sta_bind_vlan_helper(struct hostapd_data *hapd,
@@ -54,7 +54,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifndef CONFIG_NO_VLAN
  	const char *iface;
-@@ -1768,8 +1768,10 @@ skip_counting:
+@@ -1779,8 +1779,10 @@ skip_counting:
  				  sta->vlan_id) < 0)
  		wpa_printf(MSG_INFO, "Failed to update VLAN-ID for WPA");
  
@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ret < 0) {
  		hostapd_logger(vlan_bss, sta->addr, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_DEBUG, "could not bind the STA "
-@@ -1796,7 +1798,7 @@ int ap_sta_bind_vlan(struct hostapd_data
+@@ -1807,7 +1809,7 @@ int ap_sta_bind_vlan(struct hostapd_data
  	struct hapd_interfaces *interfaces = hapd->iface->interfaces;
  #endif /* CONFIG_IEEE80211BE */
  
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ret)
  		return ret;
  #ifdef CONFIG_IEEE80211BE
-@@ -1811,7 +1813,7 @@ int ap_sta_bind_vlan(struct hostapd_data
+@@ -1822,7 +1824,7 @@ int ap_sta_bind_vlan(struct hostapd_data
  
  		tmp_sta = ap_get_sta(tmp_hapd, sta->addr);
  		if (tmp_sta)
@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -1819,6 +1821,14 @@ int ap_sta_bind_vlan(struct hostapd_data
+@@ -1830,6 +1832,14 @@ int ap_sta_bind_vlan(struct hostapd_data
  }
  
  
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -447,6 +447,7 @@ int ap_sta_wps_cancel(struct hostapd_dat
+@@ -458,6 +458,7 @@ int ap_sta_wps_cancel(struct hostapd_dat
  		      struct sta_info *sta, void *ctx);
  #endif /* CONFIG_WPS */
  int ap_sta_bind_vlan(struct hostapd_data *hapd, struct sta_info *sta);

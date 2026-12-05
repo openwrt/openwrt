@@ -8,7 +8,7 @@ full device, e.g. in order to deal with hardware/driver limitations
 
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -2995,6 +2995,14 @@ static int hostapd_config_fill(struct ho
+@@ -3015,6 +3015,14 @@ static int hostapd_config_fill(struct ho
  				   line, bss->max_num_sta, MAX_STA_COUNT);
  			return 1;
  		}
@@ -25,7 +25,7 @@ full device, e.g. in order to deal with hardware/driver limitations
  	} else if (os_strcmp(buf, "extended_key_id") == 0) {
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1107,6 +1107,8 @@ struct hostapd_config {
+@@ -1134,6 +1134,8 @@ struct hostapd_config {
  	unsigned int track_sta_max_num;
  	unsigned int track_sta_max_age;
  
@@ -36,7 +36,7 @@ full device, e.g. in order to deal with hardware/driver limitations
  			  * ' ' (ascii 32): all environments
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -1730,7 +1730,7 @@ void handle_probe_req(struct hostapd_dat
+@@ -1771,7 +1771,7 @@ void handle_probe_req(struct hostapd_dat
  	if (hapd->conf->no_probe_resp_if_max_sta &&
  	    is_multicast_ether_addr(mgmt->da) &&
  	    is_multicast_ether_addr(mgmt->bssid) &&
@@ -79,7 +79,7 @@ full device, e.g. in order to deal with hardware/driver limitations
  {
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -919,6 +919,7 @@ int hostapd_owe_trans_get_info(struct ho
+@@ -915,6 +915,7 @@ int hostapd_owe_trans_get_info(struct ho
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
  void hostapd_owe_update_trans(struct hostapd_iface *iface);
  void hostapd_ocv_check_csa_sa_query(void *eloop_ctx, void *timeout_ctx);

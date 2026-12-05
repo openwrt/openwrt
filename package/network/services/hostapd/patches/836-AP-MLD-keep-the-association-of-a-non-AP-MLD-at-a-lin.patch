@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hapd->eht_mld_link_removal_tx) {
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -326,6 +326,9 @@ void ieee80211_ml_build_assoc_resp(struc
+@@ -332,6 +332,9 @@ void ieee80211_ml_build_assoc_resp(struc
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len);
@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					const struct ieee80211_mgmt *mgmt,
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1644,14 +1644,42 @@ static void hostapd_ml_reconf_adds_rever
+@@ -1625,14 +1625,42 @@ static void hostapd_ml_reconf_adds_rever
  }
  
  
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct link_reconf_req_list *req_list;
  	struct link_reconf_req_info *info;
  	uint8_t link_id;
-@@ -1754,35 +1782,16 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -1735,35 +1763,16 @@ void hostapd_link_reconf_resp_tx_status(
  			}
  			wpa_printf(MSG_DEBUG, "MLD: New assoc link=%d", i);
  
@@ -220,7 +220,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* Free as a link STA */
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
-@@ -8229,6 +8229,11 @@ void wpa_reset_assoc_sm_info(struct wpa_
+@@ -8426,6 +8426,11 @@ void wpa_reset_assoc_sm_info(struct wpa_
  			     u8 mld_assoc_link_id)
  {
  #ifdef CONFIG_IEEE80211BE

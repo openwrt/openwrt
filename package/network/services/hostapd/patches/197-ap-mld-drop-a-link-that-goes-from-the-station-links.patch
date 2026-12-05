@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1607,6 +1607,30 @@ void ml_deinit_link_reconf_req(struct li
+@@ -1588,6 +1588,30 @@ void ml_deinit_link_reconf_req(struct li
  }
  
  
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_link_reconf_resp_tx_status(struct hostapd_data *hapd,
  					struct sta_info *sta,
  					const struct ieee80211_mgmt *mgmt,
-@@ -1657,24 +1681,19 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -1638,24 +1662,19 @@ void hostapd_link_reconf_resp_tx_status(
  			   "; revert link additions",
  			   MAC2STR(mgmt->da));
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (dl_list_empty(&req_list->del_req))
  		goto exit;
  
-@@ -1757,27 +1776,9 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -1738,27 +1757,9 @@ void hostapd_link_reconf_resp_tx_status(
  		}
  
  		/* Free as a link STA */
@@ -138,7 +138,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  exit:
-@@ -1871,31 +1872,20 @@ hostapd_reject_all_reconf_req(struct hos
+@@ -1852,31 +1853,20 @@ hostapd_reject_all_reconf_req(struct hos
  			      struct link_reconf_req_list *req_list)
  {
  	struct link_reconf_req_info *info;
@@ -173,7 +173,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "MLD: Reject add-link=%u with status=%u",
  			   info->link_id, status);
  		pos += 2;
-@@ -2615,14 +2605,10 @@ hostapd_validate_link_reconf_req(struct
+@@ -2601,14 +2591,10 @@ hostapd_validate_link_reconf_req(struct
  						  req_list->sta_mld_addr);
  
  			if (lsta)
@@ -189,7 +189,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		info->status = status;
-@@ -2644,14 +2630,14 @@ hostapd_validate_link_reconf_req(struct
+@@ -2630,14 +2616,14 @@ hostapd_validate_link_reconf_req(struct
  	    (links_del_ok && !(valid_links & links_del_ok))) {
  		wpa_printf(MSG_INFO,
  			   "MLD: Links requested failed to satisfy valid links");
@@ -206,7 +206,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	valid_links |= links_add_ok;
-@@ -2660,7 +2646,7 @@ hostapd_validate_link_reconf_req(struct
+@@ -2646,7 +2632,7 @@ hostapd_validate_link_reconf_req(struct
  		if (!recover_from_zero_links(&links_del_ok, &recovery_link)) {
  			wpa_printf(MSG_INFO,
  				   "MLD: Total-links validation failed");
@@ -215,7 +215,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  		/* Add the recovery link back to valid_links */
  		valid_links |= BIT(recovery_link);
-@@ -2674,6 +2660,10 @@ hostapd_validate_link_reconf_req(struct
+@@ -2660,6 +2646,10 @@ hostapd_validate_link_reconf_req(struct
  	assoc_sta->reconf_req = req_list;
  
  	return true;
@@ -226,7 +226,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2808,6 +2798,10 @@ skip_oci_validation:
+@@ -2794,6 +2784,10 @@ skip_oci_validation:
  
  out:
  	if (ret) {
@@ -239,7 +239,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			assoc_sta->reconf_req = NULL;
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -639,6 +639,44 @@ void hostapd_free_stas(struct hostapd_da
+@@ -676,6 +676,44 @@ void hostapd_free_stas(struct hostapd_da
  
  
  #ifdef CONFIG_IEEE80211BE
@@ -286,9 +286,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct sta_info *sta, *prev;
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -478,6 +478,7 @@ static inline void ap_sta_set_mld(struct
- 
+@@ -503,6 +503,7 @@ static inline void ap_sta_set_mld(struct
  void ap_sta_free_sta_profile(struct mld_info *info);
+ void ap_sta_free_ml_kem_data(struct eap_over_auth_data *auth_data);
  
 +void ap_free_link_sta(struct hostapd_data *lhapd, struct sta_info *lsta);
  void hostapd_free_link_stas(struct hostapd_data *hapd);

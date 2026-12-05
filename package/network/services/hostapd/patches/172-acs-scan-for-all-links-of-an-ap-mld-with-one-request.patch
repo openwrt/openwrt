@@ -20,13 +20,9 @@ itself, since the results can be lost if the requesting link is torn
 down. acs_cleanup() drops the scan callback of ACS, so that a link
 disabled during its scan does not block the scans of its partner links.
 
-A scan refused for a partner link that scans is expected, so log it at
-debug level.
-
 Signed-off-by: John Crispin <john@phrozen.org>
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
-
 --- a/src/ap/acs.c
 +++ b/src/ap/acs.c
 @@ -310,6 +310,14 @@ static const struct bw_item *bw_desc[] =
@@ -53,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	eloop_cancel_timeout(acs_scan_wait_timeout, iface, NULL);
 +
 +	/* A partner link would otherwise wait for this link's scan, see
-+	 * hostapd_mld_partner_scanning() */
++	 * hostapd_driver_scan() */
 +	if (iface->scan_cb == acs_scan_complete)
 +		iface->scan_cb = NULL;
  }
@@ -243,16 +239,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!hostapd_hw_skip_mode(iface, mode))
 -			freq = acs_request_scan_add_freqs(iface, mode, freq);
 +			end = acs_request_scan_add_freqs(iface, mode, end);
- 	}
- 
++	}
++
 +	for (added = next; added < end; added++) {
 +		for (pos = start; pos < next; pos++)
 +			if (*pos == *added)
 +				break;
 +		if (pos == next)
 +			*next++ = *added;
-+	}
-+
+ 	}
+ 
 +	return next;
 +}
 +
@@ -284,17 +280,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	*freq = 0;
  
  	if (params.freqs == freq) {
-@@ -1484,7 +1624,8 @@ static int acs_request_scan(struct hosta
- 			return -1;
- 		}
- 
--		wpa_printf(MSG_INFO,
-+		wpa_printf(hostapd_mld_partner_scanning(iface->bss[0]) ?
-+			   MSG_DEBUG : MSG_INFO,
- 			   "Failed to request acs scan ret=%d (%s) - try to scan after %d seconds",
- 			   ret, strerror(-ret), ACS_SCAN_RETRY_INTERVAL);
- 		eloop_cancel_timeout(acs_scan_retry, iface, NULL);
-@@ -1501,6 +1642,17 @@ static int acs_request_scan(struct hosta
+@@ -1501,6 +1641,17 @@ static int acs_request_scan(struct hosta
  
  	iface->scan_cb = acs_scan_complete;
  
@@ -312,92 +298,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
---- a/src/ap/ap_drv_ops.c
-+++ b/src/ap/ap_drv_ops.c
-@@ -774,6 +774,32 @@ bool hostapd_drv_nl80211(struct hostapd_
- }
- 
- 
-+bool hostapd_mld_partner_scanning(struct hostapd_data *hapd)
-+{
-+#ifdef CONFIG_IEEE80211BE
-+	unsigned int i;
-+
-+	if (!hapd->conf->mld_ap || !hapd->iface->interfaces)
-+		return false;
-+
-+	for (i = 0; i < hapd->iface->interfaces->count; i++) {
-+		struct hostapd_iface *h_iface =
-+			hapd->iface->interfaces->iface[i];
-+
-+		if (!h_iface || h_iface == hapd->iface ||
-+		    h_iface->num_bss == 0)
-+			continue;
-+
-+		if (hostapd_is_ml_partner(hapd, h_iface->bss[0]) &&
-+		    h_iface->scan_cb)
-+			return true;
-+	}
-+#endif /* CONFIG_IEEE80211BE */
-+
-+	return false;
-+}
-+
-+
- int hostapd_driver_scan(struct hostapd_data *hapd,
- 			struct wpa_driver_scan_params *params)
- {
-@@ -782,31 +808,12 @@ int hostapd_driver_scan(struct hostapd_d
- 	if (hapd->conf->mld_ap)
- 		params->link_id = hapd->mld_link_id;
- 
--	if (!hapd->iface->scan_cb && hapd->conf->mld_ap &&
--	    hapd->iface->interfaces) {
--		/* A scan event without a matching cookie goes to the partner
--		 * link that waits for scan results, so only one link at a time
--		 * can wait. */
--		unsigned int i;
--
--		for (i = 0; i < hapd->iface->interfaces->count; i++) {
--			struct hostapd_iface *h_iface =
--				hapd->iface->interfaces->iface[i];
--			struct hostapd_data *h_hapd;
--
--			if (!h_iface || h_iface == hapd->iface ||
--			    h_iface->num_bss == 0)
--				continue;
--
--			h_hapd = h_iface->bss[0];
--
--			if (hostapd_is_ml_partner(hapd, h_hapd) &&
--			    h_iface->scan_cb) {
--				wpa_printf(MSG_INFO,
--					   "Scan in progress in a partner link - try to scan later");
--				return -EBUSY;
--			}
--		}
-+	/* A scan event without a matching cookie goes to the partner link that
-+	 * waits for scan results, so only one link at a time can wait. */
-+	if (!hapd->iface->scan_cb && hostapd_mld_partner_scanning(hapd)) {
-+		wpa_printf(MSG_DEBUG,
-+			   "Scan in progress in a partner link - try to scan later");
-+		return -EBUSY;
- 	}
- #endif /* CONFIG_IEEE80211BE */
- 
---- a/src/ap/ap_drv_ops.h
-+++ b/src/ap/ap_drv_ops.h
-@@ -89,6 +89,7 @@ hostapd_get_hw_feature_data(struct hosta
- 			    u16 *flags, u8 *dfs_domain);
- int hostapd_drv_none(struct hostapd_data *hapd);
- bool hostapd_drv_nl80211(struct hostapd_data *hapd);
-+bool hostapd_mld_partner_scanning(struct hostapd_data *hapd);
- int hostapd_driver_scan(struct hostapd_data *hapd,
- 			struct wpa_driver_scan_params *params);
- struct wpa_scan_results * hostapd_driver_get_scan_results(
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2235,22 +2235,13 @@ static void hostapd_single_channel_get_s
+@@ -2274,22 +2274,13 @@ static void hostapd_single_channel_get_s
  }
  
  
@@ -424,7 +327,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	dl_list_for_each_safe(survey, tmp, &survey_results->survey_list,
  			      struct freq_survey, list) {
  		chan = hostapd_get_mode_channel(iface, survey->freq);
-@@ -2261,17 +2252,68 @@ void hostapd_event_get_survey(struct hos
+@@ -2300,17 +2291,68 @@ void hostapd_event_get_survey(struct hos
  		if (!(chan->flag & HOSTAPD_CHAN_SURVEY_LIST_INITIALIZED))
  			continue;
  
@@ -496,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef NEED_AP_MLME
  
  static void hostapd_event_iface_unavailable(struct hostapd_data *hapd)
-@@ -2836,6 +2878,8 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -2887,6 +2929,8 @@ void wpa_supplicant_event(void *ctx, enu
  			data->connect_failed_reason.code);
  		break;
  	case EVENT_SURVEY:

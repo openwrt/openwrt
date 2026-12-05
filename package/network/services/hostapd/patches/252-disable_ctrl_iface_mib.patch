@@ -16,7 +16,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  else
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -2840,6 +2840,7 @@ static int hostapd_ctrl_iface_set_bw(str
+@@ -3057,6 +3057,7 @@ static int hostapd_ctrl_iface_set_bw(str
  #endif /* CONFIG_TESTING_OPTIONS */
  
  
@@ -24,7 +24,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static int hostapd_ctrl_iface_mib(struct hostapd_data *hapd, char *reply,
  				  int reply_size, const char *param)
  {
-@@ -2851,6 +2852,7 @@ static int hostapd_ctrl_iface_mib(struct
+@@ -3068,6 +3069,7 @@ static int hostapd_ctrl_iface_mib(struct
  #endif /* RADIUS_SERVER */
  	return -1;
  }
@@ -32,7 +32,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  
  static int hostapd_ctrl_iface_vendor(struct hostapd_data *hapd, char *cmd,
-@@ -4051,7 +4053,10 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4269,7 +4271,10 @@ static int hostapd_ctrl_iface_receive_pr
  					      struct sockaddr_storage *from,
  					      socklen_t fromlen)
  {
@@ -44,7 +44,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  	os_memcpy(reply, "OK\n", 3);
  	reply_len = 3;
-@@ -4072,6 +4077,7 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4290,6 +4295,7 @@ static int hostapd_ctrl_iface_receive_pr
  						      reply_size);
  	} else if (os_strcmp(buf, "STATUS-DRIVER") == 0) {
  		reply_len = hostapd_drv_status(hapd, reply, reply_size);
@@ -52,7 +52,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  	} else if (os_strcmp(buf, "MIB") == 0) {
  		reply_len = ieee802_11_get_mib(hapd, reply, reply_size);
  		if (reply_len >= 0) {
-@@ -4113,6 +4119,7 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4331,6 +4337,7 @@ static int hostapd_ctrl_iface_receive_pr
  	} else if (os_strncmp(buf, "STA-NEXT ", 9) == 0) {
  		reply_len = hostapd_ctrl_iface_sta_next(hapd, buf + 9, reply,
  							reply_size);
@@ -116,7 +116,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static int hostapd_ctrl_iface_sta_mib(struct hostapd_data *hapd,
  				      struct sta_info *sta,
  				      char *buf, size_t buflen)
-@@ -572,6 +572,7 @@ int hostapd_ctrl_iface_sta_next(struct h
+@@ -586,6 +586,7 @@ int hostapd_ctrl_iface_sta_next(struct h
  	return hostapd_ctrl_iface_sta_mib(hapd, sta->next, buf, buflen);
  }
  
@@ -124,7 +124,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  #ifdef CONFIG_P2P_MANAGER
  static int p2p_manager_disconnect(struct hostapd_data *hapd, u16 stype,
-@@ -1041,12 +1042,12 @@ int hostapd_ctrl_iface_status(struct hos
+@@ -1157,12 +1158,12 @@ int hostapd_ctrl_iface_status(struct hos
  			return len;
  		len += ret;
  	}
@@ -141,7 +141,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  		if (os_snprintf_error(buflen - len, ret))
 --- a/src/ap/ieee802_1x.c
 +++ b/src/ap/ieee802_1x.c
-@@ -2858,6 +2858,8 @@ void ieee802_1x_notify_pre_auth(struct e
+@@ -2859,6 +2859,8 @@ void ieee802_1x_notify_pre_auth(struct e
  }
  
  
@@ -150,7 +150,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static const char * bool_txt(bool val)
  {
  	return val ? "TRUE" : "FALSE";
-@@ -3052,6 +3054,7 @@ int ieee802_1x_get_mib_sta(struct hostap
+@@ -3053,6 +3055,7 @@ int ieee802_1x_get_mib_sta(struct hostap
  	return len;
  }
  
@@ -160,7 +160,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static void ieee802_1x_wnm_notif_send(void *eloop_ctx, void *timeout_ctx)
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
-@@ -6547,6 +6547,8 @@ void wpa_gtk_rekey(struct wpa_authentica
+@@ -6599,6 +6599,8 @@ void wpa_gtk_rekey(struct wpa_authentica
  }
  
  
@@ -169,7 +169,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static const char * wpa_bool_txt(int val)
  {
  	return val ? "TRUE" : "FALSE";
-@@ -6704,7 +6706,7 @@ int wpa_get_mib_sta(struct wpa_state_mac
+@@ -6765,7 +6767,7 @@ int wpa_get_mib_sta(struct wpa_state_mac
  
  	return len;
  }
@@ -180,7 +180,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  {
 --- a/src/rsn_supp/wpa.c
 +++ b/src/rsn_supp/wpa.c
-@@ -4262,6 +4262,7 @@ out:
+@@ -4361,6 +4361,7 @@ out:
  
  
  #ifdef CONFIG_CTRL_IFACE
@@ -188,7 +188,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static u32 wpa_key_mgmt_suite(struct wpa_sm *sm)
  {
  	switch (sm->key_mgmt) {
-@@ -4382,6 +4383,7 @@ int wpa_sm_get_mib(struct wpa_sm *sm, ch
+@@ -4481,6 +4482,7 @@ int wpa_sm_get_mib(struct wpa_sm *sm, ch
  
  	return (int) len;
  }
@@ -198,7 +198,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
 --- a/wpa_supplicant/Makefile
 +++ b/wpa_supplicant/Makefile
-@@ -1083,6 +1083,9 @@ ifdef CONFIG_FILS
+@@ -1115,6 +1115,9 @@ ifdef CONFIG_FILS
  OBJS += ../src/ap/fils_hlp.o
  endif
  ifdef CONFIG_CTRL_IFACE
@@ -207,10 +207,10 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
 +endif
  OBJS += ../src/ap/ctrl_iface_ap.o
  endif
- 
+ ifdef CONFIG_ROBUST_AV
 --- a/wpa_supplicant/ap.c
 +++ b/wpa_supplicant/ap.c
-@@ -1538,7 +1538,7 @@ int wpas_ap_wps_nfc_report_handover(stru
+@@ -1558,7 +1558,7 @@ int wpas_ap_wps_nfc_report_handover(stru
  #endif /* CONFIG_WPS */
  
  
@@ -219,7 +219,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  int ap_ctrl_iface_sta_first(struct wpa_supplicant *wpa_s,
  			    char *buf, size_t buflen)
-@@ -1584,6 +1584,10 @@ int ap_ctrl_iface_sta_next(struct wpa_su
+@@ -1604,6 +1604,10 @@ int ap_ctrl_iface_sta_next(struct wpa_su
  	return hostapd_ctrl_iface_sta_next(hapd, txtaddr, buf, buflen);
  }
  
@@ -232,7 +232,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  				   const char *txtaddr)
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -13563,6 +13563,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14244,6 +14244,7 @@ char * wpa_supplicant_ctrl_iface_process
  	} else if (os_strncmp(buf, "NOTE ", 5) == 0) {
  		wpa_printf(MSG_INFO, "NOTE: %s", buf + 5);
  		wpa_trace_set_context(buf + 5);
@@ -240,7 +240,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  	} else if (os_strcmp(buf, "MIB") == 0) {
  		reply_len = wpa_sm_get_mib(wpa_s->wpa, reply, reply_size);
  		if (reply_len >= 0) {
-@@ -13575,6 +13576,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14256,6 +14257,7 @@ char * wpa_supplicant_ctrl_iface_process
  				reply_size - reply_len);
  #endif /* CONFIG_MACSEC */
  		}
@@ -248,7 +248,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  	} else if (os_strncmp(buf, "STATUS", 6) == 0) {
  		reply_len = wpa_supplicant_ctrl_iface_status(
  			wpa_s, buf + 6, reply, reply_size);
-@@ -14062,6 +14064,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14743,6 +14745,7 @@ char * wpa_supplicant_ctrl_iface_process
  		reply_len = wpa_supplicant_ctrl_iface_bss(
  			wpa_s, buf + 4, reply, reply_size);
  #ifdef CONFIG_AP
@@ -256,7 +256,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  	} else if (os_strcmp(buf, "STA-FIRST") == 0) {
  		reply_len = ap_ctrl_iface_sta_first(wpa_s, reply, reply_size);
  	} else if (os_strncmp(buf, "STA ", 4) == 0) {
-@@ -14070,6 +14073,7 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14751,6 +14754,7 @@ char * wpa_supplicant_ctrl_iface_process
  	} else if (os_strncmp(buf, "STA-NEXT ", 9) == 0) {
  		reply_len = ap_ctrl_iface_sta_next(wpa_s, buf + 9, reply,
  						   reply_size);

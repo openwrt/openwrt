@@ -76,19 +76,29 @@ headers of the mac80211 patches.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -400,6 +400,7 @@ static inline int hostapd_drv_stop_ap(st
+ 	if (!hapd->driver || !hapd->driver->stop_ap || !hapd->drv_priv)
+ 		return 0;
+ #ifdef CONFIG_IEEE80211BE
++	hapd->eht_mld_beacon_start_held = false;
+ 	if (hapd->conf->mld_ap)
+ 		link_id = hapd->mld_link_id;
+ #endif /* CONFIG_IEEE80211BE */
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2792,6 +2792,9 @@ static int __ieee802_11_set_beacon(struc
- 	bool twt_he_responder = false;
+@@ -2870,6 +2870,9 @@ static int __ieee802_11_set_beacon(struc
  	int res, ret = -1, i;
  	struct hostapd_hw_modes *mode;
+ 	struct hostapd_channel_info info;
 +#ifdef CONFIG_IEEE80211BE
 +	bool was_set = hapd->beacon_set_done;
 +#endif /* CONFIG_IEEE80211BE */
  
  	if (hostapd_beacon_held(hapd))
  		return 0;
-@@ -2913,10 +2916,17 @@ static int __ieee802_11_set_beacon(struc
+@@ -3004,10 +3007,17 @@ static int __ieee802_11_set_beacon(struc
  
  	res = hostapd_drv_set_ap(hapd, &params);
  	hostapd_free_ap_extra_ies(hapd, beacon, proberesp, assocresp);
@@ -108,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3050,6 +3050,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3101,6 +3101,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -579,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	os_free(hapd->probereq_cb);
-@@ -5729,6 +6072,29 @@ void hostapd_chan_switch_config(struct h
+@@ -5755,6 +6098,29 @@ void hostapd_chan_switch_config(struct h
  }
  
  
@@ -609,7 +619,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_switch_channel(struct hostapd_data *hapd,
  			   struct csa_settings *settings)
  {
-@@ -5751,6 +6117,7 @@ int hostapd_switch_channel(struct hostap
+@@ -5777,6 +6143,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -617,7 +627,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
  		return ret;
-@@ -5958,10 +6325,12 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -5984,10 +6351,12 @@ int hostapd_cca_start(struct hostapd_ifa
  		}
  
  		ret = hostapd_drv_switch_color(bss, &settings);
@@ -634,7 +644,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		free_beacon_data(&settings.beacon_after);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -555,6 +555,16 @@ struct hostapd_data {
+@@ -544,6 +544,16 @@ struct hostapd_data {
  	struct os_reltime eht_mld_link_removal_due;
  	bool eht_mld_link_removal_expired;
  	unsigned int eht_mld_link_removal_tx;
@@ -651,7 +661,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Critical Update flag set until EVENT_CRIT_UPDATE_DONE */
  	bool eht_mld_crit_update;
  	u32 eht_mld_crit_update_id;
-@@ -1034,6 +1044,9 @@ u64 hostapd_link_remove_expiry_ms(struct
+@@ -1030,6 +1040,9 @@ u64 hostapd_link_remove_expiry_ms(struct
  u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);
@@ -663,18 +673,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 hostapd_get_mld_id(struct hostapd_data *hapd);
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -2593,6 +2593,10 @@ struct wpa_driver_capa {
+@@ -2642,6 +2642,10 @@ struct wpa_driver_capa {
  /** Driver advertises a TID-to-link mapping of an AP MLD and reports its steps
   * with EVENT_ADV_TTLM */
- #define WPA_DRIVER_FLAGS2_AP_ADV_TTLM		0x0000008000000000ULL
+ #define WPA_DRIVER_FLAGS2_AP_ADV_TTLM		0x0000020000000000ULL
 +/** Driver counts the AP Removal Timer of a Reconfiguration Multi-Link element
 + * in the Beacon frames and reports its expiry with
 + * EVENT_AP_REMOVAL_TIMER_EXPIRED */
-+#define WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD	0x0000010000000000ULL
++#define WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD	0x0000040000000000ULL
  	u64 flags2;
- 
- #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -6751,6 +6755,14 @@ enum wpa_event_type {
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -6872,6 +6876,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.adv_ttlm.
  	 */
  	EVENT_ADV_TTLM,
@@ -689,7 +699,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7757,6 +7769,15 @@ union wpa_event_data {
+@@ -7895,6 +7907,15 @@ union wpa_event_data {
  	} adv_ttlm;
  
  	/**
@@ -707,8 +717,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct pasn_auth pasn_auth;
 --- a/src/drivers/driver_common.c
 +++ b/src/drivers/driver_common.c
-@@ -112,6 +112,7 @@ const char * event_to_string(enum wpa_ev
- 	E2S(PEER_MEASUREMENT_COMPLETE);
+@@ -113,6 +113,7 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(ROAM_STATUS);
  	E2S(CRIT_UPDATE_DONE);
  	E2S(ADV_TTLM);
 +	E2S(AP_REMOVAL_TIMER_EXPIRED);
@@ -717,7 +727,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211_capa.c
 +++ b/src/drivers/driver_nl80211_capa.c
-@@ -613,6 +613,9 @@ static void wiphy_info_ext_feature_flags
+@@ -616,6 +616,9 @@ static void wiphy_info_ext_feature_flags
  			      NL80211_EXT_FEATURE_AP_ADV_TTLM))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_ADV_TTLM;
  	if (ext_feature_isset(ext_features, len,
@@ -729,7 +739,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -946,15 +946,12 @@ out:
+@@ -948,15 +948,12 @@ out:
  #endif /* CONFIG_DRIVER_NL80211_QCA */
  
  
@@ -748,7 +758,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	nla_for_each_nested(link, mlo_links, rem_links) {
  		struct nlattr *tb[NL80211_ATTR_MAX + 1];
  		int link_id;
-@@ -969,9 +966,23 @@ static void mlme_event_link_removal(stru
+@@ -971,9 +968,23 @@ static void mlme_event_link_removal(stru
  		if (link_id >= MAX_NUM_MLD_LINKS)
  			continue;
  
@@ -773,7 +783,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	drv->sta_mlo_info.valid_links &= ~removed_links;
  	drv->sta_mlo_info.req_links &= ~removed_links;
  
-@@ -987,6 +998,24 @@ static void mlme_event_link_removal(stru
+@@ -1002,6 +1013,24 @@ static void mlme_event_link_removal(stru
  }
  
  
@@ -798,7 +808,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
  			       enum nl80211_commands cmd, bool qca_roam_auth,
  			       struct nlattr *status,
-@@ -5203,7 +5232,11 @@ static void do_process_drv_event(struct
+@@ -5405,7 +5434,11 @@ static void do_process_drv_event(struct
  		break;
  #endif /* CONFIG_IEEE80211AX */
  	case NL80211_CMD_LINKS_REMOVED:
@@ -813,7 +823,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nl80211_crit_update_done_event(bss, tb);
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1391,6 +1391,10 @@
+@@ -1393,6 +1393,10 @@
   *	setup links due to AP MLD removing the corresponding affiliated APs with
   *	Multi-Link reconfiguration. %NL80211_ATTR_MLO_LINKS is used to provide
   *	information about the removed STA MLD setup links.
@@ -824,7 +834,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
   *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7371,6 +7375,21 @@ enum nl80211_feature_flags {
+@@ -7394,6 +7398,21 @@ enum nl80211_feature_flags {
   *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
   *	enables is a critical update (35.3.10), so the request also needs
   *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
@@ -846,7 +856,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7458,6 +7477,9 @@ enum nl80211_ext_feature_index {
+@@ -7481,6 +7500,9 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
  	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_ADV_TTLM,
@@ -856,13 +866,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new features before the definition below */
  	NUM_NL80211_EXT_FEATURES,
---- a/src/ap/ap_drv_ops.h
-+++ b/src/ap/ap_drv_ops.h
-@@ -399,6 +399,7 @@ static inline int hostapd_drv_stop_ap(st
- 	if (!hapd->driver || !hapd->driver->stop_ap || !hapd->drv_priv)
- 		return 0;
- #ifdef CONFIG_IEEE80211BE
-+	hapd->eht_mld_beacon_start_held = false;
- 	if (hapd->conf->mld_ap)
- 		link_id = hapd->mld_link_id;
- #endif /* CONFIG_IEEE80211BE */

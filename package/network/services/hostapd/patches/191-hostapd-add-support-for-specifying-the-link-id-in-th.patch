@@ -17,7 +17,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5209,6 +5209,16 @@ static int hostapd_config_fill(struct ho
+@@ -5255,6 +5255,16 @@ static int hostapd_config_fill(struct ho
  		conf->punct_acs_threshold = val;
  	} else if (os_strcmp(buf, "mld_ap") == 0) {
  		bss->mld_ap = !!atoi(pos);
@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # as the AP MLD MAC address. If not set, the current interface hardware address
 --- a/src/ap/ap_config.c
 +++ b/src/ap/ap_config.c
-@@ -180,6 +180,9 @@ void hostapd_config_defaults_bss(struct
+@@ -191,6 +191,9 @@ void hostapd_config_defaults_bss(struct
  #endif /* CONFIG_PASN */
  	bss->urnm_mfpr_x20 = -1;
  	bss->urnm_mfpr = -1;
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bss->pmksa_caching_privacy = 0;
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1002,6 +1002,9 @@ struct hostapd_bss_config {
+@@ -1020,6 +1020,9 @@ struct hostapd_bss_config {
  	/* The AP's MLD MAC address within the AP MLD */
  	u8 mld_addr[ETH_ALEN];
  
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * If set indicate the AP as disabled in the RNR element included in the
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -3266,13 +3266,23 @@ static int hostapd_mld_unused_link_id(st
+@@ -3277,13 +3277,23 @@ static int hostapd_mld_unused_link_id(st
  static int hostapd_bss_alloc_link_id(struct hostapd_data *hapd,
  				     struct hostapd_mld *mld)
  {

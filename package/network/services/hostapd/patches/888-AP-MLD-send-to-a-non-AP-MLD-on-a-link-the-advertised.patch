@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ap_drv_ops.c
 +++ b/src/ap/ap_drv_ops.c
-@@ -938,8 +938,16 @@ int hostapd_drv_send_mlme(struct hostapd
+@@ -978,8 +978,16 @@ int hostapd_drv_send_mlme(struct hostapd
  	int link_id = -1;
  
  #ifdef CONFIG_IEEE80211BE
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (!hapd->driver || !hapd->driver->send_mlme || !hapd->drv_priv)
-@@ -960,7 +968,7 @@ int hostapd_drv_sta_deauth(struct hostap
+@@ -1000,7 +1008,7 @@ int hostapd_drv_sta_deauth(struct hostap
  	if (hapd->conf->mld_ap) {
  		struct sta_info *sta = ap_get_sta(hapd, addr);
  
@@ -58,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ap_sta_is_mld(hapd, sta))
  			own_addr = hapd->mld->mld_addr;
  	}
-@@ -983,7 +991,7 @@ int hostapd_drv_sta_disassoc(struct host
+@@ -1023,7 +1031,7 @@ int hostapd_drv_sta_disassoc(struct host
  	if (hapd->conf->mld_ap) {
  		struct sta_info *sta = ap_get_sta(hapd, addr);
  
@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ap_sta_is_mld(hapd, sta))
  			own_addr = hapd->mld->mld_addr;
  	}
-@@ -1084,6 +1092,9 @@ static int hapd_drv_send_action(struct h
+@@ -1124,6 +1132,9 @@ static int hapd_drv_send_action(struct h
  		bssid = wildcard_bssid;
  #ifdef CONFIG_IEEE80211BE
  	} else if (hapd->conf->mld_ap) {
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		sta = ap_get_sta(hapd, dst);
  
  		if (ap_sta_is_mld(hapd, sta)) {
-@@ -1091,9 +1102,17 @@ static int hapd_drv_send_action(struct h
+@@ -1131,9 +1142,17 @@ static int hapd_drv_send_action(struct h
  			bssid = own_addr;
  		}
  
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -337,6 +337,8 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -340,6 +340,8 @@ void hostapd_link_reconf_resp_tx_status(
  					const struct ieee80211_mgmt *mgmt,
  					size_t len, int ok);
  u16 hostapd_mld_neg_ttlm_capa(struct hostapd_data *hapd);
@@ -109,7 +109,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     const struct ieee80211_mgmt *mgmt,
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -2913,6 +2913,10 @@ static u16 hostapd_sta_setup_links(struc
+@@ -2899,6 +2899,10 @@ static u16 hostapd_sta_setup_links(struc
  }
  
  
@@ -120,7 +120,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u16 hostapd_neg_ttlm_links(const struct eht_neg_ttlm *ttlm)
  {
  	u16 links = 0;
-@@ -2925,6 +2929,37 @@ static u16 hostapd_neg_ttlm_links(const
+@@ -2911,6 +2915,37 @@ static u16 hostapd_neg_ttlm_links(const
  }
  
  
@@ -172,7 +172,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hapd, sta->addr, buf, len,
 --- a/src/ap/wpa_auth_glue.c
 +++ b/src/ap/wpa_auth_glue.c
-@@ -730,6 +730,8 @@ int hostapd_wpa_auth_send_eapol(void *ct
+@@ -736,6 +736,8 @@ int hostapd_wpa_auth_send_eapol(void *ct
  		if (ap_sta_is_mld(hapd, sta) &&
  		    (sta->flags & WLAN_STA_AUTHORIZED))
  			link_id = -1;

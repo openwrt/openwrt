@@ -1087,11 +1087,13 @@ uc_hostapd_bss_rename(uc_vm_t *vm, size_t nargs)
 	for (sta = hapd->sta_list; sta; sta = sta->next) {
 		char cur_name[IFNAMSIZ + 1], new_name[IFNAMSIZ + 1];
 
-		if (!sta->wds_vlan)
+		if (!sta->wds_vlan_id)
 			continue;
 
-		snprintf(cur_name, sizeof(cur_name), "%s.sta%d", prev_ifname, sta->aid);
-		snprintf(new_name, sizeof(new_name), "%s.sta%d", ifname, sta->aid);
+		snprintf(cur_name, sizeof(cur_name), "%s.sta%d", prev_ifname,
+			 sta->wds_vlan_id);
+		snprintf(new_name, sizeof(new_name), "%s.sta%d", ifname,
+			 sta->wds_vlan_id);
 		hostapd_drv_if_rename(hapd, WPA_IF_AP_VLAN, cur_name, new_name);
 	}
 

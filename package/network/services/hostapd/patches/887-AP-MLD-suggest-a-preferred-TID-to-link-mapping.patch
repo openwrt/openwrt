@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -598,6 +598,8 @@ struct hostapd_sta_info {
+@@ -592,6 +592,8 @@ struct hostapd_sta_info {
  };
  
  #ifdef CONFIG_IEEE80211BE
@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   * struct hostapd_mld - hostapd per-mld data structure
   */
-@@ -629,6 +631,16 @@ struct hostapd_mld {
+@@ -628,6 +630,16 @@ struct hostapd_mld {
  	struct os_reltime adv_ttlm_established;
  	u64 adv_ttlm_cookie;
  
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	char *ctrl_interface; /* Directory for UNIX domain sockets */
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -7001,6 +7001,7 @@ static u16 send_assoc_resp(struct hostap
+@@ -8554,6 +8554,7 @@ static u16 send_assoc_resp(struct hostap
  		if (ap_sta_is_mld(hapd, sta)) {
  			buflen += hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  			buflen += hostapd_eid_eht_ml_assoc_len(hapd, sta);
@@ -73,7 +73,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -348,9 +348,16 @@ void hostapd_neg_ttlm_assoc_cb(struct ho
+@@ -351,9 +351,16 @@ void hostapd_neg_ttlm_assoc_cb(struct ho
  void hostapd_neg_ttlm_assoc_req(struct hostapd_data *hapd,
  				struct sta_info *sta,
  				const struct ieee802_11_elems *elems);
@@ -99,8 +99,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#include "beacon.h"
  
  
- static u16 ieee80211_eht_ppet_size(u16 ppe_thres_hdr, const u8 *phy_cap_info)
-@@ -1706,6 +1707,9 @@ struct sta_info * hostapd_ml_move_assoc_
+ 
+@@ -1687,6 +1688,9 @@ struct sta_info * hostapd_ml_move_assoc_
  	assoc_sta->neg_ttlm_req_dflt = sta->neg_ttlm_req_dflt;
  	assoc_sta->neg_ttlm_req_token = sta->neg_ttlm_req_token;
  	assoc_sta->neg_ttlm_req = sta->neg_ttlm_req;
@@ -110,7 +110,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -2879,13 +2883,13 @@ out:
+@@ -2865,13 +2869,13 @@ out:
  
  /* The TID-To-Link Mapping Negotiation Support of the AP MLD, as its bits of
   * the MLD Capabilities And Operations subfield, or 0 where the driver does not
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    !(hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_NEG_TTLM) ||
  	    capa == EHT_ML_MLD_CAPA_TID_TO_LINK_MAP_ALL_TO_ONE)
  		return 0;
-@@ -2921,6 +2925,27 @@ static u16 hostapd_neg_ttlm_links(const
+@@ -2907,6 +2911,27 @@ static u16 hostapd_neg_ttlm_links(const
  }
  
  
@@ -154,7 +154,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* IEEE Std 802.11be-2024, 35.3.7.2.3. Only one element for both directions
   * is accepted, with a map for every TID, since a TID without a map would map
   * to no link. */
-@@ -2930,8 +2955,6 @@ static u16 hostapd_neg_ttlm_parse(struct
+@@ -2916,8 +2941,6 @@ static u16 hostapd_neg_ttlm_parse(struct
  				  struct eht_neg_ttlm *ttlm, bool *dflt)
  {
  	u16 capa = hostapd_mld_neg_ttlm_capa(hapd);
@@ -163,7 +163,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 control, map_size;
  	const u8 *pos, *end;
  	int tid;
-@@ -2963,18 +2986,8 @@ static u16 hostapd_neg_ttlm_parse(struct
+@@ -2949,18 +2972,8 @@ static u16 hostapd_neg_ttlm_parse(struct
  		u16 map = map_size == 1 ? *pos : WPA_GET_LE16(pos);
  
  		pos += map_size;
@@ -184,7 +184,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
  
  		ttlm->dlink[tid] = map;
-@@ -2985,6 +2998,106 @@ static u16 hostapd_neg_ttlm_parse(struct
+@@ -2971,6 +2984,106 @@ static u16 hostapd_neg_ttlm_parse(struct
  }
  
  
@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int hostapd_neg_ttlm_apply(struct hostapd_data *hapd,
  				  struct sta_info *sta,
  				  const struct eht_neg_ttlm *ttlm)
-@@ -3007,12 +3120,16 @@ static int hostapd_neg_ttlm_apply(struct
+@@ -2993,12 +3106,16 @@ static int hostapd_neg_ttlm_apply(struct
  
  static int hostapd_send_neg_ttlm_action(struct hostapd_data *hapd,
  					struct sta_info *sta, u8 action,
@@ -310,7 +310,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memset(buf, 0, sizeof(buf));
  	mgmt->frame_control = IEEE80211_FC(WLAN_FC_TYPE_MGMT,
  					   WLAN_FC_STYPE_ACTION);
-@@ -3028,6 +3145,11 @@ static int hostapd_send_neg_ttlm_action(
+@@ -3014,6 +3131,11 @@ static int hostapd_send_neg_ttlm_action(
  		pos += 2;
  	}
  
@@ -322,7 +322,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hostapd_drv_send_mlme(hapd, buf, pos - buf, 0, NULL, 0, 0);
  }
  
-@@ -3037,7 +3159,8 @@ void hostapd_neg_ttlm_teardown(struct ho
+@@ -3023,7 +3145,8 @@ void hostapd_neg_ttlm_teardown(struct ho
  {
  	sta->neg_ttlm_req_pending = false;
  	hostapd_send_neg_ttlm_action(hapd, sta,
@@ -332,7 +332,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_neg_ttlm_apply(hapd, sta, NULL);
  }
  
-@@ -3049,10 +3172,13 @@ static void hostapd_rx_neg_ttlm_req(stru
+@@ -3035,10 +3158,13 @@ static void hostapd_rx_neg_ttlm_req(stru
  	const u8 *pos = (const u8 *) mgmt + IEEE80211_HDRLEN + 2;
  	const u8 *end = (const u8 *) mgmt + len;
  	u16 status = WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (end - pos < 1)
  		return;
-@@ -3069,6 +3195,14 @@ static void hostapd_rx_neg_ttlm_req(stru
+@@ -3055,6 +3181,14 @@ static void hostapd_rx_neg_ttlm_req(stru
  						&sta->neg_ttlm_req,
  						&sta->neg_ttlm_req_dflt);
  
@@ -361,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Negotiated TTLM Request from " MACSTR
  		   " dialog_token=%u status=%u",
-@@ -3082,7 +3216,8 @@ static void hostapd_rx_neg_ttlm_req(stru
+@@ -3068,7 +3202,8 @@ static void hostapd_rx_neg_ttlm_req(stru
  	/* The station is awake on the link of its request */
  	if (hostapd_send_neg_ttlm_action(hapd, sta,
  					 WLAN_PROT_EHT_T2L_MAPPING_RESPONSE,
@@ -371,7 +371,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		sta->neg_ttlm_req_pending = false;
  }
  
-@@ -3145,13 +3280,27 @@ void hostapd_neg_ttlm_assoc_req(struct h
+@@ -3131,13 +3266,27 @@ void hostapd_neg_ttlm_assoc_req(struct h
  }
  
  
@@ -403,7 +403,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    (hostapd_neg_ttlm_links(&sta->neg_ttlm_req) &
  	     ~hostapd_sta_setup_links(sta))) {
  		sta->neg_ttlm_assoc = false;
-@@ -3161,17 +3310,62 @@ u8 * hostapd_eid_neg_ttlm_assoc(struct h
+@@ -3147,17 +3296,62 @@ u8 * hostapd_eid_neg_ttlm_assoc(struct h
  			   " rejected for a refused link", MAC2STR(sta->addr));
  	}
  
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -3214,6 +3408,45 @@ void hostapd_neg_ttlm_adv_request(struct
+@@ -3200,6 +3394,45 @@ void hostapd_neg_ttlm_adv_request(struct
  }
  
  
@@ -521,7 +521,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2070,6 +2070,10 @@ void ap_sta_set_authorized_event(struct
+@@ -2081,6 +2081,10 @@ void ap_sta_set_authorized_event(struct
  
  	if (authorized)
  		hostapd_ucode_sta_connected(hapd, sta);
@@ -534,7 +534,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (sta->p2p_ie != NULL &&
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -376,6 +376,12 @@ struct sta_info {
+@@ -382,6 +382,12 @@ struct sta_info {
  	/* The (Re)Association Request frame asked for a mapping */
  	bool neg_ttlm_assoc;
  	bool neg_ttlm_assoc_reject;

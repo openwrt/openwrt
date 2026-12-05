@@ -186,7 +186,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* ACCOUNTING_H */
 --- a/src/ap/authsrv.c
 +++ b/src/ap/authsrv.c
-@@ -387,6 +387,9 @@ int authsrv_init(struct hostapd_data *ha
+@@ -388,6 +388,9 @@ int authsrv_init(struct hostapd_data *ha
  #ifdef EAP_SIM_DB
  		hapd->eap_sim_db_priv = first->eap_sim_db_priv;
  #endif /* EAP_SIM_DB */
@@ -196,7 +196,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return 0;
  	}
  #endif /* CONFIG_IEEE80211BE */
-@@ -504,6 +507,41 @@ int authsrv_init(struct hostapd_data *ha
+@@ -509,6 +512,41 @@ int authsrv_init(struct hostapd_data *ha
  }
  
  
@@ -261,7 +261,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_NO_RADIUS */
  
  	ssid = &hapd->conf->ssid;
-@@ -6235,6 +6236,28 @@ int hostapd_mld_add_link(struct hostapd_
+@@ -6261,6 +6262,28 @@ int hostapd_mld_add_link(struct hostapd_
  }
  
  
@@ -290,7 +290,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_mld_remove_link(struct hostapd_data *hapd)
  {
  	struct hostapd_mld *mld = hapd->mld;
-@@ -6276,6 +6299,10 @@ int hostapd_mld_remove_link(struct hosta
+@@ -6302,6 +6325,10 @@ int hostapd_mld_remove_link(struct hosta
  			hostapd_mld_move_vlan_list(hapd, next_fbss);
  
  		mld->fbss = next_fbss;
@@ -314,7 +314,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_NO_RADIUS */
 --- a/src/ap/ieee802_1x.c
 +++ b/src/ap/ieee802_1x.c
-@@ -2678,6 +2678,54 @@ void ieee802_1x_erp_flush(struct hostapd
+@@ -2679,6 +2679,54 @@ void ieee802_1x_erp_flush(struct hostapd
  }
  
  
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_1x_deinit(struct hostapd_data *hapd)
  {
  #ifdef CONFIG_IEEE80211BE
-@@ -2694,6 +2742,11 @@ void ieee802_1x_deinit(struct hostapd_da
+@@ -2695,6 +2743,11 @@ void ieee802_1x_deinit(struct hostapd_da
  	eloop_cancel_timeout(ieee802_1x_rekey, hapd, NULL);
  #endif /* CONFIG_WEP */
  
@@ -426,7 +426,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				u8 *_rand, u8 *kc, u8 *sres,
 --- a/src/radius/radius_client.c
 +++ b/src/radius/radius_client.c
-@@ -324,6 +324,102 @@ int radius_client_register(struct radius
+@@ -328,6 +328,102 @@ int radius_client_register(struct radius
  
  
  /**
@@ -529,7 +529,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * radius_client_set_interim_erro_cb - Register an interim acct error callback
   * @radius: RADIUS client context from radius_client_init()
   * @addr: Station address from the failed message
-@@ -342,6 +438,24 @@ void radius_client_set_interim_error_cb(
+@@ -346,6 +442,24 @@ void radius_client_set_interim_error_cb(
  }
  
  

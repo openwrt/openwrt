@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -4271,7 +4271,7 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4489,7 +4489,7 @@ static int hostapd_ctrl_iface_receive_pr
  		if (hostapd_ctrl_iface_disable(hapd->iface))
  			reply_len = -1;
  	} else if (os_strcmp(buf, "UPDATE_BEACON") == 0) {
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} else if (os_strncmp(buf, "RADAR ", 6) == 0) {
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2737,6 +2737,18 @@ void ieee802_11_free_ap_params(struct wp
+@@ -2814,6 +2814,18 @@ void ieee802_11_free_ap_params(struct wp
  }
  
  
@@ -54,9 +54,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct wpa_driver_ap_params params;
-@@ -2749,6 +2761,9 @@ static int __ieee802_11_set_beacon(struc
- 	int res, ret = -1, i;
+@@ -2827,6 +2839,9 @@ static int __ieee802_11_set_beacon(struc
  	struct hostapd_hw_modes *mode;
+ 	struct hostapd_channel_info info;
  
 +	if (hostapd_beacon_held(hapd))
 +		return 0;
@@ -64,7 +64,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hapd->drv_priv) {
  		wpa_printf(MSG_ERROR, "Interface is disabled");
  		return -1;
-@@ -3318,6 +3333,9 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3409,6 +3424,9 @@ int ieee802_11_set_beacon(struct hostapd
  	struct hostapd_data *link_bss;
  #endif /* CONFIG_IEEE80211BE */
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = __ieee802_11_set_beacon(hapd);
  	if (ret != 0)
  		return ret;
-@@ -3371,6 +3389,13 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3462,6 +3480,13 @@ int ieee802_11_set_beacon(struct hostapd
  }
  
  
@@ -100,7 +100,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee802_11_build_ap_params(struct hostapd_data *hapd,
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2542,8 +2542,7 @@ static void hostapd_iface_enable(struct
+@@ -2581,8 +2581,7 @@ static void hostapd_iface_enable(struct
  		else
  			hostapd_reconfig_encryption(hapd);
  		hapd->reenable_beacon = 1;

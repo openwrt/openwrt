@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8459,7 +8459,8 @@ static int handle_action(struct hostapd_
+@@ -10077,7 +10077,8 @@ static int handle_action(struct hostapd_
  	struct sta_info *sta;
  	u8 *action __maybe_unused;
  
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_DEBUG,
  			       "handle_action - too short payload (len=%lu)",
-@@ -9207,6 +9208,11 @@ skip_update:
+@@ -10867,6 +10868,11 @@ skip_update:
  
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
  		wpa_printf(MSG_DEBUG, "Enable 4-address WDS mode for STA "
  			   MACSTR " based on pending request",
-@@ -9419,6 +9425,14 @@ static void handle_action_cb(struct host
+@@ -11095,6 +11101,14 @@ static void handle_action_cb(struct host
  		hostapd_link_reconf_resp_tx_status(hapd, sta, mgmt, len, ok);
  		return;
  	}
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifndef CONFIG_NO_RRM
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -336,6 +336,16 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -339,6 +339,16 @@ void hostapd_link_reconf_resp_tx_status(
  					struct sta_info *sta,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len, int ok);
@@ -117,7 +117,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 * hostapd_eid_eht_ml_tid_to_link_map(struct hostapd_data *hapd, u8 *eid,
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1685,6 +1685,12 @@ struct sta_info * hostapd_ml_move_assoc_
+@@ -1666,6 +1666,12 @@ struct sta_info * hostapd_ml_move_assoc_
  		  sizeof(sta->scs_configured));
  	os_memset(sta->scs_configured, 0, sizeof(sta->scs_configured));
  #endif /* CONFIG_ROBUST_AV */
@@ -130,7 +130,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -2856,6 +2862,294 @@ out:
+@@ -2842,6 +2848,294 @@ out:
  }
  
  
@@ -425,7 +425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -2876,6 +3170,12 @@ void ieee802_11_rx_protected_eht_action(
+@@ -2862,6 +3156,12 @@ void ieee802_11_rx_protected_eht_action(
  			wpa_printf(MSG_INFO,
  				   "MLD: Link Reconf Request processing failed");
  		return;
@@ -440,7 +440,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -363,6 +363,16 @@ struct sta_info {
+@@ -369,6 +369,16 @@ struct sta_info {
  	u8 mld_assoc_link_id;
  	struct link_reconf_req_list *reconf_req;
  	bool link_removal_tx;
@@ -459,7 +459,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -3207,6 +3207,12 @@ static int nl80211_action_subscribe_ap(s
+@@ -3230,6 +3230,12 @@ static int nl80211_action_subscribe_ap(s
  	/* Protected EHT - Link Reconfiguration Request */
  	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x0b", 2) < 0)
  		ret = -1;

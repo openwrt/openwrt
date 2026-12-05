@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -6681,7 +6681,7 @@ int ieee80211_ml_process_link(struct hos
+@@ -8224,7 +8224,7 @@ int ieee80211_ml_process_link(struct hos
  		   hapd->mld_link_id, sta->aid);
  
  	sta->flags |= WLAN_STA_AUTH | WLAN_STA_ASSOC_REQ_OK;
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -1654,6 +1654,43 @@ int ap_sta_set_vlan(struct hostapd_data
+@@ -1665,6 +1665,43 @@ int ap_sta_set_vlan(struct hostapd_data
  }
  
  
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -449,6 +449,8 @@ int ap_sta_wps_cancel(struct hostapd_dat
+@@ -460,6 +460,8 @@ int ap_sta_wps_cancel(struct hostapd_dat
  int ap_sta_bind_vlan(struct hostapd_data *hapd, struct sta_info *sta);
  int ap_sta_set_vlan(struct hostapd_data *hapd, struct sta_info *sta,
  		    struct vlan_description *vlan_desc);

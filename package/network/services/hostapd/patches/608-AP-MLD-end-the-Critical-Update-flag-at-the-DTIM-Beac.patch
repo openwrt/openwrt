@@ -32,9 +32,20 @@ the attribute numbers match the kernel headers of mac80211 patch 004.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2949,6 +2949,8 @@ static int __ieee802_11_set_beacon(struc
+ 
+ #ifdef CONFIG_IEEE80211BE
+ 	params.punct_bitmap = iconf->punct_bitmap;
++	if (hapd->eht_mld_crit_update)
++		params.crit_update_id = hapd->eht_mld_crit_update_id;
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	info = (struct hostapd_channel_info) {
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3035,6 +3035,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3086,6 +3086,10 @@ void hostapd_wpa_event(void *ctx, enum w
  			   hapd->conf->iface);
  		hostapd_mld_interface_freed(hapd);
  		break;
@@ -149,7 +160,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(hapd->probereq_cb);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -555,6 +555,9 @@ struct hostapd_data {
+@@ -544,6 +544,9 @@ struct hostapd_data {
  	struct os_reltime eht_mld_link_removal_due;
  	bool eht_mld_link_removal_expired;
  	unsigned int eht_mld_link_removal_tx;
@@ -159,7 +170,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_NAN_USD
-@@ -1001,6 +1004,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -997,6 +1000,7 @@ struct hostapd_data * hostapd_mld_get_li
  					       u8 link_id);
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
@@ -167,19 +178,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u64 hostapd_link_remove_expiry_ms(struct hostapd_data *hapd);
  u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
---- a/src/drivers/driver_common.c
-+++ b/src/drivers/driver_common.c
-@@ -110,6 +110,7 @@ const char * event_to_string(enum wpa_ev
- 	E2S(NAN_CHAN_EVACUATION);
- 	E2S(PEER_MEASUREMENT_RESULT);
- 	E2S(PEER_MEASUREMENT_COMPLETE);
-+	E2S(CRIT_UPDATE_DONE);
- 	}
- 
- 	return "UNKNOWN";
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -1930,6 +1930,13 @@ struct wpa_driver_ap_params {
+@@ -1966,6 +1966,13 @@ struct wpa_driver_ap_params {
  	u8 mld_link_id;
  
  	/**
@@ -193,20 +194,20 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * psk - PSK passed to the driver for 4-way handshake offload
  	 */
  	u8 psk[PMK_LEN];
-@@ -2580,6 +2587,9 @@ struct wpa_driver_capa {
- #define WPA_DRIVER_FLAGS2_PMKSA_PRIVACY		0x0000001000000000ULL
- /** Driver supports MAC address filter for remain-on-channel */
+@@ -2629,6 +2636,9 @@ struct wpa_driver_capa {
  #define WPA_DRIVER_FLAGS2_ROC_ADDR_FILTER	0x0000002000000000ULL
+ /** Driver supports adding OKC derived PMKID in (Re)Association Request frame */
+ #define WPA_DRIVER_FLAGS2_OKC_PMKID_IN_ASSOC	0x0000004000000000ULL
 +/** Driver ends the Critical Update flag of an AP link after the DTIM Beacon
 + * and reports it with EVENT_CRIT_UPDATE_DONE, see crit_update_id */
-+#define WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE	0x0000004000000000ULL
++#define WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE	0x0000010000000000ULL
  	u64 flags2;
- 
- #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -6700,6 +6710,14 @@ enum wpa_event_type {
- 	 * measurement session identified by the cookie has ended.
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -6821,6 +6831,14 @@ enum wpa_event_type {
+ 	 * is not exposed through this event interface.
  	 */
- 	EVENT_PEER_MEASUREMENT_COMPLETE,
+ 	EVENT_ROAM_STATUS,
 +
 +	/**
 +	 * EVENT_CRIT_UPDATE_DONE - The Critical Update flag of an AP link
@@ -218,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -7670,6 +7688,16 @@ union wpa_event_data {
+@@ -7808,6 +7826,16 @@ union wpa_event_data {
  	} bss_color_collision;
  
  	/**
@@ -235,9 +236,36 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * struct pasn_auth - Data for EVENT_PASN_AUTH
  	 */
  	struct pasn_auth pasn_auth;
+--- a/src/drivers/driver_common.c
++++ b/src/drivers/driver_common.c
+@@ -111,6 +111,7 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(PEER_MEASUREMENT_RESULT);
+ 	E2S(PEER_MEASUREMENT_COMPLETE);
+ 	E2S(ROAM_STATUS);
++	E2S(CRIT_UPDATE_DONE);
+ 	}
+ 
+ 	return "UNKNOWN";
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -5912,6 +5912,14 @@ static int wpa_driver_nl80211_set_ap(voi
+ 			goto fail;
+ 	}
+ 
++	if (params->crit_update_id) {
++		wpa_printf(MSG_DEBUG, "nl80211: crit_update_id=%u",
++			   params->crit_update_id);
++		if (nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
++				params->crit_update_id))
++			goto fail;
++	}
++
+ 	if (params->proberesp && params->proberesp_len) {
+ 		wpa_hexdump(MSG_DEBUG, "nl80211: proberesp (offload)",
+ 			    params->proberesp, params->proberesp_len);
 --- a/src/drivers/driver_nl80211_capa.c
 +++ b/src/drivers/driver_nl80211_capa.c
-@@ -607,6 +607,9 @@ static void wiphy_info_ext_feature_flags
+@@ -610,6 +610,9 @@ static void wiphy_info_ext_feature_flags
  			      NL80211_EXT_FEATURE_ROC_ADDR_FILTER))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_ROC_ADDR_FILTER;
  	if (ext_feature_isset(ext_features, len,
@@ -249,15 +277,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -199,6 +199,7 @@ static const char * nl80211_command_to_s
- 	C2S(NL80211_CMD_NAN_CHANNEL_EVAC)
- 	C2S(NL80211_CMD_START_PD)
- 	C2S(NL80211_CMD_STOP_PD)
-+	C2S(NL80211_CMD_CRIT_UPDATE_DONE)
- 	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
+@@ -205,6 +205,7 @@ static const char * nl80211_command_to_s
  	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
  	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
-@@ -4830,6 +4831,39 @@ process_incumbt_intf_event:
+ 	C2S(NL80211_CMD_COMPLETED_SMD_TRANSITION)
++	C2S(NL80211_CMD_CRIT_UPDATE_DONE)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S
+@@ -5032,6 +5033,39 @@ static void nl80211_start_ap(struct i802
  }
  
  
@@ -297,7 +325,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void do_process_drv_event(struct i802_bss *bss, int cmd,
  				 struct nlattr **tb)
  {
-@@ -5102,6 +5136,9 @@ static void do_process_drv_event(struct
+@@ -5304,6 +5338,9 @@ static void do_process_drv_event(struct
  	case NL80211_CMD_LINKS_REMOVED:
  		mlme_event_link_removal(drv, tb[NL80211_ATTR_MLO_LINKS]);
  		break;
@@ -307,37 +335,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case NL80211_CMD_ASSOC_MLO_RECONF:
  		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
  		break;
---- a/src/ap/beacon.c
-+++ b/src/ap/beacon.c
-@@ -2871,6 +2871,8 @@ static int __ieee802_11_set_beacon(struc
- 
- #ifdef CONFIG_IEEE80211BE
- 	params.punct_bitmap = iconf->punct_bitmap;
-+	if (hapd->eht_mld_crit_update)
-+		params.crit_update_id = hapd->eht_mld_crit_update_id;
- #endif /* CONFIG_IEEE80211BE */
- 
- 	if (cmode &&
---- a/src/drivers/driver_nl80211.c
-+++ b/src/drivers/driver_nl80211.c
-@@ -5886,6 +5886,14 @@ static int wpa_driver_nl80211_set_ap(voi
- 			goto fail;
- 	}
- 
-+	if (params->crit_update_id) {
-+		wpa_printf(MSG_DEBUG, "nl80211: crit_update_id=%u",
-+			   params->crit_update_id);
-+		if (nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
-+				params->crit_update_id))
-+			goto fail;
-+	}
-+
- 	if (params->proberesp && params->proberesp_len) {
- 		wpa_hexdump(MSG_DEBUG, "nl80211: proberesp (offload)",
- 			    params->proberesp, params->proberesp_len);
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1548,6 +1548,14 @@
+@@ -1559,6 +1559,14 @@
   *	addresses (%NL80211_ATTR_MLO_LINKS, each nested link with
   *	%NL80211_ATTR_MLO_LINK_ID, %NL80211_ATTR_BSSID and %NL80211_ATTR_MAC).
   *
@@ -352,7 +352,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1835,6 +1843,8 @@ enum nl80211_commands {
+@@ -1846,6 +1854,8 @@ enum nl80211_commands {
  	NL80211_CMD_EXECUTE_SMD_TRANSITION,
  	NL80211_CMD_COMPLETED_SMD_TRANSITION,
  
@@ -361,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3326,6 +3336,12 @@ enum nl80211_commands {
+@@ -3338,6 +3348,12 @@ enum nl80211_commands {
   *
   * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
   *	requires protected TWT support (flag attribute)
@@ -374,7 +374,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -3933,6 +3949,7 @@ enum nl80211_attrs {
+@@ -3945,6 +3961,7 @@ enum nl80211_attrs {
  	NL80211_ATTR_CIP_CAPABILITIES,
  
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
@@ -382,7 +382,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add attributes here, update the policy in nl80211.c */
  
-@@ -7265,6 +7282,21 @@ enum nl80211_feature_flags {
+@@ -7288,6 +7305,21 @@ enum nl80211_feature_flags {
   *
   * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
   *	%NL80211_CMD_UPDATE_BEACON.
@@ -404,7 +404,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7350,6 +7382,7 @@ enum nl80211_ext_feature_index {
+@@ -7373,6 +7405,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_PROBE_AP,
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,
