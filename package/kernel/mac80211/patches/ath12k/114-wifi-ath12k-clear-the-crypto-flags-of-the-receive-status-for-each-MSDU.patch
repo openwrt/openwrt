@@ -1,0 +1,45 @@
+From 9d53df8f2892cadf97699ddc2adb2c3e82c66d71 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:17:12 +0100
+Subject: [PATCH ath-next v2 5/6] wifi: ath12k: clear the crypto flags of the
+ receive status for each MSDU
+
+ath12k_wifi7_dp_rx_process_received_packets() keeps one
+ieee80211_rx_status for all MSDUs that a REO reap returns, and
+ath12k_wifi7_dp_rx_h_mpdu() fills it for each of them. As in ath11k, it
+clears RX_FLAG_DECRYPTED, RX_FLAG_IV_STRIPPED and RX_FLAG_MMIC_STRIPPED
+of the MSDU before, but not RX_FLAG_MIC_STRIPPED, RX_FLAG_ICV_STRIPPED
+and RX_FLAG_PN_VALIDATED, which it also sets for a decrypted MSDU.
+
+ath12k_get_dot11_hdr_from_rx_desc() drops RX_FLAG_PN_VALIDATED from a
+group-addressed MSDU that was decapped to Ethernet, but a decrypted
+group-addressed MSDU in native Wi-Fi decap that follows a decrypted
+unicast MSDU in one reap would reach mac80211 with
+RX_FLAG_PN_VALIDATED, and ieee80211_crypto_ccmp_decrypt() and
+ieee80211_crypto_gcmp_decrypt() then skip the replay check of the
+group key. Whether a reap holds such a pair depends, as in ath11k, on
+whether the firmware delivers group-addressed MSDUs through the REO
+destination ring.
+
+Clear the three flags with the other per-MPDU flags.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -390,7 +390,10 @@ static int ath12k_wifi7_dp_rx_h_mpdu(str
+ 			     RX_FLAG_MMIC_ERROR |
+ 			     RX_FLAG_DECRYPTED |
+ 			     RX_FLAG_IV_STRIPPED |
+-			     RX_FLAG_MMIC_STRIPPED);
++			     RX_FLAG_MMIC_STRIPPED |
++			     RX_FLAG_MIC_STRIPPED |
++			     RX_FLAG_ICV_STRIPPED |
++			     RX_FLAG_PN_VALIDATED);
+ 
+ 	if (err_bitmap & HAL_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;
