@@ -1,0 +1,37 @@
+From 7697fee533e2fe452320dece9e6ee7b2e6449793 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 5 Dec 2026 11:41:57 +0100
+Subject: [PATCH] zyimage: include endian.h on all hosts
+
+Commit 9cf0f6e00e39 ("zyimage: make output byte order explicit")
+includes <sys/endian.h> on every host except Linux. The macOS 15 SDK
+that ships with Xcode 16 does not have that header, so the build fails
+there.
+
+Include <endian.h> like the other tools do. In the OpenWrt build it
+comes from the compat header in staging_dir/host/include, which
+provides htole32(). The zyimage output does not change.
+
+Fixes: 9cf0f6e00e39 ("zyimage: make output byte order explicit")
+Reported-by: Georgi Valkov <gvalkov@gmail.com>
+Link: https://github.com/openwrt/openwrt/pull/27192#issuecomment-7434107234
+Tested-by: Georgi Valkov <gvalkov@gmail.com> # macOS
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ src/zyimage.c | 4 ----
+ 1 file changed, 4 deletions(-)
+
+--- a/src/zyimage.c
++++ b/src/zyimage.c
+@@ -8,11 +8,7 @@
+ #include <sys/types.h>
+ #include <string.h>
+ #include <unistd.h>
+-#if defined(__linux__)
+ #include <endian.h>
+-#else
+-#include <sys/endian.h>
+-#endif
+ 
+ #define szbuf 32768
+ 
