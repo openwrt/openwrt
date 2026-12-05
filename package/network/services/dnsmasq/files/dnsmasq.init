@@ -180,8 +180,16 @@ append_connmark_allowlist() {
 	xappend "--connmark-allowlist=$1"
 }
 
+# An interface that is not up has no layer 3 device. The device of its
+# configuration is the same one for most protocols, and with the name of the
+# interface in its place dnsmasq would not leave out a notinterface entry.
+listen_device() {
+	network_get_device "$1" "$2" || network_get_physdev "$1" "$2" ||
+		eval "$1=\$2"
+}
+
 append_interface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--interface=$ifname"
 }
 
@@ -190,7 +198,7 @@ append_listenaddress() {
 }
 
 append_notinterface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--except-interface=$ifname"
 }
 
@@ -918,11 +926,7 @@ dnsmasq_start()
 	config_get_bool disabled "$cfg" disabled 0
 	[ "$disabled" -gt 0 ] && return 0
 
-	# The VRF and the interfaces of the instance are not known at boot, and
-	# without them it would collide with the other instances. The interface
-	# triggers start it later.
 	config_get vrf "$cfg" vrf
-	[ -n "$BOOT" ] && [ -n "$vrf" ] && return 0
 
 	# reset list of DOMAINS, DNS servers and EXTRA mounts (for each dnsmasq instance)
 	DNS_SERVERS=""
@@ -1065,10 +1069,8 @@ dnsmasq_start()
 		config_list_foreach "$cfg" "connmark_allowlist" append_connmark_allowlist
 	}
 
-	[ -n "$BOOT" ] || {
-		config_list_foreach "$cfg" "interface" append_interface
-		config_list_foreach "$cfg" "notinterface" append_notinterface
-	}
+	config_list_foreach "$cfg" "interface" append_interface
+	config_list_foreach "$cfg" "notinterface" append_notinterface
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
@@ -1226,7 +1228,7 @@ dnsmasq_start()
 	config_foreach filter_dnsmasq domain dhcp_domain_add "$cfg"
 	config_foreach filter_dnsmasq hostrecord dhcp_hostrecord_add "$cfg"
 	config_foreach filter_dnsmasq dnsrr dhcp_dnsrr_add "$cfg"
-	[ -n "$BOOT" ] || config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
+	config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
 
 	echo >> "$CONFIGFILE_TMP"
 	config_foreach filter_dnsmasq srvhost dhcp_srv_add "$cfg"
@@ -1243,13 +1245,13 @@ dnsmasq_start()
 		# Enable RA feature for when/if it is constructed,
 		# and RA is selected per interface pool (RA, DHCP, or both),
 		# but no one (should) want RA broadcast in syslog
-		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 		xappend "--enable-ra"
 		xappend "--quiet-ra"
 		append_bool "$cfg" quietdhcp "--quiet-dhcp6"
 
 	elif [ "$DNSMASQ_DHCP_VER" -gt 0 ] ; then
-		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 	fi
 
 
@@ -1309,17 +1311,35 @@ dnsmasq_start()
 	procd_close_instance
 }
 
+# Does this host resolve through the instance?
+dnsmasq_localuse()
+{
+	local noresolv resolvfile localuse=1
+
+	config_get_bool noresolv "$1" noresolv 0
+	config_get resolvfile "$1" resolvfile /tmp/resolv.conf.d/resolv.conf.auto
+
+	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
+	config_get_bool localuse "$1" localuse "$localuse"
+	[ "$localuse" -gt 0 ]
+}
+
 dnsmasq_stop()
 {
 	local cfg="$1"
-	local noresolv resolvfile localuse=1
+	local others=""
 
-	config_get_bool noresolv "$cfg" noresolv 0
-	config_get resolvfile "$cfg" "resolvfile"
+	# When only one of several instances is stopped, another one that
+	# this host resolves through may still be running.
+	[ -n "$instance" ] && {
+		check_other() {
+			[ "$1" != "$cfg" ] && dnsmasq_localuse "$1" &&
+				service_running "$1" && others=1
+		}
+		config_foreach check_other dnsmasq
+	}
 
-	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
-	config_get_bool localuse "$cfg" localuse "$localuse"
-	[ "$localuse" -gt 0 ] && {
+	dnsmasq_localuse "$cfg" && [ -z "$others" ] && {
 		ln -sf resolv.conf.auto "$RESOLVCONF.$cfg"
 		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
 		dnsmasq_resolvconf_link
@@ -1339,6 +1359,20 @@ add_interface_trigger()
 	[ -n "$interface" ] && [ $ignore -eq 0 ] && trigger_interfaces="$trigger_interfaces $interface"
 }
 
+add_listen_trigger()
+{
+	local interface interfaces notinterfaces ifname
+
+	# The device of a listed interface is looked up when the configuration
+	# is written. Write it again once an interface that was not up is.
+	config_get interfaces "$1" interface
+	config_get notinterfaces "$1" notinterface
+	for interface in $interfaces $notinterfaces; do
+		network_get_device ifname "$interface" ||
+			trigger_interfaces="$trigger_interfaces $interface"
+	done
+}
+
 add_vrf_trigger()
 {
 	local vrf interface
@@ -1346,8 +1380,8 @@ add_vrf_trigger()
 	config_get vrf "$1" vrf
 	[ -n "$vrf" ] || return 0
 
-	# The instance is not started at boot. Its interfaces may have no
-	# dhcp section, and without interfaces any interface has to start it.
+	# The interfaces of the instance may have no dhcp section, and
+	# without interfaces any interface has to start it.
 	config_get interface "$1" interface
 	[ -n "$interface" ] || vrf_trigger=1
 	trigger_interfaces="$trigger_interfaces $interface"
@@ -1362,16 +1396,25 @@ service_triggers()
 	config_load dhcp
 	config_foreach add_interface_trigger dhcp
 	config_foreach add_interface_trigger relay
+	config_foreach add_listen_trigger dnsmasq
 	config_foreach add_vrf_trigger dnsmasq
 
 	for interface in $(printf '%s\n' $trigger_interfaces | sort -u); do
 		procd_add_interface_trigger "interface.*" "$interface" /etc/init.d/dnsmasq reload
 	done
 
-	[ -n "$vrf_trigger" ] &&
+	# Nothing is started at boot. The first interface that comes up starts
+	# the service, also when no section names an interface. That reload
+	# sets the triggers again, without this one.
+	[ -n "$vrf_trigger$BOOT" ] &&
 		procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/dnsmasq reload
 }
 
+# No device has an address before netifd runs, not even the loopback
+# device, so dnsmasq could not answer anyone. Its interfaces are not known
+# either, and without them it would take the DNS port on every address that
+# appears, also on those that are meant for another server. Only set the
+# triggers at boot.
 boot()
 {
 	BOOT=1
@@ -1384,6 +1427,8 @@ start_service() {
 	local first_instance=""
 
 	. /lib/functions/network.sh
+
+	[ -n "$BOOT" ] && return 0
 
 	config_cb() {
 		local type="$1"
@@ -1423,8 +1468,42 @@ start_service() {
 }
 
 reload_service() {
+	local instance="$1"
+	local cfg running=""
+
+	# The configuration file and what procd holds of the instance, less
+	# the state of its process
+	instance_sum() {
+		{
+			cat "${BASECONFIGFILE}.$1" 2>/dev/null
+			ubus call service list '{ "name": "dnsmasq", "verbose": true }' |
+				jsonfilter -e "@.dnsmasq.instances['$1']" |
+				sed -E 's/"(running|pid|exit_code)": *[^,}]*,? *//g'
+		} | md5sum | cut -d" " -f1
+	}
+
+	check_running() {
+		service_running "$1" && running="$running $1:$(instance_sum "$1")"
+	}
+
+	if [ -n "$instance" ]; then
+		check_running "$instance"
+	else
+		config_load dhcp
+		config_foreach check_running dnsmasq
+	fi
+
 	rc_procd start_service "$@"
-	procd_send_signal dnsmasq "$@"
+
+	# SIGHUP makes a running instance read its hosts files again. An
+	# instance that this reload starts, or that procd restarts because
+	# its configuration file or its parameters have changed, has just
+	# read them, and the signal would reach it before dnsmasq runs in
+	# its jail. That ends the instance or leaves it without a listener.
+	for cfg in $running; do
+		[ "${cfg#*:}" = "$(instance_sum "${cfg%%:*}")" ] &&
+			procd_send_signal dnsmasq "${cfg%%:*}"
+	done
 }
 
 stop_service() {
