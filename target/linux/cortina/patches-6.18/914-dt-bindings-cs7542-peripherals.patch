@@ -1,4 +1,4 @@
-From deb265060ee6a44e17422db1f8b0747fa5d5c2ac Mon Sep 17 00:00:00 2001
+From 1babe4b1fc0db85a036cc1ac110425cab7c42167 Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
 Date: Mon, 23 Nov 2026 22:09:26 +0300
 Subject: [PATCH] dt-bindings: add prepared CS7542 peripheral bindings
@@ -27,12 +27,12 @@ Link: https://lore.kernel.org/all/9facd8eabb9d0c2bbe816117481dd624aa8c1f04.camel
 ---
  .../bindings/mtd/cortina,cs7542-nand.yaml     |  90 ++++++++++
  .../bindings/net/cortina,cs7542-ethernet.yaml | 162 ++++++++++++++++++
- .../bindings/net/cortina,cs7542-mdio.yaml     |  52 ++++++
+ .../bindings/net/cortina,cs7542-mdio.yaml     |  55 ++++++
  .../bindings/pci/cortina,cs7542-pcie.yaml     | 158 +++++++++++++++++
  .../bindings/phy/cortina,cs7542-serdes.yaml   |  67 ++++++++
  .../bindings/rng/cortina,cs7542-trng.yaml     |  43 +++++
  .../bindings/rtc/cortina,cs7542-rtc.yaml      |  48 ++++++
- 7 files changed, 620 insertions(+)
+ 7 files changed, 623 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/mtd/cortina,cs7542-nand.yaml
  create mode 100644 Documentation/devicetree/bindings/net/cortina,cs7542-ethernet.yaml
  create mode 100644 Documentation/devicetree/bindings/net/cortina,cs7542-mdio.yaml
@@ -301,7 +301,7 @@ Link: https://lore.kernel.org/all/9facd8eabb9d0c2bbe816117481dd624aa8c1f04.camel
 +    };
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/cortina,cs7542-mdio.yaml
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,55 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -315,6 +315,7 @@ Link: https://lore.kernel.org/all/9facd8eabb9d0c2bbe816117481dd624aa8c1f04.camel
 +
 +description:
 +  Clause 22 MDIO controller with a programmable 16-bit MDC prescaler.
++  Firmware configures the prescaler before the operating system starts.
 +
 +allOf:
 +  - $ref: mdio.yaml#
@@ -329,6 +330,8 @@ Link: https://lore.kernel.org/all/9facd8eabb9d0c2bbe816117481dd624aa8c1f04.camel
 +  clocks:
 +    maxItems: 1
 +    description: APB input clock
++
++  clock-frequency: false
 +
 +  suppress-preamble: false
 +
