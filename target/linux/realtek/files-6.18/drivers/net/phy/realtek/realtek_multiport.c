@@ -42,6 +42,7 @@
 #define RTL821X_MAC_SDS_PAGE(sds, page)	(0x404 + (sds) * 0x20 + (page))
 
 #define RTL_PHYSR			MII_RESV2
+#define RTL_PHYSR_MDI			BIT(1)	/* else MDI-X */
 #define RTL_PHYSR_DUPLEX		BIT(3)
 #define RTL_PHYSR_SPEEDL		GENMASK(5, 4)
 #define RTL_PHYSR_SPEEDH		GENMASK(10, 9)
@@ -51,6 +52,10 @@
 #define RTL821X_SRAM_ADDR		0x1b
 #define RTL821X_SRAM_DATA		0x1c
 
+#define RTL821X_PHYCR1			0x18
+#define RTL821X_PHYCR1_ALDPS_ENABLE	BIT(2)
+#define RTL821X_PHYCR1_MDI_MANUAL	BIT(9)
+#define RTL821X_PHYCR1_MDI		BIT(8)	/* with MDI_MANUAL, else MDI-X */
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
 
@@ -339,7 +344,7 @@ static void rtl8214fc_power_set(struct phy_device *phydev, int port, bool on)
 
 static int rtl8214fc_suspend(struct phy_device *phydev)
 {
-	rtl8214fc_power_set(phydev, PORT_MII, false);
+	rtl8214fc_power_set(phydev, PORT_TP, false);
 	rtl8214fc_power_set(phydev, PORT_FIBRE, false);
 
 	return 0;
@@ -349,7 +354,7 @@ static int rtl8214fc_resume(struct phy_device *phydev)
 {
 	bool set_fibre = rtl8214fc_media_is_fibre(phydev);
 
-	rtl8214fc_power_set(phydev, PORT_MII, !set_fibre);
+	rtl8214fc_power_set(phydev, PORT_TP, !set_fibre);
 	rtl8214fc_power_set(phydev, PORT_FIBRE, set_fibre);
 
 	return 0;
@@ -377,7 +382,7 @@ static void rtl8214fc_media_set(struct phy_device *phydev, bool set_fibre)
 	phy_unlock_mdio_bus(phydev);
 
 	if (!phydev->suspended) {
-		rtl8214fc_power_set(phydev, PORT_MII, !set_fibre);
+		rtl8214fc_power_set(phydev, PORT_TP, !set_fibre);
 		rtl8214fc_power_set(phydev, PORT_FIBRE, set_fibre);
 	}
 }
@@ -385,6 +390,8 @@ static void rtl8214fc_media_set(struct phy_device *phydev, bool set_fibre)
 static int rtl8214fc_set_tunable(struct phy_device *phydev,
 				 struct ethtool_tunable *tuna, const void *data)
 {
+	u16 val;
+
 	/*
 	 * The RTL8214FC driver usually detects insertion of SFP modules and automatically toggles
 	 * between copper and fiber. There may be cases where the user wants to switch the port on
@@ -398,6 +405,21 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 	case ETHTOOL_PHY_DOWNSHIFT:
 		rtl8214fc_media_set(phydev, !rtl8214fc_media_is_fibre(phydev));
 		return 0;
+	case ETHTOOL_PHY_EDPD:
+		/* Link down power saving (ALDPS) of the copper side, on after reset */
+		switch (*(const u16 *)data) {
+		case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
+			val = RTL821X_PHYCR1_ALDPS_ENABLE;
+			break;
+		case ETHTOOL_PHY_EDPD_DISABLE:
+			val = 0;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		return phy_modify_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
+					RTL821X_PHYCR1_ALDPS_ENABLE, val);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -406,8 +428,24 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 static int rtl8214fc_get_tunable(struct phy_device *phydev,
 				 struct ethtool_tunable *tuna, void *data)
 {
-	/* Needed to make rtl8214fc_set_tunable() work */
-	return 0;
+	int val;
+
+	switch (tuna->id) {
+	case ETHTOOL_PHY_DOWNSHIFT:
+		/* The media of the port, see rtl8214fc_set_tunable() */
+		*(u8 *)data = rtl8214fc_media_is_fibre(phydev);
+		return 0;
+	case ETHTOOL_PHY_EDPD:
+		val = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1);
+		if (val < 0)
+			return val;
+
+		*(u16 *)data = val & RTL821X_PHYCR1_ALDPS_ENABLE ?
+			       ETHTOOL_PHY_EDPD_DFLT_TX_MSECS : ETHTOOL_PHY_EDPD_DISABLE;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static int rtl8214fc_get_features(struct phy_device *phydev)
@@ -435,12 +473,20 @@ static int rtl8214fc_read_status(struct phy_device *phydev)
 	bool changed;
 	int ret;
 
+	phydev->mdix = ETH_TP_MDI_INVALID;
 	if (rtl8214fc_media_is_fibre(phydev)) {
 		phydev->port = PORT_FIBRE;
 		ret = genphy_c37_read_status(phydev, &changed);
 	} else {
-		phydev->port = PORT_MII; /* for now aligend with rest of code */
+		phydev->port = PORT_TP;
 		ret = genphy_read_status(phydev);
+		if (!ret && phydev->link) {
+			ret = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL_PHYSR);
+			if (ret >= 0) {
+				phydev->mdix = ret & RTL_PHYSR_MDI ? ETH_TP_MDI : ETH_TP_MDI_X;
+				ret = 0;
+			}
+		}
 	}
 
 	/* Report a latched drop consumed by the recovery worker. */
@@ -865,6 +911,29 @@ static int rtl8214qf_read_status(struct phy_device *phydev)
 	return genphy_c37_read_status(phydev, &changed);
 }
 
+/* Returns 1 if the crossover mode of the copper side changed, 0 if not, or an error */
+static int rtl8214fc_config_mdix(struct phy_device *phydev)
+{
+	u16 mask = RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI, val;
+
+	switch (phydev->mdix_ctrl) {
+	case ETH_TP_MDI:
+		val = RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI;
+		break;
+	case ETH_TP_MDI_X:
+		val = RTL821X_PHYCR1_MDI_MANUAL;
+		break;
+	case ETH_TP_MDI_AUTO:
+		mask = RTL821X_PHYCR1_MDI_MANUAL;
+		val = 0;
+		break;
+	default:
+		return 0;
+	}
+
+	return phy_modify_paged_changed(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1, mask, val);
+}
+
 static int rtl8214fc_config_aneg(struct phy_device *phydev)
 {
 	int ret;
@@ -876,7 +945,9 @@ static int rtl8214fc_config_aneg(struct phy_device *phydev)
 		}
 		ret = genphy_c37_config_aneg(phydev);
 	} else {
-		ret = genphy_config_aneg(phydev);
+		ret = rtl8214fc_config_mdix(phydev);
+		if (ret >= 0)
+			ret = __genphy_config_aneg(phydev, ret);
 	}
 
 	return ret;
@@ -1265,6 +1336,7 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 
 	priv->phydev = phydev;
 	phydev->priv = priv;
+	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
 	INIT_DELAYED_WORK(&priv->fibre_rx_work, rtl8214fc_fibre_rx_work);
 	ret = devm_add_action_or_reset(dev, rtl8214fc_cancel_fibre_rx_work, priv);
 	if (ret)
