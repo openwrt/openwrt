@@ -57,6 +57,14 @@ define Device/JH7100
   IMAGE/sdcard.img.gz := boot-scr-jh7100 | riscv-sdcard | append-metadata | libdeflate-gzip
 endef
 
+define Device/beaglev-starlight
+  $(call Device/JH7100)
+  DEVICE_VENDOR := BeagleV
+  DEVICE_MODEL := Starlight
+  DEVICE_DTS := jh7100-beaglev-starlight
+endef
+TARGET_DEVICES += beaglev-starlight
+
 define Device/visionfive2-v1.2a
   DEVICE_VENDOR := StarFive
   DEVICE_MODEL := VisionFive2 v1.2a
@@ -72,14 +80,6 @@ define Device/visionfive2-v1.3b
   DEVICE_PACKAGES := kmod-eeprom-at24 kmod-leds-gpio uboot-envtools
 endef
 TARGET_DEVICES += visionfive2-v1.3b
-
-define Device/beaglev-starlight
-  $(call Device/JH7100)
-  DEVICE_VENDOR := BeagleV
-  DEVICE_MODEL := Starlight
-  DEVICE_DTS := jh7100-beaglev-starlight
-endef
-TARGET_DEVICES += beaglev-starlight
 
 define Device/visionfive-v1
   $(call Device/JH7100)
