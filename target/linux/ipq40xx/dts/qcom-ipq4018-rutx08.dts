@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qcom-ipq4018-rutx-shiftreg.dtsi"
+#include "qcom-ipq4018-rutx-dsa-3lan.dtsi"
+
+/ {
+	model = "Teltonika RUTX08";
+	compatible = "teltonika,rutx08";
+
+	aliases {
+		label-mac-device = &gmac;
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+
+		gpio_out {
+			gpio-export,name = "gpio_out";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		gpio_in {
+			gpio-export,name = "gpio_in";
+			gpio-export,input = <0>;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
