@@ -289,6 +289,7 @@ struct rteth_ctrl {
 	spinlock_t		rx_lock;
 	struct rteth_rx_info	rx_info[RTETH_RX_RINGS];
 	struct rteth_rx_data	*rx_data;
+	unsigned int		rx_headroom;	/* chosen at ring setup, see rteth_rx_headroom() */
 	bool			napi_enabled;
 	/* transmit handling */
 	dma_addr_t		tx_dma;
