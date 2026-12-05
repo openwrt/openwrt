@@ -1,0 +1,31 @@
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Subject: [PATCH] i2c: i2c-gpio: Release a shared SCL before it can be requested again
+
+Releasing the last reference to a shared SCL removes it from the list
+and drops the list lock before it releases the GPIO. An adapter sharing
+the pin that probes in between finds no entry and requests the GPIO,
+which is still held, so its probe fails with -EBUSY instead of deferring.
+
+Release the GPIO while the list lock is still held.
+
+Fixes: 645c3d7d07fa ("i2c: i2c-gpio: Enhance driver for buses with shared SCL")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+Link: https://lore.kernel.org/r/20261202-i2c-gpio-shared-sda-v2-1-7b6afaa5ab2a@wizle.tech
+---
+ drivers/i2c/busses/i2c-gpio.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/i2c/busses/i2c-gpio.c
++++ b/drivers/i2c/busses/i2c-gpio.c
+@@ -512,8 +512,9 @@ static void i2c_gpio_cleanup_scl(struct
+ 		return;
+ 
+ 	list_del(&scl->list);
+-	mutex_unlock(&i2c_gpio_scl_list_lock);
++	/* An adapter that finds no entry requests the pin, so it must be free by then */
+ 	gpiod_put(scl->gpio);
++	mutex_unlock(&i2c_gpio_scl_list_lock);
+ 	i2c_gpio_free_scl(scl);
+ }
+ 
