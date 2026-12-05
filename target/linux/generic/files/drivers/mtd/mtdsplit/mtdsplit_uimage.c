@@ -16,7 +16,6 @@
 #include <linux/vmalloc.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/partitions.h>
-#include <linux/version.h>
 #include <linux/byteorder/generic.h>
 #include <linux/of.h>
 #include <dt-bindings/mtd/partitions/uimage.h>

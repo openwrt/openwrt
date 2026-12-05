@@ -25,7 +25,6 @@
 #include <linux/switch.h>
 #include <linux/delay.h>
 #include <linux/phy.h>
-#include <linux/version.h>
 
 //#define DEBUG 1
 
