@@ -1,0 +1,63 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 18:00:00 +0100
+Subject: [PATCH] MLD STA: keep the network of a removed configured link
+
+Since commit 8b6b48625585 ("Support non-AP MLD bssid match with an AP
+MLD for 4-way handshake"), a network with bssid set matches only where
+the association BSSID or the BSSID of a valid link is the configured
+BSSID. The configured BSSID of an AP MLD is always a link BSSID, because
+wpa_scan_res_match() compares the BSSIDs of the links. When the AP MLD
+removes that link (IEEE Std 802.11be-2024, 35.3.6.3) or the station
+deletes it with a Link Reconfiguration, the association continues on
+the other links, but the next PTK rekey finds no network ("WPA: No SSID
+info found (msg 1 of 4)") and the AP disconnects the station with
+reason 15. The BSS entry of a link that the AP MLD removed is gone
+before the rekey, so the configured BSSID cannot be found through it.
+
+Also match the current network while the association BSSID is the AP
+MLD address of the association, unless the BSS table holds the
+configured BSSID with another AP MLD address. A roam of the network to
+another AP MLD, or a configured BSSID of another AP MLD, still fails
+the 4-way handshake while the BSS entry of the configured BSSID is in
+the table. Where that entry expired, such a network matches as it did
+before commit 8b6b48625585.
+
+This needs the association BSSID to stay the AP MLD address at the
+removal of the association link (nl80211: keep the AP MLD address at a
+move of the association link); without that change, commit c1593dfbdc65
+("nl80211: Select a new association link on link removal") sets it to a
+link BSSID and this check does not apply.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/wpa_supplicant/wpa_supplicant.c
++++ b/wpa_supplicant/wpa_supplicant.c
+@@ -7049,10 +7049,11 @@ static int owe_trans_ssid_match(struct w
+ #endif /* CONFIG_OWE */
+ 
+ 
+-static bool wpas_get_ssid_match_bssid(const struct wpa_supplicant *wpa_s,
++static bool wpas_get_ssid_match_bssid(struct wpa_supplicant *wpa_s,
+ 				      const struct wpa_ssid *ssid,
+ 				      const u8 *assoc_bssid)
+ {
++	struct wpa_bss *bss;
+ 	int link_id;
+ 
+ 	if (!ssid->bssid_set)
+@@ -7070,7 +7071,14 @@ static bool wpas_get_ssid_match_bssid(co
+ 			return true;
+ 	}
+ 
+-	return false;
++	/* A removed link takes the configured BSSID out of valid_links while
++	 * the association with the AP MLD continues. */
++	if (ssid != wpa_s->current_ssid ||
++	    !ether_addr_equal(assoc_bssid, wpa_s->ap_mld_addr))
++		return false;
++
++	bss = wpa_bss_get_bssid(wpa_s, ssid->bssid);
++	return !bss || ether_addr_equal(bss->mld_addr, wpa_s->ap_mld_addr);
+ }
+ 
+ /**
