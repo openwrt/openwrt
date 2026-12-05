@@ -311,7 +311,8 @@ platform_do_upgrade() {
 	huasifei,wh3000-pro-nand|\
 	huasifei,wh3000r-nand|\
 	jiorouter,ax6000-jidu6101|\
-	jiorouter,ax6000-jidu6j01)
+	jiorouter,ax6000-jidu6j01|\
+	wwgate,ax3000-v2)
 		CI_UBIPART="ubi"
 		nand_do_upgrade "$1"
 		;;
