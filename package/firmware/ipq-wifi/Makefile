@@ -6,9 +6,9 @@ PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/firmware/qca-wireless.git
-PKG_SOURCE_DATE:=2026-11-16
-PKG_SOURCE_VERSION:=c832ed2cfbd42350bc2f683175952d341f737ec0
-PKG_MIRROR_HASH:=46756b986f0182a4b317eca478c3fa3733dc585f6a56c4f99704944436360509
+PKG_SOURCE_DATE:=2026-12-01
+PKG_SOURCE_VERSION:=1910b7aed2617a02bda9fe8593270c7f383aa930
+PKG_MIRROR_HASH:=b196d6d87c37a36813861e75b2c3c7f3fb749f84dc7912a98eb67bc0e63eb1b4
 PKG_FLAGS:=nonshared
 
 include $(INCLUDE_DIR)/package.mk
@@ -84,6 +84,7 @@ ALLWIFIBOARDS:= \
 	netgear_rbk40 \
 	netgear_rbk750 \
 	netgear_rbk850 \
+	netgear_rbk860 \
 	netgear_sxk80 \
 	netgear_wax214 \
 	netgear_wax218 \
@@ -305,6 +306,7 @@ $(eval $(call generate-ipq-wifi-package,netgear_rbk350,Netgear RBK350))
 $(eval $(call generate-ipq-wifi-package,netgear_rbk40,Netgear RBK40))
 $(eval $(call generate-ipq-wifi-package,netgear_rbk750,Netgear RBK750))
 $(eval $(call generate-ipq-wifi-package,netgear_rbk850,Netgear RBK850))
+$(eval $(call generate-ipq-wifi-package,netgear_rbk860,Netgear RBK860))
 $(eval $(call generate-ipq-wifi-package,netgear_sxk80,Netgear SXK80))
 $(eval $(call generate-ipq-wifi-package,netgear_wax214,Netgear WAX214))
 $(eval $(call generate-ipq-wifi-package,netgear_wax218,Netgear WAX218))
