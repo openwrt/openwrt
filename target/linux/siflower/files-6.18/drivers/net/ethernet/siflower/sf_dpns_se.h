@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef __SF_DPNS_SE_H__
 #define __SF_DPNS_SE_H__
 #include "dpns.h"
@@ -38,7 +39,7 @@
 
 #define SE_CONFIG1			0x18000c
 #define  SE_UNUC_SPL_CNT_MODE		BIT(30)
-#define  SE_L2_HASH_POLY_SEL(x)		GENMASK((x) * 3 + 2, (x) * 3)
+#define  SE_L2_HASH_POLY_SEL0		GENMASK(2, 0)
 
 #define SE_CONFIG2			0x180010
 #define  SE_EVACT_TABLE_VALID		BIT(31)
@@ -58,6 +59,44 @@
 #define  SE_MACSPL_MODE			BIT(5)
 #define  SE_L2_AGE_CLR_AFTER_RD		BIT(4)
 #define  SE_L2_SEG_NUM_MINUS1		GENMASK(3, 0)
+
+#define SE_SPL_CONFIG0			0x180028
+
+#define SE_TCAM_BLK_CONFIG0		0x190008
+#define  SE_TCAM_BLK_CFG(blk, use)	((use) << (3 * (blk)))
+#define   SE_TCAM_VFP			0
+#define   SE_TCAM_L3UC			1
+#define   SE_TCAM_L3MC			2
+#define   SE_TCAM_IACL			3
+#define   SE_TCAM_EACL			4
+
+/* NPU pipeline stages */
+#define NPU_IVLAN_VID_MPP_CFG		0x008000
+#define  IVLAN_VID_PORT_BASED_EN	BIT(18)
+#define NPU_IVLAN_LKP_MPP_CFG1		0x00c004
+#define  IVLAN_LKP_OVID0_EN		BIT(11)
+#define  IVLAN_LKP_PORT_MISS_UP	BIT(10)
+#define  IVLAN_LKP_VLAN_MISS_UP	BIT(9)
+#define  IVLAN_LKP_DA_MISS_UP		BIT(5)
+#define  IVLAN_LKP_PFM_MODE		GENMASK(2, 1)
+#define NPU_ARP_MPP_CFG			0x010000
+#define  ARP_MC_DMAC_REPLACE_EN		BIT(17)
+#define NPU_EVLAN_ACT_CFG3		0x01c00c
+#define  EVLAN_L3_FWD_IVID0_DEL		BIT(26)
+#define  EVLAN_L3_FWD_OVID0_DEL		BIT(25)
+#define  EVLAN_L2_FWD_IVID_CFG		GENMASK(21, 20)
+#define  EVLAN_L2_FWD_OVID_CFG		GENMASK(19, 17)
+#define NPU_L3_MPP_CFG			0x020000
+#define  L3_MC_USE_L2_EN		BIT(26)
+#define  L3_ASM_EN			BIT(18)
+#define  L3_SSM_EN			BIT(17)
+#define NPU_L2_MPP_CFG2			0x024004
+#define  L2_X_UNAUTH_FORCE_UP		BIT(20)
+#define  L2_BCAST_DA_SRCH		BIT(9)
+#define NPU_MODIFY_CORE_CFG		0x028000
+#define NPU_MODIFY_MHDRSD_CFG12_15	0x028010
+#define NPU_EACL_MPP_CFG0		0x030000
+#define  EACL_FIFO_AFULL_THRESH		GENMASK(15, 0)
 
 #define SE_TB_OP			0x18003c
 #define  SE_TB_OP_BUSY			BIT(31)
