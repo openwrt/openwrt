@@ -59,6 +59,17 @@ define Device/100ask_dongshan-nezha-stu
 endef
 TARGET_DEVICES += 100ask_dongshan-nezha-stu
 
+define Device/allwinner_d1-nezha
+  $(call Device/Default)
+  DEVICE_VENDOR := Nezha
+  DEVICE_MODEL := D1
+  DEVICE_DTS := allwinner/sun20i-d1-nezha
+  SUPPORTED_DEVICES += nezha
+  DEVICE_PACKAGES += kmod-gpio-pcf857x
+  UBOOT := nezha
+endef
+TARGET_DEVICES += allwinner_d1-nezha
+
 define Device/sipeed_lichee-rv-dock
   $(call Device/Default)
   DEVICE_VENDOR := Sipeed
@@ -80,17 +91,6 @@ define Device/widora_mangopi-mq-pro
   UBOOT := mangopi_mq_pro
 endef
 TARGET_DEVICES += widora_mangopi-mq-pro
-
-define Device/allwinner_d1-nezha
-  $(call Device/Default)
-  DEVICE_VENDOR := Nezha
-  DEVICE_MODEL := D1
-  DEVICE_DTS := allwinner/sun20i-d1-nezha
-  SUPPORTED_DEVICES += nezha
-  DEVICE_PACKAGES += kmod-gpio-pcf857x
-  UBOOT := nezha
-endef
-TARGET_DEVICES += allwinner_d1-nezha
 
 define Image/Build
 	$(call Image/Build/$(1),$(1))
