@@ -1,0 +1,40 @@
+From 3af61e94465673a462b6c23f3b9287696d13347e Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 14 Nov 2026 22:26:09 +0100
+Subject: [PATCH ath-next v2 2/2] wifi: ath12k: request firmware-2.bin directly
+
+ath12k requests the optional firmware-2.bin with
+firmware_request_nowarn() and uses API 1 when the request fails.
+firmware_request_nowarn() only silences the kernel's warning. It does
+not set FW_OPT_NOFALLBACK_SYSFS, so with
+CONFIG_FW_LOADER_USER_HELPER_FALLBACK=y the lookup of a missing file
+falls back to sysfs and sends a firmware uevent, which user space such
+as OpenWrt's procd hotplug handler reports as a missing firmware file.
+
+Request the file with request_firmware_direct(), which sets
+FW_OPT_NOFALLBACK_SYSFS, so a missing file is not passed to user space.
+This is the same change as for ath11k.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/fw.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/fw.c
++++ b/drivers/net/wireless/ath/ath12k/fw.c
+@@ -15,10 +15,12 @@ static int ath12k_fw_request_firmware_ap
+ 	struct ath12k_fw_ie *hdr;
+ 	const u8 *data;
+ 	__le32 *timestamp;
++	char path[100];
+ 
+-	ab->fw.fw = ath12k_core_firmware_request(ab, name);
+-	if (IS_ERR(ab->fw.fw)) {
+-		ret = PTR_ERR(ab->fw.fw);
++	ath12k_core_create_firmware_path(ab, name, path, sizeof(path));
++
++	ret = request_firmware_direct(&ab->fw.fw, path, ab->dev);
++	if (ret) {
+ 		ath12k_dbg(ab, ATH12K_DBG_BOOT, "failed to load %s: %d\n", name, ret);
+ 		ab->fw.fw = NULL;
+ 		return ret;
