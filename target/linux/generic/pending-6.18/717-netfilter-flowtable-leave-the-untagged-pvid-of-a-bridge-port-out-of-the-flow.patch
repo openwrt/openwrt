@@ -1,0 +1,252 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 19:00:00 +0100
+Subject: [PATCH] netfilter: flowtable: leave the untagged pvid of a bridge port
+ out of the flow
+
+On a router whose LAN is a VLAN-filtering bridge over switch ports, with
+the ports untagged members of the bridge VLAN and the address on a VLAN
+device of the bridge, the software flowtable does not work for the LAN:
+on switches that deliver such frames untagged, packets from the LAN
+never match the flow, and packets towards the LAN leave the port tagged.
+
+When the switch offloads the bridge VLAN, the forward path reports such
+a port as DEV_PATH_BR_VLAN_UNTAG_HW. The flow keeps the VLAN in the tuple
+that enters on the port, for a switch that adds the tag towards the CPU,
+and the transmit path pushes it again. Whether the tag reaches the stack
+depends on the switch: mt7530 and b53 have the DSA core remove it,
+gswip, bcm_sf2, ksz9477 and sja1105 keep it.
+
+Handle DEV_PATH_BR_VLAN_UNTAG_HW like DEV_PATH_BR_VLAN_UNTAG, and leave
+the PVID of a VLAN-filtering bridge port out of the lookup when the port
+sends it untagged and the frame carries it: the bridge puts an untagged
+frame and one tagged with the PVID into the same VLAN. Offload only a
+VLAN that is the untagged PVID of the port, since an untagged frame from
+the port belongs to the PVID and must not match the flow of another
+VLAN. The hardware rule does not change, since nf_flow_rule_match() and
+nf_flow_rule_route_common() already left this VLAN out.
+
+Leaving the VLAN out only for DSA ports does not work: the DSA core
+removes the tag only for drivers that set untag_vlan_aware_bridge_pvid,
+and the other drivers that tag the PVID towards the CPU would stop
+matching. The bridge is asked only for a frame that carries a tag and
+arrives on a bridge port.
+
+The flowtable now asks the bridge for the port's VLAN, so it depends on
+BRIDGE || BRIDGE=n, as DSA does, and loading it loads the bridge module
+when that is built with VLAN filtering.
+
+Fixes: 26267bf9bb57 ("netfilter: flowtable: bridge vlan hardware offload and switchdev")
+Fixes: c653d5a78f34 ("netfilter: flowtable: inline vlan encapsulation in xmit path")
+Link: https://github.com/openwrt/openwrt/issues/27001
+[6.18: transmit goes through the VLAN device of the bridge, so only the
+ receive side applies; nf_flow_tuple_encap() and nf_flow_encap_pop() take
+ the ctx here]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/netfilter/Kconfig
++++ b/net/netfilter/Kconfig
+@@ -724,6 +724,7 @@ config NF_FLOW_TABLE_INET
+ 
+ config NF_FLOW_TABLE
+ 	tristate "Netfilter flow table module"
++	depends on BRIDGE || BRIDGE=n
+ 	depends on NETFILTER_INGRESS
+ 	depends on NF_CONNTRACK
+ 	depends on NF_TABLES
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -8,6 +8,7 @@
+ #include <linux/ipv6.h>
+ #include <linux/netdevice.h>
+ #include <linux/if_ether.h>
++#include <linux/if_bridge.h>
+ #include <net/gso.h>
+ #include <net/ip.h>
+ #include <net/ipv6.h>
+@@ -142,7 +143,41 @@ static bool ip_has_options(unsigned int
+ 	return thoff != sizeof(struct iphdr);
+ }
+ 
+-static void nf_flow_tuple_encap(struct sk_buff *skb,
++struct nf_flowtable_ctx {
++	const struct net_device	*in;
++	u32			offset;
++	u32			hdrsize;
++	bool			br_pvid;
++};
++
++/* A vlan-filtering bridge port sends its untagged pvid without a tag, so the
++ * flow does not carry that vlan. A switch may still add it to the frames it
++ * hands to the cpu; leave it out of the lookup as well.
++ */
++static bool nf_flow_br_pvid_untagged(const struct net_device *dev,
++				     const struct sk_buff *skb)
++{
++	struct bridge_vlan_info vinfo;
++	struct net_device *br;
++	u16 proto;
++
++	if (!netif_is_bridge_port(dev))
++		return false;
++
++	br = netdev_master_upper_dev_get_rcu((struct net_device *)dev);
++	if (!br || !br_vlan_enabled(br) || br_vlan_get_proto(br, &proto) ||
++	    skb->vlan_proto != htons(proto))
++		return false;
++
++	if (br_vlan_get_info_rcu(dev, skb_vlan_tag_get_id(skb), &vinfo))
++		return false;
++
++	return (vinfo.flags & BRIDGE_VLAN_INFO_PVID) &&
++	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++}
++
++static void nf_flow_tuple_encap(struct nf_flowtable_ctx *ctx,
++				struct sk_buff *skb,
+ 				struct flow_offload_tuple *tuple)
+ {
+ 	struct vlan_ethhdr *veth;
+@@ -150,9 +185,13 @@ static void nf_flow_tuple_encap(struct s
+ 	int i = 0;
+ 
+ 	if (skb_vlan_tag_present(skb)) {
+-		tuple->encap[i].id = skb_vlan_tag_get_id(skb);
+-		tuple->encap[i].proto = skb->vlan_proto;
+-		i++;
++		if (nf_flow_br_pvid_untagged(ctx->in, skb)) {
++			ctx->br_pvid = true;
++		} else {
++			tuple->encap[i].id = skb_vlan_tag_get_id(skb);
++			tuple->encap[i].proto = skb->vlan_proto;
++			i++;
++		}
+ 	}
+ 	switch (skb->protocol) {
+ 	case htons(ETH_P_8021Q):
+@@ -168,12 +207,6 @@ static void nf_flow_tuple_encap(struct s
+ 	}
+ }
+ 
+-struct nf_flowtable_ctx {
+-	const struct net_device	*in;
+-	u32			offset;
+-	u32			hdrsize;
+-};
+-
+ static int nf_flow_tuple_ip(struct nf_flowtable_ctx *ctx, struct sk_buff *skb,
+ 			    struct flow_offload_tuple *tuple)
+ {
+@@ -241,7 +274,7 @@ static int nf_flow_tuple_ip(struct nf_fl
+ 	tuple->l3proto		= AF_INET;
+ 	tuple->l4proto		= ipproto;
+ 	tuple->iifidx		= ctx->in->ifindex;
+-	nf_flow_tuple_encap(skb, tuple);
++	nf_flow_tuple_encap(ctx, skb, tuple);
+ 
+ 	return 0;
+ }
+@@ -306,12 +339,16 @@ static bool nf_flow_skb_encap_protocol(s
+ 	return false;
+ }
+ 
+-static void nf_flow_encap_pop(struct sk_buff *skb,
++static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
++			      struct sk_buff *skb,
+ 			      struct flow_offload_tuple_rhash *tuplehash)
+ {
+ 	struct vlan_hdr *vlan_hdr;
+ 	int i;
+ 
++	if (ctx->br_pvid)
++		__vlan_hwaccel_clear_tag(skb);
++
+ 	for (i = 0; i < tuplehash->tuple.encap_num; i++) {
+ 		if (skb_vlan_tag_present(skb)) {
+ 			__vlan_hwaccel_clear_tag(skb);
+@@ -407,7 +444,7 @@ static int nf_flow_offload_forward(struc
+ 
+ 	flow_offload_refresh(flow_table, flow, false);
+ 
+-	nf_flow_encap_pop(skb, tuplehash);
++	nf_flow_encap_pop(ctx, skb, tuplehash);
+ 	thoff -= ctx->offset;
+ 	skb_set_transport_header(skb, thoff);
+ 
+@@ -666,7 +703,7 @@ static int nf_flow_tuple_ipv6(struct nf_
+ 	tuple->l3proto		= AF_INET6;
+ 	tuple->l4proto		= nexthdr;
+ 	tuple->iifidx		= ctx->in->ifindex;
+-	nf_flow_tuple_encap(skb, tuple);
++	nf_flow_tuple_encap(ctx, skb, tuple);
+ 
+ 	return 0;
+ }
+@@ -703,7 +740,7 @@ static int nf_flow_offload_ipv6_forward(
+ 
+ 	flow_offload_refresh(flow_table, flow, false);
+ 
+-	nf_flow_encap_pop(skb, tuplehash);
++	nf_flow_encap_pop(ctx, skb, tuplehash);
+ 	skb_set_transport_header(skb, sizeof(*ip6h));
+ 
+ 	ip6h = ipv6_hdr(skb);
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -2,6 +2,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/init.h>
++#include <linux/if_bridge.h>
+ #include <linux/netlink.h>
+ #include <linux/netfilter.h>
+ #include <linux/spinlock.h>
+@@ -189,6 +190,24 @@ bool nf_flow_tc_moved(const struct flow_
+ 	return end != (tc < 0 ? last : tc);
+ }
+ 
++/* A flow leaves out the vlan that its bridge port sends untagged. Only the
++ * untagged pvid of the port comes back without that vlan, see
++ * nf_flow_tuple_encap(), so offload no other untagged vlan.
++ */
++static bool nft_dev_br_pvid_untagged(const struct net_device_path_stack *stack,
++				     int i)
++{
++	struct bridge_vlan_info vinfo;
++
++	if (i + 1 >= stack->num_paths ||
++	    br_vlan_get_info_rcu(stack->path[i + 1].dev,
++				 stack->path[i].bridge.vlan_id, &vinfo))
++		return false;
++
++	return (vinfo.flags & BRIDGE_VLAN_INFO_PVID) &&
++	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++}
++
+ static int nft_dev_path_info(const struct net_device_path_stack *stack,
+ 			     struct nft_forward_info *info,
+ 			     unsigned char *ha, struct nf_flowtable *flowtable)
+@@ -252,12 +271,6 @@ static int nft_dev_path_info(const struc
+ 				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
+ 
+ 			switch (path->bridge.vlan_mode) {
+-			case DEV_PATH_BR_VLAN_UNTAG_HW:
+-				if (info->num_encaps == 0)
+-					return -1;
+-
+-				info->ingress_vlans |= BIT(info->num_encaps - 1);
+-				break;
+ 			case DEV_PATH_BR_VLAN_TAG:
+ 				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
+ 					return -1;
+@@ -266,8 +279,10 @@ static int nft_dev_path_info(const struc
+ 				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
+ 				info->num_encaps++;
+ 				break;
++			case DEV_PATH_BR_VLAN_UNTAG_HW:
+ 			case DEV_PATH_BR_VLAN_UNTAG:
+-				if (info->num_encaps == 0)
++				if (info->num_encaps == 0 ||
++				    !nft_dev_br_pvid_untagged(stack, i))
+ 					return -1;
+ 
+ 				info->num_encaps--;

@@ -1,0 +1,103 @@
+From 4b1582b07977ba89162784da2e059cc953f13293 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 25 Oct 2026 07:12:35 +0100
+Subject: [PATCH] net/sched: sch_cake: give the shaper timer
+ slack
+
+When the shaper holds the next packet back, CAKE arms its watchdog for
+the exact time that packet may leave. At a few hundred Mbit/s that is a
+timer interrupt, a softirq and a qdisc run for nearly every packet.
+
+Let the timer fire up to four packet times late, capped at 100 us, so
+that it sends a few packets per wakeup. The shaper keeps its rate, since
+it sends what it owes once the timer runs. Four packet times of 1514
+bytes are 48 us at 1 Gbit/s and 5 us at 10 Gbit/s; between about 121
+and 480 Mbit/s the cap applies. Below about 121 Mbit/s one packet time
+is longer than the cap, so a late wakeup would still send one packet
+and only add delay: there the timer stays exact.
+
+On a Xiaomi AX3600 (IPQ8074, four Cortex-A53, OpenWrt's 6.18 kernel),
+CAKE at 900 Mbit/s on the host path with 8 TCP streams and four busy
+loops on the CPUs gave 850/851/850 Mbit/s and an RTT p99 of
+7.1/8.3/21.0 ms, against 807/851/849 Mbit/s and 43.3/15.4/36.5 ms
+without the slack (3 runs each).
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -228,6 +228,7 @@ struct cake_sched_data {
+ 	/* time_next = time_this + ((len * rate_ns) >> rate_shft) */
+ 	ktime_t		time_next_packet;
+ 	ktime_t		failsafe_next_packet;
++	u64		timer_slack;
+ 	u64		rate_ns;
+ 	u16		rate_shft;
+ 	u16		overflow_timeout;
+@@ -1628,6 +1629,11 @@ static unsigned int cake_drop(struct Qdi
+ 	return idx + (tin << 16);
+ }
+ 
++static void cake_watchdog_schedule(struct cake_sched_data *q, u64 next)
++{
++	qdisc_watchdog_schedule_range_ns(&q->watchdog, next, q->timer_slack);
++}
++
+ static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
+ {
+ 	const int offset = skb_network_offset(skb);
+@@ -1807,7 +1813,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 					    ktime_to_ns(
+ 						   q->failsafe_next_packet));
+ 				sch->qstats.overlimits++;
+-				qdisc_watchdog_schedule_ns(&q->watchdog, next);
++				cake_watchdog_schedule(q, next);
+ 			}
+ 		}
+ 	}
+@@ -2075,7 +2081,7 @@ begin:
+ 			       ktime_to_ns(q->failsafe_next_packet));
+ 
+ 		sch->qstats.overlimits++;
+-		qdisc_watchdog_schedule_ns(&q->watchdog, next);
++		cake_watchdog_schedule(q, next);
+ 		return NULL;
+ 	}
+ 
+@@ -2283,7 +2289,7 @@ retry:
+ 		u64 next = min(ktime_to_ns(q->time_next_packet),
+ 			       ktime_to_ns(q->failsafe_next_packet));
+ 
+-		qdisc_watchdog_schedule_ns(&q->watchdog, next);
++		cake_watchdog_schedule(q, next);
+ 	} else if (!sch->q.qlen) {
+ 		int i;
+ 
+@@ -2595,6 +2601,7 @@ static void cake_configure_rates(struct
+ 	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
+ 	struct cake_sched_data *qd = qdisc_priv(sch);
+ 	struct cake_sched_config *q = qd->config;
++	u64 pkt_ns;
+ 	int c, ft;
+ 
+ 	switch (q->tin_mode) {
+@@ -2629,6 +2636,19 @@ static void cake_configure_rates(struct
+ 
+ 	qd->rate_ns   = qd->tins[ft].tin_rate_ns;
+ 	qd->rate_shft = qd->tins[ft].tin_rate_shft;
++
++	/* Waking the shaper for every packet costs a timer interrupt and a
++	 * softirq each. Let the timer fire up to four packet times late, so
++	 * that it sends a few packets per wakeup; the shaper still meets its
++	 * rate, since it catches up on what it owes. Capped at 100 us, so that
++	 * a slow link, where four packet times are long, is held back by no
++	 * more than that. Where one packet time is longer than the cap, a late
++	 * wakeup would still send one packet only, so the timer stays exact.
++	 */
++	pkt_ns = ((u64)psched_mtu(qdisc_dev(sch)) * qd->rate_ns) >>
++		 qd->rate_shft;
++	qd->timer_slack = pkt_ns > 100 * NSEC_PER_USEC ? 0 :
++			  min_t(u64, 4 * pkt_ns, 100 * NSEC_PER_USEC);
+ }
+ 
+ static void cake_reconfigure(struct Qdisc *sch)
