@@ -1,0 +1,528 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 12:00:00 +0100
+Subject: [PATCH] AP: leave a deleted R-TWT schedule out of the response frames
+
+The Beacon frames alone carry the countdown of a deleted restricted
+TWT schedule. hostapd does not know the Broadcast TWT Persistence that
+the kernel writes for the current TBTT, and a higher value in a Probe
+Response or (Re)Association Response frame counts up for a station that
+reads both. A deleted restricted schedule leaves those frames at its
+delete, and stays in the restricted TWT element of the Beacon frames
+until the end of its countdown. The ID 31 sets of the other BSSs of the
+radio follow the same rule.
+
+In the Beacon frames of another BSS, the ID 31 set of a schedule in its
+countdown keeps Reject TWT and shows the countdown of the schedule in
+the TBTTs of that BSS (IEEE Std 802.11be-2024, 35.8.3.1). hostapd cannot
+write a value for each TBTT, so where the driver counts such sets
+(WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN), hostapd names for each ID 31
+set in the tail the interface and link of the AP of the schedule, its
+Broadcast TWT ID and the offset of the Broadcast TWT Persistence octet
+(NL80211_ATTR_BTWT_ID31_SOURCES), in each Beacon update and in the
+beacons of a channel switch or a color change. The driver then writes
+the value. Without that support the set shows the persistence 0 for
+the whole countdown.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -3778,7 +3778,7 @@ own_ip_addr=127.0.0.1
+ # Until its end, the Beacon frames of the other EHT BSSs of the radio announce
+ # it with the ID 31 while it has a member.
+ # Probe Response frames and the (Re)Association Response frames to a station
+-# with Restricted TWT Support announce it too.
++# with Restricted TWT Support announce it too, until it is deleted.
+ #btwt=1 64 200 10 trigger=1
+ 
+ # Restricted TWT disable configuration
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2867,7 +2867,7 @@ int ieee802_11_build_ap_params(struct ho
+ 		/* A unicast Probe Response frame carries the sets of the R-TWT
+ 		 * schedules alone (hostapd_eid_rtwt()), no set of another
+ 		 * broadcast TWT schedule (IEEE Std 802.11be-2024, Table 9-69) */
+-		tailpos = hostapd_eid_twt(hapd, tailpos);
++		tailpos = hostapd_eid_twt(hapd, tailpos, params, tail);
+ 
+ 		/* BSS Color Change Announcement element */
+ 		cca_pos = hostapd_eid_cca(hapd, tailpos);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -6494,6 +6494,9 @@ int hostapd_build_beacon_data(struct hos
+ 	os_memcpy(beacon->sta_prof_cntdwn_offs, params.sta_prof_cntdwn_offs,
+ 		  sizeof(beacon->sta_prof_cntdwn_offs));
+ #endif /* CONFIG_IEEE80211BE */
++	os_memcpy(beacon->btwt_id31, params.btwt_id31,
++		  params.num_btwt_id31 * sizeof(params.btwt_id31[0]));
++	beacon->num_btwt_id31 = params.num_btwt_id31;
+ 
+ 	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
+ 					 &proberesp_extra,
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -29,6 +29,7 @@ struct mld_info;
+ struct mld_link_info;
+ struct hostapd_ml_cs_profiles;
+ struct rsn_pmksa_cache_entry;
++struct wpa_driver_ap_params;
+ 
+ enum link_parse_type {
+ 	LINK_PARSE_ASSOC,
+@@ -193,7 +194,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
+ u8 hostapd_eid_wfa_capab_len(struct hostapd_data *hapd);
+ u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
+ size_t hostapd_eid_twt_len(struct hostapd_data *hapd);
+-u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid);
++u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid,
++		      struct wpa_driver_ap_params *params, const u8 *tail);
+ size_t hostapd_eid_rtwt_len(struct hostapd_data *hapd);
+ u8 * hostapd_eid_rtwt(struct hostapd_data *hapd, u8 *eid);
+ void hostapd_tx_status(struct hostapd_data *hapd, const u8 *addr,
+--- a/src/ap/ieee802_11_he.c
++++ b/src/ap/ieee802_11_he.c
+@@ -574,11 +574,15 @@ static bool hostapd_btwt_restricted(cons
+ }
+ 
+ 
++/* Only the Beacon frames carry the countdown of a deleted schedule: hostapd does
++ * not know the Broadcast TWT Persistence of the current TBTT, and a value above
++ * the one of the Beacon frame would count up */
+ static bool hostapd_btwt_announced(struct hostapd_btwt *entry,
+-				   bool restricted)
++				   bool restricted, bool beacon)
+ {
+ 	return entry->active &&
+-		hostapd_btwt_restricted(&entry->param) == restricted;
++		hostapd_btwt_restricted(&entry->param) == restricted &&
++		(beacon || !entry->ending);
+ }
+ 
+ 
+@@ -611,21 +615,22 @@ static bool hostapd_rtwt_cohosted(struct
+ 
+ 
+ static bool hostapd_btwt_shown(struct hostapd_btwt *entry, bool restricted,
+-			       bool cohosted)
++			       bool beacon, bool cohosted)
+ {
+-	return hostapd_btwt_announced(entry, restricted) &&
++	return hostapd_btwt_announced(entry, restricted, beacon) &&
+ 		(!cohosted || entry->members);
+ }
+ 
+ 
+ static unsigned int hostapd_btwt_list_count(struct hostapd_data *hapd,
+-					    bool restricted, bool cohosted)
++					    bool restricted, bool beacon,
++					    bool cohosted)
+ {
+ 	struct hostapd_btwt *entry;
+ 	unsigned int count = 0;
+ 
+ 	dl_list_for_each(entry, &hapd->btwt_sp_list, struct hostapd_btwt, list)
+-		if (hostapd_btwt_shown(entry, restricted, cohosted))
++		if (hostapd_btwt_shown(entry, restricted, beacon, cohosted))
+ 			count++;
+ 
+ 	return count;
+@@ -633,29 +638,30 @@ static unsigned int hostapd_btwt_list_co
+ 
+ 
+ static unsigned int hostapd_btwt_active_count(struct hostapd_data *hapd,
+-					      bool restricted)
++					      bool restricted, bool beacon)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	unsigned int count;
+ 	size_t i;
+ 
+-	count = hostapd_btwt_list_count(hapd, restricted, false);
++	count = hostapd_btwt_list_count(hapd, restricted, beacon, false);
+ 	if (!restricted)
+ 		return count;
+ 
+ 	for (i = 0; i < iface->num_bss; i++)
+ 		if (hostapd_rtwt_cohosted(hapd, iface->bss[i]))
+ 			count += hostapd_btwt_list_count(iface->bss[i], true,
+-							 true);
++							 beacon, true);
+ 
+ 	return count;
+ }
+ 
+ 
+ static size_t hostapd_eid_btwt_len(struct hostapd_data *hapd,
+-				   bool restricted)
++				   bool restricted, bool beacon)
+ {
+-	unsigned int count = hostapd_btwt_active_count(hapd, restricted);
++	unsigned int count = hostapd_btwt_active_count(hapd, restricted,
++						       beacon);
+ 
+ 	if (!count)
+ 		return 0;
+@@ -705,19 +711,54 @@ static void hostapd_btwt_set_fill(struct
+ }
+ 
+ 
++/* The sources of the ID 31 sets of a Beacon frame, whose Broadcast TWT
++ * Persistence the driver counts down (wpa_driver_ap_params::btwt_id31) */
++struct hostapd_btwt_id31 {
++	struct wpa_driver_ap_params *params;
++	const u8 *tail;
++};
++
++
++static void hostapd_btwt_id31_add(struct hostapd_data *hapd,
++				  struct hostapd_btwt *entry, const u8 *set,
++				  struct hostapd_btwt_id31 *id31)
++{
++	struct wpa_driver_ap_params *params = id31->params;
++	struct btwt_id31_source *src;
++
++	if (params->num_btwt_id31 >= MAX_BTWT_ID31_SOURCES)
++		return;
++
++	src = &params->btwt_id31[params->num_btwt_id31++];
++	src->iface = hapd->conf->iface;
++	src->link_id = -1;
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap)
++		src->link_id = hapd->mld_link_id;
++#endif /* CONFIG_IEEE80211BE */
++	src->id = entry->param.id;
++	/* the Broadcast TWT Persistence is the second octet of the field */
++	src->offset = set + offsetof(struct btwt_param_set_field, btwt_info) +
++		1 - id31->tail;
++}
++
++
+ static u8 * hostapd_btwt_list_fill(struct hostapd_data *hapd, u8 *pos,
+-				   bool restricted, bool cohosted,
+-				   unsigned int *i, unsigned int count)
++				   bool restricted, bool beacon, bool cohosted,
++				   unsigned int *i, unsigned int count,
++				   struct hostapd_btwt_id31 *id31)
+ {
+ 	struct hostapd_btwt *entry;
+ 
+ 	dl_list_for_each(entry, &hapd->btwt_sp_list, struct hostapd_btwt,
+ 			 list) {
+-		if (!hostapd_btwt_shown(entry, restricted, cohosted))
++		if (!hostapd_btwt_shown(entry, restricted, beacon, cohosted))
+ 			continue;
+ 
+ 		hostapd_btwt_set_fill(entry, (struct btwt_param_set_field *) pos,
+ 				      ++*i == count, cohosted);
++		if (cohosted && id31)
++			hostapd_btwt_id31_add(hapd, entry, pos, id31);
+ 		pos += sizeof(struct btwt_param_set_field);
+ 	}
+ 
+@@ -726,9 +767,11 @@ static u8 * hostapd_btwt_list_fill(struc
+ 
+ 
+ static u8 * hostapd_eid_btwt(struct hostapd_data *hapd, u8 *eid,
+-			     bool restricted)
++			     bool restricted, bool beacon,
++			     struct hostapd_btwt_id31 *id31)
+ {
+-	unsigned int count = hostapd_btwt_active_count(hapd, restricted);
++	unsigned int count = hostapd_btwt_active_count(hapd, restricted,
++						       beacon);
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	unsigned int i = 0;
+ 	u8 *pos = eid;
+@@ -741,14 +784,16 @@ static u8 * hostapd_eid_btwt(struct host
+ 	*pos++ = 1 + count * sizeof(struct btwt_param_set_field);
+ 	*pos++ = TWT_CONTROL_NEG_TYPE_BROADCAST | TWT_CONTROL_RX_DISABLED;
+ 
+-	pos = hostapd_btwt_list_fill(hapd, pos, restricted, false, &i, count);
++	pos = hostapd_btwt_list_fill(hapd, pos, restricted, beacon, false, &i,
++				     count, NULL);
+ 	if (!restricted)
+ 		return pos;
+ 
+ 	for (j = 0; j < iface->num_bss; j++)
+ 		if (hostapd_rtwt_cohosted(hapd, iface->bss[j]))
+ 			pos = hostapd_btwt_list_fill(iface->bss[j], pos, true,
+-						     true, &i, count);
++						     beacon, true, &i, count,
++						     id31);
+ 
+ 	return pos;
+ }
+@@ -756,8 +801,8 @@ static u8 * hostapd_eid_btwt(struct host
+ 
+ size_t hostapd_eid_twt_len(struct hostapd_data *hapd)
+ {
+-	return hostapd_eid_btwt_len(hapd, false) +
+-		hostapd_eid_btwt_len(hapd, true);
++	return hostapd_eid_btwt_len(hapd, false, true) +
++		hostapd_eid_btwt_len(hapd, true, true);
+ }
+ 
+ 
+@@ -766,16 +811,24 @@ size_t hostapd_eid_twt_len(struct hostap
+  * R-TWT schedules go into a restricted TWT element of their own after the
+  * other ones (IEEE Std 802.11be-2024, 9.4.2.198): a device that writes the
+  * Target Wake Time field itself writes every set of the element it uses. */
+-u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid)
++u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid,
++		      struct wpa_driver_ap_params *params, const u8 *tail)
+ {
+-	eid = hostapd_eid_btwt(hapd, eid, false);
+-	return hostapd_eid_btwt(hapd, eid, true);
++	struct hostapd_btwt_id31 id31 = {
++		.params = params,
++		.tail = tail,
++	};
++	bool counted = params && (hapd->iface->drv_flags2 &
++				  WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN);
++
++	eid = hostapd_eid_btwt(hapd, eid, false, true, NULL);
++	return hostapd_eid_btwt(hapd, eid, true, true, counted ? &id31 : NULL);
+ }
+ 
+ 
+ size_t hostapd_eid_rtwt_len(struct hostapd_data *hapd)
+ {
+-	return hostapd_eid_btwt_len(hapd, true);
++	return hostapd_eid_btwt_len(hapd, true, false);
+ }
+ 
+ 
+@@ -784,7 +837,7 @@ size_t hostapd_eid_rtwt_len(struct hosta
+  * and 9-69) */
+ u8 * hostapd_eid_rtwt(struct hostapd_data *hapd, u8 *eid)
+ {
+-	return hostapd_eid_btwt(hapd, eid, true);
++	return hostapd_eid_btwt(hapd, eid, true, false, NULL);
+ }
+ 
+ 
+@@ -895,7 +948,7 @@ static void hostapd_btwt_beacon_update(s
+ 
+ static bool hostapd_rtwt_cohosted_shown(struct hostapd_btwt *entry)
+ {
+-	return hostapd_btwt_shown(entry, true, true);
++	return hostapd_btwt_shown(entry, true, true, true);
+ }
+ 
+ 
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -1581,6 +1581,25 @@ struct unsol_bcast_probe_resp {
+ 	size_t unsol_bcast_probe_resp_tmpl_len;
+ };
+ 
++/**
++ * struct btwt_id31_source - Source of a restricted TWT parameter set with the
++ * Broadcast TWT ID 31, which announces a restricted TWT schedule of another AP
++ * @iface: Interface of the AP of the schedule
++ * @link_id: Link ID of that AP if it is affiliated with an AP MLD, else -1
++ * @id: Broadcast TWT ID of the schedule
++ * @offset: Offset of the Broadcast TWT Persistence octet of the set in the
++ *	tail
++ */
++struct btwt_id31_source {
++	const char *iface;
++	int link_id;
++	u8 id;
++	u16 offset;
++};
++
++/* The restricted TWT parameter sets of one TWT element */
++#define MAX_BTWT_ID31_SOURCES 28
++
+ struct mbssid_data {
+ 	/**
+ 	 * mbssid_tx_iface - Transmitting interface of the MBSSID set
+@@ -2054,6 +2073,18 @@ struct wpa_driver_ap_params {
+ 	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
+ 
+ 	/**
++	 * btwt_id31 - Sources of the restricted TWT parameter sets with the
++	 * Broadcast TWT ID 31 in the tail (see
++	 * WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN)
++	 */
++	struct btwt_id31_source btwt_id31[MAX_BTWT_ID31_SOURCES];
++
++	/**
++	 * num_btwt_id31 - Number of entries in btwt_id31
++	 */
++	unsigned int num_btwt_id31;
++
++	/**
+ 	 * psk - PSK passed to the driver for 4-way handshake offload
+ 	 */
+ 	u8 psk[PMK_LEN];
+@@ -2761,6 +2792,10 @@ struct wpa_driver_capa {
+  * with the Broadcast TWT Recommendation 4, and reports their member count with
+  * EVENT_BTWT_MEMBERS */
+ #define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
++/** Driver writes the Broadcast TWT Persistence of a restricted TWT parameter
++ * set with the Broadcast TWT ID 31 whose schedule of another AP counts down to
++ * its end, see wpa_driver_ap_params::btwt_id31 */
++#define WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN	0x0080000000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -3260,6 +3295,10 @@ struct beacon_data {
+ 
+ 	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs */
+ 	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
++
++	/* see wpa_driver_ap_params::btwt_id31 */
++	struct btwt_id31_source btwt_id31[MAX_BTWT_ID31_SOURCES];
++	unsigned int num_btwt_id31;
+ };
+ 
+ /**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -6015,6 +6015,54 @@ static int nl80211_put_sta_prof_cntdwn(s
+ }
+ 
+ 
++static int nl80211_put_btwt_id31(struct nl_msg *msg,
++				 const struct btwt_id31_source *src,
++				 unsigned int num)
++{
++	struct nlattr *attr = NULL, *entry, *btwt;
++	unsigned int i, n = 0;
++	int ifidx;
++
++	for (i = 0; i < num; i++) {
++		ifidx = if_nametoindex(src[i].iface);
++		if (ifidx <= 0)
++			continue;
++
++		if (!attr) {
++			attr = nla_nest_start(msg,
++					      NL80211_ATTR_BTWT_ID31_SOURCES);
++			if (!attr)
++				return -ENOBUFS;
++		}
++
++		wpa_printf(MSG_DEBUG,
++			   "nl80211: ID 31 set of %s link_id=%d id=%u at %u",
++			   src[i].iface, src[i].link_id, src[i].id,
++			   src[i].offset);
++		entry = nla_nest_start(msg, ++n);
++		if (!entry ||
++		    nla_put_u32(msg, NL80211_ATTR_IFINDEX, ifidx) ||
++		    (src[i].link_id >= 0 &&
++		     nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID,
++				src[i].link_id)) ||
++		    nla_put_u16(msg, NL80211_ATTR_CNTDWN_OFFS_BEACON,
++				src[i].offset))
++			return -ENOBUFS;
++
++		btwt = nla_nest_start(msg, NL80211_ATTR_BROADCAST_TWT_PARAMS);
++		if (!btwt ||
++		    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_ID, src[i].id))
++			return -ENOBUFS;
++		nla_nest_end(msg, btwt);
++		nla_nest_end(msg, entry);
++	}
++
++	if (attr)
++		nla_nest_end(msg, attr);
++	return 0;
++}
++
++
+ static int wpa_driver_nl80211_set_ap(void *priv,
+ 				     struct wpa_driver_ap_params *params)
+ {
+@@ -6102,7 +6150,9 @@ static int wpa_driver_nl80211_set_ap(voi
+ 			goto fail;
+ 	}
+ 
+-	if (nl80211_put_sta_prof_cntdwn(msg, params->sta_prof_cntdwn_offs))
++	if (nl80211_put_sta_prof_cntdwn(msg, params->sta_prof_cntdwn_offs) ||
++	    nl80211_put_btwt_id31(msg, params->btwt_id31,
++				  params->num_btwt_id31))
+ 		goto fail;
+ 
+ 	if (params->proberesp && params->proberesp_len) {
+@@ -12987,7 +13037,9 @@ static int set_beacon_data(struct nl_msg
+ 	    (settings->crit_update_id &&
+ 	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
+ 			 settings->crit_update_id)) ||
+-	    nl80211_put_sta_prof_cntdwn(msg, settings->sta_prof_cntdwn_offs))
++	    nl80211_put_sta_prof_cntdwn(msg, settings->sta_prof_cntdwn_offs) ||
++	    nl80211_put_btwt_id31(msg, settings->btwt_id31,
++				  settings->num_btwt_id31))
+ 		return -ENOBUFS;
+ 
+ #ifdef CONFIG_IEEE80211AX
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -631,6 +631,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
+ 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -3591,6 +3591,24 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
+  *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
+  *
++ * @NL80211_ATTR_BTWT_ID31_SOURCES: The sources of the restricted TWT
++ *	parameter sets with the Broadcast TWT ID 31 in the beacon tail, each of
++ *	which announces a restricted TWT schedule of another AP. A nested array
++ *	of at most 28 entries, the restricted TWT parameter sets that one TWT
++ *	element holds; each entry has the %NL80211_ATTR_IFINDEX of the AP of the
++ *	schedule, its %NL80211_ATTR_MLO_LINK_ID for an AP MLD, the Broadcast TWT
++ *	ID of the schedule as %NL80211_BROADCAST_TWT_ATTR_ID in
++ *	%NL80211_ATTR_BROADCAST_TWT_PARAMS, and the offset in the beacon tail of
++ *	the Broadcast TWT Persistence octet of the set as the one entry of
++ *	%NL80211_ATTR_CNTDWN_OFFS_BEACON. While the schedule is in the countdown
++ *	of %NL80211_CMD_DEL_BROADCAST_TWT, the driver writes into that octet the
++ *	count of the TBTTs of the link that remain before the schedule ends, at
++ *	most the persistence of the schedule; user space writes Reject TWT into
++ *	the set. Valid in each beacon of %NL80211_CMD_START_AP,
++ *	%NL80211_CMD_SET_BEACON, %NL80211_CMD_CHANNEL_SWITCH and
++ *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
++ *	%NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN.
++ *
+  * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
+  *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
+  * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
+@@ -4227,6 +4245,8 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MLO_LINK_ADDR,
+ 
++	NL80211_ATTR_BTWT_ID31_SOURCES,
++
+ 	NL80211_ATTR_MLO_ACTIVE_LINKS,
+ 	NL80211_ATTR_MLO_DORMANT_LINKS,
+ 
+@@ -7774,6 +7794,10 @@ enum nl80211_feature_flags {
+  *	schedules on an AP (IEEE Std 802.11be-2024), a broadcast TWT schedule
+  *	with the Broadcast TWT Recommendation 4, see
+  *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
++ * @NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN: The driver counts down the
++ *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
++ *	Broadcast TWT ID 31 that announce a schedule of another AP in its
++ *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7873,6 +7897,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
+ 	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
++	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
