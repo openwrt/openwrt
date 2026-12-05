@@ -42,7 +42,8 @@ to such a queue is lost. A down/up does not recover it either.
    then restart the queue at once and the qdisc would requeue and
    retry the skb in a loop. Give mapping failures their own status,
    EDMA_TX_FAIL_DMA_MAP: edma_port_xmit() frees the skb and counts a
-   drop, as for EDMA_TX_FAIL.
+   drop, as for EDMA_TX_FAIL. They no longer count in no_desc_avail,
+   which is left to a full ring, and log their own debug message.
 
 2. Wake gated on carrier. edma_tx_complete() wakes the queue only if
    netif_carrier_ok(). phylink_link_down() clears the carrier before
@@ -70,10 +71,10 @@ to such a queue is lost. A down/up does not recover it either.
 Signed-off-by: Manas Maheshwari <maheshwari.manas@gmail.com>
 Assisted-by: Claude:claude-opus-5-5
 ---
- drivers/net/ethernet/qualcomm/ppe/edma_port.c | 30 +++++++++-
- drivers/net/ethernet/qualcomm/ppe/edma_tx.c   | 58 ++++++++++++++-----
+ drivers/net/ethernet/qualcomm/ppe/edma_port.c | 30 +++++++-
+ drivers/net/ethernet/qualcomm/ppe/edma_tx.c   | 73 ++++++++++++-------
  drivers/net/ethernet/qualcomm/ppe/edma_tx.h   |  3 +
- 3 files changed, 74 insertions(+), 17 deletions(-)
+ 3 files changed, 77 insertions(+), 29 deletions(-)
 
 --- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c
 +++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c
@@ -237,28 +238,46 @@ Assisted-by: Claude:claude-opus-5-5
  {
  	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
  	u32 data = 0, avail = 0, hw_next_to_clean = 0;
-@@ -722,7 +752,7 @@ enum edma_tx_status edma_tx_ring_xmit(st
- 			u64_stats_update_begin(&txdesc_stats->syncp);
- 			++txdesc_stats->no_desc_avail;
- 			u64_stats_update_end(&txdesc_stats->syncp);
+@@ -717,12 +747,9 @@ enum edma_tx_status edma_tx_ring_xmit(st
+ 		txdesc = edma_tx_skb_first_desc(port_priv, txdesc_ring, skb,
+ 						&hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
 -			return EDMA_TX_FAIL_NO_DESC;
 +			return EDMA_TX_FAIL_DMA_MAP;
  		}
  
  		EDMA_TXDESC_ENDIAN_SET(txdesc);
-@@ -770,7 +800,7 @@ enum edma_tx_status edma_tx_ring_xmit(st
- 			u64_stats_update_begin(&txdesc_stats->syncp);
- 			++txdesc_stats->no_desc_avail;
- 			u64_stats_update_end(&txdesc_stats->syncp);
+@@ -765,25 +792,19 @@ enum edma_tx_status edma_tx_ring_xmit(st
+ 		txdesc = edma_tx_skb_first_desc(port_priv, txdesc_ring, skb,
+ 						&hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No non-linear descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
 -			return EDMA_TX_FAIL_NO_DESC;
 +			return EDMA_TX_FAIL_DMA_MAP;
  		}
  
  		num_desc_filled = edma_tx_skb_sg_fill_desc(txdesc_ring,
-@@ -783,7 +813,7 @@ enum edma_tx_status edma_tx_ring_xmit(st
- 			u64_stats_update_begin(&txdesc_stats->syncp);
- 			++txdesc_stats->no_desc_avail;
- 			u64_stats_update_end(&txdesc_stats->syncp);
+ 							   &txdesc, skb, &hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+ 			dma_unmap_single(dev, virt_to_phys(skb->data),
+ 					 skb_headlen(skb), DMA_TO_DEVICE);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
 -			return EDMA_TX_FAIL_NO_DESC;
 +			return EDMA_TX_FAIL_DMA_MAP;
  		}
