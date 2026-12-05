@@ -1,0 +1,117 @@
+From 876544dbcb1f0dc2693944451cd94e3e000dddef Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 7 Dec 2026 05:35:25 +0300
+Subject: [PATCH] net: cortina: resolve fixed-link RX PAUSE through phylink
+
+The Almond+ connects its Cortina MACs to a QCA8337 over fixed links.
+Use the partner modes already parsed by phylink to resolve RX-only
+PAUSE. Keep the MAC transmit gate disabled and report the programmed
+state through ethtool. Leave link GPIO handling with phylink.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../cortina/cs7542-securifi-almondplus.dts    |  2 +
+ drivers/net/ethernet/cortina/cs752x_ne.c      | 45 +++++++++++++++++--
+ 2 files changed, 43 insertions(+), 4 deletions(-)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -360,6 +360,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+@@ -373,6 +374,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -1422,6 +1422,21 @@ static void cs_ne_port_hw_init(struct cs
+ 	       NI_MAC_RX_FLOW_DISABLE | NI_MAC_TX_FLOW_DISABLE);
+ }
+ 
++static void cs_ne_get_fixed_state(struct phylink_config *config,
++				  struct phylink_link_state *state)
++{
++	/*
++	 * The fixed link does not advertise on the wire. Let phylink resolve
++	 * RX-only PAUSE against a partner that advertises asymmetry alone.
++	 * Do not advertise symmetric PAUSE on autonegotiated links.
++	 */
++	if (phylink_test(state->lp_advertising, Asym_Pause) &&
++	    !phylink_test(state->lp_advertising, Pause)) {
++		phylink_set(state->advertising, Pause);
++		phylink_set(state->advertising, Asym_Pause);
++	}
++}
++
+ static void cs_ne_mac_config(struct phylink_config *config, unsigned int mode,
+ 			     const struct phylink_link_state *state)
+ {
+@@ -1452,10 +1467,13 @@ static void cs_ne_mac_link_up(struct phy
+ 		val |= NI_MAC_SPEED_10;
+ 	if (duplex != DUPLEX_FULL)
+ 		val |= NI_MAC_HALF_DUPLEX;
+-	/* CONFIG0 flow control stays disabled. NI has one shared MAC prefix
+-	 * for the source of generated pause frames on all ports.
+-	 */
+-	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p), NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX, val);
++	/* Keep PAUSE generation disabled on every link. */
++	val |= NI_MAC_TX_FLOW_DISABLE;
++	if (mode != MLO_AN_FIXED || duplex != DUPLEX_FULL || !rx_pause)
++		val |= NI_MAC_RX_FLOW_DISABLE;
++	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p),
++	       NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX | NI_MAC_RX_FLOW_DISABLE |
++	       NI_MAC_TX_FLOW_DISABLE, val);
+ 	ni_rmw(ne, NI_ETH_INT_CONFIG1, NI_INT_CFG_GE_MASK(p),
+ 	       NI_INT_CFG_GE(p, speed == SPEED_1000 ? NI_INT_CFG_RGMII_1000 :
+ 			     NI_INT_CFG_RGMII_100));
+@@ -1591,7 +1609,19 @@ static int cs_ne_set_link_ksettings(stru
+ 	return phylink_ethtool_ksettings_set(port->phylink, cmd);
+ }
+ 
++static void cs_ne_get_pauseparam(struct net_device *ndev,
++				 struct ethtool_pauseparam *pause)
++{
++	struct cs_ne_port *port = netdev_priv(ndev);
++	u32 val = ni_rd(port->ne, NI_ETH_MAC_CONFIG0(port->id));
++
++	pause->autoneg = 0;
++	pause->rx_pause = !(val & NI_MAC_RX_FLOW_DISABLE);
++	pause->tx_pause = !(val & NI_MAC_TX_FLOW_DISABLE);
++}
++
+ static const struct ethtool_ops cs_ne_ethtool_ops = {
++	.get_pauseparam = cs_ne_get_pauseparam,
+ 	.get_link = ethtool_op_get_link,
+ 	.get_link_ksettings = cs_ne_get_link_ksettings,
+ 	.set_link_ksettings = cs_ne_set_link_ksettings,
+@@ -1691,6 +1721,7 @@ static int cs_ne_cache_addresses(struct
+ 
+ static int cs_ne_probe_port(struct cs_ne *ne, struct device_node *np)
+ {
++	struct device_node *fixed_link;
+ 	struct device *dev = ne->dev;
+ 	struct cs_ne_port *port;
+ 	struct net_device *ndev;
+@@ -1741,6 +1772,12 @@ static int cs_ne_probe_port(struct cs_ne
+ 
+ 	port->phylink_config.dev = &ndev->dev;
+ 	port->phylink_config.type = PHYLINK_NETDEV;
++	/* A custom fixed-state callback takes precedence over link GPIOs. */
++	fixed_link = of_get_child_by_name(np, "fixed-link");
++	if (fixed_link && !of_property_present(fixed_link, "link-gpios") &&
++	    !of_property_present(fixed_link, "link-gpio"))
++		port->phylink_config.get_fixed_state = cs_ne_get_fixed_state;
++	of_node_put(fixed_link);
+ 	port->phylink_config.mac_capabilities = MAC_10 | MAC_100 | MAC_1000FD;
+ 	phy_interface_set_rgmii(port->phylink_config.supported_interfaces);
+ 	port->phylink = phylink_create(&port->phylink_config,
