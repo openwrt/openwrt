@@ -27,59 +27,86 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <string.h>
+#include <errno.h>
+#include <stdint.h>
 
 #define SEARCH_SPACE	(16 * 1024)
 #define CMDLINE_MAX		512
 
 int main(int argc, char **argv)
 {
-	int fd, found = 0, len, ret = -1;
-	char *ptr, *p;
-	unsigned int search_space;
+	int fd = -1, ret = -1;
+	char *ptr = MAP_FAILED, *p = NULL, *end;
+	struct stat s;
+	size_t len, search_space = SEARCH_SPACE, map_len = 0, offset;
+	unsigned long size;
 
 	if (argc <= 2 || argc > 4) {
 		fprintf(stderr, "Usage: %s <file> <cmdline> [size]\n", argv[0]);
-		goto err1;
+		goto out;
 	} else if (argc == 3) {
 		fprintf(stdout, "search space used is default of 16KB\n");
-		search_space = SEARCH_SPACE;
 	} else {
-		search_space = atoi(argv[3]);
+		errno = 0;
+		size = strtoul(argv[3], &end, 10);
+		if (errno || argv[3][0] < '0' || argv[3][0] > '9' ||
+		    *end || !size || size > SIZE_MAX - CMDLINE_MAX) {
+			fprintf(stderr, "Invalid search size\n");
+			goto out;
+		}
+		search_space = size;
 	}
 	len = strlen(argv[2]);
-	if (len + 9 > CMDLINE_MAX) {
+	if (len > CMDLINE_MAX - 9) {
 		fprintf(stderr, "Command line string too long\n");
-		goto err1;
+		goto out;
 	}
 
-	if (((fd = open(argv[1], O_RDWR)) < 0) ||
-		(ptr = (char *) mmap(0, search_space + CMDLINE_MAX, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)) == (void *) (-1)) {
-		fprintf(stderr, "Could not open kernel image");
-		goto err2;
+	fd = open(argv[1], O_RDWR);
+	if (fd < 0 || fstat(fd, &s)) {
+		perror("Could not open kernel image");
+		goto out;
+	}
+	if (s.st_size < 8) {
+		fprintf(stderr, "Kernel image too small\n");
+		goto out;
+	}
+	map_len = search_space + CMDLINE_MAX;
+	if ((uintmax_t)s.st_size < map_len)
+		map_len = s.st_size;
+	ptr = mmap(NULL, map_len, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+	if (ptr == MAP_FAILED) {
+		perror("Could not map kernel image");
+		goto out;
 	}
 
-	for (p = ptr; p < (ptr + search_space); p += 4) {
-		if (memcmp(p, "CMDLINE:", 8) == 0) {
-			found = 1;
-			p += 8;
+	for (offset = 0; offset < search_space && offset <= map_len - 8; offset += 4) {
+		if (memcmp(ptr + offset, "CMDLINE:", 8) == 0) {
+			p = ptr + offset + 8;
 			break;
 		}
 	}
-	if (!found) {
+	if (!p) {
 		fprintf(stderr, "Command line marker not found!\n");
-		goto err3;
+		goto out;
+	}
+	if (CMDLINE_MAX - 8 > map_len - (p - ptr)) {
+		fprintf(stderr, "Command line area extends beyond kernel image\n");
+		goto out;
 	}
 
 	memset(p, 0, CMDLINE_MAX - 8);
 	strcpy(p, argv[2]);
-	msync(p, CMDLINE_MAX, MS_SYNC|MS_INVALIDATE);
+	if (msync(ptr, map_len, MS_SYNC)) {
+		perror("Could not sync kernel image");
+		goto out;
+	}
 	ret = 0;
 
-err3:
-	munmap((void *) ptr, len);
-err2:
-	if (fd > 0)
+out:
+	if (ptr != MAP_FAILED)
+		munmap(ptr, map_len);
+	if (fd >= 0)
 		close(fd);
-err1:
 	return ret;
 }
