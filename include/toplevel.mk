@@ -213,6 +213,19 @@ kernel_nconfig: prepare_kernel_conf
 kernel_xconfig: prepare_kernel_conf
 	$(_SINGLE)$(NO_TRACE_MAKE) -C target/linux xconfig
 
+PREREQ_HOST_LINKS=$(addprefix $(STAGING_DIR_HOST)/bin/,ldconfig xxd \
+	$(shell sed -n 's/.*call SetupHostCommand,\([^,]*\),.*/\1/p' $(TOPDIR)/include/prereq-build.mk))
+PREREQ_BROKEN_LINKS=$(shell for f in $(PREREQ_HOST_LINKS); do [ -L "$$f" ] && [ ! -e "$$f" ] && echo "$$f"; done)
+
+# Host tool links break when the tree is used on another host
+ifndef PREREQ_LINKS_CHECKED
+  export PREREQ_LINKS_CHECKED:=1
+  ifneq ($(PREREQ_BROKEN_LINKS),)
+    $(info Broken host tool links, rerunning the prerequisite check: $(notdir $(PREREQ_BROKEN_LINKS)))
+    $(shell rm -f $(STAGING_DIR_HOST)/.prereq-build)
+  endif
+endif
+
 $(STAGING_DIR_HOST)/.prereq-build: include/prereq-build.mk
 	mkdir -p tmp
 	@$(_SINGLE)$(NO_TRACE_MAKE) -j1 -r -s -f $(TOPDIR)/include/prereq-build.mk prereq 2>/dev/null || { \
@@ -225,6 +238,8 @@ $(STAGING_DIR_HOST)/.prereq-build: include/prereq-build.mk
 		false; \
 	}
   endif
+# Links of tools not set up on this host would trigger the check on every build
+	for f in $(PREREQ_HOST_LINKS); do [ -e "$$f" ] || rm -f "$$f"; done
 	touch $@
 
 printdb: FORCE
