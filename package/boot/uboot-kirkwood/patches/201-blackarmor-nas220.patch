@@ -1,29 +1,31 @@
+--- a/configs/nas220_defconfig
++++ b/configs/nas220_defconfig
+@@ -15,6 +15,7 @@ CONFIG_SYS_LOAD_ADDR=0x800000
+ CONFIG_IDENT_STRING="\nNAS 220"
+ CONFIG_BOOTDELAY=3
+ CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="setenv bootargs ${console} ${mtdparts} ${bootargs_root}; ubi part ubi; ubi read ${loadaddr} kernel; bootm ${loadaddr}"
+ CONFIG_USE_PREBOOT=y
+ CONFIG_SYS_PBSIZE=1049
+ # CONFIG_DISPLAY_BOARDINFO is not set
+@@ -35,7 +36,7 @@ CONFIG_CMD_EXT4=y
+ CONFIG_CMD_FAT=y
+ CONFIG_CMD_MTDPARTS=y
+ CONFIG_MTDIDS_DEFAULT="nand0=orion_nand"
+-CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0xa0000@0x0(uboot),0x010000@0xa0000(env),0x500000@0xc0000(uimage),0x1a40000@0x5c0000(rootfs)"
++CONFIG_MTDPARTS_DEFAULT="mtdparts=orion_nand:0xa0000@0x0(uboot),0x10000@0xa0000(env),0x10000@0xb0000(reserved),0x1e80000@0xc0000(ubi)"
+ CONFIG_CMD_UBI=y
+ CONFIG_ISO_PARTITION=y
+ CONFIG_EFI_PARTITION=y
 --- a/include/configs/nas220.h
 +++ b/include/configs/nas220.h
-@@ -54,17 +54,22 @@
- /*
-  * Default environment variables
+@@ -36,7 +36,7 @@
   */
--#define CONFIG_BOOTCOMMAND ""
-+#define CONFIG_BOOTCOMMAND \
-+	"ubi part ubi; " \
-+	"ubi read 0x800000 kernel; " \
-+	"bootm 0x800000"
  
- #define CONFIG_EXTRA_ENV_SETTINGS \
- 	"bootargs=console=ttyS0,115200\0" \
- 	"mtdparts=mtdparts=orion_nand:0xa0000@0x0(uboot),"\
- 	"0x010000@0xa0000(env),"\
--	"0x500000@0xc0000(uimage),"\
--	"0x1a40000@0x5c0000(rootfs)\0" \
-+	"0x1e80000@0xc0000(ubi)\0"\
- 	"mtdids=nand0=orion_nand\0"\
- 	"autostart=no\0"\
--	"autoload=no\0"
-+	"autoload=no\0"\
-+	"ipaddr=10.4.50.165\0"\
-+	"serverip=10.4.50.5\0"\
-+	"bootdelay=3"
+ #define CFG_EXTRA_ENV_SETTINGS \
+-	"bootargs=console=ttyS0,115200\0" \
+-	"autostart=no\0"
++	"console=console=ttyS0,115200\0" \
++	"bootargs_root=\0"
  
- /*
-  * Ethernet Driver configuration
+ #endif /* _CONFIG_NAS220_H */
