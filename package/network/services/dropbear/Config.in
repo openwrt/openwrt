@@ -890,13 +890,13 @@ menu "Encryption options"
 	config DROPBEAR_DEFAULT_RSA_SIZE
 		int "Default RSA key size"
 		range 1024 8192
-		default 2048
+		default 3072
 		depends on DROPBEAR_RSA_SHA1 || DROPBEAR_RSA
 		help
 			Sets the default RSA key size, for example, when auto-generating server keys.
 
-			Possible values: 1024, 2048, 4096, 8192.
-			Default: 2048.
+			Possible values: 1024, 2048, 3072, 4096, 8192.
+			Default: 3072.
 
 	config DROPBEAR_ECDSA
 		bool "ECDSA"
