@@ -30,6 +30,9 @@
 
 #define ATH79_PCIE_APP_LTSSM_ENABLE	BIT(0)
 
+/* value written by the U-Boot */
+#define ATH79_PCIE_APP_INIT_VALUE	0x1ffc1
+
 #define ATH79_PCIE_RESET_EP_RESET_L	BIT(2)
 #define ATH79_PCIE_RESET_LINK_UP	BIT(0)
 
@@ -330,7 +333,8 @@ static int ath79_pcie_power_on(struct ath79_pcie_controller *apc)
 	return 0;
 }
 
-static int ath79_pcie_start_link(struct ath79_pcie_controller *apc)
+static int ath79_pcie_start_link(struct ath79_pcie_controller *apc,
+				 bool force_link_init)
 {
 	u32 rst, app;
 
@@ -338,11 +342,21 @@ static int ath79_pcie_start_link(struct ath79_pcie_controller *apc)
 	usleep_range(PCIE_T_PERST_CLK_US, 2 * PCIE_T_PERST_CLK_US);
 
 	rst = readl_relaxed(apc->ctrl_base + ATH79_PCIE_REG_RESET);
+	if (force_link_init) {
+		/* restart the endpoint that the bootloader left running */
+		rst &= ~ATH79_PCIE_RESET_EP_RESET_L;
+		writel_relaxed(rst, apc->ctrl_base + ATH79_PCIE_REG_RESET);
+		msleep(PCIE_T_PVPERL_MS);
+	}
 	rst |= ATH79_PCIE_RESET_EP_RESET_L;
 	writel_relaxed(rst, apc->ctrl_base + ATH79_PCIE_REG_RESET);
 
-	app = readl_relaxed(apc->ctrl_base + ATH79_PCIE_REG_APP);
-	app |= ATH79_PCIE_APP_LTSSM_ENABLE;
+	if (force_link_init) {
+		app = ATH79_PCIE_APP_INIT_VALUE;
+	} else {
+		app = readl_relaxed(apc->ctrl_base + ATH79_PCIE_REG_APP);
+		app |= ATH79_PCIE_APP_LTSSM_ENABLE;
+	}
 	writel_relaxed(app, apc->ctrl_base + ATH79_PCIE_REG_APP);
 
 	return 0;
@@ -365,9 +379,14 @@ static int ath79_pcie_probe(struct platform_device *pdev)
 	struct pci_host_bridge *bridge;
 	struct device *dev;
 	struct clk *pll;
+	bool force_link_init;
 	int ret;
 
 	dev = &pdev->dev;
+
+	force_link_init = of_device_is_compatible(dev->of_node,
+			  "motorola,ncap-500-pci");
+
 	hc_reset = devm_reset_control_get_exclusive(dev, "hc");
 	if (IS_ERR(hc_reset))
 		return dev_err_probe(dev, PTR_ERR(hc_reset),
@@ -419,12 +438,12 @@ static int ath79_pcie_probe(struct platform_device *pdev)
 	 * Do the full PCIE Root Complex Initialization Sequence if the PCIe
 	 * host controller is in reset.
 	 */
-	if (reset_control_status(apc->hc_reset)) {
+	if (force_link_init || reset_control_status(apc->hc_reset)) {
 		ret = ath79_pcie_power_on(apc);
 		if (ret)
 			return ret;
 
-		ret = ath79_pcie_start_link(apc);
+		ret = ath79_pcie_start_link(apc, force_link_init);
 		if (ret)
 			return ret;
 
