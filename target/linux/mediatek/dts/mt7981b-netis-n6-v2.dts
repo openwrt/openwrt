@@ -14,10 +14,10 @@
 	aliases {
 		label-mac-device = &gmac0;
 
-		led-boot = &led_status_blue;
-		led-failsafe = &led_status_blue;
-		led-running = &led_status_blue;
-		led-upgrade = &led_status_blue;
+		led-boot = &led_power_green;
+		led-failsafe = &led_power_green;
+		led-running = &led_power_green;
+		led-upgrade = &led_power_green;
 
 		serial0 = &uart0;
 	};
@@ -59,26 +59,26 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led-0 {
-			color = <LED_COLOR_ID_BLUE>;
+		led_power_green: led-0 {
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
 		};
 
-		led_status_blue: led-1 {
-			color = <LED_COLOR_ID_BLUE>;
+		led-1 {
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&pio 5 GPIO_ACTIVE_LOW>;
 		};
 
 		led-2 {
-			color = <LED_COLOR_ID_BLUE>;
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 		};
 
 		led-3 {
-			color = <LED_COLOR_ID_BLUE>;
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_USB;
 			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "usbport";
@@ -86,14 +86,14 @@
 		};
 
 		led-4 {
-			color = <LED_COLOR_ID_BLUE>;
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&pio 34 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy0tpt";
 		};
 
 		led-5 {
-			color = <LED_COLOR_ID_BLUE>;
+			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&pio 35 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy1tpt";
@@ -129,6 +129,27 @@
 		#interrupt-cells = <1>;
 		interrupt-parent = <&pio>;
 		interrupts = <38 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+&pio {
+	spi0_flash_pins: spi0-pins {
+		mux {
+			function = "spi";
+			groups = "spi0", "spi0_wp_hold";
+		};
+
+		conf-pu {
+			pins = "SPI0_CS", "SPI0_HOLD", "SPI0_WP";
+			drive-strength = <MTK_DRIVE_8mA>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_11>;
+		};
+
+		conf-pd {
+			pins = "SPI0_CLK", "SPI0_MOSI", "SPI0_MISO";
+			drive-strength = <MTK_DRIVE_8mA>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_11>;
+		};
 	};
 };
 
@@ -268,33 +289,34 @@
 	};
 };
 
-&pio {
-	spi0_flash_pins: spi0-pins {
-		mux {
-			function = "spi";
-			groups = "spi0", "spi0_wp_hold";
-		};
-
-		conf-pu {
-			pins = "SPI0_CS", "SPI0_HOLD", "SPI0_WP";
-			drive-strength = <MTK_DRIVE_8mA>;
-			bias-pull-up = <MTK_PUPD_SET_R1R0_11>;
-		};
-
-		conf-pd {
-			pins = "SPI0_CLK", "SPI0_MOSI", "SPI0_MISO";
-			drive-strength = <MTK_DRIVE_8mA>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_11>;
-		};
-	};
-};
-
 &uart0 {
 	status = "okay";
 };
 
+&ubi_ubootenv {
+	nvmem-layout {
+		compatible = "u-boot,env-redundant-bool";
+	};
+};
+
+&ubi_ubootenv2 {
+	nvmem-layout {
+		compatible = "u-boot,env-redundant-bool";
+	};
+};
+
 &usb_phy {
 	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&wifi {
+	status = "okay";
+	nvmem-cell-names = "eeprom";
+	nvmem-cells = <&eeprom_factory_0>;
 };
 
 &xhci {
@@ -310,26 +332,4 @@
 		reg = <2>;
 		#trigger-source-cells = <0>;
 	};
-};
-
-&ubi_ubootenv {
-	nvmem-layout {
-		compatible = "u-boot,env-redundant-bool";
-	};
-};
-
-&ubi_ubootenv2 {
-	nvmem-layout {
-		compatible = "u-boot,env-redundant-bool";
-	};
-};
-
-&watchdog {
-	status = "okay";
-};
-
-&wifi {
-	status = "okay";
-	nvmem-cell-names = "eeprom";
-	nvmem-cells = <&eeprom_factory_0>;
 };

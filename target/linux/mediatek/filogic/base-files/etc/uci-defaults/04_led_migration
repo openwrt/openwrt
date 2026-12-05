@@ -1,0 +1,14 @@
+. /lib/functions.sh
+. /lib/functions/migrations.sh
+
+board=$(board_name)
+
+case "$board" in
+netis,n6-v2)
+	migrate_leds "^blue:=green:"
+	;;
+esac
+
+migrations_apply system
+
+exit 0
