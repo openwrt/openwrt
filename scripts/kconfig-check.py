@@ -39,6 +39,9 @@ without QUILT does). Then the kernel's conf is run with ARCH=LINUX_KARCH:
               scripts/config/conf --defconfig after make prepare-tmpinfo, as make
               defconfig does, so package dependencies apply. A symbol that has no
               value because kconfig drops a package's value as invalid is marked.
+  KMOD-TYPE   a KCONFIG value of a package selected there that the symbol's type
+              does not take (m for a bool); kconfig drops it with "symbol value
+              ... invalid". The detail names the lines of the package that set it.
 
 With --all, also:
 
@@ -58,10 +61,10 @@ subtarget config of that kernel answers the symbol, every subtarget using that f
 was checked and none reports it as MISSING; else into the config of each target that
 misses it, or of the subtarget when another subtarget of that target answers it in
 its own config. It leaves a symbol whose package value kconfig drops as invalid: a
-"not set" line would not survive the package's value. A driver that only the kernel module packages make
-visible is off unless a package asks for it in its KCONFIG. MISSING is not fixed:
-its value is a choice per target. --selftest runs the tests of KMOD-MISSING and
---fix on small generated trees.
+"not set" line would not survive the package's value. A driver that only the kernel
+module packages make visible is off unless a package asks for it in its KCONFIG.
+MISSING is not fixed: its value is a choice per target. --selftest runs the tests of
+the KMOD checks and of --fix on small generated trees.
 
 Not covered: values set through CONFIG_KERNEL_* of the OpenWrt .config (symbols
 with a KERNEL_ option in config/Config-kernel.in are skipped), symbols that one
@@ -74,7 +77,8 @@ MISSING, KMOD-MISSING and INEFFECTIVE findings on symbols whose definition tests
 toolchain are then marked; a marked finding does not set the exit status, and
 --fix does not write it.
 
-Exit status: 0 no MISSING or KMOD-MISSING, 1 one of them found, 2 error, 130 interrupted.
+Exit status: 0 none of MISSING, KMOD-MISSING, KMOD-TYPE; 1 one of them found; 2 error,
+130 interrupted.
 """
 
 import argparse
@@ -104,6 +108,11 @@ BLOCK_END_RE = re.compile(r'^\s*(?:(?:menu)?config|choice|endchoice|menu|endmenu
 TOOLCHAIN_RE = re.compile(r'\$\(|\b(?:CC|AS|LD|GCC|CLANG|RUSTC|TOOLCHAIN|PAHOLE)_[A-Z0-9_]+\b')
 UNKNOWN_RE = re.compile(r'warning: unknown symbol: (\S+)')
 INVALID_RE = re.compile(r"warning: symbol value '[^'\n]*' invalid for (\w+)")
+TYPE_RE = re.compile(r'^\s*(?:def_)?(bool|tristate|int|hex|string)\b')
+# the values conf_set_sym_val takes per type: the first character of a bool or tristate, a
+# quoted string, sym_string_valid for int and hex; "is not set" reads as n
+VALID = {'bool': r'[yn].*', 'tristate': r'[ymn].*', 'int': r'-?(?:0|[1-9][0-9]*)',
+         'hex': r'(?:0[xX])?[0-9a-fA-F]+', 'string': r'"(?:[^"\\]|\\.)*".*'}
 # what conf --oldconfig asks for: "prompt (SYM) [N/m/y/?] (NEW) ", and the new entries of a
 # choice it asks for ("choice[1-N?]: "); a choice with one visible entry is not asked
 ASK_RE = re.compile(r'\((\w+)\) \[[^\]\n]*\] \(NEW\)')
@@ -233,11 +242,14 @@ def same_value(a, b):
 
 
 def kconfig_index(src):
-    """Symbols defined by any Kconfig file of src, and those whose definition tests the toolchain."""
-    defined, tool = {}, set()
+    """Symbols defined by any Kconfig file of src, those whose definition tests the toolchain,
+    and the type of each."""
+    defined, tool, types = {}, set(), {}
     for root, dirs, files in os.walk(src):
-        dirs[:] = [d for d in dirs if not d.startswith('.')]
-        for fn in files:
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+        # kconfig's own test cases, which the kernel's Kconfig never sources
+        tests = os.path.relpath(root, src).startswith(os.path.join('scripts', 'kconfig', 'tests'))
+        for fn in sorted(files):
             if not fn.startswith('Kconfig'):
                 continue
             path = os.path.join(root, fn)
@@ -266,9 +278,16 @@ def kconfig_index(src):
                     continue
                 if BLOCK_END_RE.match(line):
                     cur = None
-                elif cur and TOOLCHAIN_RE.search(line):
+                    continue
+                if cur and TOOLCHAIN_RE.search(line):
                     tool.add(cur)
-    return defined, tool
+                m = TYPE_RE.match(line) if cur and not tests else None
+                if m:
+                    # arch/<a>/ is read only for ARCH=a, where a symbol may have another type
+                    rel = os.path.relpath(path, src).split(os.sep)
+                    arch = rel[1] if rel[0] == 'arch' and len(rel) > 2 else None
+                    types.setdefault(cur, {}).setdefault(arch, m.group(1))
+    return defined, tool, types
 
 
 def find_toolchain(staging, archpkg, arch):
@@ -477,8 +496,22 @@ def confstr(s):
     return re.sub(r'[/.-]', '_', s)
 
 
+def read_packageinfo(path):
+    """{package: (Source-Makefile, [Kernel-Config items])} from tmp/.packageinfo."""
+    out, pkg, mk = {}, None, None
+    with open(path, errors='replace') as f:
+        for line in f:
+            if line.startswith('Source-Makefile:'):
+                mk = line.split(':', 1)[1].strip()
+            elif line.startswith('Package:'):
+                pkg = line.split(':', 1)[1].strip()
+            elif line.startswith('Kernel-Config:') and pkg:
+                out[pkg] = (mk, line.split(':', 1)[1].split())
+    return out
+
+
 def kmod_overrides(work, jobs):
-    """{(target, sub, kver): override file} for an OpenWrt .config with
+    """{(target, sub, kver): (override file, selected packages)} for an OpenWrt .config with
     CONFIG_ALL_KMODS, made by scripts/config/conf --defconfig as make defconfig does."""
     p = run(['make', '-s', '-C', TOPDIR, 'scripts/config/conf', 'prepare-tmpinfo'])
     if p.returncode:
@@ -507,8 +540,9 @@ def kmod_overrides(work, jobs):
                                stdout=f, stderr=subprocess.PIPE, universal_newlines=True)
         if p.returncode:
             raise RuntimeError('package-metadata.pl kconfig: %s' % p.stderr)
-        out[(target, sub, kver)] = cfg + '.override'
-    return out
+        out[(target, sub, kver)] = (cfg + '.override', {
+            k[len('PACKAGE_'):] for k, v in vals.items() if k.startswith('PACKAGE_') and v in ('y', 'm')})
+    return out, read_packageinfo(pkginfo)
 
 
 def kconf(src, objdir, karch, cross, cfg, goal):
@@ -519,6 +553,11 @@ def kconf(src, objdir, karch, cross, cfg, goal):
     if cross:
         cmd.insert(-1, 'CROSS_COMPILE=' + cross)
     return run(cmd, env=env)
+
+
+def arch_types(types, karch):
+    """{symbol: type} as the kconfig of ARCH=karch reads it."""
+    return {s: t.get(karch, t.get(None)) for s, t in types.items() if t.get(karch, t.get(None))}
 
 
 def missing_in(src, objdir, karch, cross, cfg):
@@ -541,7 +580,7 @@ def missing_in(src, objdir, karch, cross, cfg):
 def check_one(prep, work, staging, overrides, kmods, job):
     target, sub, kver, info = job
     name = target + ('/' + sub if sub else '')
-    src, (defined, tool), olock = prep.target(target, info)
+    src, (defined, tool, types), olock = prep.target(target, info)
     tag = re.sub(r'[^A-Za-z0-9_.-]', '_', '%s-%s-%s' % (kver, name, info['KARCH']))
     cfg = os.path.join(work, 'cfg', tag + '.config')
     os.makedirs(os.path.dirname(cfg), exist_ok=True)
@@ -549,7 +588,8 @@ def check_one(prep, work, staging, overrides, kmods, job):
     cross = find_toolchain(staging, info['ARCHPKG'], info['ARCH'])
     objdir = src + '.obj-' + info['KARCH']
     kcfg = os.path.join(work, 'cfg', tag + '.kmods.config')
-    assemble(info, kmods[(target, sub, kver)], kcfg)
+    kover, kpkgs = kmods[(target, sub, kver)]
+    assemble(info, kover, kcfg)
     try:
         with olock:
             missing, _ = missing_in(src, objdir, info['KARCH'], cross, cfg)
@@ -565,7 +605,9 @@ def check_one(prep, work, staging, overrides, kmods, job):
     unknown = set(UNKNOWN_RE.findall(old.stdout))
     return {'name': name, 'target': target, 'sub': sub, 'kver': kver, 'info': info,
             'requested': parse_config(cfg), 'result': parse_config(cfg + '.olddef'),
-            'missing': missing, 'kmissing': kmissing, 'kinvalid': kinvalid, 'unknown': unknown, 'defined': defined, 'tool': tool, 'cross': cross}
+            'missing': missing, 'kmissing': kmissing, 'kinvalid': kinvalid, 'kpkgs': kpkgs,
+            'types': arch_types(types, info['KARCH']),
+            'unknown': unknown, 'defined': defined, 'tool': tool, 'cross': cross}
 
 
 def owner_of(path):
@@ -574,7 +616,60 @@ def owner_of(path):
     return 'generic' if parts[0] == 'generic' else '/'.join(parts[:-1])
 
 
-def analyse(runs, all_users, kernel_opts, generic_complete):
+def version_filter(kver, items):
+    """The KCONFIG items scripts/package-metadata.pl keeps for kernel kver (@lt6.12 etc.)."""
+    num = lambda v: tuple((int(x) for x in v.split('.')) if re.match(r'^\d+(\.\d+)+$', v) else ())
+    ops = {'lt': lambda a, b: a < b, 'le': lambda a, b: a <= b, 'gt': lambda a, b: a > b,
+           'ge': lambda a, b: a >= b, 'eq': lambda a, b: a == b, 'ne': lambda a, b: a != b}
+    out = []
+    for item in items:
+        m = re.search(r'@(lt|le|gt|ge|eq|ne)(\d+(?:\.\d+)+)\b', item)
+        if m:
+            item = item[:m.start()] + item[m.end():]
+            pad = lambda t: (t + (0, 0, 0, 0))[:4]
+            if num(kver) and not ops[m.group(1)](pad(num(kver)), pad(num(m.group(2)))):
+                continue
+        out.append(item)
+    return out
+
+
+def kconfig_lines(makefile, sym):
+    """file:line of each CONFIG_sym in the package's directory and the *.mk files it includes."""
+    files = sorted(glob.glob(os.path.join(TOPDIR, 'include', '*.mk')))
+    files += sorted(glob.glob(os.path.join(TOPDIR, 'target', 'linux', '*', 'modules.mk')))
+    files += sorted(glob.glob(os.path.join(TOPDIR, 'target', 'linux', '*', 'modules', '*.mk')))
+    top = os.path.dirname(os.path.join(TOPDIR, makefile))
+    for root, dirs, fns in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if d not in ('src', 'files', 'patches'))
+        files += [os.path.join(root, f) for f in sorted(fns) if f == 'Makefile' or f.endswith('.mk')]
+    pat = re.compile(r'\bCONFIG_%s\b' % re.escape(sym))
+    hits = []
+    for path in files:
+        try:
+            for n, line in enumerate(open(path, errors='replace'), 1):
+                if pat.search(line):
+                    hits.append('%s:%d' % (os.path.relpath(path, TOPDIR), n))
+        except OSError:
+            pass
+    return ', '.join(hits) or makefile
+
+
+def kmod_types(packages, selected, types, kver):
+    """[(package, symbol, value, where)] for KCONFIG values the symbol's type does not take."""
+    out = []
+    for pkg in sorted(selected & set(packages)):
+        mk, items = packages[pkg]
+        for item in version_filter(kver, items):
+            sym, sep, val = item.partition('=')
+            sym = sym[len('CONFIG_'):] if sym.startswith('CONFIG_') else sym
+            # package-metadata.pl writes m for a symbol without a value
+            val = val if sep else 'm'
+            if sym in types and not re.fullmatch(VALID[types[sym]], val):
+                out.append((pkg, sym, val, kconfig_lines(mk, sym)))
+    return out
+
+
+def analyse(runs, all_users, kernel_opts, generic_complete, packages):
     findings = []
 
     def add(owner, kver, cls, sym, detail, counts=False):
@@ -676,6 +771,17 @@ def analyse(runs, all_users, kernel_opts, generic_complete):
                     for r in has:
                         add(r['name'], kver, cls, sym, 'no value, kconfig default %s%s' % (
                             r[key][sym], mark), counts=not host)
+    # KMOD-TYPE, per package line over the subtargets selecting the package
+    bad = {}
+    for r in runs:
+        for pkg, sym, val, where in kmod_types(packages, r['kpkgs'], r['types'], r['kver']):
+            bad.setdefault((pkg, r['kver'], sym, val, r['types'][sym], where), []).append(r)
+    for (pkg, kver, sym, val, typ, where), rs in sorted(bad.items()):
+        dropped = [r for r in rs if sym in r['kinvalid']]
+        add(pkg, kver, 'KMOD-TYPE', sym, '%s for a %s symbol, %s; %s' % (
+            val, typ, where, 'kconfig drops it in %d of %d subtargets' % (len(dropped), len(rs))
+            if dropped else 'another value replaces it in all %d subtargets' % len(rs)),
+            counts=True)
     if suppressed[0]:
         log('kconfig-check: DEAD/INEFFECTIVE not judged for %d shared fragments: '
             'not all of their subtargets were checked' % suppressed[0])
@@ -825,7 +931,7 @@ def plan(selected, kernel, tmpdir):
 
 
 def report(findings, show_all, as_json, runs, elapsed, disk):
-    order = ['MISSING', 'KMOD-MISSING', 'DEAD'] + (
+    order = ['MISSING', 'KMOD-MISSING', 'KMOD-TYPE', 'DEAD'] + (
         ['INEFFECTIVE', 'REDUNDANT', 'DUPLICATE'] if show_all else [])
     findings = [x for x in findings if x['class'] in order]
     findings.sort(key=lambda x: (x['owner'], x['kernel'], order.index(x['class']), x['symbol']))
@@ -864,7 +970,7 @@ def du(path):
 
 
 def selftest():
-    """KMOD-MISSING and --fix on generated trees, with OpenWrt's scripts/config/conf
+    """KMOD-MISSING, KMOD-TYPE and --fix on generated trees, with OpenWrt's scripts/config/conf
     as the kernel's conf; exit 1 when a test fails."""
     global TOPDIR
     real, fails = TOPDIR, []
@@ -892,11 +998,18 @@ def selftest():
                                   'config DRM\n\ttristate "drm"\n\nconfig PANEL\n\ttristate "panel"\n'
                                   '\tdepends on DRM\n\nconfig NL\n\tbool "netlink"\n\n'
                                   'config NUM\n\tint "number"\n'))
+        # DUMMY as a bool in kconfig's own tests, which the kernel never reads, walked before zz/
+        put('linux/scripts/kconfig/tests/t/Kconfig', 'config DUMMY\n\tbool "dummy"\n')
+        put('linux/zz/Kconfig', 'config DUMMY\n\ttristate "dummy"\n')
+        # KVM: tristate for ARCH=x, bool for ARCH=y (Kconfig files conf does not read here)
+        put('linux/arch/x/Kconfig', 'config KVM\n\ttristate "kvm"\n')
+        put('linux/arch/y/Kconfig', 'config KVM\n\tbool "kvm"\n')
         put('linux/Makefile', 'listnewconfig oldconfig olddefconfig:\n'
             '\t@KCONFIG_CONFIG=$(KCONFIG_CONFIG) %s --$@ Kconfig\n' % os.path.join(real, 'scripts', 'config', 'conf'))
         gen = put('target/linux/generic/config-9.9', '# CONFIG_DRM is not set\n# CONFIG_NL is not set\nCONFIG_NUM=1\n')
         pkginfo = put('tmp/.packageinfo', 'Source-Makefile: package/drm/Makefile\nPackage: kmod-drm\n'
-                      'Kernel-Config: CONFIG_DRM CONFIG_NL CONFIG_NUM=2\n\n')
+                      'Kernel-Config: CONFIG_DRM CONFIG_NL CONFIG_NUM=2 CONFIG_NUM=m@lt9.0\n\n')
+        put('package/drm/Makefile', 'define KernelPackage/drm\n  KCONFIG:=CONFIG_DRM CONFIG_NL\nendef\n')
         over = {}
         for name, sel in (('none', ''), ('all', 'CONFIG_PACKAGE_kmod-drm=m\n')):
             over[name] = os.path.join(tmp, 'override-' + name)
@@ -909,7 +1022,7 @@ def selftest():
                 return src, kconfig_index(src), threading.Lock()
         info = {'KCONFIG': [gen], 'KARCH': 'x', 'ARCH': 'x', 'ARCHPKG': 'x'}
         r = check_one(Prep1(), tmp, None, {'9.9': over['none']},
-                      {('t', None, '9.9'): over['all']}, ('t', None, '9.9', info))
+                      {('t', None, '9.9'): (over['all'], {'kmod-drm'})}, ('t', None, '9.9', info))
         check('KMOD-MISSING asks nothing without packages', r['missing'] == {})
         # NL: kconfig.pl m+ puts the package's m over "not set", and kconfig drops m for a bool
         check('KMOD-MISSING with all kmods', r['kmissing'] == {'PANEL': 'n', 'NL': 'n'})
@@ -917,6 +1030,23 @@ def selftest():
         # --fix leaves NL: a "not set" line would lose against the package's m again
         places, skipped = fix_places([r], {('9.9', gen): 1}, set())
         check('--fix leaves a dropped value', places == {gen: {'PANEL': 'n'}} and set(skipped) == {'NL'})
+        # KMOD-TYPE: m for a bool; NUM=m only before 9.0
+        pkgs = read_packageinfo(pkginfo)
+        check('KMOD-TYPE 9.9', kmod_types(pkgs, {'kmod-drm'}, r['types'], '9.9') ==
+              [('kmod-drm', 'NL', 'm', 'package/drm/Makefile:2')])
+        check('KMOD-TYPE 8.1', [x[1:3] for x in kmod_types(pkgs, {'kmod-drm'}, r['types'], '8.1')] ==
+              [('NL', 'm'), ('NUM', 'm')])
+        check('KMOD-TYPE unselected', kmod_types(pkgs, set(), r['types'], '9.9') == [])
+        kvm = {'kmod-kvm': ('package/drm/Makefile', ['CONFIG_KVM'])}
+        types = kconfig_index(src)[2]
+        check('KMOD-TYPE skips kconfig tests', types['DUMMY'] == {None: 'tristate'})
+        vals = {'kmod-v': ('package/drm/Makefile', ['CONFIG_S=foo', 'CONFIG_S="a b"', 'CONFIG_I=n',
+                                                    'CONFIG_I=08', 'CONFIG_H=0x1f', 'CONFIG_B=yes'])}
+        check('KMOD-TYPE values as conf takes them', [x[1:3] for x in kmod_types(
+            vals, {'kmod-v'}, {'S': 'string', 'I': 'int', 'H': 'hex', 'B': 'bool'}, '9.9')] ==
+            [('S', 'foo'), ('I', 'n'), ('I', '08')])
+        check('KMOD-TYPE per ARCH', [x[1] for x in kmod_types(kvm, {'kmod-kvm'}, arch_types(types, 'x'), '9.9')] == []
+              and [x[1] for x in kmod_types(kvm, {'kmod-kvm'}, arch_types(types, 'y'), '9.9')] == ['KVM'])
         # --fix: X answered nowhere -> generic; Y answered by t1/s2 -> t1/s1; Z by t2 -> t1
         g = put('target/linux/generic/config-9.8', 'CONFIG_A=y\nCONFIG_ZZ=y\n')
         t1 = put('target/linux/t1/config-9.8', 'CONFIG_B=y\n')
@@ -998,7 +1128,7 @@ def main():
                 raise RuntimeError('%s not found in %s (download it, or pass --dl-dir)' % (
                     src, ' '.join(dl)))
         overrides = package_overrides(work, sorted({j[2] for j in jobs}), tmpinfo)
-        kmods = kmod_overrides(work, jobs)
+        kmods, packages = kmod_overrides(work, jobs)
         log('kconfig-check: %d subtarget runs, work dir %s' % (len(jobs), work))
         prep = Prep(work, dl)
         runs, errors = [], []
@@ -1019,7 +1149,7 @@ def main():
             if r:
                 runs.append(r)
         disk = du(work)
-        findings = analyse(runs, users, kernel_options(), complete)
+        findings = analyse(runs, users, kernel_options(), complete, packages)
         rc = report(findings, a.all, a.json, runs, time.time() - start, disk)
         if a.fix:
             places, skipped = fix_places(runs, users, kernel_options())
