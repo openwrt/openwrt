@@ -547,7 +547,7 @@ define KernelPackage/phy-marvell-10g
    KCONFIG:=CONFIG_MARVELL_10G_PHY
    DEPENDS:=+kmod-libphy
    FILES:=$(LINUX_DIR)/drivers/net/phy/marvell10g.ko
-   AUTOLOAD:=$(call AutoLoad,18,marvell10g)
+   AUTOLOAD:=$(call AutoLoad,18,marvell10g,1)
 endef
 
 define KernelPackage/phy-marvell/description
