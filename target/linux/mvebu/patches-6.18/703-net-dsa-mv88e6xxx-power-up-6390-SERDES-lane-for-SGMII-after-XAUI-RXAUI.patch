@@ -1,0 +1,46 @@
+From 58fdd6828f50412c56707181f1c95cb9a8eb3923 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Sat, 5 Dec 2026 08:30:00 +0100
+Subject: [PATCH] net: dsa: mv88e6xxx: power up 6390 SERDES lane for SGMII
+ after XAUI/RXAUI
+
+On the 88E6390X, the low power bit of the 10G PCS control register
+(MV88E6390_10G_CTRL1) powers down the whole SERDES lane, including the
+SGMII/1000BASE-X datapath, not only the 10G PCS.
+
+When port 9 or 10 goes from XAUI/RXAUI to SGMII, e.g. because an
+88X3310 PHY in RXAUI mode falls back to SGMII for a 1G or 100M link
+partner, phylink disables the XG PCS, which sets this bit, and then
+configures the SGMII PCS. The SGMII link comes up on both sides, but the
+port does not receive a single frame: neither good nor bad frames are
+counted, even with the SERDES in loopback. Clearing the bit by hand
+restores reception, setting it on a working SGMII port stops it.
+
+Clear the 10G low power bit when configuring the SGMII PCS.
+
+Tested on a NETGEAR GS110EMX (88E6390X with two 88X3310P PHYs in RXAUI
+mode) at 100M, 1G and 10G.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ drivers/net/dsa/mv88e6xxx/pcs-639x.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/drivers/net/dsa/mv88e6xxx/pcs-639x.c
++++ b/drivers/net/dsa/mv88e6xxx/pcs-639x.c
+@@ -244,6 +244,15 @@ static int mv88e639x_sgmii_pcs_post_conf
+ 	struct mv88e639x_pcs *mpcs = sgmii_pcs_to_mv88e639x_pcs(pcs);
+ 	int err;
+ 
++	/* The 10G PCS low power bit powers down the whole lane, including
++	 * the SGMII/1000BASE-X datapath. It is set when the port leaves
++	 * XAUI/RXAUI, so make sure it is cleared again.
++	 */
++	err = mv88e639x_modify(mpcs, MV88E6390_10G_CTRL1, MDIO_CTRL1_LPOWER, 0);
++	if (err)
++		dev_err(mpcs->mdio.dev.parent,
++			"failed to power up lane: %pe\n", ERR_PTR(err));
++
+ 	mv88e639x_sgmii_pcs_control_pwr(mpcs, true);
+ 
+ 	if (mpcs->erratum_3_14) {
