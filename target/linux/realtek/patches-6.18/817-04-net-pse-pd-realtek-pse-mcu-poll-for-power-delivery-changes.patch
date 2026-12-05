@@ -1,0 +1,143 @@
+From: ehb beh <github@couchlock.de>
+Date: Sat, 05 Dec 2026 14:35:12 +0100
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: poll for power delivery changes
+
+The PSE MCU has no interrupt line to the host and only answers
+requests, so the driver never notices a PD being plugged in or
+removed. The PSE LED triggers therefore keep the state they last saw:
+on a D-Link DGS-1210-10P the delivering trigger of a port stayed on
+after its PD was unplugged, and after switching the port off and on
+with ethtool it stayed off while ethtool reported "delivering power".
+
+Use the poll helper the way the hasivo-hs104 driver does: read the
+status of every port with the existing port status command and report
+a port that starts or stops delivering power as a detection or
+disconnection event. Using that command keeps it the same for both
+protocol dialects. A port that cannot be read is skipped with a
+ratelimited warning, so the changes found on the other ports are still
+reported.
+
+Every port read is one MCU transaction, and each one waits at least
+RTPSE_MCU_RESPONSE_MS for the reply; the helper holds the controller
+lock for the whole scan and starts the next one poll_interval_ms after
+it. So the interval is 1 s instead of the helper's default of 500 ms.
+On 8 ports a scan takes at least 8 x 25 ms. Switches with 24 or 48 ports
+need proportionally longer; gen1 MCUs have a short status command that
+covers four ports per transaction, which would help there, but it is
+not used here to keep the change small.
+
+Tested on a D-Link DGS-1210-10P (Nuvoton M05xx MCU on UART, BCM59121,
+8 ports), PD on lan3, port switched with
+"ethtool --set-pse lan3 c33-pse-admin-control disable|enable":
+
+  - LED trigger off within 2 s after disable and on within 4 s after
+    enable (3 runs, sampled every 1 s and 2 s); without this patch it
+    stayed in the wrong state.
+  - unplugging and plugging in the PD switched the trigger, with the
+    PoE mode LED attached to it, off and on again (watched, not timed).
+  - "ethtool --monitor" reported "PSE event for lan3" with
+    "disconnection" and "detection" (without this patch the driver has
+    no source of events).
+  - "ethtool --show-pse lan3" took 310 ms on average instead of 251 ms,
+    as it now shares the MCU with the poll.
+  - no driver messages in dmesg.
+
+Assisted-by: claude-code:claude-opus-5-5
+Signed-off-by: ehb beh <github@couchlock.de>
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c | 59 +++++++++++++++++++++++
+ drivers/net/pse-pd/realtek-pse-mcu.h      |  1 +
+ 2 files changed, 60 insertions(+)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -64,6 +64,8 @@
+ #define RTPSE_MCU_PORT_PW_LIMIT_TYPE_USER	0x02
+ 
+ #define RTPSE_MCU_MAX_PORTS			48
++/* each port costs one MCU transaction per poll */
++#define RTPSE_MCU_POLL_INTERVAL_MS		1000
+ #define RTPSE_MCU_PORT_MAX_PRIORITY		3
+ 
+ #define RTPSE_MCU_GLOBAL_BUDGET_LSB_MW		100
+@@ -847,6 +849,48 @@ static int rtpse_mcu_port_set_prio(struc
+ 	return rtpse_mcu_port_cmd(pse, id, opc->op, prio);
+ }
+ 
++/* Poll: report ports that started or stopped delivering power */
++static int rtpse_mcu_map_event(int irq, struct pse_controller_dev *pcdev,
++			       unsigned long *notifs, unsigned long *notifs_mask)
++{
++	struct rtpse_mcu_ctrl *pse = to_rtpse_mcu_ctrl(pcdev);
++	struct rtpse_mcu_port_status status;
++	bool delivering;
++	unsigned int id;
++	int ret;
++
++	for (id = 0; id < pcdev->nr_lines; id++) {
++		/*
++		 * Skip a port that could not be read and look again next
++		 * time; returning an error would drop the changes of the
++		 * ports already recorded in this round.
++		 */
++		ret = rtpse_mcu_port_get_status(pse, id, &status);
++		if (ret) {
++			dev_warn_ratelimited(pse->dev,
++					     "port %u: status read failed: %d\n",
++					     id, ret);
++			continue;
++		}
++
++		delivering = status.sts1 == RTPSE_MCU_PORT_STS_DELIVERING;
++		if (delivering == test_bit(id, pse->delivering))
++			continue;
++
++		__assign_bit(id, pse->delivering, delivering);
++		__set_bit(id, notifs_mask);
++		notifs[id] = delivering ? ETHTOOL_C33_PSE_EVENT_DETECTION :
++					  ETHTOOL_C33_PSE_EVENT_DISCONNECTION;
++	}
++
++	return 0;
++}
++
++static const struct pse_irq_desc rtpse_mcu_poll_desc = {
++	.name = "realtek-pse-mcu-poll",
++	.map_event = rtpse_mcu_map_event,
++};
++
+ static const struct pse_controller_ops rtpse_mcu_ops = {
+ 	.pi_get_admin_state = rtpse_mcu_port_get_admin_state,
+ 	.pi_get_pw_status = rtpse_mcu_port_get_pw_status,
+@@ -1043,6 +1087,21 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	pse->pcdev.pis_prio_max = RTPSE_MCU_PORT_MAX_PRIORITY;
+ 	pse->pcdev.supp_budget_eval_strategies = PSE_BUDGET_EVAL_STRAT_DYNAMIC;
+ 
++	/*
++	 * The MCU has no interrupt line: poll for power delivery changes, so that
++	 * events and the LED triggers follow a PD being plugged in or removed.
++	 */
++	pse->delivering = devm_bitmap_zalloc(pse->dev, info.max_ports, GFP_KERNEL);
++	if (!pse->delivering) {
++		ret = -ENOMEM;
++		goto err_restore_budget;
++	}
++
++	pse->pcdev.poll_interval_ms = RTPSE_MCU_POLL_INTERVAL_MS;
++	ret = devm_pse_poll_helper(&pse->pcdev, &rtpse_mcu_poll_desc);
++	if (ret)
++		goto err_restore_budget;
++
+ 	ret = devm_pse_controller_register(pse->dev, &pse->pcdev);
+ 	if (ret)
+ 		goto err_restore_budget;
+--- a/drivers/net/pse-pd/realtek-pse-mcu.h
++++ b/drivers/net/pse-pd/realtek-pse-mcu.h
+@@ -86,6 +86,7 @@ struct rtpse_mcu_ctrl {
+ 	struct regulator *vmain;
+ 	unsigned int requested_budget_mW;
+ 	u8 seq;			/* rolling request seq_num, echoed by the MCU */
++	unsigned long *delivering;	/* per-port delivering state seen by the poll */
+ };
+ 
+ int rtpse_mcu_register(struct rtpse_mcu_ctrl *pse);
