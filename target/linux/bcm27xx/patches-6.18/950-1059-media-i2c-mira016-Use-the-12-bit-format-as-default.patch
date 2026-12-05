@@ -1,0 +1,41 @@
+From 368113f037f9aff49a78cb12a3b307e9fd4ce851 Mon Sep 17 00:00:00 2001
+From: David Carlier <devnexen@gmail.com>
+Date: Mon, 23 Nov 2026 05:32:12 +0000
+Subject: [PATCH] media: i2c: mira016: Use the 12-bit format as default
+
+The analogue gain control is created with a 1..1 range, which is only
+valid for the 12-bit format, while init_state applies the 8-bit format.
+The gain cannot be changed until userspace sets the active format.
+
+Make the 12-bit format the default, and initialise row_length to the
+matching value so the blanking, pixel rate and exposure limits are
+computed for it.
+
+The issue was found by code inspection with an LLM, build tested only.
+
+Signed-off-by: David Carlier <devnexen@gmail.com>
+Acked-by: Jacopo Mondi <jacopo.mondi@ideasonboard.com>
+---
+ drivers/media/i2c/mira016.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/media/i2c/mira016.c
++++ b/drivers/media/i2c/mira016.c
+@@ -1628,7 +1628,7 @@ static int mira016_init_state(struct v4l
+ 		.which = V4L2_SUBDEV_FORMAT_TRY,
+ 		.pad = 0,
+ 		.format = {
+-			.code = MEDIA_BUS_FMT_Y8_1X8,
++			.code = MEDIA_BUS_FMT_Y12_1X12,
+ 			.width = MIRA016_PIXEL_ARRAY_WIDTH,
+ 			.height = MIRA016_PIXEL_ARRAY_HEIGHT
+ 		},
+@@ -2252,7 +2252,7 @@ static int mira016_probe(struct i2c_clie
+ 	 */
+ 	mira016_pll_calc(mira016);
+ 	mira016_timings_calc(mira016);
+-	mira016->timings.row_length = 1062;
++	mira016->timings.row_length = 1504;
+ 
+ 	ret = mira016_power_on(dev);
+ 	if (ret)

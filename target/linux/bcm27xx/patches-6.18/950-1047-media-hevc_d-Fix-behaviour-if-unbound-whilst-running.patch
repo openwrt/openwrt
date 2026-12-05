@@ -1,0 +1,110 @@
+From b1fb1dab3fbc477e7e42c1f316fa18a9badefe43 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Fri, 20 Nov 2026 11:03:57 +0000
+Subject: [PATCH] media/hevc_d: Fix behaviour if unbound whilst
+ running
+
+Separate unregister and device release functions so we behave correctly
+if unbound whilst running.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../platform/raspberrypi/hevc_dec/hevc_d.c    | 46 ++++++++++++++-----
+ 1 file changed, 35 insertions(+), 11 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
+@@ -198,13 +198,39 @@ static const struct v4l2_file_operations
+ 	.mmap		= v4l2_m2m_fop_mmap,
+ };
+ 
++/*
++ * Separate device release from unregister as unbind doesn't shut everything
++ * down. On unbind this may happen some time after unregister.
++ */
++static void hevc_d_video_device_release(struct video_device *vfd)
++{
++	struct hevc_d_dev *dev = container_of(vfd, struct hevc_d_dev, vfd);
++
++	v4l2_device_unregister(&dev->v4l2_dev);
++	v4l2_m2m_release(dev->m2m_dev);
++	media_device_cleanup(&dev->mdev);
++	kfree(dev);
++}
++
++static void hevc_d_unregister(struct hevc_d_dev *dev)
++{
++	/* Stop new jobs being started - never resumed */
++	v4l2_m2m_suspend(dev->m2m_dev);
++	/* Wait for any work still in flight */
++	hevc_d_h265_sync(dev);
++	/* H/w now idle so we can shut it down */
++	hevc_d_hw_remove(dev);
++	/* Must be last - drops what may be the final ref to dev */
++	video_unregister_device(&dev->vfd);
++}
++
+ static const struct video_device hevc_d_video_device = {
+ 	.name		= HEVC_D_NAME,
+ 	.vfl_dir	= VFL_DIR_M2M,
+ 	.fops		= &hevc_d_fops,
+ 	.ioctl_ops	= &hevc_d_ioctl_ops,
+ 	.minor		= -1,
+-	.release	= video_device_release_empty,
++	.release	= hevc_d_video_device_release,
+ 	.device_caps	= V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING,
+ };
+ 
+@@ -223,7 +249,7 @@ static int hevc_d_probe(struct platform_
+ 	struct video_device *vfd;
+ 	int ret;
+ 
+-	dev = devm_kzalloc(&pdev->dev, sizeof(*dev), GFP_KERNEL);
++	dev = kzalloc_obj(*dev);
+ 	if (!dev)
+ 		return -ENOMEM;
+ 
+@@ -235,7 +261,7 @@ static int hevc_d_probe(struct platform_
+ 	ret = hevc_d_hw_probe(dev);
+ 	if (ret) {
+ 		dev_err_probe(&pdev->dev, ret, "Failed to probe hardware\n");
+-		return ret;
++		goto err_free;
+ 	}
+ 
+ 	ret = v4l2_device_register(&pdev->dev, &dev->v4l2_dev);
+@@ -303,7 +329,9 @@ static int hevc_d_probe(struct platform_
+ err_m2m_mc:
+ 	v4l2_m2m_unregister_media_controller(dev->m2m_dev);
+ err_video:
+-	video_unregister_device(&dev->vfd);
++	hevc_d_unregister(dev);
++	return ret;
++
+ err_m2m:
+ 	media_device_cleanup(&dev->mdev);
+ 	v4l2_m2m_release(dev->m2m_dev);
+@@ -311,6 +339,8 @@ err_v4l2:
+ 	v4l2_device_unregister(&dev->v4l2_dev);
+ err_hw:
+ 	hevc_d_hw_remove(dev);
++err_free:
++	kfree(dev);
+ 
+ 	return ret;
+ }
+@@ -321,13 +351,7 @@ static void hevc_d_remove(struct platfor
+ 
+ 	media_device_unregister(&dev->mdev);
+ 	v4l2_m2m_unregister_media_controller(dev->m2m_dev);
+-	media_device_cleanup(&dev->mdev);
+-
+-	v4l2_m2m_release(dev->m2m_dev);
+-	video_unregister_device(&dev->vfd);
+-	v4l2_device_unregister(&dev->v4l2_dev);
+-
+-	hevc_d_hw_remove(dev);
++	hevc_d_unregister(dev);
+ }
+ 
+ static int hevc_d_runtime_suspend(struct device *d)

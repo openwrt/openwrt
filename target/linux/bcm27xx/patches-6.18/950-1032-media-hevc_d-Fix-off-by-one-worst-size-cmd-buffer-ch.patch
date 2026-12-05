@@ -1,0 +1,36 @@
+From 9d4752629af6d43f306b240cdc574f0eef7e3047 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Tue, 17 Nov 2026 16:24:02 +0000
+Subject: [PATCH] media/hevc_d: Fix off by one worst size cmd buffer
+ checks
+
+tile_entry_fill will not fulfil its stated guarantee to leave one
+slot free if its loop never runs. Fix that.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -1078,8 +1078,7 @@ static int tile_entry_fill(struct hevc_d
+ 		const unsigned int last_x = s->col_bd[t_x + 1] - 1;
+ 		const unsigned int last_y = s->row_bd[t_y + 1] - 1;
+ 
+-		/* One more than needed here */
+-		rv = cmds_check_space(de, CMDS_NEW_ENTRY_POINT + 3);
++		rv = cmds_check_space(de, CMDS_NEW_ENTRY_POINT + 2);
+ 		if (rv)
+ 			return rv;
+ 
+@@ -1097,7 +1096,8 @@ static int tile_entry_fill(struct hevc_d
+ 				t_x, t_y, s->col_bd[t_x], s->row_bd[t_y],
+ 				de->entry_qp, de->entry_slice);
+ 	}
+-	return 0;
++	/* Loop above may not run once so must check here */
++	return cmds_check_space(de, 1);
+ }
+ 
+ /* Write STATUS register with expected end CTU address of previous slice */

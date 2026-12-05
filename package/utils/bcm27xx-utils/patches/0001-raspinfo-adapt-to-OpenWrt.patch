@@ -294,12 +294,12 @@ Signed-off-by: Álvaro Fernández Rojas <noltari@gmail.com>
  
  # Boards with a bootloader EEPROM: BCM2711 (Pi 4, Pi 400, CM4) and BCM2712 (Pi 5, Pi 500, CM5)
  if grep -q -e bcm2711 -e bcm2712 /proc/device-tree/compatible 2>/dev/null
-@@ -381,7 +197,7 @@ then
-    echo "------"
+@@ -382,7 +198,7 @@ then
     echo
     if command -v rpi-eeprom-update > /dev/null; then
--      sudo rpi-eeprom-update
-+      rpi-eeprom-update
+       # Exits 1 when an update is available, which is not a raspinfo failure
+-      sudo rpi-eeprom-update || :
++      rpi-eeprom-update || :
     else
        echo "rpi-eeprom-update not found"
     fi
