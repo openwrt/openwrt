@@ -1,0 +1,50 @@
+From c57df27451cccbb732d76986e6164f1f1a3cc15d Mon Sep 17 00:00:00 2001
+From: Shine- GH <4c.fce2@proton.me>
+Date: Mon, 30 Nov 2026 13:25:55 +0100
+Subject: luci-mod-network: allow VHT modes on 2.4 GHz
+
+Allow selecting VHT20/VHT40 in 2.4 GHz 802.11n mode when the radio
+advertises it. Determine the effective band before deriving the mode from
+htmode so that 2.4 GHz QAM-256 modes are shown under 802.11n, not AC.
+
+Keep the mode/band initialisation order intact, otherwise the freshly
+populated band list resets the configured band to its first entry.
+
+Co-authored-by: LLM
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ htdocs/luci-static/resources/view/network/wireless.js | 10 ++++++++--
+
+--- a/htdocs/luci-static/resources/view/network/wireless.js
++++ b/htdocs/luci-static/resources/view/network/wireless.js
+@@ -385,7 +385,9 @@
+ 				'': [ '', '-', { available: true } ],
+ 				'n': [
+ 					'HT20', '20 MHz', { available: htmodelist.HT20 },
+-					'HT40', '40 MHz', { available: htmodelist.HT40 }
++					'HT40', '40 MHz', { available: htmodelist.HT40 },
++					'VHT20', '20 MHz QAM-256', { available: htmodelist.VHT20 },
++					'VHT40', '40 MHz QAM-256', { available: htmodelist.VHT40 }
+ 				],
+ 				'ac': [
+ 					'VHT20', '20 MHz', { available: htmodelist.VHT20 },
+@@ -508,15 +508,18 @@
+ 		const hwval = uci.get('wireless', section_id, 'hwmode');
+ 		const chval = uci.get('wireless', section_id, 'channel');
+ 		const bandval = uci.get('wireless', section_id, 'band');
++		const cfgband = hwval != null ? (/a/.test(hwval) ? '5g' : '2g') : bandval;
+ 
+ 		this.setValues(mode, this.modes);
+ 
+ 		// Determine mode based on htmode value
+ 		if (/EHT20|EHT40|EHT80|EHT160|EHT320/.test(htval))
+ 			mode.value = 'be';		
+ 		else if (/HE20|HE40|HE80|HE160/.test(htval))
+ 			mode.value = 'ax';
+-		else if (/VHT20|VHT40|VHT80|VHT160/.test(htval))
++		else if (/VHT20|VHT40/.test(htval) && cfgband == '2g')
++			mode.value = 'n';
++		else if (/VHT20|VHT40|VHT80|VHT160/.test(htval))
+ 			mode.value = 'ac';
+ 		else if (/HT20|HT40/.test(htval))
+ 			mode.value = 'n';

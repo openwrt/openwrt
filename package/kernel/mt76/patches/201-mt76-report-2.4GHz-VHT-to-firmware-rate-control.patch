@@ -1,0 +1,38 @@
+From af9f0b0540348d16a027502806cc7a509a38012c Mon Sep 17 00:00:00 2001
+From: Shine- GH <4c.fce2@proton.me>
+Date: Wed, 2 Dec 2026 12:24:59 +0100
+Subject: mt76: report 2.4 GHz VHT to firmware rate control
+
+mt76_connac_get_phy_mode() only sets PHY_MODE_AC for 5 GHz and 6 GHz,
+so the firmware station record of a 2.4 GHz VHT peer on connac2 devices
+(MT7915 and later) describes it as HT-only even though VHT rates are
+negotiated. The MT7915 firmware rate control then fails to build a valid
+TX rate table for the peer: association succeeds, but every downlink data
+frame is lost (AP reports 6 Mbit/s with constantly increasing tx failed).
+
+This was observed with a 2T2R MT7615E STA on an MT7915 DBDC AP. The
+connac1 (MT7615) code path is not affected because it returns 0x38, which
+already includes the AC bit.
+
+Add PHY_MODE_AC for 2.4 GHz peers that advertise VHT. The 2.4 GHz
+channel width still comes from the HT chandef, so this only tells
+firmware rate control which rate families the peer supports.
+
+Co-authored-by: LLM
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ mt76_connac_mcu.c | 3 +++
+ 1 file changed, 3 insertions
+
+--- a/mt76_connac_mcu.c
++++ b/mt76_connac_mcu.c
+@@ -1417,6 +1417,9 @@
+ 		if (ht_cap->ht_supported)
+ 			mode |= PHY_MODE_GN;
+ 
++		if (vht_cap->vht_supported)
++			mode |= PHY_MODE_AC;
++
+ 		if (he_cap && he_cap->has_he)
+ 			mode |= PHY_MODE_AX_24G;
+ 	} else if (band == NL80211_BAND_5GHZ) {

@@ -1,0 +1,127 @@
+From 35040d1f349f2346832ca1ebb408924dbefc1cfc Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 14 Jun 2023 07:15:48 +0200
+Subject: mac80211: introduce support for vendor QAM-256 in 2.4GHz 802.11n
+
+Some vendors support non-standard QAM-256 in 2.4GHz 802.11n mode by
+advertising VHT capabilities. Add a vendor sband flag so mac80211 only
+uses those rates when a driver opts in, keeping ordinary HT-only APs and
+STAs unchanged.
+
+Accept 2.4GHz VHT capability IEs when the local sband is flagged, include
+VHT IEs in probe requests, and cap the RX bandwidth at the HT 20/40 MHz
+width because the 2.4GHz extension has no VHT channel-width semantics.
+Honour the same flag in ieee80211_determine_ap_chan(): a STA would
+otherwise select VHT and then abort the association when the AP is
+classified as plain HT. The VHT operation width stays USE_HT on this band.
+
+Co-authored-by: LLM
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ include/net/cfg80211.h | 2 ++
+ net/mac80211/mlme.c | 6 +++++-
+ net/mac80211/sta_info.c | 5 ++++-
+ net/mac80211/util.c | 3 ++-
+ net/mac80211/vht.c | 11 +++++++----
+ 5 files changed, 20 insertions, 7 deletions
+
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -362,11 +362,13 @@
+  * to describe 802.11ac VHT capabilities for an STA.
+  *
+  * @vht_supported: is VHT supported by the STA
++ * @vendor_qam256_supported: is non-standard 2.4GHz QAM-256 supported by the STA
+  * @cap: VHT capabilities map as described in 802.11ac spec
+  * @vht_mcs: Supported VHT MCS rates
+  */
+ struct ieee80211_sta_vht_cap {
+ 	bool vht_supported;
++	bool vendor_qam256_supported;
+ 	u32 cap; /* use IEEE80211_VHT_CAP_ */
+ 	struct ieee80211_vht_mcs_info vht_mcs;
+ };
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -339,7 +339,8 @@
+ 		if (sband->band == NL80211_BAND_5GHZ)
+ 			return IEEE80211_CONN_MODE_HT;
+ 		no_vht = true;
+-	} else if (sband->band == NL80211_BAND_2GHZ) {
++	} else if (sband->band == NL80211_BAND_2GHZ &&
++		   !sband->vht_cap.vendor_qam256_supported) {
+ 		no_vht = true;
+ 	} else if (!ieee80211_chandef_vht_oper(&sdata->local->hw,
+ 					       data->vht_cap_info,
+@@ -6562,6 +6563,9 @@
+ 	if (sband->band != NL80211_BAND_2GHZ) {
+ 		conn->mode = IEEE80211_CONN_MODE_VHT;
+ 		conn->bw_limit = IEEE80211_CONN_BW_LIMIT_160;
++	} else if (vht_cap.vendor_qam256_supported) {
++		/* Non-standard QAM-256 in 2.4GHz is advertised as VHT */
++		conn->mode = IEEE80211_CONN_MODE_VHT;
+ 	}
+ 
+ 	if (is_5ghz &&
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -3649,7 +3649,10 @@
+ 		return IEEE80211_STA_RX_BW_20;
+ 	}
+ 
+-	if (!vht_cap->vht_supported)
++	/* VHT in 2.4GHz is only the non-standard QAM-256 extension, so the
++	 * channel width is always limited by HT.
++	 */
++	if (!vht_cap->vht_supported || band == NL80211_BAND_2GHZ)
+ 		return link_sta->pub->ht_cap.cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40 ?
+ 				IEEE80211_STA_RX_BW_40 :
+ 				IEEE80211_STA_RX_BW_20;
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1386,7 +1386,8 @@
+ 		break;
+ 	}
+ 
+-	if (sband->vht_cap.vht_supported && have_80mhz) {
++	if (sband->vht_cap.vht_supported &&
++	    (have_80mhz || sband->vht_cap.vendor_qam256_supported)) {
+ 		u8 *pos;
+ 
+ 		if (skb_tailroom(skb) < 2 + sizeof(struct ieee80211_vht_cap))
+--- a/net/mac80211/vht.c
++++ b/net/mac80211/vht.c
+@@ -124,6 +124,7 @@
+ 	struct ieee80211_sta_vht_cap own_cap;
+ 	u32 cap_info, i;
+ 	u32 mpdu_len;
++	bool can_vht = false;
+ 
+ 	memset(vht_cap, 0, sizeof(*vht_cap));
+ 
+@@ -139,18 +140,20 @@
+ 
+ 	if (sband) {
+ 		/* Allow VHT if at least one channel on the sband supports 80 MHz */
+-		bool have_80mhz = false;
+-
+ 		for (i = 0; i < sband->n_channels; i++) {
+ 			if (sband->channels[i].flags & (IEEE80211_CHAN_DISABLED |
+ 							IEEE80211_CHAN_NO_80MHZ))
+ 				continue;
+ 
+-			have_80mhz = true;
++			can_vht = true;
+ 			break;
+ 		}
+ 
+-		if (!have_80mhz)
++		/* Some vendors support non-standard QAM-256 on 2.4GHz 802.11n */
++		if (sband->vht_cap.vendor_qam256_supported)
++			can_vht = true;
++
++		if (!can_vht)
+ 			return;
+ 	}
+ 
