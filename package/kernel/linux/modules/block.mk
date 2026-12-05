@@ -271,7 +271,7 @@ define KernelPackage/iscsi-initiator
   TITLE:=iSCSI Initiator over TCP/IP
   DEPENDS:=+kmod-scsi-core +kmod-crypto-hash
   KCONFIG:= \
-	CONFIG_INET \
+	CONFIG_INET=y \
 	CONFIG_SCSI_LOWLEVEL=y \
 	CONFIG_ISCSI_TCP \
 	CONFIG_SCSI_ISCSI_ATTRS

@@ -1445,7 +1445,7 @@ define KernelPackage/usb-net-cdc-subset
   TITLE:=Support for CDC Ethernet subset connections
   KCONFIG:= \
 	CONFIG_USB_NET_CDC_SUBSET \
-	CONFIG_USB_ARMLINUX
+	CONFIG_USB_ARMLINUX=y
   FILES:=$(LINUX_DIR)/drivers/$(USBNET_DIR)/cdc_subset.ko
   AUTOLOAD:=$(call AutoProbe,cdc_subset)
   $(call AddDepends/usb-net)
