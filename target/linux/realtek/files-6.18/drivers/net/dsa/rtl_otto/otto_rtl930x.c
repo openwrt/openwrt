@@ -399,6 +399,7 @@ const struct rtldsa_config rtldsa_930x_cfg = {
 	.fib_entries = 16384,
 	.l2_uc_tbl = RTL9300_TBL_L2_UC,
 	.l2_cam_tbl = RTL9300_TBL_L2_CAM_UC,
+	.l2_mdb = true,
 	.stat_port_rst = RTL930X_STAT_PORT_RST,
 	.stat_rst = RTL930X_STAT_RST,
 	.stat_port_std_mib = RTL930X_STAT_PORT_MIB_CNTR,
