@@ -41,6 +41,10 @@ ath79_setup_interfaces()
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan:4" "2:lan:3" "3:lan:2" "4:lan:1" "5:wan"
 		;;
+	hak5,wifi-pineapple-tetra|\
+	netgear,pgzng1)
+		ucidef_set_interfaces_lan_wan "eth1" "eth0"
+		;;
 	linksys,ea4500-v3)
 		ucidef_add_switch "switch0" \
 			"6u@eth1" "1:lan" "2:lan" "3:lan" "4:lan" "5:wan" "0u@eth0"
@@ -48,9 +52,6 @@ ath79_setup_interfaces()
 	meraki,z1)
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan" "2:lan" "3:lan" "4:lan" "5:wan"
-		;;
-	netgear,pgzng1)
-		ucidef_set_interfaces_lan_wan "eth1" "eth0"
 		;;
 	netgear,r6100)
 		ucidef_set_interface_wan "eth1"
