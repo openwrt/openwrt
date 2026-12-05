@@ -807,6 +807,26 @@ out:
 	return ret;
 }
 
+/* The fibre side of a port runs 1000BASE-X only; a module may support faster modes too */
+static int rtl8214qf_sfp_insert(void *upstream, const struct sfp_eeprom_id *id)
+{
+	struct phy_device *phydev = upstream;
+	const struct sfp_module_caps *caps = sfp_get_module_caps(phydev->sfp_bus);
+
+	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseX_Full_BIT, caps->link_modes)) {
+		phydev_err(phydev, "SFP module without 1000BASE-X is not supported\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static const struct sfp_upstream_ops rtl8214qf_sfp_ops = {
+	.attach = phy_sfp_attach,
+	.detach = phy_sfp_detach,
+	.module_insert = rtl8214qf_sfp_insert,
+};
+
 static int rtl8214qf_probe(struct phy_device *phydev)
 {
 	int ret;
@@ -817,7 +837,7 @@ static int rtl8214qf_probe(struct phy_device *phydev)
 
 	phydev->port = PORT_FIBRE;
 
-	return 0;
+	return phy_sfp_probe(phydev, &rtl8214qf_sfp_ops);
 }
 
 /*
