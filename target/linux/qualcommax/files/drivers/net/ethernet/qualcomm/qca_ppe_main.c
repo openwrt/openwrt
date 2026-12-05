@@ -302,16 +302,70 @@ void ppe_vsi_member_set(struct qca_ppe_priv *priv, u32 vsi,
 		     PPE_VSI_TBL_NEW_ADDR_LRN_EN | PPE_VSI_TBL_STA_MOVE_LRN_EN);
 }
 
-/* VSI 0 is skipped: it carries the ports no bridge has claimed, whose flood set
- * is the host alone whatever their flags say.
+/* A VSI no bridge owns floods to the host alone whatever its ports' flags say,
+ * so it is written once and skipped here.
  */
 static void ppe_vsi_flood_refresh(struct qca_ppe_priv *priv)
 {
 	int vsi;
 
 	for_each_set_bit(vsi, priv->vsi_bitmap, PPE_VSI_MAX)
-		if (vsi)
+		if (!test_bit(vsi, priv->vsi_host_only))
 			ppe_vsi_member_set(priv, vsi, priv->vsi_member[vsi]);
+}
+
+static void ppe_vsi_host_only_set(struct qca_ppe_priv *priv, u32 vsi,
+				  u32 portmask)
+{
+	u32 cpu = BIT(QCA_PPE_CPU_PORT);
+
+	set_bit(vsi, priv->vsi_host_only);
+	priv->vsi_member[vsi] = portmask | cpu;
+	regmap_write(priv->regmap, PPE_VSI_TBL(vsi),
+		     FIELD_PREP(PPE_VSI_TBL_MEMBER, portmask | cpu) |
+		     FIELD_PREP(PPE_VSI_TBL_UUC, cpu) |
+		     FIELD_PREP(PPE_VSI_TBL_UMC, cpu) |
+		     FIELD_PREP(PPE_VSI_TBL_BC, cpu));
+	regmap_write(priv->regmap, PPE_VSI_TBL(vsi) + 4,
+		     PPE_VSI_TBL_NEW_ADDR_LRN_EN | PPE_VSI_TBL_STA_MOVE_LRN_EN);
+}
+
+/* Each user port gets a VSI of its own for as long as the switch exists. A
+ * routed flow is keyed on the VSI it enters by, so two standalone ports in one
+ * VSI would match each other's flows and share one L3 interface MTU, and the
+ * standalone FDB database DSA keeps per port (fdb_isolation) stays installed
+ * while the port is bridged. VSI 0 stays reserved with the host as its only
+ * member, for the ports that have no netdev.
+ */
+static int ppe_standalone_vsi_init(struct qca_ppe_priv *priv)
+{
+	struct dsa_switch *ds = &priv->ds;
+	int i, vsi;
+
+	guard(mutex)(&priv->vlan_lock);
+
+	set_bit(0, priv->vsi_bitmap);
+	ppe_vsi_host_only_set(priv, 0, 0);
+
+	for (i = 0; i < ds->num_ports; i++) {
+		priv->standalone_vsi[i] = PPE_VSI_INVALID;
+		priv->port_vsi[i] = 0;
+		if (!dsa_is_user_port(ds, i))
+			continue;
+
+		vsi = ppe_vsi_alloc(priv);
+		if (vsi < 0)
+			return vsi;
+
+		ppe_vsi_host_only_set(priv, vsi, BIT(i));
+		priv->standalone_vsi[i] = vsi;
+		priv->port_vsi[i] = vsi;
+	}
+
+	for (i = 1; i < ds->num_ports; i++)
+		ppe_port_vsi_set(priv, i, priv->port_vsi[i]);
+
+	return 0;
 }
 
 /* A backup member of an active-backup bond, whose frames the bond drops. */
@@ -949,9 +1003,6 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 	port_mask = BIT(num_ports) - 1;
 	frame_size = PPE_DEFAULT_MTU + 2 * VLAN_HLEN;
 
-	for (i = 0; i < num_ports; i++)
-		priv->port_vsi[i] = 0;
-
 	regmap_write(priv->regmap, PPE_FDB_OP, 0);
 
 	for (i = 0; i < num_ports; i++) {
@@ -988,18 +1039,9 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 
 	qca_ppe_vlan_setup(ds);
 
-	set_bit(0, priv->vsi_bitmap);
-	val = FIELD_PREP(PPE_VSI_TBL_MEMBER,
-			 dsa_user_ports(ds) | BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_UUC, BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_UMC, BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_BC, BIT(QCA_PPE_CPU_PORT));
-	regmap_write(priv->regmap, PPE_VSI_TBL(0), val);
-	regmap_write(priv->regmap, PPE_VSI_TBL(0) + 4,
-		     PPE_VSI_TBL_NEW_ADDR_LRN_EN | PPE_VSI_TBL_STA_MOVE_LRN_EN);
-
-	for (i = 1; i < num_ports; i++)
-		ppe_port_vsi_set(priv, i, 0);
+	ret = ppe_standalone_vsi_init(priv);
+	if (ret)
+		return ret;
 
 	if (ppe_fdb_flush(priv))
 		dev_warn(ds->dev, "FDB flush timed out\n");
@@ -1184,17 +1226,17 @@ static void qca_ppe_port_bridge_leave(struct dsa_switch *ds, int port,
 	 * switch ports, which may be this one.
 	 */
 	ppe_flow_drop_vp(priv, -1, bridge.dev);
-	priv->port_vsi[port] = 0;
+	priv->port_vsi[port] = priv->standalone_vsi[port];
 	priv->port_br_dev[port] = NULL;
-	ppe_port_vsi_set(priv, port, 0);
+	ppe_port_vsi_set(priv, port, priv->port_vsi[port]);
 	bridge_vsi_members_update(priv, bvsi);
 	bridge_vsi_put(priv, bvsi);
 }
 
 /* The entry is keyed on the VSI the frame will carry: a vid naming one of the
  * bridge's VLANs gives that VLAN's VSI, and the vid 0 a VLAN-unaware bridge
- * notifies with gives the bridge's own. A standalone port classifies into
- * VSI 0 whatever its tag.
+ * notifies with gives the bridge's own. A port's standalone database is its
+ * own VSI, whatever its tag and whether or not it is bridged.
  */
 static u32 ppe_fdb_vsi(struct qca_ppe_priv *priv, u16 vid, struct dsa_db db)
 {
@@ -1202,7 +1244,7 @@ static u32 ppe_fdb_vsi(struct qca_ppe_priv *priv, u16 vid, struct dsa_db db)
 	struct qca_ppe_bridge_vsi *bvsi;
 
 	if (db.type == DSA_DB_PORT)
-		return 0;
+		return priv->standalone_vsi[db.dp->index];
 	if (db.type != DSA_DB_BRIDGE)
 		return PPE_VSI_INVALID;
 

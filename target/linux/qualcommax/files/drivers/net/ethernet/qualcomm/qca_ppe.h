@@ -19,7 +19,7 @@
 
 #define QCA_PPE_MAX_PORTS		8
 #define QCA_PPE_CPU_PORT		0
-/* One VSI per bridge; VSI 0 carries the standalone ports. */
+/* One VSI per bridge; VSI 0 and a VSI per user port are taken at setup. */
 #define QCA_PPE_MAX_BRIDGES		(PPE_VSI_MAX - 1)
 
 /* Flow table op engine */
@@ -1684,8 +1684,15 @@ struct qca_ppe_priv {
 	struct devlink_region *regions[3];
 	DECLARE_BITMAP(vsi_bitmap, PPE_VSI_MAX);
 	DECLARE_BITMAP(xlt_bitmap, PPE_XLT_TBL_NUM);
-	/* The VSI each port is bound to, 0 outside a bridge. */
+	/* The VSI each port is bound to: its bridge's, or its own outside one. */
 	u32 port_vsi[QCA_PPE_MAX_PORTS];
+	/* The VSI a user port classifies into outside a bridge, and the one
+	 * its standalone database lives in for the port's lifetime; invalid
+	 * for any other port.
+	 */
+	u32 standalone_vsi[QCA_PPE_MAX_PORTS];
+	/* VSI 0 and the standalone VSIs, which flood to the host alone. */
+	DECLARE_BITMAP(vsi_host_only, PPE_VSI_MAX);
 	/* The member mask each VSI was last programmed with, so a bridge flag
 	 * that narrows a flood class can reprogram every VSI it reaches.
 	 */
