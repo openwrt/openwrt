@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] ARM: dts: qcom: ipq4019: add the LED controller
+
+Describe the TCSR LED controller and its AHB clock in the SoC tree.
+Boards with suitable wiring can enable it and describe their LEDs.
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+---
+
+--- a/arch/arm/boot/dts/qcom/qcom-ipq4019.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-ipq4019.dtsi
+@@ -219,6 +219,15 @@
+ 			status = "disabled";
+ 		};
+ 
++		ledc: led-controller@1957040 {
++			compatible = "qcom,ipq4019-ledc";
++			reg = <0x01957040 0x30>;
++			clocks = <&gcc GCC_TCSR_AHB_CLK>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		sdhci: mmc@7824900 {
+ 			compatible = "qcom,ipq4019-sdhci", "qcom,sdhci-msm-v4";
+ 			reg = <0x7824900 0x11c>, <0x7824000 0x800>;

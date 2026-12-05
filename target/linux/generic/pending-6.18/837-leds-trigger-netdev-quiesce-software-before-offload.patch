@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] leds: trigger: netdev: finish software pulses before hardware offload
+
+When an unsupported rule is removed while software activity blinking
+is running, an outstanding LED timer or brightness worker can overwrite
+the hardware mode after hw_control_set(). offloaded then reports 1
+although the device has returned to a forced brightness state.
+
+Stop the LED software timer and drain brightness work before programming
+hardware control. The trigger lock already prevents the netdev worker
+from starting another pulse during the handoff. Reproduced on CM520
+with the IPQ4019 ESS LED consumer by toggling the unsupported rx_err rule.
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -98,6 +98,9 @@ static void set_baseline_state(struct le
+ 
+ 	/* Already validated, hw control is possible with the requested mode */
+ 	if (trigger_data->hw_control) {
++		/* A leftover software pulse must not overwrite the hardware mode. */
++		led_stop_software_blink(led_cdev);
++		flush_work(&led_cdev->set_brightness_work);
+ 		led_cdev->hw_control_set(led_cdev, trigger_data->mode);
+ 
+ 		return;

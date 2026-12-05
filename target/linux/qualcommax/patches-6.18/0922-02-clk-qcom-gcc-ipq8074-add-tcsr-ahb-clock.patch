@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] clk: qcom: gcc-ipq8074: Expose the TCSR AHB clock
+
+QSDK identifies GCC_TCSR_AHB_CBCR at GCC offset 0x28004. The bootloader
+sets bit 0 and waits for bit 31 to clear. Model the branch as a child
+of pcnoc_clk_src, following IPQ4019. Keep the shared gate critical for
+existing TCSR users, including the syscon and hardware spinlock.
+
+Link: https://github.com/Smolder3955/ipq8074/blob/ed68915f52872d1682fd3b2dd2d15f30bb329ef1/qsdk/qca/feeds/qca-platform-utils/clk-debug/files/clk-debug-ipq807x.sh#L85
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+---
+--- a/drivers/clk/qcom/gcc-ipq8074.c
++++ b/drivers/clk/qcom/gcc-ipq8074.c
+@@ -2357,6 +2357,23 @@ static struct clk_branch gcc_prng_ahb_cl
+ 	},
+ };
+ 
++static struct clk_branch gcc_tcsr_ahb_clk = {
++	.halt_reg = 0x28004,
++	.clkr = {
++		.enable_reg = 0x28004,
++		.enable_mask = BIT(0),
++		.hw.init = &(struct clk_init_data){
++			.name = "gcc_tcsr_ahb_clk",
++			.parent_hws = (const struct clk_hw *[]){
++				&pcnoc_clk_src.hw },
++			.num_parents = 1,
++			/* Other TCSR clients rely on the boot-enabled clock. */
++			.flags = CLK_IS_CRITICAL,
++			.ops = &clk_branch2_ops,
++		},
++	},
++};
++
+ static struct clk_branch gcc_qpic_ahb_clk = {
+ 	.halt_reg = 0x57024,
+ 	.clkr = {
+@@ -4568,6 +4585,7 @@ static struct clk_regmap *gcc_ipq8074_cl
+ 	[GCC_PCIE0_RCHNG_CLK] = &gcc_pcie0_rchng_clk.clkr,
+ 	[GCC_PCIE0_AXI_S_BRIDGE_CLK] = &gcc_pcie0_axi_s_bridge_clk.clkr,
+ 	[GCC_CRYPTO_PPE_CLK] = &gcc_crypto_ppe_clk.clkr,
++	[GCC_TCSR_AHB_CLK] = &gcc_tcsr_ahb_clk.clkr,
+ };
+ 
+ static const struct qcom_reset_map gcc_ipq8074_resets[] = {
