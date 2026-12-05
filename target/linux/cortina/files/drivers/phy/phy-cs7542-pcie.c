@@ -218,7 +218,7 @@ static int cs7542_phy_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id cs7542_phy_match[] = {
-	{ .compatible = "cortina,cs7542-pcie-phy" },
+	{ .compatible = "cortina,cs7542-serdes" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs7542_phy_match);
