@@ -8,7 +8,6 @@
  * by the Free Software Foundation.
  */
 
-#include <linux/version.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
