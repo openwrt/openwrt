@@ -169,6 +169,7 @@ platform_do_upgrade() {
 		tplink_sg2xxx_fix_mtdparts
 		default_do_upgrade "$1"
 		;;
+	zyxel,gs1920-24hp-v2|\
 	zyxel,xgs1930-28|\
 	zyxel,xgs1930-28hp|\
 	zyxel,xgs2220-30hp|\
