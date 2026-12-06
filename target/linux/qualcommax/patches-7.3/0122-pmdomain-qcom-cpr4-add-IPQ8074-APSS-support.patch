@@ -122,8 +122,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  static int cpr_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -2175,7 +2232,70 @@ static void cpr_remove(struct platform_d
- 	debugfs_remove_recursive(drv->debugfs);
+@@ -2158,7 +2215,70 @@ unreg_genpd:
+ 	return ret;
  }
  
 +/* IPQ8074 APSS uses CPR4 with one thread and four fuse corners. */
