@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 22:01:39 +0100
+Subject: [PATCH] thermal/drivers/qcom/tsens: Do not arm a threshold outside
+ the trip range
+
+tsens_set_trips() clamps both bounds of the window to trip_min_temp and
+trip_max_temp and always enables the upper and lower interrupts. With
+no trip below the temperature the thermal core passes -INT_MAX, which
+becomes trip_min_temp: 0 C on IPQ8074 and IPQ5332, -40 C on the IPs
+with ADC-coded thresholds (v0, v0.1 and v1). Once the temperature is
+below that value, the lower interrupt is asserted. The threaded handler
+calls thermal_zone_device_update(), the core computes the same window,
+thermal_zone_set_trips() returns early because nothing changed, and the
+level interrupt fires again. The same happens on the upper side, from
+trip_max_temp up to a trip above it.
+
+On an IPQ8074 with the lower threshold of one sensor written above its
+temperature, the uplow interrupt fired 42555 times in 5 seconds, and
+the handler neither moved the threshold nor masked the interrupt.
+
+Arm a bound only when it lies inside trip_min_temp..trip_max_temp, and
+disable the interrupt of that side otherwise. -INT_MAX and INT_MAX ask
+for no event. A trip outside the range is no longer signalled by an
+interrupt and is seen only when the zone is polled; until now it was
+reached only through the interrupt storm.
+
+Fixes: 634e11d5b450 ("drivers: thermal: tsens: Add interrupt support")
+Link: https://lore.kernel.org/all/20261206230508.629715-1-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/thermal/qcom/tsens.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
+
+--- a/drivers/thermal/qcom/tsens.c
++++ b/drivers/thermal/qcom/tsens.c
+@@ -755,6 +755,7 @@ static int tsens_set_trips(struct therma
+ 	struct tsens_irq_data d;
+ 	unsigned long flags;
+ 	int high_val, low_val, cl_high, cl_low;
++	bool high_en, low_en;
+ 	u32 hw_id = s->hw_id;
+ 
+ 	if (tsens_version(priv) < VER_0_1) {
+@@ -770,6 +771,17 @@ static int tsens_set_trips(struct therma
+ 	cl_high = clamp_val(high, priv->feat->trip_min_temp, priv->feat->trip_max_temp);
+ 	cl_low  = clamp_val(low, priv->feat->trip_min_temp, priv->feat->trip_max_temp);
+ 
++	/*
++	 * A bound outside trip_min_temp..trip_max_temp, such as -INT_MAX or
++	 * INT_MAX when there is no trip on that side, is not armed. A clamped
++	 * threshold would fire at a temperature the thermal core does not see
++	 * as a crossing: the window stays the same, set_trips() is not called
++	 * again, and the level interrupt stays asserted for as long as the
++	 * temperature is beyond the clamped value.
++	 */
++	high_en = cl_high == high;
++	low_en  = cl_low == low;
++
+ 	high_val = tsens_mC_to_hw(s, cl_high);
+ 	low_val  = tsens_mC_to_hw(s, cl_low);
+ 
+@@ -780,13 +792,14 @@ static int tsens_set_trips(struct therma
+ 	/* Write the new thresholds and clear the status */
+ 	regmap_field_write(priv->rf[LOW_THRESH_0 + hw_id], low_val);
+ 	regmap_field_write(priv->rf[UP_THRESH_0 + hw_id], high_val);
+-	tsens_set_interrupt(priv, hw_id, LOWER, true);
+-	tsens_set_interrupt(priv, hw_id, UPPER, true);
++	tsens_set_interrupt(priv, hw_id, LOWER, low_en);
++	tsens_set_interrupt(priv, hw_id, UPPER, high_en);
+ 
+ 	spin_unlock_irqrestore(&priv->ul_lock, flags);
+ 
+-	dev_dbg(dev, "[%u] %s: (%d:%d)->(%d:%d)\n",
+-		hw_id, __func__, d.low_thresh, d.up_thresh, cl_low, cl_high);
++	dev_dbg(dev, "[%u] %s: (%d:%d)->(%d%s:%d%s)\n",
++		hw_id, __func__, d.low_thresh, d.up_thresh,
++		cl_low, low_en ? "" : " off", cl_high, high_en ? "" : " off");
+ 
+ 	return 0;
+ }
