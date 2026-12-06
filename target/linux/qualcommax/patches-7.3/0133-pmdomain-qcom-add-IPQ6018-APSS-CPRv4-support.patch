@@ -157,7 +157,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  
  	cpr_ctl_enable(thread);
  unlock:
-@@ -2084,6 +2114,35 @@ static int ipq8074_cpr_get_supported_hw(
+@@ -2076,6 +2106,35 @@ static int ipq8074_cpr_get_supported_hw(
  	return 0;
  }
  
@@ -193,7 +193,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  static int cpr_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -2111,6 +2170,11 @@ static int cpr_probe(struct platform_dev
+@@ -2103,6 +2162,11 @@ static int cpr_probe(struct platform_dev
  		if (ret)
  			return ret;
  	}
@@ -205,7 +205,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  
  	drv->threads = devm_kcalloc(dev, desc->num_threads,
  				    sizeof(*drv->threads), GFP_KERNEL);
-@@ -2170,6 +2234,12 @@ static int cpr_probe(struct platform_dev
+@@ -2162,6 +2226,12 @@ static int cpr_probe(struct platform_dev
  				return ret;
  		}
  	}
@@ -218,7 +218,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  
  	/* The APSS PMIC uses the fixed CPR step from the descriptor. */
  	if (desc->vreg_step_fixed)
-@@ -2277,7 +2347,96 @@ static const struct cpr_desc ipq8074_cpr
+@@ -2271,7 +2341,96 @@ static const struct cpr_desc ipq8074_cpr
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },
  };
  
