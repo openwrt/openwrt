@@ -231,6 +231,19 @@ define Device/hinlink_h68k
 endef
 TARGET_DEVICES += hinlink_h68k
 
+define Device/lckfb_tspi-4m
+  $(Device/rk3588)
+  DEVICE_VENDOR := LCKFB
+  DEVICE_MODEL := Taishan Pi 4M
+  DEVICE_DTS := rk3588-lckfb-tspi-4m
+  SUPPORTED_DEVICES += lckfb,tspi-4m-rk3588
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := blkdiscard block-mount kmod-ata-ahci kmod-drm-panthor \
+	kmod-drm-rockchip kmod-drm-rocket kmod-hwmon-pwmfan kmod-nvme \
+	kmod-usb-storage audio-support video-support accel-support
+endef
+TARGET_DEVICES += lckfb_tspi-4m
+
 define Device/linkease_easepi-r1
   $(Device/rk3568)
   DEVICE_VENDOR := LinkEase
