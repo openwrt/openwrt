@@ -826,11 +826,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	struct cpr_drv *drv = thread->drv;
 +	int i;
 +
++	disable_irq(drv->irq);
 +	mutex_lock(&drv->lock);
 +
 +	thread->restarting = true;
 +	cpr_ctl_disable(thread);
-+	disable_irq(drv->irq);
 +
 +	mutex_unlock(&drv->lock);
 +
