@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:27:56 +0100
+Subject: [PATCH] arm64: dts: qcom: ipq6018, ipq8074: pass the CPR mode
+ register to CPRv4
+
+Point the APSS CPRv4 controllers and the IPQ8074 NPU rail at the TCSR
+register in which the boot firmware leaves their CPR modes, so that the
+driver keeps the APSS loop off on parts whose firmware disables CPR or
+selects open loop, and uses the reference voltages where it disables
+CPR.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
+@@ -915,6 +915,7 @@
+ 					   "fusing-revision";
+ 			qcom,apm-ctrl = <&apcs_glb>;
+ 			qcom,mem-acc-ctrl = <&tcsr>;
++			qcom,cpr-mode = <&tcsr 0x6008>;
+ 		};
+ 
+ 		apcs_glb: mailbox@b111000 {
+--- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
+@@ -209,6 +209,7 @@
+ 	npu_cpr: power-controller-npu {
+ 		compatible = "qcom,ipq8074-cpr4-npu";
+ 		vdd-supply = <&s4>;
++		qcom,cpr-mode = <&tcsr 0x6008>;
+ 		#power-domain-cells = <1>;
+ 		#cooling-cells = <2>;
+ 		operating-points-v2 = <&npu_cpr_opp_table>;
+@@ -1090,6 +1091,7 @@
+ 					   "cpr0_quotient_offset4", "speedbin",
+ 					   "fusing-revision";
+ 			qcom,apm-ctrl = <&apcs_glb>;
++			qcom,cpr-mode = <&tcsr 0x6008>;
+ 		};
+ 
+ 		apcs_glb: mailbox@b111000 {
