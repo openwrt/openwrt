@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211R_AP */
 --- a/src/ap/wpa_auth.h
 +++ b/src/ap/wpa_auth.h
-@@ -611,6 +611,9 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+@@ -612,6 +612,9 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
  		       const u8 *dst_addr, u8 oui_suffix, const u8 *data,
  		       size_t data_len);
  void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr);
@@ -312,7 +312,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			    packet, packet_len);
  
  	os_free(packet);
-@@ -4181,7 +4240,7 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+@@ -4227,7 +4286,7 @@ static int wpa_ft_rrb_rx_pull(struct wpa
  
  	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 pull response from " MACSTR
  		   " to " MACSTR,
@@ -321,7 +321,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	resp[0].type = FT_RRB_S1KH_ID;
  	resp[0].len = f_s1kh_id_len;
-@@ -4209,12 +4268,13 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+@@ -4255,12 +4314,13 @@ static int wpa_ft_rrb_rx_pull(struct wpa
  	if (wpa_ft_fetch_pmk_r0(wpa_auth, f_s1kh_id, f_pmk_r0_name, &r0) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: No matching PMK-R0-Name found");
  		ret = wpa_ft_rrb_build(key, key_len, resp, NULL, resp_auth,
@@ -337,7 +337,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  FT_PACKET_R0KH_R1KH_RESP,
  					  &packet, &packet_len);
  	}
-@@ -4487,7 +4547,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+@@ -4537,7 +4597,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
  
  	os_memset(&ctx, 0, sizeof(ctx));
  	ctx.nonce = f_nonce;
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* nonce not found */
  		wpa_printf(MSG_DEBUG, "FT: Invalid nonce");
  		return -1;
-@@ -4506,7 +4566,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+@@ -4556,7 +4616,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
  		return -1;
  
  	ctx.s1kh_id = s1kh_id;
@@ -355,7 +355,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG,
  			   "FT: Response to a pending pull request for " MACSTR,
  			   MAC2STR(ctx.sm->addr));
-@@ -4692,7 +4752,7 @@ static int wpa_ft_rrb_rx_seq_req(struct
+@@ -4742,7 +4802,7 @@ static int wpa_ft_rrb_rx_seq_req(struct
  
  	wpa_printf(MSG_DEBUG, "FT: Send sequence number response from " MACSTR
  		   " to " MACSTR,
@@ -364,7 +364,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	seq_resp_auth[0].type = FT_RRB_NONCE;
  	seq_resp_auth[0].len = f_nonce_len;
-@@ -4711,7 +4771,8 @@ static int wpa_ft_rrb_rx_seq_req(struct
+@@ -4761,7 +4821,8 @@ static int wpa_ft_rrb_rx_seq_req(struct
  	seq_resp_auth[4].data = NULL;
  
  	if (wpa_ft_rrb_build(key, key_len, NULL, NULL, seq_resp_auth, NULL,
@@ -374,7 +374,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			     &packet, &packet_len) < 0)
  		goto out;
  
-@@ -4950,7 +5011,8 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+@@ -5000,7 +5061,8 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
  	wpa_printf(MSG_DEBUG, "FT: RRB-OUI(" MACSTR
  		   ") received frame from remote AP "
  		   MACSTR " oui_suffix=%u dst=" MACSTR,
@@ -384,7 +384,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		   MAC2STR(dst_addr));
  	wpa_hexdump(MSG_MSGDUMP, "FT: RRB frame payload", data, data_len);
  
-@@ -5039,10 +5101,11 @@ static int wpa_ft_generate_pmk_r1(struct
+@@ -5089,10 +5151,11 @@ static int wpa_ft_generate_pmk_r1(struct
  
  	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 push from " MACSTR
  		   " to remote R0KH address " MACSTR,
@@ -398,7 +398,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				FT_PACKET_R0KH_R1KH_PUSH,
  				&packet, &packet_len) < 0)
  		return -1;
-@@ -5057,10 +5120,12 @@ static int wpa_ft_generate_pmk_r1(struct
+@@ -5107,10 +5170,12 @@ static int wpa_ft_generate_pmk_r1(struct
  
  void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr)
  {
@@ -457,7 +457,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			  len);
 --- a/src/ap/wpa_auth_i.h
 +++ b/src/ap/wpa_auth_i.h
-@@ -343,6 +343,12 @@ void wpa_auth_store_ptksa(struct wpa_aut
+@@ -345,6 +345,12 @@ void wpa_auth_store_ptksa(struct wpa_aut
  			  u32 life_time, const struct wpa_ptk *ptk);
  const u8 * wpa_auth_get_aa(const struct wpa_state_machine *sm);
  const u8 * wpa_auth_get_spa(const struct wpa_state_machine *sm);

@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
-@@ -4553,9 +4553,9 @@ void wpa_auth_ml_get_key_info(struct wpa
+@@ -4558,9 +4558,9 @@ void wpa_auth_ml_get_key_info(struct wpa
  }
  
  
@@ -58,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	if (!wpa_auth->cb->get_ml_key_info)
  		return;
-@@ -4897,17 +4897,13 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
+@@ -4902,17 +4902,13 @@ static u8 * wpa_auth_ml_kdes(struct wpa_
  
  #ifdef CONFIG_IEEE80211R_AP
  		if (rsne && wpa_key_mgmt_ft(sm->wpa_key_mgmt)) {
@@ -630,7 +630,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_ft_parse_ies_free(&parse);
  	return pos;
  }
-@@ -3655,6 +3970,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3701,6 +4016,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	size_t kck_len;
  	struct wpa_auth_config *conf;
  	int retval = WLAN_STATUS_UNSPECIFIED_FAILURE;
@@ -638,7 +638,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sm == NULL)
  		return WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -3801,15 +4117,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3847,15 +4163,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
  		kck = sm->PTK.kck;
  		kck_len = sm->PTK.kck_len;
  	}
@@ -664,7 +664,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		       mic) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
  		goto out;
-@@ -3818,7 +4142,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3864,7 +4188,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	if (os_memcmp_const(mic, parse.fte_mic, mic_len) != 0) {
  		wpa_printf(MSG_DEBUG, "FT: Invalid MIC in FTIE");
  		wpa_printf(MSG_DEBUG, "FT: addr=" MACSTR " auth_addr=" MACSTR,
@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_hexdump(MSG_MSGDUMP, "FT: Received MIC",
  			    parse.fte_mic, mic_len);
  		wpa_hexdump(MSG_MSGDUMP, "FT: Calculated MIC", mic, mic_len);
-@@ -3886,6 +4214,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3932,6 +4260,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  
  	retval = WLAN_STATUS_SUCCESS;
  out:
@@ -687,7 +687,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/wpa_auth_i.h
 +++ b/src/ap/wpa_auth_i.h
-@@ -348,6 +348,9 @@ wpa_get_primary_auth(struct wpa_authenti
+@@ -350,6 +350,9 @@ wpa_get_primary_auth(struct wpa_authenti
  #ifdef CONFIG_IEEE80211BE
  struct wpa_authenticator *
  wpa_get_link_auth(struct wpa_authenticator *wpa_auth, int link_id);
@@ -697,7 +697,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  #ifdef CONFIG_IEEE80211R_AP
-@@ -372,6 +375,8 @@ void wpa_ft_pmk_cache_remove(struct wpa_
+@@ -374,6 +377,8 @@ void wpa_ft_pmk_cache_remove(struct wpa_
  void wpa_ft_install_ptk(struct wpa_state_machine *sm, int retry);
  int wpa_ft_store_pmk_fils(struct wpa_state_machine *sm, const u8 *pmk_r0,
  			  const u8 *pmk_r0_name);
