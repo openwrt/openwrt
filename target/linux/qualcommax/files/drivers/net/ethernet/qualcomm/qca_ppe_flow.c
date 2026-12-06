@@ -20,6 +20,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/debugfs.h>
+#include <linux/qca_edma.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
 #include <net/tcp.h>
@@ -499,6 +500,17 @@ void ppe_flow_init(struct qca_ppe_priv *priv)
 	}
 
 	ppe_flow_excep_init(priv);
+
+	/* A frame the host sends out of a named port has been forwarded
+	 * already. Looked up again as arriving on the CPU port, an IPv6 frame
+	 * the switch routed to the CPU port for a flow, unchanged by NAT,
+	 * matches that flow a second time and is counted twice.
+	 */
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(QCA_EDMA_SC_PORT_TX),
+		     PPE_SC_BYP_FLOW_LOOKUP | PPE_SC_BYP_FLOW_ACTION |
+		     PPE_SC_BYP_FLOW_SERVICE_CODE);
+	/* The entry commits on the write to its second word. */
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(QCA_EDMA_SC_PORT_TX) + 4, 0);
 
 	/* Both hash blocks are searched on every op, so both bucket functions
 	 * place the entries here and both are set explicitly rather than
