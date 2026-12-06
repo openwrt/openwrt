@@ -113,7 +113,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (prev) {
  			corner->warm_uV = max(corner->warm_uV, prev->warm_uV);
  			corner->cold_uV = max(corner->cold_uV, prev->cold_uV);
-@@ -2979,7 +2986,6 @@ static int ipq8074_cpr_init_fuse_data(st
+@@ -2980,7 +2987,6 @@ static int ipq8074_cpr_init_fuse_data(st
  	sturbo_uV = cpr_read_fuse_uV(ipq8074_thread.init_voltage_width,
  				     ipq8074_thread.init_voltage_step,
  				     ipq8074_fuse_corners[3].ref_uV, 0,
@@ -121,7 +121,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				     drv->fuse_ref_uV ? NULL : "cpr0_init_voltage4",
  				     drv->dev);
  	if (sturbo_uV < 0)
-@@ -3096,7 +3102,6 @@ static int ipq8074_npu_init_fuse_data(st
+@@ -3097,7 +3103,6 @@ static int ipq8074_npu_init_fuse_data(st
  	turbo_uV = cpr_read_fuse_uV(ipq8074_npu_thread.init_voltage_width,
  				    ipq8074_npu_thread.init_voltage_step,
  				    ipq8074_npu_fuse_corners[1].ref_uV, 0,
