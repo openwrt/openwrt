@@ -1,0 +1,25 @@
+# Disable Energy Efficient Ethernet (EEE) by default on QCA8327/QCA8334/QCA8337
+# DSA switch ports due to hardware link-drop errata (matching swconfig ar8327).
+# Users can still re-enable EEE per port via UCI or LuCI.
+
+. /lib/functions/uci-defaults.sh
+
+ports=""
+for dev in /sys/class/net/*; do
+	[ -r "$dev/device/uevent" ] || continue
+	if grep -qE '^OF_COMPATIBLE_[0-9]+=qca,(qca8327|qca8334|qca8337)$' "$dev/device/uevent"; then
+		ports="$ports ${dev##*/}"
+	fi
+done
+
+[ -n "$ports" ] || exit 0
+
+board_config_update
+
+for port in $ports; do
+	ucidef_set_network_device_eee "$port" 0
+done
+
+board_config_flush
+
+exit 0

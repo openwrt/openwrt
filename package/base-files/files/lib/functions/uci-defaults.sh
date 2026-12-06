@@ -139,6 +139,10 @@ ucidef_set_network_device_gro() {
 	_ucidef_set_network_device_bool $1 gro $2
 }
 
+ucidef_set_network_device_eee() {
+	_ucidef_set_network_device_bool $1 eee $2
+}
+
 ucidef_set_network_device_conduit() {
 	_ucidef_set_network_device_common $1 conduit $2
 }
