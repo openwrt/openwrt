@@ -1,0 +1,62 @@
+From 1e8695a6f621a287927d96c57d7a3d5677c7138b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 12 Dec 2026 15:37:08 -0800
+Subject: watchdog: booke_wdt: wait for the other CPUs to update the watchdog
+
+The driver sets up, pings and stops the watchdog on all CPUs with
+on_each_cpu(), but does not wait for the other CPUs. When the module is
+unloaded, it can be freed while another CPU has yet to run the function
+that stops the watchdog there, and start, stop and timeout changes can
+return before every CPU has them.
+
+All callers can sleep, so wait for all CPUs.
+
+Fixes: f172ddc61ad7 ("[WATCHDOG] Fix booke_wdt.c on MPC85xx SMP system's")
+Fixes: fbdd7144cead ("powerpc/watchdog: Allow the Book-E driver to be compiled as a module")
+Fixes: 6ae98ed186cb ("watchdog: Propagate Book E WDT period changes to all cores")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20261212233710.415874-5-rosenp@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ drivers/watchdog/booke_wdt.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/watchdog/booke_wdt.c
++++ b/drivers/watchdog/booke_wdt.c
+@@ -127,7 +127,7 @@ static void __booke_wdt_set(void *data)
+ 
+ static void booke_wdt_set(void *data)
+ {
+-	on_each_cpu(__booke_wdt_set, data, 0);
++	on_each_cpu(__booke_wdt_set, data, 1);
+ }
+ 
+ static void __booke_wdt_ping(void *data)
+@@ -137,7 +137,7 @@ static void __booke_wdt_ping(void *data)
+ 
+ static int booke_wdt_ping(struct watchdog_device *wdog)
+ {
+-	on_each_cpu(__booke_wdt_ping, NULL, 0);
++	on_each_cpu(__booke_wdt_ping, NULL, 1);
+ 
+ 	return 0;
+ }
+@@ -179,7 +179,7 @@ static void __booke_wdt_disable(void *da
+ 
+ static int booke_wdt_start(struct watchdog_device *wdog)
+ {
+-	on_each_cpu(__booke_wdt_enable, wdog, 0);
++	on_each_cpu(__booke_wdt_enable, wdog, 1);
+ 	pr_debug("watchdog enabled (timeout = %u sec)\n", wdog->timeout);
+ 
+ 	return 0;
+@@ -199,7 +199,7 @@ static int booke_wdt_stop(struct watchdo
+ 		return 0;
+ 	}
+ 
+-	on_each_cpu(__booke_wdt_disable, NULL, 0);
++	on_each_cpu(__booke_wdt_disable, NULL, 1);
+ 	pr_debug("watchdog disabled\n");
+ 
+ 	return 0;
