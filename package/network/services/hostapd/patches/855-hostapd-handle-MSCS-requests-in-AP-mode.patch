@@ -15,6 +15,11 @@ holds an MSCS.
 The MSCS of a (Re)Association Request is installed when the response
 reports success, after the station was added to the driver.
 
+Move the RSNXE, which upstream writes after the HE elements, before the
+HE Capabilities element of the (Re)Association Response and write the
+MSCS Descriptor element after it: IEEE Std 802.11-2024, Tables 9-65 and
+9-67 order them RSNXE, MSCS Descriptor, HE Capabilities.
+
 Based on "mtk: hostapd: support handle mscs protocol" of the MediaTek
 feed and its bounds fix "mtk: hostapd: fix out-of-bounds read in
 hostapd_handle_mscs_req()". The rework replaces the netlink socket to
@@ -42,15 +47,58 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sta && sta->no_sta)
  		drv_no_sta = sta->no_sta;
-@@ -8740,6 +8743,11 @@ static u16 send_assoc_resp(struct hostap
- rsnxe_done:
- #endif /* CONFIG_TESTING_OPTIONS */
+@@ -8697,6 +8700,29 @@ static u16 send_assoc_resp(struct hostap
+ 	}
+ #endif /* CONFIG_IEEE80211AC */
  
++#ifdef CONFIG_TESTING_OPTIONS
++	if (hapd->conf->rsnxe_override_ft &&
++	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
++	    sta && sta->auth_alg == WLAN_AUTH_FT) {
++		wpa_printf(MSG_DEBUG, "TESTING: RSNXE FT override");
++		os_memcpy(p, wpabuf_head(hapd->conf->rsnxe_override_ft),
++			  wpabuf_len(hapd->conf->rsnxe_override_ft));
++		p += wpabuf_len(hapd->conf->rsnxe_override_ft);
++		goto rsnxe_done;
++	}
++#endif /* CONFIG_TESTING_OPTIONS */
++	if (!omit_rsnxe)
++		p = hostapd_eid_rsnxe(hapd, p, end - p,
++				      hapd->conf->rsnxe_capab_mask);
++#ifdef CONFIG_TESTING_OPTIONS
++rsnxe_done:
++#endif /* CONFIG_TESTING_OPTIONS */
++
 +#ifdef CONFIG_ROBUST_AV
 +	if (sta && status_code == WLAN_STATUS_SUCCESS)
 +		p = hostapd_eid_mscs_assoc(hapd, sta, ies, ies_len, p);
 +#endif /* CONFIG_ROBUST_AV */
 +
+ #ifdef CONFIG_IEEE80211AX
+ 	if (hostapd_is_he_enabled(hapd)) {
+ 		p = hostapd_eid_he_capab(hapd, p, IEEE80211_MODE_AP);
+@@ -8722,24 +8748,6 @@ static u16 send_assoc_resp(struct hostap
+ 	}
+ #endif /* CONFIG_FST */
+ 
+-#ifdef CONFIG_TESTING_OPTIONS
+-	if (hapd->conf->rsnxe_override_ft &&
+-	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
+-	    sta && sta->auth_alg == WLAN_AUTH_FT) {
+-		wpa_printf(MSG_DEBUG, "TESTING: RSNXE FT override");
+-		os_memcpy(p, wpabuf_head(hapd->conf->rsnxe_override_ft),
+-			  wpabuf_len(hapd->conf->rsnxe_override_ft));
+-		p += wpabuf_len(hapd->conf->rsnxe_override_ft);
+-		goto rsnxe_done;
+-	}
+-#endif /* CONFIG_TESTING_OPTIONS */
+-	if (!omit_rsnxe)
+-		p = hostapd_eid_rsnxe(hapd, p, end - p,
+-				      hapd->conf->rsnxe_capab_mask);
+-#ifdef CONFIG_TESTING_OPTIONS
+-rsnxe_done:
+-#endif /* CONFIG_TESTING_OPTIONS */
+-
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		if (hapd->conf->mld_ap)

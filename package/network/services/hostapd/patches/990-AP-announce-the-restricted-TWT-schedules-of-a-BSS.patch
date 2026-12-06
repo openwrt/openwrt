@@ -44,10 +44,10 @@ holds change nothing: the station flush of a stop of the Beacon frames
 reports 0 members after the stop. Probe Response frames and the
 (Re)Association Response frames to a station with Restricted TWT
 Support carry an element with the restricted sets alone, right after
-the HE Operation element and before the HE Capabilities element
-respectively, which keeps the broadcast sets in the Beacon frames
-alone. GET_BROADCAST_TWT shows the TID bitmaps, the member count and
-the start TSF, and the help of hostapd_cli add_btwt names the
+the HE Operation element and before the RSNXE respectively (the order
+of Tables 9-65 and 9-67), which keeps the broadcast sets in the Beacon
+frames alone. GET_BROADCAST_TWT shows the TID bitmaps, the member count
+and the start TSF, and the help of hostapd_cli add_btwt names the
 recommendation 0 to 4 and the TID bitmaps.
 
 A hardware restart can move the start, for example where the TSF of the
@@ -347,15 +347,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_ROBUST_AV
  	buflen += 14; /* MSCS Descriptor element with an MSCS Status */
  #endif /* CONFIG_ROBUST_AV */
-@@ -9015,6 +9038,8 @@ static u16 send_assoc_resp(struct hostap
+@@ -9013,6 +9036,11 @@ static u16 send_assoc_resp(struct hostap
+ 	}
+ #endif /* CONFIG_IEEE80211AC */
  
- #ifdef CONFIG_IEEE80211AX
- 	if (hostapd_is_he_enabled(hapd)) {
-+		if (hostapd_sta_rtwt_capab(sta))
-+			p = hostapd_eid_rtwt(hapd, p);
- 		p = hostapd_eid_he_capab(hapd, p, IEEE80211_MODE_AP);
- 		p = hostapd_eid_he_operation(hapd, p);
- 		p = hostapd_eid_cca(hapd, p);
++#ifdef CONFIG_IEEE80211AX
++	if (hostapd_is_he_enabled(hapd) && hostapd_sta_rtwt_capab(sta))
++		p = hostapd_eid_rtwt(hapd, p);
++#endif /* CONFIG_IEEE80211AX */
++
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	if (hapd->conf->rsnxe_override_ft &&
+ 	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
 @@ -194,6 +194,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
