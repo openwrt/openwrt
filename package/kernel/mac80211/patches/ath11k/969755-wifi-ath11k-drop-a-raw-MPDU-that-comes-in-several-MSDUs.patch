@@ -1,0 +1,152 @@
+From 40712f3d78c1469a90e6b5795491df8336d3ae74 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:08:24 +0100
+Subject: [PATCH ath-next v5 15/15] wifi: ath11k: drop a raw MPDU that comes in
+ several MSDUs
+
+With raw decap, ath11k_dp_rx_h_undecap_raw() expects the whole MPDU in one
+MSDU. For any other it warns once and returns, but its callers go on and
+hand the MSDU to mac80211 with its FCS and crypto trailer, or without an
+802.11 header.
+
+Report the failure and drop the frame.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 58 +++++++++++++++++++--------------
+ 1 file changed, 34 insertions(+), 24 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2096,26 +2096,26 @@ static void ath11k_dp_rx_h_undecap_nwifi
+ 	ether_addr_copy(ieee80211_get_SA(hdr), sa);
+ }
+ 
+-static void ath11k_dp_rx_h_undecap_raw(struct ath11k *ar, struct sk_buff *msdu,
+-				       enum hal_encrypt_type enctype,
+-				       struct ieee80211_rx_status *status,
+-				       bool decrypted)
++static int ath11k_dp_rx_h_undecap_raw(struct ath11k *ar, struct sk_buff *msdu,
++				      enum hal_encrypt_type enctype,
++				      struct ieee80211_rx_status *status,
++				      bool decrypted)
+ {
+ 	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+ 	struct ieee80211_hdr *hdr;
+ 	size_t hdr_len;
+ 	size_t crypto_len;
+ 
+-	if (!rxcb->is_first_msdu ||
+-	    !(rxcb->is_first_msdu && rxcb->is_last_msdu)) {
+-		WARN_ON_ONCE(1);
+-		return;
+-	}
++	/* A raw MPDU is expected in one MSDU; there is no 802.11 header or
++	 * FCS to strip in a part of one.
++	 */
++	if (WARN_ON_ONCE(!(rxcb->is_first_msdu && rxcb->is_last_msdu)))
++		return -EINVAL;
+ 
+ 	skb_trim(msdu, msdu->len - FCS_LEN);
+ 
+ 	if (!decrypted)
+-		return;
++		return 0;
+ 
+ 	hdr = (void *)msdu->data;
+ 
+@@ -2153,6 +2153,8 @@ static void ath11k_dp_rx_h_undecap_raw(s
+ 			(void *)msdu->data, hdr_len);
+ 		skb_pull(msdu, crypto_len);
+ 	}
++
++	return 0;
+ }
+ 
+ static void *ath11k_dp_rx_h_find_rfc1042(struct ath11k *ar,
+@@ -2234,11 +2236,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
+ 		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
+ }
+ 
+-static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
+-				   struct hal_rx_desc *rx_desc,
+-				   enum hal_encrypt_type enctype,
+-				   struct ieee80211_rx_status *status,
+-				   bool decrypted)
++static int ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
++				  struct hal_rx_desc *rx_desc,
++				  enum hal_encrypt_type enctype,
++				  struct ieee80211_rx_status *status,
++				  bool decrypted)
+ {
+ 	u8 *first_hdr;
+ 	u8 decap;
+@@ -2253,9 +2255,8 @@ static void ath11k_dp_rx_h_undecap(struc
+ 					     enctype, status);
+ 		break;
+ 	case DP_RX_DECAP_TYPE_RAW:
+-		ath11k_dp_rx_h_undecap_raw(ar, msdu, enctype, status,
+-					   decrypted);
+-		break;
++		return ath11k_dp_rx_h_undecap_raw(ar, msdu, enctype, status,
++						  decrypted);
+ 	case DP_RX_DECAP_TYPE_ETHERNET2_DIX:
+ 		ehdr = (struct ethhdr *)msdu->data;
+ 
+@@ -2279,6 +2280,8 @@ static void ath11k_dp_rx_h_undecap(struc
+ 		/* TODO: Handle undecap for these formats */
+ 		break;
+ 	}
++
++	return 0;
+ }
+ 
+ static struct ath11k_peer *
+@@ -2364,6 +2367,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	u8 peer_addr[ETH_ALEN] __aligned(2);
+ 	u32 err_bitmap;
+ 	u8 decap;
++	int ret;
+ 
+ 	/* PN for multicast packets will be checked in mac80211 */
+ 	rxcb = ATH11K_SKB_RXCB(msdu);
+@@ -2433,8 +2437,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	}
+ 
+ 	ath11k_dp_rx_h_csum_offload(ar, msdu);
+-	ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
+-			       enctype, rx_status, is_decrypted);
++	ret = ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
++				     enctype, rx_status, is_decrypted);
++	if (ret)
++		return ret;
+ 
+ 	if (!is_decrypted || fill_crypto_hdr)
+ 		return 0;
+@@ -3455,8 +3461,11 @@ mic_fail:
+ 	}
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rxs);
+-	ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
+-			       HAL_ENCRYPT_TYPE_TKIP_MIC, rxs, true);
++	if (ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
++				   HAL_ENCRYPT_TYPE_TKIP_MIC, rxs, true)) {
++		dev_kfree_skb_any(msdu);
++		return -EINVAL;
++	}
+ 	ieee80211_rx(ar->hw, msdu);
+ 	return -EINVAL;
+ }
+@@ -4239,8 +4248,9 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ 	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
+ 			 RX_FLAG_DECRYPTED);
+ 
+-	ath11k_dp_rx_h_undecap(ar, msdu, desc,
+-			       HAL_ENCRYPT_TYPE_TKIP_MIC, status, false);
++	if (ath11k_dp_rx_h_undecap(ar, msdu, desc,
++				   HAL_ENCRYPT_TYPE_TKIP_MIC, status, false))
++		return true;
+ 
+ 	return false;
+ }
