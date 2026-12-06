@@ -1,4 +1,4 @@
-Package/aeonsemi-as21xxx-firmware = $(call Package/firmware-default,Aeonsemi AS21xxx Ethernet PHY firmware, +kmod-phy-aeonsemi-as21xxx,LICENSES/LICENSE.aeonsemi,,nonshared)
+Package/aeonsemi-as21xxx-firmware = $(call Package/firmware-default,Aeonsemi AS21xxx Ethernet PHY firmware, +kmod-phy-aeonsemi-as21xxx,nonshared)
 define Package/aeonsemi-as21xxx-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/aeonsemi
 	$(CP) \

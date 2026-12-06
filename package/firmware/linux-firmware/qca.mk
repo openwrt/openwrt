@@ -1,4 +1,4 @@
-Package/ar3k-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR3011/AR3012 Bluetooth ICs,,LICENSES/LICENSE.QualcommAtheros_ar3k)
+Package/ar3k-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR3011/AR3012 Bluetooth ICs)
 define Package/ar3k-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/ar3k
 	$(CP) \
@@ -21,7 +21,7 @@ define Package/ath6k-firmware/install
 endef
 $(eval $(call BuildPackage,ath6k-firmware))
 
-Package/ath9k-htc-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR9271/AR7010 USB WiFi adapters,,LICENSES/LICENCE.open-ath9k-htc-firmware)
+Package/ath9k-htc-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR9271/AR7010 USB WiFi adapters)
 define Package/ath9k-htc-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/ath9k_htc
 	$(INSTALL_DATA) \
@@ -31,7 +31,7 @@ define Package/ath9k-htc-firmware/install
 endef
 $(eval $(call BuildPackage,ath9k-htc-firmware))
 
-Package/carl9170-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR9170 USB WiFi adapters,,carl9170fw/GPL)
+Package/carl9170-firmware = $(call Package/firmware-default,Firmware for Qualcomm/Atheros AR9170 USB WiFi adapters)
 define Package/carl9170-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/carl9170-1.fw $(1)/lib/firmware
