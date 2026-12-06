@@ -255,22 +255,22 @@
 		bias-pull-up;
 	};
 
-	i2c_pins: i2c-pins {
+	i2c_pins: i2c-state {
 		pins = "gpio42", "gpio43";
 		function = "blsp1_i2c";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <16>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <16>;
@@ -278,21 +278,21 @@
 		};
 	};
 
-	mdio_gpio_pins: mdio-gpio-pins {
+	mdio_gpio_pins: mdio-gpio-state {
 		pins = "gpio54", "gpio56";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
 	};
 
-	uniphy_pins: uniphy_pinmux {
-		mux {
+	uniphy_pins: uniphy-state {
+		mux-pins {
 			pins = "gpio60";
 			function = "rx2";
 			bias-disable;
 		};
 
-		sfp_tx_disable {
+		sfp-tx-disable-pins {
 			pins = "gpio48";
 			function = "gpio";
 			drive-strength = <8>;
@@ -300,7 +300,7 @@
 			output-low;
 		};
 
-		sfp_tx_fault {
+		sfp-tx-fault-pins {
 			pins = "gpio62";
 			function = "gpio";
 			drive-strength = <8>;
@@ -308,7 +308,7 @@
 			output-high;
 		};
 
-		sfp_mod_def0 {
+		sfp-mod-def0-pins {
 			pins = "gpio46";
 			function = "gpio";
 			drive-strength = <8>;
@@ -317,14 +317,14 @@
 	};
 
 	led_pins: led-state {
-		power {
+		power-pins {
 			pins = "gpio21";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		default_off {
+		default-off-pins {
 			pins = "gpio18", "gpio19", "gpio20", "gpio47",
 			       "gpio44", "gpio35", "gpio36";
 			function = "gpio";
@@ -467,7 +467,7 @@
 							#address-cells = <1>;
 							#size-cells = <1>;
 
-							caldata: calibration@0x1000 {
+							caldata: calibration@1000 {
 								reg = <0x1000 0x20000>;
 							};
 
@@ -567,8 +567,6 @@
 
 	qca8337: ethernet-switch@10 {
 		compatible = "qca,qca8337";
-		#address-cells = <1>;
-		#size-cells = <0>;
 		reg = <0x10>;
 		dsa,member = <1 0>;
 

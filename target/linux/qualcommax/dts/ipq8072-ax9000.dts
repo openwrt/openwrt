@@ -33,13 +33,13 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps"; /* Labeled Mesh on the device */
 			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_WPS_BUTTON>;
@@ -49,39 +49,39 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 		};
 
-		led_system_yellow: system-yellow {
+		led_system_yellow: led-system-yellow {
 			gpios = <&tlmm 52 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_YELLOW>;
 		};
 
-		network-yellow {
+		led-network-yellow {
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_YELLOW>;
 		};
 
-		network-blue {
+		led-network-blue {
 			gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 		};
 
-		top-red {
+		led-top-red {
 			gpios = <&tlmm 63 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 			default-state = "keep";
 		};
 
-		top-green {
+		led-top-green {
 			gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			default-state = "keep";
 		};
 
-		top-blue {
+		led-top-blue {
 			gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 			default-state = "keep";
@@ -90,15 +90,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -106,7 +106,7 @@
 		};
 	};
 
-	i2c_pins: i2c-pins {
+	i2c_pins: i2c-state {
 		pins = "gpio0", "gpio2";
 		function = "blsp5_i2c";
 		drive-strength = <8>;
@@ -548,9 +548,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
 		wifi@0,0 {
 			status = "okay";
 
@@ -570,16 +570,16 @@
 &pcie1 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+
 		wifi@0,0 {
 			status = "okay";
 
-			compatible = "qcom,ath10k";
+			compatible = "pci168c,0050";
 			reg = <0x00010000 0 0 0 0>;
 
-			qcom,ath10k-calibration-variant = "Xiaomi-AX9000";
+			qcom,calibration-variant = "Xiaomi-AX9000";
 			nvmem-cell-names = "calibration";
 			nvmem-cells = <&caldata_qca9889>;
 		};

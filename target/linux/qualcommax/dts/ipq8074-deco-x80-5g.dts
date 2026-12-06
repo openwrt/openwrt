@@ -62,7 +62,7 @@ to suit the TP-Link Deco X80-5G target */
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset_button {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 27 GPIO_ACTIVE_LOW>; /*reset button output*/
 			linux,code = <KEY_RESTART>;
@@ -76,21 +76,21 @@ to suit the TP-Link Deco X80-5G target */
 		/*note the LED's defined here are not individual they are a single combined RGB element used for status functions.
 		To mimic the OEM default behaviour green and red are switched on from boot to indicate yellow (power on).*/
 
-		led_system_green: green {
+		led_system_green: led-green {
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			default-state = "on";
 		};
 
-		led_system_red: red {
+		led_system_red: led-red {
 			gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_STATUS;
 			default-state = "on";
 		};
 
-		led_system_blue: blue {
+		led_system_blue: led-blue {
 			gpios = <&tlmm 52 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
@@ -263,7 +263,6 @@ to suit the TP-Link Deco X80-5G target */
 	};
 };
 
-
 &cluster_thermal {
 	trips {
 		cluster_high: cluster-high {
@@ -299,7 +298,6 @@ to suit the TP-Link Deco X80-5G target */
 	};
 };
 
-
 &tlmm {
 	button_pins: button-state {
 		pins = "gpio27";
@@ -322,8 +320,8 @@ to suit the TP-Link Deco X80-5G target */
 		bias-disable;
 	};
 
-	modem_pins: modem-pins {
-		modem_power_on {
+	modem_pins: modem-state {
+		modem-power-on-pins {
 			bias-pull-up;
 			drive-strength = <8>;
 			output-high;
@@ -331,13 +329,13 @@ to suit the TP-Link Deco X80-5G target */
 			function = "gpio";
 		};
 
-		modem_reset {
+		modem-reset-pins {
 			drive-strength = <8>;
 			output-high;
 			pins = "gpio29";
 		};
 
-		w_disable {
+		w-disable-pins {
 			pins = "gpio55";
 			function = "gpio";
 			drive-strength = <2>;
@@ -352,15 +350,15 @@ to suit the TP-Link Deco X80-5G target */
 		bias-disable;
 	};
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -368,7 +366,7 @@ to suit the TP-Link Deco X80-5G target */
 		};
 	};
 
-	pcie0_default_state: pcie0_wake_gpio {
+	pcie0_default_state: pcie0-wake-state {
 		bias-pull-up;
 		drive-strength = <8>;
 		function = "pcie0_wake";
@@ -499,11 +497,12 @@ to suit the TP-Link Deco X80-5G target */
 	status = "okay";
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
-	perst-gpio = <&tlmm 58 GPIO_ACTIVE_LOW>;
 
 	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
 		modem@0,0 {
-			reg = <0x00 0x00 0x00 0x00 0x00>;
+			reg = <0x10000 0x00 0x00 0x00 0x00>;
 		};
 	};
 };

@@ -4853,6 +4853,8 @@ static const struct edma_soc_data ipq807x_data = {
 };
 
 static const struct of_device_id edma_of_match[] = {
+	{ .compatible = "qcom,ipq6018-edma", .data = &ipq60xx_data },
+	{ .compatible = "qcom,ipq8074-edma", .data = &ipq807x_data },
 	{ .compatible = "qualcomm,ipq6018-edma", .data = &ipq60xx_data },
 	{ .compatible = "qualcomm,ipq8074-edma", .data = &ipq807x_data },
 	{},

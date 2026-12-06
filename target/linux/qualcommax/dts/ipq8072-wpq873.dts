@@ -37,7 +37,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -47,27 +47,27 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_power_red: power-red {
+		led_power_red: led-power-red {
 			gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 		};
 
-		led_power_blue: power-blue {
+		led_power_blue: led-power-blue {
 			gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 		};
 
-		led_system_red: system-red {
+		led_system_red: led-system-red {
 			gpios = <&tlmm 28 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_RED>;
 		};
 
-		led_system_green: system-green {
+		led_system_green: led-system-green {
 			gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_GREEN>;
 		};
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
 		};
@@ -75,15 +75,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -91,11 +91,20 @@
 		};
 	};
 
-	i2c_pins: i2c-pins {
+	i2c_pins: i2c-state {
 		pins = "gpio0", "gpio2";
 		function = "blsp5_i2c";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	button_pins: button-state {
+		reset-button-pins {
+			pins = "gpio66";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
 	};
 };
 
@@ -116,37 +125,6 @@
 
 &qpic_bam {
 	status = "okay";
-};
-
-&blsp1_spi1 {
-	status = "okay";
-};
-
-&tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
-			pins = "gpio68";
-			function = "mdc";
-			drive-strength = <8>;
-			bias-pull-up;
-		};
-
-		mdio {
-			pins = "gpio69";
-			function = "mdio";
-			drive-strength = <8>;
-			bias-pull-up;
-		};
-	};
-
-	button_pins: button_pins {
-		reset_button {
-			pins = "gpio66";
-			function = "gpio";
-			drive-strength = <8>;
-			bias-pull-up;
-		};
-	};
 };
 
 &blsp1_spi1 {
@@ -462,7 +440,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+	};
 };
 
 &pcie_qmp1 {
@@ -472,7 +452,9 @@
 &pcie1 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+	pcie@0 {
+		reset-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+	};
 };
 
 &wifi {

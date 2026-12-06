@@ -20,11 +20,11 @@
 		led-failsafe = &led_lan;
 		led-running = &led_wan;
 		led-upgrade = &led_lan;
-		label-mac-device = <&gmac0>;
+		label-mac-device = &gmac0;
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -86,10 +86,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -103,7 +99,6 @@
 		compatible = "spi-nand";
 		reg = <0>;
 		nand-ecc-engine = <&qpic_nand>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -203,8 +198,6 @@
 	switch1: ethernet-switch@17 {
 		compatible = "qca,qca8337";
 		reg = <17>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;

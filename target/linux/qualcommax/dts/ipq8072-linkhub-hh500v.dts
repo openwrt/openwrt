@@ -65,19 +65,19 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 64 GPIO_ACTIVE_LOW>;
 		};
 
-		power {
+		button-power {
 			label = "power";
 			gpios = <&tlmm 62 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_POWER>;
@@ -89,55 +89,55 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&led_pins>;
 
-		4g_green {
+		led-4g-green {
 			color = <LED_COLOR_ID_GREEN>;
 			function = "4g";
 			gpios = <&aw9523 0 GPIO_ACTIVE_LOW>;
 		};
 
-		4g_blue {
+		led-4g-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = "4g";
 			gpios = <&aw9523 1 GPIO_ACTIVE_LOW>;
 		};
 
-		wifi_blue {
+		led-wifi-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_WLAN;
 			gpios = <&aw9523 3 GPIO_ACTIVE_LOW>;
 		};
 
-		led_power_blue: power_blue {
+		led_power_blue: led-power-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&aw9523 5 GPIO_ACTIVE_LOW>;
 		};
 
-		led_power_red: power_red {
+		led_power_red: led-power-red {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&aw9523 6 GPIO_ACTIVE_LOW>;
 		};
 
-		5g_red {
+		led-5g-red {
 			color = <LED_COLOR_ID_RED>;
 			function = "5g";
 			gpios = <&aw9523 8 GPIO_ACTIVE_LOW>;
 		};
 
-		5g_green {
+		led-5g-green {
 			color = <LED_COLOR_ID_GREEN>;
 			function = "5g";
 			gpios = <&aw9523 9 GPIO_ACTIVE_LOW>;
 		};
 
-		5g_blue {
+		led-5g-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = "5g";
 			gpios = <&aw9523 10 GPIO_ACTIVE_LOW>;
 		};
 
-		4g_red {
+		led-4g-red {
 			color = <LED_COLOR_ID_RED>;
 			function = "4g";
 			gpios = <&aw9523 11 GPIO_ACTIVE_LOW>;
@@ -146,15 +146,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -162,7 +162,7 @@
 		};
 	};
 
-	button_pins: button-pins {
+	button_pins: button-state {
 		bias-pull-up;
 		drive-strength = <8>;
 		function = "gpio";
@@ -173,27 +173,27 @@
 		pins = "gpio48", "gpio49";
 	};
 
-	modem_pins: modem-pins {
-		modem_power_on {
+	modem_pins: modem-state {
+		modem-power-on-pins {
 			bias-pull-up;
 			drive-strength = <8>;
 			output-high;
 			pins = "gpio30";
 		};
 
-		modem_reset {
+		modem-reset-pins {
 			drive-strength = <8>;
 			output-high;
 			pins = "gpio29";
 		};
 
-		modem_edl {
+		modem-edl-pins {
 			output-high;
 			pins = "gpio46";
 		};
 	};
 
-	pcie0_default_state: pcie0_wake_gpio {
+	pcie0_default_state: pcie0-wake-state {
 			bias-pull-up;
 			drive-strength = <8>;
 			function = "pcie0_wake";
@@ -391,11 +391,12 @@
 	status = "okay";
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
-	perst-gpio = <&tlmm 58 GPIO_ACTIVE_LOW>;
 
 	pcie@0 {
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
 		modem@0,0 {
-			reg = <0x00 0x00 0x00 0x00 0x00>;
+			reg = <0x10000 0x00 0x00 0x00 0x00>;
 		};
 	};
 };

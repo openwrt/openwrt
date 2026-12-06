@@ -38,7 +38,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
@@ -66,15 +66,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -82,8 +82,8 @@
 		};
 	};
 
-	i2c_1_pins: i2c1-pins {
-		mux {
+	i2c_1_pins: i2c1-state {
+		mux-pins {
 			pins = "gpio50", "gpio51";
 			function = "blsp3_i2c";
 			drive-strength = <8>;
@@ -96,14 +96,14 @@
 	 * gpio22: second fan enable
 	 * gpio60: LED board enable
 	 */
-	fan2-en {
+	fan2-en-hog {
 		gpio-hog;
 		gpios = <22 GPIO_ACTIVE_HIGH>;
 		output-high;
 		line-name = "fan2-enable";
 	};
 
-	led-en {
+	led-en-hog {
 		gpio-hog;
 		gpios = <60 GPIO_ACTIVE_HIGH>;
 		output-high;
@@ -130,8 +130,6 @@
 
 
 &blsp1_spi1 {
-	pinctrl-0 = <&spi_0_pins>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	flash@0 {
@@ -444,8 +442,6 @@
 };
 
 &blsp1_i2c2 {
-	pinctrl-0 = <&i2c_0_pins>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	/* front panel RGB LEDs, 6 pcs. */
@@ -797,8 +793,6 @@
 	status = "okay";
 	/* unstable, problem with the hs400 > h200 speed switch */
 	/delete-property/ mmc-hs400-1_8v;
-	mmc-hs200-1_8v;
-	mmc-ddr-1_8v;
 	vqmmc-supply = <&l11>;
 };
 

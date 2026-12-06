@@ -90,13 +90,13 @@
 		 * - AP
 		 * - WB (Wireless Bridge)
 		 */
-		ap {
+		switch-ap {
 			label = "mode-ap";
 			gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
 			linux,code = <BTN_0>;
 		};
 
-		bridge {
+		switch-bridge {
 			label = "mode-wb";
 			gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
 			linux,code = <BTN_1>;
@@ -108,19 +108,19 @@
 		 * - AUTO
 		 * - MANUAL (select Router/AP/WB manually)
 		 */
-		manual {
+		switch-manual {
 			label = "op-manual";
 			gpios = <&tlmm 52 GPIO_ACTIVE_LOW>;
 			linux,code = <BTN_2>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			gpios = <&tlmm 51 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_WPS_BUTTON>;
 		};
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -139,15 +139,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;

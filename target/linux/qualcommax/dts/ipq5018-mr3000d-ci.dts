@@ -15,7 +15,7 @@
 	compatible = "cmcc,mr3000d-ci", "qcom,ipq5018";
 
 	aliases {
-		label-mac-device = <&gmac1>;
+		label-mac-device = &gmac1;
 
 		led-boot = &led_status_red;
 		led-failsafe = &led_status_green;
@@ -26,7 +26,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -87,10 +87,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -108,7 +104,6 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-ecc-step-size = <512>;
 		nand-ecc-strength = <8>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -245,8 +240,6 @@
 	switch1: ethernet-switch@17 {
 		compatible = "qca,qca8337";
 		reg = <17>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;

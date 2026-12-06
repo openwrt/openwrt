@@ -32,7 +32,7 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
@@ -42,27 +42,27 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_power: power {
+		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 46 GPIO_ACTIVE_HIGH>;
 		};
 
-		wlan2g {
+		led-wlan2g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_2GHZ;
 			gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy1radio";
 		};
 
-		wlan5g {
+		led-wlan5g {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN_5GHZ;
 			gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "phy0radio";
 		};
 
-		bluetooth {
+		led-bluetooth {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_BLUETOOTH;
 			gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
@@ -81,15 +81,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -97,8 +97,8 @@
 		};
 	};
 
-	button_pins: button-pins {
-		mux {
+	button_pins: button-state {
+		mux-pins {
 			pins = "gpio66";
 			function = "gpio";
 			drive-strength = <8>;

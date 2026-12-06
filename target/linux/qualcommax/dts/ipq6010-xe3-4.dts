@@ -33,7 +33,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -45,13 +45,13 @@
 		pinctrl-0 = <&led_pins>;
 		pinctrl-names = "default";
 
-		led_status_white: status-white {
+		led_status_white: led-status-white {
 			color = <LED_COLOR_ID_WHITE>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
 		};
 
-		led_status_amber: status-amber {
+		led_status_amber: led-status-amber {
 			color = <LED_COLOR_ID_AMBER>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
@@ -94,15 +94,15 @@
 	/* TZ has exclusive control over GPIO20 */
 	gpio-reserved-ranges = <20 1>;
 
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -123,8 +123,8 @@
 		bias-pull-down;
 	};
 
-	led_pins: led_pins {
-		leds {
+	led_pins: led-state {
+		leds-pins {
 			pins = "gpio35", "gpio37", "gpio50";
 			function = "gpio";
 			drive-strength = <8>;
@@ -269,12 +269,6 @@
 
 	flash@0 {
 		reg = <0>;
-		/*
-		 * U-boot looks for "n25q128a11" node,
-		 * if we don't have it, it will spit out the following warning:
-		 * "ipq: fdt fixup unable to find compatible node".
-		 */
-		linux,modalias = "m25p80", "mx30uf2g18ac", "n25q128a11";
 		compatible = "micron,n25q128a11", "jedec,spi-nor";
 		spi-max-frequency = <50000000>;
 

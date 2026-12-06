@@ -24,14 +24,14 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 			debounce-interval = <60>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_WPS_BUTTON>;
@@ -42,38 +42,38 @@
 	leds {
 		compatible = "gpio-leds";
 
-		power_green {
+		led-power-green {
 			function = LED_FUNCTION_POWER;
 			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
-		power_red {
+		led-power-red {
 			function = LED_FUNCTION_FAULT;
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 		};
 
-		led_status_white: status_white {
+		led_status_white: led-status-white {
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_WHITE>;
 			gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 		};
 
-		status_green {
+		led-status-green {
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&tlmm 76 GPIO_ACTIVE_LOW>;
 		};
 
-		led_status_red: status_red {
+		led_status_red: led-status-red {
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
 		};
 
-		led_status_blue: status_blue {
+		led_status_blue: led-status-blue {
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
@@ -150,15 +150,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio64";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio65";
 			function = "mdio";
 			drive-strength = <8>;
@@ -176,7 +176,7 @@
 	reset-delay-us = <10000>;
 	reset-post-delay-us = <50000>;
 
-	ethernet-phy-package {
+	ethernet-phy-package@0 {
 		#address-cells = <1>;
 		#size-cells = <0>;
 		compatible = "qcom,qca8075-package";
@@ -214,10 +214,6 @@
 &blsp1_uart3 {
 	pinctrl-0 = <&serial_3_pins>;
 	pinctrl-names = "default";
-	status = "okay";
-};
-
-&prng {
 	status = "okay";
 };
 
