@@ -1,0 +1,52 @@
+From c0ba42d7300ce34e1ea882d1142df32200929e49 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:07:51 +0100
+Subject: [PATCH] wifi: ath11k: copy the peer address for the RX debug message
+
+ath11k_dp_rx_deliver_msdu() looks up the peer of a frame under
+base_lock, drops the lock and then prints peer->addr with ath11k_dbg().
+ath11k_peer_unmap_event() frees the peer under base_lock, so on a peer
+unmap at the same time the message reads freed memory. That takes
+CONFIG_ATH11K_DEBUG and the DATA debug mask or the ath11k_log_dbg
+tracepoint.
+
+Copy the address while the lock is held, in builds that can print it.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2571,6 +2571,8 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	struct ieee80211_sta *pubsta = NULL;
+ 	struct ath11k_peer *peer;
+ 	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
++	u8 peer_addr[ETH_ALEN];
++	const u8 *addr = NULL;
+ 	u8 decap = DP_RX_DECAP_TYPE_RAW;
+ 	bool is_mcbc = rxcb->is_mcbc;
+ 	bool is_eapol = rxcb->is_eapol;
+@@ -2588,15 +2590,21 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 
+ 	spin_lock_bh(&ar->ab->base_lock);
+ 	peer = ath11k_dp_rx_h_find_peer(ar->ab, msdu);
+-	if (peer && peer->sta)
++	if (peer) {
+ 		pubsta = peer->sta;
++		/* the peer may be freed once base_lock is dropped */
++		if (IS_ENABLED(CONFIG_ATH11K_DEBUG)) {
++			memcpy(peer_addr, peer->addr, ETH_ALEN);
++			addr = peer_addr;
++		}
++	}
+ 	spin_unlock_bh(&ar->ab->base_lock);
+ 
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_DATA,
+ 		   "rx skb %p len %u peer %pM %d %s sn %u %s%s%s%s%s%s%s %srate_idx %u vht_nss %u freq %u band %u flag 0x%x fcs-err %i mic-err %i amsdu-more %i\n",
+ 		   msdu,
+ 		   msdu->len,
+-		   peer ? peer->addr : NULL,
++		   addr,
+ 		   rxcb->tid,
+ 		   is_mcbc ? "mcast" : "ucast",
+ 		   rxcb->seq_no,

@@ -1,0 +1,115 @@
+From 4200f7f93897f70db9f777845a037f47cb9ff6d0 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:04:39 +0100
+Subject: [PATCH] wifi: ath11k: free the rest of an MSDU whose length ends early
+
+ath11k_dp_rx_msdu_coalesce() copies the buffers of an MSDU that spans
+several into the first one. Its loop takes the next buffer off the list
+before it tests the remaining length:
+
+	while ((skb = __skb_dequeue(msdu_list)) != NULL && rem_len > 0) {
+
+When a buffer with the continuation bit set brings rem_len to 0, the
+next pass takes one more buffer and ends the loop without copying or
+freeing it. The buffers of the MSDU after that one stay on the list,
+and ath11k_dp_rx_process_received_packets() takes each of them for the
+start of an MSDU of its own.
+
+Test the length before taking a buffer, and when the loop ends on a
+buffer that still has the continuation bit set, free the buffers up to
+the last one of the MSDU and drop the MSDU, as the pskb_expand_head()
+failure path already does.
+
+The early return for an MSDU length that fits in the first buffer
+leaves the buffers after it on the list in the same way. Free them
+there too and drop the MSDU.
+
+This takes a descriptor whose continuation bit disagrees with the MSDU
+length; with consistent descriptors the last buffer of an MSDU has no
+continuation bit and leaves the loop by its break.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1758,6 +1758,20 @@ void ath11k_dp_htt_htc_t2h_msg_handler(s
+ 	dev_kfree_skb_any(skb);
+ }
+ 
++static void ath11k_dp_rx_free_msdu_bufs(struct sk_buff_head *msdu_list)
++{
++	struct sk_buff *skb;
++
++	/* Free the buffers up to the last one of the MSDU */
++	while ((skb = __skb_dequeue(msdu_list)) != NULL) {
++		bool is_continuation = ATH11K_SKB_RXCB(skb)->is_continuation;
++
++		dev_kfree_skb_any(skb);
++		if (!is_continuation)
++			break;
++	}
++}
++
+ static int ath11k_dp_rx_msdu_coalesce(struct ath11k *ar,
+ 				      struct sk_buff_head *msdu_list,
+ 				      struct sk_buff *first, struct sk_buff *last,
+@@ -1769,7 +1783,7 @@ static int ath11k_dp_rx_msdu_coalesce(st
+ 	int buf_first_hdr_len, buf_first_len;
+ 	struct hal_rx_desc *ldesc;
+ 	int space_extra, rem_len, buf_len;
+-	bool is_continuation;
++	bool is_continuation = true;
+ 	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
+ 
+ 	/* As the msdu is spread across multiple rx buffers,
+@@ -1780,9 +1794,8 @@ static int ath11k_dp_rx_msdu_coalesce(st
+ 	buf_first_len = DP_RX_BUFFER_SIZE - buf_first_hdr_len;
+ 
+ 	if (WARN_ON_ONCE(msdu_len <= buf_first_len)) {
+-		skb_put(first, buf_first_hdr_len + msdu_len);
+-		skb_pull(first, buf_first_hdr_len);
+-		return 0;
++		ath11k_dp_rx_free_msdu_bufs(msdu_list);
++		return -EINVAL;
+ 	}
+ 
+ 	ldesc = (struct hal_rx_desc *)last->data;
+@@ -1804,20 +1817,12 @@ static int ath11k_dp_rx_msdu_coalesce(st
+ 	space_extra = msdu_len - (buf_first_len + skb_tailroom(first));
+ 	if (space_extra > 0 &&
+ 	    (pskb_expand_head(first, 0, space_extra, GFP_ATOMIC) < 0)) {
+-		/* Free up all buffers of the MSDU */
+-		while ((skb = __skb_dequeue(msdu_list)) != NULL) {
+-			rxcb = ATH11K_SKB_RXCB(skb);
+-			if (!rxcb->is_continuation) {
+-				dev_kfree_skb_any(skb);
+-				break;
+-			}
+-			dev_kfree_skb_any(skb);
+-		}
++		ath11k_dp_rx_free_msdu_bufs(msdu_list);
+ 		return -ENOMEM;
+ 	}
+ 
+ 	rem_len = msdu_len - buf_first_len;
+-	while ((skb = __skb_dequeue(msdu_list)) != NULL && rem_len > 0) {
++	while (rem_len > 0 && (skb = __skb_dequeue(msdu_list)) != NULL) {
+ 		rxcb = ATH11K_SKB_RXCB(skb);
+ 		is_continuation = rxcb->is_continuation;
+ 		if (is_continuation)
+@@ -1842,6 +1847,14 @@ static int ath11k_dp_rx_msdu_coalesce(st
+ 			break;
+ 	}
+ 
++	/* The MSDU length ended before the buffer that ends the MSDU, or
++	 * the list before the MSDU length.
++	 */
++	if (unlikely(is_continuation)) {
++		ath11k_dp_rx_free_msdu_bufs(msdu_list);
++		return -EINVAL;
++	}
++
+ 	return 0;
+ }
+ 
