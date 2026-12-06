@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 00:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: do not program the hardware closed-loop settings
+
+cpr_configure() sets the PMIC step size, the SAW error step limits
+and PER_RO_KV_MARGIN_EN, and has a voltage settling count that no SoC
+sets. They belong to the hardware closed loop and to the SDELTA margin
+adjustment, and this driver runs the loop in software with both off:
+it clears HW_CLOSED_LOOP_EN and never sets KV_MARGIN_ADJ_EN. QCA's CPR
+driver for IPQ807x and IPQ60xx programs none of them, because these
+controllers do not support hardware closed loop there. The settling
+count would also have been written in microseconds into a field that
+counts CPR clock cycles.
+
+Clearing PER_RO_KV_MARGIN_EN on a running IPQ8074, alone and with a
+fixed margin step quotient and KV_MARGIN_ADJ_EN, changes neither the
+error, the error steps nor the step quotient the loop reports, and the
+idle loop takes the same single down step with or without it.
+
+Remove the writes and the descriptor fields that only fed them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -172,21 +172,8 @@ struct corner_data {
+ #define CPR4_MISC_RESET_STEP_QUOT_LOOP_EN	BIT(2)
+ #define CPR4_MISC_THREAD_HAS_ALWAYS_VOTE_EN	BIT(3)
+ 
+-#define CPR4_REG_SAW_ERROR_STEP_LIMIT		0x7A4
+-#define CPR4_SAW_ERROR_STEP_LIMIT_UP_MASK	GENMASK(4, 0)
+-#define CPR4_SAW_ERROR_STEP_LIMIT_UP_SHIFT	0
+-#define CPR4_SAW_ERROR_STEP_LIMIT_DN_MASK	GENMASK(9, 5)
+-#define CPR4_SAW_ERROR_STEP_LIMIT_DN_SHIFT	5
+-
+-#define CPR4_REG_MARGIN_TEMP_CORE_TIMERS			0x7A8
+-#define CPR4_MARGIN_TEMP_CORE_TIMERS_SETTLE_VOLTAGE_COUNT_MASK	GENMASK(28, 18)
+-#define CPR4_MARGIN_TEMP_CORE_TIMERS_SETTLE_VOLTAGE_COUNT_SHFT	18
+-
+ #define CPR4_REG_MARGIN_ADJ_CTL				0x7F8
+ #define CPR4_MARGIN_ADJ_HW_CLOSED_LOOP_EN		BIT(4)
+-#define CPR4_MARGIN_ADJ_PER_RO_KV_MARGIN_EN		BIT(7)
+-#define CPR4_MARGIN_ADJ_PMIC_STEP_SIZE_MASK		GENMASK(16, 12)
+-#define CPR4_MARGIN_ADJ_PMIC_STEP_SIZE_SHIFT		12
+ #define CPR4_MARGIN_ADJ_KV_MARGIN_ADJ_STEP_QUOT_MASK	GENMASK(31, 26)
+ #define CPR4_MARGIN_ADJ_KV_MARGIN_ADJ_STEP_QUOT_SHIFT	26
+ 
+@@ -241,9 +228,6 @@ struct cpr_drv;
+  * @count_repeat:          CPR Sensor: number of times to repeat reading
+  * @gcnt_us:               CPR measurement interval in uS
+  * @vreg_step_fixed:       Regulator voltage per step (if vreg unusable)
+- * @vreg_step_up_limit:    Num. of steps up at once before re-measuring sensors
+- * @vreg_step_down_limit:  Num. of steps dn at once before re-measuring sensors
+- * @vdd_settle_time_us:    Settling timer to account for one VDD supply step
+  * @apm_threshold:         Array Power Mux (APM) voltage threshold
+  * @cpr_base_voltage:      Safety: Absolute minimum voltage (uV) on this CPR
+  * @cpr_max_voltage:       Safety: Absolute maximum voltage (uV) on this CPR
+@@ -268,9 +252,6 @@ struct cpr_desc {
+ 	u8			count_repeat;
+ 	u8			gcnt_us;
+ 	u16			vreg_step_fixed;
+-	u8			vreg_step_up_limit;
+-	u8			vreg_step_down_limit;
+-	u8			vdd_settle_time_us;
+ 	int			apm_threshold;
+ 	u32			cpr_base_voltage;
+ 	u32			cpr_max_voltage;
+@@ -1230,40 +1211,11 @@ static int cpr_configure(struct cpr_thre
+ 				 CPR4_MISC_RESET_STEP_QUOT_LOOP_EN |
+ 				 CPR4_MISC_THREAD_HAS_ALWAYS_VOTE_EN);
+ 
+-	val = drv->vreg_step;
+-	do_div(val, 1000);
+-	cpr_masked_write(thread, CPR4_REG_MARGIN_ADJ_CTL,
+-			 CPR4_MARGIN_ADJ_PMIC_STEP_SIZE_MASK,
+-			 val << CPR4_MARGIN_ADJ_PMIC_STEP_SIZE_SHIFT);
+-
+-	cpr_masked_write(thread, CPR4_REG_SAW_ERROR_STEP_LIMIT,
+-			 CPR4_SAW_ERROR_STEP_LIMIT_DN_MASK,
+-			 desc->vreg_step_down_limit <<
+-			 CPR4_SAW_ERROR_STEP_LIMIT_DN_SHIFT);
+-
+-	cpr_masked_write(thread, CPR4_REG_SAW_ERROR_STEP_LIMIT,
+-			 CPR4_SAW_ERROR_STEP_LIMIT_UP_MASK,
+-			 desc->vreg_step_up_limit <<
+-			 CPR4_SAW_ERROR_STEP_LIMIT_UP_SHIFT);
+-
+-	cpr_masked_write(thread, CPR4_REG_MARGIN_ADJ_CTL,
+-			 CPR4_MARGIN_ADJ_PER_RO_KV_MARGIN_EN,
+-			 CPR4_MARGIN_ADJ_PER_RO_KV_MARGIN_EN);
+-
+ 	if (tdesc->hw_tid > 0)
+ 		cpr_masked_write(thread, CPR4_REG_CPR_TIMER_CLAMP,
+ 				 CPR4_CPR_TIMER_CLAMP_THREAD_AGGREGATION_EN,
+ 				 CPR4_CPR_TIMER_CLAMP_THREAD_AGGREGATION_EN);
+ 
+-	/* Settling timer to account for one VDD supply step */
+-	if (desc->vdd_settle_time_us > 0) {
+-		u32 m = CPR4_MARGIN_TEMP_CORE_TIMERS_SETTLE_VOLTAGE_COUNT_MASK;
+-		u32 s = CPR4_MARGIN_TEMP_CORE_TIMERS_SETTLE_VOLTAGE_COUNT_SHFT;
+-
+-		cpr_masked_write(thread, CPR4_REG_MARGIN_TEMP_CORE_TIMERS,
+-				 m, desc->vdd_settle_time_us << s);
+-	}
+-
+ 	return 0;
+ }
+ 
+@@ -2429,8 +2381,6 @@ static const struct cpr_desc ipq8074_cpr
+ 	.count_repeat = 14,
+ 	.gcnt_us = 1,
+ 	.vreg_step_fixed = 8000,
+-	.vreg_step_up_limit = 1,
+-	.vreg_step_down_limit = 1,
+ 	.apm_threshold = 848000,
+ 	.cpr_base_voltage = 592000,
+ 	.cpr_max_voltage = 1064000,
+@@ -2518,8 +2468,6 @@ static const struct cpr_desc ipq6018_cpr
+ 	.count_repeat = 1,
+ 	.gcnt_us = 1,
+ 	.vreg_step_fixed = 12500,
+-	.vreg_step_up_limit = 1,
+-	.vreg_step_down_limit = 1,
+ 	.apm_threshold = 850000,
+ 	.cpr_base_voltage = 600000,
+ 	.cpr_max_voltage = 1062500,
