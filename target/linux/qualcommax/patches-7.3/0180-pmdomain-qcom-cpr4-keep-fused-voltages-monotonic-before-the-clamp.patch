@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:38:08 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: keep fused voltages monotonic before
+ the clamp
+
+cpr_fuse_corner_init() raises a fuse corner's clamped voltage (uV) to
+the clamped voltage of the previous fuse corner, and only the unclamped
+ol_uV to the previous ol_uV. A fuse corner whose own corner is not
+interpolated takes uV, so its voltage only rises to the previous fuse
+corner's ceiling. On an IPQ8074 v2 part type 1 with fusing revision 1
+and a TURBO fuse of 992 + 36 mV adjustment = 1028 mV (above the TURBO
+ceiling of 992 mV) and an STURBO fuse of 1000 + 4 mV, the 2208 MHz
+corner ends at 1008 mV, while QCA's driver makes the fused voltages
+monotonic before it applies the corner limits
+(cpr4_ipq807x_apss_calculate_open_loop_voltages()) and runs the corner
+at 1032 mV. With the open-loop voltage as the closed-loop ceiling, the
+loop then cannot go above 1008 mV.
+
+Make ol_uV monotonic first and derive uV from it by the clamp.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1453,10 +1453,15 @@ static int cpr_fuse_corner_init(struct c
+ 		if (ret)
+ 			return ret;
+ 
+-		if (fuse->uV < prev_fuse->uV)
+-			fuse->uV = prev_fuse->uV;
++		/*
++		 * Raise a fused voltage below the one of the previous fuse
++		 * corner before it is clamped to this fuse corner's limits.
++		 */
+ 		if (fuse->ol_uV < prev_fuse->ol_uV)
+ 			fuse->ol_uV = prev_fuse->ol_uV;
++		fuse->uV = clamp(fuse->ol_uV, fuse->min_uV, fuse->max_uV);
++		if (fuse->uV < prev_fuse->uV)
++			fuse->uV = prev_fuse->uV;
+ 		if (fuse->ol_cold_uV < prev_fuse->ol_cold_uV)
+ 			fuse->ol_cold_uV = prev_fuse->ol_cold_uV;
+ 		prev_fuse = fuse;
