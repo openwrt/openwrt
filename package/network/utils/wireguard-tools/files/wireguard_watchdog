@@ -82,6 +82,8 @@ check_peer() {
 	config_get host "$cfg" endpoint_host
 	config_get port "$cfg" endpoint_port 51820
 	[ -n "$public_key" ] && [ -n "$host" ] || return 0
+	# skip peers the proto handler refused or disabled
+	wg show "$IFACE" peers 2>/dev/null | grep -qxF "$public_key" || return 0
 
 	# skip IP addresses
 	echo "$host" | grep -q "${IPV4_REGEX}$" && return 0	# do not detect ip in 0.0.0.0.example.com
