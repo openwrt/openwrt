@@ -54,7 +54,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +dma-shared-buffer-objs :=  $(dma-buf-objs-y)
 --- a/drivers/dma-buf/dma-buf.c
 +++ b/drivers/dma-buf/dma-buf.c
-@@ -1873,4 +1873,5 @@ static void __exit dma_buf_deinit(void)
+@@ -1857,8 +1857,15 @@ static inline void dma_buf_uninit_debugf
+ }
+ #endif
+ 
++#ifdef MODULE
++int __init dma_fence_init_stub(void);
++#endif
++
+ static int __init dma_buf_init(void)
+ {
++#ifdef MODULE
++	dma_fence_init_stub();
++#endif
+ 	dma_buf_mnt = kern_mount(&dma_buf_fs_type);
+ 	if (IS_ERR(dma_buf_mnt))
+ 		return PTR_ERR(dma_buf_mnt);
+@@ -1873,4 +1880,5 @@ static void __exit dma_buf_deinit(void)
  	dma_buf_uninit_debugfs();
  	kern_unmount(dma_buf_mnt);
  }
@@ -92,3 +108,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	depends on PAGE_POOL
  
  config NET_SHAPER
+--- a/drivers/dma-buf/dma-fence.c
++++ b/drivers/dma-buf/dma-fence.c
+@@ -120,7 +120,8 @@ static const struct dma_fence_ops dma_fe
+ 	.get_timeline_name = dma_fence_stub_get_name,
+ };
+ 
+-static int __init dma_fence_init_stub(void)
++int __init dma_fence_init_stub(void);
++int __init dma_fence_init_stub(void)
+ {
+ 	dma_fence_init(&dma_fence_stub, &dma_fence_stub_ops, NULL, 0, 0);
+ 	set_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT,
+@@ -128,7 +129,9 @@ static int __init dma_fence_init_stub(vo
+ 	dma_fence_signal(&dma_fence_stub);
+ 	return 0;
+ }
++#ifndef MODULE
+ subsys_initcall(dma_fence_init_stub);
++#endif
+ 
+ /**
+  * dma_fence_get_stub - return a signaled fence
