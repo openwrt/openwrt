@@ -71,9 +71,26 @@ check_ip() {
 	return 1
 }
 
+port_number() {
+	if echo "$1" | grep -q '^[0-9]*$'; then
+		[ "$1" -ge 1 ] && [ "$1" -le 65535 ] && echo "$1"
+	else
+		awk -v service="$1" '
+		{
+			sub(/#.*/, "")
+			if (NF >= 2 && $1 == service && $2 ~ /^[0-9]+\/udp$/) {
+				sub(/\/udp$/, "", $2)
+				print $2
+				exit
+			}
+		}
+		' /etc/services 2>/dev/null
+	fi
+}
+
 check_peer() {
 	local cfg=$1
-	local disabled watchdog public_key host port ips cur prev failed
+	local disabled watchdog public_key host port port_new ips cur prev failed
 
 	config_get_bool disabled "$cfg" disabled 0
 	config_get_bool watchdog "$cfg" watchdog 1
@@ -88,6 +105,16 @@ check_peer() {
 	# skip IP addresses
 	echo "$host" | grep -q "${IPV4_REGEX}$" && return 0	# do not detect ip in 0.0.0.0.example.com
 	echo "$host" | grep -q "${IPV6_REGEX}" && return 0
+
+	# skip peers whose port is neither 1-65535 nor a UDP service in /etc/services
+	port_new=$(port_number "$port")
+	if [ -z "$port_new" ]; then
+		# Log only once to avoid noise.
+		eval "failed=\$failed_$cfg"
+		[ -n "$failed" ] || logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: $host has invalid endpoint port: '$port', skipping"
+		eval "failed_$cfg=1"
+		return
+	fi
 
 	ips=$(lookup "$host")
 	if [ -z "$ips" ]; then
@@ -114,13 +141,13 @@ check_peer() {
 	[ -n "$cur" ] && check_ip "$cur" "$ips" && return 0
 
 	# 3, 4, 7: update endpoint
-	if wg set "$IFACE" peer "$public_key" endpoint "$host:$port"; then
-		logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint set to $host:$port (old IP: ${cur:-none}, new IP: $(echo $ips))"
+	if wg set "$IFACE" peer "$public_key" endpoint "$host:$port_new"; then
+		logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint set to $host:$port_new (old IP: ${cur:-none}, new IP: $(echo $ips))"
 		cur=$(current_ip "$public_key")
 		[ -n "$cur" ] && check_ip "$cur" "$ips" && return 0
 		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg failed to resolve $host or got a different result than the watchdog; will retry next time"
 	else
-		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg set endpoint $host:$port failed"
+		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg set endpoint $host:$port_new failed"
 	fi
 }
 
