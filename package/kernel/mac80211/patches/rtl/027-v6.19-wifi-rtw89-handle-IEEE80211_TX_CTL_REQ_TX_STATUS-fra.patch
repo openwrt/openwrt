@@ -50,7 +50,7 @@ Link: https://patch.msgid.link/20251104135720.321110-9-pchelkin@ispras.ru
  	is_bmc = (is_broadcast_ether_addr(hdr->addr1) ||
  		  is_multicast_ether_addr(hdr->addr1));
  
-@@ -5888,6 +5891,7 @@ int rtw89_core_init(struct rtw89_dev *rt
+@@ -5876,6 +5879,7 @@ int rtw89_core_init(struct rtw89_dev *rt
  	wiphy_work_init(&rtwdev->cancel_6ghz_probe_work, rtw89_cancel_6ghz_probe_work);
  	INIT_WORK(&rtwdev->load_firmware_work, rtw89_load_firmware_work);
  
@@ -286,7 +286,7 @@ Link: https://patch.msgid.link/20251104135720.321110-9-pchelkin@ispras.ru
  }
  
  static int rtw89_usb_ops_start(struct rtw89_dev *rtwdev)
-@@ -962,6 +979,7 @@ int rtw89_usb_probe(struct usb_interface
+@@ -965,6 +982,7 @@ int rtw89_usb_probe(struct usb_interface
  
  	rtwdev->hci.ops = &rtw89_usb_ops;
  	rtwdev->hci.type = RTW89_HCI_TYPE_USB;

@@ -1,6 +1,6 @@
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -3852,6 +3852,27 @@ static bool ieee80211_is_scan_ongoing(st
+@@ -3871,6 +3871,27 @@ static bool ieee80211_is_scan_ongoing(st
  	return false;
  }
  
@@ -28,7 +28,7 @@
  static int ieee80211_start_radar_detection(struct wiphy *wiphy,
  					   struct net_device *dev,
  					   struct cfg80211_chan_def *chandef,
-@@ -3865,7 +3886,7 @@ static int ieee80211_start_radar_detecti
+@@ -3884,7 +3905,7 @@ static int ieee80211_start_radar_detecti
  
  	lockdep_assert_wiphy(local->hw.wiphy);
  
@@ -37,7 +37,7 @@
  		return -EBUSY;
  
  	link_data = sdata_dereference(sdata->link[link_id], sdata);
-@@ -4357,7 +4378,7 @@ __ieee80211_channel_switch(struct wiphy
+@@ -4376,7 +4397,7 @@ __ieee80211_channel_switch(struct wiphy
  
  	lockdep_assert_wiphy(local->hw.wiphy);
  
@@ -48,7 +48,7 @@
  	if (sdata->wdev.links[link_id].cac_started)
 --- a/net/mac80211/chan.c
 +++ b/net/mac80211/chan.c
-@@ -646,10 +646,11 @@ ieee80211_find_chanctx(struct ieee80211_
+@@ -653,10 +653,11 @@ ieee80211_find_chanctx(struct ieee80211_
  	return NULL;
  }
  
@@ -61,7 +61,7 @@
  	struct ieee80211_link_data *link;
  	struct ieee80211_channel *chan;
  	int radio_idx;
-@@ -660,14 +661,25 @@ bool ieee80211_is_radar_required(struct
+@@ -667,14 +668,25 @@ bool ieee80211_is_radar_required(struct
  		return false;
  
  	for_each_sdata_link(local, link) {
@@ -97,7 +97,7 @@
  	return false;
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2029,6 +2029,13 @@ int ieee80211_mesh_finish_csa(struct iee
+@@ -2033,6 +2033,13 @@ int ieee80211_mesh_finish_csa(struct iee
  			      u64 *changed);
  
  /* scan/BSS handling */
@@ -111,7 +111,7 @@
  void ieee80211_scan_work(struct wiphy *wiphy, struct wiphy_work *work);
  int ieee80211_request_ibss_scan(struct ieee80211_sub_if_data *sdata,
  				const u8 *ssid, u8 ssid_len,
-@@ -2067,6 +2074,7 @@ void ieee80211_sched_scan_stopped_work(s
+@@ -2071,6 +2078,7 @@ void ieee80211_sched_scan_stopped_work(s
  /* off-channel/mgmt-tx */
  void ieee80211_offchannel_stop_vifs(struct ieee80211_local *local);
  void ieee80211_offchannel_return(struct ieee80211_local *local);
@@ -119,7 +119,7 @@
  void ieee80211_roc_setup(struct ieee80211_local *local);
  void ieee80211_start_next_roc(struct ieee80211_local *local);
  void ieee80211_reconfig_roc(struct ieee80211_local *local);
-@@ -2727,6 +2735,8 @@ bool ieee80211_chandef_s1g_oper(struct i
+@@ -2730,6 +2738,8 @@ bool ieee80211_chandef_s1g_oper(struct i
  				struct cfg80211_chan_def *chandef);
  void ieee80211_chandef_downgrade(struct cfg80211_chan_def *chandef,
  				 struct ieee80211_conn_settings *conn);
@@ -128,7 +128,7 @@
  static inline void
  ieee80211_chanreq_downgrade(struct ieee80211_chan_req *chanreq,
  			    struct ieee80211_conn_settings *conn)
-@@ -2783,7 +2793,7 @@ void ieee80211_recalc_chanctx_min_def(st
+@@ -2786,7 +2796,7 @@ void ieee80211_recalc_chanctx_min_def(st
  				      struct ieee80211_chanctx *ctx,
  				      struct ieee80211_link_data *rsvd_for,
  				      bool check_reserved);
@@ -361,7 +361,7 @@
  		rcu_assign_pointer(local->scan_sdata, sdata);
 --- a/net/mac80211/util.c
 +++ b/net/mac80211/util.c
-@@ -877,6 +877,23 @@ struct wireless_dev *ieee80211_vif_to_wd
+@@ -880,6 +880,23 @@ struct wireless_dev *ieee80211_vif_to_wd
  }
  EXPORT_SYMBOL_GPL(ieee80211_vif_to_wdev);
  

@@ -46,7 +46,7 @@
  
  	if (!dfops->write)
  		return -ENOSYS;
-@@ -162,11 +165,6 @@ out_free:
+@@ -163,11 +166,6 @@ out_free:
  	return err;
  }
  
@@ -58,7 +58,7 @@
  #define __DEBUGFS_DECLARE_FILE(name, _read, _write, _read_bufsize,	\
  			       _attr, _dstate)				\
  static const struct carl9170_debugfs_fops carl_debugfs_##name ##_ops = {\
-@@ -175,6 +173,12 @@ static const struct carl9170_debugfs_fop
+@@ -176,6 +174,12 @@ static const struct carl9170_debugfs_fop
  	.write = _write,						\
  	.attr = _attr,							\
  	.req_dev_state = _dstate,					\
@@ -71,7 +71,7 @@
  }
  
  #define DEBUGFS_DECLARE_FILE(name, _read, _write, _read_bufsize, _attr)	\
-@@ -812,9 +816,9 @@ void carl9170_debugfs_register(struct ar
+@@ -813,9 +817,9 @@ void carl9170_debugfs_register(struct ar
  		ar->hw->wiphy->debugfsdir);
  
  #define DEBUGFS_ADD(name)						\

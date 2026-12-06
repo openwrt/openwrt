@@ -12,7 +12,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/airtime.c
 +++ b/net/mac80211/airtime.c
-@@ -685,7 +685,7 @@ static int ieee80211_fill_rx_status(stru
+@@ -687,7 +687,7 @@ static int ieee80211_fill_rx_status(stru
  	if (ieee80211_fill_rate_info(hw, stat, band, ri))
  		return 0;
  
@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -1;
  
  	if (rate->flags & IEEE80211_TX_RC_160_MHZ_WIDTH)
-@@ -753,6 +753,53 @@ u32 ieee80211_calc_tx_airtime(struct iee
+@@ -755,6 +755,53 @@ u32 ieee80211_calc_tx_airtime(struct iee
  }
  EXPORT_SYMBOL_GPL(ieee80211_calc_tx_airtime);
  
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u32 ieee80211_calc_expected_tx_airtime(struct ieee80211_hw *hw,
  				       struct ieee80211_vif *vif,
  				       struct ieee80211_sta *pubsta,
-@@ -775,45 +822,13 @@ u32 ieee80211_calc_expected_tx_airtime(s
+@@ -777,45 +824,13 @@ u32 ieee80211_calc_expected_tx_airtime(s
  	if (pubsta) {
  		struct sta_info *sta = container_of(pubsta, struct sta_info,
  						    sta);
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2847,6 +2847,11 @@ u8 *ieee80211_get_bssid(struct ieee80211
+@@ -2850,6 +2850,11 @@ u8 *ieee80211_get_bssid(struct ieee80211
  
  extern const struct ethtool_ops ieee80211_ethtool_ops;
  

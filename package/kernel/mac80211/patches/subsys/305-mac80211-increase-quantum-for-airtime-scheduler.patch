@@ -23,16 +23,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -4131,7 +4131,7 @@ struct ieee80211_txq *ieee80211_next_txq
+@@ -4242,7 +4242,7 @@ struct ieee80211_txq *ieee80211_next_txq
  
- 		if (deficit < 0)
+ 		if (ieee80211_sta_deficit(sta, txqi->txq.ac) < 0) {
  			sta->airtime[txqi->txq.ac].deficit +=
 -				sta->airtime_weight;
 +				sta->airtime_weight << AIRTIME_QUANTUM_SHIFT;
  
- 		if (deficit < 0 || !aql_check) {
- 			list_move_tail(&txqi->schedule_order,
-@@ -4276,7 +4276,8 @@ bool ieee80211_txq_may_transmit(struct i
+ 			aql_check = false;
+ 		}
+@@ -4409,7 +4409,8 @@ bool ieee80211_txq_may_transmit(struct i
  		}
  		sta = container_of(iter->txq.sta, struct sta_info, sta);
  		if (ieee80211_sta_deficit(sta, ac) < 0)
@@ -42,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		list_move_tail(&iter->schedule_order, &local->active_txqs[ac]);
  	}
  
-@@ -4284,7 +4285,7 @@ bool ieee80211_txq_may_transmit(struct i
+@@ -4417,7 +4418,7 @@ bool ieee80211_txq_may_transmit(struct i
  	if (sta->airtime[ac].deficit >= 0)
  		goto out;
  
