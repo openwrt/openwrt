@@ -236,7 +236,7 @@ TARGET_DEVICES += asus_rt-ac88u
 define Device/asus_rt-n18u
   $(call Device/asus)
   DEVICE_MODEL := RT-N18U
-  DEVICE_PACKAGES := $(USB3_PACKAGES)
+  DEVICE_PACKAGES := $(B43_NEXT) $(USB3_PACKAGES)
   ASUS_PRODUCTID := RT-N18U
 endef
 TARGET_DEVICES += asus_rt-n18u
