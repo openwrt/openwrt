@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:11:17 +0100
+Subject: [PATCH] dt-bindings: power: qcom,cpr4: add the CPR mode register
+
+The boot firmware of IPQ8074 and IPQ6018 leaves a CPR mode for each CPR
+controller in a TCSR register: CPR disabled, open loop or closed loop.
+QCA's CPR drivers for these SoCs read it from TCSR offset 0x6008
+(physical 0x0193d008), bits 9:8 for the APSS and bits 7:6 for the
+IPQ8074 NPU rail, and do not run the loop when it says disabled or open
+loop. Describe the register so that CPRv4 can honour it, the same way
+as qcom,dload-mode names the download mode register of the same block.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
++++ b/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
+@@ -42,6 +42,19 @@ properties:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: TCSR block controlling IPQ6018 APSS memory access
+ 
++  qcom,cpr-mode:
++    $ref: /schemas/types.yaml#/definitions/phandle-array
++    items:
++      - items:
++          - description: phandle to the TCSR block
++          - description: offset of the register with the CPR mode
++    description:
++      Register in which the boot firmware leaves the CPR mode of each
++      controller, two bits per controller (bits 9:8 for the APSS, bits 7:6
++      for the NPU). 1 disables CPR (reference voltages, open loop), 2
++      selects open loop on the fused voltages, 3 closed loop; 0 leaves the
++      choice to the operating system.
++
+   '#power-domain-cells':
+     const: 1
+ 
+@@ -161,6 +174,7 @@ examples:
+         clocks = <&xo>;
+         vdd-supply = <&s3>;
+         qcom,apm-ctrl = <&apcs_glb>;
++        qcom,cpr-mode = <&tcsr 0x6008>;
+         #power-domain-cells = <1>;
+         operating-points-v2 = <&cpr_opp_table>;
+         nvmem-cells = <&cpr_efuse_ro_sel0>,
