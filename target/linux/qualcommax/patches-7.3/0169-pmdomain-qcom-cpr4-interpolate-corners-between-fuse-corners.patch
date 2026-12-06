@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: interpolate corners between fuse corners
+
+A corner below the top frequency of its fuse corner should get an
+open-loop voltage and target quotient interpolated between that fuse
+corner and the one below, as the QCA CPR driver that IPQ8074 and IPQ6018
+used before did (qcom,allow-voltage-interpolation,
+qcom,allow-quotient-interpolation). The CPRv4 driver does not, for two
+reasons:
+
+cpr_interpolate() and cpr_calculate_scaling() limit the voltage and
+quotient slope to max_volt_scale and max_quot_scale, which no CPRv4 SoC
+sets, so both limits are 0 and every corner takes the values of its fuse
+corner unchanged.
+
+The top frequency of a fuse corner is taken from the CPU OPPs the SoC
+variant runs, not from the frequency the fuse corner was characterised
+at. On IPQ8074 AC parts, which stop at 1382.4 MHz, that makes 1382.4 MHz
+the top of the NOM fuse corner, whose fuses describe 1651.2 MHz, so the
+1382.4 MHz corner runs with the voltage and quotient fused for
+1651.2 MHz.
+
+Drop the limits, and let the SoC data give the characterised frequency
+of each fuse corner; give the IPQ8074 ones (1017.6, 1651.2, 1920 and
+2208 MHz, the corner-fmax-map of the QCA data). On an IPQ8074 AC part
+with SVS fused at 704 mV and quotient 742 and NOM at 824 mV and 969,
+the 1382.4 MHz corner gets 776 mV and quotient 874 instead of 824 mV and
+969; the QCA driver had 776 mV and 873 on the same part. IPQ6018 keeps
+the OPP-derived frequencies.
+
+Interpolate between the fused open-loop voltages as read, not between
+the values clamped to their fuse corner's range: the clamp would pull
+the corners in between down whenever an end point lies above its fuse
+corner's maximum. On an IPQ8074 part with SVS fused at 784 mV and NOM at
+1000 mV, the 1382.4 MHz corner would get 880 mV instead of the 904 mV of
+the QCA driver. Each corner's own limits still bound the result, and the
+corners at the top of a fuse corner keep the clamped value.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -54,8 +54,8 @@ struct fuse_corner_data {
+ 	/* fuse volt: closed/open loop */
+ 	int volt_cloop_adjust;
+ 	int volt_oloop_adjust;
+-	int max_volt_scale;
+-	int max_quot_scale;
++	/* frequency the fuse corner was characterised at, in Hz */
++	u64 max_freq;
+ 	/* fuse quot */
+ 	int quot_offset;
+ 	int quot_scale;
+@@ -69,6 +69,8 @@ struct fuse_corner {
+ 	int min_uV;
+ 	int max_uV;
+ 	int uV;
++	/* open-loop voltage before the clamp to [min_uV, max_uV] */
++	int ol_uV;
+ 	int quot;
+ 	u64 max_freq;
+ 	u8 ring_osc_idx;
+@@ -434,6 +436,7 @@ static int cpr_populate_fuse_common(stru
+ 
+ 	fuse_corner->min_uV = fdata->min_uV;
+ 	fuse_corner->max_uV = fdata->max_uV;
++	fuse_corner->ol_uV = uV;
+ 	fuse_corner->uV = clamp(uV, fuse_corner->min_uV, fuse_corner->max_uV);
+ 
+ 	/* Populate target quotient by scaling */
+@@ -581,15 +584,14 @@ static int cpr_calculate_scaling(struct
+ 	freq_diff = div_u64(freq_diff, 1000000); /* Convert to MHz */
+ 	scaling = 1000 * quot_diff;
+ 	do_div(scaling, freq_diff);
+-	return min(scaling, fdata->max_quot_scale);
++	return scaling;
+ }
+ 
+-static int cpr_interpolate(const struct corner *corner, int step_volt,
+-		    const struct fuse_corner_data *fdata)
++static int cpr_interpolate(const struct corner *corner, int step_volt)
+ {
+ 	u64 f_high, f_low, f_diff;
+ 	int uV_high, uV_low, uV;
+-	u64 temp, temp_limit;
++	u64 temp;
+ 	const struct fuse_corner *fuse, *prev_fuse;
+ 
+ 	fuse = corner->fuse_corner;
+@@ -597,8 +599,12 @@ static int cpr_interpolate(const struct
+ 
+ 	f_high = fuse->max_freq;
+ 	f_low = prev_fuse->max_freq;
+-	uV_high = fuse->uV;
+-	uV_low = prev_fuse->uV;
++	/*
++	 * Interpolate between the fused voltages, not between their clamps:
++	 * the corner's own limits are applied to the result.
++	 */
++	uV_high = fuse->ol_uV;
++	uV_low = prev_fuse->ol_uV;
+ 	f_diff = fuse->max_freq - corner->freq;
+ 
+ 	/*
+@@ -612,14 +618,7 @@ static int cpr_interpolate(const struct
+ 	temp = f_diff * (uV_high - uV_low);
+ 	temp = div64_ul(temp, f_high - f_low);
+ 
+-	/*
+-	 * max_volt_scale has units of uV/MHz while freq values
+-	 * have units of Hz.  Divide by 1000000 to convert to.
+-	 */
+-	temp_limit = f_diff * fdata->max_volt_scale;
+-	do_div(temp_limit, 1000000);
+-
+-	uV = uV_high - min(temp, temp_limit);
++	uV = uV_high - temp;
+ 	return roundup(uV, step_volt);
+ }
+ 
+@@ -1399,6 +1398,8 @@ static int cpr_fuse_corner_init(struct c
+ 
+ 		if (fuse->uV < prev_fuse->uV)
+ 			fuse->uV = prev_fuse->uV;
++		if (fuse->ol_uV < prev_fuse->ol_uV)
++			fuse->ol_uV = prev_fuse->ol_uV;
+ 		prev_fuse = fuse;
+ 		dev_dbg(drv->dev, "fuse corner %d: [%d %d %d] RO%u quot %d\n",
+ 			i, fuse->min_uV, fuse->uV, fuse->max_uV,
+@@ -1468,6 +1469,14 @@ static int cpr4_corner_init(struct cpr_t
+ 	if (!cdata)
+ 		return -ENOMEM;
+ 
++	/*
++	 * Interpolate towards the frequency a fuse corner was characterised
++	 * at, also on a variant that does not run that frequency.
++	 */
++	for (i = 0; i < tdesc->num_fuse_corners; i++)
++		thread->fuse_corners[i].max_freq =
++			tdesc->fuse_corner_data[i].max_freq;
++
+ 	for (level = 1; level <= thread->num_corners; level++) {
+ 		opp = dev_pm_opp_find_level_exact(&thread->pd.dev, level);
+ 		if (IS_ERR(opp))
+@@ -1603,8 +1612,7 @@ static int cpr4_corner_init(struct cpr_t
+ 				corner->quot_adjust = new_adj;
+ 			}
+ 
+-			corner->uV = cpr_interpolate(corner,
+-						     drv->vreg_step, fdata);
++			corner->uV = cpr_interpolate(corner, drv->vreg_step);
+ 		}
+ 		/* Negative fuse quotients are nonsense. */
+ 		if (fuse->quot < corner->quot_adjust)
+@@ -2286,13 +2294,16 @@ static const int ipq8074_ro_scaling[][CP
+ 
+ static struct fuse_corner_data ipq8074_fuse_corners[] = {
+ 	{ .ref_uV = 720000, .min_uV = 592000, .max_uV = 840000,
+-	  .range_uV = 40000, .quot_scale = 1 },
++	  .range_uV = 40000, .quot_scale = 1, .max_freq = 1017600000 },
+ 	{ .ref_uV = 864000, .min_uV = 648000, .max_uV = 944000,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5,
++	  .max_freq = 1651200000 },
+ 	{ .ref_uV = 992000, .min_uV = 744000, .max_uV = 992000,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5,
++	  .max_freq = 1920000000 },
+ 	{ .ref_uV = 1064000, .min_uV = 848000, .max_uV = 1064000,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5,
++	  .max_freq = 2208000000ULL },
+ };
+ 
+ static const u32 ipq8074_corner_max_uV[] = {
