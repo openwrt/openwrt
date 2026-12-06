@@ -1,0 +1,116 @@
+From 2fd036854a4d4ffd342c56251ea6497d2d160dcd Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 5 Dec 2026 21:01:57 -0800
+Subject: [PATCH 5/6] watchdog: booke_wdt: tell the watchdog core about a
+ running watchdog
+
+With booke_wdt_enabled=1 the driver starts the watchdog at boot, and a
+bootloader or a previous kernel (kexec) can leave it running, but the
+driver does not set WDOG_HW_RUNNING. The watchdog core then does not
+ping it until userspace opens the device, and the board resets if that
+takes longer than the timeout.
+
+TCR[WRC] cannot be cleared once set, so a set TCR[WRC] means the
+watchdog was started. On e500 the stop sequence leaves it set with
+period 0, which practically never expires, so that does not count as
+running there. TCR is per CPU, and a bootloader may only start the
+watchdog on one of them, so check all CPUs.
+
+If the watchdog runs, start it again, so that every CPU gets the period,
+TCR[WIE] and a reset type, and set WDOG_HW_RUNNING, so the core pings it
+until it is opened. Opening the device then only pings it. Do not
+change a reset type that is already set, and only write the period in
+set_timeout() while the watchdog runs, as on e500 that would start a
+stopped watchdog again, for example when the driver is reloaded.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/watchdog/booke_wdt.c | 41 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 38 insertions(+), 3 deletions(-)
+
+--- a/drivers/watchdog/booke_wdt.c
++++ b/drivers/watchdog/booke_wdt.c
+@@ -168,7 +168,10 @@ static void __booke_wdt_enable(void *dat
+ 	__booke_wdt_ping(NULL);
+ 	val = mfspr(SPRN_TCR);
+ 	val &= ~WDTP_MASK;
+-	val |= (TCR_WIE|TCR_WRC(WRC_CHIP)|WDTP(sec_to_period(wdog->timeout)));
++	val |= TCR_WIE | WDTP(sec_to_period(wdog->timeout));
++	/* Keep the reset type set by the bootloader or a previous kernel */
++	if (!(val & TCR_WRC_MASK))
++		val |= TCR_WRC(WRC_CHIP);
+ 
+ 	mtspr(SPRN_TCR, val);
+ }
+@@ -230,7 +233,12 @@ static int booke_wdt_set_timeout(struct
+ 		timeout = period_to_sec(sec_to_period(timeout));
+ 
+ 	wdt_dev->timeout = timeout;
+-	booke_wdt_set(wdt_dev);
++	/*
++	 * On e500 a stopped watchdog keeps TCR[WRC] set, so writing the
++	 * period would start it again. booke_wdt_start() sets the period.
++	 */
++	if (watchdog_active(wdt_dev) || watchdog_hw_running(wdt_dev))
++		booke_wdt_set(wdt_dev);
+ 
+ 	return 0;
+ }
+@@ -269,6 +277,22 @@ static void __booke_wdt_clear_reset(void
+ 	}
+ }
+ 
++/*
++ * TCR[WRC] cannot be cleared once set, so a set TCR[WRC] means the watchdog
++ * was started, by the bootloader, a previous kernel or this driver before it
++ * was reloaded. Where WDT_CAN_STOP, a stopped watchdog has period 0, which
++ * practically never expires.
++ */
++static void __booke_wdt_check_running(void *data)
++{
++	unsigned long *running = data;
++	u32 val = mfspr(SPRN_TCR);
++
++	if ((val & TCR_WRC_MASK) &&
++	    (!WDT_CAN_STOP || (val & WDTP_MASK)))
++		set_bit(0, running);
++}
++
+ static void __exit booke_wdt_exit(void)
+ {
+ 	watchdog_unregister_device(&booke_wdt_dev);
+@@ -276,6 +300,7 @@ static void __exit booke_wdt_exit(void)
+ 
+ static int __init booke_wdt_init(void)
+ {
++	unsigned long running = 0;
+ 	int ret = 0;
+ 
+ 	pr_info("powerpc book-e watchdog driver loaded\n");
+@@ -294,6 +319,9 @@ static int __init booke_wdt_init(void)
+ 			booke_wdt_dev.bootstatus = WDIOF_CARDRESET;
+ 	}
+ 
++	/* TCR is per CPU, and a bootloader may only start it on one of them */
++	on_each_cpu(__booke_wdt_check_running, &running, 1);
++
+ 	if (booke_wdt_period < MIN_WDT_PERIOD ||
+ 	    booke_wdt_period > MAX_WDT_PERIOD) {
+ 		pr_warn("invalid booke_wdt_period %d, using %d\n",
+@@ -305,8 +333,15 @@ static int __init booke_wdt_init(void)
+ 	booke_wdt_set_timeout(&booke_wdt_dev,
+ 			      max(period_to_sec(booke_wdt_period), 1U));
+ 	watchdog_set_nowayout(&booke_wdt_dev, nowayout);
+-	if (booke_wdt_enabled)
++
++	/*
++	 * Start a running watchdog again, to set it up the same way on all
++	 * CPUs, and let the watchdog core ping it until it is opened.
++	 */
++	if (booke_wdt_enabled || running) {
+ 		booke_wdt_start(&booke_wdt_dev);
++		set_bit(WDOG_HW_RUNNING, &booke_wdt_dev.status);
++	}
+ 
+ 	ret = watchdog_register_device(&booke_wdt_dev);
+ 
