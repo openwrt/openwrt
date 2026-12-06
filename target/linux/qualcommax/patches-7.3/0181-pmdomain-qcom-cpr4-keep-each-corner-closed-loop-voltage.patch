@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:08:08 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: keep each corner's closed-loop voltage
+
+cpr_corner_restore() sets corner->last_uV back to corner->uV, the
+open-loop voltage, every time the CPUs switch to another corner, and
+cpr_commit_state() then programs that voltage. Every cpufreq change
+thus throws away what the loop had learned for the corner it enters and
+restarts it from the open-loop voltage, from where it steps down again
+one vreg step per interrupt.
+
+Initialise last_uV once, in cpr4_corner_init(), and leave it alone on a
+corner switch, as the CPR driver in drivers/pmdomain/qcom/cpr.c does
+(corner->last_uV is set in cpr_corner_init() and reused by
+cpr_set_performance_state()) and as QCA's CPR3/CPR4 driver for these
+SoCs does (it stores the rail voltage into the corner it leaves). The
+loop still raises a corner whose remembered voltage has become too low.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -838,7 +838,6 @@ static void cpr_corner_restore(struct cp
+ 		  fuse->quot - corner->quot_adjust);
+ 
+ 	thread->corner = corner;
+-	corner->last_uV = corner->uV;
+ }
+ 
+ static int ipq8074_apm_init(struct cpr_drv *drv)
