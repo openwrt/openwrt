@@ -35,7 +35,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2900,6 +2900,7 @@ static void ath11k_dp_rx_update_peer_sta
+@@ -2938,6 +2938,7 @@ static void ath11k_dp_rx_update_peer_sta
  {
  	struct ath11k_rx_peer_stats *rx_stats = arsta->rx_stats;
  	u32 num_msdu;
@@ -43,7 +43,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int i;
  
  	if (!rx_stats)
-@@ -2924,11 +2925,15 @@ static void ath11k_dp_rx_update_peer_sta
+@@ -2962,11 +2963,15 @@ static void ath11k_dp_rx_update_peer_sta
  		ppdu_info->tid = IEEE80211_NUM_TIDS;
  	}
  
@@ -65,7 +65,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		rx_stats->gi_count[ppdu_info->gi] += num_msdu;
 --- a/drivers/net/wireless/ath/ath11k/hal_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/hal_rx.c
-@@ -806,7 +806,6 @@ void ath11k_hal_reo_init_cmd_ring(struct
+@@ -807,7 +807,6 @@ void ath11k_hal_reo_init_cmd_ring(struct
  	}
  }
  
@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static inline void
  ath11k_hal_rx_handle_ofdma_info(void *rx_tlv,
  				struct hal_rx_user_status *rx_user_status)
-@@ -818,6 +817,78 @@ ath11k_hal_rx_handle_ofdma_info(void *rx
+@@ -819,6 +818,78 @@ ath11k_hal_rx_handle_ofdma_info(void *rx
  	rx_user_status->ul_ofdma_user_v0_word1 = __le32_to_cpu(ppdu_end_user->info10);
  }
  
@@ -152,7 +152,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static inline void
  ath11k_hal_rx_populate_byte_count(void *rx_tlv, void *ppduinfo,
  				  struct hal_rx_user_status *rx_user_status)
-@@ -944,6 +1015,8 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -945,6 +1016,8 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
  				&ppdu_info->userstats;
  
  			ath11k_hal_rx_handle_ofdma_info(tlv_data, rxuser_stats);
@@ -161,7 +161,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ath11k_hal_rx_populate_mu_user_info(tlv_data, ppdu_info,
  							    rxuser_stats);
  		}
-@@ -1469,6 +1542,10 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -1470,6 +1543,10 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
  				(struct hal_rx_mpdu_info *)tlv_data;
  
  		ppdu_info->peer_id = ath11k_hal_rx_mpduinfo_get_peerid(ab, mpdu_info);
@@ -172,7 +172,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		break;
  	}
  	case HAL_RXPCU_PPDU_END_INFO: {
-@@ -1486,6 +1563,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
+@@ -1487,6 +1564,7 @@ ath11k_hal_rx_parse_mon_status_tlv(struc
  		return HAL_RX_MON_STATUS_BUF_DONE;
  	case HAL_RX_PPDU_END_STATUS_DONE:
  	case 0:
