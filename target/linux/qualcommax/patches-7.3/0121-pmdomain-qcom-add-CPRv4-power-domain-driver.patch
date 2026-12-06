@@ -17,6 +17,7 @@ Dybcio.
 [Konrad: rebase, a whole lot of cleanup/fixes]
 [Robert: retain CPRv4, remove CPRh support, and adapt for IPQ APSS.]
 [Julius: no unbind or unload while the CPUs use the domains]
+[Julius: unwind only the genpds registered so far on probe errors]
 
 Link: https://lore.kernel.org/r/20240708-topic-cpr3h-v15-9-5bc8b8936489@linaro.org
 Signed-off-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@somainline.org>
@@ -26,8 +27,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/pmdomain/qcom/Kconfig  |   21 +
  drivers/pmdomain/qcom/Makefile |    1 +
- drivers/pmdomain/qcom/cpr4.c   | 2181 ++++++++++++++++++++++++++++++++
- 3 files changed, 2203 insertions(+)
+ drivers/pmdomain/qcom/cpr4.c   | 2175 ++++++++++++++++++++++++++++++++
+ 3 files changed, 2197 insertions(+)
  create mode 100644 drivers/pmdomain/qcom/cpr4.c
 
 --- a/drivers/pmdomain/qcom/Kconfig
@@ -70,7 +71,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  obj-$(CONFIG_QCOM_RPMHPD)	+= rpmhpd.o
 --- /dev/null
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -0,0 +1,2181 @@
+@@ -0,0 +1,2175 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
@@ -1972,8 +1973,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	const struct cpr_desc *desc = drv->desc;
 +	const struct cpr_thread_desc *tdesc = desc->threads[tid];
 +	struct cpr_thread *thread = &drv->threads[tid];
-+	bool pd_registered = false;
-+	int ret, i;
++	int ret;
 +
 +	if (tdesc->step_quot_init_min > CPR4_CPR_STEP_QUOT_MIN_MASK ||
 +	    tdesc->step_quot_init_max > CPR4_CPR_STEP_QUOT_MAX_MASK)
@@ -2025,9 +2025,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +
 +	ret = pm_genpd_init(&thread->pd, NULL, false);
 +	if (ret < 0)
-+		goto fail;
-+	else
-+		pd_registered = true;
++		return ret;
 +
 +	INIT_WORK(&thread->restart_work, cpr_restart_worker);
 +
@@ -2036,17 +2034,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +						IRQF_ONESHOT |
 +						IRQF_TRIGGER_RISING,
 +						"cpr", thread);
-+	if (ret)
-+		goto fail;
++	if (ret) {
++		pm_genpd_remove(&thread->pd);
++		return ret;
++	}
 +
 +	return 0;
-+
-+fail:
-+	/* Unregister all previously registered genpds */
-+	for (i = tid - pd_registered; i >= 0; i--)
-+		pm_genpd_remove(&drv->threads[i].pd);
-+
-+	return ret;
 +}
 +
 +/**
@@ -2200,32 +2193,34 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	for (i = 0; i < desc->num_threads; i++) {
 +		ret = cpr_thread_init(drv, i);
 +		if (ret)
-+			return ret;
++			goto unreg_genpd;
 +	}
 +
 +	/* Initialize global parameters */
 +	ret = cpr4_init_parameters(drv);
 +	if (ret)
-+		goto unreg_genpd;
++		goto unreg_all;
 +
 +	/* Write initial configuration on all threads */
 +	for (i = 0; i < desc->num_threads; i++) {
 +		ret = cpr_configure(&drv->threads[i]);
 +		if (ret)
-+			goto unreg_genpd;
++			goto unreg_all;
 +	}
 +
 +	ret = of_genpd_add_provider_onecell(dev->of_node, &drv->cell_data);
 +	if (ret)
-+		goto unreg_genpd;
++		goto unreg_all;
 +
 +	cpr4_debugfs_init(drv);
 +
 +	return 0;
 +
++unreg_all:
++	i = desc->num_threads;
 +unreg_genpd:
-+	/* Clean up genpds */
-+	for (i = desc->num_threads - 1; i >= 0; i--)
++	/* Remove the genpds of the threads initialized so far */
++	while (i--)
 +		pm_genpd_remove(&drv->threads[i].pd);
 +
 +	return ret;
