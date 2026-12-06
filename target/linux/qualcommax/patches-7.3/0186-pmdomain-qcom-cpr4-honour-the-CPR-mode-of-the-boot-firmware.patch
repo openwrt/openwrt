@@ -219,7 +219,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (desc->get_supported_hw) {
  		ret = desc->get_supported_hw(drv);
  		if (ret)
-@@ -2908,7 +2980,8 @@ static int ipq8074_cpr_init_fuse_data(st
+@@ -2909,7 +2981,8 @@ static int ipq8074_cpr_init_fuse_data(st
  				     ipq8074_thread.init_voltage_step,
  				     ipq8074_fuse_corners[3].ref_uV, 0,
  				     ipq8074_thread.init_voltage_step,
@@ -229,7 +229,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (sturbo_uV < 0)
  		return sturbo_uV;
  	part_type = sturbo_uV >= (soc_major == 1 ? 1048000 : 992000);
-@@ -2955,6 +3028,7 @@ static const struct cpr_desc ipq8074_cpr
+@@ -2956,6 +3029,7 @@ static const struct cpr_desc ipq8074_cpr
  	.init_fuse_data = ipq8074_cpr_init_fuse_data,
  	.apm_init = ipq8074_apm_init,
  	.apm_switch = ipq8074_apm_switch,
@@ -237,7 +237,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },
  };
  
-@@ -3023,7 +3097,8 @@ static int ipq8074_npu_init_fuse_data(st
+@@ -3024,7 +3098,8 @@ static int ipq8074_npu_init_fuse_data(st
  				    ipq8074_npu_thread.init_voltage_step,
  				    ipq8074_npu_fuse_corners[1].ref_uV, 0,
  				    ipq8074_npu_thread.init_voltage_step,
@@ -247,7 +247,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (turbo_uV < 0)
  		return turbo_uV;
  	part_type = turbo_uV >= (soc_major == 1 ? 968000 : 832001);
-@@ -3049,6 +3124,7 @@ static const struct cpr_desc ipq8074_npu
+@@ -3050,6 +3125,7 @@ static const struct cpr_desc ipq8074_npu
  	.get_supported_hw = ipq8074_npu_get_supported_hw,
  	.init_fuse_data = ipq8074_npu_init_fuse_data,
  	.open_loop = true,
@@ -255,7 +255,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_npu_thread },
  };
  
-@@ -3147,6 +3223,7 @@ static const struct cpr_desc ipq6018_cpr
+@@ -3148,6 +3224,7 @@ static const struct cpr_desc ipq6018_cpr
  	.apm_init = ipq8074_apm_init,
  	.apm_switch = ipq8074_apm_switch,
  	.mem_acc = true,
