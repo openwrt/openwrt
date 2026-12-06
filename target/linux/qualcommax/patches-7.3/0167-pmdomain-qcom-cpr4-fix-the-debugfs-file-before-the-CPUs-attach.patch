@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: fix the debugfs file before the CPUs attach
+
+cpr4_debug_info_show() prints thread->corner->last_uV before it checks
+whether the corners are set up. thread->corner is set only once the CPUs
+have attached to the power domain and the initial corner is chosen, so
+reading /sys/kernel/debug/qcom_cpr4/thread0 before that, or after an
+attach that failed, dereferences a NULL pointer. The num_corners check
+it has comes too late and does not help: num_corners is set before the
+corners are computed and stays set when that fails. The fuse corner
+lines print corner->freq with corner past the last corner, one element
+beyond the array on parts that run every OPP, and the corner lines print
+quot_adjust under the label "quot".
+
+Take the driver lock, which the attach holds while it sets the corners
+up, print the corners only once thread->corner is set, print each fuse
+corner's own frequency, and print the target quotient each corner
+programs.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1855,13 +1855,25 @@ static int cpr4_debug_info_show(struct s
+ {
+ 	struct cpr_thread *thread = s->private;
+ 	struct fuse_corner *fuse = thread->fuse_corners;
+-	struct corner *corner = thread->corners;
++	struct corner *corner;
+ 	u32 tid = thread->desc->hw_tid;
+ 	u32 ctl, irq_status, reg;
+ 	unsigned int i;
+ 
++	mutex_lock(&thread->drv->lock);
++
+ 	seq_printf(s, "current_volt = %d uV\n", thread->drv->last_uV);
++	seq_printf(s, "thread %d - hw tid: %u - enabled: %d:\n",
++		   thread->id, thread->desc->hw_tid, thread->enabled);
++
++	/* The corners are set up when the CPUs attach to the domain. */
++	if (!thread->corner) {
++		seq_puts(s, "no corner set\n");
++		goto unlock;
++	}
++
+ 	seq_printf(s, "requested voltage: %d uV\n", thread->corner->last_uV);
++	corner = thread->corners;
+ 
+ 	irq_status = cpr_read(thread, CPR4_REG_IRQ_STATUS);
+ 	seq_printf(s, "irq_status = 0x%x\n", irq_status);
+@@ -1869,25 +1881,19 @@ static int cpr4_debug_info_show(struct s
+ 	ctl = cpr_read(thread, CPR4_REG_CPR_CTL);
+ 	seq_printf(s, "cpr_ctl = 0x%x\n", ctl);
+ 
+-	seq_printf(s, "thread %d - hw tid: %u - enabled: %d:\n",
+-		   thread->id, thread->desc->hw_tid, thread->enabled);
+ 	seq_printf(s, "%d corners, derived from %d fuse corners\n",
+ 		   thread->num_corners, thread->desc->num_fuse_corners);
+ 
+-
+-	/* The corners have not been initialized yet. */
+-	if (!thread->num_corners)
+-		return 0;
+-
+ 	for (i = 0; i < thread->num_corners; i++, corner++)
+ 		seq_printf(s, "corner %d - uV=[%d %d %d] quot=%d freq=%llu\n",
+ 			   i, corner->min_uV, corner->uV, corner->max_uV,
+-			   corner->quot_adjust, corner->freq);
++			   corner->fuse_corner->quot - corner->quot_adjust,
++			   corner->freq);
+ 
+ 	for (i = 0; i < thread->desc->num_fuse_corners; i++, fuse++)
+ 		seq_printf(s, "fuse %d - uV=[%d %d %d] quot=%d freq=%llu\n",
+ 			   i, fuse->min_uV, fuse->uV, fuse->max_uV,
+-			   fuse->quot, corner->freq);
++			   fuse->quot, fuse->max_freq);
+ 
+ 	reg = cpr_read(thread, CPR4_REG_RESULT0(tid));
+ 	seq_printf(s, "cpr_result_0 = 0x%x\n  [", reg);
+@@ -1915,6 +1921,9 @@ static int cpr4_debug_info_show(struct s
+ 	seq_printf(s, "sensor_max = %lu", FIELD_GET(CPR4_RESULT2_SENSOR_MAX_MASK, reg));
+ 	seq_puts(s, "]\n");
+ 
++unlock:
++	mutex_unlock(&thread->drv->lock);
++
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(cpr4_debug_info);
