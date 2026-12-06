@@ -1,0 +1,81 @@
+From: Felix Fietkau <nbd@nbd.name>
+Subject: [PATCH] AP: keep a Multi-AP backhaul STA on its WDS AP_VLAN at a
+ VLAN bind
+
+handle_assoc_cb() moves a STA to a 4-address AP_VLAN where the STA holds
+WLAN_STA_WDS, and also where it is a Multi-AP backhaul STA on a backhaul
+BSS with wds_sta. In the second case WLAN_STA_WDS stays clear.
+
+ap_sta_bind_vlan_helper() keeps a STA with VLAN ID 0 on its WDS AP_VLAN
+only where WLAN_STA_WDS is set. A Multi-AP backhaul STA of a WPA-EAP BSS
+is bound again when the EAP authentication succeeds, so hostapd moves it
+from its AP_VLAN to the main interface. It stays there until its first
+4-address Data frame reports it from an unknown sender. Until then, the
+4-way handshake runs on the main interface. Where the EAPOL-Key frames
+carry the C-Tag of a Multi-AP Primary VLAN, a driver that accepts a
+tagged EAPOL frame of a 4-address STA only on its AP_VLAN drops Message
+2/4, and the backhaul STA never connects.
+
+Use one helper for both decisions, so that the bind keeps every STA on
+the AP_VLAN that handle_assoc_cb() gave it. The partner link STAs of a
+non-AP MLD copy the flags of the association link STA, so the partner
+loop of ap_sta_bind_vlan() keeps the driver station on its AP_VLAN too.
+
+Upstream also has the same condition in ap_free_sta(), which can use
+the helper.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10997,11 +10997,7 @@ skip_update:
+ 	}
+ 
+ 	/* WPS not supported on backhaul BSS. Disable 4addr mode on fronthaul */
+-	if ((sta->flags & WLAN_STA_WDS) ||
+-	    (sta->flags & WLAN_STA_MULTI_AP &&
+-	     (hapd->conf->multi_ap & BACKHAUL_BSS) &&
+-	     hapd->conf->wds_sta &&
+-	     !(sta->flags & WLAN_STA_WPS))) {
++	if (ap_sta_uses_wds(hapd, sta)) {
+ 		int ret;
+ 		char ifname_wds[IFNAMSIZ + 1];
+ 		int ifname_id = sta->aid;
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -1744,6 +1744,16 @@ void ap_sta_set_link_vlan(struct hostapd
+ }
+ 
+ 
++bool ap_sta_uses_wds(struct hostapd_data *hapd, struct sta_info *sta)
++{
++	return (sta->flags & WLAN_STA_WDS) ||
++		((sta->flags & WLAN_STA_MULTI_AP) &&
++		 (hapd->conf->multi_ap & BACKHAUL_BSS) &&
++		 hapd->conf->wds_sta &&
++		 !(sta->flags & WLAN_STA_WPS));
++}
++
++
+ static int ap_sta_bind_vlan_helper(struct hostapd_data *hapd,
+ 				   struct sta_info *sta, bool drv_set)
+ {
+@@ -1764,7 +1774,7 @@ static int ap_sta_bind_vlan_helper(struc
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+-	if ((sta->flags & WLAN_STA_WDS) && sta->vlan_id == 0) {
++	if (ap_sta_uses_wds(hapd, sta) && sta->vlan_id == 0) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "Do not override WDS VLAN assignment for STA "
+ 			   MACSTR, MAC2STR(sta->addr));
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -493,6 +493,7 @@ void ap_sta_deauthenticate(struct hostap
+ int ap_sta_wps_cancel(struct hostapd_data *hapd,
+ 		      struct sta_info *sta, void *ctx);
+ #endif /* CONFIG_WPS */
++bool ap_sta_uses_wds(struct hostapd_data *hapd, struct sta_info *sta);
+ int ap_sta_bind_vlan(struct hostapd_data *hapd, struct sta_info *sta);
+ int ap_sta_bind_link_vlan(struct hostapd_data *hapd, struct sta_info *sta);
+ int ap_sta_set_vlan(struct hostapd_data *hapd, struct sta_info *sta,

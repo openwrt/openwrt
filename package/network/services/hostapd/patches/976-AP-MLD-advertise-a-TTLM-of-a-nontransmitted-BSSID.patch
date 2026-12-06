@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13230,6 +13230,42 @@ static bool hostapd_mbssid_tx_twt(struct
+@@ -13226,6 +13226,42 @@ static bool hostapd_mbssid_tx_twt(struct
  }
  
  
@@ -176,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
  					  u32 frame_type, size_t *bss_index,
  					  const u8 *known_bss,
-@@ -13258,8 +13294,9 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13254,8 +13290,9 @@ static size_t hostapd_eid_mbssid_elem_le
  	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
  		struct hostapd_data *bss = hapd->iface->bss[i];
  		const u8 *auth, *rsn = NULL, *rsnx = NULL;
@@ -187,7 +187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13316,11 +13353,17 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13312,11 +13349,17 @@ static size_t hostapd_eid_mbssid_elem_le
  		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  				bss, NULL, ml_probe_resp, false);
@@ -207,7 +207,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
  				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
-@@ -13421,7 +13464,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13417,7 +13460,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  				    bool ml_probe_resp)
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
@@ -216,7 +216,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
  	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
-@@ -13439,9 +13482,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13435,9 +13478,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		u8 *eid_len_pos, *nontx_bss_start = eid;
  		const u8 *auth, *rsn = NULL, *rsnx = NULL;
  		u8 ie_count = 0, non_inherit_ie[4];
@@ -228,7 +228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13526,20 +13570,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13522,20 +13566,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);

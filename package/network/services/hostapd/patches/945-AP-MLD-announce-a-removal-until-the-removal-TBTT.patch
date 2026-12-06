@@ -537,7 +537,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_link_remove_expired(struct hostapd_data *hapd, u16 links);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -12291,11 +12291,24 @@ static bool hostapd_skip_rnr(size_t i, s
+@@ -12287,11 +12287,24 @@ static bool hostapd_skip_rnr(size_t i, s
  }
  
  
@@ -563,7 +563,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     u8 *op_class, u8 *channel, u8 *match_idx)
  {
  	struct hostapd_data *bss;
-@@ -12309,7 +12322,8 @@ static bool hostapd_rnr_get_bss_info(str
+@@ -12305,7 +12318,8 @@ static bool hostapd_rnr_get_bss_info(str
  		return false;
  
  	bss = hapd->iface->bss[i];
@@ -573,7 +573,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    bss == reporting_hapd)
  		return false;
  
-@@ -12350,7 +12364,7 @@ hostapd_eid_rnr_iface_len(struct hostapd
+@@ -12346,7 +12360,7 @@ hostapd_eid_rnr_iface_len(struct hostapd
  			  struct hostapd_data *reporting_hapd,
  			  size_t *current_len,
  			  struct mbssid_ie_profiles *skip_profiles,
@@ -582,7 +582,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	size_t total_len = 0, len = *current_len;
-@@ -12393,7 +12407,7 @@ repeat_rnr_len:
+@@ -12389,7 +12403,7 @@ repeat_rnr_len:
  					continue;
  				if (!hostapd_rnr_get_bss_info(
  					    hapd, reporting_hapd, skip_profiles,
@@ -591,7 +591,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    &rnr_op_class, &rnr_channel, NULL))
  					continue;
  				group_found = true;
-@@ -12421,7 +12435,7 @@ repeat_rnr_len:
+@@ -12417,7 +12431,7 @@ repeat_rnr_len:
  
  			if (!hostapd_rnr_get_bss_info(
  				    hapd, reporting_hapd, skip_profiles,
@@ -600,7 +600,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    &bss_op_class, &bss_channel, NULL))
  				continue;
  
-@@ -12520,7 +12534,7 @@ static enum colocation_mode get_colocati
+@@ -12516,7 +12530,7 @@ static enum colocation_mode get_colocati
  
  
  static size_t hostapd_eid_rnr_colocation_len(struct hostapd_data *hapd,
@@ -609,7 +609,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface;
  	size_t len = 0;
-@@ -12538,7 +12552,8 @@ static size_t hostapd_eid_rnr_colocation
+@@ -12534,7 +12548,8 @@ static size_t hostapd_eid_rnr_colocation
  			continue;
  
  		len += hostapd_eid_rnr_iface_len(iface->bss[0], hapd,
@@ -619,7 +619,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return len;
-@@ -12547,7 +12562,7 @@ static size_t hostapd_eid_rnr_colocation
+@@ -12543,7 +12558,7 @@ static size_t hostapd_eid_rnr_colocation
  
  static size_t hostapd_eid_rnr_mlo_len(struct hostapd_data *hapd, u32 type,
  				      struct mbssid_ie_profiles *skip_profiles,
@@ -628,7 +628,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	size_t len = 0;
  #ifdef CONFIG_IEEE80211BE
-@@ -12570,7 +12585,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
+@@ -12566,7 +12581,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
  
  		len += hostapd_eid_rnr_iface_len(iface->bss[0], hapd,
  						 current_len, skip_profiles,
@@ -637,7 +637,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -12579,7 +12594,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
+@@ -12575,7 +12590,7 @@ static size_t hostapd_eid_rnr_mlo_len(st
  
  
  size_t hostapd_eid_rnr_len(struct hostapd_data *hapd, u32 type,
@@ -646,7 +646,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	size_t total_len = 0, current_len = 0;
  	enum colocation_mode mode = get_colocation_mode(hapd);
-@@ -12593,19 +12608,22 @@ size_t hostapd_eid_rnr_len(struct hostap
+@@ -12589,19 +12604,22 @@ size_t hostapd_eid_rnr_len(struct hostap
  		if (mode == COLOCATED_LOWER_BAND)
  			total_len +=
  				hostapd_eid_rnr_colocation_len(hapd,
@@ -672,7 +672,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	}
  
-@@ -12615,7 +12633,7 @@ size_t hostapd_eid_rnr_len(struct hostap
+@@ -12611,7 +12629,7 @@ size_t hostapd_eid_rnr_len(struct hostap
  	    (type != WLAN_FC_STYPE_BEACON ||
  	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
  		total_len += hostapd_eid_rnr_mlo_len(hapd, type, NULL,
@@ -681,7 +681,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return total_len;
  }
-@@ -12783,7 +12801,7 @@ static u8 * hostapd_eid_rnr_iface(struct
+@@ -12779,7 +12797,7 @@ static u8 * hostapd_eid_rnr_iface(struct
  				  struct hostapd_data *reporting_hapd,
  				  u8 *eid, size_t *current_len,
  				  struct mbssid_ie_profiles *skip_profiles,
@@ -690,7 +690,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	size_t i;
-@@ -12831,7 +12849,7 @@ repeat_rnr:
+@@ -12827,7 +12845,7 @@ repeat_rnr:
  					continue;
  				if (!hostapd_rnr_get_bss_info(
  					    hapd, reporting_hapd, skip_profiles,
@@ -699,7 +699,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    &rnr_op_class, &rnr_channel, NULL))
  					continue;
  				group_found = true;
-@@ -12858,7 +12876,7 @@ repeat_rnr:
+@@ -12854,7 +12872,7 @@ repeat_rnr:
  
  			if (!hostapd_rnr_get_bss_info(
  				    hapd, reporting_hapd, skip_profiles,
@@ -708,7 +708,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    &op_class, &channel, &match_idx))
  				continue;
  
-@@ -12917,7 +12935,7 @@ repeat_rnr:
+@@ -12913,7 +12931,7 @@ repeat_rnr:
  
  
  static u8 * hostapd_eid_rnr_colocation(struct hostapd_data *hapd, u8 *eid,
@@ -717,7 +717,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface;
  	size_t i;
-@@ -12934,7 +12952,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -12930,7 +12948,7 @@ static u8 * hostapd_eid_rnr_colocation(s
  			continue;
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
@@ -726,7 +726,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return eid;
-@@ -12944,7 +12962,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -12940,7 +12958,7 @@ static u8 * hostapd_eid_rnr_colocation(s
  static u8 * hostapd_eid_rnr_mlo(struct hostapd_data *hapd, u32 type,
  				u8 *eid,
  				struct mbssid_ie_profiles *skip_profiles,
@@ -735,7 +735,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_iface *iface;
-@@ -12965,7 +12983,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -12961,7 +12979,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  			continue;
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
@@ -745,7 +745,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -12974,7 +12993,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -12970,7 +12989,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  
  
  u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
@@ -754,7 +754,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	u8 *eid_start = eid;
  	size_t current_len = 0;
-@@ -12988,17 +13007,19 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -12984,17 +13003,19 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  	case WLAN_FC_STYPE_PROBE_RESP:
  		if (mode == COLOCATED_LOWER_BAND)
  			eid = hostapd_eid_rnr_colocation(hapd, eid,
@@ -777,7 +777,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	default:
  		return eid_start;
-@@ -13009,7 +13030,8 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13005,7 +13026,8 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  	if (include_mld_params &&
  	    (type != WLAN_FC_STYPE_BEACON ||
  	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
@@ -787,7 +787,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13205,18 +13227,18 @@ size_t hostapd_eid_mbssid_len(struct hos
+@@ -13201,18 +13223,18 @@ size_t hostapd_eid_mbssid_len(struct hos
  
  			*rnr_len += hostapd_eid_rnr_iface_len(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
@@ -809,7 +809,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return len;
  }
-@@ -13425,10 +13447,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13421,10 +13443,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			cur_len = 0;
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
@@ -823,7 +823,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (start_bss_index == bss_index)
-@@ -13444,7 +13467,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13440,7 +13463,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_nr_db(hapd, rnr_eid, &cur_len);
  		if (get_colocation_mode(hapd) == COLOCATED_LOWER_BAND)
  			rnr_eid = hostapd_eid_rnr_colocation(hapd, rnr_eid,

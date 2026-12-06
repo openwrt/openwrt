@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13211,6 +13211,25 @@ static size_t hostapd_mbssid_ext_capa(st
+@@ -13207,6 +13207,25 @@ static size_t hostapd_mbssid_ext_capa(st
  }
  
  
@@ -703,7 +703,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
  					  u32 frame_type, size_t *bss_index,
  					  const u8 *known_bss,
-@@ -13221,6 +13240,7 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13217,6 +13236,7 @@ static size_t hostapd_eid_mbssid_elem_le
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	size_t len, i, tx_xrate_len;
  	u8 ext_capa[20], buf[100];
@@ -711,7 +711,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Element ID: 1 octet
  	 * Length: 1 octet
-@@ -13286,6 +13306,9 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13282,6 +13302,9 @@ static size_t hostapd_eid_mbssid_elem_le
  		else if (tx_xrate_len)
  			ie_count++;
  
@@ -721,7 +721,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  		/* For ML Probe Response frame, the solicited hapd's MLE will
  		 * be in the frame body */
-@@ -13401,6 +13424,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13397,6 +13420,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  	size_t i, tx_xrate_len;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
@@ -729,7 +729,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13414,7 +13438,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13410,7 +13434,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		struct hostapd_bss_config *tx_conf = tx_bss->conf;
  		u8 *eid_len_pos, *nontx_bss_start = eid;
  		const u8 *auth, *rsn = NULL, *rsnx = NULL;
@@ -738,7 +738,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		size_t auth_len = 0, xrate_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13490,6 +13514,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13486,6 +13510,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_RSN;
  		if (tx_xrate_len && !xrate_len)
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;

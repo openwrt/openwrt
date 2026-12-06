@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -12871,7 +12871,9 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -12867,7 +12867,9 @@ static bool hostapd_eid_rnr_bss(struct h
  		 *  b) Link ID advertised shall be 15.
  		 *  c) BPCC advertised shall be 255 */
  		/* MLD ID */
@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* Link ID (Bit 3 to Bit 0)
  		 * BPCC (Bit 4 to Bit 7) */
  		*eid++ = match_idx < 255 ?
-@@ -13151,9 +13153,11 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13147,9 +13149,11 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  }
  
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!known_bss || known_bss_len <= i / 8)
  		return false;
  	known_bss = &known_bss[i / 8];
-@@ -13179,7 +13183,7 @@ bool hostapd_mbssid_crit_update(struct h
+@@ -13175,7 +13179,7 @@ bool hostapd_mbssid_crit_update(struct h
  		struct hostapd_data *bss = iface->bss[i];
  
  		if (bss && bss->conf && bss->started &&
@@ -83,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13299,7 +13303,7 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13295,7 +13299,7 @@ static size_t hostapd_eid_mbssid_elem_le
  		bool non_inherit_ttlm = false;
  
  		if (!bss || !bss->conf || !bss->started ||
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		/*
-@@ -13488,7 +13492,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13484,7 +13488,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		bool non_inherit_ttlm = false;
  
  		if (!bss || !bss->conf || !bss->started ||
