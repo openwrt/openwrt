@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Sun, 6 Dec 2026 18:30:00 +0100
+Subject: [PATCH] net: dsa: mv88e6xxx: follow vendor sequence on 6390X SERDES
+ speed changes
+
+On the 88E6390X, when port 9 or 10 changes between XAUI/RXAUI and
+SGMII/1000BASE-X, e.g. because an 88X3310 PHY in RXAUI mode
+renegotiates between 10G and 1G or 100M, the port can stay disconnected
+from its SERDES lane: the PHY and the lane report link, sync and
+alignment, but the port MAC receives no frame and counts no error, and
+with the link no longer forced it reports link down. The first link
+after a hard reset always works; the next speed class change usually
+breaks it, in both directions. Only a hard reset of the switch
+recovers. PHY resets, rewriting C_MODE with the port disabled, and a
+switch core software reset once the port is broken do not help.
+
+The vendor firmware of the NETGEAR GS110EMX does not run into this.
+On a link up of these ports it never powers the SERDES lane down while
+changing C_MODE, and when the speed class differs from the previous
+link up it issues a switch core software reset (Global 1 control
+register SW_RESET) with the port disabled, before the port forwards
+again. Do the same:
+
+- on the 6190X and 6390X, do not power the lane down in the SGMII and
+  10G pcs_disable nor in the SGMII pcs_pre_config. The lane is still
+  powered up in pcs_enable/pcs_post_config as before. On these chips
+  the 10G PCS low power bit (MV88E6390_10G_CTRL1) powers down the whole
+  lane, SGMII/1000BASE-X datapath included, so setting it in the 10G
+  pcs_disable also left the port unable to receive anything at 1G or
+  100M after leaving XAUI/RXAUI. The power-on value of this bit is
+  clear and the vendor firmware never sets it;
+- in mac_link_up, for ports 9 and 10, when the speed class (10G, 5G,
+  2.5G, 1G, 100M/10M) differs from the previous link up, disable the
+  port, reset the switch core with the existing reset op, and restore
+  the port state. No reset is done on the first link up. Register
+  contents are kept across this reset.
+
+Both parts are needed: with the lane kept powered but no reset, frames
+from the link partner are received but nothing reaches it; with the
+reset alone the port stays deaf. The reset is switch wide, so frames
+in flight on other ports are dropped when it fires; other links stay
+up.
+
+Tested on a NETGEAR GS110EMX (88E6390X with two 88X3310P PHYs in RXAUI
+mode, firmware 0.2.8.0), swapping link partners on port 10 between
+10G, 1G and 100M.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c     | 67 ++++++++++++++++++++++++++++
+ drivers/net/dsa/mv88e6xxx/chip.h     |  2 +
+ drivers/net/dsa/mv88e6xxx/pcs-639x.c | 21 +++++++--
+ 3 files changed, 86 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -985,6 +985,69 @@ static void mv88e6xxx_mac_link_down(stru
+ 			"p%d: failed to force MAC link down\n", port);
+ }
+ 
++static int mv88e6390x_link_speed_class(int speed)
++{
++	switch (speed) {
++	case SPEED_10000:
++		return 1;
++	case SPEED_5000:
++		return 2;
++	case SPEED_2500:
++		return 3;
++	case SPEED_1000:
++		return 4;
++	default:
++		return 5;
++	}
++}
++
++/* On the 6190X/6390X, a SERDES port (9 or 10) whose C_MODE switches
++ * between XAUI/RXAUI and SGMII/1000BASE-X (e.g. behind a 88X3310 PHY
++ * renegotiating between 10G and 1G) can stay disconnected from its lane:
++ * the lane links up but the port MAC passes no frames. The vendor
++ * firmware issues a switch core software reset, with the port disabled,
++ * on every link up whose speed class differs from the previous one.
++ * Do the same. Register contents are kept across this reset.
++ */
++static int mv88e6390x_serdes_link_up_reset(struct mv88e6xxx_chip *chip,
++					   int port, int speed)
++{
++	int class = mv88e6390x_link_speed_class(speed);
++	int last = chip->ports[port].link_speed_class;
++	u16 ctl0;
++	int err;
++
++	if (chip->info->prod_num != MV88E6XXX_PORT_SWITCH_ID_PROD_6190X &&
++	    chip->info->prod_num != MV88E6XXX_PORT_SWITCH_ID_PROD_6390X)
++		return 0;
++
++	if ((port != 9 && port != 10) || !chip->info->ops->reset)
++		return 0;
++
++	chip->ports[port].link_speed_class = class;
++	if (!last || last == class)
++		return 0;
++
++	err = mv88e6xxx_port_read(chip, port, MV88E6XXX_PORT_CTL0, &ctl0);
++	if (err)
++		return err;
++
++	err = mv88e6xxx_port_write(chip, port, MV88E6XXX_PORT_CTL0,
++				   ctl0 & ~MV88E6XXX_PORT_CTL0_STATE_MASK);
++	if (err)
++		return err;
++
++	dev_info(chip->dev, "p%d: link speed class %d -> %d, resetting switch core\n",
++		 port, last, class);
++
++	err = chip->info->ops->reset(chip);
++	if (err)
++		dev_err(chip->dev, "p%d: switch core reset failed: %pe\n",
++			port, ERR_PTR(err));
++
++	return mv88e6xxx_port_write(chip, port, MV88E6XXX_PORT_CTL0, ctl0);
++}
++
+ static void mv88e6xxx_mac_link_up(struct phylink_config *config,
+ 				  struct phy_device *phydev,
+ 				  unsigned int mode, phy_interface_t interface,
+@@ -1000,6 +1063,10 @@ static void mv88e6xxx_mac_link_up(struct
+ 	ops = chip->info->ops;
+ 
+ 	mv88e6xxx_reg_lock(chip);
++	err = mv88e6390x_serdes_link_up_reset(chip, port, speed);
++	if (err)
++		goto error;
++
+ 	/* Configure and force the link up if we know that the port may not
+ 	 * automatically updated by the switch or if we are using fixed-link
+ 	 * mode.
+--- a/drivers/net/dsa/mv88e6xxx/chip.h
++++ b/drivers/net/dsa/mv88e6xxx/chip.h
+@@ -288,6 +288,8 @@ struct mv88e6xxx_port {
+ 	u64 vtu_member_violation;
+ 	u64 vtu_miss_violation;
+ 	phy_interface_t interface;
++	/* 6190X/6390X SERDES ports: speed class of the last link up */
++	int link_speed_class;
+ 	u8 cmode;
+ 	bool mirror_ingress;
+ 	bool mirror_egress;
+--- a/drivers/net/dsa/mv88e6xxx/pcs-639x.c
++++ b/drivers/net/dsa/mv88e6xxx/pcs-639x.c
+@@ -22,6 +22,7 @@ struct mv88e639x_pcs {
+ 	struct phylink_pcs sgmii_pcs;
+ 	struct phylink_pcs xg_pcs;
+ 	bool erratum_3_14;
++	bool keep_lane_powered;
+ 	bool supports_5g;
+ 	phy_interface_t interface;
+ 	unsigned int irq;
+@@ -196,7 +197,8 @@ static void mv88e639x_sgmii_pcs_disable(
+ 	struct mv88e639x_pcs *mpcs = sgmii_pcs_to_mv88e639x_pcs(pcs);
+ 
+ 	mv88e639x_sgmii_pcs_control_irq(mpcs, false);
+-	mv88e639x_sgmii_pcs_control_pwr(mpcs, false);
++	if (!mpcs->keep_lane_powered)
++		mv88e639x_sgmii_pcs_control_pwr(mpcs, false);
+ }
+ 
+ static void mv88e639x_sgmii_pcs_pre_config(struct phylink_pcs *pcs,
+@@ -204,7 +206,8 @@ static void mv88e639x_sgmii_pcs_pre_conf
+ {
+ 	struct mv88e639x_pcs *mpcs = sgmii_pcs_to_mv88e639x_pcs(pcs);
+ 
+-	mv88e639x_sgmii_pcs_control_pwr(mpcs, false);
++	if (!mpcs->keep_lane_powered)
++		mv88e639x_sgmii_pcs_control_pwr(mpcs, false);
+ }
+ 
+ static int mv88e6390_erratum_3_14(struct mv88e639x_pcs *mpcs)
+@@ -529,7 +532,8 @@ static void mv88e6390_xg_pcs_disable(str
+ 	struct mv88e639x_pcs *mpcs = xg_pcs_to_mv88e639x_pcs(pcs);
+ 
+ 	mv88e6390_xg_control_irq(mpcs, false);
+-	mv88e639x_xg_pcs_disable(mpcs);
++	if (!mpcs->keep_lane_powered)
++		mv88e639x_xg_pcs_disable(mpcs);
+ }
+ 
+ static const struct phylink_pcs_ops mv88e6390_xg_pcs_ops = {
+@@ -568,8 +572,17 @@ static int mv88e6390_pcs_init(struct mv8
+ 	mpcs->xg_pcs.ops = &mv88e6390_xg_pcs_ops;
+ 
+ 	if (chip->info->prod_num == MV88E6XXX_PORT_SWITCH_ID_PROD_6190X ||
+-	    chip->info->prod_num == MV88E6XXX_PORT_SWITCH_ID_PROD_6390X)
++	    chip->info->prod_num == MV88E6XXX_PORT_SWITCH_ID_PROD_6390X) {
+ 		mpcs->erratum_3_14 = true;
++		/* Never power the lane down on these chips. The 10G PCS low
++		 * power bit powers down the whole lane, SGMII/1000BASE-X
++		 * datapath included, and powering the lane down while C_MODE
++		 * switches between XAUI/RXAUI and SGMII/1000BASE-X can leave
++		 * the port MAC disconnected from it. The vendor firmware never
++		 * powers the lane down either.
++		 */
++		mpcs->keep_lane_powered = true;
++	}
+ 
+ 	err = mv88e639x_pcs_setup_irq(mpcs, chip, port);
+ 	if (err)
