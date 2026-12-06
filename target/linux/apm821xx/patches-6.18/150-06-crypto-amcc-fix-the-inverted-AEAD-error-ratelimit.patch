@@ -1,0 +1,75 @@
+From f59840747d087eebf134f55203c26eba01d874b2 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:57:00 -0800
+Subject: [PATCH 7/8] crypto: amcc - fix the inverted AEAD error ratelimit
+
+crypto4xx_aead_done() prints the engine's error status only when
+!__ratelimit() is true, but __ratelimit() returns non-zero when a
+message may be printed. The errors are therefore dropped while the
+rate is low and printed only once messages are being suppressed.
+
+Report the status with one dev_err_ratelimited() call instead, which
+also names the device, and drop the driver's own ratelimit state.
+
+Fixes: a0aae821ba3d ("crypto: crypto4xx - prepare for AEAD support")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 20 +++++++-------------
+ drivers/crypto/amcc/crypto4xx_core.h |  2 --
+ 2 files changed, 7 insertions(+), 15 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -589,18 +589,13 @@ static void crypto4xx_aead_done(struct c
+ 	crypto4xx_ret_sg_desc(dev, pd_uinfo);
+ 
+ 	if (pd->pd_ctl.bf.status & 0xff) {
+-		if (!__ratelimit(&dev->aead_ratelimit)) {
+-			if (pd->pd_ctl.bf.status & 2)
+-				pr_err("pad fail error\n");
+-			if (pd->pd_ctl.bf.status & 4)
+-				pr_err("seqnum fail\n");
+-			if (pd->pd_ctl.bf.status & 8)
+-				pr_err("error _notify\n");
+-			pr_err("aead return err status = 0x%02x\n",
+-				pd->pd_ctl.bf.status & 0xff);
+-			pr_err("pd pad_ctl = 0x%08x\n",
+-				pd->pd_ctl.bf.pd_pad_ctl);
+-		}
++		dev_err_ratelimited(dev->core_dev->device,
++				    "aead error status 0x%02x%s%s%s, pad_ctl 0x%08x\n",
++				    pd->pd_ctl.bf.status & 0xff,
++				    pd->pd_ctl.bf.status & 2 ? " (pad fail)" : "",
++				    pd->pd_ctl.bf.status & 4 ? " (seqnum fail)" : "",
++				    pd->pd_ctl.bf.status & 8 ? " (error notify)" : "",
++				    pd->pd_ctl.bf.pd_pad_ctl);
+ 		err = -EINVAL;
+ 	}
+ 
+@@ -1342,7 +1337,6 @@ static int crypto4xx_probe(struct platfo
+ 	core_dev->device = dev;
+ 	spin_lock_init(&core_dev->lock);
+ 	INIT_LIST_HEAD(&core_dev->dev->alg_list);
+-	ratelimit_default_init(&core_dev->dev->aead_ratelimit);
+ 	rc = crypto4xx_build_sdr(core_dev->dev);
+ 	if (rc)
+ 		goto err_build_sdr;
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -13,7 +13,6 @@
+ #ifndef __CRYPTO4XX_CORE_H__
+ #define __CRYPTO4XX_CORE_H__
+ 
+-#include <linux/ratelimit.h>
+ #include <linux/scatterlist.h>
+ #include <crypto/internal/aead.h>
+ #include <crypto/internal/skcipher.h>
+@@ -100,7 +99,6 @@ struct crypto4xx_device {
+ 	struct pd_uinfo *pdr_uinfo;
+ 	struct list_head alg_list;	/* List of algorithm supported
+ 					by this device */
+-	struct ratelimit_state aead_ratelimit;
+ 	bool is_revb;
+ };
+ 
