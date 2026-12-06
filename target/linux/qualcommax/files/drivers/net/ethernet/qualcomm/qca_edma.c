@@ -2182,6 +2182,14 @@ static netdev_tx_t edma_ring_xmit(struct edma_queue *q, struct net_device *netde
 
 	txph->src_info = src_info;
 	txph->dst_info = dst_info;
+	/* A frame sent out of a named port is finished. Without a code of its
+	 * own the switch would look it up as one arriving on the CPU port, and
+	 * an IPv6 frame of a flow the switch routes to the CPU port, which
+	 * keeps its tuple, would match that flow again.
+	 */
+	if (dst_info)
+		txph->tx_pre4 = FIELD_PREP(EDMA_TX_PRE4_SERVICE_CODE,
+					   QCA_EDMA_SC_PORT_TX);
 	edma_tx_csum(skb, txph, proto);
 	edma_tx_vlan(skb, txph);
 	tso = edma_tx_tso(skb, txph);
