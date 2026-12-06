@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] arm64: dts: qcom: ipq8074: pass the CPR fusing revision to CPRv4
+
+The IPQ8074 APSS fused voltage adjustments are selected by the CPR
+fusing revision, bits 5-7 of QFPROM byte 0x23e. Describe it and pass it
+to the CPRv4 controller after the speed bin, in the cell order of the
+binding.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
+@@ -522,6 +522,11 @@
+ 				bits = <0 7>;
+ 			};
+ 
++			cpr_efuse_revision: cpr-revision@23e {
++				reg = <0x23e 0x1>;
++				bits = <5 3>;
++			};
++
+ 		};
+ 
+ 		prng: rng@e3000 {
+@@ -1037,7 +1042,9 @@
+ 				      <&cpr_efuse_ro_sel3>,
+ 				      <&cpr_efuse_init_voltage3>,
+ 				      <&cpr_efuse_quot3>,
+-				      <&cpr_efuse_quot3_offset>;
++				      <&cpr_efuse_quot3_offset>,
++				      <&cpr_efuse_speedbin>,
++				      <&cpr_efuse_revision>;
+ 			nvmem-cell-names = "cpr0_ring_osc1", "cpr0_init_voltage1",
+ 					   "cpr0_quotient1", "cpr0_ring_osc2",
+ 					   "cpr0_init_voltage2", "cpr0_quotient2",
+@@ -1045,7 +1052,8 @@
+ 					   "cpr0_init_voltage3", "cpr0_quotient3",
+ 					   "cpr0_quotient_offset3", "cpr0_ring_osc4",
+ 					   "cpr0_init_voltage4", "cpr0_quotient4",
+-					   "cpr0_quotient_offset4";
++					   "cpr0_quotient_offset4", "speedbin",
++					   "fusing-revision";
+ 			qcom,apm-ctrl = <&apcs_glb>;
+ 		};
+ 
