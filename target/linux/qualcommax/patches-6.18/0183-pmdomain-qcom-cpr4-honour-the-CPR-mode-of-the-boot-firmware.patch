@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:11:40 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: honour the CPR mode of the boot
+ firmware
+
+The boot firmware leaves a CPR mode for each controller in TCSR. QCA's
+CPR drivers for IPQ8074 and IPQ6018 read the APSS field (bits 9:8 of
+TCSR offset 0x6008) with cpr3_read_tcsr_setting(): 1 disables CPR and
+makes the driver use the reference voltages of the fuse corners instead
+of the fused ones, 2 selects open loop on the fused voltages, 3 closed
+loop; the loop runs in mode 3, or with qcom,cpr-enable in the device
+tree. CPRv4 ignores the register and runs the closed loop on every
+part, also on one whose firmware marks CPR as disabled or open loop.
+For the IPQ8074 NPU rail QCA's cpr3-npu-regulator reads bits 7:6 and
+uses the reference voltages when they say disabled; CPRv4 always uses
+the fused ones.
+
+Read the mode from the register that qcom,cpr-mode names. When it is
+disabled or open loop, use the reference or the fused open-loop
+voltages, pin each APSS corner to its open-loop voltage and keep the
+loop off, as drivers/pmdomain/qcom/cpr.c does when cpr_is_allowed() is
+false (it then sets corner->uV and never enables the loop). Mode 0
+leaves the choice to the device tree. QCA's driver then runs the loop
+only if its device tree has qcom,cpr-enable, which QCA's IPQ8074 and
+IPQ6018 device trees do not set, so QCA runs these parts open loop.
+CPRv4 keeps the closed loop in mode 0, because that is what its binding
+describes: a closed-loop CPR controller. A device tree without
+qcom,cpr-mode keeps the loop as before.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -103,6 +103,11 @@ struct corner_data {
+ #define CPR4_RO_COUNT				16
+ #define CPR4_RO_MASK				GENMASK(CPR4_RO_COUNT - 1, 0)
+ 
++/* CPR mode the boot firmware leaves in TCSR, two bits per controller */
++#define CPR_MODE_MASK				GENMASK(1, 0)
++#define CPR_MODE_DISABLED			1
++#define CPR_MODE_OPEN_LOOP			2
++
+ #define IPQ8074_APM_MODE			0x2a8
+ #define IPQ8074_APM_DELAY			0x2ac
+ #define IPQ8074_APM_STATUS			0x2b0
+@@ -250,6 +255,7 @@ struct cpr_drv;
+  * @mem_acc:               APSS memory access override for the top corner
+  * @open_loop:             No CPR controller: each corner runs at its fused
+  *                         open-loop voltage
++ * @cpr_mode_shift:        Position of the controller's field in qcom,cpr-mode
+  */
+ struct cpr_desc {
+ 	unsigned int		num_threads;
+@@ -277,6 +283,7 @@ struct cpr_desc {
+ 	int (*apm_switch)(struct cpr_drv *drv, bool to_apcc);
+ 	bool mem_acc;
+ 	bool open_loop;
++	u8 cpr_mode_shift;
+ };
+ 
+ struct cpr_thread {
+@@ -311,6 +318,9 @@ struct cpr_drv {
+ 	u32			last_uV;
+ 	unsigned int		vreg_step;
+ 	bool			enabled;
++	/* the boot firmware turned the loop off, or CPR altogether */
++	bool			loop_disabled;
++	bool			fuse_ref_uV;
+ 
+ 	struct cpr_thread	*threads;
+ 	struct genpd_onecell_data cell_data;
+@@ -353,9 +363,12 @@ static int cpr_read_fuse_uV(int init_v_w
+ 	u32 bits = 0;
+ 	int ret;
+ 
+-	ret = nvmem_cell_read_variable_le_u32(dev, init_v_efuse, &bits);
+-	if (ret)
+-		return ret;
++	/* Without a fuse name, use the reference voltage. */
++	if (init_v_efuse) {
++		ret = nvmem_cell_read_variable_le_u32(dev, init_v_efuse, &bits);
++		if (ret)
++			return ret;
++	}
+ 
+ 	steps = bits & ~BIT(init_v_width - 1);
+ 	/* Not two's complement.. instead highest bit is sign bit */
+@@ -424,14 +437,15 @@ static int cpr_populate_fuse_common(stru
+ 			     const struct cpr_fuse *cpr_fuse,
+ 			     struct fuse_corner *fuse_corner,
+ 			     int step_volt, int init_v_width,
+-			     int init_v_step)
++			     int init_v_step, bool ref_uV)
+ {
+ 	int uV, ret;
+ 
+ 	/* Populate uV */
+ 	uV = cpr_read_fuse_uV(init_v_width, init_v_step,
+ 			      fdata->ref_uV, fdata->volt_oloop_adjust,
+-			      step_volt, cpr_fuse->init_voltage, dev);
++			      step_volt,
++			      ref_uV ? NULL : cpr_fuse->init_voltage, dev);
+ 	if (uV < 0)
+ 		return uV;
+ 
+@@ -452,8 +466,9 @@ static int cpr_populate_fuse_common(stru
+ 	if (fdata->volt_cold_adjust) {
+ 		uV = cpr_read_fuse_uV(init_v_width, init_v_step, fdata->ref_uV,
+ 				      fdata->volt_oloop_adjust +
+-				      fdata->volt_cold_adjust,
+-				      step_volt, cpr_fuse->init_voltage, dev);
++				      fdata->volt_cold_adjust, step_volt,
++				      ref_uV ? NULL : cpr_fuse->init_voltage,
++				      dev);
+ 		if (uV < 0)
+ 			return uV;
+ 		fuse_corner->ol_cold_uV = uV;
+@@ -717,7 +732,8 @@ static void cpr_irq_set(struct cpr_threa
+  */
+ static void cpr_ctl_enable(struct cpr_thread *thread)
+ {
+-	if (thread->drv->enabled && !thread->restarting) {
++	if (thread->drv->enabled && !thread->restarting &&
++	    !thread->drv->loop_disabled) {
+ 		cpr_masked_write(thread, CPR4_REG_CPR_CTL,
+ 				 CPR4_CPR_CTL_LOOP_EN_MASK,
+ 				 CPR4_CPR_CTL_LOOP_EN_MASK);
+@@ -1437,7 +1453,8 @@ static int cpr_fuse_corner_init(struct c
+ 		ret = cpr_populate_fuse_common(drv->dev, fdata, cpr_fuse,
+ 					       fuse, drv->vreg_step,
+ 					       desc->init_voltage_width,
+-					       desc->init_voltage_step);
++					       desc->init_voltage_step,
++					       drv->fuse_ref_uV);
+ 		if (ret)
+ 			return ret;
+ 
+@@ -1720,6 +1737,11 @@ static int cpr4_corner_init(struct cpr_t
+ 			return -EINVAL;
+ 		corner->uV = clamp(corner->uV, corner->min_uV,
+ 				   corner->max_uV);
++		/* Without the loop, the corner runs at its open-loop voltage. */
++		if (drv->loop_disabled) {
++			corner->min_uV = corner->uV;
++			corner->max_uV = corner->uV;
++		}
+ 		corner->last_uV = corner->uV;
+ 
+ 		prev_corner = corner;
+@@ -2339,6 +2361,8 @@ static int cpr4_debug_info_show(struct s
+ 	mutex_lock(&thread->drv->lock);
+ 
+ 	seq_printf(s, "current_volt = %d uV\n", thread->drv->last_uV);
++	seq_printf(s, "loop: %s\n", thread->drv->loop_disabled ?
++		   "off (boot firmware)" : "closed");
+ 	seq_printf(s, "thread %d - hw tid: %u - enabled: %d:\n",
+ 		   thread->id, thread->desc->hw_tid, thread->enabled);
+ 
+@@ -2635,6 +2659,49 @@ static int ipq6018_cpr_get_supported_hw(
+ 	return 0;
+ }
+ 
++/**
++ * cpr_read_mode() - Read the CPR mode the boot firmware chose
++ * @drv: Main driver structure
++ *
++ * The boot firmware leaves a CPR mode per controller in a TCSR register:
++ * 1 when CPR is disabled and the rail runs at the reference voltages of
++ * the fuse corners, 2 for open loop on the fused voltages, 3 for closed
++ * loop. 0 leaves the choice to the device tree, which describes a
++ * closed-loop controller. Without qcom,cpr-mode the loop is used. An
++ * open-loop rail only takes the reference voltages from mode 1.
++ *
++ * Return: Zero for success, negative number on error
++ */
++static int cpr_read_mode(struct cpr_drv *drv)
++{
++	struct regmap *tcsr;
++	unsigned int offset;
++	u32 val;
++	int ret;
++
++	tcsr = syscon_regmap_lookup_by_phandle_args(drv->dev->of_node,
++						    "qcom,cpr-mode", 1,
++						    &offset);
++	if (IS_ERR(tcsr)) {
++		ret = PTR_ERR(tcsr);
++		return ret == -ENOENT ? 0 : ret;
++	}
++
++	ret = regmap_read(tcsr, offset, &val);
++	if (ret)
++		return ret;
++
++	val = (val >> drv->desc->cpr_mode_shift) & CPR_MODE_MASK;
++	if (val == CPR_MODE_DISABLED || val == CPR_MODE_OPEN_LOOP) {
++		drv->loop_disabled = true;
++		drv->fuse_ref_uV = val == CPR_MODE_DISABLED;
++		dev_info(drv->dev, "CPR mode %u: open loop on the %s voltages\n",
++			 val, drv->fuse_ref_uV ? "reference" : "fused");
++	}
++
++	return 0;
++}
++
+ static int cpr_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -2657,6 +2724,11 @@ static int cpr_probe(struct platform_dev
+ 	drv->dev = dev;
+ 	drv->desc = desc;
+ 	drv->supported_hw = ~0U;
++
++	ret = cpr_read_mode(drv);
++	if (ret)
++		return ret;
++
+ 	if (desc->get_supported_hw) {
+ 		ret = desc->get_supported_hw(drv);
+ 		if (ret)
+@@ -2875,7 +2947,8 @@ static int ipq8074_cpr_init_fuse_data(st
+ 				     ipq8074_thread.init_voltage_step,
+ 				     ipq8074_fuse_corners[3].ref_uV, 0,
+ 				     ipq8074_thread.init_voltage_step,
+-				     "cpr0_init_voltage4", drv->dev);
++				     drv->fuse_ref_uV ? NULL : "cpr0_init_voltage4",
++				     drv->dev);
+ 	if (sturbo_uV < 0)
+ 		return sturbo_uV;
+ 	adj = sturbo_uV >= 992000 && revision == 1;
+@@ -2915,6 +2988,7 @@ static const struct cpr_desc ipq8074_cpr
+ 	.init_fuse_data = ipq8074_cpr_init_fuse_data,
+ 	.apm_init = ipq8074_apm_init,
+ 	.apm_switch = ipq8074_apm_switch,
++	.cpr_mode_shift = 8,
+ 	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },
+ };
+ 
+@@ -2978,7 +3052,8 @@ static int ipq8074_npu_init_fuse_data(st
+ 				    ipq8074_npu_thread.init_voltage_step,
+ 				    ipq8074_npu_fuse_corners[1].ref_uV, 0,
+ 				    ipq8074_npu_thread.init_voltage_step,
+-				    "cpr0_init_voltage2", drv->dev);
++				    drv->fuse_ref_uV ? NULL : "cpr0_init_voltage2",
++				    drv->dev);
+ 	if (turbo_uV < 0)
+ 		return turbo_uV;
+ 	part_type = turbo_uV > 832000;
+@@ -3002,6 +3077,7 @@ static const struct cpr_desc ipq8074_npu
+ 	.get_supported_hw = ipq8074_npu_get_supported_hw,
+ 	.init_fuse_data = ipq8074_npu_init_fuse_data,
+ 	.open_loop = true,
++	.cpr_mode_shift = 6,
+ 	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_npu_thread },
+ };
+ 
+@@ -3100,6 +3176,7 @@ static const struct cpr_desc ipq6018_cpr
+ 	.apm_init = ipq8074_apm_init,
+ 	.apm_switch = ipq8074_apm_switch,
+ 	.mem_acc = true,
++	.cpr_mode_shift = 8,
+ 	.threads = (const struct cpr_thread_desc *[]) { &ipq6018_thread },
+ };
+ 
