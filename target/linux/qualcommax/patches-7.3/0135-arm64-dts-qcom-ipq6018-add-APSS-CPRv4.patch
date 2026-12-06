@@ -3,43 +3,96 @@ From: Robert Marko <robimarko@gmail.com>
 Date: Tue, 1 Dec 2026 15:54:03 +0100
 Subject: [PATCH 135/135] arm64: dts: qcom: ipq6018: add APSS CPRv4
 
-Describe the APSS CPRv4 controller, its fuses, and six voltage levels.
-Connect the CPU OPPs to those levels and select the MP5496 S2 supply
-for boards that use that PMIC. Allow S2 to reach the lower voltages
-used by the CPR controller.
+Describe the APSS CPRv4 controller, its fuses, and six voltage levels,
+disabled. On boards with the MP5496 PMIC, enable it with S2 as its
+supply, attach the CPUs to its power domain and connect the CPU OPPs to
+its levels. Allow S2 to reach the lower voltages used by the CPR
+controller.
+
+Boards without the MP5496 disable the RPM and have no regulator for the
+CPU rail that Linux can set. They keep the CPU OPP table without
+voltages and scale only the frequency, as they did before.
+
+[Julius: CPR domain and CPU levels only on boards with the MP5496]
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi |  18 +-
- arch/arm64/boot/dts/qcom/ipq6018.dtsi        | 175 ++++++++++++++++++-
- 2 files changed, 170 insertions(+), 23 deletions(-)
+ arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi |  53 ++++++++-
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi        | 160 +++++++++++++++++++-
+ 2 files changed, 200 insertions(+), 13 deletions(-)
 
 --- a/arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018-mp5496.dtsi
-@@ -6,20 +6,8 @@
+@@ -6,20 +6,63 @@
  
  #include "ipq6018.dtsi"
  
--&cpu0 {
--	cpu-supply = <&mp5496_s2>;
--};
--
--&cpu1 {
--	cpu-supply = <&mp5496_s2>;
--};
--
--&cpu2 {
--	cpu-supply = <&mp5496_s2>;
--};
--
--&cpu3 {
--	cpu-supply = <&mp5496_s2>;
 +&apc_cpr {
 +	vdd-supply = <&mp5496_s2>;
++	status = "okay";
++};
++
+ &cpu0 {
+-	cpu-supply = <&mp5496_s2>;
++	power-domains = <&apc_cpr 0>;
++	power-domain-names = "cpr";
+ };
+ 
+ &cpu1 {
+-	cpu-supply = <&mp5496_s2>;
++	power-domains = <&apc_cpr 0>;
++	power-domain-names = "cpr";
+ };
+ 
+ &cpu2 {
+-	cpu-supply = <&mp5496_s2>;
++	power-domains = <&apc_cpr 0>;
++	power-domain-names = "cpr";
+ };
+ 
+ &cpu3 {
+-	cpu-supply = <&mp5496_s2>;
++	power-domains = <&apc_cpr 0>;
++	power-domain-names = "cpr";
++};
++
++&cpu_opp_table {
++	opp-864000000 {
++		required-opps = <&cpr_opp1>;
++	};
++
++	opp-1056000000 {
++		required-opps = <&cpr_opp2>;
++	};
++
++	opp-1200000000 {
++		required-opps = <&cpr_opp3>;
++	};
++
++	opp-1320000000 {
++		required-opps = <&cpr_opp3>;
++	};
++
++	opp-1440000000 {
++		required-opps = <&cpr_opp4>;
++	};
++
++	opp-1512000000 {
++		required-opps = <&cpr_opp5>;
++	};
++
++	opp-1608000000 {
++		required-opps = <&cpr_opp5>;
++	};
++
++	opp-1800000000 {
++		required-opps = <&cpr_opp6>;
++	};
  };
  
  &rpm_requests {
-@@ -27,7 +15,7 @@
+@@ -27,7 +70,7 @@
  		compatible = "qcom,rpm-mp5496-regulators";
  
  		mp5496_s2: s2 {
@@ -50,48 +103,11 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		};
 --- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
-@@ -43,6 +43,8 @@
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
- 			operating-points-v2 = <&cpu_opp_table>;
-+			power-domains = <&apc_cpr 0>;
-+			power-domain-names = "cpr";
- 			#cooling-cells = <2>;
- 		};
- 
-@@ -55,6 +57,8 @@
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
- 			operating-points-v2 = <&cpu_opp_table>;
-+			power-domains = <&apc_cpr 0>;
-+			power-domain-names = "cpr";
- 			#cooling-cells = <2>;
- 		};
- 
-@@ -67,6 +71,8 @@
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
- 			operating-points-v2 = <&cpu_opp_table>;
-+			power-domains = <&apc_cpr 0>;
-+			power-domain-names = "cpr";
- 			#cooling-cells = <2>;
- 		};
- 
-@@ -79,6 +85,8 @@
- 			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
- 			clock-names = "cpu";
- 			operating-points-v2 = <&cpu_opp_table>;
-+			power-domains = <&apc_cpr 0>;
-+			power-domain-names = "cpr";
- 			#cooling-cells = <2>;
- 		};
- 
-@@ -103,61 +111,95 @@
+@@ -103,61 +103,87 @@
  
  		opp-864000000 {
  			opp-hz = /bits/ 64 <864000000>;
 -			opp-microvolt = <725000>;
-+			required-opps = <&cpr_opp1>;
  			opp-supported-hw = <0xf>;
  			clock-latency-ns = <200000>;
  		};
@@ -99,7 +115,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1056000000 {
  			opp-hz = /bits/ 64 <1056000000>;
 -			opp-microvolt = <787500>;
-+			required-opps = <&cpr_opp2>;
  			opp-supported-hw = <0xf>;
  			clock-latency-ns = <200000>;
  		};
@@ -107,7 +122,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1200000000 {
  			opp-hz = /bits/ 64 <1200000000>;
 -			opp-microvolt = <850000>;
-+			required-opps = <&cpr_opp3>;
  			opp-supported-hw = <0x4>;
  			clock-latency-ns = <200000>;
  		};
@@ -115,7 +129,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1320000000 {
  			opp-hz = /bits/ 64 <1320000000>;
 -			opp-microvolt = <862500>;
-+			required-opps = <&cpr_opp3>;
  			opp-supported-hw = <0x3>;
  			clock-latency-ns = <200000>;
  		};
@@ -123,7 +136,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1440000000 {
  			opp-hz = /bits/ 64 <1440000000>;
 -			opp-microvolt = <925000>;
-+			required-opps = <&cpr_opp4>;
  			opp-supported-hw = <0x3>;
  			clock-latency-ns = <200000>;
  		};
@@ -131,7 +143,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1512000000 {
  			opp-hz = /bits/ 64 <1512000000>;
 -			opp-microvolt = <937500>;
-+			required-opps = <&cpr_opp5>;
  			opp-supported-hw = <0x2>;
  			clock-latency-ns = <200000>;
  		};
@@ -139,7 +150,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1608000000 {
  			opp-hz = /bits/ 64 <1608000000>;
 -			opp-microvolt = <987500>;
-+			required-opps = <&cpr_opp5>;
  			opp-supported-hw = <0x1>;
  			clock-latency-ns = <200000>;
  		};
@@ -147,7 +157,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		opp-1800000000 {
  			opp-hz = /bits/ 64 <1800000000>;
 -			opp-microvolt = <1062500>;
-+			required-opps = <&cpr_opp6>;
  			opp-supported-hw = <0x1>;
  			clock-latency-ns = <200000>;
  		};
@@ -190,7 +199,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  	pmuv8: pmu {
  		compatible = "arm,cortex-a53-pmu";
  		interrupts = <GIC_PPI 7 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
-@@ -328,6 +370,86 @@
+@@ -328,6 +354,86 @@
  				reg = <0x135 0x1>;
  				bits = <7 1>;
  			};
@@ -277,7 +286,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  		};
  
  		prng: qrng@e3000 {
-@@ -742,6 +864,43 @@
+@@ -742,6 +848,44 @@
  			timeout-sec = <10>;
  		};
  
@@ -316,6 +325,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +					   "fusing-revision";
 +			qcom,apm-ctrl = <&apcs_glb>;
 +			qcom,mem-acc-ctrl = <&tcsr>;
++			status = "disabled";
 +		};
 +
  		apcs_glb: mailbox@b111000 {
