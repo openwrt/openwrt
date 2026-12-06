@@ -16,16 +16,18 @@ Dybcio.
 
 [Konrad: rebase, a whole lot of cleanup/fixes]
 [Robert: retain CPRv4, remove CPRh support, and adapt for IPQ APSS.]
+[Julius: no unbind or unload while the CPUs use the domains]
 
 Link: https://lore.kernel.org/r/20240708-topic-cpr3h-v15-9-5bc8b8936489@linaro.org
 Signed-off-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@somainline.org>
 Signed-off-by: Konrad Dybcio <konrad.dybcio@linaro.org>
 Signed-off-by: Robert Marko <robimarko@gmail.com>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/pmdomain/qcom/Kconfig  |   21 +
  drivers/pmdomain/qcom/Makefile |    1 +
- drivers/pmdomain/qcom/cpr4.c   | 2194 ++++++++++++++++++++++++++++++++
- 3 files changed, 2216 insertions(+)
+ drivers/pmdomain/qcom/cpr4.c   | 2181 ++++++++++++++++++++++++++++++++
+ 3 files changed, 2203 insertions(+)
  create mode 100644 drivers/pmdomain/qcom/cpr4.c
 
 --- a/drivers/pmdomain/qcom/Kconfig
@@ -68,7 +70,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  obj-$(CONFIG_QCOM_RPMHPD)	+= rpmhpd.o
 --- /dev/null
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -0,0 +1,2194 @@
+@@ -0,0 +1,2181 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
@@ -2217,7 +2219,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	if (ret)
 +		goto unreg_genpd;
 +
-+	platform_set_drvdata(pdev, drv);
 +	cpr4_debugfs_init(drv);
 +
 +	return 0;
@@ -2230,36 +2231,24 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	return ret;
 +}
 +
-+static void cpr_remove(struct platform_device *pdev)
-+{
-+	struct cpr_drv *drv = platform_get_drvdata(pdev);
-+	int i;
-+
-+	of_genpd_del_provider(pdev->dev.of_node);
-+
-+	for (i = 0; i < drv->desc->num_threads; i++) {
-+		cpr_ctl_disable(&drv->threads[i]);
-+		cpr_irq_set(&drv->threads[i], 0);
-+		pm_genpd_remove(&drv->threads[i].pd);
-+	}
-+
-+	debugfs_remove_recursive(drv->debugfs);
-+}
-+
 +static const struct of_device_id cpr4_match_table[] = {
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(of, cpr4_match_table);
 +
++/*
++ * The CPUs stay attached to the CPR domains for as long as the system
++ * runs, so the driver can be neither unbound nor unloaded.
++ */
 +static struct platform_driver cpr4_driver = {
 +	.probe		= cpr_probe,
-+	.remove		= cpr_remove,
 +	.driver		= {
 +		.name	= "qcom-cpr4",
 +		.of_match_table = cpr4_match_table,
++		.suppress_bind_attrs = true,
 +	},
 +};
-+module_platform_driver(cpr4_driver)
++builtin_platform_driver(cpr4_driver);
 +
 +MODULE_DESCRIPTION("Qualcomm CPR4 power domain driver");
 +MODULE_LICENSE("GPL");
