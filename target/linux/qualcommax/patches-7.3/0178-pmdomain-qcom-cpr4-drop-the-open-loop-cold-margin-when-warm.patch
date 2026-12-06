@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 02:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: drop the open-loop cold margin when warm
+
+The open-loop mode applies the cold adjustment of a rail at every
+temperature: IPQ8074 v2 NPU parts of type 1 run 35 mV (NOM) and 27 mV
+(TURBO) above their warm voltages. Register such a rail as a cooling
+device with two states: 0 keeps the cold voltages, 1 selects the warm
+ones. A thermal zone whose cooling map names the rail drops the margin
+through a trip where the margin ends. The thermal core owns the zone and
+calls the cooling device under its own locks, so the driver keeps no
+pointer to the zone.
+
+The rail stays cold when no zone maps it or the cooling device cannot be
+registered. When a zone goes away, the thermal core unbinds the cooling
+device without setting its state, which would leave the rail warm with
+nothing to read the temperature. The driver therefore watches the driver
+of the zone's sensor and returns to the cold voltages before its zones
+go: when the driver is about to be unbound (BUS_NOTIFY_UNBIND_DRIVER),
+and when its probe fails after the zones were registered, which the
+driver core reports with BUS_NOTIFY_DRIVER_NOT_BOUND before it releases
+the probe's devres. No zone of that sensor lifts the cold voltages until
+the driver is bound again.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -29,6 +29,7 @@
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/socinfo.h>
+ #include <linux/string.h>
++#include <linux/thermal.h>
+ #include <linux/workqueue.h>
+ 
+ #include <dt-bindings/arm/qcom,ids.h>
+@@ -315,6 +316,12 @@ struct cpr_drv {
+ 
+ 	const struct cpr_desc	*desc;
+ 	struct dentry		*debugfs;
++
++	/* open loop: cold adjustment, and the sensor of the zone that drops it */
++	bool			cold;
++	bool			sensor_gone;
++	struct device_node	*sensor_np;
++	struct notifier_block	sensor_nb;
+ };
+ 
+ static int cpr_populate_ring_osc_idx(struct device *dev,
+@@ -1734,6 +1741,270 @@ static void cpr_open_loop_set_corners(st
+ 	}
+ }
+ 
++/* Whether a corner of an open-loop rail has a cold adjustment. */
++static bool cpr_open_loop_has_cold(struct cpr_drv *drv)
++{
++	int i, j;
++
++	for (i = 0; i < drv->desc->num_threads; i++)
++		for (j = 0; j < drv->threads[i].num_corners; j++)
++			if (drv->threads[i].corners[j].cold_uV !=
++			    drv->threads[i].corners[j].warm_uV)
++				return true;
++
++	return false;
++}
++
++/* Switch an open-loop rail between its cold and warm voltages. */
++static int cpr_open_loop_set_cold(struct cpr_drv *drv, bool cold)
++{
++	struct cpr_thread *thread;
++	int i, ret = 0;
++
++	lockdep_assert_held(&drv->lock);
++
++	if (cold == drv->cold)
++		return 0;
++
++	for (i = 0; i < drv->desc->num_threads; i++)
++		cpr_open_loop_set_corners(&drv->threads[i], cold);
++
++	for (i = 0; i < drv->desc->num_threads; i++) {
++		thread = &drv->threads[i];
++		if (!thread->corner)
++			continue;
++		ret = cpr_commit_state(thread);
++		break;
++	}
++
++	if (ret) {
++		for (i = 0; i < drv->desc->num_threads; i++)
++			cpr_open_loop_set_corners(&drv->threads[i], drv->cold);
++	} else {
++		drv->cold = cold;
++	}
++
++	dev_dbg(drv->dev, "%s: %d uV, %d\n", cold ? "cold" : "warm",
++		drv->last_uV, ret);
++
++	return ret;
++}
++
++/*
++ * The rail is a cooling device with two states: 0 keeps the cold
++ * adjustment, 1 drops it. The thermal core sets 1 while a trip of the zone
++ * that maps the rail is reached, and the device tree puts that trip where
++ * the cold adjustment ends. Without such a zone the rail stays cold.
++ */
++static int cpr_cold_get_max_state(struct thermal_cooling_device *cdev,
++				  unsigned long *state)
++{
++	*state = 1;
++
++	return 0;
++}
++
++static int cpr_cold_get_cur_state(struct thermal_cooling_device *cdev,
++				  unsigned long *state)
++{
++	struct cpr_drv *drv = cdev->devdata;
++
++	mutex_lock(&drv->lock);
++	*state = !drv->cold;
++	mutex_unlock(&drv->lock);
++
++	return 0;
++}
++
++static int cpr_cold_set_cur_state(struct thermal_cooling_device *cdev,
++				  unsigned long state)
++{
++	struct cpr_drv *drv = cdev->devdata;
++	int ret;
++
++	if (state > 1)
++		return -EINVAL;
++
++	mutex_lock(&drv->lock);
++	/* A zone whose sensor is being unbound does not lift the margin. */
++	ret = cpr_open_loop_set_cold(drv, !state || drv->sensor_gone);
++	mutex_unlock(&drv->lock);
++
++	return ret;
++}
++
++static const struct thermal_cooling_device_ops cpr_cold_ops = {
++	.get_max_state = cpr_cold_get_max_state,
++	.get_cur_state = cpr_cold_get_cur_state,
++	.set_cur_state = cpr_cold_set_cur_state,
++};
++
++/*
++ * The thermal core unbinds a cooling device from the zones of a sensor
++ * that goes away without setting its state, which would leave the rail
++ * warm with nothing to read the temperature. Go cold before the zones of
++ * the sensor go: when its driver is about to be unbound
++ * (BUS_NOTIFY_UNBIND_DRIVER), and when its probe fails after the zones
++ * were registered (BUS_NOTIFY_DRIVER_NOT_BOUND, sent before the driver's
++ * devres is released).
++ */
++static int cpr_cold_sensor_notify(struct notifier_block *nb,
++				  unsigned long action, void *data)
++{
++	struct cpr_drv *drv = container_of(nb, struct cpr_drv, sensor_nb);
++	struct device *dev = data;
++
++	if (!device_match_of_node(dev, drv->sensor_np))
++		return NOTIFY_DONE;
++
++	mutex_lock(&drv->lock);
++
++	switch (action) {
++	case BUS_NOTIFY_BIND_DRIVER:
++		drv->sensor_gone = false;
++		break;
++	case BUS_NOTIFY_UNBIND_DRIVER:
++	case BUS_NOTIFY_DRIVER_NOT_BOUND:
++		drv->sensor_gone = true;
++		if (cpr_open_loop_set_cold(drv, true))
++			dev_err(drv->dev, "cannot set the cold voltages\n");
++		break;
++	}
++
++	mutex_unlock(&drv->lock);
++
++	return NOTIFY_OK;
++}
++
++/* Whether a cooling map names @np as one of its cooling devices. */
++static bool cpr_cooling_map_names(struct device_node *map,
++				  struct device_node *np)
++{
++	struct of_phandle_args args;
++	bool found = false;
++	int i;
++
++	for (i = 0; !found; i++) {
++		if (of_parse_phandle_with_args(map, "cooling-device",
++					       "#cooling-cells", i, &args))
++			break;
++		found = args.np == np;
++		of_node_put(args.np);
++	}
++
++	return found;
++}
++
++/*
++ * The sensor of the thermal zone that maps @np as a cooling device: NULL
++ * when no zone does, -EINVAL when zones with different sensors do.
++ */
++static struct device_node *cpr_cold_sensor_node(struct device_node *np)
++{
++	struct device_node *zones __free(device_node) =
++		of_find_node_by_name(NULL, "thermal-zones");
++	struct device_node *sensor = NULL;
++	struct of_phandle_args args;
++
++	if (!zones)
++		return NULL;
++
++	for_each_available_child_of_node_scoped(zones, tz) {
++		struct device_node *maps __free(device_node) =
++			of_get_child_by_name(tz, "cooling-maps");
++		bool mapped = false;
++
++		if (!maps)
++			continue;
++
++		for_each_child_of_node_scoped(maps, map)
++			mapped |= cpr_cooling_map_names(map, np);
++
++		if (!mapped)
++			continue;
++
++		if (of_parse_phandle_with_args(tz, "thermal-sensors",
++					       "#thermal-sensor-cells", 0,
++					       &args)) {
++			of_node_put(sensor);
++			return ERR_PTR(-EINVAL);
++		}
++
++		if (sensor && sensor != args.np) {
++			of_node_put(args.np);
++			of_node_put(sensor);
++			return ERR_PTR(-EINVAL);
++		}
++
++		of_node_put(sensor);
++		sensor = args.np;
++	}
++
++	return sensor;
++}
++
++/**
++ * cpr_open_loop_cold_init() - Let a thermal zone drop the cold adjustment
++ * @drv: Main driver structure
++ *
++ * Register the rail as a cooling device when it has a cold adjustment and
++ * a thermal zone maps it, and watch the driver of that zone's sensor. The
++ * rail stays cold when this fails.
++ *
++ * Return: Zero for success, negative number on error
++ */
++static int cpr_open_loop_cold_init(struct cpr_drv *drv)
++{
++	struct thermal_cooling_device *cdev;
++	struct platform_device *sensor;
++	struct device_node *np;
++	int ret;
++
++	/* cpr_open_loop_corner_init() set the cold voltages. */
++	drv->cold = true;
++
++	if (!cpr_open_loop_has_cold(drv))
++		return 0;
++
++	np = cpr_cold_sensor_node(drv->dev->of_node);
++	if (IS_ERR_OR_NULL(np))
++		return PTR_ERR_OR_ZERO(np);
++
++	sensor = of_find_device_by_node(np);
++	if (!sensor) {
++		of_node_put(np);
++		return -ENODEV;
++	}
++
++	drv->sensor_np = np;
++	drv->sensor_nb.notifier_call = cpr_cold_sensor_notify;
++
++	/* Keep the sensor from binding or unbinding until it is watched. */
++	device_lock(&sensor->dev);
++
++	ret = bus_register_notifier(&platform_bus_type, &drv->sensor_nb);
++	if (!ret) {
++		cdev = devm_thermal_of_cooling_device_register(drv->dev, 0,
++							       dev_name(drv->dev),
++							       drv, &cpr_cold_ops);
++		if (IS_ERR(cdev)) {
++			ret = PTR_ERR(cdev);
++			bus_unregister_notifier(&platform_bus_type,
++						&drv->sensor_nb);
++		}
++	}
++
++	device_unlock(&sensor->dev);
++	put_device(&sensor->dev);
++
++	if (ret) {
++		drv->sensor_np = NULL;
++		of_node_put(np);
++	}
++
++	return ret;
++}
++
+ /**
+  * cpr_open_loop_corner_init() - Set up the corners of an open-loop rail
+  * @thread: Structure holding CPR thread-specific parameters
+@@ -1839,6 +2110,12 @@ static int cpr_open_loop_init(struct cpr
+ 			return ret;
+ 	}
+ 
++	/* Without a thermal zone the rail keeps the cold voltages. */
++	ret = cpr_open_loop_cold_init(drv);
++	if (ret)
++		dev_warn(drv->dev, "no thermal zone, cold voltages only: %d\n",
++			 ret);
++
+ 	return 0;
+ }
+ 
