@@ -1,0 +1,461 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 6 Oct 2026 07:58:59 +0200
+Subject: [PATCH] AP: Handle a BSS colour change that does not start
+
+hostapd_switch_color_timeout_handler() and
+hostapd_ctrl_iface_color_change() set he_bss_color_disabled before they
+start the colour change on each BSS of the radio. If
+hostapd_fill_cca_settings() or hostapd_drv_switch_color() fails on every
+BSS, no colour change starts, but the configuration keeps BSS Color
+Disabled. The next Beacon update then disables BSS Color without a
+colour change, and COLOR_CHANGE still reports success.
+
+Start the colour change of both in one function. If no colour change
+started:
+- COLOR_CHANGE restores the previous state of BSS Color Disabled and
+  fails.
+- After a collision that persisted for dot11BSSColorCollisionAPPeriod,
+  BSS Color Disabled stays 1, as IEEE Std 802.11-2024 26.17.3.5.1
+  requires, and each started BSS rebuilds its Beacon frames. A driver
+  refuses a colour change during a channel switch, for example. The
+  same holds where no free colour is left.
+
+While BSS Color is disabled, mac80211 checks for no collision and the
+stations send no BSS Color Collision report (26.17.3.5.2), so no new
+collision starts the colour change. 26.17.3.3 recommends that BSS
+Color stays disabled for no extended period, so hostapd tries the
+colour change again after each dot11BSSColorCollisionAPPeriod plus the
+10 s margin of hostapd_switch_color(). The OBSS colours age during
+that wait, so that a colour that no OBSS names any more is free for
+the next try. COLOR_CHANGE, SET he_bss_color, a reload and a colour
+change that starts end the wait.
+
+The wait goes on while the BSSs are stopped: cfg80211 refuses a colour
+change on a stopped AP, so that try waits again, and a stopped BSS
+rebuilds no Beacon frame. Where the interface loses its driver state
+(DISABLE, the stop for a NO_IR channel, the deinit), the wait ends and
+BSS Color Disabled goes back to its state before the colour change.
+The interface then also drops the OBSS colours and stops their ageing,
+as it hears no OBSS without its driver state and its next setup can
+take another channel.
+
+A driver without colour change (-EOPNOTSUPP) gives no later try a
+chance: BSS Color Disabled goes back to its state before the collision
+or the COLOR_CHANGE, also after a wait for another try, and the wait
+ends.
+
+A colour change that the driver aborts, for example at the start of a
+channel switch, ends as one that does not start: after a collision,
+BSS Color Disabled stays 1 and hostapd waits for the next try; after
+COLOR_CHANGE, BSS Color Disabled goes back to its state before the
+command. A COLOR_CHANGE during the wait for a try that does not start
+or is aborted keeps that wait.
+
+COLOR_CHANGE thus also frees the Unsolicited Broadcast Probe Response
+template that hostapd_fill_cca_settings() builds on 6 GHz, as the
+timeout handler already did. Before, each COLOR_CHANGE leaked one
+template per BSS.
+
+Fixes: 2d5e6c33e452 ("hostapd: Set BSS Color Disabled=1 during CCA countdown")
+Fixes: 51b5b9512ffb ("Update Probe Response template on BSS color change")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -2739,13 +2739,11 @@ static int hostapd_ctrl_iface_color_chan
+ 					   const char *pos)
+ {
+ #ifdef NEED_AP_MLME
+-	struct cca_settings settings;
+-	int ret, color;
+ 	unsigned int i;
++	int color, ret;
++	u8 disabled;
+ 	char *end;
+ 
+-	os_memset(&settings, 0, sizeof(settings));
+-
+ 	color = strtol(pos, &end, 10);
+ 	if (pos == end || color < 0 || color > 63) {
+ 		wpa_printf(MSG_ERROR, "color_change: Invalid color provided");
+@@ -2791,38 +2789,25 @@ static int hostapd_ctrl_iface_color_chan
+ 		return -1;
+ 	}
+ 
+-	/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled shall be 1 during
+-	 * the time leading up to the BSS color change TBTT.
+-	 */
+-	hostapd_bss_color_disabled_set(iface, 1);
+-
+-	for (i = 0; i < iface->num_bss; i++) {
+-		struct hostapd_data *bss = iface->bss[i];
+-
+-		hostapd_cleanup_cca_params(bss);
+-
+-		bss->cca_color = color;
+-		bss->cca_count = 10;
+-
+-		if (hostapd_fill_cca_settings(bss, &settings)) {
+-			wpa_printf(MSG_DEBUG,
+-				   "color_change: Filling CCA settings failed for color: %d\n",
+-				   color);
+-			hostapd_cleanup_cca_params(bss);
+-			continue;
+-		}
+-		eloop_cancel_timeout(hostapd_switch_color_timeout_handler,
+-				     bss, NULL);
+-
+-		wpa_printf(MSG_DEBUG, "Setting user selected color: %d", color);
+-		ret = hostapd_drv_switch_color(bss, &settings);
+-		if (ret)
+-			hostapd_cleanup_cca_params(bss);
+-
+-		free_beacon_data(&settings.beacon_cca);
+-		free_beacon_data(&settings.beacon_after);
++	wpa_printf(MSG_DEBUG, "Setting user selected color: %d", color);
++	disabled = iface->conf->he_op.he_bss_color_disabled;
++	ret = hostapd_cca_start(iface, color, true);
++	if (ret) {
++		wpa_printf(MSG_ERROR,
++			   "color_change: Color change failed for color: %d",
++			   color);
++		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
++		/* No colour change started, so the beacons still carry the
++		 * state BSS Color Disabled had before the command */
++		if (iface->conf->he_op.he_bss_color_disabled != disabled)
++			ieee802_11_update_beacons(iface);
++		return -1;
+ 	}
+ 
++	for (i = 0; i < iface->num_bss; i++)
++		eloop_cancel_timeout(hostapd_switch_color_timeout_handler,
++				     iface->bss[i], NULL);
++
+ 	return 0;
+ #else /* NEED_AP_MLME */
+ 	return -1;
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -2584,6 +2584,10 @@ static void hostapd_event_color_change(s
+ 	struct hostapd_data *bss;
+ 	size_t i;
+ 
++	/* The first event of a change ends it on every BSS of the radio */
++	if (!success && hostapd_is_cca_in_progress(hapd->iface))
++		hostapd_cca_failed(hapd->iface, false);
++
+ 	for (i = 0; i < hapd->iface->num_bss; i++) {
+ 		bss = hapd->iface->bss[i];
+ 		if (bss->cca_color == 0)
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -772,6 +772,10 @@ void hostapd_cleanup_iface_partial(struc
+ #ifdef NEED_AP_MLME
+ 	hostapd_stop_setup_timers(iface);
+ #endif /* NEED_AP_MLME */
++#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
++	hostapd_bss_color_wait_end(iface);
++	hostapd_bss_colors_in_use_clear(iface);
++#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
+ 	if (iface->current_mode)
+ 		acs_cleanup(iface);
+ 	hostapd_free_hw_features(iface->hw_features, iface->num_hw_features);
+@@ -5126,58 +5130,37 @@ int hostapd_fill_cca_settings(struct hos
+ }
+ 
+ 
+-void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx)
++static void hostapd_bss_color_disabled_save(struct hostapd_iface *iface)
+ {
+-	struct hostapd_data *hapd = (struct hostapd_data *) eloop_data;
+-	os_time_t delta_t;
+-	unsigned int b;
+-	u64 avoided;
+-	int i, r;
+-
+-	 /* CCA can be triggered once the handler constantly receives
+-	  * color collision events to for at least
+-	  * DOT11BSS_COLOR_COLLISION_AP_PERIOD (50 s by default). */
+-	delta_t = hapd->last_color_collision.sec -
+-		hapd->first_color_collision.sec;
+-	if (delta_t < DOT11BSS_COLOR_COLLISION_AP_PERIOD)
+-		return;
++	if (!iface->bss_color_change_retry)
++		iface->cca_disabled_before =
++			iface->conf->he_op.he_bss_color_disabled;
++}
+ 
+-	/* IEEE Std 802.11-2024, 26.17.3.5.1: once the BSS color collision has
+-	 * persisted for dot11BSSColorCollisionAPPeriod the AP shall set BSS
+-	 * Color Disabled to 1. Set it now so that beacon_cca (built inside
+-	 * hostapd_fill_cca_settings()) and any incidental beacon rebuild
+-	 * during the CCA countdown carry the correct Disabled=1 state.
+-	 */
+-	hostapd_bss_color_disabled_set(hapd->iface, 1);
+ 
+-	avoided = hostapd_bss_colors_avoided(hapd->iface);
+-	r = os_random() % HE_OPERATION_BSS_COLOR_MAX;
+-	for (i = 0; i < HE_OPERATION_BSS_COLOR_MAX; i++) {
+-		if (r && !(avoided & (1ULL << r)))
+-			break;
++/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
++ * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
++ * and in any Beacon frame rebuilt during the countdown. -EOPNOTSUPP where no
++ * colour change started and the driver supports none. */
++int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl)
++{
++	unsigned int started = 0;
++	bool unsupported = false;
++	size_t i;
+ 
+-		r = (r + 1) % HE_OPERATION_BSS_COLOR_MAX;
+-	}
++	iface->cca_by_ctrl = by_ctrl;
++	hostapd_bss_color_disabled_save(iface);
++	iface->cca_retry_before = iface->bss_color_change_retry;
++	hostapd_bss_color_disabled_set(iface, 1);
+ 
+-	if (i == HE_OPERATION_BSS_COLOR_MAX) {
+-		/* There are no free colors so turn BSS coloring off */
+-		wpa_printf(MSG_INFO,
+-			   "No free colors left, turning off BSS coloring");
+-		hostapd_bss_color_disabled_set(hapd->iface, 1);
+-		hapd->iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
+-		for (b = 0; b < hapd->iface->num_bss; b++)
+-			ieee802_11_set_beacon(hapd->iface->bss[b]);
+-		return;
+-	}
+-
+-	for (b = 0; b < hapd->iface->num_bss; b++) {
+-		struct hostapd_data *bss = hapd->iface->bss[b];
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *bss = iface->bss[i];
+ 		struct cca_settings settings;
+ 		int ret;
+ 
+ 		os_memset(&settings, 0, sizeof(settings));
+ 		hostapd_cleanup_cca_params(bss);
+-		bss->cca_color = r;
++		bss->cca_color = color;
+ 		bss->cca_count = 10;
+ 
+ 		if (hostapd_fill_cca_settings(bss, &settings)) {
+@@ -5188,11 +5171,37 @@ void hostapd_switch_color_timeout_handle
+ 		ret = hostapd_drv_switch_color(bss, &settings);
+ 		if (ret)
+ 			hostapd_cleanup_cca_params(bss);
++		else
++			started++;
++		if (ret == -EOPNOTSUPP)
++			unsupported = true;
+ 
+ 		free_beacon_data(&settings.beacon_cca);
+ 		free_beacon_data(&settings.beacon_after);
+ 		os_free(settings.ubpr.unsol_bcast_probe_resp_tmpl);
+ 	}
++
++	if (started)
++		return 0;
++
++	return unsupported ? -EOPNOTSUPP : -1;
++}
++
++
++void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx)
++{
++	struct hostapd_data *hapd = (struct hostapd_data *) eloop_data;
++	os_time_t delta_t;
++
++	 /* CCA can be triggered once the handler constantly receives
++	  * color collision events to for at least
++	  * DOT11BSS_COLOR_COLLISION_AP_PERIOD (50 s by default). */
++	delta_t = hapd->last_color_collision.sec -
++		hapd->first_color_collision.sec;
++	if (delta_t < DOT11BSS_COLOR_COLLISION_AP_PERIOD)
++		return;
++
++	hostapd_bss_color_collision_change(hapd->iface);
+ }
+ 
+ 
+@@ -5210,7 +5219,10 @@ void hostapd_switch_color_timeout_handle
+  * Stations stop reporting while the AP disables BSS Color (26.17.3.5.2), and
+  * mac80211 compares no OBSS colour then, so the ageing pauses while BSS Color
+  * is disabled: its clock stays at the start of the pause, and the length of
+- * the pause is added to each expiry when it resumes. */
++ * the pause is added to each expiry when it resumes. The ageing goes on while
++ * BSS Color is disabled for a colour change after a collision that did not
++ * start, so that a later try finds the colours that expired in the meantime
++ * free. */
+ #define BSS_COLOR_EVENT_AGE (DOT11BSS_COLOR_COLLISION_AP_PERIOD + 10)
+ #define BSS_COLOR_REPORT_AGE (120 + 10)
+ 
+@@ -5228,7 +5240,8 @@ static void hostapd_bss_colors_in_use_ag
+ 
+ 	eloop_cancel_timeout(hostapd_bss_colors_in_use_timeout, iface, NULL);
+ 
+-	paused = iface->conf->he_op.he_bss_color_disabled;
++	paused = iface->conf->he_op.he_bss_color_disabled &&
++		!iface->bss_color_change_retry;
+ 	if (paused && !iface->bss_color_aging_paused) {
+ 		iface->bss_color_aging_paused = true;
+ 		iface->bss_color_paused_at = now;
+@@ -5276,10 +5289,13 @@ void hostapd_bss_colors_in_use_timeout(v
+ 
+ 
+ /* BSS Color Disabled pauses and resumes the ageing, so each runtime change of
+- * it goes through here. */
++ * it goes through here. It also ends the wait for another try of a colour
++ * change after a collision. */
+ void hostapd_bss_color_disabled_set(struct hostapd_iface *iface, u8 disabled)
+ {
+ 	iface->conf->he_op.he_bss_color_disabled = disabled;
++	iface->bss_color_change_retry = false;
++	eloop_cancel_timeout(hostapd_bss_color_retry_timeout, iface, NULL);
+ 	hostapd_bss_colors_in_use_age(iface, 0, 0);
+ }
+ 
+@@ -5322,6 +5338,108 @@ u64 hostapd_bss_colors_avoided(struct ho
+ }
+ 
+ 
++/* IEEE Std 802.11-2024, 26.17.3.5.1: BSS Color Disabled is 1 once a collision
++ * persisted for dot11BSSColorCollisionAPPeriod, also where no colour change
++ * starts. 26.17.3.3 NOTE: BSS Color stays disabled for no extended period, so
++ * the colour change is tried again after the same period. */
++static void hostapd_bss_color_retry_arm(struct hostapd_iface *iface)
++{
++	hostapd_bss_color_disabled_set(iface, 1);
++	iface->bss_color_change_retry = true;
++	hostapd_bss_colors_in_use_age(iface, 0, 0);
++	eloop_register_timeout(DOT11BSS_COLOR_COLLISION_AP_PERIOD + 10, 0,
++			       hostapd_bss_color_retry_timeout, iface, NULL);
++}
++
++
++static void hostapd_bss_color_collision_disable(struct hostapd_iface *iface)
++{
++	hostapd_bss_color_disabled_save(iface);
++	hostapd_bss_color_retry_arm(iface);
++	ieee802_11_update_beacons(iface);
++}
++
++
++void hostapd_bss_color_collision_change(struct hostapd_iface *iface)
++{
++	u64 avoided = hostapd_bss_colors_avoided(iface);
++	int i, r, ret;
++
++	r = os_random() % HE_OPERATION_BSS_COLOR_MAX;
++	for (i = 0; i < HE_OPERATION_BSS_COLOR_MAX; i++) {
++		if (r && !(avoided & (1ULL << r)))
++			break;
++
++		r = (r + 1) % HE_OPERATION_BSS_COLOR_MAX;
++	}
++
++	if (i == HE_OPERATION_BSS_COLOR_MAX) {
++		/* There are no free colors so turn BSS coloring off */
++		wpa_printf(MSG_INFO,
++			   "No free colors left, turning off BSS coloring");
++		iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
++		hostapd_bss_color_collision_disable(iface);
++		return;
++	}
++
++	ret = hostapd_cca_start(iface, r, false);
++	if (ret) {
++		wpa_printf(MSG_INFO,
++			   "BSS color change to %d did not start, BSS coloring %s",
++			   r, ret == -EOPNOTSUPP ? "as before the collision" :
++			   "stays off");
++		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
++		ieee802_11_update_beacons(iface);
++	}
++}
++
++
++/* A colour change that did not start or that the driver aborted. One after a
++ * collision, or a COLOR_CHANGE during the wait for a retry, keeps BSS Color
++ * disabled and waits for the next try; another COLOR_CHANGE takes back the
++ * BSS Color Disabled state from before the command (26.17.3.3). A driver that
++ * supports no colour change ends the wait and takes back the state from
++ * before the collision or the command. The caller updates the Beacon
++ * frames. */
++void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported)
++{
++	if (unsupported || (iface->cca_by_ctrl && !iface->cca_retry_before))
++		hostapd_bss_color_disabled_set(iface,
++					       iface->cca_disabled_before);
++	else
++		hostapd_bss_color_retry_arm(iface);
++}
++
++
++void hostapd_bss_color_retry_timeout(void *eloop_data, void *user_ctx)
++{
++	hostapd_bss_color_collision_change(eloop_data);
++}
++
++
++/* An interface without its driver state tries no colour change, so the wait
++ * ends and the next setup starts with BSS Color Disabled as before it */
++void hostapd_bss_color_wait_end(struct hostapd_iface *iface)
++{
++	eloop_cancel_timeout(hostapd_bss_color_retry_timeout, iface, NULL);
++	if (!iface->bss_color_change_retry)
++		return;
++
++	iface->bss_color_change_retry = false;
++	iface->conf->he_op.he_bss_color_disabled = iface->cca_disabled_before;
++}
++
++
++/* An interface without its driver state hears no OBSS, and its next setup can
++ * take another channel, so the next setup starts with no OBSS colour */
++void hostapd_bss_colors_in_use_clear(struct hostapd_iface *iface)
++{
++	eloop_cancel_timeout(hostapd_bss_colors_in_use_timeout, iface, NULL);
++	iface->bss_colors_in_use = 0;
++	iface->bss_color_aging_paused = false;
++}
++
++
+ bool hostapd_is_cca_in_progress(struct hostapd_iface *iface)
+ {
+ 	size_t i;
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -798,6 +798,16 @@ struct hostapd_iface {
+ 	struct os_reltime bss_color_expiry[64];
+ 	struct os_reltime bss_color_paused_at;
+ 	bool bss_color_aging_paused;
++	/* BSS Color is disabled after a collision whose colour change did not
++	 * start or was aborted, and hostapd_bss_color_retry_timeout() tries it
++	 * again */
++	bool bss_color_change_retry;
++	/* The last colour change came from COLOR_CHANGE; BSS Color Disabled
++	 * before it, or before the collision where a wait for another try ran,
++	 * and bss_color_change_retry before it */
++	bool cca_by_ctrl;
++	u8 cca_disabled_before;
++	bool cca_retry_before;
+ #endif /* CONFIG_IEEE80211AX */
+ };
+ 
+@@ -966,8 +976,14 @@ int hostapd_build_beacon_data(struct hos
+ void free_beacon_data(struct beacon_data *beacon);
+ int hostapd_fill_cca_settings(struct hostapd_data *hapd,
+ 			      struct cca_settings *settings);
++int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl);
++void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported);
++void hostapd_bss_color_collision_change(struct hostapd_iface *iface);
+ void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx);
+ void hostapd_bss_colors_in_use_timeout(void *eloop_data, void *user_ctx);
++void hostapd_bss_color_retry_timeout(void *eloop_data, void *user_ctx);
++void hostapd_bss_color_wait_end(struct hostapd_iface *iface);
++void hostapd_bss_colors_in_use_clear(struct hostapd_iface *iface);
+ bool hostapd_is_cca_in_progress(struct hostapd_iface *iface);
+ void hostapd_refresh_all_iface_beacons(struct hostapd_iface *hapd_iface);
+ 

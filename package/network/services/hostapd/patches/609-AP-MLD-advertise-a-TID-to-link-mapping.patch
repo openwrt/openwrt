@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3091,6 +3091,9 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3095,6 +3095,9 @@ void hostapd_wpa_event(void *ctx, enum w
  		hostapd_crit_update_done(hapd, data->crit_update_done.link_id,
  					 data->crit_update_done.id);
  		break;
@@ -426,7 +426,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ctrl_sock;
  	struct dl_list ctrl_dst;
  	char *ctrl_interface; /* Directory for UNIX domain sockets */
-@@ -1003,6 +1020,12 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1013,6 +1030,12 @@ struct hostapd_data * hostapd_mld_get_li
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);

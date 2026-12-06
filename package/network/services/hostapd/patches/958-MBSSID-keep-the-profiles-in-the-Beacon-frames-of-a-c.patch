@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2677,6 +2677,16 @@ static void hostapd_event_color_change(s
+@@ -2681,6 +2681,16 @@ static void hostapd_event_color_change(s
  		}
  
  		bss->cca_in_progress = 0;
@@ -57,19 +57,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			bss->cca_in_progress = 1;
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7223,50 +7223,93 @@ int hostapd_fill_cca_settings(struct hos
+@@ -7235,6 +7235,74 @@ static void hostapd_bss_color_disabled_s
  }
  
  
--/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
-- * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
-- * and in any Beacon frame rebuilt during the countdown. */
--int hostapd_cca_start(struct hostapd_iface *iface, u8 color)
 +static bool hostapd_cca_set_member(struct hostapd_data *tx_bss,
 +				   struct hostapd_data *bss)
- {
--	u8 was_disabled = iface->conf->he_op.he_bss_color_disabled;
--	unsigned int started = 0;
++{
 +	return bss == tx_bss ||
 +		(bss->started && hostapd_mbssid_get_tx_bss(bss) == tx_bss);
 +}
@@ -86,58 +80,37 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct hostapd_iface *iface = tx_bss->iface;
 +	struct hostapd_switch_crit_update *crit_update;
 +	struct cca_settings settings;
- 	size_t i;
++	size_t i;
 +	int ret;
- 
--	hostapd_bss_color_disabled_set(iface, 1);
++
 +	crit_update = os_calloc(iface->num_bss, sizeof(*crit_update));
 +	if (!crit_update)
 +		return -1;
- 
- 	for (i = 0; i < iface->num_bss; i++) {
- 		struct hostapd_data *bss = iface->bss[i];
--		struct hostapd_switch_crit_update crit_update;
--		struct cca_settings settings;
--		int ret;
- 
--		os_memset(&settings, 0, sizeof(settings));
++
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *bss = iface->bss[i];
++
 +		if (!hostapd_cca_set_member(tx_bss, bss))
 +			continue;
 +
- 		hostapd_cleanup_cca_params(bss);
- 		bss->cca_color = color;
- 		bss->cca_count = 10;
++		hostapd_cleanup_cca_params(bss);
++		bss->cca_color = color;
++		bss->cca_count = 10;
 +		hostapd_switch_crit_update_start(bss, &crit_update[i], false);
 +	}
- 
--		hostapd_switch_crit_update_start(bss, &crit_update, false);
--		ret = hostapd_fill_cca_settings(bss, &settings);
--		if (ret) {
--			hostapd_switch_crit_update_end(bss, &crit_update, ret);
--			hostapd_cleanup_cca_params(bss);
--			continue;
--		}
--
--		ret = hostapd_drv_switch_color(bss, &settings);
--		if (ret) {
--			hostapd_switch_refused(bss, "colour change", ret);
--			hostapd_cleanup_cca_params(bss);
--		} else {
--			started++;
--		}
--		hostapd_switch_crit_update_end(bss, &crit_update, ret);
++
 +	os_memset(&settings, 0, sizeof(settings));
 +	ret = hostapd_fill_cca_settings(tx_bss, &settings);
 +	if (!ret) {
 +		ret = hostapd_drv_switch_color(tx_bss, &settings);
 +		if (ret)
 +			hostapd_switch_refused(tx_bss, "colour change", ret);
- 
- 		free_beacon_data(&settings.beacon_cca);
- 		free_beacon_data(&settings.beacon_after);
- 		os_free(settings.ubpr.unsol_bcast_probe_resp_tmpl);
- 	}
- 
++
++		free_beacon_data(&settings.beacon_cca);
++		free_beacon_data(&settings.beacon_after);
++		os_free(settings.ubpr.unsol_bcast_probe_resp_tmpl);
++	}
++
 +	for (i = iface->num_bss; i-- > 0; ) {
 +		struct hostapd_data *bss = iface->bss[i];
 +
@@ -156,28 +129,50 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
-+ * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
-+ * and in any Beacon frame rebuilt during the countdown. */
-+int hostapd_cca_start(struct hostapd_iface *iface, u8 color)
-+{
-+	u8 was_disabled = iface->conf->he_op.he_bss_color_disabled;
-+	unsigned int started = 0;
-+	size_t i;
-+
-+	hostapd_bss_color_disabled_set(iface, 1);
-+
-+	for (i = 0; i < iface->num_bss; i++) {
-+		struct hostapd_data *bss = iface->bss[i];
-+
-+		if (hostapd_mbssid_get_tx_bss(bss) == bss &&
-+		    !hostapd_cca_set_start(bss, color))
-+			started++;
-+	}
-+
- 	if (started)
- 		return 0;
+ /* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
+  * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
+  * and in any Beacon frame rebuilt during the countdown. -EOPNOTSUPP where no
+@@ -7252,37 +7320,16 @@ int hostapd_cca_start(struct hostapd_ifa
  
+ 	for (i = 0; i < iface->num_bss; i++) {
+ 		struct hostapd_data *bss = iface->bss[i];
+-		struct hostapd_switch_crit_update crit_update;
+-		struct cca_settings settings;
+ 		int ret;
+ 
+-		os_memset(&settings, 0, sizeof(settings));
+-		hostapd_cleanup_cca_params(bss);
+-		bss->cca_color = color;
+-		bss->cca_count = 10;
+-
+-		hostapd_switch_crit_update_start(bss, &crit_update, false);
+-		ret = hostapd_fill_cca_settings(bss, &settings);
+-		if (ret) {
+-			hostapd_switch_crit_update_end(bss, &crit_update, ret);
+-			hostapd_cleanup_cca_params(bss);
++		if (hostapd_mbssid_get_tx_bss(bss) != bss)
+ 			continue;
+-		}
+ 
+-		ret = hostapd_drv_switch_color(bss, &settings);
+-		if (ret) {
+-			hostapd_switch_refused(bss, "colour change", ret);
+-			hostapd_cleanup_cca_params(bss);
+-		} else {
++		ret = hostapd_cca_set_start(bss, color);
++		if (!ret)
+ 			started++;
+-		}
+-		hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 		if (ret == -EOPNOTSUPP)
+ 			unsupported = true;
+-
+-		free_beacon_data(&settings.beacon_cca);
+-		free_beacon_data(&settings.beacon_after);
+-		os_free(settings.ubpr.unsol_bcast_probe_resp_tmpl);
+ 	}
+ 
+ 	if (started)
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
 @@ -12968,7 +12968,7 @@ static int nl80211_switch_channel(void *

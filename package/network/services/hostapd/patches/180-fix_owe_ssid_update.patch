@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "%s(%s)", __func__, hapd->conf->iface);
  	accounting_deinit(hapd);
-@@ -2513,9 +2520,23 @@ void fst_hostapd_fill_iface_obj(struct h
+@@ -2517,9 +2524,23 @@ void fst_hostapd_fill_iface_obj(struct h
  
  #ifdef CONFIG_OWE
  
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	size_t i;
  
  	for (i = 0; i < iface->num_bss; i++) {
-@@ -2532,17 +2553,12 @@ static int hostapd_owe_iface_iter(struct
+@@ -2536,17 +2557,12 @@ static int hostapd_owe_iface_iter(struct
  			   MAC2STR(bss->own_addr),
  			   wpa_ssid_txt(bss->conf->ssid.ssid,
  					bss->conf->ssid.ssid_len));
@@ -97,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return 1;
  	}
  
-@@ -2550,20 +2566,55 @@ static int hostapd_owe_iface_iter(struct
+@@ -2554,20 +2570,55 @@ static int hostapd_owe_iface_iter(struct
  }
  
  
@@ -158,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2599,21 +2650,30 @@ static int hostapd_owe_iface_iter2(struc
+@@ -2603,21 +2654,30 @@ static int hostapd_owe_iface_iter2(struc
  #endif /* CONFIG_OWE */
  
  
@@ -198,7 +198,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void hostapd_interface_setup_failure_handler(void *eloop_ctx,
  						    void *timeout_ctx)
  {
-@@ -3831,6 +3891,7 @@ int hostapd_disable_iface(struct hostapd
+@@ -3835,6 +3895,7 @@ int hostapd_disable_iface(struct hostapd
  		   hapd_iface->bss[0]->conf->iface);
  	hostapd_set_state(hapd_iface, HAPD_IFACE_DISABLED);
  	hostapd_refresh_all_iface_beacons(hapd_iface);
@@ -206,7 +206,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -4177,6 +4238,7 @@ static int hostapd_remove_bss(struct hos
+@@ -4181,6 +4242,7 @@ static int hostapd_remove_bss(struct hos
  	for (i = idx; i < iface->conf->num_bss; i++)
  		iface->conf->bss[i] = iface->conf->bss[i + 1];
  
@@ -214,7 +214,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -4191,8 +4253,12 @@ int hostapd_remove_iface(struct hapd_int
+@@ -4195,8 +4257,12 @@ int hostapd_remove_iface(struct hapd_int
  		if (hapd_iface == NULL)
  			return -1;
  		if (!os_strcmp(hapd_iface->conf->bss[0]->iface, buf)) {
@@ -243,7 +243,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct wpabuf *wps_beacon_ie;
  	struct wpabuf *wps_probe_resp_ie;
  #ifdef CONFIG_WPS
-@@ -851,6 +857,7 @@ hostapd_switch_channel_fallback(struct h
+@@ -861,6 +867,7 @@ hostapd_switch_channel_fallback(struct h
  void hostapd_cleanup_cs_params(struct hostapd_data *hapd);
  void hostapd_periodic_iface(struct hostapd_iface *iface);
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);

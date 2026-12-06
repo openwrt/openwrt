@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_ERROR, "Line %d: Invalid mld_addr",
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -2847,6 +2847,134 @@ static int hostapd_ctrl_iface_color_chan
+@@ -2855,6 +2855,134 @@ static int hostapd_ctrl_iface_color_chan
  	return -1;
  #endif /* NEED_AP_MLME */
  }
@@ -259,7 +259,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  
-@@ -4601,6 +4729,20 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4609,6 +4737,20 @@ static int hostapd_ctrl_iface_receive_pr
  	} else if (os_strncmp(buf, "COLOR_CHANGE ", 13) == 0) {
  		if (hostapd_ctrl_iface_color_change(hapd->iface, buf + 13))
  			reply_len = -1;
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_acl_deinit(hapd);
  	hostapd_bss_radius_deinit(hapd);
  
-@@ -3711,6 +3714,10 @@ setup_mld:
+@@ -3715,6 +3718,10 @@ setup_mld:
  		}
  	}
  
@@ -610,7 +610,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_drv_none(hapd) && vlan_init(hapd)) {
  		wpa_printf(MSG_ERROR, "VLAN initialization failed.");
  		return -1;
-@@ -5017,6 +5024,9 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -5021,6 +5028,9 @@ hostapd_alloc_bss_data(struct hostapd_if
  	dl_list_init(&hapd->sae_commit_queue);
  #endif /* CONFIG_SAE */
  	dl_list_init(&hapd->erp_keys);
@@ -657,7 +657,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  #ifdef CONFIG_P2P
-@@ -1095,6 +1116,17 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1105,6 +1126,17 @@ int hostapd_link_remove(struct hostapd_d
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
  void hostapd_mld_bss_param_change(struct hostapd_data *hapd);

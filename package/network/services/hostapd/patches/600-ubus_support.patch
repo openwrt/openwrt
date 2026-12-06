@@ -218,7 +218,7 @@ probe/assoc/auth requests via object subscribe.
  	accounting_deinit(hapd);
  	hostapd_deinit_wpa(hapd);
  	vlan_deinit(hapd);
-@@ -1395,6 +1396,8 @@ static int hostapd_start_beacon(struct h
+@@ -1399,6 +1400,8 @@ static int hostapd_start_beacon(struct h
  	if (hapd->driver && hapd->driver->set_operstate)
  		hapd->driver->set_operstate(hapd->drv_priv, 1);
  
@@ -227,7 +227,7 @@ probe/assoc/auth requests via object subscribe.
  	return 0;
  }
  
-@@ -2698,6 +2701,7 @@ static int hostapd_setup_interface_compl
+@@ -2702,6 +2705,7 @@ static int hostapd_setup_interface_compl
  	if (err)
  		goto fail;
  
@@ -235,7 +235,7 @@ probe/assoc/auth requests via object subscribe.
  	wpa_printf(MSG_DEBUG, "Completing interface initialization");
  	if (iface->freq) {
  #ifdef NEED_AP_MLME
-@@ -2932,6 +2936,7 @@ dfs_offload:
+@@ -2936,6 +2940,7 @@ dfs_offload:
  
  fail:
  	wpa_printf(MSG_ERROR, "Interface initialization failed");
@@ -243,7 +243,7 @@ probe/assoc/auth requests via object subscribe.
  
  	if (iface->is_no_ir) {
  		hostapd_set_state(iface, HAPD_IFACE_NO_IR);
-@@ -3718,6 +3723,7 @@ void hostapd_interface_deinit_free(struc
+@@ -3722,6 +3727,7 @@ void hostapd_interface_deinit_free(struc
  		   (unsigned int) iface->conf->num_bss);
  	driver = iface->bss[0]->driver;
  	drv_priv = iface->bss[0]->drv_priv;
@@ -269,7 +269,7 @@ probe/assoc/auth requests via object subscribe.
  	int interface_added; /* virtual interface added for this BSS */
  	unsigned int started:1;
  	unsigned int disabled:1;
-@@ -837,6 +839,7 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -847,6 +849,7 @@ hostapd_alloc_bss_data(struct hostapd_if
  		       struct hostapd_bss_config *bss);
  int hostapd_setup_interface(struct hostapd_iface *iface);
  int hostapd_setup_interface_complete(struct hostapd_iface *iface, int err);

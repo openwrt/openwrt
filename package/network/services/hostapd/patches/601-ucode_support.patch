@@ -35,7 +35,7 @@ as adding/removing interfaces.
  ifdef CONFIG_CODE_COVERAGE
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -6317,6 +6317,7 @@ try_again:
+@@ -6325,6 +6325,7 @@ try_again:
  		return -1;
  	}
  
@@ -43,7 +43,7 @@ as adding/removing interfaces.
  	wpa_msg_register_cb(hostapd_ctrl_iface_msg_cb);
  
  	return 0;
-@@ -6418,6 +6419,8 @@ fail:
+@@ -6426,6 +6427,8 @@ fail:
  	os_free(fname);
  
  	interface->global_ctrl_sock = s;
@@ -201,7 +201,7 @@ as adding/removing interfaces.
  {
  #ifdef CONFIG_IEEE80211BE
  	int i;
-@@ -804,6 +807,7 @@ void hostapd_cleanup_iface_partial(struc
+@@ -808,6 +811,7 @@ void hostapd_cleanup_iface_partial(struc
  static void hostapd_cleanup_iface(struct hostapd_iface *iface)
  {
  	wpa_printf(MSG_DEBUG, "%s(%p)", __func__, iface);
@@ -209,7 +209,7 @@ as adding/removing interfaces.
  	hostapd_afc_stop(iface);
  	eloop_cancel_timeout(hostapd_interface_setup_failure_handler, iface,
  			     NULL);
-@@ -1397,6 +1401,7 @@ static int hostapd_start_beacon(struct h
+@@ -1401,6 +1405,7 @@ static int hostapd_start_beacon(struct h
  		hapd->driver->set_operstate(hapd->drv_priv, 1);
  
  	hostapd_ubus_add_bss(hapd);
@@ -217,7 +217,7 @@ as adding/removing interfaces.
  
  	return 0;
  }
-@@ -1472,7 +1477,7 @@ static int hostapd_bss_radius_init(struc
+@@ -1476,7 +1481,7 @@ static int hostapd_bss_radius_init(struc
   * initialized. Most of the modules that are initialized here will be
   * deinitialized in hostapd_cleanup().
   */
@@ -226,7 +226,7 @@ as adding/removing interfaces.
  			     bool start_beacon)
  {
  	struct hostapd_bss_config *conf = hapd->conf;
-@@ -1521,12 +1526,17 @@ static int hostapd_setup_bss(struct host
+@@ -1525,12 +1530,17 @@ static int hostapd_setup_bss(struct host
  
  	if (!first) {
  		u8 *addr = hapd->own_addr;
@@ -245,7 +245,7 @@ as adding/removing interfaces.
  					     hapd->iface->bss[0]->own_addr) ==
  			    0) {
  				wpa_printf(MSG_ERROR, "BSS '%s' may not have "
-@@ -1556,6 +1566,7 @@ static int hostapd_setup_bss(struct host
+@@ -1560,6 +1570,7 @@ static int hostapd_setup_bss(struct host
  					   hapd->mld_link_id, hapd->conf->iface);
  				goto setup_mld;
  			}
@@ -253,7 +253,7 @@ as adding/removing interfaces.
  		}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -1564,7 +1575,7 @@ static int hostapd_setup_bss(struct host
+@@ -1568,7 +1579,7 @@ static int hostapd_setup_bss(struct host
  				   conf->iface, addr, hapd,
  				   &hapd->drv_priv, force_ifname, if_addr,
  				   conf->bridge[0] ? conf->bridge : NULL,
@@ -262,7 +262,7 @@ as adding/removing interfaces.
  			wpa_printf(MSG_ERROR, "Failed to add BSS (BSSID="
  				   MACSTR ")", MAC2STR(hapd->own_addr));
  			hapd->interface_added = 0;
-@@ -1575,12 +1586,17 @@ static int hostapd_setup_bss(struct host
+@@ -1579,12 +1590,17 @@ static int hostapd_setup_bss(struct host
  			os_memcpy(hapd->own_addr, if_addr, ETH_ALEN);
  
  #ifdef CONFIG_IEEE80211BE
@@ -282,7 +282,7 @@ as adding/removing interfaces.
  		}
  #endif /* CONFIG_IEEE80211BE */
  	}
-@@ -1605,6 +1621,8 @@ setup_mld:
+@@ -1609,6 +1625,8 @@ setup_mld:
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -291,7 +291,7 @@ as adding/removing interfaces.
  	if (conf->wmm_enabled < 0)
  		conf->wmm_enabled = hapd->iconf->ieee80211n |
  			hapd->iconf->ieee80211ax;
-@@ -1933,7 +1951,7 @@ int hostapd_set_acl(struct hostapd_data
+@@ -1937,7 +1955,7 @@ int hostapd_set_acl(struct hostapd_data
  }
  
  
@@ -300,7 +300,7 @@ as adding/removing interfaces.
  {
  #ifdef CONFIG_IEEE80211BE
  	int ret;
-@@ -3137,7 +3155,7 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -3141,7 +3159,7 @@ hostapd_alloc_bss_data(struct hostapd_if
  }
  
  
@@ -309,7 +309,7 @@ as adding/removing interfaces.
  {
  	if (!hapd)
  		return;
-@@ -3209,7 +3227,7 @@ static void hostapd_mld_ref_inc(struct h
+@@ -3213,7 +3231,7 @@ static void hostapd_mld_ref_inc(struct h
  }
  
  
@@ -318,7 +318,7 @@ as adding/removing interfaces.
  {
  	struct hostapd_mld *mld = hapd->mld;
  
-@@ -3382,7 +3400,7 @@ fail:
+@@ -3386,7 +3404,7 @@ fail:
  }
  
  
@@ -327,7 +327,7 @@ as adding/removing interfaces.
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_mld *mld, **all_mld;
-@@ -4266,7 +4284,8 @@ int hostapd_remove_iface(struct hapd_int
+@@ -4270,7 +4288,8 @@ int hostapd_remove_iface(struct hapd_int
  		hapd_iface = interfaces->iface[i];
  		if (hapd_iface == NULL)
  			return -1;
@@ -375,7 +375,7 @@ as adding/removing interfaces.
  	void *owner;
  	char *config_fname;
  	struct hostapd_config *conf;
-@@ -848,11 +856,17 @@ struct hostapd_iface * hostapd_init(stru
+@@ -858,11 +866,17 @@ struct hostapd_iface * hostapd_init(stru
  struct hostapd_iface *
  hostapd_interface_init_bss(struct hapd_interfaces *interfaces, const char *phy,
  			   const char *config_fname, int debug);

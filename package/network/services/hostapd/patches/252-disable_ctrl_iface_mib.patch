@@ -16,7 +16,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  else
 --- a/hostapd/ctrl_iface.c
 +++ b/hostapd/ctrl_iface.c
-@@ -3057,6 +3057,7 @@ static int hostapd_ctrl_iface_set_bw(str
+@@ -3065,6 +3065,7 @@ static int hostapd_ctrl_iface_set_bw(str
  #endif /* CONFIG_TESTING_OPTIONS */
  
  
@@ -24,7 +24,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  static int hostapd_ctrl_iface_mib(struct hostapd_data *hapd, char *reply,
  				  int reply_size, const char *param)
  {
-@@ -3068,6 +3069,7 @@ static int hostapd_ctrl_iface_mib(struct
+@@ -3076,6 +3077,7 @@ static int hostapd_ctrl_iface_mib(struct
  #endif /* RADIUS_SERVER */
  	return -1;
  }
@@ -32,7 +32,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  
  static int hostapd_ctrl_iface_vendor(struct hostapd_data *hapd, char *cmd,
-@@ -4269,7 +4271,10 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4277,7 +4279,10 @@ static int hostapd_ctrl_iface_receive_pr
  					      struct sockaddr_storage *from,
  					      socklen_t fromlen)
  {
@@ -44,7 +44,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  
  	os_memcpy(reply, "OK\n", 3);
  	reply_len = 3;
-@@ -4290,6 +4295,7 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4298,6 +4303,7 @@ static int hostapd_ctrl_iface_receive_pr
  						      reply_size);
  	} else if (os_strcmp(buf, "STATUS-DRIVER") == 0) {
  		reply_len = hostapd_drv_status(hapd, reply, reply_size);
@@ -52,7 +52,7 @@ Subject: [PATCH] Remove some unnecessary control interface functionality
  	} else if (os_strcmp(buf, "MIB") == 0) {
  		reply_len = ieee802_11_get_mib(hapd, reply, reply_size);
  		if (reply_len >= 0) {
-@@ -4331,6 +4337,7 @@ static int hostapd_ctrl_iface_receive_pr
+@@ -4339,6 +4345,7 @@ static int hostapd_ctrl_iface_receive_pr
  	} else if (os_strncmp(buf, "STA-NEXT ", 9) == 0) {
  		reply_len = hostapd_ctrl_iface_sta_next(hapd, buf + 9, reply,
  							reply_size);

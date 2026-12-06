@@ -169,7 +169,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_start_pending =
  		hostapd_link_remove_offload(hapd);
  	ieee802_11_set_beacon(hapd);
-@@ -6324,6 +6338,11 @@ int hostapd_build_beacon_data(struct hos
+@@ -6328,6 +6342,11 @@ int hostapd_build_beacon_data(struct hos
  	if (ret < 0)
  		return ret;
  
@@ -181,7 +181,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
  					 &proberesp_extra,
  					 &assocresp_extra);
-@@ -6810,9 +6829,76 @@ static void hostapd_switch_refused(struc
+@@ -6814,9 +6833,76 @@ static void hostapd_switch_refused(struc
  }
  
  
@@ -258,7 +258,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
-@@ -6820,9 +6906,12 @@ int hostapd_switch_channel(struct hostap
+@@ -6824,9 +6910,12 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -272,7 +272,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
-@@ -6832,6 +6921,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6836,6 +6925,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -280,7 +280,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
-@@ -6839,6 +6929,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6843,6 +6933,7 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -288,7 +288,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -7026,6 +7117,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7042,6 +7133,7 @@ int hostapd_cca_start(struct hostapd_ifa
  
  	for (i = 0; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];
@@ -296,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -7034,7 +7126,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7050,7 +7142,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -308,14 +308,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -7046,6 +7141,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7062,6 +7157,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
 +		hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 		if (ret == -EOPNOTSUPP)
+ 			unsupported = true;
  
- 		free_beacon_data(&settings.beacon_cca);
- 		free_beacon_data(&settings.beacon_after);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
 @@ -273,6 +273,9 @@ struct hostapd_data {
@@ -328,7 +328,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Previous WMM element information */
  	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
-@@ -1068,6 +1071,7 @@ struct hostapd_data * hostapd_mld_get_li
+@@ -1078,6 +1081,7 @@ struct hostapd_data * hostapd_mld_get_li
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);

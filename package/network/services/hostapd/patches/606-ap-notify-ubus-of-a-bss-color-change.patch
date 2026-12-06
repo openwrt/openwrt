@@ -7,18 +7,20 @@ of the OBSSs around it needs to know when either changes. The kernel
 announces a colour change that the driver starts, aborts or completes,
 but hostapd takes the new colour, or leaves BSS Color disabled, only
 when it handles that event, and some changes have no event at all:
-- with no free colour left, the collision timeout disables BSS Color
-  and picks a new colour itself;
-- a collision timeout whose colour change the driver does not start
-  leaves BSS Color disabled;
+- with no free colour left, the colour change after a collision
+  disables BSS Color;
+- a colour change after a collision that the driver does not start
+  leaves BSS Color disabled, or takes back BSS Color Disabled from
+  before the collision where the driver supports no colour change;
 - the OBSS colours of the radio change.
 
 Send the bss-color-change ubus notification:
-- in the no free colour branch of the collision timeout;
-- after the colour change loop of the collision timeout, in every case,
-  whether the driver started the change or not;
+- in the no free colour branch of the colour change after a
+  collision, at the collision timeout and at each later try;
+- after the start of that colour change, in every case, whether the
+  driver started the change or not;
 - at the end of hostapd_event_color_change(), after hostapd took the
-  new colour at a completion, or left BSS Color disabled at an abort;
+  new colour at a completion, or set BSS Color Disabled at an abort;
 - when the aged set of OBSS colours of the radio changes, as a colour
   is added or leaves it, and not at each repeated collision event.
 
@@ -26,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2617,6 +2617,8 @@ static void hostapd_event_color_change(s
+@@ -2621,6 +2621,8 @@ static void hostapd_event_color_change(s
  			hostapd_cleanup_cca_params(bss);
  		}
  	}
@@ -37,20 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -5612,10 +5612,12 @@ void hostapd_switch_color_timeout_handle
- 		hapd->iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
- 		for (b = 0; b < hapd->iface->num_bss; b++)
- 			ieee802_11_set_beacon(hapd->iface->bss[b]);
-+		hostapd_ubus_notify_bss_color(hapd);
- 		return;
- 	}
- 
- 	hostapd_cca_start(hapd->iface, r);
-+	hostapd_ubus_notify_bss_color(hapd);
- }
- 
- 
-@@ -5688,7 +5690,11 @@ static void hostapd_bss_colors_in_use_ag
+@@ -5684,7 +5684,11 @@ static void hostapd_bss_colors_in_use_ag
  				       hostapd_bss_colors_in_use_timeout,
  				       iface, NULL);
  
@@ -58,6 +47,22 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return;
 +
  	iface->bss_colors_in_use = in_use;
++	hostapd_ubus_notify_bss_color(iface->bss[0]);
+ }
+ 
+ 
+@@ -5785,6 +5789,7 @@ void hostapd_bss_color_collision_change(
+ 			   "No free colors left, turning off BSS coloring");
+ 		iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
+ 		hostapd_bss_color_collision_disable(iface);
++		hostapd_ubus_notify_bss_color(iface->bss[0]);
+ 		return;
+ 	}
+ 
+@@ -5797,6 +5802,7 @@ void hostapd_bss_color_collision_change(
+ 		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
+ 		ieee802_11_update_beacons(iface);
+ 	}
 +	hostapd_ubus_notify_bss_color(iface->bss[0]);
  }
  

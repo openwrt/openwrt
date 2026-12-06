@@ -118,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3102,6 +3102,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3106,6 +3106,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -589,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	os_free(hapd->probereq_cb);
-@@ -5755,6 +6098,29 @@ void hostapd_chan_switch_config(struct h
+@@ -5759,6 +6102,29 @@ void hostapd_chan_switch_config(struct h
  }
  
  
@@ -619,7 +619,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_switch_channel(struct hostapd_data *hapd,
  			   struct csa_settings *settings)
  {
-@@ -5777,6 +6143,7 @@ int hostapd_switch_channel(struct hostap
+@@ -5781,6 +6147,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -627,7 +627,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
  		return ret;
-@@ -5984,10 +6351,12 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6000,10 +6367,12 @@ int hostapd_cca_start(struct hostapd_ifa
  		}
  
  		ret = hostapd_drv_switch_color(bss, &settings);
@@ -639,9 +639,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		} else {
  			started++;
 +		}
+ 		if (ret == -EOPNOTSUPP)
+ 			unsupported = true;
  
- 		free_beacon_data(&settings.beacon_cca);
- 		free_beacon_data(&settings.beacon_after);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
 @@ -546,6 +546,16 @@ struct hostapd_data {
@@ -661,7 +661,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Critical Update flag set until EVENT_CRIT_UPDATE_DONE */
  	bool eht_mld_crit_update;
  	u32 eht_mld_crit_update_id;
-@@ -1032,6 +1042,9 @@ u64 hostapd_link_remove_expiry_ms(struct
+@@ -1042,6 +1052,9 @@ u64 hostapd_link_remove_expiry_ms(struct
  u64 hostapd_link_remove_ms(struct hostapd_data *hapd);
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
  void hostapd_link_remove_tx_status(struct hostapd_data *hapd, const u8 *addr);

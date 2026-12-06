@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -6047,9 +6047,10 @@ void hostapd_switch_color_timeout_handle
+@@ -6037,9 +6037,10 @@ void hostapd_switch_color_timeout_handle
  
  
  /* The colours of the OBSSs around the radio, which the kernel's BSS colour
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * - the kernel repeats an event every 500 ms while it hears the colliding
   *   OBSS, and hostapd judges a collision persistent within
   *   DOT11BSS_COLOR_COLLISION_AP_PERIOD + 10 s;
-@@ -6146,6 +6147,30 @@ void hostapd_bss_colors_collision_event(
+@@ -6143,6 +6144,30 @@ void hostapd_bss_colors_collision_event(
  				      BSS_COLOR_EVENT_AGE);
  }
  
@@ -68,7 +68,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_bss_colors_collision_report(struct hostapd_iface *iface,
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -924,6 +924,7 @@ void hostapd_bss_colors_collision_event(
+@@ -934,6 +934,7 @@ void hostapd_bss_colors_collision_event(
  					u64 bitmap);
  void hostapd_bss_colors_collision_report(struct hostapd_iface *iface,
  					 u64 bitmap);

@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -6384,6 +6411,9 @@ void free_beacon_data(struct beacon_data
+@@ -6388,6 +6415,9 @@ void free_beacon_data(struct beacon_data
  	beacon->mbssid.rnr_elem = NULL;
  	os_free(beacon->mbssid.rnr_elem_offset);
  	beacon->mbssid.rnr_elem_offset = NULL;
@@ -296,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6505,6 +6535,17 @@ int hostapd_build_beacon_data(struct hos
+@@ -6509,6 +6539,17 @@ int hostapd_build_beacon_data(struct hos
  		}
  	}
  
@@ -316,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto done;
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1083,6 +1083,7 @@ void fst_hostapd_fill_iface_obj(struct h
+@@ -1093,6 +1093,7 @@ void fst_hostapd_fill_iface_obj(struct h
  int hostapd_set_acl(struct hostapd_data *hapd);
  struct hostapd_data * hostapd_mbssid_get_tx_bss(struct hostapd_data *hapd);
  int hostapd_mbssid_get_bss_index(struct hostapd_data *hapd);
