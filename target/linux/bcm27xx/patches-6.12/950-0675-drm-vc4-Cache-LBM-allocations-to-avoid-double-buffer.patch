@@ -43,7 +43,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  		KUNIT_EXPECT_EQ(test,
 --- a/drivers/gpu/drm/vc4/vc4_drv.h
 +++ b/drivers/gpu/drm/vc4/vc4_drv.h
-@@ -322,6 +322,19 @@ struct vc4_v3d {
+@@ -330,6 +330,19 @@ struct vc4_v3d {
  	struct debugfs_regset32 regset;
  };
  
@@ -63,7 +63,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  #define VC4_NUM_UPM_HANDLES 32
  struct vc4_upm_refcounts {
  	refcount_t refcount;
-@@ -363,6 +376,8 @@ struct vc4_hvs {
+@@ -371,6 +384,8 @@ struct vc4_hvs {
  
  	/* Memory manager for the LBM memory used by HVS scaling. */
  	struct drm_mm lbm_mm;
@@ -72,7 +72,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
  	/* Memory manager for the UPM memory used for prefetching. */
  	struct drm_mm upm_mm;
-@@ -462,7 +477,7 @@ struct vc4_plane_state {
+@@ -470,7 +485,7 @@ struct vc4_plane_state {
  	bool is_yuv;
  
  	/* Our allocation in LBM for temporary storage during scaling. */

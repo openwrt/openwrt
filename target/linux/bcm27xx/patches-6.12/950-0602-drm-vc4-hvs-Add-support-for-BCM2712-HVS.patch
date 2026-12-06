@@ -150,7 +150,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  	if (node) {
 --- a/drivers/gpu/drm/vc4/vc4_drv.h
 +++ b/drivers/gpu/drm/vc4/vc4_drv.h
-@@ -317,6 +317,21 @@ struct vc4_v3d {
+@@ -325,6 +325,21 @@ struct vc4_v3d {
  	struct debugfs_regset32 regset;
  };
  
@@ -172,7 +172,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  struct vc4_hvs {
  	struct vc4_dev *vc4;
  	struct platform_device *pdev;
-@@ -325,6 +340,7 @@ struct vc4_hvs {
+@@ -333,6 +348,7 @@ struct vc4_hvs {
  	unsigned int dlist_mem_size;
  
  	struct clk *core_clk;
@@ -180,7 +180,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
  	unsigned long max_core_rate;
  
-@@ -332,8 +348,15 @@ struct vc4_hvs {
+@@ -340,8 +356,15 @@ struct vc4_hvs {
  	 * list.  Units are dwords.
  	 */
  	struct drm_mm dlist_mm;
@@ -196,7 +196,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  	spinlock_t mm_lock;
  
  	struct drm_mm_node mitchell_netravali_filter;
-@@ -356,6 +379,7 @@ struct vc4_hvs {
+@@ -364,6 +387,7 @@ struct vc4_hvs {
  };
  
  #define HVS_NUM_CHANNELS 3
@@ -204,7 +204,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
  struct vc4_hvs_state {
  	struct drm_private_state base;
-@@ -425,6 +449,12 @@ struct vc4_plane_state {
+@@ -433,6 +457,12 @@ struct vc4_plane_state {
  	/* Our allocation in LBM for temporary storage during scaling. */
  	struct drm_mm_node lbm;
  
