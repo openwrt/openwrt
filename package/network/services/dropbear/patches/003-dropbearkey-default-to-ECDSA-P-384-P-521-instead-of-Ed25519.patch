@@ -1,0 +1,37 @@
+From 9ec113392493fee121dcb287f1f91c2beb47cca9 Mon Sep 17 00:00:00 2001
+From: Youfu Zhang <zhangyoufu@gmail.com>
+Date: Sun, 6 Dec 2026 10:48:12 +0800
+Subject: [PATCH] dropbearkey: default to ECDSA P-384/P-521 instead of Ed25519
+
+Following commit b026eb4 ("Default to p384 when generating ecdsa keys")
+and OpenSSH switching ssh-keygen's default key type from Ed25519 to
+ECDSA NIST P-384, update DEFAULT_KEY_TYPE_NAME in dropbearkey.c so
+running dropbearkey (or ssh-keygen) without -t prefers ECDSA when
+P-384 or P-521 is compiled in, falling back to RSA before 256-bit
+elliptic curves (Ed25519 and ECDSA P-256).
+
+Signed-off-by: Youfu Zhang <zhangyoufu@gmail.com>
+---
+ src/dropbearkey.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+--- a/src/dropbearkey.c
++++ b/src/dropbearkey.c
+@@ -61,12 +61,13 @@
+ #include "dbrandom.h"
+ #include "gensignkey.h"
+ 
+-#if DROPBEAR_ED25519
+-#define DEFAULT_KEY_TYPE_NAME "ed25519"
++/* Prefer ECDSA P-384/P-521 or RSA over 256-bit curves */
++#if DROPBEAR_ECDSA && (DROPBEAR_ECC_384 || DROPBEAR_ECC_521)
++#define DEFAULT_KEY_TYPE_NAME "ecdsa"
+ #elif DROPBEAR_RSA
+-/* Different to the sigalgs list because negotiated hostkeys have fallbacks for compatibility,
+- * whereas a generated authkey doesn't, so RSA needs to be higher than ECDSA */
+ #define DEFAULT_KEY_TYPE_NAME "rsa"
++#elif DROPBEAR_ED25519
++#define DEFAULT_KEY_TYPE_NAME "ed25519"
+ #elif DROPBEAR_ECDSA
+ #define DEFAULT_KEY_TYPE_NAME "ecdsa"
+ #elif DROPBEAR_DSS

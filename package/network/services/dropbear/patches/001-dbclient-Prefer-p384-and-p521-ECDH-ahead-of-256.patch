@@ -1,0 +1,53 @@
+From 1dfaf54bdfe8e148dd65dc5f8b10ca908cf8b4b5 Mon Sep 17 00:00:00 2001
+From: Matt Johnston <matt@ucc.asn.au>
+Date: Sat, 5 Dec 2026 22:05:13 +0800
+Subject: [PATCH] dbclient: Prefer p384 and p521 ECDH ahead of 256
+
+Recent advice seems to be that 256 bit elliptic curves are insecure to
+some extent. For key derivation Dropbear will already use hybrid PQC
+algorithms when peers support that, the PQC part should mitigate
+curve25519 weakness.
+
+As a security improvement for non-PQC peers, dbclient will now request
+p384 and p521 ahead of p256 or curve25519. This may have a performance
+impact on some slower systems.
+
+Once details are clearer this could be revisisted, possibly disabling
+p256 and curve25519 by default.
+---
+ src/common-algo.c | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+--- a/src/common-algo.c
++++ b/src/common-algo.c
+@@ -312,21 +312,23 @@ algo_type sshkex[] = {
+ #if DROPBEAR_MLKEM768
+ 	{"mlkem768x25519-sha256", 0, &kex_mlkem768, 1, NULL},
+ #endif
+-#if DROPBEAR_CURVE25519
+-	{"curve25519-sha256", 0, &kex_curve25519, 1, NULL},
+-	{"curve25519-sha256@libssh.org", 0, &kex_curve25519, 1, NULL},
+-#endif
+ #if DROPBEAR_ECDH
++#if DROPBEAR_ECC_384
++	{"ecdh-sha2-nistp384", 0, &kex_ecdh_nistp384, 1, NULL},
++#endif
+ #if DROPBEAR_ECC_521
+ 	{"ecdh-sha2-nistp521", 0, &kex_ecdh_nistp521, 1, NULL},
+ #endif
+-#if DROPBEAR_ECC_384
+-	{"ecdh-sha2-nistp384", 0, &kex_ecdh_nistp384, 1, NULL},
++#endif /* DROPBEAR_ECDH */
++#if DROPBEAR_CURVE25519
++	{"curve25519-sha256", 0, &kex_curve25519, 1, NULL},
++	{"curve25519-sha256@libssh.org", 0, &kex_curve25519, 1, NULL},
+ #endif
++#if DROPBEAR_ECDH
+ #if DROPBEAR_ECC_256
+ 	{"ecdh-sha2-nistp256", 0, &kex_ecdh_nistp256, 1, NULL},
+ #endif
+-#endif
++#endif /* DROPBEAR_ECDH */
+ #if DROPBEAR_DH_GROUP14_SHA256
+ 	{"diffie-hellman-group14-sha256", 0, &kex_dh_group14_sha256, 1, NULL},
+ #endif
