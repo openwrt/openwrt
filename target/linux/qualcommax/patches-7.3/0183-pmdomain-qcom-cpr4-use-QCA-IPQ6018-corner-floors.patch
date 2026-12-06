@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 09:09:55 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: use QCA's IPQ6018 corner floors
+
+The IPQ6018 fuse corners carry a range_uV of 40 mV, so each corner's
+floor is its ceiling minus 40 mV: the loop cannot take the 1.8 GHz
+corner below 1022.5 mV or the 864 MHz corner below 685 mV. QCA's CPR
+data for IPQ6018 (ipq6018-cpr-regulator.dtsi) has no
+qcom,cpr-floor-to-ceiling-max-range, which is what limits the range on
+IPQ8074, and gives per-corner floors instead: 587.5, 650, 712.5, 750,
+787.5 and 850 mV. The CPRv4 range was taken over from IPQ8074, where
+QCA does set it to 40 mV.
+
+Drop the range on IPQ6018 and add QCA's floors as corner_min_uV. A fuse
+corner without a range now keeps the floor it has instead of being
+pinned to its ceiling. The lowest corner stays at 600 mV, not QCA's
+587.5 mV: that is the lowest voltage of the MP5496 S2 that supplies the
+IPQ6018 CPUs (mp5496_smps in qcom_smd-regulator.c starts at 600 mV, and
+ipq6018-mp5496.dtsi limits s2 to 600 mV), and the minimum of the fuse
+corner.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1709,8 +1709,9 @@ static int cpr4_corner_init(struct cpr_t
+ 		if (desc->reduce_to_corner_uV && corner->uV < corner->max_uV)
+ 			corner->max_uV = corner->uV;
+ 
+-		corner->min_uV = max(corner->max_uV - fdata->range_uV,
+-				     corner->min_uV);
++		if (fdata->range_uV)
++			corner->min_uV = max(corner->max_uV - fdata->range_uV,
++					     corner->min_uV);
+ 
+ 		/*
+ 		 * Keep each corner on one side of the array power mux
+@@ -3061,13 +3062,13 @@ static const int ipq6018_ro_scaling[][CP
+ 
+ static struct fuse_corner_data ipq6018_fuse_corners[] = {
+ 	{ .ref_uV = 725000, .min_uV = 600000, .max_uV = 725000,
+-	  .range_uV = 40000, .quot_scale = 1 },
++	  .quot_scale = 1 },
+ 	{ .ref_uV = 862500, .min_uV = 650000, .max_uV = 862500,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5 },
+ 	{ .ref_uV = 987500, .min_uV = 712500, .max_uV = 987500,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5 },
+ 	{ .ref_uV = 1062500, .min_uV = 850000, .max_uV = 1062500,
+-	  .range_uV = 40000, .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5 },
+ };
+ 
+ static int ipq6018_cpr_init_fuse_data(struct cpr_drv *drv)
+@@ -3104,6 +3105,11 @@ static const u32 ipq6018_corner_max_uV[]
+ 	725000, 787500, 862500, 925000, 987500, 1062500,
+ };
+ 
++/* The lowest corner is limited to 600 mV by its fuse corner. */
++static const u32 ipq6018_corner_min_uV[] = {
++	587500, 650000, 712500, 750000, 787500, 850000,
++};
++
+ static const struct cpr_thread_desc ipq6018_thread = {
+ 	.controller_id = 0,
+ 	.hw_tid = 0,
+@@ -3135,6 +3141,7 @@ static const struct cpr_desc ipq6018_cpr
+ 	.cpr_base_voltage = 600000,
+ 	.cpr_max_voltage = 1062500,
+ 	.corner_max_uV = ipq6018_corner_max_uV,
++	.corner_min_uV = ipq6018_corner_min_uV,
+ 	.get_supported_hw = ipq6018_cpr_get_supported_hw,
+ 	.init_fuse_data = ipq6018_cpr_init_fuse_data,
+ 	.apm_init = ipq8074_apm_init,
