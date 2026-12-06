@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 02:00:00 +0100
+Subject: [PATCH] dt-bindings: power: qcom,cpr4: add the IPQ8074 NPU rail
+
+The IPQ8074 NPU (NSS core) rail, supplied by the PMP8074 S4 regulator,
+has fused open-loop voltages for two corners but no CPR controller to
+close the loop. Add a compatible for a power domain that sets those
+voltages. It has no registers, interrupt, clock or array power mux and
+takes only the two fused initial voltages, so make those properties and
+the APSS fuse cells conditional on the APSS compatibles.
+
+Some parts need more voltage on the NPU rail when cold. The power domain
+is a cooling device through which a thermal zone drops that margin when
+warm.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
++++ b/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
+@@ -10,7 +10,8 @@ description:
+   Qualcomm CPRv4 controllers measure ring oscillators in a voltage domain
+   and adjust the supply within limits derived from SoC fuses. The IPQ6018
+   and IPQ8074 APSS controllers provide one power domain for CPU performance
+-  states.
++  states. The IPQ8074 NPU (NSS core) rail has no CPR controller; its power
++  domain sets the fused open-loop voltage of each performance state.
+ 
+ maintainers:
+   - Robert Marko <robimarko@gmail.com>
+@@ -20,6 +21,7 @@ properties:
+     enum:
+       - qcom,ipq6018-cpr4
+       - qcom,ipq8074-cpr4
++      - qcom,ipq8074-cpr4-npu
+ 
+   reg:
+     maxItems: 1
+@@ -43,64 +45,104 @@ properties:
+   '#power-domain-cells':
+     const: 1
+ 
++  '#cooling-cells':
++    const: 2
++
+   operating-points-v2: true
+ 
+   nvmem-cells:
+-    items:
+-      - description: Fuse corner 1 ring oscillator
+-      - description: Fuse corner 1 initial voltage
+-      - description: Fuse corner 1 target quotient
+-      - description: Fuse corner 2 ring oscillator
+-      - description: Fuse corner 2 initial voltage
+-      - description: Fuse corner 2 target quotient
+-      - description: Fuse corner 2 quotient offset
+-      - description: Fuse corner 3 ring oscillator
+-      - description: Fuse corner 3 initial voltage
+-      - description: Fuse corner 3 target quotient
+-      - description: Fuse corner 3 quotient offset
+-      - description: Fuse corner 4 ring oscillator
+-      - description: Fuse corner 4 initial voltage
+-      - description: Fuse corner 4 target quotient
+-      - description: Fuse corner 4 quotient offset
+-      - description: CPU speed bin
+-      - description: CPR fusing revision
++    minItems: 2
++    maxItems: 17
+ 
+   nvmem-cell-names:
+-    items:
+-      - const: cpr0_ring_osc1
+-      - const: cpr0_init_voltage1
+-      - const: cpr0_quotient1
+-      - const: cpr0_ring_osc2
+-      - const: cpr0_init_voltage2
+-      - const: cpr0_quotient2
+-      - const: cpr0_quotient_offset2
+-      - const: cpr0_ring_osc3
+-      - const: cpr0_init_voltage3
+-      - const: cpr0_quotient3
+-      - const: cpr0_quotient_offset3
+-      - const: cpr0_ring_osc4
+-      - const: cpr0_init_voltage4
+-      - const: cpr0_quotient4
+-      - const: cpr0_quotient_offset4
+-      - const: speedbin
+-      - const: fusing-revision
++    minItems: 2
++    maxItems: 17
+ 
+ allOf:
+   - if:
+       properties:
+         compatible:
++          enum:
++            - qcom,ipq6018-cpr4
++            - qcom,ipq8074-cpr4
++    then:
++      properties:
++        '#cooling-cells': false
++        nvmem-cells:
++          items:
++            - description: Fuse corner 1 ring oscillator
++            - description: Fuse corner 1 initial voltage
++            - description: Fuse corner 1 target quotient
++            - description: Fuse corner 2 ring oscillator
++            - description: Fuse corner 2 initial voltage
++            - description: Fuse corner 2 target quotient
++            - description: Fuse corner 2 quotient offset
++            - description: Fuse corner 3 ring oscillator
++            - description: Fuse corner 3 initial voltage
++            - description: Fuse corner 3 target quotient
++            - description: Fuse corner 3 quotient offset
++            - description: Fuse corner 4 ring oscillator
++            - description: Fuse corner 4 initial voltage
++            - description: Fuse corner 4 target quotient
++            - description: Fuse corner 4 quotient offset
++            - description: CPU speed bin
++            - description: CPR fusing revision
++        nvmem-cell-names:
++          items:
++            - const: cpr0_ring_osc1
++            - const: cpr0_init_voltage1
++            - const: cpr0_quotient1
++            - const: cpr0_ring_osc2
++            - const: cpr0_init_voltage2
++            - const: cpr0_quotient2
++            - const: cpr0_quotient_offset2
++            - const: cpr0_ring_osc3
++            - const: cpr0_init_voltage3
++            - const: cpr0_quotient3
++            - const: cpr0_quotient_offset3
++            - const: cpr0_ring_osc4
++            - const: cpr0_init_voltage4
++            - const: cpr0_quotient4
++            - const: cpr0_quotient_offset4
++            - const: speedbin
++            - const: fusing-revision
++      required:
++        - reg
++        - interrupts
++        - clocks
++        - qcom,apm-ctrl
++
++  - if:
++      properties:
++        compatible:
+           const: qcom,ipq6018-cpr4
+     then:
+       required:
+         - qcom,mem-acc-ctrl
+ 
++  - if:
++      properties:
++        compatible:
++          const: qcom,ipq8074-cpr4-npu
++    then:
++      properties:
++        reg: false
++        interrupts: false
++        clocks: false
++        qcom,apm-ctrl: false
++        qcom,mem-acc-ctrl: false
++        nvmem-cells:
++          items:
++            - description: NOM initial voltage
++            - description: TURBO initial voltage
++        nvmem-cell-names:
++          items:
++            - const: cpr0_init_voltage1
++            - const: cpr0_init_voltage2
++
+ required:
+   - compatible
+-  - reg
+-  - interrupts
+-  - clocks
+   - vdd-supply
+-  - qcom,apm-ctrl
+   - '#power-domain-cells'
+   - operating-points-v2
+   - nvmem-cells
+@@ -148,3 +190,15 @@ examples:
+                            "cpr0_quotient_offset4", "speedbin",
+                            "fusing-revision";
+     };
++
++  - |
++    power-controller-npu {
++        compatible = "qcom,ipq8074-cpr4-npu";
++        vdd-supply = <&s4>;
++        #power-domain-cells = <1>;
++        #cooling-cells = <2>;
++        operating-points-v2 = <&npu_cpr_opp_table>;
++        nvmem-cells = <&cpr_efuse_npu_init_voltage1>,
++                      <&cpr_efuse_npu_init_voltage2>;
++        nvmem-cell-names = "cpr0_init_voltage1", "cpr0_init_voltage2";
++    };
