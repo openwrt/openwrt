@@ -2160,7 +2160,7 @@ static void rtpcs_93xx_sds_arm_rxcal(struct rtpcs_serdes *sds, unsigned int dela
 
 	sds->rxcal_tries = 0;
 	WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_CALIBRATION);
-	mod_delayed_work(system_wq, &sds->cali_work, msecs_to_jiffies(delay_ms));
+	mod_delayed_work(system_dfl_wq, &sds->cali_work, msecs_to_jiffies(delay_ms));
 }
 
 static void rtpcs_93xx_sds_arm_linkmon(struct rtpcs_serdes *sds)
@@ -2172,7 +2172,8 @@ static void rtpcs_93xx_sds_arm_linkmon(struct rtpcs_serdes *sds)
 	sds->rxmon_down = 0;
 	WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_MONITORING);
 	dev_dbg(sds->ctrl->dev, "SerDes %u: RX link monitor armed\n", sds->id);
-	mod_delayed_work(system_wq, &sds->linkmon_work, msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
+	mod_delayed_work(system_dfl_wq, &sds->linkmon_work,
+			 msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
 
 	/* Request a fresh link-state read after the batch, whether it passed or not. */
 	for (int i = 0; i < RTPCS_MAX_LINKS_PER_SDS; i++) {
@@ -2201,7 +2202,8 @@ static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 		dev_err_ratelimited(sds->ctrl->dev, "SerDes %u: RX calibration readiness check failed: %d\n",
 				    sds->id, ret);
 	if (ret <= 0) {
-		schedule_delayed_work(&sds->cali_work, msecs_to_jiffies(RTPCS_RXCAL_POLL_MS));
+		queue_delayed_work(system_dfl_wq, &sds->cali_work,
+				   msecs_to_jiffies(RTPCS_RXCAL_POLL_MS));
 		goto unlock;
 	}
 
@@ -2211,8 +2213,8 @@ static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 		sds->id, sds->rxcal_tries, RTPCS_RXCAL_MAX_TRIES, ret);
 	if (ret < 0) {
 		if (sds->rxcal_tries < RTPCS_RXCAL_MAX_TRIES) {
-			schedule_delayed_work(&sds->cali_work,
-					      msecs_to_jiffies(RTPCS_RXCAL_RETRY_MS));
+			queue_delayed_work(system_dfl_wq, &sds->cali_work,
+					   msecs_to_jiffies(RTPCS_RXCAL_RETRY_MS));
 			goto unlock;
 		}
 		dev_warn(sds->ctrl->dev, "SerDes %u: RX calibration did not pass after %u attempts: %d\n",
@@ -2268,7 +2270,8 @@ static void rtpcs_93xx_rx_linkmon_work_handler(struct work_struct *work)
 	goto unlock;
 
 rearm:
-	schedule_delayed_work(&sds->linkmon_work, msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
+	queue_delayed_work(system_dfl_wq, &sds->linkmon_work,
+			   msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
 unlock:
 	mutex_unlock(&sds->ctrl->lock);
 }
