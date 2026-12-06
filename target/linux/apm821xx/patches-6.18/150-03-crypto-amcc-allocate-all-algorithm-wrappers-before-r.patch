@@ -1,0 +1,79 @@
+From 16e3f33018c553d2a3cffdb075702bc9169d0e82 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 22:01:05 -0800
+Subject: [PATCH 3/8] crypto: amcc - allocate all algorithm wrappers before
+ registering
+
+crypto4xx_register_alg() allocates a wrapper and registers it, one
+algorithm at a time. If an allocation fails partway, it returns
+-ENOMEM with the earlier algorithms still registered. The probe error
+path does not unregister them, but devres frees the device context and
+descriptor rings they point to. The next request on one of them,
+typically its own self-test, is a use-after-free. With an allocation
+failure injected at the third algorithm on an APM82181:
+
+  crypto4xx 400180000.crypto: probe with driver crypto4xx failed with error -12
+  BUG: Unable to handle kernel data access on write at 0xe4fbd028
+  NIP [e4f9bb4c] crypto4xx_build_pd+0x174/0x83c [crypto4xx]
+  [c188b7b0] [e4f9c888] crypto4xx_ctr_crypt+0xc8/0x188 [crypto4xx]
+  [c188b9e0] [c035f098] test_skcipher_vec_cfg+0x3bc/0x890
+
+Unregistering the algorithms on that path is not safe either: with
+self-tests enabled, a test that started on registration may still hold
+the algorithm and have requests on the engine.
+
+Allocate every wrapper first and only then register, so an allocation
+failure leaves nothing registered.
+
+Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -983,15 +983,32 @@ static int crypto4xx_register_alg(struct
+ 				  struct crypto4xx_alg_common *crypto_alg,
+ 				  int array_size)
+ {
+-	struct crypto4xx_alg *alg;
++	struct crypto4xx_alg **algs, *alg;
+ 	int i;
+ 	int rc = 0;
+ 
++	/*
++	 * Allocate every wrapper before registering anything: a registered
++	 * algorithm may already have its self-test running on the engine,
++	 * so it cannot simply be unregistered again if a later allocation
++	 * fails.
++	 */
++	algs = kcalloc(array_size, sizeof(*algs), GFP_KERNEL);
++	if (!algs)
++		return -ENOMEM;
++
+ 	for (i = 0; i < array_size; i++) {
+-		alg = kzalloc(sizeof(struct crypto4xx_alg), GFP_KERNEL);
+-		if (!alg)
++		algs[i] = kzalloc(sizeof(*algs[i]), GFP_KERNEL);
++		if (!algs[i]) {
++			while (i--)
++				kfree(algs[i]);
++			kfree(algs);
+ 			return -ENOMEM;
++		}
++	}
+ 
++	for (i = 0; i < array_size; i++) {
++		alg = algs[i];
+ 		alg->alg = crypto_alg[i];
+ 		alg->dev = sec_dev;
+ 
+@@ -1011,6 +1028,7 @@ static int crypto4xx_register_alg(struct
+ 			list_add_tail(&alg->entry, &sec_dev->alg_list);
+ 	}
+ 
++	kfree(algs);
+ 	return 0;
+ }
+ 

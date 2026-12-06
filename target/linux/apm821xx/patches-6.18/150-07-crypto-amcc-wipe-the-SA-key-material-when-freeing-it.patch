@@ -1,0 +1,33 @@
+From d58dce09d1b4a804f7a712fe2266c85bda219701 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:57:09 -0800
+Subject: [PATCH 8/8] crypto: amcc - wipe the SA key material when freeing it
+
+The inbound and outbound SAs of a transform hold the AES key, and for
+GCM the hash key derived from it, but crypto4xx_free_sa() releases
+them with plain kfree(). The key stays in freed memory both on rekey
+and when the transform is destroyed.
+
+Free them with kfree_sensitive() instead.
+
+Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -150,9 +150,9 @@ int crypto4xx_alloc_sa(struct crypto4xx_
+ 
+ void crypto4xx_free_sa(struct crypto4xx_ctx *ctx)
+ {
+-	kfree(ctx->sa_in);
++	kfree_sensitive(ctx->sa_in);
+ 	ctx->sa_in = NULL;
+-	kfree(ctx->sa_out);
++	kfree_sensitive(ctx->sa_out);
+ 	ctx->sa_out = NULL;
+ 	ctx->sa_len = 0;
+ }
