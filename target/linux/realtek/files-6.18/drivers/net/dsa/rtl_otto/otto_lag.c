@@ -188,6 +188,68 @@ static bool otto_lag_83xx_can_offload(struct dsa_switch *ds,
 	return true;
 }
 
+/*
+ * Known multicast groups list only the primary member of a LAG, the ASIC
+ * resolves it to the trunk as long as that port is in the trunk mask. Move the
+ * port bit of every group from @old to @new. Caller must hold priv->reg_mutex.
+ */
+static void otto_lag_mc_primary_move(struct otto_dsa_priv *priv, int old, int new)
+{
+	unsigned int i;
+
+	for_each_set_bit(i, priv->mc_group_bm, MC_PMASK_FRONT_PORTS_IDX) {
+		u64 pmask = priv->r->read_mcast_pmask(i);
+
+		if (!(pmask & BIT_ULL(old)))
+			continue;
+
+		priv->r->write_mcast_pmask(i, (pmask & ~BIT_ULL(old)) | BIT_ULL(new));
+	}
+}
+
+/* A member that leaves no longer takes part in deleting group entries. */
+static void otto_lag_mc_del_forget(struct otto_dsa_priv *priv, int port)
+{
+	unsigned int i;
+
+	for_each_set_bit(i, priv->mc_group_bm, MC_PMASK_FRONT_PORTS_IDX)
+		priv->mc_lag_del[i] &= ~BIT_ULL(port);
+}
+
+/*
+ * With lag_tx_uses_member_mask the ASIC resolves the port of a multicast group
+ * to the trunk only while that port is a transmitting member of the trunk,
+ * and, as measured on RTL8380M, only if it is the lowest one of them. Keep
+ * the lowest transmitting member as the primary one and move the port bit of
+ * the multicast groups along. Caller must hold priv->reg_mutex.
+ */
+static void otto_lag_primary_update(struct otto_dsa_priv *priv, int group)
+{
+	u64 members = priv->lags_port_members[group];
+	int old = priv->lag_primary[group];
+	int new = -1;
+	int p;
+
+	if (!priv->r->lag_tx_uses_member_mask || old < 0)
+		return;
+
+	for (p = 0; p < ARRAY_SIZE(priv->ports); p++) {
+		if ((members & BIT_ULL(p)) && priv->ports[p].dp &&
+		    priv->ports[p].dp->lag_tx_enabled) {
+			new = p;
+			break;
+		}
+	}
+
+	if (new < 0 || new == old)
+		return;
+
+	otto_lag_mc_primary_move(priv, old, new);
+	priv->lag_primary[group] = new;
+	priv->lag_non_primary |= BIT_ULL(old);
+	priv->lag_non_primary &= ~BIT_ULL(new);
+}
+
 int otto_lag_port_change(struct dsa_switch *ds, int port)
 {
 	struct dsa_port *dp = dsa_to_port(ds, port);
@@ -208,6 +270,10 @@ int otto_lag_port_change(struct dsa_switch *ds, int port)
 	if (!dp->lag_tx_enabled)
 		otto_stp_port_state_set(ds, port, dp->stp_state);
 
+	/* The member mask and the primary member change together, as in join
+	 * and leave
+	 */
+	mutex_lock(&priv->reg_mutex);
 	if (priv->r->lag_set_port_members) {
 		/* Set same port members again, the function should check against
 		 * lag_tx_enabled and set egress ports accordingly.
@@ -215,9 +281,14 @@ int otto_lag_port_change(struct dsa_switch *ds, int port)
 		ret = priv->r->lag_set_port_members(priv, lag_group,
 						    priv->lags_port_members[lag_group],
 						    NULL);
-		if (ret)
+		if (ret) {
+			mutex_unlock(&priv->reg_mutex);
 			return ret;
+		}
 	}
+
+	otto_lag_primary_update(priv, lag_group);
+	mutex_unlock(&priv->reg_mutex);
 
 	/* ... and let it forward again only once it is back in the trunk */
 	if (dp->lag_tx_enabled)
@@ -370,9 +441,19 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 		u64 members = priv->lags_port_members[group];
 
 		priv->lag_primary[group] = members ? __ffs64(members) : -1;
-		if (members)
+		if (members) {
 			priv->lag_non_primary &= ~BIT_ULL(priv->lag_primary[group]);
+			/* The bridge deleted the groups of this port, but the
+			 * deletion is held back while other members remain.
+			 */
+			otto_lag_mc_primary_move(priv, port,
+						 priv->lag_primary[group]);
+		}
 	}
+	otto_lag_mc_del_forget(priv, port);
+
+	/* The member picked above may not transmit */
+	otto_lag_primary_update(priv, group);
 
 	/* No need to update fdb entries since they make use of trunk_id for entry.
 	 * The primary interface is only calculated at time of

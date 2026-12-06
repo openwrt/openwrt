@@ -631,6 +631,12 @@ struct otto_dsa_priv {
 	struct workqueue_struct *wq;
 	bool eee_enabled;
 	unsigned long mc_group_bm[MAX_MC_GROUPS >> 5];
+	/**
+	 * @mc_lag_del: Per multicast group, the LAG members (bit) that already
+	 * asked to delete the entry. A bridge replays the deletion for every
+	 * member, but only the primary member holds the group bit.
+	 */
+	u64 mc_lag_del[MAX_MC_GROUPS];
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
