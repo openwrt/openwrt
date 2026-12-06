@@ -381,6 +381,10 @@ default_postinst() {
 			/etc/init.d/sysctl restart
 		fi
 
+		if grep -m1 -q -s "^/usr/share/acl.d/" "$filelist"; then
+			killall -HUP ubusd 2>/dev/null
+		fi
+
 		if grep -m1 -q -s "^/etc/uci-defaults/" "$filelist"; then
 			[ -d /tmp/.uci ] || mkdir -p /tmp/.uci
 			for i in $(grep -s "^/etc/uci-defaults/" "$filelist"); do
