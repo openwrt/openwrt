@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Date: Wed, 17 Jun 2026 20:55:58 +0000
+Subject: [PATCH] bcma: clear only FORCEHT for BCMA_CLKMODE_DYNAMIC
+
+bcma_core_set_clockmode() sets every bit of CLKCTLST but FORCEHT
+instead of clearing FORCEHT for BCMA_CLKMODE_DYNAMIC. Mask it out.
+
+This runs for every bcma core put into dynamic clock mode: from the
+chipcommon watchdog timer on the bcm47xx SoCs and from brcmsmac.
+
+Signed-off-by: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Signed-off-by: Ville Takio <ville+git@takio.fi>
+---
+ drivers/bcma/core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/bcma/core.c
++++ b/drivers/bcma/core.c
+@@ -100,7 +100,7 @@ void bcma_core_set_clockmode(struct bcma
+ 			bcma_err(core->bus, "HT force timeout\n");
+ 		break;
+ 	case BCMA_CLKMODE_DYNAMIC:
+-		bcma_set32(core, BCMA_CLKCTLST, ~BCMA_CLKCTLST_FORCEHT);
++		bcma_mask32(core, BCMA_CLKCTLST, ~BCMA_CLKCTLST_FORCEHT);
+ 		break;
+ 	}
+ }
