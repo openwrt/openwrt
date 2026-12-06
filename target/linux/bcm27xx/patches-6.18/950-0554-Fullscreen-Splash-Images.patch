@@ -413,7 +413,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
  #define fbcon_for_each_registered_fb(i)		\
  	for (i = 0; WARN_CONSOLE_UNLOCKED(), i < FB_MAX; i++)		\
-@@ -516,6 +517,15 @@ static int __init fb_console_setup(char
+@@ -545,6 +546,15 @@ static int __init fb_console_setup(char
  }
  
  __setup("fbcon=", fb_console_setup);
@@ -429,7 +429,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  #endif
  
  static int search_fb_in_map(int idx)
-@@ -599,6 +609,8 @@ static void fbcon_prepare_logo(struct vc
+@@ -628,6 +638,8 @@ static void fbcon_prepare_logo(struct vc
  	if (fb_get_color_depth(&info->var, &info->fix) == 1)
  		erase &= ~0x400;
  	logo_height = fb_prepare_logo(info, par->rotate);

@@ -198,7 +198,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 +			       bool permit_pause_to_mac, const struct phylink_media *media)
  {
  	struct prestera_port *port = prestera_pcs_to_port(pcs);
- 	struct prestera_port_mac_config cfg_mac;
+ 	struct prestera_port_mac_config cfg_mac, old;
 --- a/drivers/net/ethernet/meta/fbnic/fbnic_phylink.c
 +++ b/drivers/net/ethernet/meta/fbnic/fbnic_phylink.c
 @@ -141,7 +141,7 @@ static int
