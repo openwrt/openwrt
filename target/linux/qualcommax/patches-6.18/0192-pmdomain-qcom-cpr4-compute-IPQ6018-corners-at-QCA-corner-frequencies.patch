@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: compute IPQ6018 corners at QCA's corner
+ frequencies
+
+cpr4_corner_init() computes each corner for the CPU rate of its level and
+lets a fuse corner end at the highest such rate. On IPQ6018 a level has
+more than one rate: IPQ6000 runs level 3 at 1.2 GHz instead of 1.32 GHz,
+and speed bin 0x2 runs level 5 at 1.512 GHz instead of 1.608 GHz
+(ipq6018-mp5496.dtsi). On those parts fuse corner 2 or 3 ends below the
+frequency it was characterised at, and the 1.056 or 1.44 GHz corner is
+interpolated over the shorter span: 12.5 mV above QCA's open-loop
+voltage, with a higher target quotient. QCA's driver computes the six
+corners at fixed frequencies (864, 1056, 1320, 1440, 1608 and 1800 MHz,
+fuse corners ending at 864, 1320, 1608 and 1800 MHz) and runs 1.2 GHz on
+the 1.32 GHz corner and 1.512 GHz on the 1.608 GHz one.
+
+Give the IPQ6018 fuse corners the frequencies they were characterised
+at, as IPQ8074 has, and compute each corner at QCA's frequency for its
+level. The fuse corner frequencies alone would put the 1.2 and 1.512 GHz
+corners 25 and 37.5 mV below QCA's voltage for them. IPQ8074 runs one
+rate per level, equal to QCA's corner frequencies, and is unchanged.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -257,6 +257,8 @@ struct cpr_drv;
+  * @cpr_max_voltage:       Safety: Absolute maximum voltage (uV) on this CPR
+  * @threads:               Array containing "CPR Thread" specific parameters
+  * @corner_min_uV:         Per-corner floor voltage (uV), optional
++ * @corner_freq:           Per-corner frequency (Hz) the corner is computed for,
++ *                         optional; a variant may run the level at a lower rate
+  * @reduce_to_corner_uV:   Lower each corner's ceiling to its open-loop voltage
+  * @get_supported_hw:      Select supported OPPs for this SoC
+  * @init_fuse_data:         Apply SoC fuse revision adjustments
+@@ -286,6 +288,7 @@ struct cpr_desc {
+ 	const struct cpr_thread_desc **threads;
+ 	const u32 *corner_max_uV;
+ 	const u32 *corner_min_uV;
++	const u64 *corner_freq;
+ 	bool reduce_to_corner_uV;
+ 	int (*get_supported_hw)(struct cpr_drv *drv);
+ 	int (*init_fuse_data)(struct cpr_drv *drv);
+@@ -1613,6 +1616,8 @@ static int cpr4_corner_init(struct cpr_t
+ 			dev_pm_opp_put(opp);
+ 			break;
+ 		}
++		if (desc->corner_freq)
++			freq = desc->corner_freq[level - 1];
+ 
+ 		cdata[level - 1].fuse_corner = fnum;
+ 		cdata[level - 1].freq = freq;
+@@ -3088,13 +3093,13 @@ static const int ipq6018_ro_scaling[][CP
+ 
+ static struct fuse_corner_data ipq6018_fuse_corners[] = {
+ 	{ .ref_uV = 725000, .min_uV = 600000, .max_uV = 725000,
+-	  .quot_scale = 1 },
++	  .quot_scale = 1, .max_freq = 864000000 },
+ 	{ .ref_uV = 862500, .min_uV = 650000, .max_uV = 862500,
+-	  .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5, .max_freq = 1320000000 },
+ 	{ .ref_uV = 987500, .min_uV = 712500, .max_uV = 987500,
+-	  .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5, .max_freq = 1608000000 },
+ 	{ .ref_uV = 1062500, .min_uV = 850000, .max_uV = 1062500,
+-	  .quot_scale = 1, .quot_offset_scale = 5 },
++	  .quot_scale = 1, .quot_offset_scale = 5, .max_freq = 1800000000 },
+ };
+ 
+ static int ipq6018_cpr_init_fuse_data(struct cpr_drv *drv)
+@@ -3136,6 +3141,15 @@ static const u32 ipq6018_corner_min_uV[]
+ 	587500, 650000, 712500, 750000, 787500, 850000,
+ };
+ 
++/*
++ * Each corner is computed for one frequency, also where a variant runs it
++ * lower: 1.2 GHz on IPQ6000 uses the 1.32 GHz corner, 1.512 GHz the
++ * 1.608 GHz one.
++ */
++static const u64 ipq6018_corner_freq[] = {
++	864000000, 1056000000, 1320000000, 1440000000, 1608000000, 1800000000,
++};
++
+ static const struct cpr_thread_desc ipq6018_thread = {
+ 	.controller_id = 0,
+ 	.hw_tid = 0,
+@@ -3168,6 +3182,7 @@ static const struct cpr_desc ipq6018_cpr
+ 	.cpr_max_voltage = 1062500,
+ 	.corner_max_uV = ipq6018_corner_max_uV,
+ 	.corner_min_uV = ipq6018_corner_min_uV,
++	.corner_freq = ipq6018_corner_freq,
+ 	.get_supported_hw = ipq6018_cpr_get_supported_hw,
+ 	.init_fuse_data = ipq6018_cpr_init_fuse_data,
+ 	.apm_init = ipq8074_apm_init,
