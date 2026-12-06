@@ -1,0 +1,35 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 21:00:00 +0100
+Subject: [PATCH] AP: Keep the BSS colour when no free colour is left
+
+Where every colour from 1 to 63 is one to avoid, the BSS colour
+collision timeout disables BSS Color and sets a random new colour,
+which the next Beacon frame carries with no BSS Color Change
+Announcement element. IEEE Std 802.11-2024 26.17.3.2 requires the AP to
+keep its BSS colour until it changes it as 26.17.3.4 describes, and
+26.17.3.4 requires the AP to announce the change with that element. A
+random colour also gives no gain where every colour collides.
+
+Keep the current colour and only disable BSS Color, as 26.17.3.5.1
+requires after a persistent collision.
+
+Fixes: 654d2395dddf ("BSS coloring: Handling of collision events and triggering CCA")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -5374,10 +5374,11 @@ void hostapd_bss_color_collision_change(
+ 	}
+ 
+ 	if (i == HE_OPERATION_BSS_COLOR_MAX) {
+-		/* There are no free colors so turn BSS coloring off */
++		/* There are no free colors so turn BSS coloring off. IEEE Std
++		 * 802.11-2024, 26.17.3.2 and 26.17.3.4: the BSS colour changes
++		 * only after a BSS Color Change Announcement, so it stays. */
+ 		wpa_printf(MSG_INFO,
+ 			   "No free colors left, turning off BSS coloring");
+-		iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
+ 		hostapd_bss_color_collision_disable(iface);
+ 		return;
+ 	}

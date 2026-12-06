@@ -51,15 +51,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -5785,6 +5789,7 @@ void hostapd_bss_color_collision_change(
+@@ -5786,6 +5790,7 @@ void hostapd_bss_color_collision_change(
+ 		wpa_printf(MSG_INFO,
  			   "No free colors left, turning off BSS coloring");
- 		iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
  		hostapd_bss_color_collision_disable(iface);
 +		hostapd_ubus_notify_bss_color(iface->bss[0]);
  		return;
  	}
  
-@@ -5797,6 +5802,7 @@ void hostapd_bss_color_collision_change(
+@@ -5798,6 +5803,7 @@ void hostapd_bss_color_collision_change(
  		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
  		ieee802_11_update_beacons(iface);
  	}
