@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dario Andrei <wouldgo84@gmail.com>
+Date: Sun, 6 Dec 2026 18:00:00 +0100
+Subject: [PATCH] net: ethernet: mtk_ppe: fix accounting of entries that left
+ the bind state
+
+When a flow entry is no longer bound, mtk_flow_entry_update() folds the
+cached accounting data into prev_packets/prev_bytes. That has two
+problems:
+
+- the cached data is only as recent as the last stats request. An entry
+  in FIN state, or one that aged out, still holds the flow and its
+  hardware counters, but whatever it forwarded since the last request is
+  dropped. A transfer shorter than the flowtable stats interval that ends
+  with a FIN is not accounted at all.
+
+- the entry keeps its hash, so every following stats request finds it
+  again and adds the same data once more. A flow that stays idle longer
+  than the PPE aging time is accounted many times over.
+
+Read the hardware counters when the entry still matches the flow, and
+forget the hash once they are folded in, as __mtk_foe_entry_clear()
+does. __mtk_ppe_check_skb() sets a new hash if the flow is bound again.
+
+Signed-off-by: Dario Andrei <wouldgo84@gmail.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
+@@ -568,6 +568,7 @@ mtk_flow_entry_update(struct mtk_ppe *pp
+ 	struct mtk_foe_entry *hwe;
+ 	u16 hash = entry->hash;
+ 	bool ret = false;
++	bool match;
+ 	int len;
+ 
+ 	if (hash == 0xffff)
+@@ -577,14 +578,28 @@ mtk_flow_entry_update(struct mtk_ppe *pp
+ 	len = mtk_flow_entry_match_len(ppe->eth, &entry->data);
+ 	memcpy(&foe, hwe, len);
+ 
+-	if (!mtk_flow_entry_match(ppe->eth, entry, &foe, len) ||
++	match = mtk_flow_entry_match(ppe->eth, entry, &foe, len);
++	if (!match ||
+ 	    FIELD_GET(MTK_FOE_IB1_STATE, foe.ib1) != MTK_FOE_STATE_BIND) {
+-		acct = mtk_ppe_acct_data(ppe, hash);
++		/* The entry left the bind state (FIN, aged out) but still
++		 * holds this flow: read the hardware counters, the cached
++		 * ones miss what was forwarded since the last stats request.
++		 */
++		if (match)
++			acct = mtk_ppe_mib_entry_read(ppe, hash);
++		else
++			acct = mtk_ppe_acct_data(ppe, hash);
+ 		if (acct) {
+ 			entry->prev_packets += acct->packets;
+ 			entry->prev_bytes += acct->bytes;
+ 		}
+ 
++		/* The counters are now in prev_packets/prev_bytes: forget
++		 * the hash, so the next stats request does not add them
++		 * again. __mtk_ppe_check_skb() sets a new one on rebind.
++		 */
++		entry->hash = 0xffff;
++
+ 		goto out;
+ 	}
+ 
