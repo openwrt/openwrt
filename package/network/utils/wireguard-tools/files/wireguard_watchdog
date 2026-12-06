@@ -73,10 +73,11 @@ check_ip() {
 
 check_peer() {
 	local cfg=$1
-	local disabled public_key host port ips cur prev failed
+	local disabled watchdog public_key host port ips cur prev failed
 
 	config_get_bool disabled "$cfg" disabled 0
-	[ "$disabled" = 1 ] && return 0
+	config_get_bool watchdog "$cfg" watchdog 1
+	[ "$disabled" = 1 ] || [ "$watchdog" = 0 ] && return 0
 	config_get public_key "$cfg" public_key
 	config_get host "$cfg" endpoint_host
 	config_get port "$cfg" endpoint_port 51820
