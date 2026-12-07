@@ -23,7 +23,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -52,6 +52,8 @@ struct fuse_corner_data {
+@@ -51,6 +51,8 @@ struct fuse_corner_data {
  	int max_uV;
  	int min_uV;
  	int range_uV;
@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* fuse volt: closed/open loop */
  	int volt_cloop_adjust;
  	int volt_oloop_adjust;
-@@ -327,17 +329,18 @@ struct cpr_drv {
+@@ -326,17 +328,18 @@ struct cpr_drv {
  static int cpr_populate_ring_osc_idx(struct device *dev,
  			      struct fuse_corner *fuse_corner,
  			      const struct cpr_fuse *cpr_fuse,
@@ -53,7 +53,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	return 0;
-@@ -2474,6 +2477,7 @@ static int cpr_thread_init(struct cpr_dr
+@@ -2472,6 +2475,7 @@ static int cpr_thread_init(struct cpr_dr
  		ret = cpr_populate_ring_osc_idx(thread->drv->dev,
  						thread->fuse_corners,
  						thread->cpr_fuses,
@@ -61,7 +61,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  						tdesc->num_fuse_corners);
  		if (ret)
  			return ret;
-@@ -3069,6 +3073,7 @@ static struct fuse_corner_data ipq6018_f
+@@ -3020,6 +3024,7 @@ static struct fuse_corner_data ipq6018_f
  
  static int ipq6018_cpr_init_fuse_data(struct cpr_drv *drv)
  {
@@ -69,7 +69,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 revision;
  	int ret;
  
-@@ -3081,6 +3086,11 @@ static int ipq6018_cpr_init_fuse_data(st
+@@ -3032,6 +3037,11 @@ static int ipq6018_cpr_init_fuse_data(st
  	ipq6018_fuse_corners[2].volt_oloop_adjust = 0;
  	ipq6018_fuse_corners[2].volt_cloop_adjust = 0;
  	ipq6018_fuse_corners[3].volt_cloop_adjust = 0;

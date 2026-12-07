@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -104,6 +104,11 @@ struct corner_data {
+@@ -103,6 +103,11 @@ struct corner_data {
  #define CPR4_RO_COUNT				16
  #define CPR4_RO_MASK				GENMASK(CPR4_RO_COUNT - 1, 0)
  
@@ -44,7 +44,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #define IPQ8074_APM_MODE			0x2a8
  #define IPQ8074_APM_DELAY			0x2ac
  #define IPQ8074_APM_STATUS			0x2b0
-@@ -251,6 +256,7 @@ struct cpr_drv;
+@@ -250,6 +255,7 @@ struct cpr_drv;
   * @mem_acc:               APSS memory access override for the top corner
   * @open_loop:             No CPR controller: each corner runs at its fused
   *                         open-loop voltage
@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   */
  struct cpr_desc {
  	unsigned int		num_threads;
-@@ -278,6 +284,7 @@ struct cpr_desc {
+@@ -277,6 +283,7 @@ struct cpr_desc {
  	int (*apm_switch)(struct cpr_drv *drv, bool to_apcc);
  	bool mem_acc;
  	bool open_loop;
@@ -60,7 +60,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  struct cpr_thread {
-@@ -312,6 +319,9 @@ struct cpr_drv {
+@@ -311,6 +318,9 @@ struct cpr_drv {
  	u32			last_uV;
  	unsigned int		vreg_step;
  	bool			enabled;
@@ -70,7 +70,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	struct cpr_thread	*threads;
  	struct genpd_onecell_data cell_data;
-@@ -354,9 +364,12 @@ static int cpr_read_fuse_uV(int init_v_w
+@@ -353,9 +363,12 @@ static int cpr_read_fuse_uV(int init_v_w
  	u32 bits = 0;
  	int ret;
  
@@ -86,7 +86,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	steps = bits & ~BIT(init_v_width - 1);
  	/* Not two's complement.. instead highest bit is sign bit */
-@@ -425,14 +438,15 @@ static int cpr_populate_fuse_common(stru
+@@ -424,14 +437,15 @@ static int cpr_populate_fuse_common(stru
  			     const struct cpr_fuse *cpr_fuse,
  			     struct fuse_corner *fuse_corner,
  			     int step_volt, int init_v_width,
@@ -104,7 +104,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (uV < 0)
  		return uV;
  
-@@ -453,8 +467,9 @@ static int cpr_populate_fuse_common(stru
+@@ -452,8 +466,9 @@ static int cpr_populate_fuse_common(stru
  	if (fdata->volt_cold_adjust) {
  		uV = cpr_read_fuse_uV(init_v_width, init_v_step, fdata->ref_uV,
  				      fdata->volt_oloop_adjust +
@@ -116,7 +116,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (uV < 0)
  			return uV;
  		fuse_corner->ol_cold_uV = uV;
-@@ -718,7 +733,8 @@ static void cpr_irq_set(struct cpr_threa
+@@ -717,7 +732,8 @@ static void cpr_irq_set(struct cpr_threa
   */
  static void cpr_ctl_enable(struct cpr_thread *thread)
  {
@@ -126,7 +126,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		cpr_masked_write(thread, CPR4_REG_CPR_CTL,
  				 CPR4_CPR_CTL_LOOP_EN_MASK,
  				 CPR4_CPR_CTL_LOOP_EN_MASK);
-@@ -1440,7 +1456,8 @@ static int cpr_fuse_corner_init(struct c
+@@ -1437,7 +1453,8 @@ static int cpr_fuse_corner_init(struct c
  		ret = cpr_populate_fuse_common(drv->dev, fdata, cpr_fuse,
  					       fuse, drv->vreg_step,
  					       desc->init_voltage_width,
@@ -136,7 +136,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (ret)
  			return ret;
  
-@@ -1723,6 +1740,11 @@ static int cpr4_corner_init(struct cpr_t
+@@ -1720,6 +1737,11 @@ static int cpr4_corner_init(struct cpr_t
  			return -EINVAL;
  		corner->uV = clamp(corner->uV, corner->min_uV,
  				   corner->max_uV);
@@ -148,7 +148,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		corner->last_uV = corner->uV;
  
  		prev_corner = corner;
-@@ -2341,6 +2363,8 @@ static int cpr4_debug_info_show(struct s
+@@ -2338,6 +2360,8 @@ static int cpr4_debug_info_show(struct s
  	mutex_lock(&thread->drv->lock);
  
  	seq_printf(s, "current_volt = %d uV\n", thread->drv->last_uV);
@@ -157,7 +157,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	seq_printf(s, "thread %d - hw tid: %u - enabled: %d:\n",
  		   thread->id, thread->desc->hw_tid, thread->enabled);
  
-@@ -2636,6 +2660,49 @@ static int ipq6018_cpr_get_supported_hw(
+@@ -2634,6 +2658,49 @@ static int ipq6018_cpr_get_supported_hw(
  	return 0;
  }
  
@@ -207,7 +207,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int cpr_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -2658,6 +2725,11 @@ static int cpr_probe(struct platform_dev
+@@ -2656,6 +2723,11 @@ static int cpr_probe(struct platform_dev
  	drv->dev = dev;
  	drv->desc = desc;
  	drv->supported_hw = ~0U;
@@ -219,7 +219,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (desc->get_supported_hw) {
  		ret = desc->get_supported_hw(drv);
  		if (ret)
-@@ -2909,7 +2981,8 @@ static int ipq8074_cpr_init_fuse_data(st
+@@ -2874,7 +2946,8 @@ static int ipq8074_cpr_init_fuse_data(st
  				     ipq8074_thread.init_voltage_step,
  				     ipq8074_fuse_corners[3].ref_uV, 0,
  				     ipq8074_thread.init_voltage_step,
@@ -228,8 +228,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +				     drv->dev);
  	if (sturbo_uV < 0)
  		return sturbo_uV;
- 	part_type = sturbo_uV >= (soc_major == 1 ? 1048000 : 992000);
-@@ -2956,6 +3029,7 @@ static const struct cpr_desc ipq8074_cpr
+ 	adj = sturbo_uV >= 992000 && revision == 1;
+@@ -2914,6 +2987,7 @@ static const struct cpr_desc ipq8074_cpr
  	.init_fuse_data = ipq8074_cpr_init_fuse_data,
  	.apm_init = ipq8074_apm_init,
  	.apm_switch = ipq8074_apm_switch,
@@ -237,7 +237,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },
  };
  
-@@ -3024,7 +3098,8 @@ static int ipq8074_npu_init_fuse_data(st
+@@ -2977,7 +3051,8 @@ static int ipq8074_npu_init_fuse_data(st
  				    ipq8074_npu_thread.init_voltage_step,
  				    ipq8074_npu_fuse_corners[1].ref_uV, 0,
  				    ipq8074_npu_thread.init_voltage_step,
@@ -246,8 +246,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +				    drv->dev);
  	if (turbo_uV < 0)
  		return turbo_uV;
- 	part_type = turbo_uV >= (soc_major == 1 ? 968000 : 832001);
-@@ -3050,6 +3125,7 @@ static const struct cpr_desc ipq8074_npu
+ 	part_type = turbo_uV > 832000;
+@@ -3001,6 +3076,7 @@ static const struct cpr_desc ipq8074_npu
  	.get_supported_hw = ipq8074_npu_get_supported_hw,
  	.init_fuse_data = ipq8074_npu_init_fuse_data,
  	.open_loop = true,
@@ -255,7 +255,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_npu_thread },
  };
  
-@@ -3148,6 +3224,7 @@ static const struct cpr_desc ipq6018_cpr
+@@ -3099,6 +3175,7 @@ static const struct cpr_desc ipq6018_cpr
  	.apm_init = ipq8074_apm_init,
  	.apm_switch = ipq8074_apm_switch,
  	.mem_acc = true,
