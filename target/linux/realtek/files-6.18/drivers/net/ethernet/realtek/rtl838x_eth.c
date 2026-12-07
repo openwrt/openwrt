@@ -770,52 +770,23 @@ static int rteth_open(struct net_device *dev)
 
 static void rteth_838x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	u32 val;
-
-	/* Disable FAST_AGE_OUT otherwise flush will hang */
-	regmap_clear_bits(ctrl->map, RTETH_838X_L2_CTRL_1, BIT(23));
-
-	/* Flush learned rows on the user ports. The CPU port holds the
-	 * static host FDB rows from assisted learning, and learning is off
-	 * there, so it has no dynamic rows to age out. Flushing it deletes
-	 * those rows. ENTRY_TYPE stays 0, as this path has always written.
-	 */
-	for (int i = 0; i < ctrl->cfg->cpu_port; i++) {
-		regmap_write(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl, BIT(26) | BIT(23) | i << 5);
-		regmap_read_poll_timeout(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl,
-					 val, !(val & BIT(26)), 100, 100000);
-	}
-
 	/* CPU-Port: Link down */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x6192C);
 }
 
 static void rteth_839x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	u32 val;
-
-	/* Flush L2 address cache */
-	for (int i = 0; i <= ctrl->cfg->cpu_port; i++) {
-		regmap_write(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl, BIT(28) | BIT(25) | i << 5);
-		regmap_read_poll_timeout(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl,
-					 val, !(val & BIT(28)), 100, 100000);
-	}
-
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x75);
 }
 
 static void rteth_930x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	/* TODO: L2 flush needed */
-
 	/* CPU-Port: Link down */
 	regmap_clear_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x3);
 }
 
 static void rteth_931x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	/* TODO: L2 flush needed */
-
 	/* CPU-Port: Link down */
 	regmap_clear_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, BIT(0) | BIT(9));
 }
@@ -1564,7 +1535,6 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.mac_reg		= { RTETH_838X_MAC_ADDR_CTRL,
 				    RTETH_838X_MAC_ADDR_CTRL_ALE,
 				    RTETH_838X_MAC_ADDR_CTRL_MAC },
-	.l2_tbl_flush_ctrl	= RTETH_838X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
@@ -1602,7 +1572,6 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.rst_glb_ctrl		= RTETH_839X_RST_GLB_CTRL,
 	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_839X_MAC_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_839X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
@@ -1642,7 +1611,6 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_930X_MAC_L2_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_930X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
@@ -1681,7 +1649,6 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.rst_glb_ctrl		= RTETH_931X_RST_GLB_CTRL,
 	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_931X_MAC_L2_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_931X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,

@@ -140,11 +140,6 @@
 #define RTETH_838X_EEE_TX_TIMER_GIGA_CTRL	(0xaa04)
 #define RTETH_838X_EEE_TX_TIMER_GELITE_CTRL	(0xaa08)
 
-#define RTETH_838X_L2_TBL_FLUSH_CTRL		(0x3370)
-#define RTETH_839X_L2_TBL_FLUSH_CTRL		(0x3ba0)
-#define RTETH_930X_L2_TBL_FLUSH_CTRL		(0x9404)
-#define RTETH_931X_L2_TBL_FLUSH_CTRL		(0xCD9C)
-
 /* MAC link state bits */
 #define RTETH_FORCE_EN				BIT(0)
 #define RTETH_FORCE_LINK_EN			BIT(1)
@@ -158,7 +153,6 @@
 #define RTETH_931X_L2_NTFY_RING_CUR_ADDR	(0x09E0)
 #define RTETH_931X_L2_NTFY_CTRL			(0xCDC8)
 #define RTETH_838X_L2_CTRL_0			(0x3200)
-#define RTETH_838X_L2_CTRL_1			(0x3204)
 #define RTETH_839X_L2_CTRL_0			(0x3800)
 #define RTETH_930X_L2_CTRL			(0x8FD8)
 #define RTETH_931X_L2_CTRL			(0xC800)
@@ -325,7 +319,6 @@ struct rteth_cfg {
 	int skb_headroom;
 	bool tx_queue_from_priority;
 	u32 mac_reg[RTETH_MAX_MAC_REGS];
-	int l2_tbl_flush_ctrl;
 	void (*confirm_disable_irqs)(struct rteth_ctrl *ctrl, unsigned long *rings);
 	void (*enable_rx_irq)(struct rteth_ctrl *ctrl, int ring);
 	struct sk_buff *(*create_skb)(struct rteth_rx_info *rx, struct page *page,
