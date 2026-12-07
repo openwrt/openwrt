@@ -356,6 +356,20 @@
 
 &ethphy1 {
 	reg = <0x19>;
+
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* LAN1's */
+		led@0 {
+			reg = <0>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <1>;
+			default-state = "keep";
+		};
+	};
 };
 
 &ethphy2 {
@@ -365,7 +379,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* LAN2's; LAN1's LED is not driven by its PHY */
+		/* LAN2's */
 		led@0 {
 			reg = <0>;
 			color = <LED_COLOR_ID_GREEN>;
