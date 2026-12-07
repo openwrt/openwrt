@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Mon, 7 Dec 2026 14:30:00 +0100
+Subject: [PATCH] net: dsa: mv88e6xxx: do not offer 10M on 6390X XAUI/RXAUI ports
+
+On the NETGEAR GS110EMX, ports 9 and 10 of the 88E6390X run RXAUI to
+88X3310P PHYs. When the link partner drops to 10M for a few seconds and
+then renegotiates to 10G, as a PC does when it enters and leaves sleep
+with Wake-on-LAN enabled, the port often stays deaf at 10G: the PHY,
+the lane and the port all report link, but no frame is received. Only
+a renegotiation through a slower speed class other than 10M recovers
+it. With a 2 s phase, 10M -> 10G left the port deaf in more than half
+of the attempts; 100M -> 10G never did (0 out of 22).
+
+The vendor firmware never advertises 10M on these ports (MMD 7
+advertisement 0x1868: 10G, 5G, 2.5G, 1G full and 100M full only), so a
+sleeping link partner links at 100M instead. Do the same and drop 10M
+from the MAC capabilities of ports 9 and 10 on the 6190X/6390X when
+their phy-mode is XAUI or RXAUI, so phylink does not let the PHY
+advertise it.
+
+The PHY switches its host side to SGMII below 2.5G, so a 10M link runs
+over SGMII and checking the interface mode at validation time is not
+enough: use the phy-mode the port is wired for. Ports 9 and 10 wired
+for SGMII, 1000BASE-X or 2500BASE-X (e.g. an SFP cage or a 1G PHY)
+keep 10M.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -26,6 +26,7 @@
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_mdio.h>
++#include <linux/of_net.h>
+ #include <linux/platform_data/mv88e6xxx.h>
+ #include <linux/property.h>
+ #include <linux/netdevice.h>
+@@ -769,6 +770,8 @@ static void mv88e6390x_phylink_get_caps(
+ 					struct phylink_config *config)
+ {
+ 	unsigned long *supported = config->supported_interfaces;
++	struct dsa_port *dp;
++	phy_interface_t mode;
+ 
+ 	mv88e6390_phylink_get_caps(chip, port, config);
+ 
+@@ -797,6 +800,21 @@ static void mv88e6390x_phylink_get_caps(
+ 		__set_bit(PHY_INTERFACE_MODE_RXAUI, supported);
+ 
+ 		config->mac_capabilities |= MAC_10000FD;
++
++		/* Do not offer 10M on ports wired for XAUI/RXAUI. Behind an
++		 * 88X3310 PHY in RXAUI mode, a 10M phase of a few seconds
++		 * (e.g. a sleeping link partner with Wake-on-LAN) often
++		 * leaves the port deaf once it renegotiates to 10G. The
++		 * vendor firmware of the NETGEAR GS110EMX never advertises
++		 * 10M on these ports either. The PHY uses SGMII for 10M, so
++		 * check the phy-mode the port is wired for, not the current
++		 * interface mode.
++		 */
++		dp = dsa_to_port(chip->ds, port);
++		if (dp && dp->dn && !of_get_phy_mode(dp->dn, &mode) &&
++		    (mode == PHY_INTERFACE_MODE_XAUI ||
++		     mode == PHY_INTERFACE_MODE_RXAUI))
++			config->mac_capabilities &= ~MAC_10;
+ 	}
+ }
+ 
