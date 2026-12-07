@@ -2601,7 +2601,7 @@ int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop 
 	 * neighbour on exactly the physical port selected by the flowtable.
 	 */
 	mutex_lock(ctrl->lock);
-	idx = otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e);
+	idx = otto_l2_find(priv, nh->l2_seed, &e);
 	if (idx != nh->l2_id || !e.next_hop || e.port != port || e.is_trunk ||
 	    e.stack_dev || e.block_da || e.suspended) {
 		err = -EAGAIN;

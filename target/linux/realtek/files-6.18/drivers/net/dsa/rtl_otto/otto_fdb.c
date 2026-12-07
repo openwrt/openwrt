@@ -93,7 +93,7 @@ static void otto_fdb_uc_put_row(struct otto_dsa_priv *priv,
 {
 	struct otto_l2_entry e = {};
 
-	if (otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e) != nh->l2_id)
+	if (otto_l2_find(priv, nh->l2_seed, &e) != nh->l2_id)
 		return;
 
 	if (!e.next_hop)
@@ -123,21 +123,18 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 	 */
 	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
-	if (idx < 0) {
-		pr_err("%s: No more L2 forwarding entries available\n", __func__);
-		return -1;
-	}
+	idx = otto_l2_find(priv, seed, &e);
 
 	/* With a next hop that has no port, an RTL930x delivers every forwarded
 	 * frame twice, once from the switch and once from the Linux stack, and
 	 * an RTL839x cuts the gateway off from the switch. A row invented here
 	 * would be static, and nothing would replace it: dsa_user_fdb_event()
 	 * drops an address the software bridge learns on an offloaded port
-	 * before the driver sees it. The caller traps the route, leaves the
-	 * slot to the address, and lets the switch learn it.
+	 * before the driver sees it. The caller traps the route and lets the
+	 * switch learn the address. So it does for an address in a CAM entry
+	 * the next hops cannot name.
 	 */
-	if (!e.valid) {
+	if (idx < 0 || !otto_l2_nexthop_reaches(priv, idx)) {
 		if (nh->l2_installed)
 			otto_fdb_uc_put_row(priv, nh);
 		nh->l2_installed = false;
@@ -186,7 +183,7 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e) == nh->l2_id &&
+	return otto_l2_find(priv, nh->l2_seed, &e) == nh->l2_id &&
 	       e.next_hop && e.port == nh->port;
 }
 
@@ -205,9 +202,9 @@ int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 	 * caller replaces the address before every install. Landing on the
 	 * recorded index answers both questions at once: the row still holds
 	 * the address that was installed, and it is still the same row. A
-	 * negative index means the address has left the bucket altogether.
+	 * negative index means the address has left the table altogether.
 	 */
-	idx = otto_l2_find_hash_entry(priv, nh->l2_seed, true, &e);
+	idx = otto_l2_find(priv, nh->l2_seed, &e);
 	if (idx != nh->l2_id) {
 		dev_err(priv->dev, "next hop %d is at %d now, not removing it\n",
 			nh->l2_id, idx);
@@ -259,8 +256,9 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(addr);
+	struct rtldsa_l2_uc *m;
 	struct otto_l2_entry e;
-	int err = 0, idx;
+	int idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
 
@@ -274,43 +272,26 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		}
 	}
 
-	mutex_lock(&priv->reg_mutex);
+	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+	idx = otto_l2_find_slot(priv, seed, &e);
+	if (idx < 0)
+		return idx;
 
-	/* Found an existing or empty entry */
-	if (idx >= 0) {
-		struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
-
-		if (m) {
-			/* A slot nobody had claimed carries whatever its last
-			 * owner left behind.
-			 */
-			if (!e.valid)
-				*m = (struct rtldsa_l2_uc){};
-			m->fdb_ref = true;
-		}
-
-		otto_fdb_uc_entry_setup(&e, port, vid, mac);
-		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
-		goto out;
+	m = otto_fdb_uc_lookup(priv, idx);
+	if (m) {
+		/* A slot nobody had claimed carries whatever its last owner
+		 * left behind.
+		 */
+		if (!e.valid)
+			*m = (struct rtldsa_l2_uc){};
+		m->fdb_ref = true;
 	}
 
-	/* Hash buckets full, try CAM */
-	idx = otto_l2_find_cam_entry(priv, seed, false, &e);
+	otto_fdb_uc_entry_setup(&e, port, vid, mac);
+	otto_l2_write(priv, idx, &e);
 
-	if (idx >= 0) {
-		otto_fdb_uc_entry_setup(&e, port, vid, mac);
-		priv->r->write_cam(idx, &e);
-		goto out;
-	}
-
-	err = -ENOTSUPP;
-
-out:
-	mutex_unlock(&priv->reg_mutex);
-
-	return err;
+	return 0;
 }
 
 int otto_fdb_port_del(struct dsa_switch *ds, int port,
@@ -319,8 +300,9 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(addr);
+	struct rtldsa_l2_uc *m;
 	struct otto_l2_entry e;
-	int err = 0, idx;
+	int idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
 
@@ -329,47 +311,29 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
-	mutex_lock(&priv->reg_mutex);
+	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
+	idx = otto_l2_find(priv, seed, &e);
+	if (idx < 0)
+		return idx;
 
-	if (idx >= 0) {
-		struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
+	m = otto_fdb_uc_lookup(priv, idx);
+	if (m)
+		m->fdb_ref = false;
 
-		pr_debug("Found entry index %d, key %d and bucket %d\n", idx, idx >> 2, idx & 3);
-
-		if (m)
-			m->fdb_ref = false;
-
-		/* A route still forwarding through this address keeps it, as
-		 * the next hop it already is, reachable through no port of its
-		 * own.
-		 */
-		if (m && m->l3_refcount && e.next_hop) {
-			e.port = priv->r->port_ignore;
-			e.age = 0;
-		} else {
-			e.valid = false;
-		}
-
-		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
-		goto out;
-	}
-
-	/* Check CAM for spillover from hash buckets */
-	idx = otto_l2_find_cam_entry(priv, seed, true, &e);
-
-	if (idx >= 0) {
+	/* A route still forwarding through this address keeps it, as the next
+	 * hop it already is, reachable through no port of its own.
+	 */
+	if (m && m->l3_refcount && e.next_hop) {
+		e.port = priv->r->port_ignore;
+		e.age = 0;
+	} else {
 		e.valid = false;
-		priv->r->write_cam(idx, &e);
-		goto out;
 	}
-	err = -ENOENT;
 
-out:
-	mutex_unlock(&priv->reg_mutex);
+	otto_l2_write(priv, idx, &e);
 
-	return err;
+	return 0;
 }
 
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,
@@ -495,7 +459,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int err = 0, idx;
+	int idx;
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int mc_group;
@@ -514,58 +478,25 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 		return -EADDRNOTAVAIL;
 	}
 
-	mutex_lock(&priv->reg_mutex);
+	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+	idx = otto_l2_find_slot(priv, seed, &e);
+	if (idx < 0)
+		return idx;
 
-	/* Found an existing or empty entry */
-	if (idx >= 0) {
-		if (e.valid) {
-			pr_debug("Found an existing entry %016llx, mc_group %d\n",
-				 ether_addr_to_u64(e.mac), e.mc_portmask_index);
-			otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		} else {
-			pr_debug("New entry for seed %016llx\n", seed);
-			mc_group = otto_fdb_mc_group_alloc(priv, port);
-			if (mc_group < 0) {
-				err = -ENOTSUPP;
-				goto out;
-			}
-			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-			priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
-		}
-		goto out;
+	if (e.valid) {
+		otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
+		return 0;
 	}
 
-	/* Hash buckets full, try CAM */
-	idx = otto_l2_find_cam_entry(priv, seed, false, &e);
+	mc_group = otto_fdb_mc_group_alloc(priv, port);
+	if (mc_group < 0)
+		return -ENOSPC;
 
-	if (idx >= 0) {
-		if (e.valid) {
-			pr_debug("Found existing CAM entry %016llx, mc_group %d\n",
-				 ether_addr_to_u64(e.mac), e.mc_portmask_index);
-			otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		} else {
-			pr_debug("New entry\n");
-			mc_group = otto_fdb_mc_group_alloc(priv, port);
-			if (mc_group < 0) {
-				err = -ENOTSUPP;
-				goto out;
-			}
-			otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-			priv->r->write_cam(idx, &e);
-		}
-		goto out;
-	}
+	otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
+	otto_l2_write(priv, idx, &e);
 
-	err = -ENOTSUPP;
-
-out:
-	mutex_unlock(&priv->reg_mutex);
-	if (err)
-		dev_err(ds->dev, "failed to add MDB entry\n");
-
-	return err;
+	return 0;
 }
 
 int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
@@ -575,7 +506,7 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int err = 0, idx;
+	int idx;
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	u64 portmask;
@@ -594,37 +525,19 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 		return 0;
 	}
 
-	mutex_lock(&priv->reg_mutex);
+	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
+	idx = otto_l2_find(priv, seed, &e);
+	if (idx < 0)
+		return 0; /* TODO: Re-enable with a newer kernel: return idx; */
 
-	if (idx >= 0) {
-		pr_debug("Found entry index %d, key %d and bucket %d\n", idx, idx >> 2, idx & 3);
-		portmask = otto_fdb_mc_group_del_port(priv, e.mc_portmask_index, port);
-		if (!portmask) {
-			e.valid = false;
-			priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
-		}
-		goto out;
+	portmask = otto_fdb_mc_group_del_port(priv, e.mc_portmask_index, port);
+	if (!portmask) {
+		e.valid = false;
+		otto_l2_write(priv, idx, &e);
 	}
 
-	/* Check CAM for spillover from hash buckets */
-	idx = otto_l2_find_cam_entry(priv, seed, true, &e);
-
-	if (idx >= 0) {
-		portmask = otto_fdb_mc_group_del_port(priv, e.mc_portmask_index, port);
-		if (!portmask) {
-			e.valid = false;
-			priv->r->write_cam(idx, &e);
-		}
-		goto out;
-	}
-	/* TODO: Re-enable with a newer kernel: err = -ENOENT; */
-
-out:
-	mutex_unlock(&priv->reg_mutex);
-
-	return err;
+	return 0;
 }
 
 static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,

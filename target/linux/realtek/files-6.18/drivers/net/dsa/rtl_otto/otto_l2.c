@@ -150,80 +150,68 @@ static int otto_l2_hash_index(u32 key, int slot)
 	return slot > 3 ? ((key >> 14) & 0xffff) | (slot & 3) : ((key << 2) | slot) & 0xffff;
 }
 
-/* Uses the seed to identify a hash bucket in the L2 using the derived hash key and then loops
- * over the entries in the bucket until either a matching entry is found or an empty slot
- * Returns the filled in otto_l2_entry and the index in the bucket when an entry was found
- * when an empty slot was found and must exist is false, the index of the slot is returned
- * when no slots are available returns -1
+/* The readers return the seed of an entry in the low 60 bits */
+static bool otto_l2_seed_match(u64 entry, u64 seed)
+{
+	return (entry & GENMASK_ULL(59, 0)) == seed;
+}
+
+/* Look @seed up in its hash bucket, then in the CAM, which takes the entries of
+ * a full bucket. An entry stays in the CAM when its bucket frees up, so only a
+ * search of the whole CAM finds it absent. Return the L2 index of the entry,
+ * read into @e. Otherwise return -ENOENT if @must_exist, else the first free
+ * index, in the bucket before the CAM, with @e cleared, or -ENOSPC.
  */
-int otto_l2_find_hash_entry(struct otto_dsa_priv *priv, u64 seed,
-			    bool must_exist, struct otto_l2_entry *e)
+static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
+			  struct otto_l2_entry *e)
 {
 	u32 key = priv->r->l2_hash_key(priv, seed);
-	int free_slot = -1;
+	int free_idx = -ENOSPC;
 	u64 entry;
 
-	pr_debug("%s: using key %x, for seed %016llx\n", __func__, key, seed);
-	/* Loop over all entries in the hash-bucket and over the second block on 93xx SoCs */
 	for (int i = 0; i < priv->r->l2_bucket_size; i++) {
 		entry = priv->r->read_l2_entry_using_hash(key, i, e);
-		pr_debug("valid %d, mac %016llx\n", e->valid, ether_addr_to_u64(&e->mac[0]));
-
-		/* Remember the first free slot, but keep looking: the address
-		 * may be sitting further down the bucket.
-		 */
-		if (!e->valid) {
-			if (free_slot < 0)
-				free_slot = i;
-			continue;
-		}
-
-		if ((entry & 0x0fffffffffffffffULL) == seed)
+		if (e->valid && otto_l2_seed_match(entry, seed))
 			return otto_l2_hash_index(key, i);
+		if (!e->valid && free_idx < 0)
+			free_idx = otto_l2_hash_index(key, i);
 	}
 
-	if (must_exist || free_slot < 0)
-		return -1;
+	for (int idx = priv->l2_hash_rows; idx < priv->l2_rows; idx++) {
+		entry = otto_l2_read(priv, idx, e);
+		if (e->valid && otto_l2_seed_match(entry, seed))
+			return idx;
+		if (!e->valid && free_idx < 0)
+			free_idx = idx;
+	}
 
-	/* The loop leaves the last entry it read here, valid bit included.
-	 * Reading the free slot back does not undo that on RTL930x and
-	 * RTL931x, whose readers return as soon as the valid bit is clear.
+	if (must_exist)
+		return -ENOENT;
+
+	/* The readers of RTL930x and RTL931x return as soon as they see a
+	 * clear valid bit, leaving the rest of the last valid entry in @e.
 	 */
 	memset(e, 0, sizeof(*e));
 
-	return otto_l2_hash_index(key, free_slot);
+	return free_idx;
 }
 
-/* Uses the seed to identify an entry in the CAM by looping over all its entries
- * Returns the filled in otto_l2_entry and the index in the CAM when an entry was found
- * when an empty slot was found the index of the slot is returned
- * when no slots are available returns -1
- */
-int otto_l2_find_cam_entry(struct otto_dsa_priv *priv, u64 seed,
-			   bool must_exist, struct otto_l2_entry *e)
+/* Return the L2 index of the entry for @seed, read into @e, or -ENOENT */
+int otto_l2_find(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e)
 {
-	int idx = -1;
-	int cam_rows;
-	u64 entry;
+	return otto_l2_lookup(priv, seed, true, e);
+}
 
-	cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
-	if (cam_rows < 0)
-		return -1;
+/* Return the L2 index of the entry for @seed, or else of a free one */
+int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e)
+{
+	return otto_l2_lookup(priv, seed, false, e);
+}
 
-	for (int i = 0; i < cam_rows; i++) {
-		entry = priv->r->read_cam(i, e);
-		if (!must_exist && !e->valid) {
-			if (idx < 0) /* First empty entry? */
-				idx = i;
-			break;
-		} else if ((entry & 0x0fffffffffffffffULL) == seed) {
-			pr_debug("Found entry in CAM\n");
-			idx = i;
-			break;
-		}
-	}
-
-	return idx;
+/* Whether an L3 next hop can forward to the entry at L2 index @idx */
+bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
+{
+	return !otto_l2_in_cam(priv, idx);
 }
 
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid)
