@@ -1,0 +1,271 @@
+From 93620d864f0853d8215ca88186053f3a53f36228 Mon Sep 17 00:00:00 2001
+From: Rafal Boni <rafal.boni@gmail.com>
+Date: Mon, 7 Dec 2026 00:15:34 -0500
+Subject: [PATCH] leds: add Broadcom BCM4908 LED controller driver
+
+The BCM4908 LedControl block provides 32 parallel LED outputs.  SwData
+holds the output state (1 = on) and ParallelLedPolarity selects
+active-low or active-high wiring.  The hardware blink engine (hWLedEn and
+the per-LED flashRateCtrl nibbles) must be cleared to drive the outputs
+from software.
+
+Add an LED class driver for the block.  Each LED is a child node with its
+SwData bit index in "reg"; "active-low" selects the output polarity and
+does not invert SwData.
+
+Assisted-by: OpenCode:deepseek-v4.1-flash
+Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
+---
+ drivers/leds/Kconfig        |  10 ++
+ drivers/leds/Makefile       |   1 +
+ drivers/leds/leds-bcm4908.c | 215 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 226 insertions(+)
+ create mode 100644 drivers/leds/leds-bcm4908.c
+
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -135,6 +135,16 @@ config LEDS_AW2013
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called leds-aw2013.
+ 
++config LEDS_BCM4908
++	tristate "LED support for Broadcom BCM4908"
++	depends on LEDS_CLASS
++	depends on HAS_IOMEM
++	depends on OF
++	help
++	  This option enables support for the Broadcom BCM4908 LED
++	  controller.  It exposes the 32 parallel LED outputs as LED
++	  class devices.
++
+ config LEDS_BCM6328
+ 	tristate "LED Support for Broadcom BCM6328"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -17,6 +17,7 @@ obj-$(CONFIG_LEDS_APU)			+= leds-apu.o
+ obj-$(CONFIG_LEDS_ARIEL)		+= leds-ariel.o
+ obj-$(CONFIG_LEDS_AW200XX)		+= leds-aw200xx.o
+ obj-$(CONFIG_LEDS_AW2013)		+= leds-aw2013.o
++obj-$(CONFIG_LEDS_BCM4908)		+= leds-bcm4908.o
+ obj-$(CONFIG_LEDS_BCM6328)		+= leds-bcm6328.o
+ obj-$(CONFIG_LEDS_BCM6358)		+= leds-bcm6358.o
+ obj-$(CONFIG_LEDS_BD2606MVV)		+= leds-bd2606mvv.o
+--- /dev/null
++++ b/drivers/leds/leds-bcm4908.c
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Driver for the Broadcom BCM4908 LED controller (LedControl block)
++ *
++ * The controller has 32 parallel outputs.  SwData holds the output state
++ * (1 = on); ParallelLedPolarity selects active-low or active-high wiring.
++ * hWLedEn and flashRateCtrl control the hardware blink engine and must be
++ * cleared to drive the outputs from software.
++ *
++ * Register layout (offsets from the controller base):
++ *   0x00 glbCtrl             0x04 mask
++ *   0x08 hWLedEn             0x0c serialLedShiftSel
++ *   0x10 flashRateCtrl[4]    0x20 brightCtrl[4]
++ *   0x30 powerLedCfg         0x34 pledLut[2][16]
++ *   0xb4 HwPolarity          0xb8 SwData
++ *   0xbc SwPolarity          0xc0 ParallelLedPolarity
++ *   0xc4 SerialLedPolarity
++ */
++
++#include <linux/bits.h>
++#include <linux/io.h>
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++
++#define BCM4908_LED_GLB_CTRL		0x00
++#define BCM4908_LED_HW_LED_EN		0x08
++#define BCM4908_LED_FLASH_RATE_CTRL	0x10
++#define BCM4908_LED_BRIGHT_CTRL		0x20
++#define BCM4908_LED_SW_DATA		0xb8
++#define BCM4908_LED_PARALLEL_POLARITY	0xc0
++
++#define BCM4908_LED_MAX_COUNT		32
++
++/* Vendor defaults for the shared control registers. */
++#define BCM4908_LED_GLB_CTRL_DEFAULT	0x0000000a
++#define BCM4908_LED_BRIGHT_CTRL_DEFAULT	0x88888888
++
++struct bcm4908_leds {
++	void __iomem *base;
++	spinlock_t lock;
++};
++
++struct bcm4908_led {
++	struct led_classdev cdev;
++	struct bcm4908_leds *priv;
++	unsigned int pin;
++};
++
++static void bcm4908_led_set(struct bcm4908_led *led, bool on)
++{
++	unsigned long flags;
++	u32 mask = BIT(led->pin);
++	u32 val;
++
++	/*
++	 * SwData is the logical output value: 1 is on.  ParallelLedPolarity
++	 * takes care of active-low wiring.
++	 */
++	spin_lock_irqsave(&led->priv->lock, flags);
++	val = readl(led->priv->base + BCM4908_LED_SW_DATA);
++	if (on)
++		val |= mask;
++	else
++		val &= ~mask;
++	writel(val, led->priv->base + BCM4908_LED_SW_DATA);
++	spin_unlock_irqrestore(&led->priv->lock, flags);
++}
++
++static void bcm4908_led_brightness_set(struct led_classdev *cdev,
++				       enum led_brightness brightness)
++{
++	struct bcm4908_led *led = container_of(cdev, struct bcm4908_led, cdev);
++
++	bcm4908_led_set(led, brightness != LED_OFF);
++}
++
++static void bcm4908_leds_init(struct bcm4908_leds *priv,
++			      unsigned long described,
++			      unsigned long active_low)
++{
++	void __iomem *base = priv->base;
++	int i;
++
++	/*
++	 * Clear hWLedEn and the per-LED blink rates so every output is
++	 * software-controlled.
++	 */
++	writel(0, base + BCM4908_LED_HW_LED_EN);
++	for (i = 0; i < 4; i++)
++		writel(0, base + BCM4908_LED_FLASH_RATE_CTRL + i * 4);
++
++	/* Vendor defaults for the parallel output path. */
++	writel(BCM4908_LED_GLB_CTRL_DEFAULT, base + BCM4908_LED_GLB_CTRL);
++	for (i = 0; i < 4; i++)
++		writel(BCM4908_LED_BRIGHT_CTRL_DEFAULT,
++		       base + BCM4908_LED_BRIGHT_CTRL + i * 4);
++
++	/* All outputs off. */
++	writel(0, base + BCM4908_LED_SW_DATA);
++
++	/* ParallelLedPolarity is 0 for active-low, 1 for active-high. */
++	writel((u32)(described & ~active_low),
++	       base + BCM4908_LED_PARALLEL_POLARITY);
++}
++
++static int bcm4908_leds_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev_of_node(dev);
++	struct device_node *child;
++	struct bcm4908_leds *priv;
++	struct bcm4908_led *led;
++	unsigned long described = 0;
++	unsigned long active_low = 0;
++	enum led_default_state state;
++	u32 reg;
++	u32 swdata;
++	int err;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(priv->base))
++		return PTR_ERR(priv->base);
++
++	spin_lock_init(&priv->lock);
++
++	/* First pass: collect the polarity mask used by the block init. */
++	for_each_available_child_of_node(np, child) {
++		if (of_property_read_u32(child, "reg", &reg))
++			continue;
++		if (reg >= BCM4908_LED_MAX_COUNT) {
++			dev_err(dev, "invalid LED reg %u\n", reg);
++			continue;
++		}
++
++		described |= BIT(reg);
++		if (of_property_read_bool(child, "active-low"))
++			active_low |= BIT(reg);
++	}
++
++	/* Remember the firmware state for LEDs that ask to keep it. */
++	swdata = readl(priv->base + BCM4908_LED_SW_DATA);
++	bcm4908_leds_init(priv, described, active_low);
++
++	for_each_available_child_of_node_scoped(np, child) {
++		struct led_init_data init_data = {};
++
++		if (of_property_read_u32(child, "reg", &reg))
++			continue;
++		if (reg >= BCM4908_LED_MAX_COUNT)
++			continue;
++
++		led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
++		if (!led)
++			return -ENOMEM;
++
++		led->priv = priv;
++		led->pin = reg;
++
++		init_data.fwnode = of_fwnode_handle(child);
++
++		state = led_init_default_state_get(init_data.fwnode);
++		switch (state) {
++		case LEDS_DEFSTATE_ON:
++			led->cdev.brightness = LED_ON;
++			break;
++		case LEDS_DEFSTATE_KEEP:
++			led->cdev.brightness =
++				!!(swdata & BIT(reg)) ? LED_ON : LED_OFF;
++			break;
++		default:
++			led->cdev.brightness = LED_OFF;
++			break;
++		}
++
++		led->cdev.max_brightness = LED_ON;
++		led->cdev.brightness_set = bcm4908_led_brightness_set;
++		bcm4908_led_set(led, led->cdev.brightness != LED_OFF);
++
++		err = devm_led_classdev_register_ext(dev, &led->cdev,
++						     &init_data);
++		if (err) {
++			dev_err(dev, "failed to register LED %u: %d\n", reg,
++				err);
++			return err;
++		}
++	}
++
++	return 0;
++}
++
++static const struct of_device_id bcm4908_leds_of_match[] = {
++	{ .compatible = "brcm,bcm4908-leds", },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, bcm4908_leds_of_match);
++
++static struct platform_driver bcm4908_leds_driver = {
++	.probe = bcm4908_leds_probe,
++	.driver = {
++		.name = "leds-bcm4908",
++		.of_match_table = bcm4908_leds_of_match,
++	},
++};
++module_platform_driver(bcm4908_leds_driver);
++
++MODULE_AUTHOR("Rafal Boni <rafal.boni@gmail.com>");
++MODULE_DESCRIPTION("Broadcom BCM4908 LED controller");
++MODULE_LICENSE("GPL");
