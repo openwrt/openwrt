@@ -78,10 +78,14 @@ port_number() {
 		awk -v service="$1" '
 		{
 			sub(/#.*/, "")
-			if (NF >= 2 && $1 == service && $2 ~ /^[0-9]+\/udp$/) {
-				sub(/\/udp$/, "", $2)
-				print $2
-				exit
+			if (NF < 2 || $2 !~ /^[0-9]+\/udp$/)
+				next
+			for (i = 1; i <= NF; i++) {
+				if (i != 2 && $i == service) {
+					sub(/\/udp$/, "", $2)
+					print $2
+					exit
+				}
 			}
 		}
 		' /etc/services 2>/dev/null
