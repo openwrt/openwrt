@@ -1,0 +1,69 @@
+From 98d0ff8ead0db1575e1002f708aa137412face21 Mon Sep 17 00:00:00 2001
+From: Linus Walleij <linusw@kernel.org>
+Date: Sun, 20 Sep 2026 22:20:01 +0200
+Subject: [PATCH] net: ethernet: cortina: Scale Gemini RX queues to system
+ memory
+
+The default RX queues contain 512 descriptors per port. The shared
+software free queue is sized at twice their combined capacity, requiring
+4 MiB of page fragments even on Gemini systems with only 32 or 64 MiB of
+RAM.
+
+Choose smaller default RX queues on memory-constrained systems. Use 256
+descriptors per port and a 2 MiB free queue with at most 64 MiB of RAM,
+and 128 descriptors per port with a 1 MiB free queue with at most 32 MiB.
+Keep the existing defaults on systems with more memory.
+
+This preserves the existing relationship between RX descriptor capacity
+and the free queue. Users can still override the defaults with ethtool.
+
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -16,6 +16,7 @@
+ #include <linux/kernel.h>
+ #include <linux/bitmap.h>
+ #include <linux/init.h>
++#include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/net.h>
+ #include <linux/platform_device.h>
+@@ -37,6 +38,7 @@
+ #include <linux/skbuff.h>
+ #include <linux/phy.h>
+ #include <linux/crc32.h>
++#include <linux/sizes.h>
+ #include <linux/ethtool.h>
+ #include <linux/tcp.h>
+ #include <linux/u64_stats_sync.h>
+@@ -509,6 +511,17 @@ static int gmac_pick_rx_max_len(unsigned
+ 	return -1;
+ }
+ 
++static unsigned int gmac_pick_rxq_order(void)
++{
++	if (totalram_pages() <= (SZ_32M >> PAGE_SHIFT))
++		return DEFAULT_GMAC_RXQ_ORDER - 2;
++
++	if (totalram_pages() <= (SZ_64M >> PAGE_SHIFT))
++		return DEFAULT_GMAC_RXQ_ORDER - 1;
++
++	return DEFAULT_GMAC_RXQ_ORDER;
++}
++
+ static int gmac_init(struct net_device *netdev)
+ {
+ 	struct gemini_ethernet_port *port = netdev_priv(netdev);
+@@ -577,7 +590,7 @@ static int gmac_init(struct net_device *
+ 	writel(sw_weigh.bits32,
+ 	       port->dma_base + GMAC_TX_WEIGHTING_CTRL_1_REG);
+ 
+-	port->rxq_order = DEFAULT_GMAC_RXQ_ORDER;
++	port->rxq_order = gmac_pick_rxq_order();
+ 	port->txq_order = DEFAULT_GMAC_TXQ_ORDER;
+ 	port->rx_coalesce_nsecs = DEFAULT_RX_COALESCE_NSECS;
+ 
