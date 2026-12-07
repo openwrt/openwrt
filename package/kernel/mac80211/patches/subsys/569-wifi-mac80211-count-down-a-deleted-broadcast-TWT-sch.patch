@@ -91,7 +91,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -3316,6 +3316,12 @@ enum ieee80211_hw_flags {
+@@ -3321,6 +3321,12 @@ enum ieee80211_hw_flags {
   * 	The power level at idx 0 shall be the maximum positive power level.
   *
   * @max_txpwr_levels_idx: the maximum valid idx of 'tx_power_levels' list.
@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct ieee80211_hw {
  	struct ieee80211_conf conf;
-@@ -3354,6 +3360,7 @@ struct ieee80211_hw {
+@@ -3359,6 +3365,7 @@ struct ieee80211_hw {
  	u32 max_mtu;
  	const s8 *tx_power_levels;
  	u8 max_txpwr_levels_idx;
@@ -112,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  static inline bool _ieee80211_hw_check(struct ieee80211_hw *hw,
-@@ -6329,7 +6336,9 @@ void ieee80211_adv_ttlm_duration_set(str
+@@ -6334,7 +6341,9 @@ void ieee80211_adv_ttlm_duration_set(str
   * A driver that gets each Beacon frame from mac80211 at its TBTT calls this
   * before ieee80211_beacon_get(). mac80211 then writes the Target Wake Time
   * field of each broadcast TWT parameter set of a schedule of the link, see

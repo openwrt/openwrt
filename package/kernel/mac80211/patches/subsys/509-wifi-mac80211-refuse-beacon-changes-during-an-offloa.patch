@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -3089,6 +3089,28 @@ struct ieee80211_txq {
+@@ -3094,6 +3094,28 @@ struct ieee80211_txq {
   *	ieee80211_sta_register_airtime() for each station and AC at a
   *	regular interval, also with an airtime of 0.
   *
@@ -86,7 +86,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
   */
  enum ieee80211_hw_flags {
-@@ -3151,6 +3173,7 @@ enum ieee80211_hw_flags {
+@@ -3156,6 +3178,7 @@ enum ieee80211_hw_flags {
  	IEEE80211_HW_STRICT,
  	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
  	IEEE80211_HW_DEFERRED_AIRTIME_REPORT,
@@ -94,7 +94,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* keep last, obviously */
  	NUM_IEEE80211_HW_FLAGS
-@@ -4735,6 +4758,11 @@ struct ieee80211_flow_stats {
+@@ -4740,6 +4763,11 @@ struct ieee80211_flow_stats {
   *	resolve a path for hardware flow offloading
   * @can_activate_links: Checks if a specific active_links bitmap is
   *	supported by the driver.
@@ -106,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @change_vif_links: Change the valid links on an interface, note that while
   *	removing the old link information is still valid (link_conf pointer),
   *	but may immediately disappear after the function returns. The old or
-@@ -5243,6 +5271,8 @@ struct ieee80211_ops {
+@@ -5248,6 +5276,8 @@ struct ieee80211_ops {
  	bool (*can_activate_links)(struct ieee80211_hw *hw,
  				   struct ieee80211_vif *vif,
  				   u16 active_links);

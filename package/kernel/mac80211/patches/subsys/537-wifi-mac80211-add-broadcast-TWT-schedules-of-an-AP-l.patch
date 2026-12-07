@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4092,6 +4092,22 @@ enum ieee80211_reconfig_type {
+@@ -4097,6 +4097,22 @@ enum ieee80211_reconfig_type {
  };
  
  /**
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct ieee80211_prep_tx_info - prepare TX information
   * @duration: if non-zero, hint about the required duration,
   *	only used with the mgd_prepare_tx() method.
-@@ -4758,6 +4774,13 @@ struct ieee80211_flow_stats {
+@@ -4763,6 +4779,13 @@ struct ieee80211_flow_stats {
   *	twt structure.
   * @twt_teardown_request: Update the hw with TWT teardown request received
   *	from the peer.
@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @set_radar_background: Configure dedicated offchannel chain available for
   *	radar/CAC detection on some hw. This chain can't be used to transmit
   *	or receive frames and it is bounded to a running wdev.
-@@ -5279,6 +5302,11 @@ struct ieee80211_ops {
+@@ -5284,6 +5307,11 @@ struct ieee80211_ops {
  			      struct ieee80211_twt_setup *twt);
  	void (*twt_teardown_request)(struct ieee80211_hw *hw,
  				     struct ieee80211_sta *sta, u8 flowid);

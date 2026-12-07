@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4763,6 +4763,15 @@ struct ieee80211_flow_stats {
+@@ -4768,6 +4768,15 @@ struct ieee80211_flow_stats {
   *	ends the mapping itself and ignores a later report of it. cfg80211
   *	calls this only while no mapping is requested or established. This
   *	callback can sleep.
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @adv_ttlm_cancel: cancel the advertised TID-to-link mapping of the given
   *	cookie, when a link of the AP MLD stops before its end. cfg80211 calls
   *	this once for a mapping. The driver stops the mapping in the device if
-@@ -5248,6 +5257,9 @@ struct ieee80211_ops {
+@@ -5253,6 +5262,9 @@ struct ieee80211_ops {
  				struct cfg80211_adv_ttlm_params *params);
  	void (*adv_ttlm_cancel)(struct ieee80211_hw *hw,
  				struct ieee80211_vif *vif, u64 cookie);

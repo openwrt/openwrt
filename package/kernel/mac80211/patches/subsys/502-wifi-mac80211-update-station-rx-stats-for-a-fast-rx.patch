@@ -102,8 +102,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	u64_stats_add(&stats->bytes, orig_len);
  	u64_stats_update_end(&stats->syncp);
  
- 	ieee80211_flow_learn(rx);
-@@ -5241,6 +5258,9 @@ static bool ieee80211_invoke_fast_rx(str
+ 	if (status->no_flow_learn)
+@@ -5243,6 +5260,9 @@ static bool ieee80211_invoke_fast_rx(str
  		goto drop;
  
  	if (status->rx_flags & IEEE80211_RX_AMSDU) {

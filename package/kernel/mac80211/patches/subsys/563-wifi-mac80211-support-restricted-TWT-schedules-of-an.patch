@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 element_id;
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -4097,10 +4097,14 @@ enum ieee80211_reconfig_type {
+@@ -4102,10 +4102,14 @@ enum ieee80211_reconfig_type {
   * @params: the parameters that user space set
   * @start_tsf: TSF of the start of a service period, a multiple of 1024 us;
   *	the other service periods start a multiple of the TWT Wake Interval
@@ -103,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct ieee80211_btwt_sched {
  	struct cfg80211_broadcast_twt_settings params;
-@@ -4784,14 +4788,18 @@ struct ieee80211_flow_stats {
+@@ -4789,14 +4793,18 @@ struct ieee80211_flow_stats {
   * @add_btwt: Add a broadcast TWT schedule to an AP link, see
   *	%NL80211_CMD_ADD_BROADCAST_TWT. The driver can set @sched->start_tsf.
   *	mac80211 calls it again for each schedule after a hardware restart,
@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	membership when the driver returns an error, and calls it again for
   *	each membership after a hardware restart. This callback can sleep.
   * @btwt_sta_remove: End the membership of a station link in the broadcast
-@@ -5328,7 +5336,8 @@ struct ieee80211_ops {
+@@ -5333,7 +5341,8 @@ struct ieee80211_ops {
  	void (*del_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			 struct ieee80211_bss_conf *link_conf, u8 id);
  	int (*btwt_sta_add)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
@@ -134,7 +134,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	void (*btwt_sta_remove)(struct ieee80211_hw *hw,
  				struct ieee80211_vif *vif,
  				struct ieee80211_link_sta *link_sta, u8 id);
-@@ -6031,10 +6040,14 @@ void ieee80211_report_low_ack(struct iee
+@@ -6036,10 +6045,14 @@ void ieee80211_report_low_ack(struct iee
   * @mbssid_sta_prof_cntdwn.offs: positions of the counters; zero values
   *	should be ignored
   * @mbssid_sta_prof_cntdwn.link_conf: the link whose counter they carry
