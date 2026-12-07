@@ -1217,6 +1217,15 @@ define Device/dlink_dra-1360-a1
 endef
 TARGET_DEVICES += dlink_dra-1360-a1
 
+define Device/dragonglass_dgr7
+  $(Device/dsa-migration)
+  DEVICE_VENDOR := Dragonglass
+  DEVICE_MODEL := DGR7
+  DEVICE_PACKAGES := kmod-mt7603 kmod-mt76x2
+  IMAGE_SIZE := 7552k
+endef
+TARGET_DEVICES += dragonglass_dgr7
+
 define Device/dragonglass_dgx25
   $(Device/dsa-migration)
   DEVICE_VENDOR := Dragonglass
