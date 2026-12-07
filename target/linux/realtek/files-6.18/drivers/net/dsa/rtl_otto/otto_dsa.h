@@ -8,6 +8,7 @@
 #include <net/pkt_cls.h>
 
 #include <linux/soc/realtek/otto_table.h>
+#include <linux/xarray.h>
 
 #include "otto_l2.h"
 #include "otto_lag.h"
@@ -172,12 +173,6 @@ enum l2_entry_type {
 	L2_MULTICAST = 2,
 	IP4_MULTICAST = 3,
 	IP6_MULTICAST = 4,
-};
-
-/* What keeps one L2 unicast entry alive, by its L2 index */
-struct rtldsa_l2_uc {
-	bool fdb_ref:1;		/* written by an fdb handler */
-	u16 l3_refcount:15;	/* routes forwarding through it */
 };
 
 struct otto_l2_entry {
@@ -644,7 +639,9 @@ struct otto_dsa_priv {
 	 */
 	struct mutex counters_lock;
 
-	struct rtldsa_l2_uc *l2_uc_map;
+	/* What keeps the L2 entries, by L2 index, see otto_fdb.c */
+	struct xarray l2_holds;
+	u64 l2_hold_gen;
 	/* L2 indices below l2_hash_rows name hash table rows, the rest CAM rows */
 	int l2_hash_rows;
 	int l2_rows;

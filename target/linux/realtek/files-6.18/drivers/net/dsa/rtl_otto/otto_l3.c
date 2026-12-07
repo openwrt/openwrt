@@ -2237,8 +2237,6 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 
 	/* Update ROUTING table: map gateway-mac and switch-mac id to route id */
 	no_l2 = otto_fdb_nexthop_add(priv, &r->nh);
-	if (!no_l2)
-		r->nh.l2_installed = true;
 
 	/* The route names its gateway's entry now, through its L2 entry, and
 	 * the old row gave up the switch MAC entry it named
@@ -2528,8 +2526,7 @@ static void otto_l3_flow_nexthop_release(struct otto_l3_ctrl *ctrl,
 	if (err)
 		dev_warn(ctrl->dev, "unused flow next hop %u not reset: %d\n", nh->id, err);
 
-	if (nh->l2_installed)
-		otto_fdb_nexthop_del(ctrl->priv, nh);
+	otto_fdb_nexthop_del(ctrl->priv, nh);
 	otto_l3_intf_put(ctrl, nh->if_id);
 	otto_l3_dmac_put(ctrl, nh->dmac_id);
 	clear_bit(nh->id - MAX_ROUTES, ctrl->host_route_use_bm);
@@ -2595,7 +2592,6 @@ int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop 
 	err = otto_fdb_nexthop_add(priv, nh);
 	if (err)
 		goto release;
-	nh->l2_installed = true;
 
 	/* The hardware, rather than a CPU-port fallback, must have learnt the
 	 * neighbour on exactly the physical port selected by the flowtable.
@@ -3029,8 +3025,7 @@ static void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 	 * otto_l3_route_free() keeps its id.
 	 */
 	if (r->is_host_route || !ctrl->prefix_rows_stale) {
-		if (r->nh.l2_installed)
-			otto_fdb_nexthop_del(priv, &r->nh);
+		otto_fdb_nexthop_del(priv, &r->nh);
 
 		dev_dbg(ctrl->dev, "releasing packet counter %d\n", r->pr.packet_cntr);
 		otto_stats_packet_cntr_free(priv, r->pr.packet_cntr);

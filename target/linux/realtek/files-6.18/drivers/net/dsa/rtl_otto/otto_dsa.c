@@ -936,10 +936,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	err = otto_l2_table_init(priv);
 	if (err)
 		return dev_err_probe(dev, err, "no L2 table\n");
-	priv->l2_uc_map = devm_kcalloc(dev, priv->l2_rows, sizeof(*priv->l2_uc_map),
-				       GFP_KERNEL);
-	if (!priv->l2_uc_map)
-		return -ENOMEM;
+	err = otto_fdb_init(dev, priv);
+	if (err)
+		return err;
 
 	priv->ds = devm_kzalloc(dev, sizeof(*priv->ds), GFP_KERNEL);
 	if (!priv->ds)

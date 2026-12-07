@@ -5,7 +5,9 @@
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/seq_file.h>
+#include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/xarray.h>
 
 #include "otto_fdb.h"
 #include "otto_l2.h"
@@ -13,94 +15,141 @@
 #include "otto_lag.h"
 #include "otto_dsa.h"
 
-#define OTTO_FDB_L3_REFCOUNT_MAX	0x7fff
+/* What keeps an L2 entry in the table besides the switch: the bridge that
+ * added it, and the routes forwarding through it. The record of an L2 index
+ * stands for the key it was made for only. Once the row holds another key, the
+ * switch has dropped the entry and reused the row, and the holds went with it:
+ * the record starts over under a new generation, which no next hop of the old
+ * entry carries. Records change under reg_mutex.
+ */
+struct otto_l2_hold {
+	u64 seed;
+	u64 gen;
+	unsigned int routes;
+	bool fdb;
+};
 
-static struct rtldsa_l2_uc *otto_fdb_uc_lookup(struct otto_dsa_priv *priv, int idx)
+/* Holds a route keeps for good, as one with a stale prefix row does, end here */
+static void otto_fdb_holds_free(void *data)
 {
-	if (idx < 0 || idx >= priv->l2_rows)
-		return NULL;
+	struct otto_dsa_priv *priv = data;
+	struct otto_l2_hold *h;
+	unsigned long idx;
 
-	return &priv->l2_uc_map[idx];
+	xa_for_each(&priv->l2_holds, idx, h)
+		kfree(h);
+	xa_destroy(&priv->l2_holds);
 }
 
-/* The count pins at its ceiling rather than wrapping: an entry that reached it
- * is never freed by the driver again, which leaks a row but never hands a live
- * one to somebody else.
- */
-static void otto_fdb_uc_get(struct otto_dsa_priv *priv, int idx)
+int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv)
 {
-	struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
+	xa_init(&priv->l2_holds);
 
-	if (!m)
-		return;
+	return devm_add_action_or_reset(dev, otto_fdb_holds_free, priv);
+}
 
-	if (m->l3_refcount == OTTO_FDB_L3_REFCOUNT_MAX) {
-		dev_warn_once(priv->dev, "L2 entry %d has too many routes to count\n", idx);
-		return;
+/* The record of the entry at @idx, if it stands for @seed */
+static struct otto_l2_hold *otto_fdb_hold_find(struct otto_dsa_priv *priv,
+					       int idx, u64 seed)
+{
+	struct otto_l2_hold *h;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	h = xa_load(&priv->l2_holds, idx);
+
+	return h && h->seed == seed ? h : NULL;
+}
+
+/* The record of the entry at @idx, which holds @seed or is about to. One that
+ * stands for another key is left from an entry the switch dropped.
+ */
+static struct otto_l2_hold *otto_fdb_hold_claim(struct otto_dsa_priv *priv,
+						int idx, u64 seed)
+{
+	struct otto_l2_hold *h;
+	int err;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	h = xa_load(&priv->l2_holds, idx);
+	if (h && h->seed == seed)
+		return h;
+
+	if (!h) {
+		h = kzalloc(sizeof(*h), GFP_KERNEL);
+		if (!h)
+			return ERR_PTR(-ENOMEM);
+
+		err = xa_err(xa_store(&priv->l2_holds, idx, h, GFP_KERNEL));
+		if (err) {
+			kfree(h);
+			return ERR_PTR(err);
+		}
 	}
 
-	m->l3_refcount++;
+	*h = (struct otto_l2_hold){ .seed = seed, .gen = ++priv->l2_hold_gen };
+
+	return h;
 }
 
-static void otto_fdb_uc_put(struct otto_dsa_priv *priv, int idx)
+static void otto_fdb_hold_put(struct otto_dsa_priv *priv, int idx,
+			      struct otto_l2_hold *h)
 {
-	struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
-
-	if (!m || !m->l3_refcount || m->l3_refcount == OTTO_FDB_L3_REFCOUNT_MAX)
+	if (h->routes || h->fdb)
 		return;
 
-	m->l3_refcount--;
+	xa_erase(&priv->l2_holds, idx);
+	kfree(h);
 }
 
-/* Give the row back once nothing forwards through it any more. @e has to be a
- * fresh read of the row at nh->l2_id.
- */
-static void otto_fdb_uc_release_row(struct otto_dsa_priv *priv,
-				    struct otto_l3_nexthop *nh,
-				    struct otto_l2_entry *e)
+/* The record a next hop holds its entry by, while that hold still counts */
+static struct otto_l2_hold *otto_fdb_nexthop_hold(struct otto_dsa_priv *priv,
+						  struct otto_l3_nexthop *nh)
 {
-	struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, nh->l2_id);
+	struct otto_l2_hold *h;
 
-	/* Another route is still forwarding through this entry: it has to stay
-	 * exactly as it is, next hop and route id included.
-	 */
-	if (m && m->l3_refcount)
-		return;
+	lockdep_assert_held(&priv->reg_mutex);
 
-	/* The bridge put this address here as well, so the entry stays; it
-	 * just stops being a next hop.
-	 */
-	if (e->is_static && (!m || !m->fdb_ref))
-		e->valid = false;
-	e->next_hop = false;
-	/* A DMAC entry or a route id takes that field on the families that
-	 * keep one, so what goes back is the relay VID, which the row still
-	 * carries either way.
-	 */
-	e->vid = e->rvid;
+	if (!nh->l2_hold)
+		return NULL;
 
-	otto_l2_write(priv, nh->l2_id, e);
+	h = xa_load(&priv->l2_holds, nh->l2_id);
+
+	return h && h->gen == nh->l2_hold ? h : NULL;
 }
 
-/* Release a reference taken on a remembered index. The switch drops rows on
- * its own, by ageing and by the per-port flush the bridge asks for, and
- * whoever claims one next counts itself from zero: that count is not ours to
- * spend. Search on the seed the reference was taken on, because the caller has
- * already overwritten the address.
+/* Drop the hold of a next hop, and give its entry back once nothing forwards
+ * through it any more
  */
-static void otto_fdb_uc_put_row(struct otto_dsa_priv *priv,
-				struct otto_l3_nexthop *nh)
+static void otto_fdb_nexthop_release(struct otto_dsa_priv *priv,
+				     struct otto_l3_nexthop *nh)
 {
+	struct otto_l2_hold *h = otto_fdb_nexthop_hold(priv, nh);
 	struct otto_l2_entry e = {};
 
-	if (otto_l2_find(priv, nh->l2_seed, &e) != nh->l2_id)
+	nh->l2_hold = 0;
+	if (!h || --h->routes)
 		return;
 
-	if (!e.next_hop)
-		return;
+	/* The switch may have dropped the entry, and the row is not ours then */
+	if (otto_l2_find(priv, h->seed, &e) == nh->l2_id && e.next_hop) {
+		/* The bridge put this address here as well, so the entry
+		 * stays; it just stops being a next hop.
+		 */
+		if (e.is_static && !h->fdb)
+			e.valid = false;
+		e.next_hop = false;
+		/* A DMAC entry or a route id takes that field on the families
+		 * that keep one, so what goes back is the relay VID, which the
+		 * row still carries either way.
+		 */
+		e.vid = e.rvid;
 
-	otto_fdb_uc_put(priv, nh->l2_id);
-	otto_fdb_uc_release_row(priv, nh, &e);
+		otto_l2_write(priv, nh->l2_id, &e);
+	}
+
+	otto_fdb_hold_put(priv, nh->l2_id, h);
 }
 
 /* Add an L2 nexthop entry for the L3 routing system / PIE forwarding in the SoC
@@ -113,12 +162,13 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
 	u64 seed = priv->r->l2_hash_seed(nh->mac, nh->rvid);
+	struct otto_l2_hold *h;
 	int idx;
 
 	pr_debug("%s searching for %08llx vid %d, seed: %016llx\n",
 		 __func__, nh->mac, nh->rvid, seed);
 
-	/* The search, the count and the write are one step: anything else may
+	/* The search, the hold and the write are one step: anything else may
 	 * claim the entry we settled on in between.
 	 */
 	guard(mutex)(&priv->reg_mutex);
@@ -135,18 +185,21 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 	 * the next hops cannot name.
 	 */
 	if (idx < 0 || !otto_l2_nexthop_reaches(priv, idx)) {
-		if (nh->l2_installed)
-			otto_fdb_uc_put_row(priv, nh);
-		nh->l2_installed = false;
+		otto_fdb_nexthop_release(priv, nh);
 		return -ENOENT;
 	}
 
-	/* Found an existing entry, make it a nexthop entry */
-	if (nh->l2_installed && nh->l2_id != idx)
-		otto_fdb_uc_put_row(priv, nh);
+	h = otto_fdb_nexthop_hold(priv, nh);
+	if (!h || nh->l2_id != idx || h->seed != seed) {
+		otto_fdb_nexthop_release(priv, nh);
 
-	if (!nh->l2_installed || nh->l2_id != idx)
-		otto_fdb_uc_get(priv, idx);
+		h = otto_fdb_hold_claim(priv, idx, seed);
+		if (IS_ERR(h))
+			return PTR_ERR(h);
+
+		h->routes++;
+		nh->l2_hold = h->gen;
+	}
 
 	nh->l2_id = idx;
 	nh->l2_seed = seed;
@@ -178,49 +231,18 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 {
 	struct otto_l2_entry e = {};
 
-	if (!nh->l2_installed)
-		return false;
-
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_l2_find(priv, nh->l2_seed, &e) == nh->l2_id &&
+	return otto_fdb_nexthop_hold(priv, nh) &&
+	       otto_l2_find(priv, nh->l2_seed, &e) == nh->l2_id &&
 	       e.next_hop && e.port == nh->port;
 }
 
-/* Removes a Layer 2 next hop entry in the forwarding database
- * If it was static, the entire entry is removed, otherwise the nexthop bit is cleared
- * and we wait until the entry ages out
- */
-int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
-	struct otto_l2_entry e = {};
-	int idx;
-
 	guard(mutex)(&priv->reg_mutex);
 
-	/* Search on the seed the installer claimed the row on, because the
-	 * caller replaces the address before every install. Landing on the
-	 * recorded index answers both questions at once: the row still holds
-	 * the address that was installed, and it is still the same row. A
-	 * negative index means the address has left the table altogether.
-	 */
-	idx = otto_l2_find(priv, nh->l2_seed, &e);
-	if (idx != nh->l2_id) {
-		dev_err(priv->dev, "next hop %d is at %d now, not removing it\n",
-			nh->l2_id, idx);
-		return -ESTALE;
-	}
-
-	if (!e.next_hop) {
-		dev_err(priv->dev, "next hop %d is no longer one, leaving it alone\n",
-			nh->l2_id);
-		return -ESTALE;
-	}
-
-	otto_fdb_uc_put(priv, nh->l2_id);
-	otto_fdb_uc_release_row(priv, nh, &e);
-
-	return 0;
+	otto_fdb_nexthop_release(priv, nh);
 }
 
 static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
@@ -256,7 +278,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(addr);
-	struct rtldsa_l2_uc *m;
+	struct otto_l2_hold *h;
 	struct otto_l2_entry e;
 	int idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
@@ -278,15 +300,10 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	if (idx < 0)
 		return idx;
 
-	m = otto_fdb_uc_lookup(priv, idx);
-	if (m) {
-		/* A slot nobody had claimed carries whatever its last owner
-		 * left behind.
-		 */
-		if (!e.valid)
-			*m = (struct rtldsa_l2_uc){};
-		m->fdb_ref = true;
-	}
+	h = otto_fdb_hold_claim(priv, idx, seed);
+	if (IS_ERR(h))
+		return PTR_ERR(h);
+	h->fdb = true;
 
 	otto_fdb_uc_entry_setup(&e, port, vid, mac);
 	otto_l2_write(priv, idx, &e);
@@ -300,7 +317,7 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(addr);
-	struct rtldsa_l2_uc *m;
+	struct otto_l2_hold *h;
 	struct otto_l2_entry e;
 	int idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
@@ -317,14 +334,14 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	if (idx < 0)
 		return idx;
 
-	m = otto_fdb_uc_lookup(priv, idx);
-	if (m)
-		m->fdb_ref = false;
+	h = otto_fdb_hold_find(priv, idx, seed);
+	if (h)
+		h->fdb = false;
 
 	/* A route still forwarding through this address keeps it, as the next
 	 * hop it already is, reachable through no port of its own.
 	 */
-	if (m && m->l3_refcount && e.next_hop) {
+	if (h && h->routes && e.next_hop) {
 		e.port = priv->r->port_ignore;
 		e.age = 0;
 	} else {
@@ -332,6 +349,8 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	}
 
 	otto_l2_write(priv, idx, &e);
+	if (h)
+		otto_fdb_hold_put(priv, idx, h);
 
 	return 0;
 }

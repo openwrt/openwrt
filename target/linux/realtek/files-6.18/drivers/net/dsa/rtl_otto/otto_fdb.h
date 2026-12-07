@@ -22,8 +22,10 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db);
 
+int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv);
+
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
-int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
+void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 
 void otto_fdb_dbgfs_init(struct otto_dsa_priv *priv);
