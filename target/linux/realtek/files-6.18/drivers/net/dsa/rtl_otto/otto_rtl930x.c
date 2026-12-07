@@ -23,6 +23,8 @@
 
 #define RTL930X_PRI_SEL_PORT_PRI(p)		(0x9AE8 + (((p) / 10) * 4))
 
+#define RTL930X_SFLOW_CTRL			(0xBEA0)
+
 #define RTL930X_TRK_HASH_CTRL			(0x9F80)
 #define RTL930X_TRK_CTRL			(0x9F88)
 
@@ -496,6 +498,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.qos_queue_drops_update = otto_qos_930x_queue_drops_update,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
+	.sflow_ctrl = RTL930X_SFLOW_CTRL,
 	.qos_init = otto_qos_930x_init,
 	.pri_sel_port_pri = RTL930X_PRI_SEL_PORT_PRI(0),
 	.pri_sel_remap_dscp = RTL930X_REMAP_DSCP(0),

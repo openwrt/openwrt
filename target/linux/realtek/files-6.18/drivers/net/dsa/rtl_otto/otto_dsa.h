@@ -130,6 +130,8 @@ struct otto_dsa_queue {
 	u8 ets_weight;
 };
 
+struct psample_group;
+
 struct otto_dsa_port {
 	bool enable:1;
 	bool phy:1;
@@ -139,6 +141,14 @@ struct otto_dsa_port {
 	bool vlan_filtering:1;
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
+	unsigned long sample_cookie;
+	struct psample_group __rcu *sample_group;
+	u32 sample_rate;
+	u32 sample_trunc;
+	u8 sample_user_cookie[TC_COOKIE_MAX_SIZE];
+	u8 sample_user_cookie_len;
+	u16 pie_rules;
+	u8 ingress_mirrors;
 	u32 ets_handle;
 	u16 ets_children;
 	bool ets_offloadable;
@@ -548,6 +558,7 @@ struct otto_dsa_cfg {
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
+	int sflow_ctrl;
 	void (*qos_init)(struct otto_dsa_priv *priv);
 	int (*trk_mbr_ctr)(int group);
 	void (*lag_switch_init)(struct otto_dsa_priv *priv);
