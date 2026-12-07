@@ -125,7 +125,6 @@ const struct rtldsa_config rtldsa_839x_cfg = {
 	.n_mst = 256,
 	.num_lag_ids = 16,
 	.cpu_port = RTL839X_CPU_PORT,
-	.fib_entries = 16384,
 	.l2_uc_tbl = RTL8390_TBL_L2_UC,
 	.l2_cam_tbl = RTL8390_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL839X_STAT_PORT_RST,

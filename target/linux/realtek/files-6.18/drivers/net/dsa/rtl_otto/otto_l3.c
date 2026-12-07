@@ -4623,15 +4623,14 @@ static int otto_l3_930x_nexthop_show(struct seq_file *m, void *v)
 {
 	struct otto_l3_ctrl *ctrl = m->private;
 	struct otto_dsa_priv *priv = ctrl->priv;
-	int l2_rows, rows;
+	int rows;
 
 	seq_puts(m,
 		 "NH_ID DMAC_IDX INTF  VID SMAC              V NH STATIC TRK PORT MAC               RVID NH_RID\n");
 
 	rows = otto_table_rows(RTL9300_TBL_L3_NEXTHOP);
-	l2_rows = otto_table_rows(RTL9300_TBL_L2_UC);
-	if (rows < 0 || l2_rows < 0)
-		return rows < 0 ? rows : l2_rows;
+	if (rows < 0)
+		return rows;
 
 	for (int idx = 0; idx < rows; idx++) {
 		struct otto_l2_entry e = {};
@@ -4658,7 +4657,7 @@ static int otto_l3_930x_nexthop_show(struct seq_file *m, void *v)
 		/* The field also carries the three values that name an action
 		 * instead of an entry, and they are all above the table.
 		 */
-		if (dmac_idx >= l2_rows) {
+		if (dmac_idx >= priv->l2_rows) {
 			seq_printf(m, " %s\n",
 				   dmac_idx == 0x7fff ? "drop" :
 				   dmac_idx == 0x7ffe ? "trap to CPU" :
@@ -4667,7 +4666,7 @@ static int otto_l3_930x_nexthop_show(struct seq_file *m, void *v)
 			continue;
 		}
 
-		priv->r->read_l2_entry_using_hash(dmac_idx >> 2, dmac_idx & 0x3, &e);
+		otto_l2_read(priv, dmac_idx, &e);
 		if (!e.valid) {
 			seq_puts(m, " 0  -      -   -    -                 -    -      -\n");
 			continue;
@@ -4910,7 +4909,7 @@ static int otto_l3_839x_route_show(struct seq_file *m, void *v)
 
 		seq_printf(m, "%4d %-48s %6d", RTL839X_PIE_L3_FIRST + idx, dst, pr.fwd_data);
 
-		priv->r->read_l2_entry_using_hash(pr.fwd_data >> 2, pr.fwd_data & 0x3, &e);
+		otto_l2_read(priv, pr.fwd_data, &e);
 		if (!e.valid) {
 			seq_puts(m, " 0  -    -                 -    -     -                 -      -");
 		} else {

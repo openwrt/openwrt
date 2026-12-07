@@ -5,7 +5,6 @@
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/seq_file.h>
-#include <linux/soc/realtek/otto_table.h>
 #include <linux/string.h>
 
 #include "otto_fdb.h"
@@ -16,12 +15,9 @@
 
 #define OTTO_FDB_L3_REFCOUNT_MAX	0x7fff
 
-/* RTL931x hashes its second block into rows the fib_entries count does not
- * reach, so an index can fall outside the map and is simply not tracked.
- */
 static struct rtldsa_l2_uc *otto_fdb_uc_lookup(struct otto_dsa_priv *priv, int idx)
 {
-	if (idx < 0 || idx >= priv->r->fib_entries)
+	if (idx < 0 || idx >= priv->l2_rows)
 		return NULL;
 
 	return &priv->l2_uc_map[idx];
@@ -83,7 +79,7 @@ static void otto_fdb_uc_release_row(struct otto_dsa_priv *priv,
 	 */
 	e->vid = e->rvid;
 
-	priv->r->write_l2_entry_using_hash(priv, nh->l2_id >> 2, nh->l2_id & 0x3, e);
+	otto_l2_write(priv, nh->l2_id, e);
 }
 
 /* Release a reference taken on a remembered index. The switch drops rows on
@@ -169,14 +165,14 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 		if (e.nh_route_id == nh->dmac_id)
 			return 0;
 		e.nh_route_id = nh->dmac_id;
-		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
+		otto_l2_write(priv, idx, &e);
 		return 0;
 	}
 	e.next_hop = true;
 	e.nh_route_id = nh->dmac_id;		/* DMAC entry or route ID takes place of VID */
 	e.nh_vlan_target = false;
 
-	priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
+	otto_l2_write(priv, idx, &e);
 
 	return 0;
 }
@@ -201,13 +197,9 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
-	u32 key = nh->l2_id >> 2;
-	int i = nh->l2_id & 0x3;
 	int idx;
 
 	guard(mutex)(&priv->reg_mutex);
-
-	dev_dbg(priv->dev, "next hop %d sits at key %d, index %d\n", nh->l2_id, key, i);
 
 	/* Search on the seed the installer claimed the row on, because the
 	 * caller replaces the address before every install. Landing on the
@@ -384,25 +376,16 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		       dsa_fdb_dump_cb_t *cb, void *data)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-	int uc_rows, cam_rows;
 
-	uc_rows = otto_table_rows(priv->r->l2_uc_tbl);
-	if (uc_rows < 0)
-		return uc_rows;
+	guard(mutex)(&priv->reg_mutex);
 
-	cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
-	if (cam_rows < 0)
-		return cam_rows;
-
-	mutex_lock(&priv->reg_mutex);
-
-	for (int i = 0; i < uc_rows; i++) {
+	for (int i = 0; i < priv->l2_rows; i++) {
 		struct otto_l2_entry e = {};
 
 		if (!((i + 1) % 64))
 			cond_resched();
 
-		priv->r->read_l2_entry_using_hash(i >> 2, i & 0x3, &e);
+		otto_l2_read(priv, i, &e);
 
 		if (!e.valid || e.type != L2_UNICAST || e.is_trunk)
 			continue;
@@ -410,20 +393,6 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		if (e.port == port || e.port == priv->r->port_ignore)
 			cb(e.mac, e.rvid, e.is_static, data);
 	}
-
-	for (int i = 0; i < cam_rows; i++) {
-		struct otto_l2_entry e = {};
-
-		priv->r->read_cam(i, &e);
-
-		if (!e.valid || e.type != L2_UNICAST || e.is_trunk)
-			continue;
-
-		if (e.port == port)
-			cb(e.mac, e.rvid, e.is_static, data);
-	}
-
-	mutex_unlock(&priv->reg_mutex);
 
 	return 0;
 }
@@ -725,45 +694,23 @@ static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,
 static int otto_fdb_show(struct seq_file *m, void *v)
 {
 	struct otto_dsa_priv *priv = m->private;
-	int uc_rows, cam_rows;
-
-	uc_rows = otto_table_rows(priv->r->l2_uc_tbl);
-	if (uc_rows < 0)
-		return uc_rows;
-
-	cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
-	if (cam_rows < 0)
-		return cam_rows;
 
 	guard(mutex)(&priv->reg_mutex);
 
-	/* With a position below 4, read_l2_entry_using_hash() reads row
-	 * (bucket << 2 | pos) on every family, so this walk visits each row
-	 * once, the second hash block of RTL930x/RTL931x included.
-	 */
-	for (int i = 0; i < uc_rows; i++) {
+	for (int i = 0; i < priv->l2_rows; i++) {
 		struct otto_l2_entry e = {};
-
-		priv->r->read_l2_entry_using_hash(i >> 2, i & 0x3, &e);
-
-		if (e.valid) {
-			seq_printf(m, "Hash table bucket %d index %d ", i >> 2, i & 0x3);
-			otto_fdb_dump_entry(m, priv, &e);
-		}
 
 		if (!((i + 1) % 64))
 			cond_resched();
-	}
 
-	for (int i = 0; i < cam_rows; i++) {
-		struct otto_l2_entry e = {};
-
-		priv->r->read_cam(i, &e);
-
+		otto_l2_read(priv, i, &e);
 		if (!e.valid)
 			continue;
 
-		seq_printf(m, "CAM index %d ", i);
+		if (i < priv->l2_hash_rows)
+			seq_printf(m, "Hash table bucket %d index %d ", i >> 2, i & 0x3);
+		else
+			seq_printf(m, "CAM index %d ", i - priv->l2_hash_rows);
 		otto_fdb_dump_entry(m, priv, &e);
 	}
 

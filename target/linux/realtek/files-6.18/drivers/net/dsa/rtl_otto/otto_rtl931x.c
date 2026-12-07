@@ -374,7 +374,6 @@ const struct rtldsa_config rtldsa_931x_cfg = {
 	.n_mst = 128,
 	.num_lag_ids = 16,
 	.cpu_port = RTL931X_CPU_PORT,
-	.fib_entries = 16384, /* TODO: has 32K but code cannot handle that */
 	.l2_uc_tbl = RTL9310_TBL_L2_UC,
 	.l2_cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL931X_STAT_PORT_RST,

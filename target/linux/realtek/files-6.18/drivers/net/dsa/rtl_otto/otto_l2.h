@@ -40,7 +40,7 @@ enum otto_l2_action {
 #define RTL930X_L2_PORT_DABLK_CTRL		(0x9060)
 
 /* ToDo: MAX_MC_GROUPS could be increased
- * 838x/839x/930x/931x -> 8192/16384/16384/32768 entries (priv->fib_entries)
+ * 838x/839x/930x/931x -> 8192/16384/16384/32768 entries (priv->l2_hash_rows)
  * They are shared with unicast entries
  */
 #define MAX_MC_GROUPS 512
@@ -59,6 +59,10 @@ enum otto_l2_action {
 
 /* Returns the L2 ageing time in seconds. */
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
+int otto_l2_table_init(struct otto_dsa_priv *priv);
+u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
+void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
+
 int otto_l2_find_hash_entry(struct otto_dsa_priv *priv, u64 seed,
 			    bool must_exist, struct otto_l2_entry *e);
 int otto_l2_find_cam_entry(struct otto_dsa_priv *priv, u64 seed,

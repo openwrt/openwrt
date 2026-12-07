@@ -396,7 +396,6 @@ const struct rtldsa_config rtldsa_930x_cfg = {
 	.n_mst = 64,
 	.num_lag_ids = 16,
 	.cpu_port = RTL930X_CPU_PORT,
-	.fib_entries = 16384,
 	.l2_uc_tbl = RTL9300_TBL_L2_UC,
 	.l2_cam_tbl = RTL9300_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL930X_STAT_PORT_RST,

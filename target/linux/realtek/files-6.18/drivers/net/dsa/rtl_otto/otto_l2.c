@@ -103,6 +103,48 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 	return t;
 }
 
+int otto_l2_table_init(struct otto_dsa_priv *priv)
+{
+	int hash_rows = otto_table_rows(priv->r->l2_uc_tbl);
+	int cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
+
+	if (hash_rows < 0)
+		return hash_rows;
+	if (cam_rows < 0)
+		return cam_rows;
+
+	priv->l2_hash_rows = hash_rows;
+	priv->l2_rows = hash_rows + cam_rows;
+
+	return 0;
+}
+
+static bool otto_l2_in_cam(struct otto_dsa_priv *priv, int idx)
+{
+	return idx >= priv->l2_hash_rows;
+}
+
+/* Read the entry at L2 index @idx and return the seed it is looked up by, or 0
+ * if it is not valid. With a position below 4, read_l2_entry_using_hash() reads
+ * row (bucket << 2 | pos) on every family, the second hash block of RTL930x and
+ * RTL931x included.
+ */
+u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	if (otto_l2_in_cam(priv, idx))
+		return priv->r->read_cam(idx - priv->l2_hash_rows, e);
+
+	return priv->r->read_l2_entry_using_hash(idx >> 2, idx & 0x3, e);
+}
+
+void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	if (otto_l2_in_cam(priv, idx))
+		priv->r->write_cam(idx - priv->l2_hash_rows, e);
+	else
+		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+}
+
 static int otto_l2_hash_index(u32 key, int slot)
 {
 	return slot > 3 ? ((key >> 14) & 0xffff) | (slot & 3) : ((key << 2) | slot) & 0xffff;
