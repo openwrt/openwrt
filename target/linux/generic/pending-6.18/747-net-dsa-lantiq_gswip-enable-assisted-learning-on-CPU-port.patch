@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peter Zahradnik <petzah@znik.co.uk>
+Date: Sat, 5 Dec 2026 00:17:21 +0000
+Subject: [PATCH 3/3] net: dsa: lantiq_gswip: enable assisted learning on CPU
+ port
+
+The switch only learns the source addresses of frames sent by the CPU
+in FID 0, not in the FID of the bridge. When a station roams from
+behind a user port, such as the uplink to another access point, to a
+foreign bridge port such as Wi-Fi, the entry learned on the user port
+stays, and frames for the station arriving on that port are dropped
+until it ages out. The client then loses its DHCP replies.
+
+Set ds->assisted_learning_on_cpu_port, so that DSA installs addresses
+learned on foreign ports as static entries on the CPU port, which
+replace the stale entry.
+
+The entry covers all VLANs of a bridge, as they share one FID. The
+static entries also take space in the 2048 entry MAC bridging table, as
+with other drivers using assisted learning. The driver does not detect
+a failed insert: once the table or a hash bucket is full, further
+entries are dropped without an error and still reported as offloaded,
+and addresses the switch learns on its own ports no longer fit. Frames
+for addresses missing from the table are flooded, including to the CPU
+port, so they are still delivered. In a test on a BT Home Hub 5A, 2045
+of 3000 addresses were installed. The bridge option fdb_max_learned can
+limit their number.
+
+Without commit 21c3237c60c3 ("net: dsa: lantiq_gswip: remove legacy
+configure_vlan_while_not_filtering option"), as in OpenWrt's 6.12 and
+6.18, only VLAN-aware bridges need this. VLAN-unaware ones learn in
+FID 0 there, where the switch already learns frames sent by the CPU.
+
+Tested on a BT Home Hub 5A (GSWIP 2.1) with kernels 6.12 and 6.18, as a
+wired access point with a VLAN-aware bridge.
+
+Fixes: 8206e0ce96b3 ("net: dsa: lantiq: Add VLAN unaware bridge offloading")
+Link: https://github.com/openwrt/openwrt/issues/11650
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Peter Zahradnik <petzah@znik.co.uk>
+---
+ drivers/net/dsa/lantiq/lantiq_gswip.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.c
+@@ -686,6 +686,7 @@ static int gswip_setup(struct dsa_switch
+ 	ds->fdb_isolation = true;
+ 	ds->max_num_bridges = ARRAY_SIZE(priv->vlans) -
+ 			      priv->hw_info->max_ports;
++	ds->assisted_learning_on_cpu_port = true;
+ 
+ 	return 0;
+ }
