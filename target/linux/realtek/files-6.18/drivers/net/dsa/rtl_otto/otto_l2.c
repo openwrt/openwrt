@@ -881,7 +881,8 @@ int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 	u32 val;
 	int err;
 
-	val = BIT(28) | BIT(25) | (port << 6);
+	/* STS, PORT_CMP and ENTRY_TYPE: only dynamic unicast entries of the port */
+	val = BIT(28) | BIT(25) | BIT(24) | (port << 6);
 	if (vid >= 0)
 		val |= BIT(26) | (vid << 12);
 
@@ -1324,6 +1325,7 @@ int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 	val = 0;
 	val |= BIT(26); /* compare port id */
+	val |= BIT(24); /* entry type: dynamic only */
 	val |= BIT(30); /* status - trigger flush */
 	if (vid >= 0) {
 		val |= BIT(28); /* compare VID */
@@ -1765,6 +1767,7 @@ int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 	val = 0;
 	val |= port << 11;
 	val |= BIT(24); /* compare port id */
+	val |= BIT(22); /* entry type: dynamic only */
 	val |= BIT(28); /* status - trigger flush */
 	if (vid >= 0) {
 		err = regmap_write(priv->map, RTL931X_L2_TBL_FLUSH_CTRL + 4, vid << 20);
