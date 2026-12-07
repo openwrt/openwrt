@@ -211,7 +211,7 @@ int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry
 /* Whether an L3 next hop can forward to the entry at L2 index @idx */
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
 {
-	return !otto_l2_in_cam(priv, idx);
+	return priv->r->l2_cam_nexthop || !otto_l2_in_cam(priv, idx);
 }
 
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid)

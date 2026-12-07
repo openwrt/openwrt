@@ -107,7 +107,7 @@ static void otto_fdb_uc_put_row(struct otto_dsa_priv *priv,
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
  * Called from the L3 layer
- * The index in the L2 hash table is filled into nh->l2_id;
+ * Its L2 index is filled into nh->l2_id
  */
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
