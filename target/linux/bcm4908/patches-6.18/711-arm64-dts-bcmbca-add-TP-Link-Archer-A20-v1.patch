@@ -1,29 +1,28 @@
-From 0c8cd5110e05c6b47bb2fa0e17d662db55d60715 Mon Sep 17 00:00:00 2001
+From a642051545f6759e1ebe5ecb728cb076e7256aa0 Mon Sep 17 00:00:00 2001
 From: Rafal Boni <rafal.boni@gmail.com>
-Date: Mon, 7 Dec 2026 10:33:43 -0500
+Date: Mon, 7 Dec 2026 00:15:34 -0500
 Subject: [PATCH] arm64: dts: broadcom: bcmbca: add TP-Link Archer A20 v1
 
 Add a device tree for the TP-Link Archer A20 v1.  The stock firmware
 reports BOARD_ID=94908TP_C4000V2, so this is the Archer C4000 v2
 hardware in an Archer A20 case.
 
-Describe the 512 MiB of RAM, four buttons, the USB 2.0/3.0 ports, the
-five-port integrated switch, the NAND layout used by the stock firmware
-and the read-only tp_data UBI volume that holds the per-unit factory
-data.
+Describe the 512 MiB of RAM, the front-panel LEDs on the BCM4908
+LedControl block, four buttons, the USB 2.0/3.0 ports, the five-port
+integrated switch, the NAND layout used by the stock firmware and the
+read-only tp_data UBI volume that holds the per-unit factory data.
 
 The three BCM4365 PCIe radios are not described because the mainline
-bcm4908 target has no PCIe host controller driver yet.  The front-panel
-LEDs (on the SoC LedControl block) and the LP55231 are added later.
-brcm_blparms is left out as well: the stock cferam injects it (including
-NAND_RFS_OFS) into the DTB at boot.
+bcm4908 target has no PCIe host controller driver yet.  brcm_blparms is
+left out as well: the stock cferam injects it (including NAND_RFS_OFS)
+into the DTB at boot.
 
 Assisted-by: OpenCode:deepseek-v4.1-flash
 Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
 ---
  arch/arm64/boot/dts/broadcom/bcmbca/Makefile  |   1 +
- .../bcmbca/bcm4908-tplink-archer-a20-v1.dts   | 164 ++++++++++++++++++
- 2 files changed, 165 insertions(+)
+ .../bcmbca/bcm4908-tplink-archer-a20-v1.dts   | 267 ++++++++++++++++++
+ 2 files changed, 268 insertions(+)
  create mode 100644 arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-tplink-archer-a20-v1.dts
 
 --- a/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
@@ -38,7 +37,7 @@ Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
  				bcm94912.dtb \
 --- /dev/null
 +++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-tplink-archer-a20-v1.dts
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,267 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * TP-Link Archer A20 v1
@@ -50,10 +49,13 @@ Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
 + *
 + * The board ID is 94908TP_C4000V2; tp_data reports the retail model as
 + * "Archer A20" (AC4000).
++ *
++ * The front-panel LEDs are on the SoC LedControl block, not GPIOs.
 + */
 +
 +#include <dt-bindings/gpio/gpio.h>
 +#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
 +
 +#include "bcm4908.dtsi"
 +
@@ -67,6 +69,13 @@ Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
 +	 * brcm,bcm4908-partitions parser name the running firmware slot.
 +	 * Do not hardcode it here.
 +	 */
++
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
 +
 +	memory@0 {
 +		device_type = "memory";
@@ -99,6 +108,99 @@ Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
 +			label = "Reset";
 +			linux,code = <KEY_RESTART>;
 +			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++/*
++ * Front-panel LEDs on the SoC LedControl block.  Each child is one
++ * SwData bit; active-low selects the output polarity.
++ */
++&{/bus@ff800000} {
++	leds@800 {
++		compatible = "brcm,bcm4908-leds";
++		reg = <0x800 0xdc>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led_power: led@0 {
++			reg = <0x0>;
++			function = LED_FUNCTION_POWER;
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++			default-state = "on";
++		};
++
++		led_2ghz: led@2 {
++			reg = <0x2>;
++			function = "2ghz";
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++		};
++
++		led_5ghz_low: led@3 {
++			reg = <0x3>;
++			function = "5ghz-low";
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++		};
++
++		led_wan_amber: led@4 {
++			reg = <0x4>;
++			function = LED_FUNCTION_WAN;
++			color = <LED_COLOR_ID_AMBER>;
++			active-low;
++		};
++
++		led_wan_blue: led@a {
++			reg = <0xa>;
++			function = LED_FUNCTION_WAN;
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++		};
++
++		led_lan: led@c {
++			reg = <0xc>;
++			function = LED_FUNCTION_LAN;
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++		};
++
++		led_wps: led@e {
++			reg = <0xe>;
++			function = LED_FUNCTION_WPS;
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++		};
++
++		/*
++		 * The USB LEDs follow the front-panel left-to-right port
++		 * order: USB 2.0 uses EHCI/OHCI port 1, USB 3.0 uses
++		 * EHCI/OHCI port 2 and xHCI port 2.
++		 */
++		led_usb3: led@f {
++			reg = <0xf>;
++			function = "usb3";
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++			trigger-sources = <&ohci_port2>, <&ehci_port2>, <&xhci_port2>;
++			linux,default-trigger = "usbport";
++		};
++
++		led_usb2: led@11 {
++			reg = <0x11>;
++			function = "usb2";
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
++			trigger-sources = <&ohci_port1>, <&ehci_port1>;
++			linux,default-trigger = "usbport";
++		};
++
++		led_5ghz_high: led@13 {
++			reg = <0x13>;
++			function = "5ghz-high";
++			color = <LED_COLOR_ID_BLUE>;
++			active-low;
 +		};
 +	};
 +};
