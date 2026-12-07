@@ -2171,9 +2171,10 @@ function mld_add_bss(name, data, phy_list, prev)
 // config file, so a change to them must not destroy the netdev and all BSSes
 // attached to it.
 //
-// A radio that leaves the MLD removes only its own link. A radio that joins
-// gets a new netdev, as mt7996 keeps the state of a removed link until the
-// netdev goes.
+// A radio that leaves the MLD removes only its own link, and a radio within the
+// radio mask of the running netdev adds its link to it. cfg80211 cannot change
+// that mask while the netdev is up, so any other radio that joins gets a new
+// netdev.
 function mld_config_matches(data, config)
 {
 	if (!data.ifname || !data.config)
@@ -2182,7 +2183,8 @@ function mld_config_matches(data, config)
 	if (data.config.phy != config.phy)
 		return false;
 
-	if (mld_radio_mask(config.radios) & ~mld_radio_mask(data.config.radios))
+	let mask = data.has_wdev ? data.radio_mask : mld_radio_mask(data.config.radios);
+	if (mld_radio_mask(config.radios) & ~mask)
 		return false;
 
 	// cfg80211 refuses a link with another SSID while a link beacons
@@ -2355,15 +2357,20 @@ function mld_set_config(config, recreate)
 }
 
 // netifd's MLD config still names the radio of a link removed at its expiry, so
-// the link returns with the config of its radio: on a new netdev, as a radio
-// that joins does (mld_config_matches()).
+// the link returns with the config of its radio, on the netdev as a radio that
+// joins does (mld_config_matches()).
 function mld_links_return(name, config)
 {
 	let recreate = {};
 
 	for (let bss in config.bss) {
-		let removed = hostapd.data.mld[bss.ifname]?.removed_radios ?? [];
-		if (bss.mld_ap && index(removed, config.radio_idx) >= 0)
+		let data = hostapd.data.mld[bss.ifname];
+		if (!bss.mld_ap || index(data?.removed_radios ?? [], config.radio_idx) < 0)
+			continue;
+
+		if (data.has_wdev && (data.radio_mask & (1 << config.radio_idx)))
+			data.removed_radios = filter(data.removed_radios, (r) => r != config.radio_idx);
+		else
 			recreate[bss.ifname] = true;
 	}
 
