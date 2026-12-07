@@ -1,0 +1,110 @@
+From: John Audia <therealgraysky@proton.me>
+Subject: [PATCH] net: ethernet: mtk_eth_soc: destroy phylink instances on probe failure
+
+mtk_probe() never destroys the phylink instances created by
+mtk_add_mac(), and its MAC address -EPROBE_DEFER path skips
+mtk_free_dev() altogether. With the PCS tracking of the fwnode PCS
+series, the leaked instances keep their PCS attached, so the deferred
+re-probe fails to add them and USXGMII ports come up without a PCS:
+
+  phylink_add_pcs: PCS already attached to a phylink instance
+  mtk_soc_eth 15100000.ethernet eth1: couldn't find a PCS for usxgmii
+
+Destroy the phylink instances and drop the netdevice notifiers in
+mtk_free_dev(), route the early probe errors through it, and tear down
+the SGMII PCS only after the phylink instances that use them.
+
+Signed-off-by: John Audia <therealgraysky@proton.me>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -4706,9 +4706,22 @@ static int mtk_free_dev(struct mtk_eth *
+ 	int i;
+ 
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
++		struct mtk_mac *mac;
++
+ 		if (!eth->netdev[i])
+ 			continue;
++		mac = netdev_priv(eth->netdev[i]);
++		if (mac->device_notifier.notifier_call) {
++			unregister_netdevice_notifier(&mac->device_notifier);
++			mac->device_notifier.notifier_call = NULL;
++		}
++		if (mac->phylink) {
++			phylink_destroy(mac->phylink);
++			mac->phylink = NULL;
++		}
+ 		free_netdev(eth->netdev[i]);
++		eth->netdev[i] = NULL;
++		eth->mac[i] = NULL;
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {
+@@ -4729,8 +4742,10 @@ static int mtk_unreg_dev(struct mtk_eth
+ 		if (!eth->netdev[i])
+ 			continue;
+ 		mac = netdev_priv(eth->netdev[i]);
+-		if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
++		if (mac->device_notifier.notifier_call) {
+ 			unregister_netdevice_notifier(&mac->device_notifier);
++			mac->device_notifier.notifier_call = NULL;
++		}
+ 
+ 		if (eth->netdev[i]->reg_state != NETREG_REGISTERED)
+ 			continue;
+@@ -4751,9 +4766,9 @@ static void mtk_sgmii_destroy(struct mtk
+ 
+ static int mtk_cleanup(struct mtk_eth *eth)
+ {
+-	mtk_sgmii_destroy(eth);
+ 	mtk_unreg_dev(eth);
+ 	mtk_free_dev(eth);
++	mtk_sgmii_destroy(eth);
+ 	cancel_work_sync(&eth->pending_work);
+ 	cancel_delayed_work_sync(&eth->reset.monitor_work);
+ 
+@@ -5314,6 +5329,8 @@ no_pcs:
+ 
+ free_netdev:
+ 	free_netdev(eth->netdev[id]);
++	eth->netdev[id] = NULL;
++	eth->mac[id] = NULL;
+ 	return err;
+ }
+ 
+@@ -5597,7 +5614,7 @@ static int mtk_probe(struct platform_dev
+ 		err = mtk_add_mac(eth, mac_np);
+ 		if (err) {
+ 			of_node_put(mac_np);
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 		}
+ 	}
+ 
+@@ -5610,7 +5627,7 @@ static int mtk_probe(struct platform_dev
+ 
+ 		err = mtk_mac_assign_address(eth, i, true);
+ 		if (err)
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 	}
+ 
+ 	/* now actually assign MAC addresses to netdevs */
+@@ -5620,7 +5637,7 @@ static int mtk_probe(struct platform_dev
+ 
+ 		err = mtk_mac_assign_address(eth, i, false);
+ 		if (err)
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 	}
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
+@@ -5724,7 +5741,6 @@ err_deinit_ppe:
+ 	mtk_mdio_cleanup(eth);
+ err_free_dev:
+ 	mtk_free_dev(eth);
+-err_deinit_hw:
+ 	mtk_hw_deinit(eth);
+ err_wed_exit:
+ 	mtk_wed_exit();
