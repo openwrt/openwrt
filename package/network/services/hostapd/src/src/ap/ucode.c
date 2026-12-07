@@ -523,9 +523,9 @@ static uc_value_t *
 uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 {
 	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
-	struct hostapd_bss_config *bss;
+	struct hostapd_bss_config *bss, **conf_list;
 	struct hostapd_config *conf = NULL;
-	struct hostapd_data *hapd;
+	struct hostapd_data *hapd, **bss_list;
 	uc_value_t *file = uc_fn_arg(0);
 	uc_value_t *index = uc_fn_arg(1);
 	unsigned int idx = 0;
@@ -561,21 +561,29 @@ uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 	    interfaces->ctrl_iface_init(hapd) < 0)
 		goto free_hapd;
 
+	bss_list = os_realloc_array(iface->bss, iface->num_bss + 1,
+				    sizeof(*iface->bss));
+	if (!bss_list)
+		goto deinit_ctrl;
+	iface->bss = bss_list;
+
+	conf_list = os_realloc_array(iface->conf->bss, iface->conf->num_bss + 1,
+				     sizeof(*iface->conf->bss));
+	if (!conf_list)
+		goto deinit_ctrl;
+	iface->conf->bss = conf_list;
+
+	/* hostapd_setup_bss() expects the new BSS in iface->bss[] */
+	iface->bss[iface->num_bss++] = hapd;
+	iface->conf->bss[iface->conf->num_bss++] = bss;
+
 	if (iface->state == HAPD_IFACE_ENABLED) {
 		if (iface->bss[0]->beacon_set_done)
 			hapd->conf->start_disabled = 0;
 		if (hostapd_setup_bss(hapd, false, true))
-			goto deinit_ctrl;
+			goto remove_bss;
 	}
 
-	iface->bss = os_realloc_array(iface->bss, iface->num_bss + 1,
-				      sizeof(*iface->bss));
-	iface->bss[iface->num_bss++] = hapd;
-
-	iface->conf->bss = os_realloc_array(iface->conf->bss,
-					    iface->conf->num_bss + 1,
-					    sizeof(*iface->conf->bss));
-	iface->conf->bss[iface->conf->num_bss] = bss;
 	conf->bss[idx] = NULL;
 	ret = hostapd_ucode_bss_get_uval(hapd);
 	hostapd_neighbor_set_own_report(hapd);
@@ -583,6 +591,9 @@ uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 	hostapd_owe_update_trans(iface);
 	goto out;
 
+remove_bss:
+	iface->num_bss--;
+	iface->conf->num_bss--;
 deinit_ctrl:
 	hostapd_bss_link_deinit(hapd);
 	if (interfaces->ctrl_iface_deinit)
