@@ -1,0 +1,38 @@
+From 54ce92db7bfdbe879b0d2bdded0ea07936b18596 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 23:36:39 +0000
+Subject: [PATCH] dt-bindings: net: bluetooth: Make aic,firmware-sdio optional
+
+SDIO function 1 of the AIC8800D80 is the interface of the Wi-Fi part
+as well, and the Wi-Fi firmware download through it can carry the
+Bluetooth firmware too. A board using it that way has no separate
+Bluetooth loader node for the UART node to point at, so do not require
+the aic,firmware-sdio phandle.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bindings/net/bluetooth/aic,aic8800d80-bt.yaml           | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/Documentation/devicetree/bindings/net/bluetooth/aic,aic8800d80-bt.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/aic,aic8800d80-bt.yaml
+@@ -32,7 +32,9 @@ properties:
+   aic,firmware-sdio:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description:
+-      Phandle to the SDIO function used to load the Bluetooth firmware.
++      Phandle to the SDIO function used to load the Bluetooth firmware. If
++      absent, the Bluetooth firmware is loaded together with the Wi-Fi
++      firmware through the same SDIO function.
+ 
+ required:
+   - compatible
+@@ -55,8 +57,6 @@ allOf:
+     else:
+       properties:
+         reg: false
+-      required:
+-        - aic,firmware-sdio
+       allOf:
+         - $ref: /schemas/serial/serial-peripheral-props.yaml#
+ 

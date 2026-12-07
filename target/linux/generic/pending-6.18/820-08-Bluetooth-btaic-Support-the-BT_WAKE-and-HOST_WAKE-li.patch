@@ -1,0 +1,212 @@
+From f71890efa2275438ebd18f0903e985e2c773fc06 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 23:47:42 +0000
+Subject: [PATCH] Bluetooth: btaic: Support the BT_WAKE and HOST_WAKE lines
+
+The SDIO loader starts the firmware in its low power mode, in which the
+controller may sleep while BT_WAKE is deasserted. It answers a BT_WAKE
+deassert by asserting HOST_WAKE, holds it while it sleeps, and releases
+it to wake the host, e.g. on an advertisement matched by the suspend
+scan. Assert BT_WAKE while the HCI device is open and deassert it across
+system suspend. With wakeup-source, make the "host-wakeup" interrupt,
+which triggers on the release edge, the wake IRQ of the serdev device,
+and report a hard wakeup event from it while BT_WAKE is deasserted for
+suspend, so that a release during the suspend transition aborts it.
+Provide hdev->wakeup so that the core keeps the controller configured
+for remote wakeup while suspended.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/bluetooth/btaic_uart.c | 115 +++++++++++++++++++++++++++++++++
+ 1 file changed, 115 insertions(+)
+
+--- a/drivers/bluetooth/btaic_uart.c
++++ b/drivers/bluetooth/btaic_uart.c
+@@ -11,9 +11,15 @@
+ 
+ #include <linux/device.h>
+ #include <linux/err.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
+ #include <linux/jiffies.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/pm_wakeirq.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/property.h>
+ #include <linux/serdev.h>
+ #include <linux/skbuff.h>
+@@ -41,6 +47,12 @@ struct aic_bt_uart {
+ 	struct sk_buff_head txq;
+ 	struct work_struct tx_work;
+ 	unsigned long tx_state;
++
++	struct gpio_desc *device_wakeup;
++	/* serialises opened, suspended and the device-wakeup level */
++	struct mutex wake_lock;
++	bool opened;
++	bool suspended;
+ };
+ 
+ static const struct h4_recv_pkt aic_bt_recv_pkts[] = {
+@@ -140,6 +152,28 @@ static const struct serdev_device_ops ai
+ 	.write_wakeup = aic_bt_write_wakeup,
+ };
+ 
++static void aic_bt_wake_update(struct aic_bt_uart *uart)
++{
++	gpiod_set_value_cansleep(uart->device_wakeup,
++				 uart->opened && !uart->suspended);
++}
++
++static void aic_bt_wake_open(struct aic_bt_uart *uart, bool opened)
++{
++	mutex_lock(&uart->wake_lock);
++	uart->opened = opened;
++	aic_bt_wake_update(uart);
++	mutex_unlock(&uart->wake_lock);
++}
++
++static void aic_bt_wake_suspend(struct aic_bt_uart *uart, bool suspended)
++{
++	mutex_lock(&uart->wake_lock);
++	uart->suspended = suspended;
++	aic_bt_wake_update(uart);
++	mutex_unlock(&uart->wake_lock);
++}
++
+ static int aic_bt_open(struct hci_dev *hdev)
+ {
+ 	struct aic_bt_uart *uart = hci_get_drvdata(hdev);
+@@ -160,6 +194,8 @@ static int aic_bt_open(struct hci_dev *h
+ 	if (err)
+ 		goto free_rx;
+ 
++	aic_bt_wake_open(uart, true);
++
+ 	actual_speed = serdev_device_set_baudrate(uart->serdev, AIC_BT_UART_DEFAULT_SPEED);
+ 	if (!actual_speed) {
+ 		err = -EIO;
+@@ -170,6 +206,7 @@ static int aic_bt_open(struct hci_dev *h
+ 	return 0;
+ 
+ close_serdev:
++	aic_bt_wake_open(uart, false);
+ 	serdev_device_close(uart->serdev);
+ free_rx:
+ 	kfree_skb(uart->rx_skb);
+@@ -181,6 +218,7 @@ static int aic_bt_close(struct hci_dev *
+ {
+ 	struct aic_bt_uart *uart = hci_get_drvdata(hdev);
+ 
++	aic_bt_wake_open(uart, false);
+ 	serdev_device_close(uart->serdev);
+ 	/* serdev_device_close() stops receive callbacks before freeing rx_skb. */
+ 	kfree_skb(uart->rx_skb);
+@@ -256,6 +294,66 @@ static int aic_bt_find_boot_provider(str
+ 	return 0;
+ }
+ 
++static irqreturn_t aic_bt_host_wakeup(int irq, void *data)
++{
++	struct aic_bt_uart *uart = data;
++
++	mutex_lock(&uart->wake_lock);
++	if (uart->suspended)
++		pm_wakeup_hard_event(&uart->serdev->dev);
++	mutex_unlock(&uart->wake_lock);
++
++	return IRQ_HANDLED;
++}
++
++static bool aic_bt_wakeup(struct hci_dev *hdev)
++{
++	struct aic_bt_uart *uart = hci_get_drvdata(hdev);
++
++	return device_may_wakeup(&uart->serdev->dev);
++}
++
++static int aic_bt_host_wakeup_init(struct device *dev,
++				   struct aic_bt_uart *uart)
++{
++	int err;
++	int irq;
++
++	if (!device_property_read_bool(dev, "wakeup-source"))
++		return 0;
++
++	irq = fwnode_irq_get_byname(dev_fwnode(dev), "host-wakeup");
++	if (irq < 0)
++		return dev_err_probe(dev, irq,
++				     "failed to get host-wakeup interrupt\n");
++
++	err = devm_request_threaded_irq(dev, irq, NULL, aic_bt_host_wakeup,
++					IRQF_ONESHOT, dev_name(dev), uart);
++	if (err)
++		return err;
++
++	err = devm_device_init_wakeup(dev);
++	if (err)
++		return err;
++
++	return devm_pm_set_wake_irq(dev, irq);
++}
++
++static int aic_bt_uart_suspend(struct device *dev)
++{
++	aic_bt_wake_suspend(dev_get_drvdata(dev), true);
++	return 0;
++}
++
++static int aic_bt_uart_resume(struct device *dev)
++{
++	aic_bt_wake_suspend(dev_get_drvdata(dev), false);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(aic_bt_uart_pm_ops, aic_bt_uart_suspend,
++				aic_bt_uart_resume);
++
+ static int aic_bt_uart_probe(struct serdev_device *serdev)
+ {
+ 	struct device *dev = &serdev->dev;
+@@ -275,6 +373,20 @@ static int aic_bt_uart_probe(struct serd
+ 	if (err)
+ 		return err;
+ 
++	err = devm_mutex_init(dev, &uart->wake_lock);
++	if (err)
++		return err;
++
++	uart->device_wakeup = devm_gpiod_get_optional(dev, "device-wakeup",
++						      GPIOD_OUT_LOW);
++	if (IS_ERR(uart->device_wakeup))
++		return dev_err_probe(dev, PTR_ERR(uart->device_wakeup),
++				     "failed to get device-wakeup GPIO\n");
++
++	err = aic_bt_host_wakeup_init(dev, uart);
++	if (err)
++		return err;
++
+ 	INIT_WORK(&uart->tx_work, aic_bt_tx_work);
+ 	skb_queue_head_init(&uart->txq);
+ 
+@@ -292,6 +404,8 @@ static int aic_bt_uart_probe(struct serd
+ 	hdev->close = aic_bt_close;
+ 	hdev->flush = aic_bt_flush;
+ 	hdev->send = aic_bt_send_frame;
++	if (device_can_wakeup(dev))
++		hdev->wakeup = aic_bt_wakeup;
+ 
+ 	err = hci_register_dev(hdev);
+ 	if (err) {
+@@ -326,6 +440,7 @@ static struct serdev_device_driver aic_b
+ 	.driver = {
+ 		.name = "bt_aic_uart",
+ 		.of_match_table = aic_bt_uart_of_match,
++		.pm = pm_sleep_ptr(&aic_bt_uart_pm_ops),
+ 	},
+ };
+ 

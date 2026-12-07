@@ -1,0 +1,106 @@
+From 07a78c175409ea7a83b6d2fe8eabe6f050190745 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 23:36:39 +0000
+Subject: [PATCH] Bluetooth: btaic: Make the SDIO firmware loader optional
+
+The UART driver defers its probe until a btaic SDIO loader has
+registered and waits for its firmware download in open. Where the
+chip's Wi-Fi driver owns SDIO function 1 and loads the Bluetooth
+firmware itself, no loader ever binds and the controller is never
+registered.
+
+Look up a loader only when the node has an aic,firmware-sdio phandle
+and open the UART without waiting otherwise. aic_bt_boot_get() then
+always gets a fwnode, so it matches on that alone.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/bluetooth/btaic_core.c | 23 ++++-------------------
+ drivers/bluetooth/btaic_uart.c | 27 +++++++++++++++------------
+ 2 files changed, 19 insertions(+), 31 deletions(-)
+
+--- a/drivers/bluetooth/btaic_core.c
++++ b/drivers/bluetooth/btaic_core.c
+@@ -92,33 +92,18 @@ void aic_bt_boot_unregister(struct aic_b
+ 
+ struct aic_bt_boot *aic_bt_boot_get(const struct fwnode_handle *fwnode)
+ {
++	struct aic_bt_boot *found = ERR_PTR(-EPROBE_DEFER);
+ 	struct aic_bt_boot *boot;
+-	struct aic_bt_boot *found = NULL;
+-	unsigned int count = 0;
+ 
+ 	mutex_lock(&aic_bt_boot_lock);
+ 	list_for_each_entry(boot, &aic_bt_boot_list, node) {
+-		if (!boot->present)
++		if (!boot->present || dev_fwnode(boot->dev) != fwnode)
+ 			continue;
+ 
+-		if (fwnode) {
+-			if (dev_fwnode(boot->dev) == fwnode) {
+-				found = boot;
+-				break;
+-			}
+-			continue;
+-		}
+-
++		kref_get(&boot->ref);
+ 		found = boot;
+-		count++;
++		break;
+ 	}
+-
+-	if (found && (fwnode || count == 1))
+-		kref_get(&found->ref);
+-	else if (count > 1)
+-		found = ERR_PTR(-EINVAL);
+-	else
+-		found = ERR_PTR(-EPROBE_DEFER);
+ 	mutex_unlock(&aic_bt_boot_lock);
+ 
+ 	return found;
+--- a/drivers/bluetooth/btaic_uart.c
++++ b/drivers/bluetooth/btaic_uart.c
+@@ -146,11 +146,14 @@ static int aic_bt_open(struct hci_dev *h
+ 	unsigned int actual_speed;
+ 	int err;
+ 
+-	err = aic_bt_boot_wait(uart->boot,
+-			       msecs_to_jiffies(AIC_BT_BOOT_TIMEOUT_MS));
+-	if (err) {
+-		bt_dev_err(hdev, "Bluetooth firmware is not ready (%d)", err);
+-		return err;
++	if (uart->boot) {
++		err = aic_bt_boot_wait(uart->boot,
++				       msecs_to_jiffies(AIC_BT_BOOT_TIMEOUT_MS));
++		if (err) {
++			bt_dev_err(hdev, "Bluetooth firmware is not ready (%d)",
++				   err);
++			return err;
++		}
+ 	}
+ 
+ 	err = serdev_device_open(uart->serdev);
+@@ -225,15 +228,15 @@ static void aic_bt_boot_put_action(void
+ static int aic_bt_find_boot_provider(struct device *dev,
+ 				     struct aic_bt_uart *uart)
+ {
+-	struct fwnode_handle *fwnode = NULL;
++	struct fwnode_handle *fwnode;
+ 	int err;
+ 
+-	if (device_property_present(dev, "aic,firmware-sdio")) {
+-		fwnode = fwnode_find_reference(dev_fwnode(dev),
+-					       "aic,firmware-sdio", 0);
+-		if (IS_ERR(fwnode))
+-			return PTR_ERR(fwnode);
+-	}
++	if (!device_property_present(dev, "aic,firmware-sdio"))
++		return 0;
++
++	fwnode = fwnode_find_reference(dev_fwnode(dev), "aic,firmware-sdio", 0);
++	if (IS_ERR(fwnode))
++		return PTR_ERR(fwnode);
+ 
+ 	uart->boot = aic_bt_boot_get(fwnode);
+ 	fwnode_handle_put(fwnode);

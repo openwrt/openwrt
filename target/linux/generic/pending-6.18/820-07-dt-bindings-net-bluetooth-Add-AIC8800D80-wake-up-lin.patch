@@ -1,0 +1,87 @@
+From 1e4ebd986f977eb5ee92d068bebca41edb0eb89a Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 23:47:42 +0000
+Subject: [PATCH] dt-bindings: net: bluetooth: Add AIC8800D80 wake-up lines
+
+The AIC8800D80 has a BT_WAKE input, which keeps the controller out of
+its low power state while asserted, and a HOST_WAKE output, which the
+controller asserts when BT_WAKE is deasserted, holds while it sleeps
+and releases to wake the host. Describe them with the names the
+Broadcom binding uses, device-wakeup-gpios and the "host-wakeup"
+interrupt, triggered on the release edge, and allow wakeup-source,
+which depends on that interrupt. Both lines belong to the UART
+interface, so the SDIO function node takes none of them.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../net/bluetooth/aic,aic8800d80-bt.yaml      | 36 +++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/bluetooth/aic,aic8800d80-bt.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/aic,aic8800d80-bt.yaml
+@@ -36,9 +36,33 @@ properties:
+       absent, the Bluetooth firmware is loaded together with the Wi-Fi
+       firmware through the same SDIO function.
+ 
++  device-wakeup-gpios:
++    maxItems: 1
++    description:
++      GPIO connected to the BT_WAKE input of the chip. The controller stays
++      awake while it is asserted and may enter its low power state while it
++      is deasserted.
++
++  interrupts:
++    maxItems: 1
++    description:
++      Interrupt connected to the HOST_WAKE output of the chip. The
++      controller asserts HOST_WAKE when BT_WAKE is deasserted, holds it
++      asserted while it sleeps, and releases it to wake the host, so the
++      interrupt triggers on the release edge.
++
++  interrupt-names:
++    items:
++      - const: host-wakeup
++
++  wakeup-source: true
++
+ required:
+   - compatible
+ 
++dependencies:
++  wakeup-source: [ interrupts, interrupt-names ]
++
+ allOf:
+   - $ref: bluetooth-controller.yaml#
+   - if:
+@@ -52,6 +76,10 @@ allOf:
+             - items:
+                 - const: 1
+         aic,firmware-sdio: false
++        device-wakeup-gpios: false
++        interrupts: false
++        interrupt-names: false
++        wakeup-source: false
+       required:
+         - reg
+     else:
+@@ -64,6 +92,9 @@ unevaluatedProperties: false
+ 
+ examples:
+   - |
++    #include <dt-bindings/gpio/gpio.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
+     mmc {
+         #address-cells = <1>;
+         #size-cells = <0>;
+@@ -80,5 +111,10 @@ examples:
+         bluetooth {
+             compatible = "aic,aic8800d80-bt";
+             aic,firmware-sdio = <&bt_sdio>;
++            device-wakeup-gpios = <&gpio 17 GPIO_ACTIVE_HIGH>;
++            interrupt-parent = <&gpio>;
++            interrupts = <16 IRQ_TYPE_EDGE_RISING>;
++            interrupt-names = "host-wakeup";
++            wakeup-source;
+         };
+     };
