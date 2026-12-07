@@ -13,6 +13,7 @@
 #define RTL838X_L2_CTRL_0_LUTCAM_EN		BIT(11)
 #define RTL839X_L2_CTRL_0			(0x3800)
 #define RTL930X_L2_CTRL				(0x8FD8)
+#define RTL930X_L2_CTRL_LUTCAM_EN		BIT(12)
 #define RTL931X_L2_CTRL				(0xC800)
 
 #define RTL838X_L2_TBL_FLUSH_CTRL		(0x3370)
@@ -927,6 +928,9 @@ static int otto_l2_930x_port_new_sa_fwd(int p)
 
 void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Look up the CAM as well, which takes the entries of a full hash bucket */
+	regmap_set_bits(priv->map, RTL930X_L2_CTRL, RTL930X_L2_CTRL_LUTCAM_EN);
+
 	/* Portmask for flooding broadcast traffic (CPU included) */
 	regmap_write(priv->map, RTL930X_L2_BC_FLD_PMSK, RTL930X_MC_PMASK_ALL_PORTS);
 
