@@ -1,0 +1,51 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 17:30:00 +0100
+Subject: [PATCH] AP: End the BSS colour change of a BSS that stops
+
+The colour change state of a BSS (cca_in_progress and the countdown
+parameters) stays set when the BSS stops during a colour change
+countdown. The driver ends the countdown with the stop and reports
+nothing, so the flag is never cleared. The next start of the BSS then
+fails with "Cannot set beacons during CCA period". This happens on
+DISABLE followed by ENABLE, where the interface goes to AP-DISABLED, and
+on an interface that goes down and up, where the BSS does not beacon
+again.
+
+End the colour change where the BSS stops: in hostapd_free_hapd_data(),
+next to the clear of the started state, and in the handling of a stop by
+the driver, like the channel switch case there.
+
+Fixes: 654d2395dddf ("BSS coloring: Handling of collision events and triggering CCA")
+Fixes: 5375fa2eeda8 ("Avoid set beacon operations when color change is in progress")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -2368,6 +2368,14 @@ static void hostapd_event_iface_unavaila
+ 						&hapd->cs_freq_params);
+ 	}
+ 
++#ifdef CONFIG_IEEE80211AX
++	if (hapd->cca_in_progress) {
++		wpa_printf(MSG_INFO, "CCA aborted (%s was stopped)",
++			   hapd->conf->iface);
++		hostapd_cleanup_cca_params(hapd);
++	}
++#endif /* CONFIG_IEEE80211AX */
++
+ 	/* Clear beacon_set_done so that the RNR and other beacon parameters
+ 	 * are properly updated. */
+ 	hapd->beacon_set_done = 0;
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -525,6 +525,9 @@ void hostapd_free_hapd_data(struct hosta
+ 			   __func__, hapd->conf ? hapd->conf->iface : "N/A");
+ 		return;
+ 	}
++#ifdef CONFIG_IEEE80211AX
++	hostapd_cleanup_cca_params(hapd);
++#endif /* CONFIG_IEEE80211AX */
+ 	hapd->started = 0;
+ 	hapd->beacon_set_done = 0;
+ 	hapd->beacon_started = 0;

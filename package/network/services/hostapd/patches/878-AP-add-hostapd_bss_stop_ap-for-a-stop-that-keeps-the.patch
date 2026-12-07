@@ -19,11 +19,16 @@ links, also of one whose association link is another link of the AP
 MLD. hostapd_free_stas() frees only the link STA of such a non-AP MLD
 on the stopped link, so free it on all its links first.
 
+The stop also ends a BSS colour change countdown in the driver, and
+mac80211 reports no end. End the colour change of the BSS, so that the
+next start can set the beacons and the colour change does not seem to
+go on.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2021,6 +2021,21 @@ void hostapd_bss_deinit_no_free(struct h
+@@ -2024,6 +2024,25 @@ void hostapd_bss_deinit_no_free(struct h
  }
  
  
@@ -39,6 +44,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	hostapd_flush_old_stations(hapd, WLAN_REASON_DEAUTH_LEAVING);
 +	hostapd_drv_stop_ap(hapd);
 +	hapd->beacon_set_done = 0;
++#ifdef CONFIG_IEEE80211AX
++	/* The stop ends a colour change countdown with no event */
++	hostapd_cleanup_cca_params(hapd);
++#endif /* CONFIG_IEEE80211AX */
 +}
 +
 +

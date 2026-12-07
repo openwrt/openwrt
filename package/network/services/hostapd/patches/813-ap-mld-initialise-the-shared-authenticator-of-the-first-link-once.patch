@@ -125,7 +125,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_free_hapd_data(struct hostapd_data *hapd)
  {
  #ifdef CONFIG_IEEE80211BE
-@@ -1178,34 +1211,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1181,34 +1214,7 @@ void hostapd_free_hapd_data(struct hosta
  	hostapd_deinit_wpa(hapd);
  	vlan_deinit(hapd);
  	hostapd_acl_deinit(hapd);
@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hostapd_deinit_wps(hapd);
  	ieee802_1x_dealloc_kay_sm_hapd(hapd);
-@@ -1363,6 +1369,14 @@ void hostapd_bss_link_deinit(struct host
+@@ -1366,6 +1372,14 @@ void hostapd_bss_link_deinit(struct host
  		return;
  
  	hostapd_mld_remove_link(hapd);
@@ -176,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  }
  
-@@ -6442,6 +6456,13 @@ static void hostapd_mld_move_radius(stru
+@@ -6445,6 +6459,13 @@ static void hostapd_mld_move_radius(stru
  #ifndef CONFIG_NO_RADIUS
  	struct hostapd_radius_servers *servers;
  

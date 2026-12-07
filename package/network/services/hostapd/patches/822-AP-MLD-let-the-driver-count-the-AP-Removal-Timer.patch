@@ -118,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3110,6 +3110,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3118,6 +3118,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -589,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	os_free(hapd->probereq_cb);
-@@ -5759,6 +6102,29 @@ void hostapd_chan_switch_config(struct h
+@@ -5762,6 +6105,29 @@ void hostapd_chan_switch_config(struct h
  }
  
  
@@ -619,7 +619,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_switch_channel(struct hostapd_data *hapd,
  			   struct csa_settings *settings)
  {
-@@ -5781,6 +6147,7 @@ int hostapd_switch_channel(struct hostap
+@@ -5784,6 +6150,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -627,7 +627,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
  		return ret;
-@@ -6000,10 +6367,12 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6003,10 +6370,12 @@ int hostapd_cca_start(struct hostapd_ifa
  		}
  
  		ret = hostapd_drv_switch_color(bss, &settings);

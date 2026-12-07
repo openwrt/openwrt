@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2625,6 +2625,8 @@ static void hostapd_event_color_change(s
+@@ -2633,6 +2633,8 @@ static void hostapd_event_color_change(s
  		}
  		hostapd_cleanup_cca_params(bss);
  	}
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -5684,7 +5684,11 @@ static void hostapd_bss_colors_in_use_ag
+@@ -5687,7 +5687,11 @@ static void hostapd_bss_colors_in_use_ag
  				       hostapd_bss_colors_in_use_timeout,
  				       iface, NULL);
  
@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -5786,6 +5790,7 @@ void hostapd_bss_color_collision_change(
+@@ -5789,6 +5793,7 @@ void hostapd_bss_color_collision_change(
  		wpa_printf(MSG_INFO,
  			   "No free colors left, turning off BSS coloring");
  		hostapd_bss_color_collision_disable(iface);
@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return;
  	}
  
-@@ -5798,6 +5803,7 @@ void hostapd_bss_color_collision_change(
+@@ -5801,6 +5806,7 @@ void hostapd_bss_color_collision_change(
  		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
  		ieee802_11_update_beacons(iface);
  	}
