@@ -124,7 +124,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +
 +	priv->sds_retries = 0;
-+	mod_delayed_work(system_wq, &priv->sds_work,
++	mod_delayed_work(system_percpu_wq, &priv->sds_work,
 +			 msecs_to_jiffies(RTL826X_SDS_POLL_MS));
 +}
 +
