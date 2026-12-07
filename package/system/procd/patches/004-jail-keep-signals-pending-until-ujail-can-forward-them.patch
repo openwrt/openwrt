@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Sun, 11 Oct 2026 16:52:14 +0200
+Subject: [PATCH 4/4] jail: keep signals pending until ujail can forward them
+
+procd resets the signal handlers of a new instance and unblocks its
+signals right after fork(). A jailed instance is ujail, which installs
+its forwarding handlers only late in main(). A signal that arrives in
+between, from the cgroup set-up to the end of the ujail option scan,
+uses the default action and kills ujail.
+
+odhcpd-update sends SIGHUP to all dnsmasq instances on each lease
+change, which happens while dnsmasq restarts. Each restart lost all
+three dnsmasq instances this way, and procd reported a crash for each.
+
+Keep the procd signal set blocked across exec for a jailed instance.
+ujail unblocks it after it installs its handlers, so a pending signal
+goes to jail_handle_signal(). Before the jail runs, the handler drops a
+reload signal and records a stop request.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+(cherry picked from commit 4734b86daa33d45996f22487a7aef7632f7bbf33)
+---
+ jail/jail.c        | 2 ++
+ service/instance.c | 8 +++++++-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+--- a/jail/jail.c
++++ b/jail/jail.c
+@@ -1163,6 +1163,8 @@ static void signals_init(void)
+ 		s.sa_handler = jail_handle_signal;
+ 		sigaction(i, &s, NULL);
+ 	}
++
++	sigprocmask(SIG_UNBLOCK, &sigmask, NULL);
+ }
+ 
+ static void pre_exec_jail(struct uloop_timeout *t);
+--- a/service/instance.c
++++ b/service/instance.c
+@@ -677,7 +677,13 @@ instance_start(struct service_instance *in)
+ 
+ 	if (!pid) {
+ 		procd_signal_reset();
+-		procd_signal_restore(&oldset);
++		/*
++		 * A signal sent to a starting instance, e.g. the reload SIGHUP,
++		 * would kill ujail before it installs its handlers. Keep the
++		 * signals pending; ujail unblocks them once it can forward them.
++		 */
++		if (!in->has_jail)
++			procd_signal_restore(&oldset);
+ 		uloop_done();
+ 		closefd(opipe[0]);
+ 		closefd(epipe[0]);
