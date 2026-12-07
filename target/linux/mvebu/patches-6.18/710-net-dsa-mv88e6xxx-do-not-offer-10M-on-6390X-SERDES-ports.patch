@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Mon, 7 Dec 2026 14:30:00 +0100
+Subject: [PATCH] net: dsa: mv88e6xxx: do not offer 10M on 6390X SERDES ports
+
+On the NETGEAR GS110EMX, ports 9 and 10 of the 88E6390X run RXAUI to
+88X3310P PHYs. When the link partner drops to 10M for a few seconds and
+then renegotiates to 10G, as a PC does when it enters and leaves sleep
+with Wake-on-LAN enabled, the port often stays deaf at 10G: the PHY,
+the lane and the port all report link, but no frame is received. Only
+a renegotiation through a slower speed class other than 10M recovers
+it. With a 2 s phase, 10M -> 10G left the port deaf in more than half
+of the attempts; 100M -> 10G never did (0 out of 22).
+
+The vendor firmware never advertises 10M on these ports (MMD 7
+advertisement 0x1868: 10G, 5G, 2.5G, 1G full and 100M full only), so a
+sleeping link partner links at 100M instead. Do the same and drop 10M
+from the MAC capabilities of ports 9 and 10 on the 6190X/6390X, so
+phylink does not let the PHY advertise it.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -797,6 +797,14 @@ static void mv88e6390x_phylink_get_caps(
+ 		__set_bit(PHY_INTERFACE_MODE_RXAUI, supported);
+ 
+ 		config->mac_capabilities |= MAC_10000FD;
++
++		/* Do not offer 10M on these ports. Behind an 88X3310 PHY in
++		 * RXAUI mode, a 10M phase of a few seconds (e.g. a sleeping
++		 * link partner with Wake-on-LAN) often leaves the port deaf
++		 * once it renegotiates to 10G. The vendor firmware of the
++		 * NETGEAR GS110EMX never advertises 10M on these ports either.
++		 */
++		config->mac_capabilities &= ~MAC_10;
+ 	}
+ }
+ 
