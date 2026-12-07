@@ -19,6 +19,7 @@ Dybcio.
 [Julius: no unbind or unload while the CPUs use the domains]
 [Julius: unwind only the genpds registered so far on probe errors]
 [Julius: report a missing vdd supply instead of failing in silence]
+[Julius: commit and ACK on the thread the interrupt was requested for]
 
 Link: https://lore.kernel.org/r/20240708-topic-cpr3h-v15-9-5bc8b8936489@linaro.org
 Signed-off-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@somainline.org>
@@ -28,8 +29,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/pmdomain/qcom/Kconfig  |   21 +
  drivers/pmdomain/qcom/Makefile |    1 +
- drivers/pmdomain/qcom/cpr4.c   | 2176 ++++++++++++++++++++++++++++++++
- 3 files changed, 2198 insertions(+)
+ drivers/pmdomain/qcom/cpr4.c   | 2174 ++++++++++++++++++++++++++++++++
+ 3 files changed, 2196 insertions(+)
  create mode 100644 drivers/pmdomain/qcom/cpr4.c
 
 --- a/drivers/pmdomain/qcom/Kconfig
@@ -72,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  obj-$(CONFIG_QCOM_RPMHPD)	+= rpmhpd.o
 --- /dev/null
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -0,0 +1,2176 @@
+@@ -0,0 +1,2174 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
@@ -1070,10 +1071,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +			dir = DOWN;
 +
 +		if (dir != NO_CHANGE) {
-+			for (i = 0; i < drv->desc->num_threads; i++) {
-+				thread = &drv->threads[i];
-+				cpr_scale(thread, dir);
-+			}
++			for (i = 0; i < drv->desc->num_threads; i++)
++				cpr_scale(&drv->threads[i], dir);
 +
 +			rc = cpr_commit_state(thread);
 +			if (rc)
