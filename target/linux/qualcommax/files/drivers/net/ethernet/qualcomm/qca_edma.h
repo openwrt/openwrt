@@ -407,6 +407,8 @@ struct edma_stats {
 	u64 tx_gso_segs;
 	u64 tx_fraglist_split;
 	u64 tx_fraglist_parts;
+	u64 tx_gso_split;
+	u64 tx_gso_parts;
 	u64 tx_src_parked;
 	u64 tx_src_drained;
 	u64 tx_src_dropped;
