@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */
-@@ -6296,7 +6296,9 @@ void hostapd_new_assoc_sta(struct hostap
+@@ -6316,7 +6316,9 @@ void hostapd_new_assoc_sta(struct hostap
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_P2P
  	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
-@@ -7767,24 +7769,90 @@ void hostapd_periodic_iface(struct hosta
+@@ -7925,24 +7927,90 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1048,7 +1048,13 @@ void hostapd_periodic_iface(struct hosta
+@@ -1059,7 +1059,13 @@ void hostapd_periodic_iface(struct hosta
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
  void hostapd_owe_update_trans(struct hostapd_iface *iface);

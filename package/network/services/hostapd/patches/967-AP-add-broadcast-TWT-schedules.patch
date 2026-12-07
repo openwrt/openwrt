@@ -584,9 +584,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#ifdef CONFIG_IEEE80211AX
 +	hostapd_btwt_beacon_stop(hapd);
 +#endif /* CONFIG_IEEE80211AX */
- }
  
- 
+ 	hostapd_postponed_switches_drop(hapd);
+ #ifdef CONFIG_IEEE80211AX
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -2317,6 +2317,9 @@ void hostapd_free_hapd_data(struct hosta
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_acl_deinit(hapd);
  	hostapd_bss_radius_deinit(hapd);
  
-@@ -3722,6 +3725,10 @@ setup_mld:
+@@ -3737,6 +3740,10 @@ setup_mld:
  		}
  	}
  
@@ -610,7 +610,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_drv_none(hapd) && vlan_init(hapd)) {
  		wpa_printf(MSG_ERROR, "VLAN initialization failed.");
  		return -1;
-@@ -5028,6 +5035,9 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -5043,6 +5050,9 @@ hostapd_alloc_bss_data(struct hostapd_if
  	dl_list_init(&hapd->sae_commit_queue);
  #endif /* CONFIG_SAE */
  	dl_list_init(&hapd->erp_keys);
@@ -648,7 +648,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   * struct hostapd_data - hostapd per-BSS data structure
   */
-@@ -393,6 +412,8 @@ struct hostapd_data {
+@@ -398,6 +417,8 @@ struct hostapd_data {
  	unsigned int cca_c_off_proberesp;
  	struct os_reltime first_color_collision;
  	struct os_reltime last_color_collision;
@@ -657,7 +657,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  #ifdef CONFIG_P2P
-@@ -1105,6 +1126,17 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1116,6 +1137,17 @@ int hostapd_link_remove(struct hostapd_d
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
  void hostapd_mld_bss_param_change(struct hostapd_data *hapd);

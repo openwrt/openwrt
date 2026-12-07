@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2689,6 +2689,16 @@ static void hostapd_event_color_change(s
+@@ -2694,6 +2694,16 @@ static void hostapd_event_color_change(s
  		}
  
  		bss->cca_in_progress = 0;
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			/* The driver counts down no aborted change, so the
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7242,6 +7242,74 @@ static void hostapd_bss_color_disabled_s
+@@ -7328,6 +7328,74 @@ static void hostapd_bss_color_disabled_s
  }
  
  
@@ -132,7 +132,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
   * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
   * and in any Beacon frame rebuilt during the countdown. -EOPNOTSUPP where no
-@@ -7259,37 +7327,16 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7357,37 +7425,16 @@ int hostapd_cca_start(struct hostapd_ifa
  
  	for (i = 0; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];

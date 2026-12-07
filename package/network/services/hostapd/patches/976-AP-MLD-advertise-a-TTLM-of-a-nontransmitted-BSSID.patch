@@ -106,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -3480,6 +3504,14 @@ bss_added:
+@@ -3495,6 +3519,14 @@ bss_added:
  #ifdef CONFIG_IEEE80211BE
  setup_mld:
  	if (hapd->conf->mld_ap && !first) {
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			   ", own_addr=" MACSTR,
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1144,6 +1144,7 @@ void hostapd_btwt_beacon_stop(struct hos
+@@ -1155,6 +1155,7 @@ void hostapd_btwt_beacon_stop(struct hos
  void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
  void hostapd_btwt_flush(struct hostapd_data *hapd);
  void hostapd_btwt_config_apply(struct hostapd_data *hapd);
