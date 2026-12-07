@@ -18,16 +18,14 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -1024,13 +1024,19 @@ static irqreturn_t cpr_irq_handler(int i
+@@ -1023,11 +1023,17 @@ static irqreturn_t cpr_irq_handler(int i
  			dir = DOWN;
  
  		if (dir != NO_CHANGE) {
 +			int last_uV = drv->last_uV;
 +
- 			for (i = 0; i < drv->desc->num_threads; i++) {
- 				thread = &drv->threads[i];
- 				cpr_scale(thread, dir);
- 			}
+ 			for (i = 0; i < drv->desc->num_threads; i++)
+ 				cpr_scale(&drv->threads[i], dir);
  
 +			/*
 +			 * ACK tells the controller that the rail moved by one

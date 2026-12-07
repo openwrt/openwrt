@@ -27,15 +27,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -29,6 +29,7 @@
+@@ -28,6 +28,7 @@
+ #include <linux/slab.h>
  #include <linux/soc/qcom/smem.h>
- #include <linux/soc/qcom/socinfo.h>
  #include <linux/string.h>
 +#include <linux/thermal.h>
  #include <linux/workqueue.h>
  
  #include <dt-bindings/arm/qcom,ids.h>
-@@ -315,6 +316,12 @@ struct cpr_drv {
+@@ -314,6 +315,12 @@ struct cpr_drv {
  
  	const struct cpr_desc	*desc;
  	struct dentry		*debugfs;
@@ -48,7 +48,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  static int cpr_populate_ring_osc_idx(struct device *dev,
-@@ -1734,6 +1741,270 @@ static void cpr_open_loop_set_corners(st
+@@ -1731,6 +1738,270 @@ static void cpr_open_loop_set_corners(st
  	}
  }
  
@@ -319,7 +319,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /**
   * cpr_open_loop_corner_init() - Set up the corners of an open-loop rail
   * @thread: Structure holding CPR thread-specific parameters
-@@ -1839,6 +2110,12 @@ static int cpr_open_loop_init(struct cpr
+@@ -1836,6 +2107,12 @@ static int cpr_open_loop_init(struct cpr
  			return ret;
  	}
  
