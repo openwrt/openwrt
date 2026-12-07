@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sun, 22 Nov 2026 14:19:00 -0600
+Subject: [PATCH] wifi: ath12k: allocate target memory type 10 (AFC)
+
+QCN9274 firmware asks the host for an 8 KiB region of type 10
+(QMI_WLFW_AFC_MEM_V01) among its target memory requests. ath12k does not
+know the type and answers it with address 0 and the requested size,
+which the firmware is free to take for a region it may use.
+
+Allocate it like the other plain DMA regions.
+
+On the Arista C-460 (three QCN9224, single-MAC firmware) this alone did
+not make WLAN.WBE.1.6-01243 start; that needed the firmware's 28 MiB
+HOST_DDR block in one piece. The image that ran 1.6 carries both, and
+whether 1.6 also runs without this change was not tested. OpenWrt PR
+#26162 (TP-Link BE800, IPQ9574 + QCN9274) carries the same change.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+--- a/drivers/net/wireless/ath/ath12k/qmi.c
++++ b/drivers/net/wireless/ath/ath12k/qmi.c
+@@ -2651,6 +2651,7 @@ static int ath12k_qmi_alloc_target_mem_c
+ 		case PAGEABLE_MEM_REGION_TYPE:
+ 		case CALDB_MEM_REGION_TYPE:
+ 		case LPASS_SHARED_V01_REGION_TYPE:
++		case AFC_MEM_REGION_TYPE:
+ 			ret = ath12k_qmi_alloc_chunk(ab, chunk);
+ 			if (ret)
+ 				goto err;
+--- a/drivers/net/wireless/ath/ath12k/qmi.h
++++ b/drivers/net/wireless/ath/ath12k/qmi.h
+@@ -178,6 +178,7 @@ enum ath12k_qmi_target_mem {
+ 	CALDB_MEM_REGION_TYPE = 0x4,
+ 	MLO_GLOBAL_MEM_REGION_TYPE = 0x8,
+ 	PAGEABLE_MEM_REGION_TYPE = 0x9,
++	AFC_MEM_REGION_TYPE = 0xa,
+ 	LPASS_SHARED_V01_REGION_TYPE = 0xb,
+ };
+ 
