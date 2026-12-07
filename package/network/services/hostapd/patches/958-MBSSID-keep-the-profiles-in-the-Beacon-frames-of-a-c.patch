@@ -54,7 +54,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  		if (ieee802_11_set_beacon(bss)) {
  			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
- 			bss->cca_in_progress = 1;
+ 			/* The driver counts down no aborted change, so the
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -7235,6 +7235,74 @@ static void hostapd_bss_color_disabled_s

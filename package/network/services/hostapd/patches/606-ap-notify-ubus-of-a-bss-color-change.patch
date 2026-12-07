@@ -28,9 +28,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2621,6 +2621,8 @@ static void hostapd_event_color_change(s
- 			hostapd_cleanup_cca_params(bss);
+@@ -2625,6 +2625,8 @@ static void hostapd_event_color_change(s
  		}
+ 		hostapd_cleanup_cca_params(bss);
  	}
 +
 +	hostapd_ubus_notify_bss_color(hapd);
