@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		new_beacon->lci = pos;
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -297,6 +297,9 @@ struct beacon_data {
+@@ -300,6 +300,9 @@ struct beacon_data {
  	struct ieee80211_meshconf_ie *meshconf;
  	u16 cntdwn_counter_offsets[IEEE80211_MAX_CNTDWN_COUNTERS_NUM];
  	u8 cntdwn_current_counter;
@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct cfg80211_mbssid_elems *mbssid_ies;
  	struct cfg80211_rnr_elems *rnr_ies;
  	/* IEEE80211_CRIT_UPDATE() of the critical update of the beacon */
-@@ -1158,6 +1161,11 @@ struct ieee80211_link_data_ap {
+@@ -1161,6 +1164,11 @@ struct ieee80211_link_data_ap {
  
  	/* IEEE80211_ADV_TTLM_DURATION_SET | duration, or 0 */
  	u32 adv_ttlm_duration;
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2332,6 +2340,9 @@ int ieee80211_apvlan_sync_sta_links(stru
+@@ -2335,6 +2343,9 @@ int ieee80211_apvlan_sync_sta_links(stru
  /* tx handling */
  void ieee80211_clear_tx_pending(struct ieee80211_local *local);
  void ieee80211_tx_pending(struct tasklet_struct *t);

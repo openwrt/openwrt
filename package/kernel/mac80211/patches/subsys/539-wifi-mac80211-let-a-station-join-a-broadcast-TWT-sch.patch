@@ -224,7 +224,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2567,6 +2567,11 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -2570,6 +2570,11 @@ int ieee80211_btwt_add(struct ieee80211_
  int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id);
  void ieee80211_btwt_flush(struct ieee80211_link_data *link);
  void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);
@@ -238,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				      struct link_sta_info *link_sta);
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -3710,15 +3710,15 @@ ieee80211_process_rx_twt_action(struct i
+@@ -3718,15 +3718,15 @@ ieee80211_process_rx_twt_action(struct i
  {
  	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)rx->skb->data;
  	struct ieee80211_sub_if_data *sdata = rx->sdata;
@@ -258,7 +258,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return false;
  
  	if (!rx->sta)
-@@ -3745,13 +3745,28 @@ ieee80211_process_rx_twt_action(struct i
+@@ -3753,13 +3753,28 @@ ieee80211_process_rx_twt_action(struct i
  				   twt->length)
  			break;
  

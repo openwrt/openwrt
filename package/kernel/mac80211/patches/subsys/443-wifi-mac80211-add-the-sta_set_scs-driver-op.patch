@@ -96,7 +96,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2285,6 +2285,7 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -2288,6 +2288,7 @@ int ieee80211_set_scs(struct wiphy *wiph
  		      u16 *status, u8 n_desc);
  int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
  		       const u8 *peer, struct cfg80211_mscs_desc *desc);
@@ -195,7 +195,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /**
-@@ -400,7 +416,9 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -401,7 +417,9 @@ int ieee80211_set_scs(struct wiphy *wiph
  	struct ieee80211_scs_sta *scs, *old;
  	struct cfg80211_scs_desc **rule;
  	struct sta_info *sta;
@@ -205,7 +205,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	lockdep_assert_wiphy(wiphy);
  
-@@ -415,11 +433,32 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -416,11 +434,32 @@ int ieee80211_set_scs(struct wiphy *wiph
  	old = wiphy_dereference(wiphy, sta->scs);
  
  	/* One rule per SCSID bounds the size of the new set */
@@ -240,7 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (old) {
  		n_rules = old->n_rules;
  		memcpy(rule, old->rule, n_rules * sizeof(*rule));
-@@ -440,22 +479,35 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -441,22 +480,35 @@ int ieee80211_set_scs(struct wiphy *wiph
  			continue;
  		}
  
@@ -279,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
-@@ -512,6 +564,31 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -513,6 +565,31 @@ int ieee80211_set_mscs(struct wiphy *wip
  	return 0;
  }
  

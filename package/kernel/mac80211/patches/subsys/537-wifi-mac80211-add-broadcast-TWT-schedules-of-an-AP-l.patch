@@ -176,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1184,6 +1184,12 @@ ieee80211_mbssid_link(struct ieee80211_l
+@@ -1187,6 +1187,12 @@ ieee80211_mbssid_link(struct ieee80211_l
  
  #define IEEE80211_ADV_TTLM_DURATION_SET	BIT(31)
  
@@ -189,7 +189,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_link_data_ap {
  	struct beacon_data __rcu *beacon;
  	struct probe_resp __rcu *probe_resp;
-@@ -1206,6 +1212,8 @@ struct ieee80211_link_data_ap {
+@@ -1209,6 +1215,8 @@ struct ieee80211_link_data_ap {
  	spinlock_t cntdwn_lock;
  	/* boottime ns of the last beacon pull that was no template */
  	u64 beacon_pulled;
@@ -198,7 +198,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -2554,6 +2562,11 @@ void ieee80211_s1g_rx_twt_action(struct
+@@ -2557,6 +2565,11 @@ void ieee80211_s1g_rx_twt_action(struct
  				 struct sk_buff *skb);
  void ieee80211_s1g_status_twt_action(struct ieee80211_sub_if_data *sdata,
  				     struct sk_buff *skb);

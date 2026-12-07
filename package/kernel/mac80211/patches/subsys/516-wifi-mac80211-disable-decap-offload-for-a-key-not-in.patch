@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -4880,6 +4880,7 @@ void ieee80211_check_fast_rx(struct sta_
+@@ -4888,6 +4888,7 @@ void ieee80211_check_fast_rx(struct sta_
  	bool set_offload = false;
  	bool assign = false;
  	bool offload;
@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* use sparse to check that we don't return without updating */
  	__acquire(check_fast_rx);
-@@ -4965,6 +4966,12 @@ void ieee80211_check_fast_rx(struct sta_
+@@ -4973,6 +4974,12 @@ void ieee80211_check_fast_rx(struct sta_
  		goto clear;
  
  	rcu_read_lock();

@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		new_beacon->head = pos;
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -307,6 +307,7 @@ struct beacon_data {
+@@ -310,6 +310,7 @@ struct beacon_data {
  	/* the critical updates of the profiles in mbssid_ies */
  	struct ieee80211_mbssid_crit_update *mbssid_crit_update;
  	u8 n_mbssid_crit_update;
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct rcu_head rcu_head;
  };
  
-@@ -1188,12 +1189,42 @@ ieee80211_mbssid_link(struct ieee80211_l
+@@ -1191,12 +1192,42 @@ ieee80211_mbssid_link(struct ieee80211_l
  
  #define IEEE80211_ADV_TTLM_DURATION_SET	BIT(31)
  
@@ -272,7 +272,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_link_data_ap {
  	struct beacon_data __rcu *beacon;
  	struct probe_resp __rcu *probe_resp;
-@@ -1220,6 +1251,15 @@ struct ieee80211_link_data_ap {
+@@ -1223,6 +1254,15 @@ struct ieee80211_link_data_ap {
  	struct ieee80211_btwt_list __rcu *btwt;
  	/* ieee80211_beacon_tbtt_set() */
  	atomic64_t beacon_tbtt;
@@ -288,7 +288,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_link_data {
-@@ -1263,6 +1303,8 @@ struct ieee80211_link_data {
+@@ -1266,6 +1306,8 @@ struct ieee80211_link_data {
  	bool radar_required;
  	struct wiphy_hrtimer_work dfs_cac_timer_work;
  
@@ -297,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	union {
  		struct ieee80211_link_data_managed mgd;
  		struct ieee80211_link_data_ap ap;
-@@ -2582,6 +2624,16 @@ void ieee80211_btwt_sta_reconfig(struct
+@@ -2585,6 +2627,16 @@ void ieee80211_btwt_sta_reconfig(struct
  const struct element *ieee80211_btwt_find_elem(const u8 *ies, size_t len);
  void ieee80211_btwt_update_elems(u8 *ies, size_t len,
  				 struct ieee80211_btwt_list *list, u64 tsf);

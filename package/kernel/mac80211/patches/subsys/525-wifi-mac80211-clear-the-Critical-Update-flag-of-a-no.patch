@@ -462,7 +462,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -304,9 +304,18 @@ struct beacon_data {
+@@ -307,9 +307,18 @@ struct beacon_data {
  	struct cfg80211_rnr_elems *rnr_ies;
  	/* IEEE80211_CRIT_UPDATE() of the critical update of the beacon */
  	s64 crit_update;
@@ -481,7 +481,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct probe_resp {
  	struct rcu_head rcu_head;
  	int len;
-@@ -1142,6 +1151,34 @@ static inline u32 ieee80211_crit_update_
+@@ -1145,6 +1154,34 @@ static inline u32 ieee80211_crit_update_
  	return (u64)val >> 32;
  }
  

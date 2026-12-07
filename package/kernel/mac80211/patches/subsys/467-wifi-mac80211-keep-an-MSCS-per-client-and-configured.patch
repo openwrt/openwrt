@@ -403,7 +403,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto drop;
  
  	if (mscs->n_entries >= IEEE80211_MSCS_ENTRIES_MAX)
-@@ -555,62 +595,71 @@ drop:
+@@ -555,63 +595,72 @@ drop:
  		ieee80211_flow_flush_schedule(sdata);
  }
  
@@ -466,14 +466,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	if (!mscs)
 -		return;
 -
--	if (up > 7 || !(mscs->up_bitmap & BIT(up)))
--		return;
--
--	if (is_multicast_ether_addr(eth->h_dest) ||
--	    !ether_addr_equal(eth->h_source, rx->sta->addr))
-+	if (up > 7 || is_multicast_ether_addr(eth->h_dest))
+-	if (up > 7 || !(mscs->up_bitmap & BIT(up)) ||
++	if (up > 7 || is_multicast_ether_addr(eth->h_dest) ||
+ 	    IEEE80211_SKB_RXCB(rx->skb)->rx_flags & IEEE80211_RX_NO_FLOW_LEARN)
  		return;
  
+-	if (is_multicast_ether_addr(eth->h_dest) ||
+-	    !ether_addr_equal(eth->h_source, rx->sta->addr))
+-		return;
+-
 -	if (!cfg80211_flow_parse(rx->skb, &info))
 -		return;
 +	list_for_each_entry_rcu(mscs, &rx->sta->mscs, list) {
@@ -507,7 +508,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
-@@ -717,12 +766,40 @@ free:
+@@ -718,12 +767,40 @@ free:
  	return ret;
  }
  
@@ -549,7 +550,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u32 tu;
  
  	lockdep_assert_wiphy(wiphy);
-@@ -735,39 +812,57 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -736,39 +813,57 @@ int ieee80211_set_mscs(struct wiphy *wip
  	if (!sta)
  		return -ENOENT;
  
@@ -632,7 +633,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
  
  	return 0;
-@@ -800,7 +895,7 @@ void ieee80211_sta_scs_reconfig(struct s
+@@ -801,7 +896,7 @@ void ieee80211_sta_scs_reconfig(struct s
  
  void ieee80211_sta_scs_free(struct sta_info *sta)
  {
@@ -641,7 +642,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_scs_sta *scs;
  
  	/* Nothing can reach the station any more, so no lock is needed */
-@@ -808,11 +903,9 @@ void ieee80211_sta_scs_free(struct sta_i
+@@ -809,11 +904,9 @@ void ieee80211_sta_scs_free(struct sta_i
  	RCU_INIT_POINTER(sta->scs, NULL);
  	kvfree(scs);
  

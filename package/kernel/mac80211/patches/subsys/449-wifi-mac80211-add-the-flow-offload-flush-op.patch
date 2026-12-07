@@ -113,7 +113,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -358,6 +358,7 @@ struct ieee80211_if_ap {
+@@ -361,6 +361,7 @@ struct ieee80211_if_ap {
  	struct wiphy_delayed_work flow_gc_work;
  	unsigned long flow_gc_last;
  	atomic_t flow_gc_kick;
@@ -262,7 +262,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /**
-@@ -452,13 +535,18 @@ void ieee80211_flow_learn(struct ieee802
+@@ -453,13 +536,18 @@ void ieee80211_flow_learn(struct ieee802
  
  	entry = rhashtable_lookup(&sdata->bss->flow_tbl, &hkey,
  				  flow_rht_params);
@@ -285,7 +285,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
-@@ -554,6 +642,8 @@ int ieee80211_set_scs(struct wiphy *wiph
+@@ -555,6 +643,8 @@ int ieee80211_set_scs(struct wiphy *wiph
  	if (old)
  		kvfree_rcu(old, rcu_head);
  
@@ -294,7 +294,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  
  free:
-@@ -614,6 +704,8 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -615,6 +705,8 @@ int ieee80211_set_mscs(struct wiphy *wip
  		kfree_rcu(old, rcu_head);
  	}
  

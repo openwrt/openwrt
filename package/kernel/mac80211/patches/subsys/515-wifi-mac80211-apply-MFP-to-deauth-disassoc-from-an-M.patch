@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -2609,12 +2609,33 @@ static int ieee80211_drop_unencrypted(st
+@@ -2614,12 +2614,33 @@ static int ieee80211_drop_unencrypted(st
  	return 0;
  }
  
@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Pass through unencrypted frames if the hardware has
-@@ -2628,7 +2649,13 @@ ieee80211_drop_unencrypted_mgmt(struct i
+@@ -2633,7 +2654,13 @@ ieee80211_drop_unencrypted_mgmt(struct i
  	    mgmt->u.action.category == WLAN_CATEGORY_PROTECTED_DUAL_OF_ACTION)
  		return RX_DROP_U_UNPROT_DUAL;
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (unlikely(!ieee80211_has_protected(fc) &&
  			     ieee80211_is_unicast_robust_mgmt_frame(rx->skb))) {
  			if (ieee80211_is_deauth(fc) ||
-@@ -2637,7 +2664,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+@@ -2642,7 +2669,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
  				 * Permit unprotected deauth/disassoc frames
  				 * during 4-way-HS (key is installed after HS).
  				 */
@@ -83,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					return RX_CONTINUE;
  
  				cfg80211_rx_unprot_mlme_mgmt(rx->sdata->dev,
-@@ -2656,7 +2683,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+@@ -2661,7 +2688,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
  							     rx->skb->len);
  			return RX_DROP_U_UNPROT_MCAST_MGMT;
  		}
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			     ieee80211_get_mmie_keyidx(rx->skb) < 0)) {
  			cfg80211_rx_unprot_mlme_mgmt(rx->sdata->dev,
  						     rx->skb->data,
-@@ -2667,7 +2694,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
+@@ -2672,7 +2699,7 @@ ieee80211_drop_unencrypted_mgmt(struct i
  		 * When using MFP, Action frames are not allowed prior to
  		 * having configured keys.
  		 */

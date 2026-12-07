@@ -9,6 +9,16 @@ both the regular and the 802.3 decapsulated receive path. On the
 latter, the priority comes from the driver, so a driver that advertises
 MSCS has to set it.
 
+As 802.11-2024 asks, only a QoS Data frame with a TID of 0 to 7 and an
+Ack Policy other than No Ack is learned: a frame of a traffic stream,
+a non-QoS Data frame and a No Ack frame carry no user priority for
+the flow. ieee80211_parse_qos() marks such a frame in its receive
+status, so that the mark stays with the frame when the reorder buffer
+releases it later, also with the rx data of a BlockAckReq, and the
+subframes of an A-MSDU take the mark of their frame. On the 802.3
+decapsulated path, mac80211 sees neither the Ack Policy nor the frame
+subtype, so only the TID from the driver counts there.
+
 The key is built for the reverse direction at learn time, so that the
 transmit path can look it up as is. Entries live in one rhashtable per
 AP BSS, keyed by the station and the tuple, so that a flow of one
@@ -30,7 +40,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -352,6 +352,12 @@ struct ieee80211_if_ap {
+@@ -210,6 +210,8 @@ struct ieee80211_tx_data {
+  * @IEEE80211_RX_AMSDU: a-MSDU packet
+  * @IEEE80211_RX_MALFORMED_ACTION_FRM: action frame is malformed
+  * @IEEE80211_RX_DEFERRED_RELEASE: frame was subjected to receive reordering
++ * @IEEE80211_RX_NO_FLOW_LEARN: non-QoS Data frame, frame of a traffic stream
++ *	or No Ack frame, from which MSCS does not learn a flow
+  *
+  * These are per-frame flags that are attached to a frame in the
+  * @rx_flags field of &struct ieee80211_rx_status.
+@@ -218,6 +220,7 @@ enum ieee80211_packet_rx_flags {
+ 	IEEE80211_RX_AMSDU			= BIT(3),
+ 	IEEE80211_RX_MALFORMED_ACTION_FRM	= BIT(4),
+ 	IEEE80211_RX_DEFERRED_RELEASE		= BIT(5),
++	IEEE80211_RX_NO_FLOW_LEARN		= BIT(6),
+ };
+ 
+ /**
+@@ -352,6 +355,12 @@ struct ieee80211_if_ap {
  
  	bool multicast_to_unicast;
  	bool active;
@@ -43,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct ieee80211_if_vlan {
-@@ -2281,6 +2287,9 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -2281,6 +2290,9 @@ int ieee80211_set_mscs(struct wiphy *wip
  		       const u8 *peer, struct cfg80211_mscs_desc *desc);
  void ieee80211_sta_scs_free(struct sta_info *sta);
  bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb);
@@ -96,7 +123,26 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -2815,6 +2815,9 @@ ieee80211_deliver_skb(struct ieee80211_r
+@@ -994,6 +994,10 @@ static void ieee80211_parse_qos(struct i
+ 		tid = *qc & IEEE80211_QOS_CTL_TID_MASK;
+ 		if (*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT)
+ 			status->rx_flags |= IEEE80211_RX_AMSDU;
++		if (tid >= IEEE80211_NUM_UPS ||
++		    (*qc & IEEE80211_QOS_CTL_ACK_POLICY_MASK) ==
++		    IEEE80211_QOS_CTL_ACK_POLICY_NOACK)
++			status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
+ 
+ 		seqno_idx = tid;
+ 		security_idx = tid;
+@@ -1014,6 +1018,7 @@ static void ieee80211_parse_qos(struct i
+ 		if (ieee80211_is_mgmt(hdr->frame_control))
+ 			security_idx = IEEE80211_NUM_TIDS;
+ 		tid = 0;
++		status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
+ 	}
+ 
+ 	rx->seqno_idx = seqno_idx;
+@@ -2815,6 +2820,9 @@ ieee80211_deliver_skb(struct ieee80211_r
  		u64_stats_update_end(&rx->link_sta->rx_stats.syncp);
  	}
  
@@ -106,7 +152,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if ((sdata->vif.type == NL80211_IFTYPE_AP ||
  	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
  	    !(sdata->flags & IEEE80211_SDATA_DONT_BRIDGE_PACKETS) &&
-@@ -4995,6 +4998,8 @@ static void ieee80211_rx_8023(struct iee
+@@ -3151,6 +3159,8 @@ __ieee80211_rx_h_amsdu(struct ieee80211_
+ 	struct sk_buff_head frame_list;
+ 	struct ethhdr ethhdr;
+ 	const u8 *check_da = ethhdr.h_dest, *check_sa = ethhdr.h_source;
++	u8 no_learn = IEEE80211_SKB_RXCB(skb)->rx_flags &
++		      IEEE80211_RX_NO_FLOW_LEARN;
+ 
+ 	if (unlikely(ieee80211_has_a4(hdr->frame_control))) {
+ 		check_da = NULL;
+@@ -3209,6 +3219,7 @@ __ieee80211_rx_h_amsdu(struct ieee80211_
+ 
+ 	while (!skb_queue_empty(&frame_list)) {
+ 		rx->skb = __skb_dequeue(&frame_list);
++		IEEE80211_SKB_RXCB(rx->skb)->rx_flags |= no_learn;
+ 
+ 		switch (ieee80211_rx_mesh_data(rx->sdata, rx->sta, rx->skb)) {
+ 		case RX_QUEUED:
+@@ -4995,6 +5006,8 @@ static void ieee80211_rx_8023(struct iee
  	u64_stats_add(&stats->bytes, orig_len);
  	u64_stats_update_end(&stats->syncp);
  
@@ -141,7 +204,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t ieee80211_scs_rule_size(const struct cfg80211_scs_desc *desc)
  {
  	return ALIGN(struct_size(desc, tclas, desc->n_tclas) +
-@@ -115,6 +132,242 @@ bool ieee80211_flow_classify(struct sta_
+@@ -115,6 +132,243 @@ bool ieee80211_flow_classify(struct sta_
  	return true;
  }
  
@@ -355,7 +418,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!mscs)
 +		return;
 +
-+	if (up > 7 || !(mscs->up_bitmap & BIT(up)))
++	if (up > 7 || !(mscs->up_bitmap & BIT(up)) ||
++	    IEEE80211_SKB_RXCB(rx->skb)->rx_flags & IEEE80211_RX_NO_FLOW_LEARN)
 +		return;
 +
 +	if (is_multicast_ether_addr(eth->h_dest) ||
@@ -384,7 +448,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
  		      const u8 *peer, struct cfg80211_scs_desc * const *desc,
  		      u16 *status, u8 n_desc)
-@@ -191,6 +444,10 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -191,6 +445,10 @@ int ieee80211_set_mscs(struct wiphy *wip
  
  	lockdep_assert_wiphy(wiphy);
  
@@ -395,7 +459,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta = sta_info_get_bss(sdata, peer);
  	if (!sta)
  		return -ENOENT;
-@@ -211,12 +468,22 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -211,12 +469,22 @@ int ieee80211_set_mscs(struct wiphy *wip
  		 */
  		tu = min(desc->stream_timeout, IEEE80211_MSCS_TIMEOUT_MAX_TU);
  		mscs->timeout = max(1UL, usecs_to_jiffies(tu * 1024));
@@ -419,7 +483,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return 0;
  }
-@@ -233,5 +500,9 @@ void ieee80211_sta_scs_free(struct sta_i
+@@ -233,5 +501,9 @@ void ieee80211_sta_scs_free(struct sta_i
  
  	mscs = rcu_dereference_raw(sta->mscs);
  	RCU_INIT_POINTER(sta->mscs, NULL);

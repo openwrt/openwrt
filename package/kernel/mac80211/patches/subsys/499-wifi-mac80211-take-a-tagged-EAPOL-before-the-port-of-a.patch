@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -1576,6 +1576,28 @@ ieee80211_rx_h_check_dup(struct ieee8021
+@@ -1581,6 +1581,28 @@ ieee80211_rx_h_check_dup(struct ieee8021
  	return RX_CONTINUE;
  }
  
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static ieee80211_rx_result debug_noinline
  ieee80211_rx_h_check(struct ieee80211_rx_data *rx)
  {
-@@ -1635,6 +1657,14 @@ ieee80211_rx_h_check(struct ieee80211_rx
+@@ -1640,6 +1662,14 @@ ieee80211_rx_h_check(struct ieee80211_rx
  			skb_copy_bits(rx->skb, hdrlen + 6, &ethertype, 2);
  			if (ethertype == rx->sdata->control_port_protocol)
  				return RX_CONTINUE;
@@ -65,7 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (rx->sdata->vif.type == NL80211_IFTYPE_AP &&
-@@ -2676,9 +2706,10 @@ static bool ieee80211_control_port_dest_
+@@ -2681,9 +2711,10 @@ static bool ieee80211_control_port_dest_
  
  /*
   * A Multi-AP backhaul with a Primary VLAN sends EAPOL with a C-Tag on a
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  static bool ieee80211_is_tagged_control_port(struct ieee80211_rx_data *rx,
  					     struct sk_buff *skb,
-@@ -2689,26 +2720,11 @@ static bool ieee80211_is_tagged_control_
+@@ -2694,26 +2725,11 @@ static bool ieee80211_is_tagged_control_
  	const __be16 *inner;
  	__be16 _inner;
  
