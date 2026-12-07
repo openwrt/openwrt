@@ -6,6 +6,30 @@ import * as fs from 'fs';
 const WG = '/usr/bin/wg';
 const WG_WATCHDOG = '/usr/bin/wireguard_watchdog';
 
+function watchdog_service(iface) {
+	return sprintf('wireguard_watchdog_%s', iface);
+}
+
+function watchdog_start(iface) {
+	let msg = {
+		name: watchdog_service(iface),
+		instances: {
+			main: {
+				command: [ WG_WATCHDOG, iface ],
+				respawn: [ '3600', '1', '10' ],
+				stdout: true,
+				stderr: true
+			}
+		}
+	};
+
+	system([ 'ubus', 'call', 'service', 'set', sprintf('%J', msg) ]);
+}
+
+function watchdog_stop(iface) {
+	system([ 'ubus', '-S', 'call', 'service', 'delete', sprintf('%J', { name: watchdog_service(iface) }) ]);
+}
+
 // A peer using an IP address directly has nothing to re-resolve.
 function has_named_endpoint(peers) {
 	for (let peer in peers) {
@@ -329,12 +353,14 @@ function proto_setup(proto) {
 
 	proto.update_link(true, link_data);
 
+	watchdog_stop(iface);
 	if (config.watchdog == '1' && has_named_endpoint(config.peers))
-		proto.run_command([ WG_WATCHDOG, iface ]);
+		watchdog_start(iface);
 }
 
 function proto_teardown(proto) {
 	let iface = proto.iface;
+	watchdog_stop(iface);
 	system(sprintf('ip link del dev %s 2>/dev/null', iface));
 	proto.update_link(false);
 }
