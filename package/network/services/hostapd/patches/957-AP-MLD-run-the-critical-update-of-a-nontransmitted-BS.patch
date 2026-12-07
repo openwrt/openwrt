@@ -274,7 +274,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -1901,6 +1923,11 @@ int hostapd_adv_ttlm_request(struct host
+@@ -1929,6 +1951,11 @@ int hostapd_adv_ttlm_request(struct host
  		if (!hostapd_crit_update_offload(link_bss))
  			return -EOPNOTSUPP;
  
@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -6415,6 +6442,9 @@ void free_beacon_data(struct beacon_data
+@@ -6443,6 +6470,9 @@ void free_beacon_data(struct beacon_data
  	beacon->mbssid.rnr_elem = NULL;
  	os_free(beacon->mbssid.rnr_elem_offset);
  	beacon->mbssid.rnr_elem_offset = NULL;
@@ -296,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6536,6 +6566,17 @@ int hostapd_build_beacon_data(struct hos
+@@ -6564,6 +6594,17 @@ int hostapd_build_beacon_data(struct hos
  		}
  	}
  

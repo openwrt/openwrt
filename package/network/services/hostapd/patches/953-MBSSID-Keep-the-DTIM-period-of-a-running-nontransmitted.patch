@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return true;
  	}
  
-@@ -1836,7 +1836,7 @@ int hostapd_adv_ttlm_request(struct host
+@@ -1864,7 +1864,7 @@ int hostapd_adv_ttlm_request(struct host
  	 * MLD in power save receives before the switch
  	 * (IEEE Std 802.11be-2024, 35.3.7.2.4) */
  	if (!switch_time)
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hapd->iconf->beacon_int;
  
  	/* The Mapping Switch Time field holds bits 10 to 25 of the TSF */
-@@ -2200,6 +2200,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2228,6 +2228,7 @@ void hostapd_free_hapd_data(struct hosta
  	hapd->started = 0;
  	hapd->beacon_set_done = 0;
  	hapd->beacon_started = 0;
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_OWE
  	hapd->owe_trans_ssid_len = 0;
  #endif /* CONFIG_OWE */
-@@ -2317,6 +2318,14 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2345,6 +2346,14 @@ void hostapd_free_hapd_data(struct hosta
  }
  
  

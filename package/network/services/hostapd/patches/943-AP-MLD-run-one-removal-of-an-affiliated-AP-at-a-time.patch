@@ -17,6 +17,13 @@ removed link already gone. The reply of a queued request gives the
 removal and expiry times with the wait included, so that the caller
 waits for the stop of the link as for a removal that starts at once.
 
+Refuse a removal where another link of the AP MLD is a nontransmitted
+BSSID. IEEE Std 802.11be-2024 places the Reconfiguration Multi-Link
+element of that link in its Nontransmitted BSSID Profile, and hostapd
+builds the profile without it, while it sets the Critical Update Flag
+of the profile for the removal. Where the other link is a transmitted
+BSSID, the element is in the frame body, and the removal goes on.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
@@ -115,11 +122,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	} else {
 +		return 0;
 +	}
-+
-+	return us + hostapd_link_remove_tx_wait_us(hapd);
-+}
  
 -	return (us + hostapd_link_remove_tx_wait_us(hapd) + 999) / 1000;
++	return us + hostapd_link_remove_tx_wait_us(hapd);
++}
++
 +
 +/* Rounded up, with the wait for the TX status of the frames at the expiry: the
 + * caller commits no earlier than the link stops. */
@@ -137,22 +144,37 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return false;
  	}
  
-@@ -1198,41 +1257,38 @@ static void hostapd_mld_crit_update_star
+@@ -1198,41 +1257,66 @@ static void hostapd_mld_crit_update_star
  }
  
  
 -/* A repeated request must not set the AP Removal Timer back (IEEE Std
 - * 802.11be-2024, 35.3.6.3). */
 -int hostapd_link_remove(struct hostapd_data *hapd, u32 count)
-+static bool hostapd_link_remove_allowed(struct hostapd_data *hapd)
++static struct hostapd_data *
++hostapd_link_remove_nontx_partner(struct hostapd_data *hapd)
  {
 -	if (!hapd->conf->mld_ap || !hapd->mld || !hapd->started || !count ||
 -	    count > 0xffff)
 -		return -1;
--
++	struct hostapd_data *link_bss;
+ 
 -	if (hostapd_link_remove_pending(hapd))
 -		return 0;
--
++	for_each_mld_link(link_bss, hapd) {
++		if (link_bss != hapd &&
++		    hostapd_mbssid_get_tx_bss(link_bss) != link_bss)
++			return link_bss;
++	}
++
++	return NULL;
++}
++
++
++static bool hostapd_link_remove_allowed(struct hostapd_data *hapd)
++{
++	struct hostapd_data *nontx;
+ 
  	/* The links of an advertised TTLM stay until it ends */
  	if (hapd->mld->adv_ttlm_state != HOSTAPD_ADV_TTLM_NONE)
 -		return -1;
@@ -173,6 +195,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (hapd->iconf->mbssid && hapd->iface->num_bss > 1)
 -		return -1;
 +		return false;
++
++	/* The Reconfiguration Multi-Link element of a nontransmitted BSSID
++	 * goes into its profile (IEEE Std 802.11be-2024, 35.3.6.3), which
++	 * hostapd does not build. */
++	nontx = hostapd_link_remove_nontx_partner(hapd);
++	if (nontx) {
++		wpa_printf(MSG_DEBUG,
++			   "MLD: Do not remove link_id=%u, link_id=%u is a nontransmitted BSSID",
++			   hapd->mld_link_id, nontx->mld_link_id);
++		return false;
++	}
  
  	if (!hostapd_link_remove_partner(hapd, NULL)) {
  		wpa_printf(MSG_DEBUG,
@@ -191,7 +224,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Remove link_id=%u in %u beacons",
  		   hapd->mld_link_id, count);
-@@ -1279,6 +1335,83 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1279,6 +1363,83 @@ int hostapd_link_remove(struct hostapd_d
  }
  
  
@@ -275,7 +308,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The driver counts from the first TBTT after it took the template of the
   * removed link, and the Probe Response frames must not count ahead of the
   * Beacon frames, so the host count starts when that update returns */
-@@ -1704,6 +1837,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1704,6 +1865,7 @@ void hostapd_free_hapd_data(struct hosta
  {
  #ifdef CONFIG_IEEE80211BE
  	bool removal_offload = hapd->eht_mld_link_removal_offload;
@@ -283,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	eloop_cancel_timeout(hostapd_link_remove_timeout_handler, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_finish, hapd, NULL);
-@@ -1711,16 +1845,20 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1711,16 +1873,20 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_link_remove_offload_tbtt, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_held_start, hapd,
  			     ELOOP_ALL_CTX);

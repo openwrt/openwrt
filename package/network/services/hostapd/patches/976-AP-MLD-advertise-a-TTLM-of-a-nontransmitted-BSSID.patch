@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -1903,6 +1903,41 @@ static void hostapd_reltime_ago(struct o
+@@ -1931,6 +1931,41 @@ static void hostapd_reltime_ago(struct o
  }
  
  
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
  			     u32 switch_time, u32 duration)
  {
-@@ -1910,24 +1945,13 @@ int hostapd_adv_ttlm_request(struct host
+@@ -1938,24 +1973,13 @@ int hostapd_adv_ttlm_request(struct host
  	u16 valid_links = 0;
  	int ret;
  
@@ -106,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -3495,6 +3519,14 @@ bss_added:
+@@ -3523,6 +3547,14 @@ bss_added:
  #ifdef CONFIG_IEEE80211BE
  setup_mld:
  	if (hapd->conf->mld_ap && !first) {

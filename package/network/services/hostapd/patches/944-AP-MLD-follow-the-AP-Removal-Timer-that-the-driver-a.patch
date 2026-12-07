@@ -171,7 +171,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_link_remove_unauth_stas(hapd);
  }
  
-@@ -1319,6 +1416,8 @@ static int hostapd_link_remove_start(str
+@@ -1347,6 +1444,8 @@ static int hostapd_link_remove_start(str
  	if (!hapd->eht_mld_link_removal_offload)
  		os_get_reltime(&hapd->eht_mld_link_removal_due);
  	hapd->eht_mld_link_removal_return = hapd->eht_mld_link_removal_due;
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_link_remove_timeout_register(hapd);
  
  	if (hapd->eht_mld_link_removal_offload) {
-@@ -1330,6 +1429,13 @@ static int hostapd_link_remove_start(str
+@@ -1358,6 +1457,13 @@ static int hostapd_link_remove_start(str
  		eloop_register_timeout(us / 1000000, us % 1000000,
  				       hostapd_link_remove_offload_missing,
  				       hapd, NULL);
@@ -194,7 +194,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  	return 0;
  }
-@@ -1369,12 +1475,17 @@ static void hostapd_link_remove_queued_s
+@@ -1397,12 +1503,17 @@ static void hostapd_link_remove_queued_s
  
  	hapd->eht_mld_link_removal_queued = 0;
  	if (hostapd_link_remove_allowed(hapd) &&
@@ -213,7 +213,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_link_remove_next(hapd);
  }
  
-@@ -1405,6 +1516,7 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1433,6 +1544,7 @@ int hostapd_link_remove(struct hostapd_d
  		return hostapd_link_remove_start(hapd, count);
  
  	hapd->eht_mld_link_removal_queued = count;
@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Remove link_id=%u in %u beacons after the removal of link_id=%u",
  		   hapd->mld_link_id, count, before->mld_link_id);
-@@ -1846,6 +1958,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1874,6 +1986,7 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_link_remove_held_start, hapd,
  			     ELOOP_ALL_CTX);
  	eloop_cancel_timeout(hostapd_link_remove_queued_start, hapd, NULL);
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_count = 0;
  	hapd->eht_mld_link_removal_offload = false;
  	hapd->eht_mld_link_removal_start_pending = false;
-@@ -1853,6 +1966,8 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1881,6 +1994,8 @@ void hostapd_free_hapd_data(struct hosta
  	hapd->eht_mld_link_removal_expired = false;
  	hapd->eht_mld_link_removal_tx = 0;
  	hapd->eht_mld_link_removal_queued = 0;
