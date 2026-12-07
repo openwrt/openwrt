@@ -1,6 +1,6 @@
-From a3ec42ebabc8eef40b1d9013c2ca064a9a5a5f10 Mon Sep 17 00:00:00 2001
+From 4f1190841bb7a61b81278e82d2281af4dd16c7db Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
-Date: Mon, 7 Dec 2026 14:55:50 +0300
+Date: Mon, 7 Dec 2026 18:31:51 +0300
 Subject: [PATCH] Input: sx8654 - quiesce SX8650 conversions on shutdown
 
 SX8650 can leave NIRQ asserted by an unread conversion when the device
@@ -10,14 +10,21 @@ controller remains powered across a reboot.
 Clear the conversion rate before issuing MANAUTO. If CONVIRQ is still
 set, read the pending conversion without reporting it as input. Use the
 same sequence at shutdown, even if the input device was already closed.
+
+The I2C core no longer masks the IRQ when the driver has a shutdown
+callback. For SX8654, SX8655 and SX8656, disable the IRQ if the input
+is active, without issuing I2C transfers. An inactive device already
+has its IRQ disabled.
+
 Serialize shutdown with input open and close so a late open cannot
 restart conversions and a late close cannot disable the IRQ again.
 
 Fixes: 43df039c6d92 ("Input: sx8654 - add sx8650 support")
+Link: https://lore.kernel.org/r/20261207-sx8650-quiesce-v2-1-cf14bdf64b3b@gmail.com
 Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 ---
- drivers/input/touchscreen/sx8654.c | 77 +++++++++++++++++++++++++++++-
- 1 file changed, 75 insertions(+), 2 deletions(-)
+ drivers/input/touchscreen/sx8654.c | 83 +++++++++++++++++++++++++++++-
+ 1 file changed, 81 insertions(+), 2 deletions(-)
 
 --- a/drivers/input/touchscreen/sx8654.c
 +++ b/drivers/input/touchscreen/sx8654.c
@@ -29,7 +36,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	spinlock_t lock;	/* for input reporting from irq/timer */
  	struct timer_list timer;
-@@ -293,12 +294,60 @@ static int sx8654_reset(struct sx8654 *t
+@@ -293,12 +294,62 @@ static int sx8654_reset(struct sx8654 *t
  	return 0;
  }
  
@@ -37,7 +44,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +{
 +	struct i2c_client *client = ts->client;
 +	u8 data[MAX_I2C_READ_LEN];
-+	int error, stat, mask, len;
++	int error, stat, mask, len, count;
 +
 +	/* Stop conversions before switching out of pen-trigger mode. */
 +	error = i2c_smbus_write_byte_data(client, I2C_REG_TOUCH0, RATE_MANUAL);
@@ -62,11 +69,13 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +	if (!len)
 +		return -EIO;
 +
-+	error = i2c_master_recv(client, data, len);
-+	if (error < 0)
-+		return error;
++	count = i2c_master_recv(client, data, len);
++	if (count < 0)
++		return count;
++	if (count != len)
++		return -EIO;
 +
-+	return error == len ? 0 : -EIO;
++	return 0;
 +}
 +
 +static void sx8650_stop(struct sx8654 *ts)
@@ -90,7 +99,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	/* enable pen trigger mode */
  	error = i2c_smbus_write_byte_data(client, I2C_REG_TOUCH0,
  					  sx8654->data->rate | POWDLY_1_1MS);
-@@ -324,12 +373,18 @@ static void sx8654_close(struct input_de
+@@ -324,12 +375,18 @@ static void sx8654_close(struct input_de
  	struct i2c_client *client = sx8654->client;
  	int error;
  
@@ -111,7 +120,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	error = i2c_smbus_write_byte(client, sx8654->data->cmd_manual);
  	if (error) {
  		dev_err(&client->dev, "writing command CMD_MANUAL failed");
-@@ -400,6 +455,7 @@ static int sx8654_probe(struct i2c_clien
+@@ -400,6 +457,7 @@ static int sx8654_probe(struct i2c_clien
  	sx8654->input = input;
  
  	input_set_drvdata(sx8654->input, sx8654);
@@ -119,7 +128,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	error = sx8654_reset(sx8654);
  	if (error) {
-@@ -501,6 +557,22 @@ static const struct i2c_device_id sx8654
+@@ -501,6 +559,26 @@ static const struct i2c_device_id sx8654
  };
  MODULE_DEVICE_TABLE(i2c, sx8654_id_table);
  
@@ -127,14 +136,18 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +{
 +	struct sx8654 *ts = i2c_get_clientdata(client);
 +
-+	if (ts->data->has_irq_penrelease)
++	guard(mutex)(&ts->input->mutex);
++	if (ts->shutting_down)
 +		return;
 +
-+	guard(mutex)(&ts->input->mutex);
-+	if (input_device_enabled(ts->input))
-+		sx8654_close(ts->input);
-+	else
++	if (input_device_enabled(ts->input)) {
++		if (ts->data->has_irq_penrelease)
++			disable_irq(client->irq);
++		else
++			sx8654_close(ts->input);
++	} else if (!ts->data->has_irq_penrelease) {
 +		sx8650_stop(ts);
++	}
 +
 +	ts->shutting_down = true;
 +}
@@ -142,7 +155,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  static struct i2c_driver sx8654_driver = {
  	.driver = {
  		.name = "sx8654",
-@@ -508,6 +580,7 @@ static struct i2c_driver sx8654_driver =
+@@ -508,6 +586,7 @@ static struct i2c_driver sx8654_driver =
  	},
  	.id_table = sx8654_id_table,
  	.probe = sx8654_probe,
