@@ -2949,6 +2949,8 @@ static const char edma_stat_names[][ETH_GSTRING_LEN] = {
 	"tx_gso_segs",
 	"tx_fraglist_split",
 	"tx_fraglist_parts",
+	"tx_gso_split",
+	"tx_gso_parts",
 	"tx_src_parked",
 	"tx_src_drained",
 	"tx_src_dropped",
@@ -3263,9 +3265,10 @@ static bool edma_tx_gso_one_seg(const struct sk_buff *skb)
 	       skb->len - skb_tcp_all_headers(skb) <= skb_shinfo(skb)->gso_size;
 }
 
-/* Where the TCP header of a fraglist aggregate starts, for headers at @noff
- * in its head, or a negative errno when it is no TCP frame list the engine can
- * cut as one TSO frame. Reads the head only.
+/* Where the TCP header of a TCP GSO frame, a fraglist aggregate or one
+ * edma_tx_splits() takes, starts, for headers at @noff in its head, or a
+ * negative errno when its head holds no TCP header the engine can cut from.
+ * Reads the head only.
  */
 static int edma_tx_fraglist_thoff(const struct sk_buff *skb, unsigned int noff)
 {
@@ -3391,31 +3394,86 @@ static bool edma_tx_reserve(struct edma_queue *q, struct netdev_queue *txq,
 	return false;
 }
 
-/* Whether frame list @skb, too long for one frame, is sent as several by
- * edma_xmit_split(): each segment carries its IP and TCP headers in front of
- * its payload, as skb_gro_receive_list() leaves them, and takes fewer
- * descriptors than a frame may, and the whole list fits on its ring at once,
- * so that the queue can wait for room for all of it.
+/* Descriptors the frames edma_tx_split() cuts GSO frame @skb into take: a
+ * frag_list member joins the frame before it while that stays within
+ * EDMA_TX_MAX_SEGS descriptors, else it starts a frame with a head of its own.
  */
-static bool edma_tx_fraglist_splits(struct edma_priv *priv,
-				    const struct sk_buff *skb)
+static u16 edma_tx_split_ndesc(const struct sk_buff *skb)
+{
+	const struct sk_buff *seg;
+	u16 n = skb_shinfo(skb)->nr_frags + 1, total = 0;
+
+	skb_walk_frags(skb, seg) {
+		u16 d = !!skb_headlen(seg) + skb_shinfo(seg)->nr_frags;
+
+		if (n + d > EDMA_TX_MAX_SEGS) {
+			total += n;
+			n = 1 + skb_shinfo(seg)->nr_frags;
+			continue;
+		}
+		n += d;
+	}
+
+	return total + n;
+}
+
+/* Whether TCP GSO frame @skb, too long for one frame because of its frag_list,
+ * is sent as several by edma_xmit_split(), cut at the boundaries of its
+ * members, each frame of fewer descriptors than a frame may take, and all of
+ * them fitting on the ring at once, so that the queue can wait for room for
+ * the whole frame. Two kinds are cut:
+ *
+ * - a frame list: each member carries its IP and TCP headers in front of its
+ *   payload, as skb_gro_receive_list() leaves them;
+ * - a frame of payload members, which GRO's skb_gro_receive() chains on the
+ *   frag_list when their fragments no longer fit the head, as skb_segment()
+ *   reads them: the head's headers describe the whole payload, and each frame
+ *   cut from it gets them, set for the part of the stream it carries.
+ *
+ * The truesize of the members moves with them, so a frame a socket owns is
+ * left to the stack, which accounts for it.
+ */
+static bool edma_tx_splits(struct edma_priv *priv, const struct sk_buff *skb)
 {
 	u16 ring = priv->q[skb_get_queue_mapping(skb)].txdesc_ring.count;
+	const struct skb_shared_info *shinfo = skb_shinfo(skb);
 	int min_hdr = sizeof(struct tcphdr);
 	const struct sk_buff *seg;
-	u16 ndesc;
+	int thoff;
 
-	if (!skb_is_gso(skb) ||
-	    !(skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST) ||
+	if (!skb_is_gso(skb) || !skb_has_frag_list(skb) || skb->destructor ||
+	    shinfo->gso_size < EDMA_TX_MIN_MSS ||
 	    !skb_transport_header_was_set(skb) ||
-	    skb_shinfo(skb)->nr_frags + 1 >= EDMA_TX_MAX_SEGS)
+	    shinfo->nr_frags + 1 >= EDMA_TX_MAX_SEGS)
 		return false;
 
-	ndesc = edma_tx_ndesc(skb);
-	if (ndesc <= EDMA_TX_MAX_SEGS || ndesc > ring - EDMA_TX_RING_THRESH)
+	thoff = edma_tx_fraglist_thoff(skb, skb_network_offset(skb));
+	if (thoff < 0)
 		return false;
 
-	min_hdr += skb_shinfo(skb)->gso_type & SKB_GSO_TCPV6 ?
+	if (edma_tx_ndesc(skb) <= EDMA_TX_MAX_SEGS ||
+	    edma_tx_split_ndesc(skb) > ring - EDMA_TX_RING_THRESH)
+		return false;
+
+	if (!(shinfo->gso_type & SKB_GSO_FRAGLIST)) {
+		const struct tcphdr *th = (const struct tcphdr *)(skb->data + thoff);
+
+		/* plain TCP segmentation, the headers in the head */
+		if ((shinfo->gso_type & ~(SKB_GSO_TCPV4 | SKB_GSO_TCPV6 |
+					  SKB_GSO_TCP_FIXEDID)) ||
+		    th->doff < 5 || skb_headlen(skb) < thoff + th->doff * 4)
+			return false;
+
+		skb_walk_frags(skb, seg) {
+			if (skb_has_frag_list(seg) || seg->destructor ||
+			    skb_shinfo(seg)->nr_frags + 1 >= EDMA_TX_MAX_SEGS)
+				return false;
+		}
+
+		return true;
+	}
+
+	min_hdr += shinfo->gso_type & SKB_GSO_TCPV6 ?
 		   sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 
 	skb_walk_frags(skb, seg) {
@@ -3454,42 +3512,139 @@ static void edma_tx_fraglist_end(struct sk_buff *skb, unsigned int noff,
 		skb_gso_reset(skb);
 }
 
-/* Cuts frame list @skb, whose IP header is at @noff behind the link-layer
- * header and the QCA tag of a DSA frame, at segment boundaries into frame
- * lists of at most EDMA_TX_MAX_SEGS descriptors each, chained on ->next in
- * order. A segment that starts a list is made its head as skb_segment_list()
- * makes a segment a frame: the metadata and link-layer header of @skb in
- * front of its own IP and TCP header. Each list then is one as the stack
- * hands it over, which edma_tx_fraglist() makes a TSO frame. Only a list
- * edma_tx_fraglist_splits() takes, whose head and segments are its own, is
- * cut.
+/* Where edma_tx_split() is in the stream of a frame of payload members: the
+ * offsets of its TCP header and of its payload, the sequence number and IPv4
+ * ID the next frame cut from it starts with, and the FIN and PSH of the whole,
+ * which only its last frame carries.
+ */
+struct edma_tx_cut {
+	unsigned int thoff;
+	unsigned int hlen;
+	u32 seq;
+	u16 id;
+	bool first;
+	bool fin;
+	bool psh;
+};
+
+/* Makes @skb, a frame cut from a frame of payload members whose IP header is
+ * at @noff, the TSO frame of the stream it carries, as tcp_gso_segment() and
+ * inet_gso_segment() make each segment from the headers of the whole: the
+ * sequence number and IPv4 ID of its first segment (the ID stays for a
+ * SKB_GSO_TCP_FIXEDID frame), its IP length, FIN and PSH only on the @last
+ * frame, CWR only on the first, and the pseudo-header sum the engine finishes
+ * the checksum of each segment from.
+ */
+static void edma_tx_cut_end(struct sk_buff *skb, unsigned int noff,
+			    struct edma_tx_cut *cut, bool last)
+{
+	struct skb_shared_info *shinfo = skb_shinfo(skb);
+	struct tcphdr *th = (struct tcphdr *)(skb->data + cut->thoff);
+	unsigned int l4len = skb->len - cut->thoff;
+	unsigned int payload = skb->len - cut->hlen;
+	u16 segs = DIV_ROUND_UP(payload, shinfo->gso_size);
+
+	th->seq = htonl(cut->seq);
+	/* set, not cleared: each frame's header is copied from the first */
+	th->fin = last && cut->fin;
+	th->psh = last && cut->psh;
+	if (!cut->first)
+		th->cwr = 0;
+
+	if (shinfo->gso_type & SKB_GSO_TCPV4) {
+		struct iphdr *iph = (struct iphdr *)(skb->data + noff);
+		__be16 len = htons(skb->len - noff);
+
+		csum_replace2(&iph->check, iph->tot_len, len);
+		iph->tot_len = len;
+		if (!(shinfo->gso_type & SKB_GSO_TCP_FIXEDID)) {
+			__be16 id = htons(cut->id);
+
+			csum_replace2(&iph->check, iph->id, id);
+			iph->id = id;
+		}
+		th->check = ~csum_tcpudp_magic(iph->saddr, iph->daddr, l4len,
+					       IPPROTO_TCP, 0);
+	} else {
+		struct ipv6hdr *ip6h = (struct ipv6hdr *)(skb->data + noff);
+
+		ip6h->payload_len = htons(skb->len - noff - sizeof(*ip6h));
+		th->check = ~csum_ipv6_magic(&ip6h->saddr, &ip6h->daddr, l4len,
+					     IPPROTO_TCP, 0);
+	}
+
+	skb->ip_summed = CHECKSUM_PARTIAL;
+	skb->csum_level = 0;
+	skb->csum_start = skb_headroom(skb) + cut->thoff;
+	skb->csum_offset = offsetof(struct tcphdr, check);
+
+	if (segs > 1)
+		shinfo->gso_segs = segs;
+	else
+		skb_gso_reset(skb);
+
+	cut->seq += payload;
+	cut->id += segs;
+	cut->first = false;
+}
+
+/* Cuts GSO frame @skb, which edma_tx_splits() takes and whose IP header is at
+ * @noff behind the link-layer header and the QCA tag of a DSA frame, at the
+ * boundaries of its frag_list members into frames of at most
+ * EDMA_TX_MAX_SEGS descriptors each, chained on ->next in order, as
+ * edma_tx_split_ndesc() counts them. A member that starts a frame is made its
+ * head as skb_segment_list() makes a segment a frame, with the metadata of
+ * @skb: a frame list's member gets the link-layer header of @skb in front of
+ * its own IP and TCP header, and the frame stays a frame list, which
+ * edma_tx_fraglist() makes a TSO frame; a payload member gets all headers of
+ * @skb, which edma_tx_cut_end() sets for the part of the stream it starts.
+ * Only a frame whose head and members are its own is cut.
  *
  * Return: 0, or -ENOMEM with @skb as it was.
  */
-static int edma_tx_fraglist_split(struct sk_buff *skb, unsigned int noff)
+static int edma_tx_split(struct sk_buff *skb, unsigned int noff)
 {
 	struct sk_buff *head = skb, *seg, *next, *last = NULL;
 	int nlen = skb_network_header_len(skb);
 	unsigned int gso_type = skb_shinfo(skb)->gso_type;
+	bool flist = gso_type & SKB_GSO_FRAGLIST;
 	u16 gso_size = skb_shinfo(skb)->gso_size;
 	u16 n = skb_shinfo(skb)->nr_frags + 1;
+	struct edma_tx_cut cut = {};
 	u16 segs = 1;
 
+	if (!flist) {
+		const struct tcphdr *th;
+
+		cut.thoff = edma_tx_fraglist_thoff(skb, noff);
+		th = (const struct tcphdr *)(skb->data + cut.thoff);
+		cut.hlen = cut.thoff + th->doff * 4;
+		cut.seq = ntohl(th->seq);
+		cut.fin = th->fin;
+		cut.psh = th->psh;
+		if (gso_type & SKB_GSO_TCPV4)
+			cut.id = ntohs(((struct iphdr *)(skb->data + noff))->id);
+		cut.first = true;
+	}
+
 	/* Room for the copied header first, so that a failure leaves the
-	 * list as it was.
+	 * frame as it was.
 	 */
 	skb_walk_frags(skb, seg) {
-		u16 d = 1 + skb_shinfo(seg)->nr_frags;
+		u16 d = !!skb_headlen(seg) + skb_shinfo(seg)->nr_frags;
 
 		if (n + d > EDMA_TX_MAX_SEGS) {
-			if (skb_cow_head(seg, noff - skb_network_offset(seg)))
+			if (skb_cow_head(seg, flist ?
+					 noff - skb_network_offset(seg) :
+					 cut.hlen))
 				return -ENOMEM;
-			n = 0;
+			n = 1 + skb_shinfo(seg)->nr_frags;
+			continue;
 		}
 		n += d;
 	}
 
-	/* The head keeps only itself, and takes its segments back below. */
+	/* The head keeps only itself, and takes its members back below. */
 	skb_walk_frags(skb, seg) {
 		skb->len -= seg->len;
 		skb->data_len -= seg->len;
@@ -3500,21 +3655,29 @@ static int edma_tx_fraglist_split(struct sk_buff *skb, unsigned int noff)
 
 	n = skb_shinfo(skb)->nr_frags + 1;
 	for (; seg; seg = next) {
-		u16 d = 1 + skb_shinfo(seg)->nr_frags;
+		u16 d = !!skb_headlen(seg) + skb_shinfo(seg)->nr_frags;
 		int len_diff;
 
 		next = seg->next;
 		seg->next = NULL;
 
 		if (n + d > EDMA_TX_MAX_SEGS) {
-			edma_tx_fraglist_end(head, noff, segs);
+			if (flist)
+				edma_tx_fraglist_end(head, noff, segs);
+			else
+				edma_tx_cut_end(head, noff, &cut, false);
 
 			skb_dst_drop(seg);
 			nf_reset_ct(seg);
 			skb_ext_reset(seg);
-			__skb_push(seg, -skb_network_offset(seg));
-			len_diff = skb_network_header_len(seg) - nlen;
-			__skb_push(seg, noff);
+			if (flist) {
+				__skb_push(seg, -skb_network_offset(seg));
+				len_diff = skb_network_header_len(seg) - nlen;
+				__skb_push(seg, noff);
+			} else {
+				len_diff = 0;
+				__skb_push(seg, cut.hlen);
+			}
 			skb_copy_header(seg, skb);
 			/* the GSO state of @skb, which ending a first part of
 			 * one segment cleared
@@ -3524,12 +3687,12 @@ static int edma_tx_fraglist_split(struct sk_buff *skb, unsigned int noff)
 			skb_headers_offset_update(seg, skb_headroom(seg) -
 						  skb_headroom(skb));
 			seg->transport_header += len_diff;
-			memcpy(seg->data, skb->data, noff);
+			memcpy(seg->data, skb->data, flist ? noff : cut.hlen);
 
 			head->next = seg;
 			head = seg;
 			last = NULL;
-			n = d;
+			n = 1 + skb_shinfo(seg)->nr_frags;
 			segs = 1;
 			continue;
 		}
@@ -3545,14 +3708,48 @@ static int edma_tx_fraglist_split(struct sk_buff *skb, unsigned int noff)
 		n += d;
 		segs++;
 	}
-	edma_tx_fraglist_end(head, noff, segs);
+	if (flist)
+		edma_tx_fraglist_end(head, noff, segs);
+	else
+		edma_tx_cut_end(head, noff, &cut, true);
+
+	return 0;
+}
+
+/* Makes GSO frame @skb of payload members, shared with a clone as a packet tap
+ * makes it, the driver's to cut: the head gets a header and shared info of its
+ * own, and each member the clone also holds is replaced by a clone of it, so
+ * that edma_tx_split() rewrites and relinks only what is the frame's. A member
+ * whose data is shared keeps it; edma_tx_split() copies the header room it
+ * writes, and the payload is only read.
+ *
+ * Return: 0, or -ENOMEM with a frame that is still whole.
+ */
+static int edma_tx_split_own(struct sk_buff *skb)
+{
+	struct sk_buff **pp, *seg, *c;
+
+	if (skb_unclone(skb, GFP_ATOMIC))
+		return -ENOMEM;
+
+	for (pp = &skb_shinfo(skb)->frag_list; (seg = *pp); pp = &c->next) {
+		c = seg;
+		if (!skb_shared(seg))
+			continue;
+		c = skb_clone(seg, GFP_ATOMIC);
+		if (!c)
+			return -ENOMEM;
+		c->next = seg->next;
+		*pp = c;
+		consume_skb(seg);
+	}
 
 	return 0;
 }
 
 /* A GRO aggregate on its frag_list can need more descriptors than a frame
- * may take; it is segmented in software rather than made linear, unless it
- * is a frame list the driver cuts into frames itself. So is a GSO frame of
+ * may take; it is segmented in software rather than made linear, unless the
+ * driver cuts it into frames itself (edma_tx_splits()). So is a GSO frame of
  * segments shorter than the engine cuts, which GRO builds of the size of the
  * first segment it took, and a fraglist aggregate edma_tx_fraglist() cannot
  * make a TSO frame.
@@ -3564,7 +3761,7 @@ static netdev_features_t edma_ndo_features_check(struct sk_buff *skb,
 	if (skb_is_gso(skb) && !edma_tx_gso_one_seg(skb) &&
 	    (skb_shinfo(skb)->gso_size < EDMA_TX_MIN_MSS ||
 	     (edma_tx_needs_linearize(skb) &&
-	      !edma_tx_fraglist_splits(netdev_priv(netdev), skb)) ||
+	      !edma_tx_splits(netdev_priv(netdev), skb)) ||
 	     ((skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST) &&
 	      edma_tx_fraglist_thoff(skb, skb_network_offset(skb)) < 0)))
 		features &= ~NETIF_F_GSO_MASK;
@@ -3672,10 +3869,10 @@ drop:
 	return NETDEV_TX_OK;
 }
 
-/* Sends frame list @skb, too long for one frame, as the frames
- * edma_tx_fraglist_split() cuts it into, in order and with one doorbell,
- * once the ring has room for all of them: while it has not, the list waits
- * whole, as a frame the ring refuses does.
+/* Sends GSO frame @skb, too long for one frame, as the frames edma_tx_split()
+ * cuts it into, in order and with one doorbell, once the ring has room for
+ * all of them: while it has not, the frame waits whole, as a frame the ring
+ * refuses does.
  */
 static netdev_tx_t edma_xmit_split(struct edma_queue *q, struct sk_buff *skb,
 				   struct net_device *netdev, u16 src_info,
@@ -3683,22 +3880,33 @@ static netdev_tx_t edma_xmit_split(struct edma_queue *q, struct sk_buff *skb,
 {
 	struct netdev_queue *txq = netdev_get_tx_queue(netdev, q->idx);
 	bool more = netdev_xmit_more();
+	bool flist = skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST;
 	struct sk_buff *next;
 	u32 parts = 0;
 
 	const struct sk_buff *seg;
 	bool own = !skb_cloned(skb);
 
-	if (!edma_tx_reserve(q, txq, edma_tx_ndesc(skb)))
+	if (!edma_tx_reserve(q, txq, edma_tx_split_ndesc(skb)))
 		return NETDEV_TX_BUSY;
 
-	/* A list shared with a clone, as a packet tap makes it, is cut into
-	 * its segments in software instead, as the stack would have, which
-	 * copies what it shares. They take no more descriptors than the list.
+	/* A frame list shared with a clone, as a packet tap makes it, is cut
+	 * into its segments in software instead, as the stack would have,
+	 * which copies what it shares. They take no more descriptors than the
+	 * list. A frame of payload members is made the driver's instead: cut
+	 * by skb_segment(), it could take more descriptors than were reserved.
 	 */
 	skb_walk_frags(skb, seg)
 		own &= !skb_shared(seg) && !skb_cloned(seg);
-	if (!own) {
+	if (!flist) {
+		if (edma_tx_split_own(skb) ||
+		    edma_tx_split(skb, skb_network_offset(skb))) {
+			dev_kfree_skb_any(skb);
+			DEV_STATS_INC(netdev, tx_dropped);
+			edma_tx_flush(q);
+			return NETDEV_TX_OK;
+		}
+	} else if (!own) {
 		struct sk_buff *segs;
 
 		segs = skb_gso_segment(skb, netdev->features & ~NETIF_F_GSO_MASK);
@@ -3710,7 +3918,7 @@ static netdev_tx_t edma_xmit_split(struct edma_queue *q, struct sk_buff *skb,
 		}
 		consume_skb(skb);
 		skb = segs;
-	} else if (edma_tx_fraglist_split(skb, skb_network_offset(skb))) {
+	} else if (edma_tx_split(skb, skb_network_offset(skb))) {
 		dev_kfree_skb_any(skb);
 		DEV_STATS_INC(netdev, tx_dropped);
 		edma_tx_flush(q);
@@ -3733,7 +3941,10 @@ static netdev_tx_t edma_xmit_split(struct edma_queue *q, struct sk_buff *skb,
 	}
 	netdev_xmit_set_more(more);
 
-	if (own) {
+	if (!flist) {
+		q->stats.tx_gso_split++;
+		q->stats.tx_gso_parts += parts;
+	} else if (own) {
 		q->stats.tx_fraglist_split++;
 		q->stats.tx_fraglist_parts += parts;
 	}
@@ -3754,8 +3965,7 @@ static netdev_tx_t edma_xmit(struct sk_buff *skb, struct net_device *netdev,
 		return NETDEV_TX_OK;
 	}
 
-	if (skb_is_gso(skb) && edma_tx_fraglist_splits(priv, skb) &&
-	    edma_tx_fraglist_thoff(skb, skb_network_offset(skb)) >= 0)
+	if (skb_is_gso(skb) && edma_tx_splits(priv, skb))
 		return edma_xmit_split(q, skb, netdev, src_info, dst_info,
 				       tagged);
 
@@ -4025,10 +4235,12 @@ static int edma_src_set_headers(struct sk_buff *skb)
  *
  * A GSO frame goes to the engine as one frame, which cuts it into segments.
  * A fraglist aggregate is made a frame the engine can cut first, as
- * edma_tx_fraglist() says. A GSO frame the engine cannot take whole is cut
- * into its segments here, as the stack would before a device without GSO,
- * and the segments are sent one after the other under the queue's lock, so
- * they keep their order and nothing of the flow is sent another way.
+ * edma_tx_fraglist() says. One too long for a frame because of its frag_list
+ * goes as the several frames edma_tx_splits() says. Any other GSO frame the
+ * engine cannot take whole is cut into its segments here, as the stack would
+ * before a device without GSO, and the segments are sent one after the other
+ * under the queue's lock, so they keep their order and nothing of the flow is
+ * sent another way.
  *
  * Return: %QCA_EDMA_SRC_SENT when the frame is on the ring,
  * %QCA_EDMA_SRC_PARKED when it, or a segment of it, waits and
@@ -4076,9 +4288,13 @@ int qca_edma_src_xmit(struct sk_buff *skb, struct net_device *conduit,
 						     ~NETIF_F_GSO_MASK;
 
 			skb->dev = conduit;
+			skb_set_queue_mapping(skb, qi);
 			err = edma_src_set_headers(skb);
-			/* A frame of one segment goes out as it is. */
-			if (!err && !edma_tx_gso_one_seg(skb)) {
+			/* A frame of one segment goes out as it is, and so
+			 * does one edma_xmit() cuts into frames itself.
+			 */
+			if (!err && !edma_tx_gso_one_seg(skb) &&
+			    !edma_tx_splits(priv, skb)) {
 				segs = skb_gso_segment(skb, features);
 				if (IS_ERR(segs)) {
 					err = PTR_ERR(segs);
