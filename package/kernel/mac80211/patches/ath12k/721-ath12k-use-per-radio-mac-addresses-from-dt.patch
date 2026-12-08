@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] wifi: ath12k: expose factory MAC addresses per radio
+
+On boards with addresses in NVMEM the firmware may only provide a
+placeholder. Use the MAC address on the single-radio device node, or
+on each radio@<pdev index> child, and publish the complete address
+list in wiphy radio order. Read NVMEM during bus probe so the driver core
+can retry when its provider is not ready. Boards without a complete
+set of factory addresses retain their firmware defaults.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -11,6 +11,7 @@
+ #include <linux/firmware.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
++#include <linux/of_net.h>
+ #include "ahb.h"
+ #include "core.h"
+ #include "dp_tx.h"
+@@ -1807,9 +1808,48 @@
+ }
+ EXPORT_SYMBOL(ath12k_core_get_memory_mode);
+ 
++static int ath12k_core_read_dt_macs(struct ath12k_base *ab)
++{
++	struct device_node *np = ab->dev->of_node, *child;
++	u8 addr[ETH_ALEN];
++	u32 idx;
++	int ret;
++
++	if (!np)
++		return 0;
++
++	if (of_property_match_string(np, "nvmem-cell-names", "mac-address") >= 0) {
++		ret = of_get_mac_address(np, addr);
++		if (ret == -EPROBE_DEFER || ret == -ENOMEM)
++			return ret;
++		if (!ret)
++			ether_addr_copy(ab->dt_single_addr.addr, addr);
++	}
++
++	for_each_available_child_of_node(np, child) {
++		if (!of_node_name_eq(child, "radio") ||
++		    of_property_read_u32(child, "reg", &idx) || idx >= MAX_RADIOS)
++			continue;
++		ret = of_get_mac_address(child, addr);
++		if (ret == -EPROBE_DEFER || ret == -ENOMEM) {
++			of_node_put(child);
++			return ret;
++		}
++		if (!ret)
++			ether_addr_copy(ab->dt_radio_addrs[idx].addr, addr);
++	}
++
++	return 0;
++}
++
+ int ath12k_core_pre_init(struct ath12k_base *ab)
+ {
+ 	const struct ath12k_mem_profile_based_param *param;
++	int ret;
++
++	ret = ath12k_core_read_dt_macs(ab);
++	if (ret)
++		return ret;
+ 
+ 	param = &ath12k_mem_profile_based_param[ab->target_mem_mode];
+ 	ab->profile_param = param;
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -786,6 +786,7 @@
+ struct ath12k_hw {
+ 	struct ieee80211_hw *hw;
+ 	struct device *dev;
++	struct mac_address radio_addrs[ATH12K_GROUP_MAX_RADIO];
+ 
+ 	/* Protect the write operation of the hardware state ath12k_hw::state
+ 	 * between hardware start<=>reconfigure<=>stop transitions.
+@@ -1011,6 +1012,8 @@
+ 	 * This array will contain as many elements as the number of
+ 	 * radios.
+ 	 */
++	struct mac_address dt_radio_addrs[MAX_RADIOS];
++	struct mac_address dt_single_addr;
+ 	struct ath12k_pdev pdevs[MAX_RADIOS];
+ 
+ 	/* struct ath12k_hw_params::single_pdev_only devices use this to
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -14769,6 +14769,33 @@
+ 	return 0;
+ }
+ 
++
++static bool ath12k_mac_read_radio_addrs(struct ath12k_hw *ah)
++{
++	const u8 *addr;
++	struct ath12k *ar;
++	int i, j;
++
++	for_each_ar(ah, ar, i) {
++		if (ar->pdev_idx >= MAX_RADIOS)
++			return false;
++		addr = ar->ab->dt_radio_addrs[ar->pdev_idx].addr;
++		if (!is_valid_ether_addr(addr) && ar->ab->num_radios == 1)
++			addr = ar->ab->dt_single_addr.addr;
++		if (!is_valid_ether_addr(addr))
++			return false;
++		ether_addr_copy(ah->radio_addrs[i].addr, addr);
++		for (j = 0; j < i; j++)
++			if (ether_addr_equal(ah->radio_addrs[i].addr,
++					     ah->radio_addrs[j].addr)) {
++				ath12k_warn(ar->ab, "duplicate MAC for radio %d\n", i);
++				return false;
++			}
++	}
++
++	return true;
++}
++
+ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
+ {
+ 	struct ieee80211_hw *hw = ah->hw;
+@@ -14793,14 +14820,18 @@
+ 	bool is_6ghz = false, is_raw_mode = false, is_monitor_disable = false;
+ 	u8 *mac_addr = NULL;
+ 	u8 mbssid_max_interfaces = 0;
++	bool have_radio_addrs;
+ 
+ 	wiphy->max_ap_assoc_sta = 0;
++	have_radio_addrs = ath12k_mac_read_radio_addrs(ah);
+ 
+ 	for_each_ar(ah, ar, i) {
+ 		u32 ht_cap_info = 0;
+ 
+ 		pdev = ar->pdev;
+-		if (ar->ab->pdevs_macaddr_valid) {
++		if (have_radio_addrs) {
++			ether_addr_copy(ar->mac_addr, ah->radio_addrs[i].addr);
++		} else if (ar->ab->pdevs_macaddr_valid) {
+ 			ether_addr_copy(ar->mac_addr, pdev->mac_addr);
+ 		} else {
+ 			ether_addr_copy(ar->mac_addr, ar->ab->mac_addr);
+@@ -14846,6 +14877,11 @@
+ 	wiphy->available_antennas_rx = antennas_rx;
+ 	wiphy->available_antennas_tx = antennas_tx;
+ 
++	if (have_radio_addrs) {
++		wiphy->addresses = ah->radio_addrs;
++		wiphy->n_addresses = ah->num_radio;
++		mac_addr = ah->radio_addrs[0].addr;
++	}
+ 	SET_IEEE80211_PERM_ADDR(hw, mac_addr);
+ 	SET_IEEE80211_DEV(hw, ab->dev);
+ 
