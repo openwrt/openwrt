@@ -1,0 +1,32 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 17:00:00 +0100
+Subject: [PATCH] AP MLD: set the Critical Update flag when a link is added
+
+IEEE Std 802.11be-2024 makes the addition of an affiliated AP to an AP
+MLD a reason for the Critical Update flag of the other affiliated APs,
+until and including their next DTIM Beacon. hostapd adds a link to a
+running AP MLD, for example the return of a link after an AP removal,
+without the flag, so a non-AP MLD has no reason to read the Beacon
+frame that first announces the new link.
+
+Start a critical update of the links that run already when a link joins
+the AP MLD. As for the other critical updates, this applies only to
+links where the driver ends the flag after the DTIM Beacon. The BSS
+Parameters Change Count stays: the addition is not a critical update of
+the BSS of a running link.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -7551,6 +7551,10 @@ int hostapd_mld_add_link(struct hostapd_
+ 	if (!mld)
+ 		return -1;
+ 
++	/* The addition of an affiliated AP is a critical update of the links
++	 * that run already (IEEE Std 802.11be-2024, 35.3.10) */
++	hostapd_mld_crit_update_start(hapd);
++
+ 	dl_list_add_tail(&mld->links, &hapd->link);
+ 	mld->num_links++;
+ 
