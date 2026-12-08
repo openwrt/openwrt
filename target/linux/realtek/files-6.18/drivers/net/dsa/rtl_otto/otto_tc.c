@@ -1066,7 +1066,7 @@ static void otto_tc_drops_track(struct otto_dsa_priv *priv, int port)
 static void otto_tc_tbf_apply(struct otto_dsa_priv *priv, int port, int queue, bool allowed)
 {
 	struct otto_dsa_port *pp = &priv->ports[port];
-	struct rtldsa_tbf *tbf = queue < 0 ? &pp->tbf : &pp->queue_tbf[queue];
+	struct otto_dsa_tbf *tbf = queue < 0 ? &pp->tbf : &pp->queue_tbf[queue];
 	bool offload = allowed && tbf->handle && tbf->rate_bytes_ps && !tbf->child;
 
 	if (offload)
@@ -1187,7 +1187,7 @@ int otto_tc_cls_flower_stats(struct dsa_switch *ds, int port,
 	return ret;
 }
 
-static bool otto_tc_red_usable(const struct rtldsa_red *red)
+static bool otto_tc_red_usable(const struct otto_dsa_red *red)
 {
 	return red->handle && !red->params.is_ecn && !red->child &&
 	       red->params.limit >= red->params.max;
@@ -1217,7 +1217,7 @@ static void otto_tc_red_apply(struct otto_dsa_priv *priv, int port, bool queues)
 	pp->red.offloaded = root && !ret;
 
 	for (int queue = 0; queue < MAX_PRIOS; queue++) {
-		struct rtldsa_red *red = &pp->queue_red[queue];
+		struct otto_dsa_red *red = &pp->queue_red[queue];
 		bool offloaded = !root && params[queue] && !ret;
 
 		if (offloaded && !red->offloaded)
@@ -1293,7 +1293,7 @@ static void otto_tc_ets_clear_bands(struct otto_dsa_port *pp)
 
 static void otto_tc_ets_save(struct otto_dsa_port *pp)
 {
-	struct rtldsa_ets *prev = &pp->ets_prev;
+	struct otto_dsa_ets *prev = &pp->ets_prev;
 
 	prev->handle = pp->ets_handle;
 	prev->children = pp->ets_children;
@@ -1308,7 +1308,7 @@ static void otto_tc_ets_save(struct otto_dsa_port *pp)
 
 static void otto_tc_ets_restore(struct otto_dsa_port *pp)
 {
-	struct rtldsa_ets *prev = &pp->ets_prev;
+	struct otto_dsa_ets *prev = &pp->ets_prev;
 
 	pp->ets_handle = prev->handle;
 	pp->ets_children = prev->children;
@@ -1407,7 +1407,7 @@ static int otto_tc_setup_qdisc_red(struct otto_dsa_priv *priv, int port,
 {
 	unsigned int band = TC_H_MIN(qopt->parent);
 	struct otto_dsa_port *pp = &priv->ports[port];
-	struct rtldsa_red *red, *prev;
+	struct otto_dsa_red *red, *prev;
 	int queue = -1;
 
 	if (!priv->r->qos_red_set)
@@ -1483,7 +1483,7 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 	const struct psched_ratecfg *rate = &qopt->replace_params.rate;
 	unsigned int band = TC_H_MIN(qopt->parent);
 	struct otto_dsa_port *pp = &priv->ports[port];
-	struct rtldsa_tbf *tbf, *prev;
+	struct otto_dsa_tbf *tbf, *prev;
 	bool replaced = false;
 	bool offloaded;
 	u32 max_size = 0;

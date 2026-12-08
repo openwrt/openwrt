@@ -90,7 +90,7 @@ struct otto_dsa_qdisc_stats {
 	u64 drops;
 };
 
-struct rtldsa_tbf {
+struct otto_dsa_tbf {
 	u32 handle;
 	u64 rate_bytes_ps;
 	u32 burst;
@@ -99,7 +99,7 @@ struct rtldsa_tbf {
 	struct otto_dsa_qdisc_stats stats;
 };
 
-struct rtldsa_red {
+struct otto_dsa_red {
 	u32 handle;
 	struct tc_red_qopt_offload_params params;
 	bool child;
@@ -107,15 +107,15 @@ struct rtldsa_red {
 	struct otto_dsa_qdisc_stats stats;
 };
 
-struct rtldsa_ets {
+struct otto_dsa_ets {
 	u32 handle;
 	u16 children;
 	bool offloadable;
 	bool offloaded;
 	u8 weights[MAX_PRIOS];
 	struct otto_dsa_qdisc_stats stats;
-	struct rtldsa_tbf queue_tbf[MAX_PRIOS];
-	struct rtldsa_red queue_red[MAX_PRIOS];
+	struct otto_dsa_tbf queue_tbf[MAX_PRIOS];
+	struct otto_dsa_red queue_red[MAX_PRIOS];
 };
 
 struct otto_dsa_red_cfg {
@@ -144,15 +144,15 @@ struct otto_dsa_port {
 	bool ets_offloadable;
 	bool ets_offloaded;
 	struct otto_dsa_qdisc_stats ets_stats;
-	struct rtldsa_tbf tbf;
-	struct rtldsa_tbf tbf_prev;
-	struct rtldsa_tbf queue_tbf[MAX_PRIOS];
-	struct rtldsa_tbf queue_tbf_prev[MAX_PRIOS];
-	struct rtldsa_red red;
-	struct rtldsa_red red_prev;
-	struct rtldsa_red queue_red[MAX_PRIOS];
-	struct rtldsa_red queue_red_prev[MAX_PRIOS];
-	struct rtldsa_ets ets_prev;
+	struct otto_dsa_tbf tbf;
+	struct otto_dsa_tbf tbf_prev;
+	struct otto_dsa_tbf queue_tbf[MAX_PRIOS];
+	struct otto_dsa_tbf queue_tbf_prev[MAX_PRIOS];
+	struct otto_dsa_red red;
+	struct otto_dsa_red red_prev;
+	struct otto_dsa_red queue_red[MAX_PRIOS];
+	struct otto_dsa_red queue_red_prev[MAX_PRIOS];
+	struct otto_dsa_ets ets_prev;
 	struct otto_dsa_red_cfg red_cfg[MAX_PRIOS];
 	struct otto_dsa_queue queues[MAX_PRIOS];
 	unsigned long cached_flags;
