@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Sat, 31 Oct 2026 12:00:00 +0100
+Subject: [PATCH] clk: en7523: arm the PBUS access timeout on AN7563
+
+A PBUS access that no block answers (in reset, without a clock, or an
+unmapped address) stalls the CPU for good unless the NP SCU's bus
+monitor timer is on.  The vendor SCU driver arms it at boot (ecnt_scu.c
+pbus_timeout_init(), the stock unit reads MON_TMR 0x50000000) and logs
+the address from PB_TO_ERR from its interrupt (SPI 47, "ScuPbusTout");
+the boot loader leaves it off (0x3fffffff).  Until now only the GPON
+driver armed it, from its own probe.
+
+Arm it in the SCU clock driver for AN7563 and, when the node has an
+interrupt, report the stalled address.  Such an access then ends and
+reads 0xdeadbeef.
+
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -3,6 +3,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/delay.h>
+ #include <linux/clk-provider.h>
++#include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/of_platform.h>
+@@ -45,6 +46,14 @@
+ #define REG_HIR				0x064
+ #define   REG_HIR_MASK			GENMASK(31, 16)
+ /* EN7581 */
++/* ecnt_scu.c of the vendor: the PBUS access timeout */
++#define REG_NP_SCU_PB_TO_ERR		0x3c
++#define REG_PB_TO_ERR_ADDR		GENMASK(29, 0)
++#define REG_NP_SCU_PRATIR		0x58
++#define REG_PRATIR_PBUS_TOUT		BIT(0)
++#define REG_NP_SCU_MON_TMR		0x60
++#define REG_MON_TMR_ASIC_PBUS_CLK	0x10000000	/* 235 MHz */
++#define REG_MON_TMR_PBUS_TOUT_EN	BIT(30)
+ #define REG_NP_SCU_PCIC			0x88
+ #define REG_NP_SCU_SSR3			0x94
+ #define REG_SSUSB_HSGMII_SEL_MASK	BIT(29)
+@@ -146,12 +155,15 @@ struct en_serdes_phy_instance {
+ 
+ struct en_clk_priv {
+ 	void __iomem *base;
++	/* arm the PBUS access timeout as the vendor SCU driver does */
++	bool pbus_timeout;
+ 	/* protect SCU register */
+ 	spinlock_t lock;
+ 	struct en_serdes_phy_instance *serdes_phys[EN_SERDES_PHY_NUM];
+ };
+ 
+ struct en_clk_soc_data {
++	bool pbus_timeout;
+ 	u32 num_clocks;
+ 	u32 num_base_clocks;
+ 	const struct en_clk_desc *base_clks;
+@@ -1621,6 +1633,54 @@ static int en7581_serdes_phy_register(st
+ 	return PTR_ERR_OR_ZERO(phy_provider);
+ }
+ 
++static irqreturn_t en7523_pbus_timeout_irq(int irq, void *data)
++{
++	struct platform_device *pdev = data;
++	struct en_clk_priv *priv = platform_get_drvdata(pdev);
++	struct device *dev = &pdev->dev;
++	u32 status, addr;
++
++	status = readl(priv->base + REG_NP_SCU_PRATIR);
++	writel(REG_PRATIR_PBUS_TOUT, priv->base + REG_NP_SCU_PRATIR);
++	addr = readl(priv->base + REG_NP_SCU_PB_TO_ERR);
++
++	dev_err_ratelimited(dev, "%sPBUS timeout at %#010lx\n",
++			    status & REG_PRATIR_PBUS_TOUT ? "" : "unknown ",
++			    FIELD_GET(REG_PB_TO_ERR_ADDR, addr));
++
++	return IRQ_HANDLED;
++}
++
++/*
++ * ecnt_scu.c pbus_timeout_init() of the vendor, done at boot there (the
++ * stock unit reads MON_TMR 0x50000000; the boot loader leaves it off,
++ * 0x3fffffff): a PBUS access that no block answers ends after the timeout
++ * instead of stalling the CPU for good, reads 0xdeadbeef, and its address
++ * is left in PB_TO_ERR and reported by the SCU interrupt, if the node has
++ * one.
++ */
++static void en7523_pbus_timeout_init(struct platform_device *pdev,
++				     struct en_clk_priv *priv)
++{
++	struct device *dev = &pdev->dev;
++	void __iomem *base = priv->base;
++	int irq, err;
++
++	writel(REG_PRATIR_PBUS_TOUT, base + REG_NP_SCU_PRATIR);
++	writel(REG_MON_TMR_ASIC_PBUS_CLK, base + REG_NP_SCU_MON_TMR);
++	writel(REG_MON_TMR_ASIC_PBUS_CLK | REG_MON_TMR_PBUS_TOUT_EN,
++	       base + REG_NP_SCU_MON_TMR);
++
++	irq = platform_get_irq_optional(pdev, 0);
++	if (irq < 0)
++		return;
++
++	err = devm_request_irq(dev, irq, en7523_pbus_timeout_irq, 0,
++			       "pbus-timeout", pdev);
++	if (err)
++		dev_warn(dev, "no PBUS timeout interrupt: %d\n", err);
++}
++
+ static int en7581_clk_hw_init(struct platform_device *pdev,
+ 			      struct clk_hw_onecell_data *clk_data)
+ {
+@@ -1640,6 +1700,9 @@ static int en7581_clk_hw_init(struct pla
+ 
+ 	priv->base = base;
+ 
++	if (priv->pbus_timeout)
++		en7523_pbus_timeout_init(pdev, priv);
++
+ 	ret = en7581_register_clocks(&pdev->dev, clk_data, map, base);
+ 	if (ret)
+ 		return ret;
+@@ -1817,6 +1880,7 @@ static int en7523_clk_probe(struct platf
+ 		return -ENOMEM;
+ 
+ 	spin_lock_init(&priv->lock);
++	priv->pbus_timeout = soc_data->pbus_timeout;
+ 
+ 	clk_data = devm_kzalloc(&pdev->dev,
+ 				struct_size(clk_data, hws, soc_data->num_clocks),
+@@ -1851,6 +1915,7 @@ static const struct en_clk_soc_data en75
+ };
+ 
+ static const struct en_clk_soc_data an7563_data = {
++	.pbus_timeout = true,
+ 	/* We increment num_clocks by 1 to account for additional PCIe clock */
+ 	.num_clocks = ARRAY_SIZE(en7581_base_clks) + 1,
+ 	.base_clks = en7581_base_clks,
