@@ -1519,7 +1519,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13416,6 +13505,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13430,6 +13519,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	size_t bss_index = 1, cur_len = 0;
  	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
  	bool add_rnr;
@@ -1527,7 +1527,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hapd->iconf->mbssid ||
  	    (frame_stype != WLAN_FC_STYPE_BEACON &&
-@@ -13431,6 +13521,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13445,6 +13535,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		frame_stype == WLAN_FC_STYPE_BEACON &&
  		rnr_eid && rnr_count && rnr_offset && rnr_len;
@@ -1535,7 +1535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
-@@ -13479,10 +13570,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13493,10 +13584,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
  				rnr_eid, &cur_len, &skip_profiles, false,

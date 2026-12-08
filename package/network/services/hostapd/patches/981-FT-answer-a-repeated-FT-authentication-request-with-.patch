@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_MESH
 --- a/src/ap/wpa_auth_ft.c
 +++ b/src/ap/wpa_auth_ft.c
-@@ -3538,6 +3538,36 @@ out:
+@@ -3543,6 +3543,36 @@ out:
  }
  
  
@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void wpa_ft_process_auth(struct wpa_state_machine *sm,
  			 u16 auth_transaction, const u8 *ies, size_t ies_len,
  			 void (*cb)(void *ctx, const u8 *dst,
-@@ -3560,6 +3590,20 @@ void wpa_ft_process_auth(struct wpa_stat
+@@ -3565,6 +3595,20 @@ void wpa_ft_process_auth(struct wpa_stat
  		   " BSSID=" MACSTR " transaction=%d",
  		   MAC2STR(sm->addr), MAC2STR(sm->wpa_auth->addr),
  		   auth_transaction);
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sm->ft_pending_cb = cb;
  	sm->ft_pending_cb_ctx = ctx;
  	sm->ft_pending_auth_transaction = auth_transaction;
-@@ -3577,6 +3621,8 @@ void wpa_ft_process_auth(struct wpa_stat
+@@ -3582,6 +3626,8 @@ void wpa_ft_process_auth(struct wpa_stat
  		   MAC2STR(sm->addr), auth_transaction + 1, status,
  		   status2str(status));
  	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	cb(ctx, sm->addr, auth_transaction + 1, status, resp_ies, resp_ies_len);
  	os_free(resp_ies);
  }
-@@ -4429,9 +4475,13 @@ static void ft_finish_pull(struct wpa_st
+@@ -4434,9 +4480,13 @@ static void ft_finish_pull(struct wpa_st
  			   "FT: Callback postponed until response is available");
  		return;
  	}

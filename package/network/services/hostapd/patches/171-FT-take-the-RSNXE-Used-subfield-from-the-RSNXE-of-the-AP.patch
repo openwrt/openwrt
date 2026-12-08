@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/wpa_auth_ft.c
 +++ b/src/ap/wpa_auth_ft.c
-@@ -2816,8 +2816,8 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2821,8 +2821,8 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  		snonce = NULL;
  	}
  	rsnxe_used = (auth_alg == WLAN_AUTH_FT) &&
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	if (sm->wpa_auth->conf.ft_rsnxe_used) {
  		rsnxe_used = sm->wpa_auth->conf.ft_rsnxe_used == 1;
-@@ -3775,8 +3775,8 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3780,8 +3780,8 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	}
  
  	if (parse.fte_rsnxe_used &&

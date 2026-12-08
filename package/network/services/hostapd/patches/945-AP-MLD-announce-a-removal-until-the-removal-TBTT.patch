@@ -787,7 +787,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13201,18 +13223,18 @@ size_t hostapd_eid_mbssid_len(struct hos
+@@ -13207,18 +13229,18 @@ size_t hostapd_eid_mbssid_len(struct hos
  
  			*rnr_len += hostapd_eid_rnr_iface_len(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
@@ -809,7 +809,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return len;
  }
-@@ -13421,10 +13443,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13435,10 +13457,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			cur_len = 0;
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
@@ -823,7 +823,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (start_bss_index == bss_index)
-@@ -13440,7 +13463,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13454,7 +13477,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_nr_db(hapd, rnr_eid, &cur_len);
  		if (get_colocation_mode(hapd) == COLOCATED_LOWER_BAND)
  			rnr_eid = hostapd_eid_rnr_colocation(hapd, rnr_eid,

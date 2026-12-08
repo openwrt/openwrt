@@ -259,7 +259,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 @@ -13295,11 +13387,11 @@ static size_t hostapd_eid_mbssid_elem_le
  		struct hostapd_data *bss = hapd->iface->bss[i];
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
  		size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
 +		size_t cs_reserve = 0;
  		u8 ie_count = 0;
@@ -271,7 +271,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		/*
-@@ -13347,12 +13439,15 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13353,12 +13445,15 @@ static size_t hostapd_eid_mbssid_elem_le
  			ie_count++;
  
  #ifdef CONFIG_IEEE80211BE
@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		nontx_profile_len += hostapd_mbssid_ttlm(
  			bss, tx_bss, frame_type, ie_count, buf,
-@@ -13363,7 +13458,7 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13369,7 +13464,7 @@ static size_t hostapd_eid_mbssid_elem_le
  			nontx_profile_len += 4 + ie_count + 1 +
  				non_inherit_ttlm;
  
@@ -300,10 +300,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
  				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
-@@ -13482,13 +13577,12 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13488,13 +13583,12 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		u8 *eid_len_pos, *nontx_bss_start = eid;
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
- 		u8 ie_count = 0, non_inherit_ie[4];
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+ 		u8 ie_count = 0, non_inherit_ie[5];
 -		size_t auth_len = 0, xrate_len, ttlm_reserve = 0;
 +		size_t auth_len = 0, xrate_len, ttlm_reserve = 0, cs_reserve = 0;
  		u16 capab_info;
@@ -316,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  		conf = bss->conf;
  
-@@ -13563,13 +13657,15 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13577,13 +13671,15 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
  			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
  #ifdef CONFIG_IEEE80211BE
@@ -339,7 +339,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
  					   &non_inherit_ttlm, &ttlm_reserve);
-@@ -13588,7 +13684,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13602,7 +13698,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  
  		*eid_len_pos = (eid - eid_len_pos) - 1;
  

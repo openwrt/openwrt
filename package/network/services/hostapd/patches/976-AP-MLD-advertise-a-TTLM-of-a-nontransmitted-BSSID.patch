@@ -179,7 +179,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 @@ -13254,8 +13290,9 @@ static size_t hostapd_eid_mbssid_elem_le
  	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
  		struct hostapd_data *bss = hapd->iface->bss[i];
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
 -		size_t nontx_profile_len, auth_len, xrate_len;
 +		size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
  		u8 ie_count = 0;
@@ -187,7 +187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13312,11 +13349,17 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13318,11 +13355,17 @@ static size_t hostapd_eid_mbssid_elem_le
  		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  				bss, NULL, ml_probe_resp, false);
@@ -207,7 +207,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
  				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
-@@ -13417,7 +13460,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13423,7 +13466,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  				    bool ml_probe_resp)
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
@@ -216,10 +216,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
  	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
-@@ -13435,9 +13478,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13441,9 +13484,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		u8 *eid_len_pos, *nontx_bss_start = eid;
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
- 		u8 ie_count = 0, non_inherit_ie[4];
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+ 		u8 ie_count = 0, non_inherit_ie[5];
 -		size_t auth_len = 0, xrate_len;
 +		size_t auth_len = 0, xrate_len, ttlm_reserve = 0;
  		u16 capab_info;
@@ -228,7 +228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (!bss || !bss->conf || !bss->started ||
  		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13522,20 +13566,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13536,20 +13580,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);

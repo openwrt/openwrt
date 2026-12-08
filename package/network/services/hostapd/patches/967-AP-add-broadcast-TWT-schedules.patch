@@ -711,7 +711,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Element ID: 1 octet
  	 * Length: 1 octet
-@@ -13282,6 +13302,9 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13288,6 +13308,9 @@ static size_t hostapd_eid_mbssid_elem_le
  		else if (tx_xrate_len)
  			ie_count++;
  
@@ -721,7 +721,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  		/* For ML Probe Response frame, the solicited hapd's MLE will
  		 * be in the frame body */
-@@ -13397,6 +13420,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13403,6 +13426,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  	size_t i, tx_xrate_len;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
@@ -729,19 +729,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13410,7 +13434,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13416,7 +13440,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		struct hostapd_bss_config *tx_conf = tx_bss->conf;
  		u8 *eid_len_pos, *nontx_bss_start = eid;
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
--		u8 ie_count = 0, non_inherit_ie[3];
-+		u8 ie_count = 0, non_inherit_ie[4];
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+-		u8 ie_count = 0, non_inherit_ie[4];
++		u8 ie_count = 0, non_inherit_ie[5];
  		size_t auth_len = 0, xrate_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13486,6 +13510,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 			non_inherit_ie[ie_count++] = WLAN_EID_RSN;
- 		if (tx_xrate_len && !xrate_len)
+@@ -13500,6 +13524,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
+ 		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
+ 			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
 +		if (tx_twt)
 +			non_inherit_ie[ie_count++] = WLAN_EID_TWT;
  		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))

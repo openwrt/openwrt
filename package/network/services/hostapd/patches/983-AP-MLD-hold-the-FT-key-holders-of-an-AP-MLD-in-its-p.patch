@@ -312,7 +312,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			    packet, packet_len);
  
  	os_free(packet);
-@@ -4227,7 +4286,7 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+@@ -4232,7 +4291,7 @@ static int wpa_ft_rrb_rx_pull(struct wpa
  
  	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 pull response from " MACSTR
  		   " to " MACSTR,
@@ -321,7 +321,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	resp[0].type = FT_RRB_S1KH_ID;
  	resp[0].len = f_s1kh_id_len;
-@@ -4255,12 +4314,13 @@ static int wpa_ft_rrb_rx_pull(struct wpa
+@@ -4260,12 +4319,13 @@ static int wpa_ft_rrb_rx_pull(struct wpa
  	if (wpa_ft_fetch_pmk_r0(wpa_auth, f_s1kh_id, f_pmk_r0_name, &r0) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: No matching PMK-R0-Name found");
  		ret = wpa_ft_rrb_build(key, key_len, resp, NULL, resp_auth,
@@ -337,7 +337,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  FT_PACKET_R0KH_R1KH_RESP,
  					  &packet, &packet_len);
  	}
-@@ -4537,7 +4597,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+@@ -4542,7 +4602,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
  
  	os_memset(&ctx, 0, sizeof(ctx));
  	ctx.nonce = f_nonce;
@@ -346,7 +346,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* nonce not found */
  		wpa_printf(MSG_DEBUG, "FT: Invalid nonce");
  		return -1;
-@@ -4556,7 +4616,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
+@@ -4561,7 +4621,7 @@ static int wpa_ft_rrb_rx_resp(struct wpa
  		return -1;
  
  	ctx.s1kh_id = s1kh_id;
@@ -355,7 +355,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG,
  			   "FT: Response to a pending pull request for " MACSTR,
  			   MAC2STR(ctx.sm->addr));
-@@ -4742,7 +4802,7 @@ static int wpa_ft_rrb_rx_seq_req(struct
+@@ -4747,7 +4807,7 @@ static int wpa_ft_rrb_rx_seq_req(struct
  
  	wpa_printf(MSG_DEBUG, "FT: Send sequence number response from " MACSTR
  		   " to " MACSTR,
@@ -364,7 +364,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	seq_resp_auth[0].type = FT_RRB_NONCE;
  	seq_resp_auth[0].len = f_nonce_len;
-@@ -4761,7 +4821,8 @@ static int wpa_ft_rrb_rx_seq_req(struct
+@@ -4766,7 +4826,8 @@ static int wpa_ft_rrb_rx_seq_req(struct
  	seq_resp_auth[4].data = NULL;
  
  	if (wpa_ft_rrb_build(key, key_len, NULL, NULL, seq_resp_auth, NULL,
@@ -374,7 +374,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			     &packet, &packet_len) < 0)
  		goto out;
  
-@@ -5000,7 +5061,8 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
+@@ -5005,7 +5066,8 @@ void wpa_ft_rrb_oui_rx(struct wpa_authen
  	wpa_printf(MSG_DEBUG, "FT: RRB-OUI(" MACSTR
  		   ") received frame from remote AP "
  		   MACSTR " oui_suffix=%u dst=" MACSTR,
@@ -384,7 +384,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		   MAC2STR(dst_addr));
  	wpa_hexdump(MSG_MSGDUMP, "FT: RRB frame payload", data, data_len);
  
-@@ -5089,10 +5151,11 @@ static int wpa_ft_generate_pmk_r1(struct
+@@ -5094,10 +5156,11 @@ static int wpa_ft_generate_pmk_r1(struct
  
  	wpa_printf(MSG_DEBUG, "FT: Send PMK-R1 push from " MACSTR
  		   " to remote R0KH address " MACSTR,
@@ -398,7 +398,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				FT_PACKET_R0KH_R1KH_PUSH,
  				&packet, &packet_len) < 0)
  		return -1;
-@@ -5107,10 +5170,12 @@ static int wpa_ft_generate_pmk_r1(struct
+@@ -5112,10 +5175,12 @@ static int wpa_ft_generate_pmk_r1(struct
  
  void wpa_ft_push_pmk_r1(struct wpa_authenticator *wpa_auth, const u8 *addr)
  {

@@ -70,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	size_t len, i, tx_xrate_len;
-@@ -13168,7 +13169,7 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13174,7 +13175,7 @@ static size_t hostapd_eid_mbssid_elem_le
  		if (bss->conf->mld_ap &&
  		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  		if (ie_count)
-@@ -13194,7 +13195,8 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13200,7 +13201,8 @@ static size_t hostapd_eid_mbssid_elem_le
  size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
  			      u8 *elem_count, const u8 *known_bss,
  			      size_t known_bss_len,
@@ -89,7 +89,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
  	size_t len = 0, bss_index = 1;
-@@ -13235,7 +13237,8 @@ size_t hostapd_eid_mbssid_len(struct hos
+@@ -13241,7 +13243,8 @@ size_t hostapd_eid_mbssid_len(struct hos
  
  		len += hostapd_eid_mbssid_elem_len(hapd_probed, frame_type,
  						   &bss_index, known_bss,
@@ -99,7 +99,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (frame_type == WLAN_FC_STYPE_BEACON)
  			*elem_count += 1;
-@@ -13268,7 +13271,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13274,7 +13277,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  				    u32 frame_type, u8 max_bssid_indicator,
  				    size_t *bss_index, u8 elem_count,
  				    const u8 *known_bss, size_t known_bss_len,
@@ -109,7 +109,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	size_t i, tx_xrate_len;
-@@ -13366,7 +13370,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13380,7 +13384,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		if (bss->conf->mld_ap &&
  		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  		if (ie_count) {
  			*eid++ = WLAN_EID_EXTENSION;
-@@ -13399,8 +13404,9 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13413,8 +13418,9 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			unsigned int frame_stype, u8 elem_count,
  			u8 **elem_offset,
  			const u8 *known_bss, size_t known_bss_len,
@@ -131,7 +131,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
  	size_t bss_index = 1, cur_len = 0;
-@@ -13434,7 +13440,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13448,7 +13454,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			hapd_probed, eid, end, frame_stype,
  			hostapd_max_bssid_indicator(hapd),
  			&bss_index, elem_count, known_bss, known_bss_len,
@@ -140,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	while (bss_index < hapd->iface->num_bss) {
-@@ -13456,7 +13462,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13470,7 +13476,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  					      hostapd_max_bssid_indicator(hapd),
  					      &bss_index, elem_count,
  					      known_bss, known_bss_len,
