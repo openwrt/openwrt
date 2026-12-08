@@ -1151,18 +1151,6 @@ hostapd_bss_list_bans(struct ubus_context *ctx, struct ubus_object *obj,
 	return 0;
 }
 
-#ifdef CONFIG_WPS
-enum {
-	WPS_LINK_ID,
-	__WPS_LINK_MAX
-};
-
-static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
-	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
-};
-
-/* Each link of an AP MLD is a BSS of its own, and with wps_independent the
- * push button reaches the BSS it is pressed on alone. */
 static struct hostapd_data *
 hostapd_ubus_link_hapd(struct ubus_object *obj, int link_id)
 {
@@ -1182,6 +1170,18 @@ hostapd_ubus_link_hapd(struct ubus_object *obj, int link_id)
 	return NULL;
 }
 
+#ifdef CONFIG_WPS
+enum {
+	WPS_LINK_ID,
+	__WPS_LINK_MAX
+};
+
+static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
+	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
+};
+
+/* Each link of an AP MLD is a BSS of its own, and with wps_independent the
+ * push button reaches the BSS it is pressed on alone. */
 static struct hostapd_data *
 hostapd_ubus_wps_hapd(struct ubus_object *obj, struct blob_attr *msg)
 {
