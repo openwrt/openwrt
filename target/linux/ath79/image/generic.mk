@@ -551,6 +551,13 @@ define Device/atheros_ap83
   KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
 endef
 
+define Device/atheros_ap83-040
+  $(Device/atheros_ap83)
+  DEVICE_VARIANT := 040
+  DEVICE_PACKAGES += kmod-spi-ap83
+endef
+TARGET_DEVICES += atheros_ap83-040
+
 define Device/atheros_ap83-050
   $(Device/atheros_ap83)
   DEVICE_VARIANT := 050
