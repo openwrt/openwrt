@@ -106,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @link_id: Link ID to match
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -11343,6 +11343,9 @@ static int nl80211_set_param(void *priv,
+@@ -11346,6 +11346,9 @@ static int nl80211_set_param(void *priv,
  	if (os_strstr(param, "ap_neg_ttlm=0"))
  		drv->capa.flags2 &= ~WPA_DRIVER_FLAGS2_AP_NEG_TTLM;
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (os_strstr(param, "no_rrm=1")) {
  		drv->no_rrm = 1;
  
-@@ -12321,6 +12324,86 @@ static int nl80211_set_sta_ttlm(void *pr
+@@ -12324,6 +12327,86 @@ static int nl80211_set_sta_ttlm(void *pr
  }
  
  
@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
  				      const char *ifname, u8 link_id)
  {
-@@ -17788,6 +17871,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17791,6 +17874,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.link_remove = driver_nl80211_link_remove,
  	.adv_ttlm_request = nl80211_adv_ttlm_request,
  	.set_sta_ttlm = nl80211_set_sta_ttlm,

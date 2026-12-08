@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -13249,6 +13249,28 @@ error:
+@@ -13252,6 +13252,28 @@ error:
  	return ret;
  }
  
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int nl80211_add_btwt(void *priv, struct broadcast_twt_param *param, s8 link_id)
  {
  	struct i802_bss *bss = priv;
-@@ -13273,7 +13295,11 @@ int nl80211_add_btwt(void *priv, struct
+@@ -13276,7 +13298,11 @@ int nl80211_add_btwt(void *priv, struct
  	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION, param->recommendation) ||
  	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_PERSISTENCE, param->persist) ||
  	    (param->trigger && nla_put_flag(msg, NL80211_BROADCAST_TWT_ATTR_TRIGGER)) ||
@@ -158,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto fail;
  
  	nla_nest_end(msg, data);
-@@ -13282,7 +13308,8 @@ int nl80211_add_btwt(void *priv, struct
+@@ -13285,7 +13311,8 @@ int nl80211_add_btwt(void *priv, struct
  	    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link_id))
  		goto fail;
  

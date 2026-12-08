@@ -455,7 +455,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * and 37.33) handling */
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -5638,6 +5638,39 @@ static int nl80211_unsol_bcast_probe_res
+@@ -5641,6 +5641,39 @@ static int nl80211_unsol_bcast_probe_res
  }
  
  
@@ -495,7 +495,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_mbssid(struct nl_msg *msg, struct mbssid_data *params)
  {
  	struct nlattr *config, *elems;
-@@ -5688,6 +5721,9 @@ static int nl80211_mbssid(struct nl_msg
+@@ -5691,6 +5724,9 @@ static int nl80211_mbssid(struct nl_msg
  			return -1;
  
  		nla_nest_end(msg, elems);

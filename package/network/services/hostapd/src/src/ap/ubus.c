@@ -367,6 +367,25 @@ blobmsg_add_hex(struct blob_buf *buf, const char *name, const u8 *data,
 	return 0;
 }
 
+#ifdef CONFIG_IEEE80211BE
+static void
+hostapd_ubus_neg_ttlm_add(const struct eht_neg_ttlm *ttlm)
+{
+	void *map;
+	int tid;
+
+	map = blobmsg_open_array(&b, "downlink");
+	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++)
+		blobmsg_add_u32(&b, NULL, ttlm->dlink[tid]);
+	blobmsg_close_array(&b, map);
+
+	map = blobmsg_open_array(&b, "uplink");
+	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++)
+		blobmsg_add_u32(&b, NULL, ttlm->ulink[tid]);
+	blobmsg_close_array(&b, map);
+}
+#endif /* CONFIG_IEEE80211BE */
+
 /* The accepted links are read from the station of the association link */
 static void
 hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
@@ -374,7 +393,7 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 #ifdef CONFIG_IEEE80211BE
 	struct hostapd_data *assoc_hapd;
 	struct sta_info *assoc_sta;
-	void *links, *l;
+	void *links, *l, *ttlm;
 	unsigned int i;
 
 	assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta, &assoc_hapd);
@@ -398,6 +417,12 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 		blobmsg_close_table(&b, l);
 	}
 	blobmsg_close_array(&b, links);
+
+	if (assoc_sta->neg_ttlm_valid) {
+		ttlm = blobmsg_open_table(&b, "ttlm");
+		hostapd_ubus_neg_ttlm_add(&assoc_sta->neg_ttlm);
+		blobmsg_close_table(&b, ttlm);
+	}
 #endif /* CONFIG_IEEE80211BE */
 }
 
@@ -2959,18 +2984,14 @@ static const struct blobmsg_policy neg_ttlm_pref_policy[__NEG_TTLM_PREF_MAX] = {
 };
 
 static int
-hostapd_neg_ttlm_pref_parse(struct blob_attr *attr,
+hostapd_neg_ttlm_pref_parse(void *data, size_t len,
 			    struct hostapd_neg_ttlm_pref *pref)
 {
 	struct blob_attr *tb[__NEG_TTLM_PREF_MAX], *cur;
 	int rem, tid = 0;
 	u32 links;
 
-	if (blobmsg_type(attr) != BLOBMSG_TYPE_TABLE)
-		return -1;
-
-	blobmsg_parse(neg_ttlm_pref_policy, __NEG_TTLM_PREF_MAX, tb,
-		      blobmsg_data(attr), blobmsg_data_len(attr));
+	blobmsg_parse(neg_ttlm_pref_policy, __NEG_TTLM_PREF_MAX, tb, data, len);
 
 	os_memset(pref, 0, sizeof(*pref));
 	if (!tb[NEG_TTLM_PREF_ADDR] ||
@@ -3020,7 +3041,10 @@ hostapd_bss_ttlm_negotiation(struct ubus_context *ctx, struct ubus_object *obj,
 	if (tb[NEG_TTLM_MAPPINGS]) {
 		blobmsg_for_each_attr(cur, tb[NEG_TTLM_MAPPINGS], rem) {
 			if (num == HOSTAPD_NEG_TTLM_PREF_MAX ||
-			    hostapd_neg_ttlm_pref_parse(cur, &pref[num]))
+			    blobmsg_type(cur) != BLOBMSG_TYPE_TABLE ||
+			    hostapd_neg_ttlm_pref_parse(blobmsg_data(cur),
+							blobmsg_data_len(cur),
+							&pref[num]))
 				return UBUS_STATUS_INVALID_ARGUMENT;
 			num++;
 		}
@@ -3033,15 +3057,15 @@ hostapd_bss_ttlm_negotiation(struct ubus_context *ctx, struct ubus_object *obj,
 }
 
 enum {
-	EPCS_ADDR,
-	__EPCS_MAX
+	STA_ADDR,
+	__STA_ADDR_MAX
 };
 
-static const struct blobmsg_policy epcs_policy[__EPCS_MAX] = {
-	[EPCS_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
+static const struct blobmsg_policy sta_addr_policy[__STA_ADDR_MAX] = {
+	[STA_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
 };
 
-static int hostapd_epcs_ubus_status(int ret)
+static int hostapd_ubus_errno_status(int ret)
 {
 	switch (ret) {
 	case -ENOENT:
@@ -3057,6 +3081,55 @@ static int hostapd_epcs_ubus_status(int ret)
 	}
 }
 
+/* IEEE Std 802.11be-2024, 35.3.7.2.3: a TID-To-Link Mapping Request of the AP
+ * MLD to the associated non-AP MLD addr. The reply holds its Dialog Token; the
+ * neg-ttlm notification carries the outcome. */
+static int
+hostapd_bss_ttlm_request(struct ubus_context *ctx, struct ubus_object *obj,
+			 struct ubus_request_data *req, const char *method,
+			 struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	struct hostapd_neg_ttlm_pref ttlm;
+	struct sta_info *sta;
+	int ret;
+
+	if (hostapd_neg_ttlm_pref_parse(blob_data(msg), blob_len(msg), &ttlm))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	hapd = hostapd_ubus_sta_bss(hapd, ttlm.addr, &sta);
+	ret = hostapd_neg_ttlm_request(hapd, &ttlm);
+	if (ret < 0)
+		return hostapd_ubus_errno_status(ret);
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_u32(&b, "dialog_token", ret);
+	ubus_send_reply(ctx, req, b.head);
+
+	return UBUS_STATUS_OK;
+}
+
+static int
+hostapd_bss_ttlm_teardown(struct ubus_context *ctx, struct ubus_object *obj,
+			  struct ubus_request_data *req, const char *method,
+			  struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	struct blob_attr *tb[__STA_ADDR_MAX];
+	struct sta_info *sta;
+	u8 addr[ETH_ALEN];
+
+	blobmsg_parse(sta_addr_policy, __STA_ADDR_MAX, tb, blob_data(msg),
+		      blob_len(msg));
+
+	if (!tb[STA_ADDR] || hwaddr_aton(blobmsg_data(tb[STA_ADDR]), addr))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
+	return hostapd_ubus_errno_status(
+		hostapd_neg_ttlm_teardown_request(hapd, addr));
+}
+
 /* IEEE Std 802.11be-2024, 35.16.2.2.3 and 35.16.3.3.1: the EPCS procedures
  * that the AP MLD starts for the associated non-AP MLD addr. A request replies
  * its Dialog Token; the epcs notification carries the outcome. */
@@ -3066,14 +3139,15 @@ hostapd_bss_epcs(struct ubus_context *ctx, struct ubus_object *obj,
 		 struct blob_attr *msg)
 {
 	struct hostapd_data *hapd = get_hapd_from_object(obj);
-	struct blob_attr *tb[__EPCS_MAX];
+	struct blob_attr *tb[__STA_ADDR_MAX];
 	struct sta_info *sta;
 	u8 addr[ETH_ALEN];
 	int ret;
 
-	blobmsg_parse(epcs_policy, __EPCS_MAX, tb, blob_data(msg), blob_len(msg));
+	blobmsg_parse(sta_addr_policy, __STA_ADDR_MAX, tb, blob_data(msg),
+		      blob_len(msg));
 
-	if (!tb[EPCS_ADDR] || hwaddr_aton(blobmsg_data(tb[EPCS_ADDR]), addr))
+	if (!tb[STA_ADDR] || hwaddr_aton(blobmsg_data(tb[STA_ADDR]), addr))
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
@@ -3085,7 +3159,7 @@ hostapd_bss_epcs(struct ubus_context *ctx, struct ubus_object *obj,
 		ret = hostapd_epcs_teardown_request(hapd, addr);
 
 	if (ret < 0 || os_strcmp(method, "epcs_request"))
-		return hostapd_epcs_ubus_status(ret);
+		return hostapd_ubus_errno_status(ret);
 
 	blob_buf_init(&b, 0);
 	blobmsg_add_u32(&b, "dialog_token", ret);
@@ -3344,9 +3418,11 @@ static const struct ubus_method bss_methods[] = {
 #ifdef CONFIG_IEEE80211BE
 	UBUS_METHOD("ttlm_advertise", hostapd_bss_ttlm_advertise, adv_ttlm_policy),
 	UBUS_METHOD("ttlm_negotiation", hostapd_bss_ttlm_negotiation, neg_ttlm_policy),
-	UBUS_METHOD("epcs_request", hostapd_bss_epcs, epcs_policy),
-	UBUS_METHOD("epcs_update", hostapd_bss_epcs, epcs_policy),
-	UBUS_METHOD("epcs_teardown", hostapd_bss_epcs, epcs_policy),
+	UBUS_METHOD("ttlm_request", hostapd_bss_ttlm_request, neg_ttlm_pref_policy),
+	UBUS_METHOD("ttlm_teardown", hostapd_bss_ttlm_teardown, sta_addr_policy),
+	UBUS_METHOD("epcs_request", hostapd_bss_epcs, sta_addr_policy),
+	UBUS_METHOD("epcs_update", hostapd_bss_epcs, sta_addr_policy),
+	UBUS_METHOD("epcs_teardown", hostapd_bss_epcs, sta_addr_policy),
 #endif
 #ifdef NEED_AP_MLME
 	UBUS_METHOD("switch_chan", hostapd_switch_chan, csa_policy),
@@ -4290,6 +4366,35 @@ void hostapd_ubus_notify_adv_ttlm(struct hostapd_data *hapd)
 			   adv_ttlm_state_names[hapd->mld->adv_ttlm_state]);
 
 	ubus_notify(ctx, obj, "adv-ttlm", b.head, -1);
+}
+
+void hostapd_ubus_notify_neg_ttlm(struct hostapd_data *hapd,
+				  struct sta_info *sta, const char *cause,
+				  const char *initiator, u16 status,
+				  const u8 *elem, size_t elem_len)
+{
+	struct ubus_object *obj = hostapd_ubus_notify_obj(hapd);
+
+	if (!obj->has_subscribers)
+		return;
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_macaddr(&b, "address", sta->addr);
+	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
+	if (hapd->mld)
+		blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
+	blobmsg_add_string(&b, "state",
+			   sta->neg_ttlm_valid ? "negotiated" : "default");
+	if (sta->neg_ttlm_valid)
+		hostapd_ubus_neg_ttlm_add(&sta->neg_ttlm);
+	blobmsg_add_string(&b, "cause", cause);
+	if (initiator)
+		blobmsg_add_string(&b, "initiator", initiator);
+	blobmsg_add_u32(&b, "status", status);
+	if (elem_len && blobmsg_add_hex(&b, "element", elem, elem_len))
+		return;
+
+	ubus_notify(ctx, obj, "neg-ttlm", b.head, -1);
 }
 #endif /* CONFIG_IEEE80211BE */
 

@@ -939,7 +939,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_eid_eht_reconf_ml_len(hapd, tmpl);
  }
  
-@@ -2117,7 +2190,7 @@ hostapd_send_link_reconf_resp(struct hos
+@@ -2121,7 +2194,7 @@ hostapd_send_link_reconf_resp(struct hos
  		 * once mac80211 is fixed to match the standard (or this comment
  		 * be removed if the standard is modified to match
  		 * implementation). */
@@ -1018,7 +1018,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_probe_req_report(struct i802_bss *bss,
  					       int report);
  
-@@ -5079,8 +5080,10 @@ static int wpa_driver_nl80211_send_mlme(
+@@ -5082,8 +5083,10 @@ static int wpa_driver_nl80211_send_mlme(
  					int offchanok,
  					unsigned int wait_time,
  					const u16 *csa_offs,
@@ -1031,7 +1031,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_driver_nl80211_data *drv = bss->drv;
  	struct ieee80211_mgmt *mgmt;
-@@ -5213,7 +5216,8 @@ send_frame_cmd:
+@@ -5216,7 +5219,8 @@ send_frame_cmd:
  	wpa_printf(MSG_DEBUG, "nl80211: send_mlme -> send_frame_cmd");
  	res = nl80211_send_frame_cmd(bss, freq, wait_time, data, data_len,
  				     use_cookie, no_cck, noack, offchanok,
@@ -1041,7 +1041,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!res)
  		drv->send_frame_link_id = link_id;
  
-@@ -5901,6 +5905,44 @@ static int nl80211_put_freq_params(struc
+@@ -5904,6 +5908,44 @@ static int nl80211_put_freq_params(struc
  }
  
  
@@ -1086,7 +1086,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_set_ap(void *priv,
  				     struct wpa_driver_ap_params *params)
  {
-@@ -5988,6 +6030,9 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -5991,6 +6033,9 @@ static int wpa_driver_nl80211_set_ap(voi
  			goto fail;
  	}
  
@@ -1096,7 +1096,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (params->proberesp && params->proberesp_len) {
  		wpa_hexdump(MSG_DEBUG, "nl80211: proberesp (offload)",
  			    params->proberesp, params->proberesp_len);
-@@ -9458,7 +9503,8 @@ static int i802_sta_deauth(void *priv, c
+@@ -9461,7 +9506,8 @@ static int i802_sta_deauth(void *priv, c
  	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
  					    IEEE80211_HDRLEN +
  					    sizeof(mgmt.u.deauth), 0, 0, 0, 0,
@@ -1106,7 +1106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -9485,7 +9531,8 @@ static int i802_sta_disassoc(void *priv,
+@@ -9488,7 +9534,8 @@ static int i802_sta_disassoc(void *priv,
  	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
  					    IEEE80211_HDRLEN +
  					    sizeof(mgmt.u.disassoc), 0, 0, 0, 0,
@@ -1116,7 +1116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -10294,8 +10341,9 @@ static int nl80211_send_frame_cmd(struct
+@@ -10297,8 +10344,9 @@ static int nl80211_send_frame_cmd(struct
  				  const u8 *buf, size_t buf_len,
  				  int save_cookie, int no_cck, int no_ack,
  				  int offchanok, const u16 *csa_offs,
@@ -1128,7 +1128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_driver_nl80211_data *drv = bss->drv;
  	struct nl_msg *msg;
-@@ -10319,6 +10367,8 @@ static int nl80211_send_frame_cmd(struct
+@@ -10322,6 +10370,8 @@ static int nl80211_send_frame_cmd(struct
  	    (no_ack && nla_put_flag(msg, NL80211_ATTR_DONT_WAIT_FOR_ACK)) ||
  	    (csa_offs && nla_put(msg, NL80211_ATTR_CSA_C_OFFSETS_TX,
  				 csa_offs_len * sizeof(u16), csa_offs)) ||
@@ -1137,7 +1137,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    nla_put(msg, NL80211_ATTR_FRAME, buf_len, buf) ||
  	    (no_sta && nla_put_flag(msg, NL80211_ATTR_FRAME_NO_STA)))
  		goto fail;
-@@ -10452,12 +10502,13 @@ static int wpa_driver_nl80211_send_actio
+@@ -10455,12 +10505,13 @@ static int wpa_driver_nl80211_send_actio
  	if (is_ap_interface(drv->nlmode))
  		ret = wpa_driver_nl80211_send_mlme(bss, buf, 24 + data_len,
  						   0, freq, no_cck, offchanok,
@@ -1153,7 +1153,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	os_free(buf);
  	return ret;
-@@ -11773,7 +11824,7 @@ static void nl80211_send_null_frame(stru
+@@ -11776,7 +11827,7 @@ static void nl80211_send_null_frame(stru
  	os_memcpy(nulldata.hdr.IEEE80211_SA_FROMDS, own_addr, ETH_ALEN);
  
  	if (wpa_driver_nl80211_send_mlme(bss, (u8 *) &nulldata, size, 0, 0, 0,
@@ -1162,7 +1162,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "nl80211_send_null_frame: Failed to "
  			   "send poll frame");
  }
-@@ -12367,14 +12418,15 @@ static int driver_nl80211_send_mlme(void
+@@ -12370,14 +12421,15 @@ static int driver_nl80211_send_mlme(void
  				    size_t data_len, int noack,
  				    unsigned int freq,
  				    const u16 *csa_offs, size_t csa_offs_len,
@@ -1180,7 +1180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -12754,7 +12806,8 @@ static int set_beacon_data(struct nl_msg
+@@ -12757,7 +12809,8 @@ static int set_beacon_data(struct nl_msg
  		     settings->probe_resp_len, settings->probe_resp)) ||
  	    (settings->crit_update_id &&
  	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,

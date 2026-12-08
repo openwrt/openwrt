@@ -297,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @priv: Private driver interface data
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -13051,46 +13051,17 @@ static int set_beacon_data(struct nl_msg
+@@ -13054,46 +13054,17 @@ static int set_beacon_data(struct nl_msg
  }
  
  
@@ -352,7 +352,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (settings->counter_offset_beacon[0] &&
  	    !settings->counter_offset_beacon[1]) {
  		csa_off_len = 1;
-@@ -13137,36 +13108,30 @@ static int nl80211_switch_channel(void *
+@@ -13140,36 +13111,30 @@ static int nl80211_switch_channel(void *
  			return -EINVAL;
  	}
  
@@ -402,7 +402,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (nla_put(msg, NL80211_ATTR_CSA_C_OFF_BEACON,
  		    csa_off_len * sizeof(u16),
-@@ -13175,9 +13140,70 @@ static int nl80211_switch_channel(void *
+@@ -13178,9 +13143,70 @@ static int nl80211_switch_channel(void *
  	     nla_put(msg, NL80211_ATTR_CSA_C_OFF_PRESP,
  		     csa_off_len * sizeof(u16),
  		     settings->counter_offset_presp)))
@@ -474,7 +474,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211AX
  	if (settings->ubpr.unsol_bcast_probe_resp_interval &&
-@@ -13201,6 +13227,49 @@ error:
+@@ -13204,6 +13230,49 @@ error:
  }
  
  
@@ -524,7 +524,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
  static int nl80211_switch_color(void *priv, struct cca_settings *settings)
  {
-@@ -18016,6 +18085,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -18019,6 +18088,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.get_survey = wpa_driver_nl80211_get_survey,
  	.status = wpa_driver_nl80211_status,
  	.switch_channel = nl80211_switch_channel,

@@ -1,0 +1,422 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 18:00:00 +0100
+Subject: [PATCH] AP MLD: request a TID-to-link mapping from a non-AP MLD
+
+IEEE Std 802.11be-2024 lets either MLD start a TID-to-link mapping
+negotiation. hostapd only answers the request of a non-AP MLD, and it
+can end a negotiated mapping only for all stations at once.
+
+Add hostapd_neg_ttlm_request(), which sends a TID-To-Link Mapping
+Request frame of the AP MLD to an associated non-AP MLD, with one
+element for both directions or the default mapping. The mapping must be
+one that the AP MLD accepts from the station, and where the station
+declares support value 1, all TIDs map to one link set. Each station
+has its own Dialog Token counter, and a new request replaces a request
+that waits.
+
+Register the TID-To-Link Mapping Response frame. A Response with
+SUCCESS and the Dialog Token of the waiting request sets the mapping in
+the driver where the AP MLD still accepts it; otherwise a Teardown
+frame returns both MLDs to the default mapping. Another status keeps
+the mapping. A Response with Dialog Token 0 is the unsolicited Response
+of the station, which changes nothing.
+
+Add hostapd_neg_ttlm_teardown_request(), which ends the negotiated
+mapping of one non-AP MLD with a Teardown frame.
+
+Report each change of the negotiated mapping of an associated non-AP
+MLD, and each Response to a request, through
+hostapd_ubus_notify_neg_ttlm(), with its cause and initiator.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -349,7 +349,8 @@ void hostapd_neg_ttlm_resp_tx_status(str
+ 				     const struct ieee80211_mgmt *mgmt,
+ 				     size_t len, int ok);
+ void hostapd_neg_ttlm_teardown(struct hostapd_data *hapd,
+-			       struct sta_info *sta);
++			       struct sta_info *sta, const char *cause,
++			       const char *initiator);
+ void hostapd_neg_ttlm_assoc_cb(struct hostapd_data *hapd,
+ 			       struct sta_info *sta);
+ void hostapd_neg_ttlm_assoc_req(struct hostapd_data *hapd,
+@@ -362,6 +363,10 @@ void hostapd_neg_ttlm_authorized(struct
+ 				 struct sta_info *sta);
+ void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
+ struct hostapd_neg_ttlm_pref;
++int hostapd_neg_ttlm_request(struct hostapd_data *hapd,
++			     const struct hostapd_neg_ttlm_pref *req);
++int hostapd_neg_ttlm_teardown_request(struct hostapd_data *hapd,
++				      const u8 *addr);
+ int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
+ 				const struct hostapd_neg_ttlm_pref *pref,
+ 				size_t num);
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1756,6 +1756,10 @@ struct sta_info * hostapd_ml_move_assoc_
+ 	assoc_sta->neg_ttlm_req_dflt = sta->neg_ttlm_req_dflt;
+ 	assoc_sta->neg_ttlm_req_token = sta->neg_ttlm_req_token;
+ 	assoc_sta->neg_ttlm_req = sta->neg_ttlm_req;
++	assoc_sta->neg_ttlm_ap_req_token = sta->neg_ttlm_ap_req_token;
++	assoc_sta->neg_ttlm_token_alloc = sta->neg_ttlm_token_alloc;
++	assoc_sta->neg_ttlm_ap_req_dflt = sta->neg_ttlm_ap_req_dflt;
++	assoc_sta->neg_ttlm_ap_req = sta->neg_ttlm_ap_req;
+ 	assoc_sta->neg_ttlm_assoc_pref = sta->neg_ttlm_assoc_pref;
+ 	assoc_sta->neg_ttlm_pref_dflt = sta->neg_ttlm_pref_dflt;
+ 	assoc_sta->neg_ttlm_pref = sta->neg_ttlm_pref;
+@@ -3198,9 +3202,26 @@ static u8 * hostapd_eid_neg_ttlm(u8 *eid
+ }
+ 
+ 
++static void hostapd_neg_ttlm_notify(struct hostapd_data *hapd,
++				    struct sta_info *sta, const char *cause,
++				    const char *initiator, u16 status,
++				    const u8 *elem, size_t elem_len)
++{
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Negotiated TTLM of " MACSTR
++		   " %s: %s, initiator %s, status %u",
++		   MAC2STR(sta->addr),
++		   sta->neg_ttlm_valid ? "negotiated" : "default", cause,
++		   initiator ? initiator : "none", status);
++	hostapd_ubus_notify_neg_ttlm(hapd, sta, cause, initiator, status, elem,
++				     elem_len);
++}
++
++
+ static int hostapd_neg_ttlm_apply(struct hostapd_data *hapd,
+ 				  struct sta_info *sta,
+-				  const struct eht_neg_ttlm *ttlm)
++				  const struct eht_neg_ttlm *ttlm,
++				  const char *cause, const char *initiator)
+ {
+ 	int ret;
+ 
+@@ -3211,6 +3232,8 @@ static int hostapd_neg_ttlm_apply(struct
+ 	sta->neg_ttlm_valid = !!ttlm;
+ 	if (ttlm)
+ 		sta->neg_ttlm = *ttlm;
++	hostapd_neg_ttlm_notify(hapd, sta, cause, initiator,
++				WLAN_STATUS_SUCCESS, NULL, 0);
+ 
+ 	wpa_printf(MSG_DEBUG, "MLD: Negotiated TTLM of " MACSTR " %s",
+ 		   MAC2STR(sta->addr), ttlm ? "set" : "cleared");
+@@ -3239,8 +3262,9 @@ static int hostapd_send_neg_ttlm_action(
+ 
+ 	*pos++ = WLAN_ACTION_PROTECTED_EHT;
+ 	*pos++ = action;
+-	if (action == WLAN_PROT_EHT_T2L_MAPPING_RESPONSE) {
++	if (action != WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN)
+ 		*pos++ = dialog_token;
++	if (action == WLAN_PROT_EHT_T2L_MAPPING_RESPONSE) {
+ 		WPA_PUT_LE16(pos, status_code);
+ 		pos += 2;
+ 	}
+@@ -3255,13 +3279,15 @@ static int hostapd_send_neg_ttlm_action(
+ 
+ 
+ void hostapd_neg_ttlm_teardown(struct hostapd_data *hapd,
+-			       struct sta_info *sta)
++			       struct sta_info *sta, const char *cause,
++			       const char *initiator)
+ {
+ 	sta->neg_ttlm_req_pending = false;
++	sta->neg_ttlm_ap_req_token = 0;
+ 	hostapd_send_neg_ttlm_action(hapd, sta,
+ 				     WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN, 0, 0,
+ 				     NULL, 0);
+-	hostapd_neg_ttlm_apply(hapd, sta, NULL);
++	hostapd_neg_ttlm_apply(hapd, sta, NULL, cause, initiator);
+ }
+ 
+ 
+@@ -3345,11 +3371,11 @@ void hostapd_neg_ttlm_resp_tx_status(str
+ 	sta->neg_ttlm_req_pending = false;
+ 	if (ok && !hostapd_neg_ttlm_apply(assoc_hapd, sta,
+ 					  sta->neg_ttlm_req_dflt ? NULL :
+-					  &sta->neg_ttlm_req))
++					  &sta->neg_ttlm_req, "request", "sta"))
+ 		return;
+ 
+ 	/* The station is awake on the link of the Response frame */
+-	hostapd_neg_ttlm_teardown(hapd, sta);
++	hostapd_neg_ttlm_teardown(hapd, sta, ok ? "driver" : "request", "sta");
+ }
+ 
+ 
+@@ -3489,17 +3515,19 @@ void hostapd_neg_ttlm_assoc_cb(struct ho
+ 	bool assoc = sta->neg_ttlm_assoc;
+ 
+ 	sta->neg_ttlm_req_pending = false;
++	sta->neg_ttlm_ap_req_token = 0;
+ 	sta->neg_ttlm_assoc = false;
+ 	sta->neg_ttlm_assoc_reject = false;
+ 
+ 	if (assoc && !sta->neg_ttlm_req_dflt) {
+-		if (hostapd_neg_ttlm_apply(hapd, sta, &sta->neg_ttlm_req))
+-			hostapd_neg_ttlm_teardown(hapd, sta);
++		if (hostapd_neg_ttlm_apply(hapd, sta, &sta->neg_ttlm_req,
++					   "association", "sta"))
++			hostapd_neg_ttlm_teardown(hapd, sta, "driver", "sta");
+ 		return;
+ 	}
+ 
+ 	if (sta->neg_ttlm_valid)
+-		hostapd_neg_ttlm_apply(hapd, sta, NULL);
++		hostapd_neg_ttlm_apply(hapd, sta, NULL, "association", NULL);
+ }
+ 
+ 
+@@ -3514,7 +3542,8 @@ void hostapd_neg_ttlm_adv_request(struct
+ 		for (sta = link_bss->sta_list; sta; sta = sta->next) {
+ 			if (sta->neg_ttlm_valid &&
+ 			    (hostapd_neg_ttlm_links(&sta->neg_ttlm) & ~links))
+-				hostapd_neg_ttlm_teardown(link_bss, sta);
++				hostapd_neg_ttlm_teardown(link_bss, sta,
++							  "advertised", "ap");
+ 		}
+ 	}
+ }
+@@ -3548,8 +3577,10 @@ int hostapd_neg_ttlm_policy_set(struct h
+ 
+ 	for_each_mld_link(link_bss, hapd) {
+ 		for (sta = link_bss->sta_list; sta && !enabled; sta = sta->next) {
+-			if (sta->neg_ttlm_valid || sta->neg_ttlm_req_pending)
+-				hostapd_neg_ttlm_teardown(link_bss, sta);
++			if (sta->neg_ttlm_valid || sta->neg_ttlm_req_pending ||
++			    sta->neg_ttlm_ap_req_token)
++				hostapd_neg_ttlm_teardown(link_bss, sta,
++							  "policy", "ap");
+ 		}
+ 	}
+ 
+@@ -3559,6 +3590,180 @@ int hostapd_neg_ttlm_policy_set(struct h
+ }
+ 
+ 
++/* A request of the AP MLD carries a mapping that the AP MLD would accept from
++ * the station, and with a support value of 1 of the station one link set for
++ * all TIDs (IEEE Std 802.11be-2024, 35.3.7.2.3) */
++static int hostapd_neg_ttlm_ap_req_check(struct hostapd_data *hapd,
++					 struct sta_info *sta, bool dflt,
++					 const struct eht_neg_ttlm *ttlm)
++{
++	u16 capa = hostapd_mld_neg_ttlm_capa(hapd);
++	u16 sta_capa = sta->mld_info.common_info.mld_capa &
++		EHT_ML_MLD_CAPA_TID_TO_LINK_MAP_NEG_SUPP_MSK;
++	int tid;
++
++	if (!capa || !sta_capa ||
++	    sta_capa == EHT_ML_MLD_CAPA_TID_TO_LINK_MAP_ALL_TO_ONE)
++		return -EOPNOTSUPP;
++
++	if (dflt)
++		return 0;
++
++	if (sta_capa == EHT_ML_MLD_CAPA_TID_TO_LINK_MAP_ALL_TO_ALL)
++		capa = sta_capa;
++
++	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++) {
++		if (!hostapd_neg_ttlm_map_valid(hapd, sta, capa,
++						ttlm->dlink[tid],
++						ttlm->dlink[0]))
++			return -EINVAL;
++	}
++
++	return 0;
++}
++
++
++/* A Protected EHT Action frame needs the keys of the station */
++static struct sta_info * hostapd_neg_ttlm_sta(struct hostapd_data *hapd,
++					      const u8 *addr,
++					      struct hostapd_data **assoc_hapd)
++{
++	struct sta_info *sta;
++
++	sta = hostapd_ml_get_assoc_sta(hapd, ap_get_sta(hapd, addr),
++				       assoc_hapd);
++	if (!sta || !(sta->flags & WLAN_STA_AUTHORIZED))
++		return NULL;
++
++	return sta;
++}
++
++
++/* IEEE Std 802.11be-2024, 35.3.7.2.3: a TID-To-Link Mapping Request of the AP
++ * MLD to the associated non-AP MLD req->addr, for both directions. A SUCCESS
++ * Response sets the mapping, and a new request replaces one that waits.
++ * Returns the Dialog Token, or a negative errno. */
++int hostapd_neg_ttlm_request(struct hostapd_data *hapd,
++			     const struct hostapd_neg_ttlm_pref *req)
++{
++	u8 elem[HOSTAPD_NEG_TTLM_ELEM_MAX], *elem_end;
++	struct hostapd_data *assoc_hapd;
++	struct eht_neg_ttlm ttlm;
++	struct sta_info *sta;
++	int ret, tid;
++	u8 token;
++
++	sta = hostapd_neg_ttlm_sta(hapd, req->addr, &assoc_hapd);
++	if (!sta)
++		return -ENOENT;
++
++	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++) {
++		ttlm.dlink[tid] = req->links[tid];
++		ttlm.ulink[tid] = req->links[tid];
++	}
++
++	ret = hostapd_neg_ttlm_ap_req_check(assoc_hapd, sta, req->dflt, &ttlm);
++	if (ret)
++		return ret;
++
++	token = ++sta->neg_ttlm_token_alloc;
++	if (!token)
++		token = ++sta->neg_ttlm_token_alloc;
++
++	elem_end = hostapd_eid_neg_ttlm(elem, req->dflt, &ttlm);
++	if (hostapd_send_neg_ttlm_action(assoc_hapd, sta,
++					 WLAN_PROT_EHT_T2L_MAPPING_REQUEST,
++					 token, 0, elem, elem_end - elem))
++		return -EIO;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Negotiated TTLM Request to " MACSTR " dialog_token=%u",
++		   MAC2STR(sta->addr), token);
++	sta->neg_ttlm_ap_req_token = token;
++	sta->neg_ttlm_ap_req_dflt = req->dflt;
++	sta->neg_ttlm_ap_req = ttlm;
++	return token;
++}
++
++
++int hostapd_neg_ttlm_teardown_request(struct hostapd_data *hapd,
++				      const u8 *addr)
++{
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++
++	sta = hostapd_neg_ttlm_sta(hapd, addr, &assoc_hapd);
++	if (!sta)
++		return -ENOENT;
++	if (!sta->neg_ttlm_valid)
++		return -EINVAL;
++
++	hostapd_neg_ttlm_teardown(assoc_hapd, sta, "teardown", "ap");
++	return 0;
++}
++
++
++/* IEEE Std 802.11be-2024, 35.3.7.2.3: the Response to a request of the AP
++ * MLD. SUCCESS sets the mapping where the AP MLD still accepts it; else a
++ * teardown returns both MLDs to the default mapping. Another status keeps
++ * the mapping. Dialog Token 0 marks the unsolicited Response of the station
++ * (9.6.38.3), which changes nothing. */
++static void hostapd_rx_neg_ttlm_resp(struct hostapd_data *hapd,
++				     const struct ieee80211_mgmt *mgmt,
++				     size_t len)
++{
++	const u8 *pos = (const u8 *) mgmt + IEEE80211_HDRLEN + 2;
++	const u8 *end = (const u8 *) mgmt + len;
++	struct hostapd_data *assoc_hapd;
++	struct sta_info *sta;
++	u16 status;
++	u8 token;
++
++	if (end - pos < 3)
++		return;
++	token = pos[0];
++	status = WPA_GET_LE16(pos + 1);
++	pos += 3;
++
++	sta = ap_get_sta(hapd, mgmt->sa);
++	sta = hostapd_ml_get_assoc_sta(hapd, sta, &assoc_hapd);
++	if (!sta || !(sta->flags & WLAN_STA_ASSOC))
++		return;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Negotiated TTLM Response from " MACSTR
++		   " dialog_token=%u status=%u",
++		   MAC2STR(sta->addr), token, status);
++
++	if (!token) {
++		hostapd_neg_ttlm_notify(assoc_hapd, sta, "response", "sta",
++					status, pos, end - pos);
++		return;
++	}
++
++	if (token != sta->neg_ttlm_ap_req_token)
++		return;
++
++	sta->neg_ttlm_ap_req_token = 0;
++	if (status != WLAN_STATUS_SUCCESS) {
++		hostapd_neg_ttlm_notify(assoc_hapd, sta, "response", "ap",
++					status, pos, end - pos);
++		return;
++	}
++
++	/* The station is awake on the link of its Response frame */
++	if (hostapd_neg_ttlm_ap_req_check(assoc_hapd, sta,
++					  sta->neg_ttlm_ap_req_dflt,
++					  &sta->neg_ttlm_ap_req))
++		hostapd_neg_ttlm_teardown(hapd, sta, "response", "ap");
++	else if (hostapd_neg_ttlm_apply(assoc_hapd, sta,
++					sta->neg_ttlm_ap_req_dflt ? NULL :
++					&sta->neg_ttlm_ap_req,
++					"response", "ap"))
++		hostapd_neg_ttlm_teardown(hapd, sta, "driver", "ap");
++}
++
++
+ static void hostapd_rx_neg_ttlm_teardown(struct hostapd_data *hapd,
+ 					 const struct ieee80211_mgmt *mgmt)
+ {
+@@ -3574,7 +3779,8 @@ static void hostapd_rx_neg_ttlm_teardown
+ 		   MAC2STR(sta->addr));
+ 
+ 	sta->neg_ttlm_req_pending = false;
+-	hostapd_neg_ttlm_apply(assoc_hapd, sta, NULL);
++	sta->neg_ttlm_ap_req_token = 0;
++	hostapd_neg_ttlm_apply(assoc_hapd, sta, NULL, "teardown", "sta");
+ }
+ 
+ 
+@@ -3601,6 +3807,9 @@ void ieee802_11_rx_protected_eht_action(
+ 	case WLAN_PROT_EHT_T2L_MAPPING_REQUEST:
+ 		hostapd_rx_neg_ttlm_req(hapd, mgmt, len);
+ 		return;
++	case WLAN_PROT_EHT_T2L_MAPPING_RESPONSE:
++		hostapd_rx_neg_ttlm_resp(hapd, mgmt, len);
++		return;
+ 	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
+ 		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
+ 		return;
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -381,6 +381,12 @@ struct sta_info {
+ 	bool neg_ttlm_req_dflt;
+ 	u8 neg_ttlm_req_token;
+ 	struct eht_neg_ttlm neg_ttlm_req;
++	/* A request of the AP MLD that waits for its Response frame: its
++	 * Dialog Token, or 0 */
++	u8 neg_ttlm_ap_req_token;
++	u8 neg_ttlm_token_alloc;
++	bool neg_ttlm_ap_req_dflt;
++	struct eht_neg_ttlm neg_ttlm_ap_req;
+ 	/* The (Re)Association Request frame asked for a mapping */
+ 	bool neg_ttlm_assoc;
+ 	bool neg_ttlm_assoc_reject;
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3267,6 +3267,9 @@ static int nl80211_action_subscribe_ap(s
+ 	/* Protected EHT - TID-To-Link Mapping Request */
+ 	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x00", 2) < 0)
+ 		ret = -1;
++	/* Protected EHT - TID-To-Link Mapping Response */
++	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x01", 2) < 0)
++		ret = -1;
+ 	/* Protected EHT - TID-To-Link Mapping Teardown */
+ 	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x02", 2) < 0)
+ 		ret = -1;

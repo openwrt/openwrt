@@ -382,7 +382,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -6015,6 +6015,54 @@ static int nl80211_put_sta_prof_cntdwn(s
+@@ -6018,6 +6018,54 @@ static int nl80211_put_sta_prof_cntdwn(s
  }
  
  
@@ -437,7 +437,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_set_ap(void *priv,
  				     struct wpa_driver_ap_params *params)
  {
-@@ -6102,7 +6150,9 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -6105,7 +6153,9 @@ static int wpa_driver_nl80211_set_ap(voi
  			goto fail;
  	}
  
@@ -448,7 +448,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto fail;
  
  	if (params->proberesp && params->proberesp_len) {
-@@ -12987,7 +13037,9 @@ static int set_beacon_data(struct nl_msg
+@@ -12990,7 +13040,9 @@ static int set_beacon_data(struct nl_msg
  	    (settings->crit_update_id &&
  	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
  			 settings->crit_update_id)) ||
