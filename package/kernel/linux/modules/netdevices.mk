@@ -1048,7 +1048,7 @@ define KernelPackage/dsa-vsc73xx-platform
   AUTOLOAD:=$(call AutoProbe,vitesse-vsc73xx-platform)
 endef
 
-define KernelPackage/dsa-vsc73xx-spi/description
+define KernelPackage/dsa-vsc73xx-platform/description
   Kernel modules for Vitesse VSC73XX switches using platform integration
 endef
 
