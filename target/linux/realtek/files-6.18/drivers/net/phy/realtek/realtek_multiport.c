@@ -960,45 +960,54 @@ static int rtl8214fc_config_aneg(struct phy_device *phydev)
 	return ret;
 }
 
+/*
+ * The RTL821x keep the EEE registers of clause 45 also in pages, which the bus accesses like
+ * any other. Through clause 45 the RTL8214FC does not report its 1000BASE-T ability.
+ */
 static int rtl821x_read_mmd(struct phy_device *phydev, int devnum, u16 regnum)
 {
-	struct mii_bus *bus = phydev->mdio.bus;
-	int addr = phydev->mdio.addr;
-	int ret;
+	int oldpage, page, ret, err;
+	u32 reg;
 
-	/*
-	 * The RTL821x PHYs are usually only C22 capable and are defined accordingly in DTS.
-	 * Nevertheless GPL source drops clearly indicate that EEE features can be accessed
-	 * directly via C45. Testing shows that C45 over C22 (as used in kernel EEE framework)
-	 * works as well but only as long as PHY polling is disabled in the SOC. To avoid ugly
-	 * hacks pass through C45 accesses for important EEE registers. Maybe some day the mdio
-	 * bus can intercept these patterns and switch off/on polling on demand. That way this
-	 * phy device driver can avoid handling special cases on its own.
-	 */
+	if (devnum == MDIO_MMD_PCS && regnum == MDIO_PCS_EEE_ABLE) {
+		page = RTL821X_PAGE_EEE_ABLE;
+		reg = RTL821X_EEE_ABLE;
+	} else if (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV) {
+		page = RTL821X_PAGE_EEE_ADV;
+		reg = RTL821X_EEE_ADV;
+	} else if (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_LPABLE) {
+		page = RTL821X_PAGE_EEE_ADV;
+		reg = RTL821X_EEE_LPABLE;
+	} else {
+		return -EOPNOTSUPP;
+	}
 
-	if ((devnum == MDIO_MMD_PCS && regnum == MDIO_PCS_EEE_ABLE) ||
-	    (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV) ||
-	    (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_LPABLE))
-		ret = __mdiobus_c45_read(bus, addr, devnum, regnum);
-	else
-		ret = -EOPNOTSUPP;
+	oldpage = rtl821x_read_page(phydev);
+	if (oldpage < 0)
+		return oldpage;
 
-	return ret;
+	ret = __rtl821x_read_paged(phydev, page, reg);
+	err = rtl821x_write_page(phydev, oldpage);
+
+	return ret < 0 || err >= 0 ? ret : err;
 }
 
 static int rtl821x_write_mmd(struct phy_device *phydev, int devnum, u16 regnum, u16 val)
 {
-	struct mii_bus *bus = phydev->mdio.bus;
-	int addr = phydev->mdio.addr;
-	int ret;
+	int oldpage, ret, err;
 
-	/* see rtl821x_read_mmd() */
-	if (devnum == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV)
-		ret = __mdiobus_c45_write(bus, addr, devnum, regnum, val);
-	else
-		ret = -EOPNOTSUPP;
+	/* The ability and the link partner ability are read only */
+	if (devnum != MDIO_MMD_AN || regnum != MDIO_AN_EEE_ADV)
+		return -EOPNOTSUPP;
 
-	return ret;
+	oldpage = rtl821x_read_page(phydev);
+	if (oldpage < 0)
+		return oldpage;
+
+	ret = __rtl821x_write_paged(phydev, RTL821X_PAGE_EEE_ADV, RTL821X_EEE_ADV, val);
+	err = rtl821x_write_page(phydev, oldpage);
+
+	return ret < 0 || err >= 0 ? ret : err;
 }
 
 static int rtl8214fc_read_mmd(struct phy_device *phydev, int devnum, u16 regnum)
