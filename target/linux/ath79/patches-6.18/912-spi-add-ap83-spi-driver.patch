@@ -1,0 +1,51 @@
+From 7e10f5b006da1fa2f7758bb47500c1910d30de33 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 8 Dec 2026 11:33:44 +0100
+Subject: [PATCH] spi: add Atheros AP83-040 SPI controller driver
+
+Hook up the driver for the switch SPI bus of the Atheros AP83-040
+reference board, which uses flash bus address lines for SCK and MOSI.
+The driver itself lives in files/drivers/spi/spi-ap83.c.
+
+Assisted-By: claude-code:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/spi/Kconfig  | 16 ++++++++++++++++
+ drivers/spi/Makefile | 1 +
+ 2 files changed, 17 insertions(+)
+
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -129,6 +129,22 @@ config SPI_APPLE
+ 	  to a single device like spi-nor (nvram), input device controller
+ 	  or fingerprint sensor.
+ 
++config SPI_AP83
++	tristate "Atheros AP83-040 SPI controller driver"
++	depends on (ATH79 && !SMP) || COMPILE_TEST
++	depends on GPIOLIB
++	help
++	  This enables support for the SPI bus of the Vitesse VSC7385 switch
++	  on the Atheros AP83-040 reference board. The bus has no controller
++	  of its own: SCK and MOSI are flash bus address lines, driven by
++	  reads from the flash window, and CS and MISO are GPIOs.
++
++	  Messages are sent with preemption disabled so that no flash
++	  access can interleave with them, which is only safe on
++	  uniprocessor kernels.
++
++	  If unsure, say N.
++
+ config SPI_AR934X
+ 	tristate "Qualcomm Atheros AR934X/QCA95XX SPI controller driver"
+ 	depends on ATH79 || COMPILE_TEST
+--- a/drivers/spi/Makefile
++++ b/drivers/spi/Makefile
+@@ -23,6 +23,7 @@ obj-$(CONFIG_SPI_AMLOGIC_SPIFC_A1)	+= sp
+ obj-$(CONFIG_SPI_AMLOGIC_SPIFC_A4)	+= spi-amlogic-spifc-a4.o
+ obj-$(CONFIG_SPI_AMLOGIC_SPISG)		+= spi-amlogic-spisg.o
+ obj-$(CONFIG_SPI_APPLE)			+= spi-apple.o
++obj-$(CONFIG_SPI_AP83)			+= spi-ap83.o
+ obj-$(CONFIG_SPI_AR934X)		+= spi-ar934x.o
+ obj-$(CONFIG_SPI_ARMADA_3700)		+= spi-armada-3700.o
+ obj-$(CONFIG_SPI_ASPEED_SMC)		+= spi-aspeed-smc.o
