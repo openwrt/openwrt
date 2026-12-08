@@ -1,0 +1,42 @@
+From 229cb57908bbd36404f62295d68e6f96f6466338 Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Tue, 17 Nov 2026 23:46:18 +0000
+Subject: [PATCH] lib/xz: optimize LZMA2 dictionary repeats
+
+Split dictionary matches into contiguous forward copies at the source
+wrap point. This avoids checking for wrap on each byte while preserving
+short-distance matches that read bytes just written by the same loop.
+
+The format, dictionary size, output bounds and checksum handling stay
+unchanged.
+
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+---
+ lib/xz/xz_dec_lzma2.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+--- a/lib/xz/xz_dec_lzma2.c
++++ b/lib/xz/xz_dec_lzma2.c
+@@ -362,10 +362,18 @@ static bool dict_repeat(struct dictionar
+ 		back += dict->end;
+ 
+ 	do {
+-		dict->buf[dict->pos++] = dict->buf[back++];
+-		if (back == dict->end)
+-			back = 0;
+-	} while (--left > 0);
++		uint32_t copy = min_t(size_t, left, dict->end - back);
++		const uint8_t *src = dict->buf + back;
++		uint8_t *dst = dict->buf + dict->pos;
++
++		left -= copy;
++		dict->pos += copy;
++		/* Preserve forward semantics for overlapping LZ matches. */
++		do {
++			*dst++ = *src++;
++		} while (--copy > 0);
++		back = 0;
++	} while (left > 0);
+ 
+ 	if (dict->full < dict->pos)
+ 		dict->full = dict->pos;
