@@ -1,0 +1,34 @@
+From d436eafa5fed7224a87a5d020719eb0dbf0c626f Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 8 Dec 2026 11:25:02 +0100
+Subject: [PATCH 2/5] dt-bindings: net: dsa: vsc73xx: add resets property
+
+On some boards the reset pin of the switch is not wired to a GPIO but
+to a line of the SoC's reset controller. One example is the Atheros
+AP83 reference design, where the VSC7385 reset is driven by the GE1 PHY
+reset bit of the AR9132 reset controller.
+
+Allow describing such designs with the standard resets property.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ .../devicetree/bindings/net/dsa/vitesse,vsc73xx.yaml       | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/dsa/vitesse,vsc73xx.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/vitesse,vsc73xx.yaml
+@@ -49,6 +49,13 @@ properties:
+     description: GPIO to be used to reset the whole device
+     maxItems: 1
+ 
++  resets:
++    description:
++      Reset controller line to be used to reset the whole device, for
++      designs where the reset pin is driven by a SoC reset controller
++      instead of a GPIO
++    maxItems: 1
++
+ allOf:
+   - $ref: dsa.yaml#/$defs/ethernet-ports
+ 
