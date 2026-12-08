@@ -538,6 +538,25 @@ define Device/asus_zenwifi-cd6r
 endef
 TARGET_DEVICES += asus_zenwifi-cd6r
 
+define Device/atheros_ap83
+  SOC := ar9132
+  DEVICE_VENDOR := Atheros
+  DEVICE_MODEL := AP83
+  DEVICE_PACKAGES := kmod-dsa-vsc73xx-spi kmod-usb2 -swconfig
+  IMAGE_SIZE := 7744k
+  # The parallel NOR flash has 4 KiB erase sectors
+  BLOCKSIZE := 4k
+  LOADER_TYPE := bin
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+endef
+
+define Device/atheros_ap83-050
+  $(Device/atheros_ap83)
+  DEVICE_VARIANT := 050
+endef
+TARGET_DEVICES += atheros_ap83-050
+
 define Device/atheros_db120
   $(Device/loader-okli-uimage)
   SOC := ar9344
