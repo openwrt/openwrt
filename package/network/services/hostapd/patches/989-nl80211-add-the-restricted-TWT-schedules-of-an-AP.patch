@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	*/
  	int (*add_btwt)(void *priv, struct broadcast_twt_param *param, s8 link_id);
  
-@@ -7121,6 +7133,22 @@ enum wpa_event_type {
+@@ -7130,6 +7142,22 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.btwt_ended.
  	 */
  	EVENT_BTWT_ENDED,
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8198,6 +8226,30 @@ union wpa_event_data {
+@@ -8207,6 +8235,30 @@ union wpa_event_data {
  	} btwt_ended;
  
  	/**
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -13252,6 +13252,28 @@ error:
+@@ -13259,6 +13259,28 @@ error:
  	return ret;
  }
  
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int nl80211_add_btwt(void *priv, struct broadcast_twt_param *param, s8 link_id)
  {
  	struct i802_bss *bss = priv;
-@@ -13276,7 +13298,11 @@ int nl80211_add_btwt(void *priv, struct
+@@ -13283,7 +13305,11 @@ int nl80211_add_btwt(void *priv, struct
  	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION, param->recommendation) ||
  	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_PERSISTENCE, param->persist) ||
  	    (param->trigger && nla_put_flag(msg, NL80211_BROADCAST_TWT_ATTR_TRIGGER)) ||
@@ -158,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto fail;
  
  	nla_nest_end(msg, data);
-@@ -13285,7 +13311,8 @@ int nl80211_add_btwt(void *priv, struct
+@@ -13292,7 +13318,8 @@ int nl80211_add_btwt(void *priv, struct
  	    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link_id))
  		goto fail;
  
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1676,7 +1676,15 @@
+@@ -1678,7 +1678,15 @@
   *	Target Wake Time fields current. The schedule ends when the AP link
   *	stops, for
   *	example at %NL80211_CMD_STOP_AP, at the removal of the link, when the
@@ -298,7 +298,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
   * @NL80211_CMD_DEL_BROADCAST_TWT: Delete the broadcast TWT schedule whose
   *	Broadcast TWT ID %NL80211_ATTR_BROADCAST_TWT_PARAMS gives from the AP
-@@ -1694,6 +1702,13 @@
+@@ -1696,6 +1704,13 @@
   *	notification; a hardware restart ends a schedule in its countdown, with
   *	the notification.
   *
@@ -312,7 +312,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1995,6 +2010,7 @@ enum nl80211_commands {
+@@ -1997,6 +2012,7 @@ enum nl80211_commands {
  
  	NL80211_CMD_ADD_BROADCAST_TWT,
  	NL80211_CMD_DEL_BROADCAST_TWT,
@@ -320,7 +320,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add new commands above here */
  
-@@ -7733,6 +7749,10 @@ enum nl80211_feature_flags {
+@@ -7735,6 +7751,10 @@ enum nl80211_feature_flags {
   *	of a non-AP MLD that %NL80211_ATTR_MLO_LINK_ADDR gives in
   *	%NL80211_CMD_AUTHENTICATE and %NL80211_CMD_ASSOCIATE. The address of
   *	the link that authenticated does not change until the association.
@@ -331,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7837,6 +7857,7 @@ enum nl80211_ext_feature_index {
+@@ -7839,6 +7859,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_BCAST_TWT,
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
@@ -339,7 +339,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
  
  	/* add new features before the definition below */
-@@ -9809,12 +9830,27 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9811,12 +9832,27 @@ enum nl80211_nan_peer_map_attrs {
   * @NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE: (flag) the service periods are
   *	unannounced
   * @NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION: (u8) Broadcast TWT
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @__NL80211_BROADCAST_TWT_ATTR_LAST: Internal
   * @NL80211_BROADCAST_TWT_ATTR_MAX: Highest broadcast TWT attribute
   */
-@@ -9829,6 +9865,11 @@ enum nl80211_broadcast_twt_attrs {
+@@ -9831,6 +9867,11 @@ enum nl80211_broadcast_twt_attrs {
  	NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE,
  	NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION,
  	NL80211_BROADCAST_TWT_ATTR_PERSISTENCE,

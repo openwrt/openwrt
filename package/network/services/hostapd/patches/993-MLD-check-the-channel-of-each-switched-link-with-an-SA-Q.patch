@@ -294,7 +294,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7149,6 +7149,14 @@ enum wpa_event_type {
+@@ -7158,6 +7158,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.btwt_members.
  	 */
  	EVENT_BTWT_MEMBERS,
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8250,6 +8258,17 @@ union wpa_event_data {
+@@ -8259,6 +8267,17 @@ union wpa_event_data {
  	} btwt_members;
  
  	/**
@@ -391,7 +391,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1709,6 +1709,16 @@
+@@ -1711,6 +1711,16 @@
   *	MLD. Not sent when the schedule is deleted; at a stop of the link, the
   *	removal of the last member station sends it with 0 members.
   *
@@ -408,7 +408,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -2012,6 +2022,8 @@ enum nl80211_commands {
+@@ -2014,6 +2024,8 @@ enum nl80211_commands {
  	NL80211_CMD_DEL_BROADCAST_TWT,
  	NL80211_CMD_BROADCAST_TWT_MEMBERS,
  
@@ -417,7 +417,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3579,6 +3591,12 @@ enum nl80211_commands {
+@@ -3581,6 +3593,12 @@ enum nl80211_commands {
   *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
   *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
   *
@@ -430,7 +430,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4209,6 +4227,9 @@ enum nl80211_attrs {
+@@ -4211,6 +4229,9 @@ enum nl80211_attrs {
  
  	NL80211_ATTR_MLO_LINK_ADDR,
  

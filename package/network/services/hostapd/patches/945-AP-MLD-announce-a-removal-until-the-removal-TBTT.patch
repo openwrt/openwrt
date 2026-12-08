@@ -981,7 +981,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_capab_len(struct hostapd_data *hapd,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -8046,6 +8046,10 @@ union wpa_event_data {
+@@ -8055,6 +8055,10 @@ union wpa_event_data {
  	 * @tsf: TSF of the link at the TBTT of its removal
  	 * @tbtt_valid: Whether @tbtt_age_us is set
  	 * @tbtt_age_us: Time since the TBTT of the removal, negative before it
@@ -992,7 +992,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 */
  	struct ap_removal_timer_started {
  		u8 link_id;
-@@ -8053,6 +8057,8 @@ union wpa_event_data {
+@@ -8062,6 +8066,8 @@ union wpa_event_data {
  		u64 tsf;
  		bool tbtt_valid;
  		s64 tbtt_age_us;
@@ -1060,7 +1060,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1633,7 +1633,12 @@
+@@ -1635,7 +1635,12 @@
   *	%NL80211_ATTR_AP_REMOVAL_COUNT, %NL80211_ATTR_AP_REMOVAL_TSF and, if the
   *	driver knows it, %NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME. The count is
   *	the one the device puts on air, which can differ from the count of the
@@ -1074,7 +1074,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
-@@ -3464,6 +3469,10 @@ enum nl80211_commands {
+@@ -3466,6 +3471,10 @@ enum nl80211_commands {
   *	%NL80211_ATTR_MLO_LINK_ID at the TBTT of its removal.
   * @NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME: u64 time of the TBTT of the removal
   *	of the link of %NL80211_ATTR_MLO_LINK_ID, in ns of %CLOCK_BOOTTIME.
@@ -1085,7 +1085,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -4086,6 +4095,7 @@ enum nl80211_attrs {
+@@ -4088,6 +4097,7 @@ enum nl80211_attrs {
  	NL80211_ATTR_AP_REMOVAL_COUNT,
  	NL80211_ATTR_AP_REMOVAL_TSF,
  	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,

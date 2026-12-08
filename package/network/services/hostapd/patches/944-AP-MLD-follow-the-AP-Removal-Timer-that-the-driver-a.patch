@@ -275,7 +275,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return "UNKNOWN";
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -6987,6 +6987,14 @@ enum wpa_event_type {
+@@ -6996,6 +6996,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.ap_removal_timer_expired.
  	 */
  	EVENT_AP_REMOVAL_TIMER_EXPIRED,
@@ -290,7 +290,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8030,6 +8038,24 @@ union wpa_event_data {
+@@ -8039,6 +8047,24 @@ union wpa_event_data {
  	} ap_removal_timer_expired;
  
  	/**
@@ -400,7 +400,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1626,6 +1626,15 @@
+@@ -1628,6 +1628,15 @@
   *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
   *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
   *
@@ -416,7 +416,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1923,6 +1932,8 @@ enum nl80211_commands {
+@@ -1925,6 +1934,8 @@ enum nl80211_commands {
  	NL80211_CMD_ADV_TTLM_ESTABLISHED,
  	NL80211_CMD_ADV_TTLM_ENDED,
  
@@ -425,7 +425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add new commands above here */
  
  	/* used to define NL80211_CMD_MAX below */
-@@ -3445,6 +3456,15 @@ enum nl80211_commands {
+@@ -3447,6 +3458,15 @@ enum nl80211_commands {
   *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
   *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
   *
@@ -441,7 +441,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
   * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4063,6 +4083,10 @@ enum nl80211_attrs {
+@@ -4065,6 +4085,10 @@ enum nl80211_attrs {
  	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
  	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
  
@@ -452,7 +452,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -7544,20 +7568,21 @@ enum nl80211_feature_flags {
+@@ -7546,20 +7570,21 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
   *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
   *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,

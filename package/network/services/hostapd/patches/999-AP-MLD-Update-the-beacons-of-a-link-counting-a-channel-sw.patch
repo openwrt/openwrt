@@ -297,7 +297,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @priv: Private driver interface data
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -13054,46 +13054,17 @@ static int set_beacon_data(struct nl_msg
+@@ -13061,46 +13061,17 @@ static int set_beacon_data(struct nl_msg
  }
  
  
@@ -352,7 +352,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (settings->counter_offset_beacon[0] &&
  	    !settings->counter_offset_beacon[1]) {
  		csa_off_len = 1;
-@@ -13140,36 +13111,30 @@ static int nl80211_switch_channel(void *
+@@ -13147,36 +13118,30 @@ static int nl80211_switch_channel(void *
  			return -EINVAL;
  	}
  
@@ -402,7 +402,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (nla_put(msg, NL80211_ATTR_CSA_C_OFF_BEACON,
  		    csa_off_len * sizeof(u16),
-@@ -13178,9 +13143,70 @@ static int nl80211_switch_channel(void *
+@@ -13185,9 +13150,70 @@ static int nl80211_switch_channel(void *
  	     nla_put(msg, NL80211_ATTR_CSA_C_OFF_PRESP,
  		     csa_off_len * sizeof(u16),
  		     settings->counter_offset_presp)))
@@ -474,7 +474,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211AX
  	if (settings->ubpr.unsol_bcast_probe_resp_interval &&
-@@ -13204,6 +13230,49 @@ error:
+@@ -13211,6 +13237,49 @@ error:
  }
  
  
@@ -524,7 +524,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
  static int nl80211_switch_color(void *priv, struct cca_settings *settings)
  {
-@@ -18019,6 +18088,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -18026,6 +18095,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.get_survey = wpa_driver_nl80211_get_survey,
  	.status = wpa_driver_nl80211_status,
  	.switch_channel = nl80211_switch_channel,
@@ -546,7 +546,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -7798,6 +7798,11 @@ enum nl80211_feature_flags {
+@@ -7800,6 +7800,11 @@ enum nl80211_feature_flags {
   *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
   *	Broadcast TWT ID 31 that announce a schedule of another AP in its
   *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
@@ -558,7 +558,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7904,6 +7909,7 @@ enum nl80211_ext_feature_index {
+@@ -7906,6 +7911,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
  	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,

@@ -448,7 +448,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto fail;
  
  	if (params->proberesp && params->proberesp_len) {
-@@ -12990,7 +13040,9 @@ static int set_beacon_data(struct nl_msg
+@@ -12997,7 +13047,9 @@ static int set_beacon_data(struct nl_msg
  	    (settings->crit_update_id &&
  	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
  			 settings->crit_update_id)) ||
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -3591,6 +3591,24 @@ enum nl80211_commands {
+@@ -3593,6 +3593,24 @@ enum nl80211_commands {
   *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
   *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
   *
@@ -498,7 +498,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
   *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
   * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
-@@ -4227,6 +4245,8 @@ enum nl80211_attrs {
+@@ -4229,6 +4247,8 @@ enum nl80211_attrs {
  
  	NL80211_ATTR_MLO_LINK_ADDR,
  
@@ -507,7 +507,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NL80211_ATTR_MLO_ACTIVE_LINKS,
  	NL80211_ATTR_MLO_DORMANT_LINKS,
  
-@@ -7774,6 +7794,10 @@ enum nl80211_feature_flags {
+@@ -7776,6 +7796,10 @@ enum nl80211_feature_flags {
   *	schedules on an AP (IEEE Std 802.11be-2024), a broadcast TWT schedule
   *	with the Broadcast TWT Recommendation 4, see
   *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
@@ -518,7 +518,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7879,6 +7903,7 @@ enum nl80211_ext_feature_index {
+@@ -7881,6 +7905,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,

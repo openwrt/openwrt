@@ -130,7 +130,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  
  static void wpas_ctrl_iface_mgmt_tx_cb(struct wpa_supplicant *wpa_s,
-@@ -14965,6 +15021,12 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -15019,6 +15075,12 @@ char * wpa_supplicant_ctrl_iface_process
  #endif /* CONFIG_AP && CONFIG_WNM_AP */
  	} else if (os_strcmp(buf, "FLUSH") == 0) {
  		wpa_supplicant_ctrl_iface_flush(wpa_s);
@@ -469,7 +469,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 --- a/wpa_supplicant/wpa_cli.c
 +++ b/wpa_supplicant/wpa_cli.c
-@@ -3011,6 +3011,20 @@ static int wpa_cli_cmd_twt_teardown(stru
+@@ -3025,6 +3025,20 @@ static int wpa_cli_cmd_twt_teardown(stru
  }
  
  
@@ -490,7 +490,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_cli_cmd_erp_flush(struct wpa_ctrl *ctrl, int argc, char *argv[])
  {
  	return wpa_ctrl_command(ctrl, "ERP_FLUSH");
-@@ -4192,6 +4206,16 @@ static const struct wpa_cli_cmd wpa_cli_
+@@ -4206,6 +4220,16 @@ static const struct wpa_cli_cmd wpa_cli_
  	  wpa_cli_cmd_twt_teardown, NULL, cli_cmd_flag_none,
  	  "[flags=<value>] = Send TWT Teardown frame"
  	},

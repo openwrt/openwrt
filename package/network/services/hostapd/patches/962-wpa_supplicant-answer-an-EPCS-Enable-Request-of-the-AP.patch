@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /** Driver applies the EPCS priority access state of a non-AP MLD, see
   * set_sta_epcs */
  #define WPA_DRIVER_FLAGS2_AP_EPCS		0x0001000000000000ULL
-@@ -6000,6 +6003,19 @@ struct wpa_driver_ops {
+@@ -6009,6 +6012,19 @@ struct wpa_driver_ops {
  			    const struct eht_neg_ttlm *ttlm);
  
  	/**
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	nl80211_mgmt_handle_register_eloop(bss);
  
  	return ret;
-@@ -12376,6 +12381,28 @@ static int nl80211_put_epcs_link(struct
+@@ -12383,6 +12388,28 @@ static int nl80211_put_epcs_link(struct
  }
  
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_set_sta_epcs(void *priv, const u8 *addr,
  				const struct epcs_link_edca *links,
  				size_t num_links)
-@@ -17883,6 +17910,7 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17890,6 +17917,7 @@ const struct wpa_driver_ops wpa_driver_n
  	.link_remove = driver_nl80211_link_remove,
  	.adv_ttlm_request = nl80211_adv_ttlm_request,
  	.set_sta_ttlm = nl80211_set_sta_ttlm,
@@ -129,7 +129,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1433,6 +1433,16 @@
+@@ -1435,6 +1435,16 @@
   *	access torn down for the station on all links; user space then sends
   *	the EPCS Priority Access Teardown frame. See
   *	%NL80211_EXT_FEATURE_AP_EPCS.
@@ -146,7 +146,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
   *	user space about the next NAN Discovery Window (DW). User space may use
-@@ -2472,7 +2482,9 @@ enum nl80211_commands {
+@@ -2474,7 +2484,9 @@ enum nl80211_commands {
   *	request, link setup confirm, link teardown, etc.). Values are
   *	described in the TDLS (802.11z) specification.
   * @NL80211_ATTR_TDLS_DIALOG_TOKEN: Non-zero token for uniquely identifying a
@@ -157,7 +157,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_TDLS_OPERATION: High level TDLS operation; see
   *	&enum nl80211_tdls_operation, represented as a u8.
   * @NL80211_ATTR_TDLS_SUPPORT: A flag indicating the device can operate
-@@ -7652,6 +7664,9 @@ enum nl80211_feature_flags {
+@@ -7654,6 +7666,9 @@ enum nl80211_feature_flags {
   * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
   *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
   *	the AP MLD interface.
@@ -167,7 +167,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7746,6 +7761,7 @@ enum nl80211_ext_feature_index {
+@@ -7748,6 +7763,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
  	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
  	NL80211_EXT_FEATURE_AP_EPCS,
@@ -232,7 +232,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		fprintf(f, "mld_connect_band_pref=%d\n",
 --- a/wpa_supplicant/driver_i.h
 +++ b/wpa_supplicant/driver_i.h
-@@ -1052,6 +1052,15 @@ static inline int wpa_drv_get_pref_freq_
+@@ -1060,6 +1060,15 @@ static inline int wpa_drv_get_pref_freq_
  						 num, freq_list);
  }
  

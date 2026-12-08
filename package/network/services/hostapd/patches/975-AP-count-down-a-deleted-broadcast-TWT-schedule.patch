@@ -411,7 +411,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_INFO,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7094,6 +7094,14 @@ enum wpa_event_type {
+@@ -7103,6 +7103,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.ap_removal_timer_started.
  	 */
  	EVENT_AP_REMOVAL_TIMER_STARTED,
@@ -426,7 +426,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8161,6 +8169,16 @@ union wpa_event_data {
+@@ -8170,6 +8178,16 @@ union wpa_event_data {
  	} ap_removal_timer_started;
  
  	/**
@@ -506,7 +506,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1665,17 +1665,32 @@
+@@ -1667,17 +1667,32 @@
   * @NL80211_CMD_ADD_BROADCAST_TWT: Add a broadcast TWT schedule to the AP link
   *	given by %NL80211_ATTR_MLO_LINK_ID, with the parameters in
   *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. The Broadcast TWT ID must not be
@@ -545,7 +545,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
-@@ -9766,9 +9781,10 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9768,9 +9783,10 @@ enum nl80211_nan_peer_map_attrs {
   * @NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION: (u8) Broadcast TWT
   *	Recommendation, 0 to 3; 0 if absent. 1 and 2 need
   *	%NL80211_BROADCAST_TWT_ATTR_TRIGGER.

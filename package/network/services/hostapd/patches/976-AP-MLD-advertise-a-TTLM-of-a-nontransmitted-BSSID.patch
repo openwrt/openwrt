@@ -308,7 +308,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -1630,7 +1630,9 @@
+@@ -1632,7 +1632,9 @@
   *	until %NL80211_CMD_ADV_TTLM_ENDED. A device that cannot stop a mapping
   *	keeps it until its regular end. When the interface goes down or
   *	changes its type, cfg80211 sends %NL80211_CMD_ADV_TTLM_ENDED for a
@@ -319,7 +319,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
   *	the requested mapping. Sent for each link of the AP MLD, with
   *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
-@@ -7712,6 +7714,13 @@ enum nl80211_feature_flags {
+@@ -7714,6 +7716,13 @@ enum nl80211_feature_flags {
   *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
   *	keeps the Target Wake Time field of each broadcast TWT parameter set of
   *	a schedule current in the Beacon frames of the link.
@@ -333,7 +333,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7808,6 +7817,7 @@ enum nl80211_ext_feature_index {
+@@ -7810,6 +7819,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_EPCS,
  	NL80211_EXT_FEATURE_EPCS_STA_RESP,
  	NL80211_EXT_FEATURE_AP_BCAST_TWT,

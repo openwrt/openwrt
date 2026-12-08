@@ -193,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * p2p_lo_start - Start offloading P2P listen to device
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -15820,7 +15820,8 @@ static int nl80211_get_ext_capab(void *p
+@@ -15827,7 +15827,8 @@ static int nl80211_get_ext_capab(void *p
  
  
  static int nl80211_get_mld_capab(void *priv, enum wpa_driver_if_type type,
@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct i802_bss *bss = priv;
  	struct wpa_driver_nl80211_data *drv = bss->drv;
-@@ -15835,6 +15836,8 @@ static int nl80211_get_mld_capab(void *p
+@@ -15842,6 +15843,8 @@ static int nl80211_get_mld_capab(void *p
  	/* By default, set to zero */
  	*eml_capa = 0;
  	*mld_capa_and_ops = 0;
@@ -212,7 +212,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Replace the default value if a per-interface type value exists */
  	for (i = 0; i < drv->num_iface_capa; i++) {
-@@ -15842,6 +15845,9 @@ static int nl80211_get_mld_capab(void *p
+@@ -15849,6 +15852,9 @@ static int nl80211_get_mld_capab(void *p
  			*eml_capa = drv->iface_capa[i].eml_capa;
  			*mld_capa_and_ops =
  				drv->iface_capa[i].mld_capa_and_ops;
@@ -251,7 +251,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
 --- a/wpa_supplicant/driver_i.h
 +++ b/wpa_supplicant/driver_i.h
-@@ -1094,7 +1094,7 @@ static inline int wpa_drv_get_mld_capa(s
+@@ -1102,7 +1102,7 @@ static inline int wpa_drv_get_mld_capa(s
  	if (!wpa_s->driver->get_mld_capab)
  		return -1;
  	return wpa_s->driver->get_mld_capab(wpa_s->drv_priv, type,
