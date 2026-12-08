@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:14:58 +0800
+Subject: [PATCH] bcma: Translate the addresses of a backplane seen through
+ a window
+
+On a SoC host, bcma takes the addresses in the enumeration ROM as CPU
+addresses. The integrated WLAN of the Broadcom BCM6755 has a backplane
+per slice, whose enumeration ROM has backplane addresses from 0x84000000
+on, while the CPU sees each through its own 16 MiB window: slice 0 at
+0x85000000, slice 1 at 0x86000000.
+
+Add such a window to struct bcma_bus, for the SoC host to fill in, and
+translate through it the address of the enumeration ROM and those of
+the cores, their slave ports and wrappers. An address outside the
+window becomes 0: a core whose first slave port is there is skipped,
+and a wrapper there isn't mapped.
+
+Hosts that don't set a window, all of them so far, keep their
+addresses.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/bcma/scan.c       | 19 ++++++++++++++++++-
+ include/linux/bcma/bcma.h |  5 +++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+--- a/drivers/bcma/scan.c
++++ b/drivers/bcma/scan.c
+@@ -146,6 +146,16 @@ static u32 bcma_scan_read32(struct bcma_
+ 	return readl(bus->mmio + offset);
+ }
+ 
++/* CPU address of a backplane address, 0 if outside the host's window */
++static u32 bcma_scan_cpu_addr(struct bcma_bus *bus, u32 addr)
++{
++	if (!bus->window_size)
++		return addr;
++	if (addr - bus->window_bp_addr >= bus->window_size)
++		return 0;
++	return addr - bus->window_bp_addr + bus->window_cpu_addr;
++}
++
+ static void bcma_scan_switch_core(struct bcma_bus *bus, u32 addr)
+ {
+ 	if (bus->hosttype == BCMA_HOSTTYPE_PCI)
+@@ -353,6 +363,8 @@ static int bcma_get_next_core(struct bcm
+ 	 * the main register space for the core
+ 	 */
+ 	tmp = bcma_erom_get_addr_desc(bus, eromptr, SCAN_ADDR_TYPE_SLAVE, 0);
++	if (!IS_ERR_VALUE_U32(tmp))
++		tmp = bcma_scan_cpu_addr(bus, tmp);
+ 	if (tmp == 0 || IS_ERR_VALUE_U32(tmp)) {
+ 		bool port_at_0 = tmp == 0;
+ 
+@@ -385,7 +397,7 @@ static int bcma_get_next_core(struct bcm
+ 				 * "has %d descriptors\n", i, j); */
+ 				break;
+ 			} else if (k < ARRAY_SIZE(core->addr_s)) {
+-				core->addr_s[k] = tmp;
++				core->addr_s[k] = bcma_scan_cpu_addr(bus, tmp);
+ 				k++;
+ 			}
+ 		}
+@@ -425,6 +437,8 @@ static int bcma_get_next_core(struct bcm
+ 			}
+ 		}
+ 	}
++	core->wrap = bcma_scan_cpu_addr(bus, core->wrap);
++
+ 	if (bus->hosttype == BCMA_HOSTTYPE_SOC) {
+ 		core->io_addr = ioremap(core->addr, BCMA_CORE_SIZE);
+ 		if (!core->io_addr)
+@@ -473,6 +487,9 @@ int bcma_bus_scan(struct bcma_bus *bus)
+ 
+ 	erombase = bcma_scan_read32(bus, BCMA_CC_EROM);
+ 	if (bus->hosttype == BCMA_HOSTTYPE_SOC) {
++		erombase = bcma_scan_cpu_addr(bus, erombase);
++		if (!erombase)
++			return -ENXIO;
+ 		eromptr = ioremap(erombase, BCMA_CORE_SIZE);
+ 		if (!eromptr)
+ 			return -ENOMEM;
+--- a/include/linux/bcma/bcma.h
++++ b/include/linux/bcma/bcma.h
+@@ -343,6 +343,11 @@ struct bcma_bus {
+ 	bool host_is_pcie2; /* Used for BCMA_HOSTTYPE_PCI only */
+ 	struct pci_dev *host_pci; /* PCI bus pointer (BCMA_HOSTTYPE_PCI only) */
+ 
++	/* Backplane window of a SoC host, none if window_size is 0 */
++	u32 window_bp_addr;
++	u32 window_cpu_addr;
++	u32 window_size;
++
+ 	struct bcma_chipinfo chipinfo;
+ 
+ 	struct bcma_boardinfo boardinfo;
