@@ -18,10 +18,17 @@ bitmaps of the TIDs that a member can set up, all TIDs by default; only
 such a schedule takes them. A restricted schedule takes the IDs 1 to 30
 (ID 0 holds every station, ID 31 announces a schedule of another BSS)
 and needs EHT, eht_rtwt_disabled=0, a driver with
-WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT, and a radio with one BSS alone.
-A BSS that starts on the radio later makes the other BSSs delete their
-restricted schedules, each with the countdown of a delete; the start of
-the new BSS does not wait for the end.
+WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT, and a BSS with Beacon frames of
+its own, as any broadcast TWT schedule does. The restricted TWT element
+of each BSS can carry the sets of all BSSs of the radio, so a radio
+holds no more restricted schedules than one element has sets for.
+
+A nontransmitted BSSID is in no co-hosted BSSID set, and its profile
+takes no restricted set of ID 31, so it must not inherit the restricted
+sets of the transmitted BSSID. Its profile in the Probe Response frames
+lists the TWT element in its Non-Inheritance element where the
+transmitted BSSID writes one, as the profile in the Beacon frames
+already does.
 
 While a restricted schedule has a member, the other APs of its
 co-hosted BSSID set announce it with ID 31 and the R-TWT Schedule Info
@@ -140,8 +147,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +# 802.11be-2024, 35.8) with an ID of 1 to 30. dl_tid and ul_tid are the
 +# bitmaps of the TIDs that a member can set up as latency sensitive traffic,
 +# all TIDs by default; only such a schedule takes them. It needs EHT,
-+# eht_rtwt_disabled=0, a driver that supports restricted TWT schedules, and
-+# a radio with one BSS alone; a BSS that starts on the radio later deletes it.
++# eht_rtwt_disabled=0, a driver that supports restricted TWT schedules, and a
++# BSS that is no nontransmitted BSSID. A radio holds 28 of them at most.
 +# Until its end, the Beacon frames of the other EHT BSSs of the radio announce
 +# it with the ID 31 while it has a member.
 +# Probe Response frames and the (Re)Association Response frames to a station
@@ -261,16 +268,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  	default:
  		wpa_printf(MSG_DEBUG, "Unknown event %d", event);
---- a/src/ap/hostapd.c
-+++ b/src/ap/hostapd.c
-@@ -4004,6 +4004,7 @@ setup_mld:
- 	}
- 
- #ifdef CONFIG_IEEE80211AX
-+	hostapd_rtwt_bss_added(hapd);
- 	hostapd_btwt_config_apply(hapd);
- #endif /* CONFIG_IEEE80211AX */
- 
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
 @@ -211,6 +211,8 @@ enum hostapd_btwt_source {
@@ -290,11 +287,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bool ending;
  	bool replace;
  	enum hostapd_btwt_source del_source;
-@@ -1180,6 +1183,10 @@ void hostapd_btwt_beacon_stop(struct hos
+@@ -1180,6 +1183,9 @@ void hostapd_btwt_beacon_stop(struct hos
  void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
  void hostapd_btwt_flush(struct hostapd_data *hapd);
  void hostapd_btwt_config_apply(struct hostapd_data *hapd);
-+void hostapd_rtwt_bss_added(struct hostapd_data *hapd);
 +void hostapd_btwt_members(struct hostapd_data *hapd, int link_id, u8 id,
 +			  u32 members);
 +void hostapd_btwt_started(struct hostapd_data *hapd, u8 id, u64 start_tsf);
@@ -359,6 +355,28 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	if (hapd->conf->rsnxe_override_ft &&
  	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
+@@ -13490,12 +13518,18 @@ static void hostapd_mbssid_vendor(struct
+ 
+ /* A schedule of the transmitted BSSID is no schedule of a nontransmitted BSSID,
+  * whose profile would inherit the element (IEEE Std 802.11-2024,
+- * 11.1.3.8.4). With EMA the entry rests on whether the transmitted BSSID can
+- * hold a schedule, so that a schedule changes no element count and with it
+- * no DTIM period of the profiles. */
++ * 11.1.3.8.4). A nontransmitted BSSID is in no co-hosted BSSID set, and its
++ * profile takes no restricted set with the R-TWT Schedule Info 3 (IEEE Std
++ * 802.11be-2024, 35.8.3.1), so the profile does not inherit the element. With
++ * EMA the entry in the Beacon frames rests on whether the transmitted BSSID
++ * can hold a schedule, so that a schedule changes no element count and with
++ * it no DTIM period of the profiles. */
+ static bool hostapd_mbssid_tx_twt(struct hostapd_data *tx_bss, u32 frame_type)
+ {
+ #ifdef CONFIG_IEEE80211AX
++	if (frame_type == WLAN_FC_STYPE_PROBE_RESP)
++		return hostapd_is_he_enabled(tx_bss) &&
++			hostapd_eid_rtwt_len(tx_bss);
+ 	if (frame_type != WLAN_FC_STYPE_BEACON)
+ 		return false;
+ 	if (tx_bss->iconf->mbssid == ENHANCED_MBSSID_ENABLED)
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
 @@ -197,6 +197,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
@@ -679,49 +697,33 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -685,6 +847,41 @@ bool hostapd_btwt_supported(struct hosta
+@@ -685,6 +847,25 @@ bool hostapd_btwt_supported(struct hosta
  }
  
  
-+/* An R-TWT schedule takes a radio with one AP; the other APs of a radio
-+ * announce one only for the countdown that their start begins
-+ * (hostapd_rtwt_bss_added()) */
-+static bool hostapd_rtwt_supported(struct hostapd_data *hapd)
-+{
-+	return hostapd_rtwt_capable(hapd) && hapd->iface->num_bss == 1;
-+}
-+
-+
-+static void hostapd_rtwt_del_all(struct hostapd_data *hapd)
-+{
-+	struct hostapd_btwt *entry, *tmp;
-+
-+	dl_list_for_each_safe(entry, tmp, &hapd->btwt_sp_list,
-+			      struct hostapd_btwt, list) {
-+		if (hostapd_btwt_restricted(&entry->param))
-+			hostapd_btwt_del(hapd, entry->param.id,
-+					 HOSTAPD_BTWT_SOURCE_CONFIG);
-+	}
-+}
-+
-+
-+/* A BSS that starts on a radio leaves it with more than one BSS, so the other
-+ * BSSs delete their R-TWT schedules (hostapd_rtwt_supported()) */
-+void hostapd_rtwt_bss_added(struct hostapd_data *hapd)
++/* The restricted TWT element of an AP holds the sets of the R-TWT schedules of
++ * every AP of the radio (hostapd_rtwt_cohosted()) */
++static bool hostapd_rtwt_radio_full(struct hostapd_data *hapd)
 +{
 +	struct hostapd_iface *iface = hapd->iface;
++	struct hostapd_btwt *entry;
++	unsigned int count = 0;
 +	size_t i;
 +
 +	for (i = 0; i < iface->num_bss; i++)
-+		if (iface->bss[i] != hapd)
-+			hostapd_rtwt_del_all(iface->bss[i]);
++		dl_list_for_each(entry, &iface->bss[i]->btwt_sp_list,
++				 struct hostapd_btwt, list)
++			if (hostapd_btwt_restricted(&entry->param))
++				count++;
++
++	return count >= HOSTAPD_BTWT_MAX_SETS;
 +}
 +
 +
  /* An insertion or a removal of a Broadcast TWT Parameter Set field is a
   * critical update (IEEE Std 802.11be-2024, 11.2.3.14 m1) */
  static void hostapd_btwt_beacon_update(struct hostapd_data *hapd)
-@@ -696,6 +893,32 @@ static void hostapd_btwt_beacon_update(s
+@@ -696,6 +877,32 @@ static void hostapd_btwt_beacon_update(s
  }
  
  
@@ -754,17 +756,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_btwt_add(struct hostapd_data *hapd,
  		     const struct broadcast_twt_param *param,
  		     enum hostapd_btwt_source source)
-@@ -709,6 +932,9 @@ int hostapd_btwt_add(struct hostapd_data
+@@ -709,11 +916,15 @@ int hostapd_btwt_add(struct hostapd_data
  	if (!hostapd_btwt_param_valid(param))
  		return -EINVAL;
  
-+	if (hostapd_btwt_restricted(param) && !hostapd_rtwt_supported(hapd))
++	if (hostapd_btwt_restricted(param) && !hostapd_rtwt_capable(hapd))
 +		return -EOPNOTSUPP;
 +
  	entry = hostapd_btwt_get(hapd, param->id);
  	if (entry)
  		return entry->ending ? -EBUSY : -EEXIST;
-@@ -754,7 +980,7 @@ int hostapd_btwt_del(struct hostapd_data
+ 
+-	if (dl_list_len(&hapd->btwt_sp_list) >= HOSTAPD_BTWT_MAX_SETS)
++	if (dl_list_len(&hapd->btwt_sp_list) >= HOSTAPD_BTWT_MAX_SETS ||
++	    (hostapd_btwt_restricted(param) && hostapd_rtwt_radio_full(hapd)))
+ 		return -ENOSPC;
+ 
+ 	entry = os_zalloc(sizeof(*entry));
+@@ -754,7 +965,7 @@ int hostapd_btwt_del(struct hostapd_data
  		     enum hostapd_btwt_source source)
  {
  	struct hostapd_btwt *entry = hostapd_btwt_get(hapd, id);
@@ -773,7 +782,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (!entry)
-@@ -764,6 +990,7 @@ int hostapd_btwt_del(struct hostapd_data
+@@ -764,6 +975,7 @@ int hostapd_btwt_del(struct hostapd_data
  		return -EALREADY;
  
  	active = entry->active;
@@ -781,7 +790,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (active) {
  		ret = hostapd_drv_del_btwt(hapd, id);
  		if (!ret) {
-@@ -776,6 +1003,8 @@ int hostapd_btwt_del(struct hostapd_data
+@@ -776,6 +988,8 @@ int hostapd_btwt_del(struct hostapd_data
  			/* Reject TWT and the Broadcast TWT Persistence are no
  			 * critical update (IEEE Std 802.11be-2024, 11.2.3.14) */
  			ieee802_11_set_beacon(hapd);
@@ -790,7 +799,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return 0;
  		}
  
-@@ -790,6 +1019,8 @@ int hostapd_btwt_del(struct hostapd_data
+@@ -790,6 +1004,8 @@ int hostapd_btwt_del(struct hostapd_data
  
  	if (active)
  		hostapd_btwt_beacon_update(hapd);
@@ -799,7 +808,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_ubus_notify_btwt(hapd, id, false,
  				 hostapd_btwt_source_name(source));
  
-@@ -797,16 +1028,19 @@ int hostapd_btwt_del(struct hostapd_data
+@@ -797,16 +1013,19 @@ int hostapd_btwt_del(struct hostapd_data
  }
  
  
@@ -820,7 +829,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -815,7 +1049,7 @@ static void hostapd_btwt_free(struct hos
+@@ -815,7 +1034,7 @@ static void hostapd_btwt_free(struct hos
  void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id)
  {
  	struct hostapd_btwt *entry;
@@ -829,7 +838,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211BE
  	if (hapd->conf->mld_ap && link_id >= 0) {
-@@ -831,8 +1065,10 @@ void hostapd_btwt_ended(struct hostapd_d
+@@ -831,8 +1050,10 @@ void hostapd_btwt_ended(struct hostapd_d
  
  	wpa_printf(MSG_DEBUG, "BTWT: ID %u on %s ended", id, hapd->conf->iface);
  	replace = entry->replace;
@@ -841,7 +850,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (replace)
  		hostapd_btwt_config_apply(hapd);
-@@ -878,18 +1114,23 @@ static void hostapd_btwt_start(void *elo
+@@ -878,18 +1099,23 @@ static void hostapd_btwt_start(void *elo
  void hostapd_btwt_beacon_stop(struct hostapd_data *hapd)
  {
  	struct hostapd_btwt *entry, *tmp;
@@ -869,7 +878,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (replace)
  		hostapd_btwt_config_apply(hapd);
  }
-@@ -905,13 +1146,18 @@ void hostapd_btwt_beacon_started(struct
+@@ -905,13 +1131,18 @@ void hostapd_btwt_beacon_started(struct
  void hostapd_btwt_flush(struct hostapd_data *hapd)
  {
  	struct hostapd_btwt *entry, *tmp;
@@ -888,7 +897,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -922,7 +1168,8 @@ static bool hostapd_btwt_param_equal(con
+@@ -922,7 +1153,8 @@ static bool hostapd_btwt_param_equal(con
  		a->wake_intv_mantissa == b->wake_intv_mantissa &&
  		a->wake_intv_exp == b->wake_intv_exp &&
  		a->trigger == b->trigger && a->flow_type == b->flow_type &&
@@ -898,7 +907,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -986,3 +1233,54 @@ void hostapd_btwt_config_apply(struct ho
+@@ -986,3 +1218,54 @@ void hostapd_btwt_config_apply(struct ho
  	}
  }
  
