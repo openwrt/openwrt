@@ -1,0 +1,225 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 12:10:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: count the AP Removal Timer of a
+ nontransmitted BSSID profile
+
+Where an affiliated AP of an AP MLD is a nontransmitted BSSID, the
+Reconfiguration Multi-Link element of a removal of that AP MLD goes into
+its Nontransmitted BSSID Profile in the Beacon frames of the transmitted
+BSSID (IEEE 802.11be-2024). mac80211_hwsim counts the AP Removal Timer
+only in the frame body of the Beacon frames of the AP MLD, so the profile
+keeps the count that user space gave.
+
+Write the count of the removed link into each such profile of a Beacon
+frame of the transmitted BSSID. The count comes from the removal TBTT
+that the Beacon frames of the removed link, or of a partner where it
+sends none, anchor. The profile anchors no removal and reports no start
+and no expiry. Declare NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL on a radio
+with MLO.
+
+The removal of the nontransmitted BSSID itself, whose TBTTs are those of
+the transmitted BSSID, is not counted yet.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -3495,6 +3495,33 @@ static void hwsim_ap_removal_silent_tbtt
+ 	}
+ }
+ 
++/* the AP Removal Timer of a Per-STA Profile of a Reconfiguration Multi-Link
++ * element, or NULL
++ */
++static u8 *hwsim_ap_removal_timer(const struct element *sub,
++				  unsigned int *removed)
++{
++	const struct ieee80211_mle_per_sta_profile *prof =
++		(const void *)sub->data;
++	u8 *timer = (u8 *)prof->variable;
++	u16 control;
++
++	if (sub->id != IEEE80211_MLE_SUBELEM_PER_STA_PROFILE ||
++	    !ieee80211_mle_reconf_sta_prof_size_ok(sub->data, sub->datalen))
++		return NULL;
++
++	control = le16_to_cpu(prof->control);
++	*removed = control & IEEE80211_MLE_STA_RECONF_CONTROL_LINK_ID;
++	if (*removed >= IEEE80211_MLD_MAX_NUM_LINKS ||
++	    !(control & IEEE80211_MLE_STA_RECONF_CONTROL_AP_REM_TIMER_PRESENT))
++		return NULL;
++
++	if (control & IEEE80211_MLE_STA_RECONF_CONTROL_STA_MAC_ADDR_PRESENT)
++		timer += ETH_ALEN;
++
++	return timer;
++}
++
+ static bool mac80211_hwsim_ap_removal_tbtt(struct mac80211_hwsim_data *data,
+ 					   struct ieee80211_vif *vif,
+ 					   unsigned int link_id, u64 tbtt,
+@@ -3525,29 +3552,13 @@ static bool mac80211_hwsim_ap_removal_tb
+ 			continue;
+ 
+ 		for_each_mle_subelement(sub, mle, mle_len) {
+-			const struct ieee80211_mle_per_sta_profile *prof =
+-				(const void *)sub->data;
+-			u8 *timer = (u8 *)prof->variable;
+ 			unsigned int removed;
+-			u16 control;
+-
+-			if (sub->id != IEEE80211_MLE_SUBELEM_PER_STA_PROFILE ||
+-			    !ieee80211_mle_reconf_sta_prof_size_ok(sub->data,
+-								   sub->datalen))
+-				continue;
++			u8 *timer;
+ 
+-			control = le16_to_cpu(prof->control);
+-			removed = control &
+-				  IEEE80211_MLE_STA_RECONF_CONTROL_LINK_ID;
+-			if (removed >= IEEE80211_MLD_MAX_NUM_LINKS ||
+-			    !(control &
+-			      IEEE80211_MLE_STA_RECONF_CONTROL_AP_REM_TIMER_PRESENT))
++			timer = hwsim_ap_removal_timer(sub, &removed);
++			if (!timer)
+ 				continue;
+ 
+-			if (control &
+-			    IEEE80211_MLE_STA_RECONF_CONTROL_STA_MAC_ADDR_PRESENT)
+-				timer += ETH_ALEN;
+-
+ 			announced |= BIT(removed);
+ 			hwsim_ap_removal_timer_write(data, rem, link_id, tbtt,
+ 						     removed, timer,
+@@ -3615,6 +3626,113 @@ hwsim_ap_removal_started(struct mac80211
+ 	}
+ }
+ 
++struct hwsim_mbssid_ap_removal_data {
++	struct mac80211_hwsim_data *data;
++	struct ieee80211_bss_conf *tx_conf;
++	u64 tbtt;
++	u8 bssid_index;
++	const u8 *prof;
++	size_t prof_len;
++};
++
++/* The Beacon frames of the removed link, or of a partner where it sends none,
++ * anchor its removal TBTT; a profile only carries the count.
++ */
++static void hwsim_mbssid_ap_removal_iter(void *_data, u8 *mac,
++					 struct ieee80211_vif *vif)
++{
++	struct hwsim_mbssid_ap_removal_data *data = _data;
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct hwsim_ap_removal *rem = &vp->ap_removal;
++	const struct element *elem, *sub;
++	struct ieee80211_bss_conf *conf;
++	unsigned int link_id;
++	bool member = false;
++
++	if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif))
++		return;
++
++	for_each_vif_active_link(vif, conf, link_id) {
++		if (conf->nontransmitted &&
++		    conf->bssid_index == data->bssid_index &&
++		    rcu_access_pointer(conf->tx_bss_conf) == data->tx_conf)
++			member = true;
++	}
++
++	if (!member)
++		return;
++
++	spin_lock_bh(&rem->lock);
++
++	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK,
++			       data->prof, data->prof_len) {
++		const u8 *mle = elem->data + 1;
++		size_t mle_len = elem->datalen - 1;
++
++		if (!ieee80211_mle_type_ok(mle, IEEE80211_ML_CONTROL_TYPE_RECONF,
++					   mle_len))
++			continue;
++
++		for_each_mle_subelement(sub, mle, mle_len) {
++			unsigned int removed;
++			u8 *timer;
++
++			timer = hwsim_ap_removal_timer(sub, &removed);
++			if (timer)
++				hwsim_ap_removal_timer_write(data->data, rem,
++							     IEEE80211_MLD_MAX_NUM_LINKS,
++							     data->tbtt, removed,
++							     timer, NULL, NULL);
++		}
++	}
++
++	spin_unlock_bh(&rem->lock);
++}
++
++/* The Nontransmitted BSSID Profile of an AP MLD carries the Reconfiguration
++ * Multi-Link element of its removal (IEEE 802.11be-2024 35.3.6.3), whose AP
++ * Removal Timer counts the TBTTs of the removed link.
++ */
++static void hwsim_mbssid_ap_removal_tbtt(struct mac80211_hwsim_data *data,
++					 struct ieee80211_bss_conf *tx_conf,
++					 u64 tbtt, struct sk_buff *skb)
++{
++	size_t hdr_len = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	struct hwsim_mbssid_ap_removal_data iter_data = {
++		.data = data,
++		.tx_conf = tx_conf,
++		.tbtt = tbtt,
++	};
++	const struct element *elem, *sub, *idx;
++
++	if (skb->len < hdr_len)
++		return;
++
++	for_each_element_id(elem, WLAN_EID_MULTIPLE_BSSID,
++			    mgmt->u.beacon.variable, skb->len - hdr_len) {
++		if (elem->datalen < 1)
++			continue;
++
++		for_each_element_id(sub, 0, elem->data + 1, elem->datalen - 1) {
++			idx = cfg80211_find_elem(WLAN_EID_MULTI_BSSID_IDX,
++						 sub->data, sub->datalen);
++			if (!idx || idx->datalen < 1 ||
++			    !cfg80211_find_ext_elem(WLAN_EID_EXT_EHT_MULTI_LINK,
++						    sub->data, sub->datalen))
++				continue;
++
++			iter_data.bssid_index = idx->data[0];
++			iter_data.prof = sub->data;
++			iter_data.prof_len = sub->datalen;
++			ieee80211_iterate_active_interfaces_atomic(data->hw,
++					IEEE80211_IFACE_ITER_NORMAL,
++					hwsim_mbssid_ap_removal_iter,
++					&iter_data);
++		}
++	}
++}
++
+ static void __mac80211_hwsim_beacon_tx(struct ieee80211_bss_conf *link_conf,
+ 				       struct mac80211_hwsim_data *data,
+ 				       struct ieee80211_hw *hw,
+@@ -3632,6 +3750,8 @@ static void __mac80211_hwsim_beacon_tx(s
+ 	send = mac80211_hwsim_ap_removal_tbtt(data, vif, link_id, tbtt, skb,
+ 					      &expired, start);
+ 	hwsim_ap_removal_started(data, vif, start);
++	if (vif->type == NL80211_IFTYPE_AP)
++		hwsim_mbssid_ap_removal_tbtt(data, link_conf, tbtt, skb);
+ 	if (send && vp->skip_beacons[link_id]) {
+ 		vp->skip_beacons[link_id]--;
+ 		send = false;
+@@ -8213,6 +8333,8 @@ static int mac80211_hwsim_new_radio(stru
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_MBSSID_ADV_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL);
++		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_NEG_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
