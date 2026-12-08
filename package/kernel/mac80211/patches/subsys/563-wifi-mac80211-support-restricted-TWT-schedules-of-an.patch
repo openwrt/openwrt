@@ -13,8 +13,8 @@ from a station with Restricted TWT Support. The membership takes the
 requested TIDs that the schedule allows, or all TIDs of the schedule in
 a direction that the request leaves open, and the Accept names them; a
 request that keeps no TID is rejected. The driver gets the TIDs with the
-membership. Only a station that is not an MLD joins a schedule, so each
-TID is mapped to its link.
+membership. A non-AP MLD gets no restricted membership, since its TIDs
+also depend on its TID-to-link mapping.
 
 A restricted schedule announces the start of its first service period,
 not of the next one, so the Beacon writer leaves that field to user
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/net/mac80211/s1g.c
 +++ b/net/mac80211/s1g.c
-@@ -117,29 +117,92 @@ static bool ieee80211_btwt_sta_capable(s
+@@ -187,29 +187,92 @@ static bool ieee80211_btwt_sta_capable(s
  		IEEE80211_HE_MAC_CAP2_BCAST_TWT);
  }
  
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static void ieee80211_btwt_members_del(struct ieee80211_link_data *link,
-@@ -156,7 +219,7 @@ static void ieee80211_btwt_members_del(s
+@@ -226,7 +289,7 @@ static void ieee80211_btwt_members_del(s
  
  		link_sta = sdata_dereference(sta->link[link->link_id], sdata);
  		if (link_sta)
@@ -290,16 +290,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  }
  
-@@ -171,7 +234,7 @@ static void ieee80211_btwt_implicit_join
+@@ -243,7 +306,7 @@ static void ieee80211_btwt_implicit_join
  
  	list = sdata_dereference(link->u.ap.btwt, link->sdata);
  	if (ieee80211_btwt_find(list, 0))
--		ieee80211_btwt_member_add(sta, &sta->deflink, 0);
-+		ieee80211_btwt_member_add(sta, &sta->deflink, 0, 0, 0);
+-		ieee80211_btwt_member_add(sta, link_sta, 0);
++		ieee80211_btwt_member_add(sta, link_sta, 0, 0, 0);
  }
  
- void ieee80211_btwt_sta_authorized(struct sta_info *sta)
-@@ -223,7 +286,9 @@ void ieee80211_btwt_sta_reconfig(struct
+ void ieee80211_btwt_sta_authorized(struct sta_info *sta, int link_id)
+@@ -301,7 +364,9 @@ void ieee80211_btwt_sta_reconfig(struct
  		ids = link_sta->btwt_member;
  		for_each_set_bit(id, &ids, 32)
  			WARN_ON(drv_btwt_sta_add(sta->local, sta->sdata,
@@ -310,7 +310,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  }
  
-@@ -250,6 +315,33 @@ ieee80211_btwt_target_wake_time(const st
+@@ -328,6 +393,33 @@ ieee80211_btwt_target_wake_time(const st
  	return (next >> 10) & 0xffff;
  }
  
@@ -344,7 +344,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_btwt_set(struct ieee80211_link_data *link,
  			       struct ieee80211_btwt_list *list)
  {
-@@ -295,6 +387,8 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -373,6 +465,8 @@ int ieee80211_btwt_add(struct ieee80211_
  		return ret;
  	}
  
@@ -353,7 +353,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	new->n = n + 1;
  	if (n)
  		memcpy(new->sched, old->sched, n * sizeof(*new->sched));
-@@ -380,9 +474,19 @@ void ieee80211_btwt_reconfig(struct ieee
+@@ -458,9 +552,19 @@ void ieee80211_btwt_reconfig(struct ieee
  	if (WARN_ON(!list))
  		return;
  
@@ -376,7 +376,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ieee80211_btwt_set(link, list);
  }
-@@ -432,7 +536,15 @@ static struct ieee80211_btwt_sched *
+@@ -510,7 +614,15 @@ static struct ieee80211_btwt_sched *
  ieee80211_btwt_set_sched(struct ieee80211_btwt_list *list,
  			 const struct ieee80211_twt_bcast_params *p)
  {
@@ -393,7 +393,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static bool ieee80211_btwt_dur_in_tu(struct ieee80211_btwt_list *list,
-@@ -469,13 +581,34 @@ static u8 *ieee80211_btwt_elem_sets_end(
+@@ -547,13 +659,34 @@ static u8 *ieee80211_btwt_elem_sets_end(
  				       elem->data + elem->datalen);
  }
  
@@ -430,7 +430,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return NULL;
  }
-@@ -499,7 +632,8 @@ void ieee80211_btwt_update_elems(u8 *ies
+@@ -577,7 +710,8 @@ void ieee80211_btwt_update_elems(u8 *ies
  
  			pos += ieee80211_btwt_set_len(p);
  			sched = ieee80211_btwt_set_sched(list, p);
@@ -440,7 +440,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				continue;
  
  			/* a Beacon frame goes out at its TBTT */
-@@ -529,10 +663,11 @@ static bool ieee80211_btwt_demand_ok(con
+@@ -607,10 +741,11 @@ static bool ieee80211_btwt_demand_ok(con
  
  static void ieee80211_btwt_accept(struct ieee80211_twt_bcast_params *p,
  				  const struct ieee80211_btwt_sched *sched,
@@ -453,7 +453,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	req &= IEEE80211_TWT_REQTYPE_LAST_BCAST_PARAM;
  	req |= u16_encode_bits(TWT_SETUP_CMD_ACCEPT,
-@@ -548,10 +683,20 @@ static void ieee80211_btwt_accept(struct
+@@ -626,10 +761,20 @@ static void ieee80211_btwt_accept(struct
  	p->min_twt_dur = dur_tu ? s->min_wake_dur / IEEE80211_BTWT_DUR_PER_TU :
  				  s->min_wake_dur;
  	p->mantissa = cpu_to_le16(s->mantissa);
@@ -478,7 +478,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /* The margin covers the time from the TSF read to the queueing of the frame */
-@@ -576,11 +721,37 @@ void ieee80211_btwt_accept_twts(struct i
+@@ -654,11 +799,42 @@ void ieee80211_btwt_accept_twts(struct i
  		if (!sched)
  			continue;
  
@@ -489,12 +489,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
 +static bool ieee80211_btwt_rtwt_tids(struct sta_info *sta,
++				     struct link_sta_info *link_sta,
 +				     const struct ieee80211_btwt_sched *sched,
 +				     const struct ieee80211_twt_bcast_params *p,
 +				     u8 *dl_tids, u8 *ul_tids)
 +{
 +	const struct ieee80211_twt_rtwt_traffic *traffic = (const void *)(p + 1);
-+	const struct ieee80211_sta_eht_cap *eht_cap = &sta->sta.deflink.eht_cap;
++	const struct ieee80211_sta_eht_cap *eht_cap = &link_sta->pub->eht_cap;
++
++	/* the TIDs of an MLD member also depend on its TID-to-link mapping */
++	if (sta->sta.mlo)
++		return false;
 +
 +	/* 802.11be 35.8.2: the setup frames carry the latency sensitive TIDs */
 +	if (!(le16_to_cpu(p->bcast_info) & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) ||
@@ -516,8 +521,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  static bool ieee80211_btwt_rx_set(struct ieee80211_link_data *link,
  				  struct sta_info *sta,
- 				  struct ieee80211_btwt_list *list,
-@@ -590,12 +761,11 @@ static bool ieee80211_btwt_rx_set(struct
+ 				  struct link_sta_info *link_sta,
+@@ -669,12 +845,11 @@ static bool ieee80211_btwt_rx_set(struct
  	u16 info = le16_to_cpu(p->bcast_info);
  	struct ieee80211_btwt_sched *sched;
  	u16 req = le16_to_cpu(p->req_type);
@@ -528,16 +533,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(req & IEEE80211_TWT_REQTYPE_REQUEST) ||
  	    cmd > TWT_SETUP_CMD_DEMAND ||
 -	    (info & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) ||
- 	    !ieee80211_btwt_sta_capable(sta))
+ 	    !ieee80211_btwt_sta_capable(link_sta))
  		return false;
  
-@@ -603,14 +773,27 @@ static bool ieee80211_btwt_rx_set(struct
+@@ -682,14 +857,27 @@ static bool ieee80211_btwt_rx_set(struct
  	if (!sched)
  		return false;
  
 +	if (ieee80211_btwt_restricted(sched)) {
-+		if (!ieee80211_btwt_rtwt_tids(sta, sched, p, &dl_tids,
-+					      &ul_tids))
++		if (!ieee80211_btwt_rtwt_tids(sta, link_sta, sched, p,
++					      &dl_tids, &ul_tids))
 +			return false;
 +	} else if (info & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) {
 +		return false;
@@ -547,15 +552,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    !ieee80211_btwt_demand_ok(sched, p, dur_tu))
  		return false;
  
--	if (ieee80211_btwt_member_add(sta, &sta->deflink, sched->params.id))
-+	if (ieee80211_btwt_member_add(sta, &sta->deflink, sched->params.id,
+-	if (ieee80211_btwt_member_add(sta, link_sta, sched->params.id))
++	if (ieee80211_btwt_member_add(sta, link_sta, sched->params.id,
 +				      dl_tids, ul_tids))
  		return false;
  
 -	ieee80211_btwt_accept(p, sched, resp_dur_tu);
 +	/* a member that asks again keeps the TIDs of its membership */
-+	dl_tids = sta->deflink.btwt_dl_tids[sched->params.id];
-+	ul_tids = sta->deflink.btwt_ul_tids[sched->params.id];
++	dl_tids = link_sta->btwt_dl_tids[sched->params.id];
++	ul_tids = link_sta->btwt_ul_tids[sched->params.id];
 +
 +	ieee80211_btwt_accept(p, sched, resp_dur_tu, dl_tids, ul_tids);
  

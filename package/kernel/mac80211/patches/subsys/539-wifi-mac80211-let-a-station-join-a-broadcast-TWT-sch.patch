@@ -34,8 +34,14 @@ also leaves when it disassociates or loses the link, when the schedule
 is deleted, and when it does not acknowledge the response that accepted
 it. Members are added again after a hardware restart.
 
-A non-AP MLD does not join a schedule yet, since its request can name
-other links than the one that received it.
+Each affiliated STA of a non-AP MLD is a member on its own link. A TWT
+frame of a non-AP MLD is for the affiliated STA of the link that
+received it, or of the link that an MLO Link Info element of the frame
+names (IEEE Std 802.11be-2024). A frame whose element names no single
+link of the station is discarded. The response and the Teardown of a
+failed response go on that link, and Teardown All TWT ends the
+memberships of that link alone. An affiliated STA joins ID 0 also when
+its link is added to an authorised station.
 
 Co-developed-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
 Signed-off-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
@@ -224,13 +230,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    struct ieee80211_sta *sta,
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2570,6 +2570,11 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -112,6 +112,7 @@ enum ieee80211_status_data {
+ 	IEEE80211_STATUS_TYPE_NEG_TTLM	= 2,
+ 	IEEE80211_STATUS_TYPE_UHR_OMP	= 3,
+ 	IEEE80211_STATUS_TYPE_4ADDR_NULLFUNC = 4,
++	IEEE80211_STATUS_TYPE_TWT_LINK	= 5,
+ 	IEEE80211_STATUS_SUBDATA_MASK	= 0x1ff0,
+ };
+ 
+@@ -2570,6 +2571,11 @@ int ieee80211_btwt_add(struct ieee80211_
  int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id);
  void ieee80211_btwt_flush(struct ieee80211_link_data *link);
  void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);
 +void ieee80211_btwt_accept_twts(struct ieee80211_btwt_list *list, u8 *pos,
 +				const u8 *end, u64 tsf);
-+void ieee80211_btwt_sta_authorized(struct sta_info *sta);
++void ieee80211_btwt_sta_authorized(struct sta_info *sta, int link_id);
 +void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id);
 +void ieee80211_btwt_sta_reconfig(struct sta_info *sta);
  void ieee80211_s1g_cap_to_sta_s1g_cap(struct ieee80211_sub_if_data *sdata,
@@ -238,7 +252,27 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				      struct link_sta_info *link_sta);
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -3718,15 +3718,15 @@ ieee80211_process_rx_twt_action(struct i
+@@ -3713,23 +3713,38 @@ ieee80211_rx_h_mgmt_check(struct ieee802
+ 	return ieee80211_drop_unencrypted_mgmt(rx);
+ }
+ 
++/* a frame of a non-AP MLD can be for the affiliated STA of another link */
++static bool ieee80211_rx_btwt(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_link_data *link;
++
++	if (!rx->sta->sta.mlo)
++		return rcu_access_pointer(rx->link->u.ap.btwt);
++
++	for_each_link_data_rcu(rx->sdata, link)
++		if (rcu_access_pointer(link->u.ap.btwt))
++			return true;
++
++	return false;
++}
++
+ static bool
+ ieee80211_process_rx_twt_action(struct ieee80211_rx_data *rx)
  {
  	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)rx->skb->data;
  	struct ieee80211_sub_if_data *sdata = rx->sdata;
@@ -252,13 +286,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -		return false;
 -
 -	if (!rx->link->conf->twt_responder)
++	if (!rx->sta)
+ 		return false;
+ 
+-	if (!rx->sta)
 +	itwt = rx->local->ops->add_twt_setup && rx->link->conf->twt_responder;
-+	btwt = rcu_access_pointer(rx->link->u.ap.btwt);
++	btwt = ieee80211_rx_btwt(rx);
 +	if (!itwt && !btwt)
  		return false;
  
- 	if (!rx->sta)
-@@ -3753,13 +3753,28 @@ ieee80211_process_rx_twt_action(struct i
+ 	if (!ieee80211_is_our_addr(sdata, mgmt->da, NULL))
+@@ -3753,13 +3768,28 @@ ieee80211_process_rx_twt_action(struct i
  				   twt->length)
  			break;
  
@@ -290,15 +328,121 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
 --- a/net/mac80211/s1g.c
 +++ b/net/mac80211/s1g.c
-@@ -108,6 +108,148 @@ ieee80211_btwt_find(struct ieee80211_btw
+@@ -30,9 +30,78 @@ bool ieee80211_s1g_is_twt_setup(struct s
+ 	return mgmt->u.action.action_code == WLAN_S1G_TWT_SETUP;
+ }
+ 
++/* the TX status of a TWT frame needs the link of the affiliated STA */
++static void ieee80211_s1g_tx_twt(struct ieee80211_sub_if_data *sdata,
++				 struct sk_buff *skb, int link_id)
++{
++	if (!ieee80211_vif_is_mld(&sdata->vif))
++		link_id = -1;
++
++	if (link_id >= 0)
++		IEEE80211_SKB_CB(skb)->status_data =
++			IEEE80211_STATUS_TYPE_TWT_LINK |
++			u16_encode_bits(link_id, IEEE80211_STATUS_SUBDATA_MASK);
++
++	ieee80211_tx_skb_tid(sdata, skb, NULL, 7, link_id);
++}
++
++static int ieee80211_s1g_twt_status_link_id(struct sta_info *sta,
++					    struct sk_buff *skb)
++{
++	u16 data = IEEE80211_SKB_CB(skb)->status_data;
++
++	if (u16_get_bits(data, IEEE80211_STATUS_TYPE_MASK) !=
++	    IEEE80211_STATUS_TYPE_TWT_LINK)
++		return sta->deflink.link_id;
++
++	return u16_get_bits(data, IEEE80211_STATUS_SUBDATA_MASK);
++}
++
++/*
++ * A TWT frame of a non-AP MLD is for the affiliated STA of the link that
++ * received it, or of the link that its MLO Link Info element names, which
++ * must be a link of the station (802.11be-2024 35.3.14.3). The caller
++ * checked the length of the TWT element or of the TWT Flow field.
++ */
++static int ieee80211_s1g_twt_rx_link_id(struct sta_info *sta,
++					struct sk_buff *skb, int rx_link_id)
++{
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	const u8 *end = skb->data + skb->len, *ies;
++	const struct element *elem;
++	u16 links;
++
++	if (!sta->sta.mlo)
++		return sta->deflink.link_id;
++
++	if (mgmt->u.action.action_code == WLAN_S1G_TWT_SETUP) {
++		struct ieee80211_twt_setup *twt =
++			(void *)mgmt->u.action.s1g.variable;
++
++		ies = &twt->control + twt->length;
++	} else {
++		ies = mgmt->u.action.s1g.variable + 1;
++	}
++
++	elem = cfg80211_find_ext_elem(WLAN_EID_EXT_MLO_LINK_INFO, ies,
++				      end - ies);
++	if (!elem)
++		return rx_link_id;
++
++	if (elem->datalen < 3)
++		return -1;
++
++	links = get_unaligned_le16(elem->data + 1);
++	if (hweight16(links) != 1 || !(links & sta->sta.valid_links))
++		return -1;
++
++	return __ffs(links);
++}
++
+ static void
+-ieee80211_s1g_send_twt_setup(struct ieee80211_sub_if_data *sdata, const u8 *da,
+-			     const u8 *bssid, struct ieee80211_twt_setup *twt)
++ieee80211_s1g_send_twt_setup(struct ieee80211_sub_if_data *sdata, int link_id,
++			     const u8 *da, const u8 *bssid,
++			     struct ieee80211_twt_setup *twt)
+ {
+ 	int len = IEEE80211_MIN_ACTION_SIZE(s1g) + 3 + twt->length;
+ 	struct ieee80211_local *local = sdata->local;
+@@ -58,12 +127,13 @@ ieee80211_s1g_send_twt_setup(struct ieee
+ 	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_INTFL_DONT_ENCRYPT |
+ 					IEEE80211_TX_INTFL_MLME_CONN_TX |
+ 					IEEE80211_TX_CTL_REQ_TX_STATUS;
+-	ieee80211_tx_skb(sdata, skb);
++	ieee80211_s1g_tx_twt(sdata, skb, link_id);
+ }
+ 
+ static void
+ ieee80211_s1g_send_twt_teardown(struct ieee80211_sub_if_data *sdata,
+-				const u8 *da, const u8 *bssid, u8 flowid)
++				int link_id, const u8 *da, const u8 *bssid,
++				u8 flowid)
+ {
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_mgmt *mgmt;
+@@ -90,7 +160,7 @@ ieee80211_s1g_send_twt_teardown(struct i
+ 
+ 	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_INTFL_DONT_ENCRYPT |
+ 					IEEE80211_TX_CTL_REQ_TX_STATUS;
+-	ieee80211_tx_skb(sdata, skb);
++	ieee80211_s1g_tx_twt(sdata, skb, link_id);
+ }
+ 
+ static struct ieee80211_btwt_sched *
+@@ -108,6 +178,156 @@ ieee80211_btwt_find(struct ieee80211_btw
  	return NULL;
  }
  
-+static bool ieee80211_btwt_sta_capable(struct sta_info *sta)
++static bool ieee80211_btwt_sta_capable(struct link_sta_info *link_sta)
 +{
-+	const struct ieee80211_sta_he_cap *he_cap = &sta->sta.deflink.he_cap;
++	const struct ieee80211_sta_he_cap *he_cap = &link_sta->pub->he_cap;
 +
-+	return !sta->sta.mlo && he_cap->has_he &&
++	return he_cap->has_he &&
 +	       (he_cap->he_cap_elem.mac_cap_info[2] &
 +		IEEE80211_HE_MAC_CAP2_BCAST_TWT);
 +}
@@ -350,27 +494,35 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					 struct sta_info *sta)
 +{
 +	struct ieee80211_btwt_list *list;
++	struct link_sta_info *link_sta;
 +
-+	if (!sta->uploaded || !ieee80211_btwt_sta_capable(sta) ||
-+	    sta->deflink.link_id != link->link_id)
++	link_sta = sdata_dereference(sta->link[link->link_id], sta->sdata);
++	if (!sta->uploaded || !link_sta ||
++	    !ieee80211_btwt_sta_capable(link_sta))
 +		return;
 +
 +	list = sdata_dereference(link->u.ap.btwt, link->sdata);
 +	if (ieee80211_btwt_find(list, 0))
-+		ieee80211_btwt_member_add(sta, &sta->deflink, 0);
++		ieee80211_btwt_member_add(sta, link_sta, 0);
 +}
 +
-+void ieee80211_btwt_sta_authorized(struct sta_info *sta)
++void ieee80211_btwt_sta_authorized(struct sta_info *sta, int link_id)
 +{
 +	struct ieee80211_sub_if_data *sdata = get_bss_sdata(sta->sdata);
 +	struct ieee80211_link_data *link;
++	unsigned int i;
 +
 +	if (sdata->vif.type != NL80211_IFTYPE_AP)
 +		return;
 +
-+	link = sdata_dereference(sdata->link[sta->deflink.link_id], sdata);
-+	if (link)
-+		ieee80211_btwt_implicit_join(link, sta);
++	for (i = 0; i < ARRAY_SIZE(sdata->link); i++) {
++		if (link_id >= 0 && i != link_id)
++			continue;
++
++		link = sdata_dereference(sdata->link[i], sdata);
++		if (link)
++			ieee80211_btwt_implicit_join(link, sta);
++	}
 +}
 +
 +void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id)
@@ -439,7 +591,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_btwt_set(struct ieee80211_link_data *link,
  			       struct ieee80211_btwt_list *list)
  {
-@@ -158,6 +300,15 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -158,6 +378,15 @@ int ieee80211_btwt_add(struct ieee80211_
  	new->sched[n] = sched;
  	ieee80211_btwt_set(link, new);
  
@@ -455,7 +607,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -186,6 +337,7 @@ int ieee80211_btwt_del(struct ieee80211_
+@@ -186,6 +415,7 @@ int ieee80211_btwt_del(struct ieee80211_
  				new->sched[n++] = old->sched[i];
  	}
  
@@ -463,7 +615,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	drv_del_btwt(sdata->local, sdata, link->conf, id);
  	ieee80211_btwt_set(link, new);
  
-@@ -202,9 +354,11 @@ void ieee80211_btwt_flush(struct ieee802
+@@ -202,9 +432,11 @@ void ieee80211_btwt_flush(struct ieee802
  	if (!list)
  		return;
  
@@ -476,7 +628,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ieee80211_btwt_set(link, NULL);
  }
-@@ -231,6 +385,295 @@ void ieee80211_btwt_reconfig(struct ieee
+@@ -231,46 +463,356 @@ void ieee80211_btwt_reconfig(struct ieee
  	ieee80211_btwt_set(link, list);
  }
  
@@ -619,6 +771,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +static bool ieee80211_btwt_rx_set(struct ieee80211_link_data *link,
 +				  struct sta_info *sta,
++				  struct link_sta_info *link_sta,
 +				  struct ieee80211_btwt_list *list,
 +				  struct ieee80211_twt_bcast_params *p,
 +				  bool dur_tu, bool resp_dur_tu)
@@ -632,7 +785,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!(req & IEEE80211_TWT_REQTYPE_REQUEST) ||
 +	    cmd > TWT_SETUP_CMD_DEMAND ||
 +	    (info & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) ||
-+	    !ieee80211_btwt_sta_capable(sta))
++	    !ieee80211_btwt_sta_capable(link_sta))
 +		return false;
 +
 +	sched = ieee80211_btwt_set_sched(list, p);
@@ -643,7 +796,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	    !ieee80211_btwt_demand_ok(sched, p, dur_tu))
 +		return false;
 +
-+	if (ieee80211_btwt_member_add(sta, &sta->deflink, sched->params.id))
++	if (ieee80211_btwt_member_add(sta, link_sta, sched->params.id))
 +		return false;
 +
 +	ieee80211_btwt_accept(p, sched, resp_dur_tu);
@@ -652,13 +805,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +static void ieee80211_btwt_rx_setup(struct ieee80211_sub_if_data *sdata,
-+				    struct sta_info *sta, struct sk_buff *skb)
++				    struct sta_info *sta, int link_id,
++				    struct sk_buff *skb)
 +{
 +	struct ieee80211_mgmt *mgmt = (void *)skb->data;
 +	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
 +	bool dur_tu, resp_dur_tu, respond = false, accepted = false;
 +	struct ieee80211_btwt_list *list = NULL;
 +	struct ieee80211_link_data *link;
++	struct link_sta_info *link_sta;
 +	u8 *pos = twt->params, *end;
 +
 +	if (u8_get_bits(twt->control, IEEE80211_TWT_CONTROL_NEG_TYPE) !=
@@ -670,7 +825,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!end)
 +		return;
 +
-+	link = sdata_dereference(sdata->link[sta->deflink.link_id], sdata);
++	link_sta = sdata_dereference(sta->link[link_id], sdata);
++	if (!link_sta)
++		return;
++
++	link = sdata_dereference(sdata->link[link_id], sdata);
 +	if (link)
 +		list = sdata_dereference(link->u.ap.btwt, sdata);
 +
@@ -683,12 +842,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		pos += ieee80211_btwt_set_len(p);
 +		if (le16_get_bits(p->req_type, IEEE80211_TWT_REQTYPE_SETUP_CMD) ==
 +		    TWT_SETUP_CMD_REJECT) {
-+			ieee80211_btwt_member_del(sta, &sta->deflink,
++			ieee80211_btwt_member_del(sta, link_sta,
 +						  ieee80211_btwt_set_id(p));
 +		} else {
 +			respond = true;
-+			if (ieee80211_btwt_rx_set(link, sta, list, p, dur_tu,
-+						  resp_dur_tu)) {
++			if (ieee80211_btwt_rx_set(link, sta, link_sta, list, p,
++						  dur_tu, resp_dur_tu)) {
 +				accepted = true;
 +				continue;
 +			}
@@ -722,7 +881,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					   tsf == -1ULL ? 0 : tsf);
 +	}
 +
-+	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
++	ieee80211_s1g_send_twt_setup(sdata, link_id, mgmt->sa, mgmt->da, twt);
 +}
 +
 +static void ieee80211_btwt_tx_setup_fail(struct ieee80211_sub_if_data *sdata,
@@ -731,10 +890,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
 +	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
++	int link_id = ieee80211_s1g_twt_status_link_id(sta, skb);
++	struct link_sta_info *link_sta;
 +	u8 *pos = twt->params, *end;
 +
 +	end = ieee80211_btwt_frame_sets_end(twt);
-+	if (!end)
++	link_sta = sdata_dereference(sta->link[link_id], sdata);
++	if (!end || !link_sta)
 +		return;
 +
 +	while (pos < end) {
@@ -748,45 +910,55 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			continue;
 +
 +		id = ieee80211_btwt_set_id(p);
-+		ieee80211_btwt_member_del(sta, &sta->deflink, id);
++		ieee80211_btwt_member_del(sta, link_sta, id);
 +
 +		flow = u8_encode_bits(id, IEEE80211_TWT_FLOW_ID) |
 +		       u8_encode_bits(IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP,
 +				      IEEE80211_TWT_FLOW_NEG_TYPE);
-+		ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, mgmt->sa, flow);
++		ieee80211_s1g_send_twt_teardown(sdata, link_id, mgmt->da,
++						mgmt->sa, flow);
 +	}
 +}
 +
-+static void ieee80211_btwt_rx_teardown(struct sta_info *sta, u8 flow)
++static void ieee80211_btwt_rx_teardown(struct sta_info *sta, int link_id,
++				       u8 flow)
 +{
-+	unsigned long ids = sta->deflink.btwt_member;
++	struct link_sta_info *link_sta;
++	unsigned long ids;
 +	u8 id;
 +
++	link_sta = sdata_dereference(sta->link[link_id], sta->sdata);
++	if (!link_sta)
++		return;
++
++	ids = link_sta->btwt_member;
 +	if (!(flow & IEEE80211_TWT_FLOW_TEARDOWN_ALL))
 +		ids &= BIT(u8_get_bits(flow, IEEE80211_TWT_FLOW_ID));
 +
 +	for_each_set_bit(id, &ids, 32)
-+		ieee80211_btwt_member_del(sta, &sta->deflink, id);
++		ieee80211_btwt_member_del(sta, link_sta, id);
 +}
 +
  static void
  ieee80211_s1g_rx_twt_setup(struct ieee80211_sub_if_data *sdata,
- 			   struct sta_info *sta, struct sk_buff *skb)
-@@ -239,27 +682,20 @@ ieee80211_s1g_rx_twt_setup(struct ieee80
+-			   struct sta_info *sta, struct sk_buff *skb)
++			   struct sta_info *sta, int link_id,
++			   struct sk_buff *skb)
+ {
+ 	struct ieee80211_mgmt *mgmt = (void *)skb->data;
  	struct ieee80211_twt_setup *twt = (void *)mgmt->u.action.s1g.variable;
  	struct ieee80211_twt_params *twt_agrt = (void *)twt->params;
  
 -	if (!(twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) &&
 -	    twt->length < sizeof(twt->control) + sizeof(*twt_agrt))
 +	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) {
-+		ieee80211_btwt_rx_setup(sdata, sta, skb);
-+		return;
-+	}
-+
-+	if (twt->length < sizeof(twt->control) + sizeof(*twt_agrt))
++		ieee80211_btwt_rx_setup(sdata, sta, link_id, skb);
  		return;
++	}
  
- 	twt_agrt->req_type &= cpu_to_le16(~IEEE80211_TWT_REQTYPE_REQUEST);
+-	twt_agrt->req_type &= cpu_to_le16(~IEEE80211_TWT_REQTYPE_REQUEST);
++	if (twt->length < sizeof(twt->control) + sizeof(*twt_agrt))
++		return;
  
 -	/* broadcast TWT not supported yet */
 -	if (twt->control & IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST) {
@@ -797,36 +969,41 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -					 IEEE80211_TWT_REQTYPE_SETUP_CMD);
 -		goto out;
 -	}
--
++	twt_agrt->req_type &= cpu_to_le16(~IEEE80211_TWT_REQTYPE_REQUEST);
+ 
  	/* TWT Information not supported yet */
  	twt->control |= IEEE80211_TWT_CONTROL_RX_DISABLED;
  
  	drv_add_twt_setup(sdata->local, sdata, &sta->sta, twt);
 -out:
- 	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
+-	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
++	ieee80211_s1g_send_twt_setup(sdata, -1, mgmt->sa, mgmt->da, twt);
  }
  
-@@ -268,9 +704,17 @@ ieee80211_s1g_rx_twt_teardown(struct iee
- 			      struct sta_info *sta, struct sk_buff *skb)
+ static void
+ ieee80211_s1g_rx_twt_teardown(struct ieee80211_sub_if_data *sdata,
+-			      struct sta_info *sta, struct sk_buff *skb)
++			      struct sta_info *sta, int link_id,
++			      struct sk_buff *skb)
  {
  	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
 +	u8 flow = mgmt->u.action.s1g.variable[0];
 +	bool all = flow & IEEE80211_TWT_FLOW_TEARDOWN_ALL;
- 
--	drv_twt_teardown_request(sdata->local, sdata, &sta->sta,
--				 mgmt->u.action.s1g.variable[0]);
++
 +	if (all || u8_get_bits(flow, IEEE80211_TWT_FLOW_NEG_TYPE) ==
 +		   IEEE80211_TWT_NEG_TYPE_BCAST_MEMBERSHIP) {
-+		ieee80211_btwt_rx_teardown(sta, flow);
++		ieee80211_btwt_rx_teardown(sta, link_id, flow);
 +		if (!all)
 +			return;
 +	}
-+
+ 
+-	drv_twt_teardown_request(sdata->local, sdata, &sta->sta,
+-				 mgmt->u.action.s1g.variable[0]);
 +	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flow);
  }
  
  static void
-@@ -283,8 +727,10 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
+@@ -283,20 +825,24 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
  	u8 flowid = le16_get_bits(twt_agrt->req_type,
  				  IEEE80211_TWT_REQTYPE_FLOWID);
  
@@ -838,6 +1015,41 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flowid);
  
+-	ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, mgmt->sa, flowid);
++	ieee80211_s1g_send_twt_teardown(sdata, -1, mgmt->da, mgmt->sa, flowid);
+ }
+ 
+ void ieee80211_s1g_rx_twt_action(struct ieee80211_sub_if_data *sdata,
+ 				 struct sk_buff *skb)
+ {
+ 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
++	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct sta_info *sta;
++	int link_id;
+ 
+ 	lockdep_assert_wiphy(local->hw.wiphy);
+ 
+@@ -304,12 +850,17 @@ void ieee80211_s1g_rx_twt_action(struct
+ 	if (!sta)
+ 		return;
+ 
++	link_id = ieee80211_s1g_twt_rx_link_id(sta, skb, status->link_valid ?
++					       status->link_id : -1);
++	if (link_id < 0)
++		return;
++
+ 	switch (mgmt->u.action.action_code) {
+ 	case WLAN_S1G_TWT_SETUP:
+-		ieee80211_s1g_rx_twt_setup(sdata, sta, skb);
++		ieee80211_s1g_rx_twt_setup(sdata, sta, link_id, skb);
+ 		break;
+ 	case WLAN_S1G_TWT_TEARDOWN:
+-		ieee80211_s1g_rx_twt_teardown(sdata, sta, skb);
++		ieee80211_s1g_rx_twt_teardown(sdata, sta, link_id, skb);
+ 		break;
+ 	default:
+ 		break;
 --- a/net/mac80211/sta_info.c
 +++ b/net/mac80211/sta_info.c
 @@ -1011,6 +1011,10 @@ static int sta_info_insert_finish(struct
@@ -846,7 +1058,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 +	/* a move to AUTHORIZED before the insert had no station in the driver */
 +	if (test_sta_flag(sta, WLAN_STA_AUTHORIZED))
-+		ieee80211_btwt_sta_authorized(sta);
++		ieee80211_btwt_sta_authorized(sta, -1);
 +
  	/* accept BA sessions now */
  	clear_sta_flag(sta, WLAN_STA_BLOCK_BA);
@@ -867,7 +1079,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		    sta->sdata->vif.type == NL80211_IFTYPE_AP) {
  			cfg80211_send_layer2_update(sta->sdata->dev,
  						    sta->sta.addr);
-+			ieee80211_btwt_sta_authorized(sta);
++			ieee80211_btwt_sta_authorized(sta, -1);
 +		}
  		break;
  	default:
@@ -1044,3 +1256,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (hw->wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO) {
  		/*
  		 * For drivers capable of doing MLO, assume modern driver
+--- a/include/linux/ieee80211.h
++++ b/include/linux/ieee80211.h
+@@ -1841,6 +1841,7 @@ enum ieee80211_eid_ext {
+ 	WLAN_EID_EXT_EHT_CAPABILITY = 108,
+ 	WLAN_EID_EXT_TID_TO_LINK_MAPPING = 109,
+ 	WLAN_EID_EXT_QOS_CHARACTERISTICS = 113,
++	WLAN_EID_EXT_MLO_LINK_INFO = 133,
+ 	WLAN_EID_EXT_BANDWIDTH_INDICATION = 135,
+ 	WLAN_EID_EXT_KNOWN_STA_IDENTIFCATION = 136,
+ 	WLAN_EID_EXT_NON_AP_STA_REG_CON = 137,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6435,6 +6435,8 @@ ieee80211_add_link_station(struct wiphy
+ 
+ 	/* ieee80211_sta_activate_link frees the link upon failure */
+ 	ret = ieee80211_sta_activate_link(sta, params->link_id);
++	if (!ret && test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++		ieee80211_btwt_sta_authorized(sta, params->link_id);
+ out:
+ 	if (ret)
+ 		ieee80211_apvlan_sync_sta_links(sta, sta->sta.valid_links);
