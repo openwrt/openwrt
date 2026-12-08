@@ -888,9 +888,9 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		r[i] = 0;
 
 	if (!pr->valid) {
-		err = -EINVAL;
-		pr_err("Rule invalid\n");
-		goto errout;
+		err = __otto_table_write(tbl, idx, &r);
+		otto_table_release(tbl);
+		return err;
 	}
 
 	otto_pie_838x_write_fixed_fields(r, pr);
@@ -904,7 +904,7 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		goto errout;
 	}
 
-	__otto_table_write(tbl, idx, &r);
+	err = __otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
 
 	return err;
