@@ -707,6 +707,14 @@ define Device/netgear_r6120
 endef
 TARGET_DEVICES += netgear_r6120
 
+define Device/netis_wf2409e
+  IMAGE_SIZE := 16064k
+  DEVICE_VENDOR := netis
+  DEVICE_MODEL := WF2409E
+  SUPPORTED_DEVICES += netis,wf2409e
+endef
+TARGET_DEVICES += netis_wf2409e
+
 define Device/onion_omega2
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Onion

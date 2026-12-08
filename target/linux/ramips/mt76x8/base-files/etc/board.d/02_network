@@ -75,6 +75,7 @@ ramips_setup_interfaces()
 	hiwifi,hc5661a|\
 	mediatek,mt7628an-eval-board|\
 	mercury,mac1200r-v2|\
+	netis,wf2409e|\
 	totolink,lr1200|\
 	wavlink,wl-wn570ha1|\
 	wavlink,wl-wn575a3)
@@ -362,6 +363,11 @@ ramips_setup_macs()
 		;;
 	movingcomm,c120ev)
 		wan_mac=$(mtd_get_mac_binary factory 0x28)
+		;;
+	netis,wf2409e)
+		lan_mac=$(mtd_get_mac_binary factory 0xef20)
+		wan_mac=$(mtd_get_mac_binary factory 0xef26)
+		label_mac=$lan_mac
 		;;
 	onion,omega2|\
 	onion,omega2p|\
