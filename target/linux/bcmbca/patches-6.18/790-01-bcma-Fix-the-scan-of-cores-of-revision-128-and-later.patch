@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 15:48:01 +0800
+Subject: [PATCH] bcma: Fix the scan of cores of revision 128 and later
+
+The second word of a core's component identifier in the enumeration ROM
+has the core's revision in its top byte, bits 31:24, so that it is
+negative as an s32 from revision 128 on. bcma_erom_get_ci() returns the
+word as an s32, a negative value meaning an error: the word of a core of
+revision 128 or later reads as an error and the scan fails with -EILSEQ.
+
+The backplanes of the integrated WLAN of the Broadcom BCM6755 have such
+cores: ChipCommon, GCI, PMU and the M2M DMA core are revision 128, the
+802.11 core revision 130. Their scan stops at ChipCommon, the first core.
+
+Return the status, and the word through a pointer, @ci.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/bcma/scan.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+--- a/drivers/bcma/scan.c
++++ b/drivers/bcma/scan.c
+@@ -165,14 +165,16 @@ static void bcma_erom_push_ent(u32 __iom
+ 	(*eromptr)--;
+ }
+ 
+-static s32 bcma_erom_get_ci(struct bcma_bus *bus, u32 __iomem **eromptr)
++static int bcma_erom_get_ci(struct bcma_bus *bus, u32 __iomem **eromptr,
++			    u32 *ci)
+ {
+ 	u32 ent = bcma_erom_get_ent(bus, eromptr);
+ 	if (!(ent & SCAN_ER_VALID))
+ 		return -ENOENT;
+ 	if ((ent & SCAN_ER_TAG) != SCAN_ER_TAG_CI)
+ 		return -ENOENT;
+-	return ent;
++	*ci = ent;
++	return 0;
+ }
+ 
+ static bool bcma_erom_is_end(struct bcma_bus *bus, u32 __iomem **eromptr)
+@@ -274,19 +276,17 @@ static int bcma_get_next_core(struct bcm
+ {
+ 	u32 tmp;
+ 	u8 i, j, k;
+-	s32 cia, cib;
++	u32 cia, cib;
+ 	u8 ports[2], wrappers[2];
+ 
+ 	/* get CIs */
+-	cia = bcma_erom_get_ci(bus, eromptr);
+-	if (cia < 0) {
++	if (bcma_erom_get_ci(bus, eromptr, &cia)) {
+ 		bcma_erom_push_ent(eromptr);
+ 		if (bcma_erom_is_end(bus, eromptr))
+ 			return -ESPIPE;
+ 		return -EILSEQ;
+ 	}
+-	cib = bcma_erom_get_ci(bus, eromptr);
+-	if (cib < 0)
++	if (bcma_erom_get_ci(bus, eromptr, &cib))
+ 		return -EILSEQ;
+ 
+ 	/* parse CIs */
