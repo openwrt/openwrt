@@ -365,18 +365,22 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	/* A flush that takes static entries may have dropped it already */
-	idx = otto_l2_find(priv, seed, &e);
 	h = otto_fdb_hold_lookup(priv, seed);
-	if (h)
-		h->fdb = false;
+	if (!h)
+		return 0;
+	h->fdb = false;
 
-	if (idx >= 0) {
+	/* A flush that takes static entries may have dropped the entry the
+	 * bridge added, and the switch may have learnt the address again
+	 * since, at this row or another. That entry is not the bridge's.
+	 */
+	idx = otto_l2_find(priv, seed, &e);
+	if (idx == h->row && e.is_static) {
 		/* A route still forwarding through this address keeps it, as
 		 * the next hop it already is, reachable through no port of its
 		 * own.
 		 */
-		if (h && h->row == idx && h->routes && e.next_hop) {
+		if (h->routes && e.next_hop) {
 			e.port = priv->r->port_ignore;
 			e.age = 0;
 		} else {
@@ -386,8 +390,7 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		otto_l2_write(priv, idx, &e);
 	}
 
-	if (h)
-		otto_fdb_hold_put(priv, h);
+	otto_fdb_hold_put(priv, h);
 
 	return 0;
 }
