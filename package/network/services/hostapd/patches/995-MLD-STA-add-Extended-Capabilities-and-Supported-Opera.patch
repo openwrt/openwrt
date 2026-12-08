@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -3224,18 +3224,18 @@ struct wpa_mlo_signal_info {
+@@ -3236,18 +3236,18 @@ struct wpa_mlo_signal_info {
   * @add_links: Bitmask of links to be added
   * @add_link_bssid: Array of BSSIDs for the links to be added
   * @add_link_freq: Array of frequencies for the links to be added
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -16743,9 +16743,10 @@ nl80211_send_link_reconfig_request(void
+@@ -16757,9 +16757,10 @@ nl80211_send_link_reconfig_request(void
  			    info->add_link_bssid[link_id]) ||
  		    nla_put_u32(msg, NL80211_ATTR_WIPHY_FREQ,
  				info->add_link_freq[link_id]) ||

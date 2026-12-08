@@ -3365,6 +3365,14 @@ hostapd_bss_btwt_del(struct ubus_context *ctx, struct ubus_object *obj,
 							 HOSTAPD_BTWT_SOURCE_UBUS));
 }
 
+static const char *hostapd_ubus_btwt_source(struct hostapd_btwt *entry)
+{
+	if (entry->configured)
+		return "config";
+
+	return entry->demand ? "demand" : "runtime";
+}
+
 static void hostapd_ubus_btwt_list_bss(struct hostapd_data *hapd)
 {
 	struct hostapd_btwt *entry;
@@ -3387,8 +3395,7 @@ static void hostapd_ubus_btwt_list_bss(struct hostapd_data *hapd)
 		blobmsg_add_u8(&b, "flow_type", param->flow_type);
 		blobmsg_add_u32(&b, "recommendation", param->recommendation);
 		blobmsg_add_u32(&b, "persistence", param->persist);
-		blobmsg_add_string(&b, "source",
-				   entry->configured ? "config" : "runtime");
+		blobmsg_add_string(&b, "source", hostapd_ubus_btwt_source(entry));
 		blobmsg_add_u8(&b, "active", entry->active);
 		blobmsg_add_u8(&b, "terminating", entry->ending);
 		if (param->recommendation == TWT_BCAST_RECOMMENDATION_RTWT) {

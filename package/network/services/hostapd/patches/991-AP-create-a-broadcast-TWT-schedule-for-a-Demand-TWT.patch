@@ -1,0 +1,755 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 21:30:00 +0100
+Subject: [PATCH] AP: create a broadcast TWT schedule for a Demand TWT
+
+A station that sends a Demand TWT asks the AP for the membership of a
+broadcast TWT schedule with the parameters of its request (IEEE Std
+802.11-2024). The driver can create such a schedule and make the
+station its member. The AP must then announce the schedule in its
+Beacon frames, which an AP MLD does with a critical update (IEEE Std
+802.11be-2024).
+
+Add btwt_demand=1, which asks the driver for that with
+NL80211_ATTR_BROADCAST_TWT_DEMAND at the start of the Beacon frames.
+NL80211_CMD_BROADCAST_TWT_CREATED becomes EVENT_BTWT_CREATED; the BSS
+of its link adds the schedule to its list and updates the Beacon frames
+with a critical update. The created schedule replaces an entry of the
+same ID that the driver does not hold, since the driver gives a new
+schedule only a free ID. Such an entry can be a configured schedule:
+one that the driver refused with -EEXIST, or one that waits for the
+start of the Beacon frames. That configured schedule is added again at
+the end of the created schedule, also where hostapd deletes it, or at
+a stop of the Beacon frames. A delete that the driver answers with
+-EALREADY, since it counts the schedule down already after its last
+member, ends the entry as an accepted delete does. Where the driver
+refuses the delete and keeps the schedule, the configured schedule
+comes back only at the next start of the Beacon frames. An add of a
+configured schedule that finds a created schedule of its ID that
+hostapd has not read yet keeps the entry for that creation. The entry
+stays inactive for the next start of the Beacon frames only after a
+refusal with -EEXIST or at a time when the Beacon frames are stopped.
+Any other refusal of the driver frees the entry.
+
+When the driver reports that such a schedule lost its last member, the
+driver counts it down as for a delete, so the BSS shows it with Reject
+TWT and drops it at EVENT_BTWT_ENDED. A stop of the Beacon frames drops
+it, since the driver drops it there. A creation that hostapd reads
+while the Beacon frames are stopped is not added. One that hostapd
+reads after a new start is added, and the events that the driver sent
+at the stop end it. GET_BROADCAST_TWT shows demand=1 for such a
+schedule, and ubus btwt_list and the btwt notification name the source
+demand.
+
+Add rtwt_demand=1 for a restricted TWT schedule, which the driver gets
+with NL80211_ATTR_RESTRICTED_TWT_DEMAND. The restricted TWT element of
+each EHT BSS of a radio holds the restricted schedules of all of them,
+so each Beacon frame update of a BSS sets the value only where the BSSs
+of the radio hold fewer than 28 such schedules. A change of that count
+updates the Beacon frames of each BSS whose value changes. A schedule
+that the driver created before it read the cleared value is deleted
+again, and the entry of its ID ends with it. The other EHT BSSs of the
+radio announce a created restricted schedule as they announce one that
+user space adds, until its last member leaves.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -3909,6 +3909,10 @@ static int hostapd_config_fill(struct ho
+ 				   line, pos);
+ 			return 1;
+ 		}
++	} else if (os_strcmp(buf, "btwt_demand") == 0) {
++		bss->btwt_demand = !!atoi(pos);
++	} else if (os_strcmp(buf, "rtwt_demand") == 0) {
++		bss->rtwt_demand = !!atoi(pos);
+ 	} else if (os_strcmp(buf, "he_rts_threshold") == 0) {
+ 		conf->he_op.he_rts_threshold = atoi(pos);
+ 	} else if (os_strcmp(buf, "he_er_su_disable") == 0) {
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -2936,7 +2936,8 @@ hostapd_ctrl_iface_get_broadcast_twt(str
+ 				  "trigger=%hhu flow_type=%hhu "
+ 				  "recommendation=%hhu persist=%hhu in bssid=" MACSTR
+ 				  " active=%d configured=%d dl_tid=%hhu ul_tid=%hhu"
+-				  " members=%u start_tsf=%llu terminating=%d\n",
++				  " members=%u start_tsf=%llu terminating=%d"
++				  " demand=%d\n",
+ 				  param->id, param->min_wake_dur,
+ 				  param->wake_intv_mantissa, param->wake_intv_exp,
+ 				  param->trigger, param->flow_type,
+@@ -2945,7 +2946,7 @@ hostapd_ctrl_iface_get_broadcast_twt(str
+ 				  entry->configured, param->dl_tids,
+ 				  param->ul_tids, entry->members,
+ 				  (unsigned long long) param->start_tsf,
+-				  entry->ending);
++				  entry->ending, entry->demand);
+ 
+ 		if (os_snprintf_error(end - pos, ret))
+ 			return pos - buf;
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -3795,6 +3795,35 @@ own_ip_addr=127.0.0.1
+ # with Restricted TWT Support announce it too.
+ #btwt=1 64 200 10 trigger=1
+ 
++# Broadcast TWT schedule for a Demand TWT of a station
++# 0 = a Demand TWT whose parameters the schedule of its ID does not have gets
++#     Dictate TWT with the parameters of that schedule, or Reject TWT where
++#     there is none (default)
++# 1 = the driver creates a schedule with the parameters of the request, with
++#     the requested ID where it is free, makes the station its member and
++#     reports it; the Beacon frames announce it until it ends with a countdown
++#     after its last member leaves (IEEE Std 802.11-2024, 26.8.3)
++# It needs HE, he_btwt_disabled=0 and a driver that supports broadcast TWT
++# schedules. A nontransmitted BSSID of a multiple BSSID set creates no
++# schedule, and a restricted TWT schedule is not created this way.
++#btwt_demand=0
++
++# Restricted TWT schedule for a Demand TWT of a station
++# 0 = a Demand TWT for a restricted TWT schedule gets Accept TWT where the
++#     schedule of its ID has its parameters and each of its TIDs; else Dictate
++#     TWT with the parameters of that schedule and its TIDs that are mapped to
++#     the link, or Reject TWT where it has none or there is no schedule
++#     (default)
++# 1 = for such a Demand TWT that the schedule of its ID does not serve, the
++#     driver first creates a restricted TWT schedule with the parameters and
++#     the TIDs of the request, with an ID of 1 to 30, where each requested TID
++#     is mapped to the link, and makes the station its member (IEEE Std
++#     802.11be-2024, 35.8); the other EHT BSSs of the radio announce it too.
++# It needs the conditions of restricted TWT schedules: EHT, eht_rtwt_disabled=0,
++# he_btwt_disabled=0 and a driver that supports restricted TWT schedules. No
++# BSS creates one while the BSSs of the radio hold 28 restricted TWT schedules.
++#rtwt_demand=0
++
+ # Restricted TWT disable configuration
+ # 0 = enabled if supported by the hardware (default)
+ # 1 = disabled
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1073,6 +1073,8 @@ struct hostapd_bss_config {
+ 	bool he_btwt_disabled;
+ 	struct broadcast_twt_param *btwt;
+ 	size_t num_btwt;
++	bool btwt_demand;
++	bool rtwt_demand;
+ #endif
+ 	int mbssid_index;
+ 
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -3403,6 +3403,10 @@ static int __ieee802_11_set_beacon_held(
+ 	params.he_bss_color = hapd->iface->conf->he_op.he_bss_color;
+ 	twt_he_responder = hostapd_get_he_twt_responder(hapd,
+ 							IEEE80211_MODE_AP);
++	params.btwt_demand = hapd->conf->btwt_demand &&
++		hostapd_btwt_supported(hapd);
++	params.rtwt_demand = hostapd_rtwt_demand(hapd);
++	hapd->rtwt_demand = params.rtwt_demand;
+ 	params.ubpr.unsol_bcast_probe_resp_tmpl =
+ 		hostapd_unsol_bcast_probe_resp(hapd, &params.ubpr);
+ #endif /* CONFIG_IEEE80211AX */
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -3220,6 +3220,11 @@ void hostapd_wpa_event(void *ctx, enum w
+ 				     data->btwt_members.id,
+ 				     data->btwt_members.members);
+ 		break;
++	case EVENT_BTWT_CREATED:
++		hostapd_btwt_created(hapd, data->btwt_created.link_id,
++				     &data->btwt_created.param,
++				     data->btwt_created.members);
++		break;
+ 	case EVENT_BTWT_STARTED:
+ 		hapd = switch_link_hapd(hapd, data->btwt_started.link_id);
+ 		hostapd_btwt_started(hapd, data->btwt_started.id,
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -204,6 +204,7 @@ enum hostapd_btwt_source {
+ 	HOSTAPD_BTWT_SOURCE_CONFIG,
+ 	HOSTAPD_BTWT_SOURCE_CTRL,
+ 	HOSTAPD_BTWT_SOURCE_UBUS,
++	HOSTAPD_BTWT_SOURCE_DEMAND,
+ };
+ 
+ /**
+@@ -216,6 +217,7 @@ enum hostapd_btwt_source {
+  * @ending: The schedule is deleted and counts down to its end
+  * @replace: The configuration adds a schedule of the same ID at the end
+  * @del_source: The source of the delete of an ending schedule
++ * @demand: The driver created the schedule for the Demand TWT of a station
+  */
+ struct hostapd_btwt {
+ 	struct dl_list list;
+@@ -226,6 +228,7 @@ struct hostapd_btwt {
+ 	bool ending;
+ 	bool replace;
+ 	enum hostapd_btwt_source del_source;
++	bool demand;
+ };
+ 
+ /**
+@@ -430,6 +433,7 @@ struct hostapd_data {
+ 	struct os_reltime last_color_collision;
+ 
+ 	struct dl_list btwt_sp_list; /* list of struct hostapd_btwt */
++	bool rtwt_demand; /* rtwt_demand of the last Beacon frames */
+ #endif /* CONFIG_IEEE80211AX */
+ 
+ #ifdef CONFIG_P2P
+@@ -1179,6 +1183,7 @@ int hostapd_btwt_del(struct hostapd_data
+ 		     enum hostapd_btwt_source source);
+ void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id);
+ bool hostapd_btwt_supported(struct hostapd_data *hapd);
++bool hostapd_rtwt_demand(struct hostapd_data *hapd);
+ void hostapd_btwt_beacon_stop(struct hostapd_data *hapd);
+ void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
+ void hostapd_btwt_flush(struct hostapd_data *hapd);
+@@ -1186,6 +1191,8 @@ void hostapd_btwt_config_apply(struct ho
+ void hostapd_btwt_members(struct hostapd_data *hapd, int link_id, u8 id,
+ 			  u32 members);
+ void hostapd_btwt_started(struct hostapd_data *hapd, u8 id, u64 start_tsf);
++void hostapd_btwt_created(struct hostapd_data *hapd, int link_id,
++			  const struct broadcast_twt_param *param, u32 members);
+ bool hostapd_adv_ttlm_link_capable(struct hostapd_data *link_bss);
+ int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
+ 			     u32 switch_time, u32 duration);
+--- a/src/ap/ieee802_11_he.c
++++ b/src/ap/ieee802_11_he.c
+@@ -544,6 +544,7 @@ static const char * const btwt_source_na
+ 	[HOSTAPD_BTWT_SOURCE_CONFIG] = "config",
+ 	[HOSTAPD_BTWT_SOURCE_CTRL] = "ctrl",
+ 	[HOSTAPD_BTWT_SOURCE_UBUS] = "ubus",
++	[HOSTAPD_BTWT_SOURCE_DEMAND] = "demand",
+ };
+ 
+ 
+@@ -866,6 +867,31 @@ static bool hostapd_rtwt_radio_full(stru
+ }
+ 
+ 
++/* The driver creates an R-TWT schedule for a Demand TWT only while the
++ * restricted TWT elements of the radio have room for its set */
++bool hostapd_rtwt_demand(struct hostapd_data *hapd)
++{
++	return hapd->conf->rtwt_demand && hostapd_rtwt_capable(hapd) &&
++		!hostapd_rtwt_radio_full(hapd);
++}
++
++
++/* The Beacon frames carry rtwt_demand to the driver */
++static void hostapd_rtwt_demand_update(struct hostapd_data *hapd)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *bss = iface->bss[i];
++
++		if (bss->beacon_set_done &&
++		    bss->rtwt_demand != hostapd_rtwt_demand(bss))
++			ieee802_11_set_beacon(bss);
++	}
++}
++
++
+ /* An insertion or a removal of a Broadcast TWT Parameter Set field is a
+  * critical update (IEEE Std 802.11be-2024, 11.2.3.14 m1) */
+ static void hostapd_btwt_beacon_update(struct hostapd_data *hapd)
+@@ -937,14 +963,16 @@ int hostapd_btwt_add(struct hostapd_data
+ 
+ 	if (hapd->beacon_set_done) {
+ 		ret = hostapd_drv_add_btwt(hapd, &entry->param);
+-		if (ret) {
++		/* the driver created a schedule of the ID for a Demand TWT, and
++		 * the event of the creation replaces the configured entry */
++		if (ret && !(ret == -EEXIST && entry->configured)) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "BTWT: The driver refused ID %u: %d",
+ 				   param->id, ret);
+ 			os_free(entry);
+ 			return ret < 0 ? ret : -EIO;
+ 		}
+-		entry->active = true;
++		entry->active = !ret;
+ 	}
+ 
+ 	dl_list_add_tail(&hapd->btwt_sp_list, &entry->list);
+@@ -954,6 +982,7 @@ int hostapd_btwt_add(struct hostapd_data
+ 
+ 	if (entry->active)
+ 		hostapd_btwt_beacon_update(hapd);
++	hostapd_rtwt_demand_update(hapd);
+ 	hostapd_ubus_notify_btwt(hapd, param->id, true,
+ 				 hostapd_btwt_source_name(source));
+ 
+@@ -965,7 +994,7 @@ int hostapd_btwt_del(struct hostapd_data
+ 		     enum hostapd_btwt_source source)
+ {
+ 	struct hostapd_btwt *entry = hostapd_btwt_get(hapd, id);
+-	bool active, cohosted;
++	bool active, cohosted, replace;
+ 	int ret;
+ 
+ 	if (!entry)
+@@ -975,10 +1004,13 @@ int hostapd_btwt_del(struct hostapd_data
+ 		return -EALREADY;
+ 
+ 	active = entry->active;
++	replace = entry->replace;
+ 	cohosted = hostapd_rtwt_cohosted_shown(entry);
+ 	if (active) {
+ 		ret = hostapd_drv_del_btwt(hapd, id);
+-		if (!ret) {
++		/* the driver counts down a schedule of a Demand TWT after its
++		 * last member, before hostapd reads that */
++		if (!ret || ret == -EALREADY) {
+ 			entry->ending = true;
+ 			entry->del_source = source;
+ 			wpa_printf(MSG_DEBUG,
+@@ -1006,9 +1038,14 @@ int hostapd_btwt_del(struct hostapd_data
+ 		hostapd_btwt_beacon_update(hapd);
+ 	if (cohosted)
+ 		hostapd_rtwt_cohosted_update(hapd, true);
++	hostapd_rtwt_demand_update(hapd);
+ 	hostapd_ubus_notify_btwt(hapd, id, false,
+ 				 hostapd_btwt_source_name(source));
+ 
++	/* a delete by the configuration adds the configured schedule itself */
++	if (replace && source != HOSTAPD_BTWT_SOURCE_CONFIG)
++		hostapd_btwt_config_apply(hapd);
++
+ 	return 0;
+ }
+ 
+@@ -1034,7 +1071,7 @@ static bool hostapd_btwt_free(struct hos
+ void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id)
+ {
+ 	struct hostapd_btwt *entry;
+-	bool replace, cohosted;
++	bool active, replace, cohosted;
+ 
+ #ifdef CONFIG_IEEE80211BE
+ 	if (hapd->conf->mld_ap && link_id >= 0) {
+@@ -1049,11 +1086,14 @@ void hostapd_btwt_ended(struct hostapd_d
+ 		return;
+ 
+ 	wpa_printf(MSG_DEBUG, "BTWT: ID %u on %s ended", id, hapd->conf->iface);
++	active = entry->active;
+ 	replace = entry->replace;
+ 	cohosted = hostapd_btwt_free(hapd, entry);
+-	hostapd_btwt_beacon_update(hapd);
++	if (active)
++		hostapd_btwt_beacon_update(hapd);
+ 	if (cohosted)
+ 		hostapd_rtwt_cohosted_update(hapd, true);
++	hostapd_rtwt_demand_update(hapd);
+ 
+ 	if (replace)
+ 		hostapd_btwt_config_apply(hapd);
+@@ -1072,7 +1112,7 @@ static void hostapd_btwt_start(void *elo
+ 
+ 	dl_list_for_each(entry, &hapd->btwt_sp_list, struct hostapd_btwt,
+ 			 list) {
+-		if (entry->active)
++		if (entry->active || entry->ending)
+ 			continue;
+ 
+ 		ret = hostapd_drv_add_btwt(hapd, &entry->param);
+@@ -1093,9 +1133,9 @@ static void hostapd_btwt_start(void *elo
+ 
+ 
+ /* cfg80211 drops the schedules of a link when its Beacon frames stop, so a
+- * schedule in its countdown ends there, and the next start of the Beacon
+- * frames begins without the element and adds the schedules to the driver after
+- * it */
++ * schedule in its countdown or of a Demand TWT ends there, and the next start
++ * of the Beacon frames begins without the element and adds the other
++ * schedules to the driver after it */
+ void hostapd_btwt_beacon_stop(struct hostapd_data *hapd)
+ {
+ 	struct hostapd_btwt *entry, *tmp;
+@@ -1103,7 +1143,7 @@ void hostapd_btwt_beacon_stop(struct hos
+ 
+ 	dl_list_for_each_safe(entry, tmp, &hapd->btwt_sp_list,
+ 			      struct hostapd_btwt, list) {
+-		if (entry->ending) {
++		if (entry->ending || entry->demand) {
+ 			replace |= entry->replace;
+ 			cohosted |= hostapd_btwt_free(hapd, entry);
+ 			continue;
+@@ -1116,6 +1156,7 @@ void hostapd_btwt_beacon_stop(struct hos
+ 
+ 	if (cohosted)
+ 		hostapd_rtwt_cohosted_update(hapd, true);
++	hostapd_rtwt_demand_update(hapd);
+ 	if (replace)
+ 		hostapd_btwt_config_apply(hapd);
+ }
+@@ -1143,6 +1184,7 @@ void hostapd_btwt_flush(struct hostapd_d
+ 
+ 	if (cohosted)
+ 		hostapd_rtwt_cohosted_update(hapd, true);
++	hostapd_rtwt_demand_update(hapd);
+ }
+ 
+ 
+@@ -1242,6 +1284,21 @@ void hostapd_btwt_members(struct hostapd
+ 	cohosted = hostapd_rtwt_cohosted_shown(entry);
+ 	entry->members = members;
+ 
++	/* the driver counts down a schedule of a Demand TWT after its last
++	 * member, as for a delete */
++	if (entry->demand && !members && !entry->ending) {
++		entry->ending = true;
++		entry->del_source = HOSTAPD_BTWT_SOURCE_DEMAND;
++		wpa_printf(MSG_DEBUG,
++			   "BTWT: ID %u on %s ends at the end of its countdown",
++			   id, hapd->conf->iface);
++		if (hapd->beacon_set_done)
++			ieee802_11_set_beacon(hapd);
++		if (cohosted)
++			hostapd_rtwt_cohosted_update(hapd, true);
++		return;
++	}
++
+ 	/* the R-TWT Schedule Info subfield follows the members */
+ 	if (hostapd_btwt_restricted(&entry->param))
+ 		ieee802_11_set_beacon(hapd);
+@@ -1250,6 +1307,79 @@ void hostapd_btwt_members(struct hostapd
+ }
+ 
+ 
++/* The driver created a schedule for the Demand TWT of a station (IEEE Std
++ * 802.11-2024, Table 26-7). It takes the place of an entry of the same ID
++ * that the driver does not hold, and its insertion is a critical update. A
++ * configured entry comes back at its end. Where the radio has no room for its
++ * R-TWT set, hostapd deletes it, and the entry of the ID ends with it. A stop
++ * of the Beacon frames after the creation dropped it in the driver. */
++void hostapd_btwt_created(struct hostapd_data *hapd, int link_id,
++			  const struct broadcast_twt_param *param, u32 members)
++{
++	struct hostapd_btwt *entry;
++	bool replace = false;
++
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap && link_id >= 0) {
++		hapd = hostapd_mld_get_link_bss(hapd, link_id);
++		if (!hapd)
++			return;
++	}
++#endif /* CONFIG_IEEE80211BE */
++
++	if (!hapd->beacon_set_done)
++		return;
++
++	entry = hostapd_btwt_get(hapd, param->id);
++
++	/* the driver created it before it read the cleared rtwt_demand; a
++	 * restricted entry of the ID leaves room for its set */
++	if (hostapd_btwt_restricted(param) && hostapd_rtwt_radio_full(hapd) &&
++	    !(entry && hostapd_btwt_restricted(&entry->param))) {
++		wpa_printf(MSG_INFO,
++			   "BTWT: Delete ID %u on %s for a Demand TWT: the radio holds %d restricted TWT schedules",
++			   param->id, hapd->conf->iface,
++			   HOSTAPD_BTWT_MAX_SETS);
++		if (entry) {
++			entry->ending = true;
++			entry->replace = entry->configured;
++			entry->del_source = HOSTAPD_BTWT_SOURCE_DEMAND;
++		}
++		hostapd_drv_del_btwt(hapd, param->id);
++		return;
++	}
++
++	if (entry) {
++		wpa_printf(MSG_INFO,
++			   "BTWT: ID %u on %s for a Demand TWT replaces the entry of the ID",
++			   param->id, hapd->conf->iface);
++		replace = entry->configured;
++		entry->del_source = HOSTAPD_BTWT_SOURCE_DEMAND;
++		hostapd_btwt_free(hapd, entry);
++	}
++
++	entry = os_zalloc(sizeof(*entry));
++	if (!entry)
++		return;
++
++	entry->param = *param;
++	entry->active = true;
++	entry->members = members;
++	entry->demand = true;
++	entry->replace = replace;
++	entry->del_source = HOSTAPD_BTWT_SOURCE_DEMAND;
++	dl_list_add_tail(&hapd->btwt_sp_list, &entry->list);
++	wpa_printf(MSG_DEBUG, "BTWT: Add ID %u on %s by demand", param->id,
++		   hapd->conf->iface);
++
++	hostapd_btwt_beacon_update(hapd);
++	if (hostapd_rtwt_cohosted_shown(entry))
++		hostapd_rtwt_cohosted_update(hapd, true);
++	hostapd_ubus_notify_btwt(hapd, param->id, true,
++				 hostapd_btwt_source_name(HOSTAPD_BTWT_SOURCE_DEMAND));
++}
++
++
+ /* A change of the Target Wake Time field is no critical update (IEEE Std
+  * 802.11be-2024, 11.2.3.14) */
+ void hostapd_btwt_started(struct hostapd_data *hapd, u8 id, u64 start_tsf)
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -1973,6 +1973,18 @@ struct wpa_driver_ap_params {
+ 	int twt_responder;
+ 
+ 	/**
++	 * btwt_demand - Create a broadcast TWT schedule for the Demand TWT of a
++	 * station, see EVENT_BTWT_CREATED
++	 */
++	bool btwt_demand;
++
++	/**
++	 * rtwt_demand - Create a restricted TWT schedule for the Demand TWT of
++	 * a station, see EVENT_BTWT_CREATED
++	 */
++	bool rtwt_demand;
++
++	/**
+ 	 * sae_pwe - SAE mechanism for PWE derivation
+ 	 * 0 = hunting-and-pecking loop only
+ 	 * 1 = hash-to-element only
+@@ -7158,6 +7170,14 @@ enum wpa_event_type {
+ 	 * Described in wpa_event_data.btwt_members.
+ 	 */
+ 	EVENT_BTWT_MEMBERS,
++
++	/**
++	 * EVENT_BTWT_CREATED - The driver created a broadcast TWT schedule for
++	 * the Demand TWT of a station
++	 *
++	 * Described in wpa_event_data.btwt_created.
++	 */
++	EVENT_BTWT_CREATED,
+ };
+ 
+ 
+@@ -8259,6 +8279,18 @@ union wpa_event_data {
+ 	} btwt_members;
+ 
+ 	/**
++	 * struct btwt_created - Data for EVENT_BTWT_CREATED
++	 * @link_id: Link ID of the AP link, -1 if not an AP MLD
++	 * @param: Parameters of the schedule, with its start
++	 * @members: Number of members of the schedule
++	 */
++	struct btwt_created {
++		int link_id;
++		struct broadcast_twt_param param;
++		u32 members;
++	} btwt_created;
++
++	/**
+ 	 * struct pasn_auth - Data for EVENT_PASN_AUTH
+ 	 */
+ 	struct pasn_auth pasn_auth;
+--- a/src/drivers/driver_common.c
++++ b/src/drivers/driver_common.c
+@@ -118,6 +118,7 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(BTWT_ENDED);
+ 	E2S(BTWT_STARTED);
+ 	E2S(BTWT_MEMBERS);
++	E2S(BTWT_CREATED);
+ 	}
+ 
+ 	return "UNKNOWN";
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -6377,6 +6377,20 @@ static int wpa_driver_nl80211_set_ap(voi
+ 			goto fail;
+ 	}
+ 
++	if (params->btwt_demand) {
++		wpa_printf(MSG_DEBUG, "nl80211: btwt_demand=1");
++		if (nla_put_flag(msg, NL80211_ATTR_BROADCAST_TWT_DEMAND))
++			goto fail;
++	}
++
++	if (drv->capa.flags2 & WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT) {
++		wpa_printf(MSG_DEBUG, "nl80211: rtwt_demand=%d",
++			   params->rtwt_demand);
++		if (nla_put_u8(msg, NL80211_ATTR_RESTRICTED_TWT_DEMAND,
++			       params->rtwt_demand))
++			goto fail;
++	}
++
+ 	if (params->ubpr.unsol_bcast_probe_resp_interval &&
+ 	    nl80211_unsol_bcast_probe_resp(bss, msg, &params->ubpr) < 0)
+ 		goto fail;
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -217,6 +217,7 @@ static const char * nl80211_command_to_s
+ 	C2S(NL80211_CMD_ADD_BROADCAST_TWT)
+ 	C2S(NL80211_CMD_DEL_BROADCAST_TWT)
+ 	C2S(NL80211_CMD_BROADCAST_TWT_MEMBERS)
++	C2S(NL80211_CMD_BROADCAST_TWT_CREATED)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S
+@@ -5129,6 +5130,60 @@ static void nl80211_btwt_members_event(s
+ }
+ 
+ 
++static void nl80211_btwt_created_event(struct i802_bss *bss,
++				       struct nlattr *tb[])
++{
++	struct nlattr *tb_btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	struct broadcast_twt_param *param;
++	union wpa_event_data data;
++
++	os_memset(&data, 0, sizeof(data));
++	if (!nl80211_btwt_event_parse(bss, tb, tb_btwt,
++				      NL80211_BROADCAST_TWT_ATTR_START_TSF,
++				      &data.btwt_created.link_id) ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR] ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_MANTISSA] ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_EXPONENT] ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE] ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_MEMBERS])
++		return;
++
++	param = &data.btwt_created.param;
++	param->id = nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID]);
++	param->min_wake_dur =
++		nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_MIN_WAKE_DUR]);
++	param->wake_intv_mantissa =
++		nla_get_u16(tb_btwt[NL80211_BROADCAST_TWT_ATTR_MANTISSA]);
++	param->wake_intv_exp =
++		nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_EXPONENT]);
++	param->trigger = nla_get_flag(tb_btwt[NL80211_BROADCAST_TWT_ATTR_TRIGGER]);
++	param->flow_type =
++		nla_get_flag(tb_btwt[NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE]);
++	if (tb_btwt[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION])
++		param->recommendation = nla_get_u8(
++			tb_btwt[NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION]);
++	param->persist =
++		nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_PERSISTENCE]);
++	if (tb_btwt[NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP])
++		param->dl_tids = nla_get_u8(
++			tb_btwt[NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP]);
++	if (tb_btwt[NL80211_BROADCAST_TWT_ATTR_UL_TID_BITMAP])
++		param->ul_tids = nla_get_u8(
++			tb_btwt[NL80211_BROADCAST_TWT_ATTR_UL_TID_BITMAP]);
++	param->start_tsf =
++		nla_get_u64(tb_btwt[NL80211_BROADCAST_TWT_ATTR_START_TSF]);
++	data.btwt_created.members =
++		nla_get_u32(tb_btwt[NL80211_BROADCAST_TWT_ATTR_MEMBERS]);
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Broadcast TWT created - Link ID %d ID %u members %u",
++		   data.btwt_created.link_id, param->id,
++		   data.btwt_created.members);
++
++	wpa_supplicant_event(bss->ctx, EVENT_BTWT_CREATED, &data);
++}
++
++
+ /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
+ static bool nl80211_tbtt_age(struct nlattr *attr, s64 *age_us)
+ {
+@@ -5593,6 +5648,10 @@ static void do_process_drv_event(struct
+ 		if (is_ap_interface(drv->nlmode))
+ 			nl80211_btwt_members_event(bss, tb);
+ 		break;
++	case NL80211_CMD_BROADCAST_TWT_CREATED:
++		if (is_ap_interface(drv->nlmode))
++			nl80211_btwt_created_event(bss, tb);
++		break;
+ 	case NL80211_CMD_ASSOC_MLO_RECONF:
+ 		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
+ 		break;
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -1711,6 +1711,25 @@
+  *	MLD. Not sent when the schedule is deleted; at a stop of the link, the
+  *	removal of the last member station sends it with 0 members.
+  *
++ * @NL80211_CMD_BROADCAST_TWT_CREATED: Notification that an AP link created a
++ *	broadcast TWT schedule for the Demand TWT of a station, see
++ *	%NL80211_ATTR_BROADCAST_TWT_DEMAND, or a restricted TWT schedule, see
++ *	%NL80211_ATTR_RESTRICTED_TWT_DEMAND. Sent on the "mlme" multicast group
++ *	with %NL80211_ATTR_MLO_LINK_ID for an AP MLD, and with the parameters
++ *	of the schedule, %NL80211_BROADCAST_TWT_ATTR_START_TSF and
++ *	%NL80211_BROADCAST_TWT_ATTR_MEMBERS in
++ *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. For a restricted TWT schedule, the
++ *	parameters hold %NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION 4 and each
++ *	nonzero TID bitmap, %NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP and
++ *	%NL80211_BROADCAST_TWT_ATTR_UL_TID_BITMAP. User space puts the
++ *	parameter set into the Beacon frames, as for
++ *	%NL80211_CMD_ADD_BROADCAST_TWT, and can delete the schedule with
++ *	%NL80211_CMD_DEL_BROADCAST_TWT. When %NL80211_CMD_BROADCAST_TWT_MEMBERS
++ *	reports 0 members, the schedule starts the countdown of
++ *	%NL80211_CMD_DEL_BROADCAST_TWT, and user space shows its parameter set
++ *	with Reject TWT; where a stop of the link removed the last member, the
++ *	notification of its end follows at once.
++ *
+  * @NL80211_CMD_MAX: highest used command number
+  * @__NL80211_CMD_AFTER_LAST: internal use
+  */
+@@ -2014,6 +2033,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_DEL_BROADCAST_TWT,
+ 	NL80211_CMD_BROADCAST_TWT_MEMBERS,
+ 
++	NL80211_CMD_BROADCAST_TWT_CREATED,
++
+ 	/* add new commands above here */
+ 
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3581,6 +3602,29 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
+  *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
+  *
++ * @NL80211_ATTR_BROADCAST_TWT_DEMAND: Flag attribute in
++ *	%NL80211_CMD_START_AP: for a Demand TWT of a station whose parameters
++ *	no broadcast TWT schedule of the requested Broadcast TWT ID has, the AP
++ *	link creates a schedule with those parameters and makes the station
++ *	its member, see %NL80211_CMD_BROADCAST_TWT_CREATED. The schedule takes
++ *	the requested ID where the link has no schedule of that ID, else the
++ *	lowest free ID above 0. Without the flag, a request creates no
++ *	schedule. Needs %NL80211_EXT_FEATURE_AP_BCAST_TWT.
++ *
++ * @NL80211_ATTR_RESTRICTED_TWT_DEMAND: u8 attribute, 0 or 1, in
++ *	%NL80211_CMD_START_AP and %NL80211_CMD_SET_BEACON: with 1, a Demand TWT
++ *	of a station with Restricted TWT Support for a restricted TWT schedule
++ *	that the schedule of the requested Broadcast TWT ID does not serve
++ *	creates a restricted TWT schedule with the parameters and the TIDs of
++ *	the request, as %NL80211_ATTR_BROADCAST_TWT_DEMAND does for a broadcast
++ *	TWT schedule. The schedule takes an ID of 1 to 30, and only where the
++ *	TID-to-link mapping of the station maps each requested TID to the
++ *	link. Absent in %NL80211_CMD_SET_BEACON, the value stays; absent in
++ *	%NL80211_CMD_START_AP, it is 0. User space sets 0 where its Beacon
++ *	frames have no room for another restricted TWT schedule. Needs
++ *	%NL80211_EXT_FEATURE_AP_BCAST_TWT and
++ *	%NL80211_EXT_FEATURE_AP_RESTRICTED_TWT.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4211,6 +4255,9 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MLO_LINK_ADDR,
+ 
++	NL80211_ATTR_BROADCAST_TWT_DEMAND,
++	NL80211_ATTR_RESTRICTED_TWT_DEMAND,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+@@ -9852,7 +9899,8 @@ enum nl80211_nan_peer_map_attrs {
+  * @NL80211_BROADCAST_TWT_ATTR_PAD: attribute used for padding for 64-bit
+  *	alignment
+  * @NL80211_BROADCAST_TWT_ATTR_MEMBERS: (u32) number of members of the
+- *	schedule, in %NL80211_CMD_BROADCAST_TWT_MEMBERS
++ *	schedule, in %NL80211_CMD_BROADCAST_TWT_MEMBERS and
++ *	%NL80211_CMD_BROADCAST_TWT_CREATED
+  * @__NL80211_BROADCAST_TWT_ATTR_LAST: Internal
+  * @NL80211_BROADCAST_TWT_ATTR_MAX: Highest broadcast TWT attribute
+  */

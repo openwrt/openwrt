@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +# with Restricted TWT Support announce it too, until it is deleted.
  #btwt=1 64 200 10 trigger=1
  
- # Restricted TWT disable configuration
+ # Broadcast TWT schedule for a Demand TWT of a station
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
 @@ -2962,7 +2962,7 @@ int ieee802_11_build_ap_params(struct ho
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_tx_status(struct hostapd_data *hapd, const u8 *addr,
 --- a/src/ap/ieee802_11_he.c
 +++ b/src/ap/ieee802_11_he.c
-@@ -574,11 +574,15 @@ static bool hostapd_btwt_restricted(cons
+@@ -575,11 +575,15 @@ static bool hostapd_btwt_restricted(cons
  }
  
  
@@ -99,7 +99,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -611,21 +615,22 @@ static bool hostapd_rtwt_cohosted(struct
+@@ -612,21 +616,22 @@ static bool hostapd_rtwt_cohosted(struct
  
  
  static bool hostapd_btwt_shown(struct hostapd_btwt *entry, bool restricted,
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			count++;
  
  	return count;
-@@ -633,29 +638,30 @@ static unsigned int hostapd_btwt_list_co
+@@ -634,29 +639,30 @@ static unsigned int hostapd_btwt_list_co
  
  
  static unsigned int hostapd_btwt_active_count(struct hostapd_data *hapd,
@@ -162,7 +162,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!count)
  		return 0;
-@@ -705,19 +711,54 @@ static void hostapd_btwt_set_fill(struct
+@@ -706,19 +712,54 @@ static void hostapd_btwt_set_fill(struct
  }
  
  
@@ -220,7 +220,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		pos += sizeof(struct btwt_param_set_field);
  	}
  
-@@ -726,9 +767,11 @@ static u8 * hostapd_btwt_list_fill(struc
+@@ -727,9 +768,11 @@ static u8 * hostapd_btwt_list_fill(struc
  
  
  static u8 * hostapd_eid_btwt(struct hostapd_data *hapd, u8 *eid,
@@ -234,7 +234,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_iface *iface = hapd->iface;
  	unsigned int i = 0;
  	u8 *pos = eid;
-@@ -741,14 +784,16 @@ static u8 * hostapd_eid_btwt(struct host
+@@ -742,14 +785,16 @@ static u8 * hostapd_eid_btwt(struct host
  	*pos++ = 1 + count * sizeof(struct btwt_param_set_field);
  	*pos++ = TWT_CONTROL_NEG_TYPE_BROADCAST | TWT_CONTROL_RX_DISABLED;
  
@@ -253,7 +253,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return pos;
  }
-@@ -756,8 +801,8 @@ static u8 * hostapd_eid_btwt(struct host
+@@ -757,8 +802,8 @@ static u8 * hostapd_eid_btwt(struct host
  
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd)
  {
@@ -264,7 +264,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -766,16 +811,24 @@ size_t hostapd_eid_twt_len(struct hostap
+@@ -767,16 +812,24 @@ size_t hostapd_eid_twt_len(struct hostap
   * R-TWT schedules go into a restricted TWT element of their own after the
   * other ones (IEEE Std 802.11be-2024, 9.4.2.198): a device that writes the
   * Target Wake Time field itself writes every set of the element it uses. */
@@ -293,7 +293,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -784,7 +837,7 @@ size_t hostapd_eid_rtwt_len(struct hosta
+@@ -785,7 +838,7 @@ size_t hostapd_eid_rtwt_len(struct hosta
   * and 9-69) */
  u8 * hostapd_eid_rtwt(struct hostapd_data *hapd, u8 *eid)
  {
@@ -302,7 +302,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -879,7 +932,7 @@ static void hostapd_btwt_beacon_update(s
+@@ -905,7 +958,7 @@ static void hostapd_btwt_beacon_update(s
  
  static bool hostapd_rtwt_cohosted_shown(struct hostapd_btwt *entry)
  {
@@ -339,7 +339,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct mbssid_data {
  	/**
  	 * mbssid_tx_iface - Transmitting interface of the MBSSID set
-@@ -2054,6 +2073,18 @@ struct wpa_driver_ap_params {
+@@ -2066,6 +2085,18 @@ struct wpa_driver_ap_params {
  	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
  
  	/**
@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * psk - PSK passed to the driver for 4-way handshake offload
  	 */
  	u8 psk[PMK_LEN];
-@@ -2764,6 +2795,10 @@ struct wpa_driver_capa {
+@@ -2776,6 +2807,10 @@ struct wpa_driver_capa {
   * with the Broadcast TWT Recommendation 4, and reports their member count with
   * EVENT_BTWT_MEMBERS */
  #define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -3263,6 +3298,10 @@ struct beacon_data {
+@@ -3275,6 +3310,10 @@ struct beacon_data {
  
  	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs */
  	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
@@ -448,7 +448,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		goto fail;
  
  	if (params->proberesp && params->proberesp_len) {
-@@ -12997,7 +13047,9 @@ static int set_beacon_data(struct nl_msg
+@@ -13011,7 +13061,9 @@ static int set_beacon_data(struct nl_msg
  	    (settings->crit_update_id &&
  	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
  			 settings->crit_update_id)) ||
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
-@@ -3593,6 +3593,24 @@ enum nl80211_commands {
+@@ -3614,6 +3614,24 @@ enum nl80211_commands {
   *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
   *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
   *
@@ -498,7 +498,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
   *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
   * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
-@@ -4229,6 +4247,8 @@ enum nl80211_attrs {
+@@ -4273,6 +4291,8 @@ enum nl80211_attrs {
  
  	NL80211_ATTR_MLO_LINK_ADDR,
  
@@ -507,7 +507,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	NL80211_ATTR_MLO_ACTIVE_LINKS,
  	NL80211_ATTR_MLO_DORMANT_LINKS,
  
-@@ -7776,6 +7796,10 @@ enum nl80211_feature_flags {
+@@ -7823,6 +7843,10 @@ enum nl80211_feature_flags {
   *	schedules on an AP (IEEE Std 802.11be-2024), a broadcast TWT schedule
   *	with the Broadcast TWT Recommendation 4, see
   *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
@@ -518,7 +518,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7881,6 +7905,7 @@ enum nl80211_ext_feature_index {
+@@ -7928,6 +7952,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,

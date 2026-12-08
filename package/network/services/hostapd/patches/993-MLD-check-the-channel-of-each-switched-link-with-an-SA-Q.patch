@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1061,7 +1061,13 @@ void hostapd_periodic_iface(struct hosta
+@@ -1065,7 +1065,13 @@ void hostapd_periodic_iface(struct hosta
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
  void hostapd_owe_update_trans(struct hostapd_iface *iface);
@@ -294,10 +294,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7158,6 +7158,14 @@ enum wpa_event_type {
- 	 * Described in wpa_event_data.btwt_members.
+@@ -7178,6 +7178,14 @@ enum wpa_event_type {
+ 	 * Described in wpa_event_data.btwt_created.
  	 */
- 	EVENT_BTWT_MEMBERS,
+ 	EVENT_BTWT_CREATED,
 +
 +	/**
 +	 * EVENT_LINKS_CHANGED - The active or the dormant links of the
@@ -309,8 +309,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8259,6 +8267,17 @@ union wpa_event_data {
- 	} btwt_members;
+@@ -8291,6 +8299,17 @@ union wpa_event_data {
+ 	} btwt_created;
  
  	/**
 +	 * struct links_changed - Data for EVENT_LINKS_CHANGED
@@ -329,25 +329,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct pasn_auth pasn_auth;
 --- a/src/drivers/driver_common.c
 +++ b/src/drivers/driver_common.c
-@@ -118,6 +118,7 @@ const char * event_to_string(enum wpa_ev
- 	E2S(BTWT_ENDED);
+@@ -119,6 +119,7 @@ const char * event_to_string(enum wpa_ev
  	E2S(BTWT_STARTED);
  	E2S(BTWT_MEMBERS);
+ 	E2S(BTWT_CREATED);
 +	E2S(LINKS_CHANGED);
  	}
  
  	return "UNKNOWN";
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -217,6 +217,7 @@ static const char * nl80211_command_to_s
- 	C2S(NL80211_CMD_ADD_BROADCAST_TWT)
+@@ -218,6 +218,7 @@ static const char * nl80211_command_to_s
  	C2S(NL80211_CMD_DEL_BROADCAST_TWT)
  	C2S(NL80211_CMD_BROADCAST_TWT_MEMBERS)
+ 	C2S(NL80211_CMD_BROADCAST_TWT_CREATED)
 +	C2S(NL80211_CMD_LINKS_CHANGED)
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
-@@ -5129,6 +5130,30 @@ static void nl80211_btwt_members_event(s
+@@ -5130,6 +5131,30 @@ static void nl80211_btwt_members_event(s
  }
  
  
@@ -375,10 +375,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
- /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
- static bool nl80211_tbtt_age(struct nlattr *attr, s64 *age_us)
+ static void nl80211_btwt_created_event(struct i802_bss *bss,
+ 				       struct nlattr *tb[])
  {
-@@ -5593,6 +5618,10 @@ static void do_process_drv_event(struct
+@@ -5648,6 +5673,10 @@ static void do_process_drv_event(struct
  		if (is_ap_interface(drv->nlmode))
  			nl80211_btwt_members_event(bss, tb);
  		break;
@@ -386,9 +386,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (is_sta_interface(drv->nlmode))
 +			nl80211_links_changed_event(bss, tb);
 +		break;
- 	case NL80211_CMD_ASSOC_MLO_RECONF:
- 		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
- 		break;
+ 	case NL80211_CMD_BROADCAST_TWT_CREATED:
+ 		if (is_ap_interface(drv->nlmode))
+ 			nl80211_btwt_created_event(bss, tb);
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
 @@ -1711,6 +1711,16 @@
@@ -405,19 +405,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	the new links. A link that is not active has no channel, and its
 + *	affiliated STA transmits nothing on it.
 + *
-  * @NL80211_CMD_MAX: highest used command number
-  * @__NL80211_CMD_AFTER_LAST: internal use
-  */
-@@ -2014,6 +2024,8 @@ enum nl80211_commands {
+  * @NL80211_CMD_BROADCAST_TWT_CREATED: Notification that an AP link created a
+  *	broadcast TWT schedule for the Demand TWT of a station, see
+  *	%NL80211_ATTR_BROADCAST_TWT_DEMAND, or a restricted TWT schedule, see
+@@ -2033,6 +2043,8 @@ enum nl80211_commands {
  	NL80211_CMD_DEL_BROADCAST_TWT,
  	NL80211_CMD_BROADCAST_TWT_MEMBERS,
  
 +	NL80211_CMD_LINKS_CHANGED,
 +
- 	/* add new commands above here */
+ 	NL80211_CMD_BROADCAST_TWT_CREATED,
  
- 	/* used to define NL80211_CMD_MAX below */
-@@ -3581,6 +3593,12 @@ enum nl80211_commands {
+ 	/* add new commands above here */
+@@ -3602,6 +3614,12 @@ enum nl80211_commands {
   *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
   *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
   *
@@ -427,19 +427,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	MLD (u16), which a TID-to-link mapping disables, in
 + *	%NL80211_CMD_LINKS_CHANGED.
 + *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4211,6 +4229,9 @@ enum nl80211_attrs {
+  * @NL80211_ATTR_BROADCAST_TWT_DEMAND: Flag attribute in
+  *	%NL80211_CMD_START_AP: for a Demand TWT of a station whose parameters
+  *	no broadcast TWT schedule of the requested Broadcast TWT ID has, the AP
+@@ -4255,6 +4273,9 @@ enum nl80211_attrs {
  
  	NL80211_ATTR_MLO_LINK_ADDR,
  
 +	NL80211_ATTR_MLO_ACTIVE_LINKS,
 +	NL80211_ATTR_MLO_DORMANT_LINKS,
 +
- 	/* add attributes here, update the policy in nl80211.c */
+ 	NL80211_ATTR_BROADCAST_TWT_DEMAND,
+ 	NL80211_ATTR_RESTRICTED_TWT_DEMAND,
  
- 	__NL80211_ATTR_AFTER_LAST,
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
 @@ -8036,6 +8036,16 @@ void supplicant_event(void *ctx, enum wp
