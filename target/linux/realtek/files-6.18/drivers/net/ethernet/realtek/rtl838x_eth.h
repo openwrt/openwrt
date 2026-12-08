@@ -212,8 +212,8 @@
 #define RTETH_931X_MAX_FRAME			12288
 #define RTETH_SKB_FRAG_SIZE			1568
 #define RTETH_SKB_PAD				MAX(32, L1_CACHE_BYTES)
-#define RTETH_SKB_HEADROOM_FAST			(RTETH_SKB_PAD + NET_IP_ALIGN)
-#define RTETH_SKB_HEADROOM_SLOW			RTETH_SKB_PAD
+#define RTETH_SKB_HEADROOM_ALIGNED		(RTETH_SKB_PAD + NET_IP_ALIGN)
+#define RTETH_SKB_HEADROOM_UNALIGNED		RTETH_SKB_PAD
 
 /* Define page pool that holds 2KB fragments in 4KB pages and has 8 safety pages */
 #define RTETH_PPOOL_FRAG_SIZE			2048
@@ -286,6 +286,9 @@ struct rteth_ctrl {
 	spinlock_t		rx_lock;
 	struct rteth_rx_info	rx_info[RTETH_RX_RINGS];
 	struct rteth_rx_data	*rx_data;
+	unsigned int		rx_headroom;
+	struct sk_buff		*(*create_skb)(struct rteth_rx_info *rx, struct page *page,
+					       unsigned int offset, unsigned int frag_len);
 	bool			napi_enabled;
 	/* transmit handling */
 	dma_addr_t		tx_dma;
@@ -316,13 +319,11 @@ struct rteth_cfg {
 	int dma_rx_base;
 	int dma_tx_base;
 	int rst_glb_ctrl;
-	int skb_headroom;
+	bool align_jumbo_frags;	/* split frames need aligned RX buffers */
 	bool tx_queue_from_priority;
 	u32 mac_reg[RTETH_MAX_MAC_REGS];
 	void (*confirm_disable_irqs)(struct rteth_ctrl *ctrl, unsigned long *rings);
 	void (*enable_rx_irq)(struct rteth_ctrl *ctrl, int ring);
-	struct sk_buff *(*create_skb)(struct rteth_rx_info *rx, struct page *page,
-				      unsigned int offset, unsigned int frag_len);
 	void (*create_tx_header)(struct rteth_frag *frag, unsigned int dest_port, int prio);
 	bool (*decode_tag)(struct rteth_frag *frag, struct rteth_dsa_tag *tag);
 	void (*hw_en_rxtx)(struct rteth_ctrl *ctrl);

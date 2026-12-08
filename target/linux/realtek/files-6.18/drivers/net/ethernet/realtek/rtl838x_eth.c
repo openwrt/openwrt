@@ -605,6 +605,44 @@ static void rteth_free_rx_buffers(struct rteth_ctrl *ctrl)
 	}
 }
 
+static struct sk_buff *rteth_create_skb_unaligned(struct rteth_rx_info *rx,
+						  struct page *page, unsigned int offset,
+						  unsigned int frag_len)
+{
+	unsigned int len = min(frag_len, RTETH_RX_ALIGN_LEN);
+	struct sk_buff *skb;
+
+	skb = napi_alloc_skb(&rx->napi, len);
+	if (unlikely(!skb))
+		return NULL;
+
+	offset += rx->ctrl->rx_headroom;
+	skb_put_data(skb, page_address(page) + offset, len);
+	if (len < frag_len)
+		skb_add_rx_frag(skb, 0, page, offset + len, frag_len - len,
+				RTETH_PPOOL_FRAG_SIZE);
+	else
+		page_pool_put_full_page(rx->pool, page, true);
+
+	return skb;
+}
+
+static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
+						struct page *page, unsigned int offset,
+						unsigned int frag_len)
+{
+	struct sk_buff *skb;
+
+	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
+	if (unlikely(!skb))
+		return NULL;
+
+	skb_reserve(skb, rx->ctrl->rx_headroom);
+	skb_put(skb, frag_len);
+
+	return skb;
+}
+
 static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 {
 	struct rteth_frag *frag;
@@ -618,7 +656,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 	 * and the DMA capabilities of the network adapter. Be defensive and add some checks to
 	 * assist further error analysis.
 	 */
-	BUILD_BUG_ON(RTETH_SKB_HEADROOM_FAST + RTETH_SKB_FRAG_SIZE +
+	BUILD_BUG_ON(RTETH_SKB_HEADROOM_ALIGNED + RTETH_SKB_FRAG_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RTETH_PPOOL_FRAG_SIZE);
 
 	for (int r = 0; r < RTETH_RX_RINGS; r++) {
@@ -638,7 +676,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 
 			frag->size = RTETH_SKB_FRAG_SIZE;
 			frag->dma = page_pool_get_dma_addr(page)
-				    + ctrl->cfg->skb_headroom + offset;
+				    + ctrl->rx_headroom + offset;
 			ctrl->rx_info[r].page[i] = page;
 			ctrl->rx_info[r].offset[i] = offset;
 			ctrl->rx_data[r].ring[i] = ctrl->rx_dma +
@@ -1114,44 +1152,6 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static struct sk_buff *rteth_create_skb_unaligned(struct rteth_rx_info *rx,
-						  struct page *page, unsigned int offset,
-						  unsigned int frag_len)
-{
-	unsigned int len = min(frag_len, RTETH_RX_ALIGN_LEN);
-	struct sk_buff *skb;
-
-	skb = napi_alloc_skb(&rx->napi, len);
-	if (unlikely(!skb))
-		return NULL;
-
-	offset += rx->ctrl->cfg->skb_headroom;
-	skb_put_data(skb, page_address(page) + offset, len);
-	if (len < frag_len)
-		skb_add_rx_frag(skb, 0, page, offset + len, frag_len - len,
-				RTETH_PPOOL_FRAG_SIZE);
-	else
-		page_pool_put_full_page(rx->pool, page, true);
-
-	return skb;
-}
-
-static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
-						struct page *page, unsigned int offset,
-						unsigned int frag_len)
-{
-	struct sk_buff *skb;
-
-	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
-	if (unlikely(!skb))
-		return NULL;
-
-	skb_reserve(skb, rx->ctrl->cfg->skb_headroom);
-	skb_put(skb, frag_len);
-
-	return skb;
-}
-
 static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag)
 {
 	unsigned int offset = rx->offset[rx->slot];
@@ -1162,8 +1162,8 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	struct rteth_dsa_tag tag;
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->cfg->skb_headroom, frag->len);
-	skb = ctrl->cfg->create_skb(rx, page, offset, frag->len);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
+	skb = ctrl->create_skb(rx, page, offset, frag->len);
 	if (unlikely(!skb)) {
 		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
@@ -1188,7 +1188,7 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 
 static int rteth_append_skb(struct sk_buff *skb, struct rteth_rx_info *rx, unsigned int len)
 {
-	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->cfg->skb_headroom;
+	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->rx_headroom;
 	unsigned int nr_frags = skb_shinfo(skb)->nr_frags;
 	struct page *page = rx->page[rx->slot];
 
@@ -1279,7 +1279,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		rx_info->page[slot] = new_page;
 		rx_info->offset[slot] = new_offset;
 		frag->dma = page_pool_get_dma_addr(new_page) +
-			    new_offset + ctrl->cfg->skb_headroom;
+			    new_offset + ctrl->rx_headroom;
 recycle:
 		dma_wmb();
 		rx_data->ring[slot] = packet_dma | RTETH_RING_OWN_HW;
@@ -1531,14 +1531,13 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.dma_tx_base		= RTETH_838X_DMA_TX_BASE,
 	.mac_force_mode_ctrl	= RTETH_838X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_838X_RST_GLB_CTRL_0,
-	.skb_headroom		= RTETH_SKB_HEADROOM_SLOW,
+	.align_jumbo_frags	= true,
 	.mac_reg		= { RTETH_838X_MAC_ADDR_CTRL,
 				    RTETH_838X_MAC_ADDR_CTRL_ALE,
 				    RTETH_838X_MAC_ADDR_CTRL_MAC },
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
-	.create_skb		= rteth_create_skb_unaligned,
 	.create_tx_header	= rteth_838x_create_tx_header,
 	.decode_tag		= rteth_838x_decode_tag,
 	.hw_en_rxtx		= rteth_838x_hw_en_rxtx,
@@ -1570,12 +1569,10 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.dma_tx_base		= RTETH_839X_DMA_TX_BASE,
 	.mac_force_mode_ctrl	= RTETH_839X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_839X_RST_GLB_CTRL,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_839X_MAC_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
-	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_839x_create_tx_header,
 	.decode_tag		= rteth_839x_decode_tag,
 	.hw_en_rxtx		= rteth_839x_hw_en_rxtx,
@@ -1608,13 +1605,11 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_930X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_930X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_930X_RST_GLB_CTRL_0,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_930X_MAC_L2_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
-	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_93xx_create_tx_header,
 	.decode_tag		= rteth_93xx_decode_tag,
 	.hw_en_rxtx		= rteth_930x_hw_en_rxtx,
@@ -1647,12 +1642,10 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_931X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_931X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_931X_RST_GLB_CTRL,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_931X_MAC_L2_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
-	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_93xx_create_tx_header,
 	.decode_tag		= rteth_93xx_decode_tag,
 	.hw_en_rxtx		= rteth_931x_hw_en_rxtx,
@@ -1745,6 +1738,14 @@ static int rteth_probe(struct platform_device *pdev)
 	ctrl->pdev = pdev;
 	ctrl->dev = dev;
 	ctrl->cfg = cfg;
+
+	if (cfg->align_jumbo_frags) {
+		ctrl->rx_headroom = RTETH_SKB_HEADROOM_UNALIGNED;
+		ctrl->create_skb = rteth_create_skb_unaligned;
+	} else {
+		ctrl->rx_headroom = RTETH_SKB_HEADROOM_ALIGNED;
+		ctrl->create_skb = rteth_create_skb_aligned;
+	}
 
 	ctrl->map = syscon_node_to_regmap(dn->parent);
 	if (IS_ERR(ctrl->map))
