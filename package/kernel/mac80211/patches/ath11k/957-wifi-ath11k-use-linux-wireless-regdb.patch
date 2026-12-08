@@ -1,0 +1,316 @@
+From 0893c264fb81b038bcc0b09736aa48a541fa419c Mon Sep 17 00:00:00 2001
+From: Shine- GH <4c.fce2@proton.me>
+Date: Tue, 8 Dec 2026 12:47:01 +0100
+Subject: wifi: ath11k: use the Linux wireless-regdb as the regulatory source
+
+ath11k registers the wiphy as REGULATORY_WIPHY_SELF_MANAGED and installs
+the regulatory rules that the firmware reports through the
+WMI_REG_CHAN_LIST_CC and WMI_REG_CHAN_LIST_CC_EXT events. Those rules
+come from the firmware or from a firmware-specific regdb blob and are
+frequently outdated or incomplete.
+
+Stop marking the wiphy as self-managed so that cfg80211 applies the
+Linux wireless-regdb for the configured regulatory domain. The rules
+that the firmware reports back are no longer installed on the wiphy.
+The country code is still forwarded to the firmware so that its internal
+regulatory state (DFS region and CAC handling) matches cfg80211, but it
+cannot replace the Linux wireless-regdb rules; only the hardware
+capabilities of the device can additionally restrict the channels. The
+channel list that cfg80211 derives from the Linux wireless-regdb is
+propagated to the firmware with WMI_SCAN_CHAN_LIST whenever the
+regulatory domain changes and when the device is started, so the
+firmware uses the same channel set, DFS flags and power limits for
+scanning, AP operation and transmit power. The DFS region used for vdev
+start is taken from cfg80211 as well. The firmware 11d scan is stopped
+because regulatory handling now belongs to cfg80211.
+
+No firmware or board file changes are needed.
+
+Co-authored-by: LLM
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ drivers/net/wireless/ath/ath11k/reg.c | 231 ++++++++------------------
+ 1 file changed, 73 insertions(+), 158 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -8,42 +8,23 @@
+ #include "core.h"
+ #include "debug.h"
+ 
+-/* World regdom to be used in case default regd from fw is unavailable */
+-#define ATH11K_2GHZ_CH01_11      REG_RULE(2412 - 10, 2462 + 10, 40, 0, 20, 0)
+-#define ATH11K_5GHZ_5150_5350    REG_RULE(5150 - 10, 5350 + 10, 80, 0, 30,\
+-					  NL80211_RRF_NO_IR)
+-#define ATH11K_5GHZ_5725_5850    REG_RULE(5725 - 10, 5850 + 10, 80, 0, 30,\
+-					  NL80211_RRF_NO_IR)
+-
+ #define ETSI_WEATHER_RADAR_BAND_LOW		5590
+ #define ETSI_WEATHER_RADAR_BAND_HIGH		5650
+ #define ETSI_WEATHER_RADAR_BAND_CAC_TIMEOUT	600000
+ 
+-static const struct ieee80211_regdomain ath11k_world_regd = {
+-	.n_reg_rules = 3,
+-	.alpha2 =  "00",
+-	.reg_rules = {
+-		ATH11K_2GHZ_CH01_11,
+-		ATH11K_5GHZ_5150_5350,
+-		ATH11K_5GHZ_5725_5850,
+-	}
+-};
+-
+-static bool ath11k_regdom_changes(struct ath11k *ar, char *alpha2)
++static enum ath11k_dfs_region
++ath11k_map_cfg80211_dfs_region(enum nl80211_dfs_regions dfs_region)
+ {
+-	const struct ieee80211_regdomain *regd;
+-
+-	guard(rcu)();
+-
+-	regd = get_wiphy_regdom(ar->hw->wiphy);
+-	/* This can happen during wiphy registration where the previous
+-	 * user request is received before we update the regd received
+-	 * from firmware.
+-	 */
+-	if (!regd)
+-		return true;
+-
+-	return memcmp(regd->alpha2, alpha2, 2) != 0;
++	switch (dfs_region) {
++	case NL80211_DFS_FCC:
++		return ATH11K_DFS_REG_FCC;
++	case NL80211_DFS_ETSI:
++		return ATH11K_DFS_REG_ETSI;
++	case NL80211_DFS_JP:
++		return ATH11K_DFS_REG_MKK;
++	default:
++		return ATH11K_DFS_REG_UNSET;
++	}
+ }
+ 
+ static void
+@@ -55,66 +36,60 @@ ath11k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
+ 	int ret;
+ 
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+-		   "Regulatory Notification received for %s\n", wiphy_name(wiphy));
+-
+-	if (request->initiator == NL80211_REGDOM_SET_BY_DRIVER) {
+-		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+-			   "driver initiated regd update\n");
+-		if (ar->state != ATH11K_STATE_ON)
+-			return;
+-
+-		ret = ath11k_reg_update_chan_list(ar, true);
+-		if (ret)
+-			ath11k_warn(ar->ab, "failed to update channel list: %d\n", ret);
+-
+-		return;
+-	}
+-
+-	/* Currently supporting only General User Hints. Cell base user
+-	 * hints to be handled later.
+-	 * Hints from other sources like Core, Beacons are not expected for
+-	 * self managed wiphy's
++		   "Regulatory notification for %s: %c%c (initiator %d, dfs region %d)\n",
++		   wiphy_name(wiphy), request->alpha2[0], request->alpha2[1],
++		   request->initiator, request->dfs_region);
++
++	/* The wiphy is not self-managed, so cfg80211 has already applied the
++	 * rules of the Linux wireless-regdb for the current country to the
++	 * band channel lists before calling this notifier. Derive everything
++	 * the firmware needs from that data and not from its own (often
++	 * outdated) regdomain.
+ 	 */
+-	if (!(request->initiator == NL80211_REGDOM_SET_BY_USER &&
+-	      request->user_reg_hint_type == NL80211_USER_REG_HINT_USER)) {
+-		ath11k_warn(ar->ab, "Unexpected Regulatory event for this wiphy\n");
+-		return;
+-	}
+-
+-	if (!IS_ENABLED(CPTCFG_ATH_REG_DYNAMIC_USER_REG_HINTS)) {
+-		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+-			   "Country Setting is not allowed\n");
+-		return;
+-	}
+-
+-	if (!ath11k_regdom_changes(ar, request->alpha2)) {
+-		ath11k_dbg(ar->ab, ATH11K_DBG_REG, "Country is already set\n");
+-		return;
+-	}
+-
+-	/* Set the country code to the firmware and will receive
+-	 * the WMI_REG_CHAN_LIST_CC EVENT for updating the
+-	 * reg info
++	spin_lock_bh(&ar->ab->base_lock);
++	ar->ab->dfs_region =
++		ath11k_map_cfg80211_dfs_region(request->dfs_region);
++	spin_unlock_bh(&ar->ab->base_lock);
++
++	/* The firmware still has to know the country so that its internal
++	 * regulatory state (DFS region, CAC handling) matches cfg80211. Do
++	 * not install the rules it reports back: those are superseded by the
++	 * Linux wireless-regdb rules that cfg80211 has applied.
+ 	 */
+-	if (ar->ab->hw_params.current_cc_support) {
+-		memcpy(&ar->alpha2, request->alpha2, 2);
+-		ret = ath11k_reg_set_cc(ar);
+-		if (ret)
+-			ath11k_warn(ar->ab,
+-				    "failed set current country code: %d\n", ret);
+-	} else {
+-		init_country_param.flags = ALPHA_IS_SET;
+-		memcpy(&init_country_param.cc_info.alpha2, request->alpha2, 2);
+-		init_country_param.cc_info.alpha2[2] = 0;
+-
+-		ret = ath11k_wmi_send_init_country_cmd(ar, init_country_param);
+-		if (ret)
+-			ath11k_warn(ar->ab,
+-				    "INIT Country code set to fw failed : %d\n", ret);
++	if (request->initiator != NL80211_REGDOM_SET_BY_DRIVER) {
++		if (ar->ab->hw_params.current_cc_support) {
++			memcpy(&ar->alpha2, request->alpha2, 2);
++			ret = ath11k_reg_set_cc(ar);
++			if (ret)
++				ath11k_warn(ar->ab,
++					    "failed set current country code: %d\n",
++					    ret);
++		} else {
++			init_country_param.flags = ALPHA_IS_SET;
++			memcpy(&init_country_param.cc_info.alpha2,
++			       request->alpha2, 2);
++			init_country_param.cc_info.alpha2[2] = 0;
++
++			ret = ath11k_wmi_send_init_country_cmd(ar, init_country_param);
++			if (ret)
++				ath11k_warn(ar->ab,
++					    "INIT Country code set to fw failed: %d\n",
++					    ret);
++		}
+ 	}
+ 
++	/* Regulatory handling is owned by cfg80211 now, make sure the
++	 * firmware's 11d scan cannot override it.
++	 */
+ 	ath11k_mac_11d_scan_stop(ar);
+ 	ar->regdom_set_by_user = true;
++
++	if (ar->state != ATH11K_STATE_ON)
++		return;
++
++	ret = ath11k_reg_update_chan_list(ar, true);
++	if (ret)
++		ath11k_warn(ar->ab, "failed to update channel list: %d\n", ret);
+ }
+ 
+ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
+@@ -223,79 +198,18 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
+ 	return ret;
+ }
+ 
+-static void ath11k_copy_regd(struct ieee80211_regdomain *regd_orig,
+-			     struct ieee80211_regdomain *regd_copy)
+-{
+-	u8 i;
+-
+-	/* The caller should have checked error conditions */
+-	memcpy(regd_copy, regd_orig, sizeof(*regd_orig));
+-
+-	for (i = 0; i < regd_orig->n_reg_rules; i++)
+-		memcpy(&regd_copy->reg_rules[i], &regd_orig->reg_rules[i],
+-		       sizeof(struct ieee80211_reg_rule));
+-}
+-
+ int ath11k_regd_update(struct ath11k *ar)
+ {
+-	struct ieee80211_regdomain *regd, *regd_copy = NULL;
+-	int ret, regd_len, pdev_id;
+-	struct ath11k_base *ab;
+-
+-	ab = ar->ab;
+-	pdev_id = ar->pdev_idx;
+-
+-	spin_lock_bh(&ab->base_lock);
+-
+-	/* Prefer the latest regd update over default if it's available */
+-	if (ab->new_regd[pdev_id]) {
+-		regd = ab->new_regd[pdev_id];
+-	} else {
+-		/* Apply the regd received during init through
+-		 * WMI_REG_CHAN_LIST_CC event. In case of failure to
+-		 * receive the regd, initialize with a default world
+-		 * regulatory.
+-		 */
+-		if (ab->default_regd[pdev_id]) {
+-			regd = ab->default_regd[pdev_id];
+-		} else {
+-			ath11k_warn(ab,
+-				    "failed to receive default regd during init\n");
+-			regd = (struct ieee80211_regdomain *)&ath11k_world_regd;
+-		}
+-	}
+-
+-	if (!regd) {
+-		ret = -EINVAL;
+-		spin_unlock_bh(&ab->base_lock);
+-		goto err;
+-	}
+-
+-	regd_len = sizeof(*regd) + (regd->n_reg_rules *
+-		sizeof(struct ieee80211_reg_rule));
+-
+-	regd_copy = kzalloc(regd_len, GFP_ATOMIC);
+-	if (regd_copy)
+-		ath11k_copy_regd(regd, regd_copy);
+-
+-	spin_unlock_bh(&ab->base_lock);
+-
+-	if (!regd_copy) {
+-		ret = -ENOMEM;
+-		goto err;
+-	}
+-
+-	ret = regulatory_set_wiphy_regd(ar->hw->wiphy, regd_copy);
+-
+-	kfree(regd_copy);
+-
+-	if (ret)
+-		goto err;
++	/* The wiphy is no longer self-managed, so cfg80211 owns the regulatory
++	 * rules and applies the Linux wireless-regdb to wiphy->bands. There is
++	 * no firmware regdomain to install, but the firmware still needs to be
++	 * told which channels it may use. That list is derived from the band
++	 * data cfg80211 has just updated.
++	 */
++	if (ar->state != ATH11K_STATE_ON)
++		return 0;
+ 
+-	return 0;
+-err:
+-	ath11k_warn(ab, "failed to perform regd update : %d\n", ret);
+-	return ret;
++	return ath11k_reg_update_chan_list(ar, true);
+ }
+ 
+ static enum nl80211_dfs_regions
+@@ -813,7 +727,6 @@ int ath11k_reg_handle_chan_list(struct ath11k_base *ab,
+ 		 */
+ 		ab->default_regd[pdev_idx] = regd;
+ 	}
+-	ab->dfs_region = reg_info->dfs_region;
+ 	spin_unlock_bh(&ab->base_lock);
+ 
+ 	return 0;
+@@ -853,8 +766,10 @@ void ath11k_regd_update_work(struct work_struct *work)
+ 
+ void ath11k_reg_init(struct ath11k *ar)
+ {
+-	ar->hw->wiphy->regulatory_flags = REGULATORY_WIPHY_SELF_MANAGED;
+-	ar->hw->wiphy->flags |= WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER;
++	/* Do not register as a self-managed wiphy: let cfg80211 apply the
++	 * Linux wireless-regdb rules for the current regulatory domain
++	 * instead of installing firmware supplied rules.
++	 */
+ 	ar->hw->wiphy->reg_notifier = ath11k_reg_notifier;
+ }
+ 
