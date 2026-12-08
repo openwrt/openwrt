@@ -643,6 +643,20 @@ static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
 	return skb;
 }
 
+/*
+ * RTL838x drops two bytes at every fragment boundary when an RX buffer starts at the 2-byte
+ * offset that aligns the IP header. Frames that fit into one buffer are not affected. So use
+ * that offset only as long as no frame of the MTU can be split.
+ */
+static unsigned int rteth_rx_headroom(struct rteth_ctrl *ctrl, int mtu)
+{
+	if (ctrl->cfg->align_jumbo_frags &&
+	    mtu + RTETH_FRAME_OVERHEAD > RTETH_SKB_FRAG_SIZE - NET_IP_ALIGN)
+		return RTETH_SKB_HEADROOM_UNALIGNED;
+
+	return RTETH_SKB_HEADROOM_ALIGNED;
+}
+
 static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 {
 	struct rteth_frag *frag;
@@ -658,6 +672,12 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 	 */
 	BUILD_BUG_ON(RTETH_SKB_HEADROOM_ALIGNED + RTETH_SKB_FRAG_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RTETH_PPOOL_FRAG_SIZE);
+
+	ctrl->rx_headroom = rteth_rx_headroom(ctrl, ctrl->dev->mtu);
+	if (ctrl->rx_headroom == RTETH_SKB_HEADROOM_ALIGNED)
+		ctrl->create_skb = rteth_create_skb_aligned;
+	else
+		ctrl->create_skb = rteth_create_skb_unaligned;
 
 	for (int r = 0; r < RTETH_RX_RINGS; r++) {
 		for (int i = 0; i < RTETH_RX_RING_SIZE; i++) {
@@ -867,6 +887,7 @@ static int rteth_change_mtu(struct net_device *dev, int mtu)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 	bool grow = mtu > dev->mtu;
+	int ret;
 
 	/* A frame of that size must still fit into the linear part and fragments of a single skb */
 	if (mtu + RTETH_FRAME_OVERHEAD > (MAX_SKB_FRAGS + 1) * RTETH_SKB_FRAG_SIZE)
@@ -877,6 +898,18 @@ static int rteth_change_mtu(struct net_device *dev, int mtu)
 	/* Opening the interface programs both limits from the MTU, so leave the hardware alone */
 	if (!netif_running(dev))
 		return 0;
+
+	/* Moving the RX buffers to the other headroom needs a NIC reset, see rteth_reset_work() */
+	if (rteth_rx_headroom(ctrl, mtu) != ctrl->rx_headroom) {
+		rteth_stop(dev);
+		ret = rteth_open(dev);
+		if (ret) {
+			netdev_err(dev, "restart for the new MTU failed: %d\n", ret);
+			netif_device_detach(dev);
+		}
+
+		return ret;
+	}
 
 	netdev_warn(dev, "changing the MTU may have unexpected effects under high receive load\n");
 
@@ -1240,6 +1273,13 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 
 		if (unlikely(!skb && !is_head))
 			goto recycle;
+
+		/* Split frames are corrupted here, see rteth_rx_headroom(). Drop them. */
+		if (unlikely(is_head && more && ctrl->cfg->align_jumbo_frags &&
+			     ctrl->rx_headroom == RTETH_SKB_HEADROOM_ALIGNED)) {
+			rx_errors++;
+			goto recycle;
+		}
 
 		/*
 		 * Avoid complex error handling by allocating the new page before SKB consumption.
@@ -1738,14 +1778,6 @@ static int rteth_probe(struct platform_device *pdev)
 	ctrl->pdev = pdev;
 	ctrl->dev = dev;
 	ctrl->cfg = cfg;
-
-	if (cfg->align_jumbo_frags) {
-		ctrl->rx_headroom = RTETH_SKB_HEADROOM_UNALIGNED;
-		ctrl->create_skb = rteth_create_skb_unaligned;
-	} else {
-		ctrl->rx_headroom = RTETH_SKB_HEADROOM_ALIGNED;
-		ctrl->create_skb = rteth_create_skb_aligned;
-	}
 
 	ctrl->map = syscon_node_to_regmap(dn->parent);
 	if (IS_ERR(ctrl->map))
