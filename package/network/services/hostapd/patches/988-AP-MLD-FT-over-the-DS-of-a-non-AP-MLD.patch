@@ -533,7 +533,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_ft_set_vlan(struct wpa_authenticator *wpa_auth,
  			   const u8 *sta_addr, struct vlan_description *vlan)
  {
-@@ -3886,6 +3932,15 @@ pmk_r1_derived:
+@@ -3887,6 +3933,15 @@ pmk_r1_derived:
  	sm->pairwise = pairwise;
  	sm->PTK_valid = true;
  	sm->tk_already_set = false;
@@ -549,7 +549,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_ft_install_ptk(sm, 0);
  
  	if (wpa_ft_set_vlan(sm->wpa_auth, sm->addr, &vlan) < 0) {
-@@ -4335,7 +4390,8 @@ int wpa_ft_action_rx(struct wpa_state_ma
+@@ -4336,7 +4391,8 @@ int wpa_ft_action_rx(struct wpa_state_ma
  	 * APs in the MD (if such a list were configured).
  	 */
  	if ((target_ap[0] & 0x01) ||
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "FT: Invalid Target AP in FT Action "
  			   "frame");
  		return -1;
-@@ -4355,7 +4411,9 @@ int wpa_ft_action_rx(struct wpa_state_ma
+@@ -4356,7 +4412,9 @@ int wpa_ft_action_rx(struct wpa_state_ma
  	frame->frame_type = RSN_REMOTE_FRAME_TYPE_FT_RRB;
  	frame->packet_type = FT_PACKET_REQUEST;
  	frame->action_length = host_to_le16(len);
@@ -570,7 +570,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memcpy(frame + 1, data, len);
  
  	wpa_ft_rrb_send(sm->wpa_auth, target_ap, (u8 *) frame,
-@@ -4378,9 +4436,101 @@ static void wpa_ft_rrb_rx_request_cb(voi
+@@ -4379,9 +4437,101 @@ static void wpa_ft_rrb_rx_request_cb(voi
  }
  
  
@@ -673,7 +673,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_state_machine *sm;
  	u16 status;
-@@ -4388,6 +4538,11 @@ static int wpa_ft_rrb_rx_request(struct
+@@ -4389,6 +4539,11 @@ static int wpa_ft_rrb_rx_request(struct
  	size_t resp_ies_len;
  	int res;
  
@@ -685,7 +685,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sm = wpa_ft_add_sta(wpa_auth, sta_addr);
  	if (sm == NULL) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to add new STA based on "
-@@ -4422,6 +4577,8 @@ static int wpa_ft_send_rrb_auth_resp(str
+@@ -4423,6 +4578,8 @@ static int wpa_ft_send_rrb_auth_resp(str
  				     size_t resp_ies_len)
  {
  	struct wpa_authenticator *wpa_auth = sm->wpa_auth;
@@ -694,7 +694,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	size_t rlen;
  	struct ft_rrb_frame *frame;
  	u8 *pos;
-@@ -4432,32 +4589,54 @@ static int wpa_ft_send_rrb_auth_resp(str
+@@ -4433,32 +4590,54 @@ static int wpa_ft_send_rrb_auth_resp(str
  		   status2str(status));
  	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
  
@@ -754,7 +754,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_ft_rrb_send(wpa_auth, current_ap, (u8 *) frame,
  			sizeof(*frame) + rlen);
-@@ -5300,6 +5479,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5301,6 +5480,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  	const u8 *pos, *end, *start;
  	u8 action;
  	const u8 *sta_addr, *target_ap_addr;
@@ -762,7 +762,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "FT: RRB received frame from remote AP " MACSTR,
  		   MAC2STR(src_addr));
-@@ -5369,15 +5549,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5370,15 +5550,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  			return -1;
  		}
  

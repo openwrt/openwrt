@@ -550,10 +550,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	end = pos + max_len;
  
  #ifdef CONFIG_TESTING_OPTIONS
-@@ -2780,8 +3086,14 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
- 
+@@ -2781,8 +3087,14 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  	/* Fast BSS Transition Information */
  	if (auth_alg == WLAN_AUTH_FT) {
+ 		wpa_auth_ensure_group_init(sm);
 -		subelem = wpa_ft_gtk_subelem(sm, &subelem_len, reassoc,
 -					     vlan_id);
 +#ifdef CONFIG_IEEE80211BE
@@ -567,7 +567,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!subelem) {
  			wpa_printf(MSG_DEBUG,
  				   "FT: Failed to add GTK subelement");
-@@ -2791,7 +3103,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2792,7 +3104,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  		r0kh_id_len = sm->r0kh_id_len;
  		anonce = sm->ANonce;
  		snonce = sm->SNonce;
@@ -576,7 +576,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			u8 *igtk;
  			size_t igtk_len;
  			u8 *nbuf;
-@@ -2813,7 +3125,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2814,7 +3126,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  			subelem_len += igtk_len;
  			os_free(igtk);
  		}
@@ -585,7 +585,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			u8 *bigtk;
  			size_t bigtk_len;
  			u8 *nbuf;
-@@ -2880,9 +3192,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2881,9 +3193,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  		anonce = NULL;
  		snonce = NULL;
  	}
@@ -596,7 +596,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	if (sm->wpa_auth->conf.ft_rsnxe_used) {
  		rsnxe_used = sm->wpa_auth->conf.ft_rsnxe_used == 1;
-@@ -2902,10 +3212,11 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2903,10 +3213,11 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  					      NULL, &psk_len, NULL))
  			key_len = psk_len;
  	}
@@ -612,7 +612,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(subelem);
  	if (res < 0)
  		return NULL;
-@@ -2971,6 +3282,29 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2972,6 +3283,29 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  	if (auth_alg == WLAN_AUTH_FT && rsnxe_len)
  		*elem_count += 1;
  
@@ -642,7 +642,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (wpa_key_mgmt_fils(sm->wpa_key_mgmt)) {
  		kck = sm->PTK.kck2;
  		kck_len = sm->PTK.kck2_len;
-@@ -2980,12 +3314,12 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -2981,12 +3315,12 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  	}
  	if (auth_alg == WLAN_AUTH_FT &&
  	    wpa_ft_mic(sm->wpa_key_mgmt, kck, kck_len,
@@ -657,7 +657,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		       fte_mic) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
  		pos = NULL;
-@@ -3001,6 +3335,9 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+@@ -3002,6 +3336,9 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
  	os_memcpy(sm->assoc_resp_ftie, ftie, ftie_len);
  
  fail:
@@ -667,7 +667,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_ft_parse_ies_free(&parse);
  	return pos;
  }
-@@ -3706,6 +4043,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3707,6 +4044,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	size_t kck_len;
  	struct wpa_auth_config *conf;
  	int retval = WLAN_STATUS_UNSPECIFIED_FAILURE;
@@ -675,7 +675,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sm == NULL)
  		return WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -3852,15 +4190,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3853,15 +4191,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
  		kck = sm->PTK.kck;
  		kck_len = sm->PTK.kck_len;
  	}
@@ -701,7 +701,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		       mic) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
  		goto out;
-@@ -3869,7 +4215,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3870,7 +4216,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	if (os_memcmp_const(mic, parse.fte_mic, mic_len) != 0) {
  		wpa_printf(MSG_DEBUG, "FT: Invalid MIC in FTIE");
  		wpa_printf(MSG_DEBUG, "FT: addr=" MACSTR " auth_addr=" MACSTR,
@@ -714,7 +714,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_hexdump(MSG_MSGDUMP, "FT: Received MIC",
  			    parse.fte_mic, mic_len);
  		wpa_hexdump(MSG_MSGDUMP, "FT: Calculated MIC", mic, mic_len);
-@@ -3886,10 +4236,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3887,10 +4237,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  		goto out;
  	}
  
@@ -726,7 +726,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO,
  			   "FT: FTE indicated that STA uses RSNXE, but RSNXE was not included");
  		retval = -1; /* discard request */
-@@ -3937,6 +4284,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3938,6 +4285,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  
  	retval = WLAN_STATUS_SUCCESS;
  out:
