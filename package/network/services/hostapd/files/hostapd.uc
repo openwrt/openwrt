@@ -1100,15 +1100,7 @@ function iface_channel_switch(name, config)
 	if (radio.channel_follow && hostapd.data.apsta_freq[name])
 		return true;
 
-	/*
-	 * A single iface-level CSA cannot coordinate the links of an MLD AP
-	 * that span multiple radios, and DFS targets need CAC before use.
-	 * Fall back to a full restart for both.
-	 */
-	for (let bss in config.bss)
-		if (bss.mld_ap)
-			return false;
-
+	// A DFS target needs a CAC before use, which a channel switch does not run
 	if (!radio.frequency || iface_channel_is_dfs(radio))
 		return false;
 
