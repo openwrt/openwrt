@@ -243,6 +243,7 @@ define Device/linksys_lgs310mpc-v2
   BELKIN_MODEL := BKS-RTL83xx
   BELKIN_HEADER := 0x07800001
   LINKSYS_MODEL := 60402090
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
   IMAGES += factory.imag
   IMAGE/factory.imag := \
 	append-kernel | \
@@ -255,7 +256,6 @@ define Device/linksys_lgs310mpc-v2
 	belkin-header
 endef
 TARGET_DEVICES += linksys_lgs310mpc-v2
-
 
 # "NGE" refers to the uImage magic
 define Device/netgear_nge

@@ -5,6 +5,16 @@
 / {
 	compatible = "linksys,lgs310mpc-v2", "realtek,rtl838x-soc";
 	model = "Linksys LGS310MPC v2";
+	/* 110 W PoE power budget on the internal PoE supply */
+	poe_supply: supply-poe {
+		compatible = "regulator-fixed";
+		regulator-name = "poe-supply";
+		regulator-always-on;
+		regulator-boot-on;
+
+		regulator-power-budget-milliwatt = <110000>;
+	};
+
 };
 
 &uart1 {
@@ -14,6 +24,7 @@
 	pse: ethernet-pse {
 		compatible = "linksys,lgs310mpc-v2-pse", "realtek,pse-mcu-gen2";
 		current-speed = <115200>;
+		vmain-supply = <&poe_supply>;
 
 		pse-pis {
 			#address-cells = <1>;
