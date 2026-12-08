@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: clk: qcom: gcc-ipq5424: add NSS to memory NoC clocks
+
+Register the 375 MHz memory NoC source and the two branch gates needed
+for PPE DMA. Keep the existing clock IDs and input indexes unchanged.
+
+--- a/drivers/clk/qcom/gcc-ipq5424.c
++++ b/drivers/clk/qcom/gcc-ipq5424.c
+@@ -34,6 +34,7 @@
+ 	DT_PCIE30_PHY2_PIPE_CLK,
+ 	DT_PCIE30_PHY3_PIPE_CLK,
+ 	DT_USB_PCIE_WRAPPER_PIPE_CLK,
++	DT_CMN_PLL_PPE_375M_CLK,
+ };
+ 
+ enum {
+@@ -47,6 +48,7 @@
+ 	P_SLEEP_CLK,
+ 	P_XO,
+ 	P_USB3PHY_0_PIPE,
++	P_CMN_PLL_PPE_375M_CLK,
+ };
+ 
+ static const struct clk_parent_data gcc_parent_data_xo = { .index = DT_XO };
+@@ -880,6 +882,35 @@
+ 	},
+ };
+ 
++static const struct parent_map gcc_nssnoc_memnoc_parent_map[] = {
++	{ P_XO, 0 },
++	{ P_CMN_PLL_PPE_375M_CLK, 1 },
++};
++
++static const struct clk_parent_data gcc_nssnoc_memnoc_parent_data[] = {
++	{ .index = DT_XO },
++	{ .index = DT_CMN_PLL_PPE_375M_CLK },
++};
++
++static const struct freq_tbl ftbl_gcc_nssnoc_memnoc_clk_src[] = {
++	F(24000000, P_XO, 1, 0, 0),
++	F(375000000, P_CMN_PLL_PPE_375M_CLK, 1, 0, 0),
++	{ }
++};
++
++static struct clk_rcg2 gcc_nssnoc_memnoc_clk_src = {
++	.cmd_rcgr = 0x17004,
++	.freq_tbl = ftbl_gcc_nssnoc_memnoc_clk_src,
++	.hid_width = 5,
++	.parent_map = gcc_nssnoc_memnoc_parent_map,
++	.clkr.hw.init = &(const struct clk_init_data) {
++		.name = "gcc_nssnoc_memnoc_clk_src",
++		.parent_data = gcc_nssnoc_memnoc_parent_data,
++		.num_parents = ARRAY_SIZE(gcc_nssnoc_memnoc_parent_data),
++		.ops = &clk_rcg2_ops,
++	},
++};
++
+ static const struct freq_tbl ftbl_gcc_pcnoc_bfdcd_clk_src[] = {
+ 	F(24000000, P_XO, 1, 0, 0),
+ 	F(50000000, P_GPLL0_OUT_MAIN, 16, 0, 0),
+@@ -1371,6 +1402,42 @@
+ 	},
+ };
+ 
++static struct clk_branch gcc_nssnoc_memnoc_clk = {
++	.halt_reg = 0x17024,
++	.halt_check = BRANCH_HALT,
++	.clkr = {
++		.enable_reg = 0x17024,
++		.enable_mask = BIT(0),
++		.hw.init = &(const struct clk_init_data) {
++			.name = "gcc_nssnoc_memnoc_clk",
++			.parent_hws = (const struct clk_hw *[]) {
++				&gcc_nssnoc_memnoc_clk_src.clkr.hw,
++			},
++			.num_parents = 1,
++			.flags = CLK_SET_RATE_PARENT,
++			.ops = &clk_branch2_ops,
++		},
++	},
++};
++
++static struct clk_branch gcc_nssnoc_memnoc_1_clk = {
++	.halt_reg = 0x17084,
++	.halt_check = BRANCH_HALT,
++	.clkr = {
++		.enable_reg = 0x17084,
++		.enable_mask = BIT(0),
++		.hw.init = &(const struct clk_init_data) {
++			.name = "gcc_nssnoc_memnoc_1_clk",
++			.parent_hws = (const struct clk_hw *[]) {
++				&gcc_nssnoc_memnoc_clk_src.clkr.hw,
++			},
++			.num_parents = 1,
++			.flags = CLK_SET_RATE_PARENT,
++			.ops = &clk_branch2_ops,
++		},
++	},
++};
++
+ static struct clk_branch gcc_nssnoc_snoc_1_clk = {
+ 	.halt_reg = 0x1707c,
+ 	.halt_check = BRANCH_HALT,
+@@ -2818,6 +2885,9 @@
+ 	[GCC_NSSCC_CLK] = &gcc_nsscc_clk.clkr,
+ 	[GCC_NSSCFG_CLK] = &gcc_nsscfg_clk.clkr,
+ 	[GCC_NSSNOC_ATB_CLK] = &gcc_nssnoc_atb_clk.clkr,
++	[GCC_NSSNOC_MEMNOC_CLK_SRC] = &gcc_nssnoc_memnoc_clk_src.clkr,
++	[GCC_NSSNOC_MEMNOC_CLK] = &gcc_nssnoc_memnoc_clk.clkr,
++	[GCC_NSSNOC_MEMNOC_1_CLK] = &gcc_nssnoc_memnoc_1_clk.clkr,
+ 	[GCC_NSSNOC_NSSCC_CLK] = &gcc_nssnoc_nsscc_clk.clkr,
+ 	[GCC_NSSNOC_PCNOC_1_CLK] = &gcc_nssnoc_pcnoc_1_clk.clkr,
+ 	[GCC_NSSNOC_QOSGEN_REF_CLK] = &gcc_nssnoc_qosgen_ref_clk.clkr,
+--- a/include/dt-bindings/clock/qcom,ipq5424-gcc.h
++++ b/include/dt-bindings/clock/qcom,ipq5424-gcc.h
+@@ -153,5 +153,8 @@
+ #define GCC_IM_SLEEP_CLK			144
+ #define GCC_XO_CLK				145
+ #define GPLL0_OUT_AUX				146
++#define GCC_NSSNOC_MEMNOC_CLK_SRC		147
++#define GCC_NSSNOC_MEMNOC_CLK			148
++#define GCC_NSSNOC_MEMNOC_1_CLK			149
+ 
+ #endif
+--- a/Documentation/devicetree/bindings/clock/qcom,ipq5332-gcc.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,ipq5332-gcc.yaml
+@@ -33,6 +33,7 @@
+       - description: USB PCIE wrapper pipe clock source
+       - description: PCIE 2-lane PHY2 pipe clock source
+       - description: PCIE 2-lane PHY3 pipe clock source
++      - description: Common PLL 375 MHz output for NSS memory interconnect
+ 
+   '#power-domain-cells': false
+   '#interconnect-cells':
+@@ -63,7 +64,7 @@
+       properties:
+         clocks:
+           minItems: 7
+-          maxItems: 7
++          maxItems: 8
+ 
+ unevaluatedProperties: false
+ 

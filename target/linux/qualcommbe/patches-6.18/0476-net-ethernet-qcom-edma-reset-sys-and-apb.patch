@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: ethernet: qcom: use all EDMA reset lines
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/ethernet/qualcomm/ppe/edma.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma.c
+@@ -613,27 +613,33 @@
+ 	struct device *dev = ppe_dev->dev;
+ 	struct reset_control *edma_hw_rst;
+ 	struct device_node *edma_np;
++	int ret;
+ 
+ 	edma_np = of_get_child_by_name(dev->of_node, EDMA_NODE_NAME);
+-	edma_hw_rst = of_reset_control_get_exclusive(edma_np, NULL);
++	if (ppe_dev->type == IPQ5424_PPE)
++		edma_hw_rst = of_reset_control_array_get_exclusive(edma_np);
++	else
++		edma_hw_rst = of_reset_control_get_exclusive(edma_np, NULL);
+ 	if (IS_ERR(edma_hw_rst)) {
+ 		of_node_put(edma_np);
+ 		return PTR_ERR(edma_hw_rst);
+ 	}
+ 
+-	/* 100ms delay is required by hardware to reset EDMA. */
+-	reset_control_assert(edma_hw_rst);
+-	fsleep(100);
+-
+-	reset_control_deassert(edma_hw_rst);
+-	fsleep(100);
++	/* Pulse the EDMA system and APB resets. */
++	ret = reset_control_assert(edma_hw_rst);
++	if (!ret) {
++		fsleep(100);
++		ret = reset_control_deassert(edma_hw_rst);
++		if (!ret)
++			fsleep(100);
++	}
+ 
+ 	reset_control_put(edma_hw_rst);
+ 	dev_dbg(dev, "EDMA HW reset\n");
+ 
+ 	of_node_put(edma_np);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int edma_hw_configure(void)

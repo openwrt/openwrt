@@ -15,3 +15,11 @@ define Package/ath12k-firmware-qcn9274/install
 		$(PKG_BUILD_DIR)/ath12k/QCN9274/hw2.0/* $(1)/lib/firmware/ath12k/QCN9274/hw2.0/
 endef
 $(eval $(call BuildPackage,ath12k-firmware-qcn9274))
+
+Package/ath12k-firmware-ipq5424 = $(call Package/firmware-default,IPQ5424 ath12k firmware)
+define Package/ath12k-firmware-ipq5424/install
+	$(INSTALL_DIR) $(1)/lib/firmware/ath12k/IPQ5424/hw1.0
+	$(INSTALL_DATA) \
+		$(PKG_BUILD_DIR)/ath12k/IPQ5424/hw1.0/* $(1)/lib/firmware/ath12k/IPQ5424/hw1.0/
+endef
+$(eval $(call BuildPackage,ath12k-firmware-ipq5424))

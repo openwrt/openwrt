@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: ethernet: qcom: ppe: select IPQ5424 host EDMA rings
+
+IPQ5424 uses the same EDMA ring layout as IPQ9574, but exposes three
+physical ports. Allocate four TX and completion rings per port from
+the host range starting at ring 4. Keep RX fill rings 4-7 and RX
+descriptor rings 20-23, as configured on the IPQ5424 reference board.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/ethernet/qualcomm/ppe/edma.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma.c
+@@ -125,6 +125,22 @@
+ 	.napi_budget_tx = 512,
+ };
+ 
++static struct edma_ring_info ipq5424_tx_ring_info = {
++	.max_rings = 32,
++	.ring_start = 4,
++	.num_rings = 12,
++};
++
++static struct edma_hw_info ipq5424_hw_info = {
++	.rxfill = &ipq9574_rxfill_ring_info,
++	.rx = &ipq9574_rx_ring_info,
++	.tx = &ipq5424_tx_ring_info,
++	.txcmpl = &ipq5424_tx_ring_info,
++	.max_ports = 3,
++	.napi_budget_rx = 32,
++	.napi_budget_tx = 512,
++};
++
+ static int edma_clock_set_and_enable(struct device *dev,
+ 				     const char *id, unsigned long rate)
+ {
+@@ -850,7 +866,10 @@
+ 	if (!edma_ctx)
+ 		return -ENOMEM;
+ 
+-	edma_ctx->hw_info = &ipq9574_hw_info;
++	if (ppe_dev->type == IPQ5424_PPE)
++		edma_ctx->hw_info = &ipq5424_hw_info;
++	else
++		edma_ctx->hw_info = &ipq9574_hw_info;
+ 	edma_ctx->ppe_dev = ppe_dev;
+ 	edma_ctx->rx_buf_size = rx_buff_size;
+ 

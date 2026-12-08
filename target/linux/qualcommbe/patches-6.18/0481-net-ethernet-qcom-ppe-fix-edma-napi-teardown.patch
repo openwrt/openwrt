@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: net: ethernet: qcom-ppe: fix EDMA NAPI teardown
+
+TX NAPI is disabled before ndo_open and after ndo_stop. Do not disable
+it again when removing the NAPI instance. Unregister the netdev first
+so an active interface executes ndo_stop before EDMA resources go away.
+RX teardown already disables NAPI before deleting it.
+
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
+@@ -626,14 +626,13 @@
+ 	struct edma_txcmpl_ring *txcmpl_ring;
+ 	u32 i, ring_idx;
+ 
+-	/* Disabling Tx napi for a interface with each queue. */
++	/* TX NAPI is disabled by ndo_stop, or was never enabled. */
+ 	for_each_possible_cpu(i) {
+ 		ring_idx = ((port_id - 1) * num_possible_cpus()) + i;
+ 		txcmpl_ring = &edma_ctx->txcmpl_rings[ring_idx];
+ 		if (!txcmpl_ring->napi_added)
+ 			continue;
+ 
+-		napi_disable(&txcmpl_ring->napi);
+ 		netif_napi_del(&txcmpl_ring->napi);
+ 		txcmpl_ring->napi_added = false;
+ 	}
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
+@@ -951,7 +951,6 @@
+ 		if (!rxdesc_ring->napi_added)
+ 			continue;
+ 
+-		napi_disable(&rxdesc_ring->napi);
+ 		netif_napi_del(&rxdesc_ring->napi);
+ 		rxdesc_ring->napi_added = false;
+ 	}
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c
+@@ -333,12 +333,12 @@
+ 	int port_id = port->port_id;
+ 	struct net_device *netdev = edma_ctx->netdev_arr[port_id - 1];
+ 
+-	edma_port_deconfigure(netdev);
+-	edma_port_stats_free(netdev);
+ 	unregister_netdev(netdev);
+-	free_netdev(netdev);
++	edma_port_deconfigure(netdev);
+ 	ppe_port_phylink_destroy(port);
++	edma_port_stats_free(netdev);
+ 	edma_ctx->netdev_arr[port_id - 1] = NULL;
++	free_netdev(netdev);
+ }
+ 
+ /**

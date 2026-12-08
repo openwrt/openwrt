@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Date: Mon, 3 Nov 2026 00:00:00 +0800
+Subject: [PATCH] remoteproc: qcom: wcss-sec: pass IPQ5424 UserPD bootargs
+
+The IPQ5424 root WCSS firmware expects the UserPD firmware load address and
+size in the SMEM bootargs item before it accepts UserPD spawn requests.
+Without these bootargs, ath12k can load the root Q6 firmware but the
+integrated radio times out while waiting for UserPD spawn acknowledgement.
+
+Pass the UserPD firmware information through the QSDK-compatible SMEM 507
+bootargs format when enabled by the device tree. Other WCSS variants keep
+their existing boot path.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+---
+
+--- a/Documentation/devicetree/bindings/remoteproc/qcom,wcss-sec-pil.yaml
++++ b/Documentation/devicetree/bindings/remoteproc/qcom,wcss-sec-pil.yaml
+@@ -58,7 +58,26 @@ properties:
+     maxItems: 1
+     items:
+       - description: A phandle to the TMECom mailbox device node
+ 
++  qcom,bootargs_smem:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: SMEM item used to pass boot arguments to the WCSS firmware
++
++  boot-args:
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    description: Optional byte values preceding the UserPD firmware records
++    items:
++      maximum: 255
++
++  qcom,userpd-bootargs:
++    type: boolean
++    description: Pass UserPD firmware information in the WCSS bootargs
++
++  upd-firmware-names:
++    minItems: 1
++    maxItems: 3
++    description: Firmware names for UserPD images described to the root WCSS
++
+   qcom,smem-states:
+     $ref: /schemas/types.yaml#/definitions/phandle-array
+     description: States used by the AP to signal the remote processor
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -11,6 +11,7 @@
+ #include <linux/mailbox/tmelcom-qmp.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
++#include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+ 
+ #include "qcom_common.h"
+@@ -24,9 +25,34 @@
+ #define MPD_WCSS_PAS_ID			0xd
+ 
+ #define Q6_WAIT_TIMEOUT			(5 * HZ)
++#define WCSS_SMEM_HOST			1
++#define Q6_BOOT_ARGS_SMEM_SIZE		4096
++#define UPD_BOOTARGS_HEADER_TYPE	0x2
+ 
+ #define MAX_FIRMWARE			3
+ 
++enum q6_bootargs_version {
++	VERSION2 = 2,
++};
++
++struct q6_bootargs {
++	__le16 version;
++	__le16 length;
++	u8 data[];
++};
++
++struct bootargs_header {
++	u8 type;
++	u8 length;
++};
++
++struct q6_userpd_bootargs {
++	struct bootargs_header header;
++	u8 pid;
++	__le32 bootaddr;
++	__le32 data_size;
++} __packed;
++
+ struct wcss_sec {
+ 	struct device *dev;
+ 	struct qcom_rproc_glink glink_subdev;
+@@ -49,7 +75,8 @@ struct wcss_data {
+ 	u32 pasid;
+ 	const char *ss_name;
+ 	bool auto_boot;
+ 	bool use_tmelcom;
++	u8 bootargs_version;
+ };
+ 
+ static int wcss_sec_start(struct rproc *rproc)
+@@ -136,6 +163,110 @@ static void *wcss_sec_da_to_va(struct rp
+ 	return wcss->mem_region + offset;
+ }
+ 
++static int wcss_sec_share_bootargs(struct rproc *rproc)
++{
++	struct wcss_sec *wcss = rproc->priv;
++	struct device_node *np = wcss->dev->of_node;
++	struct q6_userpd_bootargs record = {
++		.header.type = UPD_BOOTARGS_HEADER_TYPE,
++		.header.length = sizeof(record) - sizeof(record.header),
++	};
++	struct q6_bootargs *args;
++	const struct firmware *fw;
++	const char *name;
++	void *smem;
++	size_t size, total;
++	ssize_t fw_size;
++	int count, raw = 0, i, ret;
++	u32 id, value;
++	u64 addr;
++	u8 *pos;
++
++	if (!of_property_read_bool(np, "qcom,userpd-bootargs"))
++		return 0;
++
++	if (!wcss->desc->bootargs_version)
++		return -EOPNOTSUPP;
++
++	ret = of_property_read_u32(np, "qcom,bootargs_smem", &id);
++	if (ret)
++		return ret;
++
++	count = of_property_count_strings(np, "upd-firmware-names");
++	if (count < 1 || count > MAX_FIRMWARE)
++		return -EINVAL;
++
++	if (of_property_present(np, "boot-args")) {
++		raw = of_property_count_u32_elems(np, "boot-args");
++		if (raw < 0)
++			return raw;
++	}
++
++	total = sizeof(*args) + (size_t)raw + count * sizeof(record);
++	if (total > Q6_BOOT_ARGS_SMEM_SIZE)
++		return -E2BIG;
++
++	ret = qcom_smem_alloc(WCSS_SMEM_HOST, id, Q6_BOOT_ARGS_SMEM_SIZE);
++	if (ret && ret != -EEXIST)
++		return ret;
++
++	smem = qcom_smem_get(WCSS_SMEM_HOST, id, &size);
++	if (IS_ERR(smem))
++		return PTR_ERR(smem);
++	if (size < total)
++		return -ENOSPC;
++
++	args = kzalloc(total, GFP_KERNEL);
++	if (!args)
++		return -ENOMEM;
++
++	args->version = cpu_to_le16(wcss->desc->bootargs_version);
++	args->length = cpu_to_le16(total - sizeof(*args));
++	pos = args->data;
++	for (i = 0; i < raw; i++) {
++		ret = of_property_read_u32_index(np, "boot-args", i, &value);
++		if (ret)
++			goto out;
++		if (value > U8_MAX) {
++			ret = -ERANGE;
++			goto out;
++		}
++		*pos++ = value;
++	}
++
++	for (i = 0; i < count; i++) {
++		ret = of_property_read_string_index(np, "upd-firmware-names", i, &name);
++		if (ret)
++			goto out;
++		ret = request_firmware(&fw, name, wcss->dev);
++		if (ret)
++			goto out;
++		fw_size = qcom_mdt_get_file_size(fw);
++		if (fw_size < 0) {
++			ret = fw_size;
++			release_firmware(fw);
++			goto out;
++		}
++		addr = rproc_get_boot_addr(rproc, fw);
++		release_firmware(fw);
++		if (addr > U32_MAX || (u64)fw_size > U32_MAX) {
++			ret = -EOVERFLOW;
++			goto out;
++		}
++		record.pid = i + 2;
++		record.bootaddr = cpu_to_le32(addr);
++		record.data_size = cpu_to_le32(fw_size);
++		memcpy(pos, &record, sizeof(record));
++		pos += sizeof(record);
++	}
++
++	memcpy_toio(smem, args, total);
++	ret = 0;
++out:
++	kfree(args);
++	return ret;
++}
++
+ static int wcss_sec_load(struct rproc *rproc, const struct firmware *fw)
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+@@ -139,6 +270,12 @@ static int wcss_sec_load(struct rproc *r
+ 	const struct firmware *fw_hdl;
+ 	int i, ret;
+ 
++	ret = wcss_sec_share_bootargs(rproc);
++	if (ret) {
++		dev_err(wcss->dev, "failed to share bootargs: %d\n", ret);
++		return ret;
++	}
++
+ 	if (wcss->desc->use_tmelcom) {
+ 		wcss->metadata = qcom_mdt_read_metadata(fw, &wcss->metadata_len,
+ 							rproc->firmware, wcss->dev);
+@@ -406,6 +544,7 @@ static const struct wcss_data wcss_sec_i
+ 	.pasid = MPD_WCSS_PAS_ID,
+ 	.ss_name = "q6wcss",
+ 	.use_tmelcom = true,
++	.bootargs_version = VERSION2,
+ };
+ 
+ static const struct wcss_data wcss_sec_ipq9574_res_init = {

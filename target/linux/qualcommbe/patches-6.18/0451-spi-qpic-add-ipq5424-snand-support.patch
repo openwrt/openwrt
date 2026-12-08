@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Date: Mon, 2 Nov 2026 00:00:00 +0800
+Subject: [PATCH] spi: qpic: add IPQ5424 SPI-NAND support
+
+Use the dedicated QPIC SPI-NAND driver on IPQ5424. Use the operational
+register for READID and GET_FEATURE on this controller after the command
+and BAM transaction have completed. Zero is a valid feature value.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/include/linux/mtd/nand-qpic-common.h
++++ b/include/linux/mtd/nand-qpic-common.h
+@@ -451,6 +451,7 @@ struct qcom_nandc_props {
+ 	bool supports_bam;
+ 	bool nandc_part_of_qpic;
+ 	bool qpic_version2;
++	bool ipq5424_snand;
+ 	bool use_codeword_fixup;
+ };
+ 
+--- a/drivers/spi/spi-qpic-snand.c
++++ b/drivers/spi/spi-qpic-snand.c
+@@ -1448,16 +1448,18 @@
+ 		return ret;
+ 	}
+ 
+-	if (copy) {
++	if (copy || copy_ftr) {
++		__le32 data;
++
+ 		qcom_nandc_dev_to_mem(snandc, true);
+-		memcpy(op->data.buf.in, snandc->reg_read_buf, snandc->buf_count);
+-	}
+-
+-	if (copy_ftr) {
+-		qcom_nandc_dev_to_mem(snandc, true);
+-		val = le32_to_cpu(*(__le32 *)snandc->reg_read_buf);
+-		val >>= 8;
+-		memcpy(op->data.buf.in, &val, snandc->buf_count);
++		if (snandc->props->ipq5424_snand)
++			val = readl(snandc->base + (copy ? NAND_READ_ID : NAND_FLASH_FEATURES));
++		else
++			val = le32_to_cpu(snandc->reg_read_buf[0]);
++
++		data = cpu_to_le32(copy ? val : ((u32)val >> 8) & 0xff);
++		memcpy(op->data.buf.in, &data,
++		       min_t(size_t, op->data.nbytes, copy ? sizeof(data) : 1));
+ 	}
+ 
+ 	return 0;
+@@ -1658,7 +1660,18 @@
+ 	.supports_bam = true,
+ };
+ 
++static const struct qcom_nandc_props ipq5424_snandc_props = {
++	.dev_cmd_reg_start = 0x7000,
++	.bam_offset = 0x30000,
++	.supports_bam = true,
++	.ipq5424_snand = true,
++};
++
+ static const struct of_device_id qcom_snandc_of_match[] = {
++	{
++		.compatible = "qcom,ipq5424-snand",
++		.data = &ipq5424_snandc_props,
++	},
+ 	{
+ 		.compatible = "qcom,ipq9574-snand",
+ 		.data = &ipq9574_snandc_props,

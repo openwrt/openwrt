@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: pcs: qcom: match the IPQ5424 Ethernet PCS
+
+The IPQ5424 UNIPHY can use the existing IPQ PCS driver for the
+10GBASE-R, USXGMII and 2500BASE-X modes used on the DR5424S. Match
+the SoC-specific compatible without changing the mode programming
+of the existing IPQ9574 platforms.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/Documentation/devicetree/bindings/net/pcs/qcom,ipq9574-pcs.yaml
++++ b/Documentation/devicetree/bindings/net/pcs/qcom,ipq9574-pcs.yaml
+@@ -77,6 +77,7 @@
+ properties:
+   compatible:
+     enum:
++      - qcom,ipq5424-pcs
+       - qcom,ipq9574-pcs
+ 
+   reg:
+--- a/drivers/net/pcs/pcs-qcom-ipq9574.c
++++ b/drivers/net/pcs/pcs-qcom-ipq9574.c
+@@ -1197,6 +1197,7 @@
+ }
+ 
+ static const struct of_device_id ipq9574_pcs_of_mtable[] = {
++	{ .compatible = "qcom,ipq5424-pcs" },
+ 	{ .compatible = "qcom,ipq9574-pcs" },
+ 	{ /* sentinel */ },
+ };

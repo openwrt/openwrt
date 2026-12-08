@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: ethernet: qcom: ppe: defer probe until port MAC is available
+
+Check port MAC addresses before bringing up EDMA so an NVMEM provider that probes later does not cause a random address to be used.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe.c
+@@ -10,6 +10,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_net.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+@@ -253,6 +254,29 @@
+ 	return reset_control_deassert(rstc);
+ }
+ 
++/* Defer before clocks and EDMA if a declared MAC provider is not ready. */
++static int ppe_check_port_mac_addresses(struct device *dev)
++{
++	struct device_node *ports __free(device_node) =
++		of_get_child_by_name(dev->of_node, "ethernet-ports");
++	u8 addr[ETH_ALEN];
++	int ret;
++
++	if (!ports)
++		return 0;
++
++	for_each_available_child_of_node_scoped(ports, port) {
++		if (of_property_match_string(port, "nvmem-cell-names", "mac-address") < 0)
++			continue;
++		ret = of_get_mac_address(port, addr);
++		if (ret == -EPROBE_DEFER || ret == -ENOMEM)
++			return dev_err_probe(dev, ret, "MAC address for %pOFn not ready\n",
++					     port);
++	}
++
++	return 0;
++}
++
+ static int qcom_ppe_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -264,6 +288,10 @@
+ 	data = of_device_get_match_data(dev);
+ 	if (!data)
+ 		return dev_err_probe(dev, -EINVAL, "PPE no match data provided\n");
++
++	ret = ppe_check_port_mac_addresses(dev);
++	if (ret)
++		return ret;
+ 
+ 	ppe_dev = devm_kzalloc(dev,
+ 			       struct_size(ppe_dev, icc_paths, data->num_icc_paths),

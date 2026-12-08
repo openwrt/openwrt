@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: ethernet: qcom: ppe: unwind initialized ports safely
+
+After a port setup failure the EDMA cleanup loop leaves the index at
+-1. The clock cleanup loop then treats that index as true and steps
+outside the port array. Also, failures before EDMA setup can skip the
+cleanup of previously configured ports.
+
+Keep the index as the number of fully initialized ports. Deinitialize
+the failed port's clocks only if its clock initialization succeeded,
+then tear down the completed ports in reverse order.
+
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
+@@ -1367,13 +1367,13 @@
+ 		ret = of_property_read_u32(port_node, "reg", &port);
+ 		if (ret) {
+ 			dev_err(ppe_dev->dev, "Failed to get port id\n");
+-			goto err_port_node;
++			goto err_ports;
+ 		}
+ 
+ 		ret = of_get_phy_mode(port_node, &phy_mode);
+ 		if (ret) {
+ 			dev_err(ppe_dev->dev, "Failed to get phy mode\n");
+-			goto err_port_node;
++			goto err_ports;
+ 		}
+ 
+ 		ppe_ports->port[i].ppe_dev = ppe_dev;
+@@ -1385,20 +1385,19 @@
+ 		ret = ppe_port_clock_init(&ppe_ports->port[i]);
+ 		if (ret) {
+ 			dev_err(ppe_dev->dev, "Failed to initialize port clocks\n");
+-			goto err_port_clk;
++			goto err_ports;
+ 		}
+ 
+ 		ret = ppe_port_mac_hw_init(&ppe_ports->port[i]);
+ 		if (ret) {
+ 			dev_err(ppe_dev->dev, "Failed to initialize MAC hardware\n");
+-			goto err_port_node;
++			goto err_port_clk;
+ 		}
+ 
+ 		ret = edma_port_setup(&ppe_ports->port[i]);
+ 		if (ret) {
+ 			dev_err(ppe_dev->dev, "QCOM EDMA port setup failed\n");
+-			i--;
+-			goto err_port_setup;
++			goto err_port_clk;
+ 		}
+ 
+ 		i++;
+@@ -1407,20 +1406,15 @@
+ 	of_node_put(ports_node);
+ 	return 0;
+ 
+-err_port_setup:
+-	/* Destroy edma ports created till now */
+-	while (i >= 0) {
+-		edma_port_destroy(&ppe_ports->port[i]);
+-		i--;
+-	}
+-
+ err_port_clk:
+-	while (i) {
++	ppe_port_clock_deinit(&ppe_ports->port[i]);
++err_ports:
++	while (i > 0) {
+ 		i--;
++		edma_port_destroy(&ppe_ports->port[i]);
+ 		ppe_port_clock_deinit(&ppe_ports->port[i]);
+ 	}
+ 
+-err_port_node:
+ 	of_node_put(port_node);
+ err_ports_node:
+ 	of_node_put(ports_node);

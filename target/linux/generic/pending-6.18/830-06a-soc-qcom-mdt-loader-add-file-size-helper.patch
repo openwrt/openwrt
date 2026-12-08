@@ -1,0 +1,73 @@
+From 13945806efaa98d07bf2e08df1db8fe409904b58 Mon Sep 17 00:00:00 2001
+From: Sridharan S N <quic_sridsn@qti.qualcomm.com>
+Date: Wed, 29 Nov 2023 15:31:31 +0530
+Subject: [PATCH] soc: qcom: mdt_loader: add support to get MDT file size
+
+The IPQ5424 WCSS root firmware needs the UserPD file size in its
+boot arguments. Add a helper that reports the size covered by the
+loadable file segments.
+
+Signed-off-by: Sridharan S N <quic_sridsn@qti.qualcomm.com>
+
+--- a/drivers/soc/qcom/mdt_loader.c
++++ b/drivers/soc/qcom/mdt_loader.c
+@@ -137,6 +137,50 @@
+ 	return min_addr < max_addr ? max_addr - min_addr : -EINVAL;
+ }
+ EXPORT_SYMBOL_GPL(qcom_mdt_get_size);
++
++/**
++ * qcom_mdt_get_file_size() - acquire size of the file region
++ * @fw:		firmware object for the mdt file
++ *
++ * Returns size of the loaded firmware blob, or -EINVAL on failure.
++ */
++ssize_t qcom_mdt_get_file_size(const struct firmware *fw)
++{
++	const struct elf32_phdr *phdrs;
++	const struct elf32_phdr *phdr;
++	const struct elf32_hdr *ehdr;
++	u64 min_addr = U64_MAX, max_addr = 0;
++	int i;
++
++	if (!mdt_header_valid(fw))
++		return -EINVAL;
++
++	ehdr = (struct elf32_hdr *)fw->data;
++	phdrs = (struct elf32_phdr *)(fw->data + ehdr->e_phoff);
++
++	for (i = 0; i < ehdr->e_phnum; i++) {
++		u64 end;
++
++		phdr = &phdrs[i];
++
++		if (!mdt_phdr_loadable(phdr))
++			continue;
++
++		if (phdr->p_paddr < min_addr)
++			min_addr = phdr->p_paddr;
++
++		end = (u64)phdr->p_paddr + phdr->p_filesz;
++		max_addr = max(max_addr, end);
++	}
++
++	if (min_addr >= max_addr)
++		return -EINVAL;
++	if (max_addr - min_addr > SSIZE_MAX)
++		return -EOVERFLOW;
++
++	return max_addr - min_addr;
++}
++EXPORT_SYMBOL_GPL(qcom_mdt_get_file_size);
+ 
+ /**
+  * qcom_mdt_read_metadata() - read header and metadata from mdt or mbn
+--- a/include/linux/soc/qcom/mdt_loader.h
++++ b/include/linux/soc/qcom/mdt_loader.h
+@@ -17,5 +17,6 @@
+ 
+ ssize_t qcom_mdt_get_size(const struct firmware *fw);
++ssize_t qcom_mdt_get_file_size(const struct firmware *fw);
+ int qcom_mdt_pas_init(struct device *dev, const struct firmware *fw,
+ 		      const char *fw_name, int pas_id, phys_addr_t mem_phys,
+ 		      struct qcom_scm_pas_metadata *pas_metadata_ctx);
