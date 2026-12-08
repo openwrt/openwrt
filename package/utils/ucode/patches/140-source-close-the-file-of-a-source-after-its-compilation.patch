@@ -1,0 +1,431 @@
+From f473bdd4f95636583524a00a05665aae79e0d2db Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Tue, 8 Dec 2026 00:59:30 +0100
+Subject: [PATCH] source: close the file of a source after its compilation
+
+A source keeps its file open until the source is released, and a program
+holds its sources for as long as it lives. Each live program thus holds
+one open file per source file. Programs loaded at runtime by include(),
+render(), loadfile() or require() are only released by the garbage
+collector, so a loop of includes, or a large template render such as the
+fw4 ruleset, runs into the limit on open files before a collection runs.
+Processes that re-exec themselves, like rpcd on reload, additionally
+carry the files of the previous image along.
+
+After the compilation, the file only serves the text for error messages.
+Close it when the compilation of a program or of a statically imported
+module ends, and when the sources named by a precompiled program are
+loaded. Read the text for the error context again from the path of the
+source. The file can be gone or changed by then; the message then has no
+source context or shows the text of the current file. The file is opened
+again without blocking, so that a path replaced by a FIFO cannot stall
+an error report.
+
+include(), render() and static imports resolve to absolute paths. A
+source loaded by a relative path, e.g. by loadfile() or from the command
+line, is opened again relative to the current working directory; after a
+chdir() or chroot() its error context may be missing or show the text of
+another file. Buffer sources and files that cannot be positioned, like
+pipes, keep their file open as before. Mark source file handles
+close-on-exec as well.
+
+The layout of uc_source_t and the exported symbols are unchanged.
+
+This is a backport of the semantics of upstream commit 1dd1f88c
+("source: close the file of a source after its compilation"), which
+builds on a reworked source API.
+
+Ref: https://github.com/openwrt/openwrt/issues/24598
+Ref: https://github.com/openwrt/openwrt/issues/27149
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ compiler.c                                    |  32 ++++-
+ include/ucode/source.h                        |   3 +
+ lib.c                                         |  19 ++-
+ program.c                                     |   3 +
+ source.c                                      |  71 +++++++++++
+ tests/custom/04_modules/17_source_file_closed | 111 ++++++++++++++++++
+ types.c                                       |   5 +-
+ 7 files changed, 237 insertions(+), 7 deletions(-)
+ create mode 100644 tests/custom/04_modules/17_source_file_closed
+
+diff --git a/compiler.c b/compiler.c
+index 1f468cac..1f634d90 100644
+--- a/compiler.c
++++ b/compiler.c
+@@ -3573,7 +3573,7 @@ uc_compiler_compile_module_source(uc_compiler_t *compiler, const char *modname,
+ 	};
+ 
+ 	size_t i, load_idx = 0, n_imports = 0;
+-	bool loaded = false;
++	bool loaded = false, res;
+ 	uc_value_t *import;
+ 	ssize_t slot;
+ 
+@@ -3600,17 +3600,32 @@ uc_compiler_compile_module_source(uc_compiler_t *compiler, const char *modname,
+ 	}
+ 
+ 	if (!loaded) {
++		if (!uc_source_open(source)) {
++			if (errp)
++				xasprintf(errp, "Unable to open source file %s: %s\n",
++					source->filename, strerror(errno));
++
++			return false;
++		}
++
+ 		/* We do not yet support linking precompiled modules at compile time,
+ 		   turn static import operation into dynamic load one. */
+-		if (uc_source_type_test(source) == UC_SOURCE_TYPE_PRECOMPILED)
++		if (uc_source_type_test(source) == UC_SOURCE_TYPE_PRECOMPILED) {
++			uc_source_close(source);
++
+ 			return uc_compiler_compile_dynload(compiler, modname, imports);
++		}
+ 
+ 		load_idx = uc_program_function_id(compiler->program,
+ 			uc_program_function_last(compiler->program)) + 1;
+ 
+ 		source->exports.offset = (size_t)-1;
+ 
+-		if (!uc_compile_from_source(&config, source, compiler->program, errp))
++		res = uc_compile_from_source(&config, source, compiler->program, errp);
++
++		uc_source_close(source);
++
++		if (!res)
+ 			return false;
+ 
+ 		source->exports.offset = uc_compiler_get_exportnum(compiler) - source->exports.count;
+@@ -4141,6 +4156,14 @@ uc_compile(uc_parse_config_t *config, uc_source_t *source, char **errp)
+ 	if (!config)
+ 		config = &uc_default_parse_config;
+ 
++	if (!uc_source_open(source)) {
++		if (errp)
++			xasprintf(errp, "Unable to open source file %s: %s\n",
++				source->filename, strerror(errno));
++
++		return NULL;
++	}
++
+ 	switch (uc_source_type_test(source)) {
+ 	case UC_SOURCE_TYPE_PLAIN:
+ 		prog = uc_compile_from_source(config, source, NULL, errp);
+@@ -4157,5 +4180,8 @@ uc_compile(uc_parse_config_t *config, uc_source_t *source, char **errp)
+ 		break;
+ 	}
+ 
++	/* the file is only read again for the context of an error message */
++	uc_source_close(source);
++
+ 	return prog;
+ }
+diff --git a/include/ucode/source.h b/include/ucode/source.h
+index 92011d8d..5a5cef00 100644
+--- a/include/ucode/source.h
++++ b/include/ucode/source.h
+@@ -49,6 +49,9 @@ uc_source_put(uc_source_t *source) {
+ 
+ __hidden uc_source_type_t uc_source_type_test(uc_source_t *source);
+ 
++__hidden bool uc_source_open(uc_source_t *source);
++__hidden void uc_source_close(uc_source_t *source);
++
+ __hidden void uc_source_line_next(uc_source_t *source);
+ __hidden void uc_source_line_update(uc_source_t *source, size_t off);
+ 
+diff --git a/lib.c b/lib.c
+index a3d11d8d..a3330cb6 100644
+--- a/lib.c
++++ b/lib.c
+@@ -125,16 +125,26 @@ source_filename(uc_source_t *src, uint32_t line)
+ bool
+ uc_source_context_format(uc_stringbuf_t *buf, uc_source_t *src, size_t off, bool compact)
+ {
++	bool truncated, reopened;
+ 	size_t len, rlen;
+-	bool truncated;
+ 	char line[256];
+ 	long srcpos;
+ 	int eline;
+ 
++	/* the file of a compiled source is closed, read it again by its path */
++	reopened = !src->fp;
++
++	if (!uc_source_open(src))
++		return false;
++
+ 	srcpos = ftell(src->fp);
+ 
+-	if (srcpos == -1)
++	if (srcpos == -1) {
++		if (reopened)
++			uc_source_close(src);
++
+ 		return false;
++	}
+ 
+ 	fseek(src->fp, 0, SEEK_SET);
+ 
+@@ -163,7 +173,10 @@ uc_source_context_format(uc_stringbuf_t *buf, uc_source_t *src, size_t off, bool
+ 		eline += !truncated;
+ 	}
+ 
+-	fseek(src->fp, srcpos, SEEK_SET);
++	if (reopened)
++		uc_source_close(src);
++	else
++		fseek(src->fp, srcpos, SEEK_SET);
+ 
+ 	return true;
+ }
+diff --git a/program.c b/program.c
+index ec65d387..e5d34346 100644
+--- a/program.c
++++ b/program.c
+@@ -701,6 +701,9 @@ read_sourceinfo(uc_source_t *input, uint32_t flags, char **errp, uc_program_t *p
+ 					fprintf(stderr, "Unable to open source file %s: %s\n", path, strerror(errno));
+ 					source = uc_source_new_buffer(path, xstrdup(""), 0);
+ 				}
++
++				/* only needed for the context of error messages */
++				uc_source_close(source);
+ 			}
+ 
+ 			if (!read_vector(input->fp, &source->lineinfo, "sourceinfo lineinfo", errp)) {
+diff --git a/source.c b/source.c
+index e23c24da..0ad3f85f 100644
+--- a/source.c
++++ b/source.c
+@@ -16,11 +16,30 @@
+ 
+ #include <string.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
+ 
+ #include "ucode/source.h"
+ #include "ucode/platform.h"
+ 
+ 
++/* A file source is only read while it is compiled; afterwards, its text is
++ * merely needed to show the context of an error. To not hold one open file
++ * per loaded source for the lifetime of a program, the file is closed after
++ * the compilation and opened again by its path when its text is needed.
++ *
++ * include(), render() and static imports use absolute paths. A source loaded
++ * by a relative path is opened again relative to the current working
++ * directory, so after a chdir() its error context may be missing or wrong.
++ *
++ * Buffer sources and files that cannot be positioned, like pipes, keep their
++ * file open as before. */
++static bool
++uc_source_reopenable(uc_source_t *source)
++{
++	return (!source->buffer && source->filename);
++}
++
+ uc_source_t *
+ uc_source_new_file(const char *path)
+ {
+@@ -30,6 +49,9 @@ uc_source_new_file(const char *path)
+ 	if (!fp)
+ 		return NULL;
+ 
++	/* keep the handle out of exec()ed images */
++	fcntl(fileno(fp), F_SETFD, FD_CLOEXEC);
++
+ 	src = xalloc(ALIGN(sizeof(*src)) + strlen(path) + 1);
+ 
+ 	src->header.type = UC_SOURCE;
+@@ -46,6 +68,55 @@ uc_source_new_file(const char *path)
+ 	return src;
+ }
+ 
++/* Make sure that the file of a source is open, opening it again by its path
++ * if it was closed after its compilation. The file is opened non-blocking,
++ * so that a path which has been replaced by a FIFO in the meantime does not
++ * stall the caller. */
++bool
++uc_source_open(uc_source_t *source)
++{
++	int fd;
++
++	if (source->fp)
++		return true;
++
++	if (!uc_source_reopenable(source)) {
++		errno = EBADF;
++
++		return false;
++	}
++
++	fd = open(source->filename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++
++	if (fd == -1)
++		return false;
++
++	source->fp = fdopen(fd, "rb");
++
++	if (!source->fp) {
++		close(fd);
++
++		return false;
++	}
++
++	return true;
++}
++
++/* Close the file of a source that can be opened again by its path. */
++void
++uc_source_close(uc_source_t *source)
++{
++	if (!source || !source->fp || !uc_source_reopenable(source))
++		return;
++
++	/* the content of a pipe cannot be read again */
++	if (lseek(fileno(source->fp), 0, SEEK_CUR) == -1)
++		return;
++
++	fclose(source->fp);
++	source->fp = NULL;
++}
++
+ uc_source_t *
+ uc_source_new_buffer(const char *name, char *buf, size_t len)
+ {
+diff --git a/tests/custom/04_modules/17_source_file_closed b/tests/custom/04_modules/17_source_file_closed
+new file mode 100644
+index 00000000..de6e361f
+--- /dev/null
++++ b/tests/custom/04_modules/17_source_file_closed
+@@ -0,0 +1,111 @@
++A source holds its file open only while it is compiled. A live program
++thus holds no open file, also not for the modules that it imports. The text
++for an error message is read again from the path of the source. If that file
++is gone, the message has no source context. A source loaded by a relative
++path is read again relative to the current working directory, so its text
++is not found after the working directory changed.
++
++-- Testcase --
++import * as fs from 'fs';
++
++function open_files() {
++	return length(fs.lsdir("/proc/self/fd"));
++}
++
++function raise(label, fn, text) {
++	try {
++		fn();
++	}
++	catch (e) {
++		print(label, ": ", e.message, ", line ", e.stacktrace[0].line,
++		      index(e.stacktrace[0].context, text) < 0 ? ", no source text\n" : ", with source text\n");
++	}
++}
++
++fs.mkdir("files");
++
++const dir = fs.getcwd() + "/files";
++let fds = open_files();
++let held = [];
++
++for (let i = 0; i < 100; i++) {
++	fs.writefile(`${dir}/mod${i}.uc`, "export const value = 1;\n");
++	fs.writefile(`${dir}/root${i}.uc`, `import { value } from './mod${i}.uc';\nreturn value;\n`);
++	push(held, loadfile(`${dir}/root${i}.uc`));
++}
++
++print("open files for 100 live programs: ", open_files() - fds, "\n");
++
++const code = "let o = {};\n\nreturn {\n\tstore: () => null.x = 1,\n\tcall: () => o.missing()\n};\n";
++
++fs.writefile(`${dir}/fail.uc`, code);
++
++let fail = loadfile(`${dir}/fail.uc`)();
++
++raise("store", fail.store, "null.x = 1");
++raise("call", fail.call, "o.missing()");
++
++fs.chdir(dir);
++raise("store, other directory", fail.store, "null.x = 1");
++fs.chdir("..");
++
++fs.unlink(`${dir}/fail.uc`);
++
++raise("store, file removed", fail.store, "null.x = 1");
++raise("call, file removed", fail.call, "o.missing()");
++
++fs.writefile(`${dir}/broken.uc`, "let x = 1;\nlet = 2;\n");
++
++try {
++	loadfile(`${dir}/broken.uc`);
++}
++catch (e) {
++	print(replace(e.message, dir, "files"));
++}
++
++print("open files after absolute loads: ", open_files() - fds, "\n");
++
++fs.writefile("files/relative.uc", code);
++
++let rel = loadfile("files/relative.uc")();
++
++print("open files for a relative load: ", open_files() - fds, "\n");
++
++raise("relative", rel.store, "null.x = 1");
++
++fs.chdir(dir);
++raise("relative, other directory", rel.store, "null.x = 1");
++fs.chdir("..");
++
++print("open files at the end: ", open_files() - fds, "\n");
++
++for (let f in fs.lsdir("files"))
++	fs.unlink(`files/${f}`);
++
++fs.rmdir("files");
++-- End --
++
++-- Args --
++-R
++-- End --
++
++-- Expect stdout --
++open files for 100 live programs: 0
++store: attempt to set property on null value, line 4, with source text
++call: left-hand side is not a function, line 5, with source text
++store, other directory: attempt to set property on null value, line 4, with source text
++store, file removed: attempt to set property on null value, line 4, no source text
++call, file removed: left-hand side is not a function, line 5, no source text
++Unable to compile source file 'files/broken.uc':
++
++  | Syntax error: Expecting variable name
++  | In line 2, byte 5:
++  |
++  |  `let = 2;`
++  |       ^-- Near here
++open files after absolute loads: 0
++open files for a relative load: 0
++relative: attempt to set property on null value, line 4, with source text
++relative, other directory: attempt to set property on null value, line 4, no source text
++open files at the end: 0
++-- End --
+diff --git a/types.c b/types.c
+index cdc39b88..b801d781 100644
+--- a/types.c
++++ b/types.c
+@@ -370,7 +370,10 @@ ucv_free(uc_value_t *uv, bool retain)
+ 
+ 		uc_vector_clear(&source->lineinfo);
+ 		uc_vector_clear(&source->exports);
+-		fclose(source->fp);
++
++		if (source->fp)
++			fclose(source->fp);
++
+ 		free(source->buffer);
+ 		break;
+ 	}
