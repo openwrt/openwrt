@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -3226,6 +3226,11 @@ struct wpa_mlo_signal_info {
+@@ -3229,6 +3229,11 @@ struct wpa_mlo_signal_info {
   *	applies there (IEEE Std 802.11be-2024, 35.3.6.4)
   * @add_link_ies_len: Array of lengths of add_link_ies in octets
   * @delete_links: Bitmask of links to be removed
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  struct wpa_mlo_reconfig_info {
  	u16 add_links;
-@@ -3234,6 +3239,9 @@ struct wpa_mlo_reconfig_info {
+@@ -3237,6 +3242,9 @@ struct wpa_mlo_reconfig_info {
  	const u8 *add_link_ies[MAX_NUM_MLD_LINKS];
  	size_t add_link_ies_len[MAX_NUM_MLD_LINKS];
  	u16 delete_links;

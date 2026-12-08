@@ -1,0 +1,526 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 12:20:00 +0100
+Subject: [PATCH] AP MLD: announce a link removal in a nontransmitted BSSID
+ profile
+
+Where an affiliated AP of an AP MLD is a nontransmitted BSSID, the
+Reconfiguration Multi-Link element of a removal of that AP MLD goes into
+the Nontransmitted BSSID Profile of that AP in the Beacon and Probe
+Response frames of the transmitted BSSID (IEEE Std 802.11be-2024,
+35.3.6.3). In a multi-link probe response for that AP MLD, the element
+stays in the profile, and the Basic Multi-Link element in the frame body
+names the AP MLD. hostapd built the element in the frame body only, so
+it refused a removal where another link of the AP MLD is a
+nontransmitted BSSID.
+
+Put the element of the AP MLD of each nontransmitted BSSID into its
+profile, and leave it out of the frame body of a probe response for that
+AP MLD. Where the driver declares NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
+it counts the AP Removal Timer in the profile, so a removal beside such a
+link goes on. The removal is refused where the element would change the
+Multiple BSSID elements of the Beacon frames of a set: their number, a
+profile left out, or with EMA the element of a profile. The check runs
+the split of hostapd_eid_mbssid_len() with the octets of the element
+added to each nontransmitted profile of the AP MLD. A removal of the
+nontransmitted BSSID itself stays refused.
+
+When the removed link expires, a nontransmitted partner link drops the
+element with a Beacon update of its transmitted BSSID, as a transmitted
+partner link drops it from its own beacon.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -790,7 +790,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ 
+ 	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	len = hostapd_eid_mbssid_len(tx_bss, WLAN_FC_STYPE_BEACON, &elem_count,
+-				     NULL, 0, NULL, false, &rnr_len);
++				     NULL, 0, NULL, false, true, &rnr_len);
+ 	if (!len || (iface->conf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 		     elem_count > iface->ema_max_periodicity))
+ 		goto fail;
+@@ -815,7 +815,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ 
+ 	end = hostapd_eid_mbssid(tx_bss, elem, elem + len, WLAN_FC_STYPE_BEACON,
+ 				 elem_count, elem_offset, NULL, 0, NULL, false,
+-				 rnr_elem,
++				 true, rnr_elem,
+ 				 &rnr_elem_count, rnr_elem_offset, rnr_len);
+ 
+ #ifdef CONFIG_IEEE80211BE
+@@ -964,7 +964,8 @@ static u16 hostapd_ml_probe_links(const
+ /* The Basic Multi-Link element of hapd in a Probe Response frame carries the
+  * Per-STA Profiles of a channel switch also in an ML Probe Response frame, for
+  * the switching links whose complete profiles it does not carry (IEEE Std
+- * 802.11be-2024, 35.3.11) */
++ * 802.11be-2024, 35.3.11). The Reconfiguration Multi-Link element of a
++ * nontransmitted BSSID goes into its profile (35.3.6.3). */
+ static size_t hostapd_probe_resp_ml_len(struct hostapd_data *hapd,
+ 					struct mld_info *info,
+ 					bool include_mld_id, bool tmpl)
+@@ -974,6 +975,7 @@ static size_t hostapd_probe_resp_ml_len(
+ 
+ 	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
+ 	len = hostapd_eid_eht_ml_beacon_len(hapd, info, include_mld_id, tmpl,
++					    hostapd_mbssid_get_tx_bss(hapd) == hapd,
+ 					    &cs);
+ 	hostapd_ml_cs_profiles_free(&cs);
+ 
+@@ -993,6 +995,7 @@ static u8 * hostapd_probe_resp_ml(struct
+ 
+ 	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
+ 	pos = hostapd_eid_eht_ml_beacon(hapd, info, pos, include_mld_id, tmpl,
++					hostapd_mbssid_get_tx_bss(hapd) == hapd,
+ 					&cs);
+ 	if (params)
+ 		hostapd_ml_cs_profiles_offs(&cs, start - (u8 *) params->resp,
+@@ -1078,7 +1081,7 @@ static size_t hostapd_probe_resp_elems_l
+ 					 params->known_bss,
+ 					 params->known_bss_len,
+ 					 params->ssid_bss, !!params->mld_info,
+-					 NULL);
++					 !params->req, NULL);
+ 	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
+ 				      !params->req);
+ 
+@@ -1174,7 +1177,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 				 WLAN_FC_STYPE_PROBE_RESP, 0,
+ 				 NULL, params->known_bss, params->known_bss_len,
+ 				 params->ssid_bss, !!params->mld_info,
+-				 NULL, NULL, NULL, 0);
++				 !params->req, NULL, NULL, NULL, 0);
+ 	pos = hostapd_eid_rm_enabled_capab(hapd, pos, epos - pos);
+ 	pos = hostapd_get_mde(hapd, pos, epos - pos);
+ 
+@@ -2885,7 +2888,7 @@ int ieee802_11_build_ap_params(struct ho
+ 			hostapd_ml_cs_profiles_build(hapd, &cs, 0);
+ 			tailpos = hostapd_eid_eht_ml_beacon(hapd, NULL,
+ 							    tailpos, false,
+-							    true, &cs);
++							    true, true, &cs);
+ 			hostapd_ml_cs_profiles_offs(&cs, ml_pos - tail,
+ 						    params->sta_prof_cntdwn_offs);
+ 			hostapd_ml_cs_profiles_free(&cs);
+@@ -3897,7 +3900,7 @@ fail:
+ 
+ /* The Beacon frames of the transmitted BSS carry the profile of a
+  * nontransmitted BSS and the RNR of its AP MLD */
+-static void hostapd_mbssid_tx_beacon_update(struct hostapd_data *hapd)
++void hostapd_mbssid_tx_beacon_update(struct hostapd_data *hapd)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -16,6 +16,7 @@ void handle_probe_req(struct hostapd_dat
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+ 		      int ssi_signal, bool no_sta);
+ void ieee802_11_set_beacon_per_bss_only(struct hostapd_data *hapd);
++void hostapd_mbssid_tx_beacon_update(struct hostapd_data *hapd);
+ int ieee802_11_set_beacon(struct hostapd_data *hapd);
+ int ieee802_11_start_beacon(struct hostapd_data *hapd);
+ bool ieee802_11_beacon_held(struct hostapd_data *hapd);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -1439,8 +1439,10 @@ static void hostapd_link_remove_beacon_d
+ 		   "MLD: link_id=%u drops the removal of link_id=%u from its beacon",
+ 		   link_id, hapd->mld_link_id);
+ 	link_bss = hostapd_mld_get_link_bss(hapd, link_id);
+-	if (link_bss && link_bss->started && link_bss->beacon_set_done)
++	if (link_bss && link_bss->started && link_bss->beacon_set_done) {
+ 		ieee802_11_set_beacon_per_bss_only(link_bss);
++		hostapd_mbssid_tx_beacon_update(link_bss);
++	}
+ }
+ 
+ 
+@@ -1632,7 +1634,32 @@ hostapd_link_remove_nontx_partner(struct
+ 
+ 	for_each_mld_link(link_bss, hapd) {
+ 		if (link_bss != hapd &&
+-		    hostapd_mbssid_get_tx_bss(link_bss) != link_bss)
++		    hostapd_mbssid_get_tx_bss(link_bss) != link_bss &&
++		    !(link_bss->iface->drv_flags2 &
++		      WPA_DRIVER_FLAGS2_MBSSID_AP_REMOVAL))
++			return link_bss;
++	}
++
++	return NULL;
++}
++
++
++/* The element of a removal goes into the profile of each nontransmitted BSSID
++ * of the AP MLD, also of the removed link. Returns one whose set would change
++ * its Multiple BSSID elements with it, or NULL. */
++static struct hostapd_data *
++hostapd_link_remove_profile_full(struct hostapd_data *hapd)
++{
++	struct hostapd_data *link_bss;
++	size_t len;
++
++	/* A Per-STA Profile (7), and the element header (3), Multi-Link Control
++	 * (2) and Common Info (1) where the profile holds no element yet */
++	len = hostapd_eid_eht_reconf_ml_len(hapd, true) ? 7 : 3 + 2 + 1 + 7;
++
++	for_each_mld_link(link_bss, hapd) {
++		if (hostapd_mbssid_get_tx_bss(link_bss) != link_bss &&
++		    !hostapd_mbssid_profile_fits(link_bss, len))
+ 			return link_bss;
+ 	}
+ 
+@@ -1681,8 +1708,8 @@ static bool hostapd_link_remove_allowed(
+ 		return false;
+ 
+ 	/* The Reconfiguration Multi-Link element of a nontransmitted BSSID
+-	 * goes into its profile (IEEE Std 802.11be-2024, 35.3.6.3), which
+-	 * hostapd does not build. */
++	 * goes into its profile (IEEE Std 802.11be-2024, 35.3.6.3), whose
++	 * AP Removal Timer only a driver with MBSSID_AP_REMOVAL counts. */
+ 	nontx = hostapd_link_remove_nontx_partner(hapd);
+ 	if (nontx) {
+ 		wpa_printf(MSG_DEBUG,
+@@ -1690,6 +1717,14 @@ static bool hostapd_link_remove_allowed(
+ 			   hapd->mld_link_id, nontx->mld_link_id);
+ 		return false;
+ 	}
++
++	nontx = hostapd_link_remove_profile_full(hapd);
++	if (nontx) {
++		wpa_printf(MSG_DEBUG,
++			   "MLD: Do not remove link_id=%u, the profile of link_id=%u has no room for the announcement",
++			   hapd->mld_link_id, nontx->mld_link_id);
++		return false;
++	}
+ 
+ 	if (!hostapd_link_remove_partner(hapd, NULL)) {
+ 		wpa_printf(MSG_DEBUG,
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -13355,15 +13355,24 @@ static size_t hostapd_mbssid_ml_cs(struc
+ 
+ 	return len;
+ }
++
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
++/* A profile with octets that a change would add to it */
++struct mbssid_profile_grow {
++	const struct hostapd_data *bss;
++	size_t len;
++};
++
++
+ static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
+ 					  u32 frame_type, size_t *bss_index,
+ 					  const u8 *known_bss,
+ 					  size_t known_bss_len,
+ 					  struct hostapd_data *ssid_bss,
+-					  bool ml_probe_resp)
++					  bool ml_probe_resp, bool tmpl,
++					  const struct mbssid_profile_grow *grow)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t len, i, tx_xrate_len;
+@@ -13449,6 +13458,8 @@ static size_t hostapd_eid_mbssid_elem_le
+ 			hostapd_ml_cs_profiles_free(&cs);
+ 		}
+ 
++		nontx_profile_len += hostapd_eid_eht_reconf_ml_len(bss, tmpl);
++
+ 		nontx_profile_len += hostapd_mbssid_ttlm(
+ 			bss, tx_bss, frame_type, ie_count, buf,
+ 			&non_inherit_ttlm, &ttlm_reserve);
+@@ -13458,6 +13469,9 @@ static size_t hostapd_eid_mbssid_elem_le
+ 			nontx_profile_len += 4 + ie_count + 1 +
+ 				non_inherit_ttlm;
+ 
++		if (grow && grow->bss == bss)
++			nontx_profile_len += grow->len;
++
+ 		nontx_profile_len += ttlm_reserve + cs_reserve;
+ 		if (len + nontx_profile_len > 255) {
+ 			wpa_printf(MSG_DEBUG,
+@@ -13476,11 +13490,16 @@ static size_t hostapd_eid_mbssid_elem_le
+ }
+ 
+ 
+-size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
+-			      u8 *elem_count, const u8 *known_bss,
+-			      size_t known_bss_len,
+-			      struct hostapd_data *ssid_bss,
+-			      bool ml_probe_resp, size_t *rnr_len)
++/* ends, where given, takes the BSS index after the last profile of each
++ * Multiple BSSID element of a Beacon frame */
++static size_t
++hostapd_eid_mbssid_split_len(struct hostapd_data *hapd_probed, u32 frame_type,
++			     u8 *elem_count, const u8 *known_bss,
++			     size_t known_bss_len,
++			     struct hostapd_data *ssid_bss,
++			     bool ml_probe_resp, bool tmpl, size_t *rnr_len,
++			     const struct mbssid_profile_grow *grow,
++			     size_t *ends)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t len = 0, bss_index = 1;
+@@ -13522,10 +13541,13 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 		len += hostapd_eid_mbssid_elem_len(hapd_probed, frame_type,
+ 						   &bss_index, known_bss,
+ 						   known_bss_len, ssid_bss,
+-						   ml_probe_resp);
++						   ml_probe_resp, tmpl, grow);
+ 
+-		if (frame_type == WLAN_FC_STYPE_BEACON)
++		if (frame_type == WLAN_FC_STYPE_BEACON) {
++			if (ends)
++				ends[*elem_count] = bss_index;
+ 			*elem_count += 1;
++		}
+ 		if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED && rnr_len) {
+ 			size_t rnr_cur_len = 0;
+ 			struct mbssid_ie_profiles skip_profiles = {
+@@ -13551,12 +13573,65 @@ size_t hostapd_eid_mbssid_len(struct hos
+ }
+ 
+ 
++size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
++			      u8 *elem_count, const u8 *known_bss,
++			      size_t known_bss_len,
++			      struct hostapd_data *ssid_bss,
++			      bool ml_probe_resp, bool tmpl, size_t *rnr_len)
++{
++	return hostapd_eid_mbssid_split_len(hapd_probed, frame_type,
++					    elem_count, known_bss,
++					    known_bss_len, ssid_bss,
++					    ml_probe_resp, tmpl, rnr_len,
++					    NULL, NULL);
++}
++
++
++/* Whether len octets more in the profile of the nontransmitted BSS bss keep
++ * the Multiple BSSID elements of the Beacon frames of its set: their count
++ * with every profile placed, and with EMA also the element of each profile,
++ * which gives the Beacon frame that carries it */
++bool hostapd_mbssid_profile_fits(struct hostapd_data *bss, size_t len)
++{
++	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(bss);
++	struct mbssid_profile_grow grow = { bss, len };
++	size_t *ends, *grown_ends, num_bss = bss->iface->num_bss;
++	u8 count = 0, grown_count = 0;
++	bool fits = false;
++
++	if (tx_bss == bss)
++		return true;
++
++	ends = os_calloc(num_bss, sizeof(*ends));
++	grown_ends = os_calloc(num_bss, sizeof(*grown_ends));
++	if (!ends || !grown_ends)
++		goto out;
++
++	hostapd_eid_mbssid_split_len(tx_bss, WLAN_FC_STYPE_BEACON, &count,
++				     NULL, 0, NULL, false, true, NULL, NULL,
++				     ends);
++	hostapd_eid_mbssid_split_len(tx_bss, WLAN_FC_STYPE_BEACON,
++				     &grown_count, NULL, 0, NULL, false, true,
++				     NULL, &grow, grown_ends);
++	if (!count || count != grown_count ||
++	    ends[count - 1] != grown_ends[count - 1])
++		goto out;
++
++	fits = bss->iconf->mbssid != ENHANCED_MBSSID_ENABLED ||
++		os_memcmp(ends, grown_ends, count * sizeof(*ends)) == 0;
++out:
++	os_free(ends);
++	os_free(grown_ends);
++	return fits;
++}
++
++
+ static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 				    u32 frame_type, u8 max_bssid_indicator,
+ 				    size_t *bss_index, u8 elem_count,
+ 				    const u8 *known_bss, size_t known_bss_len,
+ 				    struct hostapd_data *ssid_bss,
+-				    bool ml_probe_resp)
++				    bool ml_probe_resp, bool tmpl)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t i, tx_xrate_len, elem_len = 1;
+@@ -13667,6 +13742,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 			hostapd_ml_cs_profiles_free(&cs);
+ 		}
+ 
++		eid = hostapd_eid_eht_reconf_ml(bss, eid, tmpl);
++
+ 		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
+ 					   &non_inherit_ttlm, &ttlm_reserve);
+ #endif /* CONFIG_IEEE80211BE */
+@@ -13705,8 +13782,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			u8 **elem_offset,
+ 			const u8 *known_bss, size_t known_bss_len,
+ 			struct hostapd_data *ssid_bss, bool ml_probe_resp,
+-			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
+-			size_t rnr_len)
++			bool tmpl, u8 *rnr_eid, u8 *rnr_count,
++			u8 **rnr_offset, size_t rnr_len)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t bss_index = 1, cur_len = 0;
+@@ -13742,7 +13819,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			hapd_probed, eid, end, frame_stype,
+ 			hostapd_max_bssid_indicator(hapd),
+ 			&bss_index, elem_count, known_bss, known_bss_len,
+-			ssid_bss, ml_probe_resp);
++			ssid_bss, ml_probe_resp, tmpl);
+ 	}
+ 
+ 	while (bss_index < hapd->iface->num_bss) {
+@@ -13764,7 +13841,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 					      hostapd_max_bssid_indicator(hapd),
+ 					      &bss_index, elem_count,
+ 					      known_bss, known_bss_len,
+-					      ssid_bss, ml_probe_resp);
++					      ssid_bss, ml_probe_resp, tmpl);
+ 
+ 		if (add_rnr) {
+ 			struct mbssid_ie_profiles skip_profiles = {
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -884,8 +884,7 @@ static u16 hostapd_eid_eht_reconf_count(
+ }
+ 
+ 
+-static size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd,
+-					    bool tmpl)
++size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd, bool tmpl)
+ {
+ 	size_t len = 0;
+ 	struct hostapd_data *link_bss;
+@@ -905,8 +904,7 @@ static size_t hostapd_eid_eht_reconf_ml_
+ }
+ 
+ 
+-static u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid,
+-				      bool tmpl)
++u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid, bool tmpl)
+ {
+ 	struct hostapd_data *other_hapd;
+ 	u16 control, count;
+@@ -1023,10 +1021,12 @@ static size_t hostapd_eid_eht_ml_len(str
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *info,
+ 			       u8 *eid, bool include_mld_id, bool tmpl,
+-			       struct hostapd_ml_cs_profiles *cs)
++			       bool reconf, struct hostapd_ml_cs_profiles *cs)
+ {
+ 	eid = hostapd_eid_eht_basic_ml(hapd, eid, info, include_mld_id, false,
+ 				       cs);
++	if (!reconf)
++		return eid;
+ 	return hostapd_eid_eht_reconf_ml(hapd, eid, tmpl);
+ }
+ 
+@@ -1058,11 +1058,11 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
+ 
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id, bool tmpl,
++				     bool include_mld_id, bool tmpl, bool reconf,
+ 				     const struct hostapd_ml_cs_profiles *cs)
+ {
+ 	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false, cs) +
+-		hostapd_eid_eht_reconf_ml_len(hapd, tmpl);
++		(reconf ? hostapd_eid_eht_reconf_ml_len(hapd, tmpl) : 0);
+ }
+ 
+ 
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -126,7 +126,9 @@ void hostapd_get_eht_capab(struct hostap
+ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
+ 			       struct mld_info *mld_info,
+ 			       u8 *eid, bool include_mld_id, bool tmpl,
+-			       struct hostapd_ml_cs_profiles *cs);
++			       bool reconf, struct hostapd_ml_cs_profiles *cs);
++u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid, bool tmpl);
++size_t hostapd_eid_eht_reconf_ml_len(struct hostapd_data *hapd, bool tmpl);
+ u8 * hostapd_eid_eht_ml_assoc(struct hostapd_data *hapd, struct sta_info *info,
+ 			      u8 *eid, struct hostapd_ml_cs_profiles *cs);
+ size_t hostapd_eid_eht_ml_assoc_len(struct hostapd_data *hapd,
+@@ -143,7 +145,7 @@ size_t hostapd_eid_eht_basic_ml_len(stru
+ 				    bool include_mld_id, bool include_pbcc);
+ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
+ 				     struct mld_info *info,
+-				     bool include_mld_id, bool tmpl,
++				     bool include_mld_id, bool tmpl, bool reconf,
+ 				     const struct hostapd_ml_cs_profiles *cs);
+ struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd);
+ const u8 * hostapd_process_ml_auth(struct hostapd_data *hapd,
+@@ -331,14 +333,15 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 			      u8 *elem_count, const u8 *known_bss,
+ 			      size_t known_bss_len,
+ 			      struct hostapd_data *ssid_bss,
+-			      bool ml_probe_resp, size_t *rnr_len);
++			      bool ml_probe_resp, bool tmpl, size_t *rnr_len);
+ u8 * hostapd_eid_mbssid(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+ 			const u8 *known_bss, size_t known_bss_len,
+ 			struct hostapd_data *ssid_bss, bool ml_probe_resp,
+-			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
+-			size_t rnr_len);
++			bool tmpl, u8 *rnr_eid, u8 *rnr_count,
++			u8 **rnr_offset, size_t rnr_len);
++bool hostapd_mbssid_profile_fits(struct hostapd_data *bss, size_t len);
+ bool hostapd_mbssid_crit_update(struct hostapd_data *hapd,
+ 				const u8 *known_bss, size_t known_bss_len);
+ bool hostapd_is_multiple_link_mld(struct hostapd_data *hapd);
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2718,6 +2718,9 @@ struct wpa_driver_capa {
+  * in the Beacon frames and reports its expiry with
+  * EVENT_AP_REMOVAL_TIMER_EXPIRED */
+ #define WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD	0x0000040000000000ULL
++/** Driver also counts the AP Removal Timer of a Reconfiguration Multi-Link
++ * element in a Nontransmitted BSSID Profile, for each removal that it takes */
++#define WPA_DRIVER_FLAGS2_MBSSID_AP_REMOVAL	0x0100000000000000ULL
+ /** Driver installs the SCS descriptors of a peer, see set_scs */
+ #define WPA_DRIVER_FLAGS2_SCS			0x0000080000000000ULL
+ /** Driver installs the MSCS of a peer, see set_mscs */
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -627,6 +627,9 @@ static void wiphy_info_ext_feature_flags
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
++	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_MBSSID_AP_REMOVAL;
+ 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_SCS;
+ 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_MSCS))
+--- a/src/drivers/nl80211_copy.h
++++ b/src/drivers/nl80211_copy.h
+@@ -7721,6 +7721,12 @@ enum nl80211_feature_flags {
+  *	element of the AP MLD to the Nontransmitted BSSID Profile of that
+  *	affiliated AP, and the driver counts its Expected Duration field down
+  *	in the Beacon frames of the transmitted BSSID.
++ * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
++ *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
++ *	Removal Timer that a Reconfiguration Multi-Link element inside a
++ *	Nontransmitted BSSID Profile of the beacon of the transmitted BSSID
++ *	announces, for each removal that it accepts. A removal that it cannot
++ *	count fails with -EOPNOTSUPP at the beacon update that announces it.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7818,6 +7824,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
+ 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
+ 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
++	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,

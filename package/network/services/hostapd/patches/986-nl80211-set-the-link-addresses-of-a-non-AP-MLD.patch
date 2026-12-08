@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} mld_links[MAX_NUM_MLD_LINKS];
  };
  
-@@ -2745,6 +2754,9 @@ struct wpa_driver_capa {
+@@ -2748,6 +2757,9 @@ struct wpa_driver_capa {
   * AP MLD is a nontransmitted BSSID, and counts the Expected Duration in its
   * profile down, see adv_ttlm_request */
  #define WPA_DRIVER_FLAGS2_MBSSID_ADV_TTLM	0x0004000000000000ULL
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (ext_feature_isset(ext_features, len,
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
- 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
+ 	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
 @@ -3557,6 +3557,12 @@ enum nl80211_commands {
@@ -159,14 +159,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	of a non-AP MLD that %NL80211_ATTR_MLO_LINK_ADDR gives in
 + *	%NL80211_CMD_AUTHENTICATE and %NL80211_CMD_ASSOCIATE. The address of
 + *	the link that authenticated does not change until the association.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7818,6 +7830,7 @@ enum nl80211_ext_feature_index {
+  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
+  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
+  *	Removal Timer that a Reconfiguration Multi-Link element inside a
+@@ -7824,6 +7836,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_EPCS_STA_RESP,
  	NL80211_EXT_FEATURE_AP_BCAST_TWT,
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
 +	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
  
  	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

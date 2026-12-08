@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # Restricted TWT disable configuration
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2867,7 +2867,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2870,7 +2870,7 @@ int ieee802_11_build_ap_params(struct ho
  		/* A unicast Probe Response frame carries the sets of the R-TWT
  		 * schedules alone (hostapd_eid_rtwt()), no set of another
  		 * broadcast TWT schedule (IEEE Std 802.11be-2024, Table 9-69) */
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -6556,6 +6556,9 @@ int hostapd_build_beacon_data(struct hos
+@@ -6591,6 +6591,9 @@ int hostapd_build_beacon_data(struct hos
  	os_memcpy(beacon->sta_prof_cntdwn_offs, params.sta_prof_cntdwn_offs,
  		  sizeof(beacon->sta_prof_cntdwn_offs));
  #endif /* CONFIG_IEEE80211BE */
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  enum link_parse_type {
  	LINK_PARSE_ASSOC,
-@@ -193,7 +194,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
+@@ -195,7 +196,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
  u8 hostapd_eid_wfa_capab_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd);
@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * psk - PSK passed to the driver for 4-way handshake offload
  	 */
  	u8 psk[PMK_LEN];
-@@ -2761,6 +2792,10 @@ struct wpa_driver_capa {
+@@ -2764,6 +2795,10 @@ struct wpa_driver_capa {
   * with the Broadcast TWT Recommendation 4, and reports their member count with
   * EVENT_BTWT_MEMBERS */
  #define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -3260,6 +3295,10 @@ struct beacon_data {
+@@ -3263,6 +3298,10 @@ struct beacon_data {
  
  	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs */
  	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
@@ -470,7 +470,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (ext_feature_isset(ext_features, len,
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
- 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
+ 	if (ext_feature_isset(ext_features, len,
 --- a/src/drivers/nl80211_copy.h
 +++ b/src/drivers/nl80211_copy.h
 @@ -3591,6 +3591,24 @@ enum nl80211_commands {
@@ -515,14 +515,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
 + *	Broadcast TWT ID 31 that announce a schedule of another AP in its
 + *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7873,6 +7897,7 @@ enum nl80211_ext_feature_index {
+  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
+  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
+  *	Removal Timer that a Reconfiguration Multi-Link element inside a
+@@ -7879,6 +7903,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
 +	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
+ 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
  
  	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

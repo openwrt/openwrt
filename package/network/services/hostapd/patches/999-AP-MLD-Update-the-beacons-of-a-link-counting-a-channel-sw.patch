@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6862,17 +6863,67 @@ hostapd_chan_width_from_freq_params(stru
+@@ -6897,17 +6898,67 @@ hostapd_chan_width_from_freq_params(stru
  }
  
  
@@ -146,7 +146,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!iface || !iface->freq || hapd->csa_in_progress)
  		return -1;
  
-@@ -6947,51 +6998,69 @@ static int hostapd_fill_csa_settings(str
+@@ -6982,51 +7033,69 @@ static int hostapd_fill_csa_settings(str
  
  	settings->freq_params.channel = chan;
  
@@ -250,7 +250,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  void hostapd_cleanup_cs_params(struct hostapd_data *hapd)
-@@ -7121,6 +7190,7 @@ hostapd_switch_crit_update_end(struct ho
+@@ -7156,6 +7225,7 @@ hostapd_switch_crit_update_end(struct ho
  
  	if (!ret) {
  		hostapd_mld_beacons_update(hapd);
@@ -270,7 +270,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_link_remove_timer_started(struct hostapd_data *hapd,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -2792,6 +2792,8 @@ struct wpa_driver_capa {
+@@ -2795,6 +2795,8 @@ struct wpa_driver_capa {
   * with the Broadcast TWT Recommendation 4, and reports their member count with
   * EVENT_BTWT_MEMBERS */
  #define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
@@ -279,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /** Driver writes the Broadcast TWT Persistence of a restricted TWT parameter
   * set with the Broadcast TWT ID 31 whose schedule of another AP counts down to
   * its end, see wpa_driver_ap_params::btwt_id31 */
-@@ -5384,6 +5386,15 @@ struct wpa_driver_ops {
+@@ -5387,6 +5389,15 @@ struct wpa_driver_ops {
  	int (*switch_channel)(void *priv, struct csa_settings *settings);
  
  	/**
@@ -555,14 +555,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	beacons of a running channel switch and keeps its count. Where the
 + *	link counts down no channel switch (no switch, a switch with a count
 + *	of 0 or 1, or a color change), the command fails with -ESRCH.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7898,6 +7903,7 @@ enum nl80211_ext_feature_index {
+  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
+  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
+  *	Removal Timer that a Reconfiguration Multi-Link element inside a
+@@ -7904,6 +7909,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
  	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
 +	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
+ 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
  
  	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,
