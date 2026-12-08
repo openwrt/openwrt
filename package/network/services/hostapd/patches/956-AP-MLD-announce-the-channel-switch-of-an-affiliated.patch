@@ -1356,7 +1356,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "Failed to send assoc resp: %s",
  			   strerror(errno));
  		res = WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -12358,6 +12391,13 @@ static bool hostapd_rnr_get_bss_info(str
+@@ -12363,6 +12396,13 @@ static bool hostapd_rnr_get_bss_info(str
  			     mld_update, reporting_hapd, bss, match_idx))
  		return false;
  
@@ -1370,7 +1370,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_get_oper_chan_info_of_bss(bss, &bss_chwidth, &seg0, &seg1);
  	secondary_channel = bss->iconf->secondary_channel;
  
-@@ -12710,12 +12750,56 @@ static u8 * hostapd_eid_nr_db(struct hos
+@@ -12715,12 +12755,56 @@ static u8 * hostapd_eid_nr_db(struct hos
  }
  
  
@@ -1428,7 +1428,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	struct hostapd_data *bss = iface->bss[i];
-@@ -12789,6 +12873,8 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -12794,6 +12878,8 @@ static bool hostapd_eid_rnr_bss(struct h
  			(MAX_NUM_MLD_LINKS | 0xF0);
  		/* BPCC (Bit 3 to Bit 0) */
  		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;
@@ -1437,7 +1437,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* IEEE Std 802.11be-2024, 35.3.7.2.4 */
  		if (hostapd_adv_ttlm_link_disabled(bss))
  			*eid |= RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED;
-@@ -12817,7 +12903,8 @@ static u8 * hostapd_eid_rnr_iface(struct
+@@ -12822,7 +12908,8 @@ static u8 * hostapd_eid_rnr_iface(struct
  				  struct hostapd_data *reporting_hapd,
  				  u8 *eid, size_t *current_len,
  				  struct mbssid_ie_profiles *skip_profiles,
@@ -1447,7 +1447,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	size_t i;
-@@ -12904,7 +12991,7 @@ repeat_rnr:
+@@ -12909,7 +12996,7 @@ repeat_rnr:
  						&tbtt_count, &len, &eid,
  						&tbtt_count_pos, tbtt_info_len,
  						op_class, channel,
@@ -1456,7 +1456,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				group_pending = true;
  				break;
  			}
-@@ -12968,7 +13055,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -12973,7 +13060,7 @@ static u8 * hostapd_eid_rnr_colocation(s
  			continue;
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
@@ -1465,7 +1465,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return eid;
-@@ -12978,7 +13065,8 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -12983,7 +13070,8 @@ static u8 * hostapd_eid_rnr_colocation(s
  static u8 * hostapd_eid_rnr_mlo(struct hostapd_data *hapd, u32 type,
  				u8 *eid,
  				struct mbssid_ie_profiles *skip_profiles,
@@ -1475,7 +1475,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_iface *iface;
-@@ -13000,7 +13088,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -13005,7 +13093,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
  					    current_len, skip_profiles, true,
@@ -1484,7 +1484,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -13009,7 +13097,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -13014,7 +13102,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  
  
  u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
@@ -1494,7 +1494,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	u8 *eid_start = eid;
  	size_t current_len = 0;
-@@ -13029,13 +13118,13 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13034,13 +13123,13 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  		    !hapd->iconf->mbssid)
  			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
  						    &current_len, NULL, false,
@@ -1510,7 +1510,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	default:
  		return eid_start;
-@@ -13047,7 +13136,7 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13052,7 +13141,7 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  	    (type != WLAN_FC_STYPE_BEACON ||
  	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
  		eid = hostapd_eid_rnr_mlo(hapd, type, eid, NULL, &current_len,
@@ -1519,7 +1519,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13541,6 +13630,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13546,6 +13635,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	size_t bss_index = 1, cur_len = 0;
  	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
  	bool add_rnr;
@@ -1527,7 +1527,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hapd->iconf->mbssid ||
  	    (frame_stype != WLAN_FC_STYPE_BEACON &&
-@@ -13556,6 +13646,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13561,6 +13651,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		frame_stype == WLAN_FC_STYPE_BEACON &&
  		rnr_eid && rnr_count && rnr_offset && rnr_len;
@@ -1535,7 +1535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
-@@ -13607,10 +13698,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13612,10 +13703,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
  				rnr_eid, &cur_len, &skip_profiles, false,

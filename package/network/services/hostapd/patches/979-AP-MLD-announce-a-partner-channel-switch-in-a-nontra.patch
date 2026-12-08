@@ -124,7 +124,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 * hostapd_unsol_bcast_probe_resp(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -12759,13 +12759,17 @@ void hostapd_rnr_cs_add(struct hostapd_r
+@@ -12764,13 +12764,17 @@ void hostapd_rnr_cs_add(struct hostapd_r
  }
  
  
@@ -144,7 +144,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13162,6 +13166,74 @@ static bool mbssid_known_bss(struct host
+@@ -13167,6 +13171,74 @@ static bool mbssid_known_bss(struct host
  
  
  #ifdef CONFIG_IEEE80211BE
@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The Nontransmitted BSSIDs Critical Update Flag of a transmitted BSSID
   * affiliated with an AP MLD covers the profiles of the same frame (IEEE Std
   * 802.11be-2024, 9.4.1.4) */
-@@ -13178,8 +13250,7 @@ bool hostapd_mbssid_crit_update(struct h
+@@ -13183,8 +13255,7 @@ bool hostapd_mbssid_crit_update(struct h
  	for (i = 1; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];
  
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13313,26 +13384,80 @@ static size_t hostapd_mbssid_ttlm(struct
+@@ -13318,26 +13389,80 @@ static size_t hostapd_mbssid_ttlm(struct
  
  	return len;
  }
@@ -312,7 +312,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
  	 * Sublement ID: 1 octet
  	 * Length: 1 octet
-@@ -13386,17 +13511,22 @@ static size_t hostapd_mbssid_profile_len
+@@ -13391,17 +13516,22 @@ static size_t hostapd_mbssid_profile_len
  		nontx_profile_len += wpabuf_len(vendor->elems);
  	if (vendor->failed || vendor->non_inherit)
  		ie_count++;
@@ -339,7 +339,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	nontx_profile_len += hostapd_mbssid_ttlm(bss, tx_bss, frame_type,
  						 ie_count, buf,
-@@ -13407,7 +13537,7 @@ static size_t hostapd_mbssid_profile_len
+@@ -13412,7 +13542,7 @@ static size_t hostapd_mbssid_profile_len
  	if (ie_count || non_inherit_ttlm)
  		nontx_profile_len += 4 + ie_count + 1 + non_inherit_ttlm;
  
@@ -348,7 +348,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13437,17 +13567,16 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13442,17 +13572,16 @@ static size_t hostapd_eid_mbssid_elem_le
  
  	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
  		struct hostapd_data *bss = hapd->iface->bss[i];
@@ -370,7 +370,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
-@@ -13581,27 +13710,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13586,27 +13715,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
  #ifdef CONFIG_IEEE80211BE
  		size_t ttlm_reserve = 0;
  #endif /* CONFIG_IEEE80211BE */
@@ -406,7 +406,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  		}
  		elem_len += profile_len;
-@@ -13682,28 +13811,25 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13687,28 +13816,25 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
  		if (tx_twt)
  			non_inherit_ie[ie_count++] = WLAN_EID_TWT;

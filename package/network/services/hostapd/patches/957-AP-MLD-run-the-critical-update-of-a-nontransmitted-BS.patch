@@ -326,7 +326,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13155,6 +13155,34 @@ static bool mbssid_known_bss(unsigned in
+@@ -13160,6 +13160,34 @@ static bool mbssid_known_bss(unsigned in
  }
  
  
@@ -361,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_mbssid_ext_capa(struct hostapd_data *bss,
  				      struct hostapd_data *tx_bss, u8 *buf)
  {
-@@ -13477,7 +13505,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13482,7 +13510,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		u8 ie_count = 0, non_inherit_ie[5];
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
@@ -370,7 +370,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
-@@ -13507,6 +13535,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13512,6 +13540,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		eid_len_pos = eid++;
  
  		capab_info = hostapd_own_capab_info(bss);
@@ -381,7 +381,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		*eid++ = WLAN_EID_NONTRANSMITTED_BSSID_CAPA;
  		*eid++ = sizeof(capab_info);
  		WPA_PUT_LE16(eid, capab_info);
-@@ -13514,10 +13546,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13519,10 +13551,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  
  		eid = hostapd_eid_ssid(bss, eid, bss != ssid_bss);
  
