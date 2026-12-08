@@ -448,31 +448,31 @@ static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 
 	set_bit(mc_group, priv->mc_group_bm);
 	portmask = BIT_ULL(port);
-	priv->r->write_mcast_pmask(mc_group, portmask);
+	priv->r->l2_write_mcast_pmask(mc_group, portmask);
 
 	return mc_group;
 }
 
 static u64 otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
 {
-	u64 portmask = priv->r->read_mcast_pmask(mc_group);
+	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
 
 	pr_debug("%s: %d\n", __func__, port);
 
 	portmask |= BIT_ULL(port);
-	priv->r->write_mcast_pmask(mc_group, portmask);
+	priv->r->l2_write_mcast_pmask(mc_group, portmask);
 
 	return portmask;
 }
 
 static u64 otto_fdb_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port)
 {
-	u64 portmask = priv->r->read_mcast_pmask(mc_group);
+	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
 
 	pr_debug("%s: %d\n", __func__, port);
 
 	portmask &= ~BIT_ULL(port);
-	priv->r->write_mcast_pmask(mc_group, portmask);
+	priv->r->l2_write_mcast_pmask(mc_group, portmask);
 	if (!portmask)
 		clear_bit(mc_group, priv->mc_group_bm);
 
@@ -651,7 +651,7 @@ static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,
 				   e->mc_gip, e->mc_sip, e->vid, e->rvid);
 		}
 
-		portmask = priv->r->read_mcast_pmask(e->mc_portmask_index);
+		portmask = priv->r->l2_read_mcast_pmask(e->mc_portmask_index);
 		seq_printf(m, "  index %u ports", e->mc_portmask_index);
 		for (int i = 0; i < 64; i++) {
 			if (portmask & BIT_ULL(i))

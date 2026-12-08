@@ -78,9 +78,9 @@ static void otto_dsa_83xx_mc_pmasks_setup(struct otto_dsa_priv *priv)
 	 * On RTL93XX, the portmasks are directly set in the profile and in
 	 * L2_UNKN_UC_FLD_PMSK, see e.g. rtl9300_vlan_profile_setup
 	 */
-	priv->r->write_mcast_pmask(MC_PMASK_ALL_PORTS_IDX, ~0);
-	priv->r->write_mcast_pmask(MC_PMASK_FRONT_PORTS_IDX,
-				   GENMASK_ULL(priv->r->cpu_port - 1, 0));
+	priv->r->l2_write_mcast_pmask(MC_PMASK_ALL_PORTS_IDX, ~0);
+	priv->r->l2_write_mcast_pmask(MC_PMASK_FRONT_PORTS_IDX,
+				      GENMASK_ULL(priv->r->cpu_port - 1, 0));
 }
 
 static void otto_dsa_setup_bpdu_traps(struct otto_dsa_priv *priv)
@@ -449,7 +449,7 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB;
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
-	if (priv->r->enable_learning)
+	if (priv->r->l2_enable_learning)
 		features |= BR_LEARNING;
 
 	if (priv->r->enable_flood)
@@ -516,10 +516,10 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	 * CPU, so that an authenticator can inspect them and add an FDB entry.
 	 * With MAB, the bridge adds a locked entry for such an address itself.
 	 */
-	priv->r->set_l2_new_sa_trap(priv, port, !!(cached_flags & BR_PORT_LOCKED));
+	priv->r->l2_set_port_new_sa_trap(priv, port, !!(cached_flags & BR_PORT_LOCKED));
 
-	if (priv->r->enable_learning)
-		priv->r->enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
+	if (priv->r->l2_enable_learning)
+		priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
 	if (priv->r->enable_mcast_flood)
 		priv->r->enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));

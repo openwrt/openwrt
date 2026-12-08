@@ -448,9 +448,11 @@ struct otto_dsa_cfg {
 	int (*fast_age)(struct otto_dsa_priv *priv, int port, int vid);
 	void (*vlan_set_igr_filter)(struct otto_dsa_priv *priv, int port, enum igr_filter state);
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
-	void (*enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*set_l2_new_sa_trap)(struct otto_dsa_priv *priv, int port, bool trap);
+	void (*l2_enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
+	u64 (*l2_read_mcast_pmask)(int idx);
+	void (*l2_set_port_new_sa_trap)(struct otto_dsa_priv *priv, int port, bool trap);
 	void (*l2_set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
+	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
 	void (*enable_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_bcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
@@ -521,8 +523,6 @@ struct otto_dsa_cfg {
 	void (*mac_set_eee)(struct otto_dsa_priv *priv, int port, bool enable);
 	u64 (*l2_hash_seed)(u64 mac, u32 vid);
 	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
-	u64 (*read_mcast_pmask)(int idx);
-	void (*write_mcast_pmask)(int idx, u64 portmask);
 	u32 vlan_port_aft;
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);

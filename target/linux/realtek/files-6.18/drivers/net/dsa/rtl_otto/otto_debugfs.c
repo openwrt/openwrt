@@ -156,13 +156,13 @@ static int rtldsa_pmsks_table_raw_show(struct seq_file *m, void *v)
 		for (int j = 0; j < 4; j++) {
 			bool is_set = test_bit(i + j, priv->mc_group_bm);
 			seq_printf(m, " %c0x%016llx%c", is_set ? ' ' : '(',
-				   priv->r->read_mcast_pmask(i + j),
+				   priv->r->l2_read_mcast_pmask(i + j),
 				   is_set ? ' ' : ')');
 		}
 		seq_printf(m, "\n");
 	}
 
-	all_ports = priv->r->read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
+	all_ports = priv->r->l2_read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
 	seq_printf(m, "MC_PMASK_ALL_PORTS (%i): 0x%016llx\n",
 		   MC_PMASK_ALL_PORTS_IDX, all_ports);
 
@@ -195,7 +195,7 @@ static int rtldsa_pmsks_table_show(struct seq_file *m, void *v)
 		if (!test_bit(i, priv->mc_group_bm))
 			continue;
 
-		ports = priv->r->read_mcast_pmask(i);
+		ports = priv->r->l2_read_mcast_pmask(i);
 		seq_printf(m, "%04i:", i);
 		for (int j = 0; j < sizeof(ports)*8; j++)
 			if (ports & BIT_ULL(j))
@@ -203,7 +203,7 @@ static int rtldsa_pmsks_table_show(struct seq_file *m, void *v)
 		seq_printf(m, "\n");
 	}
 
-	ports = priv->r->read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
+	ports = priv->r->l2_read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
 	seq_printf(m, "MC_PMASK_ALL_PORTS (%i):", MC_PMASK_ALL_PORTS_IDX);
 	for (int i = 0; i < sizeof(ports)*8; i++)
 		if (ports & BIT_ULL(i))
