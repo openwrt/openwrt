@@ -35,6 +35,22 @@ last join of its ID, else on the association link. The events name the
 link that received the frame. Either command refuses a token that it
 does not take.
 
+TWT_BCAST_JOIN demand=1 sends a Demand TWT, which asks the AP for a
+schedule with the parameters of the request (IEEE Std 802.11-2024).
+dur=, mantissa=, exp=, trigger= and flow_type= replace the advertised
+parameters; a parameter that the command does not give keeps the
+advertised value. dur_tu=1 gives dur= in TUs, so it needs dur=. A join
+refuses these tokens without demand=1. TWT-BCAST-RESPONSE also
+gives the duration, mantissa and exponent of each set of the response,
+so that a station sees the parameters of an Accept TWT or a Dictate TWT.
+
+A Demand TWT carries a nonzero Target Wake Time, the TSF time at which
+the station asks to wake (IEEE Std 802.11-2024). twt= gives TSF bits 10
+to 25 of it. Without twt=, the station takes the next TWT of the
+advertised set after its estimate of the TSF of the AP, which is the
+Timestamp of the BSS entry plus the age of the entry; without an
+advertised set, the estimate plus one wake interval of the request.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/common/wpa_ctrl.h
@@ -67,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  5) < 0)
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -9836,6 +9836,62 @@ done:
+@@ -9836,6 +9836,105 @@ done:
  }
  
  
@@ -90,12 +106,45 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* <id> to join, <id>|all to leave, each with [link=<link id>]
-+ * [link_info=<link id>] */
++/* demand=1 [dur=<n> [dur_tu=1]] [mantissa=<n>] [exp=<n>] [trigger=<0|1>]
++ * [flow_type=<0|1>] [twt=<1..65535>] */
++static bool wpas_ctrl_iface_twt_demand(const char *token,
++				       struct wpas_twt_bcast_demand *demand)
++{
++	long val;
++
++	if (wpas_ctrl_iface_twt_arg(token, "twt=", 65535, &val) && val)
++		demand->twt = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "dur=", 255, &val))
++		demand->dur = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "dur_tu=", 1, &val))
++		demand->dur_tu = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "mantissa=", 65535, &val))
++		demand->mantissa = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "exp=", 31, &val))
++		demand->exp = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "trigger=", 1, &val))
++		demand->trigger = val;
++	else if (wpas_ctrl_iface_twt_arg(token, "flow_type=", 1, &val))
++		demand->flow_type = val;
++	else
++		return false;
++
++	return true;
++}
++
++
++/* <id> [demand=1 ...] to join, <id>|all to leave, each with
++ * [link=<link id>] [link_info=<link id>] */
 +static int wpas_ctrl_iface_twt_bcast(struct wpa_supplicant *wpa_s, char *cmd,
 +				     bool join)
 +{
-+	long id, link_id = -1, info_link_id = -1;
++	long id, link_id = -1, info_link_id = -1, demand = 0;
++	struct wpas_twt_bcast_demand params = {
++		.dur = -1, .mantissa = -1, .exp = -1, .trigger = -1,
++		.flow_type = -1, .twt = -1,
++	};
++	bool demand_args = false;
 +	char *token, *context = NULL, *end;
 +
 +	token = str_token(cmd, " ", &context);
@@ -115,13 +164,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					    MAX_NUM_MLD_LINKS - 1, &link_id) ||
 +		    wpas_ctrl_iface_twt_arg(token, "link_info=",
 +					    MAX_NUM_MLD_LINKS - 1,
-+					    &info_link_id))
++					    &info_link_id) ||
++		    (join && wpas_ctrl_iface_twt_arg(token, "demand=", 1,
++						     &demand)))
 +			continue;
++		if (join && wpas_ctrl_iface_twt_demand(token, &params)) {
++			demand_args = true;
++			continue;
++		}
 +		return -1;
 +	}
 +
++	if (demand_args && !demand)
++		return -1;
++
 +	if (join)
-+		return wpas_twt_bcast_join(wpa_s, id, link_id, info_link_id);
++		return wpas_twt_bcast_join(wpa_s, id, link_id, info_link_id,
++					   demand ? &params : NULL);
 +
 +	return wpas_twt_bcast_leave(wpa_s, id, link_id, info_link_id);
 +}
@@ -130,7 +189,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  
  static void wpas_ctrl_iface_mgmt_tx_cb(struct wpa_supplicant *wpa_s,
-@@ -15019,6 +15075,12 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -15019,6 +15118,12 @@ char * wpa_supplicant_ctrl_iface_process
  #endif /* CONFIG_AP && CONFIG_WNM_AP */
  	} else if (os_strcmp(buf, "FLUSH") == 0) {
  		wpa_supplicant_ctrl_iface_flush(wpa_s);
@@ -179,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  #ifdef CONFIG_TESTING_OPTIONS
-@@ -140,3 +143,287 @@ int wpas_twt_send_teardown(struct wpa_su
+@@ -140,3 +143,426 @@ int wpas_twt_send_teardown(struct wpa_su
  }
  
  #endif /* CONFIG_TESTING_OPTIONS */
@@ -207,13 +266,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
++static struct wpa_bss * wpas_twt_bcast_bss(struct wpa_supplicant *wpa_s,
++					   int link_id)
++{
++	return link_id >= 0 ? wpa_s->links[link_id].bss : wpa_s->current_bss;
++}
++
++
 +/* The parameter set of a Broadcast TWT ID in a broadcast TWT element of
 + * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
 +static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
 +					    u8 id, int link_id)
 +{
-+	struct wpa_bss *bss = link_id >= 0 ? wpa_s->links[link_id].bss :
-+		wpa_s->current_bss;
++	struct wpa_bss *bss = wpas_twt_bcast_bss(wpa_s, link_id);
 +	const u8 *pos, *end;
 +
 +	if (!bss)
@@ -274,6 +339,120 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
++/* A Demand TWT asks for a schedule with its own parameters (IEEE Std
++ * 802.11-2024, Table 26-7) */
++static void wpas_twt_bcast_demand(const struct wpas_twt_bcast_demand *demand,
++				  u8 *control, u16 *req_type, u8 *dur,
++				  u16 *mantissa)
++{
++	*req_type |= TWT_SETUP_CMD_DEMAND << 1;
++	if (demand->trigger >= 0) {
++		*req_type &= ~TWT_REQTYPE_TRIGGER;
++		if (demand->trigger)
++			*req_type |= TWT_REQTYPE_TRIGGER;
++	}
++	if (demand->flow_type >= 0) {
++		*req_type &= ~TWT_REQTYPE_FLOWTYPE;
++		if (demand->flow_type)
++			*req_type |= TWT_REQTYPE_FLOWTYPE;
++	}
++	if (demand->exp >= 0) {
++		*req_type &= ~TWT_REQTYPE_WAKE_INT_EXP;
++		*req_type |= demand->exp << 10;
++	}
++	if (demand->dur >= 0)
++		*dur = demand->dur;
++	if (demand->mantissa >= 0)
++		*mantissa = demand->mantissa;
++	if (demand->dur_tu)
++		*control |= TWT_CONTROL_WAKE_DUR_UNIT;
++}
++
++
++/* The Target Wake Time field of a broadcast TWT holds TSF bits 10 to 25
++ * (IEEE Std 802.11-2024, 9.4.2.198) */
++#define TWT_BCAST_TSF_SHIFT 10
++#define TWT_BCAST_TSF_WINDOW (1ULL << 26)
++
++static u64 wpas_twt_bcast_interval(u16 req_type, u16 mantissa)
++{
++	return (u64) mantissa << ((req_type & TWT_REQTYPE_WAKE_INT_EXP) >> 10);
++}
++
++
++/* The TSF of the AP now, from the Timestamp of the BSS entry and its age */
++static u64 wpas_twt_bcast_tsf(struct wpa_bss *bss)
++{
++	struct os_reltime now, age;
++
++	os_get_reltime(&now);
++	os_reltime_sub(&now, &bss->last_update, &age);
++	return bss->tsf + age.sec * 1000000ULL + age.usec;
++}
++
++
++/* The first TWT at or after @tsf of the series of @twt, whose other TSF bits
++ * are those of the TWT nearest to @ref */
++static u64 wpas_twt_bcast_next(u16 twt, u64 ref, u64 tsf, u64 interval)
++{
++	u64 start = (ref & ~(TWT_BCAST_TSF_WINDOW - 1)) |
++		((u64) twt << TWT_BCAST_TSF_SHIFT);
++
++	if (start > ref + TWT_BCAST_TSF_WINDOW / 2 &&
++	    start >= TWT_BCAST_TSF_WINDOW)
++		start -= TWT_BCAST_TSF_WINDOW;
++	else if (start + TWT_BCAST_TSF_WINDOW / 2 < ref)
++		start += TWT_BCAST_TSF_WINDOW;
++
++	if (start > tsf)
++		return tsf + (start - tsf) % interval;
++	if ((tsf - start) % interval)
++		return tsf + interval - (tsf - start) % interval;
++	return tsf;
++}
++
++
++/* A Demand TWT carries a positive Target Wake Time (IEEE Std 802.11-2024,
++ * 9.4.2.198) */
++static u16 wpas_twt_bcast_field(u64 tsf, u64 interval)
++{
++	u16 twt = (tsf >> TWT_BCAST_TSF_SHIFT) & 0xffff;
++
++	if (!twt)
++		twt = ((tsf + interval) >> TWT_BCAST_TSF_SHIFT) & 0xffff;
++	return twt ? twt : 1;
++}
++
++
++/* The Target Wake Time of a Demand TWT: the one of the command, else the next
++ * TWT of the advertised set, else one wake interval of the request from now
++ */
++static u16 wpas_twt_bcast_demand_twt(struct wpa_bss *bss, const u8 *adv,
++				     const struct wpas_twt_bcast_demand *demand,
++				     u16 req_type, u16 mantissa)
++{
++	u64 tsf, interval, next;
++
++	if (demand->twt > 0)
++		return demand->twt;
++
++	tsf = bss ? wpas_twt_bcast_tsf(bss) : 0;
++	interval = adv ? wpas_twt_bcast_interval(WPA_GET_LE16(adv),
++						 WPA_GET_LE16(adv + 5)) : 0;
++	if (interval) {
++		next = wpas_twt_bcast_next(WPA_GET_LE16(adv + 2), bss->tsf, tsf,
++					   interval);
++		return wpas_twt_bcast_field(next, interval);
++	}
++
++	interval = wpas_twt_bcast_interval(req_type, mantissa);
++	if (!interval)
++		interval = 1024;
++	next = (tsf + interval + 1023) & ~1023ULL;
++	return wpas_twt_bcast_field(next, interval);
++}
++
++
 +/**
 + * wpas_twt_bcast_join - Ask our AP for membership of a broadcast TWT
 + * @wpa_s: Pointer to wpa_supplicant
@@ -282,22 +461,28 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *	@info_link_id -1 too, the association link of a non-AP MLD
 + * @info_link_id: Link of the affiliated STA that the request is for, named
 + *	in an MLO Link Info element, or -1 for the link that sends it
++ * @demand: Parameters of a Demand TWT, or %NULL for a Request TWT
 + * Returns: 0 in case of success, negative error code otherwise
 + *
 + * The request takes the parameters that the AP advertises for the ID in the
 + * Beacon frames of the link that the request is for, or none where the BSS
-+ * entry holds no such set.
++ * entry holds no such set; a Demand TWT replaces those that it gives.
 + */
 +int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
-+			int info_link_id)
++			int info_link_id,
++			const struct wpas_twt_bcast_demand *demand)
 +{
++	u8 control = TWT_BCAST_NEG_TYPE << 2, dur;
 +	const u8 *adv;
 +	struct wpabuf *buf;
-+	u16 req_type;
++	u16 req_type, mantissa, twt = 0;
 +	int ret;
 +
 +	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
 +		return -ENOTCONN;
++
++	if (demand && demand->dur_tu && demand->dur < 0)
++		return -EINVAL;
 +
 +	if (!wpas_twt_bcast_link_ok(wpa_s, link_id) ||
 +	    !wpas_twt_bcast_link_ok(wpa_s, info_link_id))
@@ -317,6 +502,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		req_type |= WPA_GET_LE16(adv) &
 +			(TWT_REQTYPE_TRIGGER | TWT_REQTYPE_FLOWTYPE |
 +			 TWT_REQTYPE_WAKE_INT_EXP);
++	dur = adv ? adv[4] : 0;
++	mantissa = adv ? WPA_GET_LE16(adv + 5) : 0;
++	if (demand) {
++		wpas_twt_bcast_demand(demand, &control, &req_type, &dur,
++				      &mantissa);
++		twt = wpas_twt_bcast_demand_twt(
++			wpas_twt_bcast_bss(wpa_s, info_link_id >= 0 ?
++					   info_link_id : link_id),
++			adv, demand, req_type, mantissa);
++		wpa_printf(MSG_DEBUG, "TWT: Target Wake Time 0x%04x", twt);
++	}
 +
 +	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
 +	wpabuf_put_u8(buf, S1G_ACT_TWT_SETUP);
@@ -325,14 +521,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	wpabuf_put_u8(buf, wpa_s->twt_bcast_token);
 +	wpabuf_put_u8(buf, WLAN_EID_TWT);
 +	wpabuf_put_u8(buf, 1 + TWT_BCAST_SET_LEN);
-+	wpabuf_put_u8(buf, TWT_BCAST_NEG_TYPE << 2);
++	wpabuf_put_u8(buf, control);
 +	wpabuf_put_le16(buf, req_type);
-+	wpabuf_put_le16(buf, 0); /* Target Wake Time of a Request TWT */
-+	wpabuf_put_u8(buf, adv ? adv[4] : 0);
-+	wpabuf_put_le16(buf, adv ? WPA_GET_LE16(adv + 5) : 0);
++	wpabuf_put_le16(buf, twt);
++	wpabuf_put_u8(buf, dur);
++	wpabuf_put_le16(buf, mantissa);
 +	wpabuf_put_le16(buf, id << 3);
 +
-+	wpa_printf(MSG_DEBUG, "TWT: Join broadcast TWT ID %u%s", id,
++	wpa_printf(MSG_DEBUG, "TWT: %s broadcast TWT ID %u%s",
++		   demand ? "Demand" : "Join", id,
 +		   adv ? "" : " without advertised parameters");
 +
 +	ret = wpas_twt_bcast_send(wpa_s, buf, link_id, info_link_id);
@@ -417,9 +614,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		u16 info = WPA_GET_LE16(set + 7);
 +
 +		wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_RESPONSE MACSTR
-+			" id=%u setup_cmd=%u twt=0x%04x%s",
++			" id=%u setup_cmd=%u twt=0x%04x dur=%u mantissa=%u exp=%u%s",
 +			MAC2STR(sa), (info >> 3) & 0x1f, (req_type >> 1) & 0x7,
-+			WPA_GET_LE16(set + 2), link);
++			WPA_GET_LE16(set + 2), set[4], WPA_GET_LE16(set + 5),
++			(req_type >> 10) & 0x1f, link);
 +		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
 +			break;
 +		set += TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
@@ -490,14 +688,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_cli_cmd_erp_flush(struct wpa_ctrl *ctrl, int argc, char *argv[])
  {
  	return wpa_ctrl_command(ctrl, "ERP_FLUSH");
-@@ -4206,6 +4220,16 @@ static const struct wpa_cli_cmd wpa_cli_
+@@ -4206,6 +4220,18 @@ static const struct wpa_cli_cmd wpa_cli_
  	  wpa_cli_cmd_twt_teardown, NULL, cli_cmd_flag_none,
  	  "[flags=<value>] = Send TWT Teardown frame"
  	},
 +	{ "twt_bcast_join",
 +	  wpa_cli_cmd_twt_bcast_join, NULL, cli_cmd_flag_none,
-+	  "<id> [link=<link id>] [link_info=<link id>] = Ask the AP for "
-+	  "membership of a broadcast TWT"
++	  "<id> [link=<link id>] [link_info=<link id>] [demand=1 [dur=<n> "
++	  "[dur_tu=1]] [mantissa=<n>] [exp=<n>] [trigger=<0|1>] "
++	  "[flow_type=<0|1>] [twt=<n>]] = Ask the AP for membership of a "
++	  "broadcast TWT"
 +	},
 +	{ "twt_bcast_leave",
 +	  wpa_cli_cmd_twt_bcast_leave, NULL, cli_cmd_flag_none,
@@ -520,12 +720,27 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifndef CONFIG_NO_ROBUST_AV
  	struct robust_av_data robust_av;
  	bool mscs_setup_done;
-@@ -2026,6 +2030,12 @@ int wpas_twt_send_setup(struct wpa_suppl
+@@ -2026,6 +2030,27 @@ int wpas_twt_send_setup(struct wpa_suppl
  			bool flow_type, u8 flow_id, bool protection,
  			u8 twt_channel, u8 control);
  int wpas_twt_send_teardown(struct wpa_supplicant *wpa_s, u8 flags);
++/**
++ * struct wpas_twt_bcast_demand - Parameters of a Demand TWT; a negative value
++ * takes the parameter that the AP advertises for the ID
++ */
++struct wpas_twt_bcast_demand {
++	int dur;
++	bool dur_tu;
++	int mantissa;
++	int exp;
++	int trigger;
++	int flow_type;
++	int twt;
++};
++
 +int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
-+			int info_link_id);
++			int info_link_id,
++			const struct wpas_twt_bcast_demand *demand);
 +int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id, int link_id,
 +			 int info_link_id);
 +void wpas_twt_rx_action(struct wpa_supplicant *wpa_s, const u8 *sa,
