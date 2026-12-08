@@ -25,13 +25,6 @@ define Package/trace-cmd
   DEPENDS:=+libtracefs +zlib
 endef
 
-define Package/trace-cmd-extra
-  SECTION:=devel
-  CATEGORY:=Development
-  TITLE:=Extra plugins for trace-cmd
-  DEPENDS:=+libtraceevent-extra
-endef
-
 MAKE_FLAGS += \
 	NO_PYTHON=1 \
 	NO_AUDIT=1 \
@@ -44,4 +37,3 @@ define Package/trace-cmd/install
 endef
 
 $(eval $(call BuildPackage,trace-cmd))
-$(eval $(call BuildPackage,trace-cmd-extra))
