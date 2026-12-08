@@ -7,6 +7,7 @@
 #include <net/dsa.h>
 #include <net/pkt_cls.h>
 
+#include <linux/hashtable.h>
 #include <linux/soc/realtek/otto_table.h>
 #include <linux/xarray.h>
 
@@ -639,8 +640,9 @@ struct otto_dsa_priv {
 	 */
 	struct mutex counters_lock;
 
-	/* What keeps the L2 entries, by L2 index, see otto_fdb.c */
+	/* What keeps the L2 entries, by L2 index and by key, see otto_fdb.c */
 	struct xarray l2_holds;
+	DECLARE_HASHTABLE(l2_hold_keys, 10);
 	u64 l2_hold_gen;
 	/* L2 indices below l2_hash_rows name hash table rows, the rest CAM rows */
 	int l2_hash_rows;
