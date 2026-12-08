@@ -1,0 +1,29 @@
+From 99057c15108223806b3d8c4b467803535543bea5 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 8 Dec 2026 11:24:33 +0100
+Subject: [PATCH 1/5] net: dsa: vsc73xx: put all ports into reset during setup
+
+vsc73xx_setup() means to hold every MAC port (0-4 and the CPU port 6)
+in reset until it is enabled. The loop over the ports passes the
+constant subblock 4 instead of the loop index, so port 4 is reset six
+times and the others are left in whatever state the bootloader or the
+internal CPU left them in.
+
+Use the loop index as the subblock.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/dsa/vitesse-vsc73xx-core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/dsa/vitesse-vsc73xx-core.c
++++ b/drivers/net/dsa/vitesse-vsc73xx-core.c
+@@ -902,7 +902,7 @@ static int vsc73xx_setup(struct dsa_swit
+ 	for (i = 0; i < 7; i++) {
+ 		if (i == 5)
+ 			continue;
+-		vsc73xx_write(vsc, VSC73XX_BLOCK_MAC, 4,
++		vsc73xx_write(vsc, VSC73XX_BLOCK_MAC, i,
+ 			      VSC73XX_MAC_CFG, VSC73XX_MAC_CFG_RESET);
+ 	}
+ 
