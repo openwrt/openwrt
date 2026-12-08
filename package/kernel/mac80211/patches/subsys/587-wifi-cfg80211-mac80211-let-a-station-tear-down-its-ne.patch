@@ -1,0 +1,142 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 18:40:00 +0100
+Subject: [PATCH] wifi: cfg80211/mac80211: let a station tear down its
+ negotiated TTLM
+
+A non-AP MLD can request a TID-to-link mapping through
+NL80211_CMD_SET_TID_TO_LINK_MAPPING, but user space cannot end it
+again: the command needs both maps on a station, and the TTLM Teardown
+frame is sent only by drivers.
+
+Take the command without maps on a station as a teardown, as the AP
+MLD side takes it as the default mapping. mac80211 sends the TTLM
+Teardown frame where a negotiated mapping or a request that waits for
+its response exists, and drops that request. The local mapping goes
+back to the default one when the frame is acknowledged, as for a
+teardown by the driver.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -5756,7 +5756,8 @@ struct mgmt_frame_regs {
+  * @del_link_station: Remove a link of a station.
+  *
+  * @set_hw_timestamp: Enable/disable HW timestamping of TM/FTM frames.
+- * @set_ttlm: set the TID to link mapping.
++ * @set_ttlm: set the TID to link mapping. %NULL @params tears down the
++ *	negotiated mapping of a station and its pending request.
+  * @set_sta_ttlm: for an AP MLD, set the negotiated TID-to-link mapping of the
+  *	associated non-AP MLD with the given MLD address; %NULL @params sets
+  *	the default mapping. See %NL80211_CMD_SET_TID_TO_LINK_MAPPING.
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1408,7 +1408,9 @@
+  * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
+  *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
+  *      %NL80211_ATTR_MLO_TTLM_ULINK attributes are used to specify the
+- *      TID to Link mapping for downlink/uplink traffic.
++ *      TID to Link mapping for downlink/uplink traffic. Without both
++ *	attributes, the station tears down its negotiated mapping and its
++ *	pending request.
+  *	On an AP MLD interface, set the mapping that the AP MLD negotiated
+  *	with the associated non-AP MLD whose MLD address %NL80211_ATTR_MAC
+  *	holds. Without %NL80211_ATTR_MLO_TTLM_DLINK and
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6701,6 +6701,9 @@ ieee80211_set_ttlm(struct wiphy *wiphy,
+ 
+ 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
+ 
++	if (!params)
++		return ieee80211_req_neg_ttlm_teardown(sdata);
++
+ 	return ieee80211_req_neg_ttlm(sdata, params);
+ }
+ 
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -3231,6 +3231,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
+ 				    struct link_sta_info *link_sta);
+ int ieee80211_req_neg_ttlm(struct ieee80211_sub_if_data *sdata,
+ 			   struct cfg80211_ttlm_params *params);
++int ieee80211_req_neg_ttlm_teardown(struct ieee80211_sub_if_data *sdata);
+ void ieee80211_mgd_sta_authorized(struct sta_info *sta);
+ 
+ void ieee80211_check_wbrf_support(struct ieee80211_local *local);
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8879,6 +8879,23 @@ int ieee80211_req_neg_ttlm(struct ieee80
+ 	return 0;
+ }
+ 
++int ieee80211_req_neg_ttlm_teardown(struct ieee80211_sub_if_data *sdata)
++{
++	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
++
++	if (!ieee80211_vif_is_mld(&sdata->vif))
++		return -EINVAL;
++
++	if (!sdata->vif.neg_ttlm.valid && !ifmgd->neg_ttlm_req.valid)
++		return -ENOENT;
++
++	memset(&ifmgd->neg_ttlm_req, 0, sizeof(ifmgd->neg_ttlm_req));
++	wiphy_delayed_work_cancel(sdata->local->hw.wiphy,
++				  &ifmgd->neg_ttlm_timeout_work);
++	ieee80211_send_teardown_neg_ttlm(&sdata->vif);
++	return 0;
++}
++
+ static void
+ ieee80211_send_neg_ttlm_res(struct ieee80211_sub_if_data *sdata,
+ 			    enum ieee80211_neg_ttlm_res ttlm_res,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -20163,10 +20163,13 @@ nl80211_set_ttlm(struct sk_buff *skb, st
+ 	if (!wdev->connected)
+ 		return -ENOLINK;
+ 
+-	if (!info->attrs[NL80211_ATTR_MLO_TTLM_DLINK] ||
++	if (!info->attrs[NL80211_ATTR_MLO_TTLM_DLINK] !=
+ 	    !info->attrs[NL80211_ATTR_MLO_TTLM_ULINK])
+ 		return -EINVAL;
+ 
++	if (!info->attrs[NL80211_ATTR_MLO_TTLM_DLINK])
++		return rdev_set_ttlm(rdev, dev, NULL);
++
+ 	nla_memcpy(params.dlink,
+ 		   info->attrs[NL80211_ATTR_MLO_TTLM_DLINK],
+ 		   sizeof(params.dlink));
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -3234,17 +3234,26 @@ TRACE_EVENT(rdev_set_ttlm,
+ 	TP_STRUCT__entry(
+ 		WIPHY_ENTRY
+ 		NETDEV_ENTRY
++		__field(bool, teardown)
+ 		__array(u8, dlink, sizeof(u16) * 8)
+ 		__array(u8, ulink, sizeof(u16) * 8)
+ 	),
+ 	TP_fast_assign(
+ 		WIPHY_ASSIGN;
+ 		NETDEV_ASSIGN;
+-		memcpy(__entry->dlink, params->dlink, sizeof(params->dlink));
+-		memcpy(__entry->ulink, params->ulink, sizeof(params->ulink));
++		__entry->teardown = !params;
++		if (params) {
++			memcpy(__entry->dlink, params->dlink,
++			       sizeof(params->dlink));
++			memcpy(__entry->ulink, params->ulink,
++			       sizeof(params->ulink));
++		} else {
++			memset(__entry->dlink, 0, sizeof(__entry->dlink));
++			memset(__entry->ulink, 0, sizeof(__entry->ulink));
++		}
+ 	),
+-	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT,
+-		  WIPHY_PR_ARG, NETDEV_PR_ARG)
++	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT ", teardown: %d",
++		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->teardown)
+ );
+ 
+ TRACE_EVENT(rdev_set_sta_ttlm,
