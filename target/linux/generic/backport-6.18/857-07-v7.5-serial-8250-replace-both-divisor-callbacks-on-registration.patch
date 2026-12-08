@@ -1,0 +1,46 @@
+From 124d28e0458ac3aadb7534b2cd7dbfb18bffd478 Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Tue, 15 Dec 2026 19:26:39 -0700
+Subject: [PATCH] serial: 8250: replace both divisor callbacks on registration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When a driver registers a UART over a matching slot, a baud rate
+change can call the previous driver's divisor callbacks with the new
+driver's private data.
+
+__serial8250_register_8250_port() removes the old port directly with
+uart_remove_one_port(), bypassing serial8250_unregister_port(). It
+copies only non-NULL callbacks from the new port. A driver supplying
+just a getter can therefore inherit an unrelated setter, or vice versa.
+
+Copy each callback unconditionally so a missing operation selects the
+generic implementation.
+
+Fixes: 0238d2b4a4c7 ("serial: 8250: introduce get_divisor() and set_divisor() hook")
+Cc: Jisheng Zhang <jszhang@kernel.org>
+Cc: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+Cc: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261215-submit-serial-8250-fixes-v1-v2-2-db317bdfd2f9@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_core.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+--- a/drivers/tty/serial/8250/8250_core.c
++++ b/drivers/tty/serial/8250/8250_core.c
+@@ -825,10 +825,8 @@ int serial8250_register_8250_port(const
+ 		uart->port.get_mctrl = up->port.get_mctrl;
+ 	if (up->port.set_mctrl)
+ 		uart->port.set_mctrl = up->port.set_mctrl;
+-	if (up->port.get_divisor)
+-		uart->port.get_divisor = up->port.get_divisor;
+-	if (up->port.set_divisor)
+-		uart->port.set_divisor = up->port.set_divisor;
++	uart->port.get_divisor = up->port.get_divisor;
++	uart->port.set_divisor = up->port.set_divisor;
+ 	if (up->port.get_rxtrig)
+ 		uart->port.get_rxtrig = up->port.get_rxtrig;
+ 	if (up->port.set_rxtrig)

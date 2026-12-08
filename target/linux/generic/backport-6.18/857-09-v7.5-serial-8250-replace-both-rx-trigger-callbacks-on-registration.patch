@@ -1,0 +1,46 @@
+From 81554013b794a57690c7b29ccef83c85566d11fe Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Tue, 15 Dec 2026 19:26:42 -0700
+Subject: [PATCH] serial: 8250: replace both RX trigger callbacks on
+ registration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When a driver registers a port over a matching slot, rx_trig_bytes
+can invoke the old driver's callbacks with the new port's private data.
+
+__serial8250_register_8250_port() removes the old port directly with
+uart_remove_one_port(), bypassing serial8250_unregister_port(). It
+then replaces only the callbacks supplied by the new driver, leaving
+any others in the slot.
+
+Copy both callbacks even when NULL, so that the generic handlers are
+used for operations the new driver does not override.
+
+Fixes: 8a6c543cf8b3 ("serial: 8250: allow UART drivers to override rx_trig_bytes handling")
+Cc: Crescent Hsieh <crescentcy.hsieh@moxa.com>
+Cc: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+Cc: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261215-submit-serial-8250-fixes-v1-v2-5-db317bdfd2f9@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_core.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+--- a/drivers/tty/serial/8250/8250_core.c
++++ b/drivers/tty/serial/8250/8250_core.c
+@@ -827,10 +827,8 @@ int serial8250_register_8250_port(const
+ 		uart->port.set_mctrl = up->port.set_mctrl;
+ 	uart->port.get_divisor = up->port.get_divisor;
+ 	uart->port.set_divisor = up->port.set_divisor;
+-	if (up->port.get_rxtrig)
+-		uart->port.get_rxtrig = up->port.get_rxtrig;
+-	if (up->port.set_rxtrig)
+-		uart->port.set_rxtrig = up->port.set_rxtrig;
++	uart->port.get_rxtrig = up->port.get_rxtrig;
++	uart->port.set_rxtrig = up->port.set_rxtrig;
+ 	if (up->port.startup)
+ 		uart->port.startup = up->port.startup;
+ 	if (up->port.shutdown)

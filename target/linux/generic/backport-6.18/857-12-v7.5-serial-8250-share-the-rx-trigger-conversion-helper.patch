@@ -1,0 +1,76 @@
+From f8b087677cca65619799cf9390fcd085fb7ac08e Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:34 -0700
+Subject: [PATCH] serial: 8250: share the RX trigger conversion helper
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Drivers can supply receive-trigger thresholds through the RX trigger
+callbacks without adding a legacy port type to uart_config[]. Extract the
+threshold search into serial8250_bytes_to_fcr() so those drivers can use
+the same conversion as the generic 8250 implementation.
+
+Keep the implementation in 8250_port.c and share it within 8250_base.
+Include the unsupported-table check and preserve the existing nearest-lower
+selection and highest-encoding fallback.
+
+Suggested-by: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Reviewed-by: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Reviewed-by: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-3-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250.h      |  2 ++
+ drivers/tty/serial/8250/8250_port.c | 15 ++++++++++-----
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+--- a/drivers/tty/serial/8250/8250.h
++++ b/drivers/tty/serial/8250/8250.h
+@@ -74,6 +74,8 @@ struct serial8250_config {
+ 	unsigned int	flags;
+ };
+ 
++int serial8250_bytes_to_fcr(const u16 *rxtrig_bytes, u16 bytes);
++
+ #define UART_CAP_FIFO	BIT(8)	/* UART has FIFO */
+ #define UART_CAP_EFR	BIT(9)	/* UART has EFR */
+ #define UART_CAP_SLEEP	BIT(10)	/* UART has IER sleep */
+--- a/drivers/tty/serial/8250/8250_port.c
++++ b/drivers/tty/serial/8250/8250_port.c
+@@ -2977,17 +2977,15 @@ static int fcr_get_rxtrig_bytes(struct u
+ 	return bytes ? bytes : -EOPNOTSUPP;
+ }
+ 
+-static int bytes_to_fcr_rxtrig(struct uart_8250_port *up, u16 bytes)
++int serial8250_bytes_to_fcr(const u16 *rxtrig_bytes, u16 bytes)
+ {
+-	const struct serial8250_config *conf_type = &uart_config[up->port.type];
+ 	int i;
+ 
+-	if (!conf_type->rxtrig_bytes[UART_FCR_R_TRIG_BITS(UART_FCR_R_TRIG_00)])
++	if (!rxtrig_bytes[UART_FCR_R_TRIG_BITS(UART_FCR_R_TRIG_00)])
+ 		return -EOPNOTSUPP;
+ 
+ 	for (i = 1; i < UART_FCR_R_TRIG_MAX_STATE; i++) {
+-		if (!conf_type->rxtrig_bytes[i] ||
+-		    bytes < conf_type->rxtrig_bytes[i])
++		if (!rxtrig_bytes[i] || bytes < rxtrig_bytes[i])
+ 			/* Use the nearest lower value */
+ 			return (--i) << UART_FCR_R_TRIG_SHIFT;
+ 	}
+@@ -2995,6 +2993,13 @@ static int bytes_to_fcr_rxtrig(struct ua
+ 	return UART_FCR_R_TRIG_11;
+ }
+ 
++static int bytes_to_fcr_rxtrig(struct uart_8250_port *up, u16 bytes)
++{
++	const struct serial8250_config *conf_type = &uart_config[up->port.type];
++
++	return serial8250_bytes_to_fcr(conf_type->rxtrig_bytes, bytes);
++}
++
+ static int do_get_rxtrig(struct tty_port *port)
+ {
+ 	struct uart_state *state = container_of(port, struct uart_state, port);

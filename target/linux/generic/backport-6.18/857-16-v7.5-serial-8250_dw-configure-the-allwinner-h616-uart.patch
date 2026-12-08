@@ -1,0 +1,143 @@
+From 3e21201a42fa6967fca85ddda01dbb40c8645888 Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:38 -0700
+Subject: [PATCH] serial: 8250_dw: configure the Allwinner H616 UART
+
+H616 has 256-byte transmit and receive FIFOs, but its optional DesignWare
+component parameter register reads as zero. Generic 16550 probing leaves
+the port using the 16-byte FIFO configuration and its trigger-level table.
+
+Keep PORT_16550A and supply the fixed FIFO depth through platform data.
+Use the shared DesignWare receive-trigger setup to describe the 1, 64,
+128 and 254-byte thresholds, with the normal half-full FCR setting
+selecting 128 bytes.
+
+An immediate termios change can drain TX with interrupts disabled before
+clearing the FIFOs to deassert BUSY. A full 256-byte batch takes about
+267 ms at 9600 baud with 8N1 framing. Keep the 16550A's 16-byte TX load
+when BUSY handling is needed and size the PIO wait for one batch. DMA
+can fill the whole FIFO, so retain the full-depth wait for DMA ports.
+
+Advertise automatic flow control so CRTSCTS enables MCR.AFCE, matching the
+DesignWare termios path for hardware CTS handling.
+
+Select this configuration through the platform setup callback. H616
+has debug-divisor and RS485 control registers overlapping the optional
+DesignWare feature probes. Use the fixed configuration with BUSY-safe
+integer divisor programming and software RS485 handling.
+
+Keep the H616 UART in PIO. The generic DMA setup requests bursts of a
+quarter of the FIFO, or 64 transfers on H616; its DMA controller supports
+bursts of at most 16 transfers.
+
+Keep the UART clock enabled during termios changes with SKIP_SET_RATE.
+Its clock is a gate on the shared APB2 source rather than an independent
+baud-rate generator.
+
+Reviewed-by: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-7-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_dw.c | 48 ++++++++++++++++++++++++++++++-
+ 1 file changed, 47 insertions(+), 1 deletion(-)
+
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -17,6 +17,7 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/lockdep.h>
++#include <linux/minmax.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/notifier.h>
+@@ -64,6 +65,7 @@
+ struct dw8250_platform_data {
+ 	u8 usr_reg;
+ 	u32 cpr_value;
++	unsigned int fifo_size;
+ 	unsigned int quirks;
+ 	int (*setup)(struct uart_port *p);
+ };
+@@ -146,6 +148,7 @@ static int dw8250_idle_enter(struct uart
+ 	struct dw8250_data *d = to_dw8250_data(p->private_data);
+ 	unsigned int usr_reg = d->pdata ? d->pdata->usr_reg : DW_UART_USR;
+ 	struct uart_8250_port *up = up_to_u8250p(p);
++	unsigned int tx_count = p->fifosize;
+ 	int retries;
+ 	u32 lsr;
+ 
+@@ -171,7 +174,10 @@ static int dw8250_idle_enter(struct uart
+ 	 *
+ 	 * FIXME: frame_time delay is too long with very low baudrates.
+ 	 */
+-	serial8250_fifo_wait_for_lsr_thre(up, p->fifosize);
++	/* PIO refills an empty FIFO with at most one TX batch. */
++	if (!up->dma && up->tx_loadsz)
++		tx_count = up->tx_loadsz;
++	serial8250_fifo_wait_for_lsr_thre(up, tx_count);
+ 	ndelay(p->frame_time);
+ 
+ 	serial_port_out(p, UART_MCR, up->mcr | UART_MCR_LOOP);
+@@ -707,6 +713,38 @@ static int dw8250_setup(struct uart_port
+ 	return dw8250_setup_dma(p);
+ }
+ 
++static int dw8250_sunxi_setup(struct uart_port *p)
++{
++	struct dw8250_data *data = to_dw8250_data(p->private_data);
++	struct uart_8250_port *up = up_to_u8250p(p);
++	int ret;
++
++	p->type = PORT_16550A;
++	p->flags |= UPF_FIXED_TYPE;
++	p->fifosize = data->pdata->fifo_size;
++
++	up->capabilities = UART_CAP_FIFO | UART_CAP_NOTEMT | UART_CAP_AFE;
++
++	ret = dw8250_setup_rxtrig(p);
++	if (ret)
++		return dev_err_probe(p->dev, ret, "invalid FIFO size %u\n", p->fifosize);
++
++	/*
++	 * dw8250_idle_enter() drains TX with interrupts disabled. Keep the
++	 * 16550A batch size on ports that need the BUSY workaround.
++	 */
++	if (!data->uart_16550_compatible)
++		up->tx_loadsz = min(p->fifosize, 16U);
++
++	/* Use software RS485 with the Allwinner register layout */
++	p->rs485_config = serial8250_em485_config;
++	p->rs485_supported = serial8250_em485_supported;
++	up->rs485_start_tx = serial8250_em485_start_tx;
++	up->rs485_stop_tx = serial8250_em485_stop_tx;
++
++	return 0;
++}
++
+ static int dw8250_probe(struct platform_device *pdev)
+ {
+ 	struct uart_8250_port uart = {}, *up = &uart;
+@@ -956,6 +994,13 @@ static const struct dw8250_platform_data
+ 	.usr_reg = DW_UART_USR,
+ };
+ 
++static const struct dw8250_platform_data dw8250_h616_data = {
++	.usr_reg = DW_UART_USR,
++	.fifo_size = 256,
++	.quirks = DW_UART_QUIRK_SKIP_SET_RATE,
++	.setup = dw8250_sunxi_setup,
++};
++
+ static const struct dw8250_platform_data dw8250_octeon_3860_data = {
+ 	.usr_reg = OCTEON_UART_USR,
+ 	.quirks = DW_UART_QUIRK_OCTEON,
+@@ -985,6 +1030,7 @@ static const struct dw8250_platform_data
+ 
+ static const struct of_device_id dw8250_of_match[] = {
+ 	{ .compatible = "snps,dw-apb-uart", .data = &dw8250_dw_apb },
++	{ .compatible = "allwinner,sun50i-h616-uart", .data = &dw8250_h616_data },
+ 	{ .compatible = "cavium,octeon-3860-uart", .data = &dw8250_octeon_3860_data },
+ 	{ .compatible = "marvell,armada-38x-uart", .data = &dw8250_armada_38x_data },
+ 	{ .compatible = "renesas,rzn1-uart", .data = &dw8250_renesas_rzn1_data },

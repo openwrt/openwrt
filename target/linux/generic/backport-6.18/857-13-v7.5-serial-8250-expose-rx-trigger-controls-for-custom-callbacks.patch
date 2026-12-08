@@ -1,0 +1,69 @@
+From d55a98286af852b6af9c5d0dec82cc517614e7bb Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:35 -0700
+Subject: [PATCH] serial: 8250: expose RX trigger controls for custom callbacks
+
+The rx_trig_bytes attribute dispatches to a port's get_rxtrig and
+set_rxtrig callbacks when present, but the attribute group is registered
+only when the port type has a static receive-trigger table.
+
+Allow a port that supplies both callbacks to expose the attribute without
+a static table. This lets integrations such as Octeon provide their
+FIFO-relative thresholds through callbacks while retaining their existing
+port type. Require both callbacks because the attribute is read/write;
+ports with a static table continue to use the existing fallback handlers.
+
+Only select the group after identifying the port. The serial core can
+still register a tty for an unknown port after the driver releases its
+resources. Clear the group when reusing a slot or restoring an ISA port
+so a skipped or failed probe cannot inherit the previous port's group.
+
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-4-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_core.c | 2 ++
+ drivers/tty/serial/8250/8250_port.c | 6 ++++--
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+--- a/drivers/tty/serial/8250/8250_core.c
++++ b/drivers/tty/serial/8250/8250_core.c
+@@ -829,6 +829,7 @@ int serial8250_register_8250_port(const
+ 	uart->port.set_divisor = up->port.set_divisor;
+ 	uart->port.get_rxtrig = up->port.get_rxtrig;
+ 	uart->port.set_rxtrig = up->port.set_rxtrig;
++	uart->port.attr_group = NULL;
+ 	if (up->port.startup)
+ 		uart->port.startup = up->port.startup;
+ 	if (up->port.shutdown)
+@@ -913,6 +914,7 @@ void serial8250_unregister_port(int line
+ 	/* The fallback port must use the generic RX trigger handlers. */
+ 	uart->port.get_rxtrig = NULL;
+ 	uart->port.set_rxtrig = NULL;
++	uart->port.attr_group = NULL;
+ 	if (serial8250_isa_devs) {
+ 		uart->port.flags &= ~UPF_BOOT_AUTOCONF;
+ 		uart->port.type = PORT_UNKNOWN;
+--- a/drivers/tty/serial/8250/8250_port.c
++++ b/drivers/tty/serial/8250/8250_port.c
+@@ -3114,7 +3114,8 @@ static void register_dev_spec_attr_grp(s
+ {
+ 	const struct serial8250_config *conf_type = &uart_config[up->port.type];
+ 
+-	if (conf_type->rxtrig_bytes[0])
++	if (conf_type->rxtrig_bytes[0] ||
++	    (up->port.get_rxtrig && up->port.set_rxtrig))
+ 		up->port.attr_group = &serial8250_dev_attr_group;
+ }
+ 
+@@ -3146,8 +3147,9 @@ static void serial8250_config_port(struc
+ 
+ 	if (port->type == PORT_UNKNOWN)
+ 		serial8250_release_std_resource(up);
++	else
++		register_dev_spec_attr_grp(up);
+ 
+-	register_dev_spec_attr_grp(up);
+ 	up->fcr = uart_config[up->port.type].fcr;
+ }
+ 

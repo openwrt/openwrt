@@ -1,0 +1,73 @@
+From c8b3ebc879ac946457c9c316eec02c249f79c07d Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:43 -0700
+Subject: [PATCH] serial: 8250_dw: configure RX trigger thresholds for Octeon
+
+Octeon uses the DesignWare receive-trigger mapping with a 64-byte FIFO,
+giving thresholds of 1, 16, 32 and 62 bytes. Its setup bypasses
+dw8250_setup_port(), so it does not install the common trigger callbacks.
+PORT_OCTEON also has no static trigger table, so rx_trig_bytes is not
+exposed.
+
+Supply the fixed depth from platform data when firmware has not provided
+one and initialize the common trigger table before port registration.
+This makes rx_trig_bytes available while preserving the Octeon port type
+and register accessors.
+
+Firmware can supply a depth for which a trigger would be zero or too
+large for the table. Keep accepting such ports as before and skip the
+optional trigger controls rather than failing UART registration.
+
+Select DMA before filling in the default depth, as before when the 8250
+core supplied that default during registration. Thus the new trigger
+setup preserves which ports attach DMA and their existing burst sizes.
+
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-12-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_dw.c | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -718,6 +718,28 @@ static int dw8250_setup(struct uart_port
+ 	return dw8250_setup_dma(p);
+ }
+ 
++static int dw8250_octeon_setup(struct uart_port *p)
++{
++	struct dw8250_data *data = to_dw8250_data(p->private_data);
++	int ret;
++
++	/* Preserve DMA selection before supplying the fixed FIFO depth */
++	ret = dw8250_setup_dma(p);
++	if (ret)
++		return ret;
++
++	p->fifosize = p->fifosize ?: data->pdata->fifo_size;
++
++	/* Keep the port usable even if its firmware depth precludes rx_trig_bytes. */
++	ret = dw8250_setup_rxtrig(p);
++	if (ret == -EINVAL) {
++		dev_warn(p->dev, "Skipping RX triggers for FIFO size %u\n", p->fifosize);
++		return 0;
++	}
++
++	return ret;
++}
++
+ static int dw8250_sunxi_setup(struct uart_port *p)
+ {
+ 	struct dw8250_data *data = to_dw8250_data(p->private_data);
+@@ -1022,8 +1044,9 @@ static const struct dw8250_platform_data
+ 
+ static const struct dw8250_platform_data dw8250_octeon_3860_data = {
+ 	.usr_reg = OCTEON_UART_USR,
++	.fifo_size = 64,
+ 	.quirks = DW_UART_QUIRK_OCTEON,
+-	.setup = dw8250_setup_dma,
++	.setup = dw8250_octeon_setup,
+ };
+ 
+ static const struct dw8250_platform_data dw8250_armada_38x_data = {

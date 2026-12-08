@@ -1,0 +1,39 @@
+From bca77a1752d6f2bcaa042d1d57297a278b714930 Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Tue, 15 Dec 2026 19:26:38 -0700
+Subject: [PATCH] serial: 8250: clear divisor callbacks when removing a port
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+After a driver unregisters its UART, a baud rate change on the
+replacement legacy port can still call the removed driver's divisor
+callbacks. The driver may already have released its private data or
+unloaded its module.
+
+serial8250_unregister_port() keeps the port slot and normally registers
+it again as a legacy port. Clear both divisor callbacks after removing
+the old port so the legacy port uses the generic divisor operations.
+
+Fixes: 0238d2b4a4c7 ("serial: 8250: introduce get_divisor() and set_divisor() hook")
+Cc: Jisheng Zhang <jszhang@kernel.org>
+Cc: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+Cc: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261215-submit-serial-8250-fixes-v1-v2-1-db317bdfd2f9@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_core.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/tty/serial/8250/8250_core.c
++++ b/drivers/tty/serial/8250/8250_core.c
+@@ -912,6 +912,8 @@ void serial8250_unregister_port(int line
+ 	}
+ 
+ 	uart_remove_one_port(&serial8250_reg, &uart->port);
++	uart->port.get_divisor = NULL;
++	uart->port.set_divisor = NULL;
+ 	if (serial8250_isa_devs) {
+ 		uart->port.flags &= ~UPF_BOOT_AUTOCONF;
+ 		uart->port.type = PORT_UNKNOWN;

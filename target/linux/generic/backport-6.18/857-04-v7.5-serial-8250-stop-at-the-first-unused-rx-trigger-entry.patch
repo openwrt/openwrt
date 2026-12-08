@@ -1,0 +1,36 @@
+From 1535cc285e6c7a1cea3e7c80a9af2fe6c2d3af22 Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Tue, 15 Dec 2026 20:28:58 -0700
+Subject: [PATCH] serial: 8250: stop at the first unused RX trigger entry
+
+Writing 4 or more to rx_trig_bytes on an Airoha AN7581 HSUART
+succeeds, but reading the value back returns -EOPNOTSUPP.
+
+The HSUART table defines only the 1-byte and 4-byte thresholds. The
+search skips over the two trailing zero entries and falls back to
+UART_FCR_R_TRIG_11. The getter rejects this encoding because its
+table entry is zero.
+
+Stop the search at the first zero entry so requests for 4 bytes or
+more select UART_FCR_R_TRIG_01, the 4-byte trigger.
+
+Fixes: 92a8133c44de ("serial: 8250: Add Airoha SoC UART and HSUART support")
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261215-submit-h616-uart-fifo-v1-v14-1-5236b215cfdb@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_port.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/tty/serial/8250/8250_port.c
++++ b/drivers/tty/serial/8250/8250_port.c
+@@ -2986,7 +2986,8 @@ static int bytes_to_fcr_rxtrig(struct ua
+ 		return -EOPNOTSUPP;
+ 
+ 	for (i = 1; i < UART_FCR_R_TRIG_MAX_STATE; i++) {
+-		if (bytes < conf_type->rxtrig_bytes[i])
++		if (!conf_type->rxtrig_bytes[i] ||
++		    bytes < conf_type->rxtrig_bytes[i])
+ 			/* Use the nearest lower value */
+ 			return (--i) << UART_FCR_R_TRIG_SHIFT;
+ 	}
