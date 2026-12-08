@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -558,6 +558,7 @@ struct ieee80211_adv_ttlm_info {
+@@ -565,6 +565,7 @@ struct ieee80211_adv_ttlm_info {
  	u32 duration; /* duration of the planned T2L map in TUs */
  	u16 map; /* map of usable links for all TIDs */
  	bool active; /* whether the advertised mapping is active or not */
@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  DECLARE_EWMA(beacon_signal, 4, 4)
-@@ -3172,6 +3173,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
+@@ -3181,6 +3182,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
  				    struct link_sta_info *link_sta);
  int ieee80211_req_neg_ttlm(struct ieee80211_sub_if_data *sdata,
  			   struct cfg80211_ttlm_params *params);

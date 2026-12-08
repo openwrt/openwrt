@@ -13,8 +13,14 @@ from a station with Restricted TWT Support. The membership takes the
 requested TIDs that the schedule allows, or all TIDs of the schedule in
 a direction that the request leaves open, and the Accept names them; a
 request that keeps no TID is rejected. The driver gets the TIDs with the
-membership. A non-AP MLD gets no restricted membership, since its TIDs
-also depend on its TID-to-link mapping.
+membership.
+
+The TIDs of a membership must also be mapped to its link in their
+direction. For a non-AP MLD, the mapping in force is the negotiated one
+that the driver applies, else the default mapping. A link that an
+established advertised mapping of the AP MLD disables has no TID. Tear
+down a membership none of whose TIDs a new mapping keeps on its link.
+The station knows the same mapping, so no frame goes out.
 
 A restricted schedule announces the start of its first service period,
 not of the next one, so the Beacon writer leaves that field to user
@@ -478,7 +484,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /* The margin covers the time from the TSF read to the queueing of the frame */
-@@ -654,11 +799,42 @@ void ieee80211_btwt_accept_twts(struct i
+@@ -654,11 +799,128 @@ void ieee80211_btwt_accept_twts(struct i
  		if (!sched)
  			continue;
  
@@ -488,6 +494,39 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  }
  
++static bool
++ieee80211_btwt_adv_ttlm_disabled(struct ieee80211_sub_if_data *sdata,
++				 unsigned int link_id)
++{
++	u64 cookie = atomic64_read(&sdata->u.ap.adv_ttlm_established);
++
++	return cookie &&
++	       cookie == atomic64_read(&sdata->wdev.u.ap.adv_ttlm_cookie) &&
++	       !(sdata->u.ap.adv_ttlm_links & BIT(link_id));
++}
++
++static void ieee80211_btwt_mapped_tids(struct sta_info *sta,
++				       unsigned int link_id,
++				       u8 *dl_tids, u8 *ul_tids)
++{
++	const struct ieee80211_neg_ttlm *ttlm = &sta->neg_ttlm;
++	int tid;
++
++	*dl_tids = 0;
++	*ul_tids = 0;
++	if (sta->sta.mlo &&
++	    ieee80211_btwt_adv_ttlm_disabled(get_bss_sdata(sta->sdata),
++					     link_id))
++		return;
++
++	for (tid = 0; tid < IEEE80211_TTLM_NUM_TIDS; tid++) {
++		if (!ttlm->valid || ttlm->downlink[tid] & BIT(link_id))
++			*dl_tids |= BIT(tid);
++		if (!ttlm->valid || ttlm->uplink[tid] & BIT(link_id))
++			*ul_tids |= BIT(tid);
++	}
++}
++
 +static bool ieee80211_btwt_rtwt_tids(struct sta_info *sta,
 +				     struct link_sta_info *link_sta,
 +				     const struct ieee80211_btwt_sched *sched,
@@ -496,10 +535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	const struct ieee80211_twt_rtwt_traffic *traffic = (const void *)(p + 1);
 +	const struct ieee80211_sta_eht_cap *eht_cap = &link_sta->pub->eht_cap;
-+
-+	/* the TIDs of an MLD member also depend on its TID-to-link mapping */
-+	if (sta->sta.mlo)
-+		return false;
++	u8 dl_mapped, ul_mapped;
 +
 +	/* 802.11be 35.8.2: the setup frames carry the latency sensitive TIDs */
 +	if (!(le16_to_cpu(p->bcast_info) & IEEE80211_TWT_BCAST_INFO_RTWT_TRAFFIC) ||
@@ -508,21 +544,77 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	      IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT))
 +		return false;
 +
-+	*dl_tids = sched->params.dl_tids;
++	ieee80211_btwt_mapped_tids(sta, link_sta->link_id, &dl_mapped,
++				   &ul_mapped);
++
++	*dl_tids = sched->params.dl_tids & dl_mapped;
 +	if (traffic->control & IEEE80211_TWT_RTWT_TRAFFIC_DL_VALID)
 +		*dl_tids &= traffic->dl_tids;
 +
-+	*ul_tids = sched->params.ul_tids;
++	*ul_tids = sched->params.ul_tids & ul_mapped;
 +	if (traffic->control & IEEE80211_TWT_RTWT_TRAFFIC_UL_VALID)
 +		*ul_tids &= traffic->ul_tids;
 +
 +	return *dl_tids || *ul_tids;
 +}
 +
++/*
++ * A restricted TWT membership none of whose TIDs the TID-to-link mapping
++ * keeps on its link in their direction is torn down (802.11be-2024 35.8.2).
++ */
++void ieee80211_btwt_ttlm_check(struct sta_info *sta)
++{
++	struct ieee80211_sub_if_data *sdata = get_bss_sdata(sta->sdata);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sta->link); i++) {
++		struct ieee80211_btwt_list *list;
++		struct ieee80211_link_data *link;
++		struct link_sta_info *link_sta;
++		u8 dl_mapped, ul_mapped;
++		unsigned long ids;
++		u8 id;
++
++		link_sta = sdata_dereference(sta->link[i], sdata);
++		link = sdata_dereference(sdata->link[i], sdata);
++		if (!link_sta || !link)
++			continue;
++
++		list = sdata_dereference(link->u.ap.btwt, sdata);
++		ieee80211_btwt_mapped_tids(sta, i, &dl_mapped, &ul_mapped);
++		ids = link_sta->btwt_member;
++		for_each_set_bit(id, &ids, 32) {
++			struct ieee80211_btwt_sched *sched;
++
++			sched = ieee80211_btwt_find(list, id);
++			if (!sched || !ieee80211_btwt_restricted(sched) ||
++			    link_sta->btwt_dl_tids[id] & dl_mapped ||
++			    link_sta->btwt_ul_tids[id] & ul_mapped)
++				continue;
++
++			ieee80211_btwt_member_del(sta, link_sta, id);
++		}
++	}
++}
++
++void ieee80211_btwt_adv_ttlm_work(struct wiphy *wiphy, struct wiphy_work *work)
++{
++	struct ieee80211_sub_if_data *sdata;
++	struct ieee80211_if_ap *ap;
++	struct sta_info *sta;
++
++	ap = container_of(work, struct ieee80211_if_ap, adv_ttlm_work);
++	sdata = container_of(ap, struct ieee80211_sub_if_data, u.ap);
++
++	list_for_each_entry(sta, &sdata->local->sta_list, list)
++		if (sta->sdata->bss == ap)
++			ieee80211_btwt_ttlm_check(sta);
++}
++
  static bool ieee80211_btwt_rx_set(struct ieee80211_link_data *link,
  				  struct sta_info *sta,
  				  struct link_sta_info *link_sta,
-@@ -669,12 +845,11 @@ static bool ieee80211_btwt_rx_set(struct
+@@ -669,12 +931,11 @@ static bool ieee80211_btwt_rx_set(struct
  	u16 info = le16_to_cpu(p->bcast_info);
  	struct ieee80211_btwt_sched *sched;
  	u16 req = le16_to_cpu(p->req_type);
@@ -536,7 +628,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    !ieee80211_btwt_sta_capable(link_sta))
  		return false;
  
-@@ -682,14 +857,27 @@ static bool ieee80211_btwt_rx_set(struct
+@@ -682,14 +943,27 @@ static bool ieee80211_btwt_rx_set(struct
  	if (!sched)
  		return false;
  
@@ -588,6 +680,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	struct rhlist_head link_hash_node;
  
+@@ -796,6 +802,8 @@ struct ieee80211_flow_entry {
+  * @mscs: the MSCS list, an RCU list that the wiphy mutex protects. Those that
+  *	the station requested come before the configured ones.
+  * @n_mscs: number of entries in @mscs
++ * @neg_ttlm: TID-to-link mapping that the AP MLD negotiated with the station
++ *	and that its driver applies; the default mapping where not valid
+  * @tdls_chandef: a TDLS peer can have a wider chandef that is compatible to
+  *	the BSS one.
+  * @frags: fragment cache
+@@ -835,6 +843,7 @@ struct sta_info {
+ 	struct ieee80211_scs_sta __rcu *scs;
+ 	struct list_head mscs;
+ 	u8 n_mscs;
++	struct ieee80211_neg_ttlm neg_ttlm;
+ 
+ #ifdef CPTCFG_MAC80211_MESH
+ 	struct mesh_sta *mesh;
 --- a/net/mac80211/trace.h
 +++ b/net/mac80211/trace.h
 @@ -2699,11 +2699,40 @@ DECLARE_EVENT_CLASS(local_sdata_link_sta
@@ -634,3 +743,116 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  );
  
  DEFINE_EVENT(local_sdata_link_sta_btwt, drv_btwt_sta_remove,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6062,6 +6062,17 @@ void ieee80211_adv_ttlm_notify(struct ie
+ 			       gfp_t gfp)
+ {
+ 	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
++	struct ieee80211_if_ap *ap = &sdata->u.ap;
++
++	/* the established mapping can tear down restricted TWT memberships */
++	if (vif->type == NL80211_IFTYPE_AP &&
++	    event->cmd == NL80211_CMD_ADV_TTLM_ESTABLISHED) {
++		atomic64_set(&ap->adv_ttlm_established, event->cookie);
++		wiphy_work_queue(sdata->local->hw.wiphy, &ap->adv_ttlm_work);
++	} else if (vif->type == NL80211_IFTYPE_AP &&
++		   event->cmd == NL80211_CMD_ADV_TTLM_ENDED) {
++		atomic64_cmpxchg(&ap->adv_ttlm_established, event->cookie, 0);
++	}
+ 
+ 	cfg80211_adv_ttlm_notify(sdata->dev, event, gfp);
+ }
+@@ -6551,6 +6562,7 @@ ieee80211_adv_ttlm_request(struct wiphy
+ {
+ 	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
+ 	struct ieee80211_link_data *link;
++	int ret;
+ 
+ 	if (sdata->vif.type != NL80211_IFTYPE_AP ||
+ 	    !ieee80211_vif_is_mld(&sdata->vif))
+@@ -6563,7 +6575,13 @@ ieee80211_adv_ttlm_request(struct wiphy
+ 				return -EOPNOTSUPP;
+ 	}
+ 
+-	return drv_adv_ttlm_request(sdata->local, sdata, params);
++	ret = drv_adv_ttlm_request(sdata->local, sdata, params);
++	if (ret)
++		return ret;
++
++	sdata->u.ap.adv_ttlm_links = params->links;
++
++	return 0;
+ }
+ 
+ static int
+@@ -6574,7 +6592,7 @@ ieee80211_set_sta_ttlm(struct wiphy *wip
+ 	struct ieee80211_neg_ttlm ttlm = {};
+ 	struct sta_info *sta;
+ 	u16 links;
+-	int tid;
++	int tid, ret;
+ 
+ 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
+ 
+@@ -6600,7 +6618,14 @@ ieee80211_set_sta_ttlm(struct wiphy *wip
+ 	}
+ 	ttlm.valid = !!params;
+ 
+-	return drv_set_sta_ttlm(sdata->local, sdata, sta, &ttlm);
++	ret = drv_set_sta_ttlm(sdata->local, sdata, sta, &ttlm);
++	if (ret)
++		return ret;
++
++	sta->neg_ttlm = ttlm;
++	ieee80211_btwt_ttlm_check(sta);
++
++	return 0;
+ }
+ 
+ static void
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -375,6 +375,13 @@ struct ieee80211_if_ap {
+ 	unsigned long flow_gc_last;
+ 	atomic_t flow_gc_kick;
+ 	struct wiphy_work flow_flush_work;
++
++	/* the advertised TID-to-link mapping: requested links, and the cookie
++	 * of the one that the driver reported established
++	 */
++	u16 adv_ttlm_links;
++	atomic64_t adv_ttlm_established;
++	struct wiphy_work adv_ttlm_work;
+ };
+ 
+ struct ieee80211_if_vlan {
+@@ -2582,6 +2589,8 @@ void ieee80211_btwt_accept_twts(struct i
+ void ieee80211_btwt_sta_authorized(struct sta_info *sta, int link_id);
+ void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id);
+ void ieee80211_btwt_sta_reconfig(struct sta_info *sta);
++void ieee80211_btwt_ttlm_check(struct sta_info *sta);
++void ieee80211_btwt_adv_ttlm_work(struct wiphy *wiphy, struct wiphy_work *work);
+ const struct element *ieee80211_btwt_find_elem(const u8 *ies, size_t len);
+ void ieee80211_btwt_update_elems(u8 *ies, size_t len,
+ 				 struct ieee80211_btwt_list *list, u64 tsf);
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -543,6 +543,8 @@ static void ieee80211_do_stop(struct iee
+ 
+ 	if (sdata->vif.type == NL80211_IFTYPE_AP) {
+ 		ieee80211_flow_tbl_destroy(sdata);
++		wiphy_work_cancel(local->hw.wiphy, &sdata->u.ap.adv_ttlm_work);
++		atomic64_set(&sdata->u.ap.adv_ttlm_established, 0);
+ 
+ 		local->fif_pspoll--;
+ 		local->fif_probe_req--;
+@@ -2030,6 +2032,8 @@ static void ieee80211_setup_sdata(struct
+ 	case NL80211_IFTYPE_AP:
+ 		skb_queue_head_init(&sdata->u.ap.ps.bc_buf);
+ 		INIT_LIST_HEAD(&sdata->u.ap.vlans);
++		wiphy_work_init(&sdata->u.ap.adv_ttlm_work,
++				ieee80211_btwt_adv_ttlm_work);
+ 		sdata->vif.bss_conf.bssid = sdata->vif.addr;
+ 		break;
+ 	case NL80211_IFTYPE_P2P_CLIENT:
