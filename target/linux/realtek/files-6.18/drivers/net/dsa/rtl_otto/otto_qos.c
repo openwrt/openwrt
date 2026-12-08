@@ -641,7 +641,7 @@ static u32 otto_qos_930x_red_tail_drop(struct otto_dsa_priv *priv, int queue)
 
 void otto_qos_930x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 {
-	struct rtldsa_port *pp = &priv->ports[port];
+	struct otto_dsa_port *pp = &priv->ports[port];
 	u32 val;
 
 	for (int queue = 0; queue < MAX_PRIOS; queue++) {
@@ -838,7 +838,7 @@ void otto_qos_931x_queue_sched_set(struct otto_dsa_priv *priv, int port, int que
 
 void otto_qos_931x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 {
-	struct rtldsa_port *pp = &priv->ports[port];
+	struct otto_dsa_port *pp = &priv->ports[port];
 	u32 entry[4];
 
 	if (otto_table_read(RTL9310_TBL_STAT_PORT_PRVTE_E_Q_CNTR, port, &entry))

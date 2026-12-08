@@ -308,10 +308,10 @@ static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
 					__must_hold(&priv->reg_mutex)
 {
 	struct dsa_port *dp = dsa_to_port(priv->ds, port);
-	struct rtldsa_port *p = &priv->ports[port];
+	struct otto_dsa_port *p = &priv->ports[port];
 	struct dsa_port *cpu_dp = dp->cpu_dp;
 	u64 port_mask = BIT_ULL(cpu_dp->index);
-	struct rtldsa_port *other_p;
+	struct otto_dsa_port *other_p;
 	struct dsa_port *other_dp;
 	int other_port;
 	bool isolated;
@@ -682,7 +682,7 @@ const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
  * an SFP module, which goes away with the module, is not used here.
  */
 static void otto_dsa_port_link_change(struct dsa_switch *ds, int port,
-				      const struct rtldsa_port *p, bool up)
+				      const struct otto_dsa_port *p, bool up)
 {
 	struct dsa_port *dp = dsa_to_port(ds, port);
 

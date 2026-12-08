@@ -128,7 +128,7 @@
  */
 void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 {
-	struct rtldsa_port *p = &priv->ports[port];
+	struct otto_dsa_port *p = &priv->ports[port];
 	u32 aft = RTLDSA_VLAN_PORT_AFT_ALL;
 
 	if (!priv->r->vlan_port_aft || port == priv->r->cpu_port)

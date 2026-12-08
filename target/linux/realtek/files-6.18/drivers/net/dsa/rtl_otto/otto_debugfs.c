@@ -112,7 +112,7 @@ static ssize_t rtl838x_common_write(const char __user *buffer, size_t count,
 static ssize_t stp_state_read(struct file *filp, char __user *buffer, size_t count,
 			      loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	int state = otto_stp_port_state_get(ds->priv, p->dp->index);
 
@@ -125,7 +125,7 @@ static ssize_t stp_state_read(struct file *filp, char __user *buffer, size_t cou
 static ssize_t stp_state_write(struct file *filp, const char __user *buffer,
 			       size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	u32 value;
 	size_t res = rtl838x_common_write(buffer, count, ppos, &value);
 
@@ -369,7 +369,7 @@ static const struct file_operations rtldsa_vlan_table_fops = {
 static ssize_t age_out_read(struct file *filp, char __user *buffer, size_t count,
 			    loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;
@@ -385,7 +385,7 @@ static ssize_t age_out_read(struct file *filp, char __user *buffer, size_t count
 static ssize_t age_out_write(struct file *filp, const char __user *buffer,
 			     size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	u32 value;
 	size_t res = rtl838x_common_write(buffer, count, ppos, &value);
 
@@ -407,7 +407,7 @@ static const struct file_operations age_out_fops = {
 static ssize_t port_egress_rate_read(struct file *filp, char __user *buffer, size_t count,
 				     loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;
@@ -420,7 +420,7 @@ static ssize_t port_egress_rate_read(struct file *filp, char __user *buffer, siz
 static ssize_t port_egress_rate_write(struct file *filp, const char __user *buffer,
 				      size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;

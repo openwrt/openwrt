@@ -130,7 +130,7 @@ struct otto_dsa_queue {
 	u8 ets_weight;
 };
 
-struct rtldsa_port {
+struct otto_dsa_port {
 	bool enable:1;
 	bool phy:1;
 	bool isolated:1;
@@ -575,7 +575,7 @@ struct otto_dsa_priv {
 	struct dsa_switch *ds;
 	struct device *dev;
 	u16 family_id;
-	struct rtldsa_port ports[57];
+	struct otto_dsa_port ports[57];
 	struct regmap *map;
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
