@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3780,7 +3780,7 @@ own_ip_addr=127.0.0.1
+@@ -3792,7 +3792,7 @@ own_ip_addr=127.0.0.1
  # Until its end, the Beacon frames of the other EHT BSSs of the radio announce
  # it with the ID 31 while it has a member.
  # Probe Response frames and the (Re)Association Response frames to a station
@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					 &proberesp_extra,
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -29,6 +29,7 @@ struct mld_info;
+@@ -30,6 +30,7 @@ struct mld_info;
  struct mld_link_info;
  struct hostapd_ml_cs_profiles;
  struct rsn_pmksa_cache_entry;
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  enum link_parse_type {
  	LINK_PARSE_ASSOC,
-@@ -195,7 +196,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
+@@ -196,7 +197,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
  u8 hostapd_eid_wfa_capab_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd);

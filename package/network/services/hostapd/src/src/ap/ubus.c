@@ -3139,6 +3139,24 @@ hostapd_bss_ttlm_teardown(struct ubus_context *ctx, struct ubus_object *obj,
 		hostapd_neg_ttlm_teardown_request(hapd, addr));
 }
 
+enum {
+	EPCS_ADDR,
+	EPCS_EDCA_BE,
+	EPCS_EDCA_BK,
+	EPCS_EDCA_VI,
+	EPCS_EDCA_VO,
+	__EPCS_MAX
+};
+
+/* The edca_<ac> keys in ACI order */
+static const struct blobmsg_policy epcs_policy[__EPCS_MAX] = {
+	[EPCS_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_BE] = { "edca_be", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_BK] = { "edca_bk", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_VI] = { "edca_vi", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_VO] = { "edca_vo", BLOBMSG_TYPE_STRING },
+};
+
 /* IEEE Std 802.11be-2024, 35.16.2.2.3 and 35.16.3.3.1: the EPCS procedures
  * that the AP MLD starts for the associated non-AP MLD addr. A request replies
  * its Dialog Token; the epcs notification carries the outcome. */
@@ -3148,22 +3166,31 @@ hostapd_bss_epcs(struct ubus_context *ctx, struct ubus_object *obj,
 		 struct blob_attr *msg)
 {
 	struct hostapd_data *hapd = get_hapd_from_object(obj);
-	struct blob_attr *tb[__STA_ADDR_MAX];
+	struct hostapd_epcs_edca edca = {};
+	struct blob_attr *tb[__EPCS_MAX];
 	struct sta_info *sta;
 	u8 addr[ETH_ALEN];
-	int ret;
+	int aci, ret;
 
-	blobmsg_parse(sta_addr_policy, __STA_ADDR_MAX, tb, blob_data(msg),
+	blobmsg_parse(epcs_policy, __EPCS_MAX, tb, blob_data(msg),
 		      blob_len(msg));
 
-	if (!tb[STA_ADDR] || hwaddr_aton(blobmsg_data(tb[STA_ADDR]), addr))
+	if (!tb[EPCS_ADDR] || hwaddr_aton(blobmsg_data(tb[EPCS_ADDR]), addr))
 		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	for (aci = 0; aci < WMM_AC_NUM; aci++) {
+		if (tb[EPCS_EDCA_BE + aci] &&
+		    hostapd_epcs_edca_parse(
+			    blobmsg_get_string(tb[EPCS_EDCA_BE + aci]), aci,
+			    &edca))
+			return UBUS_STATUS_INVALID_ARGUMENT;
+	}
 
 	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
 	if (!os_strcmp(method, "epcs_request"))
-		ret = hostapd_epcs_request(hapd, addr);
+		ret = hostapd_epcs_request(hapd, addr, &edca);
 	else if (!os_strcmp(method, "epcs_update"))
-		ret = hostapd_epcs_update(hapd, addr);
+		ret = hostapd_epcs_update(hapd, addr, &edca);
 	else
 		ret = hostapd_epcs_teardown_request(hapd, addr);
 
@@ -3429,8 +3456,8 @@ static const struct ubus_method bss_methods[] = {
 	UBUS_METHOD("ttlm_negotiation", hostapd_bss_ttlm_negotiation, neg_ttlm_policy),
 	UBUS_METHOD("ttlm_request", hostapd_bss_ttlm_request, neg_ttlm_pref_policy),
 	UBUS_METHOD("ttlm_teardown", hostapd_bss_ttlm_teardown, sta_addr_policy),
-	UBUS_METHOD("epcs_request", hostapd_bss_epcs, sta_addr_policy),
-	UBUS_METHOD("epcs_update", hostapd_bss_epcs, sta_addr_policy),
+	UBUS_METHOD("epcs_request", hostapd_bss_epcs, epcs_policy),
+	UBUS_METHOD("epcs_update", hostapd_bss_epcs, epcs_policy),
 	UBUS_METHOD("epcs_teardown", hostapd_bss_epcs, sta_addr_policy),
 #endif
 #ifdef NEED_AP_MLME

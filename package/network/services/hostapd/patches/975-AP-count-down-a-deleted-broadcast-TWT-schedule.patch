@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return pos - buf;
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3763,12 +3763,13 @@ own_ip_addr=127.0.0.1
+@@ -3775,12 +3775,13 @@ own_ip_addr=127.0.0.1
  # The recommendation 1 or 2 needs trigger=1.
  # The Broadcast TWT ID is 0 to 31, the Nominal Minimum TWT Wake Duration in
  # units of 256 us, the TWT Wake Interval in us the mantissa times 2 to the
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		" <id> = Delete Broadcast TWT"},
 --- a/src/ap/ap_config.c
 +++ b/src/ap/ap_config.c
-@@ -2126,11 +2126,11 @@ static int hostapd_btwt_parse_opt(const
+@@ -2234,11 +2234,11 @@ static int hostapd_btwt_parse_opt(const
  
  
  /* <id> <min_wake_dur> <wake_intv_mantissa> <wake_intv_exp> [trigger=<0|1>]
@@ -91,7 +91,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const char *pos = cmd;
  
  	if (hostapd_btwt_parse_num(&pos, 255, &id) ||
-@@ -2140,8 +2140,7 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2248,8 +2248,7 @@ int hostapd_btwt_parse(const char *cmd,
  	    hostapd_btwt_parse_opt(cmd, "trigger=", 1, &trigger) ||
  	    hostapd_btwt_parse_opt(cmd, "flow_type=", 1, &flow_type) ||
  	    hostapd_btwt_parse_opt(cmd, "recommendation=", 7,
@@ -101,7 +101,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -1;
  
  	os_memset(param, 0, sizeof(*param));
-@@ -2152,7 +2151,7 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2260,7 +2259,7 @@ int hostapd_btwt_parse(const char *cmd,
  	param->trigger = trigger;
  	param->flow_type = flow_type;
  	param->recommendation = recommendation;
@@ -112,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1590,4 +1590,8 @@ bool hostapd_pqc_enabled(const struct ho
+@@ -1607,4 +1607,8 @@ bool hostapd_pqc_enabled(const struct ho
  struct broadcast_twt_param;
  int hostapd_btwt_parse(const char *cmd, struct broadcast_twt_param *param);
  

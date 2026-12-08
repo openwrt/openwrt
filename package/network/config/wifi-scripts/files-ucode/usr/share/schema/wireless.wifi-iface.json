@@ -404,7 +404,7 @@
 			"type": "string"
 		},
 		"epcs_sta": {
-			"description": "On an AP MLD with epcs, the MLD addresses of the non-AP MLDs authorized for EPCS priority access",
+			"description": "On an AP MLD with epcs, the non-AP MLDs authorized for EPCS priority access: '<MLD address> [<ac> <AIFSN> <ECWmin> <ECWmax> <TXOP limit>]...', where each AC (be, bk, vi or vo, each at most once) gives the station EDCA parameters of its own for that AC, in the form and ranges of epcs_edca_be; an AC without them takes the set of the link. An invalid entry is left out with a warning. hostapd denies the EPCS Enable Request of a station whose set gives no higher priority than the advertised parameters",
 			"type": "array",
 			"items": {
 				"type": "string"

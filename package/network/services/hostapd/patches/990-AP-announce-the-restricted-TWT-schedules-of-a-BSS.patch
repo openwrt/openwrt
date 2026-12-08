@@ -122,7 +122,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return pos - buf;
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3759,7 +3759,8 @@ own_ip_addr=127.0.0.1
+@@ -3771,7 +3771,8 @@ own_ip_addr=127.0.0.1
  
  # Broadcast TWT schedule (IEEE Std 802.11-2024, 26.8.3), one line per schedule:
  # btwt=<id> <min_wake_dur> <wake_intv_mantissa> <wake_intv_exp> [trigger=<0|1>]
@@ -132,7 +132,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # The recommendation 1 or 2 needs trigger=1.
  # The Broadcast TWT ID is 0 to 31, the Nominal Minimum TWT Wake Duration in
  # units of 256 us, the TWT Wake Interval in us the mantissa times 2 to the
-@@ -3770,6 +3771,16 @@ own_ip_addr=127.0.0.1
+@@ -3782,6 +3783,16 @@ own_ip_addr=127.0.0.1
  # Beacon frames announce it once the driver holds it. The control interface
  # commands ADD_BROADCAST_TWT and DEL_BROADCAST_TWT add and delete further
  # schedules; BTWT_CONFIG replaces the configured ones.
@@ -162,7 +162,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		" <id> = Delete Broadcast TWT"},
 --- a/src/ap/ap_config.c
 +++ b/src/ap/ap_config.c
-@@ -2126,11 +2126,12 @@ static int hostapd_btwt_parse_opt(const
+@@ -2234,11 +2234,12 @@ static int hostapd_btwt_parse_opt(const
  
  
  /* <id> <min_wake_dur> <wake_intv_mantissa> <wake_intv_exp> [trigger=<0|1>]
@@ -177,7 +177,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const char *pos = cmd;
  
  	if (hostapd_btwt_parse_num(&pos, 255, &id) ||
-@@ -2140,9 +2141,22 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2248,9 +2249,22 @@ int hostapd_btwt_parse(const char *cmd,
  	    hostapd_btwt_parse_opt(cmd, "trigger=", 1, &trigger) ||
  	    hostapd_btwt_parse_opt(cmd, "flow_type=", 1, &flow_type) ||
  	    hostapd_btwt_parse_opt(cmd, "recommendation=", 7,
@@ -201,7 +201,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memset(param, 0, sizeof(*param));
  	param->id = id;
  	param->min_wake_dur = dur;
-@@ -2152,6 +2166,8 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2260,6 +2274,8 @@ int hostapd_btwt_parse(const char *cmd,
  	param->flow_type = flow_type;
  	param->recommendation = recommendation;
  	param->persist = HOSTAPD_BTWT_PERSISTENCE;
@@ -361,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -196,6 +196,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
+@@ -197,6 +197,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
  u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid);

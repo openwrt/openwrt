@@ -505,6 +505,32 @@ function epcs_edca_parse(val) {
 	return m;
 }
 
+const EPCS_STA_ADDR = /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/;
+const EPCS_STA_SEP = /[ \t\r\n]+/;
+const EPCS_ACS = [ 'be', 'bk', 'vi', 'vo' ];
+
+/* '<MLD address> [<ac> <AIFSN> <ECWmin> <ECWmax> <TXOP limit>]...' as one line
+ * of epcs_sta_file, or null: hostapd refuses the whole file for one invalid
+ * line */
+function epcs_sta_line(entry) {
+	let words = split(trim(entry), EPCS_STA_SEP);
+	let acs = {};
+
+	if (!match(words[0], EPCS_STA_ADDR))
+		return null;
+
+	for (let i = 1; i < length(words); i += 5) {
+		let ac = words[i];
+
+		if (index(EPCS_ACS, ac) < 0 || acs[ac] ||
+		    !epcs_edca_parse(join(' ', slice(words, i + 1, i + 5))))
+			return null;
+		acs[ac] = true;
+	}
+
+	return join(' ', words);
+}
+
 function iface_epcs(config) {
 	if (!config.mlo || !config.epcs)
 		return;
@@ -516,7 +542,17 @@ function iface_epcs(config) {
 		return;
 	}
 
-	file.write(join('\n', maclist_filter('epcs_sta', config.epcs_sta)) + '\n');
+	let lines = [];
+	for (let entry in config.epcs_sta ?? []) {
+		let line = epcs_sta_line(entry);
+
+		if (line)
+			push(lines, line);
+		else
+			warn(`Invalid epcs_sta entry '${entry}'\n`);
+	}
+
+	file.write(join('\n', lines) + '\n');
 	file.close();
 
 	append('epcs', 1);
