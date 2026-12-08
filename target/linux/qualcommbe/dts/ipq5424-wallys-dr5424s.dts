@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * Derived from the IPQ5424 RDP466 board device tree.
+ * Copyright (c) 2024-2025 The Linux Foundation. All rights reserved.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include "qcom/ipq5424.dtsi"
+#include "qcom/ipq5424-ethernet.dtsi"
+#include "ipq5424-wifi.dtsi"
+
+/ {
+	model = "Wallys DR5424S";
+	compatible = "wallys,dr5424s", "qcom,ipq5424";
+
+	aliases {
+		serial0 = &uart1;
+		serial1 = &uart0;
+	};
+
+	chosen {
+		/* Replace bootipq's OEM root volume with the OpenWrt UBI block. */
+		bootargs-append = " root=/dev/ubiblock0_1";
+		stdout-path = "serial0:115200n8";
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&status_led_pins>;
+		pinctrl-names = "default";
+
+		led-0 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <0>;
+			gpios = <&tlmm 36 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <1>;
+			gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-2 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <2>;
+			gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-3 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <3>;
+			gpios = <&tlmm 39 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	vreg_misc_3p3: regulator-usb-3p3 {
+		compatible = "regulator-fixed";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-boot-on;
+		regulator-always-on;
+		regulator-name = "usb_hs_vdda_3p3";
+	};
+
+	vreg_misc_1p8: regulator-usb-1p8 {
+		compatible = "regulator-fixed";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-boot-on;
+		regulator-always-on;
+		regulator-name = "vdda_1p8_usb";
+	};
+
+	vreg_misc_0p925: regulator-usb-0p925 {
+		compatible = "regulator-fixed";
+		regulator-min-microvolt = <925000>;
+		regulator-max-microvolt = <925000>;
+		regulator-boot-on;
+		regulator-always-on;
+		regulator-name = "vdd_core_usb";
+	};
+
+	sfp_i2c: i2c-sfp {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 15 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 14 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	sfp0: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&sfp_i2c>;
+		los-gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
+		tx-disable-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&dwc_0 {
+	dr_mode = "host";
+};
+
+&dwc_1 {
+	dr_mode = "host";
+};
+
+&pcie2 {
+	pinctrl-0 = <&pcie2_default_state>;
+	pinctrl-names = "default";
+	perst-gpios = <&tlmm 31 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	pcie@0 {
+		wifi@0,0 {
+			compatible = "pci17cb,1109";
+			reg = <0x00010000 0 0 0 0>;
+			qcom,calibration-variant = "Wallys-DR5424S";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			radio@0 {
+				reg = <0>;
+				nvmem-cells = <&macaddr_wifi_5g>;
+				nvmem-cell-names = "mac-address";
+			};
+
+			radio@1 {
+				reg = <1>;
+				nvmem-cells = <&macaddr_wifi_6g>;
+				nvmem-cell-names = "mac-address";
+			};
+		};
+	};
+};
+
+&pcie2_phy {
+	status = "okay";
+};
+
+&pcie3 {
+	pinctrl-0 = <&pcie3_default_state>;
+	pinctrl-names = "default";
+	perst-gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
+
+	status = "okay";
+};
+
+&pcie3_phy {
+	status = "okay";
+};
+
+&qusb_phy_0 {
+	vdd-supply = <&vreg_misc_0p925>;
+	vdda-pll-supply = <&vreg_misc_1p8>;
+	vdda-phy-dpdm-supply = <&vreg_misc_3p3>;
+
+	status = "okay";
+};
+
+&qusb_phy_1 {
+	vdd-supply = <&vreg_misc_0p925>;
+	vdda-pll-supply = <&vreg_misc_1p8>;
+	vdda-phy-dpdm-supply = <&vreg_misc_3p3>;
+
+	status = "okay";
+};
+
+&sdhc {
+	/* GPIO0..5 are shared with QPIC serial NAND on this storage variant. */
+	status = "disabled";
+};
+
+&qpic_bam {
+	status = "okay";
+};
+
+&qpic_nand {
+	pinctrl-0 = <&qspi_default_state>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		nand-ecc-engine = <&qpic_nand>;
+		nand-ecc-strength = <8>;
+		nand-ecc-step-size = <512>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "0:TRAINING";
+				reg = <0x00000000 0x00080000>;
+				read-only;
+			};
+
+			partition@80000 {
+				label = "rootfs";
+				reg = <0x00080000 0x06680000>;
+				linux,rootfs;
+			};
+
+			partition@6700000 {
+				label = "rootfs_1";
+				reg = <0x06700000 0x06680000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&sleep_clk {
+	clock-frequency = <32000>;
+};
+
+&spi0 {
+	pinctrl-0 = <&spi0_default_state>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		spi-max-frequency = <50000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "0:XBL";
+				reg = <0x000000 0x0d0000>;
+				read-only;
+			};
+
+			partition@d0000 {
+				label = "0:XBL_1";
+				reg = <0x0d0000 0x0d0000>;
+				read-only;
+			};
+
+			partition@1a0000 {
+				label = "0:BOOTCONFIG";
+				reg = <0x1a0000 0x020000>;
+				read-only;
+			};
+
+			partition@1c0000 {
+				label = "0:QSEE";
+				reg = <0x1c0000 0x180000>;
+				read-only;
+			};
+
+			partition@340000 {
+				label = "0:QSEE_1";
+				reg = <0x340000 0x180000>;
+				read-only;
+			};
+
+			partition@4c0000 {
+				label = "0:DEVCFG";
+				reg = <0x4c0000 0x010000>;
+				read-only;
+			};
+
+			partition@4d0000 {
+				label = "0:DEVCFG_1";
+				reg = <0x4d0000 0x010000>;
+				read-only;
+			};
+
+			partition@4e0000 {
+				label = "0:XBLCONFIG";
+				reg = <0x4e0000 0x010000>;
+				read-only;
+			};
+
+			partition@4f0000 {
+				label = "0:XBLCONFIG_1";
+				reg = <0x4f0000 0x010000>;
+				read-only;
+			};
+
+			partition@500000 {
+				label = "0:APPSBLENV";
+				reg = <0x500000 0x010000>;
+				read-only;
+			};
+
+			partition@510000 {
+				label = "0:APPSBL";
+				reg = <0x510000 0x0a0000>;
+				read-only;
+			};
+
+			partition@5b0000 {
+				label = "0:APPSBL_1";
+				reg = <0x5b0000 0x0a0000>;
+				read-only;
+			};
+
+			partition@650000 {
+				label = "0:ETHPHYFW";
+				reg = <0x650000 0x080000>;
+				read-only;
+			};
+
+			partition@700000 {
+				label = "0:ART";
+				reg = <0x700000 0x0d0000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					macaddr_lan1: macaddr@0 {
+						reg = <0x0 0x6>;
+					};
+
+					macaddr_lan2: macaddr@6 {
+						reg = <0x6 0x6>;
+					};
+
+					macaddr_wan: macaddr@c {
+						reg = <0xc 0x6>;
+					};
+
+					macaddr_wifi_2g: macaddr@12 {
+						reg = <0x12 0x6>;
+					};
+
+					macaddr_wifi_5g: macaddr@18 {
+						reg = <0x18 0x6>;
+					};
+
+					macaddr_wifi_6g: macaddr@1e {
+						reg = <0x1e 0x6>;
+					};
+				};
+			};
+
+			partition@7d0000 {
+				label = "0:LICENSE";
+				reg = <0x7d0000 0x020000>;
+				read-only;
+			};
+
+			partition@7f0000 {
+				label = "0:DPR";
+				reg = <0x7f0000 0x010000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&ssphy_0 {
+	vdda-pll-supply = <&vreg_misc_1p8>;
+	vdda-phy-supply = <&vreg_misc_0p925>;
+
+	status = "okay";
+};
+
+&tlmm {
+	status_led_pins: status-led-pins {
+		pins = "gpio36", "gpio37", "gpio38", "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	qspi_default_state: qspi-default-state {
+		clk-pins {
+			pins = "gpio5";
+			function = "qspi_clk";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		cs-pins {
+			pins = "gpio4";
+			function = "qspi_cs";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		data-pins {
+			pins = "gpio0", "gpio1", "gpio2", "gpio3";
+			function = "qspi_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	spi0_default_state: spi0-default-state {
+		clk-pins {
+			pins = "gpio6";
+			function = "spi0_clk";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		cs-pins {
+			pins = "gpio7";
+			function = "spi0_cs";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		miso-pins {
+			pins = "gpio8";
+			function = "spi0_miso";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		mosi-pins {
+			pins = "gpio9";
+			function = "spi0_mosi";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	uart0_pins: uart0-default-state {
+		pins = "gpio10", "gpio11", "gpio12", "gpio13";
+		function = "uart0";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+
+	pcie2_default_state: pcie2-default-state {
+		pins = "gpio31";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	pcie3_default_state: pcie3-default-state {
+		pins = "gpio34";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	mdio_default_state: mdio-default-state {
+		mdc-pins {
+			pins = "gpio22";
+			function = "mdc_mst";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		mdio-pins {
+			pins = "gpio23";
+			function = "mdio_mst";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+};
+
+&uart0 {
+	pinctrl-0 = <&uart0_pins>;
+	pinctrl-names = "default";
+	/*
+	 * The required initialization for this SE is not handled by the
+	 * bootloader. Therefore, keep the device in "reserved" state until
+	 * linux gains support for configuring the SE.
+	 */
+	status = "reserved";
+};
+
+&uart1 {
+	pinctrl-0 = <&uart1_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
+};
+
+/*
+ * The bootstrap pins for the board select the XO clock frequency that
+ * supports 48 MHZ, 96 MHZ or 192 MHZ. This setting automatically
+ * enables the right dividers, to ensure the reference clock output
+ * from WiFi to the CMN PLL is 48 MHZ.
+ */
+&ref_48mhz_clk {
+	clock-div = <1>;
+	clock-mult = <1>;
+};
+
+/*
+ * The frequency of xo_board is fixed to 24 MHZ, which is routed
+ * from WiFi output clock 48 MHZ divided by 2.
+ */
+&xo_board {
+	clock-div = <2>;
+	clock-mult = <1>;
+};
+
+&xo_clk {
+	clock-frequency = <48000000>;
+};
+
+&q6_region {
+	status = "okay";
+};
+
+&m3_dump {
+	status = "okay";
+};
+
+&q6_etr_region {
+	status = "okay";
+};
+
+&q6_ipq5424_caldb {
+	status = "okay";
+};
+
+&mlo_global_mem0 {
+	status = "okay";
+};
+
+&apcs_glb {
+	status = "okay";
+};
+
+&qmp_tmel {
+	status = "okay";
+};
+
+&q6v5_wcss {
+	pinctrl-0 = <&wsi_default_state>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&wsi {
+	status = "okay";
+};
+
+&wcss_smp2p {
+	status = "okay";
+};
+
+&wifi0 {
+	nvmem-cells = <&macaddr_wifi_2g>;
+	nvmem-cell-names = "mac-address";
+	qcom,calibration-variant = "Wallys-DR5424S";
+	status = "okay";
+};
+
+&mdio {
+	pinctrl-0 = <&mdio_default_state>;
+	pinctrl-names = "default";
+	assigned-clocks = <&gcc GCC_MDIO_AHB_CLK>;
+	assigned-clock-rates = <100000000>;
+	clock-frequency = <1562500>;
+	reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
+	reset-delay-us = <10000>;
+	reset-post-delay-us = <100000>;
+	status = "okay";
+
+	qca81xx: ethernet-phy@c {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0xc>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_BLUE>;
+				function = LED_FUNCTION_LAN;
+				linux,default-trigger = "netdev";
+			};
+		};
+	};
+
+	qca8081: ethernet-phy@18 {
+		compatible = "ethernet-phy-id004d.d101";
+		reg = <0x18>;
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <100000>;
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				color = <LED_COLOR_ID_BLUE>;
+				function = LED_FUNCTION_LAN;
+				linux,default-trigger = "netdev";
+			};
+		};
+	};
+};
+
+&nsscc {
+	status = "okay";
+};
+
+&pcs0 {
+	status = "okay";
+};
+
+&pcs1 {
+	status = "okay";
+};
+
+&pcs2 {
+	status = "okay";
+};
+
+&ppe {
+	status = "okay";
+
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+			label = "wan";
+			clocks = <&nsscc NSS_CC_PORT1_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT1_RX_CLK>, <&nsscc NSS_CC_PORT1_TX_CLK>;
+			clock-names = "mac", "rx", "tx";
+			resets = <&nsscc NSS_CC_PORT1_MAC_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT1_RX_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT1_TX_CLK_ARES>;
+			reset-names = "mac", "rx", "tx";
+			phy-mode = "10gbase-r";
+			managed = "in-band-status";
+			pcs-handle = <&pcs0_ch0>;
+			sfp = <&sfp0>;
+			nvmem-cells = <&macaddr_wan>;
+			nvmem-cell-names = "mac-address";
+		};
+
+		port@2 {
+			reg = <2>;
+			label = "lan1";
+			clocks = <&nsscc NSS_CC_PORT2_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT2_RX_CLK>, <&nsscc NSS_CC_PORT2_TX_CLK>;
+			clock-names = "mac", "rx", "tx";
+			resets = <&nsscc NSS_CC_PORT2_MAC_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT2_RX_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT2_TX_CLK_ARES>;
+			reset-names = "mac", "rx", "tx";
+			phy-mode = "usxgmii";
+			phy-handle = <&qca81xx>;
+			pcs-handle = <&pcs1_ch0>;
+			nvmem-cells = <&macaddr_lan1>;
+			nvmem-cell-names = "mac-address";
+		};
+
+		port@3 {
+			reg = <3>;
+			label = "lan2";
+			clocks = <&nsscc NSS_CC_PORT3_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT3_RX_CLK>, <&nsscc NSS_CC_PORT3_TX_CLK>;
+			clock-names = "mac", "rx", "tx";
+			resets = <&nsscc NSS_CC_PORT3_MAC_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT3_RX_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT3_TX_CLK_ARES>;
+			reset-names = "mac", "rx", "tx";
+			phy-mode = "sgmii";
+			phy-handle = <&qca8081>;
+			pcs-handle = <&pcs2_ch0>;
+			nvmem-cells = <&macaddr_lan2>;
+			nvmem-cell-names = "mac-address";
+		};
+	};
+};
