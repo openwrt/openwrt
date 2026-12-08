@@ -64,25 +64,26 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -790,7 +790,7 @@ ieee802_11_build_ap_params_mbssid(struct
+@@ -927,7 +927,8 @@ ieee802_11_build_ap_params_mbssid(struct
  
  	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	len = hostapd_eid_mbssid_len(tx_bss, WLAN_FC_STYPE_BEACON, &elem_count,
--				     NULL, 0, NULL, false, &rnr_len);
-+				     NULL, 0, NULL, false, true, &rnr_len);
+-				     NULL, 0, NULL, false, &rnr_len, ends);
++				     NULL, 0, NULL, false, true, &rnr_len,
++				     ends);
  	if (!len || (iface->conf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		     elem_count > iface->ema_max_periodicity))
  		goto fail;
-@@ -815,7 +815,7 @@ ieee802_11_build_ap_params_mbssid(struct
+@@ -952,7 +953,7 @@ ieee802_11_build_ap_params_mbssid(struct
  
  	end = hostapd_eid_mbssid(tx_bss, elem, elem + len, WLAN_FC_STYPE_BEACON,
  				 elem_count, elem_offset, NULL, 0, NULL, false,
 -				 rnr_elem,
 +				 true, rnr_elem,
- 				 &rnr_elem_count, rnr_elem_offset, rnr_len);
+ 				 &rnr_elem_count, rnr_elem_offset, rnr_len,
+ 				 ends);
  
- #ifdef CONFIG_IEEE80211BE
-@@ -964,7 +964,8 @@ static u16 hostapd_ml_probe_links(const
+@@ -1104,7 +1105,8 @@ static u16 hostapd_ml_probe_links(const
  /* The Basic Multi-Link element of hapd in a Probe Response frame carries the
   * Per-STA Profiles of a channel switch also in an ML Probe Response frame, for
   * the switching links whose complete profiles it does not carry (IEEE Std
@@ -92,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_probe_resp_ml_len(struct hostapd_data *hapd,
  					struct mld_info *info,
  					bool include_mld_id, bool tmpl)
-@@ -974,6 +975,7 @@ static size_t hostapd_probe_resp_ml_len(
+@@ -1114,6 +1116,7 @@ static size_t hostapd_probe_resp_ml_len(
  
  	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
  	len = hostapd_eid_eht_ml_beacon_len(hapd, info, include_mld_id, tmpl,
@@ -100,7 +101,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					    &cs);
  	hostapd_ml_cs_profiles_free(&cs);
  
-@@ -993,6 +995,7 @@ static u8 * hostapd_probe_resp_ml(struct
+@@ -1133,6 +1136,7 @@ static u8 * hostapd_probe_resp_ml(struct
  
  	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
  	pos = hostapd_eid_eht_ml_beacon(hapd, info, pos, include_mld_id, tmpl,
@@ -108,25 +109,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					&cs);
  	if (params)
  		hostapd_ml_cs_profiles_offs(&cs, start - (u8 *) params->resp,
-@@ -1078,7 +1081,7 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1218,7 +1222,7 @@ static size_t hostapd_probe_resp_elems_l
  					 params->known_bss,
  					 params->known_bss_len,
  					 params->ssid_bss, !!params->mld_info,
--					 NULL);
-+					 !params->req, NULL);
+-					 NULL, NULL);
++					 !params->req, NULL, NULL);
  	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
  				      !params->req);
  
-@@ -1174,7 +1177,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1314,7 +1318,7 @@ static u8 * hostapd_probe_resp_fill_elem
  				 WLAN_FC_STYPE_PROBE_RESP, 0,
  				 NULL, params->known_bss, params->known_bss_len,
  				 params->ssid_bss, !!params->mld_info,
--				 NULL, NULL, NULL, 0);
-+				 !params->req, NULL, NULL, NULL, 0);
+-				 NULL, NULL, NULL, 0, NULL);
++				 !params->req, NULL, NULL, NULL, 0, NULL);
  	pos = hostapd_eid_rm_enabled_capab(hapd, pos, epos - pos);
  	pos = hostapd_get_mde(hapd, pos, epos - pos);
  
-@@ -2885,7 +2888,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2976,7 +2980,7 @@ int ieee802_11_build_ap_params(struct ho
  			hostapd_ml_cs_profiles_build(hapd, &cs, 0);
  			tailpos = hostapd_eid_eht_ml_beacon(hapd, NULL,
  							    tailpos, false,
@@ -135,7 +136,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_ml_cs_profiles_offs(&cs, ml_pos - tail,
  						    params->sta_prof_cntdwn_offs);
  			hostapd_ml_cs_profiles_free(&cs);
-@@ -3267,7 +3270,7 @@ static void hostapd_mbssid_param_update(
+@@ -3305,7 +3309,7 @@ static void hostapd_mbssid_param_update(
  }
  
  
@@ -144,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_driver_ap_params params;
  	struct hostapd_freq_params freq;
-@@ -3427,9 +3430,10 @@ static int __ieee802_11_set_beacon(struc
+@@ -3465,9 +3469,10 @@ static int __ieee802_11_set_beacon(struc
  	res = hostapd_drv_set_ap(hapd, &params);
  	hostapd_free_ap_extra_ies(hapd, beacon, proberesp, assocresp);
  #ifdef CONFIG_IEEE80211BE
@@ -157,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_link_remove_beacon_set(hapd);
  #endif /* CONFIG_IEEE80211BE */
  	if (res)
-@@ -3448,6 +3452,14 @@ fail:
+@@ -3486,6 +3491,14 @@ fail:
  }
  
  
@@ -172,7 +173,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_set_beacon_per_bss_only(struct hostapd_data *hapd)
  {
  	__ieee802_11_set_beacon(hapd);
-@@ -3895,22 +3907,67 @@ fail:
+@@ -3933,22 +3946,67 @@ fail:
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -692,7 +693,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (mbssid_profile_cs(bss))
  		return false;
  #endif /* CONFIG_IEEE80211BE */
-@@ -13355,15 +13353,24 @@ static size_t hostapd_mbssid_ml_cs(struc
+@@ -13405,9 +13403,17 @@ static size_t hostapd_mbssid_ml_cs(struc
  
  	return len;
  }
@@ -707,8 +708,29 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +};
 +
 +
- static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
- 					  u32 frame_type, size_t *bss_index,
+ /* The octets of the profile of bss. Where its Vendor Specific elements failed,
+  * the length takes those of bss and a Non-Inheritance entry, the larger of the
+  * two forms of the profile. The length holds the reserves of the profile. */
+@@ -13415,7 +13421,8 @@ static size_t hostapd_mbssid_profile_len
+ 					 struct hostapd_data *bss,
+ 					 u32 frame_type,
+ 					 struct hostapd_data *ssid_bss,
+-					 bool ml_probe_resp, size_t tx_xrate_len,
++					 bool ml_probe_resp, bool tmpl,
++					 size_t tx_xrate_len,
+ 					 struct mbssid_vendor *vendor)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+@@ -13494,6 +13501,8 @@ static size_t hostapd_mbssid_profile_len
+ 		hostapd_ml_cs_profiles_free(&cs);
+ 	}
+ 
++	nontx_profile_len += hostapd_eid_eht_reconf_ml_len(bss, tmpl);
++
+ 	nontx_profile_len += hostapd_mbssid_ttlm(bss, tx_bss, frame_type,
+ 						 ie_count, buf,
+ 						 &non_inherit_ttlm,
+@@ -13512,7 +13521,8 @@ static size_t hostapd_eid_mbssid_elem_le
  					  const u8 *known_bss,
  					  size_t known_bss_len,
  					  struct hostapd_data *ssid_bss,
@@ -718,36 +740,31 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	size_t len, i, tx_xrate_len;
-@@ -13455,6 +13462,8 @@ static size_t hostapd_eid_mbssid_elem_le
- 			hostapd_ml_cs_profiles_free(&cs);
- 		}
+@@ -13540,10 +13550,13 @@ static size_t hostapd_eid_mbssid_elem_le
+ 			continue;
  
-+		nontx_profile_len += hostapd_eid_eht_reconf_ml_len(bss, tmpl);
-+
- 		nontx_profile_len += hostapd_mbssid_ttlm(
- 			bss, tx_bss, frame_type, ie_count, buf,
- 			&non_inherit_ttlm, &ttlm_reserve);
-@@ -13464,6 +13473,9 @@ static size_t hostapd_eid_mbssid_elem_le
- 			nontx_profile_len += 4 + ie_count + 1 +
- 				non_inherit_ttlm;
+ 		nontx_profile_len = hostapd_mbssid_profile_len(
+-			hapd, bss, frame_type, ssid_bss, ml_probe_resp,
++			hapd, bss, frame_type, ssid_bss, ml_probe_resp, tmpl,
+ 			tx_xrate_len, &vendor);
+ 		wpabuf_free(vendor.elems);
  
 +		if (grow && grow->bss == bss)
 +			nontx_profile_len += grow->len;
 +
- 		nontx_profile_len += ttlm_reserve + cs_reserve;
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
-@@ -13482,11 +13494,16 @@ static size_t hostapd_eid_mbssid_elem_le
- }
+ 				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
+@@ -13563,12 +13576,14 @@ static size_t hostapd_eid_mbssid_elem_le
  
- 
+ /* ends, where given, takes the BSS index after the last profile of each
+  * Multiple BSSID element of a Beacon frame */
 -size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
 -			      u8 *elem_count, const u8 *known_bss,
 -			      size_t known_bss_len,
 -			      struct hostapd_data *ssid_bss,
--			      bool ml_probe_resp, size_t *rnr_len)
-+/* ends, where given, takes the BSS index after the last profile of each
-+ * Multiple BSSID element of a Beacon frame */
+-			      bool ml_probe_resp, size_t *rnr_len,
+-			      size_t *ends)
 +static size_t
 +hostapd_eid_mbssid_split_len(struct hostapd_data *hapd_probed, u32 frame_type,
 +			     u8 *elem_count, const u8 *known_bss,
@@ -759,23 +776,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
  	size_t len = 0, bss_index = 1;
-@@ -13528,10 +13545,13 @@ size_t hostapd_eid_mbssid_len(struct hos
+@@ -13610,7 +13625,7 @@ size_t hostapd_eid_mbssid_len(struct hos
  		len += hostapd_eid_mbssid_elem_len(hapd_probed, frame_type,
  						   &bss_index, known_bss,
  						   known_bss_len, ssid_bss,
 -						   ml_probe_resp);
 +						   ml_probe_resp, tmpl, grow);
  
--		if (frame_type == WLAN_FC_STYPE_BEACON)
-+		if (frame_type == WLAN_FC_STYPE_BEACON) {
-+			if (ends)
-+				ends[*elem_count] = bss_index;
- 			*elem_count += 1;
-+		}
- 		if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED && rnr_len) {
- 			size_t rnr_cur_len = 0;
- 			struct mbssid_ie_profiles skip_profiles = {
-@@ -13557,12 +13577,65 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 		if (frame_type == WLAN_FC_STYPE_BEACON) {
+ 			if (ends)
+@@ -13642,13 +13657,67 @@ size_t hostapd_eid_mbssid_len(struct hos
  }
  
  
@@ -783,13 +793,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			      u8 *elem_count, const u8 *known_bss,
 +			      size_t known_bss_len,
 +			      struct hostapd_data *ssid_bss,
-+			      bool ml_probe_resp, bool tmpl, size_t *rnr_len)
++			      bool ml_probe_resp, bool tmpl, size_t *rnr_len,
++			      size_t *ends)
 +{
 +	return hostapd_eid_mbssid_split_len(hapd_probed, frame_type,
 +					    elem_count, known_bss,
 +					    known_bss_len, ssid_bss,
 +					    ml_probe_resp, tmpl, rnr_len,
-+					    NULL, NULL);
++					    NULL, ends);
 +}
 +
 +
@@ -834,7 +845,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
  				    u32 frame_type, u8 max_bssid_indicator,
- 				    size_t *bss_index, u8 elem_count,
+ 				    size_t *bss_index, size_t bss_end,
+ 				    u8 elem_count,
  				    const u8 *known_bss, size_t known_bss_len,
  				    struct hostapd_data *ssid_bss,
 -				    bool ml_probe_resp)
@@ -842,7 +854,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	size_t i, tx_xrate_len, elem_len = 1;
-@@ -13681,6 +13754,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13687,7 +13756,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		 * whose Vendor Specific elements failed there */
+ 		profile_len = hostapd_mbssid_profile_len(hapd, bss, frame_type,
+ 							 ssid_bss,
+-							 ml_probe_resp,
++							 ml_probe_resp, tmpl,
+ 							 tx_xrate_len, &vendor);
+ 		if (vendor.failed) {
+ 			wpa_printf(MSG_DEBUG,
+@@ -13792,6 +13861,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			hostapd_ml_cs_profiles_free(&cs);
  		}
  
@@ -851,29 +872,30 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
  					   &non_inherit_ttlm, &ttlm_reserve);
  #endif /* CONFIG_IEEE80211BE */
-@@ -13719,8 +13794,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13831,8 +13902,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			u8 **elem_offset,
  			const u8 *known_bss, size_t known_bss_len,
  			struct hostapd_data *ssid_bss, bool ml_probe_resp,
 -			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
--			size_t rnr_len)
+-			size_t rnr_len, const size_t *ends)
 +			bool tmpl, u8 *rnr_eid, u8 *rnr_count,
-+			u8 **rnr_offset, size_t rnr_len)
++			u8 **rnr_offset, size_t rnr_len, const size_t *ends)
  {
  	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
  	size_t bss_index = 1, cur_len = 0;
-@@ -13756,7 +13831,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13868,7 +13939,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			hapd_probed, eid, end, frame_stype,
  			hostapd_max_bssid_indicator(hapd),
- 			&bss_index, elem_count, known_bss, known_bss_len,
--			ssid_bss, ml_probe_resp);
-+			ssid_bss, ml_probe_resp, tmpl);
+ 			&bss_index, hapd->iface->num_bss, elem_count,
+-			known_bss, known_bss_len, ssid_bss, ml_probe_resp);
++			known_bss, known_bss_len, ssid_bss, ml_probe_resp,
++			tmpl);
  	}
  
  	while (bss_index < hapd->iface->num_bss) {
-@@ -13778,7 +13853,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13893,7 +13965,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  					      hostapd_max_bssid_indicator(hapd),
- 					      &bss_index, elem_count,
+ 					      &bss_index, bss_end, elem_count,
  					      known_bss, known_bss_len,
 -					      ssid_bss, ml_probe_resp);
 +					      ssid_bss, ml_probe_resp, tmpl);
@@ -952,21 +974,22 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     const struct hostapd_ml_cs_profiles *cs);
  struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd);
  const u8 * hostapd_process_ml_auth(struct hostapd_data *hapd,
-@@ -331,14 +333,15 @@ size_t hostapd_eid_mbssid_len(struct hos
+@@ -331,15 +333,16 @@ size_t hostapd_eid_mbssid_len(struct hos
  			      u8 *elem_count, const u8 *known_bss,
  			      size_t known_bss_len,
  			      struct hostapd_data *ssid_bss,
--			      bool ml_probe_resp, size_t *rnr_len);
-+			      bool ml_probe_resp, bool tmpl, size_t *rnr_len);
+-			      bool ml_probe_resp, size_t *rnr_len,
++			      bool ml_probe_resp, bool tmpl, size_t *rnr_len,
+ 			      size_t *ends);
  u8 * hostapd_eid_mbssid(struct hostapd_data *hapd, u8 *eid, u8 *end,
  			unsigned int frame_stype, u8 elem_count,
  			u8 **elem_offset,
  			const u8 *known_bss, size_t known_bss_len,
  			struct hostapd_data *ssid_bss, bool ml_probe_resp,
 -			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
--			size_t rnr_len);
+-			size_t rnr_len, const size_t *ends);
 +			bool tmpl, u8 *rnr_eid, u8 *rnr_count,
-+			u8 **rnr_offset, size_t rnr_len);
++			u8 **rnr_offset, size_t rnr_len, const size_t *ends);
 +bool hostapd_mbssid_profile_fits(struct hostapd_data *bss, size_t len);
  bool hostapd_mbssid_crit_update(struct hostapd_data *hapd,
  				const u8 *known_bss, size_t known_bss_len);

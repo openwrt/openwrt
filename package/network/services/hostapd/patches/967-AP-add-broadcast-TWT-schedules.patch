@@ -520,7 +520,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2670,6 +2670,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2761,6 +2761,10 @@ int ieee802_11_build_ap_params(struct ho
  
  	tail_len += he_elem_len(hapd);
  
@@ -531,7 +531,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		tail_len += hostapd_eid_eht_capab_len(hapd, IEEE80211_MODE_AP);
-@@ -2852,6 +2856,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2943,6 +2947,10 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -542,7 +542,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
  		if (cca_pos != tailpos)
-@@ -3270,6 +3278,9 @@ static int __ieee802_11_set_beacon(struc
+@@ -3308,6 +3316,9 @@ static int __ieee802_11_set_beacon(struc
  #ifdef CONFIG_IEEE80211BE
  	bool was_set = hapd->beacon_set_done;
  #endif /* CONFIG_IEEE80211BE */
@@ -552,7 +552,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (hostapd_beacon_held(hapd))
  		return 0;
-@@ -3304,6 +3315,10 @@ static int __ieee802_11_set_beacon(struc
+@@ -3342,6 +3353,10 @@ static int __ieee802_11_set_beacon(struc
  	hostapd_beacon_param_update(hapd);
  	hostapd_mbssid_param_update(hapd);
  
@@ -563,7 +563,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
  
-@@ -3418,6 +3433,11 @@ static int __ieee802_11_set_beacon(struc
+@@ -3456,6 +3471,11 @@ static int __ieee802_11_set_beacon(struc
  	else
  		ret = 0;
  
@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13207,6 +13207,25 @@ static size_t hostapd_mbssid_ext_capa(st
+@@ -13257,6 +13257,25 @@ static void hostapd_mbssid_vendor(struct
  }
  
  
@@ -700,53 +700,45 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
- static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
- 					  u32 frame_type, size_t *bss_index,
- 					  const u8 *known_bss,
-@@ -13217,6 +13236,7 @@ static size_t hostapd_eid_mbssid_elem_le
- 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
- 	size_t len, i, tx_xrate_len;
- 	u8 ext_capa[20], buf[100];
-+	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
+ /* The octets of the profile of bss. Where its Vendor Specific elements failed,
+  * the length takes those of bss and a Non-Inheritance entry, the larger of the
+  * two forms of the profile. */
+@@ -13327,6 +13346,9 @@ static size_t hostapd_mbssid_profile_len
+ 	if (vendor->failed || vendor->non_inherit)
+ 		ie_count++;
  
- 	/* Element ID: 1 octet
- 	 * Length: 1 octet
-@@ -13288,6 +13308,9 @@ static size_t hostapd_eid_mbssid_elem_le
- 		else if (tx_xrate_len)
- 			ie_count++;
- 
-+		if (tx_twt)
-+			ie_count++;
++	if (hostapd_mbssid_tx_twt(tx_bss, frame_type))
++		ie_count++;
 +
  #ifdef CONFIG_IEEE80211BE
- 		/* For ML Probe Response frame, the solicited hapd's MLE will
- 		 * be in the frame body */
-@@ -13403,6 +13426,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 	size_t i, tx_xrate_len;
+ 	/* For ML Probe Response frame, the solicited hapd's MLE will
+ 	 * be in the frame body */
+@@ -13491,6 +13513,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 	size_t i, tx_xrate_len, elem_len = 1;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
 +	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13416,7 +13440,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13504,7 +13527,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		struct hostapd_bss_config *tx_conf = tx_bss->conf;
- 		u8 *eid_len_pos, *nontx_bss_start = eid;
+ 		u8 *eid_len_pos;
  		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
--		u8 ie_count = 0, non_inherit_ie[4];
-+		u8 ie_count = 0, non_inherit_ie[5];
- 		size_t auth_len = 0, xrate_len;
+-		u8 ie_count = 0, non_inherit_ie[5];
++		u8 ie_count = 0, non_inherit_ie[6];
+ 		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13500,6 +13524,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13607,6 +13630,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
  		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
 +		if (tx_twt)
 +			non_inherit_ie[ie_count++] = WLAN_EID_TWT;
+ 		if (vendor.non_inherit)
+ 			non_inherit_ie[ie_count++] = WLAN_EID_VENDOR_SPECIFIC;
  		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
- 			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
- #ifdef CONFIG_IEEE80211BE
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
 @@ -176,12 +176,20 @@ u16 copy_sta_he_6ghz_capab(struct hostap

@@ -89,7 +89,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -571,6 +571,138 @@ static u8 * hostapd_eid_max_cs_time(stru
+@@ -702,6 +702,138 @@ static u8 * hostapd_eid_max_cs_time(stru
  }
  
  
@@ -228,7 +228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_eid_supported_op_classes(struct hostapd_data *hapd, u8 *eid)
  {
  	u8 op_class, channel;
-@@ -748,6 +880,8 @@ struct probe_resp_params {
+@@ -888,6 +1020,8 @@ struct probe_resp_params {
  	size_t resp_len;
  	u8 *csa_pos;
  	u8 *ecsa_pos;
@@ -237,7 +237,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const u8 *known_bss;
  	u8 known_bss_len;
  
-@@ -774,6 +908,65 @@ static void hostapd_free_probe_resp_para
+@@ -914,6 +1048,65 @@ static void hostapd_free_probe_resp_para
  }
  
  
@@ -303,7 +303,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_probe_resp_elems_len(struct hostapd_data *hapd,
  					   struct probe_resp_params *params)
  {
-@@ -817,19 +1010,19 @@ static size_t hostapd_probe_resp_elems_l
+@@ -957,19 +1150,19 @@ static size_t hostapd_probe_resp_elems_l
  			buflen += EHT_OPER_DISABLED_SUBCHAN_BITMAP_SIZE;
  
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -328,7 +328,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				hapd, params->mld_info, false, !params->req);
  
  			/* For Max Channel Switch Time element during channel
-@@ -871,6 +1064,28 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1011,6 +1204,28 @@ static size_t hostapd_probe_resp_elems_l
  }
  
  
@@ -357,7 +357,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_probe_resp_fill_elems(struct hostapd_data *hapd,
  					  struct probe_resp_params *params,
  					  u8 *pos, size_t len)
-@@ -878,6 +1093,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1018,6 +1233,7 @@ static u8 * hostapd_probe_resp_fill_elem
  	struct hostapd_data *hapd_probed;
  	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd) ||
  		(!params->offload && params->ssid_bss != hapd);
@@ -365,7 +365,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *csa_pos;
  	u8 *epos;
  
-@@ -972,8 +1188,9 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1112,8 +1328,9 @@ static u8 * hostapd_probe_resp_fill_elem
  
  	pos = hostapd_eid_chsw_wrapper(hapd, pos);
  
@@ -376,7 +376,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	pos = hostapd_eid_fils_indic(hapd, pos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -1005,19 +1222,20 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1145,19 +1362,20 @@ static u8 * hostapd_probe_resp_fill_elem
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -406,7 +406,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		pos = hostapd_eid_eht_capab(hapd, pos, IEEE80211_MODE_AP);
-@@ -1899,10 +2117,13 @@ void handle_probe_req(struct hostapd_dat
+@@ -1990,10 +2208,13 @@ void handle_probe_req(struct hostapd_dat
  				params.ecsa_pos - (u8 *) params.resp;
  	}
  
@@ -421,7 +421,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ret < 0)
  		wpa_printf(MSG_INFO, "handle_probe_req: send failed");
-@@ -2317,7 +2538,8 @@ static u8 * hostapd_gen_fils_discovery(s
+@@ -2408,7 +2629,8 @@ static u8 * hostapd_gen_fils_discovery(s
  	/* Fill in the Length field value */
  	*length_pos = pos - (length_pos + 1);
  
@@ -431,7 +431,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* FILS Indication element */
  	if (buf_len) {
-@@ -2370,6 +2592,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2461,6 +2683,7 @@ int ieee802_11_build_ap_params(struct ho
  	u16 capab_info;
  	u8 *pos, *tailpos, *tailend, *csa_pos;
  	bool complete = false;
@@ -439,7 +439,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* NEED_AP_MLME */
  
  	os_memset(params, 0, sizeof(*params));
-@@ -2417,6 +2640,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2508,6 +2731,7 @@ int ieee802_11_build_ap_params(struct ho
  		 */
  		if (hapd->conf->mld_ap) {
  			tail_len += 256;
@@ -447,7 +447,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			tail_len +=
  				hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  
-@@ -2564,8 +2788,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2655,8 +2879,9 @@ int ieee802_11_build_ap_params(struct ho
  
  	tailpos = hostapd_eid_chsw_wrapper(hapd, tailpos);
  
@@ -458,7 +458,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	tailpos = hostapd_eid_fils_indic(hapd, tailpos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -2597,10 +2822,18 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2688,10 +2913,18 @@ int ieee802_11_build_ap_params(struct ho
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
@@ -1519,7 +1519,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13430,6 +13519,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13541,6 +13630,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	size_t bss_index = 1, cur_len = 0;
  	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
  	bool add_rnr;
@@ -1527,7 +1527,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hapd->iconf->mbssid ||
  	    (frame_stype != WLAN_FC_STYPE_BEACON &&
-@@ -13445,6 +13535,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13556,6 +13646,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		frame_stype == WLAN_FC_STYPE_BEACON &&
  		rnr_eid && rnr_count && rnr_offset && rnr_len;
@@ -1535,7 +1535,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
-@@ -13493,10 +13584,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13607,10 +13698,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
  				rnr_eid, &cur_len, &skip_profiles, false,
@@ -1551,9 +1551,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (start_bss_index == bss_index)
 --- a/src/ap/beacon.h
 +++ b/src/ap/beacon.h
-@@ -39,7 +39,22 @@ u8 * hostapd_get_rsn_override_elems(stru
- 				    size_t len);
- size_t hostapd_get_rsn_override_elems_len(struct hostapd_data *hapd);
+@@ -43,7 +43,22 @@ u8 * hostapd_eid_vendor_elems(struct hos
+ size_t hostapd_eid_vendor_elems_len(struct hostapd_data *hapd, u32 frame_type,
+ 				    bool is_p2p);
  
 +#ifdef CONFIG_IEEE80211BE
 +/* CSA, ECSA, Max Channel Switch Time */

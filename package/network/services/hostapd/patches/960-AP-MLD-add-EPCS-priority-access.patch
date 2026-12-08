@@ -510,7 +510,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -398,6 +398,16 @@ int hostapd_neg_ttlm_teardown_request(st
+@@ -399,6 +399,16 @@ int hostapd_neg_ttlm_teardown_request(st
  int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
  				const struct hostapd_neg_ttlm_pref *pref,
  				size_t num);
@@ -1378,7 +1378,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Robust AV Streaming - SCS Request */
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -3231,6 +3231,7 @@ static void hostapd_beacon_param_update(
+@@ -3269,6 +3269,7 @@ static void hostapd_beacon_param_update(
  	op = hostapd_beacon_op_update(hapd);
  	if ((wmm || op) && was_set)
  		hostapd_mld_bss_param_change(hapd);

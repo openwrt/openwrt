@@ -83,17 +83,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13295,7 +13299,7 @@ static size_t hostapd_eid_mbssid_elem_le
- 		bool non_inherit_ttlm = false;
+@@ -13437,7 +13441,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		size_t nontx_profile_len;
  
  		if (!bss || !bss->conf || !bss->started ||
 -		    mbssid_known_bss(i, known_bss, known_bss_len))
 +		    mbssid_known_bss(bss, known_bss, known_bss_len))
  			continue;
  
- 		/*
-@@ -13490,7 +13494,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		bool non_inherit_ttlm = false;
+ 		nontx_profile_len = hostapd_mbssid_profile_len(
+@@ -13580,7 +13584,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
 -		    mbssid_known_bss(i, known_bss, known_bss_len))

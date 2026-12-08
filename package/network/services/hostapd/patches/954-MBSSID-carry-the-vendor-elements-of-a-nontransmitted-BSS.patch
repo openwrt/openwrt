@@ -1,0 +1,799 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 18:00:00 +0100
+Subject: [PATCH] MBSSID: carry the vendor elements of a nontransmitted BSS
+
+All Vendor Specific elements share one Element ID. A nontransmitted
+BSSID profile without one inherits every Vendor Specific element of the
+transmitted BSSID, so a station sees the WMM parameters, MBO, RSN
+overriding, WPS and the other vendor elements of the transmitted BSS for
+each nontransmitted BSS.
+
+Where the vendor elements that a BSS sends in a frame differ from those
+of the transmitted BSS, put all of them into its profile. Where it has
+none, list the Element ID in the Non-Inheritance element. The Beacon and
+Probe Response frames and the profiles write the vendor elements with
+one function, so that the comparison sees the bytes of the frame.
+
+The profile writer wrote a profile before it knew its size, and dropped
+it afterwards where the element had no room for it. A profile that no
+element can hold, which large vendor elements make possible, was thus
+written past the end of the buffer that the length sized. Size each
+profile with one function in the length and in the writer, and let the
+writer end the element before a profile that does not fit.
+
+The comparison of the vendor elements needs a buffer for each profile
+of each frame. Where that allocation fails, the length counts the larger
+form of the profile, with the vendor elements of the BSS and a
+Non-Inheritance entry, and the writer leaves the profile out. The
+writer then never writes more than the length counted.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -501,6 +501,137 @@ size_t hostapd_get_rsn_override_elems_le
+ }
+ 
+ 
++static const struct wpabuf * hostapd_wps_ie(struct hostapd_data *hapd,
++					    u32 frame_type)
++{
++#ifdef CONFIG_WPS
++	if (hapd->conf->wps_state)
++		return frame_type == WLAN_FC_STYPE_BEACON ?
++			hapd->wps_beacon_ie : hapd->wps_probe_resp_ie;
++#endif /* CONFIG_WPS */
++	return NULL;
++}
++
++
++static const struct wpabuf * hostapd_p2p_ie(struct hostapd_data *hapd,
++					    u32 frame_type, bool is_p2p)
++{
++#ifdef CONFIG_P2P
++	if ((hapd->conf->p2p & P2P_ENABLED) && is_p2p)
++		return frame_type == WLAN_FC_STYPE_BEACON ?
++			hapd->p2p_beacon_ie : hapd->p2p_probe_resp_ie;
++#endif /* CONFIG_P2P */
++	return NULL;
++}
++
++
++static bool hostapd_p2p_manage(struct hostapd_data *hapd)
++{
++#ifdef CONFIG_P2P_MANAGER
++	return (hapd->conf->p2p & (P2P_MANAGE | P2P_ENABLED |
++				   P2P_GROUP_OWNER)) == P2P_MANAGE;
++#else /* CONFIG_P2P_MANAGER */
++	return false;
++#endif /* CONFIG_P2P_MANAGER */
++}
++
++
++/* The Vendor Specific elements of a Beacon or Probe Response frame of hapd */
++u8 * hostapd_eid_vendor_elems(struct hostapd_data *hapd, u8 *pos, u8 *end,
++			      u32 frame_type, bool is_p2p)
++{
++	const struct wpabuf *wps = hostapd_wps_ie(hapd, frame_type);
++	const struct wpabuf *p2p = hostapd_p2p_ie(hapd, frame_type, is_p2p);
++
++#ifdef CONFIG_IEEE80211AC
++	if (hapd->conf->vendor_vht)
++		pos = hostapd_eid_vendor_vht(hapd, pos);
++#endif /* CONFIG_IEEE80211AC */
++
++	/* WPA */
++	pos = hostapd_get_wpa_ie(hapd, pos, end - pos);
++
++	/* Wi-Fi Alliance WMM */
++	pos = hostapd_eid_wmm(hapd, pos);
++
++	if (wps) {
++		os_memcpy(pos, wpabuf_head(wps), wpabuf_len(wps));
++		pos += wpabuf_len(wps);
++	}
++
++	if (p2p) {
++		os_memcpy(pos, wpabuf_head(p2p), wpabuf_len(p2p));
++		pos += wpabuf_len(p2p);
++	}
++#ifdef CONFIG_P2P_MANAGER
++	if (hostapd_p2p_manage(hapd))
++		pos = hostapd_eid_p2p_manage(hapd, pos);
++#endif /* CONFIG_P2P_MANAGER */
++
++#ifdef CONFIG_HS20
++	pos = hostapd_eid_hs20_indication(hapd, pos);
++#endif /* CONFIG_HS20 */
++
++	pos = hostapd_eid_mbo(hapd, pos, end - pos);
++	pos = hostapd_eid_owe_trans(hapd, pos, end - pos);
++	pos = hostapd_eid_dpp_cc(hapd, pos, end - pos);
++
++	pos = hostapd_get_rsne_override(hapd, pos, end - pos);
++	pos = hostapd_get_rsne_override_2(hapd, pos, end - pos);
++	pos = hostapd_get_rsnxe_override(hapd, pos, end - pos);
++
++	pos = hostapd_eid_wfa_capab(hapd, NULL, pos);
++
++	if (hapd->conf->vendor_elements) {
++		os_memcpy(pos, wpabuf_head(hapd->conf->vendor_elements),
++			  wpabuf_len(hapd->conf->vendor_elements));
++		pos += wpabuf_len(hapd->conf->vendor_elements);
++	}
++
++	return pos;
++}
++
++
++/* At least the length that hostapd_eid_vendor_elems() writes */
++size_t hostapd_eid_vendor_elems_len(struct hostapd_data *hapd, u32 frame_type,
++				    bool is_p2p)
++{
++	const struct wpabuf *wps = hostapd_wps_ie(hapd, frame_type);
++	const struct wpabuf *p2p = hostapd_p2p_ie(hapd, frame_type, is_p2p);
++	const u8 *wpa = hostapd_vendor_wpa_ie(hapd, WPA_IE_VENDOR_TYPE);
++	size_t len = 0;
++
++#ifdef CONFIG_IEEE80211AC
++	if (hapd->conf->vendor_vht)
++		len += 2 + 5 + 2 + sizeof(struct ieee80211_vht_capabilities) +
++			2 + sizeof(struct ieee80211_vht_operation);
++#endif /* CONFIG_IEEE80211AC */
++	if (wpa)
++		len += 2 + wpa[1];
++	if (hapd->conf->wmm_enabled)
++		len += 2 + sizeof(struct wmm_parameter_element);
++	if (wps)
++		len += wpabuf_len(wps);
++	if (p2p)
++		len += wpabuf_len(p2p);
++	if (hostapd_p2p_manage(hapd))
++		len += 2 + 4 + 3 + 1;
++#ifdef CONFIG_HS20
++	if (hapd->conf->hs20)
++		len += 2 + 7;
++#endif /* CONFIG_HS20 */
++	len += hostapd_mbo_ie_len(hapd);
++	len += hostapd_eid_owe_trans_len(hapd);
++	len += hostapd_eid_dpp_cc_len(hapd);
++	len += hostapd_get_rsn_override_elems_len(hapd);
++	len += hostapd_eid_wfa_capab_len(hapd);
++	if (hapd->conf->vendor_elements)
++		len += wpabuf_len(hapd->conf->vendor_elements);
++
++	return len;
++}
++
++
+ static u8 * hostapd_eid_csa(struct hostapd_data *hapd, u8 *eid)
+ {
+ #ifdef CONFIG_TESTING_OPTIONS
+@@ -615,7 +746,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
+ 	struct hostapd_data *tx_bss;
+-	size_t len, rnr_len = 0;
++	size_t len, rnr_len = 0, *ends = NULL;
+ 	u8 elem_count = 0, *elem = NULL, **elem_offset = NULL, *end;
+ 	u8 rnr_elem_count = 0, *rnr_elem = NULL, **rnr_elem_offset = NULL;
+ 
+@@ -625,9 +756,15 @@ ieee802_11_build_ap_params_mbssid(struct
+ 	     !iface->ema_max_periodicity))
+ 		goto fail;
+ 
++	/* The writer splits the profiles as the length did, since an
++	 * allocation failure can make a profile of the writer smaller */
++	ends = os_calloc(iface->num_bss, sizeof(*ends));
++	if (!ends)
++		goto fail;
++
+ 	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	len = hostapd_eid_mbssid_len(tx_bss, WLAN_FC_STYPE_BEACON, &elem_count,
+-				     NULL, 0, NULL, false, &rnr_len);
++				     NULL, 0, NULL, false, &rnr_len, ends);
+ 	if (!len || (iface->conf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 		     elem_count > iface->ema_max_periodicity))
+ 		goto fail;
+@@ -653,7 +790,8 @@ ieee802_11_build_ap_params_mbssid(struct
+ 	end = hostapd_eid_mbssid(tx_bss, elem, elem + len, WLAN_FC_STYPE_BEACON,
+ 				 elem_count, elem_offset, NULL, 0, NULL, false,
+ 				 rnr_elem,
+-				 &rnr_elem_count, rnr_elem_offset, rnr_len);
++				 &rnr_elem_count, rnr_elem_offset, rnr_len,
++				 ends);
+ 
+ 	params->mbssid.mbssid_tx_iface = tx_bss->conf->iface;
+ 	params->mbssid.mbssid_index = hostapd_mbssid_get_bss_index(hapd);
+@@ -674,9 +812,11 @@ ieee802_11_build_ap_params_mbssid(struct
+ 		params->mbssid.mbssid_tx_iface_linkid = tx_bss->mld_link_id;
+ #endif /* CONFIG_IEEE80211BE */
+ 
++	os_free(ends);
+ 	return 0;
+ 
+ fail:
++	os_free(ends);
+ 	os_free(rnr_elem);
+ 	os_free(rnr_elem_offset);
+ 	os_free(elem_offset);
+@@ -848,7 +988,7 @@ static size_t hostapd_probe_resp_elems_l
+ 					 params->known_bss,
+ 					 params->known_bss_len,
+ 					 params->ssid_bss, !!params->mld_info,
+-					 NULL);
++					 NULL, NULL);
+ 	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
+ 				      !params->req);
+ 
+@@ -918,7 +1058,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 				 WLAN_FC_STYPE_PROBE_RESP, 0,
+ 				 NULL, params->known_bss, params->known_bss_len,
+ 				 params->ssid_bss, !!params->mld_info,
+-				 NULL, NULL, NULL, 0);
++				 NULL, NULL, NULL, 0, NULL);
+ 	pos = hostapd_eid_rm_enabled_capab(hapd, pos, epos - pos);
+ 	pos = hostapd_get_mde(hapd, pos, epos - pos);
+ 
+@@ -1037,58 +1177,9 @@ static u8 * hostapd_probe_resp_fill_elem
+ #endif /* CONFIG_IEEE80211BN */
+ 	pos = hostapd_eid_security_profile(hapd, pos);
+ 
+-#ifdef CONFIG_IEEE80211AC
+-	if (hapd->conf->vendor_vht)
+-		pos = hostapd_eid_vendor_vht(hapd, pos);
+-#endif /* CONFIG_IEEE80211AC */
+-
+-	/* WPA */
+-	pos = hostapd_get_wpa_ie(hapd, pos, epos - pos);
+-
+-	/* Wi-Fi Alliance WMM */
+-	pos = hostapd_eid_wmm(hapd, pos);
+-
+-#ifdef CONFIG_WPS
+-	if (hapd->conf->wps_state && hapd->wps_probe_resp_ie) {
+-		os_memcpy(pos, wpabuf_head(hapd->wps_probe_resp_ie),
+-			  wpabuf_len(hapd->wps_probe_resp_ie));
+-		pos += wpabuf_len(hapd->wps_probe_resp_ie);
+-	}
+-#endif /* CONFIG_WPS */
+-
+-#ifdef CONFIG_P2P
+-	if ((hapd->conf->p2p & P2P_ENABLED) && params->is_p2p &&
+-	    hapd->p2p_probe_resp_ie) {
+-		os_memcpy(pos, wpabuf_head(hapd->p2p_probe_resp_ie),
+-			  wpabuf_len(hapd->p2p_probe_resp_ie));
+-		pos += wpabuf_len(hapd->p2p_probe_resp_ie);
+-	}
+-#endif /* CONFIG_P2P */
+-#ifdef CONFIG_P2P_MANAGER
+-	if ((hapd->conf->p2p & (P2P_MANAGE | P2P_ENABLED | P2P_GROUP_OWNER)) ==
+-	    P2P_MANAGE)
+-		pos = hostapd_eid_p2p_manage(hapd, pos);
+-#endif /* CONFIG_P2P_MANAGER */
+-
+-#ifdef CONFIG_HS20
+-	pos = hostapd_eid_hs20_indication(hapd, pos);
+-#endif /* CONFIG_HS20 */
+-
+-	pos = hostapd_eid_mbo(hapd, pos, epos - pos);
+-	pos = hostapd_eid_owe_trans(hapd, pos, epos - pos);
+-	pos = hostapd_eid_dpp_cc(hapd, pos, epos - pos);
+-
+-	pos = hostapd_get_rsne_override(hapd, pos, epos - pos);
+-	pos = hostapd_get_rsne_override_2(hapd, pos, epos - pos);
+-	pos = hostapd_get_rsnxe_override(hapd, pos, epos - pos);
+-
+-	pos = hostapd_eid_wfa_capab(hapd, NULL, pos);
+-
+-	if (hapd->conf->vendor_elements) {
+-		os_memcpy(pos, wpabuf_head(hapd->conf->vendor_elements),
+-			  wpabuf_len(hapd->conf->vendor_elements));
+-		pos += wpabuf_len(hapd->conf->vendor_elements);
+-	}
++	pos = hostapd_eid_vendor_elems(hapd, pos, epos,
++				       WLAN_FC_STYPE_PROBE_RESP,
++				       params->is_p2p);
+ 
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	if (hapd->conf->presp_elements) {
+@@ -2630,61 +2721,8 @@ int ieee802_11_build_ap_params(struct ho
+ #endif /* CONFIG_IEEE80211BN */
+ 	tailpos = hostapd_eid_security_profile(hapd, tailpos);
+ 
+-#ifdef CONFIG_IEEE80211AC
+-	if (hapd->conf->vendor_vht)
+-		tailpos = hostapd_eid_vendor_vht(hapd, tailpos);
+-#endif /* CONFIG_IEEE80211AC */
+-
+-	/* WPA */
+-	tailpos = hostapd_get_wpa_ie(hapd, tailpos, tailend - tailpos);
+-
+-	/* Wi-Fi Alliance WMM */
+-	tailpos = hostapd_eid_wmm(hapd, tailpos);
+-
+-#ifdef CONFIG_WPS
+-	if (hapd->conf->wps_state && hapd->wps_beacon_ie) {
+-		os_memcpy(tailpos, wpabuf_head(hapd->wps_beacon_ie),
+-			  wpabuf_len(hapd->wps_beacon_ie));
+-		tailpos += wpabuf_len(hapd->wps_beacon_ie);
+-	}
+-#endif /* CONFIG_WPS */
+-
+-#ifdef CONFIG_P2P
+-	if ((hapd->conf->p2p & P2P_ENABLED) && hapd->p2p_beacon_ie) {
+-		os_memcpy(tailpos, wpabuf_head(hapd->p2p_beacon_ie),
+-			  wpabuf_len(hapd->p2p_beacon_ie));
+-		tailpos += wpabuf_len(hapd->p2p_beacon_ie);
+-	}
+-#endif /* CONFIG_P2P */
+-#ifdef CONFIG_P2P_MANAGER
+-	if ((hapd->conf->p2p & (P2P_MANAGE | P2P_ENABLED | P2P_GROUP_OWNER)) ==
+-	    P2P_MANAGE)
+-		tailpos = hostapd_eid_p2p_manage(hapd, tailpos);
+-#endif /* CONFIG_P2P_MANAGER */
+-
+-#ifdef CONFIG_HS20
+-	tailpos = hostapd_eid_hs20_indication(hapd, tailpos);
+-#endif /* CONFIG_HS20 */
+-
+-	tailpos = hostapd_eid_mbo(hapd, tailpos, tail + tail_len - tailpos);
+-	tailpos = hostapd_eid_owe_trans(hapd, tailpos,
+-					tail + tail_len - tailpos);
+-	tailpos = hostapd_eid_dpp_cc(hapd, tailpos, tail + tail_len - tailpos);
+-
+-	tailpos = hostapd_get_rsne_override(hapd, tailpos,
+-					    tail + tail_len - tailpos);
+-	tailpos = hostapd_get_rsne_override_2(hapd, tailpos,
+-					      tail + tail_len - tailpos);
+-	tailpos = hostapd_get_rsnxe_override(hapd, tailpos,
+-					     tail + tail_len - tailpos);
+-
+-	tailpos = hostapd_eid_wfa_capab(hapd, NULL, tailpos);
+-
+-	if (hapd->conf->vendor_elements) {
+-		os_memcpy(tailpos, wpabuf_head(hapd->conf->vendor_elements),
+-			  wpabuf_len(hapd->conf->vendor_elements));
+-		tailpos += wpabuf_len(hapd->conf->vendor_elements);
+-	}
++	tailpos = hostapd_eid_vendor_elems(hapd, tailpos, tailend,
++					   WLAN_FC_STYPE_BEACON, true);
+ 
+ 	tail_len = tailpos > tail ? tailpos - tail : 0;
+ 
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -38,6 +38,10 @@ const u8 * hostapd_wpa_ie(struct hostapd
+ u8 * hostapd_get_rsn_override_elems(struct hostapd_data *hapd, u8 *pos,
+ 				    size_t len);
+ size_t hostapd_get_rsn_override_elems_len(struct hostapd_data *hapd);
++u8 * hostapd_eid_vendor_elems(struct hostapd_data *hapd, u8 *pos, u8 *end,
++			      u32 frame_type, bool is_p2p);
++size_t hostapd_eid_vendor_elems_len(struct hostapd_data *hapd, u32 frame_type,
++				    bool is_p2p);
+ 
+ u8 * hostapd_unsol_bcast_probe_resp(struct hostapd_data *hapd,
+ 				    struct unsol_bcast_probe_resp *ubpr);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -13088,6 +13088,142 @@ static size_t hostapd_mbssid_ext_capa(st
+ }
+ 
+ 
++/* The Vendor Specific elements of a profile; failed where a buffer for the
++ * comparison is missing */
++struct mbssid_vendor {
++	struct wpabuf *elems;
++	bool non_inherit;
++	bool failed;
++};
++
++
++/* All Vendor Specific elements share one Element ID, so a profile inherits
++ * all of those of the transmitted BSSID or carries all of its own
++ * (IEEE Std 802.11-2024, 11.1.3.8.4) */
++static void hostapd_mbssid_vendor(struct hostapd_data *bss,
++				  struct hostapd_data *tx_bss, u32 frame_type,
++				  struct mbssid_vendor *vendor)
++{
++	bool is_p2p = frame_type == WLAN_FC_STYPE_BEACON;
++	size_t tx_len, len;
++	u8 *tx_elems, *tx_end, *pos, *end;
++
++	os_memset(vendor, 0, sizeof(*vendor));
++	tx_len = hostapd_eid_vendor_elems_len(tx_bss, frame_type, is_p2p);
++	len = hostapd_eid_vendor_elems_len(bss, frame_type, is_p2p);
++	if (!tx_len && !len)
++		return;
++
++	tx_elems = os_malloc(tx_len + len);
++	if (!tx_elems) {
++		vendor->failed = true;
++		return;
++	}
++	tx_end = hostapd_eid_vendor_elems(tx_bss, tx_elems, tx_elems + tx_len,
++					  frame_type, is_p2p);
++	pos = tx_end;
++	end = hostapd_eid_vendor_elems(bss, pos, pos + len, frame_type, is_p2p);
++
++	if (end - pos != tx_end - tx_elems ||
++	    os_memcmp(pos, tx_elems, end - pos) != 0) {
++		if (end == pos) {
++			vendor->non_inherit = true;
++		} else {
++			vendor->elems = wpabuf_alloc_copy(pos, end - pos);
++			vendor->failed = !vendor->elems;
++		}
++	}
++
++	os_free(tx_elems);
++}
++
++
++/* The octets of the profile of bss. Where its Vendor Specific elements failed,
++ * the length takes those of bss and a Non-Inheritance entry, the larger of the
++ * two forms of the profile. */
++static size_t hostapd_mbssid_profile_len(struct hostapd_data *hapd,
++					 struct hostapd_data *bss,
++					 u32 frame_type,
++					 struct hostapd_data *ssid_bss,
++					 bool ml_probe_resp, size_t tx_xrate_len,
++					 struct mbssid_vendor *vendor)
++{
++	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
++	const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
++	size_t nontx_profile_len, auth_len, xrate_len;
++	u8 ext_capa[20], buf[100];
++	u8 ie_count = 0;
++
++	/*
++	 * Sublement ID: 1 octet
++	 * Length: 1 octet
++	 * Nontransmitted capabilities: 4 octets
++	 * SSID element: as written in the profile
++	 * Multiple BSSID Index Element: 3 octets (+2 octets in beacons)
++	 * Fixed length = 1 + 1 + 4 + 3 = 9
++	 */
++	nontx_profile_len = 9 + (hostapd_eid_ssid(bss, buf, bss != ssid_bss) -
++				 buf);
++
++	if (frame_type == WLAN_FC_STYPE_BEACON)
++		nontx_profile_len += 2;
++
++	auth = wpa_auth_get_wpa_ie(bss->wpa_auth, &auth_len);
++	if (auth) {
++		rsn = get_ie(auth, auth_len, WLAN_EID_RSN);
++		if (rsn)
++			nontx_profile_len += 2 + rsn[1];
++
++		mde = get_ie(auth, auth_len, WLAN_EID_MOBILITY_DOMAIN);
++		if (mde)
++			nontx_profile_len += 2 + mde[1];
++
++		rsnx = get_ie(auth, auth_len, WLAN_EID_RSNX);
++		if (rsnx)
++			nontx_profile_len += 2 + rsnx[1];
++	}
++
++	nontx_profile_len += hostapd_mbssid_ext_capa(bss, tx_bss, ext_capa);
++
++	if (!rsn && hostapd_wpa_ie(tx_bss, WLAN_EID_RSN))
++		ie_count++;
++	if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
++		ie_count++;
++	if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
++		ie_count++;
++
++	xrate_len = hostapd_eid_ext_supp_rates(bss, buf) - buf;
++
++	if (xrate_len)
++		nontx_profile_len += xrate_len;
++	else if (tx_xrate_len)
++		ie_count++;
++
++	hostapd_mbssid_vendor(bss, tx_bss, frame_type, vendor);
++	if (vendor->failed)
++		nontx_profile_len += hostapd_eid_vendor_elems_len(
++			bss, frame_type, frame_type == WLAN_FC_STYPE_BEACON);
++	else if (vendor->elems)
++		nontx_profile_len += wpabuf_len(vendor->elems);
++	if (vendor->failed || vendor->non_inherit)
++		ie_count++;
++
++#ifdef CONFIG_IEEE80211BE
++	/* For ML Probe Response frame, the solicited hapd's MLE will
++	 * be in the frame body */
++	if (bss->conf->mld_ap &&
++	    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
++		nontx_profile_len += hostapd_eid_eht_basic_ml_len(
++			bss, NULL, ml_probe_resp, false);
++#endif /* CONFIG_IEEE80211BE */
++
++	if (ie_count)
++		nontx_profile_len += 4 + ie_count + 1;
++
++	return nontx_profile_len;
++}
++
++
+ static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
+ 					  u32 frame_type, size_t *bss_index,
+ 					  const u8 *known_bss,
+@@ -13097,7 +13233,7 @@ static size_t hostapd_eid_mbssid_elem_le
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t len, i, tx_xrate_len;
+-	u8 ext_capa[20], buf[100];
++	u8 buf[100];
+ 
+ 	/* Element ID: 1 octet
+ 	 * Length: 1 octet
+@@ -13114,72 +13250,17 @@ static size_t hostapd_eid_mbssid_elem_le
+ 
+ 	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+-		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+-		size_t nontx_profile_len, auth_len, xrate_len;
+-		u8 ie_count = 0;
++		struct mbssid_vendor vendor;
++		size_t nontx_profile_len;
+ 
+ 		if (!bss || !bss->conf || !bss->started ||
+ 		    mbssid_known_bss(i, known_bss, known_bss_len))
+ 			continue;
+ 
+-		/*
+-		 * Sublement ID: 1 octet
+-		 * Length: 1 octet
+-		 * Nontransmitted capabilities: 4 octets
+-		 * SSID element: as written in the profile
+-		 * Multiple BSSID Index Element: 3 octets (+2 octets in beacons)
+-		 * Fixed length = 1 + 1 + 4 + 3 = 9
+-		 */
+-		nontx_profile_len = 9 + (hostapd_eid_ssid(bss, buf,
+-							   bss != ssid_bss) -
+-					 buf);
+-
+-		if (frame_type == WLAN_FC_STYPE_BEACON)
+-			nontx_profile_len += 2;
+-
+-		auth = wpa_auth_get_wpa_ie(bss->wpa_auth, &auth_len);
+-		if (auth) {
+-			rsn = get_ie(auth, auth_len, WLAN_EID_RSN);
+-			if (rsn)
+-				nontx_profile_len += 2 + rsn[1];
+-
+-			mde = get_ie(auth, auth_len, WLAN_EID_MOBILITY_DOMAIN);
+-			if (mde)
+-				nontx_profile_len += 2 + mde[1];
+-
+-			rsnx = get_ie(auth, auth_len, WLAN_EID_RSNX);
+-			if (rsnx)
+-				nontx_profile_len += 2 + rsnx[1];
+-		}
+-
+-		nontx_profile_len += hostapd_mbssid_ext_capa(bss, tx_bss,
+-							     ext_capa);
+-
+-		if (!rsn && hostapd_wpa_ie(tx_bss, WLAN_EID_RSN))
+-			ie_count++;
+-		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
+-			ie_count++;
+-		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
+-			ie_count++;
+-
+-		xrate_len = hostapd_eid_ext_supp_rates(bss, buf) - buf;
+-
+-		if (xrate_len)
+-			nontx_profile_len += xrate_len;
+-		else if (tx_xrate_len)
+-			ie_count++;
+-
+-#ifdef CONFIG_IEEE80211BE
+-		/* For ML Probe Response frame, the solicited hapd's MLE will
+-		 * be in the frame body */
+-		if (bss->conf->mld_ap &&
+-		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
+-			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
+-				bss, NULL, ml_probe_resp, false);
+-#endif /* CONFIG_IEEE80211BE */
+-
+-		if (ie_count)
+-			nontx_profile_len += 4 + ie_count + 1;
++		nontx_profile_len = hostapd_mbssid_profile_len(
++			hapd, bss, frame_type, ssid_bss, ml_probe_resp,
++			tx_xrate_len, &vendor);
++		wpabuf_free(vendor.elems);
+ 
+ 		if (len + nontx_profile_len > 255) {
+ 			wpa_printf(MSG_DEBUG,
+@@ -13198,11 +13279,14 @@ static size_t hostapd_eid_mbssid_elem_le
+ }
+ 
+ 
++/* ends, where given, takes the BSS index after the last profile of each
++ * Multiple BSSID element of a Beacon frame */
+ size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
+ 			      u8 *elem_count, const u8 *known_bss,
+ 			      size_t known_bss_len,
+ 			      struct hostapd_data *ssid_bss,
+-			      bool ml_probe_resp, size_t *rnr_len)
++			      bool ml_probe_resp, size_t *rnr_len,
++			      size_t *ends)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t len = 0, bss_index = 1;
+@@ -13246,8 +13330,11 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 						   known_bss_len, ssid_bss,
+ 						   ml_probe_resp);
+ 
+-		if (frame_type == WLAN_FC_STYPE_BEACON)
++		if (frame_type == WLAN_FC_STYPE_BEACON) {
++			if (ends)
++				ends[*elem_count] = bss_index;
+ 			*elem_count += 1;
++		}
+ 		if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED && rnr_len) {
+ 			size_t rnr_cur_len = 0;
+ 			struct mbssid_ie_profiles skip_profiles = {
+@@ -13275,13 +13362,14 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 
+ static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 				    u32 frame_type, u8 max_bssid_indicator,
+-				    size_t *bss_index, u8 elem_count,
++				    size_t *bss_index, size_t bss_end,
++				    u8 elem_count,
+ 				    const u8 *known_bss, size_t known_bss_len,
+ 				    struct hostapd_data *ssid_bss,
+ 				    bool ml_probe_resp)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+-	size_t i, tx_xrate_len;
++	size_t i, tx_xrate_len, elem_len = 1;
+ 	u8 *eid_len_offset, *max_bssid_indicator_offset;
+ 	u8 buf[100];
+ 
+@@ -13291,22 +13379,41 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 
+ 	tx_xrate_len = hostapd_eid_ext_supp_rates(tx_bss, buf) - buf;
+ 
+-	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
++	for (i = *bss_index; i < bss_end; i++) {
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+ 		struct hostapd_bss_config *conf;
+ 		struct hostapd_bss_config *tx_conf = tx_bss->conf;
+-		u8 *eid_len_pos, *nontx_bss_start = eid;
++		u8 *eid_len_pos;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+-		u8 ie_count = 0, non_inherit_ie[4];
+-		size_t auth_len = 0, xrate_len;
++		u8 ie_count = 0, non_inherit_ie[5];
++		size_t auth_len = 0, xrate_len, profile_len;
+ 		u16 capab_info;
+ 		u8 mbssindex = i;
++		struct mbssid_vendor vendor;
+ 
+ 		if (!bss || !bss->conf || !bss->started ||
+ 		    mbssid_known_bss(i, known_bss, known_bss_len))
+ 			continue;
+ 		conf = bss->conf;
+ 
++		/* The length of the frame counts the larger form of a profile
++		 * whose Vendor Specific elements failed there */
++		profile_len = hostapd_mbssid_profile_len(hapd, bss, frame_type,
++							 ssid_bss,
++							 ml_probe_resp,
++							 tx_xrate_len, &vendor);
++		if (vendor.failed) {
++			wpa_printf(MSG_DEBUG,
++				   "MBSSID: Leave out BSS index %zu, no memory for its Vendor Specific elements",
++				   i);
++			continue;
++		}
++		if (elem_len + profile_len > 255) {
++			wpabuf_free(vendor.elems);
++			break;
++		}
++		elem_len += profile_len;
++
+ 		*eid++ = WLAN_MBSSID_SUBELEMENT_NONTRANSMITTED_BSSID_PROFILE;
+ 		eid_len_pos = eid++;
+ 
+@@ -13380,6 +13487,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
+ 		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
+ 			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
++		if (vendor.non_inherit)
++			non_inherit_ie[ie_count++] = WLAN_EID_VENDOR_SPECIFIC;
+ 		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
+ 			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
+ #ifdef CONFIG_IEEE80211BE
+@@ -13391,6 +13500,13 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 							      ml_probe_resp,
+ 							      false);
+ #endif /* CONFIG_IEEE80211BE */
++		if (vendor.elems) {
++			os_memcpy(eid, wpabuf_head(vendor.elems),
++				  wpabuf_len(vendor.elems));
++			eid += wpabuf_len(vendor.elems);
++			wpabuf_free(vendor.elems);
++		}
++
+ 		if (ie_count) {
+ 			*eid++ = WLAN_EID_EXTENSION;
+ 			*eid++ = 2 + ie_count + 1;
+@@ -13402,11 +13518,6 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		}
+ 
+ 		*eid_len_pos = (eid - eid_len_pos) - 1;
+-
+-		if (((eid - eid_len_offset) - 1) > 255) {
+-			eid = nontx_bss_start;
+-			break;
+-		}
+ 	}
+ 
+ 	*bss_index = i;
+@@ -13424,7 +13535,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 			const u8 *known_bss, size_t known_bss_len,
+ 			struct hostapd_data *ssid_bss, bool ml_probe_resp,
+ 			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
+-			size_t rnr_len)
++			size_t rnr_len, const size_t *ends)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t bss_index = 1, cur_len = 0;
+@@ -13457,13 +13568,14 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 		return hostapd_eid_mbssid_elem(
+ 			hapd_probed, eid, end, frame_stype,
+ 			hostapd_max_bssid_indicator(hapd),
+-			&bss_index, elem_count, known_bss, known_bss_len,
+-			ssid_bss, ml_probe_resp);
++			&bss_index, hapd->iface->num_bss, elem_count,
++			known_bss, known_bss_len, ssid_bss, ml_probe_resp);
+ 	}
+ 
+ 	while (bss_index < hapd->iface->num_bss) {
+ 		unsigned int rnr_start_count = bss_index;
+ 		size_t start_bss_index = bss_index;
++		size_t bss_end = hapd->iface->num_bss;
+ 
+ 		if (frame_stype == WLAN_FC_STYPE_BEACON) {
+ 			if (elem_index == elem_count) {
+@@ -13472,13 +13584,15 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 				break;
+ 			}
+ 
++			if (ends)
++				bss_end = ends[elem_index];
+ 			elem_offset[elem_index] = eid;
+ 			elem_index = elem_index + 1;
+ 		}
+ 		eid = hostapd_eid_mbssid_elem(hapd_probed, eid, end,
+ 					      frame_stype,
+ 					      hostapd_max_bssid_indicator(hapd),
+-					      &bss_index, elem_count,
++					      &bss_index, bss_end, elem_count,
+ 					      known_bss, known_bss_len,
+ 					      ssid_bss, ml_probe_resp);
+ 
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -297,14 +297,15 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 			      u8 *elem_count, const u8 *known_bss,
+ 			      size_t known_bss_len,
+ 			      struct hostapd_data *ssid_bss,
+-			      bool ml_probe_resp, size_t *rnr_len);
++			      bool ml_probe_resp, size_t *rnr_len,
++			      size_t *ends);
+ u8 * hostapd_eid_mbssid(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+ 			const u8 *known_bss, size_t known_bss_len,
+ 			struct hostapd_data *ssid_bss, bool ml_probe_resp,
+ 			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
+-			size_t rnr_len);
++			size_t rnr_len, const size_t *ends);
+ bool hostapd_is_multiple_link_mld(struct hostapd_data *hapd);
+ int sae_password_bind(struct hostapd_data *hapd, const u8 *addr,
+ 		      const char *password);
