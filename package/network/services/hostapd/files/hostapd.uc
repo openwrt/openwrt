@@ -957,9 +957,13 @@ function get_config_bss(name, config, idx)
 function bss_remove(name, bss, config)
 {
 	hostapd.printf(`Remove bss '${config.ifname}' on phy '${name}'`);
-	bss.delete();
+	if (bss.delete() < 0) {
+		hostapd.printf(`Could not remove bss '${config.ifname}' on phy '${name}'`);
+		return false;
+	}
 	if (!config.mld_ap)
 		wdev_remove(config.ifname);
+	return true;
 }
 
 const radio_chan_fields = [
@@ -1498,7 +1502,8 @@ function iface_reload_config(name, phydev, config, old_config)
 			continue;
 		}
 
-		bss_remove(name, prev_bss, old_config.bss[i]);
+		if (!bss_remove(name, prev_bss, old_config.bss[i]))
+			return false;
 	}
 
 	// Step 4: rename preserved interfaces, use temporary name on duplicates
@@ -1569,7 +1574,8 @@ function iface_reload_config(name, phydev, config, old_config)
 		}
 
 		if (deferred_bss) {
-			bss_remove(name, deferred_bss, deferred_cfg);
+			if (!bss_remove(name, deferred_bss, deferred_cfg))
+				return false;
 			deferred_bss = null;
 		}
 	}

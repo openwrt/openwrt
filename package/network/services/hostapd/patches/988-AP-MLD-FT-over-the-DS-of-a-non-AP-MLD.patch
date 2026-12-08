@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -5369,6 +5369,9 @@ void hostapd_bss_setup_multi_link(struct
+@@ -5509,6 +5509,9 @@ void hostapd_bss_setup_multi_link(struct
  
  	os_strlcpy(mld->name, conf->iface, sizeof(conf->iface));
  	dl_list_init(&mld->links);
@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		mld->ctrl_interface = os_strdup(hapd->conf->ctrl_interface);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -723,7 +723,28 @@ struct hostapd_mld {
+@@ -725,7 +725,28 @@ struct hostapd_mld {
  	int ctrl_sock;
  	struct dl_list ctrl_dst;
  	char *ctrl_interface; /* Directory for UNIX domain sockets */
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hapd->conf->security_profiles) {
  			struct ieee802_11_elems elems;
  			size_t auth_var_len = len - IEEE80211_HDRLEN -
-@@ -7317,7 +7331,8 @@ static bool other_link_sa_query_check(st
+@@ -7307,7 +7321,8 @@ static bool other_link_sa_query_check(st
  	struct hostapd_data *link;
  	struct sta_info *other;
  
@@ -190,7 +190,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return false;
  
  	for_each_mld_link(link, hapd) {
-@@ -9457,18 +9472,15 @@ void fils_hlp_timeout(void *eloop_ctx, v
+@@ -9447,18 +9462,15 @@ void fils_hlp_timeout(void *eloop_ctx, v
  
  
  #ifdef CONFIG_IEEE80211BE
@@ -213,7 +213,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (reassoc) {
  		len -= IEEE80211_HDRLEN + sizeof(mgmt->u.reassoc_req);
-@@ -9479,11 +9491,23 @@ static struct sta_info * handle_mlo_tran
+@@ -9469,11 +9481,23 @@ static struct sta_info * handle_mlo_tran
  	}
  
  	if (ieee802_11_parse_elems(pos, len, &elems, 1) == ParseFailed)
@@ -241,7 +241,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return NULL;
  
  	sta = ap_get_sta(hapd, mld_addr);
-@@ -9495,6 +9519,67 @@ static struct sta_info * handle_mlo_tran
+@@ -9485,6 +9509,67 @@ static struct sta_info * handle_mlo_tran
  
  	return hostapd_ml_get_assoc_sta(hapd, sta, assoc_hapd);
  }
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  
-@@ -9523,6 +9608,12 @@ static void handle_assoc(struct hostapd_
+@@ -9513,6 +9598,12 @@ static void handle_assoc(struct hostapd_
  	struct wpa_state_machine *prev_wpa_sm = NULL;
  	struct mld_info prev_mld_info;
  	u8 prev_assoc_link_id = 0;
@@ -322,7 +322,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
-@@ -9585,6 +9676,21 @@ static void handle_assoc(struct hostapd_
+@@ -9575,6 +9666,21 @@ static void handle_assoc(struct hostapd_
  	sta = ap_get_sta(hapd, mgmt->sa);
  
  #ifdef CONFIG_IEEE80211BE
@@ -344,7 +344,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
  	 * It is possible that the association frame is from an associated
  	 * non-AP MLD station, that tries to re-associate using different link
-@@ -9781,14 +9887,16 @@ static void handle_assoc(struct hostapd_
+@@ -9771,14 +9877,16 @@ static void handle_assoc(struct hostapd_
  	 * association and kept otherwise. Validate the request with a new state
  	 * machine and keep the earlier one until hostapd_get_aid() succeeds. FT
  	 * and FILS keep keys of the authentication in the state machine, so
@@ -363,7 +363,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		reset_prev_assoc = true;
  		prev_wpa_sm = sta->wpa_sm;
  		sta->wpa_sm = NULL;
-@@ -9802,6 +9910,27 @@ static void handle_assoc(struct hostapd_
+@@ -9792,6 +9900,27 @@ static void handle_assoc(struct hostapd_
  		}
  	}
  
@@ -391,7 +391,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ap_sta_is_mld(hapd, sta) && sta->non_mld_peer) {
  		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
  		goto fail;
-@@ -9878,6 +10007,9 @@ static void handle_assoc(struct hostapd_
+@@ -9868,6 +9997,9 @@ static void handle_assoc(struct hostapd_
  #ifdef CONFIG_IEEE80211BE
  	if (reset_prev_assoc) {
  		reset_prev_assoc = false;
@@ -401,7 +401,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		sta->non_mld_peer = false;
  		if (ap_sta_reset_prev_assoc(hapd, sta, prev_wpa_sm) < 0) {
  			resp = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
-@@ -9897,6 +10029,14 @@ static void handle_assoc(struct hostapd_
+@@ -9887,6 +10019,14 @@ static void handle_assoc(struct hostapd_
  			}
  			sta->flags |= WLAN_STA_AUTH;
  		}
@@ -416,7 +416,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -10013,6 +10153,10 @@ static void handle_assoc(struct hostapd_
+@@ -10003,6 +10143,10 @@ static void handle_assoc(struct hostapd_
  		ap_sta_restore_wpa_sm(hapd, sta, prev_wpa_sm);
  		sta->mld_assoc_link_id = prev_assoc_link_id;
  	}

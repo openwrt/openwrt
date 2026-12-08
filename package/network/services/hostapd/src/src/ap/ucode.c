@@ -292,13 +292,16 @@ bss_reload_vlans(struct hostapd_data *hapd, struct hostapd_bss_config *bss)
 	return 0;
 }
 
-static void
+static int
 __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 {
 	struct hostapd_iface *iface = hapd->iface;
 
 	if (!hapd->started)
-		return;
+		return 0;
+
+	if (hostapd_mbssid_profile_drop(hapd))
+		return -1;
 
 	hostapd_bss_deinit_no_free(hapd);
 	hostapd_drv_stop_ap(hapd);
@@ -310,6 +313,7 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 #endif
 
 	hostapd_free_hapd_data(hapd);
+	return 0;
 }
 
 static int
@@ -385,7 +389,8 @@ uc_hostapd_bss_set_config(uc_vm_t *vm, size_t nargs)
 
 	started = hapd->started;
 	beaconing = started && hapd->beacon_set_done;
-	__uc_hostapd_bss_stop(hapd);
+	if (__uc_hostapd_bss_stop(hapd))
+		goto free;
 
 	/*
 	 * start_disabled is only meaningful for the initial apsta bring-up. When
@@ -459,6 +464,9 @@ uc_hostapd_bss_delete(uc_vm_t *vm, size_t nargs)
 	if (idx == iface->num_bss)
 		return NULL;
 
+	if (idx && hostapd_mbssid_profile_drop(hapd))
+		return ucv_int64_new(-1);
+
 	for (i = idx + 1; i < iface->num_bss; i++)
 		iface->bss[i - 1] = iface->bss[i];
 
@@ -467,6 +475,10 @@ uc_hostapd_bss_delete(uc_vm_t *vm, size_t nargs)
 	iface->bss[0]->interface_added = 0;
 	hostapd_drv_set_first_bss(iface->bss[0]);
 	hapd->interface_added = 1;
+
+	/* before the STOP_AP, which leaves the transmitted BSS running */
+	if (idx)
+		hostapd_mbssid_bss_left(iface);
 
 #ifdef CONFIG_IEEE80211BE
 	/* The link STOP_AP flushes every station that holds the link */
