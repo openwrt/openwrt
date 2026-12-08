@@ -1078,7 +1078,7 @@ void otto_stats_839x_packet_cntr_clear(struct otto_dsa_priv *priv, int counter)
  * by otto_stats_packet_cntr_alloc() for L3 route statistics start above the PIE
  * rule ID range and pack two 32-bit counters into one 64-bit LOG entry.
  */
-#define RTL930X_PIE_RULE_IDS	(rtldsa_930x_cfg.n_pie_blocks * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_RULE_IDS	(otto_dsa_930x_cfg.n_pie_blocks * PIE_BLOCK_SIZE)
 
 u32 otto_stats_930x_packet_cntr_read(struct otto_dsa_priv *priv, int counter)
 {

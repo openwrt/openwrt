@@ -899,7 +899,7 @@ static int otto_dsa_ports_probe(struct otto_dsa_priv *priv)
 static int otto_dsa_sw_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	const struct rtldsa_config *r;
+	const struct otto_dsa_cfg *r;
 	struct otto_dsa_priv *priv;
 	int bpdu_reg, err = 0;
 	u64 bpdu_mask;
@@ -1108,19 +1108,19 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 static const struct of_device_id rtl83xx_switch_of_ids[] = {
 	{
 		.compatible = "realtek,rtl8380-switch",
-		.data = &rtldsa_838x_cfg,
+		.data = &otto_dsa_838x_cfg,
 	},
 	{
 		.compatible = "realtek,rtl8392-switch",
-		.data = &rtldsa_839x_cfg,
+		.data = &otto_dsa_839x_cfg,
 	},
 	{
 		.compatible = "realtek,rtl9301-switch",
-		.data = &rtldsa_930x_cfg,
+		.data = &otto_dsa_930x_cfg,
 	},
 	{
 		.compatible = "realtek,rtl9311-switch",
-		.data = &rtldsa_931x_cfg,
+		.data = &otto_dsa_931x_cfg,
 	},
 	{ /* sentinel */ }
 };

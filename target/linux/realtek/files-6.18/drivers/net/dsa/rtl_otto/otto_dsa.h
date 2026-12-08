@@ -373,7 +373,7 @@ struct pie_rule {
 	bool bypass_ibc_sc;	/* Bypass Ingress Bandwidth Control and Storm Control */
 };
 
-struct rtldsa_config {
+struct otto_dsa_cfg {
 	const struct dsa_switch_ops *switch_ops;
 	const struct phylink_mac_ops *phylink_mac_ops;
 	int stat_port_rst;
@@ -584,7 +584,7 @@ struct otto_dsa_priv {
 	bool link_state_irq_requested;
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
-	const struct rtldsa_config *r;
+	const struct otto_dsa_cfg *r;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
 	struct dentry *dbgfs_dir;
@@ -678,10 +678,10 @@ void rtl9300_dump_debug(struct otto_dsa_priv *priv);
 extern const struct dsa_switch_ops rtldsa_83xx_switch_ops;
 extern const struct dsa_switch_ops rtldsa_93xx_switch_ops;
 
-extern const struct rtldsa_config rtldsa_838x_cfg;
-extern const struct rtldsa_config rtldsa_839x_cfg;
-extern const struct rtldsa_config rtldsa_930x_cfg;
-extern const struct rtldsa_config rtldsa_931x_cfg;
+extern const struct otto_dsa_cfg otto_dsa_838x_cfg;
+extern const struct otto_dsa_cfg otto_dsa_839x_cfg;
+extern const struct otto_dsa_cfg otto_dsa_930x_cfg;
+extern const struct otto_dsa_cfg otto_dsa_931x_cfg;
 
 /* TODO actually from arch/mips/rtl838x/prom.c */
 extern struct rtl83xx_soc_info soc_info;

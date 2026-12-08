@@ -366,7 +366,7 @@ static void rtldsa_931x_led_init(struct otto_dsa_priv *priv)
 			 rtl931x_read_debug_reg(priv, 0x0600 + i * 4));
 }
 
-const struct rtldsa_config rtldsa_931x_cfg = {
+const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_93xx_phylink_ops,
 	.stp_init = otto_stp_931x_init,

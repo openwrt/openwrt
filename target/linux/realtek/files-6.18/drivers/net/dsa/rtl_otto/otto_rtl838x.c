@@ -106,7 +106,7 @@ static void rtl838x_set_receive_management_action(struct otto_dsa_priv *priv,
 	}
 }
 
-const struct rtldsa_config rtldsa_838x_cfg = {
+const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_83xx_phylink_ops,
 	.stp_init = otto_stp_838x_init,
