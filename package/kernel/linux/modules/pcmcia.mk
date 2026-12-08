@@ -14,7 +14,7 @@ define KernelPackage/pcmcia-core
   KCONFIG:= \
 	CONFIG_PCMCIA \
 	CONFIG_PCMCIA_LOAD_CIS=y \
-	CONFIG_CARDBUS \
+	CONFIG_CARDBUS=y \
 	CONFIG_PCCARD \
 	PCMCIA_DEBUG=n
   FILES:= \

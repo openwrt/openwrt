@@ -281,7 +281,7 @@ define KernelPackage/thunderx-net
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=Marvell (Cavium) Thunder network drivers
   DEPENDS:=@TARGET_armsr_armv8 +kmod-phylink +kmod-mdio-thunder
-  KCONFIG:=CONFIG_NET_VENDOR_CAVIUM \
+  KCONFIG:=CONFIG_NET_VENDOR_CAVIUM=y \
     CONFIG_THUNDER_NIC_PF \
     CONFIG_THUNDER_NIC_VF \
     CONFIG_THUNDER_NIC_BGX \
