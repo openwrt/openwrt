@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "rtl8380_linksys_lgs310x_common.dtsi"
+
+/ {
+	compatible = "linksys,lgs310mpc-v2", "realtek,rtl838x-soc";
+	model = "Linksys LGS310MPC v2";
+};
+
+&uart1 {
+	status = "okay";
+
+	/* Megawin MG82F6D17 8051 PoE MCU, Realtek protocol at 115200 baud */
+	pse: ethernet-pse {
+		compatible = "linksys,lgs310mpc-v2-pse", "realtek,pse-mcu-gen2";
+		current-speed = <115200>;
+
+		pse-pis {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			PSE_PI(0)
+			PSE_PI(1)
+			PSE_PI(2)
+			PSE_PI(3)
+			PSE_PI(4)
+			PSE_PI(5)
+			PSE_PI(6)
+			PSE_PI(7)
+		};
+	};
+};
+
+&phy8  { pses = <&pse_pi0>; };
+&phy9  { pses = <&pse_pi1>; };
+&phy10 { pses = <&pse_pi2>; };
+&phy11 { pses = <&pse_pi3>; };
+&phy12 { pses = <&pse_pi4>; };
+&phy13 { pses = <&pse_pi5>; };
+&phy14 { pses = <&pse_pi6>; };
+&phy15 { pses = <&pse_pi7>; };
