@@ -37,6 +37,8 @@
 #define RTL821X_PAGE_POWER		0x0a40
 #define RTL821X_PAGE_GPHY		0x0a42
 #define RTL821X_PAGE_MAC		0x0a43
+#define RTL821X_PAGE_EEE_ABLE		0x0a5c
+#define RTL821X_PAGE_EEE_ADV		0x0a5d
 #define RTL821X_PAGE_STATE		0x0b80
 #define RTL821X_PAGE_PATCH		0x0b82
 #define RTL821X_MAC_SDS_PAGE(sds, page)	(0x404 + (sds) * 0x20 + (page))
@@ -58,6 +60,11 @@
 #define RTL821X_PHYCR1_MDI		BIT(8)	/* with MDI_MANUAL, else MDI-X */
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
+
+/* Clause 45 EEE registers in the pages RTL821X_PAGE_EEE_ABLE and RTL821X_PAGE_EEE_ADV */
+#define RTL821X_EEE_ABLE		0x12	/* MDIO_PCS_EEE_ABLE */
+#define RTL821X_EEE_ADV			0x10	/* MDIO_AN_EEE_ADV */
+#define RTL821X_EEE_LPABLE		0x11	/* MDIO_AN_EEE_LPABLE */
 
 #define RTL821X_MEDIA_PAGE_AUTO		0
 #define RTL821X_MEDIA_PAGE_COPPER	1
@@ -1371,8 +1378,8 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 	phy_modify_paged(phydev, 0x8, 0x11, BIT(5), 0);
 	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_AUTO);
 
-	/* Disable EEE. 0xa5d/0x10 is the same as MDIO_MMD_AN / MDIO_AN_EEE_ADV */
-	phy_write_paged(phydev, 0xa5d, 0x10, 0x0000);
+	/* Disable EEE */
+	phy_write_paged(phydev, RTL821X_PAGE_EEE_ADV, RTL821X_EEE_ADV, 0);
 
 	return phy_sfp_probe(phydev, &rtl8214fc_sfp_ops);
 }
