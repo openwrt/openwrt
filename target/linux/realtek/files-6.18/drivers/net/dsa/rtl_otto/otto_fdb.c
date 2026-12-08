@@ -527,7 +527,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
-		return -EINVAL;
+		return 0;
 	}
 
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
