@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ctrl_iface_ap.c
 +++ b/src/ap/ctrl_iface_ap.c
-@@ -696,7 +696,7 @@ int hostapd_ctrl_iface_deauthenticate(st
+@@ -716,7 +716,7 @@ int hostapd_ctrl_iface_deauthenticate(st
  		if (sta)
  			ap_sta_deauthenticate(hapd, sta, reason);
  		else if (addr[0] == 0xff)
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return 0;
-@@ -761,7 +761,7 @@ int hostapd_ctrl_iface_disassociate(stru
+@@ -781,7 +781,7 @@ int hostapd_ctrl_iface_disassociate(stru
  		if (sta)
  			ap_sta_disassociate(hapd, sta, reason);
  		else if (addr[0] == 0xff)

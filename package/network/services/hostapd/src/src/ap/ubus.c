@@ -395,14 +395,18 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 	struct sta_info *assoc_sta;
 	void *links, *l, *ttlm;
 	unsigned int i;
+	u16 eml_capa;
 
 	assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta, &assoc_hapd);
 	if (!assoc_sta || !hapd->mld)
 		return;
 
+	eml_capa = assoc_sta->mld_info.common_info.eml_capa;
 	blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
 	blobmsg_add_u32(&b, "assoc_link_id", assoc_sta->mld_assoc_link_id);
 	blobmsg_add_u8(&b, "epcs", assoc_sta->epcs_enabled);
+	blobmsg_add_u8(&b, "emlsr", !!(eml_capa & EHT_ML_EML_CAPA_EMLSR_SUPP));
+	blobmsg_add_u8(&b, "emlmr", !!(eml_capa & EHT_ML_EML_CAPA_EMLMR_SUPP));
 	links = blobmsg_open_array(&b, "links");
 	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
 		struct mld_link_info *link = &assoc_sta->mld_info.links[i];
@@ -414,6 +418,11 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 		blobmsg_add_u32(&b, "link_id", i);
 		blobmsg_add_macaddr(&b, "address", link->peer_addr);
 		blobmsg_add_macaddr(&b, "bssid", link->local_addr);
+		if (link->nstr_bitmap_len == 2)
+			blobmsg_add_u32(&b, "nstr_bitmap",
+					WPA_GET_LE16(link->nstr_bitmap));
+		else if (link->nstr_bitmap_len == 1)
+			blobmsg_add_u32(&b, "nstr_bitmap", link->nstr_bitmap[0]);
 		blobmsg_close_table(&b, l);
 	}
 	blobmsg_close_array(&b, links);
