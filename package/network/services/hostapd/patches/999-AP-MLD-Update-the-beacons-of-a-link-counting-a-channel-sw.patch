@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -7049,17 +7050,67 @@ hostapd_chan_width_from_freq_params(stru
+@@ -7074,17 +7075,67 @@ hostapd_chan_width_from_freq_params(stru
  }
  
  
@@ -146,7 +146,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!iface || !iface->freq || hapd->csa_in_progress)
  		return -1;
  
-@@ -7134,51 +7185,69 @@ static int hostapd_fill_csa_settings(str
+@@ -7159,51 +7210,69 @@ static int hostapd_fill_csa_settings(str
  
  	settings->freq_params.channel = chan;
  
@@ -250,7 +250,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  void hostapd_cleanup_cs_params(struct hostapd_data *hapd)
-@@ -7308,6 +7377,7 @@ hostapd_switch_crit_update_end(struct ho
+@@ -7333,6 +7402,7 @@ hostapd_switch_crit_update_end(struct ho
  
  	if (!ret) {
  		hostapd_mld_beacons_update(hapd);

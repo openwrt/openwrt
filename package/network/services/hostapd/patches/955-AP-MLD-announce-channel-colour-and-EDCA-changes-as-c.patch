@@ -33,16 +33,33 @@ that counts down, the channel switch or the colour change of each BSS
 of the radio waits until that colour change ends or that link stops,
 and then starts. A second one of the same BSS while one waits is
 refused. A BSS that stops (DISABLE, hostapd_bss_stop_ap() or a stop by
-the driver) drops its switch that waits and the colour change that
-waits on its radio, as a later start sets its own channel, and the
-commands that waited for its colour change start. A switch that waited
-is dropped where its BSS does not beacon at the end of the wait.
+the driver) drops its switch that waits, as a later start sets its own
+channel, and the commands that waited for its colour change start. The
+colour change that waits on its radio is dropped only where no other BSS
+of the radio beacons, as it applies to every BSS of the radio. A switch
+that waited is dropped where its BSS does not beacon at the end of the
+wait.
+
+mac80211 aborts a colour change at the start of a channel switch. The
+beacons of the switch still carried the BSS Color Change Announcement
+and BSS Color Disabled of the countdown. The colour change was lost
+although COLOR_CHANGE returned OK, and an HE AP must not move an
+announced colour change TBTT. So a channel switch waits for the colour
+change of its radio.
+
+mac80211 refuses a colour change during a channel switch. Before
+hostapd reads the end of a switch, a colour change would carry its CSA
+elements. So a colour change waits until no BSS of the radio counts
+down a channel switch, and the end of a switch starts the commands
+that waited.
 
 A switch away from a radar does not wait, and it replaces a switch
-that waits. ETSI EN 301 893 V2.2.1, 4.2.6.2.5.2 and table D.1: "The
-aggregate duration of all transmissions of the RLAN device on this
-channel during the channel move time shall be limited to the channel
-closing transmission time", with a channel move time of 10 s and a
+that waits. It ends the colour change of its radio before it builds
+its beacons, as one that the driver aborted (hostapd_cca_abort()).
+ETSI EN 301 893 V2.2.1, 4.2.6.2.5.2 and table D.1: "The aggregate
+duration of all transmissions of the RLAN device on this channel
+during the channel move time shall be limited to the channel closing
+transmission time", with a channel move time of 10 s and a
 channel closing transmission time of 1 s. 47 CFR 15.407(h)(2)(iii):
 "After a radar's presence is detected, all transmissions shall cease
 on the operating channel within 10 seconds. Transmissions during this
@@ -198,17 +215,35 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_start_pending =
  		hostapd_link_remove_offload(hapd);
  	ieee802_11_set_beacon(hapd);
-@@ -2615,10 +2629,22 @@ void hostapd_bss_deinit_no_free(struct h
+@@ -2615,10 +2629,40 @@ void hostapd_bss_deinit_no_free(struct h
  }
  
  
-+/* A BSS that stops drops the channel switch and the colour change that wait
-+ * for a partner colour change: a later start sets its own channel. */
++#ifdef CONFIG_IEEE80211AX
++static bool hostapd_other_bss_beacons(struct hostapd_data *hapd)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++) {
++		if (iface->bss[i] != hapd && iface->bss[i]->beacon_set_done)
++			return true;
++	}
++
++	return false;
++}
++#endif /* CONFIG_IEEE80211AX */
++
++
++/* A BSS that stops drops its channel switch that waits for a colour change:
++ * a later start sets its own channel. The colour change of the radio stays
++ * while another BSS of the radio beacons. */
 +void hostapd_postponed_switches_drop(struct hostapd_data *hapd)
 +{
 +	hapd->cs_postponed = false;
 +#ifdef CONFIG_IEEE80211AX
-+	hapd->iface->cca_postponed_color = 0;
++	if (!hostapd_other_bss_beacons(hapd))
++		hapd->iface->cca_postponed_color = 0;
 +#endif /* CONFIG_IEEE80211AX */
 +}
 +
@@ -221,17 +256,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_bss_stas_leave(hapd);
  	hostapd_drv_stop_ap(hapd);
  	hapd->beacon_set_done = 0;
-@@ -2626,6 +2652,9 @@ void hostapd_bss_stop_ap(struct hostapd_
- 	/* The stop ends a colour change countdown with no event */
- 	hostapd_cleanup_cca_params(hapd);
- #endif /* CONFIG_IEEE80211AX */
+@@ -2630,6 +2674,9 @@ void hostapd_bss_stop_ap(struct hostapd_
+ 	/* The stop ends a channel switch with no event */
+ 	hostapd_cleanup_cs_params(hapd);
+ #endif /* NEED_AP_MLME */
 +#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
 +	hostapd_postponed_switches_start(hapd->iface->interfaces);
 +#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
  }
  
  
-@@ -5702,8 +5731,10 @@ int hostapd_disable_iface(struct hostapd
+@@ -5706,8 +5753,13 @@ int hostapd_disable_iface(struct hostapd
  		   WPA_DRIVER_FLAGS_AP_TEARDOWN_SUPPORT);
  
  #ifdef NEED_AP_MLME
@@ -240,10 +275,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_cleanup_cs_params(hapd_iface->bss[j]);
 +		hostapd_postponed_switches_drop(hapd_iface->bss[j]);
 +	}
++#ifdef CONFIG_IEEE80211AX
++	hapd_iface->cca_postponed_color = 0;
++#endif /* CONFIG_IEEE80211AX */
  #endif /* NEED_AP_MLME */
  
  	/* same as hostapd_interface_deinit without deinitializing ctrl-iface */
-@@ -5727,6 +5758,9 @@ int hostapd_disable_iface(struct hostapd
+@@ -5731,6 +5783,9 @@ int hostapd_disable_iface(struct hostapd
  	hostapd_set_state(hapd_iface, HAPD_IFACE_DISABLED);
  	hostapd_refresh_all_iface_beacons(hapd_iface);
  	hostapd_owe_update_trans(hapd_iface);
@@ -253,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -6363,6 +6397,11 @@ int hostapd_build_beacon_data(struct hos
+@@ -6367,6 +6422,11 @@ int hostapd_build_beacon_data(struct hos
  	if (ret < 0)
  		return ret;
  
@@ -265,7 +303,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
  					 &proberesp_extra,
  					 &assocresp_extra);
-@@ -6849,9 +6888,113 @@ static void hostapd_switch_refused(struc
+@@ -6853,9 +6913,137 @@ static void hostapd_switch_refused(struc
  }
  
  
@@ -374,14 +412,38 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
++/* The driver aborts a colour change of the radio at the start of a channel
++ * switch, so the switch also waits for that colour change */
++static bool hostapd_cs_waits(struct hostapd_iface *iface)
+ {
++#ifdef CONFIG_IEEE80211AX
++	if (hostapd_is_cca_in_progress(iface))
++		return true;
++#endif /* CONFIG_IEEE80211AX */
++
++	return hostapd_iface_partner_cca(iface);
++}
++
++
++#ifdef CONFIG_IEEE80211AX
++/* The Beacon frames of a colour change carry the CSA elements of a channel
++ * switch of the radio, so the colour change waits for the end of the switch */
++static bool hostapd_cca_waits(struct hostapd_iface *iface)
++{
++	return hostapd_csa_in_progress(iface) ||
++		hostapd_iface_partner_cca(iface);
++}
++#endif /* CONFIG_IEEE80211AX */
++
++
 +static int hostapd_switch_channel_start(struct hostapd_data *hapd,
 +					struct csa_settings *settings)
- {
++{
 +	struct hostapd_switch_crit_update crit_update;
  	int ret;
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
-@@ -6859,9 +7002,12 @@ int hostapd_switch_channel(struct hostap
+@@ -6863,9 +7051,12 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -395,7 +457,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
-@@ -6871,6 +7017,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6875,6 +7066,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -403,7 +465,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
-@@ -6878,10 +7025,40 @@ int hostapd_switch_channel(struct hostap
+@@ -6882,10 +7074,49 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -415,11 +477,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +int hostapd_switch_channel(struct hostapd_data *hapd,
 +			   struct csa_settings *settings)
 +{
-+	if (hostapd_iface_partner_cca(hapd->iface)) {
++	if (hostapd_cs_waits(hapd->iface)) {
 +		if (hapd->cs_postponed)
 +			return -EBUSY;
 +		wpa_printf(MSG_INFO,
-+			   "%s: The channel switch waits for the colour change of another link",
++			   "%s: The channel switch waits for a colour change",
 +			   hapd->conf->iface);
 +		hapd->cs_postponed_settings = *settings;
 +		hapd->cs_postponed = true;
@@ -432,10 +494,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +/* The channel move time and the channel closing transmission time of the
 + * regulations run from the detection of the radar, so this switch does not
-+ * wait for a colour change and replaces a switch that waits */
++ * wait for a colour change and replaces a switch that waits. It ends the
++ * colour change of the radio before it builds its beacons, as the driver
++ * aborts that change at the start of the switch. */
 +int hostapd_switch_channel_radar(struct hostapd_data *hapd,
 +				 struct csa_settings *settings)
 +{
++#ifdef CONFIG_IEEE80211AX
++	size_t i;
++
++	for (i = 0; i < hapd->iface->num_bss; i++)
++		hostapd_cca_abort(hapd->iface->bss[i]);
++#endif /* CONFIG_IEEE80211AX */
++
 +	hapd->cs_postponed = false;
 +	return hostapd_switch_channel_start(hapd, settings);
 +}
@@ -444,16 +515,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_force_channel_switch(struct hostapd_iface *iface,
  				 struct csa_settings *settings)
  {
-@@ -7073,10 +7250,23 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7077,10 +7308,23 @@ int hostapd_cca_start(struct hostapd_ifa
  	iface->cca_by_ctrl = by_ctrl;
  	hostapd_bss_color_disabled_save(iface);
  	iface->cca_retry_before = iface->bss_color_change_retry;
 +
-+	if (hostapd_iface_partner_cca(iface)) {
++	if (hostapd_cca_waits(iface)) {
 +		if (iface->cca_postponed_color)
 +			return -EBUSY;
 +		wpa_printf(MSG_INFO,
-+			   "%s: The colour change waits for the colour change of another link",
++			   "%s: The colour change waits for a channel switch or the colour change of another link",
 +			   iface->bss[0]->conf->iface);
 +		iface->cca_postponed_color = color;
 +		iface->cca_postponed_by_ctrl = by_ctrl;
@@ -468,7 +539,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -7085,7 +7275,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7089,7 +7333,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -480,7 +551,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -7097,6 +7290,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7101,6 +7348,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
@@ -488,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ret == -EOPNOTSUPP)
  			unsupported = true;
  
-@@ -7432,6 +7626,66 @@ void hostapd_switch_color(struct hostapd
+@@ -7448,6 +7696,66 @@ void hostapd_switch_color(struct hostapd
  			       hapd, NULL);
  }
  
@@ -497,7 +568,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	struct csa_settings settings;
 +
-+	if (!hapd->cs_postponed || hostapd_iface_partner_cca(hapd->iface))
++	if (!hapd->cs_postponed || hostapd_cs_waits(hapd->iface))
 +		return;
 +
 +	hapd->cs_postponed = false;
@@ -521,7 +592,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	u8 color = iface->cca_postponed_color;
 +	int ret;
 +
-+	if (!color || hostapd_iface_partner_cca(iface))
++	if (!color || hostapd_cca_waits(iface))
 +		return;
 +
 +	iface->cca_postponed_color = 0;
@@ -537,8 +608,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* Each channel switch and colour change that waited for a colour change that
-+ * ended or for a link that stopped */
++/* Each channel switch and colour change that waited for a colour change or a
++ * channel switch that ended or for a link that stopped */
 +void hostapd_postponed_switches_start(struct hapd_interfaces *interfaces)
 +{
 +	size_t i, j;
@@ -607,10 +678,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
  			     u32 switch_time, u32 duration);
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
-@@ -1112,6 +1127,8 @@ int hostapd_fill_cca_settings(struct hos
- 			      struct cca_settings *settings);
+@@ -1113,6 +1128,8 @@ int hostapd_fill_cca_settings(struct hos
  int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl);
  void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported);
+ void hostapd_cca_abort(struct hostapd_data *hapd);
 +void hostapd_postponed_switches_start(struct hapd_interfaces *interfaces);
 +void hostapd_postponed_switches_drop(struct hostapd_data *hapd);
  void hostapd_bss_color_collision_change(struct hostapd_iface *iface);
@@ -693,7 +764,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2457,6 +2457,11 @@ static void hostapd_event_iface_unavaila
+@@ -1459,6 +1459,9 @@ void hostapd_event_ch_switch(struct host
+ 		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FINISHED
+ 			"freq=%d dfs=%d", freq, is_dfs);
+ 		hostapd_ubus_notify_csa(hapd, freq);
++#ifdef CONFIG_IEEE80211AX
++		hostapd_postponed_switches_start(hapd->iface->interfaces);
++#endif /* CONFIG_IEEE80211AX */
+ 	} else if (hapd->iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD) {
+ 		/* Complete AP configuration for the first bring up. */
+ 		if (is_dfs0 > 0 &&
+@@ -2457,6 +2460,11 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
@@ -705,7 +786,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2702,6 +2707,9 @@ static void hostapd_event_color_change(s
+@@ -2702,6 +2710,9 @@ static void hostapd_event_color_change(s
  	}
  
  	hostapd_ubus_notify_bss_color(hapd);

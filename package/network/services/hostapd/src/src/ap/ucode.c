@@ -303,6 +303,12 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 	if (hostapd_mbssid_profile_drop(hapd))
 		return -1;
 
+	/* The stop ends a channel switch with no event */
+	hostapd_postponed_switches_drop(hapd);
+#ifdef NEED_AP_MLME
+	hostapd_cleanup_cs_params(hapd);
+#endif
+
 	hostapd_bss_deinit_no_free(hapd);
 	hostapd_drv_stop_ap(hapd);
 	hostapd_bss_link_deinit(hapd);
@@ -313,6 +319,9 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 #endif
 
 	hostapd_free_hapd_data(hapd);
+#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
+	hostapd_postponed_switches_start(iface->interfaces);
+#endif
 	return 0;
 }
 

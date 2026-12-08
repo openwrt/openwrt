@@ -19,16 +19,18 @@ links, also of one whose association link is another link of the AP
 MLD. hostapd_free_stas() frees only the link STA of such a non-AP MLD
 on the stopped link, so free it on all its links first.
 
-The stop also ends a BSS colour change countdown in the driver, and
-mac80211 reports no end. End the colour change of the BSS, so that the
-next start can set the beacons and the colour change does not seem to
-go on.
+The stop also ends a BSS colour change countdown and a channel switch
+in the driver, and mac80211 reports no end of either. End the colour
+change of the BSS as an aborted one (hostapd_cca_abort()), and clear
+the channel switch state of the BSS as a DISABLE does, so that the next
+start can set the beacons, on the channel of the BSS, and neither
+change seems to go on.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2024,6 +2024,25 @@ void hostapd_bss_deinit_no_free(struct h
+@@ -2024,6 +2024,29 @@ void hostapd_bss_deinit_no_free(struct h
  }
  
  
@@ -46,8 +48,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	hapd->beacon_set_done = 0;
 +#ifdef CONFIG_IEEE80211AX
 +	/* The stop ends a colour change countdown with no event */
-+	hostapd_cleanup_cca_params(hapd);
++	hostapd_cca_abort(hapd);
 +#endif /* CONFIG_IEEE80211AX */
++#ifdef NEED_AP_MLME
++	/* The stop ends a channel switch with no event */
++	hostapd_cleanup_cs_params(hapd);
++#endif /* NEED_AP_MLME */
 +}
 +
 +

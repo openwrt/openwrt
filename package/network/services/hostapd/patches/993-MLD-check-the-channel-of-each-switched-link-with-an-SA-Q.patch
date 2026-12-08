@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1486,27 +1486,22 @@ void hostapd_event_ch_switch(struct host
+@@ -1489,27 +1489,22 @@ void hostapd_event_ch_switch(struct host
  	    !(hapd->iface->drv_flags2 &
  	      WPA_DRIVER_FLAGS2_SA_QUERY_OFFLOAD_AP)) {
  		struct sta_info *sta;
@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */
-@@ -6531,7 +6531,9 @@ void hostapd_new_assoc_sta(struct hostap
+@@ -6556,7 +6556,9 @@ void hostapd_new_assoc_sta(struct hostap
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_P2P
  	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
-@@ -8140,24 +8142,90 @@ void hostapd_periodic_iface(struct hosta
+@@ -8210,24 +8212,90 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV
