@@ -889,6 +889,11 @@ function iface_btwt(config, htmode) {
 
 		append('btwt', sched);
 	}
+
+	if (config.btwt_demand)
+		append('btwt_demand', 1);
+	if (config.rtwt_demand)
+		append('rtwt_demand', 1);
 }
 
 export function generate(interface, data, config, vlans, stas, phy_features) {
