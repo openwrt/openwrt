@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:14:59 +0800
+Subject: [PATCH] bcma: host_soc: Add the BCM6755 WLAN backplane
+
+Probe the backplanes of the integrated WLAN of the Broadcom BCM6755 with
+their own compatible, and read the window through which the CPU sees
+each of them from the one range of their node, as the scan translates
+their addresses through it.
+
+The match data only says that the backplane is seen through a window, so
+that the WLAN backplanes of other BCM6XXX SoCs can share it. Nodes that
+are only "brcm,bus-axi" get no window: their ranges map their child
+nodes, not the addresses of the enumeration ROM.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/bcma/Kconfig    |  2 +-
+ drivers/bcma/host_soc.c | 49 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+), 1 deletion(-)
+
+--- a/drivers/bcma/Kconfig
++++ b/drivers/bcma/Kconfig
+@@ -39,7 +39,7 @@ config BCMA_HOST_SOC
+ 	help
+ 	  Host interface for a Broadcom AIX bus directly mapped into
+ 	  the memory. This only works with the Broadcom SoCs from the
+-	  BCM47XX line.
++	  BCM47XX and BCM6XXX lines.
+ 
+ 	  If unsure, say N
+ 
+--- a/drivers/bcma/host_soc.c
++++ b/drivers/bcma/host_soc.c
+@@ -202,10 +202,42 @@ int __init bcma_host_soc_init(struct bcm
+ }
+ 
+ #ifdef CONFIG_OF
++struct bcma_host_soc_data {
++	bool window;	/* seen through the one window in "ranges" */
++};
++
++static int bcma_host_soc_get_window(struct bcma_bus *bus,
++				    struct device_node *np)
++{
++	struct of_range_parser parser;
++	struct of_range range;
++	int err;
++
++	err = of_range_parser_init(&parser, np);
++	if (err)
++		return err;
++	if (of_range_count(&parser) != 1)
++		return -EINVAL;
++
++	for_each_of_range(&parser, &range) {
++		if (!range.size || range.cpu_addr == OF_BAD_ADDR ||
++		    range.bus_addr + range.size - 1 > U32_MAX ||
++		    range.cpu_addr + range.size - 1 > U32_MAX)
++			return -EINVAL;
++
++		bus->window_bp_addr = range.bus_addr;
++		bus->window_cpu_addr = range.cpu_addr;
++		bus->window_size = range.size;
++	}
++
++	return 0;
++}
++
+ static int bcma_host_soc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *np = dev->of_node;
++	const struct bcma_host_soc_data *data;
+ 	struct bcma_bus *bus;
+ 	int err;
+ 
+@@ -225,6 +257,15 @@ static int bcma_host_soc_probe(struct pl
+ 	bus->hosttype = BCMA_HOSTTYPE_SOC;
+ 	bus->ops = &bcma_host_soc_ops;
+ 
++	data = of_device_get_match_data(dev);
++	if (data && data->window) {
++		err = bcma_host_soc_get_window(bus, np);
++		if (err) {
++			dev_err(dev, "Invalid window in ranges: %d\n", err);
++			goto err_unmap_mmio;
++		}
++	}
++
+ 	/* Initialize struct, detect chip */
+ 	bcma_init_bus(bus);
+ 
+@@ -251,8 +292,16 @@ static void bcma_host_soc_remove(struct
+ 	platform_set_drvdata(pdev, NULL);
+ }
+ 
++static const struct bcma_host_soc_data bcma_host_soc_with_window = {
++	.window = true,
++};
++
+ static const struct of_device_id bcma_host_soc_of_match[] = {
+ 	{ .compatible = "brcm,bus-axi", },
++	{
++		.compatible = "brcm,bcm6755-wlan-bus-axi",
++		.data = &bcma_host_soc_with_window,
++	},
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, bcma_host_soc_of_match);

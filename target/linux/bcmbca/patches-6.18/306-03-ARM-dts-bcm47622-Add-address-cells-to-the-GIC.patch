@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:04:38 +0800
+Subject: [PATCH] ARM: dts: broadcom: bcm47622: Add #address-cells to the
+ GIC
+
+An interrupt-map entry gives the unit address of its parent in the
+parent's #address-cells, which the GIC node lacks: dtc warns and falls
+back to 0.
+
+Set it to 0, as bcm-ns.dtsi and bcm53573.dtsi do, for the interrupt-map
+of the WLAN backplanes.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -233,6 +233,7 @@
+ 		gic: interrupt-controller@1000 {
+ 			compatible = "arm,cortex-a7-gic";
+ 			#interrupt-cells = <3>;
++			#address-cells = <0>;
+ 			interrupt-controller;
+ 			interrupts = <GIC_PPI 9 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+ 			reg = <0x1000 0x1000>,

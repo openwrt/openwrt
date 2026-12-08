@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:05:00 +0800
+Subject: [PATCH] ARM: dts: broadcom: bcm47622: Add the WLAN backplanes
+
+The integrated WLAN of the BCM47622 family has two slices, each a BCMA
+backplane that the CPU sees through a 16 MiB window: slice 0 at
+0x85000000, slice 1 at 0x86000000. The addresses on the backplane start
+at 0x84000000, with ChipCommon there.
+
+Add a node per slice, with the window as its range and the interrupts of
+the 802.11 and M2M DMA cores. Leave them disabled: the boot firmware
+powers the slices, and whether a board uses them is up to the board.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 36 ++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -243,6 +243,42 @@
+ 		};
+ 	};
+ 
++	wlan0: axi@85000000 {
++		compatible = "brcm,bcm6755-wlan-bus-axi";
++		reg = <0x85000000 0x1000>;
++		ranges = <0x84000000 0x85000000 0x1000000>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0x00ffffff 0xffff>;
++		interrupt-map =
++			/* IEEE 802.11 */
++			<0x84001000 0 &gic GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>,
++
++			/* M2M DMA */
++			<0x84004000 0 &gic GIC_SPI 48 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
++	wlan1: axi@86000000 {
++		compatible = "brcm,bcm6755-wlan-bus-axi";
++		reg = <0x86000000 0x1000>;
++		ranges = <0x84000000 0x86000000 0x1000000>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0x00ffffff 0xffff>;
++		interrupt-map =
++			/* IEEE 802.11 */
++			<0x84001000 0 &gic GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>,
++
++			/* M2M DMA */
++			<0x84004000 0 &gic GIC_SPI 52 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
+ 	bus@ff800000 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;

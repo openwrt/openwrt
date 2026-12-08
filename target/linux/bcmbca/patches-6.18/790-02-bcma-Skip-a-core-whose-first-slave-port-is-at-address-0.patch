@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:14:58 +0800
+Subject: [PATCH] bcma: Skip a core whose first slave port is at address 0
+
+bcma_get_next_core() takes the first slave port of a core as its
+registers. When that port is at address 0, it looks for a bridge
+descriptor instead, and without one it fails the whole scan with
+-EILSEQ.
+
+The backplanes of the integrated WLAN of the Broadcom BCM6755 have such a
+core, 0x090, with master and slave wrappers: its only slave port spans
+0x00000000-0x83ffffff, the address space below the backplane, not
+registers. Their scan fails there, at the third component, before GCI,
+the M2M DMA core, PMU and the AC-PHY.
+
+Skip such a component when it isn't a bridge either, as one without
+wrappers is skipped, and go on with the next one. Only the path that
+failed the scan changes: a bus whose scan succeeds today never takes it,
+and a bridge is still found as before.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/bcma/scan.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/bcma/scan.c
++++ b/drivers/bcma/scan.c
+@@ -354,10 +354,17 @@ static int bcma_get_next_core(struct bcm
+ 	 */
+ 	tmp = bcma_erom_get_addr_desc(bus, eromptr, SCAN_ADDR_TYPE_SLAVE, 0);
+ 	if (tmp == 0 || IS_ERR_VALUE_U32(tmp)) {
++		bool port_at_0 = tmp == 0;
++
+ 		/* Try again to see if it is a bridge */
+ 		tmp = bcma_erom_get_addr_desc(bus, eromptr,
+ 					      SCAN_ADDR_TYPE_BRIDGE, 0);
+ 		if (tmp == 0 || IS_ERR_VALUE_U32(tmp)) {
++			if (port_at_0) {
++				/* Not registers, not a bridge: skip it */
++				bcma_erom_skip_component(bus, eromptr);
++				return -ENXIO;
++			}
+ 			return -EILSEQ;
+ 		} else {
+ 			bcma_info(bus, "Bridge found\n");
