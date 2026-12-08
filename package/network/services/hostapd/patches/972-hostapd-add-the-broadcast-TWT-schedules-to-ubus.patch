@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/ubus.c
 +++ b/src/ap/ubus.c
-@@ -3091,6 +3091,208 @@ hostapd_bss_epcs(struct ubus_context *ct
+@@ -3091,6 +3091,210 @@ hostapd_bss_epcs(struct ubus_context *ct
  }
  #endif /* CONFIG_IEEE80211BE */
  
@@ -205,8 +205,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		struct broadcast_twt_param *param = &entry->param;
 +
 +		t = blobmsg_open_table(&b, NULL);
++#ifdef CONFIG_IEEE80211BE
 +		if (hapd->conf->mld_ap)
 +			blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
++#endif /* CONFIG_IEEE80211BE */
 +		blobmsg_add_u32(&b, "id", param->id);
 +		blobmsg_add_u32(&b, "duration", param->min_wake_dur);
 +		blobmsg_add_u32(&b, "mantissa", param->wake_intv_mantissa);
@@ -257,7 +259,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static const struct ubus_method bss_methods[] = {
  	UBUS_METHOD_NOARG("reload", hostapd_bss_reload),
  	UBUS_METHOD_NOARG("get_clients", hostapd_bss_get_clients),
-@@ -3121,6 +3323,11 @@ static const struct ubus_method bss_meth
+@@ -3121,6 +3325,11 @@ static const struct ubus_method bss_meth
  	UBUS_METHOD("switch_chan", hostapd_switch_chan, csa_policy),
  #endif
  	UBUS_METHOD("set_vendor_elements", hostapd_vendor_elements, ve_policy),
@@ -269,7 +271,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_ROBUST_AV
  	UBUS_METHOD("dscp_policy_request", hostapd_dscp_policy_request, dscp_req_policy),
  	UBUS_METHOD("robust_av_disallow", hostapd_robust_av_disallow, robust_av_disallow_policy),
-@@ -4056,3 +4263,24 @@ void hostapd_ubus_notify_adv_ttlm(struct
+@@ -4056,3 +4265,26 @@ void hostapd_ubus_notify_adv_ttlm(struct
  	ubus_notify(ctx, obj, "adv-ttlm", b.head, -1);
  }
  #endif /* CONFIG_IEEE80211BE */
@@ -285,8 +287,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	blob_buf_init(&b, 0);
 +	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
++#ifdef CONFIG_IEEE80211BE
 +	if (hapd->conf->mld_ap)
 +		blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
++#endif /* CONFIG_IEEE80211BE */
 +	blobmsg_add_u32(&b, "id", id);
 +	blobmsg_add_string(&b, "action", add ? "add" : "del");
 +	blobmsg_add_string(&b, "source", source);

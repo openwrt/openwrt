@@ -694,7 +694,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	size_t rlen;
  	struct ft_rrb_frame *frame;
  	u8 *pos;
-@@ -4408,32 +4565,52 @@ static int wpa_ft_send_rrb_auth_resp(str
+@@ -4408,32 +4565,54 @@ static int wpa_ft_send_rrb_auth_resp(str
  		   status2str(status));
  	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
  
@@ -705,9 +705,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (!mle)
 +			return -1;
 +		put_basic_mle_mld_addr(mle, own_addr);
++#ifdef CONFIG_IEEE80211BE
 +		if (wpa_auth->cb->ft_ds_resp_mld)
 +			wpa_auth->cb->ft_ds_resp_mld(wpa_auth->cb_ctx, sm->addr,
 +						     status);
++#endif /* CONFIG_IEEE80211BE */
 +	}
 +
  	/* RRB - Forward action frame response to the Current AP */
@@ -752,7 +754,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_ft_rrb_send(wpa_auth, current_ap, (u8 *) frame,
  			sizeof(*frame) + rlen);
-@@ -5276,6 +5453,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5276,6 +5455,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  	const u8 *pos, *end, *start;
  	u8 action;
  	const u8 *sta_addr, *target_ap_addr;
@@ -760,7 +762,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "FT: RRB received frame from remote AP " MACSTR,
  		   MAC2STR(src_addr));
-@@ -5345,15 +5523,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5345,15 +5525,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  			return -1;
  		}
  
