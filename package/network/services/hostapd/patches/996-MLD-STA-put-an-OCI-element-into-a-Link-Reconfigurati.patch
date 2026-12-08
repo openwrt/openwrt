@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include "crypto/tls.h"
  #include "ap/hostapd.h"
  #include "eap_peer/eap.h"
-@@ -12961,6 +12962,10 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12976,6 +12977,10 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  	struct wpabuf *add_ies[MAX_NUM_MLD_LINKS] = { NULL };
  	struct wpa_bss *bss;
  	int link_id, ret = -1;
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	add_pos = os_strstr(cmd, "add=");
  	dlt_pos = os_strstr(cmd, "delete=");
-@@ -12976,6 +12981,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12991,6 +12996,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  	}
  
  	os_memset(&info, 0, sizeof(info));
@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (add_pos) {
  		pos = add_pos + 4;
-@@ -13045,6 +13051,27 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -13060,6 +13066,27 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		info.add_link_ies_len[link_id] = wpabuf_len(add_ies[link_id]);
  	}
  
@@ -162,7 +162,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct wpa_channel_info ci;
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -2338,6 +2338,8 @@ bool wpa_is_non_eht_scs_traffic_desc_sup
+@@ -2341,6 +2341,8 @@ bool wpa_is_non_eht_scs_traffic_desc_sup
  bool wpas_ap_link_address(struct wpa_supplicant *wpa_s, const u8 *addr);
  int wpas_ap_link_id_by_bssid(struct wpa_supplicant *wpa_s, const u8 *bssid);
  unsigned int wpas_ap_action_freq(struct wpa_supplicant *wpa_s);

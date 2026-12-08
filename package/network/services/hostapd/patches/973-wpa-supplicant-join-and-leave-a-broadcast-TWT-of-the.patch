@@ -4,10 +4,10 @@ Subject: [PATCH] wpa_supplicant: join and leave a broadcast TWT of the AP
 
 A TWT scheduled STA asks the AP for membership of a broadcast TWT with
 a TWT Setup frame and ends it with a TWT Teardown frame (IEEE Std
-802.11-2024, 26.8.3). wpa_supplicant can send neither: TWT_SETUP builds
-the individual TWT parameter set and exists only with
+802.11-2024). wpa_supplicant can send neither: TWT_SETUP builds the
+individual TWT parameter set and exists only with
 CONFIG_TESTING_OPTIONS. The station's mac80211 does not take a TWT
-Setup frame from the AP either, so it returned the AP's response with
+Setup frame from the AP either, so it returns the AP's response with
 the top bit of the category set.
 
 Add the control interface commands TWT_BCAST_JOIN <id> and
@@ -20,9 +20,20 @@ of that category in station mode, and report each broadcast parameter
 set of a TWT Setup frame from the AP as TWT-BCAST-RESPONSE and each
 broadcast TWT Teardown frame as TWT-BCAST-TEARDOWN. TWT_BCAST_LEAVE all
 sends the Teardown All TWT field alone, since it makes the other
-subfields of the TWT Flow field reserved (IEEE Std 802.11-2024,
-9.6.24.9), and a received Teardown All TWT is reported whatever those
-subfields hold.
+subfields of the TWT Flow field reserved (IEEE Std 802.11-2024), and a
+received Teardown All TWT is reported whatever those subfields hold.
+
+Each affiliated STA of a non-AP MLD is a member on its own link, and a
+TWT frame is for the affiliated STA of the link that carries it, or of
+the link that an MLO Link Info element of the frame names (IEEE Std
+802.11be-2024). Both commands take link=<link id> to send on that link
+and link_info=<link id> to add that element. A join takes the
+advertised parameters of the link that the request is for. A join of a
+non-AP MLD without link= or link_info= goes on the association link and
+takes its parameters. A leave without either goes on the link of the
+last join of its ID, else on the association link. The events name the
+link that received the frame. Either command refuses a token that it
+does not take.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -56,34 +67,70 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  5) < 0)
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -9836,6 +9836,26 @@ done:
+@@ -9836,6 +9836,62 @@ done:
  }
  
  
-+static int wpas_ctrl_iface_twt_bcast(struct wpa_supplicant *wpa_s,
-+				     const char *cmd, bool join)
++static bool wpas_ctrl_iface_twt_arg(const char *token, const char *name,
++				    long max, long *val)
 +{
++	size_t len = os_strlen(name);
 +	char *end;
-+	long id;
++	long arg;
 +
-+	if (!join && os_strcmp(cmd, "all") == 0)
-+		return wpas_twt_bcast_leave(wpa_s, -1);
++	if (os_strncmp(token, name, len) != 0)
++		return false;
 +
-+	id = strtol(cmd, &end, 10);
-+	if (end == cmd || *end || id < 0 || id > 31)
++	arg = strtol(token + len, &end, 0);
++	if (end == token + len || *end || arg < 0 || arg > max)
++		return false;
++
++	*val = arg;
++	return true;
++}
++
++
++/* <id> to join, <id>|all to leave, each with [link=<link id>]
++ * [link_info=<link id>] */
++static int wpas_ctrl_iface_twt_bcast(struct wpa_supplicant *wpa_s, char *cmd,
++				     bool join)
++{
++	long id, link_id = -1, info_link_id = -1;
++	char *token, *context = NULL, *end;
++
++	token = str_token(cmd, " ", &context);
++	if (!token)
 +		return -1;
 +
-+	if (join)
-+		return wpas_twt_bcast_join(wpa_s, id);
++	if (!join && os_strcmp(token, "all") == 0) {
++		id = -1;
++	} else {
++		id = strtol(token, &end, 10);
++		if (end == token || *end || id < 0 || id > 31)
++			return -1;
++	}
 +
-+	return wpas_twt_bcast_leave(wpa_s, id);
++	while ((token = str_token(cmd, " ", &context))) {
++		if (wpas_ctrl_iface_twt_arg(token, "link=",
++					    MAX_NUM_MLD_LINKS - 1, &link_id) ||
++		    wpas_ctrl_iface_twt_arg(token, "link_info=",
++					    MAX_NUM_MLD_LINKS - 1,
++					    &info_link_id))
++			continue;
++		return -1;
++	}
++
++	if (join)
++		return wpas_twt_bcast_join(wpa_s, id, link_id, info_link_id);
++
++	return wpas_twt_bcast_leave(wpa_s, id, link_id, info_link_id);
 +}
 +
 +
  #ifdef CONFIG_TESTING_OPTIONS
  
  static void wpas_ctrl_iface_mgmt_tx_cb(struct wpa_supplicant *wpa_s,
-@@ -14965,6 +14985,12 @@ char * wpa_supplicant_ctrl_iface_process
+@@ -14965,6 +15021,12 @@ char * wpa_supplicant_ctrl_iface_process
  #endif /* CONFIG_AP && CONFIG_WNM_AP */
  	} else if (os_strcmp(buf, "FLUSH") == 0) {
  		wpa_supplicant_ctrl_iface_flush(wpa_s);
@@ -98,12 +145,20 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  						 reply_size);
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6488,6 +6488,11 @@ static void wpas_event_rx_mgmt_action(st
+@@ -361,6 +361,7 @@ void wpas_reset_mlo_info(struct wpa_supp
+ 	for (i = 0; i < MAX_NUM_MLD_LINKS; i++)
+ 		wpabuf_free(wpa_s->links[i].ies);
+ 	os_memset(wpa_s->links, 0, sizeof(wpa_s->links));
++	os_memset(wpa_s->twt_bcast_link, 0, sizeof(wpa_s->twt_bcast_link));
+ }
+ 
+ 
+@@ -6488,6 +6489,11 @@ static void wpas_event_rx_mgmt_action(st
  	}
  #endif /* CONFIG_NO_WMM_AC */
  
 +	if (category == WLAN_ACTION_UNPROTECTED_S1G) {
-+		wpas_twt_rx_action(wpa_s, mgmt->sa, payload, plen);
++		wpas_twt_rx_action(wpa_s, mgmt->sa, payload, plen, link_id);
 +		return;
 +	}
 +
@@ -124,7 +179,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  #ifdef CONFIG_TESTING_OPTIONS
-@@ -140,3 +143,210 @@ int wpas_twt_send_teardown(struct wpa_su
+@@ -140,3 +143,287 @@ int wpas_twt_send_teardown(struct wpa_su
  }
  
  #endif /* CONFIG_TESTING_OPTIONS */
@@ -137,6 +192,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* The other subfields of the TWT Flow field are reserved with Teardown All
 + * TWT (IEEE Std 802.11-2024, 9.6.24.9) */
 +#define TWT_FLOW_TEARDOWN_ALL BIT(7)
++/* The MLO Link Info element (IEEE Std 802.11be-2024, 9.4.2.327) */
++#define TWT_MLO_LINK_INFO_LEN 5
 +
 +static const u8 * wpas_twt_bcast_sets(const u8 *elem, u8 neg_type,
 +				      const u8 **end)
@@ -153,16 +210,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* The parameter set of a Broadcast TWT ID in a broadcast TWT element of
 + * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
 +static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
-+					    u8 id)
++					    u8 id, int link_id)
 +{
++	struct wpa_bss *bss = link_id >= 0 ? wpa_s->links[link_id].bss :
++		wpa_s->current_bss;
 +	const u8 *pos, *end;
 +
-+	if (!wpa_s->current_bss)
++	if (!bss)
 +		return NULL;
 +
-+	pos = wpas_twt_bcast_sets(wpa_bss_get_ie_beacon(wpa_s->current_bss,
-+							WLAN_EID_TWT),
-+				  2, &end);
++	pos = wpas_twt_bcast_sets(wpa_bss_get_ie_beacon(bss, WLAN_EID_TWT), 2,
++				  &end);
 +	while (pos && end - pos >= TWT_BCAST_SET_LEN) {
 +		u16 req_type = WPA_GET_LE16(pos);
 +		u16 info = WPA_GET_LE16(pos + 7);
@@ -179,30 +237,81 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
++static bool wpas_twt_bcast_link_ok(struct wpa_supplicant *wpa_s, int link_id)
++{
++	return link_id < 0 ||
++		(link_id < MAX_NUM_MLD_LINKS &&
++		 (wpa_s->valid_links & BIT(link_id)));
++}
++
++
++/* A frame for the STA of another link names that link in an MLO Link Info
++ * element (IEEE Std 802.11be-2024, 35.3.14.3) */
++static int wpas_twt_bcast_send(struct wpa_supplicant *wpa_s,
++			       struct wpabuf *buf, int link_id,
++			       int info_link_id)
++{
++	int freq = wpas_ap_action_freq(wpa_s);
++
++	if (info_link_id >= 0) {
++		wpabuf_put_u8(buf, WLAN_EID_EXTENSION);
++		wpabuf_put_u8(buf, 3);
++		wpabuf_put_u8(buf, WLAN_EID_EXT_MLO_LINK_INFO);
++		wpabuf_put_le16(buf, BIT(info_link_id));
++	}
++
++	if (link_id >= 0)
++		freq = wpas_ap_link_freq(wpa_s, link_id);
++	if (freq < 0)
++		return -ENOLINK;
++
++	if (wpa_drv_send_action(wpa_s, freq, 0, wpa_s->bssid, wpa_s->own_addr,
++				wpa_s->bssid, wpabuf_head(buf), wpabuf_len(buf),
++				0) < 0)
++		return -ECANCELED;
++
++	return 0;
++}
++
++
 +/**
 + * wpas_twt_bcast_join - Ask our AP for membership of a broadcast TWT
 + * @wpa_s: Pointer to wpa_supplicant
 + * @id: Broadcast TWT ID
++ * @link_id: Link that sends the request, or -1 for any link; with
++ *	@info_link_id -1 too, the association link of a non-AP MLD
++ * @info_link_id: Link of the affiliated STA that the request is for, named
++ *	in an MLO Link Info element, or -1 for the link that sends it
 + * Returns: 0 in case of success, negative error code otherwise
 + *
-+ * The request takes the parameters that the AP advertises for the ID in its
-+ * Beacon frames, or none where the BSS entry holds no such set.
++ * The request takes the parameters that the AP advertises for the ID in the
++ * Beacon frames of the link that the request is for, or none where the BSS
++ * entry holds no such set.
 + */
-+int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id)
++int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
++			int info_link_id)
 +{
 +	const u8 *adv;
 +	struct wpabuf *buf;
 +	u16 req_type;
-+	int ret = 0;
++	int ret;
 +
 +	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
 +		return -ENOTCONN;
 +
-+	buf = wpabuf_alloc(3 + 3 + TWT_BCAST_SET_LEN);
++	if (!wpas_twt_bcast_link_ok(wpa_s, link_id) ||
++	    !wpas_twt_bcast_link_ok(wpa_s, info_link_id))
++		return -EINVAL;
++
++	if (link_id < 0 && info_link_id < 0 && wpa_s->valid_links)
++		link_id = wpa_s->mlo_assoc_link_id;
++
++	buf = wpabuf_alloc(3 + 3 + TWT_BCAST_SET_LEN + TWT_MLO_LINK_INFO_LEN);
 +	if (!buf)
 +		return -ENOMEM;
 +
-+	adv = wpas_twt_bcast_advertised(wpa_s, id);
++	adv = wpas_twt_bcast_advertised(wpa_s, id, info_link_id >= 0 ?
++					info_link_id : link_id);
 +	req_type = TWT_REQTYPE_REQUEST | TWT_REQTYPE_LAST_BCAST_PARAM;
 +	if (adv)
 +		req_type |= WPA_GET_LE16(adv) &
@@ -226,12 +335,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	wpa_printf(MSG_DEBUG, "TWT: Join broadcast TWT ID %u%s", id,
 +		   adv ? "" : " without advertised parameters");
 +
-+	if (wpa_drv_send_action(wpa_s, wpas_ap_action_freq(wpa_s), 0,
-+				wpa_s->bssid, wpa_s->own_addr, wpa_s->bssid,
-+				wpabuf_head(buf), wpabuf_len(buf), 0) < 0)
-+		ret = -ECANCELED;
-+
++	ret = wpas_twt_bcast_send(wpa_s, buf, link_id, info_link_id);
 +	wpabuf_free(buf);
++	if (!ret && (info_link_id >= 0 || link_id >= 0))
++		wpa_s->twt_bcast_link[id] =
++			(info_link_id >= 0 ? info_link_id : link_id) + 1;
 +	return ret;
 +}
 +
@@ -240,36 +348,55 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * wpas_twt_bcast_leave - Leave a broadcast TWT of our AP
 + * @wpa_s: Pointer to wpa_supplicant
 + * @id: Broadcast TWT ID, or -1 for every broadcast TWT
++ * @link_id: Link that sends the frame, or -1 for any link; with
++ *	@info_link_id -1 too, the link of the last join of @id, else the
++ *	association link of a non-AP MLD
++ * @info_link_id: Link of the affiliated STA that the frame is for, named in
++ *	an MLO Link Info element, or -1 for the link that sends it
 + * Returns: 0 in case of success, negative error code otherwise
 + */
-+int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id)
++int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id, int link_id,
++			 int info_link_id)
 +{
-+	u8 frame[3];
++	struct wpabuf *buf;
++	int ret;
 +
 +	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
 +		return -ENOTCONN;
 +
-+	frame[0] = WLAN_ACTION_UNPROTECTED_S1G;
-+	frame[1] = S1G_ACT_TWT_TEARDOWN;
++	if (!wpas_twt_bcast_link_ok(wpa_s, link_id) ||
++	    !wpas_twt_bcast_link_ok(wpa_s, info_link_id))
++		return -EINVAL;
++
++	if (link_id < 0 && info_link_id < 0 && wpa_s->valid_links) {
++		link_id = wpa_s->mlo_assoc_link_id;
++		if (id >= 0 && wpa_s->twt_bcast_link[id] &&
++		    wpas_twt_bcast_link_ok(wpa_s, wpa_s->twt_bcast_link[id] - 1))
++			link_id = wpa_s->twt_bcast_link[id] - 1;
++	}
++
++	buf = wpabuf_alloc(3 + TWT_MLO_LINK_INFO_LEN);
++	if (!buf)
++		return -ENOMEM;
++
++	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
++	wpabuf_put_u8(buf, S1G_ACT_TWT_TEARDOWN);
 +	if (id < 0)
-+		frame[2] = TWT_FLOW_TEARDOWN_ALL;
++		wpabuf_put_u8(buf, TWT_FLOW_TEARDOWN_ALL);
 +	else
-+		frame[2] = (TWT_BCAST_NEG_TYPE << 5) | (id & 0x1f);
++		wpabuf_put_u8(buf, (TWT_BCAST_NEG_TYPE << 5) | (id & 0x1f));
 +
 +	wpa_printf(MSG_DEBUG, "TWT: Leave broadcast TWT %s%d",
 +		   id < 0 ? "all " : "ID ", id < 0 ? 0 : id);
 +
-+	if (wpa_drv_send_action(wpa_s, wpas_ap_action_freq(wpa_s), 0,
-+				wpa_s->bssid, wpa_s->own_addr, wpa_s->bssid,
-+				frame, sizeof(frame), 0) < 0)
-+		return -ECANCELED;
-+
-+	return 0;
++	ret = wpas_twt_bcast_send(wpa_s, buf, link_id, info_link_id);
++	wpabuf_free(buf);
++	return ret;
 +}
 +
 +
 +static void wpas_twt_rx_setup(struct wpa_supplicant *wpa_s, const u8 *sa,
-+			      const u8 *pos, const u8 *end)
++			      const u8 *pos, const u8 *end, const char *link)
 +{
 +	const u8 *set, *sets_end;
 +
@@ -290,9 +417,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		u16 info = WPA_GET_LE16(set + 7);
 +
 +		wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_RESPONSE MACSTR
-+			" id=%u setup_cmd=%u twt=0x%04x",
++			" id=%u setup_cmd=%u twt=0x%04x%s",
 +			MAC2STR(sa), (info >> 3) & 0x1f, (req_type >> 1) & 0x7,
-+			WPA_GET_LE16(set + 2));
++			WPA_GET_LE16(set + 2), link);
 +		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
 +			break;
 +		set += TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
@@ -306,17 +433,22 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * @sa: Source address of the frame
 + * @data: The frame body after the Category field
 + * @len: Length of data
++ * @link_id: Link that received the frame, or -1
 + */
 +void wpas_twt_rx_action(struct wpa_supplicant *wpa_s, const u8 *sa,
-+			const u8 *data, size_t len)
++			const u8 *data, size_t len, int link_id)
 +{
 +	const u8 *end = data + len;
++	char link[18] = "";
 +
 +	if (len < 2)
 +		return;
 +
++	if (link_id >= 0)
++		os_snprintf(link, sizeof(link), " link=%d", link_id);
++
 +	if (data[0] == S1G_ACT_TWT_SETUP) {
-+		wpas_twt_rx_setup(wpa_s, sa, data + 1, end);
++		wpas_twt_rx_setup(wpa_s, sa, data + 1, end, link);
 +		return;
 +	}
 +
@@ -325,15 +457,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	if (data[1] & TWT_FLOW_TEARDOWN_ALL) {
 +		wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_TEARDOWN MACSTR
-+			" all", MAC2STR(sa));
++			" all%s", MAC2STR(sa), link);
 +		return;
 +	}
 +
 +	if (((data[1] >> 5) & 0x3) != TWT_BCAST_NEG_TYPE)
 +		return;
 +
-+	wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_TEARDOWN MACSTR " id=%u",
-+		MAC2STR(sa), data[1] & 0x1f);
++	wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_TWT_BCAST_TEARDOWN MACSTR
++		" id=%u%s", MAC2STR(sa), data[1] & 0x1f, link);
 +}
 --- a/wpa_supplicant/wpa_cli.c
 +++ b/wpa_supplicant/wpa_cli.c
@@ -358,40 +490,56 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_cli_cmd_erp_flush(struct wpa_ctrl *ctrl, int argc, char *argv[])
  {
  	return wpa_ctrl_command(ctrl, "ERP_FLUSH");
-@@ -4192,6 +4206,14 @@ static const struct wpa_cli_cmd wpa_cli_
+@@ -4192,6 +4206,16 @@ static const struct wpa_cli_cmd wpa_cli_
  	  wpa_cli_cmd_twt_teardown, NULL, cli_cmd_flag_none,
  	  "[flags=<value>] = Send TWT Teardown frame"
  	},
 +	{ "twt_bcast_join",
 +	  wpa_cli_cmd_twt_bcast_join, NULL, cli_cmd_flag_none,
-+	  "<id> = Ask the AP for membership of a broadcast TWT"
++	  "<id> [link=<link id>] [link_info=<link id>] = Ask the AP for "
++	  "membership of a broadcast TWT"
 +	},
 +	{ "twt_bcast_leave",
 +	  wpa_cli_cmd_twt_bcast_leave, NULL, cli_cmd_flag_none,
-+	  "<id>|all = Leave a broadcast TWT of the AP"
++	  "<id>|all [link=<link id>] [link_info=<link id>] = Leave a broadcast "
++	  "TWT of the AP"
 +	},
  	{ "erp_flush", wpa_cli_cmd_erp_flush, NULL, cli_cmd_flag_none,
  	  "= flush ERP keys" },
  	{ "mac_rand_scan",
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -1722,6 +1722,8 @@ struct wpa_supplicant {
+@@ -1722,6 +1722,10 @@ struct wpa_supplicant {
  	unsigned int multi_ap_backhaul:1;
  	unsigned int multi_ap_fronthaul:1;
  
 +	u8 twt_bcast_token;
++	/* The link of the last join of each Broadcast TWT ID plus one, or 0 */
++	u8 twt_bcast_link[32];
 +
  #ifndef CONFIG_NO_ROBUST_AV
  	struct robust_av_data robust_av;
  	bool mscs_setup_done;
-@@ -2026,6 +2028,10 @@ int wpas_twt_send_setup(struct wpa_suppl
+@@ -2026,6 +2030,12 @@ int wpas_twt_send_setup(struct wpa_suppl
  			bool flow_type, u8 flow_id, bool protection,
  			u8 twt_channel, u8 control);
  int wpas_twt_send_teardown(struct wpa_supplicant *wpa_s, u8 flags);
-+int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id);
-+int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id);
++int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
++			int info_link_id);
++int wpas_twt_bcast_leave(struct wpa_supplicant *wpa_s, int id, int link_id,
++			 int info_link_id);
 +void wpas_twt_rx_action(struct wpa_supplicant *wpa_s, const u8 *sa,
-+			const u8 *data, size_t len);
++			const u8 *data, size_t len, int link_id);
  
  void wpas_rrm_reset(struct wpa_supplicant *wpa_s);
  size_t wpas_rrm_build_capab_ie(struct wpa_supplicant *wpa_s, u8 *buf,
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -550,6 +550,7 @@
+ #define WLAN_EID_EXT_MULTI_LINK_TRAFFIC_INDICATION 110
+ #define WLAN_EID_EXT_QOS_CHARACTERISTICS 113
+ #define WLAN_EID_EXT_AKM_SUITE_SELECTOR 114
++#define WLAN_EID_EXT_MLO_LINK_INFO 133
+ #define WLAN_EID_EXT_BANDWIDTH_INDICATION 135
+ #define WLAN_EID_EXT_KNOWN_STA_IDENTIFICATION 136
+ #define WLAN_EID_EXT_PASN_ENCRYPTED_DATA 140

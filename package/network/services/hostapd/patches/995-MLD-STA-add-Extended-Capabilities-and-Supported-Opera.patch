@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nla_nest_end(msg, attr);
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -12906,6 +12906,51 @@ static int wpas_ctrl_iface_mlo_signal_po
+@@ -12921,6 +12921,51 @@ static int wpas_ctrl_iface_mlo_signal_po
  }
  
  
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  wpa_supplicant_ctrl_iface_setup_link_reconfig(struct wpa_supplicant *wpa_s,
  					      const char *cmd)
-@@ -12913,9 +12958,9 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12928,9 +12973,9 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  	const char *pos, *add_pos, *dlt_pos;
  	struct wpa_mlo_reconfig_info info;
  	struct wpa_ssid *ssid = wpa_s->current_ssid;
@@ -128,7 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	add_pos = os_strstr(cmd, "add=");
  	dlt_pos = os_strstr(cmd, "delete=");
-@@ -12925,7 +12970,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12940,7 +12985,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		return -1;
  	}
  
@@ -137,7 +137,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "%s: Not connected", __func__);
  		return -1;
  	}
-@@ -12983,32 +13028,32 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12998,32 +13043,32 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		} while (pos && pos != add_pos);
  	}
  

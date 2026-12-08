@@ -868,7 +868,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		mdie = wpa_bss_get_ie(bss, WLAN_EID_MOBILITY_DOMAIN);
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -4172,6 +4172,9 @@ static int wpas_rx_enc_assoc_resp(struct
+@@ -4173,6 +4173,9 @@ static int wpas_rx_enc_assoc_resp(struct
  #endif /* CONFIG_ENC_ASSOC */
  
  
@@ -878,7 +878,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_supplicant_event_associnfo(struct wpa_supplicant *wpa_s,
  					  union wpa_event_data *data)
  {
-@@ -4378,7 +4381,10 @@ no_pfs:
+@@ -4379,7 +4382,10 @@ no_pfs:
  #ifdef CONFIG_IEEE80211R
  #ifdef CONFIG_SME
  	if (wpa_s->sme.auth_alg == WPA_AUTH_ALG_FT) {
@@ -889,7 +889,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    wpa_ft_validate_reassoc_resp(wpa_s->wpa,
  						 data->assoc_info.resp_ies,
  						 data->assoc_info.resp_ies_len,
-@@ -6029,8 +6035,10 @@ static void wpa_supplicant_event_ibss_au
+@@ -6030,8 +6036,10 @@ static void wpa_supplicant_event_ibss_au
  static void ft_rx_action(struct wpa_supplicant *wpa_s, const u8 *da,
  			 const u8 *sa, const u8 *data, size_t len)
  {
@@ -901,7 +901,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_hexdump(MSG_MSGDUMP, "FT: RX Action", data, len);
  	if (is_multicast_ether_addr(da)) {
-@@ -6048,6 +6056,8 @@ static void ft_rx_action(struct wpa_supp
+@@ -6049,6 +6057,8 @@ static void ft_rx_action(struct wpa_supp
  	sta_addr = data + 1;
  	target_ap_addr = data + 1 + ETH_ALEN;
  	status = WPA_GET_LE16(data + 1 + 2 * ETH_ALEN);
@@ -910,7 +910,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_dbg(wpa_s, MSG_DEBUG, "FT: Received FT Action Response: STA "
  		MACSTR " TargetAP " MACSTR " status %u",
  		MAC2STR(sta_addr), MAC2STR(target_ap_addr), status);
-@@ -6062,22 +6072,50 @@ static void ft_rx_action(struct wpa_supp
+@@ -6063,22 +6073,50 @@ static void ft_rx_action(struct wpa_supp
  		wpa_dbg(wpa_s, MSG_DEBUG, "FT: FT Action Response indicates "
  			"failure (status code %d)", status);
  		/* TODO: report error to FT code(?) */
