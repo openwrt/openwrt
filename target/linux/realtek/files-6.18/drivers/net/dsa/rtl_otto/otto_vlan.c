@@ -1159,17 +1159,7 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 
 int otto_vlan_port_fast_age(struct dsa_switch *ds, int port, u16 vid)
 {
-	struct otto_dsa_priv *priv = ds->priv;
-	int ret;
-
-	if (!priv->r->fast_age)
-		return -EOPNOTSUPP;
-
-	mutex_lock(&priv->reg_mutex);
-	ret = priv->r->fast_age(priv, port, vid);
-	mutex_unlock(&priv->reg_mutex);
-
-	return ret;
+	return otto_dsa_fast_age(ds->priv, port, vid);
 }
 
 int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,

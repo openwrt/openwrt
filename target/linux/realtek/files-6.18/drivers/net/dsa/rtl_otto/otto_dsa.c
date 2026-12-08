@@ -429,16 +429,25 @@ static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 prot
 	return -EINVAL;
 }
 
-void rtldsa_port_fast_age(struct dsa_switch *ds, int port)
+/* Drop the learnt entries of @port, in VLAN @vid, or in all of them for -1 */
+int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
-	struct otto_dsa_priv *priv = ds->priv;
+	int err;
 
 	if (!priv->r->fast_age)
-		return;
+		return -EOPNOTSUPP;
 
-	mutex_lock(&priv->reg_mutex);
-	priv->r->fast_age(priv, port, -1);
-	mutex_unlock(&priv->reg_mutex);
+	scoped_guard(mutex, &priv->reg_mutex)
+		err = priv->r->fast_age(priv, port, vid);
+
+	otto_l3_fast_aged(priv);
+
+	return err;
+}
+
+void rtldsa_port_fast_age(struct dsa_switch *ds, int port)
+{
+	otto_dsa_fast_age(ds->priv, port, -1);
 }
 
 static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
