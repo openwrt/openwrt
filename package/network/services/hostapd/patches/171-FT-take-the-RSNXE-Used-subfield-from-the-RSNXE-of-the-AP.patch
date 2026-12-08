@@ -1,0 +1,44 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 17:00:00 +0100
+Subject: [PATCH] FT: Take the RSNXE Used subfield from the RSNXE of the AP
+
+IEEE Std 802.11-2024 ties the RSNXE Used subfield of the FTE in the
+Reassociation Response frame, and the discard of a Reassociation
+Request frame with RSNXE Used and no RSNXE, to whether the AP includes
+an RSNXE in its Beacon frames. hostapd used sae_pwe for both. sae_pwe
+adds no RSNXE without an SAE AKM, and other capabilities add an RSNXE
+for any sae_pwe. With FT-PSK, sae_pwe=1 or 2 and no other extended RSN
+capability, the STA discards the Reassociation Response frame and the
+FT reassociation fails.
+
+Take both from the RSNXE of the AP.
+
+Fixes: 51d1924bd8cf ("FT: Set the new RSNXE Used subfield in FT reassociation")
+Fixes: 497ae9f00427 ("FT: Verify that RSNXE is used consistently in Reassociation Request")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2816,8 +2816,8 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 		snonce = NULL;
+ 	}
+ 	rsnxe_used = (auth_alg == WLAN_AUTH_FT) &&
+-		(conf->sae_pwe == SAE_PWE_HASH_TO_ELEMENT ||
+-		 conf->sae_pwe == SAE_PWE_BOTH);
++		get_ie(sm->wpa_auth->wpa_ie, sm->wpa_auth->wpa_ie_len,
++		       WLAN_EID_RSNX);
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	if (sm->wpa_auth->conf.ft_rsnxe_used) {
+ 		rsnxe_used = sm->wpa_auth->conf.ft_rsnxe_used == 1;
+@@ -3775,8 +3775,8 @@ int wpa_ft_validate_reassoc(struct wpa_s
+ 	}
+ 
+ 	if (parse.fte_rsnxe_used &&
+-	    (conf->sae_pwe == SAE_PWE_HASH_TO_ELEMENT ||
+-	     conf->sae_pwe == SAE_PWE_BOTH) &&
++	    get_ie(sm->wpa_auth->wpa_ie, sm->wpa_auth->wpa_ie_len,
++		   WLAN_EID_RSNX) &&
+ 	    !parse.rsnxe) {
+ 		wpa_printf(MSG_INFO,
+ 			   "FT: FTE indicated that STA uses RSNXE, but RSNXE was not included");
