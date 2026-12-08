@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/kernel.h>
+#include <linux/kref.h>
 #include <linux/slab.h>
 #include <linux/module.h>
 #include <linux/sched.h>
@@ -16,15 +17,15 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
-#include <linux/ktime.h>
 #include <linux/of.h>
 
-#define CS75XX_PIO_TIMEOUT_MS	100
-#define CS75XX_PIO_WORD_TIMEOUT_US	10000
+#define CS75XX_PIO_WAIT_BUDGET_US	100000U
+#define CS75XX_PIO_REQUEST_TIMEOUT_US	10000U
 #define CS75XX_STATUS_POLL_US	20
 #define CS75XX_NAND_RESET_TIMING	0x00041703
 
 #define FLASH_STATUS		0x08
+#define FLASH_TYPE		0x0c
 #define FLASH_NF_ACCESS		0x28
 #define FLASH_NF_COUNT		0x2c
 #define FLASH_NF_COMMAND	0x30
@@ -40,6 +41,13 @@
 #define FLASH_NF_ECC_RESET	0xa8
 #define FLASH_FLASH_INTERRUPT	0xac
 #define FLASH_NF_BCH_CONTROL	0xd0
+
+#define FLASH_TYPE_MODE_MASK	GENMASK(14, 12)
+#define FLASH_TYPE_WIDTH_16	BIT(11)
+#define FLASH_TYPE_NAND_512	0x4000
+#define FLASH_TYPE_NAND_2K	0x5000
+#define FLASH_TYPE_NAND_4K	0x6000
+#define FLASH_TYPE_NAND_4K_224	0x7000
 
 #define NF_ACCESS_EXTADDR(x)	((x) & 0xff)
 #define NF_ACCESS_WIDTH8	(0x0 << 10)
@@ -84,10 +92,15 @@ struct cs752x_nand_host {
 	struct nand_controller	controller;
 	struct nand_chip	chip;
 	struct device		*dev;
+	struct device_node	*flash;
+	struct kref		refs;
 
 	void __iomem		*iobase_fl;
+	u32			original_flash_type;
 	u8			cs;
 	bool			use_hwecc;
+	bool			scanned;
+	bool			detached;
 
 	u8			*ecc_calc;
 	u8			*ecc_code;
@@ -118,6 +131,23 @@ static inline u32 fl_readl(struct cs752x_nand_host *h, u32 reg)
 static inline void fl_writel(struct cs752x_nand_host *h, u32 reg, u32 val)
 {
 	writel(val, h->iobase_fl + reg);
+}
+
+static void cs752x_set_flash_type(struct cs752x_nand_host *h, u32 mode)
+{
+	u32 value = fl_readl(h, FLASH_TYPE);
+	u32 mask = FLASH_TYPE_MODE_MASK | FLASH_TYPE_WIDTH_16;
+	u32 next = (value & ~mask) | mode;
+
+	if (value != next)
+		fl_writel(h, FLASH_TYPE, next);
+}
+
+static void cs752x_restore_flash_type(void *data)
+{
+	struct cs752x_nand_host *h = data;
+
+	cs752x_set_flash_type(h, h->original_flash_type);
 }
 
 static int check_flash_ctrl_status(struct cs752x_nand_host *h)
@@ -173,30 +203,45 @@ static int cs752x_page_op_begin(struct cs752x_nand_host *h)
 	return 0;
 }
 
-static int cs752x_nand_words(struct cs752x_nand_host *h, u8 *buf,
-			     unsigned int len, bool write, u64 deadline)
+static int cs752x_nand_request(struct cs752x_nand_host *h, bool write,
+			       const u8 *data, unsigned int *budget)
 {
-	u32 value;
+	unsigned int retries;
+
+	/* No register request is in flight when we let another task run. */
+	cond_resched();
+	if (!*budget)
+		return -ETIMEDOUT;
+
+	retries = min(*budget, CS75XX_PIO_REQUEST_TIMEOUT_US);
+	if (data)
+		fl_writel(h, FLASH_NF_DATA, get_unaligned_le32(data));
+	fl_writel(h, FLASH_FLASH_ACCESS_START,
+		  FLASH_START_REGREQ | FLASH_START_CMD(write ? FLASH_WT : FLASH_RD));
+
+	/* Charge only explicit busy waits, excluding time off the CPU. */
+	while (fl_readl(h, FLASH_FLASH_ACCESS_START) & FLASH_START_REGREQ) {
+		if (!retries)
+			return -ETIMEDOUT;
+
+		retries--;
+		(*budget)--;
+		udelay(1);
+	}
+	return 0;
+}
+
+static int cs752x_nand_words(struct cs752x_nand_host *h, u8 *buf,
+			     unsigned int len, bool write, unsigned int *budget)
+{
 	unsigned int i;
 	int ret;
 
 	if (len % sizeof(u32))
 		return -EINVAL;
 	for (i = 0; i < len; i += sizeof(u32)) {
-		u64 now = ktime_get_ns();
-		u64 timeout;
-
-		if (now >= deadline)
-			return -ETIMEDOUT;
-		if (write)
-			fl_writel(h, FLASH_NF_DATA, get_unaligned_le32(buf + i));
-		fl_writel(h, FLASH_FLASH_ACCESS_START,
-			  FLASH_START_REGREQ | FLASH_START_CMD(write ? FLASH_WT : FLASH_RD));
-		timeout = min_t(u64, DIV_ROUND_UP_ULL(deadline - now, NSEC_PER_USEC),
-				CS75XX_PIO_WORD_TIMEOUT_US);
-		ret = readl_poll_timeout(h->iobase_fl + FLASH_FLASH_ACCESS_START,
-					 value, !(value & FLASH_START_REGREQ),
-					 0, timeout);
+		ret = cs752x_nand_request(h, write, write ? buf + i : NULL,
+					  budget);
 		if (ret)
 			return ret;
 		if (!write)
@@ -280,8 +325,17 @@ static int hamming_correct(struct cs752x_nand_host *h, u8 *buf, int page)
 			dev_dbg(h->dev, "page %d step %d: 1-bit ecc error\n", page, step);
 			break;
 		case ECC_UNCORRECTABLE:
-			mtd->ecc_stats.failed++;
-			dev_dbg(h->dev, "page %d step %d: uncorrectable\n", page, step);
+			ret = nand_check_erased_ecc_chunk(p, eccsize, &ecc_code[i],
+							  eccbytes, NULL, 0,
+							  chip->ecc.strength);
+			if (ret < 0) {
+				mtd->ecc_stats.failed++;
+				dev_dbg(h->dev, "page %d step %d: uncorrectable\n",
+					page, step);
+				break;
+			}
+			mtd->ecc_stats.corrected += ret;
+			max_bitflips = max(max_bitflips, ret);
 			break;
 		}
 	}
@@ -310,7 +364,7 @@ static int cs752x_nand_hwecc_op(struct cs752x_nand_host *h,
 	struct nand_chip *chip = &h->chip;
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	bool write = p->data->type == NAND_OP_DATA_OUT_INSTR;
-	u64 deadline;
+	unsigned int budget = CS75XX_PIO_WAIT_BUDGET_US;
 	u32 count, access;
 	int ret;
 
@@ -330,19 +384,13 @@ static int cs752x_nand_hwecc_op(struct cs752x_nand_host *h,
 	fl_writel(h, FLASH_NF_ADDRESS_2, upper_32_bits(p->address));
 	fl_writel(h, FLASH_NF_ACCESS, access);
 	/* Data and OOB share one transfer budget. */
-	deadline = ktime_get_ns() + CS75XX_PIO_TIMEOUT_MS * (u64)NSEC_PER_MSEC;
 	ret = cs752x_nand_words(h, write ? (u8 *)p->data->ctx.data.buf.out :
 				       p->data->ctx.data.buf.in,
-			       mtd->writesize, write, deadline);
-	if (!ret && write) {
-		u64 ecc_start = ktime_get_ns();
-
+			       mtd->writesize, write, &budget);
+	if (!ret && write)
 		ret = fill_hamming_oob_data(h);
-		/* ECC completion has its own timeout. */
-		deadline += ktime_get_ns() - ecc_start;
-	}
 	if (!ret)
-		ret = cs752x_nand_words(h, chip->oob_poi, mtd->oobsize, write, deadline);
+		ret = cs752x_nand_words(h, chip->oob_poi, mtd->oobsize, write, &budget);
 	if (!ret && p->wait_ready)
 		ret = cs752x_nand_wait_ready(h, p->waitrdy_timeout_ms);
 	if (p->delay_ns)
@@ -357,8 +405,7 @@ static int cs752x_nand_pio(struct cs752x_nand_host *h,
 			   const struct cs752x_nand_op *p, u8 *buf,
 			   unsigned int len, bool write)
 {
-	u64 deadline;
-	u32 value;
+	unsigned int budget = CS75XX_PIO_WAIT_BUDGET_US;
 	unsigned int i, step = write && len ? sizeof(u32) : 1;
 	int ret;
 
@@ -381,23 +428,9 @@ static int cs752x_nand_pio(struct cs752x_nand_host *h,
 		  (write && len ? NF_ACCESS_WIDTH32 : NF_ACCESS_WIDTH8) |
 		  (h->cs ? NF_ACCESS_CE_ALT : 0));
 
-	/* The PIO transfer has one budget, independent of the NAND R/B wait. */
-	deadline = ktime_get_ns() + CS75XX_PIO_TIMEOUT_MS * (u64)NSEC_PER_MSEC;
 	for (i = 0; i < max(len, 1U); i += step) {
-		u64 now = ktime_get_ns();
-
-		if (now >= deadline) {
-			ret = -ETIMEDOUT;
-			goto out;
-		}
-		if (write && len)
-			fl_writel(h, FLASH_NF_DATA, get_unaligned_le32(buf + i));
-		fl_writel(h, FLASH_FLASH_ACCESS_START,
-			  FLASH_START_REGREQ | FLASH_START_CMD(write ? FLASH_WT : FLASH_RD));
-		/* Poll without sleeping and measure the remaining wall-clock time. */
-		ret = readl_poll_timeout(h->iobase_fl + FLASH_FLASH_ACCESS_START,
-					 value, !(value & FLASH_START_REGREQ), 0,
-					 DIV_ROUND_UP_ULL(deadline - now, NSEC_PER_USEC));
+		ret = cs752x_nand_request(h, write, write && len ? buf + i : NULL,
+					  &budget);
 		if (ret)
 			goto out;
 		if (!write && len)
@@ -507,8 +540,12 @@ static const struct nand_op_parser cs752x_nand_op_parser = {
 static int cs752x_nand_exec_op(struct nand_chip *chip,
 			       const struct nand_operation *op, bool check_only)
 {
+	struct cs752x_nand_host *h = to_host(chip);
 	unsigned int i;
 	int ret;
+
+	if (!check_only && READ_ONCE(h->detached))
+		return -ENODEV;
 
 	if (!op->ninstrs || (op->cs && !(check_only && op->cs == UINT_MAX)))
 		return -EOPNOTSUPP;
@@ -588,12 +625,29 @@ static int cs752x_nand_attach_chip(struct nand_chip *chip)
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	struct cs752x_nand_host *h = to_host(chip);
 	int ecc_total, ret;
+	u32 mode;
 
 	/* The data port transfers four bytes per register write on an x8 bus. */
 	if (chip->options & NAND_BUSWIDTH_16 ||
 	    mtd->writesize + mtd->oobsize > NCNT_EMPTY_DATA ||
 	    mtd->writesize % sizeof(u32) || mtd->oobsize % sizeof(u32))
 		return -EOPNOTSUPP;
+
+	switch (mtd->writesize) {
+	case SZ_512:
+		mode = FLASH_TYPE_NAND_512;
+		break;
+	case SZ_2K:
+		mode = FLASH_TYPE_NAND_2K;
+		break;
+	case SZ_4K:
+		/* CS7542 uses a distinct encoding for 224-byte spare areas. */
+		mode = mtd->oobsize == 224 ? FLASH_TYPE_NAND_4K_224 : FLASH_TYPE_NAND_4K;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+	cs752x_set_flash_type(h, mode);
 
 	chip->ecc.read_page_raw = nand_monolithic_read_page_raw;
 	chip->ecc.write_page_raw = nand_monolithic_write_page_raw;
@@ -637,8 +691,8 @@ static int cs752x_nand_attach_chip(struct nand_chip *chip)
 	chip->ecc.bytes = 3;
 	chip->ecc.strength = 1;
 
-	h->ecc_calc = devm_kzalloc(h->dev, mtd->oobsize, GFP_KERNEL);
-	h->ecc_code = devm_kzalloc(h->dev, mtd->oobsize, GFP_KERNEL);
+	h->ecc_calc = kzalloc(mtd->oobsize, GFP_KERNEL);
+	h->ecc_code = kzalloc(mtd->oobsize, GFP_KERNEL);
 	if (!h->ecc_calc || !h->ecc_code)
 		return -ENOMEM;
 
@@ -655,6 +709,51 @@ static const struct nand_controller_ops cs752x_nand_controller_ops = {
 	.exec_op = cs752x_nand_exec_op,
 };
 
+static void cs752x_nand_release(struct kref *refs)
+{
+	struct cs752x_nand_host *h = container_of(refs, typeof(*h), refs);
+
+	if (h->scanned)
+		nand_cleanup(&h->chip);
+	kfree(h->ecc_code);
+	kfree(h->ecc_calc);
+	of_node_put(h->flash);
+	put_device(h->dev);
+	kfree(h);
+}
+
+static void cs752x_nand_put_host(void *data)
+{
+	struct cs752x_nand_host *h = data;
+
+	kref_put(&h->refs, cs752x_nand_release);
+}
+
+static int cs752x_nand_mtd_get(struct mtd_info *mtd)
+{
+	struct cs752x_nand_host *h = to_host(mtd_to_nand(mtd));
+
+	/* MTD core drops its module reference before calling _put_device. */
+	if (READ_ONCE(h->detached) || !try_module_get(THIS_MODULE))
+		return -ENODEV;
+	kref_get(&h->refs);
+	return 0;
+}
+
+static void cs752x_nand_mtd_put(struct mtd_info *mtd)
+{
+	cs752x_nand_put_host(to_host(mtd_to_nand(mtd)));
+	module_put(THIS_MODULE);
+}
+
+static void cs752x_nand_detach(struct cs752x_nand_host *h)
+{
+	/* Drain chip operations before devres releases the registers and clocks. */
+	guard(mutex)(&h->controller.lock);
+	WRITE_ONCE(h->detached, true);
+	h->chip.pagecache.page = -1;
+}
+
 static int cs752x_nand_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -663,9 +762,13 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 	struct mtd_info *mtd;
 	struct reset_control *reset;
 	struct clk *clk;
-	u32 cs;
+	u32 cs, mode;
 	int err;
 	struct device_node *flash __free(device_node) = NULL;
+
+	if (of_property_present(dev->of_node, "cs-gpios"))
+		return dev_err_probe(dev, -EOPNOTSUPP,
+				     "GPIO chip selects are not supported\n");
 
 	if (of_get_available_child_count(dev->of_node) != 1)
 		return dev_err_probe(dev, -EOPNOTSUPP,
@@ -677,10 +780,16 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 	if (err || cs > 1)
 		return dev_err_probe(dev, -EINVAL, "invalid chip select\n");
 
-	h = devm_kzalloc(dev, sizeof(*h), GFP_KERNEL);
+	h = kzalloc_obj(*h);
 	if (!h)
 		return -ENOMEM;
-	h->dev = dev;
+	kref_init(&h->refs);
+	h->dev = get_device(dev);
+	h->flash = of_node_get(flash);
+	/* Unwind this reference after all resources used at remove time. */
+	err = devm_add_action_or_reset(dev, cs752x_nand_put_host, h);
+	if (err)
+		return err;
 
 	clk = devm_clk_get_enabled(dev, NULL);
 	if (IS_ERR(clk))
@@ -703,6 +812,18 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
+	h->original_flash_type = fl_readl(h, FLASH_TYPE) &
+				 (FLASH_TYPE_MODE_MASK | FLASH_TYPE_WIDTH_16);
+	err = devm_add_action_or_reset(dev, cs752x_restore_flash_type, h);
+	if (err)
+		return err;
+
+	/* RESET and READID use explicit counts before geometry is known. */
+	mode = h->original_flash_type & FLASH_TYPE_MODE_MASK;
+	if (mode < FLASH_TYPE_NAND_512)
+		mode = FLASH_TYPE_NAND_2K;
+	cs752x_set_flash_type(h, mode);
+
 	/* Use the controller's default asynchronous bus timing. */
 	fl_writel(h, FLASH_NF_TIMING, CS75XX_NAND_RESET_TIMING);
 
@@ -713,7 +834,7 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 	mtd = nand_to_mtd(chip);
 	chip->controller = &h->controller;
 	h->cs = cs;
-	nand_set_flash_node(chip, flash);
+	nand_set_flash_node(chip, h->flash);
 	nand_set_controller_data(chip, h);
 	mtd->dev.parent = dev;
 
@@ -721,12 +842,15 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 	if (err)
 		return dev_err_probe(dev, err, "NAND scan failed\n");
 
+	h->scanned = true;
+	mtd->_get_device = cs752x_nand_mtd_get;
+	mtd->_put_device = cs752x_nand_mtd_put;
 	/* Register polling can sleep. Do not expose a panic-write path. */
 	mtd->_panic_write = NULL;
 
 	err = mtd_device_register(mtd, NULL, 0);
 	if (err) {
-		nand_cleanup(chip);
+		cs752x_nand_detach(h);
 		return err;
 	}
 
@@ -737,10 +861,16 @@ static int cs752x_nand_probe(struct platform_device *pdev)
 static void cs752x_nand_remove(struct platform_device *pdev)
 {
 	struct cs752x_nand_host *h = platform_get_drvdata(pdev);
-	struct nand_chip *chip = &h->chip;
+	int err;
 
-	WARN_ON(mtd_device_unregister(nand_to_mtd(chip)));
-	nand_cleanup(chip);
+	cs752x_nand_detach(h);
+	err = mtd_device_unregister(nand_to_mtd(&h->chip));
+	if (err) {
+		/* A failed unregister can leave registered device objects visible. */
+		kref_get(&h->refs);
+		__module_get(THIS_MODULE);
+		dev_err(h->dev, "cannot unregister detached NAND: %d\n", err);
+	}
 }
 
 static const struct of_device_id cs752x_nand_dt_ids[] = {
@@ -753,7 +883,7 @@ static struct platform_driver cs752x_nand_driver = {
 	.driver = {
 		.name	= "cs752x_nand",
 		.of_match_table = cs752x_nand_dt_ids,
-		/* Fixed flash has no safe manual detach with active MTD users. */
+		/* Keep the board's boot flash out of manual bind/unbind. */
 		.suppress_bind_attrs = true,
 	},
 	.probe		= cs752x_nand_probe,
