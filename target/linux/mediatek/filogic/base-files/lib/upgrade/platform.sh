@@ -370,6 +370,7 @@ platform_do_upgrade() {
 		mtk_dual_boot_flash_both_slots "$1"
 		nand_do_upgrade_success
 		;;
+	tplink,er7206-v2|\
 	tplink,fr365-v1|\
 	zbtlink,zbt-z8803be)
 		CI_UBIPART="ubi"
