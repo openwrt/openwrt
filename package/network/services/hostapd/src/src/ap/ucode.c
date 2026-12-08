@@ -6,6 +6,7 @@
 #include "utils/base64.h"
 #include "sta_info.h"
 #include "beacon.h"
+#include "ieee802_11.h"
 #include "hw_features.h"
 #include "ap_drv_ops.h"
 #include "dfs.h"
@@ -373,6 +374,11 @@ uc_hostapd_bss_set_config(uc_vm_t *vm, size_t nargs)
 	} while (0)
 
 		swap_field(ssid.wpa_psk_file);
+#ifdef CONFIG_IEEE80211BE
+		swap_field(epcs_sta);
+		old_bss->num_epcs_sta = bss->num_epcs_sta;
+		hostapd_epcs_sta_list_changed(hapd);
+#endif /* CONFIG_IEEE80211BE */
 		ret = bss_reload_vlans(hapd, bss);
 		goto free;
 	}

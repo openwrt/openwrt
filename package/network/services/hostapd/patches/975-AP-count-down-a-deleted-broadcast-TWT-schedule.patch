@@ -3,22 +3,24 @@ Date: Sat, 5 Dec 2026 12:00:00 +0100
 Subject: [PATCH] AP: count down a deleted broadcast TWT schedule
 
 A deleted broadcast TWT schedule left the Beacon frames at once. IEEE
-Std 802.11-2024, 26.8.3.2, requires the AP to announce the end with
-Reject TWT and a Broadcast TWT Persistence that counts the TBTTs that
-remain. The kernel counts it down after NL80211_CMD_DEL_BROADCAST_TWT
-and sends the same command as an event after the Beacon frame with 0.
+Std 802.11-2024 requires the AP to announce the end with Reject TWT and
+a Broadcast TWT Persistence that counts the TBTTs that remain. The
+kernel counts it down after NL80211_CMD_DEL_BROADCAST_TWT and sends the
+same command as an event after the Beacon frame with 0.
 
 Each schedule has the Broadcast TWT Persistence 3; the persist= option
 is removed. DEL_BROADCAST_TWT, on the control interface and on ubus,
 keeps the set in the Beacon frames with Reject TWT until the event. The
 event removes the set with a critical update and sends the ubus "del"
-notification. A delete of a schedule in its countdown fails with
--EALREADY, an add of its ID with -EBUSY, and GET_BROADCAST_TWT and
-btwt_list show terminating. A changed configured schedule is added at
-the end of the countdown of the old one. A stop of the Beacon frames
-ends each countdown, since the kernel drops the schedules there; a
-changed configured schedule then takes the place of the old one at the
-stop, and the driver gets it at the next start.
+notification. A delete of a schedule in its countdown fails, and so
+does an add of its ID. GET_BROADCAST_TWT shows terminating (btwt_list
+of the package's src/ap/ubus.c shows it too).
+
+A changed configured schedule is added at the end of the countdown of
+the old one. A stop of the Beacon frames ends each countdown, since the
+kernel drops the schedules there; a changed configured schedule then
+takes the place of the old one at the stop, and the driver gets it at
+the next start.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -407,34 +409,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ret = hostapd_btwt_add(hapd, param, HOSTAPD_BTWT_SOURCE_CONFIG);
  		if (ret)
  			wpa_printf(MSG_INFO,
---- a/src/ap/ubus.c
-+++ b/src/ap/ubus.c
-@@ -3144,6 +3144,8 @@ static int hostapd_ubus_btwt_status(int
- 		return 0;
- 	case -EINVAL:
- 	case -EEXIST:
-+	case -EBUSY:
-+	case -EALREADY:
- 		return UBUS_STATUS_INVALID_ARGUMENT;
- 	case -ENOENT:
- 		return UBUS_STATUS_NOT_FOUND;
-@@ -3176,7 +3178,7 @@ hostapd_bss_btwt_add(struct ubus_context
- {
- 	struct blob_attr *tb[__BTWT_MAX];
- 	struct broadcast_twt_param param = {
--		.persist = 255,
-+		.persist = HOSTAPD_BTWT_PERSISTENCE,
- 	};
- 	struct hostapd_data *hapd;
- 	int status;
-@@ -3259,6 +3261,7 @@ static void hostapd_ubus_btwt_list_bss(s
- 		blobmsg_add_string(&b, "source",
- 				   entry->configured ? "config" : "runtime");
- 		blobmsg_add_u8(&b, "active", entry->active);
-+		blobmsg_add_u8(&b, "terminating", entry->ending);
- 		blobmsg_close_table(&b, t);
- 	}
- }
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
 @@ -7094,6 +7094,14 @@ enum wpa_event_type {
