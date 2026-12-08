@@ -52,6 +52,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (os_snprintf_error(buflen - len, ret))
  		return len;
  	len += ret;
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1000,7 +1000,7 @@ static u8 dfs_csa_count(struct hostapd_i
+ 	int count = 10;
+ 
+ 	for (i = 0; i < iface->num_bss; i++)
+-		count = MAX(count, 2 * iface->bss[i]->conf->dtim_period);
++		count = MAX(count, 2 * hostapd_dtim_period(iface->bss[i]));
+ 
+ 	return MAX(MIN(count, MIN(limit, 255)), 6);
+ }
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -514,7 +514,7 @@ bool hostapd_link_remove_critical_update
