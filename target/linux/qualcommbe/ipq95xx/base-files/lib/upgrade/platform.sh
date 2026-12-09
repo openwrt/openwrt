@@ -6,6 +6,10 @@ RAMFS_COPY_DATA='/etc/fw_env.config /var/lock/fw_printenv.lock'
 
 platform_check_image() {
 	case "$(board_name)" in
+	jiorouter,ax6000-jidu6411)
+		nand_do_platform_check "$(board_name)" "$1"
+		return $?
+		;;
 	linksys,ln6001)
 		ln6001_preflight "$1" || {
 			echo "LN6001 A/B preflight failed" >&2
@@ -15,6 +19,32 @@ platform_check_image() {
 		;;
 	*)
 		return 0
+		;;
+	esac
+}
+
+jiorouter_initial_setup() {
+	[ "$(rootfs_type)" = "tmpfs" ] || return 0
+
+	local mtdnum="$(find_mtd_index 0:APPSBLENV)"
+	if [ ! "$mtdnum" ]; then
+		echo "unable to find mtd partition 0:APPSBLENV"
+		return 1
+	fi
+
+	echo "/dev/mtd$mtdnum 0x0 0x40000 0x20000" > /etc/fw_env.config
+
+	# Set up U-Boot environment to boot OpenWrt
+	fw_setenv mtdids 'nand0=nand0' || return 1
+	fw_setenv mtdparts 'mtdparts=nand0:0xe100000@0x1700000(ubi)' || return 1
+	fw_setenv bootcmd 'ubi part ubi; ubi read 0x44000000 kernel; bootm 0x44000000' || return 1
+	fw_setenv bootargs 'console=ttyMSM0,115200n8 ubi.mtd=ubi root=/dev/ubiblock0_1 rootfstype=squashfs' || return 1
+}
+
+platform_pre_upgrade() {
+	case "$(board_name)" in
+	jiorouter,ax6000-jidu6411)
+		jiorouter_initial_setup || exit 1
 		;;
 	esac
 }
@@ -31,6 +61,10 @@ platform_do_upgrade() {
 		CI_ROOTPART="rootfs"
 		CI_DATAPART="rootfs_data"
 		emmc_do_upgrade "$1"
+		;;
+	jiorouter,ax6000-jidu6411)
+		CI_UBIPART="ubi"
+		nand_do_upgrade "$1"
 		;;
 	linksys,ln6001)
 		ln6001_do_upgrade "$1" || return 1
