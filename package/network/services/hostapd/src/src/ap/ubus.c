@@ -863,6 +863,7 @@ enum {
 	DEL_CLIENT_BAN_STATUS,
 	DEL_CLIENT_BAN_ONLY,
 	DEL_CLIENT_DEAUTH_NOW,
+	DEL_CLIENT_SILENT,
 	__DEL_CLIENT_MAX
 };
 
@@ -1082,6 +1083,7 @@ static const struct blobmsg_policy del_policy[__DEL_CLIENT_MAX] = {
 	[DEL_CLIENT_BAN_STATUS] = { "ban_status", BLOBMSG_TYPE_INT32 },
 	[DEL_CLIENT_BAN_ONLY] = { "ban_only", BLOBMSG_TYPE_INT8 },
 	[DEL_CLIENT_DEAUTH_NOW] = { "deauth_now", BLOBMSG_TYPE_INT8 },
+	[DEL_CLIENT_SILENT] = { "silent", BLOBMSG_TYPE_INT8 },
 };
 
 static void
@@ -1124,6 +1126,22 @@ hostapd_bss_client_disconnect(struct hostapd_data *hapd, const u8 *addr,
 	}
 }
 
+/* The path of a disassociation that the driver reports: no frame goes */
+static void
+hostapd_bss_client_drop(struct hostapd_data *hapd, const u8 *addr)
+{
+	struct hostapd_data *sta_bss;
+	struct sta_info *sta;
+
+	if (is_broadcast_ether_addr(addr)) {
+		hostapd_free_stas_all_links(hapd);
+		return;
+	}
+
+	sta_bss = hostapd_ubus_sta_bss(hapd, addr, &sta);
+	hostapd_notif_disassoc(sta_bss, addr);
+}
+
 static int
 hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 			struct ubus_request_data *req, const char *method,
@@ -1131,7 +1149,7 @@ hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 {
 	struct blob_attr *tb[__DEL_CLIENT_MAX];
 	struct hostapd_data *hapd = get_hapd_from_object(obj);
-	bool deauth = false, deauth_now = false;
+	bool deauth = false, deauth_now = false, silent = false, ban_only = false;
 	int reason = WLAN_REASON_UNSPECIFIED;
 	u32 ban_status = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
 	u8 addr[ETH_ALEN];
@@ -1160,7 +1178,15 @@ hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 	if (tb[DEL_CLIENT_DEAUTH_NOW])
 		deauth_now = blobmsg_get_bool(tb[DEL_CLIENT_DEAUTH_NOW]);
 
-	if (!tb[DEL_CLIENT_BAN_ONLY] || !blobmsg_get_bool(tb[DEL_CLIENT_BAN_ONLY]))
+	if (tb[DEL_CLIENT_SILENT])
+		silent = blobmsg_get_bool(tb[DEL_CLIENT_SILENT]);
+
+	if (tb[DEL_CLIENT_BAN_ONLY])
+		ban_only = blobmsg_get_bool(tb[DEL_CLIENT_BAN_ONLY]);
+
+	if (silent && !ban_only)
+		hostapd_bss_client_drop(hapd, addr);
+	else if (!ban_only)
 		hostapd_bss_client_disconnect(hapd, addr, reason, deauth,
 					      deauth_now);
 
