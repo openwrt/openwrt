@@ -66,14 +66,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	epos = pos + len;
  
  	*pos++ = WLAN_EID_SSID;
-@@ -1521,6 +1521,7 @@ void handle_probe_req(struct hostapd_dat
- 		      const struct ieee80211_mgmt *mgmt, size_t len,
- 		      int ssi_signal, bool no_sta)
- {
+@@ -1534,6 +1534,7 @@ void handle_probe_req(struct hostapd_dat
+ 	struct probe_resp_params params;
+ 	char *hex = NULL;
+ #ifdef CONFIG_IEEE80211BE
 +	struct hostapd_data *hapd_rx = hapd;
- 	struct ieee802_11_elems elems;
- 	const u8 *ie;
- 	size_t ie_len;
+ 	int mld_id;
+ 	u16 links;
+ #endif /* CONFIG_IEEE80211BE */
 @@ -1680,17 +1681,24 @@ void handle_probe_req(struct hostapd_dat
  		 * non-TX BSSs' SSID. */
  		if (!(mgmt->da[0] & 0x01 || mgmt->bssid[0] & 0x01)) {
