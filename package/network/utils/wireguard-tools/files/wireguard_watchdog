@@ -28,6 +28,7 @@
 #   5. prev == ips                                   -> skip
 #   6. prev != ips, current endpoint is in ips       -> skip, prev = ips
 #   7. prev != ips, current endpoint is not in ips   -> wg set, prev = ips if the new endpoint is in ips
+#   8. ips contains 0.0.0.0 or ::                    -> skip
 # After a wg set, prev is saved only if wg set succeeded and the endpoint read
 # back from wg is in ips. Otherwise prev is left alone and the next pass tries again.
 # In 3, 4 and 7, if nohostroute != 1, after wg set succeeded and the endpoint read
@@ -139,6 +140,16 @@ check_peer() {
 		return 0
 	fi
 	eval "failed_$cfg="
+
+	# 8: skip if the result contains 0.0.0.0 or ::
+	if echo "$ips" | grep -qxE '0\.0\.0\.0|::'; then
+		# Log only once to avoid noise.
+		eval "failed=\$blocked_$cfg"
+		[ -n "$failed" ] || logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: $host resolves to 0.0.0.0 or :: (blocked?), keeping the current endpoint"
+		eval "blocked_$cfg=1"
+		return
+	fi
+	eval "blocked_$cfg="
 
 	eval "prev=\$prev_$cfg"
 
