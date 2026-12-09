@@ -1,0 +1,94 @@
+From 6a3da7d3c21d7fbb30d326ea1c109178526af094 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Wed, 9 Dec 2026 12:45:58 +0300
+Subject: [PATCH] net: cortina: keep stale flow observations expired
+
+Observation slots can outlive half the 32-bit jiffies range when an
+interface remains up. Use 64-bit deadlines so a long-idle slot cannot
+become fresh again or retain an obsolete peer after a hash collision.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs7542_fe_live.c           | 3 ++-
+ drivers/net/ethernet/cortina/cs_wfo_observe.inc         | 6 +++---
+ drivers/net/ethernet/cortina/flowtable/cs7542_rx_path.c | 6 +++---
+ 3 files changed, 8 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs7542_fe_live.c
++++ b/drivers/net/ethernet/cortina/cs7542_fe_live.c
+@@ -5,6 +5,7 @@
+ #include <linux/err.h>
+ #include <linux/export.h>
+ #include <linux/io.h>
++#include <linux/jiffies.h>
+ #include <linux/kref.h>
+ #include <linux/ktime.h>
+ #include <linux/list.h>
+@@ -43,7 +44,7 @@ static_assert(CS_WFO_RESULT_ROWS == CS_F
+ #define CS_WFO_ENDPOINTS 4
+ struct cs_wfo_cached_input {
+ 	struct cs_wfo_packet packet;
+-	unsigned long expires;
++	u64 expires;
+ 	bool valid, ambiguous;
+ };
+ 
+--- a/drivers/net/ethernet/cortina/cs_wfo_observe.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_observe.inc
+@@ -43,7 +43,7 @@ static bool cs_wfo_observe(const struct
+ 	spin_lock_bh(&ep->cache_lock);
+ 	if (rcu_access_pointer(ep->ingress) != ingress || READ_ONCE(ep->paused))
+ 		goto unlock;
+-	if (!entry->valid || !time_before(jiffies, entry->expires)) {
++	if (!entry->valid || !time_is_after_jiffies64(entry->expires)) {
+ 		entry->packet = packet;
+ 		entry->valid = true;
+ 		entry->ambiguous = false;
+@@ -54,7 +54,7 @@ static bool cs_wfo_observe(const struct
+ 		   memcmp(entry->packet.destination, packet.destination, ETH_ALEN)) {
+ 		entry->ambiguous = true;
+ 	}
+-	entry->expires = jiffies + 2 * HZ;
++	entry->expires = get_jiffies_64() + 2 * HZ;
+ unlock:
+ 	spin_unlock_bh(&ep->cache_lock);
+ 	return false;
+@@ -155,7 +155,7 @@ int cs7542_fe_live_wfo_lookup(struct cs7
+ 			continue;
+ 		entry = &ep->cache[cs_wfo_cache_index(ep, &key)];
+ 		spin_lock_bh(&ep->cache_lock);
+-		if (entry->valid && time_before(jiffies, entry->expires) &&
++		if (entry->valid && time_is_after_jiffies64(entry->expires) &&
+ 		    cs_wfo_packet_same_key(&entry->packet, &key)) {
+ 			if (entry->ambiguous) {
+ 				error = -EUCLEAN;
+--- a/drivers/net/ethernet/cortina/flowtable/cs7542_rx_path.c
++++ b/drivers/net/ethernet/cortina/flowtable/cs7542_rx_path.c
+@@ -30,7 +30,7 @@ struct path_entry {
+ 	struct cs7542_l4_tuple tuple;
+ 	struct cs7542_rx_path path;
+ 	int ifindex;
+-	unsigned long expires;
++	u64 expires;
+ 	bool ambiguous;
+ };
+ 
+@@ -44,7 +44,7 @@ static unsigned int index_of(const struc
+ 
+ static bool fresh(const struct path_entry *entry)
+ {
+-	return entry->ifindex && time_before(jiffies, entry->expires);
++	return entry->ifindex && time_is_after_jiffies64(entry->expires);
+ }
+ 
+ static void remember(int ifindex, const struct cs7542_l4_tuple *tuple,
+@@ -69,7 +69,7 @@ static void remember(int ifindex, const
+ 				     path->destination)) {
+ 		entry->ambiguous = true;
+ 	}
+-	entry->expires = jiffies + PATH_AGE;
++	entry->expires = get_jiffies_64() + PATH_AGE;
+ out:
+ 	spin_unlock_bh(&paths_lock);
+ }
