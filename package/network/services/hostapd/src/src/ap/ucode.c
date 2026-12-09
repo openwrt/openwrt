@@ -295,10 +295,15 @@ bss_reload_vlans(struct hostapd_data *hapd, struct hostapd_bss_config *bss)
 static int
 __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 {
+	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
 	struct hostapd_iface *iface = hapd->iface;
 
 	if (!hapd->started)
 		return 0;
+
+	/* The BSS would start again on the channel that the set leaves */
+	if (tx_bss != hapd && tx_bss->csa_in_progress)
+		return -1;
 
 	if (hostapd_mbssid_profile_drop(hapd))
 		return -1;
