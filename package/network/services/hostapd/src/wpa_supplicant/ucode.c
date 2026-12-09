@@ -189,8 +189,7 @@ void wpas_ucode_wps_complete(struct wpa_supplicant *wpa_s,
 {
 #ifdef CONFIG_WPS
 	uc_value_t *val;
-	char *ifname, *encryption, *ssid, *key;
-	size_t ifname_len;
+	char *encryption;
 
 	if (!cred)
 		return;
