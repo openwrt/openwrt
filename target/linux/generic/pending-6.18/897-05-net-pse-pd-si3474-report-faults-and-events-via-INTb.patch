@@ -1,27 +1,29 @@
-From 3a0bb2b94a94d304890077d72c48340ca8ffd05f Mon Sep 17 00:00:00 2001
+From 8a2c306002704f546dc7559bfd1c0684ec2e1a94 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Sun, 4 Oct 2026 08:27:36 +0100
-Subject: [PATCH 3/3] net: pse-pd: si3474: report over-current faults via INTb
+Subject: [PATCH 3/3] net: pse-pd: si3474: report faults and events via INTb
 
 When an interrupt is described, enable the START_EVENT, P_I_FAULT,
-POWER_GOOD_CHANGE and POWER_ENABLE_CHANGE sources and service them
-through the PSE interrupt helper. On every interrupt the event
-registers of both quads are read, which clears the events and
-negates INTb.
+CLASS_DONE, DISCONNECT, POWER_GOOD_CHANGE and POWER_ENABLE_CHANGE sources
+and service them through the PSE interrupt helper, reading the event
+registers of both quads to clear the events and negate INTb.
 
-START_FAULT, ILIM_FAULT and the 2-pair and 4-pair PCUT_FAULT events
-raise ETHTOOL_PSE_EVENT_OVER_CURRENT for the affected PI and latch a
-fault state. pi_get_pw_status() reports that latch as FAULT until the
-PI delivers power again or is enabled or disabled, which drives the
-fault LED trigger. Power good and power enable changes are mapped to
-their PI so the delivering and enabled LED triggers follow the
-hardware without waiting for a regulator operation.
+START_FAULT, ILIM_FAULT and the 2-pair and 4-pair PCUT_FAULT events raise
+ETHTOOL_PSE_EVENT_OVER_CURRENT for the affected PI and latch a fault state
+that pi_get_pw_status() reports as FAULT until the PI delivers power again
+or is enabled or disabled. Power good and power enable changes drive the
+delivering and enabled LED triggers.
 
-Assisted-by: LLM
+Report CLASS_DONE as CLASSIFICATION and DISCONNECT as DISCONNECTION, as
+tps23881 does, resolving both being set from the power good state. With the
+handler registered, pcdev->irq is set and the core only powers a PI when
+isr_pd_detected is set, which only a CLASSIFICATION notification does;
+without these events an admin disable and enable would leave the port off.
+
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- drivers/net/pse-pd/si3474.c | 179 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 175 insertions(+), 4 deletions(-)
+ drivers/net/pse-pd/si3474.c | 256 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 252 insertions(+), 4 deletions(-)
 
 --- a/drivers/net/pse-pd/si3474.c
 +++ b/drivers/net/pse-pd/si3474.c
@@ -34,7 +36,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #include <linux/i2c.h>
  #include <linux/module.h>
  #include <linux/of.h>
-@@ -104,6 +106,25 @@
+@@ -104,6 +106,29 @@
  #define FIRMWARE_REVISION_REG 0x41
  #define CHIP_REVISION_REG 0x43
  
@@ -42,6 +44,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define INTERRUPT_REG 0x00
 +#define INTERRUPT_MASK_REG 0x01
 +#define POWER_EVENT_COR_REG 0x03
++#define CLASS_DETECT_EVENT_COR_REG 0x05
 +#define DISCONNECT_PCUT_FAULT_COR_REG 0x07
 +#define ILIM_START_FAULT_COR_REG 0x09
 +#define SUPPLY_EVENT_COR_REG 0x0B
@@ -50,17 +53,20 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +/* INTERRUPT and INTERRUPT_MASK bits */
 +#define INT_START_EVENT BIT(6)
 +#define INT_P_I_FAULT BIT(5)
++#define INT_CLASS_DONE BIT(4)
++#define INT_DISCONNECT BIT(2)
 +#define INT_POWER_GOOD_CHANGE BIT(1)
 +#define INT_POWER_ENABLE_CHANGE BIT(0)
 +
 +#define SI3474_INT_MASK                                            \
-+	(INT_START_EVENT | INT_P_I_FAULT | INT_POWER_GOOD_CHANGE | \
++	(INT_START_EVENT | INT_P_I_FAULT | INT_CLASS_DONE |        \
++	 INT_DISCONNECT | INT_POWER_GOOD_CHANGE |                 \
 +	 INT_POWER_ENABLE_CHANGE)
 +
  /* Main status registers */
  #define POWER_STATUS_REG 0x10
  #define PORT_MODE_REG 0x12
-@@ -135,16 +156,28 @@
+@@ -135,16 +160,29 @@
  #define CHAN_MASK(chan) (0x03U << (2 * CHAN_IDX(chan)))
  #define CHAN_REG(base, chan) ((base) + (CHAN_IDX(chan) * 4))
  
@@ -75,6 +81,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +/* Per-quad snapshot of the event registers, read clear-on-read */
 +struct si3474_events {
 +	u8 power;
++	u8 class_detect;
 +	u8 pcut;
 +	u8 ilim_start;
 +	u8 supply;
@@ -89,7 +96,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  };
  
  static struct si3474_priv *to_si3474_priv(struct pse_controller_dev *pcdev)
-@@ -159,10 +192,15 @@ static void si3474_get_channels(struct s
+@@ -159,10 +197,15 @@ static void si3474_get_channels(struct s
  	*chan1 = priv->pi[id].chan[1];
  }
  
@@ -106,7 +113,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  }
  
  static int si3474_pi_get_admin_state(struct pse_controller_dev *pcdev, int id,
-@@ -216,11 +254,15 @@ static int si3474_pi_get_pw_status(struc
+@@ -216,11 +259,15 @@ static int si3474_pi_get_pw_status(struc
  
  	delivering = ret & (CHAN_UPPER_BIT(chan0) | CHAN_UPPER_BIT(chan1));
  
@@ -124,7 +131,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	return 0;
  }
-@@ -319,6 +361,8 @@ static int si3474_pi_enable(struct pse_c
+@@ -319,6 +366,8 @@ static int si3474_pi_enable(struct pse_c
  	if (ret)
  		return ret;
  
@@ -133,7 +140,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	/* DETECT_CLASS_ENABLE must be set when using AUTO mode,
  	 * otherwise PI does not power up - datasheet section 2.10.2
  	 */
-@@ -361,6 +405,8 @@ static int si3474_pi_disable(struct pse_
+@@ -361,6 +410,8 @@ static int si3474_pi_disable(struct pse_
  	if (ret)
  		return ret;
  
@@ -142,7 +149,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	return 0;
  }
  
-@@ -468,6 +514,128 @@ static int si3474_pi_get_actual_pw(struc
+@@ -468,6 +519,195 @@ static int si3474_pi_get_actual_pw(struc
  	return DIV_ROUND_CLOSEST_ULL(tmp_64, 1000000000);
  }
  
@@ -162,6 +169,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	if (ret < 0)
 +		return ret;
 +	ev->power = ret;
++
++	ret = i2c_smbus_read_byte_data(client, CLASS_DETECT_EVENT_COR_REG);
++	if (ret < 0)
++		return ret;
++	ev->class_detect = ret;
 +
 +	ret = i2c_smbus_read_byte_data(client, DISCONNECT_PCUT_FAULT_COR_REG);
 +	if (ret < 0)
@@ -193,12 +205,41 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	       (ev->supply & CHAN_PCUT_FAULT_4P_BIT(chan));
 +}
 +
++static int si3474_pgood(struct si3474_priv *priv, u8 chan,
++			u8 upper_chan_bits)
++{
++	struct i2c_client *client = si3474_get_chan_client(priv, chan);
++	s32 ret;
++
++	ret = i2c_smbus_read_byte_data(client, POWER_STATUS_REG);
++	if (ret < 0)
++		return ret;
++
++	return !!(ret & upper_chan_bits);
++}
++
++static int si3474_chan_pgood(struct si3474_priv *priv, u8 chan)
++{
++	return si3474_pgood(priv, chan, CHAN_UPPER_BIT(chan));
++}
++
++/* The two channels of a 4-pair PI form a channel pair, so they share a quad
++ * and a single POWER_STATUS register.  The PD is considered present if either
++ * channel is power good.
++ */
++static int si3474_pi_pgood(struct si3474_priv *priv, u8 chan0, u8 chan1)
++{
++	return si3474_pgood(priv, chan0, CHAN_UPPER_BIT(chan0) |
++			   CHAN_UPPER_BIT(chan1));
++}
++
 +static void si3474_pi_map_event(struct si3474_priv *priv, int id,
 +				const struct si3474_events *ev,
 +				unsigned long *notifs,
 +				unsigned long *notifs_mask)
 +{
 +	bool over_current = false, power_change = false;
++	bool classification = false, disconnection = false;
 +	const struct si3474_events *quad_ev;
 +	u8 chan[2];
 +	int i;
@@ -209,10 +250,43 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	si3474_get_channels(priv, id, &chan[0], &chan[1]);
 +
 +	for (i = 0; i < 2; i++) {
++		bool chan_class, chan_dis;
++
 +		quad_ev = &ev[si3474_chan_quad(chan[i])];
 +		over_current |= si3474_chan_over_current(quad_ev, chan[i]);
 +		power_change |= quad_ev->power &
 +				(CHAN_BIT(chan[i]) | CHAN_UPPER_BIT(chan[i]));
++		chan_class = quad_ev->class_detect & CHAN_UPPER_BIT(chan[i]);
++		chan_dis = quad_ev->pcut & CHAN_UPPER_BIT(chan[i]);
++
++		/* CLASS_DONE and DISCONNECTION latch independently, so both
++		 * can be set if the PD was unplugged and replugged before the
++		 * events were read.  The power good state resolves the
++		 * conflict, which the core rejects for a single PI.  Keep the
++		 * classification on a status read error, as a stuck-off port
++		 * is worse than a ghost delivery.
++		 */
++		if (chan_class && chan_dis) {
++			if (!si3474_chan_pgood(priv, chan[i]))
++				chan_class = false;
++			else
++				chan_dis = false;
++		}
++		classification |= chan_class;
++		disconnection |= chan_dis;
++	}
++
++	/* The per-channel resolution above assumes the two channels of a
++	 * 4-pair PI reflect the same PD.  If they disagreed, the PI can still
++	 * carry both CLASSIFICATION and DISCONNECTION, which the core rejects
++	 * for a single PI.  Fall back to the PI power good state, keeping the
++	 * classification on a status read error.
++	 */
++	if (classification && disconnection) {
++		if (!si3474_pi_pgood(priv, chan[0], chan[1]))
++			classification = false;
++		else
++			disconnection = false;
 +	}
 +
 +	if (over_current) {
@@ -220,7 +294,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		notifs[id] |= ETHTOOL_PSE_EVENT_OVER_CURRENT;
 +	}
 +
-+	if (over_current || power_change)
++	if (classification)
++		notifs[id] |= ETHTOOL_C33_PSE_EVENT_CLASSIFICATION;
++	if (disconnection)
++		notifs[id] |= ETHTOOL_C33_PSE_EVENT_DISCONNECTION;
++
++	if (over_current || classification || disconnection || power_change)
 +		set_bit(id, notifs_mask);
 +}
 +
@@ -250,14 +329,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		.name = "si3474-irq",
 +		.map_event = si3474_map_event,
 +	};
-+	struct si3474_events ev;
 +	int quad, ret;
 +
 +	for (quad = 0; quad < 2; quad++) {
-+		ret = si3474_events_read(priv->client[quad], &ev);
-+		if (ret)
-+			return ret;
-+
 +		ret = i2c_smbus_write_byte_data(priv->client[quad],
 +						INTERRUPT_MASK_REG,
 +						SI3474_INT_MASK);
@@ -271,7 +345,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct pse_controller_ops si3474_ops = {
  	.setup_pi_matrix = si3474_setup_pi_matrix,
  	.pi_enable = si3474_pi_enable,
-@@ -559,7 +727,10 @@ static int si3474_i2c_probe(struct i2c_c
+@@ -559,7 +799,10 @@ static int si3474_i2c_probe(struct i2c_c
  		return ret;
  	}
  
