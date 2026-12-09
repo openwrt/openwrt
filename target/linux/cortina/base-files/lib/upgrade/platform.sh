@@ -66,18 +66,25 @@ almondplus_sb_body() {
 	csmi_zero 4
 }
 
+almondplus_file_md5() {
+	local md5
+
+	md5=$(md5sum < "$1") || return 1
+	echo "${md5%% *}"
+}
+
 almondplus_sb_image() {
 	local body="$1.body"
 	local md5
 
-	almondplus_sb_body > "$body"
-	md5=$(md5sum "$body" | cut -d' ' -f1)
+	almondplus_sb_body > "$body" || return 1
+	md5=$(almondplus_file_md5 "$body") || return 1
 	{
 		csmi_u32 $CSMI_SB_MAGIC
 		csmi_u32 $CSMI_SB_SIZE
 		csmi_hex "$md5"
 		cat "$body"
-	} > "$1"
+	} > "$1" || return 1
 	rm -f "$body"
 }
 
@@ -92,7 +99,8 @@ almondplus_kernel_md5() {
 	echo "${md5%% *}"
 }
 
-almondplus_prepare_sb0() {
+almondplus_prepare_sb0() (
+	set -o pipefail
 	local mtd="$1" sb="$2" magic size flag md5
 
 	rm -f "$sb.new" || return 1
@@ -103,12 +111,14 @@ almondplus_prepare_sb0() {
 	[ "$magic" = "44113761" ] || return 1
 	size=$(dd if="$sb" bs=4 skip=1 count=1 2>/dev/null | hexdump -e '1/4 "%u"')
 	[ "$size" = "$CSMI_SB_SIZE" ] || return 1
-	md5=$(dd if="$sb" bs=1 skip=24 2>/dev/null | md5sum | cut -d' ' -f1)
+	md5=$(dd if="$sb" bs=1 skip=24 2>/dev/null | md5sum) || return 1
+	md5=${md5%% *}
 	[ "$(dd if="$sb" bs=1 skip=8 count=16 2>/dev/null | hexdump -v -e '16/1 "%02x"')" = "$md5" ] || {
 		echo "sb0 checksum mismatch, refusing to rewrite it"
 		return 1
 	}
-	flag=$(dd if="$sb" bs=1 skip=24 count=1 2>/dev/null | hexdump -e '1/1 "%d"')
+	flag=$(dd if="$sb" bs=1 skip=24 count=1 2>/dev/null | hexdump -e '1/1 "%d"') || return 1
+	[ -n "$flag" ] || return 1
 	[ $((flag & 4)) -ne 0 ] || return 0
 	flag=$(((flag & ~4) | 2))
 	{
@@ -118,7 +128,7 @@ almondplus_prepare_sb0() {
 		printf "\\$(printf %03o $flag)"
 		cat "$sb.tail"
 	} > "$sb.body" || return 1
-	md5=$(md5sum "$sb.body" | cut -d' ' -f1)
+	md5=$(almondplus_file_md5 "$sb.body") || return 1
 	{
 		csmi_u32 $CSMI_SB_MAGIC
 		csmi_u32 $CSMI_SB_SIZE
@@ -127,16 +137,17 @@ almondplus_prepare_sb0() {
 	} > "$sb.new" || return 1
 	[ "$(wc -c < "$sb.new")" -eq "$CSMI_SB_SIZE" ] || return 1
 	rm -f "$sb" "$sb.tail" "$sb.body"
-}
+)
 
 almondplus_fix_sb0() {
-	local mtd="$1" sb="$2" md5 try
+	local mtd="$1" sb="$2" md5 actual try
 
 	[ -f "$sb" ] || return 0
-	md5=$(md5sum "$sb" | cut -d' ' -f1)
+	md5=$(almondplus_file_md5 "$sb") || return 1
 	for try in 1 2 3; do
 		if mtd write "$sb" sb0 &&
-		   [ "$(almondplus_kernel_md5 "$mtd" "$CSMI_SB_SIZE")" = "$md5" ]; then
+		   actual=$(almondplus_kernel_md5 "$mtd" "$CSMI_SB_SIZE") &&
+		   [ "$actual" = "$md5" ]; then
 			return 0
 		fi
 		echo "sb0 could not be written and verified (attempt $try)"
@@ -201,14 +212,13 @@ almondplus_write_root() {
 almondplus_upgrade() {
 	local file="$1" work="$2"
 	local kernel="$work/kernel" sb0="$work/sb0" sb1="$work/sb1"
-	local size mtd sb0_mtd sb1_mtd md5
+	local size mtd sb0_mtd sb1_mtd md5 actual
 
 	size=$(almondplus_root_size "$file") || return 1
 	tar xOf "$file" "$ALMONDPLUS_IMAGE_DIR/kernel" > "$kernel" || return 1
 	SB_KERNEL_SIZE=$(wc -c < "$kernel")
 	almondplus_check_kernel_size "$SB_KERNEL_SIZE" || return 1
-	SB_KERNEL_MD5=$(md5sum "$kernel") || return 1
-	SB_KERNEL_MD5=${SB_KERNEL_MD5%% *}
+	SB_KERNEL_MD5=$(almondplus_file_md5 "$kernel") || return 1
 
 	# Validate and prepare both CSMI descriptors before any flash write.
 	sb0_mtd=$(find_mtd_index sb0)
@@ -219,17 +229,20 @@ almondplus_upgrade() {
 	almondplus_sb_image "$sb1" || return 1
 	[ "$(wc -c < "$sb1")" -eq "$CSMI_SB_SIZE" ] || return 1
 
+	md5=$(almondplus_file_md5 "$sb1") || return 1
+
 	# Leave the boot partitions alone if the UBI update fails.
 	almondplus_write_root "$file" "$size" || return 1
 	mtd write "$kernel" kernel || return 1
-	if [ "$(almondplus_kernel_md5 "$mtd" "$SB_KERNEL_SIZE")" != "$SB_KERNEL_MD5" ]; then
+	if ! actual=$(almondplus_kernel_md5 "$mtd" "$SB_KERNEL_SIZE") ||
+	   [ "$actual" != "$SB_KERNEL_MD5" ]; then
 		echo "kernel readback mismatch, not updating the superblock"
 		return 1
 	fi
 
-	md5=$(md5sum "$sb1") || return 1
 	mtd write "$sb1" sb1 || return 1
-	if [ "$(almondplus_kernel_md5 "$sb1_mtd" "$CSMI_SB_SIZE")" != "${md5%% *}" ]; then
+	if ! actual=$(almondplus_kernel_md5 "$sb1_mtd" "$CSMI_SB_SIZE") ||
+	   [ "$actual" != "$md5" ]; then
 		echo "sb1 readback mismatch, not changing the active superblock"
 		return 1
 	fi
