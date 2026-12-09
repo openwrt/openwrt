@@ -449,10 +449,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6908,6 +6919,20 @@ static int sme_check_sa_query_timeout(st
+@@ -6908,6 +6919,22 @@ static int sme_check_sa_query_timeout(st
  }
  
  
++#ifdef CONFIG_OCV
 +static int sme_sa_query_channel_info(struct wpa_supplicant *wpa_s,
 +				     struct wpa_channel_info *ci)
 +{
@@ -465,12 +466,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	return 0;
 +}
++#endif /* CONFIG_OCV */
 +
 +
  static void sme_send_sa_query_req(struct wpa_supplicant *wpa_s,
  				  const u8 *trans_id)
  {
-@@ -6927,7 +6952,7 @@ static void sme_send_sa_query_req(struct
+@@ -6927,7 +6954,7 @@ static void sme_send_sa_query_req(struct
  	if (wpa_sm_ocv_enabled(wpa_s->wpa)) {
  		struct wpa_channel_info ci;
  
@@ -479,7 +481,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_WARNING,
  				   "Failed to get channel info for OCI element in SA Query Request frame");
  			return;
-@@ -7017,6 +7042,7 @@ static void sme_stop_sa_query(struct wpa
+@@ -7017,6 +7044,7 @@ static void sme_stop_sa_query(struct wpa
  	os_free(wpa_s->sme.sa_query_trans_id);
  	wpa_s->sme.sa_query_trans_id = NULL;
  	wpa_s->sme.sa_query_count = 0;
@@ -487,7 +489,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -7055,23 +7081,145 @@ void sme_event_unprot_disconnect(struct
+@@ -7055,23 +7083,145 @@ void sme_event_unprot_disconnect(struct
  }
  
  
@@ -638,7 +640,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -7161,6 +7309,7 @@ static void sme_process_sa_query_respons
+@@ -7161,6 +7311,7 @@ static void sme_process_sa_query_respons
  	wpa_dbg(wpa_s, MSG_DEBUG, "SME: Reply to pending SA Query received "
  		"from " MACSTR, MAC2STR(sa));
  	sme_stop_sa_query(wpa_s);
