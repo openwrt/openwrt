@@ -35,7 +35,6 @@
 # In 2 and 6, if nohostroute != 1, when the current endpoint is in ips, rebuild the host routes.
 
 . /lib/functions.sh
-. /lib/netifd/netifd-proto.sh
 
 IFACE=$1
 [ -n "$IFACE" ] || {
@@ -69,7 +68,7 @@ check_ip() {
 
 	for ip in $2; do
 		[ "$ip" = "$1" ] || continue
-		if [ "$nohostroute" != 1 ] && ! proto_add_host_dependency "$IFACE" "$1" "$tunlink" "$cfg"; then
+		if [ "$nohostroute" != 1 ] && ! wireguard_up_route "$IFACE" "$1" "$tunlink" "$cfg"; then
 			logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: failed to rebuild the endpoint $1 host routes, will retry next time"
 			# Don't return 1 here, otherwise 2, 6 will reach the later wg set.
 			return 0

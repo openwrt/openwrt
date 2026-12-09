@@ -1,0 +1,5 @@
+#!/bin/sh
+. /lib/netifd/netifd-proto.sh
+
+[ -n "$1" ] && [ -n "$2" ] && [ -n "$4" ] || exit 1
+proto_add_host_dependency "$1" "$2" "$3" "$4"; exit $?
