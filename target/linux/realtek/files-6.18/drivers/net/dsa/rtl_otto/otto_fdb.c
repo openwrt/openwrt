@@ -217,14 +217,16 @@ static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
 /* Add an L2 nexthop entry for the L3 routing system / PIE forwarding in the SoC
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
+ * @port is the port the gateway's device stands for, negative if it has none
  * Called from the L3 layer
  * Its L2 index is filled into nh->l2_id
  */
-int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, int port)
 {
 	struct otto_l2_entry e = {};
 	u64 seed = priv->r->l2_hash_seed(nh->mac, nh->rvid);
 	struct otto_l2_hold *h;
+	bool alone;
 	int idx;
 
 	pr_debug("%s searching for %08llx vid %d, seed: %016llx\n",
@@ -235,16 +237,20 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 	 */
 	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find(priv, seed, &e);
+	/* A host cannot move off a port in no bridge and no LAG */
+	alone = port >= 0 && !priv->ports[port].bridged && !(priv->lagmembers & BIT_ULL(port));
+
+	idx = alone ? otto_l2_find_slot(priv, seed, &e) : otto_l2_find(priv, seed, &e);
 
 	/* With a next hop that has no port, an RTL930x delivers every forwarded
 	 * frame twice, once from the switch and once from the Linux stack, and
-	 * an RTL839x cuts the gateway off from the switch. A row invented here
-	 * would be static, and nothing would replace it: dsa_user_fdb_event()
-	 * drops an address the software bridge learns on an offloaded port
-	 * before the driver sees it. The caller traps the route and lets the
-	 * switch learn the address. So it does for an address in a CAM entry
-	 * the next hops cannot name.
+	 * an RTL839x cuts the gateway off from the switch. A row invented for a
+	 * bridge port would be static, and nothing would replace it:
+	 * dsa_user_fdb_event() drops an address the software bridge learns on
+	 * an offloaded port before the driver sees it. The caller traps the
+	 * route and lets the switch learn the address. So it does for an
+	 * address in a CAM entry the next hops cannot name, and with no row
+	 * free.
 	 */
 	if (idx < 0 || !otto_l2_nexthop_reaches(priv, idx)) {
 		otto_fdb_nexthop_release(priv, nh);
@@ -260,11 +266,29 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 			return PTR_ERR(h);
 
 		h->routes++;
+		nh->l2_id = idx;
+		nh->l2_seed = seed;
 		nh->l2_hold = h->gen;
 	}
 
-	nh->l2_id = idx;
-	nh->l2_seed = seed;
+	/* Nothing learns or refreshes the address on a port that is alone, and
+	 * an entry with a port only stays while it is static. The route that
+	 * gives up the last hold removes it.
+	 */
+	if (alone && !h->fdb && (!e.valid || !e.is_static || e.port != port)) {
+		/* The entry is one per address and VID, not per port. Another
+		 * route through it, or an address learnt on another port,
+		 * would follow it here, so this route stays with the CPU.
+		 */
+		if (e.valid && e.port != port &&
+		    (h->routes > 1 || (!e.is_static && e.port != priv->r->port_ignore))) {
+			otto_fdb_nexthop_release(priv, nh);
+			return -EBUSY;
+		}
+		otto_fdb_uc_entry_setup(&e, port, nh->rvid, nh->mac);
+		otto_l2_write(priv, idx, &e);
+	}
+
 	nh->port = e.port;
 	nh->rvid = e.rvid;
 	nh->dev_id = e.stack_dev;
@@ -320,6 +344,30 @@ void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh
 	guard(mutex)(&priv->reg_mutex);
 
 	otto_fdb_nexthop_release(priv, nh);
+}
+
+/* The entries written for next hops on @port, which joins a bridge or a LAG,
+ * go back to the switch to age and learn
+ */
+void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
+{
+	struct otto_l2_hold *h;
+	unsigned long row;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	xa_for_each(&priv->l2_holds, row, h) {
+		struct otto_l2_entry e = {};
+
+		if (!h->routes || h->fdb)
+			continue;
+
+		if (!otto_l2_holds(priv, h->row, h->seed, &e) || !e.is_static || e.port != port)
+			continue;
+
+		e.is_static = false;
+		otto_l2_write(priv, h->row, &e);
+	}
 }
 
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
