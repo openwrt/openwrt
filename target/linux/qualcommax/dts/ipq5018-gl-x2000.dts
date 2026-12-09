@@ -36,7 +36,7 @@
 		compatible = "pwm-fan";
 		pinctrl-0 = <&fan_pins>;
 		pinctrl-names = "default";
-		cooling-levels = <36 128 192 255>;
+		cooling-levels = <36 44 52 64 80 104 128 160 255>;
 		#cooling-cells = <2>;
 		fan-supply = <&fan_vreg>;
 		pwms = <&pwm 3 40000 0>;
@@ -152,39 +152,94 @@
 
 /* without a cooling-map the thermal core leaves the fan at full speed */
 &{/thermal-zones/cpu-thermal/trips} {
-	cpu_trip_active_low: active-low {
+	cpu_trip_active0: active-0 {
+		temperature = <50000>;
+		hysteresis = <3000>;
+		type = "active";
+	};
+
+	cpu_trip_active1: active-1 {
 		temperature = <55000>;
-		hysteresis = <5000>;
+		hysteresis = <3000>;
 		type = "active";
 	};
 
-	cpu_trip_active_med: active-med {
+	cpu_trip_active2: active-2 {
+		temperature = <60000>;
+		hysteresis = <3000>;
+		type = "active";
+	};
+
+	cpu_trip_active3: active-3 {
+		temperature = <65000>;
+		hysteresis = <3000>;
+		type = "active";
+	};
+
+	cpu_trip_active4: active-4 {
+		temperature = <70000>;
+		hysteresis = <3000>;
+		type = "active";
+	};
+
+	cpu_trip_active5: active-5 {
 		temperature = <75000>;
-		hysteresis = <5000>;
+		hysteresis = <3000>;
 		type = "active";
 	};
 
-	cpu_trip_active_high: active-high {
+	cpu_trip_active6: active-6 {
+		temperature = <85000>;
+		hysteresis = <3000>;
+		type = "active";
+	};
+
+	cpu_trip_active7: active-7 {
 		temperature = <95000>;
-		hysteresis = <5000>;
+		hysteresis = <3000>;
 		type = "active";
 	};
 };
 
 &{/thermal-zones/cpu-thermal/cooling-maps} {
-	fan-active-low {
-		trip = <&cpu_trip_active_low>;
+	fan-active-0 {
+		trip = <&cpu_trip_active0>;
 		cooling-device = <&fan 1 1>;
 	};
 
-	fan-active-med {
-		trip = <&cpu_trip_active_med>;
+	fan-active-1 {
+		trip = <&cpu_trip_active1>;
 		cooling-device = <&fan 2 2>;
 	};
 
-	fan-active-high {
-		trip = <&cpu_trip_active_high>;
+	fan-active-2 {
+		trip = <&cpu_trip_active2>;
 		cooling-device = <&fan 3 3>;
+	};
+
+	fan-active-3 {
+		trip = <&cpu_trip_active3>;
+		cooling-device = <&fan 4 4>;
+	};
+
+	fan-active-4 {
+		trip = <&cpu_trip_active4>;
+		cooling-device = <&fan 5 5>;
+	};
+
+	fan-active-5 {
+		trip = <&cpu_trip_active5>;
+		cooling-device = <&fan 6 6>;
+	};
+
+	fan-active-6 {
+		trip = <&cpu_trip_active6>;
+		cooling-device = <&fan 7 7>;
+	};
+
+	fan-active-7 {
+		trip = <&cpu_trip_active7>;
+		cooling-device = <&fan 8 8>;
 	};
 };
 
