@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -1176,6 +1176,9 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1178,6 +1178,9 @@ static size_t hostapd_probe_resp_elems_l
  	}
  
  	buflen += he_elem_len(hapd);
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
-@@ -1383,6 +1386,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1385,6 +1388,7 @@ static u8 * hostapd_probe_resp_fill_elem
  
  		pos = hostapd_eid_he_capab(hapd, pos, IEEE80211_MODE_AP);
  		pos = hostapd_eid_he_operation(hapd, pos);
@@ -237,7 +237,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, pos);
-@@ -2950,8 +2954,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2952,8 +2956,9 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  

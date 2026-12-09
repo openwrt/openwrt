@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -872,6 +872,40 @@ static u8 * hostapd_eid_supported_op_cla
+@@ -874,6 +874,40 @@ static u8 * hostapd_eid_supported_op_cla
  }
  
  
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  ieee802_11_build_ap_params_mbssid(struct hostapd_data *hapd,
  				  struct wpa_driver_ap_params *params)
-@@ -925,8 +959,14 @@ ieee802_11_build_ap_params_mbssid(struct
+@@ -927,8 +961,14 @@ ieee802_11_build_ap_params_mbssid(struct
  				 &rnr_elem_count, rnr_elem_offset, rnr_len,
  				 ends);
  
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	params->mbssid.mbssid_elem = elem;
  	params->mbssid.mbssid_elem_len = end - elem;
  	params->mbssid.mbssid_elem_count = elem_count;
-@@ -1405,13 +1445,16 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1407,13 +1447,16 @@ static u8 * hostapd_probe_resp_fill_elem
  }
  
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	return capab_info;
-@@ -1459,7 +1502,8 @@ static void hostapd_gen_probe_resp(struc
+@@ -1461,7 +1504,8 @@ static void hostapd_gen_probe_resp(struc
  
  	/* hardware or low-level driver will setup seq_ctrl and timestamp */
  	params->resp->u.probe_resp.capab_info =
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	pos = hostapd_probe_resp_fill_elems(hapd_probed, params,
  					    params->resp->u.probe_resp.variable,
-@@ -2773,7 +2817,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2775,7 +2819,7 @@ int ieee802_11_build_ap_params(struct ho
  		host_to_le16(hapd->iconf->beacon_int);
  
  	/* hardware or low-level driver will setup seq_ctrl and timestamp */
@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	head->u.beacon.capab_info = host_to_le16(capab_info);
  	pos = &head->u.beacon.variable[0];
  
-@@ -3127,6 +3171,9 @@ void ieee802_11_free_ap_params(struct wp
+@@ -3129,6 +3173,9 @@ void ieee802_11_free_ap_params(struct wp
  	params->mbssid.rnr_elem = NULL;
  	os_free(params->mbssid.rnr_elem_offset);
  	params->mbssid.rnr_elem_offset = NULL;
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_FILS
  	os_free(params->fd_frame_tmpl);
  	params->fd_frame_tmpl = NULL;
-@@ -3222,6 +3269,23 @@ static void hostapd_beacon_param_update(
+@@ -3224,6 +3271,23 @@ static void hostapd_beacon_param_update(
  }
  
  
@@ -169,7 +169,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct wpa_driver_ap_params params;
-@@ -3269,6 +3333,7 @@ static int __ieee802_11_set_beacon(struc
+@@ -3271,6 +3335,7 @@ static int __ieee802_11_set_beacon(struc
  #endif /* CONFIG_IEEE80211AX */
  
  	hostapd_beacon_param_update(hapd);
@@ -177,7 +177,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
-@@ -3837,6 +3902,25 @@ fail:
+@@ -3839,6 +3904,25 @@ fail:
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct hostapd_iface *iface = hapd->iface;
-@@ -3854,6 +3938,8 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3856,6 +3940,8 @@ int ieee802_11_set_beacon(struct hostapd
  	if (ret != 0)
  		return ret;
  
@@ -212,7 +212,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!iface->interfaces || iface->interfaces->count <= 1)
  		return 0;
  
-@@ -3885,8 +3971,10 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3887,8 +3973,10 @@ int ieee802_11_set_beacon(struct hostapd
  #endif /* CONFIG_IEEE80211BE */
  
  			if (other->bss[i] && other->bss[i]->started &&

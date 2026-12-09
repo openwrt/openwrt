@@ -520,7 +520,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2755,6 +2755,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2757,6 +2757,10 @@ int ieee802_11_build_ap_params(struct ho
  
  	tail_len += he_elem_len(hapd);
  
@@ -531,7 +531,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		tail_len += hostapd_eid_eht_capab_len(hapd, IEEE80211_MODE_AP);
-@@ -2937,6 +2941,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2939,6 +2943,10 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -542,7 +542,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
  		if (cca_pos != tailpos)
-@@ -3302,6 +3310,9 @@ static int __ieee802_11_set_beacon(struc
+@@ -3304,6 +3312,9 @@ static int __ieee802_11_set_beacon(struc
  #ifdef CONFIG_IEEE80211BE
  	bool was_set = hapd->beacon_set_done;
  #endif /* CONFIG_IEEE80211BE */
@@ -552,7 +552,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (hostapd_beacon_held(hapd))
  		return 0;
-@@ -3336,6 +3347,10 @@ static int __ieee802_11_set_beacon(struc
+@@ -3338,6 +3349,10 @@ static int __ieee802_11_set_beacon(struc
  	hostapd_beacon_param_update(hapd);
  	hostapd_mbssid_param_update(hapd);
  
@@ -563,7 +563,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
  
-@@ -3450,6 +3465,11 @@ static int __ieee802_11_set_beacon(struc
+@@ -3452,6 +3467,11 @@ static int __ieee802_11_set_beacon(struc
  	else
  		ret = 0;
  

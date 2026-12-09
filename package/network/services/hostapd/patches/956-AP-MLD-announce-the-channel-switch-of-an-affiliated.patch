@@ -26,6 +26,13 @@ took the switch, and lose it with the beacon update at the end of the
 switch. These beacon updates skip a partner link that counts a channel
 switch or a colour change of its own.
 
+IEEE Std 802.11-2024, 11.38.4 and IEEE Std 802.11be-2024, 35.15.3 ask
+for the Wide Bandwidth Channel Switch and Bandwidth Indication
+subelements in the same frame as a CSA or ECSA element of a wider or
+punctured channel. Every profile with the CSA and ECSA elements, partial
+or complete, also carries the Channel Switch Wrapper element of the
+switching AP after its ECSA element, where the new channel asks for one.
+
 After the target switch time, 35.3.11 keeps only the Max Channel Switch
 Time element in the profile until the switching AP resumes on the new
 channel, and has the Reduced Neighbor Report name the target operating
@@ -60,17 +67,18 @@ that takes the attribute with beacons only keep the start count.
 
 35.3.3.3 asks for the elements of 35.3.11 in the complete profile of a
 reported AP in a (Re)Association Response frame. Put the three elements
-of a switching link, or the Max Channel Switch Time element alone after
-the target switch time, after the elements of Table 9-65 and before the
-Non-Inheritance element. A Link Reconfiguration Response frame does not
-carry them. hostapd writes a count that it estimates from the start of
-the switch, one less for each beacon interval, which can be one off
-since it does not know the TBTT of the link. It keeps the position of
-each counter with the profile, maps it through the fragmentation of the
-Per-STA Profile subelement and of the Multi-Link element, and gives the
-offsets with the frame to send_mlme as for a Probe Response frame, so
-that the driver writes the count of the most recent TBTT. A FILS
-response keeps the estimate: its AEAD covers the counters.
+and the Channel Switch Wrapper element of a switching link, or the Max
+Channel Switch Time element alone after the target switch time, after
+the elements of Table 9-65 and before the Non-Inheritance element. A
+Link Reconfiguration Response frame does not carry them. hostapd writes
+a count that it estimates from the start of the switch, one less for
+each beacon interval, which can be one off since it does not know the
+TBTT of the link. It keeps the position of each counter with the
+profile, maps it through the fragmentation of the Per-STA Profile
+subelement and of the Multi-Link element, and gives the offsets with the
+frame to send_mlme as for a Probe Response frame, so that the driver
+writes the count of the most recent TBTT. A FILS response keeps the
+estimate: its AEAD covers the counters.
 
 Set All Updates Included in the MLD Parameters of the Reduced Neighbor
 Report entry of the switching AP (35.3.10) while the latest increment of
@@ -89,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -702,6 +702,138 @@ static u8 * hostapd_eid_max_cs_time(stru
+@@ -702,6 +702,140 @@ static u8 * hostapd_eid_max_cs_time(stru
  }
  
  
@@ -115,8 +123,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* While an affiliated AP of the AP MLD switches its channel, the Per-STA
 + * Profile of that AP carries its CSA, ECSA and Max Channel Switch Time
 + * elements, and the last alone after the target switch time (IEEE Std
-+ * 802.11be-2024, 35.3.11). counter gets the Channel Switch Count of each
-+ * element written. */
++ * 802.11be-2024, 35.3.11). The Channel Switch Wrapper element of that AP
++ * goes with the CSA and ECSA elements, as IEEE Std 802.11-2024, 11.38.4 and
++ * IEEE Std 802.11be-2024, 35.15.3 ask for its subelements in the same frame.
++ * counter gets the Channel Switch Count of each element written. */
 +u8 * hostapd_eid_ml_cs(struct hostapd_data *link_bss, u8 *eid, u8 **counter)
 +{
 +	u8 *end;
@@ -130,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		end = hostapd_eid_ecsa(link_bss, eid);
 +		if (end != eid && counter)
 +			counter[n++] = end - 1;
-+		eid = end;
++		eid = hostapd_eid_chsw_wrapper(link_bss, end);
 +	}
 +
 +	return hostapd_eid_max_cs_time(link_bss, eid);
@@ -228,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_eid_supported_op_classes(struct hostapd_data *hapd, u8 *eid)
  {
  	u8 op_class, channel;
-@@ -888,6 +1020,8 @@ struct probe_resp_params {
+@@ -888,6 +1022,8 @@ struct probe_resp_params {
  	size_t resp_len;
  	u8 *csa_pos;
  	u8 *ecsa_pos;
@@ -237,7 +247,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const u8 *known_bss;
  	u8 known_bss_len;
  
-@@ -914,6 +1048,59 @@ static void hostapd_free_probe_resp_para
+@@ -914,6 +1050,59 @@ static void hostapd_free_probe_resp_para
  }
  
  
@@ -297,7 +307,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_probe_resp_elems_len(struct hostapd_data *hapd,
  					   struct probe_resp_params *params)
  {
-@@ -957,19 +1144,19 @@ static size_t hostapd_probe_resp_elems_l
+@@ -957,19 +1146,19 @@ static size_t hostapd_probe_resp_elems_l
  			buflen += EHT_OPER_DISABLED_SUBCHAN_BITMAP_SIZE;
  
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -322,7 +332,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				hapd, params->mld_info, false, !params->req);
  
  			/* For Max Channel Switch Time element during channel
-@@ -1011,6 +1198,28 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1011,6 +1200,28 @@ static size_t hostapd_probe_resp_elems_l
  }
  
  
@@ -351,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_probe_resp_fill_elems(struct hostapd_data *hapd,
  					  struct probe_resp_params *params,
  					  u8 *pos, size_t len)
-@@ -1018,6 +1227,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1018,6 +1229,7 @@ static u8 * hostapd_probe_resp_fill_elem
  	struct hostapd_data *hapd_probed;
  	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd) ||
  		(!params->offload && params->ssid_bss != hapd);
@@ -359,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *csa_pos;
  	u8 *epos;
  
-@@ -1112,8 +1322,9 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1112,8 +1324,9 @@ static u8 * hostapd_probe_resp_fill_elem
  
  	pos = hostapd_eid_chsw_wrapper(hapd, pos);
  
@@ -370,7 +380,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	pos = hostapd_eid_fils_indic(hapd, pos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -1145,19 +1356,20 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1145,19 +1358,20 @@ static u8 * hostapd_probe_resp_fill_elem
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -400,7 +410,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		pos = hostapd_eid_eht_capab(hapd, pos, IEEE80211_MODE_AP);
-@@ -1990,10 +2202,13 @@ void handle_probe_req(struct hostapd_dat
+@@ -1990,10 +2204,13 @@ void handle_probe_req(struct hostapd_dat
  				params.ecsa_pos - (u8 *) params.resp;
  	}
  
@@ -415,7 +425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ret < 0)
  		wpa_printf(MSG_INFO, "handle_probe_req: send failed");
-@@ -2408,7 +2623,8 @@ static u8 * hostapd_gen_fils_discovery(s
+@@ -2408,7 +2625,8 @@ static u8 * hostapd_gen_fils_discovery(s
  	/* Fill in the Length field value */
  	*length_pos = pos - (length_pos + 1);
  
@@ -425,7 +435,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* FILS Indication element */
  	if (buf_len) {
-@@ -2461,6 +2677,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2461,6 +2679,7 @@ int ieee802_11_build_ap_params(struct ho
  	u16 capab_info;
  	u8 *pos, *tailpos, *tailend, *csa_pos;
  	bool complete = false;
@@ -433,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* NEED_AP_MLME */
  
  	os_memset(params, 0, sizeof(*params));
-@@ -2508,6 +2725,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2508,6 +2727,7 @@ int ieee802_11_build_ap_params(struct ho
  		 */
  		if (hapd->conf->mld_ap) {
  			tail_len += 256;
@@ -441,7 +451,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			tail_len +=
  				hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  
-@@ -2655,8 +2873,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2655,8 +2875,9 @@ int ieee802_11_build_ap_params(struct ho
  
  	tailpos = hostapd_eid_chsw_wrapper(hapd, tailpos);
  
@@ -452,7 +462,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	tailpos = hostapd_eid_fils_indic(hapd, tailpos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -2688,10 +2907,18 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2688,10 +2909,18 @@ int ieee802_11_build_ap_params(struct ho
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
@@ -1493,13 +1503,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (start_bss_index == bss_index)
 --- a/src/ap/beacon.h
 +++ b/src/ap/beacon.h
-@@ -43,7 +43,22 @@ u8 * hostapd_eid_vendor_elems(struct hos
+@@ -43,7 +43,26 @@ u8 * hostapd_eid_vendor_elems(struct hos
  size_t hostapd_eid_vendor_elems_len(struct hostapd_data *hapd, u32 frame_type,
  				    bool is_p2p);
  
 +#ifdef CONFIG_IEEE80211BE
-+/* CSA, ECSA, Max Channel Switch Time */
-+#define HOSTAPD_ML_CS_ELEMS_MAX_LEN (5 + 6 + 6)
++/* Channel Switch Wrapper with the Wide Bandwidth Channel Switch and Bandwidth
++ * Indication subelements */
++#define HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN (2 + 5 + 9)
++/* CSA, ECSA, Channel Switch Wrapper, Max Channel Switch Time */
++#define HOSTAPD_ML_CS_ELEMS_MAX_LEN \
++	(5 + 6 + HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN + 6)
 +
 +bool hostapd_ml_cs_profile_link(struct hostapd_data *hapd,
 +				struct hostapd_data *link_bss);

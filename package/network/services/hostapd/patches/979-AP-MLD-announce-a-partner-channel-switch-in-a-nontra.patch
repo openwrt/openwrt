@@ -18,9 +18,12 @@ the profile and keeps them at the count of the switching link.
 
 The profile grows by one Per-STA Profile for the length of the switch.
 Reserve room for one in the length of the Multiple BSSID element, from
-the configuration and the driver of the BSS alone, as for the TID-To-Link
-Mapping element, so that a switch does not move the profile to another
-element or change the count of EMA elements.
+the configuration of the AP MLD and the driver of the BSS alone, as for
+the TID-To-Link Mapping element, so that a switch does not move the
+profile to another element or change the count of EMA elements. The room
+holds a Channel Switch Wrapper element only where a partner link is in
+the 5 GHz or 6 GHz band, the only bands whose new channel that element
+describes.
 
 A Probe Response frame carries a profile that the Known BSSID element of
 the request names while a partner link of its AP MLD switches, so that
@@ -45,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool hostapd_ml_cs_profiles_capable(struct hostapd_data *hapd)
  {
  	return hapd->conf->mld_ap && hapd->mld &&
-@@ -749,9 +746,9 @@ u8 * hostapd_eid_ml_cs(struct hostapd_da
+@@ -751,9 +748,9 @@ u8 * hostapd_eid_ml_cs(struct hostapd_da
  /* A partial profile holds only the elements of the switch, with no Capability
   * Information field (35.3.4.4). A link of complete_links has its complete
   * profile, with those elements, in the same Basic Multi-Link element. */
@@ -58,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *link_bss;
  
-@@ -826,7 +823,7 @@ void hostapd_ml_cs_profiles_offs(const s
+@@ -828,7 +825,7 @@ void hostapd_ml_cs_profiles_offs(const s
  }
  
  
@@ -67,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	wpabuf_free(cs->buf);
  	cs->buf = NULL;
-@@ -1238,16 +1235,19 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1240,16 +1237,19 @@ static size_t hostapd_probe_resp_elems_l
  }
  
  
@@ -92,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!params->mld_info)
  		return;
  
-@@ -1362,7 +1362,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1364,7 +1364,7 @@ static u8 * hostapd_probe_resp_fill_elem
  
  	pos = hostapd_eid_chsw_wrapper(hapd, pos);
  
@@ -103,10 +106,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	pos = hostapd_eid_fils_indic(hapd, pos, 0);
 --- a/src/ap/beacon.h
 +++ b/src/ap/beacon.h
-@@ -46,10 +46,18 @@ size_t hostapd_eid_vendor_elems_len(stru
- #ifdef CONFIG_IEEE80211BE
- /* CSA, ECSA, Max Channel Switch Time */
- #define HOSTAPD_ML_CS_ELEMS_MAX_LEN (5 + 6 + 6)
+@@ -50,10 +50,18 @@ size_t hostapd_eid_vendor_elems_len(stru
+ /* CSA, ECSA, Channel Switch Wrapper, Max Channel Switch Time */
+ #define HOSTAPD_ML_CS_ELEMS_MAX_LEN \
+ 	(5 + 6 + HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN + 6)
 +/* Subelement header, STA Control, STA Info, then the elements */
 +#define HOSTAPD_ML_CS_PROFILE_MAX_LEN (2 + 2 + 1 + HOSTAPD_ML_CS_ELEMS_MAX_LEN)
 +
@@ -229,21 +232,44 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13318,26 +13389,80 @@ static size_t hostapd_mbssid_ttlm(struct
+@@ -13318,26 +13389,106 @@ static size_t hostapd_mbssid_ttlm(struct
  
  	return len;
  }
 +
 +
++/* The largest Per-STA Profile of a switch of a partner link of bss: a Channel
++ * Switch Wrapper element describes a channel of the 5 GHz or 6 GHz band only */
++static size_t hostapd_mbssid_ml_cs_max_len(struct hostapd_data *bss)
++{
++	struct hostapd_data *link_bss;
++
++	if (bss->mld) {
++		for_each_mld_link(link_bss, bss) {
++			enum hostapd_hw_mode mode = link_bss->iconf->hw_mode;
++
++			if (link_bss != bss &&
++			    (mode == HOSTAPD_MODE_IEEE80211A ||
++			     mode == HOSTAPD_MODE_IEEE80211ANY))
++				return HOSTAPD_ML_CS_PROFILE_MAX_LEN;
++		}
++	}
++
++	return HOSTAPD_ML_CS_PROFILE_MAX_LEN -
++		HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN;
++}
++
++
 +/* The reserve keeps a channel switch of a partner link from moving the
-+ * profile to another element; it depends on the BSS alone. Where the profiles
-+ * failed, the length takes the largest profile of each switching link. */
++ * profile to another element; it depends on the configuration of the AP MLD
++ * alone. Where the profiles failed, the length takes the largest profile of
++ * each switching link. */
 +static size_t hostapd_mbssid_ml_cs(struct hostapd_data *bss,
 +				   struct hostapd_ml_cs_profiles *cs,
 +				   size_t *reserve, bool *failed)
 +{
 +	struct hostapd_data *link_bss;
-+	size_t len = 0;
++	size_t len = 0, max_len;
 +
 +	hostapd_ml_cs_profiles_build(bss, cs, 0);
 +	if (cs->buf) {
@@ -257,16 +283,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	*failed = !cs->buf && len;
 +
 +	*reserve = 0;
-+	if (bss->conf->mld_ap &&
-+	    (bss->iface->drv_flags2 & WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN) &&
-+	    len < HOSTAPD_ML_CS_PROFILE_MAX_LEN)
-+		*reserve = HOSTAPD_ML_CS_PROFILE_MAX_LEN - len;
++	if (!bss->conf->mld_ap ||
++	    !(bss->iface->drv_flags2 & WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN))
++		return len;
++
++	max_len = hostapd_mbssid_ml_cs_max_len(bss);
++	if (len < max_len)
++		*reserve = max_len - len;
 +
 +	return len;
 +}
- #endif /* CONFIG_IEEE80211BE */
- 
- 
++#endif /* CONFIG_IEEE80211BE */
++
++
 +/* The parts of a profile that its size builds, for the writer of the profile */
 +struct mbssid_profile_parts {
 +	struct mbssid_vendor vendor;
@@ -282,10 +311,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	wpabuf_free(parts->vendor.elems);
 +#ifdef CONFIG_IEEE80211BE
 +	hostapd_ml_cs_profiles_free(&parts->cs);
-+#endif /* CONFIG_IEEE80211BE */
+ #endif /* CONFIG_IEEE80211BE */
 +}
-+
-+
+ 
+ 
  /* The octets of the profile of bss. Where its Vendor Specific elements failed,
   * the length takes those of bss and a Non-Inheritance entry, the larger of the
 - * two forms of the profile. The length holds the reserve of the profile. */
@@ -312,7 +341,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
  	 * Sublement ID: 1 octet
  	 * Length: 1 octet
-@@ -13391,17 +13516,22 @@ static size_t hostapd_mbssid_profile_len
+@@ -13391,17 +13542,22 @@ static size_t hostapd_mbssid_profile_len
  		nontx_profile_len += wpabuf_len(vendor->elems);
  	if (vendor->failed || vendor->non_inherit)
  		ie_count++;
@@ -339,7 +368,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	nontx_profile_len += hostapd_mbssid_ttlm(bss, tx_bss, frame_type,
  						 ie_count, buf,
-@@ -13412,7 +13542,7 @@ static size_t hostapd_mbssid_profile_len
+@@ -13412,7 +13568,7 @@ static size_t hostapd_mbssid_profile_len
  	if (ie_count || non_inherit_ttlm)
  		nontx_profile_len += 4 + ie_count + 1 + non_inherit_ttlm;
  
@@ -348,7 +377,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13442,17 +13572,16 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13442,17 +13598,16 @@ static size_t hostapd_eid_mbssid_elem_le
  
  	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
  		struct hostapd_data *bss = hapd->iface->bss[i];
@@ -370,7 +399,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
-@@ -13586,27 +13715,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13586,27 +13741,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
  #ifdef CONFIG_IEEE80211BE
  		size_t ttlm_reserve = 0;
  #endif /* CONFIG_IEEE80211BE */
@@ -406,7 +435,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  		}
  		elem_len += profile_len;
-@@ -13687,28 +13816,25 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13687,28 +13842,25 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
  		if (tx_twt)
  			non_inherit_ie[ie_count++] = WLAN_EID_TWT;
