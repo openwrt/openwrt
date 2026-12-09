@@ -345,8 +345,14 @@ function proto_setup(proto) {
 
 				let endpoint = parts[1];
 				let addr_match = match(endpoint, regexp('\\[?([0-9.:a-f]+)\\]?:([0-9]+)'));
-				if (addr_match && length(addr_match) > 1)
-					proto.add_host_dependency(addr_match[1], config.tunlink);
+				if (addr_match && length(addr_match) > 1) {
+					for (let peer in config.peers) {
+						if (peer.public_key == parts[0]) {
+							proto.add_host_dependency(addr_match[1], config.tunlink, peer.section);
+							break;
+						}
+					}
+				}
 			}
 		}
 	}
