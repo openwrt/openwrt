@@ -1,0 +1,85 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211: keep a negotiated TTLM at the end of an
+ advertised one
+
+When an advertised TID-to-link mapping ends, the station makes all
+valid links usable, also where it negotiated a TTLM while the
+advertised one was established. The negotiated mapping then stays valid
+with links in vif->suspended_links that are no longer dormant.
+802.11be-2024 keeps a negotiated TTLM where the newly established
+mapping enables every link of it, which the default mapping does.
+
+Keep the negotiated mapping at the end of an advertised one: only the
+links that it maps no TID to stay dormant and suspended.
+
+Fixes: 8f500fbc6c65 ("wifi: mac80211: process and save negotiated TID to Link mapping request")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8039,10 +8039,26 @@ out:
+ 	return ret;
+ }
+ 
+-/* all TIDs are mapped to all setup links again */
++static u16 ieee80211_neg_ttlm_links(const struct ieee80211_neg_ttlm *neg_ttlm)
++{
++	u16 map = 0;
++	u8 i;
++
++	for (i = 0; i < IEEE80211_TTLM_NUM_TIDS; i++)
++		map |= neg_ttlm->downlink[i] | neg_ttlm->uplink[i];
++
++	return map;
++}
++
++/*
++ * All TIDs are mapped to all setup links again, unless a negotiated TTLM
++ * is in force: its links are a subset of them (802.11be-2024 35.3.7.2.4).
++ */
+ static void ieee80211_adv_ttlm_restore(struct ieee80211_sub_if_data *sdata)
+ {
+ 	bool active = sdata->u.mgd.ttlm_info.active;
++	u64 changed = BSS_CHANGED_MLD_VALID_LINKS;
++	u16 dormant_links = 0;
+ 
+ 	memset(&sdata->u.mgd.ttlm_info, 0, sizeof(sdata->u.mgd.ttlm_info));
+ 	wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
+@@ -8051,11 +8067,19 @@ static void ieee80211_adv_ttlm_restore(s
+ 	if (!active)
+ 		return;
+ 
+-	if (ieee80211_vif_set_links(sdata, sdata->vif.valid_links, 0)) {
++	if (sdata->vif.neg_ttlm.valid) {
++		dormant_links = sdata->vif.valid_links &
++				~ieee80211_neg_ttlm_links(&sdata->vif.neg_ttlm);
++		sdata->vif.suspended_links = dormant_links;
++		changed |= BSS_CHANGED_MLD_TTLM;
++	}
++
++	if (ieee80211_vif_set_links(sdata, sdata->vif.valid_links,
++				    dormant_links)) {
+ 		sdata_info(sdata, "Failed setting valid/dormant links\n");
+ 		return;
+ 	}
+-	ieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_MLD_VALID_LINKS);
++	ieee80211_vif_cfg_change_notify(sdata, changed);
+ }
+ 
+ static void ieee80211_tid_to_link_map_work(struct wiphy *wiphy,
+@@ -8786,12 +8810,9 @@ free:
+ static int ieee80211_apply_neg_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				    struct ieee80211_neg_ttlm neg_ttlm)
+ {
+-	u16 new_active_links, new_dormant_links, new_suspended_links, map = 0;
++	u16 new_active_links, new_dormant_links, new_suspended_links;
++	u16 map = ieee80211_neg_ttlm_links(&neg_ttlm);
+ 	int ret;
+-	u8 i;
+-
+-	for (i = 0; i < IEEE80211_TTLM_NUM_TIDS; i++)
+-		map |= neg_ttlm.downlink[i] | neg_ttlm.uplink[i];
+ 
+ 	/* If there is an active TTLM, unset previously suspended links */
+ 	if (sdata->vif.neg_ttlm.valid)
