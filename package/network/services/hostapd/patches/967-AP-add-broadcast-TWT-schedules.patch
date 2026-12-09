@@ -721,8 +721,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13547,7 +13570,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		struct hostapd_bss_config *tx_conf = tx_bss->conf;
+@@ -13549,7 +13572,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ #endif /* CONFIG_IEEE80211BE */
  		u8 *eid_len_pos;
  		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
 -		u8 ie_count = 0, non_inherit_ie[5];
@@ -730,7 +730,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13650,6 +13673,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13652,6 +13675,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
  		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;

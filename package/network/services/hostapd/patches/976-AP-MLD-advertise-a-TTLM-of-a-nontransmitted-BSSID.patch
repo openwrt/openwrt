@@ -213,18 +213,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13574,6 +13616,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13569,6 +13611,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		struct hostapd_bss_config *conf;
+ #ifdef CONFIG_IEEE80211BE
+ 		struct hostapd_bss_config *tx_conf = tx_bss->conf;
++		size_t ttlm_reserve = 0;
+ #endif /* CONFIG_IEEE80211BE */
+ 		u8 *eid_len_pos;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+@@ -13576,6 +13619,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
 +		bool non_inherit_ttlm = false;
-+#ifdef CONFIG_IEEE80211BE
-+		size_t ttlm_reserve = 0;
-+#endif /* CONFIG_IEEE80211BE */
  		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
-@@ -13687,6 +13733,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13689,6 +13733,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);
@@ -234,7 +239,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  		if (vendor.elems) {
  			os_memcpy(eid, wpabuf_head(vendor.elems),
-@@ -13695,14 +13744,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13697,14 +13744,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			wpabuf_free(vendor.elems);
  		}
  

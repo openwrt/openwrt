@@ -400,9 +400,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (len + nontx_profile_len > 255) {
  			wpa_printf(MSG_DEBUG,
 @@ -13624,27 +13779,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
- #ifdef CONFIG_IEEE80211BE
- 		size_t ttlm_reserve = 0;
- #endif /* CONFIG_IEEE80211BE */
+ 		u16 capab_info;
+ 		u8 mbssindex;
+ 		bool non_inherit_ttlm = false;
 -		struct mbssid_vendor vendor;
 +		struct mbssid_profile_parts parts;
  
