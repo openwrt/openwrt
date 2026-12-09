@@ -105,6 +105,53 @@ legacy_sdcard_upgrade_mode() { # <image> <diskdev>
 	fi
 }
 
+legacy_sdcard_read_le() { # <device> <offset> <bytes>
+	local byte shift=0 val=0
+
+	for byte in $(dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null |
+		      hexdump -v -e '1/1 "%u "'); do
+		val=$((val + (byte << shift)))
+		shift=$((shift + 8))
+	done
+
+	echo "$val"
+}
+
+legacy_sdcard_rootfs_size() { # <device>
+	if [ "$(dd if="$1" bs=4 count=1 2>/dev/null |
+	       hexdump -v -n 4 -e '1/1 "%02x"')" = 68737173 ]; then
+		legacy_sdcard_read_le "$1" 40 8
+		return
+	fi
+
+	[ "$(dd if="$1" bs=1 skip=1024 count=4 2>/dev/null |
+	     hexdump -v -n 4 -e '1/1 "%02x"')" = e2e1f5e0 ] || return 1
+
+	echo $(($(legacy_sdcard_read_le "$1" 1060 4) << \
+		$(legacy_sdcard_read_le "$1" 1036 1)))
+}
+
+# fstools mounts any overlay it finds behind the root filesystem, so one
+# left from the previous image would survive the upgrade
+legacy_sdcard_clear_overlay() {
+	local part start size partdev rootfs_size
+
+	while read part start size; do
+		export_partdevice partdev $part || continue
+		rootfs_size="$(legacy_sdcard_rootfs_size "/dev/$partdev")" || continue
+
+		export EMMC_ROOT_DEV="/dev/$partdev"
+		export EMMC_ROOTFS_BLOCKS=$(((rootfs_size + 511) / 512))
+		# Account for 64KiB ROOTDEV_OVERLAY_ALIGN in libfstools
+		EMMC_ROOTFS_BLOCKS=$(((EMMC_ROOTFS_BLOCKS + 127) & ~127))
+
+		v "Clearing the overlay on $EMMC_ROOT_DEV..."
+		dd if=/dev/zero of="$EMMC_ROOT_DEV" bs=512 \
+			seek=$EMMC_ROOTFS_BLOCKS count=8 conv=fsync
+		return 0
+	done < /tmp/partmap.image
+}
+
 legacy_sdcard_do_upgrade() {
 	local diskdev partdev mode
 
@@ -149,6 +196,8 @@ legacy_sdcard_do_upgrade() {
 		exit 1
 		;;
 	esac
+
+	legacy_sdcard_clear_overlay
 
 	sleep 1
 }
