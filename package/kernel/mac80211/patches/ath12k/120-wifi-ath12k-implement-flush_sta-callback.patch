@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Phainon Khaslana <codfish@codfish.top>
+Date: Wed, 9 Dec 2026 00:05:00 +0800
+Subject: [PATCH] wifi: ath12k: implement flush_sta callback
+
+When a STA transitions out of IEEE80211_STA_AUTHORIZED (for example during
+disassociation or cross-band hostapd association pruning), mac80211 calls
+drv_flush_sta() if implemented, or otherwise falls back to
+ieee80211_flush_queues() to drain hardware queues before keys are removed.
+
+Because ath12k does not implement flush_sta(), mac80211 falls back to
+ieee80211_flush_queues(), which stops all queues on the wiphy and calls
+ath12k_mac_op_flush(). On multi-radio single-wiphy QCN9274 devices (such
+as Askey SBE1V1K), pending frames for the departed peer remain un-drained
+in firmware until ath12k_mac_op_flush() hits its 5-second
+ATH12K_FLUSH_TIMEOUT ("failed to flush transmit queue, data pkts pending
+N"), stalling all clients across both 5 GHz and 2.4 GHz radios
+simultaneously and logging N subsequent "dp_tx: failed to find the peer"
+messages once peer deletion finally runs.
+
+Implement ath12k_mac_op_flush_sta() (analogous to ath11k's flush_sta) by
+iterating over all active links in ahsta->links_map, skipping links whose
+device is in crash recovery (ATH12K_FLAG_CRASH_FLUSH), and sending
+WMI_PEER_FLUSH_TIDS_CMDID via the existing
+ath12k_wmi_send_peer_flush_tids_cmd() helper for all data TIDs (QoS TIDs
+0-15 and non-QoS TID 16, excluding management TID 17), and wire it up in
+ath12k_ops_wifi7.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+Assisted-by: LLM
+Signed-off-by: Phainon Khaslana <codfish@codfish.top>
+---
+ drivers/net/wireless/ath/ath12k/mac.c      | 40 ++++++++++++++++++++++
+ drivers/net/wireless/ath/ath12k/mac.h      |  3 ++
+ drivers/net/wireless/ath/ath12k/wifi7/hw.c |  1 +
+ 3 files changed, 44 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -12711,6 +12711,46 @@ void ath12k_mac_op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_flush);
+ 
++void ath12k_mac_op_flush_sta(struct ieee80211_hw *hw,
++			     struct ieee80211_vif *vif,
++			     struct ieee80211_sta *sta)
++{
++	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
++	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
++	struct ath12k_link_vif *arvif;
++	struct ath12k_link_sta *arsta;
++	unsigned long links;
++	u32 tid_bitmap;
++	u8 link_id;
++	int ret;
++
++	lockdep_assert_wiphy(hw->wiphy);
++
++	/* Flush QoS TIDs (0-15) and non-QoS TID (16), excluding MGMT TID (17) */
++	tid_bitmap = GENMASK(HAL_DESC_REO_NON_QOS_TID, 0);
++
++	links = ahsta->links_map;
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
++		arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
++		if (!arvif || !arsta || !arvif->ar || !arvif->is_created)
++			continue;
++
++		if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &arvif->ar->ab->dev_flags))
++			continue;
++
++		ret = ath12k_wmi_send_peer_flush_tids_cmd(arvif->ar,
++							  arsta->addr,
++							  tid_bitmap,
++							  arvif->vdev_id);
++		if (ret)
++			ath12k_warn(arvif->ar->ab,
++				    "failed to flush sta %pM: %d\n",
++				    arsta->addr, ret);
++	}
++}
++EXPORT_SYMBOL(ath12k_mac_op_flush_sta);
++
+ static int
+ ath12k_mac_bitrate_mask_num_ht_rates(struct ath12k *ar,
+ 				     enum nl80211_band band,
+--- a/drivers/net/wireless/ath/ath12k/mac.h
++++ b/drivers/net/wireless/ath/ath12k/mac.h
+@@ -307,6 +307,9 @@ int ath12k_mac_op_get_survey(struct ieee80211_hw *hw, int idx,
+ 			     struct survey_info *survey);
+ void ath12k_mac_op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			 u32 queues, bool drop);
++void ath12k_mac_op_flush_sta(struct ieee80211_hw *hw,
++			     struct ieee80211_vif *vif,
++			     struct ieee80211_sta *sta);
+ void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
+ 				  struct ieee80211_vif *vif,
+ 				  struct ieee80211_sta *sta,
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -1150,6 +1150,7 @@ static const struct ieee80211_ops ath12k_ops_wifi7 = {
+ 	.set_bitrate_mask		= ath12k_mac_op_set_bitrate_mask,
+ 	.get_survey			= ath12k_mac_op_get_survey,
+ 	.flush				= ath12k_mac_op_flush,
++	.flush_sta			= ath12k_mac_op_flush_sta,
+ 	.sta_statistics			= ath12k_mac_op_sta_statistics,
+ 	.link_sta_statistics		= ath12k_mac_op_link_sta_statistics,
+ 	.remain_on_channel              = ath12k_mac_op_remain_on_channel,
