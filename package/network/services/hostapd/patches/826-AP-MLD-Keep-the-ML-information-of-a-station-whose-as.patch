@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9157,6 +9157,7 @@ static void handle_assoc(struct hostapd_
+@@ -9158,6 +9158,7 @@ static void handle_assoc(struct hostapd_
  #ifdef CONFIG_IEEE80211BE
  	bool reset_prev_assoc = false;
  	struct wpa_state_machine *prev_wpa_sm = NULL;
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
-@@ -9420,6 +9421,7 @@ static void handle_assoc(struct hostapd_
+@@ -9421,6 +9422,7 @@ static void handle_assoc(struct hostapd_
  		reset_prev_assoc = true;
  		prev_wpa_sm = sta->wpa_sm;
  		sta->wpa_sm = NULL;
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -9690,6 +9692,14 @@ static void handle_assoc(struct hostapd_
+@@ -9691,6 +9693,14 @@ static void handle_assoc(struct hostapd_
  	if (sta)
  		assoc_resp_pending_set(sta, resp, reply_res);
  

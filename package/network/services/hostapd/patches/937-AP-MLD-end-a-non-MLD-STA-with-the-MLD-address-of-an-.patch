@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5777,6 +5777,44 @@ static int other_link_sta_check(struct h
+@@ -5778,6 +5778,44 @@ static int other_link_sta_check(struct h
  }
  
  
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void other_link_sta_free(struct hostapd_data *hapd, const u8 *addr,
  				bool mld)
  {
-@@ -5785,6 +5823,8 @@ static void other_link_sta_free(struct h
+@@ -5786,6 +5824,8 @@ static void other_link_sta_free(struct h
  
  	for_each_mld_link(link, hapd) {
  		sta = other_link_sta_get(hapd, link, addr, mld);
@@ -101,7 +101,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (sta)
  			ap_free_sta_all_links(link, sta);
  	}
-@@ -6175,7 +6215,11 @@ static void handle_auth(struct hostapd_d
+@@ -6176,7 +6216,11 @@ static void handle_auth(struct hostapd_d
  		if (resp != WLAN_STATUS_SUCCESS)
  			goto fail;
  		other_link = other_link_sta_check(hapd, sa, false);
@@ -113,7 +113,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* The STA entry authenticates beside the association of the other
  	 * link, without the driver station of the address. As in handle_assoc()
  	 * for the same STA, only Open System and SAE authentication are
-@@ -7233,6 +7277,36 @@ static bool check_sa_query(struct hostap
+@@ -7234,6 +7278,36 @@ static bool check_sa_query(struct hostap
  }
  
  
@@ -150,7 +150,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __check_assoc_ies(struct hostapd_data *hapd, struct sta_info *sta,
  			     const u8 *ies, size_t ies_len,
  			     struct ieee802_11_elems *elems,
-@@ -9672,8 +9746,10 @@ static void handle_assoc(struct hostapd_
+@@ -9673,8 +9747,10 @@ static void handle_assoc(struct hostapd_
  	}
  
  	if (sta->other_link_assoc &&

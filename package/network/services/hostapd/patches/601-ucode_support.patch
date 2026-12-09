@@ -395,7 +395,7 @@ as adding/removing interfaces.
  int hostapd_reload_bss_only(struct hostapd_data *bss);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -1390,12 +1390,17 @@ const char * sae_get_password(struct hos
+@@ -1391,12 +1391,17 @@ const char * sae_get_password(struct hos
  			      struct sae_pt **s_pt,
  			      const struct sae_pk **s_pk)
  {
@@ -414,7 +414,7 @@ as adding/removing interfaces.
  	/* With sae_track_password functionality enabled, try to first find the
  	 * next viable wildcard-address password if a password identifier was
  	 * not used. Select an wildcard-addr entry if the STA is known to have
-@@ -1457,12 +1462,22 @@ const char * sae_get_password(struct hos
+@@ -1458,12 +1463,22 @@ const char * sae_get_password(struct hos
  		pt = hapd->conf->ssid.pt;
  	}
  
@@ -441,7 +441,7 @@ as adding/removing interfaces.
  		}
  	}
  
-@@ -4762,6 +4777,9 @@ int ieee802_11_set_radius_info(struct ho
+@@ -4763,6 +4778,9 @@ int ieee802_11_set_radius_info(struct ho
  	char *identity = info->identity;
  	char *radius_cui = info->radius_cui;
  
@@ -451,7 +451,7 @@ as adding/removing interfaces.
  	if (vlan_id->notempty &&
  	    !hostapd_vlan_valid(hapd->conf->vlan, vlan_id)) {
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_RADIUS,
-@@ -4777,11 +4795,12 @@ int ieee802_11_set_radius_info(struct ho
+@@ -4778,11 +4796,12 @@ int ieee802_11_set_radius_info(struct ho
  		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_RADIUS,
  			       HOSTAPD_LEVEL_INFO, "VLAN ID %d", sta->vlan_id);
  
@@ -468,7 +468,7 @@ as adding/removing interfaces.
  
  	os_free(sta->identity);
  	if (identity)
-@@ -6027,6 +6046,12 @@ static void handle_auth(struct hostapd_d
+@@ -6028,6 +6047,12 @@ static void handle_auth(struct hostapd_d
  		goto fail;
  	}
  

@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			"Ignore Probe Request frame from " MACSTR
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -950,7 +950,7 @@ static void connect_refused_notify(struc
+@@ -951,7 +951,7 @@ static void connect_refused_notify(struc
  
  
  static int send_auth_reply(struct hostapd_data *hapd, struct sta_info *sta,
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			   u16 auth_alg, u16 auth_transaction, u16 resp,
  			   const u8 *ies, size_t ies_len, const char *dbg)
  {
-@@ -1026,9 +1026,9 @@ static int send_auth_reply(struct hostap
+@@ -1027,9 +1027,9 @@ static int send_auth_reply(struct hostap
  #endif /* CONFIG_IEEE80211BE */
  
  	wpa_printf(MSG_DEBUG, "authentication reply: STA=" MACSTR
@@ -105,7 +105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  #ifdef CONFIG_SAE
  	if (hapd->conf->sae_confirm_immediate == 2 &&
-@@ -1053,7 +1053,7 @@ static int send_auth_reply(struct hostap
+@@ -1054,7 +1054,7 @@ static int send_auth_reply(struct hostap
  			if (hostapd_drv_send_mgmt_resp(hapd,
  						       sta->sae_postponed_commit,
  						       sta->sae_postponed_commit_len,
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				wpa_printf(MSG_INFO, "send_auth_reply: send failed");
  			else
  				sta->last_tx_auth_status =
-@@ -1132,7 +1132,7 @@ static int send_auth_reply(struct hostap
+@@ -1133,7 +1133,7 @@ static int send_auth_reply(struct hostap
  #endif /* CONFIG_IEEE8021X_AUTH */
  
  	if (hostapd_drv_send_mgmt_resp(hapd, reply, rlen, 0, NULL, 0, 0,
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "send_auth_reply: send failed");
  	} else {
  		if (sta)
-@@ -1140,9 +1140,6 @@ static int send_auth_reply(struct hostap
+@@ -1141,9 +1141,6 @@ static int send_auth_reply(struct hostap
  		reply_res = WLAN_STATUS_SUCCESS;
  	}
  
@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(buf);
  
  	return reply_res;
-@@ -1155,9 +1152,10 @@ static void send_8021x_auth_reply(struct
+@@ -1156,9 +1153,10 @@ static void send_8021x_auth_reply(struct
  				  u16 auth_transaction, u16 resp,
  				  struct wpabuf *ies)
  {
@@ -147,7 +147,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sta->added_unassoc && (resp != WLAN_STATUS_SUCCESS &&
  				   resp != WLAN_STATUS_802_1_X_AUTH_SUCCESS)) {
-@@ -1183,7 +1181,7 @@ static void handle_auth_ft_finish(void *
+@@ -1184,7 +1182,7 @@ static void handle_auth_ft_finish(void *
  	sta = ap_get_sta(hapd, dst);
  	reply_res = send_auth_reply(hapd, NULL,
  				    sta ? sta->auth_reply_addr : dst,
@@ -156,7 +156,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    auth_transaction, status, ies, ies_len,
  				    "auth-ft-finish");
  	if (sta == NULL)
-@@ -1774,7 +1772,7 @@ static int auth_sae_send_commit(struct h
+@@ -1775,7 +1773,7 @@ static int auth_sae_send_commit(struct h
  	}
  #endif /* CONFIG_TESTING_OPTIONS */
  	reply_res = send_auth_reply(hapd, sta, sta->auth_reply_addr,
@@ -165,7 +165,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    status, wpabuf_head(data),
  				    wpabuf_len(data), "sae-send-commit");
  
-@@ -1795,7 +1793,7 @@ static int auth_sae_send_confirm(struct
+@@ -1796,7 +1794,7 @@ static int auth_sae_send_confirm(struct
  		return WLAN_STATUS_UNSPECIFIED_FAILURE;
  
  	reply_res = send_auth_reply(hapd, sta, sta->auth_reply_addr,
@@ -174,7 +174,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    WLAN_STATUS_SUCCESS, wpabuf_head(data),
  				    wpabuf_len(data), "sae-send-confirm");
  
-@@ -2444,7 +2442,7 @@ static void handle_auth_sae(struct hosta
+@@ -2445,7 +2443,7 @@ static void handle_auth_sae(struct hosta
  		pos = mgmt->u.auth.variable;
  		end = ((const u8 *) mgmt) + len;
  		resp = status_code;
@@ -183,7 +183,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				WLAN_AUTH_SAE,
  				auth_transaction, resp, pos, end - pos,
  				"auth-sae-reflection-attack");
-@@ -2454,7 +2452,7 @@ static void handle_auth_sae(struct hosta
+@@ -2455,7 +2453,7 @@ static void handle_auth_sae(struct hosta
  	if (hapd->conf->sae_commit_override &&
  	    auth_transaction == WLAN_AUTH_TR_SEQ_SAE_COMMIT) {
  		wpa_printf(MSG_DEBUG, "SAE: TESTING - commit override");
@@ -192,7 +192,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				WLAN_AUTH_SAE,
  				auth_transaction, resp,
  				wpabuf_head(hapd->conf->sae_commit_override),
-@@ -2780,7 +2778,7 @@ reply:
+@@ -2781,7 +2779,7 @@ reply:
  					       HOSTAPD_UBUS_RSN_ERROR_AUTH,
  					       (const u8 *) &mgmt->u.auth,
  					       len - IEEE80211_HDRLEN);
@@ -201,7 +201,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				WLAN_AUTH_SAE,
  				auth_transaction, resp,
  				data ? wpabuf_head(data) : (u8 *) "",
-@@ -4730,7 +4728,8 @@ static void handle_auth_fils_finish(stru
+@@ -4731,7 +4729,8 @@ static void handle_auth_fils_finish(stru
  		WLAN_AUTH_FILS_SK_PFS : WLAN_AUTH_FILS_SK;
  	connect_refused_notify(hapd, sta->addr, resp,
  			       HOSTAPD_UBUS_RSN_ERROR_FILS, NULL, 0);
@@ -211,7 +211,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			data ? wpabuf_head(data) : (u8 *) "",
  			data ? wpabuf_len(data) : 0, "auth-fils-finish");
  	wpabuf_free(data);
-@@ -4787,12 +4786,12 @@ void ieee802_11_finish_fils_auth(struct
+@@ -4788,12 +4787,12 @@ void ieee802_11_finish_fils_auth(struct
  
  
  static int ieee802_11_allowed_address(struct hostapd_data *hapd, const u8 *addr,
@@ -226,7 +226,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (res == HOSTAPD_ACL_REJECT) {
  		wpa_printf(MSG_DEBUG, "Station " MACSTR
-@@ -5577,7 +5576,7 @@ static void handle_auth_pasn(struct host
+@@ -5578,7 +5577,7 @@ static void handle_auth_pasn(struct host
  				   " - security profile mismatch",
  				   MAC2STR(sta->addr));
  			send_auth_reply(
@@ -235,7 +235,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				le_to_host16(mgmt->u.auth.auth_alg),
  				WLAN_AUTH_TR_SEQ_PASN_AUTH2,
  				WLAN_STATUS_REJECTED_INVALID_SECURITY_PROFILE,
-@@ -6004,7 +6003,7 @@ static void handle_auth(struct hostapd_d
+@@ -6005,7 +6004,7 @@ static void handle_auth(struct hostapd_d
  	}
  
  	res = ieee802_11_allowed_address(hapd, sa, (const u8 *) mgmt, len,
@@ -244,7 +244,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (res == HOSTAPD_ACL_REJECT) {
  		wpa_msg(hapd->msg_ctx, MSG_DEBUG,
  			"Ignore Authentication frame from " MACSTR
-@@ -6026,7 +6025,7 @@ static void handle_auth(struct hostapd_d
+@@ -6027,7 +6026,7 @@ static void handle_auth(struct hostapd_d
  	if (mld_sta) {
  		res = ieee802_11_allowed_address(hapd, mgmt->sa,
  						 (const u8 *) mgmt, len,
@@ -253,7 +253,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (res == HOSTAPD_ACL_REJECT) {
  			wpa_msg(hapd->msg_ctx, MSG_DEBUG,
  				"Ignore Authentication frame from " MACSTR
-@@ -6362,7 +6361,7 @@ static void handle_auth(struct hostapd_d
+@@ -6363,7 +6362,7 @@ static void handle_auth(struct hostapd_d
  			       HOSTAPD_UBUS_RSN_ERROR_AUTH,
  			       (const u8 *) &mgmt->u.auth,
  			       len - IEEE80211_HDRLEN);
@@ -262,7 +262,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    auth_alg,
  				    auth_alg == WLAN_AUTH_SAE ?
  				    auth_transaction : auth_transaction + 1,
-@@ -8582,8 +8581,8 @@ static int add_associated_sta(struct hos
+@@ -8583,8 +8582,8 @@ static int add_associated_sta(struct hos
  
  
  static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
@@ -273,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			   int omit_rsnxe)
  {
  	int send_len;
-@@ -8592,16 +8591,12 @@ static u16 send_assoc_resp(struct hostap
+@@ -8593,16 +8592,12 @@ static u16 send_assoc_resp(struct hostap
  	struct ieee80211_mgmt *reply;
  	u8 *p;
  	u16 res = WLAN_STATUS_SUCCESS;
@@ -290,7 +290,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_FILS
  	if (sta && sta->fils_hlp_resp)
  		buflen += wpabuf_len(sta->fils_hlp_resp);
-@@ -9062,17 +9057,13 @@ rsnxe_done:
+@@ -9063,17 +9058,13 @@ rsnxe_done:
  #endif /* CONFIG_FILS */
  
  	if (hostapd_drv_send_mgmt_resp(hapd, reply, send_len, 0, NULL, 0, 0,
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(buf);
  	return res;
  }
-@@ -9150,7 +9141,8 @@ void fils_hlp_finish_assoc(struct hostap
+@@ -9151,7 +9142,8 @@ void fils_hlp_finish_assoc(struct hostap
  	eloop_cancel_timeout(fils_hlp_timeout, hapd, sta);
  	if (!sta->fils_pending_assoc_req)
  		return;
@@ -319,7 +319,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    sta->fils_pending_assoc_is_reassoc,
  				    sta->fils_pending_assoc_req,
  				    sta->fils_pending_assoc_req_len, 0, 0);
-@@ -9373,7 +9365,7 @@ static void handle_assoc(struct hostapd_
+@@ -9374,7 +9366,7 @@ static void handle_assoc(struct hostapd_
  
  			acl_res = ieee802_11_allowed_address(hapd, mgmt->sa,
  							     (const u8 *) mgmt,
@@ -328,7 +328,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			if (acl_res == HOSTAPD_ACL_REJECT) {
  				wpa_msg(hapd->msg_ctx, MSG_DEBUG,
  					"Ignore Association Request frame from "
-@@ -9796,7 +9788,7 @@ static void handle_assoc(struct hostapd_
+@@ -9797,7 +9789,7 @@ static void handle_assoc(struct hostapd_
  		reply_res = send_assoc_resp(hapd,
  					    mld_addrs_not_translated ?
  					    NULL : sta,

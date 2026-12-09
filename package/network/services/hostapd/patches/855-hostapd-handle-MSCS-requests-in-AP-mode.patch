@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8542,6 +8542,9 @@ static u16 send_assoc_resp(struct hostap
+@@ -8543,6 +8543,9 @@ static u16 send_assoc_resp(struct hostap
  	bool drv_no_sta = false;
  
  	buflen = sizeof(struct ieee80211_mgmt) + 1224;
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sta && sta->no_sta)
  		drv_no_sta = sta->no_sta;
-@@ -8697,6 +8700,29 @@ static u16 send_assoc_resp(struct hostap
+@@ -8698,6 +8701,29 @@ static u16 send_assoc_resp(struct hostap
  	}
  #endif /* CONFIG_IEEE80211AC */
  
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
  	if (hostapd_is_he_enabled(hapd)) {
  		p = hostapd_eid_he_capab(hapd, p, IEEE80211_MODE_AP);
-@@ -8722,24 +8748,6 @@ static u16 send_assoc_resp(struct hostap
+@@ -8723,24 +8749,6 @@ static u16 send_assoc_resp(struct hostap
  	}
  #endif /* CONFIG_FST */
  

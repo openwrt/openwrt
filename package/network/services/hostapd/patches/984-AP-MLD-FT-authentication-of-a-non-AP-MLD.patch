@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -1200,7 +1200,7 @@ static void handle_auth_ft_finish(void *
+@@ -1201,7 +1201,7 @@ static void handle_auth_ft_finish(void *
  	connect_refused_notify(hapd, dst, status, HOSTAPD_UBUS_RSN_ERROR_AUTH,
  			       NULL, 0);
  	sta = ap_get_sta(hapd, dst);
@@ -29,7 +29,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    sta ? sta->auth_reply_addr : dst,
  				    sta && sta->no_sta, WLAN_AUTH_FT,
  				    auth_transaction, status, ies, ies_len,
-@@ -6488,6 +6488,12 @@ static void handle_auth(struct hostapd_d
+@@ -6489,6 +6489,12 @@ static void handle_auth(struct hostapd_d
  						      "FT", NULL))
  				goto fail;
  		}

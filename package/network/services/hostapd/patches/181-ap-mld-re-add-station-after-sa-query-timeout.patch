@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5957,15 +5957,8 @@ static void handle_auth(struct hostapd_d
+@@ -5958,15 +5958,8 @@ static void handle_auth(struct hostapd_d
  				  hapd->own_addr, ETH_ALEN);
  		}
  
@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -8902,6 +8895,10 @@ static void handle_assoc(struct hostapd_
+@@ -8903,6 +8896,10 @@ static void handle_assoc(struct hostapd_
  	bool epp_sta = false;
  	bool no_sta = drv_no_sta;
  	const u8 *dst = mgmt->sa;
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
  				      sizeof(mgmt->u.assoc_req))) {
-@@ -9132,6 +9129,26 @@ static void handle_assoc(struct hostapd_
+@@ -9133,6 +9130,26 @@ static void handle_assoc(struct hostapd_
  		goto fail;
  	}
  
@@ -90,7 +90,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/*
  	 * sta->capability is used in check_assoc_ies() for RRM enabled
  	 * capability element.
-@@ -9184,6 +9201,16 @@ static void handle_assoc(struct hostapd_
+@@ -9185,6 +9202,16 @@ static void handle_assoc(struct hostapd_
  		goto fail;
  	}
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->listen_interval = listen_interval;
  
  	if (hapd->iface->current_mode &&
-@@ -9284,6 +9311,10 @@ static void handle_assoc(struct hostapd_
+@@ -9285,6 +9312,10 @@ static void handle_assoc(struct hostapd_
  #endif /* CONFIG_FILS */
  
   fail:

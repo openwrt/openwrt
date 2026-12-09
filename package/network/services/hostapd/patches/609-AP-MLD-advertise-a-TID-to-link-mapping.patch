@@ -441,7 +441,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_mld_beacons_update(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8626,7 +8626,9 @@ rsnxe_done:
+@@ -8627,7 +8627,9 @@ rsnxe_done:
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
  		if (ap_sta_is_mld(hapd, sta))
@@ -452,7 +452,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -12187,6 +12189,9 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -12225,6 +12227,9 @@ static bool hostapd_eid_rnr_bss(struct h
  			(MAX_NUM_MLD_LINKS | 0xF0);
  		/* BPCC (Bit 3 to Bit 0) */
  		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;

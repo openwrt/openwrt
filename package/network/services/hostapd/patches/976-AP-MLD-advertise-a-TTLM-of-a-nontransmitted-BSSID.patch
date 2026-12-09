@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13281,9 +13281,45 @@ static bool hostapd_mbssid_tx_twt(struct
+@@ -13319,9 +13319,45 @@ static bool hostapd_mbssid_tx_twt(struct
  }
  
  
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_mbssid_profile_len(struct hostapd_data *hapd,
  					 struct hostapd_data *bss,
  					 u32 frame_type,
-@@ -13293,9 +13329,10 @@ static size_t hostapd_mbssid_profile_len
+@@ -13331,9 +13367,10 @@ static size_t hostapd_mbssid_profile_len
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
@@ -192,7 +192,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Sublement ID: 1 octet
-@@ -13361,12 +13398,17 @@ static size_t hostapd_mbssid_profile_len
+@@ -13399,12 +13436,17 @@ static size_t hostapd_mbssid_profile_len
  	    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  		nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  			bss, NULL, ml_probe_resp, false);
@@ -213,7 +213,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13536,6 +13578,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13574,6 +13616,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
@@ -224,7 +224,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
-@@ -13649,6 +13695,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13687,6 +13733,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);
@@ -234,7 +234,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  		if (vendor.elems) {
  			os_memcpy(eid, wpabuf_head(vendor.elems),
-@@ -13657,14 +13706,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13695,14 +13744,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			wpabuf_free(vendor.elems);
  		}
  

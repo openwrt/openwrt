@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hostapd_sta_set_flags(hapd, sta->addr, total_flags,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -967,7 +967,7 @@ static int send_auth_reply(struct hostap
+@@ -968,7 +968,7 @@ static int send_auth_reply(struct hostap
  #endif /* CONFIG_IEEE8021X_AUTH */
  
  #ifdef CONFIG_IEEE80211BE
@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ml_resp = hostapd_ml_auth_resp(hapd);
  		if (!ml_resp)
  			return -1;
-@@ -1613,7 +1613,7 @@ static struct wpabuf * auth_build_sae_co
+@@ -1614,7 +1614,7 @@ static struct wpabuf * auth_build_sae_co
  	const u8 *own_addr = hapd->own_addr;
  
  #ifdef CONFIG_IEEE80211BE
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		own_addr = hapd->mld->mld_addr;
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -1951,7 +1951,7 @@ static void sae_sme_send_external_auth_s
+@@ -1952,7 +1952,7 @@ static void sae_sme_send_external_auth_s
  	params.status = status;
  
  #ifdef CONFIG_IEEE80211BE
@@ -89,7 +89,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		params.bssid =
  			sta->mld_info.links[sta->mld_assoc_link_id].peer_addr;
  #endif /* CONFIG_IEEE80211BE */
-@@ -2023,7 +2023,7 @@ void sae_accept_sta(struct hostapd_data
+@@ -2024,7 +2024,7 @@ void sae_accept_sta(struct hostapd_data
  	wpa_auth_pmksa_add_sae(hapd->wpa_auth, sta->addr,
  			       sta->sae->pmk, sta->sae->pmk_len,
  			       sta->sae->pmkid, sta->sae->akmp,
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sae_sme_send_external_auth_status(hapd, sta, WLAN_STATUS_SUCCESS);
  	if (sta->sae->tmp) {
  		struct sae_temporary_data *tmp = sta->sae->tmp;
-@@ -5676,6 +5676,119 @@ static const u8 * auth_peer_link_addr(st
+@@ -5677,6 +5677,119 @@ static const u8 * auth_peer_link_addr(st
  
  	return sa;
  }
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  
-@@ -5783,6 +5896,7 @@ static void handle_auth(struct hostapd_d
+@@ -5784,6 +5897,7 @@ static void handle_auth(struct hostapd_d
  	bool mld_sta = false, link_addr_changed = false;
  #ifdef CONFIG_IEEE80211BE
  	u8 link_addr[ETH_ALEN];
@@ -226,7 +226,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (len < IEEE80211_HDRLEN + sizeof(mgmt->u.auth)) {
-@@ -6055,6 +6169,25 @@ static void handle_auth(struct hostapd_d
+@@ -6056,6 +6170,25 @@ static void handle_auth(struct hostapd_d
  	}
  #endif /* CONFIG_SAE */
  
@@ -252,7 +252,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta = ap_get_sta(hapd, sa);
  	if (sta) {
  		sta->flags &= ~WLAN_STA_PENDING_FILS_ERP;
-@@ -6128,10 +6261,11 @@ static void handle_auth(struct hostapd_d
+@@ -6129,10 +6262,11 @@ static void handle_auth(struct hostapd_d
  			  ETH_ALEN);
  		link_addr_changed = sta->added_unassoc &&
  			!ether_addr_equal(link_addr, peer_addr);
@@ -265,7 +265,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		ap_sta_free_sta_profile(&sta->mld_info);
  		os_memset(&sta->mld_info, 0, sizeof(sta->mld_info));
  
-@@ -6156,6 +6290,9 @@ static void handle_auth(struct hostapd_d
+@@ -6157,6 +6291,9 @@ static void handle_auth(struct hostapd_d
  		if (!(sta->flags & WLAN_STA_MFP) || !ap_sta_is_authorized(sta))
  			ap_sta_free_wpa_sm(hapd, sta);
  	}
@@ -275,7 +275,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	wpabuf_free(sta->unacked_assoc_resp);
-@@ -6209,7 +6346,9 @@ static void handle_auth(struct hostapd_d
+@@ -6210,7 +6347,9 @@ static void handle_auth(struct hostapd_d
  	 * avoid dropping the STA entry and the associated keys. This is needed
  	 * to allow the original connection work until the attempt can complete
  	 * (re)association, so that unprotected Authentication frame cannot be
@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 *
  	 * PASN authentication does not require adding/removing station to the
  	 * driver so skip this flow in case of PASN authentication.
-@@ -6218,7 +6357,7 @@ static void handle_auth(struct hostapd_d
+@@ -6219,7 +6358,7 @@ static void handle_auth(struct hostapd_d
  	    (!(sta->flags & WLAN_STA_MFP) || !ap_sta_is_authorized(sta)) &&
  	    !(hapd->conf->mesh & MESH_ENABLED) &&
  	    (!sta->added_unassoc || link_addr_changed) &&
@@ -295,7 +295,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ap_sta_re_add(hapd, sta) < 0) {
  			resp = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
  			goto fail;
-@@ -8618,7 +8757,7 @@ static u16 send_assoc_resp(struct hostap
+@@ -8619,7 +8758,7 @@ static u16 send_assoc_resp(struct hostap
  		buflen += 3 + sizeof(struct ieee80211_eht_operation);
  		if (hapd->iconf->punct_bitmap)
  			buflen += EHT_OPER_DISABLED_SUBCHAN_BITMAP_SIZE;
@@ -304,7 +304,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			buflen += hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  			buflen += hostapd_eid_eht_ml_assoc_len(hapd, sta);
  			buflen += hostapd_eid_neg_ttlm_assoc_len();
-@@ -8803,7 +8942,7 @@ rsnxe_done:
+@@ -8804,7 +8943,7 @@ rsnxe_done:
  			p = hostapd_eid_eht_ml_assoc(hapd, sta, p);
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
@@ -313,7 +313,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			p = hostapd_eid_eht_ml_tid_to_link_map(
  				hapd, p, reassoc ? WLAN_FC_STYPE_REASSOC_RESP :
  				WLAN_FC_STYPE_ASSOC_RESP);
-@@ -9457,6 +9596,11 @@ static void handle_assoc(struct hostapd_
+@@ -9458,6 +9597,11 @@ static void handle_assoc(struct hostapd_
  	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
  		WLAN_FC_STYPE_ASSOC_REQ;
  	sta->no_sta = no_sta;
@@ -325,7 +325,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (hapd->tkip_countermeasures) {
  		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -9516,6 +9660,22 @@ static void handle_assoc(struct hostapd_
+@@ -9517,6 +9661,22 @@ static void handle_assoc(struct hostapd_
  		/* the link of the request becomes the association link */
  		prev_assoc_link_id = sta->mld_assoc_link_id;
  		sta->mld_assoc_link_id = hapd->mld_link_id;
@@ -348,7 +348,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -9580,11 +9740,26 @@ static void handle_assoc(struct hostapd_
+@@ -9581,11 +9741,26 @@ static void handle_assoc(struct hostapd_
  #ifdef CONFIG_IEEE80211BE
  	if (reset_prev_assoc) {
  		reset_prev_assoc = false;
@@ -375,7 +375,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	sta->listen_interval = listen_interval;
-@@ -9720,7 +9895,7 @@ static void handle_assoc(struct hostapd_
+@@ -9721,7 +9896,7 @@ static void handle_assoc(struct hostapd_
  	 *    issues with processing other non-Data Class 3 frames during this
  	 *    window.
  	 */
@@ -384,7 +384,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_process_assoc_ml_info(hapd, sta, pos, left, reassoc,
  					      resp, false, &set_beacon);
  
-@@ -9799,6 +9974,11 @@ static void handle_assoc(struct hostapd_
+@@ -9800,6 +9975,11 @@ static void handle_assoc(struct hostapd_
  		ap_sta_free_sta_profile(&sta->mld_info);
  		ap_sta_mld_info_copy(&sta->mld_info, &prev_mld_info);
  	}
@@ -396,7 +396,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	if (set_beacon)
-@@ -9876,7 +10056,8 @@ static void hostapd_disassoc_sta(struct
+@@ -9877,7 +10057,8 @@ static void hostapd_disassoc_sta(struct
  	if (sta->ipaddr)
  		hostapd_drv_br_delete_ip_neigh(hapd, 4, (u8 *) &sta->ipaddr);
  	ap_sta_ip6addr_del(hapd, sta);
@@ -406,7 +406,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->added_unassoc = 0;
  
  	if (sta->timeout_next == STA_NULLFUNC ||
-@@ -11089,7 +11270,8 @@ skip_update:
+@@ -11090,7 +11271,8 @@ skip_update:
  #endif /* CONFIG_ROBUST_AV */
  
  handle_ml:

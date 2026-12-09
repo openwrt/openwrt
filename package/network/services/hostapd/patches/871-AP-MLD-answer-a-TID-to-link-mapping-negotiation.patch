@@ -59,7 +59,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -10112,7 +10112,8 @@ static int handle_action(struct hostapd_
+@@ -10113,7 +10113,8 @@ static int handle_action(struct hostapd_
  	struct sta_info *sta;
  	u8 *action __maybe_unused;
  
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_DEBUG,
  			       "handle_action - too short payload (len=%lu)",
-@@ -10903,6 +10904,11 @@ skip_update:
+@@ -10904,6 +10905,11 @@ skip_update:
  
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
  		wpa_printf(MSG_DEBUG, "Enable 4-address WDS mode for STA "
  			   MACSTR " based on pending request",
-@@ -11131,6 +11137,14 @@ static void handle_action_cb(struct host
+@@ -11132,6 +11138,14 @@ static void handle_action_cb(struct host
  		hostapd_link_reconf_resp_tx_status(hapd, sta, mgmt, len, ok);
  		return;
  	}

@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* HOSTAPD */
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -4188,7 +4188,7 @@ static void handle_auth_802_1x(struct ho
+@@ -4189,7 +4189,7 @@ static void handle_auth_802_1x(struct ho
  
  	/* Forward the extracted EAP PDU to AS */
  	ieee802_1x_receive(hapd, sta->addr, (const u8 *) eapol_pdu,
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return;
  
  fail:
-@@ -7778,7 +7778,7 @@ skip_wpa_ies:
+@@ -7779,7 +7779,7 @@ skip_wpa_ies:
  			goto out;
  		}
  
@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					  channel_width_to_int(ci.chanwidth),
  					  ci.seg1_idx, &tx_chanwidth,
  					  &tx_seg1_idx) < 0) {
-@@ -10998,7 +10998,8 @@ skip_update:
+@@ -10999,7 +10999,8 @@ skip_update:
  				hapd, mgmt->da,
  				wpabuf_head(sta->pending_eapol_rx->buf),
  				wpabuf_len(sta->pending_eapol_rx->buf),

@@ -395,7 +395,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
 +              const struct ieee802_11_elems *elems );
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -64,6 +64,9 @@
+@@ -65,6 +65,9 @@
  #include "pasn/pasn_common.h"
  #include "robust_av.h"
  
@@ -405,7 +405,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  
  #ifdef CONFIG_FILS
  static struct wpabuf *
-@@ -6514,8 +6517,8 @@ static u16 check_multi_ap(struct hostapd
+@@ -6515,8 +6518,8 @@ static u16 check_multi_ap(struct hostapd
  }
  
  
@@ -416,7 +416,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  {
  	/* Supported rates not used in IEEE 802.11ad/DMG */
  	if (hapd->iface->current_mode &&
-@@ -6986,7 +6989,7 @@ static int __check_assoc_ies(struct host
+@@ -6987,7 +6990,7 @@ static int __check_assoc_ies(struct host
  			       elems->ext_capab_len);
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
@@ -425,7 +425,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  	if (resp != WLAN_STATUS_SUCCESS)
  		goto out;
  
-@@ -9813,6 +9816,11 @@ static void handle_beacon(struct hostapd
+@@ -9814,6 +9817,11 @@ static void handle_beacon(struct hostapd
  				      0);
  
  	ap_list_process_beacon(hapd->iface, mgmt, &elems, fi);
