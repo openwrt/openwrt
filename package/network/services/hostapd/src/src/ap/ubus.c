@@ -4277,6 +4277,8 @@ int hostapd_ubus_notify_bss_transition_query(
 	ubus_complete_request(ctx, &ureq.nreq.req, 100);
 
 	return ureq.resp;
+#else
+	return 0;
 #endif
 }
 
