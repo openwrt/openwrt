@@ -1,0 +1,114 @@
+From d11f3840d42b07ced79802a43840d0620081afdd Mon Sep 17 00:00:00 2001
+From: Brien Oberstein <coderbri@gmail.com>
+Date: Fri, 4 Dec 2026 09:43:47 -0500
+Subject: [PATCH] net: ethernet: mtk_eth_soc: invalidate untracked PPE bindings
+
+The driver records one hardware slot per flow entry and invalidates only
+that slot when the flow is destroyed. A slot it has bound and then stops
+recording stays bound: __mtk_ppe_check_skb() rebinds an entry at a new
+slot of its bucket by overwriting entry->hash, leaving the old slot
+bound, and any other path that loses an entry's slot does the same.
+
+Such a slot goes on forwarding its direction of the flow in hardware
+after the flow is torn down and its conntrack entry is gone, so the
+flow's other direction, reaching the stack, finds no conntrack entry and
+is rejected. A long-lived UDP flow such as WireGuard never recovers on
+its own: its own packets keep the stale binding from aging out.
+
+Invalidate the slot an entry leaves when it is rebound elsewhere, and
+when a flow is destroyed, also invalidate every slot of its bucket bound
+with its tuple that no other entry records. Both check that the slot is
+still bound with the flow's tuple first, so a slot reused by another
+flow is left alone. Invalidating an unrecorded binding is safe in any
+case: the flow's packets reach the stack and the flow is bound again.
+
+Link: https://github.com/openwrt/openwrt/pull/26107#issuecomment-7550912590
+Signed-off-by: Brien Oberstein <coderbri@gmail.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
+@@ -514,6 +514,61 @@ mtk_flow_entry_match(struct mtk_eth *eth
+ 	return !memcmp(&entry->data.data, &data->data, len - 4);
+ }
+ 
++/* Invalidate the binding at @hash if it is still @entry's: bound, with @entry's
++ * tuple. A slot the driver no longer records goes on forwarding the flow in
++ * hardware after the flow is gone, with no conntrack entry behind it.
++ */
++static void
++mtk_foe_entry_unbind_stale(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
++			   u32 hash)
++{
++	struct mtk_foe_entry *hwe = mtk_foe_get_entry(ppe, hash);
++	int len = mtk_flow_entry_match_len(ppe->eth, &entry->data);
++	struct mtk_foe_entry foe = {};
++
++	memcpy(&foe, hwe, len);
++	if (FIELD_GET(MTK_FOE_IB1_STATE, foe.ib1) != MTK_FOE_STATE_BIND ||
++	    !mtk_flow_entry_match(ppe->eth, entry, &foe, len))
++		return;
++
++	hwe->ib1 &= ~MTK_FOE_IB1_STATE;
++	hwe->ib1 |= FIELD_PREP(MTK_FOE_IB1_STATE, MTK_FOE_STATE_INVALID);
++	dma_wmb();
++	mtk_ppe_cache_clear(ppe);
++}
++
++/* Invalidate every slot of @entry's bucket bound with @entry's tuple that no
++ * other entry records, besides the slot @entry records itself.
++ */
++static void
++mtk_foe_entry_unbind_untracked(struct mtk_ppe *ppe,
++			       struct mtk_flow_entry *entry)
++{
++	const struct mtk_soc_data *soc = ppe->eth->soc;
++	u32 first = mtk_ppe_hash_entry(ppe->eth, &entry->data);
++	struct mtk_flow_entry *cur;
++	struct hlist_head *head;
++	bool tracked;
++	u32 i;
++
++	if (first & (soc->hash_offset - 1))
++		return;
++
++	head = &ppe->foe_flow[first / soc->hash_offset];
++	for (i = first; i < first + soc->hash_offset; i++) {
++		if (i == entry->hash)
++			continue;
++
++		tracked = false;
++		hlist_for_each_entry(cur, head, list)
++			if (cur != entry && cur->hash == i)
++				tracked = true;
++
++		if (!tracked)
++			mtk_foe_entry_unbind_stale(ppe, entry, i);
++	}
++}
++
+ static void
+ __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
+ 		      bool set_state)
+@@ -697,6 +752,8 @@ __mtk_foe_entry_commit(struct mtk_ppe *p
+ void mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
+ {
+ 	spin_lock_bh(&ppe_lock);
++	if (entry->type == MTK_FLOW_TYPE_L4)
++		mtk_foe_entry_unbind_untracked(ppe, entry);
+ 	__mtk_foe_entry_clear(ppe, entry, true);
+ 	hlist_del_init(&entry->list);
+ 	spin_unlock_bh(&ppe_lock);
+@@ -810,6 +867,13 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+ 			continue;
+ 		}
+ 
++		/* rebound at another slot: the one it leaves would otherwise
++		 * stay bound with nothing recording it
++		 */
++		if (entry->type == MTK_FLOW_TYPE_L4 &&
++		    entry->hash != 0xffff && entry->hash != hash)
++			mtk_foe_entry_unbind_stale(ppe, entry, entry->hash);
++
+ 		entry->hash = hash;
+ 		__mtk_foe_entry_commit(ppe, &entry->data, hash);
+ 		found = true;
