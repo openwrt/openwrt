@@ -168,7 +168,7 @@ static void otto_fdb_nexthop_release(struct otto_dsa_priv *priv,
 		return;
 
 	/* The switch may have dropped the entry, and the row is not ours then */
-	if (otto_l2_find(priv, h->seed, &e) == nh->l2_id && e.next_hop) {
+	if (otto_l2_holds(priv, nh->l2_id, h->seed, &e) && e.next_hop) {
 		/* The bridge put this address here as well, so the entry
 		 * stays; it just stops being a next hop.
 		 */
@@ -269,7 +269,7 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 	guard(mutex)(&priv->reg_mutex);
 
 	return otto_fdb_nexthop_hold(priv, nh) &&
-	       otto_l2_find(priv, nh->l2_seed, &e) == nh->l2_id &&
+	       otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) &&
 	       e.next_hop && e.port == nh->port;
 }
 

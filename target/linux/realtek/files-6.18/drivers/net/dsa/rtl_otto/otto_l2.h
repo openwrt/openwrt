@@ -65,6 +65,7 @@ void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
 
 int otto_l2_find(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
 int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
+bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2_entry *e);
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx);
 
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid);

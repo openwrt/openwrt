@@ -211,6 +211,14 @@ int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry
 	return otto_l2_lookup(priv, seed, false, e);
 }
 
+/* Whether the entry at L2 index @idx, read into @e, is the one for @seed */
+bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2_entry *e)
+{
+	u64 entry = otto_l2_read(priv, idx, e);
+
+	return e->valid && otto_l2_seed_match(entry, seed);
+}
+
 /* Whether an L3 next hop can forward to the entry at L2 index @idx */
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
 {
