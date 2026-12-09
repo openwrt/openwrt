@@ -30,3 +30,12 @@ define Device/linksys_lgs352c
   LINKSYS_MODEL := 60422050
 endef
 TARGET_DEVICES += linksys_lgs352c
+
+define Device/linksys_lgs352mpc-v2
+  $(Device/linksys_lgs352)
+  DEVICE_MODEL := LGS352MPC
+  DEVICE_VARIANT := v2
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-i2c
+  LINKSYS_MODEL := 60422070
+endef
+TARGET_DEVICES += linksys_lgs352mpc-v2
