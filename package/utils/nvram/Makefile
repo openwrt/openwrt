@@ -20,7 +20,7 @@ define Package/nvram
   SECTION:=utils
   CATEGORY:=Base system
   TITLE:=Userspace port of the Broadcom NVRAM manipulation tool
-  MAINTAINER:=Jo-Philipp Wich <xm@subsignal.org>
+  MAINTAINER:=
   DEPENDS:=@(TARGET_bcm47xx||TARGET_bcm53xx||TARGET_ath79)
 endef
 
