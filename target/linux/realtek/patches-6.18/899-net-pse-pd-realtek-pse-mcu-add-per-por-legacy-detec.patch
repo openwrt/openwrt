@@ -49,7 +49,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  #include <linux/unaligned.h>
  
  #include "realtek-pse-mcu.h"
-@@ -91,6 +93,7 @@ enum rtpse_mcu_cmd {
+@@ -93,6 +95,7 @@ enum rtpse_mcu_cmd {
  	RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT,
  	RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_EXT,
  	RTPSE_MCU_CMD_PORT_SET_PRIORITY,
@@ -57,7 +57,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  	RTPSE_MCU_CMD_PORT_GET_STATUS,
  	RTPSE_MCU_CMD_PORT_GET_POWER_STATS,
  	RTPSE_MCU_CMD_PORT_GET_CONFIG,
-@@ -135,6 +138,7 @@ struct rtpse_mcu_port_measurement {
+@@ -137,6 +140,7 @@ struct rtpse_mcu_port_measurement {
  
  struct rtpse_mcu_port_config {
  	bool enable;
@@ -65,7 +65,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  };
  
  struct rtpse_mcu_port_ext_config {
-@@ -154,6 +158,15 @@ struct rtpse_mcu_dialect {
+@@ -156,6 +160,15 @@ struct rtpse_mcu_dialect {
  	void (*parse_system_info)(const u8 *payload, struct rtpse_mcu_info *info);
  	int (*parse_port_class)(const struct rtpse_mcu_port_status *status);
  	const char *(*mcu_type_str)(unsigned int mcu_type);
@@ -81,7 +81,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  };
  
  struct rtpse_mcu_chip_info {
-@@ -585,6 +598,7 @@ static int rtpse_mcu_port_get_config(str
+@@ -587,6 +600,7 @@ static int rtpse_mcu_port_get_config(str
  		return ret;
  
  	config->enable = (resp.payload[1] == 1);
@@ -89,7 +89,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  
  	return 0;
  }
-@@ -871,6 +885,138 @@ static const struct pse_controller_ops r
+@@ -915,6 +929,138 @@ static const struct pse_controller_ops r
  	.pi_set_prio = rtpse_mcu_port_set_prio,
  };
  
@@ -228,7 +228,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  static int rtpse_mcu_discover(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_info *info)
  {
  	struct rtpse_mcu_ext_config ext_config;
-@@ -1059,6 +1205,10 @@ int rtpse_mcu_register(struct rtpse_mcu_
+@@ -1118,6 +1264,10 @@ int rtpse_mcu_register(struct rtpse_mcu_
  	if (ret)
  		goto err_restore_budget;
  
@@ -239,7 +239,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  	return 0;
  
  err_restore_budget:
-@@ -1136,6 +1286,8 @@ static const struct rtpse_mcu_dialect rt
+@@ -1195,6 +1345,8 @@ static const struct rtpse_mcu_dialect rt
  	.parse_system_info = rtpse_mcu_gen2_parse_system_info,
  	.parse_port_class  = rtpse_mcu_gen2_parse_port_class,
  	.mcu_type_str      = rtpse_mcu_gen2_mcu_type_str,
@@ -248,7 +248,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  	.opcode = {
  		[RTPSE_MCU_CMD_SET_GLOBAL_STATE]	= RTPSE_MCU_OP(0x00),
  		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x40),
-@@ -1149,6 +1301,7 @@ static const struct rtpse_mcu_dialect rt
+@@ -1208,6 +1360,7 @@ static const struct rtpse_mcu_dialect rt
  		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT]	= RTPSE_MCU_OP(0x13),
  		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_EXT] = RTPSE_MCU_OP(0x14),
  		[RTPSE_MCU_CMD_PORT_SET_PRIORITY]	= RTPSE_MCU_OP(0x15),
@@ -256,7 +256,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  		[RTPSE_MCU_CMD_PORT_GET_STATUS]		= RTPSE_MCU_OP(0x42),
  		[RTPSE_MCU_CMD_PORT_GET_POWER_STATS]	= RTPSE_MCU_OP(0x44),
  		[RTPSE_MCU_CMD_PORT_GET_CONFIG]		= RTPSE_MCU_OP(0x48),
-@@ -1160,6 +1313,8 @@ static const struct rtpse_mcu_dialect rt
+@@ -1219,6 +1372,8 @@ static const struct rtpse_mcu_dialect rt
  	.parse_system_info = rtpse_mcu_gen1_parse_system_info,
  	.parse_port_class  = rtpse_mcu_gen1_parse_port_class,
  	.mcu_type_str      = rtpse_mcu_gen1_mcu_type_str,
@@ -265,7 +265,7 @@ Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
  	.opcode = {
  		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x20),
  		[RTPSE_MCU_CMD_GET_EXT_CONFIG]		= RTPSE_MCU_OP(0x2b),
-@@ -1171,6 +1326,7 @@ static const struct rtpse_mcu_dialect rt
+@@ -1230,6 +1385,7 @@ static const struct rtpse_mcu_dialect rt
  		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE] = RTPSE_MCU_OP(0x15),
  		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT]	= RTPSE_MCU_OP(0x16),
  		[RTPSE_MCU_CMD_PORT_SET_PRIORITY]	= RTPSE_MCU_OP(0x1a),
