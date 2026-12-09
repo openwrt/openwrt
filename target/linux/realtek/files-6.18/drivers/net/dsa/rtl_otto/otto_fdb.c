@@ -187,6 +187,33 @@ static void otto_fdb_nexthop_release(struct otto_dsa_priv *priv,
 	otto_fdb_hold_put(priv, h);
 }
 
+static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
+				    int vid, u64 mac)
+{
+	bool next_hop = e->valid && e->next_hop;
+	u16 nh_route_id = next_hop ? e->nh_route_id : 0;
+
+	memset(e, 0, sizeof(*e));
+
+	e->type = L2_UNICAST;
+	e->valid = true;
+
+	/* A route may be forwarding through this address already, and the id
+	 * it is known by lives nowhere else.
+	 */
+	e->next_hop = next_hop;
+	e->nh_route_id = nh_route_id;
+
+	e->age = 3;
+	e->is_static = true;
+
+	e->port = port;
+
+	e->rvid = e->vid = vid;
+	e->is_ip_mc = e->is_ipv6_mc = false;
+	u64_to_ether_addr(mac, e->mac);
+}
+
 /* Add an L2 nexthop entry for the L3 routing system / PIE forwarding in the SoC
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
@@ -293,33 +320,6 @@ void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh
 	guard(mutex)(&priv->reg_mutex);
 
 	otto_fdb_nexthop_release(priv, nh);
-}
-
-static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
-				    int vid, u64 mac)
-{
-	bool next_hop = e->valid && e->next_hop;
-	u16 nh_route_id = next_hop ? e->nh_route_id : 0;
-
-	memset(e, 0, sizeof(*e));
-
-	e->type = L2_UNICAST;
-	e->valid = true;
-
-	/* A route may be forwarding through this address already, and the id
-	 * it is known by lives nowhere else.
-	 */
-	e->next_hop = next_hop;
-	e->nh_route_id = nh_route_id;
-
-	e->age = 3;
-	e->is_static = true;
-
-	e->port = port;
-
-	e->rvid = e->vid = vid;
-	e->is_ip_mc = e->is_ipv6_mc = false;
-	u64_to_ether_addr(mac, e->mac);
 }
 
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
