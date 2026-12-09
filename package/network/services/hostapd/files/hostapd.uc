@@ -1076,6 +1076,15 @@ function iface_csa_check(name)
 	if (!config || !iface || !iface.csa_in_progress())
 		return;
 
+	// A switch to a DFS channel ends with the CAC that runs after it
+	let cac = iface.cac();
+	if (cac) {
+		hostapd.data.csa_timer ??= {};
+		hostapd.data.csa_timer[name] = uloop.timer(max(cac.cac_seconds - cac.cac_elapsed, 0) * 1000 + 2000,
+			() => iface_csa_check(name));
+		return;
+	}
+
 	hostapd.printf(`Config channel switch on phy ${name} did not complete, restarting`);
 	let phydev = phy_open(config.phy, config.radio_idx);
 	if (phydev)
@@ -1100,12 +1109,15 @@ function iface_channel_switch(name, config)
 	if (radio.channel_follow && hostapd.data.apsta_freq[name])
 		return true;
 
-	// A DFS target needs a CAC before use, which a channel switch does not run
-	if (!radio.frequency || iface_channel_is_dfs(radio))
+	if (!radio.frequency)
 		return false;
 
 	let iface = hostapd.interfaces[name];
 	if (!iface || iface.state() != "ENABLED")
+		return false;
+
+	// A DFS target needs a CAC before use, which only some drivers run after a switch
+	if (iface_channel_is_dfs(radio) && !iface.dfs_cac_after_csa())
 		return false;
 
 	let freq_info = iface_freq_info(iface, config, { frequency: radio.frequency });
