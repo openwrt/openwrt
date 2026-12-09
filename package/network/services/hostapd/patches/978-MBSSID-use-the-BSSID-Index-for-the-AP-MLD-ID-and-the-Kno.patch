@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -8082,7 +8082,7 @@ u8 hostapd_get_mld_id(struct hostapd_dat
+@@ -8101,7 +8101,7 @@ u8 hostapd_get_mld_id(struct hostapd_dat
  	if (!hapd->conf->mld_ap)
  		return 255;
  
@@ -31,7 +31,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -8282,8 +8282,14 @@ u16 hostapd_get_punct_bitmap(struct host
+@@ -8301,8 +8301,14 @@ u16 hostapd_get_punct_bitmap(struct host
  struct hostapd_data *
  hostapd_get_mbssid_bss_by_idx(struct hostapd_data *hapd, size_t idx)
  {
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -12910,7 +12910,9 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -12919,7 +12919,9 @@ static bool hostapd_eid_rnr_bss(struct h
  		 *  b) Link ID advertised shall be 15.
  		 *  c) BPCC advertised shall be 255 */
  		/* MLD ID */
@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* Link ID (Bit 3 to Bit 0)
  		 * BPCC (Bit 4 to Bit 7) */
  		*eid++ = match_idx < 255 ?
-@@ -13190,9 +13192,11 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13199,9 +13201,11 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  }
  
  
@@ -74,7 +74,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!known_bss || known_bss_len <= i / 8)
  		return false;
  	known_bss = &known_bss[i / 8];
-@@ -13218,7 +13222,7 @@ bool hostapd_mbssid_crit_update(struct h
+@@ -13227,7 +13231,7 @@ bool hostapd_mbssid_crit_update(struct h
  		struct hostapd_data *bss = iface->bss[i];
  
  		if (bss && bss->conf && bss->started &&
@@ -83,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13480,7 +13484,7 @@ static size_t hostapd_eid_mbssid_elem_le
+@@ -13489,7 +13493,7 @@ static size_t hostapd_eid_mbssid_elem_le
  		size_t nontx_profile_len;
  
  		if (!bss || !bss->conf || !bss->started ||
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		nontx_profile_len = hostapd_mbssid_profile_len(
-@@ -13623,7 +13627,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13632,7 +13636,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||

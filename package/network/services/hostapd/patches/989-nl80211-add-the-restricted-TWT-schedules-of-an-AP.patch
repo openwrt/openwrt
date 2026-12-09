@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -3328,6 +3332,11 @@ struct broadcast_twt_param {
+@@ -3331,6 +3335,11 @@ struct broadcast_twt_param {
  	bool flow_type;
  	u8 recommendation;
  	u8 persist;
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /* TDLS peer capabilities for send_tdls_mgmt() */
-@@ -5343,6 +5352,9 @@ struct wpa_driver_ops {
+@@ -5346,6 +5355,9 @@ struct wpa_driver_ops {
  
  	/**
  	* add_btwt - add new broadcast twt service period
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	*/
  	int (*add_btwt)(void *priv, struct broadcast_twt_param *param, s8 link_id);
  
-@@ -7130,6 +7142,22 @@ enum wpa_event_type {
+@@ -7133,6 +7145,22 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.btwt_ended.
  	 */
  	EVENT_BTWT_ENDED,
@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8207,6 +8235,30 @@ union wpa_event_data {
+@@ -8210,6 +8238,30 @@ union wpa_event_data {
  	} btwt_ended;
  
  	/**
@@ -331,15 +331,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7839,6 +7859,7 @@ enum nl80211_ext_feature_index {
+@@ -7852,6 +7872,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_AP_BCAST_TWT,
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
 +	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
  	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
+ 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
  
- 	/* add new features before the definition below */
-@@ -9811,12 +9832,27 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9825,12 +9846,27 @@ enum nl80211_nan_peer_map_attrs {
   * @NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE: (flag) the service periods are
   *	unannounced
   * @NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION: (u8) Broadcast TWT
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @__NL80211_BROADCAST_TWT_ATTR_LAST: Internal
   * @NL80211_BROADCAST_TWT_ATTR_MAX: Highest broadcast TWT attribute
   */
-@@ -9831,6 +9867,11 @@ enum nl80211_broadcast_twt_attrs {
+@@ -9845,6 +9881,11 @@ enum nl80211_broadcast_twt_attrs {
  	NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE,
  	NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION,
  	NL80211_BROADCAST_TWT_ATTR_PERSISTENCE,

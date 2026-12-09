@@ -520,7 +520,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2757,6 +2757,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2763,6 +2763,10 @@ int ieee802_11_build_ap_params(struct ho
  
  	tail_len += he_elem_len(hapd);
  
@@ -531,7 +531,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		tail_len += hostapd_eid_eht_capab_len(hapd, IEEE80211_MODE_AP);
-@@ -2939,6 +2943,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2945,6 +2949,10 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -542,7 +542,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
  		if (cca_pos != tailpos)
-@@ -3304,6 +3312,9 @@ static int __ieee802_11_set_beacon(struc
+@@ -3310,6 +3318,9 @@ static int __ieee802_11_set_beacon(struc
  #ifdef CONFIG_IEEE80211BE
  	bool was_set = hapd->beacon_set_done;
  #endif /* CONFIG_IEEE80211BE */
@@ -552,7 +552,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (hostapd_beacon_held(hapd))
  		return 0;
-@@ -3338,6 +3349,10 @@ static int __ieee802_11_set_beacon(struc
+@@ -3344,6 +3355,10 @@ static int __ieee802_11_set_beacon(struc
  	hostapd_beacon_param_update(hapd);
  	hostapd_mbssid_param_update(hapd);
  
@@ -563,7 +563,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
  
-@@ -3452,6 +3467,11 @@ static int __ieee802_11_set_beacon(struc
+@@ -3458,6 +3473,11 @@ static int __ieee802_11_set_beacon(struc
  	else
  		ret = 0;
  
@@ -577,7 +577,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2460,6 +2460,9 @@ static void hostapd_event_iface_unavaila
+@@ -2462,6 +2462,9 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
@@ -589,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2345,6 +2345,9 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2351,6 +2351,9 @@ void hostapd_free_hapd_data(struct hosta
  	accounting_deinit(hapd);
  	hostapd_deinit_wpa(hapd);
  	vlan_deinit(hapd);
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_acl_deinit(hapd);
  	hostapd_bss_radius_deinit(hapd);
  
-@@ -3787,6 +3790,10 @@ setup_mld:
+@@ -3794,6 +3797,10 @@ setup_mld:
  		}
  	}
  
@@ -610,7 +610,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_drv_none(hapd) && vlan_init(hapd)) {
  		wpa_printf(MSG_ERROR, "VLAN initialization failed.");
  		return -1;
-@@ -5093,6 +5100,9 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -5100,6 +5107,9 @@ hostapd_alloc_bss_data(struct hostapd_if
  	dl_list_init(&hapd->sae_commit_queue);
  #endif /* CONFIG_SAE */
  	dl_list_init(&hapd->erp_keys);
@@ -657,7 +657,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  #ifdef CONFIG_P2P
-@@ -1116,6 +1137,17 @@ int hostapd_link_remove(struct hostapd_d
+@@ -1119,6 +1140,17 @@ int hostapd_link_remove(struct hostapd_d
  bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
  void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
  void hostapd_mld_bss_param_change(struct hostapd_data *hapd);
@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13300,6 +13300,25 @@ static void hostapd_mbssid_vendor(struct
+@@ -13309,6 +13309,25 @@ static void hostapd_mbssid_vendor(struct
  }
  
  
@@ -703,7 +703,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The octets of the profile of bss. Where its Vendor Specific elements failed,
   * the length takes those of bss and a Non-Inheritance entry, the larger of the
   * two forms of the profile. */
-@@ -13370,6 +13389,9 @@ static size_t hostapd_mbssid_profile_len
+@@ -13379,6 +13398,9 @@ static size_t hostapd_mbssid_profile_len
  	if (vendor->failed || vendor->non_inherit)
  		ie_count++;
  
@@ -713,7 +713,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	/* For ML Probe Response frame, the solicited hapd's MLE will
  	 * be in the frame body */
-@@ -13534,6 +13556,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13543,6 +13565,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  	size_t i, tx_xrate_len, elem_len = 1;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
@@ -721,7 +721,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13549,7 +13572,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13558,7 +13581,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  #endif /* CONFIG_IEEE80211BE */
  		u8 *eid_len_pos;
  		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
@@ -730,7 +730,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13652,6 +13675,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13661,6 +13684,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
  		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
@@ -1254,7 +1254,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* _MSC_VER */
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -3297,6 +3297,20 @@ struct cca_settings {
+@@ -3300,6 +3300,20 @@ struct cca_settings {
  	int link_id;
  };
  
@@ -1275,7 +1275,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* TDLS peer capabilities for send_tdls_mgmt() */
  enum tdls_peer_capability {
  	TDLS_PEER_HT = BIT(0),
-@@ -5309,6 +5323,16 @@ struct wpa_driver_ops {
+@@ -5312,6 +5326,16 @@ struct wpa_driver_ops {
  	int (*switch_color)(void *priv, struct cca_settings *settings);
  
  	/**

@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # Broadcast TWT schedule for a Demand TWT of a station
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2959,7 +2959,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2965,7 +2965,7 @@ int ieee802_11_build_ap_params(struct ho
  		/* A unicast Probe Response frame carries the sets of the R-TWT
  		 * schedules alone (hostapd_eid_rtwt()), no set of another
  		 * broadcast TWT schedule (IEEE Std 802.11be-2024, Table 9-69) */
@@ -49,7 +49,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -6767,6 +6767,9 @@ int hostapd_build_beacon_data(struct hos
+@@ -6774,6 +6774,9 @@ int hostapd_build_beacon_data(struct hos
  	os_memcpy(beacon->sta_prof_cntdwn_offs, params.sta_prof_cntdwn_offs,
  		  sizeof(beacon->sta_prof_cntdwn_offs));
  #endif /* CONFIG_IEEE80211BE */
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u64 flags2;
  /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
   * and 37.33) handling */
-@@ -3275,6 +3310,10 @@ struct beacon_data {
+@@ -3278,6 +3313,10 @@ struct beacon_data {
  
  	/* see wpa_driver_ap_params::sta_prof_cntdwn_offs */
  	u16 sta_prof_cntdwn_offs[MAX_NUM_MLD_LINKS][2];
@@ -518,11 +518,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
   *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
   *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7928,6 +7952,7 @@ enum nl80211_ext_feature_index {
+@@ -7941,6 +7965,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
  	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
  	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
 +	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
  	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
+ 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
  
- 	/* add new features before the definition below */

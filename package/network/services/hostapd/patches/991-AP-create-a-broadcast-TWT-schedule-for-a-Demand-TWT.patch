@@ -138,7 +138,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -3400,6 +3400,10 @@ static int __ieee802_11_set_beacon_held(
+@@ -3406,6 +3406,10 @@ static int __ieee802_11_set_beacon_held(
  	params.he_bss_color = hapd->iface->conf->he_op.he_bss_color;
  	twt_he_responder = hostapd_get_he_twt_responder(hapd,
  							IEEE80211_MODE_AP);
@@ -151,7 +151,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3215,6 +3215,11 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3217,6 +3217,11 @@ void hostapd_wpa_event(void *ctx, enum w
  				     data->btwt_members.id,
  				     data->btwt_members.members);
  		break;
@@ -197,7 +197,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211AX */
  
  #ifdef CONFIG_P2P
-@@ -1179,6 +1183,7 @@ int hostapd_btwt_del(struct hostapd_data
+@@ -1182,6 +1186,7 @@ int hostapd_btwt_del(struct hostapd_data
  		     enum hostapd_btwt_source source);
  void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id);
  bool hostapd_btwt_supported(struct hostapd_data *hapd);
@@ -205,7 +205,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_btwt_beacon_stop(struct hostapd_data *hapd);
  void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
  void hostapd_btwt_flush(struct hostapd_data *hapd);
-@@ -1186,6 +1191,8 @@ void hostapd_btwt_config_apply(struct ho
+@@ -1189,6 +1194,8 @@ void hostapd_btwt_config_apply(struct ho
  void hostapd_btwt_members(struct hostapd_data *hapd, int link_id, u8 id,
  			  u32 members);
  void hostapd_btwt_started(struct hostapd_data *hapd, u8 id, u64 start_tsf);
@@ -517,7 +517,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * sae_pwe - SAE mechanism for PWE derivation
  	 * 0 = hunting-and-pecking loop only
  	 * 1 = hash-to-element only
-@@ -7158,6 +7170,14 @@ enum wpa_event_type {
+@@ -7161,6 +7173,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.btwt_members.
  	 */
  	EVENT_BTWT_MEMBERS,
@@ -532,7 +532,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8259,6 +8279,18 @@ union wpa_event_data {
+@@ -8262,6 +8282,18 @@ union wpa_event_data {
  	} btwt_members;
  
  	/**
@@ -743,7 +743,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* add attributes here, update the policy in nl80211.c */
  
  	__NL80211_ATTR_AFTER_LAST,
-@@ -9852,7 +9899,8 @@ enum nl80211_nan_peer_map_attrs {
+@@ -9866,7 +9913,8 @@ enum nl80211_nan_peer_map_attrs {
   * @NL80211_BROADCAST_TWT_ATTR_PAD: attribute used for padding for 64-bit
   *	alignment
   * @NL80211_BROADCAST_TWT_ATTR_MEMBERS: (u32) number of members of the

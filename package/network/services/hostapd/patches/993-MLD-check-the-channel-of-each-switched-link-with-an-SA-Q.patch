@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1489,27 +1489,22 @@ void hostapd_event_ch_switch(struct host
+@@ -1491,27 +1491,22 @@ void hostapd_event_ch_switch(struct host
  	    !(hapd->iface->drv_flags2 &
  	      WPA_DRIVER_FLAGS2_SA_QUERY_OFFLOAD_AP)) {
  		struct sta_info *sta;
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_OCV */
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2263,6 +2263,10 @@ static void hostapd_adv_ttlm_update(stru
+@@ -2269,6 +2269,10 @@ static void hostapd_adv_ttlm_update(stru
  		hostapd_mld_crit_update_start(hapd);
  	hostapd_mld_beacons_update(hapd);
  	hostapd_ubus_notify_adv_ttlm(hapd);
@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2625,10 +2629,6 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2631,10 +2635,6 @@ void hostapd_free_hapd_data(struct hosta
  #endif /* CONFIG_NO_RRM */
  	fils_hlp_deinit(hapd);
  
@@ -104,7 +104,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */
-@@ -6555,7 +6555,9 @@ void hostapd_new_assoc_sta(struct hostap
+@@ -6562,7 +6562,9 @@ void hostapd_new_assoc_sta(struct hostap
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_P2P
  	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
-@@ -8209,24 +8211,90 @@ void hostapd_periodic_iface(struct hosta
+@@ -8228,24 +8230,90 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1065,7 +1065,13 @@ void hostapd_periodic_iface(struct hosta
+@@ -1068,7 +1068,13 @@ void hostapd_periodic_iface(struct hosta
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
  void hostapd_owe_update_trans(struct hostapd_iface *iface);
@@ -294,7 +294,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7178,6 +7178,14 @@ enum wpa_event_type {
+@@ -7181,6 +7181,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.btwt_created.
  	 */
  	EVENT_BTWT_CREATED,
@@ -309,7 +309,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8291,6 +8299,17 @@ union wpa_event_data {
+@@ -8294,6 +8302,17 @@ union wpa_event_data {
  	} btwt_created;
  
  	/**

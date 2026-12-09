@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -1178,6 +1178,9 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1184,6 +1184,9 @@ static size_t hostapd_probe_resp_elems_l
  	}
  
  	buflen += he_elem_len(hapd);
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
-@@ -1385,6 +1388,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1391,6 +1394,7 @@ static u8 * hostapd_probe_resp_fill_elem
  
  		pos = hostapd_eid_he_capab(hapd, pos, IEEE80211_MODE_AP);
  		pos = hostapd_eid_he_operation(hapd, pos);
@@ -237,7 +237,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, pos);
-@@ -2952,8 +2956,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2958,8 +2962,9 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -251,7 +251,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* BSS Color Change Announcement element */
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3210,6 +3210,16 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3212,6 +3212,16 @@ void hostapd_wpa_event(void *ctx, enum w
  		hostapd_btwt_ended(hapd, data->btwt_ended.link_id,
  				   data->btwt_ended.id);
  		break;
@@ -287,7 +287,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bool ending;
  	bool replace;
  	enum hostapd_btwt_source del_source;
-@@ -1180,6 +1183,9 @@ void hostapd_btwt_beacon_stop(struct hos
+@@ -1183,6 +1186,9 @@ void hostapd_btwt_beacon_stop(struct hos
  void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
  void hostapd_btwt_flush(struct hostapd_data *hapd);
  void hostapd_btwt_config_apply(struct hostapd_data *hapd);
@@ -355,7 +355,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	if (hapd->conf->rsnxe_override_ft &&
  	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
-@@ -13528,12 +13556,18 @@ static void hostapd_mbssid_vendor(struct
+@@ -13537,12 +13565,18 @@ static void hostapd_mbssid_vendor(struct
  
  /* A schedule of the transmitted BSSID is no schedule of a nontransmitted BSSID,
   * whose profile would inherit the element (IEEE Std 802.11-2024,
