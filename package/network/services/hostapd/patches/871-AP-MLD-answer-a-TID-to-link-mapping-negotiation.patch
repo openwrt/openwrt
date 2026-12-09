@@ -26,9 +26,12 @@ that length.
 
 An advertised mapping disables the links outside it for all TIDs
 (35.3.7.2.4). Deny a request that maps a TID to such a link while an
-advertised mapping is requested or established, and tear down the
-negotiated mappings that use such a link when an advertised mapping is
-requested.
+advertised mapping is requested or established. When an advertised
+mapping is requested, and again when it is established, tear down the
+negotiated mappings that use such a link, and those whose links are the
+advertised links of the station: an advertised link set that is a subset
+of the negotiated one discards the negotiated mapping. A request between
+the two can map all TIDs to the advertised links alone.
 
 Only the links that the station set up with success count as its
 links, so that no mapping names a refused link. A move of the
@@ -52,11 +55,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
  
 -	return ret;
-+	hostapd_neg_ttlm_adv_request(hapd, links);
++	hostapd_neg_ttlm_adv_discard(hapd, links);
 +	return 0;
  }
  
  
+@@ -1550,6 +1553,7 @@ void hostapd_adv_ttlm_event(struct hosta
+ 		else
+ 			os_get_reltime(&mld->adv_ttlm_established);
+ 		mld->adv_ttlm_state = HOSTAPD_ADV_TTLM_ESTABLISHED;
++		hostapd_neg_ttlm_adv_discard(hapd, mld->adv_ttlm_links);
+ 		break;
+ 	case ADV_TTLM_ENDED:
+ 		hostapd_adv_ttlm_clear(hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
 @@ -10113,7 +10113,8 @@ static int handle_action(struct hostapd_
@@ -111,7 +122,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			       struct sta_info *sta);
 +void hostapd_neg_ttlm_assoc_cb(struct hostapd_data *hapd,
 +			       struct sta_info *sta);
-+void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
++void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links);
  
  size_t hostapd_eid_eht_ml_tid_to_link_map_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_eht_ml_tid_to_link_map(struct hostapd_data *hapd, u8 *eid,
@@ -130,7 +141,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -2842,6 +2848,294 @@ out:
+@@ -2842,6 +2848,301 @@ out:
  }
  
  
@@ -386,17 +397,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* An advertised mapping disables the links outside @links for all TIDs
-+ * (35.3.7.2.4), so a negotiated mapping that uses one of them ends */
-+void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links)
++/* An advertised mapping disables the links outside @links for all TIDs, and a
++ * negotiated mapping stays only where its links are a strict subset of the
++ * advertised links of the station (35.3.7.2.4) */
++void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links)
 +{
 +	struct hostapd_data *link_bss;
 +	struct sta_info *sta;
 +
 +	for_each_mld_link(link_bss, hapd) {
 +		for (sta = link_bss->sta_list; sta; sta = sta->next) {
-+			if (sta->neg_ttlm_valid &&
-+			    (hostapd_neg_ttlm_links(&sta->neg_ttlm) & ~links))
++			u16 neg, adv;
++
++			if (!sta->neg_ttlm_valid)
++				continue;
++
++			neg = hostapd_neg_ttlm_links(&sta->neg_ttlm);
++			adv = links & hostapd_sta_setup_links(sta);
++			if ((neg & ~adv) || neg == adv)
 +				hostapd_neg_ttlm_teardown(link_bss, sta);
 +		}
 +	}
@@ -425,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -2862,6 +3156,12 @@ void ieee802_11_rx_protected_eht_action(
+@@ -2862,6 +3163,12 @@ void ieee802_11_rx_protected_eht_action(
  			wpa_printf(MSG_INFO,
  				   "MLD: Link Reconf Request processing failed");
  		return;

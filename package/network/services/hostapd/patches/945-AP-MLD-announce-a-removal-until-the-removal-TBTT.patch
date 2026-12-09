@@ -478,7 +478,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_timed = !hapd->eht_mld_link_removal_offload;
  	hostapd_link_remove_timeout_register(hapd);
  
-@@ -1978,6 +2168,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1979,6 +2169,7 @@ void hostapd_free_hapd_data(struct hosta
  #ifdef CONFIG_IEEE80211BE
  	bool removal_offload = hapd->eht_mld_link_removal_offload;
  	bool removal = hostapd_link_remove_pending(hapd);
@@ -486,7 +486,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	eloop_cancel_timeout(hostapd_link_remove_timeout_handler, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_finish, hapd, NULL);
-@@ -1987,6 +2178,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1988,6 +2179,7 @@ void hostapd_free_hapd_data(struct hosta
  			     ELOOP_ALL_CTX);
  	eloop_cancel_timeout(hostapd_link_remove_queued_start, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_report_missing, hapd, NULL);
@@ -494,7 +494,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_count = 0;
  	hapd->eht_mld_link_removal_offload = false;
  	hapd->eht_mld_link_removal_start_pending = false;
-@@ -1995,8 +2187,13 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1996,8 +2188,13 @@ void hostapd_free_hapd_data(struct hosta
  	hapd->eht_mld_link_removal_tx = 0;
  	hapd->eht_mld_link_removal_queued = 0;
  	hapd->eht_mld_link_removal_tbtt_valid = false;

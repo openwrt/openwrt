@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_neg_ttlm_assoc_req(struct hostapd_data *hapd,
 @@ -362,6 +363,10 @@ void hostapd_neg_ttlm_authorized(struct
  				 struct sta_info *sta);
- void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
+ void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links);
  struct hostapd_neg_ttlm_pref;
 +int hostapd_neg_ttlm_request(struct hostapd_data *hapd,
 +			     const struct hostapd_neg_ttlm_pref *req);
@@ -169,17 +169,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -3514,7 +3542,8 @@ void hostapd_neg_ttlm_adv_request(struct
- 		for (sta = link_bss->sta_list; sta; sta = sta->next) {
- 			if (sta->neg_ttlm_valid &&
- 			    (hostapd_neg_ttlm_links(&sta->neg_ttlm) & ~links))
+@@ -3521,7 +3549,8 @@ void hostapd_neg_ttlm_adv_discard(struct
+ 			neg = hostapd_neg_ttlm_links(&sta->neg_ttlm);
+ 			adv = links & hostapd_sta_setup_links(sta);
+ 			if ((neg & ~adv) || neg == adv)
 -				hostapd_neg_ttlm_teardown(link_bss, sta);
 +				hostapd_neg_ttlm_teardown(link_bss, sta,
 +							  "advertised", "ap");
  		}
  	}
  }
-@@ -3548,8 +3577,10 @@ int hostapd_neg_ttlm_policy_set(struct h
+@@ -3555,8 +3584,10 @@ int hostapd_neg_ttlm_policy_set(struct h
  
  	for_each_mld_link(link_bss, hapd) {
  		for (sta = link_bss->sta_list; sta && !enabled; sta = sta->next) {
@@ -192,7 +192,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  	}
  
-@@ -3559,6 +3590,180 @@ int hostapd_neg_ttlm_policy_set(struct h
+@@ -3566,6 +3597,180 @@ int hostapd_neg_ttlm_policy_set(struct h
  }
  
  
@@ -373,7 +373,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void hostapd_rx_neg_ttlm_teardown(struct hostapd_data *hapd,
  					 const struct ieee80211_mgmt *mgmt)
  {
-@@ -3574,7 +3779,8 @@ static void hostapd_rx_neg_ttlm_teardown
+@@ -3581,7 +3786,8 @@ static void hostapd_rx_neg_ttlm_teardown
  		   MAC2STR(sta->addr));
  
  	sta->neg_ttlm_req_pending = false;
@@ -383,7 +383,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -3601,6 +3807,9 @@ void ieee802_11_rx_protected_eht_action(
+@@ -3608,6 +3814,9 @@ void ieee802_11_rx_protected_eht_action(
  	case WLAN_PROT_EHT_T2L_MAPPING_REQUEST:
  		hostapd_rx_neg_ttlm_req(hapd, mgmt, len);
  		return;

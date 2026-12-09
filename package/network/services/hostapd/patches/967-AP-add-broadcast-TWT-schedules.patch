@@ -589,7 +589,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2351,6 +2351,9 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2352,6 +2352,9 @@ void hostapd_free_hapd_data(struct hosta
  	accounting_deinit(hapd);
  	hostapd_deinit_wpa(hapd);
  	vlan_deinit(hapd);
@@ -599,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_acl_deinit(hapd);
  	hostapd_bss_radius_deinit(hapd);
  
-@@ -3794,6 +3797,10 @@ setup_mld:
+@@ -3795,6 +3798,10 @@ setup_mld:
  		}
  	}
  
@@ -610,7 +610,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_drv_none(hapd) && vlan_init(hapd)) {
  		wpa_printf(MSG_ERROR, "VLAN initialization failed.");
  		return -1;
-@@ -5100,6 +5107,9 @@ hostapd_alloc_bss_data(struct hostapd_if
+@@ -5101,6 +5108,9 @@ hostapd_alloc_bss_data(struct hostapd_if
  	dl_list_init(&hapd->sae_commit_queue);
  #endif /* CONFIG_SAE */
  	dl_list_init(&hapd->erp_keys);

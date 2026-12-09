@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ieee802_11_set_beacon(bss))
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7414,6 +7414,74 @@ static void hostapd_bss_color_disabled_s
+@@ -7415,6 +7415,74 @@ static void hostapd_bss_color_disabled_s
  }
  
  
@@ -132,7 +132,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
   * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
   * and in any Beacon frame rebuilt during the countdown. -EOPNOTSUPP where no
-@@ -7443,37 +7511,16 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7444,37 +7512,16 @@ int hostapd_cca_start(struct hostapd_ifa
  
  	for (i = 0; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];

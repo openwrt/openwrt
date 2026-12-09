@@ -331,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -3902,37 +3908,55 @@ void hostapd_epcs_setup(struct hostapd_d
+@@ -3909,37 +3915,55 @@ void hostapd_epcs_setup(struct hostapd_d
  }
  
  
@@ -394,7 +394,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	link->link_id = link_id;
  	for (aci = 0; aci < WMM_AC_NUM; aci++) {
  		link->ac[aci].aifsn = params[aci].aifs;
-@@ -3943,28 +3967,92 @@ static void hostapd_epcs_link_edca(struc
+@@ -3950,28 +3974,92 @@ static void hostapd_epcs_link_edca(struc
  }
  
  
@@ -495,7 +495,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -4009,7 +4097,7 @@ static u8 * hostapd_eid_epcs_ml(struct h
+@@ -4016,7 +4104,7 @@ static u8 * hostapd_eid_epcs_ml(struct h
  		sub_len = pos++;
  		WPA_PUT_LE16(pos, link_id & BASIC_MLE_STA_CTRL_LINK_ID_MASK);
  		pos += BASIC_MLE_STA_CTRL_LEN;
@@ -504,7 +504,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		pos = hostapd_eid_edca_param_set(pos, params);
  		*sub_len = pos - sub_len - 1;
  	}
-@@ -4061,12 +4149,21 @@ static bool hostapd_epcs_sta_capable(str
+@@ -4068,12 +4156,21 @@ static bool hostapd_epcs_sta_capable(str
  
  
  /* IEEE Std 802.11be-2024, 35.16.2.2.1 and 35.16.3.2: a setup link takes EPCS
@@ -531,7 +531,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -4081,7 +4178,7 @@ static bool hostapd_epcs_sta_links_ok(st
+@@ -4088,7 +4185,7 @@ static bool hostapd_epcs_sta_links_ok(st
  		if (!(setup_links & BIT(link_id)))
  			continue;
  		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
@@ -540,7 +540,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return false;
  	}
  
-@@ -4090,25 +4187,35 @@ static bool hostapd_epcs_sta_links_ok(st
+@@ -4097,25 +4194,35 @@ static bool hostapd_epcs_sta_links_ok(st
  
  
  /* IEEE Std 802.11be-2024, 35.16.2.1 and 35.16.2.2.4: a listed non-AP MLD with
@@ -584,7 +584,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void hostapd_epcs_end(struct hostapd_data *hapd, struct sta_info *sta,
  			     bool send)
  {
-@@ -4119,6 +4226,7 @@ static void hostapd_epcs_end(struct host
+@@ -4126,6 +4233,7 @@ static void hostapd_epcs_end(struct host
  	/* The driver holds the state also after a change of the epcs key */
  	if (hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_AP_EPCS)
  		hostapd_epcs_drv_set(hapd, sta, false);
@@ -592,7 +592,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -4127,8 +4235,10 @@ static void hostapd_epcs_teardown(struct
+@@ -4134,8 +4242,10 @@ static void hostapd_epcs_teardown(struct
  				  const char *initiator, bool send)
  {
  	sta->epcs_req_token = 0;
@@ -604,7 +604,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hostapd_epcs_end(hapd, sta, send);
  	hostapd_epcs_notify(hapd, sta, cause, initiator, WLAN_STATUS_SUCCESS);
-@@ -4187,6 +4297,8 @@ static void hostapd_rx_epcs_req(struct h
+@@ -4194,6 +4304,8 @@ static void hostapd_rx_epcs_req(struct h
  		sta->epcs_enabled = true;
  	else if (sta->epcs_enabled || drv_failed)
  		hostapd_epcs_end(assoc_hapd, sta, sta->epcs_enabled);
@@ -613,7 +613,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_epcs_notify(assoc_hapd, sta, "request", "sta", status);
  }
  
-@@ -4220,6 +4332,8 @@ static void hostapd_rx_epcs_resp(struct
+@@ -4227,6 +4339,8 @@ static void hostapd_rx_epcs_resp(struct
  	}
  
  	sta->epcs_enabled = status == WLAN_STATUS_SUCCESS;
@@ -622,7 +622,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_epcs_notify(assoc_hapd, sta, "response", "ap", status);
  }
  
-@@ -4254,11 +4368,14 @@ static struct sta_info * hostapd_epcs_st
+@@ -4261,11 +4375,14 @@ static struct sta_info * hostapd_epcs_st
  
  /*
   * IEEE Std 802.11be-2024, 35.16.2.2.3: an Enable Request of the AP MLD to a
@@ -640,7 +640,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_data *assoc_hapd;
  	struct sta_info *sta;
  	u16 status;
-@@ -4268,7 +4385,7 @@ int hostapd_epcs_request(struct hostapd_
+@@ -4275,7 +4392,7 @@ int hostapd_epcs_request(struct hostapd_
  	if (!sta)
  		return -ENOENT;
  
@@ -649,7 +649,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (status == WLAN_STATUS_EPCS_DENIED_UNAUTHORIZED)
  		return -EPERM;
  	if (status != WLAN_STATUS_SUCCESS)
-@@ -4276,14 +4393,23 @@ int hostapd_epcs_request(struct hostapd_
+@@ -4283,14 +4400,23 @@ int hostapd_epcs_request(struct hostapd_
  	if (sta->epcs_enabled)
  		return -EINVAL;
  
@@ -674,7 +674,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	sta->epcs_req_token = token;
  	return token;
-@@ -4316,9 +4442,12 @@ static int hostapd_epcs_sta_update(struc
+@@ -4323,9 +4449,12 @@ static int hostapd_epcs_sta_update(struc
  
  
  /* IEEE Std 802.11be-2024, 35.16.3.3.1: an unsolicited Response with the EDCA
@@ -689,7 +689,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct hostapd_data *assoc_hapd;
  	struct sta_info *sta;
  
-@@ -4330,6 +4459,15 @@ int hostapd_epcs_update(struct hostapd_d
+@@ -4337,6 +4466,15 @@ int hostapd_epcs_update(struct hostapd_d
  	if (!sta->epcs_enabled)
  		return -EINVAL;
  
@@ -705,7 +705,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hostapd_epcs_sta_update(assoc_hapd, sta);
  }
  
-@@ -4352,7 +4490,7 @@ void hostapd_epcs_links_added(struct hos
+@@ -4359,7 +4497,7 @@ void hostapd_epcs_links_added(struct hos
  		if (!(links & BIT(link_id)))
  			continue;
  		link_bss = hostapd_mld_get_link_bss(hapd, link_id);
@@ -714,7 +714,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_epcs_teardown(hapd, sta, "update", "ap", true);
  			return;
  		}
-@@ -4365,13 +4503,14 @@ void hostapd_epcs_links_added(struct hos
+@@ -4372,13 +4510,14 @@ void hostapd_epcs_links_added(struct hos
  }
  
  
@@ -732,7 +732,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	for_each_mld_link(link_bss, hapd) {
  		for (sta = link_bss->sta_list; sta; sta = sta->next) {
-@@ -4380,9 +4519,13 @@ static void hostapd_epcs_link_changed(st
+@@ -4387,9 +4526,13 @@ static void hostapd_epcs_link_changed(st
  			      BIT(hapd->mld_link_id)))
  				continue;
  
@@ -749,7 +749,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				hostapd_epcs_sta_update(link_bss, sta);
  			else
  				hostapd_epcs_teardown(link_bss, sta, "update",
-@@ -4403,7 +4546,7 @@ static void hostapd_epcs_link_changed(st
+@@ -4410,7 +4553,7 @@ static void hostapd_epcs_link_changed(st
  void hostapd_epcs_params_update(struct hostapd_data *hapd)
  {
  	struct hostapd_wmm_ac_params params[WMM_AC_NUM];
@@ -758,7 +758,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hostapd_epcs_active(hapd)) {
  		if (hapd->prev_epcs_set) {
-@@ -4413,23 +4556,22 @@ void hostapd_epcs_params_update(struct h
+@@ -4420,23 +4563,22 @@ void hostapd_epcs_params_update(struct h
  		return;
  	}
  
@@ -793,7 +793,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_epcs_link_changed(hapd);
  }
  
-@@ -4451,21 +4593,23 @@ int hostapd_epcs_teardown_request(struct
+@@ -4458,21 +4600,23 @@ int hostapd_epcs_teardown_request(struct
  
  
  /* A station that left the list of the BSS of its association link loses its
@@ -821,7 +821,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -4475,6 +4619,7 @@ void hostapd_epcs_sta_list_changed(struc
+@@ -4482,6 +4626,7 @@ void hostapd_epcs_sta_list_changed(struc
  void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta)
  {
  	sta->epcs_req_token = 0;

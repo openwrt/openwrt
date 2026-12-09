@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				struct sta_info *sta, u8 *eid);
 +void hostapd_neg_ttlm_authorized(struct hostapd_data *hapd,
 +				 struct sta_info *sta);
- void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
+ void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links);
 +struct hostapd_neg_ttlm_pref;
 +int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
 +				const struct hostapd_neg_ttlm_pref *pref,
@@ -473,7 +473,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -3212,6 +3406,45 @@ void hostapd_neg_ttlm_adv_request(struct
+@@ -3219,6 +3413,45 @@ void hostapd_neg_ttlm_adv_discard(struct
  }
  
  

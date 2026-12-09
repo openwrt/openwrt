@@ -302,7 +302,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_get_reltime(&hapd->cs_start);
  	usec = (hapd->cs_count + 1) * hapd->iconf->beacon_int * 1024;
  	eloop_register_timeout(usec / 1000000, usec % 1000000,
-@@ -2584,6 +2590,7 @@ void hostapd_cleanup_iface_partial(struc
+@@ -2585,6 +2591,7 @@ void hostapd_cleanup_iface_partial(struc
  	iface->num_hw_features = 0;
  	iface->current_mode = NULL;
  	iface->cac_started = 0;
@@ -310,7 +310,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_list_deinit(iface);
  	sta_track_deinit(iface);
  	airtime_policy_update_deinit(iface);
-@@ -7171,6 +7178,15 @@ static int hostapd_switch_channel_start(
+@@ -7172,6 +7179,15 @@ static int hostapd_switch_channel_start(
  		return -1;
  	}
  
@@ -326,7 +326,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_switch_crit_update_start(hapd, &crit_update, true);
  	ret = hostapd_fill_csa_settings(hapd, settings);
  	if (ret) {
-@@ -7194,6 +7210,9 @@ static int hostapd_switch_channel_start(
+@@ -7195,6 +7211,9 @@ static int hostapd_switch_channel_start(
  	}
  
  	hapd->csa_in_progress = 1;

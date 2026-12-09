@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Remove link_id=%u in %u beacons after the removal of link_id=%u",
  		   hapd->mld_link_id, count, before->mld_link_id);
-@@ -1874,6 +1986,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1875,6 +1987,7 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_link_remove_held_start, hapd,
  			     ELOOP_ALL_CTX);
  	eloop_cancel_timeout(hostapd_link_remove_queued_start, hapd, NULL);
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_count = 0;
  	hapd->eht_mld_link_removal_offload = false;
  	hapd->eht_mld_link_removal_start_pending = false;
-@@ -1881,6 +1994,8 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1882,6 +1995,8 @@ void hostapd_free_hapd_data(struct hosta
  	hapd->eht_mld_link_removal_expired = false;
  	hapd->eht_mld_link_removal_tx = 0;
  	hapd->eht_mld_link_removal_queued = 0;

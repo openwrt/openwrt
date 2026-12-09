@@ -215,7 +215,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->eht_mld_link_removal_start_pending =
  		hostapd_link_remove_offload(hapd);
  	ieee802_11_set_beacon(hapd);
-@@ -2615,10 +2629,40 @@ void hostapd_bss_deinit_no_free(struct h
+@@ -2616,10 +2630,40 @@ void hostapd_bss_deinit_no_free(struct h
  }
  
  
@@ -256,7 +256,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_bss_stas_leave(hapd);
  	hostapd_drv_stop_ap(hapd);
  	hapd->beacon_set_done = 0;
-@@ -2630,6 +2674,9 @@ void hostapd_bss_stop_ap(struct hostapd_
+@@ -2631,6 +2675,9 @@ void hostapd_bss_stop_ap(struct hostapd_
  	/* The stop ends a channel switch with no event */
  	hostapd_cleanup_cs_params(hapd);
  #endif /* NEED_AP_MLME */
@@ -266,7 +266,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -5706,8 +5753,13 @@ int hostapd_disable_iface(struct hostapd
+@@ -5707,8 +5754,13 @@ int hostapd_disable_iface(struct hostapd
  		   WPA_DRIVER_FLAGS_AP_TEARDOWN_SUPPORT);
  
  #ifdef NEED_AP_MLME
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* NEED_AP_MLME */
  
  	/* same as hostapd_interface_deinit without deinitializing ctrl-iface */
-@@ -5731,6 +5783,9 @@ int hostapd_disable_iface(struct hostapd
+@@ -5732,6 +5784,9 @@ int hostapd_disable_iface(struct hostapd
  	hostapd_set_state(hapd_iface, HAPD_IFACE_DISABLED);
  	hostapd_refresh_all_iface_beacons(hapd_iface);
  	hostapd_owe_update_trans(hapd_iface);
@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -6367,6 +6422,11 @@ int hostapd_build_beacon_data(struct hos
+@@ -6368,6 +6423,11 @@ int hostapd_build_beacon_data(struct hos
  	if (ret < 0)
  		return ret;
  
@@ -303,7 +303,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
  					 &proberesp_extra,
  					 &assocresp_extra);
-@@ -6853,9 +6913,137 @@ static void hostapd_switch_refused(struc
+@@ -6854,9 +6914,137 @@ static void hostapd_switch_refused(struc
  }
  
  
@@ -443,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
-@@ -6863,9 +7051,12 @@ int hostapd_switch_channel(struct hostap
+@@ -6864,9 +7052,12 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -457,7 +457,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
-@@ -6875,6 +7066,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6876,6 +7067,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -465,7 +465,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
-@@ -6882,10 +7074,49 @@ int hostapd_switch_channel(struct hostap
+@@ -6883,10 +7075,49 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -515,7 +515,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_force_channel_switch(struct hostapd_iface *iface,
  				 struct csa_settings *settings)
  {
-@@ -7077,10 +7308,23 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7078,10 +7309,23 @@ int hostapd_cca_start(struct hostapd_ifa
  	iface->cca_by_ctrl = by_ctrl;
  	hostapd_bss_color_disabled_save(iface);
  	iface->cca_retry_before = iface->bss_color_change_retry;
@@ -539,7 +539,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -7089,7 +7333,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7090,7 +7334,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -551,7 +551,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -7101,6 +7348,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7102,6 +7349,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ret == -EOPNOTSUPP)
  			unsupported = true;
  
-@@ -7448,6 +7696,66 @@ void hostapd_switch_color(struct hostapd
+@@ -7449,6 +7697,66 @@ void hostapd_switch_color(struct hostapd
  			       hapd, NULL);
  }
  

@@ -562,7 +562,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!hostapd_link_remove_partner(hapd, NULL)) {
  		wpa_printf(MSG_DEBUG,
  			   "MLD: Do not remove link_id=%u, the last link",
-@@ -2358,6 +2532,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2359,6 +2533,7 @@ void hostapd_free_hapd_data(struct hosta
  	hostapd_cca_abort(hapd);
  #endif /* CONFIG_IEEE80211AX */
  	hapd->started = 0;
@@ -570,7 +570,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->beacon_set_done = 0;
  	hapd->beacon_started = 0;
  	hapd->ema_dtim_period = 0;
-@@ -6248,6 +6423,16 @@ static int hostapd_remove_bss(struct hos
+@@ -6249,6 +6424,16 @@ static int hostapd_remove_bss(struct hos
  {
  	size_t i;
  
@@ -587,7 +587,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_INFO, "Remove BSS '%s'", iface->conf->bss[idx]->iface);
  
  	/* Remove hostapd_data only if it has already been initialized */
-@@ -6277,6 +6462,8 @@ static int hostapd_remove_bss(struct hos
+@@ -6278,6 +6463,8 @@ static int hostapd_remove_bss(struct hos
  	for (i = idx; i < iface->conf->num_bss; i++)
  		iface->conf->bss[i] = iface->conf->bss[i + 1];
  

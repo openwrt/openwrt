@@ -308,7 +308,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The driver counts from the first TBTT after it took the template of the
   * removed link, and the Probe Response frames must not count ahead of the
   * Beacon frames, so the host count starts when that update returns */
-@@ -1704,6 +1865,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1705,6 +1866,7 @@ void hostapd_free_hapd_data(struct hosta
  {
  #ifdef CONFIG_IEEE80211BE
  	bool removal_offload = hapd->eht_mld_link_removal_offload;
@@ -316,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	eloop_cancel_timeout(hostapd_link_remove_timeout_handler, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_finish, hapd, NULL);
-@@ -1711,16 +1873,20 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1712,16 +1874,20 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_link_remove_offload_tbtt, hapd, NULL);
  	eloop_cancel_timeout(hostapd_link_remove_held_start, hapd,
  			     ELOOP_ALL_CTX);

@@ -483,7 +483,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return hapd->driver->sta_remove(hapd->drv_priv, addr);
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -3689,6 +3689,10 @@ setup_mld:
+@@ -3690,6 +3690,10 @@ setup_mld:
  	}
  #endif /* CONFIG_NO_RADIUS */
  
@@ -571,7 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (req_list->links_add_ok || req_list->links_del_ok)
  		hostapd_ubus_notify_sta_links(assoc_hapd, assoc_sta);
  
-@@ -3869,6 +3883,615 @@ static void hostapd_rx_neg_ttlm_teardown
+@@ -3876,6 +3890,615 @@ static void hostapd_rx_neg_ttlm_teardown
  }
  
  
@@ -1187,7 +1187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -3898,6 +4521,15 @@ void ieee802_11_rx_protected_eht_action(
+@@ -3905,6 +4528,15 @@ void ieee802_11_rx_protected_eht_action(
  	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
  		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
  		return;
