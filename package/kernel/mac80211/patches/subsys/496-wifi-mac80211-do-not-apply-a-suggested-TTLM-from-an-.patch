@@ -92,8 +92,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (elems->ttlm_num > 1) {
  		sdata_info(sdata,
  			   "More than one advertised TTLM in association response\n");
-@@ -7946,6 +7980,23 @@ static void ieee80211_process_adv_ttlm(s
- 			return;
+@@ -7946,6 +7980,23 @@ static bool ieee80211_process_adv_ttlm(s
+ 			return false;
  		}
  
 +		/*
@@ -110,7 +110,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			wiphy_hrtimer_work_queue(sdata->local->hw.wiphy,
 +						 &sdata->u.mgd.ttlm_work,
 +						 us_to_ktime(0));
-+			return;
++			return true;
 +		}
 +
  		if (ttlm_info.switch_time) {

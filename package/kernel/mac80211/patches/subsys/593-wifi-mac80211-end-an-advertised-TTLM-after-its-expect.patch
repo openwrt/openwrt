@@ -167,9 +167,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	       cur->map == ttlm_info->map;
  }
  
- static void ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
- 					  struct ieee802_11_elems *elems,
- 					  u64 beacon_ts)
+ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				       struct ieee802_11_elems *elems,
+ 				       u64 beacon_ts)
  {
 +	struct ieee80211_adv_ttlm_info *cur = &sdata->u.mgd.ttlm_info;
 +	ktime_t now = ktime_get_boottime();
@@ -177,7 +177,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	int ret;
  
  	if (!ieee80211_vif_is_mld(&sdata->vif))
- 		return;
+ 		return true;
  
  	if (!elems->ttlm_num) {
 -		if (sdata->u.mgd.ttlm_info.switch_time) {
@@ -195,7 +195,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -						      0);
 -			if (ret) {
 -				sdata_info(sdata, "Failed setting valid/dormant links\n");
--				return;
+-				return true;
 -			}
 -			ieee80211_vif_cfg_change_notify(sdata,
 -							BSS_CHANGED_MLD_VALID_LINKS);
@@ -203,10 +203,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -		memset(&sdata->u.mgd.ttlm_info, 0,
 -		       sizeof(sdata->u.mgd.ttlm_info));
 +		ieee80211_adv_ttlm_restore(sdata);
- 		return;
+ 		return true;
  	}
  
-@@ -8115,16 +8152,34 @@ static void ieee80211_process_adv_ttlm(s
+@@ -8115,16 +8152,34 @@ static bool ieee80211_process_adv_ttlm(s
  		}
  
  		/*
@@ -246,7 +246,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wiphy_hrtimer_work_queue(sdata->local->hw.wiphy,
  						 &sdata->u.mgd.ttlm_work,
  						 us_to_ktime(0));
-@@ -8136,10 +8191,6 @@ static void ieee80211_process_adv_ttlm(s
+@@ -8136,10 +8191,6 @@ static bool ieee80211_process_adv_ttlm(s
  			u64 delay_usec;
  			u64 mask;
  
@@ -255,11 +255,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -			 * time, also after the work applied it.
 -			 */
  			if (ieee80211_adv_ttlm_known(sdata, &ttlm_info))
- 				return;
+ 				return true;
  
-@@ -8162,6 +8213,21 @@ static void ieee80211_process_adv_ttlm(s
+@@ -8162,6 +8213,21 @@ static bool ieee80211_process_adv_ttlm(s
  			if (delay > IEEE80211_ADV_TTLM_ST_UNDERFLOW)
- 				return;
+ 				return true;
  
 +			ieee80211_adv_ttlm_end_set(&ttlm_info,
 +						   ktime_add(now,
@@ -273,13 +273,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			    cur->map == ttlm_info.map) {
 +				cur->end = ttlm_info.end;
 +				ieee80211_adv_ttlm_end_queue(sdata);
-+				return;
++				return true;
 +			}
 +
  			delay_usec = ieee80211_tu_to_usec(delay);
  
  			/* Link switching can take time, so schedule it
-@@ -8173,7 +8239,7 @@ static void ieee80211_process_adv_ttlm(s
+@@ -8173,7 +8239,7 @@ static bool ieee80211_process_adv_ttlm(s
  			else
  				delay_usec = 0;
  

@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wiphy_delayed_work_cancel(sdata->local->hw.wiphy,
  				  &ifmgd->neg_ttlm_timeout_work);
  
-@@ -8713,10 +8714,11 @@ free:
+@@ -8716,10 +8717,11 @@ free:
  	kfree(elems);
  }
  
@@ -58,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 i;
  
  	for (i = 0; i < IEEE80211_TTLM_NUM_TIDS; i++)
-@@ -8732,12 +8734,14 @@ static void ieee80211_apply_neg_ttlm(str
+@@ -8735,12 +8737,14 @@ static void ieee80211_apply_neg_ttlm(str
  	new_suspended_links =
  		(~map & sdata->vif.valid_links) & ~sdata->vif.dormant_links;
  	new_dormant_links = sdata->vif.dormant_links | new_suspended_links;
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static void ieee80211_neg_ttlm_timeout_work(struct wiphy *wiphy,
-@@ -8747,10 +8751,7 @@ static void ieee80211_neg_ttlm_timeout_w
+@@ -8750,10 +8754,7 @@ static void ieee80211_neg_ttlm_timeout_w
  		container_of(work, struct ieee80211_sub_if_data,
  			     u.mgd.neg_ttlm_timeout_work.work);
  
@@ -88,7 +88,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static void
-@@ -8830,9 +8831,25 @@ ieee80211_send_neg_ttlm_req(struct ieee8
+@@ -8833,9 +8834,25 @@ ieee80211_send_neg_ttlm_req(struct ieee8
  	ieee80211_tx_skb(sdata, skb);
  }
  
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_neg_ttlm neg_ttlm = {};
  	u8 i;
  
-@@ -8842,25 +8859,22 @@ int ieee80211_req_neg_ttlm(struct ieee80
+@@ -8845,25 +8862,22 @@ int ieee80211_req_neg_ttlm(struct ieee80
  		return -EINVAL;
  
  	for (i = 0; i < IEEE80211_TTLM_NUM_TIDS; i++) {
@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				 IEEE80211_NEG_TTLM_REQ_TIMEOUT);
  	return 0;
  }
-@@ -9065,23 +9079,32 @@ static void ieee80211_process_neg_ttlm_r
+@@ -9068,23 +9082,32 @@ static void ieee80211_process_neg_ttlm_r
  					   struct ieee80211_mgmt *mgmt,
  					   size_t len)
  {

@@ -39,10 +39,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	return cur->active && cur->map == ttlm_info->map;
 +}
 +
- static void ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
- 					  struct ieee802_11_elems *elems,
- 					  u64 beacon_ts)
-@@ -8121,6 +8135,13 @@ static void ieee80211_process_adv_ttlm(s
+ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				       struct ieee802_11_elems *elems,
+ 				       u64 beacon_ts)
+@@ -8121,6 +8135,13 @@ static bool ieee80211_process_adv_ttlm(s
  			u64 delay_usec;
  			u64 mask;
  
@@ -51,7 +51,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			 * time, also after the work applied it.
 +			 */
 +			if (ieee80211_adv_ttlm_known(sdata, &ttlm_info))
-+				return;
++				return true;
 +
  			/* The t2l map switch time is indicated with a partial
  			 * TSF value (bits 10 to 25), get the partial beacon TS

@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (elems->uhr_operation && elems->uhr_cap &&
  	    link->u.mgd.conn.mode >= IEEE80211_CONN_MODE_UHR) {
  		int omp_to_us;
-@@ -11735,7 +11734,8 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11738,7 +11737,8 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	struct ieee80211_mgmt *mgmt;
  	struct sk_buff *skb;
  
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -EINVAL;
  
  	if (sdata->u.mgd.epcs.enabled == enable &&
-@@ -11748,6 +11748,11 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11751,6 +11751,11 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	if (sdata->u.mgd.epcs.dialog_token && enable)
  		return -EALREADY;
  
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	skb = dev_alloc_skb(local->hw.extra_tx_headroom + frame_len);
  	if (!skb)
  		return -ENOBUFS;
-@@ -11772,9 +11777,6 @@ int ieee80211_mgd_set_epcs(struct ieee80
+@@ -11775,9 +11780,6 @@ int ieee80211_mgd_set_epcs(struct ieee80
  	} else {
  		mgmt->u.action.action_code =
  			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_TEARDOWN;
