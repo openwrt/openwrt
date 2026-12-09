@@ -91,41 +91,59 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The other subfields of the TWT Flow field are reserved with Teardown All
   * TWT (IEEE Std 802.11-2024, 9.6.24.9) */
  #define TWT_FLOW_TEARDOWN_ALL BIT(7)
-@@ -176,17 +181,11 @@ static struct wpa_bss * wpas_twt_bcast_b
+@@ -175,28 +180,19 @@ static struct wpa_bss * wpas_twt_bcast_b
+ 
  
  /* The parameter set of a Broadcast TWT ID in a broadcast TWT element of
-  * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
+- * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198); control gets the
+- * Control field of the element, which holds the unit of the wake duration */
 -static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
--					    u8 id, int link_id)
+-					    u8 id, int link_id, u8 *control)
++ * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
 +static const u8 * wpas_twt_bcast_elem_set(const u8 *elem, u8 id)
  {
 -	struct wpa_bss *bss = wpas_twt_bcast_bss(wpa_s, link_id);
- 	const u8 *pos, *end;
+-	const u8 *elem, *pos, *end;
++	const u8 *pos, *end;
  
 -	if (!bss)
 -		return NULL;
 -
--	pos = wpas_twt_bcast_sets(wpa_bss_get_ie_beacon(bss, WLAN_EID_TWT), 2,
--				  &end);
-+	pos = wpas_twt_bcast_sets(elem, 2, &end);
+-	elem = wpa_bss_get_ie_beacon(bss, WLAN_EID_TWT);
+ 	pos = wpas_twt_bcast_sets(elem, 2, &end);
  	while (pos && end - pos >= TWT_BCAST_SET_LEN) {
  		u16 req_type = WPA_GET_LE16(pos);
  		u16 info = WPA_GET_LE16(pos + 7);
-@@ -203,6 +202,43 @@ static const u8 * wpas_twt_bcast_adverti
+ 		size_t len = TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
+ 
+-		if (((info >> 3) & 0x1f) == id) {
+-			*control = elem[2];
++		if (((info >> 3) & 0x1f) == id)
+ 			return pos;
+-		}
+ 		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
+ 			break;
+ 		pos += len;
+@@ -206,6 +202,49 @@ static const u8 * wpas_twt_bcast_adverti
  }
  
  
 +/* The R-TWT schedules can be in a restricted TWT element of their own (IEEE
-+ * Std 802.11be-2024, 9.4.2.198), so every TWT element counts */
-+static const u8 * wpas_twt_bcast_ies_set(const u8 *ies, size_t len, u8 id)
++ * Std 802.11be-2024, 9.4.2.198), so every TWT element counts; control gets
++ * the Control field of the element, which holds the unit of the wake
++ * duration */
++static const u8 * wpas_twt_bcast_ies_set(const u8 *ies, size_t len, u8 id,
++					 u8 *control)
 +{
 +	const struct element *elem;
 +	const u8 *set;
 +
 +	for_each_element_id(elem, WLAN_EID_TWT, ies, len) {
 +		set = wpas_twt_bcast_elem_set((const u8 *) elem, id);
-+		if (set)
++		if (set) {
++			*control = elem->data[0];
 +			return set;
++		}
 +	}
 +
 +	return NULL;
@@ -135,7 +153,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* The Beacon frames announce every schedule; a Probe Response frame announces
 + * the R-TWT schedules (IEEE Std 802.11be-2024, Table 9-69) */
 +static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
-+					    u8 id, int link_id)
++					    u8 id, int link_id, u8 *control)
 +{
 +	struct wpa_bss *bss = wpas_twt_bcast_bss(wpa_s, link_id);
 +	const u8 *set;
@@ -144,18 +162,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return NULL;
 +
 +	set = wpas_twt_bcast_ies_set(wpa_bss_ie_ptr(bss) + bss->ie_len,
-+				     bss->beacon_ie_len, id);
++				     bss->beacon_ie_len, id, control);
 +	if (set)
 +		return set;
 +
-+	return wpas_twt_bcast_ies_set(wpa_bss_ie_ptr(bss), bss->ie_len, id);
++	return wpas_twt_bcast_ies_set(wpa_bss_ie_ptr(bss), bss->ie_len, id,
++				      control);
 +}
 +
 +
  static bool wpas_twt_bcast_link_ok(struct wpa_supplicant *wpa_s, int link_id)
  {
  	return link_id < 0 ||
-@@ -325,8 +361,17 @@ static u16 wpas_twt_bcast_field(u64 tsf,
+@@ -330,8 +369,17 @@ static u16 wpas_twt_bcast_field(u64 tsf,
  }
  
  
@@ -174,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  static u16 wpas_twt_bcast_demand_twt(struct wpa_bss *bss, const u8 *adv,
  				     const struct wpas_twt_bcast_demand *demand,
-@@ -340,6 +385,11 @@ static u16 wpas_twt_bcast_demand_twt(str
+@@ -345,6 +393,11 @@ static u16 wpas_twt_bcast_demand_twt(str
  	tsf = bss ? wpas_twt_bcast_tsf(bss) : 0;
  	interval = adv ? wpas_twt_bcast_interval(WPA_GET_LE16(adv),
  						 WPA_GET_LE16(adv + 5)) : 0;
@@ -186,7 +205,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (interval) {
  		next = wpas_twt_bcast_next(WPA_GET_LE16(adv + 2), bss->tsf, tsf,
  					   interval);
-@@ -363,20 +413,27 @@ static u16 wpas_twt_bcast_demand_twt(str
+@@ -368,21 +421,28 @@ static u16 wpas_twt_bcast_demand_twt(str
   * @info_link_id: Link of the affiliated STA that the request is for, named
   *	in an MLO Link Info element, or -1 for the link that sends it
   * @demand: Parameters of a Demand TWT, or %NULL for a Request TWT
@@ -196,11 +215,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * The request takes the parameters that the AP advertises for the ID in the
   * Beacon frames of the link that the request is for, or none where the BSS
-- * entry holds no such set; a Demand TWT replaces those that it gives.
-+ * entry holds no such set; a Demand TWT replaces those that it gives. A
-+ * request for an R-TWT schedule, or one with TIDs, is a Restricted TWT
-+ * Parameter Set field with the Restricted TWT Traffic Info field (IEEE Std
-+ * 802.11be-2024, 35.8.2); a direction without TIDs asks for every TID.
+  * entry holds no such set; a Demand TWT replaces those that it gives. The
+- * wake duration keeps the unit of the source that gives it.
++ * wake duration keeps the unit of the source that gives it. A request for an
++ * R-TWT schedule, or one with TIDs, is a Restricted TWT Parameter Set field
++ * with the Restricted TWT Traffic Info field (IEEE Std 802.11be-2024,
++ * 35.8.2); a direction without TIDs asks for every TID.
   */
  int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
  			int info_link_id,
@@ -208,7 +228,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			const struct wpas_twt_bcast_demand *demand,
 +			int dl_tids, int ul_tids)
  {
- 	u8 control = TWT_BCAST_NEG_TYPE << 2, dur;
+ 	u8 control = TWT_BCAST_NEG_TYPE << 2, adv_control = 0, dur;
  	const u8 *adv;
  	struct wpabuf *buf;
 -	u16 req_type, mantissa, twt = 0;
@@ -217,7 +237,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (wpa_s->wpa_state != WPA_COMPLETED || !wpa_s->current_ssid)
-@@ -392,12 +449,15 @@ int wpas_twt_bcast_join(struct wpa_suppl
+@@ -398,12 +458,15 @@ int wpas_twt_bcast_join(struct wpa_suppl
  	if (link_id < 0 && info_link_id < 0 && wpa_s->valid_links)
  		link_id = wpa_s->mlo_assoc_link_id;
  
@@ -228,13 +248,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -ENOMEM;
  
  	adv = wpas_twt_bcast_advertised(wpa_s, id, info_link_id >= 0 ?
- 					info_link_id : link_id);
+ 					info_link_id : link_id, &adv_control);
 +	restricted = wpas_twt_bcast_restricted(adv) || dl_tids >= 0 ||
 +		ul_tids >= 0;
  	req_type = TWT_REQTYPE_REQUEST | TWT_REQTYPE_LAST_BCAST_PARAM;
  	if (adv)
  		req_type |= WPA_GET_LE16(adv) &
-@@ -414,6 +474,11 @@ int wpas_twt_bcast_join(struct wpa_suppl
+@@ -421,6 +484,11 @@ int wpas_twt_bcast_join(struct wpa_suppl
  			adv, demand, req_type, mantissa);
  		wpa_printf(MSG_DEBUG, "TWT: Target Wake Time 0x%04x", twt);
  	}
@@ -246,7 +266,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
  	wpabuf_put_u8(buf, S1G_ACT_TWT_SETUP);
-@@ -421,16 +486,25 @@ int wpas_twt_bcast_join(struct wpa_suppl
+@@ -428,16 +496,25 @@ int wpas_twt_bcast_join(struct wpa_suppl
  		wpa_s->twt_bcast_token = 1;
  	wpabuf_put_u8(buf, wpa_s->twt_bcast_token);
  	wpabuf_put_u8(buf, WLAN_EID_TWT);
@@ -276,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		   adv ? "" : " without advertised parameters");
  
  	ret = wpas_twt_bcast_send(wpa_s, buf, link_id, info_link_id);
-@@ -513,15 +587,32 @@ static void wpas_twt_rx_setup(struct wpa
+@@ -520,15 +597,32 @@ static void wpas_twt_rx_setup(struct wpa
  	while (sets_end - set >= TWT_BCAST_SET_LEN) {
  		u16 req_type = WPA_GET_LE16(set);
  		u16 info = WPA_GET_LE16(set + 7);

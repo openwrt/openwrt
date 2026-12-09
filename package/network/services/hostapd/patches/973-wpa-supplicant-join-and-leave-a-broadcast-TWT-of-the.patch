@@ -14,7 +14,8 @@ Add the control interface commands TWT_BCAST_JOIN <id> and
 TWT_BCAST_LEAVE <id>|all, outside the testing options. A join sends a
 Request TWT with one broadcast parameter set, which takes the trigger,
 flow type, wake interval and wake duration that the AP advertises for
-the ID in the Beacon frames of the current BSS. Both frames go in the
+the ID in the Beacon frames of the current BSS, with the Wake Duration
+Unit of the advertising TWT element. Both frames go in the
 Unprotected S1G category. Register TWT Setup and TWT Teardown frames
 of that category in station mode, and report each broadcast parameter
 set of a TWT Setup frame from the AP as TWT-BCAST-RESPONSE and each
@@ -39,7 +40,8 @@ TWT_BCAST_JOIN demand=1 sends a Demand TWT, which asks the AP for a
 schedule with the parameters of the request (IEEE Std 802.11-2024).
 dur=, mantissa=, exp=, trigger= and flow_type= replace the advertised
 parameters; a parameter that the command does not give keeps the
-advertised value. dur_tu=1 gives dur= in TUs, so it needs dur=. A join
+advertised value, and an advertised duration keeps its unit. dur= counts
+in units of 256 us, or in TUs with dur_tu=1, so dur_tu=1 needs dur=. A join
 refuses these tokens without demand=1. TWT-BCAST-RESPONSE also
 gives the duration, mantissa and exponent of each set of the response,
 so that a station sees the parameters of an Accept TWT or a Dictate TWT.
@@ -238,7 +240,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  #ifdef CONFIG_TESTING_OPTIONS
-@@ -140,3 +143,426 @@ int wpas_twt_send_teardown(struct wpa_su
+@@ -140,3 +143,433 @@ int wpas_twt_send_teardown(struct wpa_su
  }
  
  #endif /* CONFIG_TESTING_OPTIONS */
@@ -274,25 +276,28 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +
 +/* The parameter set of a Broadcast TWT ID in a broadcast TWT element of
-+ * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198) */
++ * Negotiation Type 2 (IEEE Std 802.11-2024, 9.4.2.198); control gets the
++ * Control field of the element, which holds the unit of the wake duration */
 +static const u8 * wpas_twt_bcast_advertised(struct wpa_supplicant *wpa_s,
-+					    u8 id, int link_id)
++					    u8 id, int link_id, u8 *control)
 +{
 +	struct wpa_bss *bss = wpas_twt_bcast_bss(wpa_s, link_id);
-+	const u8 *pos, *end;
++	const u8 *elem, *pos, *end;
 +
 +	if (!bss)
 +		return NULL;
 +
-+	pos = wpas_twt_bcast_sets(wpa_bss_get_ie_beacon(bss, WLAN_EID_TWT), 2,
-+				  &end);
++	elem = wpa_bss_get_ie_beacon(bss, WLAN_EID_TWT);
++	pos = wpas_twt_bcast_sets(elem, 2, &end);
 +	while (pos && end - pos >= TWT_BCAST_SET_LEN) {
 +		u16 req_type = WPA_GET_LE16(pos);
 +		u16 info = WPA_GET_LE16(pos + 7);
 +		size_t len = TWT_BCAST_SET_LEN + ((info & BIT(0)) ? 3 : 0);
 +
-+		if (((info >> 3) & 0x1f) == id)
++		if (((info >> 3) & 0x1f) == id) {
++			*control = elem[2];
 +			return pos;
++		}
 +		if (req_type & TWT_REQTYPE_LAST_BCAST_PARAM)
 +			break;
 +		pos += len;
@@ -360,12 +365,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		*req_type &= ~TWT_REQTYPE_WAKE_INT_EXP;
 +		*req_type |= demand->exp << 10;
 +	}
-+	if (demand->dur >= 0)
++	if (demand->dur >= 0) {
 +		*dur = demand->dur;
++		*control &= ~TWT_CONTROL_WAKE_DUR_UNIT;
++		if (demand->dur_tu)
++			*control |= TWT_CONTROL_WAKE_DUR_UNIT;
++	}
 +	if (demand->mantissa >= 0)
 +		*mantissa = demand->mantissa;
-+	if (demand->dur_tu)
-+		*control |= TWT_CONTROL_WAKE_DUR_UNIT;
 +}
 +
 +
@@ -466,13 +473,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *
 + * The request takes the parameters that the AP advertises for the ID in the
 + * Beacon frames of the link that the request is for, or none where the BSS
-+ * entry holds no such set; a Demand TWT replaces those that it gives.
++ * entry holds no such set; a Demand TWT replaces those that it gives. The
++ * wake duration keeps the unit of the source that gives it.
 + */
 +int wpas_twt_bcast_join(struct wpa_supplicant *wpa_s, u8 id, int link_id,
 +			int info_link_id,
 +			const struct wpas_twt_bcast_demand *demand)
 +{
-+	u8 control = TWT_BCAST_NEG_TYPE << 2, dur;
++	u8 control = TWT_BCAST_NEG_TYPE << 2, adv_control = 0, dur;
 +	const u8 *adv;
 +	struct wpabuf *buf;
 +	u16 req_type, mantissa, twt = 0;
@@ -496,12 +504,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return -ENOMEM;
 +
 +	adv = wpas_twt_bcast_advertised(wpa_s, id, info_link_id >= 0 ?
-+					info_link_id : link_id);
++					info_link_id : link_id, &adv_control);
 +	req_type = TWT_REQTYPE_REQUEST | TWT_REQTYPE_LAST_BCAST_PARAM;
 +	if (adv)
 +		req_type |= WPA_GET_LE16(adv) &
 +			(TWT_REQTYPE_TRIGGER | TWT_REQTYPE_FLOWTYPE |
 +			 TWT_REQTYPE_WAKE_INT_EXP);
++	control |= adv_control & TWT_CONTROL_WAKE_DUR_UNIT;
 +	dur = adv ? adv[4] : 0;
 +	mantissa = adv ? WPA_GET_LE16(adv + 5) : 0;
 +	if (demand) {
