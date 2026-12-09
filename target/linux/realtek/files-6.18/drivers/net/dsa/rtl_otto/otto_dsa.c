@@ -446,15 +446,12 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 					  struct netlink_ext_ack *extack)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB;
+	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB | BR_LEARNING;
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
-	if (priv->r->l2_enable_learning)
-		features |= BR_LEARNING;
 
 	if (priv->r->enable_flood)
 		features |= BR_FLOOD;
-
 	if (priv->r->enable_mcast_flood)
 		features |= BR_MCAST_FLOOD;
 	if (priv->r->enable_bcast_flood)
@@ -518,8 +515,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	 */
 	priv->r->l2_set_port_new_sa_trap(priv, port, !!(cached_flags & BR_PORT_LOCKED));
 
-	if (priv->r->l2_enable_learning)
-		priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
+	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
 	if (priv->r->enable_mcast_flood)
 		priv->r->enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
