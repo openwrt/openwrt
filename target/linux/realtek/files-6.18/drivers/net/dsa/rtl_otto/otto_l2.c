@@ -382,15 +382,17 @@ static void otto_l2_838x_fill_row(u32 r[], struct otto_l2_entry *e)
 		if (!(e->mac[0] & 1)) {
 			r[0] |= e->is_static ? BIT(19) : 0;
 			r[0] |= (e->port & 0x1f) << 12;
-			r[0] |= e->vid;
 			r[1] |= e->block_da ? BIT(30) : 0;
 			r[1] |= e->block_sa ? BIT(31) : 0;
 			r[1] |= e->suspended ? BIT(29) : 0;
 			r[2] |= e->rvid & 0xfff;
+			/* A next hop holds its ROUTING row where others hold the VID */
 			if (e->next_hop) {
 				r[1] |= BIT(28);
 				r[0] |= e->nh_vlan_target ? BIT(9) : 0;
 				r[0] |= e->nh_route_id & 0x1ff;
+			} else {
+				r[0] |= e->vid;
 			}
 			r[0] |= (e->age & 0x3) << 17;
 		} else { /* L2 Multicast */
