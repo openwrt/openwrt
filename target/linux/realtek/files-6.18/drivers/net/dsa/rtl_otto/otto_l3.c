@@ -1870,8 +1870,7 @@ static void otto_l3_host_unshadow(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 			continue;
 
 		slot = ctrl->cfg->find_slot(ctrl, q, false);
-		if (slot >= 0) {
-			ctrl->cfg->host_route_write(ctrl, slot, q);
+		if (slot >= 0 && !ctrl->cfg->host_route_write(ctrl, slot, q)) {
 			q->hw_forward = q->attr.action == ROUTE_ACT_FORWARD;
 			otto_l3_fib4_flags_set(ctrl, q, q->attr.action == ROUTE_ACT_FORWARD,
 					       q->attr.action != ROUTE_ACT_FORWARD, false);
@@ -1981,32 +1980,50 @@ static int otto_l3_route_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 }
 
 /* Writes what a route now says where it already is */
-static void otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+static int otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	int slot;
 
 	if (otto_l3_host_shadowed(ctrl, r))
-		return;
+		return 0;
 
 	if (r->is_host_route) {
 		slot = ctrl->cfg->find_slot(ctrl, r, true);
 		if (slot >= 0)
-			ctrl->cfg->host_route_write(ctrl, slot, r);
+			return ctrl->cfg->host_route_write(ctrl, slot, r);
+		if (slot != -ENOENT)
+			return slot;
 	} else if (r->row >= FIRST_PREFIX_ROW) {
-		ctrl->cfg->route_write(ctrl, r->row, r);
+		return ctrl->cfg->route_write(ctrl, r->row, r);
 	}
+
+	return 0;
 }
 
 /* Has a route trap to the CPU, where it is in hardware already, and for its
- * next write otherwise
+ * next write otherwise. A route whose entry is not written goes back to what
+ * was last written of it, but for hw_forward: the next update of its neighbour
+ * tries again.
  */
-static void otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+static int otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
+	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
+	struct otto_l3_route_attr attr = r->attr;
+	int err;
+
 	r->attr.action = ROUTE_ACT_TRAP2CPU;
 	r->attr.ttl_dec = false;
 	r->attr.ttl_check = false;
 	r->hw_forward = false;
-	otto_l3_route_rewrite(ctrl, r);
+
+	err = otto_l3_route_rewrite(ctrl, r);
+	if (err) {
+		r->attr = attr;
+		dev_err(ctrl->dev, "route %s not trapped: %d\n",
+			otto_l3_route_dst(r, dst, sizeof(dst)), err);
+	}
+
+	return err;
 }
 
 static bool otto_l3_dmac_equal(const struct otto_l3_dmac *a, const struct otto_l3_dmac *b)
@@ -2127,12 +2144,12 @@ static void otto_l3_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx)
 }
 
 /* A route the switch cannot route keeps to the CPU, its next hop as it was */
-static void otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+static int otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	if (r->attr.action == ROUTE_ACT_TRAP2CPU || otto_l3_row_frozen(ctrl, r))
-		return;
+		return 0;
 
-	otto_l3_route_trap(ctrl, r);
+	return otto_l3_route_trap(ctrl, r);
 }
 
 /* A gateway's L2 entry names one ROUTING row, which on RTL839x also names the
@@ -2160,6 +2177,7 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	struct otto_dsa_priv *priv = ctrl->priv;
 	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
 	bool trapped = r->attr.action == ROUTE_ACT_TRAP2CPU;
+	struct otto_l3_route_attr attr;
 	int old_dmac = r->nh.dmac_id;
 	struct otto_l3_dmac key = { .mac = mac };
 	bool first = !r->nh.mac;
@@ -2179,10 +2197,11 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 
 	/* A route that forwards and gets a new gateway MAC traps while its
 	 * next hop moves over, or it would forward through the L2 entry
-	 * otto_fdb_nexthop_add() releases.
+	 * otto_fdb_nexthop_add() releases. One that cannot keeps its next hop.
 	 */
-	if (!first && mac != r->nh.mac && r->attr.action == ROUTE_ACT_FORWARD)
-		otto_l3_route_trap(ctrl, r);
+	if (!first && mac != r->nh.mac && r->attr.action == ROUTE_ACT_FORWARD &&
+	    otto_l3_route_trap(ctrl, r))
+		return;
 
 	/* An RTL839x route routes with the switch MAC entry of its device's
 	 * MAC. One without, or whose device took another MAC, takes one here,
@@ -2193,8 +2212,8 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	    (r->switch_mac_id < 0 || ctrl->switch_macs[r->switch_mac_id] != r->switch_mac)) {
 		sa = otto_l3_switch_mac_get(ctrl, r->switch_mac);
 		if (sa < 0) {
-			otto_l3_route_trap_sw(ctrl, r);
-			otto_l3_fib4_trap_report(ctrl, r);
+			if (!otto_l3_route_trap_sw(ctrl, r))
+				otto_l3_fib4_trap_report(ctrl, r);
 			return;
 		}
 		old_sa = r->switch_mac_id;
@@ -2227,8 +2246,8 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 		}
 		r->l2_taken = true;
 		otto_l3_dmac_put(ctrl, dmac);
-		otto_l3_route_trap_sw(ctrl, r);
-		otto_l3_fib4_trap_report(ctrl, r);
+		if (!otto_l3_route_trap_sw(ctrl, r))
+			otto_l3_fib4_trap_report(ctrl, r);
 		goto undo_sa;
 	}
 
@@ -2268,6 +2287,7 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	trap = no_port || no_l2 || otto_l3_fwd_off(ctrl, r->attr.type) ||
 	       otto_l3_local_covers(ctrl, r);
 
+	attr = r->attr;
 	r->attr.valid = true;
 	r->attr.action = trap ? ROUTE_ACT_TRAP2CPU : ROUTE_ACT_FORWARD;
 	r->attr.hit = false; /* Reset route-used indicator */
@@ -2297,6 +2317,8 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	}
 
 	if (otto_l3_route_install(ctrl, r)) {
+		/* Back to what was last written of the route */
+		r->attr = attr;
 		otto_l3_fib4_flags_set(ctrl, r, false, false, true);
 		return;
 	}
@@ -2328,7 +2350,9 @@ static void otto_l3_route_trap_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	if (r->is_host_route)
 		slot = ctrl->cfg->find_slot(ctrl, r, true);
 
-	otto_l3_route_trap(ctrl, r);
+	if (otto_l3_route_trap(ctrl, r))
+		return;
+
 	otto_l3_fib4_flags_set(ctrl, r, false, slot >= 0, slot < 0);
 
 	/* Not in the hardware, so nothing forwards to the old address */
@@ -4018,7 +4042,8 @@ static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
 		if (*off) {
 			if (r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))
 				continue;
-			otto_l3_route_trap(ctrl, r);
+			if (otto_l3_route_trap(ctrl, r))
+				continue;
 			otto_l3_fib4_trap_report(ctrl, r);
 			if (IS_REACHABLE(CONFIG_IPV6) && r->f6i && r->row >= FIRST_PREFIX_ROW)
 				fib6_info_hw_flags_set(&init_net, r->f6i, false, true, false);
