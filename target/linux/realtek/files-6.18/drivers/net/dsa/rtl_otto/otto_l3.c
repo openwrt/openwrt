@@ -1997,6 +1997,18 @@ static void otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	}
 }
 
+/* Has a route trap to the CPU, where it is in hardware already, and for its
+ * next write otherwise
+ */
+static void otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	r->attr.action = ROUTE_ACT_TRAP2CPU;
+	r->attr.ttl_dec = false;
+	r->attr.ttl_check = false;
+	r->hw_forward = false;
+	otto_l3_route_rewrite(ctrl, r);
+}
+
 static bool otto_l3_dmac_equal(const struct otto_l3_dmac *a, const struct otto_l3_dmac *b)
 {
 	return a->mac == b->mac && a->smac_id == b->smac_id;
@@ -2120,11 +2132,7 @@ static void otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	if (r->attr.action == ROUTE_ACT_TRAP2CPU || otto_l3_row_frozen(ctrl, r))
 		return;
 
-	r->attr.action = ROUTE_ACT_TRAP2CPU;
-	r->attr.ttl_dec = false;
-	r->attr.ttl_check = false;
-	r->hw_forward = false;
-	otto_l3_route_rewrite(ctrl, r);
+	otto_l3_route_trap(ctrl, r);
 }
 
 /* A gateway's L2 entry names one ROUTING row, which on RTL839x also names the
@@ -2173,12 +2181,8 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	 * next hop moves over, or it would forward through the L2 entry
 	 * otto_fdb_nexthop_add() releases.
 	 */
-	if (!first && mac != r->nh.mac && r->attr.action == ROUTE_ACT_FORWARD) {
-		r->attr.action = ROUTE_ACT_TRAP2CPU;
-		r->attr.ttl_dec = false;
-		r->attr.ttl_check = false;
-		otto_l3_route_rewrite(ctrl, r);
-	}
+	if (!first && mac != r->nh.mac && r->attr.action == ROUTE_ACT_FORWARD)
+		otto_l3_route_trap(ctrl, r);
 
 	/* An RTL839x route routes with the switch MAC entry of its device's
 	 * MAC. One without, or whose device took another MAC, takes one here,
@@ -2321,15 +2325,10 @@ static void otto_l3_route_trap_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	if (r->attr.action == ROUTE_ACT_TRAP2CPU || otto_l3_row_frozen(ctrl, r))
 		return;
 
-	/* What the route says is what the next write of it puts in hardware */
-	r->attr.action = ROUTE_ACT_TRAP2CPU;
-	r->attr.ttl_dec = false;
-	r->attr.ttl_check = false;
-	r->hw_forward = false;
-
 	if (r->is_host_route)
 		slot = ctrl->cfg->find_slot(ctrl, r, true);
 
+	otto_l3_route_trap(ctrl, r);
 	otto_l3_fib4_flags_set(ctrl, r, false, slot >= 0, slot < 0);
 
 	/* Not in the hardware, so nothing forwards to the old address */
@@ -2342,8 +2341,6 @@ static void otto_l3_route_trap_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	else
 		dev_dbg(ctrl->dev, "no valid neighbour for %pI6c, routing %s in software\n",
 			&r->gw_ip, otto_l3_route_dst(r, dst, sizeof(dst)));
-
-	otto_l3_route_rewrite(ctrl, r);
 }
 
 static void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
@@ -4021,11 +4018,7 @@ static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
 		if (*off) {
 			if (r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))
 				continue;
-			r->attr.action = ROUTE_ACT_TRAP2CPU;
-			r->attr.ttl_dec = false;
-			r->attr.ttl_check = false;
-			r->hw_forward = false;
-			otto_l3_route_rewrite(ctrl, r);
+			otto_l3_route_trap(ctrl, r);
 			otto_l3_fib4_trap_report(ctrl, r);
 			if (IS_REACHABLE(CONFIG_IPV6) && r->f6i && r->row >= FIRST_PREFIX_ROW)
 				fib6_info_hw_flags_set(&init_net, r->f6i, false, true, false);
