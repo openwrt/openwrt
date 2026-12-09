@@ -52,9 +52,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (bss->cca_color == 0)
 +			continue;
 +
- 		if (ieee802_11_set_beacon(bss)) {
- 			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
- 			/* The driver counts down no aborted change, so the
+ 		/* The driver ends its countdown with either event, so the
+ 		 * colour change ends also where the Beacon update fails */
+ 		if (ieee802_11_set_beacon(bss))
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -7414,6 +7414,74 @@ static void hostapd_bss_color_disabled_s
