@@ -1,27 +1,28 @@
-From 5f5d44b218b9b12769f06af456b24ca01c77bbb6 Mon Sep 17 00:00:00 2001
+From 9c9c0f3a608d8d957810000b7c7f6b9a9faae871 Mon Sep 17 00:00:00 2001
 From: Felix Fietkau <nbd@nbd.name>
 Date: Sat, 8 Jul 2017 08:20:43 +0200
 Subject: debloat: dmabuf
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
- drivers/base/Kconfig      |  2 +-
+ drivers/base/Kconfig      |  3 ++-
  drivers/dma-buf/Kconfig   |  1 +
  drivers/dma-buf/Makefile  | 21 +++++++++++++--------
  drivers/dma-buf/dma-buf.c |  3 ++-
  fs/d_path.c               |  1 +
  kernel/sched/core.c       |  1 +
  net/Kconfig               |  2 +-
- 7 files changed, 20 insertions(+), 11 deletions(-)
+ 7 files changed, 21 insertions(+), 11 deletions(-)
 
 --- a/drivers/base/Kconfig
 +++ b/drivers/base/Kconfig
-@@ -213,7 +213,7 @@ config SOC_BUS
+@@ -213,7 +213,8 @@ config SOC_BUS
  source "drivers/base/regmap/Kconfig"
  
  config DMA_SHARED_BUFFER
 -	bool
 +	tristate
++	default y if LOCKDEP
  	default n
  	select IRQ_WORK
  	help
