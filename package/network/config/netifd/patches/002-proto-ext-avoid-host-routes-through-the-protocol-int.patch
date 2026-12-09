@@ -1,0 +1,33 @@
+From 488c5f12f802e60968b32e7066f6c2008c5f34c5 Mon Sep 17 00:00:00 2001
+From: Andy Chiang <AndyChiang_git@outlook.com>
+Date: Fri, 11 Dec 2026 09:06:33 +0700
+Subject: [PATCH 2/2] proto-ext: avoid host routes through the protocol
+ interface
+
+Exclude the protocol interface itself when resolving host
+dependencies without an explicit target interface.
+
+This prevents the dependency from being incorrectly
+associated with the interface itself.
+
+Co-Authored-By: David Härdeman <david@hardeman.nu>
+Signed-off-by: Andy Chiang <AndyChiang_git@outlook.com>
+---
+ proto-ext.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/proto-ext.c
++++ b/proto-ext.c
+@@ -64,8 +64,11 @@ proto_ext_update_host_dep(struct proto_e
+ 			goto out;
+ 	}
+ 
++	/* Without a target interface, never route the host through the interface itself */
+ 	if (!dep->any)
+-		iface = interface_ip_add_target_route(&dep->host, dep->v6, iface, false);
++		iface = interface_ip_add_target_route(&dep->host, dep->v6,
++						      iface ? iface : dep->proto->proto.iface,
++						      !iface);
+ 
+ 	if (!iface)
+ 		goto out;
