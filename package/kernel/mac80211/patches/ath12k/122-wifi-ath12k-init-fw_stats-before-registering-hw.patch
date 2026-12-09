@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Phainon Khaslana <codfish@codfish.top>
+Date: Wed, 9 Dec 2026 02:30:00 +0800
+Subject: [PATCH] wifi: ath12k: initialize fw_stats before registering hw
+
+ath12k_mac_hw_register() currently calls ieee80211_register_hw() before
+calling ath12k_fw_stats_init(ar) inside the post-registration per-radio
+loop. On multi-radio single-wiphy QCN9274 devices (such as Askey SBE1V1K
+with 3 QCN9274 radios), that loop first calls ath12k_regd_update(ar, true)
+for each radio (which can block up to 3 seconds per radio if regulatory
+updates time out), leaving a multi-second window after the wiphy is
+already exposed to nl80211/userspace during which ar->fw_stats_complete,
+ar->fw_stats_done, and ar->fw_stats lists are still zero-initialized.
+
+If userspace (e.g. `iw dev` via nl80211_get_interface ->
+ieee80211_get_tx_power -> ath12k_mac_op_get_txpower ->
+ath12k_mac_get_fw_stats) queries TX power or firmware stats during this
+window, wait_for_completion_timeout(&ar->fw_stats_complete, 1 * HZ)
+dereferences a NULL wait_queue_head pointer and triggers a kernel panic
+in __wait_for_common().
+
+In addition, ath12k_debugfs_fw_stats_register() calls
+ath12k_fw_stats_init(ar) a second time after ieee80211_register_hw(),
+which can corrupt an active wait queue if a concurrent caller is already
+waiting on ar->fw_stats_complete or ar->fw_stats_done.
+
+Move ath12k_fw_stats_init(ar) into ath12k_mac_setup() alongside all other
+per-radio completion and list_head initializations, and drop the late and
+redundant calls in ath12k_mac_hw_register() and
+ath12k_debugfs_fw_stats_register().
+
+Fixes: e92c658b056b ("wifi: ath12k: add get_txpower mac ops")
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+Assisted-by: LLM
+Signed-off-by: Phainon Khaslana <codfish@codfish.top>
+---
+ drivers/net/wireless/ath/ath12k/debugfs.c | 2 --
+ drivers/net/wireless/ath/ath12k/mac.c     | 2 +-
+ 2 files changed, 1 insertion(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/debugfs.c
++++ b/drivers/net/wireless/ath/ath12k/debugfs.c
+@@ -1503,8 +1503,6 @@ void ath12k_debugfs_fw_stats_register(struct ath12k *ar)
+ 			    &fops_bcn_stats);
+ 	debugfs_create_file("pdev_stats", 0600, fwstats_dir, ar,
+ 			    &fops_pdev_stats);
+-
+-	ath12k_fw_stats_init(ar);
+ }
+ 
+ void ath12k_debugfs_register(struct ath12k *ar)
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -15050,7 +15050,6 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
+ 					    ret);
+ 		}
+ 
+-		ath12k_fw_stats_init(ar);
+ 		ath12k_debugfs_register(ar);
+ 	}
+ 
+@@ -15118,6 +15117,7 @@ static void ath12k_mac_setup(struct ath12k *ar)
+ 	init_completion(&ar->completed_11d_scan);
+ 	init_completion(&ar->regd_update_completed);
+ 	init_completion(&ar->thermal.wmi_sync);
++	ath12k_fw_stats_init(ar);
+ 	mutex_init(&ar->thermal.lock);
+ 
+ 	ar->thermal.temperature = 0;
