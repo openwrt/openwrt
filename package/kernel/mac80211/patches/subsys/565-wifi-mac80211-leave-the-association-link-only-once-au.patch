@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_add_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -8001,6 +8001,18 @@ static void ieee80211_tid_to_link_map_wo
+@@ -8011,6 +8011,18 @@ static void ieee80211_tid_to_link_map_wo
  	struct ieee80211_sub_if_data *sdata =
  		container_of(work, struct ieee80211_sub_if_data,
  			     u.mgd.ttlm_work.work);
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	new_active_links = sdata->u.mgd.ttlm_info.map &
  			   sdata->vif.valid_links;
-@@ -8016,6 +8028,19 @@ static void ieee80211_tid_to_link_map_wo
+@@ -8026,6 +8038,19 @@ static void ieee80211_tid_to_link_map_wo
  	sdata->u.mgd.ttlm_info.switch_time = 0;
  }
  

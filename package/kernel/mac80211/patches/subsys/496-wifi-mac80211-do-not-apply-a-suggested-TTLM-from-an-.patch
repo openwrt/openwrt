@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -6980,18 +6980,43 @@ ieee80211_parse_adv_t2l(struct ieee80211
+@@ -6990,18 +6990,43 @@ ieee80211_parse_adv_t2l(struct ieee80211
  	return 0;
  }
  
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct ieee80211_adv_ttlm_info *ttlm_info = &sdata->u.mgd.ttlm_info;
  
  	memset(ttlm_info, 0, sizeof(*ttlm_info));
-@@ -6999,6 +7024,15 @@ static bool ieee80211_assoc_adv_ttlm(str
+@@ -7009,6 +7034,15 @@ static bool ieee80211_assoc_adv_ttlm(str
  	if (!elems->ttlm_num)
  		return true;
  
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (elems->ttlm_num > 1) {
  		sdata_info(sdata,
  			   "More than one advertised TTLM in association response\n");
-@@ -7936,6 +7970,23 @@ static void ieee80211_process_adv_ttlm(s
+@@ -7946,6 +7980,23 @@ static void ieee80211_process_adv_ttlm(s
  			return;
  		}
  
