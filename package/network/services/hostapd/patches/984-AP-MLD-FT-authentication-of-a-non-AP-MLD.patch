@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    len - IEEE80211_HDRLEN -
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1241,6 +1241,7 @@ static const u8 * auth_skip_fixed_fields
+@@ -1236,6 +1236,7 @@ static const u8 * auth_skip_fixed_fields
  	switch (auth_alg) {
  	case WLAN_AUTH_OPEN:
  	case WLAN_AUTH_EPPKE:
@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return pos;
  #ifdef CONFIG_IEEE8021X_AUTH
  	case WLAN_AUTH_802_1X: {
-@@ -1283,7 +1284,6 @@ static const u8 * auth_skip_fixed_fields
+@@ -1278,7 +1279,6 @@ static const u8 * auth_skip_fixed_fields
  		return pos;
  #endif /* CONFIG_SAE */
  	/* TODO: Support additional algorithms that can be used for MLO */

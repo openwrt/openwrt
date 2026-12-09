@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	wpabuf_free(cs->buf);
  	cs->buf = NULL;
-@@ -1244,16 +1241,19 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1238,16 +1235,19 @@ static size_t hostapd_probe_resp_elems_l
  }
  
  
@@ -92,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!params->mld_info)
  		return;
  
-@@ -1368,7 +1368,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1362,7 +1362,7 @@ static u8 * hostapd_probe_resp_fill_elem
  
  	pos = hostapd_eid_chsw_wrapper(hapd, pos);
  
@@ -458,7 +458,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
  				    struct sta_info *info,
  				    bool include_mld_id, bool include_pbcc);
-@@ -307,6 +311,9 @@ struct hostapd_rnr_cs {
+@@ -306,6 +310,9 @@ struct hostapd_rnr_cs {
  void hostapd_rnr_cs_add(struct hostapd_rnr_cs *cs, size_t idx);
  void hostapd_rnr_cs_beacon(struct hostapd_data *hapd,
  			   struct hostapd_rnr_cs *cs);

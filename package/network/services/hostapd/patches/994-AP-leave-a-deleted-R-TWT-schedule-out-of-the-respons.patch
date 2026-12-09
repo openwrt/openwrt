@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # Broadcast TWT schedule for a Demand TWT of a station
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2962,7 +2962,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2957,7 +2957,7 @@ int ieee802_11_build_ap_params(struct ho
  		/* A unicast Probe Response frame carries the sets of the R-TWT
  		 * schedules alone (hostapd_eid_rtwt()), no set of another
  		 * broadcast TWT schedule (IEEE Std 802.11be-2024, Table 9-69) */
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  enum link_parse_type {
  	LINK_PARSE_ASSOC,
-@@ -196,7 +197,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
+@@ -195,7 +196,8 @@ u8 * hostapd_eid_wfa_capab(struct hostap
  u8 hostapd_eid_wfa_capab_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd);

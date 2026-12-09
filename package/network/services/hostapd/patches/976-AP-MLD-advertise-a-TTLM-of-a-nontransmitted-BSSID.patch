@@ -256,7 +256,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		*eid_len_pos = (eid - eid_len_pos) - 1;
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -421,6 +421,9 @@ int hostapd_epcs_teardown_request(struct
+@@ -420,6 +420,9 @@ int hostapd_epcs_teardown_request(struct
  void hostapd_epcs_sta_list_changed(struct hostapd_data *hapd);
  void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta);
  
@@ -268,7 +268,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				       u16 stype);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -4743,10 +4743,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
+@@ -4738,10 +4738,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
  	if (!hapd->conf->mld_ap)
  		return 0;
  

@@ -510,7 +510,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -399,6 +399,16 @@ int hostapd_neg_ttlm_teardown_request(st
+@@ -398,6 +398,16 @@ int hostapd_neg_ttlm_teardown_request(st
  int hostapd_neg_ttlm_policy_set(struct hostapd_data *hapd, bool enabled,
  				const struct hostapd_neg_ttlm_pref *pref,
  				size_t num);
@@ -550,7 +550,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memcpy(cap->phy_cap, eht_cap->phy_cap, EHT_PHY_CAPAB_LEN);
  
  	if (!is_6ghz_op_class(hapd->iconf->op_class))
-@@ -1853,6 +1860,9 @@ struct sta_info * hostapd_ml_move_assoc_
+@@ -1848,6 +1855,9 @@ struct sta_info * hostapd_ml_move_assoc_
  	assoc_sta->neg_ttlm_assoc_pref = sta->neg_ttlm_assoc_pref;
  	assoc_sta->neg_ttlm_pref_dflt = sta->neg_ttlm_pref_dflt;
  	assoc_sta->neg_ttlm_pref = sta->neg_ttlm_pref;
@@ -560,7 +560,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -1985,6 +1995,10 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -1980,6 +1990,10 @@ void hostapd_link_reconf_resp_tx_status(
  		ap_free_link_sta(lhapd, lsta);
  	}
  
@@ -571,7 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (req_list->links_add_ok || req_list->links_del_ok)
  		hostapd_ubus_notify_sta_links(assoc_hapd, assoc_sta);
  
-@@ -3874,6 +3888,615 @@ static void hostapd_rx_neg_ttlm_teardown
+@@ -3869,6 +3883,615 @@ static void hostapd_rx_neg_ttlm_teardown
  }
  
  
@@ -1187,7 +1187,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -3903,6 +4526,15 @@ void ieee802_11_rx_protected_eht_action(
+@@ -3898,6 +4521,15 @@ void ieee802_11_rx_protected_eht_action(
  	case WLAN_PROT_EHT_T2L_MAPPING_TEARDOWN:
  		hostapd_rx_neg_ttlm_teardown(hapd, mgmt);
  		return;
@@ -1378,7 +1378,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	/* Robust AV Streaming - SCS Request */
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -3269,6 +3269,7 @@ static void hostapd_beacon_param_update(
+@@ -3263,6 +3263,7 @@ static void hostapd_beacon_param_update(
  	op = hostapd_beacon_op_update(hapd);
  	if ((wmm || op) && was_set)
  		hostapd_mld_bss_param_change(hapd);

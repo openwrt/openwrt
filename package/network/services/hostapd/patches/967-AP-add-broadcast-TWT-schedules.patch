@@ -520,7 +520,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2761,6 +2761,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2755,6 +2755,10 @@ int ieee802_11_build_ap_params(struct ho
  
  	tail_len += he_elem_len(hapd);
  
@@ -531,7 +531,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		tail_len += hostapd_eid_eht_capab_len(hapd, IEEE80211_MODE_AP);
-@@ -2943,6 +2947,10 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2937,6 +2941,10 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -542,7 +542,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, tailpos);
  		if (cca_pos != tailpos)
-@@ -3308,6 +3316,9 @@ static int __ieee802_11_set_beacon(struc
+@@ -3302,6 +3310,9 @@ static int __ieee802_11_set_beacon(struc
  #ifdef CONFIG_IEEE80211BE
  	bool was_set = hapd->beacon_set_done;
  #endif /* CONFIG_IEEE80211BE */
@@ -552,7 +552,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (hostapd_beacon_held(hapd))
  		return 0;
-@@ -3342,6 +3353,10 @@ static int __ieee802_11_set_beacon(struc
+@@ -3336,6 +3347,10 @@ static int __ieee802_11_set_beacon(struc
  	hostapd_beacon_param_update(hapd);
  	hostapd_mbssid_param_update(hapd);
  
@@ -563,7 +563,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
  
-@@ -3456,6 +3471,11 @@ static int __ieee802_11_set_beacon(struc
+@@ -3450,6 +3465,11 @@ static int __ieee802_11_set_beacon(struc
  	else
  		ret = 0;
  
@@ -741,7 +741,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -177,12 +177,20 @@ u16 copy_sta_he_6ghz_capab(struct hostap
+@@ -176,12 +176,20 @@ u16 copy_sta_he_6ghz_capab(struct hostap
  int hostapd_get_he_twt_responder(struct hostapd_data *hapd,
  				 enum ieee80211_op_mode mode);
  bool hostapd_get_ht_vht_twt_responder(struct hostapd_data *hapd);

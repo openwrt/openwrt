@@ -219,7 +219,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -1181,6 +1181,9 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1176,6 +1176,9 @@ static size_t hostapd_probe_resp_elems_l
  	}
  
  	buflen += he_elem_len(hapd);
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
-@@ -1388,6 +1391,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1383,6 +1386,7 @@ static u8 * hostapd_probe_resp_fill_elem
  
  		pos = hostapd_eid_he_capab(hapd, pos, IEEE80211_MODE_AP);
  		pos = hostapd_eid_he_operation(hapd, pos);
@@ -237,7 +237,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  		/* BSS Color Change Announcement element */
  		cca_pos = hostapd_eid_cca(hapd, pos);
-@@ -2955,8 +2959,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2950,8 +2954,9 @@ int ieee802_11_build_ap_params(struct ho
  					       IEEE80211_MODE_AP);
  		tailpos = hostapd_eid_he_operation(hapd, tailpos);
  
@@ -379,7 +379,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (tx_bss->iconf->mbssid == ENHANCED_MBSSID_ENABLED)
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -197,6 +197,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
+@@ -196,6 +196,8 @@ u8 hostapd_eid_wfa_capab_len(struct host
  u8 * hostapd_eid_cca(struct hostapd_data *hapd, u8 *eid);
  size_t hostapd_eid_twt_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_twt(struct hostapd_data *hapd, u8 *eid);
