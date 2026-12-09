@@ -151,7 +151,8 @@ platform_do_upgrade() {
 		;;
 	linksys,lgs328c|\
 	linksys,lgs328mpc-v2|\
-	linksys,lgs352c)
+	linksys,lgs352c|\
+	linksys,lgs352mpc-v2)
 		nand_do_upgrade "$1"
 		;;
 	plasmacloud,esx28|\
