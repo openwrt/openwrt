@@ -229,22 +229,32 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		    hostapd_link_remove_critical_update(bss))
  			return true;
  	}
-@@ -13313,12 +13384,33 @@ static size_t hostapd_mbssid_ttlm(struct
+@@ -13313,26 +13384,80 @@ static size_t hostapd_mbssid_ttlm(struct
  
  	return len;
  }
 +
 +
 +/* The reserve keeps a channel switch of a partner link from moving the
-+ * profile to another element; it depends on the BSS alone */
++ * profile to another element; it depends on the BSS alone. Where the profiles
++ * failed, the length takes the largest profile of each switching link. */
 +static size_t hostapd_mbssid_ml_cs(struct hostapd_data *bss,
 +				   struct hostapd_ml_cs_profiles *cs,
-+				   size_t *reserve)
++				   size_t *reserve, bool *failed)
 +{
-+	size_t len;
++	struct hostapd_data *link_bss;
++	size_t len = 0;
 +
 +	hostapd_ml_cs_profiles_build(bss, cs, 0);
-+	len = cs->buf ? wpabuf_len(cs->buf) : 0;
++	if (cs->buf) {
++		len = wpabuf_len(cs->buf);
++	} else if (bss->mld) {
++		for_each_mld_link(link_bss, bss) {
++			if (hostapd_ml_cs_profile_link(bss, link_bss))
++				len += HOSTAPD_ML_CS_PROFILE_MAX_LEN;
++		}
++	}
++	*failed = !cs->buf && len;
 +
 +	*reserve = 0;
 +	if (bss->conf->mld_ap &&
@@ -257,6 +267,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  
++/* The parts of a profile that its size builds, for the writer of the profile */
++struct mbssid_profile_parts {
++	struct mbssid_vendor vendor;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ml_cs_profiles cs;
++#endif /* CONFIG_IEEE80211BE */
++	bool failed;
++};
++
++
++static void mbssid_profile_parts_free(struct mbssid_profile_parts *parts)
++{
++	wpabuf_free(parts->vendor.elems);
++#ifdef CONFIG_IEEE80211BE
++	hostapd_ml_cs_profiles_free(&parts->cs);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
  /* The octets of the profile of bss. Where its Vendor Specific elements failed,
   * the length takes those of bss and a Non-Inheritance entry, the larger of the
 - * two forms of the profile. The length holds the reserve of the profile. */
@@ -264,15 +293,32 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_mbssid_profile_len(struct hostapd_data *hapd,
  					 struct hostapd_data *bss,
  					 u32 frame_type,
-@@ -13329,6 +13421,7 @@ static size_t hostapd_mbssid_profile_len
+ 					 struct hostapd_data *ssid_bss,
+ 					 bool ml_probe_resp, size_t tx_xrate_len,
+-					 struct mbssid_vendor *vendor)
++					 struct mbssid_profile_parts *parts)
+ {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
++	struct mbssid_vendor *vendor = &parts->vendor;
  	const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
  	size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
 +	size_t cs_reserve = 0;
  	u8 ext_capa[20], buf[100];
  	u8 ie_count = 0;
  	bool non_inherit_ttlm = false;
-@@ -13391,12 +13484,15 @@ static size_t hostapd_mbssid_profile_len
+ 
++	os_memset(parts, 0, sizeof(*parts));
++
+ 	/*
+ 	 * Sublement ID: 1 octet
+ 	 * Length: 1 octet
+@@ -13386,17 +13511,22 @@ static size_t hostapd_mbssid_profile_len
+ 		nontx_profile_len += wpabuf_len(vendor->elems);
+ 	if (vendor->failed || vendor->non_inherit)
+ 		ie_count++;
++	parts->failed = vendor->failed;
+ 
+ 	if (hostapd_mbssid_tx_twt(tx_bss, frame_type))
  		ie_count++;
  
  #ifdef CONFIG_IEEE80211BE
@@ -281,18 +327,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	if (bss->conf->mld_ap &&
 -	    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
 +	if (mbssid_profile_ml(bss, hapd, frame_type)) {
-+		struct hostapd_ml_cs_profiles cs;
++		bool cs_failed;
 +
  		nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  			bss, NULL, ml_probe_resp, false);
-+		nontx_profile_len += hostapd_mbssid_ml_cs(bss, &cs,
-+							  &cs_reserve);
-+		hostapd_ml_cs_profiles_free(&cs);
++		nontx_profile_len += hostapd_mbssid_ml_cs(bss, &parts->cs,
++							  &cs_reserve,
++							  &cs_failed);
++		parts->failed |= cs_failed;
 +	}
  
  	nontx_profile_len += hostapd_mbssid_ttlm(bss, tx_bss, frame_type,
  						 ie_count, buf,
-@@ -13407,7 +13503,7 @@ static size_t hostapd_mbssid_profile_len
+@@ -13407,7 +13537,7 @@ static size_t hostapd_mbssid_profile_len
  	if (ie_count || non_inherit_ttlm)
  		nontx_profile_len += 4 + ie_count + 1 + non_inherit_ttlm;
  
@@ -301,8 +348,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13440,8 +13536,7 @@ static size_t hostapd_eid_mbssid_elem_le
- 		struct mbssid_vendor vendor;
+@@ -13437,17 +13567,16 @@ static size_t hostapd_eid_mbssid_elem_le
+ 
+ 	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+-		struct mbssid_vendor vendor;
++		struct mbssid_profile_parts parts;
  		size_t nontx_profile_len;
  
 -		if (!bss || !bss->conf || !bss->started ||
@@ -311,17 +362,20 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		nontx_profile_len = hostapd_mbssid_profile_len(
-@@ -13575,6 +13670,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
- 		u8 ie_count = 0, non_inherit_ie[6];
- 		size_t auth_len = 0, xrate_len, profile_len;
-+		size_t cs_reserve = 0;
- 		u16 capab_info;
- 		u8 mbssindex;
- 		bool non_inherit_ttlm = false;
-@@ -13583,8 +13679,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 			hapd, bss, frame_type, ssid_bss, ml_probe_resp,
+-			tx_xrate_len, &vendor);
+-		wpabuf_free(vendor.elems);
++			tx_xrate_len, &parts);
++		mbssid_profile_parts_free(&parts);
+ 
+ 		if (len + nontx_profile_len > 255) {
+ 			wpa_printf(MSG_DEBUG,
+@@ -13581,27 +13710,27 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ #ifdef CONFIG_IEEE80211BE
+ 		size_t ttlm_reserve = 0;
  #endif /* CONFIG_IEEE80211BE */
- 		struct mbssid_vendor vendor;
+-		struct mbssid_vendor vendor;
++		struct mbssid_profile_parts parts;
  
 -		if (!bss || !bss->conf || !bss->started ||
 -		    mbssid_known_bss(bss, known_bss, known_bss_len))
@@ -329,7 +383,36 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  		conf = bss->conf;
  
-@@ -13687,13 +13782,15 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		/* The length of the frame counts the larger form of a profile
+-		 * whose Vendor Specific elements failed there */
++		 * whose parts failed there */
+ 		profile_len = hostapd_mbssid_profile_len(hapd, bss, frame_type,
+ 							 ssid_bss,
+ 							 ml_probe_resp,
+-							 tx_xrate_len, &vendor);
+-		if (vendor.failed) {
++							 tx_xrate_len, &parts);
++		if (parts.failed) {
+ 			wpa_printf(MSG_DEBUG,
+-				   "MBSSID: Leave out BSS index %zu, no memory for its Vendor Specific elements",
++				   "MBSSID: Leave out BSS index %zu, no memory for its elements",
+ 				   i);
++			mbssid_profile_parts_free(&parts);
+ 			continue;
+ 		}
+ 		if (elem_len + profile_len > 255) {
+-			wpabuf_free(vendor.elems);
++			mbssid_profile_parts_free(&parts);
+ 			break;
+ 		}
+ 		elem_len += profile_len;
+@@ -13682,28 +13811,25 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;
+ 		if (tx_twt)
+ 			non_inherit_ie[ie_count++] = WLAN_EID_TWT;
+-		if (vendor.non_inherit)
++		if (parts.vendor.non_inherit)
+ 			non_inherit_ie[ie_count++] = WLAN_EID_VENDOR_SPECIFIC;
  		if (!rsnx && hostapd_wpa_ie(tx_bss, WLAN_EID_RSNX))
  			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
  #ifdef CONFIG_IEEE80211BE
@@ -340,18 +423,28 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
 -							      ml_probe_resp,
 -							      false);
-+		if (mbssid_profile_ml(bss, hapd, frame_type)) {
-+			struct hostapd_ml_cs_profiles cs;
-+
-+			hostapd_mbssid_ml_cs(bss, &cs, &cs_reserve);
++		if (mbssid_profile_ml(bss, hapd, frame_type))
 +			eid = hostapd_eid_eht_basic_ml(bss, eid, NULL,
 +						       ml_probe_resp, false,
-+						       &cs);
-+			hostapd_ml_cs_profiles_free(&cs);
-+		}
++						       &parts.cs);
  
  		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
  					   &non_inherit_ttlm, &ttlm_reserve);
+ #endif /* CONFIG_IEEE80211BE */
+-		if (vendor.elems) {
+-			os_memcpy(eid, wpabuf_head(vendor.elems),
+-				  wpabuf_len(vendor.elems));
+-			eid += wpabuf_len(vendor.elems);
+-			wpabuf_free(vendor.elems);
++		if (parts.vendor.elems) {
++			os_memcpy(eid, wpabuf_head(parts.vendor.elems),
++				  wpabuf_len(parts.vendor.elems));
++			eid += wpabuf_len(parts.vendor.elems);
+ 		}
++		mbssid_profile_parts_free(&parts);
+ 
+ 		if (ie_count || non_inherit_ttlm) {
+ 			*eid++ = WLAN_EID_EXTENSION;
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
 @@ -134,6 +134,10 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
