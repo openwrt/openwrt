@@ -247,14 +247,14 @@ static int otto_l3_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
  * switch's MACs (SWITCHMAC): a frame for another station with the same
  * destination goes its way. Without a route, the row is cleared.
  */
-static int otto_l3_839x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
+static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct pie_rule pr = {};
 	int err;
 
 	/* The rows otto_l3_route_place() hands out stay below MAX_ROUTES */
-	BUILD_BUG_ON(MAX_ROUTES > RTL839X_PIE_L3_RULES);
+	BUILD_BUG_ON(MAX_ROUTES > PIE_L3_RULES);
 
 	if (rt && rt->attr.valid) {
 		pr.valid = true;
@@ -291,7 +291,7 @@ static int otto_l3_839x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
 		}
 	}
 
-	err = otto_pie_839x_l3_rule_write(priv, idx, &pr);
+	err = otto_pie_83xx_l3_rule_write(priv, idx, &pr);
 	if (err)
 		dev_err(ctrl->dev, "L3 rule %d not written: %d\n", idx, err);
 
@@ -305,7 +305,7 @@ static int otto_l3_839x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
  * was not written may be half written, so a failed write leaves the block
  * half shifted wherever it happens.
  */
-static int otto_l3_839x_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
+static int otto_l3_83xx_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
 {
 	for (int n = 0; n < count; n++) {
 		int i = dst > src ? count - 1 - n : n;
@@ -318,7 +318,7 @@ static int otto_l3_839x_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int 
 			}
 		}
 
-		if (otto_l3_839x_route_write(ctrl, dst + i, at))
+		if (otto_l3_83xx_route_write(ctrl, dst + i, at))
 			return -EIO;
 	}
 
@@ -326,20 +326,20 @@ static int otto_l3_839x_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int 
 }
 
 /* An RTL839x PIE rule matches a whole IPv6 destination, in any row */
-static int otto_l3_839x_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot)
+static int otto_l3_83xx_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot)
 {
 	return MAX_ROUTES - 1 - slot;
 }
 
-static int otto_l3_839x_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row)
+static int otto_l3_83xx_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row)
 {
 	return MAX_ROUTES - 1 - row;
 }
 
-/* The rule otto_l3_839x_route_write() wrote for the route, read back: its
+/* The rule otto_l3_83xx_route_write() wrote for the route, read back: its
  * destination and mask, and where it sends the frame
  */
-static int otto_l3_839x_route_matches(struct otto_l3_ctrl *ctrl, int row,
+static int otto_l3_83xx_route_matches(struct otto_l3_ctrl *ctrl, int row,
 				      struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
@@ -347,7 +347,7 @@ static int otto_l3_839x_route_matches(struct otto_l3_ctrl *ctrl, int row,
 	struct pie_rule pr;
 	int err;
 
-	err = otto_pie_839x_l3_rule_read(priv, row, &pr);
+	err = otto_pie_83xx_l3_rule_read(priv, row, &pr);
 	if (err)
 		return err;
 
@@ -369,7 +369,7 @@ static int otto_l3_839x_route_matches(struct otto_l3_ctrl *ctrl, int row,
 	       pr.dip_m == inet_make_mask(rt->prefix_len);
 }
 
-static int otto_l3_839x_setup_port_macs(struct otto_l3_ctrl *ctrl)
+static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct net_device *dev;
@@ -385,35 +385,39 @@ static int otto_l3_839x_setup_port_macs(struct otto_l3_ctrl *ctrl)
 	 * MAC of its own (otto_l3_switch_mac_get())
 	 */
 	ctrl->switch_macs[0] = mac;
-	err = otto_l3_839x_set_smac(ctrl, 0, mac);
+	err = ctrl->cfg->set_smac(ctrl, 0, mac);
 	for (int i = 1; i < MAX_SWITCH_MACS && !err; i++)
-		err = otto_l3_839x_set_smac(ctrl, i, SWITCH_MAC_FREE);
+		err = ctrl->cfg->set_smac(ctrl, i, SWITCH_MAC_FREE);
 
 	return err;
 }
 
-static int otto_l3_839x_setup(struct otto_l3_ctrl *ctrl)
+/* ROUTING_EXCPT_CTRL has the same fields on RTL838x and RTL839x */
+static int otto_l3_83xx_setup(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
+	u32 reg = ctrl->cfg->excpt_ctrl;
 	int err;
 
-	err = otto_l3_839x_setup_port_macs(ctrl);
-	if (err)
-		return err;
+	if (ctrl->cfg->set_smac) {
+		err = otto_l3_setup_port_macs(ctrl);
+		if (err)
+			return err;
+	}
 
 	/* A routed packet whose TTL runs out goes to the CPU, which answers
 	 * it with Time Exceeded, instead of being dropped. IP4_TTL_EXECEED,
 	 * bits 3:2: 0 drop, 1 forward, 2 trap (Realtek GPL SDK,
 	 * dal_cypress_trap.c).
 	 */
-	err = regmap_write_bits(priv->map, RTL839X_ROUTING_EXCPT_CTRL, 0x3 << 2, 2 << 2);
+	err = regmap_write_bits(priv->map, reg, 0x3 << 2, 2 << 2);
 	if (err)
 		return err;
 
 	/* The same for an IPv6 packet whose hop limit runs out, answered with
 	 * Time Exceeded: IP6_HL_EXCEED, bits 9:8.
 	 */
-	err = regmap_write_bits(priv->map, RTL839X_ROUTING_EXCPT_CTRL, 0x3 << 8, 2 << 8);
+	err = regmap_write_bits(priv->map, reg, 0x3 << 8, 2 << 8);
 	if (err)
 		return err;
 
@@ -422,7 +426,7 @@ static int otto_l3_839x_setup(struct otto_l3_ctrl *ctrl)
 	 * the CPU as well, which routes it a second time. ROUTING_AGE, bits
 	 * 15:14, same encoding.
 	 */
-	return regmap_write_bits(priv->map, RTL839X_ROUTING_EXCPT_CTRL, 0x3 << 14, 2 << 14);
+	return regmap_write_bits(priv->map, reg, 0x3 << 14, 2 << 14);
 }
 
 static u32 otto_l3_930x_hash4(u32 ip, int algorithm)
@@ -4937,11 +4941,11 @@ static const struct file_operations otto_l3_930x_clear_hit_fops = {
  * ROUTING table row holding the gateway MAC. A rule that traps redirects to the
  * CPU port instead.
  */
-static int otto_l3_839x_route_show(struct seq_file *m, void *v)
+static int otto_l3_83xx_route_show(struct seq_file *m, void *v)
 {
 	struct otto_l3_ctrl *ctrl = m->private;
 	struct otto_dsa_priv *priv = ctrl->priv;
-	int rows = RTL839X_PIE_L3_RULES;
+	int rows = PIE_L3_RULES;
 
 	seq_puts(m,
 		 " PIE DESTINATION                                      L2_IDX V NH PORT MAC               RVID ROUTE GATEWAY           MAC_ID  PACKETS\n");
@@ -4956,7 +4960,7 @@ static int otto_l3_839x_route_show(struct seq_file *m, void *v)
 		if (!(idx % 64))
 			cond_resched();
 
-		otto_pie_839x_l3_rule_read(priv, idx, &pr);
+		otto_pie_83xx_l3_rule_read(priv, idx, &pr);
 		if (!pr.valid || !pr.fwd_sel || (pr.fwd_act != PIE_ACT_ROUTE_UC &&
 						 pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT))
 			continue;
@@ -4968,12 +4972,12 @@ static int otto_l3_839x_route_show(struct seq_file *m, void *v)
 			snprintf(dst, sizeof(dst), "%pI4/%d", &pr.dip, inet_mask_len(pr.dip_m));
 
 		if (pr.fwd_act == PIE_ACT_REDIRECT_TO_PORT) {
-			seq_printf(m, "%4d %-48s   trap", RTL839X_PIE_L3_FIRST + idx, dst);
+			seq_printf(m, "%4d %-48s   trap", priv->pie->l3_first + idx, dst);
 			seq_puts(m, " -  -    -                 -    -     -                 -      -");
 			goto packets;
 		}
 
-		seq_printf(m, "%4d %-48s %6d", RTL839X_PIE_L3_FIRST + idx, dst, pr.fwd_data);
+		seq_printf(m, "%4d %-48s %6d", priv->pie->l3_first + idx, dst, pr.fwd_data);
 
 		otto_l2_read(priv, pr.fwd_data, &e);
 		if (!e.valid) {
@@ -5000,7 +5004,7 @@ packets:
 
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(otto_l3_839x_route);
+DEFINE_SHOW_ATTRIBUTE(otto_l3_83xx_route);
 
 static void otto_l3_dbgfs_remove(void *data)
 {
@@ -5033,12 +5037,12 @@ static struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl)
 	return root;
 }
 
-static void otto_l3_839x_dbgfs_init(struct otto_l3_ctrl *ctrl)
+static void otto_l3_83xx_dbgfs_init(struct otto_l3_ctrl *ctrl)
 {
 	struct dentry *root = otto_l3_dbgfs_root(ctrl);
 
 	if (root)
-		debugfs_create_file("routes", 0400, root, ctrl, &otto_l3_839x_route_fops);
+		debugfs_create_file("routes", 0400, root, ctrl, &otto_l3_83xx_route_fops);
 }
 
 static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
@@ -5064,13 +5068,14 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 	.set_dmac = otto_l3_839x_set_dmac,
 	.get_smac = otto_l3_839x_get_smac,
 	.set_smac = otto_l3_839x_set_smac,
-	.route_rows_move = otto_l3_839x_route_rows_move,
-	.v6_slot_to_row = otto_l3_839x_v6_slot_to_row,
-	.v6_row_to_slot = otto_l3_839x_v6_row_to_slot,
-	.route_matches = otto_l3_839x_route_matches,
-	.route_write = otto_l3_839x_route_write,
-	.setup = otto_l3_839x_setup,
-	.dbgfs_init = otto_l3_839x_dbgfs_init,
+	.route_rows_move = otto_l3_83xx_route_rows_move,
+	.v6_slot_to_row = otto_l3_83xx_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3_83xx_v6_row_to_slot,
+	.route_matches = otto_l3_83xx_route_matches,
+	.route_write = otto_l3_83xx_route_write,
+	.excpt_ctrl = RTL839X_ROUTING_EXCPT_CTRL,
+	.setup = otto_l3_83xx_setup,
+	.dbgfs_init = otto_l3_83xx_dbgfs_init,
 };
 
 const struct otto_l3_config otto_l3_930x_cfg = {

@@ -167,6 +167,8 @@ struct otto_l3_config {
 	 */
 	int (*route_matches)(struct otto_l3_ctrl *ctrl, int row, struct otto_l3_route *rt);
 	int (*route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
+	/* ROUTING_EXCPT_CTRL of a family that routes through the PIE */
+	u32 excpt_ctrl;
 	int (*setup)(struct otto_l3_ctrl *ctrl);
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */

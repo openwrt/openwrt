@@ -151,6 +151,7 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.imr_glb = RTL839X_IMR_GLB,
 	.n_counters = 1024,
 	.n_pie_blocks = 18,
+	.pie = &otto_pie_839x_cfg,
 	.pie_cls_flower = true,
 	.pie_mirror_group = true,
 	.port_ignore = 0x3f,

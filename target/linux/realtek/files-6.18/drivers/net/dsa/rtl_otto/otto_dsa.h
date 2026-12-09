@@ -397,6 +397,7 @@ struct otto_dsa_cfg {
 	int imr_glb;
 	int n_counters;
 	int n_pie_blocks;
+	const struct otto_pie_cfg *pie;
 	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
 	bool pie_rule_id_is_log_counter;
 	/* The PIE takes ingress tc flower rules */
@@ -579,6 +580,7 @@ struct otto_dsa_priv {
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
+	const struct otto_pie_cfg *pie;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
