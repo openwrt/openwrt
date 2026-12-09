@@ -587,7 +587,6 @@ struct otto_dsa_priv {
 	const struct otto_dsa_cfg *r;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
-	struct dentry *dbgfs_dir;
 	struct dentry *stats_dbgfs_dir;
 
 	/** @lags_port_members: Port (bit) is part of a specific LAG */
@@ -686,8 +685,5 @@ extern const struct otto_dsa_cfg otto_dsa_931x_cfg;
 
 /* TODO actually from arch/mips/rtl838x/prom.c */
 extern struct rtl83xx_soc_info soc_info;
-
-void rtl838x_dbgfs_init(struct otto_dsa_priv *priv);
-void rtl930x_dbgfs_init(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_DSA_H */
