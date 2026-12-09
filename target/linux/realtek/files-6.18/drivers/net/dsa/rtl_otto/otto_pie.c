@@ -794,12 +794,19 @@ static int otto_pie_838x_read_action(u32 r[], struct pie_rule *pr)
 
 	if (pr->fwd_sel) { /* Forwarding action */
 		pr->fwd_act = *aif >> 13;
-		pr->fwd_data = *aif--;
-		pr->bypass_all = pr->fwd_data & BIT(12);
-		pr->bypass_ibc_sc = pr->fwd_data & BIT(11);
-		pr->bypass_igr_stp = pr->fwd_data & BIT(10);
-		if (pr->bypass_all || pr->bypass_ibc_sc || pr->bypass_igr_stp)
-			pr->bypass_sel = true;
+		/* A route names an L2 entry with all 13 bits, the other actions
+		 * leave bits 12:10 to the bypass flags.
+		 */
+		if (pr->fwd_act == PIE_ACT_ROUTE_UC) {
+			pr->fwd_data = *aif-- & 0x1fff;
+		} else {
+			pr->fwd_data = *aif & 0x3ff;
+			pr->bypass_all = *aif & BIT(12);
+			pr->bypass_ibc_sc = *aif & BIT(11);
+			pr->bypass_igr_stp = *aif-- & BIT(10);
+			if (pr->bypass_all || pr->bypass_ibc_sc || pr->bypass_igr_stp)
+				pr->bypass_sel = true;
+		}
 	}
 	if (pr->ovid_sel) /* Outer VID action */
 		pr->ovid_data = *aif--;
