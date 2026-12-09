@@ -1058,38 +1058,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_supplicant_event(bss->ctx, EVENT_AP_REMOVAL_TIMER_STARTED, &data);
  }
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1635,7 +1635,12 @@
-  *	%NL80211_ATTR_AP_REMOVAL_COUNT, %NL80211_ATTR_AP_REMOVAL_TSF and, if the
-  *	driver knows it, %NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME. The count is
-  *	the one the device puts on air, which can differ from the count of the
-- *	beacon that announced the removal.
-+ *	beacon that announced the removal. %NL80211_ATTR_MLO_LINKS holds
-+ *	%NL80211_ATTR_AP_REMOVAL_LINK_TBTT of each other link whose TBTT the
-+ *	driver knows, so that user space can time a change of the beacon of
-+ *	such a link to its last TBTT before the removal. After a hardware
-+ *	restart, the driver can report the start again, with the timing of the
-+ *	new count.
-  *
-  * @NL80211_CMD_MAX: highest used command number
-  * @__NL80211_CMD_AFTER_LAST: internal use
-@@ -3466,6 +3471,10 @@ enum nl80211_commands {
-  *	%NL80211_ATTR_MLO_LINK_ID at the TBTT of its removal.
-  * @NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME: u64 time of the TBTT of the removal
-  *	of the link of %NL80211_ATTR_MLO_LINK_ID, in ns of %CLOCK_BOOTTIME.
-+ * @NL80211_ATTR_AP_REMOVAL_LINK_TBTT: u64 time of the next TBTT of another
-+ *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
-+ *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
-+ *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
-  *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -4088,6 +4097,7 @@ enum nl80211_attrs {
- 	NL80211_ATTR_AP_REMOVAL_COUNT,
- 	NL80211_ATTR_AP_REMOVAL_TSF,
- 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
-+	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
- 
- 	/* add attributes here, update the policy in nl80211.c */
- 

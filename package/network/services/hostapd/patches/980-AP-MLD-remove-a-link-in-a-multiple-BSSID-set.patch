@@ -1019,26 +1019,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_SCS;
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_MSCS))
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -7723,6 +7723,12 @@ enum nl80211_feature_flags {
-  *	element of the AP MLD to the Nontransmitted BSSID Profile of that
-  *	affiliated AP, and the driver counts its Expected Duration field down
-  *	in the Beacon frames of the transmitted BSSID.
-+ * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
-+ *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
-+ *	Removal Timer that a Reconfiguration Multi-Link element inside a
-+ *	Nontransmitted BSSID Profile of the beacon of the transmitted BSSID
-+ *	announces, for each removal that it accepts. A removal that it cannot
-+ *	count fails with -EOPNOTSUPP at the beacon update that announces it.
-  * @NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: %NL80211_CMD_CHANNEL_SWITCH of an
-  *	AP accepts a DFS channel that is usable but not available. The link
-  *	switches at the end of the countdown, stops its beacon and runs the
-@@ -7833,6 +7839,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
- 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
- 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
-+	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
- 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
- 
- 	/* add new features before the definition below */

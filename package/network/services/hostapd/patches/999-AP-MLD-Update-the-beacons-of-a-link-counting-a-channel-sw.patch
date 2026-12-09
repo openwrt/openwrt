@@ -544,25 +544,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_BTWT_ID31_COUNTDOWN;
  	if (ext_feature_isset(ext_features, len,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -7847,6 +7847,11 @@ enum nl80211_feature_flags {
-  *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
-  *	Broadcast TWT ID 31 that announce a schedule of another AP in its
-  *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
-+ * @NL80211_EXT_FEATURE_CSA_BEACON_UPDATE: The driver accepts
-+ *	%NL80211_CMD_SET_BEACON with %NL80211_ATTR_CSA_IES, which replaces the
-+ *	beacons of a running channel switch and keeps its count. Where the
-+ *	link counts down no channel switch (no switch, a switch with a count
-+ *	of 0 or 1, or a color change), the command fails with -ESRCH.
-  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
-  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
-  *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7966,6 +7971,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
- 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
- 	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
-+	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
- 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
- 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
- 

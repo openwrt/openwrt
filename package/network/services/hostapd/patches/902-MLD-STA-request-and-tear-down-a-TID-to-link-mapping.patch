@@ -75,19 +75,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  #ifdef CONFIG_TESTING_OPTIONS
  	.register_frame = testing_nl80211_register_frame,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1401,7 +1401,9 @@
-  * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
-  *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-  *      %NL80211_ATTR_MLO_TTLM_ULINK attributes are used to specify the
-- *      TID to Link mapping for downlink/uplink traffic.
-+ *      TID to Link mapping for downlink/uplink traffic. Without both
-+ *	attributes, the station tears down its negotiated mapping and its
-+ *	pending request.
-  *	On an AP MLD interface, set the mapping that the AP MLD negotiated
-  *	with the associated non-AP MLD whose MLD address %NL80211_ATTR_MAC
-  *	holds. Without %NL80211_ATTR_MLO_TTLM_DLINK and
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
 @@ -12955,6 +12955,60 @@ wpa_supplicant_ctrl_iface_setup_link_rec

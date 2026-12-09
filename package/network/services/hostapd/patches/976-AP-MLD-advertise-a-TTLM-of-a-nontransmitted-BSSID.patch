@@ -311,38 +311,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1632,7 +1632,9 @@
-  *	until %NL80211_CMD_ADV_TTLM_ENDED. A device that cannot stop a mapping
-  *	keeps it until its regular end. When the interface goes down or
-  *	changes its type, cfg80211 sends %NL80211_CMD_ADV_TTLM_ENDED for a
-- *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
-+ *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM, and
-+ *	%NL80211_EXT_FEATURE_MBSSID_ADV_TTLM where an affiliated AP of the AP
-+ *	MLD is a nontransmitted BSSID.
-  * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
-  *	the requested mapping. Sent for each link of the AP MLD, with
-  *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
-@@ -7714,6 +7716,13 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
-  *	keeps the Target Wake Time field of each broadcast TWT parameter set of
-  *	a schedule current in the Beacon frames of the link.
-+ * @NL80211_EXT_FEATURE_MBSSID_ADV_TTLM: With
-+ *	%NL80211_EXT_FEATURE_AP_ADV_TTLM, the driver also advertises a
-+ *	TID-to-link mapping of an AP MLD where an affiliated AP of the AP MLD
-+ *	is a nontransmitted BSSID. User space adds the TID-To-Link Mapping
-+ *	element of the AP MLD to the Nontransmitted BSSID Profile of that
-+ *	affiliated AP, and the driver counts its Expected Duration field down
-+ *	in the Beacon frames of the transmitted BSSID.
-  * @NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: %NL80211_CMD_CHANNEL_SWITCH of an
-  *	AP accepts a DFS channel that is usable but not available. The link
-  *	switches at the end of the countdown, stops its beacon and runs the
-@@ -7823,6 +7832,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_EPCS,
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
- 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
-+	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
- 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
- 
- 	/* add new features before the definition below */

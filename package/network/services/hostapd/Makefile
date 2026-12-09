@@ -32,6 +32,9 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_WPA_ENABLE_WEP
 
 PKG_BUILD_FLAGS:=gc-sections lto
+PKG_BUILD_DEPENDS:=mac80211
+
+NL80211_UAPI:=$(STAGING_DIR)/usr/include/mac80211/uapi/linux/nl80211.h
 
 EAPOL_TEST_PROVIDERS:=eapol-test eapol-test-openssl eapol-test-wolfssl
 
@@ -80,6 +83,12 @@ include $(INCLUDE_DIR)/package.mk
 TARGET_LDFLAGS_C:=$(TARGET_LDFLAGS)
 
 STAMP_CONFIGURED:=$(STAMP_CONFIGURED)_$(CONFIG_WPA_MSG_MIN_PRIORITY)
+
+# The build tracks no header dependencies, so a changed nl80211.h must
+# rebuild every object through a new configure stamp.
+ifneq ($(wildcard $(NL80211_UAPI)),)
+  STAMP_CONFIGURED:=$(STAMP_CONFIGURED)_$(shell $(MKHASH) md5 $(NL80211_UAPI))
+endif
 
 ifneq ($(CONFIG_DRIVER_11AC_SUPPORT),)
   HOSTAPD_IEEE80211AC:=y
@@ -589,6 +598,7 @@ endif
 
 define Build/Configure
 	$(Build/Configure/rebuild)
+	$(CP) $(NL80211_UAPI) $(PKG_BUILD_DIR)/src/drivers/nl80211_copy.h
 	$(if $(wildcard ./files/hostapd-$(CONFIG_VARIANT).config), \
 		$(CP) ./files/hostapd-$(CONFIG_VARIANT).config $(PKG_BUILD_DIR)/hostapd/.config \
 	)

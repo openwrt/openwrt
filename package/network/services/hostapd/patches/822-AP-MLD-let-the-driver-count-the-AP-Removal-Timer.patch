@@ -70,10 +70,6 @@ drops new data for it before the TBTT. The Deauthentication after the
 TBTT of 603 stays. Without the offload, 603 clears the flag at the host
 expiry, which also comes before that TBTT.
 
-Add NL80211_EXT_FEATURE_SCS and NL80211_EXT_FEATURE_MSCS to
-nl80211_copy.h as well, so that the feature numbers match the kernel
-headers of the mac80211 patches.
-
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.h
@@ -821,63 +817,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	case NL80211_CMD_CRIT_UPDATE_DONE:
  		nl80211_crit_update_done_event(bss, tb);
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1393,6 +1393,10 @@
-  *	setup links due to AP MLD removing the corresponding affiliated APs with
-  *	Multi-Link reconfiguration. %NL80211_ATTR_MLO_LINKS is used to provide
-  *	information about the removed STA MLD setup links.
-+ *	On an AP interface, with %NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
-+ *	it reports that the AP Removal Timer of the affiliated APs of the links
-+ *	in %NL80211_ATTR_MLO_LINKS expired; the links stay until user space
-+ *	removes them.
-  *
-  * @NL80211_CMD_SET_TID_TO_LINK_MAPPING: Set the TID to Link Mapping for a
-  *      non-AP MLD station. The %NL80211_ATTR_MLO_TTLM_DLINK and
-@@ -7372,6 +7376,10 @@ enum nl80211_feature_flags {
-  *
-  * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
-  *	%NL80211_CMD_UPDATE_BEACON.
-+ * @NL80211_EXT_FEATURE_SCS: Driver supports the stream classification
-+ *	service, configured with %NL80211_CMD_SET_SCS.
-+ * @NL80211_EXT_FEATURE_MSCS: Driver supports the mirrored stream
-+ *	classification service, configured with %NL80211_CMD_SET_MSCS.
-  * @NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE: The driver clears the Critical
-  *	Update flag (IEEE 802.11be-2024, 9.4.1.4) in the Beacon frames of an
-  *	AP link after the next DTIM Beacon frame (35.3.10), and reports it with
-@@ -7397,6 +7405,23 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_ADV_TTLM_ENDED. A link that the mapping disables or
-  *	enables is a critical update (35.3.10), so the request also needs
-  *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
-+ * @NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD: The driver counts the AP
-+ *	Removal Timer of an affiliated AP that a Reconfiguration Multi-Link
-+ *	element in the beacon of an AP MLD link announces (IEEE 802.11be-2024,
-+ *	35.3.6.3), in the Beacon frames of every link that carries the element,
-+ *	and reports its expiry with %NL80211_CMD_LINKS_REMOVED on the AP
-+ *	interface. User space sets the beacons with the element once. Until
-+ *	the expiry, a beacon update and the start of a link of the AP MLD can
-+ *	fail with -EBUSY. User space thus sets the beacons of the links that
-+ *	stay again after the event. A channel switch or a colour change of any
-+ *	interface on the channel of a link of the AP MLD can fail with -EBUSY
-+ *	too. A beacon that announces the removal of a second link, while a
-+ *	removal runs or in the same beacon, can fail with -EOPNOTSUPP. A
-+ *	channel switch or a colour change whose beacons announce a removal can
-+ *	fail with -EOPNOTSUPP too. The expiry comes before the TBTT at which
-+ *	the timer reaches 0, and the removed links stay valid until user space
-+ *	removes them. A device can stop the transmissions of a removed link at
-+ *	its removal TBTT.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7482,8 +7507,11 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_PROBE_AP,
- 	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
- 	NL80211_EXT_FEATURE_UPDATE_BEACON,
-+	NL80211_EXT_FEATURE_SCS,
-+	NL80211_EXT_FEATURE_MSCS,
- 	NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE,
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
-+	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

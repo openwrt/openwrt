@@ -13,9 +13,7 @@ the state down.
 
 Add the driver op set_sta_epcs, WPA_DRIVER_FLAGS2_AP_EPCS from the
 extended feature, and the driver parameter ap_epcs=0, which clears the
-flag. nl80211_copy.h gets NL80211_EXT_FEATURE_AP_EPCS and the AP form of
-NL80211_CMD_EPCS_CFG from the pending kernel patch "wifi: nl80211: set
-the EPCS state of a station of an AP MLD".
+flag.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -222,50 +220,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ext_feature_isset(ext_features, len,
  			      NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN;
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1424,6 +1424,17 @@
-  * @NL80211_CMD_EPCS_CFG: EPCS configuration for a station. Used by userland to
-  *	control EPCS configuration. Used to notify userland on the current state
-  *	of EPCS.
-+ *	On an AP MLD interface, set the EPCS priority access state of the
-+ *	associated non-AP MLD whose MLD address %NL80211_ATTR_MAC holds:
-+ *	enabled with %NL80211_ATTR_EPCS, torn down without it. While enabled,
-+ *	each entry of %NL80211_ATTR_MLO_LINKS gives the EDCA parameter set of
-+ *	one link in %NL80211_ATTR_MLO_LINK_ID and
-+ *	%NL80211_ATTR_WIPHY_TXQ_PARAMS, with an entry for each AC. A command
-+ *	replaces the whole state of the station. If the driver fails to set
-+ *	the state of a link, the command fails and leaves EPCS priority
-+ *	access torn down for the station on all links; user space then sends
-+ *	the EPCS Priority Access Teardown frame. See
-+ *	%NL80211_EXT_FEATURE_AP_EPCS.
-  *
-  * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
-  *	user space about the next NAN Discovery Window (DW). User space may use
-@@ -3242,7 +3253,7 @@ enum nl80211_commands {
-  *      to be removed from the MLO association.
-  *
-  * @NL80211_ATTR_EPCS: Flag attribute indicating that EPCS is enabled for a
-- *	station interface.
-+ *	station interface, or for a station of an AP MLD interface.
-  *
-  * @NL80211_ATTR_EXT_MLD_CAPA_AND_OPS: Extended MLD capabilities and operations.
-  *	For association and link reconfiguration, indicates extra capabilities
-@@ -7640,6 +7651,9 @@ enum nl80211_feature_flags {
-  *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
-  *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
-  *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
-+ * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
-+ *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
-+ *	the AP MLD interface.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7733,6 +7747,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
- 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
- 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
-+	NL80211_EXT_FEATURE_AP_EPCS,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

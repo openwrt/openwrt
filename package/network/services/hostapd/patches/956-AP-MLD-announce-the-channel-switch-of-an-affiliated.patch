@@ -1154,52 +1154,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_SCHED_SCAN_RELATIVE_RSSI))
  		capa->flags |= WPA_DRIVER_FLAGS_SCHED_SCAN_RELATIVE_RSSI;
  	if (ext_feature_isset(ext_features, len,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -3475,6 +3475,15 @@ enum nl80211_commands {
-  *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
-  *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
-  *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
-+ * @NL80211_ATTR_CNTDWN_OFFS_STA_PROF: The channel switch counters that the
-+ *	beacon or a management frame of an AP MLD link carries for other links
-+ *	of the AP MLD, in their per-STA profiles in the Basic Multi-Link
-+ *	element. A nested array; each entry has the %NL80211_ATTR_MLO_LINK_ID
-+ *	of the other link and %NL80211_ATTR_CNTDWN_OFFS_BEACON, the offsets of
-+ *	its counters in the beacon tail, or in the frame of %NL80211_ATTR_FRAME.
-+ *	Valid in each beacon of %NL80211_CMD_START_AP, %NL80211_CMD_SET_BEACON,
-+ *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
-+ *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
-  *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -4098,6 +4107,7 @@ enum nl80211_attrs {
- 	NL80211_ATTR_AP_REMOVAL_TSF,
- 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
- 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
-+	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
- 
- 	/* add attributes here, update the policy in nl80211.c */
- 
-@@ -7600,6 +7610,11 @@ enum nl80211_feature_flags {
-  *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
-  *	%NL80211_CMD_SET_TID_TO_LINK_MAPPING on the AP interface: it sends the
-  *	frames of each TID only on the links the mapping gives for it.
-+ * @NL80211_EXT_FEATURE_STA_PROF_CNTDWN: The driver takes
-+ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF in beacons and in
-+ *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
-+ *	switch count of the other link, and to 0 while that link does not
-+ *	switch.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7691,6 +7706,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
- 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
- 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
-+	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
 @@ -1074,7 +1074,8 @@ static int send_auth_reply(struct hostap

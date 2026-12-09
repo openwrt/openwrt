@@ -390,33 +390,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ext_feature_isset(ext_features, len,
  			      NL80211_EXT_FEATURE_SECURE_LTF)) {
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -7669,6 +7669,19 @@ enum nl80211_feature_flags {
-  * @NL80211_EXT_FEATURE_EPCS_STA_RESP: On a station interface, user space
-  *	answers an EPCS Priority Access Enable Request of the AP MLD with
-  *	%NL80211_CMD_EPCS_CFG.
-+ * @NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: %NL80211_CMD_CHANNEL_SWITCH of an
-+ *	AP accepts a DFS channel that is usable but not available. The link
-+ *	switches at the end of the countdown, stops its beacon and runs the
-+ *	CAC (%NL80211_RADAR_CAC_STARTED). %NL80211_RADAR_CAC_FINISHED, or
-+ *	%NL80211_RADAR_CAC_ABORTED where another radio made the channel
-+ *	available, ends the CAC before %NL80211_CMD_CH_SWITCH_NOTIFY. Each BSS
-+ *	runs its own CAC: the stop of one BSS does not end the CAC of another.
-+ *	A radar on the channel, also one that another radio reports, aborts
-+ *	the CAC and leaves the link silent until a new switch, which takes
-+ *	place at once. The driver must not transmit on a link in the TX
-+ *	blocked state of mac80211 (a CAC after a switch, or an MLD station link
-+ *	that waits for the beacon after a switch that stops its TX), also where
-+ *	it or its firmware chooses the link, and with frames of the firmware.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7764,6 +7777,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
- 	NL80211_EXT_FEATURE_AP_EPCS,
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
-+	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

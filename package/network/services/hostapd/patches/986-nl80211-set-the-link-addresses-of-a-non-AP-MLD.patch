@@ -11,8 +11,7 @@ entry of NL80211_ATTR_MLO_LINKS of NL80211_CMD_ASSOCIATE.
 Add the driver flag and send the addresses that the authentication and
 association parameters give. The attribute and the extended feature
 come from the mac80211 patch "wifi: cfg80211: let user space set the
-link addresses of a non-AP MLD" and have local numbers until upstream
-assigns them.
+link addresses of a non-AP MLD".
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -127,46 +126,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
  	if (ext_feature_isset(ext_features, len,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -3559,6 +3559,12 @@ enum nl80211_commands {
-  *	Used with %NL80211_CMD_ADD_BROADCAST_TWT and
-  *	%NL80211_CMD_DEL_BROADCAST_TWT.
-  *
-+ * @NL80211_ATTR_MLO_LINK_ADDR: Own address of a link of a non-AP MLD (6
-+ *	octets): with %NL80211_ATTR_MLO_LINK_ID in %NL80211_CMD_AUTHENTICATE
-+ *	for the link that authenticates, and in an entry of
-+ *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
-+ *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
-+ *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4187,6 +4193,8 @@ enum nl80211_attrs {
- 
- 	NL80211_ATTR_BROADCAST_TWT_PARAMS,
- 
-+	NL80211_ATTR_MLO_LINK_ADDR,
-+
- 	/* add attributes here, update the policy in nl80211.c */
- 
- 	__NL80211_ATTR_AFTER_LAST,
-@@ -7723,6 +7731,10 @@ enum nl80211_feature_flags {
-  *	element of the AP MLD to the Nontransmitted BSSID Profile of that
-  *	affiliated AP, and the driver counts its Expected Duration field down
-  *	in the Beacon frames of the transmitted BSSID.
-+ * @NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR: The driver uses the link addresses
-+ *	of a non-AP MLD that %NL80211_ATTR_MLO_LINK_ADDR gives in
-+ *	%NL80211_CMD_AUTHENTICATE and %NL80211_CMD_ASSOCIATE. The address of
-+ *	the link that authenticated does not change until the association.
-  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
-  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
-  *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7839,6 +7851,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
- 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
- 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
-+	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
- 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
- 	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
- 
