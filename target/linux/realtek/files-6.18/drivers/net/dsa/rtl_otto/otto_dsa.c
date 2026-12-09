@@ -147,13 +147,15 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	priv->ports[priv->r->cpu_port].enable = true;
 
 	/* Configure ports so they are disabled by default, but once enabled
-	 * they will work in isolated mode (only traffic between port and CPU).
+	 * they will work in isolated mode (only traffic between port and CPU)
+	 * and without address learning.
 	 */
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
+			otto_dsa_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
@@ -212,13 +214,15 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	priv->ports[priv->r->cpu_port].enable = true;
 
 	/* Configure ports so they are disabled by default, but once enabled
-	 * they will work in isolated mode (only traffic between port and CPU).
+	 * they will work in isolated mode (only traffic between port and CPU)
+	 * and without address learning.
 	 */
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
+			otto_dsa_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
