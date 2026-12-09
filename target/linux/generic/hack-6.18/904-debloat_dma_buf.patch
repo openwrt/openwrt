@@ -1,4 +1,4 @@
-From e3692cb2fcd5ba1244512a0f43b8118f65f1c375 Mon Sep 17 00:00:00 2001
+From 5f5d44b218b9b12769f06af456b24ca01c77bbb6 Mon Sep 17 00:00:00 2001
 From: Felix Fietkau <nbd@nbd.name>
 Date: Sat, 8 Jul 2017 08:20:43 +0200
 Subject: debloat: dmabuf
@@ -6,11 +6,13 @@ Subject: debloat: dmabuf
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
  drivers/base/Kconfig      |  2 +-
- drivers/dma-buf/Makefile  | 10 +++++++---
- drivers/dma-buf/dma-buf.c |  4 +++-
+ drivers/dma-buf/Kconfig   |  1 +
+ drivers/dma-buf/Makefile  | 21 +++++++++++++--------
+ drivers/dma-buf/dma-buf.c |  3 ++-
+ fs/d_path.c               |  1 +
  kernel/sched/core.c       |  1 +
  net/Kconfig               |  2 +-
- 5 files changed, 13 insertions(+), 6 deletions(-)
+ 7 files changed, 20 insertions(+), 11 deletions(-)
 
 --- a/drivers/base/Kconfig
 +++ b/drivers/base/Kconfig
@@ -23,6 +25,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	default n
  	select IRQ_WORK
  	help
+--- a/drivers/dma-buf/Kconfig
++++ b/drivers/dma-buf/Kconfig
+@@ -21,6 +21,7 @@ config SW_SYNC
+ 	bool "Sync File Validation Framework"
+ 	default n
+ 	depends on SYNC_FILE
++	depends on DMA_SHARED_BUFFER=y
+ 	depends on DEBUG_FS
+ 	help
+ 	  A sync object driver that uses a 32bit counter to coordinate
 --- a/drivers/dma-buf/Makefile
 +++ b/drivers/dma-buf/Makefile
 @@ -1,12 +1,15 @@
@@ -65,16 +77,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -__exitcall(dma_buf_deinit);
 +module_exit(dma_buf_deinit);
 +MODULE_LICENSE("GPL");
---- a/kernel/sched/core.c
-+++ b/kernel/sched/core.c
-@@ -4423,6 +4423,7 @@ int wake_up_state(struct task_struct *p,
- {
- 	return try_to_wake_up(p, state, 0);
- }
-+EXPORT_SYMBOL_GPL(wake_up_state);
- 
- /*
-  * Perform scheduler related setup for a newly forked process p.
 --- a/fs/d_path.c
 +++ b/fs/d_path.c
 @@ -314,6 +314,7 @@ char *dynamic_dname(char *buffer, int bu
@@ -85,6 +87,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  char *simple_dname(struct dentry *dentry, char *buffer, int buflen)
  {
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -4423,6 +4423,7 @@ int wake_up_state(struct task_struct *p,
+ {
+ 	return try_to_wake_up(p, state, 0);
+ }
++EXPORT_SYMBOL_GPL(wake_up_state);
+ 
+ /*
+  * Perform scheduler related setup for a newly forked process p.
 --- a/net/Kconfig
 +++ b/net/Kconfig
 @@ -75,7 +75,7 @@ config SKB_EXTENSIONS
