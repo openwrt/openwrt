@@ -71,7 +71,7 @@
 #define MV_ACT_PORT_SHIFT(p)			((p % 16) * 2)
 #define MV_ACT_MASK				0x3
 #define MV_ACT_FORWARD				0
-#define MV_ACT_DROP				1
+#define MV_ACT_TRAP2CPU				2
 
 #define RTL838X_SPCL_TRAP_ARP_CTRL		(0x698C)
 
@@ -526,7 +526,7 @@ void otto_l2_838x_set_static_move_action(struct otto_dsa_priv *priv,
 					 int port, bool forward)
 {
 	int shift = MV_ACT_PORT_SHIFT(port);
-	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_DROP;
+	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_TRAP2CPU;
 
 	regmap_write_bits(priv->map, RTL838X_L2_PORT_STATIC_MV_ACT(port),
 			  MV_ACT_MASK << shift, val << shift);
@@ -878,7 +878,7 @@ void otto_l2_839x_set_static_move_action(struct otto_dsa_priv *priv,
 					 int port, bool forward)
 {
 	int shift = MV_ACT_PORT_SHIFT(port);
-	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_DROP;
+	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_TRAP2CPU;
 
 	regmap_write_bits(priv->map, RTL839X_L2_PORT_STATIC_MV_ACT(port),
 			  MV_ACT_MASK << shift, val << shift);
