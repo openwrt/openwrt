@@ -56,6 +56,7 @@ define Package/wireguard-tools/install
 	$(INSTALL_DIR) $(1)/usr/bin/
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/wg $(1)/usr/bin/
 	$(INSTALL_BIN) ./files/wireguard_watchdog $(1)/usr/bin/
+	$(INSTALL_BIN) ./files/wireguard_up_route $(1)/usr/bin/
 	$(INSTALL_DIR) $(1)/lib/netifd/proto/
 	$(INSTALL_DATA) ./files/wireguard.uc $(1)/lib/netifd/proto/
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
