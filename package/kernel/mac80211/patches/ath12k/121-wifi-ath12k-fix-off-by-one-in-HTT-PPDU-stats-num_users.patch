@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Phainon Khaslana <codfish@codfish.top>
+Date: Wed, 9 Dec 2026 00:05:00 +0800
+Subject: [PATCH] wifi: ath12k: fix off-by-one in HTT PPDU stats num_users
+
+struct htt_ppdu_stats allocates user_stats[HTT_PPDU_STATS_MAX_USERS] with
+HTT_PPDU_STATS_MAX_USERS = 8 (valid indices 0..7), and common.num_users is
+a 1-based user count (1..8).
+
+However, three places in dp_htt.c have an off-by-one bug that caps valid
+users at 7:
+- ath12k_get_ppdu_user_index() loops up to HTT_PPDU_STATS_MAX_USERS - 1.
+- ath12k_htt_update_ppdu_stats() loops up to HTT_PPDU_STATS_MAX_USERS - 1.
+- ath12k_htt_pull_ppdu_stats() rejects num_users >= HTT_PPDU_STATS_MAX_USERS
+  instead of num_users > HTT_PPDU_STATS_MAX_USERS.
+
+On QCN9274 hw2.0 with WLAN.WBE.1.6 firmware when >= 8 stations are active
+on 5 GHz, firmware legitimately reports 8-user MU PPDUs (num_users == 8),
+causing hundreds of kernel warnings ("HTT PPDU STATS event has unexpected
+num_users 8, should be smaller than 8") and dropping per-peer TX stats.
+
+Fix the off-by-one bounds checks and loop limits so all 8 slots of
+user_stats[HTT_PPDU_STATS_MAX_USERS] are usable while still rejecting
+num_users > HTT_PPDU_STATS_MAX_USERS to preserve out-of-bounds protection.
+
+Fixes: 1bc44a505a22 ("wifi: ath12k: fix possible out-of-bound read in ath12k_htt_pull_ppdu_stats()")
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+Assisted-by: LLM
+Signed-off-by: Phainon Khaslana <codfish@codfish.top>
+---
+ drivers/net/wireless/ath/ath12k/dp_htt.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/dp_htt.c
++++ b/drivers/net/wireless/ath/ath12k/dp_htt.c
+@@ -46,7 +46,7 @@ static int ath12k_get_ppdu_user_index(struct htt_ppdu_stats *ppdu_stats,
+ {
+ 	int i;
+ 
+-	for (i = 0; i < HTT_PPDU_STATS_MAX_USERS - 1; i++) {
++	for (i = 0; i < HTT_PPDU_STATS_MAX_USERS; i++) {
+ 		if (ppdu_stats->user_stats[i].is_valid_peer_id) {
+ 			if (peer_id == ppdu_stats->user_stats[i].peer_id)
+ 				return i;
+@@ -362,7 +362,7 @@ static void ath12k_htt_update_ppdu_stats(struct ath12k_pdev_dp *dp_pdev,
+ {
+ 	u8 user;
+ 
+-	for (user = 0; user < HTT_PPDU_STATS_MAX_USERS - 1; user++)
++	for (user = 0; user < HTT_PPDU_STATS_MAX_USERS; user++)
+ 		ath12k_update_per_peer_tx_stats(dp_pdev, ppdu_stats, user);
+ }
+ 
+@@ -487,10 +487,10 @@ static int ath12k_htt_pull_ppdu_stats(struct ath12k_base *ab,
+ 		goto exit;
+ 	}
+ 
+-	if (ppdu_info->ppdu_stats.common.num_users >= HTT_PPDU_STATS_MAX_USERS) {
++	if (ppdu_info->ppdu_stats.common.num_users > HTT_PPDU_STATS_MAX_USERS) {
+ 		spin_unlock_bh(&dp_pdev->ppdu_list_lock);
+ 		ath12k_warn(ab,
+-			    "HTT PPDU STATS event has unexpected num_users %u, should be smaller than %u\n",
++			    "HTT PPDU STATS event has unexpected num_users %u, should not exceed %u\n",
+ 			    ppdu_info->ppdu_stats.common.num_users,
+ 			    HTT_PPDU_STATS_MAX_USERS);
+ 		ret = -EINVAL;
