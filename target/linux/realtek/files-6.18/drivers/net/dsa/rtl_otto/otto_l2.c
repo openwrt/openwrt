@@ -56,6 +56,12 @@
 #define RTL930X_L2_PORT_NEW_SA_FWD(p)		(0x8FF4 + (((p / 10) << 2)))
 #define RTL931X_L2_PORT_NEW_SA_FWD(p)		(0xC830 + (((p / 10) << 2)))
 
+/* Action for a dynamic entry that moves to the port, laid out like NEW_SA_FWD */
+#define RTL838X_L2_PORT_MV_ACT(p)		(0x335c + ((((p) >> 4) << 2)))
+#define RTL839X_L2_PORT_MV_ACT(p)		(0x3b80 + ((((p) >> 4) << 2)))
+#define RTL930X_L2_PORT_MV_ACT(p)		(0x9000 + ((((p) / 10) << 2)))
+#define RTL931X_L2_PORT_MV_ACT(p)		(0xc848 + ((((p) / 10) << 2)))
+
 /* Per ingress port action for unicast with an unknown destination (lookup miss) */
 #define RTL838X_L2_PORT_LM_ACT(p)		(0x3208 + ((p) << 2))
 #define RTL839X_L2_PORT_LM_ACT(p)		(0x3808 + ((p) << 2))
@@ -489,14 +495,14 @@ void otto_l2_838x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  0x3fff << 2, enable ? (0x3fff << 2) : 0);
 }
 
-void otto_l2_838x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
+void otto_l2_838x_set_port_sa_action(struct otto_dsa_priv *priv, int port,
+				     enum otto_l2_action new_sa, enum otto_l2_action move)
 {
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 16) * 2;
-	u32 val = action << new_sa_fwd_shift;
+	u32 shift = (port % 16) * 2;
+	u32 mask = GENMASK(shift + 1, shift);
 
-	regmap_write_bits(priv->map, otto_l2_838x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 1, new_sa_fwd_shift), val);
+	regmap_write_bits(priv->map, otto_l2_838x_port_new_sa_fwd(port), mask, new_sa << shift);
+	regmap_write_bits(priv->map, RTL838X_L2_PORT_MV_ACT(port), mask, move << shift);
 }
 
 void otto_l2_838x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
@@ -840,14 +846,14 @@ void otto_l2_839x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  0x7fff << 2, enable ? (0x7fff << 2) : 0);
 }
 
-void otto_l2_839x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
+void otto_l2_839x_set_port_sa_action(struct otto_dsa_priv *priv, int port,
+				     enum otto_l2_action new_sa, enum otto_l2_action move)
 {
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 16) * 2;
-	u32 val = action << new_sa_fwd_shift;
+	u32 shift = (port % 16) * 2;
+	u32 mask = GENMASK(shift + 1, shift);
 
-	regmap_write_bits(priv->map, otto_l2_839x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 1, new_sa_fwd_shift), val);
+	regmap_write_bits(priv->map, otto_l2_839x_port_new_sa_fwd(port), mask, new_sa << shift);
+	regmap_write_bits(priv->map, RTL839X_L2_PORT_MV_ACT(port), mask, move << shift);
 }
 
 void otto_l2_839x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
@@ -965,14 +971,14 @@ void otto_l2_930x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  GENMASK(17, 3), enable ? (0x7ffe << 3) : 0);
 }
 
-void otto_l2_930x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
+void otto_l2_930x_set_port_sa_action(struct otto_dsa_priv *priv, int port,
+				     enum otto_l2_action new_sa, enum otto_l2_action move)
 {
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 10) * 3;
-	u32 val = action << new_sa_fwd_shift;
+	u32 shift = (port % 10) * 3;
+	u32 mask = GENMASK(shift + 2, shift);
 
-	regmap_write_bits(priv->map, otto_l2_930x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 2, new_sa_fwd_shift), val);
+	regmap_write_bits(priv->map, otto_l2_930x_port_new_sa_fwd(port), mask, new_sa << shift);
+	regmap_write_bits(priv->map, RTL930X_L2_PORT_MV_ACT(port), mask, move << shift);
 }
 
 void otto_l2_930x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
@@ -1663,14 +1669,14 @@ void otto_l2_931x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  GENMASK(18, 3), enable ? (0xfffe << 3) : 0);
 }
 
-void otto_l2_931x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
+void otto_l2_931x_set_port_sa_action(struct otto_dsa_priv *priv, int port,
+				     enum otto_l2_action new_sa, enum otto_l2_action move)
 {
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 10) * 3;
-	u32 val = action << new_sa_fwd_shift;
+	u32 shift = (port % 10) * 3;
+	u32 mask = GENMASK(shift + 2, shift);
 
-	regmap_write_bits(priv->map, otto_l2_931x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 2, new_sa_fwd_shift), val);
+	regmap_write_bits(priv->map, otto_l2_931x_port_new_sa_fwd(port), mask, new_sa << shift);
+	regmap_write_bits(priv->map, RTL931X_L2_PORT_MV_ACT(port), mask, move << shift);
 }
 
 void otto_l2_931x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)

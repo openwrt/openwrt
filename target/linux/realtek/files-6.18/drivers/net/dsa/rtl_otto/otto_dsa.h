@@ -450,7 +450,8 @@ struct otto_dsa_cfg {
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
 	void (*l2_enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
 	u64 (*l2_read_mcast_pmask)(int idx);
-	void (*l2_set_port_new_sa_trap)(struct otto_dsa_priv *priv, int port, bool trap);
+	void (*l2_set_port_sa_action)(struct otto_dsa_priv *priv, int port,
+				      enum otto_l2_action new_sa, enum otto_l2_action move);
 	void (*l2_set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
 	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
 	void (*enable_flood)(struct otto_dsa_priv *priv, int port, bool enable);
