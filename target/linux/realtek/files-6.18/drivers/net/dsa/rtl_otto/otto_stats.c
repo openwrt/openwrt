@@ -23,6 +23,9 @@
 #define MIB_LIST_ITEM(_name, _item) \
 		{.name = _name, .item = _item}
 
+#define MIB_LIST_ITEM_USER_PORT(_name, _item) \
+		{.name = _name, .item = _item, .user_port_only = true}
+
 static const struct otto_stats_mib_list_item otto_stats_838x_mib_list[] = {
 	MIB_LIST_ITEM("dot1dTpPortInDiscards", MIB_ITEM(MIB_REG_STD, 0xec, 1)),
 	MIB_LIST_ITEM("ifOutDiscards", MIB_ITEM(MIB_REG_STD, 0xd0, 1)),
@@ -210,7 +213,8 @@ static const struct otto_stats_mib_list_item otto_stats_930x_mib_list[] = {
 	MIB_LIST_ITEM("UndersizeOctets", MIB_ITEM(MIB_REG_PRV, 0x40, 1)),
 	MIB_LIST_ITEM("FramingErrors", MIB_ITEM(MIB_REG_PRV, 0x3c, 1)),
 	MIB_LIST_ITEM("ParserErrors", MIB_ITEM(MIB_REG_PRV, 0x38, 1)),
-	MIB_LIST_ITEM("rx_MacDiscards", MIB_ITEM(MIB_REG_PRV, 0x34, 1)),
+	/* Counts every frame from the CPU on the CPU port */
+	MIB_LIST_ITEM_USER_PORT("rx_MacDiscards", MIB_ITEM(MIB_REG_PRV, 0x34, 1)),
 	MIB_LIST_ITEM("rx_MacIPGShortDrop", MIB_ITEM(MIB_REG_PRV, 0x30, 1))
 };
 
@@ -706,6 +710,12 @@ void otto_stats_init_counters(struct otto_dsa_priv *priv)
 			   priv->r->stat_counter_poll_interval);
 }
 
+static bool otto_stats_mib_shown(struct otto_dsa_priv *priv, int port,
+				 const struct otto_stats_mib_list_item *mib_list_item)
+{
+	return !mib_list_item->user_port_only || port != priv->r->cpu_port;
+}
+
 void otto_stats_get_strings(struct dsa_switch *ds, int port, u32 stringset, u8 *data)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -719,8 +729,12 @@ void otto_stats_get_strings(struct dsa_switch *ds, int port, u32 stringset, u8 *
 
 	mib_desc = priv->r->mib_desc;
 
-	for (int i = 0; i < mib_desc->list_count; i++)
+	for (int i = 0; i < mib_desc->list_count; i++) {
+		if (!otto_stats_mib_shown(priv, port, &mib_desc->list[i]))
+			continue;
+
 		ethtool_puts(&data, mib_desc->list[i].name);
+	}
 }
 
 void otto_stats_get_ethtool(struct dsa_switch *ds, int port,
@@ -735,14 +749,19 @@ void otto_stats_get_ethtool(struct dsa_switch *ds, int port,
 
 	mib_desc = priv->r->mib_desc;
 	for (int i = 0; i < mib_desc->list_count; i++) {
+		if (!otto_stats_mib_shown(priv, port, &mib_desc->list[i]))
+			continue;
+
 		mib_item = &mib_desc->list[i].item;
-		otto_stats_read_mib_item(priv, port, mib_item, &data[i]);
+		otto_stats_read_mib_item(priv, port, mib_item, data++);
 	}
 }
 
 int otto_stats_get_sset_count(struct dsa_switch *ds, int port, int sset)
 {
 	struct otto_dsa_priv *priv = ds->priv;
+	const struct otto_stats_mib_desc *mib_desc;
+	int count = 0;
 
 	if (sset != ETH_SS_STATS)
 		return 0;
@@ -750,7 +769,11 @@ int otto_stats_get_sset_count(struct dsa_switch *ds, int port, int sset)
 	if (port < 0 || port > priv->r->cpu_port)
 		return 0;
 
-	return priv->r->mib_desc->list_count;
+	mib_desc = priv->r->mib_desc;
+	for (int i = 0; i < mib_desc->list_count; i++)
+		count += otto_stats_mib_shown(priv, port, &mib_desc->list[i]);
+
+	return count;
 }
 
 void otto_stats_get_eth_phy(struct dsa_switch *ds, int port,
