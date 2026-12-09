@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 18:12:53 -0800
+Subject: [PATCH] wifi: mt76: keep skipped txqs scheduled while off-channel
+
+mt76_txq_schedule_list() takes a txq from ieee80211_next_txq() before it
+checks whether the phy is off-channel or in reset, and skips it if so.
+ieee80211_next_txq() has already taken the txq off mac80211's schedule
+list at that point, and only ieee80211_return_txq() or a new frame for
+the txq puts it back. The txq is never returned, so the frames it holds
+stay queued after the phy is back on its channel, until another frame
+is queued to the same txq.
+
+On an MT7612U station, any frame queued during the off-channel part of a
+software scan was stuck like this. With a single ping running, that took
+the link down for 4 to 27 seconds after every off-channel scan: one
+frame sat in the TID 0 txq for the whole stall (mac80211 debugfs aqm
+backlog 1), no data frame left the radio (air capture), and ping's
+sendto() failed with EAGAIN because the stuck frame held its small send
+buffer. mac80211's QoS Null probes, which don't go through the txq, kept
+going out meanwhile.
+
+Return the txq when skipping it. ieee80211_next_txq() doesn't hand out
+the same txq twice in one scheduling round, so this can't loop, and the
+tx worker that __mt76_set_channel() schedules after the channel switch
+finds it again.
+
+With this, over six off-channel scans with a 10 Hz ping, the longest
+gap went from 27.3 s to 0.88 s.
+
+Fixes: 716cc146d580 ("wifi: mt76: add multi-radio support to tx scheduling")
+Link: https://github.com/openwrt/mt76/issues/1144
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/tx.c
++++ b/tx.c
+@@ -678,8 +678,15 @@ mt76_txq_schedule_list(struct mt76_phy *
+ 			continue;
+ 
+ 		phy = mt76_dev_phy(dev, wcid->phy_idx);
+-		if (test_bit(MT76_RESET, &phy->state) || phy->offchannel)
++		if (test_bit(MT76_RESET, &phy->state) || phy->offchannel) {
++			/* ieee80211_next_txq() took the txq off the schedule:
++			 * put it back, or the frames it holds wait for the
++			 * next frame queued to it once the phy is back on its
++			 * channel.
++			 */
++			ieee80211_return_txq(phy->hw, txq, false);
+ 			continue;
++		}
+ 
+ 		q = phy->q_tx[qid];
+ 

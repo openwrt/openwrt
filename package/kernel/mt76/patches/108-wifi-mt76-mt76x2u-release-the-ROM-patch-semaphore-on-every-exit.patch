@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 19:03:32 -0800
+Subject: [PATCH] wifi: mt76: mt76x2u: release the ROM patch semaphore on every
+ exit
+
+On parts other than the MT7612U, mt76x2u_mcu_load_rom_patch() takes
+hardware semaphore 3 before checking whether the ROM patch is already
+applied. When it is, the function returns without releasing the
+semaphore, and so it does when the firmware request fails. The
+semaphore survives a warm reboot, so on the next probe the poll for it
+times out and the probe fails:
+
+  mt76x2u 2-1:1.2: could not get hardware semaphore for ROM PATCH
+  mt76x2u: probe of 2-1:1.2 failed with error -110
+
+This matches the report: the first boot applies the patch, the first
+reboot finds it applied and leaks the semaphore, and every later boot
+fails until a power cycle.
+
+Leave through the label that releases the semaphore, as the PCIe
+version in mt76x2/pci_mcu.c does.
+
+Only build-tested: on the MT7612U the semaphore is not taken.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Link: https://github.com/openwrt/mt76/issues/471
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x2/usb_mcu.c
++++ b/mt76x2/usb_mcu.c
+@@ -59,8 +59,8 @@ static int mt76x2u_mcu_load_rom_patch(st
+ 	bool rom_protect = !is_mt7612(dev);
+ 	struct mt76x02_patch_header *hdr;
+ 	u32 val, patch_mask, patch_reg;
+-	const struct firmware *fw;
+-	int err;
++	const struct firmware *fw = NULL;
++	int err = 0;
+ 
+ 	if (rom_protect &&
+ 	    !mt76_poll_msec(dev, MT_MCU_SEMAPHORE_03, 1, 1, 600)) {
+@@ -79,12 +79,12 @@ static int mt76x2u_mcu_load_rom_patch(st
+ 
+ 	if (rom_protect && (mt76_rr(dev, patch_reg) & patch_mask)) {
+ 		dev_info(dev->mt76.dev, "ROM patch already applied\n");
+-		return 0;
++		goto out;
+ 	}
+ 
+ 	err = request_firmware(&fw, MT7662_ROM_PATCH, dev->mt76.dev);
+ 	if (err < 0)
+-		return err;
++		goto out;
+ 
+ 	if (!fw || !fw->data || fw->size <= sizeof(*hdr)) {
+ 		dev_err(dev->mt76.dev, "failed to load firmware\n");

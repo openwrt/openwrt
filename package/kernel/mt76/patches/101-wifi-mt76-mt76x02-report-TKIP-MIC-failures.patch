@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 9 Dec 2026 14:56:40 -0800
+Subject: [PATCH] wifi: mt76: mt76x02: report TKIP MIC failures
+
+mt76x02_mac_process_rx() ignores the TKIP MIC error bit of the RX
+descriptor, unlike mt7603, mt7615 and later. Report it with
+RX_FLAG_MMIC_ERROR.
+
+That needs two more changes. The ICV and MIC error bits form a two bit
+cipher error code, and with both set it means that no valid key was
+found, not a MIC failure, so report a MIC failure only when the MIC
+error bit is set alone. And mt76x02_set_key() ignores key removal, so
+the hardware key slots keep the last key programmed into them. When a
+later key with the same index falls back to software crypto (CCMP-256,
+GCMP, a group key in USB AP mode, ...), the hardware still decrypts the
+received frames with the old key. With a stale TKIP group key, the
+broadcast frames of the next network then come in with the MIC error bit
+set, and two of those would start TKIP countermeasures: the client
+disconnects and ignores the AP for 60 seconds, on a network that doesn't
+use TKIP at all. Clear the hardware slot when a key falls back to
+software crypto.
+
+On an MT7612U client of an RT3070 AP, after a WPA2 network with a TKIP
+group key, no MIC failures are reported on CCMP-256, GCMP and GCMP-256
+networks, and the client mode shared key mode register is cleared when
+the software key is installed. As a client of a b43 AP, no MIC failures
+were reported either, over WPA2 networks with TKIP, TKIP group,
+CCMP-256, GCMP, GCMP-256 and CCMP keys in turn.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Fixes: 7bc04215a66b ("mt76: add driver code for MT76x2e")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x02_mac.c
++++ b/mt76x02_mac.c
+@@ -826,6 +826,13 @@ int mt76x02_mac_process_rx(struct mt76x0
+ 	status->group = !unicast;
+ 
+ 	/*
++	 * ICVERR and MICERR form a two bit cipher error code, where both bits
++	 * set means that no valid key was found, not a MIC failure.
++	 */
++	if ((rxinfo & (MT_RXINFO_ICVERR | MT_RXINFO_MICERR)) == MT_RXINFO_MICERR)
++		status->flag |= RX_FLAG_MMIC_ERROR;
++
++	/*
+ 	 * Frames with a bad FCS only come in with FIF_FCSFAIL, for monitor
+ 	 * interfaces. Keep them away from the station and its block ack
+ 	 * reordering: a sequence number from a corrupted frame moves the
+--- a/mt76x02_util.c
++++ b/mt76x02_util.c
+@@ -413,6 +413,41 @@ int mt76x02_ampdu_action(struct ieee8021
+ }
+ EXPORT_SYMBOL_GPL(mt76x02_ampdu_action);
+ 
++/*
++ * Key removal is ignored (see below), so the hardware slot a key falls back
++ * to software for can still hold an older key with the same index. Clear it,
++ * or the hardware keeps decrypting the frames of the software key with the
++ * stale one and flags them as decryption errors.
++ */
++static void mt76x02_clear_hw_key(struct mt76x02_dev *dev,
++				 struct ieee80211_vif *vif,
++				 struct ieee80211_sta *sta,
++				 struct ieee80211_key_conf *key)
++{
++	struct mt76x02_vif *mvif = (struct mt76x02_vif *)vif->drv_priv;
++	struct mt76x02_sta *msta;
++	struct mt76_wcid *wcid;
++
++	/* management frame protection keys have no hardware slot */
++	if (key->keyidx > 3)
++		return;
++
++	if (sta) {
++		msta = (struct mt76x02_sta *)sta->drv_priv;
++		msta->wcid.hw_key_idx = -1;
++		mt76x02_mac_wcid_set_key(dev, msta->wcid.idx, NULL);
++		return;
++	}
++
++	/* don't clear a group key that is still in use at another index */
++	wcid = &mvif->group_wcid;
++	if (wcid->hw_key_idx == (u8)-1 || wcid->hw_key_idx == key->keyidx) {
++		wcid->hw_key_idx = -1;
++		mt76x02_mac_wcid_set_key(dev, wcid->idx, NULL);
++	}
++	mt76x02_mac_shared_key_setup(dev, mvif->idx, key->keyidx, NULL);
++}
++
+ int mt76x02_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 		    struct ieee80211_vif *vif, struct ieee80211_sta *sta,
+ 		    struct ieee80211_key_conf *key)
+@@ -432,7 +467,7 @@ int mt76x02_set_key(struct ieee80211_hw
+ 	case WLAN_CIPHER_SUITE_CCMP:
+ 		break;
+ 	default:
+-		return -EOPNOTSUPP;
++		goto sw_crypto;
+ 	}
+ 
+ 	/*
+@@ -444,7 +479,7 @@ int mt76x02_set_key(struct ieee80211_hw
+ 	    (key->cipher == WLAN_CIPHER_SUITE_TKIP ||
+ 	     key->cipher == WLAN_CIPHER_SUITE_CCMP) &&
+ 	    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+-		return -EOPNOTSUPP;
++		goto sw_crypto;
+ 
+ 	/*
+ 	 * In USB AP mode, broadcast/multicast frames are setup in beacon
+@@ -454,11 +489,11 @@ int mt76x02_set_key(struct ieee80211_hw
+ 	if (mt76_is_usb(&dev->mt76) &&
+ 	    vif->type == NL80211_IFTYPE_AP &&
+ 	    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+-		return -EOPNOTSUPP;
++		goto sw_crypto;
+ 
+ 	/* MT76x0 GTK offloading does not work with more than one VIF */
+ 	if (is_mt76x0(dev) && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+-		return -EOPNOTSUPP;
++		goto sw_crypto;
+ 
+ 	msta = sta ? (struct mt76x02_sta *)sta->drv_priv : NULL;
+ 	wcid = msta ? &msta->wcid : &mvif->group_wcid;
+@@ -491,6 +526,12 @@ int mt76x02_set_key(struct ieee80211_hw
+ 	}
+ 
+ 	return mt76x02_mac_wcid_set_key(dev, msta->wcid.idx, key);
++
++sw_crypto:
++	if (cmd == SET_KEY)
++		mt76x02_clear_hw_key(dev, vif, sta, key);
++
++	return -EOPNOTSUPP;
+ }
+ EXPORT_SYMBOL_GPL(mt76x02_set_key);
+ 
