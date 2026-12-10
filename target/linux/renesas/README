@@ -1,0 +1,47 @@
+Renesas SMARC RZ/G2L EVK
+========================
+
+Supported hardware
+------------------
+This target supports the Renesas SMARC RZ/G2L EVK based on the R9A07G044L2
+SoC. It is a 64-bit ARM Cortex-A55 platform. The board-specific device-tree
+compatible is "renesas,smarc-rzg2l".
+
+The target currently describes QSPI NOR boot with these partitions:
+128 KiB BL2, 1 MiB FIP, 128 KiB U-Boot environment, 16 MiB firmware, and the
+remaining flash as user storage. A serial console at 115200 baud, 8 data bits,
+no parity, and 1 stop bit is required for bring-up. The first Ethernet
+interface (eth0) and br-lan have been exercised; other interfaces are not
+claimed as tested here.
+
+Images and installation status
+------------------------------
+The build produces factory.img and sysupgrade.img payloads for the 16 MiB
+firmware partition, and full-qspi.img for the complete QSPI layout.
+
+Do not use full-qspi.img as a routine upgrade. The generated U-Boot
+burn_image command writes from QSPI offset zero, replacing BL2, FIP, the
+U-Boot environment, and firmware. The firmware write also overlaps the
+existing JFFS2 overlay; previous tests had to restore the overlay's first
+4 KiB sector manually after flashing. That safeguard is not part of the image
+or installer.
+
+A safe factory-install and recovery procedure has not yet been verified.
+In particular, recovery through ROM SCIF/Flash Writer has not been
+demonstrated. Before writing QSPI, arrange a verified full-flash backup and
+a tested recovery path; do not assume serial-console access alone can recover
+a failed boot.
+
+Validation status
+-----------------
+A main-branch full-QSPI image was flashed. A later sysupgrade to a refreshed
+main-branch image preserved the network, system, and firewall configuration.
+The overlay was mounted read-write, and bidirectional Ethernet ping passed
+with eth0 attached to br-lan. The upgrade used the previous image's sysupgrade
+and logged "Resource busy" and JFFS2 busy-inode warnings; their cause remains
+unresolved.
+
+The refreshed image subsequently booted from QSPI without JTAG. The overlay
+was mounted read-write, configuration remained unchanged, and eth0 joined
+br-lan. Its sysupgrade -T accepted the image, but an actual upgrade using
+the new sysupgrade script has not been tested.
