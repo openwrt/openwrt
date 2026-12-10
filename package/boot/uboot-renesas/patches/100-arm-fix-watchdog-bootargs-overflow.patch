@@ -1,0 +1,57 @@
+From d658b8205507a7bedc934fc3e651662f320b1c42 Mon Sep 17 00:00:00 2001
+From: Pavlos Tsoukalas <pavlos.tsoukalas.yj@renesas.com>
+Subject: [PATCH] arm: preserve watchdog bootargs without a fixed-size limit
+
+The Renesas fix uses a fixed-size buffer and skips the watchdog argument
+when bootargs do not fit. Preserve existing behavior with an appropriately
+sized allocation and fail explicitly if updating the environment fails.
+
+Signed-off-by: Pavlos Tsoukalas <pavlos.tsoukalas.yj@renesas.com>
+---
+--- a/arch/arm/lib/bootm.c
++++ b/arch/arm/lib/bootm.c
+@@ -26,6 +26,7 @@
+ #include <asm/byteorder.h>
+ #include <linux/libfdt.h>
+ #include <mapmem.h>
++#include <malloc.h>
+ #include <fdt_support.h>
+ #include <asm/bootm.h>
+ #include <asm/secure.h>
+@@ -207,17 +208,21 @@
+ #ifdef CONFIG_WDT
+-	 /* Add wdt_overflow information to bootargs to send to kernel */
+-	char newbuf[CONFIG_SYS_CBSIZE];
+-	int ret = 0;
+-
+-	if (commandline != NULL)
+-		ret = snprintf(newbuf, sizeof(newbuf), "%s wdt_overflow=%d",
+-			commandline, watchdog_overflow);
+-	else
+-		ret = snprintf(newbuf, sizeof(newbuf), "wdt_overflow=%d",
+-			watchdog_overflow);
+-
+-	if (ret > 0  && ret < sizeof(newbuf)) {
+-		env_set("bootargs", newbuf);
+-		commandline = env_get("bootargs");    /* reread for later use */
+-	}
++	char *bootargs;
++	const char *overflow = simple_itoa(watchdog_overflow);
++	size_t len;
++
++	if (!commandline)
++		commandline = "";
++	len = strlen(commandline) + sizeof(" wdt_overflow=") +
++	      strlen(overflow);
++	bootargs = malloc(len);
++	if (!bootargs)
++		panic("Cannot allocate watchdog boot arguments");
++	snprintf(bootargs, len, "%s wdt_overflow=%s", commandline,
++		 overflow);
++	if (env_set("bootargs", bootargs)) {
++		free(bootargs);
++		panic("Cannot update watchdog boot arguments");
++	}
++	free(bootargs);
++	commandline = env_get("bootargs");
+ #endif
