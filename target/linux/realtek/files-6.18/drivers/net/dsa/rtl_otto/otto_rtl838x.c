@@ -68,7 +68,10 @@ static inline int rtl838x_port_iso_ctrl(int p)
 
 static void rtl838x_traffic_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
 {
-	regmap_write(priv->map, rtl838x_port_iso_ctrl(source), (u32)dest_matrix);
+	/* As on RTL839x: a frame routed in hardware may have to leave through
+	 * the port it came in on, and the isolation mask applies to it.
+	 */
+	regmap_write(priv->map, rtl838x_port_iso_ctrl(source), (u32)dest_matrix | BIT(source));
 }
 
 static void rtl838x_traffic_enable(struct otto_dsa_priv *priv, int source, int dest)
