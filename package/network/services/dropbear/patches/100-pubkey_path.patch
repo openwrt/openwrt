@@ -69,7 +69,7 @@
  	m_free(dir);
  	return pathname;
  }
-@@ -537,11 +576,23 @@ out:
+@@ -537,11 +576,28 @@ out:
   * When this path is inside the user's home dir it checks up to and including
   * the home dir, otherwise it checks every path component. */
  static int checkpubkeyperms() {
@@ -79,10 +79,15 @@
  
 +	if (is_openwrt_defaults()) {
 +		TRACE(("enter checkpubkeyperms/openwrt"))
-+		ret = checkfileperm(global_authkeys_dir);
-+		if (ret != DROPBEAR_SUCCESS) {
++		path = authorized_keys_filepath();
++		if (checkfileperm(path) != DROPBEAR_SUCCESS) {
++			TRACE(("checkpubkeyperms: bad perm on %s", path))
++		} else if (checkfileperm(global_authkeys_dir) != DROPBEAR_SUCCESS) {
 +			TRACE(("checkpubkeyperms: bad perm on %s", global_authkeys_dir))
++		} else {
++			ret = DROPBEAR_SUCCESS;
 +		}
++		m_free(path);
 +		TRACE(("leave checkpubkeyperms/openwrt"))
 +		return ret;
 +	}
