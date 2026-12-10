@@ -1,0 +1,230 @@
+From 0a573f672d15a002bfe80ece42c79c2ae0fc1097 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 5 Dec 2026 01:55:30 +0000
+Subject: [PATCH 08/16] aic8800: sdio: look up the v3 TX power fields by name
+
+rwnx_plat_nvram_set_value_v3() matches each of the 68 per-rate TX
+power keys of the userconfig in a branch of its own. Look the field up
+from the rate group the key names instead, so that the same mapping can
+fill another TX power table. Every key maps to the field it mapped to
+before.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_fdrv/rwnx_platform.c      | 194 ++++++------------
+ 1 file changed, 58 insertions(+), 136 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+@@ -1401,10 +1401,68 @@ void rwnx_plat_nvram_set_value(char *com
+     }
+ }
+ 
++static const char * const rwnx_txpwr_lvl_rate_names[] = {
++	"1m", "2m", "5m5", "11m", "6m", "9m", "12m", "18m", "24m", "36m", "48m", "54m",
++};
++
++static const struct rwnx_txpwr_lvl_v3_group {
++	const char *prefix;
++	const char *suffix;
++	size_t offset;
++	unsigned int count;
++	bool mcs;
++} rwnx_txpwr_lvl_v3_groups[] = {
++	{ "lvl_11b_11ag_", "_2g4",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11b_11ag_2g4), 12, false },
++	{ "lvl_11n_11ac_", "_2g4",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11n_11ac_2g4), 10, true },
++	{ "lvl_11ax_", "_2g4",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11ax_2g4), 12, true },
++	{ "lvl_11a_", "_5g",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11a_5g), 12, false },
++	{ "lvl_11n_11ac_", "_5g",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11n_11ac_5g), 10, true },
++	{ "lvl_11ax_", "_5g",
++	  offsetof(txpwr_lvl_conf_v3_t, pwrlvl_11ax_5g), 12, true },
++};
++
++static s8_l *rwnx_txpwr_lvl_v3_field(txpwr_lvl_conf_v3_t *lvl,
++				     const char *command)
++{
++	const struct rwnx_txpwr_lvl_v3_group *grp;
++	unsigned int g, i;
++	char name[32];
++
++	for (g = 0; g < ARRAY_SIZE(rwnx_txpwr_lvl_v3_groups); g++) {
++		grp = &rwnx_txpwr_lvl_v3_groups[g];
++		for (i = 0; i < grp->count; i++) {
++			if (grp->mcs)
++				snprintf(name, sizeof(name), "%smcs%u%s",
++					 grp->prefix, i, grp->suffix);
++			else
++				snprintf(name, sizeof(name), "%s%s%s",
++					 grp->prefix,
++					 rwnx_txpwr_lvl_rate_names[i],
++					 grp->suffix);
++			if (!strcmp(command, name))
++				return (s8_l *)((u8 *)lvl + grp->offset) + i;
++		}
++	}
++
++	return NULL;
++}
++
+ void rwnx_plat_nvram_set_value_v3(char *command, char *value)
+ {
++    s8_l *field;
++
+     //TODO send command
+     AICWFDBG(LOGINFO, "%s:command=%s value=%s\n", __func__, command, value);
++    field = rwnx_txpwr_lvl_v3_field(&userconfig_info.txpwr_lvl_v3, command);
++    if (field) {
++        *field = rwnx_atoi(value);
++        return;
++    }
+     if (!strcmp(command, "enable")) {
+         userconfig_info.txpwr_lvl.enable = rwnx_atoi(value);
+         userconfig_info.txpwr_lvl_v3.enable = rwnx_atoi(value);
+@@ -1426,142 +1484,6 @@ void rwnx_plat_nvram_set_value_v3(char *
+         userconfig_info.txpwr_lvl.ofdm256qam_5g = rwnx_atoi(value);
+     } else if (!strcmp(command, "ofdm1024qam_5g")) {
+         userconfig_info.txpwr_lvl.ofdm1024qam_5g = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_1m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_2m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_5m5_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_11m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_6m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_9m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_12m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_18m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_24m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_36m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_48m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[10] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11b_11ag_54m_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11b_11ag_2g4[11] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs0_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs1_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs2_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs3_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs4_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs5_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs6_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs7_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs8_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs9_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_2g4[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs0_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs1_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs2_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs3_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs4_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs5_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs6_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs7_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs8_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs9_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs10_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[10] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs11_2g4")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_2g4[11] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_1m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_2m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_5m5_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_11m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_6m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_9m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_12m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_18m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_24m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_36m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_48m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[10] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11a_54m_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11a_5g[11] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs0_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs1_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs2_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs3_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs4_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs5_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs6_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs7_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs8_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11n_11ac_mcs9_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11n_11ac_5g[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs0_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[0] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs1_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[1] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs2_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[2] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs3_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[3] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs4_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[4] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs5_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[5] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs6_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[6] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs7_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[7] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs8_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[8] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs9_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[9] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs10_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[10] = rwnx_atoi(value);
+-    } else if (!strcmp(command,     "lvl_11ax_mcs11_5g")) {
+-        userconfig_info.txpwr_lvl_v3.pwrlvl_11ax_5g[11] = rwnx_atoi(value);
+     } else if (!strcmp(command, "lvl_adj_enable")) {
+         userconfig_info.txpwr_lvl_adj.enable = rwnx_atoi(value);
+     } else if (!strcmp(command, "lvl_adj_2g4_chan_1_4")) {

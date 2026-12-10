@@ -1,0 +1,61 @@
+From 4ec5dab10bac726db9c14a963ffeabeb84c9191d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 11 Dec 2026 09:46:40 +0000
+Subject: [PATCH 16/16] aic8800: sdio: take the key type in the cfg80211 key
+ ops
+
+The mac80211 backports pass the type of a key to add_key, get_key and
+del_key in place of the pairwise flag. Take the type in the three ops,
+derive the pairwise flag the firmware command needs from it, and
+install the shared key of a WEP connection as a group key.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c    | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -2131,13 +2131,14 @@ bool key_flag = false;
+ 	static int rwnx_cfg80211_add_key(struct wiphy *wiphy,
+ 					 struct wireless_dev *wdev,
+ 																	 int link_id,
+-									 u8 key_index, bool pairwise, const u8 *mac_addr,
++									 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr,
+ 									 struct key_params *params)
+ 
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct net_device *netdev = wdev->netdev;
+ 	struct rwnx_vif *vif = netdev_priv(netdev);
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
+ 	int i, error = 0;
+ 	struct mm_key_add_cfm key_add_cfm;
+ 	u8_l cipher = 0;
+@@ -2246,7 +2247,7 @@ bool key_flag = false;
+ static int rwnx_cfg80211_get_key(struct wiphy *wiphy,
+ 				  struct wireless_dev *wdev,
+                                                                  int link_id,
+-								 u8 key_index, bool pairwise, const u8 *mac_addr,
++								 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr,
+ 								 void *cookie,
+ 								 void (*callback)(void *cookie, struct key_params*))
+ {
+@@ -2263,7 +2264,7 @@ static int rwnx_cfg80211_get_key(struct
+ static int rwnx_cfg80211_del_key(struct wiphy *wiphy,
+ 				  struct wireless_dev *wdev,
+                                                                  int link_id,
+-								 u8 key_index, bool pairwise, const u8 *mac_addr)
++								 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct net_device *netdev = wdev->netdev;
+@@ -2400,7 +2401,7 @@ static int rwnx_cfg80211_connect(struct
+ 		rwnx_cfg80211_add_key(wiphy,
+ 						  &rwnx_vif->wdev,
+                                 0,
+-				sme->key_idx, false, NULL, &key_params);
++				sme->key_idx, NL80211_KEYTYPE_GROUP, NULL, &key_params);
+ 	}
+ 	else if ((sme->auth_type == NL80211_AUTHTYPE_SAE) &&
+ 			 !(sme->flags & CONNECT_REQ_EXTERNAL_AUTH_SUPPORT)) {

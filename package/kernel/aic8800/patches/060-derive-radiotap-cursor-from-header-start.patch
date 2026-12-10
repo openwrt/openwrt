@@ -1,0 +1,28 @@
+From e78fbaf68dd1a78b80b347b40f3ba9fcef81fdcf Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 10:41:50 +0000
+Subject: [PATCH 07/16] aic8800: sdio: derive the radiotap cursor from the
+ header start
+
+rwnx_rx_add_rtap_hdr() walks the radiotap fields with a pointer taken
+from the address of the it_present member, so the compiler bounds every
+write through it to those four bytes and FORTIFY_SOURCE reports the HE
+field memcpy() as a write beyond the field. Compute the same address
+from the start of the header, whose extent is the pushed skb data.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
+@@ -1020,7 +1020,7 @@ static void rwnx_rx_add_rtap_hdr(struct
+ 	rtap->it_pad = 0;
+ 	rtap->it_len = cpu_to_le16(rtap_len + vend_rtap_len);
+ 
+-	it_present = &rtap->it_present;
++	it_present = (void *)rtap + offsetof(typeof(*rtap), it_present);
+ 
+ 	// Check for multiple antennas
+ 	if (hweight32(rxvect->antenna_set) > 1) {

@@ -1,0 +1,97 @@
+From e5037a753a7ecaf5b1aaed2f760b3995905c8150 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 09:59:05 +0000
+Subject: [PATCH 13/16] aic8800: sdio: tear the Wi-Fi device down in remove
+
+The Wi-Fi SDIO driver registers its wiphy and allocates its platform
+state in probe, but releases them only in module exit, before it
+unregisters the driver. Unbinding the function, or re-probing it, thus
+leaves the wiphy registered on a freed device. Release both in remove,
+before the bus goes down, so that module exit only unregisters the
+driver and remove undoes what probe did.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../driver/aic8800/aic8800_fdrv/aicwf_sdio.c  | 50 ++++++++++---------
+ 1 file changed, 26 insertions(+), 24 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
+@@ -810,6 +810,29 @@ void aicwf_sdio_probe_(struct sdio_func
+ }
+ 
+ 
++static void aicwf_sdio_platform_deinit(struct aic_sdio_dev *sdiodev)
++{
++	if (!g_rwnx_plat || g_rwnx_plat->sdiodev != sdiodev)
++		return;
++
++	if (g_rwnx_plat->enabled) {
++#ifdef CONFIG_TEMP_CONTROL
++		if (timer_pending(&sdiodev->tp_ctrl_timer))
++			del_timer_sync(&sdiodev->tp_ctrl_timer);
++		cancel_work_sync(&sdiodev->tp_ctrl_work);
++
++		if (timer_pending(&sdiodev->netif_timer))
++			del_timer_sync(&sdiodev->netif_timer);
++		cancel_work_sync(&sdiodev->netif_work);
++#endif
++		rwnx_platform_deinit(sdiodev->rwnx_hw);
++		udelay(500);
++	}
++
++	kfree(g_rwnx_plat);
++	g_rwnx_plat = NULL;
++}
++
+ static void aicwf_sdio_remove(struct sdio_func *func)
+ {
+ 	struct mmc_host *host;
+@@ -829,6 +852,7 @@ static void aicwf_sdio_remove(struct sdi
+ 		return;
+ 	}
+ 
++	aicwf_sdio_platform_deinit(sdiodev);
+ 	sdiodev->bus_if->state = BUS_DOWN_ST;
+ 	aicwf_sdio_release(sdiodev);
+ 	aicwf_sdio_func_deinit(sdiodev);
+@@ -1176,27 +1200,6 @@ void aicwf_sdio_register(void)
+ 
+ void aicwf_sdio_exit(void)
+ {
+-	if (g_rwnx_plat && g_rwnx_plat->enabled){
+-#ifdef CONFIG_TEMP_CONTROL
+-		if (timer_pending(&g_rwnx_plat->sdiodev->tp_ctrl_timer)) {
+-			AICWFDBG(LOGINFO, "%s del tp_ctrl_timer\n", __func__);
+-			del_timer_sync(&g_rwnx_plat->sdiodev->tp_ctrl_timer);
+-		}
+-		cancel_work_sync(&g_rwnx_plat->sdiodev->tp_ctrl_work);
+-
+-		if (timer_pending(&g_rwnx_plat->sdiodev->netif_timer)) {
+-			AICWFDBG(LOGINFO, "%s del netif_timer\n", __func__);
+-			del_timer_sync(&g_rwnx_plat->sdiodev->netif_timer);
+-		}
+-		cancel_work_sync(&g_rwnx_plat->sdiodev->netif_work);
+-#endif
+-		rwnx_platform_deinit(g_rwnx_plat->sdiodev->rwnx_hw);
+-	}else{
+-		AICWFDBG(LOGERROR, "%s g_rwnx_plat is not ready \r\n", __func__);
+-	}
+-
+-    udelay(500);
+-
+ 	if(!get_fdrv_no_reg_sdio()) {
+ 		sdio_unregister_driver(&aicwf_sdio_driver);
+ 	} else {
+@@ -1218,9 +1221,8 @@ void aicwf_sdio_exit(void)
+ #endif /*CONFIG_PLATFORM_ROCKCHIP*/
+ #endif
+ 
+-	if(g_rwnx_plat){
+-		kfree(g_rwnx_plat);
+-	}
++	kfree(g_rwnx_plat);
++	g_rwnx_plat = NULL;
+ }
+ 
+ #if defined(CONFIG_SDIO_PWRCTRL)

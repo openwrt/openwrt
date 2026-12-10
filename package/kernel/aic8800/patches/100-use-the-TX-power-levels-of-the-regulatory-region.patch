@@ -1,0 +1,104 @@
+From d78796a72f432ed7a41cb8b40c29062b7fbb6c03 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 5 Dec 2026 02:52:17 +0000
+Subject: [PATCH 11/16] aic8800: sdio: use the TX power levels of the
+ regulatory region
+
+With a per-region userconfig the driver starts on the UNSET levels.
+Choose the region in rwnx_reg_notifier() from the requested country:
+SRRC for CN, whose DFS region is FCC, otherwise the DFS region the
+driver's regulatory database gives the country (FCC, ETSI or JP), and
+UNSET for the world domain and countries without a DFS region. The
+wiphy is self-managed, and the user hints it receives carry no DFS
+region of their own. Send the TX power levels again when the region
+changes.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../driver/aic8800/aic8800_fdrv/rwnx_main.c   | 14 ++++++++
+ .../aic8800/aic8800_fdrv/rwnx_platform.c      | 33 +++++++++++++++++++
+ .../aic8800/aic8800_fdrv/rwnx_platform.h      |  1 +
+ 3 files changed, 48 insertions(+)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -5078,6 +5078,7 @@ static void rwnx_reg_notifier(struct wip
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	const char *alpha2 = request->alpha2;
++	struct ieee80211_regdomain *regd;
+ 	int delta_min;
+ 	ktime_t now;
+ 	enum nl80211_reg_initiator initiator = request->initiator;
+@@ -5126,6 +5127,19 @@ static void rwnx_reg_notifier(struct wip
+ 		rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) && testmode == 0)){
+ 			rwnx_send_me_chan_config_req(rwnx_hw, &request->alpha2[0]);
+ 		}
++
++	if ((rwnx_hw->sdiodev->chipid != PRODUCT_ID_AIC8800D80 &&
++	     rwnx_hw->sdiodev->chipid != PRODUCT_ID_AIC8800D80N &&
++	     rwnx_hw->sdiodev->chipid != PRODUCT_ID_AIC8800D80WN) ||
++	    testmode != 0)
++		return;
++
++	/* a user hint to a self-managed wiphy carries no DFS region */
++	regd = rwnx_regdb_find(request->alpha2);
++	if (rwnx_plat_userconfig_set_region(request->alpha2,
++					    regd ? regd->dfs_region :
++						   request->dfs_region))
++		rwnx_send_txpwr_lvl_v3_req(rwnx_hw);
+ }
+ 
+ static void rwnx_enable_mesh(struct rwnx_hw *rwnx_hw)
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+@@ -1816,6 +1816,39 @@ void rwnx_plat_userconfig_parsing3(char
+ 		rwnx_plat_txpwr_lvl_v3_region_apply();
+ }
+ 
++bool rwnx_plat_userconfig_set_region(const char *alpha2, u8 dfs_region)
++{
++	static const char * const names[USERCONFIG_REGION_NUM] = {
++		"SRRC", "FCC", "ETSI", "JP", "UNSET",
++	};
++	unsigned int region;
++
++	if (!txpwr_lvl_v3_by_region)
++		return false;
++
++	/* wireless-regdb gives CN the FCC DFS region */
++	if (alpha2[0] == 'C' && alpha2[1] == 'N')
++		region = USERCONFIG_REGION_SRRC;
++	else if (dfs_region == NL80211_DFS_FCC)
++		region = USERCONFIG_REGION_FCC;
++	else if (dfs_region == NL80211_DFS_ETSI)
++		region = USERCONFIG_REGION_ETSI;
++	else if (dfs_region == NL80211_DFS_JP)
++		region = USERCONFIG_REGION_JP;
++	else
++		region = USERCONFIG_REGION_UNSET;
++
++	if (region == txpwr_lvl_v3_region_cur)
++		return false;
++
++	AICWFDBG(LOGINFO, "%s: %c%c uses the %s TX power levels\n", __func__,
++		 alpha2[0], alpha2[1], names[region]);
++	txpwr_lvl_v3_region_cur = region;
++	rwnx_plat_txpwr_lvl_v3_region_apply();
++
++	return true;
++}
++
+ void rwnx_plat_userconfig_parsing(struct rwnx_hw *rwnx_hw, char *buffer, int size)
+ {
+ 	char conf[100], keyname[64];
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.h
+@@ -134,6 +134,7 @@ void set_txpwr_loss_ofst(s8_l value);
+ void get_userconfig_txpwr_lvl_in_fdrv(txpwr_lvl_conf_t *txpwr_lvl);
+ void get_userconfig_txpwr_lvl_v2_in_fdrv(txpwr_lvl_conf_v2_t *txpwr_lvl_v2);
+ void get_userconfig_txpwr_lvl_v3_in_fdrv(txpwr_lvl_conf_v3_t *txpwr_lvl_v3);
++bool rwnx_plat_userconfig_set_region(const char *alpha2, u8 dfs_region);
+ void get_userconfig_txpwr_lvl_v4_in_fdrv(txpwr_lvl_conf_v4_t *txpwr_lvl_v4);
+ void get_userconfig_txpwr_lvl_adj_in_fdrv(txpwr_lvl_adj_conf_t *txpwr_lvl_adj);
+ uint8_t get_ccode_region(char * ccode);

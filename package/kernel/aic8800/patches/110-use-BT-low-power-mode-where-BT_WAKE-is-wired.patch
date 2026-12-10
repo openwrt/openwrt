@@ -1,0 +1,60 @@
+From 0871bbd0b5487f1af5cdcd1ee669b711d5e3321c Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 08:15:47 +0000
+Subject: [PATCH 12/16] aic8800: sdio: use BT low power mode where BT_WAKE is
+ wired
+
+The BSP starts the Bluetooth firmware with its low power mode off, so
+the controller never asserts HOST_WAKE and cannot wake the host. In the
+low power mode the controller sleeps while BT_WAKE is deasserted, which
+only works where a host driver drives that line. Turn the mode on when
+the device tree describes an "aic,aic8800d80-bt" controller with a
+device-wakeup GPIO, which the btaic UART driver drives, and keep it off
+where the device tree has no such controller.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_bsp/aic_bsp_driver.c       | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
+@@ -18,6 +18,7 @@
+ #include <linux/firmware.h>
+ 
+ #include <linux/fs.h>
++#include <linux/of.h>
+ #include "aicsdio_txrxif.h"
+ #include "aicsdio.h"
+ #include "aic_bsp_driver.h"
+@@ -1619,6 +1620,21 @@ static struct aicbt_info_t aicbt_info[]=
+ 
+ };
+ 
++/* The controller may only sleep where a host driver drives its BT_WAKE */
++static bool aicbt_wake_wired(void)
++{
++	struct device_node *np;
++
++	for_each_compatible_node(np, NULL, "aic,aic8800d80-bt") {
++		if (of_device_is_available(np) &&
++		    of_property_present(np, "device-wakeup-gpios")) {
++			of_node_put(np);
++			return true;
++		}
++	}
++
++	return false;
++}
+ 
+ int aicbt_patch_table_load(struct aic_sdio_dev *sdiodev, struct aicbt_patch_table *head)
+ {
+@@ -1632,6 +1648,8 @@ int aicbt_patch_table_load(struct aic_sd
+     for (p = head; p != NULL; p = p->next) {
+     	data = p->data;
+     	if (AICBT_PT_BTMODE == p->type) {
++    		if (aicbt_wake_wired())
++    			aicbt_info[sdiodev->chipid].lpm_enable = 1;
+     		*(data + 1)  = aicbsp_info.hwinfo < 0;
+     		*(data + 3)  = aicbsp_info.hwinfo;
+     		*(data + 5)  = (sdiodev->chipid == PRODUCT_ID_AIC8800DC?aicbsp_info.cpmode:0);//0;//aicbsp_info.cpmode;

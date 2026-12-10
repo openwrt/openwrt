@@ -1,0 +1,249 @@
+From 20ea30bb48e8dd127a698789e1baf1edb08b4449 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 5 Dec 2026 01:56:55 +0000
+Subject: [PATCH 09/16] aic8800: sdio: parse the per-region userconfig of
+ linux-firmware
+
+The aic_userconfig_8800d80.txt of linux-firmware gives five values per
+TX power line, one per regulatory region in the order of its header
+comment (SRRC FCC ETSI JP UNSET). rwnx_plat_userconfig_parsing3() keeps
+only the digits of a value, so the five columns run together into one
+number whose low byte becomes the power level. Detect the header, keep
+a TX power table per region filled from the columns, and use the UNSET
+table until a region is chosen; a line with fewer values is rejected.
+The one-value format is parsed as before, now bounded by the buffers.
+
+Fixes: 78d6075fd52e ("feat: update to aic8800d_linux_sdk_V4.0_2024_1119_06da8476")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_fdrv/rwnx_platform.c      | 209 +++++++++++++-----
+ 1 file changed, 152 insertions(+), 57 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+@@ -1656,69 +1656,164 @@ void rwnx_plat_userconfig_parsing2(char
+     }
+ }
+ 
++/* column order of the region-aware userconfig header */
++enum {
++	USERCONFIG_REGION_SRRC,
++	USERCONFIG_REGION_FCC,
++	USERCONFIG_REGION_ETSI,
++	USERCONFIG_REGION_JP,
++	USERCONFIG_REGION_UNSET,
++	USERCONFIG_REGION_NUM,
++};
++
++static txpwr_lvl_conf_v3_t txpwr_lvl_v3_region[USERCONFIG_REGION_NUM];
++static unsigned int txpwr_lvl_v3_region_cur = USERCONFIG_REGION_UNSET;
++static bool txpwr_lvl_v3_by_region;
++
++static void rwnx_plat_txpwr_lvl_v3_region_apply(void)
++{
++	u8_l enable = userconfig_info.txpwr_lvl_v3.enable;
++
++	userconfig_info.txpwr_lvl_v3 =
++		txpwr_lvl_v3_region[txpwr_lvl_v3_region_cur];
++	userconfig_info.txpwr_lvl_v3.enable = enable;
++}
++
++static void rwnx_plat_txpwr_lvl_v3_regions_init(void)
++{
++	unsigned int r;
++
++	for (r = 0; r < USERCONFIG_REGION_NUM; r++)
++		txpwr_lvl_v3_region[r] = userconfig_info.txpwr_lvl_v3;
++	txpwr_lvl_v3_by_region = true;
++}
++
++static void rwnx_plat_nvram_set_value_regions(char *command, char *value)
++{
++	int v[USERCONFIG_REGION_NUM];
++	unsigned int r;
++
++	BUILD_BUG_ON(USERCONFIG_REGION_NUM != 5);
++	if (sscanf(value, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3],
++		   &v[4]) != USERCONFIG_REGION_NUM) {
++		AICWFDBG(LOGERROR, "%s: %s needs %d values: %s\n", __func__,
++			 command, USERCONFIG_REGION_NUM, value);
++		return;
++	}
++
++	for (r = 0; r < USERCONFIG_REGION_NUM; r++)
++		*rwnx_txpwr_lvl_v3_field(&txpwr_lvl_v3_region[r], command) =
++			v[r];
++}
++
++static char *rwnx_plat_value_strip(char *value)
++{
++	char *src, *dst;
++
++	for (src = dst = value; *src; src++)
++		if (*src != ' ')
++			*dst++ = *src;
++	*dst = '\0';
++
++	return value;
++}
++
++static void rwnx_plat_userconfig_line3(char *command, char *value,
++				       int parse_state)
++{
++	if (!command[0] || !value[0])
++		return;
++
++	if (parse_state == PRINT) {
++		AICWFDBG(LOGINFO, "%s:%s\r\n", __func__, value);
++		if (!txpwr_lvl_v3_by_region && strstr(value, "SRRC"))
++			rwnx_plat_txpwr_lvl_v3_regions_init();
++		return;
++	}
++
++	if (parse_state != GET_VALUE)
++		return;
++
++	if (txpwr_lvl_v3_by_region &&
++	    rwnx_txpwr_lvl_v3_field(&txpwr_lvl_v3_region[0], command)) {
++		rwnx_plat_nvram_set_value_regions(command, value);
++		return;
++	}
++
++	if (rwnx_plat_value_strip(value)[0])
++		rwnx_plat_nvram_set_value_v3(command, value);
++}
++
+ void rwnx_plat_userconfig_parsing3(char *buffer, int size)
+ {
+-    int i = 0;
+-    int parse_state = 0;
+-    char command[64];
+-    char value[100];
+-    int char_counter = 0;
+-
+-    memset(command, 0, 64);
+-    memset(value, 0, 100);
+-
+-    for (i = 0; i < size; i++) {
+-        //Send command or print nvram log when char is \r or \n
+-        if (buffer[i] == 0x0a || buffer[i] == 0x0d) {
+-            if (command[0] != 0 && value[0] != 0) {
+-                if (parse_state == PRINT) {
+-                    AICWFDBG(LOGINFO, "%s:%s\r\n", __func__, value);
+-                } else if (parse_state == GET_VALUE) {
+-                    rwnx_plat_nvram_set_value_v3(command, value);
+-                }
+-            }
+-            //Reset command value and char_counter
+-            memset(command, 0, 64);
+-            memset(value, 0, 100);
+-            char_counter = 0;
+-            parse_state = INIT;
+-            continue;
+-        }
+-
+-        //Switch parser state
+-        if (parse_state == INIT) {
+-            if (buffer[i] == '#') {
+-                parse_state = PRINT;
+-                continue;
+-            } else if (buffer[i] == 0x0a || buffer[i] == 0x0d) {
+-                parse_state = INIT;
+-                continue;
+-            } else {
+-                parse_state = CMD;
+-            }
+-        }
+-
+-        //Fill data to command and value
+-        if (parse_state == PRINT) {
+-            command[0] = 0x01;
+-            value[char_counter] = buffer[i];
+-            char_counter++;
+-        } else if (parse_state == CMD) {
+-            if (command[0] != 0 && buffer[i] == '=') {
+-                parse_state = GET_VALUE;
+-                char_counter = 0;
+-                continue;
+-            }
+-            command[char_counter] = buffer[i];
+-            char_counter++;
+-        } else if (parse_state == GET_VALUE) {
+-            if(buffer[i] != 0x2D && (buffer[i] < 0x30 || buffer[i] > 0x39)) {
+-                continue;
+-            }
+-            value[char_counter] = buffer[i];
+-            char_counter++;
+-        }
+-    }
++	unsigned int char_counter = 0;
++	int parse_state = INIT;
++	bool skip_line = false;
++	char command[64];
++	char value[100];
++	size_t limit;
++	char c;
++	int i;
++
++	memset(command, 0, sizeof(command));
++	memset(value, 0, sizeof(value));
++	txpwr_lvl_v3_by_region = false;
++
++	for (i = 0; i < size; i++) {
++		c = buffer[i];
++
++		if (c == 0x0a || c == 0x0d) {
++			if (!skip_line)
++				rwnx_plat_userconfig_line3(command, value,
++							   parse_state);
++			memset(command, 0, sizeof(command));
++			memset(value, 0, sizeof(value));
++			char_counter = 0;
++			parse_state = INIT;
++			skip_line = false;
++			continue;
++		}
++
++		if (skip_line)
++			continue;
++
++		if (parse_state == INIT) {
++			if (c == '#') {
++				parse_state = PRINT;
++				continue;
++			}
++			parse_state = CMD;
++		}
++
++		if (parse_state == CMD && command[0] && c == '=') {
++			parse_state = GET_VALUE;
++			char_counter = 0;
++			continue;
++		}
++
++		if (parse_state == GET_VALUE) {
++			if (c == '\t')
++				c = ' ';
++			if (c != '-' && c != ' ' && (c < '0' || c > '9'))
++				continue;
++		}
++
++		limit = parse_state == CMD ? sizeof(command) : sizeof(value);
++		if (char_counter >= limit - 1) {
++			skip_line = true;
++			continue;
++		}
++
++		if (parse_state == PRINT)
++			command[0] = 0x01;
++		if (parse_state == CMD)
++			command[char_counter++] = c;
++		else
++			value[char_counter++] = c;
++	}
++
++	if (txpwr_lvl_v3_by_region)
++		rwnx_plat_txpwr_lvl_v3_region_apply();
+ }
+ 
+ void rwnx_plat_userconfig_parsing(struct rwnx_hw *rwnx_hw, char *buffer, int size)

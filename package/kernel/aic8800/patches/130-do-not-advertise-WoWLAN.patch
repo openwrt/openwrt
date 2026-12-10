@@ -1,0 +1,40 @@
+From 9f7cece1d7d4ceb9e00318cac37b23ba8de76f98 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 09:59:24 +0000
+Subject: [PATCH 14/16] aic8800: sdio: do not advertise WoWLAN
+
+The driver announces WoWLAN support for any traffic and magic packets,
+but has no cfg80211 suspend operation and never arms the firmware, so a
+wake-on-WLAN configuration set by user space has no effect. Stop
+announcing it until the firmware is armed for it.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c    | 9 ---------
+ 1 file changed, 9 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -5176,11 +5176,6 @@ extern int rwnx_init_aic(struct rwnx_hw
+ #if IS_ENABLED(CONFIG_SUNXI_ADDR_MGT)
+ extern int get_custom_mac_address(int fmt, char *name, char *addr);
+ #endif
+-#if IS_ENABLED(CONFIG_PM)
+-static const struct wiphy_wowlan_support aic_wowlan_support = {
+-	.flags = WIPHY_WOWLAN_ANY | WIPHY_WOWLAN_MAGIC_PKT,
+-};
+-#endif
+ /**
+  *
+  */
+@@ -5623,10 +5618,6 @@ int rwnx_cfg80211_init(struct rwnx_plat
+ #endif
+ 	BIT(NL80211_IFTYPE_MONITOR);
+ 
+-#if IS_ENABLED(CONFIG_PM)
+-	/* Set WoWLAN flags */
+-	wiphy->wowlan = &aic_wowlan_support;
+-#endif
+ 	wiphy->flags |= WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL |
+ 		WIPHY_FLAG_HAS_CHANNEL_SWITCH |
+ 		WIPHY_FLAG_4ADDR_STATION |

@@ -1,0 +1,72 @@
+From 1ad654d6b9c6a7f4a12c15b68a60a0b0086c796d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 5 Dec 2026 02:51:33 +0000
+Subject: [PATCH 10/16] aic8800: sdio: look up the regulatory database without
+ side effects
+
+getRegdomainFromRwnxDB() finds the regulatory domain of a country code
+and also makes it the current one: it rewrites country_code and the
+channel list. Split the lookup into rwnx_regdb_find(), which only
+returns the entry, so that other code can read the database.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_fdrv/rwnx_mod_params.c    | 28 ++++++++++++-------
+ .../aic8800/aic8800_fdrv/rwnx_mod_params.h    |  1 +
+ 2 files changed, 19 insertions(+), 10 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
+@@ -338,24 +338,32 @@ struct ieee80211_regdomain *getRegdomain
+ }
+ 
+ 
++struct ieee80211_regdomain *rwnx_regdb_find(const char *alpha2)
++{
++	int idx;
++
++	for (idx = 0; idx < reg_regdb_size && reg_regdb[idx]; idx++)
++		if (reg_regdb[idx]->alpha2[0] == alpha2[0] &&
++		    reg_regdb[idx]->alpha2[1] == alpha2[1])
++			return reg_regdb[idx];
++
++	return NULL;
++}
++
+ struct ieee80211_regdomain *getRegdomainFromRwnxDB(struct wiphy *wiphy,
+ 	char *alpha2)
+ {
+-	u8 idx;
++	struct ieee80211_regdomain *regd;
+ 
+ 	memset(country_code, 0, 4);
+ 
+ 	AICWFDBG(LOGINFO, "%s set ccode:%s \r\n", __func__, alpha2);
+-	idx = 0;
+ 
+-	while (reg_regdb[idx] && idx < reg_regdb_size){
+-		if((reg_regdb[idx]->alpha2[0] == alpha2[0]) &&
+-			(reg_regdb[idx]->alpha2[1] == alpha2[1])){
+-			memcpy(country_code, alpha2, 2);
+-			rwnx_get_countrycode_channels(wiphy, reg_regdb[idx]);
+-			return reg_regdb[idx];
+-		}
+-		idx++;
++	regd = rwnx_regdb_find(alpha2);
++	if (regd) {
++		memcpy(country_code, alpha2, 2);
++		rwnx_get_countrycode_channels(wiphy, regd);
++		return regd;
+ 	}
+ 
+ 	AICWFDBG(LOGERROR, "%s(): Error, wrong country = %s\n",
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.h
+@@ -66,6 +66,7 @@ int rwnx_handle_dynparams(struct rwnx_hw
+ void rwnx_custregd(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy);
+ void rwnx_enable_wapi(struct rwnx_hw *rwnx_hw);
+ void rwnx_enable_mfp(struct rwnx_hw *rwnx_hw);
++struct ieee80211_regdomain *rwnx_regdb_find(const char *alpha2);
+ struct ieee80211_regdomain *getRegdomainFromRwnxDB(struct wiphy *wiphy,
+ 												   char *alpha2);
+ 
