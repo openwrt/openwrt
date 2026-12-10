@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qca956x.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "AVM FRITZ!Repeater 2400";
+	compatible = "avm,fritz2400", "qca,qcn5500", "qca,qca9560";
+
+	aliases {
+		led-boot = &led_status_orange;
+		led-failsafe = &led_status_red;
+		led-running = &led_status_green;
+		led-upgrade = &led_status_orange;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		connect {
+			label = "connect";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/* 74HC595 driving all front LEDs, RCLK is used as chip select */
+	spi-gpio {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sck-gpios = <&gpio 2 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&gpio 3 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+		num-chipselects = <1>;
+
+		led_gpio: gpio@0 {
+			compatible = "fairchild,74hc595";
+			reg = <0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			registers-number = <1>;
+			spi-max-frequency = <10000000>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-0 {
+			function = "signal";
+			function-enumerator = <1>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-1 {
+			function = "signal";
+			function-enumerator = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 1 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-2 {
+			function = "signal";
+			function-enumerator = <3>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 2 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-3 {
+			function = "signal";
+			function-enumerator = <4>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 3 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-4 {
+			function = "signal";
+			function-enumerator = <5>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		/* bits 5 to 7 drive the three colours of the status LED */
+		led_status_green: led-5 {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&led_gpio 5 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_status_red: led-6 {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&led_gpio 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_status_orange: led-7 {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_ORANGE>;
+			gpios = <&led_gpio 7 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+	};
+};
+
+&spi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "urlader";
+				reg = <0x0000000 0x0020000>;
+				read-only;
+			};
+
+			partition@20000 {
+				label = "tffs (1)";
+				reg = <0x0020000 0x0070000>;
+				read-only;
+			};
+
+			/* the first FRITZ!OS slot, kept as a fallback */
+			partition@90000 {
+				label = "reserved-kernel";
+				reg = <0x0090000 0x1f70000>;
+				read-only;
+			};
+
+			/* erased, the calibration data is in "urlader" */
+			partition@2000000 {
+				label = "caldata";
+				reg = <0x2000000 0x0020000>;
+				read-only;
+			};
+
+			partition@2020000 {
+				label = "tffs (2)";
+				reg = <0x2020000 0x0070000>;
+				read-only;
+			};
+
+			partition@2090000 {
+				compatible = "avm,eva-firmware";
+				label = "firmware";
+				reg = <0x2090000 0x1f70000>;
+			};
+		};
+	};
+};
+
+&mdio0 {
+	status = "okay";
+
+	phy0: ethernet-phy@0 {
+		compatible = "ethernet-phy-id004d.d074";
+		reg = <0>;
+		reset-gpios = <&gpio 20 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <20000>;
+		reset-deassert-us = <20000>;
+		qca,clk-out-frequency = <125000000>;
+		qca,smarteee-tw-us-1g = <24>;
+	};
+};
+
+&eth0 {
+	status = "okay";
+
+	phy-handle = <&phy0>;
+	phy-mode = "sgmii";
+
+	pll-data = <0x03000000 0x00000101 0x00001919>;
+};
+
+&pcie {
+	status = "okay";
+
+	reset-gpios = <&gpio 5 GPIO_ACTIVE_LOW>;
+
+	wifi@0,0 {
+		compatible = "qcom,ath10k";
+		reg = <0 0 0 0 0>;
+	};
+};
