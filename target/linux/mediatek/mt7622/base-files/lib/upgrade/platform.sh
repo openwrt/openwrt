@@ -1,6 +1,21 @@
 REQUIRE_IMAGE_METADATA=1
 RAMFS_COPY_BIN='fitblk fit_check_sign'
 
+# boot the 1st OS image ("kernel" + "ubi") on next boot; the 2nd OS
+# image ("firmware2") is left for the stock firmware
+iodata_mstc_set_bootnum() {
+	local mtd="$(find_mtd_part persist)"
+	local bootnum
+
+	[ -n "$mtd" ] || return 1
+	bootnum=$(hexdump -s 4 -n 1 -e '1/1 "%d"' $mtd)
+	case "$bootnum" in
+	1) return 0 ;;
+	2) printf "\x01" | dd bs=1 seek=4 conv=notrunc of=$mtd 2>/dev/null ;;
+	*) echo "invalid bootnum value: $bootnum"; return 1 ;;
+	esac
+}
+
 platform_do_upgrade() {
 	local board=$(board_name)
 
@@ -25,6 +40,10 @@ platform_do_upgrade() {
 	mediatek,mt7622-rfb1-ubi|\
 	netgear,wax206|\
 	totolink,a8000ru)
+		nand_do_upgrade "$1"
+		;;
+	iodata,wn-tx4266gr)
+		iodata_mstc_set_bootnum || exit 1
 		nand_do_upgrade "$1"
 		;;
 	linksys,e8450)
@@ -64,6 +83,7 @@ platform_check_image() {
 	dlink,eagle-pro-ai-r32-a1|\
 	elecom,wrc-g01|\
 	elecom,wrc-x3200gst3|\
+	iodata,wn-tx4266gr|\
 	mediatek,mt7622-rfb1-ubi|\
 	netgear,wax206|\
 	smartrg,sdg-841-t6|\
