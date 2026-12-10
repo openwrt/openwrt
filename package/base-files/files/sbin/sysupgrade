@@ -460,5 +460,11 @@ else
 	[ $USE_CURR_PART -eq 1 ] && json_add_boolean use_curr_part 1
 	json_close_object
 
-	ubus call system sysupgrade "$(json_dump)"
+	ubus -S call system sysupgrade "$(json_dump)"
+	rc=$?
+	# procd execs the stage2 upgrader without replying, so a dropped
+	# connection (UBUS_STATUS_CONNECTION_FAILED) means the handoff succeeded.
+	[ $rc -eq 10 ] && rc=0
+	[ $rc -ne 0 ] && echo "Firmware upgrade request failed (ubus status $rc)." >&2
+	exit $rc
 fi
