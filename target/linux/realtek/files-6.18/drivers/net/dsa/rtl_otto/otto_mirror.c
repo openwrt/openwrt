@@ -136,7 +136,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 	u32 pm_bit = BIT(port % 32), val;
 	int pm_offset, pm_reg, group, r;
 
-	if (!priv->r->get_mirror_config)
+	if (!priv->r->mirror_get_config)
 		return -EOPNOTSUPP;
 
 	pm_offset = (priv->r->cpu_port >= 32 && port < 32) ? 4 : 0;
@@ -150,7 +150,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 		if (group < 0)
 			return group;
 
-		r = priv->r->get_mirror_config(&config, group, mirror->to_local_port);
+		r = priv->r->mirror_get_config(&config, group, mirror->to_local_port);
 		if (r < 0)
 			return r;
 
@@ -180,7 +180,7 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 	int pm_offset, pm_reg, group, r;
 	u32 pm_bit = BIT(port % 32);
 
-	if (!priv->r->get_mirror_config)
+	if (!priv->r->mirror_get_config)
 		return;
 
 	pm_offset = (priv->r->cpu_port >= 32 && port < 32) ? 4 : 0;
@@ -195,7 +195,7 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 		if (group >= 4)
 			return;
 
-		r = priv->r->get_mirror_config(&config, group, mirror->to_local_port);
+		r = priv->r->mirror_get_config(&config, group, mirror->to_local_port);
 		if (r < 0)
 			return;
 
@@ -214,7 +214,7 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 	struct otto_mirror_config config;
 	int group, r;
 
-	if (!priv->r->get_mirror_config)
+	if (!priv->r->mirror_get_config)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
@@ -222,7 +222,7 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 		if (group < 0)
 			return group;
 
-		r = priv->r->get_mirror_config(&config, group, port);
+		r = priv->r->mirror_get_config(&config, group, port);
 		if (r < 0)
 			return r;
 
@@ -240,7 +240,7 @@ void otto_mirror_group_put(struct otto_dsa_priv *priv, int group)
 
 	scoped_guard(mutex, &priv->reg_mutex) {
 		priv->mirror_group_flower[group]--;
-		if (!priv->r->get_mirror_config(&config, group, priv->mirror_group_ports[group]))
+		if (!priv->r->mirror_get_config(&config, group, priv->mirror_group_ports[group]))
 			otto_mirror_group_release(priv, group, &config);
 	}
 }

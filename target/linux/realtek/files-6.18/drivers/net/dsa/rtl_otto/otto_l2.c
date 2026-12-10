@@ -128,24 +128,24 @@ static bool otto_l2_in_cam(struct otto_dsa_priv *priv, int idx)
 }
 
 /* Read the entry at L2 index @idx and return the seed it is looked up by, or 0
- * if it is not valid. With a position below 4, read_l2_entry_using_hash() reads
+ * if it is not valid. With a position below 4, l2_read_entry_using_hash() reads
  * row (bucket << 2 | pos) on every family, the second hash block of RTL930x and
  * RTL931x included.
  */
 u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
 {
 	if (otto_l2_in_cam(priv, idx))
-		return priv->r->read_cam(idx - priv->l2_hash_rows, e);
+		return priv->r->l2_read_cam(idx - priv->l2_hash_rows, e);
 
-	return priv->r->read_l2_entry_using_hash(idx >> 2, idx & 0x3, e);
+	return priv->r->l2_read_entry_using_hash(idx >> 2, idx & 0x3, e);
 }
 
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
 {
 	if (otto_l2_in_cam(priv, idx))
-		priv->r->write_cam(idx - priv->l2_hash_rows, e);
+		priv->r->l2_write_cam(idx - priv->l2_hash_rows, e);
 	else
-		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+		priv->r->l2_write_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
 }
 
 static int otto_l2_hash_index(u32 key, int slot)
@@ -173,7 +173,7 @@ static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
 	u64 entry;
 
 	for (int i = 0; i < priv->r->l2_bucket_size; i++) {
-		entry = priv->r->read_l2_entry_using_hash(key, i, e);
+		entry = priv->r->l2_read_entry_using_hash(key, i, e);
 		if (e->valid && otto_l2_seed_match(entry, seed))
 			return otto_l2_hash_index(key, i);
 		if (!e->valid && free_idx < 0)

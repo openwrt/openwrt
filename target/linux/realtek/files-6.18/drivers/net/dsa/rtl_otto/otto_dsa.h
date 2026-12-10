@@ -455,13 +455,18 @@ struct otto_dsa_cfg {
 				   int pvid);
 	void (*vlan_port_keep_tag_set)(struct otto_dsa_priv *priv, int port, bool keep_outer,
 				       bool keep_inner);
-	int (*fast_age)(struct otto_dsa_priv *priv, int port, int vid);
 	void (*vlan_set_igr_filter)(struct otto_dsa_priv *priv, int port, enum igr_filter state);
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
 	void (*l2_enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
+	int (*l2_fast_age)(struct otto_dsa_priv *priv, int port, int vid);
+	u64 (*l2_read_cam)(int idx, struct otto_l2_entry *e);
+	u64 (*l2_read_entry_using_hash)(u32 hash, u32 position, struct otto_l2_entry *e);
 	u64 (*l2_read_mcast_pmask)(int idx);
 	void (*l2_set_port_new_sa_trap)(struct otto_dsa_priv *priv, int port, bool trap);
 	void (*l2_set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
+	void (*l2_write_cam)(int idx, struct otto_l2_entry *e);
+	void (*l2_write_entry_using_hash)(struct otto_dsa_priv *priv, u32 hash, u32 pos,
+					struct otto_l2_entry *e);
 	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
 	void (*enable_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
@@ -512,20 +517,15 @@ struct otto_dsa_cfg {
 	 * register.
 	 */
 	int max_frame;
+	int (*mirror_get_config)(struct otto_mirror_config *config, int group, int port);
 
 	int  (*l2_port_new_salrn)(int port);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
-	int (*get_mirror_config)(struct otto_mirror_config *config, int group, int port);
 	int (*port_rate_police_add)(struct dsa_switch *ds, int port,
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
 	void (*print_matrix)(struct otto_dsa_priv *priv);
-	u64 (*read_l2_entry_using_hash)(u32 hash, u32 position, struct otto_l2_entry *e);
-	void (*write_l2_entry_using_hash)(struct otto_dsa_priv *priv, u32 hash, u32 pos,
-					struct otto_l2_entry *e);
-	u64 (*read_cam)(int idx, struct otto_l2_entry *e);
-	void (*write_cam)(int idx, struct otto_l2_entry *e);
 	int rma_bpdu_fld_pmask;
 	int spcl_trap_eapol_ctrl;
 	/* EEE operations are called with reg_mutex held */

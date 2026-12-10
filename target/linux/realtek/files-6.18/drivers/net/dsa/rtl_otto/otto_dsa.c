@@ -434,11 +434,11 @@ int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
 	int err;
 
-	if (!priv->r->fast_age)
+	if (!priv->r->l2_fast_age)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex)
-		err = priv->r->fast_age(priv, port, vid);
+		err = priv->r->l2_fast_age(priv, port, vid);
 
 	otto_l3_fast_aged(priv);
 
