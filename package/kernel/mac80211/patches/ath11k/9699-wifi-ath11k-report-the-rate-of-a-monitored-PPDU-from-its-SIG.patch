@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:56:00 +0100
+Subject: [PATCH] wifi: ath11k: report the rate of a monitored PPDU from its SIG
+
+ath11k_update_radiotap() reports ppduinfo->rate as the rate of HT, VHT
+and HE PPDUs, but only the L-SIG parser sets it, so a monitor interface
+shows the legacy rate code of the L-SIG instead of the MCS: on an
+IPQ8074 AP, 65956 of the 66200 VHT frames an 80 MHz one-stream station
+transmitted at VHT-MCS 9 were reported as VHT-MCS 11 (one 9 s capture),
+and the HE-MU branch leaves rate_idx at its previous value. A PPDU
+flagged HT, VHT or HE whose SIG was not parsed carries no NSS, which
+mac80211 refuses with "Rate marked as a VHT rate but data is invalid:
+MCS: 0, NSS: 0" and a dropped frame.
+
+Report the MCS the SIG parsers store in ppduinfo->mcs, with the stream
+offset for HT, and report a PPDU without NSS at its L-SIG rate. With
+this, a repeat capture shows VHT-MCS 9 (66568 frames) and 7 (242), and
+201 frames at their L-SIG rate.
+
+The MCS field of a VHT-SIG-A, HE-SIG-A or HE-SIG-B is 4 bits wide, and
+mac80211 refuses a VHT or HE rate above MCS 11 the same way, so a PPDU
+whose SIG holds 12 to 15 is reported at its L-SIG rate as well. HT
+needs no such bound: the HT-SIG parser gives an MCS above 31 no NSS and
+reduces the others to 0-7 per stream.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 26 +++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -5180,6 +5180,9 @@ ath11k_dp_rx_update_radiotap_he_mu(struc
+ 	rtap_buf[rtap_len] = rx_status->he_RU[3];
+ }
+ 
++/* the highest VHT and HE MCS mac80211 takes from a driver */
++#define ATH11K_MON_VHT_HE_MAX_MCS	11
++
+ static void ath11k_update_radiotap(struct ath11k *ar,
+ 				   struct hal_rx_mon_ppdu_info *ppduinfo,
+ 				   struct sk_buff *mon_skb,
+@@ -5194,23 +5197,38 @@ static void ath11k_update_radiotap(struc
+ 	if (ppduinfo->nss)
+ 		rxs->nss = ppduinfo->nss;
+ 
+-	if (ppduinfo->he_mu_flags) {
++	/* ppduinfo->rate is the legacy L-SIG rate; the SIG fields of HT, VHT
++	 * and HE PPDUs give their MCS in ppduinfo->mcs and their NSS. A PPDU
++	 * whose SIG was not parsed has no NSS, and the 4-bit MCS field of a
++	 * VHT or HE SIG can hold a value no rate has: report the L-SIG rate
++	 * of either.
++	 */
++	if (!ppduinfo->nss ||
++	    ((ppduinfo->vht_flags || ppduinfo->he_flags ||
++	      ppduinfo->he_mu_flags) &&
++	     ppduinfo->mcs > ATH11K_MON_VHT_HE_MAX_MCS)) {
++		rxs->encoding = RX_ENC_LEGACY;
++		sband = &ar->mac.sbands[rxs->band];
++		rxs->rate_idx = ath11k_mac_hw_rate_to_idx(sband, ppduinfo->rate,
++							  ppduinfo->cck_flag);
++	} else if (ppduinfo->he_mu_flags) {
+ 		rxs->flag |= RX_FLAG_RADIOTAP_HE_MU;
+ 		rxs->encoding = RX_ENC_HE;
+ 		ptr = skb_push(mon_skb, sizeof(struct ieee80211_radiotap_he_mu));
+ 		ath11k_dp_rx_update_radiotap_he_mu(ppduinfo, ptr);
++		rxs->rate_idx = ppduinfo->mcs;
+ 	} else if (ppduinfo->he_flags) {
+ 		rxs->flag |= RX_FLAG_RADIOTAP_HE;
+ 		rxs->encoding = RX_ENC_HE;
+ 		ptr = skb_push(mon_skb, sizeof(struct ieee80211_radiotap_he));
+ 		ath11k_dp_rx_update_radiotap_he(ppduinfo, ptr);
+-		rxs->rate_idx = ppduinfo->rate;
++		rxs->rate_idx = ppduinfo->mcs;
+ 	} else if (ppduinfo->vht_flags) {
+ 		rxs->encoding = RX_ENC_VHT;
+-		rxs->rate_idx = ppduinfo->rate;
++		rxs->rate_idx = ppduinfo->mcs;
+ 	} else if (ppduinfo->ht_flags) {
+ 		rxs->encoding = RX_ENC_HT;
+-		rxs->rate_idx = ppduinfo->rate;
++		rxs->rate_idx = ppduinfo->mcs + 8 * (ppduinfo->nss - 1);
+ 	} else {
+ 		rxs->encoding = RX_ENC_LEGACY;
+ 		sband = &ar->mac.sbands[rxs->band];
