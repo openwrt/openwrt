@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/*
+ * TP-Link TL-SG2218 v1: RTL8382M, 16x GbE + 2x SFP.
+ *
+ * MAC 0-7: RTL8218D on SerDes 0/1, QSGMII. MAC 8-15: internal PHYs.
+ * MAC 24/26: SFP cages 17/18 on SerDes 4/5, without I2C.
+ * The DDR controller is set up for 128 MiB (DCR 0x20320000).
+ */
+
+#include "rtl838x.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "tplink,sg2218-v1", "realtek,rtl838x-soc";
+	model = "TP-Link SG2218 v1";
+
+	aliases {
+		led-boot = &led_sys;
+		led-failsafe = &led_sys;
+		led-running = &led_sys;
+		led-upgrade = &led_sys;
+		label-mac-device = &ethernet0;
+	};
+
+	chosen {
+		stdout-path = "serial0:38400n8";
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinmux_disable_sys_led>;
+
+		led_sys: led-0 {
+			gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+		};
+	};
+
+	watchdog {
+		compatible = "linux,wdt-gpio";
+		gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>, <&gpio0 14 GPIO_ACTIVE_LOW>;
+		hw_algo = "toggle";
+		/* TPV706: 1.6 s typical, 1.0 s minimum */
+		hw_margin_ms = <1000>;
+		always-running;
+	};
+
+	led-controller {
+		compatible = "realtek,rtl8380-leds";
+		realtek,led-mode = <RTL838X_LED_MODE_SERIAL>;
+
+		led_set0 = <RTL838X_LED_LINK_ACT RTL838X_LED_LINK_1G>;
+		led_set1 = <RTL838X_LED_LINK_ACT RTL838X_LED_LINK_1G>;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x8000000>;
+	};
+};
+
+&gpio0 {
+	/* Nothing else drives TX_DISABLE: keep both transmitters on */
+	lan17-tx-disable {
+		gpio-hog;
+		gpios = <10 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "lan17-tx-disable";
+	};
+
+	lan18-tx-disable {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "lan18-tx-disable";
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x0 0xe0000>;
+				read-only;
+			};
+
+			partition@e0000 {
+				label = "u-boot-env";
+				reg = <0xe0000 0x20000>;
+				read-only;
+			};
+
+			partition@100000 {
+				compatible = "denx,uimage";
+				label = "firmware";
+				reg = <0x100000 0x1a00000>;
+			};
+
+			partition@1b00000 {
+				label = "usrappfs";
+				reg = <0x1b00000 0x400000>;
+				read-only;
+			};
+
+			partition@1f00000 {
+				label = "para";
+				reg = <0x1f00000 0x100000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					factory_macaddr: macaddr@fdff4 {
+						reg = <0xfdff4 0x6>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&ethernet0 {
+	nvmem-cells = <&factory_macaddr>;
+	nvmem-cell-names = "mac-address";
+};
+
+&mdio_bus0 {
+	ethernet-phy-package@0 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg = <0>;
+
+		PHY_C22(0, 0)
+		PHY_C22(1, 1)
+		PHY_C22(2, 2)
+		PHY_C22(3, 3)
+		PHY_C22(4, 4)
+		PHY_C22(5, 5)
+		PHY_C22(6, 6)
+		PHY_C22(7, 7)
+	};
+
+	ethernet-phy-package@8 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg = <8>;
+
+		PHY_C22(8, 8)
+		PHY_C22(9, 9)
+		PHY_C22(10, 10)
+		PHY_C22(11, 11)
+		PHY_C22(12, 12)
+		PHY_C22(13, 13)
+		PHY_C22(14, 14)
+		PHY_C22(15, 15)
+	};
+};
+
+&switch0 {
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		SWITCH_PORT_SDS(0, 2, 0, 0, qsgmii)
+		SWITCH_PORT_SDS(1, 1, 0, 1, qsgmii)
+		SWITCH_PORT_SDS(2, 4, 0, 2, qsgmii)
+		SWITCH_PORT_SDS(3, 3, 0, 3, qsgmii)
+		SWITCH_PORT_SDS(4, 6, 1, 0, qsgmii)
+		SWITCH_PORT_SDS(5, 5, 1, 1, qsgmii)
+		SWITCH_PORT_SDS(6, 8, 1, 2, qsgmii)
+		SWITCH_PORT_SDS(7, 7, 1, 3, qsgmii)
+
+		SWITCH_PORT(8, 10, internal)
+		SWITCH_PORT(9, 9, internal)
+		SWITCH_PORT(10, 12, internal)
+		SWITCH_PORT(11, 11, internal)
+		SWITCH_PORT(12, 14, internal)
+		SWITCH_PORT(13, 13, internal)
+		SWITCH_PORT(14, 16, internal)
+		SWITCH_PORT(15, 15, internal)
+
+		port@24 {
+			reg = <24>;
+			label = SWITCH_PORT_LABEL(17);
+			pcs-handle = <&serdes4 0>;
+			phy-mode = "1000base-x";
+			managed = "in-band-status";
+		};
+
+		port@26 {
+			reg = <26>;
+			label = SWITCH_PORT_LABEL(18);
+			pcs-handle = <&serdes5 0>;
+			phy-mode = "1000base-x";
+			managed = "in-band-status";
+		};
+
+		port@28 {
+			ethernet = <&ethernet0>;
+			reg = <28>;
+			phy-mode = "internal";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};
