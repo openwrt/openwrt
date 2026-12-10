@@ -1,0 +1,72 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 10 Dec 2026 09:05:40 +0100
+Subject: [PATCH] wifi: mac80211: set the negotiated TTLM before the driver is
+ told
+
+ieee80211_apply_neg_ttlm() stores the new negotiated TID-to-link
+mapping in vif->neg_ttlm only after ieee80211_ttlm_set_links() has sent
+BSS_CHANGED_MLD_TTLM. A driver that reads the mapping on that change
+thus sees none, since ieee80211_ttlm_set_links() clears a valid one
+first. Where no mapping is in force, one that maps every TID to every
+usable link sends no BSS_CHANGED_MLD_TTLM at all.
+
+Store the mapping before the links are set, keep it in
+ieee80211_ttlm_set_links() and signal BSS_CHANGED_MLD_TTLM for it.
+Restore the previous mapping where the links cannot be set.
+
+No in-tree driver reads the mapping on this change. Found by inspection.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8337,7 +8337,8 @@ static int ieee80211_ttlm_set_links(stru
+ 	}
+ 
+ 	/* If there is an active negotiated TTLM, it should be discarded by
+-	 * the new negotiated/advertised TTLM, unless the caller keeps it.
++	 * the new negotiated/advertised TTLM, unless the caller keeps it or
++	 * sets a new one.
+ 	 */
+ 	if (sdata->vif.neg_ttlm.valid && !keep_neg) {
+ 		memset(&sdata->vif.neg_ttlm, 0, sizeof(sdata->vif.neg_ttlm));
+@@ -8370,7 +8371,7 @@ static int ieee80211_ttlm_set_links(stru
+ 	}
+ 
+ 	sdata->vif.suspended_links = suspended_links;
+-	if (sdata->vif.suspended_links)
++	if (sdata->vif.suspended_links || keep_neg)
+ 		changed |= BSS_CHANGED_MLD_TTLM;
+ 
+ 	ieee80211_vif_cfg_change_notify(sdata, changed);
+@@ -9186,6 +9187,7 @@ static int ieee80211_apply_neg_ttlm(stru
+ 				    struct ieee80211_neg_ttlm neg_ttlm)
+ {
+ 	u16 new_active_links, new_dormant_links, new_suspended_links;
++	struct ieee80211_neg_ttlm old = sdata->vif.neg_ttlm;
+ 	u16 map = ieee80211_neg_ttlm_links(&neg_ttlm);
+ 	int ret;
+ 
+@@ -9199,15 +9201,17 @@ static int ieee80211_apply_neg_ttlm(stru
+ 	new_suspended_links =
+ 		(~map & sdata->vif.valid_links) & ~sdata->vif.dormant_links;
+ 	new_dormant_links = sdata->vif.dormant_links | new_suspended_links;
++
++	/* the driver reads the mapping when it is told of the change */
++	sdata->vif.neg_ttlm = neg_ttlm;
++	sdata->vif.neg_ttlm.valid = true;
+ 	ret = ieee80211_ttlm_set_links(sdata, new_active_links,
+ 				       new_dormant_links, new_suspended_links,
+-				       false);
++				       true);
+ 	if (ret)
+-		return ret;
++		sdata->vif.neg_ttlm = old;
+ 
+-	sdata->vif.neg_ttlm = neg_ttlm;
+-	sdata->vif.neg_ttlm.valid = true;
+-	return 0;
++	return ret;
+ }
+ 
+ static void ieee80211_neg_ttlm_timeout_work(struct wiphy *wiphy,

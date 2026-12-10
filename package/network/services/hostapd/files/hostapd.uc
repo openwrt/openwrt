@@ -957,9 +957,13 @@ function get_config_bss(name, config, idx)
 function bss_remove(name, bss, config)
 {
 	hostapd.printf(`Remove bss '${config.ifname}' on phy '${name}'`);
-	bss.delete();
+	if (bss.delete() < 0) {
+		hostapd.printf(`Could not remove bss '${config.ifname}' on phy '${name}'`);
+		return false;
+	}
 	if (!config.mld_ap)
 		wdev_remove(config.ifname);
+	return true;
 }
 
 const radio_chan_fields = [
@@ -1072,6 +1076,15 @@ function iface_csa_check(name)
 	if (!config || !iface || !iface.csa_in_progress())
 		return;
 
+	// A switch to a DFS channel ends with the CAC that runs after it
+	let cac = iface.cac();
+	if (cac) {
+		hostapd.data.csa_timer ??= {};
+		hostapd.data.csa_timer[name] = uloop.timer(max(cac.cac_seconds - cac.cac_elapsed, 0) * 1000 + 2000,
+			() => iface_csa_check(name));
+		return;
+	}
+
 	hostapd.printf(`Config channel switch on phy ${name} did not complete, restarting`);
 	let phydev = phy_open(config.phy, config.radio_idx);
 	if (phydev)
@@ -1096,20 +1109,15 @@ function iface_channel_switch(name, config)
 	if (radio.channel_follow && hostapd.data.apsta_freq[name])
 		return true;
 
-	/*
-	 * A single iface-level CSA cannot coordinate the links of an MLD AP
-	 * that span multiple radios, and DFS targets need CAC before use.
-	 * Fall back to a full restart for both.
-	 */
-	for (let bss in config.bss)
-		if (bss.mld_ap)
-			return false;
-
-	if (!radio.frequency || iface_channel_is_dfs(radio))
+	if (!radio.frequency)
 		return false;
 
 	let iface = hostapd.interfaces[name];
 	if (!iface || iface.state() != "ENABLED")
+		return false;
+
+	// A DFS target needs a CAC before use, which only some drivers run after a switch
+	if (iface_channel_is_dfs(radio) && !iface.dfs_cac_after_csa())
 		return false;
 
 	let freq_info = iface_freq_info(iface, config, { frequency: radio.frequency });
@@ -1498,7 +1506,8 @@ function iface_reload_config(name, phydev, config, old_config)
 			continue;
 		}
 
-		bss_remove(name, prev_bss, old_config.bss[i]);
+		if (!bss_remove(name, prev_bss, old_config.bss[i]))
+			return false;
 	}
 
 	// Step 4: rename preserved interfaces, use temporary name on duplicates
@@ -1569,7 +1578,8 @@ function iface_reload_config(name, phydev, config, old_config)
 		}
 
 		if (deferred_bss) {
-			bss_remove(name, deferred_bss, deferred_cfg);
+			if (!bss_remove(name, deferred_bss, deferred_cfg))
+				return false;
 			deferred_bss = null;
 		}
 	}

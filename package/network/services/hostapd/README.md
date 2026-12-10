@@ -70,6 +70,7 @@ Kick a client off the network, or with `ban_only` change its ban alone.
 | ban_time | int32 | no | ban client for N milliseconds; a ban of the MLD address of a client MLD refuses it on each link, and a ban of a link address refuses that link address |
 | ban_status | int32 | no | Status Code the ban answers the client's authentication and association with, 1 to 65535 (default 17) |
 | ban_only | bool | no | sends no frame and leaves an associated client connected; only ban_time and ban_status apply, and a ban_time of 0 ends a ban |
+| silent | bool | no | removes the client from hostapd and the driver with no frame, on every link of a client MLD; reason, deauth and deauth_now do not apply, and ban_only takes precedence; the address ff:ff:ff:ff:ff:ff removes every client of the BSS and every non-AP MLD that has a link on it, as the path without silent does |
 
 ### example
 `ubus call hostapd.wl5-fb del_client '{ "addr": "68:2f:67:8b:98:ed", "reason": 5, "deauth": true, "ban_time": 10000 }'`

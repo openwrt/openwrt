@@ -150,9 +150,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			os_get_reltime(&mld->adv_ttlm_established);
  		mld->adv_ttlm_state = HOSTAPD_ADV_TTLM_ESTABLISHED;
 +		hostapd_adv_ttlm_disassoc_non_mld_stas(hapd);
+ 		hostapd_neg_ttlm_adv_discard(hapd, mld->adv_ttlm_links);
  		break;
  	case ADV_TTLM_ENDED:
- 		hostapd_adv_ttlm_clear(hapd);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
 @@ -629,6 +629,7 @@ struct hostapd_mld {

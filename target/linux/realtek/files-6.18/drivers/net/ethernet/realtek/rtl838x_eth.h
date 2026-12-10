@@ -226,8 +226,17 @@ struct rteth_dsa_tag {
 	u16			port;
 	u8			l2_offloaded;
 	u8			prio;
+	u8			sflow;
 	bool			crc_error;
 };
+
+struct rteth_skb_cb {
+	u8			sflow;
+	u16			port;
+};
+
+#define RTETH_SKB_CB(skb)	((struct rteth_skb_cb *)(skb)->cb)
+#define RTETH_93XX_SFLOW_RX	1
 
 struct rteth_frag {
 	/* hardware header part as required by SoC */

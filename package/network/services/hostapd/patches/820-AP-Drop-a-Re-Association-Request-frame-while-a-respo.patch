@@ -40,7 +40,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5635,6 +5635,37 @@ static const u8 * auth_peer_link_addr(st
+@@ -5636,6 +5636,37 @@ static const u8 * auth_peer_link_addr(st
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void handle_auth(struct hostapd_data *hapd,
  			const struct ieee80211_mgmt *mgmt, size_t len,
  			int rssi, int from_queue, bool frame_no_sta)
-@@ -6035,6 +6066,9 @@ static void handle_auth(struct hostapd_d
+@@ -6036,6 +6067,9 @@ static void handle_auth(struct hostapd_d
  
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = WLAN_FC_STYPE_AUTH;
@@ -88,7 +88,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_MBO
  	sta->auth_rssi = rssi;
  #endif /* CONFIG_MBO */
-@@ -8969,6 +9003,7 @@ void fils_hlp_finish_assoc(struct hostap
+@@ -8970,6 +9004,7 @@ void fils_hlp_finish_assoc(struct hostap
  				    sta->fils_pending_assoc_is_reassoc,
  				    sta->fils_pending_assoc_req,
  				    sta->fils_pending_assoc_req_len, 0, 0);
@@ -96,7 +96,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_free(sta->fils_pending_assoc_req);
  	sta->fils_pending_assoc_req = NULL;
  	sta->fils_pending_assoc_req_len = 0;
-@@ -9258,6 +9293,13 @@ static void handle_assoc(struct hostapd_
+@@ -9259,6 +9294,13 @@ static void handle_assoc(struct hostapd_
  			       seq_ctrl);
  		return;
  	}
@@ -110,7 +110,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
  		WLAN_FC_STYPE_ASSOC_REQ;
-@@ -9583,6 +9625,8 @@ static void handle_assoc(struct hostapd_
+@@ -9584,6 +9626,8 @@ static void handle_assoc(struct hostapd_
  					    NULL : sta,
  					    dst, resp, reassoc,
  					    pos, left, rssi, omit_rsnxe);
@@ -119,7 +119,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (set_beacon)
  		ieee802_11_update_beacons(hapd->iface);
-@@ -10542,6 +10586,8 @@ static void handle_assoc_cb(struct hosta
+@@ -10543,6 +10587,8 @@ static void handle_assoc_cb(struct hosta
  	epp_sta = sta->epp_sta;
  #endif /* CONFIG_ENC_ASSOC */
  

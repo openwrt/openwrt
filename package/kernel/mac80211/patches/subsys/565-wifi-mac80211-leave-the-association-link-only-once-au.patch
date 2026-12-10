@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -557,6 +557,7 @@ struct ieee80211_adv_ttlm_info {
+@@ -565,6 +565,7 @@ struct ieee80211_adv_ttlm_info {
  	u32 duration; /* duration of the planned T2L map in TUs */
  	u16 map; /* map of usable links for all TIDs */
  	bool active; /* whether the advertised mapping is active or not */
@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  DECLARE_EWMA(beacon_signal, 4, 4)
-@@ -3171,6 +3172,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
+@@ -3181,6 +3182,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
  				    struct link_sta_info *link_sta);
  int ieee80211_req_neg_ttlm(struct ieee80211_sub_if_data *sdata,
  			   struct cfg80211_ttlm_params *params);
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_add_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -8001,6 +8001,18 @@ static void ieee80211_tid_to_link_map_wo
+@@ -8011,6 +8011,18 @@ static void ieee80211_tid_to_link_map_wo
  	struct ieee80211_sub_if_data *sdata =
  		container_of(work, struct ieee80211_sub_if_data,
  			     u.mgd.ttlm_work.work);
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	new_active_links = sdata->u.mgd.ttlm_info.map &
  			   sdata->vif.valid_links;
-@@ -8016,6 +8028,19 @@ static void ieee80211_tid_to_link_map_wo
+@@ -8026,6 +8038,19 @@ static void ieee80211_tid_to_link_map_wo
  	sdata->u.mgd.ttlm_info.switch_time = 0;
  }
  
@@ -74,9 +74,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				 &sdata->u.mgd.ttlm_work, 0);
 +}
 +
- static void ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
- 					  struct ieee802_11_elems *elems,
- 					  u64 beacon_ts)
+ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				       struct ieee802_11_elems *elems,
+ 				       u64 beacon_ts)
 --- a/net/mac80211/sta_info.c
 +++ b/net/mac80211/sta_info.c
 @@ -1554,6 +1554,8 @@ static int _sta_info_move_state(struct s

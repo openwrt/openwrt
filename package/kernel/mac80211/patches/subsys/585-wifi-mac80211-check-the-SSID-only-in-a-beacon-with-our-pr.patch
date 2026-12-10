@@ -1,0 +1,30 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 08 Dec 2026 19:00:00 +0100
+Subject: [PATCH] wifi: mac80211: check the SSID only in a beacon with our
+ profile
+
+An EMA AP spreads the Nontransmitted BSSID Profiles of its multiple
+BSSID set over several Beacon frames, so a station of a nontransmitted
+BSSID gets Beacon frames without its profile. ieee80211_rx_mgmt_beacon()
+then compares the SSID of the transmitted BSSID with its own, and with
+beacon protection it disconnects at the first such frame:
+
+  wlan0: SSID mismatch for AP 42:00:00:00:07:00, disconnect
+
+Check the SSID only where the frame carries the profile of the BSS. The
+AP sends each profile at least once per profile periodicity, so the
+check still runs on the Beacon frames of the BSS.
+
+Fixes: 9cc88678db5b ("wifi: mac80211: check SSID in beacon")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8493,6 +8493,7 @@ static void ieee80211_rx_mgmt_beacon(str
+ 	 */
+ 
+ 	if (rx_status->flag & RX_FLAG_DECRYPTED &&
++	    !elems->mbssid_nontx_profile_missing &&
+ 	    ieee80211_mgd_ssid_mismatch(sdata, elems)) {
+ 		sdata_info(sdata, "SSID mismatch for AP %pM, disconnect\n",
+ 			   sdata->vif.cfg.ap_addr);

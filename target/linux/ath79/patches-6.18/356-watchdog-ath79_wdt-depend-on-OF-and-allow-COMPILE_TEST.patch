@@ -1,0 +1,46 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] watchdog: ath79_wdt: depend on OF and allow COMPILE_TEST
+
+This has always been an OF driver. Depend on OF in Kconfig.
+
+Allow COMPILE_TEST on all architectures, not just ARM.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -1811,7 +1811,8 @@ config M54xx_WATCHDOG
+ 
+ config ATH79_WDT
+ 	tristate "Atheros AR71XX/AR724X/AR913X hardware watchdog"
+-	depends on ATH79 || (ARM && COMPILE_TEST)
++	depends on ATH79 || COMPILE_TEST
++	depends on OF
+ 	help
+ 	  Hardware driver for the built-in watchdog timer on the Atheros
+ 	  AR71XX/AR724X/AR913X SoCs.
+--- a/drivers/watchdog/ath79_wdt.c
++++ b/drivers/watchdog/ath79_wdt.c
+@@ -295,13 +295,11 @@ static void ath79_wdt_shutdown(struct platform_device *pdev)
+ 	ath79_wdt_disable();
+ }
+ 
+-#ifdef CONFIG_OF
+ static const struct of_device_id ath79_wdt_match[] = {
+ 	{ .compatible = "qca,ar7130-wdt" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, ath79_wdt_match);
+-#endif
+ 
+ static struct platform_driver ath79_wdt_driver = {
+ 	.probe		= ath79_wdt_probe,
+@@ -309,7 +307,7 @@ static struct platform_driver ath79_wdt_driver = {
+ 	.shutdown	= ath79_wdt_shutdown,
+ 	.driver		= {
+ 		.name	= DRIVER_NAME,
+-		.of_match_table = of_match_ptr(ath79_wdt_match),
++		.of_match_table = ath79_wdt_match,
+ 	},
+ };
+ 

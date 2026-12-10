@@ -42,7 +42,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -10921,6 +10921,7 @@ skip_update:
+@@ -10922,6 +10922,7 @@ skip_update:
  			   MAC2STR(sta->addr), ifname_id);
  		ret = hostapd_set_wds_sta(hapd, ifname_wds, sta->addr,
  					  ifname_id, 1);
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!ret)
  			hostapd_set_wds_encryption(hapd, sta, ifname_wds);
  	}
-@@ -11326,6 +11327,7 @@ void ieee802_11_rx_from_unknown(struct h
+@@ -11327,6 +11328,7 @@ void ieee802_11_rx_from_unknown(struct h
  			sta->flags |= WLAN_STA_WDS;
  			ret = hostapd_set_wds_sta(hapd, ifname_wds,
  						  sta->addr, ifname_id, 1);

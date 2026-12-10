@@ -43,7 +43,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5666,6 +5666,58 @@ static bool assoc_resp_pending(struct st
+@@ -5667,6 +5667,58 @@ static bool assoc_resp_pending(struct st
  }
  
  
@@ -102,7 +102,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void handle_auth(struct hostapd_data *hapd,
  			const struct ieee80211_mgmt *mgmt, size_t len,
  			int rssi, int from_queue, bool frame_no_sta)
-@@ -6067,8 +6119,10 @@ static void handle_auth(struct hostapd_d
+@@ -6068,8 +6120,10 @@ static void handle_auth(struct hostapd_d
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = WLAN_FC_STYPE_AUTH;
  	/* PASN does not start the association over */
@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_MBO
  	sta->auth_rssi = rssi;
  #endif /* CONFIG_MBO */
-@@ -9300,6 +9354,14 @@ static void handle_assoc(struct hostapd_
+@@ -9301,6 +9355,14 @@ static void handle_assoc(struct hostapd_
  			       seq_ctrl);
  		return;
  	}
@@ -129,7 +129,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta->last_seq_ctrl = seq_ctrl;
  	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
  		WLAN_FC_STYPE_ASSOC_REQ;
-@@ -10616,6 +10678,8 @@ static void handle_assoc_cb(struct hosta
+@@ -10617,6 +10679,8 @@ static void handle_assoc_cb(struct hosta
  	wpabuf_free(sta->unacked_assoc_resp);
  	sta->unacked_assoc_resp = NULL;
  

@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -1200,7 +1200,7 @@ static void handle_auth_ft_finish(void *
+@@ -1201,7 +1201,7 @@ static void handle_auth_ft_finish(void *
  	connect_refused_notify(hapd, dst, status, HOSTAPD_UBUS_RSN_ERROR_AUTH,
  			       NULL, 0);
  	sta = ap_get_sta(hapd, dst);
@@ -29,7 +29,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    sta ? sta->auth_reply_addr : dst,
  				    sta && sta->no_sta, WLAN_AUTH_FT,
  				    auth_transaction, status, ies, ies_len,
-@@ -6488,6 +6488,12 @@ static void handle_auth(struct hostapd_d
+@@ -6489,6 +6489,12 @@ static void handle_auth(struct hostapd_d
  						      "FT", NULL))
  				goto fail;
  		}
@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				    len - IEEE80211_HDRLEN -
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1241,6 +1241,7 @@ static const u8 * auth_skip_fixed_fields
+@@ -1236,6 +1236,7 @@ static const u8 * auth_skip_fixed_fields
  	switch (auth_alg) {
  	case WLAN_AUTH_OPEN:
  	case WLAN_AUTH_EPPKE:
@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return pos;
  #ifdef CONFIG_IEEE8021X_AUTH
  	case WLAN_AUTH_802_1X: {
-@@ -1283,7 +1284,6 @@ static const u8 * auth_skip_fixed_fields
+@@ -1278,7 +1279,6 @@ static const u8 * auth_skip_fixed_fields
  		return pos;
  #endif /* CONFIG_SAE */
  	/* TODO: Support additional algorithms that can be used for MLO */
@@ -62,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case WLAN_AUTH_FILS_PK:
 --- a/src/ap/wpa_auth_ft.c
 +++ b/src/ap/wpa_auth_ft.c
-@@ -3526,7 +3526,8 @@ pmk_r1_derived:
+@@ -3532,7 +3532,8 @@ pmk_r1_derived:
  		kdk_len = 0;
  
  	if (wpa_pmk_r1_to_ptk(pmk_r1, pmk_r1_len, sm->SNonce, sm->ANonce,

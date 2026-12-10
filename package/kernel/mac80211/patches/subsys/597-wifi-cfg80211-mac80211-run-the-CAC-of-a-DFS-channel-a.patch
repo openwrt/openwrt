@@ -1,0 +1,621 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 06:40:28 +0100
+Subject: [PATCH] wifi: cfg80211: mac80211: run the CAC of a DFS channel
+ after a channel switch
+
+An AP can only switch by a CSA to a DFS channel that is available. To
+move one link of an AP MLD to a DFS channel that still needs its CAC,
+user space has to stop the link or the whole AP MLD, and every station
+on it loses its association.
+
+With the new extended feature NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
+nl80211 accepts the channel switch of an AP to a usable DFS channel.
+At the switch point, before the link goes to the new channel, mac80211
+turns the beacon of the link off and sets the link to the TX blocked
+state, so that the driver sends nothing on that channel. On the new
+channel it sets the beacon after the switch, releases the TX block of
+the switch and runs the CAC of the new channel on the link.
+cfg80211_cac_start_after_csa() records the CAC on the link and reports
+NL80211_RADAR_CAC_STARTED. The switch is not finished
+yet: drv_post_channel_switch() and the channel switch notification wait
+for the end of the CAC, so the link is free of csa_active during the
+CAC and the interface open, the colour change of other links and the AP
+removal checks stay as they are.
+
+At the end of the CAC the link reports NL80211_RADAR_CAC_FINISHED,
+turns its beacon on and ends the switch. Where the CAC of another radio
+makes the channel available first, the link reports
+NL80211_RADAR_CAC_ABORTED and ends the switch the same way. Each BSS
+runs its own CAC after its switch, so ieee80211_end_cac() ends only the
+CAC of the interface that cfg80211 names: the stop of one BSS leaves
+the CAC of another BSS on the channel running. Radar on the
+channel aborts the CAC and leaves the link quiet; user space then moves
+the link again, and a new channel switch of a link in this state takes
+place at once, as the link has no beacon to count down in. An AP
+removal of another link does not hold this switch, as the quiet link
+sends no beacon. The regulatory check keeps such a link while its CAC
+runs.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -7795,6 +7795,8 @@ enum ieee80211_ap_reg_power {
+  *	@ap and @client for each link
+  * @links.cac_started: true if DFS channel availability check has been
+  *	started
++ * @links.cac_after_csa: the CAC runs after a channel switch, started with
++ *	cfg80211_cac_start_after_csa()
+  * @links.cac_start_time: timestamp (jiffies) when the dfs state was
+  *	entered.
+  * @links.cac_time_ms: CAC time in ms
+@@ -7916,6 +7918,7 @@ struct wireless_dev {
+ 		};
+ 
+ 		bool cac_started;
++		bool cac_after_csa;
+ 		unsigned long cac_start_time;
+ 		unsigned int cac_time_ms;
+ 	} links[IEEE80211_MLD_MAX_NUM_LINKS];
+@@ -10409,6 +10412,24 @@ void cfg80211_cac_event(struct net_devic
+ 			unsigned int link_id);
+ 
+ /**
++ * cfg80211_cac_start_after_csa - start the CAC of an AP link after a switch
++ * @netdev: network device
++ * @chandef: the new channel of the link
++ * @link_id: valid link_id for MLO operation or 0 otherwise.
++ *
++ * For %NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: the link switched to a DFS
++ * channel that is not available yet and runs its CAC now. The end of the CAC
++ * is reported with cfg80211_cac_event().
++ *
++ * Context: Requires the wiphy mutex to be held.
++ *
++ * Return: the CAC time in milliseconds.
++ */
++unsigned int cfg80211_cac_start_after_csa(struct net_device *netdev,
++					  const struct cfg80211_chan_def *chandef,
++					  unsigned int link_id);
++
++/**
+  * cfg80211_background_cac_abort - Channel Availability Check offchan abort event
+  * @wiphy: the wiphy
+  *
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4713,10 +4713,13 @@ struct ieee80211_flow_stats {
+  * @pre_channel_switch: This is an optional callback that is called
+  *	before a channel switch procedure is started (ie. when a STA
+  *	gets a CSA or a userspace initiated channel-switch), allowing
+- *	the driver to prepare for the channel switch.
++ *	the driver to prepare for the channel switch. An AP link in the
++ *	CAC after its switch (%NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA) can
++ *	get it again for a new switch, without @post_channel_switch first.
+  * @post_channel_switch: This is an optional callback that is called
+  *	after a channel switch procedure is completed, allowing the
+- *	driver to go back to a normal configuration.
++ *	driver to go back to a normal configuration. For an AP link that
++ *	runs the CAC after its switch, this is at the end of the CAC.
+  * @abort_channel_switch: This is an optional callback that is called
+  *	when channel switch procedure was aborted, allowing the
+  *	driver to go back to a normal configuration.
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -7862,6 +7862,19 @@ enum nl80211_feature_flags {
+  *	Nontransmitted BSSID Profile of the beacon of the transmitted BSSID
+  *	announces, for each removal that it accepts. A removal that it cannot
+  *	count fails with -EOPNOTSUPP at the beacon update that announces it.
++ * @NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: %NL80211_CMD_CHANNEL_SWITCH of an
++ *	AP accepts a DFS channel that is usable but not available. The link
++ *	switches at the end of the countdown, stops its beacon and runs the
++ *	CAC (%NL80211_RADAR_CAC_STARTED). %NL80211_RADAR_CAC_FINISHED, or
++ *	%NL80211_RADAR_CAC_ABORTED where another radio made the channel
++ *	available, ends the CAC before %NL80211_CMD_CH_SWITCH_NOTIFY. Each BSS
++ *	runs its own CAC: the stop of one BSS does not end the CAC of another.
++ *	A radar on the channel, also one that another radio reports, aborts
++ *	the CAC and leaves the link silent until a new switch, which takes
++ *	place at once. The driver must not transmit on a link in the TX
++ *	blocked state of mac80211 (a CAC after a switch, or an MLD station link
++ *	that waits for the beacon after a switch that stops its TX), also where
++ *	it or its firmware chooses the link, and with frames of the firmware.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7964,6 +7977,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
+ 	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
+ 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
++	NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -2502,6 +2502,11 @@ static int ieee80211_stop_ap(struct wiph
+ 	/* abort any running channel switch or color change */
+ 	link_conf->csa_active = false;
+ 	link_conf->color_change_active = false;
++	link->csa.cac = false;
++	if (link_conf->tx_blocked) {
++		link_conf->tx_blocked = false;
++		changes |= BSS_CHANGED_TX_BLOCKED;
++	}
+ 	ieee80211_vif_unblock_queues_csa(sdata);
+ 
+ 	ieee80211_free_next_beacon(link);
+@@ -4685,8 +4690,9 @@ static int ieee80211_start_radar_detecti
+ static void ieee80211_end_cac(struct wiphy *wiphy,
+ 			      struct net_device *dev, unsigned int link_id)
+ {
+-	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
+-	struct ieee80211_local *local = sdata->local;
++	struct ieee80211_sub_if_data *dev_sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++	struct ieee80211_local *local = dev_sdata->local;
++	struct ieee80211_sub_if_data *sdata;
+ 	struct ieee80211_link_data *link_data;
+ 
+ 	lockdep_assert_wiphy(local->hw.wiphy);
+@@ -4696,6 +4702,21 @@ static void ieee80211_end_cac(struct wip
+ 		if (!link_data)
+ 			continue;
+ 
++		if (link_data->csa.cac) {
++			/* each BSS runs its own CAC after a channel switch */
++			if (sdata != dev_sdata ||
++			    !sdata->wdev.links[link_id].cac_started)
++				continue;
++
++			/* the CAC of another radio can make the channel available */
++			ieee80211_csa_cac_abort(link_data);
++			if (cfg80211_reg_can_beacon_relax(wiphy,
++							  &link_data->conf->chanreq.oper,
++							  sdata->vif.type))
++				ieee80211_csa_cac_done(link_data);
++			continue;
++		}
++
+ 		wiphy_hrtimer_work_cancel(wiphy,
+ 					  &link_data->dfs_cac_timer_work);
+ 
+@@ -4933,12 +4954,64 @@ static int ieee80211_set_after_csa_beaco
+ 	return 0;
+ }
+ 
++static bool ieee80211_csa_cac_needed(struct ieee80211_link_data *link_data,
++				     struct cfg80211_chan_def *chandef,
++				     bool radar_required)
++{
++	struct ieee80211_sub_if_data *sdata = link_data->sdata;
++	struct wiphy *wiphy = sdata->local->hw.wiphy;
++
++	if (sdata->vif.type != NL80211_IFTYPE_AP ||
++	    !radar_required ||
++	    !wiphy_ext_feature_isset(wiphy,
++				     NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA))
++		return false;
++
++	return !cfg80211_reg_can_beacon_relax(wiphy, chandef, sdata->vif.type);
++}
++
++static int ieee80211_csa_complete(struct ieee80211_link_data *link_data)
++{
++	int err;
++
++	err = drv_post_channel_switch(link_data);
++	if (err)
++		return err;
++
++	cfg80211_ch_switch_notify(link_data->sdata->dev,
++				  &link_data->csa.chanreq.oper,
++				  link_data->link_id);
++
++	return 0;
++}
++
++static void ieee80211_csa_stop_link(struct ieee80211_link_data *link_data)
++{
++	struct ieee80211_sub_if_data *sdata = link_data->sdata;
++	int link_id = -1;
++
++	sdata_info(sdata, "failed to finalize CSA on link %d, disconnecting\n",
++		   link_data->link_id);
++	if (sdata->vif.type == NL80211_IFTYPE_AP ||
++	    sdata->vif.type == NL80211_IFTYPE_P2P_GO)
++		/*
++		 * link_id is expected only for AP/P2P_GO type
++		 * currently
++		 */
++		link_id = link_data->link_id;
++
++	cfg80211_stop_link(sdata->local->hw.wiphy, &sdata->wdev,
++			   link_id, GFP_KERNEL);
++}
++
+ static int __ieee80211_csa_finalize(struct ieee80211_link_data *link_data)
+ {
+ 	struct ieee80211_sub_if_data *sdata = link_data->sdata;
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_bss_conf *link_conf = link_data->conf;
++	unsigned int cac_time_ms;
+ 	u64 changed = 0;
++	bool cac;
+ 	int err;
+ 
+ 	lockdep_assert_wiphy(local->hw.wiphy);
+@@ -4959,6 +5032,18 @@ static int __ieee80211_csa_finalize(stru
+ 		if (link_data->reserved_ready)
+ 			return 0;
+ 
++		/* the beacon must not go on the new channel before its CAC */
++		if (ieee80211_csa_cac_needed(link_data,
++					     &link_data->csa.chanreq.oper,
++					     link_data->reserved_radar_required)) {
++			link_conf->enable_beacon = false;
++			link_conf->tx_blocked = true;
++			link_data->csa.cac = true;
++			ieee80211_link_info_change_notify(sdata, link_data,
++							  BSS_CHANGED_BEACON_ENABLED |
++							  BSS_CHANGED_TX_BLOCKED);
++		}
++
+ 		return ieee80211_link_use_reserved_context(link_data);
+ 	}
+ 
+@@ -4972,6 +5057,15 @@ static int __ieee80211_csa_finalize(stru
+ 	if (err)
+ 		return err;
+ 
++	cac = ieee80211_csa_cac_needed(link_data, &link_conf->chanreq.oper,
++				       link_data->radar_required);
++	if (cac || link_data->csa.cac) {
++		link_conf->enable_beacon = !cac;
++		link_conf->tx_blocked = cac;
++		link_data->csa.cac = cac;
++		changed |= BSS_CHANGED_BEACON_ENABLED | BSS_CHANGED_TX_BLOCKED;
++	}
++
+ 	ieee80211_link_info_change_notify(sdata, link_data, changed);
+ 
+ 	if (sdata->vif.type == NL80211_IFTYPE_AP)
+@@ -4979,35 +5073,40 @@ static int __ieee80211_csa_finalize(stru
+ 
+ 	ieee80211_vif_unblock_queues_csa(sdata);
+ 
+-	err = drv_post_channel_switch(link_data);
+-	if (err)
+-		return err;
+-
+-	cfg80211_ch_switch_notify(sdata->dev, &link_data->csa.chanreq.oper,
+-				  link_data->link_id);
++	if (cac) {
++		cac_time_ms = cfg80211_cac_start_after_csa(sdata->dev,
++							   &link_conf->chanreq.oper,
++							   link_data->link_id);
++		wiphy_hrtimer_work_queue(local->hw.wiphy,
++					 &link_data->dfs_cac_timer_work,
++					 ms_to_ktime(cac_time_ms));
++		return 0;
++	}
+ 
+-	return 0;
++	return ieee80211_csa_complete(link_data);
+ }
+ 
+-static void ieee80211_csa_finalize(struct ieee80211_link_data *link_data)
++void ieee80211_csa_cac_done(struct ieee80211_link_data *link_data)
+ {
+ 	struct ieee80211_sub_if_data *sdata = link_data->sdata;
+-	int link_id = -1;
+ 
+-	if (__ieee80211_csa_finalize(link_data)) {
+-		sdata_info(sdata, "failed to finalize CSA on link %d, disconnecting\n",
+-			   link_data->link_id);
+-		if (sdata->vif.type == NL80211_IFTYPE_AP ||
+-		    sdata->vif.type == NL80211_IFTYPE_P2P_GO)
+-			/*
+-			 * link_id is expected only for AP/P2P_GO type
+-			 * currently
+-			 */
+-			link_id = link_data->link_id;
++	lockdep_assert_wiphy(sdata->local->hw.wiphy);
+ 
+-		cfg80211_stop_link(sdata->local->hw.wiphy, &sdata->wdev,
+-				   link_id, GFP_KERNEL);
+-	}
++	link_data->csa.cac = false;
++	link_data->conf->enable_beacon = true;
++	link_data->conf->tx_blocked = false;
++	ieee80211_link_info_change_notify(sdata, link_data,
++					  BSS_CHANGED_BEACON_ENABLED |
++					  BSS_CHANGED_TX_BLOCKED);
++
++	if (ieee80211_csa_complete(link_data))
++		ieee80211_csa_stop_link(link_data);
++}
++
++static void ieee80211_csa_finalize(struct ieee80211_link_data *link_data)
++{
++	if (__ieee80211_csa_finalize(link_data))
++		ieee80211_csa_stop_link(link_data);
+ }
+ 
+ void ieee80211_csa_finalize_work(struct wiphy *wiphy, struct wiphy_work *work)
+@@ -5210,6 +5309,21 @@ static int ieee80211_set_csa_beacon(stru
+ 	return 0;
+ }
+ 
++void ieee80211_csa_cac_abort(struct ieee80211_link_data *link_data)
++{
++	struct ieee80211_sub_if_data *sdata = link_data->sdata;
++	unsigned int link_id = link_data->link_id;
++
++	wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
++				  &link_data->dfs_cac_timer_work);
++
++	if (!sdata->wdev.links[link_id].cac_started)
++		return;
++
++	cfg80211_cac_event(sdata->dev, &link_data->conf->chanreq.oper,
++			   NL80211_RADAR_CAC_ABORTED, GFP_KERNEL, link_id);
++}
++
+ static void ieee80211_color_change_abort(struct ieee80211_link_data *link)
+ {
+ 	link->conf->color_change_active = false;
+@@ -5245,9 +5359,6 @@ __ieee80211_channel_switch(struct wiphy
+ 	if (ieee80211_is_scan_ongoing(wiphy, local, &params->chandef))
+ 		return -EBUSY;
+ 
+-	if (sdata->wdev.links[link_id].cac_started)
+-		return -EBUSY;
+-
+ 	if (WARN_ON(link_id >= IEEE80211_MLD_MAX_NUM_LINKS))
+ 		return -EINVAL;
+ 
+@@ -5255,6 +5366,13 @@ __ieee80211_channel_switch(struct wiphy
+ 	if (!link_data)
+ 		return -ENOLINK;
+ 
++	if (sdata->wdev.links[link_id].cac_started && !link_data->csa.cac)
++		return -EBUSY;
++
++	/* a silent link has no beacon to count down in */
++	if (link_data->csa.cac)
++		params->count = 0;
++
+ 	link_conf = link_data->conf;
+ 
+ 	if (chanreq.oper.punctured && !link_conf->eht_support)
+@@ -5277,7 +5395,9 @@ __ieee80211_channel_switch(struct wiphy
+ 	}
+ 
+ 	chanctx = container_of(conf, struct ieee80211_chanctx, conf);
+-	if (ieee80211_chanctx_ap_removal_held(local, chanctx)) {
++	/* a silent link holds no AP removal of its channel */
++	if (!link_data->csa.cac &&
++	    ieee80211_chanctx_ap_removal_held(local, chanctx)) {
+ 		err = -EBUSY;
+ 		goto out;
+ 	}
+@@ -5326,6 +5446,9 @@ __ieee80211_channel_switch(struct wiphy
+ 		goto out;
+ 	}
+ 
++	if (link_data->csa.cac)
++		ieee80211_csa_cac_abort(link_data);
++
+ 	link_data->csa.chanreq = chanreq;
+ 	link_conf->csa_active = true;
+ 
+@@ -6510,7 +6633,8 @@ ieee80211_color_change(struct wiphy *wip
+ 	/* don't allow another color change if one is already active or if csa
+ 	 * is active
+ 	 */
+-	if (link_conf->color_change_active || link_conf->csa_active) {
++	if (link_conf->color_change_active || link_conf->csa_active ||
++	    link->csa.cac) {
+ 		err = -EBUSY;
+ 		goto out;
+ 	}
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1305,6 +1305,8 @@ struct ieee80211_link_data {
+ 	struct {
+ 		struct wiphy_work finalize_work;
+ 		struct ieee80211_chan_req chanreq;
++		/* silent on the new channel until its CAC ends */
++		bool cac;
+ 	} csa;
+ 
+ 	struct wiphy_work color_change_finalize_work;
+@@ -2377,6 +2379,8 @@ int ieee80211_mgmt_tx_cancel_wait(struct
+ 
+ /* channel switch handling */
+ void ieee80211_csa_finalize_work(struct wiphy *wiphy, struct wiphy_work *work);
++void ieee80211_csa_cac_done(struct ieee80211_link_data *link_data);
++void ieee80211_csa_cac_abort(struct ieee80211_link_data *link_data);
+ int ieee80211_channel_switch(struct wiphy *wiphy, struct net_device *dev,
+ 			     struct cfg80211_csa_settings *params);
+ 
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -4035,12 +4035,17 @@ void ieee80211_dfs_cac_timer_work(struct
+ 
+ 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
+ 
+-	if (sdata->wdev.links[link->link_id].cac_started) {
++	if (!sdata->wdev.links[link->link_id].cac_started)
++		return;
++
++	if (!link->csa.cac)
+ 		ieee80211_link_release_channel(link);
+-		cfg80211_cac_event(sdata->dev, &chandef,
+-				   NL80211_RADAR_CAC_FINISHED,
+-				   GFP_KERNEL, link->link_id);
+-	}
++
++	cfg80211_cac_event(sdata->dev, &chandef, NL80211_RADAR_CAC_FINISHED,
++			   GFP_KERNEL, link->link_id);
++
++	if (link->csa.cac)
++		ieee80211_csa_cac_done(link);
+ }
+ 
+ static bool
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -3733,6 +3733,11 @@ void ieee80211_dfs_cac_cancel(struct iee
+ 			if (ctx && &ctx->conf != chanctx_conf)
+ 				continue;
+ 
++			if (link->csa.cac) {
++				ieee80211_csa_cac_abort(link);
++				continue;
++			}
++
+ 			wiphy_hrtimer_work_cancel(local->hw.wiphy,
+ 						  &link->dfs_cac_timer_work);
+ 
+--- a/net/wireless/mlme.c
++++ b/net/wireless/mlme.c
+@@ -1220,6 +1220,7 @@ void cfg80211_cac_event(struct net_devic
+ 		fallthrough;
+ 	case NL80211_RADAR_CAC_ABORTED:
+ 		wdev->links[link_id].cac_started = false;
++		wdev->links[link_id].cac_after_csa = false;
+ 		cfg80211_set_cac_state(wiphy, chandef, false);
+ 		break;
+ 	case NL80211_RADAR_CAC_STARTED:
+@@ -1235,6 +1236,33 @@ void cfg80211_cac_event(struct net_devic
+ }
+ EXPORT_SYMBOL(cfg80211_cac_event);
+ 
++unsigned int cfg80211_cac_start_after_csa(struct net_device *netdev,
++					  const struct cfg80211_chan_def *chandef,
++					  unsigned int link_id)
++{
++	struct wireless_dev *wdev = netdev->ieee80211_ptr;
++	unsigned int cac_time_ms;
++
++	lockdep_assert_wiphy(wdev->wiphy);
++
++	cac_time_ms = cfg80211_chandef_dfs_cac_time(wdev->wiphy, chandef);
++	if (!cac_time_ms)
++		cac_time_ms = IEEE80211_DFS_MIN_CAC_TIME_MS;
++
++	if (wdev->links[link_id].ap.chandef.chan)
++		cfg80211_update_last_available(wdev->wiphy,
++					       &wdev->links[link_id].ap.chandef);
++	wdev->links[link_id].ap.chandef = *chandef;
++	wdev->links[link_id].cac_start_time = jiffies;
++	wdev->links[link_id].cac_time_ms = cac_time_ms;
++	wdev->links[link_id].cac_after_csa = true;
++	cfg80211_cac_event(netdev, chandef, NL80211_RADAR_CAC_STARTED,
++			   GFP_KERNEL, link_id);
++
++	return cac_time_ms;
++}
++EXPORT_SYMBOL(cfg80211_cac_start_after_csa);
++
+ static void
+ __cfg80211_background_cac_event(struct cfg80211_registered_device *rdev,
+ 				struct wireless_dev *wdev,
+@@ -1365,13 +1393,20 @@ void cfg80211_stop_radar_detection(struc
+ 
+ 	for_each_valid_link(wdev, link_id) {
+ 		struct cfg80211_chan_def chandef;
++		bool after_csa;
+ 
+ 		if (!wdev->links[link_id].cac_started)
+ 			continue;
+ 
+ 		chandef = *wdev_chandef(wdev, link_id);
++		after_csa = wdev->links[link_id].cac_after_csa;
+ 		rdev_end_cac(rdev, wdev->netdev, link_id);
++		/* the driver reported this end with cfg80211_cac_event() */
++		if (after_csa && !wdev->links[link_id].cac_started)
++			continue;
++
+ 		wdev->links[link_id].cac_started = false;
++		wdev->links[link_id].cac_after_csa = false;
+ 		cfg80211_set_cac_state(wiphy, &chandef, false);
+ 		nl80211_radar_notify(rdev, &chandef, NL80211_RADAR_CAC_ABORTED,
+ 				     wdev->netdev, GFP_KERNEL);
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -12624,6 +12624,7 @@ static int nl80211_start_radar_detection
+ 		break;
+ 	}
+ 	wdev->links[link_id].cac_started = true;
++	wdev->links[link_id].cac_after_csa = false;
+ 	wdev->links[link_id].cac_start_time = jiffies;
+ 	wdev->links[link_id].cac_time_ms = cac_time_ms;
+ 	cfg80211_set_cac_state(wiphy, &chandef, true);
+@@ -12686,6 +12687,27 @@ static int nl80211_notify_radar_detectio
+ 	return 0;
+ }
+ 
++static bool nl80211_csa_cac_allowed(struct cfg80211_registered_device *rdev,
++				    struct wireless_dev *wdev,
++				    struct cfg80211_chan_def *chandef)
++{
++	struct wiphy *wiphy = &rdev->wiphy;
++
++	if (wdev->iftype != NL80211_IFTYPE_AP &&
++	    wdev->iftype != NL80211_IFTYPE_P2P_GO)
++		return false;
++
++	if (!wiphy_ext_feature_isset(wiphy,
++				     NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA) ||
++	    wiphy_ext_feature_isset(wiphy, NL80211_EXT_FEATURE_DFS_OFFLOAD))
++		return false;
++
++	if (reg_get_dfs_region(wiphy) == NL80211_DFS_UNSET)
++		return false;
++
++	return cfg80211_chandef_dfs_usable(wiphy, chandef);
++}
++
+ static int nl80211_channel_switch(struct sk_buff *skb, struct genl_info *info)
+ {
+ 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+@@ -12782,18 +12804,19 @@ static int nl80211_channel_switch(struct
+ 		goto free;
+ 
+ skip_beacons:
+-	if (!cfg80211_reg_can_beacon_relax(&rdev->wiphy, &params.chandef,
+-					   wdev->iftype)) {
+-		err = -EINVAL;
+-		goto free;
+-	}
+-
+ 	err = cfg80211_chandef_dfs_required(wdev->wiphy,
+ 					    &params.chandef,
+ 					    wdev->iftype);
+ 	if (err < 0)
+ 		goto free;
+ 
++	if (!cfg80211_reg_can_beacon_relax(&rdev->wiphy, &params.chandef,
++					   wdev->iftype) &&
++	    !(err > 0 && nl80211_csa_cac_allowed(rdev, wdev, &params.chandef))) {
++		err = -EINVAL;
++		goto free;
++	}
++
+ 	if (err > 0) {
+ 		params.radar_required = true;
+ 		if (need_handle_dfs_flag &&
+--- a/net/wireless/reg.c
++++ b/net/wireless/reg.c
+@@ -2373,6 +2373,10 @@ static bool reg_wdev_chan_valid(struct w
+ 			if (!wdev->links[link].ap.beacon_interval)
+ 				continue;
+ 			chandef = wdev->links[link].ap.chandef;
++			/* only while the CAC after a channel switch runs */
++			if (wdev->links[link].cac_started &&
++			    cfg80211_chandef_dfs_usable(wiphy, &chandef))
++				continue;
+ 			break;
+ 		case NL80211_IFTYPE_MESH_POINT:
+ 			if (!wdev->u.mesh.beacon_interval)

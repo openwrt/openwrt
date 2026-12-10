@@ -24,6 +24,8 @@
 
 #define RTL931X_VLAN_PORT_AFT			(0x9400)
 
+#define RTL931X_SFLOW_CTRL			(0x8400)
+
 /* IMR_GLB does not exit on RTL931X */
 #define RTL931X_IMR_PORT_LINK_STS_CHG		(0x126C)
 #define RTL931X_ISR_GLB_SRC			(0x12B4)
@@ -467,6 +469,7 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.qos_red_set = otto_qos_931x_red_set,
 	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
 	.tc_max_burst = U16_MAX,
+	.sflow_ctrl = RTL931X_SFLOW_CTRL,
 	.qos_init = otto_qos_931x_init,
 	.trk_ctrl = RTL931X_TRK_CTRL,
 	.trk_hash_ctrl = RTL931X_TRK_HASH_CTRL,

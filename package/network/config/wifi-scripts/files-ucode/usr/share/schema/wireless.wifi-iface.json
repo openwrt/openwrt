@@ -199,6 +199,14 @@
 			"description": "Announce broadcast TWT (HE): set the Broadcast TWT Support bit and the schedules of btwt_sched",
 			"type": "boolean"
 		},
+		"btwt_demand": {
+			"description": "With btwt: create a broadcast TWT schedule with the parameters of a station's Demand TWT, with the requested ID where it is free, and announce it until its last member leaves; without it, such a request gets Dictate TWT with the parameters of the schedule of its ID, or Reject TWT where no schedule of its ID exists",
+			"type": "boolean"
+		},
+		"rtwt_demand": {
+			"description": "With btwt on an EHT BSS with restricted TWT: create a restricted TWT schedule with the parameters and TIDs of a station's Demand TWT that the schedule of its ID does not serve, with an ID of 1..30, where each TID is mapped to the link and the radio holds fewer than 28 restricted TWT schedules; without it, such a request gets Dictate TWT with the parameters of the schedule of its ID and its TIDs that are mapped to the link, or Reject TWT where it has none or no schedule of its ID exists",
+			"type": "boolean"
+		},
 		"btwt_sched": {
 			"description": "Broadcast TWT schedules, each '<id 0..31> <min_wake_dur 1..255> <wake_intv_mantissa 1..65535> <wake_intv_exp 0..31> [trigger=<0|1>] [flow_type=<0|1>] [recommendation=<0..4>] [dl_tid=<1..255>] [ul_tid=<1..255>]', with a wake interval (mantissa << exp us) that is a multiple of 1024; recommendation 4 is a restricted TWT schedule (EHT) with an id of 1..30 and the TID bitmaps dl_tid and ul_tid (all TIDs by default), which no other schedule takes",
 			"type": "array",
@@ -404,7 +412,7 @@
 			"type": "string"
 		},
 		"epcs_sta": {
-			"description": "On an AP MLD with epcs, the MLD addresses of the non-AP MLDs authorized for EPCS priority access",
+			"description": "On an AP MLD with epcs, the non-AP MLDs authorized for EPCS priority access: '<MLD address> [<ac> <AIFSN> <ECWmin> <ECWmax> <TXOP limit>]...', where each AC (be, bk, vi or vo, each at most once) gives the station EDCA parameters of its own for that AC, in the form and ranges of epcs_edca_be; an AC without them takes the set of the link. An invalid entry is left out with a warning. hostapd denies the EPCS Enable Request of a station whose set gives no higher priority than the advertised parameters",
 			"type": "array",
 			"items": {
 				"type": "string"

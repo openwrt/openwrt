@@ -44,7 +44,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return pos - buf;
 --- a/hostapd/hostapd.conf
 +++ b/hostapd/hostapd.conf
-@@ -3763,12 +3763,13 @@ own_ip_addr=127.0.0.1
+@@ -3775,12 +3775,13 @@ own_ip_addr=127.0.0.1
  # The recommendation 1 or 2 needs trigger=1.
  # The Broadcast TWT ID is 0 to 31, the Nominal Minimum TWT Wake Duration in
  # units of 256 us, the TWT Wake Interval in us the mantissa times 2 to the
@@ -77,7 +77,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		" <id> = Delete Broadcast TWT"},
 --- a/src/ap/ap_config.c
 +++ b/src/ap/ap_config.c
-@@ -2126,11 +2126,11 @@ static int hostapd_btwt_parse_opt(const
+@@ -2234,11 +2234,11 @@ static int hostapd_btwt_parse_opt(const
  
  
  /* <id> <min_wake_dur> <wake_intv_mantissa> <wake_intv_exp> [trigger=<0|1>]
@@ -91,7 +91,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const char *pos = cmd;
  
  	if (hostapd_btwt_parse_num(&pos, 255, &id) ||
-@@ -2140,8 +2140,7 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2248,8 +2248,7 @@ int hostapd_btwt_parse(const char *cmd,
  	    hostapd_btwt_parse_opt(cmd, "trigger=", 1, &trigger) ||
  	    hostapd_btwt_parse_opt(cmd, "flow_type=", 1, &flow_type) ||
  	    hostapd_btwt_parse_opt(cmd, "recommendation=", 7,
@@ -101,7 +101,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -1;
  
  	os_memset(param, 0, sizeof(*param));
-@@ -2152,7 +2151,7 @@ int hostapd_btwt_parse(const char *cmd,
+@@ -2260,7 +2259,7 @@ int hostapd_btwt_parse(const char *cmd,
  	param->trigger = trigger;
  	param->flow_type = flow_type;
  	param->recommendation = recommendation;
@@ -112,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1590,4 +1590,8 @@ bool hostapd_pqc_enabled(const struct ho
+@@ -1607,4 +1607,8 @@ bool hostapd_pqc_enabled(const struct ho
  struct broadcast_twt_param;
  int hostapd_btwt_parse(const char *cmd, struct broadcast_twt_param *param);
  
@@ -157,7 +157,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /**
-@@ -1143,6 +1149,7 @@ int hostapd_btwt_add(struct hostapd_data
+@@ -1146,6 +1152,7 @@ int hostapd_btwt_add(struct hostapd_data
  		     enum hostapd_btwt_source source);
  int hostapd_btwt_del(struct hostapd_data *hapd, u8 id,
  		     enum hostapd_btwt_source source);
@@ -411,7 +411,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			wpa_printf(MSG_INFO,
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7094,6 +7094,14 @@ enum wpa_event_type {
+@@ -7106,6 +7106,14 @@ enum wpa_event_type {
  	 * Described in wpa_event_data.ap_removal_timer_started.
  	 */
  	EVENT_AP_REMOVAL_TIMER_STARTED,
@@ -426,7 +426,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  
-@@ -8161,6 +8169,16 @@ union wpa_event_data {
+@@ -8173,6 +8181,16 @@ union wpa_event_data {
  	} ap_removal_timer_started;
  
  	/**
@@ -504,58 +504,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case NL80211_CMD_ASSOC_MLO_RECONF:
  		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
  		break;
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1665,17 +1665,32 @@
-  * @NL80211_CMD_ADD_BROADCAST_TWT: Add a broadcast TWT schedule to the AP link
-  *	given by %NL80211_ATTR_MLO_LINK_ID, with the parameters in
-  *	%NL80211_ATTR_BROADCAST_TWT_PARAMS. The Broadcast TWT ID must not be
-- *	in use on the link, and the TWT Wake Interval must be a multiple of
-- *	1024 us. User space puts the broadcast TWT element in the Beacon
-- *	frames; the driver or mac80211 keeps its Target Wake Time fields
-- *	current. The schedule ends when the AP link stops, for
-+ *	in use on the link (-EEXIST, or -EBUSY while the schedule of that ID is
-+ *	in the countdown of %NL80211_CMD_DEL_BROADCAST_TWT; after the
-+ *	notification of its end and a Beacon update without its parameter set,
-+ *	the add ends that schedule at once and takes the ID), and the TWT Wake
-+ *	Interval must be a multiple of 1024 us. User space puts the broadcast
-+ *	TWT element in the Beacon frames; the driver or mac80211 keeps its
-+ *	Target Wake Time fields current. The schedule ends when the AP link
-+ *	stops, for
-  *	example at %NL80211_CMD_STOP_AP, at the removal of the link, when the
-  *	interface goes down, or at a suspend without WoWLAN. See
-  *	%NL80211_EXT_FEATURE_AP_BCAST_TWT.
-  * @NL80211_CMD_DEL_BROADCAST_TWT: Delete the broadcast TWT schedule whose
-  *	Broadcast TWT ID %NL80211_ATTR_BROADCAST_TWT_PARAMS gives from the AP
-- *	link given by %NL80211_ATTR_MLO_LINK_ID. The members of the schedule
-- *	lose their membership.
-+ *	link given by %NL80211_ATTR_MLO_LINK_ID. The schedule ends with a
-+ *	countdown: the Beacon frames show its parameter set with Reject TWT and
-+ *	a Broadcast TWT Persistence that goes down by one at each TBTT, from
-+ *	the persistence of the schedule to 0. The members keep their membership
-+ *	and a join request gets Reject TWT. After the Beacon frame with 0, this
-+ *	command is sent as a notification on the "mlme" multicast group, with
-+ *	the Broadcast TWT ID and, for an AP MLD, %NL80211_ATTR_MLO_LINK_ID; user
-+ *	space then removes the parameter set from the Beacon frames. The
-+ *	schedule and its memberships end with the first Beacon frame without
-+ *	the parameter set. The command fails with -EALREADY for a schedule in
-+ *	its countdown. A stop of the link ends the schedule at once, with no
-+ *	notification; a hardware restart ends a schedule in its countdown, with
-+ *	the notification.
-  *
-  * @NL80211_CMD_MAX: highest used command number
-  * @__NL80211_CMD_AFTER_LAST: internal use
-@@ -9766,9 +9781,10 @@ enum nl80211_nan_peer_map_attrs {
-  * @NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION: (u8) Broadcast TWT
-  *	Recommendation, 0 to 3; 0 if absent. 1 and 2 need
-  *	%NL80211_BROADCAST_TWT_ATTR_TRIGGER.
-- * @NL80211_BROADCAST_TWT_ATTR_PERSISTENCE: (u8) Broadcast TWT Persistence;
-- *	only 255, a schedule that lasts until it is deleted, is supported, and
-- *	255 if absent
-+ * @NL80211_BROADCAST_TWT_ATTR_PERSISTENCE: (u8) Broadcast TWT Persistence,
-+ *	0 to 254, 3 if absent: the value of the Beacon frames while the
-+ *	schedule lasts, and the start of the countdown of
-+ *	%NL80211_CMD_DEL_BROADCAST_TWT. 255, a schedule with no end, is refused.
-  * @__NL80211_BROADCAST_TWT_ATTR_LAST: Internal
-  * @NL80211_BROADCAST_TWT_ATTR_MAX: Highest broadcast TWT attribute
-  */

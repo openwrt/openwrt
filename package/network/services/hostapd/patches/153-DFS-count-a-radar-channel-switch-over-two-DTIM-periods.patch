@@ -1,0 +1,61 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 18:30:00 +0100
+Subject: [PATCH] DFS: Count a radar channel switch over two DTIM periods
+
+After a radar detection, hostapd announces the channel switch with a
+count of 5. A station in power save that wakes only for the DTIM Beacon
+frames of its BSS can miss every Beacon frame with the Channel Switch
+Announcement element where the DTIM period is above 5.
+
+Count the switch over twice the highest DTIM period of the BSSes of the
+interface, with at least 10 Beacon intervals, about one second at the
+default Beacon interval.
+
+A large DTIM period can take the switch past the channel move time of
+10 seconds in ETSI EN 301 893 and the FCC rules. Limit the count to the
+Beacon intervals that end within 9 seconds, which leaves a margin of
+one second. Never count fewer than 6 Beacon intervals: MediaTek's
+hostapd cites the Wi-Fi CERTIFIED ac test 4.2.16.1, which needs at
+least 6 Beacon frames with the element. This floor takes precedence
+over the time limit.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -987,6 +987,25 @@ int hostapd_is_dfs_chan_available(struct
+ }
+ 
+ 
++/* The radar channel move time of ETSI EN 301 893 and FCC 47 CFR 15.407 is
++ * 10 s; the switch ends 1 s before it */
++#define DFS_CSA_TIME_US 9000000
++
++/* A station in power save that wakes for the DTIM Beacon frames of its BSS
++ * gets at least two of them with the Channel Switch Announcement element */
++static u8 dfs_csa_count(struct hostapd_iface *iface)
++{
++	int limit = DFS_CSA_TIME_US / TU_TO_USEC(iface->conf->beacon_int);
++	unsigned int i;
++	int count = 10;
++
++	for (i = 0; i < iface->num_bss; i++)
++		count = MAX(count, 2 * iface->bss[i]->conf->dtim_period);
++
++	return MAX(MIN(count, MIN(limit, 255)), 6);
++}
++
++
+ static int hostapd_dfs_request_channel_switch(struct hostapd_iface *iface,
+ 					      int channel, int freq,
+ 					      int secondary_channel,
+@@ -1020,7 +1039,7 @@ static int hostapd_dfs_request_channel_s
+ 
+ 	/* Setup CSA request */
+ 	os_memset(&csa_settings, 0, sizeof(csa_settings));
+-	csa_settings.cs_count = 5;
++	csa_settings.cs_count = dfs_csa_count(iface);
+ 	csa_settings.block_tx = 1;
+ 	csa_settings.link_id = -1;
+ #ifdef CONFIG_IEEE80211BE

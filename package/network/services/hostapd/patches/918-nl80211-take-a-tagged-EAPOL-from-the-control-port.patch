@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -7669,6 +7669,12 @@ union wpa_event_data {
+@@ -7678,6 +7678,12 @@ union wpa_event_data {
  		size_t data_len;
  		enum frame_encryption encrypted;
  		int link_id;
@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} eapol_rx;
  
  	/**
-@@ -8258,13 +8264,14 @@ static inline void drv_event_eapol_rx(vo
+@@ -8267,13 +8273,14 @@ static inline void drv_event_eapol_rx(vo
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = FRAME_ENCRYPTION_UNKNOWN;
  	event.eapol_rx.link_id = -1;
@@ -50,7 +50,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	union wpa_event_data event;
  	os_memset(&event, 0, sizeof(event));
-@@ -8273,6 +8280,7 @@ static inline void drv_event_eapol_rx2(v
+@@ -8282,6 +8289,7 @@ static inline void drv_event_eapol_rx2(v
  	event.eapol_rx.data_len = data_len;
  	event.eapol_rx.encrypted = encrypted;
  	event.eapol_rx.link_id = link_id;

@@ -231,6 +231,7 @@ static bool rteth_93xx_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->port = (frag->cpu_tag[0] >> 8) & 0x3f;
 	t->queue = (frag->cpu_tag[2] >> 11) & 0x1f;
 	t->reason = frag->cpu_tag[7] & 0x3f;
+	t->sflow = (frag->cpu_tag[4] >> 10) & 0x3;
 	t->crc_error = frag->cpu_tag[1] & BIT(6);
 	/* A frame trapped for its unknown source address, as on a locked port,
 	 * sets NEW_SA and has no reason.
@@ -1192,7 +1193,7 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	struct rteth_ctrl *ctrl = rx->ctrl;
 	struct net_device *dev = ctrl->dev;
 	struct metadata_dst *md_dst;
-	struct rteth_dsa_tag tag;
+	struct rteth_dsa_tag tag = {};
 	struct sk_buff *skb;
 
 	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
@@ -1204,6 +1205,13 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	skb_mark_for_recycle(skb);
 
 	ctrl->cfg->decode_tag(frag, &tag);
+	if (unlikely(tag.sflow)) {
+		RTETH_SKB_CB(skb)->sflow = tag.sflow;
+		RTETH_SKB_CB(skb)->port = tag.port;
+
+		return skb;
+	}
+
 	if (netdev_uses_dsa(dev) && tag.port < ctrl->cfg->cpu_port) {
 		md_dst = tag.l2_offloaded ? ctrl->dsa_meta[tag.port] : ctrl->dsa_meta_trapped[tag.port];
 		skb_dst_set_noref(skb, &md_dst->dst);
@@ -1306,6 +1314,13 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		if (!more && skb) {
 			if (unlikely(skb->len < ETH_HLEN + ETH_FCS_LEN)) {
 				rx_errors += rteth_free_skb(&skb);
+			} else if (unlikely(RTETH_SKB_CB(skb)->sflow)) {
+				pskb_trim(skb, skb->len - ETH_FCS_LEN);
+				if (IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) &&
+				    IS_BUILTIN(CONFIG_NET_RTL838X) &&
+				    RTETH_SKB_CB(skb)->sflow == RTETH_93XX_SFLOW_RX)
+					otto_tc_sample_rx(dev, RTETH_SKB_CB(skb)->port, skb);
+				rteth_free_skb(&skb);
 			} else {
 				pskb_trim(skb, skb->len - ETH_FCS_LEN);
 				rx_bytes += skb->len;

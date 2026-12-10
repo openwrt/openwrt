@@ -43,7 +43,6 @@ wpas_ucode_update_interfaces(void)
 {
 	uc_value_t *ifs = ucv_object_new(vm);
 	struct wpa_supplicant *wpa_s;
-	int i;
 
 	for (wpa_s = wpa_global->ifaces; wpa_s; wpa_s = wpa_s->next)
 		ucv_object_add(ifs, wpa_s->ifname, wpas_ucode_iface_get_uval(wpa_s));
@@ -68,8 +67,6 @@ wpas_ucode_bss_get_uval(struct wpa_bss *bss)
 
 void wpas_ucode_add_bss(struct wpa_supplicant *wpa_s)
 {
-	uc_value_t *val;
-
 	if (wpa_ucode_call_prepare("iface_add"))
 		return;
 
@@ -136,7 +133,6 @@ void wpas_ucode_update_state(struct wpa_supplicant *wpa_s)
 
 void wpas_ucode_event(struct wpa_supplicant *wpa_s, int event, union wpa_event_data *data)
 {
-	const char *state;
 	uc_value_t *val;
 
 	if (event != EVENT_CH_SWITCH_STARTED &&
@@ -193,8 +189,7 @@ void wpas_ucode_wps_complete(struct wpa_supplicant *wpa_s,
 {
 #ifdef CONFIG_WPS
 	uc_value_t *val;
-	char *ifname, *encryption, *ssid, *key;
-	size_t ifname_len;
+	char *encryption;
 
 	if (!cred)
 		return;
@@ -553,13 +548,6 @@ uc_wpas_iface_dpp_send_gas_comeback_req(uc_vm_t *vm, size_t nargs)
 	return ucv_boolean_new(ret == 0);
 }
 #endif /* CONFIG_DPP */
-
-static const char *obj_stringval(uc_value_t *obj, const char *name)
-{
-	uc_value_t *val = ucv_object_get(obj, name, NULL);
-
-	return ucv_string_get(val);
-}
 
 static uc_value_t *
 uc_wpas_add_iface(uc_vm_t *vm, size_t nargs)
@@ -936,7 +924,6 @@ int wpas_ucode_init(struct wpa_global *gl)
 		{ "dpp_send_gas_comeback_req", uc_wpas_iface_dpp_send_gas_comeback_req },
 #endif /* CONFIG_DPP */
 	};
-	uc_value_t *data, *proto;
 
 	wpa_global = gl;
 	vm = wpa_ucode_create_vm();

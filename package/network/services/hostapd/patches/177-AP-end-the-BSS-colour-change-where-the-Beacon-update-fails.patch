@@ -1,0 +1,47 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 00:30:00 +0100
+Subject: [PATCH] AP: End the BSS colour change where the Beacon update fails
+
+hostapd_event_color_change() marks the colour change as in progress
+again where the update of the Beacon frames at its end fails. The flag
+stays set, so __ieee802_11_set_beacon() refuses each later update with
+"Cannot set beacons during CCA period", and COLOR_CHANGE is refused
+because a colour change is in progress.
+
+The driver counts down no more after either event. At the end of a
+completed change, mac80211 already uses the Beacon frames that hostapd
+gave for the time after the change. After an abort, the driver has no
+countdown left. mac80211 aborts a colour change when a channel switch
+starts during its countdown, and hostapd receives the abort while the
+channel switch is in progress. ieee802_11_set_beacon() then refuses
+the update, and the flag makes it refuse the update at the end of the
+channel switch too. The Beacon frames keep the BSS Color Change
+Announcement element with a countdown that does not run any more.
+
+End the colour change also where the update of the Beacon frames
+fails, so that the next update builds them with no BSS Color Change
+Announcement element.
+
+Fixes: ecfe2aa61b69 ("Update Beacon frames after color change")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -2603,12 +2603,11 @@ static void hostapd_event_color_change(s
+ 		}
+ 
+ 		bss->cca_in_progress = 0;
+-		if (ieee802_11_set_beacon(bss)) {
++		/* The driver ends its countdown with either event, so the
++		 * colour change ends also where the Beacon update fails */
++		if (ieee802_11_set_beacon(bss))
+ 			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
+-			bss->cca_in_progress = 1;
+-		} else {
+-			hostapd_cleanup_cca_params(bss);
+-		}
++		hostapd_cleanup_cca_params(bss);
+ 	}
+ }
+ #endif  /* CONFIG_IEEE80211AX */

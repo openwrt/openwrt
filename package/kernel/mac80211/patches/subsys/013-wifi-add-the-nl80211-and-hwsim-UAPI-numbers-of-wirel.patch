@@ -12,9 +12,11 @@ upstream keeps its numbering.
 
 Only the enum entries and their kernel-doc are added. The kernel does
 not implement the new upstream commands and attributes. Other header
-changes of wireless-next, such as new station flags and renamed
-entries, are left out, as the 7.2 code depends on their old values and
-names.
+changes of wireless-next, such as renamed entries, are left out, as the
+7.2 code depends on their old names. The station flag and the key type
+of the Control Integrity Protocol come with the backport of its kernel
+code, which also implements the attributes NL80211_ATTR_ASSOC_CIP and
+NL80211_ATTR_CIP_CAPABILITIES.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---

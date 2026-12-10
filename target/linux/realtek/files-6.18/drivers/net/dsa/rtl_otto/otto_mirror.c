@@ -141,6 +141,11 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 
 	pm_offset = (priv->r->cpu_port >= 32 && port < 32) ? 4 : 0;
 	scoped_guard(mutex, &priv->reg_mutex) {
+		if (ingress && priv->ports[port].sample_cookie) {
+			NL_SET_ERR_MSG_MOD(extack, "the port samples its frames");
+			return -EBUSY;
+		}
+
 		group = otto_mirror_group_find(priv, mirror->to_local_port);
 		if (group < 0)
 			return group;
@@ -160,6 +165,8 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 
 		regmap_set_bits(priv->map, pm_reg + pm_offset, pm_bit);
 		priv->mirror_group_ports[group] = mirror->to_local_port;
+		if (ingress)
+			priv->ports[port].ingress_mirrors++;
 	}
 
 	return 0;
@@ -178,6 +185,9 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 
 	pm_offset = (priv->r->cpu_port >= 32 && port < 32) ? 4 : 0;
 	scoped_guard(mutex, &priv->reg_mutex) {
+		if (mirror->ingress)
+			priv->ports[port].ingress_mirrors--;
+
 		for (group = 0; group < 4; group++) {
 			if (priv->mirror_group_ports[group] == mirror->to_local_port)
 				break;

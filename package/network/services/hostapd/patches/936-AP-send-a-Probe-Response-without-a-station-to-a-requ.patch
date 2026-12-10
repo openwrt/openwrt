@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee802_11_start_beacon(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8554,7 +8554,7 @@ int hostapd_process_assoc_ml_info(struct
+@@ -8555,7 +8555,7 @@ int hostapd_process_assoc_ml_info(struct
  
  
  static void send_deauth(struct hostapd_data *hapd, const u8 *addr,
@@ -70,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	int send_len;
  	struct ieee80211_mgmt reply;
-@@ -8569,8 +8569,8 @@ static void send_deauth(struct hostapd_d
+@@ -8570,8 +8570,8 @@ static void send_deauth(struct hostapd_d
  	send_len = IEEE80211_HDRLEN + sizeof(reply.u.deauth);
  	reply.u.deauth.reason_code = host_to_le16(reason_code);
  
@@ -81,7 +81,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "Failed to send deauth: %s",
  			   strerror(errno));
  }
-@@ -9551,7 +9551,7 @@ static void handle_assoc(struct hostapd_
+@@ -9552,7 +9552,7 @@ static void handle_assoc(struct hostapd_
  				       sta ? sta->flags : 0);
  			send_deauth(hapd, mgmt->sa,
  				    WLAN_REASON_CLASS2_FRAME_FROM_NONAUTH_STA,
@@ -90,7 +90,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			return;
  		}
  	}
-@@ -9827,7 +9827,7 @@ static void handle_assoc(struct hostapd_
+@@ -9828,7 +9828,7 @@ static void handle_assoc(struct hostapd_
  			hapd->conf->sa_query_timeout_deauth_class2 = 0;
  			send_deauth(hapd, mgmt->sa,
  				    WLAN_REASON_CLASS2_FRAME_FROM_NONAUTH_STA,
@@ -99,7 +99,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_drv_sta_remove(hapd, sta->addr);
  			return;
  		}
-@@ -10674,7 +10674,7 @@ int ieee802_11_mgmt(struct hostapd_data
+@@ -10675,7 +10675,7 @@ int ieee802_11_mgmt(struct hostapd_data
  #endif /* CONFIG_IEEE80211BE */
  
  	if (stype == WLAN_FC_STYPE_PROBE_REQ) {

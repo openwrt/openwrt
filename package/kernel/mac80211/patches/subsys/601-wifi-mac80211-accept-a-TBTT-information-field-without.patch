@@ -1,0 +1,43 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 07:45:34 +0100
+Subject: [PATCH] wifi: mac80211: accept a TBTT information field without
+ the UHR part
+
+Since struct ieee80211_tbtt_info_ge_11 also holds the UHR enhanced
+critical update field, its size exceeds the 16 octets of a TBTT
+Information field with MLD parameters that an EHT AP sends. The Reduced
+Neighbor Report iterators of the station compare the field length with
+the size of the struct, so they skip every entry of such an AP. A
+station MLD then disconnects when the per-STA profile of an inactive
+link stops carrying the CSA before the station completed the switch of
+that link, since it finds no channel for that link, and it no longer
+tracks the BSS parameters change count of the other links.
+
+Require only the fields up to the MLD parameters, which are the ones
+the iterators read, like the RNR parsing of cfg80211 does.
+
+Fixes: a7cb50156e82 ("wifi: ieee80211: add some initial UHR definitions")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -3275,7 +3275,8 @@ ieee80211_sta_csa_rnr_iter(void *_data,
+ 	if (type != IEEE80211_TBTT_INFO_TYPE_TBTT)
+ 		return RNR_ITER_CONTINUE;
+ 
+-	if (tbtt_info_len < sizeof(*ti))
++	if (tbtt_info_len < offsetofend(struct ieee80211_tbtt_info_ge_11,
++					mld_params))
+ 		return RNR_ITER_CONTINUE;
+ 
+ 	ti = (const void *)tbtt_info;
+@@ -3832,7 +3833,8 @@ ieee80211_sta_bss_param_ch_cnt_iter(void
+ 	if (type != IEEE80211_TBTT_INFO_TYPE_TBTT)
+ 		return RNR_ITER_CONTINUE;
+ 
+-	if (tbtt_info_len < sizeof(*ti))
++	if (tbtt_info_len < offsetofend(struct ieee80211_tbtt_info_ge_11,
++					mld_params))
+ 		return RNR_ITER_CONTINUE;
+ 
+ 	ti = (const void *)tbtt_info;

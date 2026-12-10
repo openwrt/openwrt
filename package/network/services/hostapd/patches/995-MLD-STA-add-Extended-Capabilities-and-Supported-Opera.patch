@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -3224,18 +3224,18 @@ struct wpa_mlo_signal_info {
+@@ -3239,18 +3239,18 @@ struct wpa_mlo_signal_info {
   * @add_links: Bitmask of links to be added
   * @add_link_bssid: Array of BSSIDs for the links to be added
   * @add_link_freq: Array of frequencies for the links to be added
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -16733,9 +16733,10 @@ nl80211_send_link_reconfig_request(void
+@@ -16757,9 +16757,10 @@ nl80211_send_link_reconfig_request(void
  			    info->add_link_bssid[link_id]) ||
  		    nla_put_u32(msg, NL80211_ATTR_WIPHY_FREQ,
  				info->add_link_freq[link_id]) ||
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		nla_nest_end(msg, attr);
 --- a/wpa_supplicant/ctrl_iface.c
 +++ b/wpa_supplicant/ctrl_iface.c
-@@ -12906,6 +12906,51 @@ static int wpas_ctrl_iface_mlo_signal_po
+@@ -12964,6 +12964,51 @@ static int wpas_ctrl_iface_mlo_signal_po
  }
  
  
@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  wpa_supplicant_ctrl_iface_setup_link_reconfig(struct wpa_supplicant *wpa_s,
  					      const char *cmd)
-@@ -12913,9 +12958,9 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12971,9 +13016,9 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  	const char *pos, *add_pos, *dlt_pos;
  	struct wpa_mlo_reconfig_info info;
  	struct wpa_ssid *ssid = wpa_s->current_ssid;
@@ -128,7 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	add_pos = os_strstr(cmd, "add=");
  	dlt_pos = os_strstr(cmd, "delete=");
-@@ -12925,7 +12970,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -12983,7 +13028,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		return -1;
  	}
  
@@ -137,7 +137,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "%s: Not connected", __func__);
  		return -1;
  	}
-@@ -12983,32 +13028,32 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+@@ -13041,32 +13086,32 @@ wpa_supplicant_ctrl_iface_setup_link_rec
  		} while (pos && pos != add_pos);
  	}
  

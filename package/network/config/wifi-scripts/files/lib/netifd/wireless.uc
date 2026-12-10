@@ -175,6 +175,21 @@ function update_config(new_devices, mlo_vifs)
 	}
 }
 
+// A service can rank the vifs it publishes for a radio by the `order` of each
+// vif, keyed by radio. Where each of them on the radio has a rank, they are set
+// up in rank order, so the order of a radio does not depend on the data of the
+// other radios; otherwise in the order of the data.
+function service_vifs_push(devices, added)
+{
+	for (let name, list in added) {
+		if (!length(filter(list, (v) => v.rank == null)))
+			list = sort(list, (a, b) => (a.rank - b.rank) || (a.seq - b.seq));
+
+		for (let v in list)
+			push(devices[name].vif, v.vif);
+	}
+}
+
 function config_init(uci)
 {
 	config_pending = true;
@@ -369,6 +384,8 @@ function config_init(uci)
 	for (let svcname, svc in udata) {
 		for (let insname, ins in svc) {
 			for (let typename, data in ins) {
+				let added = {};
+
 				for (let radio, vifs in data) {
 					if (type(vifs) != "object")
 						continue;
@@ -411,10 +428,18 @@ function config_init(uci)
 								vif_data.vlan = vif.vlans;
 							if (vif.stations)
 								vif_data.sta = vif.stations;
-							push(dev.vif, vif_data);
+
+							let rank = type(vif.order) == "object" ? vif.order[device] : null;
+							added[device] ??= [];
+							push(added[device], {
+								vif: vif_data,
+								rank: type(rank) == "int" ? rank : null,
+								seq: length(added[device]),
+							});
 						}
 					}
 				}
+				service_vifs_push(devices, added);
 			}
 		}
 	}

@@ -4506,7 +4506,7 @@ static void otto_l3_930x_dump_print(struct seq_file *m, const struct otto_l3_930
  * safely: seq_read_iter() advances the position past a row and then skips
  * its show() whenever the output buffer fills, which loses that row for good
  * because the position no longer identifies it. single_open() renders the
- * whole dump in one pass, the way otto_debugfs.c dumps the larger L2 table.
+ * whole dump in one pass.
  */
 static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
 {
@@ -4937,11 +4937,9 @@ static void otto_l3_dbgfs_remove(void *data)
 
 #define OTTO_L3_DBG_ROOT_DIR	"realtek_otto_l3"
 
-/* A debugfs tree of its own rather than a subtree of the "rtl838x" directory
- * otto_debugfs.c creates: otto_l3_probe() runs before the init there, so
- * priv->dbgfs_dir does not exist yet at this point. A second switch in one
- * system would find the name taken and log the warning below rather than
- * share the tree, since the directory is tied to @dev's devm lifetime.
+/* A second switch would find the name taken and log the warning below
+ * rather than share the tree, since the directory is tied to @dev's
+ * devm lifetime.
  */
 static struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl)
 {

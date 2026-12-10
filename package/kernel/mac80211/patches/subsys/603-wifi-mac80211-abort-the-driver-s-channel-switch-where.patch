@@ -1,0 +1,84 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 07:45:34 +0100
+Subject: [PATCH] wifi: mac80211: abort the driver's channel switch where it
+ fails to start
+
+A driver prepares an AP, IBSS or mesh channel switch in
+.pre_channel_switch, for example to stop the TX of the link during the
+countdown. Where the switch then fails to start, because the channel
+context cannot be reserved, the interface combination does not hold or
+the CSA beacon cannot be built, mac80211 returns the error and the
+driver is never told: the link it prepared stays in that state although
+no switch runs.
+
+Call .abort_channel_switch on those exits, as the station side does for
+a switch that does not complete, and document the call for all
+interface types. An interface that stops during a switch gets no call,
+since the driver tears the link down there anyway.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4722,7 +4722,15 @@ struct ieee80211_flow_stats {
+  *	runs the CAC after its switch, this is at the end of the CAC.
+  * @abort_channel_switch: This is an optional callback that is called
+  *	when channel switch procedure was aborted, allowing the
+- *	driver to go back to a normal configuration.
++ *	driver to go back to a normal configuration. On a station it
++ *	follows an announced switch that the AP cancelled or that cannot
++ *	complete. On an AP, IBSS or mesh interface it follows a switch
++ *	that failed to start after @pre_channel_switch; the interface
++ *	stays on its channel. A switch that ends because the interface
++ *	stops or the link goes away gets no call, and neither does a CAC
++ *	after the switch that ends without the switch: a radar on the
++ *	channel, also one that another radio reports, or a suspend aborts
++ *	the CAC, and the link stays silent until a new switch starts.
+  * @channel_switch_rx_beacon: This is an optional callback that is called
+  *	when channel switch procedure is in progress and additional beacon with
+  *	CSA IE was received, allowing driver to track changes in count.
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -5427,24 +5427,20 @@ __ieee80211_channel_switch(struct wiphy
+ 					     chanctx->mode,
+ 					     params->radar_required);
+ 	if (err)
+-		goto out;
++		goto abort;
+ 
+ 	/* if reservation is invalid then this will fail */
+ 	err = ieee80211_check_combinations(sdata, NULL, 0, 0, -1);
+-	if (err) {
+-		ieee80211_link_unreserve_chanctx(link_data);
+-		goto out;
+-	}
++	if (err)
++		goto unreserve;
+ 
+ 	/* if there is a color change in progress, abort it */
+ 	if (link_conf->color_change_active)
+ 		ieee80211_color_change_abort(link_data);
+ 
+ 	err = ieee80211_set_csa_beacon(link_data, params, &changed);
+-	if (err) {
+-		ieee80211_link_unreserve_chanctx(link_data);
+-		goto out;
+-	}
++	if (err)
++		goto unreserve;
+ 
+ 	if (link_data->csa.cac)
+ 		ieee80211_csa_cac_abort(link_data);
+@@ -5467,6 +5463,12 @@ __ieee80211_channel_switch(struct wiphy
+ 		ieee80211_csa_finalize(link_data);
+ 	}
+ 
++	return 0;
++
++unreserve:
++	ieee80211_link_unreserve_chanctx(link_data);
++abort:
++	drv_abort_channel_switch(link_data);
+ out:
+ 	return err;
+ }

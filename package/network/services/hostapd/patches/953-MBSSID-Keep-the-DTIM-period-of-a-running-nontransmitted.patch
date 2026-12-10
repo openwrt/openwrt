@@ -43,7 +43,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	params->beacon_rate = hapd->conf->beacon_rate;
 --- a/src/ap/ctrl_iface_ap.c
 +++ b/src/ap/ctrl_iface_ap.c
-@@ -1014,7 +1014,7 @@ int hostapd_ctrl_iface_status(struct hos
+@@ -1034,7 +1034,7 @@ int hostapd_ctrl_iface_status(struct hos
  			  hostapd_is_eht_enabled(hapd),
  			  hostapd_is_uhr_enabled(hapd),
  			  iface->conf->beacon_int,
@@ -52,6 +52,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (os_snprintf_error(buflen - len, ret))
  		return len;
  	len += ret;
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1000,7 +1000,7 @@ static u8 dfs_csa_count(struct hostapd_i
+ 	int count = 10;
+ 
+ 	for (i = 0; i < iface->num_bss; i++)
+-		count = MAX(count, 2 * iface->bss[i]->conf->dtim_period);
++		count = MAX(count, 2 * hostapd_dtim_period(iface->bss[i]));
+ 
+ 	return MAX(MIN(count, MIN(limit, 255)), 6);
+ }
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
 @@ -514,7 +514,7 @@ bool hostapd_link_remove_critical_update
@@ -72,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hapd->iconf->beacon_int;
  
  	/* The Mapping Switch Time field holds bits 10 to 25 of the TSF */
-@@ -2228,6 +2228,7 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2229,6 +2229,7 @@ void hostapd_free_hapd_data(struct hosta
  	hapd->started = 0;
  	hapd->beacon_set_done = 0;
  	hapd->beacon_started = 0;
@@ -80,7 +91,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_OWE
  	hapd->owe_trans_ssid_len = 0;
  #endif /* CONFIG_OWE */
-@@ -2345,6 +2346,14 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2346,6 +2347,14 @@ void hostapd_free_hapd_data(struct hosta
  }
  
  
@@ -116,7 +127,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_remove_iface(struct hapd_interfaces *ifaces, char *buf);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13320,10 +13320,14 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13369,10 +13369,14 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		if (frame_type == WLAN_FC_STYPE_BEACON) {
  			*eid++ = 3;
  			*eid++ = mbssindex; /* BSSID Index */

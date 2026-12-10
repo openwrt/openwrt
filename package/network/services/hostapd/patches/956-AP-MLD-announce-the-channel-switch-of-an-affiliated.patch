@@ -26,6 +26,13 @@ took the switch, and lose it with the beacon update at the end of the
 switch. These beacon updates skip a partner link that counts a channel
 switch or a colour change of its own.
 
+IEEE Std 802.11-2024, 11.38.4 and IEEE Std 802.11be-2024, 35.15.3 ask
+for the Wide Bandwidth Channel Switch and Bandwidth Indication
+subelements in the same frame as a CSA or ECSA element of a wider or
+punctured channel. Every profile with the CSA and ECSA elements, partial
+or complete, also carries the Channel Switch Wrapper element of the
+switching AP after its ECSA element, where the new channel asks for one.
+
 After the target switch time, 35.3.11 keeps only the Max Channel Switch
 Time element in the profile until the switching AP resumes on the new
 channel, and has the Reduced Neighbor Report name the target operating
@@ -60,17 +67,18 @@ that takes the attribute with beacons only keep the start count.
 
 35.3.3.3 asks for the elements of 35.3.11 in the complete profile of a
 reported AP in a (Re)Association Response frame. Put the three elements
-of a switching link, or the Max Channel Switch Time element alone after
-the target switch time, after the elements of Table 9-65 and before the
-Non-Inheritance element. A Link Reconfiguration Response frame does not
-carry them. hostapd writes a count that it estimates from the start of
-the switch, one less for each beacon interval, which can be one off
-since it does not know the TBTT of the link. It keeps the position of
-each counter with the profile, maps it through the fragmentation of the
-Per-STA Profile subelement and of the Multi-Link element, and gives the
-offsets with the frame to send_mlme as for a Probe Response frame, so
-that the driver writes the count of the most recent TBTT. A FILS
-response keeps the estimate: its AEAD covers the counters.
+and the Channel Switch Wrapper element of a switching link, or the Max
+Channel Switch Time element alone after the target switch time, after
+the elements of Table 9-65 and before the Non-Inheritance element. A
+Link Reconfiguration Response frame does not carry them. hostapd writes
+a count that it estimates from the start of the switch, one less for
+each beacon interval, which can be one off since it does not know the
+TBTT of the link. It keeps the position of each counter with the
+profile, maps it through the fragmentation of the Per-STA Profile
+subelement and of the Multi-Link element, and gives the offsets with the
+frame to send_mlme as for a Probe Response frame, so that the driver
+writes the count of the most recent TBTT. A FILS response keeps the
+estimate: its AEAD covers the counters.
 
 Set All Updates Included in the MLD Parameters of the Reduced Neighbor
 Report entry of the switching AP (35.3.10) while the latest increment of
@@ -89,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -571,6 +571,138 @@ static u8 * hostapd_eid_max_cs_time(stru
+@@ -702,6 +702,140 @@ static u8 * hostapd_eid_max_cs_time(stru
  }
  
  
@@ -115,8 +123,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* While an affiliated AP of the AP MLD switches its channel, the Per-STA
 + * Profile of that AP carries its CSA, ECSA and Max Channel Switch Time
 + * elements, and the last alone after the target switch time (IEEE Std
-+ * 802.11be-2024, 35.3.11). counter gets the Channel Switch Count of each
-+ * element written. */
++ * 802.11be-2024, 35.3.11). The Channel Switch Wrapper element of that AP
++ * goes with the CSA and ECSA elements, as IEEE Std 802.11-2024, 11.38.4 and
++ * IEEE Std 802.11be-2024, 35.15.3 ask for its subelements in the same frame.
++ * counter gets the Channel Switch Count of each element written. */
 +u8 * hostapd_eid_ml_cs(struct hostapd_data *link_bss, u8 *eid, u8 **counter)
 +{
 +	u8 *end;
@@ -130,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		end = hostapd_eid_ecsa(link_bss, eid);
 +		if (end != eid && counter)
 +			counter[n++] = end - 1;
-+		eid = end;
++		eid = hostapd_eid_chsw_wrapper(link_bss, end);
 +	}
 +
 +	return hostapd_eid_max_cs_time(link_bss, eid);
@@ -228,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_eid_supported_op_classes(struct hostapd_data *hapd, u8 *eid)
  {
  	u8 op_class, channel;
-@@ -748,6 +880,8 @@ struct probe_resp_params {
+@@ -888,6 +1022,8 @@ struct probe_resp_params {
  	size_t resp_len;
  	u8 *csa_pos;
  	u8 *ecsa_pos;
@@ -237,7 +247,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	const u8 *known_bss;
  	u8 known_bss_len;
  
-@@ -774,6 +908,65 @@ static void hostapd_free_probe_resp_para
+@@ -914,6 +1050,59 @@ static void hostapd_free_probe_resp_para
  }
  
  
@@ -265,15 +275,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					struct mld_info *info,
 +					bool include_mld_id, bool tmpl)
 +{
-+	struct hostapd_ml_cs_profiles cs;
-+	size_t len;
-+
-+	hostapd_ml_cs_profiles_build(hapd, &cs, hostapd_ml_probe_links(info));
-+	len = hostapd_eid_eht_ml_beacon_len(hapd, info, include_mld_id, tmpl,
-+					    &cs);
-+	hostapd_ml_cs_profiles_free(&cs);
-+
-+	return len;
++	return hostapd_eid_eht_ml_beacon_len(hapd, info, include_mld_id,
++					     tmpl) +
++		hostapd_ml_cs_profiles_max_len(hapd);
 +}
 +
 +
@@ -303,7 +307,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_probe_resp_elems_len(struct hostapd_data *hapd,
  					   struct probe_resp_params *params)
  {
-@@ -817,19 +1010,19 @@ static size_t hostapd_probe_resp_elems_l
+@@ -957,19 +1146,19 @@ static size_t hostapd_probe_resp_elems_l
  			buflen += EHT_OPER_DISABLED_SUBCHAN_BITMAP_SIZE;
  
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -328,7 +332,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				hapd, params->mld_info, false, !params->req);
  
  			/* For Max Channel Switch Time element during channel
-@@ -871,6 +1064,28 @@ static size_t hostapd_probe_resp_elems_l
+@@ -1011,6 +1200,28 @@ static size_t hostapd_probe_resp_elems_l
  }
  
  
@@ -357,7 +361,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static u8 * hostapd_probe_resp_fill_elems(struct hostapd_data *hapd,
  					  struct probe_resp_params *params,
  					  u8 *pos, size_t len)
-@@ -878,6 +1093,7 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1018,6 +1229,7 @@ static u8 * hostapd_probe_resp_fill_elem
  	struct hostapd_data *hapd_probed;
  	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd) ||
  		(!params->offload && params->ssid_bss != hapd);
@@ -365,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *csa_pos;
  	u8 *epos;
  
-@@ -972,8 +1188,9 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1112,8 +1324,9 @@ static u8 * hostapd_probe_resp_fill_elem
  
  	pos = hostapd_eid_chsw_wrapper(hapd, pos);
  
@@ -376,7 +380,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	pos = hostapd_eid_fils_indic(hapd, pos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -1005,19 +1222,20 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1145,19 +1358,20 @@ static u8 * hostapd_probe_resp_fill_elem
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
  		if (params->mld_ap && params->mld_ap->conf->mld_ap) {
@@ -406,7 +410,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		pos = hostapd_eid_eht_capab(hapd, pos, IEEE80211_MODE_AP);
-@@ -1899,10 +2117,13 @@ void handle_probe_req(struct hostapd_dat
+@@ -1990,10 +2204,13 @@ void handle_probe_req(struct hostapd_dat
  				params.ecsa_pos - (u8 *) params.resp;
  	}
  
@@ -421,7 +425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (ret < 0)
  		wpa_printf(MSG_INFO, "handle_probe_req: send failed");
-@@ -2317,7 +2538,8 @@ static u8 * hostapd_gen_fils_discovery(s
+@@ -2408,7 +2625,8 @@ static u8 * hostapd_gen_fils_discovery(s
  	/* Fill in the Length field value */
  	*length_pos = pos - (length_pos + 1);
  
@@ -431,7 +435,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* FILS Indication element */
  	if (buf_len) {
-@@ -2370,6 +2592,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2461,6 +2679,7 @@ int ieee802_11_build_ap_params(struct ho
  	u16 capab_info;
  	u8 *pos, *tailpos, *tailend, *csa_pos;
  	bool complete = false;
@@ -439,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* NEED_AP_MLME */
  
  	os_memset(params, 0, sizeof(*params));
-@@ -2417,6 +2640,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2508,6 +2727,7 @@ int ieee802_11_build_ap_params(struct ho
  		 */
  		if (hapd->conf->mld_ap) {
  			tail_len += 256;
@@ -447,7 +451,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			tail_len +=
  				hostapd_eid_eht_ml_tid_to_link_map_len(hapd);
  
-@@ -2564,8 +2788,9 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2655,8 +2875,9 @@ int ieee802_11_build_ap_params(struct ho
  
  	tailpos = hostapd_eid_chsw_wrapper(hapd, tailpos);
  
@@ -458,7 +462,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	tailpos = hostapd_eid_fils_indic(hapd, tailpos, 0);
  
  	/* Max Channel Switch Time element */
-@@ -2597,10 +2822,18 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2688,10 +2909,18 @@ int ieee802_11_build_ap_params(struct ho
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
@@ -556,7 +560,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG,
  		   "MLD: Critical update of link_id=%u, BSS Parameters Change Count %u",
-@@ -2339,6 +2400,10 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2340,6 +2401,10 @@ void hostapd_free_hapd_data(struct hosta
  	eloop_cancel_timeout(hostapd_ocv_check_csa_sa_query, hapd, NULL);
  #endif /* CONFIG_OCV */
  
@@ -567,7 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_SAE
  	{
  		struct hostapd_sae_commit_queue *q;
-@@ -6400,6 +6465,8 @@ int hostapd_build_beacon_data(struct hos
+@@ -6426,6 +6491,8 @@ int hostapd_build_beacon_data(struct hos
  #ifdef CONFIG_IEEE80211BE
  	if (hapd->eht_mld_crit_update)
  		beacon->crit_update_id = hapd->eht_mld_crit_update_id;
@@ -576,7 +580,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
-@@ -6835,6 +6902,9 @@ void hostapd_cleanup_cs_params(struct ho
+@@ -6861,6 +6928,9 @@ void hostapd_cleanup_cs_params(struct ho
  	hapd->csa_in_progress = 0;
  	hapd->cs_c_off_ecsa_beacon = 0;
  	hapd->cs_c_off_ecsa_proberesp = 0;
@@ -586,7 +590,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6892,6 +6962,7 @@ static void hostapd_switch_refused(struc
+@@ -6918,6 +6988,7 @@ static void hostapd_switch_refused(struc
   * AP MLD before a channel switch or a colour change */
  struct hostapd_switch_crit_update {
  	u8 bss_param_change;
@@ -594,7 +598,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	bool active[MAX_NUM_MLD_LINKS];
  	u32 id[MAX_NUM_MLD_LINKS];
  };
-@@ -6902,7 +6973,8 @@ struct hostapd_switch_crit_update {
+@@ -6928,7 +6999,8 @@ struct hostapd_switch_crit_update {
   * the command carry, so they start before the build */
  static void
  hostapd_switch_crit_update_start(struct hostapd_data *hapd,
@@ -604,7 +608,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_data *link_bss;
-@@ -6911,6 +6983,7 @@ hostapd_switch_crit_update_start(struct
+@@ -6937,6 +7009,7 @@ hostapd_switch_crit_update_start(struct
  		return;
  
  	saved->bss_param_change = hapd->eht_mld_bss_param_change;
@@ -612,7 +616,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_mld_link(link_bss, hapd) {
  		saved->active[link_bss->mld_link_id] =
  			link_bss->eht_mld_crit_update;
-@@ -6918,6 +6991,7 @@ hostapd_switch_crit_update_start(struct
+@@ -6944,6 +7017,7 @@ hostapd_switch_crit_update_start(struct
  			link_bss->eht_mld_crit_update_id;
  	}
  	hostapd_mld_bss_param_change(hapd);
@@ -620,7 +624,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  }
  
-@@ -6944,6 +7018,7 @@ hostapd_switch_crit_update_end(struct ho
+@@ -6970,6 +7044,7 @@ hostapd_switch_crit_update_end(struct ho
  		   "MLD: No critical update of link_id=%u, BSS Parameters Change Count %u",
  		   hapd->mld_link_id, saved->bss_param_change);
  	hapd->eht_mld_bss_param_change = saved->bss_param_change;
@@ -628,7 +632,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_mld_link(link_bss, hapd) {
  		link_bss->eht_mld_crit_update =
  			saved->active[link_bss->mld_link_id];
-@@ -7002,7 +7077,7 @@ static int hostapd_switch_channel_start(
+@@ -7052,7 +7127,7 @@ static int hostapd_switch_channel_start(
  		return -1;
  	}
  
@@ -637,7 +641,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_fill_csa_settings(hapd, settings);
  	if (ret) {
  		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
-@@ -7025,6 +7100,9 @@ static int hostapd_switch_channel_start(
+@@ -7075,6 +7150,9 @@ static int hostapd_switch_channel_start(
  	}
  
  	hapd->csa_in_progress = 1;
@@ -647,7 +651,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
  	return 0;
  }
-@@ -7275,7 +7353,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7334,7 +7412,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -726,17 +730,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_ml_assoc_len(struct hostapd_data *hapd,
  				    struct sta_info *info);
  u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
-@@ -137,7 +139,8 @@ size_t hostapd_eid_eht_basic_ml_len(stru
- 				    bool include_mld_id, bool include_pbcc);
- size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
- 				     struct mld_info *info,
--				     bool include_mld_id, bool tmpl);
-+				     bool include_mld_id, bool tmpl,
-+				     const struct hostapd_ml_cs_profiles *cs);
- struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd);
- const u8 * hostapd_process_ml_auth(struct hostapd_data *hapd,
- 				   const struct ieee80211_mgmt *mgmt,
-@@ -280,8 +283,24 @@ u16 check_ext_capab(struct hostapd_data
+@@ -280,8 +282,24 @@ u16 check_ext_capab(struct hostapd_data
  		    const u8 *ext_capab_ie, size_t ext_capab_ie_len);
  size_t hostapd_eid_rnr_len(struct hostapd_data *hapd, u32 type,
  			   bool include_mld_params, bool tmpl);
@@ -875,27 +869,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
  				    struct sta_info *info,
  				    bool include_mld_id, bool include_bpcc)
-@@ -885,7 +952,8 @@ static u8 * hostapd_eid_eht_reconf_ml(st
- 
- static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
- 				     struct mld_info *info,
--				     bool include_mld_id, bool include_bpcc)
-+				     bool include_mld_id, bool include_bpcc,
-+				     const struct hostapd_ml_cs_profiles *cs)
- {
- 	size_t len = 0;
- 	size_t eht_ml_len = 2 + hostapd_eht_ml_common_info_len(hapd);
-@@ -924,6 +992,9 @@ static size_t hostapd_eid_eht_ml_len(str
- 		eht_ml_len += 2 + (sta_len - 1) / 255 * 2;
- 	}
- 
-+	if (cs && cs->buf)
-+		eht_ml_len += wpabuf_len(cs->buf);
-+
- 	/* EID_EXT_MULTI_LINK (1) + Element data */
- 	len += 1 + eht_ml_len;
- 
-@@ -941,23 +1012,24 @@ static size_t hostapd_eid_eht_ml_len(str
+@@ -941,23 +1008,24 @@ static size_t hostapd_eid_eht_ml_len(str
  
  u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
  			       struct mld_info *info,
@@ -926,28 +900,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ap_sta_free_sta_profile(&info->mld_info);
  	return hostapd_eid_eht_reconf_ml(hapd, eid, false);
  }
-@@ -976,9 +1048,10 @@ size_t hostapd_eid_eht_ml_assoc_len(stru
- 
- size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
- 				     struct mld_info *info,
--				     bool include_mld_id, bool tmpl)
-+				     bool include_mld_id, bool tmpl,
-+				     const struct hostapd_ml_cs_profiles *cs)
- {
--	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false) +
-+	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false, cs) +
- 		hostapd_eid_eht_reconf_ml_len(hapd, tmpl);
- }
- 
-@@ -2117,7 +2190,7 @@ hostapd_send_link_reconf_resp(struct hos
- 		 * once mac80211 is fixed to match the standard (or this comment
- 		 * be removed if the standard is modified to match
- 		 * implementation). */
--		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true);
-+		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true, NULL);
- 		len += mle_len;
- 	}
- 
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
 @@ -2022,6 +2022,13 @@ struct wpa_driver_ap_params {
@@ -1018,7 +970,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_probe_req_report(struct i802_bss *bss,
  					       int report);
  
-@@ -5079,8 +5080,10 @@ static int wpa_driver_nl80211_send_mlme(
+@@ -5082,8 +5083,10 @@ static int wpa_driver_nl80211_send_mlme(
  					int offchanok,
  					unsigned int wait_time,
  					const u16 *csa_offs,
@@ -1031,7 +983,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_driver_nl80211_data *drv = bss->drv;
  	struct ieee80211_mgmt *mgmt;
-@@ -5213,7 +5216,8 @@ send_frame_cmd:
+@@ -5216,7 +5219,8 @@ send_frame_cmd:
  	wpa_printf(MSG_DEBUG, "nl80211: send_mlme -> send_frame_cmd");
  	res = nl80211_send_frame_cmd(bss, freq, wait_time, data, data_len,
  				     use_cookie, no_cck, noack, offchanok,
@@ -1041,7 +993,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!res)
  		drv->send_frame_link_id = link_id;
  
-@@ -5901,6 +5905,44 @@ static int nl80211_put_freq_params(struc
+@@ -5904,6 +5908,44 @@ static int nl80211_put_freq_params(struc
  }
  
  
@@ -1086,7 +1038,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_driver_nl80211_set_ap(void *priv,
  				     struct wpa_driver_ap_params *params)
  {
-@@ -5988,6 +6030,9 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -5991,6 +6033,9 @@ static int wpa_driver_nl80211_set_ap(voi
  			goto fail;
  	}
  
@@ -1096,7 +1048,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (params->proberesp && params->proberesp_len) {
  		wpa_hexdump(MSG_DEBUG, "nl80211: proberesp (offload)",
  			    params->proberesp, params->proberesp_len);
-@@ -9458,7 +9503,8 @@ static int i802_sta_deauth(void *priv, c
+@@ -9461,7 +9506,8 @@ static int i802_sta_deauth(void *priv, c
  	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
  					    IEEE80211_HDRLEN +
  					    sizeof(mgmt.u.deauth), 0, 0, 0, 0,
@@ -1106,7 +1058,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -9485,7 +9531,8 @@ static int i802_sta_disassoc(void *priv,
+@@ -9488,7 +9534,8 @@ static int i802_sta_disassoc(void *priv,
  	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
  					    IEEE80211_HDRLEN +
  					    sizeof(mgmt.u.disassoc), 0, 0, 0, 0,
@@ -1116,7 +1068,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -10294,8 +10341,9 @@ static int nl80211_send_frame_cmd(struct
+@@ -10297,8 +10344,9 @@ static int nl80211_send_frame_cmd(struct
  				  const u8 *buf, size_t buf_len,
  				  int save_cookie, int no_cck, int no_ack,
  				  int offchanok, const u16 *csa_offs,
@@ -1128,7 +1080,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_driver_nl80211_data *drv = bss->drv;
  	struct nl_msg *msg;
-@@ -10319,6 +10367,8 @@ static int nl80211_send_frame_cmd(struct
+@@ -10322,6 +10370,8 @@ static int nl80211_send_frame_cmd(struct
  	    (no_ack && nla_put_flag(msg, NL80211_ATTR_DONT_WAIT_FOR_ACK)) ||
  	    (csa_offs && nla_put(msg, NL80211_ATTR_CSA_C_OFFSETS_TX,
  				 csa_offs_len * sizeof(u16), csa_offs)) ||
@@ -1137,7 +1089,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    nla_put(msg, NL80211_ATTR_FRAME, buf_len, buf) ||
  	    (no_sta && nla_put_flag(msg, NL80211_ATTR_FRAME_NO_STA)))
  		goto fail;
-@@ -10452,12 +10502,13 @@ static int wpa_driver_nl80211_send_actio
+@@ -10455,12 +10505,13 @@ static int wpa_driver_nl80211_send_actio
  	if (is_ap_interface(drv->nlmode))
  		ret = wpa_driver_nl80211_send_mlme(bss, buf, 24 + data_len,
  						   0, freq, no_cck, offchanok,
@@ -1153,7 +1105,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	os_free(buf);
  	return ret;
-@@ -11773,7 +11824,7 @@ static void nl80211_send_null_frame(stru
+@@ -11776,7 +11827,7 @@ static void nl80211_send_null_frame(stru
  	os_memcpy(nulldata.hdr.IEEE80211_SA_FROMDS, own_addr, ETH_ALEN);
  
  	if (wpa_driver_nl80211_send_mlme(bss, (u8 *) &nulldata, size, 0, 0, 0,
@@ -1162,7 +1114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "nl80211_send_null_frame: Failed to "
  			   "send poll frame");
  }
-@@ -12367,14 +12418,15 @@ static int driver_nl80211_send_mlme(void
+@@ -12377,14 +12428,15 @@ static int driver_nl80211_send_mlme(void
  				    size_t data_len, int noack,
  				    unsigned int freq,
  				    const u16 *csa_offs, size_t csa_offs_len,
@@ -1180,7 +1132,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -12754,7 +12806,8 @@ static int set_beacon_data(struct nl_msg
+@@ -12764,7 +12816,8 @@ static int set_beacon_data(struct nl_msg
  		     settings->probe_resp_len, settings->probe_resp)) ||
  	    (settings->crit_update_id &&
  	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
@@ -1202,55 +1154,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_SCHED_SCAN_RELATIVE_RSSI))
  		capa->flags |= WPA_DRIVER_FLAGS_SCHED_SCAN_RELATIVE_RSSI;
  	if (ext_feature_isset(ext_features, len,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -3473,6 +3473,15 @@ enum nl80211_commands {
-  *	link of the AP MLD, in ns of %CLOCK_BOOTTIME, with the link's
-  *	%NL80211_ATTR_MLO_LINK_ID in a nested attribute of
-  *	%NL80211_ATTR_MLO_LINKS, see %NL80211_CMD_AP_REMOVAL_TIMER_STARTED.
-+ * @NL80211_ATTR_CNTDWN_OFFS_STA_PROF: The channel switch counters that the
-+ *	beacon or a management frame of an AP MLD link carries for other links
-+ *	of the AP MLD, in their per-STA profiles in the Basic Multi-Link
-+ *	element. A nested array; each entry has the %NL80211_ATTR_MLO_LINK_ID
-+ *	of the other link and %NL80211_ATTR_CNTDWN_OFFS_BEACON, the offsets of
-+ *	its counters in the beacon tail, or in the frame of %NL80211_ATTR_FRAME.
-+ *	Valid in each beacon of %NL80211_CMD_START_AP, %NL80211_CMD_SET_BEACON,
-+ *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
-+ *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
-  *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -4096,6 +4105,7 @@ enum nl80211_attrs {
- 	NL80211_ATTR_AP_REMOVAL_TSF,
- 	NL80211_ATTR_AP_REMOVAL_TBTT_BOOTTIME,
- 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
-+	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
- 
- 	/* add attributes here, update the policy in nl80211.c */
- 
-@@ -7598,6 +7608,11 @@ enum nl80211_feature_flags {
-  *	(IEEE 802.11be-2024, 35.3.7.2.3), set with
-  *	%NL80211_CMD_SET_TID_TO_LINK_MAPPING on the AP interface: it sends the
-  *	frames of each TID only on the links the mapping gives for it.
-+ * @NL80211_EXT_FEATURE_STA_PROF_CNTDWN: The driver takes
-+ *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF in beacons and in
-+ *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
-+ *	switch count of the other link, and to 0 while that link does not
-+ *	switch.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7689,6 +7704,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_ADV_TTLM,
- 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
- 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
-+	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -1073,7 +1073,8 @@ static int send_auth_reply(struct hostap
+@@ -1074,7 +1074,8 @@ static int send_auth_reply(struct hostap
  			if (hostapd_drv_send_mgmt_resp(hapd,
  						       sta->sae_postponed_commit,
  						       sta->sae_postponed_commit_len,
@@ -1260,7 +1166,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				wpa_printf(MSG_INFO, "send_auth_reply: send failed");
  			else
  				sta->last_tx_auth_status =
-@@ -1151,7 +1152,7 @@ static int send_auth_reply(struct hostap
+@@ -1152,7 +1153,7 @@ static int send_auth_reply(struct hostap
  
  #endif /* CONFIG_IEEE8021X_AUTH */
  
@@ -1269,7 +1175,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				       no_sta) < 0) {
  		wpa_printf(MSG_INFO, "send_auth_reply: send failed");
  	} else {
-@@ -8356,6 +8357,10 @@ void ieee80211_ml_build_assoc_resp(struc
+@@ -8357,6 +8358,10 @@ void ieee80211_ml_build_assoc_resp(struc
  	u8 ie_count, ext_count, *prof_elems;
  	const u8 *rsne = NULL, *rsnxe = NULL;
  	bool inherit = false;
@@ -1280,7 +1186,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* Capability Info */
  	WPA_PUT_LE16(p, hostapd_own_capab_info(hapd));
-@@ -8384,6 +8389,21 @@ void ieee80211_ml_build_assoc_resp(struc
+@@ -8385,6 +8390,21 @@ void ieee80211_ml_build_assoc_resp(struc
  	if (inherit)
  		ieee80211_ml_non_inherit(assoc_hapd, assoc_sta, prof_elems,
  					 p - prof_elems, eid_bmap, ext_bmap);
@@ -1302,7 +1208,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ie_count = ml_bmap_to_ids(eid_bmap, non_inherit_ie);
  	ext_count = ml_bmap_to_ids(ext_bmap, non_inherit_ext);
  
-@@ -8664,7 +8684,7 @@ static void send_deauth(struct hostapd_d
+@@ -8665,7 +8685,7 @@ static void send_deauth(struct hostapd_d
  	reply.u.deauth.reason_code = host_to_le16(reason_code);
  
  	if (hostapd_drv_send_mgmt_resp(hapd, &reply, send_len, 0, NULL, 0,
@@ -1311,7 +1217,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "Failed to send deauth: %s",
  			   strerror(errno));
  }
-@@ -8823,6 +8843,8 @@ static u16 send_assoc_resp(struct hostap
+@@ -8824,6 +8844,8 @@ static u16 send_assoc_resp(struct hostap
  	size_t buflen;
  	struct ieee80211_mgmt *reply;
  	u8 *p;
@@ -1320,7 +1226,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 res = WLAN_STATUS_SUCCESS;
  
  	buflen = sizeof(struct ieee80211_mgmt) + 1224;
-@@ -9032,8 +9054,15 @@ rsnxe_done:
+@@ -9033,8 +9055,15 @@ rsnxe_done:
  
  #ifdef CONFIG_IEEE80211BE
  	if (hostapd_is_eht_enabled(hapd)) {
@@ -1338,7 +1244,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
  		if (ap_sta_peer_is_mld(hapd, sta)) {
-@@ -9286,11 +9315,15 @@ rsnxe_done:
+@@ -9287,11 +9316,15 @@ rsnxe_done:
  			res = WLAN_STATUS_UNSPECIFIED_FAILURE;
  			goto done;
  		}
@@ -1356,7 +1262,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO, "Failed to send assoc resp: %s",
  			   strerror(errno));
  		res = WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -12358,6 +12391,13 @@ static bool hostapd_rnr_get_bss_info(str
+@@ -12401,6 +12434,13 @@ static bool hostapd_rnr_get_bss_info(str
  			     mld_update, reporting_hapd, bss, match_idx))
  		return false;
  
@@ -1370,7 +1276,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_get_oper_chan_info_of_bss(bss, &bss_chwidth, &seg0, &seg1);
  	secondary_channel = bss->iconf->secondary_channel;
  
-@@ -12710,12 +12750,56 @@ static u8 * hostapd_eid_nr_db(struct hos
+@@ -12753,12 +12793,56 @@ static u8 * hostapd_eid_nr_db(struct hos
  }
  
  
@@ -1428,7 +1334,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	struct hostapd_data *bss = iface->bss[i];
-@@ -12789,6 +12873,8 @@ static bool hostapd_eid_rnr_bss(struct h
+@@ -12832,6 +12916,8 @@ static bool hostapd_eid_rnr_bss(struct h
  			(MAX_NUM_MLD_LINKS | 0xF0);
  		/* BPCC (Bit 3 to Bit 0) */
  		*eid = match_idx < 255 ? ((param_ch & 0xF0) >> 4) : 0x0F;
@@ -1437,7 +1343,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* IEEE Std 802.11be-2024, 35.3.7.2.4 */
  		if (hostapd_adv_ttlm_link_disabled(bss))
  			*eid |= RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED;
-@@ -12817,7 +12903,8 @@ static u8 * hostapd_eid_rnr_iface(struct
+@@ -12860,7 +12946,8 @@ static u8 * hostapd_eid_rnr_iface(struct
  				  struct hostapd_data *reporting_hapd,
  				  u8 *eid, size_t *current_len,
  				  struct mbssid_ie_profiles *skip_profiles,
@@ -1447,7 +1353,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_iface *iface = hapd->iface;
  	size_t i;
-@@ -12904,7 +12991,7 @@ repeat_rnr:
+@@ -12947,7 +13034,7 @@ repeat_rnr:
  						&tbtt_count, &len, &eid,
  						&tbtt_count_pos, tbtt_info_len,
  						op_class, channel,
@@ -1456,7 +1362,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				group_pending = true;
  				break;
  			}
-@@ -12968,7 +13055,7 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -13011,7 +13098,7 @@ static u8 * hostapd_eid_rnr_colocation(s
  			continue;
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
@@ -1465,7 +1371,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	return eid;
-@@ -12978,7 +13065,8 @@ static u8 * hostapd_eid_rnr_colocation(s
+@@ -13021,7 +13108,8 @@ static u8 * hostapd_eid_rnr_colocation(s
  static u8 * hostapd_eid_rnr_mlo(struct hostapd_data *hapd, u32 type,
  				u8 *eid,
  				struct mbssid_ie_profiles *skip_profiles,
@@ -1475,7 +1381,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  #ifdef CONFIG_IEEE80211BE
  	struct hostapd_iface *iface;
-@@ -13000,7 +13088,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -13043,7 +13131,7 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  
  		eid = hostapd_eid_rnr_iface(iface->bss[0], hapd, eid,
  					    current_len, skip_profiles, true,
@@ -1484,7 +1390,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -13009,7 +13097,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
+@@ -13052,7 +13140,8 @@ static u8 * hostapd_eid_rnr_mlo(struct h
  
  
  u8 * hostapd_eid_rnr(struct hostapd_data *hapd, u8 *eid, u32 type,
@@ -1494,7 +1400,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	u8 *eid_start = eid;
  	size_t current_len = 0;
-@@ -13029,13 +13118,13 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13072,13 +13161,13 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  		    !hapd->iconf->mbssid)
  			eid = hostapd_eid_rnr_iface(hapd, hapd, eid,
  						    &current_len, NULL, false,
@@ -1510,7 +1416,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	default:
  		return eid_start;
-@@ -13047,7 +13136,7 @@ u8 * hostapd_eid_rnr(struct hostapd_data
+@@ -13090,7 +13179,7 @@ u8 * hostapd_eid_rnr(struct hostapd_data
  	    (type != WLAN_FC_STYPE_BEACON ||
  	     hapd->iconf->mbssid != ENHANCED_MBSSID_ENABLED))
  		eid = hostapd_eid_rnr_mlo(hapd, type, eid, NULL, &current_len,
@@ -1519,7 +1425,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (eid == eid_start + 2)
  		return eid_start;
-@@ -13416,6 +13505,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13584,6 +13673,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	size_t bss_index = 1, cur_len = 0;
  	u8 elem_index = 0, *rnr_start_eid = rnr_eid;
  	bool add_rnr;
@@ -1527,7 +1433,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!hapd->iconf->mbssid ||
  	    (frame_stype != WLAN_FC_STYPE_BEACON &&
-@@ -13431,6 +13521,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13599,6 +13689,7 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  	add_rnr = hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
  		frame_stype == WLAN_FC_STYPE_BEACON &&
  		rnr_eid && rnr_count && rnr_offset && rnr_len;
@@ -1535,7 +1441,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Include the Multiple BSSID element whenever MBSSID is enabled. The
-@@ -13479,10 +13570,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+@@ -13650,10 +13741,11 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			rnr_eid = hostapd_eid_rnr_iface(
  				hapd, hostapd_mbssid_get_tx_bss(hapd),
  				rnr_eid, &cur_len, &skip_profiles, false,
@@ -1551,13 +1457,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (start_bss_index == bss_index)
 --- a/src/ap/beacon.h
 +++ b/src/ap/beacon.h
-@@ -39,7 +39,22 @@ u8 * hostapd_get_rsn_override_elems(stru
- 				    size_t len);
- size_t hostapd_get_rsn_override_elems_len(struct hostapd_data *hapd);
+@@ -43,7 +43,26 @@ u8 * hostapd_eid_vendor_elems(struct hos
+ size_t hostapd_eid_vendor_elems_len(struct hostapd_data *hapd, u32 frame_type,
+ 				    bool is_p2p);
  
 +#ifdef CONFIG_IEEE80211BE
-+/* CSA, ECSA, Max Channel Switch Time */
-+#define HOSTAPD_ML_CS_ELEMS_MAX_LEN (5 + 6 + 6)
++/* Channel Switch Wrapper with the Wide Bandwidth Channel Switch and Bandwidth
++ * Indication subelements */
++#define HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN (2 + 5 + 9)
++/* CSA, ECSA, Channel Switch Wrapper, Max Channel Switch Time */
++#define HOSTAPD_ML_CS_ELEMS_MAX_LEN \
++	(5 + 6 + HOSTAPD_ML_CS_CHSW_WRAPPER_MAX_LEN + 6)
 +
 +bool hostapd_ml_cs_profile_link(struct hostapd_data *hapd,
 +				struct hostapd_data *link_bss);

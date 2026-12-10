@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2694,6 +2694,16 @@ static void hostapd_event_color_change(s
+@@ -2697,6 +2697,16 @@ static void hostapd_event_color_change(s
  		}
  
  		bss->cca_in_progress = 0;
@@ -52,12 +52,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (bss->cca_color == 0)
 +			continue;
 +
- 		if (ieee802_11_set_beacon(bss)) {
- 			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
- 			/* The driver counts down no aborted change, so the
+ 		/* The driver ends its countdown with either event, so the
+ 		 * colour change ends also where the Beacon update fails */
+ 		if (ieee802_11_set_beacon(bss))
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7356,6 +7356,74 @@ static void hostapd_bss_color_disabled_s
+@@ -7415,6 +7415,74 @@ static void hostapd_bss_color_disabled_s
  }
  
  
@@ -132,7 +132,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* IEEE Std 802.11-2024, 26.17.3.4: BSS Color Disabled is 1 up to the BSS
   * color change TBTT, in beacon_cca (built inside hostapd_fill_cca_settings())
   * and in any Beacon frame rebuilt during the countdown. -EOPNOTSUPP where no
-@@ -7385,37 +7453,16 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7444,37 +7512,16 @@ int hostapd_cca_start(struct hostapd_ifa
  
  	for (i = 0; i < iface->num_bss; i++) {
  		struct hostapd_data *bss = iface->bss[i];
@@ -175,7 +175,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (started)
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -12968,7 +12968,7 @@ static int nl80211_switch_channel(void *
+@@ -12978,7 +12978,7 @@ static int nl80211_switch_channel(void *
  	if (!beacon_csa)
  		goto fail;
  
@@ -184,7 +184,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ret)
  		goto error;
  
-@@ -13056,7 +13056,7 @@ static int nl80211_switch_color(void *pr
+@@ -13066,7 +13066,7 @@ static int nl80211_switch_color(void *pr
  		goto error;
  	}
  

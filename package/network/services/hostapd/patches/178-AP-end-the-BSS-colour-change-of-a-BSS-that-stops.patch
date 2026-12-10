@@ -15,6 +15,15 @@ End the colour change where the BSS stops: in hostapd_free_hapd_data(),
 next to the clear of the started state, and in the handling of a stop by
 the driver, like the channel switch case there.
 
+The start of a colour change also sets BSS Color Disabled, and only
+the end of the change clears it. After DISABLE and ENABLE during a
+countdown, the BSS thus kept BSS Color disabled. So once no BSS of the
+radio counts down, the stop ends the change as one that the driver
+aborted. A COLOR_CHANGE then restores the state from before the
+command, and a change after a collision keeps BSS Color disabled until
+the next try. Where the interface loses its driver state, the end of
+that wait restores the state from before the collision.
+
 Fixes: 654d2395dddf ("BSS coloring: Handling of collision events and triggering CCA")
 Fixes: 5375fa2eeda8 ("Avoid set beacon operations when color change is in progress")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
@@ -30,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (hapd->cca_in_progress) {
 +		wpa_printf(MSG_INFO, "CCA aborted (%s was stopped)",
 +			   hapd->conf->iface);
-+		hostapd_cleanup_cca_params(hapd);
++		hostapd_cca_abort(hapd);
 +	}
 +#endif /* CONFIG_IEEE80211AX */
 +
@@ -44,8 +53,37 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return;
  	}
 +#ifdef CONFIG_IEEE80211AX
-+	hostapd_cleanup_cca_params(hapd);
++	hostapd_cca_abort(hapd);
 +#endif /* CONFIG_IEEE80211AX */
  	hapd->started = 0;
  	hapd->beacon_set_done = 0;
  	hapd->beacon_started = 0;
+@@ -5412,6 +5415,18 @@ void hostapd_cca_failed(struct hostapd_i
+ }
+ 
+ 
++/* A stop of a BSS ends its colour change with no driver event. The change
++ * ends as an aborted one once no BSS of the radio counts down. */
++void hostapd_cca_abort(struct hostapd_data *hapd)
++{
++	bool counting = hapd->cca_in_progress;
++
++	hostapd_cleanup_cca_params(hapd);
++	if (counting && !hostapd_is_cca_in_progress(hapd->iface))
++		hostapd_cca_failed(hapd->iface, false);
++}
++
++
+ void hostapd_bss_color_retry_timeout(void *eloop_data, void *user_ctx)
+ {
+ 	hostapd_bss_color_collision_change(eloop_data);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -978,6 +978,7 @@ int hostapd_fill_cca_settings(struct hos
+ 			      struct cca_settings *settings);
+ int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl);
+ void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported);
++void hostapd_cca_abort(struct hostapd_data *hapd);
+ void hostapd_bss_color_collision_change(struct hostapd_iface *iface);
+ void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx);
+ void hostapd_bss_colors_in_use_timeout(void *eloop_data, void *user_ctx);

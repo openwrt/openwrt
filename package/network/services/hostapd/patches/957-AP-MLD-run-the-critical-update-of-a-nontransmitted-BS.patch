@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -741,6 +741,40 @@ static u8 * hostapd_eid_supported_op_cla
+@@ -874,6 +874,40 @@ static u8 * hostapd_eid_supported_op_cla
  }
  
  
@@ -82,9 +82,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
  ieee802_11_build_ap_params_mbssid(struct hostapd_data *hapd,
  				  struct wpa_driver_ap_params *params)
-@@ -787,8 +821,14 @@ ieee802_11_build_ap_params_mbssid(struct
- 				 rnr_elem,
- 				 &rnr_elem_count, rnr_elem_offset, rnr_len);
+@@ -927,8 +961,14 @@ ieee802_11_build_ap_params_mbssid(struct
+ 				 &rnr_elem_count, rnr_elem_offset, rnr_len,
+ 				 ends);
  
 +#ifdef CONFIG_IEEE80211BE
 +	if (hapd == tx_bss &&
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	params->mbssid.mbssid_elem = elem;
  	params->mbssid.mbssid_elem_len = end - elem;
  	params->mbssid.mbssid_elem_count = elem_count;
-@@ -1320,13 +1360,16 @@ static u8 * hostapd_probe_resp_fill_elem
+@@ -1407,13 +1447,16 @@ static u8 * hostapd_probe_resp_fill_elem
  }
  
  
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	return capab_info;
-@@ -1374,7 +1417,8 @@ static void hostapd_gen_probe_resp(struc
+@@ -1461,7 +1504,8 @@ static void hostapd_gen_probe_resp(struc
  
  	/* hardware or low-level driver will setup seq_ctrl and timestamp */
  	params->resp->u.probe_resp.capab_info =
@@ -126,7 +126,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	pos = hostapd_probe_resp_fill_elems(hapd_probed, params,
  					    params->resp->u.probe_resp.variable,
-@@ -2688,7 +2732,7 @@ int ieee802_11_build_ap_params(struct ho
+@@ -2775,7 +2819,7 @@ int ieee802_11_build_ap_params(struct ho
  		host_to_le16(hapd->iconf->beacon_int);
  
  	/* hardware or low-level driver will setup seq_ctrl and timestamp */
@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	head->u.beacon.capab_info = host_to_le16(capab_info);
  	pos = &head->u.beacon.variable[0];
  
-@@ -3095,6 +3139,9 @@ void ieee802_11_free_ap_params(struct wp
+@@ -3129,6 +3173,9 @@ void ieee802_11_free_ap_params(struct wp
  	params->mbssid.rnr_elem = NULL;
  	os_free(params->mbssid.rnr_elem_offset);
  	params->mbssid.rnr_elem_offset = NULL;
@@ -145,7 +145,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_FILS
  	os_free(params->fd_frame_tmpl);
  	params->fd_frame_tmpl = NULL;
-@@ -3190,6 +3237,23 @@ static void hostapd_beacon_param_update(
+@@ -3224,6 +3271,23 @@ static void hostapd_beacon_param_update(
  }
  
  
@@ -169,7 +169,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct wpa_driver_ap_params params;
-@@ -3237,6 +3301,7 @@ static int __ieee802_11_set_beacon(struc
+@@ -3271,6 +3335,7 @@ static int __ieee802_11_set_beacon(struc
  #endif /* CONFIG_IEEE80211AX */
  
  	hostapd_beacon_param_update(hapd);
@@ -177,7 +177,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hapd->beacon_set_done = 1;
  	hapd->beacon_started = 1;
-@@ -3805,6 +3870,25 @@ fail:
+@@ -3839,6 +3904,25 @@ fail:
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int ieee802_11_set_beacon(struct hostapd_data *hapd)
  {
  	struct hostapd_iface *iface = hapd->iface;
-@@ -3822,6 +3906,8 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3856,6 +3940,8 @@ int ieee802_11_set_beacon(struct hostapd
  	if (ret != 0)
  		return ret;
  
@@ -212,7 +212,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!iface->interfaces || iface->interfaces->count <= 1)
  		return 0;
  
-@@ -3853,8 +3939,10 @@ int ieee802_11_set_beacon(struct hostapd
+@@ -3887,8 +3973,10 @@ int ieee802_11_set_beacon(struct hostapd
  #endif /* CONFIG_IEEE80211BE */
  
  			if (other->bss[i] && other->bss[i]->started &&
@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -6443,6 +6470,9 @@ void free_beacon_data(struct beacon_data
+@@ -6469,6 +6496,9 @@ void free_beacon_data(struct beacon_data
  	beacon->mbssid.rnr_elem = NULL;
  	os_free(beacon->mbssid.rnr_elem_offset);
  	beacon->mbssid.rnr_elem_offset = NULL;
@@ -296,7 +296,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -6564,6 +6594,17 @@ int hostapd_build_beacon_data(struct hos
+@@ -6590,6 +6620,17 @@ int hostapd_build_beacon_data(struct hos
  		}
  	}
  
@@ -326,7 +326,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13155,6 +13155,34 @@ static bool mbssid_known_bss(unsigned in
+@@ -13198,6 +13198,34 @@ static bool mbssid_known_bss(unsigned in
  }
  
  
@@ -361,16 +361,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_mbssid_ext_capa(struct hostapd_data *bss,
  				      struct hostapd_data *tx_bss, u8 *buf)
  {
-@@ -13383,7 +13411,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		u8 ie_count = 0, non_inherit_ie[3];
- 		size_t auth_len = 0, xrate_len;
+@@ -13514,13 +13542,15 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 	for (i = *bss_index; i < bss_end; i++) {
+ 		struct hostapd_data *bss = hapd->iface->bss[i];
+ 		struct hostapd_bss_config *conf;
++#ifdef CONFIG_IEEE80211BE
+ 		struct hostapd_bss_config *tx_conf = tx_bss->conf;
++#endif /* CONFIG_IEEE80211BE */
+ 		u8 *eid_len_pos;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+ 		u8 ie_count = 0, non_inherit_ie[5];
+ 		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
 -		u8 mbssindex = i;
 +		u8 mbssindex;
+ 		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
- 		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13394,6 +13422,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13550,6 +13580,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		eid_len_pos = eid++;
  
  		capab_info = hostapd_own_capab_info(bss);
@@ -381,7 +389,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		*eid++ = WLAN_EID_NONTRANSMITTED_BSSID_CAPA;
  		*eid++ = sizeof(capab_info);
  		WPA_PUT_LE16(eid, capab_info);
-@@ -13401,10 +13433,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13557,10 +13591,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  
  		eid = hostapd_eid_ssid(bss, eid, bss != ssid_bss);
  
@@ -398,7 +406,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 @@ -324,6 +324,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
  			struct hostapd_data *ssid_bss, bool ml_probe_resp,
  			u8 *rnr_eid, u8 *rnr_count, u8 **rnr_offset,
- 			size_t rnr_len);
+ 			size_t rnr_len, const size_t *ends);
 +bool hostapd_mbssid_crit_update(struct hostapd_data *hapd,
 +				const u8 *known_bss, size_t known_bss_len);
  bool hostapd_is_multiple_link_mld(struct hostapd_data *hapd);
@@ -455,7 +463,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * and 37.33) handling */
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -5638,6 +5638,39 @@ static int nl80211_unsol_bcast_probe_res
+@@ -5641,6 +5641,39 @@ static int nl80211_unsol_bcast_probe_res
  }
  
  
@@ -495,7 +503,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int nl80211_mbssid(struct nl_msg *msg, struct mbssid_data *params)
  {
  	struct nlattr *config, *elems;
-@@ -5688,6 +5721,9 @@ static int nl80211_mbssid(struct nl_msg
+@@ -5691,6 +5724,9 @@ static int nl80211_mbssid(struct nl_msg
  			return -1;
  
  		nla_nest_end(msg, elems);
@@ -517,113 +525,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1585,7 +1585,8 @@
-  *	%NL80211_ATTR_WIPHY, %NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV, for an
-  *	AP MLD %NL80211_ATTR_MLO_LINK_ID, and %NL80211_ATTR_CRIT_UPDATE_ID if
-  *	the critical update has an ID. See
-- *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
-+ *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE and
-+ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
-  *
-  * @NL80211_CMD_ADV_TTLM_REQUEST: Advertise a TID-to-link mapping of an AP
-  *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
-@@ -3483,6 +3484,16 @@ enum nl80211_commands {
-  *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
-  *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
-  *
-+ * @NL80211_ATTR_MBSSID_CRIT_UPDATE: The critical updates of nontransmitted
-+ *	BSSIDs whose Critical Update flag the Nontransmitted BSSID Profiles of
-+ *	the Multiple BSSID elements in the beacon of the transmitted BSSID
-+ *	carry. A nested array; each entry is a nested set of
-+ *	&enum nl80211_mbssid_crit_update_attrs attributes. Valid with
-+ *	%NL80211_ATTR_MBSSID_ELEMS in each beacon of %NL80211_CMD_START_AP,
-+ *	%NL80211_CMD_SET_BEACON, %NL80211_CMD_CHANNEL_SWITCH and
-+ *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
-+ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
-+ *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4107,6 +4118,8 @@ enum nl80211_attrs {
- 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
- 	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
- 
-+	NL80211_ATTR_MBSSID_CRIT_UPDATE,
-+
- 	/* add attributes here, update the policy in nl80211.c */
- 
- 	__NL80211_ATTR_AFTER_LAST,
-@@ -7573,8 +7586,8 @@ enum nl80211_feature_flags {
-  *	if there is none. After the DTIM Beacon frame, the driver keeps the
-  *	flag out of the Beacon frames until a beacon update without the flag
-  *	or with a new ID. User space keeps the flag until the event with the
-- *	ID of the current critical update. The driver does not track the flag
-- *	of a nontransmitted BSSID and reports no event for it.
-+ *	ID of the current critical update. For a nontransmitted BSSID, see
-+ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
-  *
-  * @NL80211_EXT_FEATURE_AP_ADV_TTLM: The driver advertises a TID-to-link
-  *	mapping of an AP MLD with %NL80211_CMD_ADV_TTLM_REQUEST: it times the
-@@ -7613,6 +7626,18 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
-  *	switch count of the other link, and to 0 while that link does not
-  *	switch.
-+ * @NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE: The driver clears the Critical
-+ *	Update flag of the Nontransmitted BSSID Capability element (IEEE
-+ *	802.11be-2024, 9.4.2.70) of a nontransmitted BSSID affiliated with an
-+ *	AP MLD after the next DTIM Beacon frame of that BSSID, in the Beacon
-+ *	frames of its transmitted BSSID, as for the flag of a link with
-+ *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE. The transmitted BSSID must be
-+ *	affiliated with an AP MLD too. The driver reports the end with
-+ *	%NL80211_CMD_CRIT_UPDATE_DONE on the interface of the nontransmitted
-+ *	BSSID. User space gives the ID of each such critical update with
-+ *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
-+ *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
-+ *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7705,6 +7730,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
- 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
- 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
-+	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,
-@@ -9448,6 +9474,33 @@ enum nl80211_mbssid_config_attributes {
- };
- 
- /**
-+ * enum nl80211_mbssid_crit_update_attrs - critical update of a nontransmitted
-+ *	BSSID, see %NL80211_ATTR_MBSSID_CRIT_UPDATE
-+ *
-+ * @__NL80211_MBSSID_CRIT_UPDATE_ATTR_INVALID: Invalid
-+ *
-+ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX: BSSID Index (u8, not 0) of the
-+ *	Nontransmitted BSSID Profile in the Multiple BSSID elements
-+ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_ID: u32 ID, not 0, of the critical update
-+ *	of the nontransmitted BSSID, as %NL80211_ATTR_CRIT_UPDATE_ID gives it
-+ *	for a link
-+ *
-+ * @__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST: Internal
-+ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX: highest attribute
-+ */
-+enum nl80211_mbssid_crit_update_attrs {
-+	__NL80211_MBSSID_CRIT_UPDATE_ATTR_INVALID,
-+
-+	NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX,
-+	NL80211_MBSSID_CRIT_UPDATE_ATTR_ID,
-+
-+	/* keep last */
-+	__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST,
-+	NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX =
-+		__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST - 1,
-+};
-+
-+/**
-  * enum nl80211_ap_settings_flags - AP settings flags
-  *
-  * @NL80211_AP_SETTINGS_EXTERNAL_AUTH_SUPPORT: AP supports external

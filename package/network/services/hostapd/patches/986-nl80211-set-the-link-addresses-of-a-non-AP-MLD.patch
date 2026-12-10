@@ -11,8 +11,7 @@ entry of NL80211_ATTR_MLO_LINKS of NL80211_CMD_ASSOCIATE.
 Add the driver flag and send the addresses that the authentication and
 association parameters give. The attribute and the extended feature
 come from the mac80211 patch "wifi: cfg80211: let user space set the
-link addresses of a non-AP MLD" and have local numbers until upstream
-assigns them.
+link addresses of a non-AP MLD".
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -53,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * and 37.33) handling */
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -4698,9 +4698,15 @@ static void nl80211_copy_auth_params(str
+@@ -4701,9 +4701,15 @@ static void nl80211_copy_auth_params(str
  		drv->auth_mld = params->mld;
  		drv->auth_mld_link_id = params->mld_link_id;
  		os_memcpy(drv->auth_ap_mld_addr, params->ap_mld_addr, ETH_ALEN);
@@ -69,7 +68,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	os_free(drv->auth_data);
-@@ -4910,6 +4916,14 @@ retry:
+@@ -4913,6 +4919,14 @@ retry:
  		    nla_put(msg, NL80211_ATTR_MLD_ADDR, ETH_ALEN,
  			    params->ap_mld_addr))
  			goto fail;
@@ -84,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	ret = send_and_recv_cmd(drv, msg);
-@@ -5021,6 +5035,8 @@ int wpa_driver_nl80211_authenticate_retr
+@@ -5024,6 +5038,8 @@ int wpa_driver_nl80211_authenticate_retr
  	if (drv->auth_mld) {
  		os_memcpy(ap_mld_addr, drv->auth_ap_mld_addr, ETH_ALEN);
  		params.ap_mld_addr = ap_mld_addr;
@@ -93,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	for (i = 0; i < 4; i++) {
-@@ -7823,7 +7839,10 @@ static int nl80211_connect_common(struct
+@@ -7826,7 +7842,10 @@ static int nl80211_connect_common(struct
  			     mld_params->mld_links[link_id].ies_len &&
  			     nla_put(msg, NL80211_ATTR_IE,
  				     mld_params->mld_links[link_id].ies_len,
@@ -127,46 +126,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
  	if (ext_feature_isset(ext_features, len,
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -3557,6 +3557,12 @@ enum nl80211_commands {
-  *	Used with %NL80211_CMD_ADD_BROADCAST_TWT and
-  *	%NL80211_CMD_DEL_BROADCAST_TWT.
-  *
-+ * @NL80211_ATTR_MLO_LINK_ADDR: Own address of a link of a non-AP MLD (6
-+ *	octets): with %NL80211_ATTR_MLO_LINK_ID in %NL80211_CMD_AUTHENTICATE
-+ *	for the link that authenticates, and in an entry of
-+ *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
-+ *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
-+ *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -4185,6 +4191,8 @@ enum nl80211_attrs {
- 
- 	NL80211_ATTR_BROADCAST_TWT_PARAMS,
- 
-+	NL80211_ATTR_MLO_LINK_ADDR,
-+
- 	/* add attributes here, update the policy in nl80211.c */
- 
- 	__NL80211_ATTR_AFTER_LAST,
-@@ -7721,6 +7729,10 @@ enum nl80211_feature_flags {
-  *	element of the AP MLD to the Nontransmitted BSSID Profile of that
-  *	affiliated AP, and the driver counts its Expected Duration field down
-  *	in the Beacon frames of the transmitted BSSID.
-+ * @NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR: The driver uses the link addresses
-+ *	of a non-AP MLD that %NL80211_ATTR_MLO_LINK_ADDR gives in
-+ *	%NL80211_CMD_AUTHENTICATE and %NL80211_CMD_ASSOCIATE. The address of
-+ *	the link that authenticated does not change until the association.
-  * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
-  *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
-  *	Removal Timer that a Reconfiguration Multi-Link element inside a
-@@ -7824,6 +7836,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
- 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
- 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
-+	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
- 	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
- 
- 	/* add new features before the definition below */

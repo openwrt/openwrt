@@ -1,0 +1,41 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 16:00:00 +0100
+Subject: [PATCH] wifi: mac80211: drop a pending TTLM that the AP MLD withdraws
+
+ieee80211_process_adv_ttlm() keeps a pending advertised TID-to-link
+mapping until its switch time, also when the AP MLD stops announcing it
+and goes on announcing only the established mapping. The station then
+applies the withdrawn mapping at its switch time and disables links
+that the AP MLD keeps enabled.
+
+Drop the pending mapping and keep the established one, with the end
+that its element gives, when a beacon carries a single TID-To-Link
+Mapping element without a switch time and with another mapping. The AP
+MLD announces the next mapping in a second element beside the
+established one.
+
+Fixes: 702e80470a33 ("wifi: mac80211: support handling of advertised TID-to-link mapping")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8525,6 +8525,19 @@ static bool ieee80211_process_adv_ttlm(s
+ 		if (!ttlm_info.switch_time)
+ 			ieee80211_adv_ttlm_end_set(&ttlm_info, now);
+ 
++		/*
++		 * A lone established mapping that differs from the pending one
++		 * means that the AP MLD withdrew the pending one.
++		 */
++		if (!ttlm_info.switch_time && elems->ttlm_num == 1 &&
++		    cur->active && cur->switch_time &&
++		    cur->map != ttlm_info.map) {
++			ttlm_info.active = true;
++			*cur = ttlm_info;
++			ieee80211_adv_ttlm_end_queue(sdata);
++			return true;
++		}
++
+ 		/* the duration may only become shorter */
+ 		if (!ttlm_info.switch_time && cur->active &&
+ 		    !cur->switch_time && cur->map == ttlm_info.map &&

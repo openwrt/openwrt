@@ -1,0 +1,392 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 07:02:39 +0100
+Subject: [PATCH] AP: run the CAC of a DFS channel after a channel switch
+
+A channel switch to a DFS channel that needs a CAC first restarts the
+interface: CHAN_SWITCH falls back to a disable and enable, and the CAC runs
+at the enable. Every station of the interface loses its association, and
+an AP MLD loses the link with all its non-AP MLDs.
+
+A driver with NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA takes the switch to a
+usable DFS channel, stops the beacon of the link at the switch, runs the
+CAC and ends the switch at the end of the CAC. Use it:
+
+- CHAN_SWITCH, the ubus switch_chan and the ucode switch_channel() send the
+  switch with Channel Switch Mode 1, as the link sends nothing until the
+  CAC ends.
+- The CAC start of such a switch keeps the interface state, and its end
+  sets up nothing again: the switch ends with the channel switch event of
+  the driver.
+- At the switch the legacy stations of the interface go without a frame,
+  as they get no Beacon frame on the new channel and the driver sends no
+  frame on it. The non-AP MLDs keep their other links.
+- hostapd ignores the management frames that the link receives in the CAC.
+- A radar in the CAC moves the link on with a count of 0. The partner links
+  of an AP MLD then announce a new Switch Time in the Max Channel Switch
+  Time element, as IEEE Std 802.11be-2024 lets an AP that moves on
+  before its first Beacon frame on the new channel do. They carry no Channel
+  Switch Announcement or Extended Channel Switch Announcement element of
+  the link, as the link has left its channel. A CHAN_SWITCH in the CAC does
+  the same.
+- The Max Channel Switch Time adds the time left to the end of the CAC.
+  The CAC time follows the rule of the kernel: the longest CAC time of
+  all radar channels of the target, the available ones included.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -2723,7 +2723,7 @@ static int hostapd_ctrl_iface_chan_switc
+ 		dfs_range += hostapd_is_dfs_overlap(
+ 			iface, bandwidth, settings.freq_params.center_freq2);
+ 
+-	if (dfs_range) {
++	if (dfs_range && !hostapd_dfs_csa_cac_ms(iface, &settings.freq_params)) {
+ 		ret = ieee80211_freq_to_chan(settings.freq_params.freq, &chan);
+ 		if (ret == NUM_HOSTAPD_MODES) {
+ 			wpa_printf(MSG_ERROR,
+@@ -2750,7 +2750,7 @@ static int hostapd_ctrl_iface_chan_switc
+ 		return 0;
+ 	}
+ 
+-	if (iface->cac_started) {
++	if (iface->cac_started && !iface->csa_cac) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "CAC is in progress - switching channel without CSA");
+ 		return hostapd_force_channel_switch(iface, &settings);
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -691,6 +691,12 @@ static u8 * hostapd_eid_max_cs_time(stru
+ 	 */
+ 	switch_time = USEC_TO_TU(1000 * 1000) + 2 * hapd->iconf->beacon_int;
+ 
++	/* The first Beacon frame on a DFS channel follows the CAC that the
++	 * driver runs after the switch */
++	switch_time += USEC_TO_TU(1000ULL *
++				  hostapd_dfs_csa_cac_left_ms(hapd->iface,
++							      &hapd->cs_freq_params));
++
+ 	*eid++ = WLAN_EID_EXTENSION;
+ 	*eid++ = 4;
+ 	*eid++ = WLAN_EID_EXT_MAX_CHANNEL_SWITCH_TIME;
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -15,6 +15,7 @@
+ #include "common/hw_features_common.h"
+ #include "common/wpa_ctrl.h"
+ #include "hostapd.h"
++#include "sta_info.h"
+ #include "beacon.h"
+ #include "ap_drv_ops.h"
+ #include "drivers/driver.h"
+@@ -1299,6 +1300,12 @@ int hostapd_dfs_complete_cac(struct host
+ 		hostapd_dfs_update_background_chain(iface);
+ 	}
+ 
++	/* The switch ends with the channel switch event of the driver. The
++	 * CAC of another radio can end on another channel. */
++	if (iface->csa_cac && !hostapd_dfs_is_background_event(iface, freq) &&
++	    freq == iface->bss[0]->cs_freq_params.freq)
++		iface->cac_started = 0;
++
+ 	iface->radar_detected = false;
+ 	return 0;
+ }
+@@ -1552,6 +1559,128 @@ static int hostapd_dfs_start_channel_swi
+ }
+ 
+ 
++/* The CAC time of a switch to freq as the kernel runs it: the longest CAC
++ * time of all radar channels of freq, the available ones included. 0 where
++ * all are available, -1 where one is unavailable. */
++static int dfs_freq_params_cac_ms(struct hostapd_iface *iface,
++				  const struct hostapd_freq_params *freq)
++{
++	struct hostapd_hw_modes *mode = iface->current_mode;
++	int center[2] = { freq->center_freq1 ? freq->center_freq1 : freq->freq,
++			  freq->center_freq2 };
++	int half_width = freq->bandwidth > 20 ? freq->bandwidth / 2 : 10;
++	bool usable = false;
++	int cac_ms = 0;
++	int i, j;
++
++	if (!mode || mode->mode != HOSTAPD_MODE_IEEE80211A)
++		return 0;
++
++	for (i = 0; i < 2 && center[i]; i++) {
++		for (j = 0; j < mode->num_channels; j++) {
++			struct hostapd_channel_data *chan = &mode->channels[j];
++			int state = chan->flag & HOSTAPD_CHAN_DFS_MASK;
++
++			if (!(chan->flag & HOSTAPD_CHAN_RADAR) ||
++			    chan->freq <= center[i] - half_width ||
++			    chan->freq >= center[i] + half_width)
++				continue;
++
++			if (state == HOSTAPD_CHAN_DFS_UNAVAILABLE)
++				return -1;
++			if (state != HOSTAPD_CHAN_DFS_AVAILABLE)
++				usable = true;
++			cac_ms = MAX(cac_ms, (int) chan->dfs_cac_ms);
++		}
++	}
++
++	if (!usable)
++		return 0;
++	if (!cac_ms)
++		cac_ms = 60000;
++
++	return cac_ms;
++}
++
++
++/* The CAC time of a channel switch to freq that the driver runs after the
++ * switch, 0 where the switch needs no CAC or the driver cannot run it */
++int hostapd_dfs_csa_cac_ms(struct hostapd_iface *iface,
++			   const struct hostapd_freq_params *freq)
++{
++	if (!iface->conf->ieee80211h ||
++	    !(iface->drv_flags2 & WPA_DRIVER_FLAGS2_DFS_CAC_AFTER_CSA) ||
++	    (iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD))
++		return 0;
++
++	return MAX(dfs_freq_params_cac_ms(iface, freq), 0);
++}
++
++
++/* The time from now to the end of the CAC of a channel switch of the iface:
++ * of the running CAC, or of the CAC that the switch to freq runs */
++int hostapd_dfs_csa_cac_left_ms(struct hostapd_iface *iface,
++				const struct hostapd_freq_params *freq)
++{
++	struct os_reltime age;
++	int passed;
++
++	if (!iface->csa_cac || !iface->cac_started)
++		return hostapd_dfs_csa_cac_ms(iface, freq);
++
++	os_reltime_age(&iface->dfs_cac_start, &age);
++	passed = age.sec * 1000 + age.usec / 1000;
++
++	return MAX((int) iface->dfs_cac_ms - passed, 0);
++}
++
++
++/* The legacy stations of a BSS that switches into a CAC get no Beacon frame
++ * on the new channel, and the driver sends no frame on it: they go without
++ * one. The non-AP MLDs keep their other links. */
++static void hostapd_dfs_csa_cac_sta_remove(struct hostapd_iface *iface)
++{
++	struct sta_info *sta, *next;
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++) {
++		struct hostapd_data *hapd = iface->bss[i];
++
++		for (sta = hapd->sta_list; sta; sta = next) {
++			next = sta->next;
++			if (ap_sta_is_mld(hapd, sta))
++				continue;
++			wpa_printf(MSG_DEBUG,
++				   "DFS: Remove " MACSTR
++				   " of %s for the CAC after the channel switch",
++				   MAC2STR(sta->addr), hapd->conf->iface);
++			hostapd_notif_disassoc(hapd, sta->addr);
++		}
++	}
++}
++
++
++/* A radar on the channel of a switch during its CAC. The BSSs have sent
++ * nothing there, so a new switch with a count of 0 moves them on. The partner
++ * links of an AP MLD announce its new Switch Time (IEEE Std 802.11be-2024,
++ * 35.3.11, NOTE 6). */
++static int hostapd_dfs_csa_cac_radar(struct hostapd_iface *iface)
++{
++	size_t i;
++
++	if (dfs_freq_params_cac_ms(iface, &iface->bss[0]->cs_freq_params) >= 0)
++		return 0;
++
++	wpa_printf(MSG_DEBUG,
++		   "DFS: Radar in the CAC after the channel switch, switch again");
++	for (i = 0; i < iface->num_bss; i++)
++		hostapd_cleanup_cs_params(iface->bss[i]);
++	iface->cac_started = 0;
++
++	return hostapd_dfs_start_channel_switch(iface);
++}
++
++
+ int hostapd_dfs_radar_detected(struct hostapd_iface *iface, int freq,
+ 			       int ht_enabled, int chan_offset, int chan_width,
+ 			       int cf1, int cf2)
+@@ -1584,6 +1713,9 @@ int hostapd_dfs_radar_detected(struct ho
+ 			   cf1, cf2, HOSTAPD_CHAN_DFS_UNAVAILABLE))
+ 		return 0;
+ 
++	if (iface->csa_cac)
++		return hostapd_dfs_csa_cac_radar(iface);
++
+ 	if (!hostapd_dfs_is_background_event(iface, freq)) {
+ 		/* Skip if reported radar event not overlapped our channels */
+ 		if (!dfs_are_channels_overlapped(iface, freq, chan_width,
+@@ -1670,6 +1802,7 @@ int hostapd_dfs_start_cac(struct hostapd
+ 			  int cf1, int cf2)
+ {
+ 	struct hostapd_iface *iface = hapd->iface;
++	int csa_cac_ms = 0;
+ 
+ 	if (!hostapd_is_freq_in_current_hw_info(iface, freq)) {
+ 		wpa_msg(iface->bss[0]->msg_ctx, MSG_INFO, DFS_EVENT_CAC_START
+@@ -1680,6 +1813,15 @@ int hostapd_dfs_start_cac(struct hostapd
+ 
+ 	if (hostapd_dfs_is_background_event(iface, freq)) {
+ 		iface->radar_background.cac_started = 1;
++	} else if (iface->state == HAPD_IFACE_ENABLED &&
++		   hostapd_csa_in_progress(iface)) {
++		/* The CAC after a channel switch: the BSSs stay up */
++		iface->cac_started = 1;
++		iface->csa_cac = 1;
++		iface->radar_detected = false;
++		csa_cac_ms = dfs_freq_params_cac_ms(
++			iface, &iface->bss[0]->cs_freq_params);
++		hostapd_dfs_csa_cac_sta_remove(iface);
+ 	} else {
+ 		/* This is called when the driver indicates that an offloaded
+ 		 * DFS has started CAC. radar_detected might be set for previous
+@@ -1695,7 +1837,7 @@ int hostapd_dfs_start_cac(struct hostapd
+ 			ieee802_11_set_beacons(iface);
+ 	}
+ 	/* TODO: How to check CAC time for ETSI weather channels? */
+-	iface->dfs_cac_ms = 60000;
++	iface->dfs_cac_ms = csa_cac_ms > 0 ? csa_cac_ms : 60000;
+ 	wpa_msg(hapd->msg_ctx, MSG_INFO, DFS_EVENT_CAC_START
+ 		"freq=%d chan=%d chan_offset=%d width=%d seg0=%d "
+ 		"seg1=%d cac_time=%ds%s",
+--- a/src/ap/dfs.h
++++ b/src/ap/dfs.h
+@@ -32,5 +32,9 @@ int hostapd_dfs_start_cac(struct hostapd
+ int hostapd_handle_dfs_offload(struct hostapd_iface *iface);
+ int hostapd_is_dfs_overlap(struct hostapd_iface *iface, enum chan_width width,
+ 			   int center_freq);
++int hostapd_dfs_csa_cac_ms(struct hostapd_iface *iface,
++			   const struct hostapd_freq_params *freq);
++int hostapd_dfs_csa_cac_left_ms(struct hostapd_iface *iface,
++				const struct hostapd_freq_params *freq);
+ 
+ #endif /* DFS_H */
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1459,6 +1459,8 @@ void hostapd_event_ch_switch(struct host
+ 		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FINISHED
+ 			"freq=%d dfs=%d", freq, is_dfs);
+ 		hostapd_ubus_notify_csa(hapd, freq);
++		if (!hostapd_csa_in_progress(hapd->iface))
++			hapd->iface->csa_cac = 0;
+ #ifdef CONFIG_IEEE80211AX
+ 		hostapd_postponed_switches_start(hapd->iface->interfaces);
+ #endif /* CONFIG_IEEE80211AX */
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -993,6 +993,12 @@ static void hostapd_cs_target_time_arm(s
+ 	if (!hapd->conf->mld_ap || !hapd->mld)
+ 		return;
+ 
++	/* A count of 0 moves the link at once */
++	if (!hapd->cs_count) {
++		hapd->cs_past_target = true;
++		return;
++	}
++
+ 	os_get_reltime(&hapd->cs_start);
+ 	usec = (hapd->cs_count + 1) * hapd->iconf->beacon_int * 1024;
+ 	eloop_register_timeout(usec / 1000000, usec % 1000000,
+@@ -2585,6 +2591,7 @@ void hostapd_cleanup_iface_partial(struc
+ 	iface->num_hw_features = 0;
+ 	iface->current_mode = NULL;
+ 	iface->cac_started = 0;
++	iface->csa_cac = 0;
+ 	ap_list_deinit(iface);
+ 	sta_track_deinit(iface);
+ 	airtime_policy_update_deinit(iface);
+@@ -7172,6 +7179,15 @@ static int hostapd_switch_channel_start(
+ 		return -1;
+ 	}
+ 
++	/* The link sends nothing in a CAC after the switch, and in the CAC it
++	 * has no beacon to count down in */
++	if (hostapd_dfs_csa_cac_ms(hapd->iface, &settings->freq_params))
++		settings->block_tx = 1;
++	if (hapd->iface->csa_cac) {
++		hostapd_cleanup_cs_params(hapd);
++		settings->cs_count = 0;
++	}
++
+ 	hostapd_switch_crit_update_start(hapd, &crit_update, true);
+ 	ret = hostapd_fill_csa_settings(hapd, settings);
+ 	if (ret) {
+@@ -7195,6 +7211,9 @@ static int hostapd_switch_channel_start(
+ 	}
+ 
+ 	hapd->csa_in_progress = 1;
++	/* The driver aborted the CAC of the previous switch */
++	if (hapd->iface->csa_cac)
++		hapd->iface->cac_started = 0;
+ #ifdef CONFIG_IEEE80211BE
+ 	hostapd_cs_target_time_arm(hapd);
+ #endif /* CONFIG_IEEE80211BE */
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -732,6 +732,9 @@ struct hostapd_iface {
+ 
+ 	unsigned int wait_channel_update:1;
+ 	unsigned int cac_started:1;
++	/* A channel switch to a DFS channel runs the CAC after the switch: the
++	 * BSSs stay up and send nothing until the switch ends */
++	unsigned int csa_cac:1;
+ #ifdef CONFIG_FST
+ 	struct fst_iface *fst;
+ 	const struct wpabuf *fst_ies;
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10759,6 +10759,15 @@ int ieee802_11_mgmt(struct hostapd_data
+ 		return 1;
+ 	}
+ 
++	/* The BSS sends no frame until the CAC after its channel switch ends */
++	if (hapd->iface->csa_cac) {
++		wpa_printf(MSG_DEBUG,
++			   "MGMT: Ignore a frame of " MACSTR
++			   " in the CAC after the channel switch",
++			   MAC2STR(mgmt->sa));
++		return 0;
++	}
++
+ 	if (!is_broadcast_ether_addr(mgmt->bssid) &&
+ #ifdef CONFIG_NAN_USD
+ 	    !nan_de_is_nan_network_id(mgmt->bssid) &&
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2742,6 +2742,9 @@ struct wpa_driver_capa {
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+ #define WPA_DRIVER_FLAGS2_SECURITY_PROFILE      0x0000008000000000ULL
++/** Driver takes a channel switch of an AP to a usable DFS channel and runs
++ * the CAC after the switch, before the first Beacon frame on that channel */
++#define WPA_DRIVER_FLAGS2_DFS_CAC_AFTER_CSA	0x0200000000000000ULL
+ 
+ #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
+ 	(drv_flags & WPA_DRIVER_FLAGS_FULL_AP_CLIENT_STATE)
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -732,6 +732,9 @@ static void wiphy_info_ext_feature_flags
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_RADAR_BACKGROUND))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_RADAR_BACKGROUND;
++	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_DFS_CAC_AFTER_CSA;
+ 
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_SECURE_LTF)) {

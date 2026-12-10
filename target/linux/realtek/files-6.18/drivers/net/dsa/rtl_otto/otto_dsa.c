@@ -1050,10 +1050,6 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 		/* TRAP 802.1X frames (EAPOL) to the CPU-Port, bypass STP and VLANs */
 		regmap_write(priv->map, priv->r->spcl_trap_eapol_ctrl, 7);
-
-		rtl838x_dbgfs_init(priv);
-	} else {
-		rtl930x_dbgfs_init(priv);
 	}
 
 	otto_fdb_dbgfs_init(priv);

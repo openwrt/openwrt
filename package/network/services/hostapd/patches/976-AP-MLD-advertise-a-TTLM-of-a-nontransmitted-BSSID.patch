@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -1931,6 +1931,41 @@ static void hostapd_reltime_ago(struct o
+@@ -1937,6 +1937,41 @@ static void hostapd_reltime_ago(struct o
  }
  
  
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
  			     u32 switch_time, u32 duration)
  {
-@@ -1938,24 +1973,13 @@ int hostapd_adv_ttlm_request(struct host
+@@ -1944,24 +1979,13 @@ int hostapd_adv_ttlm_request(struct host
  	u16 valid_links = 0;
  	int ret;
  
@@ -106,7 +106,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (hostapd_link_remove_pending(link_bss))
  			return -EBUSY;
  
-@@ -3523,6 +3547,14 @@ bss_added:
+@@ -3553,6 +3577,14 @@ bss_added:
  #ifdef CONFIG_IEEE80211BE
  setup_mld:
  	if (hapd->conf->mld_ap && !first) {
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			   ", own_addr=" MACSTR,
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1155,6 +1155,7 @@ void hostapd_btwt_beacon_stop(struct hos
+@@ -1158,6 +1158,7 @@ void hostapd_btwt_beacon_stop(struct hos
  void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
  void hostapd_btwt_flush(struct hostapd_data *hapd);
  void hostapd_btwt_config_apply(struct hostapd_data *hapd);
@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13226,6 +13226,42 @@ static bool hostapd_mbssid_tx_twt(struct
+@@ -13328,9 +13328,45 @@ static bool hostapd_mbssid_tx_twt(struct
  }
  
  
@@ -173,62 +173,63 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#endif /* CONFIG_IEEE80211BE */
 +
 +
- static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
- 					  u32 frame_type, size_t *bss_index,
- 					  const u8 *known_bss,
-@@ -13254,8 +13290,9 @@ static size_t hostapd_eid_mbssid_elem_le
- 	for (i = *bss_index; i < hapd->iface->num_bss; i++) {
- 		struct hostapd_data *bss = hapd->iface->bss[i];
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
--		size_t nontx_profile_len, auth_len, xrate_len;
-+		size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
- 		u8 ie_count = 0;
-+		bool non_inherit_ttlm = false;
- 
- 		if (!bss || !bss->conf || !bss->started ||
- 		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13312,11 +13349,17 @@ static size_t hostapd_eid_mbssid_elem_le
- 		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
- 			nontx_profile_len += hostapd_eid_eht_basic_ml_len(
- 				bss, NULL, ml_probe_resp, false);
-+
-+		nontx_profile_len += hostapd_mbssid_ttlm(
-+			bss, tx_bss, frame_type, ie_count, buf,
-+			&non_inherit_ttlm, &ttlm_reserve);
- #endif /* CONFIG_IEEE80211BE */
- 
--		if (ie_count)
--			nontx_profile_len += 4 + ie_count + 1;
-+		if (ie_count || non_inherit_ttlm)
-+			nontx_profile_len += 4 + ie_count + 1 +
-+				non_inherit_ttlm;
- 
-+		nontx_profile_len += ttlm_reserve;
- 		if (len + nontx_profile_len > 255) {
- 			wpa_printf(MSG_DEBUG,
- 				   "MBSSID: Not enough room for BSS index %zu (len=%zu nontx_profile_len=%zu)",
-@@ -13417,7 +13460,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 				    bool ml_probe_resp)
+ /* The octets of the profile of bss. Where its Vendor Specific elements failed,
+  * the length takes those of bss and a Non-Inheritance entry, the larger of the
+- * two forms of the profile. */
++ * two forms of the profile. The length holds the reserve of the profile. */
+ static size_t hostapd_mbssid_profile_len(struct hostapd_data *hapd,
+ 					 struct hostapd_data *bss,
+ 					 u32 frame_type,
+@@ -13340,9 +13376,10 @@ static size_t hostapd_mbssid_profile_len
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
--	size_t i, tx_xrate_len;
-+	size_t i, tx_xrate_len, elem_len = 1;
- 	u8 *eid_len_offset, *max_bssid_indicator_offset;
- 	u8 buf[100];
- 	bool tx_twt = hostapd_mbssid_tx_twt(tx_bss, frame_type);
-@@ -13435,9 +13478,10 @@ static u8 * hostapd_eid_mbssid_elem(stru
- 		u8 *eid_len_pos, *nontx_bss_start = eid;
- 		const u8 *auth, *rsn = NULL, *rsnx = NULL;
- 		u8 ie_count = 0, non_inherit_ie[4];
--		size_t auth_len = 0, xrate_len;
-+		size_t auth_len = 0, xrate_len, ttlm_reserve = 0;
+ 	const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+-	size_t nontx_profile_len, auth_len, xrate_len;
++	size_t nontx_profile_len, auth_len, xrate_len, ttlm_reserve = 0;
+ 	u8 ext_capa[20], buf[100];
+ 	u8 ie_count = 0;
++	bool non_inherit_ttlm = false;
+ 
+ 	/*
+ 	 * Sublement ID: 1 octet
+@@ -13408,12 +13445,17 @@ static size_t hostapd_mbssid_profile_len
+ 	    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
+ 		nontx_profile_len += hostapd_eid_eht_basic_ml_len(
+ 			bss, NULL, ml_probe_resp, false);
++
++	nontx_profile_len += hostapd_mbssid_ttlm(bss, tx_bss, frame_type,
++						 ie_count, buf,
++						 &non_inherit_ttlm,
++						 &ttlm_reserve);
+ #endif /* CONFIG_IEEE80211BE */
+ 
+-	if (ie_count)
+-		nontx_profile_len += 4 + ie_count + 1;
++	if (ie_count || non_inherit_ttlm)
++		nontx_profile_len += 4 + ie_count + 1 + non_inherit_ttlm;
+ 
+-	return nontx_profile_len;
++	return nontx_profile_len + ttlm_reserve;
+ }
+ 
+ 
+@@ -13578,6 +13620,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		struct hostapd_bss_config *conf;
+ #ifdef CONFIG_IEEE80211BE
+ 		struct hostapd_bss_config *tx_conf = tx_bss->conf;
++		size_t ttlm_reserve = 0;
+ #endif /* CONFIG_IEEE80211BE */
+ 		u8 *eid_len_pos;
+ 		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
+@@ -13585,6 +13628,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
 +		bool non_inherit_ttlm = false;
+ 		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
- 		    mbssid_known_bss(i, known_bss, known_bss_len))
-@@ -13522,20 +13566,26 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13698,6 +13742,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);
@@ -236,6 +237,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		eid += hostapd_mbssid_ttlm(bss, tx_bss, frame_type, ie_count, eid,
 +					   &non_inherit_ttlm, &ttlm_reserve);
  #endif /* CONFIG_IEEE80211BE */
+ 		if (vendor.elems) {
+ 			os_memcpy(eid, wpabuf_head(vendor.elems),
+@@ -13706,14 +13753,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 			wpabuf_free(vendor.elems);
+ 		}
+ 
 -		if (ie_count) {
 +		if (ie_count || non_inherit_ttlm) {
  			*eid++ = WLAN_EID_EXTENSION;
@@ -252,16 +259,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		*eid_len_pos = (eid - eid_len_pos) - 1;
- 
--		if (((eid - eid_len_offset) - 1) > 255) {
-+		elem_len += eid - nontx_bss_start + ttlm_reserve;
-+		if (elem_len > 255) {
- 			eid = nontx_bss_start;
- 			break;
- 		}
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -412,6 +412,9 @@ int hostapd_epcs_teardown_request(struct
+@@ -420,6 +420,9 @@ int hostapd_epcs_teardown_request(struct
  void hostapd_epcs_sta_list_changed(struct hostapd_data *hapd);
  void hostapd_epcs_sta_reset(struct hostapd_data *hapd, struct sta_info *sta);
  
@@ -273,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				       u16 stype);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -4389,10 +4389,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
+@@ -4745,10 +4745,9 @@ size_t hostapd_eid_eht_ml_tid_to_link_ma
  	if (!hapd->conf->mld_ap)
  		return 0;
  
@@ -311,38 +311,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
  	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1630,7 +1630,9 @@
-  *	until %NL80211_CMD_ADV_TTLM_ENDED. A device that cannot stop a mapping
-  *	keeps it until its regular end. When the interface goes down or
-  *	changes its type, cfg80211 sends %NL80211_CMD_ADV_TTLM_ENDED for a
-- *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM.
-+ *	mapping that did not end yet. See %NL80211_EXT_FEATURE_AP_ADV_TTLM, and
-+ *	%NL80211_EXT_FEATURE_MBSSID_ADV_TTLM where an affiliated AP of the AP
-+ *	MLD is a nontransmitted BSSID.
-  * @NL80211_CMD_ADV_TTLM_STARTED: Notify user space that the driver scheduled
-  *	the requested mapping. Sent for each link of the AP MLD, with
-  *	%NL80211_ATTR_MLO_LINK_ID and %NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
-@@ -7712,6 +7714,13 @@ enum nl80211_feature_flags {
-  *	%NL80211_CMD_ADD_BROADCAST_TWT and %NL80211_CMD_DEL_BROADCAST_TWT, and
-  *	keeps the Target Wake Time field of each broadcast TWT parameter set of
-  *	a schedule current in the Beacon frames of the link.
-+ * @NL80211_EXT_FEATURE_MBSSID_ADV_TTLM: With
-+ *	%NL80211_EXT_FEATURE_AP_ADV_TTLM, the driver also advertises a
-+ *	TID-to-link mapping of an AP MLD where an affiliated AP of the AP MLD
-+ *	is a nontransmitted BSSID. User space adds the TID-To-Link Mapping
-+ *	element of the AP MLD to the Nontransmitted BSSID Profile of that
-+ *	affiliated AP, and the driver counts its Expected Duration field down
-+ *	in the Beacon frames of the transmitted BSSID.
-  *
-  * @NUM_NL80211_EXT_FEATURES: number of extended features.
-  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7808,6 +7817,7 @@ enum nl80211_ext_feature_index {
- 	NL80211_EXT_FEATURE_AP_EPCS,
- 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
- 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
-+	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
- 
- 	/* add new features before the definition below */
- 	NUM_NL80211_EXT_FEATURES,

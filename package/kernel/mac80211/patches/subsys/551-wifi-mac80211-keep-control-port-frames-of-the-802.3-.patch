@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -5164,6 +5164,7 @@ static void ieee80211_rx_8023(struct iee
+@@ -5179,6 +5179,7 @@ static void ieee80211_rx_8023(struct iee
  	struct sta_info *sta = rx->sta;
  	struct link_sta_info *link_sta;
  	struct sk_buff *skb = rx->skb;
@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	void *sa = skb->data + ETH_ALEN;
  	void *da = skb->data;
  
-@@ -5197,7 +5198,8 @@ static void ieee80211_rx_8023(struct iee
+@@ -5212,7 +5213,8 @@ static void ieee80211_rx_8023(struct iee
  		status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
  	ieee80211_flow_learn(rx);
  
@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct sk_buff *xmit_skb = NULL;
  		if (is_multicast_ether_addr(da)) {
  			xmit_skb = skb_copy(skb, GFP_ATOMIC);
-@@ -5485,6 +5487,7 @@ static void __ieee80211_rx_handle_8023(s
+@@ -5500,6 +5502,7 @@ static void __ieee80211_rx_handle_8023(s
  	struct ieee80211_fast_rx *fast_rx;
  	struct ieee80211_rx_data rx;
  	struct sta_info *sta;
@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int link_id = -1;
  
  	memset(&rx, 0, sizeof(rx));
-@@ -5520,6 +5523,11 @@ static void __ieee80211_rx_handle_8023(s
+@@ -5535,6 +5538,11 @@ static void __ieee80211_rx_handle_8023(s
  	if (!fast_rx)
  		goto drop;
  

@@ -238,7 +238,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	__NL80211_BROADCAST_TWT_ATTR_LAST,
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -6613,7 +6613,8 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
+@@ -6615,7 +6615,8 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
  static int
  ieee80211_add_btwt(struct wiphy *wiphy, struct net_device *dev,
  		   unsigned int link_id,
@@ -248,7 +248,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
  	struct ieee80211_link_data *link;
-@@ -6622,7 +6623,7 @@ ieee80211_add_btwt(struct wiphy *wiphy,
+@@ -6624,7 +6625,7 @@ ieee80211_add_btwt(struct wiphy *wiphy,
  	if (!link)
  		return -ENOLINK;
  
@@ -259,7 +259,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2571,7 +2571,8 @@ void ieee80211_s1g_rx_twt_action(struct
+@@ -2572,7 +2572,8 @@ void ieee80211_s1g_rx_twt_action(struct
  void ieee80211_s1g_status_twt_action(struct ieee80211_sub_if_data *sdata,
  				     struct sk_buff *skb);
  int ieee80211_btwt_add(struct ieee80211_link_data *link,
@@ -271,7 +271,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);
 --- a/net/mac80211/s1g.c
 +++ b/net/mac80211/s1g.c
-@@ -262,7 +262,8 @@ static void ieee80211_btwt_set(struct ie
+@@ -340,7 +340,8 @@ static void ieee80211_btwt_set(struct ie
  }
  
  int ieee80211_btwt_add(struct ieee80211_link_data *link,
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct ieee80211_sub_if_data *sdata = link->sdata;
  	struct ieee80211_btwt_list *old, *new;
-@@ -299,6 +300,7 @@ int ieee80211_btwt_add(struct ieee80211_
+@@ -377,6 +378,7 @@ int ieee80211_btwt_add(struct ieee80211_
  		memcpy(new->sched, old->sched, n * sizeof(*new->sched));
  	new->sched[n] = sched;
  	ieee80211_btwt_set(link, new);

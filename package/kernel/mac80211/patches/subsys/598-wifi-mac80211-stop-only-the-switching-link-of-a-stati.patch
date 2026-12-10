@@ -1,0 +1,159 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 06:40:28 +0100
+Subject: [PATCH] wifi: mac80211: stop only the switching link of a station
+ MLD
+
+A Channel Switch Announcement with Channel Switch Mode 1 stops the TX of
+the whole interface of a station until the first beacon on the new
+channel. On a station MLD the other links can go on. Where the new
+channel of an AP link needs a CAC, the wait lasts the whole CAC, 60 s
+or more.
+
+Where the driver supports NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA and
+another active link of the MLD is not in a channel switch, put only
+the switching link in the TX blocked state, and release it with the
+end or the abort of the switch. A link that switches while inactive
+ends its switch with no beacon on the new channel; release its block
+with the first beacon that no longer announces the switch, as for the
+interface stop. The interface stop stays for a station that is not an
+MLD and for the last link that can transmit.
+
+The end of one switch also ended the interface stop that the switch of
+another link still needs. Keep the interface stop while another link
+waits under Channel Switch Mode 1 without a block of its own, or move
+that wait to the TX blocked state of its link where it can. A restart
+of the hardware gives the driver the TX blocked state of the links
+again.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/link.c
++++ b/net/mac80211/link.c
+@@ -702,6 +702,10 @@ static int _ieee80211_set_active_links(s
+ 						  BSS_CHANGED_TWT |
+ 						  BSS_CHANGED_HE_OBSS_PD |
+ 						  BSS_CHANGED_HE_BSS_COLOR);
++		/* the TX block of a switch can start while the link is inactive */
++		if (link->conf->tx_blocked)
++			ieee80211_link_info_change_notify(sdata, link,
++							  BSS_CHANGED_TX_BLOCKED);
+ 	}
+ 
+ 	old_active = sdata->vif.active_links;
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -3050,6 +3050,53 @@ static void ieee80211_csa_switch_work(st
+ 	ieee80211_sta_reset_conn_monitor(sdata);
+ }
+ 
++static bool ieee80211_sta_csa_block_link(struct ieee80211_link_data *link)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_link_data *other;
++
++	if (!ieee80211_vif_is_mld(&sdata->vif) ||
++	    !wiphy_ext_feature_isset(sdata->local->hw.wiphy,
++				     NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA))
++		return false;
++
++	for_each_link_data(sdata, other) {
++		if (other != link && !other->conf->csa_active &&
++		    ieee80211_vif_link_active(&sdata->vif, other->link_id))
++			return true;
++	}
++
++	return false;
++}
++
++/*
++ * Another link that still waits under Channel Switch Mode 1 keeps the
++ * interface TX block, or takes the block of its own link where it can.
++ */
++static void ieee80211_sta_csa_unblock(struct ieee80211_link_data *link)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_link_data *other;
++	bool vif_blocked = false;
++
++	link->u.mgd.csa.blocked_tx = false;
++	ieee80211_link_set_tx_blocked(link, false);
++
++	for_each_link_data(sdata, other) {
++		if (!other->conf->csa_active || !other->u.mgd.csa.blocked_tx ||
++		    other->conf->tx_blocked)
++			continue;
++
++		if (ieee80211_sta_csa_block_link(other))
++			ieee80211_link_set_tx_blocked(other, true);
++		else
++			vif_blocked = true;
++	}
++
++	if (!vif_blocked)
++		ieee80211_vif_unblock_queues_csa(sdata);
++}
++
+ static void ieee80211_chswitch_post_beacon(struct ieee80211_link_data *link)
+ {
+ 	struct ieee80211_sub_if_data *sdata = link->sdata;
+@@ -3062,12 +3109,10 @@ static void ieee80211_chswitch_post_beac
+ 
+ 	WARN_ON(!link->conf->csa_active);
+ 
+-	ieee80211_vif_unblock_queues_csa(sdata);
+-
+ 	link->conf->csa_active = false;
+ 	link->u.mgd.conn.dbe_enabled = false;
+-	link->u.mgd.csa.blocked_tx = false;
+ 	link->u.mgd.csa.waiting_bcn = false;
++	ieee80211_sta_csa_unblock(link);
+ 
+ 	ret = drv_post_channel_switch(link);
+ 	if (ret) {
+@@ -3145,10 +3190,8 @@ ieee80211_sta_abort_chanswitch(struct ie
+ 	if (rcu_access_pointer(link->conf->chanctx_conf))
+ 		ieee80211_link_unreserve_chanctx(link);
+ 
+-	ieee80211_vif_unblock_queues_csa(sdata);
+-
+ 	link->conf->csa_active = false;
+-	link->u.mgd.csa.blocked_tx = false;
++	ieee80211_sta_csa_unblock(link);
+ 
+ 	drv_abort_channel_switch(link);
+ }
+@@ -3400,10 +3443,8 @@ ieee80211_sta_process_chanswitch(struct
+ 		 * possible, but also don't trust the public action frame much,
+ 		 * as it can't be protected.
+ 		 */
+-		if (unlikely(link->u.mgd.csa.blocked_tx)) {
+-			link->u.mgd.csa.blocked_tx = false;
+-			ieee80211_vif_unblock_queues_csa(sdata);
+-		}
++		if (unlikely(link->u.mgd.csa.blocked_tx))
++			ieee80211_sta_csa_unblock(link);
+ 		return;
+ 	}
+ 
+@@ -3513,7 +3554,9 @@ ieee80211_sta_process_chanswitch(struct
+ 	link->u.mgd.beacon_crc_valid = false;
+ 	link->u.mgd.csa.blocked_tx = csa_ie.mode;
+ 
+-	if (csa_ie.mode)
++	if (csa_ie.mode && ieee80211_sta_csa_block_link(link))
++		ieee80211_link_set_tx_blocked(link, true);
++	else if (csa_ie.mode)
+ 		ieee80211_vif_block_queues_csa(sdata);
+ 
+ 	cfg80211_ch_switch_started_notify(sdata->dev, &csa_ie.chanreq.oper,
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -2196,6 +2196,8 @@ int ieee80211_reconfig(struct ieee80211_
+ 			} else if (!WARN_ON(!link)) {
+ 				if (link->conf->npca.enabled)
+ 					changed |= BSS_CHANGED_NPCA;
++				if (link->conf->tx_blocked)
++					changed |= BSS_CHANGED_TX_BLOCKED;
+ 
+ 				ieee80211_link_info_change_notify(sdata, link,
+ 								  changed);

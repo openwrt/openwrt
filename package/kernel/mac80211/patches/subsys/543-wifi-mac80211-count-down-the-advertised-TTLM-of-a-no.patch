@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	for_each_element(elem, sub->data, sub->datalen) {
  		if (elem->id == WLAN_EID_NON_TX_BSSID_CAP &&
  		    elem->datalen >= 2 && !profile->capab)
-@@ -6538,11 +6548,19 @@ ieee80211_adv_ttlm_request(struct wiphy
+@@ -6540,11 +6550,19 @@ ieee80211_adv_ttlm_request(struct wiphy
  			   struct cfg80211_adv_ttlm_params *params)
  {
  	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
@@ -94,7 +94,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1171,6 +1171,8 @@ ieee80211_mbssid_crit_update_get(const s
+@@ -1172,6 +1172,8 @@ ieee80211_mbssid_crit_update_get(const s
  }
  
  struct ieee80211_mbssid_profile {
