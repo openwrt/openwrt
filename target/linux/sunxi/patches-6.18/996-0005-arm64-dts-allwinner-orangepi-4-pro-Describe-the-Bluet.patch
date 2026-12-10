@@ -1,0 +1,36 @@
+From 821b76838c6ee0b0d5f085d244a1594b49f7a026 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 08:01:16 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Describe the Bluetooth
+ controller
+
+The Bluetooth half of the AIC8800D80 talks HCI over UART1, takes its
+BT_WAKE input from PM3 (AP-WAKE-BT) and drives its HOST_WAKE output to
+PM4 (BT-WAKE-AP), as the WIFI/BT-SDIO and A733 GPIO sheets of the V1.3.2
+schematic and the vendor device tree show. Describe it as a serdev child
+of UART1 with both lines, and let it wake the system. Its reset input
+BT_RST_N is wired to PM2 (BT_REG_ON) and stays a comment until the
+binding describes a reset line.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts     | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -630,6 +630,15 @@
+ 	pinctrl-0 = <&uart1_pg_pins>, <&uart1_pg_rts_cts_pins>;
+ 	uart-has-rtscts;
+ 	status = "okay";
++
++	bluetooth {
++		compatible = "aic,aic8800d80-bt";
++		device-wakeup-gpios = <&r_pio 1 3 GPIO_ACTIVE_HIGH>; /* PM3 */
++		/* reset-gpios = <&r_pio 1 2 GPIO_ACTIVE_LOW>; */
++		interrupts-extended = <&r_pio 1 4 IRQ_TYPE_EDGE_RISING>; /* PM4 */
++		interrupt-names = "host-wakeup";
++		wakeup-source;
++	};
+ };
+ 
+ &usbphy {

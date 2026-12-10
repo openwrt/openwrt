@@ -176,7 +176,8 @@ TARGET_DEVICES += radxa_cubie-a5e
 define Device/xunlong_orangepi-4-pro
   DEVICE_VENDOR := Xunlong
   DEVICE_MODEL := Orange Pi 4 Pro
-  DEVICE_PACKAGES := kmod-rtc-hym8563
+  DEVICE_PACKAGES := aic8800d80-firmware kmod-aic8800-sdio-uartbt \
+	kmod-btaic kmod-rtc-hym8563 wpad-basic-mbedtls
   $(Device/sun60i-a733)
 endef
 TARGET_DEVICES += xunlong_orangepi-4-pro
