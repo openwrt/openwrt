@@ -42,10 +42,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	old_active = sdata->vif.active_links;
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -3050,6 +3050,53 @@ static void ieee80211_csa_switch_work(st
- 	ieee80211_sta_reset_conn_monitor(sdata);
+@@ -2910,6 +2910,25 @@ void ieee80211_send_4addr_nullfunc(struc
  }
  
+ /* spectrum management related things */
 +static bool ieee80211_sta_csa_block_link(struct ieee80211_link_data *link)
 +{
 +	struct ieee80211_sub_if_data *sdata = link->sdata;
@@ -65,6 +65,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	return false;
 +}
 +
+ static void ieee80211_csa_switch_work(struct wiphy *wiphy,
+ 				      struct wiphy_work *work)
+ {
+@@ -3050,6 +3069,34 @@ static void ieee80211_csa_switch_work(st
+ 	ieee80211_sta_reset_conn_monitor(sdata);
+ }
+ 
 +/*
 + * Another link that still waits under Channel Switch Mode 1 keeps the
 + * interface TX block, or takes the block of its own link where it can.

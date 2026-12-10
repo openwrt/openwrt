@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -8337,7 +8337,8 @@ static int ieee80211_ttlm_set_links(stru
+@@ -8397,7 +8397,8 @@ static int ieee80211_ttlm_set_links(stru
  	}
  
  	/* If there is an active negotiated TTLM, it should be discarded by
@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 */
  	if (sdata->vif.neg_ttlm.valid && !keep_neg) {
  		memset(&sdata->vif.neg_ttlm, 0, sizeof(sdata->vif.neg_ttlm));
-@@ -8370,7 +8371,7 @@ static int ieee80211_ttlm_set_links(stru
+@@ -8430,7 +8431,7 @@ static int ieee80211_ttlm_set_links(stru
  	}
  
  	sdata->vif.suspended_links = suspended_links;
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		changed |= BSS_CHANGED_MLD_TTLM;
  
  	ieee80211_vif_cfg_change_notify(sdata, changed);
-@@ -9186,6 +9187,7 @@ static int ieee80211_apply_neg_ttlm(stru
+@@ -9246,6 +9247,7 @@ static int ieee80211_apply_neg_ttlm(stru
  				    struct ieee80211_neg_ttlm neg_ttlm)
  {
  	u16 new_active_links, new_dormant_links, new_suspended_links;
@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 map = ieee80211_neg_ttlm_links(&neg_ttlm);
  	int ret;
  
-@@ -9199,15 +9201,17 @@ static int ieee80211_apply_neg_ttlm(stru
+@@ -9259,15 +9261,17 @@ static int ieee80211_apply_neg_ttlm(stru
  	new_suspended_links =
  		(~map & sdata->vif.valid_links) & ~sdata->vif.dormant_links;
  	new_dormant_links = sdata->vif.dormant_links | new_suspended_links;
