@@ -1,0 +1,22 @@
+From f331b73786e5676d2d10db5496463247bb768bd0 Mon Sep 17 00:00:00 2001
+From: Peter Chiu <chui-hao.chiu@mediatek.com>
+Date: Mon, 13 Feb 2023 11:03:53 +0800
+Subject: [PATCH] hostapd: 6 GHz band does not require DFS
+
+6 GHz operation does not use radar DFS. Skip DFS requirement checks when
+the operating frequency is in the 6 GHz band.
+
+Signed-off-by: Peter Chiu <chui-hao.chiu@mediatek.com>
+---
+ src/ap/dfs.c | 1 +
+ 1 file changed, 1 insertion(+)
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1776,6 +1776,7 @@ int hostapd_is_dfs_required(struct hostapd_iface *iface)
+ 	if ((!(iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD) &&
+ 	     !iface->conf->ieee80211h) ||
+ 	    !iface->current_mode ||
++	    is_6ghz_freq(iface->freq) ||
+ 	    iface->current_mode->mode != HOSTAPD_MODE_IEEE80211A)
+ 		return 0;
+ 
