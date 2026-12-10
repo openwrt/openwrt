@@ -58,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +++ b/src/ap/beacon.c
 @@ -691,6 +691,12 @@ static u8 * hostapd_eid_max_cs_time(stru
  	 */
- 	switch_time = USEC_TO_TU(1000 * 1000) + 2 * hapd->iconf->beacon_int;
+ 	switch_time = USEC_TO_TU(2 * 1000 * 1000) + 2 * hapd->iconf->beacon_int;
  
 +	/* The first Beacon frame on a DFS channel follows the CAC that the
 +	 * driver runs after the switch */
