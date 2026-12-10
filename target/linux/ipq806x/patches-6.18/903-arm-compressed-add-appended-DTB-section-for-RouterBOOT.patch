@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Henry Sihombing <blinkstar88@gmail.com>
+Date: Thu, 10 Dec 2026 17:38:00 +0700
+Subject: [PATCH] arm: compressed: add appended DTB section for MikroTik RouterBOOT
+
+MikroTik RouterBOOT on IPQ806x only starts an ELF image and does not
+pass a DTB. Reserve a 1 MiB .appended_dtb section after _edata in the
+decompressor ELF, so the image build can store the DTB there with:
+
+  objcopy --set-section-flags=.appended_dtb=alloc,contents \
+	--update-section .appended_dtb=<board>.dtb vmlinux
+
+The existing CONFIG_ARM_APPENDED_DTB code then finds it at _edata.
+Guarded by a new Kconfig symbol, so zImage builds for other ipq806x
+subtargets are unchanged.
+
+Based on the ipq40xx patch by Robert Marko (301-arm-compressed-add-
+appended-DTB-section.patch).
+---
+ arch/arm/boot/compressed/vmlinux.lds.S | 13 ++++++++++++-
+ arch/arm/mach-qcom/Kconfig             | 14 ++++++++++++++
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+--- a/arch/arm/boot/compressed/vmlinux.lds.S
++++ b/arch/arm/boot/compressed/vmlinux.lds.S
+@@ -103,6 +103,17 @@ SECTIONS
+ 
+   _edata = .;
+ 
++#ifdef CONFIG_ARCH_QCOM_IPQ806X_MIKROTIK_ROUTERBOOT
++  .appended_dtb : {
++    /* leave space for appended DTB */
++    . += 0x100000;
++  }
++
++  _edata_dtb = .;
++#else
++  _edata_dtb = _edata;
++#endif
++
+   /*
+    * The image_end section appears after any additional loadable sections
+    * that the linker may decide to insert in the binary image.  Having
+@@ -140,4 +151,4 @@ SECTIONS
+ 
+   ARM_ASSERTS
+ }
+-ASSERT(_edata_real == _edata, "error: zImage file size is incorrect");
++ASSERT(_edata_real == _edata_dtb, "error: zImage file size is incorrect");
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -21,4 +21,18 @@ config ARCH_QCOM_RESERVE_SMEM
+ 	  Reserve 2MB at the beginning of the System RAM for shared mem.
+ 	  This is required on IPQ40xx, MSM8x60 and MSM8960 platforms.
+ 
++config ARCH_QCOM_IPQ806X_MIKROTIK_ROUTERBOOT
++	bool "Support booting IPQ806x from MikroTik RouterBOOT"
++	depends on ARM_APPENDED_DTB
++	help
++	  MikroTik RouterBOOT on IPQ806x (RB3011) can only start an ELF
++	  image and neither passes a DTB nor valid ATAGs.
++
++	  Reserve an .appended_dtb section in the decompressor ELF
++	  (arch/arm/boot/compressed/vmlinux), so the DTB can be stored in
++	  it with objcopy, and extend the IPQ806x watchdog left running by
++	  the bootloader to 30 seconds before the kernel is decompressed.
++
++	  Say N unless you build an image for a RouterBOOT based board.
++
+ endif

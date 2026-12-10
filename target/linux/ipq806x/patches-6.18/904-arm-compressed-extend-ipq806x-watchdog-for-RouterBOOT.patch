@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Henry Sihombing <blinkstar88@gmail.com>
+Date: Thu, 10 Dec 2026 17:38:00 +0700
+Subject: [PATCH] arm: compressed: extend ipq806x watchdog left on by RouterBOOT
+
+RouterBOOT can leave the KPSS watchdog of CPU0 running. If it is
+enabled, restart it with a 30 s timeout before decompressing the
+kernel, so qcom-wdt can take over in time.
+
+Register layout matches the ipq806x aux-loader used by the 22.03 RB3011
+port (Serhii Serhieiev) and qcom-wdt.c (apcs_tmr layout). Based on the
+ipq40xx patch by John Thomson (302-arm-compressed-set-ipq40xx-watchdog-
+to-allow-boot.patch).
+---
+ arch/arm/boot/compressed/head.S | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -642,6 +642,34 @@ not_relocated:	mov	r0, #0
+ 		bic	r4, r4, #1
+ 		blne	cache_on
+ 
++#ifdef CONFIG_ARCH_QCOM_IPQ806X_MIKROTIK_ROUTERBOOT
++/*
++ * MikroTik RouterBOOT may leave the IPQ806x KPSS watchdog running
++ * with a short timeout. If it is enabled, restart it with a 30 seconds
++ * timeout so the kernel has time to decompress, boot and let
++ * drivers/watchdog/qcom-wdt.c take over.
++ * Base from the timer@200a000 node in qcom-ipq8064.dtsi, offsets from
++ * reg_offset_data_apcs_tmr in qcom-wdt.c, sleep clock is 32768 Hz.
++ */
++		.equ	ipq806x_tmr, 0x0200a000
++		movw	r0, #:lower16:ipq806x_tmr
++		movt	r0, #:upper16:ipq806x_tmr
++		ldr	r1, [r0, #0x40]		@ WDT_EN
++		tst	r1, #1
++		beq	1f			@ not running, leave it alone
++		mov	r1, #0
++		str	r1, [r0, #0x40]		@ disable
++		mov	r1, #1
++		str	r1, [r0, #0x38]		@ WDT_RST: restart counter
++		mov	r1, #30
++		lsl	r1, r1, #15		@ 30 s in 32768 Hz ticks
++		str	r1, [r0, #0x4c]		@ WDT_BARK_TIME
++		str	r1, [r0, #0x5c]		@ WDT_BITE_TIME
++		mov	r1, #1
++		str	r1, [r0, #0x40]		@ enable
++1:
++#endif
++
+ /*
+  * The C runtime environment should now be setup sufficiently.
+  * Set up some pointers, and start decompressing.
