@@ -1,0 +1,395 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Edoardo Pinci <epinci@outlook.com>
+Date: Thu, 10 Dec 2026 22:22:00 +0100
+Subject: [PATCH] mt76: mt7996: add independent per-radio LEDs
+
+MT7996 uses one wiphy for up to three radio PHYs, which makes the standard
+mac80211 throughput trigger aggregate traffic across every band. Add an
+optional mt76-owned throughput trigger to each radio PHY and feed it with
+payload-bearing data traffic using the band metadata already present in
+MT7996 TX and RX paths.
+
+Use software blinking and direct hardware brightness control so both TX
+and RX traffic affect the corresponding radio LED. A stopped radio is
+switched off, a running but idle radio is solid on, and traffic uses the
+existing mt76 throughput-to-blink-period table independently of the other
+radios. Stop any previous software blink when entering the idle state.
+Only host-visible traffic is counted; fully hardware-offloaded traffic
+does not pass through these accounting hooks.
+
+Track successful LED registration so DTS-disabled LEDs and failed probes
+can be cleaned up safely. Shut down timers before unregistering triggers,
+and release all per-radio LEDs when device registration fails.
+
+The resulting LED names are mt76-phyN-radio0, mt76-phyN-radio1 and
+mt76-phyN-radio2.
+
+Assisted-by: LLM
+Signed-off-by: Edoardo Pinci <epinci@outlook.com>
+---
+ mac80211.c    | 102 ++++++++++++++++++++++++++++++++++++++++++++++++++++------
+ mt76.h        |  18 +++++++++++
+ mt7996/init.c |  79 ++++++++++++---------------------------------
+ mt7996/mac.c  |   7 ++++
+ 4 files changed, 137 insertions(+), 69 deletions(-)
+
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -157,6 +157,44 @@ static const struct ieee80211_tpt_blink
+ 	{ .throughput = 300 * 1024, .blink_time =  50 },
+ };
+ 
++static void mt76_led_tpt_timer(struct timer_list *timer)
++{
++	struct mt76_phy *phy = container_of(timer, struct mt76_phy,
++					  leds.tpt_timer);
++	u64 traffic = atomic64_read(&phy->leds.tx_bytes) +
++		      atomic64_read(&phy->leds.rx_bytes);
++	u64 delta = traffic - phy->leds.prev_traffic;
++	unsigned long blink_time = mt76_tpt_blink[0].blink_time;
++	u64 throughput;
++	int i;
++
++	phy->leds.prev_traffic = traffic;
++	if (!test_bit(MT76_STATE_RUNNING, &phy->state)) {
++		led_trigger_blink(&phy->leds.tpt_trigger, 0, 1);
++		goto out;
++	}
++
++	if (!delta) {
++		/* A zero off-delay also stops any previous software blink. */
++		led_trigger_blink(&phy->leds.tpt_trigger, 1, 0);
++		goto out;
++	}
++
++	throughput = DIV_ROUND_UP_ULL(delta, 1024 / 8);
++	for (i = ARRAY_SIZE(mt76_tpt_blink) - 1; i >= 0; i--) {
++		if (throughput > mt76_tpt_blink[i].throughput) {
++			blink_time = mt76_tpt_blink[i].blink_time;
++			break;
++		}
++	}
++
++	led_trigger_blink(&phy->leds.tpt_trigger, blink_time / 2,
++			  blink_time - blink_time / 2);
++
++out:
++	mod_timer(&phy->leds.tpt_timer, round_jiffies(jiffies + HZ));
++}
++
+ struct ieee80211_rate mt76_rates[] = {
+ 	CCK_RATE(0, 10),
+ 	CCK_RATE(1, 20),
+@@ -206,6 +244,7 @@ static int mt76_led_init(struct mt76_phy
+ 	struct mt76_dev *dev = phy->dev;
+ 	struct ieee80211_hw *hw = phy->hw;
+ 	struct device_node *np = dev->dev->of_node;
++	int ret;
+ 
+ 	if (!mt76_led_has_ops(phy))
+ 		return 0;
+@@ -219,7 +258,7 @@ static int mt76_led_init(struct mt76_phy
+ 			return 0;
+ 		}
+ 
+-		if (phy == &dev->phy) {
++		if (phy == &dev->phy || phy->leds.per_phy_tpt) {
+ 			int led_pin;
+ 
+ 			if (!of_property_read_u32(np, "led-sources", &led_pin))
+@@ -232,29 +271,66 @@ static int mt76_led_init(struct mt76_phy
+ 		of_node_put(np);
+ 	}
+ 
+-	snprintf(phy->leds.name, sizeof(phy->leds.name), "mt76-%s",
+-		 wiphy_name(hw->wiphy));
++	if (phy->leds.per_phy_tpt)
++		snprintf(phy->leds.name, sizeof(phy->leds.name),
++			 "mt76-%s-radio%u", wiphy_name(hw->wiphy),
++			 phy->band_idx);
++	else
++		snprintf(phy->leds.name, sizeof(phy->leds.name), "mt76-%s",
++			 wiphy_name(hw->wiphy));
+ 
+ 	phy->leds.cdev.name = phy->leds.name;
+-	phy->leds.cdev.default_trigger =
+-		ieee80211_create_tpt_led_trigger(hw,
++	if (phy->leds.per_phy_tpt) {
++		snprintf(phy->leds.trigger_name, sizeof(phy->leds.trigger_name),
++			 "%s-tpt", phy->leds.name);
++		phy->leds.tpt_trigger.name = phy->leds.trigger_name;
++		ret = led_trigger_register(&phy->leds.tpt_trigger);
++		if (ret)
++			return ret;
++
++		phy->leds.cdev.default_trigger = phy->leds.trigger_name;
++		atomic64_set(&phy->leds.tx_bytes, 0);
++		atomic64_set(&phy->leds.rx_bytes, 0);
++		phy->leds.prev_traffic = 0;
++		timer_setup(&phy->leds.tpt_timer, mt76_led_tpt_timer, 0);
++	} else {
++		phy->leds.cdev.default_trigger =
++			ieee80211_create_tpt_led_trigger(hw,
+ 					IEEE80211_TPT_LEDTRIG_FL_RADIO,
+ 					mt76_tpt_blink,
+ 					ARRAY_SIZE(mt76_tpt_blink));
++	}
+ 
+ 	dev_info(dev->dev,
+ 		"registering led '%s'\n", phy->leds.name);
+ 
+-	return led_classdev_register(dev->dev, &phy->leds.cdev);
++	ret = led_classdev_register(dev->dev, &phy->leds.cdev);
++	if (ret) {
++		if (phy->leds.per_phy_tpt)
++			led_trigger_unregister(&phy->leds.tpt_trigger);
++		return ret;
++	}
++
++	phy->leds.registered = true;
++	if (phy->leds.per_phy_tpt)
++		mod_timer(&phy->leds.tpt_timer, round_jiffies(jiffies + HZ));
++
++	return 0;
+ }
+ 
+-static void mt76_led_cleanup(struct mt76_phy *phy)
++void mt76_led_cleanup(struct mt76_phy *phy)
+ {
+-	if (!mt76_led_has_ops(phy))
++	if (!phy->leds.registered)
+ 		return;
+ 
++	if (phy->leds.per_phy_tpt)
++		timer_shutdown_sync(&phy->leds.tpt_timer);
+ 	led_classdev_unregister(&phy->leds.cdev);
++	if (phy->leds.per_phy_tpt)
++		led_trigger_unregister(&phy->leds.tpt_trigger);
++	phy->leds.registered = false;
+ }
++EXPORT_SYMBOL_GPL(mt76_led_cleanup);
+ 
+ static void mt76_init_stream_cap(struct mt76_phy *phy,
+ 				 struct ieee80211_supported_band *sband,
+@@ -598,8 +674,11 @@ int mt76_register_phy(struct mt76_phy *p
+ 
+ 	if ((void *)phy == phy->hw->priv) {
+ 		ret = ieee80211_register_hw(phy->hw);
+-		if (ret)
++		if (ret) {
++			if (IS_ENABLED(CONFIG_MT76_LEDS))
++				mt76_led_cleanup(phy);
+ 			return ret;
++		}
+ 	}
+ 
+ 	set_bit(MT76_STATE_REGISTERED, &phy->state);
+@@ -856,8 +935,11 @@ int mt76_register_device(struct mt76_dev
+ 	}
+ 
+ 	ret = ieee80211_register_hw(hw);
+-	if (ret)
++	if (ret) {
++		if (IS_ENABLED(CONFIG_MT76_LEDS))
++			mt76_led_cleanup(phy);
+ 		return ret;
++	}
+ 
+ 	WARN_ON(mt76_worker_setup(hw, &dev->tx_worker, NULL, "tx"));
+ 	set_bit(MT76_STATE_REGISTERED, &phy->state);
+--- a/mt76.h
++++ b/mt76.h
+@@ -1029,7 +1029,15 @@ struct mt76_phy {
+ 
+ 	struct {
+ 		struct led_classdev cdev;
++		struct led_trigger tpt_trigger;
++		struct timer_list tpt_timer;
++		atomic64_t tx_bytes;
++		atomic64_t rx_bytes;
++		u64 prev_traffic;
+ 		char name[32];
++		char trigger_name[36];
++		bool per_phy_tpt;
++		bool registered;
+ 		bool al;
+ 		u8 pin;
+ 	} leds;
+@@ -1433,6 +1441,7 @@ struct mt76_dev *mt76_alloc_device(struc
+ int mt76_register_device(struct mt76_dev *dev, bool vht,
+ 			 struct ieee80211_rate *rates, int n_rates);
+ void mt76_unregister_device(struct mt76_dev *dev);
++void mt76_led_cleanup(struct mt76_phy *phy);
+ void mt76_free_device(struct mt76_dev *dev);
+ void mt76_reset_device(struct mt76_dev *dev);
+ void mt76_unregister_phy(struct mt76_phy *phy);
+@@ -1447,6 +1456,15 @@ int mt76_register_phy(struct mt76_phy *p
+ struct mt76_phy *mt76_vif_phy(struct ieee80211_hw *hw,
+ 			      struct ieee80211_vif *vif);
+ 
++static inline void mt76_led_tpt_activity(struct mt76_phy *phy,
++				       unsigned int bytes, bool tx)
++{
++	if (!IS_ENABLED(CONFIG_MT76_LEDS) || !phy->leds.per_phy_tpt)
++		return;
++
++	atomic64_add(bytes, tx ? &phy->leds.tx_bytes : &phy->leds.rx_bytes);
++}
++
+ struct dentry *mt76_register_debugfs_fops(struct mt76_phy *phy,
+ 					  const struct file_operations *ops);
+ static inline struct dentry *mt76_register_debugfs(struct mt76_dev *dev)
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -295,72 +295,27 @@ static int mt7996_thermal_init(struct mt
+ 	return 0;
+ }
+ 
+-static void mt7996_led_set_config(struct led_classdev *led_cdev,
+-				  u8 delay_on, u8 delay_off)
++static void mt7996_led_set_brightness(struct led_classdev *led_cdev,
++				    enum led_brightness brightness)
+ {
+ 	struct mt7996_dev *dev;
+ 	struct mt76_phy *mphy;
+-	u32 val;
++	u32 val = MT_LED_CTRL_KICK;
+ 
+ 	mphy = container_of(led_cdev, struct mt76_phy, leds.cdev);
+ 	dev = container_of(mphy->dev, struct mt7996_dev, mt76);
+ 
+-	/* select TX blink mode, 2: only data frames */
+-	mt76_rmw_field(dev, MT_TMAC_TCR0(mphy->band_idx), MT_TMAC_TCR0_TX_BLINK, 2);
+-
+-	/* enable LED */
+ 	mt76_wr(dev, MT_LED_EN(mphy->band_idx), 1);
+ 
+-	/* set LED Tx blink on/off time */
+-	val = FIELD_PREP(MT_LED_TX_BLINK_ON_MASK, delay_on) |
+-	      FIELD_PREP(MT_LED_TX_BLINK_OFF_MASK, delay_off);
+-	mt76_wr(dev, MT_LED_TX_BLINK(mphy->band_idx), val);
+-
+-	/* turn LED off */
+-	if (delay_off == 0xff && delay_on == 0x0) {
+-		val = MT_LED_CTRL_POLARITY | MT_LED_CTRL_KICK;
+-	} else {
+-		/* control LED */
+-		val = MT_LED_CTRL_BLINK_MODE | MT_LED_CTRL_KICK;
+-		if (mphy->band_idx == MT_BAND1)
+-			val |= MT_LED_CTRL_BLINK_BAND_SEL;
+-	}
+-
+-	if (mphy->leds.al)
++	if (!brightness)
+ 		val |= MT_LED_CTRL_POLARITY;
++	if (mphy->leds.al)
++		val ^= MT_LED_CTRL_POLARITY;
+ 
+ 	mt76_wr(dev, MT_LED_CTRL(mphy->band_idx), val);
+ 	mt76_clear(dev, MT_LED_CTRL(mphy->band_idx), MT_LED_CTRL_KICK);
+ }
+ 
+-static int mt7996_led_set_blink(struct led_classdev *led_cdev,
+-				unsigned long *delay_on,
+-				unsigned long *delay_off)
+-{
+-	u16 delta_on = 0, delta_off = 0;
+-
+-#define HW_TICK		10
+-#define TO_HW_TICK(_t)	(((_t) > HW_TICK) ? ((_t) / HW_TICK) : HW_TICK)
+-
+-	if (*delay_on)
+-		delta_on = TO_HW_TICK(*delay_on);
+-	if (*delay_off)
+-		delta_off = TO_HW_TICK(*delay_off);
+-
+-	mt7996_led_set_config(led_cdev, delta_on, delta_off);
+-
+-	return 0;
+-}
+-
+-static void mt7996_led_set_brightness(struct led_classdev *led_cdev,
+-				      enum led_brightness brightness)
+-{
+-	if (!brightness)
+-		mt7996_led_set_config(led_cdev, 0, 0xff);
+-	else
+-		mt7996_led_set_config(led_cdev, 0xff, 0);
+-}
+-
+ static void __mt7996_init_txpower(struct mt7996_phy *phy,
+ 				  struct ieee80211_supported_band *sband)
+ {
+@@ -482,6 +437,11 @@ mt7996_init_wiphy_band(struct ieee80211_
+ 	mt7996_set_stream_vht_txbf_caps(phy);
+ 	mt7996_set_stream_he_eht_caps(phy);
+ 	mt7996_init_txpower(phy);
++
++	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
++		phy->mt76->leds.cdev.brightness_set = mt7996_led_set_brightness;
++		phy->mt76->leds.per_phy_tpt = true;
++	}
+ }
+ 
+ static void
+@@ -575,12 +535,6 @@ mt7996_init_wiphy(struct ieee80211_hw *h
+ 	hw->beacon_lead = MT7996_PRE_TBTT_US;
+ 	wiphy->txq_memory_limit = 32 << 20; /* 32 MiB */
+ 
+-	/* init led callbacks */
+-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
+-		dev->mphy.leds.cdev.brightness_set = mt7996_led_set_brightness;
+-		dev->mphy.leds.cdev.blink_set = mt7996_led_set_blink;
+-	}
+-
+ 	wiphy->max_scan_ssids = 4;
+ 	wiphy->max_scan_ie_len = IEEE80211_MAX_DATA_LEN;
+ 
+@@ -821,8 +775,12 @@ error:
+ static void
+ mt7996_unregister_phy(struct mt7996_phy *phy)
+ {
+-	if (phy)
+-		mt7996_unregister_thermal(phy);
++	if (!phy)
++		return;
++
++	if (IS_ENABLED(CONFIG_MT76_LEDS))
++		mt76_led_cleanup(phy->mt76);
++	mt7996_unregister_thermal(phy);
+ }
+ 
+ static void mt7996_init_work(struct work_struct *work)
+@@ -1903,6 +1861,9 @@ unregister:
+ 		mt7996_unregister_thermal(phy);
+ 	mt76_unregister_device(&dev->mt76);
+ stop_hw:
++	if (IS_ENABLED(CONFIG_MT76_LEDS))
++		mt7996_for_each_phy(dev, phy)
++			mt76_led_cleanup(phy->mt76);
+ 	mt7996_stop_hardware(dev);
+ 
+ 	return ret;
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -647,6 +647,9 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
+ 		}
+ 	}
+ 
++	if (hdr_trans || ieee80211_is_data_present(fc))
++		mt76_led_tpt_activity(mphy, skb->len, false);
++
+ 	if (!status->wcid || !ieee80211_is_data_qos(fc))
+ 		return 0;
+ 
+@@ -1011,6 +1014,10 @@ void mt7996_mac_write_txwi(struct mt7996
+ 		band_idx = mlink->band_idx;
+ 	}
+ 
++	if ((is_8023 || ieee80211_is_data_present(hdr->frame_control)) &&
++	    mt7996_band_valid(dev, band_idx) && dev->mt76.phys[band_idx])
++		mt76_led_tpt_activity(dev->mt76.phys[band_idx], skb->len, true);
++
+ 	if (inband_disc) {
+ 		p_fmt = MT_TX_TYPE_FW;
+ 		q_idx = MT_LMAC_ALTX0;
