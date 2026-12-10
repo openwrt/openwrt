@@ -40,11 +40,20 @@ of its association link, and an SA Query Request on any of its links
 meets it, since the request for a link that is not active goes on
 another link.
 
+A station switches at the announced time, and the driver reports the end of
+the switch later, after the CAC of a DFS channel up to minutes later. An SA
+Query Request that arrives in this time also meets the deadline. hostapd
+does not know the TBTT of the link, so it counts a request from the first
+time at which the count can end.
+The station can have sent a request on the switching link itself before its
+own switch, so such a request counts only if the driver is on the new
+channel.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1491,27 +1491,22 @@ void hostapd_event_ch_switch(struct host
+@@ -1491,27 +1491,27 @@ void hostapd_event_ch_switch(struct host
  	    !(hapd->iface->drv_flags2 &
  	      WPA_DRIVER_FLAGS2_SA_QUERY_OFFLOAD_AP)) {
  		struct sta_info *sta;
@@ -67,6 +76,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				hostapd_ocv_csa_deadline_stop(hapd, sta);
 +				sta->post_csa_sa_query_pending = 1;
 +				continue;
++			}
++
++			if (sta->csa_sa_query_received) {
++				hostapd_ocv_csa_deadline_stop(hapd, sta);
++				continue;
  			}
 -		}
  
@@ -82,7 +96,37 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_OCV */
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2269,6 +2269,10 @@ static void hostapd_adv_ttlm_update(stru
+@@ -1054,29 +1054,12 @@ static void hostapd_cs_target_time_arm(s
+ 		return;
+ 	}
+ 
+-	os_get_reltime(&hapd->cs_start);
+ 	usec = (hapd->cs_count + 1) * hapd->iconf->beacon_int * 1024;
+ 	eloop_register_timeout(usec / 1000000, usec % 1000000,
+ 			       hostapd_cs_target_time, hapd, NULL);
+ }
+ 
+ 
+-/* The count for a frame whose counters the driver does not write. Without the
+- * TBTT of the link it can be one off. */
+-u8 hostapd_cs_count_estimate(struct hostapd_data *hapd)
+-{
+-	struct os_reltime now, age;
+-	unsigned int passed;
+-
+-	os_get_reltime(&now);
+-	os_reltime_sub(&now, &hapd->cs_start, &age);
+-	passed = (age.sec * 1000000ULL + age.usec) /
+-		(hapd->iconf->beacon_int * 1024);
+-
+-	return passed < hapd->cs_count ? hapd->cs_count - passed : 1;
+-}
+-
+-
+ static void hostapd_cs_target_time_cancel(struct hostapd_data *hapd)
+ {
+ 	eloop_cancel_timeout(hostapd_cs_target_time, hapd, NULL);
+@@ -2269,6 +2252,10 @@ static void hostapd_adv_ttlm_update(stru
  		hostapd_mld_crit_update_start(hapd);
  	hostapd_mld_beacons_update(hapd);
  	hostapd_ubus_notify_adv_ttlm(hapd);
@@ -93,7 +137,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2632,10 +2636,6 @@ void hostapd_free_hapd_data(struct hosta
+@@ -2632,10 +2619,6 @@ void hostapd_free_hapd_data(struct hosta
  #endif /* CONFIG_NO_RRM */
  	fils_hlp_deinit(hapd);
  
@@ -104,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */
-@@ -6563,7 +6563,9 @@ void hostapd_new_assoc_sta(struct hostap
+@@ -6563,7 +6546,9 @@ void hostapd_new_assoc_sta(struct hostap
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -115,7 +159,41 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_P2P
  	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
-@@ -8229,24 +8231,90 @@ void hostapd_periodic_iface(struct hosta
+@@ -7224,6 +7209,22 @@ void hostapd_cleanup_cs_params(struct ho
+ }
+ 
+ 
++/* The count for a frame whose counters the driver does not write. Without the
++ * TBTT of the link it can be one off. */
++u8 hostapd_cs_count_estimate(struct hostapd_data *hapd)
++{
++	struct os_reltime now, age;
++	unsigned int passed;
++
++	os_get_reltime(&now);
++	os_reltime_sub(&now, &hapd->cs_start, &age);
++	passed = (age.sec * 1000000ULL + age.usec) /
++		(hapd->iconf->beacon_int * 1024);
++
++	return passed < hapd->cs_count ? hapd->cs_count - passed : 1;
++}
++
++
+ void hostapd_chan_switch_config(struct hostapd_data *hapd,
+ 				struct hostapd_freq_params *freq_params)
+ {
+@@ -7433,6 +7434,10 @@ static int hostapd_switch_channel_start(
+ 		return ret;
+ 	}
+ 
++#ifdef CONFIG_OCV
++	hostapd_ocv_csa_start(hapd);
++#endif /* CONFIG_OCV */
++	os_get_reltime(&hapd->cs_start);
+ 	ret = hostapd_drv_switch_channel(hapd, settings);
+ 	free_beacon_data(&settings->beacon_csa);
+ 	free_beacon_data(&settings->beacon_after);
+@@ -8229,24 +8234,140 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV
@@ -124,7 +202,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +					     void *timeout_ctx)
  {
  	struct hostapd_data *hapd = eloop_ctx;
--	struct sta_info *sta;
 +	struct sta_info *sta = timeout_ctx;
 +
 +	sta->post_csa_sa_query = 0;
@@ -134,8 +211,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	ap_sta_disconnect(hapd, sta, sta->addr,
 +			  WLAN_REASON_PREV_AUTH_NOT_VALID);
 +}
- 
--	wpa_printf(MSG_DEBUG, "OCV: Post-CSA SA Query initiation check");
++
 +
 +void hostapd_ocv_csa_deadline_start(struct hostapd_data *hapd,
 +				    struct sta_info *sta)
@@ -155,7 +231,58 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	sta->post_csa_sa_query = 0;
 +	sta->post_csa_sa_query_pending = 0;
++	sta->csa_sa_query_received = 0;
 +	eloop_cancel_timeout(hostapd_ocv_csa_sa_query_timeout, hapd, sta);
++}
++
++
++void hostapd_ocv_csa_start(struct hostapd_data *hapd)
++{
+ 	struct sta_info *sta;
+ 
+-	wpa_printf(MSG_DEBUG, "OCV: Post-CSA SA Query initiation check");
++	for (sta = hapd->sta_list; sta; sta = sta->next)
++		sta->csa_sa_query_received = 0;
++}
++
++
++static bool hostapd_cs_on_target(struct hostapd_data *hapd,
++				 const struct wpa_channel_info *ci)
++{
++	const struct hostapd_freq_params *params = &hapd->cs_freq_params;
++	int width = params->bandwidth ? params->bandwidth : 20;
++	int center_freq1 = params->center_freq1;
++
++	if (!center_freq1)
++		center_freq1 = params->freq + params->sec_channel_offset * 10;
++	if (params->center_freq2)
++		width = 160;
++
++	return (int) ci->frequency == params->freq &&
++		channel_width_to_int(ci->chanwidth) == width &&
++		ci->center_frq1 == center_freq1 &&
++		ci->center_frq2 == params->center_freq2;
++}
++
++
++/* A STA sends the post-CSA SA Query Request after its own switch. The driver
++ * can report the end of the switch later, after a CAC for example. A switch
++ * can end when a Beacon frame with a count of 1 is sent. A request on the
++ * switching link itself shows the new channel only if the driver, on channel
++ * ci, is there already. ci is NULL for a request on a partner link. */
++void hostapd_ocv_csa_sa_query_rx(struct hostapd_data *hapd,
++				 struct sta_info *sta,
++				 const struct wpa_channel_info *ci)
++{
++	hostapd_ocv_csa_deadline_stop(hapd, sta);
++	if (!hapd->csa_in_progress || hostapd_cs_count_estimate(hapd) > 2 ||
++	    (ci && !hostapd_cs_on_target(hapd, ci)))
++		return;
++
++	wpa_printf(MSG_DEBUG, "OCV: SA Query Request of " MACSTR
++		   " meets the deadline of the running channel switch",
++		   MAC2STR(sta->addr));
++	sta->csa_sa_query_received = 1;
 +}
 +
 +
@@ -218,7 +345,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -1068,7 +1068,13 @@ void hostapd_periodic_iface(struct hosta
+@@ -1068,7 +1068,17 @@ void hostapd_periodic_iface(struct hosta
  int hostapd_owe_trans_get_info(struct hostapd_data *hapd);
  bool hostapd_owe_trans_static(struct hostapd_bss_config *conf);
  void hostapd_owe_update_trans(struct hostapd_iface *iface);
@@ -227,6 +354,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				    struct sta_info *sta);
 +void hostapd_ocv_csa_deadline_stop(struct hostapd_data *hapd,
 +				   struct sta_info *sta);
++void hostapd_ocv_csa_start(struct hostapd_data *hapd);
++void hostapd_ocv_csa_sa_query_rx(struct hostapd_data *hapd,
++				 struct sta_info *sta,
++				 const struct wpa_channel_info *ci);
 +bool hostapd_ocv_sta_link_disabled(struct hostapd_data *hapd,
 +				   struct sta_info *sta);
 +void hostapd_ocv_csa_links_update(struct hostapd_data *hapd);
@@ -247,7 +378,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11_shared.c
 +++ b/src/ap/ieee802_11_shared.c
-@@ -339,8 +339,19 @@ void ieee802_11_sa_query_action(struct h
+@@ -277,6 +277,9 @@ void ieee802_11_sa_query_action(struct h
+ 	const u8 *sa = mgmt->sa;
+ 	const u8 action_type = mgmt->u.action.u.sa_query_resp.action;
+ 	const u8 *trans_id = mgmt->u.action.u.sa_query_resp.trans_id;
++#ifdef CONFIG_OCV
++	struct wpa_channel_info ci = {};
++#endif /* CONFIG_OCV */
+ 
+ 	if (((const u8 *) mgmt) + len <
+ 	    mgmt->u.action.u.sa_query_resp.variable) {
+@@ -297,7 +300,6 @@ void ieee802_11_sa_query_action(struct h
+ #ifdef CONFIG_OCV
+ 	if (sta && wpa_auth_uses_ocv(sta->wpa_sm)) {
+ 		struct ieee802_11_elems elems;
+-		struct wpa_channel_info ci;
+ 		int tx_chanwidth;
+ 		int tx_seg1_idx;
+ 		size_t ies_len;
+@@ -339,8 +341,21 @@ void ieee802_11_sa_query_action(struct h
  #endif /* CONFIG_OCV */
  
  	if (action_type == WLAN_SA_QUERY_REQUEST) {
@@ -262,8 +411,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			 * association link, and a request on any link meets it */
 +			assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta,
 +							     &assoc_hapd);
-+			hostapd_ocv_csa_deadline_stop(assoc_hapd,
-+						      assoc_sta ? assoc_sta : sta);
++			hostapd_ocv_csa_sa_query_rx(assoc_hapd,
++						    assoc_sta ? assoc_sta : sta,
++						    assoc_hapd == hapd ?
++						    &ci : NULL);
 +		}
 +#endif /* CONFIG_OCV */
  		ieee802_11_send_sa_query_resp(hapd, sa, trans_id);
@@ -283,12 +434,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -188,6 +188,8 @@ struct sta_info {
+@@ -188,6 +188,10 @@ struct sta_info {
  	unsigned int external_dh_updated:1;
  	unsigned int post_csa_sa_query:1;
  	unsigned int deauth_follows_disassoc:1;
 +	/* channel switch of a link that a mapping disabled for the STA */
 +	unsigned int post_csa_sa_query_pending:1;
++	/* SA Query Request at the end of a running channel switch */
++	unsigned int csa_sa_query_received:1;
  
  	u16 auth_alg;
  
