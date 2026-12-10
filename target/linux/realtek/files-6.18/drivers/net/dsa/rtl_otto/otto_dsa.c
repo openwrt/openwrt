@@ -73,9 +73,10 @@ static enum dsa_tag_protocol otto_dsa_get_tag_protocol(struct dsa_switch *ds,
 static void otto_dsa_83xx_mc_pmasks_setup(struct otto_dsa_priv *priv)
 {
 	/* RTL8380 and RTL8390 use an index into the portmask table to set the
-	 * unknown multicast, broadcast and unknown unicast portmasks. ALL_PORTS
-	 * for broadcast and UNKN_MC include the CPU port. FRONT_PORTS does not,
-	 * so that unknown unicast is not sent to the CPU.
+	 * unknown multicast, broadcast and unknown unicast portmasks, which the
+	 * flood flags of the bridge ports change. ALL_PORTS for broadcast and
+	 * UNKN_MC include the CPU port. FRONT_PORTS does not, so that unknown
+	 * unicast is not sent to the CPU.
 	 * On RTL93XX, the portmasks are directly set in the profile and in
 	 * L2_UNKN_UC_FLD_PMSK, see e.g. rtl9300_vlan_profile_setup
 	 */
@@ -526,7 +527,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		otto_dsa_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
 	}
 
-	if (priv->r->l2_enable_flood)
+	if ((flags.mask & BR_FLOOD) && priv->r->l2_enable_flood)
 		priv->r->l2_enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
 
 	/* Trap frames with an unknown source address on a locked port to the
@@ -537,10 +538,10 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
-	if (priv->r->l2_enable_mcast_flood)
+	if ((flags.mask & BR_MCAST_FLOOD) && priv->r->l2_enable_mcast_flood)
 		priv->r->l2_enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
 
-	if (priv->r->l2_enable_bcast_flood)
+	if ((flags.mask & BR_BCAST_FLOOD) && priv->r->l2_enable_bcast_flood)
 		priv->r->l2_enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
 
 	if (flags.mask & BR_ISOLATED) {

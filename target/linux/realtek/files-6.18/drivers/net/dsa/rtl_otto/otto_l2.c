@@ -252,6 +252,33 @@ bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2
 	return e->valid && otto_l2_seed_match(entry, seed);
 }
 
+static void otto_l2_flood_set(struct otto_dsa_priv *priv, int idx, int port, bool enable)
+{
+	u64 portmask = priv->r->l2_read_mcast_pmask(idx);
+
+	if (enable)
+		portmask |= BIT_ULL(port);
+	else
+		portmask &= ~BIT_ULL(port);
+
+	priv->r->l2_write_mcast_pmask(idx, portmask);
+}
+
+void otto_l2_enable_flood(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	otto_l2_flood_set(priv, MC_PMASK_FRONT_PORTS_IDX, port, enable);
+}
+
+void otto_l2_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	otto_l2_flood_set(priv, MC_PMASK_UNKN_MC_IDX, port, enable);
+}
+
+void otto_l2_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	otto_l2_flood_set(priv, MC_PMASK_ALL_PORTS_IDX, port, enable);
+}
+
 /* Whether an L3 next hop can forward to the entry at L2 index @idx */
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
 {
@@ -519,11 +546,12 @@ void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv)
 
 void otto_l2_838x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable)
 {
-	/* Limit learning to maximum: 16k entries */
+	/* Limit learning to maximum: 16k entries, after that just flood (bits 0-1) */
 
 	/* Force the write, as with the old read/modify/write accessors. */
 	regmap_write_bits(priv->map, RTL838X_L2_PORT_LRN_CONSTRT + (port << 2),
-			  0x3fff << 2, enable ? (0x3fff << 2) : 0);
+			  0x3fff << 2 | 0x3,
+			  (enable ? 0x3fff << 2 : 0) | OTTO_L2_ACTION_FORWARD);
 }
 
 void otto_l2_838x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
@@ -541,22 +569,6 @@ void otto_l2_838x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action
 	regmap_write_bits(priv->map, RTL838X_L2_PORT_LM_ACT(port),
 			  RTL83XX_L2_UC_LM_ACT_MASK,
 			  action & RTL83XX_L2_UC_LM_ACT_MASK);
-}
-
-void otto_l2_838x_enable_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
-	enum otto_l2_action action = enable ? OTTO_L2_ACTION_FORWARD : OTTO_L2_ACTION_DROP;
-
-	regmap_write_bits(priv->map, RTL838X_L2_PORT_LRN_CONSTRT + (port << 2),
-			  GENMASK(1, 0), action);
-}
-
-void otto_l2_838x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
-}
-
-void otto_l2_838x_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
 }
 
 void otto_l2_838x_set_static_move_action(struct otto_dsa_priv *priv,
@@ -873,10 +885,11 @@ void otto_l2_839x_learning_setup(struct otto_dsa_priv *priv)
 
 void otto_l2_839x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable)
 {
-	/* Limit learning to maximum: 32k entries */
+	/* Limit learning to maximum: 32k entries, after that just flood (bits 0-1) */
 
 	regmap_write_bits(priv->map, RTL839X_L2_PORT_LRN_CONSTRT + (port << 2),
-			  0x7fff << 2, enable ? (0x7fff << 2) : 0);
+			  0x7fff << 2 | 0x3,
+			  (enable ? 0x7fff << 2 : 0) | OTTO_L2_ACTION_FORWARD);
 }
 
 void otto_l2_839x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
@@ -895,22 +908,6 @@ void otto_l2_839x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action
 	regmap_write_bits(priv->map, RTL839X_L2_PORT_LM_ACT(port),
 			  RTL83XX_L2_UC_LM_ACT_MASK,
 			  action & RTL83XX_L2_UC_LM_ACT_MASK);
-}
-
-void otto_l2_839x_enable_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
-	enum otto_l2_action action = enable ? OTTO_L2_ACTION_FORWARD : OTTO_L2_ACTION_DROP;
-
-	regmap_write_bits(priv->map, RTL839X_L2_PORT_LRN_CONSTRT + (port << 2),
-			  GENMASK(1, 0), action);
-}
-
-void otto_l2_839x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
-}
-
-void otto_l2_839x_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
-{
 }
 
 void otto_l2_839x_set_static_move_action(struct otto_dsa_priv *priv,
