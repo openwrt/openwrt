@@ -1,4 +1,5 @@
 REQUIRE_IMAGE_METADATA=1
+RAMFS_COPY_BIN="$RAMFS_COPY_BIN nanddump"
 
 CSMI_SB_MAGIC=0x44113761
 CSMI_SB_SIZE=3942
@@ -88,15 +89,35 @@ almondplus_sb_image() {
 	rm -f "$body"
 }
 
-almondplus_kernel_md5() {
-	local mtd="$1" size="$2" md5
+almondplus_check_boot_nand() {
+	local mtd="$1" name="$2" bad_blocks
 
-	md5=$(
-		set -o pipefail
-		dd if=/dev/mtd"$mtd" bs=2048 iflag=count_bytes,fullblock \
-			count="$size" 2>/dev/null | md5sum
-	) || return 1
-	echo "${md5%% *}"
+	# CSMI descriptors refer to fixed flash offsets. Require known-good
+	# raw boot partitions before relying on the stock loader.
+	if [ -n "$mtd" ] &&
+	   read -r bad_blocks < "/sys/class/mtd/mtd$mtd/bad_blocks" &&
+	   [ "$bad_blocks" = 0 ]; then
+		return 0
+	fi
+
+	echo "Cannot verify a bad-block-free $name partition" >&2
+	return 1
+}
+
+almondplus_read_nand() {
+	local mtd="$1" size="$2" dest="$3"
+
+	nanddump --quiet --omitoob --bb=skipbad --length "$size" \
+		"/dev/mtd$mtd" > "$dest" || return 1
+	[ "$(wc -c < "$dest")" -eq "$size" ]
+}
+
+almondplus_nand_md5() {
+	local mtd="$1" name="$2" size="$3" work="$4"
+
+	almondplus_read_nand "$mtd" "$size" "$work" || return 1
+	almondplus_check_boot_nand "$mtd" "$name" || return 1
+	almondplus_file_md5 "$work"
 }
 
 almondplus_prepare_sb0() (
@@ -105,8 +126,7 @@ almondplus_prepare_sb0() (
 
 	rm -f "$sb.new" || return 1
 	[ -n "$mtd" ] || return 1
-	dd if=/dev/mtd"$mtd" of="$sb" bs=$CSMI_SB_SIZE count=1 2>/dev/null || return 1
-	[ "$(wc -c < "$sb")" -eq "$CSMI_SB_SIZE" ] || return 1
+	almondplus_read_nand "$mtd" "$CSMI_SB_SIZE" "$sb" || return 1
 	magic=$(dd if="$sb" bs=4 count=1 2>/dev/null | hexdump -e '1/4 "%08x"')
 	[ "$magic" = "44113761" ] || return 1
 	size=$(dd if="$sb" bs=4 skip=1 count=1 2>/dev/null | hexdump -e '1/4 "%u"')
@@ -140,13 +160,14 @@ almondplus_prepare_sb0() (
 )
 
 almondplus_fix_sb0() {
-	local mtd="$1" sb="$2" md5 actual try
+	local mtd="$1" sb="$2" readback="$3" md5 actual try
 
 	[ -f "$sb" ] || return 0
 	md5=$(almondplus_file_md5 "$sb") || return 1
 	for try in 1 2 3; do
+		almondplus_check_boot_nand "$mtd" sb0 || return 1
 		if mtd write "$sb" sb0 &&
-		   actual=$(almondplus_kernel_md5 "$mtd" "$CSMI_SB_SIZE") &&
+		   actual=$(almondplus_nand_md5 "$mtd" sb0 "$CSMI_SB_SIZE" "$readback") &&
 		   [ "$actual" = "$md5" ]; then
 			return 0
 		fi
@@ -212,6 +233,7 @@ almondplus_write_root() {
 almondplus_upgrade() {
 	local file="$1" work="$2"
 	local kernel="$work/kernel" sb0="$work/sb0" sb1="$work/sb1"
+	local readback="$work/readback"
 	local size mtd sb0_mtd sb1_mtd md5 actual
 
 	size=$(almondplus_root_size "$file") || return 1
@@ -224,7 +246,13 @@ almondplus_upgrade() {
 	sb0_mtd=$(find_mtd_index sb0)
 	sb1_mtd=$(find_mtd_index sb1)
 	mtd=$(find_mtd_index kernel)
-	[ -n "$sb1_mtd" ] && [ -n "$mtd" ] || return 1
+	command -v nanddump >/dev/null || {
+		echo "nanddump is required to verify Almond+ boot partitions" >&2
+		return 1
+	}
+	almondplus_check_boot_nand "$mtd" kernel || return 1
+	almondplus_check_boot_nand "$sb0_mtd" sb0 || return 1
+	almondplus_check_boot_nand "$sb1_mtd" sb1 || return 1
 	almondplus_prepare_sb0 "$sb0_mtd" "$sb0" || return 1
 	almondplus_sb_image "$sb1" || return 1
 	[ "$(wc -c < "$sb1")" -eq "$CSMI_SB_SIZE" ] || return 1
@@ -234,19 +262,19 @@ almondplus_upgrade() {
 	# Leave the boot partitions alone if the UBI update fails.
 	almondplus_write_root "$file" "$size" || return 1
 	mtd write "$kernel" kernel || return 1
-	if ! actual=$(almondplus_kernel_md5 "$mtd" "$SB_KERNEL_SIZE") ||
+	if ! actual=$(almondplus_nand_md5 "$mtd" kernel "$SB_KERNEL_SIZE" "$readback") ||
 	   [ "$actual" != "$SB_KERNEL_MD5" ]; then
 		echo "kernel readback mismatch, not updating the superblock"
 		return 1
 	fi
 
 	mtd write "$sb1" sb1 || return 1
-	if ! actual=$(almondplus_kernel_md5 "$sb1_mtd" "$CSMI_SB_SIZE") ||
+	if ! actual=$(almondplus_nand_md5 "$sb1_mtd" sb1 "$CSMI_SB_SIZE" "$readback") ||
 	   [ "$actual" != "$md5" ]; then
 		echo "sb1 readback mismatch, not changing the active superblock"
 		return 1
 	fi
-	almondplus_fix_sb0 "$sb0_mtd" "$sb0.new"
+	almondplus_fix_sb0 "$sb0_mtd" "$sb0.new" "$readback"
 }
 
 platform_check_image() {

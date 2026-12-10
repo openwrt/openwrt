@@ -96,6 +96,17 @@ static int g2_rtc_gettime(struct device *dev, struct rtc_time *tm)
 			tm->tm_mon = bcd2bin(mon) - 1;
 			tm->tm_year = bcd2bin(year & 0xff) +
 				      bcd2bin(year >> 8) * 100 - 1900;
+			if ((unsigned int)tm->tm_mon >= 12 ||
+			    tm->tm_mday < 1 ||
+			    tm->tm_mday > rtc_month_days(tm->tm_mon,
+							 tm->tm_year + 1900) ||
+			    tm->tm_hour >= 24 || tm->tm_min >= 60 ||
+			    tm->tm_sec >= 60)
+				return -EINVAL;
+
+			/* The core remaps early years before validating them. */
+			if (tm->tm_year >= 70)
+				rtc_time64_to_tm(rtc_tm_to_time64(tm), tm);
 			return 0;
 		}
 	}

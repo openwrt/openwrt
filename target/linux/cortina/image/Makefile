@@ -23,7 +23,7 @@ define Device/securifi_almondplus
   PAGESIZE := 2048
   KERNEL_SIZE := 6144k
   UBINIZE_OPTS := -E 5
-  DEVICE_PACKAGES := kmod-ath9k kmod-ath10k ath10k-firmware-qca988x
+  DEVICE_PACKAGES := kmod-ath9k kmod-ath10k ath10k-firmware-qca988x nand-utils
 endef
 TARGET_DEVICES += securifi_almondplus
 
