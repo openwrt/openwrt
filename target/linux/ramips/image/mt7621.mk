@@ -2672,6 +2672,15 @@ define Device/netis_n6
 endef
 TARGET_DEVICES += netis_n6
 
+define Device/netis_nc65-v8
+  IMAGE_SIZE := 15680k
+  DEVICE_VENDOR := netis
+  DEVICE_MODEL := NC65
+  DEVICE_VARIANT := V8
+  DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap kmod-ledtrig-network
+endef
+TARGET_DEVICES += netis_nc65-v8
+
 define Device/netis_wf2881
   $(Device/nand)
   $(Device/uimage-lzma-loader)
