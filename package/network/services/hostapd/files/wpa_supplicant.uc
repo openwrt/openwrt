@@ -1171,6 +1171,17 @@ function iface_hostapd_notify(ifname, iface, state)
 	}
 
 	if (!mld) {
+		// The radio only needs to be freed for a station that joins on
+		// another channel. Let the AP side keep its BSS running while the
+		// station is not connected, and pass the channel it authenticates
+		// on, so that hostapd can compare it with its own.
+		if (state == "DISCONNECTED" || state == "SCANNING")
+			msg.keep_ap = true;
+		else if (state == "AUTHENTICATING" && status.frequency) {
+			msg.keep_ap = true;
+			msg.frequency = status.frequency;
+		}
+
 		msg.phy = wpas.data.iface_phy[ifname];
 		if (!msg.phy) {
 			wpas.printf(`no PHY for ifname ${ifname}`);
