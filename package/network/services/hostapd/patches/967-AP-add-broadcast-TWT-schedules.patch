@@ -72,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -2474,6 +2474,25 @@ static bool get_hexstream(const char *va
+@@ -2475,6 +2475,25 @@ static bool get_hexstream(const char *va
  #endif /* CONFIG_TESTING_OPTIONS */
  
  
@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int hostapd_config_fill(struct hostapd_config *conf,
  			       struct hostapd_bss_config *bss,
  			       const char *buf, char *pos, int line)
-@@ -3882,6 +3901,14 @@ static int hostapd_config_fill(struct ho
+@@ -3883,6 +3902,14 @@ static int hostapd_config_fill(struct ho
  		conf->he_op.he_twt_required = atoi(pos);
  	} else if (os_strcmp(buf, "he_twt_responder") == 0) {
  		conf->he_op.he_twt_responder = atoi(pos);
@@ -113,7 +113,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} else if (os_strcmp(buf, "he_rts_threshold") == 0) {
  		conf->he_op.he_rts_threshold = atoi(pos);
  	} else if (os_strcmp(buf, "he_er_su_disable") == 0) {
-@@ -5416,6 +5443,8 @@ static int hostapd_config_fill(struct ho
+@@ -5417,6 +5444,8 @@ static int hostapd_config_fill(struct ho
  				   line, buf, pos);
  			return 1;
  		}
@@ -444,7 +444,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#endif /* CONFIG_IEEE80211AX */
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1042,6 +1042,7 @@ struct hostapd_bss_config {
+@@ -1044,6 +1044,7 @@ struct hostapd_bss_config {
  	bool mld_emlsr;
  	bool mld_emlmr;
  	bool mld_emlsr_one_link;
@@ -452,7 +452,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* EPCS priority access of the AP MLD (IEEE Std 802.11be-2024, 35.16):
  	 * the MLD addresses of the authorized non-AP MLDs, and the EPCS EDCA
-@@ -1068,6 +1069,11 @@ struct hostapd_bss_config {
+@@ -1070,6 +1071,11 @@ struct hostapd_bss_config {
  	bool mld_disabled_link_rx;
  #endif /* CONFIG_TESTING_OPTIONS */
  #endif /* CONFIG_IEEE80211BE */
@@ -464,7 +464,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int mbssid_index;
  
  	bool spp_amsdu;
-@@ -1598,5 +1604,7 @@ int hostapd_config_sp_key_mgmt(const str
+@@ -1619,5 +1625,7 @@ int hostapd_config_sp_key_mgmt(const str
  int hostapd_config_all_key_mgmt(const struct hostapd_bss_config *conf);
  bool hostapd_config_sae_ext_key(const struct hostapd_bss_config *conf);
  bool hostapd_pqc_enabled(const struct hostapd_bss_config *conf);
@@ -577,7 +577,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2462,6 +2462,9 @@ static void hostapd_event_iface_unavaila
+@@ -2455,6 +2455,9 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;

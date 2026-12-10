@@ -114,7 +114,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return ret;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -3113,6 +3113,10 @@ void hostapd_wpa_event(void *ctx, enum w
+@@ -3106,6 +3106,10 @@ void hostapd_wpa_event(void *ctx, enum w
  	case EVENT_ADV_TTLM:
  		hostapd_adv_ttlm_event(hapd, &data->adv_ttlm);
  		break;
@@ -623,7 +623,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
  		return ret;
-@@ -6003,10 +6370,12 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -6000,10 +6367,12 @@ int hostapd_cca_start(struct hostapd_ifa
  		}
  
  		ret = hostapd_drv_switch_color(bss, &settings);

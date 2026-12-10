@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct hostapd_data *bss = iface->bss[i];
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2595,7 +2595,7 @@ static void hostapd_event_color_change(s
+@@ -2588,7 +2588,7 @@ static void hostapd_event_color_change(s
  			 * subsequent beacon rebuilds advertise the new color
  			 * as enabled.
  			 */
@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		bss->cca_in_progress = 0;
-@@ -3039,6 +3039,8 @@ void wpa_supplicant_event(void *ctx, enu
+@@ -3032,6 +3032,8 @@ void wpa_supplicant_event(void *ctx, enu
  					data->bss_color_collision.link_id);
  		wpa_printf(MSG_DEBUG, "BSS color collision on %s",
  			   hapd->conf->iface);
@@ -108,7 +108,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hostapd_cleanup_iface_partial(iface);
  	hostapd_config_free(iface->conf);
-@@ -5124,6 +5131,7 @@ void hostapd_switch_color_timeout_handle
+@@ -5121,6 +5128,7 @@ void hostapd_switch_color_timeout_handle
  	struct hostapd_data *hapd = (struct hostapd_data *) eloop_data;
  	os_time_t delta_t;
  	unsigned int b;
@@ -116,7 +116,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int i, r;
  
  	 /* CCA can be triggered once the handler constantly receives
-@@ -5140,11 +5148,12 @@ void hostapd_switch_color_timeout_handle
+@@ -5137,11 +5145,12 @@ void hostapd_switch_color_timeout_handle
  	 * hostapd_fill_cca_settings()) and any incidental beacon rebuild
  	 * during the CCA countdown carry the correct Disabled=1 state.
  	 */
@@ -131,7 +131,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			break;
  
  		r = (r + 1) % HE_OPERATION_BSS_COLOR_MAX;
-@@ -5154,7 +5163,7 @@ void hostapd_switch_color_timeout_handle
+@@ -5151,7 +5160,7 @@ void hostapd_switch_color_timeout_handle
  		/* There are no free colors so turn BSS coloring off */
  		wpa_printf(MSG_INFO,
  			   "No free colors left, turning off BSS coloring");
@@ -140,7 +140,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hapd->iface->conf->he_op.he_bss_color = os_random() % 63 + 1;
  		for (b = 0; b < hapd->iface->num_bss; b++)
  			ieee802_11_set_beacon(hapd->iface->bss[b]);
-@@ -5187,6 +5196,132 @@ void hostapd_switch_color_timeout_handle
+@@ -5184,6 +5193,132 @@ void hostapd_switch_color_timeout_handle
  }
  
  
@@ -273,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  bool hostapd_is_cca_in_progress(struct hostapd_iface *iface)
  {
  	size_t i;
-@@ -5210,7 +5345,6 @@ void hostapd_switch_color(struct hostapd
+@@ -5207,7 +5342,6 @@ void hostapd_switch_color(struct hostapd
  	if (os_get_reltime(&now))
  		return;
  

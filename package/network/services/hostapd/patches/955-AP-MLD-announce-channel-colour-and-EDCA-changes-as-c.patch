@@ -515,7 +515,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_force_channel_switch(struct hostapd_iface *iface,
  				 struct csa_settings *settings)
  {
-@@ -7078,10 +7309,23 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7075,10 +7306,23 @@ int hostapd_cca_start(struct hostapd_ifa
  	iface->cca_by_ctrl = by_ctrl;
  	hostapd_bss_color_disabled_save(iface);
  	iface->cca_retry_before = iface->bss_color_change_retry;
@@ -539,7 +539,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -7090,7 +7334,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7087,7 +7331,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -551,7 +551,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -7102,6 +7349,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7099,6 +7346,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ret == -EOPNOTSUPP)
  			unsupported = true;
  
-@@ -7449,6 +7697,78 @@ void hostapd_switch_color(struct hostapd
+@@ -7446,6 +7694,78 @@ void hostapd_switch_color(struct hostapd
  			       hapd, NULL);
  }
  
@@ -776,7 +776,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211AX
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1459,6 +1459,9 @@ void hostapd_event_ch_switch(struct host
+@@ -1452,6 +1452,9 @@ void hostapd_event_ch_switch(struct host
  		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FINISHED
  			"freq=%d dfs=%d", freq, is_dfs);
  		hostapd_ubus_notify_csa(hapd, freq);
@@ -786,7 +786,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	} else if (hapd->iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD) {
  		/* Complete AP configuration for the first bring up. */
  		if (is_dfs0 > 0 &&
-@@ -2457,6 +2460,11 @@ static void hostapd_event_iface_unavaila
+@@ -2450,6 +2453,11 @@ static void hostapd_event_iface_unavaila
  	/* Clear beacon_set_done so that the RNR and other beacon parameters
  	 * are properly updated. */
  	hapd->beacon_set_done = 0;
@@ -798,7 +798,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -2697,6 +2705,9 @@ static void hostapd_event_color_change(s
+@@ -2690,6 +2698,9 @@ static void hostapd_event_color_change(s
  	}
  
  	hostapd_ubus_notify_bss_color(hapd);

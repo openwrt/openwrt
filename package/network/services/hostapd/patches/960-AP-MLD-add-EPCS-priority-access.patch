@@ -165,7 +165,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef EAP_SERVER
  
  static int hostapd_config_eap_user_salted(struct hostapd_eap_user *user,
-@@ -5295,6 +5350,21 @@ static int hostapd_config_fill(struct ho
+@@ -5296,6 +5351,21 @@ static int hostapd_config_fill(struct ho
  		bss->mld_emlmr = !!atoi(pos);
  	} else if (os_strcmp(buf, "mld_emlsr_one_link") == 0) {
  		bss->mld_emlsr_one_link = !!atoi(pos);
@@ -410,7 +410,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BN
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1032,6 +1032,16 @@ struct hostapd_bss_config {
+@@ -1034,6 +1034,16 @@ struct hostapd_bss_config {
  	bool mld_emlmr;
  	bool mld_emlsr_one_link;
  
@@ -427,7 +427,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	/*
  	 * If set indicate the AP as disabled in the RNR element included in the
-@@ -1537,6 +1547,11 @@ void hostapd_config_free_bss(struct host
+@@ -1558,6 +1568,11 @@ void hostapd_config_free_bss(struct host
  void hostapd_config_free(struct hostapd_config *conf);
  int hostapd_maclist_found(struct mac_acl_entry *list, int num_entries,
  			  const u8 *addr, struct vlan_description *vlan_id);

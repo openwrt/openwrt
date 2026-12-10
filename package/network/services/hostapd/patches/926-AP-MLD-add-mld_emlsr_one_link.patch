@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5293,6 +5293,8 @@ static int hostapd_config_fill(struct ho
+@@ -5294,6 +5294,8 @@ static int hostapd_config_fill(struct ho
  		bss->mld_emlsr = !!atoi(pos);
  	} else if (os_strcmp(buf, "mld_emlmr") == 0) {
  		bss->mld_emlmr = !!atoi(pos);
@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # to 1, disabling EHT-MCS 15. If set to 0, the subfield is set to 0, enabling
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1030,6 +1030,7 @@ struct hostapd_bss_config {
+@@ -1032,6 +1032,7 @@ struct hostapd_bss_config {
  	/* Advertise the EMLSR and the EMLMR support of the driver */
  	bool mld_emlsr;
  	bool mld_emlmr;

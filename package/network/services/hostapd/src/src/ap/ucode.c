@@ -981,6 +981,10 @@ uc_hostapd_iface_switch_channel(uc_vm_t *vm, size_t nargs)
 	for (i = 0; i < iface->num_bss && !ret; i++)
 		ret = hostapd_switch_channel(iface->bss[i], &csa);
 
+	intval = ucv_int64_get(ucv_object_get(info, "vht_capab_160", NULL));
+	if (!ret && !errno)
+		conf->vht_capab_160 = intval & VHT_CAP_160MHZ;
+
 	return ucv_boolean_new(!ret);
 }
 

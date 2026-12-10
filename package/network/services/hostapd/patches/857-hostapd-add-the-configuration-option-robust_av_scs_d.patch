@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5328,6 +5328,8 @@ static int hostapd_config_fill(struct ho
+@@ -5329,6 +5329,8 @@ static int hostapd_config_fill(struct ho
  #ifdef CONFIG_ROBUST_AV
  	} else if (os_strcmp(buf, "enable_dscp_policy_capa") == 0) {
  		bss->enable_dscp_policy_capa = atoi(pos);
@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1045,6 +1045,7 @@ struct hostapd_bss_config {
+@@ -1047,6 +1047,7 @@ struct hostapd_bss_config {
  #endif /* CONFIG_ENC_ASSOC  */
  #ifdef CONFIG_ROBUST_AV
  	bool enable_dscp_policy_capa;

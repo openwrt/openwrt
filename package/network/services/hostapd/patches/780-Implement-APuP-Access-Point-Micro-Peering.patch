@@ -53,7 +53,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5329,6 +5329,15 @@ static int hostapd_config_fill(struct ho
+@@ -5330,6 +5330,15 @@ static int hostapd_config_fill(struct ho
  	} else if (os_strcmp(buf, "enable_dscp_policy_capa") == 0) {
  		bss->enable_dscp_policy_capa = atoi(pos);
  #endif /* CONFIG_ROBUST_AV */
@@ -71,7 +71,7 @@ Hotfix-by: Sebastian Gottschall https://github.com/mirror/dd-wrt/commit/0c3001a6
  			   "Line %d: unknown configuration item '%s'",
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1052,6 +1052,35 @@ struct hostapd_bss_config {
+@@ -1054,6 +1054,35 @@ struct hostapd_bss_config {
  	int *security_profiles; /* -1 terminated array of enabled security
  				 * profiles */
  	u64 rsnxe_capab_mask;

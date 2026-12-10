@@ -53,7 +53,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -1491,27 +1491,27 @@ void hostapd_event_ch_switch(struct host
+@@ -1484,27 +1484,27 @@ void hostapd_event_ch_switch(struct host
  	    !(hapd->iface->drv_flags2 &
  	      WPA_DRIVER_FLAGS2_SA_QUERY_OFFLOAD_AP)) {
  		struct sta_info *sta;
@@ -193,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
  	free_beacon_data(&settings->beacon_after);
-@@ -8241,24 +8246,140 @@ void hostapd_periodic_iface(struct hosta
+@@ -8238,24 +8243,140 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV

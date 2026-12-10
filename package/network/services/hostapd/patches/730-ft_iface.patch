@@ -8,7 +8,7 @@ a VLAN interface on top of the bridge, instead of using the bridge directly
 
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -3229,6 +3229,8 @@ static int hostapd_config_fill(struct ho
+@@ -3230,6 +3230,8 @@ static int hostapd_config_fill(struct ho
  			return 1;
  		}
  #ifdef CONFIG_IEEE80211R_AP
@@ -19,7 +19,7 @@ a VLAN interface on top of the bridge, instead of using the bridge directly
  		    hexstr2bin(pos, bss->mobility_domain,
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -284,6 +284,7 @@ struct airtime_sta_weight {
+@@ -286,6 +286,7 @@ struct airtime_sta_weight {
  struct hostapd_bss_config {
  	char iface[IFNAMSIZ + 1];
  	char bridge[IFNAMSIZ + 1];

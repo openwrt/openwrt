@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2199,7 +2199,7 @@ static void hostapd_event_eapol_rx(struc
+@@ -2192,7 +2192,7 @@ static void hostapd_event_eapol_rx(struc
  		hapd = orig_hapd;
  	}
  
@@ -590,7 +590,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG,
 --- a/wpa_supplicant/ap.c
 +++ b/wpa_supplicant/ap.c
-@@ -1319,7 +1319,7 @@ void wpa_supplicant_ap_rx_eapol(struct w
+@@ -1321,7 +1321,7 @@ void wpa_supplicant_ap_rx_eapol(struct w
  				enum frame_encryption encrypted)
  {
  	ieee802_1x_receive(wpa_s->ap_iface->bss[0], src_addr, buf, len,

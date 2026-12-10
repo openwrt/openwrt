@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/hostapd/config_file.c
 +++ b/hostapd/config_file.c
-@@ -5307,6 +5307,8 @@ static int hostapd_config_fill(struct ho
+@@ -5308,6 +5308,8 @@ static int hostapd_config_fill(struct ho
  			return 1;
  	} else if (os_strcmp(buf, "mld_indicate_disabled") == 0) {
  		bss->mld_indicate_disabled = atoi(pos);
@@ -45,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_TESTING_OPTIONS */
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1037,6 +1037,12 @@ struct hostapd_bss_config {
+@@ -1039,6 +1039,12 @@ struct hostapd_bss_config {
  	 * other APs in the AP MLD.
  	 */
  	bool mld_indicate_disabled;

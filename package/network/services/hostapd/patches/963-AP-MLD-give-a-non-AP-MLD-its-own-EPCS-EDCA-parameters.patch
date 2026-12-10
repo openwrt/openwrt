@@ -250,7 +250,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -70,6 +70,17 @@ struct mac_acl_entry {
+@@ -72,6 +72,17 @@ struct mac_acl_entry {
  	struct vlan_description vlan_id;
  };
  
@@ -268,7 +268,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct hostapd_radius_servers;
  struct ft_remote_r0kh;
  struct ft_remote_r1kh;
-@@ -1035,9 +1046,10 @@ struct hostapd_bss_config {
+@@ -1037,9 +1048,10 @@ struct hostapd_bss_config {
  	/* EPCS priority access of the AP MLD (IEEE Std 802.11be-2024, 35.16):
  	 * the MLD addresses of the authorized non-AP MLDs, and the EPCS EDCA
  	 * parameter set of the link in ACI order, which applies per AC where
@@ -281,7 +281,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int num_epcs_sta;
  	struct hostapd_wmm_ac_params epcs_ac_params[4];
  	u16 epcs_ac_keys;
-@@ -1552,6 +1564,11 @@ void hostapd_epcs_ac_params(const struct
+@@ -1573,6 +1585,11 @@ void hostapd_epcs_ac_params(const struct
  			    struct hostapd_wmm_ac_params *params);
  bool hostapd_epcs_ac_params_higher(const struct hostapd_wmm_ac_params *epcs,
  				   const struct hostapd_wmm_ac_params *adv);
