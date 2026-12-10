@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Grigory Bukovsky <booqoffsky@gmail.com>
+Date: Sun, 13 Dec 2026 00:07:13 +0300
+Subject: [PATCH] dt-bindings: net: ralink,rt6855-eth: describe gsw-syscon and portmap
+
+The ralink,gsw-syscon property points at the system controller window
+that holds the EPHY clock gate; the driver brings up the internal switch
+when it is present. mediatek,portmap selects the VLAN preset the switch
+starts with. Require both properties together so boards using an
+external switch can omit them.
+
+Signed-off-by: Grigory Bukovsky <booqoffsky@gmail.com>
+
+---
+ Documentation/devicetree/bindings/net/ralink,rt6855-eth.yaml | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/ralink,rt6855-eth.yaml
++++ b/Documentation/devicetree/bindings/net/ralink,rt6855-eth.yaml
+@@ -22,6 +22,20 @@
+   interrupts:
+     maxItems: 1
+ 
++  ralink,gsw-syscon:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Phandle to the system controller window that holds the EPHY clock
++      gate. Its presence makes the driver bring up the internal switch.
++
++  mediatek,portmap:
++    $ref: /schemas/types.yaml#/definitions/string
++    description:
++      VLAN preset of the internal switch, one character per switch port
++      0 through 4, with "l" putting the port in the LAN VLAN and "w" in
++      the WAN VLAN.
++    enum: [llllw, wllll, lwlll]
++
+   mdio-bus:
+     $ref: mdio.yaml#
+     unevaluatedProperties: false
+@@ -32,6 +46,10 @@
+   '#size-cells':
+     const: 0
+ 
++dependentRequired:
++  ralink,gsw-syscon: ["mediatek,portmap"]
++  mediatek,portmap: ["ralink,gsw-syscon"]
++
+ required:
+   - compatible
+   - reg

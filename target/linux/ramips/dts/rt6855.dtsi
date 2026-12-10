@@ -85,7 +85,11 @@
 
 		pcie_reset: syscon@834 {
 			compatible = "ralink,rt6855-pcie-reset", "syscon";
-			reg = <0x834 0x4>;
+			/*
+			 * The range includes the EPHY clock gate at 0x860,
+			 * used by the internal switch bring-up.
+			 */
+			reg = <0x834 0x30>;
 		};
 
 		intc: interrupt-controller@40000 {

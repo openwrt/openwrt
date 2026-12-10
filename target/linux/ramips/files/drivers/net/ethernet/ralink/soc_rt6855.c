@@ -4,59 +4,24 @@
  * Copyright (C) 2009-2015 Felix Fietkau <nbd at nbd.name>
  * Copyright (C) 2013-2015 Michael Lee <igvtee at gmail.com>
  * Copyright (C) 2026 Nickolay Savchenko <n.savchenko@axioma.lv>
+ * Copyright (C) 2026 booqoffsky
  */
 
-#include <linux/iopoll.h>
 #include <linux/module.h>
 
 #include <asm/mach-ralink/ralink_regs.h>
 
+#include "gsw_rt6856.h"
 #include "mtk_eth_soc.h"
-
-#define RT6856_MDIO_ACCESS	0xf004
-#define RT6856_MDIO_BUSY	BIT(31)
-#define RT6856_MDIO_WRITE	0x00050000
-#define RT6856_MDIO_READ	0x00090000
-
-static int rt6856_mdio_wait(void)
-{
-	u32 val;
-
-	return read_poll_timeout(fe_r32, val,
-					!(val & RT6856_MDIO_BUSY), 10, 100000,
-					false, RT6856_MDIO_ACCESS);
-}
-
-static void rt6856_mdio_start(u32 cmd)
-{
-	/* Latch the request before raising the vendor busy/start bit. */
-	fe_w32(cmd, RT6856_MDIO_ACCESS);
-	fe_w32(cmd | RT6856_MDIO_BUSY, RT6856_MDIO_ACCESS);
-}
 
 static int rt6856_mdio_read(struct mii_bus *bus, int phy, int reg)
 {
-	u32 cmd;
-	int ret = rt6856_mdio_wait();
-
-	if (ret)
-		return ret;
-	cmd = (phy << 20) | (reg << 25) | RT6856_MDIO_READ;
-	rt6856_mdio_start(cmd);
-	ret = rt6856_mdio_wait();
-	return ret ? ret : fe_r32(RT6856_MDIO_ACCESS) & 0xffff;
+	return rt6856_gsw_mdio_read(phy, reg);
 }
 
 static int rt6856_mdio_write(struct mii_bus *bus, int phy, int reg, u16 val)
 {
-	u32 cmd;
-	int ret = rt6856_mdio_wait();
-
-	if (ret)
-		return ret;
-	cmd = (phy << 20) | (reg << 25) | RT6856_MDIO_WRITE | val;
-	rt6856_mdio_start(cmd);
-	return rt6856_mdio_wait();
+	return rt6856_gsw_mdio_write(phy, reg, val);
 }
 
 static const u16 rt6855_reg_table[FE_REG_COUNT] = {
@@ -82,11 +47,7 @@ static void rt6855_init_data(struct fe_soc_data *data,
 {
 	struct fe_priv *priv = netdev_priv(netdev);
 
-	/*
-	 * Do not inherit RT3050 ESW flags: the switch is an external
-	 * RTL8367RB. Quiesce PDMA across bootloader handoff and timeout
-	 * recovery.
-	 */
+	/* Quiesce PDMA before switch setup and on timeout recovery. */
 	priv->flags = FE_FLAG_DMA_STOP_WAIT;
 	netdev->hw_features = NETIF_F_SG | NETIF_F_RXCSUM;
 }
@@ -108,6 +69,8 @@ static struct fe_soc_data rt6855_data = {
 	.init_data = rt6855_init_data,
 	.reg_table = rt6855_reg_table,
 	.fwd_config = rt6855_fwd_config,
+	.switch_init = rt6856_gsw_init,
+	.has_carrier = rt6856_gsw_has_carrier,
 	.pdma_glo_cfg = FE_PDMA_SIZE_32DWORDS,
 	.checksum_bit = RX_DMA_L4VALID,
 	.rx_int = RT5350_RX_DONE_INT,

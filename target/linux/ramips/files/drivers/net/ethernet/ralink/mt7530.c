@@ -331,7 +331,7 @@ mt7530_w32(struct mt7530_priv *priv, u32 reg, u32 val)
 }
 
 #if IS_REACHABLE(CONFIG_SWCONFIG)
-static void
+static int
 mt7530_vtcr(struct mt7530_priv *priv, u32 cmd, u32 val)
 {
 	int i;
@@ -339,15 +339,17 @@ mt7530_vtcr(struct mt7530_priv *priv, u32 cmd, u32 val)
 	mt7530_w32(priv, REG_ESW_VLAN_VTCR, BIT(31) | (cmd << 12) | val);
 
 	for (i = 0; i < 20; i++) {
-		u32 val = mt7530_r32(priv, REG_ESW_VLAN_VTCR);
+		u32 status = mt7530_r32(priv, REG_ESW_VLAN_VTCR);
 
-		if ((val & BIT(31)) == 0)
-			break;
+		if (!(status & BIT(31)))
+			return 0;
 
 		udelay(1000);
 	}
-	if (i == 20)
-		printk("mt7530: vtcr timeout\n");
+
+	pr_err("mt7530: VTCR timeout (command %u, VLAN %u)\n", cmd, val);
+	/* Preserve the legacy best-effort behaviour on MT7620. */
+	return IS_ENABLED(CONFIG_NET_RALINK_RT6855) ? -ETIMEDOUT : 0;
 }
 
 static int
@@ -386,14 +388,16 @@ mt7530_get_vlan_ports(struct switch_dev *dev, struct switch_val *val)
 	struct mt7530_priv *priv = container_of(dev, struct mt7530_priv, swdev);
 	u32 member;
 	u32 etags;
-	int i;
+	int i, ret;
 
 	val->len = 0;
 
 	if (val->port_vlan < 0 || val->port_vlan >= MT7530_NUM_VLANS)
 		return -EINVAL;
 
-	mt7530_vtcr(priv, 0, val->port_vlan);
+	ret = mt7530_vtcr(priv, 0, val->port_vlan);
+	if (ret)
+		return ret;
 
 	member = mt7530_r32(priv, REG_ESW_VLAN_VAWD1);
 	member >>= 16;
@@ -558,7 +562,7 @@ mt7530_set_port_mirror_tx(struct switch_dev *dev, const struct switch_attr *attr
 	return 0;
 }
 
-static void
+static int
 mt7530_write_vlan_entry(struct mt7530_priv *priv, int vlan, u16 vid,
 	                    u8 ports, u8 etags)
 {
@@ -595,14 +599,14 @@ mt7530_write_vlan_entry(struct mt7530_priv *priv, int vlan, u16 vid,
 	mt7530_w32(priv, REG_ESW_VLAN_VAWD2, val);
 
 	/* write to vlan table */
-	mt7530_vtcr(priv, 1, vlan);
+	return mt7530_vtcr(priv, 1, vlan);
 }
 
 static int
 mt7530_apply_config(struct switch_dev *dev)
 {
 	struct mt7530_priv *priv = container_of(dev, struct mt7530_priv, swdev);
-	int i, j;
+	int i, j, ret;
 	u8 tag_ports;
 	u8 untag_ports;
 	bool is_mirror = false;
@@ -655,9 +659,12 @@ mt7530_apply_config(struct switch_dev *dev)
 		mt7530_w32(priv, REG_ESW_PORT_PVC(i), pvc_mode);
 	}
 
-	/* first clear the swtich vlan table */
-	for (i = 0; i < MT7530_NUM_VLANS; i++)
-		mt7530_write_vlan_entry(priv, i, i, 0, 0);
+	/* First clear the switch VLAN table. */
+	for (i = 0; i < MT7530_NUM_VLANS; i++) {
+		ret = mt7530_write_vlan_entry(priv, i, i, 0, 0);
+		if (ret)
+			return ret;
+	}
 
 	/* now program only vlans with members to avoid
 	   clobbering remapped entries in later iterations */
@@ -666,8 +673,12 @@ mt7530_apply_config(struct switch_dev *dev)
 		u8 member = priv->vlan_entries[i].member;
 		u8 etags = priv->vlan_entries[i].etags;
 
-		if (member)
-			mt7530_write_vlan_entry(priv, i, vid, member, etags);
+		if (!member)
+			continue;
+
+		ret = mt7530_write_vlan_entry(priv, i, vid, member, etags);
+		if (ret)
+			return ret;
 	}
 
 	/* Port Default PVID */
@@ -1010,12 +1021,18 @@ static const struct switch_dev_ops mt7530_ops = {
 	.apply_config = mt7530_apply_config,
 	.reset_switch = mt7530_reset_switch,
 };
+
+static void mt7530_unregister_switch(void *data)
+{
+	unregister_switch(data);
+}
 #endif /* CONFIG_SWCONFIG */
 
 int
 mt7530_probe(struct device *dev, void __iomem *base, struct mii_bus *bus, int vlan)
 {
 	struct mt7530_priv *mt7530;
+	const bool rt6856 = IS_ENABLED(CONFIG_NET_RALINK_RT6855);
 	bool swconfig_active = false;
 	const char *name = bus ? "mt7530" : "mt7620";
 	int i;
@@ -1024,6 +1041,10 @@ mt7530_probe(struct device *dev, void __iomem *base, struct mii_bus *bus, int vl
 	struct mt7530_mapping *map;
 	int ret;
 #endif /* CONFIG_SWCONFIG */
+
+	if (rt6856 && (!IS_REACHABLE(CONFIG_SWCONFIG) ||
+		       of_property_present(dev->of_node, "mediatek,no-swconfig")))
+		return dev_err_probe(dev, -EOPNOTSUPP, "RT6856 requires swconfig\n");
 
 	mt7530 = devm_kzalloc(dev, sizeof(struct mt7530_priv), GFP_KERNEL);
 	if (!mt7530)
@@ -1041,6 +1062,24 @@ mt7530_probe(struct device *dev, void __iomem *base, struct mii_bus *bus, int vl
 	swdev->ports = MT7530_NUM_PORTS;
 	swdev->vlans = MT7530_NUM_VLANS;
 	swdev->ops = &mt7530_ops;
+
+	if (rt6856) {
+		map = mt7530_find_mapping(dev->of_node);
+		if (!map)
+			return dev_err_probe(dev, -EINVAL, "missing or invalid portmap\n");
+
+		/* Install the baseline VLANs before publishing the switch. */
+		mt7530_apply_mapping(mt7530, map);
+		ret = mt7530_apply_config(swdev);
+		if (ret)
+			return ret;
+
+		ret = register_switch(swdev, NULL);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to register RT6856 switch\n");
+
+		return devm_add_action_or_reset(dev, mt7530_unregister_switch, swdev);
+	}
 
 	if (!of_property_present(dev->of_node, "mediatek,no-swconfig")) {
 		ret = register_switch(swdev, NULL);
