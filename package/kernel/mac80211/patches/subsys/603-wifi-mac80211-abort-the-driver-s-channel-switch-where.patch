@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *	CSA IE was received, allowing driver to track changes in count.
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -5427,24 +5427,20 @@ __ieee80211_channel_switch(struct wiphy
+@@ -5436,24 +5436,20 @@ __ieee80211_channel_switch(struct wiphy
  					     chanctx->mode,
  					     params->radar_required);
  	if (err)
@@ -69,7 +69,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (link_data->csa.cac)
  		ieee80211_csa_cac_abort(link_data);
-@@ -5467,6 +5463,12 @@ __ieee80211_channel_switch(struct wiphy
+@@ -5484,6 +5480,12 @@ __ieee80211_channel_switch(struct wiphy
  		ieee80211_csa_finalize(link_data);
  	}
  

@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/mlme.c
 +++ b/net/mac80211/mlme.c
-@@ -8386,7 +8386,7 @@ static void ieee80211_ml_reconfiguration
+@@ -8390,7 +8390,7 @@ static void ieee80211_ml_reconfiguration
  
  static int ieee80211_ttlm_set_links(struct ieee80211_sub_if_data *sdata,
  				    u16 active_links, u16 dormant_links,
@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	u64 changed = 0;
  	int ret;
-@@ -8397,9 +8397,9 @@ static int ieee80211_ttlm_set_links(stru
+@@ -8401,9 +8401,9 @@ static int ieee80211_ttlm_set_links(stru
  	}
  
  	/* If there is an active negotiated TTLM, it should be discarded by
@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		memset(&sdata->vif.neg_ttlm, 0, sizeof(sdata->vif.neg_ttlm));
  		sdata->vif.suspended_links = 0;
  		changed = BSS_CHANGED_MLD_TTLM;
-@@ -8488,11 +8488,13 @@ static void ieee80211_adv_ttlm_restore(s
+@@ -8492,11 +8492,13 @@ static void ieee80211_adv_ttlm_restore(s
  static void ieee80211_tid_to_link_map_work(struct wiphy *wiphy,
  					   struct wiphy_work *work)
  {
@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!sdata->u.mgd.ttlm_info.switch_time) {
  		sdata_info(sdata, "advertised TTLM ended\n");
-@@ -8516,9 +8518,23 @@ static void ieee80211_tid_to_link_map_wo
+@@ -8520,9 +8522,23 @@ static void ieee80211_tid_to_link_map_wo
  	new_dormant_links = ~sdata->u.mgd.ttlm_info.map &
  			    sdata->vif.valid_links;
  
@@ -86,7 +86,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return;
  
  	sdata->u.mgd.ttlm_info.active = true;
-@@ -9244,7 +9260,8 @@ static int ieee80211_apply_neg_ttlm(stru
+@@ -9248,7 +9264,8 @@ static int ieee80211_apply_neg_ttlm(stru
  		(~map & sdata->vif.valid_links) & ~sdata->vif.dormant_links;
  	new_dormant_links = sdata->vif.dormant_links | new_suspended_links;
  	ret = ieee80211_ttlm_set_links(sdata, new_active_links,

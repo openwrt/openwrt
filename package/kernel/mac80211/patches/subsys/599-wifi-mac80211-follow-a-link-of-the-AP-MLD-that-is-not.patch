@@ -56,164 +56,39 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/chan.c
 +++ b/net/mac80211/chan.c
-@@ -1836,6 +1836,57 @@ ieee80211_link_has_in_place_reservation(
- 	return true;
+@@ -1866,6 +1866,10 @@ bool ieee80211_link_reservation_held(str
+ 
+ static bool ieee80211_link_reservation_can_wait(struct ieee80211_link_data *link)
+ {
++	/* a station link is ready, and its wait is bounded */
++	if (link->sdata->vif.type == NL80211_IFTYPE_STATION)
++		return link->reserved_ready && ieee80211_sta_csa_bound(link);
++
+ 	return link->csa.cac && link->conf->csa_active && !link->reserved_ready;
  }
  
-+/*
-+ * Every reservation of @ctx is of a station link that can wait, and other
-+ * users of the channel context that it replaces have not reserved it yet.
-+ */
-+static bool ieee80211_chanctx_sta_waits(struct ieee80211_local *local,
-+					struct ieee80211_chanctx *ctx)
-+{
-+	struct ieee80211_chanctx_user_iter iter;
-+	bool others = false, waits = false;
-+
-+	if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER ||
-+	    !ctx->replace_ctx)
-+		return false;
-+
-+	for_each_chanctx_user_assigned(local, ctx->replace_ctx, &iter) {
-+		if (!iter.link)
-+			return false;
-+
-+		if (!ieee80211_link_has_in_place_reservation(iter.link, ctx)) {
-+			others = true;
-+			continue;
-+		}
-+
-+		if (iter.sdata->vif.type != NL80211_IFTYPE_STATION ||
-+		    !iter.link->reserved_ready ||
-+		    !ieee80211_sta_csa_bound(iter.link))
-+			return false;
-+
-+		waits = true;
-+	}
-+
-+	return others && waits;
-+}
-+
+@@ -1895,6 +1899,15 @@ static bool ieee80211_chanctx_waits(stru
+ 	return waits;
+ }
+ 
 +bool ieee80211_link_reservation_waits(struct ieee80211_link_data *link)
 +{
 +	lockdep_assert_wiphy(link->sdata->local->hw.wiphy);
 +
 +	return link->reserved_chanctx && link->reserved_ready &&
-+	       ieee80211_chanctx_sta_waits(link->sdata->local,
-+					   link->reserved_chanctx);
++	       ieee80211_chanctx_waits(link->sdata->local,
++				       link->reserved_chanctx);
 +}
 +
-+/* a context whose station links wait leaves the others free to switch */
-+static bool ieee80211_chanctx_switches(struct ieee80211_local *local,
-+				       struct ieee80211_chanctx *ctx)
-+{
-+	return ctx->replace_state == IEEE80211_CHANCTX_REPLACES_OTHER &&
-+	       !ieee80211_chanctx_sta_waits(local, ctx);
-+}
-+
- static int ieee80211_chsw_switch_vifs(struct ieee80211_local *local,
- 				      int n_vifs)
- {
-@@ -1853,7 +1904,7 @@ static int ieee80211_chsw_switch_vifs(st
- 	list_for_each_entry(ctx, &local->chanctx_list, list) {
- 		struct ieee80211_chanctx_user_iter iter;
- 
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		if (WARN_ON(!ctx->replace_ctx)) {
-@@ -1892,7 +1943,7 @@ static int ieee80211_chsw_switch_ctxs(st
- 	lockdep_assert_wiphy(local->hw.wiphy);
- 
- 	list_for_each_entry(ctx, &local->chanctx_list, list) {
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		if (ieee80211_chanctx_num_assigned(local, ctx) != 0)
-@@ -1909,7 +1960,7 @@ static int ieee80211_chsw_switch_ctxs(st
- err:
- 	WARN_ON(ieee80211_add_chanctx(local, ctx));
- 	list_for_each_entry_continue_reverse(ctx, &local->chanctx_list, list) {
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		if (ieee80211_chanctx_num_assigned(local, ctx) != 0)
-@@ -1927,6 +1978,7 @@ static int ieee80211_vif_use_reserved_sw
- 	struct ieee80211_chanctx *ctx, *ctx_tmp, *old_ctx;
- 	int err, n_assigned, n_reserved, n_ready;
- 	int n_ctx = 0, n_vifs_switch = 0, n_vifs_assign = 0, n_vifs_ctxless = 0;
-+	bool waits = false;
- 
- 	lockdep_assert_wiphy(local->hw.wiphy);
- 
-@@ -1957,6 +2009,11 @@ static int ieee80211_vif_use_reserved_sw
- 			goto err;
- 		}
- 
-+		if (ieee80211_chanctx_sta_waits(local, ctx)) {
-+			waits = true;
-+			continue;
-+		}
-+
- 		n_ctx++;
- 
- 		n_assigned = 0;
-@@ -2013,6 +2070,9 @@ use_reserved:
- 		}
- 	}
- 
-+	if (n_ctx == 0 && waits)
-+		return -EAGAIN;
-+
- 	if (WARN_ON(n_ctx == 0) ||
- 	    WARN_ON(n_vifs_switch == 0 &&
- 		    n_vifs_assign == 0 &&
-@@ -2025,7 +2085,7 @@ use_reserved:
- 	list_for_each_entry(ctx, &local->chanctx_list, list) {
- 		struct ieee80211_chanctx_user_iter iter;
- 
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		if (WARN_ON(!ctx->replace_ctx)) {
-@@ -2070,7 +2130,7 @@ use_reserved:
- 	list_for_each_entry(ctx, &local->chanctx_list, list) {
- 		struct ieee80211_chanctx_user_iter iter;
- 
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		if (WARN_ON(!ctx->replace_ctx)) {
-@@ -2164,7 +2224,8 @@ use_reserved:
- 	 */
- 
- 	list_for_each_entry_safe(ctx, ctx_tmp, &local->chanctx_list, list) {
--		if (ctx->replace_state != IEEE80211_CHANCTX_WILL_BE_REPLACED)
-+		if (ctx->replace_state != IEEE80211_CHANCTX_WILL_BE_REPLACED ||
-+		    ieee80211_chanctx_sta_waits(local, ctx->replace_ctx))
- 			continue;
- 
- 		ctx->replace_ctx->replace_ctx = NULL;
-@@ -2181,7 +2242,7 @@ err:
- 	list_for_each_entry(ctx, &local->chanctx_list, list) {
- 		struct ieee80211_chanctx_user_iter iter;
- 
--		if (ctx->replace_state != IEEE80211_CHANCTX_REPLACES_OTHER)
-+		if (!ieee80211_chanctx_switches(local, ctx))
- 			continue;
- 
- 		for_each_chanctx_user_reserved(local, ctx, &iter) {
-@@ -2220,6 +2281,10 @@ void __ieee80211_link_release_channel(st
+ /* a context whose links wait leaves the others free to switch */
+ static bool ieee80211_chanctx_switches(struct ieee80211_local *local,
+ 				       struct ieee80211_chanctx *ctx)
+@@ -2315,6 +2328,10 @@ void __ieee80211_link_release_channel(st
  		ieee80211_link_unreserve_chanctx(link);
  	}
  
 +	if (ctx->replace_state == IEEE80211_CHANCTX_WILL_BE_REPLACED &&
-+	    ieee80211_chanctx_sta_waits(local, ctx->replace_ctx))
++	    ieee80211_chanctx_waits(local, ctx->replace_ctx))
 +		use_reserved_switch = true;
 +
  	ieee80211_assign_link_chanctx(link, NULL, false);
@@ -484,7 +359,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return RNR_ITER_BREAK;
  }
-@@ -3305,7 +3406,216 @@ ieee80211_sta_other_link_csa_disappeared
+@@ -3305,7 +3406,220 @@ ieee80211_sta_other_link_csa_disappeared
  	 * detect that.
  	 */
  	if (data.chan != link->csa.chanreq.oper.chan)
@@ -549,6 +424,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
 +
 +	link->conf->csa_active = true;
++	if (chanctx)
++		ieee80211_chanctx_finalize_waiting(local,
++						   link->reserved_chanctx);
++
 +	link->u.mgd.csa.ignored_same_chan = false;
 +	link->u.mgd.beacon_crc_valid = false;
 +	link->u.mgd.csa.blocked_tx = csa_ie->mode;
@@ -702,7 +581,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  enum ieee80211_csa_source {
-@@ -3333,8 +3643,6 @@ ieee80211_sta_process_chanswitch(struct
+@@ -3333,8 +3647,6 @@ ieee80211_sta_process_chanswitch(struct
  		.timestamp = timestamp,
  		.device_timestamp = device_timestamp,
  	};
@@ -711,7 +590,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int res;
  
  	lockdep_assert_wiphy(local->hw.wiphy);
-@@ -3398,7 +3706,7 @@ ieee80211_sta_process_chanswitch(struct
+@@ -3398,7 +3710,7 @@ ieee80211_sta_process_chanswitch(struct
  				 * so we'll get to the check below.
  				 */
  			} else if (res) {
@@ -720,7 +599,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				return;
  			} else {
  				drv_channel_switch_rx_beacon(sdata, &ch_switch);
-@@ -3408,8 +3716,16 @@ ieee80211_sta_process_chanswitch(struct
+@@ -3408,8 +3720,16 @@ ieee80211_sta_process_chanswitch(struct
  		case IEEE80211_CSA_SOURCE_OTHER_LINK:
  			/* active link: we want to see the beacon to continue */
  			if (ieee80211_vif_link_active(&sdata->vif,
@@ -738,7 +617,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  			/* switch work ran, so just complete the process */
  			if (link->u.mgd.csa.waiting_bcn) {
-@@ -3526,65 +3842,9 @@ ieee80211_sta_process_chanswitch(struct
+@@ -3526,65 +3846,9 @@ ieee80211_sta_process_chanswitch(struct
  		goto drop_connection;
  	}
  
@@ -805,7 +684,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   drop_connection:
  	/*
  	 * This is just so that the disconnect flow will know that
-@@ -4741,7 +5001,7 @@ static void ieee80211_set_disassoc(struc
+@@ -4741,7 +5005,7 @@ static void ieee80211_set_disassoc(struc
  			if (WARN_ON_ONCE(!link))
  				continue;
  
@@ -814,7 +693,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				continue;
  
  			tx_link_found = true;
-@@ -4930,6 +5190,10 @@ static void ieee80211_set_disassoc(struc
+@@ -4930,6 +5194,10 @@ static void ieee80211_set_disassoc(struc
  	wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
  				  &sdata->u.mgd.ml_reconf_work);
  
@@ -825,7 +704,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wiphy_work_cancel(sdata->local->hw.wiphy,
  			  &ifmgd->teardown_ttlm_work);
  
-@@ -7943,6 +8207,95 @@ out:
+@@ -7943,6 +8211,95 @@ out:
  		__ieee80211_disconnect(sdata);
  }
  
@@ -921,7 +800,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_ml_reconfiguration(struct ieee80211_sub_if_data *sdata,
  					 struct ieee802_11_elems *elems)
  {
-@@ -9924,6 +10277,8 @@ void ieee80211_sta_setup_sdata(struct ie
+@@ -9924,6 +10281,8 @@ void ieee80211_sta_setup_sdata(struct ie
  				ieee80211_tdls_peer_del_work);
  	wiphy_hrtimer_work_init(&ifmgd->ml_reconf_work,
  				ieee80211_ml_reconf_work);
