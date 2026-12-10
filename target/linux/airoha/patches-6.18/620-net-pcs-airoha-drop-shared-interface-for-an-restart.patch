@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:50:34 -0800
+Subject: [PATCH] net: pcs: airoha: drop shared interface state in airoha_pcs_an_restart()
+
+airoha_pcs_priv stores a single controller-wide `interface` field that
+is overwritten whenever any port runs airoha_pcs_config(). On a 2-port
+PCS controller (such as an7581-pcs-pcie), configuring port 1 in USXGMII
+or 10GBASER mode overwrites priv->interface and causes
+airoha_pcs_an_restart() on port 0 to write the wrong register bank or
+silently return.
+
+phylink_pcs_an_restart() only invokes pcs_an_restart() for 802.3z
+interfaces (1000BASE-X and 2500BASE-X), both of which restart
+autonegotiation through the port's maps->hsgmii_an bank. Remove the
+shared priv->interface field and pulse maps->hsgmii_an directly in
+airoha_pcs_an_restart().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -504,7 +504,6 @@ static int airoha_pcs_config(struct phyl
+ 	int ret;
+ 
+ 	maps = &priv->maps[port->index];
+-	priv->interface = interface;
+ 	data = priv->data;
+ 
+ 	/* Apply Analog and Digital configuration for PCS */
+@@ -714,25 +713,11 @@ static void airoha_pcs_an_restart(struct
+ 
+ 	maps = &priv->maps[port->index];
+ 
+-	switch (priv->interface) {
+-	case PHY_INTERFACE_MODE_SGMII:
+-	case PHY_INTERFACE_MODE_1000BASEX:
+-	case PHY_INTERFACE_MODE_2500BASEX:
+-		regmap_set_bits(maps->hsgmii_an, AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_0,
+-				AIROHA_PCS_HSGMII_AN_SGMII_AN_RESTART);
+-		udelay(3);
+-		regmap_clear_bits(maps->hsgmii_an, AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_0,
+-				  AIROHA_PCS_HSGMII_AN_SGMII_AN_RESTART);
+-		break;
+-	case PHY_INTERFACE_MODE_USXGMII:
+-		regmap_set_bits(maps->usxgmii_pcs, AIROHA_PCS_USXGMII_PCS_AN_CONTROL_0,
+-				AIROHA_PCS_USXGMII_AN_RESTART);
+-		udelay(3);
+-		regmap_clear_bits(maps->usxgmii_pcs, AIROHA_PCS_USXGMII_PCS_AN_CONTROL_0,
+-				  AIROHA_PCS_USXGMII_AN_RESTART);
+-	default:
+-		return;
+-	}
++	regmap_set_bits(maps->hsgmii_an, AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_0,
++			AIROHA_PCS_HSGMII_AN_SGMII_AN_RESTART);
++	udelay(3);
++	regmap_clear_bits(maps->hsgmii_an, AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_0,
++			  AIROHA_PCS_HSGMII_AN_SGMII_AN_RESTART);
+ }
+ 
+ static void airoha_pcs_link_up(struct phylink_pcs *pcs, unsigned int neg_mode,
+--- a/drivers/net/pcs/airoha/pcs-airoha.h
++++ b/drivers/net/pcs/airoha/pcs-airoha.h
+@@ -1642,7 +1642,6 @@ struct airoha_pcs_maps {
+ struct airoha_pcs_priv {
+ 	struct device *dev;
+ 	const struct airoha_pcs_match_data *data;
+-	phy_interface_t interface;
+ 
+ 	struct airoha_pcs_port *ports;
+ 
