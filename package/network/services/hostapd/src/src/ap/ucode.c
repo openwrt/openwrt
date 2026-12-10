@@ -301,8 +301,8 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 	if (!hapd->started)
 		return 0;
 
-	/* The BSS would start again on the channel that the set leaves */
-	if (tx_bss != hapd && tx_bss->csa_in_progress)
+	/* The BSS would start again on the channel that the switch leaves */
+	if (hapd->csa_in_progress || tx_bss->csa_in_progress)
 		return -1;
 
 	if (hostapd_mbssid_profile_drop(hapd))
