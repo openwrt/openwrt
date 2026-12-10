@@ -896,22 +896,20 @@ static const u8 ipv6_all_hosts_mcast_addr_mask[ETH_ALEN] = {
 };
 
 /* All allocatable port masks must fit in the per-group state. */
-static_assert(MC_PMASK_FRONT_PORTS_IDX <= MAX_MC_GROUPS);
+static_assert(MC_PMASK_GROUPS <= MAX_MC_GROUPS);
 
 static bool otto_fdb_mdb_entry_valid(const struct otto_l2_entry *e)
 {
 	return e->type == L2_MULTICAST &&
-	       e->mc_portmask_index < MC_PMASK_FRONT_PORTS_IDX;
+	       e->mc_portmask_index < MC_PMASK_GROUPS;
 }
 
 static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 {
-	/* Reserve the two highest indices for ALL_PORTS / FRONT_PORTS floods. */
-	int mc_group = find_first_zero_bit(priv->mc_group_bm,
-					   MC_PMASK_FRONT_PORTS_IDX);
+	int mc_group = find_first_zero_bit(priv->mc_group_bm, MC_PMASK_GROUPS);
 	u64 portmask;
 
-	if (mc_group >= MC_PMASK_FRONT_PORTS_IDX)
+	if (mc_group >= MC_PMASK_GROUPS)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
