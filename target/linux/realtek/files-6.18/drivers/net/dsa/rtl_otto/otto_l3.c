@@ -636,7 +636,16 @@ static int otto_l3_83xx_setup(struct otto_l3_ctrl *ctrl)
 	 * the CPU as well, which routes it a second time. ROUTING_AGE, bits
 	 * 15:14, same encoding.
 	 */
-	return regmap_write_bits(priv->map, reg, 0x3 << 14, 2 << 14);
+	err = regmap_write_bits(priv->map, reg, 0x3 << 14, 2 << 14);
+	if (err)
+		return err;
+
+	/* A packet a route matches that was not sent to a switch MAC is no
+	 * routed packet: bridge it. GW_MAC_ERR, bits 13:12: 0 drop, 1 forward
+	 * on L2, 2 trap. That is the reset value, but a driver loaded again
+	 * finds the switch as the last one left it.
+	 */
+	return regmap_write_bits(priv->map, reg, 0x3 << 12, 1 << 12);
 }
 
 static u32 otto_l3_930x_hash4(u32 ip, int algorithm)
