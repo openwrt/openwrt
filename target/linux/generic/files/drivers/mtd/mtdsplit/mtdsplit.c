@@ -99,7 +99,7 @@ mtd_get_erofs_len(struct mtd_info *master, size_t offset,
 	}
 
 	if (le32_to_cpu(sb.magic) != EROFS_MAGIC) {
-		pr_alert("no erofs found in \"%s\"\n", master->name);
+		pr_debug("no erofs found in \"%s\"\n", master->name);
 		return -EINVAL;
 	}
 
