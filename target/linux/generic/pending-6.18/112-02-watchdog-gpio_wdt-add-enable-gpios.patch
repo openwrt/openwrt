@@ -1,0 +1,201 @@
+From 54f773082a8d0d40eb0c0331ac0c4af62662c5b8 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 11 Dec 2026 16:21:38 +0300
+Subject: [PATCH] watchdog: gpio: Support enable GPIOs
+
+Assert the optional enable-gpios once the watchdog is fed, and deassert
+them before it stops. start() asserts them after its first feed. A
+watchdog that runs from probe on, started there or taken over from the
+bootloader, keeps the state of its enable lines until the first ping of
+the core, as its registration may be deferred and nothing feeds it
+before. With watchdog.handle_boot_enabled=0, it is thus enabled once
+user space opens it.
+
+The reboot notifier stops the watchdog without the lock of the core
+while a ping may be pending. A driver lock serialises the operations,
+and a ping after the stop neither feeds nor enables the watchdog. If
+the enable lines cannot be deasserted, stop() fails and the core keeps
+feeding the watchdog.
+
+On the TP-Link SG2218 switch (RTL8382M), the GPIO controller registers
+seconds before gpio_wdt probes, after the switch and its PHYs. A
+gpio-hog would arm the TPV706 there long before its first ping.
+
+Tested on the SG2218, on a 6.18 backport. With always-running, it boots
+and reboots normally; unbinding the driver resets the board within 4 s,
+and so does a kernel panic with panic reboot disabled. Without it and
+with a timeout of 1 s, so that the core does not ping the watchdog,
+opening it asserts the enable lines and a magic close deasserts them,
+after which the board runs on unfed; an open without a write resets the
+board within 2 s.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+Link: https://lore.kernel.org/linux-watchdog/20261215-gpio-wdt-enable-gpios-v4-2-864dc3536a14@wizle.tech/
+[ adapted to 6.18, which has no reset-from-wdt GPIO and cannot take over
+  a running watchdog; get the enable GPIOs once always-running is read,
+  and return the error as the neighbouring code does ]
+---
+--- a/drivers/watchdog/gpio_wdt.c
++++ b/drivers/watchdog/gpio_wdt.c
+@@ -10,6 +10,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+ #include <linux/watchdog.h>
+@@ -30,12 +31,36 @@ struct gpio_wdt_priv {
+ 
+ struct gpio_wdt_priv {
+ 	struct gpio_desc	*gpiod;
++	struct gpio_descs	*enable;
++	struct mutex		lock;	/* the reboot notifier stops without the core's lock */
++	bool			running;
++	bool			enabled;
+ 	bool			state;
+ 	bool			always_running;
+ 	unsigned int		hw_algo;
+ 	struct watchdog_device	wdd;
+ };
+ 
++static int gpio_wdt_set_enable(struct gpio_wdt_priv *priv, bool value)
++{
++	int err, ret = 0;
++
++	if (!priv->enable)
++		return 0;
++
++	/* Drive all lines even if one fails, and report the first error */
++	for (unsigned int i = 0; i < priv->enable->ndescs; i++) {
++		err = gpiod_direction_output(priv->enable->desc[i], value);
++		if (err && !ret)
++			ret = err;
++	}
++
++	if (!ret)
++		priv->enabled = value;
++
++	return ret;
++}
++
+ static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
+ {
+ 	/* Eternal ping */
+@@ -46,10 +71,8 @@ static void gpio_wdt_disable(struct gpio_wdt_priv *pri
+ 		gpiod_direction_input(priv->gpiod);
+ }
+ 
+-static int gpio_wdt_ping(struct watchdog_device *wdd)
++static void gpio_wdt_feed(struct gpio_wdt_priv *priv)
+ {
+-	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+-
+ 	switch (priv->hw_algo) {
+ 	case HW_ALGO_TOGGLE:
+ 		/* Toggle output pin */
+@@ -63,31 +86,68 @@ static int gpio_wdt_ping(struct watchdog_device *wdd)
+ 		gpiod_set_value_cansleep(priv->gpiod, 0);
+ 		break;
+ 	}
+-	return 0;
+ }
+ 
+-static int gpio_wdt_start(struct watchdog_device *wdd)
++static int gpio_wdt_ping(struct watchdog_device *wdd)
+ {
+ 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+ 
++	guard(mutex)(&priv->lock);
++
++	/* The reboot notifier may have stopped the watchdog under a pending ping */
++	if (!priv->running)
++		return 0;
++
++	gpio_wdt_feed(priv);
++
++	/* A watchdog running since probe is enabled once the core feeds it */
++	if (!priv->enabled)
++		return gpio_wdt_set_enable(priv, true);
++
++	return 0;
++}
++
++static void gpio_wdt_run(struct gpio_wdt_priv *priv)
++{
+ 	priv->state = 0;
+ 	gpiod_direction_output(priv->gpiod, priv->state);
++	gpio_wdt_feed(priv);
++	priv->running = true;
+ 
+-	set_bit(WDOG_HW_RUNNING, &wdd->status);
++	set_bit(WDOG_HW_RUNNING, &priv->wdd.status);
++}
+ 
+-	return gpio_wdt_ping(wdd);
++static int gpio_wdt_start(struct watchdog_device *wdd)
++{
++	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++
++	guard(mutex)(&priv->lock);
++
++	gpio_wdt_run(priv);
++
++	return gpio_wdt_set_enable(priv, true);
+ }
+ 
+ static int gpio_wdt_stop(struct watchdog_device *wdd)
+ {
+ 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++	int ret;
+ 
+-	if (!priv->always_running) {
+-		gpio_wdt_disable(priv);
+-	} else {
++	guard(mutex)(&priv->lock);
++
++	if (priv->always_running) {
+ 		set_bit(WDOG_HW_RUNNING, &wdd->status);
++		return 0;
+ 	}
+ 
++	/* A watchdog that cannot be disabled has to be fed on */
++	ret = gpio_wdt_set_enable(priv, false);
++	if (ret)
++		return ret;
++
++	priv->running = false;
++	gpio_wdt_disable(priv);
++
+ 	return 0;
+ }
+ 
+@@ -145,6 +205,17 @@ static int gpio_wdt_probe(struct platform_device *pdev
+ 
+ 	priv->always_running = device_property_read_bool(dev, "always-running");
+ 
++	/* A running watchdog keeps its enable state until it is fed */
++	priv->enable = devm_gpiod_get_array_optional(dev, "enable",
++						     priv->always_running ?
++						     GPIOD_ASIS : GPIOD_OUT_LOW);
++	if (IS_ERR(priv->enable))
++		return PTR_ERR(priv->enable);
++
++	ret = devm_mutex_init(dev, &priv->lock);
++	if (ret)
++		return ret;
++
+ 	watchdog_set_drvdata(&priv->wdd, priv);
+ 
+ 	priv->wdd.info		= &gpio_wdt_ident;
+@@ -160,7 +231,8 @@ static int gpio_wdt_probe(struct platform_device *pdev
+ 	watchdog_stop_on_reboot(&priv->wdd);
+ 
+ 	if (priv->always_running)
+-		gpio_wdt_start(&priv->wdd);
++		/* Not enabled before the core feeds it, as registration may be deferred */
++		gpio_wdt_run(priv);
+ 
+ 	return devm_watchdog_register_device(dev, &priv->wdd);
+ }
