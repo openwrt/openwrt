@@ -77,6 +77,12 @@
 #define RTL8214FC_FIBRE_RX_CTRL		0x16
 #define RTL8214FC_FIBRE_RX_RESET	BIT(15)
 
+/* Revision 0 is rev A */
+#define RTL8218D_PAGE_CHIP_INFO		0x327
+#define RTL8218D_CHIP_INFO		0x15
+#define RTL8218D_CHIP_INFO_ID		GENMASK(9, 7)
+#define RTL8218D_CHIP_INFO_REV		GENMASK(5, 0)
+
 /* The chip setup sets this bit of the SerDes 0 control, a reset of the chip clears it */
 #define RTL8218D_PAGE_SDS0		0x400
 #define RTL8218D_SDS_CTRL		0x10
@@ -1246,7 +1252,7 @@ static int __rtl8218d_chip_init(struct phy_device *base)
 	int chip_info, mode, ret;
 	bool is_qsgmii;
 
-	chip_info = __rtl821x_read_paged(base, 0x327, 0x15);
+	chip_info = __rtl821x_read_paged(base, RTL8218D_PAGE_CHIP_INFO, RTL8218D_CHIP_INFO);
 	if (chip_info < 0)
 		return chip_info;
 
@@ -1255,8 +1261,9 @@ static int __rtl8218d_chip_init(struct phy_device *base)
 		return mode;
 	is_qsgmii = (mode & 0xf0) == 0xd0;
 
-	pr_info("RTL8218D (chip_id=%d, rev_id=%d) on port %d running in %s mode\n",
-		(chip_info >> 7) & 0x7, chip_info & 0x7f, base->mdio.addr,
+	pr_info("RTL8218D (chip_id=%lu, rev_id=%lu) on port %d running in %s mode\n",
+		FIELD_GET(RTL8218D_CHIP_INFO_ID, chip_info),
+		FIELD_GET(RTL8218D_CHIP_INFO_REV, chip_info), base->mdio.addr,
 		is_qsgmii ? "QSGMII" : "XSGMII");
 
 	if (is_qsgmii) {
@@ -1396,6 +1403,64 @@ static void rtl8218d_reset_work(struct work_struct *work)
 			   msecs_to_jiffies(RTL8218D_RESET_POLL_MS));
 }
 
+static int __rtl8218d_rev(struct phy_device *base)
+{
+	int ret;
+
+	ret = __rtl821x_read_paged(base, RTL8218D_PAGE_CHIP_INFO, RTL8218D_CHIP_INFO);
+
+	return ret < 0 ? ret : FIELD_GET(RTL8218D_CHIP_INFO_REV, ret);
+}
+
+/* The port tuning of the vendor SDK for rev B chips, from _phy_8218d_bConf_init(); undocumented */
+static const struct rtl821x_reg_sequence rtl8218d_b_port_regs[] = {
+	{ 0xbc1, 18, 0x0004 }, { 0xbc1, 19, 0x0077 }, { 0xbc1, 20, 0x9a00 },
+	{ 0xa42, 22, 0x0f10 }, { 0xbcd, 21, 0x6666 },
+};
+
+static const u16 rtl8218d_b_port_sram[][2] = {
+	{ 0x8010, 0xfff7 }, { 0x830f, 0x0606 }, { 0x8311, 0x0606 }, { 0x809a, 0x009c },
+	{ 0x80ac, 0x0384 }, { 0x8069, 0x0824 }, { 0x8071, 0x0824 }, { 0x80bd, 0x7070 },
+	{ 0x8095, 0x700e },
+};
+
+static int rtl8218d_port_init(struct phy_device *phydev)
+{
+	struct phy_device *base = get_base_phy(phydev);
+	int oldpage, rev, ret;
+
+	ret = rtl821x_config_init(phydev);
+	if (ret)
+		return ret;
+
+	/* The revision is read through the first port, as by the vendor SDK */
+	if (!base || base->shared != phydev->shared) {
+		phydev_warn(phydev, "first port of the RTL8218D package is missing, port not tuned\n");
+		return 0;
+	}
+
+	rev = rtl8218d_internal_op(base, __rtl8218d_rev);
+	if (rev <= 0)
+		return rev;
+
+	oldpage = phy_save_page(phydev);
+	if (oldpage < 0)
+		return phy_restore_page(phydev, oldpage, oldpage);
+
+	ret = __rtl821x_multi_reg_write(phydev, rtl8218d_b_port_regs,
+					ARRAY_SIZE(rtl8218d_b_port_regs));
+	if (!ret)
+		ret = __rtl821x_modify_paged(phydev, 0xa80, 22, GENMASK(13, 12),
+					     FIELD_PREP(GENMASK(13, 12), 2));
+	for (int i = 0; !ret && i < ARRAY_SIZE(rtl8218d_b_port_sram); i++) {
+		ret = __phy_write(phydev, RTL821X_SRAM_ADDR, rtl8218d_b_port_sram[i][0]);
+		if (!ret)
+			ret = __phy_write(phydev, RTL821X_SRAM_DATA, rtl8218d_b_port_sram[i][1]);
+	}
+
+	return phy_restore_page(phydev, oldpage, ret);
+}
+
 /*
  * Sets the port up again if its chip has been reset; a port that runs also negotiates anew.
  * The mark stays after an error, so the next call retries.
@@ -1409,7 +1474,7 @@ static int rtl8218d_reinit(struct phy_device *phydev, bool running)
 	if (!test_and_clear_bit(port, &shared_priv->reinit))
 		return 0;
 
-	ret = rtl821x_config_init(phydev);
+	ret = rtl8218d_port_init(phydev);
 	if (!ret && running) {
 		ret = genphy_resume(phydev);
 		if (!ret)
@@ -1427,7 +1492,9 @@ static int rtl8218d_config_init(struct phy_device *phydev)
 	struct rtl8218d_priv *priv = phydev->priv;
 	int ret;
 
-	rtl821x_config_init(phydev);
+	ret = rtl8218d_port_init(phydev);
+	if (ret)
+		return ret;
 
 	if (!rtl821x_is_package_base(phydev))
 		return 0;
