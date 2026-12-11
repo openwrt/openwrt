@@ -1,0 +1,79 @@
+From b74940afe5bc06dff15dcbfcb01500177574c778 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Tue, 26 May 2026 18:46:25 +0200
+Subject: [PATCH] drm/atomic-state-helper: Rename
+ __drm_atomic_helper_connector_state_reset()
+
+__drm_atomic_helper_connector_state_reset() is used to initialize a
+newly allocated drm_connector_state, and is being typically called by
+the drm_connector_funcs.reset implementation.
+
+Since we want to consolidate DRM objects state allocation around the
+atomic_create_state callback that will only allocate and initialize a
+new drm_connector_state instance, we will need to call
+__drm_atomic_helper_connector_state_reset() from both the reset and
+atomic_create hooks.
+
+To avoid any confusion, we can thus rename
+__drm_atomic_helper_connector_state_reset() to
+__drm_atomic_helper_connector_state_init().
+
+Suggested-by: Laurent Pinchart <laurent.pinchart@ideasonboard.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Laurent Pinchart <laurent.pinchart+renesas@ideasonboard.com>
+Link: https://patch.msgid.link/20260526-drm-mode-config-init-v6-13-852346394200@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/drm_atomic_state_helper.c | 12 ++++++------
+ include/drm/drm_atomic_state_helper.h     |  2 +-
+ 2 files changed, 7 insertions(+), 7 deletions(-)
+
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -470,20 +470,20 @@ void drm_atomic_helper_plane_destroy_sta
+ EXPORT_SYMBOL(drm_atomic_helper_plane_destroy_state);
+ 
+ /**
+- * __drm_atomic_helper_connector_state_reset - reset the connector state
++ * __drm_atomic_helper_connector_state_init - Initialize the connector state
+  * @conn_state: atomic connector state, must not be NULL
+- * @connector: connectotr object, must not be NULL
++ * @connector: connector object, must not be NULL
+  *
+  * Initializes the newly allocated @conn_state with default
+  * values. This is useful for drivers that subclass the connector state.
+  */
+ void
+-__drm_atomic_helper_connector_state_reset(struct drm_connector_state *conn_state,
+-					  struct drm_connector *connector)
++__drm_atomic_helper_connector_state_init(struct drm_connector_state *conn_state,
++					 struct drm_connector *connector)
+ {
+ 	conn_state->connector = connector;
+ }
+-EXPORT_SYMBOL(__drm_atomic_helper_connector_state_reset);
++EXPORT_SYMBOL(__drm_atomic_helper_connector_state_init);
+ 
+ /**
+  * __drm_atomic_helper_connector_reset - reset state on connector
+@@ -502,7 +502,7 @@ __drm_atomic_helper_connector_reset(stru
+ 				    struct drm_connector_state *conn_state)
+ {
+ 	if (conn_state)
+-		__drm_atomic_helper_connector_state_reset(conn_state, connector);
++		__drm_atomic_helper_connector_state_init(conn_state, connector);
+ 
+ 	connector->state = conn_state;
+ }
+--- a/include/drm/drm_atomic_state_helper.h
++++ b/include/drm/drm_atomic_state_helper.h
+@@ -70,7 +70,7 @@ void __drm_atomic_helper_plane_destroy_s
+ void drm_atomic_helper_plane_destroy_state(struct drm_plane *plane,
+ 					  struct drm_plane_state *state);
+ 
+-void __drm_atomic_helper_connector_state_reset(struct drm_connector_state *conn_state,
++void __drm_atomic_helper_connector_state_init(struct drm_connector_state *conn_state,
+ 					       struct drm_connector *connector);
+ void __drm_atomic_helper_connector_reset(struct drm_connector *connector,
+ 					 struct drm_connector_state *conn_state);

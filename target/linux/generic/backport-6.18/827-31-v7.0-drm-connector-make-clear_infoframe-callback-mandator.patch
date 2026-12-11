@@ -1,0 +1,137 @@
+From afc399f7a5ea7bf405b2ef85c7470529b1a9e47c Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Wed, 7 Jan 2026 20:15:01 +0200
+Subject: [PATCH] drm/connector: make clear_infoframe callback mandatory for
+ HDMI connectors
+
+We already require both hdmi_write_infoframe and hdmi_clear_infoframe
+for bridges implementing DRM_BRIDGE_OP_HDMI. It makes sense to require
+the clear_infoframes callback for HDMI connectors utilizing
+drmm_connector_hdmi_init().
+
+Acked-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260107-limit-infoframes-2-v4-4-213d0d3bd490@oss.qualcomm.com
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/drm_connector.c               |  4 ++++
+ drivers/gpu/drm/tests/drm_connector_test.c    | 15 +++++++++++++
+ .../drm/tests/drm_hdmi_state_helper_test.c    | 22 +++++++++++++++++++
+ include/drm/drm_connector.h                   |  2 +-
+ 4 files changed, 42 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/drm_connector.c
++++ b/drivers/gpu/drm/drm_connector.c
+@@ -600,6 +600,10 @@ int drmm_connector_hdmi_init(struct drm_
+ 	if (!(max_bpc == 8 || max_bpc == 10 || max_bpc == 12))
+ 		return -EINVAL;
+ 
++	if (!hdmi_funcs->clear_infoframe ||
++	    !hdmi_funcs->write_infoframe)
++		return -EINVAL;
++
+ 	ret = drmm_connector_init(dev, connector, funcs, connector_type, ddc);
+ 	if (ret)
+ 		return ret;
+--- a/drivers/gpu/drm/tests/drm_connector_test.c
++++ b/drivers/gpu/drm/tests/drm_connector_test.c
+@@ -25,7 +25,22 @@ struct drm_connector_init_priv {
+ 	struct i2c_adapter ddc;
+ };
+ 
++static int accept_infoframe_clear_infoframe(struct drm_connector *connector,
++					    enum hdmi_infoframe_type type)
++{
++	return 0;
++}
++
++static int accept_infoframe_write_infoframe(struct drm_connector *connector,
++					    enum hdmi_infoframe_type type,
++					    const u8 *buffer, size_t len)
++{
++	return 0;
++}
++
+ static const struct drm_connector_hdmi_funcs dummy_hdmi_funcs = {
++	.clear_infoframe = accept_infoframe_clear_infoframe,
++	.write_infoframe = accept_infoframe_write_infoframe,
+ };
+ 
+ static const struct drm_connector_funcs dummy_funcs = {
+--- a/drivers/gpu/drm/tests/drm_hdmi_state_helper_test.c
++++ b/drivers/gpu/drm/tests/drm_hdmi_state_helper_test.c
+@@ -78,7 +78,22 @@ static int set_connector_edid(struct kun
+ 	return ret;
+ }
+ 
++static int accept_infoframe_clear_infoframe(struct drm_connector *connector,
++					    enum hdmi_infoframe_type type)
++{
++	return 0;
++}
++
++static int accept_infoframe_write_infoframe(struct drm_connector *connector,
++					    enum hdmi_infoframe_type type,
++					    const u8 *buffer, size_t len)
++{
++	return 0;
++}
++
+ static const struct drm_connector_hdmi_funcs dummy_connector_hdmi_funcs = {
++	.clear_infoframe = accept_infoframe_clear_infoframe,
++	.write_infoframe = accept_infoframe_write_infoframe,
+ };
+ 
+ static enum drm_mode_status
+@@ -91,6 +106,8 @@ reject_connector_tmds_char_rate_valid(co
+ 
+ static const struct drm_connector_hdmi_funcs reject_connector_hdmi_funcs = {
+ 	.tmds_char_rate_valid	= reject_connector_tmds_char_rate_valid,
++	.clear_infoframe = accept_infoframe_clear_infoframe,
++	.write_infoframe = accept_infoframe_write_infoframe,
+ };
+ 
+ static enum drm_mode_status
+@@ -103,6 +120,8 @@ reject_100mhz_connector_tmds_char_rate_v
+ 
+ static const struct drm_connector_hdmi_funcs reject_100mhz_connector_hdmi_funcs = {
+ 	.tmds_char_rate_valid	= reject_100mhz_connector_tmds_char_rate_valid,
++	.clear_infoframe = accept_infoframe_clear_infoframe,
++	.write_infoframe = accept_infoframe_write_infoframe,
+ };
+ 
+ static int dummy_connector_get_modes(struct drm_connector *connector)
+@@ -2584,6 +2603,7 @@ static int reject_avi_infoframe_write_in
+ }
+ 
+ static const struct drm_connector_hdmi_funcs reject_avi_infoframe_hdmi_funcs = {
++	.clear_infoframe = accept_infoframe_clear_infoframe,
+ 	.write_infoframe = reject_avi_infoframe_write_infoframe,
+ };
+ 
+@@ -2686,6 +2706,7 @@ static int reject_hdr_infoframe_write_in
+ }
+ 
+ static const struct drm_connector_hdmi_funcs reject_hdr_infoframe_hdmi_funcs = {
++	.clear_infoframe = accept_infoframe_clear_infoframe,
+ 	.write_infoframe = reject_hdr_infoframe_write_infoframe,
+ };
+ 
+@@ -2933,6 +2954,7 @@ static int reject_audio_infoframe_write_
+ }
+ 
+ static const struct drm_connector_hdmi_funcs reject_audio_infoframe_hdmi_funcs = {
++	.clear_infoframe = accept_infoframe_clear_infoframe,
+ 	.write_infoframe = reject_audio_infoframe_write_infoframe,
+ };
+ 
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -1253,7 +1253,7 @@ struct drm_connector_hdmi_funcs {
+ 	 * called multiple times, once for every disabled infoframe
+ 	 * type.
+ 	 *
+-	 * The @clear_infoframe callback is optional.
++	 * The @clear_infoframe callback is mandatory.
+ 	 *
+ 	 * Returns:
+ 	 * 0 on success, a negative error code otherwise

@@ -1,0 +1,55 @@
+From 33ea4d520fbda505e2cfe5b36ebf522de1f3f5e9 Mon Sep 17 00:00:00 2001
+From: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Date: Wed, 3 Sep 2025 21:51:03 +0300
+Subject: [PATCH] drm/rockchip: dw_hdmi_qp: Provide ref clock rate in
+ dw_hdmi_qp_plat_data
+
+In order to support correct initialization of the timer base in the HDMI
+QP IP block, setup platform data to include the required reference clock
+rate.
+
+While at it, ensure plat_data is zero-initialized in
+dw_hdmi_qp_rockchip_bind().
+
+Reviewed-by: Daniel Stone <daniels@collabora.com>
+Signed-off-by: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
+Link: https://lore.kernel.org/r/20250903-rk3588-hdmi-cec-v4-5-fa25163c4b08@collabora.com
+---
+ drivers/gpu/drm/rockchip/dw_hdmi_qp-rockchip.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/rockchip/dw_hdmi_qp-rockchip.c
++++ b/drivers/gpu/drm/rockchip/dw_hdmi_qp-rockchip.c
+@@ -424,14 +424,15 @@ static int dw_hdmi_qp_rockchip_bind(stru
+ 				    void *data)
+ {
+ 	struct platform_device *pdev = to_platform_device(dev);
++	struct dw_hdmi_qp_plat_data plat_data = {};
+ 	const struct rockchip_hdmi_qp_cfg *cfg;
+-	struct dw_hdmi_qp_plat_data plat_data;
+ 	struct drm_device *drm = data;
+ 	struct drm_connector *connector;
+ 	struct drm_encoder *encoder;
+ 	struct rockchip_hdmi_qp *hdmi;
+ 	struct resource *res;
+ 	struct clk_bulk_data *clks;
++	struct clk *ref_clk;
+ 	int ret, irq, i;
+ 
+ 	if (!pdev->dev.of_node)
+@@ -501,6 +502,14 @@ static int dw_hdmi_qp_rockchip_bind(stru
+ 	if (ret < 0)
+ 		return dev_err_probe(hdmi->dev, ret, "Failed to get clocks\n");
+ 
++	ref_clk = clk_get(hdmi->dev, "ref");
++	if (IS_ERR(ref_clk))
++		return dev_err_probe(hdmi->dev, PTR_ERR(ref_clk),
++				     "Failed to get ref clock\n");
++
++	plat_data.ref_clk_rate = clk_get_rate(ref_clk);
++	clk_put(ref_clk);
++
+ 	hdmi->enable_gpio = devm_gpiod_get_optional(hdmi->dev, "enable",
+ 						    GPIOD_OUT_HIGH);
+ 	if (IS_ERR(hdmi->enable_gpio))

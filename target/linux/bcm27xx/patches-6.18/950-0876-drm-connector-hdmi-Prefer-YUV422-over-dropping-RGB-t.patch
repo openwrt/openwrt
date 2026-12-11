@@ -18,13 +18,13 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
 
 --- a/drivers/gpu/drm/display/drm_hdmi_state_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_state_helper.c
-@@ -612,13 +612,14 @@ static int
+@@ -642,13 +642,14 @@ static int
  hdmi_compute_format_bpc(const struct drm_connector *connector,
  			struct drm_connector_state *conn_state,
  			const struct drm_display_mode *mode,
--			unsigned int max_bpc, enum hdmi_colorspace fmt)
+-			unsigned int max_bpc, enum drm_output_color_format fmt)
 +			unsigned int max_bpc, unsigned int min_bpc,
-+			enum hdmi_colorspace fmt)
++			enum drm_output_color_format fmt)
  {
  	struct drm_device *dev = connector->dev;
  	unsigned int bpc;
@@ -35,32 +35,40 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  		ret = hdmi_try_format_bpc(connector, conn_state, mode, bpc, fmt);
  		if (!ret)
  			continue;
-@@ -652,17 +653,25 @@ hdmi_compute_config(const struct drm_con
- 				       8, connector->max_bpc);
- 	int ret;
+@@ -706,24 +707,32 @@ hdmi_compute_config(const struct drm_con
+ 			return -EINVAL;
+ 		}
  
+-		return hdmi_compute_format_bpc(connector, conn_state, mode, max_bpc, fmt);
++		return hdmi_compute_format_bpc(connector, conn_state, mode, max_bpc, 8, fmt);
+ 	}
+ 
+ 	/*
+ 	 * For %DRM_CONNECTOR_COLOR_FORMAT_AUTO, try RGB first, and fall back
+ 	 * to the less bandwidth-intensive YCBCR420 if RGB fails.
+ 	 */
 +	/*
 +	 * If more than 8 bpc was requested, YUV422 at 12 bpc needs the same
 +	 * TMDS rate as RGB at 8 bpc, so try it before dropping RGB to 8 bpc.
 +	 */
  	ret = hdmi_compute_format_bpc(connector, conn_state, mode, max_bpc,
--				      HDMI_COLORSPACE_RGB);
-+				      min(max_bpc, 10), HDMI_COLORSPACE_RGB);
+-				      DRM_OUTPUT_COLOR_FORMAT_RGB444);
++				      min(max_bpc, 10), DRM_OUTPUT_COLOR_FORMAT_RGB444);
  
  	if (ret)
  		ret = hdmi_compute_format_bpc(connector, conn_state, mode,
--					      max_bpc, HDMI_COLORSPACE_YUV422);
-+					      max_bpc, 8, HDMI_COLORSPACE_YUV422);
+-					      max_bpc, DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
++					      max_bpc, 8, DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
 +
 +	if (ret && max_bpc > 8)
 +		ret = hdmi_compute_format_bpc(connector, conn_state, mode,
-+					      8, 8, HDMI_COLORSPACE_RGB);
++					      8, 8, DRM_OUTPUT_COLOR_FORMAT_RGB444);
  
  	if (ret) {
  		if (connector->ycbcr_420_allowed) {
  			ret = hdmi_compute_format_bpc(connector, conn_state,
 -						      mode, max_bpc,
 +						      mode, max_bpc, 8,
- 						      HDMI_COLORSPACE_YUV420);
+ 						      DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
  			if (ret)
  				drm_dbg_kms(connector->dev,

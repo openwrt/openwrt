@@ -1,0 +1,192 @@
+From 6db0e11f480632986a16a61833e2904e809c4692 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Tue, 26 May 2026 18:46:27 +0200
+Subject: [PATCH] drm/connector: Add new atomic_create_state callback
+
+Commit 47b5ac7daa46 ("drm/atomic: Add new atomic_create_state callback
+to drm_private_obj") introduced a new pattern for allocating drm object
+states.
+
+Instead of relying on the reset() callback, it created a new
+atomic_create_state hook. This is helpful because reset is a bit
+overloaded: it's used to create the initial software state, reset it,
+but also reset the hardware.
+
+It can also be used either at probe time, to create the initial state
+and possibly reset the hardware to an expected default, but also during
+suspend/resume.
+
+Both these cases come with different expectations too: during the
+initialization, we want to initialize all states, but during
+suspend/resume, drm_private_states for example are expected to be kept
+around.
+
+reset() also isn't fallible, which makes it harder to handle
+initialization errors properly. This is only really relevant for some
+drivers though, since all the helpers for reset only create a new
+state, and don't touch the hardware at all.
+
+It was thus decided to create a new hook that would allocate and
+initialize a pristine state without any side effect:
+atomic_create_state to untangle a bit some of it, and to separate the
+initialization with the actual reset one might need during a
+suspend/resume.
+
+Continue the transition to the new pattern with connectors.
+
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Laurent Pinchart <laurent.pinchart+renesas@ideasonboard.com>
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Link: https://patch.msgid.link/20260526-drm-mode-config-init-v6-15-852346394200@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+[ daniel: keep the -ENOMEM check in the reset() branch, which
+  6.18.66 already carries from 54acd0c74eba ("drm/connector: hdmi:
+  Handle reset() state allocation failure") ]
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/drm_atomic_state_helper.c | 26 +++++++++++++++++++
+ drivers/gpu/drm/drm_connector.c           | 10 +++++++-
+ drivers/gpu/drm/drm_mode_config.c         | 31 ++++++++++++++++++++++-
+ include/drm/drm_atomic_state_helper.h     |  2 ++
+ include/drm/drm_connector.h               | 16 ++++++++++++
+ 5 files changed, 83 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -530,6 +530,32 @@ void drm_atomic_helper_connector_reset(s
+ EXPORT_SYMBOL(drm_atomic_helper_connector_reset);
+ 
+ /**
++ * drm_atomic_helper_connector_create_state - default &drm_connector_funcs.atomic_create_state hook for connectors
++ * @connector: connector object
++ *
++ * Allocates and  initializes pristine @drm_connector_state.
++ *
++ * This is useful for drivers that don't subclass @drm_connector_state.
++ *
++ * RETURNS:
++ * Pointer to new connector state, or ERR_PTR on failure.
++ */
++struct drm_connector_state *
++drm_atomic_helper_connector_create_state(struct drm_connector *connector)
++{
++	struct drm_connector_state *state;
++
++	state = kzalloc_obj(*state);
++	if (!state)
++		return ERR_PTR(-ENOMEM);
++
++	__drm_atomic_helper_connector_state_init(state, connector);
++
++	return state;
++}
++EXPORT_SYMBOL(drm_atomic_helper_connector_create_state);
++
++/**
+  * drm_atomic_helper_connector_tv_margins_reset - Resets TV connector properties
+  * @connector: DRM connector
+  *
+--- a/drivers/gpu/drm/drm_connector.c
++++ b/drivers/gpu/drm/drm_connector.c
+@@ -618,7 +618,15 @@ int drmm_connector_hdmi_init(struct drm_
+ 	 * drm_connector_attach_max_bpc_property() requires the
+ 	 * connector to have a state.
+ 	 */
+-	if (connector->funcs->reset) {
++	if (connector->funcs->atomic_create_state) {
++		struct drm_connector_state *state;
++
++		state = connector->funcs->atomic_create_state(connector);
++		if (IS_ERR(state))
++			return PTR_ERR(state);
++
++		connector->state = state;
++	} else if (connector->funcs->reset) {
+ 		connector->funcs->reset(connector);
+ 		if (!connector->state)
+ 			return -ENOMEM;
+--- a/drivers/gpu/drm/drm_mode_config.c
++++ b/drivers/gpu/drm/drm_mode_config.c
+@@ -236,6 +236,32 @@ static int drm_mode_config_crtc_reset_wi
+ 	return drm_mode_config_crtc_create_state(crtc);
+ }
+ 
++static int drm_mode_config_connector_create_state(struct drm_connector *connector)
++{
++	struct drm_connector_state *conn_state;
++
++	if (!connector->funcs->atomic_create_state)
++		return 0;
++
++	conn_state = connector->funcs->atomic_create_state(connector);
++	if (IS_ERR(conn_state))
++		return PTR_ERR(conn_state);
++
++	connector->state = conn_state;
++
++	return 0;
++}
++
++static int drm_mode_config_connector_reset_with_create_state(struct drm_connector *connector)
++{
++	if (connector->state) {
++		connector->funcs->atomic_destroy_state(connector, connector->state);
++		connector->state = NULL;
++	}
++
++	return drm_mode_config_connector_create_state(connector);
++}
++
+ /**
+  * drm_mode_config_reset - call ->reset callbacks
+  * @dev: drm device
+@@ -275,9 +301,12 @@ void drm_mode_config_reset(struct drm_de
+ 			encoder->funcs->reset(encoder);
+ 
+ 	drm_connector_list_iter_begin(dev, &conn_iter);
+-	drm_for_each_connector_iter(connector, &conn_iter)
++	drm_for_each_connector_iter(connector, &conn_iter) {
+ 		if (connector->funcs->reset)
+ 			connector->funcs->reset(connector);
++		else if (connector->funcs->atomic_create_state)
++			drm_mode_config_connector_reset_with_create_state(connector);
++	}
+ 	drm_connector_list_iter_end(&conn_iter);
+ }
+ EXPORT_SYMBOL(drm_mode_config_reset);
+--- a/include/drm/drm_atomic_state_helper.h
++++ b/include/drm/drm_atomic_state_helper.h
+@@ -75,6 +75,8 @@ void __drm_atomic_helper_connector_state
+ void __drm_atomic_helper_connector_reset(struct drm_connector *connector,
+ 					 struct drm_connector_state *conn_state);
+ void drm_atomic_helper_connector_reset(struct drm_connector *connector);
++struct drm_connector_state *
++drm_atomic_helper_connector_create_state(struct drm_connector *connector);
+ void drm_atomic_helper_connector_tv_reset(struct drm_connector *connector);
+ int drm_atomic_helper_connector_tv_check(struct drm_connector *connector,
+ 					 struct drm_atomic_state *state);
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -1534,6 +1534,22 @@ struct drm_connector_funcs {
+ 	void (*destroy)(struct drm_connector *connector);
+ 
+ 	/**
++	 * @atomic_create_state:
++	 *
++	 * Allocate a pristine, initialized, state for the connector
++	 * object and return it. This callback must have no side
++	 * effects: in particular, the returned state must not be
++	 * assigned to the object's state pointer and it must not affect
++	 * the hardware state.
++	 *
++	 * RETURNS:
++	 *
++	 * A new, pristine, connector state instance or an error pointer
++	 * on failure.
++	 */
++	struct drm_connector_state *(*atomic_create_state)(struct drm_connector *connector);
++
++	/**
+ 	 * @atomic_duplicate_state:
+ 	 *
+ 	 * Duplicate the current atomic state for this connector and return it.

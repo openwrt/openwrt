@@ -21,7 +21,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
 
 --- a/drivers/gpu/drm/display/drm_hdmi_state_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_state_helper.c
-@@ -322,7 +322,7 @@ void __drm_atomic_helper_connector_hdmi_
+@@ -324,7 +324,7 @@ void __drm_atomic_helper_connector_hdmi_
  	unsigned int max_bpc = connector->max_bpc;
  
  	new_conn_state->max_bpc = max_bpc;
@@ -29,10 +29,10 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
 +	new_conn_state->max_requested_bpc = 8;
  	new_conn_state->hdmi.broadcast_rgb = DRM_HDMI_BROADCAST_RGB_AUTO;
  }
- EXPORT_SYMBOL(__drm_atomic_helper_connector_hdmi_reset);
+ EXPORT_SYMBOL(__drm_atomic_helper_connector_hdmi_state_init);
 --- a/drivers/gpu/drm/drm_connector.c
 +++ b/drivers/gpu/drm/drm_connector.c
-@@ -2842,8 +2842,8 @@ int drm_connector_attach_max_bpc_propert
+@@ -3020,8 +3020,8 @@ int drm_connector_attach_max_bpc_propert
  	}
  
  	drm_object_attach_property(&connector->base, prop, max);

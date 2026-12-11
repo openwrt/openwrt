@@ -45,7 +45,7 @@ Signed-off-by: Daniel Stone <daniels@collabora.com>
 
 --- a/drivers/gpu/drm/drm_atomic.c
 +++ b/drivers/gpu/drm/drm_atomic.c
-@@ -453,6 +453,7 @@ static void drm_atomic_crtc_print_state(
+@@ -525,6 +525,7 @@ static void drm_atomic_crtc_print_state(
  	drm_printf(p, "\tconnector_mask=%x\n", state->connector_mask);
  	drm_printf(p, "\tencoder_mask=%x\n", state->encoder_mask);
  	drm_printf(p, "\tmode: " DRM_MODE_FMT "\n", DRM_MODE_ARG(&state->mode));
@@ -55,13 +55,13 @@ Signed-off-by: Daniel Stone <daniels@collabora.com>
  		crtc->funcs->atomic_print_state(p, state);
 --- a/drivers/gpu/drm/drm_atomic_state_helper.c
 +++ b/drivers/gpu/drm/drm_atomic_state_helper.c
-@@ -75,6 +75,7 @@ __drm_atomic_helper_crtc_state_reset(str
- 				     struct drm_crtc *crtc)
+@@ -75,6 +75,7 @@ __drm_atomic_helper_crtc_state_init(stru
+ 				    struct drm_crtc *crtc)
  {
  	crtc_state->crtc = crtc;
 +	crtc_state->background_color = DRM_ARGB64_PREP(0xffff, 0, 0, 0);
  }
- EXPORT_SYMBOL(__drm_atomic_helper_crtc_state_reset);
+ EXPORT_SYMBOL(__drm_atomic_helper_crtc_state_init);
  
 --- a/drivers/gpu/drm/drm_atomic_uapi.c
 +++ b/drivers/gpu/drm/drm_atomic_uapi.c
@@ -144,7 +144,7 @@ Signed-off-by: Daniel Stone <daniels@collabora.com>
 +EXPORT_SYMBOL(drm_crtc_attach_background_color_property);
 --- a/drivers/gpu/drm/drm_mode_config.c
 +++ b/drivers/gpu/drm/drm_mode_config.c
-@@ -375,6 +375,12 @@ static int drm_mode_create_standard_prop
+@@ -469,6 +469,12 @@ static int drm_mode_create_standard_prop
  		return -ENOMEM;
  	dev->mode_config.gamma_lut_size_property = prop;
  

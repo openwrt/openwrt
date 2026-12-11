@@ -1,0 +1,39 @@
+From 5a4e4e30f6dc4d2a68eec08257128906572f3346 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Wed, 7 Jan 2026 20:15:07 +0200
+Subject: [PATCH] drm/debug: don't register files for unsupported HDMI
+ InfoFrames
+
+Having debugfs files for the InfoFrames that are not supported by the
+driver is confusing, stop registering those in the debugfs.
+
+Acked-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260107-limit-infoframes-2-v4-10-213d0d3bd490@oss.qualcomm.com
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/drm_debugfs.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/gpu/drm/drm_debugfs.c
++++ b/drivers/gpu/drm/drm_debugfs.c
+@@ -672,6 +672,10 @@ static int create_hdmi_audio_infoframe_f
+ {
+ 	struct dentry *file;
+ 
++	if (!connector->hdmi.funcs ||
++	    !connector->hdmi.funcs->audio.write_infoframe)
++		return 0;
++
+ 	file = debugfs_create_file("audio", 0400, parent, connector, &audio_infoframe_fops);
+ 	if (IS_ERR(file))
+ 		return PTR_ERR(file);
+@@ -726,6 +730,9 @@ static int create_hdmi_## _f ## _infofra
+ { \
+ 	struct dentry *file; \
+ 	\
++	if (!connector->hdmi.funcs || \
++	    !connector->hdmi.funcs->_f.write_infoframe) \
++		return 0; \
+ 	file = debugfs_create_file(#_f, 0400, parent, connector, &_f ## _infoframe_fops); \
+ 	if (IS_ERR(file)) \
+ 		return PTR_ERR(file); \

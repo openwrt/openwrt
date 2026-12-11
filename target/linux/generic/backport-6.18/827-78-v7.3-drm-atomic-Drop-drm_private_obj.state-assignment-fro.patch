@@ -1,0 +1,41 @@
+From dcf0292f4828341474428d016661b6c292d7211c Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Tue, 26 May 2026 18:46:15 +0200
+Subject: [PATCH] drm/atomic: Drop drm_private_obj.state assignment from
+ create_state
+
+The initial intent of the atomic_create_state hook was to simply
+allocate a proper drm_private_state and return it, without any side
+effect.
+
+However, __drm_atomic_helper_private_obj_create_state(), which most
+atomic_create_state implementations call, introduces a side effect by
+setting drm_private_obj.state to the newly allocated state.
+
+This assignment defeats the purpose, but is also redundant since
+drm_atomic_private_obj_init(), the only call site for the
+atomic_create_state hook, will also set this pointer to the newly
+allocated state.
+
+Drop the assignment in __drm_atomic_helper_private_obj_create_state().
+
+Fixes: e7be39ed1716 ("drm/atomic-helper: Add private_obj atomic_create_state helper")
+Reviewed-by: Laurent Pinchart <laurent.pinchart+renesas@ideasonboard.com>
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Link: https://patch.msgid.link/20260526-drm-mode-config-init-v6-3-852346394200@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/drm_atomic_state_helper.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -726,8 +726,6 @@ void __drm_atomic_helper_private_obj_cre
+ {
+ 	if (state)
+ 		state->obj = obj;
+-
+-	obj->state = state;
+ }
+ EXPORT_SYMBOL(__drm_atomic_helper_private_obj_create_state);
+ 

@@ -39,7 +39,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
 
 --- a/drivers/gpu/drm/display/drm_hdmi_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_helper.c
-@@ -547,6 +547,14 @@ drm_hdmi_compute_mode_clock(const struct
+@@ -557,6 +557,14 @@ drm_hdmi_compute_mode_clock(const struct
  	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
  		clock = clock * 2;
  
@@ -56,7 +56,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  EXPORT_SYMBOL(drm_hdmi_compute_mode_clock);
 --- a/drivers/gpu/drm/tests/drm_connector_test.c
 +++ b/drivers/gpu/drm/tests/drm_connector_test.c
-@@ -1626,6 +1626,27 @@ static void drm_test_drm_hdmi_compute_mo
+@@ -1645,6 +1645,27 @@ static void drm_test_drm_hdmi_compute_mo
  }
  
  /*
@@ -84,7 +84,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
   * Test that the TMDS character rate computation for the VIC modes
   * explicitly listed in the spec as supporting YUV420 succeed and return
   * half the mode pixel clock.
-@@ -1784,6 +1805,7 @@ static struct kunit_case drm_hdmi_comput
+@@ -1803,6 +1824,7 @@ static struct kunit_case drm_hdmi_comput
  	KUNIT_CASE(drm_test_drm_hdmi_compute_mode_clock_rgb_12bpc),
  	KUNIT_CASE(drm_test_drm_hdmi_compute_mode_clock_rgb_12bpc_vic_1),
  	KUNIT_CASE(drm_test_drm_hdmi_compute_mode_clock_rgb_double),

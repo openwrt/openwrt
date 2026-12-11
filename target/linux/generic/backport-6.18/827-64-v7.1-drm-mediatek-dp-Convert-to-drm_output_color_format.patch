@@ -1,0 +1,47 @@
+From ae56d616106286afad0de7226c29e11fe6492f63 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Thu, 5 Mar 2026 10:05:03 +0100
+Subject: [PATCH] drm/mediatek: dp: Convert to drm_output_color_format
+
+Now that we introduced a new drm_output_color_format enum to represent
+what DRM_COLOR_FORMAT_* bits were representing, we can switch to the new
+enum.
+
+The main difference is that while DRM_COLOR_FORMAT_ was a bitmask,
+drm_output_color_format is a proper enum. However, the enum was done is
+such a way than DRM_COLOR_FORMAT_X = BIT(DRM_OUTPUT_COLOR_FORMAT_X) so
+the transitition is easier.
+
+The only thing we need to consider is if the original code meant to use
+that value as a bitmask, in which case we do need to keep the bit shift,
+or as a discriminant in which case we don't.
+
+Reviewed-by: Philipp Zabel <p.zabel@pengutronix.de>
+Acked-by: Jani Nikula <jani.nikula@intel.com>
+Acked-by: Chun-Kuang Hu <chunkuang.hu@kernel.org>
+Link: https://lore.kernel.org/r/20260305-drm-rework-color-formats-v3-11-f3935f6db579@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/mediatek/mtk_dp.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/mediatek/mtk_dp.c
++++ b/drivers/gpu/drm/mediatek/mtk_dp.c
+@@ -2435,7 +2435,7 @@ mtk_dp_bridge_mode_valid(struct drm_brid
+ 			 const struct drm_display_mode *mode)
+ {
+ 	struct mtk_dp *mtk_dp = mtk_dp_from_bridge(bridge);
+-	u32 bpp = info->color_formats & DRM_COLOR_FORMAT_YCBCR422 ? 16 : 24;
++	u32 bpp = info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422) ? 16 : 24;
+ 	u32 lane_count_min = mtk_dp->train_info.lane_count;
+ 	u32 rate = drm_dp_bw_code_to_link_rate(mtk_dp->train_info.link_rate) *
+ 		   lane_count_min;
+@@ -2502,7 +2502,7 @@ static u32 *mtk_dp_bridge_atomic_get_inp
+ 	 */
+ 	if (((rate * 97 / 100) < (mode->clock * 24 / 8)) &&
+ 	    ((rate * 97 / 100) > (mode->clock * 16 / 8)) &&
+-	    (display_info->color_formats & DRM_COLOR_FORMAT_YCBCR422)) {
++	    (display_info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))) {
+ 		input_fmts = kcalloc(1, sizeof(*input_fmts), GFP_KERNEL);
+ 		if (!input_fmts)
+ 			return NULL;

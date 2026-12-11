@@ -30,7 +30,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
 -	info->color_formats = 0;
 +	if (connector->connector_type == DRM_MODE_CONNECTOR_HDMIA ||
 +	    connector->connector_type == DRM_MODE_CONNECTOR_HDMIB)
-+		info->color_formats = DRM_COLOR_FORMAT_RGB444;
++		info->color_formats = BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444);
 +	else
 +		info->color_formats = 0;
  	info->cea_rev = 0;

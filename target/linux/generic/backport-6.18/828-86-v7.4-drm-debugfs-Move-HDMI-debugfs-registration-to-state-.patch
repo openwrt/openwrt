@@ -20,23 +20,18 @@ Signed-off-by: Nicolas Frattaroli <nicolas.frattaroli@collabora.com>
 Tested-by: Hans Verkuil <hverkuil+cisco@kernel.org>
 Link: https://patch.msgid.link/20260724-scdc-link-health-v9-4-bdda406d016d@collabora.com
 Signed-off-by: Daniel Stone <daniels@collabora.com>
-[ daniel: adapt to 6.18, whose HDMI connector funcs have no per-type
-  write_infoframe callback, and hook up inno_hdmi, which registers its
-  own HDMI connector there ]
-Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
  .../gpu/drm/display/drm_bridge_connector.c    |   3 +
- .../gpu/drm/display/drm_hdmi_state_helper.c   | 147 +++++++++++++++++
- drivers/gpu/drm/drm_debugfs.c                 | 150 ------------------
- drivers/gpu/drm/rockchip/inno_hdmi.c          |   1 +
+ .../gpu/drm/display/drm_hdmi_state_helper.c   | 154 +++++++++++++++++
+ drivers/gpu/drm/drm_debugfs.c                 | 157 ------------------
  drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c        |   1 +
  drivers/gpu/drm/vc4/vc4_hdmi.c                |   1 +
  include/drm/display/drm_hdmi_state_helper.h   |   3 +
- 7 files changed, 156 insertions(+), 150 deletions(-)
+ 6 files changed, 162 insertions(+), 157 deletions(-)
 
 --- a/drivers/gpu/drm/display/drm_bridge_connector.c
 +++ b/drivers/gpu/drm/display/drm_bridge_connector.c
-@@ -256,6 +256,9 @@ static void drm_bridge_connector_debugfs
+@@ -264,6 +264,9 @@ static void drm_bridge_connector_debugfs
  		if (bridge->funcs->debugfs_init)
  			bridge->funcs->debugfs_init(bridge, root);
  	}
@@ -45,7 +40,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		drm_hdmi_connector_debugfs_init(connector, root);
  }
  
- static void drm_bridge_connector_reset(struct drm_connector *connector)
+ static struct drm_connector_state *
 --- a/drivers/gpu/drm/display/drm_hdmi_state_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_state_helper.c
 @@ -1,5 +1,6 @@
@@ -55,7 +50,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #include <linux/export.h>
  
  #include <drm/drm_atomic.h>
-@@ -891,6 +892,152 @@ drm_hdmi_connector_mode_valid(struct drm
+@@ -965,6 +966,159 @@ drm_hdmi_connector_mode_valid(struct drm
  }
  EXPORT_SYMBOL(drm_hdmi_connector_mode_valid);
  
@@ -97,6 +92,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +					    struct dentry *parent)
 +{
 +	struct dentry *file;
++
++	if (!connector->hdmi.funcs ||
++	    !connector->hdmi.funcs->audio.write_infoframe)
++		return 0;
 +
 +	file = debugfs_create_file("audio", 0400, parent, connector, &audio_infoframe_fops);
 +	if (IS_ERR(file))
@@ -152,6 +151,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +{ \
 +	struct dentry *file; \
 +	\
++	if (!connector->hdmi.funcs || \
++	    !connector->hdmi.funcs->_f.write_infoframe) \
++		return 0; \
 +	file = debugfs_create_file(#_f, 0400, parent, connector, &_f ## _infoframe_fops); \
 +	if (IS_ERR(file)) \
 +		return PTR_ERR(file); \
@@ -205,12 +207,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 +EXPORT_SYMBOL(drm_hdmi_connector_debugfs_init);
 +
- static int clear_device_infoframe(struct drm_connector *connector,
- 				  enum hdmi_infoframe_type type)
- {
+ static int clear_infoframe(struct drm_connector *connector,
+ 			   const struct drm_connector_infoframe_funcs *funcs,
+ 			   const char *type)
 --- a/drivers/gpu/drm/drm_debugfs.c
 +++ b/drivers/gpu/drm/drm_debugfs.c
-@@ -633,154 +633,6 @@ static const struct file_operations drm_
+@@ -633,161 +633,6 @@ static const struct file_operations drm_
  	.write = connector_write
  };
  
@@ -252,6 +254,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -					    struct dentry *parent)
 -{
 -	struct dentry *file;
+-
+-	if (!connector->hdmi.funcs ||
+-	    !connector->hdmi.funcs->audio.write_infoframe)
+-		return 0;
 -
 -	file = debugfs_create_file("audio", 0400, parent, connector, &audio_infoframe_fops);
 -	if (IS_ERR(file))
@@ -307,6 +313,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -{ \
 -	struct dentry *file; \
 -	\
+-	if (!connector->hdmi.funcs || \
+-	    !connector->hdmi.funcs->_f.write_infoframe) \
+-		return 0; \
 -	file = debugfs_create_file(#_f, 0400, parent, connector, &_f ## _infoframe_fops); \
 -	if (IS_ERR(file)) \
 -		return PTR_ERR(file); \
@@ -365,7 +374,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  void drm_debugfs_connector_add(struct drm_connector *connector)
  {
  	struct drm_device *dev = connector->dev;
-@@ -808,8 +660,6 @@ void drm_debugfs_connector_add(struct dr
+@@ -815,8 +660,6 @@ void drm_debugfs_connector_add(struct dr
  	debugfs_create_file("output_bpc", 0444, root, connector,
  			    &output_bpc_fops);
  
@@ -374,19 +383,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	if (connector->funcs->debugfs_init)
  		connector->funcs->debugfs_init(connector, root);
  }
---- a/drivers/gpu/drm/rockchip/inno_hdmi.c
-+++ b/drivers/gpu/drm/rockchip/inno_hdmi.c
-@@ -1021,6 +1021,7 @@ inno_hdmi_connector_duplicate_state(stru
- }
- 
- static const struct drm_connector_funcs inno_hdmi_connector_funcs = {
-+	.debugfs_init = drm_hdmi_connector_debugfs_init,
- 	.fill_modes = drm_helper_probe_single_connector_modes,
- 	.detect = inno_hdmi_connector_detect,
- 	.reset = inno_hdmi_connector_reset,
 --- a/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
-@@ -267,6 +267,7 @@ static void sun4i_hdmi_connector_reset(s
+@@ -289,6 +289,7 @@ static void sun4i_hdmi_connector_reset(s
  }
  
  static const struct drm_connector_funcs sun4i_hdmi_connector_funcs = {

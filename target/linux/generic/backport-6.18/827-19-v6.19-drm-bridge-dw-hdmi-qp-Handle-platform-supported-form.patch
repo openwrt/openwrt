@@ -1,0 +1,62 @@
+From 1ff27c5929ab0f5e34d5062637369ca542a6d385 Mon Sep 17 00:00:00 2001
+From: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Date: Tue, 21 Oct 2025 13:19:15 +0300
+Subject: [PATCH] drm/bridge: dw-hdmi-qp: Handle platform supported formats and
+ color depth
+
+Extend struct dw_hdmi_qp_plat_data to include the supported display
+output formats and maximum bits per color channel.  When provided by the
+platform driver, use them to setup the HDMI bridge accordingly.
+
+Additionally, improve debug logging in dw_hdmi_qp_bridge_atomic_enable()
+to also show the current HDMI output format and bpc.
+
+Acked-by: Daniel Stone <daniels@collabora.com>
+Signed-off-by: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
+Link: https://lore.kernel.org/r/20251021-rk3588-10bpc-v3-2-3d3eed00a6db@collabora.com
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c | 11 +++++++++--
+ include/drm/bridge/dw_hdmi_qp.h              |  4 ++++
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -869,8 +869,9 @@ static void dw_hdmi_qp_bridge_atomic_ena
+ 		return;
+ 
+ 	if (connector->display_info.is_hdmi) {
+-		dev_dbg(hdmi->dev, "%s mode=HDMI rate=%llu\n",
+-			__func__, conn_state->hdmi.tmds_char_rate);
++		dev_dbg(hdmi->dev, "%s mode=HDMI %s rate=%llu bpc=%u\n", __func__,
++			drm_hdmi_connector_get_output_format_name(conn_state->hdmi.output_format),
++			conn_state->hdmi.tmds_char_rate, conn_state->hdmi.output_bpc);
+ 		op_mode = 0;
+ 		hdmi->tmds_char_rate = conn_state->hdmi.tmds_char_rate;
+ 	} else {
+@@ -1289,6 +1290,12 @@ struct dw_hdmi_qp *dw_hdmi_qp_bind(struc
+ 	hdmi->bridge.vendor = "Synopsys";
+ 	hdmi->bridge.product = "DW HDMI QP TX";
+ 
++	if (plat_data->supported_formats)
++		hdmi->bridge.supported_formats = plat_data->supported_formats;
++
++	if (plat_data->max_bpc)
++		hdmi->bridge.max_bpc = plat_data->max_bpc;
++
+ 	hdmi->bridge.ddc = dw_hdmi_qp_i2c_adapter(hdmi);
+ 	if (IS_ERR(hdmi->bridge.ddc))
+ 		return ERR_CAST(hdmi->bridge.ddc);
+--- a/include/drm/bridge/dw_hdmi_qp.h
++++ b/include/drm/bridge/dw_hdmi_qp.h
+@@ -25,6 +25,10 @@ struct dw_hdmi_qp_plat_data {
+ 	int main_irq;
+ 	int cec_irq;
+ 	unsigned long ref_clk_rate;
++	/* Supported output formats: bitmask of @hdmi_colorspace */
++	unsigned int supported_formats;
++	/* Maximum bits per color channel: 8, 10 or 12 */
++	unsigned int max_bpc;
+ };
+ 
+ struct dw_hdmi_qp *dw_hdmi_qp_bind(struct platform_device *pdev,
