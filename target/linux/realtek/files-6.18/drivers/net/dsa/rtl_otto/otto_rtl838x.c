@@ -37,6 +37,19 @@
 
 #define RTL838X_RMA_LLDP_CTRL			(0x4340)
 
+/* Port LEDs: group 0 drives ports 0-23, group 1 ports 24-27 */
+#define RTL838X_LED_MODE_SEL			(0x1004)
+#define RTL838X_LED_MODE_SEL_IF_MASK		GENMASK(1, 0)
+#define RTL838X_LED_GLB_CTRL			(0xA000)
+#define RTL838X_LED_GLB_NUM_MASK(grp)		(GENMASK(2, 0) << (3 * (grp)))
+#define RTL838X_LED_MODE_CTRL			(0xA004)
+#define RTL838X_LED_MODE_MASK(grp, led)		(GENMASK(4, 0) << (15 * (grp) + 5 * (led)))
+#define RTL838X_LED_MODE_NONE			31
+#define RTL838X_LED_P_EN_CTRL			(0xA008)
+#define RTL838X_LEDX_SW_P_EN_CTRL(led)		(0xA010 + 4 * (led))
+#define RTL838X_LED_GROUPS			2
+#define RTL838X_LEDS_PER_PORT			3
+
 static u32 rtl838x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
 {
 	u32 val;
@@ -104,6 +117,59 @@ static void rtl838x_set_receive_management_action(struct otto_dsa_priv *priv,
 	default:
 		break;
 	}
+}
+
+static void rtldsa_838x_led_init(struct otto_dsa_priv *priv)
+{
+	struct device_node *node __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "realtek,rtl8380-leds");
+	u32 modes[RTL838X_LEDS_PER_PORT];
+	u32 glb = 0, mode_ctrl = 0, ports = 0;
+	u32 if_mode;
+
+	if (!node)
+		return;
+
+	/* The engine shifts the LEDs of all ports out in one chain, so each group's
+	 * count must match the board: led_setN lists its LEDs, the highest first.
+	 */
+	for (int grp = 0; grp < RTL838X_LED_GROUPS; grp++) {
+		char name[16];
+		int n;
+
+		snprintf(name, sizeof(name), "led_set%d", grp);
+		n = of_property_count_u32_elems(node, name);
+		if (n == -EINVAL) {
+			n = 0;
+		} else if (n <= 0 || n > RTL838X_LEDS_PER_PORT ||
+			   of_property_read_u32_array(node, name, modes, n)) {
+			dev_err(priv->dev, "invalid %s, port LEDs left unconfigured\n", name);
+			return;
+		}
+
+		for (int led = 0; led < RTL838X_LEDS_PER_PORT; led++) {
+			u32 mode = led < n ? modes[n - 1 - led] : RTL838X_LED_MODE_NONE;
+
+			mode_ctrl |= field_prep(RTL838X_LED_MODE_MASK(grp, led), mode);
+		}
+		glb |= field_prep(RTL838X_LED_GLB_NUM_MASK(grp), BIT(n) - 1);
+	}
+
+	for (int port = 0; port < priv->r->cpu_port; port++)
+		if (priv->ports[port].phy || priv->ports[port].has_pcs)
+			ports |= BIT(port);
+
+	if (!of_property_read_u32(node, "realtek,led-mode", &if_mode))
+		regmap_write_bits(priv->map, RTL838X_LED_MODE_SEL, RTL838X_LED_MODE_SEL_IF_MASK,
+				  field_prep(RTL838X_LED_MODE_SEL_IF_MASK, if_mode));
+	regmap_write_bits(priv->map, RTL838X_LED_GLB_CTRL,
+			  RTL838X_LED_GLB_NUM_MASK(0) | RTL838X_LED_GLB_NUM_MASK(1), glb);
+	regmap_write(priv->map, RTL838X_LED_MODE_CTRL, mode_ctrl);
+	regmap_write(priv->map, RTL838X_LED_P_EN_CTRL, ports);
+
+	/* Hand the LEDs from software control, where bootloaders may leave them, to the switch */
+	for (int led = 0; led < RTL838X_LEDS_PER_PORT; led++)
+		regmap_write(priv->map, RTL838X_LEDX_SW_P_EN_CTRL(led), 0);
 }
 
 const struct otto_dsa_cfg otto_dsa_838x_cfg = {
@@ -187,6 +253,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.mirror_get_config = otto_mirror_838x_get_config,
 	.l2_port_new_salrn = otto_l2_838x_port_new_salrn,
 	.print_matrix = rtldsa_838x_print_matrix,
+	.led_init = rtldsa_838x_led_init,
 	.vlan_port_keep_tag_set = otto_vlan_838x_port_keep_tag_set,
 	.vlan_port_qinq_set = otto_vlan_838x_port_qinq_set,
 	.vlan_port_pvidmode_set = otto_vlan_838x_port_pvid_mode_set,
