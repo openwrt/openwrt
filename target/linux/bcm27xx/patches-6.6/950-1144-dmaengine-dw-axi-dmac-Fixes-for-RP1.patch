@@ -42,10 +42,8 @@ to the source register width.
 
 Signed-off-by: Phil Elwell <phil@raspberrypi.com>
 ---
- .../dma/dw-axi-dmac/dw-axi-dmac-platform.c    | 136 +++++++++++++++---
- drivers/dma/dw-axi-dmac/dw-axi-dmac.h         |   1 +
- 2 files changed, 116 insertions(+), 21 deletions(-)
-
+ drivers/dma/dw-axi-dmac/dw-axi-dmac-platform.c | 127 +++++++++++++++++++++----
+ 1 file changed, 109 insertions(+), 18 deletions(-)
 --- a/drivers/dma/dw-axi-dmac/dw-axi-dmac-platform.c
 +++ b/drivers/dma/dw-axi-dmac/dw-axi-dmac-platform.c
 @@ -12,6 +12,7 @@
@@ -101,15 +99,6 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  
  	return desc;
  }
-@@ -283,7 +305,7 @@ static struct axi_dma_lli *axi_desc_get(
- static void axi_desc_put(struct axi_dma_desc *desc)
- {
- 	struct axi_dma_chan *chan = desc->chan;
--	int count = desc->nr_hw_descs;
-+	u32 count = desc->hw_desc_count;
- 	struct axi_dma_hw_desc *hw_desc;
- 	int descs_put;
- 
 @@ -305,6 +327,48 @@ static void vchan_desc_put(struct virt_d
  	axi_desc_put(vd_to_axi_desc(vdesc));
  }
@@ -256,43 +245,31 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	hw_desc->lli->ctl_lo = cpu_to_le32(ctllo);
  
  	set_desc_src_master(hw_desc);
-@@ -772,6 +852,8 @@ dw_axi_dma_chan_prep_cyclic(struct dma_c
- 		src_addr += segment_len;
- 	}
+@@ -763,6 +843,7 @@ dw_axi_dma_chan_prep_cyclic(struct dma_c
+ 		if (status < 0)
+ 			goto err_desc_get;
  
-+	desc->hw_desc_count = total_segments;
-+
- 	llp = desc->hw_desc[0].llp;
++		desc->nr_hw_descs++;
+ 		desc->length += hw_desc->len;
+ 		/* Set end-of-link to the linked descriptor, so that cyclic
+ 		 * callback function can be triggered during interrupt.
+@@ -848,6 +929,7 @@ dw_axi_dma_chan_prep_slave_sg(struct dma
+ 			if (status < 0)
+ 				goto err_desc_get;
  
- 	/* Managed transfer list */
-@@ -854,6 +936,8 @@ dw_axi_dma_chan_prep_slave_sg(struct dma
- 		} while (len >= segment_len);
- 	}
++			desc->nr_hw_descs++;
+ 			desc->length += hw_desc->len;
+ 			len -= segment_len;
+ 			mem += segment_len;
+@@ -926,6 +1008,7 @@ dma_chan_prep_dma_memcpy(struct dma_chan
+ 		if (unlikely(!hw_desc->lli))
+ 			goto err_desc_get;
  
-+	desc->hw_desc_count = loop;
-+
- 	/* Set end-of-link to the last link descriptor of list */
- 	set_desc_last(&desc->hw_desc[num_sgs - 1]);
- 
-@@ -961,6 +1045,8 @@ dma_chan_prep_dma_memcpy(struct dma_chan
- 		num++;
- 	}
- 
-+	desc->hw_desc_count = num;
-+
- 	/* Set end-of-link to the last link descriptor of list */
- 	set_desc_last(&desc->hw_desc[num - 1]);
- 	/* Managed transfer list */
-@@ -1009,7 +1095,7 @@ static void axi_chan_dump_lli(struct axi
- static void axi_chan_list_dump_lli(struct axi_dma_chan *chan,
- 				   struct axi_dma_desc *desc_head)
- {
--	int count = atomic_read(&chan->descs_allocated);
-+	u32 count = desc_head->hw_desc_count;
- 	int i;
- 
- 	for (i = 0; i < count; i++)
-@@ -1052,11 +1138,11 @@ out:
++		desc->nr_hw_descs++;
+ 		write_desc_sar(hw_desc, src_adr);
+ 		write_desc_dar(hw_desc, dst_adr);
+ 		hw_desc->lli->block_ts_lo = cpu_to_le32(block_ts - 1);
+@@ -1049,11 +1132,11 @@ out:
  
  static void axi_chan_block_xfer_complete(struct axi_dma_chan *chan)
  {
@@ -305,15 +282,15 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	u64 llp;
  	int i;
  
-@@ -1078,6 +1164,7 @@ static void axi_chan_block_xfer_complete
+@@ -1075,6 +1158,7 @@ static void axi_chan_block_xfer_complete
  	if (chan->cyclic) {
  		desc = vd_to_axi_desc(vd);
  		if (desc) {
-+			count = desc->hw_desc_count;
++			count = desc->nr_hw_descs;
  			llp = lo_hi_readq(chan->chan_regs + CH_LLP);
  			for (i = 0; i < count; i++) {
  				hw_desc = &desc->hw_desc[i];
-@@ -1098,6 +1185,9 @@ static void axi_chan_block_xfer_complete
+@@ -1095,6 +1179,9 @@ static void axi_chan_block_xfer_complete
  		/* Remove the completed descriptor from issued list before completing */
  		list_del(&vd->node);
  		vchan_cookie_complete(vd);
@@ -323,7 +300,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	}
  
  out:
-@@ -1327,6 +1417,10 @@ static int parse_device_properties(struc
+@@ -1319,6 +1406,10 @@ static int parse_device_properties(struc
  
  	chip->dw->hdata->nr_masters = tmp;
  
@@ -334,13 +311,3 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	ret = device_property_read_u32(dev, "snps,data-width", &tmp);
  	if (ret)
  		return ret;
---- a/drivers/dma/dw-axi-dmac/dw-axi-dmac.h
-+++ b/drivers/dma/dw-axi-dmac/dw-axi-dmac.h
-@@ -101,6 +101,7 @@ struct axi_dma_desc {
- 
- 	struct virt_dma_desc		vd;
- 	struct axi_dma_chan		*chan;
-+	u32				hw_desc_count;
- 	u32				completed_blocks;
- 	u32				length;
- 	u32				period_len;
