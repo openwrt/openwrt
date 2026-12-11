@@ -395,14 +395,14 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(addr);
 	struct otto_l2_hold *h;
 	struct otto_l2_entry e;
-	int idx;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	int lag_group = otto_lag_find_group_from_port(priv, port);
+	int idx, lag_group;
+	u16 hw_vid;
 
+	lag_group = otto_lag_find_group_from_port(priv, port);
 	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
 		priv->r->prepare_lag_fdb(&e, lag_group);
 	} else {
@@ -415,6 +415,8 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
+	hw_vid = otto_vlan_db_vid(priv, &db, vid);
+	seed = priv->r->l2_hash_seed(mac, hw_vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
 		return idx;
@@ -432,7 +434,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	    e.port != port && otto_fdb_is_user_port(priv, e.port))
 		otto_l3_port_changed(priv, e.port);
 
-	otto_fdb_uc_entry_setup(&e, port, vid, mac);
+	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
 	otto_l2_write(priv, idx, &e);
 
 	return 0;
@@ -470,15 +472,20 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(addr);
 	struct otto_l2_hold *h;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
+	/* VLAN-aware bridges share the entries of a VID */
+	if (vid && dsa_is_cpu_port(ds, port) &&
+	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+		return 0;
+
 	guard(mutex)(&priv->reg_mutex);
 
+	seed = priv->r->l2_hash_seed(mac, otto_vlan_db_vid(priv, &db, vid));
 	h = otto_fdb_hold_lookup(priv, seed);
 	if (!h)
 		return 0;
@@ -717,7 +724,8 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 			continue;
 
 		if (e.port == port || e.port == priv->r->port_ignore)
-			cb(e.mac, e.rvid, e.is_static, data);
+			cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
+			   e.is_static, data);
 	}
 
 	return 0;
@@ -857,15 +865,12 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int idx;
-	int vid = mdb->vid;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	int mc_group;
+	int idx, vid, mc_group;
 
-	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
+	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
@@ -881,6 +886,8 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
+	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
+	seed = priv->r->l2_hash_seed(mac, vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
 		return idx;
@@ -907,15 +914,12 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
+	u64 seed, portmask, mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int idx;
-	int vid = mdb->vid;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	u64 portmask;
+	int idx, vid;
 
-	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
+	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
 		dev_dbg(priv->dev,
@@ -924,8 +928,14 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 		return 0;
 	}
 
+	if (mdb->vid && dsa_is_cpu_port(ds, port) &&
+	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
+		return 0;
+
 	guard(mutex)(&priv->reg_mutex);
 
+	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
+	seed = priv->r->l2_hash_seed(mac, vid);
 	idx = otto_l2_find(priv, seed, &e);
 	if (idx < 0)
 		return 0; /* TODO: Re-enable with a newer kernel: return idx; */

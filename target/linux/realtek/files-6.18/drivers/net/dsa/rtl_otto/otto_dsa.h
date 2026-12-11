@@ -15,6 +15,9 @@
 /* Highest port count of the supported families; headers below size arrays with it */
 #define OTTO_DSA_MAX_PORTS 57
 
+/* DSA bridge numbers start at 1 and stay below this */
+#define OTTO_DSA_MAX_BRIDGES 32
+
 #include "otto_l2.h"
 #include "otto_lag.h"
 #include "otto_mac.h"
@@ -114,6 +117,7 @@ struct otto_dsa_port {
 	bool qinq:1;
 	bool bridged:1;
 	bool vlan_filtering:1;
+	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
@@ -489,6 +493,9 @@ struct otto_dsa_cfg {
 	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u32 vlan_port_aft;
 	u32 vlan_port_igr_fltr;
+	int vlan_port_tag_ctrl;
+	/* Keep the tags of a frame, set on its ingress and egress port */
+	u32 vlan_port_tag_keep;
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
@@ -580,6 +587,15 @@ struct otto_dsa_priv {
 
 	/** @vlan_proto: bridge VLAN protocol (ETH_P_*) owning each VID, 0 if none */
 	u16 vlan_proto[MAX_VLANS];
+
+	/**
+	 * @bridge_vid: reserved VID of each offloaded bridge, by DSA bridge number,
+	 * with @bridge_vid_ports ports here holding it and @bridge_vids_used the
+	 * VIDs of the pool in use; all under reg_mutex
+	 */
+	u16 bridge_vid[OTTO_DSA_MAX_BRIDGES];
+	u8 bridge_vid_ports[OTTO_DSA_MAX_BRIDGES];
+	unsigned long bridge_vids_used;
 
 	/** @lagmembers: Port (bit) is part of any LAG */
 	u64 lagmembers;

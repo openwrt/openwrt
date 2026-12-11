@@ -2757,11 +2757,14 @@ static int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 				   struct net_device *dev, struct neigh_table *tbl,
 				   const struct in6_addr *gw);
 
-/* A next hop entry is found by MAC and VID, and a route through a bridge gets
- * or loses its VID with the ports of the bridge. It traps while its next hop
- * moves to another VID, and stays with the CPU where there is none. On RTL930x
- * the egress interface holds the VID as well, and such a route stays with the
- * CPU until its VID is back or the FIB replaces it.
+/* A bridge's frames move to another VID when it turns VLAN filtering on or
+ * off, and when it gives its reserved VID back and takes one again, while a
+ * next hop entry is found by MAC and VID. A route through the bridge traps
+ * while its next hop moves to the new VID, and stays with the CPU where there
+ * is none: a VLAN upper of a bridge without VLAN filtering, or a bridge the
+ * switch does not offload. On RTL930x the egress interface holds the VID as
+ * well, and such a route stays with the CPU until its VID is back or the FIB
+ * replaces it.
  */
 static void otto_l3_bridge_work_do(struct work_struct *work)
 {

@@ -63,7 +63,6 @@
 #define RTL838X_VLAN_PORT_TAG_STS_TAGGED			0x1
 #define RTL838X_VLAN_PORT_TAG_KEEP_FORMAT			0x1
 
-#define RTL838X_VLAN_PORT_TAG_STS_CTRL_BASE			0xA530
 /* port 0-28 */
 #define RTL838X_VLAN_PORT_TAG_STS_CTRL(port) \
 	(RTL838X_VLAN_PORT_TAG_STS_CTRL_BASE + (port << 2))
@@ -78,7 +77,6 @@
 #define RTL839X_VLAN_PORT_TAG_STS_UNTAG				0x0
 #define RTL839X_VLAN_PORT_TAG_STS_TAGGED			0x1
 
-#define RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE			0x6828
 /* port 0-52 */
 #define RTL839X_VLAN_PORT_TAG_STS_CTRL(port) \
 	(RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE + (port << 2))
@@ -93,7 +91,6 @@
 #define RTL930X_VLAN_PORT_TAG_STS_UNTAG				0x1
 #define RTL930X_VLAN_PORT_TAG_STS_TAGGED			0x2
 
-#define RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE			0xCE24
 /* port 0-28 */
 #define RTL930X_VLAN_PORT_TAG_STS_CTRL(port) \
 	(RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE + (port << 2))
@@ -112,7 +109,6 @@
 #define RTL931X_VLAN_PORT_TAG_STS_UNTAG				0x1
 #define RTL931X_VLAN_PORT_TAG_STS_TAGGED			0x2
 
-#define RTL931X_VLAN_PORT_TAG_CTRL_BASE				0x4860
 /* port 0-56 */
 #define RTL931X_VLAN_PORT_TAG_CTRL(port) \
 	(RTL931X_VLAN_PORT_TAG_CTRL_BASE + (port << 2))
@@ -144,11 +140,25 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 	regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2), aft);
 }
 
+/* The VID the switch looks up the addresses of a database with */
+u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vid)
+{
+	lockdep_assert_held(&priv->reg_mutex);
+
+	if (vid || db->type != DSA_DB_BRIDGE || db->bridge.num >= OTTO_DSA_MAX_BRIDGES)
+		return vid;
+
+	return priv->bridge_vid[db->bridge.num];
+}
+
 /*
  * The VID the switch learns and forwards the frames routed through @dev in,
- * for the gateway's next hop entry: that of a VLAN upper, or 0 for a standalone
- * port. A bridge itself has none: its frames go in its PVID, and the driver is
- * not told when that changes.
+ * for the gateway's next hop entry: that of a VLAN upper, the reserved VID of
+ * a bridge without VLAN filtering, or 0 for a standalone port. A VLAN upper
+ * of such a bridge has none, as the bridge forwards its tagged frames in the
+ * reserved VID, and nor has a VID from the reserved range, which belongs to a
+ * bridge. Nor has a bridge with VLAN filtering itself: its frames go in its
+ * PVID, and the driver is not told when that changes.
  */
 int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 {
@@ -161,23 +171,145 @@ int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 		lower = vlan_dev_real_dev(dev);
 	}
 
+	if (vid >= OTTO_VLAN_RSV_START)
+		return -EOPNOTSUPP;
+
 	if (!netif_is_bridge_master(lower))
 		return vid;
 
 	/* A bridge the switch does not offload forwards in software, and its
 	 * VIDs may be another bridge's here
 	 */
-	dsa_switch_for_each_user_port(dp, priv->ds)
-		if (dsa_port_bridge_dev_get(dp) == lower)
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		unsigned int num = dsa_port_bridge_num_get(dp);
+
+		if (dsa_port_bridge_dev_get(dp) != lower || num >= OTTO_DSA_MAX_BRIDGES ||
+		    !priv->bridge_vid[num])
+			continue;
+
+		if (br_vlan_enabled(lower))
 			return vid ?: -EOPNOTSUPP;
+
+		return vid ? -EOPNOTSUPP : priv->bridge_vid[num];
+	}
 
 	return -EOPNOTSUPP;
 }
 
-/* Bring the hardware in line with the PVID and the bridge state of the port */
+/*
+ * A bridge takes a VID from the pool with its first port here and gives it
+ * back with its last one, whether it filters VLANs or not: its entries without
+ * a VID stay in that VID when VLAN filtering changes. The number of bridges
+ * DSA numbers does not depend on the pool; with none left, a bridge stays in
+ * software (-EOPNOTSUPP).
+ */
+int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,
+			     struct netlink_ext_ack *extack)
+{
+	unsigned int slot;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES))
+		return -EINVAL;
+
+	if (!priv->bridge_vid_ports[num]) {
+		slot = find_first_zero_bit(&priv->bridge_vids_used, OTTO_VLAN_BRIDGE_VIDS);
+		if (slot >= OTTO_VLAN_BRIDGE_VIDS) {
+			NL_SET_ERR_MSG_MOD(extack, "No reserved VID left for another bridge");
+			return -EOPNOTSUPP;
+		}
+		set_bit(slot, &priv->bridge_vids_used);
+		priv->bridge_vid[num] = OTTO_VLAN_RSV_START + slot;
+	}
+	priv->bridge_vid_ports[num]++;
+
+	return 0;
+}
+
+void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
+{
+	lockdep_assert_held(&priv->reg_mutex);
+	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES || !priv->bridge_vid_ports[num]))
+		return;
+
+	if (--priv->bridge_vid_ports[num])
+		return;
+
+	clear_bit(priv->bridge_vid[num] - OTTO_VLAN_RSV_START, &priv->bridge_vids_used);
+	priv->bridge_vid[num] = 0;
+}
+
+static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
+{
+	return priv->ports[port].bridged && !priv->ports[port].vlan_filtering;
+}
+
+/* A VLAN-unaware bridge forwards the tags of a frame as they are */
+void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port)
+{
+	if (priv->ports[port].qinq && !otto_vlan_port_unaware(priv, port)) {
+		priv->r->vlan_port_qinq_set(priv, port, true);
+		return;
+	}
+
+	priv->r->vlan_port_keep_tag_set(priv, port, 0, 1);
+	if (otto_vlan_port_unaware(priv, port))
+		regmap_set_bits(priv->map, priv->r->vlan_port_tag_ctrl + (port << 2),
+				priv->r->vlan_port_tag_keep);
+}
+
+static void otto_vlan_port_member_set(struct otto_dsa_priv *priv, int port, u16 vid, bool member)
+{
+	struct otto_vlan_info info;
+
+	priv->r->vlan_tables_read(vid, &info);
+	if (member) {
+		info.member_ports |= BIT_ULL(port);
+		info.untagged_ports |= BIT_ULL(port);
+	} else {
+		info.member_ports &= ~BIT_ULL(port);
+		info.untagged_ports &= ~BIT_ULL(port);
+	}
+	priv->r->vlan_set_untagged(vid, info.untagged_ports);
+	priv->r->vlan_set_tagged(vid, &info);
+}
+
+/*
+ * A port is a member of a reserved VID only while its bridge is VLAN-unaware.
+ * Otherwise frames tagged with that VID would pass its ingress filter.
+ */
+static void otto_vlan_port_set_unaware_vid(struct otto_dsa_priv *priv, int port, u16 vid)
+{
+	struct otto_dsa_port *p = &priv->ports[port];
+
+	if (p->unaware_vid == vid)
+		return;
+
+	if (p->unaware_vid)
+		otto_vlan_port_member_set(priv, port, p->unaware_vid, false);
+	if (vid)
+		otto_vlan_port_member_set(priv, port, vid, true);
+	p->unaware_vid = vid;
+}
+
+/*
+ * Bring the hardware in line with the PVID and the bridge state of the port.
+ * The PVID only counts with VLAN filtering. Without it, a bridge port puts all
+ * frames, tagged or not, into the reserved VID of its bridge.
+ */
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 {
-	priv->r->vlan_port_pvid_set(priv, port, priv->ports[port].pvid, false);
+	struct dsa_port *dp = dsa_to_port(priv->ds, port);
+	unsigned int num = dsa_port_bridge_num_get(dp);
+	u16 unaware_vid = 0;
+
+	if (otto_vlan_port_unaware(priv, port) && num < OTTO_DSA_MAX_BRIDGES)
+		unaware_vid = priv->bridge_vid[num];
+	otto_vlan_port_set_unaware_vid(priv, port, unaware_vid);
+
+	priv->r->vlan_port_pvid_set(priv, port, unaware_vid ?: priv->ports[port].pvid,
+				    unaware_vid);
+	otto_vlan_port_commit_tags(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 }
 
@@ -218,6 +350,13 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 		info.member_ports |= BIT_ULL(i);
 	}
 	priv->r->vlan_set_tagged(0, &info);
+
+	/* The ports join these with otto_vlan_port_set_unaware_vid() */
+	info.member_ports = BIT_ULL(priv->r->cpu_port);
+	for (int i = OTTO_VLAN_RSV_START; i < MAX_VLANS; i++) {
+		priv->r->vlan_set_tagged(i, &info);
+		priv->r->vlan_set_untagged(i, 0);
+	}
 
 	/* Set forwarding action based on inner VLAN tag */
 	for (int i = 0; i < priv->r->cpu_port; i++)
@@ -968,9 +1107,6 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		}
 
 	} else {
-		if (priv->ports[port].bridged)
-			otto_fdb_vlan_macs_drop(priv, 0);
-
 		/* Disable ingress and egress filtering */
 		if (port != priv->r->cpu_port)
 			otto_vlan_set_igr_filter(priv, port, IGR_FORWARD);
@@ -1002,11 +1138,9 @@ bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
 		if (!other || other == bridge)
 			continue;
 
-		/* VLAN-unaware bridges use the ingress VID for FDB lookups
-		 * even when the port is not a member of that VLAN.
-		 */
+		/* A VLAN-unaware bridge looks up its reserved VID only */
 		if (!br_vlan_enabled(other))
-			return true;
+			continue;
 
 		if (members & BIT_ULL(dp->index))
 			return true;
@@ -1049,6 +1183,11 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	if (vlan->vid >= MAX_VLANS) {
 		dev_err(priv->dev, "VLAN out of range: %d", vlan->vid);
 		return -ENOTSUPP;
+	}
+
+	if (vlan->vid >= OTTO_VLAN_RSV_START) {
+		NL_SET_ERR_MSG_MOD(extack, "VLAN is reserved for the bridges of the switch");
+		return -EBUSY;
 	}
 
 	/* A host VLAN arrives on the CPU port, which has no bridge, and names the bridge itself. */
@@ -1139,6 +1278,10 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 		dev_err(priv->dev, "VLAN out of range: %d", vlan->vid);
 		return -ENOTSUPP;
 	}
+
+	/* otto_vlan_port_add() refuses these; a port is in one as a bridge port */
+	if (vlan->vid >= OTTO_VLAN_RSV_START)
+		return 0;
 
 	mutex_lock(&priv->reg_mutex);
 	pvid = priv->ports[port].pvid;
