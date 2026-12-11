@@ -287,7 +287,14 @@ void otto_l2_83xx_flood_setup(struct otto_dsa_priv *priv)
 
 static void otto_l2_flood_set(struct otto_dsa_priv *priv, int idx, int port, bool enable)
 {
-	u64 portmask = priv->l2->read_mcast_pmask(idx);
+	u64 portmask;
+	int ret;
+
+	ret = priv->l2->read_mcast_pmask(idx, &portmask);
+	if (ret) {
+		dev_err(priv->dev, "cannot read multicast portmask %d: %d\n", idx, ret);
+		return;
+	}
 
 	if (enable)
 		portmask |= BIT_ULL(port);
@@ -553,13 +560,18 @@ static void otto_l2_838x_write_cam(struct otto_dsa_priv *priv,
 	otto_table_write(priv->l2->cam_tbl, idx, &r);
 }
 
-static u64 otto_l2_838x_read_mcast_pmask(int idx)
+static int otto_l2_838x_read_mcast_pmask(int idx, u64 *portmask)
 {
-	u32 portmask;
+	u32 buf;
+	int ret;
 
-	otto_table_read(RTL8380_TBL_MC_PMSK, idx, &portmask);
+	ret = otto_table_read(RTL8380_TBL_MC_PMSK, idx, &buf);
+	if (ret)
+		return ret;
 
-	return portmask;
+	*portmask = buf;
+
+	return 0;
 }
 
 static void otto_l2_838x_write_mcast_pmask(int idx, u64 portmask)
@@ -867,18 +879,21 @@ static void otto_l2_839x_write_cam(struct otto_dsa_priv *priv,
 	otto_table_write(priv->l2->cam_tbl, idx, &r);
 }
 
-static u64 otto_l2_839x_read_mcast_pmask(int idx)
+static int otto_l2_839x_read_mcast_pmask(int idx, u64 *portmask)
 {
 	u32 buf[2];
-	u64 portmask;
+	int ret;
 
-	otto_table_read(RTL8390_TBL_MC_PMSK, idx, &buf);
-	portmask = buf[0];
-	portmask <<= 32;
-	portmask |= buf[1];
-	portmask >>= 11;  /* LSB is bit 11 in data registers */
+	ret = otto_table_read(RTL8390_TBL_MC_PMSK, idx, &buf);
+	if (ret)
+		return ret;
 
-	return portmask;
+	*portmask = buf[0];
+	*portmask <<= 32;
+	*portmask |= buf[1];
+	*portmask >>= 11;  /* LSB is bit 11 in data registers */
+
+	return 0;
 }
 
 static void otto_l2_839x_write_mcast_pmask(int idx, u64 portmask)
@@ -1281,16 +1296,21 @@ static void otto_l2_930x_write_cam(struct otto_dsa_priv *priv,
 	otto_table_write(priv->l2->cam_tbl, idx, &r);
 }
 
-static u64 otto_l2_930x_read_mcast_pmask(int idx)
+static int otto_l2_930x_read_mcast_pmask(int idx, u64 *portmask)
 {
-	u32 portmask;
+	u32 buf;
+	int ret;
 
-	otto_table_read(RTL9300_TBL_MC_PORTMASK, idx, &portmask);
-	portmask >>= 3;
+	ret = otto_table_read(RTL9300_TBL_MC_PORTMASK, idx, &buf);
+	if (ret)
+		return ret;
 
-	pr_debug("%s: Index idx %d has portmask %08x\n", __func__, idx, portmask);
+	buf >>= 3;
+	*portmask = buf;
 
-	return portmask;
+	pr_debug("%s: Index idx %d has portmask %08x\n", __func__, idx, buf);
+
+	return 0;
 }
 
 static void otto_l2_930x_write_mcast_pmask(int idx, u64 portmask)
@@ -1680,20 +1700,23 @@ static void otto_l2_931x_enable_bcast_flood(struct otto_dsa_priv *priv, int port
 			  port_mask, enable ? port_mask : 0);
 }
 
-static u64 otto_l2_931x_read_mcast_pmask(int idx)
+static int otto_l2_931x_read_mcast_pmask(int idx, u64 *portmask)
 {
-	u64 portmask;
 	u32 buf[2];
+	int ret;
 
-	otto_table_read(RTL9310_TBL_MC_PMSK, idx, &buf);
-	portmask = buf[0];
-	portmask <<= 32;
-	portmask |= buf[1];
-	portmask >>= 7;
+	ret = otto_table_read(RTL9310_TBL_MC_PMSK, idx, &buf);
+	if (ret)
+		return ret;
 
-	pr_debug("%s: Index idx %d has portmask %016llx\n", __func__, idx, portmask);
+	*portmask = buf[0];
+	*portmask <<= 32;
+	*portmask |= buf[1];
+	*portmask >>= 7;
 
-	return portmask;
+	pr_debug("%s: Index idx %d has portmask %016llx\n", __func__, idx, *portmask);
+
+	return 0;
 }
 
 static void otto_l2_931x_write_mcast_pmask(int idx, u64 portmask)

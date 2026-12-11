@@ -250,7 +250,14 @@ static void otto_lag_mc_primary_move(struct otto_dsa_priv *priv, int old, int ne
 	unsigned int i;
 
 	for_each_set_bit(i, priv->mc_group_bm, MC_PMASK_GROUPS) {
-		u64 pmask = priv->l2->read_mcast_pmask(i);
+		u64 pmask;
+		int err;
+
+		err = priv->l2->read_mcast_pmask(i, &pmask);
+		if (err) {
+			dev_err(priv->dev, "cannot read multicast portmask %u: %d\n", i, err);
+			continue;
+		}
 
 		if (!(pmask & BIT_ULL(old)))
 			continue;
