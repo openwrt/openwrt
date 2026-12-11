@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Thu, 6 Aug 2026 12:00:00 +0200
+Subject: [PATCH] arm64: dts: broadcom: bcm4908: add PCIe controllers
+
+BCM4908 has three PCIe controllers (PCIE0 at 0x80040000, PCIE1 at
+0x80050000 and PCIE2 at 0x80060000), each with its own memory window,
+MSI controller, power domain and PERST# reset line.  Describe all three,
+left disabled so that boards enable the ones they populate.
+
+The register bases and outbound windows come from Broadcom's
+4908_map_part.h, the interrupt numbers from 4908_intr.h, both from the
+vendor bcmopen-consumer code drop.  There is no separate MSI line per
+controller; the root complex re-asserts MSI writes on the same CPU
+interrupt, so "msi" reuses the "pcie" GIC SPI.
+
+The power domain is required in practice: without it the first register
+access faults, because the mainline brcmstb driver relies on the generic
+power-domain framework to power the core up.  resets = <&pcie_reset N>
+selects bit N of the MISC miscPCIECtrl register (active-low, driven by
+reset-simple).
+
+Adapted from OpenWrt PR #24902 for the 6.18 target.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
+@@ -323,6 +323,99 @@
+ 		};
+ 	};
+ 
++	/*
++	 * BCM4908 has three PCIe root complexes at 0x80040000, 0x80050000
++	 * and 0x80060000.  Register bases, outbound memory windows and
++	 * interrupt numbers are taken from Broadcom's 4908_map_part.h and
++	 * 4908_intr.h (vendor bcmopen-consumer code drop); the interrupt
++	 * mapping was cross-checked against the NAND controller IRQ already
++	 * described in this file.
++	 *
++	 * There is no separate MSI interrupt line per controller: the root
++	 * complex re-asserts MSI writes on the same CPU interrupt, so "msi"
++	 * reuses the "pcie" GIC SPI.
++	 *
++	 * power-domains is required in practice - without it the first
++	 * register access takes a synchronous external abort because the
++	 * mainline driver relies on the generic power-domain framework to
++	 * bring the core up.  resets = <&pcie_reset N> selects bit N in the
++	 * MISC miscPCIECtrl register (active-low, handled by reset-simple).
++	 */
++	pcie0: pcie@80040000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x0 0x80040000 0x0 0xa000>;
++		device_type = "pci";
++		#address-cells = <3>;
++		#size-cells = <2>;
++		#interrupt-cells = <1>;
++		interrupts = <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "pcie", "msi";
++		interrupt-map-mask = <0x0 0x0 0x0 0x7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
++		msi-controller;
++		msi-parent = <&pcie0>;
++		power-domains = <&pmb BCM_PMB_PCIE0>;
++		ranges = <0x02000000 0x0 0xc0000000  0x0 0xc0000000  0x0 0x10000000>;
++		dma-ranges = <0x42000000 0x0 0x00000000  0x0 0x00000000  0x0 0x20000000>;
++		resets = <&pcie_reset 0>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
++	pcie1: pcie@80050000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x0 0x80050000 0x0 0xa000>;
++		device_type = "pci";
++		#address-cells = <3>;
++		#size-cells = <2>;
++		#interrupt-cells = <1>;
++		interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "pcie", "msi";
++		interrupt-map-mask = <0x0 0x0 0x0 0x7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++		msi-controller;
++		msi-parent = <&pcie1>;
++		power-domains = <&pmb BCM_PMB_PCIE1>;
++		ranges = <0x02000000 0x0 0xd0000000  0x0 0xd0000000  0x0 0x10000000>;
++		dma-ranges = <0x42000000 0x0 0x00000000  0x0 0x00000000  0x0 0x20000000>;
++		resets = <&pcie_reset 1>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
++	pcie2: pcie@80060000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x0 0x80060000 0x0 0xa000>;
++		device_type = "pci";
++		#address-cells = <3>;
++		#size-cells = <2>;
++		#interrupt-cells = <1>;
++		interrupts = <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "pcie", "msi";
++		interrupt-map-mask = <0x0 0x0 0x0 0x7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
++		msi-controller;
++		msi-parent = <&pcie2>;
++		power-domains = <&pmb BCM_PMB_PCIE2>;
++		ranges = <0x02000000 0x0 0xe0000000  0x0 0xe0000000  0x0 0x10000000>;
++		dma-ranges = <0x42000000 0x0 0x00000000  0x0 0x00000000  0x0 0x20000000>;
++		resets = <&pcie_reset 2>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
+ 	/* PERF Peripherals */
+ 	bus@ff800000 {
+ 		compatible = "simple-bus";
+@@ -727,7 +820,7 @@
+ 			#size-cells = <1>;
+ 			ranges = <0x00 0x2600 0xe4>;
+ 
+-			reset-controller@2644 {
++			pcie_reset: reset-controller@2644 {
+ 				compatible = "brcm,bcm4908-misc-pcie-reset";
+ 				reg = <0x44 0x04>;
+ 				#reset-cells = <1>;
