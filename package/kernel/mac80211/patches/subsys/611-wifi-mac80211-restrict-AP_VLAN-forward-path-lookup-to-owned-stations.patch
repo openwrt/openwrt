@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Tue, 8 Dec 2026 15:14:31 -0800
+Subject: [PATCH] wifi: mac80211: restrict AP_VLAN forward-path lookup to owned stations
+
+In ieee80211_netdev_fill_forward_path(), the NL80211_IFTYPE_AP case
+already uses sta_info_get() to require exact sdata ownership, whereas
+the non-4addr NL80211_IFTYPE_AP_VLAN fallback calls sta_info_get_bss().
+That allows an AP_VLAN netdev to resolve a station that belongs to the
+parent AP or to another AP_VLAN in the same BSS and install an offloaded
+forward path through the wrong virtual interface.
+
+Use sta_info_get() in the NL80211_IFTYPE_AP_VLAN fallback while
+preserving the explicit four-address sdata->u.vlan.sta path, matching
+the data-TX isolation fix in commit 7f93ca31f7fd ("wifi: mac80211:
+prevent AP VLAN tx from other interfaces").
+
+Fixes: d787a3e38f01 ("mac80211: add support for .ndo_fill_forward_path")
+Link: https://lore.kernel.org/linux-wireless/20261211010828.2873876-1-yyh94306@gmail.com/
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1043,7 +1043,7 @@ static int ieee80211_netdev_fill_forward
+ 			goto out;
+ 		if (is_multicast_ether_addr(ctx->daddr))
+ 			goto out;
+-		sta = sta_info_get_bss(sdata, ctx->daddr);
++		sta = sta_info_get(sdata, ctx->daddr);
+ 		break;
+ 	case NL80211_IFTYPE_AP:
+ 		if (is_multicast_ether_addr(ctx->daddr))
