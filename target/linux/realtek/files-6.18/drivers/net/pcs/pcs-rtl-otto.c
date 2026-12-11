@@ -615,6 +615,9 @@ struct rtpcs_sds_ops {
 			      u16 mask, u16 value);
 	int (*get_xsgmii_link)(struct rtpcs_serdes *sds);
 	int (*rx_calibrate)(struct rtpcs_serdes *sds);
+	/* RX link watched by the link monitor, and its recovery, which rearms the monitor */
+	int (*rx_link_status)(struct rtpcs_serdes *sds);
+	int (*rx_recover)(struct rtpcs_serdes *sds);
 
 	int (*set_autoneg)(struct rtpcs_serdes *sds, unsigned int neg_mode,
 			   const unsigned long *advertising);
@@ -1140,6 +1143,98 @@ static int rtpcs_sds_set_hw_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode h
 	rtpcs_sds_set_cached_mode(sds, hw_mode, submode);
 
 	return 0;
+}
+
+/* RX link monitor */
+
+static void rtpcs_sds_arm_linkmon(struct rtpcs_serdes *sds)
+{
+	struct rtpcs_link *link;
+
+	lockdep_assert_held(&sds->ctrl->lock);
+
+	sds->rxmon_down = 0;
+	WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_MONITORING);
+	dev_dbg(sds->ctrl->dev, "SerDes %u: RX link monitor armed\n", sds->id);
+	mod_delayed_work(system_dfl_wq, &sds->linkmon_work,
+			 msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
+
+	/* Request a fresh link-state read after the batch, whether it passed or not. */
+	for (int i = 0; i < RTPCS_MAX_LINKS_PER_SDS; i++) {
+		link = sds->link[i];
+		if (link && link->enabled)
+			phylink_pcs_change(&link->pcs, true);
+	}
+}
+
+static void rtpcs_sds_linkmon_work_handler(struct work_struct *work)
+{
+	struct rtpcs_serdes *sds;
+	int link, ret;
+
+	sds = container_of(to_delayed_work(work), struct rtpcs_serdes, linkmon_work);
+
+	mutex_lock(&sds->ctrl->lock);
+	if (sds->rx_phase != RTPCS_RX_PHASE_MONITORING)
+		goto unlock;
+
+	link = sds->ops->rx_link_status(sds);
+	if (link < 0) {
+		sds->rxmon_down = 0;
+		dev_err_ratelimited(sds->ctrl->dev, "SerDes %u: RX link monitor read failed: %d\n",
+				    sds->id, link);
+		goto rearm;
+	}
+	if (link) {
+		if (sds->rxmon_down)
+			dev_dbg(sds->ctrl->dev, "SerDes %u: RX link recovered during debounce\n",
+				sds->id);
+		sds->rxmon_down = 0;
+		goto rearm;
+	}
+
+	/* Saturate the debounce count while waiting for the recovery deadline. */
+	if (sds->rxmon_down < RTPCS_RXMON_DOWN_SAMPLES) {
+		sds->rxmon_down++;
+		dev_dbg(sds->ctrl->dev, "SerDes %u: RX link down, sample %u/%u\n",
+			sds->id, sds->rxmon_down, RTPCS_RXMON_DOWN_SAMPLES);
+	}
+	if (sds->rxmon_down < RTPCS_RXMON_DOWN_SAMPLES ||
+	    time_before64(get_jiffies_64(), sds->rxmon_recovery_after))
+		goto rearm;
+
+	dev_dbg(sds->ctrl->dev, "SerDes %u: RX link loss confirmed, recovering\n", sds->id);
+	ret = sds->ops->rx_recover(sds);
+	sds->rxmon_recovery_after = get_jiffies_64() +
+				    msecs_to_jiffies(RTPCS_RXMON_RECOVERY_MS);
+	if (!ret)
+		goto unlock;
+
+	/* A successful recovery rearms the monitor; after a failure, poll on and retry. */
+	dev_err_ratelimited(sds->ctrl->dev, "SerDes %u: RX link recovery failed: %d\n",
+			    sds->id, ret);
+
+rearm:
+	queue_delayed_work(system_dfl_wq, &sds->linkmon_work,
+			   msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
+unlock:
+	mutex_unlock(&sds->ctrl->lock);
+}
+
+static void rtpcs_sds_cancel_rx_work(void *data)
+{
+	struct rtpcs_serdes *sds = data;
+
+	scoped_guard(mutex, &sds->ctrl->lock) {
+		WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_IDLE);
+		sds->rxmon_recovery_after = 0;
+	}
+
+	/* Unused work items remain zeroed in the SerDes allocation. */
+	if (sds->cali_work.work.func)
+		cancel_delayed_work_sync(&sds->cali_work);
+	if (sds->linkmon_work.work.func)
+		cancel_delayed_work_sync(&sds->linkmon_work);
 }
 
 /* Variant-specific functions */
@@ -1727,6 +1822,12 @@ static int rtpcs_93xx_sds_rx_link_status(struct rtpcs_serdes *sds)
 	}
 }
 
+/* Restore the baseline and calibrate again; calibration rearms the monitor */
+static int rtpcs_93xx_sds_rx_recover(struct rtpcs_serdes *sds)
+{
+	return sds->ops->post_config(sds, sds->hw_mode);
+}
+
 static int rtpcs_93xx_sds_set_autoneg(struct rtpcs_serdes *sds, unsigned int neg_mode,
 				      const unsigned long *advertising)
 {
@@ -2163,26 +2264,6 @@ static void rtpcs_93xx_sds_arm_rxcal(struct rtpcs_serdes *sds, unsigned int dela
 	mod_delayed_work(system_dfl_wq, &sds->cali_work, msecs_to_jiffies(delay_ms));
 }
 
-static void rtpcs_93xx_sds_arm_linkmon(struct rtpcs_serdes *sds)
-{
-	struct rtpcs_link *link;
-
-	lockdep_assert_held(&sds->ctrl->lock);
-
-	sds->rxmon_down = 0;
-	WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_MONITORING);
-	dev_dbg(sds->ctrl->dev, "SerDes %u: RX link monitor armed\n", sds->id);
-	mod_delayed_work(system_dfl_wq, &sds->linkmon_work,
-			 msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
-
-	/* Request a fresh link-state read after the batch, whether it passed or not. */
-	for (int i = 0; i < RTPCS_MAX_LINKS_PER_SDS; i++) {
-		link = sds->link[i];
-		if (link && link->enabled)
-			phylink_pcs_change(&link->pcs, true);
-	}
-}
-
 static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 {
 	struct rtpcs_serdes *sds;
@@ -2220,58 +2301,7 @@ static void rtpcs_93xx_rx_cali_work_handler(struct work_struct *work)
 		dev_warn(sds->ctrl->dev, "SerDes %u: RX calibration did not pass after %u attempts: %d\n",
 			 sds->id, sds->rxcal_tries, ret);
 	}
-	rtpcs_93xx_sds_arm_linkmon(sds);
-unlock:
-	mutex_unlock(&sds->ctrl->lock);
-}
-
-static void rtpcs_93xx_rx_linkmon_work_handler(struct work_struct *work)
-{
-	struct rtpcs_serdes *sds;
-	int link;
-
-	sds = container_of(to_delayed_work(work), struct rtpcs_serdes, linkmon_work);
-
-	mutex_lock(&sds->ctrl->lock);
-	if (sds->rx_phase != RTPCS_RX_PHASE_MONITORING)
-		goto unlock;
-
-	link = rtpcs_93xx_sds_rx_link_status(sds);
-	if (link < 0) {
-		sds->rxmon_down = 0;
-		dev_err_ratelimited(sds->ctrl->dev, "SerDes %u: RX link monitor read failed: %d\n",
-				    sds->id, link);
-		goto rearm;
-	}
-	if (link) {
-		if (sds->rxmon_down)
-			dev_dbg(sds->ctrl->dev, "SerDes %u: RX link recovered during debounce\n",
-				sds->id);
-		sds->rxmon_down = 0;
-		goto rearm;
-	}
-
-	/* Saturate the debounce count while waiting for the recovery deadline. */
-	if (sds->rxmon_down < RTPCS_RXMON_DOWN_SAMPLES) {
-		sds->rxmon_down++;
-		dev_dbg(sds->ctrl->dev, "SerDes %u: RX link down, sample %u/%u\n",
-			sds->id, sds->rxmon_down, RTPCS_RXMON_DOWN_SAMPLES);
-	}
-	if (sds->rxmon_down < RTPCS_RXMON_DOWN_SAMPLES ||
-	    time_before64(get_jiffies_64(), sds->rxmon_recovery_after))
-		goto rearm;
-
-	dev_dbg(sds->ctrl->dev,
-		"SerDes %u: RX link loss confirmed; restoring baseline and rearming calibration\n",
-		sds->id);
-	sds->ops->post_config(sds, sds->hw_mode);
-	sds->rxmon_recovery_after = get_jiffies_64() +
-				    msecs_to_jiffies(RTPCS_RXMON_RECOVERY_MS);
-	goto unlock;
-
-rearm:
-	queue_delayed_work(system_dfl_wq, &sds->linkmon_work,
-			   msecs_to_jiffies(RTPCS_RXMON_POLL_MS));
+	rtpcs_sds_arm_linkmon(sds);
 unlock:
 	mutex_unlock(&sds->ctrl->lock);
 }
@@ -3344,22 +3374,6 @@ static int rtpcs_930x_sds_rx_calibrate(struct rtpcs_serdes *sds)
 	return rtpcs_930x_sds_check_calibration(sds, sds->hw_mode);
 }
 
-static void rtpcs_sds_cancel_rx_work(void *data)
-{
-	struct rtpcs_serdes *sds = data;
-
-	scoped_guard(mutex, &sds->ctrl->lock) {
-		WRITE_ONCE(sds->rx_phase, RTPCS_RX_PHASE_IDLE);
-		sds->rxmon_recovery_after = 0;
-	}
-
-	/* Unused work items remain zeroed in the SerDes allocation. */
-	if (sds->cali_work.work.func)
-		cancel_delayed_work_sync(&sds->cali_work);
-	if (sds->linkmon_work.work.func)
-		cancel_delayed_work_sync(&sds->linkmon_work);
-}
-
 static int rtpcs_930x_sds_config_polarity(struct rtpcs_serdes *sds, unsigned int tx_pol,
 					  unsigned int rx_pol)
 {
@@ -3667,7 +3681,7 @@ static int rtpcs_930x_sds_probe(struct rtpcs_serdes *sds)
 	}
 
 	INIT_DELAYED_WORK(&sds->cali_work, rtpcs_93xx_rx_cali_work_handler);
-	INIT_DELAYED_WORK(&sds->linkmon_work, rtpcs_93xx_rx_linkmon_work_handler);
+	INIT_DELAYED_WORK(&sds->linkmon_work, rtpcs_sds_linkmon_work_handler);
 
 	return devm_add_action_or_reset(dev, rtpcs_sds_cancel_rx_work, sds);
 }
@@ -4803,7 +4817,7 @@ static int rtpcs_931x_sds_probe(struct rtpcs_serdes *sds)
 	}
 
 	INIT_DELAYED_WORK(&sds->cali_work, rtpcs_93xx_rx_cali_work_handler);
-	INIT_DELAYED_WORK(&sds->linkmon_work, rtpcs_93xx_rx_linkmon_work_handler);
+	INIT_DELAYED_WORK(&sds->linkmon_work, rtpcs_sds_linkmon_work_handler);
 
 	return devm_add_action_or_reset(dev, rtpcs_sds_cancel_rx_work, sds);
 }
@@ -5526,6 +5540,8 @@ static const struct rtpcs_sds_ops rtpcs_930x_sds_ops = {
 	.xsg_write_mask		= rtpcs_930x_sds_op_xsg_write_mask,
 	.get_xsgmii_link	= rtpcs_930x_sds_get_xsgmii_link,
 	.rx_calibrate		= rtpcs_930x_sds_rx_calibrate,
+	.rx_link_status		= rtpcs_93xx_sds_rx_link_status,
+	.rx_recover		= rtpcs_93xx_sds_rx_recover,
 	.set_autoneg		= rtpcs_93xx_sds_set_autoneg,
 	.restart_autoneg	= rtpcs_generic_sds_restart_autoneg,
 	.get_pll_select		= rtpcs_930x_sds_get_pll_select,
@@ -5566,6 +5582,8 @@ static const struct rtpcs_sds_ops rtpcs_931x_sds_ops = {
 	.xsg_write_mask		= rtpcs_931x_sds_op_xsg_write_mask,
 	.get_xsgmii_link	= rtpcs_931x_sds_get_xsgmii_link,
 	.rx_calibrate		= rtpcs_931x_sds_rx_calibrate,
+	.rx_link_status		= rtpcs_93xx_sds_rx_link_status,
+	.rx_recover		= rtpcs_93xx_sds_rx_recover,
 	.set_autoneg		= rtpcs_93xx_sds_set_autoneg,
 	.restart_autoneg	= rtpcs_generic_sds_restart_autoneg,
 	.get_pll_select		= rtpcs_931x_sds_get_pll_select,
