@@ -1,4 +1,6 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: John Crispin <john@phrozen.org>
+Date: Tue, 8 Dec 2026 16:18:58 +0100
 Subject: [PATCH] crypto_openssl: use deterministic ECDSA signatures
 
 ECDSA signatures use a random nonce, so signing the same data twice
@@ -18,16 +20,14 @@ Tested against the P-256 test vectors in RFC 6979 appendix A.2.5
 
 Signed-off-by: John Crispin <john@phrozen.org>
 ---
- src/crypto_openssl.c | 232 ++++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 231 insertions(+), 1 deletion(-)
+ libapk/crypto_openssl.c | 235 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 233 insertions(+), 2 deletions(-)
 
-diff --git a/src/crypto_openssl.c b/src/crypto_openssl.c
-index 14fe5d6..6f63b63 100644
---- a/src/crypto_openssl.c
-+++ b/src/crypto_openssl.c
-@@ -11,6 +11,16 @@
- #include <openssl/engine.h>
- #endif
+--- a/libapk/crypto_openssl.c
++++ b/libapk/crypto_openssl.c
+@@ -6,6 +6,16 @@
+ #include <openssl/crypto.h>
+ #include <openssl/evp.h>
  
 +#if defined(LIBRESSL_VERSION_NUMBER)
 +#define APK_ECDSA_RFC6979_METHOD
@@ -39,10 +39,10 @@ index 14fe5d6..6f63b63 100644
 +#include <openssl/core_names.h>
 +#endif
 +
+ #include "apk_internal.h"
  #include "apk_crypto.h"
- 
- // Copmatibility with older openssl
-@@ -164,6 +174,221 @@ int apk_digest_ctx_final(struct apk_digest_ctx *dctx, struct apk_digest *d)
+ #include "apk_io.h"
+@@ -126,6 +136,221 @@ int apk_digest_ctx_final(struct apk_dige
  	return 0;
  }
  
@@ -211,6 +211,12 @@ index 14fe5d6..6f63b63 100644
 +	return ret;
 +}
 +
++static void apk_rfc6979_free(void)
++{
++	EC_KEY_METHOD_free(apk_rfc6979_method);
++	apk_rfc6979_method = NULL;
++}
++
 +static void apk_rfc6979_init(void)
 +{
 +	const EC_KEY_METHOD *def = EC_KEY_OpenSSL();
@@ -223,12 +229,7 @@ index 14fe5d6..6f63b63 100644
 +	if (!apk_rfc6979_method) return;
 +	EC_KEY_METHOD_get_sign(def, &apk_ecdsa_sign_default, &apk_ecdsa_sign_setup_default, &sign_sig);
 +	EC_KEY_METHOD_set_sign(apk_rfc6979_method, apk_rfc6979_sign, apk_rfc6979_sign_setup, sign_sig);
-+}
-+
-+static void apk_rfc6979_free(void)
-+{
-+	EC_KEY_METHOD_free(apk_rfc6979_method);
-+	apk_rfc6979_method = NULL;
++	atexit(apk_rfc6979_free);
 +}
 +
 +static int apk_sign_deterministic(EVP_PKEY_CTX *pctx, EVP_PKEY *pkey)
@@ -241,7 +242,6 @@ index 14fe5d6..6f63b63 100644
 +}
 +#elif defined(APK_ECDSA_RFC6979_PARAM)
 +static void apk_rfc6979_init(void) {}
-+static void apk_rfc6979_free(void) {}
 +
 +static int apk_sign_deterministic(EVP_PKEY_CTX *pctx, EVP_PKEY *pkey)
 +{
@@ -257,14 +257,27 @@ index 14fe5d6..6f63b63 100644
 +}
 +#else
 +static void apk_rfc6979_init(void) {}
-+static void apk_rfc6979_free(void) {}
 +static int apk_sign_deterministic(EVP_PKEY_CTX *pctx, EVP_PKEY *pkey) { return 0; }
 +#endif
 +
++
  static int apk_pkey_init(struct apk_pkey *pkey, EVP_PKEY *key)
  {
- 	unsigned char dig[EVP_MAX_MD_SIZE], *pub = NULL;
-@@ -210,8 +435,11 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 	unsigned char dig[EVP_MAX_MD_SIZE], raw[4096], *pub = NULL;
+@@ -193,9 +418,11 @@ static const EVP_MD *apk_pkey_digest(str
+ int apk_sign_msg(struct apk_digest_ctx *dctx, struct apk_pkey *pkey, uint8_t alg, apk_blob_t msg, void *sig, size_t *siglen)
+ {
+ 	EVP_MD_CTX *mdctx = ossl_mdctx(dctx);
++	EVP_PKEY_CTX *pctx;
+ 
+ 	if (EVP_MD_CTX_reset(mdctx) != 1 ||
+-	    EVP_DigestSignInit(mdctx, NULL, apk_pkey_digest(pkey, alg), NULL, ossl_pkey(pkey)) != 1)
++	    EVP_DigestSignInit(mdctx, &pctx, apk_pkey_digest(pkey, alg), NULL, ossl_pkey(pkey)) != 1 ||
++	    apk_sign_deterministic(pctx, ossl_pkey(pkey)) != 0)
+ 		return -APKE_CRYPTO_ERROR;
+ 	if (EVP_DigestSign(mdctx, sig, siglen, (const unsigned char *) msg.ptr, msg.len) != 1)
+ 		return -APKE_SIGNATURE_GEN_FAILURE;
+@@ -246,8 +473,11 @@ int apk_digest_ctx_reset(struct apk_dige
  
  int apk_sign_start(struct apk_digest_ctx *dctx, uint8_t alg, struct apk_pkey *pkey)
  {
@@ -277,17 +290,9 @@ index 14fe5d6..6f63b63 100644
  		return -APKE_CRYPTO_ERROR;
  	dctx->alg = alg;
  	return 0;
-@@ -243,6 +471,7 @@ int apk_verify(struct apk_digest_ctx *dctx, void *sig, size_t len)
- static void apk_crypto_cleanup(void)
- {
- 	free_algorithms();
-+	apk_rfc6979_free();
- 
- #if OPENSSL_VERSION_NUMBER < 0x1010000fL || (defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x2070000fL)
- 	EVP_cleanup();
-@@ -266,4 +495,5 @@ void apk_crypto_init(void)
+@@ -302,4 +532,5 @@ void apk_crypto_init(void)
+ 	sha256 = EVP_sha256();
+ 	sha512 = EVP_sha512();
  #endif
- 
- 	lookup_algorithms();
 +	apk_rfc6979_init();
  }

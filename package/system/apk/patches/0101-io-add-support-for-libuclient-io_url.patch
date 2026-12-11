@@ -1,4 +1,4 @@
-From 2de80e072b56520c67963b5260981d5d5e30336f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
 Date: Mon, 19 Oct 2026 23:49:49 +0200
 Subject: [PATCH] io: add support for libuclient io_url
@@ -7,58 +7,30 @@ Add support for an alternative io_url helper that use uclient library.
 
 Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 ---
- meson.build                  |   9 +-
- meson_options.txt            |   2 +-
- src/io_url_libuclient.c      | 135 +++++++++++
- src/io_url_libuclient_spec.c | 433 +++++++++++++++++++++++++++++++++++
- src/io_url_libuclient_spec.h |  18 ++
- src/meson.build              |   8 +-
- 6 files changed, 600 insertions(+), 5 deletions(-)
- create mode 100644 src/io_url_libuclient.c
- create mode 100644 src/io_url_libuclient_spec.c
- create mode 100644 src/io_url_libuclient_spec.h
+ libapk/io_url_libuclient.c      | 144 +++++++++++
+ libapk/io_url_libuclient_spec.c | 433 ++++++++++++++++++++++++++++++++
+ libapk/io_url_libuclient_spec.h |  18 ++
+ libapk/meson.build              |   6 +-
+ meson.build                     |   9 +-
+ meson_options.txt               |   2 +-
+ src/meson.build                 |   2 +-
+ test/unit/meson.build           |   2 +-
+ 8 files changed, 610 insertions(+), 6 deletions(-)
+ create mode 100644 libapk/io_url_libuclient.c
+ create mode 100644 libapk/io_url_libuclient_spec.c
+ create mode 100644 libapk/io_url_libuclient_spec.h
 
---- a/meson.build
-+++ b/meson.build
-@@ -32,6 +32,12 @@ endif
- 
- apk_deps = [ crypto_dep, zlib_dep, libzstd_dep ]
- 
-+if get_option('url_backend') == 'libuclient'
-+	url_backend_dep = dependency('uclient')
-+else
-+	url_backend_dep = dependency('', required: false)
-+endif
-+
- add_project_arguments('-D_GNU_SOURCE', language: 'c')
- 
- # Needed for 64-bit off_t and friends on glibc.
-@@ -82,8 +88,7 @@ subdir('doc')
- subdir('portability')
- if get_option('url_backend') == 'libfetch'
- 	subdir('libfetch')
--else
--	libfetch_dep = dependency('', required: false)
-+	url_backend_dep = libfetch_dep
- endif
- subdir('src')
- if lua_dep.found()
---- a/meson_options.txt
-+++ b/meson_options.txt
-@@ -11,6 +11,6 @@ option('lua_version', description: 'Lua
- option('minimal', description: 'Build with minimal set of commands', type: 'boolean', value: false)
- option('python', description: 'Build python binding', type: 'feature', value: 'auto')
- option('tests', description: 'Build tests', type: 'feature', value: 'auto')
--option('url_backend', description: 'URL backend', type: 'combo', choices: ['libfetch', 'wget'], value: 'libfetch')
-+option('url_backend', description: 'URL backend', type: 'combo', choices: ['libfetch', 'libuclient', 'wget'], value: 'libfetch')
- option('uvol_db_target', description: 'Default target for uvol database layer', type: 'string')
- option('zstd', description: 'Build with zstd support', type: 'feature', value: 'auto', deprecated: {'true': 'enabled', 'false': 'disabled'})
 --- /dev/null
-+++ b/src/io_url_libuclient.c
-@@ -0,0 +1,135 @@
++++ b/libapk/io_url_libuclient.c
+@@ -0,0 +1,144 @@
 +#include <stdio.h>
++#include <errno.h>
++#include <stdlib.h>
 +
++#include "apk_internal.h"
++#include "apk_context.h"
 +#include "apk_io.h"
++#include "apk_io_internal.h"
 +#include "io_url_libuclient_spec.h"
 +
 +struct apk_uclient_istream {
@@ -147,9 +119,33 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	.close = uclient_close,
 +};
 +
-+struct apk_istream *apk_io_url_istream(const char *url, time_t since)
++static struct apk_ctx *uclient_ac;
++
++static void uclient_redirect(int code, const char *url)
++{
++	struct apk_ctx *ac = uclient_ac;
++
++	switch (code) {
++	case 301: // Moved Permanently
++	case 308: // Permanent Redirect
++		if (!ac || !ac->url_log_redirects) break;
++		apk_warn(&ac->out, "Permanently redirected to " BLOB_FMT,
++			BLOB_PRINTF(apk_url_sanitize(APK_BLOB_STR(url), &ac->ba)));
++		break;
++	}
++}
++
++struct apk_istream *apk_io_url_istream(struct apk_ctx *ac, const char *url, time_t since)
 +{
 +	struct apk_uclient_istream *fis;
++
++	// one process-global uloop + redirect hook, torn down at exit
++	if (!uclient_ac) atexit(uclient_stream_exit);
++	uclient_ac = ac;
++	uclient_stream_set_redirect_callback(uclient_redirect);
++	uclient_stream_set_timeout(ac->url_timeout ?: 60);
++	uclient_stream_check_certificate(!ac->url_no_check_certificate);
++	if (ac->force & APK_FORCE_REFRESH) since = 0;
 +
 +	fis = calloc(1, sizeof(*fis) + apk_io_bufsize);
 +	if (!fis)
@@ -163,7 +159,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +	fis->stream = uclient_stream_process(url, since);
 +	if (!fis->stream) {
-+		int ret = errno ? -errno : -EIO;
++		int ret = errno ? -errno : -APKE_REMOTE_IO;
 +
 +		free(fis);
 +		return ERR_PTR(ret);
@@ -171,28 +167,8 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +	return &fis->is;
 +}
-+
-+void apk_io_url_init(struct apk_out *out)
-+{
-+	atexit(uclient_stream_exit);
-+}
-+
-+void apk_io_url_set_timeout(int seconds)
-+{
-+	uclient_stream_set_timeout(seconds);
-+}
-+
-+void apk_io_url_check_certificate(bool check_cert)
-+{
-+	uclient_stream_check_certificate(check_cert);
-+}
-+
-+void apk_io_url_set_redirect_callback(void (*cb)(int, const char *))
-+{
-+	uclient_stream_set_redirect_callback(cb);
-+}
 --- /dev/null
-+++ b/src/io_url_libuclient_spec.c
++++ b/libapk/io_url_libuclient_spec.c
 @@ -0,0 +1,433 @@
 +#include <errno.h>
 +#include <limits.h>
@@ -628,7 +604,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	}
 +}
 --- /dev/null
-+++ b/src/io_url_libuclient_spec.h
++++ b/libapk/io_url_libuclient_spec.h
 @@ -0,0 +1,18 @@
 +
 +struct uclient_stream {
@@ -648,20 +624,20 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +void uclient_stream_check_certificate(bool check_cert);
 +void uclient_stream_set_redirect_callback(void (*cb)(int, const char *));
 +void uclient_stream_exit(void);
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -41,6 +41,10 @@ libapk_src = [
- 	'version.c',
- ]
+--- a/libapk/meson.build
++++ b/libapk/meson.build
+@@ -87,6 +87,10 @@ if apk_uvol_db_target != ''
+ 	apk_cargs += ['-DAPK_UVOL_DB_TARGET="@0@"'.format(apk_uvol_db_target)]
+ endif
  
 +if url_backend == 'libuclient'
-+	libapk_src += ['io_url_libuclient_spec.c']
++	libapk_src += [ 'io_url_libuclient_spec.c' ]
 +endif
 +
- libapk_headers = [
- 	'adb.h',
- 	'apk_atom.h',
-@@ -147,7 +151,7 @@ libapk_lib = library(
+ if v2_support != 'disabled'
+ 	libapk_src += [ 'extract_v2.c' ]
+ endif
+@@ -102,7 +106,7 @@ libapk_lib = library(
  	soversion: libapk_so_version,
  	install: not subproject,
  	dependencies: [
@@ -670,7 +646,45 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  		libportability_dep,
  		apk_deps,
  	],
-@@ -179,7 +183,7 @@ apk_exe = executable(
+--- a/meson.build
++++ b/meson.build
+@@ -43,6 +43,12 @@ endif
+ 
+ apk_deps = [ crypto_dep, zlib_dep, libzstd_dep ]
+ 
++if get_option('url_backend') == 'libuclient'
++	url_backend_dep = dependency('uclient')
++else
++	url_backend_dep = dependency('', required: false)
++endif
++
+ add_project_arguments('-D_GNU_SOURCE', language: 'c')
+ 
+ # Needed for 64-bit off_t and friends on glibc.
+@@ -103,8 +109,7 @@ subdir('doc')
+ subdir('portability')
+ if get_option('url_backend') == 'libfetch'
+ 	subdir('libfetch')
+-else
+-	libfetch_dep = dependency('', required: false)
++	url_backend_dep = libfetch_dep
+ endif
+ subdir('libapk')
+ subdir('src')
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -11,7 +11,7 @@ option('lua_version', description: 'Lua
+ option('minimal', description: 'Build with minimal set of commands', type: 'boolean', value: false)
+ option('python', description: 'Build python binding', type: 'feature', value: 'auto')
+ option('tests', description: 'Build tests', type: 'feature', value: 'auto')
+-option('url_backend', description: 'URL backend (libfetch requires openssl crypto)', type: 'combo', choices: ['libfetch', 'wget'], value: 'libfetch')
++option('url_backend', description: 'URL backend (libfetch requires openssl crypto)', type: 'combo', choices: ['libfetch', 'libuclient', 'wget'], value: 'libfetch')
+ option('v2support', description: 'Legacy v2 format support (packages: v2 packages only, no v2 index)', type: 'combo', choices: ['enabled', 'packages', 'disabled'], value: 'enabled')
+ option('uvol_db_target', description: 'Default target for uvol database layer', type: 'string')
+ option('zstd', description: 'Build with zstd support', type: 'feature', value: 'auto', deprecated: {'true': 'enabled', 'false': 'disabled'})
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -26,7 +26,7 @@ apk_exe = executable(
  	dependencies: [
  		libapk_dep,
  		apk_deps,
@@ -679,3 +693,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  		libportability_dep.partial_dependency(includes: true),
  	],
  	c_args: apk_cargs,
+--- a/test/unit/meson.build
++++ b/test/unit/meson.build
+@@ -21,7 +21,7 @@ unit_test_exe = executable('unit_tests',
+ 	dependencies: [
+ 		cmocka_dep,
+ 		libapk_dep,
+-		libfetch_dep.partial_dependency(includes: true),
++		url_backend_dep.partial_dependency(includes: true),
+ 		libportability_dep.partial_dependency(includes: true),
+ 	],
+ )
