@@ -5,7 +5,9 @@
 # to support TP-Link Archer C2300 V1"), which was committed but never wired
 # into any image recipe.
 #
-# These are reference values from nvram.nvm.
+# These are reference values. At boot 05_tp_data_factory reads the
+# per-unit MAC and PA calibration from tp_data and 81_tp_data_nvram
+# merges them into this file before brcmfmac probes.
 
 # devpath1 MUST be "pcie/1/1/", not "pcie/0/1/" as in the original nvram.nvm.
 # brcmfmac computes the value it searches for as

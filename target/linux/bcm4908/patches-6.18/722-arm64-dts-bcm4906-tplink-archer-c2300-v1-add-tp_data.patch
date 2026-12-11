@@ -1,0 +1,36 @@
+From 7c937a2dc0e7ef731c168559c1a71b52a0f56574 Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Fri, 11 Dec 2026 13:05:52 -0500
+Subject: [PATCH] arm64: dts: broadcom: archer-c2300-v1: add tp_data
+
+The last 13 MiB of the NAND (0x7300000..0x8000000) is left unmapped by
+the current layout. Under the vendor firmware this region holds TP-Link's
+factory data - the board's MAC address, the product/region information
+and the WiFi PA calibration - as a UBI volume named "tp_data".
+
+Describe it as a read-only partition marked "linux,ubi" so the kernel
+attaches it at boot and userspace can read the factory data back. It is
+never written by OpenWrt.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-tplink-archer-c2300-v1.dts
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-tplink-archer-c2300-v1.dts
+@@ -187,6 +187,17 @@
+ 			compatible = "brcm,bcm4908-firmware";
+ 			reg = <0x3a00000 0x3900000>;
+ 		};
++
++		/*
++		 * Attach the factory UBI volume so 05_tp_data_factory can
++		 * read the MAC, region and radio calibration by filename.
++		 */
++		partition@7300000 {
++			compatible = "linux,ubi";
++			label = "tp_data";
++			reg = <0x7300000 0xd00000>;
++			read-only;
++		};
+ 	};
+ };
+ 
