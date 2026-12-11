@@ -29,6 +29,8 @@
 #   6. prev != ips, current endpoint is in ips       -> skip, prev = ips
 #   7. prev != ips, current endpoint is not in ips   -> wg set, prev = ips if the new endpoint is in ips
 #   8. ips only has 0.0.0.0 or ::                    -> skip
+#   9. idle_seconds older than threshold             -> ifup if nohostroute != 1, persistent_keepalive is configured, handshake_check = 1
+#      and last_handshake > 0
 # After a wg set, prev is saved only if wg set succeeded and the endpoint read
 # back from wg is in ips. Otherwise prev is left alone and the next pass tries again.
 # In 3, 4 and 7, if nohostroute != 1, after wg set succeeded and the endpoint read
@@ -105,7 +107,7 @@ port_number() {
 
 check_peer() {
 	local cfg=$1
-	local disabled watchdog public_key host port port_new ips cur prev failed
+	local disabled watchdog public_key host port port_new ips cur prev failed persistent_keepalive last_handshake idle_seconds threshold
 
 	config_get_bool disabled "$cfg" disabled 0
 	config_get_bool watchdog "$cfg" watchdog 1
@@ -129,6 +131,29 @@ check_peer() {
 		[ -n "$failed" ] || logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: $host has invalid endpoint port: '$port', skipping"
 		eval "failed_$cfg=1"
 		return
+	fi
+
+	if [ "$nohostroute" != 1 ] && [ "$handshake_check" = 1 ]; then
+		config_get persistent_keepalive "$cfg" persistent_keepalive 0
+		# If persistent_keepalive is not a number, set it to 0.
+		echo "$persistent_keepalive" | grep -qv '^[0-9]*$' && persistent_keepalive=0
+		# Strip leading zeros to ensure decimal interpretation in shell arithmetic.
+		persistent_keepalive=${persistent_keepalive#"${persistent_keepalive%%[!0]*}"}
+		persistent_keepalive=${persistent_keepalive:-0}
+
+		if [ "$persistent_keepalive" != 0 ]; then
+			last_handshake=$(wg show "$IFACE" latest-handshakes | awk -v k="$public_key" '$1 == k { print $2 }')
+			last_handshake=${last_handshake:-0}
+			idle_seconds=$(($(date +%s)-last_handshake))
+			threshold=$((120 + persistent_keepalive))
+			[ "$threshold" -lt 180 ] && threshold=180
+			# last_handshake being 0 means the peer has never successfully completed a handshake.
+			# This could indicate a configuration issue, in which case ifup may not be able to recover it.
+			if [ "$last_handshake" -gt 0 ] && [ "$idle_seconds" -gt "$threshold" ]; then
+				logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint $host:$port no handshake for over $threshold seconds, restart the interface in an attempt to restore the tunnel"
+				ifup "$IFACE"
+			fi
+		fi
 	fi
 
 	ips=$(lookup "$host")
@@ -182,6 +207,7 @@ config_load network
 config_get interval "$IFACE" watchdog_interval 60
 config_get nohostroute "$IFACE" nohostroute 0
 config_get tunlink "$IFACE" tunlink
+config_get_bool handshake_check "$IFACE" handshake_check 0
 
 # give the WAN and the DNS service a moment after the interface came up
 sleep 10 &
