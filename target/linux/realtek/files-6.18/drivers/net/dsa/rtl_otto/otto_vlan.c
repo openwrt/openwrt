@@ -127,7 +127,7 @@
  * flood its untagged frames there, so it accepts only tagged ones, outer tagged
  * ones as an 802.1ad port. Standalone ports can have VLAN filtering on.
  */
-void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
+static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 {
 	struct otto_dsa_port *p = &priv->ports[port];
 	u32 aft = RTLDSA_VLAN_PORT_AFT_ALL;
@@ -142,9 +142,11 @@ void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 	regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2), aft);
 }
 
-static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv,
-				    int port, int pvid)
+/* Bring the hardware in line with the PVID and the bridge state of the port */
+void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 {
+	int pvid = priv->ports[port].pvid;
+
 	/* Set both inner and outer PVID of the port */
 	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_INNER, pvid);
 	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_OUTER, pvid);
@@ -153,8 +155,14 @@ static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv,
 	priv->r->vlan_port_pvidmode_set(priv, port, PBVLAN_TYPE_OUTER,
 					PBVLAN_MODE_UNTAG_AND_PRITAG);
 
-	priv->ports[port].pvid = pvid;
 	otto_vlan_port_untagged_set(priv, port);
+}
+
+static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv,
+				    int port, int pvid)
+{
+	priv->ports[port].pvid = pvid;
+	otto_vlan_port_commit_pvid(priv, port);
 }
 
 /* Initialize all VLANS */
@@ -1000,7 +1008,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 	}
 
 	priv->ports[port].vlan_filtering = vlan_filtering;
-	otto_vlan_port_untagged_set(priv, port);
+	otto_vlan_port_commit_pvid(priv, port);
 
 	/* Do we need to do something to the CPU-Port, too? */
 	mutex_unlock(&priv->reg_mutex);
