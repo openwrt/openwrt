@@ -249,7 +249,11 @@ enum rtpcs_page {
 #define SDS_EXT_REG03			0x03
 #define  RTL838X_REG_CML_SEL		BIT(1)
 
+#define SDS_EXT_REG09			0x09
+#define  RTL838X_RX_EN_SELF		BIT(9)
+
 #define SDS_EXT_REG29			0x1d
+#define  RTL838X_QSG_LINK_STS		GENMASK(8, 0)
 #define  RTL93XX_XSG_LINK_STS		GENMASK(8, 0)
 
 /* PAGE_FIB_EXT */
@@ -1147,6 +1151,17 @@ static int rtpcs_sds_set_hw_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode h
 
 /* RX link monitor */
 
+static bool rtpcs_sds_has_enabled_links(struct rtpcs_serdes *sds)
+{
+	lockdep_assert_held(&sds->ctrl->lock);
+
+	for (int i = 0; i < RTPCS_MAX_LINKS_PER_SDS; i++)
+		if (sds->link[i] && sds->link[i]->enabled)
+			return true;
+
+	return false;
+}
+
 static void rtpcs_sds_arm_linkmon(struct rtpcs_serdes *sds)
 {
 	struct rtpcs_link *link;
@@ -1177,6 +1192,12 @@ static void rtpcs_sds_linkmon_work_handler(struct work_struct *work)
 	mutex_lock(&sds->ctrl->lock);
 	if (sds->rx_phase != RTPCS_RX_PHASE_MONITORING)
 		goto unlock;
+
+	/* A SerDes without power_off stays up when its links are disabled; leave it alone then. */
+	if (!rtpcs_sds_has_enabled_links(sds)) {
+		sds->rxmon_down = 0;
+		goto rearm;
+	}
 
 	link = sds->ops->rx_link_status(sds);
 	if (link < 0) {
@@ -1448,6 +1469,7 @@ static int rtpcs_838x_sds_config_hw_mode(struct rtpcs_serdes *sds, enum rtpcs_sd
 static int rtpcs_838x_sds_probe(struct rtpcs_serdes *sds)
 {
 	u8 lsb = (5 - sds->id) * 5;
+	int ret;
 
 	sds->type = RTPCS_SDS_TYPE_5G;
 
@@ -1457,8 +1479,14 @@ static int rtpcs_838x_sds_probe(struct rtpcs_serdes *sds)
 	 * SDS_MODE_SEL packs 5-bit fields in reverse order: SDS 0 at [25:29],
 	 * SDS 5 at [0:4].
 	 */
-	return rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode,
-				     RTPCS_838X_SDS_MODE_SEL, lsb, lsb + 4);
+	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mode,
+				    RTPCS_838X_SDS_MODE_SEL, lsb, lsb + 4);
+	if (ret)
+		return ret;
+
+	INIT_DELAYED_WORK(&sds->linkmon_work, rtpcs_sds_linkmon_work_handler);
+
+	return devm_add_action_or_reset(sds->ctrl->dev, rtpcs_sds_cancel_rx_work, sds);
 }
 
 static int rtpcs_838x_init(struct rtpcs_ctrl *ctrl)
@@ -1473,8 +1501,61 @@ static int rtpcs_838x_init(struct rtpcs_ctrl *ctrl)
 	return regmap_write(ctrl->map, RTPCS_838X_RST_GLB_CTRL_0, 0x10); /* SW_SERDES_RST */
 }
 
+/* The SDK trusts the QSGMII lane sync only from the second and third of three reads */
+static int rtpcs_838x_sds_rx_link_status(struct rtpcs_serdes *sds)
+{
+	int val;
+
+	if (sds->hw_mode != RTPCS_SDS_MODE_QSGMII)
+		return -EOPNOTSUPP;
+
+	for (int i = 0; i < 3; i++) {
+		val = rtpcs_sds_read(sds, PAGE_SDS_EXT, SDS_EXT_REG29);
+		if (val < 0)
+			return val;
+		if (i && (val & RTL838X_QSG_LINK_STS) != RTL838X_QSG_LINK_STS)
+			return 0;
+	}
+
+	return 1;
+}
+
+/* The SerDes reset of the SDK's QSGMII watchdog */
+static int rtpcs_838x_sds_rx_recover(struct rtpcs_serdes *sds)
+{
+	static const u16 ext0_seq[] = { 0x4040, 0x4740, 0x47c0, 0x4000 };
+	int ret;
+
+	ret = rtpcs_sds_write_mask(sds, PAGE_SDS_EXT, SDS_EXT_REG09,
+				   RTL838X_RX_EN_SELF, RTL838X_RX_EN_SELF);
+	if (!ret)
+		ret = rtpcs_sds_write_mask(sds, PAGE_SDS_EXT, SDS_EXT_REG09,
+					   RTL838X_RX_EN_SELF, 0);
+	for (int i = 0; !ret && i < ARRAY_SIZE(ext0_seq); i++)
+		ret = rtpcs_sds_write(sds, PAGE_SDS_EXT, 0x0, ext0_seq[i]);
+	if (ret)
+		return ret;
+
+	rtpcs_83xx_sds_soft_reset(sds);
+
+	ret = rtpcs_sds_write_mask(sds, PAGE_SDS, SDS_REG00,
+				   RTL838X_SDS_EN_RX | RTL838X_SDS_EN_TX, 0);
+	if (!ret)
+		ret = rtpcs_sds_write_mask(sds, PAGE_SDS, SDS_REG00,
+					   RTL838X_SDS_EN_RX | RTL838X_SDS_EN_TX,
+					   RTL838X_SDS_EN_RX | RTL838X_SDS_EN_TX);
+	if (ret)
+		return ret;
+
+	rtpcs_sds_arm_linkmon(sds);
+	return 0;
+}
+
 static int rtpcs_838x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
+	if (hw_mode == RTPCS_SDS_MODE_QSGMII)
+		rtpcs_sds_arm_linkmon(sds);
+
 	/*
 	 * Run a switch queue reset after the first start of a SerDes. This recovers ports that
 	 * were already connected during boot and will not pass traffic. Sometimes the bug can
@@ -5013,17 +5094,6 @@ static int rtpcs_pcs_enable(struct phylink_pcs *pcs)
 	return 0;
 }
 
-static bool rtpcs_sds_has_enabled_links(struct rtpcs_serdes *sds)
-{
-	lockdep_assert_held(&sds->ctrl->lock);
-
-	for (int i = 0; i < RTPCS_MAX_LINKS_PER_SDS; i++)
-		if (sds->link[i] && sds->link[i]->enabled)
-			return true;
-
-	return false;
-}
-
 static void rtpcs_pcs_disable(struct phylink_pcs *pcs)
 {
 	struct rtpcs_link *link = rtpcs_phylink_pcs_to_link(pcs);
@@ -5485,6 +5555,8 @@ static const struct rtpcs_sds_ops rtpcs_838x_sds_ops = {
 	.config_hw_mode		= rtpcs_838x_sds_config_hw_mode,
 	.set_hw_mode		= rtpcs_838x_sds_set_mode,
 	.post_config		= rtpcs_838x_sds_post_config,
+	.rx_link_status		= rtpcs_838x_sds_rx_link_status,
+	.rx_recover		= rtpcs_838x_sds_rx_recover,
 };
 
 static const struct rtpcs_config rtpcs_838x_cfg = {
