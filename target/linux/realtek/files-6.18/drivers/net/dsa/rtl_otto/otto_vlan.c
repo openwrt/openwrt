@@ -123,7 +123,7 @@
  * Every port is a member of VID 0 for the frames the CPU sends, see
  * otto_vlan_setup(). A port without PVID in a VLAN-filtering bridge must not
  * flood its untagged frames there, so it accepts only tagged ones, outer tagged
- * ones as an 802.1ad port. Standalone ports can have VLAN filtering on.
+ * ones as an 802.1ad port.
  */
 static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 {
@@ -241,7 +241,7 @@ void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
 
 static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
 {
-	return priv->ports[port].bridged && !priv->ports[port].vlan_filtering;
+	return port != priv->r->cpu_port && !priv->ports[port].vlan_filtering;
 }
 
 /* A VLAN-unaware bridge forwards the tags of a frame as they are */
@@ -253,7 +253,7 @@ void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port)
 	}
 
 	priv->r->vlan_port_keep_tag_set(priv, port, 0, 1);
-	if (otto_vlan_port_unaware(priv, port))
+	if (priv->ports[port].bridged && otto_vlan_port_unaware(priv, port))
 		regmap_set_bits(priv->map, priv->r->vlan_port_tag_ctrl + (port << 2),
 				priv->r->vlan_port_tag_keep);
 }
@@ -294,21 +294,23 @@ static void otto_vlan_port_set_unaware_vid(struct otto_dsa_priv *priv, int port,
 
 /*
  * Bring the hardware in line with the PVID and the bridge state of the port.
- * The PVID only counts with VLAN filtering. Without it, a bridge port puts all
- * frames, tagged or not, into the reserved VID of its bridge.
+ * The PVID only counts with VLAN filtering. Without it, a port puts all frames,
+ * tagged or not, into the reserved VID of its bridge, or into VID 0 if it has
+ * no bridge.
  */
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 {
 	struct dsa_port *dp = dsa_to_port(priv->ds, port);
+	bool unaware = otto_vlan_port_unaware(priv, port);
 	unsigned int num = dsa_port_bridge_num_get(dp);
 	u16 unaware_vid = 0;
 
-	if (otto_vlan_port_unaware(priv, port) && num < OTTO_DSA_MAX_BRIDGES)
+	if (unaware && priv->ports[port].bridged && num < OTTO_DSA_MAX_BRIDGES)
 		unaware_vid = priv->bridge_vid[num];
 	otto_vlan_port_set_unaware_vid(priv, port, unaware_vid);
 
-	priv->r->vlan_port_pvid_set(priv, port, unaware_vid ?: priv->ports[port].pvid,
-				    unaware_vid);
+	priv->r->vlan_port_pvid_set(priv, port, unaware ? unaware_vid : priv->ports[port].pvid,
+				    unaware);
 	otto_vlan_port_commit_tags(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 }
@@ -317,6 +319,16 @@ static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pv
 {
 	priv->ports[port].pvid = pvid;
 	otto_vlan_port_commit_pvid(priv, port);
+}
+
+static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
+				     enum igr_filter state)
+{
+	u32 reg = priv->r->vlan_port_igr_fltr + (port / 16) * 4;
+	u32 shift = (port % 16) * 2;
+
+	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
+			  (u32)(state & 0x3) << shift);
 }
 
 /* Initialize all VLANS */
@@ -334,9 +346,15 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 	if (priv->r->vlan_qinq_setup)
 		priv->r->vlan_qinq_setup(priv);
 
-	/* Initialize normal VLANs 1-4095 */
-	for (int i = 1; i < MAX_VLANS; i++)
+	/* Initialize normal VLANs 1-4095. Their untagged ports keep what they
+	 * held at boot until a bridge writes the VLAN, and frames routed into the
+	 * VLAN of an upper of a standalone port, which never joins one, would
+	 * leave untagged.
+	 */
+	for (int i = 1; i < MAX_VLANS; i++) {
 		priv->r->vlan_set_tagged(i, &info);
+		priv->r->vlan_set_untagged(i, 0);
+	}
 
 	/*
 	 * Initialize the special VLAN 0 and reset PVIDs. The CPU port PVID
@@ -353,14 +371,17 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 
 	/* The ports join these with otto_vlan_port_set_unaware_vid() */
 	info.member_ports = BIT_ULL(priv->r->cpu_port);
-	for (int i = OTTO_VLAN_RSV_START; i < MAX_VLANS; i++) {
+	for (int i = OTTO_VLAN_RSV_START; i < MAX_VLANS; i++)
 		priv->r->vlan_set_tagged(i, &info);
-		priv->r->vlan_set_untagged(i, 0);
-	}
 
-	/* Set forwarding action based on inner VLAN tag */
-	for (int i = 0; i < priv->r->cpu_port; i++)
+	/* Set forwarding action based on inner VLAN tag. Ports start without
+	 * VLAN filtering, and DSA reports only a change of it.
+	 */
+	for (int i = 0; i < priv->r->cpu_port; i++) {
 		priv->r->vlan_fwd_on_inner(priv, i, true);
+		otto_vlan_set_igr_filter(priv, i, IGR_FORWARD);
+		priv->r->vlan_set_egr_filter(priv, i, EGR_DISABLE);
+	}
 }
 
 /* RTL838x VLAN operations */
@@ -1068,16 +1089,6 @@ void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid
 
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_IGR_CTRL + (port << 2),
 			  GENMASK(27, 0), val);
-}
-
-static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
-				     enum igr_filter state)
-{
-	u32 reg = priv->r->vlan_port_igr_fltr + (port / 16) * 4;
-	u32 shift = (port % 16) * 2;
-
-	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
-			  (u32)(state & 0x3) << shift);
 }
 
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port,

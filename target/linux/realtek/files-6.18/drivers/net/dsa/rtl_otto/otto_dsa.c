@@ -951,7 +951,6 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->ds->dev = dev;
 	priv->ds->priv = priv;
-	priv->ds->needs_standalone_vlan_filtering = true;
 	/* VLAN-unaware bridges have an FDB of their own each, in their reserved VID.
 	 * VLAN-aware bridges do not: the switch looks addresses up by VID and MAC,
 	 * so those with the same VID share its entries. An address that shows up in

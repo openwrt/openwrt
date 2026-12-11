@@ -406,6 +406,53 @@ void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
 	}
 }
 
+/* Does another database still need a host entry that @db gives up? Standalone
+ * ports share VID 0. All databases share the entries of any other VID, and
+ * dsa_fdb_present_in_other_db() compares only databases of one type.
+ */
+static bool otto_fdb_host_still_held(struct dsa_switch *ds, int port,
+				     const unsigned char *addr, u16 vid,
+				     struct dsa_db db)
+{
+	struct dsa_db other = {};
+
+	if (!dsa_is_cpu_port(ds, port) || (!vid && db.type != DSA_DB_PORT))
+		return false;
+
+	if (dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+		return true;
+
+	if (!vid)
+		return false;
+
+	/* A database that equals none: bridge numbers start at 1, dp is set */
+	other.type = db.type == DSA_DB_PORT ? DSA_DB_BRIDGE : DSA_DB_PORT;
+
+	return dsa_fdb_present_in_other_db(ds, port, addr, vid, other);
+}
+
+/* An address of a standalone port, which DSA enters without a VID */
+static bool otto_fdb_is_standalone_host(struct otto_dsa_priv *priv, int port, u16 vid,
+					const struct dsa_db *db)
+{
+	return port == priv->r->cpu_port && !vid && db->type == DSA_DB_PORT;
+}
+
+/* DSA does not bring up a port whose own address has no entry. A standalone port
+ * gets along without one, as it traps what the switch does not know.
+ */
+static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsigned char *addr,
+			       u16 vid, const struct dsa_db *db, int err)
+{
+	if (!otto_fdb_is_standalone_host(priv, port, vid, db))
+		return err;
+
+	dev_warn_ratelimited(priv->dev, "port %d: no L2 entry for %pM: %d\n",
+			     db->dp->index, addr, err);
+
+	return 0;
+}
+
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
@@ -434,11 +481,11 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	seed = priv->r->l2_hash_seed(mac, hw_vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
-		return idx;
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, idx);
 
 	h = otto_fdb_hold_claim(priv, idx, seed);
 	if (IS_ERR(h))
-		return PTR_ERR(h);
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, PTR_ERR(h));
 	h->fdb = true;
 
 	/* Routes forwarding through this entry to another port would follow it
@@ -493,9 +540,7 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
-	/* VLAN-aware bridges share the entries of a VID */
-	if (vid && dsa_is_cpu_port(ds, port) &&
-	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
 		return 0;
 
 	guard(mutex)(&priv->reg_mutex);
@@ -887,6 +932,10 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
+	/* The groups of a standalone port are flooded to the CPU anyway */
+	if (db.type == DSA_DB_PORT)
+		return 0;
+
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
 		return 0;
@@ -935,6 +984,9 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	int idx, vid;
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
+
+	if (db.type == DSA_DB_PORT)
+		return 0;
 
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
 		dev_dbg(priv->dev,
