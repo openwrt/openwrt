@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Thu, 6 Aug 2026 12:00:00 +0200
+Subject: [PATCH] PCI: brcmstb: enable UBUS inbound access on BCM4908
+
+On BCM4908 the inbound (device-to-host) windows stay closed unless the
+UBUS remap register has ACCESS_EN set, so an endpoint cannot reach host
+memory even though the link trains and config space is readable.
+
+Broadcom's bcm963xx PCIe host driver sets MISC_UBUS_BAR_CONFIG_ACCESS_EN
+right after programming the inbound DDR BAR on this SoC family.  Only
+windows that are actually enabled (size non-zero) are touched; on this
+SoC only BAR2 maps DRAM.
+
+Adapted from OpenWrt PR #24902 for the 6.18 target.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/drivers/pci/controller/pcie-brcmstb.c
++++ b/drivers/pci/controller/pcie-brcmstb.c
+@@ -1055,8 +1055,16 @@
+ 		 *     Do nothing.
+ 		 * 7712:
+ 		 *     All of their BARs need to be set.
++		 * 4908:
++		 *     The UBUS bridge gates inbound (device to host) access
++		 *     separately from the RC BAR itself.  Without ACCESS_EN
++		 *     on the matching UBUS remap register, endpoint DMA into
++		 *     system memory never reaches DRAM even though the link
++		 *     trains.  Only windows that are actually enabled (size
++		 *     non-zero) are touched; on this SoC only BAR2 maps DRAM.
+ 		 */
+-		if (pcie->cfg->soc_base == BCM7712) {
++		if (pcie->cfg->soc_base == BCM7712 ||
++		    (pcie->cfg->soc_base == BCM4908 && size)) {
+ 			/* BUS remap register settings */
+ 			reg_offset = brcm_ubus_reg_offset(i);
+ 			tmp = lower_32_bits(cpu_addr) & ~0xfff;
