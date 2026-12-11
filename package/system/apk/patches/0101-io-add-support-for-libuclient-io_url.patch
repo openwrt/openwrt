@@ -1,4 +1,4 @@
-From 2de80e072b56520c67963b5260981d5d5e30336f Mon Sep 17 00:00:00 2001
+From 721b6dece6605fbe876b828beda905046151562d Mon Sep 17 00:00:00 2001
 From: Christian Marangi <ansuelsmth@gmail.com>
 Date: Mon, 19 Oct 2026 23:49:49 +0200
 Subject: [PATCH] io: add support for libuclient io_url
@@ -10,10 +10,10 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  meson.build                  |   9 +-
  meson_options.txt            |   2 +-
  src/io_url_libuclient.c      | 135 +++++++++++
- src/io_url_libuclient_spec.c | 433 +++++++++++++++++++++++++++++++++++
+ src/io_url_libuclient_spec.c | 437 +++++++++++++++++++++++++++++++++++
  src/io_url_libuclient_spec.h |  18 ++
  src/meson.build              |   8 +-
- 6 files changed, 600 insertions(+), 5 deletions(-)
+ 6 files changed, 604 insertions(+), 5 deletions(-)
  create mode 100644 src/io_url_libuclient.c
  create mode 100644 src/io_url_libuclient_spec.c
  create mode 100644 src/io_url_libuclient_spec.h
@@ -193,7 +193,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +}
 --- /dev/null
 +++ b/src/io_url_libuclient_spec.c
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,437 @@
 +#include <errno.h>
 +#include <limits.h>
 +#include <stdbool.h>
@@ -347,6 +347,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +static void uclient_data_read(struct uclient *cl)
 +{
++	uloop_end();
 +}
 +
 +static int uclient_handle_redirect(struct uclient *cl)
@@ -424,6 +425,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +
 +exit:
 +	s->done = true;
++	uloop_end();
 +}
 +
 +static void uclient_data_eof(struct uclient *cl)
@@ -434,6 +436,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		s->err = -EIO;
 +
 +	s->done = true;
++	uloop_end();
 +}
 +
 +static void uclient_error(struct uclient *cl, int code)
@@ -454,6 +457,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	}
 +
 +	s->done = true;
++	uloop_end();
 +}
 +
 +static const struct uclient_cb uclient_cb = {
@@ -566,7 +570,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +		if (s->done)
 +			return 0;
 +
-+		ret = uloop_run_timeout(1000);
++		ret = uloop_run();
 +		if (ret) {
 +			s->err = -EINTR;
 +			return -EINTR;
