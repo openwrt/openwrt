@@ -109,10 +109,11 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 /* Unknown unicast is flooded to front ports only. See
  * otto_dsa_83xx_mc_pmasks_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
  *
- * A standalone port has no CPU-port FDB row for its own address. Trap its
- * lookup misses so the frame reaches the CPU and is not flooded to other
- * front ports. A bridged port forwards the miss. The bridge MAC is a static
- * CPU-port FDB row from assisted learning.
+ * A standalone port has CPU-port FDB rows for its own addresses. It drops its
+ * lookup misses, or traps them to the CPU in promiscuous mode. A bridged port
+ * forwards the miss whatever DSA asks for: the bridge keeps its ports
+ * promiscuous as soon as more than one of them learns, and the bridge MAC is
+ * a static CPU-port FDB row from assisted learning.
  */
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 {
@@ -125,8 +126,16 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 	if (!priv->ports[port].phy && !priv->ports[port].has_pcs)
 		return;
 
-	action = priv->ports[port].bridged ? OTTO_L2_ACTION_FORWARD
-					   : OTTO_L2_ACTION_TRAP2CPU;
+	guard(spinlock_bh)(&priv->uc_lm_lock);
+
+	if (priv->ports[port].bridged)
+		action = OTTO_L2_ACTION_FORWARD;
+	else if (priv->ports[port].host_uc_flood ||
+		 (priv->host_uc_missing_ports & BIT_ULL(port)))
+		action = OTTO_L2_ACTION_TRAP2CPU;
+	else
+		action = OTTO_L2_ACTION_DROP;
+
 	priv->r->l2_set_uc_lm_act(priv, port, action);
 }
 

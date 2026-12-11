@@ -41,13 +41,26 @@ struct otto_l2_hold {
 	bool seen;	/* Found in the current VLAN upper scan */
 };
 
+/* An address of standalone ports that has no L2 entry. They share VID 0, so an
+ * entry for one of them serves all.
+ */
+struct otto_fdb_missing {
+	struct hlist_node node;
+	u64 mac;
+	u64 ports;
+};
+
 /* Holds a route keeps for good, as one with a stale prefix row does, end here */
 static void otto_fdb_holds_free(void *data)
 {
 	struct otto_dsa_priv *priv = data;
+	struct otto_fdb_missing *m;
 	struct otto_l2_hold *h;
+	struct hlist_node *tmp;
 	unsigned long idx;
 
+	hlist_for_each_entry_safe(m, tmp, &priv->host_uc_missing, node)
+		kfree(m);
 	xa_for_each(&priv->l2_holds, idx, h)
 		kfree(h);
 	xa_destroy(&priv->l2_holds);
@@ -438,8 +451,77 @@ static bool otto_fdb_is_standalone_host(struct otto_dsa_priv *priv, int port, u1
 	return port == priv->r->cpu_port && !vid && db->type == DSA_DB_PORT;
 }
 
-/* DSA does not bring up a port whose own address has no entry. A standalone port
- * gets along without one, as it traps what the switch does not know.
+/* A port traps its lookup misses while any address of it has no entry */
+static void otto_fdb_missing_sync(struct otto_dsa_priv *priv)
+{
+	struct otto_fdb_missing *m;
+	u64 changed, ports = 0;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	hlist_for_each_entry(m, &priv->host_uc_missing, node)
+		ports |= m->ports;
+
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock) {
+		changed = priv->host_uc_missing_ports ^ ports;
+		priv->host_uc_missing_ports = ports;
+	}
+
+	for (; changed; changed &= changed - 1)
+		otto_l2_port_sync_uc_lm(priv, __ffs64(changed));
+}
+
+static struct otto_fdb_missing *otto_fdb_missing_find(struct otto_dsa_priv *priv, u64 mac)
+{
+	struct otto_fdb_missing *m;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	hlist_for_each_entry(m, &priv->host_uc_missing, node) {
+		if (m->mac == mac)
+			return m;
+	}
+
+	return NULL;
+}
+
+static int otto_fdb_missing_add(struct otto_dsa_priv *priv, u64 mac, int port)
+{
+	struct otto_fdb_missing *m = otto_fdb_missing_find(priv, mac);
+
+	if (!m) {
+		m = kzalloc(sizeof(*m), GFP_KERNEL);
+		if (!m)
+			return -ENOMEM;
+		m->mac = mac;
+		hlist_add_head(&m->node, &priv->host_uc_missing);
+	}
+
+	m->ports |= BIT_ULL(port);
+	otto_fdb_missing_sync(priv);
+
+	return 0;
+}
+
+/* @ports need no entry for @mac any more, or have got one */
+static void otto_fdb_missing_del(struct otto_dsa_priv *priv, u64 mac, u64 ports)
+{
+	struct otto_fdb_missing *m = otto_fdb_missing_find(priv, mac);
+
+	if (!m)
+		return;
+
+	m->ports &= ~ports;
+	if (!m->ports) {
+		hlist_del(&m->node);
+		kfree(m);
+	}
+	otto_fdb_missing_sync(priv);
+}
+
+/* DSA does not bring up a port whose own address has no entry, and gives up on
+ * any other. A standalone port gets along without one while it traps what the
+ * switch does not know.
  */
 static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsigned char *addr,
 			       u16 vid, const struct dsa_db *db, int err)
@@ -450,7 +532,7 @@ static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsig
 	dev_warn_ratelimited(priv->dev, "port %d: no L2 entry for %pM: %d\n",
 			     db->dp->index, addr, err);
 
-	return 0;
+	return otto_fdb_missing_add(priv, ether_addr_to_u64(addr), db->dp->index);
 }
 
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
@@ -499,6 +581,9 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
 	otto_l2_write(priv, idx, &e);
 
+	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
+		otto_fdb_missing_del(priv, mac, U64_MAX);
+
 	return 0;
 }
 
@@ -540,10 +625,13 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
+	guard(mutex)(&priv->reg_mutex);
+
+	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
+		otto_fdb_missing_del(priv, mac, BIT_ULL(db.dp->index));
+
 	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
 		return 0;
-
-	guard(mutex)(&priv->reg_mutex);
 
 	seed = priv->r->l2_hash_seed(mac, otto_vlan_db_vid(priv, &db, vid));
 	h = otto_fdb_hold_lookup(priv, seed);

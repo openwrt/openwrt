@@ -111,6 +111,17 @@ static void otto_dsa_port_set_salrn(struct otto_dsa_priv *priv,
 			  SALRN_MODE_MASK << shift, val << shift);
 }
 
+/* Can be called in atomic context */
+static void otto_dsa_port_set_host_flood(struct dsa_switch *ds, int port, bool uc, bool mc)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].host_uc_flood = uc;
+
+	otto_l2_port_sync_uc_lm(priv, port);
+}
+
 static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -358,7 +369,8 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 		priv->ports[port].qinq = true;
 	}
 
-	priv->ports[port].bridged = true;
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].bridged = true;
 	priv->ports[port].bridge_dev = bridge.dev;
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
@@ -394,7 +406,8 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 		priv->ports[port].qinq = false;
 	}
 
-	priv->ports[port].bridged = false;
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].bridged = false;
 	priv->ports[port].bridge_dev = NULL;
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
@@ -596,6 +609,7 @@ const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
+	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
@@ -654,6 +668,7 @@ const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
+	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
 	.port_setup_tc		= otto_tc_port_setup_tc,
 	.cls_flower_add		= otto_tc_cls_flower_add,
@@ -970,6 +985,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->dev = dev;
 	dev_set_drvdata(dev, priv);
+
+	spin_lock_init(&priv->uc_lm_lock);
 
 	err = devm_mutex_init(dev, &priv->reg_mutex);
 	if (err)

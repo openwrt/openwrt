@@ -118,6 +118,7 @@ struct otto_dsa_port {
 	bool bridged:1;
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
+	bool host_uc_flood;	/* protected by uc_lm_lock */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
@@ -555,6 +556,9 @@ struct otto_dsa_priv {
 	u16 family_id;
 	struct otto_dsa_port ports[OTTO_DSA_MAX_PORTS];
 	struct regmap *map;
+	spinlock_t uc_lm_lock;	/* lookup miss action of the ports */
+	u64 host_uc_missing_ports;	/* protected by uc_lm_lock, from the list below */
+	struct hlist_head host_uc_missing;	/* protected by reg_mutex */
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
 	u32 pie_failed_blocks;		/* RTL930x blocks disabled after failed rollback */
