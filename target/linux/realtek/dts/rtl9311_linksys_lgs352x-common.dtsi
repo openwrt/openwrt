@@ -28,38 +28,20 @@
 			reg = <0x4c>;
 		};
 	};
-	i2c5: i2c@5 {
-		reg = <5>;
-	};
-	i2c6: i2c@6 {
-		reg = <6>;
-	};
-	i2c7: i2c@7 {
-		reg = <7>;
-	};
-	i2c9: i2c@9 {
-		reg = <9>;
-	};
+	i2c_sfp0: i2c@5 { reg = <5>; };
+	i2c_sfp1: i2c@6 { reg = <6>; };
+	i2c_sfp2: i2c@7 { reg = <7>; };
+	i2c_sfp3: i2c@9 { reg = <9>; };
 };
 
-&sfp0 {
-	i2c-bus = <&i2c5>;
-};
-
-&sfp1 {
-	i2c-bus = <&i2c6>;
-};
-
-&sfp2 {
-	i2c-bus = <&i2c7>;
-};
-
-&sfp3 {
-	i2c-bus = <&i2c9>;
-};
+&sfp0 { i2c-bus = <&i2c_sfp0>; };
+&sfp1 { i2c-bus = <&i2c_sfp1>; };
+&sfp2 { i2c-bus = <&i2c_sfp2>; };
+&sfp3 { i2c-bus = <&i2c_sfp3>; };
 
 &mdio_aux {
 	status = "okay";
+
 	gpio1: expander@3 {
 		compatible = "realtek,rtl8231";
 		reg = <3>;
@@ -247,18 +229,7 @@
 	};
 };
 
-&serdes8 {
-	tx-polarity = <PHY_POL_INVERT>;
-};
-
-&serdes9 {
-	tx-polarity = <PHY_POL_INVERT>;
-};
-
-&serdes10 {
-	tx-polarity = <PHY_POL_INVERT>;
-};
-
-&serdes11 {
-	tx-polarity = <PHY_POL_INVERT>;
-};
+&serdes8 { tx-polarity = <PHY_POL_INVERT>; };
+&serdes9 { tx-polarity = <PHY_POL_INVERT>; };
+&serdes10 { tx-polarity = <PHY_POL_INVERT>; };
+&serdes11 { tx-polarity = <PHY_POL_INVERT>; };
