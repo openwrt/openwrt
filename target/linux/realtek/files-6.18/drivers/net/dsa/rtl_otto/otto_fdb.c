@@ -372,6 +372,12 @@ void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
 	}
 }
 
+/* Standalone ports share VID 0. VLAN-aware bridges share the entries of a VID. */
+static bool otto_fdb_db_shared(const struct dsa_db *db, u16 vid)
+{
+	return vid || db->type == DSA_DB_PORT;
+}
+
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
@@ -384,6 +390,10 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	u16 hw_vid = otto_vlan_db_vid(&db, vid);
 	u64 seed = priv->r->l2_hash_seed(mac, hw_vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
+
+	/* A standalone port looks up all its VLANs in VID 0 */
+	if (db.type == DSA_DB_PORT && vid)
+		return 0;
 
 	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
 		priv->r->prepare_lag_fdb(&e, lag_group);
@@ -449,10 +459,12 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	struct otto_l2_hold *h;
 	u64 seed = priv->r->l2_hash_seed(mac, otto_vlan_db_vid(&db, vid));
 
+	if (db.type == DSA_DB_PORT && vid)
+		return 0;
+
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
-	/* VLAN-aware bridges share the entries of a VID */
-	if (vid && dsa_is_cpu_port(ds, port) &&
+	if (otto_fdb_db_shared(&db, vid) && dsa_is_cpu_port(ds, port) &&
 	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
 		return 0;
 
@@ -739,6 +751,10 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
+	/* The groups of a standalone port are flooded to the CPU anyway */
+	if (db.type == DSA_DB_PORT)
+		return 0;
+
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
 		return -EINVAL;
@@ -785,6 +801,9 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	u64 portmask;
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
+
+	if (db.type == DSA_DB_PORT)
+		return 0;
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_info("%s: %d is lag slave. ignore\n", __func__, port);

@@ -954,7 +954,6 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->ds->dev = dev;
 	priv->ds->priv = priv;
-	priv->ds->needs_standalone_vlan_filtering = true;
 	priv->ds->fdb_isolation = true;
 	priv->ds->max_num_bridges = OTTO_VLAN_MAX_BRIDGES;
 	priv->ds->ops = priv->r->switch_ops;
