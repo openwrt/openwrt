@@ -640,6 +640,7 @@ function iface_status_fill_radio_link(mld, radio, msg, link)
 
 	msg.frequency = link.frequency;
 	msg.sec_chan_offset = link.sec_chan_offset;
+	msg.ch_width = link.ch_width;
 }
 
 function iface_status_fill_radio(mld, radio, msg, status)
@@ -892,7 +893,7 @@ let main_obj = {
 					if (!iface)
 						continue;
 
-					let status = iface.status();
+					let status = iface.status(true);
 					if (!status)
 						continue;
 
@@ -1144,7 +1145,7 @@ function iface_hostapd_notify(ifname, iface, state)
 	if (wpas.data.wired[ifname])
 		return;
 
-	let status = iface.status();
+	let status = iface.status(true);
 	let ubus = wpas.data.ubus;
 	let msg = {};
 
@@ -1164,6 +1165,7 @@ function iface_hostapd_notify(ifname, iface, state)
 		if (!mld) {
 			msg.frequency = status.frequency;
 			msg.sec_chan_offset = status.sec_chan_offset;
+			msg.ch_width = status.ch_width;
 		}
 		break;
 	default:
@@ -1216,6 +1218,7 @@ function iface_channel_switch(ifname, iface, info)
 		csa_count: info.csa_count ? info.csa_count - 1 : 0,
 		frequency: info.frequency,
 		sec_chan_offset: info.sec_chan_offset,
+		ch_width: info.ch_width,
 	};
 
 	let mld = wpas.data.mld[ifname];

@@ -113,6 +113,9 @@ start_disabled=1
 const CHWIDTH_FREQ_INFO_WIDTH = { "0": 0, "1": 1, "2": 2, "9": 3 };
 const OP_CLASS_FREQ_INFO_WIDTH = { "128": 1, "129": 2, "133": 1, "134": 2, "137": 3 };
 const OP_CLASS_80P80 = [ "130", "135" ];
+// The width argument of hostapd.freq_info() for the width in MHz of a station
+// link
+const LINK_FREQ_INFO_WIDTH = { "20": 0, "40": 0, "80": 1, "160": 2, "320": 3 };
 
 const radio_op_class_re = /^op_class=([0-9]+)$/;
 const radio_oper_chwidth_re = /^(vht|he|eht)_oper_chwidth=([0-9]+)$/;
@@ -156,11 +159,19 @@ function iface_freq_info(iface, config, params)
 	if (width == null)
 		return null;
 
+	// mac80211 takes no station link chandef that holds a channel disabled on
+	// this wiphy, so an AP channel within it holds none either.
+	let link_width = LINK_FREQ_INFO_WIDTH[params.ch_width];
+	if (link_width != null && link_width < width)
+		width = link_width;
+
 	let sec_offset = params.sec_chan_offset;
 	if (sec_offset != -1 && sec_offset != 1)
 		sec_offset = 0;
 
 	for (let line in config.radio.data) {
+		if (params.ch_width == 20)
+			break;
 		if (!sec_offset && match(line, /^ht_capab=.*HT40/)) {
 			sec_offset = null; // auto-detect
 			break;
@@ -2604,6 +2615,7 @@ let main_obj = {
 			up: true,
 			frequency: 0,
 			sec_chan_offset: 0,
+			ch_width: 0,
 			csa: true,
 			csa_count: 0,
 			no_link: true,
