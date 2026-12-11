@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Thu, 6 Aug 2026 12:00:00 +0200
+Subject: [PATCH] PCI: brcmstb: unmask CPU_INTR1 on BCM4908
+
+BCM4908 gates PCIe interrupts behind a second, SoC-level interrupt
+controller (CPU_INTR1) at core offset 0x9400, which comes out of reset
+with everything masked.  MSIs are raised by the controller but never
+reach the CPU, so drivers time out waiting for completions.
+
+Clear the mask bits for INTx, the legacy PCIe interrupt and the
+aggregate MSI bit.  Only the mask is touched: brcm_pcie_setup() runs
+before brcm_pcie_enable_msi(), so no MSI can have been latched yet.
+
+Adapted from OpenWrt PR #24902 for the 6.18 target.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/drivers/pci/controller/pcie-brcmstb.c
++++ b/drivers/pci/controller/pcie-brcmstb.c
+@@ -148,6 +148,16 @@
+ 
+ #define PCIE_MSI_INTR2_BASE		0x4500
+ 
++/*
++ * CPU L1 interrupt controller (bcm4908 / bcmbca).  Every PCIe interrupt
++ * source is masked out of reset here, so nothing the core raises reaches
++ * the GIC until the relevant bit is cleared in the mask-clear register.
++ */
++#define PCIE_CPU_INTR1_MASK_CLR			0x940c
++#define  PCIE_CPU_INTR1_PCIE_INTX_MASK		GENMASK(4, 1)
++#define  PCIE_CPU_INTR1_PCIE_INTR_MASK		BIT(5)
++#define  PCIE_CPU_INTR1_PCIE_MSI_MASK		BIT(9)
++
+ /* Offsets from INTR2_CPU and MSI_INTR2 BASE offsets */
+ #define  MSI_INT_STATUS			0x0
+ #define  MSI_INT_CLR			0x8
+@@ -1076,6 +1086,24 @@
+ 	}
+ }
+ 
++/*
++ * On bcm4908 the PCIe core sits behind a CPU L1 interrupt controller whose
++ * mask register comes up with every source masked.  Clear the legacy
++ * INTA-INTD bits, the PCIe interrupt bit and the MSI aggregate bit, or the
++ * interrupts never reach the GIC and drivers time out waiting for
++ * completions.
++ */
++static void brcm_pcie_unmask_cpu_intr1(struct brcm_pcie *pcie)
++{
++	if (pcie->cfg->soc_base != BCM4908)
++		return;
++
++	writel(PCIE_CPU_INTR1_PCIE_INTX_MASK |
++	       PCIE_CPU_INTR1_PCIE_INTR_MASK |
++	       PCIE_CPU_INTR1_PCIE_MSI_MASK,
++	       pcie->base + PCIE_CPU_INTR1_MASK_CLR);
++}
++
+ static int brcm_pcie_setup(struct brcm_pcie *pcie)
+ {
+ 	struct inbound_win inbound_wins[PCIE_BRCM_MAX_INBOUND_WINS];
+@@ -1254,6 +1282,8 @@
+ 		PCIE_RC_CFG_VENDOR_VENDOR_SPECIFIC_REG1_ENDIAN_MODE_BAR2_MASK);
+ 	writel(tmp, base + PCIE_RC_CFG_VENDOR_VENDOR_SPECIFIC_REG1);
+ 
++	brcm_pcie_unmask_cpu_intr1(pcie);
++
+ 	if (pcie->cfg->post_setup) {
+ 		ret = pcie->cfg->post_setup(pcie);
+ 		if (ret < 0)
