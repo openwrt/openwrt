@@ -1214,66 +1214,113 @@ unlock:
 	return 0;
 }
 
-static int rtl8218d_config_init(struct phy_device *phydev)
+/*
+ * The RTL8218D has two MAC (aka SoC side) operation modes. Either dual QSGMII or single XSGMII
+ * (Realtek proprietary) link. The mode is usually configured via strapping pins CHIP_MODE1/2.
+ * For the moment offer a configuration that at least works for RTL93xx devices. This sequence
+ * even "revives" a PHY that has been hard reset with
+ *
+ *	phy_write(phydev, 0x1e, 0x8);
+ *	phy_write_paged(phydev, 0x262, 0x10, 0x1);
+ *
+ * Expects the MDIO bus locked and the internal media page selected.
+ */
+static int __rtl8218d_chip_init(struct phy_device *base)
 {
-	int oldpage, oldxpage;
+	int chip_info, mode, ret;
 	bool is_qsgmii;
-	int chip_info;
 
-	rtl821x_config_init(phydev);
+	chip_info = __rtl821x_read_paged(base, 0x327, 0x15);
+	if (chip_info < 0)
+		return chip_info;
 
-	if (!rtl821x_is_package_base(phydev))
-		return 0;
-	/*
-	 * The RTl8218D has two MAC (aka SoC side) operation modes. Either dual QSGMII
-	 * or single XSGMII (Realtek proprietary) link. The mode is usually configured via
-	 * strapping pins CHIP_MODE1/2. For the moment offer a configuration that at least
-	 * works for RTL93xx devices. This sequence even "revives" a PHY that has been hard
-	 * reset with
-	 *
-	 *	phy_write(phydev, 0x1e, 0x8);
-	 *	phy_write_paged(phydev, 0x262, 0x10, 0x1);
-	 */
-	oldpage = phy_read(phydev, RTL821x_PAGE_SELECT);
-	oldxpage = phy_read(phydev, RTL821x_EXT_PAGE_SELECT);
-
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, 0x8);
-	chip_info = phy_read_paged(phydev, 0x327, 0x15);
-	is_qsgmii = (phy_read_paged(phydev, 0x260, 0x12) & 0xf0) == 0xd0;
+	mode = __rtl821x_read_paged(base, 0x260, 0x12);
+	if (mode < 0)
+		return mode;
+	is_qsgmii = (mode & 0xf0) == 0xd0;
 
 	pr_info("RTL8218D (chip_id=%d, rev_id=%d) on port %d running in %s mode\n",
-		(chip_info >> 7) & 0x7, chip_info & 0x7f, phydev->mdio.addr,
+		(chip_info >> 7) & 0x7, chip_info & 0x7f, base->mdio.addr,
 		is_qsgmii ? "QSGMII" : "XSGMII");
 
 	if (is_qsgmii) {
 		for (int sds = 0; sds < 2; sds++) {
 			/* unknown amplification value */
-			phy_modify_paged(phydev, 0x4a8 + sds * 0x100, 0x12, BIT(3), 0);
-			/* main aplification */
-			phy_modify_paged(phydev, 0x4ab + sds * 0x100, 0x16, 0x3e0, 0x1e0);
+			ret = __rtl821x_modify_paged(base, 0x4a8 + sds * 0x100, 0x12, BIT(3), 0);
+			if (ret < 0)
+				return ret;
+			/* main amplification */
+			ret = __rtl821x_modify_paged(base, 0x4ab + sds * 0x100, 0x16, 0x3e0, 0x1e0);
+			if (ret < 0)
+				return ret;
 			/* unknown LCCMU value */
-			phy_write_paged(phydev, 0x4ac + sds * 0x100, 0x15, 0x4380);
+			ret = __rtl821x_write_paged(base, 0x4ac + sds * 0x100, 0x15, 0x4380);
+			if (ret < 0)
+				return ret;
 		}
 	} else {
 		/* serdes 0/1 disable auto negotiation */
-		phy_modify_paged(phydev, 0x400, 0x12, 0, BIT(8));
-		phy_modify_paged(phydev, 0x500, 0x12, 0, BIT(8));
+		ret = __rtl821x_modify_paged(base, 0x400, 0x12, 0, BIT(8));
+		if (ret < 0)
+			return ret;
+		ret = __rtl821x_modify_paged(base, 0x500, 0x12, 0, BIT(8));
+		if (ret < 0)
+			return ret;
 		/* unknown eye configuration */
-		phy_modify_paged(phydev, 0x4b8, 0x12, BIT(3), 0);
+		ret = __rtl821x_modify_paged(base, 0x4b8, 0x12, BIT(3), 0);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* reset serdes 0 */
-	phy_write_paged(phydev, 0x400, 0x10, 0x1700);
-	phy_write_paged(phydev, 0x400, 0x10, 0x1703);
+	ret = __rtl821x_write_paged(base, 0x400, 0x10, 0x1700);
+	if (ret < 0)
+		return ret;
+	ret = __rtl821x_write_paged(base, 0x400, 0x10, 0x1703);
+	if (ret < 0)
+		return ret;
 
 	/* reset serdes 1 */
-	phy_write_paged(phydev, 0x500, 0x10, 0x1400);
-	phy_write_paged(phydev, 0x500, 0x10, 0x1403);
+	ret = __rtl821x_write_paged(base, 0x500, 0x10, 0x1400);
+	if (ret < 0)
+		return ret;
 
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, oldxpage);
-	phy_write(phydev, RTL821x_PAGE_SELECT, oldpage);
+	return __rtl821x_write_paged(base, 0x500, 0x10, 0x1403);
+}
 
-	return 0;
+/* Calls @op with the MDIO bus locked and the internal media page of @base selected */
+static int rtl8218d_internal_op(struct phy_device *base, int (*op)(struct phy_device *base))
+{
+	int oldpage, oldxpage, ret, err;
+
+	oldpage = phy_save_page(base);
+	if (oldpage < 0)
+		return phy_restore_page(base, oldpage, oldpage);
+
+	oldxpage = __phy_read(base, RTL821x_EXT_PAGE_SELECT);
+	if (oldxpage < 0)
+		return phy_restore_page(base, oldpage, oldxpage);
+
+	ret = __phy_write(base, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_INTERNAL);
+	if (!ret)
+		ret = op(base);
+
+	err = __phy_write(base, RTL821x_EXT_PAGE_SELECT, oldxpage);
+	if (ret >= 0 && err)
+		ret = err;
+
+	return phy_restore_page(base, oldpage, ret);
+}
+
+/* The chip is set up through its first port */
+static int rtl8218d_config_init(struct phy_device *phydev)
+{
+	rtl821x_config_init(phydev);
+
+	if (!rtl821x_is_package_base(phydev))
+		return 0;
+
+	return rtl8218d_internal_op(phydev, __rtl8218d_chip_init);
 }
 
 static void rtl8218b_cmu_reset(struct phy_device *phydev, int reset_id)
