@@ -381,7 +381,8 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	struct otto_l2_hold *h;
 	struct otto_l2_entry e;
 	int idx;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
+	u16 hw_vid = otto_vlan_db_vid(&db, vid);
+	u64 seed = priv->r->l2_hash_seed(mac, hw_vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
 
 	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
@@ -405,7 +406,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		return PTR_ERR(h);
 	h->fdb = true;
 
-	otto_fdb_uc_entry_setup(&e, port, vid, mac);
+	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
 	otto_l2_write(priv, idx, &e);
 
 	return 0;
@@ -446,9 +447,14 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	u64 mac = ether_addr_to_u64(addr);
 	struct otto_l2_hold *h;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
+	u64 seed = priv->r->l2_hash_seed(mac, otto_vlan_db_vid(&db, vid));
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
+
+	/* VLAN-aware bridges share the entries of a VID */
+	if (vid && dsa_is_cpu_port(ds, port) &&
+	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+		return 0;
 
 	guard(mutex)(&priv->reg_mutex);
 
@@ -621,7 +627,8 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 			continue;
 
 		if (e.port == port || e.port == priv->r->port_ignore)
-			cb(e.mac, e.rvid, e.is_static, data);
+			cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
+			   e.is_static, data);
 	}
 
 	return 0;
@@ -726,7 +733,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
 	int idx;
-	int vid = mdb->vid;
+	int vid = otto_vlan_db_vid(&db, mdb->vid);
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int mc_group;
 
@@ -773,7 +780,7 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
 	int idx;
-	int vid = mdb->vid;
+	int vid = otto_vlan_db_vid(&db, mdb->vid);
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	u64 portmask;
 
@@ -790,6 +797,10 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 			__func__, mdb->addr);
 		return 0;
 	}
+
+	if (mdb->vid && dsa_is_cpu_port(ds, port) &&
+	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
+		return 0;
 
 	guard(mutex)(&priv->reg_mutex);
 

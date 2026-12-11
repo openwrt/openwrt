@@ -264,10 +264,7 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 	pr_debug("%s: %x %d", __func__, (u32)priv, port);
 	priv->ports[port].enable = true;
 
-	if (priv->ports[port].qinq)
-		priv->r->vlan_port_qinq_set(priv, port, true);
-	else
-		priv->r->vlan_port_keep_tag_set(priv, port, 0, 1);
+	otto_vlan_port_commit_tags(priv, port);
 
 	if (dsa_is_cpu_port(ds, port))
 		return 0;
@@ -958,6 +955,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->ds->dev = dev;
 	priv->ds->priv = priv;
 	priv->ds->needs_standalone_vlan_filtering = true;
+	priv->ds->fdb_isolation = true;
+	priv->ds->max_num_bridges = OTTO_VLAN_MAX_BRIDGES;
 	priv->ds->ops = priv->r->switch_ops;
 	priv->ds->phylink_mac_ops = priv->r->phylink_mac_ops;
 	priv->ds->num_lag_ids = priv->r->num_lag_ids;

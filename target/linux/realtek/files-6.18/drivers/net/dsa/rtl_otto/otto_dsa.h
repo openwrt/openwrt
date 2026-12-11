@@ -139,6 +139,7 @@ struct otto_dsa_port {
 	bool qinq:1;
 	bool bridged:1;
 	bool vlan_filtering:1;
+	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
 	unsigned long sample_cookie;
@@ -534,6 +535,9 @@ struct otto_dsa_cfg {
 	u64 (*l2_hash_seed)(u64 mac, u32 vid);
 	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u32 vlan_port_aft;
+	int vlan_port_tag_ctrl;
+	/* Keep the tags of a frame, set on its ingress and egress port */
+	u32 vlan_port_tag_keep;
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
