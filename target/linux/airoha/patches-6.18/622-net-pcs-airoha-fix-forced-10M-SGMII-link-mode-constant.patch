@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:50:34 -0800
+Subject: [PATCH] net: pcs: airoha: fix forced 10M SGMII link mode constant
+
+In airoha_pcs_link_up(), the forced SPEED_10 case sets speed_reg to
+AIROHA_PCS_LINK_MODE_P0_100M instead of AIROHA_PCS_LINK_MODE_P0_10M,
+programming 100M mode in MULTI_SGMII_SGMII_STS_CTRL_0 when 10M was
+requested.
+
+Use AIROHA_PCS_LINK_MODE_P0_10M for SPEED_10.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -852,7 +852,7 @@ static void airoha_pcs_link_up(struct ph
+ 				ck_gen_mode = AIROHA_PCS_HSGMII_PCS_FORCE_CUR_SGMII_MODE_100;
+ 				break;
+ 			case SPEED_10:
+-				speed_reg = AIROHA_PCS_LINK_MODE_P0_100M;
++				speed_reg = AIROHA_PCS_LINK_MODE_P0_10M;
+ 				if_mode = AIROHA_PCS_HSGMII_AN_SPEED_FORCE_MODE_10;
+ 				ck_gen_mode = AIROHA_PCS_HSGMII_PCS_FORCE_CUR_SGMII_MODE_10;
+ 				break;
