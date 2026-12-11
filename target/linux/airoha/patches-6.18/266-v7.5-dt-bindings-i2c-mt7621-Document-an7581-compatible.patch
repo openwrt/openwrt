@@ -1,0 +1,32 @@
+From fa3fd2c10a8ff2c73728fb4d5da29bea630a1546 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Tue, 3 Nov 2026 22:05:40 +0100
+Subject: [PATCH] dt-bindings: i2c: mt7621: Document an7581 compatible
+
+Airoha SoC implement the same Mediatek logic for I2C bus with the only
+difference of not having SCL_STRETCH bit.
+
+Add a dedicated compatible for the Airoha AN7581 SoC to account for this
+minor bit variant.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+Reviewed-by: Wolfram Sang <wsa+renesas@sang-engineering.com>
+Signed-off-by: Wolfram Sang <wsa+renesas@sang-engineering.com>
+---
+ .../devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml          | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
++++ b/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
+@@ -14,7 +14,9 @@ allOf:
+ 
+ properties:
+   compatible:
+-    const: mediatek,mt7621-i2c
++    enum:
++      - airoha,an7581-i2c
++      - mediatek,mt7621-i2c
+ 
+   reg:
+     maxItems: 1

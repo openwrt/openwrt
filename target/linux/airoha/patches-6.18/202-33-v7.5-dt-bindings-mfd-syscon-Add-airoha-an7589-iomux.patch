@@ -1,0 +1,36 @@
+From 635c680b2ea58b3bb75464f464a23eb4bacbb0fd Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Tue, 24 Nov 2026 10:40:55 +0100
+Subject: [PATCH] dt-bindings: mfd: syscon: Add airoha,an7589-iomux
+
+The Airoha AN7589 IOMUX block holds the 4 bit mode field of each pin.
+The pin controller reaches it through the airoha,iomux phandle. Add it
+to the syscon compatibles.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Link: https://patch.msgid.link/20261124094059.3882014-6-john@phrozen.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+[ 6.18: syscon.yaml lists the compatibles twice, add it to both lists ]
+---
+ Documentation/devicetree/bindings/mfd/syscon.yaml | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/Documentation/devicetree/bindings/mfd/syscon.yaml
++++ b/Documentation/devicetree/bindings/mfd/syscon.yaml
+@@ -27,6 +27,7 @@ select:
+     compatible:
+       contains:
+         enum:
++          - airoha,an7589-iomux
+           - airoha,en7581-pbus-csr
+           - al,alpine-sysfabric-service
+           - allwinner,sun8i-a83t-system-controller
+@@ -135,6 +136,7 @@ properties:
+   compatible:
+     items:
+       - enum:
++          - airoha,an7589-iomux
+           - airoha,en7581-pbus-csr
+           - al,alpine-sysfabric-service
+           - allwinner,sun8i-a83t-system-controller
