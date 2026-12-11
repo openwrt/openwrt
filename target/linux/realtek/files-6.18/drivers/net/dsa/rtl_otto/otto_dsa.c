@@ -114,10 +114,11 @@ static void otto_dsa_port_set_salrn(struct otto_dsa_priv *priv,
 /* Unknown unicast is flooded to front ports only. See
  * otto_dsa_83xx_mc_pmasks_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
  *
- * A standalone port has no CPU-port FDB row for its own address. Trap its
- * lookup misses so the frame reaches the CPU and is not flooded to other
- * front ports. A bridged port forwards the miss. The bridge MAC is a static
- * CPU-port FDB row from assisted learning.
+ * A standalone port has CPU-port FDB rows for its own addresses. It drops its
+ * lookup misses, or traps them to the CPU in promiscuous mode. A bridged port
+ * forwards the miss whatever DSA asks for: the bridge keeps its ports
+ * promiscuous as soon as more than one of them learns, and the bridge MAC is
+ * a static CPU-port FDB row from assisted learning.
  */
 static void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 {
@@ -130,9 +131,27 @@ static void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 	if (!priv->ports[port].phy && !priv->ports[port].has_pcs)
 		return;
 
-	action = priv->ports[port].bridged ? OTTO_L2_ACTION_FORWARD
-					   : OTTO_L2_ACTION_TRAP2CPU;
+	guard(spinlock_bh)(&priv->uc_lm_lock);
+
+	if (priv->ports[port].bridged)
+		action = OTTO_L2_ACTION_FORWARD;
+	else if (priv->ports[port].host_uc_flood)
+		action = OTTO_L2_ACTION_TRAP2CPU;
+	else
+		action = OTTO_L2_ACTION_DROP;
+
 	priv->r->l2_set_uc_lm_act(priv, port, action);
+}
+
+/* Can be called in atomic context */
+static void otto_dsa_port_set_host_flood(struct dsa_switch *ds, int port, bool uc, bool mc)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].host_uc_flood = uc;
+
+	otto_l2_port_sync_uc_lm(priv, port);
 }
 
 static int otto_dsa_83xx_setup(struct dsa_switch *ds)
@@ -371,7 +390,8 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 		priv->ports[port].qinq = true;
 	}
 
-	priv->ports[port].bridged = true;
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].bridged = true;
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
@@ -405,7 +425,8 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 		priv->ports[port].qinq = false;
 	}
 
-	priv->ports[port].bridged = false;
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+		priv->ports[port].bridged = false;
 	otto_l3_port_alone(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
@@ -603,6 +624,7 @@ const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
+	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
@@ -661,6 +683,7 @@ const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
+	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
 	.port_setup_tc		= otto_tc_port_setup_tc,
 	.cls_flower_add		= otto_tc_cls_flower_add,
@@ -963,6 +986,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->dev = dev;
 	dev_set_drvdata(dev, priv);
+
+	spin_lock_init(&priv->uc_lm_lock);
 
 	err = devm_mutex_init(dev, &priv->reg_mutex);
 	if (err)

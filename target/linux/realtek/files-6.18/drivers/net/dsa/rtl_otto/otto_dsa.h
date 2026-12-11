@@ -140,6 +140,7 @@ struct otto_dsa_port {
 	bool bridged:1;
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
+	bool host_uc_flood;	/* protected by uc_lm_lock */
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
 	unsigned long sample_cookie;
@@ -592,6 +593,7 @@ struct otto_dsa_priv {
 	u16 family_id;
 	struct otto_dsa_port ports[57];
 	struct regmap *map;
+	spinlock_t uc_lm_lock;	/* lookup miss action of the ports */
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
 	u32 pie_failed_blocks;		/* RTL930x blocks disabled after failed rollback */
