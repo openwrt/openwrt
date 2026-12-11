@@ -77,9 +77,10 @@ define Device/amediatech_x98h
   DEVICE_MODEL := X98H
   DEVICE_ALT0_VENDOR := Wudong
   DEVICE_ALT0_MODEL := X98H
-  DEVICE_PACKAGES := kmod-phy-xpowers-acx00 kmod-pwm-sun8i \
+  DEVICE_PACKAGES := aic8800d80-firmware kmod-aic8800-sdio-uartbt \
+	kmod-btaic kmod-phy-xpowers-acx00 kmod-pwm-sun8i \
 	kmod-rc-map-x96max kmod-rc-nec-decoder kmod-spi-gpio kmod-sunxi-ir \
-	kmod-tm16xx-spi
+	kmod-tm16xx-spi wpad-basic-mbedtls
   SOC := sun50i-h618
   DEVICE_DTS_DIR := ../dts
   DEVICE_DTS := sun50i-h618-x98h-emmc
