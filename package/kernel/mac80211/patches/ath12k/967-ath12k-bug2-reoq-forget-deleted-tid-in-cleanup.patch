@@ -1,0 +1,58 @@
+From 9c5e7a3b1d9f2c4e6a8b0c2d4f6e8a0b2c4d6f8a Mon Sep 17 00:00:00 2001
+From: Gendmyb Liang <gendmybfufu@gmail.com>
+Date: Fri, 11 Dec 2026 16:00:00 +0800
+Subject: wifi: ath12k: forget a deleted TID queue in peer tid cleanup
+
+ath12k_dp_rx_peer_tid_cleanup() hands every active TID queue to its pending
+delete element, which frees the descriptor once REO has flushed it. The TID
+bit is not cleared on this path, but the dp_peer's reoq_bufs[tid] and
+rx_tid->qbuf keep pointing at the descriptor.
+
+The dp_peer outlives this call: when a TID is set up again (e.g. a new MLO
+link, or a re-associated peer), ath12k_dp_arch_rx_assign_reoq() finds
+reoq_bufs[tid] still set and hands the soon-to-be-freed buffer to REO again.
+After the free, REO writes into a recycled kmalloc-2048 object.
+
+For each TID that was active, forget both copies of the descriptor and clear
+its active bit once it belongs to the delete element (which keeps its own copy
+in dp_cmd->data / the cache-flush element).
+
+Ported from perceival/openwrt-flint3 PR#118 patch 346 (3666587f).
+
+Signed-off-by: Gendmyb Liang <gendmybfufu@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/dp_rx.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath12k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/dp_rx.c
+@@ -558,11 +558,29 @@
+ 		return;
+ 
+ 	for (i = 0; i <= IEEE80211_NUM_TIDS; i++) {
++		bool was_active;
++
+ 		rx_tid = &peer->dp_peer->rx_tid[i];
++		was_active = peer->rx_tid_active_bitmask & (1 << i);
+ 
+ 		ath12k_dp_arch_rx_peer_tid_delete(dp, peer, i);
+ 		ath12k_dp_arch_rx_frags_cleanup(dp, rx_tid, true);
+ 
++		/* An active TID's descriptor now belongs to the pending
++		 * delete element, which frees it once REO has flushed it.
++		 * The dp_peer outlives this call, so forget the descriptor
++		 * here and clear the active bit (the delete path does not):
++		 * otherwise the next setup of this TID either re-programs the
++		 * freed buffer into REO or reuses the stale slot instead of
++		 * allocating a fresh one.
++		 */
++		if (was_active) {
++			peer->rx_tid_active_bitmask &= ~(1 << i);
++			memset(&peer->dp_peer->reoq_bufs[i], 0,
++			       sizeof(peer->dp_peer->reoq_bufs[i]));
++			memset(&rx_tid->qbuf, 0, sizeof(rx_tid->qbuf));
++		}
++
+ 		spin_unlock_bh(&dp->dp_lock);
+ 		timer_delete_sync(&rx_tid->frag_timer);
+ 		spin_lock_bh(&dp->dp_lock);
