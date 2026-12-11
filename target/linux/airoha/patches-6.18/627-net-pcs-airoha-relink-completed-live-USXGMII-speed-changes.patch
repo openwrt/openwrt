@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:51:34 -0800
+Subject: [PATCH] net: pcs: airoha: relink on live in-band USXGMII speed changes
+
+If an external USXGMII PHY renegotiates a new copper speed while carrier
+stays continuously asserted between phylink polls, phylink never calls
+pcs_link_up() again and the PCS keeps the previous rate-adaptation speed.
+
+Track the last applied USXGMII speed per port (initialized and cleared
+on link_down/pre_config, and reapplied if pcs_config() runs while a
+USXGMII speed is active). Report link down when a completed in-band
+partner speed differs from the applied speed so phylink runs a clean
+link-down/up cycle and reprograms rate adaptation.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -398,12 +398,15 @@ static void airoha_pcs_get_state_hsgmii(
+ 	state->duplex = DUPLEX_FULL;
+ }
+ 
+-static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index,
++static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_port *port,
+ 					 unsigned int neg_mode,
+ 					 struct phylink_link_state *state)
+ {
++	struct airoha_pcs_priv *priv = port->priv;
+ 	const struct airoha_pcs_match_data *data = priv->data;
++	int index = port->index;
+ 	struct airoha_pcs_maps *maps = &priv->maps[index];
++	int applied_speed = READ_ONCE(port->usxgmii_speed);
+ 	u32 an_done, lpa;
+ 
+ 	/* Trigger HW workaround if needed. If an error is reported,
+@@ -435,6 +438,14 @@ static void airoha_pcs_get_state_usxgmii
+ 
+ 	if (state->speed == SPEED_10)
+ 		state->link = false;
++
++	/* Force a phylink link-down/up cycle if the partner negotiated a new
++	 * USXGMII speed while carrier stayed up so rate adaptation is
++	 * reprogrammed in pcs_link_up().
++	 */
++	if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED && state->link &&
++	    applied_speed != SPEED_UNKNOWN && applied_speed != state->speed)
++		state->link = false;
+ }
+ 
+ static void airoha_pcs_get_state_10gbaser(struct airoha_pcs_priv *priv, int index,
+@@ -489,7 +500,7 @@ static void airoha_pcs_get_state(struct
+ 		airoha_pcs_get_state_hsgmii(priv, port->index, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_USXGMII:
+-		airoha_pcs_get_state_usxgmii(priv, port->index, neg_mode, state);
++		airoha_pcs_get_state_usxgmii(port, neg_mode, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_10GBASER:
+ 		airoha_pcs_get_state_10gbaser(priv, port->index, state);
+@@ -788,6 +799,14 @@ static int airoha_pcs_config(struct phyl
+ 				AIROHA_PCS_HSGMII_AN_SGMII_RESET_PHY);
+ 	}
+ 
++	if (interface == PHY_INTERFACE_MODE_USXGMII) {
++		int speed = READ_ONCE(port->usxgmii_speed);
++
++		if (speed != SPEED_UNKNOWN)
++			airoha_pcs_set_usxgmii_speed(maps, neg_mode,
++						     interface, speed);
++	}
++
+ 	/* Configure Flow Control on XFI */
+ 	regmap_update_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+ 			   AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN,
+@@ -944,6 +963,9 @@ static void airoha_pcs_link_up(struct ph
+ 			  AIROHA_PCS_XFI_RXMBI_STOP |
+ 			  AIROHA_PCS_XFI_TXMPI_STOP |
+ 			  AIROHA_PCS_XFI_TXMBI_STOP);
++
++	if (interface == PHY_INTERFACE_MODE_USXGMII)
++		WRITE_ONCE(port->usxgmii_speed, speed);
+ }
+ 
+ static void airoha_pcs_link_down(struct phylink_pcs *pcs)
+@@ -953,6 +975,7 @@ static void airoha_pcs_link_down(struct
+ 	struct airoha_pcs_maps *maps;
+ 
+ 	maps = &priv->maps[port->index];
++	WRITE_ONCE(port->usxgmii_speed, SPEED_UNKNOWN);
+ 
+ 	/* MPI MBI disable */
+ 	regmap_set_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+@@ -970,6 +993,7 @@ static void airoha_pcs_pre_config(struct
+ 	struct airoha_pcs_maps *maps;
+ 
+ 	maps = &priv->maps[port->index];
++	WRITE_ONCE(port->usxgmii_speed, SPEED_UNKNOWN);
+ 
+ 	/* Select HSGMII or USXGMII in SCU regs */
+ 	airoha_pcs_setup_scu(priv, port->index, interface);
+@@ -1394,6 +1418,7 @@ static int airoha_pcs_probe(struct platf
+ 
+ 		port->priv = priv;
+ 		port->index = index;
++		port->usxgmii_speed = SPEED_UNKNOWN;
+ 		port->pcs.poll = true;
+ 		port->pcs.ops = &airoha_pcs_ops;
+ 
+--- a/drivers/net/pcs/airoha/pcs-airoha.h
++++ b/drivers/net/pcs/airoha/pcs-airoha.h
+@@ -1665,6 +1665,7 @@ struct airoha_pcs_priv {
+ struct airoha_pcs_port {
+ 	struct airoha_pcs_priv *priv;
+ 	int index;
++	int usxgmii_speed;
+ 
+ 	struct phylink_pcs pcs;
+ };
