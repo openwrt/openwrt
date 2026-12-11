@@ -28,7 +28,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	u32 rd;
  	u8 rx_owned_polls;
  	struct delayed_work rx_owned_retry;
-@@ -294,7 +297,7 @@ struct cs_ne {
+@@ -295,7 +298,7 @@ struct cs_ne {
  	/* RX mappings stay registered until hardware has been quiesced. */
  	struct xarray rx_buffers;
  	struct list_head rx_pending;
@@ -37,7 +37,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	spinlock_t rx_lock;
  	struct delayed_work rx_retry;
  	bool rx_stopping;
-@@ -835,12 +838,14 @@ static irqreturn_t cs_ne_rx_irq(int irq,
+@@ -836,12 +839,14 @@ static irqreturn_t cs_ne_rx_irq(int irq,
  	struct cs_ne *ne = port->ne;
  	u32 status;
  
@@ -53,7 +53,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	return IRQ_HANDLED;
  }
  
-@@ -1026,20 +1031,58 @@ recycle:
+@@ -1027,20 +1032,58 @@ recycle:
  		cs_ne_rx_recycle(ne, bufs[i]);
  }
  
@@ -114,7 +114,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
  	rd = port->rd;
  	while (rd != wr && done < budget) {
-@@ -1081,20 +1124,12 @@ static int cs_ne_rx_poll(struct napi_str
+@@ -1082,20 +1125,12 @@ static int cs_ne_rx_poll(struct napi_str
  	port->rd = rd;
  	if (retry)
  		return budget;
@@ -141,7 +141,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	}
  	return done;
  }
-@@ -1385,7 +1420,6 @@ static int cs_ne_open(struct net_device
+@@ -1386,7 +1421,6 @@ static int cs_ne_open(struct net_device
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
@@ -149,7 +149,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	int ret;
  
  	/* RTNL also protects the final probe activation. */
-@@ -1402,6 +1436,9 @@ static int cs_ne_open(struct net_device
+@@ -1403,6 +1437,9 @@ static int cs_ne_open(struct net_device
  
  	port->rd = ni_rd(ne, NI_CPUXRAM_CPU_CFG_RX(port->id)) & NI_XRAM_PTR_MASK;
  	port->rx_owned_polls = 0;
@@ -159,7 +159,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	napi_enable(&port->napi);
  	ret = request_irq(port->irq, cs_ne_rx_irq, 0, ndev->name, port);
  	if (ret)
-@@ -1419,10 +1456,10 @@ static int cs_ne_open(struct net_device
+@@ -1420,10 +1457,10 @@ static int cs_ne_open(struct net_device
  	/* A concurrent TX fault must be able to stop this queue permanently. */
  	netif_start_queue(ndev);
  	spin_unlock_bh(&ne->txq.lock);
@@ -174,7 +174,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	/* A packet queued while down need not produce a new interrupt edge.
  	 * Poll once with interrupts masked; NAPI completion rearms them.
  	 */
-@@ -1444,7 +1481,6 @@ static int cs_ne_stop(struct net_device
+@@ -1445,7 +1482,6 @@ static int cs_ne_stop(struct net_device
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
@@ -182,7 +182,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	bool last = true;
  	int i;
  
-@@ -1459,11 +1495,11 @@ static int cs_ne_stop(struct net_device
+@@ -1460,11 +1496,11 @@ static int cs_ne_stop(struct net_device
  	spin_unlock_bh(&ne->txq.lock);
  	netif_tx_disable(ndev);
  	phylink_stop(port->phylink);
