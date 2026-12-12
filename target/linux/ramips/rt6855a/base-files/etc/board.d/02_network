@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 . /lib/functions/uci-defaults.sh
+. /lib/functions/system.sh
 
 board_config_update
 
@@ -12,7 +13,21 @@ zyxel,keenetic-giga-ii)
 	ucidef_add_switch "switch0" \
 		"4:wan" "3:lan" "2:lan" "1:lan" "0:lan" "6@eth0"
 	;;
+zyxel,keenetic-ii)
+	# Mirrored enclosure order: the Internet jack is switch port 4,
+	# LAN1-LAN4 are ports 3-0. The lan role must come first, so it
+	# gets vlan1/eth0.1 and wan gets vlan2/eth0.2.
+	ucidef_add_switch "switch0" \
+		"0:lan:4" "1:lan:3" "2:lan:2" "3:lan:1" "4:wan" "6@eth0"
+
+	# WAN has its own address, the one shown on the device label.
+	wan_mac=$(mtd_get_mac_binary RF-EEPROM 0x28)
+	label_mac=$wan_mac
+	;;
 esac
+
+[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+[ -n "$label_mac" ] && ucidef_set_label_macaddr "$label_mac"
 
 board_config_flush
 
