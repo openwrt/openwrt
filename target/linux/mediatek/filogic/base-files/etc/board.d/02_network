@@ -171,6 +171,7 @@ mediatek_setup_interfaces()
 		ucidef_set_interface_lan "eth0"
 		;;
 	airpi,ap3000m|\
+	asus,rt-ax57go|\
 	bananapi,bpi-r3-mini|\
 	edgecore,eap111|\
 	hiveton,h5000m|\
@@ -319,6 +320,11 @@ mediatek_setup_macs()
 		wan_mac=$(mtd_get_mac_ascii u-boot-env ethaddr)
 		lan_mac=$(macaddr_add "$wan_mac" 1)
 		label_mac=$wan_mac
+		;;
+	asus,rt-ax57go)
+		label_mac=$(CI_UBIPART="UBI_DEV" mtd_get_mac_binary_ubi "Factory" 0x4)
+		lan_mac=$label_mac
+		wan_mac=$(macaddr_add "$lan_mac" 1)
 		;;
 	bananapi,bpi-r3|\
 	bananapi,bpi-r3-mini|\
