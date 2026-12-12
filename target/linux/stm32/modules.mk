@@ -301,6 +301,35 @@ endef
 $(eval $(call KernelPackage,stm32-timer-trigger))
 
 
+define KernelPackage/stm32-remoteproc
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=STM32MP1 remote processor and RPMsg support
+  DEPENDS:=@TARGET_stm32_stm32mp1
+  KCONFIG:=CONFIG_REMOTEPROC=y \
+	   CONFIG_STM32_RPROC \
+	   CONFIG_STM32_IPCC \
+	   CONFIG_RPMSG_VIRTIO \
+	   CONFIG_RPMSG_CHAR \
+	   CONFIG_RPMSG_CTRL
+  FILES:=$(LINUX_DIR)/drivers/remoteproc/stm32_rproc.ko \
+	 $(LINUX_DIR)/drivers/mailbox/stm32-ipcc.ko \
+	 $(LINUX_DIR)/drivers/rpmsg/rpmsg_core.ko \
+	 $(LINUX_DIR)/drivers/rpmsg/rpmsg_ns.ko \
+	 $(LINUX_DIR)/drivers/rpmsg/virtio_rpmsg_bus.ko \
+	 $(LINUX_DIR)/drivers/rpmsg/rpmsg_char.ko \
+	 $(LINUX_DIR)/drivers/rpmsg/rpmsg_ctrl.ko
+  AUTOLOAD:=$(call AutoProbe,stm32-ipcc stm32_rproc virtio_rpmsg_bus \
+			     rpmsg_ns rpmsg_char rpmsg_ctrl)
+endef
+
+define KernelPackage/stm32-remoteproc/description
+  Remote processor control and userspace RPMsg interfaces for STM32MP1
+  Cortex-M4. Firmware and device tree configuration are supplied separately.
+endef
+
+$(eval $(call KernelPackage,stm32-remoteproc))
+
+
 define KernelPackage/stm32-thermal
   SUBMENU:=$(OTHER_MENU)
   TITLE:=Thermal framework support on STMicroelectronics STM32 series of SoCs
