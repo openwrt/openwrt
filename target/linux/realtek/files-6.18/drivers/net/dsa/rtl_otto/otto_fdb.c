@@ -18,10 +18,10 @@
 #include "otto_dsa.h"
 
 /* What keeps an L2 entry in the table besides the switch: the bridge that
- * added it, and the routes forwarding through it. A key has one record at
- * most, at the L2 index it was last claimed at, and is found by that index or
- * by its key. When the row goes to another key, or the key to another row, the
- * switch has dropped the entry, and its holds went with it: the record of the
+ * added it, a local VLAN upper, and the routes forwarding through it. A key
+ * has one record at most, at the L2 index it was last claimed at. Look it up
+ * by index or key. When the row goes to another key, or the key to another row,
+ * the switch has dropped the entry and its holds. The record of the
  * row starts over under a new generation, which no next hop of the old entry
  * carries, and the record the key left is freed. Records change under
  * reg_mutex.
@@ -33,6 +33,7 @@ struct otto_l2_hold {
 	int row;
 	unsigned int routes;
 	bool fdb;
+	u16 vlan_mac_vid;	/* Zero when no VLAN upper holds this row */
 };
 
 /* Holds a route keeps for good, as one with a stale prefix row does, end here */
@@ -134,7 +135,7 @@ static struct otto_l2_hold *otto_fdb_hold_claim(struct otto_dsa_priv *priv,
 static void otto_fdb_hold_put(struct otto_dsa_priv *priv,
 			      struct otto_l2_hold *h)
 {
-	if (!h->routes && !h->fdb)
+	if (!h->routes && !h->fdb && !h->vlan_mac_vid)
 		otto_fdb_hold_free(priv, h);
 }
 
@@ -173,7 +174,7 @@ static void otto_fdb_nexthop_release(struct otto_dsa_priv *priv,
 		 * on a port, it goes with its last route; otherwise it just
 		 * stops being a next hop.
 		 */
-		if (!h->fdb &&
+		if (!h->fdb && !h->vlan_mac_vid &&
 		    (e.is_static || e.port == priv->r->port_ignore))
 			e.valid = false;
 		e.next_hop = false;
@@ -444,7 +445,7 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 {
 	struct otto_l2_entry e = {};
 
-	if (h->fdb)
+	if (h->fdb || h->vlan_mac_vid)
 		return;
 
 	/* A hardware flush may have freed or repurposed this row. */
@@ -489,6 +490,24 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	otto_fdb_static_put(priv, h);
 
 	return 0;
+}
+
+/* Drop upper claims for one VID, or all VIDs when a port admits any tag.
+ * VID 0 is never claimed by a VLAN upper.
+ */
+void otto_fdb_vlan_macs_drop(struct otto_dsa_priv *priv, u16 vid)
+{
+	struct otto_l2_hold *h;
+	unsigned long idx;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	xa_for_each(&priv->l2_holds, idx, h) {
+		if (!h->vlan_mac_vid || (vid && h->vlan_mac_vid != vid))
+			continue;
+
+		h->vlan_mac_vid = 0;
+		otto_fdb_static_put(priv, h);
+	}
 }
 
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,

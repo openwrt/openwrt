@@ -6,6 +6,7 @@
 #include <net/dsa.h>
 
 #include "otto_dsa.h"
+#include "otto_fdb.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
 
@@ -973,6 +974,9 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		}
 
 	} else {
+		if (priv->ports[port].bridged)
+			otto_fdb_vlan_macs_drop(priv, 0);
+
 		/* Disable ingress and egress filtering */
 		if (port != priv->r->cpu_port)
 			otto_vlan_set_igr_filter(priv, port, IGR_FORWARD);
@@ -987,6 +991,31 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 	mutex_unlock(&priv->reg_mutex);
 
 	return 0;
+}
+
+/* Unicast lookups use MAC and VID across the whole switch. */
+bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
+				const struct net_device *bridge)
+{
+	struct net_device *other;
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		other = dsa_port_bridge_dev_get(dp);
+		if (!other || other == bridge)
+			continue;
+
+		/* VLAN-unaware bridges use the ingress VID for FDB lookups
+		 * even when the port is not a member of that VLAN.
+		 */
+		if (!br_vlan_enabled(other))
+			return true;
+
+		if (members & BIT_ULL(dp->index))
+			return true;
+	}
+
+	return false;
 }
 
 int otto_vlan_port_add(struct dsa_switch *ds, int port,
@@ -1034,6 +1063,8 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 			NL_SET_ERR_MSG_MOD(extack, "VLAN is in use by a bridge with another VLAN protocol");
 			return -EBUSY;
 		}
+		if (bridge_dev && otto_vlan_has_other_bridge(ds, info.member_ports, bridge_dev))
+			otto_fdb_vlan_macs_drop(priv, vlan->vid);
 		priv->vlan_proto[vlan->vid] = proto;
 	}
 
@@ -1116,8 +1147,11 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	info.untagged_ports &= (~BIT_ULL(port));
 	info.member_ports &= (~BIT_ULL(port));
 
-	if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port)))
+	if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port))) {
 		priv->vlan_proto[vlan->vid] = 0;
+		/* Another bridge may reuse this VID before the next scan. */
+		otto_fdb_vlan_macs_drop(priv, vlan->vid);
+	}
 
 	/* VLANs without members are set back (implicitly) to CIST by DSA */
 	if (!info.member_ports) {

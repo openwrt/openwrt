@@ -374,6 +374,9 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 		priv->ports[port].qinq = true;
 	}
 
+	if (!br_vlan_enabled(bridge.dev))
+		otto_fdb_vlan_macs_drop(priv, 0);
+
 	priv->ports[port].bridged = true;
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
