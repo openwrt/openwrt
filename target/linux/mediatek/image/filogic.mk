@@ -152,6 +152,11 @@ define Build/tenda-mkdualimageheader
 	mv "$@.new" "$@"
 endef
 
+define Build/tplink-er7206v2-factory
+	$(TOPDIR)/scripts/tplink-er7206v2-factory.py $@ $@.new
+	mv $@.new $@
+endef
+
 define Device/abt_asr3000
   DEVICE_VENDOR := ABT
   DEVICE_MODEL := ASR3000
@@ -3904,6 +3909,27 @@ define Device/tplink_f65-v1
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
 endef
 TARGET_DEVICES += tplink_f65-v1
+
+define Device/tplink_er7206-v2
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := ER7206
+  DEVICE_VARIANT := v2
+  DEVICE_DTS := mt7981b-tplink-er7206v2
+  DEVICE_DTS_DIR := ../dts
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 32768k
+  KERNEL_IN_UBI := 1
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  IMAGES := factory.bin sysupgrade.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE) | \
+	tplink-er7206v2-factory
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  DEVICE_PACKAGES := fitblk kmod-sfp kmod-usb3 kmod-usb-ledtrig-usbport
+endef
+TARGET_DEVICES += tplink_er7206-v2
 
 define Device/tplink_fr365-v1
   DEVICE_VENDOR := TP-Link
