@@ -11,6 +11,7 @@ let disable;
 let cpus;
 let all_cpus;
 let local_flows = 0;
+let radio_cpus = {};
 
 while (length(ARGV) > 0) {
 	let arg = shift(ARGV);
@@ -126,12 +127,13 @@ function cpu_add_weight(cpu_id, weight)
 	}
 }
 
-function get_next_cpu(weight, prev_cpu)
+function get_next_cpu(weight, prev_cpu, pool)
 {
 	if (disable)
 		return 0;
 
-	let sort_cpus = sort(slice(cpus), (a, b) => a.load - b.load);
+	let sort_cpus = filter(cpus, (cpu) => !pool || index(pool, cpu.id) >= 0);
+	sort_cpus = sort(sort_cpus, (a, b) => a.load - b.load);
 	let idx = 0;
 
 	if (prev_cpu != null && sort_cpus[idx].id == prev_cpu)
@@ -207,19 +209,36 @@ for (let path in glob("/proc/*/exe")) {
 	}
 }
 
+// NAPI ID of a NAPI thread, from its name (napi/<dev>-<ID>)
+function napi_id(pid)
+{
+	return +(match(task_name(pid) ?? "", /-(\d+)$/)?.[1] ?? 0);
+}
+
 function assign_dev_queues_cpu(dev) {
+	// A driver enables its rings in order and a NAPI gets its ID in
+	// napi_enable(), so in ID order RX thread i serves RX queue i
+	let rx_tasks = sort(slice(dev.rx_tasks), (a, b) => napi_id(a) - napi_id(b));
+
+	// Leave the CPUs taking a Wi-Fi device's receive interrupts to it
+	// while two others remain for the threads and their RPS
+	let pool = filter(cpus, (cpu) => !radio_cpus[`${cpu.id}`]);
+	if (length(pool) < 2)
+		pool = cpus;
+	pool = map(pool, (cpu) => cpu.id);
+
 	let num = length(dev.rx_queues);
-	if (num < length(dev.rx_tasks))
-		num = length(dev.rx_tasks);
+	if (num < length(rx_tasks))
+		num = length(rx_tasks);
 
 	for (let i = 0; i < num; i++) {
 		let cpu;
 
-		let task = dev.rx_tasks[i];
-		if (num >= length(cpus))
-			cpu = i % length(cpus);
+		let task = rx_tasks[i];
+		if (num >= length(pool))
+			cpu = pool[i % length(pool)];
 		else if (task)
-			cpu = get_next_cpu(napi_weight);
+			cpu = get_next_cpu(napi_weight, null, pool);
 		else
 			cpu = -1;
 		set_task_cpu(task, cpu);
@@ -228,12 +247,12 @@ function assign_dev_queues_cpu(dev) {
 		if (!rxq)
 			continue;
 
-		if (num >= length(cpus))
-			cpu = (i + 1) % length(cpus);
+		if (num >= length(pool))
+			cpu = pool[(i + 1) % length(pool)];
 		else if (all_cpus)
 			cpu = -1;
 		else
-			cpu = get_next_cpu(napi_weight, cpu);
+			cpu = get_next_cpu(napi_weight, cpu, pool);
 		for (let netdev in dev.netdev)
 			set_netdev_cpu(netdev, cpu, rxq);
 	}
@@ -362,6 +381,19 @@ function assign_dev_cpu(dev) {
 		for (let netdev in dev.netdev)
 			set_netdev_cpu(netdev, cpu);
 	}
+}
+
+// CPUs taking the receive interrupts of a Wi-Fi device that does not
+// take them on every CPU
+for (let devname in phys_devs) {
+	let dev = phys_devs[devname];
+	if (!length(dev.phy))
+		continue;
+
+	let irq_cpus = dev_irq_cpus(dev.path);
+	if (length(irq_cpus) < length(cpus))
+		for (let cpu in irq_cpus)
+			radio_cpus[`${cpu}`] = true;
 }
 
 // Assign ethernet devices first
