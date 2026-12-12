@@ -932,7 +932,7 @@ static int rtl8214qf_read_status(struct phy_device *phydev)
 }
 
 /* Returns 1 if the crossover mode of the copper side changed, 0 if not, or an error */
-static int rtl8214fc_config_mdix(struct phy_device *phydev)
+static int rtl821x_config_mdix(struct phy_device *phydev)
 {
 	u16 val;
 
@@ -954,23 +954,28 @@ static int rtl8214fc_config_mdix(struct phy_device *phydev)
 					RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI, val);
 }
 
-static int rtl8214fc_config_aneg(struct phy_device *phydev)
+static int rtl821x_config_aneg(struct phy_device *phydev)
 {
 	int ret;
 
+	ret = rtl821x_config_mdix(phydev);
+	if (ret < 0)
+		return ret;
+
+	return __genphy_config_aneg(phydev, ret);
+}
+
+static int rtl8214fc_config_aneg(struct phy_device *phydev)
+{
 	if (rtl8214fc_media_is_fibre(phydev)) {
 		if (linkmode_test_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->advertising)) {
 			linkmode_clear_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->advertising);
 			linkmode_set_bit(ETHTOOL_LINK_MODE_100baseFX_Full_BIT, phydev->advertising);
 		}
-		ret = genphy_c37_config_aneg(phydev);
-	} else {
-		ret = rtl8214fc_config_mdix(phydev);
-		if (ret >= 0)
-			ret = __genphy_config_aneg(phydev, ret);
+		return genphy_c37_config_aneg(phydev);
 	}
 
-	return ret;
+	return rtl821x_config_aneg(phydev);
 }
 
 /*
