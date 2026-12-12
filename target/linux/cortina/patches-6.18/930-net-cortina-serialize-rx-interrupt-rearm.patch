@@ -1,0 +1,207 @@
+From 6adb5a47f8dc9507b074dc91956c99a9ffd2b52b Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 7 Dec 2026 21:43:26 +0300
+Subject: [PATCH] net: cortina: serialize RX interrupt rearming
+
+NAPI can start another poll before an earlier invocation has rearmed
+its RX interrupt. Serialize acknowledgment, masking and rearming per
+port. Once a newer poll begins, ignore the earlier completion.
+
+Use the completed read pointer when checking for more work and wait
+for the last rearm before releasing the netdev.
+
+Link: https://lore.kernel.org/all/sashiko-outbox-254374@kernel.org/
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_ne.c | 91 +++++++++++++++++-------
+ 1 file changed, 64 insertions(+), 27 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -258,6 +258,9 @@ struct cs_ne_port {
+ 	phy_interface_t interface;
+ 	int id;
+ 	int irq;
++	/* Serialize the RX interrupt latch and mask across IRQ and poll. */
++	spinlock_t rx_irq_lock;
++	u32 rx_poll_seq;
+ 	u32 rd;
+ 	u8 rx_owned_polls;
+ 	struct delayed_work rx_owned_retry;
+@@ -295,7 +298,7 @@ struct cs_ne {
+ 	/* RX mappings stay registered until hardware has been quiesced. */
+ 	struct xarray rx_buffers;
+ 	struct list_head rx_pending;
+-	/* Serializes RX ownership, FIFO writes, retry and IRQ rearm/stop. */
++	/* Serializes RX buffer ownership, FIFO writes and retry work. */
+ 	spinlock_t rx_lock;
+ 	struct delayed_work rx_retry;
+ 	bool rx_stopping;
+@@ -836,12 +839,14 @@ static irqreturn_t cs_ne_rx_irq(int irq,
+ 	struct cs_ne *ne = port->ne;
+ 	u32 status;
+ 
++	guard(spinlock_irqsave)(&port->rx_irq_lock);
+ 	status = ni_rd(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id));
+ 	if (!status)
+ 		return IRQ_NONE;
+ 	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+ 	ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), status);
+-	napi_schedule(&port->napi);
++	if (READ_ONCE(port->opened))
++		napi_schedule(&port->napi);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1027,20 +1032,58 @@ recycle:
+ 		cs_ne_rx_recycle(ne, bufs[i]);
+ }
+ 
++static u32 cs_ne_rx_poll_begin(struct cs_ne_port *port)
++{
++	guard(spinlock_irqsave)(&port->rx_irq_lock);
++	/* Busy polling can acquire NAPI without going through the IRQ. */
++	ni_wr(port->ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
++	return ++port->rx_poll_seq;
++}
++
++static void cs_ne_rx_rearm(struct cs_ne_port *port, u32 seq, u32 rd,
++			   bool defer)
++{
++	struct cs_ne *ne = port->ne;
++	u32 irq = NI_CPUXRAM_RXPKT_INTERRUPT(port->id);
++	u32 status;
++
++	guard(spinlock_irqsave)(&port->rx_irq_lock);
++	/* A new poll may have acquired NAPI after completion. Let it rearm. */
++	if (seq != port->rx_poll_seq || !READ_ONCE(port->opened))
++		return;
++	if (defer) {
++		/* Retry a descriptor that the device still owns without an edge. */
++		mod_delayed_work(system_wq, &port->rx_owned_retry,
++				 msecs_to_jiffies(1));
++		return;
++	}
++
++	/* Drain the latched event while masked, then check for queued work.
++	 * A new event after the clear can still raise the interrupt on unmask.
++	 */
++	status = ni_rd(ne, irq);
++	if (status)
++		ni_wr(ne, irq, status);
++	if ((ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK) != rd)
++		napi_schedule(&port->napi);
++	else
++		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 1);
++}
++
+ static int cs_ne_rx_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct cs_ne_port *port = container_of(napi, struct cs_ne_port, napi);
+ 	bool retry = false, defer = false;
+ 	struct cs_ne *ne = port->ne;
+-	u32 wr, rd, next, w1;
++	u32 wr, rd, next, w1, seq;
+ 	void __iomem *desc;
+-	unsigned long flags;
+ 	int done = 0;
+ 
+ 	cs_ne_tx_reap(ne);
+ 	if (!budget)
+ 		return 0;
+ 
++	seq = cs_ne_rx_poll_begin(port);
+ 	wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
+ 	rd = port->rd;
+ 	while (rd != wr && done < budget) {
+@@ -1082,20 +1125,12 @@ static int cs_ne_rx_poll(struct napi_str
+ 	port->rd = rd;
+ 	if (retry)
+ 		return budget;
+-	if (done < budget && napi_complete_done(napi, done)) {
+-		spin_lock_irqsave(&ne->rx_lock, flags);
+-		if (READ_ONCE(port->opened) && !ne->rx_stopping) {
+-			/*
+-			 * Keep DMA-owned buffers untouched and the IRQ masked.
+-			 * A delayed poll also handles completion without a new edge.
+-			 */
+-			if (defer)
+-				mod_delayed_work(system_wq, &port->rx_owned_retry,
+-						 msecs_to_jiffies(1));
+-			else
+-				ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 1);
+-		}
+-		spin_unlock_irqrestore(&ne->rx_lock, flags);
++	if (done < budget) {
++		/* ndo_stop waits for the IRQ rearm after releasing NAPI ownership. */
++		rcu_read_lock();
++		if (napi_complete_done(napi, done))
++			cs_ne_rx_rearm(port, seq, rd, defer);
++		rcu_read_unlock();
+ 	}
+ 	return done;
+ }
+@@ -1386,7 +1421,6 @@ static int cs_ne_open(struct net_device
+ {
+ 	struct cs_ne_port *port = netdev_priv(ndev);
+ 	struct cs_ne *ne = port->ne;
+-	unsigned long flags;
+ 	int ret;
+ 
+ 	/* RTNL also protects the final probe activation. */
+@@ -1403,6 +1437,9 @@ static int cs_ne_open(struct net_device
+ 
+ 	port->rd = ni_rd(ne, NI_CPUXRAM_CPU_CFG_RX(port->id)) & NI_XRAM_PTR_MASK;
+ 	port->rx_owned_polls = 0;
++	/* Invalidate an old completion after a failed open. */
++	scoped_guard(spinlock_irqsave, &port->rx_irq_lock)
++		port->rx_poll_seq++;
+ 	napi_enable(&port->napi);
+ 	ret = request_irq(port->irq, cs_ne_rx_irq, 0, ndev->name, port);
+ 	if (ret)
+@@ -1420,10 +1457,10 @@ static int cs_ne_open(struct net_device
+ 	/* A concurrent TX fault must be able to stop this queue permanently. */
+ 	netif_start_queue(ndev);
+ 	spin_unlock_bh(&ne->txq.lock);
+-	spin_lock_irqsave(&ne->rx_lock, flags);
+-	ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), 1);
+-	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
++	scoped_guard(spinlock_irqsave, &port->rx_irq_lock) {
++		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
++		ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), 1);
++	}
+ 	/* A packet queued while down need not produce a new interrupt edge.
+ 	 * Poll once with interrupts masked; NAPI completion rearms them.
+ 	 */
+@@ -1445,7 +1482,6 @@ static int cs_ne_stop(struct net_device
+ {
+ 	struct cs_ne_port *port = netdev_priv(ndev);
+ 	struct cs_ne *ne = port->ne;
+-	unsigned long flags;
+ 	bool last = true;
+ 	int i;
+ 
+@@ -1460,11 +1496,11 @@ static int cs_ne_stop(struct net_device
+ 	spin_unlock_bh(&ne->txq.lock);
+ 	netif_tx_disable(ndev);
+ 	phylink_stop(port->phylink);
+-	spin_lock_irqsave(&ne->rx_lock, flags);
+-	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
++	scoped_guard(spinlock_irqsave, &port->rx_irq_lock)
++		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+ 	free_irq(port->irq, port);
+ 	napi_disable(&port->napi);
++	synchronize_net();
+ 	cancel_delayed_work_sync(&port->rx_owned_retry);
+ 	phylink_disconnect_phy(port->phylink);
+ 	if (last) {
+@@ -1595,6 +1631,7 @@ static int cs_ne_probe_port(struct cs_ne
+ 	port->ndev = ndev;
+ 	port->np = np;
+ 	port->id = id;
++	spin_lock_init(&port->rx_irq_lock);
+ 
+ 	snprintf(irqname, sizeof(irqname), "eth%u", id);
+ 	port->irq = platform_get_irq_byname(to_platform_device(dev), irqname);

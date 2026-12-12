@@ -1,0 +1,39 @@
+From b8aa0070da2cb9b30c83e34e48e6e455da4fb577 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 8 Dec 2026 17:41:20 +0300
+Subject: [PATCH] i2c: cs75xx: reject unsupported transfer flags before
+ starting
+
+Check all messages before issuing the first START. Fixed-length,
+seven-bit transfers accept the read flag and the DMA-safe hint.
+Also accept I2C_CLIENT_PEC, which the SMBus core passes to the
+adapter after arranging the software PEC bytes.
+
+Upstream-Status: Pending
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/i2c/busses/i2c-cs75xx.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/drivers/i2c/busses/i2c-cs75xx.c
++++ b/drivers/i2c/busses/i2c-cs75xx.c
+@@ -250,9 +250,18 @@ static int cs75xx_i2c_xfer(struct i2c_ad
+ 			   int num)
+ {
+ 	struct cs75xx_i2c *i2c = i2c_get_adapdata(adap);
++	const u16 allowed = I2C_M_RD | I2C_M_DMA_SAFE | I2C_CLIENT_PEC;
+ 	u32 val;
+ 	int i, ret;
+ 
++	/* Validate the whole transfer. SMBus emulation handles PEC. */
++	for (i = 0; i < num; i++) {
++		if (msgs[i].flags & ~allowed)
++			return -EOPNOTSUPP;
++		if (msgs[i].addr > 0x7f)
++			return -EINVAL;
++	}
++
+ 	/* Another master may hold the bus for a whole transfer */
+ 	if (readl_poll_timeout(i2c->base + CS75XX_I2C_ACK, val,
+ 			       !(val & CS75XX_I2C_ACK_BUSY), 100,
