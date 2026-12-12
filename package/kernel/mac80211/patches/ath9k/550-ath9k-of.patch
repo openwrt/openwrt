@@ -1,6 +1,6 @@
 --- a/drivers/net/wireless/ath/ath9k/init.c
 +++ b/drivers/net/wireless/ath/ath9k/init.c
-@@ -625,6 +625,7 @@ static int ath9k_of_init(struct ath_soft
+@@ -653,6 +653,7 @@ static int ath9k_of_init(struct ath_soft
  	struct ath_common *common = ath9k_hw_common(ah);
  	enum ath_bus_type bus_type = common->bus_ops->ath_bus_type;
  	char eeprom_name[100];
@@ -8,7 +8,7 @@
  	int ret;
  
  	if (!of_device_is_available(np))
-@@ -632,6 +633,12 @@ static int ath9k_of_init(struct ath_soft
+@@ -660,6 +661,12 @@ static int ath9k_of_init(struct ath_soft
  
  	ath_dbg(common, CONFIG, "parsing configuration from OF node\n");
  
@@ -21,7 +21,7 @@
  	if (of_property_read_bool(np, "qca,no-eeprom")) {
  		/* ath9k-eeprom-<bus>-<id>.bin */
  		scnprintf(eeprom_name, sizeof(eeprom_name),
-@@ -650,6 +657,17 @@ static int ath9k_of_init(struct ath_soft
+@@ -678,6 +685,17 @@ static int ath9k_of_init(struct ath_soft
  	if (ret == -EPROBE_DEFER)
  		return ret;
  

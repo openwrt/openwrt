@@ -1,0 +1,86 @@
+From 817519d0529b9b2cc52b245c2027427fa39390cc Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Thu, 10 Dec 2026 20:03:04 +0000
+Subject: [PATCH] wifi: ath9k: read baseband registers until two reads agree
+ on AR5008
+
+The AR5416, AR9100 and AR9160 occasionally return a baseband register
+with bytes zeroed. Atheros confirmed the bug to FreeBSD, which records
+it for the AR5008/AR9001 families, fixed from the AR9280 v2 on; the
+workaround itself was never implemented there.
+
+On an AR9132 (TP-Link TL-WR941ND v3), one baseband read in about 590
+comes back with one to three bytes zeroed at either end while the radio
+transmits, one in 10,000 or fewer otherwise. Inside a read-modify-write
+the zeroed bytes are written back: when ANI hits FIND_SIG (0x9858) the
+receiver stays half deaf until the next chip reset. TIMING5, EXT_CCA,
+FIND_SIG_LOW and the noise floor load into the CCA register were caught
+the same way.
+
+On these chips, read baseband registers until two reads in a row agree,
+at most five reads, and log an error if none do. That costs one extra
+read per baseband register read; the AR9280 and later are not touched.
+
+Link: https://github.com/freebsd/freebsd-src/commit/46614948dd54aede23f2c586b46cb17a7362cbf5
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+--- a/drivers/net/wireless/ath/ath9k/init.c
++++ b/drivers/net/wireless/ath/ath9k/init.c
+@@ -184,6 +184,34 @@ static void ath9k_iowrite32(void *hw_pri
+ 		iowrite32(val, sc->mem + reg_offset);
+ }
+ 
++/*
++ * The AR5416, AR9100 and AR9160 occasionally return a baseband register
++ * (0x9800-0xbfff) with bytes zeroed, which a read-modify-write then
++ * writes back. Read those registers until two reads agree.
++ */
++static u32 __ath9k_ioread32(struct ath_softc *sc, u32 reg_offset)
++{
++	u32 val, prev;
++	int i;
++
++	val = ioread32(sc->mem + reg_offset);
++	if (AR_SREV_9280_20_OR_LATER(sc->sc_ah) ||
++	    reg_offset < AR_PHY_BASE || reg_offset >= 0xc000)
++		return val;
++
++	for (i = 0; i < 4; i++) {
++		prev = val;
++		val = ioread32(sc->mem + reg_offset);
++		if (val == prev)
++			return val;
++	}
++
++	dev_err_ratelimited(sc->dev,
++			    "baseband register 0x%x unstable: 0x%08x, 0x%08x\n",
++			    reg_offset, prev, val);
++	return val;
++}
++
+ static unsigned int ath9k_ioread32(void *hw_priv, u32 reg_offset)
+ {
+ 	struct ath_hw *ah = hw_priv;
+@@ -194,10 +222,10 @@ static unsigned int ath9k_ioread32(void
+ 	if (NR_CPUS > 1 && ah->config.serialize_regmode == SER_REG_MODE_ON) {
+ 		unsigned long flags;
+ 		spin_lock_irqsave(&sc->sc_serial_rw, flags);
+-		val = ioread32(sc->mem + reg_offset);
++		val = __ath9k_ioread32(sc, reg_offset);
+ 		spin_unlock_irqrestore(&sc->sc_serial_rw, flags);
+ 	} else
+-		val = ioread32(sc->mem + reg_offset);
++		val = __ath9k_ioread32(sc, reg_offset);
+ 	return val;
+ }
+ 
+@@ -216,7 +244,7 @@ static unsigned int __ath9k_reg_rmw(stru
+ {
+ 	u32 val;
+ 
+-	val = ioread32(sc->mem + reg_offset);
++	val = __ath9k_ioread32(sc, reg_offset);
+ 	val &= ~clr;
+ 	val |= set;
+ 	iowrite32(val, sc->mem + reg_offset);
