@@ -1,0 +1,205 @@
+From 0c8cd5110e05c6b47bb2fa0e17d662db55d60715 Mon Sep 17 00:00:00 2001
+From: Rafal Boni <rafal.boni@gmail.com>
+Date: Mon, 7 Dec 2026 10:33:43 -0500
+Subject: [PATCH] arm64: dts: broadcom: bcmbca: add TP-Link Archer A20 v1
+
+Add a device tree for the TP-Link Archer A20 v1.  The stock firmware
+reports BOARD_ID=94908TP_C4000V2, so this is the Archer C4000 v2
+hardware in an Archer A20 case.
+
+Describe the 512 MiB of RAM, four buttons, the USB 2.0/3.0 ports, the
+five-port integrated switch, the NAND layout used by the stock firmware
+and the read-only tp_data UBI volume that holds the per-unit factory
+data.
+
+The three BCM4365 PCIe radios are not described because the mainline
+bcm4908 target has no PCIe host controller driver yet.  The front-panel
+LEDs (on the SoC LedControl block) and the LP55231 are added later.
+brcm_blparms is left out as well: the stock cferam injects it (including
+NAND_RFS_OFS) into the DTB at boot.
+
+Assisted-by: OpenCode:deepseek-v4.1-flash
+Signed-off-by: Rafal Boni <rafal.boni@gmail.com>
+---
+ arch/arm64/boot/dts/broadcom/bcmbca/Makefile  |   1 +
+ .../bcmbca/bcm4908-tplink-archer-a20-v1.dts   | 164 ++++++++++++++++++
+ 2 files changed, 165 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-tplink-archer-a20-v1.dts
+
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
+@@ -5,6 +5,7 @@ dtb-$(CONFIG_ARCH_BCMBCA) += \
+ 				bcm4906-zyxel-ex3510b.dtb \
+ 				bcm4908-asus-gt-ac5300.dtb \
+ 				bcm4908-netgear-raxe500.dtb \
++				bcm4908-tplink-archer-a20-v1.dtb \
+ 				bcm94908.dtb \
+ 				bcm4912-asus-gt-ax6000.dtb \
+ 				bcm94912.dtb \
+--- /dev/null
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-tplink-archer-a20-v1.dts
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * TP-Link Archer A20 v1
++ *
++ * Broadcom BCM4908 (4x Cortex-A53), 512 MiB RAM, 128 MiB NAND.
++ * 5x GbE (4 LAN + 1 WAN), 1x USB 2.0, 1x USB 3.0.
++ * 3x BCM4365 PCIe radios (2.4 GHz, 5 GHz low, 5 GHz high).
++ * LP55231 I2C LED controller.
++ *
++ * The board ID is 94908TP_C4000V2; tp_data reports the retail model as
++ * "Archer A20" (AC4000).
++ */
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++
++#include "bcm4908.dtsi"
++
++/ {
++	compatible = "tplink,archer-a20-v1", "brcm,bcm4908", "brcm,bcmbca";
++	model = "TP-Link Archer A20 v1";
++
++	/*
++	 * The stock cferam injects brcm_blparms (including
++	 * NAND_RFS_OFS=0x3a00000) into this DTB, which makes the
++	 * brcm,bcm4908-partitions parser name the running firmware slot.
++	 * Do not hardcode it here.
++	 */
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00 0x00 0x00 0x20000000>; /* 512 MiB */
++	};
++
++	gpio-keys-polled {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		key-leds {
++			label = "LEDs";
++			linux,code = <KEY_BRIGHTNESS_ZERO>;
++			gpios = <&gpio0 18 GPIO_ACTIVE_LOW>;
++		};
++
++		key-wps {
++			label = "WPS";
++			linux,code = <KEY_WPS_BUTTON>;
++			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
++		};
++
++		key-wifi {
++			label = "WiFi";
++			linux,code = <KEY_RFKILL>;
++			gpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
++		};
++
++		key-reset {
++			label = "Reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++&usb_phy {
++	brcm,ioc = <1>;
++	status = "okay";
++};
++
++&ehci {
++	status = "okay";
++};
++
++&ohci {
++	status = "okay";
++};
++
++&xhci {
++	status = "okay";
++};
++
++&ports {
++	/*
++	 * The switch has five GPHYs (phy8..phy12): ports 0..3 are LAN,
++	 * port 7 is WAN on phy12.  LAN labels are lan4..lan1 on ports
++	 * 0..3, matching the front-panel order.
++	 */
++	port@0 {
++		label = "lan4";
++	};
++
++	port@1 {
++		label = "lan3";
++	};
++
++	port@2 {
++		label = "lan2";
++	};
++
++	port@3 {
++		label = "lan1";
++	};
++
++	port@7 {
++		reg = <7>;
++		phy-mode = "internal";
++		phy-handle = <&phy12>;
++		label = "wan";
++	};
++};
++
++&nand_controller {
++	brcm,wp-not-connected;
++	status = "okay";
++};
++
++&nandcs {
++	nand-ecc-strength = <4>;
++	nand-ecc-step-size = <512>;
++	nand-on-flash-bbt;
++
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	partitions {
++		compatible = "brcm,bcm4908-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		/* CFE + board NVRAM */
++		partition@0 {
++			label = "nvram";
++			reg = <0x0 0x100000>;
++		};
++
++		partition@100000 {
++			compatible = "brcm,bcm4908-firmware";
++			reg = <0x100000 0x3900000>;
++		};
++
++		partition@3a00000 {
++			compatible = "brcm,bcm4908-firmware";
++			reg = <0x3a00000 0x3900000>;
++		};
++
++		/*
++		 * TP-Link factory data: the tp_data UBI volume holds
++		 * default-mac, product-info and radio_bk.  Keep it
++		 * read-only.
++		 */
++		partition@7300000 {
++			compatible = "linux,ubi";
++			label = "tp_data";
++			reg = <0x7300000 0x800000>;
++			read-only;
++		};
++
++		/* CFE data area, also preserved for reverting */
++		partition@7b00000 {
++			label = "data";
++			reg = <0x7b00000 0x400000>;
++		};
++	};
++};

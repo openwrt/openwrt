@@ -3,6 +3,46 @@
 . /lib/functions/system.sh
 . /lib/functions/uci-defaults.sh
 
+bcm4908_set_archer_a20_macs()
+{
+	local mnt="/tmp/tp_data"
+	local dev=""
+	local vol
+	local base
+	local wan
+
+	# The per-unit base MAC is in tp_data/default-mac, inside the
+	# read-only tp_data UBI volume.
+	for vol in /sys/class/ubi/ubi*_*; do
+		[ -r "$vol/name" ] || continue
+		[ "$(cat "$vol/name")" = "tp_data" ] || continue
+		dev="/dev/$(basename "$vol")"
+		break
+	done
+	[ -n "$dev" ] || return
+
+	mkdir -p "$mnt"
+	mount -t ubifs -o ro "$dev" "$mnt" 2>/dev/null || return
+	if [ -s "$mnt/default-mac" ]; then
+		base=$(hexdump -v -n 6 -e '1/1 "%02x"' "$mnt/default-mac" |
+		       sed 's/../&:/g;s/:$//')
+	fi
+	umount "$mnt"
+
+	case "$base" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		;;
+	*)
+		return
+		;;
+	esac
+
+	wan=$(macaddr_add "$base" 1)
+	ucidef_set_interface_macaddr "lan" "$base"
+	ucidef_set_interface_macaddr "wan" "$wan"
+	ucidef_set_label_macaddr "$base"
+}
+
 bcm4908_setup_interfaces()
 {
 	local board="$1"
@@ -10,6 +50,10 @@ bcm4908_setup_interfaces()
 	case "$board" in
 	asus,gt-ac5300)
 		ucidef_set_interface_lan "lan1 lan2 lan5 lan6 sw"
+		;;
+	tplink,archer-a20-v1)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		bcm4908_set_archer_a20_macs
 		;;
 	*)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"

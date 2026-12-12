@@ -36,6 +36,7 @@ platform_expected_image() {
 		asus,gt-ac5300)			echo "asus GT-AC5300";;
 		netgear,r8000p)			echo "chk U12H359T00_NETGEAR";;
 		tplink,archer-c2300-v1)		echo "";;
+		tplink,archer-a20-v1)		echo "";;
 	esac
 }
 

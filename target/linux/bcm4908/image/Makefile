@@ -119,6 +119,16 @@ define Device/tplink_archer-c2300-v1
 endef
 TARGET_DEVICES += tplink_archer-c2300-v1
 
+define Device/tplink_archer-a20-v1
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer A20
+  DEVICE_VARIANT := v1
+  DEVICE_DTS := broadcom/bcmbca/bcm4908-tplink-archer-a20-v1
+  IMAGES := bin
+  IMAGE/bin := append-ubi | bcm4908img
+endef
+TARGET_DEVICES += tplink_archer-a20-v1
+
 define Device/netgear
   DEVICE_VENDOR := NETGEAR
   KERNEL := kernel-bin | bootfs
