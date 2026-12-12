@@ -14,6 +14,20 @@ define Device/8devices_kiwi-dvk
 endef
 TARGET_DEVICES += 8devices_kiwi-dvk
 
+define Device/arista_c-460
+	$(call Device/FitImage)
+	$(call Device/EmmcImage)
+	DEVICE_VENDOR := Arista
+	DEVICE_MODEL := C-460
+	SOC := ipq9570
+	DEVICE_PACKAGES := ath11k-firmware-qcn9074 ath12k-firmware-qcn9274 f2fsck \
+		ipq-wifi-arista_c-460 kmod-ath11k-pci kmod-ath12k \
+		kmod-phy-realtek kmod-rtc-pcf85363 \
+		kmod-tpm-tis-spi kmod-usb-storage mkf2fs rtl826x-firmware \
+		bluetooth-uart
+endef
+TARGET_DEVICES += arista_c-460
+
 define Device/askey_sbe1v1k
 	$(call Device/FitImage)
 	$(call Device/EmmcImage)

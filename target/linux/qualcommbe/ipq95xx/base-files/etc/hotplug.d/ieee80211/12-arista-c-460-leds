@@ -1,0 +1,30 @@
+#!/bin/sh
+# Arista C-460: each radio LED follows its radio, found by device path.
+# The ath12k radios register in a different order from boot to boot, so
+# their phy numbers cannot name them. pcie1 is the 2.4 GHz radio, pcie3
+# the 5 GHz radio and pcie2 the 6 GHz radio ("5g_6g" in the vendor
+# firmware). The QCN9074 on pcie0 is the scan radio and has no LED.
+# "phyNradio" lights the LED while the radio is enabled.
+
+[ "$ACTION" = add ] || exit 0
+
+. /lib/functions.sh
+
+[ "$(board_name)" = arista,c-460 ] || exit 0
+
+case "$(readlink "/sys/class/ieee80211/$DEVICENAME/device")" in
+*/0001:01:00.0)
+	led=green:wlan-2ghz
+	;;
+*/0003:01:00.0)
+	led=green:wlan-5ghz
+	;;
+*/0002:01:00.0)
+	led=green:wlan-6ghz
+	;;
+*)
+	exit 0
+	;;
+esac
+
+echo "${DEVICENAME}radio" > "/sys/class/leds/$led/trigger"
