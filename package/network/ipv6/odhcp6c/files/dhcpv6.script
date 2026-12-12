@@ -145,7 +145,9 @@ setup_interface () {
 			[ -n "$gw" -a -z "$xgw" -a "$addr/$mask" = "$xprefix" ] && duplicate=1
 		done
 
-		if [ -z "$gw" -o "$duplicate" = 1 ]; then
+		if [ -z "$gw" ]; then
+			proto_add_ipv6_route "$addr" "$mask" "" "$metric" "$valid" "" "" 1
+		elif [ "$duplicate" = 1 ]; then
 			proto_add_ipv6_route "$addr" "$mask" "$gw" "$metric" "$valid"
 		else
 			for prefix in $PREFIXES $ADDRESSES; do
