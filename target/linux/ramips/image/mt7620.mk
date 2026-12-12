@@ -1576,7 +1576,8 @@ endef
 TARGET_DEVICES += zbtlink_zbt-we826-32m
 
 define Device/zbtlink_zbt-we826-t2
-  $(Device/zbtlink_zbt-we826)
+  SOC := mt7620a
+  DEVICE_VENDOR := Zbtlink
   IMAGE_SIZE := 32448k
   DEVICE_MODEL := ZBT-WE826-T2
   DEVICE_PACKAGES += kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk \
