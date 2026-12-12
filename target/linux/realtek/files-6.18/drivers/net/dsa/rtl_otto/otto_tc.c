@@ -88,7 +88,8 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
-			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_ICMP);
 	if (dissector->used_keys & ~supported_keys) {
 		dev_err(priv->dev, "unsupported TC keys: used_keys = 0x%llx\n",
 			dissector->used_keys & ~supported_keys);
@@ -211,7 +212,17 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.sport_m = match.mask->src;
 	}
 
-	/* TODO: ICMP */
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ICMP)) {
+		struct flow_match_icmp match;
+
+		dev_dbg(priv->dev, "match ICMP\n");
+		flow_rule_match_icmp(rule, &match);
+		if (match.mask->id)
+			return -EOPNOTSUPP;
+		flow->rule.icmp_igmp = match.key->type << 8 | match.key->code;
+		flow->rule.icmp_igmp_m = match.mask->type << 8 | match.mask->code;
+	}
+
 	return 0;
 }
 
