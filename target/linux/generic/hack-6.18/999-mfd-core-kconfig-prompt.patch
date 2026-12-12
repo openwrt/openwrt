@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lutz Müller <github@topfrose.de>
+Date: Sat, 12 Dec 2026 11:38:35 +0100
+Subject: [PATCH] mfd: add Kconfig prompt for MFD_CORE
+
+Allow out-of-tree MFD kernel packages (such as kmod-wt69p3) to enable
+CONFIG_MFD_CORE via OpenWrt's existing KernelPackage/mfd dependency.
+
+Signed-off-by: Lutz Müller <github@topfrose.de>
+---
+ drivers/mfd/Kconfig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -15,7 +15,7 @@ menu "Multifunction device drivers"
+ if HAS_IOMEM
+ 
+ config MFD_CORE
+-	tristate
++	tristate "Multifunction device core support"
+ 	select IRQ_DOMAIN
+ 	default n
+ 
