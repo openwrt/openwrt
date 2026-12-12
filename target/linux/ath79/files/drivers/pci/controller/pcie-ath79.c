@@ -8,6 +8,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
@@ -64,6 +65,7 @@ struct ath79_pcie_controller {
 
 	struct reset_control *hc_reset;
 	struct reset_control *phy_reset;
+	struct gpio_desc *perst;
 
 	raw_spinlock_t lock;
 };
@@ -333,6 +335,19 @@ static int ath79_pcie_power_on(struct ath79_pcie_controller *apc)
 static int ath79_pcie_start_link(struct ath79_pcie_controller *apc)
 {
 	u32 rst, app;
+	int ret;
+
+	/*
+	 * A PERST# GPIO may have been released before the PLL ran, and the
+	 * endpoint may not train a link after that. Reset it again.
+	 */
+	if (apc->perst) {
+		ret = gpiod_direction_output(apc->perst, 1);
+		if (ret)
+			return ret;
+
+		msleep(PCIE_T_PVPERL_MS);
+	}
 
 	/* let the reference clock settle before releasing PERST# */
 	usleep_range(PCIE_T_PERST_CLK_US, 2 * PCIE_T_PERST_CLK_US);
@@ -340,6 +355,9 @@ static int ath79_pcie_start_link(struct ath79_pcie_controller *apc)
 	rst = readl_relaxed(apc->ctrl_base + ATH79_PCIE_REG_RESET);
 	rst |= ATH79_PCIE_RESET_EP_RESET_L;
 	writel_relaxed(rst, apc->ctrl_base + ATH79_PCIE_REG_RESET);
+
+	if (apc->perst)
+		gpiod_set_value_cansleep(apc->perst, 0);
 
 	app = readl_relaxed(apc->ctrl_base + ATH79_PCIE_REG_APP);
 	app |= ATH79_PCIE_APP_LTSSM_ENABLE;
@@ -404,6 +422,15 @@ static int ath79_pcie_probe(struct platform_device *pdev)
 	apc->irq = platform_get_irq(pdev, 0);
 	if (apc->irq < 0)
 		return apc->irq;
+
+	/*
+	 * Some boards drive PERST# from a GPIO instead of the controller.
+	 * Leave it as it is, so that a link the bootloader trained stays up.
+	 */
+	apc->perst = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(apc->perst))
+		return dev_err_probe(dev, PTR_ERR(apc->perst),
+				     "failed to get the PERST# GPIO\n");
 
 	/*
 	 * Only take the PLL once nothing can defer the probe any more: when
