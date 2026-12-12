@@ -1,0 +1,112 @@
+From 24a38663d925a496d7c5f7c642b540c771f17d69 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 11 Dec 2026 21:07:59 +0000
+Subject: [PATCH] wifi: rt2800: never complete TX entries the DMA has not
+ fetched
+
+rt2x00queue_map_txskb() marks a TX entry DMA done as soon as it maps the
+frame, so on MMIO devices the driver can complete entries the DMA engine
+has not fetched yet, by two paths:
+
+- the TX status timeout: when a station stops answering in the middle of
+  a download, the device keeps retrying the frames it holds, the ring
+  backs up behind them and the entries at its head look overdue (after
+  2 s, or after 50 ms while mac80211 flushes the queues for the
+  station's removal);
+- late TX statuses: the device still reports the frames the timeout
+  completed, and rt2800_txdone() applies each report to the oldest entry
+  left, which can be one the DMA has not reached.
+
+rt2800mmio_clear_entry() then hands the descriptor back to the CPU
+(TXD_W1_DMA_DONE set) while TX_DTX_IDX still points at it. The DMA engine
+stops there with INT_SOURCE_CSR_TX_COHERENT and sends nothing more, on
+any queue, until the DMA busy watchdog restarts the hardware 5-8 s later.
+Every client of the radio loses its connection meanwhile.
+
+Seen on an MT7620 AP (TP-Link TL-WPA7510 v2) with 20 ms register
+samples: a station left during a download, the flush timed out the 40
+fetched BE entries, the late statuses for them completed entries 25-35
+while TX_DTX_IDX0 was at 25, TX coherent was set 60 ms later and the
+watchdog reset the hardware. Guarding only the timeout path was not
+enough.
+
+Before either path completes an entry, check the DMA done bit that the
+device sets in the entry's descriptor once it has fetched it
+(get_entry_state()). Time an entry out only once the device has fetched
+it, its timeout then counting from about that moment rather than from
+the mapping, and drop a TX status that would complete an entry the
+device has not fetched, as it belongs to an entry completed already.
+rt2800usb has no get_entry_state(), so nothing changes there.
+
+On that AP a station leaving in the middle of a download corrupted the
+ring in 2 of 2 tries without this. With it, 26 such departures and 8
+low-ACK kicks by hostapd gave no TX coherent and no restart, also with
+the BE ring full. It costs one read of a descriptor word in coherent
+memory per TX status and per timeout check.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1121,6 +1121,21 @@ void rt2800_txdone_entry(struct queue_en
+ }
+ EXPORT_SYMBOL_GPL(rt2800_txdone_entry);
+ 
++/*
++ * Whether the device has fetched the entry: on MMIO devices it sets the DMA
++ * done bit in the entry's descriptor then. Completing an entry the device has
++ * not fetched gives its descriptor back to the CPU under the DMA engine, which
++ * then stops at it with a TX coherent error and sends nothing more until the
++ * watchdog restarts the hardware. USB devices have no such descriptor: an
++ * entry is theirs once its transfer is done.
++ */
++static bool rt2800_entry_fetched(struct queue_entry *entry)
++{
++	const struct rt2x00lib_ops *lib = entry->queue->rt2x00dev->ops->lib;
++
++	return !lib->get_entry_state || !lib->get_entry_state(entry);
++}
++
+ void rt2800_txdone(struct rt2x00_dev *rt2x00dev, unsigned int quota)
+ {
+ 	struct data_queue *queue;
+@@ -1160,6 +1175,16 @@ void rt2800_txdone(struct rt2x00_dev *rt
+ 			break;
+ 		}
+ 
++		/*
++		 * The device sends no status for a frame it has not fetched: this
++		 * one is late, for an entry the timeout has completed already.
++		 */
++		if (unlikely(!rt2800_entry_fetched(entry))) {
++			rt2x00_dbg(rt2x00dev, "Dropping TX status for unfetched entry %u in queue %u\n",
++				   entry->entry_idx, qid);
++			continue;
++		}
++
+ 		match = rt2800_txdone_entry_check(entry, reg);
+ 		rt2800_txdone_entry(entry, reg, rt2800_drv_get_txwi(entry), match);
+ 	}
+@@ -1175,6 +1200,18 @@ static inline bool rt2800_entry_txstatus
+ 	if (!test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags))
+ 		return false;
+ 
++	/*
++	 * rt2x00queue_map_txskb() marks an entry DMA done when it maps the frame,
++	 * but the device can leave it in the ring for long after, behind frames
++	 * it keeps retrying to a station that stopped answering. Until the device
++	 * has fetched the entry it cannot be completed, and its timeout starts
++	 * over, so that it counts from about when the device took the frame.
++	 */
++	if (!rt2800_entry_fetched(entry)) {
++		entry->last_action = jiffies;
++		return false;
++	}
++
+ 	if (test_bit(DEVICE_STATE_FLUSHING, &rt2x00dev->flags))
+ 		tout = msecs_to_jiffies(50);
+ 	else
