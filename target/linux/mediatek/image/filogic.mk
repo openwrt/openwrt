@@ -4204,6 +4204,18 @@ define Device/widelantech_wap430x
 endef
 TARGET_DEVICES += widelantech_wap430x
 
+define Device/wwgate_ax3000-v2
+  DEVICE_VENDOR := wwGate
+  DEVICE_MODEL := AX3000
+  DEVICE_VARIANT := v2
+  DEVICE_DTS := mt7981b-wwgate-ax3000-v2
+  DEVICE_DTS_DIR := ../dts
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	kmod-usb3
+endef
+TARGET_DEVICES += wwgate_ax3000-v2
+
 define Device/xiaomi_mi-router-ax3000t
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := Mi Router AX3000T
