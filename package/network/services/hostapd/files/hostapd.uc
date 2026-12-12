@@ -1226,6 +1226,63 @@ function iface_macaddr_move(phydev, config, old_config, bss_list_cfg)
 	return true;
 }
 
+// A wide 5 GHz channel can require DFS even if its primary channel does not.
+function apsta_channel_requires_dfs(radio, channel)
+{
+	let freq = channel.frequency;
+
+	if (iface_channel_is_dfs(channel))
+		return true;
+
+	if (freq < 5000 || freq >= 5925 || !channel.sec_channel)
+		return false;
+
+	let width = radio_freq_info_width(radio);
+	if (width == null)
+		return true;
+
+	if (!width)
+		return iface_channel_is_dfs({ frequency: freq + channel.sec_channel * 20 });
+
+	if (!channel.center_seg0_idx)
+		return true;
+
+	let center = 5000 + channel.center_seg0_idx * 5;
+	let offset = (20 << width) - 10;
+	for (let subchan = center - offset; subchan <= center + offset; subchan += 20)
+		if (iface_channel_is_dfs({ frequency: subchan }))
+			return true;
+
+	return false;
+}
+
+// Keep the AP up during scans or a same-channel join. DFS channels still
+// wait for the station, since the AP may have followed it without its own CAC.
+function apsta_keep_ap(config, iface, args)
+{
+	if (!args.keep_ap || phy_is_fullmac(config.phy))
+		return false;
+
+	for (let bss in config.bss)
+		if (bss.mld_ap)
+			return false;
+
+	if (iface.state() != "ENABLED" || iface.csa_in_progress())
+		return false;
+
+	let running = iface.freq_running();
+	if (args.frequency && running?.frequency != args.frequency)
+		return false;
+
+	let channel = running ?? iface_freq_info(iface, config, config.radio);
+	if (!channel || apsta_channel_requires_dfs(config.radio, channel))
+		return false;
+
+	// A BSS added with start_disabled reports ENABLED without beaconing.
+	// Starting it on the channel it runs on is a no-op once it beacons.
+	return !!iface.start(running);
+}
+
 // A failed start leaves the interface DISABLED until a restart. apsta_state
 // can also leave it DISABLED, while it waits for its station.
 function iface_start_failed(name)
@@ -2545,6 +2602,7 @@ let main_obj = {
 			csa: true,
 			csa_count: 0,
 			no_link: true,
+			keep_ap: true,
 		},
 		call: function(req) {
 			let phy = phy_name(req.args.phy, req.args.radio);
@@ -2561,6 +2619,13 @@ let main_obj = {
 
 			if (!req.args.up) {
 				delete hostapd.data.apsta_freq[phy];
+
+				// stop() can leave the interface ENABLED. Once a join has
+				// stopped the AP, scans must not start it between retries.
+				if (!hostapd.data.apsta_stopped[phy] &&
+				    apsta_keep_ap(config, iface, req.args))
+					return 0;
+
 				hostapd.data.apsta_stopped[phy] = true;
 				iface.stop();
 				return 0;
