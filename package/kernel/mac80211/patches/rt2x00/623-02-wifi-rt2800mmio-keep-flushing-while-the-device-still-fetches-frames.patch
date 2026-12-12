@@ -1,0 +1,81 @@
+From e9a484a6bc32c0dd367f23aa4d6a27312d79a51f Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 11 Dec 2026 21:07:59 +0000
+Subject: [PATCH] wifi: rt2800mmio: keep flushing while the device still
+ fetches frames
+
+With the previous patch a flush can no longer complete the TX entries
+the device has not fetched. When a station leaves in the middle of a
+download, the device fetches the rest of the ring only as it gives up on
+the frames it holds for that station. On an MT7620 AP that took up to
+0.47 s with the station at -73 dBm and up to 0.88 s at -80 dBm, and
+rt2800mmio_flush_queue() gave up after 250 ms with "Queue 2 failed to
+flush" in 5 of 20 departures while the queue drained normally.
+
+Unless the frames are to be dropped, keep waiting while the queue's DMA
+index moves, for up to 1 s in all. A flush that sees no progress for
+250 ms ends as before, so the warning again means a queue that is stuck.
+
+Such a flush returns up to 0.75 s later, with the queues of the
+interface stopped meanwhile. Frames queued in that time would have
+waited behind the departed station's frames in the ring anyway. With
+this, 26 departures gave no warning.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800mmio.c   | 22 +++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
+@@ -486,7 +486,7 @@ void rt2800mmio_flush_queue(struct data_
+ {
+ 	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
+ 	bool tx_queue = false;
+-	unsigned int i;
++	unsigned int i, idle, idx, dma_done = 0;
+ 
+ 	switch (queue->qid) {
+ 	case QID_AC_VO:
+@@ -494,6 +494,7 @@ void rt2800mmio_flush_queue(struct data_
+ 	case QID_AC_BE:
+ 	case QID_AC_BK:
+ 		tx_queue = true;
++		dma_done = rt2800mmio_get_dma_done(queue);
+ 		break;
+ 	case QID_RX:
+ 		break;
+@@ -501,7 +502,7 @@ void rt2800mmio_flush_queue(struct data_
+ 		return;
+ 	}
+ 
+-	for (i = 0; i < 5; i++) {
++	for (i = 0, idle = 0; i < 20 && idle < 5; i++) {
+ 		/*
+ 		 * Check if the driver is already done, otherwise we
+ 		 * have to sleep a little while to give the driver/hw
+@@ -522,6 +523,23 @@ void rt2800mmio_flush_queue(struct data_
+ 		 * the oppurtunity to recover itself.
+ 		 */
+ 		msleep(50);
++
++		/*
++		 * Entries the device has not fetched cannot be completed, and
++		 * it fetches them only as it sends or gives up the frames it
++		 * holds, which takes longer than this when a station has left
++		 * in the middle of a download. Wait for up to 1 s while it
++		 * still fetches them.
++		 */
++		if (tx_queue && !drop) {
++			idx = rt2800mmio_get_dma_done(queue);
++			if (idx != dma_done) {
++				dma_done = idx;
++				idle = 0;
++				continue;
++			}
++		}
++		idle++;
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(rt2800mmio_flush_queue);
