@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuqiang Sun <izaiahsun@gmail.com>
+Date: Fri, 06 Nov 2026 14:51:00 +0800
+Subject: [PATCH v2] remoteproc: core: Do not put the device when device_add() fails
+
+In rproc_add(), put_device() is called when device_add() fails.
+But st_slim_rproc_alloc(), xlnx_r5_remoteproc and the other 23
+drivers (which use devm_rproc_alloc() and so devm_rproc_free()) then
+call rproc_free(), which puts the device again. The reference is
+dropped twice, and st_slim_rproc_alloc() uses the rproc after it is
+freed.
+
+Remove the put_device() in rproc_add() and add a comment saying why.
+
+Fixes: 7dbdb8bd7c02 ("remoteproc: core: Cleanup device in case of failure")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yuqiang Sun <izaiahsun@gmail.com>
+Reviewed-by: Francesco Valla <francesco@valla.it>
+Link: https://lore.kernel.org/all/20261106065100.44269-1-izaiahsun@gmail.com/
+---
+--- a/drivers/remoteproc/remoteproc_core.c
++++ b/drivers/remoteproc/remoteproc_core.c
+@@ -2343,7 +2343,10 @@ int rproc_add(struct rproc *rproc)
+ 
+ 	ret = device_add(dev);
+ 	if (ret < 0) {
+-		put_device(dev);
++		/*
++		 * Do not put_device() here: the caller's rproc_free() does
++		 * it, and the reference would be dropped twice.
++		 */
+ 		goto rproc_remove_cdev;
+ 	}
+ 
