@@ -530,6 +530,36 @@ static bool otto_fdb_mac_is_unsnoop(const unsigned char *addr)
 	return false;
 }
 
+/*
+ * A LAG is represented by its primary member in the group, but the bridge
+ * deletes an entry once per member. Only the last deletion of a LAG may drop
+ * the entry: a member that leaves the LAG (and the bridge) must not take the
+ * group of the remaining members with it. Caller must hold priv->reg_mutex.
+ */
+static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
+					  int mc_group, int port)
+{
+	int g;
+
+	for (g = 0; g < MAX_LAGS; g++) {
+		u64 members = priv->lags_port_members[g];
+
+		if (!(members & BIT_ULL(port)) || members == BIT_ULL(port))
+			continue;
+
+		priv->mc_lag_del[mc_group] |= BIT_ULL(port);
+		if ((priv->mc_lag_del[mc_group] & members) != members)
+			return priv->r->read_mcast_pmask(mc_group);
+
+		/* Only this LAG's bits: another LAG may share the group */
+		priv->mc_lag_del[mc_group] &= ~members;
+		port = priv->lag_primary[g];
+		break;
+	}
+
+	return otto_fdb_mc_group_del_port(priv, mc_group, port);
+}
+
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
@@ -546,7 +576,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
-		return -EINVAL;
+		return 0;
 	}
 
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
@@ -591,11 +621,6 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
-	if (priv->lag_non_primary & BIT_ULL(port)) {
-		pr_info("%s: %d is lag slave. ignore\n", __func__, port);
-		return 0;
-	}
-
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
 		dev_dbg(priv->dev,
 			"%s: %pM might belong to an unsnoopable IP. ignore\n",
@@ -609,7 +634,7 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	if (idx < 0)
 		return 0; /* TODO: Re-enable with a newer kernel: return idx; */
 
-	portmask = otto_fdb_mc_group_del_port(priv, e.mc_portmask_index, port);
+	portmask = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port);
 	if (!portmask) {
 		e.valid = false;
 		otto_l2_write(priv, idx, &e);
