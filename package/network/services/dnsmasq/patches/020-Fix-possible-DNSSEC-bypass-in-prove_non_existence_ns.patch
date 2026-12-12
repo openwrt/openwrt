@@ -1,0 +1,37 @@
+From 5ef5406a0c622f419b700c06b179b7be0a6c9925 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Mon, 30 Nov 2026 20:44:13 +0000
+Subject: [PATCH] Fix possible DNSSEC bypass in prove_non_existence_nsec()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Thanks to 전승훈 <snowjeon2@cau.ac.kr> for finding this bug, it's
+a repeat of the problems seen in CVE-2026-4891.
+
+Their explanation:
+In prove_non_existence_nsec() around line 1296 of dnssec.c,
+the second extract_name() call uses plen as its bound instead of
+psave+rdlen. So if a crafted NSEC record has a Next Domain Name
+that's longer than rdlen declares, extract_name() happily reads
+past the rdata boundary (still within the packet, so no crash), and then
+rdlen -= (p - psave) goes negative. The while (rdlen > 0) bitmap loop
+never runs, and the function returns 0 as if non-existence was proven,
+without ever checking the type bitmap.
+---
+ src/dnssec.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1285,7 +1285,9 @@ static int prove_non_existence_nsec(stru
+       GETSHORT(rdlen, p);
+       psave = p;
+ 
+-      if (!extract_name(header, plen, &p, workspace2, EXTR_NAME_EXTRACT, 0))
++      /* If the name is longer that rdlen, then our bitmap code gets
++	 very confused. Doing that deliberately can bypass type bitmap checks. */
++      if (!extract_name(header, plen, &p, workspace2, EXTR_NAME_EXTRACT, 0) || (p - psave > rdlen))
+ 	return DNSSEC_FAIL_BADPACKET;
+ 
+       /* If NSEC comes from wildcard expansion, use original wildcard
