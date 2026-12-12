@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 9 Dec 2026 14:55:45 -0800
+Subject: [PATCH] wifi: mt76: mt76x02: keep frames with a bad FCS away from the
+ station
+
+Frames with a bad FCS are only received while a monitor interface asks
+for them (FIF_FCSFAIL). mt76x02_mac_process_rx() flags them with
+RX_FLAG_FAILED_FCS_CRC, but it still assigns them to the station of
+their WCID and marks them for block ack reordering. mt76 reorders them
+before mac80211 sees the flag, so a sequence number from a corrupted
+frame moves the reorder window and makes the good frames after it look
+old.
+
+Don't look up the station for frames with a bad FCS, and don't mark
+frames without a station for reordering.
+
+On an MT7612U AP at 5 GHz with an Intel AC 3168 client, adding a monitor
+interface with "flags fcsfail" made the AP lose 3.3% of the pings from
+the client (about 30% at 2.4 GHz with a b43 client). With this, no pings
+are lost. With a b43 client sending 40 Mbit/s of UDP at 2.4 GHz, 0.7 to
+3.3% of the UDP packets were lost, and none with this, while the monitor
+still received about 3000 frames with the bad-FCS flag in every run.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Fixes: 7bc04215a66b ("mt76: add driver code for MT76x2e")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x02_mac.c
++++ b/mt76x02_mac.c
+@@ -824,11 +824,20 @@ int mt76x02_mac_process_rx(struct mt76x0
+ 	}
+ 
+ 	status->group = !unicast;
+-	wcid = FIELD_GET(MT_RXWI_CTL_WCID, ctl);
+-	sta = mt76x02_rx_get_sta(&dev->mt76, wcid);
+-	status->wcid = mt76x02_rx_get_sta_wcid(sta, unicast);
+-	if (!status->wcid && !unicast)
+-		status->wcid = mt76_rx_group_wcid(mt76_wcid_ptr(dev, wcid));
++
++	/*
++	 * Frames with a bad FCS only come in with FIF_FCSFAIL, for monitor
++	 * interfaces. Keep them away from the station and its block ack
++	 * reordering: a sequence number from a corrupted frame moves the
++	 * reorder window and makes the good frames after it look old.
++	 */
++	if (!(rxinfo & MT_RXINFO_CRCERR)) {
++		wcid = FIELD_GET(MT_RXWI_CTL_WCID, ctl);
++		sta = mt76x02_rx_get_sta(&dev->mt76, wcid);
++		status->wcid = mt76x02_rx_get_sta_wcid(sta, unicast);
++		if (!status->wcid && !unicast)
++			status->wcid = mt76_rx_group_wcid(mt76_wcid_ptr(dev, wcid));
++	}
+ 
+ 	len = FIELD_GET(MT_RXWI_CTL_MPDU_LEN, ctl);
+ 	pn_len = FIELD_GET(MT_RXINFO_PN_LEN, rxinfo);
+@@ -865,7 +874,8 @@ int mt76x02_mac_process_rx(struct mt76x0
+ 
+ 	mt76x02_remove_hdr_pad(skb, pad_len);
+ 
+-	if ((rxinfo & MT_RXINFO_BA) && !(rxinfo & MT_RXINFO_NULL))
++	if ((rxinfo & MT_RXINFO_BA) && !(rxinfo & MT_RXINFO_NULL) &&
++	    status->wcid)
+ 		status->aggr = true;
+ 
+ 	if (rxinfo & MT_RXINFO_AMPDU) {

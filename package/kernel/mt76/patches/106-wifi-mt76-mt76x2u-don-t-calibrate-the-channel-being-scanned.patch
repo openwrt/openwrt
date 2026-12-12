@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 18:12:54 -0800
+Subject: [PATCH] wifi: mt76: mt76x2u: don't calibrate the channel being
+ scanned
+
+mt76x2u_phy_set_channel() clears channel_cal_done and skips the channel
+calibration while scanning. The calibration work runs every second
+regardless, finds channel_cal_done clear and calibrates the scan
+channel: it stops the MAC with mt76x2u_mac_stop() and runs the MCU
+calibrations, about 1.15 s on an MT7612U, on a channel that the scan
+leaves again shortly after. A single-channel off-channel scan took 2.8 s
+instead of 1.5 s because of it.
+
+Skip the calibration work while scanning. mt76x02_sw_scan_complete()
+queues it again once the scan is done.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x2/usb_phy.c
++++ b/mt76x2/usb_phy.c
+@@ -47,9 +47,15 @@ void mt76x2u_phy_calibrate(struct work_s
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+-	mt76x2u_phy_channel_calibrate(dev, false);
+-	mt76x2_phy_tssi_compensate(dev);
+-	mt76x2_phy_update_channel_gain(dev);
++	/* Don't calibrate the channel being scanned: it is left again
++	 * shortly, and the calibration stops the MAC for over a second.
++	 * mt76x02_sw_scan_complete() queues this work again.
++	 */
++	if (!test_bit(MT76_SCANNING, &dev->mphy.state)) {
++		mt76x2u_phy_channel_calibrate(dev, false);
++		mt76x2_phy_tssi_compensate(dev);
++		mt76x2_phy_update_channel_gain(dev);
++	}
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 

@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 12:53:24 -0800
+Subject: [PATCH] wifi: mt76: mt76x02u: stop USB register access after bus hang
+
+When an MT7612U stops answering control requests, mt76x2u keeps issuing
+them. Each register access then fails only after MT_VEND_REQ_MAX_RETRY
+tries of MT_VEND_REQ_TOUT_MS, about 4 seconds, and the driver never
+gives up on the device:
+
+  mt76x2u 2-5.2:1.0: vendor request req:07 off:1718 failed:-110
+  mt76x2u 2-5.2:1.0: vendor request req:07 off:1798 failed:-110
+  mt76x2u 2-5.2:1.0: vendor request req:07 off:1134 failed:-110
+  [... one every ~4 s for as long as the system stays up]
+
+The periodic work keeps the device mutex busy with these accesses, so
+the disconnect that follows blocks in mt76x02_ampdu_action() while it
+holds the wiphy lock:
+
+  INFO: task kworker/u129:39:9567 blocked for more than 122 seconds.
+   mt76x02_ampdu_action+0x74/0x1f0 [mt76x02_lib]
+   drv_ampdu_action+0xba/0x180 [mac80211]
+   __ieee80211_stop_rx_ba_session+0xc7/0x1a0 [mac80211]
+   __sta_info_destroy_part1+0x59/0x580 [mac80211]
+   __sta_info_flush+0x134/0x270 [mac80211]
+   ieee80211_set_disassoc+0x801/0x8f0 [mac80211]
+   ieee80211_sta_connection_lost+0x5b/0xe0 [mac80211]
+   cfg80211_wiphy_work+0xce/0x1c0 [cfg80211]
+
+Every nl80211 request for the wiphy then hangs too (iw, wpa_supplicant,
+NetworkManager), and the desktop locks up until a reboot.
+
+mt76u already has a way out: when a driver sets usb.ctrl_timeout, the
+first request that times out on every retry marks the bus hung, and
+later requests fail with -EIO at once. Only mt792x sets it so far, since
+commit e137e5fd245c ("wifi: mt76: mt792x: stop USB register access after
+bus hang"). Set it for mt76x2u and mt76x0u too, to a handler that queues
+a USB reset. The reset unbinds the driver and probes the device again,
+or drops it if it is gone. Also fail MCU messages early once the bus is
+hung: they go over bulk endpoints, so they don't pass the check in
+__mt76u_vendor_request(), and each one could otherwise wait up to two
+seconds for its response. The handler is set only after the device is
+registered, so a device that times out during probe still just fails
+the probe instead of being reset in a loop.
+
+Tested on an MT7612U by making one vendor request report -ETIMEDOUT
+during an iperf3 download: the device was reset and probed again about
+5 seconds later and reassociated, and no iw call took longer than 0.4
+seconds meanwhile. The real hang did not happen again in 40
+reassociations under load after the adapter was moved to another USB
+port, so this was not tested against a real hang. mt76x0u is not
+tested.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Fixes: ff69c75ee539 ("mt76x0: usb files")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x0/usb.c
++++ b/mt76x0/usb.c
+@@ -280,6 +280,8 @@ static int mt76x0u_probe(struct usb_inte
+ 	if (ret < 0)
+ 		goto err;
+ 
++	mdev->usb.ctrl_timeout = mt76x02u_ctrl_timeout;
++
+ 	return 0;
+ 
+ err:
+--- a/mt76x02_usb.h
++++ b/mt76x02_usb.h
+@@ -22,4 +22,5 @@ int mt76x02u_tx_prepare_skb(struct mt76_
+ void mt76x02u_tx_complete_skb(struct mt76_dev *mdev, struct mt76_queue_entry *e);
+ void mt76x02u_init_beacon_config(struct mt76x02_dev *dev);
+ void mt76x02u_exit_beacon_config(struct mt76x02_dev *dev);
++void mt76x02u_ctrl_timeout(struct mt76_dev *mdev, int err);
+ #endif /* __MT76x02_USB_H */
+--- a/mt76x02_usb_core.c
++++ b/mt76x02_usb_core.c
+@@ -253,6 +253,20 @@ static void mt76x02u_beacon_enable(struc
+ 		mt76x02u_start_pre_tbtt_timer(dev);
+ }
+ 
++/* Called when a control request has timed out on every retry. mt76u has
++ * already set bus_hung, so further register and MCU accesses fail at once
++ * instead of taking seconds each while holding the driver and wiphy locks.
++ * Reset the device: that unbinds and probes it again, or drops it if it is
++ * gone for good.
++ */
++void mt76x02u_ctrl_timeout(struct mt76_dev *mdev, int err)
++{
++	dev_warn(mdev->dev, "device stopped responding (%d), resetting it\n",
++		 err);
++	usb_queue_reset_device(to_usb_interface(mdev->dev));
++}
++EXPORT_SYMBOL_GPL(mt76x02u_ctrl_timeout);
++
+ void mt76x02u_init_beacon_config(struct mt76x02_dev *dev)
+ {
+ 	static const struct mt76x02_beacon_ops beacon_ops = {
+--- a/mt76x02_usb_mcu.c
++++ b/mt76x02_usb_mcu.c
+@@ -79,6 +79,11 @@ __mt76x02u_mcu_send_msg(struct mt76_dev
+ 		goto out;
+ 	}
+ 
++	if (atomic_read(&dev->bus_hung)) {
++		ret = -EIO;
++		goto out;
++	}
++
+ 	if (wait_resp) {
+ 		seq = ++dev->mcu.msg_seq & 0xf;
+ 		if (!seq)
+--- a/mt76x2/usb.c
++++ b/mt76x2/usb.c
+@@ -103,6 +103,8 @@ static int mt76x2u_probe(struct usb_inte
+ 	if (err < 0)
+ 		goto err;
+ 
++	mdev->usb.ctrl_timeout = mt76x02u_ctrl_timeout;
++
+ 	return 0;
+ 
+ err:

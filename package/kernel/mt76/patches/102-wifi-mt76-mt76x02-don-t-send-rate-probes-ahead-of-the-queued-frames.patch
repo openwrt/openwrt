@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 24 Oct 2026 18:25:25 -0700
+Subject: [PATCH] wifi: mt76: mt76x02: don't send rate probes ahead of the
+ queued frames
+
+mt76x02 puts frames with a tx status packet id that belong to a block
+ack session, in practice the rate control probes, on the management
+queue instead of the EDCA queue, so that they aren't aggregated with
+other traffic and go out at the probing rate. They then overtake the
+frames queued before them, which was meant to be fixed up by the
+receiver's reordering.
+
+That only works while a probe overtakes fewer frames than the receiver's
+block ack window. At low rates, and in particular on USB with its deep
+hardware queues, a probe goes out more than 64 sequence numbers ahead of
+the oldest queued frame. The receiver moves its window to the probe and
+drops the frames that arrive after it as old, answering their A-MPDUs
+with empty block acks while the hardware retries them until it gives
+up. TCP sees every one of them as lost.
+
+On an MT7612U AP sending TCP to an Intel AC 3168 at 5 GHz, HT20 MCS 7,
+an air capture showed a single frame at a higher MCS (a probe) every
+few hundred frames, 80 or so sequence numbers ahead, followed by up to
+half of the block acks being empty. The same client got 53 Mbit/s with
+no retransmissions from a b43 AP in the same place, and 7-15 Mbit/s with
+400-650 retransmissions from the MT7612U, with 0.5 s ping latency under
+load.
+
+Keep the probes on the EDCA queue. The TXWI already sets a block ack
+window of 0 for them, which stops the hardware from aggregating them,
+and their TXWI carries the probing rate either way.
+
+With this, on the same setup:
+- HT20 to the Intel client: 38-41 Mbit/s, 0-1 retransmissions, ping
+  p95 under load 49-69 ms instead of 270-600 ms
+- VHT80 to the Intel client: 124-151 Mbit/s instead of 35-68 Mbit/s,
+  ping p95 15-29 ms instead of 300-1100 ms
+- HT20 to a b43 client: no retransmissions instead of 300-430
+- as a client of an ath11k AP (VHT80): unchanged throughput (255-272
+  Mbit/s TCP up), with no retransmissions instead of 60-130
+
+Only the USB variant was tested; mt76x02_tx_prepare_skb() for MT76x2e
+and MT76x0e had the same condition and gets the same change.
+
+Fixes: 7bc04215a66b ("mt76: add driver code for MT76x2e")
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x02_txrx.c
++++ b/mt76x02_txrx.c
+@@ -160,7 +160,6 @@ int mt76x02_tx_prepare_skb(struct mt76_d
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)tx_info->skb->data;
+ 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(tx_info->skb);
+ 	struct mt76x02_txwi *txwi = txwi_ptr;
+-	bool ampdu = info->flags & IEEE80211_TX_CTL_AMPDU;
+ 	int hdrlen, len, pid, qsel = MT_QSEL_EDCA;
+ 
+ 	if (wcid && wcid->idx < MT76x02_N_WCIDS &&
+@@ -184,9 +183,6 @@ int mt76x02_tx_prepare_skb(struct mt76_d
+ 
+ 	txwi->pktid = pid;
+ 
+-	if (mt76_is_skb_pktid(pid) && ampdu)
+-		qsel = MT_QSEL_MGMT;
+-
+ 	tx_info->info = FIELD_PREP(MT_TXD_INFO_QSEL, qsel) |
+ 			MT_TXD_INFO_80211;
+ 
+--- a/mt76x02_usb_core.c
++++ b/mt76x02_usb_core.c
+@@ -69,7 +69,6 @@ int mt76x02u_tx_prepare_skb(struct mt76_
+ 	struct mt76x02_dev *dev = container_of(mdev, struct mt76x02_dev, mt76);
+ 	int pid, len = tx_info->skb->len, ep = dev->mphy.q_tx[qid]->ep;
+ 	struct mt76x02_txwi *txwi;
+-	bool ampdu = IEEE80211_SKB_CB(tx_info->skb)->flags & IEEE80211_TX_CTL_AMPDU;
+ 	enum mt76_qsel qsel;
+ 	u32 flags;
+ 	int err;
+@@ -91,7 +90,7 @@ int mt76x02u_tx_prepare_skb(struct mt76_
+ 
+ 	txwi->pktid = pid;
+ 
+-	if ((mt76_is_skb_pktid(pid) && ampdu) || ep == MT_EP_OUT_HCCA)
++	if (ep == MT_EP_OUT_HCCA)
+ 		qsel = MT_QSEL_MGMT;
+ 	else
+ 		qsel = MT_QSEL_EDCA;

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 18:12:54 -0800
+Subject: [PATCH] wifi: mt76: mt76x2u, mt76x0u: reset the device when resume
+ fails
+
+When the hardware init fails on resume, mt76x2u and mt76x0u free their
+USB queues with mt76u_queues_deinit(). The device stays registered with
+mac80211 though, which resumes it next and transmits, and the tx worker
+then dereferences the freed URB pointers:
+
+  mt76x2u 3-10:1.0: error: MCU resp evt:9 seq:1-0
+  Oops: general protection fault, kernel NULL pointer dereference 0x88
+  RIP: 0010:mt76u_tx_queue_skb+0xbe/0x1f0 [mt76_usb]
+   mt76_txq_schedule_pending_wcid+0x207/0x2c0 [mt76]
+   mt76_txq_schedule_pending+0x146/0x1c0 [mt76]
+   mt76_tx_worker+0x27/0x180 [mt76]
+
+Keep the queues and queue a USB reset instead. The reset unbinds the
+driver, which frees them while unregistering, and probes the device
+again.
+
+Tested on an MT7612U by making the init fail during a pm_test=devices
+suspend cycle: the device was reset, probed again and reassociated, with
+no oops. mt76x0u is not tested.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Fixes: ff69c75ee539 ("mt76x0: usb files")
+Link: https://github.com/openwrt/mt76/issues/1121
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x0/usb.c
++++ b/mt76x0/usb.c
+@@ -335,7 +335,14 @@ static int __maybe_unused mt76x0_resume(
+ 
+ 	return 0;
+ err:
+-	mt76x0u_cleanup(dev);
++	/* The device stays registered with mac80211, which resumes it
++	 * next and sends frames, so the queues must not be freed here.
++	 * Reset the device instead: that unbinds the driver, which frees
++	 * them, and probes it again.
++	 */
++	dev_err(dev->mt76.dev, "resume failed (%d), resetting the device\n",
++		ret);
++	usb_queue_reset_device(usb_intf);
+ 	return ret;
+ }
+ 
+--- a/mt76x2/usb.c
++++ b/mt76x2/usb.c
+@@ -153,7 +153,14 @@ static int __maybe_unused mt76x2u_resume
+ 	return 0;
+ 
+ err:
+-	mt76x2u_cleanup(dev);
++	/* The device stays registered with mac80211, which resumes it
++	 * next and sends frames, so the queues must not be freed here.
++	 * Reset the device instead: that unbinds the driver, which frees
++	 * them, and probes it again.
++	 */
++	dev_err(dev->mt76.dev, "resume failed (%d), resetting the device\n",
++		err);
++	usb_queue_reset_device(intf);
+ 	return err;
+ }
+ 

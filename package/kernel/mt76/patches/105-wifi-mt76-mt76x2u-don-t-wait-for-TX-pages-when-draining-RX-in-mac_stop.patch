@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 18:12:54 -0800
+Subject: [PATCH] wifi: mt76: mt76x2u: don't wait for TX pages when draining RX
+ in mac_stop
+
+mt76x2u_mac_stop() disables TX and RX and then waits for the RX page
+counts to clear, reading 0x0430, 0x0a30 and 0x0a34 every 50 ms for up to
+200 rounds. It checks every bit of 0x0a30 and 0x0a34, but the TX page
+counts checked just above live there too (0x0a30 bits 7:0, 0x0a34 bits
+31:24 and 15:8, as in the vendor driver). TX is already disabled at this
+point, so TX pages still queued never drain, and the loop then always
+runs to its limit: 10 seconds with the MAC stopped. A reporter's
+MT7612U read 0x0a30 = 0x37 throughout, and stalled for about 14 seconds
+after every off-channel scan, as the channel calibration that follows a
+scan calls mt76x2u_mac_stop().
+
+Leave the TX counts out of the RX check. Also poll every 1-2 ms instead
+of every 50 ms: the loop still needs 11 clean reads before it gives up
+waiting, which took at least 550 ms even when nothing was queued, and
+the limit drops to well under a second if a count never clears.
+
+On an MT7612U whose counts clear, mt76x2u_mac_stop() now takes 250-290
+ms instead of 715 ms. That card never left TX pages behind, so the
+masking was not tested against a stuck count.
+
+Fixes: ee676cd5017c ("mt76: add driver code for MT76x2u based devices")
+Link: https://github.com/openwrt/mt76/issues/1144
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x2/usb_mac.c
++++ b/mt76x2/usb_mac.c
+@@ -147,14 +147,16 @@ int mt76x2u_mac_stop(struct mt76x02_dev
+ 		mt76_clear(dev, MT_BBP(CORE, 4), BIT(0));
+ 	}
+ 
+-	/* page count on RxQ */
++	/* page count on RxQ, without the TxQ counts checked above: TX is
++	 * disabled by now, so TX pages left in the queue never drain.
++	 */
+ 	for (i = 0; i < 200; i++) {
+ 		if (!(mt76_rr(dev, 0x0430) & 0x00ff0000) &&
+-		    !(mt76_rr(dev, 0x0a30) & 0xffffffff) &&
+-		    !(mt76_rr(dev, 0x0a34) & 0xffffffff) &&
++		    !(mt76_rr(dev, 0x0a30) & 0xffffff00) &&
++		    !(mt76_rr(dev, 0x0a34) & 0x00ff00ff) &&
+ 		    ++count > 10)
+ 			break;
+-		msleep(50);
++		usleep_range(1000, 2000);
+ 	}
+ 
+ 	if (!mt76_poll(dev, MT_MAC_STATUS, MT_MAC_STATUS_RX, 0, 2000))
