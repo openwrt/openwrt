@@ -1,4 +1,4 @@
-From 3dbc8a1669b254cdee5823c8c154138ef0950b40 Mon Sep 17 00:00:00 2001
+From 881be193ac56289984367d31d5661da81492365b Mon Sep 17 00:00:00 2001
 From: Anders Kaseorg <andersk@mit.edu>
 Date: Wed, 21 Oct 2026 22:31:00 +0000
 Subject: don't misparse protected action frames as ADDBA requests
@@ -17,10 +17,11 @@ the third one is never transmitted. (Once more than txq_limit frames
 have accumulated there, ieee80211_stop_queue() would even be called
 with queue -1.)
 
-Skip protected frames. With PMF, ADDBA requests are protected anyway,
-and mac80211 sends them with ieee80211_tx_skb_tid(), which already
-selects the queue for the TID. Also don't use an invalid TID's -1 as a
-queue index.
+Skip protected frames in utils_addba_req_tid(). With PMF, ADDBA
+requests are protected anyway, and mac80211 sends them with
+ieee80211_tx_skb_tid(), which already selects the queue for the TID.
+Also don't return a TSPEC TID (8-15), for which utils_tid_to_ac() has
+no AC and the callers would use its -1 as a queue index.
 
 Seen on a WRT3200ACM (88W8964) with PMF: of the router's ADDBA requests
 and SA Query requests to each station, the one with PN 3 was never
@@ -28,78 +29,34 @@ sent, and frames accumulated in txq[4].
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: Anders Kaseorg <andersk@mit.edu>
+(moved checks into utils_addba_req_tid() to match upstream changes)
+Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 ---
- hif/pcie/8864/tx.c     | 8 +++++++-
- hif/pcie/8964/tx_ndp.c | 8 +++++++-
- hif/pcie/8997/tx.c     | 8 +++++++-
- 3 files changed, 21 insertions(+), 3 deletions(-)
+ utils.h | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
 
---- a/hif/pcie/8864/tx.c
-+++ b/hif/pcie/8864/tx.c
-@@ -717,13 +717,19 @@ void pcie_8864_tx_xmit(struct ieee80211_
- 	if (mgmtframe) {
- 		u16 capab;
+--- a/utils.h
++++ b/utils.h
+@@ -56,13 +56,20 @@ static inline bool utils_is_crypted(stru
+ static inline int utils_addba_req_tid(const struct ieee80211_mgmt *mgmt)
+ {
+ 	const u8 *act = &mgmt->u.action.category;
++	int tid;
  
-+		/* The body of a protected frame starts with its CCMP
-+		 * header (or is encrypted). mac80211 queues ADDBA requests
-+		 * on the right AC anyway.
-+		 */
- 		if (unlikely(ieee80211_is_action(wh->frame_control) &&
-+			     !ieee80211_has_protected(wh->frame_control) &&
- 			     mgmt->u.action.category == WLAN_CATEGORY_BACK &&
- 			     mgmt->u.action.action_code ==
- 			     WLAN_ACTION_ADDBA_REQ)) {
- 			capab = le16_to_cpu(mgmt->u.action.addba_req.capab);
- 			tid = (capab & IEEE80211_ADDBA_PARAM_TID_MASK) >> 2;
--			index = utils_tid_to_ac(tid);
-+			if (tid < IEEE80211_FIRST_TSPEC_TSID)
-+				index = utils_tid_to_ac(tid);
- 		}
- 	}
++	/* The body of a protected frame starts with its CCMP header (or is
++	 * encrypted). mac80211 queues ADDBA requests on the right AC anyway.
++	 */
+ 	if (!ieee80211_is_action(mgmt->frame_control) ||
++	    ieee80211_has_protected(mgmt->frame_control) ||
+ 	    act[0] != WLAN_CATEGORY_BACK || act[1] != WLAN_ACTION_ADDBA_REQ)
+ 		return -1;
  
---- a/hif/pcie/8964/tx_ndp.c
-+++ b/hif/pcie/8964/tx_ndp.c
-@@ -549,13 +549,19 @@ void pcie_tx_xmit_ndp(struct ieee80211_h
- 	if (mgmtframe) {
- 		u16 capab;
+-	return FIELD_GET(IEEE80211_ADDBA_PARAM_TID_MASK,
+-			 get_unaligned_le16(act + 3));
++	tid = FIELD_GET(IEEE80211_ADDBA_PARAM_TID_MASK,
++			get_unaligned_le16(act + 3));
++
++	return tid < IEEE80211_FIRST_TSPEC_TSID ? tid : -1;
+ }
  
-+		/* The body of a protected frame starts with its CCMP
-+		 * header (or is encrypted). mac80211 queues ADDBA requests
-+		 * on the right AC anyway.
-+		 */
- 		if (unlikely(ieee80211_is_action(wh->frame_control) &&
-+			     !ieee80211_has_protected(wh->frame_control) &&
- 			     mgmt->u.action.category == WLAN_CATEGORY_BACK &&
- 			     mgmt->u.action.action_code ==
- 			     WLAN_ACTION_ADDBA_REQ)) {
- 			capab = le16_to_cpu(mgmt->u.action.addba_req.capab);
- 			tid = (capab & IEEE80211_ADDBA_PARAM_TID_MASK) >> 2;
--			index = utils_tid_to_ac(tid);
-+			if (tid < IEEE80211_FIRST_TSPEC_TSID)
-+				index = utils_tid_to_ac(tid);
- 		}
- 
- 		if (ieee80211_is_probe_req(wh->frame_control) ||
---- a/hif/pcie/8997/tx.c
-+++ b/hif/pcie/8997/tx.c
-@@ -669,13 +669,19 @@ void pcie_8997_tx_xmit(struct ieee80211_
- 	if (mgmtframe) {
- 		u16 capab;
- 
-+		/* The body of a protected frame starts with its CCMP
-+		 * header (or is encrypted). mac80211 queues ADDBA requests
-+		 * on the right AC anyway.
-+		 */
- 		if (unlikely(ieee80211_is_action(wh->frame_control) &&
-+			     !ieee80211_has_protected(wh->frame_control) &&
- 			     mgmt->u.action.category == WLAN_CATEGORY_BACK &&
- 			     mgmt->u.action.action_code ==
- 			     WLAN_ACTION_ADDBA_REQ)) {
- 			capab = le16_to_cpu(mgmt->u.action.addba_req.capab);
- 			tid = (capab & IEEE80211_ADDBA_PARAM_TID_MASK) >> 2;
--			index = utils_tid_to_ac(tid);
-+			if (tid < IEEE80211_FIRST_TSPEC_TSID)
-+				index = utils_tid_to_ac(tid);
- 		}
- 	}
- 
+ static inline int utils_tid_to_ac(u8 tid)

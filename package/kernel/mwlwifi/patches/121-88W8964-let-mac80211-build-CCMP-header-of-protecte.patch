@@ -22,18 +22,21 @@ WRT3200ACM and WRT32X (kaloz/mwlwifi#389).
 The vendor driver for this chip builds the CCMP header of these frames
 on the host. Do the same by setting IEEE80211_KEY_FLAG_GENERATE_IV_MGMT,
 and don't reserve a second gap for frames that already carry the
-header.
+header. Do the same for CCMP-256, GCMP and GCMP-256, which only the
+88W8964 offloads and which leave the same gap otherwise.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: Anders Kaseorg <andersk@mit.edu>
+(also set IEEE80211_KEY_FLAG_GENERATE_IV_MGMT for CCMP-256 and GCMP)
+Signed-off-by: Stefan Kalscheuer <stefan@stklcode.de>
 ---
  hif/pcie/dev.h | 8 +++++++-
- mac80211.c     | 7 +++++++
- 2 files changed, 14 insertions(+), 1 deletion(-)
+ mac80211.c     | 14 ++++++++++++++
+ 2 files changed, 21 insertions(+), 1 deletion(-)
 
 --- a/hif/pcie/dev.h
 +++ b/hif/pcie/dev.h
-@@ -790,6 +790,7 @@ static inline void pcie_tx_encapsulate_f
+@@ -787,6 +787,7 @@ static inline void pcie_tx_encapsulate_f
  					     struct sk_buff *skb,
  					     struct ieee80211_key_conf *k_conf)
  {
@@ -41,7 +44,7 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  	int head_pad = 0;
  	int data_pad = 0;
  
-@@ -803,7 +804,12 @@ static inline void pcie_tx_encapsulate_f
+@@ -800,7 +801,12 @@ static inline void pcie_tx_encapsulate_f
  	 */
  
  	if (k_conf) {
@@ -57,8 +60,8 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  		case WLAN_CIPHER_SUITE_WEP40:
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -530,6 +530,13 @@ static int mwl_mac80211_set_key(struct i
- 			encr_type = ENCR_TYPE_AES;
+@@ -564,15 +564,29 @@ static int mwl_mac80211_set_key(struct i
+ 			encr_type = ENCR_TYPE_CCMP;
  			if (priv->chip_type != MWL8964)
  				key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
 +			else
@@ -68,6 +71,22 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 +				 */
 +				key->flags |=
 +					IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
- 		} else if (key->cipher == WLAN_CIPHER_SUITE_TKIP) {
- 			if (priv->chip_type != MWL8964)
- 				key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIC | IEEE80211_KEY_FLAG_GENERATE_IV;
+ 			break;
++		/* Only the 88W8964 offloads the following ciphers. As with
++		 * CCMP, let mac80211 build the header of protected
++		 * management frames.
++		 */
+ 		case WLAN_CIPHER_SUITE_CCMP_256:
+ 			encr_type = ENCR_TYPE_CCMP_256;
++			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
+ 			break;
+ 		case WLAN_CIPHER_SUITE_GCMP:
+ 			encr_type = ENCR_TYPE_GCMP;
++			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
+ 			break;
+ 		case WLAN_CIPHER_SUITE_GCMP_256:
+ 			encr_type = ENCR_TYPE_GCMP_256;
++			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
+ 			break;
+ 		case WLAN_CIPHER_SUITE_TKIP:
+ 			encr_type = ENCR_TYPE_TKIP;
