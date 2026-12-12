@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: net: phy: qca81xx: support the first PHY LED
+
+Select the LED function of PHY pad 2 when LED0 is registered. Support
+manual brightness and netdev hardware control without changing polarity
+or the other LED outputs.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/phy/qca81xx.c
++++ b/drivers/net/phy/qca81xx.c
+@@ -2,6 +2,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/delay.h>
+ #include <linux/iopoll.h>
++#include <linux/leds.h>
+ #include <linux/module.h>
+ #include <linux/phy.h>
+ 
+@@ -75,6 +76,123 @@
+ out:
+ 	mutex_unlock(&bus->mdio_lock);
+ 	return ret;
++}
++
++#define QCA81XX_LED0_PAD_CFG		0x402000
++#define QCA81XX_PAD_FUNC		GENMASK(5, 2)
++#define QCA81XX_PAD_FUNC_LED		FIELD_PREP(QCA81XX_PAD_FUNC, 1)
++#define QCA81XX_LED0_CTRL		0x8078
++#define QCA81XX_LED0_FORCE		0x8079
++#define QCA81XX_LED0_FORCE_EN		BIT(15)
++#define QCA81XX_LED0_FORCE_MODE		GENMASK(14, 13)
++#define QCA81XX_LED0_FORCE_ON		FIELD_PREP(QCA81XX_LED0_FORCE_MODE, 1)
++#define QCA81XX_LED_HS_CTRL		0x807a
++
++static const struct {
++	enum led_trigger_netdev_modes mode;
++	u16 pattern;
++	u16 high_speed;
++} qca81xx_led0_modes[] = {
++	{ TRIGGER_NETDEV_LINK_10,	BIT(4),	0 },
++	{ TRIGGER_NETDEV_LINK_100,	BIT(5),	0 },
++	{ TRIGGER_NETDEV_LINK_1000,	BIT(6),	0 },
++	{ TRIGGER_NETDEV_LINK_2500,	BIT(15), 0 },
++	{ TRIGGER_NETDEV_LINK_5000,	0,	BIT(1) },
++	{ TRIGGER_NETDEV_LINK_10000,	0,	BIT(7) },
++	{ TRIGGER_NETDEV_RX,		BIT(9),	0 },
++	{ TRIGGER_NETDEV_TX,		BIT(10), 0 },
++};
++
++static int qca81xx_led_init(struct phy_device *phydev)
++{
++	struct phy_led *led;
++
++	list_for_each_entry(led, &phydev->leds, list) {
++		if (!led->index)
++			return qca81xx_ahb_modify(phydev, QCA81XX_LED0_PAD_CFG,
++						  QCA81XX_PAD_FUNC, QCA81XX_PAD_FUNC_LED);
++	}
++	return 0;
++}
++
++static int qca81xx_led_brightness_set(struct phy_device *phydev, u8 index,
++				      enum led_brightness brightness)
++{
++	if (index)
++		return -EOPNOTSUPP;
++
++	return phy_modify_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED0_FORCE,
++			      QCA81XX_LED0_FORCE_EN | QCA81XX_LED0_FORCE_MODE,
++			      QCA81XX_LED0_FORCE_EN | (brightness ? QCA81XX_LED0_FORCE_ON : 0));
++}
++
++static int qca81xx_led_hw_is_supported(struct phy_device *phydev, u8 index,
++				       unsigned long rules)
++{
++	unsigned long supported = 0;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(qca81xx_led0_modes); i++)
++		supported |= BIT(qca81xx_led0_modes[i].mode);
++
++	return index || (rules & ~supported) ? -EOPNOTSUPP : 0;
++}
++
++static int qca81xx_led_hw_control_set(struct phy_device *phydev, u8 index,
++				      unsigned long rules)
++{
++	u16 pattern = 0, high_speed = 0, mask = 0, hs_mask = 0;
++	int i, ret;
++
++	ret = qca81xx_led_hw_is_supported(phydev, index, rules);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(qca81xx_led0_modes); i++) {
++		mask |= qca81xx_led0_modes[i].pattern;
++		hs_mask |= qca81xx_led0_modes[i].high_speed;
++		if (rules & BIT(qca81xx_led0_modes[i].mode)) {
++			pattern |= qca81xx_led0_modes[i].pattern;
++			high_speed |= qca81xx_led0_modes[i].high_speed;
++		}
++	}
++	ret = phy_modify_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED0_CTRL, mask, pattern);
++	if (ret)
++		return ret;
++	ret = phy_modify_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED_HS_CTRL, hs_mask, high_speed);
++	if (ret)
++		return ret;
++
++	return phy_clear_bits_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED0_FORCE, QCA81XX_LED0_FORCE_EN);
++}
++
++static int qca81xx_led_hw_control_get(struct phy_device *phydev, u8 index,
++				      unsigned long *rules)
++{
++	int force, pattern, high_speed, i;
++
++	if (index)
++		return -EOPNOTSUPP;
++
++	force = phy_read_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED0_FORCE);
++	if (force < 0)
++		return force;
++	if (force & QCA81XX_LED0_FORCE_EN)
++		return -EINVAL;
++	pattern = phy_read_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED0_CTRL);
++	if (pattern < 0)
++		return pattern;
++	high_speed = phy_read_mmd(phydev, MDIO_MMD_AN, QCA81XX_LED_HS_CTRL);
++	if (high_speed < 0)
++		return high_speed;
++
++	*rules = 0;
++	for (i = 0; i < ARRAY_SIZE(qca81xx_led0_modes); i++)
++		if ((pattern & qca81xx_led0_modes[i].pattern) ||
++		    (high_speed & qca81xx_led0_modes[i].high_speed))
++			*rules |= BIT(qca81xx_led0_modes[i].mode);
++
++	return 0;
+ }
+ 
+ static int qca81xx_clock_pair_reset(struct phy_device *phydev, u32 first,
+@@ -416,7 +534,15 @@
+ 	ret = qca81xx_e2s_rate(phydev, E2S_RX_CMD, 3, 4, 0);
+ 	if (ret)
+ 		return ret;
+-	return qca81xx_enable_data_clocks(phydev);
++	ret = qca81xx_enable_data_clocks(phydev);
++	if (ret)
++		return ret;
++
++	ret = qca81xx_led_init(phydev);
++	if (ret)
++		phydev_warn(phydev, "failed to configure LED0 pad: %d\n", ret);
++
++	return 0;
+ }
+ 
+ static int qca81xx_config_aneg(struct phy_device *phydev)
+@@ -451,6 +577,10 @@
+ 		.config_init = qca81xx_config_init,
+ 		.get_features = genphy_c45_pma_read_abilities,
+ 		.config_aneg = qca81xx_config_aneg,
++		.led_brightness_set = qca81xx_led_brightness_set,
++		.led_hw_is_supported = qca81xx_led_hw_is_supported,
++		.led_hw_control_set = qca81xx_led_hw_control_set,
++		.led_hw_control_get = qca81xx_led_hw_control_get,
+ 		.read_status = qca81xx_read_status,
+ 		.suspend = genphy_c45_pma_suspend,
+ 		.resume = genphy_c45_pma_resume,

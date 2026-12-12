@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: ethernet: qcom: ppe: use IPQ5424 RX fill size register
+
+IPQ5424 programs the RX fill ring size via the register at ring offset
+0x10. The existing driver writes the legacy offset 0x0c for all SoCs.
+
+On DR5424S with a 2048-entry host RX fill ring, a sustained receive
+test stopped with the RX fill consumer at 0xfff and the RX buffer size
+error asserted. The legacy register held 0x800 while the IPQ5424 size
+register was zero.
+
+Select the IPQ5424 register only for IPQ5424. Leave the RX descriptor
+ring and the other SoCs unchanged.
+
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
+@@ -674,8 +674,11 @@ static void edma_cfg_rx_fill_ring_configure(struct edma_rxfill_ring *rxfill_ring)
+ 	regmap_write(regmap, reg, (u32)(rxfill_ring->dma & EDMA_RING_DMA_MASK));
+ 
+ 	ring_sz = rxfill_ring->count & EDMA_RXFILL_RING_SIZE_MASK;
+-	reg = EDMA_BASE_OFFSET + EDMA_REG_RXFILL_RING_SIZE(rxfill_ring->ring_id);
+-	regmap_write(regmap, reg, ring_sz);
++	if (ppe_dev->type == IPQ5424_PPE)
++		reg = EDMA_REG_RXFILL_BUFFER1_SIZE(rxfill_ring->ring_id);
++	else
++		reg = EDMA_REG_RXFILL_RING_SIZE(rxfill_ring->ring_id);
++	regmap_write(regmap, EDMA_BASE_OFFSET + reg, ring_sz);
+ 
+ 	edma_rx_alloc_buffer(rxfill_ring, rxfill_ring->count - 1);
+ }

@@ -1,0 +1,500 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: net: phy: add QCA81xx USXGMII support
+
+Add the QCA81xx PHY driver used by the DR5424S. Wait for the XPCS
+autonegotiation completion bit at 2.5 Gbps, clear the latch and let
+the link settle before retiming the Ethernet data path.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/phy/Kconfig
++++ b/drivers/net/phy/Kconfig
+@@ -544,4 +544,9 @@
+ 	  the Reduced Gigabit Media Independent Interface(RGMII) between
+ 	  Ethernet physical media devices and the Gigabit Ethernet controller.
+ 
++config QCA81XX_PHY
++	tristate "Qualcomm QCA81xx PHY"
++	help
++	  Support the Qualcomm QCA81xx Clause 45 copper PHY.
++
+ endif # PHYLIB
+--- a/drivers/net/phy/Makefile
++++ b/drivers/net/phy/Makefile
+@@ -110,3 +110,5 @@
+ obj-$(CONFIG_TERANETICS_PHY)	+= teranetics.o
+ obj-$(CONFIG_VITESSE_PHY)	+= vitesse.o
+ obj-$(CONFIG_XILINX_GMII2RGMII) += xilinx_gmii2rgmii.o
++
++obj-$(CONFIG_QCA81XX_PHY)	+= qca81xx.o
+--- /dev/null
++++ b/drivers/net/phy/qca81xx.c
+@@ -0,0 +1,467 @@
++// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/phy.h>
++
++#define QCA81XX_PHY_ID		0x004dd1c0
++#define QCA81XX_PCS_OFFSET	1
++#define QCA81XX_AHB_OFFSET	2
++
++#define COPPER_CONTROL		0x10
++#define COPPER_STATUS		0x11
++#define COPPER_SPEED		GENMASK(9, 7)
++#define COPPER_LINK		BIT(10)
++#define COPPER_FULL_DUPLEX	BIT(13)
++#define COPPER_AUTO_RESET	BIT(3)
++#define COPPER_FIFO_CONTROL	0x19
++#define COPPER_FIFO_ENABLE	GENMASK(1, 0)
++
++#define XPCS_DIG_CONTROL	0x8000
++#define XPCS_USXGMII		BIT(9)
++#define XPCS_FIFO_RESET		BIT(10)
++#define XPCS_SOFT_RESET		BIT(15)
++#define XPCS_AN_STATUS		0x8002
++#define XPCS_AN_COMPLETE	BIT(0)
++#define XPCS_AN_READY		0x2f01
++
++#define E2S_TX_CMD		0x800000
++#define E2S_RX_CMD		0x800018
++#define E2S_SRDS_RX		0x800010
++#define E2S_PHY_TX		0x800014
++#define E2S_SRDS_TX		0x800028
++#define E2S_PHY_RX		0x80002c
++#define SRDS_SYS		0x80007c
++#define SRDS_CONTROL		0x80030c
++#define EPHY_CONTROL		0x90f018
++#define CBCR_ENABLE		BIT(0)
++#define CBCR_RESET		BIT(2)
++
++struct qca81xx_priv {
++	int link_speed;
++};
++
++/* AHB access is a Clause 22 address selection followed by two halfwords. */
++static int qca81xx_ahb_modify(struct phy_device *phydev, u32 reg, u32 mask,
++			     u32 set)
++{
++	struct mii_bus *bus = phydev->mdio.bus;
++	int addr = phydev->mdio.addr + QCA81XX_AHB_OFFSET;
++	u16 low = (reg & 0xc) << 1;
++	u16 high = (((reg >> 20) & 0xf) << 1) | BIT(0);
++	int lo, hi, ret;
++	u32 val;
++
++	mutex_lock(&bus->mdio_lock);
++	ret = __mdiobus_write(bus, addr, high, (reg >> 4) & 0xffff);
++	if (ret < 0)
++		goto out;
++	udelay(100);
++	lo = __mdiobus_read(bus, addr, low);
++	if (lo < 0) {
++		ret = lo;
++		goto out;
++	}
++	hi = __mdiobus_read(bus, addr, low + 4);
++	if (hi < 0) {
++		ret = hi;
++		goto out;
++	}
++	val = (((u32)hi << 16 | lo) & ~mask) | set;
++	ret = __mdiobus_write(bus, addr, low, val & 0xffff);
++	if (!ret)
++		ret = __mdiobus_write(bus, addr, low + 4, val >> 16);
++out:
++	mutex_unlock(&bus->mdio_lock);
++	return ret;
++}
++
++static int qca81xx_clock_pair_reset(struct phy_device *phydev, u32 first,
++				   u32 second)
++{
++	int ret, release_ret;
++
++	ret = qca81xx_ahb_modify(phydev, first, CBCR_RESET, CBCR_RESET);
++	if (ret)
++		return ret;
++	if (second != first)
++		ret = qca81xx_ahb_modify(phydev, second, CBCR_RESET, CBCR_RESET);
++	fsleep(1000);
++	release_ret = qca81xx_ahb_modify(phydev, first, CBCR_RESET, 0);
++	if (!ret)
++		ret = release_ret;
++	if (second != first) {
++		release_ret = qca81xx_ahb_modify(phydev, second, CBCR_RESET, 0);
++		if (!ret)
++			ret = release_ret;
++	}
++	return ret;
++}
++
++static int qca81xx_e2s_rate(struct phy_device *phydev, u32 command,
++			   u32 source, u32 rcg, u32 div)
++{
++	int ret;
++
++	ret = qca81xx_ahb_modify(phydev, command + 4, GENMASK(10, 8) |
++				 GENMASK(4, 0), source << 8 | rcg);
++	if (ret)
++		return ret;
++	ret = qca81xx_ahb_modify(phydev, command + 8, GENMASK(3, 0), div);
++	if (ret)
++		return ret;
++	return qca81xx_ahb_modify(phydev, command, BIT(0), BIT(0));
++}
++
++static int qca81xx_xpcs_reset(struct phy_device *phydev)
++{
++	struct mii_bus *bus = phydev->mdio.bus;
++	int pcs = phydev->mdio.addr + QCA81XX_PCS_OFFSET;
++	int val, ret;
++
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_PCS, XPCS_DIG_CONTROL,
++				 XPCS_USXGMII | XPCS_SOFT_RESET,
++				 XPCS_USXGMII | XPCS_SOFT_RESET);
++	if (ret < 0)
++		return ret;
++	ret = read_poll_timeout(mdiobus_c45_read, val,
++				val < 0 || !(val & XPCS_SOFT_RESET), 1000, 200000,
++				false, bus, pcs, MDIO_MMD_PCS, XPCS_DIG_CONTROL);
++	return ret ? ret : min(val, 0);
++}
++
++static const u32 qca81xx_data_clocks[] = {
++	E2S_SRDS_RX, E2S_SRDS_TX, E2S_PHY_TX, E2S_PHY_RX,
++};
++
++static int qca81xx_enable_data_clocks(struct phy_device *phydev)
++{
++	int ret, i;
++
++	for (i = 0; i < ARRAY_SIZE(qca81xx_data_clocks); i++) {
++		ret = qca81xx_ahb_modify(phydev, qca81xx_data_clocks[i],
++					 CBCR_ENABLE, CBCR_ENABLE);
++		if (ret)
++			return ret;
++	}
++	fsleep(10000);
++	return 0;
++}
++
++static int qca81xx_fix_speed(struct phy_device *phydev, int speed)
++{
++	struct mii_bus *bus = phydev->mdio.bus;
++	int pcs = phydev->mdio.addr + QCA81XX_PCS_OFFSET;
++	int val, ret;
++	u32 rcg, div;
++
++	switch (speed) {
++	case SPEED_100:
++		rcg = 4;
++		div = 4;
++		break;
++	case SPEED_1000:
++		rcg = 4;
++		div = 0;
++		break;
++	case SPEED_2500:
++		rcg = 1;
++		div = 3;
++		break;
++	case SPEED_5000:
++		rcg = 1;
++		div = 1;
++		break;
++	case SPEED_10000:
++		rcg = 1;
++		div = 0;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	ret = qca81xx_xpcs_reset(phydev);
++	if (ret)
++		return ret;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_VEND2, MDIO_CTRL1,
++				 MDIO_AN_CTRL1_ENABLE | MDIO_AN_CTRL1_RESTART,
++				 MDIO_AN_CTRL1_ENABLE | MDIO_AN_CTRL1_RESTART);
++	if (ret < 0)
++		return ret;
++	ret = read_poll_timeout(mdiobus_c45_read, val,
++				val < 0 || (speed == SPEED_2500 ?
++				val & XPCS_AN_COMPLETE :
++				(val & XPCS_AN_READY) == XPCS_AN_READY),
++				10000, 2000000, false, bus, pcs, MDIO_MMD_VEND2,
++				XPCS_AN_STATUS);
++	if (ret || val < 0)
++		return ret ? ret : val;
++
++	if (speed == SPEED_2500) {
++		/* Clear the completion latch before retiming the data path. */
++		ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_VEND2,
++					XPCS_AN_STATUS, XPCS_AN_COMPLETE, 0);
++		if (ret < 0)
++			return ret;
++		fsleep(10000);
++	}
++
++	ret = qca81xx_e2s_rate(phydev, E2S_TX_CMD, 4, rcg, div);
++	if (ret)
++		return ret;
++	ret = qca81xx_e2s_rate(phydev, E2S_RX_CMD, 3, rcg, div);
++	if (ret)
++		return ret;
++
++	/* Keep the copper transmitter in reset while starting the data clocks. */
++	ret = qca81xx_ahb_modify(phydev, E2S_PHY_TX, CBCR_RESET, CBCR_RESET);
++	if (ret)
++		return ret;
++	ret = qca81xx_enable_data_clocks(phydev);
++	if (!ret)
++		ret = qca81xx_clock_pair_reset(phydev, E2S_SRDS_RX, E2S_SRDS_TX);
++	if (ret) {
++		qca81xx_ahb_modify(phydev, E2S_PHY_TX, CBCR_RESET, 0);
++		return ret;
++	}
++	ret = qca81xx_clock_pair_reset(phydev, E2S_PHY_TX, E2S_PHY_RX);
++	if (ret)
++		return ret;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_PCS, XPCS_DIG_CONTROL,
++				 XPCS_FIFO_RESET, XPCS_FIFO_RESET);
++	if (ret < 0)
++		return ret;
++	ret = phy_clear_bits_mmd(phydev, MDIO_MMD_VEND2, COPPER_FIFO_CONTROL,
++				 COPPER_FIFO_ENABLE);
++	if (ret < 0)
++		return ret;
++	fsleep(1000);
++	return phy_set_bits_mmd(phydev, MDIO_MMD_VEND2, COPPER_FIFO_CONTROL,
++				COPPER_FIFO_ENABLE);
++}
++
++static int qca81xx_read_status(struct phy_device *phydev)
++{
++	static const int speeds[] = {
++		SPEED_UNKNOWN, SPEED_100, SPEED_1000, SPEED_10000,
++		SPEED_2500, SPEED_5000, SPEED_UNKNOWN, SPEED_UNKNOWN,
++	};
++	struct qca81xx_priv *priv = phydev->priv;
++	int status, ret;
++
++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
++		return genphy_c45_read_status(phydev);
++
++	ret = genphy_c45_read_status(phydev);
++	if (ret)
++		return ret;
++	status = phy_read_mmd(phydev, MDIO_MMD_VEND2, COPPER_STATUS);
++	if (status < 0)
++		return status;
++	phydev->link = !!(status & COPPER_LINK);
++	phydev->speed = SPEED_UNKNOWN;
++	phydev->duplex = DUPLEX_UNKNOWN;
++	if (!phydev->link) {
++		priv->link_speed = SPEED_UNKNOWN;
++		return 0;
++	}
++
++	phydev->speed = speeds[FIELD_GET(COPPER_SPEED, status)];
++	phydev->duplex = status & COPPER_FULL_DUPLEX ? DUPLEX_FULL : DUPLEX_HALF;
++	if (phydev->speed == SPEED_UNKNOWN) {
++		phydev->link = false;
++		return 0;
++	}
++	if (priv->link_speed == phydev->speed)
++		return 0;
++
++	ret = qca81xx_fix_speed(phydev, phydev->speed);
++	if (ret) {
++		if (ret != -ETIMEDOUT)
++			return ret;
++		phydev->link = false;
++		return 0;
++	}
++	priv->link_speed = phydev->speed;
++	phydev_dbg(phydev, "E2S configured for %d Mbps\n", phydev->speed);
++	return 0;
++}
++
++static int qca81xx_analog_init(struct phy_device *phydev)
++{
++	static const struct { u16 devad, reg, mask, val; } tune[] = {
++		{ MDIO_MMD_PCS, 0xa04a, BIT(2), 0 },
++		{ MDIO_MMD_PCS, 0xa056, BIT(7), BIT(7) },
++		{ MDIO_MMD_PCS, 0xa016, BIT(13), BIT(13) },
++		{ MDIO_MMD_PCS, 0xa034, BIT(14), 0 },
++		{ MDIO_MMD_PCS, 0xa101, BIT(14), 0 },
++		{ MDIO_MMD_PCS, 0xa02a, BIT(2), BIT(2) },
++		{ MDIO_MMD_PMAPMD, 0x801b, BIT(3), BIT(3) },
++		{ MDIO_MMD_PCS, 0xa015, BIT(5) | GENMASK(15, 13), BIT(5) | 0xc000 },
++	};
++	static const struct { u16 reg, val; } indirect[] = {
++		{ 0x0580, 0x0040 }, { 0x2180, 0x1132 }, { 0x2280, 0x2136 },
++		{ 0x2f80, 0x6878 }, { 0x3080, 0x6868 }, { 0x4d80, 0x2023 },
++		{ 0x4e80, 0x2020 },
++	};
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(tune); i++) {
++		ret = phy_modify_mmd(phydev, tune[i].devad, tune[i].reg,
++				     tune[i].mask, tune[i].val);
++		if (ret < 0)
++			return ret;
++	}
++	for (i = 0; i < ARRAY_SIZE(indirect); i++) {
++		ret = phy_write_mmd(phydev, MDIO_MMD_VEND2, 0x1d, indirect[i].reg);
++		if (ret < 0)
++			return ret;
++		ret = phy_write_mmd(phydev, MDIO_MMD_VEND2, 0x1e, indirect[i].val);
++		if (ret < 0)
++			return ret;
++	}
++	return 0;
++}
++
++static int qca81xx_pma_reset(struct phy_device *phydev)
++{
++	int ret, clear_ret;
++
++	ret = phy_set_bits_mmd(phydev, MDIO_MMD_VEND2, COPPER_CONTROL,
++				COPPER_AUTO_RESET);
++	if (ret < 0)
++		return ret;
++	ret = genphy_c45_pma_suspend(phydev);
++	if (!ret) {
++		fsleep(10000);
++		ret = genphy_c45_pma_resume(phydev);
++		fsleep(1000);
++	}
++	clear_ret = phy_clear_bits_mmd(phydev, MDIO_MMD_VEND2, COPPER_CONTROL,
++				      COPPER_AUTO_RESET);
++	return ret ? ret : clear_ret;
++}
++
++static int qca81xx_config_init(struct phy_device *phydev)
++{
++	struct mii_bus *bus = phydev->mdio.bus;
++	int pcs = phydev->mdio.addr + QCA81XX_PCS_OFFSET;
++	struct qca81xx_priv *priv = phydev->priv;
++	int i, val, ret;
++
++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
++		return 0;
++	if (phydev->mdio.addr + QCA81XX_AHB_OFFSET >= PHY_MAX_ADDR)
++		return -EINVAL;
++	priv->link_speed = SPEED_UNKNOWN;
++	ret = qca81xx_ahb_modify(phydev, SRDS_SYS, CBCR_ENABLE, CBCR_ENABLE);
++	if (ret)
++		return ret;
++	ret = qca81xx_clock_pair_reset(phydev, SRDS_SYS, SRDS_SYS);
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(qca81xx_data_clocks); i++) {
++		ret = qca81xx_clock_pair_reset(phydev, qca81xx_data_clocks[i],
++						qca81xx_data_clocks[i]);
++		if (ret)
++			return ret;
++	}
++	ret = mdiobus_modify(bus, pcs, 0, BIT(6), 0);
++	if (ret < 0)
++		return ret;
++	fsleep(1000);
++	ret = mdiobus_modify(bus, pcs, 0, BIT(6), BIT(6));
++	if (ret < 0)
++		return ret;
++	ret = read_poll_timeout(mdiobus_c45_read, val, val < 0 || (val & BIT(7)),
++				1000, 100000, false, bus, pcs, MDIO_MMD_PMAPMD, 0x78);
++	if (ret || val < 0)
++		return ret ? ret : val;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_PMAPMD, 0x20, BIT(3), BIT(3));
++	if (ret < 0)
++		return ret;
++	ret = qca81xx_ahb_modify(phydev, E2S_SRDS_TX, CBCR_ENABLE, CBCR_ENABLE);
++	if (ret)
++		return ret;
++	ret = qca81xx_ahb_modify(phydev, SRDS_CONTROL, BIT(0), 0);
++	if (ret)
++		return ret;
++	ret = qca81xx_pma_reset(phydev);
++	if (ret)
++		return ret;
++	ret = qca81xx_analog_init(phydev);
++	if (ret)
++		return ret;
++	ret = qca81xx_xpcs_reset(phydev);
++	if (ret)
++		return ret;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_VEND2, 0x8001, 0x0109, 0x0009);
++	if (ret < 0)
++		return ret;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_VEND2, 0x8000, BIT(0), BIT(0));
++	if (ret < 0)
++		return ret;
++	ret = mdiobus_c45_modify(bus, pcs, MDIO_MMD_VEND2, MDIO_CTRL1,
++				 MDIO_AN_CTRL1_ENABLE, MDIO_AN_CTRL1_ENABLE);
++	if (ret < 0)
++		return ret;
++	ret = qca81xx_ahb_modify(phydev, EPHY_CONTROL, BIT(20), 0);
++	if (ret)
++		return ret;
++	fsleep(10000);
++	ret = qca81xx_e2s_rate(phydev, E2S_TX_CMD, 4, 4, 0);
++	if (ret)
++		return ret;
++	ret = qca81xx_e2s_rate(phydev, E2S_RX_CMD, 3, 4, 0);
++	if (ret)
++		return ret;
++	return qca81xx_enable_data_clocks(phydev);
++}
++
++static int qca81xx_config_aneg(struct phy_device *phydev)
++{
++	int ret;
++
++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
++		return genphy_c45_config_aneg(phydev);
++
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND2, MII_CTRL1000,
++			     ADVERTISE_1000FULL,
++			     linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
++					       phydev->advertising) ? ADVERTISE_1000FULL : 0);
++	if (ret < 0)
++		return ret;
++	return genphy_c45_config_aneg(phydev);
++}
++
++static int qca81xx_probe(struct phy_device *phydev)
++{
++	phydev->priv = devm_kzalloc(&phydev->mdio.dev, sizeof(struct qca81xx_priv),
++				    GFP_KERNEL);
++	return phydev->priv ? 0 : -ENOMEM;
++}
++
++static struct phy_driver qca81xx_drivers[] = {
++	{
++		PHY_ID_MATCH_EXACT(QCA81XX_PHY_ID),
++		.name = "Qualcomm QCA81xx",
++		.probe = qca81xx_probe,
++		.config_init = qca81xx_config_init,
++		.get_features = genphy_c45_pma_read_abilities,
++		.config_aneg = qca81xx_config_aneg,
++		.read_status = qca81xx_read_status,
++		.suspend = genphy_c45_pma_suspend,
++		.resume = genphy_c45_pma_resume,
++	},
++};
++module_phy_driver(qca81xx_drivers);
++
++static const struct mdio_device_id qca81xx_ids[] = {
++	{ PHY_ID_MATCH_EXACT(QCA81XX_PHY_ID) },
++	{ }
++};
++MODULE_DEVICE_TABLE(mdio, qca81xx_ids);
++
++MODULE_DESCRIPTION("Qualcomm QCA81xx Clause 45 Ethernet PHY driver");
++MODULE_LICENSE("Dual BSD/GPL");

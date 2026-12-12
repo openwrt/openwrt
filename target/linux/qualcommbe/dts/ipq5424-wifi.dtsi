@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/* Common Wi-Fi and secure WCSS nodes for Qualcomm IPQ5424 boards. */
+
+#include <dt-bindings/clock/qcom,ipq5424-gcc.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+&{/reserved-memory} {
+	q6_region: wcnss@8a900000 {
+		reg = <0x0 0x8a900000 0x0 0x02800000>;
+		no-map;
+		status = "disabled";
+	};
+
+	m3_dump: m3-dump@8d100000 {
+		reg = <0x0 0x8d100000 0x0 0x00100000>;
+		no-map;
+		status = "disabled";
+	};
+
+	q6_etr_region: q6-etr-dump@8d200000 {
+		reg = <0x0 0x8d200000 0x0 0x00100000>;
+		no-map;
+		status = "disabled";
+	};
+
+	q6_ipq5424_caldb: q6-caldb@8d300000 {
+		reg = <0x0 0x8d300000 0x0 0x00600000>;
+		no-map;
+		status = "disabled";
+	};
+
+	mlo_global_mem0: mlo-global@96d00000 {
+		reg = <0x0 0x96d00000 0x0 0x01200000>;
+		no-map;
+		status = "disabled";
+	};
+};
+
+&{/soc@0} {
+	apcs_glb: mailbox@f400004 {
+		compatible = "qcom,ipq5424-apcs-apps-global";
+		reg = <0x0 0x0f400004 0x0 0x6000>;
+		#mbox-cells = <1>;
+		status = "disabled";
+	};
+
+	qmp_tmel: mailbox@32090000 {
+		compatible = "qcom,ipq5424-tmel";
+		reg = <0x0 0x32090000 0x0 0x2000>;
+		interrupts = <GIC_SPI 126 IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&apcs_glb 20>;
+		#mbox-cells = <1>;
+		status = "disabled";
+	};
+
+	wsi: wsi {
+		status = "disabled";
+	};
+
+	q6v5_wcss: remoteproc@d100000 {
+		compatible = "qcom,ipq5424-wcss-sec-pil";
+		reg = <0x0 0x0d100000 0x0 0x4040>;
+		firmware-name = "ath12k/IPQ5424/hw1.0/q6_fw0.mbn";
+		mboxes = <&qmp_tmel 0>;
+		interrupts-extended = <&intc GIC_SPI 508 IRQ_TYPE_EDGE_RISING>,
+				      <&wcss_smp2p_in 0 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 1 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 2 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 3 IRQ_TYPE_NONE>;
+		interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
+		qcom,smem-states = <&wcss_smp2p_out 1>, <&wcss_smp2p_out 0>;
+		qcom,smem-state-names = "stop", "shutdown";
+		memory-region = <&q6_region>,
+				<&m3_dump>,
+				<&q6_etr_region>,
+				<&q6_ipq5424_caldb>,
+				<&mlo_global_mem0>;
+		qcom,bootargs_smem = <507>;
+		qcom,userpd-bootargs;
+		upd-firmware-names = "ath12k/IPQ5424/hw1.0/q6_fw1.mbn";
+		status = "disabled";
+
+		glink-edge {
+			interrupts = <GIC_SPI 500 IRQ_TYPE_EDGE_RISING>;
+			label = "rtr";
+			qcom,remote-pid = <1>;
+			mboxes = <&apcs_glb 8>;
+		};
+	};
+
+
+	wifi0: wifi@c000000 {
+		compatible = "qcom,ipq5424-wifi";
+		reg = <0x0 0x0c000000 0x0 0x01000000>;
+		clocks = <&gcc GCC_XO_CLK>;
+		clock-names = "xo";
+		qcom,rproc = <&q6v5_wcss>;
+		memory-region = <&q6_region>, <&m3_dump>,
+				<&q6_ipq5424_caldb>, <&mlo_global_mem0>;
+		memory-region-names = "q6-region", "m3-dump", "q6-caldb",
+				      "mlo-global-mem";
+		interrupts-extended = <&wcss_smp2p_in 8 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 9 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 12 IRQ_TYPE_NONE>,
+				      <&wcss_smp2p_in 11 IRQ_TYPE_NONE>,
+				      <&intc GIC_SPI 559 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 560 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 561 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 518 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 519 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 520 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 521 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 522 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 523 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 524 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 525 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 526 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 527 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 528 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 529 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 574 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 578 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 576 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 627 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 540 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 549 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 580 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 537 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 536 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 535 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 534 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 571 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 571 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 567 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 637 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 637 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 632 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 590 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 583 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 582 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 581 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 533 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 532 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 531 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 530 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 626 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 569 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 569 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 565 IRQ_TYPE_EDGE_RISING>,
+				      <&intc GIC_SPI 502 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "fatal", "ready", "spawn", "stop-ack",
+				  "misc-pulse1", "misc-latch", "sw-exception",
+				  "ce0", "ce1", "ce2", "ce3", "ce4", "ce5",
+				  "ce6", "ce7", "ce8", "ce9", "ce10", "ce11",
+				  "host2wbm-desc-feed", "host2reo-re-injection",
+				  "host2reo-command", "host2rxdma-monitor-ring1",
+				  "reo2ost-exception", "wbm2host-rx-release",
+				  "reo2host-status", "reo2host-destination-ring4",
+				  "reo2host-destination-ring3", "reo2host-destination-ring2",
+				  "reo2host-destination-ring1",
+				  "rxdma2host-monitor-destination-mac3",
+				  "rxdma2host-monitor-destination-mac2",
+				  "rxdma2host-monitor-destination-mac1",
+				  "host2rxdma-host-buf-ring-mac3",
+				  "host2rxdma-host-buf-ring-mac2",
+				  "host2rxdma-host-buf-ring-mac1",
+				  "host2tcl-input-ring4", "host2tcl-input-ring3",
+				  "host2tcl-input-ring2", "host2tcl-input-ring1",
+				  "wbm2host-tx-completions-ring4",
+				  "wbm2host-tx-completions-ring3",
+				  "wbm2host-tx-completions-ring2",
+				  "wbm2host-tx-completions-ring1",
+				  "host2tx-monitor-ring1",
+				  "txmon2host-monitor-destination-mac3",
+				  "txmon2host-monitor-destination-mac2",
+				  "txmon2host-monitor-destination-mac1", "umac-reset";
+		qcom,smem-states = <&wcss_smp2p_out 8>,
+				   <&wcss_smp2p_out 9>,
+				   <&wcss_smp2p_out 10>;
+		qcom,smem-state-names = "shutdown", "stop", "spawn";
+		status = "disabled";
+	};
+};
+
+&tlmm {
+	wsi_default_state: wsi-default-state {
+		wsi0 {
+			pins = "gpio24";
+			function = "wsi_clk";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		wsi1 {
+			pins = "gpio26";
+			function = "wsi_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		wsi2 {
+			pins = "gpio27";
+			function = "wsi_clk";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		wsi3 {
+			pins = "gpio29";
+			function = "wsi_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+};
+
+/ {
+	wcss_smp2p: wcss-smp2p {
+		compatible = "qcom,smp2p";
+		qcom,smem = <435>, <428>;
+		interrupt-parent = <&intc>;
+		interrupts = <GIC_SPI 501 IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&apcs_glb 9>;
+		qcom,local-pid = <0>;
+		qcom,remote-pid = <1>;
+		status = "disabled";
+
+		wcss_smp2p_out: master-kernel {
+			qcom,entry-name = "master-kernel";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		wcss_smp2p_in: slave-kernel {
+			qcom,entry-name = "slave-kernel";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+};

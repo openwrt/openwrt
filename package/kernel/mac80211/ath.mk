@@ -69,6 +69,7 @@ config-$(call config_package,ath11k) += ATH11K
 config-$(call config_package,ath11k-ahb) += ATH11K_AHB
 config-$(call config_package,ath11k-pci) += ATH11K_PCI
 config-$(call config_package,ath12k) += ATH12K
+config-$(CONFIG_TARGET_qualcommbe_ipq54xx) += ATH12K_AHB
 
 config-$(call config_package,ath5k) += ATH5K ATH5K_PCI
 

@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] mailbox: qcom: tmel: propagate probe errors and pair cleanup
+
+Register the controller after its interrupt is ready. On shutdown use the
+same channel private type as startup and release the underlying channel.
+
+---
+--- a/drivers/mailbox/qcom-tmel-qmp.c
++++ b/drivers/mailbox/qcom-tmel-qmp.c
+@@ -726,6 +726,9 @@
+ 	case TMEL_MSG_UID_SECBOOT_SS_TEAR_DOWN:
+ 		ret = tmel_secboot_teardown(tdev, smsg->pas_id, 0);
+ 		break;
++	default:
++		ret = -EOPNOTSUPP;
++		break;
+ 	}
+ 
+ 	mbox_chan_txdone(chan, ret);
+@@ -790,7 +793,8 @@
+  */
+ static inline void tmel_qmp_shutdown(struct mbox_chan *chan)
+ {
+-	struct qmp_device *mdev = chan->con_priv;
++	struct tmel *tdev = chan->con_priv;
++	struct qmp_device *mdev = tdev->mdev;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&mdev->tx_lock, flags);
+@@ -858,7 +862,7 @@
+ 	mdev->dev = &pdev->dev;
+ 	mdev->mcore_desc = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(mdev->mcore_desc))
+-		return ERR_PTR(-EIO);
++		return ERR_CAST(mdev->mcore_desc);
+ 
+ 	mdev->ucore_desc = mdev->mcore_desc + QMP_UCORE_DESC_OFFSET;
+ 
+@@ -894,6 +898,18 @@
+ 	return devm_mbox_controller_register(tdev->dev, &tdev->ctrl);
+ }
+ 
++static void tmel_qmp_free_channel(void *data)
++{
++	mbox_free_channel(data);
++}
++
++static void tmel_qmp_cancel_work(void *data)
++{
++	struct tmel *tdev = data;
++
++	cancel_work_sync(&tdev->twork);
++}
++
+ static inline int tmel_qmp_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
+@@ -903,11 +919,11 @@
+ 
+ 	tdev = tmel_init(pdev);
+ 	if (IS_ERR(tdev))
+-		return dev_err_probe(tdev->dev, ret, "tmel device init failed\n");
++		return dev_err_probe(&pdev->dev, PTR_ERR(tdev), "tmel device init failed\n");
+ 
+ 	mdev = qmp_init(pdev);
+ 	if (IS_ERR(mdev))
+-		return dev_err_probe(tdev->dev, ret, "qmp device init failed\n");
++		return dev_err_probe(&pdev->dev, PTR_ERR(mdev), "qmp device init failed\n");
+ 
+ 	tdev->mdev = mdev;
+ 
+@@ -915,18 +931,26 @@
+ 	if (ret)
+ 		return dev_err_probe(mdev->dev, ret, "IPC chan missing, client init failed");
+ 
+-	ret = tmel_mbox_ctrl_init(tdev);
++	ret = devm_add_action_or_reset(&pdev->dev, tmel_qmp_free_channel,
++				       mdev->mbox_chan);
+ 	if (ret)
+-		return dev_err_probe(tdev->dev, ret, "failed to register mbox controller");
++		return ret;
+ 
+ 	ret = platform_get_irq(pdev, 0);
+-	ret = devm_request_threaded_irq(tdev->dev, ret, NULL, tmel_qmp_irq_handler,
++	if (ret < 0)
++		return ret;
++
++	ret = devm_request_threaded_irq(&pdev->dev, ret, NULL, tmel_qmp_irq_handler,
+ 					IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+-					node->name, (void *)tdev);
+-	if (ret < 0)
+-		return dev_err_probe(tdev->dev, ret, "request threaded irq failed\n");
+-
+-	return ret;
++					node->name, tdev);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "request threaded irq failed\n");
++
++	ret = devm_add_action_or_reset(&pdev->dev, tmel_qmp_cancel_work, tdev);
++	if (ret)
++		return ret;
++
++	return tmel_mbox_ctrl_init(tdev);
+ }
+ 
+ static const struct of_device_id tmel_qmp_dt_match[] = {

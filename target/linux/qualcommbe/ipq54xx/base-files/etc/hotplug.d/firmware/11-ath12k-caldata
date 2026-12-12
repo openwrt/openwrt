@@ -1,0 +1,37 @@
+#!/bin/sh
+
+. /lib/functions/caldata.sh
+
+dr5424s_extract_caldata() (
+	local offset="$1" size="$(($2))" mtd tmp file="/lib/firmware/$FIRMWARE"
+
+	[ -f "$file" ] && [ "$(wc -c < "$file")" -eq "$size" ] && exit 0
+	mtd="$(find_mtd_chardev '0:ART')"
+	[ -n "$mtd" ] || caldata_die "missing ART partition"
+	tmp="$(mktemp "${file}.XXXXXX")" || exit 1
+	trap 'rm -f "$tmp"' EXIT
+	caldata_dd "$mtd" "$tmp" "$size" "$offset" &&
+		[ "$(wc -c < "$tmp")" -eq "$size" ] ||
+		caldata_die "incomplete calibration data for $FIRMWARE"
+	mv -f "$tmp" "$file"
+)
+
+case "$FIRMWARE" in
+ath12k/IPQ5424/hw1.0/cal-ahb-c000000.wifi.bin)
+	case "$(board_name)" in
+	wallys,dr5424s)
+		dr5424s_extract_caldata 0x1000 0x11000
+		;;
+	esac
+	;;
+ath12k/QCN9274/hw2.0/cal-pci-0002:01:00.0.bin)
+	case "$(board_name)" in
+	wallys,dr5424s)
+		dr5424s_extract_caldata 0x12000 0x27800
+		;;
+	esac
+	;;
+*)
+	exit 1
+	;;
+esac

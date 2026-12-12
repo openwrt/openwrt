@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Pawlik <pawlik.dan@gmail.com>
+Subject: [PATCH] net: sfp: avoid a full PHY probe on RollBall timeout
+
+Some copper modules use the same EEPROM identifiers as RollBall
+modules but do not provide the management bridge. Keep the existing
+SFP retries for slow bridges, but avoid starting a full Clause 45
+scan when a single PMA/PMD identification read already times out.
+
+Daniel Pawlik's net-next v5 posting applies the ID check to all
+RollBall probes. The suggestion and sign-off below are from that
+posting; the revision match and final retry are OpenWrt changes.
+
+Link: https://lore.kernel.org/netdev/20261125165417.3422927-1-pawlik.dan@gmail.com/
+Suggested-by: Marek Behún <kabel@kernel.org>
+Signed-off-by: Daniel Pawlik <pawlik.dan@gmail.com>
+[Alan Gao: limit the precheck to OEM SFP-10G-T rev B and always let
+ the last attempt run normal Clause 45 discovery.]
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/phy/sfp.c
++++ b/drivers/net/phy/sfp.c
+@@ -310,6 +310,7 @@
+ 	unsigned short sm_state;
+ 	unsigned char sm_fault_retries;
+ 	unsigned char sm_phy_retries;
++	bool rollball_id_precheck;
+ 
+ 	struct sfp_eeprom_id id;
+ 	unsigned int module_power_mW;
+@@ -497,6 +498,12 @@
+ 	 * burned in EEPROM. For PHY probing we need the correct one.
+ 	 */
+ 	sfp->id.base.extended_cc = SFF8024_ECC_10GBASE_T_SFI;
++}
++
++static void sfp_fixup_oem_10gt(struct sfp *sfp)
++{
++	sfp_fixup_rollball_cc(sfp);
++	sfp->rollball_id_precheck = !memcmp(sfp->id.base.vendor_rev, "B   ", 4);
+ }
+ 
+ static void sfp_quirk_2500basex(const struct sfp_eeprom_id *id,
+@@ -646,7 +653,7 @@
+ 	// OEM SFP-GE-T is a 1000Base-T module with broken TX_FAULT indicator
+ 	SFP_QUIRK_F("OEM", "SFP-GE-T", sfp_fixup_ignore_tx_fault),
+ 
+-	SFP_QUIRK_F("OEM", "SFP-10G-T", sfp_fixup_rollball_cc),
++	SFP_QUIRK_F("OEM", "SFP-10G-T", sfp_fixup_oem_10gt),
+ 	SFP_QUIRK_S("OEM", "SFP-2.5G-T", sfp_quirk_oem_2_5g),
+ 	SFP_QUIRK_S("OEM", "SFP-2.5G-BX10-D", sfp_quirk_2500basex),
+ 	SFP_QUIRK_S("OEM", "SFP-2.5G-BX10-U", sfp_quirk_2500basex),
+@@ -2175,6 +2182,7 @@
+ static int sfp_sm_probe_for_phy(struct sfp *sfp)
+ {
+ 	int err = 0;
++	int id;
+ 
+ 	switch (sfp->mdio_protocol) {
+ 	case MDIO_I2C_NONE:
+@@ -2189,6 +2197,15 @@
+ 		break;
+ 
+ 	case MDIO_I2C_ROLLBALL:
++		/* All ones is ambiguous. Always use normal C45 discovery on
++		 * the final attempt, even on the slow OEM module.
++		 */
++		if (sfp->rollball_id_precheck && sfp->sm_phy_retries > 1) {
++			id = mdiobus_c45_read(sfp->i2c_mii, SFP_PHY_ADDR_ROLLBALL,
++					      MDIO_MMD_PMAPMD, MII_PHYSID1);
++			if (id == 0xffff)
++				return -ENODEV;
++		}
+ 		err = sfp_sm_probe_phy(sfp, SFP_PHY_ADDR_ROLLBALL, true);
+ 		break;
+ 	}
+@@ -2630,6 +2647,7 @@
+ 	/* We want to drive the rate select pins that the module is using */
+ 	sfp->state_hw_drive |= sfp->rs_state_mask;
+ 
++	sfp->rollball_id_precheck = false;
+ 	if (sfp->quirk && sfp->quirk->fixup)
+ 		sfp->quirk->fixup(sfp);
+ 
