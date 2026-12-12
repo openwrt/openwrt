@@ -116,6 +116,8 @@ struct otto_stats_mib_item {
 struct otto_stats_mib_list_item {
 	const char *name;
 	struct otto_stats_mib_item item;
+	/* Left out for the CPU port */
+	bool user_port_only;
 };
 
 struct otto_stats_mib_desc {
