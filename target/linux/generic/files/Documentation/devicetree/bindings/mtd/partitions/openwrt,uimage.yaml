@@ -16,10 +16,11 @@ description: |
 
 properties:
   compatible:
-    items:
-      - enum:
-          - openwrt,uimage
-      - const: denx,uimage
+    oneOf:
+      - const: openwrt,uimage
+      - items:
+          - const: openwrt,uimage
+          - const: denx,uimage
 
   openwrt,padding:
     description: Number of padding bytes between header and data
