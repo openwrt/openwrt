@@ -699,6 +699,23 @@ END_JSON
 	print "[$json]";
 }
 
+sub image_manifest_licenses($)
+{
+	my %licenses;
+	my $file = shift;
+
+	defined $file or return;
+	open FILE, "<$file" or die "Cannot open '$file': $!\n";
+	my $packages = JSON::PP->new->decode(do { local $/; <FILE> });
+	close FILE;
+
+	foreach my $pkg (@$packages) {
+		$licenses{$pkg->{name}} = $pkg->{license} // "";
+	}
+
+	return %licenses;
+}
+
 sub image_manifest_packages($)
 {
 	my %packages;
@@ -753,11 +770,14 @@ sub dump_cyclonedxsbom_json {
 sub gen_image_cyclonedxsbom() {
 	my $pkginfo = shift @ARGV;
 	my $imgmanifest = shift @ARGV;
+	my $imglicenses = shift @ARGV;
 	my @components;
 	my %image_packages;
+	my %image_licenses;
 
 	%image_packages = image_manifest_packages($imgmanifest);
 	%image_packages or exit 1;
+	%image_licenses = image_manifest_licenses($imglicenses);
 	parse_package_metadata($pkginfo) or exit 1;
 
 	$package{"kernel"} = {
@@ -781,6 +801,7 @@ sub gen_image_cyclonedxsbom() {
 			$pkg = $package{$abimap{$name}};
 			next if !$pkg;
 		}
+		$pkg->{license} = $image_licenses{$name} if defined $image_licenses{$name};
 
 		my @licenses;
 		my @license = split(/\s+/, $pkg->{license});
@@ -905,7 +926,7 @@ Available Commands:
 	$0 source [file] 				Package source file information
 	$0 pkgaux [file]				Package auxiliary variables in makefile format
 	$0 pkgmanifestjson [file]			Package manifests in JSON format
-	$0 imgcyclonedxsbom <file> [manifest]	Image package manifest in CycloneDX SBOM JSON format
+	$0 imgcyclonedxsbom <file> [manifest] [licenses]	Image package manifest in CycloneDX SBOM JSON format
 	$0 pkgcyclonedxsbom <file>			Package manifest in CycloneDX SBOM JSON format
 	$0 license [file] 				Package license information
 	$0 licensefull [file] 			Package license information (full list)
