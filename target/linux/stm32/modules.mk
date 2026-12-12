@@ -290,6 +290,23 @@ endef
 $(eval $(call KernelPackage,stm32-timers))
 
 
+define KernelPackage/pwm-stm32
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=STM32 timer PWM support
+  DEPENDS:=@TARGET_stm32 +kmod-stm32-timers
+  KCONFIG:=CONFIG_PWM=y \
+	   CONFIG_PWM_STM32
+  FILES:=$(LINUX_DIR)/drivers/pwm/pwm-stm32.ko
+  AUTOLOAD:=$(call AutoProbe,pwm-stm32)
+endef
+
+define KernelPackage/pwm-stm32/description
+  Pulse-width modulation driver for STM32 timer peripherals.
+endef
+
+$(eval $(call KernelPackage,pwm-stm32))
+
+
 define KernelPackage/stm32-timer-trigger
   TITLE:=STM32 Timer Trigger
   KCONFIG:=CONFIG_IIO_STM32_TIMER_TRIGGER
