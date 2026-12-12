@@ -429,6 +429,25 @@
 		reset-assert-us = <100000>;
 		reset-deassert-us = <221000>;
 		compatible = "ethernet-phy-ieee802.3-c45";
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				active-low;
+				function = LED_FUNCTION_LAN;
+				color = <LED_COLOR_ID_ORANGE>;
+			};
+
+			led@1 {
+				reg = <1>;
+				active-low;
+				function = LED_FUNCTION_LAN;
+				color = <LED_COLOR_ID_GREEN>;
+			};
+		};
 	};
 
 	phy7: ethernet-phy@7 {
@@ -437,6 +456,25 @@
 		reset-assert-us = <100000>;
 		reset-deassert-us = <221000>;
 		compatible = "ethernet-phy-ieee802.3-c45";
+
+		leds {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				active-low;
+				function = LED_FUNCTION_WAN;
+				color = <LED_COLOR_ID_ORANGE>;
+			};
+
+			led@1 {
+				reg = <1>;
+				active-low;
+				function = LED_FUNCTION_WAN;
+				color = <LED_COLOR_ID_GREEN>;
+			};
+		};
 	};
 };
 
