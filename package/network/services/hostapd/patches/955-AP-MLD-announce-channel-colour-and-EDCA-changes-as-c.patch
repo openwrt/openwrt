@@ -261,7 +261,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_cleanup_cs_params(hapd);
  #endif /* NEED_AP_MLME */
 +#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
-+	hostapd_postponed_switches_start(hapd->iface->interfaces);
++	hostapd_postponed_switches_start(hapd->iface);
 +#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
  }
  
@@ -286,7 +286,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_refresh_all_iface_beacons(hapd_iface);
  	hostapd_owe_update_trans(hapd_iface);
 +#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
-+	hostapd_postponed_switches_start(hapd_iface->interfaces);
++	hostapd_postponed_switches_start(hapd_iface);
 +#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
  	return 0;
  }
@@ -378,7 +378,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* Another link of the AP MLD counts down a colour change. It takes no beacon
 + * update until the end, so a critical update of this link waits for it. */
 +static bool hostapd_mld_partner_cca(struct hostapd_data *hapd)
-+{
+ {
 +#if defined(CONFIG_IEEE80211BE) && defined(CONFIG_IEEE80211AX)
 +	struct hostapd_data *link_bss;
 +
@@ -415,7 +415,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +/* The driver aborts a colour change of the radio at the start of a channel
 + * switch, so the switch also waits for that colour change */
 +static bool hostapd_cs_waits(struct hostapd_iface *iface)
- {
++{
 +#ifdef CONFIG_IEEE80211AX
 +	if (hostapd_is_cca_in_progress(iface))
 +		return true;
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ret == -EOPNOTSUPP)
  			unsupported = true;
  
-@@ -7449,6 +7697,66 @@ void hostapd_switch_color(struct hostapd
+@@ -7449,6 +7697,78 @@ void hostapd_switch_color(struct hostapd
  			       hapd, NULL);
  }
  
@@ -608,19 +608,31 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* Each channel switch and colour change that waited for a colour change or a
-+ * channel switch that ended or for a link that stopped */
-+void hostapd_postponed_switches_start(struct hapd_interfaces *interfaces)
++static void hostapd_iface_postponed_switches_start(struct hostapd_iface *iface)
 +{
-+	size_t i, j;
++	size_t i;
 +
-+	for (i = 0; i < interfaces->count; i++) {
-+		struct hostapd_iface *iface = interfaces->iface[i];
++	for (i = 0; i < iface->num_bss; i++)
++		hostapd_postponed_cs_start(iface->bss[i]);
++	hostapd_postponed_cca_start(iface);
++}
 +
-+		for (j = 0; j < iface->num_bss; j++)
-+			hostapd_postponed_cs_start(iface->bss[j]);
-+		hostapd_postponed_cca_start(iface);
++
++/* Each channel switch and colour change that waited for a colour change or a
++ * channel switch that ended or for a link that stopped. wpa_supplicant keeps
++ * its interface in no list. */
++void hostapd_postponed_switches_start(struct hostapd_iface *iface)
++{
++	struct hapd_interfaces *interfaces = iface->interfaces;
++	size_t i;
++
++	if (!interfaces) {
++		hostapd_iface_postponed_switches_start(iface);
++		return;
 +	}
++
++	for (i = 0; i < interfaces->count; i++)
++		hostapd_iface_postponed_switches_start(interfaces->iface[i]);
 +}
 +
  #endif /* CONFIG_IEEE80211AX */
@@ -682,7 +694,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl);
  void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported);
  void hostapd_cca_abort(struct hostapd_data *hapd);
-+void hostapd_postponed_switches_start(struct hapd_interfaces *interfaces);
++void hostapd_postponed_switches_start(struct hostapd_iface *iface);
 +void hostapd_postponed_switches_drop(struct hostapd_data *hapd);
  void hostapd_bss_color_collision_change(struct hostapd_iface *iface);
  void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx);
@@ -769,7 +781,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			"freq=%d dfs=%d", freq, is_dfs);
  		hostapd_ubus_notify_csa(hapd, freq);
 +#ifdef CONFIG_IEEE80211AX
-+		hostapd_postponed_switches_start(hapd->iface->interfaces);
++		hostapd_postponed_switches_start(hapd->iface);
 +#endif /* CONFIG_IEEE80211AX */
  	} else if (hapd->iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD) {
  		/* Complete AP configuration for the first bring up. */
@@ -781,7 +793,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	hostapd_postponed_switches_drop(hapd);
 +#ifdef CONFIG_IEEE80211AX
-+	hostapd_postponed_switches_start(hapd->iface->interfaces);
++	hostapd_postponed_switches_start(hapd->iface);
 +#endif /* CONFIG_IEEE80211AX */
  }
  
@@ -791,7 +803,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hostapd_ubus_notify_bss_color(hapd);
 +#ifdef NEED_AP_MLME
-+	hostapd_postponed_switches_start(hapd->iface->interfaces);
++	hostapd_postponed_switches_start(hapd->iface);
 +#endif /* NEED_AP_MLME */
  }
  #endif  /* CONFIG_IEEE80211AX */

@@ -285,7 +285,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		if (!hostapd_csa_in_progress(hapd->iface))
 +			hapd->iface->csa_cac = 0;
  #ifdef CONFIG_IEEE80211AX
- 		hostapd_postponed_switches_start(hapd->iface->interfaces);
+ 		hostapd_postponed_switches_start(hapd->iface);
  #endif /* CONFIG_IEEE80211AX */
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c

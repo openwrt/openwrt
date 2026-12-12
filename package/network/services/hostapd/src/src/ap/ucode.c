@@ -325,7 +325,7 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 
 	hostapd_free_hapd_data(hapd);
 #if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
-	hostapd_postponed_switches_start(iface->interfaces);
+	hostapd_postponed_switches_start(iface);
 #endif
 	return 0;
 }
