@@ -1,0 +1,108 @@
+From c1ad4b9d301778d01c551ffdc8226c56b80f722a Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 22:54:31 +0100
+Subject: [PATCH] sunxi: fall back to the eMMC CID for the MAC address and
+ serial#
+
+The SID fuses are all zeros on some Theobroma Systems A31-uQ7 (Pangolin)
+modules. U-Boot then sets neither a MAC address nor a serial#. The
+vendor U-Boot derives both from the CID of the eMMC instead: the
+manufacturer ID and the product serial number.
+
+Add SUNXI_ID_FROM_EMMC_CID: when the SID holds no usable ID, use the
+eMMC CID. The CID values go in the SID words setup_environment() uses,
+so on these modules the MAC address (02:MID:PSN) and the serial# (MID as
+%08x, then the PSN) match what the vendor U-Boot gives. Modules with a
+valid SID keep their SID-based values. Enable it in pangolin_defconfig.
+
+Based on the Theobroma Systems vendor U-Boot, commits 4339646911db
+("ARM: sunxi: pangolin: base mac and serial on eMMC") and fd5e387f5017
+("ARM: sunxi: pangolin: fix mac and serial generation") by Klaus Goger.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/mach-sunxi/Kconfig |  9 +++++++++
+ board/sunxi/board.c         | 34 ++++++++++++++++++++++++++++++++++
+ configs/pangolin_defconfig  |  1 +
+ 3 files changed, 44 insertions(+)
+
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -1271,6 +1271,15 @@ config SPL_SUNXI_LED_STATUS_ACTIVE_HIGH
+ 
+ endif # SPL_SUNXI_LED_STATUS
+ 
++config SUNXI_ID_FROM_EMMC_CID
++	bool "Fall back to the eMMC CID for the MAC address and serial number"
++	depends on MMC
++	help
++	  If the SID fuses hold no usable ID, as on some Theobroma Systems
++	  A31-uQ7 (Pangolin) modules where they are all zeros, derive the
++	  MAC address(es) and serial# from the CID of the eMMC (manufacturer
++	  ID and product serial number) instead.
++
+ config SUNXI_PANGOLIN_POWER
+ 	bool "Theobroma Systems A31-uQ7 (Pangolin) power-up sequence"
+ 	depends on MACH_SUN6I && AXP221_POWER && SPL_GPIO
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -830,6 +830,35 @@ static bool get_unique_sid(unsigned int
+ 	return true;
+ }
+ 
++#ifdef CONFIG_SUNXI_ID_FROM_EMMC_CID
++/*
++ * For modules with an empty SID: fill in the words of sid[] that
++ * setup_environment() uses from the CID of the first eMMC. sid[0] gets
++ * the manufacturer ID, sid[3] the product serial number. This matches
++ * the MAC address and serial# the vendor U-Boot of the Theobroma Systems
++ * A31-uQ7 (Pangolin) uses.
++ */
++static bool get_emmc_cid_id(unsigned int *sid)
++{
++	struct mmc *mmc;
++	int i;
++
++	for (i = 0; i < 2; i++) {
++		mmc = find_mmc_device(i);
++		if (!mmc || mmc_init(mmc) || IS_SD(mmc))
++			continue;
++
++		sid[0] = mmc->cid[0] >> 24;
++		sid[1] = 0;
++		sid[2] = 0;
++		sid[3] = (mmc->cid[2] << 16) | (mmc->cid[3] >> 16);
++		return sid[3] != 0;
++	}
++
++	return false;
++}
++#endif
++
+ /*
+  * Note this function gets called multiple times.
+  * It must not make any changes to env variables which already exist.
+@@ -842,8 +871,13 @@ static void setup_environment(const void
+ 	char ethaddr[16];
+ 	int i;
+ 
++#ifdef CONFIG_SUNXI_ID_FROM_EMMC_CID
++	if (!get_unique_sid(sid) && !get_emmc_cid_id(sid))
++		return;
++#else
+ 	if (!get_unique_sid(sid))
+ 		return;
++#endif
+ 
+ 	for (i = 0; i < 4; i++) {
+ 		sprintf(ethaddr, "ethernet%d", i);
+--- a/configs/pangolin_defconfig
++++ b/configs/pangolin_defconfig
+@@ -10,6 +10,7 @@ CONFIG_MMC_SUNXI_SLOT_EXTRA=2
+ CONFIG_SPECIFY_CONSOLE_INDEX=y
+ CONFIG_CONS_INDEX=3
+ CONFIG_SUNXI_PANGOLIN_POWER=y
++CONFIG_SUNXI_ID_FROM_EMMC_CID=y
+ # CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
+ CONFIG_ETH_DESIGNWARE=y
+ CONFIG_RGMII=y
