@@ -202,8 +202,9 @@ proto_map_setup() {
 proto_map_teardown() {
 	local cfg="$1"
 	local link="map-$cfg"
+	local maptype type
 
-	json_get_var type type
+	json_get_vars maptype type
 
 	[ -z "$maptype" ] && maptype="$type"
 	[ -z "$maptype" ] && maptype="map-e"
