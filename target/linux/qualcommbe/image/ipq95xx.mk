@@ -35,6 +35,23 @@ define Device/askey_sbe1v1k
 endef
 TARGET_DEVICES += askey_sbe1v1k
 
+define Device/jiorouter_ax6000-jidu6411
+	$(call Device/FitImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := JioRouter
+	DEVICE_MODEL := AX6000
+	DEVICE_VARIANT := JIDU6411
+	DEVICE_DTS := ipq9574-jiorouter-ax6000-jidu6411
+	SUPPORTED_DEVICES += jiorouter,ax6000-jidu6j11
+	SOC := ipq9574
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	DEVICE_PACKAGES := kmod-ath11k-ahb kmod-ath11k-pci \
+		ath11k-firmware-ipq9574 ath11k-firmware-qcn9074 \
+		ipq-wifi-jiorouter_ax6000-jidu6411
+endef
+TARGET_DEVICES += jiorouter_ax6000-jidu6411
+
 define Device/linksys_ln6001
 	$(call Device/FitImage)
 	DEVICE_VENDOR := Linksys
