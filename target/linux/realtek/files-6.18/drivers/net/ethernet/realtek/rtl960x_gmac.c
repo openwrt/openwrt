@@ -15,6 +15,7 @@
 #include <linux/regmap.h>
 #include <linux/reset.h>
 #include <linux/timer.h>
+#include <net/page_pool/helpers.h>
 
 #include "rtl960x_gmac.h"
 
@@ -38,13 +39,38 @@
 #define RX_RING_SIZE		1024	/* must be a power of two, from 16 to 4096 */
 #define TX_RING_SIZE		2048
 #define RX_BUF_SIZE		1600
-#define RX_SHIFT		2	/* HW writes the frame at buf + 2 bytes */
-#define RX_MAX_FRAME_LEN	(RX_BUF_SIZE - RX_SHIFT)
+#define RX_MAX_FRAME_LEN	(RX_BUF_SIZE - NET_IP_ALIGN)
 #define TX_MIN_LEN		ETH_ZLEN
+
+#define RX_FRAG_SIZE		2048
 /* SW failure backstop if a TX completion interrupt is missed. */
 #define TX_TIMER_DELAY		msecs_to_jiffies(10)
 
 #define RTL960X_GMAC_REGS_DUMP_LEN	0x100
+
+/* Per-ring-slot state of the pool fragment currently armed for RX. */
+struct rtl960x_rx_buf {
+	struct page *page;
+	unsigned int offset;
+};
+
+static_assert((TCR_CONFIG & TCR_PADDING_DISABLE) != TCR_PADDING_DISABLE,
+	      "Disabling HW padding not supported");
+static_assert(NET_IP_ALIGN == 2);
+
+/* HW does IP alignment automatically, so put this logic to helpers. */
+static dma_addr_t rxbuf_to_dma_addr(struct rtl960x_rx_buf *rxbuf)
+{
+	return page_pool_get_dma_addr(rxbuf->page) + rxbuf->offset
+	       + NET_SKB_PAD;
+}
+/* Core might request specific headroom for device, and it will be stored
+ * in rtl960x_rx_buf. Not used now, but keep it for future.
+ */
+static unsigned int rxbuf_to_headroom(struct rtl960x_rx_buf *rxbuf)
+{
+	return NET_SKB_PAD + NET_IP_ALIGN;
+}
 
 struct rtl960x_gmac {
 	struct net_device *dev;
@@ -58,8 +84,8 @@ struct rtl960x_gmac {
 	/* RX ring */
 	struct rtl960x_rx_desc *rx_ring;	/* RX_RING_SIZE entries */
 	dma_addr_t rx_ring_dma;
-	struct sk_buff *rx_skb[RX_RING_SIZE];
-	dma_addr_t rx_buf_dma[RX_RING_SIZE];
+	struct page_pool *rx_pool;
+	struct rtl960x_rx_buf rx_bufs[RX_RING_SIZE];
 	u32 rx_head;
 
 	/* TX ring */
@@ -139,12 +165,12 @@ static void rtl960x_gmac_free_rx(struct rtl960x_gmac *priv)
 	int i;
 
 	for (i = 0; i < RX_RING_SIZE; i++) {
-		if (!priv->rx_skb[i])
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[i];
+
+		if (!rb->page)
 			continue;
-		dma_unmap_single(priv->dma_dev, priv->rx_buf_dma[i], RX_BUF_SIZE,
-				 DMA_FROM_DEVICE);
-		dev_kfree_skb(priv->rx_skb[i]);
-		priv->rx_skb[i] = NULL;
+		page_pool_put_full_page(priv->rx_pool, rb->page, false);
+		rb->page = NULL;
 	}
 }
 
@@ -152,26 +178,20 @@ static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
 {
 	int i;
 
+	BUILD_BUG_ON(NET_SKB_PAD + RX_BUF_SIZE +
+		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RX_FRAG_SIZE);
+
 	/* Populate RX ring with buffers; HW owns each filled descriptor. */
 	for (i = 0; i < RX_RING_SIZE; i++) {
 		struct rtl960x_rx_desc *d = &priv->rx_ring[i];
-		struct sk_buff *skb;
-		dma_addr_t dma;
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[i];
 
-		skb = netdev_alloc_skb(priv->dev, RX_BUF_SIZE);
-		if (!skb)
+		rb->page = page_pool_dev_alloc_frag(priv->rx_pool, &rb->offset,
+						    RX_FRAG_SIZE);
+		if (!rb->page)
 			goto err_free_rx_bufs;
 
-		dma = dma_map_single(priv->dma_dev, skb->data, RX_BUF_SIZE,
-				     DMA_FROM_DEVICE);
-		if (dma_mapping_error(priv->dma_dev, dma)) {
-			dev_kfree_skb(skb);
-			goto err_free_rx_bufs;
-		}
-
-		priv->rx_skb[i] = skb;
-		priv->rx_buf_dma[i] = dma;
-		d->addr = dma;
+		d->addr = rxbuf_to_dma_addr(rb);
 		d->opts2 = 0;
 		d->opts3 = 0;
 		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE);
@@ -288,10 +308,12 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 	while (done < budget) {
 		struct rtl960x_rx_desc *d = &priv->rx_ring[priv->rx_head];
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[priv->rx_head];
 		bool last = (priv->rx_head == RX_RING_SIZE - 1);
-		struct sk_buff *skb, *new_skb;
+		struct page *page, *new_page;
+		unsigned int offset, new_offset;
+		struct sk_buff *skb;
 		u32 opts1;
-		dma_addr_t new_dma;
 		int len;
 
 		opts1 = d->opts1;
@@ -303,11 +325,12 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 		 * This single-buffer datapath only handles whole frames: each
 		 * descriptor must be both the first and last segment and carry a
 		 * sane length. The bound applies to the raw descriptor length --
-		 * that is what the hardware wrote at buf + RX_SHIFT -- before any
+		 * that is what the hardware wrote at buf + 2 -- before any
 		 * FCS adjustment. Reject anything else and rearm the same buffer.
-		 * Note no allocation happens on this error path -- a fresh skb is
-		 * taken only once the frame is known good, so runts, oversize and
-		 * multi-segment descriptors reuse the existing buffer as-is.
+		 * Note no pool allocation happens on this error path -- the
+		 * replacement fragment is taken only once the frame is known
+		 * good, so runts, oversize and multi-segment descriptors reuse
+		 * the existing buffer as-is.
 		 */
 		len = FIELD_GET(DESC_LEN_MASK, opts1);
 		if ((opts1 & (DESC_FS | DESC_LS)) != (DESC_FS | DESC_LS) ||
@@ -318,34 +341,39 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 		len -= ETH_FCS_LEN;
 
-		new_skb = netdev_alloc_skb(dev, RX_BUF_SIZE);
-		if (!new_skb) {
-			dev->stats.rx_dropped++;
-			goto rearm_same;
-		}
-		new_dma = dma_map_single(priv->dma_dev, new_skb->data, RX_BUF_SIZE,
-					 DMA_FROM_DEVICE);
-		if (dma_mapping_error(priv->dma_dev, new_dma)) {
-			dev_kfree_skb(new_skb);
+		new_page = page_pool_dev_alloc_frag(priv->rx_pool, &new_offset,
+						    RX_FRAG_SIZE);
+		if (!new_page) {
 			dev->stats.rx_dropped++;
 			goto rearm_same;
 		}
 
-		/* Good frame: swap the filled buffer out for the fresh one. */
-		skb = priv->rx_skb[priv->rx_head];
-		dma_unmap_single(priv->dma_dev, priv->rx_buf_dma[priv->rx_head],
-				 RX_BUF_SIZE, DMA_FROM_DEVICE);
+		page = rb->page;
+		offset = rb->offset;
+		page_pool_dma_sync_for_cpu(priv->rx_pool, page, offset + rxbuf_to_headroom(rb),
+					   len);
 
-		skb_reserve(skb, RX_SHIFT);	/* HW wrote the frame at buf + 2 */
+		skb = napi_build_skb(page_address(page) + offset, RX_FRAG_SIZE);
+		if (unlikely(!skb)) {
+			page_pool_recycle_direct(priv->rx_pool, page);
+			rb->page = new_page;
+			rb->offset = new_offset;
+			d->addr = rxbuf_to_dma_addr(rb);
+			dev->stats.rx_dropped++;
+			goto rearm_same;
+		}
+
+		skb_reserve(skb, rxbuf_to_headroom(rb));
 		skb_put(skb, len);
+		skb_mark_for_recycle(skb);
 		skb->protocol = eth_type_trans(skb, dev);
 		dev->stats.rx_packets++;
 		dev->stats.rx_bytes += len;
 		napi_gro_receive(&priv->napi, skb);
 
-		priv->rx_skb[priv->rx_head] = new_skb;
-		priv->rx_buf_dma[priv->rx_head] = new_dma;
-		d->addr = new_dma;
+		rb->page = new_page;
+		rb->offset = new_offset;
+		d->addr = rxbuf_to_dma_addr(rb);
 
 rearm_same:
 		dma_wmb();
@@ -521,11 +549,31 @@ static void rtl960x_gmac_free_tx(struct rtl960x_gmac *priv)
 static int rtl960x_gmac_open(struct net_device *dev)
 {
 	struct rtl960x_gmac *priv = netdev_priv(dev);
+	struct page_pool_params pp = {
+		.order		= 0,
+		.pool_size	= DIV_ROUND_UP(RX_RING_SIZE,
+					       PAGE_SIZE / RX_FRAG_SIZE),
+		.nid		= dev_to_node(priv->dma_dev),
+		.dev		= priv->dma_dev,
+		.netdev		= dev,
+		.dma_dir	= DMA_FROM_DEVICE,
+		.max_len	= PAGE_SIZE,
+		.napi		= &priv->napi,
+		.flags		= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
+	};
 	int ret;
+
+	priv->rx_pool = page_pool_create(&pp);
+	if (IS_ERR(priv->rx_pool)) {
+		ret = PTR_ERR(priv->rx_pool);
+		priv->rx_pool = NULL;
+		netdev_err(dev, "failed to create rx page pool: %d\n", ret);
+		return ret;
+	}
 
 	ret = rtl960x_gmac_init_rings(priv);
 	if (ret)
-		return ret;
+		goto err_destroy_pool;
 
 	ret = request_irq(priv->irq, rtl960x_gmac_isr, 0, dev->name, priv);
 	if (ret) {
@@ -551,6 +599,9 @@ static int rtl960x_gmac_open(struct net_device *dev)
 
 err_free_rx:
 	rtl960x_gmac_free_rx(priv);
+err_destroy_pool:
+	page_pool_destroy(priv->rx_pool);
+	priv->rx_pool = NULL;
 	return ret;
 }
 
@@ -569,6 +620,8 @@ static int rtl960x_gmac_stop(struct net_device *dev)
 
 	rtl960x_gmac_free_tx(priv);
 	rtl960x_gmac_free_rx(priv);
+	page_pool_destroy(priv->rx_pool);
+	priv->rx_pool = NULL;
 
 	return 0;
 }
