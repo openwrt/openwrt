@@ -257,6 +257,7 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 
 	/* add all other ports in the same bridge to switch mask of port */
 	priv->r->traffic_set(priv, port, priv->ports[port].pm);
+	otto_l3_isolation_changed(priv);
 
 	return 0;
 }
@@ -277,6 +278,7 @@ static void otto_dsa_port_disable(struct dsa_switch *ds, int port)
 	priv->r->traffic_set(priv, port, 0);
 
 	priv->ports[port].enable = false;
+	otto_l3_isolation_changed(priv);
 }
 
 static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
@@ -326,6 +328,8 @@ static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
 
 	if (p->enable)
 		priv->r->traffic_set(priv, port, port_mask);
+
+	otto_l3_isolation_changed(priv);
 }
 
 static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa_bridge bridge,
@@ -355,6 +359,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 		otto_fdb_vlan_macs_drop(priv, 0);
 
 	priv->ports[port].bridged = true;
+	priv->ports[port].bridge_dev = bridge.dev;
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 
@@ -389,6 +394,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	}
 
 	priv->ports[port].bridged = false;
+	priv->ports[port].bridge_dev = NULL;
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 

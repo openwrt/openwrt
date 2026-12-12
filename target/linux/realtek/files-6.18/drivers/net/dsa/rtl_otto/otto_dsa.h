@@ -113,6 +113,8 @@ struct otto_dsa_port {
 	bool qinq:1;
 	bool bridged:1;
 	bool vlan_filtering:1;
+	/* Compared only: DSA frees its bridge before the driver hears of the leave */
+	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
 	unsigned long storm_bcast;

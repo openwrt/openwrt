@@ -2061,8 +2061,8 @@ int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	for (int i = 0; i < RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
-	/* L3's blocks: template 1 for its IPv4 rules, 3 for its IPv6 ones */
-	template_selectors = 1 | (3 << 3);
+	/* L3's blocks: user template 5 for its IPv4 and IPv6 rules */
+	template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3);
 	for (int i = RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i < RTL839X_PIE_CUTLINE; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 

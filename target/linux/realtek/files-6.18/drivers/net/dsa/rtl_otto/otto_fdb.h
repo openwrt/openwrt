@@ -31,7 +31,6 @@ int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv);
 
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, int port);
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
-bool otto_fdb_nexthop_present(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port);
 

@@ -107,6 +107,7 @@ struct otto_l3_route {
 	int switch_mac_id;		/* Switch MAC entry it routes with, RTL839x */
 	u64 switch_mac;			/* MAC of its device, which that entry holds */
 	bool l2_taken;			/* its gateway's L2 entry names another row */
+	u64 ingress_blocked;		/* ports its PIE rule leaves to the CPU, RTL83xx */
 	struct otto_l3_nexthop nh;
 	struct pie_rule pr;
 	struct fib_info *fi;
@@ -167,6 +168,8 @@ struct otto_l3_config {
 	 */
 	int (*route_matches)(struct otto_l3_ctrl *ctrl, int row, struct otto_l3_route *rt);
 	int (*route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
+	/* Rows of the prefix route table, in every family that moves them */
+	int prefix_rows;
 	/* ROUTING_EXCPT_CTRL of a family that routes through the PIE */
 	u32 excpt_ctrl;
 	int (*setup)(struct otto_l3_ctrl *ctrl);
@@ -188,6 +191,7 @@ struct otto_l3_ctrl {
 	struct work_struct fast_age_work;
 	struct work_struct port_work;	/* places the routes of ports again */
 	atomic64_t ports_changed;
+	struct delayed_work isolation_work;	/* writes PIE routes again */
 	struct list_head routes_list;
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
@@ -212,6 +216,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv);
 void otto_l3_remove(struct otto_dsa_priv *priv);
 void otto_l3_fast_aged(struct otto_dsa_priv *priv);
 void otto_l3_port_changed(struct otto_dsa_priv *priv, int port);
+void otto_l3_isolation_changed(struct otto_dsa_priv *priv);
 /* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
 int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 			     u64 smac, u64 dmac, u16 vlan, int port);

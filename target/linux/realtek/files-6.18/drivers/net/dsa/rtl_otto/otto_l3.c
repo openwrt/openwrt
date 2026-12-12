@@ -240,21 +240,124 @@ static int otto_l3_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 	return regmap_write(priv->map, RTL839X_ROUTING_SA_CTRL + idx * 8 + 4, mac);
 }
 
-/* The prefix rows of an RTL839x are the PIE rules L3 keeps for itself. A rule
- * matches the destination prefix. One that forwards points at the gateway's
- * L2 entry, which names the ROUTING row holding the gateway's MAC. One that
- * traps redirects to the CPU port, and only frames addressed to one of the
- * switch's MACs (SWITCHMAC): a frame for another station with the same
- * destination goes its way. Without a route, the row is cleared.
+/* Each prefix row is a pair of the PIE rules L3 keeps for itself */
+#define PIE_ROUTE_ROWS		(PIE_L3_RULES / 2)
+
+/* The port isolation mask of an RTL838x or RTL839x applies to frames routed in
+ * hardware as well, and nothing lets a route bypass it (RTL930x has
+ * PORT_ISO_RESTRICT_ROUTE_CTRL for that). A frame routed out of @port from a
+ * port whose mask does not hold it is dropped: a port outside its bridge, or
+ * an isolated port when @port is isolated too, otto_dsa_update_port_member().
+ * The switch moves a learnt gateway to another port of its bridge without the
+ * driver hearing of it, so for a bridge port this holds for all enabled ports
+ * of the bridge. A port that is not enabled receives nothing and is left out.
+ */
+static u64 otto_l3_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
+{
+	const struct net_device *br = NULL;
+	struct dsa_port *dp;
+	u64 targets = BIT_ULL(port);
+	u64 blocked = 0;
+
+	/* The masks change under reg_mutex, and a u64 is two loads on these CPUs */
+	guard(mutex)(&priv->reg_mutex);
+
+	if (port < priv->ds->num_ports)
+		br = priv->ports[port].bridge_dev;
+	if (br)
+		dsa_switch_for_each_user_port(dp, priv->ds)
+			if (priv->ports[dp->index].enable &&
+			    priv->ports[dp->index].bridge_dev == br)
+				targets |= BIT_ULL(dp->index);
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		struct otto_dsa_port *p = &priv->ports[dp->index];
+		u64 others = targets & ~BIT_ULL(dp->index);
+
+		if (p->enable && (p->pm & others) != others)
+			blocked |= BIT_ULL(dp->index);
+	}
+
+	return blocked;
+}
+
+/* Whether the destination of @inner lies inside the prefix of @outer */
+static bool otto_l3_83xx_dst_within(const struct pie_rule *outer, const struct pie_rule *inner)
+{
+	if (outer->frame_type != inner->frame_type)
+		return false;
+
+	if (outer->frame_type == 3) {
+		for (int i = 0; i < 4; i++)
+			if ((inner->dip6_m.s6_addr32[i] & outer->dip6_m.s6_addr32[i]) !=
+			    outer->dip6_m.s6_addr32[i])
+				return false;
+
+		return !ipv6_masked_addr_cmp(&inner->dip6, &outer->dip6_m, &outer->dip6);
+	}
+
+	return (inner->dip_m & outer->dip_m) == outer->dip_m &&
+	       !((inner->dip ^ outer->dip) & outer->dip_m);
+}
+
+/* Whether the first rule of a row takes every frame the second one matches,
+ * so that the second one is never reached: a destination inside the first
+ * rule's prefix, no port the first rule leaves out, and no destination MAC
+ * the first rule does not take.
+ */
+static bool otto_l3_83xx_rule_shadows(const struct pie_rule *first, const struct pie_rule *second)
+{
+	return first->valid && !first->spm_m && otto_l3_83xx_dst_within(first, second) &&
+	       !(first->dmac_hit_sw_m && first->dmac_hit_sw &&
+		 !(second->dmac_hit_sw_m && second->dmac_hit_sw));
+}
+
+/* Whether a row a write failed on can stay as it is, with @first the rule its
+ * first entry holds now (NULL: none) and @want the rule it was to hold. The
+ * second rule, read into @second so that the caller's stack frame holds no
+ * further rule, may stay behind a first rule that takes all its frames.
+ * Without a first rule, a row that was to hold a route needs a second rule
+ * that traps all of the prefix, or its frames go on to a shorter
+ * prefix further down.
+ */
+static bool otto_l3_83xx_row_safe(struct otto_dsa_priv *priv, int idx,
+				  const struct pie_rule *first, const struct pie_rule *want,
+				  struct pie_rule *second)
+{
+	if (otto_pie_83xx_l3_rule_read(priv, 2 * idx + 1, second))
+		return false;
+
+	if (first)
+		return !second->valid || otto_l3_83xx_rule_shadows(first, second);
+
+	if (!want->valid)
+		return !second->valid;
+
+	return second->valid && second->fwd_sel && second->fwd_act == PIE_ACT_REDIRECT_TO_PORT &&
+	       second->fwd_data == priv->r->cpu_port && !second->spm_m &&
+	       otto_l3_83xx_dst_within(second, want);
+}
+
+/* The prefix rows of an RTL838x or RTL839x are pairs of the PIE rules L3
+ * keeps for itself. The first rule matches the destination prefix. One that
+ * forwards points at the gateway's L2 entry, which names the ROUTING row
+ * holding the gateway's MAC, and leaves out the ingress ports isolation would
+ * drop the routed frame from. One that traps redirects to the CPU port, and
+ * only frames addressed to one of the switch's MACs (SWITCHMAC): a frame for
+ * another station with the same destination goes its way. The second rule
+ * traps what the first left out, so that it reaches the CPU instead of a
+ * shorter prefix in a later row. Without a route, both are cleared.
  */
 static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
-	struct pie_rule pr = {};
-	int err;
+	struct pie_rule pr = {}, trap = {}, all = {};
+	const struct pie_rule *first;
+	int err, ret = 0;
+	bool failed;
 
-	/* The rows otto_l3_route_place() hands out stay below MAX_ROUTES */
-	BUILD_BUG_ON(MAX_ROUTES > PIE_L3_RULES);
+	/* The rows otto_l3_route_place() hands out stay below prefix_rows */
+	BUILD_BUG_ON(2 * PIE_ROUTE_ROWS > PIE_L3_RULES);
 
 	if (rt && rt->attr.valid) {
 		pr.valid = true;
@@ -275,25 +378,84 @@ static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
 		pr.frame_type_m = 0x3;
 		pr.fwd_sel = true;
 
-		if (rt->attr.action == ROUTE_ACT_FORWARD) {
-			pr.fwd_act = PIE_ACT_ROUTE_UC;
-			pr.fwd_data = rt->nh.l2_id;
-		} else {
-			pr.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
-			pr.fwd_data = priv->r->cpu_port;
-			pr.dmac_hit_sw = true;
-			pr.dmac_hit_sw_m = true;
-		}
-
 		if (rt->pr.packet_cntr >= 0) {
 			pr.log_sel = true;
 			pr.log_data = rt->pr.packet_cntr;
 		}
+
+		/* The same match, counted on the same counter */
+		trap = pr;
+		trap.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+		trap.fwd_data = priv->r->cpu_port;
+		trap.dmac_hit_sw = true;
+		trap.dmac_hit_sw_m = true;
+		all = trap;
+
+		if (rt->attr.action == ROUTE_ACT_FORWARD) {
+			pr.fwd_act = PIE_ACT_ROUTE_UC;
+			pr.fwd_data = rt->nh.l2_id;
+			/* An SPM of 0 under the mask: the ingress port is not one of them */
+			pr.spm_m = otto_l3_83xx_ingress_blocked(priv, rt->nh.port);
+			if (!pr.spm_m)
+				trap = (struct pie_rule){};
+		} else {
+			pr = trap;
+			trap = (struct pie_rule){};
+		}
 	}
 
-	err = otto_pie_83xx_l3_rule_write(priv, idx, &pr);
-	if (err)
-		dev_err(ctrl->dev, "L3 rule %d not written: %d\n", idx, err);
+	/* The two rules cannot change at once, so each step leaves a pair that
+	 * sends every frame of the prefix its way: a trap rule goes in before
+	 * the forward rule leaves its ports to it, and out after the forward rule
+	 * takes them back. What a failed write leaves in the second rule is
+	 * checked below.
+	 */
+	if (trap.valid) {
+		err = otto_pie_83xx_l3_rule_write(priv, 2 * idx + 1, &trap) ?:
+		      otto_pie_83xx_l3_rule_write(priv, 2 * idx, &pr);
+	} else {
+		err = otto_pie_83xx_l3_rule_write(priv, 2 * idx, &pr);
+		if (!err)
+			ret = otto_pie_83xx_l3_rule_write(priv, 2 * idx + 1, &trap);
+	}
+
+	/* After a failed write the first rule traps the prefix on all ports,
+	 * which needs no second rule
+	 */
+	failed = err || ret;
+	first = &pr;
+	if (err && all.valid && !otto_pie_83xx_l3_rule_write(priv, 2 * idx, &all)) {
+		first = &all;
+		/* A route that traps asked for just this rule */
+		if (rt->attr.action == ROUTE_ACT_FORWARD)
+			dev_err(ctrl->dev, "L3 rules of row %d not written, trapping: %d\n",
+				idx, err);
+		else
+			err = 0;
+	} else if (err) {
+		first = NULL;
+		dev_err(ctrl->dev, "L3 rules of row %d not written: %d\n", idx, err);
+	}
+
+	/* A second rule that did not go, left from the route the row held
+	 * before, can match frames of another prefix ahead of the row that
+	 * prefix moved to, and a row with neither rule sends the prefix on
+	 * to a shorter one. Otherwise the rows no longer route as the
+	 * list says. trap is written and done with, and takes the second rule.
+	 */
+	if (failed && !otto_l3_83xx_row_safe(priv, idx, first, &pr, &trap)) {
+		ctrl->prefix_rows_stale = true;
+		dev_err(ctrl->dev,
+			"L3 row %d not left in a state it can route with, no prefix route will be placed again\n",
+			idx);
+		err = err ?: ret ?: -EIO;
+	}
+
+	/* After a failed write, a mask no ports give: the next change of
+	 * isolation writes the row again
+	 */
+	if (rt && rt->attr.valid)
+		rt->ingress_blocked = err ? U64_MAX : pr.spm_m;
 
 	return err;
 }
@@ -325,48 +487,72 @@ static int otto_l3_83xx_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int 
 	return 0;
 }
 
-/* An RTL839x PIE rule matches a whole IPv6 destination, in any row */
+/* A PIE rule matches a whole IPv6 destination, in any row */
 static int otto_l3_83xx_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot)
 {
-	return MAX_ROUTES - 1 - slot;
+	return PIE_ROUTE_ROWS - 1 - slot;
 }
 
 static int otto_l3_83xx_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row)
 {
-	return MAX_ROUTES - 1 - row;
+	return PIE_ROUTE_ROWS - 1 - row;
 }
 
-/* The rule otto_l3_83xx_route_write() wrote for the route, read back: its
- * destination and mask, and where it sends the frame
+/* Whether a rule read back matches the destination and mask of the route */
+static bool otto_l3_83xx_rule_has_dst(const struct pie_rule *pr, const struct otto_l3_route *rt)
+{
+	if (rt->attr.type == ROUTE_TYPE_IP6UC) {
+		struct in6_addr ones, mask;
+
+		memset(&ones, 0xff, sizeof(ones));
+		ipv6_addr_prefix(&mask, &ones, rt->prefix_len);
+		return pr->frame_type == 3 && ipv6_addr_equal(&pr->dip6, &rt->dst_ip6) &&
+		       ipv6_addr_equal(&pr->dip6_m, &mask);
+	}
+
+	return pr->frame_type == 2 && pr->dip == rt->dst_ip &&
+	       pr->dip_m == inet_make_mask(rt->prefix_len);
+}
+
+/* The rules otto_l3_83xx_route_write() wrote for the route, read back: the
+ * destination and mask of the first, where it sends the frame, and the trap
+ * rule behind it when it leaves out ports, or when a failed write emptied it
  */
 static int otto_l3_83xx_route_matches(struct otto_l3_ctrl *ctrl, int row,
 				      struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	bool fwd = rt->attr.action == ROUTE_ACT_FORWARD;
-	struct pie_rule pr;
+	struct pie_rule pr, trap;
 	int err;
 
-	err = otto_pie_83xx_l3_rule_read(priv, row, &pr);
+	err = otto_pie_83xx_l3_rule_read(priv, 2 * row, &pr);
 	if (err)
 		return err;
 
-	if (!pr.valid || !pr.fwd_sel ||
-	    pr.fwd_act != (fwd ? PIE_ACT_ROUTE_UC : PIE_ACT_REDIRECT_TO_PORT) ||
-	    pr.fwd_data != (fwd ? rt->nh.l2_id : priv->r->cpu_port))
-		return 0;
+	if (pr.valid) {
+		if (!pr.fwd_sel || !otto_l3_83xx_rule_has_dst(&pr, rt))
+			return 0;
 
-	if (rt->attr.type == ROUTE_TYPE_IP6UC) {
-		struct in6_addr ones, mask;
+		/* A forwarding route whose write failed traps the prefix on all ports */
+		if (pr.fwd_act == PIE_ACT_REDIRECT_TO_PORT &&
+		    pr.fwd_data == priv->r->cpu_port && !pr.spm_m)
+			return 1;
 
-		memset(&ones, 0xff, sizeof(ones));
-		ipv6_addr_prefix(&mask, &ones, rt->prefix_len);
-		return pr.frame_type == 3 && ipv6_addr_equal(&pr.dip6, &rt->dst_ip6) &&
-		       ipv6_addr_equal(&pr.dip6_m, &mask);
+		if (!fwd || pr.fwd_act != PIE_ACT_ROUTE_UC || pr.fwd_data != rt->nh.l2_id)
+			return 0;
+
+		if (!pr.spm_m)
+			return 1;
 	}
 
-	return pr.frame_type == 2 && pr.dip == rt->dst_ip &&
-	       pr.dip_m == inet_make_mask(rt->prefix_len);
+	err = otto_pie_83xx_l3_rule_read(priv, 2 * row + 1, &trap);
+	if (err)
+		return err;
+
+	return trap.valid && trap.fwd_sel && trap.fwd_act == PIE_ACT_REDIRECT_TO_PORT &&
+	       trap.fwd_data == priv->r->cpu_port && !trap.spm_m &&
+	       otto_l3_83xx_rule_has_dst(&trap, rt);
 }
 
 static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
@@ -1712,7 +1898,8 @@ static int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 	row = FIRST_PREFIX_ROW + below;
 	last = FIRST_PREFIX_ROW + rows;
 
-	if (last >= MAX_ROUTES || (v6_rows && otto_l3_v6_row(ctrl, v6_rows - 1) <= last)) {
+	if (last >= ctrl->cfg->prefix_rows ||
+	    (v6_rows && otto_l3_v6_row(ctrl, v6_rows - 1) <= last)) {
 		dev_err(ctrl->dev, "prefix route table full, %d IPv4 and %d IPv6 routes\n",
 			rows, v6_rows);
 		return -1;
@@ -2015,8 +2202,8 @@ static int otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 
 /* Has a route trap to the CPU, where it is in hardware already, and for its
  * next write otherwise. A route whose entry is not written goes back to what
- * was last written of it, but for hw_forward: the next update of its neighbour
- * tries again.
+ * was last written of it, but for hw_forward: isolation_work, where a family
+ * has it, or the next update of its neighbour tries again.
  */
 static int otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
@@ -2034,6 +2221,8 @@ static int otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r
 		r->attr = attr;
 		dev_err(ctrl->dev, "route %s not trapped: %d\n",
 			otto_l3_route_dst(r, dst, sizeof(dst)), err);
+		if (!ctrl->prefix_rows_stale)
+			queue_delayed_work(ctrl->priv->wq, &ctrl->isolation_work, 5 * HZ);
 	}
 
 	return err;
@@ -2497,6 +2686,55 @@ void otto_l3_port_changed(struct otto_dsa_priv *priv, int port)
 
 	atomic64_or(BIT_ULL(port), &ctrl->ports_changed);
 	queue_work(priv->wq, &ctrl->port_work);
+}
+
+/* A forwarding PIE rule leaves out the ports that cannot reach every port its
+ * gateway may be on; write those whose set has changed again.
+ */
+static void otto_l3_isolation_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						 isolation_work);
+	struct otto_l3_route *r;
+	int err = 0;
+
+	guard(mutex)(&ctrl->resource_lock);
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->is_host_route || r->row < FIRST_PREFIX_ROW || !r->attr.valid ||
+		    r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))
+			continue;
+
+		/* A trap that was not written: the next hop may be an old one */
+		if (!r->hw_forward) {
+			if (!otto_l3_route_trap(ctrl, r)) {
+				otto_l3_fib4_trap_report(ctrl, r);
+				otto_l3_fib6_flags_report(ctrl, r);
+			}
+			continue;
+		}
+
+		if (r->ingress_blocked !=
+		    otto_l3_83xx_ingress_blocked(ctrl->priv, r->nh.port))
+			err = otto_l3_route_rewrite(ctrl, r) ?: err;
+	}
+
+	/* No further change may come that would write what failed */
+	if (err)
+		queue_delayed_work(ctrl->priv->wq, &ctrl->isolation_work, 5 * HZ);
+}
+
+/* Write the routes again whose PIE rule leaves out other ports now, as a port
+ * joined or left a bridge, changed BR_ISOLATED, or came up or went down. Only
+ * queues the work, so it may be called with reg_mutex held.
+ */
+void otto_l3_isolation_changed(struct otto_dsa_priv *priv)
+{
+	/* Pairs with the release in otto_l3_probe() */
+	struct otto_l3_ctrl *ctrl = smp_load_acquire(&priv->l3_ctrl);
+
+	/* At once, also while the work waits to try again */
+	if (ctrl)
+		mod_delayed_work(priv->wq, &ctrl->isolation_work, 0);
 }
 
 static int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
@@ -3050,7 +3288,11 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 			if (found > 0) {
 				dev_dbg(ctrl->dev, "Got id for prefix route: %d\n", id);
 				r->attr.valid = false;
-				ctrl->cfg->route_write(ctrl, id, r);
+				if (ctrl->cfg->route_write(ctrl, id, r)) {
+					/* What is left of the row stays where it is */
+					otto_l3_rows_stale(ctrl, r, id);
+					return;
+				}
 			} else if (id == -ETIMEDOUT) {
 				/* The route may still hold a row that the block,
 				 * counted from the list, will no longer include
@@ -4948,8 +5190,9 @@ static int otto_l3_83xx_route_show(struct seq_file *m, void *v)
 	int rows = PIE_L3_RULES;
 
 	seq_puts(m,
-		 " PIE DESTINATION                                      L2_IDX V NH PORT MAC               RVID ROUTE GATEWAY           MAC_ID  PACKETS\n");
+		 " PIE DESTINATION                                      L2_IDX V NH PORT MAC               RVID ROUTE GATEWAY           MAC_ID  PACKETS NOT_FROM\n");
 
+	/* NOT_FROM: the ingress ports a forwarding rule leaves to the trap rule after it */
 	for (int idx = 0; idx < rows; idx++) {
 		char dst[INET6_ADDRSTRLEN + sizeof("/128")];
 		struct otto_l2_entry e = {};
@@ -4997,9 +5240,10 @@ static int otto_l3_83xx_route_show(struct seq_file *m, void *v)
 
 packets:
 		if (pr.log_sel)
-			seq_printf(m, " %8u\n", priv->r->packet_cntr_read(priv, pr.log_data));
+			seq_printf(m, " %8u", priv->r->packet_cntr_read(priv, pr.log_data));
 		else
-			seq_puts(m, "        -\n");
+			seq_puts(m, "        -");
+		seq_printf(m, " %llx\n", pr.spm_m);
 	}
 
 	return 0;
@@ -5073,6 +5317,7 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 	.v6_row_to_slot = otto_l3_83xx_v6_row_to_slot,
 	.route_matches = otto_l3_83xx_route_matches,
 	.route_write = otto_l3_83xx_route_write,
+	.prefix_rows = PIE_ROUTE_ROWS,
 	.excpt_ctrl = RTL839X_ROUTING_EXCPT_CTRL,
 	.setup = otto_l3_83xx_setup,
 	.dbgfs_init = otto_l3_83xx_dbgfs_init,
@@ -5098,6 +5343,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.v6_row_to_slot = otto_l3_930x_v6_row_to_slot,
 	.route_matches = otto_l3_930x_route_matches,
 	.route_write = otto_l3_930x_route_write,
+	.prefix_rows = MAX_ROUTES,
 	.setup = otto_l3_930x_setup,
 	.dbgfs_init = otto_l3_930x_dbgfs_init,
 	.router_mac_dump = otto_l3_930x_router_mac_dump,
@@ -5125,6 +5371,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
+	disable_delayed_work_sync(&ctrl->isolation_work);
 
 	if (ctrl->nd_nb.notifier_call) {
 		unregister_netdevice_notifier(&ctrl->nd_nb);
@@ -5251,8 +5498,9 @@ static void otto_l3_fast_age_work_do(struct work_struct *work)
 	guard(mutex)(&ctrl->resource_lock);
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (r->attr.action != ROUTE_ACT_FORWARD ||
-		    otto_fdb_nexthop_present(ctrl->priv, &r->nh))
+		/* Without hw_forward its trap was not written, see otto_l3_route_trap() */
+		if (r->attr.action != ROUTE_ACT_FORWARD || !r->hw_forward ||
+		    otto_fdb_nexthop_current(ctrl->priv, &r->nh))
 			continue;
 
 		otto_l3_route_update_hw(ctrl, r, r->nh.mac);
@@ -5294,7 +5542,9 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_work(&ctrl->fast_age_work);
 	INIT_WORK(&ctrl->port_work, otto_l3_port_work_do);
 	disable_work(&ctrl->port_work);
-	/* otto_l3_fast_aged() finds the controller, its works set up, from here on */
+	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
+	disable_delayed_work(&ctrl->isolation_work);
+	/* otto_l3_fast_aged() and the other work callers find the controller from here on */
 	smp_store_release(&priv->l3_ctrl, ctrl);
 
 	match = of_match_node(otto_l3_of_ids, dev->of_node);
@@ -5331,6 +5581,8 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	/* Before the first route can forward */
 	enable_work(&ctrl->fast_age_work);
 	enable_work(&ctrl->port_work);
+	if (!ctrl->cfg->use_l3_tables && ctrl->cfg->route_write)
+		enable_delayed_work(&ctrl->isolation_work);
 
 	/*
 	 * Register netevent notifier callback to catch notifications about neighboring changes
