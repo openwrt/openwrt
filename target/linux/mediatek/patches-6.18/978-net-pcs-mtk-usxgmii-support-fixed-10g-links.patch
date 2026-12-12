@@ -312,7 +312,7 @@ Signed-off-by: Shi Jiayang <shi05275@163.com>
  	mpcs->interface = PHY_INTERFACE_MODE_NA;
  	mpcs->neg_mode = -1;
  
-@@ -435,6 +562,11 @@ static int mtk_usxgmii_probe(struct plat
+@@ -441,6 +568,11 @@ static int mtk_usxgmii_probe(struct plat
  	mpcs->pcs.poll = true;
  	mpcs->interface = PHY_INTERFACE_MODE_NA;
  	mpcs->neg_mode = -1;
@@ -322,8 +322,8 @@ Signed-off-by: Shi Jiayang <shi05275@163.com>
 +	mutex_init(&mpcs->regmap_lock);
 +	INIT_DELAYED_WORK(&mpcs->link_poll, mtk_usxgmii_pcs_link_poll);
  	mpcs->fwnode = fwnode_handle_get(dev_fwnode(dev));
- 
- 	__set_bit(PHY_INTERFACE_MODE_5GBASER, mpcs->pcs.supported_interfaces);
+ 	ret = devm_add_action_or_reset(dev, mtk_usxgmii_fwnode_put, mpcs->fwnode);
+ 	if (ret)
 --- /dev/null
 +++ b/include/linux/phy/phy-mtk-xfi-tphy.h
 @@ -0,0 +1,33 @@
