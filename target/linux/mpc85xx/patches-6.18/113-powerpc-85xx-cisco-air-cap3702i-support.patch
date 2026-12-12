@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Sun, 29 Nov 2026 10:00:00 -0800
+Subject: [PATCH] powerpc: 85xx: add Cisco Aironet 3702i board support
+
+Add Kconfig, Makefile, and simpleImage boot wrapper entries for the
+Cisco Aironet 3702i (AIR-CAP3702I, Freescale QorIQ P1023) access point.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/arch/powerpc/platforms/85xx/Kconfig
++++ b/arch/powerpc/platforms/85xx/Kconfig
+@@ -125,6 +125,19 @@ config MSM460
+ 	  This board is a Concurrent Dual-Band wireless access point with a
+ 	  Freescale P1020 SoC.
+
++config CISCO_AIR_CAP3702I
++	bool "Cisco Aironet 3702i (AIR-CAP3702I)"
++	select DEFAULT_UIMAGE
++	select ARCH_REQUIRE_GPIOLIB
++	select GPIO_MPC8XXX
++	help
++	  This option enables support for the Cisco Aironet 3702i board.
++	  This board is a Concurrent Dual-Band 4x4 wireless access point
++	  with a Freescale QorIQ P1023 dual-core e500v2 SoC, 512 MiB DDR3,
++	  64 MiB CFI NOR flash, and Marvell 88W8864/88W8764 PCIe radios.
++	  Select this option if you are building a kernel for the AP3G2
++	  Montserrat hardware platform.
++
+ config MPC85xx_MDS
+ 	bool "Freescale MPC8568 MDS / MPC8569 MDS / P1021 MDS"
+ 	select DEFAULT_UIMAGE
+--- a/arch/powerpc/platforms/85xx/Makefile
++++ b/arch/powerpc/platforms/85xx/Makefile
+@@ -30,6 +30,7 @@ obj-$(CONFIG_TWR_P102x)   += twr_p102x.o
+ obj-$(CONFIG_WS_AP3710I)  += ws-ap3710i.o
+ obj-$(CONFIG_WS_AP3715I)  += ws-ap3715i.o
+ obj-$(CONFIG_WS_AP3825I)  += ws-ap3825i.o
++obj-$(CONFIG_CISCO_AIR_CAP3702I) += cisco_air_cap3702i.o
+ obj-$(CONFIG_FIREBOX_T1X) += firebox_t1x.o
+ obj-$(CONFIG_CORENET_GENERIC)   += corenet_generic.o
+ obj-$(CONFIG_FB_FSL_DIU)	+= t1042rdb_diu.o
+--- a/arch/powerpc/boot/Makefile
++++ b/arch/powerpc/boot/Makefile
+@@ -182,6 +182,7 @@ src-plat-$(CONFIG_TL_WDR4900_V1) += simp
+ src-plat-$(CONFIG_WS_AP3710I) += simpleboot.c fixed-head.S
+ src-plat-$(CONFIG_WS_AP3715I) += simpleboot.c fixed-head.S
+ src-plat-$(CONFIG_WS_AP3825I) += simpleboot.c fixed-head.S
++src-plat-$(CONFIG_CISCO_AIR_CAP3702I) += simpleboot.c fixed-head.S
+
+ src-plat-$(CONFIG_PPC_MICROWATT) += fixed-head.S microwatt.c
+
+@@ -352,6 +353,7 @@ image-$(CONFIG_TL_WDR4900_V1)		+= simple
+ image-$(CONFIG_WS_AP3710I)		+= simpleImage.ws-ap3710i
+ image-$(CONFIG_WS_AP3715I)		+= simpleImage.ws-ap3715i
+ image-$(CONFIG_WS_AP3825I)		+= simpleImage.ws-ap3825i
++image-$(CONFIG_CISCO_AIR_CAP3702I)	+= simpleImage.cisco-air-cap3702i
+ # Board ports in arch/powerpc/platform/86xx/Kconfig
+ image-$(CONFIG_MVME7100)                += dtbImage.mvme7100
+

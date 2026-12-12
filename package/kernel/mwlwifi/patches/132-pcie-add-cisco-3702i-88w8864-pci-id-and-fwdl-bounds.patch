@@ -1,0 +1,89 @@
+From eecb2d8973ceabf0570c7a8d6e374a673f475a0a Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Mon, 30 Nov 2026 17:38:23 -0800
+Subject: [PATCH] mwlwifi: add Cisco 3702i 88W8864 PCI ID and harden firmware
+ download bounds
+
+Add PCI device ID 11ab:b050 (Marvell 88W8864 5 GHz radio used on the
+Cisco Aironet 3702i) to the mwlwifi PCI device table.
+
+Move CMD_BUF_SIZE (0x4000) to core.h and, in hif/pcie/fwdl.c, bound the
+SCRATCH2 (0xc40) readiness wait with a 5-second jiffies deadline and
+validate each firmware chunk length against both CMD_BUF_SIZE and the
+remaining firmware image size before copying into priv->pcmd_buf.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+ core.c          |  1 -
+ core.h          |  2 ++
+ hif/pcie/fwdl.c | 20 ++++++++++++++++++--
+ hif/pcie/pcie.c |  1 +
+ 4 files changed, 21 insertions(+), 3 deletions(-)
+
+--- a/core.c
++++ b/core.c
+@@ -25,7 +25,6 @@
+ #include "hif/fwcmd.h"
+ #include "hif/hif-ops.h"
+ 
+-#define CMD_BUF_SIZE     0x4000
+ #define INVALID_WATCHDOG 0xAA
+ 
+ static const struct ieee80211_channel mwl_channels_24[] = {
+--- a/core.h
++++ b/core.h
+@@ -23,6 +23,8 @@
+ #include <linux/of.h>
+ #include <net/mac80211.h>
+ 
++#define CMD_BUF_SIZE     0x4000
++
+ #include "hif/hif.h"
+ 
+ /* antenna control */
+--- a/hif/pcie/fwdl.c
++++ b/hif/pcie/fwdl.c
+@@ -174,8 +174,18 @@ int pcie_download_firmware(struct ieee80211_hw *hw)
+ 		writel(0x100, pcie_priv->iobase1 + 0xE0E4);
+ 
+ 	/* make sure SCRATCH2 C40 is clear, in case we are too quick */
+-	while (readl(pcie_priv->iobase1 + 0xc40) == 0)
+-		cond_resched();
++	{
++		unsigned long deadline = jiffies + msecs_to_jiffies(5000);
++
++		while (readl(pcie_priv->iobase1 + 0xc40) == 0) {
++			if (time_after(jiffies, deadline)) {
++				wiphy_err(hw->wiphy,
++					  "timeout waiting for fw download readiness\n");
++				goto err_download;
++			}
++			cond_resched();
++		}
++	}
+ 
+ 	if (priv->chip_type == MWL8964) {
+ 		if (!pcie_download_ddr_init(priv)) {
+@@ -191,6 +201,12 @@ int pcie_download_firmware(struct ieee80211_hw *hw)
+ 		if (!len)
+ 			break;
+ 
++		if (len > CMD_BUF_SIZE || len > fw->size - size_fw_downloaded) {
++			wiphy_err(hw->wiphy,
++				  "invalid fw download chunk length %u\n", len);
++			goto err_download;
++		}
++
+ 		/* this copies the next chunk of fw binary to be delivered */
+ 		memcpy((char *)&priv->pcmd_buf[0],
+ 		       (fw->data + size_fw_downloaded), len);
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -49,6 +49,7 @@ static unsigned int feature = 0x0;
+ 
+ static struct pci_device_id pcie_id_tbl[] = {
+ 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
++	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b38),     .driver_data = MWL8897, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
+ 	{ PCI_VDEVICE(MARVELL_EXT, 0x2b42), .driver_data = MWL8997, },

@@ -1,0 +1,49 @@
+From 1aa2f35ab3220492bc33bc65621bce08392ffe8f Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Mon, 30 Nov 2026 17:39:45 -0800
+Subject: [PATCH] net: freescale: add P1023 FMan v2 Independent Mode driver
+
+Wire CONFIG_FSL_P1023_FMAN_IM into Kconfig and Makefile for the
+Freescale QorIQ P1023 Frame Manager v2 Independent Mode Ethernet driver
+used by Cisco Aironet AP3G2 access points.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+ drivers/net/ethernet/freescale/Kconfig  | 13 +++++++++++++
+ drivers/net/ethernet/freescale/Makefile |  1 +
+ 2 files changed, 14 insertions(+)
+
+--- a/drivers/net/ethernet/freescale/Kconfig
++++ b/drivers/net/ethernet/freescale/Kconfig
+@@ -61,6 +61,21 @@ config FEC_MPC52xx_MDIO
+ source "drivers/net/ethernet/freescale/fs_enet/Kconfig"
+ source "drivers/net/ethernet/freescale/fman/Kconfig"
+
++config FSL_P1023_FMAN_IM
++	tristate "Freescale QorIQ P1023 FMan v2 Independent Mode Ethernet"
++	depends on FSL_SOC_BOOKE && OF
++	select PHYLIB
++	select OF_MDIO
++	select FIXED_PHY
++	select CRC32
++	select FW_LOADER
++	help
++	  This driver supports the Freescale QorIQ P1023 Frame Manager v2
++	  dTSEC0 Ethernet controller in Independent Mode, loading the
++	  NXP FMan microcode via request_firmware() and managing zero-copy
++	  DMA RX/TX rings with NAPI polling. To compile this driver as a
++	  module, choose M here; the module will be called p1023_fman_im.
++
+ config FSL_PQ_MDIO
+ 	tristate "Freescale PQ MDIO"
+ 	select PHYLIB
+--- a/drivers/net/ethernet/freescale/Makefile
++++ b/drivers/net/ethernet/freescale/Makefile
+@@ -21,6 +21,7 @@ ucc_geth_driver-objs := ucc_geth.o ucc_geth_ethtool.o
+
+ obj-$(CONFIG_FSL_FMAN) += fman/
+ obj-$(CONFIG_FSL_DPAA_ETH) += dpaa/
++obj-$(CONFIG_FSL_P1023_FMAN_IM) += p1023_fman_im.o
+
+ obj-y += dpaa2/
+ obj-y += enetc/
