@@ -1,0 +1,45 @@
+From b54406f99ed23fece7426954df2d9de0eab03558 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sun, 29 Nov 2026 09:44:38 +0100
+Subject: [PATCH] wifi: rtw89: regd: avoid freeing devm-allocated 6 GHz band
+
+When ACPI disallows 6 GHz, rtw89_regd_setup_6ghz() frees the band and
+its iftype data with kfree(), even though both are devm-allocated.
+Devres then frees them again during device teardown.
+
+Only clear the wiphy band pointer and leave the allocations to devres.
+
+Fixes: 145df52a8671 ("wifi: rtw89: Convert rtw89_core_set_supported_band to use devm_*")
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Acked-by: Ping-Ke Shih <pkshih@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261129084438.57812-1-pepe.schlehofer@gmail.com
+---
+ drivers/net/wireless/realtek/rtw89/regd.c | 8 +-------
+ 1 file changed, 1 insertion(+), 7 deletions(-)
+
+--- a/drivers/net/wireless/realtek/rtw89/regd.c
++++ b/drivers/net/wireless/realtek/rtw89/regd.c
+@@ -592,7 +592,6 @@ static void rtw89_regd_setup_6ghz(struct
+ 	bool chip_support_6ghz = chip->support_bands & BIT(NL80211_BAND_6GHZ);
+ 	bool skip_acpi_dsm = rtwdev->hci.type == RTW89_HCI_TYPE_USB;
+ 	bool regd_allow_6ghz = chip_support_6ghz;
+-	struct ieee80211_supported_band *sband;
+ 	struct rtw89_acpi_dsm_result res = {};
+ 	int ret;
+ 	u8 val;
+@@ -637,13 +636,8 @@ bottom:
+ 		return;
+ 	}
+ 
+-	sband = wiphy->bands[NL80211_BAND_6GHZ];
+-	if (!sband)
+-		return;
+-
++	/* automatically free data allocated by devm */
+ 	wiphy->bands[NL80211_BAND_6GHZ] = NULL;
+-	kfree((__force void *)sband->iftype_data);
+-	kfree(sband);
+ }
+ 
+ #define RTW89_DEF_REGD_STR(regd) \
