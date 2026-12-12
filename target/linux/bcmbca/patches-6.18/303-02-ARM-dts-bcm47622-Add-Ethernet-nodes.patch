@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:47:04 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add Ethernet nodes
+
+The BCM47622 has two SYSTEMPORT v2 Ethernet controllers at 0x80400000
+and 0x80500000. The misc block at 0x80411000 connects them to the
+integrated Gigabit PHY, with address 8 on the MDIO bus, or to the RGMII
+interface. The addresses and interrupts are from the vendor
+47622_map_part.h and 47622_intr.h.
+
+Add them to the BCM47622 DTSI file, disabled by default.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 54 ++++++++++++++++++++++++
+ 1 file changed, 54 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -131,6 +131,60 @@
+ 		};
+ 	};
+ 
++	bus@80400000 {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges = <0x0 0x80400000 0x120000>;
++
++		sysport0: ethernet@0 {
++			compatible = "brcm,bcm6755-systemport";
++			reg = <0x0 0x10600>;
++			interrupts = <GIC_SPI 96 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 98 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>;
++			brcm,systemport-misc = <&sysport_misc 0>;
++			status = "disabled";
++		};
++
++		sysport_misc: system-controller@11000 {
++			compatible = "brcm,bcm6755-systemport-misc";
++			reg = <0x11000 0x400>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			ranges = <0x0 0x11000 0x400>;
++			status = "disabled";
++
++			mdio: mdio@300 {
++				compatible = "brcm,unimac-mdio";
++				reg = <0x300 0x10>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				gphy: ethernet-phy@8 {
++					reg = <8>;
++					phy-is-integrated;
++				};
++			};
++		};
++
++		sysport1: ethernet@100000 {
++			compatible = "brcm,bcm6755-systemport";
++			reg = <0x100000 0x10600>;
++			interrupts = <GIC_SPI 102 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>;
++			brcm,systemport-misc = <&sysport_misc 1>;
++			status = "disabled";
++		};
++	};
++
+ 	axi@81000000 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;

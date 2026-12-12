@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] mtd: spinand: fmsh: add support for FM25S01
+
+Add the original FudanMicro FM25S01 (1 Gbit, 2048 + 128 bytes per page,
+64 pages per block, 1-bit on-die ECC per 512 bytes).
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+--- a/drivers/mtd/nand/spi/fmsh.c
++++ b/drivers/mtd/nand/spi/fmsh.c
+@@ -216,6 +216,15 @@ static const struct spinand_info fmsh_sp
+ 		     SPINAND_HAS_QE_BIT,
+ 		     SPINAND_ECCINFO(&fm25g01b_ooblayout,
+ 				     fm25g01b_ecc_get_status)),
++	SPINAND_INFO("FM25S01",
++		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0xa1),
++		     NAND_MEMORG(1, 2048, 128, 64, 1024, 20, 1, 1, 1),
++		     NAND_ECCREQ(1, 512),
++		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
++					      &write_cache_variants,
++					      &update_cache_variants),
++		     0,
++		     SPINAND_ECCINFO(&fm25g01b_ooblayout, NULL)),
+ 	SPINAND_INFO("FM25S01A",
+ 		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0xE4),
+ 		     NAND_MEMORG(1, 2048, 64, 64, 1024, 20, 1, 1, 1),

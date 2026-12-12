@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:47:05 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add LED controller
+
+The BCM47622 has a controller for up to 32 LEDs at offset 0x3000 on the
+peripheral bus. Add it to the BCM47622 DTSI file, disabled by default.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -359,6 +359,14 @@
+ 			status = "disabled";
+ 		};
+ 
++		leds: led-controller@3000 {
++			compatible = "brcm,bcm6755-leds";
++			reg = <0x3000 0x458>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		pl081_dma: dma-controller@11000 {
+ 			compatible = "arm,pl081", "arm,primecell";
+ 			/* The magic B105F00D info is missing */

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] irqchip: add Broadcom BCA external interrupt controller
+
+Broadcom BCA SoCs like BCM47622 have eight external interrupt lines, each
+wired to its own GIC SPI, that can be connected to any GPIO pin through
+a mux. Add a hierarchical irqchip for them: the hwirq is the GPIO number
+and a free line is routed to the pin when the interrupt is allocated.
+
+The driver itself lives in target/linux/bcmbca/files.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/irqchip/Kconfig  | 15 +++++++++++++++
+ drivers/irqchip/Makefile |  1 +
+ 2 files changed, 16 insertions(+)
+
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -164,6 +164,21 @@ config BCM7120_L2_IRQ
+ 	select GENERIC_IRQ_CHIP
+ 	select IRQ_DOMAIN
+ 
++config BCMBCA_EXT_IRQ
++	tristate "Broadcom BCA external interrupt controller"
++	depends on ARCH_BCMBCA || COMPILE_TEST
++	default ARCH_BCMBCA
++	select IRQ_DOMAIN_HIERARCHY
++	select IRQ_FASTEOI_HIERARCHY_HANDLERS
++	help
++	  Support for the external interrupt controller of Broadcom BCA
++	  SoCs such as the BCM6755. It has eight interrupt lines, each
++	  wired to its own GIC interrupt, and connects a free line to a
++	  GPIO pin when that pin is used as an interrupt, e.g. by gpio-keys.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called irq-bcmbca-ext.
++
+ config BRCMSTB_L2_IRQ
+ 	tristate "Broadcom STB generic L2 interrupt controller driver"
+ 	depends on ARCH_BCM2835 || ARCH_BRCMSTB || BMIPS_GENERIC
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -71,6 +71,7 @@ obj-$(CONFIG_BCM2712_MIP)
+ obj-$(CONFIG_BCM6345_L1_IRQ)		+= irq-bcm6345-l1.o
+ obj-$(CONFIG_BCM7038_L1_IRQ)		+= irq-bcm7038-l1.o
+ obj-$(CONFIG_BCM7120_L2_IRQ)		+= irq-bcm7120-l2.o
++obj-$(CONFIG_BCMBCA_EXT_IRQ)		+= irq-bcmbca-ext.o
+ obj-$(CONFIG_BRCMSTB_L2_IRQ)		+= irq-brcmstb-l2.o
+ obj-$(CONFIG_KEYSTONE_IRQ)		+= irq-keystone.o
+ obj-$(CONFIG_MIPS_GIC)			+= irq-mips-gic.o

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 5 Dec 2026 16:02:26 +0800
+Subject: [PATCH] dt-bindings: bus: brcm,bus-axi: Add the BCM6755 WLAN
+ backplane
+
+The integrated WLAN of the Broadcom BCM6755 has a BCMA backplane per
+slice. The addresses in its enumeration ROM are backplane addresses,
+from 0x84000000 on, while the CPU sees each backplane through its own
+16 MiB window: slice 0 at 0x85000000, slice 1 at 0x86000000.
+
+Add a compatible for it, which requires the one range that maps the
+backplane into its window.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ .../devicetree/bindings/bus/brcm,bus-axi.yaml | 41 ++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/bus/brcm,bus-axi.yaml
++++ b/Documentation/devicetree/bindings/bus/brcm,bus-axi.yaml
+@@ -23,9 +23,16 @@ description: |
+   detected (e.g. IRQ numbers). Also some of the cores may be responsible
+   for extra things, e.g. ChipCommon providing access to the GPIO chip.
+ 
++  The integrated WLAN of the BCM6755 has such a bus per slice, which the CPU
++  sees through a window of its address space. The addresses on the bus,
++  those of its enumeration ROM, are mapped into the window by the one range
++  of the node.
++
+ properties:
+   compatible:
+-    const: brcm,bus-axi
++    enum:
++      - brcm,bcm6755-wlan-bus-axi
++      - brcm,bus-axi
+ 
+   reg:
+     maxItems: 1
+@@ -54,6 +61,19 @@ required:
+   - compatible
+   - reg
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: brcm,bcm6755-wlan-bus-axi
++    then:
++      properties:
++        ranges:
++          maxItems: 1
++      required:
++        - ranges
++
+ additionalProperties: false
+ 
+ examples:
+@@ -90,3 +110,22 @@ examples:
+             #gpio-cells = <2>;
+         };
+     };
++
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++
++    axi@85000000 {
++        compatible = "brcm,bcm6755-wlan-bus-axi";
++        reg = <0x85000000 0x1000>;
++        ranges = <0x84000000 0x85000000 0x1000000>;
++        #address-cells = <1>;
++        #size-cells = <1>;
++        #interrupt-cells = <1>;
++        interrupt-map-mask = <0x00ffffff 0xffff>;
++        interrupt-map =
++            /* IEEE 802.11 */
++            <0x84001000 0 &gic GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>,
++
++            /* M2M DMA */
++            <0x84004000 0 &gic GIC_SPI 48 IRQ_TYPE_LEVEL_HIGH>;
++    };
