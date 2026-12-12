@@ -20,6 +20,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/debugfs.h>
+#include <linux/qca_edma.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
 #include <net/tcp.h>
@@ -348,12 +349,53 @@ static int ppe_offload_show(struct seq_file *s, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(ppe_offload);
 
+static void ppe_port_l3_if_words(struct seq_file *s, const char *name, u32 reg,
+				 int n)
+{
+	struct qca_ppe_priv *priv = s->private;
+	u32 val;
+	int i;
+
+	seq_printf(s, " %s", name);
+	for (i = 0; i < n; i++) {
+		regmap_read(priv->regmap, reg + i * 4, &val);
+		seq_printf(s, " %08x", val);
+	}
+}
+
+/* What a standalone port's untagged frames route on, as the hardware holds
+ * it: the port's binding and its own interface.
+ */
+static int ppe_port_l3_if_show(struct seq_file *s, void *data)
+{
+	struct qca_ppe_priv *priv = s->private;
+	struct dsa_port *dp;
+
+	guard(mutex)(&priv->vlan_lock);
+
+	dsa_switch_for_each_user_port(dp, &priv->ds) {
+		int port = dp->index;
+
+		seq_printf(s, "port%d", port);
+		ppe_port_l3_if_words(s, "l3_vp_port", PPE_L3_VP_PORT_TBL(port),
+				     3);
+		ppe_port_l3_if_words(s, "in_l3_if",
+				     PPE_IN_L3_IF_TBL(PPE_PORT_L3_IF(port)), 2);
+		seq_putc(s, '\n');
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(ppe_port_l3_if);
+
 void ppe_flow_debugfs_init(struct qca_ppe_priv *priv)
 {
 	debugfs_create_file("flows", 0400, priv->debugfs, priv,
 			    &ppe_flows_fops);
 	debugfs_create_file("offload", 0400, priv->debugfs, priv,
 			    &ppe_offload_fops);
+	debugfs_create_file("port_l3_if", 0400, priv->debugfs, priv,
+			    &ppe_port_l3_if_fops);
 }
 
 /* The entry's two-bit age field counts down one step per age period, so an
@@ -458,6 +500,17 @@ void ppe_flow_init(struct qca_ppe_priv *priv)
 	}
 
 	ppe_flow_excep_init(priv);
+
+	/* A frame the host sends out of a named port has been forwarded
+	 * already. Looked up again as arriving on the CPU port, an IPv6 frame
+	 * the switch routed to the CPU port for a flow, unchanged by NAT,
+	 * matches that flow a second time and is counted twice.
+	 */
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(QCA_EDMA_SC_PORT_TX),
+		     PPE_SC_BYP_FLOW_LOOKUP | PPE_SC_BYP_FLOW_ACTION |
+		     PPE_SC_BYP_FLOW_SERVICE_CODE);
+	/* The entry commits on the write to its second word. */
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(QCA_EDMA_SC_PORT_TX) + 4, 0);
 
 	/* Both hash blocks are searched on every op, so both bucket functions
 	 * place the entries here and both are set explicitly rather than

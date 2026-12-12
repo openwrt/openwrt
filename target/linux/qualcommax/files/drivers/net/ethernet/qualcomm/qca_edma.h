@@ -274,6 +274,7 @@
 #define EDMA_TX_PRE2_STAG_FLAG		BIT(31)
 #define EDMA_TX_PRE2_CTAG_FLAG		BIT(30)
 #define EDMA_TX_PRE3_STAG_SHIFT		16
+#define EDMA_TX_PRE4_SERVICE_CODE	GENMASK(7, 0)
 #define EDMA_TX_PRE4_CTAG_ADD		(0x1 << 24)
 #define EDMA_TX_PRE4_STAG_ADD		(0x1 << 26)
 #define EDMA_TX_PRE4_ADV_OFFLOAD_EN	BIT(28)
@@ -406,6 +407,8 @@ struct edma_stats {
 	u64 tx_gso_segs;
 	u64 tx_fraglist_split;
 	u64 tx_fraglist_parts;
+	u64 tx_gso_split;
+	u64 tx_gso_parts;
 	u64 tx_src_parked;
 	u64 tx_src_drained;
 	u64 tx_src_dropped;
