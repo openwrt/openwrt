@@ -132,12 +132,17 @@ struct otto_l3_config {
 	 * need a PIE rule to match the destination and point at the next hop.
 	 */
 	bool use_l3_tables;
-	/* RTL839x: a route holds the source MAC entry of the device it goes
-	 * out of, which its DMAC entry names, and the source MAC entries are
-	 * also the MACs whose frames are routed. RTL930x reaches its source MAC
-	 * through the egress interface of a next hop instead.
+	/* RTL83xx: a route holds the source MAC entry of the device it goes
+	 * out of, which its DMAC entry names on RTL839x, and the source MAC
+	 * entries are also the MACs whose frames are routed. A route whose
+	 * device has a MAC no entry holds stays in software. RTL930x reaches
+	 * its source MAC through the egress interface of a next hop instead.
 	 */
 	bool smac_per_route;
+	/* Source MAC entries, at most MAX_SWITCH_MACS. Entry 0 is the switch's
+	 * own MAC; RTL838x has only that one.
+	 */
+	int n_switch_macs;
 	int (*find_slot)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt, bool must_exist);
 	void (*get_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_intf *intf);
 	int (*set_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_intf *intf);
@@ -149,6 +154,8 @@ struct otto_l3_config {
 	int (*set_smac)(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac);
 	int (*get_dmac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3_dmac *dmac);
 	int (*set_dmac)(struct otto_l3_ctrl *ctrl, u32 idx, const struct otto_l3_dmac *dmac);
+	/* DMAC entries the next hop field of an L2 entry can name, at most MAX_DMACS */
+	int n_dmacs;
 	int (*host_route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
 	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3_router_mac *m);
 	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3_router_mac *m);

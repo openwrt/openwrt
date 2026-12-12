@@ -74,7 +74,9 @@
  *   route counts its packets from when its gateway resolves, while a counter
  *   is free. Trapped to the CPU: the same routes as on RTL930x. An event the
  *   driver could not take is not replayed.
- * - RTL838x: route table accessors only. FIB and neighbour events are ignored.
+ * - RTL838x: as RTL839x, through the 512 PIE rules of the last two logical
+ *   blocks, but all routes leave with the one switch MAC: a route out of a
+ *   device with another MAC stays in software.
  * - RTL931x: not supported. FIB and neighbour events are ignored.
  */
 
@@ -121,6 +123,7 @@
 #define ROUTE_HOST		1
 
 /* L3 Routing */
+#define RTL838X_ROUTING_EXCPT_CTRL		0x3374
 #define RTL839X_ROUTING_SA_CTRL			0x6afc
 #define RTL839X_ROUTING_EXCPT_CTRL		0x100c
 #define RTL930X_L3_HOST_TBL_CTRL		(0xAB48)
@@ -172,9 +175,26 @@ struct otto_l3_walk_data {
 	int port;
 };
 
-static int otto_l3_838x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
+/* An RTL838x ROUTING row holds only the gateway's MAC: all routes go out with the one
+ * switch MAC
+ */
+static int otto_l3_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+				 struct otto_l3_dmac *dmac)
 {
-	u32 data[2] = { rt->nh.gw >> 32, rt->nh.gw };
+	u32 data[2];
+	int err;
+
+	err = otto_table_read(RTL8380_TBL_ROUTING, idx, &data);
+	dmac->mac = (u64)(data[0] & 0xffff) << 32 | data[1];
+	dmac->smac_id = 0;
+
+	return err;
+}
+
+static int otto_l3_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+				 const struct otto_l3_dmac *dmac)
+{
+	u32 data[2] = { dmac->mac >> 32, dmac->mac };
 
 	return otto_table_write(RTL8380_TBL_ROUTING, idx, &data);
 }
@@ -568,11 +588,15 @@ static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
 	mac = ether_addr_to_u64(dev->dev_addr);
 
 	/* Entry 0 is the switch's own MAC, the others wait for a device with a
-	 * MAC of its own (otto_l3_switch_mac_get())
+	 * MAC of its own (otto_l3_switch_mac_get()). On RTL838x it is the only
+	 * one, and the ethernet driver writes it.
 	 */
 	ctrl->switch_macs[0] = mac;
+	if (!ctrl->cfg->set_smac)
+		return 0;
+
 	err = ctrl->cfg->set_smac(ctrl, 0, mac);
-	for (int i = 1; i < MAX_SWITCH_MACS && !err; i++)
+	for (int i = 1; i < ctrl->cfg->n_switch_macs && !err; i++)
 		err = ctrl->cfg->set_smac(ctrl, i, SWITCH_MAC_FREE);
 
 	return err;
@@ -585,7 +609,7 @@ static int otto_l3_83xx_setup(struct otto_l3_ctrl *ctrl)
 	u32 reg = ctrl->cfg->excpt_ctrl;
 	int err;
 
-	if (ctrl->cfg->set_smac) {
+	if (ctrl->cfg->smac_per_route) {
 		err = otto_l3_setup_port_macs(ctrl);
 		if (err)
 			return err;
@@ -2247,14 +2271,14 @@ static int otto_l3_dmac_get(struct otto_l3_ctrl *ctrl, const struct otto_l3_dmac
 
 	mutex_lock(ctrl->lock);
 
-	for (i = 1; i < MAX_DMACS; i++) {
+	for (i = 1; i < ctrl->cfg->n_dmacs; i++) {
 		if (ctrl->dmac_refs[i] && otto_l3_dmac_equal(&ctrl->dmacs[i], dmac))
 			break;
 		if (unused < 0 && !ctrl->dmac_refs[i])
 			unused = i;
 	}
 
-	if (i == MAX_DMACS) {
+	if (i == ctrl->cfg->n_dmacs) {
 		i = unused;
 		if (i < 0) {
 			i = -ENOSPC;
@@ -2287,6 +2311,26 @@ static void otto_l3_dmac_put(struct otto_l3_ctrl *ctrl, int idx)
 	mutex_unlock(ctrl->lock);
 }
 
+/* A route whose device has a MAC no switch MAC entry holds stays in software.
+ * With entries to spare that means they ran out; on RTL838x, which routes
+ * with its one switch MAC only, it is how routing out of such a device works.
+ */
+static __printf(3, 4) void otto_l3_switch_mac_missing(struct otto_l3_ctrl *ctrl, const u8 *mac,
+						      const char *fmt, ...)
+{
+	struct va_format vaf;
+	va_list args;
+
+	va_start(args, fmt);
+	vaf.fmt = fmt;
+	vaf.va = &args;
+	if (ctrl->cfg->n_switch_macs > 1)
+		dev_err(ctrl->dev, "no switch MAC entry free for %pM, %pV", mac, &vaf);
+	else
+		dev_dbg(ctrl->dev, "%pM is not the switch MAC, %pV", mac, &vaf);
+	va_end(args);
+}
+
 /* On RTL839x the source MACs a routed frame leaves with are also the MACs
  * whose frames are routed. Entry 0 is the switch's own; each other MAC a route
  * goes out of a device with, its on-link prefix and its addresses included,
@@ -2304,14 +2348,14 @@ static int otto_l3_switch_mac_get(struct otto_l3_ctrl *ctrl, u64 mac)
 
 	mutex_lock(ctrl->lock);
 
-	for (i = 1; i < MAX_SWITCH_MACS; i++) {
+	for (i = 1; i < ctrl->cfg->n_switch_macs; i++) {
 		if (ctrl->switch_mac_refs[i] && ctrl->switch_macs[i] == mac)
 			break;
 		if (unused < 0 && !ctrl->switch_mac_refs[i])
 			unused = i;
 	}
 
-	if (i == MAX_SWITCH_MACS) {
+	if (i == ctrl->cfg->n_switch_macs) {
 		i = unused;
 		if (i < 0) {
 			mutex_unlock(ctrl->lock);
@@ -2987,30 +3031,54 @@ static bool otto_l3_switch_mac_held(struct otto_l3_ctrl *ctrl, u64 mac, int skip
 	if (mac == ctrl->switch_macs[0])
 		return true;
 
-	for (int i = 1; i < MAX_SWITCH_MACS; i++)
+	for (int i = 1; i < ctrl->cfg->n_switch_macs; i++)
 		if (i != skip && ctrl->switch_mac_refs[i] && ctrl->switch_macs[i] == mac)
 			return true;
 
 	return false;
 }
 
-/* An RTL839x device that took a new MAC routes with it. A switch MAC entry
+/* Whether a route follows a new MAC of @dev: one out of @dev, and where the
+ * switch MAC itself went from @was to @mac, one out of a device with either
+ */
+static bool otto_l3_switch_mac_follows(const struct otto_l3_route *r, const struct net_device *dev,
+				       u64 was, u64 mac)
+{
+	if (r->gw_ifindex == dev->ifindex)
+		return true;
+
+	return was && (r->switch_mac == was || r->switch_mac == mac);
+}
+
+/* A device that took a new MAC routes with it. On RTL839x a switch MAC entry
  * that only routes out of the device hold takes the new MAC where it is, and
  * the ROUTING rows naming it follow. Routes on any other entry move: one
  * without a gateway names no row and moves now; one through a gateway traps
  * and moves in otto_l3_route_update_hw(), with its row, once the resolve
- * asked for here brings its gateway back.
+ * asked for here brings its gateway back. On RTL838x the ethernet driver
+ * writes the conduit's MAC as the one switch MAC: entry 0 follows it, and
+ * routes out of any device with the old or the new MAC move as well.
  */
 static void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac)
 {
+	struct otto_dsa_priv *priv = ctrl->priv;
 	struct otto_l3_route *r;
 	bool none = false;
+	u64 was = 0;
 	int old;
+
+	if (!ctrl->cfg->set_smac && dev == priv->ports[priv->r->cpu_port].dp->conduit &&
+	    mac != ctrl->switch_macs[0]) {
+		was = ctrl->switch_macs[0];
+		mutex_lock(ctrl->lock);
+		ctrl->switch_macs[0] = mac;
+		mutex_unlock(ctrl->lock);
+	}
 
 	/* An entry keeps to one MAC, so it is only rewritten where no other
 	 * entry has the new one
 	 */
-	for (int k = 1; k < MAX_SWITCH_MACS; k++) {
+	for (int k = 1; k < ctrl->cfg->n_switch_macs; k++) {
 		unsigned int n = 0;
 
 		list_for_each_entry(r, &ctrl->routes_list, list)
@@ -3029,12 +3097,13 @@ static void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device
 	}
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (r->gw_ifindex != dev->ifindex)
+		if (!otto_l3_switch_mac_follows(r, dev, was, mac))
 			continue;
 
-		r->switch_mac = mac;
+		if (r->gw_ifindex == dev->ifindex)
+			r->switch_mac = mac;
 		old = r->switch_mac_id;
-		if (old >= 0 && ctrl->switch_macs[old] == mac)
+		if (old >= 0 && ctrl->switch_macs[old] == r->switch_mac)
 			continue;
 
 		if (otto_l3_route_has_gw(r)) {
@@ -3043,20 +3112,29 @@ static void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device
 		}
 
 		otto_l3_switch_mac_put(ctrl, old);
-		r->switch_mac_id = otto_l3_switch_mac_get(ctrl, mac);
-		none |= r->switch_mac_id < 0;
+		r->switch_mac_id = otto_l3_switch_mac_get(ctrl, r->switch_mac);
+		none |= r->switch_mac_id < 0 && r->gw_ifindex == dev->ifindex;
 	}
 
 	if (none)
-		dev_err(ctrl->dev, "no switch MAC entry free for %pM, routes out of %s stay in software\n",
-			dev->dev_addr, dev->name);
+		otto_l3_switch_mac_missing(ctrl, dev->dev_addr,
+					   "routes out of %s stay in software\n", dev->name);
 
-	list_for_each_entry(r, &ctrl->routes_list, list)
-		if (r->gw_ifindex == dev->ifindex && otto_l3_route_has_gw(r) &&
-		    r->attr.action == ROUTE_ACT_TRAP2CPU)
-			otto_l3_port_gw_resolve(ctrl, r, dev, IS_REACHABLE(CONFIG_IPV6) &&
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		struct net_device *gw_dev = dev;
+
+		if (!otto_l3_switch_mac_follows(r, dev, was, mac) || !otto_l3_route_has_gw(r) ||
+		    r->attr.action != ROUTE_ACT_TRAP2CPU)
+			continue;
+
+		/* Under RTNL, which otto_l3_egress_sync() holds */
+		if (r->gw_ifindex != dev->ifindex)
+			gw_dev = __dev_get_by_index(&init_net, r->gw_ifindex);
+		if (gw_dev)
+			otto_l3_port_gw_resolve(ctrl, r, gw_dev, IS_REACHABLE(CONFIG_IPV6) &&
 						r->attr.type == ROUTE_TYPE_IP6UC ?
 						&nd_tbl : &arp_tbl, &r->gw_ip);
+	}
 }
 
 /* Whether every hold on an egress interface is a route out of this device */
@@ -3166,7 +3244,7 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	if (!net_eq(dev_net(netdev_notifier_info_to_dev(ptr)), &init_net))
 		return NOTIFY_DONE;
 
-	/* RTL839x keeps no router MAC table: the routes hold its switch MACs */
+	/* RTL83xx keep no router MAC table: the routes hold their switch MACs */
 	if (!ctrl->cfg->set_router_mac) {
 		if (event == NETDEV_CHANGEADDR)
 			otto_l3_egress_sync_request(ctrl, netdev_notifier_info_to_dev(ptr));
@@ -3590,8 +3668,9 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
 		route->switch_mac_id = otto_l3_switch_mac_get(ctrl, route->switch_mac);
 		if (route->switch_mac_id < 0)
-			dev_err(ctrl->dev, "no switch MAC entry free for %pM, %pI4/%d stays in software\n",
-				ndev->dev_addr, &info->dst, info->dst_len);
+			otto_l3_switch_mac_missing(ctrl, ndev->dev_addr,
+						   "%pI4/%d stays in software\n",
+						   &info->dst, info->dst_len);
 	}
 
 	if (ctrl->cfg->set_router_mac) {
@@ -3807,8 +3886,9 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
 		route->switch_mac_id = otto_l3_switch_mac_get(ctrl, route->switch_mac);
 		if (route->switch_mac_id < 0)
-			dev_err(ctrl->dev, "no switch MAC entry free for %pM, %pI6c/%d stays in software\n",
-				ndev->dev_addr, &rt->fib6_dst.addr, rt->fib6_dst.plen);
+			otto_l3_switch_mac_missing(ctrl, ndev->dev_addr,
+						   "%pI6c/%d stays in software\n",
+						   &rt->fib6_dst.addr, rt->fib6_dst.plen);
 	}
 
 	/* The next hop index stays zero, which is what the hardware reads as
@@ -4098,8 +4178,9 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
 		route->switch_mac_id = otto_l3_switch_mac_get(ctrl, route->switch_mac);
 		if (route->switch_mac_id < 0)
-			dev_err(ctrl->dev, "no switch MAC entry free for %pM, %pI6c/%d stays in software\n",
-				ndev->dev_addr, &rt->fib6_dst.addr, rt->fib6_dst.plen);
+			otto_l3_switch_mac_missing(ctrl, ndev->dev_addr,
+						   "%pI6c/%d stays in software\n",
+						   &rt->fib6_dst.addr, rt->fib6_dst.plen);
 	}
 
 	if (ctrl->cfg->set_router_mac) {
@@ -5303,13 +5384,28 @@ static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
 }
 
 const struct otto_l3_config otto_l3_838x_cfg = {
-	.route_write = otto_l3_838x_route_write,
+	.smac_per_route = true,
+	.n_switch_macs = 1,
+	.get_dmac = otto_l3_838x_get_dmac,
+	.set_dmac = otto_l3_838x_set_dmac,
+	.n_dmacs = 512,
+	.route_rows_move = otto_l3_83xx_route_rows_move,
+	.v6_slot_to_row = otto_l3_83xx_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3_83xx_v6_row_to_slot,
+	.route_matches = otto_l3_83xx_route_matches,
+	.route_write = otto_l3_83xx_route_write,
+	.prefix_rows = PIE_ROUTE_ROWS,
+	.excpt_ctrl = RTL838X_ROUTING_EXCPT_CTRL,
+	.setup = otto_l3_83xx_setup,
+	.dbgfs_init = otto_l3_83xx_dbgfs_init,
 };
 
 const struct otto_l3_config otto_l3_839x_cfg = {
 	.smac_per_route = true,
+	.n_switch_macs = MAX_SWITCH_MACS,
 	.get_dmac = otto_l3_839x_get_dmac,
 	.set_dmac = otto_l3_839x_set_dmac,
+	.n_dmacs = MAX_DMACS,
 	.get_smac = otto_l3_839x_get_smac,
 	.set_smac = otto_l3_839x_set_smac,
 	.route_rows_move = otto_l3_83xx_route_rows_move,
@@ -5331,6 +5427,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.set_smac = otto_l3_930x_set_smac,
 	.get_dmac = otto_l3_930x_get_dmac,
 	.set_dmac = otto_l3_930x_set_dmac,
+	.n_dmacs = MAX_DMACS,
 	.set_egress_intf = otto_l3_930x_set_egress_intf,
 	.host_route_write = otto_l3_930x_host_route_write,
 	.get_router_mac = otto_l3_930x_get_router_mac,
