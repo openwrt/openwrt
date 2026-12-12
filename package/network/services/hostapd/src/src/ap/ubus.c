@@ -1403,6 +1403,36 @@ static void switch_chan_fallback_cb(void *eloop_data, void *user_ctx)
 }
 
 #ifdef NEED_AP_MLME
+static bool
+hostapd_switch_chan_keeps_block(struct hostapd_iface *iface,
+				const struct hostapd_freq_params *params,
+				int conf_bandwidth)
+{
+	int conf_center_freq1 = iface->freq +
+		5 * (hostapd_get_oper_centr_freq_seg0_idx(iface->conf) -
+		     iface->conf->channel);
+
+	return params->bandwidth == conf_bandwidth &&
+	       params->center_freq1 == conf_center_freq1;
+}
+
+static bool
+hostapd_switch_chan_punct_valid(const struct hostapd_freq_params *params)
+{
+	int start_freq = params->center_freq1 - params->bandwidth / 2;
+
+	if (!params->eht_enabled)
+		return false;
+
+	if (params->freq < start_freq ||
+	    params->freq >= start_freq + params->bandwidth)
+		return false;
+
+	return is_punct_bitmap_valid(params->bandwidth,
+				     (params->freq - start_freq) / 20,
+				     params->punct_bitmap);
+}
+
 static int
 hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		    struct ubus_request_data *req, const char *method,
@@ -1423,6 +1453,7 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	};
 	u8 chwidth = hostapd_get_oper_chwidth(iconf);
 	struct hostapd_channel_info info;
+	int conf_bandwidth;
 	u8 seg0 = 0, seg1 = 0;
 	int ret = UBUS_STATUS_OK;
 	int i;
@@ -1432,20 +1463,24 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	if (!tb[CSA_FREQ])
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
-	switch (iconf->vht_oper_chwidth) {
-	case CHANWIDTH_USE_HT:
+	switch (chwidth) {
+	case CONF_OPER_CHWIDTH_USE_HT:
 		if (iconf->secondary_channel)
 			css.freq_params.bandwidth = 40;
 		else
 			css.freq_params.bandwidth = 20;
 		break;
-	case CHANWIDTH_160MHZ:
+	case CONF_OPER_CHWIDTH_160MHZ:
 		css.freq_params.bandwidth = 160;
+		break;
+	case CONF_OPER_CHWIDTH_320MHZ:
+		css.freq_params.bandwidth = 320;
 		break;
 	default:
 		css.freq_params.bandwidth = 80;
 		break;
 	}
+	conf_bandwidth = css.freq_params.bandwidth;
 
 	css.freq_params.freq = blobmsg_get_u32(tb[CSA_FREQ]);
 
@@ -1464,22 +1499,34 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	SET_CSA_SETTING(CSA_VHT, freq_params.vht_enabled, bool);
 	SET_CSA_SETTING(CSA_HE, freq_params.he_enabled, bool);
 	SET_CSA_SETTING(CSA_BLOCK_TX, block_tx, bool);
+	css.freq_params.eht_enabled = iconf->ieee80211be &&
+				      css.freq_params.he_enabled;
 
 	css.freq_params.channel = hostapd_hw_get_channel(hapd, css.freq_params.freq);
 	if (!css.freq_params.channel)
 		return UBUS_STATUS_NOT_SUPPORTED;
 
 	switch (css.freq_params.bandwidth) {
+	case 320:
+		chwidth = CONF_OPER_CHWIDTH_320MHZ;
+		break;
 	case 160:
-		chwidth = CHANWIDTH_160MHZ;
+		chwidth = CONF_OPER_CHWIDTH_160MHZ;
 		break;
 	case 80:
-		chwidth = css.freq_params.center_freq2 ? CHANWIDTH_80P80MHZ : CHANWIDTH_80MHZ;
+		chwidth = css.freq_params.center_freq2 ? CONF_OPER_CHWIDTH_80P80MHZ : CONF_OPER_CHWIDTH_80MHZ;
 		break;
 	default:
-		chwidth = CHANWIDTH_USE_HT;
+		chwidth = CONF_OPER_CHWIDTH_USE_HT;
 		break;
 	}
+
+	if (css.freq_params.center_freq1 &&
+	    ieee80211_freq_to_chan(css.freq_params.center_freq1, &seg0) == NUM_HOSTAPD_MODES)
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (css.freq_params.center_freq2 &&
+	    ieee80211_freq_to_chan(css.freq_params.center_freq2, &seg1) == NUM_HOSTAPD_MODES)
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	info = (struct hostapd_channel_info) {
 		.mode = iconf->hw_mode,
@@ -1495,12 +1542,25 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		.oper_chwidth = chwidth,
 		.center_segment0 = seg0,
 		.center_segment1 = seg1,
-		.vht.caps = iconf->vht_capab,
+		.vht.caps = iconf->vht_capab | iconf->vht_capab_160,
 		.he.cap = mode ? &mode->he_capab[IEEE80211_MODE_AP] : NULL,
 		.eht.cap = mode ? &mode->eht_capab[IEEE80211_MODE_AP] : NULL,
 		.eht.punct_bitmap = hostapd_get_punct_bitmap(hapd, false),
 	};
-	hostapd_set_freq_params(&css.freq_params, &info);
+	if (hostapd_set_freq_params(&css.freq_params, &info))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	if (css.freq_params.punct_bitmap &&
+	    !hostapd_switch_chan_keeps_block(hapd->iface, &css.freq_params,
+					     conf_bandwidth)) {
+		info.eht.punct_bitmap = 0;
+		if (hostapd_set_freq_params(&css.freq_params, &info))
+			return UBUS_STATUS_INVALID_ARGUMENT;
+	}
+
+	if (css.freq_params.punct_bitmap &&
+	    !hostapd_switch_chan_punct_valid(&css.freq_params))
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	for (i = 0; i < hapd->iface->num_bss && !ret; i++) {
 		struct hostapd_data *bss = hapd->iface->bss[i];

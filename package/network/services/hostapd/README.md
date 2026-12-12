@@ -373,10 +373,10 @@ Initiate a channel switch.
 | vht | bool | no | enable 802.11ac |
 | he | bool | no | enable 802.11ax |
 | block_tx | bool | no | block transmission during CSA period |
-| csa_force | bool | no | restart the interface in case the CSA fails |
+| force | bool | no | restart the interface in case the CSA fails |
 
 ## example
-`ubus call hostapd.wl5-fb switch_chan '{ "freq": 5180, "bcn_count": 10, "center_freq1": 5210, "bandwidth": 80, "he": 1, "block_tx": 1, "csa_force": 0 }'`
+`ubus call hostapd.wl5-fb switch_chan '{ "freq": 5180, "bcn_count": 10, "center_freq1": 5210, "bandwidth": 80, "he": 1, "block_tx": 1, "force": 0 }'`
 
 
 ## update_airtime
