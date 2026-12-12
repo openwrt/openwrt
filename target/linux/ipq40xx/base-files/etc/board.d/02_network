@@ -56,6 +56,9 @@ ipq40xx_setup_interfaces()
 	zte,mf289f)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
 		;;
+	arista,o-105)
+		ucidef_set_interface_lan "lan1" "dhcp"
+		;;
 	aruba,ap-303|\
 	aruba,ap-365|\
 	avm,fritzrepeater-1200|\
@@ -189,6 +192,9 @@ ipq40xx_setup_macs()
 	local label_mac=""
 
 	case "$board" in
+	arista,o-105)
+		lan_mac=$(get_mac_label)
+		;;
 	avm,fritzbox-7530)
 		local tffsdev=$(find_mtd_chardev "nand-tffs")
 		wan_mac=$(/usr/bin/fritz_tffs_nand -b -d $tffsdev -n macdsl)
