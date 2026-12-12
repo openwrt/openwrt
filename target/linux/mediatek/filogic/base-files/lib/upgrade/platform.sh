@@ -359,7 +359,8 @@ platform_do_upgrade() {
 		CI_UBIPART="ubi0"
 		nand_do_upgrade "$1"
 		;;
-	ltc,vl7m19k)
+	ltc,vl7m19k|\
+	netis,n6-v2-stock)
 		mtk_dual_boot_flash_both_slots "$1"
 		# clear any marker the bootloader set after failing to verify
 		fw_setenv dual_boot.slot_0_invalid 0
