@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "mt7620a_zbtlink_zbt-we826.dtsi"
+
+&gpio2 {
+	status = "okay";
+};
+
+/ {
+	compatible = "zbtlink,zbt-we826-t2", "zbtlink,zbt-we826", "ralink,mt7620a-soc";
+	model = "Zbtlink ZBT-WE826-T2";
+
+	leds {
+		air {
+			linux,default-trigger = "phy0tpt";
+		};
+	};
+};
+
+&state_default {
+	default {
+		groups = "i2c", "uartf", "wled", "spi refclk", "pa", "rgmii2";
+		function = "gpio";
+	};
+
+	ephy {
+		groups = "ephy";
+		function = "ephy";
+	};
+};
+
+&firmware {
+	reg = <0x50000 0x1fb0000>;
+};
