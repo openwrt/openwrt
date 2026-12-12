@@ -2788,6 +2788,8 @@ define Device/ltc_vl7m19k
 	mt7988-wo-firmware rtl826x-firmware
   KERNEL = kernel-bin | lzma | \
 	fit-with-netgear-top-level-rootfs-node lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_DEPENDS = $$(if $$(CONFIG_TARGET_ROOTFS_SQUASHFS),$$(KDIR)/root.squashfs$$(strip \
+	$$(if $$(TARGET_PER_DEVICE_ROOTFS),+pkg=$$(ROOTFS_ID/$$(DEVICE_NAME)))))
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   SUPPORTED_DEVICES += mediatek,mt7988a-dsa-10g-spim-snand
 endef
@@ -3246,6 +3248,8 @@ define Device/netgear_eax17
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
   KERNEL = kernel-bin | lzma | \
 	fit-with-netgear-top-level-rootfs-node lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_DEPENDS = $$(if $$(CONFIG_TARGET_ROOTFS_SQUASHFS),$$(KDIR)/root.squashfs$$(strip \
+	$$(if $$(TARGET_PER_DEVICE_ROOTFS),+pkg=$$(ROOTFS_ID/$$(DEVICE_NAME)))))
   KERNEL_IN_UBI := 1
   IMAGE_SIZE := 81920k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
