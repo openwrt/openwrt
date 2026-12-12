@@ -1583,7 +1583,7 @@ define Device/zbtlink_zbt-we826-t2
   DEVICE_PACKAGES += kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk \
 		     kmod-usb-serial-option kmod-usb-net-qmi-wwan \
 		     kmod-usb-net-cdc-mbim uqmi umbim \
-		     kmod-nat46 464xlat 
+		     464xlat
 endef
 TARGET_DEVICES += zbtlink_zbt-we826-t2
 
