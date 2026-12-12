@@ -336,6 +336,18 @@ static void rteth_93xx_hw_reset(struct rteth_ctrl *ctrl)
 	}
 }
 
+static int rteth_reason_rx_ring(const struct rteth_cfg *cfg, int reason)
+{
+	if (!cfg->rx_ctrl_classes)
+		return reason % RTETH_RX_RINGS;
+
+	for (int i = 0; i < cfg->rx_ctrl_classes_cnt; i++)
+		if (cfg->rx_ctrl_classes[i] == reason)
+			return RTETH_RX_RING_CTRL;
+
+	return RTETH_RX_RING_DATA;
+}
+
 static void rteth_setup_cpu_rx_rings(struct rteth_ctrl *ctrl)
 {
 	/*
@@ -346,10 +358,10 @@ static void rteth_setup_cpu_rx_rings(struct rteth_ctrl *ctrl)
 	 * - Switching queue/priority to CPU queue mapping (RTL83xx)
 	 * - Reason (why it is sent to CPU) to CPU queue mapping (all devices)
 	 *
-	 * With only low performance CPUs there is not much benefit of using all of these
-	 * queues in parallel. Especially because each queue needs buffer space. To keep
-	 * the queue limit simple, just write the desired CPU queue in a round robin style
-	 * to the registers.
+	 * Each queue needs buffer space, so only RTETH_RX_RINGS of them are used. Where the
+	 * layout of the reason fields is known, frames of link-local control protocols get a
+	 * ring of their own, so that a flood of other frames to the CPU cannot crowd them out
+	 * and take links or the topology down. Otherwise the queues are used round robin.
 	 */
 
 	if (ctrl->cfg->qm_pkt2cpu_intpri_map) {
@@ -370,11 +382,11 @@ static void rteth_setup_cpu_rx_rings(struct rteth_ctrl *ctrl)
 		fields_per_reg = 32 / bits_per_field;
 		reason_cnt = ctrl->cfg->qm_rsn2cpuqid_cnt * fields_per_reg;
 
-		/* Reason registers have gaps. Do not care for now. */
+		/* Unused fields get a ring as well, which does no harm */
 		for (int reason = 0; reason < reason_cnt; reason++) {
 			int reg = ctrl->cfg->qm_rsn2cpuqid_ctrl + 4 * (reason / fields_per_reg);
 			int shift = (reason % fields_per_reg) * bits_per_field;
-			int ring = reason % RTETH_RX_RINGS;
+			int ring = rteth_reason_rx_ring(ctrl->cfg, reason);
 
 			regmap_update_bits(ctrl->map, reg, mask << shift, ring << shift);
 		}
@@ -1640,6 +1652,18 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.set_rx_mode		= rteth_839x_set_rx_mode,
 };
 
+/* Link-local control protocols, which keep links and the topology up */
+static const u8 rteth_930x_rx_ctrl_classes[] = {
+	RTETH_930X_QM_RSN2CPUQID_OAMPDU,
+	RTETH_930X_QM_RSN2CPUQID_PTP,
+	RTETH_930X_QM_RSN2CPUQID_RMA,
+	RTETH_930X_QM_RSN2CPUQID_RMA_BPDU,
+	RTETH_930X_QM_RSN2CPUQID_RMA_EAPOL,
+	RTETH_930X_QM_RSN2CPUQID_RMA_LACP,
+	RTETH_930X_QM_RSN2CPUQID_RMA_LLDP,
+	RTETH_930X_QM_RSN2CPUQID_RMA_USR_DEF,
+};
+
 static const struct rteth_cfg rteth_930x_cfg = {
 	.cpu_port		= RTETH_930X_CPU_PORT,
 	.max_mtu		= RTETH_930X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
@@ -1649,6 +1673,8 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.mac_l2_port_ctrl	= RTETH_930X_MAC_L2_PORT_CTRL,
 	.qm_rsn2cpuqid_ctrl	= RTETH_930X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_930X_QM_RSN2CPUQID_CTRL_CNT,
+	.rx_ctrl_classes	= rteth_930x_rx_ctrl_classes,
+	.rx_ctrl_classes_cnt	= ARRAY_SIZE(rteth_930x_rx_ctrl_classes),
 	.dma_if_ctrl		= RTETH_930X_DMA_IF_CTRL,
 	.dma_if_intr_sts	= RTETH_930X_DMA_IF_INTR_STS,
 	.dma_if_intr_msk	= RTETH_930X_DMA_IF_INTR_MSK,

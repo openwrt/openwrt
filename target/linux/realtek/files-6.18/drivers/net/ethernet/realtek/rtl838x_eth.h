@@ -79,6 +79,15 @@
 #define RTETH_930X_QM_CPUQID2XGQID_CTRL		(0xa334)
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_0		(0xa344)
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_CNT	11
+/* Trap classes: fields of QM_RSN2CPUQID_CTRL and the QM_FLAG2CPUQID_CTRL after it */
+#define RTETH_930X_QM_RSN2CPUQID_OAMPDU		3
+#define RTETH_930X_QM_RSN2CPUQID_PTP		8
+#define RTETH_930X_QM_RSN2CPUQID_RMA		23
+#define RTETH_930X_QM_RSN2CPUQID_RMA_BPDU	15
+#define RTETH_930X_QM_RSN2CPUQID_RMA_EAPOL	12
+#define RTETH_930X_QM_RSN2CPUQID_RMA_LACP	14
+#define RTETH_930X_QM_RSN2CPUQID_RMA_LLDP	13
+#define RTETH_930X_QM_RSN2CPUQID_RMA_USR_DEF	7
 #define RTETH_930X_RMA_CTRL_0			(0x9e60)
 #define RTETH_930X_RMA_CTRL_1			(0x9e64)
 #define RTETH_930X_RMA_CTRL_2			(0x9e68)
@@ -193,6 +202,8 @@
 #define RTETH_RING_WRAP				BIT(1)
 
 #define RTETH_RX_ALIGN_LEN			96
+#define RTETH_RX_RING_CTRL			1
+#define RTETH_RX_RING_DATA			0
 #define RTETH_RX_RING_SIZE			128
 #define RTETH_RX_RINGS				2
 #define RTETH_TX_RING_SIZE			16
@@ -317,6 +328,8 @@ struct rteth_cfg {
 	int qm_pkt2cpu_intpri_map;
 	int qm_rsn2cpuqid_ctrl;
 	int qm_rsn2cpuqid_cnt;
+	const u8 *rx_ctrl_classes;
+	int rx_ctrl_classes_cnt;
 	int dma_if_intr_sts;
 	int dma_if_intr_msk;
 	int dma_if_rx_ring_cntr;
