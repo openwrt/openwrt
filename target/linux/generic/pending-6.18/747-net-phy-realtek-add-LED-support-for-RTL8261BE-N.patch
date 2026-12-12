@@ -1,0 +1,403 @@
+From: John Audia <therealgraysky@proton.me>
+Subject: [PATCH] net: phy: realtek: add LED support for RTL8261BE/N
+
+The RTL8261BE/N drive their LED pins from the parallel LED block in
+MMD 30 (0x12-0x20), not from the RTL8221B style registers in VEND2
+that the RTL8261C/D use. Add LED callbacks for it, after the layout
+in genshanxinli/xr1710g-openwrt#445: per-LED output enable and
+polarity, PHY or forced source, and a link speed and activity mode.
+
+config_init resets the PHY and loads the patch, which returns the LED
+block to its defaults, so the configured state is cached and applied
+again at the end of config_init.
+
+On the LTC Velo7 Max (MT7988A, two RTL8261BE), forcing the pins
+shows LED0 drives the orange and LED1 the green LED of each 10G port,
+both active low.
+
+Signed-off-by: John Audia <therealgraysky@proton.me>
+---
+--- a/drivers/net/phy/realtek/realtek.h
++++ b/drivers/net/phy/realtek/realtek.h
+@@ -8,8 +8,21 @@
+ #include "phy_patch.h"
+ #include "phy_patch_rtl826x.h"
+ 
++#define RTL826X_LED_COUNT	6
++
++struct rtl826x_led {
++	bool polarity_set;
++	bool active_low;
++	bool configured;
++	bool forced;
++	bool force_on;
++	u16 mode_l;
++	u16 mode_h;
++};
++
+ struct rtl826x_priv {
+ 	struct rtlgen_phy_patch_db *patch;
++	struct rtl826x_led leds[RTL826X_LED_COUNT];
+ 	bool enable_pma_low_power:1;
+ 	struct phy_device *phydev;
+ 	struct delayed_work sds_work;
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -330,6 +330,29 @@ struct rtl8261x_fw_entry {
+ #define RTL826X_SDS_POLL_MS			100
+ #define RTL826X_SDS_MAX_RESETS			20
+ 
++/* Parallel LED block */
++#define RTL826X_VEND1_LED_IO_CFG		0x12
++#define   RTL826X_VEND1_LED_PARA_EN(i)		BIT(i)
++#define   RTL826X_VEND1_LED_ACTIVE_L(i)		BIT(8 + (i))
++#define RTL826X_VEND1_LED_SRC_SEL		0x13
++#define   RTL826X_VEND1_LED_SRC_MASK(i)		(0x3 << ((i) * 2))
++#define   RTL826X_VEND1_LED_SRC_PHY(i)		(0x0 << ((i) * 2))
++#define   RTL826X_VEND1_LED_SRC_FORCE(i)	(0x2 << ((i) * 2))
++#define RTL826X_VEND1_LED_FORCE_VAL		0x14
++#define   RTL826X_VEND1_LED_FORCE_MASK(i)	(0x3 << ((i) * 2))
++#define   RTL826X_VEND1_LED_FORCE_ON(i)		(0x1 << ((i) * 2))
++#define RTL826X_VEND1_LED_MODE_L(i)		(0x15 + 2 * (i))
++#define   RTL826X_LED_MODE_L_10G		(BIT(0) | BIT(1))
++#define   RTL826X_LED_MODE_L_5G			(BIT(2) | BIT(3))
++#define   RTL826X_LED_MODE_L_2500		(BIT(4) | BIT(5))
++#define   RTL826X_LED_MODE_L_1000		BIT(6)
++#define   RTL826X_LED_MODE_L_100		BIT(8)
++#define   RTL826X_LED_MODE_L_ALL		0x1ff
++#define RTL826X_VEND1_LED_MODE_H(i)		(0x16 + 2 * (i))
++#define   RTL826X_LED_MODE_H_RX_ACT		BIT(2)
++#define   RTL826X_LED_MODE_H_TX_ACT		BIT(3)
++#define   RTL826X_LED_MODE_H_LINK_EN		BIT(9)
++
+ #define RTL826X_VEND1_PKG_MODEL			0x103
+ #define   RTL826X_VEND1_PKG_MODEL_8251		0x8251
+ #define   RTL826X_VEND1_PKG_MODEL_8254		0x8254
+@@ -3393,6 +3416,290 @@ static int rtl826x_probe(struct phy_devi
+ 	return 0;
+ }
+ 
++static int rtl826x_led_write_force(struct phy_device *phydev, u8 index,
++				   bool on)
++{
++	int ret;
++
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1,
++			     RTL826X_VEND1_LED_FORCE_VAL,
++			     RTL826X_VEND1_LED_FORCE_MASK(index),
++			     on ? RTL826X_VEND1_LED_FORCE_ON(index) : 0);
++	if (ret < 0)
++		return ret;
++
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_LED_SRC_SEL,
++			     RTL826X_VEND1_LED_SRC_MASK(index),
++			     RTL826X_VEND1_LED_SRC_FORCE(index));
++	if (ret < 0)
++		return ret;
++
++	return phy_set_bits_mmd(phydev, MDIO_MMD_VEND1,
++				RTL826X_VEND1_LED_IO_CFG,
++				RTL826X_VEND1_LED_PARA_EN(index));
++}
++
++static int rtl826x_led_write_hw(struct phy_device *phydev, u8 index,
++				u16 mode_l, u16 mode_h)
++{
++	int ret;
++
++	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1,
++			    RTL826X_VEND1_LED_MODE_L(index), mode_l);
++	if (ret < 0)
++		return ret;
++
++	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1,
++			    RTL826X_VEND1_LED_MODE_H(index), mode_h);
++	if (ret < 0)
++		return ret;
++
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_LED_SRC_SEL,
++			     RTL826X_VEND1_LED_SRC_MASK(index),
++			     RTL826X_VEND1_LED_SRC_PHY(index));
++	if (ret < 0)
++		return ret;
++
++	return phy_set_bits_mmd(phydev, MDIO_MMD_VEND1,
++				RTL826X_VEND1_LED_IO_CFG,
++				RTL826X_VEND1_LED_PARA_EN(index));
++}
++
++static int rtl826x_led_write_polarity(struct phy_device *phydev, u8 index,
++				      bool active_low)
++{
++	return phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_LED_IO_CFG,
++			      RTL826X_VEND1_LED_PARA_EN(index) |
++			      RTL826X_VEND1_LED_ACTIVE_L(index),
++			      RTL826X_VEND1_LED_PARA_EN(index) |
++			      (active_low ? RTL826X_VEND1_LED_ACTIVE_L(index) : 0));
++}
++
++static int rtl826x_led_brightness_set(struct phy_device *phydev, u8 index,
++				      enum led_brightness value)
++{
++	struct rtl826x_priv *priv = phydev->priv;
++	struct rtl826x_led *led;
++	int ret;
++
++	if (index >= RTL826X_LED_COUNT)
++		return -EINVAL;
++
++	led = &priv->leds[index];
++	ret = rtl826x_led_write_force(phydev, index, value != LED_OFF);
++	if (ret < 0)
++		return ret;
++
++	led->configured = true;
++	led->forced = true;
++	led->force_on = value != LED_OFF;
++
++	return 0;
++}
++
++static int rtl826x_led_hw_is_supported(struct phy_device *phydev, u8 index,
++				       unsigned long rules)
++{
++	const unsigned long mask = BIT(TRIGGER_NETDEV_LINK) |
++				   BIT(TRIGGER_NETDEV_LINK_100) |
++				   BIT(TRIGGER_NETDEV_LINK_1000) |
++				   BIT(TRIGGER_NETDEV_LINK_2500) |
++				   BIT(TRIGGER_NETDEV_LINK_5000) |
++				   BIT(TRIGGER_NETDEV_LINK_10000) |
++				   BIT(TRIGGER_NETDEV_RX) |
++				   BIT(TRIGGER_NETDEV_TX);
++
++	if (index >= RTL826X_LED_COUNT)
++		return -EINVAL;
++
++	/* There is no 10M link indication */
++	if (rules & ~mask)
++		return -EOPNOTSUPP;
++
++	return 0;
++}
++
++static int rtl826x_led_hw_control_get(struct phy_device *phydev, u8 index,
++				      unsigned long *rules)
++{
++	int src, mode_l, mode_h;
++
++	if (index >= RTL826X_LED_COUNT)
++		return -EINVAL;
++
++	src = phy_read_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_LED_SRC_SEL);
++	if (src < 0)
++		return src;
++
++	if (src & RTL826X_VEND1_LED_SRC_MASK(index))
++		return 0;
++
++	mode_l = phy_read_mmd(phydev, MDIO_MMD_VEND1,
++			      RTL826X_VEND1_LED_MODE_L(index));
++	if (mode_l < 0)
++		return mode_l;
++
++	mode_h = phy_read_mmd(phydev, MDIO_MMD_VEND1,
++			      RTL826X_VEND1_LED_MODE_H(index));
++	if (mode_h < 0)
++		return mode_h;
++
++	if (mode_h & RTL826X_LED_MODE_H_RX_ACT)
++		__set_bit(TRIGGER_NETDEV_RX, rules);
++
++	if (mode_h & RTL826X_LED_MODE_H_TX_ACT)
++		__set_bit(TRIGGER_NETDEV_TX, rules);
++
++	if (!(mode_h & RTL826X_LED_MODE_H_LINK_EN))
++		return 0;
++
++	if ((mode_l & RTL826X_LED_MODE_L_ALL) == RTL826X_LED_MODE_L_ALL) {
++		__set_bit(TRIGGER_NETDEV_LINK, rules);
++		return 0;
++	}
++
++	if (mode_l & RTL826X_LED_MODE_L_10G)
++		__set_bit(TRIGGER_NETDEV_LINK_10000, rules);
++
++	if (mode_l & RTL826X_LED_MODE_L_5G)
++		__set_bit(TRIGGER_NETDEV_LINK_5000, rules);
++
++	if (mode_l & RTL826X_LED_MODE_L_2500)
++		__set_bit(TRIGGER_NETDEV_LINK_2500, rules);
++
++	if (mode_l & RTL826X_LED_MODE_L_1000)
++		__set_bit(TRIGGER_NETDEV_LINK_1000, rules);
++
++	if (mode_l & RTL826X_LED_MODE_L_100)
++		__set_bit(TRIGGER_NETDEV_LINK_100, rules);
++
++	return 0;
++}
++
++static int rtl826x_led_hw_control_set(struct phy_device *phydev, u8 index,
++				      unsigned long rules)
++{
++	struct rtl826x_priv *priv = phydev->priv;
++	struct rtl826x_led *led;
++	u16 mode_l = 0, mode_h = 0;
++	int ret;
++
++	ret = rtl826x_led_hw_is_supported(phydev, index, rules);
++	if (ret)
++		return ret;
++
++	if (test_bit(TRIGGER_NETDEV_LINK, &rules)) {
++		mode_l = RTL826X_LED_MODE_L_ALL;
++	} else {
++		if (test_bit(TRIGGER_NETDEV_LINK_10000, &rules))
++			mode_l |= RTL826X_LED_MODE_L_10G;
++		if (test_bit(TRIGGER_NETDEV_LINK_5000, &rules))
++			mode_l |= RTL826X_LED_MODE_L_5G;
++		if (test_bit(TRIGGER_NETDEV_LINK_2500, &rules))
++			mode_l |= RTL826X_LED_MODE_L_2500;
++		if (test_bit(TRIGGER_NETDEV_LINK_1000, &rules))
++			mode_l |= RTL826X_LED_MODE_L_1000;
++		if (test_bit(TRIGGER_NETDEV_LINK_100, &rules))
++			mode_l |= RTL826X_LED_MODE_L_100;
++	}
++
++	if (mode_l)
++		mode_h |= RTL826X_LED_MODE_H_LINK_EN;
++	else
++		/* Activity only blinks for speeds enabled in MODE_L, so
++		 * enable them all and leave the steady link light off.
++		 */
++		mode_l = RTL826X_LED_MODE_L_ALL;
++
++	if (test_bit(TRIGGER_NETDEV_RX, &rules))
++		mode_h |= RTL826X_LED_MODE_H_RX_ACT;
++	if (test_bit(TRIGGER_NETDEV_TX, &rules))
++		mode_h |= RTL826X_LED_MODE_H_TX_ACT;
++
++	if (!(mode_h & (RTL826X_LED_MODE_H_LINK_EN |
++			RTL826X_LED_MODE_H_RX_ACT |
++			RTL826X_LED_MODE_H_TX_ACT)))
++		return rtl826x_led_brightness_set(phydev, index, LED_OFF);
++
++	ret = rtl826x_led_write_hw(phydev, index, mode_l, mode_h);
++	if (ret < 0)
++		return ret;
++
++	led = &priv->leds[index];
++	led->configured = true;
++	led->forced = false;
++	led->mode_l = mode_l;
++	led->mode_h = mode_h;
++
++	return 0;
++}
++
++static int rtl826x_led_polarity_set(struct phy_device *phydev, int index,
++				    unsigned long modes)
++{
++	struct rtl826x_priv *priv = phydev->priv;
++	bool active_low = false;
++	u32 mode;
++	int ret;
++
++	if (index < 0 || index >= RTL826X_LED_COUNT)
++		return -EINVAL;
++
++	for_each_set_bit(mode, &modes, __PHY_LED_MODES_NUM) {
++		switch (mode) {
++		case PHY_LED_ACTIVE_LOW:
++			active_low = true;
++			break;
++		case PHY_LED_ACTIVE_HIGH:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	ret = rtl826x_led_write_polarity(phydev, index, active_low);
++	if (ret < 0)
++		return ret;
++
++	priv->leds[index].polarity_set = true;
++	priv->leds[index].active_low = active_low;
++
++	return 0;
++}
++
++/* config_init resets the PHY and loads the patch, which puts the LED
++ * block back to its defaults, so reapply what was configured.
++ */
++static int rtl826x_led_restore(struct phy_device *phydev)
++{
++	struct rtl826x_priv *priv = phydev->priv;
++	int i, ret;
++
++	for (i = 0; i < RTL826X_LED_COUNT; i++) {
++		struct rtl826x_led *led = &priv->leds[i];
++
++		if (led->polarity_set) {
++			ret = rtl826x_led_write_polarity(phydev, i,
++							 led->active_low);
++			if (ret < 0)
++				return ret;
++		}
++
++		if (!led->configured)
++			continue;
++
++		if (led->forced)
++			ret = rtl826x_led_write_force(phydev, i, led->force_on);
++		else
++			ret = rtl826x_led_write_hw(phydev, i, led->mode_l,
++						   led->mode_h);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int rtl826x_config_serdes_polarity(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
+@@ -3481,7 +3788,11 @@ static int rtl826x_config_init(struct ph
+ 		return ret;
+ 	}
+ 
+-	return rtl826x_config_serdes_polarity(phydev);
++	ret = rtl826x_config_serdes_polarity(phydev);
++	if (ret)
++		return ret;
++
++	return rtl826x_led_restore(phydev);
+ }
+ 
+ static int rtl826x_suspend(struct phy_device *phydev)
+@@ -4248,6 +4559,11 @@ static struct phy_driver realtek_drvs[]
+ 		.get_wol        = rtl826x_get_wol,
+ 		.get_tunable    = rtl826x_get_tunable,
+ 		.set_tunable    = rtl826x_set_tunable,
++		.led_brightness_set	= rtl826x_led_brightness_set,
++		.led_hw_is_supported	= rtl826x_led_hw_is_supported,
++		.led_hw_control_get	= rtl826x_led_hw_control_get,
++		.led_hw_control_set	= rtl826x_led_hw_control_set,
++		.led_polarity_set	= rtl826x_led_polarity_set,
+ 	}, {
+ 		.name           = "RTL8261N 10Gbps PHY",
+ 		.config_init    = rtl826x_config_init,
+@@ -4266,6 +4582,11 @@ static struct phy_driver realtek_drvs[]
+ 		.get_wol        = rtl826x_get_wol,
+ 		.get_tunable    = rtl826x_get_tunable,
+ 		.set_tunable    = rtl826x_set_tunable,
++		.led_brightness_set	= rtl826x_led_brightness_set,
++		.led_hw_is_supported	= rtl826x_led_hw_is_supported,
++		.led_hw_control_get	= rtl826x_led_hw_control_get,
++		.led_hw_control_set	= rtl826x_led_hw_control_set,
++		.led_polarity_set	= rtl826x_led_polarity_set,
+ 	}, {
+ 		PHY_ID_MATCH_EXACT(RTL_8264),
+ 		.name           = "RTL8264 10Gbps PHY",
