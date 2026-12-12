@@ -1,0 +1,49 @@
+From 860a138947ed6891a91c42dadc4ca75828694328 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Fri, 20 Nov 2026 10:38:00 +0000
+Subject: [PATCH] media/hevc_d: Use vb2_plane_size when checking
+ plane sizes
+
+Setup checks the vb2_v4l2_buffer plane length member which may not be
+correct for dmabufs as that is just what the user passed not the
+actual size - use vb2_plane_size on the vb2_buf instead
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../platform/raspberrypi/hevc_dec/hevc_d_h265.c  | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -1692,12 +1692,12 @@ static int hevc_d_h265_setup(struct hevc
+ 				  run->dst->vb2_buf.num_planes);
+ 			goto fail;
+ 		}
+-		if (run->dst->planes[0].length < ctx->dst_fmt.plane_fmt[0].sizeimage ||
+-		    run->dst->planes[1].length < ctx->dst_fmt.plane_fmt[1].sizeimage) {
++		if (vb2_plane_size(&run->dst->vb2_buf, 0) < ctx->dst_fmt.plane_fmt[0].sizeimage ||
++		    vb2_plane_size(&run->dst->vb2_buf, 1) < ctx->dst_fmt.plane_fmt[1].sizeimage) {
+ 			v4l2_warn(&dev->v4l2_dev,
+-				  "Capture planes length (%d/%d) < sizeimage (%d/%d)\n",
+-				  run->dst->planes[0].length,
+-				  run->dst->planes[1].length,
++				  "Capture planes length (%lu/%lu) < sizeimage (%d/%d)\n",
++				  vb2_plane_size(&run->dst->vb2_buf, 0),
++				  vb2_plane_size(&run->dst->vb2_buf, 1),
+ 				  ctx->dst_fmt.plane_fmt[0].sizeimage,
+ 				  ctx->dst_fmt.plane_fmt[1].sizeimage);
+ 			goto fail;
+@@ -1710,10 +1710,10 @@ static int hevc_d_h265_setup(struct hevc
+ 				  run->dst->vb2_buf.num_planes);
+ 			goto fail;
+ 		}
+-		if (run->dst->planes[0].length < ctx->dst_fmt.plane_fmt[0].sizeimage) {
++		if (vb2_plane_size(&run->dst->vb2_buf, 0) < ctx->dst_fmt.plane_fmt[0].sizeimage) {
+ 			v4l2_warn(&dev->v4l2_dev,
+-				  "Capture planes length (%d) < sizeimage (%d)\n",
+-				  run->dst->planes[0].length,
++				  "Capture planes length (%lu) < sizeimage (%d)\n",
++				  vb2_plane_size(&run->dst->vb2_buf, 0),
+ 				  ctx->dst_fmt.plane_fmt[0].sizeimage);
+ 			goto fail;
+ 		}

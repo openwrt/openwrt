@@ -1,0 +1,42 @@
+From 22880e0d267af33ab880a2f55f4c4cd550b63014 Mon Sep 17 00:00:00 2001
+From: Serge Schneider <serge@raspberrypi.com>
+Date: Mon, 30 Nov 2026 15:02:27 +0000
+Subject: [PATCH] fixup! Improve __copy_to_user and __copy_from_user
+ performance
+
+__copy_from_user_memcpy() has the same retry loop as
+__copy_to_user_memcpy(): if __get_user() goes through a stale TLB entry
+without faulting, pin_page_for_read() keeps failing. Give it the same
+single retry, then do the rest with __copy_from_user_std().
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Serge Schneider <serge@raspberrypi.com>
+---
+ arch/arm/lib/uaccess_with_memcpy.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/arch/arm/lib/uaccess_with_memcpy.c
++++ b/arch/arm/lib/uaccess_with_memcpy.c
+@@ -215,13 +215,22 @@ __copy_from_user_memcpy(void *to, const
+ 		pte_t *pte;
+ 		spinlock_t *ptl;
+ 		int tocopy;
++		bool retried = false;
+ 
+ 		while (!pin_page_for_read(from, &pte, &ptl)) {
+ 			char temp;
+ 			if (!atomic)
+ 				mmap_read_unlock(current->mm);
++			if (retried) {
++				/* See __copy_to_user_memcpy(). */
++				ua_flags = uaccess_save_and_enable();
++				n = __copy_from_user_std(to, from, n);
++				uaccess_restore(ua_flags);
++				goto out;
++			}
+ 			if (__get_user(temp, (char __user *)from))
+ 				goto out;
++			retried = true;
+ 			if (!atomic)
+ 				mmap_read_lock(current->mm);
+ 		}

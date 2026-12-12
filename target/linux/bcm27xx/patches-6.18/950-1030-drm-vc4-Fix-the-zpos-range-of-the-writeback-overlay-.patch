@@ -1,0 +1,53 @@
+From fda2f62fe65e1b9cc47ca83725a2909cbf67aee4 Mon Sep 17 00:00:00 2001
+From: Roy <rongh7426@gmail.com>
+Date: Thu, 26 Nov 2026 02:04:15 +0800
+Subject: [PATCH] drm/vc4: Fix the zpos range of the writeback
+ overlay planes
+
+The VC4_NUM_TXP_OVERLAY_PLANES (32) overlay planes for the writeback
+CRTC are created with a default zpos of i + 1, so 1 to 32, but with the
+zpos range of the normal overlay planes, 1 to VC4_NUM_OVERLAY_PLANES + 1
+(17). Planes 17 to 31 of that loop therefore start with a zpos outside
+their own range, and writing the current value back fails with EINVAL.
+
+On a Pi 5, 15 of the 56 planes have a zpos above their maximum, and the
+igt test kms_properties fails on it:
+
+  (kms_properties) CRITICAL: Failed assertion: value <= values[1]
+  (kms_properties) CRITICAL: error: 0x12 > 0x11
+  Subtest get_properties-sanity-non-atomic: FAIL
+  Subtest get_properties-sanity-atomic: FAIL
+
+Use VC4_NUM_TXP_OVERLAY_PLANES + 1 as the maximum for those planes.
+
+Tested on a Pi 5 (6.18.39) with the patched vc4 module loaded from the
+initramfs:
+- planes with a zpos outside their range: 15 of 56 -> 0 of 56
+- kms_properties: 8 pass / 2 fail -> 10 pass / 0 fail
+- the other KMS tests run (kms_atomic, kms_addfb_basic, kms_getfb,
+  kms_prop_blob, kms_lease, kms_writeback, kms_atomic_transition, ...)
+  give the same results as before. kms_flip has the same set of
+  timing-dependent failures on HDMI-A-1 with and without this change;
+  each of those subtests passes and fails on reruns.
+
+The failure was found with igt-gpu-tools. The fix and this changelog
+were written with the help of an AI coding assistant (Claude), and the
+testing above was run on real hardware.
+
+Fixes: 5c85a4b91634 ("drm/vc4: Assign 32 overlay planes to writeback only")
+Signed-off-by: Roy <rongh7426@gmail.com>
+---
+ drivers/gpu/drm/vc4/vc4_plane.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/vc4/vc4_plane.c
++++ b/drivers/gpu/drm/vc4/vc4_plane.c
+@@ -2980,7 +2980,7 @@ int vc4_plane_create_additional_planes(s
+ 		 * 1 cursor plane on a crtc.
+ 		 */
+ 		drm_plane_create_zpos_property(plane, i + 1, 1,
+-					       VC4_NUM_OVERLAY_PLANES + 1);
++					       VC4_NUM_TXP_OVERLAY_PLANES + 1);
+ 	}
+ 
+ 	drm_for_each_crtc(crtc, drm) {
