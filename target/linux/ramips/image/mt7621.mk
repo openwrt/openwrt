@@ -2867,6 +2867,20 @@ define Device/sim_simax1800u
 endef
 TARGET_DEVICES += sim_simax1800u
 
+define Device/snr_cpe-ax1
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  KERNEL_SIZE := 8192k
+  IMAGE_SIZE := 112640k
+  DEVICE_VENDOR := SNR
+  DEVICE_MODEL := SNR-CPE-AX1
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7915-firmware
+  IMAGES += kernel1.bin rootfs0.bin
+  IMAGE/kernel1.bin := append-kernel
+  IMAGE/rootfs0.bin := append-ubi | check-size
+endef
+TARGET_DEVICES += snr_cpe-ax1
+
 define Device/snr_snr-cpe-me1
   $(Device/dsa-migration)
   $(Device/uimage-lzma-loader)
