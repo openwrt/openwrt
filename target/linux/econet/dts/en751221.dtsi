@@ -2,6 +2,7 @@
 
 #include <dt-bindings/reset/econet,en751221-scu.h>
 #include <dt-bindings/clock/econet,en751221-scu.h>
+#include <dt-bindings/gpio/gpio.h>
 
 /dts-v1/;
 
@@ -10,10 +11,16 @@
 	#address-cells = <1>;
 	#size-cells = <1>;
 
-	hpt_clock: clock {
+	hpt_clock: hpt-clock {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <200000000>;  /* 200 MHz */
+	};
+
+	i2c_clock: i2c-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <20000000>;	/* 20 MHz */
 	};
 
 	cpus: cpus {
@@ -60,6 +67,26 @@
 		#phy-cells = <0>;
 	};
 
+	xpon_phy: phy@1faf0000 {
+		compatible = "econet,en751221-xpon-phy";
+		reg = <0x1faf0000 0x600>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&pon_pinctrl>;
+
+		resets = <&scuclk EN751221_XPON_PHY_RST>;
+		reset-names = "phy";
+
+		airoha,scu = <&scuclk>;
+		airoha,chip-scu = <&chip_scu>;
+
+		tx-disable-gpios = <&pinctrl 16 GPIO_ACTIVE_HIGH>;
+
+		#phy-cells = <0>;
+
+		status = "disabled";
+	};
+
 	pcie_phy0: pcie-phy@1faf2000 {
 		compatible = "econet,en751221-pcie-gen1";
 		reg = <0x1faf2000 0x1000>;
@@ -91,11 +118,8 @@
 		resets = <&scuclk EN751221_FE_RST>,
 			 <&scuclk EN751221_FE_QDMA1_RST>,
 			 <&scuclk EN751221_FE_QDMA2_RST>,
-			 <&scuclk EN751221_GSW_RST>,
-			 <&scuclk EN751221_XPON_MAC_RST>,
-			 <&scuclk EN751221_XPON_PHY_RST>;
-		reset-names = "fe", "qdma0", "qdma1", "gsw",
-			      "xpon-mac", "xpon-phy";
+			 <&scuclk EN751221_GSW_RST>;
+		reset-names = "fe", "qdma0", "qdma1", "gsw";
 
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -178,6 +202,29 @@
 				};
 			};
 		};
+	};
+
+	xpon: xmac@1fb60000 {
+		compatible = "econet,en751221-xpon";
+
+		reg = <0x1fb60000 0x10000>,
+			<0x1fa2ff24 0x4>;
+		reg-names = "mac", "tx-off";
+
+		interrupt-parent = <&intc>;
+		interrupts = <18>;
+		interrupt-names = "dying-gasp";
+
+		resets = <&scuclk EN751221_XPON_MAC_RST>;
+		reset-names = "mac";
+
+		phys = <&xpon_phy>;
+		phy-names = "xpon";
+
+		ethernet = <&gmac1>;
+		airoha,scu = <&scuclk>;
+
+		status = "disabled";
 	};
 
 	pciecfg: pciecfg@1fb80000 {
@@ -297,24 +344,67 @@
 		clock-frequency = <1843200>;
 	};
 
-	gpio0: gpio@1fbf0200 {
-		compatible = "airoha,en7523-gpio";
-		reg = <0x1fbf0204 0x4>,
-		      <0x1fbf0200 0x4>,
-		      <0x1fbf0220 0x4>,
-		      <0x1fbf0214 0x4>;
-		gpio-controller;
-		#gpio-cells = <2>;
-	};
+	/* GPIO and pinmux controller */
+	system-controller@1fbf0200 {
+		compatible = "syscon", "simple-mfd";
+		reg = <0x1fbf0200 0xc0>;
 
-	gpio1: gpio@1fbf0270 {
-		compatible = "airoha,en7523-gpio";
-		reg = <0x1fbf0270 0x4>,
-		      <0x1fbf0260 0x4>,
-		      <0x1fbf0264 0x4>,
-		      <0x1fbf0278 0x4>;
-		gpio-controller;
-		#gpio-cells = <2>;
+		pinctrl: pinctrl {
+			compatible = "econet,en751221-pinctrl";
+			airoha,chip-scu = <&chip_scu>;
+
+			interrupt-parent = <&intc>;
+			interrupts = <10>;
+
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 13 32>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+
+			i2c_pins: i2c-pins {
+				mux {
+					function = "pon_i2c";
+					groups = "pon_i2c";
+				};
+			};
+
+			pon_pinctrl: pon {
+				mux {
+					function = "pon";
+					groups = "pon";
+				};
+			};
+
+			pcm1_pins: pcm1-pins {
+				mux {
+					function = "pcm";
+					groups = "pcm1";
+				};
+			};
+
+			pcm2_pins: pcm2-pins {
+				mux {
+					function = "pcm";
+					groups = "pcm2";
+				};
+			};
+
+			pcm_spi_pins: pcm-spi-pins {
+				mux {
+					function = "pcm_spi";
+					groups = "pcm_spi", "pcm_spi_rst";
+				};
+			};
+
+			pcm_spi_cs4_pins: pcm-spi-cs4-pins {
+				mux {
+					function = "pcm_spi";
+					groups = "pcm_spi_cs4";
+				};
+			};
+		};
 	};
 
 	timer_hpt: timer@1fbf0400 {
@@ -324,5 +414,23 @@
 		interrupt-parent = <&intc>;
 		interrupts = <30>;
 		clocks = <&hpt_clock>;
+	};
+
+	i2c0: i2c@1fbf8000 {
+		compatible = "mediatek,mt7621-i2c";
+		reg = <0x1fbf8000 0x100>;
+
+		resets = <&scuclk EN751221_I2C2_RST>;
+
+		clocks = <&i2c_clock>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_pins>;
+
+		/* 100 kHz */
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		status = "disabled";
 	};
 };
