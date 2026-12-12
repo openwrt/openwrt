@@ -64,6 +64,11 @@ ipq806x_setup_interfaces()
 	meraki,mr52)
 		ucidef_set_interfaces_lan_wan "eth0" "eth1"
 		;;
+	mikrotik,rb3011uias-rm)
+		ucidef_set_interfaces_lan_wan \
+			"ether2 ether3 ether4 ether5 ether6 ether7 ether8 ether9 ether10" \
+			"ether1"
+		;;
 	qcom,ipq8064-ap161)
 		ucidef_set_interfaces_lan_wan "eth1 lan1 lan2 lan3 lan4" "wan"
 		;;
@@ -86,6 +91,18 @@ ipq806x_setup_macs()
 		ucidef_set_interface_macaddr "lan" "$hw_mac_addr"
 		hw_mac_addr=$(mtd_get_mac_ascii hwconfig HW.WAN.MAC.Address)
 		ucidef_set_interface_macaddr "wan" "$(macaddr_add $hw_mac_addr 1)"
+		;;
+	linksys,e8350-v1|\
+	zyxel,nbg6817)
+		hw_mac_addr=$(mtd_get_mac_ascii 0:appsblenv ethaddr)
+		ucidef_set_interface_macaddr "lan" "$(macaddr_add $hw_mac_addr 2)"
+		ucidef_set_interface_macaddr "wan" "$(macaddr_add $hw_mac_addr 3)"
+		;;
+	mikrotik,rb3011uias-rm)
+		hw_mac_addr=$(cat /sys/firmware/mikrotik/hard_config/mac_base)
+		ucidef_set_interface_macaddr "wan" "$hw_mac_addr"
+		ucidef_set_interface_macaddr "lan" "$(macaddr_add $hw_mac_addr 1)"
+		ucidef_set_label_macaddr "$hw_mac_addr"
 		;;
 	esac
 }
