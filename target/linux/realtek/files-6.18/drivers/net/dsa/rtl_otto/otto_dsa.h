@@ -462,7 +462,8 @@ struct otto_dsa_cfg {
 	u64 (*l2_read_cam)(int idx, struct otto_l2_entry *e);
 	u64 (*l2_read_entry_using_hash)(u32 hash, u32 position, struct otto_l2_entry *e);
 	u64 (*l2_read_mcast_pmask)(int idx);
-	void (*l2_set_port_new_sa_trap)(struct otto_dsa_priv *priv, int port, bool trap);
+	void (*l2_set_port_sa_action)(struct otto_dsa_priv *priv, int port,
+				      enum otto_l2_action new_sa, enum otto_l2_action move);
 	void (*l2_set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
 	void (*l2_write_cam)(int idx, struct otto_l2_entry *e);
 	void (*l2_write_entry_using_hash)(struct otto_dsa_priv *priv, u32 hash, u32 pos,
