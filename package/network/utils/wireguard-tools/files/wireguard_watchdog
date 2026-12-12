@@ -9,8 +9,8 @@
 #
 # Usage: wireguard_watchdog <interface>
 #
-# Started per interface by the proto handler as the interface's proto task
-# when the interface has "option watchdog '1'".
+# Started per interface by the proto handler using procd when the interface
+# has "option watchdog '1'".
 #
 # Every N seconds each peer whose endpoint_host is a name is resolved with
 # nslookup. The endpoint is set when the peer has none, or when the DNS answer
@@ -22,14 +22,19 @@
 # The previous answer of every peer is kept in the shell variable prev_<peer>.
 # Per peer and per pass, with "ips" the answer of this pass:
 #   1. ips is empty                                  -> wait 10s, then try again
-#   2. prev empty, peer has an endpoint in ips       -> skip, prev = ips
-#   3. prev empty, peer has an endpoint not in ips   -> wg set, prev = ips if the new endpoint is in ips
-#   4. prev empty, peer has no endpoint              -> wg set, prev = ips if the new endpoint is in ips
+#   2. prev empty, current endpoint is in ips        -> skip, prev = ips
+#   3. prev empty, current endpoint is not in ips    -> wg set, prev = ips if the new endpoint is in ips
+#   4. prev empty, no endpoint                       -> wg set, prev = ips if the new endpoint is in ips
 #   5. prev == ips                                   -> skip
 #   6. prev != ips, current endpoint is in ips       -> skip, prev = ips
 #   7. prev != ips, current endpoint is not in ips   -> wg set, prev = ips if the new endpoint is in ips
+#   8. ips contains 0.0.0.0 or ::                    -> skip
+#   9. handshake older than 180s                     -> ifup if nohostroute != 1, persistent_keepalive is configured and handshake_check = 1
 # After a wg set, prev is saved only if wg set succeeded and the endpoint read
 # back from wg is in ips. Otherwise prev is left alone and the next pass tries again.
+# In 3, 4 and 7, if nohostroute != 1, after wg set succeeded and the endpoint read
+# back from wg is in ips, rebuild the host routes.
+# In 2 and 6, if nohostroute != 1, when the current endpoint is in ips, rebuild the host routes.
 
 . /lib/functions.sh
 
@@ -62,11 +67,16 @@ current_ip() {
 
 check_ip() {
 	local ip
+
 	for ip in $2; do
-		if [ "$ip" = "$1" ]; then
-			eval "prev_$cfg=\"\$2\""
+		[ "$ip" = "$1" ] || continue
+		if [ "$nohostroute" != 1 ] && ! wireguard_up_route "$IFACE" "$1" "$tunlink" "$cfg"; then
+			logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: failed to rebuild the endpoint $1 host routes, will retry next time"
+			# Don't return 1 here, otherwise 2, 6 will reach the later wg set.
 			return 0
 		fi
+		eval "prev_$cfg=\"\$2\""
+		return 0
 	done
 	return 1
 }
@@ -94,7 +104,7 @@ port_number() {
 
 check_peer() {
 	local cfg=$1
-	local disabled watchdog public_key host port port_new ips cur prev failed
+	local disabled watchdog public_key host port port_new ips cur prev failed persistent_keepalive last_handshake
 
 	config_get_bool disabled "$cfg" disabled 0
 	config_get_bool watchdog "$cfg" watchdog 1
@@ -120,6 +130,24 @@ check_peer() {
 		return
 	fi
 
+	if [ "$nohostroute" != 1 ] && [ "$handshake_check" = 1 ]; then
+		config_get persistent_keepalive "$cfg" persistent_keepalive 0
+		# If persistent_keepalive is not a number, set it to 0.
+		echo "$persistent_keepalive" | grep -qv '^[0-9]*$' && persistent_keepalive=0
+
+		if [ "$persistent_keepalive" != 0 ]; then
+			last_handshake=$(wg show "$IFACE" latest-handshakes | awk -v k="$public_key" '$1 == k { print $2 }')
+			last_handshake=${last_handshake:-0}
+			# last_handshake being 0 means the peer has never successfully completed a handshake.
+			# This could indicate a configuration issue, in which case ifup may not be able to recover it.
+			if [ "$last_handshake" -gt 0 ] && [ $(($(date +%s)-last_handshake)) -gt 180 ]; then
+				logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint $host:$port no handshake for over 180 seconds, restart the interface in an attempt to restore the tunnel"
+				ifup "$IFACE"
+				return
+			fi
+		fi
+	fi
+
 	ips=$(lookup "$host")
 	if [ -z "$ips" ]; then
 		# 1: retry in 10s, see the main loop
@@ -131,6 +159,16 @@ check_peer() {
 		return 0
 	fi
 	eval "failed_$cfg="
+
+	# 8: skip if the result contains 0.0.0.0 or ::
+	if echo "$ips" | grep -qxE '0\.0\.0\.0|::'; then
+		# Log only once to avoid noise.
+		eval "failed=\$blocked_$cfg"
+		[ -n "$failed" ] || logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: $host resolves to 0.0.0.0 or :: (blocked?), keeping the current endpoint"
+		eval "blocked_$cfg=1"
+		return
+	fi
+	eval "blocked_$cfg="
 
 	eval "prev=\$prev_$cfg"
 
@@ -149,7 +187,7 @@ check_peer() {
 		logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint set to $host:$port_new (old IP: ${cur:-none}, new IP: $(echo $ips))"
 		cur=$(current_ip "$public_key")
 		[ -n "$cur" ] && check_ip "$cur" "$ips" && return 0
-		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg failed to resolve $host or got a different result than the watchdog; will retry next time"
+		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg failed to resolve $host or got a different result than the watchdog, will retry next time"
 	else
 		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg set endpoint $host:$port_new failed"
 	fi
@@ -159,6 +197,9 @@ trap 'exit 0' TERM INT
 
 config_load network
 config_get interval "$IFACE" watchdog_interval 60
+config_get nohostroute "$IFACE" nohostroute 0
+config_get tunlink "$IFACE" tunlink
+config_get_bool handshake_check "$IFACE" handshake_check 0
 
 # give the WAN and the DNS service a moment after the interface came up
 sleep 10 &
