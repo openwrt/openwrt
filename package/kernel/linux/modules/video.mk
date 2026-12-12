@@ -52,7 +52,8 @@ endef
 
 define KernelPackage/acpi-video/x86
   KCONFIG+=CONFIG_ACPI_WMI
-  FILES+=$(LINUX_DIR)/drivers/platform/x86/wmi.ko
+  FILES+=$(LINUX_DIR)/drivers/platform/x86/wmi.ko@lt7.3 \
+	$(LINUX_DIR)/drivers/platform/wmi/wmi.ko@ge7.3
   AUTOLOAD:=$(call AutoProbe,wmi video)
 endef
 
@@ -805,6 +806,7 @@ define KernelPackage/drm-amdgpu
 	CONFIG_DRM_AMDGPU_SI=y \
 	CONFIG_DRM_AMDGPU_CIK=y \
 	CONFIG_DRM_AMD_DC=y \
+	CONFIG_DRM_AMD_DC_DCE=y \
 	CONFIG_DEBUG_KERNEL_DC=n
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/amd/amdgpu/amdgpu.ko \
 	$(LINUX_DIR)/drivers/gpu/drm/scheduler/gpu-sched.ko \

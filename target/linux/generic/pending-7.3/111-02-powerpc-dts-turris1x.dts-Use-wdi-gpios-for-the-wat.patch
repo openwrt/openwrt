@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v4 3/3] powerpc: dts: turris1x.dts: Use wdi-gpios for the
+ watchdog
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 24 Nov 2026 06:01:18 +0100
+Message-Id: <20261124050118.87944-4-pepe.schlehofer@gmail.com>
+
+The watchdog node passes its WDI GPIO in a gpios property, which the
+maxim,max63xx binding does not define and the max63xx_wdt driver does
+not read. dtbs_check reports it for watchdog@2:
+
+  Unevaluated properties are not allowed ('gpios' was unexpected)
+
+Rename it to wdi-gpios, which the binding defines and the driver reads.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Acked-by: Madhavan Srinivasan <maddy@linux.ibm.com>
+Link: https://lore.kernel.org/all/20261124050118.87944-4-pepe.schlehofer@gmail.com/
+---
+Notes:
+    Changes in v4:
+    - new patch
+
+ arch/powerpc/boot/dts/turris1x.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/powerpc/boot/dts/turris1x.dts
++++ b/arch/powerpc/boot/dts/turris1x.dts
+@@ -363,7 +363,7 @@
+ 				 */
+ 				compatible = "maxim,max6370";
+ 				reg = <0x02 0x01>;
+-				gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
++				wdi-gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
+ 			};
+ 
+ 			reboot@d {

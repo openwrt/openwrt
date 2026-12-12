@@ -1,0 +1,26 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: remoteproc: qcom: wcss-sec: fail the probe without match data
+
+wcss_sec_probe() dereferences the result of of_device_get_match_data()
+unchecked. A device bound through driver_override whose node has a
+firmware-name but no compatible from wcss_sec_of_match gets NULL, and
+the probe oopses on desc->ss_name. Return -EINVAL instead.
+
+Carried on top of v14 of the series until a new version fixes it; the
+hosted Sashiko review reported it on v14:
+https://lore.kernel.org/all/20260803110655.590AD1F000E9@smtp.kernel.org/
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -261,6 +261,9 @@ static int wcss_sec_probe(struct platfor
+ 	struct rproc *rproc;
+ 	int ret;
+ 
++	if (!desc)
++		return -EINVAL;
++
+ 	firmware = devm_kcalloc(&pdev->dev, MAX_FIRMWARE, sizeof(*firmware),
+ 				GFP_KERNEL);
+ 	if (!firmware)

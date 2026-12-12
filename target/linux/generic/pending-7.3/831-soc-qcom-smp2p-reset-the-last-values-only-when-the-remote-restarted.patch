@@ -1,0 +1,41 @@
+From: Fabricio Akio <fabricioakio@gmail.com>
+Date: Wed, 25 Nov 2026 23:50:23 -0300
+Subject: [PATCH] soc: qcom: smp2p: Reset the last values only when the
+ remote restarted
+
+Once the SSR ack feature is negotiated, qcom_smp2p_check_ssr() clears
+last_value of every inbound entry on each interrupt. Every bit that is
+set is then reported as a new rising edge whenever the remote signals
+anything: on the SDM630 ADSP, stopping the DSP raises its ready and
+handover interrupts again.
+
+Clear the values only when a restart of the remote is detected.
+
+Fixes: 42c4cf5d4828 ("soc: qcom: smp2p: Add support for smp2p v2")
+Link: https://lore.kernel.org/all/20261125-smp2p-ssr-reset-v1-1-ed442ed77950@gmail.com/
+Signed-off-by: Fabricio Akio <fabricioakio@gmail.com>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/soc/qcom/smp2p.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/soc/qcom/smp2p.c
++++ b/drivers/soc/qcom/smp2p.c
+@@ -194,13 +194,16 @@ static bool qcom_smp2p_check_ssr(struct
+ 
+ 	restart_done = in->flags & BIT(SMP2P_FLAGS_RESTART_DONE_BIT);
+ 	restart = restart_done != smp2p->ssr_ack;
++	if (!restart)
++		return false;
++
+ 	list_for_each_entry(entry, &smp2p->inbound, node) {
+ 		if (!entry->value)
+ 			continue;
+ 		entry->last_value = 0;
+ 	}
+ 
+-	return restart;
++	return true;
+ }
+ 
+ static void qcom_smp2p_do_ssr_ack(struct qcom_smp2p *smp2p)
