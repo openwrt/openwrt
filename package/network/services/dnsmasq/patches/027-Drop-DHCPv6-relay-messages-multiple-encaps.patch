@@ -1,0 +1,54 @@
+From 8c43e4da4c92fab144c04d9805d76cd95bc18fab Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Sun, 6 Dec 2026 22:27:18 +0000
+Subject: [PATCH] Drop DHCPv6 relay messages which contain multiple
+ encapsulations.
+
+The format of a DHCPv6 relay message can represent multiple
+encapsulated messages, but more than one is both illegal and
+can be used to make mischief. Drop packets with more then one.
+
+Thanks to Oliver Zimmermann for spotting this.
+---
+ src/rfc3315.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+--- a/src/rfc3315.c
++++ b/src/rfc3315.c
+@@ -113,7 +113,7 @@ static int dhcp6_maybe_relay(struct stat
+ {
+   uint8_t *end = inbuff + sz;
+   uint8_t *opts = inbuff + 34;
+-  int msg_type;
++  int msg_type, i;
+   unsigned char *outmsgtypep;
+   uint8_t *opt;
+   struct dhcp_vendor *vendor;
+@@ -235,16 +235,23 @@ static int dhcp6_maybe_relay(struct stat
+   /* RFC-6939 */
+   if ((opt = opt6_find(opts, end, OPTION6_CLIENT_MAC, 3)))
+     {
+-      if (opt6_len(opt) - 2 > DHCP_CHADDR_MAX) {
+-        return 0;
+-      }
++      if (opt6_len(opt) - 2 > DHCP_CHADDR_MAX)
++	return 0;
++      
+       state->mac_type = opt6_uint(opt, 0, 2);
+       state->mac_len = opt6_len(opt) - 2;
+       memcpy(&state->mac[0], opt6_ptr(opt, 2), state->mac_len);
+     }
++
++  /* A relay message can only encapsulate one message. Calling
++     dhcp6_maybe_relay more than once is unsafe, so we drop
++     a packet which violates this rule. */
++  for (i = 0, opt = opt6_first(opts, end); opt; opt = opt6_next(opt, end))
++    if (opt6_type(opt) == OPTION6_RELAY_MSG && ++i > 1)
++      return 0;
+   
+   for (opt = opt6_first(opts, end); opt; opt = opt6_next(opt, end))
+-    {
++    {      
+       /* Don't copy MAC address into reply. */
+       if (opt6_type(opt) != OPTION6_CLIENT_MAC)
+ 	{
