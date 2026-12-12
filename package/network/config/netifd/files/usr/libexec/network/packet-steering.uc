@@ -301,12 +301,45 @@ function dev_irqs(path)
 	return irqs;
 }
 
+// Interrupts requested under the name of one of the device's netdevs,
+// for devices on buses that describe their interrupts neither way, such
+// as bcma and ssb
+function netdev_irqs(netdevs)
+{
+	let irqs = [];
+	for (let path in glob("/sys/kernel/irq/*/actions")) {
+		let names = split(trim(readfile(path) ?? ""), ",");
+		if (length(filter(names, (name) => index(netdevs, name) >= 0)))
+			push(irqs, basename(dirname(path)));
+	}
+	return irqs;
+}
+
+// The legacy interrupt of the PCI device a device sits on, such as the
+// cores of a bcma bus behind PCIe
+function pci_irqs(path)
+{
+	for (let dir = path; index(dir, "/sys/devices/") == 0; dir = dirname(dir)) {
+		if (readfile(`${dir}/vendor`) == null)
+			continue;
+		let irq = trim(readfile(`${dir}/irq`));
+		return (irq && irq != "0") ? [ irq ] : [];
+	}
+	return [];
+}
+
 // CPUs the receive interrupts of a device are pinned to; transmit
 // completions do not say where received packets are handled
-function dev_irq_cpus(path)
+function dev_irq_cpus(dev)
 {
+	let irqs = dev_irqs(dev.path);
+	if (!length(irqs))
+		irqs = netdev_irqs(dev.netdev);
+	if (!length(irqs))
+		irqs = pci_irqs(dev.path);
+
 	let pinned = {};
-	for (let irq in dev_irqs(path)) {
+	for (let irq in irqs) {
 		let name = readfile(`/sys/kernel/irq/${irq}/actions`) ?? "";
 		if (match(name, /tx/i) && !match(name, /rx/i))
 			continue;
@@ -323,7 +356,7 @@ function assign_dev_cpu(dev) {
 		length(dev.rx_tasks) > 1)
 		return assign_dev_queues_cpu(dev);
 
-	let irq_cpus = dev_irq_cpus(dev.path);
+	let irq_cpus = dev_irq_cpus(dev);
 
 	// Hardware RSS with a softirq NAPI per queue or ring already spreads
 	// the load over every CPU when the interrupts are spread too, and
