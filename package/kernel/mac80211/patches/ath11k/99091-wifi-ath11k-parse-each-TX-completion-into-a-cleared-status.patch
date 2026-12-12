@@ -1,0 +1,44 @@
+From e840f729e9d4c0ec28f9ead8674aae1686373990 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:05:14 +0100
+Subject: [PATCH] wifi: ath11k: parse each TX completion into a cleared status
+
+ath11k_dp_tx_completion_handler() parses every completion of a run into
+the same struct hal_tx_status, and ath11k_dp_tx_status_parse() sets
+HAL_TX_STATUS_FLAGS_FIRST_MSDU but never clears it. Once a completion
+of the run carried the first-MSDU bit, every later TQM completion of
+the run is handled as the first MSDU of a PPDU: with extended TX stats
+enabled, or always on single_pdev_only devices,
+ath11k_dp_tx_complete_msdu() then closes the cached PPDU statistics at
+each of those frames and ath11k_dp_tx_update_txcompl() rewrites the
+station's TX rate from that frame's rate fields, which the parser sets
+to 0 when the completion carries none.
+
+The status was cleared for each completion until the commit below moved
+the parse out of the loop's memset. Give each completion its own cleared
+status again.
+
+Fixes: d0998eb84ed3 ("ath11k: optimise ath11k_dp_tx_completion_handler")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -1638,7 +1638,6 @@ int ath11k_dp_tx_completion_handler(stru
+ 	int hal_ring_id = dp->tx_ring[ring_id].tcl_comp_ring.ring_id;
+ 	struct hal_srng *status_ring = &ab->hal.srng_list[hal_ring_id];
+ 	struct sk_buff *msdu;
+-	struct hal_tx_status ts = {};
+ 	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
+ 	struct ath11k_dp_tx_compl c = { .free = LIST_HEAD_INIT(c.free) };
+ 	struct ath11k_dp_tx_seg seg;
+@@ -1678,6 +1677,7 @@ int ath11k_dp_tx_completion_handler(stru
+ 	       ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) !=
+ 	       tx_ring->tx_status_head) {
+ 		struct hal_wbm_release_ring *tx_status;
++		struct hal_tx_status ts = {};
+ 		u32 desc_id;
+ 
+ 		done++;

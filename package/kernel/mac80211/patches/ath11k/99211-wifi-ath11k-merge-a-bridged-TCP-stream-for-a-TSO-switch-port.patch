@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 06:38:46 +0100
+Subject: [PATCH] wifi: ath11k: merge a bridged TCP stream for a TSO switch port
+
+ath11k merges the consecutive TCP segments of a station in a REO reap into
+the form GRO on the netdev would build: a frame list when the netdev has
+rx-gro-list and no socket of the host takes the stream. A bridged stream to
+a switch port gets no benefit from a frame list: its segments keep an skb
+each until the port's completion, and the port has to walk and cut them.
+
+When the bridge's address table sends the run's destination to a port
+whose features hold scatter-gather and TCP segmentation for the family
+(br_switchdev_fdb_find_port(), at the port's VLAN), make the run a frame
+with fragments up to that port's GSO size and segment count, which the
+port sends as one frame. In a profile of bridged uplink to a switch port
+at 850 Mbit/s (IPQ8074, one run, frame lists) edma_tx_ndesc() takes 3.2 %
+of all samples, skb_release_data() 2.5 % and kfree_skb_list_reason() 1.7 %,
+mostly on the cache misses of each segment's skb. The bridge still
+forwards the frame; if the entry moves meanwhile, only the form changes.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 56 +++++++++++++++++++++----
+ 1 file changed, 49 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/fips.h>
+ #include <linux/ieee80211.h>
++#include <linux/if_bridge.h>
+ #include <linux/jhash.h>
+ #include <linux/kernel.h>
+ #include <linux/net.h>
+@@ -3545,20 +3546,52 @@ static bool ath11k_dp_rx_merge_join(stru
+ }
+ 
+ /*
++ * The bridge port a run of @t received on @dev leaves by, as the bridge's own
++ * address table says for its destination: the bridge @dev is a port of, the
++ * VLAN an untagged frame is classified into there, and the entry. NULL when
++ * the frame is not bridged, the address is unknown or local, or the entry is
++ * one the bridge does not tell switchdev of. Called under RCU; the bridge
++ * may forward the run elsewhere if the entry moves meanwhile, which changes
++ * only the form of the frame it gets.
++ */
++static struct net_device *ath11k_dp_rx_merge_egress(struct net_device *dev,
++						    const struct ath11k_dp_rx_tcp *t)
++{
++#if IS_REACHABLE(CONFIG_BRIDGE) && IS_ENABLED(CONFIG_NET_SWITCHDEV)
++	struct net_device *br = netdev_master_upper_dev_get_rcu(dev);
++	u16 vid = 0;
++
++	if (!br || !netif_is_bridge_master(br))
++		return NULL;
++	if (br_vlan_enabled(br) && br_vlan_get_pvid_rcu(dev, &vid))
++		return NULL;
++
++	return br_switchdev_fdb_find_port(br, t->eth->h_dest, vid);
++#else
++	return NULL;
++#endif
++}
++
++/*
+  * Starts a run with @msdu, unless GRO on the netdev its frames reach is off
+- * or has an XDP program there, which see every frame alone. The run takes the
+- * form GRO on the netdev would give it: with frame lists on a frame list,
+- * unless a socket of the host takes the stream, as tcp4_check_fraglist_gro()
+- * and tcp6_check_fraglist_gro() decide, else a frame with fragments; either up
+- * to the netdev's GRO size.
++ * or has an XDP program there, which see every frame alone. A run the bridge
++ * sends to a port that segments TCP of its family in hardware is a frame
++ * with fragments, up to that port's GSO size, which the port sends whole.
++ * Otherwise the run takes the form GRO on the netdev would give it: with
++ * frame lists on a frame list, unless a socket of the host takes the stream,
++ * as tcp4_check_fraglist_gro() and tcp6_check_fraglist_gro() decide, else a
++ * frame with fragments; either up to the netdev's GRO size.
+  */
+ static bool ath11k_dp_rx_merge_open(struct ath11k_dp_rx_merge *g,
+ 				    struct sk_buff *msdu,
+ 				    const struct ieee80211_rx_status *status,
+ 				    const struct ath11k_dp_rx_tcp *t)
+ {
++	netdev_features_t need = NETIF_F_SG | (t->v6 ? NETIF_F_TSO6 :
++						      NETIF_F_TSO);
+ 	struct ieee80211_sta *sta = ATH11K_SKB_RXCB(msdu)->sta;
+-	struct net_device *dev;
++	struct net_device *dev, *egress = NULL;
++	unsigned int egress_segs = 0;
+ 	struct sock *sk = NULL;
+ 	int iif, sdif = 0;
+ 	bool flist;
+@@ -3574,7 +3607,14 @@ static bool ath11k_dp_rx_merge_open(stru
+ 				  READ_ONCE(dev->gro_ipv4_max_size),
+ 			    GRO_LEGACY_MAX_SIZE);
+ 	flist = dev->features & NETIF_F_GRO_FRAGLIST;
+-	if (flist) {
++	if (flist)
++		egress = ath11k_dp_rx_merge_egress(dev, t);
++	if (egress && (egress->features & need) == need) {
++		g->max_size = min_t(u32, g->max_size,
++				    READ_ONCE(egress->gso_max_size));
++		egress_segs = READ_ONCE(egress->gso_max_segs);
++		flist = false;
++	} else if (flist) {
+ 		iif = dev->ifindex;
+ #if IS_ENABLED(CONFIG_NET_L3_MASTER_DEV)
+ 		if (netif_is_l3_slave(dev)) {
+@@ -3624,6 +3664,8 @@ static bool ath11k_dp_rx_merge_open(stru
+ 	 * takes one per segment but the first.
+ 	 */
+ 	g->max_segs = flist ? 64 : MAX_SKB_FRAGS + 1;
++	if (egress_segs)
++		g->max_segs = min_t(unsigned int, g->max_segs, egress_segs);
+ 
+ 	return true;
+ }

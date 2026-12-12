@@ -1,0 +1,279 @@
+From e5ee5f1b838a528d5e034b320a76b37fef50fdae Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 13:22:56 +0100
+Subject: [PATCH wireless-next v3 5/8] wifi: mac80211: advertise TSO and SG for
+ encap offloaded frames
+
+A driver whose hardware segments TCP frames and takes frames with
+fragments on its 802.3 encap path cannot say so. hw->netdev_features
+applies to every netdev of the hw, so a feature set there also reaches
+the frames that go out through the 802.11 path.
+
+Add hw->encap_netdev_features and hw->encap_gso_max_segs. When the hw
+supports encap offload, mac80211 sets the features on each netdev it
+creates, and ieee80211_8023_xmit() passes them to
+ieee80211_tx_skb_fixup(), so a GSO frame reaches the driver whole.
+ieee80211_tx_skb_fixup() segments a frame only when netif_needs_gso()
+says so, as validate_xmit_skb() does, instead of walking the GSO
+callbacks for every GSO frame. A frame the features accept went out
+whole before too, as skb_gso_segment() returned NULL for it; it now
+also goes through the linearize and checksum steps, as in the core.
+
+Whether a netdev sends with encap offload changes with its type, 4addr
+mode, fragmentation threshold and monitor interfaces, and mac80211
+switches its netdev ops when it does. The ops of the 802.11 and monitor
+paths get an ndo_features_check that drops the encap features, so the
+stack segments, linearizes and resolves the checksum first.
+
+AQL charges a frame by tx_time_est, which ieee80211_info_set_tx_time_est()
+caps at 4095 us. A whole GSO frame to a slow station, or to one whose
+rate mac80211 does not know yet, would be charged less than its
+airtime. Segment such a frame in software instead; the segments keep
+scatter-gather. The check uses the rate of the station when the frame
+is queued. A GSO frame without a station, a group addressed one with
+IEEE80211_OFFLOAD_ENCAP_MCAST, is charged at the lowest basic rate and
+is always segmented.
+
+The tx statistics count a TCP GSO frame as gso_segs packets, with the
+headers of every segment in its length. Other segmentation offloads are
+rejected in encap_netdev_features, as the counters do not know them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h |   17 +++++++++++
+ net/mac80211/iface.c   |   28 ++++++++++++++++++
+ net/mac80211/main.c    |    8 +++++
+ net/mac80211/tx.c      |   73 ++++++++++++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 122 insertions(+), 4 deletions(-)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -3263,6 +3263,21 @@ enum ieee80211_hw_flags {
+  * @netdev_features: netdev features to be set in each netdev created
+  *	from this HW. Note that not all features are usable with mac80211,
+  *	other features will be rejected during HW registration.
++ * @encap_netdev_features: netdev features, in addition to @netdev_features,
++ *	set in each netdev created from this HW when it supports 802.3
++ *	encapsulation offload, for the frames that are sent with it (see
++ *	%IEEE80211_OFFLOAD_ENCAP_ENABLED). A driver sets scatter-gather and
++ *	TCP segmentation offload (%NETIF_F_ALL_TSO) here when the hardware
++ *	takes such frames whole; other segmentation offloads are rejected
++ *	during HW registration. mac80211 hands a driver a frame with these
++ *	features only with %IEEE80211_TX_CTL_HW_80211_ENCAP, and segments or
++ *	linearizes it in software on every other path. With AQL it also
++ *	segments a GSO frame that has no station, and one for a station when
++ *	the airtime estimate of the whole frame is more than AQL can account
++ *	to one frame. Such a frame starts with its 802.3 header.
++ * @encap_gso_max_segs: the most segments of a GSO frame the driver takes
++ *	whole, when @encap_netdev_features has a segmentation offload; 0
++ *	keeps the default limit of the netdev.
+  *
+  * @uapsd_queues: This bitmap is included in (re)association frame to indicate
+  *	for each access category if it is uAPSD trigger-enabled and delivery-
+@@ -3322,6 +3337,8 @@ struct ieee80211_hw {
+ 		s16 accuracy;
+ 	} radiotap_timestamp;
+ 	netdev_features_t netdev_features;
++	netdev_features_t encap_netdev_features;
++	u16 encap_gso_max_segs;
+ 	u8 uapsd_queues;
+ 	u8 uapsd_max_sp_len;
+ 	u8 max_nan_de_entries;
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -13,6 +13,7 @@
+ #include <linux/slab.h>
+ #include <linux/kernel.h>
+ #include <linux/if_arp.h>
++#include <linux/if_vlan.h>
+ #include <linux/netdevice.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/kcov.h>
+@@ -964,11 +965,28 @@ static int ieee80211_netdev_setup_tc(str
+ 	return drv_net_setup_tc(local, sdata, dev, type, type_data);
+ }
+ 
++/* For the netdev ops that send without the 802.3 encap offload: the frame
++ * is built into an 802.11 frame here, which cannot take what only the encap
++ * offload path takes, so the stack segments or linearizes it first.
++ */
++static netdev_features_t
++ieee80211_netdev_features_check(struct sk_buff *skb, struct net_device *dev,
++				netdev_features_t features)
++{
++	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++	struct ieee80211_hw *hw = &sdata->local->hw;
++
++	features &= ~(hw->encap_netdev_features & ~hw->netdev_features);
++
++	return vlan_features_check(skb, features);
++}
++
+ static const struct net_device_ops ieee80211_dataif_ops = {
+ 	.ndo_open		= ieee80211_open,
+ 	.ndo_stop		= ieee80211_stop,
+ 	.ndo_uninit		= ieee80211_uninit,
+ 	.ndo_start_xmit		= ieee80211_subif_start_xmit,
++	.ndo_features_check	= ieee80211_netdev_features_check,
+ 	.ndo_set_rx_mode	= ieee80211_set_multicast_list,
+ 	.ndo_set_mac_address 	= ieee80211_change_mac,
+ 	.ndo_setup_tc		= ieee80211_netdev_setup_tc,
+@@ -1007,6 +1025,7 @@ static const struct net_device_ops ieee8
+ 	.ndo_stop		= ieee80211_stop,
+ 	.ndo_uninit		= ieee80211_uninit,
+ 	.ndo_start_xmit		= ieee80211_monitor_start_xmit,
++	.ndo_features_check	= ieee80211_netdev_features_check,
+ 	.ndo_set_rx_mode	= ieee80211_set_multicast_list,
+ 	.ndo_set_mac_address 	= ieee80211_change_mac,
+ 	.ndo_select_queue	= ieee80211_monitor_select_queue,
+@@ -2475,6 +2494,15 @@ int ieee80211_if_add(struct ieee80211_lo
+ 			sdata->u.mgd.use_4addr = params->use_4addr;
+ 
+ 		ndev->features |= local->hw.netdev_features;
++		/* ieee80211_netdev_features_check() takes the encap features
++		 * away from every frame sent without the encap offload
++		 */
++		if (ieee80211_hw_check(&local->hw, SUPPORTS_TX_ENCAP_OFFLOAD)) {
++			ndev->features |= local->hw.encap_netdev_features;
++			if (local->hw.encap_gso_max_segs)
++				netif_set_tso_max_segs(ndev,
++						       local->hw.encap_gso_max_segs);
++		}
+ 		ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
+ 		ndev->hw_features |= ndev->features &
+ 					MAC80211_SUPPORTED_FEATURES_TX;
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -1238,7 +1238,13 @@ int ieee80211_register_hw(struct ieee802
+ 	}
+ 
+ 	/* Only HW csum features are currently compatible with mac80211 */
+-	if (WARN_ON(hw->netdev_features & ~MAC80211_SUPPORTED_FEATURES))
++	if (WARN_ON((hw->netdev_features | hw->encap_netdev_features) &
++		    ~MAC80211_SUPPORTED_FEATURES))
++		return -EINVAL;
++
++	/* the tx counters of the encap path know TCP segmentation only */
++	if (WARN_ON(hw->encap_netdev_features & NETIF_F_GSO_MASK &
++		    ~NETIF_F_ALL_TSO))
+ 		return -EINVAL;
+ 
+ 	if (hw->max_report_rates == 0)
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -14,6 +14,7 @@
+ #include <linux/slab.h>
+ #include <linux/skbuff.h>
+ #include <linux/if_vlan.h>
++#include <linux/tcp.h>
+ #include <linux/etherdevice.h>
+ #include <linux/bitmap.h>
+ #include <linux/rcupdate.h>
+@@ -3843,7 +3844,7 @@ ieee80211_sdata_netdev_features(struct i
+ static struct sk_buff *
+ ieee80211_tx_skb_fixup(struct sk_buff *skb, netdev_features_t features)
+ {
+-	if (skb_is_gso(skb)) {
++	if (netif_needs_gso(skb, features)) {
+ 		struct sk_buff *segs;
+ 
+ 		segs = skb_gso_segment(skb, features);
+@@ -4913,6 +4914,53 @@ static bool ieee80211_tx_8023(struct iee
+ 	return ret;
+ }
+ 
++/* A frame's airtime estimate has 10 bits, in units of 4 us. A GSO frame whose
++ * estimate would not fit, or that has no estimate because the rate of the
++ * station is not known, is charged less than it takes, so it is segmented in
++ * software instead.
++ */
++#define IEEE80211_TX_GSO_AIRTIME_MAX	4092
++
++static bool ieee80211_8023_gso_fits(struct ieee80211_sub_if_data *sdata,
++				    struct sta_info *sta, struct sk_buff *skb,
++				    u16 queue)
++{
++	struct ieee80211_local *local = sdata->local;
++	struct ieee80211_chanctx_conf *conf;
++	u32 airtime;
++	u8 band = NUM_NL80211_BANDS;
++
++	if (!wiphy_ext_feature_isset(local->hw.wiphy, NL80211_EXT_FEATURE_AQL))
++		return true;
++
++	/* a frame without a station (group addressed, with
++	 * IEEE80211_OFFLOAD_ENCAP_MCAST) is charged at the lowest basic rate;
++	 * segment it, so that AQL charges each segment
++	 */
++	if (!sta)
++		return false;
++
++	/* AQL charges the vif of the AP, as ieee80211_tx_dequeue() does */
++	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
++		sdata = container_of(sdata->bss, struct ieee80211_sub_if_data,
++				     u.ap);
++
++	/* the estimate of ieee80211_calc_expected_tx_airtime(), which charges
++	 * 4 us when it has no rate to estimate with
++	 */
++	conf = rcu_dereference(sdata->vif.bss_conf.chanctx_conf);
++	if (conf)
++		band = conf->def.chan->band;
++
++	airtime = ieee80211_rate_expected_tx_airtime(&local->hw,
++						     &sta->deflink.tx_stats.last_rate,
++						     &sta->deflink.tx_stats.last_rate_info,
++						     band, queue != IEEE80211_AC_VO,
++						     skb->len + 38);
++
++	return airtime && airtime / 1024 <= IEEE80211_TX_GSO_AIRTIME_MAX;
++}
++
+ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
+ 				struct net_device *dev, struct sta_info *sta,
+ 				struct ieee80211_key *key, struct sk_buff *skb)
+@@ -4923,6 +4971,7 @@ static void ieee80211_8023_xmit(struct i
+ 	struct tid_ampdu_tx *tid_tx = NULL;
+ 	struct sk_buff *seg, *next;
+ 	unsigned int skbs = 0, len = 0;
++	netdev_features_t features;
+ 	u32 priority = skb->priority;
+ 	u32 ctrl_flags = 0;
+ 	u16 queue;
+@@ -4962,7 +5011,12 @@ static void ieee80211_8023_xmit(struct i
+ 			tid_tx->last_tx = jiffies;
+ 	}
+ 
+-	skb = ieee80211_tx_skb_fixup(skb, ieee80211_sdata_netdev_features(sdata));
++	features = ieee80211_sdata_netdev_features(sdata) |
++		   local->hw.encap_netdev_features;
++	if (skb_is_gso(skb) && !ieee80211_8023_gso_fits(sdata, sta, skb, queue))
++		features &= ~NETIF_F_GSO_MASK;
++
++	skb = ieee80211_tx_skb_fixup(skb, features);
+ 	if (!skb)
+ 		return;
+ 
+@@ -4993,8 +5047,21 @@ static void ieee80211_8023_xmit(struct i
+ 		info->control.hw_key = &key->conf;
+ 
+ 	skb_list_walk_safe(skb, seg, next) {
+-		skbs++;
++		unsigned int segs = 1;
++
+ 		len += seg->len;
++		/* a GSO frame is one frame of the queues and of the airtime
++		 * estimate, and as many packets of the counters as it has
++		 * segments
++		 */
++		if (skb_is_gso(seg) &&
++		    (skb_shinfo(seg)->gso_type &
++		     (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))) {
++			segs = max_t(unsigned int, skb_shinfo(seg)->gso_segs, 1);
++			len += (segs - 1) * (skb_transport_offset(seg) +
++					     tcp_hdrlen(seg));
++		}
++		skbs += segs;
+ 		if (seg != skb)
+ 			memcpy(IEEE80211_SKB_CB(seg), info, sizeof(*info));
+ 	}
