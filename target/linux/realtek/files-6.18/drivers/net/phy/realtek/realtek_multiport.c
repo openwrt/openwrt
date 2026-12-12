@@ -77,6 +77,14 @@
 #define RTL8214FC_FIBRE_RX_CTRL		0x16
 #define RTL8214FC_FIBRE_RX_RESET	BIT(15)
 
+/* The chip setup sets this bit of the SerDes 0 control, a reset of the chip clears it */
+#define RTL8218D_PAGE_SDS0		0x400
+#define RTL8218D_SDS_CTRL		0x10
+#define RTL8218D_SDS_CTRL_SETUP		BIT(8)
+
+/* As often as the vendor SDK checks for a reset */
+#define RTL8218D_RESET_POLL_MS		3000
+
 #define PHY_ID_RTL8214C			0x001cc942
 #define PHY_ID_RTL8218B_E		0x001cc980
 #define PHY_ID_RTL8214_OR_8218		0x001cc981
@@ -94,7 +102,15 @@
 struct rtl821x_shared_priv {
 	int base_addr;
 	unsigned long ports;	/* the PHYs that joined, by their offset from base_addr */
-	bool setup_done;	/* the package has been set up (RTL8214QF) */
+	bool setup_done;	/* the package has been set up (RTL8214QF, RTL8218D) */
+	bool setup_lost;	/* a reset has undone the setup (RTL8218D) */
+	unsigned long reinit;	/* the ports to set up again after a reset (RTL8218D) */
+	unsigned long status_failed;	/* the ports whose last status read failed (RTL8218D) */
+};
+
+struct rtl8218d_priv {
+	struct phy_device *phydev;	/* the first port, which sets the chip up */
+	struct delayed_work reset_work;
 };
 
 struct rtl8214fc_priv {
@@ -1214,66 +1230,296 @@ unlock:
 	return 0;
 }
 
-static int rtl8218d_config_init(struct phy_device *phydev)
+/*
+ * The RTL8218D has two MAC (aka SoC side) operation modes. Either dual QSGMII or single XSGMII
+ * (Realtek proprietary) link. The mode is usually configured via strapping pins CHIP_MODE1/2.
+ * For the moment offer a configuration that at least works for RTL93xx devices. This sequence
+ * even "revives" a PHY that has been hard reset with
+ *
+ *	phy_write(phydev, 0x1e, 0x8);
+ *	phy_write_paged(phydev, 0x262, 0x10, 0x1);
+ *
+ * Expects the MDIO bus locked and the internal media page selected.
+ */
+static int __rtl8218d_chip_init(struct phy_device *base)
 {
-	int oldpage, oldxpage;
+	int chip_info, mode, ret;
 	bool is_qsgmii;
-	int chip_info;
 
-	rtl821x_config_init(phydev);
+	chip_info = __rtl821x_read_paged(base, 0x327, 0x15);
+	if (chip_info < 0)
+		return chip_info;
 
-	if (!rtl821x_is_package_base(phydev))
-		return 0;
-	/*
-	 * The RTl8218D has two MAC (aka SoC side) operation modes. Either dual QSGMII
-	 * or single XSGMII (Realtek proprietary) link. The mode is usually configured via
-	 * strapping pins CHIP_MODE1/2. For the moment offer a configuration that at least
-	 * works for RTL93xx devices. This sequence even "revives" a PHY that has been hard
-	 * reset with
-	 *
-	 *	phy_write(phydev, 0x1e, 0x8);
-	 *	phy_write_paged(phydev, 0x262, 0x10, 0x1);
-	 */
-	oldpage = phy_read(phydev, RTL821x_PAGE_SELECT);
-	oldxpage = phy_read(phydev, RTL821x_EXT_PAGE_SELECT);
-
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, 0x8);
-	chip_info = phy_read_paged(phydev, 0x327, 0x15);
-	is_qsgmii = (phy_read_paged(phydev, 0x260, 0x12) & 0xf0) == 0xd0;
+	mode = __rtl821x_read_paged(base, 0x260, 0x12);
+	if (mode < 0)
+		return mode;
+	is_qsgmii = (mode & 0xf0) == 0xd0;
 
 	pr_info("RTL8218D (chip_id=%d, rev_id=%d) on port %d running in %s mode\n",
-		(chip_info >> 7) & 0x7, chip_info & 0x7f, phydev->mdio.addr,
+		(chip_info >> 7) & 0x7, chip_info & 0x7f, base->mdio.addr,
 		is_qsgmii ? "QSGMII" : "XSGMII");
 
 	if (is_qsgmii) {
 		for (int sds = 0; sds < 2; sds++) {
 			/* unknown amplification value */
-			phy_modify_paged(phydev, 0x4a8 + sds * 0x100, 0x12, BIT(3), 0);
-			/* main aplification */
-			phy_modify_paged(phydev, 0x4ab + sds * 0x100, 0x16, 0x3e0, 0x1e0);
+			ret = __rtl821x_modify_paged(base, 0x4a8 + sds * 0x100, 0x12, BIT(3), 0);
+			if (ret < 0)
+				return ret;
+			/* main amplification */
+			ret = __rtl821x_modify_paged(base, 0x4ab + sds * 0x100, 0x16, 0x3e0, 0x1e0);
+			if (ret < 0)
+				return ret;
 			/* unknown LCCMU value */
-			phy_write_paged(phydev, 0x4ac + sds * 0x100, 0x15, 0x4380);
+			ret = __rtl821x_write_paged(base, 0x4ac + sds * 0x100, 0x15, 0x4380);
+			if (ret < 0)
+				return ret;
 		}
 	} else {
 		/* serdes 0/1 disable auto negotiation */
-		phy_modify_paged(phydev, 0x400, 0x12, 0, BIT(8));
-		phy_modify_paged(phydev, 0x500, 0x12, 0, BIT(8));
+		ret = __rtl821x_modify_paged(base, 0x400, 0x12, 0, BIT(8));
+		if (ret < 0)
+			return ret;
+		ret = __rtl821x_modify_paged(base, 0x500, 0x12, 0, BIT(8));
+		if (ret < 0)
+			return ret;
 		/* unknown eye configuration */
-		phy_modify_paged(phydev, 0x4b8, 0x12, BIT(3), 0);
+		ret = __rtl821x_modify_paged(base, 0x4b8, 0x12, BIT(3), 0);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* reset serdes 0 */
-	phy_write_paged(phydev, 0x400, 0x10, 0x1700);
-	phy_write_paged(phydev, 0x400, 0x10, 0x1703);
+	ret = __rtl821x_write_paged(base, 0x400, 0x10, 0x1700);
+	if (ret < 0)
+		return ret;
+	ret = __rtl821x_write_paged(base, 0x400, 0x10, 0x1703);
+	if (ret < 0)
+		return ret;
 
 	/* reset serdes 1 */
-	phy_write_paged(phydev, 0x500, 0x10, 0x1400);
-	phy_write_paged(phydev, 0x500, 0x10, 0x1403);
+	ret = __rtl821x_write_paged(base, 0x500, 0x10, 0x1400);
+	if (ret < 0)
+		return ret;
 
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, oldxpage);
-	phy_write(phydev, RTL821x_PAGE_SELECT, oldpage);
+	return __rtl821x_write_paged(base, 0x500, 0x10, 0x1403);
+}
+
+/* Calls @op with the MDIO bus locked and the internal media page of @base selected */
+static int rtl8218d_internal_op(struct phy_device *base, int (*op)(struct phy_device *base))
+{
+	int oldpage, oldxpage, ret, err;
+
+	oldpage = phy_save_page(base);
+	if (oldpage < 0)
+		return phy_restore_page(base, oldpage, oldpage);
+
+	oldxpage = __phy_read(base, RTL821x_EXT_PAGE_SELECT);
+	if (oldxpage < 0)
+		return phy_restore_page(base, oldpage, oldxpage);
+
+	ret = __phy_write(base, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_INTERNAL);
+	if (!ret)
+		ret = op(base);
+
+	err = __phy_write(base, RTL821x_EXT_PAGE_SELECT, oldxpage);
+	if (ret >= 0 && err)
+		ret = err;
+
+	return phy_restore_page(base, oldpage, ret);
+}
+
+/* Returns 1 if the setup of the chip is in place, 0 if a reset has undone it, or an error */
+static int __rtl8218d_setup_kept(struct phy_device *base)
+{
+	int ret;
+
+	ret = __rtl821x_read_paged(base, RTL8218D_PAGE_SDS0, RTL8218D_SDS_CTRL);
+
+	return ret < 0 ? ret : !!(ret & RTL8218D_SDS_CTRL_SETUP);
+}
+
+/*
+ * Sets the chip up unless its setup is in place. Returns 1 if it set up a chip that has been reset,
+ * 0 if not, or an error; the next attempt retries after an error. The ports of a reset chip are
+ * marked to set up again.
+ */
+static int __rtl8218d_setup(struct phy_device *base)
+{
+	struct rtl821x_shared_priv *shared_priv = phy_package_get_priv(base);
+	unsigned int port;
+	int ret;
+
+	if (shared_priv->setup_done) {
+		ret = __rtl8218d_setup_kept(base);
+		if (ret)
+			return min(ret, 0);
+
+		shared_priv->setup_done = false;
+		shared_priv->setup_lost = true;
+	}
+
+	ret = __rtl8218d_chip_init(base);
+	if (ret)
+		return ret;
+
+	shared_priv->setup_done = true;
+	if (!shared_priv->setup_lost)
+		return 0;
+
+	shared_priv->setup_lost = false;
+	for_each_set_bit(port, &shared_priv->ports, 8)
+		set_bit(port, &shared_priv->reinit);
+
+	return 1;
+}
+
+/*
+ * A reset of the chip leaves its ports powered down and its MAC side without the setup, so they
+ * pass no traffic until it is set up again. The vendor SDK polls for that, and so does the first
+ * port of the chip. Each port then sets itself up again, see rtl8218d_reinit(). That the setup
+ * sticks is checked once, in rtl8218d_config_init(); a reset right after a setup is found on the
+ * next poll.
+ */
+static void rtl8218d_reset_work(struct work_struct *work)
+{
+	struct rtl8218d_priv *priv = container_of(work, struct rtl8218d_priv, reset_work.work);
+	struct phy_device *base = priv->phydev;
+	int ret;
+
+	ret = rtl8218d_internal_op(base, __rtl8218d_setup);
+	if (ret > 0)
+		phydev_warn(base, "RTL8218D has been reset, set it up again\n");
+	else if (ret < 0)
+		phydev_err(base, "RTL8218D reset check failed: %d\n", ret);
+
+	queue_delayed_work(system_freezable_power_efficient_wq, &priv->reset_work,
+			   msecs_to_jiffies(RTL8218D_RESET_POLL_MS));
+}
+
+/*
+ * Sets the port up again if its chip has been reset; a port that runs also negotiates anew.
+ * The mark stays after an error, so the next call retries.
+ */
+static int rtl8218d_reinit(struct phy_device *phydev, bool running)
+{
+	struct rtl821x_shared_priv *shared_priv = phy_package_get_priv(phydev);
+	unsigned int port = phydev->mdio.addr - shared_priv->base_addr;
+	int ret;
+
+	if (!test_and_clear_bit(port, &shared_priv->reinit))
+		return 0;
+
+	ret = rtl821x_config_init(phydev);
+	if (!ret && running) {
+		ret = genphy_resume(phydev);
+		if (!ret)
+			ret = genphy_config_aneg(phydev);
+	}
+	if (ret)
+		set_bit(port, &shared_priv->reinit);
+
+	return ret;
+}
+
+/* The chip is set up once, through its first port, which then watches it for a reset */
+static int rtl8218d_config_init(struct phy_device *phydev)
+{
+	struct rtl8218d_priv *priv = phydev->priv;
+	int ret;
+
+	rtl821x_config_init(phydev);
+
+	if (!rtl821x_is_package_base(phydev))
+		return 0;
+
+	ret = rtl8218d_internal_op(phydev, __rtl8218d_setup);
+	if (ret < 0)
+		return ret;
+
+	ret = rtl8218d_internal_op(phydev, __rtl8218d_setup_kept);
+	if (ret < 0)
+		return ret;
+	if (ret)
+		queue_delayed_work(system_freezable_power_efficient_wq, &priv->reset_work,
+				   msecs_to_jiffies(RTL8218D_RESET_POLL_MS));
+	else
+		phydev_warn(phydev, "RTL8218D setup does not stick, cannot watch for a reset\n");
 
 	return 0;
+}
+
+/*
+ * An error returned here stops the polling. A failed setup is retried on the next poll, and so is
+ * one failed status read: it can catch the chip in a reset, before the first port notices it.
+ */
+static int rtl8218d_read_status(struct phy_device *phydev)
+{
+	struct rtl821x_shared_priv *shared_priv = phy_package_get_priv(phydev);
+	unsigned int port = phydev->mdio.addr - shared_priv->base_addr;
+	int ret;
+
+	ret = rtl8218d_reinit(phydev, true);
+	if (ret)
+		dev_warn_ratelimited(&phydev->mdio.dev,
+				     "RTL8218D port setup after a reset failed: %d\n", ret);
+
+	ret = genphy_read_status(phydev);
+	if (!ret) {
+		clear_bit(port, &shared_priv->status_failed);
+		return 0;
+	}
+
+	if (test_and_set_bit(port, &shared_priv->status_failed)) {
+		clear_bit(port, &shared_priv->status_failed);
+		return ret;
+	}
+
+	dev_warn_ratelimited(&phydev->mdio.dev,
+			     "RTL8218D port status read failed: %d, retrying\n", ret);
+	phydev->link = 0;
+
+	return 0;
+}
+
+/* phylib negotiates after a resume anyway */
+static int rtl8218d_resume(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = rtl8218d_reinit(phydev, false);
+	if (ret)
+		return ret;
+
+	return genphy_resume(phydev);
+}
+
+static int rtl8218d_probe(struct phy_device *phydev)
+{
+	struct rtl8218d_priv *priv;
+	int ret;
+
+	ret = rtl821x_package_join(phydev, 8, false);
+	if (ret || !rtl821x_is_package_base(phydev))
+		return ret;
+
+	priv = devm_kzalloc(&phydev->mdio.dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	priv->phydev = phydev;
+	phydev->priv = priv;
+	INIT_DELAYED_WORK(&priv->reset_work, rtl8218d_reset_work);
+
+	return 0;
+}
+
+/* Not by devm: the work must stop before phylib unbinds the driver */
+static void rtl8218d_remove(struct phy_device *phydev)
+{
+	struct rtl8218d_priv *priv = phydev->priv;
+
+	if (priv)
+		cancel_delayed_work_sync(&priv->reset_work);
 }
 
 static void rtl8218b_cmu_reset(struct phy_device *phydev, int reset_id)
@@ -1690,10 +1936,12 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.name		= "REALTEK RTL8218D",
 		.config_init	= rtl8218d_config_init,
 		.features	= PHY_GBIT_FEATURES,
-		.probe		= rtl8218x_phy_probe,
+		.probe		= rtl8218d_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
-		.resume		= genphy_resume,
+		.read_status	= rtl8218d_read_status,
+		.remove		= rtl8218d_remove,
+		.resume		= rtl8218d_resume,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
 		.write_page	= rtl821x_write_page,
