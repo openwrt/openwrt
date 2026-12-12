@@ -121,7 +121,9 @@ static void ubnt_ledbar_reset(struct ubnt_ledbar *ledbar)
 	gpiod_set_value(ledbar->enable_gpio, 1);
 	msleep(10);
 	ubnt_ledbar_perform_transaction(ledbar, init_msg, sizeof(init_msg), init_response, sizeof(init_response));
-	msleep(10);
+
+	/* The MCU does not respond on I2C while its application starts */
+	msleep(100);
 	gpiod_set_value(ledbar->enable_gpio, 0);
 
 	mutex_unlock(&ledbar->lock);
