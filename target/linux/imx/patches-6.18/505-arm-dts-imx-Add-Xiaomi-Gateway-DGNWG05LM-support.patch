@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ivan Belokobylskiy <belokobylskij@gmail.com>
+Subject: [PATCH] ARM: dts: imx: add Xiaomi Gateway DGNWG05LM support
+
+Xiaomi DGNWG05LM is a wall-mounted zigbee-to-internet gateway.
+Device specifications:
+* SoC: Freescale iMX6ULL
+* RAM: 256MiB
+* Flash: 256MiB NAND flash
+* Wireless 2.4GHz (RTL8723BS): b/g/n
+* Bluetooth 4.2 integrated in RTL8723BS
+* Zigbee Chip: NXP jn5169
+* Ring of RGB leds
+* BTN0 button
+* Sound chip TFA9882 + speaker
+
+Tested on: Xiaomi Gateway DGNWG05LM
+
+Signed-off-by: Ivan Belokobylskiy <belokobylskij@gmail.com>
+
+---
+--- a/arch/arm/boot/dts/nxp/imx/Makefile
++++ b/arch/arm/boot/dts/nxp/imx/Makefile
+@@ -377,6 +377,7 @@ dtb-$(CONFIG_SOC_IMX6UL) += \
+ 	imx6ull-tqma6ull2-mba6ulx.dtb \
+ 	imx6ull-tqma6ull2l-mba6ulx.dtb \
+ 	imx6ull-uti260b.dtb \
++	imx6ull-xiaomi-dgnwg05lm.dtb \
+ 	imx6ulz-14x14-evk.dtb \
+ 	imx6ulz-bsh-smm-m2.dtb
+ dtb-$(CONFIG_SOC_IMX7D) += \
+--- /dev/null
++++ b/arch/arm/boot/dts/nxp/imx/imx6ull-xiaomi-dgnwg05lm.dts
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++/dts-v1/;
++
++#include "imx6ull-lumi-lm16-igw.dtsi"
++
++/ {
++	model = "Xiaomi Gateway DGNWG05LM";
++	compatible = "xiaomi,dgnwg05lm", "lumi,lm16-igw", "fsl,imx6ull";
++};
++
++&uart3 {
++	bluetooth {
++		compatible = "realtek,rtl8723bs-bt";
++	};
++};
