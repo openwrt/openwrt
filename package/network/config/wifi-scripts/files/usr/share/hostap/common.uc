@@ -143,8 +143,9 @@ function wdev_create(phy, name, data)
 	if (error)
 		return error;
 
-	// nl80211_set_interface() ignores NL80211_ATTR_MAC
-	if (reused && data.macaddr)
+	// nl80211_set_interface() ignores NL80211_ATTR_MAC, and a driver can
+	// ignore it for a new interface as well
+	if (data.macaddr)
 		netdev_macaddr_set(name, data.macaddr);
 
 	if (data.powersave != null) {

@@ -1,0 +1,32 @@
+From 97aab70a03df478ffefcf890ed4be258c0240bcb Mon Sep 17 00:00:00 2001
+From: Johannes Berg <johannes.berg@intel.com>
+Date: Thu, 8 Oct 2026 16:56:45 +0200
+Subject: [PATCH] wifi: ath6kl: don't take RTNL in del_virtual_intf
+
+cfg80211 already holds the RTNL here, so this will
+just deadlock. Remove the extra RTNL acquisition.
+
+Oddly enough this was all true even back when the
+locking here was added, so this is just a revert
+of a broken ~13 year old commit.
+
+Fixes: bc52aab380c7 ("ath6kl: Protect ath6kl_cfg80211_vif_cleanup using rtnl_locks")
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+Link: https://patch.msgid.link/20261008165646.48866f0521af.I1c166be830384473f67677eeb187afa7e54106ea@changeid
+Signed-off-by: Jeff Johnson <jeff.johnson@oss.qualcomm.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -1555,9 +1555,7 @@ static int ath6kl_cfg80211_del_iface(str
+ 
+ 	ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
+ 
+-	rtnl_lock();
+ 	ath6kl_cfg80211_vif_cleanup(vif);
+-	rtnl_unlock();
+ 
+ 	return 0;
+ }
