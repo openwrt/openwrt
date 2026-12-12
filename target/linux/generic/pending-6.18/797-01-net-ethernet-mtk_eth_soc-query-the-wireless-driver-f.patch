@@ -262,7 +262,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int mtk_foe_entry_set_queue(struct mtk_eth *eth, struct mtk_foe_entry *entry,
  			    unsigned int queue)
  {
-@@ -522,6 +702,22 @@ mtk_flow_entry_match(struct mtk_eth *eth
+@@ -577,6 +757,22 @@ mtk_foe_entry_unbind_untracked(struct mt
  }
  
  static void
@@ -285,7 +285,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  __mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  		      bool set_state)
  {
-@@ -536,14 +732,8 @@ __mtk_foe_entry_clear(struct mtk_ppe *pp
+@@ -591,14 +787,8 @@ __mtk_foe_entry_clear(struct mtk_ppe *pp
  		return;
  	}
  
@@ -302,7 +302,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	entry->hash = 0xffff;
  
  	if (entry->type != MTK_FLOW_TYPE_L2_SUBFLOW)
-@@ -554,6 +744,66 @@ __mtk_foe_entry_clear(struct mtk_ppe *pp
+@@ -609,6 +799,66 @@ __mtk_foe_entry_clear(struct mtk_ppe *pp
  	kfree(entry);
  }
  
@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int __mtk_foe_entry_idle_time(struct mtk_ppe *ppe, u32 ib1)
  {
  	u32 ib1_ts_mask = mtk_get_ib1_ts_mask(ppe->eth);
-@@ -748,7 +998,7 @@ int mtk_foe_entry_commit(struct mtk_ppe
+@@ -805,7 +1055,7 @@ int mtk_foe_entry_commit(struct mtk_ppe
  
  static void
  mtk_foe_entry_commit_subflow(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
@@ -378,7 +378,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	const struct mtk_soc_data *soc = ppe->eth->soc;
  	struct mtk_flow_entry *flow_info;
-@@ -763,9 +1013,12 @@ mtk_foe_entry_commit_subflow(struct mtk_
+@@ -820,9 +1070,12 @@ mtk_foe_entry_commit_subflow(struct mtk_
  
  	flow_info->type = MTK_FLOW_TYPE_L2_SUBFLOW;
  	flow_info->hash = hash;
@@ -394,7 +394,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	hwe = mtk_foe_get_entry(ppe, hash);
  	memcpy(&flow_info->data, hwe, soc->foe_entry_size);
-@@ -784,10 +1037,20 @@ mtk_foe_entry_commit_subflow(struct mtk_
+@@ -841,10 +1094,20 @@ mtk_foe_entry_commit_subflow(struct mtk_
  
  	*mtk_foe_entry_ib2(ppe->eth, &flow_info->data) = entry->data.bridge.ib2;
  
@@ -416,7 +416,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	const struct mtk_soc_data *soc = ppe->eth->soc;
  	struct hlist_head *head = &ppe->foe_flow[hash / soc->hash_offset];
-@@ -799,6 +1062,7 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+@@ -856,6 +1119,7 @@ void __mtk_ppe_check_skb(struct mtk_ppe
  	struct ethhdr *eh;
  	bool found = false;
  	int entry_len;
@@ -424,7 +424,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u8 *tag;
  
  	spin_lock_bh(&ppe_lock);
-@@ -809,6 +1073,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+@@ -866,6 +1130,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe
  	entry_len = mtk_flow_entry_match_len(ppe->eth, hwe);
  	memcpy(&foe, hwe, entry_len);
  
@@ -433,9 +433,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hlist_for_each_entry_safe(entry, n, head, list) {
  		if (found ||
  		    !mtk_flow_entry_match(ppe->eth, entry, &foe, entry_len)) {
-@@ -817,9 +1083,16 @@ void __mtk_ppe_check_skb(struct mtk_ppe
- 			continue;
- 		}
+@@ -881,9 +1147,16 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+ 		    entry->hash != 0xffff && entry->hash != hash)
+ 			mtk_foe_entry_unbind_stale(ppe, entry, entry->hash);
  
 +		found = true;
 +		if (!mtk_foe_entry_set_prio(ppe, entry, &entry->data, dscp)) {
@@ -451,7 +451,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	if (found)
-@@ -856,7 +1129,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe
+@@ -920,7 +1193,8 @@ void __mtk_ppe_check_skb(struct mtk_ppe
  	if (!entry)
  		goto out;
  
