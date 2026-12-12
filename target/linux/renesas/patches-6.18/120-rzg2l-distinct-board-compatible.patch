@@ -1,0 +1,20 @@
+From 52f5f16410b3bc636631bd963d65d51cc75a1868 Mon Sep 17 00:00:00 2001
+From: Pavlos Tsoukalas <pavlos.tsoukalas.yj@renesas.com>
+Subject: [PATCH] arm64: dts: renesas: identify RZ/G2L SMARC separately
+
+The generic SMARC EVK compatible is also used by other Renesas SoCs.
+Give the RZ/G2L board a specific compatible so firmware upgrade
+validation can distinguish it from other SMARC boards.
+
+Signed-off-by: Pavlos Tsoukalas <pavlos.tsoukalas.yj@renesas.com>
+---
+--- a/arch/arm64/boot/dts/renesas/r9a07g044l2-smarc.dts
++++ b/arch/arm64/boot/dts/renesas/r9a07g044l2-smarc.dts
+@@ -36,4 +36,5 @@
+ / {
+ 	model = "Renesas SMARC EVK based on r9a07g044l2";
+-	compatible = "renesas,smarc-evk", "renesas,r9a07g044l2", "renesas,r9a07g044";
++	compatible = "renesas,smarc-rzg2l", "renesas,smarc-evk",
++		     "renesas,r9a07g044l2", "renesas,r9a07g044";
+ };
+
