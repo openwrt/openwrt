@@ -1089,6 +1089,9 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 	if (pr->dport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	if (pr->icmp_igmp_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ICMP_IGMP))
+		return -1;
+
 	for (int w = 0; w < 2; w++)
 		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
 		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SPM0 + w))
@@ -1581,8 +1584,9 @@ static void otto_pie_839x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->dport_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ICMP_IGMP:
-			data = pr->icmp_igmp;
-			data_m = pr->icmp_igmp_m;
+			/* The RTL839x holds the type in the low byte */
+			data = swab16(pr->icmp_igmp);
+			data_m = swab16(pr->icmp_igmp_m);
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -1746,8 +1750,8 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->dport_m = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ICMP_IGMP:
-			pr->icmp_igmp = data;
-			pr->icmp_igmp_m = data_m;
+			pr->icmp_igmp = swab16(data);
+			pr->icmp_igmp_m = swab16(data_m);
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -2042,6 +2046,9 @@ static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->dport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_DPORT))
+		return -1;
+
+	if (pr->icmp_igmp_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ICMP_IGMP))
 		return -1;
 
 	for (int w = 0; w < 4; w++)
@@ -2479,8 +2486,9 @@ static void otto_pie_930x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->tos_proto_m;
 			break;
 		case RTL930X_TEMPLATE_FIELD_L4_SPORT:
-			data = pr->sport;
-			data_m = pr->sport_m;
+			/* Also the ICMP field of the RTL930x; an ICMP rule has no ports */
+			data = pr->icmp_igmp_m ? pr->icmp_igmp : pr->sport;
+			data_m = pr->icmp_igmp_m ? pr->icmp_igmp_m : pr->sport_m;
 			break;
 		case RTL930X_TEMPLATE_FIELD_L4_DPORT:
 			data = pr->dport;
@@ -2743,6 +2751,9 @@ static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
 		return -1;
 
 	if (pr->dport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_DPORT))
+		return -1;
+
+	if (pr->icmp_igmp_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
 		return -1;
 
 	/* TODO: Check more */
@@ -3182,8 +3193,9 @@ static int otto_pie_931x_data_fill(enum rtl931x_template_field_id field_type, st
 		*data_m = pr->tos_proto_m;
 		break;
 	case RTL931X_TEMPLATE_FIELD_L4_SPORT:
-		*data = pr->sport;
-		*data_m = pr->sport_m;
+		/* Also the ICMP field of the RTL931x; an ICMP rule has no ports */
+		*data = pr->icmp_igmp_m ? pr->icmp_igmp : pr->sport;
+		*data_m = pr->icmp_igmp_m ? pr->icmp_igmp_m : pr->sport_m;
 		break;
 	case RTL931X_TEMPLATE_FIELD_L4_DPORT:
 		*data = pr->dport;
@@ -3409,6 +3421,9 @@ static int otto_pie_931x_verify_template(struct otto_dsa_priv *priv,
 	if (pr->dport_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	if (pr->icmp_igmp_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_SPORT))
+		return -1;
+
 	/* TODO: Check more */
 
 	return otto_pie_find_free_slot(priv, block);
@@ -3420,6 +3435,10 @@ static int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	int idx, block, j;
 	int min_block = 0;
 	int max_block = priv->pie->n_blocks / 2;
+
+	/* RTL931x does not yet encode the ingress port in PIE rules. */
+	if (pr->icmp_igmp_m && pr->spn_m)
+		return -EOPNOTSUPP;
 
 	if (pr->is_egress) {
 		min_block = max_block;
