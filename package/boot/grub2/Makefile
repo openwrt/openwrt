@@ -154,6 +154,7 @@ define Package/grub2/install
 endef
 
 define Package/grub2-efi/install
+	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)/grub2
 	sed 's#msdos1#gpt1#g' ./files/grub-early.cfg >$(PKG_BUILD_DIR)/grub-early.cfg
 	$(STAGING_DIR_HOST)/bin/grub-mkimage \
 		-d $(PKG_BUILD_DIR)/grub-core \
