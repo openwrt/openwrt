@@ -1,0 +1,205 @@
+From 630f52c0a8eb8a5075a8885655105ea8c9259591 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sat, 12 Dec 2026 16:08:57 +0100
+Subject: [PATCH] wireguard: notify userspace of handshake timeouts
+
+A peer configured with a DNS endpoint can become unreachable when its
+address changes. Userspace currently needs to poll for handshake failures
+before resolving the endpoint again.
+
+Send a best-effort multicast notification on the second retransmission
+timeout and every sixth subsequent timeout in the same retry sequence.
+Include the interface index, peer public key, endpoint and retry count.
+Restrict subscription to CAP_NET_ADMIN and deliver only to the device's
+network namespace. Skip allocation when there are no listeners.
+
+Use atomic allocations from the timer and protect family publication and
+unregistration with RCU. Leave the existing retransmission logic intact.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ drivers/net/wireguard/netlink.c | 77 ++++++++++++++++++++++++++++++++-
+ drivers/net/wireguard/netlink.h |  3 ++
+ drivers/net/wireguard/timers.c  | 10 ++++-
+ include/uapi/linux/wireguard.h  | 15 +++++++
+ 4 files changed, 103 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireguard/netlink.c
++++ b/drivers/net/wireguard/netlink.c
+@@ -17,6 +17,7 @@
+ #include <net/sock.h>
+ #include <crypto/utils.h>
+ 
++static struct genl_family __rcu *notify_family;
+ static struct genl_family genl_family;
+ 
+ static const struct nla_policy device_policy[WGDEVICE_A_MAX + 1] = {
+@@ -50,6 +51,70 @@ static const struct nla_policy allowedip
+ 	[WGALLOWEDIP_A_FLAGS]		= NLA_POLICY_MASK(NLA_U32, __WGALLOWEDIP_F_ALL),
+ };
+ 
++static const struct genl_multicast_group wg_mcgrps[] = {
++	{ .name = WG_MCGRP_HANDSHAKE, .flags = GENL_MCAST_CAP_NET_ADMIN },
++};
++
++/* Called from the retransmit timer, with the peer still alive. */
++void wg_genetlink_handshake_timeout(struct wg_peer *peer, unsigned int retries)
++{
++	struct net_device *dev = peer->device->dev;
++	const struct genl_family *family;
++	struct sk_buff *skb;
++	struct net *net;
++	void *hdr;
++	int ret;
++
++	rcu_read_lock();
++	family = rcu_dereference(notify_family);
++	if (!family || READ_ONCE(peer->is_dead) || !netif_running(dev))
++		goto out;
++
++	net = dev_net_rcu(dev);
++	if (!genl_has_listeners(family, net, 0))
++		goto out;
++
++	skb = genlmsg_new(nla_total_size(sizeof(u32)) * 2 +
++			  nla_total_size(NOISE_PUBLIC_KEY_LEN) +
++			  nla_total_size(sizeof(struct sockaddr_in6)),
++			  GFP_ATOMIC);
++	if (!skb)
++		goto out;
++
++	hdr = genlmsg_put(skb, 0, 0, family, 0, WG_CMD_HANDSHAKE_TIMEOUT);
++	if (!hdr || nla_put_u32(skb, WGNOTIFY_A_IFINDEX, dev->ifindex) ||
++	    nla_put(skb, WGNOTIFY_A_PUBLIC_KEY, NOISE_PUBLIC_KEY_LEN,
++		    peer->handshake.remote_static) ||
++	    nla_put_u32(skb, WGNOTIFY_A_RETRIES, retries))
++		goto free;
++
++	read_lock_bh(&peer->endpoint_lock);
++	switch (peer->endpoint.addr.sa_family) {
++	case AF_INET:
++		ret = nla_put(skb, WGNOTIFY_A_ENDPOINT,
++			      sizeof(peer->endpoint.addr4), &peer->endpoint.addr4);
++		break;
++	case AF_INET6:
++		ret = nla_put(skb, WGNOTIFY_A_ENDPOINT,
++			      sizeof(peer->endpoint.addr6), &peer->endpoint.addr6);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	read_unlock_bh(&peer->endpoint_lock);
++	if (ret)
++		goto free;
++
++	genlmsg_end(skb, hdr);
++	genlmsg_multicast_netns(family, net, skb, 0, 0, GFP_ATOMIC);
++	goto out;
++free:
++	nlmsg_free(skb);
++out:
++	rcu_read_unlock();
++}
++
+ static struct wg_device *lookup_interface(struct nlattr **attrs,
+ 					  struct sk_buff *skb)
+ {
+@@ -637,15 +702,25 @@ static struct genl_family genl_family __
+ 	.maxattr = WGDEVICE_A_MAX,
+ 	.module = THIS_MODULE,
+ 	.policy = device_policy,
++	.mcgrps = wg_mcgrps,
++	.n_mcgrps = ARRAY_SIZE(wg_mcgrps),
+ 	.netnsok = true
+ };
+ 
+ int __init wg_genetlink_init(void)
+ {
+-	return genl_register_family(&genl_family);
++	int ret;
++
++	ret = genl_register_family(&genl_family);
++	if (!ret)
++		rcu_assign_pointer(notify_family, &genl_family);
++
++	return ret;
+ }
+ 
+ void __exit wg_genetlink_uninit(void)
+ {
++	RCU_INIT_POINTER(notify_family, NULL);
++	synchronize_rcu();
+ 	genl_unregister_family(&genl_family);
+ }
+--- a/drivers/net/wireguard/netlink.h
++++ b/drivers/net/wireguard/netlink.h
+@@ -6,7 +6,10 @@
+ #ifndef _WG_NETLINK_H
+ #define _WG_NETLINK_H
+ 
++struct wg_peer;
++
+ int wg_genetlink_init(void);
+ void wg_genetlink_uninit(void);
++void wg_genetlink_handshake_timeout(struct wg_peer *peer, unsigned int retries);
+ 
+ #endif /* _WG_NETLINK_H */
+--- a/drivers/net/wireguard/timers.c
++++ b/drivers/net/wireguard/timers.c
+@@ -8,6 +8,7 @@
+ #include "peer.h"
+ #include "queueing.h"
+ #include "socket.h"
++#include "netlink.h"
+ 
+ /*
+  * - Timer for retransmitting the handshake if we don't hear back after
+@@ -61,7 +62,14 @@ static void wg_expired_retransmit_handsh
+ 			mod_peer_timer(peer, &peer->timer_zero_key_material,
+ 				       jiffies + REJECT_AFTER_TIME * 3 * HZ);
+ 	} else {
+-		++peer->timer_handshake_attempts;
++		unsigned int retries = ++peer->timer_handshake_attempts;
++
++		/* Notify after two timeouts, then at most every six retries
++		 * during this handshake retry sequence.
++		 */
++		if (retries >= 2 && (retries - 2) % 6 == 0)
++			wg_genetlink_handshake_timeout(peer, retries);
++
+ 		pr_debug("%s: Handshake for peer %llu (%pISpfsc) did not complete after %d seconds, retrying (try %d)\n",
+ 			 peer->device->dev->name, peer->internal_id,
+ 			 &peer->endpoint.addr, (int)REKEY_TIMEOUT,
+--- a/include/uapi/linux/wireguard.h
++++ b/include/uapi/linux/wireguard.h
+@@ -139,14 +139,29 @@
+ #define WG_GENL_VERSION 1
+ 
+ #define WG_KEY_LEN 32
++#define WG_MCGRP_HANDSHAKE "handshake"
+ 
+ enum wg_cmd {
+ 	WG_CMD_GET_DEVICE,
+ 	WG_CMD_SET_DEVICE,
++	WG_CMD_HANDSHAKE_TIMEOUT,
+ 	__WG_CMD_MAX
+ };
+ #define WG_CMD_MAX (__WG_CMD_MAX - 1)
+ 
++/* WG_CMD_HANDSHAKE_TIMEOUT is a multicast notification, not a request.
++ * Attributes identify the peer, its current endpoint and retry count.
++ */
++enum wgnotify_attribute {
++	WGNOTIFY_A_UNSPEC,
++	WGNOTIFY_A_IFINDEX,	/* u32 */
++	WGNOTIFY_A_PUBLIC_KEY,	/* WG_KEY_LEN bytes */
++	WGNOTIFY_A_ENDPOINT,	/* struct sockaddr_in or sockaddr_in6 */
++	WGNOTIFY_A_RETRIES,	/* u32 */
++	__WGNOTIFY_A_LAST
++};
++#define WGNOTIFY_A_MAX (__WGNOTIFY_A_LAST - 1)
++
+ enum wgdevice_flag {
+ 	WGDEVICE_F_REPLACE_PEERS = 1U << 0,
+ 	__WGDEVICE_F_ALL = WGDEVICE_F_REPLACE_PEERS
