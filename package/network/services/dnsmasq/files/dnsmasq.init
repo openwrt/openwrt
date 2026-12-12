@@ -1332,7 +1332,7 @@ dnsmasq_localuse()
 dnsmasq_stop()
 {
 	local cfg="$1"
-	local others=""
+	local others="" noresolv
 
 	# When only one of several instances is stopped, another one that
 	# this host resolves through may still be running.
@@ -1344,7 +1344,11 @@ dnsmasq_stop()
 		config_foreach check_other dnsmasq
 	}
 
-	dnsmasq_localuse "$cfg" && [ -z "$others" ] && {
+	# With noresolv the instance does not use the servers of
+	# resolv.conf.auto, so this host does not use them either.
+	config_get_bool noresolv "$cfg" noresolv 0
+
+	[ "$noresolv" = 0 ] && dnsmasq_localuse "$cfg" && [ -z "$others" ] && {
 		ln -sf resolv.conf.auto "$RESOLVCONF.$cfg"
 		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
 		dnsmasq_resolvconf_link
