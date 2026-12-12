@@ -6,6 +6,9 @@ import * as fs from 'fs';
 const WG = '/usr/bin/wg';
 const WG_WATCHDOG = '/usr/bin/wireguard_watchdog';
 
+const watchdog_peers = {};
+const watchdog_pending = {};
+
 function watchdog_service(iface) {
 	return sprintf('wireguard_watchdog_%s', iface);
 }
@@ -31,14 +34,23 @@ function watchdog_stop(iface) {
 }
 
 // A peer using an IP address directly has nothing to re-resolve.
+function is_named_endpoint(host) {
+	return host && !match(host, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) && index(host, ':') < 0;
+}
+
 function has_named_endpoint(peers) {
-	for (let peer in peers) {
-		let host = peer.endpoint_host;
-		if (host && !match(host, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) && index(host, ':') < 0)
+	for (let peer in peers)
+		if (is_named_endpoint(peer.endpoint_host))
 			return true;
-	}
 
 	return false;
+}
+
+function watchdog_event_mode(config) {
+	let interval = config.watchdog_interval;
+
+	return config.watchdog == '1' &&
+		(interval == null || interval == '' || match('' + interval, /^0+$/));
 }
 
 function wg_exists() {
@@ -115,6 +127,8 @@ function load_peers(cursor, iface) {
 			preshared_key: peer_psk,
 			endpoint_host: peer_eph,
 			endpoint_port: peer_port,
+			disabled: disabled,
+			watchdog: peer_section.watchdog,
 			allowed_ips: peer_a_ips,
 			persistent_keepalive: peer_p_ka,
 			route_allowed_ips: route_allowed_ips == '1'
@@ -186,6 +200,114 @@ function resolves(host) {
 	proc.close();
 
 	return index(out, 'Name:') >= 0;
+}
+
+function watchdog_cancel(iface) {
+	let pending = watchdog_pending[iface];
+	if (!pending)
+		return;
+
+	for (let key in pending)
+		pending[key].cancel();
+
+	delete watchdog_pending[iface];
+}
+
+// The config callback runs in netifd's persistent VM, unlike setup and
+// teardown. Keep only the endpoint configuration needed by the listener.
+function watchdog_configure(iface, config) {
+	let peers = {};
+
+	if (watchdog_event_mode(config)) {
+		for (let peer in config.peers) {
+			if (!valid_wg_key(peer.public_key) || !is_named_endpoint(peer.endpoint_host))
+				continue;
+
+			if (index([ '1', 'on', 'true', 'yes', 'enabled' ], peer.disabled) >= 0 ||
+			    index([ '0', 'off', 'false', 'no', 'disabled' ], peer.watchdog) >= 0)
+				continue;
+
+			let port = port_number(peer.endpoint_port);
+			if (port != null)
+				peers[peer.public_key] = `${peer.endpoint_host}:${port}`;
+		}
+	}
+
+	// Do not let a pending lookup use an endpoint from an old configuration.
+	if (sprintf('%J', watchdog_peers[iface]) != sprintf('%J', peers))
+		watchdog_cancel(iface);
+
+	if (length(peers))
+		watchdog_peers[iface] = peers;
+	else
+		delete watchdog_peers[iface];
+}
+
+function watchdog_current_endpoint(iface, key) {
+	let proc = fs.popen([ WG, 'show', iface, 'endpoints' ], 'r');
+	if (!proc)
+		return null;
+
+	let out = proc.read('all');
+	if (proc.close() != 0 || !out)
+		return null;
+
+	for (let line in split(out, '\n')) {
+		let fields = split(line, '\t');
+		if (fields[0] == key)
+			return fields[1];
+	}
+
+	return null;
+}
+
+function watchdog_handshake_timeout(event, data) {
+	if (type(data) != 'object' || type(data.interface) != 'string' ||
+	    !valid_wg_key(data.public_key) || type(data.ifindex) != 'int' ||
+	    data.ifindex <= 0 || type(data.endpoint) != 'string')
+		return;
+
+	let iface = data.interface;
+	let key = data.public_key;
+	let peers = watchdog_peers[iface];
+	if (!peers)
+		return;
+
+	let endpoint = peers[key];
+	let pending = watchdog_pending[iface];
+	if (!endpoint || (pending && pending[key]))
+		return;
+
+	if (!netifd.interface_get_enabled(iface)?.enabled)
+		return;
+
+	// Ignore events for an old device or an endpoint that has since roamed.
+	if (int(fs.readfile(`/sys/class/net/${iface}/ifindex`)) != data.ifindex ||
+	    watchdog_current_endpoint(iface, key) != data.endpoint)
+		return;
+
+	if (!pending)
+		pending = watchdog_pending[iface] = {};
+
+	// wg resolves the hostname itself. Do not block netifd or retry DNS here:
+	// the next handshake timeout event will trigger another attempt.
+	let proc = netifd.process({
+		argv: [ WG, 'set', iface, 'peer', key, 'endpoint', endpoint ],
+		envp: [ 'WG_ENDPOINT_RESOLUTION_RETRIES=0' ],
+		log_prefix: `wireguard_watchdog ${iface}`,
+		cb: function(ret) {
+			delete pending[key];
+			if (!length(pending))
+				delete watchdog_pending[iface];
+			if (ret)
+				netifd.log(netifd.L_WARNING, `wireguard: ${iface}: failed to re-resolve ${endpoint}\n`);
+		}
+	});
+
+	if (proc)
+		pending[key] = proc;
+	else if (!length(pending))
+		delete watchdog_pending[iface];
 }
 
 function proto_setup(proto) {
@@ -354,7 +476,8 @@ function proto_setup(proto) {
 	proto.update_link(true, link_data);
 
 	watchdog_stop(iface);
-	if (config.watchdog == '1' && has_named_endpoint(config.peers))
+	if (config.watchdog == '1' && !watchdog_event_mode(config) &&
+	    has_named_endpoint(config.peers))
 		watchdog_start(iface);
 }
 
@@ -369,6 +492,16 @@ function proto_renew(proto) {
 	proto_setup(proto);
 }
 
+// proto-ucode.uc loads this file with a stub netifd object for the short-lived
+// setup/teardown process. Register listeners only in netifd itself.
+if (netifd.ubus) {
+	netifd.ubus.listener('wireguard.handshake_timeout', watchdog_handshake_timeout);
+	netifd.ubus.listener('network.interface', (event, data) => {
+		if (data?.action == 'ifdown' && type(data.interface) == 'string')
+			watchdog_cancel(data.interface);
+	});
+}
+
 netifd.add_proto({
 	available: true,
 	no_proto_task: true,
@@ -376,11 +509,14 @@ netifd.add_proto({
 	name: 'wireguard',
 
 	config: function(ctx) {
-		return {
+		let config = {
 			...ctx.data,
 			private_key: ensure_key_is_generated(ctx.uci, ctx.section),
 			peers: load_peers(ctx.uci, ctx.section)
 		};
+
+		watchdog_configure(ctx.iface, config);
+		return config;
 	},
 
 	setup: proto_setup,
