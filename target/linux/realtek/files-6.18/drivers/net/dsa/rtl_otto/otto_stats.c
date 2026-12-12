@@ -1137,6 +1137,9 @@ struct otto_stats_drop_counter {
 struct otto_stats_drop_desc {
 	const struct otto_stats_drop_counter *counters;
 	size_t num_counters;
+	/* Frames the CPU port could not take, one counter per CPU queue */
+	u32 cpu_queue_counters;
+	size_t num_cpu_queues;
 };
 
 #define OTTO_DROP(_reg, _name) \
@@ -1330,6 +1333,8 @@ static const struct otto_stats_drop_counter otto_stats_930x_drop_counters[] = {
 const struct otto_stats_drop_desc otto_stats_930x_drop_desc = {
 	.counters = otto_stats_930x_drop_counters,
 	.num_counters = ARRAY_SIZE(otto_stats_930x_drop_counters),
+	.cpu_queue_counters = 0xbd64,
+	.num_cpu_queues = 32,
 };
 
 static const struct otto_stats_drop_counter otto_stats_931x_drop_counters[] = {
@@ -1440,6 +1445,16 @@ static int otto_stats_drop_counter_show(struct seq_file *m, void *v)
 			return err;
 
 		seq_printf(m, "%s: %u\n", counter->name, value & 0xffff);
+	}
+
+	for (i = 0; i < desc->num_cpu_queues; i++) {
+		u32 value;
+
+		err = regmap_read(priv->map, desc->cpu_queue_counters + i * 4, &value);
+		if (err)
+			return err;
+
+		seq_printf(m, "CPU_QUEUE_%zu: %u\n", i, value & 0xffff);
 	}
 
 	return 0;
