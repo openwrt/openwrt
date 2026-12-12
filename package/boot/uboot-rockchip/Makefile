@@ -414,6 +414,12 @@ define U-Boot/sige7-rk3588
     armsom_sige7
 endef
 
+define U-Boot/tspi-4m-rk3588
+  $(U-Boot/rk358x/Default)
+  NAME:=Taishan Pi 4M
+  BUILD_DEVICES:=lckfb_tspi-4m
+endef
+
 
 # RK3588S boards
 
@@ -489,6 +495,7 @@ UBOOT_TARGETS := \
   rock-5-itx-rk3588 \
   rock5b-rk3588 \
   sige7-rk3588 \
+  tspi-4m-rk3588 \
   nanopi-r6c-rk3588s \
   nanopi-r6s-rk3588s \
   rock5a-rk3588s \
