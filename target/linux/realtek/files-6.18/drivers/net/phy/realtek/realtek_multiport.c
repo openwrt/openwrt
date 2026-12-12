@@ -1168,6 +1168,13 @@ static int rtl8218x_phy_probe(struct phy_device *phydev)
 	return rtl821x_package_join(phydev, 8, false);
 }
 
+static int rtl8218b_phy_probe(struct phy_device *phydev)
+{
+	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
+
+	return rtl8218x_phy_probe(phydev);
+}
+
 static int rtl821x_config_init(struct phy_device *phydev)
 {
 	/* Disable PHY-mode EEE so LPI is passed to the MAC */
@@ -1480,6 +1487,17 @@ static int rtlgen_read_status(struct phy_device *phydev)
 	return 0;
 }
 
+static int rtl821x_read_status(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = rtlgen_read_status(phydev);
+	if (ret)
+		return ret;
+
+	return rtl821x_read_mdix(phydev);
+}
+
 /*
  * Cable test (RTCT) of the RTL8218B family, as in the vendor SDK. It only runs with the link down,
  * so the PHY is forced to 1000/Full without autonegotiation first; phylib restarts
@@ -1691,13 +1709,14 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.name		= "Realtek RTL8218B (internal)",
 		.cable_test_get_status = rtl8218b_int_cable_test_get_status,
 		.cable_test_start = rtl821x_cable_test_start,
+		.config_aneg	= rtl821x_config_aneg,
 		.config_init	= rtl821x_config_init,
 		.features	= PHY_GBIT_FEATURES,
 		.flags		= PHY_POLL_CABLE_TEST,
-		.probe		= rtl8218x_phy_probe,
+		.probe		= rtl8218b_phy_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
-		.read_status	= rtlgen_read_status,
+		.read_status	= rtl821x_read_status,
 		.resume		= genphy_resume,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
