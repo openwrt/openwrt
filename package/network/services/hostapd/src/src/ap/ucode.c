@@ -975,6 +975,8 @@ uc_hostapd_iface_switch_channel(uc_vm_t *vm, size_t nargs)
 		csa.freq_params.center_freq1 = intval;
 	if ((intval = ucv_int64_get(ucv_object_get(info, "center_freq2", NULL))) && !errno)
 		csa.freq_params.center_freq2 = intval;
+	if (csa.freq_params.bandwidth == 20 && !csa.freq_params.center_freq1)
+		csa.freq_params.center_freq1 = csa.freq_params.freq;
 
 	/* mac80211 completes the switch only if every BSS of the radio
 	 * takes part */
