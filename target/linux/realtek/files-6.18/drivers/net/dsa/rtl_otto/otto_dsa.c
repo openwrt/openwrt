@@ -72,13 +72,15 @@ static enum dsa_tag_protocol otto_dsa_get_tag_protocol(struct dsa_switch *ds,
 static void otto_dsa_83xx_mc_pmasks_setup(struct otto_dsa_priv *priv)
 {
 	/* RTL8380 and RTL8390 use an index into the portmask table to set the
-	 * unknown multicast, broadcast and unknown unicast portmasks. ALL_PORTS
-	 * includes the CPU port. FRONT_PORTS does not, so that unknown unicast
-	 * is not sent to the CPU.
+	 * unknown multicast, broadcast and unknown unicast portmasks, which the
+	 * flood flags of the bridge ports change. ALL_PORTS for broadcast and
+	 * UNKN_MC include the CPU port. FRONT_PORTS does not, so that unknown
+	 * unicast is not sent to the CPU.
 	 * On RTL93XX, the portmasks are directly set in the profile and in
 	 * L2_UNKN_UC_FLD_PMSK, see e.g. rtl9300_vlan_profile_setup
 	 */
 	priv->r->l2_write_mcast_pmask(MC_PMASK_ALL_PORTS_IDX, ~0);
+	priv->r->l2_write_mcast_pmask(MC_PMASK_UNKN_MC_IDX, ~0);
 	priv->r->l2_write_mcast_pmask(MC_PMASK_FRONT_PORTS_IDX,
 				      GENMASK_ULL(priv->r->cpu_port - 1, 0));
 }

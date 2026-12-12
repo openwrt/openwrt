@@ -457,12 +457,12 @@ static const u8 ipv6_all_hosts_mcast_addr_mask[ETH_ALEN] = {
 
 static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 {
-	/* Reserve the two highest indices for ALL_PORTS / FRONT_PORTS floods. */
+	/* Reserve the three highest indices for the flood portmasks */
 	int mc_group = find_first_zero_bit(priv->mc_group_bm,
-					   MC_PMASK_FRONT_PORTS_IDX);
+					   MC_PMASK_UNKN_MC_IDX);
 	u64 portmask;
 
-	if (mc_group >= MC_PMASK_FRONT_PORTS_IDX)
+	if (mc_group >= MC_PMASK_UNKN_MC_IDX)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
