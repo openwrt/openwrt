@@ -328,7 +328,7 @@ struct pie_rule {
 	u16 tos_proto;		/* IPv4: TOS + Protocol fields, IPv6: Traffic class + next header */
 	u16 sport;		/* TCP/UDP source port */
 	u16 dport;		/* TCP/UDP destination port */
-	u16 icmp_igmp;
+	u16 icmp_igmp;		/* ICMP or IGMP type in bits 15:8, code in 7:0 */
 	u16 tcp_info;
 	u16 dsap_ssap;		/* Destination / Source Service Access Point bytes (802.3) */
 
