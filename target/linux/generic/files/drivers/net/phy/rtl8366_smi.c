@@ -16,7 +16,6 @@
 #include <linux/spinlock.h>
 #include <linux/skbuff.h>
 #include <linux/of.h>
-#include <linux/version.h>
 #include <linux/of_mdio.h>
 #include <linux/platform_device.h>
 

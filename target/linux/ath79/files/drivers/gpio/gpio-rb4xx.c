@@ -17,7 +17,6 @@
 #include <linux/platform_device.h>
 #include <linux/gpio/driver.h>
 #include <linux/module.h>
-#include <linux/version.h>
 
 #include <mfd/rb4xx-cpld.h>
 
@@ -95,20 +94,11 @@ static int rb4xx_gpio_get(struct gpio_chip *chip, unsigned int offset)
 	return ret;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,17,0)
 static int rb4xx_gpio_set(struct gpio_chip *chip, unsigned int offset,
 			   int value)
 {
 	return rb4xx_gpio_cpld_set(gpiochip_get_data(chip), offset, value);
 }
-#else
-static void
-rb4xx_gpio_set(struct gpio_chip *chip, unsigned int offset,
-			   int value)
-{
-	rb4xx_gpio_cpld_set(gpiochip_get_data(chip), offset, value);
-}
-#endif
 
 static int rb4xx_gpio_probe(struct platform_device *pdev)
 {

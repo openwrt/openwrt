@@ -25,7 +25,6 @@
 #include <linux/phy.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
-#include <linux/version.h>
 
 /* DMA channels */
 #define DMA_CHAN_WIDTH			0x10
@@ -573,11 +572,7 @@ static int bcm6348_emac_refill_rx(struct net_device *ndev)
  */
 static void bcm6348_emac_refill_rx_timer(struct timer_list *t)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,16,0)
-	struct bcm6348_emac *emac = from_timer(emac, t, rx_timeout);
-#else
 	struct bcm6348_emac *emac = timer_container_of(emac, t, rx_timeout);
-#endif
 	struct net_device *ndev = emac->net_dev;
 
 	spin_lock(&emac->rx_lock);
