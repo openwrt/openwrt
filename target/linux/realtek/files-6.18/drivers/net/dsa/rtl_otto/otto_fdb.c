@@ -619,6 +619,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	struct dsa_port *dp;
 	struct list_head *iter;
 	u16 proto, vid;
+	bool retry = false;
 	int err;
 
 	rtnl_lock();
@@ -646,11 +647,23 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 			if (err) {
 				dev_warn_ratelimited(priv->dev, "VLAN %u MAC %pM: %d\n",
 						     vid, upper->dev_addr, err);
-				queue_delayed_work(system_long_wq, &priv->vlan_mac_work, HZ);
+				retry = true;
 			}
 		}
 	}
 	otto_fdb_vlan_macs_prune(priv);
+
+	/* Queue once per scan. Never postpone an immediate topology event. */
+	if (retry) {
+		unsigned long delay = HZ << priv->vlan_mac_retry_shift;
+
+		queue_delayed_work(system_long_wq, &priv->vlan_mac_work, delay);
+		if (priv->vlan_mac_retry_shift < 5)
+			priv->vlan_mac_retry_shift++;
+	} else {
+		priv->vlan_mac_retry_shift = 0;
+	}
+
 	mutex_unlock(&priv->reg_mutex);
 	rtnl_unlock();
 }
