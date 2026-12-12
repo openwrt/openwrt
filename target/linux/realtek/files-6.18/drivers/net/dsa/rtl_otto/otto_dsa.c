@@ -648,6 +648,8 @@ const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_fdb_add		= otto_fdb_port_add,
 	.port_fdb_del		= otto_fdb_port_del,
 	.port_fdb_dump		= otto_fdb_port_dump,
+	.port_mdb_add		= otto_fdb_port_mdb_add,
+	.port_mdb_del		= otto_fdb_port_mdb_del,
 
 	.port_mirror_add	= otto_mirror_port_add,
 	.port_mirror_del	= otto_mirror_port_del,

@@ -457,7 +457,7 @@ static const u8 ipv6_all_hosts_mcast_addr_mask[ETH_ALEN] = {
 
 static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 {
-	/* Reserve the two highest indices for ALL_PORTS / FRONT_PORTS floods. */
+	/* The two highest indices hold the flood portmasks of RTL83xx */
 	int mc_group = find_first_zero_bit(priv->mc_group_bm,
 					   MC_PMASK_FRONT_PORTS_IDX);
 	u64 portmask;
@@ -542,6 +542,9 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int mc_group;
 
+	if (!priv->r->l2_mdb)
+		return -EOPNOTSUPP;
+
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
@@ -588,6 +591,9 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	u64 portmask;
+
+	if (!priv->r->l2_mdb)
+		return -EOPNOTSUPP;
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
