@@ -440,36 +440,15 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	return 0;
 }
 
-int otto_fdb_port_del(struct dsa_switch *ds, int port,
-		      const unsigned char *addr, u16 vid,
-		      const struct dsa_db db)
+static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold *h)
 {
-	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(addr);
-	struct otto_l2_hold *h;
-	struct otto_l2_entry e;
-	int idx;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	int lag_group = otto_lag_find_group_from_port(priv, port);
+	struct otto_l2_entry e = {};
 
-	if (lag_group >= 0 && priv->r->prepare_lag_fdb)
-		priv->r->prepare_lag_fdb(&e, lag_group);
+	if (h->fdb)
+		return;
 
-	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
-
-	guard(mutex)(&priv->reg_mutex);
-
-	h = otto_fdb_hold_lookup(priv, seed);
-	if (!h)
-		return 0;
-	h->fdb = false;
-
-	/* A flush that takes static entries may have dropped the entry the
-	 * bridge added, and the switch may have learnt the address again
-	 * since, at this row or another. That entry is not the bridge's.
-	 */
-	idx = otto_l2_find(priv, seed, &e);
-	if (idx == h->row && e.is_static) {
+	/* A hardware flush may have freed or repurposed this row. */
+	if (otto_l2_holds(priv, h->row, h->seed, &e) && e.is_static) {
 		/* A route still forwarding through this address keeps it, as
 		 * the next hop it already is, reachable through no port of its
 		 * own. It turns dynamic, as a flush of the port leaves it, so
@@ -483,10 +462,31 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 			e.valid = false;
 		}
 
-		otto_l2_write(priv, idx, &e);
+		otto_l2_write(priv, h->row, &e);
 	}
 
 	otto_fdb_hold_put(priv, h);
+}
+
+int otto_fdb_port_del(struct dsa_switch *ds, int port,
+		      const unsigned char *addr, u16 vid,
+		      const struct dsa_db db)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	u64 mac = ether_addr_to_u64(addr);
+	struct otto_l2_hold *h;
+	u64 seed = priv->r->l2_hash_seed(mac, vid);
+
+	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
+
+	guard(mutex)(&priv->reg_mutex);
+
+	h = otto_fdb_hold_lookup(priv, seed);
+	if (!h)
+		return 0;
+	h->fdb = false;
+
+	otto_fdb_static_put(priv, h);
 
 	return 0;
 }
