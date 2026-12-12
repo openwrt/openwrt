@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Sun, 11 Oct 2026 02:17:20 -0700
+Subject: [PATCH] net: phy: realtek: report actual RTL826x autonegotiated speed
+
+rtl826x_read_status() in pending-6.18/742 derives speed and duplex only
+from the highest common advertisement. Those abilities do not reflect a
+PHY downshift, so the reported link can remain 10G or 2.5G after the
+physical copper link has settled at a lower rate, and
+phy_check_downshift() cannot detect the downshift without the actual
+resolved speed.
+
+All six RTL825x/RTL826x PHY entries sharing rtl826x_read_status()
+already expose the Realtek Vendor-2 Clause-22 register window
+(RTL822X_VND2_C22_REG(...) at MMD31 0xa400..0xa43e, used for
+MII_CTRL1000, MII_STAT1000, INER, and INSR). Read RTL_PHYSR
+(MMD31.0xa434) after an autonegotiated link-up and decode speed, duplex,
+and master/slave role with rtlgen_decode_physr(), matching
+rtl822x_c45_read_status(). Also reset phydev->master_slave_state to
+MASTER_SLAVE_STATE_UNKNOWN on entry so a link drop does not leave a
+stale Gigabit role visible.
+
+Tested for non-regression on RTL8261BE (RTL8261N driver match) on
+Airoha AN7581 (Gemtek XR1710G) at 10G and 2.5G.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -3551,6 +3551,7 @@ static int rtl826x_read_status(struct ph
+ 	phydev->duplex = DUPLEX_UNKNOWN;
+ 	phydev->pause = 0;
+ 	phydev->asym_pause = 0;
++	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
+ 
+ 	ret = genphy_c45_read_link(phydev);
+ 	if (ret)
+@@ -3574,6 +3575,16 @@ static int rtl826x_read_status(struct ph
+ 			return ret;
+ 	}
+ 
++	if (phydev->link && phydev->autoneg == AUTONEG_ENABLE) {
++		/* Advertisement resolution does not reflect a downshifted link. */
++		status = phy_read_mmd(phydev, MDIO_MMD_VEND2,
++				      RTL822X_VND2_C22_REG(RTL_PHYSR));
++		if (status < 0)
++			return status;
++
++		rtlgen_decode_physr(phydev, status);
++	}
++
+ 	return genphy_c45_read_mdix(phydev);
+ }
+ 
