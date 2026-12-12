@@ -138,6 +138,9 @@ DEVICE_VARS += LUXUL_BOARD
 
 IEEE8021X := wpad-basic-mbedtls
 B43 := $(IEEE8021X) kmod-b43
+B43_NEXT := $(IEEE8021X) kmod-b43-next
+B43_NEXT_HT := $(B43_NEXT) b43-firmware-784-ht
+B43_NEXT_N := $(B43_NEXT) b43-firmware-784-n
 BRCMFMAC_43602A1 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-43602a1-pcie
 BRCMFMAC_4366B1 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-4366b1-pcie
 BRCMFMAC_4366C0 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-4366c0-pcie
@@ -196,7 +199,7 @@ TARGET_DEVICES += asus_rt-ac5300
 define Device/asus_rt-ac56u
   $(call Device/asus)
   DEVICE_MODEL := RT-AC56U
-  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+  DEVICE_PACKAGES := $(B43_NEXT_N) $(USB3_PACKAGES)
   ASUS_PRODUCTID := RT-AC56U
 endef
 TARGET_DEVICES += asus_rt-ac56u
