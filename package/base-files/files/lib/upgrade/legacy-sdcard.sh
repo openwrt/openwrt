@@ -17,7 +17,8 @@ legacy_sdcard_extra_partitions() {
 
 legacy_sdcard_check_image() {
 	local file="$1"
-	local diskdev diff extra
+	local diskdev diff extra part start size have
+	local need=0
 
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Unable to determine upgrade device"
@@ -30,7 +31,21 @@ legacy_sdcard_check_image() {
 	diff="$(grep -F -x -v -f /tmp/partmap.bootdisk /tmp/partmap.image)"
 	extra="$(legacy_sdcard_extra_partitions)"
 
+	# sectors of 512 bytes, as in the partition table of the image
+	while read part start size; do
+		[ "$((start + size))" -gt "$need" ] && need="$((start + size))"
+	done < /tmp/partmap.image
+	have="$(cat "/sys/class/block/$diskdev/size" 2>/dev/null)"
+
 	rm -f /tmp/partmap.bootdisk /tmp/partmap.image
+
+	# A partition which ends behind the end of the disk gets cut off
+	# when the image is written.
+	if [ -n "$have" ] && [ "$need" -gt "$have" ]; then
+		echo "The image does not fit on /dev/$diskdev: its partitions need $need" >&2
+		echo "sectors, the disk has $have." >&2
+		return 74
+	fi
 
 	# Writing the full image erases the extra partitions, so
 	# legacy_sdcard_do_upgrade refuses that without sysupgrade -p. Report
