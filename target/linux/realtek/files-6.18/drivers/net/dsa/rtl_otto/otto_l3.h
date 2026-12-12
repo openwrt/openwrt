@@ -89,6 +89,7 @@ struct otto_l3_route {
 	struct fib6_info *f6i;		/* FIB entry to report the offload on */
 	struct in6_addr gw_ip;		/* Gateway of the route, IPv4 v4-mapped */
 	int gw_ifindex;			/* Device the gateway is reached on */
+	int gw_port;			/* Port that device is, or is a VLAN of, else < 0 */
 	u32 dst_ip;			/* IP of the destination net */
 	struct in6_addr dst_ip6;
 	int prefix_len;			/* Network prefix len of the destination net */
@@ -182,6 +183,8 @@ struct otto_l3_ctrl {
 	unsigned int resync_delay;
 	bool resync_wanted;
 	struct work_struct fast_age_work;
+	struct work_struct port_work;	/* places routes of ports now alone */
+	atomic64_t ports_alone;
 	struct list_head routes_list;
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	unsigned long route_use_bm[MAX_ROUTES / 32];
@@ -205,6 +208,7 @@ struct otto_l3_ctrl {
 int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv);
 void otto_l3_remove(struct otto_dsa_priv *priv);
 void otto_l3_fast_aged(struct otto_dsa_priv *priv);
+void otto_l3_port_alone(struct otto_dsa_priv *priv, int port);
 /* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
 int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 			     u64 smac, u64 dmac, u16 vlan, int port);
