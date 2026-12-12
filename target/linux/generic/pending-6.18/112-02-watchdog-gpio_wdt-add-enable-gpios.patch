@@ -1,0 +1,93 @@
+From 54f773082a8d0d40eb0c0331ac0c4af62662c5b8 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 11 Dec 2026 16:21:38 +0300
+Subject: [PATCH] watchdog: gpio: Support enable GPIOs
+
+Assert the optional enable-gpios with the first ping, and deassert them
+before the watchdog is stopped or when its registration fails. A
+watchdog taken over from the bootloader is thus enabled once the core
+has pinged it.
+
+On the TP-Link SG2218 switch (RTL8382M), the GPIO controller registers
+seconds before gpio_wdt probes, after the switch and its PHYs. A
+gpio-hog would arm the TPV706 there long before its first ping.
+
+Tested on the SG2218 with always-running: it boots normally, and both
+stopping the pings and a kernel panic with panic reboot disabled reset
+the board within 2 s.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+Link: https://lore.kernel.org/linux-watchdog/20261211-gpio-wdt-enable-gpios-v2-2-1062e1611115@wizle.tech/
+[ adapted to 6.18, which has no reset-from-wdt GPIO and cannot take over
+  a running watchdog; return the error as the neighbouring code does ]
+---
+ drivers/watchdog/gpio_wdt.c | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+--- a/drivers/watchdog/gpio_wdt.c
++++ b/drivers/watchdog/gpio_wdt.c
+@@ -30,14 +30,28 @@ enum {
+ 
+ struct gpio_wdt_priv {
+ 	struct gpio_desc	*gpiod;
++	struct gpio_descs	*enable;
++	bool			enabled;
+ 	bool			state;
+ 	bool			always_running;
+ 	unsigned int		hw_algo;
+ 	struct watchdog_device	wdd;
+ };
+ 
++static void gpio_wdt_set_enable(struct gpio_wdt_priv *priv, bool enable)
++{
++	if (!priv->enable || priv->enabled == enable)
++		return;
++
++	for (unsigned int i = 0; i < priv->enable->ndescs; i++)
++		gpiod_set_value_cansleep(priv->enable->desc[i], enable);
++	priv->enabled = enable;
++}
++
+ static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
+ {
++	gpio_wdt_set_enable(priv, false);
++
+ 	/* Eternal ping */
+ 	gpiod_set_value_cansleep(priv->gpiod, 1);
+ 
+@@ -63,6 +77,10 @@ static int gpio_wdt_ping(struct watchdog
+ 		gpiod_set_value_cansleep(priv->gpiod, 0);
+ 		break;
+ 	}
++
++	/* Enable the watchdog only once it is fed */
++	gpio_wdt_set_enable(priv, true);
++
+ 	return 0;
+ }
+ 
+@@ -136,6 +154,10 @@ static int gpio_wdt_probe(struct platfor
+ 	if (IS_ERR(priv->gpiod))
+ 		return PTR_ERR(priv->gpiod);
+ 
++	priv->enable = devm_gpiod_get_array_optional(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(priv->enable))
++		return PTR_ERR(priv->enable);
++
+ 	ret = device_property_read_u32(dev, "hw_margin_ms", &hw_margin);
+ 	if (ret)
+ 		return ret;
+@@ -162,7 +184,11 @@ static int gpio_wdt_probe(struct platfor
+ 	if (priv->always_running)
+ 		gpio_wdt_start(&priv->wdd);
+ 
+-	return devm_watchdog_register_device(dev, &priv->wdd);
++	ret = devm_watchdog_register_device(dev, &priv->wdd);
++	if (ret)
++		gpio_wdt_set_enable(priv, false);
++
++	return ret;
+ }
+ 
+ static const struct of_device_id gpio_wdt_dt_ids[] = {

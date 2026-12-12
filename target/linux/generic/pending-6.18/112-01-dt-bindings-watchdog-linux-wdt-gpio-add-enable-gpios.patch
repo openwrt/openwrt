@@ -1,0 +1,80 @@
+From d51f10e529870e4ba3e5f6ac0029b6e6b3d1eb7d Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 11 Dec 2026 13:12:50 +0000
+Subject: [PATCH] dt-bindings: watchdog: gpio: Describe enable GPIOs
+
+Some boards gate the reset output of a GPIO-fed watchdog with GPIOs: it
+resets the system only while those lines are asserted. The TPV706 on
+the TP-Link SG2218 switch needs two active-low lines.
+
+Describe them as enable-gpios. They have to stay deasserted until the
+watchdog is fed, so a gpio-hog cannot drive them.
+
+The common GPIO consumer schema allows a single enable GPIO; allow two
+for linux,wdt-gpio, as it allows more reset GPIOs for mmc-pwrseq-simple.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+Link: https://lore.kernel.org/linux-watchdog/20261211-gpio-wdt-enable-gpios-v2-1-1062e1611115@wizle.tech/
+---
+ .../bindings/gpio/gpio-consumer-common.yaml    | 18 +++++++++++++++++-
+ .../bindings/watchdog/linux,wdt-gpio.yaml      |  8 ++++++++
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/gpio/gpio-consumer-common.yaml
++++ b/Documentation/devicetree/bindings/gpio/gpio-consumer-common.yaml
+@@ -18,7 +18,6 @@ select: true
+ 
+ properties:
+   enable-gpios:
+-    maxItems: 1
+     description:
+       GPIO connected to the enable control pin.
+ 
+@@ -60,5 +59,22 @@ allOf:
+       properties:
+         reset-gpios:
+           maxItems: 1
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - linux,wdt-gpio
++      required:
++        - compatible
++    then:
++      properties:
++        enable-gpios:
++          minItems: 1
++          maxItems: 2
++    else:
++      properties:
++        enable-gpios:
++          maxItems: 1
+ 
+ additionalProperties: true
+--- a/Documentation/devicetree/bindings/watchdog/linux,wdt-gpio.yaml
++++ b/Documentation/devicetree/bindings/watchdog/linux,wdt-gpio.yaml
+@@ -18,6 +18,13 @@ properties:
+     description: gpio connection to WDT reset pin
+     maxItems: 1
+ 
++  enable-gpios:
++    description:
++      GPIOs that gate the reset output of the watchdog. It resets the system
++      only while all of them are asserted.
++    minItems: 1
++    maxItems: 2
++
+   hw_algo:
+     description: The algorithm used by the driver.
+     oneOf:
+@@ -63,6 +70,7 @@ examples:
+     watchdog {
+         compatible = "linux,wdt-gpio";
+         gpios = <&gpio3 9 GPIO_ACTIVE_LOW>;
++        enable-gpios = <&gpio3 10 GPIO_ACTIVE_LOW>, <&gpio3 11 GPIO_ACTIVE_LOW>;
+         hw_algo = "toggle";
+         hw_margin_ms = <1600>;
+     };
