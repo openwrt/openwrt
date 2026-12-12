@@ -1,0 +1,73 @@
+From eec55e7d26635150e7f1cf4539bc665733bbcfce Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 20:30:52 -0800
+Subject: [PATCH 5/8] crypto: amcc - don't use memcpy() on the coherent SA and
+ state record
+
+crypto4xx_build_pd() copies the SA and the IV into the shadow SA and
+state record pools with memcpy(). Those pools come from
+dma_alloc_coherent(), which is cache-inhibited on the non-coherent 4xx
+cores. The 32-bit powerpc memcpy() zeroes each whole destination cache
+line with dcbz before filling it, and dcbz on cache-inhibited memory
+raises an alignment exception. The kernel emulates it, so the copy
+still works, but each such copy takes a trap, and the first one
+warns:
+
+  WARNING: CPU: 0 PID: 2434 at fix_alignment+0x184/0x1ac
+  ...
+  ---- interrupt: 600 at memcpy+0x88/0x10c
+  LR [e4f9b88c] crypto4xx_build_pd+0x1c8/0x854 [crypto4xx]
+
+Copy both with word stores instead. Every caller passes word-aligned
+buffers whose lengths are multiples of 4.
+
+Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c |  5 +++--
+ drivers/crypto/amcc/crypto4xx_core.h | 18 ++++++++++++++++++
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -783,10 +783,11 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	pd_uinfo->async_req = req;
+ 
+ 	if (iv_len)
+-		memcpy(pd_uinfo->sr_va->save_iv, iv, iv_len);
++		crypto4xx_memcpy_to_coherent(pd_uinfo->sr_va->save_iv, iv,
++					     iv_len);
+ 
+ 	sa = pd_uinfo->sa_va;
+-	memcpy(sa, req_sa, sa_len * 4);
++	crypto4xx_memcpy_to_coherent(sa, req_sa, sa_len * 4);
+ 
+ 	sa->sa_command_1.bf.hash_crypto_offset = (assoclen >> 2);
+ 	offset_to_sr_ptr = get_dynamic_sa_offset_state_ptr_field(sa);
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -209,6 +209,24 @@ static inline void crypto4xx_memcpy_swab
+ 	}
+ }
+ 
++/*
++ * The shadow SA and state record pools come from dma_alloc_coherent(),
++ * which is cache-inhibited on the non-coherent 4xx cores. memcpy() zeroes
++ * whole destination cache lines with dcbz, and dcbz on cache-inhibited
++ * memory takes an alignment exception, so copy word by word instead.
++ * WRITE_ONCE() keeps the compiler from turning the loop back into memcpy().
++ * Both pointers must be word aligned and len a multiple of 4.
++ */
++static inline void crypto4xx_memcpy_to_coherent(void *dst, const void *src,
++						size_t len)
++{
++	u32 *d = dst;
++	const u32 *s = src;
++
++	for (; len >= sizeof(u32); len -= sizeof(u32))
++		WRITE_ONCE(*d++, *s++);
++}
++
+ static inline void crypto4xx_memcpy_from_le32(u32 *dst, const void *buf,
+ 					      size_t len)
+ {
