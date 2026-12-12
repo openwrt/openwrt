@@ -247,9 +247,20 @@ mac80211_hostapd_setup_base() {
 	case "$htmode" in
 		VHT20|HE20|EHT20) enable_ac=1;;
 		VHT40|HE40|EHT40)
-			case "$(( (($channel / 4) + $chan_ofs) % 2 ))" in
-				1) idx=$(($channel + 2));;
-				0) idx=$(($channel - 2));;
+			case "$hwmode" in
+				a)
+					case "$(( (($channel / 4) + $chan_ofs) % 2 ))" in
+						1) idx=$(($channel + 2));;
+						0) idx=$(($channel - 2));;
+					esac
+				;;
+				*)
+					if [ "$channel" -lt 7 ]; then
+						idx=$(($channel + 2))
+					else
+						idx=$(($channel - 2))
+					fi
+				;;
 			esac
 			enable_ac=1
 			vht_center_seg0=$idx
@@ -317,7 +328,14 @@ mac80211_hostapd_setup_base() {
 		esac
 		[ -n "$op_class" ] && append base_cfg "op_class=$op_class" "$N"
 	}
-	[ "$hwmode" = "a" ] || enable_ac=0
+
+	# 2.4 GHz only has VHT when the band opted into QAM-256; otherwise
+	# hostapd would beacon a VHT IE with an empty MCS map.
+	vht_cap=0
+	for cap in $(get_vht_cap "$phy" "$band"); do
+		vht_cap="$(($vht_cap | $cap))"
+	done
+	[ "$hwmode" = "a" ] || [ "$vht_cap" -gt 0 ] || enable_ac=0
 	[ "$band" = "6g" ] && enable_ac=0
 
 	if [ "$enable_ac" != "0" ]; then
@@ -344,10 +362,6 @@ mac80211_hostapd_setup_base() {
 
 		set_default tx_burst 2.0
 		append base_cfg "ieee80211ac=1" "$N"
-		vht_cap=0
-		for cap in $(iw phy "$phy" info | awk -F "[()]" '/VHT Capabilities/ { print $2 }'); do
-			vht_cap="$(($vht_cap | $cap))"
-		done
 
 		append base_cfg "vht_oper_chwidth=$vht_oper_chwidth" "$N"
 		append base_cfg "vht_oper_centr_freq_seg0_idx=$vht_center_seg0" "$N"
@@ -1103,6 +1117,31 @@ mac80211_setup_vif() {
 
 	json_select ..
 	[ -n "$failed" ] || wireless_add_vif "$name" "$ifname"
+}
+
+get_vht_cap() {
+	local phy="$1"
+	local band="$2"
+
+	case "$band" in
+		2g) band="1:";;
+		5g) band="2:";;
+		60g) band="3:";;
+		6g) band="4:";;
+	esac
+
+	iw "$phy" info | awk -v band="$band" '
+$1 ~ /Band/ {
+	band_match = band == $2
+}
+
+band_match && /VHT Capabilities/ {
+	cap = $0
+	sub(/^.*\(/, "", cap)
+	sub(/\).*$/, "", cap)
+	print cap
+}
+'
 }
 
 get_freq() {
