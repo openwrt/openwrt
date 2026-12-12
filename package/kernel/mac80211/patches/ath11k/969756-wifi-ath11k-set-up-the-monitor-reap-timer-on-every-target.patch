@@ -1,0 +1,69 @@
+From 486ddf9e74022fff20430cd51e95d671d4be225b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:09:39 +0100
+Subject: [PATCH] wifi: ath11k: set up the monitor reap timer on every target
+
+ath11k_dp_rx_pdev_srng_alloc() sets up ab->mon_reap_timer only
+when hw_params.rxdma1_enable is false, where the timer reaps the monitor
+status ring. ath11k_dp_pdev_free() deletes it with timer_delete_sync()
+on every target, so on IPQ8074, IPQ6018, IPQ5018 and QCN9074 every
+teardown deletes a timer that was never initialised; with
+CONFIG_DEBUG_OBJECTS_TIMERS that is reported as an object that is not
+known. ath11k_dp_rx_pktlog_start() arms the timer on every target,
+where ath11k_dp_tx_htt_monitor_mode_ring_config() and
+ath11k_mac_config_mon_status_default() arm it only without rxdma1.
+
+Set the timer up at the start of ath11k_dp_rx_pdev_srng_alloc(), before
+the rxdma1_enable test and before a failed ring setup can send
+ath11k_dp_pdev_alloc() to ath11k_dp_pdev_free(), and arm it in
+ath11k_dp_rx_pktlog_start() only without rxdma1, as the other two
+places do. On targets with rxdma1 the monitor rings are reaped from the
+interrupt handler, and the timer stays unarmed.
+
+Fixes: 701e48a43e15 ("ath11k: add packet log support for QCA6390")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -586,6 +586,13 @@ static int ath11k_dp_rx_pdev_srng_alloc(
+ 	int i;
+ 	int ret;
+ 
++	/* The mon status buffer reap timer runs only when rxdma1_enable is
++	 * false (QCA6390), but ath11k_dp_pdev_free() deletes it on every
++	 * target and after a failed ring setup, so set it up on every target
++	 * before the first ring.
++	 */
++	timer_setup(&ar->ab->mon_reap_timer, ath11k_dp_service_mon_ring, 0);
++
+ 	ret = ath11k_dp_srng_setup(ar->ab,
+ 				   &dp->rx_refill_buf_ring.refill_buf_ring,
+ 				   HAL_RXDMA_BUF, 0,
+@@ -635,14 +642,9 @@ static int ath11k_dp_rx_pdev_srng_alloc(
+ 	/* if rxdma1_enable is false, then it doesn't need
+ 	 * to setup rxdam_mon_buf_ring, rxdma_mon_dst_ring
+ 	 * and rxdma_mon_desc_ring.
+-	 * init reap timer for QCA6390.
+ 	 */
+-	if (!ar->ab->hw_params.rxdma1_enable) {
+-		//init mon status buffer reap timer
+-		timer_setup(&ar->ab->mon_reap_timer,
+-			    ath11k_dp_service_mon_ring, 0);
++	if (!ar->ab->hw_params.rxdma1_enable)
+ 		return 0;
+-	}
+ 
+ 	ret = ath11k_dp_srng_setup(ar->ab,
+ 				   &dp->rxdma_mon_buf_ring.refill_buf_ring,
+@@ -5961,8 +5963,9 @@ int ath11k_dp_rx_pdev_mon_detach(struct
+ int ath11k_dp_rx_pktlog_start(struct ath11k_base *ab)
+ {
+ 	/* start reap timer */
+-	mod_timer(&ab->mon_reap_timer,
+-		  jiffies + msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++	if (!ab->hw_params.rxdma1_enable)
++		mod_timer(&ab->mon_reap_timer,
++			  jiffies + msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+ 
+ 	return 0;
+ }
