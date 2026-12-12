@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 27 Nov 2026 20:40:44 -0800
+Subject: [PATCH] crypto: cesa - do not allow unbinding the device
+
+The algorithms are static and a transform holds a reference on the
+module, not on the device. Unbinding the device through sysfs therefore
+leaves every transform allocated earlier in place: crypto_unregister_*()
+only stops new lookups and warns about the algorithms still in use,
+while the driver drops the device pointer and devm frees the DMA pools,
+the SRAM mappings and the engines. The next request on such a transform
+then dereferences freed memory, and the algorithms' reference counts
+are left inconsistent for a later rebind.
+
+With the bind attributes suppressed, mv_cesa_remove() only runs when
+the module is unloaded, which the transforms' module references keep
+from happening while any of them exists.
+
+Fixes: f63601fd616a ("crypto: marvell/cesa - add a new driver for Marvell's CESA")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/marvell/cesa/cesa.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/crypto/marvell/cesa/cesa.c
++++ b/drivers/crypto/marvell/cesa/cesa.c
+@@ -588,6 +588,7 @@ static struct platform_driver marvell_ce
+ 	.driver		= {
+ 		.name	= "marvell-cesa",
+ 		.of_match_table = mv_cesa_of_match_table,
++		.suppress_bind_attrs = true,
+ 	},
+ };
+ module_platform_driver(marvell_cesa);
