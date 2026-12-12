@@ -651,6 +651,8 @@ struct otto_dsa_priv {
 	struct mutex counters_lock;
 
 	/* What keeps the L2 entries, by L2 index and by key, see otto_fdb.c */
+	struct notifier_block vlan_mac_nb;
+	struct delayed_work vlan_mac_work;
 	struct xarray l2_holds;
 	DECLARE_HASHTABLE(l2_hold_keys, 10);
 	u64 l2_hold_gen;

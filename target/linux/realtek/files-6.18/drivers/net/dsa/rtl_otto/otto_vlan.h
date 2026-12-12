@@ -161,6 +161,8 @@ void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbv
 
 void otto_vlan_setup(struct otto_dsa_priv *priv);
 void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port);
+bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
+				const struct net_device *bridge);
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port, bool vlan_filtering,
 			     struct netlink_ext_ack *extack);
 int otto_vlan_port_add(struct dsa_switch *ds, int port, const struct switchdev_obj_port_vlan *vlan,
