@@ -1,0 +1,34 @@
+From: John Crispin <john@phrozen.org>
+Subject: [PATCH] configure: fix the link flags for C++ exception support
+
+The call of AC_SEARCH_LIBS for _Unwind_Resume lacks the comma after the
+action for a found library. The other libraries, [-lc], become a part
+of that action, and configure runs "-lc" as a command:
+
+  ./configure: line 21305: -lc: command not found
+
+The libtool option that passes a flag to the compiler driver for the
+link is -XCClinker. -WCClinker reaches the compiler, which stops:
+
+  gcc: error: unrecognized command-line option '-WCClinker'
+
+Both errors show only on an architecture that has C++ exception
+support on by default, such as ppc64.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ configure.ac | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -306,7 +306,8 @@ AM_COND_IF([SUPPORT_CXX_EXCEPTIONS],
+             AC_SEARCH_LIBS([_Unwind_Resume], [gcc_s gcc],
+                            [AS_IF([test "$ac_cv_search__Unwind_Resume" != "none required"],
+                                   [AC_SUBST([UNW_CRT_LIBADD],  ["-lc $ac_cv_search__Unwind_Resume"])
+-                                   AC_SUBST([UNW_CRT_LDFLAGS], ["-WCClinker -nostdlib"])])]
++                                   AC_SUBST([UNW_CRT_LDFLAGS], ["-XCClinker -nostdlib"])])],
++                           [],
+                            [-lc])
+             LDFLAGS="$save_LDFLAGS"]
+ )
