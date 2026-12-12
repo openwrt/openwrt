@@ -1,0 +1,83 @@
+From 916593871b5755fc4495dfcc6147e57a69caeb96 Mon Sep 17 00:00:00 2001
+From: Brien Oberstein <coderbri@gmail.com>
+Date: Fri, 11 Dec 2026 15:51:14 -0500
+Subject: [PATCH] net: ethernet: mtk_eth_soc: read PPE counters for debugfs
+ under ppe_lock
+
+The debugfs entry dump reads each slot's MIB counters through
+MTK_PPE_MIB_SER_CR without ppe_lock, while the stats and bind paths do the
+same under it. The read is a register sequence shared by every slot: write
+the slot to MTK_PPE_MIB_SER_CR, wait, read the result registers, which the
+read clears. Two readers interleaving both read the second slot's
+counters, so its traffic is counted twice and the first slot's is lost,
+and the accumulating adds to the accounting table race as well.
+
+Read the counters for the dump under ppe_lock, one slot at a time, so the
+lock is held for a single read.
+
+Signed-off-by: Brien Oberstein <coderbri@gmail.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.h
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
+@@ -352,6 +352,8 @@ void mtk_ppe_start(struct mtk_ppe *ppe);
+ int mtk_ppe_stop(struct mtk_ppe *ppe);
+ int mtk_ppe_prepare_reset(struct mtk_ppe *ppe);
+ struct mtk_foe_accounting *mtk_ppe_mib_entry_read(struct mtk_ppe *ppe, u16 index);
++void mtk_ppe_mib_entry_get(struct mtk_ppe *ppe, u16 index, u64 *packets,
++			   u64 *bytes);
+ 
+ void __mtk_ppe_check_skb(struct mtk_ppe *ppe, struct sk_buff *skb, u16 hash);
+ 
+--- a/drivers/net/ethernet/mediatek/mtk_ppe_debugfs.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe_debugfs.c
+@@ -83,7 +83,7 @@ mtk_ppe_debugfs_foe_show(struct seq_file
+ 		struct mtk_foe_entry *entry = mtk_foe_get_entry(ppe, i);
+ 		struct mtk_foe_mac_info *l2;
+ 		struct mtk_flow_addr_info ai = {};
+-		struct mtk_foe_accounting *acct;
++		u64 packets, bytes;
+ 		unsigned char h_source[ETH_ALEN];
+ 		unsigned char h_dest[ETH_ALEN];
+ 		int type, state;
+@@ -97,7 +97,7 @@ mtk_ppe_debugfs_foe_show(struct seq_file
+ 		if (bind && state != MTK_FOE_STATE_BIND)
+ 			continue;
+ 
+-		acct = mtk_ppe_mib_entry_read(ppe, i);
++		mtk_ppe_mib_entry_get(ppe, i, &packets, &bytes);
+ 
+ 		type = mtk_get_ib1_pkt_type(ppe->eth, entry->ib1);
+ 		seq_printf(m, "%05x %s %7s", i,
+@@ -161,7 +161,7 @@ mtk_ppe_debugfs_foe_show(struct seq_file
+ 			      " packets=%llu bytes=%llu\n",
+ 			   h_source, h_dest, ntohs(l2->etype),
+ 			   l2->vlan1, l2->vlan2, entry->ib1, ib2,
+-			   acct ? acct->packets : 0, acct ? acct->bytes : 0);
++			   packets, bytes);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
+@@ -141,6 +141,21 @@ struct mtk_foe_accounting *mtk_ppe_mib_e
+ 	return acct;
+ }
+ 
++/* A slot's counters are read through one register sequence shared by every
++ * slot, and reading clears them, so a read must not interleave with another.
++ */
++void mtk_ppe_mib_entry_get(struct mtk_ppe *ppe, u16 index, u64 *packets,
++			   u64 *bytes)
++{
++	struct mtk_foe_accounting *acct;
++
++	spin_lock_bh(&ppe_lock);
++	acct = mtk_ppe_mib_entry_read(ppe, index);
++	*packets = acct ? acct->packets : 0;
++	*bytes = acct ? acct->bytes : 0;
++	spin_unlock_bh(&ppe_lock);
++}
++
+ static void mtk_ppe_cache_clear(struct mtk_ppe *ppe)
+ {
+ 	ppe_set(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_CLEAR);
