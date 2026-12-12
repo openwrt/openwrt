@@ -1,0 +1,35 @@
+From 9488e33c2eba58245ec5021ddbc9e4f94c16bdb1 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Wed, 9 Dec 2026 12:57:50 +0300
+Subject: [PATCH] netfilter: guard the optional wireless device member in
+ flowtable
+
+The base kernel can build the IP flowtable without the cfg80211
+headers. In that case struct net_device has no ieee80211_ptr field.
+Compile the wireless lookup only when the owner and headers exist.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ net/netfilter/nf_flow_table_ip.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -386,11 +386,11 @@ static bool nf_flow_offload_cortina(stru
+ 				    struct sk_buff *skb, const struct net_device *in,
+ 				    bool forward)
+ {
+-	if (!IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) || !in->ieee80211_ptr ||
+-	    !nf_flowtable_hw_offload(flow_table))
+-		return false;
+-
+-	return cs7542_wfo_ingress(&flow_table->flow_block, skb, in, forward);
++#if IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) && IS_ENABLED(CONFIG_CFG80211_HEADERS)
++	if (in->ieee80211_ptr && nf_flowtable_hw_offload(flow_table))
++		return cs7542_wfo_ingress(&flow_table->flow_block, skb, in, forward);
++#endif
++	return false;
+ }
+ 
+ static bool nf_flow_offload_cortina_forward(struct nf_flowtable *flow_table,
