@@ -159,8 +159,25 @@ void otto_vlan_931x_port_pvid_mode_set(struct otto_dsa_priv *priv, int port, enu
 void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbvlan_type type,
 				  int pvid);
 
+#define RTL838X_VLAN_PORT_TAG_STS_CTRL_BASE	0xA530
+/* Keep, unless the switch decides otherwise: a routed frame gets the VID of its next hop */
+#define RTL838X_VLAN_PORT_TAG_KEEP_CONTENT	(BIT(10) | BIT(8) | BIT(6) | BIT(4))
+#define RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE	0x6828
+#define RTL839X_VLAN_PORT_TAG_KEEP_CONTENT	GENMASK(3, 0)
+#define RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE	0xCE24
+#define RTL930X_VLAN_PORT_TAG_KEEP_CONTENT	GENMASK(3, 0)
+#define RTL931X_VLAN_PORT_TAG_CTRL_BASE		0x4860
+#define RTL931X_VLAN_PORT_TAG_KEEP_CONTENT	GENMASK(9, 6)
+
+/* A VLAN-unaware bridge has a reserved VID of its own, from 4095 downwards */
+#define OTTO_VLAN_MAX_BRIDGES		8
+#define OTTO_VLAN_UNAWARE_VID(num)	(MAX_VLANS - (num))
+#define OTTO_VLAN_RSV_START		OTTO_VLAN_UNAWARE_VID(OTTO_VLAN_MAX_BRIDGES)
+
+u16 otto_vlan_db_vid(const struct dsa_db *db, u16 vid);
 void otto_vlan_setup(struct otto_dsa_priv *priv);
-void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port);
+void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port);
+void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port);
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port, bool vlan_filtering,
 			     struct netlink_ext_ack *extack);
 int otto_vlan_port_add(struct dsa_switch *ds, int port, const struct switchdev_obj_port_vlan *vlan,

@@ -139,6 +139,8 @@ struct otto_dsa_port {
 	bool qinq:1;
 	bool bridged:1;
 	bool vlan_filtering:1;
+	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
+	bool host_uc_flood;	/* protected by uc_lm_lock */
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
 	unsigned long sample_cookie;
@@ -534,6 +536,9 @@ struct otto_dsa_cfg {
 	u64 (*l2_hash_seed)(u64 mac, u32 vid);
 	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u32 vlan_port_aft;
+	int vlan_port_tag_ctrl;
+	/* Keep the tags of a frame, set on its ingress and egress port */
+	u32 vlan_port_tag_keep;
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
@@ -588,6 +593,7 @@ struct otto_dsa_priv {
 	u16 family_id;
 	struct otto_dsa_port ports[57];
 	struct regmap *map;
+	spinlock_t uc_lm_lock;	/* lookup miss action of the ports */
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
 	u32 pie_failed_blocks;		/* RTL930x blocks disabled after failed rollback */
@@ -651,6 +657,8 @@ struct otto_dsa_priv {
 	struct mutex counters_lock;
 
 	/* What keeps the L2 entries, by L2 index and by key, see otto_fdb.c */
+	struct notifier_block vlan_mac_nb;
+	struct delayed_work vlan_mac_work;
 	struct xarray l2_holds;
 	DECLARE_HASHTABLE(l2_hold_keys, 10);
 	u64 l2_hold_gen;

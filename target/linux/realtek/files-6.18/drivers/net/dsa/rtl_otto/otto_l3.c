@@ -1149,6 +1149,14 @@ static int otto_l3_port_dev_lower_find(struct net_device *dev, struct otto_l3_ct
 	return data.port;
 }
 
+/* The port @dev is, or is a VLAN device of. Such a device reaches its hosts
+ * through that port alone.
+ */
+static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ctrl)
+{
+	return rtl83xx_port_is_under(is_vlan_dev(dev) ? vlan_dev_real_dev(dev) : dev, ctrl->priv);
+}
+
 /* On the RTL93xx, an L3 termination endpoint MAC address on which the router waits
  * for packets to be routed needs to be allocated.
  */
@@ -2236,7 +2244,7 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	r->nh.dmac_id = dmac;
 
 	/* Update ROUTING table: map gateway-mac and switch-mac id to route id */
-	no_l2 = otto_fdb_nexthop_add(priv, &r->nh);
+	no_l2 = otto_fdb_nexthop_add(priv, &r->nh, r->gw_port);
 
 	/* The route names its gateway's entry now, through its L2 entry, and
 	 * the old row gave up the switch MAC entry it named
@@ -2423,6 +2431,41 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	return 0;
 }
 
+/* A port that left a bridge or a LAG learns no more, so the learnt entry its
+ * forwarding routes go through would age out. Placing them again writes the
+ * entry of a port that is alone.
+ */
+static void otto_l3_port_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, port_work);
+	u64 ports = atomic64_xchg(&ctrl->ports_alone, 0);
+	struct otto_l3_route *r;
+
+	mutex_lock(&ctrl->resource_lock);
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->gw_port < 0 || !(ports & BIT_ULL(r->gw_port)) || !r->hw_forward)
+			continue;
+
+		otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+		if (r->attr.type == ROUTE_TYPE_IP6UC)
+			otto_l3_fib6_flags_report(ctrl, r);
+	}
+	mutex_unlock(&ctrl->resource_lock);
+}
+
+/* Called with reg_mutex held, which placing a route takes itself */
+void otto_l3_port_alone(struct otto_dsa_priv *priv, int port)
+{
+	/* Pairs with the release in otto_l3_probe() */
+	struct otto_l3_ctrl *ctrl = smp_load_acquire(&priv->l3_ctrl);
+
+	if (!ctrl)
+		return;
+
+	atomic64_or(BIT_ULL(port), &ctrl->ports_alone);
+	queue_work(priv->wq, &ctrl->port_work);
+}
+
 static int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 				   struct net_device *dev, struct neigh_table *tbl,
 				   const struct in6_addr *gw)
@@ -2589,12 +2632,12 @@ int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop 
 		err = nh->dmac_id;
 		goto release;
 	}
-	err = otto_fdb_nexthop_add(priv, nh);
+	err = otto_fdb_nexthop_add(priv, nh, port);
 	if (err)
 		goto release;
 
-	/* The hardware, rather than a CPU-port fallback, must have learnt the
-	 * neighbour on exactly the physical port selected by the flowtable.
+	/* The entry, rather than a CPU-port fallback, must name the neighbour
+	 * on exactly the physical port selected by the flowtable.
 	 */
 	mutex_lock(ctrl->lock);
 	if (!otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) || !e.next_hop ||
@@ -3073,6 +3116,7 @@ static struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 	r->nh.if_id = -1;
 	r->nh.dmac_id = -1;
 	r->switch_mac_id = -1;
+	r->gw_port = -1;
 	r->is_host_route = host;
 	INIT_LIST_HEAD(&r->srcs);
 
@@ -3265,6 +3309,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	route->fib_type = info->type;
 	route->nh.rvid = vlan;
 	route->gw_ifindex = ndev->ifindex;
+	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 
 	if (ctrl->cfg->smac_per_route) {
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
@@ -3772,6 +3817,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->attr.type = ROUTE_TYPE_IP6UC;
 	route->nh.rvid = vlan;
 	route->gw_ifindex = ndev->ifindex;
+	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 
 	if (ctrl->cfg->smac_per_route) {
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
@@ -5047,6 +5093,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	disable_delayed_work_sync(&ctrl->resync_work);
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
+	disable_work_sync(&ctrl->port_work);
 
 	if (ctrl->nd_nb.notifier_call) {
 		unregister_netdevice_notifier(&ctrl->nd_nb);
@@ -5211,10 +5258,12 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	/* Until the FIB notifier is in place there is nothing to replay */
 	INIT_DELAYED_WORK(&ctrl->resync_work, otto_l3_resync_work_do);
 	disable_delayed_work(&ctrl->resync_work);
-	/* Nor any route a fast age could leave behind */
+	/* Nor any route a fast age or a port left alone could leave behind */
 	INIT_WORK(&ctrl->fast_age_work, otto_l3_fast_age_work_do);
 	disable_work(&ctrl->fast_age_work);
-	/* otto_l3_fast_aged() finds the controller, its work set up, from here on */
+	INIT_WORK(&ctrl->port_work, otto_l3_port_work_do);
+	disable_work(&ctrl->port_work);
+	/* otto_l3_fast_aged() finds the controller, its works set up, from here on */
 	smp_store_release(&priv->l3_ctrl, ctrl);
 
 	match = of_match_node(otto_l3_of_ids, dev->of_node);
@@ -5250,6 +5299,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 
 	/* Before the first route can forward */
 	enable_work(&ctrl->fast_age_work);
+	enable_work(&ctrl->port_work);
 
 	/*
 	 * Register netevent notifier callback to catch notifications about neighboring changes
