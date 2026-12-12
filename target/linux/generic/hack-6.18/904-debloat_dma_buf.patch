@@ -1,27 +1,49 @@
-From e3692cb2fcd5ba1244512a0f43b8118f65f1c375 Mon Sep 17 00:00:00 2001
+From 30ba11c4d3ca498fa8f5628dd73207d7f33cd8fc Mon Sep 17 00:00:00 2001
 From: Felix Fietkau <nbd@nbd.name>
 Date: Sat, 8 Jul 2017 08:20:43 +0200
 Subject: debloat: dmabuf
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
- drivers/base/Kconfig      |  2 +-
- drivers/dma-buf/Makefile  | 10 +++++++---
- drivers/dma-buf/dma-buf.c |  4 +++-
+ drivers/base/Kconfig      |  3 ++-
+ drivers/dma-buf/Kconfig   |  3 ++-
+ drivers/dma-buf/Makefile  | 17 +++++++++++------
+ drivers/dma-buf/dma-buf.c |  3 ++-
+ fs/d_path.c               |  1 +
  kernel/sched/core.c       |  1 +
  net/Kconfig               |  2 +-
- 5 files changed, 13 insertions(+), 6 deletions(-)
+ 7 files changed, 20 insertions(+), 10 deletions(-)
 
 --- a/drivers/base/Kconfig
 +++ b/drivers/base/Kconfig
-@@ -213,7 +213,7 @@ config SOC_BUS
+@@ -213,7 +213,8 @@ config SOC_BUS
  source "drivers/base/regmap/Kconfig"
  
  config DMA_SHARED_BUFFER
 -	bool
 +	tristate
++	default y if LOCKDEP
  	default n
  	select IRQ_WORK
+ 	help
+--- a/drivers/dma-buf/Kconfig
++++ b/drivers/dma-buf/Kconfig
+@@ -21,6 +21,7 @@ config SW_SYNC
+ 	bool "Sync File Validation Framework"
+ 	default n
+ 	depends on SYNC_FILE
++	depends on DMA_SHARED_BUFFER=y
+ 	depends on DEBUG_FS
+ 	help
+ 	  A sync object driver that uses a 32bit counter to coordinate
+@@ -33,7 +34,7 @@ config SW_SYNC
+ config UDMABUF
+ 	bool "userspace dmabuf misc driver"
+ 	default n
+-	depends on DMA_SHARED_BUFFER
++	depends on DMA_SHARED_BUFFER=y
+ 	depends on MEMFD_CREATE || COMPILE_TEST
+ 	depends on MMU
  	help
 --- a/drivers/dma-buf/Makefile
 +++ b/drivers/dma-buf/Makefile
@@ -36,24 +58,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -obj-$(CONFIG_DMABUF_HEAPS)	+= heaps/
 -obj-$(CONFIG_SYNC_FILE)		+= sync_file.o
 -obj-$(CONFIG_SW_SYNC)		+= sw_sync.o sync_debug.o
--obj-$(CONFIG_UDMABUF)		+= udmabuf.o
--obj-$(CONFIG_DMABUF_SYSFS_STATS) += dma-buf-sysfs-stats.o
 +dma-buf-objs-$(CONFIG_DMABUF_HEAPS)	+= dma-heap.o
 +dma-buf-objs-$(CONFIG_DMABUF_HEAPS_SYSTEM)	+= heaps/system_heap.o
 +dma-buf-objs-$(CONFIG_DMABUF_HEAPS_CMA)	+= heaps/cma_heap.o
 +dma-buf-objs-$(CONFIG_SYNC_FILE)	+= sync_file.o
 +dma-buf-objs-$(CONFIG_SW_SYNC)		+= sw_sync.o sync_debug.o
-+dma-buf-objs-$(CONFIG_UDMABUF)		+= udmabuf.o
+ obj-$(CONFIG_UDMABUF)		+= udmabuf.o
+-obj-$(CONFIG_DMABUF_SYSFS_STATS) += dma-buf-sysfs-stats.o
 +dma-buf-objs-$(CONFIG_DMABUF_SYSFS_STATS) += dma-buf-sysfs-stats.o
  
  dmabuf_selftests-y := \
  	selftest.o \
-@@ -15,4 +18,6 @@ dmabuf_selftests-y := \
- 	st-dma-fence-unwrap.o \
+@@ -16,3 +19,5 @@ dmabuf_selftests-y := \
  	st-dma-resv.o
  
--obj-$(CONFIG_DMABUF_SELFTESTS)	+= dmabuf_selftests.o
-+dma-buf-objs-$(CONFIG_DMABUF_SELFTESTS)	+= dmabuf_selftests.o
+ obj-$(CONFIG_DMABUF_SELFTESTS)	+= dmabuf_selftests.o
 +
 +dma-shared-buffer-objs :=  $(dma-buf-objs-y)
 --- a/drivers/dma-buf/dma-buf.c
@@ -65,16 +84,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -__exitcall(dma_buf_deinit);
 +module_exit(dma_buf_deinit);
 +MODULE_LICENSE("GPL");
---- a/kernel/sched/core.c
-+++ b/kernel/sched/core.c
-@@ -4423,6 +4423,7 @@ int wake_up_state(struct task_struct *p,
- {
- 	return try_to_wake_up(p, state, 0);
- }
-+EXPORT_SYMBOL_GPL(wake_up_state);
- 
- /*
-  * Perform scheduler related setup for a newly forked process p.
 --- a/fs/d_path.c
 +++ b/fs/d_path.c
 @@ -314,6 +314,7 @@ char *dynamic_dname(char *buffer, int bu
@@ -85,6 +94,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  char *simple_dname(struct dentry *dentry, char *buffer, int buflen)
  {
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -4423,6 +4423,7 @@ int wake_up_state(struct task_struct *p,
+ {
+ 	return try_to_wake_up(p, state, 0);
+ }
++EXPORT_SYMBOL_GPL(wake_up_state);
+ 
+ /*
+  * Perform scheduler related setup for a newly forked process p.
 --- a/net/Kconfig
 +++ b/net/Kconfig
 @@ -75,7 +75,7 @@ config SKB_EXTENSIONS
