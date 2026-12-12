@@ -1,0 +1,101 @@
+From 3535b80bb8c1353be7849d899c887f5ada011041 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Sat, 5 Dec 2026 08:30:00 +0100
+Subject: [PATCH] net: phy: marvell10g: power up 88X3310 with firmware older
+ than 0.3
+
+The NETGEAR GS110EMX has two 88X3310P PHYs running firmware 0.2.8.0
+from their own flash. They come up with the PMA/PMD and the PCS in IEEE
+low power mode (1.0000 and 3.0000 read 0x2840) and the copper side never
+links: no link partner is detected at any speed.
+
+mv3310_power_up() only clears the vendor port power down bit, and issues
+a port software reset for firmware 0.3 and later only. Neither takes the
+PHY out of IEEE low power mode.
+
+For firmware older than 0.3, check whether the PMA/PMD or the PCS is in
+low power mode, and if so clear both low power bits and reset the
+PMA/PMD. Both are needed: clearing the low power bits alone does not
+bring the copper side up, and neither does a PMA/PMD reset with the PCS
+still in low power. PHYs that are not in low power mode are left alone,
+so older firmware that already works is not affected. The NETGEAR stock
+firmware runs these PHYs with both low power bits cleared.
+
+Tested on a NETGEAR GS110EMX at 100M, 1G and 10G.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ drivers/net/phy/marvell10g.c | 53 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 49 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/phy/marvell10g.c
++++ b/drivers/net/phy/marvell10g.c
+@@ -307,6 +307,46 @@ static int mv3310_power_down(struct phy_
+ 				MV_V2_PORT_CTRL_PWRDOWN);
+ }
+ 
++/* Older firmware (seen with 0.2.8.0) can leave the PMA/PMD and PCS in IEEE
++ * low power mode, with the copper side silent. Bring such PHYs out of it,
++ * and leave PHYs that are not in low power mode alone.
++ */
++static int mv3310_leave_low_power(struct phy_device *phydev)
++{
++	int pma, pcs, ret;
++
++	pma = phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1);
++	if (pma < 0)
++		return pma;
++
++	pcs = phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_CTRL1);
++	if (pcs < 0)
++		return pcs;
++
++	if (!((pma | pcs) & MDIO_CTRL1_LPOWER))
++		return 0;
++
++	ret = phy_clear_bits_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++				 MDIO_CTRL1_LPOWER);
++	if (ret)
++		return ret;
++
++	ret = phy_clear_bits_mmd(phydev, MDIO_MMD_PCS, MDIO_CTRL1,
++				 MDIO_CTRL1_LPOWER);
++	if (ret)
++		return ret;
++
++	/* The copper side only starts after a PMA/PMD reset */
++	ret = phy_set_bits_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++			       MDIO_CTRL1_RESET);
++	if (ret)
++		return ret;
++
++	return phy_read_mmd_poll_timeout(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++					 ret, !(ret & MDIO_CTRL1_RESET),
++					 5000, 500000, true);
++}
++
+ static int mv3310_power_up(struct phy_device *phydev)
+ {
+ 	struct mv3310_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
+@@ -322,12 +362,17 @@ static int mv3310_power_up(struct phy_de
+ 	 */
+ 	udelay(100);
+ 
+-	if (phydev->drv->phy_id != MARVELL_PHY_ID_88X3310 ||
+-	    priv->firmware_ver < 0x00030000)
++	if (phydev->drv->phy_id != MARVELL_PHY_ID_88X3310)
++		return ret;
++
++	if (priv->firmware_ver >= 0x00030000)
++		return phy_set_bits_mmd(phydev, MDIO_MMD_VEND2, MV_V2_PORT_CTRL,
++					MV_V2_33X0_PORT_CTRL_SWRST);
++
++	if (ret)
+ 		return ret;
+ 
+-	return phy_set_bits_mmd(phydev, MDIO_MMD_VEND2, MV_V2_PORT_CTRL,
+-				MV_V2_33X0_PORT_CTRL_SWRST);
++	return mv3310_leave_low_power(phydev);
+ }
+ 
+ static int mv3310_reset(struct phy_device *phydev, u32 unit)
