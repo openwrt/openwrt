@@ -21,6 +21,18 @@ mount_firmware_partitions() {
 	local dev
 
 	case "$(board_name)" in
+	yiming,uz801-v3)
+		dev="$(find_mmc_part modem)"
+		[ -b "$dev" ] && mount -t vfat -o ro,noatime,shortname=lower "$dev" /lib/firmware/modem ||
+			echo "- cannot mount modem firmware partition -"
+
+		# noload: do not replay the Android journal
+		dev="$(find_mmc_part persist)"
+		[ -b "$dev" ] && mount -t ext4 -o ro,noatime,noload "$dev" /lib/firmware/persist ||
+			echo "- cannot mount persist partition -"
+
+		retrigger_pending_firmware
+		;;
 	esac
 }
 

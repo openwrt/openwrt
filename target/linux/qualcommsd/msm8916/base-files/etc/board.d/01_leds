@@ -1,0 +1,15 @@
+. /lib/functions/leds.sh
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+yiming,uz801-v3)
+	ucidef_set_led_netdev "wan" "WAN" "blue:wan" "wwan0" "link tx rx"
+	ucidef_set_led_wlan "wlan" "WLAN" "green:wlan" "phy0radio"
+	;;
+esac
+
+board_config_flush
+
+exit 0

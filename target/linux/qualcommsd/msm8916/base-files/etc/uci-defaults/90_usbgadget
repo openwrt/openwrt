@@ -8,6 +8,38 @@
 # in board.d/02_network; the kernel would use random ones on every boot, and
 # the host would see a new network adapter each time.
 case "$(board_name)" in
+yiming,uz801-v3)
+	# keep a gadget chosen by the user
+	[ -n "$(uci -q get usbgadget.@gadget[0])" ] && exit 0
+	[ -n "$(uci -q get usbgadget.@preset[0].UDC)" ] && exit 0
+
+	dev_mac=$(macaddr_generate_from_mmc_cid mmcblk0)
+	[ -n "$dev_mac" ] || exit 0
+	host_mac=$(macaddr_add "$dev_mac" 1)
+
+	uci -q batch <<-EOT
+		set usbgadget.g1=gadget
+		set usbgadget.g1.idVendor='0x1d6b'
+		set usbgadget.g1.idProduct='0x0104'
+		set usbgadget.g1.bDeviceClass='0xef'
+		set usbgadget.g1.bDeviceSubClass='0x02'
+		set usbgadget.g1.bDeviceProtocol='0x01'
+		set usbgadget.g1.product='NCM+ACM Gadget'
+		set usbgadget.g1.UDC='ci_hdrc.0'
+		set usbgadget.cfg1=configuration
+		set usbgadget.cfg1.configuration='NCM+ACM'
+		set usbgadget.cfg1.gadget='g1'
+		set usbgadget.ncm1=function
+		set usbgadget.ncm1.function='ncm'
+		set usbgadget.ncm1.configuration='cfg1'
+		set usbgadget.ncm1.dev_addr='$dev_mac'
+		set usbgadget.ncm1.host_addr='$host_mac'
+		set usbgadget.acm1=function
+		set usbgadget.acm1.function='acm'
+		set usbgadget.acm1.configuration='cfg1'
+		commit usbgadget
+	EOT
+	;;
 esac
 
 exit 0

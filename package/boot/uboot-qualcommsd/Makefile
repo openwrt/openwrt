@@ -22,7 +22,14 @@ define U-Boot/Default
   HIDDEN:=1
 endef
 
-UBOOT_TARGETS :=
+define U-Boot/yiming_uz801-v3
+  NAME:=Yiming UZ801 v3
+  BUILD_DEVICES:=yiming_uz801-v3
+  UBOOT_CONFIG:=dragonboard410c msm8916-openwrt msm8916-yiming-uz801-v3
+endef
+
+UBOOT_TARGETS := \
+	yiming_uz801-v3
 
 UBOOT_CUSTOMIZE_CONFIG := \
 	--disable TOOLS_KWBIMAGE \
