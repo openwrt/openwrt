@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * TP-Link TL-ST2008 (RTL9303-CG, 8x 10G RJ45) — OpenWrt board file for
+ * upstream master (realtek/rtl930x, native rtl_otto DSA + rtl930x.dtsi).
+ *
+ * Provenance of each section (verified 2026-12-10 against upstream sources):
+ *
+ *  - Flash/MTD layout, MAC nvmem, LEDs, keys, watchdog, led_set: taken from
+ *    the PR #20337 TL-ST5008 DTS, whose image was physically run on a
+ *    TL-ST2008 (MTD layout matched, MAC read from 0x1ffdff4, all 8 ports
+ *    passed traffic).
+ *
+ *  - Port<->serdes map: identical to the upstream master board
+ *    xikestor,sks8300-8t (rtl9303, 8x RJ45 10G): ports 0,8,16,20,24,25,26,27
+ *    -> serdes 2..9, usxgmii, PCS lane 0.
+ *
+ *  - PHY wiring: VERIFIED ON HARDWARE 2026-12-12 (U-Boot SMI scan with
+ *    mw/md: a clause-45 devad1/reg6 read ACKs on exactly these pairs):
+ *    eight RTL8261N sit on FOUR SMI buses, two per bus —
+ *      port 0  -> bus0 addr0     port 8  -> bus0 addr1
+ *      port 16 -> bus1 addr2     port 20 -> bus1 addr3
+ *      port 24 -> bus2 addr4     port 25 -> bus2 addr5
+ *      port 26 -> bus3 addr6     port 27 -> bus3 addr7
+ *    This matches the PR #20337 DTS `rtl9300,smi-address = <bus addr>` pairs.
+ *    An earlier claim that all eight sat on bus0 at reg=addr was WRONG: it
+ *    made mdio-realtek-otto abort bus0 registration (-EIO on the first
+ *    non-ACKing address), which left the DSA switch deferred forever.
+ *
+ *  - SerDes polarity: the verified PR build inverted polarity on serdes2..9
+ *    (alternating tx/rx, `realtek,pnswap-tx/rx` parsed by the PR's own DSA
+ *    code). Upstream master no longer parses those properties; the pcs driver
+ *    (pcs-rtl-otto.c, rtpcs_930x_sds_config_polarity) now uses the standard
+ *    `rx-polarity`/`tx-polarity` + `rx-polarity-names`/`tx-polarity-names`
+ *    arrays (linux/phy/phy-common-props.h; PHY_POL_NORMAL=0, PHY_POL_INVERT=1,
+ *    PHY_POL_AUTO=2 from dt-bindings/phy/phy.h — value written literally as
+ *    <1> below because the header/constants may not exist in the 6.18
+ *    backport OpenWrt builds against). If the property is absent the driver
+ *    defaults to PHY_POL_NORMAL, so a wrong mode name is harmless.
+ *
+ *  - FAN / TEMPERATURE (option C, reverse engineered from stock firmware):
+ *    external LM75-family I2C sensor @0x49 on I2C master #1, two chassis fans
+ *    on GPIO 15 (PB7) / GPIO 16 (PC0) ACTIVE LOW, tachometer on GPIO 10
+ *    (PB2), stock curve 45/50/60/70 C with hold bands, 40 s poll — implemented
+ *    by the out-of-tree rtl9303-fan driver. This REPLACES the PR's chassis_fan
+ *    (gpio-fan, inverted polarity) and the PHY thermal zones: the stock curve
+ *    uses the external sensor, not the PHY sensors.
+ *
+ * Remaining hardware verification (see FAN_CONTROL_OPTION_C.md):
+ *  1. the sensor's SDA line on I2C_MST1 (assumed channel 0 — try reg=<1..7>
+ *     on the i2c@N child if the driver reports read failures);
+ *  2. runtime behaviour of the polarity properties above (first suspect if a
+ *     port fails to link).
+ */
+
+#include "rtl930x.dtsi"
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "tplink,tl-st2008", "realtek,rtl930x-soc";
+	model = "TP-Link TL-ST2008";
+
+	aliases {
+		led-boot = &led_sys_red;
+		led-failsafe = &led_master_yellow;
+		led-running = &led_sys_green;
+		led-upgrade = &led_stack;
+		label-mac-device = &ethernet0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x8000000>; /* 128 MiB: real DDR per DRAM_CONFIG; stock boots with mem=120m */
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-mode {
+			label = "mode";
+			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+			debounce-interval = <50>;
+			linux,code = <BTN_0>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinmux_disable_sys_led>, <&pinmux_enable_usb_led>;
+
+		led_master_green: led-master-green {
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led_master_yellow: led-master-yellow {
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_YELLOW>;
+		};
+
+		led_stack: led-stack {
+			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led_sys_red: led-system-red {
+			gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_BOOT;
+		};
+
+		led_sys_green: led-system-green {
+			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+		};
+	};
+
+	/*
+	 * Port LED engine (parsed by the rtl_otto DSA driver, which looks up
+	 * "realtek,rtl9300-leds" itself). Group layout from the verified PR:
+	 * 1G/100M, 5G/2.5G, 10G.
+	 */
+	led_set {
+		compatible = "realtek,rtl9300-leds";
+
+		led_set0 = <(RTL93XX_LED_SET_1G | RTL93XX_LED_SET_100M |
+			     RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)
+			     (RTL93XX_LED_SET_5G | RTL93XX_LED_SET_2P5G |
+			      RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)
+			     (RTL93XX_LED_SET_10G | RTL93XX_LED_SET_LINK |
+			      RTL93XX_LED_SET_ACT)>;
+	};
+
+	watchdog {
+		compatible = "linux,wdt-gpio";
+		gpios = <&gpio0 21 GPIO_ACTIVE_HIGH>;
+		hw_algo = "toggle";
+		hw_margin_ms = <1200>;
+		always-running;
+	};
+
+	/*
+	 * RTL9300_I2C_MST_GLB_CTRL (0x1b000384) — I2C SDA pin multiplexer.
+	 *
+	 * Bits 1/6/7 select GPIO10/GPIO15/GPIO16 as I2C SDA1/SDA6/SDA7. They
+	 * come out of reset/U-Boot SET (=1), which leaves the tachometer
+	 * (GPIO10/PB2) and the two fan outputs (GPIO15/PB7, GPIO16/PC0) stuck
+	 * on the I2C block: PABCD_DIR/DAT writes never reach the pins, so the
+	 * fans ignore software and the tachometer reads 0. The stock firmware
+	 * clears exactly these three bits in adMiscPreInit (reg_field_write of
+	 * GPIO10_SDA1_SEL / GPIO15_SDA6_SEL / GPIO16_SDA7_SEL); upstream
+	 * OpenWrt has no pinctrl node for this register, so nothing cleared
+	 * them. This node reproduces the stock clear (mask 0xC2 = bits 1,6,7).
+	 * Verified live on device: GLB_CTRL reads back 0x00a3ffff before the
+	 * fix (bits 1/6/7 = 1). The I2C driver only ever sets bit 0 (SDA0, the
+	 * sensor channel) through regmap_field_update_bits, so it never
+	 * restores bits 1/6/7 — the clear is stable across transfers.
+	 */
+	pinmux@1b000384 {
+		compatible = "pinctrl-single";
+		reg = <0x1b000384 0x4>;
+
+		pinctrl-single,bit-per-mux;
+		pinctrl-single,register-width = <32>;
+		pinctrl-single,function-mask = <0x1>;
+		#pinctrl-cells = <2>;
+
+		pinmux_fan_gpio: fan-gpio {
+			pinctrl-single,bits = <0x0 0x0 0xC2>;
+		};
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <100000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x0 0xe0000>;
+				read-only;
+			};
+
+			partition@e0000 {
+				label = "u-boot-env";
+				reg = <0xe0000 0x20000>;
+			};
+
+			partition@100000 {
+				compatible = "openwrt,uimage", "denx,uimage";
+				label = "firmware";
+				reg = <0x100000 0x1e00000>;
+				openwrt,ih-magic = <0x93030000>;
+			};
+
+			partition@1f00000 {
+				label = "para";
+				reg = <0x1f00000 0x100000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					factory_macaddr: macaddr@fdff4 {
+						reg = <0xfdff4 0x6>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&ethernet0 {
+	nvmem-cells = <&factory_macaddr 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+/*
+ * FAN + TEMPERATURE (option C) — reverse engineered from stock firmware.
+ *
+ * The temperature sensor is an LM75-family part at I2C address 0x49 on the
+ * RTL9303 I2C master #1 controller (i2c_mst1, i2c@36c inside switch0). Each
+ * child "i2c@N" of i2c_mst1 is one SDA line (channel); the sensor hangs off
+ * the channel its SDA is wired to. Stock uses slot 0; line 0 is assumed here.
+ *
+ * !! VERIFY THE SDA LINE !! If the rtl9303-fan driver fails to read the
+ * sensor (I2C timeout / -ENXIO in dmesg), try reg = <1> .. <7> on the channel
+ * node until the sensor answers. See FAN_CONTROL_OPTION_C.md.
+ *
+ * Fan GPIOs are ACTIVE LOW: stock drives PB7/PC0 low to switch the fans on
+ * (active-low transistor), so gpiod value 1 == ON. The i2c core auto-instantiates
+ * DT clients of the adapter created by i2c-rtl9300 (of_i2c_register_devices),
+ * so fan-temp@49 binds without extra plumbing.
+ */
+&i2c_mst1 {
+	status = "okay";
+
+	i2c0: i2c@0 {
+		reg = <0>;			/* SDA line — VERIFY empirically */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * External temperature sensor + chassis fan controller.
+		 * compatible binds the out-of-tree rtl9303-fan driver, which
+		 * reads the LM75 sensor and drives the fans (stock algorithm).
+		 */
+		fan-temp@49 {
+			compatible = "tplink,tl-st2008-fan";
+			reg = <0x49>;
+			/*
+			 * Free GPIO10/15/16 from the I2C SDA mux before the
+			 * driver requests them (see pinmux@1b000384 above).
+			 * Applied by the driver core at probe, before
+			 * rtl9303_fan_probe() -> devm_gpiod_get().
+			 */
+			pinctrl-names = "default";
+			pinctrl-0 = <&pinmux_fan_gpio>;
+			fan0-gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
+			fan1-gpios = <&gpio0 16 GPIO_ACTIVE_LOW>;
+			tach-gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+			pulses-per-revolution = <2>;
+		};
+	};
+};
+
+/*
+ * External 10G PHYs (RTL8261N, clause-45). Four SMI buses, two PHYs each —
+ * (bus,addr) pairs verified on hardware 2026-12-12 (see header comment).
+ * phy<port> labels are referenced by SWITCH_PORT_SDS below.
+ */
+&mdio_bus0 {
+	PHY_C45(0, 0)
+	PHY_C45(8, 1)
+};
+
+&mdio_bus1 {
+	PHY_C45(16, 2)
+	PHY_C45(20, 3)
+};
+
+&mdio_bus2 {
+	PHY_C45(24, 4)
+	PHY_C45(25, 5)
+};
+
+&mdio_bus3 {
+	PHY_C45(26, 6)
+	PHY_C45(27, 7)
+};
+
+/*
+ * SerDes polarity inversion, faithful port of the verified PR's
+ * realtek,pnswap-tx/rx (alternating tx/rx on serdes2..9). Master's
+ * pcs-rtl-otto.c reads the standard rx/tx-polarity arrays per mode name
+ * (phy-common-props); <1> == PHY_POL_INVERT, mode name is the port phy-mode
+ * "usxgmii". Missing property => driver default PHY_POL_NORMAL (no invert).
+ */
+&serdes2 {
+	tx-polarity-names = "usxgmii";
+	tx-polarity = <1>;	/* was: realtek,pnswap-tx */
+};
+
+&serdes3 {
+	rx-polarity-names = "usxgmii";
+	rx-polarity = <1>;	/* was: realtek,pnswap-rx */
+};
+
+&serdes4 {
+	tx-polarity-names = "usxgmii";
+	tx-polarity = <1>;	/* was: realtek,pnswap-tx */
+};
+
+&serdes5 {
+	rx-polarity-names = "usxgmii";
+	rx-polarity = <1>;	/* was: realtek,pnswap-rx */
+};
+
+&serdes6 {
+	tx-polarity-names = "usxgmii";
+	tx-polarity = <1>;	/* was: realtek,pnswap-tx */
+};
+
+&serdes7 {
+	rx-polarity-names = "usxgmii";
+	rx-polarity = <1>;	/* was: realtek,pnswap-rx */
+};
+
+&serdes8 {
+	tx-polarity-names = "usxgmii";
+	tx-polarity = <1>;	/* was: realtek,pnswap-tx */
+};
+
+&serdes9 {
+	rx-polarity-names = "usxgmii";
+	rx-polarity = <1>;	/* was: realtek,pnswap-rx */
+};
+
+&switch0 {
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Same map as upstream xikestor,sks8300-8t and the verified PR. */
+		SWITCH_PORT_SDS(0, 1, 2, 0, usxgmii)
+		SWITCH_PORT_SDS(8, 2, 3, 0, usxgmii)
+		SWITCH_PORT_SDS(16, 3, 4, 0, usxgmii)
+		SWITCH_PORT_SDS(20, 4, 5, 0, usxgmii)
+		SWITCH_PORT_SDS(24, 5, 6, 0, usxgmii)
+		SWITCH_PORT_SDS(25, 6, 7, 0, usxgmii)
+		SWITCH_PORT_SDS(26, 7, 8, 0, usxgmii)
+		SWITCH_PORT_SDS(27, 8, 9, 0, usxgmii)
+
+		port@28 {
+			ethernet = <&ethernet0>;
+			reg = <28>;
+			phy-mode = "internal";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};

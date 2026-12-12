@@ -375,6 +375,18 @@ define Device/tplink_tl-st1008f-v2
 endef
 TARGET_DEVICES += tplink_tl-st1008f-v2
 
+define Device/tplink_tl-st2008
+  SOC := rtl9303
+  UIMAGE_MAGIC := 0x93030000
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := TL-ST2008
+  DEVICE_PACKAGES := kmod-rtl9303-fan kmod-phy-realtek rtl826x-firmware
+  SUPPORTED_DEVICES += tplink,tl-st2008
+  IMAGE_SIZE := 30720k
+  $(Device/kernel-lzma)
+endef
+TARGET_DEVICES += tplink_tl-st2008
+
 define Device/tplink_tl-st5008f-v2
   SOC := rtl9303
   DEVICE_VENDOR := TP-Link
