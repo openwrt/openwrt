@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dawid Czaja <czaja52@gmail.com>
+Date: Mon, 16 Nov 2026 18:00:00 +0100
+Subject: [PATCH] net: phy: air_en8811h: skip hardware reset on detach
+
+phy_detach() asserts the PHY reset GPIO unless the driver sets
+PHY_DETACH_NO_HW_RESET. A hardware reset wipes the MD32 firmware that
+is loaded only in .probe() and stops CKO, so every "ip link set down"
+leaves the PHY without firmware until the next reboot. Set the flag.
+
+Upstream no longer has PHY_DETACH_NO_HW_RESET, so this needs another
+approach there (reloading the firmware after a reset) and is kept
+OpenWrt-only for 6.18.
+
+The root cause analysis, the change and this changelog were prepared
+with the help of an AI assistant (Claude, Anthropic).
+
+Signed-off-by: Dawid Czaja <czaja52@gmail.com>
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -1221,6 +1221,8 @@ static struct phy_driver en8811h_driver[
+ {
+ 	PHY_ID_MATCH_MODEL(EN8811H_PHY_ID),
+ 	.name			= "Airoha EN8811H",
++	/* A hardware reset clears the firmware loaded in .probe() */
++	.flags			= PHY_DETACH_NO_HW_RESET,
+ 	.probe			= en8811h_probe,
+ 	.get_features		= en8811h_get_features,
+ 	.config_init		= en8811h_config_init,

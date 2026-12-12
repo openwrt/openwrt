@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dawid Czaja <czaja52@gmail.com>
+Date: Mon, 16 Nov 2026 18:00:00 +0100
+Subject: [PATCH] net: phy: air_en8811h: keep CKO enabled on first PHY
+ attach
+
+en8811h_resume() calls the global clk_restore_context() and
+en8811h_suspend() calls clk_save_context(). phy_attach_direct() resumes
+the PHY unconditionally, so on the first attach clk_restore_context()
+runs before any clk_save_context(). priv->cko_is_enabled is still 0 at
+that point and the restore_context op gates CKO. Since the restore
+walks every registered clock, attaching one PHY gates CKO on all
+EN8811H in the system.
+
+On boards where CKO of one PHY clocks another chip, that clock
+disappears as soon as the first port is brought up. One example is
+the Zyxel EE3301-00, where the vendor firmware keeps CKO of the PHY at
+address 0xd enabled.
+
+Initialise the saved state from the hardware before the clock is
+registered, so a restore without a prior save keeps CKO as it is.
+
+The root cause analysis, the change and this changelog were prepared
+with the help of an AI assistant (Claude, Anthropic).
+
+Fixes: 6b9c9def95cb ("net: phy: air_en8811h: Introduce resume/suspend and clk_restore_context to ensure correct CKO settings after network interface reinitialization.")
+Link: https://lore.kernel.org/all/20261206-en8811h-cko-v1-1-1b3c7d84c09b@gmail.com/
+Signed-off-by: Dawid Czaja <czaja52@gmail.com>
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -896,6 +896,7 @@ static const struct clk_ops en8811h_clk_
+ 
+ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
+ {
++	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct clk_init_data init;
+ 	int ret;
+ 
+@@ -912,6 +913,12 @@ static int en8811h_clk_provider_setup(st
+ 	init.num_parents = 0;
+ 	hw->init = &init;
+ 
++	/* Start from the hardware state: clk_restore_context() can run
++	 * on PHY attach before any clk_save_context(), and must not gate
++	 * CKO then.
++	 */
++	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
++
+ 	ret = devm_clk_hw_register(dev, hw);
+ 	if (ret)
+ 		return ret;

@@ -20,6 +20,14 @@ nokia,xg-040g-md-ubi)
 nokia,xg-040g-md)
 	ubootenv_add_mtd "u-boot-env" "0x1c000" "0x4000" "0x4000"
 	;;
+zyxel,ee3301-00|\
+zyxel,ee3301-00-ubi)
+	# The chainloader has CONFIG_ENV_SIZE=0x4000, the LEB size is 0x3e000.
+	. /lib/upgrade/nand.sh
+	envubi=$(nand_find_ubi ubi)
+	ubootenv_add_uci_config "/dev/$(nand_find_volume $envubi ubootenv)" "0x0" "0x4000" "0x3e000" "1"
+	ubootenv_add_uci_config "/dev/$(nand_find_volume $envubi ubootenv2)" "0x0" "0x4000" "0x3e000" "1"
+	;;
 esac
 
 config_load ubootenv
