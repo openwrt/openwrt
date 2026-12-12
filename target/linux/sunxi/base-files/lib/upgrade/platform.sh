@@ -5,7 +5,9 @@ platform_check_image() {
 platform_copy_config() {
 	local partdev
 
-	if export_partdevice partdev 1; then
+	if [ -n "$EMMC_ROOTFS_BLOCKS" ]; then
+		emmc_copy_config
+	elif export_partdevice partdev 1; then
 		mount -t vfat -o rw,noatime "/dev/$partdev" /mnt
 		cp -af "$UPGRADE_BACKUP" "/mnt/$BACKUP_FILE"
 		umount /mnt
