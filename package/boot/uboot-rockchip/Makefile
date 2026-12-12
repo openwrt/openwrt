@@ -14,6 +14,11 @@ PKG_MAINTAINER:=Sarah Maedel <openwrt@tbspace.de>
 UBOOT_USE_BINMAN:=1
 UBOOT_USE_INTREE_DTC:=1
 
+ifeq ($(BUILD_VARIANT),xiguapi-v3-rk3568)
+  XIGUAPI_V3_DTS:=$(TOPDIR)/target/linux/rockchip/files/arch/arm64/boot/dts/rockchip/rk3568-xiguapi-v3.dts
+  PKG_FILE_DEPENDS+=$(XIGUAPI_V3_DTS)
+endif
+
 include $(INCLUDE_DIR)/u-boot.mk
 include $(INCLUDE_DIR)/package.mk
 
@@ -331,6 +336,13 @@ define U-Boot/rock-3b-rk3568
 endef
 
 
+define U-Boot/xiguapi-v3-rk3568
+  $(U-Boot/rk3568/Default)
+  NAME:=NLnet XiGuaPi V3
+  BUILD_DEVICES:= \
+    nlnet_xiguapi-v3
+endef
+
 # RK3576 boards
 
 define U-Boot/rk3576/Default
@@ -481,6 +493,7 @@ UBOOT_TARGETS := \
   radxa-e25-rk3568 \
   rock-3a-rk3568 \
   rock-3b-rk3568 \
+  xiguapi-v3-rk3568 \
   nanopi-m5-rk3576 \
   nanopi-r76s-rk3576 \
   rock-4d-rk3576 \
@@ -505,6 +518,7 @@ UBOOT_MAKE_FLAGS += \
   $(if $(TPL),ROCKCHIP_TPL=$(STAGING_DIR_IMAGE)/$(TPL))
 
 define Build/Configure
+	$(if $(XIGUAPI_V3_DTS),$(CP) $(XIGUAPI_V3_DTS) $(PKG_BUILD_DIR)/arch/arm/dts/)
 	$(call Build/Configure/U-Boot)
 
 ifneq ($(filter %rk3576,$(BUILD_VARIANT)),)
