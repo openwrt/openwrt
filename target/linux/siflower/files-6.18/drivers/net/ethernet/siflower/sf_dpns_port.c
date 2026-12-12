@@ -186,6 +186,15 @@ static int dpns_netdev_event(struct notifier_block *nb, unsigned long event,
 	int id;
 
 	id = dpns_port_id(bottom);
+	/*
+	 * the bridge multicast offload depends on the ports we do not offload:
+	 * other devices, and VLAN devices of our ports
+	 */
+	if (event == NETDEV_CHANGEUPPER && (id < 0 || dev != bottom)) {
+		struct netdev_notifier_changeupper_info *info = ptr;
+
+		dpns_br_upper_event(priv, info->upper_dev);
+	}
 	if (id < 0)
 		return NOTIFY_DONE;
 	port = &priv->ports[id];

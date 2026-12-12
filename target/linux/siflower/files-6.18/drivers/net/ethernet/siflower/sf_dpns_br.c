@@ -20,6 +20,15 @@
  *   not a member of go to the host, which drops them. FDB entries of all
  *   VLANs of an address share one MAC table entry for any VLAN, since the
  *   NPU hashes the address only: the address is expected on one port.
+ * - With multicast snooping, the groups of the bridge (MDB) become MAC table
+ *   entries of their group address with the member ports and the ports that
+ *   lead to a multicast router. The host port is added when the host needs
+ *   the packets: it is a member or a multicast router, or the bridge has
+ *   ports outside the NPU. The NPU hands the host a copy, which the bridge
+ *   does not forward again to the ports of the NPU. Group reports keep
+ *   reaching the host, since the NPU hands it IP packets with options (the
+ *   Router Alert of IGMP and MLD). Packets the NPU may not forward to all
+ *   ports of their entry (isolation, STP) go to the host.
  */
 #include <linux/bitmap.h>
 #include <linux/etherdevice.h>
@@ -59,6 +68,21 @@ struct dpns_br_vlans {
 	u16 pvid;
 };
 
+/* a multicast group address of a bridge, by its MAC address */
+struct dpns_mdb {
+	struct list_head node;
+	struct net_device *bridge;
+	u8 addr[ETH_ALEN];
+	u16 vid;
+	/*
+	 * groups of the address on each port: IP groups share MAC addresses,
+	 * and so do the sources of a group
+	 */
+	unsigned int ports[DPNS_PHYS_PORTS];
+	/* host membership, notified through each offloaded port */
+	unsigned int host[DPNS_PHYS_PORTS];
+};
+
 struct dpns_br {
 	struct dpns_priv *priv;
 	struct notifier_block nb;
@@ -76,6 +100,10 @@ struct dpns_br {
 	u32 forwarding;
 	/* ports offloaded to their bridge, RTNL */
 	u32 offloaded;
+	/* ports that lead to a multicast router, RTNL */
+	u32 mrouter;
+	/* multicast groups of the bridges, RTNL */
+	struct list_head mdbs;
 	/* VLANs of the ports in their bridge, and in the NPU; RTNL */
 	struct dpns_br_vlans vlans[DPNS_PHYS_PORTS];
 	struct dpns_br_vlans hw[DPNS_PHYS_PORTS];
@@ -455,6 +483,174 @@ static int dpns_br_port_vlan(struct dpns_br *br, unsigned long event,
 	return NOTIFY_OK;
 }
 
+/*
+ * The ports offloaded to @bridge that the NPU forwards multicast to; @other is
+ * set when the bridge has ports outside the NPU, or ports that get multicast
+ * as unicast. RTNL.
+ */
+static u32 dpns_mdb_bridge_ports(struct dpns_br *br, struct net_device *bridge,
+				 bool *other)
+{
+	struct net_device *lower;
+	struct list_head *iter;
+	u32 ports = 0;
+	int p;
+
+	*other = false;
+	netdev_for_each_lower_dev(bridge, lower, iter) {
+		p = dpns_port_id(lower);
+		if (p >= 0 && br->priv->ports[p].dev == lower &&
+		    br->offloaded & BIT(p) &&
+		    !br_port_flag_is_set(lower, BR_MULTICAST_TO_UNICAST))
+			ports |= BIT(p);
+		else
+			*other = true;
+	}
+
+	return ports;
+}
+
+/* the ports the NPU forwards the groups @m of its bridge to, RTNL */
+static u32 dpns_mdb_ports(struct dpns_br *br, const struct dpns_mdb *m)
+{
+	u32 bridge_ports, ports = 0;
+	bool host;
+	int p;
+
+	if (!br_multicast_enabled(m->bridge))
+		return 0;
+
+	bridge_ports = dpns_mdb_bridge_ports(br, m->bridge, &host);
+	if (br_multicast_router(m->bridge))
+		host = true;
+	for (p = 0; p < DPNS_PHYS_PORTS; p++) {
+		if (!(bridge_ports & BIT(p)))
+			continue;
+		if (m->ports[p])
+			ports |= BIT(p);
+		if (m->host[p])
+			host = true;
+	}
+	ports |= br->mrouter & bridge_ports;
+	if (host)
+		ports |= BIT(DPNS_HOST_PORT);
+
+	return ports;
+}
+
+/* the NPU entry of @addr on VLAN @vid, from the groups of all bridges, RTNL */
+static int dpns_mdb_sync(struct dpns_br *br, const u8 *addr, u16 vid)
+{
+	struct dpns_mdb *m;
+	u32 ports = 0;
+	int err;
+
+	list_for_each_entry(m, &br->mdbs, node)
+		if (m->vid == vid && ether_addr_equal(m->addr, addr))
+			ports |= dpns_mdb_ports(br, m);
+	/* without an entry, the host gets the packets just the same */
+	if (ports == BIT(DPNS_HOST_PORT))
+		ports = 0;
+
+	err = dpns_mac_mdb_set(br->priv, addr, vid, ports);
+	if (err)
+		dev_dbg(br->priv->dev, "MDB entry %pM vid %u not offloaded: %d\n",
+			addr, vid, err);
+
+	return err;
+}
+
+/* the groups of @bridge, or of all bridges, after a change of it, RTNL */
+static void dpns_mdb_sync_bridge(struct dpns_br *br,
+				 const struct net_device *bridge)
+{
+	struct dpns_mdb *m;
+
+	list_for_each_entry(m, &br->mdbs, node)
+		if (!bridge || m->bridge == bridge)
+			dpns_mdb_sync(br, m->addr, m->vid);
+}
+
+static bool dpns_mdb_unused(const struct dpns_mdb *m)
+{
+	return !memchr_inv(m->ports, 0, sizeof(m->ports)) &&
+	       !memchr_inv(m->host, 0, sizeof(m->host));
+}
+
+/* a multicast group of a port or of the host, under RTNL */
+static int dpns_br_port_mdb(struct dpns_br *br, unsigned long event,
+			    struct switchdev_notifier_port_obj_info *info)
+{
+	struct net_device *dev = switchdev_notifier_info_to_dev(&info->info);
+	const struct switchdev_obj_port_mdb *mdb;
+	struct net_device *bridge;
+	struct dpns_mdb *m;
+	unsigned int *refs;
+	int port, err;
+
+	port = dpns_port_id(dev);
+	if (port < 0 || br->priv->ports[port].dev != dev)
+		return NOTIFY_DONE;
+	bridge = netdev_master_upper_dev_get(dev);
+	if (!bridge || !netif_is_bridge_master(bridge))
+		return NOTIFY_DONE;
+
+	mdb = SWITCHDEV_OBJ_PORT_MDB(info->obj);
+	info->handled = true;
+	list_for_each_entry(m, &br->mdbs, node)
+		if (m->bridge == bridge && m->vid == mdb->vid &&
+		    ether_addr_equal(m->addr, mdb->addr))
+			goto found;
+	if (event != SWITCHDEV_PORT_OBJ_ADD)
+		return NOTIFY_OK;
+	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return notifier_from_errno(-ENOMEM);
+	m->bridge = bridge;
+	ether_addr_copy(m->addr, mdb->addr);
+	m->vid = mdb->vid;
+	list_add(&m->node, &br->mdbs);
+
+found:
+	refs = info->obj->id == SWITCHDEV_OBJ_ID_HOST_MDB ? &m->host[port] :
+							     &m->ports[port];
+	if (event == SWITCHDEV_PORT_OBJ_ADD)
+		(*refs)++;
+	else if (*refs)
+		(*refs)--;
+
+	err = dpns_mdb_sync(br, m->addr, m->vid);
+	if (dpns_mdb_unused(m)) {
+		list_del(&m->node);
+		kfree(m);
+	}
+
+	/* the bridge marks the group of the port offloaded, or failed */
+	if (event == SWITCHDEV_PORT_OBJ_ADD &&
+	    info->obj->id == SWITCHDEV_OBJ_ID_PORT_MDB)
+		return notifier_from_errno(err);
+	return NOTIFY_OK;
+}
+
+/* the multicast state of @dev changed: a port of ours, or a bridge; RTNL */
+static void dpns_mdb_changed(struct dpns_br *br, struct net_device *dev)
+{
+	if (netif_is_bridge_master(dev)) {
+		dpns_mdb_sync_bridge(br, dev);
+		return;
+	}
+	dev = netdev_master_upper_dev_get(dev);
+	if (dev && netif_is_bridge_master(dev))
+		dpns_mdb_sync_bridge(br, dev);
+}
+
+/* a device outside the NPU joined or left @bridge, RTNL */
+void dpns_br_upper_event(struct dpns_priv *priv, struct net_device *bridge)
+{
+	if (priv->br && netif_is_bridge_master(bridge))
+		dpns_mdb_sync_bridge(priv->br, bridge);
+}
+
 /* port attributes and objects, under RTNL */
 static int dpns_br_blocking_event(struct notifier_block *nb,
 				  unsigned long event, void *ptr)
@@ -465,8 +661,14 @@ static int dpns_br_blocking_event(struct notifier_block *nb,
 	const struct switchdev_attr *attr;
 	int port;
 
-	if (event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL)
+	if (event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) {
+		struct switchdev_notifier_port_obj_info *obj = ptr;
+
+		if (obj->obj->id == SWITCHDEV_OBJ_ID_PORT_MDB ||
+		    obj->obj->id == SWITCHDEV_OBJ_ID_HOST_MDB)
+			return dpns_br_port_mdb(br, event, obj);
 		return dpns_br_port_vlan(br, event, ptr);
+	}
 	if (event != SWITCHDEV_PORT_ATTR_SET)
 		return NOTIFY_DONE;
 
@@ -478,6 +680,8 @@ static int dpns_br_blocking_event(struct notifier_block *nb,
 			return NOTIFY_DONE;
 		/* the other flags are the bridge's business */
 		info->handled = true;
+		if (attr->u.brport_flags.mask & BR_MULTICAST_TO_UNICAST)
+			dpns_mdb_changed(br, dev);
 		if (!(attr->u.brport_flags.mask & BR_ISOLATED))
 			return NOTIFY_OK;
 		if (attr->u.brport_flags.val & BR_ISOLATED)
@@ -497,6 +701,23 @@ static int dpns_br_blocking_event(struct notifier_block *nb,
 			br->forwarding &= ~BIT(port);
 		dpns_br_isolation_update(br->priv);
 		return NOTIFY_OK;
+	case SWITCHDEV_ATTR_ID_PORT_MROUTER:
+		port = dpns_port_id(dev);
+		if (port < 0 || br->priv->ports[port].dev != dev)
+			return NOTIFY_DONE;
+		info->handled = true;
+		if (attr->u.mrouter)
+			br->mrouter |= BIT(port);
+		else
+			br->mrouter &= ~BIT(port);
+		dpns_mdb_changed(br, dev);
+		return NOTIFY_OK;
+	case SWITCHDEV_ATTR_ID_BRIDGE_MROUTER:
+	case SWITCHDEV_ATTR_ID_BRIDGE_MC_DISABLED:
+		/* read from the bridge, which has applied it by now */
+		if (netif_is_bridge_master(dev))
+			dpns_mdb_changed(br, dev);
+		return NOTIFY_DONE;
 	case SWITCHDEV_ATTR_ID_BRIDGE_AGEING_TIME:
 		/* age by the new time from now on */
 		if (netif_is_bridge_master(dev))
@@ -598,8 +819,9 @@ static void dpns_br_join(struct dpns_br *br, struct net_device *dev,
 		br->isolated |= BIT(port);
 	if (br_port_get_stp_state(dev) == BR_STATE_FORWARDING)
 		br->forwarding |= BIT(port);
-	/* the VLANs replayed while offloading */
+	/* the VLANs and groups replayed while offloading */
 	dpns_br_vlan_sync(br, port);
+	dpns_mdb_changed(br, dev);
 }
 
 static void dpns_br_leave(struct dpns_br *br, struct net_device *dev,
@@ -612,7 +834,9 @@ static void dpns_br_leave(struct dpns_br *br, struct net_device *dev,
 	br->offloaded &= ~BIT(port);
 	br->isolated &= ~BIT(port);
 	br->forwarding &= ~BIT(port);
+	br->mrouter &= ~BIT(port);
 	dpns_br_vlan_sync(br, port);
+	dpns_mdb_changed(br, dev);
 	memset(&br->vlans[port], 0, sizeof(br->vlans[port]));
 }
 
@@ -635,6 +859,9 @@ void dpns_br_netdev_event(struct dpns_priv *priv, struct net_device *dev,
 	case NETDEV_CHANGEUPPER:
 		if (info->linking && netif_is_bridge_master(info->upper_dev))
 			dpns_br_join(br, dev, port, netdev_notifier_info_to_extack(ptr));
+		/* the bridge the port left */
+		if (!info->linking && netif_is_bridge_master(info->upper_dev))
+			dpns_mdb_sync_bridge(br, info->upper_dev);
 		dpns_br_isolation_update(priv);
 		break;
 	case NETDEV_UNREGISTER:
@@ -656,6 +883,7 @@ int dpns_br_init(struct dpns_priv *priv)
 		return -ENOMEM;
 	br->priv = priv;
 	INIT_LIST_HEAD(&br->fdbs);
+	INIT_LIST_HEAD(&br->mdbs);
 	ret = devm_mutex_init(priv->dev, &br->lock);
 	if (ret)
 		return ret;
@@ -700,6 +928,7 @@ void dpns_br_exit(struct dpns_priv *priv)
 {
 	struct dpns_br *br = priv->br;
 	struct dpns_fdb *fdb, *tmp;
+	struct dpns_mdb *m, *next;
 	struct net_device *dev;
 	unsigned int p;
 
@@ -724,6 +953,12 @@ void dpns_br_exit(struct dpns_priv *priv)
 		if (dev)
 			dpns_br_leave(br, dev, p);
 		dpns_se_port_l2_allow(priv, p, 0);
+	}
+	/* groups of ports that left were removed while leaving */
+	list_for_each_entry_safe(m, next, &br->mdbs, node) {
+		dpns_mac_mdb_set(priv, m->addr, m->vid, 0);
+		list_del(&m->node);
+		kfree(m);
 	}
 	rtnl_unlock();
 

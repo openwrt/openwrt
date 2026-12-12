@@ -242,6 +242,10 @@ static int xgmac_dma_poll_rx(struct xgmac_rxq *rxq, int budget)
 
 		xgmac_dma_rx_coe_hash(netdev, skb, rdes0, rdes_ctx1);
 
+		/* the bridge does not forward it again to the NPU ports */
+		if (up_reason == XGMAC_UP_REASON_FWD_COPY)
+			skb->offload_fwd_mark = 1;
+
 		skb_record_rx_queue(skb, rxq->idx);
 		skb->protocol = eth_type_trans(skb, netdev);
 		napi_gro_receive(&rxq->napi, skb);

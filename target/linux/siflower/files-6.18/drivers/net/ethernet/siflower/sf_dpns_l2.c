@@ -20,6 +20,9 @@
  * Tagged packets are only forwarded for VLANs in the ingress and egress VLAN
  * lookup tables, on their member ports; everything else goes to the host.
  *
+ * Multicast groups of a bridge have an entry of their group address, with
+ * the ports of the members.
+ *
  * Entries are shared and reference counted; the driver is the only writer.
  */
 #include <linux/bitops.h>
@@ -297,6 +300,41 @@ void dpns_mac_fdb_clear(struct dpns_priv *priv, int index)
 		dpns_mac_free(priv, mac);
 out:
 	mutex_unlock(&l2->lock);
+}
+
+/*
+ * The bridge forwards the multicast address @addr on VLAN @vid to @ports, the
+ * host port included when the host needs the packets too. The entry is the
+ * address's own: @ports 0 removes it.
+ */
+int dpns_mac_mdb_set(struct dpns_priv *priv, const u8 *addr, u16 vid,
+		     u32 ports)
+{
+	struct dpns_l2 *l2 = priv->l2;
+	struct dpns_mac *mac;
+	int ret = 0;
+
+	if (!is_multicast_ether_addr(addr) || is_broadcast_ether_addr(addr))
+		return -EINVAL;
+
+	mutex_lock(&l2->lock);
+	mac = dpns_mac_find(l2, addr, vid);
+	if (!ports) {
+		if (mac)
+			dpns_mac_free(priv, mac);
+	} else if (mac) {
+		if (mac->ports != ports) {
+			mac->ports = ports;
+			ret = dpns_mac_write(priv, mac, mac->index);
+		}
+	} else {
+		mac = dpns_mac_new(priv, addr, vid, ports, false, false);
+		if (IS_ERR(mac))
+			ret = PTR_ERR(mac);
+	}
+	mutex_unlock(&l2->lock);
+
+	return ret;
 }
 
 /* has entry @index been used since the last call? */

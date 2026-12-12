@@ -151,6 +151,7 @@ int dpns_acl_init(struct dpns_priv *priv);
 void dpns_acl_exit(struct dpns_priv *priv);
 void dpns_acl_show(struct dpns_priv *priv, struct seq_file *s);
 void dpns_br_exit(struct dpns_priv *priv);
+void dpns_br_upper_event(struct dpns_priv *priv, struct net_device *bridge);
 void dpns_br_netdev_event(struct dpns_priv *priv, struct net_device *dev,
 			  unsigned long event, void *ptr);
 void dpns_debugfs_init(struct dpns_priv *priv);

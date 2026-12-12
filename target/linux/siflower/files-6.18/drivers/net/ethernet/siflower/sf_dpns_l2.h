@@ -175,6 +175,8 @@ void dpns_mac_put(struct dpns_priv *priv, int index);
 int dpns_mac_fdb_set(struct dpns_priv *priv, const u8 *addr, unsigned int port);
 void dpns_mac_fdb_clear(struct dpns_priv *priv, int index);
 bool dpns_mac_hit(struct dpns_priv *priv, int index);
+int dpns_mac_mdb_set(struct dpns_priv *priv, const u8 *addr, u16 vid,
+		     u32 ports);
 int dpns_intf_get(struct dpns_priv *priv, const u8 *smac, u16 vid,
 		  int pppoe_sid, u16 ppp_proto);
 void dpns_intf_put(struct dpns_priv *priv, int index);
