@@ -969,6 +969,9 @@ void otto_qos_setup(struct dsa_switch *ds)
 		dsa_switch_for_each_user_port(dp, ds)
 			otto_qos_port_set_group(priv, dp->index, 0);
 
+	if (priv->r->storm_init)
+		priv->r->storm_init(priv);
+
 	if (!priv->r->pri_sel_remap_dscp)
 		return;
 
