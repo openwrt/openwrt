@@ -138,6 +138,9 @@ DEVICE_VARS += LUXUL_BOARD
 
 IEEE8021X := wpad-basic-mbedtls
 B43 := $(IEEE8021X) kmod-b43
+B43_NEXT := $(IEEE8021X) kmod-b43-next
+B43_NEXT_HT := $(B43_NEXT) b43-firmware-784-ht
+B43_NEXT_N := $(B43_NEXT) b43-firmware-784-n
 BRCMFMAC_43602A1 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-43602a1-pcie
 BRCMFMAC_4366B1 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-4366b1-pcie
 BRCMFMAC_4366C0 := $(IEEE8021X) kmod-brcmfmac brcmfmac-firmware-4366c0-pcie
@@ -518,7 +521,7 @@ TARGET_DEVICES += netgear_r6300-v2
 define Device/netgear_r6400-v1
   DEVICE_MODEL := R6400
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+  DEVICE_PACKAGES := $(B43_NEXT_HT) $(USB3_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H332T00_NETGEAR
 endef
@@ -527,7 +530,7 @@ TARGET_DEVICES += netgear_r6400-v1
 define Device/netgear_r6400-v2
   DEVICE_MODEL := R6400
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+  DEVICE_PACKAGES := $(B43_NEXT_HT) $(USB3_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H332T20_NETGEAR
 endef
