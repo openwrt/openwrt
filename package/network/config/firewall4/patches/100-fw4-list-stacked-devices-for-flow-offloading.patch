@@ -1,0 +1,1070 @@
+From ebc12a26ed8d8b35c961274625db261c08c57b2c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 8 Nov 2026 13:01:25 +0100
+Subject: [PATCH] fw4: list stacked devices for flow offloading
+
+With openwrt/openwrt#26305 ("generic: flowtable: end the forward path at
+a device with tc"), a flow ends at the first device of its forward path
+that has a qdisc or a tc hook, so that an SQM shaper on a VLAN or PPPoE
+WAN still sees it. The kernel offloads the flow only if that device is a
+flowtable device.
+
+List the bridges and VLANs themselves next to their lower devices.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ root/usr/share/ucode/fw4.uc                   |   6 +-
+ tests/01_configuration/01_ruleset             |   4 +-
+ tests/01_configuration/03_flow_offloading     |   2 +-
+ .../01_configuration/04_hw_offload_wds_ports  |   2 +-
+ .../05_hw_offload_wds_ports_old_kernel        |   2 +-
+ .../06_hw_offload_wds_no_port_yet             |   2 +-
+ .../01_configuration/07_sw_offload_wds_ports  |   2 +-
+ .../08_flow_offloading_zone_devices           |   2 +-
+ ...9_flow_offloading_zone_wildcard_old_kernel |   2 +-
+ .../10_flow_offloading_stacked                | 872 ++++++++++++++++++
+ .../11_flow_offloading_encaps                 |   2 +-
+ .../12_flow_offloading_hw_encaps              |   4 +-
+ 12 files changed, 889 insertions(+), 13 deletions(-)
+ create mode 100644 tests/01_configuration/10_flow_offloading_stacked
+
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index c1ab2f5..9269359 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -486,6 +486,8 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
+ 		case 'bridge':
+ 			let e;
+ 
++			push(devs, devname);
++
+ 			while ((e = dir.read()) != null)
+ 				if (index(e, "lower_") === 0)
+ 					push(devs, ...resolve_lower_devices(devstatus, substr(e, 6), use_prefix));
+@@ -573,7 +575,9 @@ return {
+ 		}
+ 
+ 		// the zone devices with the devices below them, and the layer 3
+-		// device of each zone network, such as a WireGuard interface
++		// device of each zone network, such as a WireGuard interface; a
++		// flow ends at the first device of its path that runs tc, such as
++		// an SQM shaper on a VLAN, so the stacked devices are listed too
+ 		let related = [];
+ 
+ 		for (let zone in this.zones())
+diff --git a/tests/01_configuration/01_ruleset b/tests/01_configuration/01_ruleset
+index e93dd17..44992fd 100644
+--- a/tests/01_configuration/01_ruleset
++++ b/tests/01_configuration/01_ruleset
+@@ -26,7 +26,7 @@ table inet fw4 {
+ 
+ 	flowtable ft {
+ 		hook ingress priority 0;
+-		devices = { "eth0", "eth1", "pppoe-wan" };
++		devices = { "br-lan", "eth0", "eth1", "pppoe-wan" };
+ 		counter;
+ 		flags offload;
+ 	}
+@@ -322,7 +322,7 @@ table inet fw4 {
+ 		add table inet fw4-hw-offload-test;
+ 		add flowtable inet fw4-hw-offload-test ft {
+ 			hook ingress priority 0;
+-			devices = { "eth0", "eth1", "pppoe-wan" };
++			devices = { "br-lan", "eth0", "eth1", "pppoe-wan" };
+ 			flags offload;
+ 		}
+ 	' 2>/dev/null> timeout <null>
+diff --git a/tests/01_configuration/03_flow_offloading b/tests/01_configuration/03_flow_offloading
+index 9d0dc05..25b5d3f 100644
+--- a/tests/01_configuration/03_flow_offloading
++++ b/tests/01_configuration/03_flow_offloading
+@@ -53,7 +53,7 @@ table inet fw4 {
+ 
+ 	flowtable ft {
+ 		hook ingress priority 0;
+-		devices = { "eth0", "eth1", "pppoe-wan" };
++		devices = { "br-lan", "eth0", "eth1", "pppoe-wan" };
+ 		counter;
+ 	}
+ 
+diff --git a/tests/01_configuration/04_hw_offload_wds_ports b/tests/01_configuration/04_hw_offload_wds_ports
+index 9d1921f..658e8ec 100644
+--- a/tests/01_configuration/04_hw_offload_wds_ports
++++ b/tests/01_configuration/04_hw_offload_wds_ports
+@@ -92,5 +92,5 @@ IFINDEX=7
+ -- End --
+ 
+ -- Expect stdout --
+-[ "eth0", "eth1", "pppoe-wan", "wlan0", "wlan0-long-ap", "wlan0.sta*" ]
++[ "br-lan", "eth0", "eth1", "pppoe-wan", "wlan0", "wlan0-long-ap", "wlan0.sta*" ]
+ -- End --
+diff --git a/tests/01_configuration/05_hw_offload_wds_ports_old_kernel b/tests/01_configuration/05_hw_offload_wds_ports_old_kernel
+index bc380bd..b5fd7f5 100644
+--- a/tests/01_configuration/05_hw_offload_wds_ports_old_kernel
++++ b/tests/01_configuration/05_hw_offload_wds_ports_old_kernel
+@@ -91,5 +91,5 @@ IFINDEX=7
+ -- End --
+ 
+ -- Expect stdout --
+-[ "eth0", "eth1", "pppoe-wan", "wlan0", "wlan0-long-ap", "wlan0.sta1", "wlan0.sta2" ]
++[ "br-lan", "eth0", "eth1", "pppoe-wan", "wlan0", "wlan0-long-ap", "wlan0.sta1", "wlan0.sta2" ]
+ -- End --
+diff --git a/tests/01_configuration/06_hw_offload_wds_no_port_yet b/tests/01_configuration/06_hw_offload_wds_no_port_yet
+index d3ff739..66e187c 100644
+--- a/tests/01_configuration/06_hw_offload_wds_no_port_yet
++++ b/tests/01_configuration/06_hw_offload_wds_no_port_yet
+@@ -59,5 +59,5 @@ IFINDEX=9
+ -- End --
+ 
+ -- Expect stdout --
+-[ "eth0", "eth1", "pppoe-wan", "wlan1", "wlan1.sta*" ]
++[ "br-lan", "eth0", "eth1", "pppoe-wan", "wlan1", "wlan1.sta*" ]
+ -- End --
+diff --git a/tests/01_configuration/07_sw_offload_wds_ports b/tests/01_configuration/07_sw_offload_wds_ports
+index 998eb49..8272e43 100644
+--- a/tests/01_configuration/07_sw_offload_wds_ports
++++ b/tests/01_configuration/07_sw_offload_wds_ports
+@@ -66,5 +66,5 @@ INTERFACE=eth1
+ -- End --
+ 
+ -- Expect stdout --
+-[ "eth0", "eth1", "pppoe-wan", "wlan1", "wlan1.sta*" ]
++[ "br-lan", "eth0", "eth1", "pppoe-wan", "wlan1", "wlan1.sta*" ]
+ -- End --
+diff --git a/tests/01_configuration/08_flow_offloading_zone_devices b/tests/01_configuration/08_flow_offloading_zone_devices
+index 0240054..a86d142 100644
+--- a/tests/01_configuration/08_flow_offloading_zone_devices
++++ b/tests/01_configuration/08_flow_offloading_zone_devices
+@@ -81,7 +81,7 @@ table inet fw4 {
+ 
+ 	flowtable ft {
+ 		hook ingress priority 0;
+-		devices = { "eth0", "eth1", "pppoe-wan", "tap*", "vethc1a2" };
++		devices = { "br-lan", "docker0", "eth0", "eth1", "pppoe-wan", "tap*", "vethc1a2" };
+ 		counter;
+ 	}
+ 
+diff --git a/tests/01_configuration/09_flow_offloading_zone_wildcard_old_kernel b/tests/01_configuration/09_flow_offloading_zone_wildcard_old_kernel
+index e2a65ed..ca13b85 100644
+--- a/tests/01_configuration/09_flow_offloading_zone_wildcard_old_kernel
++++ b/tests/01_configuration/09_flow_offloading_zone_wildcard_old_kernel
+@@ -63,5 +63,5 @@ IFINDEX=23
+ -- End --
+ 
+ -- Expect stdout --
+-[ "eth0", "eth1", "pppoe-wan", "vethc1a2" ]
++[ "br-lan", "docker0", "eth0", "eth1", "pppoe-wan", "vethc1a2" ]
+ -- End --
+diff --git a/tests/01_configuration/10_flow_offloading_stacked b/tests/01_configuration/10_flow_offloading_stacked
+new file mode 100644
+index 0000000..3dc6d5f
+--- /dev/null
++++ b/tests/01_configuration/10_flow_offloading_stacked
+@@ -0,0 +1,872 @@
++Testing that software flow offloading lists a VLAN and a bridge together
++with their lower devices, and a bond as itself, not its ports.
++
++-- Testcase --
++{%
++	include("./root/usr/share/firewall4/main.uc", {
++		TRACE_CALLS: "stderr",
++
++		getenv: function(varname) {
++			switch (varname) {
++			case 'ACTION':
++				return 'print';
++			}
++		}
++	})
++%}
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{
++			"flow_offloading": "1"
++		}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "loopback",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 89939,
++			"l3_device": "lo",
++			"proto": "static",
++			"device": "lo",
++			"updated": [
++				"addresses"
++			],
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [
++				{
++					"address": "127.0.0.1",
++					"mask": 8
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix": [],
++			"ipv6-prefix-assignment": [],
++			"route": [],
++			"dns-server": [],
++			"dns-search": [],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		},
++		{
++			"interface": "lan",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 89940,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"updated": [
++				"addresses"
++			],
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [
++				{
++					"address": "10.0.0.1",
++					"mask": 24
++				},
++				{
++					"address": "192.168.26.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix": [],
++			"ipv6-prefix-assignment": [
++				{
++					"address": "2001:db8:1000:1::",
++					"mask": 60,
++					"local-address": {
++						"address": "2001:db8:1000:1::1",
++						"mask": 60
++					}
++				},
++				{
++					"address": "fd63:e2f:f706:1::",
++					"mask": 60,
++					"local-address": {
++						"address": "fd63:e2f:f706:1::1",
++						"mask": 60
++					}
++				}
++			],
++			"route": [],
++			"dns-server": [],
++			"dns-search": [],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		},
++		{
++			"interface": "guest",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 89940,
++			"l3_device": "br-guest",
++			"proto": "static",
++			"device": "br-guest",
++			"updated": [
++				"addresses"
++			],
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [
++				{
++					"address": "10.1.0.1",
++					"mask": 24
++				},
++				{
++					"address": "192.168.27.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix": [],
++			"ipv6-prefix-assignment": [
++				{
++					"address": "2001:db8:1000:2::",
++					"mask": 60,
++					"local-address": {
++						"address": "2001:db8:1000:2::1",
++						"mask": 60
++					}
++				},
++				{
++					"address": "fd63:e2f:f706:2::",
++					"mask": 60,
++					"local-address": {
++						"address": "fd63:e2f:f706:2::1",
++						"mask": 60
++					}
++				}
++			],
++			"route": [],
++			"dns-server": [],
++			"dns-search": [],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 35968,
++			"l3_device": "eth1.7",
++			"proto": "pppoe",
++			"device": "eth1.7",
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [
++				{
++					"address": "10.11.12.194",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix": [],
++			"ipv6-prefix-assignment": [],
++			"route": [
++				{
++					"target": "0.0.0.0",
++					"mask": 0,
++					"nexthop": "10.11.12.13",
++					"source": "10.11.12.194/32"
++				}
++			],
++			"dns-server": [
++				"10.11.12.13"
++			],
++			"dns-search": [
++				"lan"
++			],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		},
++		{
++			"interface": "wan6",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 16264,
++			"l3_device": "pppoe-wan",
++			"proto": "dhcpv6",
++			"updated": [
++				"addresses",
++				"routes",
++				"prefixes"
++			],
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [],
++			"ipv6-address": [
++				{
++					"address": "2001:db8:54:321::2",
++					"mask": 64
++				}
++			],
++			"ipv6-prefix": [
++				{
++					"address": "2001:db8:1000::",
++					"mask": 48,
++					"class": "wan6",
++					"assigned": {
++						"lan": {
++							"address": "2001:db8:1000:1::",
++							"mask": 60
++						},
++						"guest": {
++							"address": "2001:db8:1000:2::",
++							"mask": 60
++						}
++					}
++				}
++			],
++			"ipv6-prefix-assignment": [],
++			"route": [
++				{
++					"target": "::",
++					"mask": 0,
++					"nexthop": "::",
++					"source": "2001:db8:1000::/48"
++				},
++				{
++					"target": "::",
++					"mask": 0,
++					"nexthop": "::",
++					"source": "2001:db8:54:321::2/64"
++				}
++			],
++			"dns-server": [],
++			"dns-search": [],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		},
++		{
++			"interface": "noaddr",
++			"up": true,
++			"pending": false,
++			"available": true,
++			"autostart": true,
++			"dynamic": false,
++			"uptime": 89940,
++			"l3_device": "wwan0",
++			"proto": "static",
++			"device": "wwan0",
++			"updated": [],
++			"metric": 0,
++			"dns_metric": 0,
++			"delegation": true,
++			"ipv4-address": [],
++			"ipv6-address": [],
++			"ipv6-prefix": [],
++			"ipv6-prefix-assignment": [],
++			"route": [],
++			"dns-server": [],
++			"dns-search": [],
++			"neighbors": [],
++			"inactive": {
++				"ipv4-address": [],
++				"ipv6-address": [],
++				"route": [],
++				"dns-server": [],
++				"dns-search": [],
++				"neighbors": []
++			},
++			"data": {}
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.device~status.json --
++{
++	"eth0": {
++		"external": false,
++		"present": true,
++		"type": "Network device",
++		"up": true,
++		"carrier": true,
++		"auth_status": false,
++		"link-advertising": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-F"
++		],
++		"link-partner-advertising": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-H",
++			"1000baseT-F"
++		],
++		"link-supported": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-F"
++		],
++		"speed": "1000F",
++		"autoneg": true,
++		"hw-tc-offload": true,
++		"devtype": "dsa",
++		"mtu": 1500,
++		"mtu6": 1500,
++		"macaddr": "74:ac:b9:a1:84:46",
++		"txqueuelen": 1000,
++		"ipv6": false,
++		"ip6segmentrouting": false,
++		"promisc": false,
++		"rpfilter": 0,
++		"acceptlocal": false,
++		"igmpversion": 0,
++		"mldversion": 0,
++		"neigh4reachabletime": 30000,
++		"neigh6reachabletime": 30000,
++		"neigh4gcstaletime": 60,
++		"neigh6gcstaletime": 60,
++		"neigh4locktime": 100,
++		"dadtransmits": 1,
++		"multicast": true,
++		"sendredirects": true,
++		"drop_v4_unicast_in_l2_multicast": false,
++		"drop_v6_unicast_in_l2_multicast": false,
++		"drop_gratuitous_arp": false,
++		"drop_unsolicited_na": false,
++		"arp_accept": false,
++		"statistics": {
++			"collisions": 0,
++			"rx_frame_errors": 0,
++			"tx_compressed": 0,
++			"multicast": 0,
++			"rx_length_errors": 0,
++			"tx_dropped": 0,
++			"rx_bytes": 53206036390,
++			"rx_missed_errors": 0,
++			"tx_errors": 0,
++			"rx_compressed": 0,
++			"rx_over_errors": 0,
++			"tx_fifo_errors": 0,
++			"rx_crc_errors": 0,
++			"rx_packets": 115554141,
++			"tx_heartbeat_errors": 0,
++			"rx_dropped": 0,
++			"tx_aborted_errors": 0,
++			"tx_packets": 44534107,
++			"rx_errors": 0,
++			"tx_bytes": 41926154781,
++			"tx_window_errors": 0,
++			"rx_fifo_errors": 0,
++			"tx_carrier_errors": 0
++		}
++	},
++	"eth1": {
++		"external": false,
++		"present": true,
++		"type": "Network device",
++		"up": true,
++		"carrier": true,
++		"auth_status": false,
++		"link-advertising": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-F"
++		],
++		"link-partner-advertising": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-F"
++		],
++		"link-supported": [
++			"10baseT-H",
++			"10baseT-F",
++			"100baseT-H",
++			"100baseT-F",
++			"1000baseT-F"
++		],
++		"speed": "1000F",
++		"autoneg": true,
++		"hw-tc-offload": true,
++		"devtype": "dsa",
++		"mtu": 1500,
++		"mtu6": 1500,
++		"macaddr": "74:ac:b9:a1:84:47",
++		"txqueuelen": 1000,
++		"ipv6": false,
++		"ip6segmentrouting": false,
++		"promisc": false,
++		"rpfilter": 0,
++		"acceptlocal": false,
++		"igmpversion": 0,
++		"mldversion": 0,
++		"neigh4reachabletime": 30000,
++		"neigh6reachabletime": 30000,
++		"neigh4gcstaletime": 60,
++		"neigh6gcstaletime": 60,
++		"neigh4locktime": 100,
++		"dadtransmits": 1,
++		"multicast": true,
++		"sendredirects": true,
++		"drop_v4_unicast_in_l2_multicast": false,
++		"drop_v6_unicast_in_l2_multicast": false,
++		"drop_gratuitous_arp": false,
++		"drop_unsolicited_na": false,
++		"arp_accept": false,
++		"statistics": {
++			"collisions": 0,
++			"rx_frame_errors": 0,
++			"tx_compressed": 0,
++			"multicast": 0,
++			"rx_length_errors": 0,
++			"tx_dropped": 0,
++			"rx_bytes": 470925492,
++			"rx_missed_errors": 0,
++			"tx_errors": 0,
++			"rx_compressed": 0,
++			"rx_over_errors": 0,
++			"tx_fifo_errors": 0,
++			"rx_crc_errors": 0,
++			"rx_packets": 4591620,
++			"tx_heartbeat_errors": 0,
++			"rx_dropped": 0,
++			"tx_aborted_errors": 0,
++			"tx_packets": 4210181,
++			"rx_errors": 0,
++			"tx_bytes": 7724980929,
++			"tx_window_errors": 0,
++			"rx_fifo_errors": 0,
++			"tx_carrier_errors": 0
++		}
++	},
++	"lo": {
++		"external": false,
++		"present": true,
++		"type": "Network device",
++		"up": true,
++		"carrier": true,
++		"auth_status": false,
++		"hw-tc-offload": false,
++		"devtype": "loopback",
++		"mtu": 65536,
++		"mtu6": 65536,
++		"macaddr": "00:00:00:00:00:00",
++		"txqueuelen": 1000,
++		"ipv6": true,
++		"ip6segmentrouting": false,
++		"promisc": false,
++		"rpfilter": 0,
++		"acceptlocal": false,
++		"igmpversion": 0,
++		"mldversion": 0,
++		"neigh4reachabletime": 30000,
++		"neigh6reachabletime": 30000,
++		"neigh4gcstaletime": 60,
++		"neigh6gcstaletime": 60,
++		"neigh4locktime": 100,
++		"dadtransmits": 1,
++		"multicast": false,
++		"sendredirects": true,
++		"drop_v4_unicast_in_l2_multicast": false,
++		"drop_v6_unicast_in_l2_multicast": false,
++		"drop_gratuitous_arp": false,
++		"drop_unsolicited_na": false,
++		"arp_accept": false,
++		"statistics": {
++			"collisions": 0,
++			"rx_frame_errors": 0,
++			"tx_compressed": 0,
++			"multicast": 0,
++			"rx_length_errors": 0,
++			"tx_dropped": 0,
++			"rx_bytes": 2993476,
++			"rx_missed_errors": 0,
++			"tx_errors": 0,
++			"rx_compressed": 0,
++			"rx_over_errors": 0,
++			"tx_fifo_errors": 0,
++			"rx_crc_errors": 0,
++			"rx_packets": 34056,
++			"tx_heartbeat_errors": 0,
++			"rx_dropped": 0,
++			"tx_aborted_errors": 0,
++			"tx_packets": 34056,
++			"rx_errors": 0,
++			"tx_bytes": 2993476,
++			"tx_window_errors": 0,
++			"rx_fifo_errors": 0,
++			"tx_carrier_errors": 0
++		}
++	},
++	"br-lan": {
++		"external": false,
++		"present": true,
++		"type": "bridge",
++		"up": true,
++		"carrier": true,
++		"auth_status": false,
++		"link-advertising": [],
++		"link-partner-advertising": [],
++		"link-supported": [],
++		"speed": "1000F",
++		"autoneg": false,
++		"hw-tc-offload": false,
++		"devtype": "bridge",
++		"bridge-members": [
++			"eth0"
++		],
++		"bridge-vlans": [],
++		"mtu": 1500,
++		"mtu6": 1500,
++		"macaddr": "74:ac:b9:a1:84:46",
++		"txqueuelen": 1000,
++		"ipv6": true,
++		"ip6segmentrouting": false,
++		"promisc": false,
++		"rpfilter": 0,
++		"acceptlocal": false,
++		"igmpversion": 0,
++		"mldversion": 0,
++		"neigh4reachabletime": 30000,
++		"neigh6reachabletime": 30000,
++		"neigh4gcstaletime": 60,
++		"neigh6gcstaletime": 60,
++		"neigh4locktime": 100,
++		"dadtransmits": 1,
++		"multicast": true,
++		"sendredirects": true,
++		"drop_v4_unicast_in_l2_multicast": false,
++		"drop_v6_unicast_in_l2_multicast": false,
++		"drop_gratuitous_arp": false,
++		"drop_unsolicited_na": false,
++		"arp_accept": false,
++		"statistics": {
++			"collisions": 0,
++			"rx_frame_errors": 0,
++			"tx_compressed": 0,
++			"multicast": 27625,
++			"rx_length_errors": 0,
++			"tx_dropped": 0,
++			"rx_bytes": 9505679939,
++			"rx_missed_errors": 0,
++			"tx_errors": 0,
++			"rx_compressed": 0,
++			"rx_over_errors": 0,
++			"tx_fifo_errors": 0,
++			"rx_crc_errors": 0,
++			"rx_packets": 13282955,
++			"tx_heartbeat_errors": 0,
++			"rx_dropped": 0,
++			"tx_aborted_errors": 0,
++			"tx_packets": 12647462,
++			"rx_errors": 0,
++			"tx_bytes": 12983448170,
++			"tx_window_errors": 0,
++			"rx_fifo_errors": 0,
++			"tx_carrier_errors": 0
++		}
++	},
++	"eth1.7": {
++		"present": true,
++		"type": "VLAN",
++		"devtype": "vlan",
++		"up": true
++	},
++	"bond0": {
++		"present": true,
++		"type": "Network device",
++		"devtype": "bond",
++		"up": true
++	}
++}
++-- End --
++
++-- File fs/opendir~_sys_class_net_br-lan.json --
++[ "lower_eth0", "lower_bond0" ]
++-- End --
++
++-- File fs/opendir~_sys_class_net_bond0.json --
++[ "lower_eth2", "lower_eth3" ]
++-- End --
++
++-- File fs/opendir~_sys_class_net_eth1_7.json --
++[ "lower_eth1" ]
++-- End --
++
++-- Expect stdout --
++table inet fw4
++flush table inet fw4
++
++table inet fw4 {
++	#
++	# Flowtable
++	#
++
++	flowtable ft {
++		hook ingress priority 0;
++		devices = { "bond0", "br-lan", "eth0", "eth1", "eth1.7" };
++		counter;
++	}
++
++
++	#
++	# Defines
++	#
++
++	define lan_devices = { "br-lan" }
++	define lan_subnets = { 10.0.0.0/24, 192.168.26.0/24, 2001:db8:1000::/60, fd63:e2f:f706::/60 }
++
++	define wan_devices = { "eth1.7" }
++	define wan_subnets = { 10.11.12.0/24 }
++
++
++	#
++	# User includes
++	#
++
++	include "/etc/nftables.d/*.nft"
++
++
++	#
++	# Filter rules
++	#
++
++	chain input {
++		type filter hook input priority filter; policy drop;
++
++		iif "lo" accept comment "!fw4: Accept traffic from loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle inbound flows"
++		iifname "br-lan" jump input_lan comment "!fw4: Handle lan IPv4/IPv6 input traffic"
++		iifname "eth1.7" jump input_wan comment "!fw4: Handle wan IPv4/IPv6 input traffic"
++	}
++
++	chain forward {
++		type filter hook forward priority filter; policy drop;
++
++		meta l4proto { tcp, udp } flow offload @ft;
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle forwarded flows"
++		iifname "br-lan" jump forward_lan comment "!fw4: Handle lan IPv4/IPv6 forward traffic"
++		iifname "eth1.7" jump forward_wan comment "!fw4: Handle wan IPv4/IPv6 forward traffic"
++	}
++
++	chain output {
++		type filter hook output priority filter; policy drop;
++
++		oif "lo" accept comment "!fw4: Accept traffic towards loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle outbound flows"
++		oifname "br-lan" jump output_lan comment "!fw4: Handle lan IPv4/IPv6 output traffic"
++		oifname "eth1.7" jump output_wan comment "!fw4: Handle wan IPv4/IPv6 output traffic"
++	}
++
++	chain prerouting {
++		type filter hook prerouting priority filter; policy accept;
++	}
++
++	chain handle_reject {
++		meta l4proto tcp reject with tcp reset comment "!fw4: Reject TCP traffic"
++		reject with icmpx type port-unreachable comment "!fw4: Reject any other traffic"
++	}
++
++	chain input_lan {
++		jump drop_from_lan
++	}
++
++	chain output_lan {
++		jump drop_to_lan
++	}
++
++	chain forward_lan {
++		jump drop_to_lan
++	}
++
++	chain drop_from_lan {
++		iifname "br-lan" counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_lan {
++		oifname "br-lan" counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain input_wan {
++		jump drop_from_wan
++	}
++
++	chain output_wan {
++		jump drop_to_wan
++	}
++
++	chain forward_wan {
++		jump drop_to_wan
++	}
++
++	chain drop_from_wan {
++		iifname "eth1.7" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_wan {
++		oifname "eth1.7" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++
++	#
++	# NAT rules
++	#
++
++	chain dstnat {
++		type nat hook prerouting priority dstnat; policy accept;
++	}
++
++	chain srcnat {
++		type nat hook postrouting priority srcnat; policy accept;
++	}
++
++
++	#
++	# Raw rules (notrack)
++	#
++
++	chain raw_prerouting {
++		type filter hook prerouting priority raw; policy accept;
++	}
++
++	chain raw_output {
++		type filter hook output priority raw; policy accept;
++	}
++
++
++	#
++	# Mangle rules
++	#
++
++	chain mangle_prerouting {
++		type filter hook prerouting priority mangle; policy accept;
++	}
++
++	chain mangle_postrouting {
++		type filter hook postrouting priority mangle; policy accept;
++	}
++
++	chain mangle_input {
++		type filter hook input priority mangle; policy accept;
++	}
++
++	chain mangle_output {
++		type route hook output priority mangle; policy accept;
++	}
++
++	chain mangle_forward {
++		type filter hook forward priority mangle; policy accept;
++	}
++}
++-- End --
++
++-- Expect stderr --
++[call] ctx.call object <network.interface> method <dump> args <null>
++[call] ctx.call object <service> method <get_data> args <{ "type": "firewall" }>
++[call] fs.open path </proc/version> mode <r>
++[call] fs.glob pattern </usr/share/nftables.d/ruleset-pre/*.nft>
++[call] fs.glob pattern </usr/share/nftables.d/ruleset-post/*.nft>
++[call] fs.glob pattern </usr/share/nftables.d/table-pre/*.nft>
++[call] fs.glob pattern </usr/share/nftables.d/table-post/*.nft>
++[call] fs.lsdir path </usr/share/nftables.d/chain-pre>
++[call] fs.lsdir path </usr/share/nftables.d/chain-post>
++[call] ctx.call object <network.device> method <status> args <null>
++[call] fs.opendir path </sys/class/net/br-lan>
++[call] fs.opendir path </sys/class/net/eth0>
++[call] fs.opendir path </sys/class/net/bond0>
++[call] fs.opendir path </sys/class/net/eth1.7>
++[call] fs.opendir path </sys/class/net/eth1>
++[call] fs.popen cmdline </usr/sbin/nft --terse --json list flowtables inet> mode <r>
++-- End --
+diff --git a/tests/01_configuration/11_flow_offloading_encaps b/tests/01_configuration/11_flow_offloading_encaps
+index 0eb646e..6f14f0a 100644
+--- a/tests/01_configuration/11_flow_offloading_encaps
++++ b/tests/01_configuration/11_flow_offloading_encaps
+@@ -645,7 +645,7 @@ table inet fw4 {
+ 
+ 	flowtable ft {
+ 		hook ingress priority 0;
+-		devices = { "bond0", "dk3", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w3", "w4", "w5" };
++		devices = { "bond0", "br-bd", "br-lan", "br-vl", "br-vl.10", "br-vx", "dk3", "docker0", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w2.7", "w3", "w3.100", "w3.100.7", "w4", "w5", "w5.7" };
+ 		counter;
+ 	}
+ 
+diff --git a/tests/01_configuration/12_flow_offloading_hw_encaps b/tests/01_configuration/12_flow_offloading_hw_encaps
+index 11e4970..02c7b62 100644
+--- a/tests/01_configuration/12_flow_offloading_hw_encaps
++++ b/tests/01_configuration/12_flow_offloading_hw_encaps
+@@ -644,7 +644,7 @@ table inet fw4 {
+ 
+ 	flowtable ft {
+ 		hook ingress priority 0;
+-		devices = { "bond0", "dk3", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w3", "w4", "w5" };
++		devices = { "bond0", "br-bd", "br-lan", "br-vl", "br-vl.10", "br-vx", "dk3", "docker0", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w2.7", "w3", "w3.100", "w3.100.7", "w4", "w5", "w5.7" };
+ 		counter;
+ 		flags offload;
+ 	}
+@@ -890,7 +890,7 @@ table inet fw4 {
+ 		add table inet fw4-hw-offload-test;
+ 		add flowtable inet fw4-hw-offload-test ft {
+ 			hook ingress priority 0;
+-			devices = { "bond0", "dk3", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w3", "w4", "w5" };
++			devices = { "bond0", "br-bd", "br-lan", "br-vl", "br-vl.10", "br-vx", "dk3", "docker0", "eth0", "eth1", "gre1", "ipip1", "mv6", "pppoe-tw4", "pppoe-tw5", "ra", "sit1", "t6", "twg", "vt1", "vt2", "vx", "vxl0", "w1", "w2", "w2.7", "w3", "w3.100", "w3.100.7", "w4", "w5", "w5.7" };
+ 			flags offload;
+ 		}
+ 	' 2>/dev/null> timeout <null>

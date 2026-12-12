@@ -1,0 +1,533 @@
+From a87db04ea76a0478e69b4380c9660f3e35d02a5e Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 16:12:11 +0100
+Subject: [PATCH] net/sched: sch_cake: keep short GSO
+ aggregates whole
+
+With split-gso, CAKE segments every GSO aggregate at enqueue. That is
+one skb_gso_segment() per aggregate, then a queue operation, a COBALT
+pass, a shaper step and a transmit per segment, and the device receives
+single frames even when it segments TCP itself. All segments of an
+aggregate share one flow, one host pair and one tin, so what splitting
+buys is the grain at which the flow is served and signalled, not a
+different share.
+
+Queue an aggregate unsplit when the time its bytes need at the tin's or
+the global shaper rate, whichever is slower, is at most 1/8 of the tin's
+COBALT target: 625 us with the default 5 ms, about 25 kB at 320 Mbit/s.
+For TCP and UDP aggregates cake_overhead() sums the overhead of every
+segment from gso_size, so the shaper and the flow's deficit are charged
+what the split packets would have been charged, and the rate and the
+shares between flows and hosts are unchanged. SCTP aggregates
+(GSO_BY_FRAGS), whose segments differ in size, are split as before; for
+them, and on a qdisc with no rate, the aggregate's overhead is not
+computed. The tin counts every segment as a packet. The decision is
+taken where the aggregate would be split, once its tin is known, and
+marked on the skb: only an aggregate queued whole is split later, so the
+tin's count stays right when split-gso is switched at runtime, and one
+queued under no-split-gso leaves whole as before.
+
+At dequeue the head aggregate leaves whole only while it is still short
+at the current rate and COBALT has nothing to signal for any of its
+segments: no BLUE probability, not dropping, and its sojourn plus its
+own wire time within the target. COBALT signals only in the dropping
+state and enters it only for a packet whose sojourn exceeds the target,
+which then holds for no segment; a drop schedule still decaying from an
+earlier episode decays with the time, not with the packets, so it does
+not change the verdict either. That judges the segments as if they left
+back to back; with other flows in the tin they would leave later, and a
+signal that one of them would have started lands on the flow's next
+packet instead. A bulk flow at a standing queue near the target carries
+such a schedule almost all the time, so also requiring none would split
+nearly every aggregate: in one 12 s download on the router, 16329 of
+133705 aggregates left whole with that test and 69969 of 130425 without
+it. Otherwise it is replaced by its segments first, with its enqueue
+time kept, and they are judged one at a time as before. The memory limit
+splits the same way, so that one segment is dropped and not the
+aggregate; drop_overlimit then counts the drops, not the change of the
+queue length, and the parents are told of the split apart from the
+drops, so that they count every drop.
+
+The aggregate is taken off its queue before it is segmented:
+skb_segment_list() returns a frame list's head as the first segment and
+links the others through its next pointer. The segments take its place
+in front of the packet that followed it. They are accounted by their own
+length, as at enqueue, so the backlog changes by their sum against the
+length the aggregate was queued with, and the split is refused where
+that would wrap the backlog. The autorate-ingress window keeps the
+length it counted when the aggregate arrived. The memory charge is moved
+from the aggregate to its segments in two steps, since the segments can
+carry less truesize than the GRO aggregate they came from. An aggregate
+that cannot be split stays at the head, counted as one packet, and is
+dropped by the path that wanted it split, with that path's counters: the
+memory limit's drop, or a drop at dequeue in place of COBALT's verdict.
+A frame list that fails half way has lost the segments it had cut, so it
+cannot be sent.
+
+The ACK filter does not run on a whole aggregate, as it does not run on
+segments split at enqueue.
+
+What differs: a flow's bytes of up to one aggregate leave in one step,
+at most target/8 ahead of where the shaper would have spread them, so a
+packet of another flow can wait that long behind it instead of one MTU.
+qlen counts a whole aggregate as one packet. Aggregates that need longer
+and everything on a qdisc with no rate are split as before, and
+no-split-gso is unchanged.
+
+On a Xiaomi AX3600 (IPQ8074, OpenWrt's 6.18 kernel), a TCP download
+shaped at 320 Mbit/s took 10.5 % and 9.9 % fewer cycles per received
+packet than with every aggregate split (69505 against 77660 and 62298
+against 69153, one run each on two test images, so only the ratio
+counts), with the probe's p99.9 delay rise at 1.8 and 4.3 ms against 3.0
+and 3.2 ms.
+
+[6.18: there is no qdisc_pkt_segs(), skb_cb pkt_segs, qstats_backlog_add(),
+ qdisc drop reason enum or qdisc_dequeue_drop(): test skb_is_gso(); count the
+ segments with cake_gso_segs(), split out of cake_overhead() together with
+ cake_gso_hdr_len(), which like qdisc_pkt_len_init() in net-next recomputes
+ them for an SKB_GSO_DODGY skb, whose gso_segs is 0; add to qstats.backlog
+ directly, use the skb drop reasons
+ (SKB_DROP_REASON_QDISC_DROP, _QDISC_OVERLIMIT, SKB_NOT_DROPPED_YET) with
+ tcf_set_drop_reason(), and free the segments cut at dequeue with
+ kfree_skb_reason(), as 6.18's cake_dequeue() frees its drops]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -288,6 +288,7 @@ enum {
+ struct cobalt_skb_cb {
+ 	ktime_t enqueue_time;
+ 	u32     adjusted_len;
++	bool    gso_whole;	/* queued unsplit under split-gso */
+ };
+ 
+ static u64 us_to_ns(u64 us)
+@@ -1409,6 +1410,54 @@ static u32 cake_calc_overhead(struct cak
+ 	return len;
+ }
+ 
++/* the header length of each segment of GSO @skb, borrowed from
++ * qdisc_pkt_len_init()
++ */
++static unsigned int cake_gso_hdr_len(const struct sk_buff *skb)
++{
++	const struct skb_shared_info *shinfo = skb_shinfo(skb);
++	unsigned int hdr_len;
++
++	if (!skb->encapsulation)
++		hdr_len = skb_transport_offset(skb);
++	else
++		hdr_len = skb_inner_transport_offset(skb);
++
++	/* + transport layer */
++	if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 |
++						SKB_GSO_TCPV6))) {
++		const struct tcphdr *th;
++		struct tcphdr _tcphdr;
++
++		th = skb_header_pointer(skb, hdr_len,
++					sizeof(_tcphdr), &_tcphdr);
++		if (likely(th))
++			hdr_len += __tcp_hdrlen(th);
++	} else {
++		struct udphdr _udphdr;
++
++		if (skb_header_pointer(skb, hdr_len,
++				       sizeof(_udphdr), &_udphdr))
++			hdr_len += sizeof(struct udphdr);
++	}
++
++	return hdr_len;
++}
++
++/* the segments of GSO @skb: an SKB_GSO_DODGY one comes from an untrusted
++ * source and has no gso_segs until it is segmented
++ */
++static u16 cake_gso_segs(const struct sk_buff *skb)
++{
++	const struct skb_shared_info *shinfo = skb_shinfo(skb);
++
++	if (unlikely(shinfo->gso_type & SKB_GSO_DODGY))
++		return DIV_ROUND_UP(skb->len - cake_gso_hdr_len(skb),
++				    shinfo->gso_size);
++
++	return shinfo->gso_segs;
++}
++
+ static u32 cake_overhead(struct cake_sched_data *q, const struct sk_buff *skb)
+ {
+ 	const struct skb_shared_info *shinfo = skb_shinfo(skb);
+@@ -1446,36 +1495,8 @@ static u32 cake_overhead(struct cake_sch
+ 		return adjlen;
+ 	}
+ 
+-	/* borrowed from qdisc_pkt_len_init() */
+-	if (!skb->encapsulation)
+-		hdr_len = skb_transport_offset(skb);
+-	else
+-		hdr_len = skb_inner_transport_offset(skb);
+-
+-	/* + transport layer */
+-	if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 |
+-						SKB_GSO_TCPV6))) {
+-		const struct tcphdr *th;
+-		struct tcphdr _tcphdr;
+-
+-		th = skb_header_pointer(skb, hdr_len,
+-					sizeof(_tcphdr), &_tcphdr);
+-		if (likely(th))
+-			hdr_len += __tcp_hdrlen(th);
+-	} else {
+-		struct udphdr _udphdr;
+-
+-		if (skb_header_pointer(skb, hdr_len,
+-				       sizeof(_udphdr), &_udphdr))
+-			hdr_len += sizeof(struct udphdr);
+-	}
+-
+-	if (unlikely(shinfo->gso_type & SKB_GSO_DODGY))
+-		segs = DIV_ROUND_UP(skb->len - hdr_len,
+-				    shinfo->gso_size);
+-	else
+-		segs = shinfo->gso_segs;
+-
++	hdr_len = cake_gso_hdr_len(skb);
++	segs = cake_gso_segs(skb);
+ 	len = shinfo->gso_size + hdr_len;
+ 	last_len = skb->len - shinfo->gso_size * (segs - 1);
+ 
+@@ -1588,7 +1609,188 @@ static int cake_advance_shaper(struct ca
+ 	return len;
+ }
+ 
+-static unsigned int cake_drop(struct Qdisc *sch, struct sk_buff **to_free)
++/* A GSO aggregate may stay whole in a flow queue while the time its bytes
++ * need on the wire is small against the tin's target. Splitting it costs a
++ * segmentation, a queue operation and a shaper step per segment, and hands
++ * the device single frames. The aggregate is charged to the shaper and to the
++ * flow's deficit with the overhead of every segment it carries, so the rate
++ * and the shares between flows are those of the split packets. What changes
++ * is the grain: the flow's bytes leave in one step, at most 1/8 of the AQM
++ * target ahead of where the shaper would have spread them. Without a rate
++ * there is no wire time to bound, so those aggregates are split.
++ */
++#define CAKE_GSO_WHOLE_SHIFT	3
++
++/* the time @adjlen bytes take at the slower of the tin's and the global rate */
++static u64 cake_wire_ns(const struct cake_sched_data *q,
++			const struct cake_tin_data *b, u32 adjlen)
++{
++	return max(((u64)adjlen * q->rate_ns) >> q->rate_shft,
++		   ((u64)adjlen * b->tin_rate_ns) >> b->tin_rate_shft);
++}
++
++static bool cake_gso_keep_whole(const struct cake_sched_data *q,
++				const struct cake_tin_data *b, u32 adjlen)
++{
++	if (!q->rate_ns)
++		return false;
++
++	return cake_wire_ns(q, b, adjlen) <=
++	       b->cparams.target >> CAKE_GSO_WHOLE_SHIFT;
++}
++
++/* Whether the whole aggregate @skb at the head of @flow may leave as one
++ * packet now: it is still short at the current rate, and COBALT would have
++ * nothing to signal for any of its segments if they left back to back. That
++ * holds with no BLUE probability, outside the dropping state, and when even
++ * its last byte, sent behind all the others, leaves within the target: no
++ * segment is then over the target, so none enters the dropping state, and a
++ * drop schedule still decaying from an earlier one (a non-zero count) decays
++ * with the time alone. With other flows in the tin the segments would leave
++ * later than back to back, and a signal that one of them would have started
++ * lands on the flow's next packet instead.
++ */
++static bool cake_gso_dequeue_whole(const struct cake_sched_data *q,
++				   const struct cake_tin_data *b,
++				   const struct cake_flow *flow, ktime_t now,
++				   const struct sk_buff *skb)
++{
++	const struct cobalt_vars *vars = &flow->cvars;
++	u32 adjlen = get_cobalt_cb(skb)->adjusted_len;
++	u64 sojourn;
++
++	if (vars->p_drop || vars->dropping ||
++	    !cake_gso_keep_whole(q, b, adjlen))
++		return false;
++
++	sojourn = ktime_to_ns(ktime_sub(now, cobalt_get_enqueue_time(skb)));
++	return sojourn + cake_wire_ns(q, b, adjlen) <= b->cparams.target;
++}
++
++/* Replace the aggregate at the head of flow @idx by its segments, so that the
++ * queue is what splitting at enqueue would have left: each segment with its
++ * own length and overhead, the enqueue time of the aggregate, and the backlog,
++ * memory and byte counts of the segments. The autorate window keeps the length
++ * the aggregate was counted with when it arrived. The tin's packet count
++ * already holds every segment, since only an aggregate queued whole under
++ * split-gso is split here. @notify tells the parents about the change;
++ * cake_drop() passes false and adds the growth to the counts its caller
++ * reports apart from the drops, and its @to_free, where cake_dequeue() passes
++ * NULL.
++ *
++ * Returns the number of packets added to the queue, or -1 when the aggregate
++ * could not be split: it is then left at the head, charged its current
++ * truesize and counted as one packet, for the caller to drop through its own
++ * drop path, with the reason in @reason when that is not NULL. That happens
++ * when the segmentation fails, since a frame list that fails half way has lost
++ * the segments it had cut, and when the segments would account more than the
++ * backlog can hold: they are counted by their own length, which a size table
++ * can make larger than the length the aggregate was queued with.
++ *
++ * The aggregate leaves the queue before it is segmented: skb_segment_list()
++ * returns the aggregate itself as the first segment and links the others
++ * through its next pointer, so the packet behind it is kept here, and the
++ * memory it was charged at enqueue too, which the segmentation may change.
++ */
++static int cake_split_head(struct cake_sched_data *q, struct Qdisc *sch,
++			   struct cake_tin_data *b, u32 idx, bool notify,
++			   struct sk_buff **to_free,
++			   enum skb_drop_reason *reason)
++{
++	struct cake_flow *flow = &b->flows[idx];
++	struct sk_buff *skb = flow->head, *next = skb->next;
++	struct sk_buff *segs, *seg, *nskb, *last = NULL;
++	netdev_features_t features = netif_skb_features(skb);
++	ktime_t enqueue_time = cobalt_get_enqueue_time(skb);
++	unsigned int truesize = skb->truesize, segsize = 0;
++	u32 len = qdisc_pkt_len(skb), numsegs = 0;
++	u16 queued = cake_gso_segs(skb);
++	enum skb_drop_reason why;
++	u64 slen = 0;
++	s64 dlen;
++
++	skb_mark_not_on_list(skb);
++	segs = skb_gso_segment(skb, features & ~NETIF_F_GSO_MASK);
++	if (IS_ERR_OR_NULL(segs)) {
++		why = SKB_DROP_REASON_QDISC_DROP;
++		goto unsplit;
++	}
++
++	skb_list_walk_safe(segs, seg, nskb) {
++		numsegs++;
++		slen += seg->len;
++		segsize += seg->truesize;
++		last = seg;
++	}
++
++	if (unlikely((u64)READ_ONCE(sch->qstats.backlog) + slen >
++		     (u64)U32_MAX + len)) {
++		qdisc_qstats_overlimit(sch);
++		why = SKB_DROP_REASON_QDISC_OVERLIMIT;
++		/* @skb stays, as the first segment of a frame list */
++		skb_list_walk_safe(segs, seg, nskb) {
++			if (seg == skb)
++				continue;
++			skb_mark_not_on_list(seg);
++			if (to_free) {
++				tcf_set_drop_reason(seg, why);
++				__qdisc_drop(seg, to_free);
++			} else {
++				kfree_skb_reason(seg, why);
++			}
++		}
++		/* the reference skb_segment_list() took on it */
++		if (segs == skb)
++			consume_skb(skb);
++		goto unsplit;
++	}
++
++	skb_list_walk_safe(segs, seg, nskb) {
++		qdisc_skb_cb(seg)->pkt_len = seg->len;
++		cobalt_set_enqueue_time(seg, enqueue_time);
++		get_cobalt_cb(seg)->adjusted_len = cake_overhead(q, seg);
++		get_cobalt_cb(seg)->gso_whole = false;
++	}
++
++	/* the list ends at the packet behind the aggregate */
++	last->next = next;
++	WRITE_ONCE(flow->head, segs);
++	if (flow->tail == skb)
++		flow->tail = last;
++
++	dlen = (s64)slen - len;
++	WRITE_ONCE(sch->q.qlen, sch->q.qlen + numsegs - 1);
++	sch->qstats.backlog += dlen;
++	WRITE_ONCE(b->backlogs[idx], b->backlogs[idx] + dlen);
++	WRITE_ONCE(b->tin_backlog, b->tin_backlog + dlen);
++	WRITE_ONCE(b->bytes, b->bytes + dlen);
++	/* the segments can carry less truesize than the aggregate */
++	q->buffer_used -= truesize;
++	q->buffer_used += segsize;
++	if (q->overflow_timeout)
++		cake_heapify_up(q, b->overflow_idx[idx]);
++	if (notify)
++		qdisc_tree_reduce_backlog(sch, 1 - numsegs, -dlen);
++
++	/* the aggregate, or the reference skb_segment_list() took on it */
++	consume_skb(skb);
++	return numsegs - 1;
++
++unsplit:
++	/* the drop paths uncharge the skb's own truesize */
++	q->buffer_used -= truesize;
++	q->buffer_used += skb->truesize;
++	/* the tin counted each segment; one skb is dropped in their place */
++	WRITE_ONCE(b->packets, b->packets - (queued - 1));
++	skb->next = next;
++	if (reason)
++		*reason = why;
++	return -1;
++}
++
++/* @grown, @grown_bytes: what splitting an aggregate added to the queue */
++static unsigned int cake_drop(struct Qdisc *sch, struct sk_buff **to_free,
++			      unsigned int *grown, s64 *grown_bytes)
+ {
+ 	struct cake_sched_data *q = qdisc_priv(sch);
+ 	ktime_t now = ktime_get();
+@@ -1613,6 +1815,18 @@ static unsigned int cake_drop(struct Qdi
+ 
+ 	b = &q->tins[tin];
+ 	flow = &b->flows[idx];
++	/* drop one segment, as with split packets, not the whole aggregate */
++	if (flow->head && get_cobalt_cb(flow->head)->gso_whole) {
++		u32 backlog = sch->qstats.backlog;
++		int added = cake_split_head(q, sch, b, idx, false, to_free,
++					    NULL);
++
++		/* else the aggregate is dropped below */
++		if (added > 0) {
++			*grown += added;
++			*grown_bytes += (s64)sch->qstats.backlog - backlog;
++		}
++	}
+ 	skb = dequeue_head(flow);
+ 	if (unlikely(!skb)) {
+ 		/* heap has gone wrong, rebuild it next time */
+@@ -1795,9 +2009,12 @@ static s32 cake_enqueue(struct sk_buff *
+ 	int len = qdisc_pkt_len(skb), ret;
+ 	struct sk_buff *ack = NULL;
+ 	ktime_t now = ktime_get();
++	bool same_flow = false, whole = false;
+ 	struct cake_tin_data *b;
+ 	struct cake_flow *flow;
+-	bool same_flow = false;
++	unsigned int grown = 0;
++	s64 grown_bytes = 0;
++	u32 adjlen = 0;
+ 
+ 	/* choose flow to insert into */
+ 	idx = cake_classify(sch, &b, skb, q->config->flow_mode, &ret);
+@@ -1835,7 +2052,16 @@ static s32 cake_enqueue(struct sk_buff *
+ 	if (unlikely(len > b->max_skblen))
+ 		b->max_skblen = len;
+ 
+-	if (skb_is_gso(skb) && q->config->rate_flags & CAKE_FLAG_SPLIT_GSO) {
++	/* no rate: nothing to bound; SCTP (GSO_BY_FRAGS) is split as before */
++	if (skb_is_gso(skb) &&
++	    q->config->rate_flags & CAKE_FLAG_SPLIT_GSO && q->rate_ns &&
++	    skb_shinfo(skb)->gso_size != GSO_BY_FRAGS) {
++		adjlen = cake_overhead(q, skb);
++		whole = cake_gso_keep_whole(q, b, adjlen);
++	}
++
++	if (skb_is_gso(skb) && !whole &&
++	    q->config->rate_flags & CAKE_FLAG_SPLIT_GSO) {
+ 		struct sk_buff *segs, *nskb;
+ 		netdev_features_t features = netif_skb_features(skb);
+ 		unsigned int slen = 0, numsegs = 0;
+@@ -1850,6 +2076,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 			cobalt_set_enqueue_time(segs, now);
+ 			get_cobalt_cb(segs)->adjusted_len = cake_overhead(q,
+ 									  segs);
++			get_cobalt_cb(segs)->gso_whole = false;
+ 			flow_queue_add(flow, segs);
+ 
+ 			sch->q.qlen++;
+@@ -1873,10 +2100,13 @@ static s32 cake_enqueue(struct sk_buff *
+ 		int ack_pkt_len = 0;
+ 
+ 		cobalt_set_enqueue_time(skb, now);
+-		get_cobalt_cb(skb)->adjusted_len = cake_overhead(q, skb);
++		get_cobalt_cb(skb)->adjusted_len = whole ? adjlen :
++						   cake_overhead(q, skb);
++		get_cobalt_cb(skb)->gso_whole = whole;
+ 		flow_queue_add(flow, skb);
+ 
+-		if (q->config->ack_filter)
++		/* the filter does not run on segments split above either */
++		if (q->config->ack_filter && !whole)
+ 			ack = cake_ack_filter(q, flow);
+ 
+ 		if (ack) {
+@@ -1896,7 +2126,8 @@ static s32 cake_enqueue(struct sk_buff *
+ 		}
+ 
+ 		/* stats */
+-		WRITE_ONCE(b->packets, b->packets + 1);
++		WRITE_ONCE(b->packets, b->packets +
++			   (whole ? cake_gso_segs(skb) : 1));
+ 		b->bytes	    += len - ack_pkt_len;
+ 		b->backlogs[idx]    += len - ack_pkt_len;
+ 		b->tin_backlog      += len - ack_pkt_len;
+@@ -1983,7 +2214,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 	prev_backlog = sch->qstats.backlog;
+ 
+ 	while (q->buffer_used > q->buffer_limit) {
+-		drop_id = cake_drop(sch, to_free);
++		drop_id = cake_drop(sch, to_free, &grown, &grown_bytes);
+ 		if ((drop_id >> 16) == tin &&
+ 		    (drop_id & 0xFFFF) == idx)
+ 			same_flow = true;
+@@ -1991,6 +2222,14 @@ static s32 cake_enqueue(struct sk_buff *
+ 
+ 	prev_qlen -= sch->q.qlen;
+ 	prev_backlog -= sch->qstats.backlog;
++	/* the parents learn of the splits apart from the drops, which are
++	 * then the change of the queue with the growth added back
++	 */
++	if (grown) {
++		qdisc_tree_reduce_backlog(sch, -(int)grown, -(int)grown_bytes);
++		prev_qlen += grown;
++		prev_backlog += (u32)grown_bytes;
++	}
+ 	b->drop_overlimit += prev_qlen;
+ 
+ 	if (same_flow) {
+@@ -2212,6 +2451,14 @@ retry:
+ 
+ 	/* Retrieve a packet via the AQM */
+ 	while (1) {
++		enum skb_drop_reason unsplit = SKB_NOT_DROPPED_YET;
++
++		/* an aggregate that COBALT may act on is judged per segment */
++		if (flow->head && get_cobalt_cb(flow->head)->gso_whole &&
++		    !cake_gso_dequeue_whole(q, b, flow, now, flow->head))
++			cake_split_head(q, sch, b, q->cur_flow, true, NULL,
++					&unsplit);
++
+ 		skb = cake_dequeue_one(sch);
+ 		if (!skb) {
+ 			/* this queue was actually empty */
+@@ -2257,6 +2504,12 @@ retry:
+ 			goto begin;
+ 		}
+ 
++		/* an aggregate that could not be split is not sent */
++		if (unsplit) {
++			reason = unsplit;
++			goto drop_skb;
++		}
++
+ 		reason = cobalt_should_drop(&flow->cvars, &b->cparams, now, skb,
+ 					    (b->bulk_flow_count *
+ 					     !!(q->config->rate_flags &
+@@ -2265,6 +2518,7 @@ retry:
+ 		if (reason == SKB_NOT_DROPPED_YET || !flow->head)
+ 			break;
+ 
++drop_skb:
+ 		/* drop this packet, get another one */
+ 		if (q->config->rate_flags & CAKE_FLAG_INGRESS) {
+ 			len = cake_advance_shaper(q, b, skb,
