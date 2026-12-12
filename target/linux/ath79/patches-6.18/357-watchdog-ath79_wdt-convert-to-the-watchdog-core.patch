@@ -154,20 +154,20 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	/*
  	 * Updating the TIMER register requires a few microseconds
-@@ -97,202 +93,80 @@ static inline void ath79_wdt_enable(void)
+@@ -97,202 +93,80 @@ static inline void ath79_wdt_enable(void
  	 */
  	udelay(2);
  
 -	ath79_wdt_wr(WDOG_REG_CTRL, WDOG_CTRL_ACTION_FCR);
--	/* flush write */
++	ath79_wdt_wr(wdt, WDOG_REG_CTRL, WDOG_CTRL_ACTION_FCR);
+ 	/* flush write */
 -	ath79_wdt_rr(WDOG_REG_CTRL);
 -}
 -
 -static inline void ath79_wdt_disable(void)
 -{
 -	ath79_wdt_wr(WDOG_REG_CTRL, WDOG_CTRL_ACTION_NONE);
-+	ath79_wdt_wr(wdt, WDOG_REG_CTRL, WDOG_CTRL_ACTION_FCR);
- 	/* flush write */
+-	/* flush write */
 -	ath79_wdt_rr(WDOG_REG_CTRL);
 -}
 -
@@ -184,27 +184,27 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  }
  
 -static int ath79_wdt_open(struct inode *inode, struct file *file)
-+static int ath79_wdt_stop(struct watchdog_device *wdd)
- {
+-{
 -	if (test_and_set_bit(WDT_FLAGS_BUSY, &wdt_flags))
 -		return -EBUSY;
 -
 -	clear_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags);
 -	ath79_wdt_enable();
-+	struct ath79_wdt *wdt = watchdog_get_drvdata(wdd);
- 
+-
 -	return stream_open(inode, file);
 -}
 -
 -static int ath79_wdt_release(struct inode *inode, struct file *file)
--{
++static int ath79_wdt_stop(struct watchdog_device *wdd)
+ {
 -	if (test_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags))
 -		ath79_wdt_disable();
 -	else {
 -		pr_crit("device closed unexpectedly, watchdog timer will not stop!\n");
 -		ath79_wdt_keepalive();
 -	}
--
++	struct ath79_wdt *wdt = watchdog_get_drvdata(wdd);
+ 
 -	clear_bit(WDT_FLAGS_BUSY, &wdt_flags);
 -	clear_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags);
 +	ath79_wdt_wr(wdt, WDOG_REG_CTRL, WDOG_CTRL_ACTION_NONE);
@@ -323,23 +323,25 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +	struct clk *clk;
  	u32 ctrl;
 -	int err;
- 
+-
 -	if (wdt_base)
 -		return -EBUSY;
-+	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
-+	if (!wdt)
-+		return -ENOMEM;
- 
+-
 -	wdt_base = devm_platform_ioremap_resource(pdev, 0);
 -	if (IS_ERR(wdt_base))
 -		return PTR_ERR(wdt_base);
-+	wdt->base = devm_platform_ioremap_resource(pdev, 0);
-+	if (IS_ERR(wdt->base))
-+		return PTR_ERR(wdt->base);
  
 -	wdt_clk = devm_clk_get_enabled(&pdev->dev, "wdt");
 -	if (IS_ERR(wdt_clk))
 -		return PTR_ERR(wdt_clk);
++	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
++	if (!wdt)
++		return -ENOMEM;
++
++	wdt->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(wdt->base))
++		return PTR_ERR(wdt->base);
++
 +	clk = devm_clk_get_enabled(dev, "wdt");
 +	if (IS_ERR(clk))
 +		return PTR_ERR(clk);
@@ -357,26 +359,28 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 -			"timeout value must be 0 < timeout < %d, using %d\n",
 -			max_timeout, timeout);
 -	}
-+	wdt->wdd.info = &ath79_wdt_info;
-+	wdt->wdd.ops = &ath79_wdt_ops;
-+	wdt->wdd.parent = dev;
-+	wdt->wdd.min_timeout = 1;
-+	wdt->wdd.max_hw_heartbeat_ms = div_u64(U32_MAX * 1000ULL, wdt->freq);
-+	wdt->wdd.timeout = WDT_TIMEOUT;
- 
+-
 -	ctrl = ath79_wdt_rr(WDOG_REG_CTRL);
 -	boot_status = (ctrl & WDOG_CTRL_LAST_RESET) ? WDIOF_CARDRESET : 0;
-+	watchdog_set_drvdata(&wdt->wdd, wdt);
-+	watchdog_init_timeout(&wdt->wdd, timeout, dev);
-+	watchdog_set_nowayout(&wdt->wdd, nowayout);
-+	watchdog_stop_on_reboot(&wdt->wdd);
- 
+-
 -	err = misc_register(&ath79_wdt_miscdev);
 -	if (err) {
 -		dev_err(&pdev->dev,
 -			"unable to register misc device, err=%d\n", err);
 -		return err;
 -	}
++	wdt->wdd.info = &ath79_wdt_info;
++	wdt->wdd.ops = &ath79_wdt_ops;
++	wdt->wdd.parent = dev;
++	wdt->wdd.min_timeout = 1;
++	wdt->wdd.max_hw_heartbeat_ms = div_u64(U32_MAX * 1000ULL, wdt->freq);
++	wdt->wdd.timeout = WDT_TIMEOUT;
++
++	watchdog_set_drvdata(&wdt->wdd, wdt);
++	watchdog_init_timeout(&wdt->wdd, timeout, dev);
++	watchdog_set_nowayout(&wdt->wdd, nowayout);
++	watchdog_stop_on_reboot(&wdt->wdd);
++
 +	ctrl = ath79_wdt_rr(wdt, WDOG_REG_CTRL);
 +	if (ctrl & WDOG_CTRL_LAST_RESET)
 +		wdt->wdd.bootstatus = WDIOF_CARDRESET;
@@ -398,7 +402,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  }
  
  static const struct of_device_id ath79_wdt_match[] = {
-@@ -303,8 +177,6 @@ MODULE_DEVICE_TABLE(of, ath79_wdt_match);
+@@ -303,8 +177,6 @@ MODULE_DEVICE_TABLE(of, ath79_wdt_match)
  
  static struct platform_driver ath79_wdt_driver = {
  	.probe		= ath79_wdt_probe,
