@@ -8,14 +8,14 @@ PKG_LICENSE_FILES:=
 
 PKG_SOURCE_URL:=https://github.com/greearb/ath10k-ct.git
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_DATE:=2026-07-31
-PKG_SOURCE_VERSION:=fcbdb70debc261f9df6734bbb76d81cdc88e0e26
-PKG_MIRROR_HASH:=3bfcb2c8bc08902b95de16593b9d757e8c48f8891bd8ecd0934af14789294f37
+PKG_SOURCE_DATE:=2026-12-11
+PKG_SOURCE_VERSION:=ef1f51b0117ff87aecae81f08dd840692d65c2d0
+PKG_MIRROR_HASH:=6b7fb6ec7b43251afc00ce98b8331ef83f48db9aff83ebb9d321dcc4ed597194
 
-# Build the 7.2 ath10k-ct driver version.
+# Build the 7.4 ath10k-ct driver version.
 # Probably this should match as closely as
 # possible to whatever mac80211 backports version is being used.
-CT_KVER="-7.2"
+CT_KVER="-7.4"
 
 PKG_MAINTAINER:=Ben Greear <greearb@candelatech.com>
 PKG_BUILD_PARALLEL:=1
