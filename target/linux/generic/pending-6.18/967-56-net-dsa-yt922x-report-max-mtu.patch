@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mattheus Happe <mail@tioan.org>
+Subject: [PATCH] net: dsa: yt922x: report the maximum MTU
+
+The YT922x switch ops have no .port_max_mtu, so DSA caps the user ports
+at ETH_DATA_LEN. That rules out RFC 4638 (PPPoE with MTU 1500 needs 1508
+on the underlying port) on boards such as the GL.iNet GL-BE14000.
+
+The frame size limit is not per port on the YT922x: the GMACs share one
+field in GMAC_GLOBAL1, each XGMAC has its own in XGMAC_WATCHDOG_CTRL,
+and JUMBO_CTRL holds a global value. Register layout taken from
+Motorcomm's yt92xx SDK (yt_port.c, yt_reg_922x.h) as posted by Kyle Switch:
+https://patchwork.kernel.org/patch/14629267/
+
+Read the values the chip comes up with at setup, log them, and report the
+smallest one minus header, FCS and tag as the maximum MTU. Nothing is
+written, so the forwarding behaviour does not change.
+
+Signed-off-by: Mattheus Happe <mail@tioan.org>
+---
+--- a/drivers/net/dsa/yt921x.c
++++ b/drivers/net/dsa/yt921x.c
+@@ -6212,6 +6212,26 @@ static const struct phylink_mac_ops yt92
+ 	.mac_config	= yt922x_phylink_mac_config,
+ };
+ 
++static int
++yt922x_dsa_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
++{
++	/* Nothing to program: the limit is shared by all ports and
++	 * yt922x_dsa_port_max_mtu() keeps new_mtu within it.
++	 */
++	return 0;
++}
++
++static int yt922x_dsa_port_max_mtu(struct dsa_switch *ds, int port)
++{
++	struct yt921x_priv *priv = to_yt921x_priv(ds);
++
++	/* Only called for user ports; the conduit carries the larger 8 byte
++	 * tag at worst.
++	 */
++	return priv->yt922x_frame_size - ETH_HLEN - ETH_FCS_LEN -
++	       YT921X_TAG_LEN;
++}
++
+ static enum dsa_tag_protocol
+ yt922x_dsa_get_tag_protocol(struct dsa_switch *ds, int port,
+ 			    enum dsa_tag_protocol m)
+@@ -6389,6 +6409,55 @@ static int yt922x_chip_setup_dsa(struct
+ 	return 0;
+ }
+ 
++/* The frame size limit is not per port on the YT922x: the GMACs share one
++ * field in GMAC_GLOBAL1, each XGMAC has its own, and JUMBO_CTRL holds a
++ * global value as well. Keep the values the chip comes up with and take
++ * the smallest one as the limit for every port.
++ */
++static int yt922x_frame_size_read(struct yt921x_priv *priv)
++{
++	struct device *dev = to_device(priv);
++	u32 gmac, jumbo, xgmac;
++	u32 size;
++	int res;
++
++	res = yt921x_reg_read(priv, YT922X_GMAC_GLOBAL1, &gmac);
++	if (res)
++		return res;
++	res = yt921x_reg_read(priv, YT922X_JUMBO_CTRL, &jumbo);
++	if (res)
++		return res;
++
++	size = FIELD_GET(YT922X_GMAC_FRAME_SIZE_M, gmac);
++	if (jumbo && jumbo < size)
++		size = jumbo;
++
++	for (int i = 0; i < YT922X_XGMAC_NUM; i++) {
++		u32 xsize = YT922X_FRAME_SIZE_DEFAULT;
++
++		res = yt921x_reg_read(priv, YT922X_XGMAC_WATCHDOG_CTRL(i),
++				      &xgmac);
++		if (res)
++			return res;
++		if (xgmac & YT922X_XGMAC_JUMBO_EN)
++			xsize = (FIELD_GET(YT922X_XGMAC_JUMBO_KB_M, xgmac) + 2) *
++				1024;
++		dev_info(dev, "xgmac%d watchdog ctrl %#x: frame size %u\n", i,
++			 xgmac, xsize);
++		if (xsize < size)
++			size = xsize;
++	}
++
++	if (size < YT922X_FRAME_SIZE_DEFAULT)
++		size = YT922X_FRAME_SIZE_DEFAULT;
++
++	dev_info(dev, "gmac global1 %#x, jumbo ctrl %#x: frame size %u\n",
++		 gmac, jumbo, size);
++	priv->yt922x_frame_size = size;
++
++	return 0;
++}
++
+ static int yt922x_chip_setup(struct yt921x_priv *priv)
+ {
+ 	u32 ctrl;
+@@ -6403,6 +6472,10 @@ static int yt922x_chip_setup(struct yt92
+ 	if (res)
+ 		return res;
+ 
++	res = yt922x_frame_size_read(priv);
++	if (res)
++		return res;
++
+ 	return 0;
+ }
+ 
+@@ -7608,6 +7681,8 @@ static const struct dsa_switch_ops yt922
+ 	.change_tag_protocol	= yt922x_dsa_change_tag_protocol,
+ 	.connect_tag_protocol	= yt922x_dsa_connect_tag_protocol,
+ 	.phylink_get_caps	= yt922x_dsa_phylink_get_caps,
++	.port_change_mtu	= yt922x_dsa_port_change_mtu,
++	.port_max_mtu		= yt922x_dsa_port_max_mtu,
+ 	.port_setup		= yt922x_dsa_port_setup,
+ 	/* chip */
+ 	.setup			= yt922x_dsa_setup,
+--- a/drivers/net/dsa/yt921x.h
++++ b/drivers/net/dsa/yt921x.h
+@@ -920,6 +920,16 @@ enum yt921x_fdb_entry_status {
+ #define YT922X_CPU_COPY			0x181100
+ #define  YT922X_CPU_COPY_TO_INT_CPU		BIT(1)
+ #define  YT922X_CPU_COPY_TO_EXT_CPU		BIT(0)
++/* Frame size limits, from Motorcomm's yt92xx SDK (yt_port.c, yt_reg_922x.h) */
++#define YT922X_GMAC_GLOBAL1		0x80580
++#define  YT922X_GMAC_FRAME_SIZE_M		GENMASK(31, 18)
++#define YT922X_XGMAC_WATCHDOG_CTRL(n)	(0xd0008 + 0x800 * (n))
++#define  YT922X_XGMAC_JUMBO_EN			BIT(4)
++#define  YT922X_XGMAC_JUMBO_KB_M		GENMASK(3, 0)	/* size / 1024 - 2 */
++#define YT922X_JUMBO_CTRL		0x210228
++#define YT922X_XGMAC_NUM		2
++#define YT922X_FRAME_SIZE_DEFAULT	(ETH_FRAME_LEN + ETH_FCS_LEN)
++
+ #define YT922X_CPU_TAG_RX_CTRL		0x80504
+ #define  YT922X_CPU_TAG_RX_MODE			BIT(0)
+ #define YT922X_CPU_TAG_TX_CTRL		0x100710
+@@ -1093,6 +1103,8 @@ struct yt921x_priv {
+ 	struct yt921x_port ports[YT921X_PORT_NUM];
+ 	bool cpu_mac_stopping;
+ 	bool yt922x_bridge_broken;
++	/* largest frame all YT922x MACs accept, read at setup */
++	u16 yt922x_frame_size;
+ 
+ 	u16 eee_ports_mask;
+ 
