@@ -537,8 +537,11 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 		return 0;
 
 	priv->r->vlan_tables_read(vid, &info);
-	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br))
+	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br)) {
+		dev_dbg_ratelimited(priv->dev, "%s: skip VLAN %u MAC %pM due to bridge overlap\n",
+				    br->name, vid, addr);
 		return 0;
+	}
 
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
@@ -579,6 +582,34 @@ static void otto_fdb_vlan_macs_prune(struct otto_dsa_priv *priv)
 	}
 }
 
+/* RTNL keeps the port list and bridge associations stable for the scan. */
+static bool otto_fdb_first_bridge_port(struct dsa_switch *ds,
+				       struct dsa_port *first, struct net_device *br)
+{
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		if (dsa_port_bridge_dev_get(dp) == br)
+			return dp == first;
+	}
+
+	return false;
+}
+
+static bool otto_fdb_bridge_has_vid(struct dsa_switch *ds, struct net_device *br, u16 vid)
+{
+	struct bridge_vlan_info info;
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		if (dsa_port_bridge_dev_get(dp) == br &&
+		    !br_vlan_get_info(dsa_port_to_bridge_port(dp), vid, &info))
+			return true;
+	}
+
+	return false;
+}
+
 static void otto_fdb_vlan_macs_work(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
@@ -594,7 +625,9 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	mutex_lock(&priv->reg_mutex);
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		br = dsa_port_bridge_dev_get(dp);
-		if (!br || !br_vlan_enabled(br) || br_vlan_get_proto(br, &proto))
+		if (!br || !br_vlan_enabled(br) ||
+		    !otto_fdb_first_bridge_port(priv->ds, dp, br) ||
+		    br_vlan_get_proto(br, &proto))
 			continue;
 
 		netdev_for_each_upper_dev_rcu(br, upper, iter) {
@@ -606,7 +639,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 			vid = vlan_dev_vlan_id(upper);
 			if (!vid || br_vlan_get_info(br, vid, &info) ||
 			    !(info.flags & BRIDGE_VLAN_INFO_BRENTRY) ||
-			    br_vlan_get_info(dsa_port_to_bridge_port(dp), vid, &info))
+			    !otto_fdb_bridge_has_vid(priv->ds, br, vid))
 				continue;
 
 			err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid);
