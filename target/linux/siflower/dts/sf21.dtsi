@@ -331,6 +331,21 @@
 			#clock-cells = <1>;
 		};
 
+		pwmrst: reset-controller@0ce09400 {
+			compatible = "siflower,sf19a2890-periph-reset";
+			reg = <0x0 0x0ce09400 0x0 0x4>;
+			#reset-cells = <1>;
+			siflower,reset-masks = <0x1>;
+		};
+
+		pwmclk: clock-controller@0ce09404 {
+			compatible = "siflower,sf19a2890-periph-clk";
+			reg = <0x0 0x0ce09404 0x0 0x4>;
+			clocks = <&topcrm CLK_APB>;
+			clock-output-names = "pwm";
+			#clock-cells = <1>;
+		};
+
 		timerst: reset-controller@0ce09800 {
 			compatible = "siflower,sf19a2890-periph-reset";
 			reg = <0x0 0x0ce09800 0x0 0x4>;
@@ -659,6 +674,34 @@
 			status = "disabled";
 		};
 
+		pwm0: pwm@c500000 {
+			compatible = "siflower,sf21-pwm";
+			reg = <0x0 0xc500000 0x0 0x1000>;
+			interrupts = <52 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pwmclk 0>;
+			clock-names = "timers";
+			resets = <&pwmrst 0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pwm0_pins>;
+			samsung,pwm-outputs = <0>;
+			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
+		pwm1: pwm@c501000 {
+			compatible = "siflower,sf21-pwm";
+			reg = <0x0 0xc501000 0x0 0x1000>;
+			interrupts = <53 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pwmclk 0>;
+			clock-names = "timers";
+			resets = <&pwmrst 0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pwm1_pins>;
+			samsung,pwm-outputs = <0>;
+			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
 		ethsys: syscon@ce01800 {
 			compatible = "siflower,ethsys", "syscon";
 			reg = <0x0 0xce01800 0x0 0x800>;
@@ -781,6 +824,18 @@
 				pinctrl-single,pins = <
 					I2C1_DAT	FUNC_MODE0
 					I2C1_CLK	FUNC_MODE0
+				>;
+			};
+
+			pwm0_pins: pwm0_pins {
+				pinctrl-single,pins = <
+					PWM0		FUNC_MODE0
+				>;
+			};
+
+			pwm1_pins: pwm1_pins {
+				pinctrl-single,pins = <
+					PWM1		FUNC_MODE0
 				>;
 			};
 
