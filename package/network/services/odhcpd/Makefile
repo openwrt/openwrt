@@ -57,6 +57,7 @@ define Package/odhcpd-ipv6only
   TITLE:=OpenWrt DHCPv6/NDP/RA server (without DHCPv4)
   VARIANT:=ipv6only
   DEFAULT_VARIANT:=1
+  CONFLICTS:=odhcpd
   DEPENDS+=@IPV6
 endef
 
