@@ -550,6 +550,60 @@ endef
 
 $(eval $(call KernelPackage,crypto-hw-talitos))
 
+
+define KernelPackage/crypto-hw-caam
+  TITLE:=Freescale CAAM (SEC 4.x) crypto driver
+  DEPENDS:=@(TARGET_mpc85xx||TARGET_layerscape) +kmod-crypto-manager \
+	+kmod-crypto-hash +kmod-crypto-authenc +kmod-crypto-des \
+	+kmod-crypto-engine +kmod-random-core
+  KCONFIG:= \
+	CONFIG_CRYPTO_HW=y \
+	CONFIG_CRYPTO_DEV_FSL_CAAM \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_DEBUG=n \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_JR \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_RINGSIZE=9 \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_INTC=n \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_CRYPTO_API=y \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_AHASH_API=y \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_PKC_API=y \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_RNG_API=y \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_RNG_TEST=n \
+	CONFIG_CRYPTO_DEV_FSL_CAAM_PRNG_API=n
+  FILES:= \
+	$(LINUX_DIR)/drivers/crypto/caam/caam.ko \
+	$(LINUX_DIR)/drivers/crypto/caam/caam_jr.ko \
+	$(LINUX_DIR)/drivers/crypto/caam/caamalg_desc.ko \
+	$(LINUX_DIR)/drivers/crypto/caam/caamhash_desc.ko \
+	$(LINUX_DIR)/drivers/crypto/caam/error.ko
+  AUTOLOAD:=$(call AutoLoad,09,error caam caamalg_desc caamhash_desc caam_jr,1)
+  $(call AddDepends/crypto)
+endef
+
+define KernelPackage/crypto-hw-caam/description
+  Freescale's Cryptographic Accelerator and Assurance Module (CAAM/SEC4),
+  found on P1010 and other QorIQ SoCs.
+endef
+
+$(eval $(call KernelPackage,crypto-hw-caam))
+
+
+define KernelPackage/crypto-aes-ppc-spe
+  TITLE:=AES cipher (PPC SPE)
+  DEPENDS:=@TARGET_mpc85xx +kmod-crypto-manager
+  KCONFIG:=CONFIG_CRYPTO_AES_PPC_SPE
+  FILES:=$(LINUX_DIR)/arch/powerpc/crypto/aes-ppc-spe.ko
+  AUTOLOAD:=$(call AutoLoad,09,aes-ppc-spe)
+  $(call AddDepends/crypto)
+endef
+
+define KernelPackage/crypto-aes-ppc-spe/description
+  AES implementation using the Signal Processing Engine found on e500 CPUs.
+  Takes precedence over CAAM, therefore should only be enabled for non-SEC
+  equipped silicon.
+endef
+
+$(eval $(call KernelPackage,crypto-aes-ppc-spe))
+
 define KernelPackage/crypto-hw-eip93
   TITLE:=MTK EIP93 crypto module
   DEPENDS:=@(TARGET_ramips_mt7621||TARGET_airoha) \
