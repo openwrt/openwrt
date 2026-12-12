@@ -6,6 +6,9 @@
 #include <linux/etherdevice.h>
 #include <linux/hash.h>
 #include <linux/hashtable.h>
+#include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
+#include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -34,6 +37,7 @@ struct otto_l2_hold {
 	unsigned int routes;
 	bool fdb;
 	u16 vlan_mac_vid;	/* Zero when no VLAN upper holds this row */
+	bool seen;	/* Found in the current VLAN upper scan */
 };
 
 /* Holds a route keeps for good, as one with a stale prefix row does, end here */
@@ -48,8 +52,12 @@ static void otto_fdb_holds_free(void *data)
 	xa_destroy(&priv->l2_holds);
 }
 
+static void otto_fdb_vlan_macs_work(struct work_struct *work);
+
 int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv)
 {
+	INIT_DELAYED_WORK(&priv->vlan_mac_work, otto_fdb_vlan_macs_work);
+	disable_delayed_work(&priv->vlan_mac_work);
 	xa_init(&priv->l2_holds);
 	hash_init(priv->l2_hold_keys);
 
@@ -289,13 +297,13 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 	}
 
 	/* The entry is one per address and VID, not per port. A standalone
-	 * route must not hijack an entry held by the bridge, another route, or
-	 * learnt on another port; conversely, a bridge or LAG route must not
-	 * reuse an entry pointing at a standalone port.
+	 * route must not take over an entry held by the bridge, a VLAN upper,
+	 * or another route, or learnt on another port. A bridge or LAG route
+	 * must not reuse an entry pointing at a standalone port.
 	 */
 	if (e.valid &&
 	    ((alone && (e.is_trunk || e.port != port) &&
-	      (h->fdb || h->routes > 1 ||
+	      (h->fdb || h->vlan_mac_vid || h->routes > 1 ||
 	       (!e.is_static && (e.is_trunk || e.port != priv->r->port_ignore)))) ||
 	     (!alone && !e.is_trunk && otto_fdb_port_alone(priv, e.port)))) {
 		otto_fdb_nexthop_release(priv, nh);
@@ -306,7 +314,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 	 * an entry with a port only stays while it is static. The route that
 	 * gives up the last hold removes it.
 	 */
-	if (alone && !h->fdb &&
+	if (alone && !h->fdb && !h->vlan_mac_vid &&
 	    (!e.valid || !e.is_static || e.is_trunk || e.port != port)) {
 		otto_fdb_uc_entry_setup(&e, port, nh->rvid, nh->mac);
 		otto_l2_write(priv, idx, &e);
@@ -487,6 +495,8 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		return 0;
 	h->fdb = false;
 
+	if (h->vlan_mac_vid)
+		otto_fdb_vlan_macs_changed(priv);
 	otto_fdb_static_put(priv, h);
 
 	return 0;
@@ -508,6 +518,149 @@ void otto_fdb_vlan_macs_drop(struct otto_dsa_priv *priv, u16 vid)
 		h->vlan_mac_vid = 0;
 		otto_fdb_static_put(priv, h);
 	}
+}
+
+/* Keep a separate claim so removing a VLAN upper cannot delete a bridge
+ * entry for the same key. An explicit bridge destination takes precedence.
+ */
+static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
+				  const struct net_device *br, const u8 *addr, u16 vid)
+{
+	u64 mac = ether_addr_to_u64(addr);
+	u64 seed = priv->r->l2_hash_seed(mac, vid);
+	struct otto_l2_hold *h = otto_fdb_hold_lookup(priv, seed);
+	struct otto_vlan_info info;
+	struct otto_l2_entry e;
+	int idx;
+
+	if (h && h->seen)
+		return 0;
+
+	priv->r->vlan_tables_read(vid, &info);
+	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br))
+		return 0;
+
+	idx = otto_l2_find_slot(priv, seed, &e);
+	if (idx < 0)
+		return idx;
+
+	/* Leave independently owned static entries to their owner. */
+	if (e.valid && e.is_static &&
+	    (!h || h->row != idx || (!h->fdb && !h->vlan_mac_vid)))
+		return 0;
+
+	h = otto_fdb_hold_claim(priv, idx, seed);
+	if (IS_ERR(h))
+		return PTR_ERR(h);
+
+	h->seen = true;
+	h->vlan_mac_vid = vid;
+	if (!e.valid || !e.is_static ||
+	    (!h->fdb && (e.port != priv->r->cpu_port || e.is_trunk))) {
+		otto_fdb_uc_entry_setup(&e, priv->r->cpu_port, vid, mac);
+		otto_l2_write(priv, idx, &e);
+	}
+
+	return 0;
+}
+
+static void otto_fdb_vlan_macs_prune(struct otto_dsa_priv *priv)
+{
+	struct otto_l2_hold *h;
+	unsigned long idx;
+
+	xa_for_each(&priv->l2_holds, idx, h) {
+		if (h->vlan_mac_vid && !h->seen) {
+			h->vlan_mac_vid = 0;
+			otto_fdb_static_put(priv, h);
+		} else {
+			h->seen = false;
+		}
+	}
+}
+
+static void otto_fdb_vlan_macs_work(struct work_struct *work)
+{
+	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
+						  struct otto_dsa_priv, vlan_mac_work);
+	struct bridge_vlan_info info;
+	struct net_device *br, *upper;
+	struct dsa_port *dp;
+	struct list_head *iter;
+	u16 proto, vid;
+	int err;
+
+	rtnl_lock();
+	mutex_lock(&priv->reg_mutex);
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		br = dsa_port_bridge_dev_get(dp);
+		if (!br || !br_vlan_enabled(br) || br_vlan_get_proto(br, &proto))
+			continue;
+
+		netdev_for_each_upper_dev_rcu(br, upper, iter) {
+			if (!is_vlan_dev(upper) || !(upper->flags & IFF_UP) ||
+			    vlan_dev_vlan_proto(upper) != htons(proto) ||
+			    ether_addr_equal(upper->dev_addr, br->dev_addr))
+				continue;
+
+			vid = vlan_dev_vlan_id(upper);
+			if (!vid || br_vlan_get_info(br, vid, &info) ||
+			    !(info.flags & BRIDGE_VLAN_INFO_BRENTRY) ||
+			    br_vlan_get_info(dsa_port_to_bridge_port(dp), vid, &info))
+				continue;
+
+			err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid);
+			if (err) {
+				dev_warn_ratelimited(priv->dev, "VLAN %u MAC %pM: %d\n",
+						     vid, upper->dev_addr, err);
+				queue_delayed_work(system_long_wq, &priv->vlan_mac_work, HZ);
+			}
+		}
+	}
+	otto_fdb_vlan_macs_prune(priv);
+	mutex_unlock(&priv->reg_mutex);
+	rtnl_unlock();
+}
+
+/* Re-read the committed bridge topology after the RTNL operation ends. */
+void otto_fdb_vlan_macs_changed(struct otto_dsa_priv *priv)
+{
+	mod_delayed_work(system_long_wq, &priv->vlan_mac_work, 0);
+}
+
+static int otto_fdb_vlan_mac_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_mac_nb);
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	if (event == NETDEV_CHANGEUPPER ||
+	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev)) &&
+	     (event == NETDEV_UP || event == NETDEV_DOWN || event == NETDEV_CHANGEADDR)))
+		otto_fdb_vlan_macs_changed(priv);
+
+	return NOTIFY_DONE;
+}
+
+int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
+{
+	int err;
+
+	priv->vlan_mac_nb.notifier_call = otto_fdb_vlan_mac_event;
+	err = register_netdevice_notifier(&priv->vlan_mac_nb);
+	if (err)
+		return err;
+
+	enable_delayed_work(&priv->vlan_mac_work);
+	otto_fdb_vlan_macs_changed(priv);
+	return 0;
+}
+
+void otto_fdb_vlan_macs_stop(struct otto_dsa_priv *priv)
+{
+	unregister_netdevice_notifier(&priv->vlan_mac_nb);
+	disable_delayed_work_sync(&priv->vlan_mac_work);
+	guard(mutex)(&priv->reg_mutex);
+	otto_fdb_vlan_macs_prune(priv);
 }
 
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,
