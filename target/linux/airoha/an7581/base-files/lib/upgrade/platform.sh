@@ -143,7 +143,8 @@ platform_check_image() {
 		fit_check_image "$1"
 		return $?
 		;;
-	nokia,xg-040g-md)
+	nokia,xg-040g-md|\
+	tplink,xb432v)
 		nand_do_platform_check "$board" "$1"
 		return $?
 		;;
