@@ -1,38 +1,43 @@
-From dca5896703826d0d5fadcc11ee755b83db705571 Mon Sep 17 00:00:00 2001
+From fa932a9b632ff0d80390b940e6aabe38ac305fe1 Mon Sep 17 00:00:00 2001
 From: Chukun Pan <amadeus@jmu.edu.cn>
-Date: Mon,  1 Dec 2025 18:00:06 +0800
-Subject: [PATCH] arm64: dts: rockchip: Add HINLINK H28K
+Date: Sat, 1 Aug 2026 16:00:18 +0800
+Subject: [PATCH] arm64: dts: rockchip: Add MangoPi M28K
 
-The HINLINK H28K is a development board with the
+The MangoPi M28K is a development board with the
 Rockchip RK3528 SoC. It has the following features:
 
-- 1x USB 2.0
-- 8/32GB eMMC
+- 2x USB 2.0
+- 1x mini-HDMI
 - 1/2/4GB LPDDR4
+- AIC8800 WiFi/BT
 - MicroSD card slot
+- Optional 16/32GB eMMC
 - 1x 1GbE RTL8111H Ethernet
 - 1x 1GbE RTL8211F Ethernet
 
 Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
+Tested-by: Andrey Korshunov <razor1702@gmail.com>
+Link: https://patch.msgid.link/20260801080018.3220034-3-amadeus@jmu.edu.cn
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
 ---
  arch/arm64/boot/dts/rockchip/Makefile         |   1 +
- .../boot/dts/rockchip/rk3528-hinlink-h28k.dts | 301 ++++++++++++++++++
- 2 files changed, 302 insertions(+)
- create mode 100644 arch/arm64/boot/dts/rockchip/rk3528-hinlink-h28k.dts
+ .../boot/dts/rockchip/rk3528-mangopi-m28k.dts | 412 ++++++++++++++++++
+ 2 files changed, 413 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/rockchip/rk3528-mangopi-m28k.dts
 
 --- a/arch/arm64/boot/dts/rockchip/Makefile
 +++ b/arch/arm64/boot/dts/rockchip/Makefile
-@@ -90,6 +90,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399-sa
- dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399-sapphire-excavator.dtb
+@@ -91,6 +91,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399-sa
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399pro-rock-pi-n10.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-armsom-sige1.dtb
-+dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-hinlink-h28k.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-hinlink-h28k.dtb
++dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-mangopi-m28k.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-nanopi-r28s.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-nanopi-zero2.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-radxa-e20c.dtb
 --- /dev/null
-+++ b/arch/arm64/boot/dts/rockchip/rk3528-hinlink-h28k.dts
-@@ -0,0 +1,318 @@
++++ b/arch/arm64/boot/dts/rockchip/rk3528-mangopi-m28k.dts
+@@ -0,0 +1,412 @@
 +// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 +
 +/dts-v1/;
@@ -43,21 +48,32 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +#include "rk3528.dtsi"
 +
 +/ {
-+	model = "HINLINK H28K";
-+	compatible = "hinlink,h28k", "rockchip,rk3528";
++	model = "MangoPi M28K";
++	compatible = "widora,mangopi-m28k", "rockchip,rk3528";
 +
 +	aliases {
 +		ethernet0 = &gmac1;
++		i2c6 = &i2c6;
 +		mmc0 = &sdhci;
 +		mmc1 = &sdmmc;
++		mmc2 = &sdio0;
 +		serial0 = &uart0;
++		serial2 = &uart2;
++		serial3 = &uart3;
 +	};
 +
 +	chosen {
 +		stdout-path = "serial0:1500000n8";
 +	};
 +
-+	keys {
++	ir-receiver {
++		compatible = "gpio-ir-receiver";
++		gpios = <&gpio4 RK_PC6 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pwm3_m0_ir_rx>;
++	};
++
++	keys-0 {
 +		compatible = "adc-keys";
 +		io-channels = <&saradc 0>;
 +		io-channel-names = "buttons";
@@ -71,20 +87,34 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		};
 +	};
 +
++	keys-1 {
++		compatible = "adc-keys";
++		io-channels = <&saradc 1>;
++		io-channel-names = "buttons";
++		keyup-threshold-microvolt = <1800000>;
++		poll-interval = <100>;
++
++		button-recover {
++			label = "RECOVER";
++			linux,code = <KEY_VENDOR>;
++			press-threshold-microvolt = <0>;
++		};
++	};
++
 +	leds {
 +		compatible = "gpio-leds";
 +		pinctrl-names = "default";
 +		pinctrl-0 = <&lan_led>, <&wan_led>, <&work_led>;
 +
 +		led-0 {
-+			color = <LED_COLOR_ID_AMBER>;
++			color = <LED_COLOR_ID_WHITE>;
 +			function = LED_FUNCTION_LAN;
-+			gpios = <&gpio4 RK_PC1 GPIO_ACTIVE_LOW>;
++			gpios = <&gpio4 RK_PB5 GPIO_ACTIVE_LOW>;
 +			linux,default-trigger = "netdev";
 +		};
 +
 +		led-1 {
-+			color = <LED_COLOR_ID_BLUE>;
++			color = <LED_COLOR_ID_WHITE>;
 +			function = LED_FUNCTION_WAN;
 +			gpios = <&gpio4 RK_PC0 GPIO_ACTIVE_LOW>;
 +			linux,default-trigger = "netdev";
@@ -105,7 +135,7 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		regulator-boot-on;
 +		regulator-min-microvolt = <900000>;
 +		regulator-max-microvolt = <900000>;
-+		vin-supply = <&vcc5v0_sys>;
++		vin-supply = <&vcc_sys>;
 +	};
 +
 +	vcc_ddr: regulator-1v1-vcc-ddr {
@@ -115,7 +145,7 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		regulator-boot-on;
 +		regulator-min-microvolt = <1100000>;
 +		regulator-max-microvolt = <1100000>;
-+		vin-supply = <&vcc5v0_sys>;
++		vin-supply = <&vcc_sys>;
 +	};
 +
 +	vcc_1v8: regulator-1v8-vcc {
@@ -135,7 +165,7 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		regulator-boot-on;
 +		regulator-min-microvolt = <3300000>;
 +		regulator-max-microvolt = <3300000>;
-+		vin-supply = <&vcc5v0_sys>;
++		vin-supply = <&vcc_sys>;
 +	};
 +
 +	vcc3v3_sd: regulator-3v3-vcc-sd {
@@ -149,9 +179,9 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		vin-supply = <&vcc_3v3>;
 +	};
 +
-+	vcc5v0_sys: regulator-5v0-vcc-sys {
++	vcc_sys: regulator-5v0-vcc-sys {
 +		compatible = "regulator-fixed";
-+		regulator-name = "vcc5v0_sys";
++		regulator-name = "vcc_sys";
 +		regulator-always-on;
 +		regulator-boot-on;
 +		regulator-min-microvolt = <5000000>;
@@ -167,13 +197,13 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		regulator-min-microvolt = <1800000>;
 +		regulator-max-microvolt = <3300000>;
 +		states = <1800000 0x0>, <3300000 0x1>;
-+		vin-supply = <&vcc5v0_sys>;
++		vin-supply = <&vcc_sys>;
 +	};
 +
 +	vdd_arm: regulator-vdd-arm {
 +		compatible = "pwm-regulator";
 +		pwms = <&pwm1 0 5000 PWM_POLARITY_INVERTED>;
-+		pwm-supply = <&vcc5v0_sys>;
++		pwm-supply = <&vcc_sys>;
 +		regulator-name = "vdd_arm";
 +		regulator-always-on;
 +		regulator-boot-on;
@@ -185,13 +215,22 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +	vdd_logic: regulator-vdd-logic {
 +		compatible = "pwm-regulator";
 +		pwms = <&pwm2 0 5000 PWM_POLARITY_INVERTED>;
-+		pwm-supply = <&vcc5v0_sys>;
++		pwm-supply = <&vcc_sys>;
 +		regulator-name = "vdd_logic";
 +		regulator-always-on;
 +		regulator-boot-on;
 +		regulator-min-microvolt = <705000>;
 +		regulator-max-microvolt = <1006000>;
 +		regulator-settling-time-up-us = <250>;
++	};
++
++	sdio_pwrseq: sdio-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		pinctrl-names = "default";
++		pinctrl-0 = <&wifi_reg_on_h>;
++		post-power-on-delay-ms = <100>;
++		power-off-delay-us = <5000000>;
++		reset-gpios = <&gpio1 RK_PA6 GPIO_ACTIVE_LOW>;
 +	};
 +};
 +
@@ -234,6 +273,12 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +	status = "okay";
 +};
 +
++&i2c6 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c6m0_xfer>;
++	status = "okay";
++};
++
 +&mdio1 {
 +	rgmii_phy: ethernet-phy@1 {
 +		compatible = "ethernet-phy-ieee802.3-c22";
@@ -261,9 +306,15 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +		};
 +	};
 +
++	ir {
++		pwm3_m0_ir_rx: pwm3-m0-ir-rx {
++			rockchip,pins = <4 RK_PC6 RK_FUNC_GPIO &pcfg_pull_up>;
++		};
++	};
++
 +	leds {
 +		lan_led: lan-led {
-+			rockchip,pins = <4 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;
++			rockchip,pins = <4 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
 +		};
 +
 +		wan_led: wan-led {
@@ -288,6 +339,16 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +
 +		sdmmc_vol_ctrl_h: sdmmc-vol-ctrl-h {
 +			rockchip,pins = <4 RK_PB6 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++
++	wifi {
++		wifi_reg_on_h: wifi-reg-on-h {
++			rockchip,pins = <1 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++
++		wifi_wake_host_h: wifi-wake-host-h {
++			rockchip,pins = <1 RK_PA7 RK_FUNC_GPIO &pcfg_pull_down>;
 +		};
 +	};
 +};
@@ -319,6 +380,17 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +	status = "okay";
 +};
 +
++&sdio0 {
++	bus-width = <4>;
++	cap-sd-highspeed;
++	cap-sdio-irq;
++	keep-power-in-suspend;
++	mmc-pwrseq = <&sdio_pwrseq>;
++	non-removable;
++	sd-uhs-sdr104;
++	status = "okay";
++};
++
 +&sdmmc {
 +	bus-width = <4>;
 +	cap-sd-highspeed;
@@ -335,12 +407,30 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +	status = "okay";
 +};
 +
++&uart2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2m1_ctsn>, <&uart2m1_rtsn>, <&uart2m1_xfer>;
++	uart-has-rtscts;
++	status = "okay";
++};
++
++&uart3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart3m0_xfer>;
++	status = "disabled";
++};
++
 +&usb2phy {
 +	status = "okay";
 +};
 +
 +&usb2phy_host {
-+	phy-supply = <&vcc5v0_sys>;
++	phy-supply = <&vcc_sys>;
++	status = "okay";
++};
++
++&usb2phy_otg {
++	phy-supply = <&vcc_sys>;
 +	status = "okay";
 +};
 +
@@ -349,5 +439,14 @@ Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
 +};
 +
 +&usb_host0_ohci {
++	status = "okay";
++};
++
++&usb_host0_xhci {
++	dr_mode = "host";
++	extcon = <&usb2phy>;
++	maximum-speed = "high-speed";
++	phys = <&usb2phy_otg>;
++	phy-names = "usb2-phy";
 +	status = "okay";
 +};
