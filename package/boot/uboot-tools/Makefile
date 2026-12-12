@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_DISTNAME:=u-boot
 PKG_VERSION:=2026.10
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_SOURCE:=$(PKG_DISTNAME)-$(PKG_VERSION).tar.bz2
 PKG_SOURCE_URL:= \
@@ -11,7 +11,8 @@ PKG_URL:=https://docs.u-boot-project.org/en/latest/
 PKG_HASH:=3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_DISTNAME)-v$(PKG_VERSION)
 
-PKG_BUILD_DEPENDS:=fstools
+PKG_BUILD_DEPENDS:=fstools UBOOT_TOOLS_FIT_SIGNATURE:openssl
+PKG_CONFIG_DEPENDS:=CONFIG_UBOOT_TOOLS_FIT_SIGNATURE
 
 PKG_LICENSE:=GPL-2.0 GPL-2.0+
 PKG_LICENSE_FILES:=Licenses/README
@@ -25,6 +26,7 @@ define Package/dumpimage
 	SECTION:=utils
 	CATEGORY:=Utilities
 	SUBMENU:=Boot Loaders
+	DEPENDS:=+UBOOT_TOOLS_FIT_SIGNATURE:libopenssl
 	TITLE:=dumpimage lists and extracts data from U-Boot images.
 endef
 
@@ -39,7 +41,20 @@ define Package/fit-check-sign
 	SECTION:=utils
 	CATEGORY:=Utilities
 	SUBMENU:=Boot Loaders
+	DEPENDS:=+UBOOT_TOOLS_FIT_SIGNATURE:libopenssl
 	TITLE:=verify uImage.FIT
+endef
+
+define Package/fit-check-sign/config
+	config UBOOT_TOOLS_FIT_SIGNATURE
+		bool "Verify signatures"
+		depends on PACKAGE_fit-check-sign
+		help
+		  Build fit_check_sign with OpenSSL's libcrypto to verify the
+		  signatures of a uImage.FIT with the public keys given by -k.
+		  Without it only the hashes are checked and any signature is
+		  accepted. dumpimage is built from the same objects and then
+		  depends on libopenssl as well.
 endef
 
 define Package/fit-check-sign/description
@@ -71,7 +86,7 @@ define Build/Configure
 	$(PKG_BUILD_DIR)/scripts/config \
 		--file $(PKG_BUILD_DIR)/.config \
 		--disable TOOLS_KWBIMAGE \
-		--disable TOOLS_LIBCRYPTO \
+		$(if $(CONFIG_UBOOT_TOOLS_FIT_SIGNATURE),,--disable TOOLS_LIBCRYPTO) \
 		--disable TOOLS_MKEFICAPSULE
 endef
 
