@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peter Zahradnik <petzah@znik.co.uk>
+Date: Sat, 5 Dec 2026 00:17:21 +0000
+Subject: [PATCH 2/3] net: dsa: lantiq_gswip: keep FDB entries used by several
+ VLANs
+
+The MAC bridging table is keyed by address and FID, and all VLANs of a
+VLAN-aware bridge share its FID. DSA adds and deletes FDB entries per
+VID, so deleting an address in one VLAN removes the hardware entry that
+other VLANs still use. This already happens when a bridge is set up:
+removing the default VID 1 drops the static entry of the bridge's own
+address.
+
+Track the requests in a hash table and only remove the hardware entry
+with the last one for its address and FID. If the remaining requests
+are for another port, the newest of them decides the port.
+
+Fixes: 58c59ef9e930 ("net: dsa: lantiq: Add Forwarding Database access")
+Link: https://github.com/openwrt/openwrt/issues/11650
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Peter Zahradnik <petzah@znik.co.uk>
+---
+ drivers/net/dsa/lantiq/lantiq_gswip.c | 96 +++++++++++++++++++++++++--
+ drivers/net/dsa/lantiq/lantiq_gswip.h | 21 ++++++
+ 2 files changed, 113 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.c
+@@ -34,6 +34,7 @@
+ #include <linux/if_bridge.h>
+ #include <linux/if_vlan.h>
+ #include <linux/iopoll.h>
++#include <linux/jhash.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of_mdio.h>
+@@ -689,6 +690,19 @@ static int gswip_setup(struct dsa_switch
+ 	return 0;
+ }
+ 
++static void gswip_teardown(struct dsa_switch *ds)
++{
++	struct gswip_priv *priv = ds->priv;
++	struct hlist_node *tmp;
++	struct gswip_fdb *f;
++	int bkt;
++
++	hash_for_each_safe(priv->fdbs, bkt, tmp, f, node) {
++		hash_del(&f->node);
++		kfree(f);
++	}
++}
++
+ static enum dsa_tag_protocol gswip_get_tag_protocol(struct dsa_switch *ds,
+ 						    int port,
+ 						    enum dsa_tag_protocol mp)
+@@ -1192,28 +1206,99 @@ static int gswip_port_fdb(struct dsa_swi
+ 	return err;
+ }
+ 
++static u32 gswip_fdb_hash(int fid, const unsigned char *addr)
++{
++	return jhash(addr, ETH_ALEN, fid);
++}
++
++/* The newest request for an address and FID decides the port in hardware. */
++static struct gswip_fdb *gswip_fdb_find_newest(struct gswip_priv *priv,
++					       int fid,
++					       const unsigned char *addr)
++{
++	struct gswip_fdb *f, *newest = NULL;
++
++	hash_for_each_possible(priv->fdbs, f, node, gswip_fdb_hash(fid, addr)) {
++		if (f->fid == fid && ether_addr_equal(f->addr, addr) &&
++		    (!newest || f->seq > newest->seq))
++			newest = f;
++	}
++
++	return newest;
++}
++
+ static int gswip_port_fdb_add(struct dsa_switch *ds, int port,
+ 			      const unsigned char *addr, u16 vid,
+ 			      struct dsa_db db)
+ {
+-	int fid = gswip_port_fdb_fid(ds->priv, db);
++	struct gswip_priv *priv = ds->priv;
++	struct gswip_fdb *f;
++	int fid, err;
+ 
++	fid = gswip_port_fdb_fid(priv, db);
+ 	if (fid < 0)
+ 		return fid;
+ 
+-	return gswip_port_fdb(ds, port, fid, addr, true);
++	f = kzalloc(sizeof(*f), GFP_KERNEL);
++	if (!f)
++		return -ENOMEM;
++
++	ether_addr_copy(f->addr, addr);
++	f->vid = vid;
++	f->fid = fid;
++	f->port = port;
++
++	mutex_lock(&priv->fdb_lock);
++	err = gswip_port_fdb(ds, port, fid, addr, true);
++	if (err) {
++		kfree(f);
++	} else {
++		f->seq = ++priv->fdb_seq;
++		hash_add(priv->fdbs, &f->node, gswip_fdb_hash(fid, addr));
++	}
++	mutex_unlock(&priv->fdb_lock);
++
++	return err;
+ }
+ 
+ static int gswip_port_fdb_del(struct dsa_switch *ds, int port,
+ 			      const unsigned char *addr, u16 vid,
+ 			      struct dsa_db db)
+ {
+-	int fid = gswip_port_fdb_fid(ds->priv, db);
++	struct gswip_priv *priv = ds->priv;
++	struct gswip_fdb *f, *found = NULL;
++	int fid, err;
+ 
++	fid = gswip_port_fdb_fid(priv, db);
+ 	if (fid < 0)
+ 		return fid;
+ 
+-	return gswip_port_fdb(ds, port, fid, addr, false);
++	mutex_lock(&priv->fdb_lock);
++	hash_for_each_possible(priv->fdbs, f, node, gswip_fdb_hash(fid, addr)) {
++		if (f->fid == fid && f->vid == vid && f->port == port &&
++		    ether_addr_equal(f->addr, addr)) {
++			found = f;
++			break;
++		}
++	}
++
++	if (!found) {
++		err = -ENOENT;
++		goto out;
++	}
++
++	hash_del(&found->node);
++	kfree(found);
++
++	f = gswip_fdb_find_newest(priv, fid, addr);
++	if (f)
++		err = gswip_port_fdb(ds, f->port, fid, addr, true);
++	else
++		err = gswip_port_fdb(ds, port, fid, addr, false);
++out:
++	mutex_unlock(&priv->fdb_lock);
++
++	return err;
+ }
+ 
+ static int gswip_port_fdb_dump(struct dsa_switch *ds, int port,
+@@ -1664,6 +1749,7 @@ static const struct phylink_mac_ops gswi
+ static const struct dsa_switch_ops gswip_switch_ops = {
+ 	.get_tag_protocol	= gswip_get_tag_protocol,
+ 	.setup			= gswip_setup,
++	.teardown		= gswip_teardown,
+ 	.port_setup		= gswip_port_setup,
+ 	.port_enable		= gswip_port_enable,
+ 	.port_disable		= gswip_port_disable,
+@@ -1969,6 +2055,8 @@ static int gswip_probe(struct platform_d
+ 	priv->ds->phylink_mac_ops = &gswip_phylink_mac_ops;
+ 	priv->dev = dev;
+ 	mutex_init(&priv->pce_table_lock);
++	mutex_init(&priv->fdb_lock);
++	hash_init(priv->fdbs);
+ 	version = gswip_switch_r(priv, GSWIP_VERSION);
+ 
+ 	/* The hardware has the 'major/minor' version bytes in the wrong order
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.h
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.h
+@@ -3,6 +3,8 @@
+ #define __LANTIQ_GSWIP_H
+ 
+ #include <linux/clk.h>
++#include <linux/hashtable.h>
++#include <linux/if_ether.h>
+ #include <linux/mutex.h>
+ #include <linux/phylink.h>
+ #include <linux/platform_device.h>
+@@ -256,6 +258,22 @@ struct gswip_vlan {
+ 	u8 fid;
+ };
+ 
++/* The MAC bridging table is keyed by address and FID, and all VLANs of a
++ * VLAN-aware bridge share the bridge's FID. DSA asks for an entry once per
++ * VID, so several requests can map to the same hardware entry. Remember
++ * each of them and only remove the hardware entry with the last one.
++ */
++struct gswip_fdb {
++	struct hlist_node node;
++	u64 seq;
++	unsigned char addr[ETH_ALEN];
++	u16 vid;
++	int fid;
++	int port;
++};
++
++#define GSWIP_FDB_HASH_BITS	10
++
+ struct gswip_priv {
+ 	__iomem void *gswip;
+ 	__iomem void *mdio;
+@@ -271,6 +289,9 @@ struct gswip_priv {
+ 	u32 port_vlan_filter;
+ 	struct mutex pce_table_lock;
+ 	u16 version;
++	DECLARE_HASHTABLE(fdbs, GSWIP_FDB_HASH_BITS);
++	u64 fdb_seq;
++	struct mutex fdb_lock; /* protects fdbs and fdb_seq */
+ };
+ 
+ #endif /* __LANTIQ_GSWIP_H */
