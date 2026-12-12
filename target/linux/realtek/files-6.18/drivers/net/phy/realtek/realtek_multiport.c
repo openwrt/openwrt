@@ -1472,8 +1472,11 @@ static int rtlgen_read_status(struct phy_device *phydev)
 #define   RTL821X_RTCT_PAIRS		GENMASK(7, 4)
 #define   RTL821X_RTCT_DONE		BIT(15)
 
-/* The status bits are laid out as on the RTL8224 */
-#define RTL821X_RTCT_STATUS(pair)	(0x802a + (pair) * 4)	/* SRAM */
+/*
+ * Each channel's result is a status word and a length word in SRAM, four bytes per channel.
+ * The status bits are laid out as on the RTL8224.
+ */
+#define RTL821X_RTCT_RECORD(chan)	((chan) * 4)
 #define   RTL821X_RTCT_CROSS_SHORT	BIT(7)
 #define   RTL821X_RTCT_PAIR_DONE	BIT(6)
 #define   RTL821X_RTCT_OK		BIT(5)
@@ -1481,8 +1484,36 @@ static int rtlgen_read_status(struct phy_device *phydev)
 #define   RTL821X_RTCT_OPEN		BIT(3)
 #define   RTL821X_RTCT_MISMATCH		GENMASK(2, 1)
 #define   RTL821X_RTCT_LINE_DRIVER	BIT(0)	/* seen with the link partner off */
-#define RTL821X_RTCT_LENGTH(pair)	(0x802c + (pair) * 4)	/* SRAM */
+#define RTL821X_RTCT_LENGTH		2
 #define   RTL821X_RTCT_LENGTH_MASK	GENMASK(13, 0)		/* in units of 1.25 cm */
+
+/**
+ * struct rtl821x_rtct_layout - where a PHY keeps its cable test results
+ * @sram: SRAM address of channel 0's status; a read returns the word at that byte
+ * @mdix_order: the channels are numbered in MDI-X order
+ */
+struct rtl821x_rtct_layout {
+	u16 sram;
+	bool mdix_order;
+};
+
+static const struct rtl821x_rtct_layout rtl821x_rtct = {
+	.sram = 0x802a,
+};
+
+/*
+ * The internal RTL8218B numbers its channels in MDI-X order, whatever the MDI setting:
+ * channel 0 is on pins 3/6 (pair B of 1000BASE-T), 1 on 1/2 (A), 2 on 7/8 (D), 3 on 4/5 (C).
+ */
+static const struct rtl821x_rtct_layout rtl8218b_int_rtct = {
+	.sram = 0x802a,
+	.mdix_order = true,
+};
+
+/* The RTL8218D keeps each record one byte later; the channel order is that of the vendor SDK */
+static const struct rtl821x_rtct_layout rtl8218d_rtct = {
+	.sram = 0x802b,
+};
 
 #define RTL821X_LINK_DOWN_POLL_US	(10 * USEC_PER_MSEC)
 #define RTL821X_LINK_DOWN_TIMEOUT_US	USEC_PER_SEC
@@ -1545,11 +1576,11 @@ static int rtl821x_cable_test_result(int status)
 }
 
 static int rtl821x_cable_test_report_pair(struct phy_device *phydev, unsigned int pair,
-					  unsigned int channel)
+					  u16 record)
 {
 	int status, length, result, ret;
 
-	status = rtl821x_sram_read(phydev, RTL821X_RTCT_STATUS(channel));
+	status = rtl821x_sram_read(phydev, record);
 	if (status < 0)
 		return status;
 
@@ -1559,7 +1590,7 @@ static int rtl821x_cable_test_report_pair(struct phy_device *phydev, unsigned in
 	    result == ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC)
 		return ret;
 
-	length = rtl821x_sram_read(phydev, RTL821X_RTCT_LENGTH(channel));
+	length = rtl821x_sram_read(phydev, record + RTL821X_RTCT_LENGTH);
 	if (length < 0)
 		return length;
 
@@ -1568,7 +1599,7 @@ static int rtl821x_cable_test_report_pair(struct phy_device *phydev, unsigned in
 }
 
 static int __rtl821x_cable_test_get_status(struct phy_device *phydev, bool *finished,
-					   bool mdix_order)
+					   const struct rtl821x_rtct_layout *layout)
 {
 	int ret;
 
@@ -1581,7 +1612,10 @@ static int __rtl821x_cable_test_get_status(struct phy_device *phydev, bool *fini
 	*finished = true;
 
 	for (int pair = ETHTOOL_A_CABLE_PAIR_A; pair <= ETHTOOL_A_CABLE_PAIR_D; pair++) {
-		ret = rtl821x_cable_test_report_pair(phydev, pair, mdix_order ? pair ^ 1 : pair);
+		unsigned int chan = layout->mdix_order ? pair ^ 1 : pair;
+
+		ret = rtl821x_cable_test_report_pair(phydev, pair,
+						     layout->sram + RTL821X_RTCT_RECORD(chan));
 		if (ret)
 			return ret;
 	}
@@ -1591,16 +1625,17 @@ static int __rtl821x_cable_test_get_status(struct phy_device *phydev, bool *fini
 
 static int rtl821x_cable_test_get_status(struct phy_device *phydev, bool *finished)
 {
-	return __rtl821x_cable_test_get_status(phydev, finished, false);
+	return __rtl821x_cable_test_get_status(phydev, finished, &rtl821x_rtct);
 }
 
-/*
- * The internal RTL8218B numbers its channels in MDI-X order, whatever the MDI setting:
- * channel 0 is on pins 3/6 (pair B of 1000BASE-T), 1 on 1/2 (A), 2 on 7/8 (D), 3 on 4/5 (C).
- */
 static int rtl8218b_int_cable_test_get_status(struct phy_device *phydev, bool *finished)
 {
-	return __rtl821x_cable_test_get_status(phydev, finished, true);
+	return __rtl821x_cable_test_get_status(phydev, finished, &rtl8218b_int_rtct);
+}
+
+static int rtl8218d_cable_test_get_status(struct phy_device *phydev, bool *finished)
+{
+	return __rtl821x_cable_test_get_status(phydev, finished, &rtl8218d_rtct);
 }
 
 /* The test is of the copper side; a combo port must use copper */
@@ -1688,8 +1723,11 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_EXACT(PHY_ID_RTL8218D),
 		.name		= "REALTEK RTL8218D",
+		.cable_test_get_status = rtl8218d_cable_test_get_status,
+		.cable_test_start = rtl821x_cable_test_start,
 		.config_init	= rtl8218d_config_init,
 		.features	= PHY_GBIT_FEATURES,
+		.flags		= PHY_POLL_CABLE_TEST,
 		.probe		= rtl8218x_phy_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
