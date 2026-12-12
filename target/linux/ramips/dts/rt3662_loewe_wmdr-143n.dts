@@ -55,11 +55,12 @@
 	};
 };
 
+&gmac0 {
+	phy-handle = <&phy0>;
+	phy-mode = "mii";
+};
+
 &ethernet {
-	port@0 {
-		phy-handle = <&phy0>;
-		phy-mode = "mii";
-	};
 	mdio-bus {
 		status = "okay";
 

@@ -132,12 +132,15 @@
 	};
 };
 
-&ethernet {
+&gmac0 {
 	nvmem-cells = <&macaddr_factory_4>;
 	nvmem-cell-names = "mac-address";
+	phy-mode = "rgmii";
 
-	port@0 {
-		mediatek,fixed-link = <1000 1 1 1>;
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+		pause;
 	};
 };
 

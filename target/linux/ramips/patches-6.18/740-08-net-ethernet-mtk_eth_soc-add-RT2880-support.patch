@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sun, 22 Nov 2026 21:57:10 +0800
+Subject: [PATCH] net: ethernet: mtk_eth_soc: add RT2880 support
+
+The RT2880 frame engine is the one RT3883 has, with a single RGMII
+GMAC. Its checksum offload should work according to the datasheet, but
+the OpenWrt driver found that it doesn't, so leave it off.
+
+Add support for RT2880.
+
+Build tested only, as no RT2880 hardware was available.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/net/ethernet/mediatek/Kconfig       |  2 +-
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 38 ++++++++++++++++++---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.h |  3 ++
+ 3 files changed, 38 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/ethernet/mediatek/Kconfig
++++ b/drivers/net/ethernet/mediatek/Kconfig
+@@ -2,7 +2,7 @@
+ config NET_VENDOR_MEDIATEK
+ 	bool "MediaTek devices"
+ 	depends on ARCH_MEDIATEK || ARCH_AIROHA || SOC_MT7621 || SOC_MT7620 || \
+-		   SOC_RT3883 || SOC_RT305X || COMPILE_TEST
++		   SOC_RT3883 || SOC_RT305X || SOC_RT288X || COMPILE_TEST
+ 	help
+ 	  If you have a Mediatek SoC with ethernet, say Y.
+ 
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3892,8 +3892,11 @@ static void mtk_gdm_config(struct mtk_et
+ 		val |= RT_GDMA_JMB_EN | FIELD_PREP(RT_GDMA_JMB_LEN, 2);
+ 	}
+ 
+-	/* Enable RX checksum */
+-	val |= MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN | MTK_GDMA_UCS_EN;
++	/* Enable RX checksum, else clear the checks that are on by default */
++	if (eth->soc->hw_features & NETIF_F_RXCSUM)
++		val |= MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN | MTK_GDMA_UCS_EN;
++	else
++		val &= ~(MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN | MTK_GDMA_UCS_EN);
+ 
+ 	val |= config;
+ 
+@@ -4607,8 +4610,9 @@ static void rt2880_hw_init(struct mtk_et
+ 
+ 	mtk_w32(eth, eth->soc->pse_fq_cfg, RT_PSE_FQ_CFG);
+ 
+-	mtk_m32(eth, 0, RT_CSG_ICS_GEN_EN | RT_CSG_UCS_GEN_EN |
+-		RT_CSG_TCS_GEN_EN, RT_CDMA_CSG_CFG);
++	if (eth->soc->hw_features & NETIF_F_IP_CSUM)
++		mtk_m32(eth, 0, RT_CSG_ICS_GEN_EN | RT_CSG_UCS_GEN_EN |
++			RT_CSG_TCS_GEN_EN, RT_CDMA_CSG_CFG);
+ 
+ 	mtk_w32(eth, RT_PSE_RESET, RT_FE_RST_GL);
+ 	mtk_w32(eth, 0, RT_FE_RST_GL);
+@@ -6324,6 +6328,31 @@ static const struct mtk_soc_data mt7988_
+ 	},
+ };
+ 
++static const struct mtk_soc_data rt2880_data = {
++	.reg_map = &rt2880_reg_map,
++	.caps = RT3883_CAPS,
++	.hw_features = MTK_HW_FEATURES_RT2880,
++	.required_clks = RT3883_CLKS_BITMAP,
++	.required_pctl = false,
++	.pse_fq_cfg = RT2880_PSE_FQ_128Q,
++	.version = 1,
++	.tx = {
++		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = RT_INT_TX_DLY,
++		.dma_max_len = MTK_TX_DMA_BUF_LEN,
++		.dma_len_offset = 16,
++		.dma_size = MTK_DMA_SIZE(2K),
++	},
++	.rx = {
++		DESC_SIZE(struct mtk_rx_dma),
++		.irq_done_mask = RT_INT_RX_DLY,
++		/* no .dma_l4_valid, the GDMA doesn't check the checksums */
++		.dma_max_len = MTK_TX_DMA_BUF_LEN,
++		.dma_len_offset = 16,
++		.dma_size = MTK_DMA_SIZE(2K),
++	},
++};
++
+ static const struct mtk_soc_data rt3883_data = {
+ 	.reg_map = &rt2880_reg_map,
+ 	.caps = RT3883_CAPS,
+@@ -6382,6 +6411,7 @@ const struct of_device_id of_mtk_match[]
+ 	{ .compatible = "mediatek,mt7981-eth", .data = &mt7981_data },
+ 	{ .compatible = "mediatek,mt7986-eth", .data = &mt7986_data },
+ 	{ .compatible = "mediatek,mt7988-eth", .data = &mt7988_data },
++	{ .compatible = "ralink,rt2880-eth", .data = &rt2880_data },
+ 	{ .compatible = "ralink,rt3883-eth", .data = &rt3883_data },
+ 	{ .compatible = "ralink,rt5350-eth", .data = &rt5350_data },
+ 	{},
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -65,6 +65,8 @@
+ 				 NETIF_F_HW_TC)
+ #define MTK_HW_FEATURES_MT7628	(NETIF_F_SG | NETIF_F_RXCSUM)
+ #define MTK_HW_FEATURES_RT3883	(NETIF_F_SG | NETIF_F_IP_CSUM | NETIF_F_RXCSUM)
++/* checksum offload doesn't work on RT2880 */
++#define MTK_HW_FEATURES_RT2880	(NETIF_F_SG)
+ #define NEXT_DESP_IDX(X, Y)	(((X) + 1) & ((Y) - 1))
+ 
+ #define MTK_PP_HEADROOM		XDP_PACKET_HEADROOM
+@@ -681,6 +683,7 @@
+ 
+ #define RT_PSE_FQ_CFG		0x40
+ #define RT3883_PSE_FQ_256Q	0xff908000
++#define RT2880_PSE_FQ_128Q	0x80504000
+ 
+ #define RT_CDMA_CSG_CFG		0x80
+ #define RT_CSG_ICS_GEN_EN	BIT(2)

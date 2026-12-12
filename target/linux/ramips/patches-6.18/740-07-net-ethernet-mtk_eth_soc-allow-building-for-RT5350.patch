@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sun, 22 Nov 2026 21:55:08 +0800
+Subject: [PATCH] net: ethernet: mtk_eth_soc: allow building for RT5350
+
+The driver supports the RT5350 frame engine through ralink,rt5350-eth,
+but NET_VENDOR_MEDIATEK can't be enabled for RT5350, which is under
+SOC_RT305X, so the support is only reachable on MT7628.
+
+Allow SOC_RT305X.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/net/ethernet/mediatek/Kconfig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/mediatek/Kconfig
++++ b/drivers/net/ethernet/mediatek/Kconfig
+@@ -2,7 +2,7 @@
+ config NET_VENDOR_MEDIATEK
+ 	bool "MediaTek devices"
+ 	depends on ARCH_MEDIATEK || ARCH_AIROHA || SOC_MT7621 || SOC_MT7620 || \
+-		   SOC_RT3883 || COMPILE_TEST
++		   SOC_RT3883 || SOC_RT305X || COMPILE_TEST
+ 	help
+ 	  If you have a Mediatek SoC with ethernet, say Y.
+ 

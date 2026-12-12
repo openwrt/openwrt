@@ -147,12 +147,14 @@
 	};
 };
 
-&ethernet {
-	phy-handle = <&phy0>;
-	phy-mode = "rgmii";
+&gmac0 {
 	nvmem-cells = <&macaddr_factory_28>;
 	nvmem-cell-names = "mac-address";
+	phy-handle = <&phy0>;
+	phy-mode = "rgmii";
+};
 
+&ethernet {
 	mdio-bus {
 		status = "okay";
 
