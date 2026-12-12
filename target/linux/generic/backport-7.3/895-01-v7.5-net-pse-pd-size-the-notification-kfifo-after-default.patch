@@ -1,0 +1,53 @@
+From 374589c02b1f15a11652faf7b966f0d2832c152d Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 18 Nov 2026 19:39:44 +0100
+Subject: net: pse-pd: size the notification kfifo after defaulting nr_lines
+
+pse_controller_register() allocates the notification kfifo before it
+turns nr_lines == 0 into 1, and kfifo_alloc() fails for a size below 2.
+So a controller with nr_lines 0 or 1 cannot register. pse_regulator
+(podl-pse-regulator) never sets nr_lines, so its probe has failed with
+-EINVAL ever since the kfifo was added.
+
+Apply the default first, and allocate at least two entries.
+
+Triggered in QEMU (arm64) with a test-only PSE controller with
+nr_lines 0: its probe failed with "failed to allocate kfifo
+notifications". With this patch it registers.
+
+Fixes: ffef61d6d273 ("net: pse-pd: Add support for budget evaluation strategies")
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Acked-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261118183957.2031311-2-github@szelinsky.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/pse-pd/pse_core.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -1044,16 +1044,19 @@ int pse_controller_register(struct pse_c
+ 	mutex_init(&pcdev->lock);
+ 	INIT_LIST_HEAD(&pcdev->pse_control_head);
+ 	spin_lock_init(&pcdev->ntf_fifo_lock);
+-	ret = kfifo_alloc(&pcdev->ntf_fifo, pcdev->nr_lines, GFP_KERNEL);
++
++	if (!pcdev->nr_lines)
++		pcdev->nr_lines = 1;
++
++	/* kfifo_alloc() rejects a size that rounds up to less than 2 */
++	ret = kfifo_alloc(&pcdev->ntf_fifo, max(pcdev->nr_lines, 2U),
++			  GFP_KERNEL);
+ 	if (ret) {
+ 		dev_err(pcdev->dev, "failed to allocate kfifo notifications\n");
+ 		return ret;
+ 	}
+ 	INIT_WORK(&pcdev->ntf_work, pse_send_ntf_worker);
+ 
+-	if (!pcdev->nr_lines)
+-		pcdev->nr_lines = 1;
+-
+ 	if (!pcdev->ops->pi_get_admin_state ||
+ 	    !pcdev->ops->pi_get_pw_status) {
+ 		dev_err(pcdev->dev,

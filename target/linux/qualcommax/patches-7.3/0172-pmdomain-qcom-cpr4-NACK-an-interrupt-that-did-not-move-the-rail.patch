@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 00:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: NACK an interrupt that did not move the rail
+
+cpr_irq_handler() ACKs the controller whenever cpr_commit_state()
+succeeds, also when cpr_scale() left the voltage unchanged. cpr_scale()
+returns without a step when RESULT0 no longer has the step bit of the
+interrupt's direction: IRQ_STATUS latches an up or down event while the
+loop goes on measuring, and RESULT0 then holds a later measurement.
+The ACK reports a voltage step to the controller that did not happen.
+
+Send NACK when the rail did not move, as QCA's CPR driver for these SoCs
+did (it sends ACK only after it changed the supply voltage).
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1023,11 +1023,17 @@ static irqreturn_t cpr_irq_handler(int i
+ 			dir = DOWN;
+ 
+ 		if (dir != NO_CHANGE) {
++			int last_uV = drv->last_uV;
++
+ 			for (i = 0; i < drv->desc->num_threads; i++)
+ 				cpr_scale(&drv->threads[i], dir);
+ 
++			/*
++			 * ACK tells the controller that the rail moved by one
++			 * step; NACK when it did not.
++			 */
+ 			rc = cpr_commit_state(thread);
+-			if (rc)
++			if (rc || drv->last_uV == last_uV)
+ 				cpr_irq_clr_nack(thread);
+ 			else
+ 				cpr_irq_clr_ack(thread);

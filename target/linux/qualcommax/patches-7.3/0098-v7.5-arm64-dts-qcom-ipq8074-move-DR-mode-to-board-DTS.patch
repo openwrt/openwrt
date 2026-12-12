@@ -1,0 +1,52 @@
+From 5a0787dd1acd Mon Sep 17 00:00:00 2001
+From: George Moussalem <george.moussalem@outlook.com>
+Subject: [PATCH] arm64: dts: qcom: ipq8074: move DR mode to board DTS
+Date: Thu, 01 Oct 2026 11:53:49 +0400
+
+Both controllers are DRD capable, but DR mode currently set to host mode
+in the SoC dtsi. Unset it in the SoC dtsi and set it as host mode in the
+hk01 board DTS file.
+
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: George Moussalem <george.moussalem@outlook.com>
+Link: https://patch.msgid.link/20261001-ipq-flatten-usb-v4-6-486a4d5ede30@outlook.com
+---
+ arch/arm64/boot/dts/qcom/ipq8074-hk01.dts | 8 ++++++++
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi     | 2 --
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/qcom/ipq8074-hk01.dts
++++ b/arch/arm64/boot/dts/qcom/ipq8074-hk01.dts
+@@ -52,6 +52,14 @@
+ 	status = "okay";
+ };
+ 
++&dwc_0 {
++	dr_mode = "host";
++};
++
++&dwc_1 {
++	dr_mode = "host";
++};
++
+ &pcie0 {
+ 	status = "okay";
+ };
+--- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
+@@ -694,7 +694,6 @@
+ 				snps,hird-threshold = /bits/ 8 <0x0>;
+ 				snps,dis_u2_susphy_quirk;
+ 				snps,dis_u3_susphy_quirk;
+-				dr_mode = "host";
+ 			};
+ 		};
+ 
+@@ -744,7 +743,6 @@
+ 				snps,hird-threshold = /bits/ 8 <0x0>;
+ 				snps,dis_u2_susphy_quirk;
+ 				snps,dis_u3_susphy_quirk;
+-				dr_mode = "host";
+ 			};
+ 		};
+ 

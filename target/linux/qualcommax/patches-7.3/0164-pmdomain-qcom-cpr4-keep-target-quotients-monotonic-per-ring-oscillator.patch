@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: keep target quotients monotonic per ring oscillator
+
+cpr4_corner_init() keeps the target quotient of a corner from falling
+below that of the corner before it, but it compares quotients of
+different ring oscillators, and when it raises a target it sets
+quot_adjust to the previous fuse corner's quotient minus this one's,
+which gives a target of twice this fuse corner's quotient minus the
+previous one's, not the previous corner's target.
+
+Two ring oscillators count different oscillators, so their quotients are
+not comparable. When a fuse corner uses another ring oscillator than the
+one below it, its corners' scaled targets are compared with the wrong
+counts, and the replacement target is too high, too low, or negative,
+which fails the attach of the CPUs to the domain. With SVS on RO 7 at
+quotient 742 and NOM on RO 5 at 800 with a quotient offset of 250, the
+1382.4 MHz corner gets 858 instead of 695; with NOM at 500 it gets 258
+instead of 395, a target that lets the closed loop lower the rail below
+what the corner needs.
+
+Compare only corners on the same ring oscillator, and raise a target to
+the previous corner's, as QCA's CPR driver for these SoCs did.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1598,15 +1598,17 @@ static int cpr4_corner_init(struct cpr_t
+ 			do_div(corner->quot_adjust, 1000);
+ 
+ 			/*
+-			 * Make sure that we scale (up) monotonically.
+-			 * P.S.: Fuse quots can never be descending.
++			 * Do not let the target quotient of a ring oscillator
++			 * fall below that of the previous corner. Quotients of
++			 * different ring oscillators are not comparable.
+ 			 */
+ 			prev_quot = prev_corner->fuse_corner->quot;
+ 			prev_quot -= prev_corner->quot_adjust;
+-			if (fuse->quot - corner->quot_adjust < prev_quot) {
+-				int new_adj = prev_corner->fuse_corner->quot;
++			if (prev_corner->fuse_corner->ring_osc_idx ==
++			    fuse->ring_osc_idx &&
++			    fuse->quot - corner->quot_adjust < prev_quot) {
++				int new_adj = fuse->quot - prev_quot;
+ 
+-				new_adj -= fuse->quot;
+ 				dev_vdbg(drv->dev, "Monotonic increase forced: %d->%d\n",
+ 					 corner->quot_adjust, new_adj);
+ 				corner->quot_adjust = new_adj;

@@ -87,7 +87,7 @@ define KernelPackage/fs-cachefiles
 	CONFIG_CACHEFILES \
 	CONFIG_CACHEFILES_DEBUG=n \
 	CONFIG_CACHEFILES_ERROR_INJECTION=n \
-	CONFIG_CACHEFILES_ONDEMAND=n
+	CONFIG_CACHEFILES_ONDEMAND=n@lt7.3
   FILES:= $(LINUX_DIR)/fs/cachefiles/cachefiles.ko
   AUTOLOAD:=$(call AutoLoad,30,cachefiles)
 endef
@@ -103,7 +103,8 @@ define KernelPackage/fs-smbfs-common
   KCONFIG:=\
 	CONFIG_SMBFS
   FILES:= \
-	$(LINUX_DIR)/fs/smb/common/cifs_md4.ko
+	$(LINUX_DIR)/fs/smb/common/cifs_md4.ko \
+	$(LINUX_DIR)/fs/smb/common/smb_compress.ko@ge7.3
 endef
 
 define KernelPackage/fs-smbfs-common/description
@@ -463,11 +464,12 @@ define KernelPackage/fs-nfs-common
 	CONFIG_SUNRPC \
 	CONFIG_GRACE_PERIOD \
 	CONFIG_NFS_V4=y \
-	CONFIG_NFS_V4_1=y \
+	CONFIG_NFS_V4_0=y@ge7.3 \
+	CONFIG_NFS_V4_1=y@lt7.0 \
 	CONFIG_NFS_V4_1_IMPLEMENTATION_ID_DOMAIN="kernel.org" \
 	CONFIG_NFS_V4_1_MIGRATION=n \
 	CONFIG_NFS_V4_2=y \
-	CONFIG_NFSD_V4_DELEG_TIMESTAMPS=n \
+	CONFIG_NFSD_V4_DELEG_TIMESTAMPS=n@lt7.1 \
 	CONFIG_NFS_V4_2_READ_PLUS=n
   FILES:= \
 	$(LINUX_DIR)/fs/lockd/lockd.ko \
@@ -545,6 +547,7 @@ define KernelPackage/fs-nfsd
 	CONFIG_NFSD \
 	CONFIG_NFSD_V4=y \
 	CONFIG_NFSD_V4_SECURITY_LABEL=n \
+	CONFIG_NFSD_V4_POSIX_ACLS=n@ge7.3 \
 	CONFIG_NFSD_BLOCKLAYOUT=n \
 	CONFIG_NFSD_SCSILAYOUT=n \
 	CONFIG_NFSD_FLEXFILELAYOUT=n \
