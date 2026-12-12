@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/*
+ * OpenWrt additions common to the MSM8916 LTE sticks. Include after
+ * msm8916-ufi.dtsi (or a board based on it).
+ */
+
+/ {
+	aliases {
+		led-boot = &led_r;
+		led-failsafe = &led_r;
+		led-running = &led_r;
+		led-upgrade = &led_r;
+	};
+
+	/*
+	 * pstore. The U-Boot devicetree (package/boot/uboot-qualcommsd) reserves
+	 * the same region, so that the log survives the bootloader.
+	 */
+	reserved-memory {
+		ramoops@8c100000 {
+			compatible = "ramoops";
+			reg = <0x0 0x8c100000 0x0 0x20000>;
+			record-size = <0x4000>;
+			console-size = <0x4000>;
+		};
+	};
+};
+
+/* Stock partitions mounted below /lib/firmware by lib/preinit/79_mount_firmware */
+&mpss {
+	firmware-name = "modem/image/mba.mbn", "modem/image/modem.mdt";
+};
+
+&wcnss {
+	firmware-name = "modem/image/wcnss.mdt";
+};
+
+&wcnss_ctrl {
+	firmware-name = "persist/WCNSS_qcom_wlan_nv.bin";
+};
+
+/* No backup battery and not settable from Linux: it would reset the clock to 1970 */
+&pm8916_0 {
+	rtc@6000 {
+		status = "disabled";
+	};
+};

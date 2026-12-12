@@ -1,0 +1,14 @@
+[ -e /etc/config/ubootenv ] && exit 0
+
+touch /etc/config/ubootenv
+
+. /lib/uboot-envtools.sh
+. /lib/functions.sh
+
+ubootenv_add_uci_config "/dev/mmcblk0boot1" "0x0" "0x4000"
+ubootenv_add_uci_config "/dev/mmcblk0boot1" "0x4000" "0x4000"
+
+config_load ubootenv
+config_foreach ubootenv_add_app_config ubootenv
+
+exit 0

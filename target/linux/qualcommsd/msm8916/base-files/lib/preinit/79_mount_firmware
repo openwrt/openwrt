@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The modem, WCNSS and WiFi calibration firmware stays in the stock "modem"
+# and "persist" partitions, where the firmware-name properties of the
+# devicetree point to.
+
+. /lib/functions.sh
+
+# The WCNSS remoteproc requests its firmware before the partitions are
+# mounted, and the uevent of such a request is sent only once.
+retrigger_pending_firmware() {
+	local req
+
+	for req in /sys/class/firmware/*/loading; do
+		[ -e "$req" ] || continue
+		echo add > "${req%/loading}/uevent"
+	done
+}
+
+mount_firmware_partitions() {
+	local dev
+
+	case "$(board_name)" in
+	esac
+}
+
+boot_hook_add preinit_mount_root mount_firmware_partitions
