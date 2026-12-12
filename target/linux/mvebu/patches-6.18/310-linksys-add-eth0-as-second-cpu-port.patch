@@ -1,0 +1,36 @@
+From 098b0d526b2d1df60ca6b386f8324587f47bdb93 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 2 Dec 2026 19:13:23 -0800
+Subject: [PATCH] ARM: dts: marvell: linksys: add eth0 as a second CPU port
+
+The switch on the WRT AC series has two CPU ports: port 5 on eth2
+(SGMII) and port 6 on eth0 (RGMII). Only port 5 is described, so eth0
+carries no switch traffic.
+
+Add port 6 as a second CPU port. It is strapped to RGMII with both clock
+delays on the switch side, so describe it as rgmii-id.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm/boot/dts/marvell/armada-385-linksys.dtsi
++++ b/arch/arm/boot/dts/marvell/armada-385-linksys.dtsi
+@@ -208,6 +208,18 @@
+ 					full-duplex;
+ 				};
+ 			};
++
++			/* RGMII, delays strapped on the switch */
++			ethernet-port@6 {
++				reg = <6>;
++				phy-mode = "rgmii-id";
++				ethernet = <&eth0>;
++
++				fixed-link {
++					speed = <1000>;
++					full-duplex;
++				};
++			};
+ 		};
+ 	};
+ };

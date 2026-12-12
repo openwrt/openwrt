@@ -1,0 +1,332 @@
+From 5780cb21324e79b674a508bb0474799b16c4b31b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 7 Dec 2026 15:12:55 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: support a LAG as DSA conduit
+
+Let user ports use a LAG of CPU ports as their conduit, such as a
+balance-xor bond of eth0 and eth1 on the Linksys WRT AC series.
+
+- The port based VLAN map of such a user port holds every CPU port in
+  the LAG, and the trunk masks pick one of them for each frame.
+- Host addresses towards the LAG become ATU entries pointing at the
+  trunk ID (lag_fdb_add/lag_fdb_del). This also lets static FDB entries
+  on user port LAGs be offloaded.
+- Host multicast entries on a CPU port in a LAG are added to every CPU
+  port in it, as the trunk masks would drop them for some hash buckets.
+- FORWARD frames from the CPU that ingress a trunk port look up the
+  cross-chip port VLAN table with the trunk ID as their source. Program
+  that entry so that, like frames from a single CPU port, they may
+  egress any local port. Without it, bridged traffic is dropped.
+- The maps of the user ports and the CPU destination are refreshed when
+  a CPU port joins or leaves the LAG.
+
+Trapped frames still go to a single CPU port.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c | 185 ++++++++++++++++++++++++++++---
+ 1 file changed, 169 insertions(+), 16 deletions(-)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -1520,15 +1520,39 @@ static int mv88e6xxx_set_mac_eee(struct
+ 	return 0;
+ }
+ 
++/* Mask of the local ports leading to the CPU for a local user port. When its
++ * conduit is a LAG, this is every local CPU port in that LAG, and the trunk
++ * masks pick one of them for each frame.
++ */
++static u16 mv88e6xxx_user_cpu_mask(struct dsa_switch *ds, int port,
++				   struct dsa_port *cpu_dp, bool in_lag)
++{
++	struct dsa_port *other_dp;
++	u16 mask;
++
++	if (cpu_dp->ds != ds)
++		return BIT(dsa_upstream_port(ds, port));
++
++	mask = BIT(cpu_dp->index);
++	if (!in_lag || !cpu_dp->lag)
++		return mask;
++
++	dsa_switch_for_each_cpu_port(other_dp, ds)
++		if (other_dp->lag == cpu_dp->lag)
++			mask |= BIT(other_dp->index);
++
++	return mask;
++}
++
+ /* Mask of the local ports allowed to receive frames from a given fabric port */
+ static u16 mv88e6xxx_port_vlan(struct mv88e6xxx_chip *chip, int dev, int port)
+ {
+ 	struct dsa_switch *ds = chip->ds;
+ 	struct dsa_switch_tree *dst = ds->dst;
+ 	struct dsa_port *dp, *other_dp;
+-	unsigned int upstream_port;
+ 	bool found = false;
+ 	bool local_user;
++	u16 cpu_mask;
+ 	u16 pvlan;
+ 
+ 	/* dev is a physical switch */
+@@ -1569,20 +1593,21 @@ static u16 mv88e6xxx_port_vlan(struct mv
+ 
+ 	pvlan = 0;
+ 
+-	/* A local user port only reaches the CPU port it is assigned to.
++	/* A local user port only reaches the CPU port(s) of its conduit.
+ 	 * Other ports use the switch's upstream port.
+ 	 */
+ 	local_user = dev == ds->index && dsa_port_is_user(dp);
+ 	if (local_user)
+-		upstream_port = dsa_upstream_port(ds, dp->index);
++		cpu_mask = mv88e6xxx_user_cpu_mask(ds, dp->index, dp->cpu_dp,
++						   dp->cpu_port_in_lag);
+ 	else
+-		upstream_port = dsa_switch_upstream_port(ds);
++		cpu_mask = BIT(dsa_switch_upstream_port(ds));
+ 
+ 	/* Frames from standalone user ports can only egress on the
+ 	 * upstream port.
+ 	 */
+ 	if (!dsa_port_bridge_dev_get(dp))
+-		return BIT(upstream_port);
++		return cpu_mask;
+ 
+ 	/* Frames from bridged user ports can egress any local DSA links,
+ 	 * as well as any local member of their bridge group. Frames from
+@@ -1592,7 +1617,7 @@ static u16 mv88e6xxx_port_vlan(struct mv
+ 	 */
+ 	dsa_switch_for_each_port(other_dp, ds)
+ 		if ((dsa_port_is_cpu(other_dp) &&
+-		     (!local_user || other_dp->index == upstream_port)) ||
++		     (!local_user || cpu_mask & BIT(other_dp->index))) ||
+ 		    other_dp->type == DSA_PORT_TYPE_DSA ||
+ 		    dsa_port_bridge_same(dp, other_dp))
+ 			pvlan |= BIT(other_dp->index);
+@@ -1625,7 +1650,7 @@ static int mv88e6xxx_update_cpu_dest(str
+ 
+ 	dsa_switch_for_each_cpu_port(cpu_dp, ds) {
+ 		dsa_switch_for_each_user_port(dp, ds) {
+-			if (dp->index == port)
++			if (dp->index == port && new_cpu_dp)
+ 				user_cpu_dp = new_cpu_dp;
+ 			else
+ 				user_cpu_dp = dp->cpu_dp;
+@@ -1639,6 +1664,44 @@ static int mv88e6xxx_update_cpu_dest(str
+ 	return 0;
+ }
+ 
++/* A CPU port joined or left the LAG used as conduit by user ports */
++static int mv88e6xxx_cpu_lag_refresh(struct mv88e6xxx_chip *chip, int port,
++				     struct dsa_lag lag)
++{
++	struct dsa_switch *ds = chip->ds;
++	struct dsa_port *dp;
++	bool members = false;
++	int err;
++
++	if (!dsa_is_cpu_port(ds, port))
++		return 0;
++
++	/* FORWARD frames from the CPU that ingress a trunk port look up
++	 * the PVT with the trunk ID as source. Like frames from a single
++	 * CPU port, they may egress any local port.
++	 */
++	if (mv88e6xxx_has_pvt(chip)) {
++		dsa_switch_for_each_cpu_port(dp, ds)
++			if (dp->lag && dp->lag->id == lag.id)
++				members = true;
++
++		err = mv88e6xxx_g2_pvt_write(chip,
++					     MV88E6XXX_G2_PVT_ADDR_DEV_TRUNK,
++					     lag.id - 1, members ?
++					     mv88e6xxx_port_mask(chip) : 0);
++		if (err)
++			return err;
++	}
++
++	dsa_switch_for_each_user_port(dp, ds) {
++		err = mv88e6xxx_port_vlan_map(chip, dp->index);
++		if (err)
++			return err;
++	}
++
++	return mv88e6xxx_update_cpu_dest(chip, -1, NULL);
++}
++
+ static int mv88e6xxx_port_change_conduit(struct dsa_switch *ds, int port,
+ 					 struct net_device *conduit,
+ 					 struct netlink_ext_ack *extack)
+@@ -1647,11 +1710,6 @@ static int mv88e6xxx_port_change_conduit
+ 	struct dsa_port *cpu_dp;
+ 	int err;
+ 
+-	if (netif_is_lag_master(conduit)) {
+-		NL_SET_ERR_MSG_MOD(extack, "LAG DSA conduit not supported");
+-		return -EOPNOTSUPP;
+-	}
+-
+ 	cpu_dp = conduit->dsa_ptr;
+ 	if (cpu_dp->ds != ds) {
+ 		NL_SET_ERR_MSG_MOD(extack,
+@@ -1664,7 +1722,9 @@ static int mv88e6xxx_port_change_conduit
+ 	 * port directly. Rejoining the bridge rebuilds the map.
+ 	 */
+ 	mv88e6xxx_reg_lock(chip);
+-	err = mv88e6xxx_port_set_vlan_map(chip, port, BIT(cpu_dp->index));
++	err = mv88e6xxx_port_set_vlan_map(chip, port,
++					  mv88e6xxx_user_cpu_mask(ds, port, cpu_dp,
++								  netif_is_lag_master(conduit)));
+ 	if (!err && chip->info->ops->port_set_upstream_port)
+ 		err = chip->info->ops->port_set_upstream_port(chip, port,
+ 							      cpu_dp->index);
+@@ -2993,6 +3053,63 @@ static int mv88e6xxx_port_fdb_del(struct
+ 	return err;
+ }
+ 
++static int mv88e6xxx_lag_db_load_purge(struct mv88e6xxx_chip *chip,
++				       struct dsa_lag lag,
++				       const unsigned char *addr, u16 vid,
++				       u8 state)
++{
++	struct mv88e6xxx_atu_entry entry;
++	u16 fid;
++	int err;
++
++	err = mv88e6xxx_port_db_get(chip, addr, vid, &fid, &entry);
++	if (err)
++		return err;
++
++	/* A LAG entry points at the trunk ID, not at a port vector */
++	memset(&entry, 0, sizeof(entry));
++	ether_addr_copy(entry.mac, addr);
++	if (state) {
++		entry.state = state;
++		entry.trunk = true;
++		/* DSA LAG IDs are one-based, hardware is zero-based */
++		entry.portvec = lag.id - 1;
++	}
++
++	return mv88e6xxx_g1_atu_loadpurge(chip, fid, &entry);
++}
++
++static int mv88e6xxx_lag_fdb_add(struct dsa_switch *ds, struct dsa_lag lag,
++				 const unsigned char *addr, u16 vid,
++				 struct dsa_db db)
++{
++	struct mv88e6xxx_chip *chip = ds->priv;
++	int err;
++
++	mv88e6xxx_reg_lock(chip);
++	err = mv88e6xxx_lag_db_load_purge(chip, lag, addr, vid,
++					  MV88E6XXX_G1_ATU_DATA_STATE_UC_STATIC);
++	if (!err && !mv88e6xxx_port_db_find(chip, addr, vid))
++		err = -ENOSPC;
++	mv88e6xxx_reg_unlock(chip);
++
++	return err;
++}
++
++static int mv88e6xxx_lag_fdb_del(struct dsa_switch *ds, struct dsa_lag lag,
++				 const unsigned char *addr, u16 vid,
++				 struct dsa_db db)
++{
++	struct mv88e6xxx_chip *chip = ds->priv;
++	int err;
++
++	mv88e6xxx_reg_lock(chip);
++	err = mv88e6xxx_lag_db_load_purge(chip, lag, addr, vid, 0);
++	mv88e6xxx_reg_unlock(chip);
++
++	return err;
++}
++
+ static int mv88e6xxx_port_db_dump_fid(struct mv88e6xxx_chip *chip,
+ 				      u16 fid, u16 vid, int port,
+ 				      dsa_fdb_dump_cb_t *cb, void *data)
+@@ -6749,6 +6866,35 @@ unwind:
+ 	return err;
+ }
+ 
++/* Host groups on a CPU port in a LAG are added to every CPU port of the
++ * LAG, otherwise the trunk mask would drop them for some hash buckets.
++ */
++static int mv88e6xxx_mdb_load_purge(struct mv88e6xxx_chip *chip, int port,
++				    const struct switchdev_obj_port_mdb *mdb,
++				    bool add)
++{
++	u8 state = add ? MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC : 0;
++	struct dsa_port *dp = dsa_to_port(chip->ds, port);
++	struct dsa_port *other_dp;
++	int err;
++
++	if (!dsa_port_is_cpu(dp) || !dp->lag)
++		return mv88e6xxx_port_db_load_purge(chip, port, mdb->addr,
++						    mdb->vid, state);
++
++	dsa_switch_for_each_cpu_port(other_dp, chip->ds) {
++		if (other_dp->lag != dp->lag)
++			continue;
++
++		err = mv88e6xxx_port_db_load_purge(chip, other_dp->index,
++						   mdb->addr, mdb->vid, state);
++		if (err)
++			return err;
++	}
++
++	return 0;
++}
++
+ static int mv88e6xxx_port_mdb_add(struct dsa_switch *ds, int port,
+ 				  const struct switchdev_obj_port_mdb *mdb,
+ 				  struct dsa_db db)
+@@ -6757,8 +6903,7 @@ static int mv88e6xxx_port_mdb_add(struct
+ 	int err;
+ 
+ 	mv88e6xxx_reg_lock(chip);
+-	err = mv88e6xxx_port_db_load_purge(chip, port, mdb->addr, mdb->vid,
+-					   MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC);
++	err = mv88e6xxx_mdb_load_purge(chip, port, mdb, true);
+ 	if (err)
+ 		goto out;
+ 
+@@ -6779,7 +6924,7 @@ static int mv88e6xxx_port_mdb_del(struct
+ 	int err;
+ 
+ 	mv88e6xxx_reg_lock(chip);
+-	err = mv88e6xxx_port_db_load_purge(chip, port, mdb->addr, mdb->vid, 0);
++	err = mv88e6xxx_mdb_load_purge(chip, port, mdb, false);
+ 	mv88e6xxx_reg_unlock(chip);
+ 
+ 	return err;
+@@ -7148,6 +7293,10 @@ static int mv88e6xxx_port_lag_join(struc
+ 	if (err)
+ 		goto err_clear_trunk;
+ 
++	err = mv88e6xxx_cpu_lag_refresh(chip, port, lag);
++	if (err)
++		goto err_clear_trunk;
++
+ 	mv88e6xxx_reg_unlock(chip);
+ 	return 0;
+ 
+@@ -7167,6 +7316,8 @@ static int mv88e6xxx_port_lag_leave(stru
+ 	mv88e6xxx_reg_lock(chip);
+ 	err_sync = mv88e6xxx_lag_sync_masks_map(ds, lag);
+ 	err_trunk = mv88e6xxx_port_set_trunk(chip, port, false, 0);
++	if (!err_sync && !err_trunk)
++		err_sync = mv88e6xxx_cpu_lag_refresh(chip, port, lag);
+ 	mv88e6xxx_reg_unlock(chip);
+ 	return err_sync ? : err_trunk;
+ }
+@@ -7268,6 +7419,8 @@ static const struct dsa_switch_ops mv88e
+ 	.vlan_msti_set		= mv88e6xxx_vlan_msti_set,
+ 	.port_fdb_add		= mv88e6xxx_port_fdb_add,
+ 	.port_fdb_del		= mv88e6xxx_port_fdb_del,
++	.lag_fdb_add		= mv88e6xxx_lag_fdb_add,
++	.lag_fdb_del		= mv88e6xxx_lag_fdb_del,
+ 	.port_fdb_dump		= mv88e6xxx_port_fdb_dump,
+ 	.port_mdb_add		= mv88e6xxx_port_mdb_add,
+ 	.port_mdb_del		= mv88e6xxx_port_mdb_del,
