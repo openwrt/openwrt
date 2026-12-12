@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <qingfang.deng@linux.dev>
+Date: Thu, 3 Dec 2026 15:24:54 +0800
+Subject: [PATCH] clk: qcom: gcc-ipq4019: expose the TCSR AHB clock
+
+The LED controller resides in TCSR and needs its clock enabled before
+register access. QSDK identifies the gate at 0x22004, parented by PCNOC.
+Use the existing binding ID. Keep the shared gate critical because
+other TCSR users do not yet describe their clock dependency.
+
+Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
+
+--- a/drivers/clk/qcom/gcc-ipq4019.c
++++ b/drivers/clk/qcom/gcc-ipq4019.c
+@@ -1279,6 +1279,23 @@ static struct clk_branch gcc_sdcc1_apps_
+ 	},
+ };
+ 
++static struct clk_branch gcc_tcsr_ahb_clk = {
++	.halt_reg = 0x22004,
++	.clkr = {
++		.enable_reg = 0x22004,
++		.enable_mask = BIT(0),
++		.hw.init = &(struct clk_init_data){
++			.name = "gcc_tcsr_ahb_clk",
++			.parent_hws = (const struct clk_hw *[]){
++				&pcnoc_clk_src.clkr.hw },
++			.num_parents = 1,
++			.ops = &clk_branch2_ops,
++			/* TCSR also serves consumers without clock references. */
++			.flags = CLK_IS_CRITICAL,
++		},
++	},
++};
++
+ static struct clk_branch gcc_tlmm_ahb_clk = {
+ 	.halt_reg = 0x5004,
+ 	.halt_check = BRANCH_HALT_VOTED,
+@@ -1618,6 +1635,7 @@ static struct clk_regmap *gcc_ipq4019_cl
+ 	[GCC_QPIC_CLK] = &gcc_qpic_clk.clkr,
+ 	[GCC_SDCC1_AHB_CLK] = &gcc_sdcc1_ahb_clk.clkr,
+ 	[GCC_SDCC1_APPS_CLK] = &gcc_sdcc1_apps_clk.clkr,
++	[GCC_TCSR_AHB_CLK] = &gcc_tcsr_ahb_clk.clkr,
+ 	[GCC_TLMM_AHB_CLK] = &gcc_tlmm_ahb_clk.clkr,
+ 	[GCC_USB2_MASTER_CLK] = &gcc_usb2_master_clk.clkr,
+ 	[GCC_USB2_SLEEP_CLK] = &gcc_usb2_sleep_clk.clkr,
