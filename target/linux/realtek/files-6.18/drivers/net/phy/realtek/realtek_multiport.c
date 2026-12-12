@@ -474,6 +474,24 @@ static int rtl8214fc_get_features(struct phy_device *phydev)
 	return 0;
 }
 
+/* Crossover state of a copper port, known only with link */
+static int rtl821x_read_mdix(struct phy_device *phydev)
+{
+	int ret;
+
+	phydev->mdix = ETH_TP_MDI_INVALID;
+	if (!phydev->link)
+		return 0;
+
+	ret = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL_PHYSR);
+	if (ret < 0)
+		return ret;
+
+	phydev->mdix = ret & RTL_PHYSR_MDI ? ETH_TP_MDI : ETH_TP_MDI_X;
+
+	return 0;
+}
+
 static int rtl8214fc_read_status(struct phy_device *phydev)
 {
 	struct rtl8214fc_priv *priv = phydev->priv;
@@ -487,13 +505,8 @@ static int rtl8214fc_read_status(struct phy_device *phydev)
 	} else {
 		phydev->port = PORT_TP;
 		ret = genphy_read_status(phydev);
-		if (!ret && phydev->link) {
-			ret = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL_PHYSR);
-			if (ret >= 0) {
-				phydev->mdix = ret & RTL_PHYSR_MDI ? ETH_TP_MDI : ETH_TP_MDI_X;
-				ret = 0;
-			}
-		}
+		if (!ret)
+			ret = rtl821x_read_mdix(phydev);
 	}
 
 	/* Report a latched drop consumed by the recovery worker. */
