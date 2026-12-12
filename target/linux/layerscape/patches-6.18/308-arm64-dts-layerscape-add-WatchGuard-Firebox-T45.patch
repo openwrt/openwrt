@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koen van Mierlo <k.j.vanmierlo@gmail.com>
+Subject: [PATCH] arm64: dts: layerscape: add WatchGuard Firebox T45
+
+Add a device tree for the LS1043A-based WatchGuard Firebox T45.
+Describe the QSGMII LAN PHYs and the RTL8211F WAN PHY, the front-panel
+LEDs, the reset button, the SPI NOR flash layout and a PWM-controlled
+fan with thermal trips. Set bootargs-override so the kernel boots from
+the SATA SSD.
+
+Signed-off-by: Koen van Mierlo <k.j.vanmierlo@gmail.com>
+--- a/arch/arm64/boot/dts/freescale/Makefile
++++ b/arch/arm64/boot/dts/freescale/Makefile
+@@ -19,6 +19,7 @@ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1043a-qds.dtb
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1043a-rdb.dtb
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1043a-watchguard-firebox-t40.dtb
++dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1043a-watchguard-firebox-t45.dtb
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1043a-tqmls1043a-mbls10xxa.dtb
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1046a-frwy.dtb
+ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-ls1046a-qds.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/freescale/fsl-ls1043a-watchguard-firebox-t45.dts
+@@ -0,0 +1,337 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Device Tree file for the WatchGuard Firebox T45.
++ */
++
++/dts-v1/;
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include "fsl-ls1043a.dtsi"
++
++/ {
++	model = "WatchGuard Firebox T45";
++	compatible = "watchguard,firebox-t45", "fsl,ls1043a";
++
++	aliases {
++		serial0 = &duart0;
++		serial1 = &duart1;
++		serial2 = &duart2;
++		serial3 = &duart3;
++		led-boot = &led_mode;
++		led-failsafe = &led_failover;
++		led-running = &led_mode;
++		led-upgrade = &led_status;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++		/*
++		 * The vendor bootloader hard-codes root=/dev/sda3, but OpenWrt now
++		 * boots from the squashfs rootfs on p4. Override the full cmdline so
++		 * Linux does not try to mount the bootfs-only SYSA partition as /.
++		 */
++		bootargs-override = "console=ttyS0,115200 earlycon=uart8250,mmio,0x21c0500 root=/dev/sda4 rootwait rootfstype=squashfs";
++	};
++
++	spi-gpio {
++		compatible = "spi-gpio";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		sck-gpios = <&gpio1 27 GPIO_ACTIVE_HIGH>;
++		mosi-gpios = <&gpio1 28 GPIO_ACTIVE_HIGH>;
++		num-chipselects = <0>;
++
++		frontpanel: gpio@0 {
++			compatible = "nxp,74lv164";
++			reg = <0>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			registers-number = <1>;
++			spi-max-frequency = <1000000>;
++		};
++	};
++
++	buttons {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio4 12 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_attention: led-attention {
++			color = <LED_COLOR_ID_ORANGE>;
++			function = LED_FUNCTION_FAULT;
++			gpios = <&frontpanel 1 GPIO_ACTIVE_LOW>;
++		};
++
++		led_status: led-status {
++			color = <LED_COLOR_ID_RED>;
++			function = LED_FUNCTION_STATUS;
++			gpios = <&frontpanel 2 GPIO_ACTIVE_LOW>;
++		};
++
++		led_mode: led-mode {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_BOOT;
++			gpios = <&frontpanel 3 GPIO_ACTIVE_LOW>;
++		};
++
++		led_failover: led-failover {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_INDICATOR;
++			gpios = <&frontpanel 0 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	fan: pwm-fan {
++		compatible = "pwm-fan";
++		pwms = <&pwm0 1 40000 0>;
++		cooling-levels = <0 77 128 179 255>;
++		#cooling-cells = <2>;
++	};
++};
++
++#include "fsl-ls1043-post.dtsi"
++
++&soc {
++	/*
++	 * The vendor DTS does not mark the SoC bus fabric dma-coherent.
++	 * Keeping the generic LS1043A property in place breaks DWC3 USB
++	 * enumeration on the T45.
++	 */
++	/delete-property/ dma-coherent;
++
++	pwm0: pwm@2a30000 {
++		compatible = "fsl,vf610-ftm-pwm";
++		reg = <0x0 0x2a30000 0x0 0x10000>;
++		#pwm-cells = <3>;
++		big-endian;
++		clock-names = "ftm_sys", "ftm_ext", "ftm_fix", "ftm_cnt_clk_en";
++		clocks = <&clockgen QORIQ_CLK_PLATFORM_PLL QORIQ_CLK_PLL_DIV(2)>,
++			 <&clockgen QORIQ_CLK_PLATFORM_PLL QORIQ_CLK_PLL_DIV(2)>,
++			 <&clockgen QORIQ_CLK_PLATFORM_PLL QORIQ_CLK_PLL_DIV(2)>,
++			 <&clockgen QORIQ_CLK_PLATFORM_PLL QORIQ_CLK_PLL_DIV(2)>;
++	};
++};
++
++&{/thermal-zones/cluster-thermal/trips} {
++	fan_low: fan-low {
++		temperature = <55000>;
++		hysteresis = <5000>;
++		type = "active";
++	};
++
++	fan_mid: fan-mid {
++		temperature = <65000>;
++		hysteresis = <5000>;
++		type = "active";
++	};
++
++	fan_high: fan-high {
++		temperature = <75000>;
++		hysteresis = <5000>;
++		type = "active";
++	};
++};
++
++&{/thermal-zones/cluster-thermal/cooling-maps} {
++	map-fan-low {
++		trip = <&fan_low>;
++		cooling-device = <&fan 0 2>;
++	};
++
++	map-fan-mid {
++		trip = <&fan_mid>;
++		cooling-device = <&fan 3 3>;
++	};
++
++	map-fan-high {
++		trip = <&fan_high>;
++		cooling-device = <&fan 4 4>;
++	};
++};
++
++&i2c0 {
++	status = "okay";
++	rtc@30 {
++		compatible = "sii,s35390a";
++		reg = <0x30>;
++	};
++};
++
++&ifc {
++	status = "okay";
++};
++
++&dspi0 {
++	status = "disabled";
++};
++
++&qspi {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		reg = <0>;
++		spi-max-frequency = <50000000>;
++		spi-rx-bus-width = <4>;
++		spi-tx-bus-width = <4>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				reg = <0x00000000 0x00200000>;
++				label = "rcw-uboot";
++				read-only;
++			};
++
++			partition@200000 {
++				reg = <0x00200000 0x00010000>;
++				label = "u-boot-env";
++				read-only;
++			};
++
++			partition@210000 {
++				reg = <0x00210000 0x00010000>;
++				label = "reserved-1";
++				read-only;
++			};
++
++			partition@220000 {
++				reg = <0x00220000 0x00020000>;
++				label = "fman-ucode";
++				read-only;
++			};
++
++			partition@240000 {
++				reg = <0x00240000 0x00040000>;
++				label = "reserved-2";
++				read-only;
++			};
++
++			partition@280000 {
++				reg = <0x00280000 0x00020000>;
++				label = "wg-cfg0";
++				read-only;
++			};
++
++			partition@2a0000 {
++				reg = <0x002a0000 0x00020000>;
++				label = "wg-cfg1";
++				read-only;
++			};
++
++			partition@2c0000 {
++				reg = <0x002c0000 0x00020000>;
++				label = "wg-mfg";
++				read-only;
++			};
++
++			partition@2e0000 {
++				reg = <0x002e0000 0x00020000>;
++				label = "reserved-3";
++				read-only;
++			};
++
++			partition@300000 {
++				reg = <0x00300000 0x00020000>;
++				label = "fman-ucode-old";
++				read-only;
++			};
++
++			partition@320000 {
++				reg = <0x00320000 0x000e0000>;
++				label = "wg-bootopt";
++				read-only;
++			};
++		};
++	};
++};
++
++&duart0 {
++	status = "okay";
++};
++
++&fman0 {
++	ethernet@e0000 {
++		phy-handle = <&qsgmii_phy1>;
++		phy-connection-type = "qsgmii";
++	};
++
++	ethernet@e2000 {
++		phy-handle = <&qsgmii_phy2>;
++		phy-connection-type = "qsgmii";
++	};
++
++	ethernet@e4000 {
++		phy-handle = <&rtl8211f_phy>;
++		phy-mode = "rgmii-id";
++	};
++
++	ethernet@e6000 {
++		status = "disabled";
++	};
++
++	ethernet@e8000 {
++		phy-handle = <&qsgmii_phy3>;
++		phy-connection-type = "qsgmii";
++	};
++
++	ethernet@ea000 {
++		phy-handle = <&qsgmii_phy4>;
++		phy-connection-type = "qsgmii";
++	};
++
++	ethernet@f0000 {
++		status = "disabled";
++	};
++
++	mdio@fc000 {
++		ethernet-phy-package@4 {
++			#address-cells = <1>;
++			#size-cells = <0>;
++			reg = <0x4>;
++
++			qsgmii_phy1: ethernet-phy@4 { reg = <0x4>; };
++			qsgmii_phy2: ethernet-phy@5 { reg = <0x5>; };
++			qsgmii_phy3: ethernet-phy@6 { reg = <0x6>; };
++			qsgmii_phy4: ethernet-phy@7 { reg = <0x7>; };
++		};
++	};
++
++	mdio@fd000 {
++		rtl8211f_phy: ethernet-phy@1 {
++			reg = <0x1>;
++		};
++	};
++};
++
++&sata {
++	status = "okay";
++};
++
++&uqe {
++	status = "disabled";
++};
++
++&usb0 {
++	status = "okay";
++};
++
++&usb1 {
++	status = "okay";
++};
