@@ -322,6 +322,21 @@ create_backup_archive() {
 			fi
 		fi
 
+		# Dirs of the conf files (except symlinks), so that they keep owner and mode.
+		# Each one is archived without its content:
+		#   `tar` does not descend into a directory whose content is excluded.
+		#   `head` drops the two zero blocks `busybox tar` ends an archive with
+		#   (GNU tar pads differently, hence calling bb's tar explicitly),
+		#   so the rest of the archive can follow.
+		if [ $ret -eq 0 ]; then
+			awk '{ sub("/+$", ""); while (sub("/[^/]*$", "") && $0 != "") print }' "$CONFFILES" |
+				sort -u | while IFS= read -r dir; do
+					[ -L "/$dir" ] && continue
+					printf '%s/*\n' "$(printf '%s' "$dir" | sed 's/[][*?\\]/\\&/g')" |
+						busybox tar c -X - -C / "$dir" | head -c -1024 || exit 1
+				done || ret=1
+		fi
+
 		# Rest of archive with config files and ending padding
 		if [ $ret -eq 0 ]; then
 			tar c${TAR_V} -C / -T "$CONFFILES" || ret=1
