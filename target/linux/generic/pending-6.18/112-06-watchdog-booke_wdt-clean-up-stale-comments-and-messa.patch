@@ -1,0 +1,82 @@
+From 071e325f29ed6d1e8d915a233089d9e0a03843ff Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 5 Dec 2026 21:04:45 -0800
+Subject: [PATCH 6/6] watchdog: booke_wdt: clean up stale comments and messages
+
+The comment at the top refers to wdt and wdt_period kernel parameters,
+which do not exist anymore, and so does the Kconfig help of the default
+period. The period values on 4xx are not explained anywhere.
+
+Describe the booke_wdt_enabled and booke_wdt_period parameters and the
+4xx periods, drop the outdated maintainer line, the "driver loaded"
+message and the MODULE_ALIAS() that matches the module name.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/watchdog/Kconfig     |  6 ++++--
+ drivers/watchdog/booke_wdt.c | 16 ++++++----------
+ 2 files changed, 10 insertions(+), 12 deletions(-)
+
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -2095,9 +2095,11 @@ config BOOKE_WDT_DEFAULT_TIMEOUT
+ 	  position represented by this number transitions from zero to one.
+ 
+ 	  For Freescale Book-E processors, this is a number between 1 and 63.
+-	  For other Book-E processors, this is a number between 0 and 3.
++	  For 4xx processors, this is the TCR[WP] value between 0 and 3, a
++	  period of 2^(21 + 4 * value) time base clocks.
+ 
+-	  The value can be overridden by the wdt_period command-line parameter.
++	  The value can be overridden by the booke_wdt.booke_wdt_period
++	  parameter.
+ 
+ config MEN_A21_WDT
+ 	tristate "MEN A21 VME CPU Carrier Board Watchdog Timer"
+--- a/drivers/watchdog/booke_wdt.c
++++ b/drivers/watchdog/booke_wdt.c
+@@ -3,7 +3,6 @@
+  * Watchdog timer for PowerPC Book-E systems
+  *
+  * Author: Matthew McClintock
+- * Maintainer: Kumar Gala <galak@kernel.crashing.org>
+  *
+  * Copyright 2005, 2008, 2010-2011 Freescale Semiconductor Inc.
+  */
+@@ -18,15 +17,14 @@
+ #include <asm/reg_booke.h>
+ #include <asm/time.h>
+ 
+-/* If the kernel parameter wdt=1, the watchdog will be enabled at boot.
+- * Also, the wdt_period sets the watchdog timer period timeout.
+- * For E500 cpus the wdt_period sets which bit changing from 0->1 will
+- * trigger a watchdog timeout. This watchdog timeout will occur 3 times, the
+- * first time nothing will happen, the second time a watchdog exception will
+- * occur, and the final time the board will reset.
++/*
++ * booke_wdt.booke_wdt_enabled=1 starts the watchdog at boot, and
++ * booke_wdt.booke_wdt_period selects its period: the time base bit whose
++ * change from 0 to 1 is a watchdog event on e500, the TCR[WP] value on 4xx.
++ * The first event after a ping does nothing, the second one raises a
++ * watchdog exception, and the third one resets the board.
+  */
+ 
+-
+ /*
+  * The driver builds for e500 and for 44x/47x only. TCR[WRC] cannot be
+  * cleared once it is set, so the watchdog can only be stopped by setting a
+@@ -303,7 +301,6 @@ static int __init booke_wdt_init(void)
+ 	unsigned long running = 0;
+ 	int ret = 0;
+ 
+-	pr_info("powerpc book-e watchdog driver loaded\n");
+ 	booke_wdt_info.firmware_version = cur_cpu_spec->pvr_value;
+ 
+ 	/*
+@@ -351,6 +348,5 @@ static int __init booke_wdt_init(void)
+ module_init(booke_wdt_init);
+ module_exit(booke_wdt_exit);
+ 
+-MODULE_ALIAS("booke_wdt");
+ MODULE_DESCRIPTION("PowerPC Book-E watchdog driver");
+ MODULE_LICENSE("GPL");

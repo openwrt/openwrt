@@ -1,0 +1,160 @@
+From 0f3e7017bb38e321658ef36442488b895e2947f3 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 5 Dec 2026 21:03:32 -0800
+Subject: [PATCH 3/6] watchdog: booke_wdt: use seconds for the timeout on 4xx
+
+On 4xx the driver passes the timeout in seconds straight through as the
+TCR[WP] period index, so the timeout is 1 to 3 "seconds". The 440 core
+manuals (PPC440x5, 440x6, 440) define the periods as 2^21, 2^25, 2^29 and
+2^33 time base clocks, and the board resets two to three periods after
+the last ping. On a Meraki MX60 (APM82181, 800 MHz time base) the
+measured periods match: 2.6 ms, 42 ms, 0.67 s and 10.7 s. A timeout of
+"3" is really 21 to 32 seconds there, and userspace that asks for one or
+two seconds gets a reset within 0.1 or 2 seconds. procd asks for 30
+seconds, which fails with -EINVAL.
+
+Convert between seconds and periods with the time base frequency. Use
+one period as the hardware timeout: the watchdog exception comes one to
+two periods after the last ping, so a ping within the timeout, from the
+watchdog core or from userspace, always comes before it, and the board
+resets two to three timeouts after the last ping. Use the shortest
+period whose hardware timeout is at least the requested timeout, and
+report the hardware timeout as the timeout. Set max_hw_heartbeat_ms to
+the longest hardware timeout instead of a maximum timeout, so the
+watchdog core handles longer timeouts. At an 800 MHz time base, timeouts
+of one to 10 seconds use period 3 and report 10, and longer timeouts are
+handled by the core, which pings every 5.4 seconds. The
+booke_wdt_period parameter still selects the initial period, except that
+periods shorter than the one second minimum timeout are rounded up to
+it. Check its range, as larger values now overflow the conversion
+(period 0 already did on e500, so its Kconfig range now starts at 1).
+
+The 47x cores use the same code, but I could not find their TCR[WP]
+definition, so the 47x periods are unverified.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/watchdog/Kconfig     |  4 +--
+ drivers/watchdog/booke_wdt.c | 56 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 53 insertions(+), 7 deletions(-)
+
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -2086,7 +2086,7 @@ config BOOKE_WDT_DEFAULT_TIMEOUT
+ 	int "PowerPC Book-E Watchdog Timer Default Timeout"
+ 	depends on BOOKE_WDT
+ 	default 38 if PPC_E500
+-	range 0 63 if PPC_E500
++	range 1 63 if PPC_E500
+ 	default 3 if !PPC_E500
+ 	range 0 3 if !PPC_E500
+ 	help
+@@ -2094,7 +2094,7 @@ config BOOKE_WDT_DEFAULT_TIMEOUT
+ 	  Book-E watchdog driver.  A watchdog "event" occurs when the bit
+ 	  position represented by this number transitions from zero to one.
+ 
+-	  For Freescale Book-E processors, this is a number between 0 and 63.
++	  For Freescale Book-E processors, this is a number between 1 and 63.
+ 	  For other Book-E processors, this is a number between 0 and 3.
+ 
+ 	  The value can be overridden by the wdt_period command-line parameter.
+--- a/drivers/watchdog/booke_wdt.c
++++ b/drivers/watchdog/booke_wdt.c
+@@ -10,6 +10,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/smp.h>
+ #include <linux/watchdog.h>
+@@ -95,21 +96,54 @@ static unsigned int sec_to_period(unsign
+ 	return 0;
+ }
+ 
++#define MIN_WDT_PERIOD		1
++#define MAX_WDT_PERIOD		63
+ #define MAX_WDT_TIMEOUT		period_to_sec(1)
++#define MAX_HW_HEARTBEAT_MS	0
+ 
+ #else /* CONFIG_PPC_E500 */
+ 
++/*
++ * TCR[WP] selects time base bit 2^(21 + 4 * WP), so the watchdog period is
++ * 2^21, 2^25, 2^29 or 2^33 time base clocks. The first watchdog event after
++ * a ping comes up to one period later and only sets TSR[ENW], the second one
++ * sets TSR[WIS] and raises the watchdog exception, and the third one resets
++ * the board. The exception thus comes one to two periods after the last
++ * ping, and the reset two to three periods.
++ *
++ * Use one period as the hardware timeout: a ping within it always comes
++ * before the second event, so neither the watchdog core nor userspace
++ * pinging in time raises the exception, and the board resets two to three
++ * timeouts after the last ping.
++ */
++#define MIN_WDT_PERIOD		0
++#define MAX_WDT_PERIOD		3
++
++static unsigned int period_to_ms(unsigned int period)
++{
++	return div_u64(1000ULL << (21 + 4 * period), ppc_tb_freq);
++}
++
+ static unsigned long long period_to_sec(unsigned int period)
+ {
+-	return period;
++	return period_to_ms(period) / 1000;
+ }
+ 
++/* Shortest period with a hardware timeout of at least secs */
+ static unsigned int sec_to_period(unsigned int secs)
+ {
+-	return secs;
++	unsigned int period;
++
++	for (period = 0; period < MAX_WDT_PERIOD; period++)
++		if (period_to_ms(period) >= secs * 1000)
++			break;
++
++	return period;
+ }
+ 
+-#define MAX_WDT_TIMEOUT		3	/* from Kconfig */
++/* Longer timeouts are handled by the watchdog core */
++#define MAX_WDT_TIMEOUT		0
++#define MAX_HW_HEARTBEAT_MS	period_to_ms(MAX_WDT_PERIOD)
+ 
+ #endif /* !CONFIG_PPC_E500 */
+ 
+@@ -208,6 +242,10 @@ static int booke_wdt_stop(struct watchdo
+ static int booke_wdt_set_timeout(struct watchdog_device *wdt_dev,
+ 				 unsigned int timeout)
+ {
++	/* Report the hardware timeout if the core does not handle it */
++	if (timeout * 1000 <= wdt_dev->max_hw_heartbeat_ms)
++		timeout = period_to_sec(sec_to_period(timeout));
++
+ 	wdt_dev->timeout = timeout;
+ 	booke_wdt_set(wdt_dev);
+ 
+@@ -273,10 +311,18 @@ static int __init booke_wdt_init(void)
+ 			booke_wdt_dev.bootstatus = WDIOF_CARDRESET;
+ 	}
+ 
++	if (booke_wdt_period < MIN_WDT_PERIOD ||
++	    booke_wdt_period > MAX_WDT_PERIOD) {
++		pr_warn("invalid booke_wdt_period %d, using %d\n",
++			booke_wdt_period, CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT);
++		booke_wdt_period = CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT;
++	}
++
++	booke_wdt_dev.max_timeout = MAX_WDT_TIMEOUT;
++	booke_wdt_dev.max_hw_heartbeat_ms = MAX_HW_HEARTBEAT_MS;
+ 	booke_wdt_set_timeout(&booke_wdt_dev,
+-			      period_to_sec(booke_wdt_period));
++			      max(period_to_sec(booke_wdt_period), 1ULL));
+ 	watchdog_set_nowayout(&booke_wdt_dev, nowayout);
+-	booke_wdt_dev.max_timeout = MAX_WDT_TIMEOUT;
+ 	if (booke_wdt_enabled)
+ 		booke_wdt_start(&booke_wdt_dev);
+ 
