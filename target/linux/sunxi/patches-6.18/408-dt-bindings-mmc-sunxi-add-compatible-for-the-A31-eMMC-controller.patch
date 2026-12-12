@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 22:43:49 +0100
+Subject: [PATCH] dt-bindings: mmc: sunxi: add compatible for the A31 eMMC
+ controller
+
+The A31 uses the A20 MMC controller variant, which the driver runs in
+HS-DDR mode with eMMC cards. Not every A31 board can do that reliably,
+just like some H5 boards, which have their own compatible for the eMMC
+controller.
+
+Add allwinner,sun6i-a31-emmc, with allwinner,sun7i-a20-mmc as fallback,
+so these boards can be told apart.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ .../devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml         | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml
++++ b/Documentation/devicetree/bindings/mmc/allwinner,sun4i-a10-mmc.yaml
+@@ -31,6 +31,7 @@ properties:
+       - const: allwinner,sun50i-a100-mmc
+       - items:
+           - enum:
++              - allwinner,sun6i-a31-emmc
+               - allwinner,sun8i-a83t-mmc
+               - allwinner,suniv-f1c100s-mmc
+           - const: allwinner,sun7i-a20-mmc
