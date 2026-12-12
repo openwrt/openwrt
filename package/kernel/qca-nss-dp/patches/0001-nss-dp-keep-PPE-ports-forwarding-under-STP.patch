@@ -1,0 +1,75 @@
+From c61ecb0dbd4a9d778353bb367c8a2a85b51e3f03 Mon Sep 17 00:00:00 2001
+From: Chip Schweiss <chip@innovates.com>
+Date: Thu, 10 Dec 2026 09:00:11 -0600
+Subject: [PATCH] nss-dp: keep PPE ports forwarding under STP
+
+nss_dp_stp_state_set() mirrors each bridge port state into the PPE with
+fal_stp_port_state_set(). In BLOCKING, LISTENING and LEARNING the PPE's
+egress STP check also drops frames the CPU itself sends out of that port,
+BPDUs included. With RSTP (ustp) a designated port starts out discarding
+and only moves to forwarding once its proposal is answered; the proposal
+never reaches the wire, so the port stays discarding for good
+(/sys/class/net/<port>/brport/state stays 4) and everything behind it
+is cut off. Kernel STP only escapes this through its
+forward-delay timers.
+
+Received frames are passed up to the stack with offload_fwd_mark = 0
+(nss_dp_attach.c, edma_v1 edma_tx_rx.c), so the PPE does not bridge
+between these ports: the kernel bridge forwards in software and enforces
+the port state itself. Keep the PPE port in FAL_STP_FORWARDING for those
+three states and let the bridge decide. DISABLED still maps to
+FAL_STP_DISABLED.
+
+openwrt/openwrt#26139 reports the same egress drop for the qca_ppe DSA
+driver on main, with register-level tests.
+
+Tested on a Linksys MX5300 (IPQ8074), OpenWrt 25.12.6, kernel 6.12.112,
+br-lan with RSTP (ustp), next to two RTL838x switches:
+- A port forced to blocking with no STP running sent nothing to its link
+  partner with the stock module (0 of 10 frames, tx_packets +0); with
+  this change all 10 arrived (tx_packets +10).
+- RSTP engaging toward a downstream switch: stock, the port stayed
+  blocking for the whole 85 s test (flow offloading on or off); patched,
+  it reached forwarding about 5 s in, 4 runs of 4.
+- Physical loop through the switch under RSTP: the alternate port stayed
+  blocking for 85 s, no broadcast storm (lan1 rx about 1/s, load 0.12).
+- 300 s soak with the loop in place: failover to the alternate port took
+  1 s after pulling the root port's cable, and both directions of the
+  handshake recovered when cables were reconnected.
+
+Only IPQ8074 was tested. IPQ60xx uses the same edma_v1 receive path but
+was not tested; IPQ50xx does not use the FAL STP ops.
+
+Signed-off-by: Chip Schweiss <chip@innovates.com>
+---
+ nss_dp_switchdev.c | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/nss_dp_switchdev.c b/nss_dp_switchdev.c
+index 48865af..34715b2 100644
+--- a/nss_dp_switchdev.c
++++ b/nss_dp_switchdev.c
+@@ -249,14 +249,17 @@ static int nss_dp_stp_state_set(struct nss_dp_dev *dp_priv, u8 state)
+ 		nss_dp_set_slow_proto_filter(dp_priv, true);
+ 		break;
+ 	case BR_STATE_LISTENING:
+-		stp_state = FAL_STP_LISTENING;
+-		break;
+ 	case BR_STATE_BLOCKING:
+-		stp_state = FAL_STP_BLOCKING;
+-		break;
+ 	case BR_STATE_LEARNING:
+-		stp_state = FAL_STP_LEARNING;
+-		break;
++		/*
++		 * The PPE's egress STP check also drops frames the CPU sends
++		 * out a port held in a non-forwarding state, BPDUs included,
++		 * so a discarding designated port can never send its RSTP
++		 * proposal. Received frames are handed to the kernel bridge
++		 * without offload_fwd_mark, so the bridge forwards in software
++		 * and enforces the port state itself: keep the PPE port
++		 * forwarding and let the bridge decide.
++		 */
+ 	case BR_STATE_FORWARDING:
+ 		stp_state = FAL_STP_FORWARDING;
+ 
