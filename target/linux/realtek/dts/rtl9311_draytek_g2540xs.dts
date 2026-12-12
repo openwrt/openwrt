@@ -114,6 +114,14 @@
 	nvmem-cell-names = "mac-address";
 };
 
+&gpio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinmux_disable_spi0>,
+		    <&pinmux_disable_spi0_cs0>,
+		    <&pinmux_disable_spi0_cs1>,
+		    <&pinmux_disable_led_sync>;
+};
+
 &i2c_mst1 {
 	status = "okay";
 
