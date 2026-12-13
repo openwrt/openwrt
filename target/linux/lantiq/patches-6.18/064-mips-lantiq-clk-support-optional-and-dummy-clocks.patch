@@ -1,0 +1,69 @@
+From 039ba46660c9a691970d0bce435f270390d9cd3f Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: lantiq: handle optional and dummy clocks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/lantiq/clk.c
++++ b/arch/mips/lantiq/clk.c
+@@ -117,19 +117,22 @@
+ 
+ int clk_enable(struct clk *clk)
+ {
+-	if (unlikely(!clk_good(clk)))
+-		return -1;
++	if (!clk)
++		return 0;
++
++	if (IS_ERR(clk))
++		return -EINVAL;
+ 
+ 	if (clk->enable)
+ 		return clk->enable(clk);
+ 
+-	return -1;
++	return 0;
+ }
+ EXPORT_SYMBOL(clk_enable);
+ 
+ void clk_disable(struct clk *clk)
+ {
+-	if (unlikely(!clk_good(clk)))
++	if (!clk || IS_ERR(clk))
+ 		return;
+ 
+ 	if (clk->disable)
+@@ -139,19 +142,22 @@
+ 
+ int clk_activate(struct clk *clk)
+ {
+-	if (unlikely(!clk_good(clk)))
+-		return -1;
++	if (!clk)
++		return 0;
++
++	if (IS_ERR(clk))
++		return -EINVAL;
+ 
+ 	if (clk->activate)
+ 		return clk->activate(clk);
+ 
+-	return -1;
++	return 0;
+ }
+ EXPORT_SYMBOL(clk_activate);
+ 
+ void clk_deactivate(struct clk *clk)
+ {
+-	if (unlikely(!clk_good(clk)))
++	if (!clk || IS_ERR(clk))
+ 		return;
+ 
+ 	if (clk->deactivate)
