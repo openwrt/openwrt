@@ -48,6 +48,12 @@ proto_dhcpv6_init_config() {
 	proto_config_add_int "ra_holdoff"
 	proto_config_add_int 'verbose:range(0, 7)'
 	proto_config_add_boolean dynamic
+
+	# Options a caller other than root (ppp6-up of the jailed pppd) may
+	# set when it adds a dhcpv6 interface. netifd only accepts plain
+	# words, booleans and integers for them. This script only compares,
+	# validates or exports them; netifd handles ip6table and peerdns.
+	unprivileged_options="zone ip6table reqprefix extendprefix peerdns sourcefilter delegate norelease"
 }
 
 proto_dhcpv6_get_default_duid() {
