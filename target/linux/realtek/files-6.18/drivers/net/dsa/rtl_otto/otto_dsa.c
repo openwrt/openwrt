@@ -459,11 +459,11 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
 
-	if (priv->r->enable_flood)
+	if (priv->r->l2_enable_flood)
 		features |= BR_FLOOD;
-	if (priv->r->enable_mcast_flood)
+	if (priv->r->l2_enable_mcast_flood)
 		features |= BR_MCAST_FLOOD;
-	if (priv->r->enable_bcast_flood)
+	if (priv->r->l2_enable_bcast_flood)
 		features |= BR_BCAST_FLOOD;
 	if (flags.mask & ~(features))
 		return -EINVAL;
@@ -515,8 +515,8 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		otto_dsa_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
 	}
 
-	if (priv->r->enable_flood)
-		priv->r->enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
+	if (priv->r->l2_enable_flood)
+		priv->r->l2_enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
 
 	/* Trap frames with an unknown source address on a locked port to the
 	 * CPU, so that an authenticator can inspect them and add an FDB entry.
@@ -526,11 +526,11 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
-	if (priv->r->enable_mcast_flood)
-		priv->r->enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
+	if (priv->r->l2_enable_mcast_flood)
+		priv->r->l2_enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
 
-	if (priv->r->enable_bcast_flood)
-		priv->r->enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
+	if (priv->r->l2_enable_bcast_flood)
+		priv->r->l2_enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
 
 	if (flags.mask & BR_ISOLATED) {
 		struct net_device *bridge_dev = dsa_port_bridge_dev_get(dp);
