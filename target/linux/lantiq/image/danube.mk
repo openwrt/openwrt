@@ -16,24 +16,6 @@ define Device/arcadyan_arv4510pw
 endef
 TARGET_DEVICES += arcadyan_arv4510pw
 
-define Device/arcadyan_arv4519pw
-  DEVICE_VENDOR := Arcadyan
-  DEVICE_MODEL := ARV4519PW
-  DEVICE_ALT0_VENDOR := Vodafone
-  DEVICE_ALT0_MODEL := NetFasteR IAD 2
-  DEVICE_ALT1_VENDOR := Pirelli
-  DEVICE_ALT1_MODEL := P.RG A4201G
-  IMAGE_SIZE := 3776k
-  SOC := danube
-  DEVICE_PACKAGES := kmod-usb-dwc2 kmod-usb-ledtrig-usbport \
-	kmod-ltq-adsl-danube-mei kmod-ltq-adsl-danube \
-	kmod-ltq-adsl-danube-fw-a kmod-ltq-atm-danube \
-	ltq-adsl-app ppp-mod-pppoa
-  SUPPORTED_DEVICES += ARV4519PW
-  DEFAULT := n
-endef
-TARGET_DEVICES += arcadyan_arv4519pw
-
 define Device/arcadyan_arv7506pw11
   DEVICE_VENDOR := Arcadyan
   DEVICE_MODEL := ARV7506PW11
@@ -98,23 +80,6 @@ define Device/arcadyan_arv7519pw
   SUPPORTED_DEVICES += ARV7519PW
 endef
 TARGET_DEVICES += arcadyan_arv7519pw
-
-define Device/arcadyan_arv7525pw
-  DEVICE_VENDOR := Arcadyan
-  DEVICE_MODEL := ARV7525PW
-  DEVICE_ALT0_VENDOR := Telekom
-  DEVICE_ALT0_MODEL := Speedport W303V
-  DEVICE_ALT0_VARIANT := Typ A
-  IMAGE_SIZE := 3776k
-  SOC := danube
-  DEVICE_PACKAGES := kmod-rt2800-pci wpad-basic-mbedtls \
-	kmod-ltq-adsl-danube-mei kmod-ltq-adsl-danube \
-	kmod-ltq-adsl-danube-fw-b kmod-ltq-atm-danube \
-	ltq-adsl-app ppp-mod-pppoa -swconfig
-  SUPPORTED_DEVICES += ARV4510PW
-  DEFAULT := n
-endef
-TARGET_DEVICES += arcadyan_arv7525pw
 
 define Device/arcadyan_arv752dpw
   DEVICE_VENDOR := Arcadyan
