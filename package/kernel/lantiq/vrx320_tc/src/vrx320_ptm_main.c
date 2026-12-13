@@ -29,7 +29,9 @@
 #include "vrx320_e1_addr_def.h"
 #include "vrx320_ppe_fw_const.h"
 #include "vrx320_e1.h"
+#include "vrx318_e1.h"
 #include "vrx320_pp32_1.h"
+#include "vrx318_pp32_1.h"
 #include "vrx320_ptm_common.h"
 #include "lantiq_wrapper.h"
 #include <linux/byteorder/generic.h>
@@ -741,18 +743,40 @@ static int pp32_download_code(const ltq_pcie_ep_dev_t * dev, int pp32,
 	return IFX_SUCCESS;
 }
 
+/* Set once at device discovery: the VRX318 (1bef:0100) runs its own
+ * PPE firmware build with an 18-entry upstream local descriptor list;
+ * the VRX320 (1bef:0020) build uses 19. */
+int g_vrx318;
+
 static int pp32_load(const ltq_pcie_ep_dev_t * dev)
 {
+	const u32 *e1_code = vrx218_e1_fw_code;
+	const u32 *e1_data = vrx218_e1_fw_data;
+	unsigned int e1_code_n = NUM_ENTITY(vrx218_e1_fw_code);
+	unsigned int e1_data_n = NUM_ENTITY(vrx218_e1_fw_data);
+	const u32 *pp1_code = vrx218_pp32_1_fw_code;
+	const u32 *pp1_data = vrx218_pp32_1_fw_data;
+	unsigned int pp1_code_n = NUM_ENTITY(vrx218_pp32_1_fw_code);
+	unsigned int pp1_data_n = NUM_ENTITY(vrx218_pp32_1_fw_data);
 	int ret;
 
+	if (dev->device_id == VRX318_PCI_DEVICE_ID) {
+		e1_code = vrx318_e1_fw_code;
+		e1_data = vrx318_e1_fw_data;
+		e1_code_n = NUM_ENTITY(vrx318_e1_fw_code);
+		e1_data_n = NUM_ENTITY(vrx318_e1_fw_data);
+		pp1_code = vrx318_pp32_1_fw_code;
+		pp1_data = vrx318_pp32_1_fw_data;
+		pp1_code_n = NUM_ENTITY(vrx318_pp32_1_fw_code);
+		pp1_data_n = NUM_ENTITY(vrx318_pp32_1_fw_data);
+	}
+
 	/*  download firmware   */
-	ret = pp32_download_code(dev, 0, vrx218_e1_fw_code, NUM_ENTITY(vrx218_e1_fw_code), 
-		vrx218_e1_fw_data, NUM_ENTITY(vrx218_e1_fw_data));
+	ret = pp32_download_code(dev, 0, e1_code, e1_code_n, e1_data, e1_data_n);
 	if (ret != IFX_SUCCESS)
 		return ret;
 
-	pp32_download_code(dev, 1, vrx218_pp32_1_fw_code, NUM_ENTITY(vrx218_pp32_1_fw_code),
-			   vrx218_pp32_1_fw_data, NUM_ENTITY(vrx218_pp32_1_fw_data));
+	pp32_download_code(dev, 1, pp1_code, pp1_code_n, pp1_data, pp1_data_n);
 
 	return IFX_SUCCESS;
 }
@@ -3794,6 +3818,9 @@ static int __init ppe_init(void)
 		if (++valid_dev_num == 2)
 			break;
 	}
+
+	if (valid_dev_num)
+		g_vrx318 = (g_vrx218_dev[0].device_id == VRX318_PCI_DEVICE_ID);
 
 	init_host_desc();
 	if (valid_dev_num == 1) {

@@ -39,6 +39,9 @@ typedef enum ltq_pcie_ep_int_module {
 
 /** Structure used to extract attached EP detailed information
     for PPE/DSL_MEI driver/Bonding */
+#define VRX320_PCI_DEVICE_ID	0x0020
+#define VRX318_PCI_DEVICE_ID	0x0100
+
 typedef struct pcie_ep_dev {
 	u32 irq;          /*!< MSI interrupt number for this device */
 	/*!< The EP inbound memory base address derived from BAR0, SoC
@@ -53,6 +56,9 @@ typedef struct pcie_ep_dev {
 	/*!< The bonding peer EP inbound memory base address derived from
 	     its BAR0, physical address for PPE FW */
 	u32 peer_phy_membase[IFX_PCIE_EP_MAX_PEER];
+	/*!< PCI device ID of this EP: 0x0020 for a VRX320,
+	     0x0100 for a VRX318 */
+	u16 device_id;
 } ltq_pcie_ep_dev_t;
 
 /**
