@@ -332,6 +332,17 @@ define Device/dlink_dwl-8610ap
 endef
 TARGET_DEVICES += dlink_dwl-8610ap
 
+define Device/lg_gapd-7000
+  DEVICE_VENDOR := LG
+  DEVICE_MODEL := GAPD-7000
+  DEVICE_DTS := bcm47081-lg-gapd-7000
+  DEVICE_PACKAGES := $(B43_NEXT_N) $(USB2_PACKAGES)
+  IMAGE_SIZE := 15872k
+  IMAGES := trx
+  IMAGE/trx := append-rootfs | trx-serial | check-size
+endef
+TARGET_DEVICES += lg_gapd-7000
+
 define Device/linksys_ea6300-v1
   DEVICE_VENDOR := Linksys
   DEVICE_MODEL := EA6300
