@@ -1492,8 +1492,15 @@ void vrx218_edma_copy_ch_init(unsigned long base, int is_bonding,
 {
 	edma_copy_ch_cfg_t copy_ch_cfg;
 	desq_cfg_ctxt_t local_desq_cfg_ctxt;
+	/* Queue sizes pair with the PPE firmware build: the VRX318 build
+	 * has an 18-entry upstream local descriptor list, the VRX320 build
+	 * has 19. */
+	extern int g_vrx318;
 	unsigned int *dst_addr, i, us_des_alloc[] = { 15, 4, 0, 0 };
 	unsigned int des_cnt;
+
+	if (g_vrx318)
+		us_des_alloc[1] = 3;
 
 	if (is_bonding == 0) {
 
@@ -1671,10 +1678,13 @@ void vrx218_local_des_init(unsigned long base)
 	tx_descriptor.data_len = 1568;
 
 	//Initialize UpStream Descriptors
-	for (i = 0; i < __US_TC_LOCAL_Q_DES_LIST_NUM; i++) {
+	{
+	extern int g_vrx318;
+	for (i = 0; i < (g_vrx318 ? 18 : __US_TC_LOCAL_Q_DES_LIST_NUM); i++) {
 		tx_descriptor.dataptr = (PDBRAM_TX_PKT_BUFFER_BASE + (i * 1600));
 		dst_addr = (void *) SOC_ACCESS_VRX218_SB((__US_TC_LOCAL_Q_DES_LIST_BASE + (i * 2)), base);
 		dword_mem_write(dst_addr, &tx_descriptor, sizeof(tx_descriptor));
+	}
 	}
 
 	dword_mem_clear(&rx_descriptor, sizeof(rx_descriptor));

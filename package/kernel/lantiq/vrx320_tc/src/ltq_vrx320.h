@@ -125,6 +125,7 @@ struct pcie_ep_dev_priv {
 
 	/*!< The bonding peer inbound memory window size */
 	size_t peer_memsize[IFX_PCIE_EP_MAX_PEER];
+	u16 device_id; /*!< PCI device ID of this EP */
 	atomic_t refcnt; /*!< The EP mapping driver referenced times
 				by other modules
 				*/
