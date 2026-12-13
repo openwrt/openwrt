@@ -270,6 +270,7 @@ int ltq_pcie_ep_dev_info_req(int dev_idx, ltq_pcie_ep_int_module_t module,
 		break;
 	}
 
+	dev->device_id = g_pcie_ep_info.pcie_ep[dev_idx].device_id;
 	dev->membase = g_pcie_ep_info.pcie_ep[dev_idx].membase;
 	dev->phy_membase = g_pcie_ep_info.pcie_ep[dev_idx].phy_membase;
 	dev->peer_num = g_pcie_ep_info.pcie_ep[dev_idx].peer_num;
@@ -303,7 +304,8 @@ int ltq_pcie_ep_dev_info_release(int dev_idx)
 EXPORT_SYMBOL_GPL(ltq_pcie_ep_dev_info_release);
 
 static const struct pci_device_id ltq_pcie_id_table[] = {
-	{ PCI_DEVICE(0x1bef, 0x0020) }, /* SmartPHY */
+	{ PCI_DEVICE(0x1bef, 0x0020) }, /* VRX320 SmartPHY */
+	{ PCI_DEVICE(0x1bef, 0x0100) }, /* VRX318 SmartPHY */
 	{0},
 };
 
@@ -549,6 +551,8 @@ ltq_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		adapter->irq_base;
 	g_pcie_ep_info.pcie_ep[adapter->card_num].irq_num =
 		adapter->msi_nvec;
+	g_pcie_ep_info.pcie_ep[adapter->card_num].device_id =
+		adapter->device_id;
 
 	/* More cards supported, exchange address information
 	 * For example, suppose three cards dected.
