@@ -1,0 +1,310 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 11:53:23 +0100
+Subject: [PATCH] MBSSID: hide the SSID of a hidden BSS in its profile
+
+hostapd_config_check_bss() refuses ignore_broadcast_ssid in a multiple
+BSSID set, and the error stops every BSS of the radio. The check guards
+the Nontransmitted BSSID Profile, which carries the real SSID of each
+BSS: the Beacon and Probe Response frames of the transmitted BSS would
+give away a hidden SSID.
+
+Write the SSID element of the profile of a hidden BSS as its own Beacon
+frame would: of length 0, or with the octets cleared for
+ignore_broadcast_ssid=2. IEEE Std 802.11-2024, 9.4.2.44 requires the
+SSID element in each profile and sets no content for it. Where a Probe
+Request frame names the SSID of a BSS, the profile of that BSS in the
+response carries the SSID, as a hidden BSS outside a set answers such a
+request (11.1.4.3.4); a request that names a BSS only by its BSSID
+Index gets no SSID. The length of each profile comes from the same
+writer, so the split of the Multiple BSSID elements and the element
+count of the Beacon frame follow the written profiles.
+
+On 6 GHz, send a response that carries the SSID of a hidden BSS to the
+requester instead of the broadcast address, as for a hidden transmitted
+BSS.
+
+A Probe Response frame that answers no request (the unsolicited
+broadcast Probe Response frame on 6 GHz and the template of the per-STA
+profiles of an AP MLD) carries the SSID element of a hidden transmitted
+BSS as its Beacon frame writes it. The Probe Response template
+of probe response offload keeps the SSID, since the driver answers a
+Probe Request frame that names the SSID with that template.
+
+Only the transmitted BSS answers for the set, so a hidden transmitted
+BSS that ignores a request for the wildcard SSID silences the whole set.
+Answer such a request where the set has at least one visible member,
+with the SSID element of the transmitted BSS as its Beacon frame writes
+it.
+
+Remove the check.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ap_config.c
++++ b/src/ap/ap_config.c
+@@ -1610,12 +1610,6 @@ static int hostapd_config_check_bss(stru
+ 	}
+ #endif /* CONFIG_IEEE80211BN */
+ 
+-	if (full_config && bss->ignore_broadcast_ssid && conf->mbssid) {
+-		wpa_printf(MSG_ERROR,
+-			   "Hidden SSID is not suppored when MBSSID is enabled");
+-		return -1;
+-	}
+-
+ 	/* Do not advertise SPP A-MSDU support if not using CCMP/GCMP */
+ 	if (full_config && bss->spp_amsdu &&
+ 	    !(bss->wpa &&
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -627,7 +627,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ 
+ 	tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	len = hostapd_eid_mbssid_len(tx_bss, WLAN_FC_STYPE_BEACON, &elem_count,
+-				     NULL, 0, &rnr_len);
++				     NULL, 0, NULL, &rnr_len);
+ 	if (!len || (iface->conf->mbssid == ENHANCED_MBSSID_ENABLED &&
+ 		     elem_count > iface->ema_max_periodicity))
+ 		goto fail;
+@@ -651,7 +651,7 @@ ieee802_11_build_ap_params_mbssid(struct
+ 	}
+ 
+ 	end = hostapd_eid_mbssid(tx_bss, elem, elem + len, WLAN_FC_STYPE_BEACON,
+-				 elem_count, elem_offset, NULL, 0, rnr_elem,
++				 elem_count, elem_offset, NULL, 0, NULL, rnr_elem,
+ 				 &rnr_elem_count, rnr_elem_offset, rnr_len);
+ 
+ 	params->mbssid.mbssid_tx_iface = tx_bss->conf->iface;
+@@ -750,6 +750,11 @@ struct probe_resp_params {
+ 	const u8 *known_bss;
+ 	u8 known_bss_len;
+ 
++	/* The BSS whose SSID the Probe Request frame named */
++	struct hostapd_data *ssid_bss;
++	/* The driver answers Probe Request frames with this template */
++	bool offload;
++
+ #ifdef CONFIG_IEEE80211AX
+ 	u8 *cca_pos;
+ #endif /* CONFIG_IEEE80211AX */
+@@ -840,7 +845,8 @@ static size_t hostapd_probe_resp_elems_l
+ 	buflen += hostapd_eid_mbssid_len(hapd_probed, WLAN_FC_STYPE_PROBE_RESP,
+ 					 NULL,
+ 					 params->known_bss,
+-					 params->known_bss_len, NULL);
++					 params->known_bss_len,
++					 params->ssid_bss, NULL);
+ 	buflen += hostapd_eid_rnr_len(hapd, WLAN_FC_STYPE_PROBE_RESP, true,
+ 				      !params->req);
+ 
+@@ -868,7 +874,8 @@ static u8 * hostapd_probe_resp_fill_elem
+ 					  u8 *pos, size_t len)
+ {
+ 	struct hostapd_data *hapd_probed;
+-	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd);
++	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd) ||
++		(!params->offload && params->ssid_bss != hapd);
+ 	u8 *csa_pos;
+ 	u8 *epos;
+ 
+@@ -908,7 +915,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 	pos = hostapd_eid_mbssid(hapd_probed, pos, epos,
+ 				 WLAN_FC_STYPE_PROBE_RESP, 0,
+ 				 NULL, params->known_bss, params->known_bss_len,
+-				 NULL, NULL, NULL, 0);
++				 params->ssid_bss, NULL, NULL, NULL, 0);
+ 	pos = hostapd_eid_rm_enabled_capab(hapd, pos, epos - pos);
+ 	pos = hostapd_get_mde(hapd, pos, epos - pos);
+ 
+@@ -1132,7 +1139,9 @@ static void hostapd_gen_probe_resp(struc
+ 	 * the Probe Response frame template for the unsolicited (i.e., not as
+ 	 * a response to a specific request) case. */
+ 	if (params->req && (!is_6ghz_op_class(hapd->iconf->op_class) ||
+-		    hapd->conf->ignore_broadcast_ssid))
++		    hapd->conf->ignore_broadcast_ssid ||
++		    (params->ssid_bss &&
++		     params->ssid_bss->conf->ignore_broadcast_ssid)))
+ 		os_memcpy(params->resp->da, params->req->sa, ETH_ALEN);
+ 	else
+ 		os_memset(params->resp->da, 0xff, ETH_ALEN);
+@@ -1514,6 +1523,27 @@ static bool parse_ml_probe_req(const str
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
++/* A hidden transmitted BSS answers a wildcard SSID for the visible members
++ * of its multiple BSSID set. */
++static bool hostapd_wildcard_probe_ignore(struct hostapd_data *hapd)
++{
++	size_t i;
++
++	if (!hapd->conf->ignore_broadcast_ssid)
++		return false;
++
++	if (!hapd->iconf->mbssid || hapd != hostapd_mbssid_get_tx_bss(hapd))
++		return true;
++
++	for (i = 1; i < hapd->iface->num_bss; i++) {
++		if (!hapd->iface->bss[i]->conf->ignore_broadcast_ssid)
++			return false;
++	}
++
++	return true;
++}
++
++
+ void handle_probe_req(struct hostapd_data *hapd,
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+ 		      int ssi_signal, bool no_sta)
+@@ -1637,7 +1667,7 @@ void handle_probe_req(struct hostapd_dat
+ 	}
+ #endif /* CONFIG_P2P */
+ 
+-	if (hapd->conf->ignore_broadcast_ssid && elems.ssid_len == 0 &&
++	if (hostapd_wildcard_probe_ignore(hapd) && elems.ssid_len == 0 &&
+ 	    elems.ssid_list_len == 0 && elems.short_ssid_list_len == 0) {
+ 		wpa_printf(MSG_MSGDUMP, "Probe Request from " MACSTR " for "
+ 			   "broadcast SSID ignored", MAC2STR(mgmt->sa));
+@@ -1712,7 +1742,7 @@ void handle_probe_req(struct hostapd_dat
+ 		return;
+ 	}
+ 
+-	if (hapd->conf->ignore_broadcast_ssid && res == WILDCARD_SSID_MATCH) {
++	if (hostapd_wildcard_probe_ignore(hapd) && res == WILDCARD_SSID_MATCH) {
+ 		wpa_printf(MSG_MSGDUMP, "Probe Request from " MACSTR " for "
+ 			   "broadcast SSID ignored", MAC2STR(mgmt->sa));
+ 		return;
+@@ -1838,6 +1868,8 @@ void handle_probe_req(struct hostapd_dat
+ 	params.is_p2p = !!elems.p2p;
+ 	params.known_bss = elems.mbssid_known_bss;
+ 	params.known_bss_len = elems.mbssid_known_bss_len;
++	if (res == EXACT_SSID_MATCH)
++		params.ssid_bss = hapd;
+ 
+ 	hostapd_gen_probe_resp(hapd, &params);
+ 
+@@ -1919,6 +1951,7 @@ static u8 * hostapd_probe_resp_offloads(
+ 	params.is_p2p = false;
+ 	params.known_bss = NULL;
+ 	params.known_bss_len = 0;
++	params.offload = true;
+ 	params.mld_ap = NULL;
+ 	params.mld_info = NULL;
+ 
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -13134,7 +13134,8 @@ static size_t hostapd_mbssid_ext_capa(st
+ static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
+ 					  u32 frame_type, size_t *bss_index,
+ 					  const u8 *known_bss,
+-					  size_t known_bss_len)
++					  size_t known_bss_len,
++					  struct hostapd_data *ssid_bss)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t len, i, tx_xrate_len;
+@@ -13167,11 +13168,13 @@ static size_t hostapd_eid_mbssid_elem_le
+ 		 * Sublement ID: 1 octet
+ 		 * Length: 1 octet
+ 		 * Nontransmitted capabilities: 4 octets
+-		 * SSID element: 2 + variable
++		 * SSID element: as written in the profile
+ 		 * Multiple BSSID Index Element: 3 octets (+2 octets in beacons)
+-		 * Fixed length = 1 + 1 + 4 + 2 + 3 = 11
++		 * Fixed length = 1 + 1 + 4 + 3 = 9
+ 		 */
+-		nontx_profile_len = 11 + bss->conf->ssid.ssid_len;
++		nontx_profile_len = 9 + (hostapd_eid_ssid(bss, buf,
++							   bss != ssid_bss) -
++					 buf);
+ 
+ 		if (frame_type == WLAN_FC_STYPE_BEACON)
+ 			nontx_profile_len += 2;
+@@ -13239,7 +13242,8 @@ static size_t hostapd_eid_mbssid_elem_le
+ 
+ size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd_probed, u32 frame_type,
+ 			      u8 *elem_count, const u8 *known_bss,
+-			      size_t known_bss_len, size_t *rnr_len)
++			      size_t known_bss_len,
++			      struct hostapd_data *ssid_bss, size_t *rnr_len)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+ 	size_t len = 0, bss_index = 1;
+@@ -13280,7 +13284,7 @@ size_t hostapd_eid_mbssid_len(struct hos
+ 
+ 		len += hostapd_eid_mbssid_elem_len(hapd_probed, frame_type,
+ 						   &bss_index, known_bss,
+-						   known_bss_len);
++						   known_bss_len, ssid_bss);
+ 
+ 		if (frame_type == WLAN_FC_STYPE_BEACON)
+ 			*elem_count += 1;
+@@ -13312,7 +13316,8 @@ size_t hostapd_eid_mbssid_len(struct hos
+ static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 				    u32 frame_type, u8 max_bssid_indicator,
+ 				    size_t *bss_index, u8 elem_count,
+-				    const u8 *known_bss, size_t known_bss_len)
++				    const u8 *known_bss, size_t known_bss_len,
++				    struct hostapd_data *ssid_bss)
+ {
+ 	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+ 	size_t i, tx_xrate_len;
+@@ -13350,10 +13355,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		WPA_PUT_LE16(eid, capab_info);
+ 		eid += sizeof(capab_info);
+ 
+-		*eid++ = WLAN_EID_SSID;
+-		*eid++ = conf->ssid.ssid_len;
+-		os_memcpy(eid, conf->ssid.ssid, conf->ssid.ssid_len);
+-		eid += conf->ssid.ssid_len;
++		eid = hostapd_eid_ssid(bss, eid, bss != ssid_bss);
+ 
+ 		if (conf->mbssid_index &&
+ 		    conf->mbssid_index > tx_conf->mbssid_index)
+@@ -13453,7 +13455,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ u8 * hostapd_eid_mbssid(struct hostapd_data *hapd_probed, u8 *eid, u8 *end,
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+-			const u8 *known_bss, size_t known_bss_len, u8 *rnr_eid,
++			const u8 *known_bss, size_t known_bss_len,
++			struct hostapd_data *ssid_bss, u8 *rnr_eid,
+ 			u8 *rnr_count, u8 **rnr_offset, size_t rnr_len)
+ {
+ 	struct hostapd_data *hapd = hostapd_mbssid_get_tx_bss(hapd_probed);
+@@ -13487,7 +13490,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 		return hostapd_eid_mbssid_elem(
+ 			hapd_probed, eid, end, frame_stype,
+ 			hostapd_max_bssid_indicator(hapd),
+-			&bss_index, elem_count, known_bss, known_bss_len);
++			&bss_index, elem_count, known_bss, known_bss_len,
++			ssid_bss);
+ 	}
+ 
+ 	while (bss_index < hapd->iface->num_bss) {
+@@ -13508,7 +13512,8 @@ u8 * hostapd_eid_mbssid(struct hostapd_d
+ 					      frame_stype,
+ 					      hostapd_max_bssid_indicator(hapd),
+ 					      &bss_index, elem_count,
+-					      known_bss, known_bss_len);
++					      known_bss, known_bss_len,
++					      ssid_bss);
+ 
+ 		if (add_rnr) {
+ 			struct mbssid_ie_profiles skip_profiles = {
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -295,11 +295,13 @@ u16 copy_sta_eht_capab(struct hostapd_da
+ 		       const u8 *eht_capab, size_t eht_capab_len);
+ size_t hostapd_eid_mbssid_len(struct hostapd_data *hapd, u32 frame_type,
+ 			      u8 *elem_count, const u8 *known_bss,
+-			      size_t known_bss_len, size_t *rnr_len);
++			      size_t known_bss_len,
++			      struct hostapd_data *ssid_bss, size_t *rnr_len);
+ u8 * hostapd_eid_mbssid(struct hostapd_data *hapd, u8 *eid, u8 *end,
+ 			unsigned int frame_stype, u8 elem_count,
+ 			u8 **elem_offset,
+-			const u8 *known_bss, size_t known_bss_len, u8 *rnr_eid,
++			const u8 *known_bss, size_t known_bss_len,
++			struct hostapd_data *ssid_bss, u8 *rnr_eid,
+ 			u8 *rnr_count, u8 **rnr_offset, size_t rnr_len);
+ bool hostapd_is_multiple_link_mld(struct hostapd_data *hapd);
+ int sae_password_bind(struct hostapd_data *hapd, const u8 *addr,

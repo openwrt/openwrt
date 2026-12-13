@@ -1,0 +1,42 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 23 Nov 2026 10:54:02 +0100
+Subject: [PATCH] wifi: mac80211: drop an 802.3 frame whose key is not in
+ hardware
+
+ieee80211_select_key_8023() passes an 802.3 frame on without
+info->control.hw_key when the key it selects is not in hardware. Only a
+frame with a key in hardware takes the 802.3 path at enqueue. A key
+outside the hardware at dequeue thus means a key change, for example a
+failed PTK replace. mac80211 cannot encrypt an 802.3 frame, so the
+driver sends it in plaintext.
+
+Drop the frame instead. Keep the taint check, since a key that is being
+removed is tainted while it is still in hardware.
+
+Fixes: 754fe848b3b2 ("Reapply "wifi: mac80211: Update skb's control block key in ieee80211_tx_dequeue()"")
+Cc: stable@vger.kernel.org
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -594,6 +594,7 @@ ieee80211_select_link_key(struct ieee802
+  * look at: with a station the pairwise key is all that can apply, without one
+  * the frame is group addressed. On an MLD the driver has to pick the group key
+  * itself, as the same frame goes out on several links that each have their own.
++ * mac80211 cannot encrypt an 802.3 frame, so a key not in hardware drops it.
+  */
+ static ieee80211_tx_result
+ ieee80211_select_key_8023(struct ieee80211_tx_data *tx)
+@@ -620,8 +621,10 @@ ieee80211_select_key_8023(struct ieee802
+ 	if (unlikely(tx->key->flags & KEY_FLAG_TAINTED))
+ 		return TX_DROP;
+ 
+-	if (tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)
+-		info->control.hw_key = &tx->key->conf;
++	if (unlikely(!(tx->key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
++
++	info->control.hw_key = &tx->key->conf;
+ 
+ 	return TX_CONTINUE;
+ }

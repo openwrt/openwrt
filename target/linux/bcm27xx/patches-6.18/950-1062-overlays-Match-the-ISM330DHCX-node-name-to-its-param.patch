@@ -1,0 +1,28 @@
+From 981620d53e4870a68c1ed61a5fbde4ac2eb3e461 Mon Sep 17 00:00:00 2001
+From: Mohammed Rayan <mohammedrah1289@gmail.com>
+Date: Wed, 2 Dec 2026 23:46:14 +0530
+Subject: [PATCH] overlays: Match the ISM330DHCX node name to its parameter
+
+The i2c-sensor overlay uses the ism330dhcx parameter to enable a node
+named imu@6b. The Raspberry Pi overlay checker expects the enabled node
+name to match the parameter.
+
+Rename the node to ism330dhcx@6b. The compatible string and the reg
+property still describe the same sensor.
+
+Signed-off-by: Mohammed Rayan <mohammedrah1289@gmail.com>
+---
+ arch/arm/boot/dts/overlays/i2c-sensor-common.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/arm/boot/dts/overlays/i2c-sensor-common.dtsi
++++ b/arch/arm/boot/dts/overlays/i2c-sensor-common.dtsi
+@@ -915,7 +915,7 @@
+ 			#size-cells = <0>;
+ 			status = "okay";
+ 
+-			ism330dhcx: imu@6b {
++			ism330dhcx: ism330dhcx@6b {
+ 				compatible = "st,ism330dhcx";
+ 				reg = <0x6b>;
+ 				status = "okay";

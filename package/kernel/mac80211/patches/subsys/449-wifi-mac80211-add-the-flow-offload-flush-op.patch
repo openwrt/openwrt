@@ -1,0 +1,362 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 30 Aug 2026 01:41:35 +0200
+Subject: [PATCH] wifi: mac80211: add the flow offload flush op
+
+A driver that uses ieee80211_sta_flow_prio() stores the result in its
+hardware flow entries. Those entries are stale once the SCS or MSCS
+rules of a station or the QoS map of its interface change. Add a
+driver op that mac80211 calls after each such change. The driver can
+then drop the entries of the station, and query again when the flows
+are added back.
+
+A learned MSCS priority also changes an answer, but only for one flow.
+When a flow is learned or its priority changes, the entry is marked
+and a work passes a description of the flow to the driver, so that
+only the matching hardware entries are dropped. The work runs under
+the wiphy lock, since the learn path runs in the receive path and the
+op may sleep. The driver also drops the entries of the flow that carry
+the frames of the station, since mac80211 learns an MSCS priority only
+from frames that it receives.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4067,6 +4067,31 @@ struct ieee80211_prep_tx_info {
+ };
+ 
+ /**
++ * struct ieee80211_flow_match - selects the offloaded entries of one flow
++ *
++ * @key: the flow, in the direction to the station
++ * @fields: the parameters of @key that a hardware flow entry must match, a
++ *	bitmap of &enum cfg80211_flow_field
++ *
++ * Entries of the same flow in the direction from the station match as well,
++ * with the addresses and the ports of @key swapped.
++ */
++struct ieee80211_flow_match {
++	const struct cfg80211_flow_key *key;
++	u32 fields;
++};
++
++/**
++ * struct ieee80211_flow_stats - activity of an offloaded flow
++ *
++ * @lastused: jiffies of the last frame of the flow that the hardware
++ *	forwarded, in either direction
++ */
++struct ieee80211_flow_stats {
++	unsigned long lastused;
++};
++
++/**
+  * struct ieee80211_ops - callbacks from mac80211 to the driver
+  *
+  * This structure contains various callbacks that the driver may
+@@ -5130,6 +5155,27 @@ struct ieee80211_ops {
+ 			   struct ieee80211_sta *sta,
+ 			   struct cfg80211_scs_desc * const *desc,
+ 			   u16 *status, u8 n_desc);
++	/**
++	 * @flow_offload_flush:
++	 * Called after the SCS or MSCS rules of a station or the QoS map of
++	 * its interface changed, or after the learned MSCS priority of one
++	 * flow changed or expired. Any priority that
++	 * ieee80211_sta_flow_prio() returned before is stale, so the driver
++	 * must drop the hardware flow entries that use it. Also called for a
++	 * flow whose learned MSCS entry @flow_offload_stats kept alive, so
++	 * that its frames reach mac80211 again. With a %NULL
++	 * @match, every entry of the station is stale, otherwise only the
++	 * entries that @match selects. The entries in the direction from the
++	 * station are dropped as well, since mac80211 learns an MSCS priority
++	 * only from frames that it receives.
++	 * Optional, only needed by drivers that use ieee80211_sta_flow_prio().
++	 *
++	 * Called with the wiphy mutex held. This callback may sleep.
++	 */
++	void (*flow_offload_flush)(struct ieee80211_hw *hw,
++				   struct ieee80211_vif *vif,
++				   struct ieee80211_sta *sta,
++				   const struct ieee80211_flow_match *match);
+ 	int (*set_tid_config)(struct ieee80211_hw *hw,
+ 			      struct ieee80211_vif *vif,
+ 			      struct ieee80211_sta *sta,
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -1578,6 +1578,26 @@ static inline int drv_sta_set_scs(struct
+ 	return ret;
+ }
+ 
++static inline void
++drv_flow_offload_flush(struct ieee80211_local *local,
++		       struct ieee80211_sub_if_data *sdata, struct sta_info *sta,
++		       const struct ieee80211_flow_match *match)
++{
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	if (!local->ops->flow_offload_flush || !sta->uploaded)
++		return;
++
++	sdata = get_bss_sdata(sdata);
++	if (!check_sdata_in_driver(sdata))
++		return;
++
++	trace_drv_flow_offload_flush(local, sdata, &sta->sta);
++	local->ops->flow_offload_flush(&local->hw, &sdata->vif, &sta->sta, match);
++	trace_drv_return_void(local);
++}
++
+ static inline int drv_set_tid_config(struct ieee80211_local *local,
+ 				     struct ieee80211_sub_if_data *sdata,
+ 				     struct ieee80211_sta *sta,
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -361,6 +361,7 @@ struct ieee80211_if_ap {
+ 	struct wiphy_delayed_work flow_gc_work;
+ 	unsigned long flow_gc_last;
+ 	atomic_t flow_gc_kick;
++	struct wiphy_work flow_flush_work;
+ };
+ 
+ struct ieee80211_if_vlan {
+--- a/net/mac80211/scs.c
++++ b/net/mac80211/scs.c
+@@ -322,11 +322,74 @@ static void ieee80211_flow_gc_work(struc
+ 		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work, 1);
+ }
+ 
++static void ieee80211_flow_entry_flush(struct ieee80211_sub_if_data *sdata,
++				       struct sta_info *sta,
++				       struct ieee80211_mscs_sta *mscs,
++				       struct ieee80211_flow_entry *entry)
++{
++	struct ieee80211_flow_match match = {
++		.key = &entry->hkey.key,
++		.fields = mscs->layout,
++	};
++
++	drv_flow_offload_flush(sdata->local, sta->sdata, sta, &match);
++}
++
++/*
++ * Entries are freed only under the wiphy lock, so @entry stays valid outside
++ * the spinlock. Each flag that is set queues the work again, so one pass is
++ * enough.
++ */
++static void ieee80211_flow_flush_sta(struct ieee80211_sub_if_data *sdata,
++				     struct sta_info *sta)
++{
++	struct ieee80211_flow_entry *entry;
++	struct ieee80211_mscs_sta *mscs;
++
++	mscs = wiphy_dereference(sdata->local->hw.wiphy, sta->mscs);
++	if (!mscs)
++		return;
++
++	spin_lock_bh(&mscs->lock);
++	list_for_each_entry(entry, &mscs->entries, list) {
++		if (!READ_ONCE(entry->flush))
++			continue;
++
++		WRITE_ONCE(entry->flush, false);
++		spin_unlock_bh(&mscs->lock);
++
++		ieee80211_flow_entry_flush(sdata, sta, mscs, entry);
++
++		spin_lock_bh(&mscs->lock);
++	}
++	spin_unlock_bh(&mscs->lock);
++}
++
++static void ieee80211_flow_flush_work(struct wiphy *wiphy,
++				      struct wiphy_work *work)
++{
++	struct ieee80211_sub_if_data *sdata;
++	struct ieee80211_if_ap *ap;
++	struct sta_info *sta;
++
++	ap = container_of(work, struct ieee80211_if_ap, flow_flush_work);
++	sdata = container_of(ap, struct ieee80211_sub_if_data, u.ap);
++
++	list_for_each_entry(sta, &sdata->local->sta_list, list) {
++		if (sta->sdata->bss != ap)
++			continue;
++
++		ieee80211_flow_flush_sta(sdata, sta);
++	}
++}
++
+ int ieee80211_flow_tbl_init(struct ieee80211_sub_if_data *sdata)
+ {
+ 	wiphy_delayed_work_init(&sdata->u.ap.flow_gc_work,
+ 				ieee80211_flow_gc_work);
+ 	sdata->u.ap.flow_gc_last = jiffies - IEEE80211_MSCS_GC_INTERVAL;
++	wiphy_work_init(&sdata->u.ap.flow_flush_work,
++			ieee80211_flow_flush_work);
+ 
+ 	return rhashtable_init(&sdata->u.ap.flow_tbl, &flow_rht_params);
+ }
+@@ -342,15 +405,25 @@ void ieee80211_flow_tbl_destroy(struct i
+ {
+ 	wiphy_delayed_work_cancel(sdata->local->hw.wiphy,
+ 				  &sdata->u.ap.flow_gc_work);
++	wiphy_work_cancel(sdata->local->hw.wiphy, &sdata->u.ap.flow_flush_work);
+ 	rhashtable_free_and_destroy(&sdata->u.ap.flow_tbl,
+ 				    ieee80211_flow_tbl_free, NULL);
+ }
+ 
++static void ieee80211_flow_flush_schedule(struct ieee80211_sub_if_data *sdata)
++{
++	struct ieee80211_local *local = sdata->local;
++
++	if (local->ops->flow_offload_flush)
++		wiphy_work_queue(local->hw.wiphy, &sdata->bss->flow_flush_work);
++}
++
+ static void ieee80211_flow_insert(struct ieee80211_sub_if_data *sdata,
+ 				  struct ieee80211_mscs_sta *mscs,
+ 				  const struct ieee80211_flow_hkey *hkey, u8 up)
+ {
+ 	struct ieee80211_flow_entry *entry, *other;
++	bool flush = false;
+ 	bool first;
+ 
+ 	/* Avoid an allocation per frame for a full MSCS */
+@@ -365,6 +438,8 @@ static void ieee80211_flow_insert(struct
+ 	entry->hkey.key = hkey->key;
+ 	entry->up = up;
+ 	entry->last_update = jiffies;
++	/* The hardware entries of this flow were bound without this priority */
++	entry->flush = true;
+ 
+ 	spin_lock_bh(&mscs->lock);
+ 
+@@ -381,8 +456,11 @@ static void ieee80211_flow_insert(struct
+ 	if (other) {
+ 		/* Concurrent insert of the same key, the last writer wins */
+ 		if (!IS_ERR(other)) {
++			flush = READ_ONCE(other->up) != up;
+ 			WRITE_ONCE(other->up, up);
+ 			WRITE_ONCE(other->last_update, jiffies);
++			if (flush)
++				WRITE_ONCE(other->flush, true);
+ 		}
+ 
+ 		goto drop;
+@@ -401,11 +479,16 @@ static void ieee80211_flow_insert(struct
+ 					 &sdata->bss->flow_gc_work, 1);
+ 	}
+ 
++	ieee80211_flow_flush_schedule(sdata);
++
+ 	return;
+ 
+ drop:
+ 	spin_unlock_bh(&mscs->lock);
+ 	kfree(entry);
++
++	if (flush)
++		ieee80211_flow_flush_schedule(sdata);
+ }
+ 
+ /**
+@@ -453,13 +536,18 @@ void ieee80211_flow_learn(struct ieee802
+ 
+ 	entry = rhashtable_lookup(&sdata->bss->flow_tbl, &hkey,
+ 				  flow_rht_params);
+-	if (entry) {
+-		WRITE_ONCE(entry->up, up);
+-		WRITE_ONCE(entry->last_update, jiffies);
++	if (!entry) {
++		ieee80211_flow_insert(sdata, mscs, &hkey, up);
+ 		return;
+ 	}
+ 
+-	ieee80211_flow_insert(sdata, mscs, &hkey, up);
++	WRITE_ONCE(entry->last_update, jiffies);
++	if (READ_ONCE(entry->up) == up)
++		return;
++
++	WRITE_ONCE(entry->up, up);
++	WRITE_ONCE(entry->flush, true);
++	wiphy_work_queue(sdata->local->hw.wiphy, &sdata->bss->flow_flush_work);
+ }
+ 
+ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
+@@ -555,6 +643,8 @@ int ieee80211_set_scs(struct wiphy *wiph
+ 	if (old)
+ 		kvfree_rcu(old, rcu_head);
+ 
++	drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
++
+ 	return 0;
+ 
+ free:
+@@ -615,6 +705,8 @@ int ieee80211_set_mscs(struct wiphy *wip
+ 		kfree_rcu(old, rcu_head);
+ 	}
+ 
++	drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
++
+ 	return 0;
+ }
+ 
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -696,6 +696,8 @@ struct ieee80211_flow_hkey {
+  * @list: linkage in &ieee80211_mscs_sta.entries
+  * @last_update: jiffies of the last uplink frame of this flow
+  * @up: the learned user priority
++ * @flush: the driver must drop the offloaded entries of this flow, since
++ *	@up is new or changed
+  * @rcu_head: for freeing
+  */
+ struct ieee80211_flow_entry {
+@@ -704,6 +706,7 @@ struct ieee80211_flow_entry {
+ 	struct list_head list;
+ 	unsigned long last_update;
+ 	u8 up;
++	bool flush;
+ 	struct rcu_head rcu_head;
+ };
+ 
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -1056,6 +1056,13 @@ TRACE_EVENT(drv_sta_set_scs,
+ 	)
+ );
+ 
++DEFINE_EVENT(sta_event, drv_flow_offload_flush,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_sta *sta),
++	TP_ARGS(local, sdata, sta)
++);
++
+ DEFINE_EVENT(sta_event, drv_sta_statistics,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -5188,6 +5188,7 @@ static int ieee80211_set_qos_map(struct
+ {
+ 	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
+ 	struct mac80211_qos_map *new_qos_map, *old_qos_map;
++	struct sta_info *sta;
+ 
+ 	if (qos_map) {
+ 		new_qos_map = kzalloc_obj(*new_qos_map);
+@@ -5204,6 +5205,11 @@ static int ieee80211_set_qos_map(struct
+ 	if (old_qos_map)
+ 		kfree_rcu(old_qos_map, rcu_head);
+ 
++	/* ieee80211_sta_flow_prio() falls back to the QoS map */
++	list_for_each_entry(sta, &sdata->local->sta_list, list)
++		if (sta->sdata == sdata)
++			drv_flow_offload_flush(sdata->local, sdata, sta, NULL);
++
+ 	return 0;
+ }
+ 

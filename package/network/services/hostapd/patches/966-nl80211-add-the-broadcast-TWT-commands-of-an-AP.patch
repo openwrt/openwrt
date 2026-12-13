@@ -1,0 +1,48 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 23:32:15 +0100
+Subject: [PATCH] nl80211: add the broadcast TWT commands of an AP
+
+The mac80211 patch "wifi: nl80211: add broadcast TWT schedules of an AP"
+adds the broadcast TWT commands of an AP to the nl80211 UAPI.
+
+Map its NL80211_EXT_FEATURE_AP_BCAST_TWT to the new
+WPA_DRIVER_FLAGS2_AP_BCAST_TWT, and name NL80211_CMD_ADD_BROADCAST_TWT
+and NL80211_CMD_DEL_BROADCAST_TWT in nl80211_command_to_string().
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2738,6 +2738,9 @@ struct wpa_driver_capa {
+ /** Driver applies the EPCS priority access state of a non-AP MLD, see
+  * set_sta_epcs */
+ #define WPA_DRIVER_FLAGS2_AP_EPCS		0x0001000000000000ULL
++/** Driver supports broadcast TWT schedules of an AP and keeps their Target
++ * Wake Time fields current in the Beacon frames, see add_btwt */
++#define WPA_DRIVER_FLAGS2_AP_BCAST_TWT		0x0002000000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -619,6 +619,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_MBSSID_CRIT_UPDATE;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_AP_BCAST_TWT))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_BCAST_TWT;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
+ 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_SCS))
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -214,6 +214,8 @@ static const char * nl80211_command_to_s
+ 	C2S(NL80211_CMD_SET_SCS)
+ 	C2S(NL80211_CMD_SET_MSCS)
+ 	C2S(NL80211_CMD_AP_REMOVAL_TIMER_STARTED)
++	C2S(NL80211_CMD_ADD_BROADCAST_TWT)
++	C2S(NL80211_CMD_DEL_BROADCAST_TWT)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S

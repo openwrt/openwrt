@@ -1,0 +1,43 @@
+From a2f5f62c5b0b97b1990161abe41ec80504dd6f91 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 13 Jun 2026 18:29:17 -0700
+Subject: [PATCH 02/29] crypto: crypto4xx - move ioremapping up
+
+There's no need for devm_platform_ioremap_resource() to be so far down.
+In fact, putting it up allows direct return instead of having to goto
+some branch. Also, remove the error message as the function complains
+loudly itself. No need to duplicate.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -1325,6 +1325,10 @@ static int crypto4xx_probe(struct platfo
+ 	if (!core_dev->dev)
+ 		return -ENOMEM;
+ 
++	core_dev->dev->ce_base = devm_platform_ioremap_resource(ofdev, 0);
++	if (IS_ERR(core_dev->dev->ce_base))
++		return PTR_ERR(core_dev->dev->ce_base);
++
+ 	/*
+ 	 * Older version of 460EX/GT have a hardware bug.
+ 	 * Hence they do not support H/W based security intr coalescing
+@@ -1359,13 +1363,6 @@ static int crypto4xx_probe(struct platfo
+ 	tasklet_init(&core_dev->tasklet, crypto4xx_bh_tasklet_cb,
+ 		     (unsigned long) dev);
+ 
+-	core_dev->dev->ce_base = devm_platform_ioremap_resource(ofdev, 0);
+-	if (IS_ERR(core_dev->dev->ce_base)) {
+-		dev_err(&ofdev->dev, "failed to ioremap resource");
+-		rc = PTR_ERR(core_dev->dev->ce_base);
+-		goto err_build_sdr;
+-	}
+-
+ 	/* Register for Crypto isr, Crypto Engine IRQ */
+ 	core_dev->irq = platform_get_irq(ofdev, 0);
+ 	if (core_dev->irq < 0) {

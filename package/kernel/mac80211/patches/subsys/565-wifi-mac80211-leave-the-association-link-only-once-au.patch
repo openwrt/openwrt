@@ -1,0 +1,90 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 19:02:00 +0100
+Subject: [PATCH] wifi: mac80211: leave the association link only once
+ authorized
+
+The TTLM work applies an advertised TID-to-link mapping as soon as it is
+due, also before the station is authorized. Where the mapping disables
+the association link, the station leaves that link during the 4-way
+handshake. IEEE 802.11be sends each message of the 4-way handshake on
+the link of the latest (Re)Association exchange until RSNA is
+established, so an AP MLD that follows it sends messages 1 and 3 on a
+link that the station no longer uses, and the handshake fails.
+
+Hold a switch that disables the association link until the AP station
+is authorized, and apply it then. The hold ends where a Beacon frame
+cancels or replaces the mapping, as for any pending switch.
+
+Fixes: 702e80470a33 ("wifi: mac80211: support handling of advertised TID-to-link mapping")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -565,6 +565,7 @@ struct ieee80211_adv_ttlm_info {
+ 	u32 duration; /* duration of the planned T2L map in TUs */
+ 	u16 map; /* map of usable links for all TIDs */
+ 	bool active; /* whether the advertised mapping is active or not */
++	bool held; /* the switch waits for the authorization of the AP */
+ };
+ 
+ DECLARE_EWMA(beacon_signal, 4, 4)
+@@ -3181,6 +3182,7 @@ ieee80211_eht_cap_ie_to_sta_eht_cap(stru
+ 				    struct link_sta_info *link_sta);
+ int ieee80211_req_neg_ttlm(struct ieee80211_sub_if_data *sdata,
+ 			   struct cfg80211_ttlm_params *params);
++void ieee80211_mgd_sta_authorized(struct sta_info *sta);
+ 
+ void ieee80211_check_wbrf_support(struct ieee80211_local *local);
+ void ieee80211_add_wbrf(struct ieee80211_local *local, struct cfg80211_chan_def *chandef);
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8011,6 +8011,18 @@ static void ieee80211_tid_to_link_map_wo
+ 	struct ieee80211_sub_if_data *sdata =
+ 		container_of(work, struct ieee80211_sub_if_data,
+ 			     u.mgd.ttlm_work.work);
++	struct sta_info *sta;
++
++	/*
++	 * Before RSNA, the 4-way handshake uses the association link
++	 * (802.11be-2024 12.7.6.1), so do not leave it until authorized.
++	 */
++	sta = sta_info_get(sdata, sdata->vif.cfg.ap_addr);
++	if (sta && !test_sta_flag(sta, WLAN_STA_AUTHORIZED) &&
++	    !(sdata->u.mgd.ttlm_info.map & BIT(sta->deflink.link_id))) {
++		sdata->u.mgd.ttlm_info.held = true;
++		return;
++	}
+ 
+ 	new_active_links = sdata->u.mgd.ttlm_info.map &
+ 			   sdata->vif.valid_links;
+@@ -8026,6 +8038,19 @@ static void ieee80211_tid_to_link_map_wo
+ 	sdata->u.mgd.ttlm_info.switch_time = 0;
+ }
+ 
++void ieee80211_mgd_sta_authorized(struct sta_info *sta)
++{
++	struct ieee80211_sub_if_data *sdata = sta->sdata;
++
++	if (test_sta_flag(sta, WLAN_STA_TDLS_PEER) ||
++	    !sdata->u.mgd.ttlm_info.held)
++		return;
++
++	sdata->u.mgd.ttlm_info.held = false;
++	wiphy_hrtimer_work_queue(sdata->local->hw.wiphy,
++				 &sdata->u.mgd.ttlm_work, 0);
++}
++
+ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				       struct ieee802_11_elems *elems,
+ 				       u64 beacon_ts)
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -1554,6 +1554,8 @@ static int _sta_info_move_state(struct s
+ 			if (sta->sdata->vif.type == NL80211_IFTYPE_NAN_DATA)
+ 				ieee80211_nan_update_ndi_carrier(sta->sdata);
+ 		}
++		if (sta->sdata->vif.type == NL80211_IFTYPE_STATION)
++			ieee80211_mgd_sta_authorized(sta);
+ 		if (sta->sdata->vif.type == NL80211_IFTYPE_AP_VLAN ||
+ 		    sta->sdata->vif.type == NL80211_IFTYPE_AP) {
+ 			cfg80211_send_layer2_update(sta->sdata->dev,

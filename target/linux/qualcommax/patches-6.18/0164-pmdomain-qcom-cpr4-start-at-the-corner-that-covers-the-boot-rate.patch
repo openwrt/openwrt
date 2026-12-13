@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: start at the corner that covers the boot rate
+
+cpr_find_initial_corner() rounds a boot CPU rate that is not in the OPP
+table down to the corner below it, and cpr4_find_initial_corner() then
+clamps the rail to that corner's range and enables the closed loop on
+it. The CPU keeps running at the boot rate until cpufreq sets an OPP, so
+when the bootloader leaves it between two OPPs, or above the highest OPP
+of the variant, it runs with the voltage of a slower corner until then.
+
+The rounding down was meant to make the first performance state change
+go up, but cpr_set_performance_state() uses no direction: it commits
+the open-loop voltage of the new corner. Take the lowest corner at or
+above the boot rate, the OPP cpufreq_online() picks for that rate, and
+the highest corner, with a warning, for a rate above all of them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -451,9 +451,7 @@ static int cpr_find_initial_corner(struc
+ 			    struct corner *corners, int num_corners)
+ {
+ 	unsigned long rate;
+-	struct corner *iter, *corner = NULL;
+-	const struct corner *end;
+-	unsigned int i = 0;
++	const struct corner *iter, *end;
+ 
+ 	if (!cpu_clk) {
+ 		dev_err(dev, "cannot get rate from NULL clk\n");
+@@ -470,43 +468,24 @@ static int cpr_find_initial_corner(struc
+ 		return num_corners - 1;
+ 	}
+ 
+-	if (rate < corners[0].freq) {
+-		dev_info(dev, "boot CPU rate %lu below lowest OPP %llu, using first CPR corner\n",
+-			 rate, corners[0].freq);
+-		return 0;
+-	}
+-
+ 	/*
+-	 * Some bootloaders set a CPU clock frequency that is not defined
+-	 * in the OPP table. When running at an unlisted frequency,
+-	 * cpufreq_online() will change to the OPP which has the lowest
+-	 * frequency, at or above the unlisted frequency.
+-	 * Since cpufreq_online() always "rounds up" in the case of an
+-	 * unlisted frequency, this function always "rounds down" in case
+-	 * of an unlisted frequency. That way, when cpufreq_online()
+-	 * triggers the first ever call to cpr_set_performance_state(),
+-	 * it will correctly determine the direction as UP.
++	 * The CPU keeps running at the boot rate until cpufreq sets an
++	 * OPP, so take the lowest corner that covers that rate. A rate
++	 * that is not in the OPP table is rounded up, as cpufreq_online()
++	 * does, and one above every corner gets the highest corner.
+ 	 */
+-	for (iter = corners; iter <= end; iter++) {
+-		if (iter->freq > rate)
+-			break;
+-		i++;
+-		if (iter->freq == rate) {
+-			corner = iter;
++	for (iter = corners; iter < end; iter++)
++		if (iter->freq >= rate)
+ 			break;
+-		}
+-		if (iter->freq < rate)
+-			corner = iter;
+-	}
+ 
+-	if (!corner) {
+-		dev_err(dev, "boot CPU rate %lu has no CPR corner\n", rate);
+-		return -EINVAL;
+-	}
++	if (iter->freq < rate)
++		dev_warn(dev, "boot CPU rate %lu above highest OPP %llu\n",
++			 rate, iter->freq);
+ 
+-	dev_dbg(dev, "boot CPU rate %lu uses CPR corner %u\n", rate, i);
++	dev_dbg(dev, "boot CPU rate %lu uses CPR corner %td\n", rate,
++		iter - corners);
+ 
+-	return i - 1;
++	return iter - corners;
+ }
+ 
+ static unsigned int cpr_get_fuse_corner(struct dev_pm_opp *opp, u32 tid)

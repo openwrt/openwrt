@@ -1,0 +1,108 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 04 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: support restricted TWT
+
+Declare restricted TWT support, and Restricted TWT Support for station
+and AP interfaces, so that the stack can be tested without hardware.
+The debugfs file btwt shows the TIDs of each schedule and of each
+restricted membership.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -6192,6 +6192,8 @@ static int mac80211_hwsim_btwt_sta_add(s
+ {
+ 	struct cfg80211_broadcast_twt_settings params = {
+ 		.id = id,
++		.dl_tids = dl_tids,
++		.ul_tids = ul_tids,
+ 	};
+ 
+ 	return hwsim_btwt_add(hw->priv, link_sta->addr, link_sta->link_id,
+@@ -6215,6 +6217,14 @@ static int hwsim_btwt_show(struct seq_fi
+ 	list_for_each_entry(e, &data->btwt, list) {
+ 		const struct cfg80211_broadcast_twt_settings *p = &e->params;
+ 
++		if (e->member && (p->dl_tids || p->ul_tids)) {
++			seq_printf(s,
++				   "member %pM link %u id %u dl_tids 0x%x ul_tids 0x%x\n",
++				   e->addr, e->link_id, p->id, p->dl_tids,
++				   p->ul_tids);
++			continue;
++		}
++
+ 		if (e->member) {
+ 			seq_printf(s, "member %pM link %u id %u\n", e->addr,
+ 				   e->link_id, p->id);
+@@ -6222,10 +6232,11 @@ static int hwsim_btwt_show(struct seq_fi
+ 		}
+ 
+ 		seq_printf(s,
+-			   "schedule %pM link %u id %u dur %u mantissa %u exp %u trigger %d unannounced %d recommendation %u persistence %u\n",
++			   "schedule %pM link %u id %u dur %u mantissa %u exp %u trigger %d unannounced %d recommendation %u persistence %u dl_tids 0x%x ul_tids 0x%x\n",
+ 			   e->addr, e->link_id, p->id, p->min_wake_dur,
+ 			   p->mantissa, p->exp, p->trigger, p->unannounced,
+-			   p->recommendation, p->persistence);
++			   p->recommendation, p->persistence, p->dl_tids,
++			   p->ul_tids);
+ 	}
+ 
+ 	return 0;
+@@ -6593,6 +6604,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
+ 				.mac_cap_info[1] =
+@@ -6712,6 +6724,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1 |
+ 					IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC,
+@@ -6877,6 +6890,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
+ 				.mac_cap_info[1] =
+@@ -7013,6 +7027,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1 |
+ 					IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC,
+@@ -7204,6 +7219,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1,
+ 				.mac_cap_info[1] =
+@@ -7361,6 +7377,7 @@ static const struct ieee80211_sband_ifty
+ 			.eht_cap_elem = {
+ 				.mac_cap_info[0] =
+ 					IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS |
++					IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT |
+ 					IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
+ 					IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1 |
+ 					IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC,
+@@ -8225,6 +8242,8 @@ static int mac80211_hwsim_new_radio(stru
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SCS);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_MSCS);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT);
++	wiphy_ext_feature_set(hw->wiphy,
++			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT);
+ 
+ 	hw->wiphy->interface_modes = param->iftypes;
+ 

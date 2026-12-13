@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 00:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: let the IPQ8074 loop raise the rail again
+
+The controller turns the quotient error into error steps of its runtime
+step quotient, rounded up below target and down above it, and raises
+an up event at up_threshold error steps below target, a down event at
+down_threshold steps above. IPQ8074 uses QCA's 4 and 1, which QCA's
+device tree sets together with an initial step quotient of 12 to 14:
+an up event at 40 below target.
+
+The runtime step quotient is not that initial value. The hardware keeps
+its own figure per ring oscillator, and on an AX3600 it reads 24 to 48
+across boots and changes while the loop runs. One 8 mV PMIC step moves
+the quotient of ring oscillator 7 by 17 (745 at 704 mV, 898 at 776 mV).
+Four error steps then need 73 to 145 below target, more than 4 PMIC
+steps, and a corner spans 5 from its ceiling to its floor. The loop
+steps down and does not come back up: at 1382.4 MHz under load the rail
+stayed at 760 mV with the quotient 17 to 59 below target for 600 s, two
+error steps below and no up interrupt.
+
+Use an up threshold of 2, which QCA's device tree uses with a down
+threshold of 1 for the IPQ8074 NPU rail. An up event then needs more
+than one runtime step quotient below target, 25 to 49, close to the 40
+the initial step quotient gave. A down step can only be followed by an
+up event when the runtime step quotient is below 9.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -2344,7 +2344,7 @@ static const struct cpr_desc ipq8074_cpr
+ 	.timer_delay_us = 5000,
+ 	.timer_cons_up = 0,
+ 	.timer_cons_down = 0,
+-	.up_threshold = 4,
++	.up_threshold = 2,
+ 	.down_threshold = 1,
+ 	.idle_clocks = 15,
+ 	.count_mode = CPR4_CPR_CTL_COUNT_MODE_ALL_AT_ONCE_MIN,

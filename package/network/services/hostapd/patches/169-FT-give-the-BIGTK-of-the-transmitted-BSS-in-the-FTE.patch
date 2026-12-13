@@ -1,0 +1,32 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 17:00:00 +0100
+Subject: [PATCH] FT: Give the BIGTK of the transmitted BSS in the FTE
+
+The BIGTK and the BIPN of a multiple BSSID set are those of the
+transmitted BSS, which sends the Beacon frames for all of them. The
+4-way handshake gives them in ieee80211w_kde_add(), but the BIGTK
+subelement of the FTE takes the BIGTK of the target BSS. A station that
+roams by FT to a nontransmitted BSS thus cannot verify the Beacon
+frames.
+
+Give the BIGTK and the BIPN of the transmitted BSS in the FTE as well.
+
+Based on a fix in the MediaTek SDK.
+
+Fixes: a02585cef7a6 ("MBSSID: Use BIGTK from the transmitted BSS for beacon protection")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2474,6 +2474,11 @@ static u8 * wpa_ft_bigtk_subelem(struct
+ 		kek_len = sm->PTK.kek_len;
+ 	}
+ 
++	if (wpa_auth->conf.tx_bss_auth) {
++		wpa_auth = wpa_auth->conf.tx_bss_auth;
++		gsm = wpa_auth->group;
++	}
++
+ 	bigtk_len = wpa_cipher_key_len(wpa_auth->conf.group_mgmt_cipher);
+ 
+ 	/* Sub-elem ID[1] | Length[1] | KeyID[2] | BIPN[6] | Key Length[1] |

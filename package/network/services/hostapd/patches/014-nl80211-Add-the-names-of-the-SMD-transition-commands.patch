@@ -1,0 +1,24 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 27 Oct 2026 13:02:23 +0000
+Subject: [PATCH] nl80211: Add the names of the SMD transition commands
+
+Give nl80211_command_to_string() the names of the SMD transition
+commands of wireless-next commit 24630ff92eff ("Merge
+git://git.kernel.org/pub/scm/linux/kernel/git/netdev/net"), which the
+nl80211 header of the mac80211 package holds.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -201,6 +201,10 @@ static const char * nl80211_command_to_s
+ 	C2S(NL80211_CMD_STOP_PD)
+ 	C2S(NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS)
+ 	C2S(NL80211_CMD_UPDATE_BEACON)
++	C2S(NL80211_CMD_PREPARE_SMD_TRANSITION)
++	C2S(NL80211_CMD_ABANDON_SMD_TRANSITION)
++	C2S(NL80211_CMD_EXECUTE_SMD_TRANSITION)
++	C2S(NL80211_CMD_COMPLETED_SMD_TRANSITION)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S

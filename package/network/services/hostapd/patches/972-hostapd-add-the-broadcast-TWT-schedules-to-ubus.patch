@@ -1,0 +1,40 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 23:42:58 +0100
+Subject: [PATCH] hostapd: add the broadcast TWT schedules to ubus
+
+Send the ubus notification btwt from hostapd_btwt_add() and
+hostapd_btwt_del(), so that it reports each add and delete of a
+broadcast TWT schedule, with its source: config, ctrl or ubus. The
+package's src/ap/ubus.c holds the notification and the methods that
+add, delete and list the schedules.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11_he.c
++++ b/src/ap/ieee802_11_he.c
+@@ -22,6 +22,7 @@
+ #include "ieee802_11.h"
+ #include "dfs.h"
+ #include "ap_drv_ops.h"
++#include "ubus.h"
+ 
+ 
+ static int ieee80211_invalid_he_cap_size(const u8 *buf, size_t len)
+@@ -724,6 +725,8 @@ int hostapd_btwt_add(struct hostapd_data
+ 
+ 	if (entry->active)
+ 		hostapd_btwt_beacon_update(hapd);
++	hostapd_ubus_notify_btwt(hapd, param->id, true,
++				 hostapd_btwt_source_name(source));
+ 
+ 	return 0;
+ }
+@@ -755,6 +758,8 @@ int hostapd_btwt_del(struct hostapd_data
+ 
+ 	if (active)
+ 		hostapd_btwt_beacon_update(hapd);
++	hostapd_ubus_notify_btwt(hapd, id, false,
++				 hostapd_btwt_source_name(source));
+ 
+ 	return 0;
+ }

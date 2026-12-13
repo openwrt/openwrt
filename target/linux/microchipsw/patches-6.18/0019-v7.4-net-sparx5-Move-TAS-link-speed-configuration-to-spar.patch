@@ -1,0 +1,177 @@
+From 966285085456a20491cd5714f53d8a917266867e Mon Sep 17 00:00:00 2001
+From: Daniel Machon <daniel.machon@microchip.com>
+Date: Tue, 6 Oct 2026 15:51:07 +0200
+Subject: [PATCH 19/20] net: sparx5: Move TAS link speed configuration to
+ sparx5_tas.c
+
+Move sparx5_tas_speed() and its link speed enum from sparx5_qos.c to a
+new sparx5_tas.c, which the following TAS offload patch builds on.
+
+No functional change.
+
+Signed-off-by: Daniel Machon <daniel.machon@microchip.com>
+Link: https://patch.msgid.link/20261006-sparx5-tas-v1-2-5eef1126dfd5@microchip.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ .../net/ethernet/microchip/sparx5/Makefile    |  2 +-
+ .../ethernet/microchip/sparx5/sparx5_main.h   |  3 +
+ .../ethernet/microchip/sparx5/sparx5_qos.c    | 49 ----------------
+ .../ethernet/microchip/sparx5/sparx5_qos.h    |  1 -
+ .../ethernet/microchip/sparx5/sparx5_tas.c    | 56 +++++++++++++++++++
+ 5 files changed, 60 insertions(+), 51 deletions(-)
+ create mode 100644 drivers/net/ethernet/microchip/sparx5/sparx5_tas.c
+
+--- a/drivers/net/ethernet/microchip/sparx5/Makefile
++++ b/drivers/net/ethernet/microchip/sparx5/Makefile
+@@ -11,7 +11,7 @@ sparx5-switch-y  := sparx5_main.o sparx5
+  sparx5_ptp.o sparx5_pgid.o sparx5_tc.o sparx5_qos.o \
+  sparx5_vcap_impl.o sparx5_vcap_ag_api.o sparx5_tc_flower.o \
+  sparx5_tc_matchall.o sparx5_pool.o sparx5_sdlb.o sparx5_police.o \
+- sparx5_psfp.o sparx5_mirror.o sparx5_regs.o
++ sparx5_psfp.o sparx5_mirror.o sparx5_regs.o sparx5_tas.o
+ 
+ sparx5-switch-$(CONFIG_SPARX5_DCB) += sparx5_dcb.o
+ sparx5-switch-$(CONFIG_DEBUG_FS) += sparx5_vcap_debugfs.o
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_main.h
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_main.h
+@@ -708,6 +708,9 @@ void sparx5_psfp_init(struct sparx5 *spa
+ void sparx5_new_base_time(struct sparx5 *sparx5, const u32 cycle_time,
+ 			  const ktime_t org_base_time, ktime_t *new_base_time);
+ 
++/* sparx5_tas.c */
++void sparx5_tas_speed(struct sparx5_port *port, int speed);
++
+ /* sparx5_mirror.c */
+ int sparx5_mirror_add(struct sparx5_mall_entry *entry);
+ void sparx5_mirror_del(struct sparx5_mall_entry *entry);
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_qos.c
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_qos.c
+@@ -9,17 +9,6 @@
+ #include "sparx5_main.h"
+ #include "sparx5_qos.h"
+ 
+-enum sparx5_tas_link_speed {
+-	TAS_SPEED_NO_GB,
+-	TAS_SPEED_10,
+-	TAS_SPEED_100,
+-	TAS_SPEED_1000,
+-	TAS_SPEED_2500,
+-	TAS_SPEED_5000,
+-	TAS_SPEED_10000,
+-	TAS_SPEED_25000,
+-};
+-
+ /* Calculate new base_time based on cycle_time.
+  *
+  * The hardware requires a base_time that is always in the future.
+@@ -592,41 +581,3 @@ int sparx5_tc_ets_del(struct sparx5_port
+ 
+ 	return sparx5_dwrr_conf_set(port, &dwrr);
+ }
+-
+-void sparx5_tas_speed(struct sparx5_port *port, int speed)
+-{
+-	struct sparx5 *sparx5 = port->sparx5;
+-	u8 spd;
+-
+-	switch (speed) {
+-	case SPEED_10:
+-		spd = TAS_SPEED_10;
+-		break;
+-	case SPEED_100:
+-		spd = TAS_SPEED_100;
+-		break;
+-	case SPEED_1000:
+-		spd = TAS_SPEED_1000;
+-		break;
+-	case SPEED_2500:
+-		spd = TAS_SPEED_2500;
+-		break;
+-	case SPEED_5000:
+-		spd = TAS_SPEED_5000;
+-		break;
+-	case SPEED_10000:
+-		spd = TAS_SPEED_10000;
+-		break;
+-	case SPEED_25000:
+-		spd = TAS_SPEED_25000;
+-		break;
+-	default:
+-		netdev_err(port->ndev, "TAS: Unsupported speed: %d\n", speed);
+-		return;
+-	}
+-
+-	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_LINK_SPEED_SET(spd),
+-		 HSCH_TAS_PROFILE_CONFIG_LINK_SPEED,
+-		 sparx5,
+-		 HSCH_TAS_PROFILE_CONFIG(port->portno));
+-}
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_qos.h
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_qos.h
+@@ -60,7 +60,6 @@ struct sparx5_dwrr {
+ };
+ 
+ int sparx5_qos_init(struct sparx5 *sparx5);
+-void sparx5_tas_speed(struct sparx5_port *port, int speed);
+ 
+ /* Multi-Queue Priority */
+ int sparx5_tc_mqprio_add(struct net_device *ndev, u8 num_tc);
+--- /dev/null
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_tas.c
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: GPL-2.0+
++/* Microchip Sparx5 Switch driver
++ *
++ * Copyright (c) 2026 Microchip Technology Inc. and its subsidiaries.
++ */
++
++#include "sparx5_main.h"
++
++enum sparx5_tas_link_speed {
++	TAS_SPEED_NO_GB,
++	TAS_SPEED_10,
++	TAS_SPEED_100,
++	TAS_SPEED_1000,
++	TAS_SPEED_2500,
++	TAS_SPEED_5000,
++	TAS_SPEED_10000,
++	TAS_SPEED_25000,
++};
++
++void sparx5_tas_speed(struct sparx5_port *port, int speed)
++{
++	struct sparx5 *sparx5 = port->sparx5;
++	u8 spd;
++
++	switch (speed) {
++	case SPEED_10:
++		spd = TAS_SPEED_10;
++		break;
++	case SPEED_100:
++		spd = TAS_SPEED_100;
++		break;
++	case SPEED_1000:
++		spd = TAS_SPEED_1000;
++		break;
++	case SPEED_2500:
++		spd = TAS_SPEED_2500;
++		break;
++	case SPEED_5000:
++		spd = TAS_SPEED_5000;
++		break;
++	case SPEED_10000:
++		spd = TAS_SPEED_10000;
++		break;
++	case SPEED_25000:
++		spd = TAS_SPEED_25000;
++		break;
++	default:
++		netdev_err(port->ndev, "TAS: Unsupported speed: %d\n", speed);
++		return;
++	}
++
++	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_LINK_SPEED_SET(spd),
++		 HSCH_TAS_PROFILE_CONFIG_LINK_SPEED,
++		 sparx5,
++		 HSCH_TAS_PROFILE_CONFIG(port->portno));
++}

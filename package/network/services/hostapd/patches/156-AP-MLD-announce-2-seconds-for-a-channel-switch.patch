@@ -1,0 +1,31 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 10 Dec 2026 16:00:00 +0100
+Subject: [PATCH] AP MLD: Announce 2 seconds for a channel switch
+
+The Max Channel Switch Time element allows one second between the last
+Beacon frame on the old channel and the first one on the new channel,
+plus two Beacon intervals. A radio can need longer at the first use of
+a channel, which it then calibrates. The first Beacon frame comes after
+the announced time, and a non-AP MLD removes the link.
+
+Announce two seconds.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -555,10 +555,10 @@ static u8 * hostapd_eid_max_cs_time(stru
+ 	/* Switch time is basically time between CSA count 1 and CSA count
+ 	 * 0 (1 beacon interval) + time for interface restart + time to
+ 	 * send a Beacon frame in the new channel (1 beacon interval).
+-	 *
+-	 * TODO: Use dynamic interface restart time. For now, assume 1 sec.
++	 * TODO: Use dynamic interface restart time. For now, assume 2 sec,
++	 * since a radio can calibrate the channel at its first use.
+ 	 */
+-	switch_time = USEC_TO_TU(1000 * 1000) + 2 * hapd->iconf->beacon_int;
++	switch_time = USEC_TO_TU(2 * 1000 * 1000) + 2 * hapd->iconf->beacon_int;
+ 
+ 	*eid++ = WLAN_EID_EXTENSION;
+ 	*eid++ = 4;

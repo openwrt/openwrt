@@ -1,0 +1,97 @@
+From 7ac1e515a77422e86fa756775cf9104033329de9 Mon Sep 17 00:00:00 2001
+From: Markus Elfring <elfring@users.sourceforge.net>
+Date: Sun, 29 Nov 2026 09:42:18 +0100
+Subject: [PATCH] net: ethernet: cortina: Use devm_clk_get_enabled() in
+ gemini_ethernet_port_probe()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Replace the combination of devm_clk_get() and clk_prepare_enable()
+by a devm_clk_get_enabled() call.
+Delete a clk_disable_unprepare() call on an error handling path
+and in the implementation of the function “gemini_port_remove”.
+Drop the label “unprepare”.
+
+This issue was detected by using the Coccinelle software.
+
+Signed-off-by: Markus Elfring <elfring@users.sourceforge.net>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/ecbd05cf-9dca-4901-b38a-897c1fc3dbb2@web.de
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ drivers/net/ethernet/cortina/gemini.c | 32 +++++++++++---------------------
+ 1 file changed, 11 insertions(+), 21 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -2391,7 +2391,7 @@ static void gemini_port_remove(struct ge
+ 		phy_disconnect(port->netdev->phydev);
+ 		unregister_netdev(port->netdev);
+ 	}
+-	clk_disable_unprepare(port->pclk);
++
+ 	geth_cleanup_freeq(port->geth);
+ }
+ 
+@@ -2518,25 +2518,19 @@ static int gemini_ethernet_port_probe(st
+ 	port->irq = irq;
+ 
+ 	/* Clock the port */
+-	port->pclk = devm_clk_get(dev, "PCLK");
+-	if (IS_ERR(port->pclk)) {
+-		dev_err(dev, "no PCLK\n");
+-		return PTR_ERR(port->pclk);
+-	}
+-	ret = clk_prepare_enable(port->pclk);
+-	if (ret)
+-		return ret;
++	port->pclk = devm_clk_get_enabled(dev, "PCLK");
++	if (IS_ERR(port->pclk))
++		return dev_err_probe(dev, PTR_ERR(port->pclk),
++				     "failed to get and enable a clock\n");
+ 
+ 	/* Maybe there is a nice ethernet address we should use */
+ 	gemini_port_save_mac_addr(port);
+ 
+ 	/* Reset the port */
+ 	port->reset = devm_reset_control_get_exclusive(dev, NULL);
+-	if (IS_ERR(port->reset)) {
+-		dev_err(dev, "no reset\n");
+-		ret = PTR_ERR(port->reset);
+-		goto unprepare;
+-	}
++	if (IS_ERR(port->reset))
++		return dev_err_probe(dev, PTR_ERR(port->reset), "no reset\n");
++
+ 	reset_control_reset(port->reset);
+ 	usleep_range(100, 500);
+ 
+@@ -2597,24 +2591,20 @@ static int gemini_ethernet_port_probe(st
+ 					port_names[port->id],
+ 					port);
+ 	if (ret)
+-		goto unprepare;
++		return ret;
+ 
+ 	ret = gmac_setup_phy(netdev);
+ 	if (ret) {
+ 		netdev_err(netdev,
+ 			   "PHY init failed\n");
+-		goto unprepare;
++		return ret;
+ 	}
+ 
+ 	ret = register_netdev(netdev);
+ 	if (ret)
+-		goto unprepare;
++		return ret;
+ 
+ 	return 0;
+-
+-unprepare:
+-	clk_disable_unprepare(port->pclk);
+-	return ret;
+ }
+ 
+ static void gemini_ethernet_port_remove(struct platform_device *pdev)

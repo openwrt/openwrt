@@ -1,0 +1,50 @@
+From ab6dd77c727c9e88838749de846c3b453261dc37 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 19:17:21 +0000
+Subject: [PATCH] media/hevc_d: Ensure tiles are given in order
+
+Tiles must turn up in the correct order. Enforce this.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../platform/raspberrypi/hevc_dec/hevc_d_h265.c   | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -1568,6 +1568,7 @@ static int hevc_d_h265_setup(struct hevc
+ 	struct vb2_queue *vq;
+ 	struct hevc_d_dec_env *de;
+ 	unsigned int prev_rs;
++	unsigned int prev_start_ts = 0;
+ 	unsigned int i;
+ 	int rv;
+ 	unsigned int ctb_size_y;
+@@ -1825,6 +1826,13 @@ static int hevc_d_h265_setup(struct hevc
+ 
+ 		/* Calc all the random coord info to avoid repeated conversion in/out */
+ 		s->start_ts = s->ctb_addr_rs_to_ts[sh->slice_segment_addr];
++		if (i != 0 && s->start_ts <= prev_start_ts) {
++			v4l2_warn(&dev->v4l2_dev,
++				  "Slice %u: segment addr %u not after previous slice\n",
++				  i, sh->slice_segment_addr);
++			goto fail;
++		}
++		prev_start_ts = s->start_ts;
+ 		s->start_ctb_x = sh->slice_segment_addr % de->pic_width_in_ctbs_y;
+ 		s->start_ctb_y = sh->slice_segment_addr / de->pic_width_in_ctbs_y;
+ 		/* Last CTB of previous slice */
+@@ -2608,6 +2616,13 @@ static int try_ctrl_slice_params(struct
+ 		return -EINVAL;
+ 	}
+ 
++	/* The first slice segment of a picture cannot be dependent */
++	if (sh->flags & V4L2_HEVC_SLICE_PARAMS_FLAG_DEPENDENT_SLICE_SEGMENT) {
++		v4l2_warn(&dev->v4l2_dev,
++			  "New frame but dependent slice segment\n");
++		return -EINVAL;
++	}
++
+ 	for (i = 0; i != ctrl->new_elems; ++i, ++sh) {
+ 		if (!sh->bit_size) {
+ 			v4l2_warn(&dev->v4l2_dev, "Slice %u: bit size zero\n", i);

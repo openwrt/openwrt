@@ -1,0 +1,42 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 01:30:00 +0100
+Subject: [PATCH] wifi: mac80211: ignore the bandwidth of a beacon that
+ announces a switch
+
+A beacon that carries a Channel Switch Announcement or an Extended
+Channel Switch Announcement element describes the BSS before the
+switch, but ieee80211_rx_mgmt_beacon() still passes its operation
+elements to ieee80211_config_bw(). Where the switch keeps the primary
+channel and changes only the bandwidth or the puncturing, such a beacon
+passes the frequency check after the station switched, and
+ieee80211_config_bw() moves link->conf->chanreq back to the old channel.
+Between the use of the reserved channel context and the next run of
+ieee80211_csa_switch_work(), this ends the switch:
+
+  wlan0: failed to finalize channel switch, disconnecting
+
+A beacon of the old channel arrives after the switch of the station
+where the countdown of the AP lags behind the timer of the station, for
+example while the AP is off channel.
+
+Do not track the bandwidth of the AP from a beacon that announces a
+switch. While a beacon carries the announcement, the station keeps its
+channel configuration; the first beacon without the announcement
+updates the bandwidth as before.
+
+Fixes: 4c3ebc56d756 ("mac80211: use chanctx reservation for STA CSA")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8683,7 +8683,9 @@ static void ieee80211_rx_mgmt_beacon(str
+ 
+ 	changed |= ieee80211_recalc_twt_req(sdata, sband, link, link_sta, elems);
+ 
+-	if (ieee80211_config_bw(link, elems, true, &changed,
++	/* a beacon that announces a switch describes the channel before it */
++	if (!elems->ch_switch_ie && !elems->ext_chansw_ie &&
++	    ieee80211_config_bw(link, elems, true, &changed,
+ 				IEEE80211_STYPE_BEACON)) {
+ 		ieee80211_set_disassoc(sdata, IEEE80211_STYPE_DEAUTH,
+ 				       WLAN_REASON_DEAUTH_LEAVING,

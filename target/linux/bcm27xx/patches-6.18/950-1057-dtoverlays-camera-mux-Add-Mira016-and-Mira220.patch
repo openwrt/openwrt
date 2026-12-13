@@ -1,0 +1,349 @@
+From ed1b688c0848766f5a7fbb4afdbce4fd105a7625 Mon Sep 17 00:00:00 2001
+From: Jacopo Mondi <jacopo.mondi@ideasonboard.com>
+Date: Fri, 27 Nov 2026 09:15:47 +0100
+Subject: [PATCH] dtoverlays: camera-mux: Add Mira016 and Mira220
+
+Add Mira016 and Mira220 to the camera-mux 2 and 4 ports overlays and
+update the README file accordingly.
+
+Signed-off-by: Jacopo Mondi <jacopo.mondi@ideasonboard.com>
+---
+ arch/arm/boot/dts/overlays/README             |  12 ++
+ .../dts/overlays/camera-mux-2port-overlay.dts |  57 ++++++++++
+ .../dts/overlays/camera-mux-4port-overlay.dts | 105 ++++++++++++++++++
+ 3 files changed, 174 insertions(+)
+
+--- a/arch/arm/boot/dts/overlays/README
++++ b/arch/arm/boot/dts/overlays/README
+@@ -920,6 +920,8 @@ Params: cam0-arducam-64mp       Select A
+         cam0-imx477             Select IMX477 for camera on port 0
+         cam0-imx519             Select IMX519 for camera on port 0
+         cam0-imx708             Select IMX708 for camera on port 0
++        cam0-mira016            Select Mira016 for camera on port 0
++        cam0-mira220            Select Mira220 for camera on port 0
+         cam0-ov2311             Select OV2311 for camera on port 0
+         cam0-ov5647             Select OV5647 for camera on port 0
+         cam0-ov64a40            Select OV64A40 for camera on port 0
+@@ -933,6 +935,8 @@ Params: cam0-arducam-64mp       Select A
+         cam1-imx477             Select IMX477 for camera on port 1
+         cam1-imx519             Select IMX519 for camera on port 1
+         cam1-imx708             Select IMX708 for camera on port 1
++        cam1-mira016            Select Mira016 for camera on port 1
++        cam1-mira220            Select Mira220 for camera on port 1
+         cam1-ov2311             Select OV2311 for camera on port 1
+         cam1-ov5647             Select OV5647 for camera on port 1
+         cam1-ov64a40            Select OV64A40 for camera on port 1
+@@ -960,6 +964,8 @@ Params: cam0-arducam-64mp       Select A
+         cam0-imx477             Select IMX477 for camera on port 0
+         cam0-imx519             Select IMX519 for camera on port 0
+         cam0-imx708             Select IMX708 for camera on port 0
++        cam0-mira016            Select Mira016 for camera on port 0
++        cam0-mira220            Select Mira220 for camera on port 0
+         cam0-ov2311             Select OV2311 for camera on port 0
+         cam0-ov5647             Select OV5647 for camera on port 0
+         cam0-ov64a40            Select OV64A40 for camera on port 0
+@@ -973,6 +979,8 @@ Params: cam0-arducam-64mp       Select A
+         cam1-imx477             Select IMX477 for camera on port 1
+         cam1-imx519             Select IMX519 for camera on port 1
+         cam1-imx708             Select IMX708 for camera on port 1
++        cam1-mira016            Select Mira016 for camera on port 1
++        cam1-mira220            Select Mira220 for camera on port 1
+         cam1-ov2311             Select OV2311 for camera on port 1
+         cam1-ov5647             Select OV5647 for camera on port 1
+         cam1-ov64a40            Select OV64A40 for camera on port 1
+@@ -986,6 +994,8 @@ Params: cam0-arducam-64mp       Select A
+         cam2-imx477             Select IMX477 for camera on port 2
+         cam2-imx519             Select IMX519 for camera on port 2
+         cam2-imx708             Select IMX708 for camera on port 2
++        cam2-mira016            Select Mira016 for camera on port 2
++        cam2-mira220            Select Mira220 for camera on port 2
+         cam2-ov2311             Select OV2311 for camera on port 2
+         cam2-ov5647             Select OV5647 for camera on port 2
+         cam2-ov64a40            Select OV64A40 for camera on port 2
+@@ -999,6 +1009,8 @@ Params: cam0-arducam-64mp       Select A
+         cam3-imx477             Select IMX477 for camera on port 3
+         cam3-imx519             Select IMX519 for camera on port 3
+         cam3-imx708             Select IMX708 for camera on port 3
++        cam3-mira016            Select Mira016 for camera on port 3
++        cam3-mira220            Select Mira220 for camera on port 3
+         cam3-ov2311             Select OV2311 for camera on port 3
+         cam3-ov5647             Select OV5647 for camera on port 3
+         cam3-ov64a40            Select OV64A40 for camera on port 3
+--- a/arch/arm/boot/dts/overlays/camera-mux-2port-overlay.dts
++++ b/arch/arm/boot/dts/overlays/camera-mux-2port-overlay.dts
+@@ -142,6 +142,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_0
++					#define cam_endpoint mira016_0_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_0
++					#define cam_endpoint mira220_0_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_0
+ 					#define cam_endpoint ov5647_0_ep
+ 					#define cam1_clk clk_25mhz
+@@ -252,6 +268,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_1
++					#define cam_endpoint mira016_1_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_1
++					#define cam_endpoint mira220_1_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_1
+ 					#define cam_endpoint ov5647_1_ep
+ 					#define cam1_clk clk_25mhz
+@@ -396,6 +428,14 @@
+ 				status = "okay";
+ 			};
+ 
++			clk_38mhz: clk_38mhz_1 {
++				compatible = "fixed-clock";
++				#clock-cells = <0>;
++
++				clock-frequency = <38400000>;
++				status = "okay";
++			};
++
+ 			clk_imx290: clk_imx290_1 {
+ 				compatible = "fixed-clock";
+ 				#clock-cells = <0>;
+@@ -451,6 +491,14 @@
+ 			      <&imx708_0>, "status=okay",
+ 			      <&imx708_0_vcm>, "status=okay",
+ 			      <&imx708_0>,"lens-focus:0=", <&imx708_0_vcm>;
++		cam0-mira016 = <&mux_in0>, "remote-endpoint:0=",<&mira016_0_ep>,
++			      <&mira016_0_ep>, "remote-endpoint:0=",<&mux_in0>,
++			      <&mux_in0>, "clock-noncontinuous?=0",
++			      <&mira016_0>, "status=okay",
++			      <0>,"+100-101";
++		cam0-mira220 = <&mux_in0>, "remote-endpoint:0=",<&mira220_0_ep>,
++			      <&mira220_0_ep>, "remote-endpoint:0=",<&mux_in0>,
++			      <&mira220_0>, "status=okay";
+ 		cam0-ov5647 = <&mux_in0>, "remote-endpoint:0=",<&ov5647_0_ep>,
+ 			      <&ov5647_0_ep>, "remote-endpoint:0=",<&mux_in0>,
+ 			      <&mux_in0>, "clock-noncontinuous?",
+@@ -504,6 +552,14 @@
+ 			      <&imx708_1>, "status=okay",
+ 			      <&imx708_1_vcm>, "status=okay",
+ 			      <&imx708_1>,"lens-focus:0=", <&imx708_1_vcm>;
++		cam1-mira016 = <&mux_in1>, "remote-endpoint:0=",<&mira016_1_ep>,
++			      <&mira016_1_ep>, "remote-endpoint:0=",<&mux_in1>,
++			      <&mux_in1>, "clock-noncontinuous?=0",
++			      <&mira016_1>, "status=okay",
++			      <0>,"+102-103";
++		cam1-mira220 = <&mux_in1>, "remote-endpoint:0=",<&mira220_1_ep>,
++			      <&mira220_1_ep>, "remote-endpoint:0=",<&mux_in1>,
++			      <&mira220_1>, "status=okay";
+ 		cam1-ov5647 = <&mux_in1>, "remote-endpoint:0=",<&ov5647_1_ep>,
+ 			      <&ov5647_1_ep>, "remote-endpoint:0=",<&mux_in1>,
+ 			      <&mux_in1>, "clock-noncontinuous?",
+@@ -542,6 +598,7 @@
+ 		       <&videomux>, "reg:0=0",
+ 		       <&clk_24mhz>, "name=clk_24mhz_0",
+ 		       <&clk_25mhz>, "name=clk_25mhz_0",
++		       <&clk_38mhz>, "name=clk_38mhz_0",
+ 		       <&clk_imx290>, "name=clk_imx290_0";
+ 
+ 		cam0-sync-source = <&imx477_0>, "trigger-mode:0=1";
+--- a/arch/arm/boot/dts/overlays/camera-mux-4port-overlay.dts
++++ b/arch/arm/boot/dts/overlays/camera-mux-4port-overlay.dts
+@@ -200,6 +200,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_0
++					#define cam_endpoint mira016_0_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_0
++					#define cam_endpoint mira220_0_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_0
+ 					#define cam_endpoint ov5647_0_ep
+ 					#define cam1_clk clk_25mhz
+@@ -310,6 +326,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_1
++					#define cam_endpoint mira016_1_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_1
++					#define cam_endpoint mira220_1_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_1
+ 					#define cam_endpoint ov5647_1_ep
+ 					#define cam1_clk clk_25mhz
+@@ -420,6 +452,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_2
++					#define cam_endpoint mira016_2_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_2
++					#define cam_endpoint mira220_2_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_2
+ 					#define cam_endpoint ov5647_2_ep
+ 					#define cam1_clk clk_25mhz
+@@ -530,6 +578,22 @@
+ 					#undef vcm_node
+ 					#undef cam1_clk
+ 
++					#define cam_node mira016_3
++					#define cam_endpoint mira016_3_ep
++					#define cam1_clk clk_24mhz
++					#include "mira016.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
++					#define cam_node mira220_3
++					#define cam_endpoint mira220_3_ep
++					#define cam1_clk clk_38mhz
++					#include "mira220.dtsi"
++					#undef cam_node
++					#undef cam_endpoint
++					#undef cam1_clk
++
+ 					#define cam_node ov5647_3
+ 					#define cam_endpoint ov5647_3_ep
+ 					#define cam1_clk clk_25mhz
+@@ -702,6 +766,14 @@
+ 				status = "okay";
+ 			};
+ 
++			clk_38mhz: clk_38mhz_1 {
++				compatible = "fixed-clock";
++				#clock-cells = <0>;
++
++				clock-frequency = <38400000>;
++				status = "okay";
++			};
++
+ 			clk_imx290: clk_imx290_1 {
+ 				compatible = "fixed-clock";
+ 				#clock-cells = <0>;
+@@ -746,6 +818,14 @@
+ 			      <&imx708_0>, "status=okay",
+ 			      <&imx708_0_vcm>, "status=okay",
+ 			      <&imx708_0>,"lens-focus:0=", <&imx708_0_vcm>;
++		cam0-mira016 = <&mux_in0>, "remote-endpoint:0=",<&mira016_0_ep>,
++			      <&mira016_0_ep>, "remote-endpoint:0=",<&mux_in0>,
++			      <&mux_in0>, "clock-noncontinuous?=0",
++			      <&mira016_0>, "status=okay",
++			      <0>,"+100-101";
++		cam0-mira220 = <&mux_in0>, "remote-endpoint:0=",<&mira220_0_ep>,
++			      <&mira220_0_ep>, "remote-endpoint:0=",<&mux_in0>,
++			      <&mira220_0>, "status=okay";
+ 		cam0-ov5647 = <&mux_in0>, "remote-endpoint:0=",<&ov5647_0_ep>,
+ 			      <&ov5647_0_ep>, "remote-endpoint:0=",<&mux_in0>,
+ 			      <&mux_in0>, "clock-noncontinuous?",
+@@ -799,6 +879,14 @@
+ 			      <&imx708_1>, "status=okay",
+ 			      <&imx708_1_vcm>, "status=okay",
+ 			      <&imx708_1>,"lens-focus:0=", <&imx708_1_vcm>;
++		cam1-mira016 = <&mux_in1>, "remote-endpoint:0=",<&mira016_1_ep>,
++			      <&mira016_1_ep>, "remote-endpoint:0=",<&mux_in1>,
++			      <&mux_in1>, "clock-noncontinuous?=0",
++			      <&mira016_1>, "status=okay",
++			      <0>,"+102-103";
++		cam1-mira220 = <&mux_in1>, "remote-endpoint:0=",<&mira220_1_ep>,
++			      <&mira220_1_ep>, "remote-endpoint:0=",<&mux_in1>,
++			      <&mira220_1>, "status=okay";
+ 		cam1-ov5647 = <&mux_in1>, "remote-endpoint:0=",<&ov5647_1_ep>,
+ 			      <&ov5647_1_ep>, "remote-endpoint:0=",<&mux_in1>,
+ 			      <&mux_in1>, "clock-noncontinuous?",
+@@ -852,6 +940,14 @@
+ 			      <&imx708_2>, "status=okay",
+ 			      <&imx708_2_vcm>, "status=okay",
+ 			      <&imx708_2>,"lens-focus:0=", <&imx708_2_vcm>;
++		cam2-mira016 = <&mux_in2>, "remote-endpoint:0=",<&mira016_2_ep>,
++			      <&mira016_2_ep>, "remote-endpoint:0=",<&mux_in2>,
++			      <&mux_in2>, "clock-noncontinuous?=0",
++			      <&mira016_2>, "status=okay",
++			      <0>,"+104-105";
++		cam2-mira220 = <&mux_in2>, "remote-endpoint:0=",<&mira220_2_ep>,
++			      <&mira220_2_ep>, "remote-endpoint:0=",<&mux_in2>,
++			      <&mira220_2>, "status=okay";
+ 		cam2-ov5647 = <&mux_in2>, "remote-endpoint:0=",<&ov5647_2_ep>,
+ 			      <&ov5647_2_ep>, "remote-endpoint:0=",<&mux_in2>,
+ 			      <&mux_in2>, "clock-noncontinuous?",
+@@ -905,6 +1001,14 @@
+ 			      <&imx708_3>, "status=okay",
+ 			      <&imx708_3_vcm>, "status=okay",
+ 			      <&imx708_3>,"lens-focus:0=", <&imx708_3_vcm>;
++		cam3-mira016 = <&mux_in3>, "remote-endpoint:0=",<&mira016_3_ep>,
++			      <&mira016_3_ep>, "remote-endpoint:0=",<&mux_in3>,
++			      <&mux_in3>, "clock-noncontinuous?=0",
++			      <&mira016_3>, "status=okay",
++			      <0>,"+106-107";
++		cam3-mira220 = <&mux_in3>, "remote-endpoint:0=",<&mira220_3_ep>,
++			      <&mira220_3_ep>, "remote-endpoint:0=",<&mux_in3>,
++			      <&mira220_3>, "status=okay";
+ 		cam3-ov5647 = <&mux_in3>, "remote-endpoint:0=",<&ov5647_3_ep>,
+ 			      <&ov5647_3_ep>, "remote-endpoint:0=",<&mux_in3>,
+ 			      <&mux_in3>, "clock-noncontinuous?",
+@@ -947,6 +1051,7 @@
+ 		       <&videomux>, "reg:0=0",
+ 		       <&clk_24mhz>, "name=clk_24mhz_0",
+ 		       <&clk_25mhz>, "name=clk_25mhz_0",
++		       <&clk_38mhz>, "name=clk_38mhz_0",
+ 		       <&clk_imx290>, "name=clk_imx290_0";
+ 
+ 		cam0-sync-source = <&imx477_0>, "trigger-mode:0=1";

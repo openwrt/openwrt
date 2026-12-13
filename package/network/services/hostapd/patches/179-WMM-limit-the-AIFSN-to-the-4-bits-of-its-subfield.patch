@@ -1,0 +1,45 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 23:00:00 +0100
+Subject: [PATCH] WMM: Limit the AIFSN of wmm_ac_*_aifs to 15
+
+The AIFSN subfield of the ACI/AIFSN field has 4 bits (IEEE Std
+802.11-2024, 9.4.2.27 and the WMM specification), so its range is 0 to
+15. hostapd_config_wmm_ac() accepts an AIFS of 1 to 255, and
+wmm_aci_aifsn() masks the value to 4 bits for the WMM Parameter
+element. A value of 16 or more then goes on air as another AIFSN, for
+example 16 as 0. Refuse an AIFS above 15.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -444,6 +444,8 @@ ignore_broadcast_ssid=0
+ # note - Here cwMin and cmMax are in exponent form. The actual cw value used
+ # will be (2^n)-1 where n is the value given here. The allowed range for these
+ # wmm_ac_??_{cwmin,cwmax} is 0..15 with cwmax >= cwmin.
++# note - The allowed range for wmm_ac_??_aifs is 1..15, the values of the
++# 4-bit AIFSN subfield.
+ #
+ wmm_enabled=1
+ #
+--- a/src/common/ieee802_11_common.c
++++ b/src/common/ieee802_11_common.c
+@@ -1427,7 +1427,7 @@ int hostapd_config_wmm_ac(struct hostapd
+ 
+ 	if (os_strcmp(pos, "aifs") == 0) {
+ 		v = atoi(val);
+-		if (v < 1 || v > 255) {
++		if (v < 1 || v > 15) {
+ 			wpa_printf(MSG_ERROR, "Invalid AIFS value %d", v);
+ 			return -1;
+ 		}
+--- a/tests/hwsim/test_hapd_ctrl.py
++++ b/tests/hwsim/test_hapd_ctrl.py
+@@ -474,6 +474,7 @@ def test_hapd_ctrl_set_error_cases(dev,
+               "wmm_ac_vo_cwmax 16",
+               "wmm_ac_foo_cwmax 6",
+               "wmm_ac_bk_aifs 0",
++              "wmm_ac_bk_aifs 16",
+               "wmm_ac_bk_aifs 256",
+               "wmm_ac_bk_txop_limit -1",
+               "wmm_ac_bk_txop_limit 65536",

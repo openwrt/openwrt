@@ -1,0 +1,28 @@
+From fde5a8bc4cc72cc83ec8bca5ffd58dbb7eabe5d0 Mon Sep 17 00:00:00 2001
+From: Hemanth Selam <hemanth.selam@gmail.com>
+Date: Fri, 4 Sep 2026 17:29:16 +0530
+Subject: [PATCH] net: cortina: fix typo "trigged" in comment
+
+Correct "trigged" to "triggered", reported by scripts/checkpatch.pl using
+the misspelling list in scripts/spelling.txt.  Only touches comments, no
+code changes.
+
+Signed-off-by: Hemanth Selam <hemanth.selam@gmail.com>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/20260904115917.13695-1-hemanth.selam@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.h
++++ b/drivers/net/ethernet/cortina/gemini.h
+@@ -726,7 +726,7 @@ union gmac_config0 {
+ 		unsigned int dis_rx:1;
+ 		/* 2: transmit data loopback enable */
+ 		unsigned int loop_back:1;
+-		/* 3: flow control also trigged by Rx queues */
++		/* 3: flow control also triggered by Rx queues */
+ 		unsigned int flow_ctrl:1;
+ 		/* 4-7: adjust IFG from 96+/-56 */
+ 		unsigned int adj_ifg:4;

@@ -1,0 +1,100 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 23 Nov 2026 15:08:12 +0100
+Subject: [PATCH] wifi: mac80211: send the PS response Null frame of an AP MLD
+
+ieee80211_send_null_response() takes the band from the chanctx of
+vif.bss_conf, which an AP MLD never sets, since each of its links holds
+its own chanctx. The function thus warns and drops the frame. The station
+then gets no answer to a PS-Poll or U-APSD trigger that finds no buffered
+frame, and its service period stays open, so mac80211 ignores its later
+triggers until it wakes. The frame also carries the MLD address as A2
+and A3 for a non-MLD station, which expects the address of its link.
+
+Address the frame from the link of a non-MLD station and send it on that
+link, as ieee80211_build_hdr() does for data frames. For an MLD station
+the frame keeps the MLD address and the driver selects the link.
+
+Fixes: 0d8c4a3c8688 ("wifi: mac80211: implement add/del interface link callbacks")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2690,6 +2690,8 @@ ieee80211_tx_skb_tid_band(struct ieee802
+ void ieee80211_tx_skb_tid(struct ieee80211_sub_if_data *sdata,
+ 			  struct sk_buff *skb, struct sta_info *sta,
+ 			  int tid, int link_id);
++int ieee80211_ap_tx_addr_get(struct ieee80211_sub_if_data *sdata,
++			     struct sta_info *sta, u8 *addr, u8 *link_id);
+ 
+ static inline void ieee80211_tx_skb(struct ieee80211_sub_if_data *sdata,
+ 				    struct sk_buff *skb)
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -1976,13 +1976,13 @@ static void ieee80211_send_null_response
+ {
+ 	struct ieee80211_sub_if_data *sdata = sta->sdata;
+ 	struct ieee80211_local *local = sdata->local;
++	u8 link_id = IEEE80211_LINK_UNSPECIFIED;
+ 	struct ieee80211_qos_hdr *nullfunc;
+ 	struct sk_buff *skb;
+ 	int size = sizeof(*nullfunc);
+ 	__le16 fc;
+ 	bool qos = sta->sta.wme;
+ 	struct ieee80211_tx_info *info;
+-	struct ieee80211_chanctx_conf *chanctx_conf;
+ 
+ 	if (qos) {
+ 		fc = cpu_to_le16(IEEE80211_FTYPE_DATA |
+@@ -2005,12 +2005,13 @@ static void ieee80211_send_null_response
+ 	nullfunc->frame_control = fc;
+ 	nullfunc->duration_id = 0;
+ 	memcpy(nullfunc->addr1, sta->sta.addr, ETH_ALEN);
+-	memcpy(nullfunc->addr2, sdata->vif.addr, ETH_ALEN);
+-	memcpy(nullfunc->addr3, sdata->vif.addr, ETH_ALEN);
++	if (ieee80211_ap_tx_addr_get(sdata, sta, nullfunc->addr2, &link_id)) {
++		kfree_skb(skb);
++		return;
++	}
++	memcpy(nullfunc->addr3, nullfunc->addr2, ETH_ALEN);
+ 	nullfunc->seq_ctrl = 0;
+ 
+-	skb->priority = tid;
+-	skb_set_queue_mapping(skb, ieee802_1d_to_ac[tid]);
+ 	if (qos) {
+ 		nullfunc->qos_ctrl = cpu_to_le16(tid);
+ 
+@@ -2041,19 +2042,8 @@ static void ieee80211_send_null_response
+ 		drv_allow_buffered_frames(local, sta, BIT(tid), 1,
+ 					  reason, false);
+ 
+-	skb->dev = sdata->dev;
+-
+-	rcu_read_lock();
+-	chanctx_conf = rcu_dereference(sdata->vif.bss_conf.chanctx_conf);
+-	if (WARN_ON(!chanctx_conf)) {
+-		rcu_read_unlock();
+-		kfree_skb(skb);
+-		return;
+-	}
+-
+-	info->band = chanctx_conf->def.chan->band;
+-	ieee80211_xmit(sdata, sta, skb);
+-	rcu_read_unlock();
++	ieee80211_tx_skb_tid(sdata, skb, sta, tid,
++			     link_id == IEEE80211_LINK_UNSPECIFIED ? -1 : link_id);
+ }
+ 
+ static int find_highest_prio_tid(unsigned long tids)
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -2751,8 +2751,8 @@ static void ieee80211_remove_ack_skb(str
+ 	kfree_skb(ack_skb);
+ }
+ 
+-static int ieee80211_ap_tx_addr_get(struct ieee80211_sub_if_data *sdata,
+-				    struct sta_info *sta, u8 *addr, u8 *link_id)
++int ieee80211_ap_tx_addr_get(struct ieee80211_sub_if_data *sdata,
++			     struct sta_info *sta, u8 *addr, u8 *link_id)
+ {
+ 	struct ieee80211_link_data *link;
+ 	int ret = 0;

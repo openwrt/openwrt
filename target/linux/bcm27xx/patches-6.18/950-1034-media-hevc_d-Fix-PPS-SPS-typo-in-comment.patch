@@ -1,0 +1,23 @@
+From 7409c4a1134acbc540359832e09019cd760dbc3f Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 15:46:49 +0000
+Subject: [PATCH] media/hevc_d: Fix PPS/SPS typo in comment
+
+Typo after checking if PPS has changed. Fix it
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -1611,7 +1611,7 @@ static int hevc_d_h265_setup(struct hevc
+ 	}
+ 	if (sps_changed ||
+ 	    memcmp(&s->pps, run->h265.pps, sizeof(s->pps)) != 0) {
+-		/* SPS changed */
++		/* PPS changed */
+ 		memcpy(&s->pps, run->h265.pps, sizeof(s->pps));
+ 
+ 		/* Recalc stuff as required */

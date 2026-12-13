@@ -1,0 +1,55 @@
+From 956c5bf1c83eb222b603187cf5ded87215db7cf5 Mon Sep 17 00:00:00 2001
+From: Stephen Howell <howels@allthatwemight.be>
+Date: Sun, 29 Nov 2026 20:00:00 +0000
+Subject: i2c: rtl9300: set sda_num before registering adapters
+
+rtl9300_i2c_probe() sets i2c->sda_num to 0xff after
+devm_i2c_add_adapter(). Registering an adapter probes the client drivers
+that are already registered, so their first transfers run before the
+assignment. sda_num is still 0 from the zeroed allocation at that point.
+
+For a client on SDA 0, rtl9300_i2c_config_chan() sees
+i2c->sda_num == chan->sda_num and returns before it programs the clock,
+the SDA and SCL selection and the SDA output selection. The controller
+stays unconfigured and the transfer fails with -EIO.
+
+Observed on an RTL9311 board with a built-in pca953x expander on SDA 0.
+Its first transfer failed with -EIO, and the expander stayed unbound
+until it was bound again from userspace.
+
+Set sda_num to 0xff at allocation and drop the later assignment. No
+other code relies on the value before the adapters are registered.
+
+Fixes: c366be720235 ("i2c: Add driver for the RTL9300 I2C controller")
+Signed-off-by: Stephen Howell <howels@allthatwemight.be>
+Cc: <stable@vger.kernel.org> # v6.13+
+Reviewed-by: Chris Packham <chris.packham@alliedtelesis.co.nz>
+Signed-off-by: Andi Shyti <andi.shyti@kernel.org>
+Link: https://patch.msgid.link/CAFfD0u3qvKpSntMzhLqs-K9ppoUbFNkxG1gVUX8NBqYvpvpv8g@mail.gmail.com
+---
+ drivers/i2c/busses/i2c-rtl9300.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -479,6 +479,12 @@ static int rtl9300_i2c_probe(struct plat
+ 	if (!i2c)
+ 		return -ENOMEM;
+ 
++	/*
++	 * No channel is configured yet. Adapter registration probes the client
++	 * drivers, and their first transfers must configure the controller.
++	 */
++	i2c->sda_num = 0xff;
++
+ 	i2c->regmap = syscon_node_to_regmap(dev->parent->of_node);
+ 	if (IS_ERR(i2c->regmap))
+ 		return PTR_ERR(i2c->regmap);
+@@ -550,7 +556,6 @@ static int rtl9300_i2c_probe(struct plat
+ 		if (ret)
+ 			return ret;
+ 	}
+-	i2c->sda_num = 0xff;
+ 
+ 	ret = drv_data->misc_init(i2c);
+ 	if (ret)

@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 10:44:42 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: round the open-loop voltage once, after
+ interpolation
+
+cpr_read_fuse_uV() rounds every fused open-loop voltage up to the
+regulator step, and cpr_interpolate() then interpolates between these
+rounded voltages and rounds the result up again. QCA's driver for these
+SoCs interpolates between the unrounded fused voltages
+(cpr4_ipq807x_apss_calculate_open_loop_voltages()) and rounds each
+corner's open-loop voltage once (cpr3_limit_open_loop_voltages()). On
+an IPQ6018 with fused voltages that are not a multiple of the 12.5 mV
+step, the two roundings put the 1440 MHz corner at 925 mV where QCA
+runs 912.5 mV; with the open-loop voltage as the closed-loop ceiling or
+starting point, that is one step of voltage the CPU never needed.
+
+Return the unrounded voltage from cpr_read_fuse_uV() and round where a
+corner voltage is derived from it: the fuse corner voltage, the
+interpolated corners (already rounded in cpr_interpolate()) and the
+warm and cold voltages of an open-loop rail. The part-type checks
+compare the unrounded fused voltage, as QCA's do.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -73,7 +73,10 @@ struct fuse_corner {
+ 	int min_uV;
+ 	int max_uV;
+ 	int uV;
+-	/* open-loop voltage before the clamp to [min_uV, max_uV] */
++	/*
++	 * open-loop voltage before the rounding to the regulator step and the
++	 * clamp to [min_uV, max_uV]
++	 */
+ 	int ol_uV;
+ 	/* the same with the cold adjustment */
+ 	int ol_cold_uV;
+@@ -356,7 +359,7 @@ static int cpr_populate_ring_osc_idx(str
+ }
+ 
+ static int cpr_read_fuse_uV(int init_v_width, int step_size_uV, int ref_uV,
+-			    int adj, int step_volt, const char *init_v_efuse,
++			    int adj, const char *init_v_efuse,
+ 			    struct device *dev)
+ {
+ 	int steps, uV;
+@@ -377,10 +380,11 @@ static int cpr_read_fuse_uV(int init_v_w
+ 
+ 	uV = ref_uV + steps * step_size_uV;
+ 
+-	/* Apply open-loop fixed adjustments to fused values */
+-	uV += adj;
+-
+-	return DIV_ROUND_UP(uV, step_volt) * step_volt;
++	/*
++	 * Apply open-loop fixed adjustments to fused values. The result is
++	 * rounded to the regulator step only per corner, after interpolation.
++	 */
++	return uV + adj;
+ }
+ 
+ static const struct cpr_fuse *cpr_get_fuses(struct device *dev, int tid,
+@@ -444,7 +448,6 @@ static int cpr_populate_fuse_common(stru
+ 	/* Populate uV */
+ 	uV = cpr_read_fuse_uV(init_v_width, init_v_step,
+ 			      fdata->ref_uV, fdata->volt_oloop_adjust,
+-			      step_volt,
+ 			      ref_uV ? NULL : cpr_fuse->init_voltage, dev);
+ 	if (uV < 0)
+ 		return uV;
+@@ -460,13 +463,14 @@ static int cpr_populate_fuse_common(stru
+ 	fuse_corner->min_uV = fdata->min_uV;
+ 	fuse_corner->max_uV = fdata->max_uV;
+ 	fuse_corner->ol_uV = uV;
+-	fuse_corner->uV = clamp(uV, fuse_corner->min_uV, fuse_corner->max_uV);
++	fuse_corner->uV = clamp(roundup(uV, step_volt), fuse_corner->min_uV,
++				fuse_corner->max_uV);
+ 
+ 	fuse_corner->ol_cold_uV = uV;
+ 	if (fdata->volt_cold_adjust) {
+ 		uV = cpr_read_fuse_uV(init_v_width, init_v_step, fdata->ref_uV,
+ 				      fdata->volt_oloop_adjust +
+-				      fdata->volt_cold_adjust, step_volt,
++				      fdata->volt_cold_adjust,
+ 				      ref_uV ? NULL : cpr_fuse->init_voltage,
+ 				      dev);
+ 		if (uV < 0)
+@@ -1475,7 +1479,8 @@ static int cpr_fuse_corner_init(struct c
+ 		 */
+ 		if (fuse->ol_uV < prev_fuse->ol_uV)
+ 			fuse->ol_uV = prev_fuse->ol_uV;
+-		fuse->uV = clamp(fuse->ol_uV, fuse->min_uV, fuse->max_uV);
++		fuse->uV = clamp_t(int, roundup(fuse->ol_uV, drv->vreg_step),
++				   fuse->min_uV, fuse->max_uV);
+ 		if (fuse->uV < prev_fuse->uV)
+ 			fuse->uV = prev_fuse->uV;
+ 		if (fuse->ol_cold_uV < prev_fuse->ol_cold_uV)
+@@ -2091,9 +2096,11 @@ static int cpr_open_loop_corner_init(str
+ 		 */
+ 		fuse = &thread->fuse_corners[fc - 1];
+ 		corner->fuse_corner = fuse;
+-		corner->warm_uV = clamp(fuse->ol_uV, fuse->min_uV, fuse->max_uV);
+-		corner->cold_uV = clamp(fuse->ol_cold_uV, fuse->min_uV,
+-					fuse->max_uV);
++		corner->warm_uV = clamp_t(int, roundup(fuse->ol_uV, drv->vreg_step),
++					  fuse->min_uV, fuse->max_uV);
++		corner->cold_uV = clamp_t(int,
++					  roundup(fuse->ol_cold_uV, drv->vreg_step),
++					  fuse->min_uV, fuse->max_uV);
+ 		if (prev) {
+ 			corner->warm_uV = max(corner->warm_uV, prev->warm_uV);
+ 			corner->cold_uV = max(corner->cold_uV, prev->cold_uV);
+@@ -2946,7 +2953,6 @@ static int ipq8074_cpr_init_fuse_data(st
+ 	sturbo_uV = cpr_read_fuse_uV(ipq8074_thread.init_voltage_width,
+ 				     ipq8074_thread.init_voltage_step,
+ 				     ipq8074_fuse_corners[3].ref_uV, 0,
+-				     ipq8074_thread.init_voltage_step,
+ 				     drv->fuse_ref_uV ? NULL : "cpr0_init_voltage4",
+ 				     drv->dev);
+ 	if (sturbo_uV < 0)
+@@ -3051,7 +3057,6 @@ static int ipq8074_npu_init_fuse_data(st
+ 	turbo_uV = cpr_read_fuse_uV(ipq8074_npu_thread.init_voltage_width,
+ 				    ipq8074_npu_thread.init_voltage_step,
+ 				    ipq8074_npu_fuse_corners[1].ref_uV, 0,
+-				    ipq8074_npu_thread.init_voltage_step,
+ 				    drv->fuse_ref_uV ? NULL : "cpr0_init_voltage2",
+ 				    drv->dev);
+ 	if (turbo_uV < 0)

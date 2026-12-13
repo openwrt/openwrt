@@ -1,0 +1,47 @@
+From 291e6cab6d536a50410b7f4c25f7c94a9e9d9365 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 18:47:09 +0000
+Subject: [PATCH] media/hevc_d: Fix up hevc_d_open error handling
+
+Control setup errors ignored, v4l2_fh_exit missing on error path.
+Fix these.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
+@@ -91,6 +91,7 @@ static int hevc_d_init_ctrls(struct hevc
+ {
+ 	struct v4l2_ctrl_handler *hdl = &ctx->hdl;
+ 	unsigned int i;
++	int ret;
+ 
+ 	v4l2_ctrl_handler_init(hdl, ARRAY_SIZE(hevc_d_ctrls));
+ 	if (hdl->error) {
+@@ -111,8 +112,14 @@ static int hevc_d_init_ctrls(struct hevc
+ 		}
+ 	}
+ 
++	ret = v4l2_ctrl_handler_setup(hdl);
++	if (ret) {
++		v4l2_err(&dev->v4l2_dev, "Failed to set up control handler\n");
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++
+ 	ctx->fh.ctrl_handler = hdl;
+-	v4l2_ctrl_handler_setup(hdl);
+ 
+ 	return 0;
+ }
+@@ -155,6 +162,7 @@ static int hevc_d_open(struct file *file
+ err_ctx:
+ 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+ err_free:
++	v4l2_fh_exit(&ctx->fh);
+ 	mutex_destroy(&ctx->ctx_mutex);
+ 	kfree(ctx);
+ 	return ret;

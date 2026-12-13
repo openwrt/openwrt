@@ -1,0 +1,75 @@
+From c0e47ae3a3945f9175724f7cb7ffca4dae2df493 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:28:43 -0800
+Subject: [PATCH] crypto: amcc - rename the platform device to pdev
+
+probe() and remove() call their struct platform_device ofdev, a
+leftover from the days of of_platform drivers. Call it pdev like other
+platform drivers do. While at it, store the driver data with
+platform_set_drvdata() to match the platform_get_drvdata() in
+remove(), and allocate the device context from the dev pointer probe()
+already has.
+
+No functional change.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 17 ++++++++---------
+ 1 file changed, 8 insertions(+), 9 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -1110,10 +1110,10 @@ static const struct crypto4xx_soc_data p
+ /*
+  * Module Initialization Routine
+  */
+-static int crypto4xx_probe(struct platform_device *ofdev)
++static int crypto4xx_probe(struct platform_device *pdev)
+ {
+ 	int rc;
+-	struct device *dev = &ofdev->dev;
++	struct device *dev = &pdev->dev;
+ 	const struct crypto4xx_soc_data *soc;
+ 	struct crypto4xx_device *sec_dev;
+ 	void __iomem *ce_base;
+@@ -1125,11 +1125,11 @@ static int crypto4xx_probe(struct platfo
+ 	if (!soc)
+ 		return -ENODEV;
+ 
+-	irq = platform_get_irq(ofdev, 0);
++	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+ 
+-	ce_base = devm_platform_ioremap_resource(ofdev, 0);
++	ce_base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(ce_base))
+ 		return PTR_ERR(ce_base);
+ 
+@@ -1138,12 +1138,11 @@ static int crypto4xx_probe(struct platfo
+ 	mtdcri(SDR0, soc->srst_reg, mfdcri(SDR0, soc->srst_reg) & ~soc->ce_reset);
+ 	is_revb = soc->is_revb;
+ 
+-	sec_dev = devm_kzalloc(
+-		&ofdev->dev, sizeof(struct crypto4xx_device), GFP_KERNEL);
++	sec_dev = devm_kzalloc(dev, sizeof(*sec_dev), GFP_KERNEL);
+ 	if (!sec_dev)
+ 		return -ENOMEM;
+ 
+-	dev_set_drvdata(dev, sec_dev);
++	platform_set_drvdata(pdev, sec_dev);
+ 	sec_dev->ce_base = ce_base;
+ 
+ 	/*
+@@ -1209,9 +1208,9 @@ static int crypto4xx_probe(struct platfo
+ 				      ARRAY_SIZE(crypto4xx_alg));
+ }
+ 
+-static void crypto4xx_remove(struct platform_device *ofdev)
++static void crypto4xx_remove(struct platform_device *pdev)
+ {
+-	struct crypto4xx_device *sec_dev = platform_get_drvdata(ofdev);
++	struct crypto4xx_device *sec_dev = platform_get_drvdata(pdev);
+ 
+ 	/* The TRNG, the IRQ and the BH work are torn down by devres. */
+ 	crypto4xx_unregister_alg(sec_dev);

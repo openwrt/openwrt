@@ -1,0 +1,78 @@
+From 55ad9d28ded385aca409c738a84c07e2e7477586 Mon Sep 17 00:00:00 2001
+From: Linus Walleij <linusw@kernel.org>
+Date: Fri, 25 Sep 2026 22:45:11 +0200
+Subject: [PATCH] net: ethernet: cortina: Rotate free queue page allocation
+
+The free queue metadata bitmap currently searches for a free slot from
+zero for every page allocation. Under sustained traffic this repeatedly
+scans occupied low-numbered slots.
+
+Remember the position after the most recently allocated slot and wrap the
+bitmap search at its end. Reset the cursor when the bitmap is released so
+the two remain consistent across failed setup and teardown. This keeps
+allocation cost distributed across the metadata table.
+
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.c | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -175,6 +175,7 @@ struct gemini_ethernet {
+ 	struct xarray	freeq_mappings;
+ 	unsigned int	num_freeq_pages;
+ 	unsigned long	*freeq_page_bitmap;
++	unsigned int	freeq_page_cursor;
+ 	spinlock_t	freeq_lock; /* Locks queue from reentrance */
+ };
+ 
+@@ -779,12 +780,20 @@ static int geth_freeq_alloc_slot(struct
+ 
+ 	lockdep_assert_held(&geth->freeq_lock);
+ 
+-	slot = find_first_zero_bit(geth->freeq_page_bitmap,
+-				   geth->num_freeq_pages);
+-	if (slot == geth->num_freeq_pages)
+-		return -ENOSPC;
++	slot = find_next_zero_bit(geth->freeq_page_bitmap,
++				  geth->num_freeq_pages,
++				  geth->freeq_page_cursor);
++	if (slot == geth->num_freeq_pages) {
++		slot = find_first_zero_bit(geth->freeq_page_bitmap,
++					   geth->freeq_page_cursor);
++		if (slot == geth->freeq_page_cursor)
++			return -ENOSPC;
++	}
+ 
+ 	__set_bit(slot, geth->freeq_page_bitmap);
++	geth->freeq_page_cursor = slot + 1;
++	if (geth->freeq_page_cursor == geth->num_freeq_pages)
++		geth->freeq_page_cursor = 0;
+ 
+ 	return slot;
+ }
+@@ -1147,6 +1156,7 @@ static int geth_setup_freeq(struct gemin
+ 	if (!geth->freeq_page_bitmap)
+ 		goto err_freeq_pages;
+ 	geth->num_freeq_pages = page_slots;
++	geth->freeq_page_cursor = 0;
+ 
+ 	/* Match the software pointer to the retained hardware pointer. */
+ 	rptr = GET_RPTR(geth->base + GLOBAL_SWFQ_RWPTR_REG);
+@@ -1178,6 +1188,7 @@ err_freeq_pages:
+ 	kfree(geth->freeq_pages);
+ 	geth->freeq_pages = NULL;
+ 	geth->num_freeq_pages = 0;
++	geth->freeq_page_cursor = 0;
+ err_freeq:
+ 	dma_free_coherent(geth->dev,
+ 			  sizeof(*geth->freeq_ring) << geth->freeq_order,
+@@ -1206,6 +1217,7 @@ static void geth_cleanup_freeq(struct ge
+ 	kfree(geth->freeq_pages);
+ 	geth->freeq_pages = NULL;
+ 	geth->num_freeq_pages = 0;
++	geth->freeq_page_cursor = 0;
+ 
+ 	dma_free_coherent(geth->dev,
+ 			  sizeof(*geth->freeq_ring) << geth->freeq_order,

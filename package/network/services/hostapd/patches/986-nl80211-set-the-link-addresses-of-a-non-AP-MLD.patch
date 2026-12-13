@@ -1,0 +1,128 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 3 Dec 2026 16:50:25 +0100
+Subject: [PATCH] nl80211: set the link addresses of a non-AP MLD
+
+A driver that declares NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR takes the
+own link addresses of a non-AP MLD from user space:
+NL80211_ATTR_MLO_LINK_ADDR beside NL80211_ATTR_MLO_LINK_ID of
+NL80211_CMD_AUTHENTICATE for the link that authenticates, and in each
+entry of NL80211_ATTR_MLO_LINKS of NL80211_CMD_ASSOCIATE.
+
+Add the driver flag and send the addresses that the authentication and
+association parameters give. The attribute and the extended feature
+come from the mac80211 patch "wifi: cfg80211: let user space set the
+link addresses of a non-AP MLD".
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -815,6 +815,12 @@ struct wpa_driver_auth_params {
+ 	 * The MLD AP address
+ 	 */
+ 	const u8 *ap_mld_addr;
++
++	/**
++	 * mld_link_addr - Own address of the link that authenticates, or %NULL
++	 * to let the driver choose it (WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR)
++	 */
++	const u8 *mld_link_addr;
+ };
+ 
+ /**
+@@ -1071,6 +1077,9 @@ struct wpa_driver_mld_params {
+ 		size_t ies_len;
+ 		int error;
+ 		bool disabled;
++		/* Own address of the link, or %NULL to let the driver choose
++		 * it (WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR) */
++		const u8 *addr;
+ 	} mld_links[MAX_NUM_MLD_LINKS];
+ };
+ 
+@@ -2748,6 +2757,9 @@ struct wpa_driver_capa {
+  * AP MLD is a nontransmitted BSSID, and counts the Expected Duration in its
+  * profile down, see adv_ttlm_request */
+ #define WPA_DRIVER_FLAGS2_MBSSID_ADV_TTLM	0x0004000000000000ULL
++/** Driver uses the link addresses of a non-AP MLD that the authentication and
++ * the association give */
++#define WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR	0x0008000000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -4701,9 +4701,15 @@ static void nl80211_copy_auth_params(str
+ 		drv->auth_mld = params->mld;
+ 		drv->auth_mld_link_id = params->mld_link_id;
+ 		os_memcpy(drv->auth_ap_mld_addr, params->ap_mld_addr, ETH_ALEN);
++		if (params->mld_link_addr)
++			os_memcpy(drv->auth_mld_link_addr,
++				  params->mld_link_addr, ETH_ALEN);
++		else
++			os_memset(drv->auth_mld_link_addr, 0, ETH_ALEN);
+ 	} else {
+ 		drv->auth_mld = false;
+ 		drv->auth_mld_link_id = -1;
++		os_memset(drv->auth_mld_link_addr, 0, ETH_ALEN);
+ 	}
+ 
+ 	os_free(drv->auth_data);
+@@ -4913,6 +4919,14 @@ retry:
+ 		    nla_put(msg, NL80211_ATTR_MLD_ADDR, ETH_ALEN,
+ 			    params->ap_mld_addr))
+ 			goto fail;
++
++		if (params->mld_link_addr) {
++			wpa_printf(MSG_DEBUG, "  * MLD: link address " MACSTR,
++				   MAC2STR(params->mld_link_addr));
++			if (nla_put(msg, NL80211_ATTR_MLO_LINK_ADDR, ETH_ALEN,
++				    params->mld_link_addr))
++				goto fail;
++		}
+ 	}
+ 
+ 	ret = send_and_recv_cmd(drv, msg);
+@@ -5024,6 +5038,8 @@ int wpa_driver_nl80211_authenticate_retr
+ 	if (drv->auth_mld) {
+ 		os_memcpy(ap_mld_addr, drv->auth_ap_mld_addr, ETH_ALEN);
+ 		params.ap_mld_addr = ap_mld_addr;
++		if (!is_zero_ether_addr(drv->auth_mld_link_addr))
++			params.mld_link_addr = drv->auth_mld_link_addr;
+ 	}
+ 
+ 	for (i = 0; i < 4; i++) {
+@@ -7826,7 +7842,10 @@ static int nl80211_connect_common(struct
+ 			     mld_params->mld_links[link_id].ies_len &&
+ 			     nla_put(msg, NL80211_ATTR_IE,
+ 				     mld_params->mld_links[link_id].ies_len,
+-				     mld_params->mld_links[link_id].ies)))
++				     mld_params->mld_links[link_id].ies)) ||
++			    (mld_params->mld_links[link_id].addr &&
++			     nla_put(msg, NL80211_ATTR_MLO_LINK_ADDR, ETH_ALEN,
++				     mld_params->mld_links[link_id].addr)))
+ 				return -1;
+ 
+ 			os_memcpy(drv->sta_mlo_info.links[link_id].bssid,
+--- a/src/drivers/driver_nl80211.h
++++ b/src/drivers/driver_nl80211.h
+@@ -275,6 +275,7 @@ struct wpa_driver_nl80211_data {
+ 	bool auth_mld;
+ 	u8 auth_mld_link_id;
+ 	u8 auth_ap_mld_addr[ETH_ALEN];
++	u8 auth_mld_link_addr[ETH_ALEN];
+ 
+ 	/*
+ 	 * Tells whether the last scan issued from wpa_supplicant was a normal
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -625,6 +625,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_MBSSID_ADV_TTLM))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_MBSSID_ADV_TTLM;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
+ 	if (ext_feature_isset(ext_features, len,

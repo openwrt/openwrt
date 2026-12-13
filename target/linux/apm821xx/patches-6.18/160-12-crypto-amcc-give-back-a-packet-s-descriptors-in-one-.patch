@@ -1,0 +1,187 @@
+From 7d8cbaff222a7a48c6a6ca89ec06bd1e767d452b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 18:14:43 -0800
+Subject: [PATCH] crypto: amcc - give back a packet's descriptors in one step
+
+crypto4xx_ret_sg_desc() returns a completed packet's gather and
+scatter descriptors one at a time, and crypto4xx_put_gd_to_gdr() and
+crypto4xx_put_sd_to_sdr() take and drop the device lock for each of
+them, so a packet with many fragments takes the lock many times.
+
+Packets complete in ring order and take their descriptors from the
+heads of the gather and scatter rings in the same order, so the
+descriptors being returned are always the next ones at the tails.
+Advance both tails by the packet's counts under a single lock instead,
+and drop the two put helpers.
+
+The rings are walked with get_next_gd(), get_next_sd() and an
+open-coded wrap in crypto4xx_put_pd_to_pdr(); use the same modulo
+arithmetic the get side already uses for all of them, which leaves
+PPC4XX_LAST_PD and PPC4XX_LAST_GD unused, so remove them.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 93 ++++++----------------------
+ drivers/crypto/amcc/crypto4xx_core.h |  2 -
+ 2 files changed, 20 insertions(+), 75 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -193,11 +193,7 @@ static u32 crypto4xx_put_pd_to_pdr(struc
+ 
+ 	spin_lock_irqsave(&dev->core_dev->lock, flags);
+ 	pd_uinfo->state = PD_ENTRY_FREE;
+-
+-	if (dev->pdr_tail != PPC4XX_LAST_PD)
+-		dev->pdr_tail++;
+-	else
+-		dev->pdr_tail = 0;
++	dev->pdr_tail = (dev->pdr_tail + 1) % PPC4XX_NUM_PD;
+ 	tail = dev->pdr_tail;
+ 	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
+ 
+@@ -246,26 +242,6 @@ static u32 crypto4xx_get_n_gd(struct cry
+ 	return retval;
+ }
+ 
+-static u32 crypto4xx_put_gd_to_gdr(struct crypto4xx_device *dev)
+-{
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(&dev->core_dev->lock, flags);
+-	if (dev->gdr_tail == dev->gdr_head) {
+-		spin_unlock_irqrestore(&dev->core_dev->lock, flags);
+-		return 0;
+-	}
+-
+-	if (dev->gdr_tail != PPC4XX_LAST_GD)
+-		dev->gdr_tail++;
+-	else
+-		dev->gdr_tail = 0;
+-
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
+-
+-	return 0;
+-}
+-
+ static inline struct ce_gd *crypto4xx_get_gdp(struct crypto4xx_device *dev,
+ 					      dma_addr_t *gd_dma, u32 idx)
+ {
+@@ -331,24 +307,6 @@ static u32 crypto4xx_get_n_sd(struct cry
+ 	return retval;
+ }
+ 
+-static u32 crypto4xx_put_sd_to_sdr(struct crypto4xx_device *dev)
+-{
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(&dev->core_dev->lock, flags);
+-	if (dev->sdr_tail == dev->sdr_head) {
+-		spin_unlock_irqrestore(&dev->core_dev->lock, flags);
+-		return 0;
+-	}
+-	if (dev->sdr_tail != PPC4XX_LAST_SD)
+-		dev->sdr_tail++;
+-	else
+-		dev->sdr_tail = 0;
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
+-
+-	return 0;
+-}
+-
+ static inline struct ce_sd *crypto4xx_get_sdp(struct crypto4xx_device *dev,
+ 					      dma_addr_t *sd_dma, u32 idx)
+ {
+@@ -423,22 +381,27 @@ static void crypto4xx_unmap_pd(struct cr
+ 			pd_uinfo->dst_dma, pd_uinfo->dst_len, 0);
+ }
+ 
++/*
++ * Give back the gather and scatter descriptors of a completed packet.
++ * Packets complete in ring order, and each one took its descriptors from
++ * the head of both rings, so they are the next ones at the tails.
++ */
+ static void crypto4xx_ret_sg_desc(struct crypto4xx_device *dev,
+ 				  struct pd_uinfo *pd_uinfo)
+ {
+-	int i;
+-	if (pd_uinfo->num_gd) {
+-		for (i = 0; i < pd_uinfo->num_gd; i++)
+-			crypto4xx_put_gd_to_gdr(dev);
+-		pd_uinfo->num_gd = 0;
+-	}
+-	if (pd_uinfo->num_sd) {
+-		for (i = 0; i < pd_uinfo->num_sd; i++)
+-			crypto4xx_put_sd_to_sdr(dev);
++	unsigned long flags;
+ 
+-		pd_uinfo->first_sd = 0xffffffff;
+-		pd_uinfo->num_sd = 0;
+-	}
++	if (!pd_uinfo->num_gd && !pd_uinfo->num_sd)
++		return;
++
++	spin_lock_irqsave(&dev->core_dev->lock, flags);
++	dev->gdr_tail = (dev->gdr_tail + pd_uinfo->num_gd) % PPC4XX_NUM_GD;
++	dev->sdr_tail = (dev->sdr_tail + pd_uinfo->num_sd) % PPC4XX_NUM_SD;
++	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
++
++	pd_uinfo->num_gd = 0;
++	pd_uinfo->first_sd = 0xffffffff;
++	pd_uinfo->num_sd = 0;
+ }
+ 
+ static void crypto4xx_cipher_done(struct crypto4xx_device *dev,
+@@ -542,22 +505,6 @@ static void crypto4xx_pd_done(struct cry
+ 	}
+ }
+ 
+-static u32 get_next_gd(u32 current)
+-{
+-	if (current != PPC4XX_LAST_GD)
+-		return current + 1;
+-	else
+-		return 0;
+-}
+-
+-static u32 get_next_sd(u32 current)
+-{
+-	if (current != PPC4XX_LAST_SD)
+-		return current + 1;
+-	else
+-		return 0;
+-}
+-
+ int crypto4xx_build_pd(struct crypto_async_request *req,
+ 		       struct crypto4xx_ctx *ctx,
+ 		       struct scatterlist *src,
+@@ -762,7 +709,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 			if (!nbytes)
+ 				break;
+ 
+-			gd_idx = get_next_gd(gd_idx);
++			gd_idx = (gd_idx + 1) % PPC4XX_NUM_GD;
+ 			gd = crypto4xx_get_gdp(dev, &gd_dma, gd_idx);
+ 		}
+ 	} else {
+@@ -799,7 +746,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 		else
+ 			nbytes = 0;
+ 		while (nbytes) {
+-			sd_idx = get_next_sd(sd_idx);
++			sd_idx = (sd_idx + 1) % PPC4XX_NUM_SD;
+ 			sd = crypto4xx_get_sdp(dev, &sd_dma, sd_idx);
+ 			/* setup scatter descriptor */
+ 			sd->ctl.done = 0;
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -31,9 +31,7 @@
+ 
+ #define CRYPTO4XX_CRYPTO_PRIORITY		300
+ #define PPC4XX_NUM_PD				256
+-#define PPC4XX_LAST_PD				(PPC4XX_NUM_PD - 1)
+ #define PPC4XX_NUM_GD				1024
+-#define PPC4XX_LAST_GD				(PPC4XX_NUM_GD - 1)
+ #define PPC4XX_NUM_SD				256
+ #define PPC4XX_LAST_SD				(PPC4XX_NUM_SD - 1)
+ #define PPC4XX_SD_BUFFER_SIZE			2048

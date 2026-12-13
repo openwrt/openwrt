@@ -1,0 +1,24 @@
+From 2a0abc320a806ce982b24b7e4610285ab4d6461a Mon Sep 17 00:00:00 2001
+From: Johannes Berg <johannes.berg@intel.com>
+Date: Sat, 10 Oct 2026 16:35:43 +0200
+Subject: [PATCH] wifi: nl80211: fix BSS reference leak
+
+In case nl80211_process_links() returns an error during
+a multi-link reconfiguration request, BSS entries might
+leak (if it already has one but fails on a further link).
+Fix it by jumping to the out label that handles this.
+
+Link: https://patch.msgid.link/20261010143543.184032-2-johannes@sipsolutions.net
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -19289,7 +19289,7 @@ static int nl80211_assoc_ml_reconf(struc
+ 					    IEEE80211_MLD_MAX_NUM_LINKS,
+ 					    NULL, 0, info);
+ 		if (err)
+-			return err;
++			goto out;
+ 
+ 		for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS;
+ 		     link_id++) {

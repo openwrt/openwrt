@@ -1,0 +1,46 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 07 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211: include the nontransmitted BSSID profile in
+ the beacon CRC
+
+ieee802_11_parse_elems_full() parses the profile of a nontransmitted
+BSSID without the element filter and without the CRC, so elems->crc
+covers only the elements outside the profile. ieee80211_rx_mgmt_beacon()
+skips a Beacon frame whose CRC did not change, so a change that only the
+profile carries is not processed until an element outside it changes.
+A station of a nontransmitted BSSID of an AP MLD thus misses the
+announcement of an advertised TID-to-link mapping, and changes its links
+only when the transmitted BSSID sets the Nontransmitted BSSIDs Critical
+Update Flag at the switch time.
+
+Continue the CRC over the profile, with the filter of the outer
+elements. With EMA the CRC then differs between frames with and without
+the profile, so a station processes two frames per profile periodicity.
+For such a repeated frame, ieee80211_process_adv_ttlm() ignores an
+announcement it already handled, and the other steps after the CRC
+check keep their state.
+
+Fixes: 78ac51f81532 ("mac80211: support multi-bssid")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/parse.c
++++ b/net/mac80211/parse.c
+@@ -1115,6 +1115,7 @@ ieee802_11_parse_elems_full(struct ieee8
+ 		sub.len = nontx_len;
+ 		sub.type = params->type;
+ 		sub.link_id = params->link_id;
++		sub.filter = params->filter;
+ 
+ 		/* indicate to consumer whether or not profile was found */
+ 		if (params->bss->transmitted_bss && !nontx_len)
+@@ -1156,7 +1157,9 @@ ieee802_11_parse_elems_full(struct ieee8
+ 	if (sub.len) {
+ 		elems_parse->inside_multilink = inside_multilink;
+ 		elems_parse->skip_vendor = false;
+-		_ieee802_11_parse_elems_full(&sub, elems_parse, NULL);
++		sub.crc = elems->crc;
++		elems->crc = _ieee802_11_parse_elems_full(&sub, elems_parse,
++							  NULL);
+ 	}
+ 
+ 	elems->ml_reconf = ieee80211_mle_defrag(elems_parse,

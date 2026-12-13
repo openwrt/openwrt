@@ -1,0 +1,164 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 3 Dec 2026 16:49:10 +0100
+Subject: [PATCH] wifi: mac80211: take the link addresses of a non-AP MLD
+ from user space
+
+Use the link addresses that user space gives with an authentication and
+an association in place of random addresses.
+
+The link that authenticated keeps its address into the association,
+since the AP knows the station by it, so refuse another address for that
+link, also when an authentication continues. Refuse two links with the
+same address as well.
+
+An association without an authentication, as after a fast BSS
+transition over the DS, has no such link. The interface then has no
+MLO link, and its link 0 is the default link, which holds the MLD
+address and did not authenticate, so take an existing link only where
+the interface is an MLD. Such an association also sets up its link
+before the association data is in place, where the link would take a
+random address, so make the association data available before that
+link setup.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -473,6 +473,7 @@ struct ieee80211_mgd_auth_data {
+ 	int link_id;
+ 
+ 	u8 ap_addr[ETH_ALEN] __aligned(2);
++	u8 link_addr[ETH_ALEN] __aligned(2);
+ 
+ 	u16 trans, status;
+ 	size_t data_len;
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -893,6 +893,7 @@ struct ieee80211_hw *ieee80211_alloc_hw_
+ 			      NL80211_EXT_FEATURE_SCAN_FREQ_KHZ);
+ 	wiphy_ext_feature_set(wiphy,
+ 			      NL80211_EXT_FEATURE_POWERED_ADDR_CHANGE);
++	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR);
+ 
+ 	if (!ops->hw_scan) {
+ 		wiphy->features |= NL80211_FEATURE_LOW_PRIORITY_SCAN |
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -9769,6 +9769,10 @@ void ieee80211_mgd_setup_link(struct iee
+ 	else if (sdata->u.mgd.reconf.add_links_data)
+ 		ether_addr_copy(link->conf->addr,
+ 				sdata->u.mgd.reconf.add_links_data->link[link_id].addr);
++	else if (sdata->u.mgd.auth_data &&
++		 is_valid_ether_addr(sdata->u.mgd.auth_data->link_addr))
++		ether_addr_copy(link->conf->addr,
++				sdata->u.mgd.auth_data->link_addr);
+ 	else if (!is_valid_ether_addr(link->conf->addr))
+ 		eth_random_addr(link->conf->addr);
+ }
+@@ -10162,6 +10166,8 @@ int ieee80211_mgd_auth(struct ieee80211_
+ 	       ETH_ALEN);
+ 	auth_data->bss = req->bss;
+ 	auth_data->link_id = req->link_id;
++	if (req->link_addr)
++		ether_addr_copy(auth_data->link_addr, req->link_addr);
+ 
+ 	if (req->auth_data_len >= 4) {
+ 		if (req->auth_type == NL80211_AUTHTYPE_SAE ||
+@@ -10186,6 +10192,15 @@ int ieee80211_mgd_auth(struct ieee80211_
+ 	cont_auth = ifmgd->auth_data && req->bss == ifmgd->auth_data->bss &&
+ 		    ifmgd->auth_data->link_id == req->link_id;
+ 
++	if (cont_auth && req->link_addr) {
++		link = sdata_dereference(sdata->link[req->link_id], sdata);
++		if (link && !ether_addr_equal(link->conf->addr,
++					      req->link_addr)) {
++			kfree(auth_data);
++			return -EINVAL;
++		}
++	}
++
+ 	if (req->ie && req->ie_len) {
+ 		memcpy(&auth_data->data[auth_data->data_len],
+ 		       req->ie, req->ie_len);
+@@ -10512,6 +10527,26 @@ ieee80211_mgd_assoc_bss_has_mld_ext_capa
+ 
+ }
+ 
++static int
++ieee80211_mgd_assoc_dup_link_addr(struct ieee80211_mgd_assoc_data *assoc_data)
++{
++	int i, j;
++
++	for (i = 0; i < IEEE80211_MLD_MAX_NUM_LINKS; i++) {
++		if (!assoc_data->link[i].bss)
++			continue;
++
++		for (j = 0; j < i; j++) {
++			if (assoc_data->link[j].bss &&
++			    ether_addr_equal(assoc_data->link[i].addr,
++					     assoc_data->link[j].addr))
++				return i;
++		}
++	}
++
++	return -1;
++}
++
+ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
+ 			struct cfg80211_assoc_request *req)
+ {
+@@ -10656,10 +10691,22 @@ int ieee80211_mgd_assoc(struct ieee80211
+ 				goto err_free;
+ 			}
+ 
+-			link = sdata_dereference(sdata->link[i], sdata);
++			link = ieee80211_vif_is_mld(&sdata->vif) ?
++			       sdata_dereference(sdata->link[i], sdata) : NULL;
++			if (link && req->links[i].addr &&
++			    !ether_addr_equal(req->links[i].addr,
++					      link->conf->addr)) {
++				err = -EINVAL;
++				req->links[i].error = err;
++				goto err_free;
++			}
++
+ 			if (link)
+ 				ether_addr_copy(assoc_data->link[i].addr,
+ 						link->conf->addr);
++			else if (req->links[i].addr)
++				ether_addr_copy(assoc_data->link[i].addr,
++						req->links[i].addr);
+ 			else
+ 				eth_random_addr(assoc_data->link[i].addr);
+ 			sband = local->hw.wiphy->bands[link_cbss->channel->band];
+@@ -10692,6 +10739,13 @@ int ieee80211_mgd_assoc(struct ieee80211
+ 			}
+ 		}
+ 
++		i = ieee80211_mgd_assoc_dup_link_addr(assoc_data);
++		if (i >= 0) {
++			err = -EINVAL;
++			req->links[i].error = err;
++			goto err_free;
++		}
++
+ 		assoc_data->wmm = true;
+ 	} else {
+ 		struct ieee80211_supported_band *sband;
+@@ -10775,6 +10829,7 @@ int ieee80211_mgd_assoc(struct ieee80211
+ 	assoc_data->timeout_started = true;
+ 
+ 	assoc_data->assoc_link_id = assoc_link_id;
++	ifmgd->assoc_data = assoc_data;
+ 
+ 	if (req->ap_mld_addr) {
+ 		/* if there was no authentication, set up the link */
+@@ -10840,8 +10895,6 @@ int ieee80211_mgd_assoc(struct ieee80211
+ 	sdata->control_port_no_preauth = req->crypto.control_port_no_preauth;
+ 
+ 	/* kick off associate process */
+-	ifmgd->assoc_data = assoc_data;
+-
+ 	for (i = 0; i < ARRAY_SIZE(assoc_data->link); i++) {
+ 		if (!assoc_data->link[i].bss)
+ 			continue;

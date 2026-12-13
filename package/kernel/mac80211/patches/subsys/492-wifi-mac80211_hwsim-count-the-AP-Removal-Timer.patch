@@ -1,0 +1,347 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 28 Oct 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: count the AP Removal Timer
+
+An AP MLD announces the removal of an affiliated AP with a
+Reconfiguration Multi-Link element in the Beacon frames of its links.
+Its AP Removal Timer goes down by 1 in each later Beacon frame (IEEE
+802.11be-2024). User space sees no TBTT. Where it counts the timer
+itself, a delay of the host repeats a count in successive Beacon frames,
+and the catch-up then skips counts.
+
+Declare NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD on a radio with
+MLO. Count the timer per TBTT from the first Beacon frame of the removed
+link that announces the removal. Report the expiry with
+ieee80211_links_removed() after the Beacon frame with the count 1.
+
+A removed link without Beacon frames, for example after user space
+stopped its BSS, takes its count from a Beacon frame of a partner link.
+It counts its own TBTTs, from the beacon interval that its link_conf
+keeps. The partner link reports its expiry.
+
+The count goes on across a hardware restart, since hwsim keeps the state
+of a removal when mac80211 adds the interface again. hwsim does not
+count the AP Removal Timer of a nontransmitted BSSID and reports no
+expiry for it.
+
+hwsim writes the count before it protects the frame, so the BIP MIC
+covers it.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -253,6 +253,17 @@ struct hwsim_adv_ttlm {
+ 	u64 dtim_tsf[IEEE80211_MLD_MAX_NUM_LINKS];
+ };
+ 
++/* AP Removal Timer of the removed affiliated APs of an AP MLD
++ * (IEEE 802.11be-2024 35.3.6.3): the removal TBTT of each link in @links
++ */
++struct hwsim_ap_removal {
++	/* Later members are protected by this lock */
++	spinlock_t lock;
++	u16 links;
++	u16 expired;
++	u64 tbtt[IEEE80211_MLD_MAX_NUM_LINKS];
++};
++
+ struct hwsim_vif_priv {
+ 	u32 magic;
+ 	u32 skip_beacons[IEEE80211_MLD_MAX_NUM_LINKS];
+@@ -261,6 +272,7 @@ struct hwsim_vif_priv {
+ 	bool bcn_en;
+ 	u16 aid;
+ 	struct hwsim_adv_ttlm adv_ttlm;
++	struct hwsim_ap_removal ap_removal;
+ };
+ 
+ #define HWSIM_VIF_MAGIC	0x69537748
+@@ -2892,6 +2904,10 @@ static int mac80211_hwsim_add_interface(
+ 
+ 	memset(&vp->adv_ttlm, 0, sizeof(vp->adv_ttlm));
+ 	spin_lock_init(&vp->adv_ttlm.lock);
++	/* A removal goes on across a restart, which adds the interface again.
++	 * mac80211 clears the private data when the interface goes down.
++	 */
++	spin_lock_init(&vp->ap_removal.lock);
+ 
+ 	if (vif->type != NL80211_IFTYPE_MONITOR)
+ 		mac80211_hwsim_config_mac_nl(hw, vif->addr, true);
+@@ -3308,34 +3324,212 @@ ended:
+ 		ieee80211_adv_ttlm_notify(vif, &event, GFP_ATOMIC);
+ }
+ 
++/* the link_conf of a link that sends no Beacon frames, or NULL */
++static struct ieee80211_bss_conf *
++hwsim_ap_removal_silent(struct ieee80211_vif *vif, unsigned int link_id)
++{
++	struct ieee80211_bss_conf *conf;
++
++	conf = rcu_dereference(vif->link_conf[link_id]);
++	return conf && !conf->enable_beacon ? conf : NULL;
++}
++
++/* The removal TBTT of a link is anchored at its first Beacon frame that
++ * announces the removal, or at that of a partner where the removed link sends
++ * none, and a later template does not move it. A link without Beacon frames
++ * counts its TBTTs from the beacon interval of its BSS, which
++ * ieee80211_stop_ap() leaves in its link_conf.
++ */
++static void
++hwsim_ap_removal_timer_write(struct mac80211_hwsim_data *data,
++			     struct hwsim_ap_removal *rem,
++			     unsigned int link_id, u64 tbtt,
++			     unsigned int removed, u8 *timer,
++			     const struct ieee80211_bss_conf *silent)
++{
++	u32 bcn_int = data->link_data[removed].beacon_int;
++	u16 count = get_unaligned_le16(timer);
++	u64 left = 0;
++	u32 offs;
++
++	if (silent)
++		bcn_int = silent->beacon_int * 1024;
++	if (!bcn_int)
++		return;
++
++	if (!(rem->links & BIT(removed))) {
++		if ((removed != link_id && !silent) || !count)
++			return;
++
++		/* from the last TBTT of the removed link at or before this one */
++		div_u64_rem(tbtt, bcn_int, &offs);
++		rem->links |= BIT(removed);
++		rem->tbtt[removed] = tbtt - offs + (u64)count * bcn_int;
++		return;
++	}
++
++	if (rem->tbtt[removed] > tbtt)
++		left = DIV_ROUND_UP_ULL(rem->tbtt[removed] - tbtt, bcn_int);
++
++	put_unaligned_le16(min_t(u64, left, U16_MAX), timer);
++}
++
++/* A removed link sends no Beacon frame at or after its removal TBTT, and its
++ * removal ends where its template drops the announcement. A late beacon
++ * timer skips TBTTs, so the expiry comes with the first TBTT from the one
++ * before the removal TBTT on.
++ */
++static bool hwsim_ap_removal_link_tbtt(struct hwsim_ap_removal *rem,
++				       unsigned int link_id, u64 tbtt,
++				       u32 bcn_int, bool announced,
++				       u16 *expired)
++{
++	if (!(rem->links & BIT(link_id)))
++		return true;
++
++	if (!announced) {
++		rem->links &= ~BIT(link_id);
++		rem->expired &= ~BIT(link_id);
++		return true;
++	}
++
++	if (tbtt + bcn_int >= rem->tbtt[link_id] &&
++	    !(rem->expired & BIT(link_id))) {
++		rem->expired |= BIT(link_id);
++		*expired |= BIT(link_id);
++	}
++
++	return tbtt < rem->tbtt[link_id];
++}
++
++/* A removed link that sends no Beacon frames gets its expiry at the TBTT of a
++ * link that still announces the removal, as a device reports it from its own
++ * timer.
++ */
++static void hwsim_ap_removal_silent_tbtt(struct ieee80211_vif *vif,
++					 struct hwsim_ap_removal *rem,
++					 u16 announced, u64 tbtt, u32 bcn_int,
++					 u16 *expired)
++{
++	unsigned long links = rem->links & announced & ~rem->expired;
++	unsigned int removed;
++
++	for_each_set_bit(removed, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		if (!hwsim_ap_removal_silent(vif, removed) ||
++		    tbtt + bcn_int < rem->tbtt[removed])
++			continue;
++
++		rem->expired |= BIT(removed);
++		*expired |= BIT(removed);
++	}
++}
++
++static bool mac80211_hwsim_ap_removal_tbtt(struct mac80211_hwsim_data *data,
++					   struct ieee80211_vif *vif,
++					   unsigned int link_id, u64 tbtt,
++					   struct sk_buff *skb, u16 *expired)
++{
++	size_t hdr_len = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	struct hwsim_ap_removal *rem = &vp->ap_removal;
++	const struct element *elem, *sub;
++	u16 announced = 0;
++	bool send;
++
++	if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif) ||
++	    skb->len < hdr_len)
++		return true;
++
++	spin_lock_bh(&rem->lock);
++
++	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK,
++			       mgmt->u.beacon.variable, skb->len - hdr_len) {
++		const u8 *mle = elem->data + 1;
++		size_t mle_len = elem->datalen - 1;
++
++		if (!ieee80211_mle_type_ok(mle, IEEE80211_ML_CONTROL_TYPE_RECONF,
++					   mle_len))
++			continue;
++
++		for_each_mle_subelement(sub, mle, mle_len) {
++			const struct ieee80211_mle_per_sta_profile *prof =
++				(const void *)sub->data;
++			u8 *timer = (u8 *)prof->variable;
++			unsigned int removed;
++			u16 control;
++
++			if (sub->id != IEEE80211_MLE_SUBELEM_PER_STA_PROFILE ||
++			    !ieee80211_mle_reconf_sta_prof_size_ok(sub->data,
++								   sub->datalen))
++				continue;
++
++			control = le16_to_cpu(prof->control);
++			removed = control &
++				  IEEE80211_MLE_STA_RECONF_CONTROL_LINK_ID;
++			if (removed >= IEEE80211_MLD_MAX_NUM_LINKS ||
++			    !(control &
++			      IEEE80211_MLE_STA_RECONF_CONTROL_AP_REM_TIMER_PRESENT))
++				continue;
++
++			if (control &
++			    IEEE80211_MLE_STA_RECONF_CONTROL_STA_MAC_ADDR_PRESENT)
++				timer += ETH_ALEN;
++
++			announced |= BIT(removed);
++			hwsim_ap_removal_timer_write(data, rem, link_id, tbtt,
++						     removed, timer,
++						     hwsim_ap_removal_silent(vif, removed));
++		}
++	}
++
++	send = hwsim_ap_removal_link_tbtt(rem, link_id, tbtt,
++					  data->link_data[link_id].beacon_int,
++					  announced & BIT(link_id), expired);
++	hwsim_ap_removal_silent_tbtt(vif, rem, announced & ~BIT(link_id), tbtt,
++				     data->link_data[link_id].beacon_int,
++				     expired);
++
++	spin_unlock_bh(&rem->lock);
++
++	return send;
++}
++
+ static void __mac80211_hwsim_beacon_tx(struct ieee80211_bss_conf *link_conf,
+ 				       struct mac80211_hwsim_data *data,
+ 				       struct ieee80211_hw *hw,
+ 				       struct ieee80211_vif *vif,
+-				       struct sk_buff *skb)
++				       u64 tbtt, struct sk_buff *skb)
+ {
+ 	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	unsigned int link_id = link_conf->link_id;
+ 	struct ieee80211_tx_info *info;
++	u16 expired = 0;
++	bool send;
+ 
+-	if (vp->skip_beacons[link_conf->link_id]) {
+-		vp->skip_beacons[link_conf->link_id]--;
+-		dev_kfree_skb(skb);
+-		return;
+-	}
++	send = mac80211_hwsim_ap_removal_tbtt(data, vif, link_id, tbtt, skb,
++					      &expired);
++	if (send && vp->skip_beacons[link_id]) {
++		vp->skip_beacons[link_id]--;
++		send = false;
++	}
++
++	if (send && !ieee80211_encrypt_tx_skb(skb)) {
++		info = IEEE80211_SKB_CB(skb);
++		if (ieee80211_hw_check(hw, SUPPORTS_RC_TABLE))
++			ieee80211_get_tx_rates(vif, NULL, skb,
++					       info->control.rates,
++					       ARRAY_SIZE(info->control.rates));
+ 
+-	if (ieee80211_encrypt_tx_skb(skb) < 0) {
++		mac80211_hwsim_tx_frame(hw, skb,
++					rcu_dereference(link_conf->chanctx_conf)->def.chan);
++	} else {
+ 		dev_kfree_skb(skb);
+-		return;
+ 	}
+ 
+-	info = IEEE80211_SKB_CB(skb);
+-	if (ieee80211_hw_check(hw, SUPPORTS_RC_TABLE))
+-		ieee80211_get_tx_rates(vif, NULL, skb,
+-				       info->control.rates,
+-				       ARRAY_SIZE(info->control.rates));
+-
+-	mac80211_hwsim_tx_frame(hw, skb,
+-			rcu_dereference(link_conf->chanctx_conf)->def.chan);
++	/* after the last Beacon frame of the link that announces the removal */
++	if (expired)
++		ieee80211_links_removed(vif, expired);
+ }
+ 
+ static void mac80211_hwsim_beacon_tx(void *arg, u8 *mac,
+@@ -3402,7 +3596,7 @@ static void mac80211_hwsim_beacon_tx(voi
+ 				ieee80211_crit_update_done(vif, link_id,
+ 							   ema->bcn[i].offs.crit_update_id);
+ 			__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif,
+-						   skb);
++						   tbtt, skb);
+ 			ema->bcn[i].skb = NULL; /* Already freed */
+ 		}
+ 		ieee80211_beacon_free_ema_list(ema);
+@@ -3417,7 +3611,8 @@ static void mac80211_hwsim_beacon_tx(voi
+ 		if (tim && tim->datalen >= 2 && !tim->data[0])
+ 			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
+ 						tim->data[1]);
+-		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, skb);
++		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, tbtt,
++					   skb);
+ 	}
+ 
+ 	while ((skb = ieee80211_get_buffered_bc(hw, vif)) != NULL) {
+@@ -4740,6 +4935,7 @@ static int mac80211_hwsim_change_vif_lin
+ 					   u16 old_links, u16 new_links,
+ 					   struct ieee80211_bss_conf *old[IEEE80211_MLD_MAX_NUM_LINKS])
+ {
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
+ 	unsigned long rem = old_links & ~new_links;
+ 	unsigned long add = new_links & ~old_links;
+ 	int i;
+@@ -4753,6 +4949,11 @@ static int mac80211_hwsim_change_vif_lin
+ 
+ 	hwsim_adv_ttlm_dtim_clear(vif, rem | add);
+ 
++	spin_lock_bh(&vp->ap_removal.lock);
++	vp->ap_removal.links &= ~rem;
++	vp->ap_removal.expired &= ~rem;
++	spin_unlock_bh(&vp->ap_removal.lock);
++
+ 	for_each_set_bit(i, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
+ 		mac80211_hwsim_config_mac_nl(hw, old[i]->addr, false);
+ 		wiphy_dbg(hw->wiphy,
+@@ -7469,6 +7670,8 @@ static int mac80211_hwsim_new_radio(stru
+ 				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
+ 		wiphy_ext_feature_set(hw->wiphy,
+ 				      NL80211_EXT_FEATURE_AP_NEG_TTLM);
++		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
+ 	} else {
+ 		ieee80211_hw_set(hw, HOST_BROADCAST_PS_BUFFERING);
+ 		ieee80211_hw_set(hw, PS_NULLFUNC_STACK);

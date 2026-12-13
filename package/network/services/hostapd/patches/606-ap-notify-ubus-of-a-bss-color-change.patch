@@ -1,0 +1,69 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 3 Oct 2026 22:00:00 +0200
+Subject: [PATCH] AP: notify ubus of a BSS Color change
+
+A ubus subscriber that reports the BSS Color of a radio and the colours
+of the OBSSs around it needs to know when either changes. The kernel
+announces a colour change that the driver starts, aborts or completes,
+but hostapd takes the new colour, or leaves BSS Color disabled, only
+when it handles that event, and some changes have no event at all:
+- with no free colour left, the colour change after a collision
+  disables BSS Color;
+- a colour change after a collision that the driver does not start
+  leaves BSS Color disabled, or takes back BSS Color Disabled from
+  before the collision where the driver supports no colour change;
+- the OBSS colours of the radio change.
+
+Send the bss-color-change ubus notification:
+- in the no free colour branch of the colour change after a
+  collision, at the collision timeout and at each later try;
+- after the start of that colour change, in every case, whether the
+  driver started the change or not;
+- at the end of hostapd_event_color_change(), after hostapd took the
+  new colour at a completion, or set BSS Color Disabled at an abort;
+- when the aged set of OBSS colours of the radio changes, as a colour
+  is added or leaves it, and not at each repeated collision event.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -2621,6 +2621,8 @@ static void hostapd_event_color_change(s
+ 			wpa_printf(MSG_ERROR, "Failed to remove BCCA element");
+ 		hostapd_cleanup_cca_params(bss);
+ 	}
++
++	hostapd_ubus_notify_bss_color(hapd);
+ }
+ #endif  /* CONFIG_IEEE80211AX */
+ 
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -5684,7 +5684,11 @@ static void hostapd_bss_colors_in_use_ag
+ 				       hostapd_bss_colors_in_use_timeout,
+ 				       iface, NULL);
+ 
++	if (in_use == iface->bss_colors_in_use)
++		return;
++
+ 	iface->bss_colors_in_use = in_use;
++	hostapd_ubus_notify_bss_color(iface->bss[0]);
+ }
+ 
+ 
+@@ -5786,6 +5790,7 @@ void hostapd_bss_color_collision_change(
+ 		wpa_printf(MSG_INFO,
+ 			   "No free colors left, turning off BSS coloring");
+ 		hostapd_bss_color_collision_disable(iface);
++		hostapd_ubus_notify_bss_color(iface->bss[0]);
+ 		return;
+ 	}
+ 
+@@ -5798,6 +5803,7 @@ void hostapd_bss_color_collision_change(
+ 		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
+ 		ieee802_11_update_beacons(iface);
+ 	}
++	hostapd_ubus_notify_bss_color(iface->bss[0]);
+ }
+ 
+ 

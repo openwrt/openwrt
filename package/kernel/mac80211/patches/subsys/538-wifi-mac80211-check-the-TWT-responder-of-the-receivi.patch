@@ -1,0 +1,83 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: check the TWT responder of the receiving AP
+ link
+
+ieee80211_process_rx_twt_action() checks the TWT responder flag of
+sdata->vif.bss_conf, but ieee80211_start_ap() sets the flag in the
+configuration of the started link. On an AP MLD the flag of
+sdata->vif.bss_conf stays false, so mac80211 handles no TWT Setup frame
+there, also not from a non-AP STA associated with one link.
+
+Check the flag of the link that received the frame.
+
+Also send the response, and the teardown after a response that was not
+acknowledged, from the address to which the station sent its request.
+That is the address of the link for a station that is not a non-AP MLD,
+since such a station knows only the address of the link. Ignore a
+request that is not addressed to an address of the AP, for example a
+group addressed one, since the response goes out from that address.
+
+Fixes: d9f83f22a791 ("wifi: mac80211: use link in start/stop ap")
+Co-developed-by: Howard Hsu <howard-yh.hsu@mediatek.com>
+Signed-off-by: Howard Hsu <howard-yh.hsu@mediatek.com>
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -3726,12 +3726,15 @@ ieee80211_process_rx_twt_action(struct i
+ 	if (!rx->local->ops->add_twt_setup)
+ 		return false;
+ 
+-	if (!sdata->vif.bss_conf.twt_responder)
++	if (!rx->link->conf->twt_responder)
+ 		return false;
+ 
+ 	if (!rx->sta)
+ 		return false;
+ 
++	if (!ieee80211_is_our_addr(sdata, mgmt->da, NULL))
++		return false;
++
+ 	switch (mgmt->u.action.action_code) {
+ 	case WLAN_S1G_TWT_SETUP: {
+ 		struct ieee80211_twt_setup *twt;
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -48,7 +48,7 @@ ieee80211_s1g_send_twt_setup(struct ieee
+ 	mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
+ 					  IEEE80211_STYPE_ACTION);
+ 	memcpy(mgmt->da, da, ETH_ALEN);
+-	memcpy(mgmt->sa, sdata->vif.addr, ETH_ALEN);
++	memcpy(mgmt->sa, bssid, ETH_ALEN);
+ 	memcpy(mgmt->bssid, bssid, ETH_ALEN);
+ 
+ 	mgmt->u.action.category = WLAN_CATEGORY_S1G;
+@@ -80,7 +80,7 @@ ieee80211_s1g_send_twt_teardown(struct i
+ 	mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
+ 					  IEEE80211_STYPE_ACTION);
+ 	memcpy(mgmt->da, da, ETH_ALEN);
+-	memcpy(mgmt->sa, sdata->vif.addr, ETH_ALEN);
++	memcpy(mgmt->sa, bssid, ETH_ALEN);
+ 	memcpy(mgmt->bssid, bssid, ETH_ALEN);
+ 
+ 	mgmt->u.action.category = WLAN_CATEGORY_S1G;
+@@ -260,7 +260,7 @@ ieee80211_s1g_rx_twt_setup(struct ieee80
+ 
+ 	drv_add_twt_setup(sdata->local, sdata, &sta->sta, twt);
+ out:
+-	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, sdata->vif.addr, twt);
++	ieee80211_s1g_send_twt_setup(sdata, mgmt->sa, mgmt->da, twt);
+ }
+ 
+ static void
+@@ -288,8 +288,7 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
+ 
+ 	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flowid);
+ 
+-	ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, sdata->vif.addr,
+-					flowid);
++	ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, mgmt->sa, flowid);
+ }
+ 
+ void ieee80211_s1g_rx_twt_action(struct ieee80211_sub_if_data *sdata,

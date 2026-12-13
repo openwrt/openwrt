@@ -1,0 +1,111 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 06:08:05 +0100
+Subject: [PATCH] wifi: mac80211: drop a removed link from the EML links of a
+ station
+
+mac80211 passes the EMLSR or EMLMR links of an EML Operating Mode
+Notification to the driver and keeps no copy. When a link of the
+station goes away, through the removal of an AP MLD link or of a link
+station, nothing takes it out of the EML links that the driver
+programmed. 802.11be-2024 requires the AP MLD to remove such a link
+from the EMLSR and EMLMR links of each non-AP MLD.
+
+Keep the mode and the links that the driver accepted, and before a
+link of the station is removed, give the driver the links without it,
+or the mode off where none is left. The call names a remaining link,
+since the removed one is about to go. The standard asks for no frame
+to the station. ieee80211_sta_remove_link() also serves a link that a
+station interface removes, so the same step covers that case.
+
+Fixes: 0d95280a2d54 ("wifi: mac80211: Add eMLSR/eMLMR action frame parsing support")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -2047,7 +2047,7 @@ enum ieee80211_offload_flags {
+  * the underlay driver.
+  *
+  * @link_id: the link ID where the Operating mode notification frame has been
+- *	received.
++ *	received, or a remaining link of the station at a link removal.
+  * @control: EML control field defined in P802.11be section 9.4.1.76.
+  * @link_bitmap: eMLSR/eMLMR enabled links defined in P802.11be
+  *	section 9.4.1.76.
+@@ -4905,7 +4905,9 @@ struct ieee80211_flow_stats {
+  *      &enum nl80211_iftype.
+  * @set_eml_op_mode: Configure eMLSR/eMLMR operation mode in the underlay
+  *	driver according to the parameter received in the EML Operating mode
+- *	notification frame.
++ *	notification frame. It is also called before an eMLSR/eMLMR link of
++ *	the station is removed, with that link left out of the link bitmap,
++ *	or with the mode off where no link is left.
+  */
+ struct ieee80211_ops {
+ 	void (*tx)(struct ieee80211_hw *hw,
+--- a/net/mac80211/ap.c
++++ b/net/mac80211/ap.c
+@@ -184,6 +184,10 @@ ieee80211_rx_eml_op_mode_notif(struct ie
+ 	if (drv_set_eml_op_mode(sdata, &sta->sta, &eml_params))
+ 		return;
+ 
++	sta->eml = eml_params;
++	sta->eml.control &= IEEE80211_EML_CTRL_EMLSR_MODE |
++			    IEEE80211_EML_CTRL_EMLMR_MODE;
++
+ 	ieee80211_send_eml_op_mode_notif(sdata, mgmt, opt_len);
+ }
+ 
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -3623,6 +3623,23 @@ static void ieee80211_link_sta_epcs_disa
+ 		drv_sta_set_epcs(sta->local, sta->sdata, link_sta->pub, NULL);
+ }
+ 
++static void ieee80211_sta_eml_remove_link(struct sta_info *sta,
++					  unsigned int link_id)
++{
++	unsigned long links = sta->sta.valid_links & ~BIT(link_id);
++	struct ieee80211_eml_params *eml = &sta->eml;
++
++	if (!(eml->link_bitmap & BIT(link_id)))
++		return;
++
++	eml->link_bitmap &= ~BIT(link_id);
++	if (!eml->link_bitmap)
++		memset(eml, 0, sizeof(*eml));
++
++	eml->link_id = __ffs(links);
++	drv_set_eml_op_mode(sta->sdata, &sta->sta, eml);
++}
++
+ void ieee80211_sta_remove_link(struct sta_info *sta, unsigned int link_id)
+ {
+ 	struct ieee80211_sub_if_data *sdata = sta->sdata;
+@@ -3637,6 +3654,7 @@ void ieee80211_sta_remove_link(struct st
+ 		ieee80211_link_sta_epcs_disable(sta, link_sta);
+ 
+ 	ieee80211_btwt_sta_remove(sta, link_id);
++	ieee80211_sta_eml_remove_link(sta, link_id);
+ 
+ 	drv = sta_link_drv_stats_get(sta, link_id);
+ 
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -821,6 +821,8 @@ struct ieee80211_flow_entry {
+  *	would be assigned to link[link_id] where link_id is the id assigned
+  *	by the AP.
+  * @rem_link_stats: accumulated removed link stats
++ * @eml: EMLSR or EMLMR mode and links that the driver accepted for the
++ *	station; no mode bit and no link where the mode is off
+  */
+ struct sta_info {
+ 	/* General information, mostly static */
+@@ -902,6 +904,8 @@ struct sta_info {
+ 	struct link_sta_info __rcu *link[IEEE80211_MLD_MAX_NUM_LINKS];
+ 	struct ieee80211_sta_removed_link_stats rem_link_stats;
+ 
++	struct ieee80211_eml_params eml;
++
+ 	/* keep last! */
+ 	struct ieee80211_sta sta;
+ };

@@ -1,0 +1,26 @@
+From fc60152ad26d085e12d3dfd33e3d5640e8cbbb72 Mon Sep 17 00:00:00 2001
+From: Benjamin Berg <benjamin.berg@intel.com>
+Date: Tue, 15 Sep 2026 15:19:32 +0200
+Subject: [PATCH] wifi: mac80211: report to cfg80211 when no STA is known for a
+ frame
+
+This is relevant for hostapd to know whether address translation was
+done on a received management frame.
+
+Signed-off-by: Benjamin Berg <benjamin.berg@intel.com>
+Link: https://patch.msgid.link/20260915151925.273a1c7a1ab2.I28d8146b9189c5961411ecb26b44588895de1b56@changeid
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/rx.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4005,6 +4005,7 @@ ieee80211_rx_h_userspace_mgmt(struct iee
+ 		.len = rx->skb->len,
+ 		.link_id = rx->link_id,
+ 		.have_link_id = rx->link_id >= 0,
++		.no_sta = !rx->sta,
+ 	};
+ 
+ 	/* skip known-bad action frames and return them in the next handler */

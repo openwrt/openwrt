@@ -1,0 +1,64 @@
+From 9b3ebaef69366cdd55a0e8b848973b3718d0e3bf Mon Sep 17 00:00:00 2001
+From: Johannes Berg <johannes.berg@intel.com>
+Date: Tue, 13 Oct 2026 15:38:52 +0200
+Subject: [PATCH] wifi: mac80211: avoid using dialog token 0
+
+This dialog token will be special at least in UHR,
+and since there's no need to have zero just avoid
+using zero in general.
+
+Reviewed-by: Miriam Rachel Korenblit <miriam.rachel.korenblit@intel.com>
+Link: https://patch.msgid.link/20261013153853.ee78f49efc86.I1c422b7dfc068b9c1a000a4213fcd9f7afc5d71d@changeid
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/mlme.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -4505,6 +4505,16 @@ static void ieee80211_ml_reconf_reset(st
+ 	}
+ }
+ 
++static u8 ieee80211_mgd_next_dialog_token(struct ieee80211_sub_if_data *sdata)
++{
++	sdata->u.mgd.dialog_token_alloc++;
++
++	if (!sdata->u.mgd.dialog_token_alloc)
++		sdata->u.mgd.dialog_token_alloc++;
++
++	return sdata->u.mgd.dialog_token_alloc;
++}
++
+ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
+ 				   u16 stype, u16 reason, bool tx,
+ 				   u8 *frame_buf)
+@@ -8567,9 +8577,8 @@ int ieee80211_req_neg_ttlm(struct ieee80
+ 		return -EINVAL;
+ 
+ 	ieee80211_apply_neg_ttlm(sdata, neg_ttlm);
+-	sdata->u.mgd.dialog_token_alloc++;
+ 	ieee80211_send_neg_ttlm_req(sdata, &sdata->vif.neg_ttlm,
+-				    sdata->u.mgd.dialog_token_alloc);
++				    ieee80211_mgd_next_dialog_token(sdata));
+ 	wiphy_delayed_work_cancel(sdata->local->hw.wiphy,
+ 				  &sdata->u.mgd.neg_ttlm_timeout_work);
+ 	wiphy_delayed_work_queue(sdata->local->hw.wiphy,
+@@ -11207,7 +11216,7 @@ ieee80211_build_ml_reconf_req(struct iee
+ 	mgmt->u.action.action_code = WLAN_PROTECTED_EHT_ACTION_LINK_RECONFIG_REQ;
+ 
+ 	/* allocate a dialog token and store it */
+-	sdata->u.mgd.reconf.dialog_token = ++sdata->u.mgd.dialog_token_alloc;
++	sdata->u.mgd.reconf.dialog_token = ieee80211_mgd_next_dialog_token(sdata);
+ 	mgmt->u.action.ml_reconf_req.dialog_token =
+ 		sdata->u.mgd.reconf.dialog_token;
+ 
+@@ -11615,7 +11624,7 @@ int ieee80211_mgd_set_epcs(struct ieee80
+ 		mgmt->u.action.action_code =
+ 			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_REQ;
+ 
+-		*pos = ++sdata->u.mgd.dialog_token_alloc;
++		*pos = ieee80211_mgd_next_dialog_token(sdata);
+ 		sdata->u.mgd.epcs.dialog_token = *pos;
+ 	} else {
+ 		mgmt->u.action.action_code =

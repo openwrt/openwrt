@@ -1,0 +1,129 @@
+From 73abfe049cf25cee35fd5fc386013c0b4f68c493 Mon Sep 17 00:00:00 2001
+From: Linus Walleij <linusw@kernel.org>
+Date: Sat, 19 Sep 2026 23:28:45 +0200
+Subject: [PATCH] net: ethernet: cortina: Keep shared free queue parent-owned
+
+The software free queue is shared by both Ethernet ports, but teardown is
+not ordered around that ownership. On parent unbind or module unload, the
+parent remove callback runs before devres depopulates the child devices. It
+therefore destroys the queue while both child netdevs are still registered
+and can be doing DMA. Devres then removes each child, and both child remove
+callbacks destroy the same queue again, resulting in up to three cleanup
+attempts.
+
+Removal before the first interface has been opened is broken as well. The
+shared block initialization assigns a nonzero queue order, but allocation
+is deferred until open. Cleanup consequently derives a nonzero page count
+and dereferences the NULL queue ring.
+
+Depopulate both port devices before cleaning up the queue, and perform that
+cleanup only from the parent. Disable the free-queue interrupt after the
+managed handlers have drained, since its threaded handler can re-enable it.
+Guard cleanup for paths where no queue was allocated.
+
+Hold parent-managed enables on the port clocks across child removal, IRQ
+draining and shared queue cleanup, so teardown never relies on clocks
+already released by the children.
+
+Port 1 owns the shared refill interrupt, so prevent the children from being
+unbound independently. Unregister each netdev before detaching its PHY so
+ndo_stop can still access netdev->phydev.
+
+Reported-by: Myeonghun Pak <mhun512@gmail.com>
+Closes: https://lore.kernel.org/netdev/20260917192835.58126-1-mhun512@gmail.com/
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.c | 41 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 38 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -1005,6 +1005,9 @@ static void geth_cleanup_freeq(struct ge
+ 	unsigned int pages = len >> fpp_order;
+ 	unsigned int pn;
+ 
++	if (!geth->freeq_ring)
++		return;
++
+ 	writew(readw(geth->base + GLOBAL_SWFQ_RWPTR_REG),
+ 	       geth->base + GLOBAL_SWFQ_RWPTR_REG + 2);
+ 	writel(0, geth->base + GLOBAL_SW_FREEQ_BASE_SIZE_REG);
+@@ -2388,11 +2391,9 @@ static irqreturn_t gemini_port_irq(int i
+ static void gemini_port_remove(struct gemini_ethernet_port *port)
+ {
+ 	if (port->netdev) {
+-		phy_disconnect(port->netdev->phydev);
+ 		unregister_netdev(port->netdev);
++		phy_disconnect(port->netdev->phydev);
+ 	}
+-
+-	geth_cleanup_freeq(port->geth);
+ }
+ 
+ static void gemini_ethernet_init(struct gemini_ethernet *geth)
+@@ -2626,17 +2627,25 @@ static struct platform_driver gemini_eth
+ 	.driver = {
+ 		.name = "gemini-ethernet-port",
+ 		.of_match_table = gemini_ethernet_port_of_match,
++		.suppress_bind_attrs = true,
+ 	},
+ 	.probe = gemini_ethernet_port_probe,
+ 	.remove = gemini_ethernet_port_remove,
+ };
+ 
++static void gemini_ethernet_disable_clk(void *data)
++{
++	clk_disable_unprepare(data);
++}
++
+ static int gemini_ethernet_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct gemini_ethernet *geth;
+ 	unsigned int retry = 5;
++	unsigned int clocks = 0;
+ 	u32 val;
++	int ret;
+ 
+ 	/* Global registers */
+ 	geth = devm_kzalloc(dev, sizeof(*geth), GFP_KERNEL);
+@@ -2647,6 +2656,30 @@ static int gemini_ethernet_probe(struct
+ 		return PTR_ERR(geth->base);
+ 	geth->dev = dev;
+ 
++	/* Keep both port clocks enabled until the shared queue is torn down. */
++	for_each_available_child_of_node_scoped(dev->of_node, child) {
++		struct clk *clk;
++
++		if (!of_device_is_compatible(child, "cortina,gemini-ethernet-port"))
++			continue;
++
++		clk = devm_get_clk_from_child(dev, child, "PCLK");
++		if (IS_ERR(clk))
++			return dev_err_probe(dev, PTR_ERR(clk),
++					     "failed to get port clock\n");
++
++		ret = clk_prepare_enable(clk);
++		if (ret)
++			return ret;
++		ret = devm_add_action_or_reset(dev, gemini_ethernet_disable_clk,
++					       clk);
++		if (ret)
++			return ret;
++		clocks++;
++	}
++	if (!clocks)
++		return -ENODEV;
++
+ 	/* Wait for ports to stabilize */
+ 	do {
+ 		udelay(2);
+@@ -2674,6 +2707,8 @@ static void gemini_ethernet_remove(struc
+ {
+ 	struct gemini_ethernet *geth = platform_get_drvdata(pdev);
+ 
++	devm_of_platform_depopulate(&pdev->dev);
++	writel(0, geth->base + GLOBAL_INTERRUPT_ENABLE_4_REG);
+ 	geth_cleanup_freeq(geth);
+ 	geth->initialized = false;
+ }

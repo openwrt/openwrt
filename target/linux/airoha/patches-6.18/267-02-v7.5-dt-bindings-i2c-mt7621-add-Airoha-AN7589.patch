@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Thu, 3 Sep 2026 11:52:55 +0200
+Subject: [PATCH] dt-bindings: i2c: mt7621: add Airoha AN7589
+
+The Airoha AN7589 carries the MT7621 I2C controller with a second
+control register holding a wider clock divider. Out of reset the
+controller uses the MT7621 divider, so the MT7621 programming works
+and mediatek,mt7621-i2c serves as the fallback. Give the AN7589 a
+compatible of its own so the driver can use the wider divider.
+
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ .../bindings/i2c/mediatek,mt7621-i2c.yaml          | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+--- a/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
++++ b/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
+@@ -9,14 +9,22 @@ maintainers:
+ 
+ title: Mediatek MT7621/MT7628 I2C master controller
+ 
++description:
++  The same controller is used on Airoha SoCs. The AN7589 variant adds a
++  second control register with a wider clock divider.
++
+ allOf:
+   - $ref: /schemas/i2c/i2c-controller.yaml#
+ 
+ properties:
+   compatible:
+-    enum:
+-      - airoha,an7581-i2c
+-      - mediatek,mt7621-i2c
++    oneOf:
++      - enum:
++          - airoha,an7581-i2c
++          - mediatek,mt7621-i2c
++      - items:
++          - const: airoha,an7589-i2c
++          - const: mediatek,mt7621-i2c
+ 
+   reg:
+     maxItems: 1

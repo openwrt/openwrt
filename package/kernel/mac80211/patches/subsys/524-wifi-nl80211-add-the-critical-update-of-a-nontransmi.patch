@@ -1,0 +1,323 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 19:00:00 +0100
+Subject: [PATCH] wifi: nl80211: add the critical update of a nontransmitted
+ BSSID
+
+An AP of an AP MLD that is a nontransmitted BSSID of a multiple BSSID
+set has no Beacon frames of its own. Its Critical Update flag is in the
+Nontransmitted BSSID Capability element of its profile in the Beacon
+frames of the transmitted BSSID, and must end after the next DTIM
+Beacon frame of the nontransmitted BSSID, which user space cannot see.
+The transmitted BSSID also sets the Nontransmitted BSSIDs Critical
+Update flag in its Capability Information field while a profile in the
+same frame has its flag set (IEEE 802.11be-2024).
+
+Add an extended feature with which the driver declares that it ends the
+flag of each profile, and an attribute with which user space gives the
+critical update ID of each profile in the beacon of the transmitted
+BSSID, by its BSSID Index. The IDs go with the beacon that carries the
+profiles, so that a late report of an older template of the transmitted
+BSSID does not end a newer critical update of a profile. The end is
+reported with NL80211_CMD_CRIT_UPDATE_DONE on the interface of the
+nontransmitted BSSID, as for a link.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1428,6 +1428,26 @@ struct cfg80211_rnr_elems {
+ #define CFG80211_MAX_STA_PROF_CNTDWN	2
+ 
+ /**
++ * struct cfg80211_mbssid_crit_update - critical updates of nontransmitted
++ *	BSSIDs
++ *
++ * @cnt: Number of entries in @entry.
++ *
++ * @entry: The critical update of each nontransmitted BSSID whose profile in
++ *	the multiple BSSID elements carries the Critical Update flag, see
++ *	%NL80211_ATTR_MBSSID_CRIT_UPDATE.
++ * @entry.bssid_index: BSSID Index of the profile, not 0.
++ * @entry.id: ID of the critical update, not 0.
++ */
++struct cfg80211_mbssid_crit_update {
++	u8 cnt;
++	struct {
++		u8 bssid_index;
++		u32 id;
++	} entry[] __counted_by(cnt);
++};
++
++/**
+  * struct cfg80211_beacon_data - beacon data
+  * @link_id: the link ID for the AP MLD link sending this beacon
+  * @head: head portion of beacon (before TIM IE)
+@@ -1474,6 +1494,8 @@ struct cfg80211_rnr_elems {
+  * @sta_prof_cntdwn_offs: offsets in @tail of those counters, by the link ID
+  *	of the link they count for; zero values are to be ignored, see
+  *	%NL80211_ATTR_CNTDWN_OFFS_STA_PROF
++ * @mbssid_crit_update: critical updates of the nontransmitted BSSIDs in
++ *	@mbssid_ies, or %NULL
+  */
+ struct cfg80211_beacon_data {
+ 	unsigned int link_id;
+@@ -1511,6 +1533,8 @@ struct cfg80211_beacon_data {
+ 	u16 sta_prof_cntdwn_links;
+ 	u16 sta_prof_cntdwn_offs[IEEE80211_MLD_MAX_NUM_LINKS]
+ 				[CFG80211_MAX_STA_PROF_CNTDWN];
++
++	struct cfg80211_mbssid_crit_update *mbssid_crit_update;
+ };
+ 
+ struct mac_address {
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1578,7 +1578,8 @@
+  *	%NL80211_ATTR_WIPHY, %NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV, for an
+  *	AP MLD %NL80211_ATTR_MLO_LINK_ID, and %NL80211_ATTR_CRIT_UPDATE_ID if
+  *	the critical update has an ID. See
+- *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE.
++ *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE and
++ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
+  *
+  * @NL80211_CMD_ADV_TTLM_REQUEST: Advertise a TID-to-link mapping of an AP
+  *	MLD (IEEE 802.11be-2024, 35.3.7.2.4) that maps all TIDs, in both
+@@ -3475,6 +3476,16 @@ enum nl80211_commands {
+  *	%NL80211_CMD_CHANNEL_SWITCH and %NL80211_CMD_COLOR_CHANGE_REQUEST, and
+  *	in %NL80211_CMD_FRAME, see %NL80211_EXT_FEATURE_STA_PROF_CNTDWN.
+  *
++ * @NL80211_ATTR_MBSSID_CRIT_UPDATE: The critical updates of nontransmitted
++ *	BSSIDs whose Critical Update flag the Nontransmitted BSSID Profiles of
++ *	the Multiple BSSID elements in the beacon of the transmitted BSSID
++ *	carry. A nested array; each entry is a nested set of
++ *	&enum nl80211_mbssid_crit_update_attrs attributes. Valid with
++ *	%NL80211_ATTR_MBSSID_ELEMS in each beacon of %NL80211_CMD_START_AP,
++ *	%NL80211_CMD_SET_BEACON, %NL80211_CMD_CHANNEL_SWITCH and
++ *	%NL80211_CMD_COLOR_CHANGE_REQUEST, see
++ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4099,6 +4110,8 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_AP_REMOVAL_LINK_TBTT,
+ 	NL80211_ATTR_CNTDWN_OFFS_STA_PROF,
+ 
++	NL80211_ATTR_MBSSID_CRIT_UPDATE,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+@@ -7554,8 +7567,8 @@ enum nl80211_feature_flags {
+  *	if there is none. After the DTIM Beacon frame, the driver keeps the
+  *	flag out of the Beacon frames until a beacon update without the flag
+  *	or with a new ID. User space keeps the flag until the event with the
+- *	ID of the current critical update. The driver does not track the flag
+- *	of a nontransmitted BSSID and reports no event for it.
++ *	ID of the current critical update. For a nontransmitted BSSID, see
++ *	%NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE.
+  *
+  * @NL80211_EXT_FEATURE_AP_ADV_TTLM: The driver advertises a TID-to-link
+  *	mapping of an AP MLD with %NL80211_CMD_ADV_TTLM_REQUEST: it times the
+@@ -7596,6 +7609,18 @@ enum nl80211_feature_flags {
+  *	%NL80211_CMD_FRAME, and sets each of those counters to the channel
+  *	switch count of the other link, and to 0 while that link does not
+  *	switch.
++ * @NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE: The driver clears the Critical
++ *	Update flag of the Nontransmitted BSSID Capability element (IEEE
++ *	802.11be-2024, 9.4.2.70) of a nontransmitted BSSID affiliated with an
++ *	AP MLD after the next DTIM Beacon frame of that BSSID, in the Beacon
++ *	frames of its transmitted BSSID, as for the flag of a link with
++ *	%NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE. The transmitted BSSID must be
++ *	affiliated with an AP MLD too. The driver reports the end with
++ *	%NL80211_CMD_CRIT_UPDATE_DONE on the interface of the nontransmitted
++ *	BSSID. User space gives the ID of each such critical update with
++ *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
++ *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
++ *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7688,6 +7713,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD,
+ 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
+ 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
++	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+@@ -9425,6 +9451,33 @@ enum nl80211_mbssid_config_attributes {
+ };
+ 
+ /**
++ * enum nl80211_mbssid_crit_update_attrs - critical update of a nontransmitted
++ *	BSSID, see %NL80211_ATTR_MBSSID_CRIT_UPDATE
++ *
++ * @__NL80211_MBSSID_CRIT_UPDATE_ATTR_INVALID: Invalid
++ *
++ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX: BSSID Index (u8, not 0) of the
++ *	Nontransmitted BSSID Profile in the Multiple BSSID elements
++ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_ID: u32 ID, not 0, of the critical update
++ *	of the nontransmitted BSSID, as %NL80211_ATTR_CRIT_UPDATE_ID gives it
++ *	for a link
++ *
++ * @__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST: Internal
++ * @NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX: highest attribute
++ */
++enum nl80211_mbssid_crit_update_attrs {
++	__NL80211_MBSSID_CRIT_UPDATE_ATTR_INVALID,
++
++	NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX,
++	NL80211_MBSSID_CRIT_UPDATE_ATTR_ID,
++
++	/* keep last */
++	__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST,
++	NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX =
++		__NL80211_MBSSID_CRIT_UPDATE_ATTR_LAST - 1,
++};
++
++/**
+  * enum nl80211_ap_settings_flags - AP settings flags
+  *
+  * @NL80211_AP_SETTINGS_EXTERNAL_AUTH_SUPPORT: AP supports external
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -662,6 +662,12 @@ nl80211_mbssid_config_policy[NL80211_MBS
+ };
+ 
+ static const struct nla_policy
++nl80211_mbssid_crit_update_policy[NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX + 1] = {
++	[NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX] = NLA_POLICY_MIN(NLA_U8, 1),
++	[NL80211_MBSSID_CRIT_UPDATE_ATTR_ID] = NLA_POLICY_MIN(NLA_U32, 1),
++};
++
++static const struct nla_policy
+ nl80211_sta_wme_policy[NL80211_STA_WME_MAX + 1] = {
+ 	[NL80211_STA_WME_UAPSD_QUEUES] = { .type = NLA_U8 },
+ 	[NL80211_STA_WME_MAX_SP] = { .type = NLA_U8 },
+@@ -1146,6 +1152,8 @@ static const struct nla_policy nl80211_p
+ 	[NL80211_ATTR_AP_REMOVAL_LINK_TBTT] = { .type = NLA_U64 },
+ 	[NL80211_ATTR_CNTDWN_OFFS_STA_PROF] =
+ 		NLA_POLICY_NESTED_ARRAY(nl80211_policy),
++	[NL80211_ATTR_MBSSID_CRIT_UPDATE] =
++		NLA_POLICY_NESTED_ARRAY(nl80211_mbssid_crit_update_policy),
+ };
+ 
+ /* policy for the key attributes */
+@@ -6600,6 +6608,61 @@ nl80211_parse_mbssid_elems(struct wiphy
+ 	return elems;
+ }
+ 
++static struct cfg80211_mbssid_crit_update *
++nl80211_parse_mbssid_crit_update(struct wiphy *wiphy, struct nlattr *attrs,
++				 struct netlink_ext_ack *extack)
++{
++	struct nlattr *tb[NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX + 1];
++	struct cfg80211_mbssid_crit_update *crit;
++	struct nlattr *entry;
++	int rem, n = 0, i;
++
++	if (!wiphy_ext_feature_isset(wiphy,
++				     NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE))
++		return ERR_PTR(-EOPNOTSUPP);
++
++	nla_for_each_nested(entry, attrs, rem)
++		n++;
++
++	if (!n || n > 255)
++		return ERR_PTR(-EINVAL);
++
++	crit = kzalloc_flex(*crit, entry, n);
++	if (!crit)
++		return ERR_PTR(-ENOMEM);
++	crit->cnt = n;
++
++	n = 0;
++	nla_for_each_nested(entry, attrs, rem) {
++		u8 bssid_index;
++
++		if (nla_parse_nested(tb, NL80211_MBSSID_CRIT_UPDATE_ATTR_MAX,
++				     entry, nl80211_mbssid_crit_update_policy,
++				     extack) ||
++		    !tb[NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX] ||
++		    !tb[NL80211_MBSSID_CRIT_UPDATE_ATTR_ID])
++			goto inval;
++
++		bssid_index =
++			nla_get_u8(tb[NL80211_MBSSID_CRIT_UPDATE_ATTR_INDEX]);
++		for (i = 0; i < n; i++)
++			if (crit->entry[i].bssid_index == bssid_index)
++				goto inval;
++
++		crit->entry[n].bssid_index = bssid_index;
++		crit->entry[n].id =
++			nla_get_u32(tb[NL80211_MBSSID_CRIT_UPDATE_ATTR_ID]);
++		n++;
++	}
++
++	return crit;
++
++inval:
++	NL_SET_BAD_ATTR(extack, entry);
++	kfree(crit);
++	return ERR_PTR(-EINVAL);
++}
++
+ static struct cfg80211_rnr_elems *
+ nl80211_parse_rnr_elems(struct wiphy *wiphy, struct nlattr *attrs,
+ 			struct netlink_ext_ack *extack)
+@@ -6954,6 +7017,20 @@ static int nl80211_parse_beacon(struct c
+ 		}
+ 	}
+ 
++	if (attrs[NL80211_ATTR_MBSSID_CRIT_UPDATE]) {
++		struct cfg80211_mbssid_crit_update *crit;
++
++		if (!bcn->mbssid_ies)
++			return -EINVAL;
++
++		crit = nl80211_parse_mbssid_crit_update(&rdev->wiphy,
++				attrs[NL80211_ATTR_MBSSID_CRIT_UPDATE], extack);
++		if (IS_ERR(crit))
++			return PTR_ERR(crit);
++
++		bcn->mbssid_crit_update = crit;
++	}
++
+ 	err = nl80211_calculate_ap_operation(attrs, bcn, extack);
+ 	if (err)
+ 		return err;
+@@ -7623,6 +7700,7 @@ static int nl80211_start_ap(struct sk_bu
+ out:
+ 	kfree(params->acl);
+ 	kfree(params->beacon.mbssid_ies);
++	kfree(params->beacon.mbssid_crit_update);
+ 	if (params->mbssid_config.tx_wdev &&
+ 	    params->mbssid_config.tx_wdev->netdev &&
+ 	    params->mbssid_config.tx_wdev->netdev != dev)
+@@ -7712,6 +7790,7 @@ static int nl80211_set_beacon(struct sk_
+ 
+ out:
+ 	kfree(params->beacon.mbssid_ies);
++	kfree(params->beacon.mbssid_crit_update);
+ 	kfree(params->beacon.rnr_ies);
+ 	kfree(params);
+ 	return err;
+@@ -12537,6 +12616,8 @@ skip_beacons:
+ free:
+ 	kfree(params.beacon_after.mbssid_ies);
+ 	kfree(params.beacon_csa.mbssid_ies);
++	kfree(params.beacon_after.mbssid_crit_update);
++	kfree(params.beacon_csa.mbssid_crit_update);
+ 	kfree(params.beacon_after.rnr_ies);
+ 	kfree(params.beacon_csa.rnr_ies);
+ 	kfree(csa_attrs);
+@@ -19580,6 +19661,8 @@ static int nl80211_color_change(struct s
+ out:
+ 	kfree(params.beacon_next.mbssid_ies);
+ 	kfree(params.beacon_color_change.mbssid_ies);
++	kfree(params.beacon_next.mbssid_crit_update);
++	kfree(params.beacon_color_change.mbssid_crit_update);
+ 	kfree(params.beacon_next.rnr_ies);
+ 	kfree(params.beacon_color_change.rnr_ies);
+ 	kfree(tb);
