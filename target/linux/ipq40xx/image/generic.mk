@@ -909,7 +909,7 @@ define Device/meraki_z3c
 	$(call Device/meraki_common)
 	DEVICE_MODEL := Z3C
 	DEVICE_DTS_CONFIG := config@3
-	DEVICE_PACKAGES += kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether -ath10k-firmware-qca9887-ct
+	DEVICE_PACKAGES += kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether -ath10k-firmware-qca9887-ct ipq-wifi-meraki_z3
 endef
 TARGET_DEVICES += meraki_z3c
 
