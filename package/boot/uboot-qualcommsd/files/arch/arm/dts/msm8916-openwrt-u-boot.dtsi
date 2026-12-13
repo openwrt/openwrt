@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+/* U-Boot additions shared by the OpenWrt MSM8916 boards */
+
+/ {
+	/* not passed on by the previous boot stage */
+	memory@80000000 {
+		reg = <0 0x80000000 0 0x20000000>;
+	};
+
+	reserved-memory {
+		/* pstore of the kernel, kept out of the U-Boot allocations */
+		ramoops@8c100000 {
+			compatible = "ramoops";
+			reg = <0 0x8c100000 0 0x20000>;
+			no-map;
+			record-size = <0x4000>;
+			console-size = <0x4000>;
+		};
+	};
+};
+
+/* SBL de-initialises the UART pins */
+&blsp_uart2_console_default {
+	bootph-all;
+};
