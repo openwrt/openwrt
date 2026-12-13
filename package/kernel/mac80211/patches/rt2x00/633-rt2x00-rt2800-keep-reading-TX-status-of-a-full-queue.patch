@@ -1,0 +1,42 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] wifi: rt2x00: rt2800: keep reading the TX status of a full queue
+
+rt2800_txstatus_pending() tells whether frames wait for their TX status
+by comparing the DMA done and done indexes of each TX queue. Once all
+entries of a full queue have been uploaded, the DMA done index has
+wrapped around to the done index, and the function reports nothing
+pending although every entry waits for its status. rt2800usb then stops
+reading TX_STA_FIFO, and the frames only complete after the 2 second
+TX status timeout.
+
+Also report a full queue whose first entry has been uploaded.
+
+Not observed to fix a stall on its own: found while chasing TX status
+timeouts with the next patch, which turned out to have another cause.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1210,10 +1210,19 @@ EXPORT_SYMBOL_GPL(rt2800_txstatus_timeou
+ bool rt2800_txstatus_pending(struct rt2x00_dev *rt2x00dev)
+ {
+ 	struct data_queue *queue;
++	struct queue_entry *entry;
+ 
+ 	tx_queue_for_each(rt2x00dev, queue) {
+-		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) !=
+-		    rt2x00queue_get_entry(queue, Q_INDEX_DONE))
++		entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) != entry)
++			return true;
++
++		/*
++		 * Once all entries of a full queue have been uploaded, the
++		 * DMA done index has wrapped around to the done index.
++		 */
++		if (rt2x00queue_full(queue) &&
++		    test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags))
+ 			return true;
+ 	}
+ 	return false;
