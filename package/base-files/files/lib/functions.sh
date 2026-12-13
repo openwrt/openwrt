@@ -367,6 +367,28 @@ default_postinst() {
 		update_alternatives install "${pkgname}"
 	fi
 
+	case "$pkgname" in
+	busybox|busybox-selinux)
+		# busybox ships its applet links as package files, so installing
+		# or upgrading it overwrites the alternatives among them: have each
+		# package with an alternative for one of those paths link it again,
+		# which only the one with the highest priority does. Each call runs
+		# in a subshell, as it would in that package's own postinst, since
+		# update_alternatives() leaves globals set that the next would read.
+		local bb_alts bb_alt bb_target
+		for bb_alts in "$root"/lib/apk/packages/*.alternatives; do
+			[ -f "$bb_alts" ] || continue
+			for bb_alt in $(cat "$bb_alts"); do
+				bb_target=${bb_alt#*:}
+				bb_target=${bb_target%:*}
+				grep -qsxF "$bb_target" "$filelist" || continue
+				( update_alternatives install "$(basename "$bb_alts" .alternatives)" )
+				break
+			done
+		done
+		;;
+	esac
+
 	if [ -d "$root/rootfs-overlay" ]; then
 		cp -R $root/rootfs-overlay/. $root/
 		rm -fR $root/rootfs-overlay/
