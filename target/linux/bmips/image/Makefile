@@ -219,6 +219,13 @@ define Build/cfe-sercomm-crypto
 	rm -f $@.enc $@.key
 endef
 
+define Build/cfe-sercomm-vd625-factory
+	$(TOPDIR)/scripts/sercomm-vd625-factory.py \
+		--openssl $(STAGING_DIR_HOST)/bin/openssl \
+		pack --raw-kfs -i $@ -o $@.ser --version OpenWrt
+	mv $@.ser $@
+endef
+
 define Build/cfe-sercomm-load
 	$(TOPDIR)/scripts/sercomm-pid.py \
 		--hw-version $(SERCOMM_HWVER) \

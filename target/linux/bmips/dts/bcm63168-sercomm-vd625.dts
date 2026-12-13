@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Device Tree for Sercomm VD625 (TIM Smart Modem / AGCOMBO / AGSOT)
+ * Based on upstream OpenWrt bmips bcm63168-sercomm-shg2500.dts and
+ * verified hardware/CFE/MTD dumps from VD625 (963168MBV3, AGSOT_1.0.8).
+ */
+
+#include "bcm63268.dtsi"
+
+/ {
+	model = "Sercomm VD625";
+	compatible = "sercomm,vd625", "brcm,bcm63168", "brcm,bcm63268";
+
+	aliases {
+		led-boot = &led_power_white;
+		led-failsafe = &led_internet_red;
+		led-running = &led_power_white;
+		led-upgrade = &led_power_white;
+	};
+
+	i2c {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 14 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 9 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	/* Verified in stock led_hw.ko: hal_input_get_wps -> GPIO 34, hal_input_get_reset -> GPIO 35 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		wps {
+			label = "wps";
+			gpios = <&gpio 34 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		reset {
+			label = "reset";
+			gpios = <&gpio 35 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/* 2.4 GHz integrated BCM6362/BCM63168 WLAN (BCMA_HOSTTYPE_SOC [0:0]) */
+	bcm6362-sprom {
+		compatible = "brcm,bcma-sprom";
+
+		pci-bus = <0>;
+		pci-dev = <0>;
+
+		nvmem-cells = <&macaddr_cferom_6a0 3>;
+		nvmem-cell-names = "mac-address";
+
+		brcm,sprom = "brcm/bcm6362-sprom.bin";
+	};
+
+	/* 5 GHz BCM4360 (PCIe 0000:01:00.0, 14e4:4360) */
+	bcm4360-sprom {
+		compatible = "brcm,bcma-sprom";
+
+		pci-bus = <1>;
+		pci-dev = <0>;
+
+		nvmem-cells = <&macaddr_cferom_6a0 5>;
+		nvmem-cell-names = "mac-address";
+
+		brcm,sprom = "brcm/bcm4360-sprom.bin";
+	};
+
+	ubus {
+		wlan: wlan@10004000 {
+			compatible = "brcm,bcm6362-wlan-bus-axi";
+			reg = <0x10004000 0x2000>, <0x10007000 0x100>;
+			reg-names = "chipcommon", "wlan-ctrl";
+
+			clocks = <&periph_clk BCM63268_CLK_WLAN_OCP>;
+			resets = <&periph_rst BCM63268_RST_WLAN_SHIM>,
+				 <&periph_rst BCM63268_RST_WLAN_UBUS>;
+			reset-names = "wlan", "wlan-ubus";
+			power-domains = <&periph_pwr BCM63268_POWER_DOMAIN_WLAN_PADS>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0x0 0x0>;
+			interrupt-map = <0 0 &periph_intc 0 BCM63268_IRQ_WLAN>;
+		};
+	};
+};
+
+&ehci {
+	status = "okay";
+};
+
+&ethernet {
+	status = "okay";
+
+	nvmem-cells = <&macaddr_cferom_6a0 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&hsspi {
+	status = "okay";
+
+	/* Verified in stock dmesg: "MCU SPI init OK!" (led_hw.ko) */
+	led-controller@1 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		compatible = "sercomm,msp430-leds";
+		reg = <1>;
+		spi-max-frequency = <500000>;
+
+		led@1 {
+			reg = <1>;
+			function = LED_FUNCTION_MOBILE;
+			color = <LED_COLOR_ID_RED>;
+		};
+
+		led@2 {
+			reg = <2>;
+			function = LED_FUNCTION_MOBILE;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led@3 {
+			reg = <3>;
+			function = LED_FUNCTION_MOBILE;
+			color = <LED_COLOR_ID_BLUE>;
+		};
+
+		led_internet_red: led@4 {
+			reg = <4>;
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_RED>;
+		};
+
+		led@5 {
+			reg = <5>;
+			function = "phone";
+			color = <LED_COLOR_ID_RED>;
+		};
+
+		led@6 {
+			reg = <6>;
+			function = "phone";
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led@7 {
+			reg = <7>;
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led_power_white: led@8 {
+			reg = <8>;
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_WHITE>;
+		};
+
+		led@9 {
+			reg = <9>;
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+	};
+};
+
+&mdio_int {
+	/* Verified in stock dmesg: eth4 <Int sw port: 3> PHY_ID <0x0010000c : 0x0c> */
+	phy12: ethernet-phy@c {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <12>;
+	};
+};
+
+&mdio_ext {
+	/* Verified in CFE: External switch id = 53125; stock dmesg: eth0-eth3 Ext sw port 1-4 */
+	switch@1e {
+		compatible = "brcm,bcm53125";
+		reg = <30>;
+
+		dsa,member = <1 0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+				label = "lan1";
+			};
+
+			port@2 {
+				reg = <2>;
+				label = "lan2";
+			};
+
+			port@3 {
+				reg = <3>;
+				label = "lan3";
+			};
+
+			port@4 {
+				reg = <4>;
+				label = "lan4";
+			};
+
+			port@8 {
+				reg = <8>;
+
+				phy-mode = "rgmii-id";
+				ethernet = <&switch0port4>;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+		};
+	};
+};
+
+&nflash {
+	status = "okay";
+
+	/* Verified in CFE: NAND ECC BCH-4, page size 0x800, spare size 64B, block 128KB, size 256MB */
+	nandcs@0 {
+		compatible = "brcm,nandcs";
+		reg = <0>;
+		nand-ecc-step-size = <512>;
+		nand-ecc-strength = <4>;
+		nand-on-flash-bbt;
+		brcm,nand-oob-sector-size = <16>;
+
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "cferom";
+				reg = <0x0000000 0x0020000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					/* Base MAC stored in cferom @ 0x6a0 (Sercomm NVRAM offset) */
+					macaddr_cferom_6a0: macaddr@6a0 {
+						compatible = "mac-base";
+						reg = <0x6a0 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@20000 {
+				label = "mmap";
+				reg = <0x0020000 0x00a0000>;
+				read-only;
+			};
+
+			partition@c0000 {
+				label = "cferam1";
+				reg = <0x00c0000 0x0140000>;
+				read-only;
+			};
+
+			partition@200000 {
+				label = "cferam2";
+				reg = <0x0200000 0x0140000>;
+				read-only;
+			};
+
+			partition@340000 {
+				label = "serial";
+				reg = <0x0340000 0x00a0000>;
+				read-only;
+			};
+
+			partition@3e0000 {
+				label = "protect";
+				reg = <0x03e0000 0x0140000>;
+				read-only;
+			};
+
+			/*
+			 * bootflag1 and bootflag2 MUST be declared before wfi so
+			 * mtdsplit_bcm_wfi (sercomm,wfi) can look them up by name
+			 * when wfi is registered.
+			 */
+			partition@9b60000 {
+				label = "bootflag1";
+				reg = <0x9b60000 0x0140000>;
+			};
+
+			partition@9ca0000 {
+				label = "bootflag2";
+				reg = <0x9ca0000 0x0140000>;
+			};
+
+			/* Dual 75.1 MiB rootfs banks: rootfs_inactive (0x520000) + rootfs (0x5040000) */
+			partition@520000 {
+				compatible = "sercomm,wfi";
+				label = "wfi";
+				reg = <0x0520000 0x9640000>;
+			};
+
+			partition@9de0000 {
+				label = "xml_cfg";
+				reg = <0x9de0000 0x0500000>;
+				read-only;
+			};
+
+			partition@a2e0000 {
+				label = "app_dat";
+				reg = <0xa2e0000 0x5360000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&ohci {
+	status = "okay";
+};
+
+&pcie {
+	status = "okay";
+};
+
+&pinctrl {
+	pinctrl_uart1: uart1-pins {
+		pinctrl_uart1_sdin: uart1_sdin {
+			function = "uart1_sdin";
+			pins = "gpio12";
+		};
+
+		pinctrl_uart1_sdout: uart1_sdout {
+			function = "uart1_sdout";
+			pins = "gpio13";
+		};
+	};
+};
+
+&switch0 {
+	dsa,member = <0 0>;
+
+	ports {
+		port@3 {
+			reg = <3>;
+			label = "wan";
+
+			phy-handle = <&phy12>;
+			phy-mode = "gmii";
+		};
+
+		switch0port4: port@4 {
+			reg = <4>;
+			label = "extsw";
+
+			phy-mode = "rgmii-id";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&uart1 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_uart1>;
+};
+
+&usbh {
+	status = "okay";
+};
