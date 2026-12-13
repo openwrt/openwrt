@@ -1510,8 +1510,9 @@ reload_service() {
 	# read them, and the signal would reach it before dnsmasq runs in
 	# its jail. That ends the instance or leaves it without a listener.
 	for cfg in $running; do
-		[ "${cfg#*:}" = "$(instance_sum "${cfg%%:*}")" ] &&
+		if [ "${cfg#*:}" = "$(instance_sum "${cfg%%:*}")" ]; then
 			procd_send_signal dnsmasq "${cfg%%:*}"
+		fi
 	done
 }
 
