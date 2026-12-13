@@ -6,7 +6,8 @@ platform_check_image() {
 
 platform_do_upgrade() {
 	case "$(board_name)" in
-	yiming,uz801-v3)
+	yiming,uz801-v3|\
+	zhiboxin,zbx002)
 		CI_KERNPART="boot"
 		CI_ROOTPART="userdata"
 		emmc_do_upgrade "$1"
@@ -19,7 +20,8 @@ platform_do_upgrade() {
 
 platform_copy_config() {
 	case "$(board_name)" in
-	yiming,uz801-v3)
+	yiming,uz801-v3|\
+	zhiboxin,zbx002)
 		emmc_copy_config
 		;;
 	esac

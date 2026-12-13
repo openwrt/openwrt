@@ -4,7 +4,8 @@
 board_config_update
 
 case "$(board_name)" in
-yiming,uz801-v3)
+yiming,uz801-v3|\
+zhiboxin,zbx002)
 	ucidef_set_interface_lan "usb0"
 	ucidef_set_interface "wan" device "/dev/wwan0qmi0" protocol "qmi"
 	# the gadget would use a random address on every boot

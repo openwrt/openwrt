@@ -28,8 +28,15 @@ define U-Boot/yiming_uz801-v3
   UBOOT_CONFIG:=dragonboard410c msm8916-openwrt msm8916-yiming-uz801-v3
 endef
 
+define U-Boot/zhiboxin_zbx002
+  NAME:=Zhiboxin ZBX002
+  BUILD_DEVICES:=zhiboxin_zbx002
+  UBOOT_CONFIG:=dragonboard410c msm8916-openwrt msm8916-zhiboxin-zbx002
+endef
+
 UBOOT_TARGETS := \
-	yiming_uz801-v3
+	yiming_uz801-v3 \
+	zhiboxin_zbx002
 
 UBOOT_CUSTOMIZE_CONFIG := \
 	--disable TOOLS_KWBIMAGE \

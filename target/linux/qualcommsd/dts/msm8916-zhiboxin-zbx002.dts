@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "msm8916-ufi.dtsi"
+#include "msm8916-openwrt.dtsi"
+
+/ {
+	model = "Zhiboxin ZBX002 4G Modem Stick";
+	compatible = "zhiboxin,zbx002", "qcom,msm8916";
+};
+
+&button_restart {
+	gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+};
+
+&button_default {
+	pins = "gpio37";
+	bias-pull-down;
+};
+
+&led_g {
+	gpios = <&tlmm 71 GPIO_ACTIVE_HIGH>;
+	function = LED_FUNCTION_WAN;
+};
+
+&led_r {
+	gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+	function = LED_FUNCTION_POWER;
+};
+
+&led_b {
+	gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
+	function = LED_FUNCTION_WLAN;
+};
+
+&gpio_leds_default {
+	pins = "gpio71", "gpio72", "gpio73";
+};
+
+/* Select the external SIM slot: all eSIM enable pins low */
+&mpss {
+	pinctrl-0 = <&sim_ctrl_default>;
+	pinctrl-names = "default";
+};
+
+&tlmm {
+	sim_ctrl_default: sim-ctrl-default-state {
+		esim-en-pins {
+			pins = "gpio12", "gpio14", "gpio119";
+			function = "gpio";
+			bias-disable;
+			output-low;
+		};
+
+		sim-hotplug-pins {
+			pins = "gpio114";
+			function = "gpio";
+			bias-disable;
+			output-low;
+		};
+	};
+};

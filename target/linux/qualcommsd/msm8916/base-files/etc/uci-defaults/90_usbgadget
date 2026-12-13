@@ -8,7 +8,8 @@
 # in board.d/02_network; the kernel would use random ones on every boot, and
 # the host would see a new network adapter each time.
 case "$(board_name)" in
-yiming,uz801-v3)
+yiming,uz801-v3|\
+zhiboxin,zbx002)
 	# keep a gadget chosen by the user
 	[ -n "$(uci -q get usbgadget.@gadget[0])" ] && exit 0
 	[ -n "$(uci -q get usbgadget.@preset[0].UDC)" ] && exit 0

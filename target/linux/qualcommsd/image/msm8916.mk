@@ -20,3 +20,14 @@ define Device/yiming_uz801-v3
 	EDL_SBL1 := msm8916-sbl1.mbn
 endef
 TARGET_DEVICES += yiming_uz801-v3
+
+define Device/zhiboxin_zbx002
+	$(call Device/msm8916-common)
+	DEVICE_VENDOR := Zhiboxin
+	DEVICE_MODEL := ZBX002
+	DEVICE_DTS := msm8916-zhiboxin-zbx002
+	DEVICE_PACKAGES += kmod-btqcomsmd
+	EDL_GPT := zhiboxin_zbx002.gpt
+	EDL_DISK_SECTORS := 7634944
+endef
+TARGET_DEVICES += zhiboxin_zbx002

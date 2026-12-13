@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The modem firmware of this board clears NV item 2500 when it starts, and its
+# watchdog restarts the modem unless "HiMI_OK" is written there within about
+# 10 to 15 minutes. Write it through the DIAG channel, with rpmsg_char bound
+# to the channel for the transfer.
+
+[ "$ACTION" = add ] || exit 0
+
+case "$DEVICENAME" in
+*:smd-edge.DIAG.-1.-1) ;;
+*) exit 0 ;;
+esac
+
+. /lib/functions.sh
+
+case "$(board_name)" in
+zhiboxin,zbx002) ;;
+*) exit 0 ;;
+esac
+
+# after the modem has cleared the item, well before the watchdog
+NV_DELAY=45
+
+# a newer modem start replaces the token, which cancels an older run
+NV_TOKEN=/var/run/modem-nv.token
+NV_LOCK=/var/lock/modem-nv
+RPMSG_CHRDEV=/sys/bus/rpmsg/drivers/rpmsg_chrdev
+
+# HDLC framed DIAG requests for NV item 2500 (0x09c4):
+#   command(1) item(2) data(128) status(2) CRC-16/X-25(2) 0x7e
+# The command is NV_WRITE_F (0x27) or NV_READ_F (0x26). The 0x7d in the CRC of
+# the read frame is escaped as 0x7d 0x5d.
+nv_write_frame() {
+	printf '\047\304\011HiMI_OK'
+	head -c 123 /dev/zero
+	printf '\027\135\176'
+}
+
+nv_read_frame() {
+	printf '\046\304\011'
+	head -c 130 /dev/zero
+	printf '\215\175\135\176'
+}
+
+# send file $1, print the first answer that starts with $2 as hex
+diag_xfer() {
+	local msg i
+
+	cat "$1" >&3 || return 1
+	for i in 1 2 3 4; do
+		msg=$(timeout 3 dd bs=4096 count=1 <&3 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+		[ -n "$msg" ] || return 1
+		case "$msg" in
+		"$2"*)
+			echo "$msg"
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+
+nv_cleanup() {
+	exec 3>&-
+	[ -z "$bound" ] || echo "$DEVICENAME" > "$RPMSG_CHRDEV/unbind" 2>/dev/null
+	[ -z "$overridden" ] || echo > "/sys$DEVPATH/driver_override" 2>/dev/null
+	[ -z "$tmpdir" ] || rm -rf "$tmpdir"
+	[ "$(cat "$NV_TOKEN" 2>/dev/null)" != "$token" ] || rm -f "$NV_TOKEN"
+	exec 9>&-
+}
+
+nv_himi_ok() {
+	local sys="/sys$DEVPATH" node resp i
+
+	token=$(cat /proc/sys/kernel/random/uuid)
+	echo "$token" > "$NV_TOKEN"
+	sleep "$NV_DELAY"
+
+	[ "$(cat "$NV_TOKEN" 2>/dev/null)" = "$token" ] || return 0
+	[ -e "$sys" ] || return 0
+
+	exec 9> "$NV_LOCK"
+	flock 9
+
+	if [ -e "$sys/driver" ]; then
+		logger -t modem_nv "DIAG channel is in use, NV 2500 not written"
+		return 0
+	fi
+
+	tmpdir=$(mktemp -d /tmp/modem-nv.XXXXXX) || return 1
+	nv_write_frame > "$tmpdir/write"
+	nv_read_frame > "$tmpdir/read"
+
+	overridden=1
+	echo rpmsg_chrdev > "$sys/driver_override" || return 1
+	echo "$DEVICENAME" > "$RPMSG_CHRDEV/bind" || return 1
+	bound=1
+
+	for i in 1 2 3 4 5; do
+		node=$(ls "$sys/rpmsg" 2>/dev/null | head -n 1)
+		[ -n "$node" ] && [ -c "/dev/$node" ] && break
+		node=
+		sleep 1
+	done
+	if [ -z "$node" ]; then
+		logger -t modem_nv "DIAG character device did not appear"
+		return 1
+	fi
+
+	exec 3<>"/dev/$node"
+	diag_xfer "$tmpdir/write" 27c409 > /dev/null
+	resp=$(diag_xfer "$tmpdir/read" 26c409)
+
+	case "$resp" in
+	26c40948694d495f4f4b*)
+		logger -t modem_nv "NV 2500 set to HiMI_OK"
+		;;
+	*)
+		logger -t modem_nv "NV 2500 not set, read back: ${resp:-no answer}"
+		;;
+	esac
+}
+
+# the hotplug handler must not wait for the delay
+(
+	trap nv_cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	nv_himi_ok
+) < /dev/null > /dev/null 2>&1 &
