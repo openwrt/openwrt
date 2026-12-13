@@ -162,18 +162,21 @@
 	};
 };
 
+&gmac0 {
+	nvmem-cells = <&macaddr_factory_4>;
+	nvmem-cell-names = "mac-address";
+	phy-mode = "rgmii";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+		pause;
+	};
+};
+
 &ethernet {
 	pinctrl-names = "default";
 	pinctrl-0 = <&mdio_pins>;
-
-	nvmem-cells = <&macaddr_factory_4>;
-	nvmem-cell-names = "mac-address";
-
-	port@0 {
-		status = "okay";
-		mediatek,fixed-link = <1000 1 1 1>;
-		phy-mode = "rgmii";
-	};
 
 	mdio0: mdio-bus {
 		status = "okay";

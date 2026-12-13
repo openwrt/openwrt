@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 21 Nov 2026 18:45:00 +0800
+Subject: [PATCH] net: ethernet: mtk_eth_soc: move PDMA TX ring registers to
+ the register map
+
+Prepare for RT3883, where the PDMA registers are at other offsets.
+
+Add the TX ring registers to the pdma part of struct mtk_reg_map, next
+to the RX ones, and use them instead. No functional change.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 18 +++++++++++-------
+ drivers/net/ethernet/mediatek/mtk_eth_soc.h |  6 +++++-
+ 2 files changed, 16 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -109,6 +109,10 @@ static const struct mtk_reg_map mt7628_r
+ 	.tx_irq_mask		= 0x0a28,
+ 	.tx_irq_status		= 0x0a20,
+ 	.pdma = {
++		.tx_ptr		= MT7628_TX_BASE_PTR0,
++		.tx_cnt_cfg	= MT7628_TX_MAX_CNT0,
++		.pctx_ptr	= MT7628_TX_CTX_IDX0,
++		.pdtx_ptr	= MT7628_TX_DTX_IDX0,
+ 		.rx_ptr		= 0x0900,
+ 		.rx_cnt_cfg	= 0x0904,
+ 		.pcrx_ptr	= 0x0908,
+@@ -1870,7 +1874,7 @@ next_frag:
+ 
+ 		next_idx = NEXT_DESP_IDX(txd_to_idx(ring, state.txd, soc->tx.desc_shift),
+ 					 ring->dma_size);
+-		mtk_w32(eth, next_idx, MT7628_TX_CTX_IDX0);
++		mtk_w32(eth, next_idx, soc->reg_map->pdma.pctx_ptr);
+ 	}
+ 
+ 	return 0;
+@@ -2307,7 +2311,7 @@ static int mtk_xdp_submit_frame(struct m
+ 
+ 		idx = txd_to_idx(ring, txd, soc->tx.desc_shift);
+ 		mtk_w32(eth, NEXT_DESP_IDX(idx, ring->dma_size),
+-			MT7628_TX_CTX_IDX0);
++			soc->reg_map->pdma.pctx_ptr);
+ 	}
+ 
+ 	spin_unlock(&eth->page_lock);
+@@ -2751,7 +2755,7 @@ static int mtk_poll_tx_pdma(struct mtk_e
+ 	u32 cpu, dma;
+ 
+ 	cpu = ring->cpu_idx;
+-	dma = mtk_r32(eth, MT7628_TX_DTX_IDX0);
++	dma = mtk_r32(eth, eth->soc->reg_map->pdma.pdtx_ptr);
+ 	xdp_frame_bulk_init(&bq);
+ 
+ 	while ((cpu != dma) && budget) {
+@@ -2978,10 +2982,10 @@ static int mtk_tx_alloc(struct mtk_eth *
+ 			mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate + 4);
+ 	} else {
+ 		ring->cpu_idx = 0;
+-		mtk_w32(eth, ring->phys_pdma, MT7628_TX_BASE_PTR0);
+-		mtk_w32(eth, ring_size, MT7628_TX_MAX_CNT0);
+-		mtk_w32(eth, 0, MT7628_TX_CTX_IDX0);
+-		mtk_w32(eth, MT7628_PST_DTX_IDX0, soc->reg_map->pdma.rst_idx);
++		mtk_w32(eth, ring->phys_pdma, soc->reg_map->pdma.tx_ptr);
++		mtk_w32(eth, ring_size, soc->reg_map->pdma.tx_cnt_cfg);
++		mtk_w32(eth, 0, soc->reg_map->pdma.pctx_ptr);
++		mtk_w32(eth, MTK_PST_DTX_IDX0, soc->reg_map->pdma.rst_idx);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -213,6 +213,7 @@
+ #define MTK_RX_CFG_SDL_OFFSET	16
+ 
+ /* PDMA Reset Index Register */
++#define MTK_PST_DTX_IDX0	BIT(0)
+ #define MTK_PST_DRX_IDX0	BIT(16)
+ #define MTK_PST_DRX_IDX_CFG(x)	(MTK_PST_DRX_IDX0 << (x))
+ 
+@@ -634,7 +635,6 @@
+ #define MT7628_TX_MAX_CNT0	(MT7628_PDMA_OFFSET + 0x04)
+ #define MT7628_TX_CTX_IDX0	(MT7628_PDMA_OFFSET + 0x08)
+ #define MT7628_TX_DTX_IDX0	(MT7628_PDMA_OFFSET + 0x0c)
+-#define MT7628_PST_DTX_IDX0	BIT(0)
+ 
+ #define MT7628_SDM_MAC_ADRL	(MT7628_SDM_OFFSET + 0x0c)
+ #define MT7628_SDM_MAC_ADRH	(MT7628_SDM_OFFSET + 0x10)
+@@ -1185,6 +1185,10 @@ struct mtk_reg_map {
+ 	u32	tx_irq_mask;
+ 	u32	tx_irq_status;
+ 	struct {
++		u32	tx_ptr;		/* tx base pointer */
++		u32	tx_cnt_cfg;	/* tx max count configuration */
++		u32	pctx_ptr;	/* tx cpu pointer */
++		u32	pdtx_ptr;	/* tx dma pointer */
+ 		u32	rx_ptr;		/* rx base pointer */
+ 		u32	rx_cnt_cfg;	/* rx max count configuration */
+ 		u32	pcrx_ptr;	/* rx cpu pointer */

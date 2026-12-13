@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Sat, 21 Nov 2026 18:45:38 +0800
+Subject: [PATCH] net: ethernet: mtk_eth_soc: add a per-SoC TX done interrupt
+ mask
+
+Prepare for RT3883, where the TX done interrupt is on another bit.
+
+Add tx.irq_done_mask to struct mtk_soc_data, set it to MTK_TX_DONE_INT
+for all SoCs and use it instead. No functional change.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 35 ++++++++++++++-------
+ drivers/net/ethernet/mediatek/mtk_eth_soc.h |  3 +-
+ 2 files changed, 25 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -2827,7 +2827,7 @@ static int mtk_napi_tx(struct napi_struc
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+ 		mtk_handle_status_irq(eth);
+-	mtk_w32(eth, MTK_TX_DONE_INT, reg_map->tx_irq_status);
++	mtk_w32(eth, eth->soc->tx.irq_done_mask, reg_map->tx_irq_status);
+ 	tx_done = mtk_poll_tx(eth, budget);
+ 
+ 	if (unlikely(netif_msg_intr(eth))) {
+@@ -2840,11 +2840,11 @@ static int mtk_napi_tx(struct napi_struc
+ 	if (tx_done == budget)
+ 		return budget;
+ 
+-	if (mtk_r32(eth, reg_map->tx_irq_status) & MTK_TX_DONE_INT)
++	if (mtk_r32(eth, reg_map->tx_irq_status) & eth->soc->tx.irq_done_mask)
+ 		return budget;
+ 
+ 	if (napi_complete_done(napi, tx_done))
+-		mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
++		mtk_tx_irq_enable(eth, eth->soc->tx.irq_done_mask);
+ 
+ 	return tx_done;
+ }
+@@ -3666,7 +3666,7 @@ static irqreturn_t mtk_handle_irq_tx(int
+ 
+ 	eth->tx_events++;
+ 	if (likely(napi_schedule_prep(&eth->tx_napi))) {
+-		mtk_tx_irq_disable(eth, MTK_TX_DONE_INT);
++		mtk_tx_irq_disable(eth, eth->soc->tx.irq_done_mask);
+ 		__napi_schedule(&eth->tx_napi);
+ 	}
+ 
+@@ -3684,8 +3684,10 @@ static irqreturn_t mtk_handle_irq(int ir
+ 		    eth->soc->rx.irq_done_mask)
+ 			mtk_handle_irq_rx(irq, _eth);
+ 	}
+-	if (mtk_r32(eth, reg_map->tx_irq_mask) & MTK_TX_DONE_INT) {
+-		if (mtk_r32(eth, reg_map->tx_irq_status) & MTK_TX_DONE_INT)
++	if (mtk_r32(eth, reg_map->tx_irq_mask) &
++	    eth->soc->tx.irq_done_mask) {
++		if (mtk_r32(eth, reg_map->tx_irq_status) &
++		    eth->soc->tx.irq_done_mask)
+ 			mtk_handle_irq_tx(irq, _eth);
+ 	}
+ 
+@@ -3698,10 +3700,10 @@ static void mtk_poll_controller(struct n
+ 	struct mtk_mac *mac = netdev_priv(dev);
+ 	struct mtk_eth *eth = mac->hw;
+ 
+-	mtk_tx_irq_disable(eth, MTK_TX_DONE_INT);
++	mtk_tx_irq_disable(eth, eth->soc->tx.irq_done_mask);
+ 	mtk_rx_irq_disable(eth, eth->soc->rx.irq_done_mask);
+ 	mtk_handle_irq_rx(eth->irq[MTK_FE_IRQ_RX], eth);
+-	mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
++	mtk_tx_irq_enable(eth, eth->soc->tx.irq_done_mask);
+ 	mtk_rx_irq_enable(eth, eth->soc->rx.irq_done_mask);
+ }
+ #endif
+@@ -3943,7 +3945,7 @@ static int mtk_open(struct net_device *d
+ 
+ 		napi_enable(&eth->tx_napi);
+ 		napi_enable(&eth->rx_napi);
+-		mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
++		mtk_tx_irq_enable(eth, soc->tx.irq_done_mask);
+ 		mtk_rx_irq_enable(eth, soc->rx.irq_done_mask);
+ 		refcount_set(&eth->dma_refcnt, 1);
+ 	} else {
+@@ -4028,7 +4030,7 @@ static int mtk_stop(struct net_device *d
+ 	for (i = 0; i < MTK_MAX_DEVS; i++)
+ 		mtk_gdm_config(eth, i, MTK_GDMA_DROP_ALL);
+ 
+-	mtk_tx_irq_disable(eth, MTK_TX_DONE_INT);
++	mtk_tx_irq_disable(eth, eth->soc->tx.irq_done_mask);
+ 	mtk_rx_irq_disable(eth, eth->soc->rx.irq_done_mask);
+ 	napi_disable(&eth->tx_napi);
+ 	napi_disable(&eth->rx_napi);
+@@ -4567,9 +4569,9 @@ static int mtk_hw_init(struct mtk_eth *e
+ 	mtk_rx_irq_disable(eth, ~0);
+ 
+ 	/* FE int grouping */
+-	mtk_w32(eth, MTK_TX_DONE_INT, reg_map->pdma.int_grp);
++	mtk_w32(eth, eth->soc->tx.irq_done_mask, reg_map->pdma.int_grp);
+ 	mtk_w32(eth, eth->soc->rx.irq_done_mask, reg_map->pdma.int_grp + 4);
+-	mtk_w32(eth, MTK_TX_DONE_INT, reg_map->qdma.int_grp);
++	mtk_w32(eth, eth->soc->tx.irq_done_mask, reg_map->qdma.int_grp);
+ 	mtk_w32(eth, eth->soc->rx.irq_done_mask, reg_map->qdma.int_grp + 4);
+ 	mtk_w32(eth, 0x21021000, MTK_FE_INT_GRP);
+ 
+@@ -5930,6 +5932,7 @@ static const struct mtk_soc_data mt2701_
+ 	.num_tx_queues = 16,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -5959,6 +5962,7 @@ static const struct mtk_soc_data mt7621_
+ 	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -5990,6 +5994,7 @@ static const struct mtk_soc_data mt7622_
+ 	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6020,6 +6025,7 @@ static const struct mtk_soc_data mt7623_
+ 	.disable_pll_modes = true,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6047,6 +6053,7 @@ static const struct mtk_soc_data mt7629_
+ 	.num_tx_queues = 16,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6078,6 +6085,7 @@ static const struct mtk_soc_data mt7981_
+ 	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma_v2),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
+ 		.dma_len_offset = 8,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6109,6 +6117,7 @@ static const struct mtk_soc_data mt7986_
+ 	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma_v2),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
+ 		.dma_len_offset = 8,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6140,6 +6149,7 @@ static const struct mtk_soc_data mt7988_
+ 	.foe_entry_size = MTK_FOE_ENTRY_V3_SIZE,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma_v2),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
+ 		.dma_len_offset = 8,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+@@ -6164,6 +6174,7 @@ static const struct mtk_soc_data rt5350_
+ 	.version = 1,
+ 	.tx = {
+ 		DESC_SIZE(struct mtk_tx_dma),
++		.irq_done_mask = MTK_TX_DONE_INT,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+ 		.dma_size = MTK_DMA_SIZE(2K),
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -1248,7 +1248,7 @@ struct mtk_reg_map {
+  * @has_accounting		Bool indicating support for accounting of
+  *				offloaded flows.
+  * @desc_shift			Tx/Rx DMA descriptor size (in power-of-2).
+- * @irq_done_mask		Rx irq done register mask.
++ * @irq_done_mask		Tx/Rx irq done register mask.
+  * @dma_l4_valid		Rx DMA valid register mask.
+  * @dma_max_len			Max DMA tx/rx buffer length.
+  * @dma_len_offset		Tx/Rx DMA length field offset.
+@@ -1270,6 +1270,7 @@ struct mtk_soc_data {
+ 	bool		disable_pll_modes;
+ 	struct {
+ 		u32	desc_shift;
++		u32	irq_done_mask;
+ 		u32	dma_max_len;
+ 		u32	dma_len_offset;
+ 		u32	dma_size;

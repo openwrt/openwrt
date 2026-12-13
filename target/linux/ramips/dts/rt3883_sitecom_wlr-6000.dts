@@ -62,15 +62,15 @@
 	};
 };
 
-&ethernet {
-	status = "okay";
+&gmac0 {
 	nvmem-cells = <&macaddr_factory_8004 1>;
 	nvmem-cell-names = "mac-address";
+	phy-handle = <&phy0>;
+	phy-mode = "rgmii";
+};
 
-	port@0 {
-		phy-handle = <&phy0>;
-		phy-mode = "rgmii";
-	};
+&ethernet {
+	status = "okay";
 
 	mdio-bus {
 		status = "okay";
