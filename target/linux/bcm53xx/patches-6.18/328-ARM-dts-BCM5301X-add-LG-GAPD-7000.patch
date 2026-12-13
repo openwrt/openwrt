@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Waleed Elmorsy <mahmoud2007.waleed@gmail.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0200
+Subject: [PATCH] ARM: dts: BCM5301X: add LG GAPD-7000
+
+LG GAPD-7000 (U+ router by Davolink): BCM47081A0 single-core
+800 MHz, 128 MiB RAM, 16 MiB SPI NOR flash (CFE at 0x0, TRX
+slots at 0x40000 and 0x800000, nvram at 0xfe0000).
+Wireless on PCIe: BCM43217 2.4 GHz (14e4:43a9) and
+BCM4352 5 GHz (14e4:43b3). CFE nvram boardtype 0x0646,
+boardnum 5645, boardrev 0x1111. Switch: WAN port 0,
+LAN 1-4 on ports 1-4. One USB 2.0 port powered via GPIO9.
+LEDs: power GPIO4, WPS GPIO6. Buttons: WPS GPIO7, Reset GPIO11.
+
+Signed-off-by: Waleed Elmorsy <mahmoud2007.waleed@gmail.com>
+---
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -67,6 +67,7 @@ dtb-$(CONFIG_ARCH_BCM_5301X) += \
+ 	bcm47081-asus-rt-n18u.dtb \
+ 	bcm47081-buffalo-wzr-600dhp2.dtb \
+ 	bcm47081-buffalo-wzr-900dhp.dtb \
++	bcm47081-lg-gapd-7000.dtb \
+ 	bcm47081-luxul-xap-1410.dtb \
+ 	bcm47081-luxul-xwr-1200.dtb \
+ 	bcm47081-tplink-archer-c5-v2.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm47081-lg-gapd-7000.dts
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Broadcom BCM470X / BCM5301X ARM platform code.
++ * DTS for LG GAPD-7000 (U+ router, Davolink)
++ *
++ * BCM47081A0 single-core 800 MHz, 128 MiB RAM, 16 MiB SPI NOR.
++ * Wireless: BCM43217 (2.4 GHz, PCI 14e4:43a9) and BCM4352
++ * (5 GHz, PCI 14e4:43b3) on PCIe. Switch: WAN port 0, LAN 1-4 on
++ * ports 1-4. CFE nvram: boardtype 0x0646, boardnum 5645,
++ * boardrev 0x1111. GPIOs (from CFE): 4=pwr_led, 6=wps_led,
++ * 7=wps_button, 9=usbport1, 11=btn_rst.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/leds/common.h>
++
++#include "bcm47081.dtsi"
++
++/ {
++	compatible = "lg,gapd-7000", "brcm,bcm47081";
++	model = "LG GAPD-7000 (BCM47081)";
++
++	chosen {
++		bootargs = "console=ttyS0,115200";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x08000000>;
++	};
++
++	usb_power: regulator-usb {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vcc";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&chipcommon 9 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-power {
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&chipcommon 4 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "default-on";
++		};
++
++		led-wps {
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_WPS;
++			gpios = <&chipcommon 6 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button-wps {
++			label = "WPS";
++			linux,code = <KEY_WPS_BUTTON>;
++			gpios = <&chipcommon 7 GPIO_ACTIVE_LOW>;
++		};
++
++		button-restart {
++			label = "Reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&chipcommon 11 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++/*
++ * Flash layout (16 MiB SPI NOR, from the stock CFE/NVRAM dump):
++ * 0x000000-0x040000 CFE, 0x040000/0x800000 two TRX slots selected
++ * by the bootpartition nvram variable, 0xfc0000 backup nvram (BLSH),
++ * 0xfd0000 board_data (64 KiB), 0xfe0000 nvram (FLSH, 128 KiB).
++ * A single firmware partition covers both TRX slots and ends at
++ * the backup nvram copy, which gets its own read-only partition
++ * so firmware updates cannot overwrite it. The CFE loads the
++ * TRX at 0x40000.
++ */
++&spi_nor {
++	status = "okay";
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "cfe";
++			reg = <0x000000 0x040000>;
++			read-only;
++		};
++
++		partition@40000 {
++			label = "firmware";
++			reg = <0x040000 0xf80000>;
++			compatible = "brcm,trx";
++		};
++
++		partition@fc0000 {
++			label = "nvram-backup";
++			reg = <0xfc0000 0x010000>;
++			read-only;
++		};
++
++		partition@fd0000 {
++			label = "board_data";
++			reg = <0xfd0000 0x010000>;
++		};
++
++		partition@fe0000 {
++			label = "nvram";
++			reg = <0xfe0000 0x020000>;
++		};
++	};
++};
++
++&usb2 {
++	vbus-supply = <&usb_power>;
++};
++
++&srab {
++	status = "okay";
++
++	ports {
++		port@0 {
++			label = "wan";
++		};
++
++		port@1 {
++			label = "lan1";
++		};
++
++		port@2 {
++			label = "lan2";
++		};
++
++		port@3 {
++			label = "lan3";
++		};
++
++		port@4 {
++			label = "lan4";
++		};
++
++		port@5 {
++			label = "cpu";
++		};
++
++		port@7 {
++			status = "disabled";
++		};
++
++		port@8 {
++			status = "disabled";
++		};
++	};
++};
