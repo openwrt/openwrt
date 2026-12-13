@@ -83,6 +83,23 @@ menu "Global build settings"
 		  --allow-untrusted when installing self-compiled packages to a
 		  firmware compiled by the same buildhost as public key matches.
 
+	config PKG_BUILD_SANDBOX
+		bool "Build each package in a sandbox (EXPERIMENTAL)"
+		depends on USE_APK
+		depends on !CCACHE
+		default n
+		help
+		  Run the build of each package in a sandbox without network. The
+		  sandbox holds the toolchain, the host tools and the build files of
+		  the declared build dependencies of the package. The build system
+		  installs these build files from dev packages with apk.
+
+		  A package can then use only what it declares, and it can change
+		  only its own build and its own output.
+
+		  Requires bubblewrap on the build host. Remove build_dir and
+		  staging_dir of the target after you change this option.
+
 	config SIGN_FIRMWARE
 		bool "Cryptographically sign firmware images"
 		default n if BUILDBOT

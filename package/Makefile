@@ -48,7 +48,7 @@ PACKAGE_INSTALL_FILES:= \
 	)
 
 $(curdir)/cleanup: $(TMP_DIR)/.build
-	rm -rf $(STAGING_DIR_ROOT)
+	$(if $(CONFIG_PKG_BUILD_SANDBOX),,rm -rf $(STAGING_DIR_ROOT))
 
 PACKAGE_EXT:=$(if $(CONFIG_USE_APK),apk,ipk)
 PACKAGE_INDEX_FILE:=$(PACKAGE_DIR_ALL)/$(if $(CONFIG_USE_APK),packages.adb,Packages)
@@ -107,6 +107,22 @@ else
 ifneq ($(CONFIG_USE_APK),)
   $(curdir)//compile += $(BUILD_KEY_APK_SEC) $(BUILD_KEY_APK_PUB)
 endif
+endif
+
+# scripts/package-metadata.pl lists the feed packages whose config text
+# defines a config symbol of the core or of another package, or reads a file
+# from outside of the feeds. Such a package can change the build of every
+# other package, so no package build starts.
+ifdef CONFIG_PKG_BUILD_SANDBOX
+  $(curdir)/sandbox-config-check: FORCE
+	@$(SCRIPT_DIR)/package-metadata.pl feedconfig $(TMP_DIR)/.packageinfo \
+		> $(TMP_DIR)/.config-package.violations || { \
+		$(call ERROR_MESSAGE,The config text of a feed package breaks the sandbox rules: see tmp/.config-package.violations); \
+		false; \
+	}
+
+  $(curdir)//compile += $(curdir)/sandbox-config-check
+  $(curdir)//host/compile += $(curdir)/sandbox-config-check
 endif
 
 # The rootfs is a function of the package index, which holds a hash of every

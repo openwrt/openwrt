@@ -105,6 +105,9 @@ if output:
         filename = add_artifact(artifact)
     add_artifact("llvm-bpf", prefix="")
 
-    output_path.write_text(json.dumps(output, sort_keys=True, separators=(",", ":")))
+    text = json.dumps(output, sort_keys=True, separators=(",", ":"))
+    # An unchanged file keeps its timestamp, so the checksum step can skip.
+    if not output_path.is_file() or output_path.read_text() != text:
+        output_path.write_text(text)
 else:
     print("JSON info file script could not find any JSON files for target")

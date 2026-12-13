@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xdp-tools
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_VERSION:=1.6.3
 PKG_HASH:=78da363ff7dcf1a586f47800f16d644022bd33f3844864061a44616fce854fd8
 
@@ -144,13 +144,18 @@ endef
 
 TARGET_LDFLAGS += $(INTL_LDFLAGS)
 
+# The MIPS headers of the toolchain refuse a compiler that sets neither
+# macro, and clang does not set them for a BPF target.
+XDP_ARCH_DEFINES:=$(if $(findstring mips,$(ARCH)),-D__MIPSE$(if $(CONFIG_BIG_ENDIAN),B,L)__)
+
 CONFIGURE_VARS += \
 	FORCE_SYSTEM_LIBBPF=1 \
 	CC="$(TARGET_CC)" \
 	CFLAGS="$(TARGET_CFLAGS)" \
 	LDFLAGS="$(TARGET_LDFLAGS)" \
 	CLANG="$(CLANG)" \
-	ARCH_INCLUDES="$(patsubst %,-idirafter%,$(TOOLCHAIN_INC_DIRS))" \
+	BPF_TARGET="$(BPF_TARGET)" \
+	ARCH_INCLUDES="$(XDP_ARCH_DEFINES) $(patsubst %,-idirafter%,$(TOOLCHAIN_INC_DIRS))" \
 	BPFTOOL="$(STAGING_DIR_HOST)/usr/sbin/bpftool"
 
 ifneq ($(findstring s,$(OPENWRT_VERBOSE)),)

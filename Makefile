@@ -85,7 +85,8 @@ $(BUILD_DIR)/.prepared: Makefile
 tmp/.prereq_packages: .config
 	unset ERROR; \
 	for package in $(sort $(prereq-y) $(prereq-m)); do \
-		$(_SINGLE)$(NO_TRACE_MAKE) -s -r -C package/$$package prereq || ERROR=1; \
+		$(_SINGLE)$(if $(CONFIG_PKG_BUILD_SANDBOX),SB_TOPDIR="$(TOPDIR)" $(SCRIPT_DIR)/sandbox-run.sh --scan) \
+			$(NO_TRACE_MAKE) -s -r -C package/$$package prereq || ERROR=1; \
 	done; \
 	if [ -n "$$ERROR" ]; then \
 		echo "Package prerequisite check failed."; \
@@ -105,10 +106,9 @@ prereq: $(target/stamp-prereq) tmp/.prereq_packages
 
 $(BIN_DIR)/profiles.json: FORCE
 	$(if $(CONFIG_JSON_OVERVIEW_IMAGE_INFO), \
-		mkdir -p $(BIN_DIR) $(TMP_DIR); \
+		mkdir -p $(BIN_DIR); \
 		WORK_DIR=$(BUILD_DIR)/json_info_files \
-			$(SCRIPT_DIR)/json_overview_image_info.py $(TMP_DIR)/.profiles.json && \
-		$(call cp_if_changed,$(TMP_DIR)/.profiles.json,$@) \
+			$(SCRIPT_DIR)/json_overview_image_info.py $@ \
 	)
 
 json_overview_image_info: $(BIN_DIR)/profiles.json

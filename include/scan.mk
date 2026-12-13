@@ -2,6 +2,10 @@ include $(TOPDIR)/include/verbose.mk
 include $(TOPDIR)/rules.mk
 TMP_DIR:=$(TOPDIR)/tmp
 
+# A Makefile can run commands when make reads it. Read the Makefile of each
+# package in a sandbox that has no write access and no network.
+SCAN_SANDBOX:=$(if $(CONFIG_PKG_BUILD_SANDBOX),SB_TOPDIR="$(TOPDIR)" $(TOPDIR)/scripts/sandbox-run.sh --scan)
+
 all: $(TMP_DIR)/.$(SCAN_TARGET)
 
 SCAN_TARGET ?= packageinfo
@@ -50,10 +54,11 @@ define PackageDir
 		$$(call progress,Collecting $(SCAN_NAME) info: $(SCAN_DIR)/$(2)) \
 		echo Source-Makefile: $(SCAN_DIR)/$(2)/Makefile; \
 		$(if $(3),echo Override: $(3),true); \
-		$(if $(findstring c,$(OPENWRT_VERBOSE)),$(MAKE),$(NO_TRACE_MAKE) --no-print-dir) -r DUMP=1 FEED="$(call feedname,$(2))" -C $(SCAN_DIR)/$(2) $(SCAN_MAKEOPTS) \
+		$(SCAN_SANDBOX) $(if $(findstring c,$(OPENWRT_VERBOSE)),$(MAKE),$(NO_TRACE_MAKE) --no-print-dir) -r DUMP=1 FEED="$(call feedname,$(2))" -C $(SCAN_DIR)/$(2) $(SCAN_MAKEOPTS) \
 			$(if $(findstring c,$(OPENWRT_VERBOSE)),,2>/dev/null) || { \
+			$(if $(SCAN_SANDBOX),[ $$$$? != 125 ] || { $(SCAN_SANDBOX) true; exit 1; };) \
 			mkdir -p "$(TOPDIR)/logs/$(SCAN_DIR)/$(2)"; \
-			$(NO_TRACE_MAKE) --no-print-dir -r DUMP=1 FEED="$(call feedname,$(2))" -C $(SCAN_DIR)/$(2) $(SCAN_MAKEOPTS) > $(TOPDIR)/logs/$(SCAN_DIR)/$(2)/dump.txt 2>&1; \
+			$(SCAN_SANDBOX) $(NO_TRACE_MAKE) --no-print-dir -r DUMP=1 FEED="$(call feedname,$(2))" -C $(SCAN_DIR)/$(2) $(SCAN_MAKEOPTS) > $(TOPDIR)/logs/$(SCAN_DIR)/$(2)/dump.txt 2>&1; \
 			$$(call progress,ERROR: please fix $(SCAN_DIR)/$(2)/Makefile - see logs/$(SCAN_DIR)/$(2)/dump.txt for details\n) \
 			rm -f $$@; \
 		}; \
