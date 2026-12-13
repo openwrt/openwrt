@@ -1,0 +1,71 @@
+From f64d618a4a4566728dc5c774264e4c37b68dbc74 Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] mtd: rawnand: xway: use the GRX500 EBU bus address
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/drivers/mtd/nand/raw/Kconfig
++++ b/drivers/mtd/nand/raw/Kconfig
+@@ -285,7 +285,7 @@
+ 
+ config MTD_NAND_XWAY
+ 	bool "Lantiq XWAY NAND controller"
+-	depends on LANTIQ && SOC_TYPE_XWAY
++	depends on LANTIQ && (SOC_TYPE_XWAY || SOC_GRX500)
+ 	help
+ 	  Enables support for NAND Flash chips on Lantiq XWAY SoCs. NAND is attached
+ 	  to the External Bus Unit (EBU).
+--- a/drivers/mtd/nand/raw/xway_nand.c
++++ b/drivers/mtd/nand/raw/xway_nand.c
+@@ -218,6 +218,8 @@
+ static int xway_nand_probe(struct platform_device *pdev)
+ {
+ 	struct xway_nand_data *data;
++	struct resource *res;
++	bool grx500 = of_machine_is_compatible("lantiq,grx500");
+ 	struct mtd_info *mtd;
+ 	int err;
+ 	u32 cs;
+@@ -229,6 +231,11 @@
+ 			    GFP_KERNEL);
+ 	if (!data)
+ 		return -ENOMEM;
++
++	/* EBU ADDSEL needs the bus address, never the EVA ioremap alias. */
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res || res->start > U32_MAX)
++		return -EINVAL;
+ 
+ 	data->nandaddr = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(data->nandaddr))
+@@ -267,9 +274,10 @@
+ 	 */
+ 	req_mask = (req_mask_ptr ? *req_mask_ptr : 0);
+ 
+-	/* setup the EBU to run in NAND mode on our base addr */
+-	ltq_ebu_w32(CPHYSADDR(data->nandaddr)
+-		    | ADDSEL1_MASK(3) | ADDSEL1_REGEN, EBU_ADDSEL1);
++	/* Vendor GRX500 uses a 32 MiB CS1 window (mask 5), unlike XWAY. */
++	ltq_ebu_w32((u32)res->start |
++		    ADDSEL1_MASK(grx500 ? 5 : 3) | ADDSEL1_REGEN,
++		    EBU_ADDSEL1);
+ 
+ 	ltq_ebu_w32(BUSCON1_SETUP | BUSCON1_BCGEN_RES | BUSCON1_WAITWRC2
+ 		    | BUSCON1_WAITRDC2 | BUSCON1_HOLDC1 | BUSCON1_RECOVC1
+@@ -285,6 +293,9 @@
+ 	 * provide a driver specific default value.
+ 	 */
+ 	data->chip.ecc.engine_type = NAND_ECC_ENGINE_TYPE_SOFT;
++
++	if (grx500)
++		data->chip.options |= NAND_NO_SUBPAGE_WRITE;
+ 
+ 	/* Scan to find existence of the device */
+ 	err = nand_scan(&data->chip, 1);

@@ -1,0 +1,44 @@
+From 74b5c5ce2a2a93a607179e20ef03aeaa946b2a65 Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: CPS: report the GRX500 reset mapping
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/kernel/smp-cps.c
++++ b/arch/mips/kernel/smp-cps.c
+@@ -216,6 +216,28 @@
+ 	/* Detect & record VPE topology */
+ 	nvpes = 0;
+ 	nclusters = mips_cps_numclusters();
++#ifdef CONFIG_SOC_GRX500
++	/* Hypothesis: CM2 BEV overlay and early MMIO translation must both
++	 * survive a DDR reset trampoline. Read configuration before any reset;
++	 * retain the hardware-tested primary-core-only startup restriction.
++	 */
++	pr_info("GRX500 CPS reset-map: GCR=%px CPC=%px vector_pa=%pa reset_pc=%016llx\n",
++		mips_gcr_base, mips_cpc_base, &cps_vec_pa, (unsigned long long)core_entry_reg);
++	for (c = 0; c < mips_cps_numcores(0); c++) {
++		mips_cm_lock_other(0, c, 0, CM_GCR_Cx_OTHER_BLOCK_LOCAL);
++		pr_info("GRX500 CPS reset-map: core=%u reset_base=%08x reset_ext=%08x coherence=%08x\n",
++			c, read_gcr_co_reset_base(), read_gcr_co_reset_ext_base(),
++			read_gcr_co_coherence());
++		if (mips_cpc_present()) {
++			mips_cpc_lock_other(c);
++			pr_info("GRX500 CPS reset-map: core=%u CPC_STAT_CONF=%08x\n",
++				c, read_cpc_co_stat_conf());
++			mips_cpc_unlock_other();
++		}
++		mips_cm_unlock_other();
++	}
++#endif
++
+ 	pr_info("%s topology ", cpu_has_mips_r6 ? "VP" : "VPE");
+ 	for (cl = 0; cl < nclusters; cl++) {
+ 		if (cl > 0)

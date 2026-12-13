@@ -1,0 +1,95 @@
+From 30d5f3dbdf59b3292bfb4ce54bfe7223898bd9aa Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: CPS: start GRX500 secondary CPUs via VMB
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/kernel/smp-cps.c
++++ b/arch/mips/kernel/smp-cps.c
+@@ -40,6 +40,13 @@
+ static phys_addr_t cps_vec_pa;
+ 
+ struct cluster_boot_config *mips_cps_cluster_bootcfg;
++#ifdef CONFIG_SOC_GRX500
++extern bool grx500_vmb_ready(unsigned int cpu);
++extern int grx500_vmb_launch(unsigned int cpu, unsigned long pc,
++                            unsigned long sp, unsigned long gp);
++#endif
++static bool grx500_vmb_enabled;
++
+ 
+ static void power_up_other_cluster(unsigned int cluster)
+ {
+@@ -330,13 +337,15 @@
+ 
+ #ifdef CONFIG_SOC_GRX500
+ 	/* Firmware owns the secondary core until an explicit VMB handoff. */
++	grx500_vmb_enabled = grx500_vmb_ready(2);
+ 	for_each_possible_cpu(c) {
+-		if (cpus_are_siblings(0, c))
++		if (cpus_are_siblings(0, c) || grx500_vmb_enabled)
+ 			continue;
+ 		set_cpu_present(c, false);
+ 		set_cpu_possible(c, false);
+ 	}
+-	pr_info("GRX500 CPS: primary-core-only fallback; reset vectors unused\n");
++	pr_info("GRX500 CPS: %s; reset vectors unused\n",
++		grx500_vmb_enabled ? "core1 VMB handoff enabled" : "primary-core-only fallback");
+ #endif
+ 
+ 	/* Detect whether the CCA is unsuited to multi-core SMP */
+@@ -662,7 +671,8 @@
+ 	unsigned int remote;
+ 	int err;
+ 
+-	if (IS_ENABLED(CONFIG_SOC_GRX500) && !cpus_are_siblings(cpu, 0))
++	if (IS_ENABLED(CONFIG_SOC_GRX500) && !cpus_are_siblings(cpu, 0) &&
++	    !grx500_vmb_enabled)
+ 		return -EPERM;
+ 	if (!mips_cps_cluster_bootcfg ||
+ 	    !mips_cps_cluster_bootcfg[cluster].core_config)
+@@ -681,6 +691,20 @@
+ 
+ 	preempt_disable();
+ 
++#ifdef CONFIG_SOC_GRX500
++	/* Never reset firmware-owned VPEs or use remote_vpe_boot on them. */
++	if (core == 1) {
++		if (cluster != 0 || !grx500_vmb_enabled ||
++		    (cpu != 2 && cpu != 3) || (cpu == 3 && !cpu_online(2)))
++			err = -ENODEV;
++		else
++			err = grx500_vmb_launch(cpu, vpe_cfg->pc,
++					       vpe_cfg->sp, vpe_cfg->gp);
++		preempt_enable();
++		return err;
++	}
++#endif
++
+ 	if (!test_bit(core, cluster_cfg->core_power)) {
+ 		/* Boot a VPE on a powered down core */
+ 		boot_core(cluster, core, vpe_id);
+@@ -730,6 +754,16 @@
+ static void cps_init_secondary(void)
+ {
+ 	int core = cpu_core(&current_cpu_data);
++
++#ifdef CONFIG_SOC_GRX500
++	if (core && grx500_vmb_enabled) {
++		unsigned int cl = cpu_cluster(&current_cpu_data);
++		/* Only the executing Linux secondary marks its core adopted. */
++		bitmap_set(mips_cps_cluster_bootcfg[cl].core_power, core, 1);
++		pr_info("GRX500 VMB adopted: CPU%u core=%d coherence=%08x\n",
++			smp_processor_id(), core, read_gcr_cl_coherence());
++	}
++#endif
+ 
+ 	/* Disable MT - we only want to run 1 TC per VPE */
+ 	if (cpu_has_mipsmt)

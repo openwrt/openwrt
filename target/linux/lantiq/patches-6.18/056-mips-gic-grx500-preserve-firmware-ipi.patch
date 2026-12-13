@@ -1,0 +1,26 @@
+From 6f95f4e5e9fe23d026e3c56c034fb783917f490a Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] irqchip: mips-gic: preserve firmware IPIs on GRX500
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/drivers/irqchip/irq-mips-gic.c
++++ b/drivers/irqchip/irq-mips-gic.c
+@@ -1005,6 +1005,10 @@
+ 	for (cl = 0; cl < nclusters; cl++) {
+ 		if (cl == cpu_cluster(&current_cpu_data)) {
+ 			for (i = 0; i < gic_shared_intrs; i++) {
++				/* Preserve GRX500 firmware IBL/VMB interrupt channels. */
++				if (IS_ENABLED(CONFIG_SOC_GRX500) &&
++				    (i == 20 || i == 21 || i == 85))
++					continue;
+ 				change_gic_pol(i, GIC_POL_ACTIVE_HIGH);
+ 				change_gic_trig(i, GIC_TRIG_LEVEL);
+ 				write_gic_rmask(i);

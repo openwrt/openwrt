@@ -1,0 +1,75 @@
+From 5d189a7720abc590e097a4ec797e46d0d0dd8c94 Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: CPS: keep secondary firmware CPUs offline by default
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/kernel/smp-cps.c
++++ b/arch/mips/kernel/smp-cps.c
+@@ -301,10 +301,21 @@
+ 
+ 	mips_mt_set_cpuoptions();
+ 
+-	if (!core_entry_reg) {
++	if (!core_entry_reg && !IS_ENABLED(CONFIG_SOC_GRX500)) {
+ 		pr_err("core_entry address unsuitable, disabling smp-cps\n");
+ 		goto err_out;
+ 	}
++
++#ifdef CONFIG_SOC_GRX500
++	/* Firmware owns the secondary core until an explicit VMB handoff. */
++	for_each_possible_cpu(c) {
++		if (cpus_are_siblings(0, c))
++			continue;
++		set_cpu_present(c, false);
++		set_cpu_possible(c, false);
++	}
++	pr_info("GRX500 CPS: primary-core-only fallback; reset vectors unused\n");
++#endif
+ 
+ 	/* Detect whether the CCA is unsuited to multi-core SMP */
+ 	cca = read_c0_config() & CONF_CM_CMASK;
+@@ -337,7 +348,8 @@
+ 			(cca_unsuitable && cpu_has_dc_aliases) ? " & " : "",
+ 			cpu_has_dc_aliases ? "dcache aliasing" : "");
+ 
+-	setup_cps_vecs();
++	if (!IS_ENABLED(CONFIG_SOC_GRX500))
++		setup_cps_vecs();
+ 
+ 	/* Allocate cluster boot configuration structs */
+ 	nclusters = mips_cps_numclusters();
+@@ -622,12 +634,22 @@
+ 	unsigned int cluster = cpu_cluster(&cpu_data[cpu]);
+ 	unsigned core = cpu_core(&cpu_data[cpu]);
+ 	unsigned vpe_id = cpu_vpe_id(&cpu_data[cpu]);
+-	struct cluster_boot_config *cluster_cfg =
+-		&mips_cps_cluster_bootcfg[cluster];
+-	struct core_boot_config *core_cfg = &cluster_cfg->core_config[core];
+-	struct vpe_boot_config *vpe_cfg = &core_cfg->vpe_config[vpe_id];
++	struct cluster_boot_config *cluster_cfg;
++	struct core_boot_config *core_cfg;
++	struct vpe_boot_config *vpe_cfg;
+ 	unsigned int remote;
+ 	int err;
++
++	if (IS_ENABLED(CONFIG_SOC_GRX500) && !cpus_are_siblings(cpu, 0))
++		return -EPERM;
++	if (!mips_cps_cluster_bootcfg ||
++	    !mips_cps_cluster_bootcfg[cluster].core_config)
++		return -ENODEV;
++	cluster_cfg = &mips_cps_cluster_bootcfg[cluster];
++	core_cfg = &cluster_cfg->core_config[core];
++	if (!core_cfg->vpe_config)
++		return -ENODEV;
++	vpe_cfg = &core_cfg->vpe_config[vpe_id];
+ 
+ 	vpe_cfg->pc = (unsigned long)&smp_bootstrap;
+ 	vpe_cfg->sp = __KSTK_TOS(idle);

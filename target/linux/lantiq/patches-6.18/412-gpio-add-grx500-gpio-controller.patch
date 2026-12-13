@@ -1,0 +1,40 @@
+From 2914cb98d726cce7cd9ce7dd0aa4aafdba691047 Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] gpio: add the GRX500 controller build option
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/drivers/gpio/Kconfig
++++ b/drivers/gpio/Kconfig
+@@ -482,6 +482,14 @@ config GPIO_MM_LANTIQ
+ 	  (EBU) found on Lantiq SoCs. The GPIOs are output only as they are
+ 	  created by attaching a 16-bit latch to the bus.
+ 
++config GPIO_XRX500
++	bool "Lantiq GRX500 / XRX500 GPIO support"
++	depends on LANTIQ && SOC_GRX500
++	select GPIOLIB_IRQCHIP
++	help
++	  This enables support for the GPIO controller found on the Lantiq
++	  GRX500 / XRX500 SoCs.
++
+ config GPIO_MPC5200
+ 	def_bool y
+ 	depends on PPC_MPC52xx
+--- a/drivers/gpio/Makefile
++++ b/drivers/gpio/Makefile
+@@ -120,6 +120,7 @@ obj-$(CONFIG_GPIO_MLXBF)		+= gpio-mlxbf.
+ obj-$(CONFIG_GPIO_MLXBF2)		+= gpio-mlxbf2.o
+ obj-$(CONFIG_GPIO_MLXBF3)		+= gpio-mlxbf3.o
+ obj-$(CONFIG_GPIO_MM_LANTIQ)		+= gpio-mm-lantiq.o
++obj-$(CONFIG_GPIO_XRX500)		+= gpio-xrx500.o
+ obj-$(CONFIG_GPIO_MOCKUP)		+= gpio-mockup.o
+ obj-$(CONFIG_GPIO_MOXTET)		+= gpio-moxtet.o
+ obj-$(CONFIG_GPIO_MPC5200)		+= gpio-mpc5200.o
