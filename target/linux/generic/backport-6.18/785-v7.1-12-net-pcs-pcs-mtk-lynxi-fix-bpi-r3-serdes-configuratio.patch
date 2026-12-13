@@ -1,6 +1,6 @@
-From 7289d42b8fd17713531c0f7e8ae7653d1f2c6f8f Mon Sep 17 00:00:00 2001
+From 422b5233b607476ac7176bfa2a101b9a103d7653 Mon Sep 17 00:00:00 2001
 From: Frank Wunderlich <frank-w@public-files.de>
-Date: Thu, 9 Apr 2026 15:33:42 +0200
+Date: Tue, 26 May 2026 17:32:38 +0200
 Subject: [PATCH] net: pcs: pcs-mtk-lynxi: fix bpi-r3 serdes configuration
 
 Commit 8871389da151 introduces common pcs dts properties which writes
@@ -11,6 +11,19 @@ compared to before.
 It looks like mt7531 has tx polarity inverted in hardware and set tx-bit
 by default to restore the normal polarity.
 
+The MT7531 datasheet quite clearly states:
+Register 000050EC QPHY_WRAP_CTRL -- QPHY wrapper control
+Reset value: 0x00000501
+
+BIT 1 RX_BIT_POLARITY -- RX bit polarity control
+ 1'b0: normal
+ 1'b1: inverted
+
+BIT 0 TX_BIT_POLARITY -- TX bit polarity control (TX default inversed
+in MT7531)
+ 1'b0: normal
+ 1'b1: inverted
+
 Till this patch the register write was only called when mediatek,pnswap
 property was set which cannot be done for switch because the fw-node param
 was always NULL from switch driver in the mtk_pcs_lynxi_create call.
@@ -19,6 +32,9 @@ Do not configure switch side like it's done before.
 
 Fixes: 8871389da151 ("net: pcs: pcs-mtk-lynxi: deprecate "mediatek,pnswap"")
 Signed-off-by: Frank Wunderlich <frank-w@public-files.de>
+Reviewed-by: Vladimir Oltean <vladimir.oltean@nxp.com>
+Link: https://patch.msgid.link/20260526153239.30194-1-linux@fw-web.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 ---
  drivers/net/pcs/pcs-mtk-lynxi.c | 3 +++
  1 file changed, 3 insertions(+)
