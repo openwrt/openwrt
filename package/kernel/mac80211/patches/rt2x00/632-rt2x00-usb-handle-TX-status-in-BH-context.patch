@@ -1,0 +1,57 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] wifi: rt2x00: usb: handle the TX status in BH context
+
+Every TX status read from the device queues the TX done work on the
+driver's ordered workqueue, which wakes a kworker for each transmitted
+frame.
+
+Queue the work on system_bh_wq instead. The TX done handlers do not
+sleep, and rt2800mmio already processes the TX status in a tasklet.
+
+On an Asus RT-N16 (BCM4716, MIPS 74Kc at 480 MHz) with an RT3070 USB
+stick as an access point, TCP from the router to a client goes from
+21.0/21.1 to 25.7/26.0 Mbit/s (in-boot A/B, median of 3 runs each).
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
+@@ -108,7 +108,7 @@ static bool rt2800usb_tx_sta_fifo_read_c
+ 		if (!kfifo_put(&rt2x00dev->txstatus_fifo, tx_status))
+ 			rt2x00_warn(rt2x00dev, "TX status FIFO overrun\n");
+ 
+-		queue_work(rt2x00dev->workqueue, &rt2x00dev->txdone_work);
++		queue_work(system_bh_wq, &rt2x00dev->txdone_work);
+ 
+ 		/* Reschedule urb to read TX status again instantly */
+ 		return true;
+@@ -116,7 +116,7 @@ static bool rt2800usb_tx_sta_fifo_read_c
+ 
+ 	/* Check if there is any entry that timedout waiting on TX status */
+ 	if (rt2800_txstatus_timeout(rt2x00dev))
+-		queue_work(rt2x00dev->workqueue, &rt2x00dev->txdone_work);
++		queue_work(system_bh_wq, &rt2x00dev->txdone_work);
+ 
+ 	if (rt2800_txstatus_pending(rt2x00dev)) {
+ 		/* Read register after 1 ms */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00usb.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00usb.c
+@@ -290,7 +290,7 @@ static void rt2x00usb_interrupt_txdone(s
+ 	 */
+ 	if (!rt2x00_has_cap_flag(rt2x00dev, REQUIRE_TXSTATUS_FIFO) ||
+ 	    !kfifo_is_empty(&rt2x00dev->txstatus_fifo))
+-		queue_work(rt2x00dev->workqueue, &rt2x00dev->txdone_work);
++		queue_work(system_bh_wq, &rt2x00dev->txdone_work);
+ }
+ 
+ static bool rt2x00usb_kick_tx_entry(struct queue_entry *entry, void *data)
+@@ -518,8 +518,7 @@ void rt2x00usb_flush_queue(struct data_q
+ 			napi_schedule(&rt2x00dev->napi);
+ 			local_bh_enable();
+ 		} else {
+-			queue_work(rt2x00dev->workqueue,
+-				   &rt2x00dev->txdone_work);
++			queue_work(system_bh_wq, &rt2x00dev->txdone_work);
+ 		}
+ 
+ 		/*
