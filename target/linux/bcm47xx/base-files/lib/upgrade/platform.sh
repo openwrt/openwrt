@@ -39,7 +39,6 @@ platform_expected_image() {
 		"Linksys E3200 V1")	echo "cybertan 3200"; return;;
 		"Linksys E4200 V1")	echo "cybertan 4200"; return;;
 		"Linksys WRT300N V1.1")	echo "cybertan EWC2"; return;;
-		"Linksys WRT310N V1")	echo "cybertan 310N"; return;;
 		"Linksys WRT610N V1")	echo "cybertan 610N"; return;;
 		"Linksys WRT610N V2")	echo "cybertan 610N"; return;;
 		"Luxul XAP-310 V1")	echo "lxl XAP-310"; return;;
