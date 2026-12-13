@@ -12,15 +12,15 @@ Add a new MDIO controller driver supporting the RTL838x (maple), RTL839x
 
 Signed-off-by: Sander Vanheule <sander@svanheule.net>
 ---
- drivers/net/mdio/Kconfig                 |  10 ++
+ drivers/net/mdio/Kconfig                 |  11 ++
  drivers/net/mdio/Makefile                |   1 +
- drivers/net/mdio/mdio-realtek-otto-aux.c | 175 +++++++++++++++++++++++
- 3 files changed, 186 insertions(+)
+ drivers/net/mdio/mdio-realtek-otto-aux.c | 191 +++++++++++++++++++++++
+ 3 files changed, 203 insertions(+)
  create mode 100644 drivers/net/mdio/mdio-realtek-otto-aux.c
 
 --- a/drivers/net/mdio/Kconfig
 +++ b/drivers/net/mdio/Kconfig
-@@ -192,6 +192,16 @@ config MDIO_REGMAP
+@@ -192,6 +192,17 @@ config MDIO_REGMAP
  	  regmap. Users willing to use this driver must explicitly select
  	  REGMAP.
  
@@ -31,8 +31,9 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	depends on MFD_SYSCON
 +	select MDIO_DEVRES
 +	help
-+	  This driver supports the auxilairy MDIO bus on RTL838x SoCs. This bus
-+	  is typically used to attach RTL8231 GPIO extenders.
++	  This driver supports the auxiliary MDIO interface on RTL838x, RTL839x,
++	  RTL930x and RTL931x SoCs. It is typically used to attach RTL8231 GPIO
++	  expanders.
 +
  config MDIO_THUNDER
  	tristate "ThunderX SOCs MDIO buses"
@@ -49,7 +50,7 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
  obj-$(CONFIG_MDIO_THUNDER)		+= mdio-thunder.o
 --- /dev/null
 +++ b/drivers/net/mdio/mdio-realtek-otto-aux.c
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,191 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include <linux/mfd/core.h>
@@ -139,6 +140,10 @@ Signed-off-by: Sander Vanheule <sander@svanheule.net>
 +	if (err)
 +		return err;
 +
++	/*
++	 * Use busy-wait polling to avoid scheduler wakeup latency between reads.
++	 * Sleeping polls caused a significant slowdown during repeated MDIO accesses.
++	 */
 +	err = regmap_read_poll_timeout_atomic(ctrl->map, ctrl->info->cmd_reg, cmd,
 +			!(cmd & REALTEK_AUX_MDIO_EXEC), 3, ctrl->info->timeout_us);
 +	if (err)
