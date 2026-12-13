@@ -194,13 +194,6 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 }
 
 /* RTL838x VLAN operations */
-void otto_vlan_838x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL838X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_838x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL838X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
@@ -362,13 +355,6 @@ otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
 }
 
 /* RTL839x VLAN operations */
-void otto_vlan_839x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL839X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_839x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL839X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
@@ -551,13 +537,6 @@ void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool ena
 }
 
 /* RTL930x VLAN operations */
-void otto_vlan_930x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_930x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
@@ -780,13 +759,6 @@ void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbv
 }
 
 /* RTL931x VLAN operations */
-void otto_vlan_931x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_931x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
@@ -964,6 +936,16 @@ void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbv
 				  pvid << 14);
 }
 
+static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
+				     enum igr_filter state)
+{
+	u32 reg = priv->r->vlan_port_igr_fltr + (port / 16) * 4;
+	u32 shift = (port % 16) * 2;
+
+	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
+			  (u32)(state & 0x3) << shift);
+}
+
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 			     bool vlan_filtering,
 			     struct netlink_ext_ack *extack)
@@ -983,17 +965,17 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		 * The Egress filter used 1 bit per state (0: DISABLED, 1: ENABLED)
 		 */
 		if (port != priv->r->cpu_port) {
-			priv->r->vlan_set_igr_filter(priv, port, IGR_DROP);
+			otto_vlan_set_igr_filter(priv, port, IGR_DROP);
 			priv->r->vlan_set_egr_filter(priv, port, EGR_ENABLE);
 		} else {
-			priv->r->vlan_set_igr_filter(priv, port, IGR_TRAP);
+			otto_vlan_set_igr_filter(priv, port, IGR_TRAP);
 			priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
 		}
 
 	} else {
 		/* Disable ingress and egress filtering */
 		if (port != priv->r->cpu_port)
-			priv->r->vlan_set_igr_filter(priv, port, IGR_FORWARD);
+			otto_vlan_set_igr_filter(priv, port, IGR_FORWARD);
 
 		priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
 	}
