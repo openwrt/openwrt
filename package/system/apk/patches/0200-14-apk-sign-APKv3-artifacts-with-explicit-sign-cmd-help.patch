@@ -1,0 +1,454 @@
+From 36598f2eeda7bd62f5e504376d085919c245f9f1 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 12:36:11 +0100
+Subject: [PATCH 14/25] apk: sign APKv3 artifacts with explicit --sign-cmd
+ helpers
+
+--sign-key needs a private PEM in the APK process. Token-backed
+builds and isolated builders need to sign with a key kept by a
+separate process. Let callers pair a local PEM with an executable
+on the command line and mix it with native signers.
+
+Use the upstream v0 message and verify each reply against its PEM
+without making that key trusted for input. Bound replies by the
+native signing buffer so larger signatures such as ML-DSA and
+SLH-DSA fit. Require canonical ECDSA DER for mbedTLS helper keys
+and PEM for mbedTLS native signing. Cancel output on failure and
+stop the batch with the signal status on interruption.
+
+    apk mkpkg -I name:demo -I version:1 -o demo.apk \
+        --sign-cmd keys/signer.pem:./sign-helper
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/adb.c            | 71 ++++++++++++++++++++++++++++++++++++-----
+ libapk/apk_trust.h      | 14 +++++++-
+ libapk/crypto_mbedtls.c | 33 +++++++++++++++++--
+ libapk/libapk.sym       |  1 +
+ libapk/trust.c          | 28 ++++++++++++++--
+ src/apk.c               | 62 +++++++++++++++++++++++++++--------
+ src/app_adbsign.c       |  1 +
+ 7 files changed, 183 insertions(+), 27 deletions(-)
+
+--- a/libapk/adb.c
++++ b/libapk/adb.c
+@@ -14,6 +14,8 @@
+ #include "apk_io.h"
+ #include "apk_io_internal.h"
+ #include "apk_list.h"
++#include "apk_print.h"
++#include "apk_process.h"
+ #include "apk_trust.h"
+ #include "apk_extract.h"
+ 
+@@ -1260,7 +1262,6 @@ static apk_blob_t adb_v0_signed_data(uin
+ {
+ 	apk_blob_t to = APK_BLOB_PTR_LEN((char *) buf, ADB_V0_SIGNED_MAX);
+ 
+-	/* it is imporant to normalize this before including it in the digest */
+ 	schema = htole32(schema);
+ 	apk_blob_push_blob(&to, APK_BLOB_STRUCT(schema));
+ 	apk_blob_push_blob(&to, APK_BLOB_PTR_LEN((char *) sig0, sizeof *sig0));
+@@ -1268,40 +1269,94 @@ static apk_blob_t adb_v0_signed_data(uin
+ 	return apk_blob_pushed(APK_BLOB_PTR_LEN((char *) buf, ADB_V0_SIGNED_MAX), to);
+ }
+ 
++static const char *adb_sign_helper(struct apk_trust *trust, struct apk_signer *signer,
++	apk_blob_t message, struct adb_sign_v0 *sig, size_t *siglen)
++{
++	static char *const hashes[] = {
++		[APK_DIGEST_SHA512] = "SHA512",
++	};
++	unsigned int alg = sig->hdr.hash_alg;
++	char version[4];
++	apk_blob_t output = APK_BLOB_PTR_LEN((char *) sig->sig, *siglen);
++	int cancel_signal;
++	ssize_t n;
++
++	if (alg >= ARRAY_SIZE(hashes) || !hashes[alg]) return "unsupported helper digest";
++
++	char *argv[] = { signer->helper, version, hashes[alg], signer->tkey.filename, NULL };
++	snprintf(version, sizeof version, "%u", sig->hdr.sign_ver);
++	n = apk_process_run_blob(argv[0], argv, message, output, 0, &cancel_signal);
++	if (cancel_signal) trust->signing_signal = cancel_signal;
++
++	switch (n) {
++	case -ENOEXEC:		return "helper launch failed";
++	case -EOVERFLOW:	return "helper signature too large";
++	case -ETIMEDOUT:	return "helper timed out";
++	case -ECANCELED:	return "helper cancelled";
++	case -ECHILD:		return "helper exited unsuccessfully";
++	case 0:			return "empty helper signature";
++	}
++	if (n < 0) return "helper I/O failed";
++	if (apk_verify_msg(&trust->dctx, &signer->tkey.key, APK_DIGEST_SHA512, message,
++			   APK_BLOB_PTR_LEN((char *) sig->sig, n)) != 0)
++		return "helper signature verification failed";
++	*siglen = n;
++	return NULL;
++}
++
+ int adb_trust_write_signatures(struct apk_trust *trust, struct adb *db, struct adb_verify_ctx *vfy, struct apk_ostream *os)
+ {
+ 	union {
+-		struct adb_sign_hdr hdr;
+ 		struct adb_sign_v0 v0;
+ 		unsigned char buf[ADB_MAX_SIGNATURE_LEN];
+ 	} sig;
+ 	struct apk_trust_key *tkey;
++	struct apk_out *out = NULL;
+ 	uint8_t msgbuf[ADB_V0_SIGNED_MAX];
+-	apk_blob_t md;
++	apk_blob_t md, message;
++	const char *error;
++	unsigned int signer_num = 0;
+ 	size_t siglen;
+ 	int r;
+ 
+ 	if (list_empty(&trust->private_key_list)) return 0;
++	if (trust->cli_signers)
++		out = list_entry(trust->private_key_list.next, struct apk_signer, tkey.key_node)->out;
+ 	if (!vfy) {
+ 		vfy = alloca(sizeof *vfy);
+ 		memset(vfy, 0, sizeof *vfy);
+ 	}
+ 
+ 	r = adb_digest_adb(vfy, APK_DIGEST_SHA512, db->adb, &md);
+-	if (r) return apk_ostream_cancel(os, r);
++	if (r) {
++		if (out) apk_err(out, "Failed to digest ADB metadata for signing");
++		return apk_ostream_cancel(os, r);
++	}
+ 
+ 	list_for_each_entry(tkey, &trust->private_key_list, key_node) {
++		struct apk_signer *signer = trust->cli_signers ? container_of(tkey, struct apk_signer, tkey) : NULL;
++
++		signer_num++;
+ 		sig.v0 = (struct adb_sign_v0) {
+ 			.hdr.sign_ver = 0,
+ 			.hdr.hash_alg = APK_DIGEST_SHA512,
+ 		};
+ 		memcpy(sig.v0.id, tkey->key.id, sizeof(sig.v0.id));
+ 
++		message = adb_v0_signed_data(msgbuf, db->schema, &sig.v0, md);
+ 		siglen = sizeof sig.buf - sizeof sig.v0;
+-
+-		r = apk_sign_msg(&trust->dctx, &tkey->key, APK_DIGEST_SHA512,
+-			adb_v0_signed_data(msgbuf, db->schema, &sig.v0, md), sig.v0.sig, &siglen);
+-		if (r != 0) return apk_ostream_cancel(os, r);
++		if (signer && signer->helper[0]) {
++			error = adb_sign_helper(trust, signer, message, &sig.v0, &siglen);
++		} else if ((r = apk_sign_msg(&trust->dctx, &tkey->key, APK_DIGEST_SHA512,
++					     message, sig.v0.sig, &siglen)) != 0) {
++			error = "native signing failed";
++		} else {
++			error = NULL;
++		}
++		if (error) {
++			if (out) apk_err(out, "Signer %u: %s", signer_num, error);
++			return apk_ostream_cancel(os, r ?: -APKE_SIGNATURE_GEN_FAILURE);
++		}
+ 
+ 		r = adb_c_block(os, ADB_BLOCK_SIG, APK_BLOB_PTR_LEN((char*) &sig, sizeof(sig.v0) + siglen));
+ 		if (r < 0) return apk_ostream_cancel(os, r);
+--- a/libapk/apk_trust.h
++++ b/libapk/apk_trust.h
+@@ -14,7 +14,6 @@ struct apk_trust_key {
+ 	struct list_head key_node;
+ 	struct apk_pkey key;
+ 	char *filename;
+-
+ };
+ 
+ struct apk_trust {
+@@ -22,10 +21,23 @@ struct apk_trust {
+ 	struct list_head trusted_key_list;
+ 	struct list_head private_key_list;
+ 	unsigned int allow_untrusted : 1;
++	unsigned int cli_signers : 1;
++	unsigned int signing_signal : 8;
++};
++
++/**
++ * When cli_signers is set, each key in private_key_list is embedded in
++ * a struct apk_signer
++ */
++struct apk_signer {
++	struct apk_trust_key tkey;
++	struct apk_out *out;
++	char helper[];
+ };
+ 
+ void apk_trust_init(struct apk_trust *trust);
+ void apk_trust_free(struct apk_trust *trust);
++int apk_trust_add_signer(struct apk_trust *trust, struct apk_out *out, const char *filename, const char *helper);
+ struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, enum apk_pkey_type type);
+ void apk_trust_free_key(struct apk_trust_key *key);
+ struct apk_pkey *apk_trust_key_by_name(struct apk_trust *trust, apk_blob_t filename);
+--- a/libapk/crypto_mbedtls.c
++++ b/libapk/crypto_mbedtls.c
+@@ -12,6 +12,8 @@
+ #include <unistd.h>
+ 
+ #include <mbedtls/platform.h>
++#include <mbedtls/asn1.h>
++#include <mbedtls/bignum.h>
+ #include <mbedtls/md.h>
+ #include <mbedtls/pk.h>
+ 
+@@ -30,6 +32,7 @@ struct apk_mbed_digest {
+ 
+ struct apk_mbed_pkey {
+ 	mbedtls_pk_context pk;
++	bool check_ecdsa_der;
+ };
+ 
+ static struct apk_mbed_digest *mbed_digest(struct apk_digest_ctx *dctx) { return dctx->priv; };
+@@ -256,7 +259,7 @@ int apk_pkey_load(struct apk_pkey *pkey,
+ 	if (strstr(blob.ptr, "-----BEGIN ") != NULL) ++blen;
+ 
+ 	const unsigned char *buf = (const unsigned char *) blob.ptr;
+-	if (type == APK_PKEY_ANY_PEM && blen == blob.len) {
++	if (type != APK_PKEY_PUBLIC && blen == blob.len) {
+ 		ret = -APKE_CRYPTO_KEY_FORMAT;
+ 	} else if (type == APK_PKEY_PRIVATE) {
+ 		ret = apk_mbedtls_parse_privkey(pkey, buf, blen);
+@@ -283,6 +286,7 @@ int apk_pkey_load(struct apk_pkey *pkey,
+ 		return -APKE_CRYPTO_ERROR;
+ 	}
+ 
++	mp->check_ecdsa_der = type == APK_PKEY_ANY_PEM && mbedtls_pk_can_do(&mp->pk, MBEDTLS_PK_ECDSA);
+ 	return 0;
+ }
+ 
+@@ -295,12 +299,35 @@ int apk_sign_msg(struct apk_digest_ctx *
+ 	return 0;
+ }
+ 
++/* Check for non-minimal lengths and integers accepted by mbedtls_pk_verify */
++static bool ecdsa_der_signature(unsigned char *p, size_t len)
++{
++	unsigned char *start = p, *end = p + len;
++	size_t n;
++
++	/* Even for P-521 only the sequence may need an extra length byte */
++	if (mbedtls_asn1_get_tag(&p, end, &n, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) ||
++	    p + n != end || n > 255 || p - start != 2 + (n >= 128))
++		return false;
++	for (int i = 0; i < 2; i++) {
++		start = p;
++		if (mbedtls_asn1_get_tag(&p, end, &n, MBEDTLS_ASN1_INTEGER) ||
++		    p - start != 2 || !n || (p[0] & 0x80) ||
++		    (p[0] == 0 && (n == 1 || !(p[1] & 0x80))))
++			return false;
++		p += n;
++	}
++	return p == end;
++}
++
+ int apk_verify_msg(struct apk_digest_ctx *dctx, struct apk_pkey *pkey, uint8_t alg, apk_blob_t msg, apk_blob_t sig)
+ {
+ 	struct apk_digest dig;
+ 
+ 	if (apk_digest_calc(&dig, alg, msg.ptr, msg.len) != 0) return -APKE_CRYPTO_ERROR;
+-	if (mbedtls_pk_verify(&mbed_pkey(pkey)->pk, apk_digest_alg_to_mbedtls_type(alg),
++	struct apk_mbed_pkey *mp = mbed_pkey(pkey);
++	if ((mp->check_ecdsa_der && !ecdsa_der_signature((unsigned char *) sig.ptr, sig.len)) ||
++	    mbedtls_pk_verify(&mp->pk, apk_digest_alg_to_mbedtls_type(alg),
+ 			      dig.data, dig.len, (const unsigned char *) sig.ptr, sig.len))
+ 		return -APKE_SIGNATURE_INVALID;
+ 	return 0;
+@@ -372,7 +399,7 @@ int apk_verify(struct apk_digest_ctx *dc
+ 	}
+ 	if (mbedtls_pk_verify(&mbed_pkey(md->sigver_key)->pk,
+ 			      apk_digest_alg_to_mbedtls_type(dctx->alg),
+-			      (const unsigned char *)&dig.data, dig.len, sig, len))
++			      dig.data, dig.len, sig, len))
+ 		r = -APKE_SIGNATURE_INVALID;
+ 
+ final:
+--- a/libapk/libapk.sym
++++ b/libapk/libapk.sym
+@@ -250,6 +250,7 @@ global:
+ 	apk_solver_solve;
+ 	apk_stream_copy;
+ 	apk_string_array_qsort;
++	apk_trust_add_signer;
+ 	apk_trust_free;
+ 	apk_trust_free_key;
+ 	apk_trust_init;
+--- a/libapk/trust.c
++++ b/libapk/trust.c
+@@ -10,12 +10,12 @@ void apk_trust_free_key(struct apk_trust
+ 	free(key);
+ }
+ 
+-struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, enum apk_pkey_type type)
++static struct apk_trust_key *load_key(int dirfd, const char *filename, enum apk_pkey_type type, size_t size)
+ {
+ 	struct apk_trust_key *key;
+ 	int r;
+ 
+-	key = calloc(1, sizeof *key);
++	key = calloc(1, size);
+ 	if (!key) return ERR_PTR(-ENOMEM);
+ 
+ 	r = apk_pkey_load(&key->key, dirfd, filename, type);
+@@ -33,6 +33,30 @@ struct apk_trust_key *apk_trust_load_key
+ 	return key;
+ }
+ 
++struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, enum apk_pkey_type type)
++{
++	return load_key(dirfd, filename, type, sizeof(struct apk_trust_key));
++}
++
++int apk_trust_add_signer(struct apk_trust *trust, struct apk_out *out, const char *filename, const char *helper)
++{
++	size_t len = helper ? strlen(helper) : 0;
++	struct apk_trust_key *key;
++	struct apk_signer *signer;
++
++	if (helper && !len) return -EINVAL;
++	if (!trust->cli_signers && !list_empty(&trust->private_key_list)) return -EINVAL;
++	key = load_key(AT_FDCWD, filename, helper ? APK_PKEY_ANY_PEM : APK_PKEY_PRIVATE, sizeof *signer + len + 1);
++	if (IS_ERR(key)) return PTR_ERR(key);
++
++	signer = container_of(key, struct apk_signer, tkey);
++	signer->out = out;
++	if (helper) memcpy(signer->helper, helper, len + 1);
++	trust->cli_signers = 1;
++	list_add_tail(&key->key_node, &trust->private_key_list);
++	return 0;
++}
++
+ void apk_trust_init(struct apk_trust *trust)
+ {
+ 	*trust = (struct apk_trust){};
+--- a/src/apk.c
++++ b/src/apk.c
+@@ -287,6 +287,7 @@ static int optgroup_commit_parse(struct
+ 
+ #define GENERATION_OPTIONS(OPT) \
+ 	OPT(OPT_GENERATION_compression,	APK_OPT_ARG APK_OPT_SH("c") "compression") \
++	OPT(OPT_GENERATION_sign_cmd,	APK_OPT_ARG "sign-cmd") \
+ 	OPT(OPT_GENERATION_sign_key,	APK_OPT_ARG "sign-key")
+ 
+ APK_OPTIONS(optgroup_generation_desc, GENERATION_OPTIONS);
+@@ -295,21 +296,29 @@ int optgroup_generation_parse(struct apk
+ {
+ 	struct apk_trust *trust = &ac->trust;
+ 	struct apk_out *out = &ac->out;
+-	struct apk_trust_key *key;
++	apk_blob_t filename, helper = APK_BLOB_NULL;
++	struct stat st;
++	int r;
+ 
+ 	switch (optch) {
+ 	case OPT_GENERATION_compression:
+ 		if (adb_parse_compression(optarg, &ac->compspec) != 0)
+ 			return -EINVAL;
+ 		break;
+-	case OPT_GENERATION_sign_key:
+-		key = apk_trust_load_key(AT_FDCWD, optarg, APK_PKEY_PRIVATE);
+-		if (IS_ERR(key)) {
+-			apk_err(out, "Failed to load signing key: %s", apk_error_str(PTR_ERR(key)));
+-			return PTR_ERR(key);
++	case OPT_GENERATION_sign_cmd:
++		if (!apk_blob_split(APK_BLOB_STR(optarg), APK_BLOB_STRLIT(":"), &filename, &helper) ||
++		    !filename.len || !helper.len)
++			return -EINVAL;
++		if (stat(helper.ptr, &st) < 0 || !S_ISREG(st.st_mode) || access(helper.ptr, X_OK) < 0) {
++			apk_err(out, "Signing helper is not an executable file");
++			return -EACCES;
+ 		}
+-		list_add_tail(&key->key_node, &trust->private_key_list);
+-		break;
++		optarg = apk_balloc_cstr(&ac->ba, filename);
++		/* fallthrough */
++	case OPT_GENERATION_sign_key:
++		r = apk_trust_add_signer(trust, out, optarg, helper.ptr);
++		if (r) apk_err(out, "Failed to load signing key: %s", apk_error_str(r));
++		return r;
+ 	default:
+ 		return -ENOTSUP;
+ 	}
+@@ -639,6 +648,20 @@ static int opt_parse_argv(struct opt_par
+ 	return 0;
+ }
+ 
++/* Keep key and helper paths out of errors for malformed config lines */
++static apk_blob_t config_signing_option(apk_blob_t line)
++{
++	while (line.len && (isspace((unsigned char)*line.ptr) || *line.ptr == '-'))
++		line.ptr++, line.len--;
++	for (long i = 0; i < line.len; i++) {
++		if (line.ptr[i] == '=' || isspace((unsigned char)line.ptr[i])) {
++			line.len = i;
++			break;
++		}
++	}
++	return apk_option_is_signing(line) ? line : APK_BLOB_NULL;
++}
++
+ static int load_config(struct apk_ctx *ac)
+ {
+ 	struct apk_out *out = &ac->out;
+@@ -660,8 +683,19 @@ static int load_config(struct apk_ctx *a
+ 			m.value = apk_balloc_cstr(&ac->ba, value);
+ 			m.value_explicit = true;
+ 		}
+-		if (m.key.len == 0) continue;
+-		r = opt_match(&m);
++		r = m.key.len ? opt_match(&m) : OPT_MATCH_INVALID;
++		if (r == OPT_MATCH_INVALID) {
++			apk_blob_t name = config_signing_option(line);
++			if (name.len) m.key = name;
++			if (!m.key.len) continue;
++		}
++		/* Only command line options may select a signing helper */
++		if ((m.func == optgroup_generation_parse && m.optid == OPT_GENERATION_sign_cmd) ||
++		    (applet && applet->optgroup_generation && apk_option_is_sign_cmd(m.key))) {
++			apk_err(out, "config: sign-cmd is only allowed on the command line");
++			apk_istream_close(is);
++			return 1;
++		}
+ 		if (r == OPT_MATCH_AMBIGUOUS) r = OPT_MATCH_INVALID;
+ 		if (r == OPT_MATCH_EXACT) r = m.func(ac, m.optid, m.optarg);
+ 		if (r != 0 && apk_out_verbosity(out) >= 0) opt_print_error(r, APK_OUT_WARNING, "config", &m, out);
+@@ -700,7 +734,9 @@ static int parse_options(int argc, char
+ 		if (applet->context_size) applet_ctx = calloc(1, applet->context_size);
+ 		if (applet->parse) applet->parse(applet_ctx, &ctx, APK_OPTIONS_INIT, NULL);
+ 	}
+-	load_config(ac);
++	/* Ignore errors opening or reading the optional config file */
++	r = load_config(ac);
++	if (r > 0) return r;
+ 
+ 	for (struct opt_parse_state st = opt_parse_init(argc, argv, true); opt_parse_ok(&st); opt_parse_next(&st)) {
+ 		r = opt_parse_argv(&st, &m, ac);
+@@ -812,12 +848,12 @@ int main(int argc, char **argv)
+ 
+ err:
+ 	if (r == -ESHUTDOWN) r = 0;
++	if (r < 0 || r > 99) r = 99;
++	if (ctx.trust.signing_signal) r = 128 + ctx.trust.signing_signal;
+ 	if (applet_ctx) free(applet_ctx);
+ 
+ 	apk_ctx_free(&ctx);
+ 	apk_string_array_free(&args);
+ 
+-	if (r < 0) r = 250;
+-	if (r > 99) r = 99;
+ 	return r;
+ }
+--- a/src/app_adbsign.c
++++ b/src/app_adbsign.c
+@@ -144,6 +144,7 @@ static int adbsign_main(void *pctx, stru
+ 		if (r) {
+ 			apk_err(out, "%s: %s", arg, apk_error_str(r));
+ 			errors++;
++			if (ac->trust.signing_signal) break;
+ 		}
+ 	}
+ 

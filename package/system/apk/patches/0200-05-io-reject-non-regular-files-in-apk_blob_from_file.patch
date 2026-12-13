@@ -1,0 +1,48 @@
+From 8c57b53696867920d3cf5917bcf02f316be9e8d2 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:35 +0100
+Subject: [PATCH 05/25] io: reject non-regular files in apk_blob_from_file()
+
+Open files in nonblocking mode and check the opened descriptor before
+reading. This rejects directories, devices, and FIFOs for every caller
+and lets a FIFO without a writer fail immediately.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/io.c         | 6 +++++-
+ test/unit/io_test.c | 7 +++++++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+--- a/libapk/io.c
++++ b/libapk/io.c
+@@ -760,9 +760,13 @@ int apk_blob_from_file(int atfd, const c
+ 
+ 	if (atfd_error(atfd)) return atfd;
+ 
+-	fd = openat(atfd, file, O_RDONLY | O_CLOEXEC);
++	fd = openat(atfd, file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+ 	if (fd < 0) goto err;
+ 	if (fstat(fd, &st) < 0) goto err_fd;
++	if (!S_ISREG(st.st_mode)) {
++		close(fd);
++		return -APKE_FORMAT_INVALID;
++	}
+ 	if ((uint64_t) st.st_size > max) {
+ 		close(fd);
+ 		return -E2BIG;
+--- a/test/unit/io_test.c
++++ b/test/unit/io_test.c
+@@ -121,6 +121,13 @@ APK_TEST(io_foreach_config_file) {
+ 	assert_int_equal(0, apk_dir_foreach_config_file(MOCKFD, assert_path_entry, NULL, apk_filename_is_hidden, "a", "b", NULL));
+ }
+ 
++APK_TEST(io_blob_from_file_rejects_nonregular) {
++	apk_blob_t blob;
++
++	assert_int_equal(apk_blob_from_file(AT_FDCWD, ".", APK_IO_ALL, &blob), -APKE_FORMAT_INVALID);
++	assert_int_equal(apk_blob_from_file(AT_FDCWD, "/dev/null", APK_IO_ALL, &blob), -APKE_FORMAT_INVALID);
++}
++
+ APK_TEST(io_istream_align) {
+ 	struct apk_istream *is = apk_istream_from_file(AT_FDCWD, "/dev/zero");
+ 	struct apk_segment_istream seg;

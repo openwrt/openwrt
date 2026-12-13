@@ -1,0 +1,421 @@
+From 59656be0bb9f9601a182f2222ba23adb1db2749e Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:51 +0100
+Subject: [PATCH 20/25] test: exercise the PKCS#11 signing helper with SoftHSM
+
+Use disposable tokens to check object selection, package and index
+signing, key loading and recovery. Add the shared scenario dispatcher
+and register each SoftHSM case in Meson.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/meson.build         |  20 ++-
+ test/testlib.sh          |  18 ++
+ test/user/hsm-signing.sh | 344 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 378 insertions(+), 4 deletions(-)
+ create mode 100755 test/user/hsm-signing.sh
+
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -60,11 +60,23 @@ if enum_sh.found() and solver_sh.found()
+ 	]
+ 
+ 	foreach t : run_command(enum_sh, 'shell', check: true).stdout().strip().split(' ')
+-		suites = [ 'shell' ]
+-		if t in sign_cmd_tests
+-			suites += [ 'sign-cmd' ]
++		if t == 'user/hsm-signing.sh'
++			suite = 'hsm'
++			foreach scenario : run_command(cur_dir / t, '--list', check: true).stdout().strip().split(' ')
++				test(suite + '/' + scenario, files(cur_dir / t),
++					suite: [ 'shell', suite ],
++					args: [ scenario ],
++					depends: apk_exe,
++					env: env,
++					priority: 100)
++			endforeach
++		else
++			suites = [ 'shell' ]
++			if t in sign_cmd_tests
++				suites += [ 'sign-cmd' ]
++			endif
++			test(t, files(cur_dir / t), suite: suites, depends: apk_exe, env: env, priority: 100)
+ 		endif
+-		test(t, files(cur_dir / t), suite: suites, depends: apk_exe, env: env, priority: 100)
+ 	endforeach
+ 
+ 	foreach t : run_command(enum_sh, 'solver', check: true).stdout().strip().split(' ')
+--- a/test/testlib.sh
++++ b/test/testlib.sh
+@@ -40,6 +40,24 @@ open(dst, "wb").write(data.replace(old,
+ EOF
+ }
+ 
++select_scenario() {
++	local suite="$1" scenarios="$2" scenario status=0
++	shift 2
++	for scenario in $scenarios; do
++		if [ "$#" -gt 0 ]; then
++			[ "$#" = 1 ] && [ "$1" = "$scenario" ] && return 0
++			continue
++		fi
++		echo "Running $suite/$scenario"
++		"$0" "$scenario" || case $? in
++		77) status=77 ;;
++		*) exit 1 ;;
++		esac
++	done
++	[ "$#" = 0 ] || assert "expected one $suite scenario"
++	exit "$status"
++}
++
+ glob_one() {
+ 	# shellcheck disable=SC2048 # argument is wildcard needing expansion
+ 	for a in $*; do
+--- /dev/null
++++ b/test/user/hsm-signing.sh
+@@ -0,0 +1,344 @@
++#!/bin/sh
++
++set +x
++
++scenarios="helper packages multiple-keys indexes key-loading recovery"
++if [ "$1" = --list ]; then
++	echo "$scenarios"
++	exit 0
++fi
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++. "$TESTDIR"/sign-cmd-common.sh
++
++pkcs11() {
++	SOFTHSM2_CONF="$PWD/softhsm.conf" TOKEN_PIN="$(cat "$pin_file")" \
++		pkcs11-tool --module "$module" --token-label "$token" --login --pin env:TOKEN_PIN "$@" ||
++		assert "SoftHSM key setup failed: $1" >&2
++}
++
++generate_token_key() {
++	local id="$1" keys="$2"
++
++	pkcs11 --keypairgen --key-type rsa:2048 --usage-sign --id "$id" --label signing > /dev/null
++	pkcs11 --list-objects --type privkey --id "$id" > attributes
++	grep -Eiq 'label:[[:space:]]+signing[[:space:]]*$' attributes || assert "unexpected token key label"
++	grep -Eq 'Access:.*[[:space:]]local(,|$)' attributes || assert "token key $id was not generated locally"
++	grep -q 'Access:.*never extractable' attributes || assert "token key $id may be extractable"
++	grep -Eq 'Usage:.*[[:space:]]sign(,|$)' attributes || assert "token key $id cannot sign"
++
++	mkdir "$keys"
++	pkcs11 --read-object --type pubkey --id "$id" --output-file public.der
++	openssl pkey -pubin -inform DER -in public.der -out "$keys"/public.pem || assert "public key export failed"
++}
++
++generate_pem_key() {
++	mkdir "$1-keys"
++	openssl genrsa -out "$1.pem" 2048 || assert "PEM key generation failed"
++	openssl pkey -in "$1.pem" -pubout -out "$1-keys/public.pem" || assert "PEM public key export failed"
++}
++
++make_unsigned_package() {
++	mkdir files
++	printf data > files/message
++	$APK mkpkg -I name:unsigned -I version:1 -F files -o unsigned.apk
++}
++
++make_pem_package() {
++	generate_pem_key pem
++	mkdir both
++	cp pem-keys/public.pem both/pem.pem
++	cp hsm-keys/public.pem both/hsm.pem
++	pem_id=$(key_id pem-keys/public.pem)
++	$APK mkpkg --sign-key pem.pem -I name:pem -I version:1 -F files -o pem.apk
++}
++
++check_mixed() {
++	check_signatures "$PWD/both" "$1" "$pem_id" "$hsm_id"
++	verify_ok "$PWD/pem-keys" "$1"
++	verify_ok "$PWD/hsm-keys" "$1"
++}
++
++with_token() {
++	SOFTHSM2_CONF="$PWD/softhsm.conf" APK_PKCS11_MODULE="$module" APK_PKCS11_TOKEN="$token" \
++		APK_PKCS11_ID="$object_id" APK_PKCS11_PIN_FILE="$pin_file" "$@"
++}
++
++sign() {
++	# shellcheck disable=SC2086 # APK includes --root and its argument
++	with_token $APK "$@"
++}
++
++expect_failure() {
++	local name="$1" expected="$2" reason="$3" status=0
++	shift 3
++
++	"$@" < /dev/null > stdout 2> stderr || status=$?
++	[ "$status" = "$expected" ] || assert "$name: expected exit $expected, got $status"
++	[ ! -s stdout ] || assert "$name: published stdout on failure"
++	grep -Fq "$reason" stderr || assert "$name: wrong failure stage"
++	if grep -Fiq -e 'apk-test' -e 'wrong-test-pin' -f pin stderr; then
++		assert "$name: leaked token label or PIN"
++	fi
++	[ -z "$(find . -name '*.tmp*' -print)" ] || assert "$name: left temporary output"
++}
++
++check_lookup_failure() {
++	cp unsigned.apk lookup.apk
++	# shellcheck disable=SC2086 # APK includes --root and its argument
++	expect_failure "$1" 1 "helper exited unsuccessfully" with_token env "$2" $APK \
++		adbsign --allow-untrusted --sign-cmd "$signer" lookup.apk
++	cmp unsigned.apk lookup.apk || assert "$1: changed input"
++	sign adbsign --allow-untrusted --sign-cmd "$signer" lookup.apk
++	check_signatures "$PWD/hsm-keys" lookup.apk "$hsm_id"
++	verify_ok "$PWD/hsm-keys" lookup.apk
++}
++
++# Use a fresh token and APK root for each scenario
++select_scenario hsm "$scenarios" "$@"
++
++umask 077
++helper="$TESTDIR/../scripts/apk-sign-pkcs11"
++[ -x "$helper" ] || assert "missing executable apk-sign-pkcs11"
++if [ "$1" = helper ]; then
++	setup_tmp
++	# Record arguments without loading the PKCS#11 module
++	cat <<'EOF' > pkcs11-tool
++#!/bin/sh
++printf '%s\n' "$@" >> args
++[ "$TOKEN_PIN" = "$(cat 'pin file')" ] || exit 1
++cat
++exit 42
++EOF
++	chmod +x pkcs11-tool
++	export PATH="$PWD:$PATH" TOKEN_PIN=ignored
++	export APK_PKCS11_MODULE="test module" APK_PKCS11_TOKEN="test token"
++	export APK_PKCS11_ID=00fA APK_PKCS11_PIN_FILE="pin file"
++	echo sentinel-pin > "pin file"
++	touch empty
++
++	reject() {
++		local status=0
++		"$helper" "$@" < /dev/null > output 2> errors || status=$?
++		[ "$status" = 1 ] || [ "$status" = 2 ] || assert "invalid request returned $status"
++		[ ! -e args ] && [ ! -s output ] || assert "invalid request reached the tool or wrote output"
++		if grep -Fqf "pin file" errors; then
++			assert "leaked PIN"
++		fi
++	}
++	reject
++	reject 0
++	reject 0 SHA512
++	reject 0 SHA512 ""
++	reject 0 SHA512 key extra
++	reject 1 SHA512 key
++	reject 0 SHA256 key
++	reject 0 sha512 key
++	APK_PKCS11_MODULE="" reject 0 SHA512 key
++	APK_PKCS11_TOKEN="" reject 0 SHA512 key
++	for id in "" 0 00f 0x01 00:fa '00 fa' gg; do
++		APK_PKCS11_ID="$id" reject 0 SHA512 key
++	done
++	for file in "" missing empty .; do
++		APK_PKCS11_PIN_FILE="$file" reject 0 SHA512 key
++	done
++
++	printf '\000\377\n\000' > message
++	printf '%s\n' --module "test module" --token-label "test token" --id 00fA \
++		--login --pin env:TOKEN_PIN --sign --mechanism SHA512-RSA-PKCS > expected
++	status=0
++	sh -x "$helper" 0 SHA512 "key file" < message > output 2> errors || status=$?
++	[ "$status" = 42 ] || assert "lost tool status or supplied the wrong PIN"
++	if grep -Fqf "pin file" errors args; then
++		assert "leaked PIN"
++	fi
++	cmp expected args
++	cmp message output
++	exit 0
++fi
++
++require_programs openssl softhsm2-util pkcs11-tool
++if [ "$1" = indexes ]; then
++	require_programs tar gzip
++fi
++module=$(glob_one '/usr/lib*/softhsm/libsofthsm2.so' '/usr/lib*/libsofthsm2.so' \
++	'/usr/lib/*/softhsm/libsofthsm2.so' '/usr/lib*/pkcs11/libsofthsm2.so') ||
++	skip_test "missing SoftHSM module"
++
++setup_apkroot
++
++# Keep the token configuration local to the signer
++unset SOFTHSM2_CONF APK_PKCS11_MODULE APK_PKCS11_TOKEN APK_PKCS11_ID APK_PKCS11_PIN_FILE TOKEN_PIN
++mkdir tokens modules
++export LC_ALL=C APK_CONFIG=/dev/null OPENSSL_CONF=/dev/null OPENSSL_MODULES="$PWD/modules"
++echo "directories.tokendir = $PWD/tokens" > softhsm.conf
++openssl rand -hex 8 > pin || assert "failed to generate PIN"
++token=apk-test
++pin_file="$PWD/pin"
++object_id=00fa
++signer="hsm-keys/public.pem:$helper"
++
++# Keep both PINs off the command line
++(
++	export SOFTHSM2_CONF="$PWD/softhsm.conf"
++	SO_PIN=$(openssl rand -hex 8) || assert "failed to generate SO PIN"
++	export SO_PIN
++	pkcs11-tool --module "$module" --slot-index 0 --init-token --label "$token" --so-pin env:SO_PIN ||
++		assert "SoftHSM token initialization failed"
++	TOKEN_PIN="$(cat pin)" pkcs11-tool --module "$module" --token-label "$token" \
++		--login --login-type so --so-pin env:SO_PIN --init-pin --pin env:TOKEN_PIN ||
++		assert "SoftHSM PIN initialization failed"
++	softhsm2-util --module "$module" --show-slots > slots || assert "failed to list SoftHSM slots"
++	grep -Eq "Label:[[:space:]]+${token}[[:space:]]*$" slots || assert "missing initialized SoftHSM token"
++)
++generate_token_key "$object_id" hsm-keys
++hsm_id=$(key_id hsm-keys/public.pem)
++
++case "$1" in
++packages)
++	generate_pem_key unrelated
++	mkdir empty
++
++	# Verify the raw RSA signature with OpenSSL
++	dd if=/dev/zero of=message bs=86 count=1 2> /dev/null
++	with_token "$helper" 0 SHA512 hsm-keys/public.pem < message > signature || assert "direct signing failed"
++	[ "$(wc -c < signature)" -eq 256 ] || assert "unexpected RSA signature length"
++	openssl dgst -sha512 -verify hsm-keys/public.pem -signature signature message
++
++	# Check trust for a package without a payload
++	sign mkpkg --sign-cmd "$signer" -I name:meta -I version:1 -o meta.apk
++	check_signatures "$PWD/hsm-keys" meta.apk "$hsm_id"
++	verify_ok "$PWD"/hsm-keys meta.apk
++	verify_rejected "$PWD"/unrelated-keys meta.apk
++	verify_rejected "$PWD"/empty meta.apk
++
++	mkdir files
++	for name in one two; do
++		echo "$name" > files/message
++		$APK mkpkg -I "name:$name" -I version:1 -F files -o "$name.apk"
++		verify_rejected "$PWD"/hsm-keys "$name.apk"
++	done
++	sign adbsign --allow-untrusted --sign-cmd "$signer" one.apk two.apk
++	for file in one.apk two.apk; do
++		check_signatures "$PWD/hsm-keys" "$file" "$hsm_id"
++		verify_ok "$PWD"/hsm-keys "$file"
++		verify_rejected "$PWD"/unrelated-keys "$file"
++		verify_rejected "$PWD"/empty "$file"
++	done
++
++	printf data > files/message
++	sign mkpkg --sign-cmd="$signer" --compression none -I name:plain -I version:1 -F files -o plain.apk
++	check_signatures "$PWD/hsm-keys" plain.apk "$hsm_id"
++	check_tampering "$PWD"/hsm-keys plain.apk
++
++	sign mkpkg --sign-cmd "$signer" --compression deflate -I name:deflate -I version:1 -F files -o deflate.apk
++	[ "$(head -c 4 deflate.apk)" = ADBd ] || assert "expected deflate-compressed package"
++	check_signatures "$PWD/hsm-keys" deflate.apk "$hsm_id"
++	verify_ok "$PWD"/hsm-keys deflate.apk
++
++	# Drop the old signature so verification depends on the new one
++	sign adbsign --keys-dir "$PWD"/hsm-keys --sign-cmd "$signer" --reset-signatures --compression none deflate.apk
++	[ "$(head -c 4 deflate.apk)" = ADB. ] || assert "expected uncompressed package after signing"
++	check_signatures "$PWD/hsm-keys" deflate.apk "$hsm_id"
++	verify_ok "$PWD"/hsm-keys deflate.apk
++	;;
++multiple-keys)
++	make_unsigned_package
++	make_pem_package
++	verify_ok "$PWD"/pem-keys pem.apk
++	verify_rejected "$PWD"/hsm-keys pem.apk
++	sign mkpkg --sign-key pem.pem --sign-cmd "$signer" -I name:mixed -I version:1 -F files -o mixed.apk
++	check_mixed mixed.apk
++
++	cp pem.apk append.apk
++	cp pem.apk reset.apk
++	sign adbsign --keys-dir "$PWD"/pem-keys --sign-cmd "$signer" append.apk
++	sign adbsign --keys-dir "$PWD"/pem-keys --sign-cmd "$signer" --reset-signatures reset.apk
++	check_mixed append.apk
++	check_signatures "$PWD/both" reset.apk "$hsm_id"
++	verify_ok "$PWD"/hsm-keys reset.apk
++	verify_rejected "$PWD"/pem-keys reset.apk
++
++	# Distinguish two keys with the same label by their binary IDs
++	generate_token_key 00fb second-keys
++	second_id=$(key_id second-keys/public.pem)
++	[ "$hsm_id" != "$second_id" ] || assert "same-label keys have the same APK ID"
++	cp unsigned.apk first-id.apk
++	cp unsigned.apk second-id.apk
++	sign adbsign --allow-untrusted --sign-cmd "$signer" first-id.apk
++	object_id=00fb sign adbsign --allow-untrusted --sign-cmd "second-keys/public.pem:$helper" second-id.apk
++	check_signatures "$PWD/hsm-keys" first-id.apk "$hsm_id"
++	check_signatures "$PWD/second-keys" second-id.apk "$second_id"
++	verify_ok "$PWD"/hsm-keys first-id.apk
++	verify_rejected "$PWD"/second-keys first-id.apk
++	verify_ok "$PWD"/second-keys second-id.apk
++	verify_rejected "$PWD"/hsm-keys second-id.apk
++	;;
++indexes)
++	generate_pem_key unrelated
++	check_indexes "$signer" "$PWD"/hsm-keys "$PWD"/unrelated-keys
++	;;
++key-loading)
++	make_unsigned_package
++	check_lookup_failure "bad module" "APK_PKCS11_MODULE=$PWD/missing.so"
++	check_lookup_failure "unknown token" APK_PKCS11_TOKEN=apk-test-missing
++	check_lookup_failure "missing object" APK_PKCS11_ID=00ff
++	check_lookup_failure "malformed ID" APK_PKCS11_ID=0x
++	check_lookup_failure "missing PIN file" "APK_PKCS11_PIN_FILE=$PWD/missing"
++	cp pin unreadable
++	chmod 000 unreadable
++	if [ -r unreadable ]; then
++		echo "Mode 000 is readable by this user, omitting permission check"
++	else
++		check_lookup_failure "unreadable PIN file" "APK_PKCS11_PIN_FILE=$PWD/unreadable"
++	fi
++	echo wrong-test-pin > wrong-pin
++	check_lookup_failure "wrong PIN" "APK_PKCS11_PIN_FILE=$PWD/wrong-pin"
++	;;
++recovery)
++	make_unsigned_package
++	make_pem_package
++
++	# Check the supplied public key even if the signer is trusted
++	generate_token_key 00fb second-keys
++	mismatch="second-keys/public.pem:$helper"
++	cp unsigned.apk retry.apk
++	expect_failure adbsign 1 "helper signature verification failed" sign adbsign --allow-untrusted \
++		--keys-dir "$PWD/hsm-keys" --sign-key pem.pem --sign-cmd "$mismatch" retry.apk
++	cmp unsigned.apk retry.apk || assert "replaced input after signing failure"
++	sign adbsign --allow-untrusted --keys-dir "$PWD/hsm-keys" --sign-key pem.pem --sign-cmd "$signer" retry.apk
++	check_mixed retry.apk
++	cp pem.apk existing.apk
++	for dest in new.apk existing.apk; do
++		expect_failure "mkpkg $dest" 99 "helper signature verification failed" sign mkpkg \
++			--sign-key pem.pem --sign-cmd "$mismatch" -I name:retry -I version:1 -F files -o "$dest"
++		case "$dest" in
++		new.apk) [ ! -e new.apk ] || assert "published new package after signing failure" ;;
++		existing.apk) cmp pem.apk existing.apk || assert "replaced existing package after signing failure" ;;
++		esac
++		sign mkpkg --sign-key pem.pem --sign-cmd "$signer" -I name:retry -I version:1 -F files -o "$dest"
++		check_mixed "$dest"
++	done
++	expect_failure "mkpkg stdout" 99 "helper signature verification failed" sign mkpkg \
++		--sign-key pem.pem --sign-cmd "$mismatch" -I name:retry -I version:1 -F files --stdout
++	sign mkpkg --sign-key pem.pem --sign-cmd "$signer" -I name:retry -I version:1 -F files --stdout > stdout.apk
++	check_mixed stdout.apk
++
++	cp unsigned.apk first.apk
++	$APK mkpkg -I name:last -I version:1 -o last.apk
++	for file in first.apk last.apk; do
++		verify_rejected "$PWD"/hsm-keys "$file"
++	done
++	$APK mkpkg --compression none -I name:corrupt -I version:1 -o corrupt.apk
++	printf x >> corrupt.apk
++	cp corrupt.apk saved.apk
++	expect_failure batch 1 "corrupt.apk: ADB block error" sign adbsign --allow-untrusted \
++		--sign-cmd "$signer" first.apk corrupt.apk last.apk
++	cmp saved.apk corrupt.apk || assert "replaced corrupt input"
++	for file in first.apk last.apk; do
++		verify_ok "$PWD"/hsm-keys "$file"
++	done
++	;;
++*) assert "unknown HSM scenario: $1" ;;
++esac

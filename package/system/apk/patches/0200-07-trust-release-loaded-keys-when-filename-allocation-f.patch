@@ -1,0 +1,53 @@
+From ab480e14187c5aa4c00792a06413723c3cfae17c Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:35 +0100
+Subject: [PATCH 07/25] trust: release loaded keys when filename allocation
+ fails
+
+The parsed key is already allocated when duplicating the filename
+fails. Free the partial entry with the same cleanup used for keys
+removed from the trust list.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/trust.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+--- a/libapk/trust.c
++++ b/libapk/trust.c
+@@ -3,6 +3,13 @@
+ #include "apk_trust.h"
+ #include "apk_io.h"
+ 
++static void apk_trust_free_key(struct apk_trust_key *key)
++{
++	apk_pkey_free(&key->key);
++	free(key->filename);
++	free(key);
++}
++
+ struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, int priv)
+ {
+ 	struct apk_trust_key *key;
+@@ -19,6 +26,10 @@ struct apk_trust_key *apk_trust_load_key
+ 
+ 	list_init(&key->key_node);
+ 	key->filename = strdup(filename);
++	if (!key->filename) {
++		apk_trust_free_key(key);
++		return ERR_PTR(-ENOMEM);
++	}
+ 	return key;
+ }
+ 
+@@ -36,9 +47,7 @@ static void _apk_trust_free_keys(struct
+ 
+ 	list_for_each_entry_safe(tkey, n, h, key_node) {
+ 		list_del(&tkey->key_node);
+-		apk_pkey_free(&tkey->key);
+-		free(tkey->filename);
+-		free(tkey);
++		apk_trust_free_key(tkey);
+ 	}
+ }
+ 

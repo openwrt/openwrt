@@ -69,6 +69,7 @@ MESON_HOST_ARGS += \
 MESON_ARGS += \
 	$(MESON_COMMON_ARGS) \
 	-Durl_backend=libuclient \
+	-Dcrypto_hsm=disabled \
 	-Dcrypto_backend=$(BUILD_VARIANT) \
 	-Dminimal=true
 
