@@ -11,10 +11,6 @@ lantiq_setup_interfaces()
 	local board="$1"
 
 	case "$board" in
-	arcadyan,arv4520pw)
-		ucidef_add_switch "switch0" \
-			"0:lan:4" "1:lan:3" "2:lan:2" "3:lan:1" "5t@eth0"
-		;;
 	*)
 		ucidef_set_interface_lan 'eth0'
 		;;
@@ -27,11 +23,6 @@ lantiq_setup_dsl()
 	local annex="a"
 
 	case "$board" in
-	arcadyan,arv4520pw|\
-	arcadyan,arv4525pw|\
-	arcadyan,arv452cqw)
-		annex="b"
-		;;
 	esac
 
 	lantiq_setup_dsl_helper "$annex"
