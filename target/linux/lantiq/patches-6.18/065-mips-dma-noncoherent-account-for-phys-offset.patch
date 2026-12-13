@@ -1,0 +1,24 @@
+From 226e25849d5bcc0552ccba8d369554901317353e Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: dma: account for the GRX500 physical memory offset
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/mm/dma-noncoherent.c
++++ b/arch/mips/mm/dma-noncoherent.c
+@@ -51,7 +51,7 @@ void arch_dma_prep_coherent(struct page
+ 
+ void *arch_dma_set_uncached(void *addr, size_t size)
+ {
+-	return (void *)(__pa(addr) + UNCAC_BASE);
++	return (void *)(__pa(addr) - PHYS_OFFSET + UNCAC_BASE);
+ }
+ 
+ static inline void dma_sync_virt_for_device(void *addr, size_t size,
