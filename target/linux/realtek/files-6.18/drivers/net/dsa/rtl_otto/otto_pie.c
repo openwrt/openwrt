@@ -820,17 +820,6 @@ static void otto_pie_838x_rule_dump_raw(u32 r[])
 	pr_debug("Sel    : %08x\n", r[17]);
 }
 
-// Currently not used
-// static void otto_pie_838x_rule_dump(struct  pie_rule *pr)
-// {
-// 	pr_debug("Drop: %d, fwd: %d, ovid: %d, ivid: %d, flt: %d, log: %d, rmk: %d, meter: %d tagst: %d, mir: %d, nopri: %d, cpupri: %d, otpid: %d, itpid: %d, shape: %d\n",
-// 		pr->drop, pr->fwd_sel, pr->ovid_sel, pr->ivid_sel, pr->flt_sel, pr->log_sel, pr->rmk_sel, pr->log_sel, pr->tagst_sel, pr->mir_sel, pr->nopri_sel,
-// 		pr->cpupri_sel, pr->otpid_sel, pr->itpid_sel, pr->shaper_sel);
-// 	if (pr->fwd_sel)
-// 		pr_debug("FWD: %08x\n", pr->fwd_data);
-// 	pr_debug("TID: %x, %x\n", pr->tid, pr->tid_m);
-// }
-
 int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
@@ -890,8 +879,6 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		pr_err("Rule actions too complex\n");
 		goto errout;
 	}
-
-/*	otto_pie_838x_rule_dump_raw(r); */
 
 	__otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
@@ -1745,8 +1732,6 @@ int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 
 	otto_pie_839x_write_action(r, pr);
 
-/*	otto_pie_839x_rule_dump_raw(r); */
-
 	err = __otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
 
@@ -2232,51 +2217,6 @@ static void otto_pie_930x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 		}
 	}
 }
-
-// Currently not used
-// static void otto_pie_930x_read_fixed_fields(u32 r[], struct pie_rule *pr)
-// {
-// 	pr->stacking_port = r[6] & BIT(31);
-// 	pr->spn = (r[6] >> 24) & 0x7f;
-// 	pr->mgnt_vlan = r[6] & BIT(23);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw = r[6] & BIT(22);
-// 	else
-// 		pr->content_too_deep = r[6] & BIT(22);
-// 	pr->not_first_frag = r[6]  & BIT(21);
-// 	pr->frame_type_l4 = (r[6] >> 18) & 7;
-// 	pr->frame_type = (r[6] >> 16) & 3;
-// 	pr->otag_fmt = (r[6] >> 15) & 1;
-// 	pr->itag_fmt = (r[6] >> 14) & 1;
-// 	pr->otag_exist = (r[6] >> 13) & 1;
-// 	pr->itag_exist = (r[6] >> 12) & 1;
-// 	pr->frame_type_l2 = (r[6] >> 10) & 3;
-// 	pr->igr_normal_port = (r[6] >> 9) & 1;
-// 	pr->tid = (r[6] >> 8) & 1;
-
-// 	pr->stacking_port_m = r[12] & BIT(7);
-// 	pr->spn_m = r[12]  & 0x7f;
-// 	pr->mgnt_vlan_m = r[13] & BIT(31);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw_m = r[13] & BIT(30);
-// 	else
-// 		pr->content_too_deep_m = r[13] & BIT(30);
-// 	pr->not_first_frag_m = r[13] & BIT(29);
-// 	pr->frame_type_l4_m = (r[13] >> 26) & 7;
-// 	pr->frame_type_m = (r[13] >> 24) & 3;
-// 	pr->otag_fmt_m = r[13] & BIT(23);
-// 	pr->itag_fmt_m = r[13] & BIT(22);
-// 	pr->otag_exist_m = r[13] & BIT(21);
-// 	pr->itag_exist_m = r[13] & BIT (20);
-// 	pr->frame_type_l2_m = (r[13] >> 18) & 3;
-// 	pr->igr_normal_port_m = r[13] & BIT(17);
-// 	pr->tid_m = (r[13] >> 16) & 1;
-
-// 	pr->valid = r[13] & BIT(15);
-// 	pr->cond_not = r[13] & BIT(14);
-// 	pr->cond_and1 = r[13] & BIT(13);
-// 	pr->cond_and2 = r[13] & BIT(12);
-// }
 
 static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
@@ -2943,47 +2883,6 @@ static void otto_pie_931x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 	}
 }
 
-// Currently unused
-// static void otto_pie_931x_read_fixed_fields(u32 r[], struct pie_rule *pr)
-// {
-// 	pr->mgnt_vlan = r[7] & BIT(31);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw = r[7] & BIT(30);
-// 	else  /* TODO: EACL/VACL phase handling */
-// 		pr->content_too_deep = r[7] & BIT(30);
-// 	pr->not_first_frag = r[7]  & BIT(29);
-// 	pr->frame_type_l4 = (r[7] >> 26) & 7;
-// 	pr->frame_type = (r[7] >> 24) & 3;
-// 	pr->otag_fmt = (r[7] >> 23) & 1;
-// 	pr->itag_fmt = (r[7] >> 22) & 1;
-// 	pr->otag_exist = (r[7] >> 21) & 1;
-// 	pr->itag_exist = (r[7] >> 20) & 1;
-// 	pr->frame_type_l2 = (r[7] >> 18) & 3;
-// 	pr->igr_normal_port = (r[7] >> 17) & 1;
-// 	pr->tid = (r[7] >> 16) & 1;
-
-// 	pr->mgnt_vlan_m = r[14] & BIT(15);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw_m = r[14] & BIT(14);
-// 	else
-// 		pr->content_too_deep_m = r[14] & BIT(14);
-// 	pr->not_first_frag_m = r[14] & BIT(13);
-// 	pr->frame_type_l4_m = (r[14] >> 10) & 7;
-// 	pr->frame_type_m = (r[14] >> 8) & 3;
-// 	pr->otag_fmt_m = r[14] & BIT(7);
-// 	pr->itag_fmt_m = r[14] & BIT(6);
-// 	pr->otag_exist_m = r[14] & BIT(5);
-// 	pr->itag_exist_m = r[14] & BIT (4);
-// 	pr->frame_type_l2_m = (r[14] >> 2) & 3;
-// 	pr->igr_normal_port_m = r[14] & BIT(1);
-// 	pr->tid_m = r[14] & 1;
-
-// 	pr->valid = r[15] & BIT(31);
-// 	pr->cond_not = r[15] & BIT(30);
-// 	pr->cond_and1 = r[15] & BIT(29);
-// 	pr->cond_and2 = r[15] & BIT(28);
-// }
-
 static void otto_pie_931x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
 	r[7] |= pr->mgnt_vlan ? BIT(31) : 0;
@@ -3048,7 +2947,6 @@ static void otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
 	r[15] |= pr->log_sel ? BIT(26) : 0;
 
 	r[16] |= ((u32)(pr->fwd_data & 0xfff)) << 9;
-/*	r[15] |= pr->log_octets ? BIT(31) : 0; */
 	r[15] |= (u32)(pr->meter_data) >> 2;
 	r[16] |= (((u32)(pr->meter_data) >> 7) & 0x3) << 29;
 
