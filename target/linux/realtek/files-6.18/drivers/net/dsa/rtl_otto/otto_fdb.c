@@ -549,7 +549,7 @@ static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 
 		priv->mc_lag_del[mc_group] |= BIT_ULL(port);
 		if ((priv->mc_lag_del[mc_group] & members) != members)
-			return priv->r->read_mcast_pmask(mc_group);
+			return priv->r->l2_read_mcast_pmask(mc_group);
 
 		/* Only this LAG's bits: another LAG may share the group */
 		priv->mc_lag_del[mc_group] &= ~members;
