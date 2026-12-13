@@ -33,7 +33,7 @@ define KernelPackage/ltq-adsl-template
   AUTOLOAD:=$(call AutoLoad,51,drv_dsl_cpe_api)
 endef
 
-KernelPackage/ltq-adsl-danube=$(call KernelPackage/ltq-adsl-template,danube,(TARGET_lantiq_xway||TARGET_lantiq_xway_legacy))
+KernelPackage/ltq-adsl-danube=$(call KernelPackage/ltq-adsl-template,danube,TARGET_lantiq_xway)
 KernelPackage/ltq-adsl-ar9=$(call KernelPackage/ltq-adsl-template,ar9,TARGET_lantiq_xway)
 
 define KernelPackage/ltq-adsl/config

@@ -34,7 +34,7 @@ define Package/ltq-adsl-app
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Lantiq DSL userland tool
-  DEPENDS:=@(TARGET_lantiq_xway||TARGET_lantiq_xway_legacy) +libpthread +ltq-dsl-base +libubox +libubus
+  DEPENDS:=@TARGET_lantiq_xway +libpthread +ltq-dsl-base +libubox +libubus
   PROVIDES:=ltq-dsl-app
   MENU:=1
 endef

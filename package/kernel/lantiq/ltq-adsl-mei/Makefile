@@ -25,7 +25,7 @@ define KernelPackage/ltq-adsl-mei-template
   AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
 endef
 
-KernelPackage/ltq-adsl-danube-mei=$(call KernelPackage/ltq-adsl-mei-template,danube,(TARGET_lantiq_xway||TARGET_lantiq_xway_legacy))
+KernelPackage/ltq-adsl-danube-mei=$(call KernelPackage/ltq-adsl-mei-template,danube,TARGET_lantiq_xway)
 KernelPackage/ltq-adsl-ar9-mei=$(call KernelPackage/ltq-adsl-mei-template,ar9,TARGET_lantiq_xway)
 
 define Build/Configure
