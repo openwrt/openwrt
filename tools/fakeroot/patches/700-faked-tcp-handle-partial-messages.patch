@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Martin Schiller <ms@dev.tdt.de>
+Date: Tue, 1 Dec 2026 08:29:54 +0100
+Subject: [PATCH] faked: handle partial messages in TCP mode
+
+faked reads every request with a single read() call. TCP is a byte
+stream, so as soon as faked lags behind its client (e.g. under CPU
+contention) read() can return only part of a message. faked then
+processes the fragment as a complete message and reads the following
+data at the wrong offset:
+
+ - requests are misinterpreted and their replies never sent, the client
+   blocks forever in read() (hang)
+ - a garbage function id hits a NULL slot (5, 6) or the out-of-bounds
+   slot (11, check uses <=) of func_arr, faked crashes and its clients
+   fail with errors like "libfakeroot: write: Connection reset by peer"
+
+Read and write complete messages, check func_arr bounds and NULL slots,
+and drop a client that reset its connection instead of exiting.
+
+Link: https://bugs.debian.org/1156008
+Signed-off-by: Martin Schiller <ms@dev.tdt.de>
+---
+ faked.c | 33 ++++++++++++++++++++++++---------
+ 1 file changed, 24 insertions(+), 9 deletions(-)
+
+--- a/faked.c
++++ b/faked.c
+@@ -461,12 +461,16 @@ static void faked_send_fakem(const struc
+   fm.xattr.flags_rc = htonl(buf->xattr.flags_rc);
+   memcpy(fm.xattr.buf, buf->xattr.buf, MAX_IPC_BUFFER_SIZE);
+ 
+-  while (1) {
++  size_t done = 0;
++
++  while (done < sizeof (fm)) {
+     ssize_t len;
+ 
+-    len = write(comm_sd, &fm, sizeof (fm));
+-    if (len > 0)
+-      break;
++    len = write(comm_sd, (char *) &fm + done, sizeof (fm) - done);
++    if (len > 0) {
++      done += len;
++      continue;
++    }
+ 
+     if (errno == EINTR)
+       continue;
+@@ -1061,7 +1065,7 @@ void process_msg(struct fake_msg *buf){
+ 
+   func_id_t f;
+   f= buf->id;
+-  if (f <= highest_funcid)
++  if (f < highest_funcid && func_arr[f])
+     func_arr[f]((struct fake_msg*)buf);
+ }
+ 
+@@ -1312,12 +1316,19 @@ static long int read_intarg(char **argv)
+ #ifdef FAKEROOT_FAKENET
+ static int get_fakem(struct fake_msg *buf)
+ {
+-  while (1) {
++  size_t done = 0;
++
++  /* TCP is a byte stream: a message can arrive in several pieces, e.g.
++     when faked lags behind and the sender coalesces data. Never act on
++     a partial message, that desynchronizes the whole stream. */
++  while (done < sizeof (struct fake_msg)) {
+     ssize_t len;
+ 
+-    len = read(comm_sd, buf, sizeof (struct fake_msg));
+-    if (len > 0)
+-      break;
++    len = read(comm_sd, (char *) buf + done, sizeof (struct fake_msg) - done);
++    if (len > 0) {
++      done += len;
++      continue;
++    }
+ 
+     if (len == 0)
+       return -1;
+@@ -1325,6 +1336,10 @@ static int get_fakem(struct fake_msg *bu
+     if (errno == EINTR)
+       continue;
+ 
++    /* a single broken client must not take down the daemon */
++    if (errno == ECONNRESET)
++      return -1;
++
+     fail("read");
+   }
+ 
