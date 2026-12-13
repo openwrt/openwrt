@@ -39,9 +39,11 @@
 &sfp2 { i2c-bus = <&i2c_sfp2>; };
 &sfp3 { i2c-bus = <&i2c_sfp3>; };
 
-&mdio_aux {
+&mdio_aux_ctrl {
 	status = "okay";
+};
 
+&mdio_aux_bus0 {
 	gpio1: expander@3 {
 		compatible = "realtek,rtl8231";
 		reg = <3>;

@@ -87,7 +87,7 @@
 
 	/*
 	 * Provided for devices with RTL838xM SoC with revision A silicon.
-	 * Newer SoCs can use the &mdio_aux bus instead.
+	 * Newer SoCs can use the &mdio_aux_bus0 bus instead.
 	 */
 	mdio_gpio: mdio {
 		compatible = "virtual,mdio-gpio";
@@ -232,7 +232,7 @@
 			};
 		};
 
-		mdio_aux: mdio-aux {
+		mdio_aux_ctrl: mdio-aux {
 			compatible = "realtek,rtl8380-aux-mdio";
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -241,6 +241,12 @@
 
 			pinctrl-names = "default";
 			pinctrl-0 = <&mdio_aux_mdx>, <&aux_mode_mdio>;
+
+			mdio_aux_bus0: mdio@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
 		};
 
 		mdio_serdes: mdio-serdes {

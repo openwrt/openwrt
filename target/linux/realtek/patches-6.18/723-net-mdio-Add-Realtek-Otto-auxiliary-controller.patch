@@ -7,10 +7,11 @@ Realtek switch SoCs provide an auxiliary MDIO controller commonly used to
 manage RTL8231 GPIO expanders. Add a driver for RTL838x, RTL839x, RTL930x,
 RTL931x and RTL9330, available on both MIPS and ARM64 Realtek platforms.
 
-RTL9330 exposes two buses through a shared indirect command register.
-Register each bus from its own DT child node and serialize complete
-transactions with a controller-wide mutex. Save and clear the selected
-bus's continuous-access mode around each transaction, restoring it on
+Describe each controller's buses with separate DT child nodes, including
+the single bus on older variants. RTL9330 exposes two buses through a
+shared indirect command register; serialize complete transactions with a
+controller-wide mutex. Save and clear the selected bus's continuous-access
+mode around each transaction, restoring it on
 success and failure without changing unrelated global-control fields.
 Keep the original transaction error if mode restoration also fails.
 Existing single-bus variants do not touch these RTL9330-specific fields.
@@ -21,8 +22,8 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 ---
  drivers/net/mdio/Kconfig                 |  10 ++
  drivers/net/mdio/Makefile                |   1 +
- drivers/net/mdio/mdio-realtek-otto-aux.c | 305 +++++++++++++++++++++++++
- 3 files changed, 316 insertions(+)
+ drivers/net/mdio/mdio-realtek-otto-aux.c | 299 +++++++++++++++++++++++++
+ 3 files changed, 310 insertions(+)
  create mode 100644 drivers/net/mdio/mdio-realtek-otto-aux.c
 
 --- a/drivers/net/mdio/Kconfig
@@ -56,7 +57,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  obj-$(CONFIG_MDIO_THUNDER)		+= mdio-thunder.o
 --- /dev/null
 +++ b/drivers/net/mdio/mdio-realtek-otto-aux.c
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,299 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include <linux/mfd/core.h>
@@ -264,10 +265,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 +	port->index = index;
 +
 +	bus->name = "Realtek auxiliary MDIO bus";
-+	if (ctrl->info->num_buses > 1)
-+		snprintf(bus->id, MII_BUS_ID_SIZE, "%s-%u", dev_name(ctrl->dev), index);
-+	else
-+		snprintf(bus->id, MII_BUS_ID_SIZE, "realtek-aux-mdio");
++	snprintf(bus->id, MII_BUS_ID_SIZE, "%s-%u", dev_name(ctrl->dev), index);
 +	bus->parent = ctrl->dev;
 +	bus->read = realtek_aux_mdio_read;
 +	bus->write = realtek_aux_mdio_write;
@@ -297,9 +295,6 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 +	if (IS_ERR(ctrl->map))
 +		return PTR_ERR(ctrl->map);
 +	mutex_init(&ctrl->lock);
-+
-+	if (ctrl->info->num_buses == 1)
-+		return realtek_aux_mdio_register_bus(ctrl, np, 0);
 +
 +	for_each_available_child_of_node_scoped(np, child) {
 +		if (!of_node_name_eq(child, "mdio"))
