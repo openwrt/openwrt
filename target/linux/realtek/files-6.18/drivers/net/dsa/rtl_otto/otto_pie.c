@@ -822,17 +822,21 @@ static void otto_pie_838x_rule_dump_raw(u32 r[])
 
 int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
-	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
-	u32 r[18];
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
-
-	regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	int tbl, err, block = idx / PIE_BLOCK_SIZE;
+	u32 r[18], t_select;
 
 	memset(pr, 0, sizeof(*pr));
-	__otto_table_read(tbl, idx, &r);
 
+	tbl = otto_table_acquire(RTL8380_TBL_IACL);
+	if (tbl < 0)
+		return tbl;
+
+	err = regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	if (!err)
+		err = __otto_table_read(tbl, idx, &r);
 	otto_table_release(tbl);
+	if (err)
+		return err;
 
 	otto_pie_838x_read_fixed_fields(r, pr);
 	if (!pr->valid)
