@@ -35,9 +35,6 @@ lantiq_setup_macs()
 	local wan_mac=""
 
 	case "$board" in
-	allnet,all0333cj)
-		wan_mac=$(macaddr_add "$(mtd_get_mac_ascii u-boot-env ethaddr)" 1)
-		;;
 	esac
 
 	[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
