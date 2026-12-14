@@ -1,0 +1,254 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] net: ibm: emac: mal: add APM82181 interrupt coalescing
+
+EXPERIMENTAL, not for upstream yet.
+
+The APM82181 MAL0 has frame-count/timer interrupt coalescing for its TX0
+and RX0 channels. The PPC440EPx manual documents the block at SDR0
+0x4307-0x4310, where the APM82181 reads 0; probing found it at
+0x4410-0x441f with one channel per register (control at 0x4410/0x4414,
+timers at 0x4418/0x441c). The device tree already lists the "tx0coal"
+and "rx0coal" interrupts, but nothing requested them.
+
+Request those interrupts and expose the thresholds, the timers and a
+mode switch as runtime-writable parameters in
+/sys/module/ibm_emac/parameters/. coal_mode=0 (the default) keeps the
+current TXEOB/RXEOB behaviour and leaves the coalescing interrupts
+disabled; coal_mode=1 disables TXEOB/RXEOB and lets the
+coalescing interrupts schedule NAPI.
+
+---
+--- a/drivers/net/ethernet/ibm/emac/mal.c
++++ b/drivers/net/ethernet/ibm/emac/mal.c
+@@ -21,6 +21,8 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
+ #include <linux/slab.h>
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+@@ -412,6 +414,193 @@ static irqreturn_t mal_int(int irq, void
+ 	return IRQ_HANDLED;
+ }
+ 
++#ifdef CONFIG_PPC_DCR_NATIVE
++/*
++ * MAL0 TX0/RX0 interrupt coalescing.
++ *
++ * The PPC440EPx user's manual (rev 1.15, 25.11-25.12) documents this block
++ * at SDR0 0x4307-0x4310 with two channels per control register. On the
++ * APM82181 those offsets read 0. Probing found the block at 0x4410-0x441f
++ * with one channel per register:
++ *
++ *   0x4410 TX0 control, 0x4414 RX0 control (reset 0x00800000):
++ *          bits 0:8 frame threshold, bit 9 FLUSH, bit 10 FLUWI,
++ *          bits 11:31 read as 0
++ *   0x4418 TX0 timer, 0x441c RX0 timer: 32 bits, 0 disables the timer
++ *
++ * An interrupt fires once the frame count reaches the threshold, or the
++ * timer expires with at least one frame counted. The UIC lines are the
++ * "tx0coal" and "rx0coal" interrupts in the device tree.
++ *
++ * coal_mode=0 keeps the TXEOB/RXEOB interrupts driving NAPI and the coalescing
++ * interrupts disabled. coal_mode=1 disables TXEOB/RXEOB and lets the coalescing
++ * interrupts schedule NAPI instead. All values can be changed at runtime in
++ * /sys/module/ibm_emac/parameters/.
++ */
++#define SDR0_MAL_ICCRTX0		0x4410
++#define SDR0_MAL_ICCRRX0		0x4414
++#define SDR0_MAL_ICTRTX0		0x4418
++#define SDR0_MAL_ICTRRX0		0x441c
++#define   SDR0_MAL_ICCR_FTHR_SHIFT	23
++#define   SDR0_MAL_ICCR_FTHR_MAX	0x1ffU
++#define   SDR0_MAL_ICCR_FLUSH		0x00400000
++
++static DEFINE_MUTEX(mal_coal_mutex);
++static struct mal_instance *mal_coal_inst;
++
++static unsigned int coal_mode;
++static unsigned int tx_coal_frames = 1;
++static unsigned int rx_coal_frames = 1;
++static unsigned int tx_coal_timer;
++static unsigned int rx_coal_timer;
++
++static void mal_coal_write_ctrl(u32 reg, unsigned int frames)
++{
++	u32 v = clamp(frames, 1U, SDR0_MAL_ICCR_FTHR_MAX) <<
++		SDR0_MAL_ICCR_FTHR_SHIFT;
++
++	/* FLUSH clears the frame counter and timer without an interrupt,
++	 * clearing it again re-arms them.
++	 */
++	mtdcri(SDR0, reg, v | SDR0_MAL_ICCR_FLUSH);
++	mtdcri(SDR0, reg, v);
++}
++
++/* Called with mal_coal_mutex held */
++static void mal_coal_program(void)
++{
++	mtdcri(SDR0, SDR0_MAL_ICTRTX0, tx_coal_timer);
++	mtdcri(SDR0, SDR0_MAL_ICTRRX0, rx_coal_timer);
++	mal_coal_write_ctrl(SDR0_MAL_ICCRTX0, tx_coal_frames);
++	mal_coal_write_ctrl(SDR0_MAL_ICCRRX0, rx_coal_frames);
++}
++
++/* Called with mal_coal_mutex held */
++static void mal_coal_set_mode(struct mal_instance *mal, bool on)
++{
++	if (on == mal->coal_active)
++		return;
++
++	if (on) {
++		disable_irq(mal->txeob_irq);
++		disable_irq(mal->rxeob_irq);
++		enable_irq(mal->txcoal_irq);
++		enable_irq(mal->rxcoal_irq);
++	} else {
++		disable_irq(mal->txcoal_irq);
++		disable_irq(mal->rxcoal_irq);
++		enable_irq(mal->txeob_irq);
++		enable_irq(mal->rxeob_irq);
++	}
++	mal->coal_active = on;
++
++	/* Pick up whatever completed while switching */
++	local_bh_disable();
++	napi_schedule(&mal->napi);
++	local_bh_enable();
++}
++
++static irqreturn_t mal_coal(int irq, void *dev_instance)
++{
++	struct mal_instance *mal = dev_instance;
++	int reg = irq == mal->txcoal_irq ? MAL_TXEOBISR : MAL_RXEOBISR;
++	u32 r;
++
++	r = get_mal_dcrn(mal, reg);
++	mal_schedule_poll(mal);
++	set_mal_dcrn(mal, reg, r);
++
++	return IRQ_HANDLED;
++}
++
++static int mal_coal_param_set(const char *val, const struct kernel_param *kp)
++{
++	int ret;
++
++	mutex_lock(&mal_coal_mutex);
++	ret = param_set_uint(val, kp);
++	if (!ret && mal_coal_inst) {
++		mal_coal_program();
++		mal_coal_set_mode(mal_coal_inst, coal_mode);
++	}
++	mutex_unlock(&mal_coal_mutex);
++
++	return ret;
++}
++
++static const struct kernel_param_ops mal_coal_param_ops = {
++	.set	= mal_coal_param_set,
++	.get	= param_get_uint,
++};
++
++module_param_cb(coal_mode, &mal_coal_param_ops, &coal_mode, 0644);
++MODULE_PARM_DESC(coal_mode, "MAL0 coalescing IRQs drive NAPI (0 = off, 1 = on)");
++module_param_cb(tx_coal_frames, &mal_coal_param_ops, &tx_coal_frames, 0644);
++MODULE_PARM_DESC(tx_coal_frames, "MAL0 TX0 coalescing frame threshold (1-511)");
++module_param_cb(rx_coal_frames, &mal_coal_param_ops, &rx_coal_frames, 0644);
++MODULE_PARM_DESC(rx_coal_frames, "MAL0 RX0 coalescing frame threshold (1-511)");
++module_param_cb(tx_coal_timer, &mal_coal_param_ops, &tx_coal_timer, 0644);
++MODULE_PARM_DESC(tx_coal_timer, "MAL0 TX0 coalescing timer (0 = off)");
++module_param_cb(rx_coal_timer, &mal_coal_param_ops, &rx_coal_timer, 0644);
++MODULE_PARM_DESC(rx_coal_timer, "MAL0 RX0 coalescing timer (0 = off)");
++
++static void mal_coal_probe(struct mal_instance *mal,
++			   struct platform_device *ofdev)
++{
++	int tx, rx, err;
++
++	/* The SDR0 registers above only exist for MAL0 */
++	if (mal->index != 0)
++		return;
++
++	tx = platform_get_irq_byname_optional(ofdev, "tx0coal");
++	rx = platform_get_irq_byname_optional(ofdev, "rx0coal");
++	if (tx <= 0 || rx <= 0)
++		return;
++
++	mal->txcoal_irq = tx;
++	mal->rxcoal_irq = rx;
++
++	/* mal_coal_set_mode() enables them when coalescing is turned on */
++	err = request_irq(tx, mal_coal, IRQF_NO_AUTOEN, "MAL TX0 COAL", mal);
++	if (err)
++		goto fail;
++	err = request_irq(rx, mal_coal, IRQF_NO_AUTOEN, "MAL RX0 COAL", mal);
++	if (err)
++		goto fail_tx_irq;
++
++	mutex_lock(&mal_coal_mutex);
++	mal_coal_inst = mal;
++	mal_coal_program();
++	mal_coal_set_mode(mal, coal_mode);
++	mutex_unlock(&mal_coal_mutex);
++
++	dev_info(&ofdev->dev, "TX0/RX0 interrupt coalescing available\n");
++	return;
++
++ fail_tx_irq:
++	free_irq(tx, mal);
++ fail:
++	dev_warn(&ofdev->dev, "can't request coalescing IRQs: %d\n", err);
++}
++
++static void mal_coal_remove(struct mal_instance *mal)
++{
++	mutex_lock(&mal_coal_mutex);
++	if (mal_coal_inst == mal) {
++		mal_coal_set_mode(mal, false);
++		mal_coal_inst = NULL;
++		free_irq(mal->txcoal_irq, mal);
++		free_irq(mal->rxcoal_irq, mal);
++	}
++	mutex_unlock(&mal_coal_mutex);
++}
++#else
++static void mal_coal_probe(struct mal_instance *mal,
++			   struct platform_device *ofdev) { }
++static void mal_coal_remove(struct mal_instance *mal) { }
++#endif
++
+ void mal_poll_disable(struct mal_instance *mal, struct mal_commac *commac)
+ {
+ 	/* Spinlock-type semantics: only one caller disable poll at a time */
+@@ -717,6 +906,8 @@ static int mal_probe(struct platform_dev
+ 	if (err)
+ 		goto fail_rxde_irq;
+ 
++	mal_coal_probe(mal, ofdev);
++
+ 	/* Enable all MAL SERR interrupt sources */
+ 	set_mal_dcrn(mal, MAL_IER, MAL_IER_EVENTS);
+ 
+@@ -766,6 +957,7 @@ static void mal_remove(struct platform_d
+ 		       mal->index);
+ 	}
+ 
++	mal_coal_remove(mal);
+ 	mal_reset(mal);
+ 
+ 	/* Free IRQs before freeing resources they access */
+--- a/drivers/net/ethernet/ibm/emac/mal.h
++++ b/drivers/net/ethernet/ibm/emac/mal.h
+@@ -190,6 +190,9 @@ struct mal_instance {
+ 	int			txde_irq;	/* TX Descriptor Error IRQ */
+ 	int			rxde_irq;	/* RX Descriptor Error IRQ */
+ 	int			serr_irq;	/* MAL System Error IRQ    */
++	int			txcoal_irq;	/* TX0 coalescing IRQ, or 0 */
++	int			rxcoal_irq;	/* RX0 coalescing IRQ, or 0 */
++	bool			coal_active;	/* coalescing IRQs drive NAPI */
+ 
+ 	struct list_head	poll_list;
+ 	struct napi_struct	napi;
