@@ -62,3 +62,16 @@ define Device/qcom_rdp433
 	IMAGE/sysupgrade.bin := append-kernel | pad-to 64k | append-rootfs | pad-rootfs | check-size | append-metadata
 endef
 TARGET_DEVICES += qcom_rdp433
+
+define Device/ubnt_ucgfiber
+	$(call Device/FitImageLzma)
+	# RAM boot only, nothing is installed
+	IMAGES :=
+	DEVICE_VENDOR := Ubiquiti
+	DEVICE_MODEL := UniFi Cloud Gateway Fiber
+	SOC := ipq9574
+	DEVICE_PACKAGES := kmod-gpio-pca953x kmod-iio-st_accel-i2c \
+			   kmod-hwmon-ctf2302 kmod-phy-realtek kmod-rtc-s35390a kmod-sfp \
+			   -wpad-basic-mbedtls -kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom
+endef
+TARGET_DEVICES += ubnt_ucgfiber
