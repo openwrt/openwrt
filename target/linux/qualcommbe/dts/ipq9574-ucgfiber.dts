@@ -76,6 +76,7 @@
 		los-gpios = <&gpio_ext 6 GPIO_ACTIVE_HIGH>;
 		tx-disable-gpios = <&gpio_ext 5 GPIO_ACTIVE_HIGH>;
 		maximum-power-milliwatt = <3000>;
+		#thermal-sensor-cells = <0>;
 	};
 
 	sfp7: sfp7 {
@@ -86,6 +87,423 @@
 		los-gpios = <&gpio_ext 2 GPIO_ACTIVE_HIGH>;
 		tx-disable-gpios = <&gpio_ext 1 GPIO_ACTIVE_HIGH>;
 		maximum-power-milliwatt = <3000>;
+		#thermal-sensor-cells = <0>;
+	};
+
+	/*
+	 * The fan runs at the highest state any zone asks for: state 1 (duty
+	 * 128) from 60 degC, 2 (192) from 67 degC, 3 (255) from 75 degC. Below
+	 * all trips it runs at state 0 (duty 80).
+	 */
+	thermal-zones {
+		/* existing tsens zones of ipq9574.dtsi (one per CPU core) */
+		cpu0-thermal {
+			trips {
+				cpu0_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu0_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu0_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&cpu0_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&cpu0_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&cpu0_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		cpu1-thermal {
+			trips {
+				cpu1_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu1_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu1_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&cpu1_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&cpu1_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&cpu1_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		cpu2-thermal {
+			trips {
+				cpu2_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu2_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu2_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&cpu2_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&cpu2_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&cpu2_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		cpu3-thermal {
+			trips {
+				cpu3_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu3_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				cpu3_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&cpu3_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&cpu3_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&cpu3_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		/* CTF2302 inputs; labels from the stock firmware */
+		ctf-cpu-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&ctf2302 1>;
+
+			trips {
+				ctf_cpu_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_cpu_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_cpu_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&ctf_cpu_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&ctf_cpu_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&ctf_cpu_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		ctf-local-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&ctf2302 0>;
+
+			trips {
+				ctf_local_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_local_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_local_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&ctf_local_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&ctf_local_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&ctf_local_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		ctf-pmic-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&ctf2302 2>;
+
+			trips {
+				ctf_pmic_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_pmic_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				ctf_pmic_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&ctf_pmic_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&ctf_pmic_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&ctf_pmic_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		/* SFP module diagnostics; a zone exists while a module with them is plugged in */
+		sfp1-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&sfp7>;
+
+			trips {
+				sfp1_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				sfp1_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				sfp1_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&sfp1_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&sfp1_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&sfp1_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		sfp2-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&sfp6>;
+
+			trips {
+				sfp2_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				sfp2_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				sfp2_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&sfp2_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&sfp2_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&sfp2_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
+
+		/* existing tsens zone of ipq9574.dtsi */
+		top-glue-thermal {
+			trips {
+				soc_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				soc_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				soc_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&soc_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&soc_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&soc_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
 	};
 };
 
@@ -478,9 +896,13 @@
 		interrupts-extended = <&tlmm 33 IRQ_TYPE_EDGE_FALLING>;
 	};
 
-	fan-controller@32 {
+	ctf2302: fan-controller@32 {
 		compatible = "sensylink,ctf2302";
 		reg = <0x32>;
+		#cooling-cells = <2>;
+		#thermal-sensor-cells = <1>;
+		/* duty per cooling state; at 80 the fan turns at about 3,500 RPM */
+		cooling-levels = <80 128 192 255>;
 	};
 
 	/*
