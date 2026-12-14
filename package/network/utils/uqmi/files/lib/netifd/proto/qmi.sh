@@ -197,25 +197,75 @@ proto_qmi_setup() {
 		break
 	done
 
-	if uqmi -s -d "$device" -t 1000 --uim-get-sim-state | grep -q '"Not supported"\|"Invalid QMI command"' &&
-	   uqmi -s -d "$device" -t 1000 --get-pin-status | grep -q '"Not supported"\|"Invalid QMI command"' ; then
-		[ -n "$pincode" ] && {
-			uqmi -s -d "$device" -t 1000 --verify-pin1 "$pincode" > /dev/null || uqmi -s -d "$device" -t 1000 --uim-verify-pin1 "$pincode" > /dev/null || {
+	local pin_status_json
+	local pin_status_supported=1
+	local uim_pin_json
+	local uim_pin_supported=1
+	local pin1_status=""
+	local pin1_verify_tries=""
+	local pin_status_timeout=0
+
+	while true; do
+		pin1_status=""
+		pin1_verify_tries=""
+
+		if [ "$pin_status_supported" = "1" ]; then
+			pin_status_json="$(uqmi -s -d "$device" -t 1000 --get-pin-status 2>/dev/null)"
+			case "$pin_status_json" in
+				*'"Not supported"'*|*'"Invalid QMI command"'*)
+					pin_status_supported=0
+					;;
+				*)
+					json_cleanup
+					json_load "$pin_status_json" 2>/dev/null
+					json_get_var pin1_status pin1_status
+					json_get_var pin1_verify_tries pin1_verify_tries
+					;;
+			esac
+		fi
+
+		if [ "$pin_status_supported" = "0" ] || [ -z "$pin1_status" ]; then
+			uim_pin_json="$(uqmi -s -d "$device" -t 1000 --uim-get-sim-state 2>/dev/null)"
+			case "$uim_pin_json" in
+				*'"Not supported"'*|*'"Invalid QMI command"'*)
+					uim_pin_supported=0
+					;;
+				*)
+					json_cleanup
+					json_load "$uim_pin_json" 2>/dev/null
+					json_get_var pin1_status pin1_status
+					json_get_var pin1_verify_tries pin1_verify_tries
+					;;
+			esac
+		fi
+
+		[ "$pin1_status" = "not_initialized" ] || break
+
+		[ -e "$device" ] || return 1
+
+		if [ "$pin_status_timeout" -lt "$timeout" ] || [ "$timeout" = "0" ]; then
+			let pin_status_timeout++
+			echo "PIN status not initialized; retry $pin_status_timeout"
+			sleep 1
+		else
+			echo "PIN status not initialized after retries"
+			proto_notify_error "$interface" PIN_STATUS_FAILED
+			proto_block_restart "$interface"
+			return 1
+		fi
+	done
+
+	if [ "$pin_status_supported" = "0" ] && [ "$uim_pin_supported" = "0" ]; then
+		if [ -n "$pincode" ]; then
+			uqmi -s -d "$device" -t 1000 --verify-pin1 "$pincode" > /dev/null 2>&1 ||
+			uqmi -s -d "$device" -t 1000 --uim-verify-pin1 "$pincode" > /dev/null 2>&1 || {
 				echo "Unable to verify PIN"
 				proto_notify_error "$interface" PIN_FAILED
 				proto_block_restart "$interface"
 				return 1
 			}
-		}
-	else
-		json_load "$(uqmi -s -d "$device" -t 1000 --get-pin-status)"
-		json_get_var pin1_status pin1_status
-		if [ -z "$pin1_status" ]; then
-			json_load "$(uqmi -s -d "$device" -t 1000 --uim-get-sim-state)"
-			json_get_var pin1_status pin1_status
 		fi
-		json_get_var pin1_verify_tries pin1_verify_tries
-
+	else
 		case "$pin1_status" in
 			disabled)
 				echo "PIN verification is disabled"
@@ -227,7 +277,15 @@ proto_qmi_setup() {
 				return 1
 				;;
 			not_verified)
-				[ "$pin1_verify_tries" -lt "3" ] && {
+				case "$pin1_verify_tries" in
+					''|*[!0-9]*)
+						echo "Unable to determine PIN verification tries"
+						proto_notify_error "$interface" PIN_STATUS_FAILED
+						proto_block_restart "$interface"
+						return 1
+						;;
+				esac
+				[ "$pin1_verify_tries" -lt 3 ] && {
 					echo "PIN verify count value is $pin1_verify_tries this is below the limit of 3"
 					proto_notify_error "$interface" PIN_TRIES_BELOW_LIMIT
 					proto_block_restart "$interface"
@@ -255,10 +313,10 @@ proto_qmi_setup() {
 				proto_notify_error "$interface" PIN_STATUS_FAILED
 				proto_block_restart "$interface"
 				return 1
-			;;
+				;;
 		esac
-		json_cleanup
 	fi
+	json_cleanup
 
 	if [ -n "$plmn" ]; then
 		json_load "$(uqmi -s -d "$device" -t 1000 --get-plmn)"
