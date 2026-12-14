@@ -16,7 +16,7 @@ EXTRACONFFILE="extraconfig.conf"
 BASEHOSTFILE="/tmp/hosts/dhcp"
 TRUSTANCHORSFILE="/usr/share/dnsmasq/trust-anchors.conf"
 TIMEVALIDFILE="/var/state/dnsmasqsec"
-BASEDHCPSTAMPFILE="/var/run/dnsmasq"
+DHCPPROBEDIR="/var/run/dnsmasq.dhcp-probe"
 DHCPBOGUSHOSTNAMEFILE="/usr/share/dnsmasq/dhcpbogushostname.conf"
 RFC6761FILE="/usr/share/dnsmasq/rfc6761.conf"
 DHCPSCRIPT="/usr/lib/dnsmasq/dhcp-script.sh"
@@ -106,23 +106,141 @@ dhcp_calc() {
 	echo "$res"
 }
 
+# Whether another DHCP server answers on a device is probed in the
+# background, once per device and for all instances, as udhcpc can take up
+# to three seconds. The result brings a reload, which writes the DHCP range
+# of the device or logs that there is another server. In $DHCPPROBEDIR:
+#   <device>.probing	the device is being probed: since when, in seconds
+#			since boot, by which process, and the token of
+#			that probe
+#   <device>.res.<token>	what that probe found, until a run takes it
+#   <device>.dhcp	the result
+#   <device>.new	there until a run has written the configurations
+#			of all instances with the result
+
+# A probe which has been out for twice as long as udhcpc takes will not
+# come back
+DHCPPROBEMAX=6
+
+dhcp_probe_now() {
+	local up
+
+	read -r up _ < /proc/uptime
+	echo "${up%.*}"
+}
+
+dhcp_probe_running() {
+	local start pid
+
+	[ -e "$DHCPPROBEDIR/$1.probing" ] || return 1
+	read -r start pid _ < "$DHCPPROBEDIR/$1.probing" || return 1
+	# No process is named until the probe has been started
+	[ "$pid" = "-" ] || [ -d "/proc/$pid" ] || return 1
+	[ "$(($(dhcp_probe_now) - start))" -le "$DHCPPROBEMAX" ]
+}
+
+# The probe itself runs without the lock of the service, and writes nothing
+# but the file of its own token. Its result is taken here, by a run which
+# has the lock, and only for the probe which the marker names. So a probe
+# which comes back during or after a stop does not start the service
+# again, and one from before a stop is not taken for the one after it.
+dhcp_probe_take() {
+	local stamp="$DHCPPROBEDIR/$1"
+	local start pid token
+
+	[ -e "$stamp.probing" ] || return 1
+	read -r start pid token < "$stamp.probing" || return 1
+	[ -n "$token" ] && [ -s "$stamp.res.$token" ] || return 1
+
+	# In this order: a run which takes the second away has seen
+	# the first
+	mv -f "$stamp.res.$token" "$stamp.dhcp"
+	: > "$stamp.new"
+	rm -f "$stamp.probing"
+}
+
+# The reload which a probe brings, with the device and the token
+dhcp_probe_end() {
+	dhcp_probe_take "$1"
+	# Not taken: the service was stopped, or the device probed again
+	rm -f "$DHCPPROBEDIR/$1.res.$2"
+}
+
+dhcp_probe_start() {
+	local ifname="$1"
+	local stamp="$DHCPPROBEDIR/$ifname"
+	local now="$(dhcp_probe_now)"
+	local up token
+
+	mkdir -p "$DHCPPROBEDIR"
+
+	# No other probe has this: the process which starts it, and when
+	read -r up _ < /proc/uptime
+	token="$$-${up%.*}-${up#*.}"
+
+	# Before the probe is started
+	echo "$now - $token" > "$stamp.probing"
+
+	# Not with the lock of the service, which is file descriptor 1000
+	(
+		udhcpc -n -q -s /bin/true -t 1 -i "$ifname" && rv=1 || rv=0
+		echo "$rv" > "$stamp.res.$token"
+
+		# Not with what this run knew of the interfaces
+		network_flush_cache
+		export DNSMASQ_RELOAD_IF="$stamp.new"
+		export DNSMASQ_PROBE="$ifname $token"
+		exec /etc/init.d/dnsmasq reload
+	) </dev/null >/dev/null 2>&1 1000>&- &
+
+	echo "$now $! $token" > "$stamp.probing"
+}
+
+# Called before the configurations are written, with the instance when the
+# run is for one only
+dhcp_probe_begin() {
+	local f ifname
+
+	# This run uses the results which are back
+	for f in "$DHCPPROBEDIR"/*.probing; do
+		[ -e "$f" ] || continue
+		ifname="${f##*/}"
+		dhcp_probe_take "${ifname%.probing}"
+	done
+	# So the reloads of their probes have nothing left to do, unless
+	# this run is for one instance: they still write the others
+	[ -n "$1" ] || rm -f "$DHCPPROBEDIR"/*.new
+
+	# Probe again when a device which was down is back
+	for f in "$DHCPPROBEDIR"/*.dhcp; do
+		[ -e "$f" ] || continue
+		ifname="${f##*/}"
+		case "$(devstatus "${ifname%.dhcp}" | jsonfilter -e @.up)" in
+			false) rm -f "$f";;
+		esac
+	done
+}
+
+# 0: no other server, 1: there is one, 2: not known yet
 dhcp_check() {
 	local ifname="$1"
-	local stamp="${BASEDHCPSTAMPFILE_CFG}.${ifname}.dhcp"
-	local rv=0
+	local stamp="$DHCPPROBEDIR/$ifname.dhcp"
 
 	[ -s "$stamp" ] && return $(cat "$stamp")
+
+	# A probe which came back while this run has the lock
+	dhcp_probe_take "$ifname" && return $(cat "$stamp")
+
+	dhcp_probe_running "$ifname" && return 2
 
 	# If interface is down, skip it.
 	# The init script will be called again once the link is up
 	case "$(devstatus "$ifname" | jsonfilter -e @.up)" in
-		false) return 1;;
+		false) return 2;;
 	esac
 
-	udhcpc -n -q -s /bin/true -t 1 -i "$ifname" >&- && rv=1 || rv=0
-
-	echo $rv > "$stamp"
-	return $rv
+	dhcp_probe_start "$ifname"
+	return 2
 }
 
 log_once() {
@@ -567,13 +685,25 @@ dhcp_add() {
 
 	[ -n "$netmask" ] && prefix_or_netmask="$netmask"
 
+	config_get dhcpv4 "$cfg" dhcpv4 disabled
+	config_get dhcpv6 "$cfg" dhcpv6 disabled
+
 	#check for an already active dhcp server on the interface, unless 'force' is set
+	#or the section gets no DHCPv4 range anyway
 	config_get_bool force "$cfg" force 0
-	[ $force -gt 0 ] || dhcp_check "$ifname" || {
-		logger -t dnsmasq \
-			"found already running DHCP-server on interface '$ifname'" \
-			"refusing to start, use 'option force 1' to override"
-		return 0
+	[ $force -gt 0 ] || [ "$dhcpv4" = "disabled" ] || {
+		dhcp_check "$ifname"
+		case "$?" in
+			0) ;;
+			# A reload follows the result
+			2) return 0;;
+			*)
+				logger -t dnsmasq \
+					"found already running DHCP-server on interface '$ifname'" \
+					"refusing to start, use 'option force 1' to override"
+				return 0
+			;;
+		esac
 	}
 
 	config_get start "$cfg" start 100
@@ -583,9 +713,6 @@ dhcp_add() {
 	config_get_bool dynamicdhcp "$cfg" dynamicdhcp 1
 	config_get_bool dynamicdhcpv4 "$cfg" dynamicdhcpv4 $dynamicdhcp
 	config_get_bool dynamicdhcpv6 "$cfg" dynamicdhcpv6 $dynamicdhcp
-
-	config_get dhcpv4 "$cfg" dhcpv4 disabled
-	config_get dhcpv6 "$cfg" dhcpv6 disabled
 
 	config_get ra "$cfg" ra
 	config_get ra_management "$cfg" ra_management
@@ -936,7 +1063,6 @@ dnsmasq_start()
 	CONFIGFILE_TMP="${CONFIGFILE}.$$"
 	HOSTFILE="${BASEHOSTFILE}.${cfg}"
 	HOSTFILE_DIR="$(dirname "$HOSTFILE")"
-	BASEDHCPSTAMPFILE_CFG="${BASEDHCPSTAMPFILE}.${cfg}"
 
 	# before we can call xappend
 	umask u=rwx,g=rx,o=rx
@@ -1388,8 +1514,6 @@ dnsmasq_stop()
 		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
 		dnsmasq_resolvconf_link
 	}
-
-	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
 }
 
 add_interface_trigger()
@@ -1512,6 +1636,8 @@ start_service() {
 		return 0
 	}
 
+	dhcp_probe_begin "$instance"
+
 	if [ -n "$instance" ]; then
 		[ "$instance_found" -gt 0 ] || return
 		dnsmasq_start "$instance"
@@ -1523,6 +1649,14 @@ start_service() {
 reload_service() {
 	local instance="$1"
 	local cfg running=""
+
+	[ -n "$DNSMASQ_PROBE" ] && dhcp_probe_end $DNSMASQ_PROBE
+
+	# From a probe whose result another run has used in the meantime, or
+	# the service was stopped. And nothing which this run starts is from
+	# that probe.
+	[ -n "$DNSMASQ_RELOAD_IF" ] && [ ! -e "$DNSMASQ_RELOAD_IF" ] && return 0
+	unset DNSMASQ_RELOAD_IF DNSMASQ_PROBE
 
 	# The configuration file and what procd holds of the instance, less
 	# the state of its process
@@ -1581,5 +1715,8 @@ stop_service() {
 		dnsmasq_stop "$instance"
 	else
 		config_foreach dnsmasq_stop dnsmasq
+		# The devices are probed again at the next start. A stop of one
+		# instance leaves the results to the others.
+		rm -f "$DHCPPROBEDIR"/*
 	fi
 }
