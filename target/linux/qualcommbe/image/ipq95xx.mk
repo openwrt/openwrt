@@ -92,8 +92,8 @@ define Device/ubnt_ucgfiber
 	ARTIFACT/u-boot-env.bin := ucgfiber-uboot-env stock
 	ARTIFACT/u-boot-env-install.bin := ucgfiber-uboot-env ramboot
 	DEVICE_PACKAGES := kmod-gpio-pca953x kmod-iio-st_accel-i2c \
-			   kmod-hwmon-ctf2302 kmod-phy-realtek kmod-rtc-s35390a kmod-sfp \
+			   kmod-btusb kmod-hwmon-ctf2302 kmod-phy-realtek kmod-rtc-s35390a kmod-sfp \
 			   mkf2fs f2fsck resize2fs sfdisk \
-			   -wpad-basic-mbedtls -kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom
+			   -wpad-basic-mbedtls
 endef
 TARGET_DEVICES += ubnt_ucgfiber

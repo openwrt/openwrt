@@ -705,6 +705,17 @@
 };
 
 &tlmm {
+	/*
+	 * Active-low reset of the Bluetooth chip (CSR8811 on USB). The stock
+	 * firmware pulses it at boot and then keeps it high.
+	 */
+	bt_reset_hog {
+		gpio-hog;
+		gpios = <43 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "bt-reset-n";
+	};
+
 	spi_0_pins: spi-0-state {
 		pins = "gpio11", "gpio12", "gpio13", "gpio14";
 		function = "blsp0_spi";
@@ -909,4 +920,24 @@
 	 * No LM63: the stock DT declares lm63@4c, but nothing answers at 0x4c
 	 * on this board (i2cdetect on stock); the fan is driven by the CTF2302.
 	 */
+};
+
+/*
+ * USB, only for the Bluetooth chip (no USB socket). No PHY supplies: the
+ * stock DT has none either.
+ */
+&usb_0_dwc3 {
+	dr_mode = "host";
+};
+
+&usb_0_qmpphy {
+	status = "okay";
+};
+
+&usb_0_qusbphy {
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
 };
