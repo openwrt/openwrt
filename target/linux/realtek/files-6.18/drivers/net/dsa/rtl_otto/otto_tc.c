@@ -266,7 +266,7 @@ static int otto_tc_parse_fwd(struct otto_dsa_priv *priv,
 	struct net_device *dev = act->dev;
 	int port;
 
-	port = rtl83xx_port_is_under(dev, priv);
+	port = otto_dsa_port_from_netdev(dev, priv);
 	if (port < 0) {
 		netdev_info(dev, "not a DSA port on this switch\n");
 		return -EINVAL;
@@ -372,7 +372,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 				flow->rule.fwd_act = PIE_ACT_COPY_TO_PORT;
 				break;
 			}
-			port = rtl83xx_port_is_under(act->dev, priv);
+			port = otto_dsa_port_from_netdev(act->dev, priv);
 			if (port < 0) {
 				netdev_info(act->dev, "not a DSA port on this switch\n");
 				return -EINVAL;

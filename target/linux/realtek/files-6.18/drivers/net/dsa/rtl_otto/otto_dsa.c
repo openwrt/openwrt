@@ -35,7 +35,7 @@
 #include "otto_tc.h"
 #include "otto_vlan.h"
 
-int rtl83xx_port_is_under(const struct net_device *dev, struct otto_dsa_priv *priv)
+int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv *priv)
 {
 	/* Is the lower network device a DSA user network device of our RTL930X-switch?
 	 * Unfortunately we cannot just follow dev->dsa_prt as this is only set for the

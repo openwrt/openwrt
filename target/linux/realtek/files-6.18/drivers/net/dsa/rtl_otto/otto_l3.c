@@ -1125,7 +1125,7 @@ static int otto_l3_port_lower_walk(struct net_device *lower, struct netdev_neste
 	int ret = 0;
 	int index;
 
-	index = rtl83xx_port_is_under(lower, priv);
+	index = otto_dsa_port_from_netdev(lower, priv);
 	data->port = index;
 	if (index >= 0) {
 		dev_dbg(ctrl->dev, "Found DSA-port, index %d\n", index);
@@ -1154,7 +1154,8 @@ static int otto_l3_port_dev_lower_find(struct net_device *dev, struct otto_l3_ct
  */
 static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ctrl)
 {
-	return rtl83xx_port_is_under(is_vlan_dev(dev) ? vlan_dev_real_dev(dev) : dev, ctrl->priv);
+	return otto_dsa_port_from_netdev(is_vlan_dev(dev) ? vlan_dev_real_dev(dev) : dev,
+					 ctrl->priv);
 }
 
 /* On the RTL93xx, an L3 termination endpoint MAC address on which the router waits
