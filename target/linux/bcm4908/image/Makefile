@@ -121,6 +121,17 @@ define Device/netgear_r8000p
 endef
 TARGET_DEVICES += netgear_r8000p
 
+define Device/tplink_archer-a20-v1
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer A20
+  DEVICE_VARIANT := v1
+  DEVICE_DTS := broadcom/bcmbca/bcm4908-tplink-archer-a20-v1
+  IMAGES := bin factory.bin
+  IMAGE/bin := append-ubi | bcm4908img
+  IMAGE/factory.bin := append-ubi | bcm4908img | tplink-cloud archer-a20-v1 OpenWrt
+endef
+TARGET_DEVICES += tplink_archer-a20-v1
+
 define Device/tplink_archer-c2300-v1
   DEVICE_VENDOR := TP-Link
   DEVICE_MODEL := Archer C2300
