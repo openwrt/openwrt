@@ -106,6 +106,30 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 	return t;
 }
 
+/* Unknown unicast is flooded to front ports only. See
+ * otto_dsa_83xx_mc_pmasks_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
+ *
+ * A standalone port has no CPU-port FDB row for its own address. Trap its
+ * lookup misses so the frame reaches the CPU and is not flooded to other
+ * front ports. A bridged port forwards the miss. The bridge MAC is a static
+ * CPU-port FDB row from assisted learning.
+ */
+void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
+{
+	u32 action;
+
+	if (!priv->r->l2_set_uc_lm_act)
+		return;
+	if (port < 0 || port >= priv->r->cpu_port)
+		return;
+	if (!priv->ports[port].phy && !priv->ports[port].has_pcs)
+		return;
+
+	action = priv->ports[port].bridged ? OTTO_L2_ACTION_FORWARD
+					   : OTTO_L2_ACTION_TRAP2CPU;
+	priv->r->l2_set_uc_lm_act(priv, port, action);
+}
+
 int otto_l2_table_init(struct otto_dsa_priv *priv)
 {
 	int hash_rows = otto_table_rows(priv->r->l2_uc_tbl);

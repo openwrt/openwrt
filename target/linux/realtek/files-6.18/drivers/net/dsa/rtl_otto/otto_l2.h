@@ -59,6 +59,7 @@ enum otto_l2_action {
 
 /* Returns the L2 ageing time in seconds. */
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
+void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
 int otto_l2_table_init(struct otto_dsa_priv *priv);
 u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
