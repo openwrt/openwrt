@@ -222,7 +222,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	unregister_pernet_device(&pppoe_net_ops);
 --- a/net/ipv4/af_inet.c
 +++ b/net/ipv4/af_inet.c
-@@ -1526,6 +1526,7 @@ out:
+@@ -1528,6 +1528,7 @@ out:
  
  	return pp;
  }
@@ -230,7 +230,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  static struct sk_buff *ipip_gro_receive(struct list_head *head,
  					struct sk_buff *skb)
-@@ -1611,6 +1612,7 @@ int inet_gro_complete(struct sk_buff *sk
+@@ -1613,6 +1614,7 @@ int inet_gro_complete(struct sk_buff *sk
  out:
  	return err;
  }
@@ -240,7 +240,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  {
 --- a/net/ipv6/ip6_offload.c
 +++ b/net/ipv6/ip6_offload.c
-@@ -318,6 +318,7 @@ out:
+@@ -315,6 +315,7 @@ out:
  
  	return pp;
  }
@@ -248,7 +248,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  
  static struct sk_buff *sit_ip6ip6_gro_receive(struct list_head *head,
  					      struct sk_buff *skb)
-@@ -399,6 +400,7 @@ INDIRECT_CALLABLE_SCOPE int ipv6_gro_com
+@@ -370,6 +371,7 @@ INDIRECT_CALLABLE_SCOPE int ipv6_gro_com
  out:
  	return err;
  }

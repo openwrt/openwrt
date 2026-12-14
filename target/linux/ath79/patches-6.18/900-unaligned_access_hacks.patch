@@ -337,7 +337,7 @@ SVN-Revision: 35130
  #endif /* _LINUX_TYPES_H */
 --- a/net/ipv4/af_inet.c
 +++ b/net/ipv4/af_inet.c
-@@ -1487,7 +1487,7 @@ struct sk_buff *inet_gro_receive(struct
+@@ -1489,7 +1489,7 @@ struct sk_buff *inet_gro_receive(struct
  		goto out;
  
  	NAPI_GRO_CB(skb)->proto = proto;
@@ -588,7 +588,7 @@ SVN-Revision: 35130
  			goto next_ht;
 --- a/net/ipv6/ip6_offload.c
 +++ b/net/ipv6/ip6_offload.c
-@@ -283,7 +283,7 @@ INDIRECT_CALLABLE_SCOPE struct sk_buff *
+@@ -280,7 +280,7 @@ INDIRECT_CALLABLE_SCOPE struct sk_buff *
  			continue;
  
  		iph2 = (struct ipv6hdr *)(p->data + off);
@@ -631,9 +631,9 @@ SVN-Revision: 35130
 -};
 +} __attribute__((packed, aligned(2)));
  
- /*
-  * Jumbo payload option, as described in RFC 2675 2.
-@@ -651,8 +651,8 @@ static inline void __ipv6_addr_set_half(
+ #define	IP6_MF		0x0001
+ #define	IP6_OFFSET	0xFFF8
+@@ -574,8 +574,8 @@ static inline void __ipv6_addr_set_half(
  	}
  #endif
  #endif
@@ -644,7 +644,7 @@ SVN-Revision: 35130
  }
  
  static inline void ipv6_addr_set(struct in6_addr *addr,
-@@ -711,6 +711,8 @@ static inline bool ipv6_prefix_equal(con
+@@ -634,6 +634,8 @@ static inline bool ipv6_prefix_equal(con
  	const __be32 *a1 = addr1->s6_addr32;
  	const __be32 *a2 = addr2->s6_addr32;
  	unsigned int pdw, pbi;
@@ -653,7 +653,7 @@ SVN-Revision: 35130
  
  	/* check complete u32 in prefix */
  	pdw = prefixlen >> 5;
-@@ -719,7 +721,9 @@ static inline bool ipv6_prefix_equal(con
+@@ -642,7 +644,9 @@ static inline bool ipv6_prefix_equal(con
  
  	/* check incomplete u32 in prefix */
  	pbi = prefixlen & 0x1f;
@@ -664,7 +664,7 @@ SVN-Revision: 35130
  		return false;
  
  	return true;
-@@ -836,13 +840,13 @@ static inline void ipv6_addr_set_v4mappe
+@@ -759,13 +763,13 @@ static inline void ipv6_addr_set_v4mappe
   */
  static inline int __ipv6_addr_diff32(const void *token1, const void *token2, int addrlen)
  {
@@ -680,7 +680,7 @@ SVN-Revision: 35130
  		if (xb)
  			return i * 32 + 31 - __fls(ntohl(xb));
  	}
-@@ -1037,17 +1041,18 @@ static inline u32 ip6_multipath_hash_fie
+@@ -960,17 +964,18 @@ static inline u32 ip6_multipath_hash_fie
  static inline void ip6_flow_hdr(struct ipv6hdr *hdr, unsigned int tclass,
  				__be32 flowlabel)
  {
@@ -725,7 +725,7 @@ SVN-Revision: 35130
  #define IP_TOS		1
 --- a/net/ipv6/ip6_fib.c
 +++ b/net/ipv6/ip6_fib.c
-@@ -175,7 +175,7 @@ static __be32 addr_bit_set(const void *t
+@@ -178,7 +178,7 @@ static __be32 addr_bit_set(const void *t
  	 * See include/asm-generic/bitops/le.h.
  	 */
  	return (__force __be32)(1 << ((~fn_bit ^ BITOP_BE32_SWIZZLE) & 0x1f)) &
@@ -865,7 +865,7 @@ SVN-Revision: 35130
  	    iph->daddr == iph2->daddr && iph->saddr == iph2->saddr)
  		return segs;
  
-@@ -272,7 +272,7 @@ struct sk_buff *tcp_gro_lookup(struct li
+@@ -276,7 +276,7 @@ struct sk_buff *tcp_gro_lookup(struct li
  			continue;
  
  		th2 = tcp_hdr(p);
@@ -874,7 +874,7 @@ SVN-Revision: 35130
  			NAPI_GRO_CB(p)->same_flow = 0;
  			continue;
  		}
-@@ -336,8 +336,8 @@ struct sk_buff *tcp_gro_receive(struct l
+@@ -340,8 +340,8 @@ struct sk_buff *tcp_gro_receive(struct l
  		  ~(TCP_FLAG_FIN | TCP_FLAG_PSH));
  	flush |= (__force int)(th->ack_seq ^ th2->ack_seq);
  	for (i = sizeof(*th); i < thlen; i += 4)

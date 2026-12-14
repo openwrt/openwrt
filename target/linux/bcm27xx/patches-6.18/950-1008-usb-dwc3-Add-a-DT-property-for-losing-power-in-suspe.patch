@@ -50,7 +50,7 @@ Signed-off-by: Peter Bailey <peter.bailey@raspberrypi.com>
  {
  	struct platform_device	*pdev = to_platform_device(dwc->dev);
 +	struct xhci_plat_priv	xhci_priv = dwc3_xhci_plat_quirk;
- 	struct property_entry	props[6];
+ 	struct property_entry	props[7];
  	struct platform_device	*xhci;
  	int			ret, irq;
 @@ -203,8 +204,9 @@ int dwc3_host_init(struct dwc3 *dwc)

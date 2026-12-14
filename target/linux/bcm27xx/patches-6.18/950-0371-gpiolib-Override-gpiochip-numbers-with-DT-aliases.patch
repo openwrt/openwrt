@@ -22,7 +22,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  
  const char *gpiod_get_label(struct gpio_desc *desc)
  {
-@@ -1050,6 +1051,7 @@ int gpiochip_add_data_with_key(struct gp
+@@ -1053,6 +1054,7 @@ int gpiochip_add_data_with_key(struct gp
  	unsigned int desc_index;
  	int base = 0;
  	int ret;
@@ -30,7 +30,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  
  	gdev = kzalloc(sizeof(*gdev), GFP_KERNEL);
  	if (!gdev)
-@@ -1057,7 +1059,16 @@ int gpiochip_add_data_with_key(struct gp
+@@ -1060,7 +1062,16 @@ int gpiochip_add_data_with_key(struct gp
  	gc->gpiodev = gdev;
  	gpiochip_set_data(gc, data);
  
