@@ -1,7 +1,7 @@
-From cfeae47d99035574dc0f1d08b440ec0f8cbd88f8 Mon Sep 17 00:00:00 2001
+From ca5d88c449db93489142b8519c57ddf0232df17d Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
 Date: Wed, 25 Nov 2026 22:25:22 -0800
-Subject: [PATCH 6/8] crypto: amcc - fix the DMA mappings of the source and
+Subject: [PATCH] crypto: amcc - fix the DMA mappings of the source and
  destination
 
 crypto4xx_build_pd() maps every source segment with dma_map_page(),
@@ -16,7 +16,11 @@ Map the source with dma_map_sg() and the destination with
 DMA_FROM_DEVICE before any ring descriptor is reserved, so a mapping
 failure has nothing to give back, and record the mappings in the
 pd_uinfo so the completion path unmaps exactly what was mapped. The
-busy and ring-full error paths unmap them again.
+busy and ring-full error paths unmap them again, with
+DMA_ATTR_SKIP_CPU_SYNC, as the engine never saw the buffers. The
+source is always unmapped with DMA_ATTR_SKIP_CPU_SYNC: the engine only
+reads it, and the non-coherent 4xx DMA ops would otherwise clean it
+from the dcache again on every completion.
 
 A request with no data now completes right away, as there is nothing
 to map.
@@ -24,37 +28,44 @@ to map.
 Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
 ---
- drivers/crypto/amcc/crypto4xx_core.c | 122 +++++++++++++++++----------
+ drivers/crypto/amcc/crypto4xx_core.c | 131 ++++++++++++++++++---------
  drivers/crypto/amcc/crypto4xx_core.h |   4 +
- 2 files changed, 81 insertions(+), 45 deletions(-)
+ 2 files changed, 90 insertions(+), 45 deletions(-)
 
 --- a/drivers/crypto/amcc/crypto4xx_core.c
 +++ b/drivers/crypto/amcc/crypto4xx_core.c
-@@ -483,6 +483,23 @@ static void crypto4xx_copy_pkt_to_dst(st
+@@ -483,6 +483,30 @@ static void crypto4xx_copy_pkt_to_dst(st
  	}
  }
  
 +static void crypto4xx_unmap(struct crypto4xx_device *dev,
 +			    struct scatterlist *src, int src_nents,
-+			    dma_addr_t dst_dma, u32 dst_len)
++			    dma_addr_t dst_dma, u32 dst_len,
++			    unsigned long attrs)
 +{
 +	if (dst_len)
-+		dma_unmap_page(dev->core_dev->device, dst_dma, dst_len,
-+			       DMA_FROM_DEVICE);
-+	dma_unmap_sg(dev->core_dev->device, src, src_nents, DMA_TO_DEVICE);
++		dma_unmap_page_attrs(dev->core_dev->device, dst_dma, dst_len,
++				     DMA_FROM_DEVICE, attrs);
++	/*
++	 * The engine only reads the source, so there is nothing to sync
++	 * back. Without the attribute, the non-coherent 4xx DMA ops would
++	 * clean the whole source from the dcache a second time.
++	 */
++	dma_unmap_sg_attrs(dev->core_dev->device, src, src_nents,
++			   DMA_TO_DEVICE, DMA_ATTR_SKIP_CPU_SYNC);
 +}
 +
 +static void crypto4xx_unmap_pd(struct crypto4xx_device *dev,
 +			       struct pd_uinfo *pd_uinfo)
 +{
 +	crypto4xx_unmap(dev, pd_uinfo->src_va, pd_uinfo->src_nents,
-+			pd_uinfo->dst_dma, pd_uinfo->dst_len);
++			pd_uinfo->dst_dma, pd_uinfo->dst_len, 0);
 +}
 +
  static void crypto4xx_ret_sg_desc(struct crypto4xx_device *dev,
  				  struct pd_uinfo *pd_uinfo)
  {
-@@ -507,18 +524,14 @@ static void crypto4xx_cipher_done(struct
+@@ -507,18 +531,14 @@ static void crypto4xx_cipher_done(struct
  				     struct ce_pd *pd)
  {
  	struct skcipher_request *req;
@@ -76,7 +87,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	if (pd_uinfo->sa_va->sa_command_0.bf.save_iv == SA_SAVE_IV) {
  		struct crypto_skcipher *skcipher = crypto_skcipher_reqtfm(req);
-@@ -547,14 +560,12 @@ static void crypto4xx_aead_done(struct c
+@@ -547,14 +567,12 @@ static void crypto4xx_aead_done(struct c
  	u32 icv[AES_BLOCK_SIZE];
  	int err = 0;
  
@@ -94,7 +105,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	if (pd_uinfo->sa_va->sa_command_0.bf.dir == DIR_OUTBOUND) {
  		/* append icv at the end */
-@@ -661,7 +672,9 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -661,7 +679,9 @@ int crypto4xx_build_pd(struct crypto_asy
  	unsigned int nbytes = datalen;
  	size_t offset_to_sr_ptr;
  	u32 gd_idx = 0;
@@ -105,7 +116,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	bool is_busy, force_sd;
  
  	/*
-@@ -680,15 +693,16 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -680,15 +700,16 @@ int crypto4xx_build_pd(struct crypto_asy
  		|| req_sa->sa_command_1.bf.crypto_mode9_8 == CRYPTO_MODE_OFB)
  		&& (datalen % AES_BLOCK_SIZE);
  
@@ -128,10 +139,11 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	if (assoclen) {
  		nbytes += assoclen;
-@@ -709,6 +723,27 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -708,6 +729,27 @@ int crypto4xx_build_pd(struct crypto_asy
+ 		}
  	}
  
- 	/*
++	/*
 +	 * Map the buffers before reserving any descriptors, so a mapping
 +	 * failure has nothing to give back to the rings.
 +	 */
@@ -152,11 +164,10 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +		}
 +	}
 +
-+	/*
+ 	/*
  	 * The follow section of code needs to be protected
  	 * The gather ring and scatter ring needs to be consecutive
- 	 * In case of run out of any kind of descriptor, the descriptor
-@@ -735,25 +770,23 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -735,25 +777,23 @@ int crypto4xx_build_pd(struct crypto_asy
  			((PPC4XX_NUM_PD * 15) / 16);
  
  		if (is_busy) {
@@ -188,7 +199,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  		}
  	}
  	pd_entry = crypto4xx_get_pd_from_pdr_nolock(dev);
-@@ -762,8 +795,7 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -762,8 +802,7 @@ int crypto4xx_build_pd(struct crypto_asy
  			dev->gdr_head = fst_gd;
  		if (num_sd)
  			dev->sdr_head = fst_sd;
@@ -198,7 +209,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	}
  	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
  
-@@ -780,6 +812,10 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -780,6 +819,10 @@ int crypto4xx_build_pd(struct crypto_asy
  	pd_uinfo->num_gd = num_gd;
  	pd_uinfo->num_sd = num_sd;
  	pd_uinfo->dest_va = dst;
@@ -209,7 +220,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	pd_uinfo->async_req = req;
  
  	if (iv_len)
-@@ -806,28 +842,22 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -806,28 +849,22 @@ int crypto4xx_build_pd(struct crypto_asy
  		sa->sa_command_0.bf.gather = 1;
  		/* walk the sg, and setup gather array */
  
@@ -244,7 +255,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  		/*
  		 * Disable gather in sa command
  		 */
-@@ -844,10 +874,7 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -844,10 +881,7 @@ int crypto4xx_build_pd(struct crypto_asy
  		 */
  		pd_uinfo->first_sd = 0xffffffff;
  		sa->sa_command_0.bf.scatter = 0;
@@ -256,14 +267,16 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	} else {
  		dma_addr_t sd_dma;
  		struct ce_sd *sd = NULL;
-@@ -905,6 +932,11 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -904,6 +938,13 @@ int crypto4xx_build_pd(struct crypto_asy
  	writel(0, dev->ce_base + CRYPTO4XX_INT_DESCR_RD);
  	writel(1, dev->ce_base + CRYPTO4XX_INT_DESCR_RD);
  	return is_busy ? -EBUSY : -EINPROGRESS;
 +
 +err_unlock:
 +	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
-+	crypto4xx_unmap(dev, src, src_nents, dst_dma, dst_len);
++	/* The engine never saw the buffers, so there is nothing to sync. */
++	crypto4xx_unmap(dev, src, src_nents, dst_dma, dst_len,
++			DMA_ATTR_SKIP_CPU_SYNC);
 +	return rc;
  }
  

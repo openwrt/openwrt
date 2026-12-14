@@ -1,7 +1,7 @@
-From 16e3f33018c553d2a3cffdb075702bc9169d0e82 Mon Sep 17 00:00:00 2001
+From 77a4c035c9d2b4b7516703abc6d922f411ca8016 Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
 Date: Wed, 25 Nov 2026 22:01:05 -0800
-Subject: [PATCH 3/8] crypto: amcc - allocate all algorithm wrappers before
+Subject: [PATCH] crypto: amcc - allocate all algorithm wrappers before
  registering
 
 crypto4xx_register_alg() allocates a wrapper and registers it, one
@@ -33,7 +33,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 
 --- a/drivers/crypto/amcc/crypto4xx_core.c
 +++ b/drivers/crypto/amcc/crypto4xx_core.c
-@@ -983,15 +983,32 @@ static int crypto4xx_register_alg(struct
+@@ -982,15 +982,32 @@ static int crypto4xx_register_alg(struct
  				  struct crypto4xx_alg_common *crypto_alg,
  				  int array_size)
  {
@@ -69,7 +69,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  		alg->alg = crypto_alg[i];
  		alg->dev = sec_dev;
  
-@@ -1011,6 +1028,7 @@ static int crypto4xx_register_alg(struct
+@@ -1010,6 +1027,7 @@ static int crypto4xx_register_alg(struct
  			list_add_tail(&alg->entry, &sec_dev->alg_list);
  	}
  

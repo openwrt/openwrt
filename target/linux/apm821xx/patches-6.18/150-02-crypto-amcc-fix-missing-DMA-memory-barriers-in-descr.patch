@@ -1,8 +1,8 @@
-From cf0a4d5bed267debc88a7d2786fe1dd9281a1810 Mon Sep 17 00:00:00 2001
+From 0dfb199ea7692bde6914bc57f0950ea813cc3dfa Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
 Date: Sat, 13 Jun 2026 19:02:18 -0700
-Subject: [PATCH 2/8] crypto: amcc - fix missing DMA memory barriers in
- descriptor handling
+Subject: [PATCH] crypto: amcc - fix missing DMA memory barriers in descriptor
+ handling
 
 The descriptor ring lives in coherent memory that the engine scans on
 its own, and PD_CTL_HOST_READY in pd_ctl is the ownership handover; the
@@ -23,7 +23,9 @@ the entry in use earlier is not enough on its own: pd_ctl is never
 cleared when an entry is recycled, so it still holds PE_DONE from its
 previous use, and the handler would complete the half-built request.
 Clear pd_ctl when the entry is taken, mark it in use before HOST_READY,
-and pair the two with smp_wmb()/smp_rmb().
+and publish the state with smp_store_release(), read with
+smp_load_acquire() in the handler. The handler can then read pd_ctl
+while HOST_READY is being written, so write it with WRITE_ONCE().
 
 On the completion side, crypto4xx_pd_done() reads the descriptor and
 result data right after the PE_DONE check with no barrier in between.
@@ -33,8 +35,8 @@ Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
 Cc: stable@vger.kernel.org
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
 ---
- drivers/crypto/amcc/crypto4xx_core.c | 42 ++++++++++++++++++++--------
- 1 file changed, 31 insertions(+), 11 deletions(-)
+ drivers/crypto/amcc/crypto4xx_core.c | 44 ++++++++++++++++++++--------
+ 1 file changed, 31 insertions(+), 13 deletions(-)
 
 --- a/drivers/crypto/amcc/crypto4xx_core.c
 +++ b/drivers/crypto/amcc/crypto4xx_core.c
@@ -51,15 +53,18 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	pd->sa_len = sa_len;
  
  	pd_uinfo = &dev->pdr_uinfo[pd_entry];
-@@ -877,11 +883,21 @@ int crypto4xx_build_pd(struct crypto_asy
+@@ -877,11 +883,20 @@ int crypto4xx_build_pd(struct crypto_asy
  		}
  	}
  
-+	pd->pd_ctl_len.w = 0x00400000 | (assoclen + datalen);
-+	/* Pairs with smp_rmb() in crypto4xx_bh_tasklet_cb(). */
-+	smp_wmb();
-+	WRITE_ONCE(pd_uinfo->state,
-+		   PD_ENTRY_INUSE | (is_busy ? PD_ENTRY_BUSY : 0));
+-	pd->pd_ctl.w = PD_CTL_HOST_READY |
+-		((crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AEAD) ?
+-			PD_CTL_HASH_FINAL : 0);
+ 	pd->pd_ctl_len.w = 0x00400000 | (assoclen + datalen);
+-	pd_uinfo->state = PD_ENTRY_INUSE | (is_busy ? PD_ENTRY_BUSY : 0);
++	/* Pairs with smp_load_acquire() in crypto4xx_bh_tasklet_cb(). */
++	smp_store_release(&pd_uinfo->state,
++			  PD_ENTRY_INUSE | (is_busy ? PD_ENTRY_BUSY : 0));
 +
 +	/*
 +	 * The engine may fetch the descriptor as soon as it sees
@@ -67,15 +72,13 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +	 * the descriptor and SA must be visible to it first.
 +	 */
 +	dma_wmb();
- 	pd->pd_ctl.w = PD_CTL_HOST_READY |
- 		((crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AEAD) ?
- 			PD_CTL_HASH_FINAL : 0);
--	pd->pd_ctl_len.w = 0x00400000 | (assoclen + datalen);
--	pd_uinfo->state = PD_ENTRY_INUSE | (is_busy ? PD_ENTRY_BUSY : 0);
++	WRITE_ONCE(pd->pd_ctl.w, PD_CTL_HOST_READY |
++		   ((crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AEAD) ?
++			PD_CTL_HASH_FINAL : 0));
  
  	wmb();
  	/* write any value to push engine to read a pd */
-@@ -1028,16 +1044,20 @@ static void crypto4xx_bh_tasklet_cb(unsi
+@@ -1028,16 +1043,19 @@ static void crypto4xx_bh_tasklet_cb(unsi
  	do {
  		pd_uinfo = &core_dev->dev->pdr_uinfo[tail];
  		pd = &core_dev->dev->pdr[tail];
@@ -87,14 +90,13 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 -			tail = crypto4xx_put_pd_to_pdr(core_dev->dev, tail);
 -		} else {
 -			/* if tail not done, break */
-+		if (!(READ_ONCE(pd_uinfo->state) & PD_ENTRY_INUSE))
++		/*
++		 * Pairs with smp_store_release() in crypto4xx_build_pd(): an
++		 * in-use entry has its stale PE_DONE cleared.
++		 */
++		if (!(smp_load_acquire(&pd_uinfo->state) & PD_ENTRY_INUSE))
  			break;
 -		}
-+		/*
-+		 * Pairs with smp_wmb() in crypto4xx_build_pd(): an in-use
-+		 * entry has its stale PE_DONE cleared.
-+		 */
-+		smp_rmb();
 +		if ((READ_ONCE(pd->pd_ctl.w) &
 +		     (PD_CTL_PE_DONE | PD_CTL_HOST_READY)) != PD_CTL_PE_DONE)
 +			break;

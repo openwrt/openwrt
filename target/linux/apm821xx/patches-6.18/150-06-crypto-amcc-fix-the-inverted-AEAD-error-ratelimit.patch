@@ -1,7 +1,7 @@
-From f59840747d087eebf134f55203c26eba01d874b2 Mon Sep 17 00:00:00 2001
+From d1e23caf15e6d00c9485b231233eca7af6456ac6 Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
 Date: Wed, 25 Nov 2026 23:57:00 -0800
-Subject: [PATCH 7/8] crypto: amcc - fix the inverted AEAD error ratelimit
+Subject: [PATCH] crypto: amcc - fix the inverted AEAD error ratelimit
 
 crypto4xx_aead_done() prints the engine's error status only when
 !__ratelimit() is true, but __ratelimit() returns non-zero when a
@@ -13,7 +13,6 @@ also names the device, and drop the driver's own ratelimit state.
 
 Fixes: a0aae821ba3d ("crypto: crypto4xx - prepare for AEAD support")
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  drivers/crypto/amcc/crypto4xx_core.c | 20 +++++++-------------
  drivers/crypto/amcc/crypto4xx_core.h |  2 --
@@ -21,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 --- a/drivers/crypto/amcc/crypto4xx_core.c
 +++ b/drivers/crypto/amcc/crypto4xx_core.c
-@@ -589,18 +589,13 @@ static void crypto4xx_aead_done(struct c
+@@ -596,18 +596,13 @@ static void crypto4xx_aead_done(struct c
  	crypto4xx_ret_sg_desc(dev, pd_uinfo);
  
  	if (pd->pd_ctl.bf.status & 0xff) {
@@ -47,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  		err = -EINVAL;
  	}
  
-@@ -1342,7 +1337,6 @@ static int crypto4xx_probe(struct platfo
+@@ -1349,7 +1344,6 @@ static int crypto4xx_probe(struct platfo
  	core_dev->device = dev;
  	spin_lock_init(&core_dev->lock);
  	INIT_LIST_HEAD(&core_dev->dev->alg_list);

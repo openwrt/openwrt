@@ -1,7 +1,7 @@
-From d58dce09d1b4a804f7a712fe2266c85bda219701 Mon Sep 17 00:00:00 2001
+From 4cd4d3e876a8d0276a3820a3ebbed640ada49fdf Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
 Date: Wed, 25 Nov 2026 23:57:09 -0800
-Subject: [PATCH 8/8] crypto: amcc - wipe the SA key material when freeing it
+Subject: [PATCH] crypto: amcc - wipe the SA key material when freeing it
 
 The inbound and outbound SAs of a transform hold the AES key, and for
 GCM the hash key derived from it, but crypto4xx_free_sa() releases
@@ -12,7 +12,6 @@ Free them with kfree_sensitive() instead.
 
 Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  drivers/crypto/amcc/crypto4xx_core.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)
