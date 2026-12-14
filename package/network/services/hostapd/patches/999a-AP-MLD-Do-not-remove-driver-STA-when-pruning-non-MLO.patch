@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alvin Chang <alvin.chang@gmail.com>
+Date: Mon, 14 Dec 2026 11:41:39 +0000
+Subject: [PATCH] AP MLD: Do not remove driver STA when pruning non-MLO STA on partner link
+
+When a non-MLO STA roams between two affiliated links of the same AP MLD,
+the old link (ohapd) and the new link (hapd) share the same netdev
+(e.g. ap-mld0). Calling ap_sta_disassociate() on ohapd from
+prune_associations() clears STA flags and later invokes
+hostapd_drv_sta_remove() (NL80211_CMD_DEL_STATION) on the shared MLD
+netdev, tearing down the live association on the new link.
+
+Fix this in two places:
+1. In prune_associations() (src/ap/utils.c), when pruning a non-MLO STA
+   on an affiliated partner link of the same AP MLD, free the stale
+   sta_info immediately via ap_free_sta() instead of arming a delayed
+   ap_sta_disassociate() timer.
+2. In ap_free_sta() (src/ap/sta_info.c), when freeing a non-MLO STA on
+   an AP MLD link while another partner link of the same AP MLD holds an
+   active sta_info for the same MAC address, transfer any WDS AP_VLAN
+   ownership to the surviving partner entry and skip driver/netdev
+   removal calls (hostapd_set_sta_flags, WDS removal, bridge IP neighbor
+   deletion, and __ap_free_sta / NL80211_CMD_DEL_STATION) so the live
+   STA on the partner link is preserved.
+
+Signed-off-by: Alvin Chang <alvin.chang@gmail.com>
+---
+ src/ap/sta_info.c | 37 +++++++++++++++++++++++++++++++++----
+ src/ap/utils.c    | 10 ++++++++++
+ 2 files changed, 43 insertions(+), 4 deletions(-)
+
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -286,12 +286,36 @@ void ap_free_sta(struct hostapd_data *ha
+ #endif /* CONFIG_NO_VLAN */
+ 	int set_beacon = 0;
+ 	bool remove = true;
++	bool drv_remove = true;
++
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap && !ap_sta_is_mld(hapd, sta)) {
++		struct hostapd_data *phapd;
++		struct sta_info *psta;
++
++		for_each_mld_link(phapd, hapd) {
++			if (phapd == hapd)
++				continue;
++
++			psta = ap_get_sta(phapd, sta->addr);
++			if (psta) {
++				if (sta->wds_vlan_id && !psta->wds_vlan_id)
++					psta->wds_vlan_id = sta->wds_vlan_id;
++				if (sta->wds_ifname_id && !psta->wds_ifname_id)
++					psta->wds_ifname_id =
++						sta->wds_ifname_id;
++				drv_remove = false;
++				remove = false;
++				break;
++			}
++		}
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	accounting_sta_stop(hapd, sta);
+ 
+ 	/* just in case */
+ 	ap_sta_set_authorized(hapd, sta, 0);
+-	hostapd_set_sta_flags(hapd, sta);
++	if (drv_remove)
++		hostapd_set_sta_flags(hapd, sta);
+ 
+ 	if (sta->wds_vlan_id) {
+ 		int ifname_id = sta->wds_vlan_id;
+@@ -326,11 +350,14 @@ void ap_free_sta(struct hostapd_data *ha
+ 					    ifname_id, 0);
+ 	}
+ 
+-	if (sta->ipaddr)
+-		hostapd_drv_br_delete_ip_neigh(hapd, 4, (u8 *) &sta->ipaddr);
+-	ap_sta_ip6addr_del(hapd, sta);
++	if (drv_remove) {
++		if (sta->ipaddr)
++			hostapd_drv_br_delete_ip_neigh(hapd, 4,
++						       (u8 *) &sta->ipaddr);
++		ap_sta_ip6addr_del(hapd, sta);
++	}
+ 
+-	if (!hapd->iface->driver_ap_teardown &&
++	if (drv_remove && !hapd->iface->driver_ap_teardown &&
+ 	    !(sta->flags & WLAN_STA_PREAUTH)) {
+ 		__ap_free_sta(hapd, sta);
+ 		sta->added_unassoc = 0;
+--- a/src/ap/utils.c
++++ b/src/ap/utils.c
+@@ -77,6 +77,16 @@ static int prune_associations(struct hos
+ 		if (data->mld_assoc_link_id >= 0 &&
+ 		    osta->mld_assoc_link_id == data->mld_assoc_link_id)
+ 			continue;
++
++		if (hostapd_is_ml_partner(ohapd, data->hapd) &&
++		    !ap_sta_is_mld(ohapd, osta)) {
++			wpa_printf(MSG_INFO,
++				   "%s: Prune partner-link association for "
++				   MACSTR,
++				   ohapd->conf->iface, MAC2STR(osta->addr));
++			ap_free_sta(ohapd, osta);
++			continue;
++		}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 		wpa_printf(MSG_INFO, "%s: Prune association for " MACSTR,
