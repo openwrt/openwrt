@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yassen ALZayer <yassenALZayer@outlook.com>
+Date: Fri, 11 Dec 2026 10:39:22 +0000
+Subject: [PATCH] arm64: dts: rockchip: OpenWrt tweaks for Orange Pi CM5 Base
+
+- add LED aliases, so the red status LED shows OpenWrt boot, failsafe,
+  running and upgrade states, and drop its heartbeat trigger
+- turn the user key into the reset button handled by OpenWrt
+- enable the PWM fan on GPIO4_B6 (pwm13m1) with active
+  cooling trips on the package thermal zone, as in the vendor device
+  tree (20 kHz PWM)
+
+---
+--- a/arch/arm64/boot/dts/rockchip/rk3588s-orangepi-cm5-base.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3588s-orangepi-cm5-base.dts
+@@ -18,6 +18,10 @@
+ 
+ 	aliases {
+ 		ethernet0 = &gmac1;
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
+ 		mmc1 = &sdmmc;
+ 	};
+ 
+@@ -33,8 +37,8 @@
+ 		button {
+ 			debounce-interval = <50>;
+ 			gpios = <&gpio3 RK_PC6 GPIO_ACTIVE_LOW>;
+-			label = "USERKEY";
+-			linux,code = <BTN_MISC>;
++			label = "reset";
++			linux,code = <KEY_RESTART>;
+ 			wakeup-source;
+ 		};
+ 	};
+@@ -50,13 +54,19 @@
+ 		};
+ 	};
+ 
++	fan: pwm-fan {
++		compatible = "pwm-fan";
++		#cooling-cells = <2>;
++		cooling-levels = <0 50 100 150 200 255>;
++		pwms = <&pwm13 0 50000 0>;
++	};
++
+ 	pwm-leds {
+ 		compatible = "pwm-leds";
+ 
+-		led-1 {
++		led_status: led-1 {
+ 			color = <LED_COLOR_ID_RED>;
+ 			function = LED_FUNCTION_STATUS;
+-			linux,default-trigger = "heartbeat";
+ 			max-brightness = <255>;
+ 			pwms = <&pwm2 0 25000 0>;
+ 		};
+@@ -204,6 +214,36 @@
+ 	};
+ };
+ 
++&package_thermal {
++	polling-delay = <1000>;
++
++	trips {
++		package_fan0: package-fan0 {
++			temperature = <50000>;
++			hysteresis = <2000>;
++			type = "active";
++		};
++
++		package_fan1: package-fan1 {
++			temperature = <65000>;
++			hysteresis = <2000>;
++			type = "active";
++		};
++	};
++
++	cooling-maps {
++		map0 {
++			trip = <&package_fan0>;
++			cooling-device = <&fan THERMAL_NO_LIMIT 1>;
++		};
++
++		map1 {
++			trip = <&package_fan1>;
++			cooling-device = <&fan 2 THERMAL_NO_LIMIT>;
++		};
++	};
++};
++
+ &pcie2x1l1 {
+ 	reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_HIGH>;
+ 	vpcie3v3-supply = <&vcc_3v3>;
+@@ -269,6 +309,12 @@
+ 	};
+ };
+ 
++&pwm13 {
++	pinctrl-0 = <&pwm13m1_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
+ &pwm2 {
+ 	status = "okay";
+ };
