@@ -1029,7 +1029,13 @@ dnsmasq_start()
 	config_get tftp_root "$cfg" "tftp_root"
 	[ -n "$tftp_root" ] && mkdir -p "$tftp_root" && append_bool "$cfg" enable_tftp "--enable-tftp"
 	append_bool "$cfg" tftp_no_fail "--tftp-no-fail"
-	append_bool "$cfg" nonwildcard "--bind-dynamic" 1
+	if [ -n "$BOOT" ]; then
+		# The loopback device only, as soon as it has its addresses
+		xappend "--bind-dynamic"
+		xappend "--interface=lo"
+	else
+		append_bool "$cfg" nonwildcard "--bind-dynamic" 1
+	fi
 	append_bool "$cfg" fqdn "--dhcp-fqdn"
 	append_bool "$cfg" proxydnssec "--proxy-dnssec"
 	append_bool "$cfg" localservice "--local-service"
@@ -1059,7 +1065,7 @@ dnsmasq_start()
 	append_parm "$cfg" "maxport" "--max-port"
 	append_parm "$cfg" "domain" "--domain"
 	append_parm "$cfg" "local" "--local"
-	config_list_foreach "$cfg" "listen_address" append_listenaddress
+	[ -n "$BOOT" ] || config_list_foreach "$cfg" "listen_address" append_listenaddress
 	config_list_foreach "$cfg" "server" append_server
 	config_list_foreach "$cfg" "rev_server" append_rev_server
 
@@ -1074,8 +1080,10 @@ dnsmasq_start()
 		config_list_foreach "$cfg" "connmark_allowlist" append_connmark_allowlist
 	}
 
-	config_list_foreach "$cfg" "interface" append_interface
-	config_list_foreach "$cfg" "notinterface" append_notinterface
+	[ -n "$BOOT" ] || {
+		config_list_foreach "$cfg" "interface" append_interface
+		config_list_foreach "$cfg" "notinterface" append_notinterface
+	}
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
@@ -1233,7 +1241,7 @@ dnsmasq_start()
 	config_foreach filter_dnsmasq domain dhcp_domain_add "$cfg"
 	config_foreach filter_dnsmasq hostrecord dhcp_hostrecord_add "$cfg"
 	config_foreach filter_dnsmasq dnsrr dhcp_dnsrr_add "$cfg"
-	config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
+	[ -n "$BOOT" ] || config_foreach filter_dnsmasq relay dhcp_relay_add "$cfg"
 
 	echo >> "$CONFIGFILE_TMP"
 	config_foreach filter_dnsmasq srvhost dhcp_srv_add "$cfg"
@@ -1250,13 +1258,13 @@ dnsmasq_start()
 		# Enable RA feature for when/if it is constructed,
 		# and RA is selected per interface pool (RA, DHCP, or both),
 		# but no one (should) want RA broadcast in syslog
-		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 		xappend "--enable-ra"
 		xappend "--quiet-ra"
 		append_bool "$cfg" quietdhcp "--quiet-dhcp6"
 
 	elif [ "$DNSMASQ_DHCP_VER" -gt 0 ] ; then
-		config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
 	fi
 
 
@@ -1314,6 +1322,33 @@ dnsmasq_start()
 	[ -e "$hostsfile" ] && procd_add_jail_mount $hostsfile
 
 	procd_close_instance
+}
+
+# The instance to start at boot is the first one that this host resolves
+# through: it writes resolv.conf, serves DNS on the standard port and
+# does not leave out the loopback device.
+dnsmasq_boot_candidate()
+{
+	local disabled vrf port notinterface
+
+	[ -z "$boot_instance" ] || return 0
+
+	config_get_bool disabled "$1" disabled 0
+	[ "$disabled" -eq 0 ] || return 0
+
+	# The VRF is not there yet.
+	config_get vrf "$1" vrf
+	[ -z "$vrf" ] || return 0
+
+	config_get port "$1" port 53
+	[ "$port" = 53 ] || return 0
+
+	config_get notinterface "$1" notinterface
+	case " $notinterface " in
+	*" loopback "*|*" lo "*) return 0;;
+	esac
+
+	dnsmasq_localuse "$1" && boot_instance="$1"
 }
 
 # Does this host resolve through the instance?
@@ -1412,18 +1447,22 @@ service_triggers()
 		procd_add_interface_trigger "interface.*" "$interface" /etc/init.d/dnsmasq reload
 	done
 
-	# Nothing is started at boot. The first interface that comes up starts
-	# the service, also when no section names an interface. That reload
+	# At most one instance runs after boot, on the loopback device only.
+	# The first interface that comes up starts the service as it is
+	# configured, also when no section names an interface. That reload
 	# sets the triggers again, without this one.
 	[ -n "$vrf_trigger$BOOT" ] &&
 		procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/dnsmasq reload
 }
 
-# No device has an address before netifd runs, not even the loopback
-# device, so dnsmasq could not answer anyone. Its interfaces are not known
-# either, and without them it would take the DNS port on every address that
-# appears, also on those that are meant for another server. Only set the
-# triggers at boot.
+# The interfaces of the instances are not known before netifd runs, and
+# without them an instance would take the DNS port on every address that
+# appears, also on those that are meant for another server. The first
+# reload can take a while to get there, and this host should not be
+# without its resolver until then. So at boot start only the instance that
+# this host resolves through, on the loopback device only and without
+# DHCP. The reload which the triggers bring replaces it with the instance
+# as it is configured, and starts the others.
 boot()
 {
 	BOOT=1
@@ -1434,10 +1473,9 @@ start_service() {
 	local instance="$1"
 	local instance_found=0
 	local first_instance=""
+	local boot_instance=""
 
 	. /lib/functions/network.sh
-
-	[ -n "$BOOT" ] && return 0
 
 	config_cb() {
 		local type="$1"
@@ -1467,6 +1505,12 @@ start_service() {
 	if [ -z "$DEFAULT_INSTANCE" ]; then
 		DEFAULT_INSTANCE="$first_instance" # No unnamed config section was found.
 	fi
+
+	[ -n "$BOOT" ] && {
+		config_foreach dnsmasq_boot_candidate dnsmasq
+		[ -z "$boot_instance" ] || dnsmasq_start "$boot_instance"
+		return 0
+	}
 
 	if [ -n "$instance" ]; then
 		[ "$instance_found" -gt 0 ] || return
