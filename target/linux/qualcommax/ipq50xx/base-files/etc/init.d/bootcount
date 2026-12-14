@@ -12,5 +12,31 @@ boot() {
 	linksys,spnmx56)
 		mtd resetbc s_env || true
 	;;
+	xiaomi,ax3000e)
+		# The loader counts every boot of a bank as failed until the OS
+		# clears the counter, and gives up on the bank after a few.
+		local bank failflag
+		case "$(grep -o 'ubi\.mtd=[^ ]*' /proc/cmdline | head -1)" in
+		ubi.mtd=rootfs)
+			bank=0
+			failflag=flag_try_sys1_failed
+			;;
+		ubi.mtd=rootfs_1)
+			bank=1
+			failflag=flag_try_sys2_failed
+			;;
+		*)
+			return 0
+			;;
+		esac
+
+		fw_setenv -s - <<-EOF
+			$failflag 0
+			flag_last_success $bank
+			flag_boot_rootfs $bank
+			flag_boot_success 1
+			flag_ota_reboot 0
+		EOF
+	;;
 	esac
 }
