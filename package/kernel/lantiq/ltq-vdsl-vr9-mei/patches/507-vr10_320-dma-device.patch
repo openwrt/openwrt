@@ -1,0 +1,33 @@
+From 458445c6b0af5262408617aadf8195e7c25fe334 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: take the DMA device from the PCIe endpoint driver
+
+The device used for DMA allocations was taken from the platform device.
+There is none for the VRX320, so the first allocation dereferences a
+NULL device. Use the PCI device which the endpoint driver exports,
+and fail to load when the endpoint driver has not bound a modem.
+
+--- a/src/drv_mei_cpe_linux.c
++++ b/src/drv_mei_cpe_linux.c
+@@ -196,6 +196,10 @@
+                               IOCTL_MEI_dbgAccess_t *pLocalArgument);
+ #endif
+ 
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++extern struct device *vrx320_dma_dev;
++#endif
++
+ static int MEI_InitModuleRegCharDev(const char *devName);
+ static int MEI_InitModuleBasics(void);
+ 
+@@ -2171,6 +2175,10 @@
+ 
+ #if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
+    MEI_DEVICE_CFG_VALUE_SET(platform, e_MEI_DEV_PLATFORM_CONFIG_VR10_320);
++   /* DMA allocations are made against the VRX320 PCI device */
++   if (!vrx320_dma_dev)
++      return -ENODEV;
++   MEI_DEVICE_CFG_VALUE_SET(dev, vrx320_dma_dev);
+ #endif
+ 
+    /* ============================================

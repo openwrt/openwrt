@@ -1,0 +1,28 @@
+From 8452c1c6ed6039ca02d79e3cb0dde66d35935ab0 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: use the TC driver's PPA callback registry
+
+For VR10_320 the TC driver (vrx320_tc) provides the real
+ppa_callback_get()/ppa_callback_set() with the full callback-type enum
+from <net/ppa_stack_al.h>; the locally defined two-entry enum has
+different numeric values and would break the MEI<->TC ABI.
+
+--- a/src/drv_mei_cpe_api_atm_ptm_intern.h
++++ b/src/drv_mei_cpe_api_atm_ptm_intern.h
+@@ -64,7 +64,7 @@ extern int ifx_mei_atm_showtime_check(in
+                               void **xdata_addr);
+ extern int ifx_mei_atm_led_blink(void);
+ 
+-#if 1
++#if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+ #include <lantiq_atm.h>
+ typedef enum {
+ 	LTQ_MEI_SHOWTIME_ENTER,
+@@ -76,6 +76,7 @@ typedef void (*ltq_mei_atm_showtime_exit
+ 
+ void* ppa_callback_get(e_ltq_mei_cb_type type);
+ #else
++#include <net/ppa_stack_al.h>
+ extern int ppa_callback_set(e_ltq_mei_cb_type type, void *func);
+ extern void* ppa_callback_get(e_ltq_mei_cb_type type);
+ #endif
