@@ -26,7 +26,8 @@
 
 /* Family-specific data and limits */
 #define RTL960X_PHYADDRMAX		3
-#define RTL960X_PAGE_SELECT		31
+#define RTL9607C_NUM_PHYREGS		32
+#define RTL9607C_PHYREGMAX		(RTL9607C_NUM_PHYREGS - 1)
 
 /* Forced MAC ability of a port, used to force the CPU ports' link up */
 #define RTL960X_FORCE_P_ABLTY_REG(_port)	(0x1cc + (_port) * 4)
@@ -65,10 +66,6 @@
 
 /* The PHY OCP addresses of PHY registers 0~16, 24~31 start here */
 #define RTL960X_PHY_OCP_ADDR_PHYREG_BASE	0xa400
-
-#define RTL960X_PHY_OCP_ADDR_EEE_ABLE		0xA5C4
-#define RTL960X_PHY_OCP_ADDR_EEE_ADV		0xA5D0
-#define RTL960X_PHY_OCP_ADDR_EEE_LPABLE		0xA5D2
 
 /*
  * Port isolation registers - one egress portmask per port. Bits 28:11 are
@@ -366,12 +363,10 @@ static int rtl960x_user_mdio_read(struct mii_bus *bus, int phy, int regnum)
 	if (phy > RTL960X_PHYADDRMAX)
 		return -EINVAL;
 
-	if (regnum == RTL960X_PAGE_SELECT)
-		return priv->page[phy];
-	else if (regnum > 15 && regnum < 24)
-		ocp_addr = ((priv->page[phy] & 0xfff) << 4) + (regnum - 16) * 2;
-	else
-		ocp_addr = RTL960X_PHY_OCP_ADDR_PHYREG_BASE + regnum * 2;
+	if (regnum > RTL9607C_PHYREGMAX)
+		return -EINVAL;
+
+	ocp_addr = RTL960X_PHY_OCP_ADDR_PHYREG_BASE + regnum * 2;
 
 	ret = rtl960x_phy_ocp_read(priv, phy, ocp_addr, &val);
 	if (ret) {
@@ -397,17 +392,10 @@ static int rtl960x_user_mdio_write(struct mii_bus *bus, int phy, int regnum,
 	if (phy > RTL960X_PHYADDRMAX)
 		return -EINVAL;
 
-	if (regnum == RTL960X_PAGE_SELECT) {
-		if (val >= 0xffff)
-			return -EINVAL;
+	if (regnum > RTL9607C_PHYREGMAX)
+		return -EINVAL;
 
-		priv->page[phy] = val;
-		return 0;
-	} else if (regnum > 15 && regnum < 24) {
-		ocp_addr = ((priv->page[phy] & 0xfff) << 4) + (regnum - 16) * 2;
-	} else {
-		ocp_addr = RTL960X_PHY_OCP_ADDR_PHYREG_BASE + regnum * 2;
-	}
+	ocp_addr = RTL960X_PHY_OCP_ADDR_PHYREG_BASE + regnum * 2;
 
 	ret = rtl960x_phy_ocp_write(priv, phy, ocp_addr, val);
 	if (ret) {
@@ -427,30 +415,19 @@ static int rtl960x_user_mdio_read_c45(struct mii_bus *bus, int phy, int devad,
 				      int regnum)
 {
 	struct rtl960x_dsa *priv = bus->priv;
-	u32 ocp_addr;
 	u16 val;
 	int ret;
 
 	if (phy > RTL960X_PHYADDRMAX)
 		return -EINVAL;
 
-	if (devad == MDIO_MMD_PCS && regnum == MDIO_PCS_EEE_ABLE)
-		ocp_addr = RTL960X_PHY_OCP_ADDR_EEE_ABLE;
-	else if (devad == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV)
-		ocp_addr = RTL960X_PHY_OCP_ADDR_EEE_ADV;
-	else if (devad == MDIO_MMD_AN && regnum == MDIO_AN_EEE_LPABLE)
-		ocp_addr = RTL960X_PHY_OCP_ADDR_EEE_LPABLE;
-	else
-		/* Only the EEE registers are mapped; others read as 0, as the
-		 * hardware does, so the generic MMD code is not tripped up by
-		 * an error.
-		 */
+	if (devad != MDIO_MMD_VEND2 || regnum <= MDIO_STAT2)
 		return 0;
 
-	ret = rtl960x_phy_ocp_read(priv, phy, ocp_addr, &val);
+	ret = rtl960x_phy_ocp_read(priv, phy, regnum, &val);
 	if (ret) {
 		dev_err(priv->dev, "failed to read PHY%d OCP %04x, ret %d\n",
-			phy, ocp_addr, ret);
+			phy, regnum, ret);
 		return ret;
 	}
 
@@ -466,16 +443,13 @@ static int rtl960x_user_mdio_write_c45(struct mii_bus *bus, int phy,
 	if (phy > RTL960X_PHYADDRMAX)
 		return -EINVAL;
 
-	/* Only the EEE advertisement register is writable; writes to other
-	 * registers are ignored, as the hardware does.
-	 */
-	if (devad != MDIO_MMD_AN || regnum != MDIO_AN_EEE_ADV)
-		return 0;
+	if (devad != MDIO_MMD_VEND2 || regnum <= MDIO_STAT2)
+		return -ENODEV;
 
-	ret = rtl960x_phy_ocp_write(priv, phy, RTL960X_PHY_OCP_ADDR_EEE_ADV, val);
+	ret = rtl960x_phy_ocp_write(priv, phy, regnum, val);
 	if (ret) {
 		dev_err(priv->dev, "failed to write PHY%d OCP %04x, ret %d\n",
-			phy, RTL960X_PHY_OCP_ADDR_EEE_ADV, ret);
+			phy, regnum, ret);
 		return ret;
 	}
 
