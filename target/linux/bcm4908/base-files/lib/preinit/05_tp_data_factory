@@ -14,7 +14,7 @@
 #   radio_bk     - 20-byte header (magic "rado", LE u32 payload length,
 #                  flags, checksum) followed by NUL-separated key=value
 #                  nvram entries for both radios ("1:" = 5GHz, "2:" =
-#                  2.4GHz)
+#                  2.4GHz, used by 06_tp_data_sprom)
 #
 # This has to run before 10_indicate_preinit: that hook calls
 # board_detect, which runs /etc/board.d/* and writes /tmp/board.json,
@@ -87,7 +87,10 @@ tp_data_factory() {
 
 	if [ -f "$mnt/radio_bk" ]; then
 		dd if="$mnt/radio_bk" bs=20 skip=1 2>/dev/null \
-			| tr '\0' '\n' | sed -n '/^1:/p' >> /tmp/tp_data_nvram
+			| tr '\0' '\n' > /tmp/tp_data_radios
+		sed -n '/^1:/p' /tmp/tp_data_radios >> /tmp/tp_data_nvram
+		sed -n '/^2:/p' /tmp/tp_data_radios > /tmp/tp_data_2g
+		rm -f /tmp/tp_data_radios
 	fi
 
 	umount "$mnt"

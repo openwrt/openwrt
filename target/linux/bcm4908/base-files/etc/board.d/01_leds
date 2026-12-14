@@ -14,7 +14,12 @@ tplink,archer-c2300-v1)
 	ucidef_set_led_default "wan-amber" "No WAN" "amber:wan" "1"
 	ucidef_set_led_netdev "wan-blue" "WAN Connected" "blue:wan" "wan" "link"
 	ucidef_set_led_netdev "lan" "LAN Connected" "blue:lan" "br-lan" "link"
-	ucidef_set_led_netdev "5ghz" "WiFi 5GHz Enabled" "blue:5ghz" "phy0-ap0" "link"
+	phy5g=phy0
+	if [ -f "/lib/modules/$(uname -r)/b43-next.ko" ] && [ -s /tmp/c2300.sprom ]; then
+		ucidef_set_led_netdev "2ghz" "WiFi 2.4GHz Enabled" "blue:2ghz" "phy0-ap0" "link"
+		phy5g=phy1
+	fi
+	ucidef_set_led_netdev "5ghz" "WiFi 5GHz Enabled" "blue:5ghz" "${phy5g}-ap0" "link"
 	;;
 esac
 
