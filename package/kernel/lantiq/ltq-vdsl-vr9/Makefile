@@ -47,7 +47,7 @@ define KernelPackage/ltq-vdsl-vr10
   SECTION:=sys
   SUBMENU:=Network Devices
   VARIANT:=vr10
-  DEPENDS:=@TARGET_ipq806x +kmod-ltq-vdsl-vr10-mei +!BUILDBOT:dsl-vr10-firmware-xdsl
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips) +kmod-ltq-vdsl-vr10-mei +!BUILDBOT:dsl-vr10-firmware-xdsl
   CONFLICTS:=kmod-ltq-vdsl-vr9
   FILES:=$(PKG_BUILD_DIR)/src/drv_dsl_cpe_api.ko
   AUTOLOAD:=$(call AutoLoad,51,drv_dsl_cpe_api)

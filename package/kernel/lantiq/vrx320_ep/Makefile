@@ -21,7 +21,7 @@ define KernelPackage/vrx320-ep
   CATEGORY:=Kernel modules
   SUBMENU:=Network Devices
   TITLE:=VRX320 SmartPHY PCIe EP Support
-  DEPENDS:=@TARGET_ipq806x
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips)
   AUTOLOAD:=$(call AutoLoad,26,ltq_vrx320)
   FILES:=$(PKG_BUILD_DIR)/ltq_vrx320.ko
 endef
