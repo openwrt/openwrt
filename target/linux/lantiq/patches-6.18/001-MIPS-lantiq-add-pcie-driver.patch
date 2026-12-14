@@ -25,7 +25,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
  	select MFD_SYSCON
  	select MFD_CORE
  
-@@ -52,4 +53,13 @@ config PCI_LANTIQ
+@@ -52,4 +53,8 @@ config PCI_LANTIQ
  	bool "PCI Support"
  	depends on SOC_XWAY && PCI
  
@@ -33,20 +33,14 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +	bool "PCIE Support"
 +	depends on SOC_XWAY && PCI
 +
-+config PCIE_LANTIQ_MSI
-+	bool
-+	depends on PCIE_LANTIQ && PCI_MSI
-+	default y
-+
  endif
 --- a/arch/mips/pci/Makefile
 +++ b/arch/mips/pci/Makefile
-@@ -41,6 +41,8 @@ obj-$(CONFIG_PCI_LANTIQ)	+= pci-lantiq.o
+@@ -41,6 +41,7 @@ obj-$(CONFIG_PCI_LANTIQ)	+= pci-lantiq.o
  obj-$(CONFIG_SOC_MT7620)	+= pci-mt7620.o
  obj-$(CONFIG_SOC_RT288X)	+= pci-rt2880.o
  obj-$(CONFIG_SOC_RT3883)	+= pci-rt3883.o
 +obj-$(CONFIG_PCIE_LANTIQ)	+= ifxmips_pcie.o fixup-lantiq-pcie.o
-+obj-$(CONFIG_PCIE_LANTIQ_MSI)	+= pcie-lantiq-msi.o
  obj-$(CONFIG_SOC_TX4927)	+= pci-tx4927.o
  obj-$(CONFIG_SOC_TX4938)	+= pci-tx4938.o
  obj-$(CONFIG_TOSHIBA_RBTX4927)	+= fixup-rbtx4927.o
