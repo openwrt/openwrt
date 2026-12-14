@@ -1,0 +1,19 @@
+From f4579390c6257dfe962bc4504fee1652cb4062d0 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: do not include the lantiq SoC header
+
+<lantiq_soc.h> is the lantiq MIPS arch header; not available (or
+needed) when driving a VRX320 PCIe EP from a foreign host SoC.
+
+--- a/src/drv_mei_cpe_linux.c
++++ b/src/drv_mei_cpe_linux.c
+@@ -114,7 +114,9 @@
+ 
+ #include "drv_mei_cpe_api_atm_ptm_intern.h"
+ 
++#if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+ #include <lantiq_soc.h>
++#endif
+ 
+ /* ===================================
+    extern function declarations
