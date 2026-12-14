@@ -590,6 +590,8 @@ hostapd_bss_get_features(struct ubus_context *ctx, struct ubus_object *obj,
 	blob_buf_init(&b, 0);
 	blobmsg_add_u8(&b, "ht_supported", ht_supported(hapd->iface->hw_features));
 	blobmsg_add_u8(&b, "vht_supported", vht_supported(hapd->iface->hw_features));
+	/* switch_chan widens a radio set up narrower to 160 MHz */
+	blobmsg_add_u8(&b, "csa160", 1);
 #ifdef CONFIG_WPS
 	blobmsg_add_u8(&b, "wps_link_start", 1);
 	blobmsg_add_u8(&b, "wps_link_cancel", 1);
@@ -1452,6 +1454,7 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		}
 	};
 	u8 chwidth = hostapd_get_oper_chwidth(iconf);
+	u32 vht_capab_160 = iconf->vht_capab_160;
 	struct hostapd_channel_info info;
 	int conf_bandwidth;
 	u8 seg0 = 0, seg1 = 0;
@@ -1528,6 +1531,19 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	    ieee80211_freq_to_chan(css.freq_params.center_freq2, &seg1) == NUM_HOSTAPD_MODES)
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
+	/*
+	 * wifi-scripts leave the 160 MHz VHT capabilities out of the
+	 * configuration of a radio set up narrower than 160 MHz, so that it
+	 * does not advertise them at the narrower width. For a switch to 160
+	 * or 80+80 MHz take those of the hardware, as a configuration at
+	 * 160 MHz does: the end of the switch applies them, and a switch to a
+	 * narrower width clears them again.
+	 */
+	if ((chwidth == CONF_OPER_CHWIDTH_160MHZ ||
+	     chwidth == CONF_OPER_CHWIDTH_80P80MHZ) && mode &&
+	    !(vht_capab_160 & VHT_CAP_SUPP_CHAN_WIDTH_MASK))
+		vht_capab_160 = mode->vht_capab & VHT_CAP_160MHZ;
+
 	info = (struct hostapd_channel_info) {
 		.mode = iconf->hw_mode,
 		.freq = css.freq_params.freq,
@@ -1542,7 +1558,7 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		.oper_chwidth = chwidth,
 		.center_segment0 = seg0,
 		.center_segment1 = seg1,
-		.vht.caps = iconf->vht_capab | iconf->vht_capab_160,
+		.vht.caps = iconf->vht_capab | vht_capab_160,
 		.he.cap = mode ? &mode->he_capab[IEEE80211_MODE_AP] : NULL,
 		.eht.cap = mode ? &mode->eht_capab[IEEE80211_MODE_AP] : NULL,
 		.eht.punct_bitmap = hostapd_get_punct_bitmap(hapd, false),
@@ -1569,9 +1585,13 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 			ret = UBUS_STATUS_NOT_SUPPORTED;
 	}
 
-	if (!ret || !tb[CSA_FORCE] || !blobmsg_get_bool(tb[CSA_FORCE]))
+	if (!ret || !tb[CSA_FORCE] || !blobmsg_get_bool(tb[CSA_FORCE])) {
+		if (!ret)
+			iconf->vht_capab_160 = vht_capab_160;
 		return ret;
+	}
 
+	iconf->vht_capab_160 = vht_capab_160;
 	freq_params = malloc(sizeof(*freq_params));
 	memcpy(freq_params, &css.freq_params, sizeof(*freq_params));
 	eloop_register_timeout(0, 1, switch_chan_fallback_cb,
