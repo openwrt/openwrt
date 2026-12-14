@@ -1,0 +1,38 @@
+From 7a473a15f8b90a2b550fe96dfb94f50b76916451 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: irqchip: add the Lantiq xRX200/xRX300 MSI PIC driver
+
+Wire the MSI PIC driver (in files/drivers/irqchip/) into the irqchip
+Kconfig and Makefile. The driver itself is based on Martin
+Blumenstingl's irq-lantiq-msi-pic.c from his lantiq-pcie-20220602
+branch, adapted to stack on the in-tree non-hierarchical lantiq ICU
+domain via chained interrupts.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -567,6 +567,14 @@ config IMX_MU_MSI
+ 
+ 	  If unsure, say N
+ 
++config LANTIQ_MSI_PIC
++	bool "Lantiq xRX200/xRX300 MSI PIC"
++	depends on LANTIQ && PCI_MSI
++	select IRQ_DOMAIN_HIERARCHY
++	help
++	  Provide a driver for the MSI programmable interrupt controller
++	  used with the PCIe root complex on Lantiq xRX200/xRX300 SoCs.
++
+ config LS1X_IRQ
+ 	bool "Loongson-1 Interrupt Controller"
+ 	depends on MACH_LOONGSON32
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -115,6 +115,7 @@ obj-$(CONFIG_IMX_INTMUX)		+= irq-imx-int
+ obj-$(CONFIG_IMX_MU_MSI)		+= irq-imx-mu-msi.o
+ obj-$(CONFIG_MADERA_IRQ)		+= irq-madera.o
+ obj-$(CONFIG_LAN966X_OIC)		+= irq-lan966x-oic.o
++obj-$(CONFIG_LANTIQ_MSI_PIC)		+= irq-lantiq-msi-pic.o
+ obj-$(CONFIG_LS1X_IRQ)			+= irq-ls1x.o
+ obj-$(CONFIG_TI_SCI_INTR_IRQCHIP)	+= irq-ti-sci-intr.o
+ obj-$(CONFIG_TI_SCI_INTA_IRQCHIP)	+= irq-ti-sci-inta.o
