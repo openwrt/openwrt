@@ -1,0 +1,147 @@
+From bfc0f79402d1bc74afc1605bdcd092527b3b2213 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 7 Nov 2026 16:25:21 -0800
+Subject: [PATCH] net: ibm: emac: use read_poll_timeout_atomic() for register
+ polling
+
+emac_tx_disable(), emac_rx_disable() and the MDIO read and write paths
+open-code udelay(1) loops with an iteration counter to wait for MR0 and
+STACR status bits. Use read_poll_timeout_atomic() instead, like
+emac_rx_enable() already does.
+
+The timeouts keep their values in microseconds. The MDIO paths can
+sleep, but they keep the 1 us busy-wait since sleeping for that long
+is pointless.
+
+No functional change intended.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/net/ethernet/ibm/emac/core.c | 65 ++++++++++------------------
+ 1 file changed, 22 insertions(+), 43 deletions(-)
+
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -222,13 +222,10 @@ static void emac_tx_disable(struct emac_
+ 
+ 	r = in_be32(&p->mr0);
+ 	if (r & EMAC_MR0_TXE) {
+-		int n = dev->stop_timeout;
+ 		out_be32(&p->mr0, r & ~EMAC_MR0_TXE);
+-		while (!(in_be32(&p->mr0) & EMAC_MR0_TXI) && n) {
+-			udelay(1);
+-			--n;
+-		}
+-		if (unlikely(!n))
++		if (read_poll_timeout_atomic(in_be32, r, r & EMAC_MR0_TXI, 1,
++					     dev->stop_timeout, false,
++					     &p->mr0))
+ 			emac_report_timeout_error(dev, "TX disable timeout");
+ 	}
+ }
+@@ -271,13 +268,10 @@ static void emac_rx_disable(struct emac_
+ 
+ 	r = in_be32(&p->mr0);
+ 	if (r & EMAC_MR0_RXE) {
+-		int n = dev->stop_timeout;
+ 		out_be32(&p->mr0, r & ~EMAC_MR0_RXE);
+-		while (!(in_be32(&p->mr0) & EMAC_MR0_RXI) && n) {
+-			udelay(1);
+-			--n;
+-		}
+-		if (unlikely(!n))
++		if (read_poll_timeout_atomic(in_be32, r, r & EMAC_MR0_RXI, 1,
++					     dev->stop_timeout, false,
++					     &p->mr0))
+ 			emac_report_timeout_error(dev, "RX disable timeout");
+ 	}
+ }
+@@ -800,7 +794,7 @@ static int __emac_mdio_read(struct emac_
+ {
+ 	struct emac_regs __iomem *p = dev->emacp;
+ 	u32 r = 0;
+-	int n, err = -ETIMEDOUT;
++	int err = -ETIMEDOUT;
+ 
+ 	mutex_lock(&dev->mdio_lock);
+ 
+@@ -813,13 +807,10 @@ static int __emac_mdio_read(struct emac_
+ 		rgmii_get_mdio(dev->rgmii_dev, dev->rgmii_port);
+ 
+ 	/* Wait for management interface to become idle */
+-	n = 20;
+-	while (!emac_phy_done(dev, in_be32(&p->stacr))) {
+-		udelay(1);
+-		if (!--n) {
+-			DBG2(dev, " -> timeout wait idle\n");
+-			goto bail;
+-		}
++	if (read_poll_timeout_atomic(in_be32, r, emac_phy_done(dev, r), 1,
++				     20, false, &p->stacr)) {
++		DBG2(dev, " -> timeout wait idle\n");
++		goto bail;
+ 	}
+ 
+ 	/* Issue read command */
+@@ -838,13 +829,10 @@ static int __emac_mdio_read(struct emac_
+ 	out_be32(&p->stacr, r);
+ 
+ 	/* Wait for read to complete */
+-	n = 200;
+-	while (!emac_phy_done(dev, (r = in_be32(&p->stacr)))) {
+-		udelay(1);
+-		if (!--n) {
+-			DBG2(dev, " -> timeout wait complete\n");
+-			goto bail;
+-		}
++	if (read_poll_timeout_atomic(in_be32, r, emac_phy_done(dev, r), 1,
++				     200, false, &p->stacr)) {
++		DBG2(dev, " -> timeout wait complete\n");
++		goto bail;
+ 	}
+ 
+ 	if (unlikely(r & EMAC_STACR_PHYE)) {
+@@ -872,7 +860,6 @@ static void __emac_mdio_write(struct ema
+ {
+ 	struct emac_regs __iomem *p = dev->emacp;
+ 	u32 r = 0;
+-	int n;
+ 
+ 	mutex_lock(&dev->mdio_lock);
+ 
+@@ -885,13 +872,10 @@ static void __emac_mdio_write(struct ema
+ 		rgmii_get_mdio(dev->rgmii_dev, dev->rgmii_port);
+ 
+ 	/* Wait for management interface to be idle */
+-	n = 20;
+-	while (!emac_phy_done(dev, in_be32(&p->stacr))) {
+-		udelay(1);
+-		if (!--n) {
+-			DBG2(dev, " -> timeout wait idle\n");
+-			goto bail;
+-		}
++	if (read_poll_timeout_atomic(in_be32, r, emac_phy_done(dev, r), 1,
++				     20, false, &p->stacr)) {
++		DBG2(dev, " -> timeout wait idle\n");
++		goto bail;
+ 	}
+ 
+ 	/* Issue write command */
+@@ -911,14 +895,9 @@ static void __emac_mdio_write(struct ema
+ 	out_be32(&p->stacr, r);
+ 
+ 	/* Wait for write to complete */
+-	n = 200;
+-	while (!emac_phy_done(dev, in_be32(&p->stacr))) {
+-		udelay(1);
+-		if (!--n) {
+-			DBG2(dev, " -> timeout wait complete\n");
+-			goto bail;
+-		}
+-	}
++	if (read_poll_timeout_atomic(in_be32, r, emac_phy_done(dev, r), 1,
++				     200, false, &p->stacr))
++		DBG2(dev, " -> timeout wait complete\n");
+  bail:
+ 	if (emac_has_feature(dev, EMAC_FTR_HAS_RGMII))
+ 		rgmii_put_mdio(dev->rgmii_dev, dev->rgmii_port);

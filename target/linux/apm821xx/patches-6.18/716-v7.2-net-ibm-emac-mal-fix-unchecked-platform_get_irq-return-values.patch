@@ -1,0 +1,48 @@
+From 8084fc9292c2b9b148c9d19d50710c488652214c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 3 Jun 2026 14:17:34 -0700
+Subject: [PATCH] net: ibm: emac: mal: fix unchecked platform_get_irq return
+ values
+
+platform_get_irq() returns a negative errno on failure.
+Commit c4f5d0454cab5 moved the platform_get_irq() calls and explicitly
+removed the error checks that were previously present, claiming
+devm_request_irq() can handle it. However, a negative IRQ number
+passed to devm_request_irq() fails with -EINVAL instead of
+propagating the real error from platform_get_irq().
+
+Restore the missing error checks with proper errno propagation.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Reviewed-by: Simon Horman <horms@kernel.org>
+Link: https://patch.msgid.link/20260603211734.30750-1-rosenp@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/ibm/emac/mal.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/drivers/net/ethernet/ibm/emac/mal.c
++++ b/drivers/net/ethernet/ibm/emac/mal.c
+@@ -672,6 +672,11 @@ static int mal_probe(struct platform_dev
+ 	mal->txeob_irq = platform_get_irq(ofdev, 0);
+ 	mal->rxeob_irq = platform_get_irq(ofdev, 1);
+ 	mal->serr_irq = platform_get_irq(ofdev, 2);
++	if (mal->txeob_irq < 0 || mal->rxeob_irq < 0 || mal->serr_irq < 0) {
++		err = mal->txeob_irq < 0 ? mal->txeob_irq :
++		      mal->rxeob_irq < 0 ? mal->rxeob_irq : mal->serr_irq;
++		goto fail2;
++	}
+ 
+ 	if (mal_has_feature(mal, MAL_FTR_COMMON_ERR_INT)) {
+ 		mal->txde_irq = mal->rxde_irq = mal->serr_irq;
+@@ -680,6 +685,10 @@ static int mal_probe(struct platform_dev
+ 	} else {
+ 		mal->txde_irq = platform_get_irq(ofdev, 3);
+ 		mal->rxde_irq = platform_get_irq(ofdev, 4);
++		if (mal->txde_irq < 0 || mal->rxde_irq < 0) {
++			err = mal->txde_irq < 0 ? mal->txde_irq : mal->rxde_irq;
++			goto fail2;
++		}
+ 		irqflags = 0;
+ 		hdlr_serr = mal_serr;
+ 		hdlr_txde = mal_txde;
