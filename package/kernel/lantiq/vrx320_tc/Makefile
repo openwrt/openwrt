@@ -21,7 +21,7 @@ define KernelPackage/vrx320-tc-ptm
   CATEGORY:=Kernel modules
   SUBMENU:=Network Devices
   TITLE:=VRX320 PTM TC driver (VDSL)
-  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips) +kmod-vrx320-ep
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq) +kmod-vrx320-ep
   AUTOLOAD:=$(call AutoLoad,49,lantiq_vrx320_e1)
   FILES:=$(PKG_BUILD_DIR)/lantiq_vrx320_e1.ko
 endef

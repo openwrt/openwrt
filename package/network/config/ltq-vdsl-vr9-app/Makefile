@@ -42,7 +42,7 @@ define Package/ltq-vdsl-vr10-app
   CATEGORY:=Network
   TITLE:=Lantiq VDSL userland tool (VRX320/VRX318 over PCIe)
   VARIANT:=vr10
-  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips) +libpthread +librt +ltq-dsl-base +libubox +libubus
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq) +libpthread +librt +ltq-dsl-base +libubox +libubus
   CONFLICTS:=ltq-vdsl-vr9-app
   PROVIDES:=ltq-dsl-app
 endef
