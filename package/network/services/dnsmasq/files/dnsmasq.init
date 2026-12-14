@@ -117,10 +117,18 @@ dhcp_calc() {
 #   <device>.dhcp	the result
 #   <device>.new	there until a run has written the configurations
 #			of all instances with the result
+#   boot		there from boot until the service is first
+#			configured as a whole: when its first reload came
 
 # A probe which has been out for twice as long as udhcpc takes will not
 # come back
 DHCPPROBEMAX=6
+# After boot netifd brings the interfaces up, and each has its device
+# probed. The first configuration waits for those, so that the instances
+# start once and with their DHCP ranges. This is only the limit for an
+# interface which netifd does not get up, a probe which was killed or a
+# state which is misread here: seconds from the first reload after boot.
+DHCPBOOTMAX=15
 
 dhcp_probe_now() {
 	local up
@@ -241,6 +249,90 @@ dhcp_check() {
 
 	dhcp_probe_start "$ifname"
 	return 2
+}
+
+# A section which gets a DHCPv4 range once its interface is up, as
+# dhcp_add() decides it: is the interface still coming up, or the result
+# for its device still out?
+dnsmasq_boot_need() {
+	local cfg="$1"
+	local net ifname proto ignore force dhcpv4 inst type disabled
+
+	config_get net "$cfg" interface
+	[ -n "$net" ] || return 0
+
+	# A section for one instance is only waited for, and its device only
+	# probed, when that instance is started
+	config_get inst "$cfg" instance
+	[ -z "$inst" ] || {
+		config_get type "$inst" TYPE
+		[ "$type" = dnsmasq ] || return 0
+		config_get_bool disabled "$inst" disabled 0
+		[ "$disabled" -eq 0 ] || return 0
+	}
+
+	config_get_bool ignore "$cfg" ignore 0
+	[ "$ignore" -eq 0 ] || return 0
+	config_get dhcpv4 "$cfg" dhcpv4 disabled
+	[ "$dhcpv4" != "disabled" ] || return 0
+	network_get_protocol proto "$net" || return 0
+	[ static = "$proto" ] || return 0
+
+	network_is_up "$net" && network_get_device ifname "$net" || {
+		# Only one which netifd is bringing up now is waited for. One
+		# whose device is not there, or which is not started at boot,
+		# comes later, and its range is added then.
+		network_is_available "$net" && network_is_autostart "$net" &&
+			boot_wait=1
+		return 0
+	}
+
+	config_get_bool force "$cfg" force 0
+	[ "$force" -eq 0 ] || return 0
+
+	dhcp_check "$ifname"
+	[ "$?" -ne 2 ] || boot_wait=1
+}
+
+# After boot, does the configuration of the service still wait for the
+# interfaces which netifd is bringing up, and for the results for their
+# devices?
+dnsmasq_boot_hold() {
+	local first now boot_wait=""
+
+	. /lib/functions/network.sh
+	network_flush_cache
+
+	read -r first < "$DHCPPROBEDIR/boot"
+	now="$(dhcp_probe_now)"
+	[ -n "$first" ] || {
+		first="$now"
+		echo "$first" > "$DHCPPROBEDIR/boot"
+
+		# An interface which comes up brings a reload, and so does
+		# a result. Nothing else does when a probe was killed, or
+		# when the time is up. Not with the lock of the service.
+		(
+			network_flush_cache
+			n=0
+			while [ "$n" -lt "$DHCPBOOTMAX" ]; do
+				sleep 5
+				n=$((n + 5))
+				[ -e "$DHCPPROBEDIR/boot" ] || exit 0
+				# Nothing to do when that time ends while it
+				# waits for the lock
+				DNSMASQ_RELOAD_IF="$DHCPPROBEDIR/boot" \
+					/etc/init.d/dnsmasq reload
+			done
+		) </dev/null >/dev/null 2>&1 1000>&- &
+	}
+
+	[ "$((now - first))" -lt "$DHCPBOOTMAX" ] || return 1
+
+	config_load dhcp
+	config_foreach dnsmasq_boot_need dhcp
+
+	[ -n "$boot_wait" ]
 }
 
 log_once() {
@@ -1572,9 +1664,11 @@ service_triggers()
 	done
 
 	# At most one instance runs after boot, on the loopback device only.
-	# The first interface that comes up starts the service as it is
-	# configured, also when no section names an interface. That reload
-	# sets the triggers again, without this one.
+	# Each interface that comes up brings a reload, also when no section
+	# names it. Those have the devices probed for other DHCP servers, and
+	# the one which finds the interfaces up and the results there starts
+	# the service as it is configured. It sets the triggers again,
+	# without this one.
 	[ -n "$vrf_trigger$BOOT" ] &&
 		procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/dnsmasq reload
 }
@@ -1585,8 +1679,12 @@ service_triggers()
 # reload can take a while to get there, and this host should not be
 # without its resolver until then. So at boot start only the instance that
 # this host resolves through, on the loopback device only and without
-# DHCP. The reload which the triggers bring replaces it with the instance
-# as it is configured, and starts the others.
+# DHCP. The reloads which the triggers bring first only have the devices
+# of the interfaces probed for other DHCP servers, as they come up. When
+# the interfaces which netifd is bringing up are up and the results are
+# there, one of them replaces it with the instance as it is configured,
+# with its DHCP ranges, and starts the others. So each instance starts
+# once. An interface which comes later has its range added then.
 boot()
 {
 	BOOT=1
@@ -1632,9 +1730,19 @@ start_service() {
 
 	[ -n "$BOOT" ] && {
 		config_foreach dnsmasq_boot_candidate dnsmasq
-		[ -z "$boot_instance" ] || dnsmasq_start "$boot_instance"
+		# Without it nothing answers this host, and nothing is gained
+		# by a wait for the interfaces
+		[ -z "$boot_instance" ] || {
+			dnsmasq_start "$boot_instance"
+			mkdir -p "$DHCPPROBEDIR"
+			: > "$DHCPPROBEDIR/boot"
+		}
 		return 0
 	}
+
+	# The time after boot is over with the first configuration of the
+	# service as a whole
+	[ -n "$instance" ] || rm -f "$DHCPPROBEDIR/boot"
 
 	dhcp_probe_begin "$instance"
 
@@ -1653,10 +1761,15 @@ reload_service() {
 	[ -n "$DNSMASQ_PROBE" ] && dhcp_probe_end $DNSMASQ_PROBE
 
 	# From a probe whose result another run has used in the meantime, or
-	# the service was stopped. And nothing which this run starts is from
-	# that probe.
+	# the service was stopped, or from the timer of the time after boot
+	# when that is over. And nothing which this run starts is from them.
 	[ -n "$DNSMASQ_RELOAD_IF" ] && [ ! -e "$DNSMASQ_RELOAD_IF" ] && return 0
 	unset DNSMASQ_RELOAD_IF DNSMASQ_PROBE
+
+	# After boot, only have the devices probed until the interfaces are
+	# up. Then configure the service once, with all the results.
+	[ -z "$instance" ] && [ -e "$DHCPPROBEDIR/boot" ] &&
+		dnsmasq_boot_hold && return 0
 
 	# The configuration file and what procd holds of the instance, less
 	# the state of its process
