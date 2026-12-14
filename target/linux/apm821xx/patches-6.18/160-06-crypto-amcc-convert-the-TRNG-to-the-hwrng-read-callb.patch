@@ -1,0 +1,167 @@
+From 6185bf48f310623f770f2d9c37e2445b0ae96fbd Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:51:04 -0800
+Subject: [PATCH] crypto: amcc - convert the TRNG to the hwrng read() callback
+
+The TRNG still uses the legacy data_present()/data_read() hwrng
+callbacks, which hand over one word per call, reaches its device
+through a cast of rng->priv, and allocates its struct hwrng separately
+with kzalloc(), freeing it again on the error and remove paths.
+
+Implement read() instead, filling the buffer with as many words as
+are ready and polling the busy bit with readl_poll_timeout_atomic()
+when waiting is allowed. Without waiting, the old data_present()
+reported data even while the TRNG was still busy; read() now stops
+at the first busy word.
+
+Embed the struct hwrng in the core device, so read() can find it with
+container_of() and there is no allocation left to free, and use
+readl()/writel() instead of the powerpc in_le32()/out_le32(), which
+are the same little-endian accesses.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.h |  3 +-
+ drivers/crypto/amcc/crypto4xx_trng.c | 73 +++++++++++++---------------
+ 2 files changed, 35 insertions(+), 41 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -13,6 +13,7 @@
+ #ifndef __CRYPTO4XX_CORE_H__
+ #define __CRYPTO4XX_CORE_H__
+ 
++#include <linux/hw_random.h>
+ #include <linux/scatterlist.h>
+ #include <linux/workqueue.h>
+ #include <crypto/internal/aead.h>
+@@ -107,7 +108,7 @@ struct crypto4xx_device {
+ struct crypto4xx_core_device {
+ 	struct device *device;
+ 	struct platform_device *ofdev;
+-	struct hwrng *trng;
++	struct hwrng trng;
+ 	u32 int_status;
+ 	int irq;
+ 	struct work_struct bh_work;
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -10,7 +10,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/platform_device.h>
+ #include <linux/hw_random.h>
+-#include <linux/delay.h>
++#include <linux/iopoll.h>
+ #include <linux/of_address.h>
+ #include <linux/of_platform.h>
+ #include <linux/io.h>
+@@ -25,28 +25,33 @@
+ #define PPC4XX_TRNG_STAT_B	0x1
+ #define PPC4XX_TRNG_DATA	0x0000
+ 
+-static int ppc4xx_trng_data_present(struct hwrng *rng, int wait)
++static bool ppc4xx_trng_ready(struct crypto4xx_device *dev, bool wait)
+ {
+-	struct crypto4xx_device *dev = (void *)rng->priv;
+-	int busy, i, present = 0;
+-
+-	for (i = 0; i < 20; i++) {
+-		busy = (in_le32(dev->trng_base + PPC4XX_TRNG_STAT) &
+-			PPC4XX_TRNG_STAT_B);
+-		if (!busy || !wait) {
+-			present = 1;
+-			break;
+-		}
+-		udelay(10);
+-	}
+-	return present;
++	void __iomem *stat = dev->trng_base + PPC4XX_TRNG_STAT;
++	u32 val;
++
++	if (!wait)
++		return !(readl(stat) & PPC4XX_TRNG_STAT_B);
++
++	return !readl_poll_timeout_atomic(stat, val,
++					  !(val & PPC4XX_TRNG_STAT_B), 10, 200);
+ }
+ 
+-static int ppc4xx_trng_data_read(struct hwrng *rng, u32 *data)
++static int ppc4xx_trng_read(struct hwrng *rng, void *data, size_t max,
++			    bool wait)
+ {
+-	struct crypto4xx_device *dev = (void *)rng->priv;
+-	*data = in_le32(dev->trng_base + PPC4XX_TRNG_DATA);
+-	return 4;
++	struct crypto4xx_core_device *core_dev =
++		container_of(rng, struct crypto4xx_core_device, trng);
++	struct crypto4xx_device *dev = &core_dev->dev;
++	u32 *buf = data;
++	size_t read = 0;
++
++	while (max - read >= sizeof(u32) && ppc4xx_trng_ready(dev, wait)) {
++		*buf++ = readl(dev->trng_base + PPC4XX_TRNG_DATA);
++		read += sizeof(u32);
++	}
++
++	return read;
+ }
+ 
+ static void ppc4xx_trng_enable(struct crypto4xx_device *dev, bool enable)
+@@ -72,7 +77,7 @@ int ppc4xx_trng_probe(struct crypto4xx_c
+ {
+ 	struct crypto4xx_device *dev = &core_dev->dev;
+ 	struct device_node *trng = NULL;
+-	struct hwrng *rng = NULL;
++	struct hwrng *rng = &core_dev->trng;
+ 	int err;
+ 
+ 	/* Find the TRNG device node and map it */
+@@ -87,40 +92,28 @@ int ppc4xx_trng_probe(struct crypto4xx_c
+ 	if (IS_ERR(dev->trng_base))
+ 		return PTR_ERR(dev->trng_base);
+ 
+-	rng = kzalloc(sizeof(*rng), GFP_KERNEL);
+-	if (!rng)
+-		return -ENOMEM;
+-
+ 	rng->name = KBUILD_MODNAME;
+-	rng->data_present = ppc4xx_trng_data_present;
+-	rng->data_read = ppc4xx_trng_data_read;
+-	rng->priv = (unsigned long) dev;
+-	core_dev->trng = rng;
++	rng->read = ppc4xx_trng_read;
+ 	ppc4xx_trng_enable(dev, true);
+-	out_le32(dev->trng_base + PPC4XX_TRNG_CTRL, PPC4XX_TRNG_CTRL_DALM);
+-	err = devm_hwrng_register(core_dev->device, core_dev->trng);
++	writel(PPC4XX_TRNG_CTRL_DALM, dev->trng_base + PPC4XX_TRNG_CTRL);
++	err = devm_hwrng_register(core_dev->device, rng);
+ 	if (err) {
+ 		ppc4xx_trng_enable(dev, false);
+ 		dev_err(core_dev->device, "failed to register hwrng (%d).\n",
+ 			err);
+-		goto err_out;
++		return err;
+ 	}
+ 	return 0;
+-
+-err_out:
+-	kfree(rng);
+-	core_dev->trng = NULL;
+-	return err;
+ }
+ 
+ void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev)
+ {
+-	if (core_dev && core_dev->trng) {
+-		struct crypto4xx_device *dev = &core_dev->dev;
++	struct crypto4xx_device *dev = &core_dev->dev;
+ 
+-		devm_hwrng_unregister(core_dev->device, core_dev->trng);
++	/* trng_base is only set once the TRNG has been found. */
++	if (dev->trng_base) {
++		devm_hwrng_unregister(core_dev->device, &core_dev->trng);
+ 		ppc4xx_trng_enable(dev, false);
+-		kfree(core_dev->trng);
+ 	}
+ }
+ 

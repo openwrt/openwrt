@@ -1,0 +1,28 @@
+From cf51dd1434e340d7e2f8612f893839f68c08a48b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:30:13 -0800
+Subject: [PATCH] crypto: amcc - size the ICV buffer for a 16-byte tag
+
+crypto4xx_aead_done() declares its ICV buffer as u32[AES_BLOCK_SIZE],
+which is 64 bytes, and converts all of it on every completion: on
+encryption it reads all 64 bytes out of the uncached state record.
+Neither AEAD allows a tag longer than 16 bytes, so make the buffer
+AES_BLOCK_SIZE bytes.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -401,7 +401,8 @@ static void crypto4xx_aead_done(struct c
+ 	struct scatterlist *dst = pd_uinfo->dest_va;
+ 	size_t cp_len = crypto_aead_authsize(
+ 		crypto_aead_reqtfm(aead_req));
+-	u32 icv[AES_BLOCK_SIZE];
++	/* maxauthsize of both AEADs */
++	u32 icv[AES_BLOCK_SIZE / sizeof(u32)];
+ 	int err = 0;
+ 
+ 	crypto4xx_unmap_pd(dev, pd_uinfo);

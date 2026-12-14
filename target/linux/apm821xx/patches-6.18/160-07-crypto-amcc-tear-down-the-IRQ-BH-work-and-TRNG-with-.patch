@@ -1,0 +1,198 @@
+From 1265449d8f1cd46f50474a646cd98d3b57320933 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 22:27:02 -0800
+Subject: [PATCH] crypto: amcc - tear down the IRQ, BH work and TRNG with
+ devres
+
+Request the interrupt with devm_request_irq(), cancel the BH work
+from a devres action registered before it, and disable the TRNG from
+a devres action registered before the hwrng. Devres releases in
+reverse order, which keeps the existing teardown order: the hwrng is
+unregistered before the TRNG is disabled, and the interrupt is freed
+before the work is cancelled, so the handler cannot queue it again.
+
+That leaves remove() with only the algorithm unregistration, and
+probe() without its error labels. It also unregisters the algorithms
+before the interrupt is freed rather than after.
+
+ppc4xx_trng_remove() and the unused irq and int_status fields go
+away.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 57 ++++++++++++----------------
+ drivers/crypto/amcc/crypto4xx_core.h |  2 -
+ drivers/crypto/amcc/crypto4xx_trng.c | 31 +++++++--------
+ drivers/crypto/amcc/crypto4xx_trng.h |  3 --
+ 4 files changed, 39 insertions(+), 54 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -1054,6 +1054,13 @@ static void crypto4xx_bh_work(struct wor
+ 	} while (head != tail);
+ }
+ 
++static void crypto4xx_cancel_bh_work(void *data)
++{
++	struct crypto4xx_core_device *core_dev = data;
++
++	cancel_work_sync(&core_dev->bh_work);
++}
++
+ /*
+  * Top Half of isr.
+  */
+@@ -1304,59 +1311,45 @@ static int crypto4xx_probe(struct platfo
+ 	if (rc)
+ 		return rc;
+ 
+-	/* Init BH work for bottom half processing */
++	/*
++	 * Init BH work for bottom half processing. Devres releases in
++	 * reverse order, so the IRQ requested below is freed before the
++	 * work is cancelled and the handler cannot queue it again.
++	 */
+ 	INIT_WORK(&core_dev->bh_work, crypto4xx_bh_work);
++	rc = devm_add_action_or_reset(dev, crypto4xx_cancel_bh_work, core_dev);
++	if (rc)
++		return rc;
+ 
+ 	/* Register for Crypto isr, Crypto Engine IRQ */
+-	core_dev->irq = irq;
+-	rc = request_irq(core_dev->irq,
+-			 is_revb ? crypto4xx_ce_interrupt_handler_revb :
+-				   crypto4xx_ce_interrupt_handler,
+-			 0, KBUILD_MODNAME, core_dev);
++	rc = devm_request_irq(dev, irq,
++			      is_revb ? crypto4xx_ce_interrupt_handler_revb :
++					crypto4xx_ce_interrupt_handler,
++			      0, KBUILD_MODNAME, core_dev);
+ 	if (rc)
+-		goto err_bh_work;
++		return rc;
+ 
+ 	/* need to setup pdr, rdr, gdr and sdr before this */
+ 	crypto4xx_hw_init(&core_dev->dev);
+ 
+ 	rc = ppc4xx_trng_probe(core_dev);
+ 	if (rc)
+-		goto err_irq;
++		return rc;
+ 
+ 	/*
+ 	 * Register security algorithms with Linux CryptoAPI. This must be
+ 	 * the last step: their self-tests may start running on the engine
+ 	 * right away, so nothing after this point may fail and unwind.
+ 	 */
+-	rc = crypto4xx_register_alg(&core_dev->dev, crypto4xx_alg,
+-			       ARRAY_SIZE(crypto4xx_alg));
+-	if (rc)
+-		goto err_trng;
+-	return 0;
+-
+-err_trng:
+-	ppc4xx_trng_remove(core_dev);
+-err_irq:
+-	free_irq(core_dev->irq, core_dev);
+-err_bh_work:
+-	cancel_work_sync(&core_dev->bh_work);
+-	return rc;
++	return crypto4xx_register_alg(&core_dev->dev, crypto4xx_alg,
++				      ARRAY_SIZE(crypto4xx_alg));
+ }
+ 
+ static void crypto4xx_remove(struct platform_device *ofdev)
+ {
+-	struct device *dev = &ofdev->dev;
+-	struct crypto4xx_core_device *core_dev = dev_get_drvdata(dev);
+-
+-	ppc4xx_trng_remove(core_dev);
++	struct crypto4xx_core_device *core_dev = platform_get_drvdata(ofdev);
+ 
+-	/*
+-	 * Free IRQ before cancelling the BH work to prevent the interrupt
+-	 * handler from requeueing it after it has been cancelled.
+-	 */
+-	free_irq(core_dev->irq, core_dev);
+-	cancel_work_sync(&core_dev->bh_work);
+-	/* Un-register with Linux CryptoAPI */
++	/* The TRNG, the IRQ and the BH work are torn down by devres. */
+ 	crypto4xx_unregister_alg(&core_dev->dev);
+ }
+ 
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -109,8 +109,6 @@ struct crypto4xx_core_device {
+ 	struct device *device;
+ 	struct platform_device *ofdev;
+ 	struct hwrng trng;
+-	u32 int_status;
+-	int irq;
+ 	struct work_struct bh_work;
+ 	spinlock_t lock;
+ 	struct crypto4xx_device dev;
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -66,6 +66,11 @@ static void ppc4xx_trng_enable(struct cr
+ 	writel(device_ctrl, dev->ce_base + CRYPTO4XX_DEVICE_CTRL);
+ }
+ 
++static void ppc4xx_trng_disable(void *data)
++{
++	ppc4xx_trng_enable(data, false);
++}
++
+ static const struct of_device_id ppc4xx_trng_match[] = {
+ 	{ .compatible = "ppc4xx-rng", },
+ 	{ .compatible = "amcc,ppc460ex-rng", },
+@@ -95,26 +100,18 @@ int ppc4xx_trng_probe(struct crypto4xx_c
+ 	rng->name = KBUILD_MODNAME;
+ 	rng->read = ppc4xx_trng_read;
+ 	ppc4xx_trng_enable(dev, true);
++	/* Registered first, so it runs after the hwrng is unregistered. */
++	err = devm_add_action_or_reset(core_dev->device, ppc4xx_trng_disable,
++				       dev);
++	if (err)
++		return err;
++
+ 	writel(PPC4XX_TRNG_CTRL_DALM, dev->trng_base + PPC4XX_TRNG_CTRL);
+ 	err = devm_hwrng_register(core_dev->device, rng);
+-	if (err) {
+-		ppc4xx_trng_enable(dev, false);
+-		dev_err(core_dev->device, "failed to register hwrng (%d).\n",
+-			err);
+-		return err;
+-	}
++	if (err)
++		return dev_err_probe(core_dev->device, err,
++				     "failed to register hwrng\n");
+ 	return 0;
+ }
+ 
+-void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev)
+-{
+-	struct crypto4xx_device *dev = &core_dev->dev;
+-
+-	/* trng_base is only set once the TRNG has been found. */
+-	if (dev->trng_base) {
+-		devm_hwrng_unregister(core_dev->device, &core_dev->trng);
+-		ppc4xx_trng_enable(dev, false);
+-	}
+-}
+-
+ MODULE_ALIAS("ppc4xx_rng");
+--- a/drivers/crypto/amcc/crypto4xx_trng.h
++++ b/drivers/crypto/amcc/crypto4xx_trng.h
+@@ -14,12 +14,9 @@
+ 
+ #ifdef CONFIG_HW_RANDOM_PPC4XX
+ int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev);
+-void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev);
+ #else
+ static inline int ppc4xx_trng_probe(
+ 	struct crypto4xx_core_device *dev __maybe_unused) { return 0; }
+-static inline void ppc4xx_trng_remove(
+-	struct crypto4xx_core_device *dev __maybe_unused) { }
+ #endif
+ 
+ #endif

@@ -1,0 +1,63 @@
+From de3758d6ea85f7ad3fe1dc61ca18365c8fef12fa Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:22:40 -0800
+Subject: [PATCH] crypto: amcc - use aes_check_keylen()
+
+crypto4xx_setkey_aes() and the GCM setkey both check the AES key
+length by hand, the latter through its own
+crypto4xx_aes_gcm_validate_keylen(). Use aes_check_keylen() for both
+and drop the local helper.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_alg.c | 24 +++++++-----------------
+ 1 file changed, 7 insertions(+), 17 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_alg.c
++++ b/drivers/crypto/amcc/crypto4xx_alg.c
+@@ -124,10 +124,11 @@ static int crypto4xx_setkey_aes(struct c
+ {
+ 	struct crypto4xx_ctx *ctx = crypto_skcipher_ctx(cipher);
+ 	struct dynamic_sa_ctl *sa;
++	int rc;
+ 
+-	if (keylen != AES_KEYSIZE_256 && keylen != AES_KEYSIZE_192 &&
+-	    keylen != AES_KEYSIZE_128)
+-		return -EINVAL;
++	rc = aes_check_keylen(keylen);
++	if (rc)
++		return rc;
+ 
+ 	/* Create SA */
+ 	crypto4xx_init_sa(ctx, SA_AES128_LEN + (keylen-16) / 4);
+@@ -466,18 +467,6 @@ int crypto4xx_setauthsize_aead(struct cr
+  * AES-GCM Functions
+  */
+ 
+-static int crypto4xx_aes_gcm_validate_keylen(unsigned int keylen)
+-{
+-	switch (keylen) {
+-	case 16:
+-	case 24:
+-	case 32:
+-		return 0;
+-	default:
+-		return -EINVAL;
+-	}
+-}
+-
+ static int crypto4xx_compute_gcm_hash_key_sw(__le32 *hash_start, const u8 *key,
+ 					     unsigned int keylen)
+ {
+@@ -505,8 +494,9 @@ int crypto4xx_setkey_aes_gcm(struct cryp
+ 	struct dynamic_sa_ctl *sa;
+ 	int    rc = 0;
+ 
+-	if (crypto4xx_aes_gcm_validate_keylen(keylen) != 0)
+-		return -EINVAL;
++	rc = aes_check_keylen(keylen);
++	if (rc)
++		return rc;
+ 
+ 	rc = crypto4xx_aead_setup_fallback(ctx, cipher, key, keylen);
+ 	if (rc)
