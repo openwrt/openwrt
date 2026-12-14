@@ -1,0 +1,33 @@
+From 9971b9de84cd77974080680cd8a0fecf746da80c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 14 Dec 2026 15:00:15 -0800
+Subject: [PATCH] net: ibm: emac: free TX completions with napi_consume_skb()
+
+emac_poll_tx() runs from the MAL NAPI poll with BHs disabled by the TX
+lock. Free the completed skbs with napi_consume_skb() instead of
+dev_kfree_skb(): they go back to the per-CPU NAPI skb cache, and
+forwarded RX pages are recycled directly into the page_pool cache
+instead of going through its ptr_ring.
+
+Routing on a Meraki MX60 (APM82181, iperf3 through the qca8k switch):
+711 -> 722 Mbit/s LAN to WAN, 522 -> 524 Mbit/s WAN to LAN.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/ibm/emac/core.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -1564,7 +1564,10 @@ static void emac_poll_tx(void *param)
+ 			++n;
+ 
+ 			if (skb) {
+-				dev_kfree_skb(skb);
++				/* BHs are off under the TX lock, and the MAL
++				 * NAPI running this owns the RX page_pool.
++				 */
++				napi_consume_skb(skb, 1);
+ 				dev->tx_skb[slot] = NULL;
+ 			}
+ 			slot = (slot + 1) % NUM_TX_BUFF;
