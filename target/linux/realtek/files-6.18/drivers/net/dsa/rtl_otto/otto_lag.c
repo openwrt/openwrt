@@ -14,6 +14,36 @@
 #include "otto_dsa.h"
 #include "otto_stp.h"
 
+struct otto_lag_93xx_entry {
+	u32 trk_port0:6;
+	u32 trk_dev0:4;
+	u32 trk_port1:6;
+	u32 trk_dev1:4;
+	u32 trk_port2:6;
+	u32 trk_dev2:4;
+	u32 trk_port3:6;
+	u32 trk_dev3:4;
+	u32 trk_port4:6;
+	u32 trk_dev4:4;
+	u32 trk_port5:6;
+	u32 trk_dev5:4;
+	u32 trk_port6:6;
+	u32 trk_dev6:4;
+	u32 trk_port7:6;
+	u32 trk_dev7:4;
+	u32 sep_kwn_mc_en:1;
+	union {
+		// for rtl930x
+		u32 sep_dlf_bcast_en:1;
+		// for rtl931x
+		u32 sep_flood_en:1;
+	} flood_dlf_bcast;
+	u32 ip6_hash_mask_idx:1;
+	u32 ip4_hash_mask_idx:1;
+	u32 l2_hash_mask_idx:1;
+	u32 num_tx_candi:4;
+};
+
 /* Link aggregation (Trunking) */
 #define TRUNK_DISTRIBUTION_ALGO_SPA_BIT         BIT(0)
 #define TRUNK_DISTRIBUTION_ALGO_SMAC_BIT        BIT(1)
@@ -587,7 +617,7 @@ static int otto_lag_93xx_set_group2ports(struct otto_dsa_priv *priv, int group,
 					 struct netdev_lag_upper_info *info)
 {
 	DECLARE_BITMAP(ports, ARRAY_SIZE(priv->ports));
-	struct rtldsa_93xx_lag_entry e;
+	struct otto_lag_93xx_entry e;
 	unsigned int table_pos = 0;
 	u8 num_of_lag_ports = 0;
 	u8 group_ports[8];
@@ -860,7 +890,7 @@ void otto_lag_930x_set_port2group(int group, int port, bool valid)
 }
 
 /* Write data from the data buffer into the lag-entry strucure */
-void otto_lag_930x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
+void otto_lag_930x_fill_data(u32 data[], struct otto_lag_93xx_entry *e)
 {
 	/* 95-64 */
 	e->num_tx_candi = FIELD_GET(RTL930X_LAG_NUM_TX_CANDI, data[0]);
@@ -892,7 +922,7 @@ void otto_lag_930x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
 }
 
 /* Write lag-entry data into buffer */
-void otto_lag_930x_write_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
+void otto_lag_930x_write_data(u32 data[], struct otto_lag_93xx_entry *e)
 {
 	/* 95-64 */
 	data[0] = FIELD_PREP(RTL930X_LAG_NUM_TX_CANDI, e->num_tx_candi);
@@ -981,7 +1011,7 @@ void otto_lag_931x_set_port2group(int group, int port, bool valid)
 }
 
 /* Write data from the data buffer into the lag-entry strucure */
-void otto_lag_931x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
+void otto_lag_931x_fill_data(u32 data[], struct otto_lag_93xx_entry *e)
 {
 	/* 95-64 */
 	e->num_tx_candi = FIELD_GET(RTL931X_LAG_NUM_TX_CANDI, data[0]);
@@ -1013,7 +1043,7 @@ void otto_lag_931x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
 }
 
 /* Write lag-entry data into buffer */
-void otto_lag_931x_write_data(u32 data[], struct rtldsa_93xx_lag_entry *e)
+void otto_lag_931x_write_data(u32 data[], struct otto_lag_93xx_entry *e)
 {
 	/* 95-64 */
 	data[0] = FIELD_PREP(RTL931X_LAG_NUM_TX_CANDI, e->num_tx_candi);

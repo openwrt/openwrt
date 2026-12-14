@@ -10,7 +10,7 @@ struct netdev_lag_upper_info;
 struct netlink_ext_ack;
 struct otto_l2_entry;
 struct otto_dsa_priv;
-struct rtldsa_93xx_lag_entry;
+struct otto_lag_93xx_entry;
 
 #define MAX_LAGS 16
 
@@ -39,8 +39,8 @@ int otto_lag_839x_set_distribution_algorithm(struct otto_dsa_priv *priv,
 					     int group, int algoidx, u32 algomsk);
 int otto_lag_930x_trk_mbr_ctr(int group);
 void otto_lag_930x_set_port2group(int group, int port, bool valid);
-void otto_lag_930x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e);
-void otto_lag_930x_write_data(u32 data[], struct rtldsa_93xx_lag_entry *e);
+void otto_lag_930x_fill_data(u32 data[], struct otto_lag_93xx_entry *e);
+void otto_lag_930x_write_data(u32 data[], struct otto_lag_93xx_entry *e);
 void otto_lag_930x_set_local_group_id(struct otto_dsa_priv *priv,
 				      int local_group, int global_group, bool valid);
 void otto_lag_930x_set_local_port2group(struct otto_dsa_priv *priv,
@@ -49,8 +49,8 @@ void otto_lag_930x_sync_tables(struct otto_dsa_priv *priv);
 int otto_lag_930x_table(void);
 int otto_lag_931x_trk_mbr_ctr(int group);
 void otto_lag_931x_set_port2group(int group, int port, bool valid);
-void otto_lag_931x_fill_data(u32 data[], struct rtldsa_93xx_lag_entry *e);
-void otto_lag_931x_write_data(u32 data[], struct rtldsa_93xx_lag_entry *e);
+void otto_lag_931x_fill_data(u32 data[], struct otto_lag_93xx_entry *e);
+void otto_lag_931x_write_data(u32 data[], struct otto_lag_93xx_entry *e);
 void otto_lag_931x_set_local_group_id(struct otto_dsa_priv *priv,
 				      int local_group, int global_group, bool valid);
 void otto_lag_931x_set_local_port2group(struct otto_dsa_priv *priv,
