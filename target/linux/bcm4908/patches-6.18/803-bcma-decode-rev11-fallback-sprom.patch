@@ -1,0 +1,224 @@
+From 3faf49088dfc5697709c984971dd492f52c32ede Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Mon, 14 Dec 2026 21:07:38 +0300
+Subject: [PATCH] bcma: decode revision 11 board data after applying DT fixups
+
+The fallback path always runs the rev 8 decoder. Keep the 234 words
+until the BCM4360 probes and reuse the rev 11 decoder from OpenWrt
+PR #26717. Its MAC and PA values come from the factory partition.
+Reject missing calibration on the C2300 instead of using dummy data.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/drivers/bcma/sprom.c
++++ b/drivers/bcma/sprom.c
+@@ -816,6 +816,20 @@ static int bcma_sprom_onchip_offset(stru
+ 	return BCMA_CC_SPROM + (offset >> 3);
+ }
+ 
++/* Revision 11 decoding is available with the BCM4360 support patches. */
++int bcma_sprom_fallback_r11(struct bcma_bus *bus, const u16 *sprom)
++{
++#ifdef SSB_SPROM11_IL0MAC
++	bus->sprom.revision = 11;
++	bcma_sprom_extract_r11(bus, sprom);
++	/* b43 uses the SPROM device ID to select the populated band. */
++	bus->sprom.dev_id = sprom[SPOFF(0x0060)];
++	return 0;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++
+ int bcma_sprom_get(struct bcma_bus *bus)
+ {
+ 	u16 offset = BCMA_CC_SPROM;
+--- a/drivers/bcma/fallback-sprom.c
++++ b/drivers/bcma/fallback-sprom.c
+@@ -49,6 +49,7 @@ struct bcma_fbs {
+ 	u32 pci_bus;
+ 	u32 pci_dev;
+ 	bool devid_override;
++	u16 *r11;
+ };
+ 
+ static DEFINE_SPINLOCK(bcma_fbs_lock);
+@@ -70,6 +71,13 @@ int bcma_get_fallback_sprom(struct bcma_
+ 		    pos->pci_dev != pci_dev)
+ 		    	continue;
+ 
++		if (pos->r11) {
++			if (bus->chipinfo.id != BCMA_CHIP_ID_BCM4360)
++				continue;
++
++			return bcma_sprom_fallback_r11(bus, pos->r11);
++		}
++
+ 		if (pos->devid_override)
+ 			bus->host_pci->device = pos->sprom.dev_id;
+ 
+@@ -374,14 +382,14 @@ static int sprom_extract(struct bcma_fbs
+ 	return 0;
+ }
+ 
+-static void bcma_fbs_fixup(struct bcma_fbs *priv, u16 *sprom)
++static int bcma_fbs_fixup(struct bcma_fbs *priv, u16 *sprom, size_t words)
+ {
+ 	struct device_node *node = priv->dev->of_node;
+ 	u32 fixups, off, val;
+ 	int i = 0;
+ 
+ 	if (!of_get_property(node, "brcm,sprom-fixups", &fixups))
+-		return;
++		return 0;
+ 
+ 	fixups /= sizeof(u32);
+ 
+@@ -392,20 +400,25 @@ static void bcma_fbs_fixup(struct bcma_f
+ 					       i++, &off)) {
+ 			dev_err(priv->dev, "error reading fixup[%u] offset\n",
+ 				i - 1);
+-			return;
++			return -EINVAL;
+ 		}
+ 
+ 		if (of_property_read_u32_index(node, "brcm,sprom-fixups",
+ 					       i++, &val)) {
+ 			dev_err(priv->dev, "error reading fixup[%u] value\n",
+ 				i - 1);
+-			return;
++			return -EINVAL;
+ 		}
+ 
+ 		dev_dbg(priv->dev, "fixup[%d]=0x%04x\n", off, val);
+ 
++		if (off >= words || val > U16_MAX) {
++			dev_err(priv->dev, "invalid SPROM fixup\n");
++			return -EINVAL;
++		}
+ 		sprom[off] = val;
+ 	}
++	return 0;
+ }
+ 
+ static bool sprom_override_devid(struct bcma_fbs *priv, struct ssb_sprom *out,
+@@ -415,7 +428,7 @@ static bool sprom_override_devid(struct
+ 	return !!out->dev_id;
+ }
+ 
+-static void bcma_fbs_set(struct bcma_fbs *priv, struct device_node *node)
++static int bcma_fbs_set(struct bcma_fbs *priv, struct device_node *node)
+ {
+ 	struct ssb_sprom *sprom = &priv->sprom;
+ 	const struct firmware *fw;
+@@ -434,6 +447,8 @@ static void bcma_fbs_set(struct bcma_fbs
+ 	}
+ 
+ 	if (err) {
++		if (sprom_name && of_machine_is_compatible("tplink,archer-c2300-v1"))
++			return err;
+ 		sprom->revision = 0x02;
+ 		sprom->board_rev = 0x0017;
+ 		sprom->country_code = 0x00;
+@@ -457,19 +472,37 @@ static void bcma_fbs_set(struct bcma_fbs
+ 		dev_warn(priv->dev, "using basic SPROM\n");
+ 	} else {
+ 		size_t size = min(fw->size, (size_t) BCMA_FBS_MAX_SIZE);
+-		u16 tmp_sprom[BCMA_FBS_MAX_SIZE >> 1];
++		u16 tmp_sprom[BCMA_FBS_MAX_SIZE >> 1] = {};
+ 		u32 i, j;
+ 
++		if (size != fw->size || size < 2 || size % 2) {
++			release_firmware(fw);
++			return -EINVAL;
++		}
++
+ 		for (i = 0, j = 0; i < size; i += 2, j++)
+ 			tmp_sprom[j] = (fw->data[i] << 8) | fw->data[i + 1];
+ 
+ 		release_firmware(fw);
+-		bcma_fbs_fixup(priv, tmp_sprom);
++		err = bcma_fbs_fixup(priv, tmp_sprom, size / 2);
++		if (err)
++			return err;
++
++		/* The kernel's rev 11 decoder needs the real BCMA bus. */
++		if (of_machine_is_compatible("tplink,archer-c2300-v1") &&
++		    (tmp_sprom[size / 2 - 1] & 0xff) == 11) {
++			if (size != SSB_SPROMSIZE_WORDS_R11 * sizeof(u16))
++				return -EINVAL;
++			priv->r11 = devm_kmemdup(priv->dev, tmp_sprom,
++						 size, GFP_KERNEL);
++			return priv->r11 ? 0 : -ENOMEM;
++		}
+ 		sprom_extract(priv, tmp_sprom, size >> 1);
+ 
+ 		priv->devid_override = sprom_override_devid(priv, sprom,
+ 							    tmp_sprom);
+ 	}
++	return 0;
+ }
+ 
+ static int bcma_fbs_probe(struct platform_device *pdev)
+@@ -487,11 +520,17 @@ static int bcma_fbs_probe(struct platfor
+ 
+ 	priv->dev = dev;
+ 
+-	bcma_fbs_set(priv, node);
++	ret = bcma_fbs_set(priv, node);
++	if (ret)
++		return ret;
+ 
+ 	of_property_read_u32(node, "pci-bus", &priv->pci_bus);
+ 	of_property_read_u32(node, "pci-dev", &priv->pci_dev);
+ 
++	/* The generated rev 11 file already holds the factory MAC. */
++	if (priv->r11)
++		goto register_sprom;
++
+ 	ret = of_get_mac_address(node, mac);
+ 	if (ret == -EPROBE_DEFER)
+ 		return ret;
+@@ -508,6 +547,7 @@ static int bcma_fbs_probe(struct platfor
+  	memcpy(priv->sprom.et1mac, mac, ETH_ALEN);
+ 	memcpy(priv->sprom.et2mac, mac, ETH_ALEN);
+ 
++register_sprom:
+ 	spin_lock_irqsave(&bcma_fbs_lock, flags);
+ 	list_add(&priv->list, &bcma_fbs_list);
+ 	spin_unlock_irqrestore(&bcma_fbs_lock, flags);
+--- a/drivers/bcma/fallback-sprom.h
++++ b/drivers/bcma/fallback-sprom.h
+@@ -1,6 +1,7 @@
+ #ifndef _FALLBACK_SPROM_H
+ #define _FALLBACK_SPROM_H
+ 
++int bcma_sprom_fallback_r11(struct bcma_bus *bus, const u16 *sprom);
+ int __init bcma_fbs_register(void);
+ int bcma_get_fallback_sprom(struct bcma_bus *dev, struct ssb_sprom *out);
+ 
+--- a/drivers/bcma/main.c
++++ b/drivers/bcma/main.c
+@@ -14,6 +14,7 @@
+ #include <linux/slab.h>
+ #include <linux/of_address.h>
+ #include <linux/of_irq.h>
++#include <linux/etherdevice.h>
+ #include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ 
+@@ -426,6 +427,14 @@ int bcma_bus_register(struct bcma_bus *b
+ 
+ 	/* Try to get SPROM */
+ 	err = bcma_sprom_get(bus);
++	/* Never bring up an uncalibrated C2300 radio. */
++	if (of_machine_is_compatible("tplink,archer-c2300-v1") &&
++	    bus->chipinfo.id == BCMA_CHIP_ID_BCM4360 &&
++	    (err || bus->sprom.revision != 11 ||
++	     !is_valid_ether_addr(bus->sprom.il0mac))) {
++		bcma_err(bus, "BCM4360 requires valid factory calibration\n");
++		return -EINVAL;
++	}
+ 	if (err == -ENOENT) {
+ 		bcma_err(bus, "No SPROM available\n");
+ 	} else if (err)
