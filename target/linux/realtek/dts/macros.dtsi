@@ -19,6 +19,14 @@
 		sfp = <&sfp##s>; \
 	};
 
+#define PHY_C22_INTR(p, n, i) \
+	phy##p: ethernet-phy@n { \
+		reg = <##n>; \
+		compatible = "ethernet-phy-ieee802.3-c22"; \
+		interrupt-parent = <&switch_intc>; \
+		interrupts = <##i>; \
+	};
+
 #define PHY_C45(p, n) \
 	phy##p: ethernet-phy@n { \
 		reg = <##n>; \
