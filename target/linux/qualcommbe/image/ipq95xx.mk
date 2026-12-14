@@ -63,15 +63,37 @@ define Device/qcom_rdp433
 endef
 TARGET_DEVICES += qcom_rdp433
 
+# The installation's first U-Boot env (see Device/ubnt_ucgfiber), 64 KiB with
+# CRC as U-Boot reads it from mtd9; the variables are the image's reference env
+# with ucg_boot_target=$(1).
+define Build/ucgfiber-uboot-env
+	sed 's/^ucg_boot_target=.*/ucg_boot_target=$(1)/' \
+		$(PLATFORM_SUBDIR)/base-files/usr/share/ucgfiber/uboot-env.txt > $@.txt
+	mkenvimage -s 0x10000 -o $@ $@.txt
+	rm -f $@.txt
+endef
+
 define Device/ubnt_ucgfiber
 	$(call Device/FitImageLzma)
-	# RAM boot only, nothing is installed
-	IMAGES :=
+	$(call Device/EmmcImage)
+	# installed from the sysupgrade archive and the RAM boot (see the commit
+	# adding the device); the raw factory.bin of EmmcImage has no use here
+	IMAGES := sysupgrade.bin
 	DEVICE_VENDOR := Ubiquiti
 	DEVICE_MODEL := UniFi Cloud Gateway Fiber
 	SOC := ipq9574
+	# the first U-Boot env for the installation, written once to mtd9 (from
+	# the stock firmware or the RAM boot): the image's reference env with
+	# ucg_boot_target=stock, so the unit keeps booting the stock firmware;
+	# or with ucg_boot_target=ramboot, so U-Boot RAM-boots
+	# /ucg/initramfs.itb from stock's p6 (no UART needed; without the file,
+	# stock boots)
+	ARTIFACTS := u-boot-env.bin u-boot-env-install.bin
+	ARTIFACT/u-boot-env.bin := ucgfiber-uboot-env stock
+	ARTIFACT/u-boot-env-install.bin := ucgfiber-uboot-env ramboot
 	DEVICE_PACKAGES := kmod-gpio-pca953x kmod-iio-st_accel-i2c \
 			   kmod-hwmon-ctf2302 kmod-phy-realtek kmod-rtc-s35390a kmod-sfp \
+			   mkf2fs f2fsck resize2fs sfdisk \
 			   -wpad-basic-mbedtls -kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom
 endef
 TARGET_DEVICES += ubnt_ucgfiber
