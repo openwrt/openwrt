@@ -26,6 +26,7 @@
 			function = LED_FUNCTION_LAN;
 			color = <LED_COLOR_ID_WHITE>;
 			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "network";
 		};
 
 		wan {
@@ -198,6 +199,26 @@
 &ethernet {
 	nvmem-cells = <&macaddr_rom_f100>;
 	nvmem-cell-names = "mac-address";
+
+	mdio-bus {
+		status = "okay";
+
+		ephy0: ethernet-phy@0 {
+			reg = <0>;
+		};
+
+		ephy1: ethernet-phy@1 {
+			reg = <1>;
+		};
+
+		ephy2: ethernet-phy@2 {
+			reg = <2>;
+		};
+
+		ephy3: ethernet-phy@3 {
+			reg = <3>;
+		};
+	};
 };
 
 &ehci {
@@ -223,5 +244,52 @@
 		reg = <0x0000 0 0 0 0>;
 		nvmem-cells = <&eeprom_radio_8000>;
 		nvmem-cell-names = "eeprom";
+	};
+};
+
+&gsw {
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			label = "lan1";
+			phy-handle = <&ephy0>;
+			phy-mode = "mii";
+		};
+
+		port@1 {
+			reg = <1>;
+			label = "lan2";
+			phy-handle = <&ephy1>;
+			phy-mode = "mii";
+		};
+
+		port@2 {
+			reg = <2>;
+			label = "lan3";
+			phy-handle = <&ephy2>;
+			phy-mode = "mii";
+		};
+
+		port@3 {
+			reg = <3>;
+			label = "lan4";
+			phy-handle = <&ephy3>;
+			phy-mode = "mii";
+		};
+
+		port@6 {
+			reg = <6>;
+			ethernet = <&ethernet>;
+			phy-mode = "rgmii";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+				pause;
+			};
+		};
 	};
 };
