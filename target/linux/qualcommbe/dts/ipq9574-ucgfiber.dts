@@ -24,6 +24,14 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	/* stock: 200 Hz, inverted levels (the pwm-ipq driver has no polarity) */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm 0 5000000 0>;
+		brightness-levels = <15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0>;
+		default-brightness-level = <12>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-0 = <&gpio_keys_default>;
@@ -730,6 +738,13 @@
 		bias-pull-up;
 	};
 
+	pwm_pins: pwm-state {
+		pins = "gpio54";
+		function = "pwm";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
 	gpio_leds_default: gpio-leds-default-state {
 		pins = "gpio44", "gpio45";
 		function = "gpio";
@@ -750,6 +765,22 @@
 		function = "blsp4_i2c";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	spi1_pins: spi1-state {
+		spi-pins {
+			pins = "gpio61", "gpio62", "gpio64";
+			function = "blsp1_spi";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		gpio-pins {
+			pins = "gpio60", "gpio63";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
 	};
 
 	sdc_default_state: sdc-default-state {
@@ -920,6 +951,46 @@
 	 * No LM63: the stock DT declares lm63@4c, but nothing answers at 0x4c
 	 * on this board (i2cdetect on stock); the fan is driven by the CTF2302.
 	 */
+};
+
+&blsp1_spi1 {
+	status = "okay";
+	pinctrl-0 = <&spi1_pins>;
+	pinctrl-names = "default";
+
+	/*
+	 * ST7735S, 160x80 landscape. The stock st7735fb driver uses MADCTL 0xa8
+	 * and places the 80 rows at row 24 of the controller RAM.
+	 */
+	display@0 {
+		compatible = "ubnt,ucgfiber-lcd", "panel-mipi-dbi-spi";
+		reg = <0>;
+		spi-max-frequency = <15000000>;
+		dc-gpios = <&tlmm 63 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+		backlight = <&backlight>;
+		write-only;
+		width-mm = <22>;
+		height-mm = <11>;
+
+		panel-timing {
+			hactive = <160>;
+			vactive = <80>;
+			hback-porch = <0>;
+			vback-porch = <24>;
+			clock-frequency = <0>;
+			hfront-porch = <0>;
+			hsync-len = <0>;
+			vfront-porch = <0>;
+			vsync-len = <0>;
+		};
+	};
+};
+
+&pwm {
+	pinctrl-0 = <&pwm_pins>;
+	pinctrl-names = "default";
+	status = "okay";
 };
 
 /*

@@ -93,6 +93,8 @@ define Device/ubnt_ucgfiber
 	ARTIFACT/u-boot-env-install.bin := ucgfiber-uboot-env ramboot
 	DEVICE_PACKAGES := kmod-gpio-pca953x kmod-iio-st_accel-i2c \
 			   kmod-btusb kmod-hwmon-ctf2302 kmod-phy-realtek kmod-rtc-s35390a kmod-sfp \
+			   kmod-backlight-pwm ucgfiber-lcd \
+			   mipi-dbi-ubnt-ucgfiber video-support \
 			   mkf2fs f2fsck resize2fs sfdisk \
 			   -wpad-basic-mbedtls
 endef
