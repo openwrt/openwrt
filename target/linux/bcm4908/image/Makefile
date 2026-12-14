@@ -43,6 +43,19 @@ define Build/bcm4908img
 	mv $@.new $@
 endef
 
+# Wrap the BCM4908 image for the TP-Link stock updater.  The stock
+# checker only verifies the legacy salted MD5 for non-Cloud fw-types;
+# fw-type:Cloud additionally requires a vendor RSA signature.
+#
+# TODO: replace with firmware-utils tplink-safeloader once its Cloud
+# metadata image support is merged (openwrt/firmware-utils#102).
+define Build/tplink-cloud
+	python3 $(TOPDIR)/target/linux/bcm4908/image/tplink-cloud.py \
+		-B $(word 1,$(1)) $(if $(word 2,$(1)),--fw-type $(word 2,$(1))) \
+		-i $@ -o $@.new
+	mv $@.new $@
+endef
+
 define Build/bcm4908kernel
 	$(STAGING_DIR_HOST)/bin/bcm4908kernel -i $@ -o $@.new
 	mv $@.new $@
