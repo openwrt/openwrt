@@ -17,7 +17,7 @@ define Package/ltq-dsl-base
   CATEGORY:=Network
   TITLE:=DSL related files for Intel/Lantiq DSL Chipsets
   URL:=https://openwrt.org/
-  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx||TARGET_ipq806x) +jshn
+  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx||TARGET_ipq806x||TARGET_intel_mips) +jshn
 endef
 
 define Package/ltq-dsl-base/description

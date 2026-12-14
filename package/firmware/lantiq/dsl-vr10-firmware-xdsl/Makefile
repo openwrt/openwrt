@@ -32,7 +32,7 @@ define Package/dsl-vr10-firmware-xdsl
   SECTION:=firmware
   CATEGORY:=Firmware
   TITLE:=VRX320 / VR10 CPE xDSL Annex A firmware
-  DEPENDS:=@TARGET_ipq806x @!BUILDBOT
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips) @!BUILDBOT
 endef
 
 define Package/dsl-vr10-firmware-xdsl/description
