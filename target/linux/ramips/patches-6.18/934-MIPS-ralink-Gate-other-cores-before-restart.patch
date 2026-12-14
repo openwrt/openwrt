@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rany Hany <rany_hany@riseup.net>
+Date: Mon, 14 Dec 2026 18:26:48 +0200
+Subject: [PATCH 3/3] MIPS: ralink: Gate other cores before restart
+
+Some MT7621 devices hang on restart unless the other cores are
+clocked off first.
+
+Signed-off-by: Rany Hany <rany_hany@riseup.net>
+---
+ arch/mips/ralink/reset.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+--- a/arch/mips/ralink/reset.c
++++ b/arch/mips/ralink/reset.c
+@@ -11,6 +11,7 @@
+ #include <linux/of.h>
+ #include <linux/delay.h>
+ 
++#include <asm/mips-cps.h>
+ #include <asm/reboot.h>
+ 
+ #include <asm/mach-ralink/ralink_regs.h>
+@@ -21,8 +22,30 @@
+ #define RSTCTL_RESET_PCI	BIT(26)
+ #define RSTCTL_RESET_SYSTEM	BIT(0)
+ 
++static void ralink_stop_other_cores(void)
++{
++	unsigned int core, self = cpu_core(&current_cpu_data);
++
++	if (!mips_cm_present() || !mips_cpc_present())
++		return;
++
++	for (core = 0; core < mips_cps_numcores(0); core++) {
++		if (core == self)
++			continue;
++
++		mips_cm_lock_other(0, core, 0, CM_GCR_Cx_OTHER_BLOCK_LOCAL);
++		mips_cpc_lock_other(core);
++		write_gcr_co_coherence(0);
++		write_cpc_co_cmd(CPC_Cx_CMD_CLOCKOFF);
++		mips_cpc_unlock_other();
++		mips_cm_unlock_other();
++	}
++}
++
+ static void ralink_restart(char *command)
+ {
++	ralink_stop_other_cores();
++
+ 	if (IS_ENABLED(CONFIG_PCI)) {
+ 		rt_sysc_m32(0, RSTCTL_RESET_PCI, SYSC_REG_RESET_CTRL);
+ 		mdelay(50);
