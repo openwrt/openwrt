@@ -1045,9 +1045,10 @@ void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
  * powers it up, enables default matching templates for all blocks
  * and clears all rules possibly installed by u-boot
  */
-void otto_pie_838x_init(struct otto_dsa_priv *priv)
+int otto_pie_838x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -1065,8 +1066,9 @@ void otto_pie_838x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL838X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	if (otto_pie_838x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1))
-		return;
+	err = otto_pie_838x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
 	/* Routing bypasses source port filter */
 	regmap_write_bits(priv->map, RTL838X_DMY_REG27, 1, 1);
@@ -1083,6 +1085,8 @@ void otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 	/* Group each pair of physical blocks together to a logical block */
 	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
+
+	return 0;
 }
 
 /* RTL839X */
@@ -1939,9 +1943,10 @@ int otto_pie_839x_l3_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_
 	return err;
 }
 
-void otto_pie_839x_init(struct otto_dsa_priv *priv)
+int otto_pie_839x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -1958,8 +1963,9 @@ void otto_pie_839x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	if (otto_pie_839x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1))
-		return;
+	err = otto_pie_839x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
 	/* Never hand out L3's rules, see otto_pie_839x_l3_rule_write() */
 	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST, RTL839X_PIE_L3_RULES);
@@ -1988,6 +1994,8 @@ void otto_pie_839x_init(struct otto_dsa_priv *priv)
 	template_selectors = 2 | (3 << 3);
 	for (int i = 15; i < 18; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
 
 /* RTL930X */
@@ -2596,9 +2604,10 @@ void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
-void otto_pie_930x_init(struct otto_dsa_priv *priv)
+int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -2613,8 +2622,9 @@ void otto_pie_930x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL930X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	if (otto_pie_930x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1))
-		return;
+	err = otto_pie_930x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1);
+	if (err)
+		return err;
 
 	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
 	regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
@@ -2638,6 +2648,8 @@ void otto_pie_930x_init(struct otto_dsa_priv *priv)
 	template_selectors = 2 | (3 << 4);
 	for (int i = priv->r->n_pie_blocks * 3 / 4; i < priv->r->n_pie_blocks; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
 
 /* RTL931X */
@@ -3207,9 +3219,10 @@ void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
-void otto_pie_931x_init(struct otto_dsa_priv *priv)
+int otto_pie_931x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -3224,8 +3237,9 @@ void otto_pie_931x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL931X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	if (otto_pie_931x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1))
-		return;
+	err = otto_pie_931x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1);
+	if (err)
+		return err;
 
 	/* Assign first half blocks 0-7 to VACL phase, second half to IACL */
 	/* 3 bits are used for each block, values for PIE blocks are */
@@ -3261,4 +3275,6 @@ void otto_pie_931x_init(struct otto_dsa_priv *priv)
 	template_selectors = 2 | (3 << 4);
 	for (int i = priv->r->n_pie_blocks * 3 / 4; i < priv->r->n_pie_blocks; i++)
 		regmap_write(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
