@@ -242,6 +242,16 @@ start_service() {
 	fi
 
 	if [ -z "${firmware}" ]; then
+		# installed by dsl-vr10-firmware-xdsl (VRX318/VRX320)
+		case "${annex}" in
+		b*|j*)	[ -f /lib/firmware/lantiq-vr10-b.bin ] && \
+				firmware=/lib/firmware/lantiq-vr10-b.bin ;;
+		*)	[ -f /lib/firmware/lantiq-vr10-a.bin ] && \
+				firmware=/lib/firmware/lantiq-vr10-a.bin ;;
+		esac
+	fi
+
+	if [ -z "${firmware}" ]; then
 		# search for the firmware provided by dsl-vrx200-firmware-xdsl-*
 		if grep -qE "system type.*: (VR9|xRX200)" /proc/cpuinfo; then
 			case "${annex}" in
