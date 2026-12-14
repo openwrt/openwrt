@@ -44,7 +44,7 @@ define KernelPackage/ltq-vdsl-vr10-mei
   SECTION:=sys
   SUBMENU:=Network Devices
   VARIANT:=vr10
-  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips) +kmod-ltq-ifxos +kmod-ltq-vectoring +kmod-vrx320-ep +kmod-vrx320-tc-ptm
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq) +kmod-ltq-ifxos +kmod-ltq-vectoring +kmod-vrx320-ep +kmod-vrx320-tc-ptm
   CONFLICTS:=kmod-ltq-vdsl-vr9-mei
   FILES:=$(PKG_BUILD_DIR)/src/drv_mei_cpe.ko
   AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
@@ -76,7 +76,7 @@ define Package/ltq-vdsl-vr10-mei-test
   CATEGORY:=Network
   TITLE:=Lantiq mei driver test tool (VRX320/VRX318 over PCIe)
   VARIANT:=vr10
-  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips)
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq)
   CONFLICTS:=ltq-vdsl-vr9-mei-test
 endef
 
