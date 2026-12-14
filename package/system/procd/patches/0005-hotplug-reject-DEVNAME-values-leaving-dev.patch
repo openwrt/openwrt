@@ -1,0 +1,56 @@
+From e9c33ebee813ec41021537ec912969db541d8665 Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Sun, 13 Dec 2026 00:32:56 +0100
+Subject: hotplug: reject DEVNAME values leaving /dev
+
+The makedev and rm rules in hotplug.json create and delete
+/dev/%DEVNAME%. A DEVNAME with a ".." path component made procd create
+or delete a file outside of /dev as root.
+
+systemd-udevd refuses such device names too. Drop uevents in which
+DEVNAME contains a ".." path component.
+
+Fixes: https://github.com/openwrt/openwrt/security/advisories/GHSA-mj72-jhc6-x82j
+Fixes: 54108c71df64 ("fix hotplug")
+Reported-by: Jussi Kallioniemi (Radiant Bytes)
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/procd/pull/79
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ plug/hotplug.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/plug/hotplug.c
++++ b/plug/hotplug.c
+@@ -564,6 +564,19 @@ static void hotplug_handler_debug(struct
+ 	free(str);
+ }
+ 
++static bool hotplug_path_has_dotdot(const char *path)
++{
++	const char *s = path;
++
++	while ((s = strstr(s, "..")) != NULL) {
++		if ((s == path || s[-1] == '/') && (s[2] == '\0' || s[2] == '/'))
++			return true;
++		s += 2;
++	}
++
++	return false;
++}
++
+ static void hotplug_handler(struct uloop_fd *u, unsigned int ev)
+ {
+ 	struct sockaddr_nl nls = {};
+@@ -593,6 +606,11 @@ static void hotplug_handler(struct uloop
+ 
+ 		if (e) {
+ 			*e = '\0';
++			/* the rules create and delete /dev/%DEVNAME% */
++			if (!strcmp(&buf[i], "DEVNAME") && hotplug_path_has_dotdot(&e[1])) {
++				ERROR("Ignoring uevent with invalid DEVNAME\n");
++				return;
++			}
+ 			blobmsg_add_string(&b, &buf[i], &e[1]);
+ 		}
+ 		i += l;

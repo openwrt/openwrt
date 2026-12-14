@@ -1,0 +1,35 @@
+From 4384418b5a8e8b5f24f6d70986453259d4d0ad3e Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Sun, 13 Dec 2026 00:47:54 +0100
+Subject: hotplug-dispatch: only accept strings in the env array
+
+hotplug_call() reads every element of the "env" array with
+blobmsg_get_string(), but blobmsg_parse() only validates the array
+itself, not its elements. A caller can send numbers, nested tables or
+strings without a terminating NUL. procd then runs strlen() and
+strchr() past the end of the element and replaces the first '=' it
+finds there with a NUL. That byte is not restored when the name turns
+out to be invalid.
+
+Reject the call unless every element is a NUL terminated string.
+
+Fixes: 08938fe1cbc0 ("procd: add hotplug-call dispatcher")
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/procd/pull/80
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ hotplug-dispatch.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/hotplug-dispatch.c
++++ b/hotplug-dispatch.c
+@@ -197,7 +197,8 @@ static int hotplug_call(struct ubus_cont
+ 
+ 	blobmsg_parse(hotplug_policy, __HOTPLUG_MAX, tb, blobmsg_data(msg), blobmsg_len(msg));
+ 
+-	if (!tb[HOTPLUG_ENV])
++	if (!tb[HOTPLUG_ENV] ||
++	    blobmsg_check_array(tb[HOTPLUG_ENV], BLOBMSG_TYPE_STRING) < 0)
+ 		return UBUS_STATUS_INVALID_ARGUMENT;
+ 
+ 	tmpenv = environ;

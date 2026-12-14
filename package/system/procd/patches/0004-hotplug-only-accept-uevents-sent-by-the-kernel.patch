@@ -1,0 +1,59 @@
+From 088a402ba6cbd16c7e08cbdd3333083b5808f148 Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Sun, 13 Dec 2026 00:08:50 +0100
+Subject: hotplug: only accept uevents sent by the kernel
+
+procd reads uevents from a NETLINK_KOBJECT_UEVENT socket and runs the
+hotplug.json rules for them as root, but it never checked who sent the
+message. Any process with CAP_NET_ADMIN in the user namespace owning
+procd's network namespace can send to the uevent multicast group. On
+OpenWrt this includes the non-root daemons dnsmasq, hostapd and
+wpa_supplicant, odhcpd and pppd, which keep CAP_NET_ADMIN.
+
+With a forged event such a process gets root: it controls the
+environment of the started handlers (e.g. LD_PRELOAD), the paths built
+from BUTTON, SUBSYSTEM, DEVNAME, DEVPATH and FIRMWARE, and the device
+numbers and node type passed to mknod().
+
+Use recvfrom() and drop every message which does not come from port id
+0. Only the kernel uses this port id, user space sockets always get a
+different one. netifd does the same check for its uevent socket.
+
+Fixes: https://github.com/openwrt/openwrt/security/advisories/GHSA-mj72-jhc6-x82j
+Fixes: 54108c71df64 ("fix hotplug")
+Reported-by: Jussi Kallioniemi (Radiant Bytes)
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/procd/pull/79
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ plug/hotplug.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+--- a/plug/hotplug.c
++++ b/plug/hotplug.c
+@@ -566,12 +566,24 @@ static void hotplug_handler_debug(struct
+ 
+ static void hotplug_handler(struct uloop_fd *u, unsigned int ev)
+ {
++	struct sockaddr_nl nls = {};
++	socklen_t nlslen = sizeof(nls);
+ 	int i = 0;
+ 	static char buf[4096];
+-	int len = recv(u->fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
++	int len = recvfrom(u->fd, buf, sizeof(buf) - 1, MSG_DONTWAIT,
++			   (struct sockaddr *)&nls, &nlslen);
+ 	if (len < 1)
+ 		return;
+ 
++	/*
++	 * Any process with CAP_NET_ADMIN can send messages to the uevent
++	 * multicast group. Only trust the kernel, which uses port id 0.
++	 */
++	if (nlslen != sizeof(nls) || nls.nl_pid != 0) {
++		P_DEBUG(2, "Ignoring uevent from port id %u\n", nls.nl_pid);
++		return;
++	}
++
+ 	buf[len] = '\0';
+ 
+ 	blob_buf_init(&b, 0);
