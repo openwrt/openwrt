@@ -512,6 +512,48 @@
 				};
 			};
 		};
+
+		wan-phy-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&switch_phy1>;
+
+			trips {
+				wan_phy_low: active-low {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				wan_phy_med: active-med {
+					temperature = <67000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				wan_phy_high: active-high {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-low {
+					trip = <&wan_phy_low>;
+					cooling-device = <&ctf2302 1 1>;
+				};
+
+				map-med {
+					trip = <&wan_phy_med>;
+					cooling-device = <&ctf2302 2 2>;
+				};
+
+				map-high {
+					trip = <&wan_phy_high>;
+					cooling-device = <&ctf2302 3 3>;
+				};
+			};
+		};
 	};
 };
 
@@ -714,6 +756,20 @@
 
 &tlmm {
 	/*
+	 * The stock firmware pulses two active-low resets for the devices on
+	 * mdio@90000 (RTL8372N switch, RTL8261N PHY), GPIO 36 first, then
+	 * GPIO 57. The MDIO bus takes a single reset-gpios, so GPIO 57 is the
+	 * bus reset and GPIO 36 is released here, before the bus is scanned.
+	 * Which line resets which chip is not known.
+	 */
+	mdio_reset_hog {
+		gpio-hog;
+		gpios = <36 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "mdio-reset1-n";
+	};
+
+	/*
 	 * Active-low reset of the Bluetooth chip (CSR8811 on USB). The stock
 	 * firmware pulses it at boot and then keeps it high.
 	 */
@@ -846,12 +902,173 @@
 	status = "okay";
 };
 
+&mdio {
+	reset-gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
+	reset-delay-us = <100000>;
+	reset-post-delay-us = <100000>;
+	status = "okay";
+
+	/*
+	 * RTL8372N switch at MDIO address 29, reset by the MDIO bus reset
+	 * and the GPIO 36 hog. Port 8 (SerDes 1, 10GBASE-R) is the CPU link
+	 * to ppe_port1; ports 4 to 7 are the four 2.5G LAN ports with
+	 * internal PHYs. Port 3 (SerDes 0, USXGMII) is the 10G copper wan
+	 * port: the RTL8261N PHY at address 1 on the switch's own MDIO bus
+	 * (mdio-external). SerDes lane swaps and PHY polarity bits are left
+	 * at their defaults; the stock values are not known.
+	 */
+	switch@1d {
+		compatible = "realtek,rtl8372n";
+		reg = <29>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@3 {
+				reg = <3>;
+				label = "wan";
+				nvmem-cells = <&macaddr_eeprom_0 0>;
+				nvmem-cell-names = "mac-address";
+				phy-mode = "usxgmii";
+				/* the switch's USXGMII PCS needs in-band signalling,
+				 * as the stock SDK runs it (auto-negotiation on)
+				 */
+				managed = "in-band-status";
+				phy-handle = <&switch_phy1>;
+			};
+
+			port@4 {
+				reg = <4>;
+				label = "lan1";
+				nvmem-cells = <&macaddr_eeprom_0 1>;
+				nvmem-cell-names = "mac-address";
+				phy-mode = "internal";
+				phy-handle = <&switch_phy4>;
+			};
+
+			port@5 {
+				reg = <5>;
+				label = "lan2";
+				nvmem-cells = <&macaddr_eeprom_0 2>;
+				nvmem-cell-names = "mac-address";
+				phy-mode = "internal";
+				phy-handle = <&switch_phy5>;
+			};
+
+			port@6 {
+				reg = <6>;
+				label = "lan3";
+				nvmem-cells = <&macaddr_eeprom_0 3>;
+				nvmem-cell-names = "mac-address";
+				phy-mode = "internal";
+				phy-handle = <&switch_phy6>;
+			};
+
+			port@7 {
+				reg = <7>;
+				label = "lan4";
+				nvmem-cells = <&macaddr_eeprom_0 4>;
+				nvmem-cell-names = "mac-address";
+				phy-mode = "internal";
+				phy-handle = <&switch_phy7>;
+			};
+
+			port@8 {
+				reg = <8>;
+				label = "cpu";
+				ethernet = <&ppe_port1>;
+				phy-mode = "10gbase-r";
+
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+					pause;
+					asym-pause;
+				};
+			};
+		};
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			switch_phy4: ethernet-phy@4 {
+				compatible = "ethernet-phy-ieee802.3-c45";
+				reg = <4>;
+			};
+
+			switch_phy5: ethernet-phy@5 {
+				compatible = "ethernet-phy-ieee802.3-c45";
+				reg = <5>;
+			};
+
+			switch_phy6: ethernet-phy@6 {
+				compatible = "ethernet-phy-ieee802.3-c45";
+				reg = <6>;
+			};
+
+			switch_phy7: ethernet-phy@7 {
+				compatible = "ethernet-phy-ieee802.3-c45";
+				reg = <7>;
+			};
+		};
+
+		mdio-external {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			switch_phy1: ethernet-phy@1 {
+				compatible = "ethernet-phy-ieee802.3-c45";
+				reg = <1>;
+				#thermal-sensor-cells = <0>;
+			};
+		};
+	};
+};
+
 &qcom_ppe {
 	status = "okay";
 
 	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		ppe_port1: port@1 {
+			reg = <1>;
+			nvmem-cells = <&macaddr_eeprom_6 1>;
+			nvmem-cell-names = "mac-address";
+			/*
+			 * 10GBASE-R, not USXGMII: the stock firmware runs this link with the
+			 * XPCS in plain 10GBASE-R (DIG_CTRL1 0x2000, no USXG_EN, MII AN off)
+			 * although its DT labels dp1 "usxgmii"; the switch side (port 8) is
+			 * 10gbase-r too.
+			 */
+			phy-mode = "10gbase-r";
+			pcs-handle = <&pcs0_ch0>;
+			clocks = <&nsscc NSS_CC_PORT1_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT1_RX_CLK>,
+				 <&nsscc NSS_CC_PORT1_TX_CLK>;
+			clock-names = "mac",
+				      "rx",
+				      "tx";
+			resets = <&nsscc PORT1_MAC_ARES>,
+				 <&nsscc PORT1_RX_ARES>,
+				 <&nsscc PORT1_TX_ARES>;
+			reset-names = "mac",
+				      "rx",
+				      "tx";
+
+			/*
+			 * Link to the RTL8372N switch (its port 8). The RTL8261N
+			 * 10G PHY is behind that switch, on its port 3.
+			 */
+			fixed-link {
+				speed = <10000>;
+				full-duplex;
+				pause;
+			};
+		};
 
 		ppe_port5: port@5 {
 			reg = <5>;
