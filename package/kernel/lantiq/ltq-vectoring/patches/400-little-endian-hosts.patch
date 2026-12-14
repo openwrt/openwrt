@@ -1,0 +1,85 @@
+From 1d1f4c43df72dc2de760aed9d23c1428f299ce61 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: vectoring: support little-endian hosts
+
+The PCIe-attached VRX320/VRX318 modems report their vectoring error
+samples through the same MEI callback as the SoC-integrated VR9, but
+the host may be little-endian (ipq806x). There the MEI's word-wise
+copy from modem memory lands word-swapped, so restore the byte stream
+before parsing, and use the proper byte-order accessors for the
+on-wire length field. Both are no-ops on the big-endian SoCs; the
+swap is compiled out. The test module's cycle counter becomes
+the generic get_cycles().
+
+--- a/src/vectoring/ifxmips_vectoring.c
++++ b/src/vectoring/ifxmips_vectoring.c
+@@ -144,6 +144,19 @@
+ 	}
+ }
+ 
++/*
++ * On a little-endian host the MEI's word-wise copy from modem memory
++ * lands word-swapped; restore the byte stream. Not used on big-endian.
++ */
++static void swap_data(unsigned char *data, int len)
++{
++    unsigned int *d = (unsigned int *)data;
++    int i;
++
++    for ( i = 0; i < len / 4; i++ )
++        d[i] = cpu_to_be32(d[i]);
++}
++
+ static int mei_dsm_cb_func(unsigned int *p_error_vector)
+ {
+     struct sk_buff *skb_list = NULL;
+@@ -154,6 +167,9 @@
+     unsigned int segment_code;
+     unsigned int i;
+ 
++    if ( !IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) )
++        swap_data((unsigned char *)(p_error_vector + 1), ERB_MAX_PAYLOAD);
++
+     if ( (g_dbg_enable & DBG_ENABLE_MASK_DEBUG_PRINT) )
+     {
+         dump_data(p_error_vector, 128, "vectoring raw data");
+@@ -166,7 +182,7 @@
+     }
+ 
+     erb = (struct erb_head *)(p_error_vector + 1);
+-    total_size = erb->length;
++    total_size = ntohs(erb->length);
+     if ( total_size < ERB_BACHCHANNEL_DATA_OFF_LLC || total_size > ERB_MAX_PAYLOAD )
+     {
+         err("p_error_vector[0] = %u, erb->length = %u", p_error_vector[0], total_size);
+@@ -205,7 +221,7 @@
+         memcpy(((struct erb_head *)skb->data)->backchannel_data, &erb->backchannel_data[sent_size], block_size);
+         sent_size += block_size;
+ 
+-        ((struct erb_head *)skb->data)->length = (unsigned short)(block_size + ERB_BACHCHANNEL_DATA_OFF_LLC);
++        ((struct erb_head *)skb->data)->length = htons(block_size + ERB_BACHCHANNEL_DATA_OFF_LLC);
+         if ( skb_list == NULL )
+             segment_code |= 0xC0;
+         ((struct erb_head *)skb->data)->segment_code = segment_code;
+--- a/src/vectoring/ifxmips_vectoring_test.c
++++ b/src/vectoring/ifxmips_vectoring_test.c
+@@ -4,6 +4,7 @@
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
+ #include <linux/slab.h>
++#include <linux/timex.h>
+ 
+ #include "ifxmips_vectoring_stub.h"
+ 
+@@ -74,9 +75,9 @@
+             printk("before process...\n");
+             dump(g_ebr_block, 32);
+             local_irq_save(sys_flag);
+-            start = read_c0_count();
++            start = get_cycles();
+             ret = mei_dsm_cb_func_hook((unsigned int *)g_ebr_block);
+-            end = read_c0_count();
++            end = get_cycles();
+             local_irq_restore(sys_flag);
+             printk("after process... ret = %d\n", ret);
+             dump(g_ebr_block, 32);
