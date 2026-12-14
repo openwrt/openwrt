@@ -640,7 +640,8 @@ function iface_status_fill_radio_link(mld, radio, msg, link)
 
 	msg.frequency = link.frequency;
 	msg.sec_chan_offset = link.sec_chan_offset;
-	msg.ch_width = link.ch_width;
+	if (link.ch_width != null)
+		msg.ch_width = link.ch_width;
 }
 
 function iface_status_fill_radio(mld, radio, msg, status)
@@ -1165,7 +1166,8 @@ function iface_hostapd_notify(ifname, iface, state)
 		if (!mld) {
 			msg.frequency = status.frequency;
 			msg.sec_chan_offset = status.sec_chan_offset;
-			msg.ch_width = status.ch_width;
+			if (status.ch_width != null)
+				msg.ch_width = status.ch_width;
 		}
 		break;
 	default:

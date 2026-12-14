@@ -750,6 +750,15 @@ uc_wpas_iface_status(uc_vm_t *vm, size_t nargs)
 
 		ucv_object_add(ret, "sec_chan_offset", ucv_int64_new(ifmsh->conf->secondary_channel));
 		ucv_object_add(ret, "frequency", ucv_int64_new(ifmsh->freq));
+
+		if (chandef) {
+			struct wpa_channel_info ci;
+
+			if (!wpa_drv_channel_info(wpa_s, -1, &ci) &&
+			    ci.frequency == (u32) ifmsh->freq)
+				ucv_object_add(ret, "ch_width",
+					       ucv_int64_new(wpas_ucode_ch_width(ci.chanwidth)));
+		}
 	}
 #endif
 
