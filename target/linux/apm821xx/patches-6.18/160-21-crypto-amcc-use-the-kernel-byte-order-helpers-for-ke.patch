@@ -55,11 +55,10 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  			err = -EBADMSG;
 --- a/drivers/crypto/amcc/crypto4xx_core.h
 +++ b/drivers/crypto/amcc/crypto4xx_core.h
-@@ -185,37 +185,6 @@ int crypto4xx_encrypt_noiv_block(struct 
- int crypto4xx_decrypt_noiv_block(struct skcipher_request *req);
+@@ -186,37 +186,6 @@ int crypto4xx_decrypt_noiv_block(struct
  int crypto4xx_rfc3686_crypt(struct skcipher_request *req);
  
--/*
+ /*
 - * Note: Only use this function to copy items that is word aligned.
 - */
 -static inline void crypto4xx_memcpy_swab32(u32 *dst, const void *buf,
@@ -90,9 +89,10 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 -	}
 -}
 -
- /*
+-/*
   * The shadow SA and state record pools come from dma_alloc_coherent(),
   * which is cache-inhibited on the non-coherent 4xx cores. memcpy() zeroes
+  * whole destination cache lines with dcbz, and dcbz on cache-inhibited
 @@ -234,16 +203,33 @@ static inline void crypto4xx_memcpy_to_c
  		WRITE_ONCE(*d++, *s++);
  }

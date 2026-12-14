@@ -139,11 +139,10 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	if (assoclen) {
  		nbytes += assoclen;
-@@ -708,6 +729,27 @@ int crypto4xx_build_pd(struct crypto_asy
- 		}
+@@ -709,6 +730,27 @@ int crypto4xx_build_pd(struct crypto_asy
  	}
  
-+	/*
+ 	/*
 +	 * Map the buffers before reserving any descriptors, so a mapping
 +	 * failure has nothing to give back to the rings.
 +	 */
@@ -164,9 +163,10 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +		}
 +	}
 +
- 	/*
++	/*
  	 * The follow section of code needs to be protected
  	 * The gather ring and scatter ring needs to be consecutive
+ 	 * In case of run out of any kind of descriptor, the descriptor
 @@ -735,25 +777,23 @@ int crypto4xx_build_pd(struct crypto_asy
  			((PPC4XX_NUM_PD * 15) / 16);
  

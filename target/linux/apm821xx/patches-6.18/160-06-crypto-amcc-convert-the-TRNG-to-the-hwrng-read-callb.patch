@@ -64,7 +64,9 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  {
 -	struct crypto4xx_device *dev = (void *)rng->priv;
 -	int busy, i, present = 0;
--
++	void __iomem *stat = dev->trng_base + PPC4XX_TRNG_STAT;
++	u32 val;
+ 
 -	for (i = 0; i < 20; i++) {
 -		busy = (in_le32(dev->trng_base + PPC4XX_TRNG_STAT) &
 -			PPC4XX_TRNG_STAT_B);
@@ -75,9 +77,6 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 -		udelay(10);
 -	}
 -	return present;
-+	void __iomem *stat = dev->trng_base + PPC4XX_TRNG_STAT;
-+	u32 val;
-+
 +	if (!wait)
 +		return !(readl(stat) & PPC4XX_TRNG_STAT_B);
 +
