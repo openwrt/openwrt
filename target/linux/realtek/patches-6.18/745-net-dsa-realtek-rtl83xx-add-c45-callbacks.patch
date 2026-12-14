@@ -13,7 +13,7 @@
  struct realtek_variant {
 --- a/drivers/net/dsa/realtek/rtl83xx.c
 +++ b/drivers/net/dsa/realtek/rtl83xx.c
-@@ -61,6 +61,22 @@ static int rtl83xx_user_mdio_write(struc
+@@ -62,6 +62,22 @@ static int rtl83xx_user_mdio_write(struc
  	return priv->ops->phy_write(priv, addr, regnum, val);
  }
  
@@ -36,7 +36,7 @@
  /**
   * rtl83xx_setup_user_mdio() - register the user mii bus driver
   * @ds: DSA switch associated with this user_mii_bus
-@@ -93,6 +109,11 @@ int rtl83xx_setup_user_mdio(struct dsa_s
+@@ -94,6 +110,11 @@ int rtl83xx_setup_user_mdio(struct dsa_s
  	bus->priv = priv;
  	bus->name = "Realtek user MII";
  	bus->read = rtl83xx_user_mdio_read;
