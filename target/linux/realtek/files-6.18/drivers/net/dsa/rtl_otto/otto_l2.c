@@ -1295,57 +1295,6 @@ void otto_l2_930x_write_mcast_pmask(int idx, u64 portmask)
 	otto_table_write(RTL9300_TBL_MC_PORTMASK, idx, &pm);
 }
 
-/* Calculate both the block 0 and the block 1 hash, and return in
- * lower and higher word of the return value since only 12 bit of
- * the hash are significant
- */
-u32 otto_l2_930x_hash(struct otto_dsa_priv *priv, u64 seed)
-{
-	u32 ctrl = 0;
-	u32 k0, k1, h1, h2, h;
-
-	regmap_read(priv->map, RTL930X_L2_CTRL, &ctrl);
-
-	k0 = (u32) (((seed >> 55) & 0x1f) ^
-		    ((seed >> 44) & 0x7ff) ^
-		    ((seed >> 33) & 0x7ff) ^
-		    ((seed >> 22) & 0x7ff) ^
-		    ((seed >> 11) & 0x7ff) ^
-		    (seed & 0x7ff));
-
-	h1 = (seed >> 11) & 0x7ff;
-	h1 = ((h1 & 0x1f) << 6) | ((h1 >> 5) & 0x3f);
-
-	h2 = (seed >> 33) & 0x7ff;
-	h2 = ((h2 & 0x3f) << 5) | ((h2 >> 6) & 0x3f);
-
-	k1 = (u32) (((seed >> 55) & 0x1f) ^
-		    ((seed >> 44) & 0x7ff) ^
-		    h2 ^
-		    ((seed >> 22) & 0x7ff) ^
-		    h1 ^
-		    (seed & 0x7ff));
-
-	/* Algorithm choice for block 0 */
-	if (ctrl & BIT(0))
-		h = k1;
-	else
-		h = k0;
-
-	/* Algorithm choice for block 1
-	 * Since k0 and k1 are < 2048, adding 2048 will offset the hash into the second
-	 * half of hash-space
-	 * 2048 is in fact the hash-table size 16384 divided by 4 hashes per bucket
-	 * divided by 2 to divide the hash space in 2
-	 */
-	if (ctrl & BIT(1))
-		h |= (k1 + 2048) << 16;
-	else
-		h |= (k0 + 2048) << 16;
-
-	return h;
-}
-
 int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
 	u32 val;

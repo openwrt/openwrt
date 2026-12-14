@@ -707,9 +707,6 @@ int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 void rtldsa_port_fast_age(struct dsa_switch *ds, int port);
 int rtl83xx_port_is_under(const struct net_device *dev, struct otto_dsa_priv *priv);
 
-/* RTL930x-specific */
-u32 otto_l2_930x_hash(struct otto_dsa_priv *priv, u64 seed);
-
 /*
  * TODO: The following functions are currently not in use. So compiler will complain if
  * they are static and not made available externally. To preserve them for future use
