@@ -1,0 +1,21 @@
+From f398b134d4c79854d265828d330ac051e5196d6d Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: dsl_cpe_api: set the owner of the file operations
+
+The file operations of the device have no owner, so the module can be
+removed while the control daemon has the device open, and the next
+ioctl of the daemon runs code which is gone.
+
+Set the owner, as the MEI driver does, so that the module is in use for
+as long as the device is open.
+
+--- a/src/common/drv_dsl_cpe_os_linux.c
++++ b/src/common/drv_dsl_cpe_os_linux.c
+@@ -83,6 +83,7 @@
+ 
+ #ifndef _lint
+ static struct file_operations dslCpeApiOperations = {
++   owner:   THIS_MODULE,
+    open:    DSL_DRV_Open,
+    release: DSL_DRV_Release,
+    write:   DSL_DRV_Write,
