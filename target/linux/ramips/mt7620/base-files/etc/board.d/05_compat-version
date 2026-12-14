@@ -1,0 +1,71 @@
+. /lib/functions.sh
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+	aigale,ai-br100|\
+	alfa-network,ac1200rm|\
+	asus,rt-ac51u|\
+	asus,rt-ac54u|\
+	asus,rt-n12p|\
+	asus,rt-n14u|\
+	bdcom,wap2100-sk|\
+	bolt,bl100|\
+	buffalo,whr-300hp2|\
+	buffalo,whr-600d|\
+	dlink,dir-806a-b1|\
+	dlink,dir-810l|\
+	dlink,dwr-116-a1|\
+	dlink,dwr-921-c1|\
+	dlink,dwr-922-e2|\
+	domywifi,dm202|\
+	domywifi,dm203|\
+	domywifi,dw22d|\
+	edimax,br-6208ac-v2|\
+	glinet,gl-mt300a|\
+	glinet,gl-mt300n|\
+	glinet,gl-mt750|\
+	hiwifi,hc5661|\
+	hiwifi,hc5761|\
+	hnet,c108|\
+	hongdian,h8922-v30|\
+	iptime,a104ns|\
+	lenovo,newifi-y1|\
+	netcore,nw5212|\
+	netgear,pr2000|\
+	nexx,wt3020-8m|\
+	ohyeah,oy-0001|\
+	phicomm,k2-v22.4|\
+	phicomm,k2-v22.5|\
+	phicomm,psg1208|\
+	phicomm,psg1218b|\
+	planex,db-wrt01|\
+	planex,mzk-750dhp|\
+	tplink,archer-c20-v1|\
+	tplink,archer-c20i|\
+	tplink,archer-c50-v1|\
+	tplink,archer-mr200|\
+	trendnet,tew-810dr|\
+	wrtnode,wrtnode|\
+	xiaomi,miwifi-mini|\
+	youku,yk-l1|\
+	youku,yk-l1c|\
+	zbtlink,zbt-ape522ii|\
+	zbtlink,zbt-wa05|\
+	zbtlink,zbt-we1026-5g-16m|\
+	zbtlink,zbt-we1026-h-32m|\
+	zbtlink,zbt-we2026|\
+	zbtlink,zbt-we826-16m|\
+	zbtlink,zbt-we826-32m|\
+	zbtlink,zbt-wr8305rt|\
+	zyxel,keenetic-lite-iii-a|\
+	zyxel,keenetic-omni|\
+	zyxel,keenetic-omni-ii)
+		ucidef_set_compat_version "1.1"
+		;;
+esac
+
+board_config_flush
+
+exit 0

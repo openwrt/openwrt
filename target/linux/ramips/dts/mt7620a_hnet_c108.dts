@@ -154,6 +154,14 @@
 &ethernet {
 	nvmem-cells = <&macaddr_factory_28>;
 	nvmem-cell-names = "mac-address";
+
+	mdio-bus {
+		status = "okay";
+
+		ephy4: ethernet-phy@4 {
+			reg = <4>;
+		};
+	};
 };
 
 &wmac {
@@ -170,4 +178,30 @@
 
 &pcie {
 	status = "okay";
+};
+
+&gsw {
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@4 {
+			reg = <4>;
+			label = "lan";
+			phy-handle = <&ephy4>;
+			phy-mode = "mii";
+		};
+
+		port@6 {
+			reg = <6>;
+			ethernet = <&ethernet>;
+			phy-mode = "rgmii";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+				pause;
+			};
+		};
+	};
 };
