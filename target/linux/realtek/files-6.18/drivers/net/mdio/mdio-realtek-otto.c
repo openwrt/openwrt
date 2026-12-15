@@ -85,6 +85,7 @@
 #define RTMD_PHY_AQR113C_A			0x31c31c12
 #define RTMD_PHY_AQR113C_B			0x31c31c13
 #define RTMD_PHY_AQR813				0x31c31cb2
+#define RTMD_PHY_RTL8214_OR_8218		0x001cc981
 #define RTMD_PHY_RTL8214QF			0x001ccab0
 #define RTMD_PHY_RTL8218D			0x001cc983
 #define RTMD_PHY_RTL8218E			0x001cc984
@@ -733,6 +734,7 @@ static int rtmd_get_phy_info(struct rtmd_ctrl *ctrl, int pn, struct rtmd_phy_inf
 		/* Like the vendor SDK: with the default type the MAC never sees the link */
 		phyinfo->mac_type = RTMD_PHY_MAC_1G;
 		break;
+	case RTMD_PHY_RTL8214_OR_8218:
 	case RTMD_PHY_RTL8218D:
 	case RTMD_PHY_RTL8218E:
 		phyinfo->mac_type = RTMD_PHY_MAC_1G;
