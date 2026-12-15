@@ -82,7 +82,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  		return 0;
  
  	if (!(CRTC_READ(PV_CONTROL) & PV_CONTROL_EN))
-@@ -1292,6 +1309,32 @@ const struct vc4_pv_data bcm2711_pv4_dat
+@@ -1276,6 +1293,32 @@ const struct vc4_pv_data bcm2711_pv4_dat
  	},
  };
  
@@ -115,7 +115,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  static const struct of_device_id vc4_crtc_dt_match[] = {
  	{ .compatible = "brcm,bcm2835-pixelvalve0", .data = &bcm2835_pv0_data },
  	{ .compatible = "brcm,bcm2835-pixelvalve1", .data = &bcm2835_pv1_data },
-@@ -1301,6 +1344,8 @@ static const struct of_device_id vc4_crt
+@@ -1285,6 +1328,8 @@ static const struct of_device_id vc4_crt
  	{ .compatible = "brcm,bcm2711-pixelvalve2", .data = &bcm2711_pv2_data },
  	{ .compatible = "brcm,bcm2711-pixelvalve3", .data = &bcm2711_pv3_data },
  	{ .compatible = "brcm,bcm2711-pixelvalve4", .data = &bcm2711_pv4_data },
@@ -126,7 +126,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
 --- a/drivers/gpu/drm/vc4/vc4_drv.h
 +++ b/drivers/gpu/drm/vc4/vc4_drv.h
-@@ -566,6 +566,8 @@ extern const struct vc4_pv_data bcm2711_
+@@ -545,6 +545,8 @@ extern const struct vc4_pv_data bcm2711_
  extern const struct vc4_pv_data bcm2711_pv2_data;
  extern const struct vc4_pv_data bcm2711_pv3_data;
  extern const struct vc4_pv_data bcm2711_pv4_data;

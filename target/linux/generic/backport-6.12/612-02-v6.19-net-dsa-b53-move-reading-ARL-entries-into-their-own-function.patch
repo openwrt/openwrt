@@ -60,7 +60,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 -		}
 -		if (!ether_addr_equal(ent->mac, mac))
 -			continue;
--		if (dev->vlan_enabled && ent->vid != vid)
+-		if (dev->vlan_enabled && (ent->vid & ARLTBL_VID_MASK) != vid)
 -			continue;
 -		*idx = i;
 -		return 0;
