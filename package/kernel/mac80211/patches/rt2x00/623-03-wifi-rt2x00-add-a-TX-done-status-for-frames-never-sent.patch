@@ -1,0 +1,68 @@
+From 5441c8a7ba603048fafcc70c65dad7f7061a1047 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Tue, 15 Dec 2026 23:23:23 +0000
+Subject: [PATCH] wifi: rt2x00: add a TX done status for frames never sent
+
+A driver that gives up a frame it never sent can report it to
+rt2x00lib_txdone() only as failed (TXDONE_FAILURE) or as of unknown
+outcome (TXDONE_UNKNOWN, which is reported as acknowledged). mac80211
+counts a failed frame in rate control and, for an awake station, as a
+lost packet: after 50 lost packets with no ACK for 1 s it reports a
+packet loss, on which hostapd disconnects the station for missing ACKs
+(disassoc_low_ack, its default).
+
+Add TXDONE_DROPPED. rt2x00lib_txdone() restores such a frame as any
+other and hands it back with ieee80211_free_txskb(), which reports it
+as dropped, also to a socket that asked for its TX status, and changes
+no station statistics. The next patch uses it for the frames left in
+the TX rings when the radio goes off.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2x00dev.c   | 14 ++++++++++++++
+ drivers/net/wireless/ralink/rt2x00/rt2x00queue.h |  3 +++
+ 2 files changed, 17 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
+@@ -519,6 +519,20 @@ void rt2x00lib_txdone(struct queue_entry
+ 	    test_bit(TXDONE_UNKNOWN, &txdesc->flags);
+ 
+ 	/*
++	 * A frame dropped without being sent goes back to mac80211 as
++	 * dropped, so that it counts neither as lost for its station
++	 * nor in rate control.
++	 */
++	if (test_bit(TXDONE_DROPPED, &txdesc->flags)) {
++		if (skbdesc_flags & SKBDESC_NOT_MAC80211)
++			dev_kfree_skb_any(entry->skb);
++		else
++			ieee80211_free_txskb(rt2x00dev->hw, entry->skb);
++		rt2x00lib_clear_entry(rt2x00dev, entry);
++		return;
++	}
++
++	/*
+ 	 * Update TX statistics.
+ 	 */
+ 	rt2x00dev->link.qual.tx_success += success;
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
+@@ -219,6 +219,8 @@ struct rxdone_entry_desc {
+  * @TXDONE_FAILURE: Frame was not successfully send
+  * @TXDONE_EXCESSIVE_RETRY: In addition to &TXDONE_FAILURE, the
+  *	frame transmission failed due to excessive retries.
++ * @TXDONE_DROPPED: Frame was dropped without being sent, so it has
++ *	no transmission result.
+  */
+ enum txdone_entry_desc_flags {
+ 	TXDONE_UNKNOWN,
+@@ -228,6 +230,7 @@ enum txdone_entry_desc_flags {
+ 	TXDONE_EXCESSIVE_RETRY,
+ 	TXDONE_AMPDU,
+ 	TXDONE_NO_ACK_REQ,
++	TXDONE_DROPPED,
+ };
+ 
+ /**
