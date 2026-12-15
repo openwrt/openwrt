@@ -359,6 +359,21 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 	       e.next_hop && e.port == nh->port;
 }
 
+/* Whether the switch has learnt the gateway @nh names in its VID, in an entry a
+ * next hop can name, so that a route waiting for it can take it now
+ */
+bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+{
+	struct otto_l2_entry e = {};
+	int idx;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	idx = otto_l2_find(priv, priv->r->l2_hash_seed(nh->mac, nh->rvid), &e);
+
+	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx);
+}
+
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	guard(mutex)(&priv->reg_mutex);

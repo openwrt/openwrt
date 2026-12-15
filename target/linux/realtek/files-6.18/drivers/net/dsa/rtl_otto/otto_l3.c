@@ -2444,6 +2444,10 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	bool new_sa = false;
 	int dmac = r->id;
 
+	/* Stop waiting for the old address, also when the new one does not get in */
+	if (mac != r->nh.mac)
+		r->l2_wait = false;
+
 	/* Its VID is gone: it keeps to the CPU until the bridge has one again */
 	if (otto_l3_row_frozen(ctrl, r) || r->vid_lost)
 		return;
@@ -2546,6 +2550,19 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	trap = no_port || no_l2 || otto_l3_fwd_off(ctrl, r->attr.type) ||
 	       otto_l3_local_covers(ctrl, r);
 
+	/* Nothing tells the driver when the switch learns the gateway, as after
+	 * its route moved to another VID: look for its entry again
+	 */
+	if (no_l2 && !r->l2_wait &&
+	    (!delayed_work_pending(&ctrl->l2_wait_work) ||
+	     time_after(ctrl->l2_wait_due, jiffies + HZ))) {
+		/* Bring the next look forward, never put it off */
+		ctrl->l2_wait_delay = HZ;
+		ctrl->l2_wait_due = jiffies + HZ;
+		mod_delayed_work(priv->wq, &ctrl->l2_wait_work, HZ);
+	}
+	r->l2_wait = no_l2;
+
 	attr = r->attr;
 	r->attr.valid = true;
 	r->attr.action = trap ? ROUTE_ACT_TRAP2CPU : ROUTE_ACT_FORWARD;
@@ -2602,6 +2619,9 @@ static void otto_l3_route_trap_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 {
 	char dst[INET6_ADDRSTRLEN + sizeof("/128")];
 	int slot = r->row;
+
+	/* The gateway is gone: learning its old address must not bring the route back */
+	r->l2_wait = false;
 
 	if (r->attr.action == ROUTE_ACT_TRAP2CPU || otto_l3_row_frozen(ctrl, r))
 		return;
@@ -6002,6 +6022,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
 	disable_work_sync(&ctrl->bridge_work);
+	disable_delayed_work_sync(&ctrl->l2_wait_work);
 	disable_delayed_work_sync(&ctrl->isolation_work);
 
 	if (ctrl->nd_nb.notifier_call) {
@@ -6143,6 +6164,46 @@ static void otto_l3_fast_age_work_do(struct work_struct *work)
 	}
 }
 
+/* Place the routes again whose gateway the switch has learnt since they had to
+ * trap for want of its entry. While any still wait, look again, less often
+ * each time.
+ */
+static void otto_l3_l2_wait_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						  l2_wait_work);
+	struct otto_l3_route *r;
+	bool waiting = false;
+	unsigned long delay;
+
+	guard(mutex)(&ctrl->resource_lock);
+
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (!r->l2_wait)
+			continue;
+
+		if (!r->attr.valid || r->vid_lost) {
+			r->l2_wait = false;
+			continue;
+		}
+
+		if (!otto_l3_row_frozen(ctrl, r) && otto_fdb_nexthop_learnt(ctrl->priv, &r->nh)) {
+			otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+			otto_l3_fib6_flags_report(ctrl, r);
+		}
+		waiting |= r->l2_wait;
+	}
+
+	if (waiting) {
+		delay = min(2 * ctrl->l2_wait_delay, 64UL * HZ);
+		/* Fails when a route that started to wait has just queued an earlier look */
+		if (queue_delayed_work(ctrl->priv->wq, &ctrl->l2_wait_work, delay)) {
+			ctrl->l2_wait_delay = delay;
+			ctrl->l2_wait_due = jiffies + delay;
+		}
+	}
+}
+
 /* The switch has dropped learnt entries. DSA fast ages ports before
  * otto_l3_probe() is done and after otto_l3_remove(), with the work off.
  */
@@ -6179,6 +6240,8 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_work(&ctrl->port_work);
 	INIT_WORK(&ctrl->bridge_work, otto_l3_bridge_work_do);
 	disable_work(&ctrl->bridge_work);
+	INIT_DELAYED_WORK(&ctrl->l2_wait_work, otto_l3_l2_wait_work_do);
+	disable_delayed_work(&ctrl->l2_wait_work);
 	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
 	disable_delayed_work(&ctrl->isolation_work);
 	/* otto_l3_fast_aged() and the other work callers find the controller from here on */
@@ -6219,6 +6282,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	enable_work(&ctrl->fast_age_work);
 	enable_work(&ctrl->port_work);
 	enable_work(&ctrl->bridge_work);
+	enable_delayed_work(&ctrl->l2_wait_work);
 	if (!ctrl->cfg->use_l3_tables && ctrl->cfg->route_write) {
 		enable_delayed_work(&ctrl->isolation_work);
 		/* The tag gate, for what came before the work was on */
