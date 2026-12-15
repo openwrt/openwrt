@@ -369,11 +369,14 @@ static int rtsds_rt93xx_io(struct rtsds_ctrl *ctrl, int sds, int page, int regnu
  * RTL93xx targets use a shared implementation. Their SerDes data is accessed through two IO
  * registers which simulate commands to an internal MDIO bus.
  *
- * The RTL930x family has 12 SerDes of three types.
+ * RTL930x variants provide 12 addressable SerDes blocks for up to 10 external lanes.
  *
- * - SerDes 0-1 exist on the RTL9301 and 9302B and are QSGMII capable
- * - SerDes 2-9 are USXGMII capabable with either quad or single configuration
- * - SerDes 10-11 are 10GBase-R capable
+ * - SerDes 0-1 are QSGMII capable on the RTL9301 and RTL9302B
+ * - SerDes 2-9 are USXGMII capable with either quad or single configuration
+ * - Blocks 10-11 are internal and provide digital registers for SerDes 3
+ *
+ * On pages 0-3, logical lanes 2 and 3 use blocks 2/3 and 10/11, respectively.
+ * Keep blocks 10/11 accessible for these internal digital registers.
  *
  * RTL9330 has 16x10G and 24x25G SerDes, 40 in total. RTL933x passes SerDes
  * IDs directly to hardware without the RTL931x frontend-backend mapping.
