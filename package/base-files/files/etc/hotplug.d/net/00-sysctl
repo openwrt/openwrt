@@ -1,6 +1,10 @@
 #!/bin/sh
 
 if [ "$ACTION" = add ]; then
+	# nothing to do unless a file has an entry for this device
+	grep -qs "^[[:space:]]*net\..*\.$DEVICENAME\." \
+		/etc/sysctl.d/*.conf /etc/sysctl.conf || exit 0
+
 	for CONF in /etc/sysctl.d/*.conf /etc/sysctl.conf; do
 		[ ! -f "$CONF" ] && continue;
 		sed -ne "/^[[:space:]]*net\..*\.$DEVICENAME\./p" "$CONF" | \
