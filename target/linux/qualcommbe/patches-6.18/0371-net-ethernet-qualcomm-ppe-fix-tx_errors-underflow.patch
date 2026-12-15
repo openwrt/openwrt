@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Bely <vlwwwwww@gmail.com>
+Date: Tue, 15 Dec 2026 13:15:00 +0300
+Subject: [PATCH] net: ethernet: qualcomm: ppe: fix tx_errors underflow
+
+ppe_port_get_stats64() reads live XGMAC hardware MIB counters without
+a snapshot, computing s->tx_errors as:
+
+    s->tx_packets - ppe_port_xgmib_get(ppe_port, xgmib_tx_frames_g)
+
+Six other MMIO register reads happen between reading xgmib_tx_frames
+and xgmib_tx_frames_g. If even one good frame is transmitted during
+that window, xgmib_tx_frames_g becomes greater than s->tx_packets and
+the unsigned 64-bit subtraction underflows to U64_MAX (2^64 - 1),
+causing false high TX error spikes in /proc/net/dev and monitoring.
+
+Read xgmib_tx_frames_g immediately after xgmib_tx_frames to minimize
+the window, and clamp the subtraction to 0 if xgmib_tx_frames_g is
+greater than or equal to s->tx_packets. Keeping xgmib_tx_frames first
+ensures concurrent good TX frames cannot inflate tx_errors either.
+
+Assisted-by: antigravity:gemini
+Signed-off-by: Vladimir Bely <vlwwwwww@gmail.com>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
+@@ -493,6 +493,8 @@ void ppe_port_get_ethtool_stats(struct p
+ void ppe_port_get_stats64(struct ppe_port *ppe_port,
+ 			  struct rtnl_link_stats64 *s)
+ {
++	u64 tx_frames_g;
++
+ 	s->multicast = ppe_port_xgmib_get(ppe_port, xgmib_rx_multicast_g);
+ 
+ 	s->rx_packets = s->multicast;
+@@ -500,6 +502,10 @@ void ppe_port_get_stats64(struct ppe_por
+ 	s->rx_packets += ppe_port_xgmib_get(ppe_port, xgmib_rx_broadcast_g);
+ 
+ 	s->tx_packets = ppe_port_xgmib_get(ppe_port, xgmib_tx_frames);
++	tx_frames_g = ppe_port_xgmib_get(ppe_port, xgmib_tx_frames_g);
++	s->tx_errors = s->tx_packets > tx_frames_g ?
++		s->tx_packets - tx_frames_g : 0;
++
+ 	s->rx_bytes = ppe_port_xgmib_get(ppe_port, xgmib_rx_bytes);
+ 	s->tx_bytes = ppe_port_xgmib_get(ppe_port, xgmib_tx_bytes);
+ 
+@@ -514,8 +520,6 @@ void ppe_port_get_stats64(struct ppe_por
+ 
+ 	s->tx_fifo_errors = ppe_port_xgmib_get(ppe_port,
+ 					       xgmib_tx_underflow_err);
+-	s->tx_errors = s->tx_packets -
+-		ppe_port_xgmib_get(ppe_port, xgmib_tx_frames_g);
+ 
+ 	if (ppe_port->gmib_stats) {
+ 		u64 *gsrc = ppe_port->gmib_stats;
