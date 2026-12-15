@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Morkel <john@morkel.me>
+Date: Mon, 30 Nov 2026 18:35:45 -0800
+Subject: [PATCH] io: libuclient: fix a crash on Connection: close and
+ redirects
+
+Three fixes to the libuclient io_url backend:
+
+uclient_stream_read() called uclient_pending_bytes() before it checked
+s->done. When the server answers with "Connection: close", uclient's
+EOF handling queues the data_eof callback and a disconnect on 1 ms
+timers. Both fire in the same uloop_run_timeout() pass, and the
+disconnect frees the connection's ustream (uh->us = NULL). The next
+loop pass then calls uclient_pending_bytes() and
+ustream_pending_data(NULL) segfaults:
+
+  #0 ustream_pending_data (s=0x0, write=false) at libubox/ustream.h:178
+  #1 uclient_http_pending_bytes () at uclient-http.c:1368
+  #2 uclient_pending_bytes () at uclient.c:426
+  #3 uclient_stream_read (s=...) at src/io_url_libuclient_spec.c:357
+     s = {redirects = 0, done = true, err = 0, status = 200}
+
+data_eof only fires once the whole body has been read, so return 0 as
+soon as s->done is set, before touching the client.
+
+uclient_handle_redirect() looked up the "Location" header, but uclient
+stores response header names lower-cased and blobmsg_parse() compares
+names with strcmp(), so the lookup never matched and every 3xx answer
+failed with -EIO ("I/O error") without following the redirect. Look up
+"location".
+
+With redirects followed, the redirect callback ran for every 3xx, so
+apk warned "Permanently redirected" on a 302. Call it only for 301 and
+308, as the libfetch backend does.
+
+Signed-off-by: John Morkel <john@morkel.me>
+---
+ src/io_url_libuclient_spec.c | 21 +++++++++++++++------
+ 1 file changed, 15 insertions(+), 6 deletions(-)
+
+--- a/src/io_url_libuclient_spec.c
++++ b/src/io_url_libuclient_spec.c
+@@ -155,11 +155,13 @@ static void uclient_data_read(struct ucl
+ 
+ static int uclient_handle_redirect(struct uclient *cl)
+ {
++	int code = cl->status_code;
+ 	const char *location;
+ 	char *url;
+ 	int ret;
+ 
+-	location = uclient_get_header(cl, "Location");
++	/* uclient stores response header names in lower case */
++	location = uclient_get_header(cl, "location");
+ 	if (!location)
+ 		return -EIO;
+ 
+@@ -178,14 +180,15 @@ static int uclient_handle_redirect(struc
+ 	if (ret <= 0)
+ 		return ret ? ret : -EINVAL;
+ 
+-	if (!redirect_callback)
++	/* as the libfetch backend: report only a permanent redirect */
++	if (!redirect_callback || (code != 301 && code != 308))
+ 		return 0;
+ 
+ 	url = uclient_url_string(cl->url);
+ 	if (!url)
+ 		return -ENOMEM;
+ 
+-	redirect_callback(cl->status_code, url);
++	redirect_callback(code, url);
+ 
+ 	free(url);
+ 	return 0;
+@@ -354,6 +357,15 @@ ssize_t uclient_stream_read(struct uclie
+ 		return 0;
+ 
+ 	while (!s->err) {
++		/*
++		 * data_eof only fires once the whole body has been read, and
++		 * on "Connection: close" uclient frees the connection's
++		 * ustream right after it: uclient_pending_bytes() must not be
++		 * called once we are done.
++		 */
++		if (s->done)
++			return 0;
++
+ 		pending = uclient_pending_bytes(s->cl, false);
+ 
+ 		if (pending > 0) {
+@@ -367,9 +379,6 @@ ssize_t uclient_stream_read(struct uclie
+ 				return ret;
+ 		}
+ 
+-		if (s->done)
+-			return 0;
+-
+ 		ret = uloop_run_timeout(1000);
+ 		if (ret) {
+ 			s->err = -EINTR;
