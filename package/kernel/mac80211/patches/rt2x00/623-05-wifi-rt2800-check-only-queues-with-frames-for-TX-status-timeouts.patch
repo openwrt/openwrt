@@ -1,0 +1,53 @@
+From d454de0d996c758d501a2130dd4a4bb77bc3ba44 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Tue, 15 Dec 2026 09:10:44 +0000
+Subject: [PATCH] wifi: rt2800: check only queues with frames for TX status
+ timeouts
+
+rt2800_txstatus_timeout() checks the entry at the done index of every
+TX queue, empty ones too. In an empty queue that entry is the next one
+to be used and holds no frame, but it can still carry
+ENTRY_DATA_STATUS_PENDING from before a restart:
+rt2x00queue_init_queues() resets the indexes and the descriptors, not
+the flags of the entries. Once the done index of an empty queue reaches
+such an entry, more than 2 s after its last action, the check returns
+true while rt2800_txdone_nostatus(), which skips empty queues,
+completes nothing, and the TX done work loops forever. On a
+uniprocessor kernel without preemption nothing else runs then.
+
+Seen on an MT7620 AP (TP-Link TL-WPA7510 v2) with the VO ring, which
+carries few frames: a restart left voice frames in it, and 3-6 s later
+the done index of the empty VO queue reached one of their entries. In
+one test the board hung after such a restart until the hardware
+watchdog reset it. With a test patch that ends the loop after 1000
+rounds that complete nothing, and the TX done work queued 10 times a
+second, two such restarts ended it 45 and 39 times in 25 s.
+
+Skip empty queues, as rt2800_txdone_nostatus() does. The check is in
+rt2800lib, so it also covers the same loop in rt2800usb_work_txdone().
+After two such restarts with this, the check met the entries left 15
+and 40 times and the loop never started. It costs one read of the
+queue length per TX queue and check.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1231,6 +1231,13 @@ bool rt2800_txstatus_timeout(struct rt2x
+ 	struct queue_entry *entry;
+ 
+ 	tx_queue_for_each(rt2x00dev, queue) {
++		/*
++		 * The done entry of an empty queue is the next one to be used:
++		 * no frame there waits for a TX status.
++		 */
++		if (rt2x00queue_empty(queue))
++			continue;
++
+ 		entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
+ 		if (rt2800_entry_txstatus_timeout(rt2x00dev, entry))
+ 			return true;
