@@ -9,14 +9,14 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 ---
  meson.build                  |   9 +-
  meson_options.txt            |   2 +-
- src/io_url_libuclient.c      | 135 +++++++++++
- src/io_url_libuclient_spec.c | 437 +++++++++++++++++++++++++++++++++++
- src/io_url_libuclient_spec.h |  18 ++
- src/meson.build              |   8 +-
+ libapk/io_url_libuclient.c      | 135 +++++++++++
+ libapk/io_url_libuclient_spec.c | 437 +++++++++++++++++++++++++++++++++++
+ libapk/io_url_libuclient_spec.h |  18 ++
+ libapk/meson.build              |   8 +-
  6 files changed, 604 insertions(+), 5 deletions(-)
- create mode 100644 src/io_url_libuclient.c
- create mode 100644 src/io_url_libuclient_spec.c
- create mode 100644 src/io_url_libuclient_spec.h
+ create mode 100644 libapk/io_url_libuclient.c
+ create mode 100644 libapk/io_url_libuclient_spec.c
+ create mode 100644 libapk/io_url_libuclient_spec.h
 
 --- /dev/null
 +++ b/libapk/io_url_libuclient.c
@@ -166,7 +166,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 +	return &fis->is;
 +}
 --- /dev/null
-+++ b/src/io_url_libuclient_spec.c
++++ b/libapk/io_url_libuclient_spec.c
 @@ -0,0 +1,437 @@
 +#include <errno.h>
 +#include <limits.h>
