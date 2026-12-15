@@ -693,6 +693,11 @@ static int rtl960x_gmac_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->gmac_rst))
 		return dev_err_probe(&pdev->dev, PTR_ERR(priv->gmac_rst),
 				     "failed to get gmac reset\n");
+	ret = reset_control_assert(priv->gmac_rst);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "failed to disable GMAC IP\n");
+	fsleep(10 * USEC_PER_MSEC);
 	ret = reset_control_deassert(priv->gmac_rst);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret,
