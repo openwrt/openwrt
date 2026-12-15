@@ -1,5 +1,147 @@
 REQUIRE_IMAGE_METADATA=1
-RAMFS_COPY_BIN='fitblk fit_check_sign'
+RAMFS_COPY_BIN='fitblk fit_check_sign fw_printenv fw_setenv cmp'
+RAMFS_COPY_DATA='/etc/fw_env.config'
+
+M32_KERNEL_SLOT_SIZE=8388608
+
+m32_preflight() {
+	local b missing=""
+	for b in mtd ubiupdatevol ubiattach ubidetach fw_printenv fw_setenv \
+		dd tar hexdump cmp wc grep; do
+		command -v "$b" >/dev/null 2>&1 || missing="$missing $b"
+	done
+	if [ -n "$missing" ]; then
+		echo "m32: preflight failed, missing tools:$missing"
+		return 1
+	fi
+	return 0
+}
+
+m32_boot_slot() {
+	local slot
+	slot="$(sed -n 's/.*boot_part=Kernel\([12]\).*/\1/p' /proc/cmdline)"
+	[ -n "$slot" ] || return 1
+	echo "$slot"
+}
+
+# Pin the vendor env to the slot that booted. boot_part selects
+# ub1/ub2 in the vendor U-Boot; sw_active/sw_tryactive are written
+# with the same values the vendor firmware itself keeps for that
+# slot (measured on stock: boot_part=1, sw_active=1,
+# sw_tryactive=2), so a drifted env cannot steer the next boot
+# to the other slot.
+m32_env_commit() {
+	local slot="$1" other=$((3 - $1))
+	local cur_boot_part cur_sw_active cur_sw_tryactive
+	cur_boot_part="$(fw_printenv -n boot_part 2>/dev/null)"
+	cur_sw_active="$(fw_printenv -n sw_active 2>/dev/null)"
+	cur_sw_tryactive="$(fw_printenv -n sw_tryactive 2>/dev/null)"
+	[ "$cur_boot_part" = "$slot" ] && [ "$cur_sw_active" = "$slot" ] && \
+		[ "$cur_sw_tryactive" = "$other" ] && return 0
+	printf 'boot_part %s\nsw_active %s\nsw_tryactive %s\n' \
+		"$slot" "$slot" "$other" | fw_setenv -s -
+}
+
+m32_flash_tar() {
+	local tar_file="$1"
+	local cmd="${2:-cat}"
+	local board_dir kernel_length rootfs_length rootfs_type
+	local slot parent parent_mtd ubidev root_ubivol kmagic klen2
+	local erasesize dump_length
+
+	m32_preflight || return 1
+
+	board_dir="$($cmd < "$tar_file" | tar tf - | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+	[ -n "$board_dir" ] || { echo "m32: no sysupgrade dir in tar"; return 1; }
+
+	kernel_length=$( ($cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | wc -c) 2>/dev/null )
+	rootfs_length=$( ($cmd < "$tar_file" | tar xOf - "$board_dir/root" | wc -c) 2>/dev/null )
+	[ -n "$kernel_length" ] && [ "$kernel_length" != 0 ] || { echo "m32: empty kernel"; return 1; }
+	[ -n "$rootfs_length" ] && [ "$rootfs_length" != 0 ] || { echo "m32: empty rootfs"; return 1; }
+
+	if [ "$kernel_length" -gt "$M32_KERNEL_SLOT_SIZE" ]; then
+		echo "m32: kernel FIT $kernel_length exceeds 8 MiB slot; aborting before erase"
+		return 1
+	fi
+
+	kmagic="$(get_magic_long_tar "$tar_file" "$cmd" "$board_dir/kernel")"
+	[ "$kmagic" = "d00dfeed" ] || { echo "m32: kernel is not a FIT ($kmagic)"; return 1; }
+
+	slot="$(m32_boot_slot)" || {
+		echo "m32: cannot tell which slot booted; aborting"; return 1; }
+	parent="Kernel$slot"
+	parent_mtd="$(find_mtd_index "$parent")"
+	[ -n "$parent_mtd" ] || { echo "m32: $parent partition not found"; return 1; }
+
+	rootfs_type="$(identify_tar "$tar_file" "$cmd" "$board_dir/root")"
+
+	$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" > /tmp/m32-kernel.fit || {
+		echo "m32: kernel extract failed"; return 1; }
+	klen2=$(wc -c < /tmp/m32-kernel.fit)
+	[ "$klen2" = "$kernel_length" ] || { echo "m32: kernel extract size mismatch"; return 1; }
+
+	m32_env_commit "$slot" || {
+		echo "m32: env commit failed; aborting before erase"; return 1; }
+
+	dd if=/dev/zero bs=4096 count=1 2>/dev/null | mtd write - "$CI_KERNPART" || {
+		echo "m32: kernel invalidate failed"; return 1; }
+
+	nand_upgrade_prepare_ubi "$rootfs_length" "$rootfs_type" "" "0" || {
+		echo "m32: UBI prepare failed"; return 1; }
+
+	ubidev="$(nand_find_ubi "${CI_ROOT_UBIPART:-$CI_UBIPART}")"
+	root_ubivol="$(nand_find_volume "$ubidev" "$CI_ROOTPART")"
+	[ -n "$root_ubivol" ] || { echo "m32: rootfs volume not found"; return 1; }
+
+	$cmd < "$tar_file" | tar xOf - "$board_dir/root" | \
+		ubiupdatevol "/dev/$root_ubivol" -s "$rootfs_length" - || {
+		echo "m32: rootfs write failed"; return 1; }
+
+	mtd write /tmp/m32-kernel.fit "$parent" || {
+		echo "m32: kernel mtd write failed"; return 1; }
+
+	# Read the kernel back and compare it byte for byte.
+	# mtd dump skips bad blocks the same way mtd write does,
+	# so the read-back packs the kernel the same way and a
+	# plain cmp stays exact even with bad blocks in the
+	# partition. Dump a length rounded up to the eraseblock
+	# size: mtd dump only stays eraseblock-aligned while
+	# every chunk is a full block, so a bad block met in a
+	# short final chunk would shift the rest of the dump
+	# mid-block and fail a good write. Trim the padding
+	# after the kernel before comparing. mtd dump does not
+	# report read errors in its exit code, but a short or
+	# corrupted read-back fails the compare.
+	erasesize="$(cat "/sys/class/mtd/mtd${parent_mtd}/erasesize" 2>/dev/null)"
+	case "$erasesize" in
+	''|*[!0-9]*|0)
+		echo "m32: cannot read eraseblock size; read-back failed"
+		return 1
+		;;
+	esac
+	dump_length=$(( (kernel_length + erasesize - 1) / erasesize * erasesize ))
+	mtd -q -l "$dump_length" dump "$parent" > /tmp/m32-kernel.read
+	dd if=/tmp/m32-kernel.read of=/tmp/m32-kernel.trim \
+		bs="$kernel_length" count=1 2>/dev/null
+	cmp /tmp/m32-kernel.fit /tmp/m32-kernel.trim || {
+		echo "m32: kernel read-back mismatch"
+		return 1
+	}
+
+	return 0
+}
+
+m32_do_upgrade() {
+	local file="$1"
+	local cmd="$(identify_if_gzip "$file")cat"
+	sync
+	if nand_verify_tar_file "$file" "$cmd" && m32_flash_tar "$file" "$cmd"; then
+		nand_do_upgrade_success
+	else
+		nand_do_upgrade_failed
+	fi
+}
 
 platform_do_upgrade() {
 	local board=$(board_name)
@@ -19,7 +161,9 @@ platform_do_upgrade() {
 		buffalo_do_upgrade "$1"
 		;;
 	dlink,eagle-pro-ai-m32-a1|\
-	dlink,eagle-pro-ai-r32-a1|\
+	dlink,eagle-pro-ai-r32-a1)
+		m32_do_upgrade "$1"
+		;;
 	elecom,wrc-g01|\
 	elecom,wrc-x3200gst3|\
 	mediatek,mt7622-rfb1-ubi|\
@@ -61,7 +205,38 @@ platform_check_image() {
 		buffalo_check_image "$board" "$magic" "$1" || return 1
 		;;
 	dlink,eagle-pro-ai-m32-a1|\
-	dlink,eagle-pro-ai-r32-a1|\
+	dlink,eagle-pro-ai-r32-a1)
+		nand_do_platform_check "$board" "$1" || return $?
+		local b missing=""
+		for b in mtd ubiupdatevol fw_printenv fw_setenv cmp hexdump; do
+			command -v "$b" >/dev/null 2>&1 || missing="$missing $b"
+		done
+		if [ -n "$missing" ]; then
+			echo "m32: missing tools on running system:$missing; refusing upgrade"
+			return 1
+		fi
+		m32_boot_slot >/dev/null || {
+			echo "m32: cannot tell which slot booted; refusing upgrade"
+			return 1
+		}
+		local cmd="$(identify_if_gzip "$1")cat"
+		local board_dir="$($cmd < "$1" | tar tf - | grep -m 1 '^sysupgrade-.*/$')"
+		board_dir="${board_dir%/}"
+		[ -n "$board_dir" ] || {
+			echo "m32: only sysupgrade tar images are supported"
+			return 1
+		}
+		local klen=$( ($cmd < "$1" | tar xOf - "$board_dir/kernel" | wc -c) 2>/dev/null )
+		[ -n "$klen" ] && [ "$klen" != "0" ] || {
+			echo "m32: no kernel in sysupgrade tar"
+			return 1
+		}
+		if [ "$klen" -gt "$M32_KERNEL_SLOT_SIZE" ]; then
+			echo "m32: kernel FIT $klen exceeds 8 MiB slot; use recovery image"
+			return 1
+		fi
+		return 0
+		;;
 	elecom,wrc-g01|\
 	elecom,wrc-x3200gst3|\
 	mediatek,mt7622-rfb1-ubi|\
