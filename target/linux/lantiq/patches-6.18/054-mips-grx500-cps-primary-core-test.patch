@@ -13,7 +13,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/arch/mips/kernel/smp-cps.c
 +++ b/arch/mips/kernel/smp-cps.c
-@@ -301,10 +301,21 @@
+@@ -301,11 +301,22 @@ static void __init cps_prepare_cpus(unsi
  
  	mips_mt_set_cpuoptions();
  
@@ -22,7 +22,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  		pr_err("core_entry address unsuitable, disabling smp-cps\n");
  		goto err_out;
  	}
-+
+ 
 +#ifdef CONFIG_SOC_GRX500
 +	/* Firmware owns the secondary core until an explicit VMB handoff. */
 +	for_each_possible_cpu(c) {
@@ -33,10 +33,11 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 +	}
 +	pr_info("GRX500 CPS: primary-core-only fallback; reset vectors unused\n");
 +#endif
- 
++
  	/* Detect whether the CCA is unsuited to multi-core SMP */
  	cca = read_c0_config() & CONF_CM_CMASK;
-@@ -337,7 +348,8 @@
+ 	switch (cca) {
+@@ -337,7 +348,8 @@ static void __init cps_prepare_cpus(unsi
  			(cca_unsuitable && cpu_has_dc_aliases) ? " & " : "",
  			cpu_has_dc_aliases ? "dcache aliasing" : "");
  
@@ -46,7 +47,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  
  	/* Allocate cluster boot configuration structs */
  	nclusters = mips_cps_numclusters();
-@@ -622,12 +634,22 @@
+@@ -622,13 +634,23 @@ static int cps_boot_secondary(int cpu, s
  	unsigned int cluster = cpu_cluster(&cpu_data[cpu]);
  	unsigned core = cpu_core(&cpu_data[cpu]);
  	unsigned vpe_id = cpu_vpe_id(&cpu_data[cpu]);
@@ -59,7 +60,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 +	struct vpe_boot_config *vpe_cfg;
  	unsigned int remote;
  	int err;
-+
+ 
 +	if (IS_ENABLED(CONFIG_SOC_GRX500) && !cpus_are_siblings(cpu, 0))
 +		return -EPERM;
 +	if (!mips_cps_cluster_bootcfg ||
@@ -70,6 +71,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 +	if (!core_cfg->vpe_config)
 +		return -ENODEV;
 +	vpe_cfg = &core_cfg->vpe_config[vpe_id];
- 
++
  	vpe_cfg->pc = (unsigned long)&smp_bootstrap;
  	vpe_cfg->sp = __KSTK_TOS(idle);
+ 	vpe_cfg->gp = (unsigned long)task_thread_info(idle);

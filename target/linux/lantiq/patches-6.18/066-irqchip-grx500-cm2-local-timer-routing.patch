@@ -19,7 +19,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/drivers/irqchip/irq-mips-gic.c
 +++ b/drivers/irqchip/irq-mips-gic.c
-@@ -520,10 +520,37 @@
+@@ -520,11 +520,38 @@ static struct irq_chip gic_local_irq_con
  	.irq_unmask		=	gic_unmask_local_irq,
  };
  
@@ -49,27 +49,28 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  {
  	struct gic_all_vpes_chip_data *cd;
  	int intr, cpu;
-+
+ 
 +#ifdef CONFIG_SOC_GRX500
 +	grx500_gic_update_local_irq(d, false);
 +	return;
 +#endif
- 
++
  	if (!mips_cps_multicluster_cpus())
  		return;
-@@ -540,6 +567,11 @@
- {
+ 
+@@ -541,6 +568,11 @@ static void gic_unmask_local_irq_all_vpe
  	struct gic_all_vpes_chip_data *cd;
  	int intr, cpu;
-+
+ 
 +#ifdef CONFIG_SOC_GRX500
 +	grx500_gic_update_local_irq(d, true);
 +	return;
 +#endif
- 
++
  	if (!mips_cps_multicluster_cpus())
  		return;
-@@ -711,10 +743,23 @@
+ 
+@@ -711,10 +743,23 @@ static int gic_irq_domain_map(struct irq
  	if (!gic_local_irq_is_routable(intr))
  		return -EPERM;
  

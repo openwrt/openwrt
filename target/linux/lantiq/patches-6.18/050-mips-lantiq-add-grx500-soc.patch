@@ -13,7 +13,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/arch/mips/lantiq/Kconfig
 +++ b/arch/mips/lantiq/Kconfig
-@@ -28,6 +28,19 @@
+@@ -28,6 +28,19 @@ config SOC_FALCON
  	bool "FALCON"
  	select PINCTRL_FALCON
  
@@ -35,7 +35,10 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  choice
 --- a/arch/mips/lantiq/Makefile
 +++ b/arch/mips/lantiq/Makefile
-@@ -5,6 +5,9 @@
+@@ -2,9 +2,12 @@
+ # Copyright (C) 2010 John Crispin <john@phrozen.org>
+ #
+ 
 -obj-y := irq.o clk.o prom.o
 +obj-y := clk.o prom.o
 +obj-$(CONFIG_SOC_TYPE_XWAY) += irq.o
@@ -48,7 +51,8 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 +obj-$(CONFIG_SOC_GRX500) += grx500/
 --- a/arch/mips/lantiq/Platform
 +++ b/arch/mips/lantiq/Platform
-@@ -7,2 +7,3 @@
+@@ -6,3 +6,4 @@ cflags-$(CONFIG_LANTIQ)		+= -I$(srctree)
+ load-$(CONFIG_LANTIQ)		= 0xffffffff80002000
  cflags-$(CONFIG_SOC_TYPE_XWAY)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/xway
  cflags-$(CONFIG_SOC_FALCON)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/falcon
 +cflags-$(CONFIG_SOC_GRX500)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/grx500

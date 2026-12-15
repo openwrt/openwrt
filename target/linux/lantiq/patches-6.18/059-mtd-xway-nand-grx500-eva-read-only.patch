@@ -13,7 +13,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/drivers/mtd/nand/raw/Kconfig
 +++ b/drivers/mtd/nand/raw/Kconfig
-@@ -285,7 +285,7 @@
+@@ -285,7 +285,7 @@ config MTD_NAND_FSMC
  
  config MTD_NAND_XWAY
  	bool "Lantiq XWAY NAND controller"
@@ -24,7 +24,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  	  to the External Bus Unit (EBU).
 --- a/drivers/mtd/nand/raw/xway_nand.c
 +++ b/drivers/mtd/nand/raw/xway_nand.c
-@@ -218,6 +218,8 @@
+@@ -218,6 +218,8 @@ static const struct nand_controller_ops
  static int xway_nand_probe(struct platform_device *pdev)
  {
  	struct xway_nand_data *data;
@@ -33,19 +33,19 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  	struct mtd_info *mtd;
  	int err;
  	u32 cs;
-@@ -229,6 +231,11 @@
- 			    GFP_KERNEL);
+@@ -230,6 +232,11 @@ static int xway_nand_probe(struct platfo
  	if (!data)
  		return -ENOMEM;
-+
+ 
 +	/* EBU ADDSEL needs the bus address, never the EVA ioremap alias. */
 +	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 +	if (!res || res->start > U32_MAX)
 +		return -EINVAL;
- 
++
  	data->nandaddr = devm_platform_ioremap_resource(pdev, 0);
  	if (IS_ERR(data->nandaddr))
-@@ -267,9 +274,10 @@
+ 		return PTR_ERR(data->nandaddr);
+@@ -267,9 +274,10 @@ static int xway_nand_probe(struct platfo
  	 */
  	req_mask = (req_mask_ptr ? *req_mask_ptr : 0);
  
@@ -59,13 +59,13 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  
  	ltq_ebu_w32(BUSCON1_SETUP | BUSCON1_BCGEN_RES | BUSCON1_WAITWRC2
  		    | BUSCON1_WAITRDC2 | BUSCON1_HOLDC1 | BUSCON1_RECOVC1
-@@ -285,6 +293,9 @@
- 	 * provide a driver specific default value.
+@@ -286,6 +294,9 @@ static int xway_nand_probe(struct platfo
  	 */
  	data->chip.ecc.engine_type = NAND_ECC_ENGINE_TYPE_SOFT;
-+
+ 
 +	if (grx500)
 +		data->chip.options |= NAND_NO_SUBPAGE_WRITE;
- 
++
  	/* Scan to find existence of the device */
  	err = nand_scan(&data->chip, 1);
+ 	if (err)

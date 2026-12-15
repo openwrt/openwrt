@@ -13,7 +13,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/drivers/irqchip/irq-mips-gic.c
 +++ b/drivers/irqchip/irq-mips-gic.c
-@@ -1005,6 +1005,10 @@
+@@ -1005,6 +1005,10 @@ static int __init gic_of_init(struct dev
  	for (cl = 0; cl < nclusters; cl++) {
  		if (cl == cpu_cluster(&current_cpu_data)) {
  			for (i = 0; i < gic_shared_intrs; i++) {

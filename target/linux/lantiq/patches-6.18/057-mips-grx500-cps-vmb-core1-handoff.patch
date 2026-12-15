@@ -13,7 +13,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 
 --- a/arch/mips/kernel/smp-cps.c
 +++ b/arch/mips/kernel/smp-cps.c
-@@ -40,6 +40,13 @@
+@@ -40,6 +40,13 @@ static u64 core_entry_reg;
  static phys_addr_t cps_vec_pa;
  
  struct cluster_boot_config *mips_cps_cluster_bootcfg;
@@ -27,7 +27,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  
  static void power_up_other_cluster(unsigned int cluster)
  {
-@@ -330,13 +337,15 @@
+@@ -330,13 +337,15 @@ static void __init cps_prepare_cpus(unsi
  
  #ifdef CONFIG_SOC_GRX500
  	/* Firmware owns the secondary core until an explicit VMB handoff. */
@@ -45,7 +45,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  #endif
  
  	/* Detect whether the CCA is unsuited to multi-core SMP */
-@@ -662,7 +671,8 @@
+@@ -662,7 +671,8 @@ static int cps_boot_secondary(int cpu, s
  	unsigned int remote;
  	int err;
  
@@ -55,7 +55,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  		return -EPERM;
  	if (!mips_cps_cluster_bootcfg ||
  	    !mips_cps_cluster_bootcfg[cluster].core_config)
-@@ -681,6 +691,20 @@
+@@ -681,6 +691,20 @@ static int cps_boot_secondary(int cpu, s
  
  	preempt_disable();
  
@@ -76,11 +76,10 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
  	if (!test_bit(core, cluster_cfg->core_power)) {
  		/* Boot a VPE on a powered down core */
  		boot_core(cluster, core, vpe_id);
-@@ -730,6 +754,16 @@
- static void cps_init_secondary(void)
+@@ -731,6 +755,16 @@ static void cps_init_secondary(void)
  {
  	int core = cpu_core(&current_cpu_data);
-+
+ 
 +#ifdef CONFIG_SOC_GRX500
 +	if (core && grx500_vmb_enabled) {
 +		unsigned int cl = cpu_cluster(&current_cpu_data);
@@ -90,6 +89,7 @@ Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
 +			smp_processor_id(), core, read_gcr_cl_coherence());
 +	}
 +#endif
- 
++
  	/* Disable MT - we only want to run 1 TC per VPE */
  	if (cpu_has_mipsmt)
+ 		dmt();
