@@ -1049,9 +1049,9 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	}
 
 	mutex_lock(&priv->reg_mutex);
+	priv->r->vlan_tables_read(vlan->vid, &info);
 
 	if (dsa_is_user_port(ds, port)) {
-		priv->r->vlan_tables_read(vlan->vid, &info);
 		if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port)))
 			priv->vlan_proto[vlan->vid] = 0;
 
@@ -1079,9 +1079,6 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		else if (priv->ports[port].pvid == vlan->vid)
 			otto_vlan_port_pvid_set(priv, port, 0);
 	}
-
-	/* Get port memberships of this vlan */
-	priv->r->vlan_tables_read(vlan->vid, &info);
 
 	/* new VLAN? */
 	if (!info.member_ports) {
