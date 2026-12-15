@@ -29,6 +29,7 @@ struct otto_dsa_priv;
 
 struct otto_pie_cfg {
 	int l3_first;	/* first of the entries kept for L3 routes */
+	int gate_rules;	/* entries before those, kept for the tag gate */
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*rule_install)(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
@@ -39,6 +40,7 @@ extern const struct otto_pie_cfg otto_pie_839x_cfg;
 
 int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
+int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 int otto_pie_838x_init(struct otto_dsa_priv *priv);
 int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
 void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);

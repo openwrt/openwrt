@@ -22,6 +22,7 @@
 #define RTL931X_METER_GLB_CTRL			(0x411C)
 
 #define RTL839X_ACL_CTRL			(0x1288)
+#define RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL	BIT(6)
 
 #define RTL838X_ACL_BLK_LOOKUP_CTRL		(0x6100)
 #define RTL839X_ACL_BLK_LOOKUP_CTRL		(0x1280)
@@ -110,6 +111,25 @@ int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_
 	int idx = priv->pie->l3_first + row;
 
 	if (row < 0 || row >= PIE_L3_RULES)
+		return -EINVAL;
+
+	if (!pr->valid) {
+		guard(mutex)(&priv->pie_mutex);
+		return priv->pie->rule_write(priv, idx, pr);
+	}
+
+	return priv->pie->rule_install(priv, pr, idx);
+}
+
+/* The tag gate is the lookup block right before L3's, so that its trap comes
+ * before any route rule. Its rules match the source port and the VID of the
+ * tag (template 0), and one that is not valid empties its entry.
+ */
+int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
+{
+	int idx = priv->pie->l3_first - priv->pie->gate_rules + i;
+
+	if (i < 0 || i >= priv->pie->gate_rules)
 		return -EINVAL;
 
 	if (!pr->valid) {
@@ -1192,15 +1212,24 @@ int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	for (int i = 1; i < priv->r->n_pie_blocks; i += 2)
 		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
-	/* L3's rules take the last two logical blocks, after the tc ones: the lower block wins
-	 * the forwarding decision. User template 5 holds an IPv4 or IPv6 destination and the
-	 * source port mask.
+	/* L3's rules take the last two logical blocks, after the tc ones and the tag gate:
+	 * the lower block wins the forwarding decision. User template 5 holds an IPv4 or IPv6
+	 * destination and the source port mask.
 	 */
 	bitmap_set(priv->pie_use_bm, priv->pie->l3_first, PIE_L3_RULES);
 	template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3) |
 			     (PIE_USER_TEMPLATE << 6);
 	for (int i = priv->pie->l3_first / PIE_BLOCK_SIZE; i < priv->r->n_pie_blocks; i++)
 		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	/* The logical block before them is the tag gate: template 0 has the source port and
+	 * the tag
+	 */
+	bitmap_set(priv->pie_use_bm, priv->pie->l3_first - priv->pie->gate_rules,
+		   priv->pie->gate_rules);
+	for (int i = (priv->pie->l3_first - priv->pie->gate_rules) / PIE_BLOCK_SIZE;
+	     i < priv->pie->l3_first / PIE_BLOCK_SIZE; i++)
+		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), 0);
 
 	/* Group each pair of physical blocks together to a logical block */
 	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
@@ -1210,6 +1239,7 @@ int otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.l3_first = 8 * PIE_BLOCK_SIZE,
+	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.rule_read = otto_pie_838x_rule_read,
 	.rule_write = otto_pie_838x_rule_write,
 	.rule_install = otto_pie_838x_rule_install,
@@ -2089,6 +2119,8 @@ int otto_pie_839x_init(struct otto_dsa_priv *priv)
 
 	/* Set ingress and egress ACL blocks to 50/50: first Egress block is 9 */
 	regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
+	/* Field 2 of template 0 is the inner tag, not the outer one (SDK dal_cypress_acl.c) */
+	regmap_clear_bits(priv->map, RTL839X_ACL_CTRL, RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL);
 
 	/* Include IPG in metering */
 	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
@@ -2116,6 +2148,12 @@ int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	for (int i = 0; i < RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
+	/* The block before L3's is the tag gate: template 0 has the source port and the tag */
+	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST - priv->pie->gate_rules,
+		   priv->pie->gate_rules);
+	regmap_write(priv->map,
+		     RTL839X_ACL_BLK_TMPLTE_CTRL(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE - 1), 0);
+
 	/* L3's blocks: user template 5 for its IPv4 and IPv6 rules */
 	template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3);
 	for (int i = RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i < RTL839X_PIE_CUTLINE; i++)
@@ -2141,6 +2179,7 @@ int otto_pie_839x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.l3_first = RTL839X_PIE_L3_FIRST,
+	.gate_rules = PIE_BLOCK_SIZE,
 	.rule_read = otto_pie_839x_rule_read,
 	.rule_write = otto_pie_839x_rule_write,
 	.rule_install = otto_pie_839x_rule_install,

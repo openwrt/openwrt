@@ -22,6 +22,7 @@ struct seq_file;
 #define SWITCH_MAC_FREE 0xfffffffffffeULL
 #define MAX_HOST_ROUTES		1536
 #define MAX_ROUTES		512
+#define OTTO_L3_GATE_RULES	256	/* the most PIE entries a family keeps for the tag gate */
 
 #define HASH_PICK(val, lsb, len) ((val & (((1 << len) - 1) << lsb)) >> lsb)
 
@@ -185,6 +186,13 @@ struct otto_l3_config {
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
 };
 
+/* A VID the tag gate lets through from some ports, only tagged or all frames */
+struct otto_l3_gate_rule {
+	u64 ports;
+	u16 vid;
+	bool tagged;
+};
+
 struct otto_l3_ctrl {
 	const struct otto_l3_config *cfg;
 	struct device *dev;
@@ -192,6 +200,7 @@ struct otto_l3_ctrl {
 	struct notifier_block fib_nb;
 	struct notifier_block ne_nb;
 	struct notifier_block nd_nb;
+	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
 	bool resync_wanted;
@@ -199,6 +208,11 @@ struct otto_l3_ctrl {
 	struct work_struct port_work;	/* places the routes of ports again */
 	atomic64_t ports_changed;
 	struct delayed_work isolation_work;	/* writes PIE routes again */
+	struct otto_l3_gate_rule gate_want[OTTO_L3_GATE_RULES];	/* for the tag gate */
+	struct otto_l3_gate_rule gate_have[OTTO_L3_GATE_RULES];	/* what it lets through now */
+	int gate_rules;		/* how many, or -1 when unknown */
+	u64 gate_tag_ports;	/* ports it traps the other tagged frames of */
+	u64 gate_any_ports;	/* ports it traps the other frames of */
 	struct list_head routes_list;
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
