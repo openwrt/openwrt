@@ -54,7 +54,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  static void b53_arl_read_entry_95(struct b53_device *dev,
  				  struct b53_arl_entry *ent, u8 idx)
  {
-@@ -2083,6 +2108,8 @@ static void b53_read_arl_srch_ctl(struct
+@@ -2087,6 +2112,8 @@ static void b53_read_arl_srch_ctl(struct
  
  	if (is5325(dev) || is5365(dev))
  		offset = B53_ARL_SRCH_CTL_25;
@@ -63,7 +63,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	else
  		offset = B53_ARL_SRCH_CTL;
  
-@@ -2095,6 +2122,8 @@ static void b53_write_arl_srch_ctl(struc
+@@ -2099,6 +2126,8 @@ static void b53_write_arl_srch_ctl(struc
  
  	if (is5325(dev) || is5365(dev))
  		offset = B53_ARL_SRCH_CTL_25;
@@ -72,7 +72,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	else
  		offset = B53_ARL_SRCH_CTL;
  
-@@ -2140,6 +2169,18 @@ static void b53_arl_search_read_65(struc
+@@ -2144,6 +2173,18 @@ static void b53_arl_search_read_65(struc
  	b53_arl_to_entry_25(ent, mac_vid);
  }
  
@@ -91,7 +91,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  static void b53_arl_search_read_95(struct b53_device *dev, u8 idx,
  				   struct b53_arl_entry *ent)
  {
-@@ -2857,6 +2898,12 @@ static const struct b53_arl_ops b53_arl_
+@@ -2861,6 +2902,12 @@ static const struct b53_arl_ops b53_arl_
  	.arl_search_read = b53_arl_search_read_65,
  };
  
@@ -104,7 +104,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  static const struct b53_arl_ops b53_arl_ops_95 = {
  	.arl_read_entry = b53_arl_read_entry_95,
  	.arl_write_entry = b53_arl_write_entry_95,
-@@ -2921,7 +2968,7 @@ static const struct b53_chip_data b53_sw
+@@ -2925,7 +2972,7 @@ static const struct b53_chip_data b53_sw
  		.duplex_reg = B53_DUPLEX_STAT_GE,
  		.jumbo_pm_reg = B53_JUMBO_PORT_MASK,
  		.jumbo_size_reg = B53_JUMBO_MAX_SIZE,
@@ -113,7 +113,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	},
  	{
  		.chip_id = BCM5395_DEVICE_ID,
-@@ -2949,7 +2996,7 @@ static const struct b53_chip_data b53_sw
+@@ -2953,7 +3000,7 @@ static const struct b53_chip_data b53_sw
  		.duplex_reg = B53_DUPLEX_STAT_GE,
  		.jumbo_pm_reg = B53_JUMBO_PORT_MASK,
  		.jumbo_size_reg = B53_JUMBO_MAX_SIZE,
@@ -122,7 +122,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	},
  	{
  		.chip_id = BCM5398_DEVICE_ID,
-@@ -2963,7 +3010,7 @@ static const struct b53_chip_data b53_sw
+@@ -2967,7 +3014,7 @@ static const struct b53_chip_data b53_sw
  		.duplex_reg = B53_DUPLEX_STAT_GE,
  		.jumbo_pm_reg = B53_JUMBO_PORT_MASK,
  		.jumbo_size_reg = B53_JUMBO_MAX_SIZE,
