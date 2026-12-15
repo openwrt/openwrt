@@ -32,7 +32,6 @@
 #define RTPCS_SPEED_10				0
 #define RTPCS_SPEED_100				1
 #define RTPCS_SPEED_1000			2
-#define RTPCS_SPEED_10000_LEGACY		3
 #define RTPCS_SPEED_10000			4
 #define RTPCS_SPEED_2500			5
 #define RTPCS_SPEED_5000			6
@@ -4974,13 +4973,6 @@ static void rtpcs_pcs_get_state_mac(struct rtpcs_link *link,
 		state->speed = SPEED_1000;
 		break;
 	case RTPCS_SPEED_10000:
-	case RTPCS_SPEED_10000_LEGACY:
-		/*
-		 * The legacy mode is ok so far with minor inconsistencies. On RTL838x this flag
-		 * is either 500M or 2G. It might be that MAC_GLITE_STS register tells more. On
-		 * RTL839x this is either 500M or 10G. More info might be in MAC_LINK_500M_STS.
-		 * Without support for the 500M modes simply resolve to 10G.
-		 */
 		state->speed = SPEED_10000;
 		break;
 	case RTPCS_SPEED_2500:
@@ -4990,7 +4982,9 @@ static void rtpcs_pcs_get_state_mac(struct rtpcs_link *link,
 		state->speed = SPEED_5000;
 		break;
 	default:
-		dev_err(ctrl->dev, "unknown speed %d\n", speed);
+		dev_err(ctrl->dev, "Port %d: unknown MAC speed encoding %d\n", port, speed);
+		state->link = 0;
+		return;
 	}
 
 	if (rtpcs_regmap_read_bits(ctrl, ctrl->cfg->mac_rx_pause_sts, port, port))
