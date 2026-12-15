@@ -1,0 +1,29 @@
+diff --git a/drivers/net/mdio/Kconfig b/drivers/net/mdio/Kconfig
+--- a/drivers/net/mdio/Kconfig
++++ b/drivers/net/mdio/Kconfig
+@@ -223,6 +223,14 @@
+ 	help
+ 	  This driver supports the internal MDIO bus on RTL960x SoCs.
+ 
++config MDIO_REALTEK_EXT
++	tristate "Realtek RTL9607C external MDIO controller support"
++	default MACH_REALTEK_RTL && RTL960X
++	depends on (MACH_REALTEK_RTL && RTL960X) || COMPILE_TEST
++	help
++	  This driver provides MDIO access to the outboard PHYs behind the
++	  RTL9607C external SMI controller.
++
+ config MDIO_THUNDER
+ 	tristate "ThunderX SOCs MDIO buses"
+ 	depends on 64BIT
+diff --git a/drivers/net/mdio/Makefile b/drivers/net/mdio/Makefile
+--- a/drivers/net/mdio/Makefile
++++ b/drivers/net/mdio/Makefile
+@@ -20,6 +20,7 @@
+ obj-$(CONFIG_MDIO_MSCC_MIIM)		+= mdio-mscc-miim.o
+ obj-$(CONFIG_MDIO_MVUSB)		+= mdio-mvusb.o
+ obj-$(CONFIG_MDIO_OCTEON)		+= mdio-octeon.o
++obj-$(CONFIG_MDIO_REALTEK_EXT)	+= mdio-realtek-ext.o
+ obj-$(CONFIG_MDIO_REALTEK_RTL9300)	+= mdio-realtek-rtl9300.o
+ obj-$(CONFIG_MDIO_REGMAP)		+= mdio-regmap.o
+ obj-$(CONFIG_MDIO_REALTEK_OTTO)	+= mdio-realtek-otto.o
