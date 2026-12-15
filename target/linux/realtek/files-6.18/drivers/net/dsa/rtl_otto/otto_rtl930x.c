@@ -464,7 +464,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
 	.print_matrix = rtldsa_930x_print_matrix,
 	.vlan_port_keep_tag_set = otto_vlan_930x_port_keep_tag_set,
-	.vlan_port_pvidmode_set = otto_vlan_930x_port_pvid_mode_set,
 	.vlan_port_pvid_set = otto_vlan_930x_port_pvid_set,
 	.trk_mbr_ctr = otto_lag_930x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,

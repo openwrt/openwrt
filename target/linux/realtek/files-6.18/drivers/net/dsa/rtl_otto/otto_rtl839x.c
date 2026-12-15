@@ -161,7 +161,6 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.vlan_fwd_on_inner = otto_vlan_839x_port_forward_on_inner,
 	.vlan_port_keep_tag_set = otto_vlan_839x_port_keep_tag_set,
 	.vlan_port_qinq_set = otto_vlan_839x_port_qinq_set,
-	.vlan_port_pvidmode_set = otto_vlan_839x_port_pvid_mode_set,
 	.vlan_port_pvid_set = otto_vlan_839x_port_pvid_set,
 	.vlan_set_egr_filter = otto_vlan_839x_set_egr_filter,
 	.l2_enable_bcast_flood = otto_l2_839x_enable_bcast_flood,

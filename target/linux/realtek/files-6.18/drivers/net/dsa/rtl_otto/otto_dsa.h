@@ -421,10 +421,7 @@ struct otto_dsa_cfg {
 	void (*vlan_set_untagged)(u32 vlan, u64 portmask);
 	void (*vlan_profile_dump)(struct otto_dsa_priv *priv, int index);
 	void (*vlan_profile_setup)(struct otto_dsa_priv *priv, int profile);
-	void (*vlan_port_pvidmode_set)(struct otto_dsa_priv *priv, int port, enum pbvlan_type type,
-				       enum pbvlan_mode mode);
-	void (*vlan_port_pvid_set)(struct otto_dsa_priv *priv, int port, enum pbvlan_type type,
-				   int pvid);
+	void (*vlan_port_pvid_set)(struct otto_dsa_priv *priv, int port, u16 pvid);
 	void (*vlan_port_keep_tag_set)(struct otto_dsa_priv *priv, int port, bool keep_outer,
 				       bool keep_inner);
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);

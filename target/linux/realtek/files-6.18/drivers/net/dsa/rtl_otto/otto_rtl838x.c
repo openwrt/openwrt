@@ -186,7 +186,6 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.print_matrix = rtldsa_838x_print_matrix,
 	.vlan_port_keep_tag_set = otto_vlan_838x_port_keep_tag_set,
 	.vlan_port_qinq_set = otto_vlan_838x_port_qinq_set,
-	.vlan_port_pvidmode_set = otto_vlan_838x_port_pvid_mode_set,
 	.vlan_port_pvid_set = otto_vlan_838x_port_pvid_set,
 	.trk_mbr_ctr = otto_lag_838x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL838X_RMA_BPDU_FLD_PMSK,
