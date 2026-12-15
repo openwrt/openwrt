@@ -3556,6 +3556,16 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	return NOTIFY_DONE;
 }
 
+static void otto_l3_fib6_put(struct otto_l3_route *r)
+{
+	if (!IS_REACHABLE(CONFIG_IPV6) || !r->f6i)
+		return;
+
+	fib6_info_hw_flags_set(&init_net, r->f6i, false, false, false);
+	fib6_info_release(r->f6i);
+	r->f6i = NULL;
+}
+
 static void otto_l3_route_free(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	struct otto_l3_route_src *s, *tmp;
@@ -3572,10 +3582,7 @@ static void otto_l3_route_free(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 	else if (!ctrl->prefix_rows_stale)
 		clear_bit(r->id, ctrl->route_use_bm);
 
-	if (IS_REACHABLE(CONFIG_IPV6) && r->f6i) {
-		fib6_info_hw_flags_set(&init_net, r->f6i, false, false, false);
-		fib6_info_release(r->f6i);
-	}
+	otto_l3_fib6_put(r);
 
 	if (r->fi) {
 		otto_l3_fib4_flags_set(ctrl, r, false, false, false);
@@ -4204,12 +4211,48 @@ router_mac:
 	return 0;
 }
 
+static bool otto_l3_route_has_srcs(struct otto_l3_route *r);
+
+/* A row that traps for a single FIB entry holds it and reports rt_trap on it,
+ * as on IPv4, and clears the flag when it goes. One that stands for several
+ * entries, the members of a multipath route or source-specific routes,
+ * reports on none: it holds none of them, so it could not clear the flag.
+ */
+static void otto_l3_trap6_report(struct otto_l3_ctrl *ctrl, struct fib6_info *rt)
+{
+	struct otto_l3_route *r;
+	bool one;
+
+	r = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
+			       0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
+	if (!r || !ipv6_addr_any(&r->gw_ip))
+		return;
+
+	one = r->members == 1 && !otto_l3_route_has_srcs(r);
+	if (!one || r->f6i != rt)
+		otto_l3_fib6_put(r);
+	if (!one)
+		return;
+
+	if (!r->f6i) {
+		fib6_info_hold(rt);
+		r->f6i = rt;
+	}
+	otto_l3_fib6_flags_report(ctrl, r);
+}
+
 static int otto_l3_fib_add_v6_local(struct otto_l3_ctrl *ctrl, struct fib6_info *rt)
 {
+	int err;
+
 	if (rt->nh || ipv6_addr_loopback(&rt->fib6_dst.addr))
 		return 0;
 
-	return otto_l3_fib_trap_v6(ctrl, rt, 1);
+	err = otto_l3_fib_trap_v6(ctrl, rt, 1);
+	if (!err)
+		otto_l3_trap6_report(ctrl, rt);
+
+	return err;
 }
 
 static int otto_l3_fib_del_v6_local(struct otto_l3_ctrl *ctrl, struct fib6_info *rt)
@@ -4294,6 +4337,9 @@ static int otto_l3_fib_add_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *r
 		if (!route)
 			return -ENOENT;
 	}
+
+	/* The row stands for more than the one entry it may hold */
+	otto_l3_fib6_put(route);
 
 	s = otto_l3_route_src_find(route, &rt->fib6_src);
 	if (!s) {
@@ -4516,8 +4562,13 @@ not_offloaded:
 	 * routes it as the kernel does. The default route gets none: that row
 	 * would match every destination.
 	 */
-	if (rt->fib6_dst.plen && rt->fib6_type != RTN_MULTICAST)
-		return otto_l3_fib_trap_v6(ctrl, rt, members);
+	if (rt->fib6_dst.plen && rt->fib6_type != RTN_MULTICAST) {
+		int err = otto_l3_fib_trap_v6(ctrl, rt, members);
+
+		if (!err)
+			otto_l3_trap6_report(ctrl, rt);
+		return err;
+	}
 
 	return 0;
 
