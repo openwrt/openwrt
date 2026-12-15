@@ -406,6 +406,9 @@ struct otto_dsa_cfg {
 	u8 port_ignore;
 	u8 l2_bucket_size;
 	u16 n_mst;
+	enum otto_table_id msti_tbl;
+	u8 msti_words;
+	u8 msti_port_offset;
 	enum otto_table_id l2_uc_tbl;
 	enum otto_table_id l2_cam_tbl;
 	/* An L3 next hop can name a CAM entry by its L2 index */
@@ -440,8 +443,6 @@ struct otto_dsa_cfg {
 					struct otto_l2_entry *e);
 	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
 	void (*set_static_move_action)(struct otto_dsa_priv *priv, int port, bool forward);
-	int (*stp_get)(struct otto_dsa_priv *priv, u16 msti, int port);
-	void (*stp_set)(struct otto_dsa_priv *priv, u16 msti, int port, int state);
 	int mac_link_sts;
 	struct rtldsa_mac_force_mode_cfg mac_force_mode;
 	u32 mac_force_mode_eee_mask;

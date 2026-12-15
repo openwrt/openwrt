@@ -35,17 +35,9 @@ int otto_stp_port_mst_state_set(struct dsa_switch *ds, int port,
 /* Caller must hold priv->reg_mutex. */
 void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 state);
 
-int otto_stp_838x_get(struct otto_dsa_priv *priv, u16 msti, int port);
-void otto_stp_838x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state);
 void otto_stp_838x_init(struct otto_dsa_priv *priv);
-int otto_stp_839x_get(struct otto_dsa_priv *priv, u16 msti, int port);
-void otto_stp_839x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state);
 void otto_stp_839x_init(struct otto_dsa_priv *priv);
-int otto_stp_930x_get(struct otto_dsa_priv *priv, u16 msti, int port);
-void otto_stp_930x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state);
 void otto_stp_930x_init(struct otto_dsa_priv *priv);
-int otto_stp_931x_get(struct otto_dsa_priv *priv, u16 msti, int port);
-void otto_stp_931x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state);
 void otto_stp_931x_init(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_STP_H */
