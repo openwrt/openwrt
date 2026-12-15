@@ -2,6 +2,7 @@
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 #include <linux/bitmap.h>
+#include <linux/bitops.h>
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
@@ -775,9 +776,15 @@ static int otto_pie_838x_write_action(u32 r[],  struct pie_rule *pr)
 	return 0;
 }
 
-static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_838x_read_action(u32 r[], struct pie_rule *pr)
 {
 	u16 *aif = (u16 *)&r[17];
+
+	/* Each selector consumes one of the four fields supported by
+	 * otto_pie_838x_write_action(). The drop bits consume none.
+	 */
+	if (hweight32(r[17] & GENMASK(13, 0)) > 4)
+		return -EIO;
 
 	aif--;
 
@@ -820,6 +827,8 @@ static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
 		pr->itpid_data = *aif--;
 	if (pr->shaper_sel) /* Traffic shaper action */
 		pr->shaper_data = *aif--;
+
+	return 0;
 }
 
 static void otto_pie_838x_rule_dump_raw(u32 r[])
@@ -860,9 +869,7 @@ int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rul
 
 	otto_pie_838x_read_templated(r, pr, rtl838x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
 
-	otto_pie_838x_read_action(r, pr);
-
-	return 0;
+	return otto_pie_838x_read_action(r, pr);
 }
 
 int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
