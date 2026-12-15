@@ -1,0 +1,58 @@
+From ddf439aab102df83b29b5a613e86b186da404743 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Thu, 10 Dec 2026 12:30:00 -0600
+Subject: [PATCH] io_url_libuclient: trust every certificate in the system
+ store
+
+Without /etc/apk/ca.pem, the libuclient backend loads only
+/etc/ssl/certs/ca-certificates.crt when that file exists, and the
+*.crt files beside it only when it does not. ca-bundle is a default
+package, so it always exists, and a CA added to /etc/ssl/certs (a
+private package feed's, say) is not trusted: every fetch from such a
+feed fails with "TLS: server certificate not trusted". Before the
+libuclient backend, apk downloaded through uclient-fetch, which loads
+every /etc/ssl/certs/*.crt, so such a feed worked.
+
+Load every /etc/ssl/certs/*.crt, as uclient-fetch does, and let a file
+that does not load not stop the others. /etc/apk/ca.pem still replaces
+the system store when it exists.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+--- a/src/io_url_libuclient_spec.c
++++ b/src/io_url_libuclient_spec.c
+@@ -19,7 +19,6 @@
+ 
+ #define APK_CA_BUNDLE "/etc/apk/ca.pem"
+ #define SYSTEM_CA_CERTS "/etc/ssl/certs/*.crt"
+-#define SYSTEM_CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt"
+ 
+ static struct ustream_ssl_ctx *ssl_ctx;
+ static const struct ustream_ssl_ops *ssl_ops;
+@@ -99,16 +98,19 @@ static int uclient_load_ca_certs(const s
+ 	if (!access(APK_CA_BUNDLE, R_OK))
+ 		return ops->context_add_ca_crt_file(ctx, APK_CA_BUNDLE);
+ 
+-	if (!access(SYSTEM_CA_BUNDLE, R_OK))
+-		return ops->context_add_ca_crt_file(ctx, SYSTEM_CA_BUNDLE);
+-
++	/*
++	 * As uclient-fetch does: trust every certificate file in the system
++	 * store, not only the bundle, so that a CA added beside the bundle
++	 * (a private package feed's, say) is trusted too. A file that does
++	 * not load does not stop the others.
++	 */
+ 	if (glob(SYSTEM_CA_CERTS, 0, NULL, &gl))
+ 		return -EINVAL;
+ 
++	ret = -EINVAL;
+ 	for (i = 0; i < gl.gl_pathc; i++) {
+-		ret = ops->context_add_ca_crt_file(ctx, gl.gl_pathv[i]);
+-		if (ret)
+-			break;
++		if (!ops->context_add_ca_crt_file(ctx, gl.gl_pathv[i]))
++			ret = 0;
+ 	}
+ 
+ 	globfree(&gl);
