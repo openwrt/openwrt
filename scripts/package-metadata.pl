@@ -186,9 +186,22 @@ sub mconf_depends {
 			if ($vdep) {
 				my @vdeps;
 
+				# Provider precedence, in order:
+				#   1. a default provider (DEFAULT_PROVIDER:=1), if any (last marked
+				#      lands at the head);
+				#   2. else a variant default (DEFAULT_VARIANT:=1 with VARIANT, so
+				#      Default-Variant: reaches dumpinfo), if any (last marked lands
+				#      at the head);
+				#   3. else the provider whose own name is the provide
+				#      (unshifted onto @vdep by metadata.pm);
+				#   4. else the remaining providers in package scan order.
+				my $has_default_provider = grep { $_->{default_provider} && !$_->{buildonly} } @$vdep;
 				foreach my $v (@$vdep) {
 					next if $v->{buildonly};
-					if ($v->{variant_default}) {
+					my $is_default = $has_default_provider
+						? $v->{default_provider}
+						: $v->{variant_default};
+					if ($is_default) {
 						unshift @vdeps, $v->{name};
 					} else {
 						push @vdeps, $v->{name};
