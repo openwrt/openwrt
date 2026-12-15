@@ -957,6 +957,21 @@ bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
 	return false;
 }
 
+int otto_vlan_bridge_proto(struct otto_dsa_priv *priv, const struct net_device *bridge,
+			   struct netlink_ext_ack *extack)
+{
+	u16 proto = ETH_P_8021Q;
+
+	if (bridge)
+		br_vlan_get_proto(bridge, &proto);
+
+	if (proto == ETH_P_8021Q || (proto == ETH_P_8021AD && priv->r->vlan_port_qinq_set))
+		return proto;
+
+	NL_SET_ERR_MSG_MOD(extack, "802.1ad bridges are not supported");
+	return -EINVAL;
+}
+
 int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		       const struct switchdev_obj_port_vlan *vlan,
 		       struct netlink_ext_ack *extack)
@@ -964,7 +979,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	struct otto_vlan_info info;
 	struct otto_dsa_priv *priv = ds->priv;
 	struct net_device *bridge_dev;
-	u16 proto;
+	int proto;
 
 	pr_debug("%s port %d, vid %d, flags %x\n",
 		 __func__, port, vlan->vid, vlan->flags);
@@ -979,16 +994,13 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	}
 
 	/* A host VLAN arrives on the CPU port, which has no bridge, and names the bridge itself. */
-	proto = ETH_P_8021Q;
 	bridge_dev = vlan->obj.orig_dev;
 	if (!bridge_dev || !netif_is_bridge_master(bridge_dev))
 		bridge_dev = dsa_port_bridge_dev_get(dsa_to_port(ds, port));
-	if (bridge_dev)
-		br_vlan_get_proto(bridge_dev, &proto);
-	if (proto != ETH_P_8021Q && (proto != ETH_P_8021AD || !priv->r->vlan_port_qinq_set)) {
-		NL_SET_ERR_MSG_MOD(extack, "802.1ad bridges are not supported");
-		return -EINVAL;
-	}
+
+	proto = otto_vlan_bridge_proto(priv, bridge_dev, extack);
+	if (proto < 0)
+		return proto;
 
 	mutex_lock(&priv->reg_mutex);
 	priv->r->vlan_tables_read(vlan->vid, &info);

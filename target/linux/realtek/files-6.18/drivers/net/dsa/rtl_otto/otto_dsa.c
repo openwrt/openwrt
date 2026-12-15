@@ -328,15 +328,13 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 				     bool *tx_fwd_offload, struct netlink_ext_ack *extack)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-	u16 proto = ETH_P_8021Q;
+	int proto;
 
 	pr_debug("%s %x: %d", __func__, (u32)priv, port);
 
-	br_vlan_get_proto(bridge.dev, &proto);
-	if (proto != ETH_P_8021Q && (proto != ETH_P_8021AD || !priv->r->vlan_port_qinq_set)) {
-		NL_SET_ERR_MSG_MOD(extack, "802.1ad bridges are not supported");
-		return -EINVAL;
-	}
+	proto = otto_vlan_bridge_proto(priv, bridge.dev, extack);
+	if (proto < 0)
+		return proto;
 
 	/* reset to default flags for new net_bridge_port */
 	priv->ports[port].isolated = false;

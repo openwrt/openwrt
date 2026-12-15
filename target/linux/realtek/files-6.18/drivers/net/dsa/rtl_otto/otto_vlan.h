@@ -138,6 +138,8 @@ bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
 				const struct net_device *bridge);
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port, bool vlan_filtering,
 			     struct netlink_ext_ack *extack);
+int otto_vlan_bridge_proto(struct otto_dsa_priv *priv, const struct net_device *bridge,
+			   struct netlink_ext_ack *extack);
 int otto_vlan_port_add(struct dsa_switch *ds, int port, const struct switchdev_obj_port_vlan *vlan,
 		       struct netlink_ext_ack *extack);
 int otto_vlan_port_del(struct dsa_switch *ds, int port, const struct switchdev_obj_port_vlan *vlan);
