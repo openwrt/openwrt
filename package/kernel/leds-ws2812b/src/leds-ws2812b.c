@@ -21,6 +21,7 @@
 #define WS2812B_NUM_COLORS 3
 /* A continuous 0 for 50us+ as the 'reset' signal */
 #define WS2812B_RESET_LEN 18
+#define WS2812B_RESET_LEN_9M6 60
 
 struct ws2812b_led {
 	struct led_classdev_mc mc_cdev;
@@ -33,6 +34,7 @@ struct ws2812b_priv {
 	struct spi_device *spi;
 	struct mutex mutex;
 	int num_leds;
+	bool byte_per_bit;
 	size_t data_len;
 	u8 *data_buf;
 	struct ws2812b_led leds[];
@@ -71,6 +73,14 @@ static void ws2812b_set_byte(struct ws2812b_priv *priv, size_t offset, u8 val)
 	const u8 m2b[] = { 0x49, 0x4d, 0x69, 0x6d };
 	const u8 l3b[] = { 0x24, 0x26, 0x34, 0x36, 0xa4, 0xa6, 0xb4, 0xb6 };
 	u8 *p = priv->data_buf + WS2812B_RESET_LEN + (offset * WS2812B_BYTES_PER_COLOR);
+
+	/* At 9.6 MHz keep both edges in one byte to tolerate inter-word gaps. */
+	if (priv->byte_per_bit) {
+		p = priv->data_buf + WS2812B_RESET_LEN_9M6 + offset * 8;
+		for (int i = 0; i < 8; i++)
+			p[i] = val & BIT(7 - i) ? 0x7e : 0x70;
+		return;
+	}
 
 	p[0] = h3b[val >> 5]; /* Bit 7-5 */
 	p[1] = m2b[(val >> 3) & 0x3]; /* Bit 4-3 */
@@ -111,9 +121,12 @@ static int ws2812b_probe(struct spi_device *spi)
 	priv = devm_kzalloc(dev, struct_size(priv, leds, num_leds), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
-	priv->data_len =
-		num_leds * WS2812B_BYTES_PER_COLOR * WS2812B_NUM_COLORS +
-		WS2812B_RESET_LEN;
+	priv->byte_per_bit = spi->max_speed_hz == 9600000;
+	if (priv->byte_per_bit)
+		priv->data_len = num_leds * WS2812B_NUM_COLORS * 8 + WS2812B_RESET_LEN_9M6;
+	else
+		priv->data_len = num_leds * WS2812B_NUM_COLORS * WS2812B_BYTES_PER_COLOR +
+				 WS2812B_RESET_LEN;
 	priv->data_buf = devm_kzalloc(dev, priv->data_len, GFP_KERNEL);
 	if (!priv->data_buf)
 		return -ENOMEM;
