@@ -114,6 +114,7 @@ struct otto_l3_route {
 	struct fib_info *fi;
 	bool hw_forward;
 	bool vid_lost;			/* its device has no VID to route in any more */
+	bool waits_for_dev;	/* trapped until its device has a switch port and a VID */
 	dscp_t dscp;
 	u8 fib_type;
 	struct otto_l3_route_attr attr;
