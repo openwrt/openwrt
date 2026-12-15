@@ -362,7 +362,6 @@ struct pie_rule {
 struct otto_dsa_cfg {
 	const struct dsa_switch_ops *switch_ops;
 	const struct phylink_mac_ops *phylink_mac_ops;
-	int stat_port_rst;
 	int stat_rst;
 	void (*stat_init)(struct otto_dsa_priv *priv);
 	int stat_port_std_mib;
@@ -384,7 +383,6 @@ struct otto_dsa_cfg {
 	 */
 	void (*stat_update_counters_atomically)(struct otto_dsa_priv *priv, int port);
 	unsigned long stat_counter_poll_interval;
-	int (*port_iso_ctrl)(int p);
 	void (*traffic_enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
@@ -421,8 +419,6 @@ struct otto_dsa_cfg {
 	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_tagged)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_untagged)(u32 vlan, u64 portmask);
-	int (*vlan_profile_get)(struct otto_dsa_priv *priv, int index,
-				struct otto_vlan_profile *profile);
 	void (*vlan_profile_dump)(struct otto_dsa_priv *priv, int index);
 	void (*vlan_profile_setup)(struct otto_dsa_priv *priv, int profile);
 	void (*vlan_port_pvidmode_set)(struct otto_dsa_priv *priv, int port, enum pbvlan_type type,
@@ -514,8 +510,6 @@ struct otto_dsa_cfg {
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*pie_init)(struct otto_dsa_priv *priv);
-	int (*pie_rule_read)(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr);
-	int (*pie_rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*pie_rule_add)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*pie_rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
@@ -524,8 +518,6 @@ struct otto_dsa_cfg {
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);
 	void (*led_init)(struct otto_dsa_priv *priv);
-	u32 (*get_egress_rate)(struct otto_dsa_priv *priv, int port);
-	int (*set_egress_rate)(struct otto_dsa_priv *priv, int port, u32 rate);
 	void (*qos_queue_sched_set)(struct otto_dsa_priv *priv, int port, int queue, u32 weight,
 				    bool strict);
 	int (*qos_red_set)(struct otto_dsa_priv *priv, int port,
