@@ -349,6 +349,12 @@ realtek_setup_poe()
 		ucidef_set_poe 193 "lan8 lan7 lan6 lan5 lan4 lan3 lan2 lan1 lan16 lan15 lan14 lan13 lan12 lan11 lan10 lan9 lan24 lan23
 				lan22 lan21 lan20 lan19 lan18 lan17"
 		;;
+	datto,l24)
+		local port
+		for port in $lan_list; do
+			ucidef_set_network_device_pse "$port" 1
+		done
+		;;
 	datto,l8)
 		ucidef_set_poe 55 "lan5 lan6 lan7 lan8 lan4 lan3 lan2 lan1"
 		;;
