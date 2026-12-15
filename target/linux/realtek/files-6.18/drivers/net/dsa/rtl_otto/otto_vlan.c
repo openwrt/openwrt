@@ -630,24 +630,31 @@ void otto_vlan_930x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, 
 
 void otto_vlan_930x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
-	u32 p[5];
+	const u32 masks[] = {
+		RTL930X_VLAN_L2_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS),
+		RTL930X_VLAN_IP4_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS),
+		RTL930X_VLAN_IP6_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS),
+	};
+	u32 base = RTL930X_VLAN_PROFILE_SET(profile);
+	int err;
 
 	pr_debug("In %s\n", __func__);
-	regmap_read(priv->map, RTL930X_VLAN_PROFILE_SET(profile), &p[0]);
-	regmap_read(priv->map, RTL930X_VLAN_PROFILE_SET(profile) + 4, &p[1]);
 
-	/* Enable routing of Ipv4/6 Unicast and IPv4/6 Multicast traffic */
-	p[0] |= BIT(17) | BIT(16) | BIT(13) | BIT(12);
+	/* Enable IPv4 and IPv6 unicast and multicast routing. */
+	err = regmap_set_bits(priv->map, base, BIT(17) | BIT(16) | BIT(13) | BIT(12));
+	if (err)
+		goto out_err;
 
-	p[2] = RTL930X_VLAN_L2_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS);
-	p[3] = RTL930X_VLAN_IP4_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS);
-	p[4] = RTL930X_VLAN_IP6_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS);
+	/* The three multicast flood masks occupy profile words 2 to 4. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(masks); i++) {
+		err = regmap_write(priv->map, base + 8 + i * 4, masks[i]);
+		if (err)
+			goto out_err;
+	}
+	return;
 
-	regmap_write(priv->map, RTL930X_VLAN_PROFILE_SET(profile), p[0]);
-	regmap_write(priv->map, RTL930X_VLAN_PROFILE_SET(profile) + 4, p[1]);
-	regmap_write(priv->map, RTL930X_VLAN_PROFILE_SET(profile) + 8, p[2]);
-	regmap_write(priv->map, RTL930X_VLAN_PROFILE_SET(profile) + 12, p[3]);
-	regmap_write(priv->map, RTL930X_VLAN_PROFILE_SET(profile) + 16, p[4]);
+out_err:
+	dev_err(priv->dev, "Failed to configure VLAN profile %d: %d\n", profile, err);
 }
 
 void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
