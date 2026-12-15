@@ -1372,6 +1372,28 @@ define Device/wallys_dr40x9
 endef
 TARGET_DEVICES += wallys_dr40x9
 
+define Device/xiaomi_miwifi-mesh-d01
+	$(call Device/FitzImage)
+	# The stock bootloader loads the kernel from the 4 MiB "kernel" slot and
+	# mounts the rootfs as volume 0 of the "ubi" partition, so the kernel
+	# must not be packed into the UBI image.
+	IMAGES := factory.ubi sysupgrade.bin
+	IMAGE/factory.ubi := append-ubi
+	IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+	DEVICE_VENDOR := Xiaomi
+	DEVICE_MODEL := MiWiFi Mesh D01
+	SOC := qcom-ipq4019
+	KERNEL_INSTALL := 1
+	KERNEL_SIZE := 4096k
+	IMAGE_SIZE := 32768k
+	NAND_SIZE := 128m
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	DEVICE_PACKAGES := kmod-leds-ws2812b open-plc-utils \
+		open-plc-utils-modpib open-plc-utils-plchost open-plc-utils-plctool
+endef
+TARGET_DEVICES += xiaomi_miwifi-mesh-d01
+
 define Device/yyets_le1
 	$(call Device/FitzImage)
 	DEVICE_VENDOR := YYeTs
