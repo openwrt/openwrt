@@ -1,0 +1,126 @@
+From 52badb0ebdc72cdb47c7a5823bf9dfc3f3a95320 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Mon, 14 Dec 2026 21:10:50 +0000
+Subject: [PATCH] wifi: rt2800mmio: drop the TX entries left when the radio
+ goes off
+
+rt2x00lib_disable_radio() flushes the TX queues with drop set, but it
+clears DEVICE_STATE_ENABLED_RADIO first, so rt2800mmio_work_txdone()
+returns at once and the flush completes nothing. When the radio is
+enabled again, rt2x00queue_init_queues() resets the queue indexes and
+the descriptors and frees none of the frames left in the rings: their
+skbs leak, and their entries keep their flags. This happens on every
+restart through ieee80211_restart_hw(), such as the one the DMA busy
+watchdog requests. With the previous patches an entry the DMA engine
+never fetched no longer times out, so a hung DMA engine leaves a full
+ring behind, where the TX status timeout used to complete the entries
+older than 2 s first.
+
+Once the interrupts are off as the radio goes off, wait for a running
+interrupt handler, stop the TX status timer, the TX done work and the
+TX status tasklet, and drop the TX statuses still queued, which belong
+to the old rings. If frames are left, stop the TX DMA if it still runs
+(rt2800pci only puts the device to sleep), wait until it is idle and
+hand them back as dropped (TXDONE_DROPPED): none has a usable TX
+status, most were never sent, and reported as failed they would get
+their station disconnected for missing ACKs. If the TX DMA has not
+stopped after 1-2 s, leave the frames, as before: it could still read
+them.
+
+In earlier tests on an MT7620 AP (TP-Link TL-WPA7510 v2), restarts in
+the middle of a download, some with the TX DMA paused before them as in
+a DMA hang, left up to 58 BE and 33 VO entries without this. With it, a
+downloading station that had no other AP to roam to stayed associated
+through 21 restarts with up to 66 frames in the rings, 18 of them after
+a 2 s pause of the TX DMA. In the 9 that a test patch counted, 44-60
+frames went back per restart, in 0.17-0.29 ms, and no entry was left.
+With the first version of this patch, such frames reported as failed
+instead got the station disconnected by hostapd for missing ACKs at
+each of 12 restarts, and reported as dropped, at none of 12.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800mmio.c   | 59 +++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
+@@ -378,6 +378,58 @@ irqreturn_t rt2800mmio_interrupt(int irq
+ }
+ EXPORT_SYMBOL_GPL(rt2800mmio_interrupt);
+ 
++/*
++ * Nothing frees the frames left in the TX rings when the radio goes off:
++ * hand them back as dropped once nothing else completes TX entries and the
++ * TX DMA has stopped.
++ */
++static void rt2800mmio_drop_tx_entries(struct rt2x00_dev *rt2x00dev)
++{
++	struct data_queue *queue;
++	struct queue_entry *entry;
++	bool pending = false;
++	unsigned int i;
++	u32 reg;
++
++	/* The work can start the timer, and the timer queue the work. */
++	hrtimer_cancel(&rt2x00dev->txstatus_timer);
++	cancel_work_sync(&rt2x00dev->txdone_work);
++	hrtimer_cancel(&rt2x00dev->txstatus_timer);
++	tasklet_kill(&rt2x00dev->txstatus_tasklet);
++	kfifo_reset(&rt2x00dev->txstatus_fifo);
++
++	tx_queue_for_each(rt2x00dev, queue)
++		pending |= !rt2x00queue_empty(queue);
++	if (!pending)
++		return;
++
++	/* rt2800pci only puts the device to sleep. */
++	reg = rt2x00mmio_register_read(rt2x00dev, WPDMA_GLO_CFG);
++	if (rt2x00_get_field32(reg, WPDMA_GLO_CFG_ENABLE_TX_DMA))
++		rt2800_disable_wpdma(rt2x00dev);
++
++	for (i = 0; i < REGISTER_BUSY_COUNT; i++) {
++		reg = rt2x00mmio_register_read(rt2x00dev, WPDMA_GLO_CFG);
++		if (!rt2x00_get_field32(reg, WPDMA_GLO_CFG_ENABLE_TX_DMA) &&
++		    !rt2x00_get_field32(reg, WPDMA_GLO_CFG_TX_DMA_BUSY))
++			break;
++		usleep_range(10000, 20000);
++	}
++	if (i == REGISTER_BUSY_COUNT) {
++		rt2x00_err(rt2x00dev, "TX DMA not stopped, leaving the TX frames\n");
++		return;
++	}
++
++	tx_queue_for_each(rt2x00dev, queue) {
++		while (!rt2x00queue_empty(queue)) {
++			entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++			if (!test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags))
++				break;
++			rt2x00lib_txdone_noinfo(entry, TXDONE_DROPPED);
++		}
++	}
++}
++
+ void rt2800mmio_toggle_irq(struct rt2x00_dev *rt2x00dev,
+ 			   enum dev_state state)
+ {
+@@ -409,11 +461,18 @@ void rt2800mmio_toggle_irq(struct rt2x00
+ 		/*
+ 		 * Wait for possibly running tasklets to finish.
+ 		 */
++		synchronize_irq(rt2x00dev->irq);
+ 		tasklet_kill(&rt2x00dev->txstatus_tasklet);
+ 		tasklet_kill(&rt2x00dev->rxdone_tasklet);
+ 		tasklet_kill(&rt2x00dev->autowake_tasklet);
+ 		tasklet_kill(&rt2x00dev->tbtt_tasklet);
+ 		tasklet_kill(&rt2x00dev->pretbtt_tasklet);
++
++		/*
++		 * The radio is going off: rt2x00lib_disable_radio() turns
++		 * the interrupts off last.
++		 */
++		rt2800mmio_drop_tx_entries(rt2x00dev);
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(rt2800mmio_toggle_irq);
