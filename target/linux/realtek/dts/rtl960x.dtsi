@@ -86,6 +86,11 @@
 		#size-cells = <1>;
 		ranges = <0x0 0x18000000 0x20000>;
 
+		ip_ctrl: syscon@0 {
+			compatible = "syscon";
+			reg = <0x0 0x604>;
+		};
+
 		soc_init_rst: reset-controller@44 {
 			compatible = "snps,dw-low-reset";
 			#reset-cells = <1>;
@@ -107,6 +112,12 @@
 			compatible = "snps,dw-low-reset";
 			#reset-cells = <1>;
 			reg = <0x63c 0x4>;
+		};
+
+		ip_en_rst_sds1: reset-controller@508 {
+			compatible = "snps,dw-low-reset";
+			#reset-cells = <1>;
+			reg = <0x508 0x4>;
 		};
 
 		ecc0: ecc@1a600 {
@@ -348,6 +359,36 @@
 			#size-cells = <0>;
 		};
 
+
+		mdio_ext_ctrl: mdio-controller@1 {
+			compatible = "realtek,rtl9607c-ext-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ext_mdio0: mdio-bus@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				pinctrl-0 = <&pinmux_mdio0>;
+				pinctrl-names = "default";
+
+				status = "disabled";
+			};
+
+			// WASN'T TESTED!!!!
+			ext_mdio1: mdio-bus@1 {
+				reg = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				pinctrl-0 = <&pinmux_mdio1>;
+				pinctrl-names = "default";
+
+				status = "disabled";
+			};
+		};
+
 		soc_thermal: thermal {
 			compatible = "realtek,rtl9607-thermal";
 			#thermal-sensor-cells = <0>;
@@ -355,6 +396,35 @@
 
 		mdio_serdes: mdio-serdes {
 			compatible = "realtek,rtl9607c-serdes-mdio";
+		};
+
+		pcs {
+			compatible = "realtek,rtl9607c-revB-pcs";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mdio-parent-bus = <&mdio_serdes>;
+			realtek,ipctrl-syscon = <&ip_ctrl>;
+
+			serdes0: serdes@0 {
+				reg = <0>;
+				#pcs-cells = <1>;
+				status = "disabled";
+			};
+			serdes1: serdes@1 {
+				reg = <1>;
+				// TODO figure out no cells
+				#pcs-cells = <1>;
+				// TODO consider clock/reset controller (like airoha scu)
+				// Or not, dive deeper later
+				resets = <&ip_en_rst 29>, <&ip_en_rst_sds1 27>, <&ip_en_rst_sds1 28>;
+				status = "disabled";
+			};
+			serdes2: serdes@2 {
+				reg = <2>;
+				#pcs-cells = <1>;
+				status = "disabled";
+			};
 		};
 
 		pinmux: pinmux {
@@ -378,6 +448,14 @@
 			pinmux_i2c1: i2c1 {
 				function = "i2c1";
 				groups = "i2c1";
+			};
+			pinmux_mdio0: mdio0 {
+				function = "mdio0";
+				groups = "mdio0";
+			};
+			pinmux_mdio1: mdio1 {
+				function = "mdio1";
+				groups = "mdio1";
 			};
 
 			pinmux_spi_qio: spi-qio {
