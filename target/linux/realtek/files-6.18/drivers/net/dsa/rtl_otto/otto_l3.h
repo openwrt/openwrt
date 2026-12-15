@@ -7,6 +7,7 @@
 #ifndef _OTTO_L3_H
 #define _OTTO_L3_H
 
+#include <linux/bitmap.h>
 #include <net/inet_dscp.h>
 
 #include "otto_dsa.h"
@@ -187,8 +188,8 @@ struct otto_l3_ctrl {
 	atomic64_t ports_changed;
 	struct list_head routes_list;
 	struct list_head rmac_devs;	/* devices router MACs follow */
-	unsigned long route_use_bm[MAX_ROUTES / 32];
-	unsigned long host_route_use_bm[MAX_HOST_ROUTES / 32];
+	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
+	DECLARE_BITMAP(host_route_use_bm, MAX_HOST_ROUTES);
 	struct otto_l3_intf interfaces[MAX_SMACS];
 	unsigned int intf_refs[MAX_SMACS];	/* routes holding each */
 	struct otto_l3_dmac *dmacs;		/* what each DMAC entry holds */

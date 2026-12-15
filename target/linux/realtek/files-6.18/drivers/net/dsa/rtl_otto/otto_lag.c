@@ -729,8 +729,7 @@ int otto_lag_93xx_set_port_members(struct otto_dsa_priv *priv, int group,
 
 	affected = old_members | priv->lags_port_members[group];
 
-	bitmap_clear(affected_members, 0, ARRAY_SIZE(priv->ports));
-	bitmap_from_arr64(affected_members, &affected, BITS_PER_TYPE(affected));
+	bitmap_from_arr64(affected_members, &affected, ARRAY_SIZE(priv->ports));
 
 	valid_group = __sw_hweight64(priv->lags_port_members[group]);
 

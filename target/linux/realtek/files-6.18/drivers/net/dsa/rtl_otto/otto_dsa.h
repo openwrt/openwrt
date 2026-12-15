@@ -7,6 +7,7 @@
 #include <net/dsa.h>
 #include <net/pkt_cls.h>
 
+#include <linux/bitmap.h>
 #include <linux/hashtable.h>
 #include <linux/soc/realtek/otto_table.h>
 #include <linux/xarray.h>
@@ -613,7 +614,7 @@ struct otto_dsa_priv {
 	struct delayed_work drops_work;
 	struct workqueue_struct *wq;
 	bool eee_enabled;
-	unsigned long mc_group_bm[MAX_MC_GROUPS >> 5];
+	DECLARE_BITMAP(mc_group_bm, MAX_MC_GROUPS);
 	/**
 	 * @mc_lag_del: Per multicast group, the LAG members (bit) that already
 	 * asked to delete the entry. A bridge replays the deletion for every
@@ -623,9 +624,9 @@ struct otto_dsa_priv {
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
-	unsigned long pie_use_bm[MAX_PIE_ENTRIES >> 5];
-	unsigned long octet_cntr_use_bm[MAX_COUNTERS >> 5];
-	unsigned long packet_cntr_use_bm[MAX_COUNTERS >> 4];
+	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
+	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);
+	DECLARE_BITMAP(packet_cntr_use_bm, MAX_COUNTERS * 2);
 	u16 intf_mtus[MAX_INTF_MTUS];
 	int intf_mtu_count[MAX_INTF_MTUS];
 
