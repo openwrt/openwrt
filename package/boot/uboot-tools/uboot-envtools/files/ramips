@@ -127,6 +127,14 @@ hootoo,ht-tm05|\
 ravpower,rp-wd03)
 	ubootenv_add_mtd "u-boot-env" "0x4000" "0x1000" "0x1000"
 	;;
+kt,km06-704h|\
+kt,km08-708h|\
+lg,gapm-7200|\
+lg-hellovision,mc-g500)
+	# U-Boot environment lives at the start of this partition; the factory
+	# MAC base is a separate cell at 0x40004 (see macaddr_config_40004).
+	ubootenv_add_mtd "Config" "0x0" "0x1000" "0x20000"
+	;;
 netgear,wax214v2)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x20000" "0x20000"
 	ubootenv_add_uci_sys_config "/dev/mtd1" "0x20000" "0x8000" "0x20000"

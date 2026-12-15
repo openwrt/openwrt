@@ -2125,6 +2125,28 @@ define Device/keenetic_kn-3510
 endef
 TARGET_DEVICES += keenetic_kn-3510
 
+define Device/kt_km06-704h
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 129280k
+  DEVICE_VENDOR := KT
+  DEVICE_MODEL := KM06-704H
+  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 kmod-usb-ledtrig-usbport
+  SUPPORTED_DEVICES += KM06-704H
+endef
+TARGET_DEVICES += kt_km06-704h
+
+define Device/kt_km08-708h
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 129280k
+  DEVICE_VENDOR := KT
+  DEVICE_MODEL := KM08-708H
+  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 kmod-usb-ledtrig-usbport
+  SUPPORTED_DEVICES += KM08-708H
+endef
+TARGET_DEVICES += kt_km08-708h
+
 define Device/lenovo_newifi-d1
   $(Device/dsa-migration)
   $(Device/uimage-lzma-loader)
@@ -2136,6 +2158,28 @@ define Device/lenovo_newifi-d1
   SUPPORTED_DEVICES += newifi-d1
 endef
 TARGET_DEVICES += lenovo_newifi-d1
+
+define Device/lg_gapm-7200
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 129280k
+  DEVICE_VENDOR := LG
+  DEVICE_MODEL := GAPM-7200
+  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 kmod-usb-ledtrig-usbport kmod-i2c-core kmod-i2c-ralink kmod-gpio-pca953x
+  SUPPORTED_DEVICES += LG7200
+endef
+TARGET_DEVICES += lg_gapm-7200
+
+define Device/lg-hellovision_mc-g500
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 129280k
+  DEVICE_VENDOR := LG HelloVision
+  DEVICE_MODEL := MC-G500
+  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 kmod-usb-ledtrig-usbport
+  SUPPORTED_DEVICES += MC-G500
+endef
+TARGET_DEVICES += lg-hellovision_mc-g500
 
 define Device/linksys_e5600
   $(Device/nand)

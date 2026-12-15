@@ -115,6 +115,10 @@ platform_do_upgrade() {
 	jcg,q20|\
 	keenetic,kn-1910|\
 	keenetic,kn-3510|\
+	kt,km06-704h|\
+	kt,km08-708h|\
+	lg,gapm-7200|\
+	lg-hellovision,mc-g500|\
 	linksys,e5600|\
 	linksys,e7350|\
 	linksys,ea6350-v4|\
