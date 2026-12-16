@@ -21,6 +21,7 @@
 #include "otto_mirror.h"
 #include "otto_pie.h"
 #include "otto_stats.h"
+#include "otto_storm.h"
 #include "otto_stp.h"
 #include "otto_vlan.h"
 
@@ -469,6 +470,7 @@ struct otto_dsa_cfg {
 	int max_frame;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_stats_cfg *stats;
+	const struct otto_storm_cfg *storm;
 
 	int  (*l2_port_new_salrn)(int port);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
@@ -505,11 +507,6 @@ struct otto_dsa_cfg {
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
 	int sflow_ctrl;
-	void (*storm_init)(struct otto_dsa_priv *priv);
-	int (*storm_bcast_set)(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst);
-	u32 storm_milli_pkts;
-	u32 storm_max_rate;
-	u32 storm_max_burst;
 	void (*qos_init)(struct otto_dsa_priv *priv);
 	int (*trk_mbr_ctr)(int group);
 	void (*lag_switch_init)(struct otto_dsa_priv *priv);
@@ -561,6 +558,7 @@ struct otto_dsa_priv {
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_stats_cfg *stats;
+	const struct otto_storm_cfg *storm;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;

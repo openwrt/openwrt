@@ -1304,14 +1304,14 @@ static int otto_tc_storm_bcast_add(struct otto_dsa_priv *priv, int port,
 	int err;
 
 	rate = div_u64(min_t(u64, act->police.rate_pkt_ps, U32_MAX) * 1000,
-		       priv->r->storm_milli_pkts);
-	if (!rate || rate > priv->r->storm_max_rate) {
+		       priv->storm->milli_pkts);
+	if (!rate || rate > priv->storm->max_rate) {
 		NL_SET_ERR_MSG_MOD(cls->common.extack,
 				   "the rate is outside the range of the broadcast limiter");
 		return -EOPNOTSUPP;
 	}
 
-	if (!burst || burst > priv->r->storm_max_burst) {
+	if (!burst || burst > priv->storm->max_burst) {
 		NL_SET_ERR_MSG_MOD(cls->common.extack,
 				   "the burst is outside the range of the broadcast limiter");
 		return -EOPNOTSUPP;
@@ -1337,7 +1337,7 @@ static int otto_tc_storm_bcast_add(struct otto_dsa_priv *priv, int port,
 		}
 	}
 
-	err = priv->r->storm_bcast_set(priv, port, rate, burst);
+	err = priv->storm->bcast_set(priv, port, rate, burst);
 	if (!err) {
 		p->storm_bcast = cls->cookie;
 		p->storm_bcast_police = act->hw_index;
@@ -1358,7 +1358,7 @@ static int otto_tc_storm_bcast_del(struct otto_dsa_priv *priv, int port,
 	if (p->storm_bcast != cls->cookie)
 		return -ENOENT;
 
-	err = priv->r->storm_bcast_set(priv, port, 0, 0);
+	err = priv->storm->bcast_set(priv, port, 0, 0);
 	if (!err)
 		p->storm_bcast = 0;
 
@@ -1379,7 +1379,7 @@ int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 	/* a single rate/bandwidth limiter action on all frames is handled as port policing */
 	act = otto_tc_rate_policy_extract(cls);
 
-	if (ingress && priv->r->storm_bcast_set && otto_tc_flower_is_bcast_storm(cls, act))
+	if (ingress && priv->storm && otto_tc_flower_is_bcast_storm(cls, act))
 		return otto_tc_storm_bcast_add(priv, port, cls, act);
 
 	/* everything else is offloaded to the PIE engine */
@@ -1449,7 +1449,7 @@ int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 			return ret;
 	}
 
-	if (ingress && priv->r->storm_bcast_set) {
+	if (ingress && priv->storm) {
 		ret = otto_tc_storm_bcast_del(priv, port, cls);
 		if (ret != -ENOENT)
 			return ret;

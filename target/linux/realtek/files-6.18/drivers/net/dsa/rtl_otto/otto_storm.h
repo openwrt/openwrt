@@ -7,7 +7,15 @@
 
 struct otto_dsa_priv;
 
-void otto_storm_930x_init(struct otto_dsa_priv *priv);
-int otto_storm_930x_bcast_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst);
+struct otto_storm_cfg {
+	u32 max_burst;
+	u32 max_rate;
+	u32 milli_pkts;
+
+	int (*bcast_set)(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst);
+	void (*init)(struct otto_dsa_priv *priv);
+};
+
+extern const struct otto_storm_cfg otto_storm_930x_cfg;
 
 #endif /* _OTTO_STORM_H */
