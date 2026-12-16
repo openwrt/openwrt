@@ -342,6 +342,24 @@ extern int get_number(char **, int *, int);
 extern void ignore_space(char **p, int *len);
 #if 1
 extern void dword_mem_write(void *__dst_addr, void *__src_addr, unsigned int no_of_bytes);
+extern void dword_mem_read(void *__dst_addr, const void *__src_addr, unsigned int no_of_bytes);
+
+/*
+ * Field access to a structure in PPE SB memory or EP registers.
+ * The structure is copied word-wise through the PCIe window with
+ * IFX_REG_R32/W32 and the bitfields are picked out of the local
+ * copy, as the VRX518 TC driver does with tc_mem_write().
+ */
+#define SB_FIELD_R(ptr, field) ({ \
+        typeof(*(ptr)) _sb_tmp; \
+        dword_mem_read((void *)&_sb_tmp, (const void *)(ptr), sizeof(_sb_tmp)); \
+        _sb_tmp.field; })
+#define SB_FIELD_W(ptr, field, val) do { \
+        typeof(*(ptr)) _sb_tmp; \
+        dword_mem_read((void *)&_sb_tmp, (const void *)(ptr), sizeof(_sb_tmp)); \
+        _sb_tmp.field = (val); \
+        dword_mem_write((void *)(ptr), (void *)&_sb_tmp, sizeof(_sb_tmp)); \
+    } while (0)
 #else
 #define dword_mem_write(__dst_addr, __src_addr, no_of_bytes) do{\
         printk("####%s:%d src=%#x dst=%#x####\n", __func__, __LINE__, (__src_addr),(__dst_addr)); \

@@ -420,13 +420,13 @@ static uint32_t g_pcie_reset_sig = (uint32_t) 0;
 
 static int vrx320_enable_rx_intr(void)
 {
-  //*MBOX_IGU1_ISRC = 0x20;
-	*MBOX_IGU1_DSM_IER |= 0x20;
+  //IFX_REG_W32(0x20, MBOX_IGU1_ISRC);
+	IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_DSM_IER) | (0x20), MBOX_IGU1_DSM_IER);
 	return 0;
 }
 static int vrx320_disable_rx_intr(void)
 {
-	*MBOX_IGU1_DSM_IER &= ~0x20;
+	IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_DSM_IER) & (~0x20), MBOX_IGU1_DSM_IER);
 	return 0;
 }
 
@@ -639,8 +639,8 @@ static int vrx320_poll_bondsw(struct napi_struct *napi, int budget)
 				}
 			}
 		} else {
-     	if((*MBOX_IGU1_DSM_ISR & 0x20)==0x20){
-        *MBOX_IGU1_DSM_ISRC=0x20;
+     	if((IFX_REG_R32(MBOX_IGU1_DSM_ISR) & 0x20)==0x20){
+        IFX_REG_W32(0x20, MBOX_IGU1_DSM_ISRC);
 #ifdef VRX320_DEBUG
         g_repoll_cnt++;
 				recheck_flag=1;
@@ -727,8 +727,8 @@ static int vrx320_poll(struct napi_struct *napi, int budget)
 			desc->own = 1;
 			wmb();
 		} else {
-      if((*MBOX_IGU1_ISR & 0x20)==0x20){
-        *MBOX_IGU1_ISRC=0x20;
+      if((IFX_REG_R32(MBOX_IGU1_ISR) & 0x20)==0x20){
+        IFX_REG_W32(0x20, MBOX_IGU1_ISRC);
 #ifdef VRX320_DEBUG
         g_repoll_cnt++;
 				recheck_flag=1;
@@ -862,15 +862,15 @@ static int ptm_open(struct net_device *dev)
 #endif
 
 #ifdef CONFIG_IFX_LED
-	g_wrx_bc_user_cw = *RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_us.membase) +
-	    *RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_us.membase);
-	g_total_tx_cw = *TRANSMIT_CELL_CNT(0, g_vrx218_dev_us.membase) + *TRANSMIT_CELL_CNT(1,
-	     g_vrx218_dev_us.  membase);
+	g_wrx_bc_user_cw = IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_us.membase)) +
+	    IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_us.membase));
+	g_total_tx_cw = IFX_REG_R32(TRANSMIT_CELL_CNT(0, g_vrx218_dev_us.membase)) + IFX_REG_R32(TRANSMIT_CELL_CNT(1,
+	     g_vrx218_dev_us.  membase));
 	if (g_dsl_bonding) {
-		g_wrx_bc_user_cw += *RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_ds.membase) +
-		    *RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_ds.membase);
-		g_total_tx_cw += *TRANSMIT_CELL_CNT(0, g_vrx218_dev_ds.membase) +
-		    *TRANSMIT_CELL_CNT(1, g_vrx218_dev_ds.membase);
+		g_wrx_bc_user_cw += IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_ds.membase)) +
+		    IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_ds.membase));
+		g_total_tx_cw += IFX_REG_R32(TRANSMIT_CELL_CNT(0, g_vrx218_dev_ds.membase)) +
+		    IFX_REG_R32(TRANSMIT_CELL_CNT(1, g_vrx218_dev_ds.membase));
 	}
 	g_dsl_led_polling_timer.expires = jiffies + HZ / 10;	//  100ms
 	add_timer(&g_dsl_led_polling_timer);
@@ -1371,15 +1371,15 @@ static void dsl_led_polling(struct timer_list *unused)
 {
 	unsigned int wrx_bc_user_cw, total_tx_cw;
 
-	wrx_bc_user_cw = *RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_us.membase) +
-	    *RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_us.membase);
-	total_tx_cw = *TRANSMIT_CELL_CNT(0, g_vrx218_dev_us.membase) + 
-		*TRANSMIT_CELL_CNT(1, g_vrx218_dev_us.  membase);
+	wrx_bc_user_cw = IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_us.membase)) +
+	    IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_us.membase));
+	total_tx_cw = IFX_REG_R32(TRANSMIT_CELL_CNT(0, g_vrx218_dev_us.membase)) + 
+		IFX_REG_R32(TRANSMIT_CELL_CNT(1, g_vrx218_dev_us.  membase));
 	if (g_dsl_bonding) {
-		wrx_bc_user_cw += *RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_ds.membase) +
-		    *RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_ds.membase);
-		total_tx_cw += *TRANSMIT_CELL_CNT(0, g_vrx218_dev_ds.membase) +
-		    *TRANSMIT_CELL_CNT(1, g_vrx218_dev_ds.membase);
+		wrx_bc_user_cw += IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(0, g_vrx218_dev_ds.membase)) +
+		    IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT(1, g_vrx218_dev_ds.membase));
+		total_tx_cw += IFX_REG_R32(TRANSMIT_CELL_CNT(0, g_vrx218_dev_ds.membase)) +
+		    IFX_REG_R32(TRANSMIT_CELL_CNT(1, g_vrx218_dev_ds.membase));
 	}
 
 	if (wrx_bc_user_cw != g_wrx_bc_user_cw || total_tx_cw != g_total_tx_cw) {
@@ -1403,13 +1403,13 @@ static irqreturn_t mailbox_vrx218_dsm_irq_handler(int irq, void *dev_id)
 	u32 mailbox1_signal = 0;
 	volatile uint32_t peer_state;
 
-	*IMCU_DSM_IMER &= ~0x03;
+	IFX_REG_W32(IFX_REG_R32(IMCU_DSM_IMER) & (~0x03), IMCU_DSM_IMER);
 
-	while ((mailbox1_signal = *MBOX_IGU1_DSM_ISR & *MBOX_IGU1_DSM_IER) != 0) {
-		*MBOX_IGU1_DSM_ISRC = mailbox1_signal;
+	while ((mailbox1_signal = IFX_REG_R32(MBOX_IGU1_DSM_ISR) & IFX_REG_R32(MBOX_IGU1_DSM_IER)) != 0) {
+		IFX_REG_W32(mailbox1_signal, MBOX_IGU1_DSM_ISRC);
 
 		if ((mailbox1_signal & 0x01)) {	//Bit 0
-			*MBOX_IGU1_DSM_IER &= ~0x01;
+			IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_DSM_IER) & (~0x01), MBOX_IGU1_DSM_IER);
 #ifdef LANTIQ_ENV
 			enable_vrx218_dma_tx(1);
 #endif
@@ -1425,11 +1425,10 @@ static irqreturn_t mailbox_vrx218_dsm_irq_handler(int irq, void *dev_id)
 
 		if ((mailbox1_signal & 0x10)) {	//Bit 4  Peer to Peer link state update
 			peer_state =
-			    *SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP,
-						  g_vrx218_dev_ds.membase);
-			*SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE,
-					      g_vrx218_dev_us.membase) =
-			    peer_state;
+			    IFX_REG_R32(SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP,
+						  g_vrx218_dev_ds.membase));
+			IFX_REG_W32(peer_state, SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE,
+					      g_vrx218_dev_us.membase));
 		}
 		if ((mailbox1_signal & 0x20)) {	//Bit 5  Interrupt to indicate packet arrival
 			vrx320_disable_rx_intr();
@@ -1440,10 +1439,10 @@ static irqreturn_t mailbox_vrx218_dsm_irq_handler(int irq, void *dev_id)
 	/* Clear TX interrupt at this moment.
 	 * Implement flow control mechansim if there is specific requirement.
 	 */
-	mailbox0_signal = *MBOX_IGU0_DSM_ISR & *MBOX_IGU0_DSM_IER;
-	*MBOX_IGU0_DSM_ISRC = mailbox0_signal;
+	mailbox0_signal = IFX_REG_R32(MBOX_IGU0_DSM_ISR) & IFX_REG_R32(MBOX_IGU0_DSM_IER);
+	IFX_REG_W32(mailbox0_signal, MBOX_IGU0_DSM_ISRC);
 
-	*IMCU_DSM_IMER |= 0x03;
+	IFX_REG_W32(IFX_REG_R32(IMCU_DSM_IMER) | (0x03), IMCU_DSM_IMER);
 
 	return IRQ_HANDLED;
 }
@@ -1585,13 +1584,13 @@ static int dsl_showtime_enter(const unsigned char line_idx,
 	dbg("enter showtime");
 
 	if(line_idx == 1) {
-		int peer_state = *SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_ds.membase);
-		*SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_us.membase) = peer_state;
+		int peer_state = IFX_REG_R32(SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_ds.membase));
+		IFX_REG_W32(peer_state, SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_us.membase));
 		/* printk("line %d : peer_state = %#x\n", line_idx, peer_state); */
 	}
   /*else if(line_idx == 0) {
-		int peer_state = *SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_us.membase);
-		*SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_ds.membase) = peer_state;
+		int peer_state = IFX_REG_R32(SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_us.membase));
+		IFX_REG_W32(peer_state, SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_ds.membase));
 		printk("line %d : peer_state = %#x\n", line_idx, peer_state);
 	}*/
 
@@ -1609,13 +1608,13 @@ static int dsl_showtime_exit(const unsigned char line_idx)
 	dbg("leave showtime");
 	printk("Line %d leave showtime\n", line_idx);
 	if(line_idx == 1) {
-		int peer_state = *SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_ds.membase);
-		*SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_us.membase) = peer_state;
+		int peer_state = IFX_REG_R32(SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_ds.membase));
+		IFX_REG_W32(peer_state, SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_us.membase));
 		/* printk("line %d : peer_state = %#x\n", line_idx, peer_state); */
 	}
   /*else if(line_idx == 0) {
-		int peer_state = *SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_us.membase);
-		*SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_ds.membase) = peer_state;
+		int peer_state = IFX_REG_R32(SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE_TMP, g_vrx218_dev_us.membase));
+		IFX_REG_W32(peer_state, SOC_ACCESS_VRX218_SB(__PEER_GIF_LINK_STATE, g_vrx218_dev_ds.membase));
 		printk("line %d : peer_state = %#x\n", line_idx, peer_state);
 	}*/
 

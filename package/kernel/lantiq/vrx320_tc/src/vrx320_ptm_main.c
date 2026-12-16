@@ -669,15 +669,15 @@ static void enable_vrx218_ppe_ema(unsigned int base)
 {
 	unsigned int rd_val;
 
-	rd_val = *PMU_PWDCR(base);
-	*PMU_PWDCR(base) = rd_val & (~(0x1 << 22));
+	rd_val = IFX_REG_R32(PMU_PWDCR(base));
+	IFX_REG_W32(rd_val & (~(0x1 << 22)), PMU_PWDCR(base));
 	while (1) {
-		rd_val = *PMU_SR(base);
+		rd_val = IFX_REG_R32(PMU_SR(base));
 		if ((rd_val & ((0x1 << 22))) == 0)
 			break;
 	}
-	dbg("[VRX318] PMU_PWDCR: 0x%08X", *PMU_PWDCR(base));
-	dbg("[VRX318] PMU_SR   : 0x%08X", *PMU_SR(base));
+	dbg("[VRX318] PMU_PWDCR: 0x%08X", IFX_REG_R32(PMU_PWDCR(base)));
+	dbg("[VRX318] PMU_SR   : 0x%08X", IFX_REG_R32(PMU_SR(base)));
 
 	return;
 }
@@ -686,12 +686,10 @@ static void set_vrx218_ppe_clk(unsigned int clk, unsigned int base)
 {
 	switch (clk) {
 	case 288:
-		*CGU_CLKFSR(base) =
-		    (*CGU_CLKFSR(base) & ~0x00070000) | 0x00020000;
+		IFX_REG_W32((IFX_REG_R32(CGU_CLKFSR(base)) & ~0x00070000) | 0x00020000, CGU_CLKFSR(base));
 		break;
 	case 432:
-		*CGU_CLKFSR(base) =
-		    (*CGU_CLKFSR(base) & ~0x00070000) | 0x00010000;
+		IFX_REG_W32((IFX_REG_R32(CGU_CLKFSR(base)) & ~0x00070000) | 0x00010000, CGU_CLKFSR(base));
 		break;
 	}
 }
@@ -820,7 +818,7 @@ static void setup_dfe_loopback(unsigned long base)
 	dfe_pcie_base_addr = base;
 
 	//set to link up mode
-	*SOC_ACCESS_VRX218_SB(__DSL_LINK_DOWN, base) = 0;
+	IFX_REG_W32(0, SOC_ACCESS_VRX218_SB(__DSL_LINK_DOWN, base));
 
 	//Set DFE to Zephyr loopback mode
 	dfe_zephyr_lb_init(port, 0);	// 0 - ARC core disable ; 1 - ARC core enable
@@ -839,8 +837,8 @@ static void setup_dfe_loopback(unsigned long base)
 	printk(in_sync(base, 1) ? "BC1 is in sync\n" : "BC1 is not in sync\n");
 
 	//Don't keep idle for emulation, but must keep idle for real case.
-	*SFSM_CFG0(base) &= (~(1 << 15));
-	*SFSM_CFG1(base) &= (~(1 << 15));
+	IFX_REG_W32(IFX_REG_R32(SFSM_CFG0(base)) & ((~(1 << 15))), SFSM_CFG0(base));
+	IFX_REG_W32(IFX_REG_R32(SFSM_CFG1(base)) & ((~(1 << 15))), SFSM_CFG1(base));
 
 	g_dbg_enable |= DBG_ENABLE_MASK_MAC_SWAP;
 #endif
@@ -876,10 +874,10 @@ static int __init init_vrx218_module(void)
 	/*  set VRX218 PPE clock 432MHz */
 	set_vrx218_ppe_clk(432, (unsigned int)g_vrx218_dev->membase);
 	/*  clear and disable mailbox   */
-	*MBOX_IGU0_ISRC(g_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU1_ISRC(g_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU0_IER(g_vrx218_dev->membase) = 0x00;
-	*MBOX_IGU1_IER(g_vrx218_dev->membase) = 0x00;
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU0_ISRC(g_vrx218_dev->membase));
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU1_ISRC(g_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU1_IER(g_vrx218_dev->membase));
 	/*  freeze PP32 */
 	pp32_stop(g_vrx218_dev);
 	vrx218_ppe_ptm_init(g_vrx218_dev, NULL, 0 /* is_bonding */ ,
@@ -903,7 +901,7 @@ static int __init init_vrx218_module(void)
 	 */
 	// Enter overflow state in Qos_q[0-15]  MBOX_IGU0[15:0]
 	// Exit overflow in           Qos_q[0-15]  MBOX_IGU0[31:16]
-	*MBOX_IGU0_IER(g_vrx218_dev->membase) = 0x00;	/* not ready to implement flow control yet */
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_vrx218_dev->membase));	/* not ready to implement flow control yet */
 	/*
 	 *  Bit 0 - Receive Pkt in Ds_pkt_des_list queue
 	 *  Bit 1 - Reserved for ATM: Receive Pkt in DS OAM  queue
@@ -912,7 +910,7 @@ static int __init init_vrx218_module(void)
 	 *  Bit 4 - Peer-to-peer-link-state  //single link don't need to support it
 	 */
 	/*  Bit 5 - DS packet interrupt */
-	*MBOX_IGU1_IER(g_vrx218_dev->membase) = 0x2D;
+	IFX_REG_W32(0x2D, MBOX_IGU1_IER(g_vrx218_dev->membase));
 
 	return IFX_SUCCESS;
 }
@@ -949,10 +947,10 @@ static int __init init_vrx218_bonding_module(void)
 	/*  set VRX218 PPE clock 432MHz */
 	set_vrx218_ppe_clk(432, (unsigned int)g_us_vrx218_dev->membase);
 	/*  clear and disable mailbox   */
-	*MBOX_IGU0_ISRC(g_ds_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU1_ISRC(g_ds_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU0_IER(g_ds_vrx218_dev->membase) = 0x00;
-	*MBOX_IGU1_IER(g_ds_vrx218_dev->membase) = 0x00;
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU0_ISRC(g_ds_vrx218_dev->membase));
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU1_ISRC(g_ds_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_ds_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU1_IER(g_ds_vrx218_dev->membase));
 	/*  freeze PP32 */
 	pp32_stop(g_us_vrx218_dev);
 	vrx218_ppe_ptm_init(g_us_vrx218_dev,
@@ -981,10 +979,10 @@ static int __init init_vrx218_bonding_module(void)
 	/*  set VRX218 PPE clock 432MHz */
 	set_vrx218_ppe_clk(432, (unsigned long)g_ds_vrx218_dev->membase);
 	/*  clear and disable mailbox   */
-	*MBOX_IGU0_ISRC(g_us_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU1_ISRC(g_us_vrx218_dev->membase) = 0xFFFFFFFF;
-	*MBOX_IGU0_IER(g_us_vrx218_dev->membase) = 0x00;
-	*MBOX_IGU1_IER(g_us_vrx218_dev->membase) = 0x00;
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU0_ISRC(g_us_vrx218_dev->membase));
+	IFX_REG_W32(0xFFFFFFFF, MBOX_IGU1_ISRC(g_us_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_us_vrx218_dev->membase));
+	IFX_REG_W32(0x00, MBOX_IGU1_IER(g_us_vrx218_dev->membase));
 	/*  freeze PP32 */
 	pp32_stop(g_ds_vrx218_dev);
 	vrx218_ppe_ptm_init(g_ds_vrx218_dev,
@@ -1019,10 +1017,10 @@ static int __init init_vrx218_bonding_module(void)
 	 *  Bit 4 - Peer-to-peer-link-state 
 	 */
 	/*  Bit 5 - Peer-to-peer-link-state */
-	*MBOX_IGU0_IER(g_us_vrx218_dev->membase) = 0x00;	/* not ready to implement flow control yet */
-	*MBOX_IGU1_IER(g_us_vrx218_dev->membase) = 0x3D;	/* not ready to implement swap queue, but enable DS */
-	*MBOX_IGU0_IER(g_ds_vrx218_dev->membase) = 0x00;	/* not ready to implement flow control yet */
-	*MBOX_IGU1_IER(g_ds_vrx218_dev->membase) = 0x3D;	/* not ready to implement swap queue, but enable DS */
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_us_vrx218_dev->membase));	/* not ready to implement flow control yet */
+	IFX_REG_W32(0x3D, MBOX_IGU1_IER(g_us_vrx218_dev->membase));	/* not ready to implement swap queue, but enable DS */
+	IFX_REG_W32(0x00, MBOX_IGU0_IER(g_ds_vrx218_dev->membase));	/* not ready to implement flow control yet */
+	IFX_REG_W32(0x3D, MBOX_IGU1_IER(g_ds_vrx218_dev->membase));	/* not ready to implement swap queue, but enable DS */
 
 	return IFX_SUCCESS;
 }
@@ -1051,9 +1049,9 @@ static void __switch_to_eth_thunk(unsigned long base)
 	int i;
 	struct rx_gamma_itf_cfg rx_gamma_itf_cfg;
 
-	STD_DES_CFG(base)->byte_off = 0;
-	BOND_CONF(base)->max_frag_size = 1536;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base) = 0x02040604;
+	SB_FIELD_W(STD_DES_CFG(base), byte_off, 0);
+	SB_FIELD_W(BOND_CONF(base), max_frag_size, 1536);
+	IFX_REG_W32(0x02040604, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base));
 
 	for (i = 0; i < 4; i++) {
 		rx_gamma_itf_cfg = *RX_GAMMA_ITF_CFG(i, base);
@@ -1068,7 +1066,7 @@ static void __switch_to_eth_thunk(unsigned long base)
 	}
 
 	// no need to change for tx gif config
-	BOND_CONF(base)->bond_mode = L2_ETH_TRUNK_MODE;
+	SB_FIELD_W(BOND_CONF(base), bond_mode, L2_ETH_TRUNK_MODE);
 }
 
 static void switch_to_eth_trunk(void)
@@ -1088,9 +1086,9 @@ static void __switch_to_ptmtc_bonding(unsigned long base)
 	int i;
 	struct rx_gamma_itf_cfg rx_gamma_itf_cfg;
 
-	STD_DES_CFG(base)->byte_off = 2;
-	BOND_CONF(base)->max_frag_size = 0x200;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base) = 0x02040204;
+	SB_FIELD_W(STD_DES_CFG(base), byte_off, 2);
+	SB_FIELD_W(BOND_CONF(base), max_frag_size, 0x200);
+	IFX_REG_W32(0x02040204, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base));
 
 	for (i = 0; i < 4; i++) {
 		rx_gamma_itf_cfg = *RX_GAMMA_ITF_CFG(i, base);
@@ -1105,7 +1103,7 @@ static void __switch_to_ptmtc_bonding(unsigned long base)
 	}
 
 	// no need to change for tx gif config
-	BOND_CONF(base)->bond_mode = L1_PTM_TC_BOND_MODE;
+	SB_FIELD_W(BOND_CONF(base), bond_mode, L1_PTM_TC_BOND_MODE);
 }
 
 static void switch_to_ptmtc_bonding(void)
@@ -1134,8 +1132,8 @@ static void __update_max_delay(unsigned long base, int line)
 			linerate += g_datarate_ds[line * BEARER_CHANNEL_PER_LINE + i];
 		linerate = (linerate + 50) / 100;
 		if (linerate != 0) {
-			//  delay_value = DS_BOND_LL_CTXT(0, base)->max_des_num * 512 * 8 / linerate / (16 / 1000000)
-			delay_value = DS_BOND_LL_CTXT(0, base)->max_des_num * 256 * 10000 / linerate;
+			//  delay_value = SB_FIELD_R(DS_BOND_LL_CTXT(0, base), max_des_num) * 512 * 8 / linerate / (16 / 1000000)
+			delay_value = SB_FIELD_R(DS_BOND_LL_CTXT(0, base), max_des_num) * 256 * 10000 / linerate;
 		}
 		if (user_max_delay != 0 && user_max_delay < delay_value)
 			delay_value = user_max_delay;
@@ -1148,7 +1146,7 @@ static void __update_max_delay(unsigned long base, int line)
 			off = g_dsl_bonding == 1 ? /* on-chip */ 2 : /* off-chip */ 4;
 		}
 		for (i = 0; i < 2; i++)
-			DS_BOND_LL_CTXT(1 + off + i, base)->max_delay = delay_value;
+			SB_FIELD_W(DS_BOND_LL_CTXT(1 + off + i, base), max_delay, delay_value);
 	}
 }
 
@@ -1167,7 +1165,7 @@ static int dsl_proc_read_status(struct seq_file *seq, void *v)
 		   g_dsl_bonding ? "non-bonding" : "offchip bonding");
 	if (g_dsl_bonding)
 		seq_printf(seq,
-			   BOND_CONF(g_vrx218_dev->membase)->bond_mode ==
+			   SB_FIELD_R(BOND_CONF(g_vrx218_dev->membase), bond_mode) ==
 			   L1_PTM_TC_BOND_MODE ? "Bonding Mode: PTM TC\n" :
 			   "Bonding Mode: ETH Trunk\n");
 	seq_printf(seq, "Upstream Data Rate:  ");
@@ -2126,13 +2124,16 @@ static void dump_qosqctxt(int qid)
 		return;
 	}
 
+	qosq_mib_t qmib_l;
+
 	qmib = WAN_QOS_MIB_TABLE(qid, g_cur_vrx218_dev->membase);
+	dword_mem_read(&qmib_l, (const void *)qmib, sizeof(qmib_l));
 	printk("Queue id[%d]:      rx_pkt_cnt/rx_byte_cnt       tx_pkt_cnt/tx_byte_cnt      small_drop[cnt/bytes]       large_drop[cnt/bytes]\n", qid);
 	printk ("                  0x%08x/0x%08x        0x%08x/0x%08x       0x%08x/0x%08x       0x%08x/0x%08x\n",
-	     qmib->rx_pkt_cnt, qmib->rx_byte_cnt, qmib->tx_pkt_cnt,
-	     qmib->tx_byte_cnt, qmib->small_pkt_drop_cnt,
-	     qmib->small_pkt_drop_byte_cnt, qmib->large_pkt_drop_cnt,
-	     qmib->large_pkt_drop_byte_cnt);
+	     qmib_l.rx_pkt_cnt, qmib_l.rx_byte_cnt, qmib_l.tx_pkt_cnt,
+	     qmib_l.tx_byte_cnt, qmib_l.small_pkt_drop_cnt,
+	     qmib_l.small_pkt_drop_byte_cnt, qmib_l.large_pkt_drop_cnt,
+	     qmib_l.large_pkt_drop_byte_cnt);
 
 	return;
 }
@@ -2261,7 +2262,7 @@ static void switch_to_ptmtc_bonding_mode(unsigned int base)
 		return;
 	}
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base) = 0x02040204;
+	IFX_REG_W32(0x02040204, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base));
 	bond_cfg.max_frag_size = 0x200;
 	bond_cfg.bond_mode = L1_PTM_TC_BOND_MODE;
 	dword_mem_write(dst_addr, &bond_cfg, sizeof(bond_conf_t));
@@ -2301,7 +2302,7 @@ static void switch_to_eth_trunk_mode(unsigned int base)
 		return;
 	}
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base) = 0x02040604;
+	IFX_REG_W32(0x02040604, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base));
 	bond_cfg.max_frag_size = 1536;
 	bond_cfg.bond_mode = L2_ETH_TRUNK_MODE;
 	dword_mem_write(dst_addr, &bond_cfg, sizeof(bond_conf_t));
@@ -2395,12 +2396,10 @@ static void fwdbg_rd_rx_cb(char **tokens, int token_num)
 	int page_num = 1;
 	int num;
 	const int cw_pg_size = 17;
-	volatile struct SFSM_cfg *sfsm_cfg;
 	volatile unsigned int *dbase;
 	volatile unsigned int *cbase;
 	unsigned int addr_base = (unsigned int)g_cur_vrx218_dev->membase;
 	struct PTM_CW_CTRL *p_ctrl;
-	volatile unsigned int *cw;
 
 	unsigned char *cwid_txt[] = {
 		"All_data",
@@ -2421,8 +2420,7 @@ static void fwdbg_rd_rx_cb(char **tokens, int token_num)
 			if (bc_id < 0 || bc_id >= 2) {
 				bc_id = 0;
 			}
-			sfsm_cfg = SFSM_CFG(bc_id, addr_base);
-			page_max_num = sfsm_cfg->pnum;
+			page_max_num = SB_FIELD_R(SFSM_CFG(bc_id, addr_base), pnum);
 			break;
 
 		case 1:	// get start page no.
@@ -2446,37 +2444,41 @@ static void fwdbg_rd_rx_cb(char **tokens, int token_num)
 	}
 
 	if (page_max_num == 0) {
-		sfsm_cfg = SFSM_CFG(bc_id, addr_base);
-		page_max_num = sfsm_cfg->pnum;
+		page_max_num = SB_FIELD_R(SFSM_CFG(bc_id, addr_base), pnum);
 	}
 
 	if (page_num == 0) {
 		page_num = page_max_num;
 	}
 
-	dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SFSM_DBA(bc_id, addr_base)->dbase + 0x2000, addr_base);
-	cbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SFSM_CBA(bc_id, addr_base)->cbase + 0x2000, addr_base);
+	dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SB_FIELD_R(SFSM_DBA(bc_id, addr_base), dbase) + 0x2000, addr_base);
+	cbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SB_FIELD_R(SFSM_CBA(bc_id, addr_base), cbase) + 0x2000, addr_base);
 
 	printk("PTM RX BC[%d] CELL data/ctrl buffer (Total Page Num = %d):\n\n", bc_id, page_max_num);
 	for (i = start_pg, num = 0; num < page_num;
 	     num++, i = (i + 1) % page_max_num) {
 
-		cw = dbase + i * cw_pg_size;
-		p_ctrl = (struct PTM_CW_CTRL *)(&cbase[i]);
+		unsigned int cwbuf[17];
+		unsigned int ctrlw;
 
-		printk("CW %2d: %08x                            ", i, cw[0]);
+		dword_mem_read(cwbuf, (const void *)(dbase + i * cw_pg_size),
+			       sizeof(cwbuf));
+		ctrlw = IFX_REG_R32(&cbase[i]);
+		p_ctrl = (struct PTM_CW_CTRL *)&ctrlw;
+
+		printk("CW %2d: %08x                            ", i, cwbuf[0]);
 		printk("cwid=%d [%-16s], cwer=%d, preempt=%d, short=%d\n",
 		       p_ctrl->cwid, cwid_txt[p_ctrl->cwid], p_ctrl->cwer,
 		       p_ctrl->preempt, p_ctrl->shrt);
 
-		printk("       %08x %08x %08x %08x ", cw[1], cw[2], cw[3], cw[4]);
+		printk("       %08x %08x %08x %08x ", cwbuf[1], cwbuf[2], cwbuf[3], cwbuf[4]);
 		printk("state=%d, bad=%d, ber=%-3d, spos=%-3d, ffbn=%-3d\n",
 		       p_ctrl->state, p_ctrl->bad, p_ctrl->ber, p_ctrl->spos,
 		       p_ctrl->ffbn);
 
-		printk("       %08x %08x %08x %08x\n", cw[5], cw[6], cw[7], cw[8]);
-		printk("       %08x %08x %08x %08x\n", cw[9], cw[10], cw[11], cw[12]);
-		printk("       %08x %08x %08x %08x\n", cw[13], cw[14], cw[15], cw[16]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[5], cwbuf[6], cwbuf[7], cwbuf[8]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[9], cwbuf[10], cwbuf[11], cwbuf[12]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[13], cwbuf[14], cwbuf[15], cwbuf[16]);
 
 	}
 
@@ -2492,10 +2494,8 @@ static void fwdbg_rd_tx_cb(char **tokens, int token_num)
 	int page_num = 0;
 	int num;
 	const int cw_pg_size = 17;
-	volatile struct FFSM_cfg *ffsm_cfg;
 	volatile unsigned int *dbase;
 	unsigned int addr_base = (unsigned int)g_cur_vrx218_dev->membase;
-	volatile unsigned int *cw;
 
 	while (token_num > i) {
 		switch (i) {
@@ -2504,8 +2504,7 @@ static void fwdbg_rd_tx_cb(char **tokens, int token_num)
 			if (bc_id < 0 || bc_id >= 2) {
 				bc_id = 0;
 			}
-			ffsm_cfg = FFSM_CFG(bc_id, addr_base);
-			page_max_num = ffsm_cfg->pnum;
+			page_max_num = SB_FIELD_R(FFSM_CFG(bc_id, addr_base), pnum);
 			break;
 
 		case 1:	// get start page no.
@@ -2529,8 +2528,7 @@ static void fwdbg_rd_tx_cb(char **tokens, int token_num)
 	}
 
 	if (page_max_num == 0) {
-		ffsm_cfg = FFSM_CFG(bc_id, addr_base);
-		page_max_num = ffsm_cfg->pnum;
+		page_max_num = SB_FIELD_R(FFSM_CFG(bc_id, addr_base), pnum);
 	}
 
 	if (page_num == 0) {
@@ -2539,19 +2537,22 @@ static void fwdbg_rd_tx_cb(char **tokens, int token_num)
 
 	dbase =
 	    (volatile unsigned int *)
-	    SOC_ACCESS_VRX218_SB(FFSM_DBA(bc_id, addr_base)->dbase + 0x2000,
+	    SOC_ACCESS_VRX218_SB(SB_FIELD_R(FFSM_DBA(bc_id, addr_base), dbase) + 0x2000,
 				 addr_base);
 	printk("PTM TX BC[%d] CELL data buffer(Total Page Num:%d):\n\n", bc_id,
 	       page_max_num);
 	for (i = start_pg, num = 0; num < page_num;
 	     num++, i = (i + 1) % page_max_num) {
 
-		cw = dbase + i * cw_pg_size;
-		printk("CW %2d: %08x \n", i, cw[0]);
-		printk("       %08x %08x %08x %08x\n", cw[1], cw[2], cw[3], cw[4]);
-		printk("       %08x %08x %08x %08x\n", cw[5], cw[6], cw[7], cw[8]);
-		printk("       %08x %08x %08x %08x\n", cw[9], cw[10], cw[11], cw[12]);
-		printk("       %08x %08x %08x %08x\n", cw[13], cw[14], cw[15], cw[16]);
+		unsigned int cwbuf[17];
+
+		dword_mem_read(cwbuf, (const void *)(dbase + i * cw_pg_size),
+			       sizeof(cwbuf));
+		printk("CW %2d: %08x \n", i, cwbuf[0]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[1], cwbuf[2], cwbuf[3], cwbuf[4]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[5], cwbuf[6], cwbuf[7], cwbuf[8]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[9], cwbuf[10], cwbuf[11], cwbuf[12]);
+		printk("       %08x %08x %08x %08x\n", cwbuf[13], cwbuf[14], cwbuf[15], cwbuf[16]);
 	}
 
 	return;
@@ -2568,8 +2569,6 @@ static void fwdbg_clr_cb(char **tokens, int token_num)
 	int page_num = 0;
 	int num;
 	const int cw_pg_size = 17;
-	volatile struct FFSM_cfg *ffsm_cfg;
-	volatile struct SFSM_cfg *sfsm_cfg;
 	volatile unsigned int *dbase;
 	volatile unsigned int *cbase;
 	unsigned int addr_base = (unsigned int)g_cur_vrx218_dev->membase;
@@ -2589,11 +2588,9 @@ static void fwdbg_clr_cb(char **tokens, int token_num)
 				bc_id = 0;
 			}
 			if (is_rx & 1) {	//rx
-				sfsm_cfg = SFSM_CFG(bc_id, addr_base);
-				page_max_num = sfsm_cfg->pnum;
+				page_max_num = SB_FIELD_R(SFSM_CFG(bc_id, addr_base), pnum);
 			} else {	//tx
-				ffsm_cfg = FFSM_CFG(bc_id, addr_base);
-				page_max_num = ffsm_cfg->pnum;
+				page_max_num = SB_FIELD_R(FFSM_CFG(bc_id, addr_base), pnum);
 			}
 
 			break;
@@ -2619,8 +2616,7 @@ static void fwdbg_clr_cb(char **tokens, int token_num)
 	}
 
 	if (page_max_num == 0) {
-		sfsm_cfg = SFSM_CFG(bc_id, addr_base);
-		page_max_num = sfsm_cfg->pnum;
+		page_max_num = SB_FIELD_R(SFSM_CFG(bc_id, addr_base), pnum);
 	}
 
 	if (page_num == 0) {
@@ -2628,18 +2624,18 @@ static void fwdbg_clr_cb(char **tokens, int token_num)
 	}
 
 	if (is_rx & 1) {
-		dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SFSM_DBA(bc_id, addr_base)->dbase + 0x2000, addr_base);
-		cbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SFSM_CBA(bc_id, addr_base)->cbase + 0x2000, addr_base);
+		dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SB_FIELD_R(SFSM_DBA(bc_id, addr_base), dbase) + 0x2000, addr_base);
+		cbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SB_FIELD_R(SFSM_CBA(bc_id, addr_base), cbase) + 0x2000, addr_base);
 
 		for (i = 0, num = 0; num < page_num; i = (i + 1) % page_max_num) {
-			memset((void *)(dbase + i * cw_pg_size), 0, cw_pg_size * sizeof(unsigned int));
-			memset((void *)(cbase + i), 0, sizeof(unsigned int));
+			{ unsigned int j; for (j = 0; j < cw_pg_size; j++) IFX_REG_W32(0, dbase + i * cw_pg_size + j); }
+			IFX_REG_W32(0, cbase + i);
 		}
 	} else if (is_rx & 2) {
-		dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(FFSM_DBA(bc_id, addr_base)->dbase + 0x2000, addr_base);
+		dbase = (volatile unsigned int *) SOC_ACCESS_VRX218_SB(SB_FIELD_R(FFSM_DBA(bc_id, addr_base), dbase) + 0x2000, addr_base);
 
 		for (i = 0, num = 0; num < page_num; i = (i + 1) % page_max_num) {
-			memset((void *)(dbase + i * cw_pg_size), 0, cw_pg_size * sizeof(unsigned int));
+			{ unsigned int j; for (j = 0; j < cw_pg_size; j++) IFX_REG_W32(0, dbase + i * cw_pg_size + j); }
 		}
 	}
 
@@ -2659,7 +2655,7 @@ static void fwdbg_arcjtag(char **tokens, int token_num)
 		bar_base = 0x080000;
 		for (i = 0; i <= 16; i++) {
 			printk("BAR[%d]: mapping  0x%8x ------------> 0x%8x\n",
-			       i, bar_base + i * 0x010000, *VRX218_MEI_XMEM_BAR(i, base));
+			       i, bar_base + i * 0x010000, IFX_REG_R32(VRX218_MEI_XMEM_BAR(i, base)));
 		}
 		return;
 	} else {
@@ -2670,21 +2666,21 @@ static void fwdbg_arcjtag(char **tokens, int token_num)
 	}
 
 	base = (unsigned int)g_cur_vrx218_dev->membase;
-	*RST_REQ(base) |= 0x00100000;	//enable arc debug in RST
-	*RST_DBGR(base) = 0;	//Set debugger: 1. FPI is not used to control LD/ST bus.  2. not suspend FPI_BUS peripheral
+	IFX_REG_W32(IFX_REG_R32(RST_REQ(base)) | (0x00100000), RST_REQ(base));	//enable arc debug in RST
+	IFX_REG_W32(0, RST_DBGR(base));	//Set debugger: 1. FPI is not used to control LD/ST bus.  2. not suspend FPI_BUS peripheral
 
 	//Set LDST
-	*VRX218_MEI_DBG_MASTER(base) = 1;
-	*VRX218_MEI_DBG_PORT_SEL(base) = 0;
-	*VRX218_MEI_DBG_DECODE(base) = 1;
+	IFX_REG_W32(1, VRX218_MEI_DBG_MASTER(base));
+	IFX_REG_W32(0, VRX218_MEI_DBG_PORT_SEL(base));
+	IFX_REG_W32(1, VRX218_MEI_DBG_DECODE(base));
 
 	//Config BAR Addresses
-	*VRX218_MEI_XMEM_BAR(bar_id, base) = map_addr;
+	IFX_REG_W32(map_addr, VRX218_MEI_XMEM_BAR(bar_id, base));
 
 	//Set LDST
-	*VRX218_MEI_DBG_MASTER(base) = 0;
-	*VRX218_MEI_DBG_PORT_SEL(base) = 0;
-	*VRX218_MEI_DBG_DECODE(base) = 1;
+	IFX_REG_W32(0, VRX218_MEI_DBG_MASTER(base));
+	IFX_REG_W32(0, VRX218_MEI_DBG_PORT_SEL(base));
+	IFX_REG_W32(1, VRX218_MEI_DBG_DECODE(base));
 
 	return;
 }
@@ -2761,14 +2757,16 @@ static int proc_read_qos(struct seq_file *seq, void *v)
 	for (i = 0; i < VRX218_QOSQ_NUM; i++) {
 		p = (volatile uint32_t *) sb_addr_to_fpi_addr_convert((unsigned long)(__QOSQ_MIB_BASE +
 								i * (sizeof (qosq_mib_t) / sizeof (uint32_t))));
+		qosq_mib_t qmib_l;
 		qmib = (qosq_mib_t *) SOC_ACCESS_VRX218_ADDR(p, g_us_vrx218_dev-> membase);
+		dword_mem_read(&qmib_l, (const void *)qmib, sizeof(qmib_l));
 		seq_printf(seq, "  [%d]:  %010u/%010u     %010u/%010u       %010u/%010u        %010u/%010u     @0x%x\n",
-			   i, qmib->rx_pkt_cnt, qmib->rx_byte_cnt,
-			   qmib->tx_pkt_cnt, qmib->tx_byte_cnt,
-			   qmib->small_pkt_drop_cnt,
-			   qmib->small_pkt_drop_byte_cnt,
-			   qmib->large_pkt_drop_cnt,
-			   qmib->large_pkt_drop_byte_cnt, (uint32_t) qmib);
+			   i, qmib_l.rx_pkt_cnt, qmib_l.rx_byte_cnt,
+			   qmib_l.tx_pkt_cnt, qmib_l.tx_byte_cnt,
+			   qmib_l.small_pkt_drop_cnt,
+			   qmib_l.small_pkt_drop_byte_cnt,
+			   qmib_l.large_pkt_drop_cnt,
+			   qmib_l.large_pkt_drop_byte_cnt, (uint32_t) qmib);
 	}
 
 	return len;
@@ -2800,7 +2798,7 @@ static ssize_t proc_write_qos(struct file *file, const char __user * buf,
 			p = (volatile unsigned long *) sb_addr_to_fpi_addr_convert((unsigned long)(__QOSQ_MIB_BASE +
 							       i * (sizeof (qosq_mib_t) / sizeof (uint32_t))));
 			qmib = (qosq_mib_t *) SOC_ACCESS_VRX218_ADDR(p, g_us_vrx218_dev-> membase);
-			memset((void *)qmib, 0, sizeof(*qmib));
+			{ qosq_mib_t z = {0}; dword_mem_write((void *)qmib, &z, sizeof(z)); }
 		}
 	}
 
@@ -2813,7 +2811,7 @@ static int proc_read_ps(struct seq_file *seq, void *v)
 	u32 base = (u32) g_cur_vrx218_dev->membase;
 	volatile struct psave_cfg *ps_cfg = PSAVE_CFG(base);
 
-	seq_printf(seq, "Power Saving: %s\n", ps_cfg->sleep_en == 1 ? "Enable" : "Disable");
+	seq_printf(seq, "Power Saving: %s\n", SB_FIELD_R(ps_cfg, sleep_en) == 1 ? "Enable" : "Disable");
 
 	return len;
 }
@@ -2837,9 +2835,9 @@ static ssize_t proc_write_ps(struct file *file, const char __user * buf,
 		return count;
 
 	if (strcasecmp(p, "disable") == 0) {
-		ps_cfg->sleep_en = 0;
+		SB_FIELD_W(ps_cfg, sleep_en, 0);
 	} else if (strcasecmp(p, "enable") == 0) {
-		ps_cfg->sleep_en = 1;
+		SB_FIELD_W(ps_cfg, sleep_en, 1);
 	}
 
 	return count;
@@ -2889,7 +2887,7 @@ static ssize_t proc_write_mem(struct file *file, const char __user * buf,
 					 || (*p2 >= 'A' && *p2 <= 'F')))
 					break;
 
-				*p++ = (u32) get_number(&p2, &len, 1);
+				IFX_REG_W32((u32) get_number(&p2, &len, 1), p++);
 			}
 	} else if (*p1 == 'r') {
 		ignore_space(&p2, &len);
@@ -2918,7 +2916,7 @@ static ssize_t proc_write_mem(struct file *file, const char __user * buf,
 						printk("         ");
 						sprintf(pch, "    ");
 					} else {
-						dword = *p;
+						dword = IFX_REG_R32(p);
 						printk(" %08X", (u32) dword);
 						for (k = 0; k < 4; k++) {
 							c = ((char *)&dword)[k];
@@ -2964,7 +2962,7 @@ static int proc_read_pp32(struct seq_file *seq, void *v)
 
 		seq_printf(seq, "===== pp32 core %d =====\n", pp32);
 
-		if ((*PP32_FREEZE(g_cur_vrx218_dev->membase) &
+		if ((IFX_REG_R32(PP32_FREEZE(g_cur_vrx218_dev->membase)) &
 		     ((1 << (pp32 << 4)))) != 0) {
 			sprintf(str, "freezed");
 			f_stopped = 1;
@@ -3072,10 +3070,10 @@ static int proc_read_pp32(struct seq_file *seq, void *v)
 			seq_printf(seq, "General Purpose Register (Context %d):\n", cur_context);
 			for (i = 0; i < 4; i++) {
 				for (j = 0; j < 4; j++)
-					seq_printf(seq, "   %2d: %08x", i + j * 4, *PP32_GP_CONTEXTi_REGn
+					seq_printf(seq, "   %2d: %08x", i + j * 4, IFX_REG_R32(PP32_GP_CONTEXTi_REGn
 						   (g_cur_vrx218_dev->membase,
 						    pp32, cur_context,
-						    i + j * 4));
+						    i + j * 4)));
 				seq_printf(seq, "\n");
 			}
 		}
@@ -3089,21 +3087,21 @@ static int proc_read_pp32(struct seq_file *seq, void *v)
 			   PP32_CTRL_OPT_STOP_ON_BREAKPOINT(g_cur_vrx218_dev->membase, pp32) ? stron : stroff);
 		seq_printf(seq, "breakpoint:\n");
 		seq_printf(seq, "     pc0: 0x%08x, %s\n",
-			   *PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0),
+			   IFX_REG_R32(PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0)),
 			   PP32_BRK_GRPi_PCn(g_cur_vrx218_dev->membase, pp32, 0, 0) ? "group 0" : "off");
-		seq_printf(seq, "     pc1: 0x%08x, %s\n", *PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1),
+		seq_printf(seq, "     pc1: 0x%08x, %s\n", IFX_REG_R32(PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1)),
 			   PP32_BRK_GRPi_PCn(g_cur_vrx218_dev->membase, pp32, 1, 1) ? "group 1" : "off");
 		seq_printf(seq, "  daddr0: 0x%08x, %s\n",
-			   *PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32, 0),
+			   IFX_REG_R32(PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32, 0)),
 			   PP32_BRK_GRPi_DATA_ADDRn(g_cur_vrx218_dev->membase, pp32, 0, 0) ? "group 0" : "off");
 		seq_printf(seq, "  daddr1: 0x%08x, %s\n",
-			   *PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32, 1),
+			   IFX_REG_R32(PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32, 1)),
 			   PP32_BRK_GRPi_DATA_ADDRn(g_cur_vrx218_dev->membase, pp32, 1, 1) ? "group 1" : "off");
 		seq_printf(seq, "  rdval0: 0x%08x\n",
-			   *PP32_BRK_DATA_VALUE_RD(g_cur_vrx218_dev->membase, pp32, 0));
-		seq_printf(seq, "  rdval1: 0x%08x\n", *PP32_BRK_DATA_VALUE_RD(g_cur_vrx218_dev->membase, pp32, 1));
-		seq_printf(seq, "  wrval0: 0x%08x\n", *PP32_BRK_DATA_VALUE_WR(g_cur_vrx218_dev->membase, pp32, 0));
-		seq_printf(seq, "  wrval1: 0x%08x\n", *PP32_BRK_DATA_VALUE_WR(g_cur_vrx218_dev->membase, pp32, 1));
+			   IFX_REG_R32(PP32_BRK_DATA_VALUE_RD(g_cur_vrx218_dev->membase, pp32, 0)));
+		seq_printf(seq, "  rdval1: 0x%08x\n", IFX_REG_R32(PP32_BRK_DATA_VALUE_RD(g_cur_vrx218_dev->membase, pp32, 1)));
+		seq_printf(seq, "  wrval0: 0x%08x\n", IFX_REG_R32(PP32_BRK_DATA_VALUE_WR(g_cur_vrx218_dev->membase, pp32, 0)));
+		seq_printf(seq, "  wrval1: 0x%08x\n", IFX_REG_R32(PP32_BRK_DATA_VALUE_WR(g_cur_vrx218_dev->membase, pp32, 1)));
 	}
 
 	return len;
@@ -3145,99 +3143,82 @@ static ssize_t proc_write_pp32(struct file *file, const char __user * buf,
 	}
 
 	if (strcasecmp(p, "restart") == 0)
-		*PP32_FREEZE(g_cur_vrx218_dev->membase) &= ~(1 << (pp32 << 4));
+		IFX_REG_W32(IFX_REG_R32(PP32_FREEZE(g_cur_vrx218_dev->membase)) & (~(1 << (pp32 << 4))), PP32_FREEZE(g_cur_vrx218_dev->membase));
 	else if (strcasecmp(p, "freeze") == 0)
-		*PP32_FREEZE(g_cur_vrx218_dev->membase) |= 1 << (pp32 << 4);
+		IFX_REG_W32(IFX_REG_R32(PP32_FREEZE(g_cur_vrx218_dev->membase)) | (1 << (pp32 << 4)), PP32_FREEZE(g_cur_vrx218_dev->membase));
 	else if (strcasecmp(p, "start") == 0)
-		*PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32) =
-		    PP32_CTRL_CMD_RESTART;
+		IFX_REG_W32(PP32_CTRL_CMD_RESTART, PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32));
 	else if (strcasecmp(p, "stop") == 0)
-		*PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32) =
-		    PP32_CTRL_CMD_STOP;
+		IFX_REG_W32(PP32_CTRL_CMD_STOP, PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32));
 	else if (strcasecmp(p, "step") == 0)
-		*PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32) =
-		    PP32_CTRL_CMD_STEP;
+		IFX_REG_W32(PP32_CTRL_CMD_STEP, PP32_CTRL_CMD(g_cur_vrx218_dev->membase, pp32));
 	else if (strncasecmp(p, "pc0 ", 4) == 0) {
 		p += 4;
 		rlen -= 4;
 		if (strcasecmp(p, "off") == 0) {
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) = PP32_BRK_GRPi_PCn_OFF(0, 0);
-			*PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 0) = PP32_BRK_CONTEXT_MASK_EN;
-			*PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0) = 0;
+			IFX_REG_W32(PP32_BRK_GRPi_PCn_OFF(0, 0), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN, PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 0));
+			IFX_REG_W32(0, PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0));
 		} else {
 			addr = get_number(&p, &rlen, 1);
-			*PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0) = addr;
-			*PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 0) =
-			    PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
+			IFX_REG_W32(addr, PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 0));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
 			    | PP32_BRK_CONTEXT_MASK(1) |
-			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3);
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_PCn_ON(0, 0);
+			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3), PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 0));
+			IFX_REG_W32(PP32_BRK_GRPi_PCn_ON(0, 0), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
 		}
 	} else if (strncasecmp(p, "pc1 ", 4) == 0) {
 		p += 4;
 		rlen -= 4;
 		if (strcasecmp(p, "off") == 0) {
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_PCn_OFF(1, 1);
-			*PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 1) =
-			    PP32_BRK_CONTEXT_MASK_EN;
-			*PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1) = 0;
+			IFX_REG_W32(PP32_BRK_GRPi_PCn_OFF(1, 1), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN, PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 1));
+			IFX_REG_W32(0, PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1));
 		} else {
 			addr = get_number(&p, &rlen, 1);
-			*PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1) = addr;
-			*PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 1) =
-			    PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
+			IFX_REG_W32(addr, PP32_BRK_PC(g_cur_vrx218_dev->membase, pp32, 1));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
 			    | PP32_BRK_CONTEXT_MASK(1) |
-			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3);
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_PCn_ON(1, 1);
+			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3), PP32_BRK_PC_MASK(g_cur_vrx218_dev->membase, pp32, 1));
+			IFX_REG_W32(PP32_BRK_GRPi_PCn_ON(1, 1), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
 		}
 	} else if (strncasecmp(p, "daddr0 ", 7) == 0) {
 		p += 7;
 		rlen -= 7;
 		if (strcasecmp(p, "off") == 0) {
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_DATA_ADDRn_OFF(0, 0);
-			*PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
-						 pp32, 0) =
-			    PP32_BRK_CONTEXT_MASK_EN;
-			*PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
-					    0) = 0;
+			IFX_REG_W32(PP32_BRK_GRPi_DATA_ADDRn_OFF(0, 0), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN, PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
+						 pp32, 0));
+			IFX_REG_W32(0, PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
+					    0));
 		} else {
 			addr = get_number(&p, &rlen, 1);
-			*PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
-					    0) = addr;
-			*PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
-						 pp32, 0) =
-			    PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
+			IFX_REG_W32(addr, PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
+					    0));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
 			    | PP32_BRK_CONTEXT_MASK(1) |
-			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3);
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_DATA_ADDRn_ON(0, 0);
+			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3), PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
+						 pp32, 0));
+			IFX_REG_W32(PP32_BRK_GRPi_DATA_ADDRn_ON(0, 0), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
 		}
 	} else if (strncasecmp(p, "daddr1 ", 7) == 0) {
 		p += 7;
 		rlen -= 7;
 		if (strcasecmp(p, "off") == 0) {
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_DATA_ADDRn_OFF(1, 1);
-			*PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
-						 pp32, 1) =
-			    PP32_BRK_CONTEXT_MASK_EN;
-			*PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
-					    1) = 0;
+			IFX_REG_W32(PP32_BRK_GRPi_DATA_ADDRn_OFF(1, 1), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN, PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
+						 pp32, 1));
+			IFX_REG_W32(0, PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
+					    1));
 		} else {
 			addr = get_number(&p, &rlen, 1);
-			*PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
-					    1) = addr;
-			*PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
-						 pp32, 1) =
-			    PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
+			IFX_REG_W32(addr, PP32_BRK_DATA_ADDR(g_cur_vrx218_dev->membase, pp32,
+					    1));
+			IFX_REG_W32(PP32_BRK_CONTEXT_MASK_EN | PP32_BRK_CONTEXT_MASK(0)
 			    | PP32_BRK_CONTEXT_MASK(1) |
-			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3);
-			*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32) =
-			    PP32_BRK_GRPi_DATA_ADDRn_ON(1, 1);
+			    PP32_BRK_CONTEXT_MASK(2) | PP32_BRK_CONTEXT_MASK(3), PP32_BRK_DATA_ADDR_MASK(g_cur_vrx218_dev->membase,
+						 pp32, 1));
+			IFX_REG_W32(PP32_BRK_GRPi_DATA_ADDRn_ON(1, 1), PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32));
 		}
 	} else {
 
@@ -3255,12 +3236,10 @@ static ssize_t proc_write_pp32(struct file *file, const char __user * buf,
 		printk("    help   - print this screen\n");
 	}
 
-	if (*PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32))
-		*PP32_CTRL_OPT(g_cur_vrx218_dev->membase, pp32) =
-		    PP32_CTRL_OPT_STOP_ON_BREAKPOINT_ON;
+	if (IFX_REG_R32(PP32_BRK_TRIG(g_cur_vrx218_dev->membase, pp32)))
+		IFX_REG_W32(PP32_CTRL_OPT_STOP_ON_BREAKPOINT_ON, PP32_CTRL_OPT(g_cur_vrx218_dev->membase, pp32));
 	else
-		*PP32_CTRL_OPT(g_cur_vrx218_dev->membase, pp32) =
-		    PP32_CTRL_OPT_STOP_ON_BREAKPOINT_OFF;
+		IFX_REG_W32(PP32_CTRL_OPT_STOP_ON_BREAKPOINT_OFF, PP32_CTRL_OPT(g_cur_vrx218_dev->membase, pp32));
 
 	return count;
 }
@@ -3281,22 +3260,22 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 	for (i = 0; i < 2; i++) {
 		if (i != 0)
 			seq_printf(seq, ", ");
-		seq_printf(seq, "%10u", *(wrx_bc_overdrop_cnt[i]) >= last_wrx_bc_overdrop_cnt[idx][i]
-			   ? *(wrx_bc_overdrop_cnt[i]) - last_wrx_bc_overdrop_cnt[idx][i] : *(wrx_bc_overdrop_cnt[i]) + ((unsigned int)(-1) - last_wrx_bc_overdrop_cnt [idx][i]));
+		seq_printf(seq, "%10u", IFX_REG_R32(wrx_bc_overdrop_cnt[i]) >= last_wrx_bc_overdrop_cnt[idx][i]
+			   ? IFX_REG_R32(wrx_bc_overdrop_cnt[i]) - last_wrx_bc_overdrop_cnt[idx][i] : IFX_REG_R32(wrx_bc_overdrop_cnt[i]) + ((unsigned int)(-1) - last_wrx_bc_overdrop_cnt [idx][i]));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "   wrx_bc_user_cw: ");
 	for (i = 0; i < 2; i++) {
 		if (i != 0)
 			seq_printf(seq, ", ");
-		seq_printf(seq, "%10u", *RECEIVE_NON_IDLE_CELL_CNT((i), base));
+		seq_printf(seq, "%10u", IFX_REG_R32(RECEIVE_NON_IDLE_CELL_CNT((i), base)));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "   wrx_bc_idle_cw: ");
 	for (i = 0; i < 2; i++) {
 		if (i != 0)
 			seq_printf(seq, ", ");
-		seq_printf(seq, "%10u", *RECEIVE_IDLE_CELL_CNT((i), base));
+		seq_printf(seq, "%10u", IFX_REG_R32(RECEIVE_IDLE_CELL_CNT((i), base)));
 	}
 	seq_printf(seq, "\n");
 
@@ -3306,16 +3285,16 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   *(wrx_total_pdu[i]) >= last_wrx_total_pdu[idx][i]
-			   ? *(wrx_total_pdu[i]) - last_wrx_total_pdu[idx][i]
-			   : *(wrx_total_pdu[i]) + ((unsigned int)(-1) - last_wrx_total_pdu[idx][i]));
+			   IFX_REG_R32(wrx_total_pdu[i]) >= last_wrx_total_pdu[idx][i]
+			   ? IFX_REG_R32(wrx_total_pdu[i]) - last_wrx_total_pdu[idx][i]
+			   : IFX_REG_R32(wrx_total_pdu[i]) + ((unsigned int)(-1) - last_wrx_total_pdu[idx][i]));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "  wrx_dropdes_pdu: ");
 	for (i = 0; i < 4; i++) {
 		if (i != 0)
 			seq_printf(seq, ", ");
-		seq_printf(seq, "%10u", WAN_RX_MIB_TABLE(i, base)->wrx_dropdes_pdu);
+		seq_printf(seq, "%10u", SB_FIELD_R(WAN_RX_MIB_TABLE(i, base), wrx_dropdes_pdu));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "  wrx_crc_err_pdu: ");
@@ -3323,9 +3302,9 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   *(wrx_cv_cw_cnt[i]) >= last_wrx_cv_cw_cnt[idx][i]
-			   ? *(wrx_cv_cw_cnt[i]) - last_wrx_cv_cw_cnt[idx][i]
-			   : *(wrx_cv_cw_cnt[i]) + ((unsigned int)(-1) - last_wrx_cv_cw_cnt[idx] [i]));
+			   IFX_REG_R32(wrx_cv_cw_cnt[i]) >= last_wrx_cv_cw_cnt[idx][i]
+			   ? IFX_REG_R32(wrx_cv_cw_cnt[i]) - last_wrx_cv_cw_cnt[idx][i]
+			   : IFX_REG_R32(wrx_cv_cw_cnt[i]) + ((unsigned int)(-1) - last_wrx_cv_cw_cnt[idx] [i]));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "  wrx_violated_cw: ");
@@ -3333,8 +3312,8 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   *(wrx_crc_err_pdu[i]) >= last_wrx_crc_error_total_pdu[idx][i] ? *(wrx_crc_err_pdu[i]) - last_wrx_crc_error_total_pdu[idx][i]
-			   : *(wrx_crc_err_pdu[i]) + ((unsigned int)(-1) - last_wrx_crc_error_total_pdu [idx][i]));
+			   IFX_REG_R32(wrx_crc_err_pdu[i]) >= last_wrx_crc_error_total_pdu[idx][i] ? IFX_REG_R32(wrx_crc_err_pdu[i]) - last_wrx_crc_error_total_pdu[idx][i]
+			   : IFX_REG_R32(wrx_crc_err_pdu[i]) + ((unsigned int)(-1) - last_wrx_crc_error_total_pdu [idx][i]));
 	}
 	seq_printf(seq, "\n");
 	seq_printf(seq, "  wrx_total_bytes: ");
@@ -3342,12 +3321,12 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   WAN_RX_MIB_TABLE(i, base)->wrx_total_bytes);
+			   SB_FIELD_R(WAN_RX_MIB_TABLE(i, base), wrx_total_bytes));
 	}
 	seq_printf(seq, "\n");
 
 	seq_printf(seq, "TX (Bearer Channels[0-1]):\n");
-	seq_printf(seq, "  total_tx_cw:     %10u, %10u\n", *TRANSMIT_CELL_CNT((0), base), *TRANSMIT_CELL_CNT((1), base));
+	seq_printf(seq, "  total_tx_cw:     %10u, %10u\n", IFX_REG_R32(TRANSMIT_CELL_CNT((0), base)), IFX_REG_R32(TRANSMIT_CELL_CNT((1), base)));
 
 	seq_printf(seq, "TX (Gamma Interfaces[0-3]):\n");
 	seq_printf(seq, "  tx_total_pdu:    ");
@@ -3355,8 +3334,8 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   WAN_TX_GIF_CFG(i, base)->deq_pkt_cnt >= last_wtx_total_pdu[idx][i] ? WAN_TX_GIF_CFG(i, base)->deq_pkt_cnt - last_wtx_total_pdu[idx][i]
-			   : WAN_TX_GIF_CFG(i, base)->deq_pkt_cnt + ((unsigned int)(-1) - last_wtx_total_pdu[idx][i]));
+			   SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_pkt_cnt) >= last_wtx_total_pdu[idx][i] ? SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_pkt_cnt) - last_wtx_total_pdu[idx][i]
+			   : SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_pkt_cnt) + ((unsigned int)(-1) - last_wtx_total_pdu[idx][i]));
 	}
 	seq_printf(seq, "\n");
 
@@ -3365,9 +3344,9 @@ static int proc_read_wanmib(struct seq_file *seq, void *v)
 		if (i != 0)
 			seq_printf(seq, ", ");
 		seq_printf(seq, "%10u",
-			   WAN_TX_GIF_CFG(i, base)->deq_byte_cnt >= last_wtx_total_bytes[idx][i]
-			   ? WAN_TX_GIF_CFG(i, base)->deq_byte_cnt - last_wtx_total_bytes[idx][i]
-			   : WAN_TX_GIF_CFG(i, base)->deq_byte_cnt + ((unsigned int)(-1) - last_wtx_total_bytes[idx][i]));
+			   SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_byte_cnt) >= last_wtx_total_bytes[idx][i]
+			   ? SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_byte_cnt) - last_wtx_total_bytes[idx][i]
+			   : SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_byte_cnt) + ((unsigned int)(-1) - last_wtx_total_bytes[idx][i]));
 	}
 	seq_printf(seq, "\n");
 
@@ -3400,17 +3379,17 @@ static ssize_t proc_write_wanmib(struct file *file, const char __user * buf,
 
 	if (strcasecmp(p, "clear") == 0 || strcasecmp(p, "clean") == 0) {
 		for (i = 0; i < 4; i++) {
-			last_wrx_total_pdu[idx][i] = *(wrx_total_pdu[i]);
-			last_wrx_crc_error_total_pdu[idx][i] = *(wrx_crc_err_pdu[i]);
-			last_wrx_cv_cw_cnt[idx][i] = *(wrx_cv_cw_cnt[i]);
-			last_wtx_total_pdu[idx][i] = WAN_TX_GIF_CFG(i, base)->deq_pkt_cnt;
-			last_wtx_total_bytes[idx][i] = WAN_TX_GIF_CFG(i, base)->deq_byte_cnt;
+			last_wrx_total_pdu[idx][i] = IFX_REG_R32(wrx_total_pdu[i]);
+			last_wrx_crc_error_total_pdu[idx][i] = IFX_REG_R32(wrx_crc_err_pdu[i]);
+			last_wrx_cv_cw_cnt[idx][i] = IFX_REG_R32(wrx_cv_cw_cnt[i]);
+			last_wtx_total_pdu[idx][i] = SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_pkt_cnt);
+			last_wtx_total_bytes[idx][i] = SB_FIELD_R(WAN_TX_GIF_CFG(i, base), deq_byte_cnt);
 
 			if (i < 2) {
-				last_wrx_bc_overdrop_cnt[idx][i] = *(wrx_bc_overdrop_cnt[i]);
-				*RECEIVE_NON_IDLE_CELL_CNT(i, base) = 0;
-				*RECEIVE_IDLE_CELL_CNT(i, base) = 0;
-				*TRANSMIT_CELL_CNT(i, base) = 0;
+				last_wrx_bc_overdrop_cnt[idx][i] = IFX_REG_R32(wrx_bc_overdrop_cnt[i]);
+				IFX_REG_W32(0, RECEIVE_NON_IDLE_CELL_CNT(i, base));
+				IFX_REG_W32(0, RECEIVE_IDLE_CELL_CNT(i, base));
+				IFX_REG_W32(0, TRANSMIT_CELL_CNT(i, base));
 			}
 			memset((void *)WAN_RX_MIB_TABLE(i, base), 0,
 			       sizeof(*WAN_RX_MIB_TABLE(i, base)));
@@ -3526,29 +3505,29 @@ static int proc_read_bonding(struct seq_file *seq, void *v)
 	seq_printf(seq,
 		   "Cross Pci Debug Info --- Read                  Write \n");
 	seq_printf(seq, "    min clock cycle:     %-20u, %u\n",
-		   *SOC_ACCESS_VRX218_SB(__READ_MIN_CYCLES, base),
-		   *SOC_ACCESS_VRX218_SB(__WRITE_MIN_CYCLES, base));
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__READ_MIN_CYCLES, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__WRITE_MIN_CYCLES, base)));
 	seq_printf(seq, "    max clock cycle:     %-20u, %u\n",
-		   *SOC_ACCESS_VRX218_SB(__READ_MAX_CYCLES, base),
-		   *SOC_ACCESS_VRX218_SB(__WRITE_MAX_CYCLES, base));
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__READ_MAX_CYCLES, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__WRITE_MAX_CYCLES, base)));
 	seq_printf(seq, "   total access num:     %-20u, %u\n",
-		   *SOC_ACCESS_VRX218_SB(__READ_NUM, base),
-		   *SOC_ACCESS_VRX218_SB(__WRITE_NUM, base));
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__READ_NUM, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__WRITE_NUM, base)));
 	seq_printf(seq, "     total_cycle_lo:     %-20u, %u\n",
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base),
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base));
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base)));
 	seq_printf(seq, " *total_lo/acc_num*:     %-20u, %u\n",
-		   *SOC_ACCESS_VRX218_SB(__READ_NUM,
-					 base) ?
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base) / *SOC_ACCESS_VRX218_SB(__READ_NUM, base) : 0,
-		   *SOC_ACCESS_VRX218_SB(__WRITE_NUM, base) ?
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base) /
-		   *SOC_ACCESS_VRX218_SB(__WRITE_NUM, base) : 0);
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__READ_NUM,
+					 base)) ?
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base)) / IFX_REG_R32(SOC_ACCESS_VRX218_SB(__READ_NUM, base)) : 0,
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__WRITE_NUM, base)) ?
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base)) /
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__WRITE_NUM, base)) : 0);
 	seq_printf(seq, "  total cycle_hi_lo:     0x%08x%08x,   0x%08x%08x\n",
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_HI, base),
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base),
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_HI, base),
-		   *SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base));
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_HI, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_READ_CYCLES_LO, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_HI, base)),
+		   IFX_REG_R32(SOC_ACCESS_VRX218_SB(__TOTAL_WRITE_CYCLES_LO, base)));
 
 	return len;
 }
@@ -3562,34 +3541,33 @@ static int proc_read_bndmib(struct seq_file *seq, void *v)
 	seq_printf(seq, "US_BONDING_GIF_MIB:\n");
 	for (i = 0; i < VRX218_GIF_NUM; i++) {
 		seq_printf(seq, "   Gif[%d]:   %-u\n",
-			   i, *US_BOND_GIF_MIB(i, g_us_vrx218_dev->membase));
+			   i, IFX_REG_R32(US_BOND_GIF_MIB(i, g_us_vrx218_dev->membase)));
 	}
 
 	base = (unsigned int)g_ds_vrx218_dev->membase;
 	for (i = 0; i < VRX218_GIF_NUM; i++) {
 		seq_printf(seq, "DS_BONDING_GIF_MIB[%d]:\n", i);
 		seq_printf(seq, "       Total_rx_frag_cnt:      %10u      Total_rx_byte_cnt: %10u    Overflow_frag_cnt: %10u  Overflow_byte_cnt: %10u\n",
-			   DS_BOND_GIF_MIB(i, base)->total_rx_frag_cnt,
-			   DS_BOND_GIF_MIB(i, base)->total_rx_byte_cnt,
-			   DS_BOND_GIF_MIB(i, base)->overflow_frag_cnt,
-			   DS_BOND_GIF_MIB(i, base)->overflow_byte_cnt);
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), total_rx_frag_cnt),
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), total_rx_byte_cnt),
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), overflow_frag_cnt),
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), overflow_byte_cnt));
 		seq_printf(seq, "       Out_of_range_frag_cnt:  %10u      Missing_frag_cnt:  %10u    Timeout_frag_cnt:  %10u\n\n",
-			   DS_BOND_GIF_MIB(i, base)->out_of_range_frag_cnt,
-			   DS_BOND_GIF_MIB(i, base)->missing_frag_cnt,
-			   DS_BOND_GIF_MIB(i, base)->timeout_frag_cnt);
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), out_of_range_frag_cnt),
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), missing_frag_cnt),
+			   SB_FIELD_R(DS_BOND_GIF_MIB(i, base), timeout_frag_cnt));
 	}
 
 	for (i = 0; i < 4; i++) {
 		seq_printf(seq, "DS_BG_MIB[%d]:\n", i);
 		seq_printf(seq, "     conform_pkt_cnt:   %10u    conform_frag_cnt:  %10u   conform_byte_cnt: %10u   no_sop_pkt_cnt:    %10u   no_sop_frag_cnt:   %10u\n",
-			   DS_BG_MIB(i, base)->conform_pkt_cnt, DS_BG_MIB(i, base)-> conform_frag_cnt, DS_BG_MIB(i,
-						       base)->conform_byte_cnt, DS_BG_MIB(i, base)->no_sop_pkt_cnt, DS_BG_MIB(i, base)-> no_sop_frag_cnt);
+			   SB_FIELD_R(DS_BG_MIB(i, base), conform_pkt_cnt), SB_FIELD_R(DS_BG_MIB(i, base), conform_frag_cnt), SB_FIELD_R(DS_BG_MIB(i, base), conform_byte_cnt), SB_FIELD_R(DS_BG_MIB(i, base), no_sop_pkt_cnt), SB_FIELD_R(DS_BG_MIB(i, base), no_sop_frag_cnt));
 		seq_printf(seq, "     no_sop_byte_cnt:   %10u    no_eop_pkt_cnt:    %10u   no_eop_frag_cnt:  %10u   no_eop_byte_cnt:   %10u   oversize_pkt_cnt:  %10u\n",
-			   DS_BG_MIB(i, base)->no_sop_byte_cnt, DS_BG_MIB(i, base)-> no_eop_pkt_cnt, DS_BG_MIB(i, base)->no_eop_frag_cnt,
-			   DS_BG_MIB(i, base)->no_eop_byte_cnt, DS_BG_MIB(i, base)-> oversize_pkt_cnt);
+			   SB_FIELD_R(DS_BG_MIB(i, base), no_sop_byte_cnt), SB_FIELD_R(DS_BG_MIB(i, base), no_eop_pkt_cnt), SB_FIELD_R(DS_BG_MIB(i, base), no_eop_frag_cnt),
+			   SB_FIELD_R(DS_BG_MIB(i, base), no_eop_byte_cnt), SB_FIELD_R(DS_BG_MIB(i, base), oversize_pkt_cnt));
 		seq_printf(seq, "     oversize_frag_cnt: %10u    oversize_byte_cnt: %10u   noncosec_pkt_cnt: %10u   noncosec_frag_cnt: %10u   noncosec_byte_cnt: %10u\n\n",
-			   DS_BG_MIB(i, base)->oversize_frag_cnt, DS_BG_MIB(i, base)->oversize_byte_cnt, DS_BG_MIB(i, base)->noncosec_pkt_cnt,
-			   DS_BG_MIB(i, base)->noncosec_frag_cnt, DS_BG_MIB(i, base)->noncosec_byte_cnt);
+			   SB_FIELD_R(DS_BG_MIB(i, base), oversize_frag_cnt), SB_FIELD_R(DS_BG_MIB(i, base), oversize_byte_cnt), SB_FIELD_R(DS_BG_MIB(i, base), noncosec_pkt_cnt),
+			   SB_FIELD_R(DS_BG_MIB(i, base), noncosec_frag_cnt), SB_FIELD_R(DS_BG_MIB(i, base), noncosec_byte_cnt));
 	}
 
 	return len;

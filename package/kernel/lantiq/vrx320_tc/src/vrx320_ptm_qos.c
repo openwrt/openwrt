@@ -158,7 +158,7 @@ static struct bitrate_2_t_kbps bitrate_2_t_kbps_table[]={
 
 static inline int32_t cgu_get_pp32_clock(void)
 {
-    if ( (*CGU_CLKFSR(g_us_vrx218_dev->membase) & 0x00070000) == 0x00010000 )
+    if ( (IFX_REG_R32(CGU_CLKFSR(g_us_vrx218_dev->membase)) & 0x00070000) == 0x00010000 )
         return 432000000;
     else
         return 288000000;
@@ -166,7 +166,7 @@ static inline int32_t cgu_get_pp32_clock(void)
 
 static int32_t get_basic_time_tick(void)
 {
-    return QOS_CFG->time_tick / (cgu_get_pp32_clock() /1000000);
+    return SB_FIELD_R(QOS_CFG, time_tick) / (cgu_get_pp32_clock() /1000000);
 }
 
 static inline uint32_t set_qos_port_id(void)
@@ -189,7 +189,7 @@ static int32_t get_qos_qnum( uint32_t portid, uint32_t flag)
         return 0;
 		}
 
-    return QOS_CFG->qosq_num;
+    return SB_FIELD_R(QOS_CFG, qosq_num);
 }
 
 static int32_t get_qos_status( PPA_QOS_STATUS *stat)
@@ -209,10 +209,10 @@ static int32_t get_qos_status( PPA_QOS_STATUS *stat)
     }
 
     stat->eth1_qss = tx_qos_cfg.qos_en;                     //tx_qos_cfg.eth1_qss;
-    stat->wfq_en = WFQ_CFG->wfq_reload_enable_map;          //tx_qos_cfg.wfq_en;
-    stat->shape_en = SHAPING_CFG->qosq_shaper_enable_map;   //tx_qos_cfg.shape_en;
+    stat->wfq_en = SB_FIELD_R(WFQ_CFG, wfq_reload_enable_map);          //tx_qos_cfg.wfq_en;
+    stat->shape_en = SB_FIELD_R(SHAPING_CFG, qosq_shaper_enable_map);   //tx_qos_cfg.shape_en;
     stat->time_tick= tx_qos_cfg.time_tick;
-    stat->overhd_bytes = OUTQ_QOS_CFG_CTXT(0)->overhd_bytes;//tx_qos_cfg.overhd_bytes;
+    stat->overhd_bytes = SB_FIELD_R(OUTQ_QOS_CFG_CTXT(0), overhd_bytes);//tx_qos_cfg.overhd_bytes;
     stat->eth1_eg_qnum = tx_qos_cfg.qosq_num;
     stat->tx_qos_cfg_addr = (uint32_t )QOS_CFG;
 
@@ -348,7 +348,7 @@ static int32_t get_qos_mib(uint32_t portid, uint32_t queueid, PPA_QOS_MIB *mib, 
     if ( qos_queue_portid != portid )
         return PPA_FAILURE;
 
-    if ( queueid >= QOS_CFG->qosq_num )
+    if ( queueid >= SB_FIELD_R(QOS_CFG, qosq_num) )
         return PPA_FAILURE;
 
     {
@@ -419,27 +419,27 @@ static int32_t set_ctrl_qos_rate( uint32_t portid, uint32_t enable, uint32_t fla
 
     if ( enable )
     {
-        SHAPING_CFG->qosq_shaper_enable_map = (1 << QOS_CFG->qosq_num) - 1;
-        SHAPING_CFG->outq_shaper_enable_map = 1; // Only enable outq 0
-        QOS_CFG->qos_en = 1;
+        SB_FIELD_W(SHAPING_CFG, qosq_shaper_enable_map, (1 << SB_FIELD_R(QOS_CFG, qosq_num)) - 1);
+        SB_FIELD_W(SHAPING_CFG, outq_shaper_enable_map, 1); // Only enable outq 0
+        SB_FIELD_W(QOS_CFG, qos_en, 1);
         for ( i = 0; i < 4; i++ )
-            if ( OUTQ_QOS_CFG_CTXT(i)->qmap )
+            if ( SB_FIELD_R(OUTQ_QOS_CFG_CTXT(i), qmap) )
             {
-                OUTQ_QOS_CFG_CTXT(i)->qos_en = 1;
-                OUTQ_QOS_CFG_CTXT(i)->shape_en = 1;
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), qos_en, 1);
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), shape_en, 1);
             }
     }
     else
     {
-        SHAPING_CFG->qosq_shaper_enable_map = 0x0000;
-        SHAPING_CFG->outq_shaper_enable_map = 0;
+        SB_FIELD_W(SHAPING_CFG, qosq_shaper_enable_map, 0x0000);
+        SB_FIELD_W(SHAPING_CFG, outq_shaper_enable_map, 0);
         for ( i = 0; i < 4; i++ )
-            OUTQ_QOS_CFG_CTXT(i)->shape_en = 0;
-        if ( WFQ_CFG->wfq_reload_enable_map == 0 )
+            SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), shape_en, 0);
+        if ( SB_FIELD_R(WFQ_CFG, wfq_reload_enable_map) == 0 )
         {
-            QOS_CFG->qos_en = 0;
+            SB_FIELD_W(QOS_CFG, qos_en, 0);
             for ( i = 0; i < 4; i++ )
-                OUTQ_QOS_CFG_CTXT(i)->qos_en = 0;
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), qos_en, 0);
         }
     }
 #endif
@@ -465,8 +465,8 @@ static int32_t get_ctrl_qos_rate( uint32_t portid, uint32_t *enable, uint32_t fl
 
     if ( enable )
     {
-//        if ( QOS_CFG->shape_en )
-        if ( SHAPING_CFG->qosq_shaper_enable_map )
+//        if ( SB_FIELD_R(QOS_CFG, shape_en) )
+        if ( SB_FIELD_R(SHAPING_CFG, qosq_shaper_enable_map) )
             *enable = 1;
         else
             *enable =0;
@@ -498,7 +498,7 @@ static int32_t set_qos_rate( uint32_t portid, uint32_t queueid, uint32_t rate, u
     if ( qos_queue_portid!= portid )
         return PPA_FAILURE;
 
-    if ( queueid >= QOS_CFG->qosq_num )  //regard it as port based rate shaping
+    if ( queueid >= SB_FIELD_R(QOS_CFG, qosq_num) )  //regard it as port based rate shaping
     {
         if( qos_queue_portid == PPA_WAN_QOS_PTM0){//ptm_wan_port;
             qos_portid = ~ queueid;
@@ -572,7 +572,7 @@ static int32_t get_qos_rate( uint32_t portid, uint32_t queueid, uint32_t *rate, 
     if ( qos_queue_portid != portid )
         return PPA_FAILURE;
 
-    if ( queueid >= QOS_CFG->qosq_num )
+    if ( queueid >= SB_FIELD_R(QOS_CFG, qosq_num) )
     {
         if( qos_queue_portid == PPA_WAN_QOS_PTM0) {
             queueid = ~queueid;
@@ -693,13 +693,13 @@ static int32_t set_ctrl_qos_wfq( uint32_t portid, uint32_t enable, uint32_t flag
 
     if ( enable )
     {
-        //WFQ_CFG->wfq_reload_enable_map = (1 << QOS_CFG->qosq_num) - 1;
-        QOS_CFG->qos_en = 1;
+        //SB_FIELD_W(WFQ_CFG, wfq_reload_enable_map, (1 << SB_FIELD_R(QOS_CFG, qosq_num)) - 1);
+        SB_FIELD_W(QOS_CFG, qos_en, 1);
         for ( i = 0; i < 4; i++ )
-            if ( OUTQ_QOS_CFG_CTXT(i)->qmap )
+            if ( SB_FIELD_R(OUTQ_QOS_CFG_CTXT(i), qmap) )
             {
-                OUTQ_QOS_CFG_CTXT(i)->qos_en = 1;
-                OUTQ_QOS_CFG_CTXT(i)->wfq_en = 1;
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), qos_en, 1);
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), wfq_en, 1);
             }
 
         if ( flag != 0 )
@@ -709,14 +709,14 @@ static int32_t set_ctrl_qos_wfq( uint32_t portid, uint32_t enable, uint32_t flag
     }
     else
     {
-        WFQ_CFG->wfq_reload_enable_map = 0x0000;
+        SB_FIELD_W(WFQ_CFG, wfq_reload_enable_map, 0x0000);
         for ( i = 0; i < 4; i++ )
-            OUTQ_QOS_CFG_CTXT(i)->wfq_en = 0;
-        if ( SHAPING_CFG->qosq_shaper_enable_map == 0 )
+            SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), wfq_en, 0);
+        if ( SB_FIELD_R(SHAPING_CFG, qosq_shaper_enable_map) == 0 )
         {
-            QOS_CFG->qos_en = 0;
+            SB_FIELD_W(QOS_CFG, qos_en, 0);
             for ( i = 0; i < 4; i++ )
-                OUTQ_QOS_CFG_CTXT(i)->qos_en = 0;
+                SB_FIELD_W(OUTQ_QOS_CFG_CTXT(i), qos_en, 0);
         }
     }
 #endif
@@ -741,8 +741,8 @@ static int32_t get_ctrl_qos_wfq( uint32_t portid, uint32_t *enable, uint32_t fla
         return PPA_FAILURE;
     if ( enable )
     {
-//        if ( QOS_CFG->wfq_en )
-        if ( WFQ_CFG->wfq_reload_enable_map )
+//        if ( SB_FIELD_R(QOS_CFG, wfq_en) )
+        if ( SB_FIELD_R(WFQ_CFG, wfq_reload_enable_map) )
             *enable = 1;
         else
             *enable =0;
@@ -768,7 +768,7 @@ static int32_t set_qos_wfq( uint32_t portid, uint32_t queueid, uint32_t weight_l
 
     if ( qos_queue_portid != portid )
         return PPA_FAILURE;
-    if ( queueid >= QOS_CFG->qosq_num )
+    if ( queueid >= SB_FIELD_R(QOS_CFG, qosq_num) )
         return PPA_FAILURE;
 
     qos_cfg = *WTX_EG_Q_SHAPING_CFG(queueid);
@@ -787,11 +787,11 @@ static int32_t set_qos_wfq( uint32_t portid, uint32_t queueid, uint32_t weight_l
 						
 
     *WTX_EG_Q_SHAPING_CFG(queueid) = qos_cfg;
-    WFQ_CFG->wfq_force_reload_map |= 1 << queueid;
+    SB_FIELD_W(WFQ_CFG, wfq_force_reload_map, SB_FIELD_R(WFQ_CFG, wfq_force_reload_map) | (1 << queueid));
     if( weight_level < 100 ) { // WFQ
-        WFQ_CFG->wfq_reload_enable_map |= 1 << queueid;
+        SB_FIELD_W(WFQ_CFG, wfq_reload_enable_map, SB_FIELD_R(WFQ_CFG, wfq_reload_enable_map) | (1 << queueid));
     }else{ //strict priority
-        WFQ_CFG->wfq_reload_enable_map &= ~(1 << queueid);
+        SB_FIELD_W(WFQ_CFG, wfq_reload_enable_map, SB_FIELD_R(WFQ_CFG, wfq_reload_enable_map) & (~(1 << queueid)));
     }
     return PPA_SUCCESS;
 }
@@ -814,7 +814,7 @@ static int32_t get_qos_wfq( uint32_t portid, uint32_t queueid, uint32_t *weight_
 
     if ( qos_queue_portid != portid )
         return PPA_FAILURE;
-    if ( queueid >= QOS_CFG->qosq_num )
+    if ( queueid >= SB_FIELD_R(QOS_CFG, qosq_num) )
         return PPA_FAILURE;
     if ( !weight_level )
         return PPA_FAILURE;
