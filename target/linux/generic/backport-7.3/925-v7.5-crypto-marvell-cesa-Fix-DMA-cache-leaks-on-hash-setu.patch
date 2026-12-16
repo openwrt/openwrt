@@ -1,0 +1,39 @@
+From 23073a888ba1cea46d025443a946ad19115540f4 Mon Sep 17 00:00:00 2001
+From: Haoxiang Li <haoxiang_li2024@163.com>
+Date: Wed, 18 Nov 2026 15:56:34 +0800
+Subject: [PATCH] crypto: marvell/cesa - Fix DMA cache leaks on hash setup
+ errors
+
+The hash DMA initialization error path frees TDMA descriptors and unmaps
+the source scatterlist, but leaves the DMA cache allocated.
+
+Use the full DMA cleanup helper on this path. Clear the cache pointer
+after freeing it to prevent stale-pointer reuse on subsequent requests.
+
+Fixes: 7850c91b175d ("crypto: marvell/cesa - fix memory leak")
+Signed-off-by: Haoxiang Li <haoxiang_li2024@163.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ drivers/crypto/marvell/cesa/hash.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/marvell/cesa/hash.c
++++ b/drivers/crypto/marvell/cesa/hash.c
+@@ -65,6 +65,7 @@ mv_cesa_ahash_dma_free_cache(struct mv_c
+ 
+ 	dma_pool_free(cesa_dev->dma->cache_pool, req->cache,
+ 		      req->cache_dma);
++	req->cache = NULL;
+ }
+ 
+ static int mv_cesa_ahash_dma_alloc_padding(struct mv_cesa_ahash_dma_req *req,
+@@ -747,8 +748,7 @@ static int mv_cesa_ahash_dma_req_init(st
+ 	return 0;
+ 
+ err_free_tdma:
+-	mv_cesa_dma_cleanup(basereq);
+-	dma_unmap_sg(cesa_dev->dev, req->src, creq->src_nents, DMA_TO_DEVICE);
++	mv_cesa_ahash_dma_cleanup(req);
+ 
+ err:
+ 	mv_cesa_ahash_last_cleanup(req);
