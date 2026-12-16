@@ -350,6 +350,11 @@ void otto_mac_phylink_get_caps(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	unsigned long caps = priv->r->mac_capabilities;
 
+	/* The RTL833x are Fast Ethernet chips: only ports 24..27 can do gigabit */
+	if (priv->family_id == RTL8380_FAMILY_ID && soc_is_rtl833x() &&
+	    port < RTL833X_FE_PORTS)
+		caps &= ~(MAC_1000 | MAC_2500FD | MAC_5000FD | MAC_10000FD);
+
 	/* TODO: This needs to take into account the MAC to SERDES mapping */
 	config->mac_capabilities = caps;
 	if (caps & MAC_100)
