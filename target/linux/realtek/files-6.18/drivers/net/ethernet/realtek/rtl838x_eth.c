@@ -764,6 +764,24 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 	return 0;
 }
 
+static void rteth_93xx_map_cpu_queues(struct rteth_ctrl *ctrl, int q8_reg, int q12_reg)
+{
+	u64 q12 = 0;
+	u32 q8 = 0;
+
+	/* Queue n of the CPU tag is queue n of the port: 3 bits per entry for
+	 * ports with 8 queues, 4 bits per entry for ports with 12
+	 */
+	for (int q = 0; q < 12; q++) {
+		if (q < 8)
+			q8 |= q << (q * 3);
+		q12 |= (u64)q << (q * 4);
+	}
+	regmap_write(ctrl->map, q8_reg, q8);
+	regmap_write(ctrl->map, q12_reg, lower_32_bits(q12));
+	regmap_write(ctrl->map, q12_reg + 4, upper_32_bits(q12));
+}
+
 static void rteth_838x_hw_init(struct rteth_ctrl *ctrl)
 {
 	/* Trap IGMP/MLD traffic to CPU-Port */
@@ -782,9 +800,6 @@ static void rteth_839x_hw_init(struct rteth_ctrl *ctrl)
 
 static void rteth_930x_hw_init(struct rteth_ctrl *ctrl)
 {
-	u64 q12 = 0;
-	u32 q8 = 0;
-
 	/* Trap IGMP and MLD to the CPU (IGMP_ACT = MLD_ACT = 1) in every VLAN
 	 * whose group mask selects them
 	 */
@@ -792,17 +807,8 @@ static void rteth_930x_hw_init(struct rteth_ctrl *ctrl)
 	/* Flush learned FDB entries on link down of a port */
 	regmap_set_bits(ctrl->map, RTETH_930X_L2_CTRL, BIT(7));
 
-	/* Queue n of the CPU tag is queue n of the port: 3 bits per entry for
-	 * ports with 8 queues, 4 bits per entry for ports with 12
-	 */
-	for (int q = 0; q < 12; q++) {
-		if (q < 8)
-			q8 |= q << (q * 3);
-		q12 |= (u64)q << (q * 4);
-	}
-	regmap_write(ctrl->map, RTETH_930X_QM_CPUQID2QID_CTRL, q8);
-	regmap_write(ctrl->map, RTETH_930X_QM_CPUQID2XGQID_CTRL, lower_32_bits(q12));
-	regmap_write(ctrl->map, RTETH_930X_QM_CPUQID2XGQID_CTRL + 4, upper_32_bits(q12));
+	rteth_93xx_map_cpu_queues(ctrl, RTETH_930X_QM_CPUQID2QID_CTRL,
+				  RTETH_930X_QM_CPUQID2XGQID_CTRL);
 }
 
 static void rteth_931x_hw_init(struct rteth_ctrl *ctrl)
@@ -813,6 +819,9 @@ static void rteth_931x_hw_init(struct rteth_ctrl *ctrl)
 	regmap_write(ctrl->map, RTETH_931X_VLAN_APP_PKT_CTRL, 0x9);
 	/* Set PCIE_PWR_DOWN */
 	regmap_set_bits(ctrl->map, RTETH_931X_PS_SOC_CTRL, BIT(1));
+
+	rteth_93xx_map_cpu_queues(ctrl, RTETH_931X_QM_CPUQID2QID_CTRL,
+				  RTETH_931X_QM_CPUQID2XGQID_CTRL);
 }
 
 static void rteth_enable_napi(struct rteth_ctrl *ctrl)
@@ -1690,6 +1699,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_931X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_931X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_931X_RST_GLB_CTRL,
+	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_931X_MAC_L2_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
