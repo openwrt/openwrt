@@ -1,0 +1,35 @@
+From f523d3ccd581a31810daabc3f0a3600f77705758 Mon Sep 17 00:00:00 2001
+From: Haoxiang Li <haoxiang_li2024@163.com>
+Date: Wed, 18 Nov 2026 15:56:36 +0800
+Subject: [PATCH] crypto: marvell/cesa - Free hash padding when queueing fails
+
+A final hash request rejected by the queue runs generic request cleanup,
+which releases the DMA cache and TDMA descriptors but leaves padding
+allocated. The request will not reach completion cleanup after rejection.
+
+Release padding before generic cleanup, while the TDMA chain still
+identifies the request as a DMA request. Keep resources allocated for
+requests accepted normally or as backlog.
+
+Fixes: db509a45339f ("crypto: marvell/cesa - add TDMA support")
+Signed-off-by: Haoxiang Li <haoxiang_li2024@163.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ drivers/crypto/marvell/cesa/hash.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/marvell/cesa/hash.c
++++ b/drivers/crypto/marvell/cesa/hash.c
+@@ -796,8 +796,11 @@ static int mv_cesa_ahash_queue_req(struc
+ 
+ 	ret = mv_cesa_queue_req(&req->base, &creq->base);
+ 
+-	if (mv_cesa_req_needs_cleanup(&req->base, ret))
++	if (mv_cesa_req_needs_cleanup(&req->base, ret)) {
++		if (creq->last_req)
++			mv_cesa_ahash_last_cleanup(req);
+ 		mv_cesa_ahash_cleanup(req);
++	}
+ 
+ 	return ret;
+ }
