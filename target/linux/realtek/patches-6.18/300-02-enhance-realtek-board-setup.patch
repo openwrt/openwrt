@@ -348,7 +348,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +378,78 @@ static __init const void *realtek_fixup_
+@@ -68,12 +378,80 @@ static __init const void *realtek_fixup_
  
  }
  
@@ -398,6 +398,8 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +
  static const struct of_device_id realtek_of_match[] __initconst = {
 -	{ .compatible = "realtek,rtl9302-soc" },
++	{ .compatible = "realtek,rtl8330-soc", .data = &rtl838x_soc },
++	{ .compatible = "realtek,rtl8332-soc", .data = &rtl838x_soc },
 +	{ .compatible = "realtek,rtl8380-soc", .data = &rtl838x_soc },
 +	{ .compatible = "realtek,rtl8381-soc", .data = &rtl838x_soc },
 +	{ .compatible = "realtek,rtl8382-soc", .data = &rtl838x_soc },

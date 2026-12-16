@@ -43,6 +43,14 @@
 #define RTL9310_FAMILY_ID		(0x9310)
 #define RTL9607_FAMILY_ID		(0x9607)
 
+/*
+ * The RTL833x (RTL8330/RTL8332) are the Fast Ethernet members of the RTL838x
+ * family. They share the RTL8380 family ID, but their ports 0..23 have 10/100
+ * internal PHYs. Only ports 24..27 are gigabit capable.
+ */
+#define RTL833X_SUBFAMILY_ID		(0x8330)
+#define RTL833X_FE_PORTS		24
+
 /* Basic SoC Features */
 #define RTL838X_CPU_PORT		28
 #define RTL839X_CPU_PORT		52
@@ -62,5 +70,12 @@ struct rtl83xx_soc_info {
 	int cpu_port;
 	int memory_size;
 };
+
+extern struct rtl83xx_soc_info soc_info;
+
+static inline bool soc_is_rtl833x(void)
+{
+	return (soc_info.id & 0xfff0) == RTL833X_SUBFAMILY_ID;
+}
 
 #endif /* _MACH_RTL838X_H_ */
