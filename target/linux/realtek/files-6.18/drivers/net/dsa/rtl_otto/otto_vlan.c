@@ -146,7 +146,7 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 /* Bring the hardware in line with the PVID and the bridge state of the port */
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 {
-	priv->r->vlan_port_pvid_set(priv, port, priv->ports[port].pvid);
+	priv->r->vlan_port_pvid_set(priv, port, priv->ports[port].pvid, false);
 	otto_vlan_port_untagged_set(priv, port);
 }
 
@@ -299,18 +299,22 @@ void otto_vlan_838x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 }
 
 /* RTL838x, RTL839x and RTL930x place each PVID above its two mode bits.
- * Clear both modes to apply the PVID to untagged and priority-tagged frames.
+ * The PVID applies to untagged and priority-tagged frames, or to all of them.
  */
-static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid)
+static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid, bool all_frames)
 {
-	u32 val = FIELD_PREP(GENMASK(13, 2), pvid) | FIELD_PREP(GENMASK(27, 16), pvid);
+	u32 mode = all_frames ? PBVLAN_MODE_ALL_PKT : PBVLAN_MODE_UNTAG_AND_PRITAG;
+	u32 val = FIELD_PREP(GENMASK(1, 0), mode) | FIELD_PREP(GENMASK(13, 2), pvid) |
+		  FIELD_PREP(GENMASK(15, 14), mode) | FIELD_PREP(GENMASK(27, 16), pvid);
 
 	regmap_write_bits(priv->map, reg, GENMASK(27, 0), val);
 }
 
-void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid)
+void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+				  bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid);
+	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+			      all_frames);
 }
 
 void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
@@ -490,9 +494,11 @@ void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 					     RTL839X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
-void otto_vlan_839x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid)
+void otto_vlan_839x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+				  bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL839X_VLAN_PORT_PB_VLAN + (port << 2), pvid);
+	otto_vlan_pb_vlan_set(priv, RTL839X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+			      all_frames);
 }
 
 void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
@@ -722,9 +728,11 @@ void otto_vlan_930x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 					     RTL930X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
-void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid)
+void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+				  bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL930X_VLAN_PORT_PB_VLAN + (port << 2), pvid);
+	otto_vlan_pb_vlan_set(priv, RTL930X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+			      all_frames);
 }
 
 /* RTL931x VLAN operations */
@@ -880,10 +888,13 @@ void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 					     RTL931X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
-void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid)
+void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+				  bool all_frames)
 {
 	/* RTL931x places the two mode bits above each PVID. */
-	u32 val = FIELD_PREP(GENMASK(11, 0), pvid) | FIELD_PREP(GENMASK(25, 14), pvid);
+	u32 mode = all_frames ? PBVLAN_MODE_ALL_PKT : PBVLAN_MODE_UNTAG_AND_PRITAG;
+	u32 val = FIELD_PREP(GENMASK(11, 0), pvid) | FIELD_PREP(GENMASK(13, 12), mode) |
+		  FIELD_PREP(GENMASK(25, 14), pvid) | FIELD_PREP(GENMASK(27, 26), mode);
 
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_IGR_CTRL + (port << 2),
 			  GENMASK(27, 0), val);
