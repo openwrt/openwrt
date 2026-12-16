@@ -1,0 +1,33 @@
+From e3e30b405e0ba8daf36aef343460d6eae1c6817c Mon Sep 17 00:00:00 2001
+From: Haoxiang Li <haoxiang_li2024@163.com>
+Date: Wed, 18 Nov 2026 15:56:35 +0800
+Subject: [PATCH] crypto: marvell/cesa - Fix padding cleanup on hash setup
+ errors
+
+The hash DMA initialization error path clears the TDMA chain before
+calling mv_cesa_ahash_last_cleanup(). The empty chain makes the request
+appear to be a non-DMA request, so padding is not released. This also
+happens if the first TDMA descriptor allocation fails after padding has
+been allocated.
+
+Call the DMA-specific padding cleanup helper directly, since this is
+already known to be the DMA initialization path.
+
+Fixes: 53da740fed30 ("crypto: marvell - Move tdma chain out of mv_cesa_tdma_req and remove it")
+Signed-off-by: Haoxiang Li <haoxiang_li2024@163.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ drivers/crypto/marvell/cesa/hash.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/crypto/marvell/cesa/hash.c
++++ b/drivers/crypto/marvell/cesa/hash.c
+@@ -751,7 +751,7 @@ err_free_tdma:
+ 	mv_cesa_ahash_dma_cleanup(req);
+ 
+ err:
+-	mv_cesa_ahash_last_cleanup(req);
++	mv_cesa_ahash_dma_last_cleanup(req);
+ 
+ 	return ret;
+ }
