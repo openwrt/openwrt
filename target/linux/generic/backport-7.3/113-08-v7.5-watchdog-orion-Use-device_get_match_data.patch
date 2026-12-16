@@ -1,0 +1,65 @@
+From 2eccdcd85e887c9bb21e2bdfadedf98d0d6c5e3b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 11 Dec 2026 14:16:03 -0800
+Subject: [PATCH] watchdog: orion: Use device_get_match_data()
+
+Use device_get_match_data() to fetch the per-compatible data instead of
+open-coding an of_match_device() lookup, and replace the of_device.h
+include with property.h.
+
+Also drop the fallback to the first match table entry. It was meant for
+the Orion5x and Dove board files that registered a plain "orion_wdt"
+platform device, but such a device has not probed since
+commit 92d4fc1a1f56 ("watchdog: orion: Introduce a SoC-specific RSTOUT
+mapping") made orion_wdt_get_regs() pick the RSTOUT mapping by
+compatible, which returns -ENODEV for a device without an OF node. The
+last of those board files went away in commit cfaa75f0c08f ("ARM:
+orion/dove/mv78xx0: remove all board files"), so the driver only binds
+through its OF match table, and every entry of it carries data.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20261211221604.263555-5-rosenp@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+[6.18: adjust context, linux/stringify.h is only included since upstream
+ commit b152ca999c5f ("watchdog: Replace __MODULE_STRING() with __stringify()")]
+---
+ drivers/watchdog/orion_wdt.c | 11 ++---------
+ 1 file changed, 2 insertions(+), 9 deletions(-)
+
+--- a/drivers/watchdog/orion_wdt.c
++++ b/drivers/watchdog/orion_wdt.c
+@@ -21,7 +21,7 @@
+ #include <linux/clk.h>
+ #include <linux/err.h>
+ #include <linux/of.h>
+-#include <linux/of_device.h>
++#include <linux/property.h>
+ #include <linux/spinlock.h>
+ 
+ /* RSTOUT mask register physical address for Orion5x, Kirkwood and Dove */
+@@ -615,7 +615,6 @@ static int orion_wdt_get_regs(struct pla
+ static int orion_wdt_probe(struct platform_device *pdev)
+ {
+ 	struct orion_watchdog *dev;
+-	const struct of_device_id *match;
+ 	unsigned int wdt_max_duration;	/* (seconds) */
+ 	int ret, irq, pre_irq;
+ 
+@@ -625,16 +624,10 @@ static int orion_wdt_probe(struct platfo
+ 		return -ENOMEM;
+ 
+ 	spin_lock_init(&dev->lock);
+-
+-	match = of_match_device(orion_wdt_of_match_table, &pdev->dev);
+-	if (!match)
+-		/* Default legacy match */
+-		match = &orion_wdt_of_match_table[0];
+-
+ 	dev->wdt.info = &orion_wdt_info;
+ 	dev->wdt.ops = &orion_wdt_ops;
+ 	dev->wdt.min_timeout = 1;
+-	dev->data = match->data;
++	dev->data = device_get_match_data(&pdev->dev);
+ 
+ 	ret = orion_wdt_get_regs(pdev, dev);
+ 	if (ret)
