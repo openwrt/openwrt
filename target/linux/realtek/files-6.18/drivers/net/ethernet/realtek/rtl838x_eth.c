@@ -1000,64 +1000,26 @@ static void rteth_839x_set_rx_mode(struct net_device *dev)
 	regmap_write(ctrl->map, RTETH_839X_RMA_CTRL_2, rma_actions);
 }
 
-static void rteth_930x_set_rx_mode(struct net_device *dev)
+static void rteth_93xx_set_rx_mode(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
+	u32 base = ctrl->cfg->rma_ctrl_base;
 	u32 rma_actions = 0;
 	u32 rma0;
 
-	/* Trap all classes of RMA addresses (01-80-C2-00-00-{01..2F}) to the
-	 * CPU. On RTL93xx, 3 in an RMA action field traps to the master CPU,
-	 * which on a standalone switch is this one; unlike RTL838x, there is
-	 * no flood action for these addresses.
-	 * CTRL_0_FULL = GENMASK(31, 2) = 0xFFFFFFFC
-	 * Lower two bits are reserved, corresponding to RMA 01-80-C2-00-00-00
-	 * CTRL_1_FULL = CTRL_2_FULL = GENMASK(31, 0)
-	 */
+	/* Action 3 traps all RMA classes to the master CPU. */
 	if (dev->flags & (IFF_ALLMULTI | IFF_PROMISC))
 		rma_actions = GENMASK(31, 0);
 
-	/*
-	 * Always trap slow protocols (01-80-C2-00-00-02, e.g. LACP) to the
-	 * CPU. A trapped slow-protocol frame bypasses STP and VLAN filtering.
-	 * Bits 1:0 of RMA_CTRL_0 are reserved.
+	/* Always trap slow protocols (01-80-C2-00-00-02) to the CPU,
+	 * bypassing STP and VLAN filtering. Bits 1:0 are reserved.
 	 */
 	rma0 = (rma_actions & GENMASK(31, 2) & ~RTETH_93XX_RMA_02_ACT) |
 	       RTETH_93XX_RMA_CTRL_0_SLOW_TRAP;
 
-	regmap_update_bits(ctrl->map, RTETH_930X_RMA_CTRL_0, GENMASK(31, 2), rma0);
-	regmap_write(ctrl->map, RTETH_930X_RMA_CTRL_1, rma_actions);
-	regmap_write(ctrl->map, RTETH_930X_RMA_CTRL_2, rma_actions);
-}
-
-static void rteth_931x_set_rx_mode(struct net_device *dev)
-{
-	struct rteth_ctrl *ctrl = netdev_priv(dev);
-	u32 rma_actions = 0;
-	u32 rma0;
-
-	/* Trap all classes of RMA addresses (01-80-C2-00-00-{01..2F}) to the
-	 * CPU. On RTL93xx, 3 in an RMA action field traps to the master CPU,
-	 * which on a standalone switch is this one; unlike RTL838x, there is
-	 * no flood action for these addresses.
-	 * CTRL_0_FULL = GENMASK(31, 2) = 0xFFFFFFFC
-	 * Lower two bits are reserved, corresponding to RMA 01-80-C2-00-00-00.
-	 * CTRL_1_FULL = CTRL_2_FULL = GENMASK(31, 0)
-	 */
-	if (dev->flags & (IFF_ALLMULTI | IFF_PROMISC))
-		rma_actions = GENMASK(31, 0);
-
-	/*
-	 * Always trap slow protocols (01-80-C2-00-00-02, e.g. LACP) to the
-	 * CPU. A trapped slow-protocol frame bypasses STP and VLAN filtering.
-	 * Bits 1:0 of RMA_CTRL_0 are reserved.
-	 */
-	rma0 = (rma_actions & GENMASK(31, 2) & ~RTETH_93XX_RMA_02_ACT) |
-	       RTETH_93XX_RMA_CTRL_0_SLOW_TRAP;
-
-	regmap_update_bits(ctrl->map, RTETH_931X_RMA_CTRL_0, GENMASK(31, 2), rma0);
-	regmap_write(ctrl->map, RTETH_931X_RMA_CTRL_1, rma_actions);
-	regmap_write(ctrl->map, RTETH_931X_RMA_CTRL_2, rma_actions);
+	regmap_update_bits(ctrl->map, base, GENMASK(31, 2), rma0);
+	regmap_write(ctrl->map, base + 4, rma_actions);
+	regmap_write(ctrl->map, base + 8, rma_actions);
 }
 
 static void rteth_reset_work(struct work_struct *work)
@@ -1646,6 +1608,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_930X_MAC_L2_PORT_CTRL,
+	.rma_ctrl_base		= RTETH_930X_RMA_CTRL_0,
 	.qm_rsn2cpuqid_ctrl	= RTETH_930X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_930X_QM_RSN2CPUQID_CTRL_CNT,
 	.dma_if_ctrl		= RTETH_930X_DMA_IF_CTRL,
@@ -1673,7 +1636,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.init_mac		= rteth_930x_init_mac,
 	.set_hol		= rteth_93xx_set_hol,
 	.set_max_packet_length	= rteth_930x_set_max_packet_length,
-	.set_rx_mode		= rteth_930x_set_rx_mode,
+	.set_rx_mode		= rteth_93xx_set_rx_mode,
 };
 
 static const struct rteth_cfg rteth_931x_cfg = {
@@ -1683,6 +1646,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_931X_MAC_L2_PORT_CTRL,
+	.rma_ctrl_base		= RTETH_931X_RMA_CTRL_0,
 	.qm_rsn2cpuqid_ctrl	= RTETH_931X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_931X_QM_RSN2CPUQID_CTRL_CNT,
 	.dma_if_ctrl		= RTETH_931X_DMA_IF_CTRL,
@@ -1709,7 +1673,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.init_mac		= rteth_931x_init_mac,
 	.set_hol		= rteth_93xx_set_hol,
 	.set_max_packet_length	= rteth_931x_set_max_packet_length,
-	.set_rx_mode		= rteth_931x_set_rx_mode,
+	.set_rx_mode		= rteth_93xx_set_rx_mode,
 };
 
 static const struct phylink_mac_ops rteth_mac_ops = {

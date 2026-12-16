@@ -87,8 +87,6 @@
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_0		(0xa344)
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_CNT	11
 #define RTETH_930X_RMA_CTRL_0			(0x9e60)
-#define RTETH_930X_RMA_CTRL_1			(0x9e64)
-#define RTETH_930X_RMA_CTRL_2			(0x9e68)
 
 #define RTETH_931X_CPU_PORT			56
 #define RTETH_931X_DMA_IF_CTRL			(0x0928)
@@ -105,8 +103,6 @@
 #define RTETH_931X_QM_RSN2CPUQID_CTRL_0		(0xa9f4)
 #define RTETH_931X_QM_RSN2CPUQID_CTRL_CNT	14
 #define RTETH_931X_RMA_CTRL_0			(0x8800)
-#define RTETH_931X_RMA_CTRL_1			(0x8804)
-#define RTETH_931X_RMA_CTRL_2			(0x8808)
 
 /* RMA_CTRL_0 action for 01-80-C2-00-00-02 (slow protocols) on RTL93xx */
 #define RTETH_93XX_RMA_02_ACT			GENMASK(5, 4)
@@ -321,6 +317,7 @@ struct rteth_cfg {
 	int tx_rx_enable;
 	int tx_trigger_mask;
 	int mac_l2_port_ctrl;
+	u32 rma_ctrl_base;
 	int qm_pkt2cpu_intpri_map;
 	int qm_rsn2cpuqid_ctrl;
 	int qm_rsn2cpuqid_cnt;
