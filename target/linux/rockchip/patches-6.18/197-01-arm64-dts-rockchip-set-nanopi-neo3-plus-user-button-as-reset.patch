@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Vostrikov <anergo@gmail.com>
+Date: Sun, 13 Dec 2026 18:37:55 +0800
+Subject: [PATCH] arm64: dts: rockchip: set NanoPi NEO3 Plus USER button as
+ reset
+
+Use KEY_RESTART for the USER button on OpenWrt, as on the NanoPi R28S.
+This routes it to the standard reset handler: a short press reboots and
+a long press can restore defaults on images with a writable overlay.
+
+Signed-off-by: Nikolay Vostrikov <anergo@gmail.com>
+---
+--- a/arch/arm64/boot/dts/rockchip/rk3528-nanopi-neo3-plus.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3528-nanopi-neo3-plus.dts
+@@ -17,7 +17,7 @@
+ 			debounce-interval = <50>;
+ 			gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_LOW>;
+ 			label = "USER";
+-			linux,code = <BTN_1>;
++			linux,code = <KEY_RESTART>;
+ 			wakeup-source;
+ 		};
+ 	};
