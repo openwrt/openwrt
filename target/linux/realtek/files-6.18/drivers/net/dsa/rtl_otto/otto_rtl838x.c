@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
+#include <linux/bitfield.h>
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
 #include <net/nexthop.h>
 
@@ -36,6 +38,19 @@
 #define RTL838X_RMA_PTP_CTRL			(0x4338)
 
 #define RTL838X_RMA_LLDP_CTRL			(0x4340)
+
+/* Port LEDs */
+#define RTL838X_LED_MODE_SEL			(0x1004)
+#define RTL838X_LED_MODE_SEL_IF			GENMASK(1, 0)
+#define RTL838X_LED_GLB_CTRL			(0xA000)
+#define RTL838X_LED_GLB_P27_24_MASK		GENMASK(5, 3)
+#define RTL838X_LED_GLB_P23_0_MASK		GENMASK(2, 0)
+#define RTL838X_LED_MODE_CTRL			(0xA004)
+#define RTL838X_LED_MODE_CTRL_LED(n)		(GENMASK(4, 0) << (5 * (n)))
+#define RTL838X_LED_MODE_CTRL_P27_24_SHIFT	15
+#define RTL838X_LED_MODE_NONE			0x1f
+#define RTL838X_LED_P_EN_CTRL			(0xA008)
+#define RTL838X_LED_MAX_PER_PORT		3
 
 static u32 rtl838x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
 {
@@ -106,6 +121,66 @@ static void rtl838x_set_receive_management_action(struct otto_dsa_priv *priv,
 	}
 }
 
+/*
+ * Set up the port LEDs from a "realtek,rtl8380-leds" node, if there is one:
+ *   realtek,led-mode:  LED interface, 0 = serial, 1 = single color scan,
+ *                      2 = bi-color scan
+ *   realtek,led-modes: the function of LED0, LED1 and LED2 of each port (one to
+ *                      three cells); their number is the number of LEDs per port
+ * Ports 0-23 and 24-27 get the same setup. The LEDs of the ports with a PHY or
+ * PCS are enabled. Without the node, the bootloader's setup is kept.
+ */
+static void rtl838x_led_init(struct otto_dsa_priv *priv)
+{
+	u32 modes[RTL838X_LED_MAX_PER_PORT];
+	struct device_node *node;
+	u32 mode_ctrl = 0;
+	u32 led_mode;
+	u32 pm = 0;
+	u32 mask;
+	int n;
+
+	node = of_find_compatible_node(NULL, NULL, "realtek,rtl8380-leds");
+	if (!node)
+		return;
+
+	n = of_property_count_u32_elems(node, "realtek,led-modes");
+	if (n < 1 || n > RTL838X_LED_MAX_PER_PORT ||
+	    of_property_read_u32_array(node, "realtek,led-modes", modes, n)) {
+		dev_err(priv->dev, "invalid realtek,led-modes, keeping the LED setup\n");
+		goto out;
+	}
+
+	for (int i = 0; i < RTL838X_LED_MAX_PER_PORT; i++) {
+		u32 mode = i < n ? modes[i] : RTL838X_LED_MODE_NONE;
+
+		mode_ctrl |= (mode << (5 * i)) & RTL838X_LED_MODE_CTRL_LED(i);
+	}
+	mode_ctrl |= mode_ctrl << RTL838X_LED_MODE_CTRL_P27_24_SHIFT;
+	regmap_write(priv->map, RTL838X_LED_MODE_CTRL, mode_ctrl);
+
+	for (int i = 0; i < priv->r->cpu_port; i++)
+		if (priv->ports[i].phy || priv->ports[i].has_pcs)
+			pm |= BIT(i);
+	regmap_write(priv->map, RTL838X_LED_P_EN_CTRL, pm);
+
+	/* One bit per LED in use; in serial mode this sets the length of the stream */
+	mask = GENMASK(n - 1, 0);
+	regmap_write_bits(priv->map, RTL838X_LED_GLB_CTRL,
+			  RTL838X_LED_GLB_P27_24_MASK | RTL838X_LED_GLB_P23_0_MASK,
+			  FIELD_PREP(RTL838X_LED_GLB_P27_24_MASK, mask) |
+			  FIELD_PREP(RTL838X_LED_GLB_P23_0_MASK, mask));
+
+	if (!of_property_read_u32(node, "realtek,led-mode", &led_mode))
+		regmap_write_bits(priv->map, RTL838X_LED_MODE_SEL, RTL838X_LED_MODE_SEL_IF,
+				  FIELD_PREP(RTL838X_LED_MODE_SEL_IF, led_mode));
+
+	dev_info(priv->dev, "port LEDs: %d per port, mode control %#x, ports %#x\n",
+		 n, mode_ctrl, pm);
+out:
+	of_node_put(node);
+}
+
 const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_83xx_phylink_ops,
@@ -147,6 +222,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.vlan_tables_read = otto_vlan_838x_tables_read,
 	.vlan_set_tagged = otto_vlan_838x_set_tagged,
 	.vlan_set_untagged = otto_vlan_838x_set_untagged,
+	.led_init = rtl838x_led_init,
 	.mac_force_mode = {
 		.force_en_mask = RTL83XX_FORCE_EN,
 		.link_up_mask = RTL83XX_FORCE_LINK_EN,
