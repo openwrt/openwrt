@@ -24,7 +24,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #define RTL8366RB_POWER_SAVE			0x15
  #define RTL8366RB_POWER_SAVE_ON			BIT(12)
  
-@@ -346,6 +350,10 @@ struct rtl8261x_priv {
+@@ -347,6 +351,10 @@ struct rtl8261x_priv {
  	bool fw_loaded;
  };
  
@@ -35,7 +35,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static int rtl821x_read_page(struct phy_device *phydev)
  {
  	return __phy_read(phydev, RTL821x_PAGE_SELECT);
-@@ -1809,6 +1817,18 @@ static int rtl822x_write_mmd(struct phy_
+@@ -1810,6 +1818,18 @@ static int rtl822x_write_mmd(struct phy_
  
  static int rtl822x_probe(struct phy_device *phydev)
  {
@@ -54,7 +54,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	if (IS_ENABLED(CONFIG_REALTEK_PHY_HWMON) &&
  	    phydev->phy_id != RTL_GENERIC_PHYID)
  		return rtl822x_hwmon_init(phydev);
-@@ -2037,6 +2057,19 @@ static int rtl8226_probe(struct phy_devi
+@@ -2038,6 +2058,19 @@ static int rtl8226_probe(struct phy_devi
  	return rtl8226_config_mdi_order(phydev);
  }
  
@@ -74,7 +74,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static int rtl822x_set_serdes_option_mode(struct phy_device *phydev, bool gen1)
  {
  	bool has_2500, has_sgmii;
-@@ -2094,7 +2127,15 @@ static int rtl822x_set_serdes_option_mod
+@@ -2095,7 +2128,15 @@ static int rtl822x_set_serdes_option_mod
  	if (ret < 0)
  		return ret;
  
