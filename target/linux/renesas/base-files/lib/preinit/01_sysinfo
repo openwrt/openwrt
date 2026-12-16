@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+do_sysinfo_renesas() {
+	local compatible
+
+	[ -e /tmp/sysinfo/board_name ] && return
+	[ -r /proc/device-tree/compatible ] || return
+
+	compatible="$(strings /proc/device-tree/compatible | head -n 3)"
+	case "$compatible" in
+"renesas,smarc-evk
+renesas,r9a07g044l2
+renesas,r9a07g044")
+		mkdir -p /tmp/sysinfo
+		echo "renesas,smarc-rzg2l" > /tmp/sysinfo/board_name
+		;;
+	esac
+}
+
+boot_hook_add preinit_main do_sysinfo_renesas
