@@ -404,7 +404,6 @@ struct otto_dsa_cfg {
 	bool pie_rule_id_is_log_counter;
 	/* The PIE takes ingress tc flower rules */
 	bool pie_cls_flower;
-	bool pie_mirror_group;
 	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;
@@ -490,7 +489,7 @@ struct otto_dsa_cfg {
 	 * register.
 	 */
 	int max_frame;
-	int (*mirror_get_config)(struct otto_mirror_config *config, int group, int port);
+	const struct otto_mirror_cfg *mirror;
 
 	int  (*l2_port_new_salrn)(int port);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
@@ -582,6 +581,7 @@ struct otto_dsa_priv {
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
+	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;

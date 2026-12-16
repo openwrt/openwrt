@@ -925,6 +925,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->r = r;
+	priv->mirror = r->mirror;
 	priv->pie = r->pie;
 	priv->map = syscon_node_to_regmap(dev->of_node);
 	if (IS_ERR(priv->map))

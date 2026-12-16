@@ -459,7 +459,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 			    MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
 	.mac_max_len_reg = otto_mac_930x_max_len_reg,
 	.max_frame = RTL930X_MAX_FRAME,
-	.mirror_get_config = otto_mirror_930x_get_config,
+	.mirror = &otto_mirror_930x_cfg,
 	.l2_port_new_salrn = otto_l2_930x_port_new_salrn,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,

@@ -365,7 +365,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 
 		case FLOW_ACTION_MIRRED:
 			dev_dbg(priv->dev, "action MIRRED\n");
-			if (!priv->r->pie_mirror_group) {
+			if (!priv->mirror->pie_group) {
 				err = otto_tc_parse_fwd(priv, act, flow);
 				if (err)
 					return err;

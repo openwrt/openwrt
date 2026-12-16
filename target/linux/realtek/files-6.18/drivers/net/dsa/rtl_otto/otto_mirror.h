@@ -36,10 +36,17 @@ struct otto_mirror_config {
 	u32 val;
 };
 
-int otto_mirror_838x_get_config(struct otto_mirror_config *config, int group, int port);
-int otto_mirror_839x_get_config(struct otto_mirror_config *config, int group, int port);
-int otto_mirror_930x_get_config(struct otto_mirror_config *config, int group, int port);
-int otto_mirror_931x_get_config(struct otto_mirror_config *config, int group, int port);
+struct otto_mirror_cfg {
+	int (*get_config)(struct otto_mirror_config *config, int group, int port);
+	/* PIE mirrors through a group instead of a copy-to-port action. */
+	bool pie_group;
+};
+
+extern const struct otto_mirror_cfg otto_mirror_838x_cfg;
+extern const struct otto_mirror_cfg otto_mirror_839x_cfg;
+extern const struct otto_mirror_cfg otto_mirror_930x_cfg;
+extern const struct otto_mirror_cfg otto_mirror_931x_cfg;
+
 int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			 struct dsa_mall_mirror_tc_entry *mirror,
 			 bool ingress, struct netlink_ext_ack *extack);
