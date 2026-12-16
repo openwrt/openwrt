@@ -344,11 +344,11 @@ choice
 	default RUST_TOOLCHAIN_BUILD if TARGET_mpc85xx || !HOST_HAS_PREBUILT_RUST
 	default RUST_TOOLCHAIN_PREBUILT
 	help
-	  With None, Rust packages build with rust/host of the packages
-	  feed. After switching from None to a Rust toolchain in a tree
-	  where rust/host was built, run "make package/rust/host/clean":
-	  its cargo comes first in PATH and is otherwise used by tools
-	  that run cargo from PATH, such as maturin.
+	  With None, no Rust packages are available. A tree in which
+	  rust/host of the packages feed was built keeps its cargo in
+	  the host directory of the target staging directory, which
+	  comes first in PATH and is otherwise used by tools that run
+	  cargo from PATH, such as maturin: run "make clean" once.
 
 	config RUST_TOOLCHAIN_NONE
 		bool "None"

@@ -9,15 +9,11 @@ __inc_rust_values:=1
 RUST_VERSION:=1.99.1
 RUST_SRC_TARBALL_HASH:=6451598a99e77f07571960f6b21d577399d3a30f33e80cbd2e3a4aae6535d265
 
-# Paths to host Rust toolchain binaries. Without a toolchain of its own, the
-# build uses rust/host of the packages feed, installed in $(STAGING_DIR)/host.
+# Paths to host Rust toolchain binaries
+RUSTC:=$(STAGING_DIR_HOST)/bin/rustc
+CARGO:=$(STAGING_DIR_HOST)/bin/cargo
 ifdef CONFIG_USE_RUST_TOOLCHAIN
-  RUSTC:=$(STAGING_DIR_HOST)/bin/rustc
-  CARGO:=$(STAGING_DIR_HOST)/bin/cargo
   RUSTC_ID:=$(shell $(RUSTC) --version --verbose 2>/dev/null)
-else
-  RUSTC:=$(STAGING_DIR)/host/bin/rustc
-  CARGO:=$(STAGING_DIR)/host/bin/cargo
 endif
 
 # Directory holding libclang for bindgen, and the clang next to it: the host
@@ -216,15 +212,6 @@ else
   RUSTC_TARGET_ARCH:=$(subst openwrt,unknown,$(REAL_GNU_TARGET_NAME))
 endif
 
-# rust/host of the packages feed builds its mips64 std for these triples
-ifndef CONFIG_USE_RUST_TOOLCHAIN
-  ifeq ($(ARCH),mips64)
-    RUSTC_TARGET_ARCH:=$(REAL_GNU_TARGET_NAME)
-  else ifeq ($(ARCH),mips64el)
-    RUSTC_TARGET_ARCH:=$(subst openwrt,unknown,$(REAL_GNU_TARGET_NAME))
-  endif
-endif
-
 RUSTC_TARGET_ARCH:=$(subst muslgnueabi,musleabi,$(RUSTC_TARGET_ARCH))
 
 ifeq ($(ARCH),i386)
@@ -286,11 +273,12 @@ ifeq ($(ARCH)$(CONFIG_SOFT_FLOAT),powerpcy)
   RUSTC_TARGET_FLAGS+=-Ctarget-feature=-hard-float
 endif
 
-# Support only architectures with a valid Rust target.
+# Support only architectures with a valid Rust target, and only with a Rust
+# toolchain of the build system.
 # powerpc/powerpc64 with SPE FPU append 'spe' to TARGET_SUFFIX, which is an invalid target.
 # mips64/mips64el n32 ABI has no standard Rust target.
 # The soft-float n64 Rust target is mips64-openwrt-linux-musl only.
-RUST_ARCH_DEPENDS:=@(aarch64||arm||i386||loongarch64||mips||(!MIPS64_ABI_N32&&mips64&&(USE_MUSL||!SOFT_FLOAT))||(!MIPS64_ABI_N32&&mips64el&&!SOFT_FLOAT)||mipsel||(!HAS_SPE_FPU&&powerpc)||(!HAS_SPE_FPU&&powerpc64)||riscv64||x86_64)
+RUST_ARCH_DEPENDS:=@(aarch64||arm||i386||loongarch64||mips||(!MIPS64_ABI_N32&&mips64&&(USE_MUSL||!SOFT_FLOAT))||(!MIPS64_ABI_N32&&mips64el&&!SOFT_FLOAT)||mipsel||(!HAS_SPE_FPU&&powerpc)||(!HAS_SPE_FPU&&powerpc64)||riscv64||x86_64) @USE_RUST_TOOLCHAIN
 
 # LLVM codegen backends to compile into rustc, one per unique LLVM target name
 # covering all architectures with a Rust target (semicolon-separated):
@@ -309,9 +297,7 @@ RUST_LLVM_EXPERIMENTAL_TARGETS:=
 
 # Link against libstd-HASH.so (shipped by package/libs/libstd-rust) instead of
 # bundling libstd.  Override per package with RUST_PREFER_DYNAMIC:=0 or 1.
-# rust/host of the packages feed has no shared libstd.
-RUST_LIBSTD_DYNAMIC = $(if $(CONFIG_USE_RUST_TOOLCHAIN), \
-	$(or $(RUST_PREFER_DYNAMIC),$(if $(CONFIG_RUST_PREFER_DYNAMIC),1,0)),0)
+RUST_LIBSTD_DYNAMIC = $(or $(RUST_PREFER_DYNAMIC),$(if $(CONFIG_RUST_PREFER_DYNAMIC),1,0))
 
 RUST_IMMEDIATE_ABORT:=$(if $(CONFIG_DEBUG),,$(CONFIG_RUST_PANIC_IMMEDIATE_ABORT))
 
@@ -363,8 +349,7 @@ LIBSTD_RUST_INPUTS = $(strip \
 LIBSTD_RUST_ID = $(shell printf '%s' '$(subst ','\'',$(LIBSTD_RUST_INPUTS))' | $(MKHASH) sha256)
 RUST_TARGET_SYSROOT = $(STAGING_DIR)/usr/lib/rust/$(LIBSTD_RUST_ID)
 RUSTLIB_TARGET_PATH = /usr/lib/rust/$(LIBSTD_RUST_ID)/lib/rustlib/$(RUSTC_TARGET_ARCH)/lib
-RUST_PKG_BUILD_DEPENDS:=USE_RUST_TOOLCHAIN:libstd-rust !USE_RUST_TOOLCHAIN:rust/host
-RUST_HOST_BUILD_DEPENDS:=!USE_RUST_TOOLCHAIN:rust/host
+RUST_PKG_BUILD_DEPENDS:=libstd-rust
 
 RUST_PKG_CONFIG_DEPENDS:= \
 	$(RUST_LIBSTD_CONFIG) \
