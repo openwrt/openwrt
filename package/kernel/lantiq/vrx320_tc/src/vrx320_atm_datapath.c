@@ -668,29 +668,29 @@ static int ppe_ioctl(struct atm_dev *dev, unsigned int cmd, void *arg)
         mib_cell.ifHCOutOctets_h = 0;
         mib_cell.ifHCOutOctets_l = 0;
         mib_cell.ifInErrors = 0;
-        mib_cell.ifInUnknownProtos = 0;//DSL_WAN_MIB_TABLE->wrx_drophtu_cell;
+        mib_cell.ifInUnknownProtos = 0;//SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_drophtu_cell);
         mib_cell.ifOutErrors = 0;
 
         ret = sizeof(mib_cell) - copy_to_user(arg, &mib_cell, sizeof(mib_cell));
         break;
     case PPE_ATM_MIB_AAL5:  /*  AAL5 MIB    */
 #if 0
-        value = DSL_WAN_MIB_TABLE->wrx_total_byte;
+        value = SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_total_byte);
         u64_add_u32(g_atm_priv_data.wrx_total_byte, value - g_atm_priv_data.prev_mib.wrx_total_byte, &g_atm_priv_data.wrx_total_byte);
         g_atm_priv_data.prev_mib.wrx_total_byte = value;
         mib_aal5.ifHCInOctets_h = g_atm_priv_data.wrx_total_byte.h;
         mib_aal5.ifHCInOctets_l = g_atm_priv_data.wrx_total_byte.l;
 
-        value = DSL_WAN_MIB_TABLE->wtx_total_byte;
+        value = SB_FIELD_R(DSL_WAN_MIB_TABLE, wtx_total_byte);
         u64_add_u32(g_atm_priv_data.wtx_total_byte, value - g_atm_priv_data.prev_mib.wtx_total_byte, &g_atm_priv_data.wtx_total_byte);
         g_atm_priv_data.prev_mib.wtx_total_byte = value;
         mib_aal5.ifHCOutOctets_h = g_atm_priv_data.wtx_total_byte.h;
         mib_aal5.ifHCOutOctets_l = g_atm_priv_data.wtx_total_byte.l;
 
         mib_aal5.ifInUcastPkts  = g_atm_priv_data.wrx_pdu;
-        mib_aal5.ifOutUcastPkts = DSL_WAN_MIB_TABLE->wtx_total_pdu;
-        mib_aal5.ifInErrors     = DSL_WAN_MIB_TABLE->wrx_err_pdu;
-        mib_aal5.ifInDiscards   = DSL_WAN_MIB_TABLE->wrx_dropdes_pdu + g_atm_priv_data.wrx_drop_pdu;
+        mib_aal5.ifOutUcastPkts = SB_FIELD_R(DSL_WAN_MIB_TABLE, wtx_total_pdu);
+        mib_aal5.ifInErrors     = SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_err_pdu);
+        mib_aal5.ifInDiscards   = SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_dropdes_pdu) + g_atm_priv_data.wrx_drop_pdu;
         mib_aal5.ifOutErros     = g_atm_priv_data.wtx_err_pdu;
         mib_aal5.ifOutDiscards  = g_atm_priv_data.wtx_drop_pdu;
 
@@ -945,8 +945,8 @@ static int ppe_open(struct atm_vcc *vcc)
         validate_oam_htu_entry();
 
 #ifdef CONFIG_IFX_LED
-        g_dsl_wrx_correct_pdu = DSL_WAN_MIB_TABLE->wrx_correct_pdu;
-        g_dsl_wtx_total_pdu = DSL_WAN_MIB_TABLE->wtx_total_pdu;
+        g_dsl_wrx_correct_pdu = SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_correct_pdu);
+        g_dsl_wtx_total_pdu = SB_FIELD_R(DSL_WAN_MIB_TABLE, wtx_total_pdu);
         g_dsl_led_polling_timer.expires = jiffies + HZ / 10;    //  100ms
         add_timer(&g_dsl_led_polling_timer);
 #endif
@@ -1066,7 +1066,7 @@ static void ppe_close(struct atm_vcc *vcc)
 
 #if defined(ENABLE_CONFIGURABLE_DSL_VLAN) && ENABLE_CONFIGURABLE_DSL_VLAN
     for ( i = 0; i < ARRAY_SIZE(g_dsl_vlan_qid_map); i += 2 )
-        if ( g_dsl_vlan_qid_map[i] == WRX_QUEUE_CONFIG(conn)->new_vlan )
+        if ( g_dsl_vlan_qid_map[i] == SB_FIELD_R(WRX_QUEUE_CONFIG(conn), new_vlan) )
         {
             g_dsl_vlan_qid_map[i] = 0;
             break;
@@ -1367,14 +1367,14 @@ static int atm_get_pvc_id(struct sk_buff *skb, unsigned int ifid)
 static void atm_encapsulate_frame(struct sk_buff *skb, struct flag_header *header, int conn)
 {
     /*  ETH packet, need recover ATM encapsulation  */
-    if ( WRX_QUEUE_CONFIG(conn)->mpoa_mode )
+    if ( SB_FIELD_R(WRX_QUEUE_CONFIG(conn), mpoa_mode) )
     {
         unsigned int proto_type;
 
-	//printk("In WRX_QUEUE_CONFIG(conn)->mpoa_mode\n");
+	//printk("In SB_FIELD_R(WRX_QUEUE_CONFIG(conn), mpoa_mode)\n");
 
         /*  LLC */
-        switch ( WRX_QUEUE_CONFIG(conn)->mpoa_type )
+        switch ( SB_FIELD_R(WRX_QUEUE_CONFIG(conn), mpoa_type) )
         {
         case 0: //  EoA w/o FCS
 #ifdef LANTIQ_ENV
@@ -1461,10 +1461,10 @@ static void atm_encapsulate_frame(struct sk_buff *skb, struct flag_header *heade
     {
         unsigned int proto_type;
 
-	//printk("Else part of WRX_QUEUE_CONFIG(conn)->mpoa_mode\n");
+	//printk("Else part of SB_FIELD_R(WRX_QUEUE_CONFIG(conn), mpoa_mode)\n");
 
         /*  VC-mux  */
-        switch ( WRX_QUEUE_CONFIG(conn)->mpoa_type )
+        switch ( SB_FIELD_R(WRX_QUEUE_CONFIG(conn), mpoa_type) )
         {
         case 0: //  EoA w/o FCS
             //ASSERT(skb_headroom(skb) >= 2, "not enough skb headroom (VC-mux EoA w/o FCS)");
@@ -1611,7 +1611,7 @@ int get_mpoa_type(uint32_t dslwan_qid, uint32_t *mpoa_type)
 
     if(qid >= 0 && qid < 16){
         ret = 0;
-        *mpoa_type = WRX_QUEUE_CONFIG(qid)->mpoa_type;
+        *mpoa_type = SB_FIELD_R(WRX_QUEUE_CONFIG(qid), mpoa_type);
     }
 
     return ret;
@@ -1679,8 +1679,8 @@ enum hrtimer_restart vrx320_hrtimer_callback( struct hrtimer *timer )
 		hrtimer_forward(timer, now, ktime);
  		return HRTIMER_RESTART;
 	} else {
-		*MBOX_IGU1_ISRC = 0xFF;
-		*MBOX_IGU1_IER |= 0x20;
+		IFX_REG_W32(0xFF, MBOX_IGU1_ISRC);
+		IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x20), MBOX_IGU1_IER);
 		return HRTIMER_NORESTART;
 	}
 }
@@ -1724,8 +1724,8 @@ static void do_data_tasklet(unsigned long arg)
 	struct sk_buff *skb;
 
 	/* Check if the data isr set */
-	if(!(*MBOX_IGU1_ISR & 0x20)) {
-		*MBOX_IGU1_IER |= 0x20; //Set 6th bit
+	if(!(IFX_REG_R32(MBOX_IGU1_ISR) & 0x20)) {
+		IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x20), MBOX_IGU1_IER); //Set 6th bit
 		tmp = (volatile struct rx_descriptor *)g_host_desc_base.ds_des_base_virt;
 		pdesc = &tmp[g_data_desc_pos];
 		if (pdesc->own) {
@@ -1744,11 +1744,11 @@ static void do_data_tasklet(unsigned long arg)
 		len = pdesc->data_len;
 
 		if ( pdesc->own ) {
-			*MBOX_IGU1_ISRC = 0x20; //Clear 6th bit
-			g_status_dbg = *MBOX_IGU1_ISR;
+			IFX_REG_W32(0x20, MBOX_IGU1_ISRC); //Clear 6th bit
+			g_status_dbg = IFX_REG_R32(MBOX_IGU1_ISR);
 			g_status_dbg = g_status_dbg << 16;
 			if ( pdesc->own ) {
-				//*MBOX_IGU1_IER |= 0x20; //Set 6th bit
+				//IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x20), MBOX_IGU1_IER); //Set 6th bit
 				vrx320_hrpoll_start();
 				g_timer_rx_poll = 1;
 				break;
@@ -1758,7 +1758,7 @@ static void do_data_tasklet(unsigned long arg)
 	        skb = alloc_skb_tx(1600);
 		if ( !skb )
 		{
-			*MBOX_IGU1_IER |= 0x20; //Set 6th bit
+			IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x20), MBOX_IGU1_IER); //Set 6th bit
 			err("no memory");
 			break;
 		}
@@ -1811,10 +1811,10 @@ static void do_oam_tasklet(unsigned long arg)
 
     /* Check if the isr set */
     spin_lock_irqsave(&g_mailbox_lock, sys_flag);
-    sig = *MBOX_IGU1_ISR & 0x2;
+    sig = IFX_REG_R32(MBOX_IGU1_ISR) & 0x2;
     spin_unlock_irqrestore(&g_mailbox_lock, sys_flag);
     if(!sig) {
-	*MBOX_IGU1_IER |= 0x02;
+	IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x02), MBOX_IGU1_IER);
 	return;
     }
 
@@ -1833,11 +1833,11 @@ static void do_oam_tasklet(unsigned long arg)
 	//printk("len = %d pdesc->own = %d\n", len, pdesc->own);
 
         if ( !pdesc->own ) {
-            *MBOX_IGU1_ISRC = 0x02;
+            IFX_REG_W32(0x02, MBOX_IGU1_ISRC);
             //if ( pdesc->own ) {
             if ( !pdesc->own ) {
                 spin_lock_irqsave(&g_mailbox_lock, sys_flag);
-                *MBOX_IGU1_IER |= 0x02;
+                IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) | (0x02), MBOX_IGU1_IER);
                 spin_unlock_irqrestore(&g_mailbox_lock, sys_flag);
 /*
                 if(lclq_oam_cfg_ctxt->enq_pkt_cnt > desq_oam_cfg_ctxt->enq_pkt_cnt ||
@@ -1906,14 +1906,14 @@ static void mpoa_setup(struct atm_vcc *vcc, int mpoa_type, int f_llc)
     if ( conn < 0 )
         return;
 
-    WRX_QUEUE_CONFIG(conn)->mpoa_type = mpoa_type;
-    WRX_QUEUE_CONFIG(conn)->mpoa_mode = f_llc;
+    SB_FIELD_W(WRX_QUEUE_CONFIG(conn), mpoa_type, mpoa_type);
+    SB_FIELD_W(WRX_QUEUE_CONFIG(conn), mpoa_mode, f_llc);
 
     for ( sw_tx_queue_table = g_atm_priv_data.connection[conn].sw_tx_queue_table, sw_tx_queue = 0;
           sw_tx_queue_table != 0;
           sw_tx_queue_table >>= 1, sw_tx_queue++ )
         if ( (sw_tx_queue_table & 0x01) )
-            WTX_QUEUE_CONFIG(sw_tx_queue)->mpoa_mode = f_llc;
+            SB_FIELD_W(WTX_QUEUE_CONFIG(sw_tx_queue), mpoa_mode, f_llc);
 }
 
 #ifdef CONFIG_LTQ_LED
@@ -1925,10 +1925,10 @@ static void dsl_led_flash(void)
 
 static void dsl_led_polling(unsigned long arg)
 {
-    if ( DSL_WAN_MIB_TABLE->wrx_correct_pdu != g_dsl_wrx_correct_pdu || DSL_WAN_MIB_TABLE->wtx_total_pdu != g_dsl_wtx_total_pdu )
+    if ( SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_correct_pdu) != g_dsl_wrx_correct_pdu || SB_FIELD_R(DSL_WAN_MIB_TABLE, wtx_total_pdu) != g_dsl_wtx_total_pdu )
     {
-        g_dsl_wrx_correct_pdu = DSL_WAN_MIB_TABLE->wrx_correct_pdu;
-        g_dsl_wtx_total_pdu = DSL_WAN_MIB_TABLE->wtx_total_pdu;
+        g_dsl_wrx_correct_pdu = SB_FIELD_R(DSL_WAN_MIB_TABLE, wrx_correct_pdu);
+        g_dsl_wtx_total_pdu = SB_FIELD_R(DSL_WAN_MIB_TABLE, wtx_total_pdu);
 
         dsl_led_flash();
     }
@@ -1980,7 +1980,7 @@ static int sw_tx_queue_add(int conn)
             }
 
             sw_tx_queue_to_virt_queue_map[sw_tx_queue] = virt_queue++;
-            WTX_QUEUE_CONFIG(sw_tx_queue)->same_vc_qmap = new_sw_tx_queue_table & ~(1 << sw_tx_queue);
+            SB_FIELD_W(WTX_QUEUE_CONFIG(sw_tx_queue), same_vc_qmap, new_sw_tx_queue_table & ~(1 << sw_tx_queue));
         }
 
     wtx_queue_config.same_vc_qmap = new_sw_tx_queue_table & ~(1 << new_sw_tx_queue);
@@ -2046,7 +2046,7 @@ static int sw_tx_queue_del(int conn)
           sw_tx_queue_table != 0;
           sw_tx_queue_table >>= 1, sw_tx_queue++ )
         if ( (sw_tx_queue_table & 0x01) )
-            WTX_QUEUE_CONFIG(sw_tx_queue)->same_vc_qmap = new_sw_tx_queue_table & ~(1 << sw_tx_queue);
+            SB_FIELD_W(WTX_QUEUE_CONFIG(sw_tx_queue), same_vc_qmap, new_sw_tx_queue_table & ~(1 << sw_tx_queue));
 
     ret = 0;
 
@@ -2339,7 +2339,7 @@ static void set_htu_entry(unsigned int vpi, unsigned int vci, unsigned int conn,
  */
 static void clear_htu_entry(unsigned int conn)
 {
-    HTU_ENTRY(conn + OAM_HTU_ENTRY_NUMBER)->vld = 0;
+    SB_FIELD_W(HTU_ENTRY(conn + OAM_HTU_ENTRY_NUMBER), vld, 0);
 }
 
 static unsigned int get_qsb_clk(void)
@@ -2347,8 +2347,8 @@ static unsigned int get_qsb_clk(void)
     unsigned int fpi_dvsn;
     unsigned int freq;
 
-    fpi_dvsn = (*CGU_CLKFSR >> 28) & 0x03;
-    freq = (*CGU_CLKFSR >> 16) & 0x03;
+    fpi_dvsn = (IFX_REG_R32(CGU_CLKFSR) >> 28) & 0x03;
+    freq = (IFX_REG_R32(CGU_CLKFSR) >> 16) & 0x03;
 
     if(freq == 2){ //freq 288 Mhz
         freq = 288000000 >> fpi_dvsn;
@@ -2518,9 +2518,9 @@ static void setup_oam_htu_entry(void)
  */
 static void validate_oam_htu_entry(void)
 {
-    HTU_ENTRY(OAM_F4_SEG_HTU_ENTRY)->vld = 1;
-    HTU_ENTRY(OAM_F4_TOT_HTU_ENTRY)->vld = 1;
-    HTU_ENTRY(OAM_F5_HTU_ENTRY)->vld = 1;
+    SB_FIELD_W(HTU_ENTRY(OAM_F4_SEG_HTU_ENTRY), vld, 1);
+    SB_FIELD_W(HTU_ENTRY(OAM_F4_TOT_HTU_ENTRY), vld, 1);
+    SB_FIELD_W(HTU_ENTRY(OAM_F5_HTU_ENTRY), vld, 1);
 }
 
 /*
@@ -2533,9 +2533,9 @@ static void validate_oam_htu_entry(void)
  */
 static void invalidate_oam_htu_entry(void)
 {
-    HTU_ENTRY(OAM_F4_SEG_HTU_ENTRY)->vld = 0;
-    HTU_ENTRY(OAM_F4_TOT_HTU_ENTRY)->vld = 0;
-    HTU_ENTRY(OAM_F5_HTU_ENTRY)->vld = 0;
+    SB_FIELD_W(HTU_ENTRY(OAM_F4_SEG_HTU_ENTRY), vld, 0);
+    SB_FIELD_W(HTU_ENTRY(OAM_F4_TOT_HTU_ENTRY), vld, 0);
+    SB_FIELD_W(HTU_ENTRY(OAM_F5_HTU_ENTRY), vld, 0);
     /*  idle for a while to finish running HTU search   */
     udelay(10);
 }
@@ -2773,15 +2773,15 @@ static irqreturn_t mailbox_irq_handler(int irq, void *dev_id)
     u32 mailbox_signal = 0;
 
     spin_lock(&g_mailbox_lock);
-    mailbox_signal = *MBOX_IGU1_ISR & *MBOX_IGU1_IER;
-    *MBOX_IGU1_ISRC = mailbox_signal & (~0x22);
+    mailbox_signal = IFX_REG_R32(MBOX_IGU1_ISR) & IFX_REG_R32(MBOX_IGU1_IER);
+    IFX_REG_W32(mailbox_signal & (~0x22), MBOX_IGU1_ISRC);
     spin_unlock(&g_mailbox_lock);
-    *MBOX_IGU1_IER &= ~0x22; // Disable oam and data interrupt
+    IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) & (~0x22), MBOX_IGU1_IER); // Disable oam and data interrupt
 /******************************************************
  * Remove, Driver should Disable IER bit0 by default
     if ( (mailbox_signal & 0x01) ) {
         spin_lock(&g_mailbox_lock);
-        *MBOX_IGU1_IER &= ~0x01;
+        IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) & (~0x01), MBOX_IGU1_IER);
         spin_unlock(&g_mailbox_lock);
 #ifdef LANTIQ_ENV 
         enable_vrx218_dma_tx(1);
@@ -2791,7 +2791,7 @@ static irqreturn_t mailbox_irq_handler(int irq, void *dev_id)
 
     //if ( (mailbox_signal & 0x02) ) { Always launch the tasklet, do the isr check in the tasklet
     //    spin_lock(&g_mailbox_lock);
-    //    *MBOX_IGU1_IER &= ~0x02;
+    //    IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) & (~0x02), MBOX_IGU1_IER);
     //    spin_unlock(&g_mailbox_lock);
         tasklet_schedule(&g_oam_tasklet); 
     //}
@@ -2807,7 +2807,7 @@ static irqreturn_t mailbox_irq_handler(int irq, void *dev_id)
 #ifdef AKRONITE_BOARD
     //if ( (mailbox_signal & 0x20) ) {
     //    spin_lock(&g_mailbox_lock);
-    //    *MBOX_IGU1_IER &= ~0x20;
+    //    IFX_REG_W32(IFX_REG_R32(MBOX_IGU1_IER) & (~0x20), MBOX_IGU1_IER);
     //    spin_unlock(&g_mailbox_lock);
     tasklet_schedule(&g_data_tasklet);
     //}
@@ -2819,8 +2819,8 @@ static irqreturn_t mailbox_irq_handler(int irq, void *dev_id)
 /*********************************************************
  * No clear (will clear bit 1 and bit 5 in the tasklet)
     spin_lock(&g_mailbox_lock);
-    mailbox_signal = *MBOX_IGU0_ISR & *MBOX_IGU0_IER;
-    *MBOX_IGU0_ISRC = mailbox_signal;
+    mailbox_signal = IFX_REG_R32(MBOX_IGU0_ISR) & IFX_REG_R32(MBOX_IGU0_IER);
+    IFX_REG_W32(mailbox_signal, MBOX_IGU0_ISRC);
     spin_unlock(&g_mailbox_lock);
 **********************************************************/
     return IRQ_HANDLED;
@@ -3102,7 +3102,7 @@ static int ppe_set_vlan(int conn, unsigned short vlan_tag)
     //  candidate must be valid, because size of g_dsl_vlan_qid_map is equal to max number of PVCs
     g_dsl_vlan_qid_map[candidate + 1] = conn;
     g_dsl_vlan_qid_map[candidate] = vlan_tag;
-    WRX_QUEUE_CONFIG(conn)->new_vlan = vlan_tag;
+    SB_FIELD_W(WRX_QUEUE_CONFIG(conn), new_vlan, vlan_tag);
 
     return 0;
 }
@@ -3126,13 +3126,13 @@ int proc_read_dsl_vlan(struct seq_file *seq, void *v)
     seq_printf(seq,     "PVC to DSL VLAN map:\n");
     for ( i = 0; i < ATM_PVC_NUMBER; i++ )
     {
-        if ( HTU_ENTRY(i + OAM_HTU_ENTRY_NUMBER)->vld == 0 )
+        if ( SB_FIELD_R(HTU_ENTRY(i + OAM_HTU_ENTRY_NUMBER), vld) == 0 )
         {
             seq_printf(seq, "  %2d: invalid\n", i);
             continue;
         }
 
-        seq_printf(seq, "  %2d: PVC %u.%u\tVLAN 0x%04X\n", i, (unsigned int)g_atm_priv_data.connection[i].vcc->vpi, (unsigned int)g_atm_priv_data.connection[i].vcc->vci, (unsigned int)WRX_QUEUE_CONFIG(i)->new_vlan);
+        seq_printf(seq, "  %2d: PVC %u.%u\tVLAN 0x%04X\n", i, (unsigned int)g_atm_priv_data.connection[i].vcc->vpi, (unsigned int)g_atm_priv_data.connection[i].vcc->vci, (unsigned int)SB_FIELD_R(WRX_QUEUE_CONFIG(i), new_vlan));
     }
     seq_printf(seq,     "DSL VLAN to PVC map:\n");
     for ( i = 0; i < NUM_ENTITY(g_dsl_vlan_qid_map); i += 2 )
@@ -3245,7 +3245,7 @@ ssize_t proc_write_dsl_vlan(struct file *file, const char __user *buf, size_t co
     }
     if ( conn >= 0 )
     {
-        vlan_tag = (unsigned int)WRX_QUEUE_CONFIG(conn)->new_vlan;
+        vlan_tag = (unsigned int)SB_FIELD_R(WRX_QUEUE_CONFIG(conn), new_vlan);
         if ( eth0 != 0 )
             sw_set_vlan_bypass(0, vlan_tag, eth0 < 0 ? 1 : 0);
         if ( eth1 != 0 )
@@ -3522,7 +3522,7 @@ void __exit vrx218_atm_datapath_exit(void)
 
 	g_stop_datapath = 1;
 
-	*MBOX_IGU1_IER = 0x0;
+	IFX_REG_W32(0x0, MBOX_IGU1_IER);
 #ifdef CONFIG_IFX_LED
 	del_timer(&g_dsl_led_polling_timer);
 	ifx_led_trigger_deregister(g_data_led_trigger);

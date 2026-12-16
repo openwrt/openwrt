@@ -16,8 +16,14 @@
 #define KSEG1ADDR(x) (0x00000000 + x)
 #define CPHYSADDR(x) (x)
 //#include <asm/memory.h>
-#define IFX_REG_R32(_r)                    __raw_readl((volatile unsigned int *)(_r))
-#define IFX_REG_W32(_v, _r)               __raw_writel((_v), (volatile unsigned int *)(_r))
+/*
+ * All targets of these accessors are little-endian MMIO behind the
+ * PCIe outbound window (EP registers, PPE SB memory, descriptor
+ * rings in EP memory). readl/writel give the register value on any
+ * host byte order, with the window in its power-on configuration.
+ */
+#define IFX_REG_R32(_r)                    readl((volatile void __iomem *)(_r))
+#define IFX_REG_W32(_v, _r)               writel((_v), (volatile void __iomem *)(_r))
 #define IFX_REG_W32_MASK(_clr, _set, _r)   IFX_REG_W32((IFX_REG_R32((_r)) & ~(_clr)) | (_set), (_r))
 /*
 struct port_cell_info {

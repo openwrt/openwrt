@@ -342,6 +342,38 @@ extern int get_number(char **, int *, int);
 extern void ignore_space(char **p, int *len);
 #if 1
 extern void dword_mem_write(void *__dst_addr, void *__src_addr, unsigned int no_of_bytes);
+extern void dword_mem_read(void *__dst_addr, const void *__src_addr, unsigned int no_of_bytes);
+
+/*
+ * Field access to a structure in PPE SB memory or EP registers.
+ * The structure is copied word-wise through the PCIe window with
+ * IFX_REG_R32/W32 and the bitfields are picked out of the local
+ * copy, as the VRX518 TC driver does with tc_mem_write().  A field
+ * write copies back only the words the update changed, so fields
+ * the firmware owns elsewhere in the structure are not overwritten
+ * with stale data.
+ */
+#define SB_FIELD_R(ptr, field) ({ \
+        typeof(*(ptr)) _sb_tmp; \
+        dword_mem_read((void *)&_sb_tmp, (const void *)(ptr), sizeof(_sb_tmp)); \
+        _sb_tmp.field; })
+#define SB_FIELD_W(ptr, field, val) do { \
+        typeof(*(ptr)) _sb_tmp, _sb_old; \
+        unsigned int _sb_i; \
+        dword_mem_read((void *)&_sb_tmp, (const void *)(ptr), sizeof(_sb_tmp)); \
+        _sb_old = _sb_tmp; \
+        _sb_tmp.field = (val); \
+        for (_sb_i = 0; _sb_i < sizeof(_sb_tmp) / 4; _sb_i++) \
+                if (((unsigned int *)&_sb_tmp)[_sb_i] != \
+                    ((unsigned int *)&_sb_old)[_sb_i]) \
+                        dword_mem_write((void *)((unsigned int *)(ptr) + _sb_i), \
+                                        (void *)((unsigned int *)&_sb_tmp + _sb_i), 4); \
+    } while (0)
+/* Copy a whole structure out of / into the shared buffer. */
+#define SB_STRUCT_R(dst, ptr) \
+        dword_mem_read((void *)&(dst), (const void *)(ptr), sizeof(dst))
+#define SB_STRUCT_W(ptr, src) \
+        dword_mem_write((void *)(ptr), (void *)&(src), sizeof(src))
 #else
 #define dword_mem_write(__dst_addr, __src_addr, no_of_bytes) do{\
         printk("####%s:%d src=%#x dst=%#x####\n", __func__, __LINE__, (__src_addr),(__dst_addr)); \
