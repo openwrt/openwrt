@@ -142,6 +142,7 @@ void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 				  bool all_frames);
 
+int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev);
 void otto_vlan_setup(struct otto_dsa_priv *priv);
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port);
 bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,

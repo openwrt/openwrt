@@ -374,6 +374,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	otto_stp_port_non_cist_states_set(priv, port, BR_STATE_DISABLED);
 
 	mutex_unlock(&priv->reg_mutex);
+	otto_l3_bridge_changed(priv);
 
 	return 0;
 }
@@ -407,6 +408,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	otto_stp_port_non_cist_states_set(priv, port, BR_STATE_FORWARDING);
 
 	mutex_unlock(&priv->reg_mutex);
+	otto_l3_bridge_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
 }
 

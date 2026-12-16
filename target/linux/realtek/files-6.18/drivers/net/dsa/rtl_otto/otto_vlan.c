@@ -2,6 +2,7 @@
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 #include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
 #include <linux/regmap.h>
 #include <net/dsa.h>
 
@@ -141,6 +142,36 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 				   RTLDSA_VLAN_PORT_AFT_ITAG_UNTAG);
 
 	regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2), aft);
+}
+
+/*
+ * The VID the switch learns and forwards the frames routed through @dev in,
+ * for the gateway's next hop entry: that of a VLAN upper, or 0 for a standalone
+ * port. A bridge itself has none: its frames go in its PVID, and the driver is
+ * not told when that changes.
+ */
+int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
+{
+	const struct net_device *lower = dev;
+	struct dsa_port *dp;
+	u16 vid = 0;
+
+	if (is_vlan_dev(dev)) {
+		vid = vlan_dev_vlan_id(dev);
+		lower = vlan_dev_real_dev(dev);
+	}
+
+	if (!netif_is_bridge_master(lower))
+		return vid;
+
+	/* A bridge the switch does not offload forwards in software, and its
+	 * VIDs may be another bridge's here
+	 */
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (dsa_port_bridge_dev_get(dp) == lower)
+			return vid ?: -EOPNOTSUPP;
+
+	return -EOPNOTSUPP;
 }
 
 /* Bring the hardware in line with the PVID and the bridge state of the port */
@@ -952,6 +983,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 
 	/* Do we need to do something to the CPU-Port, too? */
 	mutex_unlock(&priv->reg_mutex);
+	otto_l3_bridge_changed(priv);
 	otto_l3_isolation_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
 
