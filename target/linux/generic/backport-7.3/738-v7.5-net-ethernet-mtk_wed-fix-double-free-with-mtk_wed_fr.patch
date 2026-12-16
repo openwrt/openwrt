@@ -1,0 +1,62 @@
+From 5d669861e77eb8edb5436d1aadafd969ae94c968 Mon Sep 17 00:00:00 2001
+From: Zhi-Jun You <hujy652@gmail.com>
+Date: Tue, 8 Dec 2026 21:25:21 +0800
+Subject: [PATCH] net: ethernet: mtk_wed: fix double free with
+ mtk_wed_free_rx_buffer
+
+mtk_wed_free_rx_buffer and mtk_wed_hwrro_free_buffer leave
+rx_buf_ring.desc, hw_rro.desc and hw_rro.pages set.
+
+On v3 hardware, this would lead to double free because
+mtk_wed_hwrro_free_buffer is called twice and the NULL checks are
+bypassed.
+
+On v2 hardware, a failed mt7915_dma_start follow by unbind would also
+lead to double free.
+
+Fix this by cleaning up dangling pointer of rx_buf_ring.desc, hw_rro.pages
+and hw_rro.desc.
+Also remove the duplicated mtk_wed_hwrro_free_buffer call.
+
+Fixes: b08134c6e109 ("net: ethernet: mtk_wed: add mtk_wed_rx_reset routine")
+Fixes: 1543b8ff02f0 ("net: ethernet: mtk_wed: add wed 3.0 reset support")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Link: https://sashiko.dev/#/map/216156
+Signed-off-by: Zhi-Jun You <hujy652@gmail.com>
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261208-doublefree-v3-1-fff4c061f74f@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ drivers/net/ethernet/mediatek/mtk_wed.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -881,9 +881,11 @@ mtk_wed_hwrro_free_buffer(struct mtk_wed
+ 
+ 	dma_free_coherent(dev->hw->dev, dev->hw_rro.size * sizeof(*desc),
+ 			  desc, dev->hw_rro.desc_phys);
++	dev->hw_rro.desc = NULL;
+ 
+ free_pagelist:
+ 	kfree(page_list);
++	dev->hw_rro.pages = NULL;
+ }
+ 
+ static void
+@@ -897,6 +899,7 @@ mtk_wed_free_rx_buffer(struct mtk_wed_de
+ 	dev->wlan.release_rx_buf(dev);
+ 	dma_free_coherent(dev->hw->dev, dev->rx_buf_ring.size * sizeof(*desc),
+ 			  desc, dev->rx_buf_ring.desc_phys);
++	dev->rx_buf_ring.desc = NULL;
+ 
+ 	mtk_wed_hwrro_free_buffer(dev);
+ }
+@@ -1723,7 +1726,6 @@ mtk_wed_rx_reset(struct mtk_wed_device *
+ 				   false);
+ 	}
+ 	mtk_wed_free_rx_buffer(dev);
+-	mtk_wed_hwrro_free_buffer(dev);
+ 
+ 	return 0;
+ }

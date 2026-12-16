@@ -18,7 +18,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/ethernet/mediatek/mtk_wed.c
 +++ b/drivers/net/ethernet/mediatek/mtk_wed.c
-@@ -1406,6 +1406,8 @@ mtk_wed_rro_hw_init(struct mtk_wed_devic
+@@ -1409,6 +1409,8 @@ mtk_wed_rro_hw_init(struct mtk_wed_devic
  
  	wed_w32(dev, MTK_WED_RROQM_RST_IDX, 0);
  	wed_w32(dev, MTK_WED_RROQM_MIOD_CTRL2, MTK_WED_MIOD_CNT - 1);
@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wed_set(dev, MTK_WED_CTRL, MTK_WED_CTRL_RX_RRO_QM_EN);
  }
  
-@@ -1433,6 +1435,10 @@ mtk_wed_route_qm_hw_init(struct mtk_wed_
+@@ -1436,6 +1438,10 @@ mtk_wed_route_qm_hw_init(struct mtk_wed_
  			FIELD_PREP(MTK_WED_RTQM_ENQ_CFG_TXDMAD_FPORT,
  				   0x3 + dev->hw->index));
  	}
