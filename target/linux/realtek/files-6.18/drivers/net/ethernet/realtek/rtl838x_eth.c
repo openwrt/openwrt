@@ -22,6 +22,7 @@
 #include <linux/pkt_sched.h>
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
+#include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <net/dsa.h>
 #include <net/dst_metadata.h>
@@ -1407,13 +1408,11 @@ static void rteth_mac_link_up(struct phylink_config *config,
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
 }
 
-static void rteth_set_mac_hw(struct net_device *dev, u8 *mac)
+static void rteth_set_mac_hw(struct net_device *dev, const u8 *mac)
 {
-	u32 mac_lo = (mac[2] << 24) | (mac[3] << 16) | (mac[4] << 8) | mac[5];
-	u32 mac_hi = (mac[0] << 8) | mac[1];
-	struct rteth_ctrl *ctrl;
-
-	ctrl = netdev_priv(dev);
+	struct rteth_ctrl *ctrl = netdev_priv(dev);
+	u32 mac_hi = get_unaligned_be16(mac);
+	u32 mac_lo = get_unaligned_be32(mac + 2);
 
 	for (int i = 0; i < RTETH_MAX_MAC_REGS; i++)
 		if (ctrl->cfg->mac_reg[i]) {
@@ -1425,13 +1424,12 @@ static void rteth_set_mac_hw(struct net_device *dev, u8 *mac)
 static int rteth_set_mac_address(struct net_device *dev, void *p)
 {
 	const struct sockaddr *addr = p;
-	u8 *mac = (u8 *)(addr->sa_data);
 
 	if (!is_valid_ether_addr(addr->sa_data))
 		return -EADDRNOTAVAIL;
 
 	dev_addr_set(dev, addr->sa_data);
-	rteth_set_mac_hw(dev, mac);
+	rteth_set_mac_hw(dev, dev->dev_addr);
 
 	pr_info("Using MAC %pM\n", dev->dev_addr);
 
@@ -1851,23 +1849,16 @@ static int rteth_probe(struct platform_device *pdev)
 		regmap_read(ctrl->map, ctrl->cfg->mac_reg[0], &mac_hi);
 		regmap_read(ctrl->map, ctrl->cfg->mac_reg[0] + 4, &mac_lo);
 
-		mac_addr[0] = (mac_hi >> 8) & 0xff;
-		mac_addr[1] = mac_hi & 0xff;
-		mac_addr[2] = (mac_lo >> 24) & 0xff;
-		mac_addr[3] = (mac_lo >> 16) & 0xff;
-		mac_addr[4] = (mac_lo >> 8) & 0xff;
-		mac_addr[5] = mac_lo & 0xff;
+		put_unaligned_be16(mac_hi, mac_addr);
+		put_unaligned_be32(mac_lo, mac_addr + 2);
 	}
-	dev_addr_set(dev, mac_addr);
-	/* if the address is invalid, use a random value */
-	if (!is_valid_ether_addr(dev->dev_addr)) {
-		struct sockaddr sa = { AF_UNSPEC };
 
+	if (is_valid_ether_addr(mac_addr)) {
+		dev_addr_set(dev, mac_addr);
+	} else {
 		dev_warn(&pdev->dev, "Invalid MAC address, using random\n");
 		eth_hw_addr_random(dev);
-		memcpy(sa.sa_data, dev->dev_addr, ETH_ALEN);
-		if (rteth_set_mac_address(dev, &sa))
-			dev_warn(&pdev->dev, "Failed to set MAC address.\n");
+		rteth_set_mac_hw(dev, dev->dev_addr);
 	}
 	dev_info(&pdev->dev, "Using MAC %pM\n", dev->dev_addr);
 	strscpy(dev->name, "eth%d", sizeof(dev->name));
