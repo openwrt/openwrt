@@ -207,88 +207,95 @@ void dword_mem_write(void *__dst_addr, void *__src_addr,
 		return;
 
 	for (i = 0; i < dw_num; ++i)
-		*dst_addr++ = *src_addr++;
+		IFX_REG_W32(*src_addr++, dst_addr++);
 
 	return;
+}
+
+void dword_mem_read(void *__dst_addr, const void *__src_addr,
+		    unsigned int no_of_bytes)
+{
+	unsigned int *dst_addr = __dst_addr;
+	const unsigned int *src_addr = __src_addr;
+	unsigned int dw_num = (no_of_bytes + 3) >> 2;
+	unsigned int i;
+
+	for (i = 0; i < dw_num; ++i)
+		*dst_addr++ = IFX_REG_R32(src_addr++);
 }
 
 
 void vrx218_tc_reg_init(unsigned long base)
 {
-	//*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base)     = 0x00010040;
-	//*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base)     = 0x00010040;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_PGCNT0, base) = 0x00020000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_PGCNT1, base) = 0x00020000;
+	//IFX_REG_W32(0x00010040, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base));
+	//IFX_REG_W32(0x00010040, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base));
+	IFX_REG_W32(0x00020000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_PGCNT0, base));
+	IFX_REG_W32(0x00020000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_PGCNT1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_CFG0, base) = 0x000001E0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_CFG1, base) = 0x000001E0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_IDLE0, base) = 0x00000000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_IDLE1, base) = 0x00000000;
+	IFX_REG_W32(0x000001E0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_CFG0, base));
+	IFX_REG_W32(0x000001E0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_CFG1, base));
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_IDLE0, base));
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AT_IDLE1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_CFG0, base) = 0x000001F0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_CFG1, base) = 0x000001F0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_IDLE0, base) = 0x00000000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_IDLE1, base) = 0x00000000;
+	IFX_REG_W32(0x000001F0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_CFG0, base));
+	IFX_REG_W32(0x000001F0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_CFG1, base));
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_IDLE0, base));
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_AR_IDLE1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_B0_LADR, base) = 0x0000080C;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_B1_LADR, base) = 0x0000080C;
+	IFX_REG_W32(0x0000080C, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_B0_LADR, base));
+	IFX_REG_W32(0x0000080C, SOC_ACCESS_VRX218_ADDR(VRX_PPE_DREG_B1_LADR, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_DBA0, base) = 0x00003000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CBA0, base) = 0x00003EE0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_DBA1, base) = 0x00003770;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CBA1, base) = 0x00003F50;
+	IFX_REG_W32(0x00003000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_DBA0, base));
+	IFX_REG_W32(0x00003EE0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CBA0, base));
+	IFX_REG_W32(0x00003770, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_DBA1, base));
+	IFX_REG_W32(0x00003F50, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CBA1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_DBA0, base) = 0x00002000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_DBA1, base) = 0x00002550;
+	IFX_REG_W32(0x00002000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_DBA0, base));
+	IFX_REG_W32(0x00002550, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_DBA1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) = 0x00030070;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) = 0x00030070;
+	IFX_REG_W32(0x00030070, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base));
+	IFX_REG_W32(0x00030070, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base));
 
 	//KEEP IDLE (BC0 & BC1)
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) =
-	    (*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) | (1 << 15));
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) =
-	    (*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) | (1 << 15));
+	IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base)) | (1 << 15)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base));
+	IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base)) | (1 << 15)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base));
 
 	//Enable SFSM (BC0 & BC1)
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) =
-	    (*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) | (1 << 14));
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) =
-	    (*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) | (1 << 14));
+	IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base)) | (1 << 14)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base));
+	IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base)) | (1 << 14)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_IDLE_HEAD_BC0, base) = 0xF0D10000;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_IDLE_HEAD_BC1, base) = 0xF0D10000;
+	IFX_REG_W32(0xF0D10000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_IDLE_HEAD_BC0, base));
+	IFX_REG_W32(0xF0D10000, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_IDLE_HEAD_BC1, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_CFG0, base) = 0x00030050;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_CFG1, base) = 0x00030050;
+	IFX_REG_W32(0x00030050, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_CFG0, base));
+	IFX_REG_W32(0x00030050, SOC_ACCESS_VRX218_ADDR(VRX_PPE_FFSM_CFG1, base));
 
 	return;
 }
 
 void vrx218_pdma_init(unsigned long base, int is_bonding)
 {
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_CFG, base) = 0x00000001;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_CTX_CFG, base) = 0x00082C00;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_TX_CTX_CFG, base) = 0x00081B00;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base) =
-	    is_bonding ? 0x02040204 : 0x02040604;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_DELAY_CFG, base) = 0x000F003F;
+	IFX_REG_W32(0x00000001, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_CFG, base));
+	IFX_REG_W32(0x00082C00, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_CTX_CFG, base));
+	IFX_REG_W32(0x00081B00, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_TX_CTX_CFG, base));
+	IFX_REG_W32(is_bonding ? 0x02040204 : 0x02040604, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_MAX_LEN_REG, base));
+	IFX_REG_W32(0x000F003F, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_RX_DELAY_CFG, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_MODE_CFG, base) = 0x00000011;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_RX_CTX_CFG, base) = 0x00081200;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_TX_CTX_CFG, base) = 0x00082E00;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET0, base) = 0x00001021;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET1, base) = 0x1EDC6F41;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET2, base) = 0x04C11DB7;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_CRC_SIZE_CFG, base) = 0x00000F3E;
+	IFX_REG_W32(0x00000011, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_MODE_CFG, base));
+	IFX_REG_W32(0x00081200, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_RX_CTX_CFG, base));
+	IFX_REG_W32(0x00082E00, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_TX_CTX_CFG, base));
+	IFX_REG_W32(0x00001021, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET0, base));
+	IFX_REG_W32(0x1EDC6F41, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET1, base));
+	IFX_REG_W32(0x04C11DB7, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_POLY_CFG_SET2, base));
+	IFX_REG_W32(0x00000F3E, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_CRC_SIZE_CFG, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_RX_CMDBUF_CFG, base) = 0x01001900;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_TX_CMDBUF_CFG, base) = 0x01001A00;
+	IFX_REG_W32(0x01001900, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_RX_CMDBUF_CFG, base));
+	IFX_REG_W32(0x01001A00, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_TX_CMDBUF_CFG, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_RX_FW_CMDBUF_CFG, base) = 0x00203FC0;
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_TX_FW_CMDBUF_CFG, base) = 0x00203FE0;
+	IFX_REG_W32(0x00203FC0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_RX_FW_CMDBUF_CFG, base));
+	IFX_REG_W32(0x00203FE0, SOC_ACCESS_VRX218_ADDR(VRX_PPE_SAR_PDMA_TX_FW_CMDBUF_CFG, base));
 
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_IER, base) = 0x00000007;
+	IFX_REG_W32(0x00000007, SOC_ACCESS_VRX218_ADDR(VRX_PPE_PDMA_IER, base));
 
 	return;
 }
@@ -306,8 +313,6 @@ void vrx218_tc_fw_init(unsigned long base, int is_bonding)
 	qos_cfg_t qos_cfg;
 	qosq_flow_ctrl_cfg_t qosq_flow_ctrl_cfg;
 
-	volatile struct psave_cfg *psave_cfg;
-	volatile struct test_mode *test_mode;
 
 	struct rx_bc_cfg rx_bc_cfg;
 	struct tx_bc_cfg tx_bc_cfg;
@@ -318,7 +323,7 @@ void vrx218_tc_fw_init(unsigned long base, int is_bonding)
 	int i;
 
 #define DS_FLOW_CTRL_CFG    0x2026
-	*SOC_ACCESS_VRX218_SB(DS_FLOW_CTRL_CFG, base) = 0x3C30;
+	IFX_REG_W32(0x3C30, SOC_ACCESS_VRX218_SB(DS_FLOW_CTRL_CFG, base));
 
 	dword_mem_clear((unsigned int *)(&std_des_cfg), sizeof(std_des_cfg));
 	std_des_cfg.byte_off = is_bonding ? 2 : 0;	//  this field replaces byte_off in rx descriptor of VDSL ingress
@@ -333,10 +338,8 @@ void vrx218_tc_fw_init(unsigned long base, int is_bonding)
 	dst_addr = (void *)SOC_ACCESS_VRX218_SB(__QOS_CFG, base);
 	dword_mem_write(dst_addr, &qos_cfg, sizeof(qos_cfg));
 
-	// to be changed to follow the local -> remote copy pattern
-	psave_cfg = PSAVE_CFG(base);
-	psave_cfg->start_state = 0;
-	psave_cfg->sleep_en = 1;	//  Enable sleep mode by default
+	SB_FIELD_W(PSAVE_CFG(base), start_state, 0);
+	SB_FIELD_W(PSAVE_CFG(base), sleep_en, 1);	//  Enable sleep mode by default
 
 	dword_mem_clear((unsigned int *)(&qosq_flow_ctrl_cfg),
 			sizeof(qosq_flow_ctrl_cfg));
@@ -346,9 +349,8 @@ void vrx218_tc_fw_init(unsigned long base, int is_bonding)
 	dword_mem_write(dst_addr, &qosq_flow_ctrl_cfg, sizeof(qosq_flow_ctrl_cfg));
 
 	// to be changed to follow the local -> remote copy pattern
-	test_mode = TEST_MODE(base);
-	test_mode->mib_clear_mode = 0;
-	test_mode->test_mode = 0;
+	SB_FIELD_W(TEST_MODE(base), mib_clear_mode, 0);
+	SB_FIELD_W(TEST_MODE(base), test_mode, 0);
 
 	dword_mem_clear((unsigned int *)(&rx_bc_cfg), sizeof(rx_bc_cfg));
 	rx_bc_cfg.local_state = 0;
@@ -431,22 +433,22 @@ void vrx218_tc_fw_init(unsigned long base, int is_bonding)
 	 */
 
 	//Initialize TX Ctrl K Table
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(0), base) = 0x90111293;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(1), base) = 0x14959617;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(2), base) = 0x18999A1B;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(3), base) = 0x9C1D1E9F;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(4), base) = 0xA02122A3;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(5), base) = 0x24A5A627;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(6), base) = 0x28A9AA2B;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(7), base) = 0xAC2D2EAF;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(8), base) = 0x30B1B233;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(9), base) = 0xB43536B7;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(10), base) = 0xB8393ABB;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(11), base) = 0x3CBDBE3F;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(12), base) = 0xC04142C3;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(13), base) = 0x44C5C647;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(14), base) = 0x48C9CA4B;
-	*SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(15), base) = 0xCC4D4ECF;
+	IFX_REG_W32(0x90111293, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(0), base));
+	IFX_REG_W32(0x14959617, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(1), base));
+	IFX_REG_W32(0x18999A1B, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(2), base));
+	IFX_REG_W32(0x9C1D1E9F, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(3), base));
+	IFX_REG_W32(0xA02122A3, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(4), base));
+	IFX_REG_W32(0x24A5A627, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(5), base));
+	IFX_REG_W32(0x28A9AA2B, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(6), base));
+	IFX_REG_W32(0xAC2D2EAF, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(7), base));
+	IFX_REG_W32(0x30B1B233, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(8), base));
+	IFX_REG_W32(0xB43536B7, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(9), base));
+	IFX_REG_W32(0xB8393ABB, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(10), base));
+	IFX_REG_W32(0x3CBDBE3F, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(11), base));
+	IFX_REG_W32(0xC04142C3, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(12), base));
+	IFX_REG_W32(0x44C5C647, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(13), base));
+	IFX_REG_W32(0x48C9CA4B, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(14), base));
+	IFX_REG_W32(0xCC4D4ECF, SOC_ACCESS_VRX218_SB(TX_CTRL_K_TABLE(15), base));
 
 	return;
 }
@@ -525,21 +527,20 @@ void vrx218_gen_cfg_init(unsigned long base, int is_bonding,
 #if 0
 		peer_fw_access_base =
 		    (unsigned int)SOC_ACCESS_VRX218_ADDR(0x1E218000, peer_base);
-		*SOC_ACCESS_VRX218_SB(__BOND_PEER_SB_BASE, base) =
-		    (0x20000000 | peer_fw_access_base) & 0x3FFFFFFF;
+		IFX_REG_W32((0x20000000 | peer_fw_access_base) & 0x3FFFFFFF, SOC_ACCESS_VRX218_SB(__BOND_PEER_SB_BASE, base));
 #else
 		//As FW cannot write to the peer due to pcie switch don't support it.
 		//Driver will read it out and write to the peer. The peer address will be write to 0 to remind FW to use local address.
-		*SOC_ACCESS_VRX218_SB(__BOND_PEER_SB_BASE, base) = 0;
+		IFX_REG_W32(0, SOC_ACCESS_VRX218_SB(__BOND_PEER_SB_BASE, base));
 #endif
 
-		*SOC_ACCESS_VRX218_SB(__DS_PKT_PMAC_HEADER, base) = 0x07800000;
+		IFX_REG_W32(0x07800000, SOC_ACCESS_VRX218_SB(__DS_PKT_PMAC_HEADER, base));
 	}
 
 	if ((is_bonding == 1) && (vrx218_id == VRX218_US_BONDING_MASTER)) {
 
-		*SOC_ACCESS_VRX218_SB(__US_BG_QMAP, base) = 0x0000FE01;
-		*SOC_ACCESS_VRX218_SB(__US_BG_GMAP, base) = 0x00002211;
+		IFX_REG_W32(0x0000FE01, SOC_ACCESS_VRX218_SB(__US_BG_QMAP, base));
+		IFX_REG_W32(0x00002211, SOC_ACCESS_VRX218_SB(__US_BG_GMAP, base));
 
 		task_cfg[1].us_bonding_master = 1;
 		task_cfg[1].us_segment_en = 1;
@@ -594,7 +595,7 @@ void vrx218_gen_cfg_init(unsigned long base, int is_bonding,
 		task_cfg[0].qos_replenish_en = 0;
 		task_cfg[1].qos_replenish_en = 0;
 
-		*SOC_ACCESS_VRX218_SB(__DS_BG_GMAP, base) = 0x00002211;
+		IFX_REG_W32(0x00002211, SOC_ACCESS_VRX218_SB(__DS_BG_GMAP, base));
 	}
 
 	dst_addr = (void *)SOC_ACCESS_VRX218_SB(__PP32_0_TASK_CFG, base);
@@ -619,7 +620,7 @@ void vrx218_edma_init(unsigned long base, int lle_in_sb, int cdma_write_data_en)
 	edma_ch_ctxt_t edma_ch_ctxt;
 
 	//edma hang detection init James
-	*SOC_ACCESS_VRX218_SB(0x2514, base) = 10;
+	IFX_REG_W32(10, SOC_ACCESS_VRX218_SB(0x2514, base));
 
 	pcie_ep_cfg_addr = base;	//  config space offset is calculated within EDMA register wrappers
 
@@ -683,25 +684,25 @@ void vrx218_edma_init(unsigned long base, int lle_in_sb, int cdma_write_data_en)
 		//----------------------------
 
 		//Disable eDMA Write Channel
-		*EDMA_WCH_EN(pcie_ep_cfg_addr) = 0;
+		IFX_REG_W32(0, EDMA_WCH_EN(pcie_ep_cfg_addr));
 
 		//Select Write Channel
-		*EDMA_CH_IDX(pcie_ep_cfg_addr) = EDMA_WRITE_CH;
+		IFX_REG_W32(EDMA_WRITE_CH, EDMA_CH_IDX(pcie_ep_cfg_addr));
 
 		//Setup eDMA Channel Control Register
 		dword_mem_write((unsigned int *)(EDMA_CH_CTRL(pcie_ep_cfg_addr)),
 				(unsigned int *)(&edma_ch_ctrl), sizeof(edma_ch_ctrl));
 
-		*EDMA_TRANSFER_SIZE(pcie_ep_cfg_addr) = 0;
-		*EDMA_SAR_LOW(pcie_ep_cfg_addr) = 0;
-		*EDMA_SAR_HIGH(pcie_ep_cfg_addr) = 0;
-		*EDMA_DAR_LOW(pcie_ep_cfg_addr) = 0;
-		*EDMA_DAR_HIGH(pcie_ep_cfg_addr) = 0;
+		IFX_REG_W32(0, EDMA_TRANSFER_SIZE(pcie_ep_cfg_addr));
+		IFX_REG_W32(0, EDMA_SAR_LOW(pcie_ep_cfg_addr));
+		IFX_REG_W32(0, EDMA_SAR_HIGH(pcie_ep_cfg_addr));
+		IFX_REG_W32(0, EDMA_DAR_LOW(pcie_ep_cfg_addr));
+		IFX_REG_W32(0, EDMA_DAR_HIGH(pcie_ep_cfg_addr));
 		if (lle_in_sb == 1)
-			*EDMA_LL_PTR_LOW(pcie_ep_cfg_addr) = VRX218_ACCESS_VRX218_SB(__DS_EDMA_LLE_BASE);
+			IFX_REG_W32(VRX218_ACCESS_VRX218_SB(__DS_EDMA_LLE_BASE), EDMA_LL_PTR_LOW(pcie_ep_cfg_addr));
 		else
-			*EDMA_LL_PTR_LOW(pcie_ep_cfg_addr) = __DS_EDMA_LLE_FPI_BASE;
-		*EDMA_LL_PTR_HIGH(pcie_ep_cfg_addr) = 0;
+			IFX_REG_W32(__DS_EDMA_LLE_FPI_BASE, EDMA_LL_PTR_LOW(pcie_ep_cfg_addr));
+		IFX_REG_W32(0, EDMA_LL_PTR_HIGH(pcie_ep_cfg_addr));
 
 		//Setup Write Channel Link List Elements
 		dword_mem_clear(&edma_lle_link, sizeof(edma_lle_link));
@@ -738,32 +739,32 @@ void vrx218_edma_init(unsigned long base, int lle_in_sb, int cdma_write_data_en)
 		dword_mem_write(dst_addr, &edma_ch_ctxt, sizeof(edma_ch_ctxt));
 
 		//Enable eDMA Write Channel
-		*EDMA_WCH_EN(pcie_ep_cfg_addr) = 1;
+		IFX_REG_W32(1, EDMA_WCH_EN(pcie_ep_cfg_addr));
 	}
 	//---------------------------
 	//Configure eDMA Read Channel
 	//---------------------------
 
 	//Disable eDMA Read Channel
-	*EDMA_RCH_EN(pcie_ep_cfg_addr) = 0;
+	IFX_REG_W32(0, EDMA_RCH_EN(pcie_ep_cfg_addr));
 
 	//Select Read Channel
-	*EDMA_CH_IDX(pcie_ep_cfg_addr) = EDMA_READ_CH;
+	IFX_REG_W32(EDMA_READ_CH, EDMA_CH_IDX(pcie_ep_cfg_addr));
 
 	//Setup eDMA Channel Control Register
 	dword_mem_write((unsigned int *)(EDMA_CH_CTRL(pcie_ep_cfg_addr)),
 			(unsigned int *)(&edma_ch_ctrl), sizeof(edma_ch_ctrl));
 
-	*EDMA_TRANSFER_SIZE(pcie_ep_cfg_addr) = 0;
-	*EDMA_SAR_LOW(pcie_ep_cfg_addr) = 0;
-	*EDMA_SAR_HIGH(pcie_ep_cfg_addr) = 0;
-	*EDMA_DAR_LOW(pcie_ep_cfg_addr) = 0;
-	*EDMA_DAR_HIGH(pcie_ep_cfg_addr) = 0;
+	IFX_REG_W32(0, EDMA_TRANSFER_SIZE(pcie_ep_cfg_addr));
+	IFX_REG_W32(0, EDMA_SAR_LOW(pcie_ep_cfg_addr));
+	IFX_REG_W32(0, EDMA_SAR_HIGH(pcie_ep_cfg_addr));
+	IFX_REG_W32(0, EDMA_DAR_LOW(pcie_ep_cfg_addr));
+	IFX_REG_W32(0, EDMA_DAR_HIGH(pcie_ep_cfg_addr));
 	if (lle_in_sb == 1)
-		*EDMA_LL_PTR_LOW(pcie_ep_cfg_addr) = VRX218_ACCESS_VRX218_SB(__US_EDMA_LLE_BASE);
+		IFX_REG_W32(VRX218_ACCESS_VRX218_SB(__US_EDMA_LLE_BASE), EDMA_LL_PTR_LOW(pcie_ep_cfg_addr));
 	else
-		*EDMA_LL_PTR_LOW(pcie_ep_cfg_addr) = __US_EDMA_LLE_FPI_BASE;
-	*EDMA_LL_PTR_HIGH(pcie_ep_cfg_addr) = 0;
+		IFX_REG_W32(__US_EDMA_LLE_FPI_BASE, EDMA_LL_PTR_LOW(pcie_ep_cfg_addr));
+	IFX_REG_W32(0, EDMA_LL_PTR_HIGH(pcie_ep_cfg_addr));
 
 	//Setup Read Channel Link List Elements
 	dword_mem_clear(&edma_lle_link, sizeof(edma_lle_link));
@@ -800,7 +801,7 @@ void vrx218_edma_init(unsigned long base, int lle_in_sb, int cdma_write_data_en)
 	dword_mem_write(dst_addr, &edma_ch_ctxt, sizeof(edma_ch_ctxt));
 
 	//Enable eDMA Read Channel
-	*EDMA_RCH_EN(pcie_ep_cfg_addr) = 1;
+	IFX_REG_W32(1, EDMA_RCH_EN(pcie_ep_cfg_addr));
 
 	return;
 }
@@ -1103,7 +1104,7 @@ void vrx218_us_fastpath_desq_cfg_ctxt_init(unsigned long base)
 	p_tx_descriptor = (tx_descriptor_t *) SOC_ACCESS_VRX218_SB(__US_FAST_PATH_DES_LIST_BASE, base);
 
 	for (i = 0; i < us_fp_desq_cfg_ctxt.des_num; i++, p_tx_descriptor++)
-		p_tx_descriptor->own = !us_fp_desq_cfg_ctxt.des_in_own_val;
+		SB_FIELD_W(p_tx_descriptor, own, !us_fp_desq_cfg_ctxt.des_in_own_val);
 
 	return;
 }
@@ -1132,7 +1133,7 @@ void vrx218_us_cpupath_desq_cfg_ctxt_init(unsigned long base)
 	p_tx_descriptor = (tx_descriptor_t *) SOC_ACCESS_VRX218_SB(__US_CPU_PATH_DEST_LIST_BASE, base);
 
 	for (i = 0; i < us_cp_desq_cfg_ctxt.des_num; i++, p_tx_descriptor++)
-		p_tx_descriptor->own = !us_cp_desq_cfg_ctxt.des_in_own_val;
+		SB_FIELD_W(p_tx_descriptor, own, !us_cp_desq_cfg_ctxt.des_in_own_val);
 
 	return;
 }
@@ -1172,11 +1173,10 @@ void vrx218_bonding_des_sync_init(unsigned long base, int is_bonding,
 		dst_addr = (void *)SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_CFG_CTXT + (i * 8), base);
 		dword_mem_write(dst_addr, (unsigned int *)(&bond_des_sync_cfg_ctxt), sizeof(bond_des_sync_cfg_ctxt));
 
-		//*SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ADDR_GIF4 + i, base)         = 0x20000000 | virt_to_dma(NULL, SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4));
-		*SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ADDR_GIF4 + i, base) =
-		    0x20000000 + virt_to_dma(NULL, (void *) SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4));
-		//*SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ENQ_CNT_ADDR_GIF4 + i, base) = 0x20000000 | CPHYSADDR(SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4) + 0);
-		//*SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_DEQ_CNT_ADDR_GIF4 + i, base) = 0x20000000 | CPHYSADDR(SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4) + 4);
+		//IFX_REG_W32(0x20000000 | virt_to_dma(NULL, SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4)), SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ADDR_GIF4 + i, base));
+		IFX_REG_W32(0x20000000 + virt_to_dma(NULL, (void *) SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4)), SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ADDR_GIF4 + i, base));
+		//IFX_REG_W32(0x20000000 | CPHYSADDR(SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4) + 0), SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_ENQ_CNT_ADDR_GIF4 + i, base));
+		//IFX_REG_W32(0x20000000 | CPHYSADDR(SOC_BOND_US_DES_SYNC_BUF_GIF4 + (i * 56 * 4) + 4), SOC_ACCESS_VRX218_SB(__US_BOND_SOC_SYNC_DEQ_CNT_ADDR_GIF4 + i, base));
 
 		printk("SOC_BOND_US_DES_SYNC_BUF_GIF4=%#x\n",
 		       (unsigned int)virt_to_dma(NULL, (void *) SOC_BOND_US_DES_SYNC_BUF_GIF4));
@@ -1188,7 +1188,7 @@ void vrx218_bonding_des_sync_init(unsigned long base, int is_bonding,
 		//Only Initialize 1 US Bonding Descriptor Synchornization Config/Context
 		i = 3;
 	}
-	*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_BUF_BASE));
+	IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_BUF_BASE)), SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base));
 
 	//Initialize Downstream Bonding Descriptor Synchronization Data Structures
 	bond_des_sync_cfg_ctxt.des_idx = 0;
@@ -1208,14 +1208,14 @@ void vrx218_bonding_des_sync_init(unsigned long base, int is_bonding,
 	dst_addr = (void *)SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT, base);
 	dword_mem_write(dst_addr, (unsigned int *)(&bond_des_sync_cfg_ctxt), sizeof(bond_des_sync_cfg_ctxt));
 
-	//*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ADDR, base)         = 0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF);
-	//*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ENQ_CNT_ADDR, base) = 0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF + 0);
-	//*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_DEQ_CNT_ADDR, base) = 0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF + 4);
-	*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ADDR, base) = 0x20000000 + virt_to_dma(NULL, (void *)SOC_BOND_DS_DES_SYNC_BUF);
-	*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ENQ_CNT_ADDR, base) = 0x20000000 + virt_to_dma(NULL,
-				     (void *)SOC_BOND_DS_DES_SYNC_BUF + 0);
-	*SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_DEQ_CNT_ADDR, base) = 0x20000000 + virt_to_dma(NULL,
-				     (void *)SOC_BOND_DS_DES_SYNC_BUF + 4);
+	//IFX_REG_W32(0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ADDR, base));
+	//IFX_REG_W32(0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF + 0), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ENQ_CNT_ADDR, base));
+	//IFX_REG_W32(0x20000000 | virt_to_dma(NULL, SOC_BOND_DS_DES_SYNC_BUF + 4), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_DEQ_CNT_ADDR, base));
+	IFX_REG_W32(0x20000000 + virt_to_dma(NULL, (void *)SOC_BOND_DS_DES_SYNC_BUF), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ADDR, base));
+	IFX_REG_W32(0x20000000 + virt_to_dma(NULL,
+				     (void *)SOC_BOND_DS_DES_SYNC_BUF + 0), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_ENQ_CNT_ADDR, base));
+	IFX_REG_W32(0x20000000 + virt_to_dma(NULL,
+				     (void *)SOC_BOND_DS_DES_SYNC_BUF + 4), SOC_ACCESS_VRX218_SB(__DS_BOND_SOC_SYNC_DEQ_CNT_ADDR, base));
 
 	for (i = 0; i < 256; i++) {
 		addr = KSEG1ADDR(SOC_BOND_DS_DES_SYNC_BUF + (i * 4));
@@ -1470,7 +1470,7 @@ void vrx218_us_fragq_desq_cfg_ctxt_init(unsigned long base, int is_bonding,
 		p_tx_descriptor = (tx_descriptor_t *) SOC_ACCESS_VRX218_SB((__US_FRAGQ_DES_LIST_BASE + (i * 48)), base);	//FIXME
 
 		for (j = 0; j < fragq_desq_cfg_ctxt.des_num; j++, p_tx_descriptor++)
-			p_tx_descriptor->own = !fragq_desq_cfg_ctxt.des_in_own_val;
+			SB_FIELD_W(p_tx_descriptor, own, !fragq_desq_cfg_ctxt.des_in_own_val);
 
 		if (vrx218_id == VRX218_DS_BONDING_MASTER) {
 			//Initialize the Upstream Shadow Descriptors in SoC
@@ -1747,7 +1747,7 @@ void vrx218_ds_desq_cfg_ctxt_init(unsigned long base, int is_bonding,
 #endif
 
 	for (i = 0; i < ds_desq_cfg_ctxt.des_num; i++, p_rx_descriptor++)
-		p_rx_descriptor->own = !ds_desq_cfg_ctxt.des_in_own_val;
+		SB_FIELD_W(p_rx_descriptor, own, !ds_desq_cfg_ctxt.des_in_own_val);
 
 	return;
 }
@@ -1787,9 +1787,9 @@ void vrx218_ds_ll_ctxt_init(unsigned long base)
 	}
 
 	ds_bond_gif_ll_ctxt_ptr = (void *)SOC_ACCESS_VRX218_SB(__DS_BOND_LL_CTXT_BASE, base);
-	ds_bond_gif_ll_ctxt_ptr->head_ptr = __DS_BOND_GIF_LL_DES_BA;
-	ds_bond_gif_ll_ctxt_ptr->tail_ptr = __DS_BOND_GIF_LL_DES_BA + (255 * 2);
-	ds_bond_gif_ll_ctxt_ptr->des_num = 256;
+	SB_FIELD_W(ds_bond_gif_ll_ctxt_ptr, head_ptr, __DS_BOND_GIF_LL_DES_BA);
+	SB_FIELD_W(ds_bond_gif_ll_ctxt_ptr, tail_ptr, __DS_BOND_GIF_LL_DES_BA + (255 * 2));
+	SB_FIELD_W(ds_bond_gif_ll_ctxt_ptr, des_num, 256);
 
 	return;
 }
@@ -1832,7 +1832,7 @@ void vrx218_ds_fragq_desq_cfg_ctxt_init(unsigned long base, int is_bonding,
 		p_rx_descriptor = (rx_descriptor_t *) SOC_ACCESS_VRX218_SB((__DS_FRAGQ_DES_LIST_BASE + (i * 96)), base);
 
 		for (j = 0; j < fragq_desq_cfg_ctxt.des_num; j++, p_rx_descriptor++)
-			p_rx_descriptor->own = !fragq_desq_cfg_ctxt.des_in_own_val;
+			SB_FIELD_W(p_rx_descriptor, own, !fragq_desq_cfg_ctxt.des_in_own_val);
 
 		if (vrx218_id == VRX218_US_BONDING_MASTER) {
 			//Initialize the Downstream Shadow Descriptors in SoC
@@ -1862,208 +1862,207 @@ void vrx218_cdma_init(unsigned long base, int is_bonding, unsigned int vrx218_id
 #endif
 
 	//Enable POWER to CDMA
-	*SOC_ACCESS_VRX218_ADDR(VRX218_PMU_PWDCR, base) = (*SOC_ACCESS_VRX218_ADDR(VRX218_PMU_PWDCR, base) & (~0x00000004));
+	IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_PMU_PWDCR, base)) & (~0x00000004)), SOC_ACCESS_VRX218_ADDR(VRX218_PMU_PWDCR, base));
 
-	//*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CTRL, base) = (*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CTRL, base) | 0x80000000);
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CPOLL, base) = 0x80000040;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PS, base) = 0x00000004;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PCTRL, base) =
-	    ((*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PCTRL, base) & ~(0x0000003C)) |
-	     (0x0000003C));
+	//IFX_REG_W32((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CTRL, base)) | 0x80000000), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CTRL, base));
+	IFX_REG_W32(0x80000040, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CPOLL, base));
+	IFX_REG_W32(0x00000004, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PS, base));
+	IFX_REG_W32(((IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PCTRL, base)) & ~(0x0000003C)) |
+	     (0x0000003C)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_PCTRL, base));
 
 	//Setup DMA Channel 0 (RX Channel) : 1 Descriptor
-	*SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 10), base) = 0xF0000040;
-	*SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 11), base) = ((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 16) & 0x1FFFFFFF);
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x0;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 10) & 0x1FFFFFFF);
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+	IFX_REG_W32(0xF0000040, SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 10), base));
+	IFX_REG_W32(((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 16) & 0x1FFFFFFF), SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 11), base));
+	IFX_REG_W32(0x0, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+	IFX_REG_W32(((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 10) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+	IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 	//Setup DMA Channel 1 (TX Channel) : 1 Descriptor
-	*SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 2), base) = 0x00000000;
-	*SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 3), base) = 0x00000000;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x1;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 2) & 0x1FFFFFFF);
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 2), base));
+	IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 3), base));
+	IFX_REG_W32(0x1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+	IFX_REG_W32(((unsigned int)VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 2) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+	IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 	//Enable DMA Channel 0 & 1
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x0;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x1;
-	*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
+	IFX_REG_W32(0x0, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+	IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+	IFX_REG_W32(0x1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+	IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 
 	if ((is_bonding == 0)
 	    || (is_bonding == 1 && vrx218_id == VRX218_US_BONDING_MASTER)) {
 		//Setup DMA Channel 2 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 10), base) = 0xF0000040;;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 11), base) = ((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 32 + 16) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x2;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 32) + 10) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0xF0000040, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 10), base));;
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 32 + 16) & 0x1FFFFFFF), SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 11), base));
+		IFX_REG_W32(0x2, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 32) + 10) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 3 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 2), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 3), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x3;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 32) + 2) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 2), base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 32) + 3), base));
+		IFX_REG_W32(0x3, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 32) + 2) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 2 & 3
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x2;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x3;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
+		IFX_REG_W32(0x2, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x3, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 #ifndef VRX218_A1_DRIVER
 	if (is_bonding == 1 && vrx218_id == VRX218_DS_BONDING_MASTER) {
 		//Setup DMA Channel 2 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW0, base) = 0x00000000;
-		//*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x2;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_RX_DES_DW0));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW0, base));
+		//IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base));
+		IFX_REG_W32(0x2, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_RX_DES_DW0)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 3 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW0, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW1, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x3;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_TX_DES_DW0));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW0, base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW1, base));
+		IFX_REG_W32(0x3, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_TX_DES_DW0)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 2 & 3
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x2;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x3;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
+		IFX_REG_W32(0x2, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x3, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 #endif
 
 	if (is_bonding == 0) {
 		//Setup DMA Channel 4 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 10), base) = 0xF0000040;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 11), base) = ((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 64 + 16) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 64) + 10) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0xF0000040, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 10), base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 64 + 16) & 0x1FFFFFFF), SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 11), base));
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 64) + 10) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 5 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 2), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 3), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 64) + 2) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 2), base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 64) + 3), base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 64) + 2) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 4 & 5
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) = *SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) | 0x00000001;
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | 0x00000001, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 #ifndef VRX218_A1_DRIVER
 	if (is_bonding == 1 && vrx218_id == VRX218_US_BONDING_MASTER) {
 		//Setup DMA Channel 4 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW0, base) = 0x00000000;
-		//*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_RX_DES_DW0));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW0, base));
+		//IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_RX_DES_DW1, base));
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_RX_DES_DW0)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 5 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW0, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW1, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_TX_DES_DW0));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW0, base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_US_DES_SYNC_TX_DES_DW1, base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_US_DES_SYNC_TX_DES_DW0)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 4 & 5
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 
 	if (is_bonding == 1 && vrx218_id == VRX218_DS_BONDING_MASTER) {
 		//Setup DMA Channel 4 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 6, base) = 0x00000000;
-		//*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 7, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 6));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 6, base));
+		//IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 7, base));
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 6)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 5 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 4, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 5, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 4));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 4, base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 5, base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 4)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 4 & 5
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x4;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x5;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
+		IFX_REG_W32(0x4, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x5, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 
 	if (is_bonding == 1 && vrx218_id == VRX218_US_BONDING_MASTER) {
 		//Setup DMA Channel 6 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 6, base) = 0x00000000;
-		//*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 7, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x6;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 6));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 6, base));
+		//IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 7, base));
+		IFX_REG_W32(0x6, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 6)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 7 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 4, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 5, base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x7;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 4));
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 4, base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(__BOND_DS_DES_SYNC_CFG_CTXT + 5, base));
+		IFX_REG_W32(0x7, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__BOND_DS_DES_SYNC_CFG_CTXT + 4)), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Enable DMA Channel 6 & 7
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x6;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x7;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
+		IFX_REG_W32(0x6, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x7, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 
 	if (cdma_write_data_en == 1) {
 		//Setup DMA Channel 6 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x6;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB (__DS_TC_LOCAL_Q_DES_LIST_BASE)) | 0x20000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 14;
+		IFX_REG_W32(0x6, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB (__DS_TC_LOCAL_Q_DES_LIST_BASE)) | 0x20000000, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(14, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 7 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x7;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = CPHYSADDR(VRX218_ACCESS_VRX218_SB(__DS_PKT_DES_LIST_BASE)) | 0x20000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 64;
+		IFX_REG_W32(0x7, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(CPHYSADDR(VRX218_ACCESS_VRX218_SB(__DS_PKT_DES_LIST_BASE)) | 0x20000000, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(64, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 		//Enable P2PCPY ==> To reverse the OWN Bit definition (0 ==> DMA; 1 ==> PPE)
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x01000000;
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x01000000), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 #endif
 
 #ifdef VRX218_A1_DRIVER
 	if (tc_mode == 1) {
 		//Setup DMA Channel 6 (RX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 10), base) = 0xF0000040;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 11), base) = ((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 64 + 16) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x6;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 96) + 10) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0xF0000040, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 10), base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB(__DES_SYNC_CFG_CTXT + 64 + 16) & 0x1FFFFFFF), SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 11), base));
+		IFX_REG_W32(0x6, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 96) + 10) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 
 		//Setup DMA Channel 7 (TX Channel) : 1 Descriptor
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 2), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 3), base) = 0x00000000;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x7;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base) = ((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 96) + 2) & 0x1FFFFFFF);
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base) = 1;
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 2), base));
+		IFX_REG_W32(0x00000000, SOC_ACCESS_VRX218_SB(((__DES_SYNC_CFG_CTXT + 96) + 3), base));
+		IFX_REG_W32(0x7, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(((unsigned int) VRX218_ACCESS_VRX218_SB((__DES_SYNC_CFG_CTXT + 96) + 2) & 0x1FFFFFFF), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CBA, base));
+		IFX_REG_W32(1, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CDLEN, base));
 	}
 #endif
 
 	if (cdma_write_data_en == 1 || tc_mode == 1) {
 		//Enable DMA Channel 6 & 7
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x6;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base) = 0x7;
-		*SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base) |= 0x00000001;
+		IFX_REG_W32(0x6, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
+		IFX_REG_W32(0x7, SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CS, base));
+		IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base)) | (0x00000001), SOC_ACCESS_VRX218_ADDR(VRX218_DMA_CCTRL, base));
 	}
 
 	return;
@@ -2147,8 +2146,8 @@ void __init vrx218_ppe_ptm_init(const ltq_pcie_ep_dev_t * dev,
 	//NOTE: Always pretend LINK is UP!!
 	//  Needed in DSL-Loopback Mode!!
 	//  Will be updated by DSL FW in real-scenario!!
-	*SOC_ACCESS_VRX218_SB(0x7DC0, base) = 0x00000003;
-	*SOC_ACCESS_VRX218_SB(0x7DD0, base) = 0x00000003;
+	IFX_REG_W32(0x00000003, SOC_ACCESS_VRX218_SB(0x7DC0, base));
+	IFX_REG_W32(0x00000003, SOC_ACCESS_VRX218_SB(0x7DD0, base));
 #endif
 
 	/*indicate current PPE is PTM TC-SYNC to DSL FW to short the DSL negociation */
@@ -2162,9 +2161,9 @@ unsigned int in_sync(unsigned long base, u8 bc)
 	unsigned int state = 0;
 
 	if (bc == 0)
-		state = *SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_STATE0, base) & 0x01;
+		state = IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_STATE0, base)) & 0x01;
 	else if (bc == 1)
-		state = *SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_STATE1, base) & 0x01;
+		state = IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_STATE1, base)) & 0x01;
 
 	return state;
 }
@@ -2177,8 +2176,8 @@ void __exit vrx218_ppe_ptm_fw_exit(const ltq_pcie_ep_dev_t * dev,
 	    (unsigned int *)xTM_MODE_TO_DSL(base);
 
 	/*stop downstream traffic */
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base) &= ~(1 << 14);
-	*SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base) &= ~(1 << 14);
+	IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base)) & (~(1 << 14)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG0, base));
+	IFX_REG_W32(IFX_REG_R32(SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base)) & (~(1 << 14)), SOC_ACCESS_VRX218_ADDR(VRX_PPE_SFSM_CFG1, base));
 
 	/*clear the indication bit to DSL FW */
 	*ppe_tc_sync &= ~0x3;
