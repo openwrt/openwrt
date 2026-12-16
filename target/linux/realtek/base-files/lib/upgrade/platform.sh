@@ -77,7 +77,11 @@ platform_check_image() {
 
 	case "$board" in
 	alphion,asee-1447)
-		alphion_asee1447_check_slot || return 1
+		rtl9607c_oneslot_check_slot || return 1
+		;;
+	rotek,rx-33412)
+		rtl9607c_oneslot_check_slot || return 1
+		rotek_rx33412_check_layout || return 1
 		;;
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
@@ -87,12 +91,9 @@ platform_check_image() {
 	return 0
 }
 
-# Both slots hold stock firmware. The committed one (sw_commit), which
-# U-Boot boots, and an older one left over from a previous update.
-# OpenWrt always installs to slot 1, so a first install is only allowed
-# if the committed stock firmware is in slot 0. If it is in slot 1,
-# refuse unless the user forces it with -F or changes sw_commit.
-alphion_asee1447_check_slot() {
+# Preserve the committed firmware in slot 0 before installing from RAM.
+rtl9607c_oneslot_check_slot() {
+	local board=$(board_name)
 	local commit_slot
 
 	[ "$(rootfs_type)" = "tmpfs" ] || return 0
@@ -103,18 +104,36 @@ alphion_asee1447_check_slot() {
 		return 0
 		;;
 	1)
-		echo "alphion,asee-1447: The active stock firmware is in slot 1." >&2
+		echo "$board: The committed firmware is in slot 1." >&2
 		echo "Installing OpenWrt will overwrite slot 1 containing the active stock firmware." >&2
-		echo "Set sw_commit=0 to switch to slot 0 and retry," >&2
-		echo "or use sysupgrade -F to overwrite slot 1 anyway." >&2
+		echo "Boot and verify the stock firmware in slot 0 before retrying." >&2
 		return 1
 		;;
 	*)
-		echo "alphion,asee-1447: Could not read sw_commit from U-Boot environment." >&2
+		echo "$board: Could not read sw_commit from U-Boot environment." >&2
 		echo "Refusing to install OpenWrt." >&2
 		return 1
 		;;
 	esac
+}
+
+# root= uses volume ID 4; keep the factory volumes in IDs 0 through 2.
+rotek_rx33412_check_layout() {
+	local ubidev=$(nand_find_ubi ubi)
+	local part volume
+
+	[ "$ubidev" = ubi0 ] || {
+		echo "rotek,rx-33412: Expected ubi0 on the ubi partition." >&2
+		return 1
+	}
+
+	for part in ubi_Config:0 ubi_k0:1 ubi_r0:2 ubi_k1:3 ubi_r1:4; do
+		volume=$(nand_find_volume "$ubidev" "${part%:*}")
+		[ "$volume" = "ubi0_${part#*:}" ] || {
+			echo "rotek,rx-33412: Unexpected UBI volume layout." >&2
+			return 1
+		}
+	done
 }
 
 # Active slot is a "bootpartition" variable in the SYSINFO mtd
@@ -140,6 +159,10 @@ platform_do_upgrade() {
 	case "$board" in
 	alphion,asee-1447|\
 	eltex,rg-5520)
+		platform_do_upgrade_rtl9607c_oneslot "$1"
+		;;
+	rotek,rx-33412)
+		rotek_rx33412_check_layout || nand_do_upgrade_failed
 		platform_do_upgrade_rtl9607c_oneslot "$1"
 		;;
 	buffalo,wsr-1500ax2s)

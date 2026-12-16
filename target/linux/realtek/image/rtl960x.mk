@@ -49,3 +49,16 @@ define Device/eltex_rg-5520
 endef
 TARGET_DEVICES += eltex_rg-5520
 
+define Device/rotek_rx-33412
+  SOC := rtl9607
+  DEVICE_VENDOR := ROTEK
+  DEVICE_MODEL := RX-33412
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 10m
+  IMAGE_SIZE := 48m
+  $(Device/kernel-lzma)
+  KERNEL := $$(KERNEL) | check-size $$(KERNEL_SIZE)
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size $$(IMAGE_SIZE) | sysupgrade-tar rootfs=$$$$@ | append-metadata
+endef
+TARGET_DEVICES += rotek_rx-33412
