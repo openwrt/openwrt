@@ -51,11 +51,6 @@
 #define RTL930X_L2_PORT_SALRN(p)		(0x8FEC + (((p >> 4) << 2)))
 #define RTL931X_L2_PORT_NEW_SALRN(p)		(0xC820 + (((p >> 4) << 2)))
 
-#define RTL838X_L2_PORT_NEW_SA_FWD(p)		(0x3294 + (((p >> 4) << 2)))
-#define RTL839X_L2_PORT_NEW_SA_FWD(p)		(0x3900 + (((p >> 4) << 2)))
-#define RTL930X_L2_PORT_NEW_SA_FWD(p)		(0x8FF4 + (((p / 10) << 2)))
-#define RTL931X_L2_PORT_NEW_SA_FWD(p)		(0xC830 + (((p / 10) << 2)))
-
 /* Per ingress port action for unicast with an unknown destination (lookup miss) */
 #define RTL838X_L2_PORT_LM_ACT(p)		(0x3208 + ((p) << 2))
 #define RTL839X_L2_PORT_LM_ACT(p)		(0x3808 + ((p) << 2))
@@ -64,14 +59,6 @@
 #define RTL931X_L2_PORT_UC_LM_ACT(p)		(0xc904 + (((p) / 10) << 2))
 #define RTL93XX_L2_UC_LM_ACT_SHIFT(p)		(((p) % 10) * 3)
 #define RTL93XX_L2_UC_LM_ACT_MASK		GENMASK(2, 0)
-
-#define RTL838X_L2_PORT_STATIC_MV_ACT(p)	(0x327c + (((p >> 4) << 2)))
-#define RTL839X_L2_PORT_STATIC_MV_ACT(p)	(0x38dc + (((p >> 4) << 2)))
-
-#define MV_ACT_PORT_SHIFT(p)			((p % 16) * 2)
-#define MV_ACT_MASK				0x3
-#define MV_ACT_FORWARD				0
-#define MV_ACT_DROP				1
 
 #define RTL838X_SPCL_TRAP_ARP_CTRL		(0x698C)
 
@@ -279,6 +266,25 @@ void otto_l2_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enabl
 	otto_l2_flood_set(priv, MC_PMASK_ALL_PORTS_IDX, port, enable);
 }
 
+/* Set what happens to a frame on @port, in one of the registers that hold an action
+ * for each port: 16 fields of 2 bits on RTL83xx, 10 of 3 bits on RTL93xx, which also
+ * know the master CPU of a stack. A family without the register has 0 for @reg.
+ */
+void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,
+			     enum otto_l2_action action)
+{
+	u32 bits = priv->r->l2_port_action_bits;
+	u32 ports = 32 / bits;
+	u32 shift;
+
+	if (!reg)
+		return;
+
+	shift = port % ports * bits;
+	regmap_write_bits(priv->map, reg + port / ports * 4,
+			  GENMASK(shift + bits - 1, shift), action << shift);
+}
+
 /* Whether an L3 next hop can forward to the entry at L2 index @idx */
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
 {
@@ -324,11 +330,6 @@ u32 otto_l2_838x_hash_key(struct otto_dsa_priv *priv, u64 seed)
 int otto_l2_838x_port_new_salrn(int p)
 {
 	return RTL838X_L2_PORT_NEW_SALRN(p);
-}
-
-static int otto_l2_838x_port_new_sa_fwd(int p)
-{
-	return RTL838X_L2_PORT_NEW_SA_FWD(p);
 }
 
 /* Fills an L2 entry structure from the SoC registers */
@@ -554,31 +555,11 @@ void otto_l2_838x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  (enable ? 0x3fff << 2 : 0) | OTTO_L2_ACTION_FORWARD);
 }
 
-void otto_l2_838x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
-{
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 16) * 2;
-	u32 val = action << new_sa_fwd_shift;
-
-	regmap_write_bits(priv->map, otto_l2_838x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 1, new_sa_fwd_shift), val);
-}
-
 void otto_l2_838x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
 {
 	regmap_write_bits(priv->map, RTL838X_L2_PORT_LM_ACT(port),
 			  RTL83XX_L2_UC_LM_ACT_MASK,
 			  action & RTL83XX_L2_UC_LM_ACT_MASK);
-}
-
-void otto_l2_838x_set_static_move_action(struct otto_dsa_priv *priv,
-					 int port, bool forward)
-{
-	int shift = MV_ACT_PORT_SHIFT(port);
-	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_DROP;
-
-	regmap_write_bits(priv->map, RTL838X_L2_PORT_STATIC_MV_ACT(port),
-			  MV_ACT_MASK << shift, val << shift);
 }
 
 int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
@@ -666,11 +647,6 @@ u32 otto_l2_839x_hash_key(struct otto_dsa_priv *priv, u64 seed)
 int otto_l2_839x_port_new_salrn(int p)
 {
 	return RTL839X_L2_PORT_NEW_SALRN(p);
-}
-
-static int otto_l2_839x_port_new_sa_fwd(int p)
-{
-	return RTL839X_L2_PORT_NEW_SA_FWD(p);
 }
 
 static void otto_l2_839x_fill_entry(u32 r[], struct otto_l2_entry *e)
@@ -892,32 +868,12 @@ void otto_l2_839x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 			  (enable ? 0x7fff << 2 : 0) | OTTO_L2_ACTION_FORWARD);
 }
 
-void otto_l2_839x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
-{
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 16) * 2;
-	u32 val = action << new_sa_fwd_shift;
-
-	regmap_write_bits(priv->map, otto_l2_839x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 1, new_sa_fwd_shift), val);
-}
-
 void otto_l2_839x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
 {
 	/* Bits 8 and 9 of this register are DA_BLK_EN and SA_BLK_EN. */
 	regmap_write_bits(priv->map, RTL839X_L2_PORT_LM_ACT(port),
 			  RTL83XX_L2_UC_LM_ACT_MASK,
 			  action & RTL83XX_L2_UC_LM_ACT_MASK);
-}
-
-void otto_l2_839x_set_static_move_action(struct otto_dsa_priv *priv,
-					 int port, bool forward)
-{
-	int shift = MV_ACT_PORT_SHIFT(port);
-	u32 val = forward ? MV_ACT_FORWARD : MV_ACT_DROP;
-
-	regmap_write_bits(priv->map, RTL839X_L2_PORT_STATIC_MV_ACT(port),
-			  MV_ACT_MASK << shift, val << shift);
 }
 
 int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
@@ -968,12 +924,6 @@ int otto_l2_930x_port_new_salrn(int p)
 	return RTL930X_L2_PORT_SALRN(p);
 }
 
-static int otto_l2_930x_port_new_sa_fwd(int p)
-{
-	/* TODO: The definition of the fields changed, because of the master-cpu in a stack */
-	return RTL930X_L2_PORT_NEW_SA_FWD(p);
-}
-
 void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv)
 {
 	/* Look up the CAM as well, which takes the entries of a full hash bucket */
@@ -999,16 +949,6 @@ void otto_l2_930x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 	/* Limit learning to maximum: 32k entries */
 	regmap_write_bits(priv->map, RTL930X_L2_LRN_PORT_CONSTRT_CTRL + port * 4,
 			  GENMASK(17, 3), enable ? (0x7ffe << 3) : 0);
-}
-
-void otto_l2_930x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
-{
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 10) * 3;
-	u32 val = action << new_sa_fwd_shift;
-
-	regmap_write_bits(priv->map, otto_l2_930x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 2, new_sa_fwd_shift), val);
 }
 
 void otto_l2_930x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)
@@ -1365,11 +1305,6 @@ int otto_l2_931x_port_new_salrn(int p)
 	return RTL931X_L2_PORT_NEW_SALRN(p);
 }
 
-static int otto_l2_931x_port_new_sa_fwd(int p)
-{
-	return RTL931X_L2_PORT_NEW_SA_FWD(p);
-}
-
 u64 otto_l2_931x_hash_seed(u64 mac, u32 vid)
 {
 	return (u64)vid << 48 | mac;
@@ -1650,16 +1585,6 @@ void otto_l2_931x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 	/* Limit learning to maximum: 64k entries */
 	regmap_write_bits(priv->map, RTL931X_L2_LRN_PORT_CONSTRT_CTRL + port * 4,
 			  GENMASK(18, 3), enable ? (0xfffe << 3) : 0);
-}
-
-void otto_l2_931x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap)
-{
-	enum otto_l2_action action = trap ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD;
-	u32 new_sa_fwd_shift = (port % 10) * 3;
-	u32 val = action << new_sa_fwd_shift;
-
-	regmap_write_bits(priv->map, otto_l2_931x_port_new_sa_fwd(port),
-			  GENMASK(new_sa_fwd_shift + 2, new_sa_fwd_shift), val);
 }
 
 void otto_l2_931x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action)

@@ -31,6 +31,14 @@ enum otto_l2_action {
 #define	RTL930X_L2_PORT_AGE_CTRL		(0x8FE0)
 #define	RTL931X_L2_PORT_AGE_CTRL		(0xc808)
 
+/* Action for a new source address, and for one with a static entry on another port */
+#define RTL838X_L2_PORT_NEW_SA_FWD		(0x3294)
+#define RTL839X_L2_PORT_NEW_SA_FWD		(0x3900)
+#define RTL930X_L2_PORT_NEW_SA_FWD		(0x8FF4)
+#define RTL931X_L2_PORT_NEW_SA_FWD		(0xC830)
+#define RTL838X_L2_PORT_STATIC_MV_ACT		(0x327c)
+#define RTL839X_L2_PORT_STATIC_MV_ACT		(0x38dc)
+
 #define SALRN_PORT_SHIFT(p)			((p % 16) * 2)
 #define SALRN_MODE_MASK				0x3
 #define SALRN_MODE_HARDWARE			0
@@ -63,6 +71,8 @@ enum otto_l2_action {
 /* Returns the L2 ageing time in seconds. */
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
+void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,
+			     enum otto_l2_action action);
 int otto_l2_table_init(struct otto_dsa_priv *priv);
 u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
@@ -87,10 +97,7 @@ u64 otto_l2_838x_read_mcast_pmask(int idx);
 void otto_l2_838x_write_mcast_pmask(int idx, u64 portmask);
 void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_838x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
-void otto_l2_838x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap);
 void otto_l2_838x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action);
-void otto_l2_838x_set_static_move_action(struct otto_dsa_priv *priv,
-					 int port, bool forward);
 int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec);
 u64 otto_l2_839x_hash_seed(u64 mac, u32 vid);
@@ -105,16 +112,12 @@ u64 otto_l2_839x_read_mcast_pmask(int idx);
 void otto_l2_839x_write_mcast_pmask(int idx, u64 portmask);
 void otto_l2_839x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_839x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
-void otto_l2_839x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap);
 void otto_l2_839x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action);
-void otto_l2_839x_set_static_move_action(struct otto_dsa_priv *priv,
-					 int port, bool forward);
 int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec);
 int otto_l2_930x_port_new_salrn(int p);
 void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_930x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
-void otto_l2_930x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap);
 void otto_l2_930x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action);
 void otto_l2_930x_enable_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_930x_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
@@ -139,7 +142,6 @@ void otto_l2_931x_write_entry_using_hash(struct otto_dsa_priv *priv,
 					 u32 hash, u32 pos, struct otto_l2_entry *e);
 void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_931x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
-void otto_l2_931x_set_port_new_sa_trap(struct otto_dsa_priv *priv, int port, bool trap);
 void otto_l2_931x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action);
 void otto_l2_931x_enable_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_931x_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable);

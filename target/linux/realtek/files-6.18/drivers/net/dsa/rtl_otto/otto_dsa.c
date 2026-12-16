@@ -153,10 +153,9 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	/* For standalone ports, forward packets even if a static fdb
 	 * entry for the source address exists on another port.
 	 */
-	if (priv->r->set_static_move_action) {
-		for (int i = 0; i <= priv->r->cpu_port; i++)
-			priv->r->set_static_move_action(priv, i, true);
-	}
+	for (int i = 0; i <= priv->r->cpu_port; i++)
+		otto_l2_port_action_set(priv, priv->r->l2_port_static_mv_act, i,
+					OTTO_L2_ACTION_FORWARD);
 
 	priv->r->print_matrix(priv);
 	otto_stats_init(priv);
@@ -380,8 +379,8 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, true);
 
-	if (priv->r->set_static_move_action)
-		priv->r->set_static_move_action(priv, port, false);
+	otto_l2_port_action_set(priv, priv->r->l2_port_static_mv_act, port,
+				OTTO_L2_ACTION_DROP);
 
 	otto_l2_port_sync_uc_lm(priv, port);
 
@@ -415,8 +414,8 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
-	if (priv->r->set_static_move_action)
-		priv->r->set_static_move_action(priv, port, true);
+	otto_l2_port_action_set(priv, priv->r->l2_port_static_mv_act, port,
+				OTTO_L2_ACTION_FORWARD);
 
 	otto_l2_port_sync_uc_lm(priv, port);
 
@@ -534,7 +533,9 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	 * CPU, so that an authenticator can inspect them and add an FDB entry.
 	 * With MAB, the bridge adds a locked entry for such an address itself.
 	 */
-	priv->r->l2_set_port_new_sa_trap(priv, port, !!(cached_flags & BR_PORT_LOCKED));
+	otto_l2_port_action_set(priv, priv->r->l2_port_new_sa_fwd, port,
+				cached_flags & BR_PORT_LOCKED ? OTTO_L2_ACTION_TRAP2CPU :
+								OTTO_L2_ACTION_FORWARD);
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
