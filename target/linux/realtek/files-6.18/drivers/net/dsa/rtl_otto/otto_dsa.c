@@ -379,8 +379,9 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, true);
 
+	/* The bridge moves a static entry unless it is sticky: let it see the frame */
 	otto_l2_port_action_set(priv, priv->r->l2_port_static_mv_act, port,
-				OTTO_L2_ACTION_DROP);
+				OTTO_L2_ACTION_TRAP2CPU);
 
 	otto_l2_port_sync_uc_lm(priv, port);
 
