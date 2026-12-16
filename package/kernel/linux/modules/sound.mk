@@ -321,6 +321,28 @@ endef
 $(eval $(call KernelPackage,sound-soc-imx-sgtl5000))
 
 
+define KernelPackage/sound-soc-mxs-builtin
+  TITLE:=Freescale i.MX23 built-in audio codec support
+  KCONFIG:= \
+	CONFIG_SND_MXS_SOC \
+	CONFIG_SND_SOC_MXS_BUILTIN
+  FILES:= \
+	$(LINUX_DIR)/sound/soc/codecs/snd-soc-mxs-builtin-codec.ko \
+	$(LINUX_DIR)/sound/soc/mxs/snd-soc-mxs-builtin-dai.ko \
+	$(LINUX_DIR)/sound/soc/mxs/snd-soc-mxs-builtin-audio.ko
+  AUTOLOAD:=$(call AutoLoad,57,snd-soc-mxs-builtin-codec snd-soc-mxs-builtin-dai snd-soc-mxs-builtin-audio)
+  DEPENDS:=@TARGET_mxs +kmod-sound-soc-core
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-mxs-builtin/description
+ Support for the audio codec (headphone output, line and microphone input)
+ that is built into the Freescale i.MX23.
+endef
+
+$(eval $(call KernelPackage,sound-soc-mxs-builtin))
+
+
 define KernelPackage/sound-soc-wm8960
   TITLE:=SoC WM8960 codec support
   KCONFIG:=CONFIG_SND_SOC_WM8960
