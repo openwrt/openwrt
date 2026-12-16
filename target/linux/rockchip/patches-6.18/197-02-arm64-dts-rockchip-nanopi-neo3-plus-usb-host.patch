@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Vostrikov <anergo@gmail.com>
+Date: Wed, 16 Dec 2026 23:41:04 +0800
+Subject: [PATCH] arm64: dts: rockchip: Fix USB Type-A wiring on NanoPi NEO3 Plus
+
+The NanoPi NEO3 Plus routes the USB 2.0 data lines of its USB1
+Type-A connector to the OTG port of the USB2 PHY used by DWC3.
+R3922 pulls the ID pin low for host operation.
+
+The USB_HOST_5V switch supplies VBUS on USB1, but the DTS assigns
+it to the separate PHY port used by EHCI and OHCI. As a result,
+VBUS depends on that unrelated port being powered up.
+
+Describe the connector with usb-a-connector and use vbus-supply
+to let the onboard USB device driver enable USB_HOST_5V. Set DWC3
+to fixed host mode and drop the extcon reference.
+
+Fixes: 6782665f70d6 ("arm64: dts: rockchip: Add FriendlyElec NanoPi NEO3 Plus board")
+Link: https://wiki.friendlyelec.com/wiki/images/a/ae/NanoPi_NEO3_Plus_2601_SCH.pdf#page=15
+Suggested-by: Alexey Charkov <alchark@flipper.net>
+Link: https://lore.kernel.org/r/CAKTNdwHmi=3jKMuZBzWEVKMOvSD=zt_3Lde2OdvgjtSTQ_RdYw@mail.gmail.com
+Link: https://lore.kernel.org/linux-rockchip/162956978.20261216234104@gmail.com/
+Signed-off-by: Nikolay Vostrikov <anergo@gmail.com>
+---
+--- a/arch/arm64/boot/dts/rockchip/rk3528-nanopi-neo3-plus.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3528-nanopi-neo3-plus.dts
+@@ -43,6 +43,12 @@
+ 		regulator-max-microvolt = <5000000>;
+ 		vin-supply = <&vcc5v0_sys>;
+ 	};
++
++	usb-a-connector {
++		compatible = "usb-a-connector";
++		label = "USB 3.0 Type-A";
++		vbus-supply = <&usb_host_5v>;
++	};
+ };
+ 
+ &combphy {
+@@ -78,7 +84,7 @@
+ };
+ 
+ &usb_host0_xhci {
+-	extcon = <&usb2phy>;
++	dr_mode = "host";
+ 	status = "okay";
+ };
+ 
+@@ -87,7 +93,6 @@
+ };
+ 
+ &usb2phy_host {
+-	phy-supply = <&usb_host_5v>;
+ 	status = "okay";
+ };
+ 

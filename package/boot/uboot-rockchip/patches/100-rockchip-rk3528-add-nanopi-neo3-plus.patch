@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Vostrikov <anergo@gmail.com>
+Date: Sun, 13 Dec 2026 18:37:55 +0800
+Subject: [PATCH] rockchip: rk3528: add NanoPi NEO3 Plus support
+
+Reuse the common NanoPi RK3528 device tree and describe the NEO3 Plus
+separately. Use a single-board defconfig so SPL and U-Boot select its
+own devicetree without relying on the Zero2 and R28S ADC board IDs.
+
+Keep the MMC aliases and boot order from the shared U-Boot device
+tree. Enable standard boot and boot scripts for OpenWrt's Rockchip
+disk images. Keep the environment in memory.
+
+Document the RGMII delay split and list the new board files in the
+NanoPi RK3528 MAINTAINERS entry.
+
+Link: https://patch.msgid.link/20261119121433.550704-3-jonas@kwiboo.se
+
+Signed-off-by: Nikolay Vostrikov <anergo@gmail.com>
+---
+--- a/board/friendlyelec/nanopi-rk3528/MAINTAINERS
++++ b/board/friendlyelec/nanopi-rk3528/MAINTAINERS
+@@ -4,6 +4,9 @@ M:	安容 <HystericalDragons@proton.me>
+ S:	Maintained
+ F:	board/friendlyelec/nanopi-rk3528
+ F:	arch/arm/dts/rk3528-nanopi-u-boot.dtsi
++F:	arch/arm/dts/rk3528-nanopi-neo3-plus-u-boot.dtsi
+ F:	arch/arm/dts/rk3528-nanopi-r28s*
+ F:	arch/arm/dts/rk3528-nanopi-zero2*
++F:	configs/nanopi-neo3-plus-rk3528_defconfig
+ F:	configs/nanopi-zero2-rk3528_defconfig
++F:	dts/upstream/src/arm64/rockchip/rk3528-nanopi-neo3-plus.dts
+--- /dev/null
++++ b/dts/upstream/src/arm64/rockchip/rk3528-nanopi-neo3-plus.dts
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++
++/dts-v1/;
++
++#include "rk3528-nanopi.dtsi"
++
++/ {
++	model = "FriendlyElec NanoPi NEO3 Plus";
++	compatible = "friendlyarm,nanopi-neo3-plus", "rockchip,rk3528";
++};
++
++&led1 {
++	default-state = "on";
++	function = LED_FUNCTION_STATUS;
++	linux,default-trigger = "default-on";
++};
+--- /dev/null
++++ b/arch/arm/dts/rk3528-nanopi-neo3-plus-u-boot.dtsi
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++
++#include "rk3528-nanopi-u-boot.dtsi"
++
++&gmac1 {
++	/* The PHY adds RX delay and the GMAC adds TX delay. */
++	phy-mode = "rgmii-rxid";
++	tx_delay = <0x30>;
++};
+--- /dev/null
++++ b/configs/nanopi-neo3-plus-rk3528_defconfig
+@@ -0,0 +1,85 @@
++CONFIG_ARM=y
++CONFIG_SKIP_LOWLEVEL_INIT=y
++CONFIG_COUNTER_FREQUENCY=24000000
++CONFIG_ARCH_ROCKCHIP=y
++CONFIG_DEFAULT_DEVICE_TREE="rockchip/rk3528-nanopi-neo3-plus"
++CONFIG_ROCKCHIP_RK3528=y
++CONFIG_SYS_LOAD_ADDR=0xc00800
++CONFIG_DEBUG_UART_BASE=0xFF9F0000
++CONFIG_DEBUG_UART_CLOCK=24000000
++CONFIG_DEBUG_UART=y
++CONFIG_DEFAULT_FDT_FILE="rockchip/rk3528-nanopi-neo3-plus.dtb"
++# CONFIG_DISPLAY_CPUINFO is not set
++CONFIG_BOOTSTD_FULL=y
++CONFIG_BOOTSTD_DEFAULTS=y
++CONFIG_BOOTMETH_SCRIPT=y
++CONFIG_LEGACY_IMAGE_FORMAT=y
++CONFIG_FIT=y
++CONFIG_LZMA=y
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="bootflow scan -lb"
++CONFIG_BOARD_RNG_SEED=y
++CONFIG_SPL_MAX_SIZE=0x40000
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_CMD_MEMINFO=y
++CONFIG_CMD_MEMINFO_MAP=y
++CONFIG_CMD_ADC=y
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_GPT=y
++CONFIG_CMD_MISC=y
++CONFIG_DOS_PARTITION=y
++CONFIG_CMD_PART=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_BOOTM=y
++CONFIG_CMD_MMC=y
++CONFIG_CMD_USB=y
++CONFIG_CMD_ROCKUSB=y
++CONFIG_CMD_USB_MASS_STORAGE=y
++# CONFIG_CMD_SETEXPR is not set
++CONFIG_CMD_RNG=y
++CONFIG_CMD_REGULATOR=y
++# CONFIG_SPL_DOS_PARTITION is not set
++CONFIG_OF_LIST="rockchip/rk3528-nanopi-neo3-plus"
++CONFIG_SPL_OF_LIST="rockchip/rk3528-nanopi-neo3-plus"
++CONFIG_OF_SPL_REMOVE_PROPS="clock-names interrupt-parent assigned-clocks assigned-clock-rates assigned-clock-parents"
++CONFIG_BUTTON=y
++CONFIG_BUTTON_ADC=y
++# CONFIG_USB_FUNCTION_FASTBOOT is not set
++CONFIG_ENV_IS_NOWHERE=y
++# CONFIG_CMD_SAVEENV is not set
++CONFIG_MISC_INIT_R=y
++CONFIG_ROCKCHIP_OTP=y
++CONFIG_SHA256=y
++CONFIG_ROCKCHIP_GPIO=y
++CONFIG_LED=y
++CONFIG_LED_GPIO=y
++CONFIG_SUPPORT_EMMC_RPMB=y
++CONFIG_MMC_DW=y
++CONFIG_MMC_DW_ROCKCHIP=y
++CONFIG_MMC_SDHCI=y
++CONFIG_MMC_SDHCI_SDMA=y
++CONFIG_MMC_SDHCI_ROCKCHIP=y
++CONFIG_DM_MDIO=y
++CONFIG_DWC_ETH_QOS=y
++CONFIG_DWC_ETH_QOS_ROCKCHIP=y
++CONFIG_PHY_REALTEK=y
++CONFIG_PHY_ROCKCHIP_INNO_USB2=y
++CONFIG_PHY_ROCKCHIP_NANENG_COMBOPHY=y
++CONFIG_REGULATOR_PWM=y
++CONFIG_DM_REGULATOR_GPIO=y
++CONFIG_PWM_ROCKCHIP=y
++CONFIG_BAUDRATE=1500000
++CONFIG_DEBUG_UART_SHIFT=2
++CONFIG_SYS_NS16550_MEM32=y
++CONFIG_USB=y
++CONFIG_USB_XHCI_HCD=y
++CONFIG_USB_EHCI_HCD=y
++CONFIG_USB_EHCI_GENERIC=y
++CONFIG_USB_DWC3=y
++CONFIG_USB_DWC3_GENERIC=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_GADGET_DOWNLOAD=y
++CONFIG_USB_FUNCTION_ROCKUSB=y
++CONFIG_ERRNO_STR=y
