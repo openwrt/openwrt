@@ -31,11 +31,17 @@ enum otto_l2_action {
 #define	RTL930X_L2_PORT_AGE_CTRL		(0x8FE0)
 #define	RTL931X_L2_PORT_AGE_CTRL		(0xc808)
 
-/* Action for a new source address, and for one with a static entry on another port */
+/* Action for a source address that is new, that moves to the port, and that has a
+ * static entry on another port
+ */
 #define RTL838X_L2_PORT_NEW_SA_FWD		(0x3294)
 #define RTL839X_L2_PORT_NEW_SA_FWD		(0x3900)
 #define RTL930X_L2_PORT_NEW_SA_FWD		(0x8FF4)
 #define RTL931X_L2_PORT_NEW_SA_FWD		(0xC830)
+#define RTL838X_L2_PORT_MV_ACT			(0x335c)
+#define RTL839X_L2_PORT_MV_ACT			(0x3b80)
+#define RTL930X_L2_PORT_MV_ACT			(0x9000)
+#define RTL931X_L2_PORT_MV_ACT			(0xc848)
 #define RTL838X_L2_PORT_STATIC_MV_ACT		(0x327c)
 #define RTL839X_L2_PORT_STATIC_MV_ACT		(0x38dc)
 

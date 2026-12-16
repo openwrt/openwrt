@@ -133,6 +133,7 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.l2_port_aging_out = RTL839X_L2_PORT_AGING_OUT,
 	.l2_port_action_bits = 2,
 	.l2_port_new_sa_fwd = RTL839X_L2_PORT_NEW_SA_FWD,
+	.l2_port_mv_act = RTL839X_L2_PORT_MV_ACT,
 	.l2_port_static_mv_act = RTL839X_L2_PORT_STATIC_MV_ACT,
 	.set_ageing_time = otto_l2_839x_set_ageing_time,
 	.isr_glb_src = RTL839X_ISR_GLB_SRC,

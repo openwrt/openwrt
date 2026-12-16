@@ -379,8 +379,9 @@ struct otto_dsa_cfg {
 	bool high_res_l2_age;
 	u32 self_mac_trap_ctrl;
 	u32 l2_port_aging_out;
-	u32 l2_port_action_bits;	/* width of a port's field in the next two */
+	u32 l2_port_action_bits;	/* width of a port's field in the next three */
 	u32 l2_port_new_sa_fwd;
+	u32 l2_port_mv_act;
 	u32 l2_port_static_mv_act;
 	int isr_glb_src;
 	int isr_port_link_sts_chg;

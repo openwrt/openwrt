@@ -183,6 +183,7 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.l2_port_aging_out = RTL931X_L2_PORT_AGE_CTRL,
 	.l2_port_action_bits = 3,
 	.l2_port_new_sa_fwd = RTL931X_L2_PORT_NEW_SA_FWD,
+	.l2_port_mv_act = RTL931X_L2_PORT_MV_ACT,
 	.set_ageing_time = otto_l2_931x_set_ageing_time,
 	.isr_glb_src = RTL931X_ISR_GLB_SRC,
 	.isr_port_link_sts_chg = RTL931X_ISR_PORT_LINK_STS_CHG,

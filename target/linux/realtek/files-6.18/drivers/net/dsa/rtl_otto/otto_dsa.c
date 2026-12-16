@@ -342,6 +342,36 @@ static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
 	otto_l3_isolation_changed(priv);
 }
 
+/* On a locked port, trap frames with an unknown source address to the CPU, so that
+ * an authenticator can inspect them and add an FDB entry. With MAB, the bridge adds
+ * a locked entry for such an address itself. Drop frames whose source address was
+ * learned on another port: the bridge drops them as well, without moving the entry.
+ */
+static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port)
+{
+	bool locked = priv->ports[port].cached_flags & BR_PORT_LOCKED;
+
+	otto_l2_port_action_set(priv, priv->r->l2_port_new_sa_fwd, port,
+				locked ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD);
+	otto_l2_port_action_set(priv, priv->r->l2_port_mv_act, port,
+				locked ? OTTO_L2_ACTION_DROP : OTTO_L2_ACTION_FORWARD);
+}
+
+/* The addresses of the switch itself are static entries of the CPU port. While a
+ * port is locked, trap frames from them, or they would pass that port.
+ */
+static void otto_dsa_sync_own_sa_trap(struct otto_dsa_priv *priv)
+{
+	bool locked = false;
+
+	for (int i = 0; i < priv->r->cpu_port; i++)
+		if (priv->ports[i].cached_flags & BR_PORT_LOCKED)
+			locked = true;
+
+	otto_l2_port_action_set(priv, priv->r->l2_port_static_mv_act, priv->r->cpu_port,
+				locked ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD);
+}
+
 static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa_bridge bridge,
 				     bool *tx_fwd_offload, struct netlink_ext_ack *extack)
 {
@@ -530,13 +560,10 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	if ((flags.mask & BR_FLOOD) && priv->r->l2_enable_flood)
 		priv->r->l2_enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
 
-	/* Trap frames with an unknown source address on a locked port to the
-	 * CPU, so that an authenticator can inspect them and add an FDB entry.
-	 * With MAB, the bridge adds a locked entry for such an address itself.
-	 */
-	otto_l2_port_action_set(priv, priv->r->l2_port_new_sa_fwd, port,
-				cached_flags & BR_PORT_LOCKED ? OTTO_L2_ACTION_TRAP2CPU :
-								OTTO_L2_ACTION_FORWARD);
+	if (flags.mask & BR_PORT_LOCKED) {
+		otto_dsa_port_sync_sa_action(priv, port);
+		otto_dsa_sync_own_sa_trap(priv);
+	}
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 

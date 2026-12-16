@@ -223,6 +223,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.l2_port_aging_out = RTL930X_L2_PORT_AGE_CTRL,
 	.l2_port_action_bits = 3,
 	.l2_port_new_sa_fwd = RTL930X_L2_PORT_NEW_SA_FWD,
+	.l2_port_mv_act = RTL930X_L2_PORT_MV_ACT,
 	.set_ageing_time = otto_l2_930x_set_ageing_time,
 	.isr_glb_src = RTL930X_ISR_GLB,
 	.isr_port_link_sts_chg = RTL930X_ISR_PORT_LINK_STS_CHG,
