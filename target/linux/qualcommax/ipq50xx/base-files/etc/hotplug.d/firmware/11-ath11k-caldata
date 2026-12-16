@@ -74,7 +74,8 @@ case "$FIRMWARE" in
 		ath11k_set_macflag
 		ath11k_remove_regdomain
 		;;
-	tplink,eap650-outdoor-v1)
+	tplink,eap650-outdoor-v1|\
+	tplink,festa-f65-wall-v1)
 		caldata_from_file "/tmp/factory_data/radio" 0 0x20000
 		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
 		ath11k_patch_mac $label_mac 0
@@ -162,6 +163,12 @@ case "$FIRMWARE" in
 		[ -n "$label_mac" ] && ath11k_patch_mac "$(macaddr_add "$label_mac" 3)" 0
 		ath11k_set_macflag
 		ath11k_remove_regdomain
+		;;
+	tplink,festa-f65-wall-v1)
+		caldata_from_file "/tmp/factory_data/radio1" 0 0x20000
+		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
+		ath11k_patch_mac $(macaddr_add $label_mac 1) 0
+		ath11k_set_macflag
 		;;
 	tplink,re700x)
 		caldata_extract "0:art" 0x26800 0x20000
