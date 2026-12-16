@@ -336,6 +336,33 @@ static void sf_pcie_remove(struct platform_device *pdev)
 	dw_pcie_host_deinit(&pcie->pci.pp);
 }
 
+/*
+ * MSIs raised by the root port itself (used by portdrv services such as
+ * link bandwidth notification) are not caught by the integrated MSI
+ * controller: the write to the MSI target address is sent downstream on
+ * the link, where the endpoint rejects it as an Unsupported Request, and
+ * the interrupt never reaches the CPU. Make the root port use INTx instead.
+ */
+static void sf_pcie_quirk_root_port_no_msi(struct pci_dev *dev)
+{
+	struct pci_host_bridge *bridge;
+
+	if (!pci_is_root_bus(dev->bus) ||
+	    pci_pcie_type(dev) != PCI_EXP_TYPE_ROOT_PORT)
+		return;
+
+	bridge = pci_find_host_bridge(dev->bus);
+	if (!bridge || !bridge->dev.parent ||
+	    !of_device_is_compatible(bridge->dev.parent->of_node,
+				     "siflower,sf21-pcie"))
+		return;
+
+	pci_info(dev, "MSI from the root port is not routed internally, using INTx\n");
+	dev->no_msi = 1;
+}
+DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_ANY_ID, PCI_ANY_ID, PCI_CLASS_BRIDGE_PCI, 8,
+			      sf_pcie_quirk_root_port_no_msi);
+
 static const struct of_device_id sf_pcie_of_match[] = {
 	{ .compatible = "siflower,sf21-pcie", },
 	{},
