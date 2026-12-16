@@ -32,6 +32,9 @@ realtek_setup_interfaces()
 	buffalo,wsr-1500ax2s)
 		ucidef_set_interfaces_lan_wan "$lan_list" "wan"
 		;;
+	rotek,rx-33412)
+		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"
+		;;
 	*)
 		ucidef_set_bridge_device switch
 		ucidef_set_interface_lan "$lan_list"
@@ -188,13 +191,19 @@ realtek_setup_macs()
 		lan_mac_start=$lan_mac
 		eth0_mac=$lan_mac
 		;;
-	alphion,asee-1447)
+	alphion,asee-1447|\
+	rotek,rx-33412)
 		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
 			ELAN_MAC_ADDR)
+		if [ "$board" = "alphion,asee-1447" ]; then
+			label_mac=$lan_mac
+		elif [ -z "$lan_mac" ]; then
+			lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs_bak.xml \
+				ELAN_MAC_ADDR)
+		fi
 		[ -n "$lan_mac" ] || \
-			logger -t 02_network "$board: label MAC not found in ubi_Config"
+			logger -t 02_network "$board: Ethernet MAC not found in ubi_Config"
 		eth0_mac=$lan_mac
-		label_mac=$lan_mac
 		for port in $lan_list; do
 			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
 		done

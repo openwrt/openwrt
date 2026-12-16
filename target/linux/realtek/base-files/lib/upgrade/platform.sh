@@ -82,6 +82,9 @@ platform_check_image() {
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
 		;;
+	rotek,rx-33412)
+		rotek_rx33412_check_layout || return 1
+		;;
 	esac
 
 	return 0
@@ -115,6 +118,32 @@ alphion_asee1447_check_slot() {
 		return 1
 		;;
 	esac
+}
+
+# root= uses volume ID 4; keep the factory volumes in IDs 0 through 2.
+rotek_rx33412_check_layout() {
+	local ubidev=$(nand_find_ubi ubi)
+	local part volume
+
+	[ "$ubidev" = ubi0 ] || {
+		echo "rotek,rx-33412: Expected ubi0 on the ubi partition." >&2
+		return 1
+	}
+
+	# NAND recreates the kernel and rootfs at the lowest free IDs.
+	# Either volume may be missing after an interrupted upgrade.
+	for part in ubi_Config:0 ubi_k0:1 ubi_r0:2 ubi_k1:3 ubi_r1:4; do
+		volume=$(nand_find_volume "$ubidev" "${part%:*}")
+		[ "$volume" = "ubi0_${part#*:}" ] && continue
+		case "$part" in
+		ubi_k1:3|ubi_r1:4)
+			[ -z "$volume" ] && [ ! -e "/sys/class/ubi/ubi0_${part#*:}" ] && continue
+			;;
+		esac
+		echo "rotek,rx-33412: Unexpected UBI volume layout." >&2
+		return 1
+	done
+	return 0
 }
 
 # Active slot is a "bootpartition" variable in the SYSINFO mtd
@@ -162,6 +191,13 @@ platform_do_upgrade() {
 	plasmacloud,psx28)
 		PART_NAME="inactive"
 		platform_do_upgrade_dualboot_plasmacloud "$1"
+		;;
+	rotek,rx-33412)
+		rotek_rx33412_check_layout || {
+			nand_do_upgrade_failed
+			return 1
+		}
+		platform_do_upgrade_rtl9607c_oneslot "$1"
 		;;
 	tplink,festa-fs308g-v1|\
 	tplink,sg2008p-v1|\

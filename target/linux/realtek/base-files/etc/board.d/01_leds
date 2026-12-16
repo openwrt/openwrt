@@ -6,7 +6,8 @@ board=$(board_name)
 board_config_update
 
 case $board in
-bt-pon,bt-g711ax)
+bt-pon,bt-g711ax|\
+rotek,rx-33412)
 	ucidef_set_led_netdev "lan1" "lan1" "green:lan-1" "lan1"
 	ucidef_set_led_netdev "lan2" "lan2" "green:lan-2" "lan2"
 	ucidef_set_led_netdev "lan3" "lan3" "green:lan-3" "lan3"
