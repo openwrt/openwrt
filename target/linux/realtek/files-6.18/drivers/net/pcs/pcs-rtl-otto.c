@@ -3423,14 +3423,21 @@ static int rtpcs_930x_sds_check_calibration(struct rtpcs_serdes *sds,
 					    enum rtpcs_sds_mode hw_mode)
 {
 	u32 errors1, errors2;
-	int link;
+	int link, ret;
 
 	rtpcs_930x_sds_sym_err_reset(sds, hw_mode);
 	rtpcs_930x_sds_sym_err_reset(sds, hw_mode);
 
-	errors1 = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
+	ret = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
+	if (ret < 0)
+		return ret;
+	errors1 = ret;
+
 	usleep_range(1000, 2000);
-	errors2 = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
+	ret = rtpcs_93xx_sds_sym_err_get(sds, hw_mode);
+	if (ret < 0)
+		return ret;
+	errors2 = ret;
 
 	dev_dbg(sds->ctrl->dev, "SerDes %u: RX calibration symbol errors %u -> %u\n",
 		sds->id, errors1, errors2);
