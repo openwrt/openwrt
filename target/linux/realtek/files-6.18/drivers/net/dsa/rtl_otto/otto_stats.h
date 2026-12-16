@@ -11,19 +11,6 @@
 #include <linux/types.h>
 
 /* Packet statistics */
-#define RTL838X_STAT_PORT_STD_MIB		(0x1200)
-#define RTL839X_STAT_PORT_STD_MIB		(0xC000)
-#define RTL930X_STAT_PORT_MIB_CNTR		(0x0664)
-#define RTL930X_STAT_PORT_PRVTE_CNTR		(0x2364)
-#define RTL838X_STAT_RST			(0x3100)
-#define RTL839X_STAT_RST			(0xF504)
-#define RTL930X_STAT_RST			(0x3240)
-#define RTL931X_STAT_RST			(0x7ef4)
-#define RTL838X_STAT_PORT_RST			(0x3104)
-#define RTL839X_STAT_PORT_RST			(0xF508)
-#define RTL930X_STAT_PORT_RST			(0x3244)
-#define RTL931X_STAT_PORT_RST			(0x7ef8)
-#define RTL838X_STAT_CTRL			(0x3108)
 #define RTL930X_STAT_PRVTE_DROP_COUNTER0	(0xB5B8)
 
 /* This interval needs to be short enough to prevent an undetected counter
@@ -52,7 +39,7 @@ struct otto_stats_counter {
 struct otto_stats_counter_state {
 	/**
 	 * @lock: protect updates to members of the structure when the
-	 * priv->counters_lock is not used. (see rtl931x_reg->stat_update_counters_atomically)
+	 * priv->counters_lock is not used (see priv->stats->update_counters_atomically).
 	 */
 	spinlock_t lock;
 	ktime_t last_update;
@@ -161,35 +148,44 @@ struct otto_stats_mib_desc {
 	const struct otto_stats_mib_list_item *list;
 };
 
-extern const struct otto_stats_mib_desc otto_stats_838x_mib_desc;
-extern const struct otto_stats_mib_desc otto_stats_839x_mib_desc;
-extern const struct otto_stats_mib_desc otto_stats_930x_mib_desc;
-extern const struct otto_stats_mib_desc otto_stats_931x_mib_desc;
-
-extern const struct otto_stats_drop_desc otto_stats_838x_drop_desc;
-extern const struct otto_stats_drop_desc otto_stats_839x_drop_desc;
-extern const struct otto_stats_drop_desc otto_stats_930x_drop_desc;
-extern const struct otto_stats_drop_desc otto_stats_931x_drop_desc;
-
 struct dsa_switch;
 struct otto_dsa_priv;
+
+struct otto_stats_cfg {
+	unsigned long counter_poll_interval;
+	const struct otto_stats_drop_desc *drop_desc;
+	const struct otto_stats_mib_desc *mib_desc;
+	int n_counters;
+	int port_prv_mib;
+	int port_std_mib;
+	int rst;
+
+	void (*counters_lock)(struct otto_dsa_priv *priv, int port);
+	void (*counters_unlock)(struct otto_dsa_priv *priv, int port);
+	void (*init)(struct otto_dsa_priv *priv);
+	void (*packet_cntr_clear)(struct otto_dsa_priv *priv, int counter);
+	u32 (*packet_cntr_read)(struct otto_dsa_priv *priv, int counter);
+	u64 (*port_table_read)(int port, unsigned int mib_size, unsigned int offset, bool is_pvt);
+	/**
+	 * @update_counters_atomically: Update counters without sleeping.
+	 * Families using port_table_read must use the table locking helpers
+	 * and leave this callback unset because table access takes a mutex.
+	 */
+	void (*update_counters_atomically)(struct otto_dsa_priv *priv, int port);
+};
+
+extern const struct otto_stats_cfg otto_stats_838x_cfg;
+extern const struct otto_stats_cfg otto_stats_839x_cfg;
+extern const struct otto_stats_cfg otto_stats_930x_cfg;
+extern const struct otto_stats_cfg otto_stats_931x_cfg;
 
 void otto_stats_init(struct otto_dsa_priv *priv);
 void otto_stats_init_counters(struct otto_dsa_priv *priv);
 void otto_stats_dbgfs_init(struct otto_dsa_priv *priv);
 void otto_stats_dbgfs_remove(struct otto_dsa_priv *priv);
-void otto_stats_838x_init(struct otto_dsa_priv *priv);
-u64 otto_stats_931x_port_table_read(int port, unsigned int mib_size,
-				    unsigned int mib_offset, bool is_pvt);
 
 int otto_stats_packet_cntr_alloc(struct otto_dsa_priv *priv);
 void otto_stats_packet_cntr_free(struct otto_dsa_priv *priv, int idx);
-u32 otto_stats_838x_packet_cntr_read(struct otto_dsa_priv *priv, int counter);
-void otto_stats_838x_packet_cntr_clear(struct otto_dsa_priv *priv, int counter);
-u32 otto_stats_839x_packet_cntr_read(struct otto_dsa_priv *priv, int counter);
-void otto_stats_839x_packet_cntr_clear(struct otto_dsa_priv *priv, int counter);
-u32 otto_stats_930x_packet_cntr_read(struct otto_dsa_priv *priv, int counter);
-void otto_stats_930x_packet_cntr_clear(struct otto_dsa_priv *priv, int counter);
 
 void otto_stats_get_strings(struct dsa_switch *ds, int port, u32 stringset,
 			    u8 *data);
@@ -208,16 +204,5 @@ void otto_stats_get64(struct dsa_switch *ds, int port,
 		      struct rtnl_link_stats64 *s);
 void otto_stats_get_pause(struct dsa_switch *ds, int port,
 			  struct ethtool_pause_stats *pause_stats);
-
-void otto_stats_counters_lock_register(struct otto_dsa_priv *priv, int port)
-	__acquires(&priv->ports[port].counters.lock);
-void otto_stats_counters_unlock_register(struct otto_dsa_priv *priv, int port)
-	__releases(&priv->ports[port].counters.lock);
-void otto_stats_counters_lock_table(struct otto_dsa_priv *priv, int port)
-	__acquires(&priv->counters_lock);
-void otto_stats_counters_unlock_table(struct otto_dsa_priv *priv, int port)
-	__releases(&priv->ports[port].counters.lock);
-void otto_stats_update_counters_atomically(struct otto_dsa_priv *priv,
-					   int port);
 
 #endif /* _OTTO_STATS_H */

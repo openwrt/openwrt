@@ -2569,7 +2569,7 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 		if (r->pr.packet_cntr >= 0) {
 			dev_dbg(ctrl->dev, "Using packet counter %d\n", r->pr.packet_cntr);
 			scoped_guard(mutex, &priv->reg_mutex)
-				priv->r->packet_cntr_clear(priv, r->pr.packet_cntr);
+				priv->stats->packet_cntr_clear(priv, r->pr.packet_cntr);
 		}
 	}
 
@@ -5656,7 +5656,7 @@ static int otto_l3_83xx_route_show(struct seq_file *m, void *v)
 
 packets:
 		if (pr.log_sel)
-			seq_printf(m, " %8u", priv->r->packet_cntr_read(priv, pr.log_data));
+			seq_printf(m, " %8u", priv->stats->packet_cntr_read(priv, pr.log_data));
 		else
 			seq_puts(m, "        -");
 		seq_printf(m, " %llx\n", pr.spm_m);

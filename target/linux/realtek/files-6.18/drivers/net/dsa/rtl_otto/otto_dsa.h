@@ -365,27 +365,6 @@ struct pie_rule {
 struct otto_dsa_cfg {
 	const struct dsa_switch_ops *switch_ops;
 	const struct phylink_mac_ops *phylink_mac_ops;
-	int stat_rst;
-	void (*stat_init)(struct otto_dsa_priv *priv);
-	int stat_port_std_mib;
-	int stat_port_prv_mib;
-	const struct otto_stats_mib_desc *mib_desc;
-	const struct otto_stats_drop_desc *drop_desc;
-	u64 (*stat_port_table_read)(int port, unsigned int mib_size, unsigned int offset, bool is_pvt);
-	void (*stat_counters_lock)(struct otto_dsa_priv *priv, int port);
-	void (*stat_counters_unlock)(struct otto_dsa_priv *priv, int port);
-
-	/**
-	 * @stat_update_counters_atomically: When set, the SoC family allows atomically retrieving
-	 * of statistic counters using this function.  This function must not require "might_sleep"
-	 * code.
-	 *
-	 * Any SoC family which requires stat_port_table_read must use the table
-	 * otto_stats_counters_(un)lock_table helpers. They are using a mutex for locking. The counters
-	 * update is therefore not atomic.
-	 */
-	void (*stat_update_counters_atomically)(struct otto_dsa_priv *priv, int port);
-	unsigned long stat_counter_poll_interval;
 	void (*traffic_enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
@@ -397,7 +376,6 @@ struct otto_dsa_cfg {
 	int isr_port_link_sts_chg;
 	int imr_port_link_sts_chg;
 	int imr_glb;
-	int n_counters;
 	int n_pie_blocks;
 	const struct otto_pie_cfg *pie;
 	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
@@ -490,6 +468,7 @@ struct otto_dsa_cfg {
 	 */
 	int max_frame;
 	const struct otto_mirror_cfg *mirror;
+	const struct otto_stats_cfg *stats;
 
 	int  (*l2_port_new_salrn)(int port);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
@@ -514,8 +493,6 @@ struct otto_dsa_cfg {
 	int (*pie_rule_add)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*pie_rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
-	u32 (*packet_cntr_read)(struct otto_dsa_priv *priv, int counter);
-	void (*packet_cntr_clear)(struct otto_dsa_priv *priv, int counter);
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);
 	void (*led_init)(struct otto_dsa_priv *priv);
@@ -583,6 +560,7 @@ struct otto_dsa_priv {
 	const struct otto_dsa_cfg *r;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
+	const struct otto_stats_cfg *stats;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;

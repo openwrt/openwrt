@@ -452,11 +452,11 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 /* Zero a PIE rule's LOG-table packet counter */
 static void otto_tc_packet_cntr_clear(struct otto_dsa_priv *priv, int counter)
 {
-	if (counter < 0 || !priv->r->packet_cntr_clear)
+	if (counter < 0 || !priv->stats->packet_cntr_clear)
 		return;
 
 	mutex_lock(&priv->reg_mutex);
-	priv->r->packet_cntr_clear(priv, counter);
+	priv->stats->packet_cntr_clear(priv, counter);
 	mutex_unlock(&priv->reg_mutex);
 }
 
@@ -536,7 +536,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	dev_dbg(priv->dev, "configuring flower rule\n");
 
-	if (!priv->r->packet_cntr_read || !priv->r->packet_cntr_clear)
+	if (!priv->stats->packet_cntr_read || !priv->stats->packet_cntr_clear)
 		return -EOPNOTSUPP;
 
 	dev_dbg(priv->dev, "cookie %08lx\n", f->cookie);
@@ -718,7 +718,7 @@ static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 	 */
 	if (flow->rule.packet_cntr >= 0) {
 		mutex_lock(&priv->reg_mutex);
-		total_packets = priv->r->packet_cntr_read(priv, flow->rule.packet_cntr);
+		total_packets = priv->stats->packet_cntr_read(priv, flow->rule.packet_cntr);
 		mutex_unlock(&priv->reg_mutex);
 		dev_dbg(priv->dev, "total packets: %u\n", total_packets);
 
