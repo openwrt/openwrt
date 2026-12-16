@@ -116,6 +116,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.cpu_port = RTL838X_CPU_PORT,
 	.l2_uc_tbl = RTL8380_TBL_L2_UC,
 	.l2_cam_tbl = RTL8380_TBL_L2_CAM_UC,
+	.l2_mdb = true,
 	.stat_port_rst = RTL838X_STAT_PORT_RST,
 	.stat_rst = RTL838X_STAT_RST,
 	.stat_init = otto_stats_838x_init,
