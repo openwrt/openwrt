@@ -1,0 +1,75 @@
+From 56be6cb483d6dc241a46a01b477e45af062123dd Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Tue, 15 Dec 2026 02:08:16 +0100
+Subject: ustream-ssl: do not send pending data to a peer rejected after
+ connect
+
+Applications reject a TLS peer by setting .eof on the stream from one of
+the notification callbacks. Commit c9b6668215a2 ("ustream-ssl: skip
+writing pending data if .eof is true after connect") declared this the
+official convention to address TALOS-2019-0893 (CVE-2019-5101,
+CVE-2019-5102). ustream_ssl_check_conn() only checks .eof right after
+the handshake, which covers rejections from .notify_verify_error, e.g.
+for an untrusted certificate chain.
+
+uclient checks the host name of the peer certificate in
+.notify_connected instead and rejects the peer from there on a mismatch.
+At that point .connected is already set, and ustream_ssl_check_conn()
+then calls ustream_write_pending() unconditionally. Everything the
+application queued before the handshake finished is written to the
+rejected peer. For uclient-fetch this is the complete HTTP request: the
+request line with path and query, custom headers, the POST body and, on
+the retry after a 401 response, the Basic credentials. An attacker on
+the network path who holds a certificate from a trusted CA for any name
+the attacker controls receives this data before the client aborts with
+"Server hostname does not match SSL certificate".
+
+Checking .eof once more before ustream_write_pending() is not enough:
+ustream_ssl_fd_cb() also flushes the write buffer on a write event after
+polling, and uclient tears down the rejected stream only from a timer,
+so the data is still written from the same callback.
+
+Clear .connected again when .notify_connected set .eof. All paths that
+flush the write buffer end in ustream_ssl_write() or check .connected
+themselves, so the queued data stays in the buffer until the application
+frees the stream. Reads stop as well, and the .eof check at the start of
+ustream_ssl_check_conn() prevents another connect attempt.
+
+Tested with the reproducer from the report against uclient-fetch with
+the mbedtls and the OpenSSL backend, and with a client and server
+ustream_ssl over a socketpair: before this change the request and the
+credentials were sent to the peer with the mismatching certificate, now
+nothing is sent to it, while connections to a matching peer work as
+before.
+
+Reported-by: Travis Baldwin <https://github.com/w116tjb>
+Reported-by: Ozgun Kultekin <https://github.com/oz9un>
+Link: https://github.com/openwrt/openwrt/security/advisories/GHSA-w2jm-pvcf-5gwp
+Fixes: 14fa00e3fe1c ("Write pending data after connecting")
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/ustream-ssl/pull/8
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ ustream-ssl.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/ustream-ssl.c
++++ b/ustream-ssl.c
+@@ -63,6 +63,17 @@ static void ustream_ssl_check_conn(struc
+ 		us->connected = true;
+ 		if (us->notify_connected)
+ 			us->notify_connected(us);
++
++		/* Applications also reject the peer from .notify_connected by
++		 * setting .eof, e.g. on a host name mismatch. Clear .connected
++		 * again, so that none of the paths which flush the write buffer
++		 * sends the data queued before the handshake to this peer.
++		 */
++		if (us->stream.eof) {
++			us->connected = false;
++			return;
++		}
++
+ 		ustream_write_pending(&us->stream);
+ 	}
+ }
