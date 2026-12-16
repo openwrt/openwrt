@@ -1,29 +1,30 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 29 Nov 2026 19:30:00 +0100
-Subject: [PATCH] dt-bindings: chosen: document the OpenWrt bootargs-append property
+Subject: [PATCH] dt-bindings: chosen: document the OpenWrt bootargs properties
 
 OpenWrt's device tree cmdline patch (920) appends /chosen/bootargs-append
-to the kernel command line. dt-schema's chosen.yaml lists the /chosen
+to the kernel command line, and 922 replaces it with
+/chosen/bootargs-override. dt-schema's chosen.yaml lists the /chosen
 properties with additionalProperties: false, so no other schema can add
-one, and dtbs_check flags bootargs-append on every board that sets it.
+one, and dtbs_check flags both on every board that sets them.
 
-This is an OpenWrt extension, not a devicetree specification property.
-Add a copy of the chosen.yaml of dt-schema 2026.9 with bootargs-append
-documented. dt-schema registers the schemas of the kernel tree before its
-own and ignores a later duplicate $id, so this copy replaces the dt-schema
+These are OpenWrt extensions, not devicetree specification properties.
+Add a copy of the chosen.yaml of dt-schema 2026.9 with both documented.
+dt-schema registers the schemas of the kernel tree before its own and
+ignores a later duplicate $id, so this copy replaces the dt-schema
 one ("ignoring duplicate '$id'" is printed for it); it has to follow
 dt-schema's chosen.yaml when that changes.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- Documentation/devicetree/bindings/chosen.yaml | 337 ++++
- 1 file changed, 337 insertions(+)
+ Documentation/devicetree/bindings/chosen.yaml | 346 ++++
+ 1 file changed, 346 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/chosen.yaml
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/chosen.yaml
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,346 @@
 +# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-clause
 +# Copyright 2014,2018 Linaro Ltd.
 +#
@@ -44,8 +45,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +
 +description:
 +  This copy of the dt-schema chosen.yaml (version 2026.9) adds the OpenWrt
-+  bootargs-append property. dt-schema registers the kernel bindings before
-+  its own schemas, so this file takes the place of the dt-schema one.
++  bootargs-append and bootargs-override properties. dt-schema registers
++  the kernel bindings before its own schemas, so this file takes the
++  place of the dt-schema one.
 +
 +  The chosen node does not represent a real device, but serves as a place
 +  for passing data between firmware and the operating system, like boot
@@ -69,6 +71,14 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +      OpenWrt's device tree cmdline patch, which appends it to the command
 +      line taken from bootargs, so that a board can override arguments its
 +      boot loader passes, such as root=.
++
++  bootargs-override:
++    $ref: types.yaml#/definitions/string
++    description:
++      OpenWrt extension, not part of the devicetree specification. When
++      present, the kernel uses it as the whole command line in place of
++      bootargs and bootargs-append, for boot loaders whose bootargs cannot
++      be changed.
 +
 +  bootsource:
 +    $ref: types.yaml#/definitions/string
