@@ -1,0 +1,39 @@
+From 5fc154abe65d4733d1f8298e7705622b92ffa54c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Gyimesi=20Bal=C3=A1zs?= <gyimesi.balazs@gmail.com>
+Date: Sun, 29 Nov 2026 23:04:16 +0100
+Subject: [PATCH] mtd: spi-nor: macronix: use 4B opcodes on MX25U25635F again
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Commit 93e00ccab5f7 ("mtd: spi-nor: macronix: remove mx25u25635f from
+parts list to enable SFDP") dropped the MX25U25635F entry, and the part
+is left to SFDP since. Its SFDP has no 4-byte Address Instruction
+Table, so the core does not know about the 4B opcodes and switches the
+flash to 4-byte address mode with EN4B instead. A warm reset does not
+leave that mode, the boot ROM reads the first stage loader with 3-byte
+addresses and the board hangs. The TP-Link Archer C2600 stops on every
+reboot and only comes back after a power cycle.
+
+Restore the entry with SPI_NOR_4B_OPCODES, which keeps the flash in
+3-byte mode. Size and the rest still come from SFDP.
+
+Fixes: 93e00ccab5f7 ("mtd: spi-nor: macronix: remove mx25u25635f from parts list to enable SFDP")
+Signed-off-by: Gyimesi Balázs <gyimesi.balazs@gmail.com>
+---
+ drivers/mtd/spi-nor/macronix.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/drivers/mtd/spi-nor/macronix.c
++++ b/drivers/mtd/spi-nor/macronix.c
+@@ -188,6 +188,10 @@ static const struct flash_info macronix_
+ 		.size = SZ_16M,
+ 		.no_sfdp_flags = SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_READ,
+ 	}, {
++		/* MX25U25635F */
++		.id = SNOR_ID(0xc2, 0x25, 0x39),
++		.fixup_flags = SPI_NOR_4B_OPCODES,
++	}, {
+ 		/* MX25U51245G */
+ 		.id = SNOR_ID(0xc2, 0x25, 0x3a),
+ 		.fixups = &macronix_qpp4b_fixups,
