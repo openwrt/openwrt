@@ -57,6 +57,7 @@ define Device/herospeed_rv1126-imx415
 	kmod-video-rockchip-cif kmod-phy-rockchip-inno-csidphy \
 	kmod-leds-pwm-flash kmod-crypto-hw-rockchip2 kmod-video-hantro \
 	kmod-video-rockchip-isp2 kmod-video-rockchip-rkvenc video-support
+  FILESYSTEMS := squashfs
   IMAGES := sysupgrade.bin factory-RV1126_IMX415.fls
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   IMAGE/factory-RV1126_IMX415.fls := herospeed-fls
