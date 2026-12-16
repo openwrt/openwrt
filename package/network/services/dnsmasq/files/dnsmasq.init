@@ -751,7 +751,15 @@ dhcp_add() {
 	config_get networkid "$cfg" networkid
 	[ -n "$networkid" ] || networkid="$net"
 
-	network_get_device ifname "$net" || return 0
+	network_get_device ifname "$net" || {
+		# An interface which is not up yet. For most protocols its
+		# layer 3 device will be the device of its configuration,
+		# and then the instances are not restarted for this line
+		# when it comes up.
+		network_get_physdev ifname "$net" &&
+			append_bool "$cfg" ignore "--no-dhcp-interface=$ifname"
+		return 0
+	}
 
 	[ "$cachelocal" = "0" ] && network_get_dnsserver dnsserver "$net" && {
 		DNS_SERVERS="$DNS_SERVERS $dnsserver"
