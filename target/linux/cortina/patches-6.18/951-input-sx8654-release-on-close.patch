@@ -1,0 +1,40 @@
+From 8c75592cca43ff619dbea57e03cb6989badc3dd8 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Sat, 12 Dec 2026 22:05:47 +0300
+Subject: [PATCH] Input: sx8654 - release a pending touch on close
+
+The last user can close the device with BTN_TOUCH still down. Once
+the IRQ is disabled and the SX8650 release timer has been cancelled,
+lifting the pen can no longer clear the key. A subsequent press after
+reopen then looks like a duplicate to the input core.
+
+Report the release after quiescing both event sources. Do so before
+the controller commands so a failed transfer cannot skip the release.
+The input core filters unchanged keys.
+
+OpenAI Codex assisted with the change and a close and reopen test
+using the input core key filter with simulated IRQ and timer state.
+
+Fixes: 902cb3afab8d ("Input: add support for Semtech SX8654 I2C touchscreen controller")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/input/touchscreen/sx8654.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/input/touchscreen/sx8654.c
++++ b/drivers/input/touchscreen/sx8654.c
+@@ -380,8 +380,13 @@ static void sx8654_close(struct input_de
+ 
+ 	disable_irq(client->irq);
+ 
+-	if (!sx8654->data->has_irq_penrelease) {
++	if (!sx8654->data->has_irq_penrelease)
+ 		timer_delete_sync(&sx8654->timer);
++
++	/* A release while the device is closed will not reach the input core. */
++	sx865x_penrelease(sx8654);
++
++	if (!sx8654->data->has_irq_penrelease) {
+ 		sx8650_stop(sx8654);
+ 		return;
+ 	}

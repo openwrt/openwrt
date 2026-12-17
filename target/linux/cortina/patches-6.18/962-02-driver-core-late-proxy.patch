@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:43 +0300
+Subject: [PATCH] driver core: skip late sync-state proxy links for bound
+ parents
+
+A proxy delays sync_state until the consumer parent probes. When
+a supplier returns after that point, adding the proxy is too late.
+Leave the firmware link for the actual consumer in place.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/base/core.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -2209,6 +2209,17 @@ static int fw_devlink_create_devlink(str
+ 		pr_info("%pfwf: Fixed dependency cycle(s) with %pfwf\n",
+ 			link->consumer, sup_handle);
+ 	}
++
++	/*
++	 * A proxy link only delays sync_state() until the consumer's
++	 * parent has probed. Re-registering a supplier after that point
++	 * cannot create such a link. Keep the fwnode link for the child.
++	 */
++	if (con->fwnode != link->consumer &&
++	    con->links.status == DL_DEV_DRIVER_BOUND) {
++		device_links_write_unlock();
++		return -EINVAL;
++	}
+ 	device_links_write_unlock();
+ 
+ 	if (con->fwnode == link->consumer)

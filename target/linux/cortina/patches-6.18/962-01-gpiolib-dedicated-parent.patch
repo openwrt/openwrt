@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:43 +0300
+Subject: [PATCH] gpio: support a dedicated hard IRQ for a GPIO cascade
+
+Allow a non-sleeping GPIO chip to request its parent during IRQ
+domain creation. Propagate a busy parent to probe and free the IRQ
+before tearing down the domain. Keep the parent enabled for children
+that run during suspend. Leave existing chained handlers unchanged.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/gpio/gpiolib.c      | 89 ++++++++++++++++++++++++++++++++++++-
+ include/linux/gpio/driver.h | 17 +++++++
+ 2 files changed, 104 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpio/gpiolib.c
++++ b/drivers/gpio/gpiolib.c
+@@ -1892,6 +1892,86 @@ static const struct irq_domain_ops gpioc
+ 	.xlate	= irq_domain_xlate_twothreecell,
+ };
+ 
++static int gpiochip_request_parent_irq(struct irq_domain *domain)
++{
++	struct gpio_chip *gc = domain->host_data;
++	struct gpio_irq_chip *girq = &gc->irq;
++
++	/* Like a chained handler, the cascade must outlive child IRQ suspend. */
++	return request_irq(girq->parents[0], girq->parent_irq_handler,
++			   IRQF_NO_THREAD | IRQF_NO_SUSPEND,
++			   dev_name(&gc->gpiodev->dev), domain);
++}
++
++static bool gpiochip_cascade_valid(struct gpio_chip *gc)
++{
++	const struct gpio_irq_chip *girq = &gc->irq;
++
++	/* The hard IRQ handler must be able to access the chip directly. */
++	if (gc->can_sleep)
++		return false;
++
++	/* Nested threaded children need a threaded parent. */
++	if (girq->threaded)
++		return false;
++
++	/* A chained handler would replace the requested IRQ action. */
++	if (girq->parent_handler)
++		return false;
++
++	/* The domain is the only cookie passed to the requested action. */
++	if (girq->per_parent_data)
++		return false;
++
++	/* Custom chained handler data cannot replace the domain. */
++	if (girq->parent_handler_data)
++		return false;
++
++	/* One action serves all children on one dedicated parent. */
++	if (girq->num_parents != 1)
++		return false;
++
++	/* The IRQ number must be supplied by the GPIO driver. */
++	if (!girq->parents)
++		return false;
++
++	/* Zero indicates that mapping the parent IRQ failed. */
++	if (!girq->parents[0])
++		return false;
++
++	/* The cascade allocates child IRQs dynamically. */
++	if (girq->first)
++		return false;
++
++	/* Hierarchical domains allocate a parent IRQ for each child. */
++	if (gpiochip_hierarchy_is_hierarchical(gc))
++		return false;
++
++	/* The parent can fire before gpiolib installs its IRQ chip hooks. */
++	if (!(girq->chip->flags & IRQCHIP_IMMUTABLE))
++		return false;
++
++	return true;
++}
++
++static struct irq_domain *gpiochip_create_cascade_domain(struct gpio_chip *gc)
++{
++	struct irq_domain_info info = {
++		.fwnode		= dev_fwnode(&gc->gpiodev->dev),
++		.size		= gc->ngpio,
++		.hwirq_max	= gc->ngpio,
++		.ops		= &gpiochip_domain_ops,
++		.host_data	= gc,
++		.init		= gpiochip_request_parent_irq,
++	};
++
++	if (!gpiochip_cascade_valid(gc))
++		return ERR_PTR(-EINVAL);
++
++	/* Install the parent action before publishing the child domain. */
++	return irq_domain_instantiate(&info);
++}
++
+ static struct irq_domain *gpiochip_simple_create_domain(struct gpio_chip *gc)
+ {
+ 	struct fwnode_handle *fwnode = dev_fwnode(&gc->gpiodev->dev);
+@@ -2106,8 +2186,9 @@ static int gpiochip_add_irqchip(struct g
+ 	gc->irq.lock_key = lock_key;
+ 	gc->irq.request_key = request_key;
+ 
+-	/* If a parent irqdomain is provided, let's build a hierarchy */
+-	if (gpiochip_hierarchy_is_hierarchical(gc)) {
++	if (gc->irq.parent_irq_handler) {
++		domain = gpiochip_create_cascade_domain(gc);
++	} else if (gpiochip_hierarchy_is_hierarchical(gc)) {
+ 		domain = gpiochip_hierarchy_create_domain(gc);
+ 	} else {
+ 		domain = gpiochip_simple_create_domain(gc);
+@@ -2172,6 +2253,10 @@ static void gpiochip_irqchip_remove(stru
+ 	if (!gc->irq.domain_is_allocated_externally && gc->irq.domain) {
+ 		unsigned int irq;
+ 
++		/* Drain parent dispatch before disposing of any child IRQ. */
++		if (gc->irq.parent_irq_handler)
++			free_irq(gc->irq.parents[0], gc->irq.domain);
++
+ 		for (offset = 0; offset < gc->ngpio; offset++) {
+ 			if (!gpiochip_irqchip_irq_valid(gc, offset))
+ 				continue;
+--- a/include/linux/gpio/driver.h
++++ b/include/linux/gpio/driver.h
+@@ -5,6 +5,7 @@
+ #include <linux/bits.h>
+ #include <linux/cleanup.h>
+ #include <linux/err.h>
++#include <linux/interrupt.h>
+ #include <linux/irqchip/chained_irq.h>
+ #include <linux/irqdomain.h>
+ #include <linux/irqhandler.h>
+@@ -180,6 +181,22 @@ struct gpio_irq_chip {
+ 	 */
+ 	irq_flow_handler_t parent_handler;
+ 
++	/**
++	 * @parent_irq_handler:
++	 *
++	 * Optional hard IRQ handler for a single dedicated parent interrupt.
++	 * The argument passed as dev_id is the GPIO IRQ domain. Its host_data
++	 * points to the GPIO chip. The handler may run before @domain is set.
++	 * The parent IRQ uses IRQF_NO_SUSPEND. Keep the registers accessible
++	 * whenever the handler can run, including during system suspend.
++	 * The handler must read the status before it can identify a child.
++	 *
++	 * Use with an immutable IRQ chip, a simple domain and dynamic IRQ
++	 * numbers. Mask all sources before registering the chip. Do not set
++	 * @parent_handler or its data fields when using this callback.
++	 */
++	irq_handler_t parent_irq_handler;
++
+ 	union {
+ 		/**
+ 		 * @parent_handler_data:

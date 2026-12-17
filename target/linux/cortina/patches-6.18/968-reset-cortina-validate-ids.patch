@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:46 +0300
+Subject: [PATCH] reset: cortina: limit reset control to supported lines
+
+Reject reserved reset IDs before accessing the controller.
+Keep restart preparation independent of reset consumers and add
+the missing module author information.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/reset/reset-cs7542.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/drivers/reset/reset-cs7542.c
++++ b/drivers/reset/reset-cs7542.c
+@@ -78,6 +78,17 @@ static int cs7542_reset_status(struct re
+ 	return regmap_test_bits(rst->map, CS7542_GLOBAL_RESET, cs7542_reset_masks[id]);
+ }
+ 
++static int cs7542_reset_xlate(struct reset_controller_dev *rcdev,
++			      const struct of_phandle_args *spec)
++{
++	unsigned int id = spec->args[0];
++
++	if (id >= rcdev->nr_resets || !cs7542_reset_masks[id])
++		return -EINVAL;
++
++	return id;
++}
++
+ static const struct reset_control_ops cs7542_reset_ops = {
+ 	.assert = cs7542_reset_assert,
+ 	.deassert = cs7542_reset_deassert,
+@@ -155,6 +166,8 @@ static int cs7542_reset_probe(struct pla
+ 	rst->rcdev.of_node = dev->of_node;
+ 	rst->rcdev.ops = &cs7542_reset_ops;
+ 	rst->rcdev.nr_resets = ARRAY_SIZE(cs7542_reset_masks);
++	rst->rcdev.of_reset_n_cells = 1;
++	rst->rcdev.of_xlate = cs7542_reset_xlate;
+ 
+ 	ret = devm_reset_controller_register(dev, &rst->rcdev);
+ 	if (ret)
+@@ -189,5 +202,6 @@ static struct platform_driver cs7542_res
+ };
+ module_platform_driver(cs7542_reset_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina Systems CS7542 global reset controller");
+ MODULE_LICENSE("GPL");
