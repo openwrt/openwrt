@@ -504,23 +504,6 @@ define Device/synology_ds213j
 endef
 TARGET_DEVICES += synology_ds213j
 
-define Device/wd_cloud-ex2-ultra
-  $(Device/NAND-128K)
-  DEVICE_VENDOR := Western Digital
-  DEVICE_MODEL := MyCloud EX2 Ultra
-  DEVICE_PACKAGES += -uboot-envtools mkf2fs e2fsprogs \
-	partx-utils kmod-hwmon-drivetemp -ppp -kmod-nft-offload -dnsmasq \
-	-odhcpd-ipv6only
-  DEVICE_DTS := armada-385-wd_cloud-ex2-ultra
-  KERNEL_SIZE := 5120k
-  KERNEL := kernel-bin | append-dtb | uImage none
-  KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage none
-  IMAGES += image-cfs-factory.bin uImage-factory.bin
-  IMAGE/image-cfs-factory.bin := append-ubi
-  IMAGE/uImage-factory.bin := append-kernel
-endef
-TARGET_DEVICES += wd_cloud-ex2-ultra
-
 define Device/wd_cloud-gen1
   $(Device/NAND-128K)
   DEVICE_VENDOR := Western Digital
@@ -552,20 +535,32 @@ define Device/wd_cloud-mirror-gen1
 endef
 TARGET_DEVICES += wd_cloud-mirror-gen1
 
-define Device/wd_cloud-mirror-gen2
+define Device/wd_cloud-gen2
   $(Device/NAND-128K)
   DEVICE_VENDOR := Western Digital
-  DEVICE_MODEL := MyCloud Mirror Gen 2 (BWVZ/Grand Teton)
   DEVICE_PACKAGES += -uboot-envtools mkf2fs e2fsprogs \
-	partx-utils kmod-hwmon-drivetemp -ppp -kmod-nft-offload -dnsmasq \
-	-odhcpd-ipv6only
-  DEVICE_DTS := armada-385-wd_cloud-mirror-gen2
+	partx-utils kmod-hwmon-drivetemp \
+	kmod-wt69p3 kmod-wt69p3-hwmon kmod-rtc-wt69p3 kmod-leds-wt69p3 \
+	-ppp -kmod-nft-offload -dnsmasq -odhcpd-ipv6only
   KERNEL_SIZE := 5120k
   KERNEL := kernel-bin | append-dtb | uImage none
   KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage none
   IMAGES += image-cfs-factory.bin uImage-factory.bin
   IMAGE/image-cfs-factory.bin := append-ubi
   IMAGE/uImage-factory.bin := append-kernel
+endef
+
+define Device/wd_cloud-ex2-ultra
+  $(Device/wd_cloud-gen2)
+  DEVICE_MODEL := MyCloud EX2 Ultra
+  DEVICE_DTS := armada-385-wd_cloud-ex2-ultra
+endef
+TARGET_DEVICES += wd_cloud-ex2-ultra
+
+define Device/wd_cloud-mirror-gen2
+  $(Device/wd_cloud-gen2)
+  DEVICE_MODEL := MyCloud Mirror Gen 2 (BWVZ/Grand Teton)
+  DEVICE_DTS := armada-385-wd_cloud-mirror-gen2
 endef
 TARGET_DEVICES += wd_cloud-mirror-gen2
 
