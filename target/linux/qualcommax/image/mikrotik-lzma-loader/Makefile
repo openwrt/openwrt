@@ -36,7 +36,7 @@ $(BUILD):
 # does not need rebuilding when the kernel grows.
 $(BUILD)/kernel.img.lzma: $(KERNEL_IMAGE) | $(BUILD)
 	rm -f $@
-	$(STAGING_DIR_HOST)/bin/lzma e $< $@
+	$(STAGING_DIR_HOST)/bin/lzma e -mt $< $@
 
 $(BUILD)/payload.dtb: $(DTB) | $(BUILD)
 	cp $< $@
