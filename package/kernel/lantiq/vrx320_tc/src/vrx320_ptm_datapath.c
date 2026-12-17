@@ -1276,6 +1276,7 @@ int ptm_push(struct sk_buff *skb, struct flag_header *header, unsigned int ifid)
 {
 	struct eth_priv_data *priv;
 	u32 fcs;
+	u32 len;
 
 	if ( ifid != 7 ) {
 		printk(KERN_ERR "ifid != 7\n");
@@ -1346,11 +1347,12 @@ int ptm_push(struct sk_buff *skb, struct flag_header *header, unsigned int ifid)
 pass_to_host:
 #endif
 
+		len = skb->len;
 		if ( netif_receive_skb(skb) == NET_RX_DROP ) {
 			priv->rx_dropped++;
 		} else {
 			priv->rx_packets++;
-			priv->rx_bytes += skb->len;
+			priv->rx_bytes += len;
 		}
 	} else {
 		dev_kfree_skb_any(skb);
