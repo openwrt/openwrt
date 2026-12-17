@@ -6,6 +6,12 @@ board=$(board_name)
 board_config_update
 
 case $board in
+bananapi,bpi-rt2)
+	ucidef_set_led_netdev "wan" "wan" "blue:wan-1" "wan"
+	ucidef_set_led_netdev "lan1" "lan1" "blue:lan-2" "lan1"
+	ucidef_set_led_netdev "lan2" "lan2" "blue:lan-3" "lan2"
+	ucidef_set_led_netdev "lan3" "lan3" "blue:lan-4" "lan3"
+	;;
 bt-pon,bt-g711ax)
 	ucidef_set_led_netdev "lan1" "lan1" "green:lan-1" "lan1"
 	ucidef_set_led_netdev "lan2" "lan2" "green:lan-2" "lan2"

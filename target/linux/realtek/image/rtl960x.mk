@@ -14,6 +14,18 @@ define Device/alphion_asee-1447
 endef
 TARGET_DEVICES += alphion_asee-1447
 
+define Device/bananapi_bpi-rt2
+  SOC := rtl8198d
+  DEVICE_VENDOR := Bananapi
+  DEVICE_MODEL := BPi-RT2
+  DEVICE_PACKAGES += kmod-eeprom-at24
+  KERNEL_SIZE := 10m
+  IMAGE_SIZE := 25m
+  $(Device/kernel-lzma)
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | sysupgrade-tar rootfs=$$$$@ | append-metadata
+endef
+TARGET_DEVICES += bananapi_bpi-rt2
+
 define Device/bt-pon_bt-g711ax
   SOC := rtl9607
   DEVICE_VENDOR := BT-PON
