@@ -531,8 +531,21 @@ user_add() {
 	[ -n "$IPKG_INSTROOT" ] || lock -u /var/lock/passwd
 }
 
+users_line_get() {
+	local file="$1"
+	local name="$2"
+	local line
+	[ -r "$file" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		"$name:"*) echo "$line"; return 0;;
+		esac
+	done < "$file"
+	return 1
+}
+
 user_exists() {
-	grep -qs "^${1}:" ${IPKG_INSTROOT}/etc/passwd
+	users_line_get ${IPKG_INSTROOT}/etc/passwd "$1" >/dev/null
 }
 
 board_name() {

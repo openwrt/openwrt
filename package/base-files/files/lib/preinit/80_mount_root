@@ -9,7 +9,7 @@ missing_lines() {
 	IFS=":"
 	while read line; do
 		set -- $line
-		grep -q "^$1:" "$file2" || echo "$line"
+		users_line_get "$file2" "$1" >/dev/null || echo "$line"
 	done < "$file1"
 	IFS="$oIFS"
 }
