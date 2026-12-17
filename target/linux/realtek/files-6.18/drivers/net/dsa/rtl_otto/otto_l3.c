@@ -10,7 +10,9 @@
  * The driver follows the kernel's routes through the FIB notifier and its
  * neighbours through the netevent notifier, and mirrors the routes whose
  * gateway sits behind a switch port into the switch, which then routes their
- * packets without the CPU. Only the local and main tables are taken.
+ * packets without the CPU. For a directly connected IPv6 unicast /128 the
+ * destination itself serves as the gateway. Only the local and main tables
+ * are taken.
  *
  * Hardware logic. The families route in one of two ways (use_l3_tables in
  * struct otto_l3_config):
@@ -3338,7 +3340,7 @@ static void otto_l3_flow_nexthop_release(struct otto_l3_ctrl *ctrl,
 }
 
 /* A flow owns a next-hop row without installing any destination route. This
- * also handles on-link hosts and default routes, which the FIB offload traps.
+ * also handles on-link IPv4 hosts and default routes, which the FIB offload traps.
  * RTNL protects the output port topology; resource_lock serializes allocations
  * against the FIB and neighbour workers and flow deletion, which needs no RTNL.
  */
@@ -4266,6 +4268,24 @@ static int otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	return 0;
 }
 
+/* Call after excluding nexthop objects. A directly connected host has
+ * exactly one neighbour to resolve, the destination itself. A connected
+ * prefix cannot be represented by a single hardware next hop.
+ */
+static const struct in6_addr *otto_l3_fib_v6_nexthop(const struct fib6_info *rt)
+{
+	const struct in6_addr *dst = &rt->fib6_dst.addr;
+
+	if (rt->fib6_nh->fib_nh_gw_family == AF_INET6)
+		return &rt->fib6_nh->fib_nh_gw6;
+
+	if (!rt->fib6_nh->fib_nh_gw_family && rt->fib6_dst.plen == 128 &&
+	    ipv6_addr_type(dst) == IPV6_ADDR_UNICAST)
+		return dst;
+
+	return NULL;
+}
+
 /* A route that carries a nexthop object keeps its next hop elsewhere, and its
  * next hop array is not allocated behind it at all, so nothing that reads
  * one may run before the object itself has been ruled out.
@@ -4312,7 +4332,7 @@ static int otto_l3_fib_check_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 	if (ipv6_addr_any(&rt->fib6_dst.addr) || ipv6_addr_loopback(&rt->fib6_dst.addr))
 		return -EOPNOTSUPP;
 
-	if (rt->fib6_nh->fib_nh_gw_family != AF_INET6)
+	if (!otto_l3_fib_v6_nexthop(rt))
 		return -EOPNOTSUPP;
 
 	/* The hardware would forward bare what the tunnel has to encapsulate */
@@ -4607,8 +4627,8 @@ static int otto_l3_fib_del_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *r
  * unicast ones (rtk_longan_regField_list.c, L3_IP6MC_ROUTE_CTRL against
  * L3_IP6UC_ROUTE_CTRL). The router MAC matches on any port and any VLAN, so
  * that drop takes every IP frame addressed to the switch whose destination
- * this driver did not program - an on-link prefix among them, since a route
- * with no gateway to resolve is never offloaded.
+ * this driver did not program, including on-link prefixes too broad to
+ * resolve to a single neighbour.
  *
  * One row below the whole block catches them and hands them to the CPU, which
  * is what the box does with the offload off. It forwards nothing, so it needs
@@ -4689,7 +4709,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	if (otto_l3_fib_check_v6(ctrl, rt, members))
 		goto not_offloaded;
 
-	gw = &rt->fib6_nh->fib_nh_gw6;
+	gw = otto_l3_fib_v6_nexthop(rt);
 	ndev = rt->fib6_nh->fib_nh_dev;
 
 	/* Without a switch port or a VID under its device a route waits for
@@ -4708,7 +4728,8 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route = otto_l3_route_alloc(ctrl, gw, ROUTE_PREFIX);
 	if (!route) {
 		dev_err(ctrl->dev, "could not allocate a route for gw %pI6c\n", gw);
-		goto out_failed;
+		fib6_info_hw_flags_set(&init_net, rt, false, false, true);
+		return -ENOSPC;
 	}
 
 	route->dst_ip6 = rt->fib6_dst.addr;
@@ -4732,15 +4753,12 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 		u64 mac = ether_addr_to_u64(ndev->dev_addr);
 
 		if (otto_l3_router_mac_get(ctrl, ndev))
-			goto out_failed;
+			goto out_trap;
 
 		route->nh.if_id = otto_l3_alloc_egress_intf(ctrl, mac, vlan, ROUTE_MTU_ID);
 		if (route->nh.if_id < 0)
-			goto out_failed;
+			goto out_trap;
 	}
-
-	route->f6i = rt;
-	fib6_info_hold(rt);
 
 	/* Until the gateway answers, a shorter prefix in hardware would still
 	 * forward this destination. The route takes its row now, trapping to
@@ -4751,18 +4769,25 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	 */
 	route->attr.action = ROUTE_ACT_TRAP2CPU;
 	route->attr.valid = true;
-	route->row = otto_l3_route_place(ctrl, route);
-	if (route->row < 0) {
+	err = otto_l3_route_install(ctrl, route);
+	if (err) {
+		otto_l3_route_teardown(ctrl, route);
 		fib6_info_hw_flags_set(&init_net, rt, false, false, true);
-	} else {
-		ctrl->cfg->route_write(ctrl, route->row, route);
-		fib6_info_hw_flags_set(&init_net, rt, false, true, false);
+		return err;
 	}
 
+	route->f6i = rt;
+	fib6_info_hold(rt);
+	fib6_info_hw_flags_set(&init_net, rt, false, true, false);
 	otto_l3_port_gw_resolve(ctrl, route, ndev, &nd_tbl, gw);
 
 	return 0;
 
+out_trap:
+	/* A trap needs neither a router MAC nor an egress interface. Release
+	 * the unfinished route before allocating the trap in its place.
+	 */
+	otto_l3_route_teardown(ctrl, route);
 not_offloaded:
 	/* A replace is also how the kernel says a programmed route is gone, so
 	 * this is where a destination stops being forwarded by hardware.
@@ -4781,8 +4806,11 @@ not_offloaded:
 		return 0;
 
 	err = otto_l3_fib_trap_v6(ctrl, rt, members);
-	if (err)
+	if (err) {
+		if (members == 1)
+			fib6_info_hw_flags_set(&init_net, rt, false, false, true);
 		return err;
+	}
 
 	otto_l3_trap6_report(ctrl, rt);
 	if (!waits || members != 1)
@@ -4795,13 +4823,6 @@ not_offloaded:
 		route->waits_for_dev = true;
 
 	return 0;
-
-out_failed:
-	if (route)
-		otto_l3_route_teardown(ctrl, route);
-	fib6_info_hw_flags_set(&init_net, rt, false, false, true);
-
-	return -ENOSPC;
 }
 
 static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notifier_info *info,
@@ -4809,6 +4830,7 @@ static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 {
 	struct fib6_info *rt = info->rt;
 	struct otto_l3_route *route;
+	const struct in6_addr *gw;
 
 	if (rt->fib6_type == RTN_LOCAL || rt->fib6_type == RTN_ANYCAST)
 		return otto_l3_fib_del_v6_local(ctrl, rt);
@@ -4837,18 +4859,19 @@ static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	if (otto_l3_fib_check_v6(ctrl, rt, members))
 		return 0;
 
-	/* Several FIB entries can share a destination and differ only in their
-	 * gateway, and a delete arrives for one of them with its sibling count
-	 * already cleared, so the gateway is what says whether this is the
-	 * route that was programmed.
+	/* A delete arrives with the sibling count already cleared. Match the
+	 * next hop. For direct host routes this is always the destination,
+	 * so check the output device too.
 	 */
-	if (!route || !ipv6_addr_equal(&route->gw_ip, &rt->fib6_nh->fib_nh_gw6)) {
+	gw = otto_l3_fib_v6_nexthop(rt);
+	if (!route || !ipv6_addr_equal(&route->gw_ip, gw) ||
+	    (!rt->fib6_nh->fib_nh_gw_family &&
+	     route->gw_ifindex != rt->fib6_nh->fib_nh_dev->ifindex)) {
 		/* Most IPv6 routes are never offloaded, so this is the ordinary
 		 * case rather than a failure.
 		 */
 		dev_dbg(ctrl->dev, "no route %pI6c/%d via %pI6c\n",
-			&rt->fib6_dst.addr, rt->fib6_dst.plen,
-			&rt->fib6_nh->fib_nh_gw6);
+			&rt->fib6_dst.addr, rt->fib6_dst.plen, gw);
 		return 0;
 	}
 
