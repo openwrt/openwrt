@@ -310,6 +310,20 @@ define Device/netgear_gs310tp-v1
 endef
 TARGET_DEVICES += netgear_gs310tp-v1
 
+define Device/netgear_gs316ep
+  $(Device/uimage-rt-loader)
+  SOC := rtl8382
+  DEVICE_VENDOR := NETGEAR
+  DEVICE_MODEL := GS316EP
+  DEVICE_ALT0_VENDOR := NETGEAR
+  DEVICE_ALT0_MODEL := GS316EPP
+  IMAGE_SIZE := 14848k
+  KERNEL := $$(KERNEL/rt-loader) | uImage none | netgear-gs316-header
+  KERNEL_INITRAMFS := $$(KERNEL/rt-loader) | uImage none | netgear-gs316-header | check-size
+  KERNEL_INITRAMFS_SUFFIX := -factory.image
+endef
+TARGET_DEVICES += netgear_gs316ep
+
 define Device/panasonic_m16eg-pn28160k
   SOC := rtl8382
   IMAGE_SIZE := 16384k
