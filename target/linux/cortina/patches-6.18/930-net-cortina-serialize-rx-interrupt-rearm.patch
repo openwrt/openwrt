@@ -1,6 +1,6 @@
-From 6adb5a47f8dc9507b074dc91956c99a9ffd2b52b Mon Sep 17 00:00:00 2001
+From ee3412f84c0ed8a0945b655d56a1b009fdc7071c Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
-Date: Mon, 7 Dec 2026 21:43:26 +0300
+Date: Mon, 7 Dec 2026 21:43:27 +0300
 Subject: [PATCH] net: cortina: serialize RX interrupt rearming
 
 NAPI can start another poll before an earlier invocation has rearmed
@@ -18,7 +18,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 
 --- a/drivers/net/ethernet/cortina/cs752x_ne.c
 +++ b/drivers/net/ethernet/cortina/cs752x_ne.c
-@@ -258,6 +258,9 @@ struct cs_ne_port {
+@@ -273,6 +273,9 @@ struct cs_ne_port {
  	phy_interface_t interface;
  	int id;
  	int irq;
@@ -28,7 +28,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	u32 rd;
  	u8 rx_owned_polls;
  	struct delayed_work rx_owned_retry;
-@@ -295,7 +298,7 @@ struct cs_ne {
+@@ -312,7 +315,7 @@ struct cs_ne {
  	/* RX mappings stay registered until hardware has been quiesced. */
  	struct xarray rx_buffers;
  	struct list_head rx_pending;
@@ -37,7 +37,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	spinlock_t rx_lock;
  	struct delayed_work rx_retry;
  	bool rx_stopping;
-@@ -836,12 +839,14 @@ static irqreturn_t cs_ne_rx_irq(int irq,
+@@ -853,12 +856,14 @@ static irqreturn_t cs_ne_rx_irq(int irq,
  	struct cs_ne *ne = port->ne;
  	u32 status;
  
@@ -53,7 +53,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	return IRQ_HANDLED;
  }
  
-@@ -1027,20 +1032,58 @@ recycle:
+@@ -1054,20 +1059,58 @@ recycle:
  		cs_ne_rx_recycle(ne, bufs[i]);
  }
  
@@ -114,7 +114,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
  	rd = port->rd;
  	while (rd != wr && done < budget) {
-@@ -1082,20 +1125,12 @@ static int cs_ne_rx_poll(struct napi_str
+@@ -1109,20 +1152,12 @@ static int cs_ne_rx_poll(struct napi_str
  	port->rd = rd;
  	if (retry)
  		return budget;
@@ -141,7 +141,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	}
  	return done;
  }
-@@ -1386,7 +1421,6 @@ static int cs_ne_open(struct net_device
+@@ -1495,7 +1530,6 @@ static int cs_ne_open(struct net_device
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
@@ -149,7 +149,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	int ret;
  
  	/* RTNL also protects the final probe activation. */
-@@ -1403,6 +1437,9 @@ static int cs_ne_open(struct net_device
+@@ -1512,6 +1546,9 @@ static int cs_ne_open(struct net_device
  
  	port->rd = ni_rd(ne, NI_CPUXRAM_CPU_CFG_RX(port->id)) & NI_XRAM_PTR_MASK;
  	port->rx_owned_polls = 0;
@@ -159,7 +159,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	napi_enable(&port->napi);
  	ret = request_irq(port->irq, cs_ne_rx_irq, 0, ndev->name, port);
  	if (ret)
-@@ -1420,10 +1457,10 @@ static int cs_ne_open(struct net_device
+@@ -1529,10 +1566,10 @@ static int cs_ne_open(struct net_device
  	/* A concurrent TX fault must be able to stop this queue permanently. */
  	netif_start_queue(ndev);
  	spin_unlock_bh(&ne->txq.lock);
@@ -174,7 +174,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	/* A packet queued while down need not produce a new interrupt edge.
  	 * Poll once with interrupts masked; NAPI completion rearms them.
  	 */
-@@ -1445,7 +1482,6 @@ static int cs_ne_stop(struct net_device
+@@ -1554,7 +1591,6 @@ static int cs_ne_stop(struct net_device
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
@@ -182,7 +182,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	bool last = true;
  	int i;
  
-@@ -1460,11 +1496,11 @@ static int cs_ne_stop(struct net_device
+@@ -1569,11 +1605,11 @@ static int cs_ne_stop(struct net_device
  	spin_unlock_bh(&ne->txq.lock);
  	netif_tx_disable(ndev);
  	phylink_stop(port->phylink);
@@ -197,7 +197,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	cancel_delayed_work_sync(&port->rx_owned_retry);
  	phylink_disconnect_phy(port->phylink);
  	if (last) {
-@@ -1595,6 +1631,7 @@ static int cs_ne_probe_port(struct cs_ne
+@@ -1747,6 +1783,7 @@ static int cs_ne_probe_port(struct cs_ne
  	port->ndev = ndev;
  	port->np = np;
  	port->id = id;

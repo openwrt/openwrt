@@ -1,6 +1,6 @@
-From c9a22533e141461896b58275b923d1bf17d33470 Mon Sep 17 00:00:00 2001
+From 9290c7ad0076f78ecdec5009d7e6600f1a2d24a4 Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
-Date: Sun, 13 Dec 2026 19:09:53 +0300
+Date: Sun, 13 Dec 2026 19:09:54 +0300
 Subject: [PATCH] net: cortina: drain LSO queues and resolve RX PAUSE via
  phylink
 
@@ -16,12 +16,12 @@ Do not allow TX skb sharing when linearizing or padding frames.
 
 Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 ---
- drivers/net/ethernet/cortina/cs752x_ne.c | 141 ++++++++++++++++++++---
- 1 file changed, 122 insertions(+), 19 deletions(-)
+ drivers/net/ethernet/cortina/cs752x_ne.c | 164 ++++++++++++++++++-----
+ 1 file changed, 132 insertions(+), 32 deletions(-)
 
 --- a/drivers/net/ethernet/cortina/cs752x_ne.c
 +++ b/drivers/net/ethernet/cortina/cs752x_ne.c
-@@ -46,6 +46,8 @@
+@@ -57,6 +57,8 @@
  #define CS_NE_TX_STOP_TIMER_US		100000
  #define CS_NE_TX_REAP_THRESH		(CS_NE_TX_DESC_NUM / 4)
  #define CS_NE_ACCESS_TIMEOUT_US		10000
@@ -30,7 +30,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define CS_NE_RX_TAIL_SETTLE_US		16
  /* Bound immediate NAPI repolls before waiting for a DMA-owned head. */
  #define CS_NE_RX_OWN_POLLS		4
-@@ -134,6 +136,9 @@
+@@ -145,6 +147,9 @@
  #define   QM_PAGING_SIZE		BIT(9)
  #define QM_STATUS_0			0x014
  #define   QM_INIT_DONE			BIT(0)
@@ -40,11 +40,8 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define QM_CPU_PATH_CONFIG_0		0x038
  #define   QM_CPU_BUFFERS		GENMASK(12, 0)
  #define   QM_MAX_CPU_PKT_LEN		GENMASK(29, 16)
-@@ -270,12 +275,27 @@ struct cs_ne_port {
- 	 */
- 	bool opened;
+@@ -287,9 +292,25 @@ struct cs_ne_port {
  	bool registered;
--	bool fixed_rx_pause;
  };
  
 -#define CS_NE_NUM_RESETS 7
@@ -71,42 +68,51 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  };
  
  struct cs_ne {
-@@ -303,7 +323,6 @@ struct cs_ne {
- 	struct delayed_work rx_retry;
- 	bool rx_stopping;
- 	bool hw_active;
--	bool hw_accessible;
- 	bool dma_quiesced;
- 	bool dma_pinned;
- 	bool hw_cleanup_done;
-@@ -1358,12 +1377,13 @@ static bool cs_ne_fixed_rx_pause(struct
- 	u32 cells[5];
+@@ -1460,19 +1481,20 @@ static void cs_ne_port_hw_init(struct cs
+ 	       NI_MAC_RX_FLOW_DISABLE | NI_MAC_TX_FLOW_DISABLE);
+ }
  
- 	if (fixed_link)
--		return of_property_read_bool(fixed_link, "asym-pause") &&
+-static void cs_ne_get_fixed_state(struct phylink_config *config,
+-				  struct phylink_link_state *state)
++static bool cs_ne_fixed_rx_pause(struct device_node *np)
+ {
+-	/*
+-	 * The fixed link does not advertise on the wire. Let phylink resolve
+-	 * RX-only PAUSE against a partner that advertises asymmetry alone.
+-	 * Do not advertise symmetric PAUSE on autonegotiated links.
+-	 */
+-	if (phylink_test(state->lp_advertising, Asym_Pause) &&
+-	    !phylink_test(state->lp_advertising, Pause)) {
+-		phylink_set(state->advertising, Pause);
+-		phylink_set(state->advertising, Asym_Pause);
+-	}
++	struct device_node *fixed_link __free(device_node) =
++		of_get_child_by_name(np, "fixed-link");
++	u32 cells[5];
++
++	if (fixed_link)
 +		return of_property_read_bool(fixed_link, "full-duplex") &&
 +		       of_property_read_bool(fixed_link, "asym-pause") &&
- 		       !of_property_read_bool(fixed_link, "pause");
- 
- 	return of_property_count_u32_elems(np, "fixed-link") == ARRAY_SIZE(cells) &&
- 	       !of_property_read_u32_array(np, "fixed-link", cells, ARRAY_SIZE(cells)) &&
--	       cells[4] && !cells[3];
++		       !of_property_read_bool(fixed_link, "pause");
++
++	return of_property_count_u32_elems(np, "fixed-link") == ARRAY_SIZE(cells) &&
++	       !of_property_read_u32_array(np, "fixed-link", cells, ARRAY_SIZE(cells)) &&
 +	       cells[1] && cells[4] && !cells[3];
  }
  
  static void cs_ne_mac_config(struct phylink_config *config, unsigned int mode,
-@@ -1396,9 +1416,8 @@ static void cs_ne_mac_link_up(struct phy
+@@ -1505,9 +1527,8 @@ static void cs_ne_mac_link_up(struct phy
  		val |= NI_MAC_SPEED_10;
  	if (duplex != DUPLEX_FULL)
  		val |= NI_MAC_HALF_DUPLEX;
--	/* Honor asymmetric fixed-link RX PAUSE. TX uses the shared MAC prefix. */
+-	/* Keep PAUSE generation disabled on every link. */
  	val |= NI_MAC_TX_FLOW_DISABLE;
--	if (mode != MLO_AN_FIXED || duplex != DUPLEX_FULL || !port->fixed_rx_pause)
+-	if (mode != MLO_AN_FIXED || duplex != DUPLEX_FULL || !rx_pause)
 +	if (!rx_pause)
  		val |= NI_MAC_RX_FLOW_DISABLE;
  	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p),
  	       NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX | NI_MAC_RX_FLOW_DISABLE |
-@@ -1478,6 +1497,16 @@ err_disable_napi:
+@@ -1587,6 +1608,16 @@ err_disable_napi:
  	return ret;
  }
  
@@ -123,7 +129,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  static int cs_ne_stop(struct net_device *ndev)
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
-@@ -1495,6 +1524,9 @@ static int cs_ne_stop(struct net_device
+@@ -1604,6 +1635,9 @@ static int cs_ne_stop(struct net_device
  		ne->txq.stopping = true;
  	spin_unlock_bh(&ne->txq.lock);
  	netif_tx_disable(ndev);
@@ -133,7 +139,15 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	phylink_stop(port->phylink);
  	scoped_guard(spinlock_irqsave, &port->rx_irq_lock)
  		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
-@@ -1650,6 +1682,7 @@ static int cs_ne_probe_port(struct cs_ne
+@@ -1760,7 +1794,6 @@ static int cs_ne_cache_addresses(struct
+ 
+ static int cs_ne_probe_port(struct cs_ne *ne, struct device_node *np)
+ {
+-	struct device_node *fixed_link;
+ 	struct device *dev = ne->dev;
+ 	struct cs_ne_port *port;
+ 	struct net_device *ndev;
+@@ -1802,6 +1835,7 @@ static int cs_ne_probe_port(struct cs_ne
  	ndev->netdev_ops = &cs_ne_netdev_ops;
  	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
  	ndev->ethtool_ops = &cs_ne_ethtool_ops;
@@ -141,11 +155,16 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	ndev->hw_features = NETIF_F_SG;
  	ndev->features = NETIF_F_SG;
  	ndev->vlan_features = NETIF_F_SG;
-@@ -1660,8 +1693,13 @@ static int cs_ne_probe_port(struct cs_ne
+@@ -1812,13 +1846,13 @@ static int cs_ne_probe_port(struct cs_ne
  
  	port->phylink_config.dev = &ndev->dev;
  	port->phylink_config.type = PHYLINK_NETDEV;
--	port->fixed_rx_pause = cs_ne_fixed_rx_pause(np);
+-	/* A custom fixed-state callback takes precedence over link GPIOs. */
+-	fixed_link = of_get_child_by_name(np, "fixed-link");
+-	if (fixed_link && !of_property_present(fixed_link, "link-gpios") &&
+-	    !of_property_present(fixed_link, "link-gpio"))
+-		port->phylink_config.get_fixed_state = cs_ne_get_fixed_state;
+-	of_node_put(fixed_link);
  	port->phylink_config.mac_capabilities = MAC_10 | MAC_100 | MAC_1000FD;
 +	/* Generated PAUSE frames would share a source address prefix.
 +	 * Only advertise PAUSE to a fixed asymmetric-only partner, where
@@ -156,7 +175,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	phy_interface_set_rgmii(port->phylink_config.supported_interfaces);
  	port->phylink = phylink_create(&port->phylink_config,
  				       of_fwnode_handle(np), port->interface,
-@@ -1703,14 +1741,75 @@ static int cs_ne_assert_resets(struct cs
+@@ -1871,14 +1905,75 @@ static int cs_ne_assert_resets(struct cs
  	return first;
  }
  
@@ -234,8 +253,8 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		return;
  	}
  	kfree(ne);
-@@ -1729,12 +1828,13 @@ static void cs_ne_hw_cleanup(void *data)
- 	ne->hw_cleanup_done = true;
+@@ -1913,12 +2008,13 @@ static void cs_ne_hw_cleanup(void *data)
+ #endif
  	cs_ne_rx_cancel_retry(ne);
  	cs_ne_tx_cancel_timer(txq);
 -	if (ne->hw_accessible) {
@@ -254,9 +273,9 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	}
  
  	/* The entire owned NE + LSO/SSP domain stays reset through release. */
-@@ -1866,7 +1966,11 @@ static int cs_ne_probe(struct platform_d
- 	if (ret)
+@@ -2210,7 +2306,11 @@ static int cs_ne_probe(struct platform_d
  		return ret;
+ #endif
  
 -	/* No hardware state needs unwinding until the first reset attempt. */
 +	/* Stop any queues left running by firmware before the first reset. */
@@ -265,13 +284,5 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +		return dev_err_probe(dev, ret, "drain network engine\n");
 +
  	ret = devm_add_action(dev, cs_ne_hw_cleanup, ne);
- 	if (ret)
- 		return ret;
-@@ -1879,7 +1983,6 @@ static int cs_ne_probe(struct platform_d
- 	ret = reset_control_bulk_deassert(CS_NE_NUM_RESETS, ne->resets);
- 	if (ret)
- 		return dev_err_probe(dev, ret, "release engine reset\n");
--	ne->hw_accessible = true;
- 	ret = cs_ne_ni_init(ne);
  	if (ret)
  		return ret;

@@ -1,0 +1,56 @@
+From 81ee46bcb1449bcadb6946a817e125ea37fecb27 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Wed, 9 Dec 2026 12:45:58 +0300
+Subject: [PATCH] net: cortina: mark Wi-Fi admission stores for the RCU reader
+
+The producer lock serializes changes to receipt admission. The initial
+lookup also samples admission under RCU alone. Pair that READ_ONCE()
+with WRITE_ONCE() at each writer. Keep the final submission lock.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs_wfo_native.inc  | 2 +-
+ drivers/net/ethernet/cortina/cs_wfo_receipt.inc | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs_wfo_native.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_native.inc
+@@ -172,7 +172,7 @@ static int cs_wfo_arm(struct cs7542_fe_l
+ 	    generation != (u64)atomic64_read(&cs_native_generation)) {
+ 		error = -ESTALE;
+ 	} else {
+-		live->admitting = true;
++		WRITE_ONCE(live->admitting, true);
+ 		WRITE_ONCE(ep->injecting, true);
+ 	}
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+--- a/drivers/net/ethernet/cortina/cs_wfo_receipt.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_receipt.inc
+@@ -11,7 +11,7 @@ static void cs_wfo_receipt_fence(struct
+ 	live = rcu_dereference_protected(owner->wfo_receipts[slot],
+ 					 lockdep_is_held(&owner->lock));
+ 	if (live)
+-		live->admitting = false;
++		WRITE_ONCE(live->admitting, false);
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+ }
+ 
+@@ -53,7 +53,7 @@ static int cs_wfo_receipt_publish(struct
+ 	old = rcu_replace_pointer(owner->wfo_receipts[slot], next,
+ 				  lockdep_is_held(&owner->lock));
+ 	if (old)
+-		old->admitting = false;
++		WRITE_ONCE(old->admitting, false);
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+ 	if (old)
+ 		kfree_rcu(old, rcu);
+@@ -74,7 +74,7 @@ static void cs_wfo_receipt_remove(struct
+ 			     old->identity.path.egress_ifindex != dev->ifindex))
+ 			continue;
+ 		spin_lock_bh(&owner->wfo_tx_lock);
+-		old->admitting = false;
++		WRITE_ONCE(old->admitting, false);
+ 		RCU_INIT_POINTER(owner->wfo_receipts[i], NULL);
+ 		spin_unlock_bh(&owner->wfo_tx_lock);
+ 		kfree_rcu(old, rcu);

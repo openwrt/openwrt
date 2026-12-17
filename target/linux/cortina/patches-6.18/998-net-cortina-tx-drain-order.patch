@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fil Dunsky <filipp.dunsky@gmail.com>
-Date: Tue, 15 Dec 2026 00:17:06 +0300
+Date: Tue, 15 Dec 2026 00:17:19 +0300
 Subject: [PATCH] net: cortina: handle TX teardown and RX page boundaries
 
 Block ingress first and wait for transmit queues to retire before
@@ -22,9 +22,10 @@ descriptor with an invalid header at a QM buffer boundary.
 Route two length ranges on each external input to a second CPU queue
 group backed by the same ring and buffer pool. Suppress the CPU headers
 for these groups to move the end of the frame back by 16 bytes.
-Use length rows 2 and 3 and ACL rows 53 through 58.
+Use length rows 2 and 3 and ACL rows 53 through 58. Flow offload owns
+length rows 0 and 1 and reserves ACL rows 5 through 52.
 Disable hardware padding and account for the actual header length when
-copying data.
+copying data. The ordinary path still carries the offload metadata.
 
 Check for a CPU-owned successor before waiting for a possible late
 write to DDR. Keep the settling deadline at the tail of the queue.
@@ -32,8 +33,8 @@ write to DDR. Keep the settling deadline at the tail of the queue.
 Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 ---
  drivers/net/ethernet/cortina/cs752x_fe.c |  92 ++-
- drivers/net/ethernet/cortina/cs752x_ne.c | 829 ++++++++++++++++-------
- 2 files changed, 676 insertions(+), 245 deletions(-)
+ drivers/net/ethernet/cortina/cs752x_ne.c | 864 ++++++++++++++++-------
+ 2 files changed, 700 insertions(+), 256 deletions(-)
 
 --- a/drivers/net/ethernet/cortina/cs752x_fe.c
 +++ b/drivers/net/ethernet/cortina/cs752x_fe.c
@@ -137,9 +138,9 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  int cs752x_fe_init(struct device *dev, void __iomem *fe)
  {
  	unsigned int i;
-@@ -462,8 +546,12 @@ int cs752x_fe_init(struct device *dev, v
- 	if (ret)
- 		return ret;
+@@ -483,8 +567,12 @@ int cs752x_fe_init(struct device *dev, v
+ 			return ret;
+ 	}
  
 +	ret = fe_rx_boundary_init(dev, fe);
 +	if (ret)
@@ -159,9 +160,9 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #include <linux/hrtimer.h>
 +#include <linux/jiffies.h>
  #include <linux/ethtool.h>
+ #include <linux/if_vlan.h>
  #include <linux/interrupt.h>
- #include <linux/io.h>
-@@ -21,12 +22,14 @@
+@@ -22,12 +23,14 @@
  #include <linux/of_reserved_mem.h>
  #include <linux/phylink.h>
  #include <linux/platform_device.h>
@@ -175,8 +176,8 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +#include <net/tcp.h>
  
  #include "cs752x_ne.h"
- 
-@@ -35,7 +38,7 @@
+ #ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+@@ -46,7 +49,7 @@
  #define CS_NE_TX_INSTANCES		2
  #define CS_NE_VOQS			112
  #define CS_NE_CPU_VOQ_BASE		48
@@ -185,7 +186,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define CS_NE_MIN_PKT_LEN		64
  #define CS_NE_MAX_CPU_BUFFERS		4096
  #define CS_NE_BUF_DATA_MAX		3584
-@@ -43,6 +46,8 @@
+@@ -54,6 +57,8 @@
  #define CS_NE_TX_DESC_ORDER		10
  #define CS_NE_TX_DESC_NUM		BIT(CS_NE_TX_DESC_ORDER)
  #define CS_NE_TX_MAX_FRAGS		16
@@ -194,7 +195,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define CS_NE_TX_TIMER_US		200
  #define CS_NE_TX_STOP_TIMER_US		100000
  #define CS_NE_TX_REAP_THRESH		(CS_NE_TX_DESC_NUM / 4)
-@@ -140,7 +145,6 @@
+@@ -151,7 +156,6 @@
  #define   QM_MAX_CPU_PKT_LEN		GENMASK(29, 16)
  #define QM_CPU_PATH_CONFIG_1		0x03c
  #define   QM_LINUX_MODE			BIT(0)
@@ -202,7 +203,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define QM_CPU_PATH_VOQ_MAP(i)		(0x040 + (i) * 4)
  #define QM_CPU_PATH_LINUX_SDRAM_ADDR(i)	(0x060 + (i) * 4)
  #define QM_CPU_PATH_STATUS_0		0x080
-@@ -188,6 +192,7 @@
+@@ -199,6 +203,7 @@
  #define XR_ERROR			BIT(29)
  #define XR_OWNERSHIP			BIT(31)
  #define HDRE_PKT_SIZE			GENMASK(13, 0)
@@ -210,7 +211,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  #define HDRE_CPU_HEADER_HI		BIT(4)
  #define XRAM_BUF_MASK			0xfffff000
  #define CS_NE_RX_DMA_SHIFT		12
-@@ -219,8 +224,6 @@ struct cs_ne_rx_buf {
+@@ -230,8 +235,6 @@ struct cs_ne_rx_buf {
  	dma_addr_t dma;
  	struct list_head pending;
  	enum cs_ne_rx_state state;
@@ -219,7 +220,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	u8 pool;
  };
  
-@@ -228,6 +231,8 @@ struct cs_ne_tx_buf {
+@@ -239,6 +242,8 @@ struct cs_ne_tx_buf {
  	struct sk_buff *skb;
  	dma_addr_t dma;
  	u16 len;
@@ -228,7 +229,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	bool page;
  };
  
-@@ -241,10 +246,12 @@ struct cs_ne_txq {
+@@ -252,10 +257,12 @@ struct cs_ne_txq {
  	spinlock_t lock;
  	struct hrtimer timer;
  	struct cs_ne *ne;
@@ -243,7 +244,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	bool slow_poll;
  	bool fault;
  };
-@@ -265,6 +272,7 @@ struct cs_ne_port {
+@@ -280,6 +287,7 @@ struct cs_ne_port {
  	u32 rd;
  	u16 rx_first;
  	u16 rx_end;
@@ -251,7 +252,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	u16 rx_batch_end;
  	u8 rx_owned_polls;
  	bool rx_fault;
-@@ -276,6 +284,8 @@ struct cs_ne_port {
+@@ -291,6 +299,8 @@ struct cs_ne_port {
  	 * netif_running() is already true while ndo_open() can still fail.
  	 */
  	bool opened;
@@ -260,7 +261,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	bool registered;
  };
  
-@@ -322,13 +332,13 @@ struct cs_ne {
+@@ -340,13 +350,13 @@ struct cs_ne {
  	u8 addresses[CS_NE_PORTS][ETH_ALEN];
  	unsigned int random_addresses;
  	struct cs_ne_txq txq;
@@ -277,7 +278,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	struct delayed_work rx_retry;
  	bool rx_stopping;
  	bool hw_active;
-@@ -406,11 +416,14 @@ static int cs_ne_voq_map_init(struct cs_
+@@ -424,11 +434,14 @@ static int cs_ne_voq_map_init(struct cs_
  			did = 5;
  		else if (voq < 48)
  			did = 6;
@@ -294,7 +295,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	}
  	return 0;
  }
-@@ -423,7 +436,8 @@ static int cs_ne_port_calendar_init(stru
+@@ -441,7 +454,8 @@ static int cs_ne_port_calendar_init(stru
  		for (j = 0; j < 8; j++) {
  			ret = cs_ne_set_port_calendar(ne, i * 8 + j, j);
  			if (ret)
@@ -304,7 +305,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		}
  	}
  	/* Keep GE2 slots whenever the board enables that MAC. */
-@@ -433,7 +447,8 @@ static int cs_ne_port_calendar_init(stru
+@@ -451,7 +465,8 @@ static int cs_ne_port_calendar_init(stru
  	for (i = 0; i < 12; i++) {
  		ret = cs_ne_set_port_calendar(ne, i * 8 + 2, 4);
  		if (ret)
@@ -314,7 +315,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	}
  	return 0;
  }
-@@ -452,7 +467,8 @@ static void cs_ne_xram_init(struct cs_ne
+@@ -470,7 +485,8 @@ static void cs_ne_xram_init(struct cs_ne
  	for (i = 0; i < CS_NE_RX_INSTANCES; i++) {
  		val = 0;
  		if (cs_ne_xram_rx_units[i]) {
@@ -324,7 +325,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			next += cs_ne_xram_rx_units[i];
  		}
  		ni_wr(ne, NI_CPUXRAM_ADRCFG_RX(i), val);
-@@ -460,7 +476,8 @@ static void cs_ne_xram_init(struct cs_ne
+@@ -478,7 +494,8 @@ static void cs_ne_xram_init(struct cs_ne
  	for (i = 0; i < CS_NE_TX_INSTANCES; i++) {
  		val = 0;
  		if (cs_ne_xram_tx_units[i]) {
@@ -334,7 +335,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			next += cs_ne_xram_tx_units[i];
  		}
  		ni_wr(ne, NI_CPUXRAM_ADRCFG_TX(i), val);
-@@ -472,24 +489,45 @@ static void cs_ne_xram_init(struct cs_ne
+@@ -490,24 +507,45 @@ static void cs_ne_xram_init(struct cs_ne
  	ni_rmw(ne, NI_CPUXRAM_CFG, reload, 0);
  }
  
@@ -390,7 +391,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  static int cs_ne_qm_init_cfg(struct cs_ne *ne)
  {
  	u32 val;
-@@ -516,11 +554,13 @@ static void cs_ne_qm_cpu_path_init(struc
+@@ -534,11 +572,13 @@ static void cs_ne_qm_cpu_path_init(struc
  	qm_wr(ne, QM_CPU_PATH_CONFIG_0,
  	      FIELD_PREP(QM_CPU_BUFFERS, CS_NE_MAX_CPU_BUFFERS) |
  	      FIELD_PREP(QM_MAX_CPU_PKT_LEN, CS_NE_MAX_PKT_LEN + 16));
@@ -409,7 +410,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static int cs_ne_qm_set_profile(struct cs_ne *ne, int idx, u32 data)
-@@ -583,8 +623,11 @@ static int cs_ne_dma_init(struct cs_ne *
+@@ -601,8 +641,11 @@ static int cs_ne_dma_init(struct cs_ne *
  	writel(0, ne->dma + DMA_LSO_TXQ_CONTROL(0));
  	writel((txq->desc_dma & ~0xf) | CS_NE_TX_DESC_ORDER,
  	       ne->dma + DMA_LSO_TXQ_BASE_DEPTH(0));
@@ -423,7 +424,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	txq->tail = txq->head;
  	writel(txq->head, ne->dma + DMA_LSO_TXQ_WPTR(0));
  
-@@ -666,13 +709,25 @@ static void cs_ne_rx_enqueue(struct cs_n
+@@ -684,13 +727,25 @@ static void cs_ne_rx_enqueue(struct cs_n
  	ne->rx_pending_pools |= BIT(buf->pool);
  }
  
@@ -454,7 +455,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static void cs_ne_rx_kick_locked(struct cs_ne *ne)
-@@ -686,8 +741,7 @@ static void cs_ne_rx_kick_locked(struct
+@@ -704,8 +759,7 @@ static void cs_ne_rx_kick_locked(struct
  	if (ne->rx_stopping)
  		return;
  	while (budget && ne->rx_pending_pools) {
@@ -464,7 +465,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  		if (!slots) {
  			u32 status = qm_rd(ne, QM_CPU_PATH_STATUS_0);
-@@ -705,11 +759,12 @@ static void cs_ne_rx_kick_locked(struct
+@@ -723,11 +777,12 @@ static void cs_ne_rx_kick_locked(struct
  		if (pool == CS_NE_PORTS)
  			pool = __ffs(ne->rx_pending_pools);
  
@@ -482,7 +483,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		if (list_empty(&ne->rx_pending[pool]))
  			ne->rx_pending_pools &= ~BIT(pool);
  		ne->rx_next_pool = (pool + 1) % CS_NE_PORTS;
-@@ -717,9 +772,10 @@ static void cs_ne_rx_kick_locked(struct
+@@ -735,9 +790,10 @@ static void cs_ne_rx_kick_locked(struct
  	if (!ne->rx_pending_pools)
  		return;
  
@@ -495,7 +496,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	else
  		mod_delayed_work(system_percpu_wq, &ne->rx_retry, 0);
  }
-@@ -732,7 +788,8 @@ static void cs_ne_rx_kick(struct cs_ne *
+@@ -750,7 +806,8 @@ static void cs_ne_rx_kick(struct cs_ne *
  
  static void cs_ne_rx_retry(struct work_struct *work)
  {
@@ -505,7 +506,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	cs_ne_rx_kick(ne);
  }
-@@ -758,12 +815,14 @@ static void cs_ne_rx_cleanup(void *data)
+@@ -776,12 +833,14 @@ static void cs_ne_rx_cleanup(void *data)
  
  	cs_ne_rx_cancel_retry(ne);
  	xa_for_each(&ne->rx_buffers, index, buf) {
@@ -523,7 +524,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		__free_page(buf->page);
  		kfree(buf);
  	}
-@@ -788,12 +847,13 @@ static int cs_ne_rx_refill(struct cs_ne_
+@@ -806,12 +865,13 @@ static int cs_ne_rx_refill(struct cs_ne_
  		if (!buf->cpu)
  			goto free_page;
  		/* Publish the initial zeroes on non-coherent ARM as well. */
@@ -540,7 +541,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			goto unmap;
  		buf->pool = port->id;
  		buf->state = CS_NE_RX_PENDING;
-@@ -807,7 +867,8 @@ static int cs_ne_rx_refill(struct cs_ne_
+@@ -825,7 +885,8 @@ static int cs_ne_rx_refill(struct cs_ne_
  		spin_unlock_bh(&ne->rx_lock);
  		continue;
  unmap:
@@ -550,7 +551,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  free_page:
  		__free_page(buf->page);
  free_buf:
-@@ -824,31 +885,33 @@ static bool cs_ne_rx_claim(struct cs_ne_
+@@ -842,31 +903,33 @@ static bool cs_ne_rx_claim(struct cs_ne_
  	struct cs_ne *ne = port->ne;
  	struct cs_ne_rx_buf *buf;
  	unsigned int i, j;
@@ -579,14 +580,14 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		for (j = 0; j < i; j++)
  			if (buf == bufs[j])
 -				return false;
--	}
++				goto out;
+ 	}
 -	for (i = 0; i < count; i++) {
 -		buf = bufs[i];
 -		buf->state = CS_NE_RX_CPU;
 -		buf->sync_off = 0;
 -		buf->sync_len = 0;
-+				goto out;
- 	}
+-	}
 -	return true;
 +	for (i = 0; i < count; i++)
 +		bufs[i]->state = CS_NE_RX_CPU;
@@ -597,7 +598,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static bool cs_ne_rx_range_valid(u32 off, u32 len)
-@@ -856,24 +919,9 @@ static bool cs_ne_rx_range_valid(u32 off
+@@ -874,24 +937,9 @@ static bool cs_ne_rx_range_valid(u32 off
  	return off <= CS_NE_RX_BUF_SIZE && len <= CS_NE_RX_BUF_SIZE - off;
  }
  
@@ -624,7 +625,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  {
  	struct cs_ne_rx_buf *buf;
  	unsigned int i;
-@@ -882,14 +930,16 @@ static void cs_ne_rx_recycle(struct cs_n
+@@ -900,14 +948,16 @@ static void cs_ne_rx_recycle(struct cs_n
  		buf = bufs[i];
  		if (!buf || WARN_ON_ONCE(buf->state != CS_NE_RX_CPU))
  			continue;
@@ -645,7 +646,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  {
  	struct cs_ne *ne = port->ne;
  	struct cs_ne_rx_buf *buf;
-@@ -899,7 +949,6 @@ static void cs_ne_rx_publish(struct cs_n
+@@ -917,7 +967,6 @@ static void cs_ne_rx_publish(struct cs_n
  
  	guard(spinlock_bh)(&ne->rx_lock);
  	list_for_each_entry(buf, recycled, pending) {
@@ -653,7 +654,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		buf->state = CS_NE_RX_PENDING;
  	}
  	ne->rx_pending_pools |= BIT(port->id);
-@@ -909,7 +958,8 @@ static void cs_ne_rx_publish(struct cs_n
+@@ -927,7 +976,8 @@ static void cs_ne_rx_publish(struct cs_n
  
  static enum hrtimer_restart cs_ne_rx_retry_timer(struct hrtimer *timer)
  {
@@ -663,7 +664,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	guard(spinlock_irqsave)(&port->rx_irq_lock);
  	if (port->rx_retry_seq == port->rx_poll_seq &&
-@@ -965,27 +1015,41 @@ static void cs_ne_tx_consume(struct sk_b
+@@ -983,27 +1033,41 @@ static void cs_ne_tx_consume(struct sk_b
  		dev_consume_skb_any(skb);
  }
  
@@ -711,7 +712,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	while (tail != rptr) {
  		buf = &txq->bufs[tail];
  		if (buf->len) {
-@@ -993,15 +1057,25 @@ static void cs_ne_tx_complete(struct cs_
+@@ -1011,15 +1075,25 @@ static void cs_ne_tx_complete(struct cs_
  			buf->len = 0;
  		}
  		if (buf->skb) {
@@ -739,7 +740,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		return;
  	for (i = 0; i < CS_NE_PORTS; i++)
  		if (ne->ports[i] && READ_ONCE(ne->ports[i]->opened) &&
-@@ -1017,16 +1091,26 @@ static void cs_ne_tx_complete(struct cs_
+@@ -1035,16 +1109,26 @@ static void cs_ne_tx_complete(struct cs_
   */
  static void cs_ne_tx_arm_timer(struct cs_ne_txq *txq)
  {
@@ -775,7 +776,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static enum hrtimer_restart cs_ne_tx_timer(struct hrtimer *t)
-@@ -1084,7 +1168,8 @@ static u32 cs_ne_rx_distance(const struc
+@@ -1102,7 +1186,8 @@ static u32 cs_ne_rx_distance(const struc
  
  static u32 cs_ne_rx_wr(struct cs_ne_port *port)
  {
@@ -785,7 +786,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static bool cs_ne_rx_copy(struct sk_buff *skb, const void *data, u32 len,
-@@ -1114,11 +1199,12 @@ static bool cs_ne_rx_packet(struct cs_ne
+@@ -1132,14 +1217,15 @@ static bool cs_ne_rx_packet(struct cs_ne
  	struct cs_ne_rx_buf *bufs[CS_NE_RX_MAX_BUFS];
  	dma_addr_t dma[CS_NE_RX_MAX_BUFS];
  	struct net_device *ndev = port->ndev;
@@ -794,13 +795,16 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	struct cs_ne *ne = port->ne;
  	u32 dma_bytes, off, total, nbufs;
 +	u32 sync_len = CS_NE_RX_BUF_SIZE;
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	u32 cpu_header[4];
+ #endif
  	struct sk_buff *skb;
 -	u32 remaining, seg, head_len;
 +	u32 first_len, remaining, seg, head_len;
  	unsigned int i;
  	void *data;
  	bool valid;
-@@ -1130,30 +1216,51 @@ static bool cs_ne_rx_packet(struct cs_ne
+@@ -1151,30 +1237,51 @@ static bool cs_ne_rx_packet(struct cs_ne
  		return false;
  	hdre_hi = readl(desc + 8);
  	hdre_lo = readl(desc + 12);
@@ -864,7 +868,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	head_len = total;
  	if (total + NET_SKB_PAD + NET_IP_ALIGN > SKB_WITH_OVERHEAD(PAGE_SIZE))
  		head_len = CS_NE_RX_LINEAR_HEAD;
-@@ -1163,9 +1270,9 @@ static bool cs_ne_rx_packet(struct cs_ne
+@@ -1184,9 +1291,9 @@ static bool cs_ne_rx_packet(struct cs_ne
  	remaining = total;
  	for (i = 0; i < nbufs && remaining; i++) {
  		seg = min_t(u32, remaining, CS_NE_BUF_DATA_MAX - (off & 0xff));
@@ -876,7 +880,26 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		if (!cs_ne_rx_copy(skb, data, seg, head_len)) {
  			dev_kfree_skb(skb);
  			goto drop;
-@@ -1190,10 +1297,11 @@ static bool cs_ne_rx_packet(struct cs_ne
+@@ -1200,11 +1307,13 @@ static bool cs_ne_rx_packet(struct cs_ne
+ 	} else {
+ 		dev_sw_netstats_rx_add(ndev, skb->len);
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+-		for (i = 0; i < ARRAY_SIZE(cpu_header); i++)
+-			cpu_header[i] = readl(desc + 16 + i * 4);
+-		if (cs7542_fe_live_wfo_receive(ne->fe_live, port->id,
+-					       skb, cpu_header))
+-			goto recycle;
++		if (cpu_len) {
++			for (i = 0; i < ARRAY_SIZE(cpu_header); i++)
++				cpu_header[i] = readl(desc + 16 + i * 4);
++			if (cs7542_fe_live_wfo_receive(ne->fe_live, port->id,
++						       skb, cpu_header))
++				goto recycle;
++		}
+ #endif
+ 		skb->protocol = eth_type_trans(skb, ndev);
+ 		/* The FE steers by ingress port, regardless of destination. */
+@@ -1218,10 +1327,11 @@ static bool cs_ne_rx_packet(struct cs_ne
  		napi_gro_receive(&port->napi, skb);
  	}
  recycle:
@@ -889,7 +912,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	DEV_STATS_INC(ndev, rx_dropped);
  	goto recycle;
  }
-@@ -1206,83 +1314,97 @@ static u32 cs_ne_rx_poll_begin(struct cs
+@@ -1234,83 +1344,97 @@ static u32 cs_ne_rx_poll_begin(struct cs
  	return ++port->rx_poll_seq;
  }
  
@@ -1021,7 +1044,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			break;
  		}
  		port->rx_owned_polls = 0;
-@@ -1291,19 +1413,42 @@ static int cs_ne_rx_poll(struct napi_str
+@@ -1319,19 +1443,42 @@ static int cs_ne_rx_poll(struct napi_str
  			fault = true;
  			break;
  		}
@@ -1065,7 +1088,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			port->rx_batch_due = 0;
  			if (done < budget) {
  				wr = cs_ne_rx_wr(port);
-@@ -1312,24 +1457,27 @@ static int cs_ne_rx_poll(struct napi_str
+@@ -1340,24 +1487,27 @@ static int cs_ne_rx_poll(struct napi_str
  		}
  
  		/* Return consumed slots before a busy poll fills XRAM. */
@@ -1097,7 +1120,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		rcu_read_lock();
  		if (napi_complete_done(napi, done))
  			cs_ne_rx_rearm(port, seq, rd, retry_at);
-@@ -1378,10 +1526,12 @@ static int cs_ne_tx_map(struct cs_ne *ne
+@@ -1405,10 +1555,12 @@ static int cs_ne_tx_map(struct cs_ne *ne
  			len = skb_frag_size(frag);
  			if (!len || len > CS_NE_MAX_PKT_LEN)
  				goto unmap;
@@ -1112,7 +1135,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		}
  		if (dma_mapping_error(ne->dev, dma))
  			goto unmap;
-@@ -1399,7 +1549,25 @@ unmap:
+@@ -1426,7 +1578,25 @@ unmap:
  	return -EIO;
  }
  
@@ -1138,8 +1161,8 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +				    struct net_device *ndev)
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
- 	struct cs_ne_tx_buf mapped[CS_NE_TX_MAX_FRAGS + 1];
-@@ -1413,10 +1581,12 @@ static netdev_tx_t cs_ne_start_xmit(stru
+ 	u32 header = CS_NE_HDRA_CPU_PKT | FIELD_PREP(TX_HDRA_DVOQ, port->id * 8);
+@@ -1441,10 +1611,12 @@ static netdev_tx_t cs_ne_start_xmit(stru
  	if (unlikely(skb->len > CS_NE_MAX_PKT_LEN))
  		goto drop;
  
@@ -1155,19 +1178,19 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		nfrags = skb_shinfo(skb)->nr_frags;
  		head_len = skb_headlen(skb);
  	} else {
-@@ -1448,18 +1618,20 @@ static netdev_tx_t cs_ne_start_xmit(stru
+@@ -1476,18 +1648,20 @@ static netdev_tx_t cs_ne_start_xmit(stru
  	for (i = 0; i <= nfrags; i++) {
  		buf = &txq->bufs[head];
  		*buf = mapped[i];
 -		if (i == nfrags)
 +		if (i == nfrags) {
  			buf->skb = skb;
--		cs_ne_tx_desc(txq->desc + head * 8, port->id, buf->dma, buf->len,
+-		cs_ne_tx_desc(txq->desc + head * 8, header, buf->dma, buf->len,
 -			      total, !i, i == nfrags);
 +			buf->port = port->id;
 +			buf->packet_len = total;
 +		}
-+		cs_ne_tx_desc(txq->desc + head * 8, port->id, buf->dma,
++		cs_ne_tx_desc(txq->desc + head * 8, header, buf->dma,
 +			      buf->len, total, !i, i == nfrags);
  		head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
  	}
@@ -1183,7 +1206,36 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		cs_ne_tx_stop_all(ne);
  	cs_ne_tx_arm_timer(txq);
  	spin_unlock(&txq->lock);
-@@ -1500,29 +1672,80 @@ static void cs_ne_port_hw_init(struct cs
+@@ -1562,7 +1736,7 @@ int cs7542_ne_wfo_xmit(struct net_device
+ 	if (!READ_ONCE(port->opened) || txq->stopping || txq->poll_stopping || txq->fault)
+ 		goto unlock;
+ 	/* Leave reclamation to NAPI and the timer outside wfo_tx_lock. */
+-	if (cs_ne_tx_free(txq) < 2)
++	if (cs_ne_tx_free(txq) <= CS_NE_TX_WAKE_THRESH)
+ 		goto unlock;
+ 	dma = dma_map_single(ne->dev, skb->data, skb->len, DMA_TO_DEVICE);
+ 	if (dma_mapping_error(ne->dev, dma)) {
+@@ -1577,15 +1751,16 @@ int cs7542_ne_wfo_xmit(struct net_device
+ 	buf->skb = skb;
+ 	buf->dma = dma;
+ 	buf->len = skb->len;
++	buf->packet_len = 0;
++	buf->port = port->id;
+ 	buf->page = false;
+ 	head = txq->head;
+ 	cs_ne_tx_desc(txq->desc + head * 8, cs_wfo_tx_header(), dma,
+ 		      skb->len, skb->len, true, true);
+ 	dma_wmb();
+ 	head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
+-	WRITE_ONCE(txq->head, head);
+-	writel(head, ne->dma + DMA_LSO_TXQ_WPTR(0));
+-	if (cs_ne_tx_free(txq) < CS_NE_TX_MAX_FRAGS + 2)
++	cs_ne_tx_submit(port, head);
++	if (cs_ne_tx_free(txq) < CS_NE_TX_WAKE_THRESH)
+ 		cs_ne_tx_stop_all(ne);
+ 	cs_ne_tx_arm_timer(txq);
+ 	error = 0;
+@@ -1614,29 +1789,80 @@ static void cs_ne_port_hw_init(struct cs
  	int p = port->id;
  
  	ni_rmw(ne, NI_ETH_INT_CONFIG1,
@@ -1280,7 +1332,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  }
  
  static void cs_ne_mac_config(struct phylink_config *config, unsigned int mode,
-@@ -1580,20 +1803,32 @@ static int cs_ne_open(struct net_device
+@@ -1694,20 +1920,32 @@ static int cs_ne_open(struct net_device
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
  	unsigned long flags;
@@ -1315,7 +1367,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	ret = phylink_of_phy_connect(port->phylink, port->np, 0);
  	if (ret) {
-@@ -1622,7 +1857,10 @@ static int cs_ne_open(struct net_device
+@@ -1736,7 +1974,10 @@ static int cs_ne_open(struct net_device
  	ne->txq.stopping = false;
  	cs_ne_tx_arm_timer(&ne->txq);
  	/* A concurrent TX fault must be able to stop this queue permanently. */
@@ -1327,7 +1379,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	spin_unlock_bh(&ne->txq.lock);
  	spin_lock_irqsave(&port->rx_irq_lock, flags);
  	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
-@@ -1659,22 +1897,31 @@ static int cs_ne_stop(struct net_device
+@@ -1773,22 +2014,31 @@ static int cs_ne_stop(struct net_device
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  	struct cs_ne *ne = port->ne;
@@ -1367,7 +1419,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	phylink_stop(port->phylink);
  	scoped_guard(spinlock_irqsave, &port->rx_irq_lock)
  		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
-@@ -1687,14 +1934,14 @@ static int cs_ne_stop(struct net_device
+@@ -1801,14 +2051,14 @@ static int cs_ne_stop(struct net_device
  		struct sk_buff_head completed;
  
  		__skb_queue_head_init(&completed);
@@ -1388,7 +1440,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		cs_ne_tx_consume(&completed);
  	}
  	return 0;
-@@ -1720,6 +1967,10 @@ static int cs_ne_set_link_ksettings(stru
+@@ -1834,6 +2084,10 @@ static int cs_ne_set_link_ksettings(stru
  {
  	struct cs_ne_port *port = netdev_priv(ndev);
  
@@ -1399,7 +1451,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	return phylink_ethtool_ksettings_set(port->phylink, cmd);
  }
  
-@@ -1735,13 +1986,22 @@ static void cs_ne_get_pauseparam(struct
+@@ -1849,6 +2103,7 @@ static void cs_ne_get_pauseparam(struct
  }
  
  static const struct ethtool_ops cs_ne_ethtool_ops = {
@@ -1407,8 +1459,9 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	.get_pauseparam = cs_ne_get_pauseparam,
  	.get_link = ethtool_op_get_link,
  	.get_link_ksettings = cs_ne_get_link_ksettings,
- 	.set_link_ksettings = cs_ne_set_link_ksettings,
- };
+@@ -1878,7 +2133,15 @@ static struct attribute *cs_live_attrs[]
+ static const struct attribute_group cs_live_group = { .attrs = cs_live_attrs };
+ #endif
  
 +static void cs_ne_set_rx_mode(struct net_device *ndev,
 +			      struct netdev_hw_addr_list *uc,
@@ -1419,10 +1472,37 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +
  static const struct net_device_ops cs_ne_netdev_ops = {
 +	.ndo_set_rx_mode_async = cs_ne_set_rx_mode,
- 	.ndo_open = cs_ne_open,
- 	.ndo_stop = cs_ne_stop,
- 	.ndo_start_xmit = cs_ne_start_xmit,
-@@ -1830,6 +2090,13 @@ static int cs_ne_probe_port(struct cs_ne
+ #ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+ 	.ndo_setup_tc = cs_ne_live_setup_tc,
+ #endif
+@@ -1891,10 +2154,8 @@ static const struct net_device_ops cs_ne
+ 	.ndo_eth_ioctl = cs_ne_eth_ioctl,
+ };
+ 
+-static void cs_ne_port_cleanup(void *data)
++static void cs_ne_port_quiesce(struct cs_ne_port *port)
+ {
+-	struct cs_ne_port *port = data;
+-
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	cs7542_fe_live_unbind(port->ne->fe_live, port->ndev, port->id);
+ #endif
+@@ -1907,6 +2168,14 @@ static void cs_ne_port_cleanup(void *dat
+ 		dev_err(port->ne->dev,
+ 			"live provider withdrawal uncertain; retained module pin\n");
+ #endif
++}
++
++static void cs_ne_port_cleanup(void *data)
++{
++	struct cs_ne_port *port = data;
++
++	if (!port->ne->hw_cleanup_done)
++		cs_ne_port_quiesce(port);
+ 	if (port->registered)
+ 		unregister_netdev(port->ndev);
+ 	hrtimer_cancel(&port->rx_retry);
+@@ -1986,6 +2255,13 @@ static int cs_ne_probe_port(struct cs_ne
  	ret = of_get_phy_mode(np, &port->interface);
  	if (ret)
  		return ret;
@@ -1436,7 +1516,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	eth_hw_addr_set(ndev, ne->addresses[id]);
  	if (ne->random_addresses & BIT(id))
-@@ -1855,13 +2122,6 @@ static int cs_ne_probe_port(struct cs_ne
+@@ -2011,13 +2287,6 @@ static int cs_ne_probe_port(struct cs_ne
  
  	port->phylink_config.dev = &ndev->dev;
  	port->phylink_config.type = PHYLINK_NETDEV;
@@ -1450,7 +1530,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	phy_interface_set_rgmii(port->phylink_config.supported_interfaces);
  	port->phylink = phylink_create(&port->phylink_config,
  				       of_fwnode_handle(np), port->interface,
-@@ -1882,7 +2142,8 @@ static int cs_ne_probe_port(struct cs_ne
+@@ -2050,7 +2319,8 @@ static int cs_ne_probe_port(struct cs_ne
  	ne->ports[id] = port;
  	spin_unlock_bh(&ne->txq.lock);
  
@@ -1460,7 +1540,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		return -ENOMEM;
  
  	return 0;
-@@ -1927,26 +2188,36 @@ static int cs_ne_drain(struct cs_ne *ne)
+@@ -2095,26 +2365,36 @@ static int cs_ne_drain(struct cs_ne *ne)
  	if (!ni) {
  		for (i = 0; i < CS_NE_PORTS; i++)
  			ni_rmw(ne, NI_ETH_MAC_CONFIG0(i), NI_MAC_RX_EN, 0);
@@ -1503,7 +1583,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	if (!dma) {
  		writel(0, ne->dma + DMA_LSO_RXDMA_CONTROL);
  		writel(0, ne->dma + DMA_LSO_TXDMA_CONTROL);
-@@ -1965,17 +2236,41 @@ static int cs_ne_drain(struct cs_ne *ne)
+@@ -2133,17 +2413,41 @@ static int cs_ne_drain(struct cs_ne *ne)
  	if (ret)
  		return ret;
  	return readl_poll_timeout(ne->qm + QM_FLUSH_STATUS, val,
@@ -1547,7 +1627,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		return;
  	}
  	kfree(ne);
-@@ -1998,7 +2293,8 @@ static void cs_ne_hw_cleanup(void *data)
+@@ -2182,7 +2486,8 @@ static void cs_ne_hw_cleanup(void *data)
  		ret = cs_ne_drain(ne);
  		if (ret) {
  			ne->dma_pinned = true;
@@ -1557,7 +1637,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  			return;
  		}
  	}
-@@ -2018,6 +2314,10 @@ static void cs_ne_hw_cleanup(void *data)
+@@ -2206,6 +2511,10 @@ static void cs_ne_hw_cleanup(void *data)
  			cs_ne_tx_unmap(ne, buf);
  			buf->len = 0;
  		}
@@ -1568,7 +1648,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		if (buf->skb) {
  			dev_kfree_skb_any(buf->skb);
  			buf->skb = NULL;
-@@ -2033,14 +2333,31 @@ static void cs_ne_hw_cleanup(void *data)
+@@ -2221,14 +2530,35 @@ static void cs_ne_hw_cleanup(void *data)
  static void cs_ne_remove(struct platform_device *pdev)
  {
  	struct cs_ne *ne = platform_get_drvdata(pdev);
@@ -1577,6 +1657,11 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	if (!ne || ne->hw_cleanup_done)
  		return;
++
+ 	for (i = 0; i < CS_NE_PORTS; i++)
+ 		if (ne->ports[i])
+-			devm_release_action(ne->dev, cs_ne_port_cleanup, ne->ports[i]);
++			cs_ne_port_quiesce(ne->ports[i]);
 +
 +	/* Release pending skbs before rtnl_unlock() waits for netdev refs. */
 +	rtnl_lock();
@@ -1589,20 +1674,18 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
 +		port->registered = false;
 +	}
 +	unregister_netdevice_many(&unregister);
-+	devm_release_action(ne->dev, cs_ne_hw_cleanup, ne);
+ 	devm_release_action(ne->dev, cs_ne_hw_cleanup, ne);
 +	rtnl_unlock();
 +
 +	/* phylink_destroy() can take RTNL. */
- 	for (i = 0; i < CS_NE_PORTS; i++)
- 		if (ne->ports[i])
--			devm_release_action(ne->dev, cs_ne_port_cleanup, ne->ports[i]);
--	devm_release_action(ne->dev, cs_ne_hw_cleanup, ne);
++	for (i = 0; i < CS_NE_PORTS; i++)
++		if (ne->ports[i])
 +			devm_release_action(ne->dev, cs_ne_port_cleanup,
 +					    ne->ports[i]);
  	platform_set_drvdata(pdev, NULL);
  }
  
-@@ -2063,7 +2380,6 @@ static void __iomem *cs_ne_iomap(struct
+@@ -2390,7 +2720,6 @@ unlock:
  static int cs_ne_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
@@ -1610,7 +1693,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	unsigned int ports;
  	int ret, i, nports = 0;
  	struct cs_ne *ne;
-@@ -2098,9 +2414,11 @@ static int cs_ne_probe(struct platform_d
+@@ -2425,9 +2754,11 @@ static int cs_ne_probe(struct platform_d
  		      HRTIMER_MODE_REL_SOFT);
  	platform_set_drvdata(pdev, ne);
  
@@ -1624,7 +1707,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	ret = cs_ne_check_reserved_memory(ne);
  	if (ret)
  		return ret;
-@@ -2114,7 +2432,8 @@ static int cs_ne_probe(struct platform_d
+@@ -2441,7 +2772,8 @@ static int cs_ne_probe(struct platform_d
  	if (IS_ERR(ne->ni))
  		return dev_err_probe(dev, PTR_ERR(ne->ni), "NI resource\n");
  	if (IS_ERR(ne->dma))
@@ -1634,7 +1717,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	if (IS_ERR(ne->fe))
  		return dev_err_probe(dev, PTR_ERR(ne->fe), "FE resource\n");
  	if (IS_ERR(ne->qm))
-@@ -2128,7 +2447,8 @@ static int cs_ne_probe(struct platform_d
+@@ -2455,7 +2787,8 @@ static int cs_ne_probe(struct platform_d
  
  	for (i = 0; i < CS_NE_NUM_RESETS; i++)
  		ne->resets[i].id = cs_ne_reset_names[i];
@@ -1644,9 +1727,9 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  	if (ret)
  		return dev_err_probe(dev, ret, "exclusive engine resets\n");
  	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
-@@ -2140,10 +2460,14 @@ static int cs_ne_probe(struct platform_d
+@@ -2481,10 +2814,14 @@ static int cs_ne_probe(struct platform_d
  		return ret;
- 	ports = ret;
+ #endif
  
 -	/* Stop any queues left running by firmware before the first reset. */
 +	/*
@@ -1661,7 +1744,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  
  	ret = devm_add_action(dev, cs_ne_hw_cleanup, ne);
  	if (ret)
-@@ -2178,21 +2502,19 @@ static int cs_ne_probe(struct platform_d
+@@ -2523,15 +2860,13 @@ static int cs_ne_probe(struct platform_d
  		return dev_err_probe(dev, ret, "FE init failed\n");
  
  	/* phylink_create() and destroy() may acquire RTNL themselves. */
@@ -1681,26 +1764,31 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  		nports++;
  	}
  	if (!nports)
- 		return -ENODEV;
- 
+@@ -2546,7 +2881,7 @@ static int cs_ne_probe(struct platform_d
+ 			return ret;
+ 	}
+ #endif
 -	/* No netdev may open while the shared pools are only partly prepared. */
 +	/* Prepare all shared pools before any netdev can open. */
  	rtnl_lock();
  	for (i = 0; i < CS_NE_PORTS; i++) {
  		if (!ne->ports[i])
-@@ -2203,9 +2525,9 @@ static int cs_ne_probe(struct platform_d
+@@ -2557,12 +2892,12 @@ static int cs_ne_probe(struct platform_d
  		ne->ports[i]->registered = true;
  	}
  
 -	/* Cleanup must revoke hardware references before releasing any mappings. */
 +	/* Revoke hardware ownership before releasing any mappings. */
  	ne->hw_active = true;
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	cs7542_fe_live_activate(ne->fe_live);
+ #endif
 -	/* There are no fallible probe operations after publishing DMA addresses. */
 +	/* Probe cannot fail once DMA addresses have been published. */
  	spin_lock_bh(&ne->rx_lock);
  	ne->rx_stopping = false;
  	spin_unlock_bh(&ne->rx_lock);
-@@ -2225,6 +2547,26 @@ static const struct of_device_id cs_ne_o
+@@ -2582,6 +2917,26 @@ static const struct of_device_id cs_ne_o
  };
  MODULE_DEVICE_TABLE(of, cs_ne_of_match);
  
@@ -1727,7 +1815,7 @@ Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
  static struct platform_driver cs_ne_driver = {
  	.probe = cs_ne_probe,
  	.remove = cs_ne_remove,
-@@ -2232,6 +2574,7 @@ static struct platform_driver cs_ne_driv
+@@ -2589,6 +2944,7 @@ static struct platform_driver cs_ne_driv
  	.driver = {
  		.name = "cs7542-ethernet",
  		.of_match_table = cs_ne_of_match,
