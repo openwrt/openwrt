@@ -77,7 +77,7 @@ define Device/tplink_archer-be800-common
 	KERNEL_INSTALL := 1
 	KERNEL_SIZE := 6144k
 	SOC := ipq9574
-	DEVICE_PACKAGES := kmod-ath12k kmod-phy-aquantia ipq-wifi-tplink_archer-be800 ath12k-firmware-tplink_archer-be800 kmod-sfp
+	DEVICE_PACKAGES := kmod-ath12k kmod-phy-aquantia kmod-phy-realtek rtl826x-firmware ipq-wifi-tplink_archer-be800 ath12k-firmware-tplink_archer-be800 kmod-sfp
 	IMAGES += web-ui-factory.bin
 	IMAGE/web-ui-factory.bin := append-ubi | tplink-image-2023
 	TPLINK_SUPPORT_STRING := SupportList:\r\n$\
