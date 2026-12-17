@@ -13,11 +13,8 @@ PKG_LICENSE:=Apache-2.0 MIT
 PKG_LICENSE_FILES:=LICENSE-APACHE LICENSE-MIT
 PKG_CPE_ID:=cpe:/a:rust-lang:rust
 
-ifdef CONFIG_USE_RUST_BUILD
-  PKG_SOURCE:=rustc-$(PKG_VERSION)-src.tar.xz
-  PKG_SOURCE_URL:=https://static.rust-lang.org/dist/
-  PKG_HASH:=$(RUST_SRC_TARBALL_HASH)
-endif
+PKG_SOURCE:=rustc-$(PKG_VERSION)-src.tar.xz
+PKG_HASH:=$(RUST_SRC_TARBALL_HASH)
 
 # All modes share one build directory, so that a mode change prepares anew.
 HOST_PREPARED_DEPENDS:= \
@@ -25,6 +22,11 @@ HOST_PREPARED_DEPENDS:= \
 	CONFIG_RUST_TOOLCHAIN_HOST_PATH
 
 include $(INCLUDE_DIR)/host-build.mk
+
+# The binary modes need the source only for quilt to maintain the patches.
+ifneq ($(CONFIG_USE_RUST_BUILD)$(HOST_QUILT),)
+  PKG_SOURCE_URL:=https://static.rust-lang.org/dist/
+endif
 
 TAR_OPTIONS+= --strip-components 1
 TAR_CMD=$(HOST_TAR) -C $(1) $(TAR_OPTIONS)
@@ -166,14 +168,14 @@ RUST_DIST_FILES+= \
 	$(DL_DIR)/cargo-$(PKG_VERSION)-$(RUSTC_HOST_ARCH).tar.xz \
 	$(DL_DIR)/rust-std-$(PKG_VERSION)-$(RUSTC_HOST_ARCH).tar.xz
 
-define Host/Prepare/Toolchain
+define Host/Compile/Toolchain
 endef
 
 else
 
 RUST_HOST_SYSROOT:=$(or $(call qstrip,$(CONFIG_RUST_TOOLCHAIN_HOST_PATH)),$(shell PATH=$(ORIG_PATH) rustc --print sysroot 2>/dev/null))
 
-define Host/Prepare/Toolchain
+define Host/Compile/Toolchain
 	[ "$$$$($(RUST_HOST_SYSROOT)/bin/rustc --version | cut -d' ' -f2)" = "$(PKG_VERSION)" ] || { \
 		echo "rustc in '$(RUST_HOST_SYSROOT)' is not version $(PKG_VERSION)"; \
 		exit 1; \
@@ -193,9 +195,17 @@ endef
 
 endif
 
-# install.sh renames every file it finds in the prefix to *.old, so the host
-# toolchain is copied over the installed components.
 define Host/Prepare
+	$(if $(HOST_QUILT),$(call Host/Prepare/Default))
+endef
+
+define Host/Configure
+endef
+
+# install.sh renames every file it finds in the prefix to *.old, so the prefix
+# starts empty and the host toolchain is copied over the installed components.
+define Host/Compile
+	rm -rf $(RUST_PREFIX_DIR) $(RUST_UNPACK_DIR)
 	$(INSTALL_DIR) $(RUST_PREFIX_DIR) $(RUST_UNPACK_DIR)
 	for tarball in $(RUST_DIST_FILES); do \
 		tar -xf "$$$$tarball" -C $(RUST_UNPACK_DIR); \
@@ -203,16 +213,7 @@ define Host/Prepare
 	for installer in $(RUST_UNPACK_DIR)/*/install.sh; do \
 		$(BASH) "$$$$installer" --prefix=$(RUST_PREFIX_DIR) --disable-ldconfig; \
 	done
-	$(call Host/Prepare/Toolchain)
-endef
-
-define Host/Patch
-endef
-
-define Host/Configure
-endef
-
-define Host/Compile
+	$(call Host/Compile/Toolchain)
 endef
 
 endif
