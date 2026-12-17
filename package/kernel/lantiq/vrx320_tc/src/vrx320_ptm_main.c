@@ -858,6 +858,8 @@ extern void vrx218_ptm_datapath_exit(void);
 
 static int __init init_vrx218_module(void)
 {
+	int ret;
+
 	printk("port        = %d\n",
 	       (unsigned int)g_vrx218_dev->membase == VRX320_VIRT_BASE1_VIRT ? 1 : 0);
 	printk("irq         = %u\n", g_vrx218_dev->irq);
@@ -888,7 +890,9 @@ static int __init init_vrx218_module(void)
 	/*
 	 *  init datapath
 	 */
-	vrx218_ptm_datapath_init(g_vrx218_dev, g_vrx218_dev);
+	ret = vrx218_ptm_datapath_init(g_vrx218_dev, g_vrx218_dev);
+	if (ret)
+		return ret;
 
 	/*
 	 *  start hardware
@@ -930,6 +934,8 @@ static void __exit exit_vrx218_module(void)
 
 static int __init init_vrx218_bonding_module(void)
 {
+	int ret;
+
 	printk("VRX318_US_BONDING_MASTER\n");
 	printk("port        = %d\n",
 	       (unsigned int)g_us_vrx218_dev->membase == VRX320_VIRT_BASE1_VIRT ? 1 : 0);
@@ -996,7 +1002,9 @@ static int __init init_vrx218_bonding_module(void)
 	/*
 	 *  init datapath
 	 */
-	vrx218_ptm_datapath_init(g_us_vrx218_dev, g_ds_vrx218_dev);
+	ret = vrx218_ptm_datapath_init(g_us_vrx218_dev, g_ds_vrx218_dev);
+	if (ret)
+		return ret;
 
 	/*
 	 *  start hardware
@@ -3757,6 +3765,7 @@ static int __init ppe_init(void)
 
 	int dev_num;
 	int valid_dev_num;
+	int ret;
 	int i;
 
 	/*
@@ -3801,10 +3810,11 @@ static int __init ppe_init(void)
 		g_vrx318 = (g_vrx218_dev[0].device_id == VRX318_PCI_DEVICE_ID);
 
 	init_host_desc();
+	ret = 0;
 	if (valid_dev_num == 1) {
 		g_dsl_bonding = 0;
 		g_ds_vrx218_dev = g_us_vrx218_dev;
-		init_vrx218_module();
+		ret = init_vrx218_module();
 	} else if (valid_dev_num == 2) {
 		g_bonding_sync_buf_page = get_zeroed_page(GFP_KERNEL);
 		if (g_bonding_sync_buf_page == 0) {
@@ -3816,8 +3826,18 @@ static int __init ppe_init(void)
 
 		g_dsl_bonding = 2;
 		g_ds_vrx218_dev = &g_vrx218_dev[1];
-		init_vrx218_bonding_module();
-		proc_file_enable("dev", 1);
+		ret = init_vrx218_bonding_module();
+		if (ret)
+			free_page(g_bonding_sync_buf_page);
+		else
+			proc_file_enable("dev", 1);
+	}
+
+	if (ret) {
+		for (i = 0; i < ARRAY_SIZE(g_vrx218_idx); i++)
+			if (g_vrx218_idx[i] >= 0)
+				ltq_pcie_ep_dev_info_release(g_vrx218_idx[i]);
+		return ret;
 	}
 
 	ppa_drv_hal_generic_hook = vrx218_qos_ppe_generic_hook;
