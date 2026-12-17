@@ -189,12 +189,14 @@ endef
 # $(1): "check"
 # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
 # $(3): mode and arguments of scripts/gen-cargo-vendor-tarball.sh
+# $(4): shell command sequence that puts VENDOR_FILE into DL_DIR, optional;
+#       the default downloads it from VENDOR_URL
 define vendor_generate
 	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" \
 		$(foreach url,$(URL),"$(url)") || \
 	( \
-		$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
-			$(foreach url,$(VENDOR_URL),"$(url)") && \
+		( $(or $(4),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
+			$(foreach url,$(VENDOR_URL),"$(url)")) ) && \
 		RUST_CARGO_URL="$(RUST_CARGO_URL)" RUST_CARGO_HASH="$(RUST_CARGO_HASH)" \
 			$(SCRIPT_DIR)/gen-cargo-vendor-tarball.sh $(3) \
 			--cached-source "$(DL_DIR)/$(VENDOR_FILE)" \
@@ -237,6 +239,25 @@ define DownloadMethod/cargo-vendor-archive
 	$(call vendor_generate,$(1),$(2),archive "$(PKG_NAME)" "$(PKG_VERSION)")
 endef
 
+# DownloadMethod/cargo-vendor-git: vendor tarball of a git checkout with its
+# submodules, which the archives of GitHub and other forges leave out. The
+# checkout is packed as the git download method packs it.
+#
+# PKG_VENDOR_URL        git repository URL
+# PKG_VENDOR_TAG        commit or tag to check out
+# PKG_SOURCE_SUBMODULES submodules to check out, as for git, optional
+# PKG_VENDOR_FILE       defaults to $(PKG_NAME)-$(PKG_VERSION).tar.zst
+# PKG_VENDOR_HASH       sha256 of the packed checkout
+define vendor_fetch_git
+	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" || \
+	( $(call dl_git_archive,$(VENDOR_FILE),$(VENDOR_URL),$(VENDOR_TOPDIR),$(VENDOR_TAG)) ) && \
+	$(call dl_check_hash,$(VENDOR_FILE),$(VENDOR_HASH))
+endef
+
+define DownloadMethod/cargo-vendor-git
+	$(call vendor_generate,$(1),$(2),archive "$(PKG_NAME)" "$(PKG_VERSION)",$(vendor_fetch_git))
+endef
+
 # DownloadMethod/meson-vendor-wraps: as cargo-vendor-archive, with the files
 # of the meson [wrap-file] wraps in PKG_VENDOR_WRAPS (names in subprojects/
 # without .wrap, globs allowed) in subprojects/packagecache in place of a
@@ -247,6 +268,7 @@ define DownloadMethod/meson-vendor-wraps
 endef
 
 Validate/cargo-vendor-archive=VENDOR_FILE VENDOR_URL
+Validate/cargo-vendor-git=VENDOR_URL VENDOR_TAG VENDOR_TOPDIR
 Validate/meson-vendor-wraps=VENDOR_FILE VENDOR_URL VENDOR_WRAPS
 
 # $(1): file name, $(2): expected hash
@@ -447,7 +469,8 @@ define Download/default
   $(if $(PKG_VENDOR_HASH),VENDOR_HASH:=$(PKG_VENDOR_HASH))
   $(if $(PKG_VENDOR_FILE),VENDOR_FILE:=$(PKG_VENDOR_FILE), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).crate, \
-    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz)))
+    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz, \
+    $(if $(filter cargo-vendor-git,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.zst))))
   $(if $(PKG_VENDOR_URL),VENDOR_URL:=$(PKG_VENDOR_URL), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)), \
       VENDOR_URL:=https://static.crates.io/crates/$(PKG_NAME), \
