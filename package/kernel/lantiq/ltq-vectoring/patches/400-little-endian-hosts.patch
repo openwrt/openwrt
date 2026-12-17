@@ -38,7 +38,7 @@ the generic get_cycles().
      unsigned int i;
  
 +    if ( !IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) )
-+        swap_data((unsigned char *)p_error_vector, ERB_MAX_PAYLOAD);
++        swap_data((unsigned char *)(p_error_vector + 1), ERB_MAX_PAYLOAD);
 +
      if ( (g_dbg_enable & DBG_ENABLE_MASK_DEBUG_PRINT) )
      {
