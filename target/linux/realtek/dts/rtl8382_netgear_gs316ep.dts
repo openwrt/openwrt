@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 
 #include "rtl838x.dtsi"
+#include <dt-bindings/leds/realtek,rtl8380-leds.h>
 
 / {
 	compatible = "netgear,gs316ep", "realtek,rtl838x-soc";
@@ -8,6 +9,17 @@
 
 	aliases {
 		label-mac-device = &ethernet0;
+	};
+
+	led_set {
+		compatible = "realtek,rtl8380-leds";
+		realtek,port-led-count = <2>;
+
+		/* The third LED channel is unused in both banks. */
+		led_set0 = <RTL838X_LED_LINK_ACT_1G RTL838X_LED_LINK_ACT_100M_10M
+			    RTL838X_LED_DISABLED>;
+		led_set1 = <RTL838X_LED_LINK_ACT_1G RTL838X_LED_DISABLED
+			    RTL838X_LED_DISABLED>;
 	};
 
 	memory@0 {
