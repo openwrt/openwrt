@@ -656,6 +656,9 @@ static void ltq_pcie_remove(struct pci_dev *pdev)
 	g_pcie_ep_info.dev_num = cards_found;
 	spin_unlock(&pcie_ep_lock);
 
+	if (vrx320_dma_dev == &pdev->dev)
+		vrx320_dma_dev = NULL;
+
 	iounmap(adapter->mem);
 	release_mem_region(adapter->phy_mem, adapter->memsize);
 	pci_free_irq_vectors(pdev);
