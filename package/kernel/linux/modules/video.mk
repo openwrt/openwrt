@@ -672,7 +672,9 @@ define KernelPackage/drm-dw-hdmi-qp
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Synopsys DesignWare HDMI QP bridge support
   DEPENDS:=video-support +kmod-drm-display-helper +kmod-sound-soc-hdmi-codec
-  KCONFIG:=CONFIG_DRM_DW_HDMI_QP
+  KCONFIG:= \
+	CONFIG_DRM_DW_HDMI_QP \
+	CONFIG_DRM_DW_HDMI_QP_CEC=y
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.ko
   AUTOLOAD:=$(call AutoProbe,dw-hdmi-qp)
 endef
