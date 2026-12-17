@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:05:00 -0800
+Subject: [PATCH] mwlwifi: add Cisco 2702i PCI ID and Device Tree MAC address support
+
+Add PCI device ID 11ab:b150 (Marvell 88W8864 5 GHz radio used on the
+Cisco Aironet 2702i) to pcie_id_tbl[].
+
+Also support reading the radio MAC address from Device Tree / NVMEM via
+of_get_mac_address() (handling -EPROBE_DEFER before touching PCI
+hardware in pcie_probe()). Cisco AP3G2 boards do not program valid IEEE
+MAC addresses into the Marvell radio OTP; on some units (such as the
+2702i) the unprogrammed OTP bytes have the multicast bit set, causing
+mac80211 interface bring-up to fail with -EADDRNOTAVAIL unless a valid
+MAC is supplied from the motherboard EEPROM via NVMEM.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/core.c
++++ b/core.c
+@@ -17,6 +17,7 @@
+ /* Description:  This file implements core layer related functions. */
+ 
+ #include <linux/etherdevice.h>
++#include <linux/of_net.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -852,6 +853,13 @@ static int mwl_wl_init(struct mwl_priv *
+ 		goto err_hif_init;
+ 	}
+ 
++	if (priv->dev) {
++		u8 dt_mac[ETH_ALEN];
++
++		if (!of_get_mac_address(priv->dev->of_node, dt_mac))
++			ether_addr_copy(priv->hw_data.mac_addr, dt_mac);
++	}
++
+ 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
+ 
+ 	if (priv->chip_type == MWL8964) {
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -18,6 +18,7 @@
+ 
+ #include <linux/module.h>
+ #include <linux/etherdevice.h>
++#include <linux/of_net.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -51,6 +52,7 @@ static unsigned int feature = 0x0;
+ static struct pci_device_id pcie_id_tbl[] = {
+ 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
+ 	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
++	{ PCI_VDEVICE(MARVELL, 0xb150),     .driver_data = MWL8864, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b38),     .driver_data = MWL8897, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
+ 	{ PCI_VDEVICE(MARVELL_EXT, 0x2b42), .driver_data = MWL8997, },
+@@ -1692,6 +1694,13 @@ static int pcie_probe(struct pci_dev *pd
+ 	if (id->driver_data >= MWLUNKNOWN)
+ 		return -ENODEV;
+ 
++	{
++		u8 dt_mac[ETH_ALEN];
++
++		if (of_get_mac_address(pdev->dev.of_node, dt_mac) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++	}
++
+ 	if (!printed_version) {
+ 		pr_info("<<%s version %s>>\n",
+ 			PCIE_DRV_DESC, PCIE_DRV_VERSION);
