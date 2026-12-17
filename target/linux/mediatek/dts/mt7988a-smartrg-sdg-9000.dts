@@ -89,21 +89,6 @@
 	gpio-export {
 		compatible = "gpio-export";
 
-		/* gpio-export,output is the raw pin level; the active-low
-		 * flag only inverts the sysfs value. 1 keeps the reset released.
-		 */
-		pse0_reset {
-			gpio-export,name = "pse0-reset";
-			gpio-export,output = <1>;
-			gpios = <&pio 24 GPIO_ACTIVE_LOW>;
-		};
-
-		pse1_reset {
-			gpio-export,name = "pse1-reset";
-			gpio-export,output = <1>;
-			gpios = <&pio 61 GPIO_ACTIVE_LOW>;
-		};
-
 		watchdog_enable {
 			gpio-export,name = "watchdog-enable";
 			gpio-export,output = <1>;
@@ -478,6 +463,7 @@
 		reg = <0x26>, <0x27>;
 		interrupt-parent = <&pio>;
 		interrupts = <22 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&pio 24 GPIO_ACTIVE_LOW>;
 		channels {
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -549,6 +535,7 @@
 		reg = <0x36>, <0x37>;
 		interrupt-parent = <&pio>;
 		interrupts = <23 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&pio 61 GPIO_ACTIVE_LOW>;
 		channels {
 			#address-cells = <1>;
 			#size-cells = <0>;
