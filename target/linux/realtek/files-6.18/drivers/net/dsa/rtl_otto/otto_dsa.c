@@ -177,11 +177,11 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	 */
 	regmap_write(priv->map, priv->r->self_mac_trap_ctrl, 0x2);
 
-	err = priv->r->pie_init(priv);
+	err = priv->pie->init(priv);
 	if (err)
 		return err;
 
-	if (priv->r->pie_cls_flower) {
+	if (priv->pie->cls_flower) {
 		err = otto_tc_init(priv);
 		if (err)
 			return err;
@@ -233,7 +233,7 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	otto_dsa_port_set_salrn(priv, priv->r->cpu_port, false);
 	ds->assisted_learning_on_cpu_port = true;
 
-	err = priv->r->pie_init(priv);
+	err = priv->pie->init(priv);
 	if (err)
 		return err;
 

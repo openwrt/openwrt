@@ -1001,8 +1001,8 @@ int otto_stats_packet_cntr_alloc(struct otto_dsa_priv *priv)
 	 * rules are ever wired up, this reservation needs to grow so their
 	 * LOG entries stay clear of route counters too.
 	 */
-	if (priv->r->pie_rule_id_is_log_counter)
-		base = priv->r->n_pie_blocks * PIE_BLOCK_SIZE;
+	if (priv->pie->rule_id_is_log_counter)
+		base = priv->pie->n_blocks * PIE_BLOCK_SIZE;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
 		idx = find_next_bit(priv->packet_cntr_use_bm, priv->stats->n_counters * 2, base);
@@ -1119,8 +1119,6 @@ static void otto_stats_839x_packet_cntr_clear(struct otto_dsa_priv *priv, int co
  * by otto_stats_packet_cntr_alloc() for L3 route statistics start above the PIE
  * rule ID range and pack two 32-bit counters into one 64-bit LOG entry.
  */
-#define RTL930X_PIE_RULE_IDS	(otto_dsa_930x_cfg.n_pie_blocks * PIE_BLOCK_SIZE)
-
 static u32 otto_stats_930x_packet_cntr_read(struct otto_dsa_priv *priv, int counter)
 {
 	u32 buf[2];
@@ -1128,7 +1126,7 @@ static u32 otto_stats_930x_packet_cntr_read(struct otto_dsa_priv *priv, int coun
 
 	dev_dbg(priv->dev, "reading LOG packet counter %d\n", counter);
 
-	if (counter < RTL930X_PIE_RULE_IDS) {
+	if (counter < priv->pie->n_blocks * PIE_BLOCK_SIZE) {
 		otto_table_read(RTL9300_TBL_LOG, counter, &buf);
 		v = buf[1];
 	} else {
@@ -1156,7 +1154,7 @@ static void otto_stats_930x_packet_cntr_clear(struct otto_dsa_priv *priv, int co
 	 * the same 64-bit entry must be preserved; for a PIE rule ID the entry
 	 * is ours alone but the RMW is harmless.
 	 */
-	if (counter < RTL930X_PIE_RULE_IDS) {
+	if (counter < priv->pie->n_blocks * PIE_BLOCK_SIZE) {
 		__otto_table_read(tbl, counter, &v);
 		v[1] = 0;
 		__otto_table_write(tbl, counter, &v);

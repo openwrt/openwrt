@@ -382,12 +382,6 @@ struct otto_dsa_cfg {
 	int isr_port_link_sts_chg;
 	int imr_port_link_sts_chg;
 	int imr_glb;
-	int n_pie_blocks;
-	const struct otto_pie_cfg *pie;
-	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
-	bool pie_rule_id_is_log_counter;
-	/* The PIE takes ingress tc flower rules */
-	bool pie_cls_flower;
 	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;
@@ -475,6 +469,7 @@ struct otto_dsa_cfg {
 	 */
 	int max_frame;
 	const struct otto_mirror_cfg *mirror;
+	const struct otto_pie_cfg *pie;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 
@@ -500,9 +495,6 @@ struct otto_dsa_cfg {
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
-	int (*pie_init)(struct otto_dsa_priv *priv);
-	int (*pie_rule_add)(struct otto_dsa_priv *priv, struct pie_rule *rule);
-	void (*pie_rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);

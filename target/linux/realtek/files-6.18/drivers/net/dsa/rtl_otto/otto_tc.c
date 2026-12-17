@@ -467,7 +467,7 @@ static void otto_tc_packet_cntr_clear(struct otto_dsa_priv *priv, int counter)
 static void otto_tc_packet_cntr_put(struct otto_dsa_priv *priv, int counter)
 {
 	otto_tc_packet_cntr_clear(priv, counter);
-	if (!priv->r->pie_rule_id_is_log_counter)
+	if (!priv->pie->rule_id_is_log_counter)
 		otto_stats_packet_cntr_free(priv, counter);
 }
 
@@ -476,7 +476,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	struct rtl83xx_flow *flow = ptr;
 	struct otto_dsa_priv *priv = arg;
 
-	priv->r->pie_rule_rm(priv, &flow->rule);
+	priv->pie->rule_rm(priv, &flow->rule);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
@@ -605,7 +605,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	 * Elsewhere the rule logs into a counter of its own from the allocator.
 	 */
 	flow->rule.log_sel = true;
-	if (!priv->r->pie_rule_id_is_log_counter) {
+	if (!priv->pie->rule_id_is_log_counter) {
 		flow->rule.packet_cntr = otto_stats_packet_cntr_alloc(priv);
 		if (flow->rule.packet_cntr < 0) {
 			err = -ENOSPC;
@@ -614,11 +614,11 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = priv->r->pie_rule_add(priv, &flow->rule);
+	err = priv->pie->rule_add(priv, &flow->rule);
 	if (err)
 		goto out_remove;
 
-	if (priv->r->pie_rule_id_is_log_counter)
+	if (priv->pie->rule_id_is_log_counter)
 		flow->rule.packet_cntr = flow->rule.id;
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
@@ -673,7 +673,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_unlock;
 
-	priv->r->pie_rule_rm(priv, &flow->rule);
+	priv->pie->rule_rm(priv, &flow->rule);
 	priv->ports[flow->rule.spn].pie_rules--;
 	if (flow->may_match_bcast)
 		priv->ports[flow->rule.spn].pie_bcast--;
@@ -739,7 +739,7 @@ out_unlock:
 static int otto_tc_pie_cls_flower_add(struct otto_dsa_priv *priv, int port,
 				      struct flow_cls_offload *cls, bool ingress)
 {
-	if (!ingress || !priv->r->pie_cls_flower)
+	if (!ingress || !priv->pie->cls_flower)
 		return -EOPNOTSUPP;
 
 	/* No goto chain is offloaded, so in hardware a rule of another chain
@@ -756,7 +756,7 @@ static int otto_tc_pie_cls_flower_add(struct otto_dsa_priv *priv, int port,
 static int otto_tc_pie_cls_flower_del(struct otto_dsa_priv *priv,
 				      struct flow_cls_offload *cls, bool ingress)
 {
-	if (!ingress || !priv->r->pie_cls_flower)
+	if (!ingress || !priv->pie->cls_flower)
 		return -ENOENT;
 
 	return otto_tc_delete_flower(priv, cls);
@@ -765,7 +765,7 @@ static int otto_tc_pie_cls_flower_del(struct otto_dsa_priv *priv,
 static int otto_tc_pie_cls_flower_stats(struct otto_dsa_priv *priv,
 					struct flow_cls_offload *cls, bool ingress)
 {
-	if (!ingress || !priv->r->pie_cls_flower)
+	if (!ingress || !priv->pie->cls_flower)
 		return -ENOENT;
 
 	return otto_tc_stats_flower(priv, cls);
