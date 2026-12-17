@@ -294,7 +294,9 @@ define KernelPackage/cec-core
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=CEC framework
   HIDDEN:=1
-  KCONFIG:=CONFIG_CEC_CORE
+  KCONFIG:= \
+	CONFIG_CEC_CORE \
+	CONFIG_MEDIA_CEC_RC=n
   FILES:=$(LINUX_DIR)/drivers/media/cec/core/cec.ko
   AUTOLOAD:=$(call AutoProbe,cec)
 endef
@@ -730,6 +732,27 @@ define KernelPackage/drm-dw-hdmi-ahb-audio/description
 endef
 
 $(eval $(call KernelPackage,drm-dw-hdmi-ahb-audio))
+
+define KernelPackage/drm-dw-hdmi-cec
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Synopsys DesignWare HDMI CEC controller
+  DEFAULT:=n
+  DEPENDS:=+kmod-drm-dw-hdmi +kmod-cec-core
+  KCONFIG:=CONFIG_DRM_DW_HDMI_CEC
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.ko
+  AUTOLOAD:=$(call AutoProbe,dw-hdmi-cec)
+endef
+
+define KernelPackage/drm-dw-hdmi-cec/description
+  CEC controller of the Synopsys DesignWare HDMI transmitter, which
+  carries remote control and power commands to and from the TV.
+
+  It turns on the CEC core for the whole kernel, so the HDMI bridge and
+  the display helpers of every image built with it load the CEC core.
+  It is therefore built only when selected.
+endef
+
+$(eval $(call KernelPackage,drm-dw-hdmi-cec))
 
 define KernelPackage/drm-dw-mipi-dsi
   SUBMENU:=$(VIDEO_MENU)
