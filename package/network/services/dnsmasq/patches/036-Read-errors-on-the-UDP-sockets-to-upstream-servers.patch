@@ -1,0 +1,46 @@
+From 457b402e9558ad7ca8fe243c91d04094a9bd27bf Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Mateusz=20Trzesi=C5=84ski?= <matjss3346@gmail.com>
+Date: Wed, 16 Dec 2026 18:48:25 +0000
+Subject: [PATCH] Read errors on the UDP sockets to upstream servers.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since cc32bce779f2 ("connect() UDP sockets to upstream DNS servers to
+mitigate SAD DNS attack.") these sockets are connected, and the kernel
+reports an ICMP error, such as port unreachable from a server whose DNS
+service is down, as POLLERR. check_dns_listeners() only looked for
+POLLIN: nothing read the error, so poll() returned at once, again and
+again, and dnsmasq used all of a CPU core after one such query.
+
+Check for POLLERR too. recvfrom() in reply_query() then returns the
+error, which clears it.
+
+The same bug and fix were reported for FreshTomato.
+
+Link: https://github.com/FreshTomato-Project/freshtomato-arm/issues/359
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ src/dnsmasq.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/src/dnsmasq.c
++++ b/src/dnsmasq.c
+@@ -1992,7 +1992,7 @@ static void check_dns_listeners(time_t n
+   
+   for (i = 0; i < daemon->numrrand; i++)
+     if (daemon->randomsocks[i].refcount != 0 && 
+-	poll_check(daemon->randomsocks[i].fd, POLLIN))
++	poll_check(daemon->randomsocks[i].fd, POLLIN | POLLERR))
+       {
+ 	reply_query(daemon->randomsocks[i].fd, now);
+ 	return;
+@@ -2000,7 +2000,7 @@ static void check_dns_listeners(time_t n
+   
+   /* Check overflow random sockets too. */
+   for (rfl = daemon->rfl_poll; rfl; rfl = rfl->next)
+-    if (poll_check(rfl->rfd->fd, POLLIN))
++    if (poll_check(rfl->rfd->fd, POLLIN | POLLERR))
+       {
+ 	reply_query(rfl->rfd->fd, now);
+ 	return;
