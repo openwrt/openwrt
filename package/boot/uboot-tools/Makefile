@@ -6,6 +6,7 @@ PKG_RELEASE:=8
 
 PKG_SOURCE:=$(PKG_DISTNAME)-$(PKG_VERSION).tar.bz2
 PKG_SOURCE_URL:= \
+	https://u-boot.osuosl.org \
 	https://git.u-boot-project.org/u-boot/u-boot/-/releases/v$(PKG_VERSION)/downloads
 PKG_URL:=https://docs.u-boot-project.org/en/latest/
 PKG_HASH:=3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015
