@@ -1,0 +1,142 @@
+From 952fc4af7793a7fdab7daaa24fa80d260c3dded0 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Sat, 12 Dec 2026 16:59:08 +0000
+Subject: [PATCH] Fix DNSSEC validation for next_closest_encloser with opt-out
+ bit set.
+
+RFC 5155 says:
+
+   The AD bit, as defined by [RFC4035], MUST NOT be set when returning a
+   response containing a closest (provable) encloser proof in which the
+   NSEC3 RR that covers the "next closer" name has the Opt-Out bit set.
+
+Implement this requirement.
+
+Thanks to Oliver Zimmermann for spotting the problem.
+---
+ src/dnsmasq.h |  1 +
+ src/dnssec.c  | 41 +++++++++++++++++++++++++++++------------
+ 2 files changed, 30 insertions(+), 12 deletions(-)
+
+--- a/src/dnsmasq.h
++++ b/src/dnsmasq.h
+@@ -785,6 +785,7 @@ struct dyndir {
+ #define DNSSEC_FAIL_BADPACKET   0x0400 /* bad packet */
+ #define DNSSEC_FAIL_WORK        0x0800 /* too much crypto */
+ #define DNSSEC_FAIL_UPSTREAM    0x1000 /* SERVFAIL from UPSTREAM */
++#define DNSSEC_NSEC3_CEOPTOUT   0x2000 /* Not actually an error, closest encloser has opt-out set RFC 5155 para 9.2 */ 
+ 
+ #define STAT_ISEQUAL(a, b)  (((a) & 0xffff0000) == (b))
+ 
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1486,11 +1486,12 @@ static int base32_decode(char *in, unsig
+ 
+ /* return non-zero if we can prove record _doesn't_ exist, 1 for matching NSEC, 2 for falls in a gap. */
+ static int check_nsec3_coverage(struct dns_header *header, size_t plen, int digest_len, unsigned char *digest, int type,
+-				char *workspace1, char *workspace2, unsigned char **nsecs, int nsec_count, int *nons, int name_labels)
++				char *workspace1, char *workspace2, unsigned char **nsecs, int nsec_count, int *nons,
++				int name_labels, int *has_optout)
+ {
+   int i, hash_len, salt_len, base32_len, rdlen, flags;
+   unsigned char *p, *psave;
+-
++ 
+   for (i = 0; i < nsec_count; i++)
+     if ((p = nsecs[i]))
+       {
+@@ -1515,6 +1516,9 @@ static int check_nsec3_coverage(struct d
+ 	  {
+ 	    int rc = memcmp(workspace2, digest, digest_len);
+ 
++	    if (has_optout)
++	      *has_optout = flags & 0x01;
++	    
+ 	    if (rc == 0)
+ 	      {
+ 		/* We found an NSEC3 whose hashed name exactly matches the query, so
+@@ -1595,7 +1599,8 @@ static int prove_non_existence_nsec3(str
+   struct nettle_hash const *hash = NULL;
+   char *closest_encloser, *next_closest, *wildcard;
+   int local_nons, *nons;
+-
++  int next_closest_has_optout = 0;
++  
+   /* If our caller doesn't provide a return, we still need this variable. */
+   if (!(nons = nonsp))
+     nons = &local_nons;
+@@ -1677,7 +1682,7 @@ static int prove_non_existence_nsec3(str
+   if ((digest_len = hash_name(name, &digest, hash, salt, salt_len, iterations)) == 0)
+     return DNSSEC_FAIL_NONSEC;
+   
+-  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, count_labels(name)) == 1)
++  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, count_labels(name), NULL) == 1)
+     return 0;
+ 
+   *nons = 1;
+@@ -1740,7 +1745,7 @@ static int prove_non_existence_nsec3(str
+   if ((digest_len = hash_name(next_closest, &digest, hash, salt, salt_len, iterations)) == 0)
+     return DNSSEC_FAIL_NONSEC;
+ 
+-  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, 1) != 2)
++  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, 1, &next_closest_has_optout) != 2)
+     return DNSSEC_FAIL_NONSEC;
+   
+   /* Finally, check that there's no seat of wildcard synthesis */
+@@ -1766,11 +1771,11 @@ static int prove_non_existence_nsec3(str
+       if ((digest_len = hash_name(name, &digest, hash, salt, salt_len, iterations)) == 0)
+ 	return DNSSEC_FAIL_NONSEC;
+       
+-      if (!check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, NULL, 1))
++      if (!check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, NULL, 1, NULL))
+ 	return DNSSEC_FAIL_NONSEC;
+     }
+   
+-  return 0;
++  return next_closest_has_optout ? DNSSEC_NSEC3_CEOPTOUT : 0;
+ }
+ 
+ /* returns 0 on success, or DNSSEC_FAIL_* value on failure. */
+@@ -2413,7 +2418,7 @@ int dnssec_validate_reply(time_t now, st
+ 		     That's not a problem since if the RRsets later fail
+ 		     we'll return BOGUS then. */
+ 		  if (wild_offset != 0 &&
+-		      ((rc_nsec = prove_non_existence(header, plen, keyname, name, type1, class1, wild_offset, NULL, NULL, validate_counter))) != 0)
++		      ((rc_nsec = (~DNSSEC_NSEC3_CEOPTOUT & prove_non_existence(header, plen, keyname, name, type1, class1, wild_offset, NULL, NULL, validate_counter)))) != 0)
+ 		    return  (rc_nsec & DNSSEC_FAIL_WORK) ? STAT_ABANDONED : (STAT_BOGUS | rc_nsec);
+ 
+ 		  rc = STAT_SECURE;
+@@ -2442,7 +2447,9 @@ int dnssec_validate_reply(time_t now, st
+      something down the CNAME list doesn't validate or doesn't exist.
+      Note that prim_ok is only valid when neganswer is true, ie either
+      the answer is the requested record or it's a CNAME that ends
+-     in a missing answer or an unsigned zone.
++     in a missing answer or an unsigned zone. We also use this to tell
++     our caller that the DS record validated as non-existent when the
++     proof is such that the AD bit should not be set in the reply.
+   */
+   if (prim_ok)
+     *prim_ok = !targets[0];
+@@ -2470,9 +2477,19 @@ int dnssec_validate_reply(time_t now, st
+ 		if (class)
+ 		  *class = qclass; /* Class for NEED_DS or NEED_KEY */
+ 		return rc;
+-	      } 
+-	    
+-	    return STAT_BOGUS | rc_nsec; /* signed zone, no NSECs */
++	      }
++
++	    /* RFC 5155 para 9.2 */
++	     if (rc_nsec == DNSSEC_NSEC3_CEOPTOUT)
++	       {
++		 secure = STAT_INSECURE;
++		 /* Return an answer with AD=0, but still use this
++		    to prove that DS doesn't exist during validation. */
++		 if (prim_ok)
++		   *prim_ok = 1;
++	       }
++ 	     else 
++	      return STAT_BOGUS | rc_nsec; /* signed zone, no NSECs */
+ 	  }
+       }
+   
