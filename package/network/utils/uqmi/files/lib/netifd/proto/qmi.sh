@@ -131,8 +131,18 @@ proto_qmi_setup() {
 
 	# Check if UIM application is stuck in illegal state
 	local uim_state_timeout=0
+	local uim_state_json
 	while true; do
-		json_load "$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state)"
+		uim_state_json="$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state 2>/dev/null)"
+
+		case "$uim_state_json" in
+			*'"Not supported"'*|*'"Invalid QMI command"'*)
+				# Skip UIM state recovery on modems without UIM support.
+				break
+				;;
+		esac
+
+		json_load "$uim_state_json"
 		json_get_var card_application_state card_application_state
 
 		# SIM card is either completely absent or state is labeled as illegal
