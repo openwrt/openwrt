@@ -105,6 +105,70 @@ legacy_sdcard_upgrade_mode() { # <image> <diskdev>
 	fi
 }
 
+legacy_sdcard_read_le() { # <file> <offset> <bytes>
+	local byte shift=0 val=0
+
+	for byte in $(dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null |
+		      hexdump -v -e '1/1 "%u "'); do
+		val=$((val + (byte << shift)))
+		shift=$((shift + 8))
+	done
+
+	echo "$val"
+}
+
+legacy_sdcard_rootfs_size() { # <superblock file>
+	if [ "$(dd if="$1" bs=4 count=1 2>/dev/null |
+	       hexdump -v -n 4 -e '1/1 "%02x"')" = 68737173 ]; then
+		legacy_sdcard_read_le "$1" 40 8
+		return
+	fi
+
+	[ "$(dd if="$1" bs=1 skip=1024 count=4 2>/dev/null |
+	     hexdump -v -n 4 -e '1/1 "%02x"')" = e2e1f5e0 ] || return 1
+
+	echo $(($(legacy_sdcard_read_le "$1" 1060 4) << \
+		$(legacy_sdcard_read_le "$1" 1036 1)))
+}
+
+# fstools mounts any overlay it finds behind the root filesystem, so one
+# left from the previous image would survive the upgrade
+legacy_sdcard_clear_overlay() { # <image>
+	local part start size partdev rootfs_size blocks
+
+	while read part start size; do
+		export_partdevice partdev $part || continue
+
+		# in full mode the kernel may still report the old geometry,
+		# partx refuses to remove a partition that is still open
+		[ "$(cat /sys/class/block/$partdev/start 2>/dev/null)" = "$start" ] || continue
+		[ "$(cat /sys/class/block/$partdev/size 2>/dev/null)" = "$size" ] || continue
+
+		# in full mode the partition device may still cache the old superblock
+		get_image_dd "$1" of=/tmp/rootfs.sb bs=512 skip="$start" count=8 2>/dev/null
+		rootfs_size="$(legacy_sdcard_rootfs_size /tmp/rootfs.sb)"
+		rm -f /tmp/rootfs.sb
+		[ -n "$rootfs_size" ] || continue
+		# a zero size would clear the start of the partition
+		[ "$rootfs_size" -gt 0 ] || continue
+
+		blocks=$(( (rootfs_size + 511) / 512 ))
+		# Account for 64KiB ROOTDEV_OVERLAY_ALIGN in libfstools
+		blocks=$(( (blocks + 127) & ~127 ))
+		# no room for an overlay behind the root filesystem
+		[ $((blocks + 8)) -le "$size" ] || return 0
+
+		v "Clearing the overlay on /dev/$partdev..."
+		dd if=/dev/zero of="/dev/$partdev" bs=512 \
+			seek="$blocks" count=8 conv=fsync || return 0
+
+		export EMMC_ROOT_DEV="/dev/$partdev"
+		export EMMC_ROOTFS_BLOCKS=$blocks
+		export EMMC_OVERLAY_BLOCKS=$((size - blocks))
+		return 0
+	done < /tmp/partmap.image
+}
+
 legacy_sdcard_do_upgrade() {
 	local diskdev partdev mode
 
@@ -149,6 +213,8 @@ legacy_sdcard_do_upgrade() {
 		exit 1
 		;;
 	esac
+
+	legacy_sdcard_clear_overlay "$1"
 
 	sleep 1
 }
