@@ -149,7 +149,7 @@ define Package/grub2/install
 		-O i386-pc \
 		-c ./files/grub-early.cfg \
 		-o $(STAGING_DIR_IMAGE)/grub2/legacy-core.img \
-		biosdisk boot chain configfile ext2 linux ls part_msdos reboot search serial vga
+		biosdisk boot chain configfile ext2 linux ls part_msdos reboot search serial test vga
 endef
 
 define Package/grub2-efi/install
