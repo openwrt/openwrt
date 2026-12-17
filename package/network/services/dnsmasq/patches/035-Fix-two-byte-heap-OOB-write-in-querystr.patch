@@ -1,0 +1,25 @@
+From dba2f524de97fc616ed2323a5c8112056bcd3a34 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=C3=96zg=C3=BCn=20K=C3=BCltekin?= <ozgun@wakefield.co>
+Date: Sat, 12 Dec 2026 20:24:53 +0000
+Subject: [PATCH] Fix two byte heap OOB write in querystr.
+
+---
+ src/cache.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+--- a/src/cache.c
++++ b/src/cache.c
+@@ -2273,11 +2273,9 @@ static char *querystr(char *desc, unsign
+ 	break;
+       }
+ 
++  len += 2; /* braces or angle brackets */
+   if (desc)
+-    {
+-       len += 2; /* braces */
+-       len += strlen(desc);
+-    }
++    len += strlen(desc);
+   len++; /* terminator */
+ 
+   if (!expand_buf(&buff, len))
