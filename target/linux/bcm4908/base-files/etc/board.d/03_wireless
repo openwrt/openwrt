@@ -8,7 +8,12 @@ board_config_update
 
 case $board in
 tplink,archer-c2300-v1)
-	# Regulatory domain only - the radio is left disabled on first boot.
+	# Assign stable names even if the PCIe radios probe in reverse order.
+	# wl0 is the optional BCM4360 and wl1 is the BCM4366.
+	ucidef_add_wlan "80050000.pcie/pci0001:00/0001:00:00.0/0001:01:00.0/bcma0:1"
+	ucidef_add_wlan "80040000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0"
+
+	# Leave both radios disabled on first boot.
 	#
 	# Setting a country is still required: wifi-scripts discards the
 	# generated defaults for any non-2g band when no country is set, so
