@@ -938,7 +938,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, err, "no switch table access\n");
 
 	r = device_get_match_data(&pdev->dev);
-	priv = devm_kzalloc(dev, struct_size(priv, msts, r->n_mst - 1), GFP_KERNEL);
+	priv = devm_kzalloc(dev, struct_size(priv, msts, r->stp->n_mst - 1), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
 
@@ -948,6 +948,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->qos = r->qos;
 	priv->stats = r->stats;
 	priv->storm = r->storm;
+	priv->stp = r->stp;
 	priv->map = syscon_node_to_regmap(dev->of_node);
 	if (IS_ERR(priv->map))
 		return dev_err_probe(dev, PTR_ERR(priv->map),
@@ -998,7 +999,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return err;
 
 	priv->family_id = soc_info.family;
-	priv->r->stp_init(priv);
+	priv->stp->init(priv);
 	priv->irq_mask = GENMASK_ULL(priv->r->cpu_port - 1, 0);
 
 	err = otto_dsa_mdio_loaded();

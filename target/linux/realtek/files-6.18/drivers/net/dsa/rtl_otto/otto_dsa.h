@@ -387,17 +387,12 @@ struct otto_dsa_cfg {
 	u8 cpu_port;
 	u8 port_ignore;
 	u8 l2_bucket_size;
-	u16 n_mst;
-	enum otto_table_id msti_tbl;
-	u8 msti_words;
-	u8 msti_port_offset;
 	enum otto_table_id l2_uc_tbl;
 	enum otto_table_id l2_cam_tbl;
 	/* An L3 next hop can name a CAM entry by its L2 index */
 	bool l2_cam_nexthop;
 	int trk_ctrl;
 	int trk_hash_ctrl;
-	void (*stp_init)(struct otto_dsa_priv *priv);
 	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_tagged)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_untagged)(u32 vlan, u64 portmask);
@@ -471,6 +466,7 @@ struct otto_dsa_cfg {
 	const struct otto_qos_cfg *qos;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
+	const struct otto_stp_cfg *stp;
 
 	int  (*l2_port_new_salrn)(int port);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
@@ -557,6 +553,7 @@ struct otto_dsa_priv {
 	const struct otto_qos_cfg *qos;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
+	const struct otto_stp_cfg *stp;
 	struct otto_l3_ctrl *l3_ctrl;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;

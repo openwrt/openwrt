@@ -15,25 +15,61 @@
 #define RTL930X_ST_CTRL				(0x8798)
 #define RTL931X_ST_CTRL				(0x8000)
 
-void otto_stp_838x_init(struct otto_dsa_priv *priv)
+static void otto_stp_838x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL838X_VLAN_STP_CTRL, 0);
 }
 
-void otto_stp_839x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_838x_cfg = {
+	.msti_port_offset = 0,
+	.msti_tbl = RTL8380_TBL_MSTI,
+	.msti_words = 2,
+	.n_mst = 64,
+
+	.init = otto_stp_838x_init,
+};
+
+static void otto_stp_839x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL839X_ST_CTRL, 0);
 }
 
-void otto_stp_930x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_839x_cfg = {
+	.msti_port_offset = 12,
+	.msti_tbl = RTL8390_TBL_MSTI,
+	.msti_words = 4,
+	.n_mst = 256,
+
+	.init = otto_stp_839x_init,
+};
+
+static void otto_stp_930x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL930X_ST_CTRL, 0);
 }
 
-void otto_stp_931x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_930x_cfg = {
+	.msti_port_offset = 3,
+	.msti_tbl = RTL9300_TBL_MSTI,
+	.msti_words = 2,
+	.n_mst = 64,
+
+	.init = otto_stp_930x_init,
+};
+
+static void otto_stp_931x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL931X_ST_CTRL, 0);
 }
+
+const struct otto_stp_cfg otto_stp_931x_cfg = {
+	.msti_port_offset = 8,
+	.msti_tbl = RTL9310_TBL_MSTI,
+	.msti_words = 4,
+	.n_mst = 128,
+
+	.init = otto_stp_931x_init,
+};
 
 /* Keep the buffer size passed to the table API equal to the MSTI row size. */
 union otto_stp_row {
@@ -42,7 +78,7 @@ union otto_stp_row {
 };
 
 /* Each word holds 16 two-bit states, starting in the last word of the row. */
-static void otto_stp_port_field(const struct otto_dsa_cfg *cfg, int port,
+static void otto_stp_port_field(const struct otto_stp_cfg *cfg, int port,
 				int *word, int *shift)
 {
 	port += cfg->msti_port_offset;
@@ -52,7 +88,7 @@ static void otto_stp_port_field(const struct otto_dsa_cfg *cfg, int port,
 
 static int otto_stp_get(struct otto_dsa_priv *priv, u16 msti, int port)
 {
-	const struct otto_dsa_cfg *cfg = priv->r;
+	const struct otto_stp_cfg *cfg = priv->stp;
 	union otto_stp_row row;
 	int word, shift, err;
 
@@ -69,7 +105,7 @@ static int otto_stp_get(struct otto_dsa_priv *priv, u16 msti, int port)
 
 static void otto_stp_set(struct otto_dsa_priv *priv, u16 msti, int port, u32 state)
 {
-	const struct otto_dsa_cfg *cfg = priv->r;
+	const struct otto_stp_cfg *cfg = priv->stp;
 	union otto_stp_row row;
 	int word, shift, tbl, err;
 
@@ -189,7 +225,7 @@ static int otto_stp_slot_find(struct otto_dsa_priv *priv, u16 msti)
 		return -EINVAL;
 
 	/* search for existing entry */
-	for (i = 0; i < priv->r->n_mst - 1; i++) {
+	for (i = 0; i < priv->stp->n_mst - 1; i++) {
 		if (priv->msts[i].msti != msti)
 			continue;
 
@@ -231,7 +267,7 @@ static int otto_stp_slot_get(struct otto_dsa_priv *priv, u16 msti)
 		return ret;
 
 	/* search for free slot */
-	for (i = 0; i < priv->r->n_mst - 1; i++) {
+	for (i = 0; i < priv->stp->n_mst - 1; i++) {
 		if (priv->msts[i].msti != 0)
 			continue;
 
@@ -277,7 +313,7 @@ static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_m
 	if (msti > 4095)
 		return -EINVAL;
 
-	if (old_mst_slot >= priv->r->n_mst)
+	if (old_mst_slot >= priv->stp->n_mst)
 		return -EINVAL;
 
 	index = old_mst_slot - 1;
@@ -322,7 +358,7 @@ bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot)
 	if (mst_slot == 0)
 		return 0;
 
-	if (mst_slot >= priv->r->n_mst)
+	if (mst_slot >= priv->stp->n_mst)
 		return 0;
 
 	index = mst_slot - 1;
@@ -366,7 +402,7 @@ void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 
 {
 	unsigned int i;
 
-	for (i = 1; i < priv->r->n_mst; i++)
+	for (i = 1; i < priv->stp->n_mst; i++)
 		otto_stp_port_slot_state_set(priv, port, state, i);
 }
 
@@ -394,7 +430,7 @@ static void otto_stp_lag_member_mst_sync(struct otto_dsa_priv *priv, int port)
 {
 	unsigned int i;
 
-	for (i = 1; i < priv->r->n_mst; i++) {
+	for (i = 1; i < priv->stp->n_mst; i++) {
 		if (!priv->msts[i - 1].msti)
 			continue;
 

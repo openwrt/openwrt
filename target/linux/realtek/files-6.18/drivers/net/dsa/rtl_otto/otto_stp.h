@@ -4,11 +4,26 @@
 #define _OTTO_STP_H
 
 #include <linux/kref.h>
+#include <linux/soc/realtek/otto_table.h>
 #include <linux/types.h>
 
 struct dsa_switch;
 struct otto_dsa_priv;
 struct switchdev_mst_state;
+
+struct otto_stp_cfg {
+	u8 msti_port_offset;
+	enum otto_table_id msti_tbl;
+	u8 msti_words;
+	u16 n_mst;
+
+	void (*init)(struct otto_dsa_priv *priv);
+};
+
+extern const struct otto_stp_cfg otto_stp_838x_cfg;
+extern const struct otto_stp_cfg otto_stp_839x_cfg;
+extern const struct otto_stp_cfg otto_stp_930x_cfg;
+extern const struct otto_stp_cfg otto_stp_931x_cfg;
 
 /* OTTO_DSA_MAX_PORTS comes from otto_dsa.h, which defines it before including this file */
 struct rtldsa_mst {
@@ -34,10 +49,5 @@ int otto_stp_port_mst_state_set(struct dsa_switch *ds, int port,
 
 /* Caller must hold priv->reg_mutex. */
 void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 state);
-
-void otto_stp_838x_init(struct otto_dsa_priv *priv);
-void otto_stp_839x_init(struct otto_dsa_priv *priv);
-void otto_stp_930x_init(struct otto_dsa_priv *priv);
-void otto_stp_931x_init(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_STP_H */
