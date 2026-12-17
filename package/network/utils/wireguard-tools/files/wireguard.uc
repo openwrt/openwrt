@@ -208,14 +208,21 @@ function proto_setup(proto) {
 	if (!link_exists(iface))
 		system([ 'ip', 'link', 'add', 'dev', iface, 'type', 'wireguard' ]);
 
+	// ip parses the mtu itself, a hex one too, while int() reads 0 for it.
 	if (config.mtu)
-		system([ 'ip', 'link', 'set', 'mtu', int(config.mtu), 'dev', iface ]);
+		system([ 'ip', 'link', 'set', 'mtu', config.mtu, 'dev', iface ]);
 
 	let wg_config = '[Interface]\n';
 	wg_config += sprintf('PrivateKey=%s\n', config.private_key);
 
-	if (config.listen_port)
-		wg_config += sprintf('ListenPort=%d\n', int(config.listen_port));
+	if (config.listen_port) {
+		let port = match(config.listen_port, /^0+$/) ? '0' : port_number(config.listen_port);
+		if (port)
+			wg_config += sprintf('ListenPort=%s\n', port);
+		else
+			warn('wireguard: ', iface, ': omitting the listen_port ', config.listen_port,
+			     ': neither a port nor a UDP service in /etc/services\n');
+	}
 
 	if (config.fwmark)
 		wg_config += sprintf('FwMark=%s\n', config.fwmark);
