@@ -82,6 +82,18 @@ platform_check_image() {
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
 		;;
+	netgear,gs316ep)
+		# The firmware partition covers only the first runtime slot.
+		local sysinfo slot
+
+		sysinfo=$(find_mtd_part sysinfo)
+		slot=$(strings "${sysinfo:-/dev/null}" | grep -o 'bootpartition=[^[:space:]]*')
+
+		[ "$slot" = "bootpartition=0" ] || {
+			echo "Cannot confirm GS316EP/EPP boot slot 0. Refusing to upgrade." >&2
+			return 1
+		}
+		;;
 	esac
 
 	return 0
