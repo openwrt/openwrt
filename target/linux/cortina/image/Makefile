@@ -19,6 +19,7 @@ define Device/securifi_almondplus
   DEVICE_VENDOR := Securifi
   DEVICE_MODEL := Almond+
   SOC := cs7542
+  DEVICE_DTS := cs7542-securifi-almondplus$(if $(filter y,$(CONFIG_PACKAGE_kmod-cs7542-flowtable)),-qca4)
   BLOCKSIZE := 128k
   PAGESIZE := 2048
   KERNEL_SIZE := 6144k
