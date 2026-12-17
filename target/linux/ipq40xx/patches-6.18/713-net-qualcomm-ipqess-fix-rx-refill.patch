@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ronny Kramer <legodevgit@mailbox.org>
+Date: Thu, 17 Dec 2026 10:20:00 +0000
+Subject: [PATCH] net: ipqess: retry missing RX buffers from NAPI
+
+Keep the RX producer index and its exact refill deficit under a single
+NAPI owner instead of toggling napi_disable()/napi_enable() from a
+workqueue. Use delayed work to reschedule NAPI when RX allocations fail
+even if no further RX interrupts arrive, synchronize retries and the
+final RX IRQ unmask with ipqess_stop(), and resume pending refills on
+open.
+
+Developed with GPT-6 Sol / GPT-6.3 Astra and reviewed with Gemini 4 Neon.
+Tested on Cisco AIR-AP1815W-E-K9 (IPQ4019 / QCA8337N).
+
+Signed-off-by: Ronny Kramer <legodevgit@mailbox.org>
+---
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
+@@ -219,26 +219,36 @@ static int ipqess_rx_buf_alloc(struct ipqess_rx_ring *rx_ring)
+ 	return ipqess_rx_buf_prepare(buf, rx_ring);
+ }
+ 
++static void ipqess_rx_schedule(struct ipqess_rx_ring *rx_ring)
++{
++	if (likely(napi_schedule_prep(&rx_ring->napi_rx))) {
++		ipqess_w32(rx_ring->ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx),
++			   0x0);
++		__napi_schedule(&rx_ring->napi_rx);
++	}
++}
++
+ static void ipqess_refill_work(struct work_struct *work)
+ {
+-	struct ipqess_rx_ring_refill *rx_refill = container_of(work,
+-		struct ipqess_rx_ring_refill, refill_work);
+-	struct ipqess_rx_ring *rx_ring = rx_refill->rx_ring;
+-	int refill = 0;
++	struct ipqess_rx_ring *rx_ring = container_of(to_delayed_work(work),
++						      struct ipqess_rx_ring,
++						      refill_work);
++
++	/* NAPI owns the producer index and refill count, even on retry. */
++	spin_lock_bh(&rx_ring->irq_lock);
++	if (netif_running(rx_ring->ess->netdev))
++		ipqess_rx_schedule(rx_ring);
++	spin_unlock_bh(&rx_ring->irq_lock);
++}
+ 
+-	/* don't let this loop by accident. */
+-	while (atomic_dec_and_test(&rx_ring->refill_count)) {
+-		napi_disable(&rx_ring->napi_rx);
+-		if (ipqess_rx_buf_alloc(rx_ring)) {
+-			refill++;
+-			dev_dbg(rx_ring->ppdev,
+-				"Not all buffers were reallocated");
+-		}
+-		napi_enable(&rx_ring->napi_rx);
+-	}
++static void ipqess_rx_refill(struct ipqess_rx_ring *rx_ring, u32 count)
++{
++	while (count && !ipqess_rx_buf_alloc_napi(rx_ring))
++		count--;
+ 
+-	if (atomic_add_return(refill, &rx_ring->refill_count))
+-		schedule_work(&rx_refill->refill_work);
++	rx_ring->refill_count = count;
++	if (unlikely(count))
++		schedule_delayed_work(&rx_ring->refill_work, msecs_to_jiffies(20));
+ }
+ 
+ static int ipqess_rx_ring_alloc(struct ipqess *ess)
+@@ -272,8 +282,8 @@ static int ipqess_rx_ring_alloc(struct ipqess *ess)
+ 			if (ipqess_rx_buf_alloc(&ess->rx_ring[i]) < 0)
+ 				return -ENOMEM;
+ 
+-		ess->rx_refill[i].rx_ring = &ess->rx_ring[i];
+-		INIT_WORK(&ess->rx_refill[i].refill_work, ipqess_refill_work);
++		spin_lock_init(&ess->rx_ring[i].irq_lock);
++		INIT_DELAYED_WORK(&ess->rx_ring[i].refill_work, ipqess_refill_work);
+ 
+ 		ipqess_w32(ess, IPQESS_REG_RFD_BASE_ADDR_Q(ess->rx_ring[i].idx),
+ 			   (u32)(ess->rx_ring[i].dma));
+@@ -293,10 +303,12 @@ static void ipqess_rx_ring_free(struct ipqess *ess)
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+ 		int j;
+ 
+-		cancel_work_sync(&ess->rx_refill[i].refill_work);
+-		atomic_set(&ess->rx_ring[i].refill_count, 0);
++		cancel_delayed_work_sync(&ess->rx_ring[i].refill_work);
+ 
+ 		for (j = 0; j < IPQESS_RX_RING_SIZE; j++) {
++			if (!ess->rx_ring[i].buf[j].skb)
++				continue;
++
+ 			dma_unmap_single(&ess->pdev->dev,
+ 					 ess->rx_ring[i].buf[j].dma,
+ 					 ess->rx_ring[i].buf[j].length,
+@@ -385,6 +397,7 @@ static int ipqess_rx_poll(struct ipqess_rx_ring *rx_ring, int budget)
+ 
+ 				skb->data_len += rx_ring->buf[rx_ring_tail].skb->len;
+ 				size_remaining -= rx_ring->buf[rx_ring_tail].skb->len;
++				rx_ring->buf[rx_ring_tail].skb = NULL;
+ 
+ 				rx_ring_tail = IPQESS_NEXT_IDX(rx_ring_tail, IPQESS_RX_RING_SIZE);
+ 			}
+@@ -422,18 +435,11 @@ static int ipqess_rx_poll(struct ipqess_rx_ring *rx_ring, int budget)
+ 
+ 		done++;
+ skip:
+-
+-		num_desc += atomic_xchg(&rx_ring->refill_count, 0);
+-		while (num_desc) {
+-			if (ipqess_rx_buf_alloc_napi(rx_ring)) {
+-				num_desc = atomic_add_return(num_desc,
+-							     &rx_ring->refill_count);
+-				if (num_desc >= DIV_ROUND_UP(IPQESS_RX_RING_SIZE * 4, 7))
+-					schedule_work(&rx_ring->ess->rx_refill[rx_ring->ring_id].refill_work);
+-				break;
+-			}
+-			num_desc--;
+-		}
++		/* After an allocation failure, accumulate the rest of this poll. */
++		if (unlikely(rx_ring->refill_count))
++			rx_ring->refill_count += num_desc;
++		else
++			ipqess_rx_refill(rx_ring, num_desc);
+ 	}
+ 
+ 	ipqess_w32(rx_ring->ess, IPQESS_REG_RX_SW_CONS_IDX_Q(rx_ring->idx),
+@@ -517,6 +523,13 @@ static int ipqess_rx_napi(struct napi_struct *napi, int budget)
+ 	int rx_done;
+ 	u32 status;
+ 
++	if (!budget)
++		return 0;
++
++	/* The ring may be empty, with no more interrupts to drive refill. */
++	if (unlikely(rx_ring->refill_count))
++		ipqess_rx_refill(rx_ring, rx_ring->refill_count);
++
+ 	do {
+ 		ipqess_w32(ess, IPQESS_REG_RX_ISR, rx_mask);
+ 		rx_done = ipqess_rx_poll(rx_ring, remaining_budget);
+@@ -528,8 +541,12 @@ static int ipqess_rx_napi(struct napi_struct *napi, int budget)
+ 	if (remaining_budget <= 0)
+ 		return budget;
+ 
+-	if (napi_complete_done(napi, budget - remaining_budget))
++	/* Keep stop and refill from racing the final IRQ unmask. */
++	spin_lock_bh(&rx_ring->irq_lock);
++	if (napi_complete_done(napi, budget - remaining_budget) &&
++	    netif_running(ess->netdev))
+ 		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx), 0x1);
++	spin_unlock_bh(&rx_ring->irq_lock);
+ 
+ 	return budget - remaining_budget;
+ }
+@@ -549,14 +566,7 @@ static irqreturn_t ipqess_interrupt_tx(int irq, void *priv)
+ 
+ static irqreturn_t ipqess_interrupt_rx(int irq, void *priv)
+ {
+-	struct ipqess_rx_ring *rx_ring = (struct ipqess_rx_ring *)priv;
+-
+-	if (likely(napi_schedule_prep(&rx_ring->napi_rx))) {
+-		ipqess_w32(rx_ring->ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx),
+-			   0x0);
+-		__napi_schedule(&rx_ring->napi_rx);
+-	}
+-
++	ipqess_rx_schedule(priv);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -626,6 +636,10 @@ static int ipqess_open(struct net_device *netdev)
+ 	}
+ 
+ 	ipqess_irq_enable(ess);
++	/* Resume any pending refill or RX completions from before stop. */
++	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++)
++		ipqess_rx_schedule(&ess->rx_ring[i]);
++
+ 	phylink_start(ess->phylink);
+ 	netif_tx_start_all_queues(netdev);
+ 
+@@ -642,10 +656,17 @@ static int ipqess_stop(struct net_device *netdev)
+ 	ipqess_irq_disable(ess);
+ 
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
++		struct ipqess_rx_ring *rx_ring = &ess->rx_ring[i];
+ 		int qid;
+ 
+ 		napi_disable(&ess->tx_ring[i].napi_tx);
+-		napi_disable(&ess->rx_ring[i].napi_rx);
++		napi_disable(&rx_ring->napi_rx);
++		cancel_delayed_work_sync(&rx_ring->refill_work);
++
++		/* napi_disable() can return while the poll is still unmasking. */
++		spin_lock_bh(&rx_ring->irq_lock);
++		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx), 0);
++		spin_unlock_bh(&rx_ring->irq_lock);
+ 
+ 		qid = ess->tx_ring[i].idx;
+ 		devm_free_irq(&netdev->dev,
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
+@@ -149,12 +149,9 @@ struct ipqess_rx_ring {
+ 	dma_addr_t dma;
+ 	u16 head;
+ 	u16 tail;
+-	atomic_t refill_count;
+-};
+-
+-struct ipqess_rx_ring_refill {
+-	struct ipqess_rx_ring *rx_ring;
+-	struct work_struct refill_work;
++	spinlock_t irq_lock; /* Serialize RX IRQ rearm with refill and stop */
++	u32 refill_count;
++	struct delayed_work refill_work;
+ };
+ 
+ #define IPQESS_IRQ_NAME_LEN	32
+@@ -183,7 +180,6 @@ struct ipqess {
+ 	spinlock_t stats_lock;
+ 	struct net_device_stats stats;
+ 
+-	struct ipqess_rx_ring_refill rx_refill[IPQESS_NETDEV_QUEUES];
+ 	u32 tx_irq[IPQESS_MAX_TX_QUEUE];
+ 	char tx_irq_names[IPQESS_MAX_TX_QUEUE][IPQESS_IRQ_NAME_LEN];
+ 	u32 rx_irq[IPQESS_MAX_RX_QUEUE];
