@@ -1,0 +1,34 @@
+From de5e73a03c34d83568afb3183b2b28c8d7641a30 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Mon, 6 Jul 2026 15:33:11 +0300
+Subject: Require network_ctx and AKMP match for accepting PMKSA entry
+
+When wpa_supplicant was processing EAPOL-Key msg 1/4 with a PMKID
+indicated by the AP/Authenticator, a PMKSA for the same AA was accepted
+without enforcing matching network_ctx (i.e., same network configuration
+block) and AKMP. This could allow misbehaving APs to make wpa_supplicant
+use an unacceptable PMKSA entry that was generated for a different
+network for AKMP under certain conditions. This could result in showing
+a connection to an incorrect network when an attacker has credentials to
+one network in wpa_supplicant configuration, but not to another network.
+
+Fix this by accepting the PMKID to set the PMKSA for an association only
+if the PMKSA with the same PMKID is for the same network and was
+generated using the same AKMP.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+---
+ src/rsn_supp/wpa.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/rsn_supp/wpa.c
++++ b/src/rsn_supp/wpa.c
+@@ -320,7 +320,7 @@ static int wpa_supplicant_get_pmk(struct
+ 		 * matching PMKSA cache entry here. */
+ 		sm->cur_pmksa = pmksa_cache_get(sm->pmksa, src_addr,
+ 						sm->own_addr, pmkid,
+-						NULL, 0);
++						sm->network_ctx, sm->key_mgmt);
+ 		if (sm->cur_pmksa) {
+ 			wpa_dbg(sm->ctx->msg_ctx, MSG_DEBUG,
+ 				"RSN: found matching PMKID from PMKSA cache");
