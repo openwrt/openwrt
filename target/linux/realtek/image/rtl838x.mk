@@ -406,6 +406,7 @@ define Device/tplink_sg2210mp-v1
   DEVICE_MODEL := SG2210MP
   DEVICE_VARIANT := v1
   DEVICE_PACKAGES := kmod-hwmon-tps23861
+  FEED_DEVICE_PACKAGES := i2c-tools
 endef
 TARGET_DEVICES += tplink_sg2210mp-v1
 
