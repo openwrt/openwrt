@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
+
+#include "cs7542-securifi-almondplus.dts"
+
+/* The forwarding engine needs the same header on both CPU links. */
+&mdio0 {
+	switch@10 {
+		ports {
+			port@0 {
+				dsa-tag-protocol = "qca4";
+			};
+
+			port@6 {
+				dsa-tag-protocol = "qca4";
+			};
+		};
+	};
+};

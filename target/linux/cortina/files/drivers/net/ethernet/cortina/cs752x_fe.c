@@ -546,6 +546,27 @@ int cs752x_fe_init(struct device *dev, void __iomem *fe)
 	if (ret)
 		return ret;
 
+	if (IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER)) {
+		/* Internal CPU3 injection must return unedited misses to the
+		 * serviced CPU1 path. CLASS/SDB4 and FWD/VOQ0 are outside both
+		 * the existing defaults and the owner's hot leases (5+).
+		 */
+		ret = fe_voqpol_write(dev, fe, 0,
+				      CS_CPU_PORT0_VOQ_BASE + CS_CPU_PORT_VOQ_STRIDE);
+		if (ret)
+			return ret;
+		ret = fe_fwdrslt_write(dev, fe, 0, 0);
+		if (ret)
+			return ret;
+		ret = fe_sdb_write(dev, fe, 4, 0);
+		if (ret)
+			return ret;
+		ret = fe_class_write(dev, fe, 4, 4, 3, 0,
+				     CS_CLASS_PORT_RULE_PRIORITY);
+		if (ret)
+			return ret;
+	}
+
 	ret = fe_rx_boundary_init(dev, fe);
 	if (ret)
 		return ret;

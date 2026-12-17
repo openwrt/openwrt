@@ -8,6 +8,7 @@
 #include <linux/hrtimer.h>
 #include <linux/jiffies.h>
 #include <linux/ethtool.h>
+#include <linux/if_vlan.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -32,6 +33,16 @@
 #include <net/tcp.h>
 
 #include "cs752x_ne.h"
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+#include <linux/cs7542_ft_live.h>
+#endif
+
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+#include <linux/cs7542_fe_live.h>
+#include <linux/cs7542_wfo_native.h>
+#include "cs_wfo_transport.h"
+#include "cs_fe_retire.h"
+#endif
 
 #define CS_NE_PORTS			3
 #define CS_NE_RX_INSTANCES		9
@@ -135,6 +146,9 @@
 #define   QM_MEM_CONFIG			GENMASK(1, 0)
 #define   QM_CPU_BANKS			GENMASK(6, 4)
 #define   QM_PAGING_SIZE		BIT(9)
+#define QM_CONFIG_1_LINUX		(FIELD_PREP(QM_MEM_CONFIG, 2) | \
+					 FIELD_PREP(QM_CPU_BANKS, 7) | \
+					 QM_PAGING_SIZE)
 #define QM_STATUS_0			0x014
 #define   QM_INIT_DONE			BIT(0)
 #define QM_FLUSH_STATUS			0x01c
@@ -257,6 +271,10 @@ struct cs_ne_txq {
 };
 
 struct cs_ne_port {
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	struct cs7542_ft_live *live;
+#endif
+
 	struct cs_ne *ne;
 	struct net_device *ndev;
 	struct device_node *np;
@@ -316,6 +334,9 @@ struct cs_ne_rx_pool {
 } ____cacheline_aligned_in_smp;
 
 struct cs_ne {
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	struct cs7542_fe_live *fe_live;
+#endif
 	struct device *dev;
 	/* Shared NI registers contain fields belonging to several MACs. */
 	spinlock_t ni_lock;
@@ -540,8 +561,7 @@ static int cs_ne_qm_init_cfg(struct cs_ne *ne)
 
 	val = qm_rd(ne, QM_CONFIG_1);
 	val &= ~(QM_MEM_CONFIG | QM_CPU_BANKS | QM_PAGING_SIZE);
-	val |= FIELD_PREP(QM_MEM_CONFIG, 2) |
-	       FIELD_PREP(QM_CPU_BANKS, 7) | QM_PAGING_SIZE;
+	val |= QM_CONFIG_1_LINUX;
 	qm_wr(ne, QM_CONFIG_1, val);
 	qm_wr(ne, QM_SPARE, 0);
 	return 0;
@@ -1203,6 +1223,9 @@ static bool cs_ne_rx_packet(struct cs_ne_port *port, void __iomem *desc,
 	struct cs_ne *ne = port->ne;
 	u32 dma_bytes, off, total, nbufs;
 	u32 sync_len = CS_NE_RX_BUF_SIZE;
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	u32 cpu_header[4];
+#endif
 	struct sk_buff *skb;
 	u32 first_len, remaining, seg, head_len;
 	unsigned int i;
@@ -1285,6 +1308,15 @@ static bool cs_ne_rx_packet(struct cs_ne_port *port, void __iomem *desc,
 		DEV_STATS_INC(ndev, rx_errors);
 	} else {
 		dev_sw_netstats_rx_add(ndev, skb->len);
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+		if (cpu_len) {
+			for (i = 0; i < ARRAY_SIZE(cpu_header); i++)
+				cpu_header[i] = readl(desc + 16 + i * 4);
+			if (cs7542_fe_live_wfo_receive(ne->fe_live, port->id,
+						       skb, cpu_header))
+				goto recycle;
+		}
+#endif
 		skb->protocol = eth_type_trans(skb, ndev);
 		/* The FE steers by ingress port, regardless of destination. */
 		if (unlikely(skb->pkt_type == PACKET_OTHERHOST) &&
@@ -1486,7 +1518,7 @@ static int cs_ne_rx_poll(struct napi_struct *napi, int budget)
 	return done;
 }
 
-static void cs_ne_tx_desc(__le32 *desc, int port_id, dma_addr_t dma,
+static void cs_ne_tx_desc(__le32 *desc, u32 header, dma_addr_t dma,
 			  u32 len, u32 total, bool sof, bool eof)
 {
 	u32 word0, word3;
@@ -1503,8 +1535,7 @@ static void cs_ne_tx_desc(__le32 *desc, int port_id, dma_addr_t dma,
 	desc[1] = cpu_to_le32(dma);
 	desc[2] = cpu_to_le32(sof ? total << 16 : 0);
 	desc[3] = cpu_to_le32(word3);
-	desc[4] = cpu_to_le32(CS_NE_HDRA_CPU_PKT |
-			      FIELD_PREP(TX_HDRA_DVOQ, port_id * 8));
+	desc[4] = cpu_to_le32(header);
 	desc[5] = 0;
 	desc[6] = 0;
 	desc[7] = 0;
@@ -1570,6 +1601,7 @@ static netdev_tx_t cs_ne_start_xmit(struct sk_buff *skb,
 				    struct net_device *ndev)
 {
 	struct cs_ne_port *port = netdev_priv(ndev);
+	u32 header = CS_NE_HDRA_CPU_PKT | FIELD_PREP(TX_HDRA_DVOQ, port->id * 8);
 	struct cs_ne_tx_buf mapped[CS_NE_TX_MAX_FRAGS + 1];
 	unsigned int head_len, total, nfrags = 0, i;
 	struct cs_ne *ne = port->ne;
@@ -1623,7 +1655,7 @@ static netdev_tx_t cs_ne_start_xmit(struct sk_buff *skb,
 			buf->port = port->id;
 			buf->packet_len = total;
 		}
-		cs_ne_tx_desc(txq->desc + head * 8, port->id, buf->dma,
+		cs_ne_tx_desc(txq->desc + head * 8, header, buf->dma,
 			      buf->len, total, !i, i == nfrags);
 		head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
 	}
@@ -1652,6 +1684,93 @@ account_drop:
 	DEV_STATS_INC(ndev, tx_dropped);
 	return NETDEV_TX_OK;
 }
+
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+static const struct net_device_ops cs_ne_netdev_ops;
+
+int cs7542_ne_wfo_setup_tc(struct net_device *conduit, u32 wireless_ifindex,
+			   int type, void *data, u64 *identity)
+{
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	struct cs_ne_port *port;
+
+	ASSERT_RTNL();
+	if (!conduit || conduit->netdev_ops != &cs_ne_netdev_ops)
+		return -ENODEV;
+	port = netdev_priv(conduit);
+	if (port->id != 1)
+		return -EXDEV;
+	return cs7542_ft_live_setup_wireless(port->live, wireless_ifindex,
+					    type, data, identity);
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+int cs7542_ne_wfo_xmit(struct net_device *conduit, struct sk_buff *skb,
+		       unsigned int label)
+{
+	struct cs_ne_port *port;
+	struct cs_ne_tx_buf *buf;
+	struct cs_ne_txq *txq;
+	struct cs_ne *ne;
+	dma_addr_t dma;
+	u16 head;
+	int error = -EAGAIN;
+
+	/* No netdev_priv access until this is an actual native NE device. */
+	if (!conduit || conduit->netdev_ops != &cs_ne_netdev_ops || !skb ||
+	    skb_is_nonlinear(skb) || skb_is_gso(skb) ||
+	    skb->len < ETH_HLEN || skb->len > CS_NE_MAX_PKT_LEN ||
+	    skb->ip_summed == CHECKSUM_PARTIAL || skb_vlan_tag_present(skb) ||
+	    !cs_wfo_frame(skb->data, skb->len, label))
+		return -EINVAL;
+	port = netdev_priv(conduit);
+	if (port->id != 1)
+		return -EXDEV;
+	/* The caller still owns the copy on failure. */
+	if (__skb_put_padto(skb, ETH_ZLEN, false))
+		return -ENOMEM;
+	ne = port->ne;
+	txq = &ne->txq;
+	spin_lock_bh(&txq->lock);
+	/* Last-port close/terminal cleanup use this same lock. */
+	if (!READ_ONCE(port->opened) || txq->stopping || txq->poll_stopping || txq->fault)
+		goto unlock;
+	/* Leave reclamation to NAPI and the timer outside wfo_tx_lock. */
+	if (cs_ne_tx_free(txq) <= CS_NE_TX_WAKE_THRESH)
+		goto unlock;
+	dma = dma_map_single(ne->dev, skb->data, skb->len, DMA_TO_DEVICE);
+	if (dma_mapping_error(ne->dev, dma)) {
+		error = -EIO;
+		goto unlock;
+	}
+	/* The owned copy must not retain a wireless netdevice after its
+	 * unregister. Completion only belongs to this native NE from here.
+	 */
+	skb->dev = conduit;
+	buf = &txq->bufs[txq->head];
+	buf->skb = skb;
+	buf->dma = dma;
+	buf->len = skb->len;
+	buf->packet_len = 0;
+	buf->port = port->id;
+	buf->page = false;
+	head = txq->head;
+	cs_ne_tx_desc(txq->desc + head * 8, cs_wfo_tx_header(), dma,
+		      skb->len, skb->len, true, true);
+	dma_wmb();
+	head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
+	cs_ne_tx_submit(port, head);
+	if (cs_ne_tx_free(txq) < CS_NE_TX_WAKE_THRESH)
+		cs_ne_tx_stop_all(ne);
+	cs_ne_tx_arm_timer(txq);
+	error = 0;
+unlock:
+	spin_unlock_bh(&txq->lock);
+	return error;
+}
+#endif
 
 static void cs_ne_mac_enable(struct cs_ne_port *port, bool enable)
 {
@@ -1993,6 +2112,29 @@ static const struct ethtool_ops cs_ne_ethtool_ops = {
 	.set_link_ksettings = cs_ne_set_link_ksettings,
 };
 
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+static int cs_ne_live_setup_tc(struct net_device *dev, enum tc_setup_type type,
+			       void *data)
+{
+	struct cs_ne_port *port = netdev_priv(dev);
+
+	return cs7542_ft_live_setup(port->live, type, data);
+}
+
+static ssize_t private_ft_live_show(struct device *dev,
+				    struct device_attribute *attr, char *buffer)
+{
+	struct cs_ne_port *port = netdev_priv(to_net_dev(dev));
+
+	return cs7542_ft_live_format(port->live, buffer);
+}
+
+static DEVICE_ATTR_RO(private_ft_live);
+static struct attribute *cs_live_attrs[] = { &dev_attr_private_ft_live.attr,
+					     NULL };
+static const struct attribute_group cs_live_group = { .attrs = cs_live_attrs };
+#endif
+
 static void cs_ne_set_rx_mode(struct net_device *ndev,
 			      struct netdev_hw_addr_list *uc,
 			      struct netdev_hw_addr_list *mc)
@@ -2002,6 +2144,9 @@ static void cs_ne_set_rx_mode(struct net_device *ndev,
 
 static const struct net_device_ops cs_ne_netdev_ops = {
 	.ndo_set_rx_mode_async = cs_ne_set_rx_mode,
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	.ndo_setup_tc = cs_ne_live_setup_tc,
+#endif
 	.ndo_open = cs_ne_open,
 	.ndo_stop = cs_ne_stop,
 	.ndo_start_xmit = cs_ne_start_xmit,
@@ -2011,13 +2156,35 @@ static const struct net_device_ops cs_ne_netdev_ops = {
 	.ndo_eth_ioctl = cs_ne_eth_ioctl,
 };
 
+static void cs_ne_port_quiesce(struct cs_ne_port *port)
+{
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	cs7542_fe_live_unbind(port->ne->fe_live, port->ndev, port->id);
+#endif
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	/*
+	 * Drain callbacks before unregister stops the port and owner.
+	 * The FE API rejects later MMIO after terminal/reset.
+	 */
+	if (cs7542_ft_live_quiesce(port->live))
+		dev_err(port->ne->dev,
+			"live provider withdrawal uncertain; retained module pin\n");
+#endif
+}
+
 static void cs_ne_port_cleanup(void *data)
 {
 	struct cs_ne_port *port = data;
 
+	if (!port->ne->hw_cleanup_done)
+		cs_ne_port_quiesce(port);
 	if (port->registered)
 		unregister_netdev(port->ndev);
 	hrtimer_cancel(&port->rx_retry);
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	cs7542_ft_live_put(port->live);
+	port->live = NULL;
+#endif
 	phylink_destroy(port->phylink);
 	netif_napi_del(&port->napi);
 	port->ndev->dev.of_node = NULL;
@@ -2136,6 +2303,18 @@ static int cs_ne_probe_port(struct cs_ne *ne, struct device_node *np)
 	ret = devm_add_action_or_reset(dev, cs_ne_port_cleanup, port);
 	if (ret)
 		return ret;
+
+#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+	if (id == 1) {
+		port->live = cs7542_ft_live_create(ndev, id);
+		if (IS_ERR(port->live)) {
+			ret = PTR_ERR(port->live);
+			port->live = NULL;
+			return ret;
+		}
+		ndev->sysfs_groups[0] = &cs_live_group;
+	}
+#endif
 
 	cs_ne_port_hw_init(port);
 	spin_lock_bh(&ne->txq.lock);
@@ -2276,6 +2455,18 @@ static void cs_ne_context_release(void *data)
 	kfree(ne);
 }
 
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+static void cs_ne_live_release(void *data)
+{
+	struct cs_ne *ne = data;
+
+	cs7542_fe_live_stop(ne->fe_live);
+	cs7542_fe_live_put(ne->fe_live);
+	ne->fe_live = NULL;
+}
+
+#endif
+
 /* All ports/IRQs/NAPI have been removed before this action runs. */
 static void cs_ne_hw_cleanup(void *data)
 {
@@ -2287,6 +2478,10 @@ static void cs_ne_hw_cleanup(void *data)
 	if (ne->hw_cleanup_done)
 		return;
 	ne->hw_cleanup_done = true;
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	/* Port cleanup drained the bridge before the owner becomes terminal. */
+	cs7542_fe_live_stop(ne->fe_live);
+#endif
 	cs_ne_rx_cancel_retry(ne);
 	cs_ne_tx_cancel_timer(txq);
 	if (ne->hw_active) {
@@ -2301,6 +2496,10 @@ static void cs_ne_hw_cleanup(void *data)
 
 	/* The entire owned NE + LSO/SSP domain stays reset through release. */
 	ret = cs_ne_assert_resets(ne);
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	if (!ret)
+		cs7542_fe_live_reset_done(ne->fe_live);
+#endif
 	if (ret && ne->hw_active) {
 		ne->dma_pinned = true;
 		return;
@@ -2339,6 +2538,10 @@ static void cs_ne_remove(struct platform_device *pdev)
 	if (!ne || ne->hw_cleanup_done)
 		return;
 
+	for (i = 0; i < CS_NE_PORTS; i++)
+		if (ne->ports[i])
+			cs_ne_port_quiesce(ne->ports[i]);
+
 	/* Release pending skbs before rtnl_unlock() waits for netdev refs. */
 	rtnl_lock();
 	for (i = 0; i < CS_NE_PORTS; i++) {
@@ -2376,6 +2579,179 @@ static void __iomem *cs_ne_iomap(struct platform_device *pdev, const char *name,
 		return IOMEM_ERR_PTR(-EINVAL);
 	return devm_ioremap_resource(&pdev->dev, res);
 }
+
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+#define NI_RX_FIFO_DIS			BIT(1)
+#define NI_RX_FIFO_SRST			BIT(8)
+#define NI_RX_FIFO_STAT			0x0a8
+#define FE_DBG_PP			0x218
+#define FE_DBG_PP_CNTR			0x21c
+#define FE_PE_CONFIG			0x220
+#define   FE_PE_CONFIG_DEFAULT		0x10d8
+#define FE_PE_DEBUG			0x250
+#define QM_CPU_PATH_FREE_BUFFERS(i)	(0x084 + (i) * 4)
+#define QM_CPU_PATH_BUFFERS(i)		(0x094 + (i) * 4)
+#define TM_BM_CONFIG_0			0x000
+#define TM_BM_STATUS_1			0x008
+#define TM_BM_STATUS_2			0x00c
+#define TM_BM_INT_STATUS_1		0x068
+
+struct cs_ne_retire_gate {
+	struct hrtimer timer;
+	struct cs_ne *ne;
+	u32 saved;
+	bool active;
+	int restore_error;
+};
+
+/* Gate state and its only register are serialized by the NI lock. */
+static void cs_ne_retire_restore(struct cs_ne_retire_gate *gate)
+{
+	lockdep_assert_held(&gate->ne->ni_lock);
+	ni_wr(gate->ne, NI_RX_AGG_CONFIG, gate->saved);
+	if (ni_rd(gate->ne, NI_RX_AGG_CONFIG) != gate->saved)
+		gate->restore_error = -EIO;
+	WRITE_ONCE(gate->active, false);
+}
+
+static enum hrtimer_restart cs_ne_retire_timeout(struct hrtimer *timer)
+{
+	struct cs_ne_retire_gate *gate = container_of(timer,
+		struct cs_ne_retire_gate, timer);
+	unsigned long flags;
+
+	spin_lock_irqsave(&gate->ne->ni_lock, flags);
+	if (gate->active)
+		cs_ne_retire_restore(gate);
+	spin_unlock_irqrestore(&gate->ne->ni_lock, flags);
+	return HRTIMER_NORESTART;
+}
+
+/*
+ * After a verified lookup cut, pause common NI admission while old FE work
+ * completes. IRQs/NAPI must remain runnable to return RX buffers. A hard timer
+ * restores admission if this sleeping task loses its deadline. This fixed
+ * profile check is not a general DMA shutdown or engine reset primitive.
+ */
+static int cs_ne_fe_retire_quiet(void *context, u64 end_us)
+{
+	struct cs_ne *ne = context;
+	struct cs_ne_retire_gate gate = { .ne = ne };
+	struct cs_fe_retire_sample sample;
+	u16 pools[8] = {};
+	unsigned long flags;
+	u64 began, deadline, stable = 0;
+	u32 previous = 0;
+	unsigned int i;
+	int error = -EAGAIN;
+	bool tx_empty;
+
+	if (!ne->hw_active || ne->hw_cleanup_done)
+		return -EAGAIN;
+	/* Endpoint removal has fenced its producers and drained CPU readers.
+	 * Do not mistake an empty fabric for completion of an older frame still
+	 * waiting in the Linux TX DMA ring. Other live producers may resume after
+	 * this check; the retired endpoint cannot publish another descriptor.
+	 */
+	spin_lock_bh(&ne->txq.lock);
+	tx_empty = !ne->txq.stopping && !ne->txq.poll_stopping &&
+		   !ne->txq.fault && ne->txq.head == ne->txq.tail;
+	spin_unlock_bh(&ne->txq.lock);
+	if (!tx_empty)
+		return -EAGAIN;
+	for (i = 0; i < CS_NE_PORTS; i++)
+		if (ne->ports[i])
+			pools[i] = cs_ne_rx_pool_size[i];
+	hrtimer_setup_on_stack(&gate.timer, cs_ne_retire_timeout,
+			       CLOCK_MONOTONIC, HRTIMER_MODE_ABS_HARD);
+	if (hrtimer_resolution > NSEC_PER_USEC) {
+		destroy_hrtimer_on_stack(&gate.timer);
+		return -EAGAIN;
+	}
+	spin_lock_irqsave(&ne->ni_lock, flags);
+	gate.saved = ni_rd(ne, NI_RX_AGG_CONFIG);
+	began = ktime_get_ns();
+	deadline = min(end_us, div_u64(began, NSEC_PER_USEC) + 2000) * NSEC_PER_USEC;
+	if ((gate.saved & (NI_RX_PORT_CAL_DIS | NI_RX_FIFO_DIS | NI_RX_FIFO_SRST)) ||
+	    readl(ne->fe + FE_PE_CONFIG) != FE_PE_CONFIG_DEFAULT ||
+	    readl(ne->tm + TM_BM_CONFIG_0) ||
+	    (qm_rd(ne, QM_CONFIG_1) &
+	     (QM_MEM_CONFIG | QM_CPU_BANKS | QM_PAGING_SIZE)) != QM_CONFIG_1_LINUX ||
+	    began >= deadline)
+		goto unlock;
+	WRITE_ONCE(gate.active, true);
+	hrtimer_start(&gate.timer, ns_to_ktime(deadline), HRTIMER_MODE_ABS_HARD);
+	ni_wr(ne, NI_RX_AGG_CONFIG, gate.saved | NI_RX_PORT_CAL_DIS);
+	if (ni_rd(ne, NI_RX_AGG_CONFIG) != (gate.saved | NI_RX_PORT_CAL_DIS)) {
+		error = -EIO;
+		goto finish_locked;
+	}
+	spin_unlock_irqrestore(&ne->ni_lock, flags);
+	do {
+		u64 stamp;
+
+		sample.ni_fifo = ni_rd(ne, NI_RX_FIFO_STAT);
+		sample.pp_state = readl(ne->fe + FE_DBG_PP);
+		sample.pp_count = readl(ne->fe + FE_DBG_PP_CNTR);
+		sample.pe_debug = readl(ne->fe + FE_PE_DEBUG);
+		sample.qm_status = qm_rd(ne, QM_STATUS_0);
+		sample.tm_buffers = readl(ne->tm + TM_BM_STATUS_1);
+		sample.tm_global = readl(ne->tm + TM_BM_STATUS_2);
+		sample.tm_internal = readl(ne->tm + TM_BM_INT_STATUS_1);
+		for (i = 0; i < 4; i++) {
+			sample.cpu_free[i] = qm_rd(ne, QM_CPU_PATH_FREE_BUFFERS(i));
+			sample.cpu_total[i] = qm_rd(ne, QM_CPU_PATH_BUFFERS(i));
+		}
+		stamp = ktime_get_ns();
+		if (stamp >= deadline || !READ_ONCE(gate.active))
+			break;
+		if (cs_fe_retire_empty(&sample, pools)) {
+			if (!stable || previous != sample.pe_debug) {
+				stable = stamp;
+			} else if (stamp - stable >= 100 * NSEC_PER_USEC) {
+				error = 0;
+				break;
+			}
+		} else {
+			stable = 0;
+		}
+		previous = sample.pe_debug;
+		usleep_range(10, 20);
+	} while (ktime_get_ns() < deadline);
+	spin_lock_irqsave(&ne->ni_lock, flags);
+	/* Timeout restoration invalidates the observation, even if counters match. */
+	if (!gate.active || ktime_get_ns() >= deadline)
+		error = -EAGAIN;
+finish_locked:
+	if (gate.active)
+		cs_ne_retire_restore(&gate);
+	if (gate.restore_error)
+		error = gate.restore_error;
+unlock:
+	spin_unlock_irqrestore(&ne->ni_lock, flags);
+	hrtimer_cancel(&gate.timer);
+	destroy_hrtimer_on_stack(&gate.timer);
+	return error;
+}
+
+static int cs_ne_live_register(struct platform_device *pdev, struct cs_ne *ne)
+{
+	struct resource *res;
+	unsigned int extent;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "fe");
+	if (!res)
+		return -EINVAL;
+
+	extent = min_t(resource_size_t, resource_size(res), UINT_MAX);
+	ne->fe_live = cs7542_fe_live_create(ne->dev, ne->fe, extent,
+					    cs_ne_fe_retire_quiet, ne);
+	if (IS_ERR(ne->fe_live))
+		return PTR_ERR(ne->fe_live);
+
+	return devm_add_action_or_reset(ne->dev, cs_ne_live_release, ne);
+}
+#endif
 
 static int cs_ne_probe(struct platform_device *pdev)
 {
@@ -2460,6 +2836,12 @@ static int cs_ne_probe(struct platform_device *pdev)
 		return ret;
 	ports = ret;
 
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	ret = cs_ne_live_register(pdev, ne);
+	if (ret)
+		return ret;
+#endif
+
 	/*
 	 * ARM firmware must quiesce DMA before handoff, including SSP.
 	 * Drain leftover network queues before resetting the shared block.
@@ -2497,7 +2879,11 @@ static int cs_ne_probe(struct platform_device *pdev)
 	ret = cs752x_tm_init(dev, ne->tm);
 	if (ret)
 		return dev_err_probe(dev, ret, "TM init failed\n");
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	ret = cs7542_fe_live_init(ne->fe_live, cs752x_fe_init);
+#else
 	ret = cs752x_fe_init(dev, ne->fe);
+#endif
 	if (ret)
 		return dev_err_probe(dev, ret, "FE init failed\n");
 
@@ -2514,6 +2900,15 @@ static int cs_ne_probe(struct platform_device *pdev)
 	if (!nports)
 		return -ENODEV;
 
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	for (i = 0; i < CS_NE_PORTS; i++) {
+		if (!ne->ports[i])
+			continue;
+		ret = cs7542_fe_live_bind(ne->fe_live, ne->ports[i]->ndev, i);
+		if (ret)
+			return ret;
+	}
+#endif
 	/* Prepare all shared pools before any netdev can open. */
 	rtnl_lock();
 	for (i = 0; i < CS_NE_PORTS; i++) {
@@ -2527,6 +2922,9 @@ static int cs_ne_probe(struct platform_device *pdev)
 
 	/* Revoke hardware ownership before releasing any mappings. */
 	ne->hw_active = true;
+#ifdef CONFIG_CS7542_FE_LIVE_OWNER
+	cs7542_fe_live_activate(ne->fe_live);
+#endif
 	/* Probe cannot fail once DMA addresses have been published. */
 	spin_lock_bh(&ne->rx_lock);
 	ne->rx_stopping = false;
