@@ -1,0 +1,75 @@
+From 6ce69d7d4aa7a3df0e314ed7780a14a208cf4992 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 1 Dec 2026 05:01:21 +0300
+Subject: [PATCH] wifi: ath10k: add scoped Cortina native flowtable delegation
+
+Add Cortina flowtable callbacks for supported PCI station and AP
+interfaces. Delegate BIND and UNBIND to the forwarding-engine
+owner. Balance symbol references around each call.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -17,6 +17,12 @@
+ #include <linux/bitfield.h>
+ #include <linux/random.h>
+ 
++#if IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER)
++#include <linux/pci.h>
++#include <linux/cs7542_wfo_native.h>
++#include <net/flow_offload.h>
++#endif
++
+ #include "hif.h"
+ #include "core.h"
+ #include "debug.h"
+@@ -9520,7 +9526,47 @@ exit:
+ 	return ret;
+ }
+ 
++#if IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER)
++static int ath10k_native_setup_tc(struct ieee80211_hw *hw,
++				  struct ieee80211_vif *vif,
++				  struct net_device *dev,
++				  enum tc_setup_type type, void *data)
++{
++	typeof(cs7542_wfo_setup_tc) *setup;
++	struct flow_block_offload *block = data;
++	struct ath10k *ar = hw->priv;
++	enum cs7542_wfo_vif_kind kind;
++	int error = -EOPNOTSUPP;
++
++	setup = symbol_get(cs7542_wfo_setup_tc);
++	if (!setup)
++		return error;
++	if (type != TC_SETUP_FT || !block || !dev || !vif)
++		goto put;
++	/* Teardown of a retained binding needs no live PCI/vif identity. */
++	if (block->command == FLOW_BLOCK_UNBIND) {
++		error = setup(NULL, dev, 0, type, data);
++		goto put;
++	}
++	if (!ar->dev || !dev_is_pci(ar->dev) || vif->valid_links)
++		goto put;
++	if (vif->type == NL80211_IFTYPE_STATION)
++		kind = CS7542_WFO_STATION;
++	else if (vif->type == NL80211_IFTYPE_AP)
++		kind = CS7542_WFO_AP;
++	else
++		goto put;
++	error = setup(to_pci_dev(ar->dev), dev, kind, type, data);
++put:
++	symbol_put(cs7542_wfo_setup_tc);
++	return error;
++}
++#endif
++
+ static const struct ieee80211_ops ath10k_ops = {
++#if IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER)
++	.net_setup_tc			= ath10k_native_setup_tc,
++#endif
+ 	.tx				= ath10k_mac_op_tx,
+ 	.wake_tx_queue			= ath10k_mac_op_wake_tx_queue,
+ 	.start				= ath10k_start,
