@@ -27,8 +27,7 @@ define KernelPackage/vrx320-tc-ptm
 endef
 
 define KernelPackage/vrx320-tc-ptm/description
-  Lantiq VRX320 SmartPHY PTM (EFM/VDSL) TC datapath driver, including
-  G.993.5 vectoring error-sample support.
+  Lantiq VRX320 SmartPHY PTM (EFM/VDSL) TC datapath driver.
 endef
 
 define Build/InstallDev
