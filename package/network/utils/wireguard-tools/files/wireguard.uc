@@ -170,8 +170,9 @@ function port_number(v) {
 		return null;
 
 	for (let line in split(services, '\n')) {
-		let fields = split(trim(line), /\s+/);
-		if (length(fields) >= 2 && fields[0] == v && match(fields[1], /\/udp$/))
+		let fields = split(trim(replace(line, /#.*/, '')), /\s+/);
+		if (length(fields) >= 2 && match(fields[1], /^[0-9]+\/udp$/) &&
+		    (fields[0] == v || index(slice(fields, 2), v) >= 0))
 			return substr(fields[1], 0, index(fields[1], '/'));
 	}
 
