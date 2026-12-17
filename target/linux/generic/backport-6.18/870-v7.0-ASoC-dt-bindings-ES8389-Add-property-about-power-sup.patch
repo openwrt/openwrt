@@ -1,0 +1,45 @@
+From 163eb876a275e6139fcc81122c5d34fa521db25a Mon Sep 17 00:00:00 2001
+From: Zhang Yi <zhangyi@everest-semi.com>
+Date: Mon, 5 Jan 2026 17:15:44 +0800
+Subject: [PATCH] ASoC: dt-bindings: ES8389: Add property about power supply
+
+Add VDDA supply and VDDD supply
+
+Signed-off-by: Zhang Yi <zhangyi@everest-semi.com>
+Link: https://patch.msgid.link/20260105091548.4196-2-zhangyi@everest-semi.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ .../devicetree/bindings/sound/everest,es8389.yaml    | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/Documentation/devicetree/bindings/sound/everest,es8389.yaml
++++ b/Documentation/devicetree/bindings/sound/everest,es8389.yaml
+@@ -30,10 +30,20 @@ properties:
+   "#sound-dai-cells":
+     const: 0
+ 
++  vdda-supply:
++    description:
++      Analogue power supply.
++
++  vddd-supply:
++    description:
++      Interface power supply.
++
+ required:
+   - compatible
+   - reg
+   - "#sound-dai-cells"
++  - vddd-supply
++  - vdda-supply
+ 
+ additionalProperties: false
+ 
+@@ -46,5 +56,7 @@ examples:
+         compatible = "everest,es8389";
+         reg = <0x10>;
+         #sound-dai-cells = <0>;
++        vddd-supply = <&vdd3v3>;
++        vdda-supply = <&vdd3v3>;
+       };
+     };

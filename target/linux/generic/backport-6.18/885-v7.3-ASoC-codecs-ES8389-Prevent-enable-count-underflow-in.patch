@@ -1,10 +1,8 @@
-From ba777dfe469f250d54a103affc63eb4b18810628 Mon Sep 17 00:00:00 2001
+From c1e01ea35093777d59c12128d549ff5016c38cec Mon Sep 17 00:00:00 2001
 From: Zhang Yi <zhangyi@everest-semi.com>
 Date: Fri, 4 Sep 2026 18:41:41 +0800
 Subject: [PATCH] ASoC: codecs: ES8389: Prevent enable_count underflow in
  clk_core_disable
-
-commit c1e01ea35093777d59c12128d549ff5016c38cec upstream.
 
 To prevent enable_count underflow in clk_core_disable,
 I replaced the direct call to `es8389_set_bias_level(component, SND_SOC_BIAS_STANDBY);`

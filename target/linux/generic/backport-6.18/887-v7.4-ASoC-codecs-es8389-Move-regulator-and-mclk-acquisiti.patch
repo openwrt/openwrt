@@ -1,0 +1,88 @@
+From 5ef6e7ff52db85556ef1fcca393366dfdd6452f9 Mon Sep 17 00:00:00 2001
+From: Chancel Liu <chancel.liu@nxp.com>
+Date: Wed, 23 Sep 2026 15:13:01 +0900
+Subject: [PATCH] ASoC: codecs: es8389: Move regulator and mclk acquisition to
+ the i2c probe
+
+component->dev is the underlying i2c device whose devres is only
+released on physical device removal, not on ASoC card unbind. Getting
+the core regulator supplies and the mclk with devm_*(component->dev, ...)
+in the component probe therefore leaks those references on every card
+bind/unbind cycle.
+
+Move the devm_regulator_bulk_get() and devm_clk_get_optional() into the
+i2c probe so the resources are tied to the physical device lifetime.
+
+Signed-off-by: Chancel Liu <chancel.liu@nxp.com>
+Link: https://patch.msgid.link/20260923061305.4041197-18-chancel.liu@oss.nxp.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ sound/soc/codecs/es8389.c | 36 ++++++++++++++++++------------------
+ 1 file changed, 18 insertions(+), 18 deletions(-)
+
+--- a/sound/soc/codecs/es8389.c
++++ b/sound/soc/codecs/es8389.c
+@@ -1058,7 +1058,7 @@ disable_bypass:
+ 
+ static int es8389_probe(struct snd_soc_component *component)
+ {
+-	int ret, i;
++	int ret;
+ 	struct es8389_private *es8389 = snd_soc_component_get_drvdata(component);
+ 
+ 	ret = device_property_read_u8(component->dev, "everest,mclk-src", &es8389->mclk_src);
+@@ -1067,22 +1067,6 @@ static int es8389_probe(struct snd_soc_c
+ 		es8389->mclk_src = ES8389_MCLK_SOURCE;
+ 	}
+ 
+-	for (i = 0; i < ARRAY_SIZE(es8389_core_supplies); i++)
+-		es8389->core_supply[i].supply = es8389_core_supplies[i];
+-	ret = devm_regulator_bulk_get(component->dev, ARRAY_SIZE(es8389_core_supplies), es8389->core_supply);
+-	if (ret) {
+-		dev_err(component->dev, "Failed to request core supplies %d\n", ret);
+-		return ret;
+-	}
+-
+-	es8389->mclk = devm_clk_get_optional(component->dev, "mclk");
+-	if (IS_ERR(es8389->mclk))
+-		return dev_err_probe(component->dev, PTR_ERR(es8389->mclk),
+-			"ES8389 is unable to get mclk\n");
+-
+-	if (!es8389->mclk)
+-		dev_err(component->dev, "%s, assuming static mclk\n", __func__);
+-
+ 	ret = clk_prepare_enable(es8389->mclk);
+ 	if (ret) {
+ 		dev_err(component->dev, "%s, unable to enable mclk\n", __func__);
+@@ -1170,7 +1154,7 @@ static void es8389_i2c_shutdown(struct i
+ static int es8389_i2c_probe(struct i2c_client *i2c_client)
+ {
+ 	struct es8389_private *es8389;
+-	int ret;
++	int ret, i;
+ 
+ 	es8389 = devm_kzalloc(&i2c_client->dev, sizeof(*es8389), GFP_KERNEL);
+ 	if (es8389 == NULL)
+@@ -1182,6 +1166,22 @@ static int es8389_i2c_probe(struct i2c_c
+ 		return dev_err_probe(&i2c_client->dev, PTR_ERR(es8389->regmap),
+ 			"regmap_init() failed\n");
+ 
++	for (i = 0; i < ARRAY_SIZE(es8389_core_supplies); i++)
++		es8389->core_supply[i].supply = es8389_core_supplies[i];
++	ret = devm_regulator_bulk_get(&i2c_client->dev, ARRAY_SIZE(es8389_core_supplies),
++				      es8389->core_supply);
++	if (ret)
++		return dev_err_probe(&i2c_client->dev, ret,
++				     "Failed to request core supplies\n");
++
++	es8389->mclk = devm_clk_get_optional(&i2c_client->dev, "mclk");
++	if (IS_ERR(es8389->mclk))
++		return dev_err_probe(&i2c_client->dev, PTR_ERR(es8389->mclk),
++				     "ES8389 is unable to get mclk\n");
++
++	if (!es8389->mclk)
++		dev_err(&i2c_client->dev, "%s, assuming static mclk\n", __func__);
++
+ 	ret =  devm_snd_soc_register_component(&i2c_client->dev,
+ 			&soc_codec_dev_es8389,
+ 			&es8389_dai,
