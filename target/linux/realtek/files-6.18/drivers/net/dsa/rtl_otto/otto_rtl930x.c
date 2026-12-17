@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
-#include <linux/bitfield.h>
 #include <linux/etherdevice.h>
 #include <linux/inetdevice.h>
 #include <linux/regmap.h>
 
 #include "otto_lag.h"
+#include "otto_led.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_pie.h"
@@ -34,8 +34,6 @@
 #define RTL930X_ISR_GLB				(0xC658)
 #define RTL930X_ISR_PORT_LINK_STS_CHG		(0xC660)
 
-#define RTL930X_LED_GLB_CTRL			(0xCC00)
-
 #define RTL930X_RMA_BPDU_CTRL			(0x9E7C)
 
 #define RTL930X_RMA_PTP_CTRL			(0x9E88)
@@ -44,31 +42,6 @@
 
 #define RTL930X_RMA_EAPOL_CTRL			(0x9F08)
 #define RTL930X_SPCL_TRAP_PORT_CTRL		(0xA1A0)
-
-/* Port LED Control */
-#define RTL930X_LED_PORT_NUM_CTRL(p)		(0xCC04 + (((p >> 4) << 2)))
-#define RTL930X_LED_SET0_0_CTRL			(0xCC28)
-#define RTL930X_LED_PORT_COPR_SET_SEL_CTRL(p)	(0xCC2C + (((p >> 4) << 2)))
-#define RTL930X_LED_PORT_FIB_SET_SEL_CTRL(p)	(0xCC34 + (((p >> 4) << 2)))
-#define RTL930X_LED_PORT_COPR_MASK_CTRL		(0xCC3C)
-#define RTL930X_LED_PORT_FIB_MASK_CTRL		(0xCC40)
-#define RTL930X_LED_PORT_COMBO_MASK_CTRL	(0xCC44)
-
-#define RTL930X_LED_GLB_ACTIVE_LOW				BIT(22)
-#define RTL930X_LED_CLK_SEL_MASK				GENMASK(17, 16)
-#define RTL930X_LED_CLK_SEL_800NS				0
-#define RTL930X_LED_CLK_SEL_400NS				1
-#define RTL930X_LED_CLK_SEL_200NS				2
-#define RTL930X_LED_CLK_SEL_100NS				3
-
-#define RTL930X_LED_SETX_0_CTRL(x) (RTL930X_LED_SET0_0_CTRL - (x * 8))
-#define RTL930X_LED_SETX_1_CTRL(x) (RTL930X_LED_SETX_0_CTRL(x) - 4)
-
-/* get register for given set and led in the set */
-#define RTL930X_LED_SETX_LEDY(x, y) (RTL930X_LED_SETX_0_CTRL(x) - 4 * (y / 2))
-
-/* get shift for given led in any set */
-#define RTL930X_LED_SET_LEDX_SHIFT(x) (16 * (x % 2))
 
 static void rtldsa_930x_print_matrix(struct otto_dsa_priv *priv)
 {
@@ -234,161 +207,6 @@ void rtl9300_dump_debug(struct otto_dsa_priv *priv)
 		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_DABLK_CTRL));
 }
 
-static void rtldsa_930x_led_get_forced(const struct device_node *node,
-				       const u8 leds_in_set[4],
-				       u8 forced_leds_per_port[RTL930X_CPU_PORT])
-{
-	DECLARE_BITMAP(mask, RTL930X_CPU_PORT);
-	unsigned int port;
-	char set_str[36];
-	u32 pm;
-
-	for (u8 set = 0; set < 4; set++) {
-		snprintf(set_str, sizeof(set_str), "realtek,led-set%d-force-port-mask", set);
-		if (of_property_read_u32(node, set_str, &pm))
-			continue;
-
-		bitmap_from_arr32(mask, &pm, RTL930X_CPU_PORT);
-
-		for_each_set_bit(port, mask, RTL930X_CPU_PORT)
-			forced_leds_per_port[port] = leds_in_set[set];
-	}
-}
-
-static void rtl930x_led_init(struct otto_dsa_priv *priv)
-{
-	u8 forced_leds_per_port[RTL930X_CPU_PORT] = {};
-	struct device_node *node;
-	struct device *dev = priv->dev;
-	u8 leds_in_set[4] = {};
-	u32 led_mode = 1;
-	u32 clk_freq;
-	u32 pm = 0;
-	int ret;
-
-	node = of_find_compatible_node(NULL, NULL, "realtek,rtl9300-leds");
-	if (!node) {
-		dev_dbg(dev, "No compatible LED node found\n");
-		return;
-	}
-
-	ret = of_property_read_u32(node, "clock-frequency", &clk_freq);
-	if (!ret) {
-		u8 clk_sel;
-
-		switch (clk_freq) {
-		case 10000000:
-			clk_sel = RTL930X_LED_CLK_SEL_100NS;
-			break;
-		case 5000000:
-			clk_sel = RTL930X_LED_CLK_SEL_200NS;
-			break;
-		case 1250000:
-			clk_sel = RTL930X_LED_CLK_SEL_800NS;
-			break;
-		default:
-			dev_warn(dev, "invalid LED clock frequency, falling back to default\n");
-			fallthrough;
-		case 2500000:
-			clk_sel = RTL930X_LED_CLK_SEL_400NS;
-			break;
-		}
-
-		regmap_write_bits(priv->map, RTL930X_LED_GLB_CTRL, RTL930X_LED_CLK_SEL_MASK,
-				  FIELD_PREP(RTL930X_LED_CLK_SEL_MASK, clk_sel));
-	}
-
-	for (int set = 0; set < 4; set++) {
-		char set_name[16] = {0};
-		u32 set_config[4];
-		int leds_in_this_set = 0;
-
-		/* Reset LED set configuration */
-		regmap_write(priv->map, RTL930X_LED_SETX_0_CTRL(set), 0);
-		regmap_write(priv->map, RTL930X_LED_SETX_1_CTRL(set), 0);
-
-		/* Each LED set has (up to) 4 LEDs, and each LED is configured
-		 * with 16 bits. So each 32 bit register holds configuration for
-		 * 2 LEDs. Therefore, each set requires 2 registers for
-		 * configuring all 4 LEDs.
-		 */
-		snprintf(set_name, sizeof(set_name), "led_set%d", set);
-		leds_in_this_set = of_property_count_u32_elems(node, set_name);
-
-		if (leds_in_this_set <= 0 || leds_in_this_set > ARRAY_SIZE(set_config)) {
-			if (leds_in_this_set != -EINVAL) {
-				dev_err(dev, "%s invalid, skipping this set, leds_in_this_set=%d, should be (0, %d]\n",
-					set_name, leds_in_this_set, ARRAY_SIZE(set_config));
-			}
-
-			continue;
-		}
-
-		dev_info(dev, "%s has %d LEDs configured\n", set_name, leds_in_this_set);
-		leds_in_set[set] = leds_in_this_set;
-
-		if (of_property_read_u32_array(node, set_name, set_config, leds_in_this_set))
-			break;
-
-		/* Write configuration for selected LEDs */
-		for (int i = 0, led = leds_in_this_set - 1; led >= 0; led--, i++) {
-			regmap_write_bits(priv->map, RTL930X_LED_SETX_LEDY(set, led),
-					  GENMASK(15, 0) << RTL930X_LED_SET_LEDX_SHIFT(led),
-					  (0xffff & set_config[i]) << RTL930X_LED_SET_LEDX_SHIFT(led));
-		}
-	}
-
-	rtldsa_930x_led_get_forced(node, leds_in_set, forced_leds_per_port);
-
-	for (int i = 0; i < priv->r->cpu_port; i++) {
-		int pos = (i << 1) % 32;
-		u32 set;
-
-		regmap_write_bits(priv->map, RTL930X_LED_PORT_FIB_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, 0);
-		regmap_write_bits(priv->map, RTL930X_LED_PORT_COPR_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, 0);
-
-		if (!priv->ports[i].phy && !priv->ports[i].has_pcs && !(forced_leds_per_port[i]))
-			continue;
-
-		if (forced_leds_per_port[i] > 0)
-			priv->ports[i].leds_on_this_port = forced_leds_per_port[i];
-
-		/* 0x0 = 1 led, 0x1 = 2 leds, 0x2 = 3 leds, 0x3 = 4 leds per port */
-		regmap_write_bits(priv->map, RTL930X_LED_PORT_NUM_CTRL(i), GENMASK(1, 0) << pos,
-				  (((u32)priv->ports[i].leds_on_this_port - 1) & 0x3) << pos);
-
-		pm |= BIT(i);
-
-		set = priv->ports[i].led_set;
-		regmap_write_bits(priv->map, RTL930X_LED_PORT_COPR_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, (set & 0x3) << pos);
-		regmap_write_bits(priv->map, RTL930X_LED_PORT_FIB_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, (set & 0x3) << pos);
-	}
-
-	/* Set LED mode */
-	of_property_read_u32(node, "realtek,led-mode", &led_mode);
-	regmap_write_bits(priv->map, RTL930X_LED_GLB_CTRL, GENMASK(1, 0), led_mode & 0x3);
-
-	/* Set LED active state */
-	if (of_property_read_bool(node, "active-low"))
-		regmap_write_bits(priv->map, RTL930X_LED_GLB_CTRL, RTL930X_LED_GLB_ACTIVE_LOW, 0);
-	else
-		regmap_write_bits(priv->map, RTL930X_LED_GLB_CTRL, RTL930X_LED_GLB_ACTIVE_LOW,
-				  RTL930X_LED_GLB_ACTIVE_LOW);
-
-	/* Set port type masks */
-	regmap_write(priv->map, RTL930X_LED_PORT_COPR_MASK_CTRL, pm);
-	regmap_write(priv->map, RTL930X_LED_PORT_FIB_MASK_CTRL, pm);
-	regmap_write(priv->map, RTL930X_LED_PORT_COMBO_MASK_CTRL, pm);
-
-	for (int i = 0; i < 24; i++)
-		dev_dbg(dev, "%08x: %08x\n", 0xbb00cc00 + i * 4,
-			rtl930x_read_debug_reg(priv, 0xcc00 + i * 4));
-}
-
 const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_93xx_phylink_ops,
@@ -439,6 +257,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 			    MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
 	.mac_max_len_reg = otto_mac_930x_max_len_reg,
 	.max_frame = RTL930X_MAX_FRAME,
+	.led = &otto_led_930x_cfg,
 	.mirror = &otto_mirror_930x_cfg,
 	.pie = &otto_pie_930x_cfg,
 	.qos = &otto_qos_930x_cfg,
@@ -459,7 +278,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.l2_hash_seed = otto_l2_930x_hash_seed,
 	.l2_hash_key = otto_l2_930x_hash_key,
 	.l2_learning_setup = otto_l2_930x_learning_setup,
-	.led_init = rtl930x_led_init,
 	.l2_enable_bcast_flood = otto_l2_930x_enable_bcast_flood,
 	.l2_enable_flood = otto_l2_930x_enable_flood,
 	.l2_enable_learning = otto_l2_930x_enable_learning,

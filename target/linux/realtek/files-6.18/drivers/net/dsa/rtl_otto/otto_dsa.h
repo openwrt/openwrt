@@ -20,6 +20,7 @@
 
 #include "otto_l2.h"
 #include "otto_lag.h"
+#include "otto_led.h"
 #include "otto_mac.h"
 #include "otto_mirror.h"
 #include "otto_pie.h"
@@ -158,8 +159,7 @@ struct otto_dsa_port {
 	bool eee_tx_lpi;
 	bool has_pcs;
 	bool inband;
-	int led_set;
-	int leds_on_this_port;
+	struct otto_led_port led;
 	struct otto_stats_counter_state counters;
 	const struct dsa_port *dp;
 };
@@ -461,6 +461,7 @@ struct otto_dsa_cfg {
 	 * register.
 	 */
 	int max_frame;
+	const struct otto_led_cfg *led;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
@@ -493,7 +494,6 @@ struct otto_dsa_cfg {
 	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);
-	void (*led_init)(struct otto_dsa_priv *priv);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
@@ -548,6 +548,7 @@ struct otto_dsa_priv {
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
+	const struct otto_led_cfg *led;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;

@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#ifndef _OTTO_LED_H
+#define _OTTO_LED_H
+
+#include <linux/types.h>
+
+struct device_node;
+struct otto_dsa_priv;
+
+struct otto_led_cfg {
+	u32 active_low;
+	u8 clk_shift;
+	u32 copr_sel;
+	u8 debug_regs;
+	u32 fib_sel;
+	u32 glb_ctrl;
+	u32 port_num;
+	u32 set_ctrl;
+	bool validate_mode;
+	bool wide_mask;
+
+	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
+};
+
+extern const struct otto_led_cfg otto_led_930x_cfg;
+extern const struct otto_led_cfg otto_led_931x_cfg;
+
+struct otto_led_port {
+	u32 set;
+	int count;
+};
+
+struct device_node *otto_led_find_node(struct otto_dsa_priv *priv);
+int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
+			const struct device_node *dn, unsigned int port);
+void otto_led_init(struct otto_dsa_priv *priv);
+
+#endif /* _OTTO_LED_H */

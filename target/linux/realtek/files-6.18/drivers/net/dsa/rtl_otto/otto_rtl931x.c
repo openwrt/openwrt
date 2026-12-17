@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
-#include <linux/bitfield.h>
 #include <linux/etherdevice.h>
 #include <linux/regmap.h>
 
 #include "otto_lag.h"
+#include "otto_led.h"
 #include "otto_l2.h"
 #include "otto_pie.h"
 #include "otto_qos.h"
@@ -39,31 +39,6 @@
 
 #define RTL931X_RMA_EAPOL_CTRL			(0x8930)
 #define RTL931X_TRAP_ARP_GRAT_PORT_ACT		(0x8C04)
-
-#define RTL931X_LED_PORT_NUM_CTRL(p)		(0x0604 + (((p >> 4) << 2)))
-#define RTL931X_LED_SET0_0_CTRL			(0x0630)
-#define RTL931X_LED_PORT_COPR_SET_SEL_CTRL(p)	(0x0634 + (((p >> 4) << 2)))
-#define RTL931X_LED_PORT_FIB_SET_SEL_CTRL(p)	(0x0644 + (((p >> 4) << 2)))
-#define RTL931X_LED_PORT_COPR_MASK_CTRL		(0x0654)
-#define RTL931X_LED_PORT_FIB_MASK_CTRL		(0x065c)
-#define RTL931X_LED_PORT_COMBO_MASK_CTRL	(0x0664)
-
-#define RTL931X_LED_GLB_ACTIVE_LOW BIT(21)
-
-#define RTL931X_LED_SETX_0_CTRL(x) (RTL931X_LED_SET0_0_CTRL - (x * 8))
-#define RTL931X_LED_SETX_1_CTRL(x) (RTL931X_LED_SETX_0_CTRL(x) - 4)
-
-/* get register for given set and led in the set */
-#define RTL931X_LED_SETX_LEDY(x, y) (RTL931X_LED_SETX_0_CTRL(x) - 4 * (y / 2))
-
-/* get shift for given led in any set */
-#define RTL931X_LED_SET_LEDX_SHIFT(x) (16 * (x % 2))
-
-#define RTL931X_LED_CLK_SEL_MASK				GENMASK(16, 15)
-#define RTL931X_LED_CLK_SEL_800NS				0
-#define RTL931X_LED_CLK_SEL_400NS				1
-#define RTL931X_LED_CLK_SEL_200NS				2
-#define RTL931X_LED_CLK_SEL_100NS				3
 
 static void rtldsa_931x_print_matrix(struct otto_dsa_priv *priv)
 {
@@ -193,181 +168,6 @@ static void rtl931x_traffic_disable(struct otto_dsa_priv *priv, int source, int 
 	otto_table_release(tbl);
 }
 
-static void rtldsa_931x_led_get_forced(const struct device_node *node,
-				       const u8 leds_in_set[4],
-				       u8 forced_leds_per_port[RTL931X_CPU_PORT])
-{
-	DECLARE_BITMAP(mask, RTL931X_CPU_PORT);
-	unsigned int port;
-	char set_str[36];
-	u64 pm;
-
-	for (u8 set = 0; set < 4; set++) {
-		snprintf(set_str, sizeof(set_str), "realtek,led-set%d-force-port-mask", set);
-		if (of_property_read_u64(node, set_str, &pm))
-			continue;
-
-		bitmap_from_arr64(mask, &pm, RTL931X_CPU_PORT);
-
-		for_each_set_bit(port, mask, RTL931X_CPU_PORT)
-			forced_leds_per_port[port] = leds_in_set[set];
-	}
-}
-
-static u32 rtl931x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
-{
-	u32 val;
-
-	if (regmap_read(priv->map, reg, &val))
-		return 0;
-	return val;
-}
-
-static void rtldsa_931x_led_init(struct otto_dsa_priv *priv)
-{
-	u8 forced_leds_per_port[RTL931X_CPU_PORT] = {};
-	u64 pm_copper = 0, pm_fiber = 0;
-	struct device *dev = priv->dev;
-	struct device_node *node;
-	u8 leds_in_set[4] = {};
-	u32 led_mode = 1;
-	u32 clk_freq;
-	int ret;
-
-	node = of_find_compatible_node(NULL, NULL, "realtek,rtl9300-leds");
-	if (!node) {
-		dev_dbg(dev, "No compatible LED node found\n");
-		return;
-	}
-
-	ret = of_property_read_u32(node, "clock-frequency", &clk_freq);
-	if (!ret) {
-		u8 clk_sel;
-
-		switch (clk_freq) {
-		case 10000000:
-			clk_sel = RTL931X_LED_CLK_SEL_100NS;
-			break;
-		case 5000000:
-			clk_sel = RTL931X_LED_CLK_SEL_200NS;
-			break;
-		case 1250000:
-			clk_sel = RTL931X_LED_CLK_SEL_800NS;
-			break;
-		default:
-			dev_warn(dev, "invalid LED clock frequency, falling back to default\n");
-			fallthrough;
-		case 2500000:
-			clk_sel = RTL931X_LED_CLK_SEL_400NS;
-			break;
-		}
-
-		regmap_write_bits(priv->map, RTL931X_LED_GLB_CTRL, RTL931X_LED_CLK_SEL_MASK,
-				  FIELD_PREP(RTL931X_LED_CLK_SEL_MASK, clk_sel));
-	}
-
-	for (int set = 0; set < 4; set++) {
-		char set_name[16] = {0};
-		u32 set_config[4];
-		int leds_in_this_set = 0;
-
-		/* Reset LED set configuration */
-		regmap_write(priv->map, RTL931X_LED_SETX_0_CTRL(set), 0);
-		regmap_write(priv->map, RTL931X_LED_SETX_1_CTRL(set), 0);
-
-		/* Each LED set has (up to) 4 LEDs, and each LED is configured
-		 * with 16 bits. So each 32 bit register holds configuration for
-		 * 2 LEDs. Therefore, each set requires 2 registers for
-		 * configuring all 4 LEDs.
-		 */
-		snprintf(set_name, sizeof(set_name), "led_set%d", set);
-		leds_in_this_set = of_property_count_u32_elems(node, set_name);
-
-		if (leds_in_this_set <= 0 || leds_in_this_set > ARRAY_SIZE(set_config)) {
-			if (leds_in_this_set != -EINVAL) {
-				dev_err(dev, "%s invalid, skipping this set, leds_in_this_set=%d, should be (0, %d]\n",
-					set_name, leds_in_this_set, ARRAY_SIZE(set_config));
-			}
-
-			continue;
-		}
-
-		dev_info(dev, "%s has %d LEDs configured\n", set_name, leds_in_this_set);
-		leds_in_set[set] = leds_in_this_set;
-
-		if (of_property_read_u32_array(node, set_name, set_config, leds_in_this_set))
-			break;
-
-		/* Write configuration for selected LEDs */
-		for (int i = 0, led = leds_in_this_set - 1; led >= 0; led--, i++) {
-			regmap_write_bits(priv->map, RTL931X_LED_SETX_LEDY(set, led),
-					  GENMASK(15, 0) << RTL931X_LED_SET_LEDX_SHIFT(led),
-					  (0xffff & set_config[i]) << RTL931X_LED_SET_LEDX_SHIFT(led));
-		}
-	}
-
-	rtldsa_931x_led_get_forced(node, leds_in_set, forced_leds_per_port);
-
-	for (int i = 0; i < priv->r->cpu_port; i++) {
-		int pos = (i << 1) % 32;
-		u32 set;
-
-		regmap_write_bits(priv->map, RTL931X_LED_PORT_FIB_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, 0);
-		regmap_write_bits(priv->map, RTL931X_LED_PORT_COPR_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, 0);
-
-		/* Skip port if not present (auto-detect) or not in forced mask */
-		if (!priv->ports[i].phy && !priv->ports[i].has_pcs && !(forced_leds_per_port[i]))
-			continue;
-
-		if (forced_leds_per_port[i] > 0)
-			priv->ports[i].leds_on_this_port = forced_leds_per_port[i];
-
-		/* 0x0 = 1 led, 0x1 = 2 leds, 0x2 = 3 leds, 0x3 = 4 leds per port */
-		regmap_write_bits(priv->map, RTL931X_LED_PORT_NUM_CTRL(i), GENMASK(1, 0) << pos,
-				  (((u32)priv->ports[i].leds_on_this_port - 1) & 0x3) << pos);
-
-		if (priv->ports[i].phy)
-			pm_copper |= BIT_ULL(i);
-		else
-			pm_fiber |= BIT_ULL(i);
-
-		set = priv->ports[i].led_set;
-		regmap_write_bits(priv->map, RTL931X_LED_PORT_COPR_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, (set & 0x3) << pos);
-		regmap_write_bits(priv->map, RTL931X_LED_PORT_FIB_SET_SEL_CTRL(i),
-				  GENMASK(1, 0) << pos, (set & 0x3) << pos);
-	}
-
-	/* LED interface: 1 = serial (default), 2 = single-colour scan, 3 = bi-colour scan */
-	of_property_read_u32(node, "realtek,led-mode", &led_mode);
-	if (led_mode < 1 || led_mode > 3) {
-		dev_warn(dev, "invalid realtek,led-mode %u, using serial\n", led_mode);
-		led_mode = 1;
-	}
-	regmap_write_bits(priv->map, RTL931X_LED_GLB_CTRL, GENMASK(1, 0), led_mode);
-
-	if (of_property_read_bool(node, "active-low"))
-		regmap_write_bits(priv->map, RTL931X_LED_GLB_CTRL, RTL931X_LED_GLB_ACTIVE_LOW, 0);
-	else
-		regmap_write_bits(priv->map, RTL931X_LED_GLB_CTRL, RTL931X_LED_GLB_ACTIVE_LOW,
-				  RTL931X_LED_GLB_ACTIVE_LOW);
-
-	regmap_write(priv->map, RTL931X_LED_PORT_COPR_MASK_CTRL, lower_32_bits(pm_copper));
-	regmap_write(priv->map, RTL931X_LED_PORT_COPR_MASK_CTRL + 4, upper_32_bits(pm_copper));
-	regmap_write(priv->map, RTL931X_LED_PORT_FIB_MASK_CTRL, lower_32_bits(pm_fiber));
-	regmap_write(priv->map, RTL931X_LED_PORT_FIB_MASK_CTRL + 4, upper_32_bits(pm_fiber));
-	regmap_write(priv->map, RTL931X_LED_PORT_COMBO_MASK_CTRL,
-		     lower_32_bits(pm_copper | pm_fiber));
-	regmap_write(priv->map, RTL931X_LED_PORT_COMBO_MASK_CTRL + 4,
-		     upper_32_bits(pm_copper | pm_fiber));
-
-	for (int i = 0; i < 32; i++)
-		dev_dbg(dev, "%08x: %08x\n", 0xbb000600 + i * 4,
-			 rtl931x_read_debug_reg(priv, 0x0600 + i * 4));
-}
-
 const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_93xx_phylink_ops,
@@ -416,6 +216,7 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 			    MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
 	.mac_max_len_reg = otto_mac_931x_max_len_reg,
 	.max_frame = RTL931X_MAX_FRAME,
+	.led = &otto_led_931x_cfg,
 	.mirror = &otto_mirror_931x_cfg,
 	.pie = &otto_pie_931x_cfg,
 	.qos = &otto_qos_931x_cfg,
@@ -435,7 +236,6 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.l2_hash_key = otto_l2_931x_hash_key,
 	.l2_hash_seed = otto_l2_931x_hash_seed,
 	.l2_learning_setup = otto_l2_931x_learning_setup,
-	.led_init = rtldsa_931x_led_init,
 	.l2_enable_bcast_flood = otto_l2_931x_enable_bcast_flood,
 	.l2_enable_flood = otto_l2_931x_enable_flood,
 	.l2_enable_learning = otto_l2_931x_enable_learning,

@@ -25,6 +25,7 @@
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_lag.h"
+#include "otto_led.h"
 #include "otto_mac.h"
 #include "otto_mirror.h"
 #include "otto_dsa.h"
@@ -241,7 +242,7 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	if (err)
 		return err;
 
-	priv->r->led_init(priv);
+	otto_led_init(priv);
 
 	otto_qos_setup(ds);
 
@@ -858,7 +859,7 @@ static int otto_dsa_ports_probe(struct otto_dsa_priv *priv)
 	struct device_node *ports __free(device_node) =
 		of_get_child_by_name(priv->dev->of_node, "ethernet-ports");
 	struct device_node *led_node __free(device_node) =
-		of_find_compatible_node(NULL, NULL, "realtek,rtl9300-leds");
+		otto_led_find_node(priv);
 	struct device_node *phy_node;
 	u32 pn;
 
@@ -869,8 +870,7 @@ static int otto_dsa_ports_probe(struct otto_dsa_priv *priv)
 
 	for_each_available_child_of_node_scoped(ports, dn) {
 		const char *managed;
-		u32 led_set;
-		char led_set_str[16] = {0};
+		int err;
 
 		if (of_property_read_u32(dn, "reg", &pn))
 			continue;
@@ -890,18 +890,9 @@ static int otto_dsa_ports_probe(struct otto_dsa_priv *priv)
 			continue;
 		}
 
-		priv->ports[pn].leds_on_this_port = 0;
-		if (led_node) {
-			if (of_property_read_u32(dn, "led-set", &led_set))
-				led_set = 0;
-			priv->ports[pn].led_set = led_set;
-			sprintf(led_set_str, "led_set%d", led_set);
-			priv->ports[pn].leds_on_this_port = of_property_count_u32_elems(led_node, led_set_str);
-			if (priv->ports[pn].leds_on_this_port > 4) {
-				dev_err(priv->dev, "led_set %d for port %d configuration is invalid\n", led_set, pn);
-				return -ENODEV;
-			}
-		}
+		err = otto_led_port_probe(priv, led_node, dn, pn);
+		if (err)
+			return err;
 
 		/* In-band status as phylink reads it */
 		if (!of_property_read_string(dn, "managed", &managed) &&
@@ -943,6 +934,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->r = r;
+	priv->led = r->led;
 	priv->mirror = r->mirror;
 	priv->pie = r->pie;
 	priv->qos = r->qos;
