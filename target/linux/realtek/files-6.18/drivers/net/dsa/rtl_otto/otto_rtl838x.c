@@ -7,6 +7,7 @@
 #include <net/nexthop.h>
 
 #include "otto_lag.h"
+#include "otto_led.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_pie.h"
@@ -155,6 +156,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.l2_write_entry_using_hash = otto_l2_838x_write_entry_using_hash,
 	.l2_write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
 	.mac = &otto_mac_838x_cfg,
+	.led = &otto_led_838x_cfg,
 	.mirror = &otto_mirror_838x_cfg,
 	.pie = &otto_pie_838x_cfg,
 	.qos = &otto_qos_838x_cfg,

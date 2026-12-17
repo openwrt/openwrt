@@ -9,6 +9,7 @@ struct device_node;
 struct otto_dsa_priv;
 
 struct otto_led_cfg {
+	const char *compatible;
 	u32 active_low;
 	u8 clk_shift;
 	u32 copr_sel;
@@ -17,12 +18,15 @@ struct otto_led_cfg {
 	u32 glb_ctrl;
 	u32 port_num;
 	u32 set_ctrl;
+	bool per_port_sets;
 	bool validate_mode;
 	bool wide_mask;
 
+	void (*init)(struct otto_dsa_priv *priv, const struct device_node *node);
 	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
 };
 
+extern const struct otto_led_cfg otto_led_838x_cfg;
 extern const struct otto_led_cfg otto_led_930x_cfg;
 extern const struct otto_led_cfg otto_led_931x_cfg;
 
