@@ -270,6 +270,7 @@ create_backup_archive() {
 	local conf_tar="$1"
 	local disabled
 	local err
+	local file mode
 
 	[ "$(rootfs_type)" = "tmpfs" ] && {
 		echo "Cannot save config while running from ramdisk." >&2
@@ -296,6 +297,17 @@ create_backup_archive() {
 			done
 			disabled="$disabled\nexit 0"
 			tar_print_member "/etc/uci-defaults/10_disable_services" "$(echo -e $disabled)" "$(date -r /etc/rc.d "+%s")" || ret=1
+		fi
+
+		# base state of the user db files, for three-way merge at restore
+		if [ $ret -eq 0 ] && [ -d /rom/etc ]; then
+			for file in passwd group shadow; do
+				mode=644
+				[ "$file" = shadow ] && mode=600
+				tar_print_member "tmp/.base.$file" \
+					"$(cat /rom/etc/$file 2>/dev/null)" \
+					"$(date -r /rom/etc/$file "+%s")" "$mode" || ret=1
+			done
 		fi
 
 		# Part of archive with installed packages info
