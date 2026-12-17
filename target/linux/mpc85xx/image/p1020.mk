@@ -1,3 +1,28 @@
+DEVICE_VARS += CISCO_LOADER_LOADADDR
+
+define Build/cisco-smp-loader-compile
+	rm -rf $@.cisco-smp-loader
+	$(CP) cisco-smp-loader $@.cisco-smp-loader
+	$(MAKE) -C $@.cisco-smp-loader \
+		CROSS_COMPILE="$(TARGET_CROSS)" \
+		LOADER_LOADADDR="$(CISCO_LOADER_LOADADDR)" \
+		WRAPPER_ENTRY="$(KERNEL_LOADADDR)"
+	cp "$@.cisco-smp-loader/out/cisco-smp-loader.bin" "$@"
+	rm -rf $@.cisco-smp-loader
+endef
+
+define Build/cisco-smp-loader
+	cat $(KDIR)/loader-$(1) "$@" > "$@.new"
+	mv "$@.new" "$@"
+endef
+
+define Build/cisco-ap3g2-image
+	$(STAGING_DIR_HOST)/bin/mkciscoimage \
+		-i "$@" -o "$@.new" -t $(1) \
+		-e $(CISCO_LOADER_LOADADDR) -l $(CISCO_LOADER_LOADADDR)
+	mv "$@.new" "$@"
+endef
+
 define Build/MultiImage
         rm -rf $@.fakerd $@.new
 
@@ -62,6 +87,31 @@ define Device/aerohive_hiveap-330
 
 endef
 TARGET_DEVICES += aerohive_hiveap-330
+
+define Device/cisco_air-cap3702i
+  DEVICE_VENDOR := Cisco
+  DEVICE_MODEL := Aironet 3702i
+  DEVICE_ALT0_VENDOR := Cisco
+  DEVICE_ALT0_MODEL := AIR-CAP3702I
+  DEVICE_ALT1_VENDOR := Cisco
+  DEVICE_ALT1_MODEL := AIR-SAP3702I
+  DEVICE_DTS := cisco-air-cap3702i
+  DEVICE_PACKAGES := kmod-p1023-fman-im fman-ucode-p1023 kmod-phy-marvell \
+	kmod-mwlwifi mwlwifi-firmware-88w8864 \
+	kmod-mwl8k mwl8k-firmware \
+	kmod-eeprom-at24
+  BLOCKSIZE := 128k
+  KERNEL_NAME := simpleImage.cisco-air-cap3702i
+  KERNEL_ENTRY := 0x03000000
+  KERNEL_LOADADDR := 0x03000000
+  CISCO_LOADER_LOADADDR := 0x02ffe000
+  COMPILE := loader-$(1)
+  COMPILE/loader-$(1) := cisco-smp-loader-compile
+  KERNEL := kernel-bin | cisco-smp-loader $(1) | cisco-ap3g2-image raw
+  KERNEL_INITRAMFS := kernel-bin | cisco-smp-loader $(1) | cisco-ap3g2-image raw
+  IMAGES :=
+endef
+TARGET_DEVICES += cisco_air-cap3702i
 
 define Device/enterasys_ws-ap3710i
   DEVICE_VENDOR := Enterasys

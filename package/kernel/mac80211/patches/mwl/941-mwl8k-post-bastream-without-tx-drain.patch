@@ -1,0 +1,71 @@
+From 657c374cfc8cba13f0c0a9145be3c95675e63cec Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Mon, 30 Nov 2026 17:38:45 -0800
+Subject: [PATCH] mwl8k: post MWL8K_CMD_BASTREAM without draining data TX rings
+
+Normally mwl8k_post_cmd() calls mwl8k_fw_lock(), which stops mac80211
+TX queues and waits up to 15 seconds in mwl8k_tx_wait_empty() for all
+data TX rings to drain before issuing a firmware command.
+
+When setting up or tearing down an AP TX BlockAck stream under active
+traffic, waiting for TX rings to drain causes a 15-second stall and
+deadlocks BA session establishment on 88W8764 hardware.
+
+For MWL8K_CMD_BASTREAM, serialize firmware access directly under
+priv->fw_mutex without stopping queues or draining data TX rings, while
+preserving priv->fw_mutex_owner / priv->fw_mutex_depth recursion
+handling so callers that already hold mwl8k_fw_lock() (such as
+mwl8k_watchdog_ba_events() -> mwl8k_destroy_ba()) do not self-deadlock.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+ drivers/net/wireless/marvell/mwl8k.c | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/marvell/mwl8k.c
++++ b/drivers/net/wireless/marvell/mwl8k.c
+@@ -2221,6 +2221,7 @@ static int mwl8k_post_cmd(struct ieee80211_hw *hw, struct mwl8k_cmd_pkt_hdr *cmd
+ 	unsigned long time_left = 0;
+ 	u8 buf[32];
+ 	u32 bitmap = 0;
++	bool locked_nodrain = false;
+ 
+ 	wiphy_dbg(hw->wiphy, "Posting %s [%d]\n",
+ 		  mwl8k_cmd_name(cmd->code, buf, sizeof(buf)), cmd->macid);
+@@ -2230,9 +2231,18 @@ static int mwl8k_post_cmd(struct ieee80211_hw *hw, struct mwl8k_cmd_pkt_hdr *cmd
+ 	 * Enable these stopped BSSes after completion of the commands
+ 	 */
+ 
+-	rc = mwl8k_fw_lock(hw);
+-	if (rc)
+-		return rc;
++	if (le16_to_cpu(cmd->code) == MWL8K_CMD_BASTREAM) {
++		if (priv->fw_mutex_owner != current) {
++			mutex_lock(&priv->fw_mutex);
++			priv->fw_mutex_owner = current;
++			priv->fw_mutex_depth = 1;
++			locked_nodrain = true;
++		}
++	} else {
++		rc = mwl8k_fw_lock(hw);
++		if (rc)
++			return rc;
++	}
+ 
+ 	if (priv->ap_fw && priv->running_bsses) {
+ 		switch (le16_to_cpu(cmd->code)) {
+@@ -2300,7 +2310,13 @@ exit:
+ 	if (bitmap)
+ 		mwl8k_enable_bsses(hw, true, bitmap);
+ 
+-	mwl8k_fw_unlock(hw);
++	if (locked_nodrain) {
++		priv->fw_mutex_depth = 0;
++		priv->fw_mutex_owner = NULL;
++		mutex_unlock(&priv->fw_mutex);
++	} else if (le16_to_cpu(cmd->code) != MWL8K_CMD_BASTREAM) {
++		mwl8k_fw_unlock(hw);
++	}
+ 
+ 	return rc;
+ }
