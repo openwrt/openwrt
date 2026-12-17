@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 22:30:44 +0300
+Subject: [PATCH] dt-bindings: pinctrl: require names for CS7542 pins
+
+The generic pinmux binding also accepts numbers. A pattern
+alone only checks strings, so require a string array to match
+the generic pin configuration parser used by this driver.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../pinctrl/cortina,cs7542-pinctrl.yaml         | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/Documentation/devicetree/bindings/pinctrl/cortina,cs7542-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/cortina,cs7542-pinctrl.yaml
+@@ -17,8 +17,24 @@ description:
+   signals on gpio72 through gpio77 are supported. Other peripheral
+   routes and electrical configuration are not described here.
+ 
++  The controller retains the last selection on pins omitted from a
++  state. Its default state must select the active function for each
++  pin that the sleep state switches to a different function.
++
+ allOf:
+   - $ref: pinctrl.yaml#
++  - if:
++      properties:
++        pinctrl-names:
++          contains:
++            const: sleep
++      required:
++        - pinctrl-names
++    then:
++      properties:
++        pinctrl-names:
++          contains:
++            const: default
+ 
+ properties:
+   compatible:
+@@ -35,6 +51,7 @@ patternProperties:
+         enum: [gpio, uart]
+ 
+       pins:
++        $ref: /schemas/types.yaml#/definitions/string-array
+         items:
+           pattern: '^gpio([0-9]|[1-9][0-9]|1[0-5][0-9])$'
+         minItems: 1

@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: block array I/O after an unresolved OTP mode
+ exit
+
+Retry a failed STATUS command within the existing ready timeout.
+Keep an OTP flag under the chip lock until normal mode is restored.
+Refuse access to an uncertain array instead of risking an operation
+against the wrong page. Also check the flag before panic writes.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/internals.h     |  2 +-
+ drivers/mtd/nand/raw/nand_base.c     | 48 ++++++++++++++++++++--------
+ drivers/mtd/nand/raw/nand_macronix.c | 16 +++++++---
+ include/linux/mtd/rawnand.h          |  3 ++
+ 4 files changed, 50 insertions(+), 19 deletions(-)
+
+--- a/drivers/mtd/nand/raw/internals.h
++++ b/drivers/mtd/nand/raw/internals.h
+@@ -80,7 +80,7 @@ extern const struct nand_manufacturer_op
+ extern const struct mtd_pairing_scheme dist3_pairing_scheme;
+ 
+ /* Core functions */
+-void nand_get_device(struct nand_chip *chip);
++int nand_get_device(struct nand_chip *chip);
+ void nand_release_device(struct nand_chip *chip);
+ const struct nand_manufacturer_desc *nand_get_manufacturer_desc(u8 id);
+ int nand_bbm_get_next_page(struct nand_chip *chip, int page);
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -333,16 +333,22 @@ static int nand_isbad_bbm(struct nand_ch
+  * nand_get_device - [GENERIC] Get chip for selected access
+  * @chip: NAND chip structure
+  *
+- * Lock the device and its controller for exclusive access
++ * Lock the device and its controller for exclusive access.
++ *
++ * Return: 0 on success or -EIO when normal array access is unsafe.
+  */
+-void nand_get_device(struct nand_chip *chip)
++int nand_get_device(struct nand_chip *chip)
+ {
+ 	/* Wait until the device is resumed. */
+ 	while (1) {
+ 		mutex_lock(&chip->lock);
++		if (chip->otp_active) {
++			mutex_unlock(&chip->lock);
++			return -EIO;
++		}
+ 		if (!chip->suspended) {
+ 			mutex_lock(&chip->controller->lock);
+-			return;
++			return 0;
+ 		}
+ 		mutex_unlock(&chip->lock);
+ 
+@@ -580,7 +586,9 @@ static int nand_block_markbad_lowlevel(s
+ 		nand_erase_nand(chip, &einfo, 0);
+ 
+ 		/* Write bad block marker to OOB */
+-		nand_get_device(chip);
++		ret = nand_get_device(chip);
++		if (ret)
++			return ret;
+ 
+ 		ret = nand_markbad_bbm(chip, ofs);
+ 		nand_release_device(chip);
+@@ -3888,7 +3896,9 @@ static int nand_read_oob(struct mtd_info
+ 	    ops->mode != MTD_OPS_RAW)
+ 		return -ENOTSUPP;
+ 
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 
+ 	old_stats = mtd->ecc_stats;
+ 
+@@ -4458,6 +4468,9 @@ static int panic_nand_write(struct mtd_i
+ 	struct mtd_oob_ops ops;
+ 	int ret;
+ 
++	if (READ_ONCE(chip->otp_active))
++		return -EIO;
++
+ 	nand_select_target(chip, chipnr);
+ 
+ 	/* Wait for the device to get ready */
+@@ -4488,7 +4501,9 @@ static int nand_write_oob(struct mtd_inf
+ 
+ 	ops->retlen = 0;
+ 
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 
+ 	switch (ops->mode) {
+ 	case MTD_OPS_PLACE_OOB:
+@@ -4548,7 +4563,9 @@ int nand_erase_nand(struct nand_chip *ch
+ 		return -EIO;
+ 
+ 	/* Grab the lock and see if the device is available */
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 
+ 	/* Shift to get first page */
+ 	page = (int)(instr->addr >> chip->page_shift);
+@@ -4636,9 +4653,8 @@ static void nand_sync(struct mtd_info *m
+ 	pr_debug("%s: called\n", __func__);
+ 
+ 	/* Grab the lock and see if the device is available */
+-	nand_get_device(chip);
+-	/* Release it and go back */
+-	nand_release_device(chip);
++	if (!nand_get_device(chip))
++		nand_release_device(chip);
+ }
+ 
+ /**
+@@ -4653,7 +4669,9 @@ static int nand_block_isbad(struct mtd_i
+ 	int ret;
+ 
+ 	/* Select the NAND device */
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 
+ 	nand_select_target(chip, chipnr);
+ 
+@@ -4752,7 +4770,9 @@ static int nand_lock(struct mtd_info *mt
+ 	if (!chip->ops.lock_area)
+ 		return -ENOTSUPP;
+ 
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 	ret = chip->ops.lock_area(chip, ofs, len);
+ 	nand_release_device(chip);
+ 
+@@ -4773,7 +4793,9 @@ static int nand_unlock(struct mtd_info *
+ 	if (!chip->ops.unlock_area)
+ 		return -ENOTSUPP;
+ 
+-	nand_get_device(chip);
++	ret = nand_get_device(chip);
++	if (ret)
++		return ret;
+ 	ret = chip->ops.unlock_area(chip, ofs, len);
+ 	nand_release_device(chip);
+ 
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -388,10 +388,10 @@ static int macronix_30lfxg18ac_otp_wait(
+ 	int err, ret;
+ 
+ 	ret = read_poll_timeout(nand_status_op, err,
+-				err || (status & NAND_STATUS_READY),
++				!err && (status & NAND_STATUS_READY),
+ 				10, (timeout_ms ?: 1) * USEC_PER_MSEC, true,
+ 				nand, &status);
+-	return ret ?: err;
++	return err ?: ret;
+ }
+ 
+ static int macronix_30lfxg18ac_otp_disable(struct nand_chip *nand)
+@@ -440,8 +440,12 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 	int ret, cleanup;
+ 
+ 	nand = mtd_to_nand(mtd);
+-	nand_get_device(nand);
++	ret = nand_get_device(nand);
++	if (ret)
++		return ret;
++
+ 	nand_select_target(nand, 0);
++	WRITE_ONCE(nand->otp_active, true);
+ 
+ 	ret = macronix_30lfxg18ac_otp_enable(nand);
+ 	if (ret)
+@@ -492,8 +496,10 @@ out_otp:
+ 	}
+ 	if (!cleanup)
+ 		cleanup = macronix_30lfxg18ac_otp_disable(nand);
+-	if (cleanup)
+-		dev_err(&mtd->dev, "failed to leave OTP mode after %s\n",
++	if (!cleanup)
++		WRITE_ONCE(nand->otp_active, false);
++	else
++		dev_err(&mtd->dev, "OTP exit failed after %s, blocking array access\n",
+ 			write ? "write" : "read");
+ 
+ 	nand_deselect_target(nand);
+--- a/include/linux/mtd/rawnand.h
++++ b/include/linux/mtd/rawnand.h
+@@ -1256,6 +1256,8 @@ struct nand_secure_region {
+  * @buf_align: Minimum buffer alignment required by a platform
+  * @lock: Lock protecting the suspended field. Also used to serialize accesses
+  *        to the NAND device
++ * @otp_active: A vendor OTP mode was entered and normal access has not
++ *		been restored. Protected by @lock except during panic.
+  * @suspended: Set to 1 when the device is suspended, 0 when it's not
+  * @resume_wq: wait queue to sleep if rawnand is in suspended state.
+  * @cur_cs: Currently selected target. -1 means no target selected, otherwise we
+@@ -1322,6 +1324,7 @@ struct nand_chip {
+ 
+ 	/* Internals */
+ 	struct mutex lock;
++	bool otp_active;
+ 	unsigned int suspended : 1;
+ 	wait_queue_head_t resume_wq;
+ 	int cur_cs;

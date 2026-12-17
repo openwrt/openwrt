@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 09:28:30 +0300
+Subject: [PATCH] pinctrl: serialize mux and GPIO reservations
+
+Keep different mux owners mutually exclusive even for GPIO functions.
+For strict GPIO sharing, check the selected or proposed function under
+the pin lock. Do not expose a GPIO function before set_mux succeeds.
+
+A state can contain overlapping maps. Drop each successful request
+on rollback or disable, even if a later map changed the active
+setting. Only clear a matching published setting.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pinctrl/pinmux.c | 95 ++++++++++++++--------------------------
+ 1 file changed, 33 insertions(+), 62 deletions(-)
+
+--- a/drivers/pinctrl/pinmux.c
++++ b/drivers/pinctrl/pinmux.c
+@@ -96,9 +96,8 @@ bool pinmux_can_be_used_for_gpio(struct
+ 	if (!desc || !ops)
+ 		return true;
+ 
+-	mux_setting = desc->mux_setting;
+-
+ 	guard(mutex)(&desc->mux_lock);
++	mux_setting = desc->mux_setting;
+ 	if (mux_setting && ops->function_is_gpio)
+ 		func_is_gpio = ops->function_is_gpio(pctldev, mux_setting->func);
+ 
+@@ -116,10 +115,12 @@ bool pinmux_can_be_used_for_gpio(struct
+  *	name that controls its mux function, or the requested GPIO name
+  * @gpio_range: the range matching the GPIO pin if this is a request for a
+  *	single GPIO pin
++ * @mux: proposed mux setting, or NULL for a GPIO request
+  */
+ static int pin_request(struct pinctrl_dev *pctldev,
+ 		       int pin, const char *owner,
+-		       struct pinctrl_gpio_range *gpio_range)
++		       struct pinctrl_gpio_range *gpio_range,
++		       const struct pinctrl_setting_mux *mux)
+ {
+ 	struct pin_desc *desc;
+ 	const struct pinmux_ops *ops = pctldev->desc->pmxops;
+@@ -135,29 +136,25 @@ static int pin_request(struct pinctrl_de
+ 		goto out;
+ 	}
+ 
+-	mux_setting = desc->mux_setting;
+-
+ 	dev_dbg(pctldev->dev, "request pin %d (%s) for %s\n",
+ 		pin, desc->name, owner);
+ 
+ 	scoped_guard(mutex, &desc->mux_lock) {
+-		if (mux_setting) {
+-			if (ops->function_is_gpio)
+-				gpio_ok = ops->function_is_gpio(pctldev,
+-								mux_setting->func);
+-		} else {
+-			gpio_ok = true;
+-		}
+-
+-		if ((!gpio_range || ops->strict) && !gpio_ok &&
+-		    desc->mux_usecount && strcmp(desc->mux_owner, owner)) {
++		/* A GPIO function permits GPIO access, not another mux owner. */
++		mux_setting = gpio_range ? desc->mux_setting : mux;
++		if (ops->strict && mux_setting && ops->function_is_gpio)
++			gpio_ok = ops->function_is_gpio(pctldev, mux_setting->func);
++
++		if (desc->mux_usecount &&
++		    (gpio_range ? ops->strict && !gpio_ok :
++		     strcmp(desc->mux_owner, owner))) {
+ 			dev_err(pctldev->dev,
+ 				"pin %s already requested by %s; cannot claim for %s\n",
+ 				desc->name, desc->mux_owner, owner);
+ 			goto out;
+ 		}
+ 
+-		if ((gpio_range || ops->strict) && !gpio_ok && desc->gpio_owner) {
++		if (desc->gpio_owner && (gpio_range || (ops->strict && !gpio_ok))) {
+ 			dev_err(pctldev->dev,
+ 				"pin %s already requested by %s; cannot claim for %s\n",
+ 				desc->name, desc->gpio_owner, owner);
+@@ -167,6 +164,8 @@ static int pin_request(struct pinctrl_de
+ 		if (gpio_range) {
+ 			desc->gpio_owner = owner;
+ 		} else {
++			/* Block strict GPIO claims until set_mux() succeeds. */
++			desc->mux_setting = NULL;
+ 			desc->mux_usecount++;
+ 			if (desc->mux_usecount > 1)
+ 				return 0;
+@@ -225,13 +224,15 @@ out:
+  * @pin: the pin to free
+  * @gpio_range: the range matching the GPIO pin if this is a request for a
+  *	single GPIO pin
++ * @mux: the mux setting being released, or NULL for GPIO
+  *
+  * This function returns a pointer to the previous owner. This is used
+  * for callers that dynamically allocate an owner name so it can be freed
+  * once the pin is free. This is done for GPIO request functions.
+  */
+ static const char *pin_free(struct pinctrl_dev *pctldev, int pin,
+-			    struct pinctrl_gpio_range *gpio_range)
++			    struct pinctrl_gpio_range *gpio_range,
++			    const struct pinctrl_setting_mux *mux)
+ {
+ 	const struct pinmux_ops *ops = pctldev->desc->pmxops;
+ 	struct pin_desc *desc;
+@@ -251,6 +252,8 @@ static const char *pin_free(struct pinct
+ 			 */
+ 			if (WARN_ON(!desc->mux_usecount))
+ 				return NULL;
++			if (desc->mux_setting == mux)
++				desc->mux_setting = NULL;
+ 			desc->mux_usecount--;
+ 			if (desc->mux_usecount)
+ 				return NULL;
+@@ -262,7 +265,6 @@ static const char *pin_free(struct pinct
+ 		} else {
+ 			owner = desc->mux_owner;
+ 			desc->mux_owner = NULL;
+-			desc->mux_setting = NULL;
+ 		}
+ 	}
+ 
+@@ -299,7 +301,7 @@ int pinmux_request_gpio(struct pinctrl_d
+ 	if (!owner)
+ 		return -ENOMEM;
+ 
+-	ret = pin_request(pctldev, pin, owner, range);
++	ret = pin_request(pctldev, pin, owner, range, NULL);
+ 	if (ret < 0)
+ 		kfree(owner);
+ 
+@@ -317,7 +319,7 @@ void pinmux_free_gpio(struct pinctrl_dev
+ {
+ 	const char *owner;
+ 
+-	owner = pin_free(pctldev, pin, range);
++	owner = pin_free(pctldev, pin, range, NULL);
+ 	kfree(owner);
+ }
+ 
+@@ -459,7 +461,8 @@ int pinmux_enable_setting(const struct p
+ 
+ 	/* Try to allocate all pins in this group, one by one */
+ 	for (i = 0; i < num_pins; i++) {
+-		ret = pin_request(pctldev, pins[i], setting->dev_name, NULL);
++		ret = pin_request(pctldev, pins[i], setting->dev_name, NULL,
++				  &setting->data.mux);
+ 		if (ret) {
+ 			const char *gname;
+ 			const char *pname;
+@@ -476,6 +479,11 @@ int pinmux_enable_setting(const struct p
+ 		}
+ 	}
+ 
++	ret = ops->set_mux(pctldev, setting->data.mux.func,
++			   setting->data.mux.group);
++	if (ret)
++		goto err_pin_request;
++
+ 	/* Now that we have acquired the pins, encode the mux setting */
+ 	for (i = 0; i < num_pins; i++) {
+ 		desc = pin_desc_get(pctldev, pins[i]);
+@@ -489,26 +497,12 @@ int pinmux_enable_setting(const struct p
+ 			desc->mux_setting = &(setting->data.mux);
+ 	}
+ 
+-	ret = ops->set_mux(pctldev, setting->data.mux.func,
+-			   setting->data.mux.group);
+-
+-	if (ret)
+-		goto err_set_mux;
+-
+ 	return 0;
+ 
+-err_set_mux:
+-	for (i = 0; i < num_pins; i++) {
+-		desc = pin_desc_get(pctldev, pins[i]);
+-		if (desc) {
+-			scoped_guard(mutex, &desc->mux_lock)
+-				desc->mux_setting = NULL;
+-		}
+-	}
+ err_pin_request:
+ 	/* On error release all taken pins */
+ 	while (--i >= 0)
+-		pin_free(pctldev, pins[i], NULL);
++		pin_free(pctldev, pins[i], NULL, &setting->data.mux);
+ 
+ 	return ret;
+ }
+@@ -521,8 +515,6 @@ void pinmux_disable_setting(const struct
+ 	const unsigned int *pins = NULL;
+ 	unsigned int num_pins = 0;
+ 	int i;
+-	struct pin_desc *desc;
+-	bool is_equal;
+ 
+ 	if (pctlops->get_group_pins)
+ 		ret = pctlops->get_group_pins(pctldev, setting->data.mux.group,
+@@ -539,30 +531,9 @@ void pinmux_disable_setting(const struct
+ 		num_pins = 0;
+ 	}
+ 
+-	/* Flag the descs that no setting is active */
+-	for (i = 0; i < num_pins; i++) {
+-		desc = pin_desc_get(pctldev, pins[i]);
+-		if (desc == NULL) {
+-			dev_warn(pctldev->dev,
+-				 "could not get pin desc for pin %d\n",
+-				 pins[i]);
+-			continue;
+-		}
+-		scoped_guard(mutex, &desc->mux_lock)
+-			is_equal = (desc->mux_setting == &(setting->data.mux));
+-
+-		if (is_equal) {
+-			pin_free(pctldev, pins[i], NULL);
+-		} else {
+-			const char *gname;
+-
+-			gname = pctlops->get_group_name(pctldev,
+-						setting->data.mux.group);
+-			dev_warn(pctldev->dev,
+-				 "not freeing pin %d (%s) as part of deactivating group %s - it is already used for some other setting",
+-				 pins[i], desc->name, gname);
+-		}
+-	}
++	/* Each successfully applied map owns one reference per pin. */
++	for (i = 0; i < num_pins; i++)
++		pin_free(pctldev, pins[i], NULL, &setting->data.mux);
+ }
+ 
+ #ifdef CONFIG_DEBUG_FS

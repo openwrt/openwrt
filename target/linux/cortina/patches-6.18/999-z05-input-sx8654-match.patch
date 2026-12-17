@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] Input: sx8654 - use i2c_get_match_data() for variant
+ selection
+
+An I2C device may match through an OF alias without a corresponding
+I2C ID. Use the standard helper and let the existing check reject
+clients without match data.
+
+Fixes: 43df039c6d92 ("Input: sx8654 - add sx8650 support")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/input/touchscreen/sx8654.c | 5 +----
+ 1 file changed, 1 insertion(+), 4 deletions(-)
+
+--- a/drivers/input/touchscreen/sx8654.c
++++ b/drivers/input/touchscreen/sx8654.c
+@@ -453,7 +453,6 @@ static void sx8654_close(struct input_de
+ 
+ static int sx8654_probe(struct i2c_client *client)
+ {
+-	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+ 	struct sx8654 *sx8654;
+ 	struct input_dev *input;
+ 	int error;
+@@ -474,9 +473,7 @@ static int sx8654_probe(struct i2c_clien
+ 				     "unable to get reset-gpio\n");
+ 	dev_dbg(&client->dev, "got GPIO reset pin\n");
+ 
+-	sx8654->data = device_get_match_data(&client->dev);
+-	if (!sx8654->data)
+-		sx8654->data = (const struct sx865x_data *)id->driver_data;
++	sx8654->data = i2c_get_match_data(client);
+ 	if (!sx8654->data) {
+ 		dev_err(&client->dev, "invalid or missing device data\n");
+ 		return -EINVAL;

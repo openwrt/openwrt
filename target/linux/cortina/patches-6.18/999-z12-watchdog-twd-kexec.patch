@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] watchdog: arm_twd: refresh a retained watchdog before kexec
+
+When stop_on_reboot is disabled, leave the watchdog running.
+Reload the configured hardware interval while CPU0 can still be
+reached. The next kernel must take over before it expires.
+
+Userspace can enable nowayout after the sleep notifier has stopped
+CPU0's watchdog but before userspace is frozen. Abort device prepare
+if this happened and rearm the watchdog immediately. A snapshot
+user can delay the post notifier by keeping the device open.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/watchdog/arm_twd_wdt.c | 61 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 59 insertions(+), 2 deletions(-)
+
+--- a/drivers/watchdog/arm_twd_wdt.c
++++ b/drivers/watchdog/arm_twd_wdt.c
+@@ -23,6 +23,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/smp.h>
+ #include <linux/stringify.h>
+ #include <linux/suspend.h>
+@@ -254,6 +255,22 @@ static int twd_wdt_ping(struct watchdog_
+ 	return twd_wdt_call(wdt, twd_wdt_cpu_ping);
+ }
+ 
++static int twd_wdt_set_timeout(struct watchdog_device *wdd, unsigned int seconds)
++{
++	struct twd_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	/* Serialize the new interval with the final CPU0 reload. */
++	guard(mutex)(&wdt->lock);
++	if (kexec_is_in_progress())
++		return -EBUSY;
++
++	wdd->timeout = seconds;
++	if (wdd->pretimeout >= seconds)
++		wdd->pretimeout = 0;
++
++	return 0;
++}
++
+ static int twd_wdt_cpu_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *data)
+ {
+@@ -289,6 +306,7 @@ static const struct watchdog_ops twd_wdt
+ 	.start		= twd_wdt_start,
+ 	.stop		= twd_wdt_stop,
+ 	.ping		= twd_wdt_ping,
++	.set_timeout	= twd_wdt_set_timeout,
+ 	.restart	= twd_wdt_restart,
+ };
+ 
+@@ -329,12 +347,17 @@ static void twd_wdt_remove_pm_notifier(v
+ 	cpu_pm_unregister_notifier(&wdt->pm_nb);
+ }
+ 
+-static int twd_wdt_suspend(struct twd_wdt *wdt)
++static int twd_wdt_suspend(struct twd_wdt *wdt, unsigned long action)
+ {
+ 	int ret;
+ 
+ 	guard(mutex)(&wdt->lock);
+ 
++	/* A /dev/snapshot session may outlive all device PM callbacks. */
++	if (action != PM_SUSPEND_PREPARE && pm_snapshot_device_in_use() &&
++	    (wdt->armed || wdt->rearm))
++		return -EBUSY;
++
+ 	if (wdt->armed) {
+ 		/* CPU0 cannot service a running watchdog during system sleep. */
+ 		if (test_bit(WDOG_NO_WAY_OUT, &wdt->wdd.status))
+@@ -367,7 +390,7 @@ static int twd_wdt_sleep_notify(struct n
+ 	case PM_HIBERNATION_PREPARE:
+ 	case PM_RESTORE_PREPARE:
+ 	case PM_SUSPEND_PREPARE:
+-		return notifier_from_errno(twd_wdt_suspend(wdt));
++		return notifier_from_errno(twd_wdt_suspend(wdt, action));
+ 	case PM_POST_HIBERNATION:
+ 	case PM_POST_RESTORE:
+ 	case PM_POST_SUSPEND:
+@@ -470,6 +493,7 @@ static int twd_wdt_probe(struct platform
+ 	if (ret)
+ 		return ret;
+ 
++	platform_set_drvdata(pdev, wdt);
+ 	wdt->registered = true;
+ 	if (wdt->wdd.bootstatus) {
+ 		ret = twd_wdt_call(wdt, twd_wdt_cpu_ack_reset);
+@@ -480,16 +504,49 @@ static int twd_wdt_probe(struct platform
+ 	return 0;
+ }
+ 
++static void twd_wdt_shutdown(struct platform_device *pdev)
++{
++	struct twd_wdt *wdt = platform_get_drvdata(pdev);
++
++	/* Service CPU0 before kexec takes the secondary CPUs offline. */
++	if (!kexec_is_in_progress() || test_bit(WDOG_STOP_ON_REBOOT, &wdt->wdd.status))
++		return;
++
++	guard(mutex)(&wdt->lock);
++	if (wdt->armed && twd_wdt_call(wdt, twd_wdt_cpu_ping))
++		dev_warn(&pdev->dev, "failed to refresh watchdog before kexec\n");
++}
++
+ static const struct of_device_id twd_wdt_of_match[] = {
+ 	{ .compatible = "arm,cortex-a9-twd-wdt" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, twd_wdt_of_match);
+ 
++static int twd_wdt_prepare(struct device *dev)
++{
++	struct twd_wdt *wdt = dev_get_drvdata(dev);
++
++	guard(mutex)(&wdt->lock);
++
++	/* Userspace could set nowayout between the notifier and freezer. */
++	if (!test_bit(WDOG_NO_WAY_OUT, &wdt->wdd.status))
++		return 0;
++
++	/* Leave rearming to the post notifier, including aborted sleep. */
++	return wdt->armed || wdt->rearm ? -EBUSY : 0;
++}
++
++static const struct dev_pm_ops twd_wdt_pm_ops = {
++	.prepare = twd_wdt_prepare,
++};
++
+ static struct platform_driver twd_wdt_driver = {
+ 	.probe = twd_wdt_probe,
++	.shutdown = twd_wdt_shutdown,
+ 	.driver = {
+ 		.name = "arm-twd-wdt",
++		.pm = pm_sleep_ptr(&twd_wdt_pm_ops),
+ 		/*
+ 		 * Sysfs can enable nowayout after probe. Manual unbind would
+ 		 * release the clock and CPU PM notifier of a running watchdog.

@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:43 +0300
+Subject: [PATCH] PCI: cortina: describe shared reset and host dependencies
+
+Select the SerDes provider and reset support for the host.
+Reference the common GPIO from each root port that shares PERST#.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts | 8 +++++++-
+ drivers/pci/controller/dwc/Kconfig                       | 9 ++++++---
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -255,7 +255,7 @@
+ };
+ 
+ &pcie0_port {
+-	/* GPIO92 resets both Wi-Fi endpoints; only this port owns it. */
++	/* GPIO92 is shared by the PCIe endpoints. */
+ 	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
+ 
+ 	wifi@0,0 {
+@@ -271,6 +271,8 @@
+ };
+ 
+ &pcie1_port {
++	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
++
+ 	wifi@0,0 {
+ 		compatible = "pci168c,0033";
+ 		reg = <0 0 0 0 0>;
+@@ -283,6 +285,10 @@
+ 	status = "okay";
+ };
+ 
++&pcie2_port {
++	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
++};
++
+ &mdio0 {
+ 	status = "okay";
+ 
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -95,12 +95,15 @@ config PCIE_BT1
+ 
+ config PCIE_CS7542
+ 	tristate "Cortina Systems CS7542 PCIe controller"
+-	depends on OF && HAS_IOMEM && PCI_MSI && COMMON_CLK
++	depends on ARM || COMPILE_TEST
++	depends on OF && HAS_IOMEM && PCI_MSI && COMMON_CLK && RESET_CONTROLLER
+ 	select PCIE_DW_HOST
+-	select GENERIC_PHY
++	select PHY_CS7542_PCIE
++	select RESET_GPIO if GPIOLIB
+ 	help
+ 	  Enable the DesignWare PCIe host controllers on Cortina CS7542.
+-	  The global clock/reset provider and a generic PHY are required.
++	  Each port uses one lane of the CS7542 SerDes and the global
++	  clock and reset controllers.
+ 	  The application interrupt handles both legacy INTx and MSI.
+ 	  The module is called pcie-cs7542.
+ 
