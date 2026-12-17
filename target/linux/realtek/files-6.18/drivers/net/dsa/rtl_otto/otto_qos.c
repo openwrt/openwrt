@@ -62,6 +62,12 @@
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
 #define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
+#define RTL838X_FC_P_EGR_THR(p)			(0xB7F0 + (((p) >> 4) << 2))
+#define   RTL838X_FC_P_EGR_THR_SET(p, set)	((set) << (((p) & 0xf) << 1))
+/* Two queues in each word, the first word has queues 7 and 6 */
+#define RTL838X_FC_Q_EGR_DROP_THR(set, q)	(0xB808 + ((set) << 4) + (((7 - (q)) >> 1) << 2))
+#define   RTL838X_FC_Q_EGR_DROP_THR_ODD		GENMASK(26, 16)
+#define   RTL838X_FC_Q_EGR_DROP_THR_EVEN	GENMASK(10, 0)
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -434,6 +440,28 @@ out:
 		dev_err(priv->dev, "Failed to set queue weights on port %d: %d\n", port, err);
 }
 
+/* Under congestion every queue loses what exceeds its threshold. The default of 36
+ * pages suits 28 ports with one busy queue each: 28 * 36 is about the upper global
+ * threshold of 984. With fewer ports each queue can have more, up to 123 pages: then
+ * all eight queues of a single port still fit into the 984.
+ */
+static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
+{
+	u32 thr = max(984 / max(otto_dsa_num_user_ports(priv), 8), 36);
+	int cpu_port = priv->r->cpu_port;
+
+	for (int q = 0; q < MAX_PRIOS; q += 2)
+		regmap_update_bits(priv->map, RTL838X_FC_Q_EGR_DROP_THR(0, q),
+				   RTL838X_FC_Q_EGR_DROP_THR_ODD | RTL838X_FC_Q_EGR_DROP_THR_EVEN,
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_ODD, thr) |
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN, thr));
+
+	/* The CPU port drops by its threshold at any time: set 1 keeps the default for it */
+	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR(cpu_port),
+			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 3),
+			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 1));
+}
+
 static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 {
 	u32 v = 0;
@@ -484,6 +512,8 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 			     RTL838X_SCHED_P_EGR_RATE_MAX);
 		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
 	}
+
+	otto_qos_838x_set_fc_thresholds(priv);
 
 	/* Enable egress drop allways on */
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
