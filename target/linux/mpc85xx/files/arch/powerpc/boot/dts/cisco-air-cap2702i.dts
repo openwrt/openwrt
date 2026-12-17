@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Device Tree Source for Cisco Aironet 2702i (AIR-CAP2702I / AIR-SAP2702I)
+ * Platform: Cisco AP3G2 ("Antigua" Board)
+ */
+
+/dts-v1/;
+
+#include "cisco-ap3g2.dtsi"
+
+/ {
+	model = "Cisco Aironet 2702i (AIR-CAP2702I)";
+	compatible = "cisco,air-cap2702i", "cisco,ap3g2", "fsl,P1023";
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	localbus@e0005000 {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		compatible = "fsl,p1020-elbc", "fsl,elbc", "simple-bus";
+		reg = <0x0 0xe0005000 0x0 0x1000>;
+		ranges = <0x0 0x0 0x0 0xe8000000 0x04000000>; /* 64 MiB NOR window (LAW00) */
+
+		flash@0 {
+			compatible = "cfi-flash";
+			reg = <0x0 0x0 0x04000000>; /* 64 MiB NOR Flash */
+			bank-width = <2>;
+			device-width = <2>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "flashfs_low";
+					reg = <0x00000000 0x03800000>;
+					read-only;
+				};
+
+				partition@3800000 {
+					label = "rootfs_data";
+					reg = <0x03800000 0x00400000>;
+				};
+
+				partition@3c00000 {
+					label = "rommon_env";
+					reg = <0x03c00000 0x00400000>;
+					read-only;
+				};
+			};
+		};
+	};
+};
