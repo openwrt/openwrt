@@ -200,6 +200,7 @@
 #define RTETH_RX_RINGS				2
 #define RTETH_TX_RING_SIZE			16
 #define RTETH_TX_RINGS				2
+#define RTETH_TX_TIMER_DELAY			msecs_to_jiffies(10)
 #define RTETH_TX_TRIGGER(ctrl, ring)		((0x16 >> ring) & ctrl->cfg->tx_trigger_mask)
 
 #define RTETH_RX_TRUNCATE_EN_93XX		BIT(6)
@@ -307,6 +308,7 @@ struct rteth_ctrl {
 	spinlock_t		tx_lock;
 	struct rteth_tx_info	tx_info[RTETH_TX_RINGS];
 	struct rteth_tx_data	*tx_data;
+	struct timer_list	tx_timer;
 	struct work_struct	reset_work;
 };
 
