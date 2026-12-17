@@ -31,12 +31,12 @@ FW_BLOB_B:=dsl_vr10_firmware_xdsl-07.07.03.03.00.07_07.07.01.0C.00.02.bin
 define Package/dsl-vr10-firmware-xdsl
   SECTION:=firmware
   CATEGORY:=Firmware
-  TITLE:=VRX320 / VR10 CPE xDSL Annex A firmware
+  TITLE:=VRX320 / VR10 CPE xDSL Annex A and B firmware
   DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq) @!BUILDBOT
 endef
 
 define Package/dsl-vr10-firmware-xdsl/description
-  VRX320 / VR10 CPE VDSL and ADSL Annex A firmware, extracted from the
+  VRX320 / VR10 CPE VDSL and ADSL Annex A and B firmware, extracted from the
   Netgear D7800 $(NETGEAR_FW_VERSION) stock firmware image.
 endef
 
