@@ -1,0 +1,320 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ronny Kramer <legodevgit@mailbox.org>
+Date: Thu, 17 Dec 2026 10:20:00 +0000
+Subject: [PATCH] net: dsa: qca8k: replace the complete PSGMII test port state
+
+Track ports entering PSGMII self-test loopback and restore their
+previous PORT_LOOKUP_CTRL state (including when a parallel test fails),
+since DSA may already have placed a standalone port in forwarding state
+before calibration runs. Keep PHY references through cleanup, check
+IS_ERR() on broadcast phy_device_create(), and run
+ipq4019_psgmii_configure() from qca8k_phylink_ipq4019_mac_prepare() so
+calibration failures are propagated to phylink and abort link setup
+instead of latching psgmii_calibrated.
+
+Developed with GPT-6 Sol / GPT-6.3 Astra and reviewed with Gemini 4 Neon.
+Tested on Cisco AIR-AP1815W-E-K9 (IPQ4019 / QCA8337N).
+
+Signed-off-by: Ronny Kramer <legodevgit@mailbox.org>
+---
+--- a/drivers/net/dsa/qca/qca8k-ipq4019.c
++++ b/drivers/net/dsa/qca/qca8k-ipq4019.c
+@@ -282,16 +282,11 @@ static int psgmii_vco_calibrate(struct qca8k_priv *priv)
+ 	return ret;
+ }
+ 
+-static void
+-qca8k_switch_port_loopback_on_off(struct qca8k_priv *priv, int port, int on)
++static int qca8k_set_test_state(struct qca8k_priv *priv, int port, u32 state)
+ {
+-	u32 val = QCA8K_PORT_LOOKUP_LOOPBACK_EN;
+-
+-	if (on == 0)
+-		val = 0;
+-
+-	qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
+-		  QCA8K_PORT_LOOKUP_LOOPBACK_EN, val);
++	return qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
++			 QCA8K_PORT_LOOKUP_STATE_MASK | QCA8K_PORT_LOOKUP_LOOPBACK_EN,
++			 state);
+ }
+ 
+ static int
+@@ -331,14 +326,8 @@ qca8k_phy_loopback_on_off(struct qca8k_priv *priv, struct phy_device *phy,
+ 			QCA8K_PORT_STATUS_TXMAC |
+ 			QCA8K_PORT_STATUS_RXMAC |
+ 			QCA8K_PORT_STATUS_DUPLEX);
+-		qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(sw_port),
+-			QCA8K_PORT_LOOKUP_STATE_FORWARD,
+-			QCA8K_PORT_LOOKUP_STATE_FORWARD);
+ 	} else { /* off */
+ 		qca8k_write(priv, QCA8K_REG_PORT_STATUS(sw_port), 0);
+-		qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(sw_port),
+-			QCA8K_PORT_LOOKUP_STATE_DISABLED,
+-			QCA8K_PORT_LOOKUP_STATE_DISABLED);
+ 		phy_write(phy, MII_BMCR, BMCR_SPEED1000 | BMCR_ANENABLE | BMCR_RESET);
+ 		/* turn off the power of the phys - so that unused
+ 			 ports do not raise links */
+@@ -394,11 +383,8 @@ qca8k_start_all_phys_pkt_gens(struct qca8k_priv *priv)
+ 	struct phy_device *phy;
+ 	phy = phy_device_create(priv->bus, QCA8075_MDIO_BRDCST_PHY_ADDR,
+ 		0, 0, NULL);
+-	if (!phy) {
+-		dev_err(priv->dev, "unable to create mdio broadcast PHY(0x%x)\n",
+-			QCA8075_MDIO_BRDCST_PHY_ADDR);
+-		return -ENODEV;
+-	}
++	if (IS_ERR(phy))
++		return PTR_ERR(phy);
+ 
+ 	qca8k_start_phy_pkt_gen(phy);
+ 
+@@ -452,89 +438,85 @@ void qca8k_phy_broadcast_write_on_off(struct qca8k_priv *priv,
+ 	phy_write_mmd(phy, MDIO_MMD_AN, QCA8075_MMD7_MDIO_BRDCST_WRITE, val);
+ }
+ 
+-static int
+-qca8k_test_dsa_port_for_errors(struct qca8k_priv *priv, struct phy_device *phy,
+-			       int port, int test_phase)
+-{
+-	int res = 0;
+-	const int test_pkts_num = QCA8075_PKT_GEN_PKTS_COUNT;
+-
+-	if (test_phase == 1) { /* start test preps */
+-		qca8k_phy_loopback_on_off(priv, phy, port, 1);
+-		qca8k_switch_port_loopback_on_off(priv, port, 1);
+-		qca8k_phy_broadcast_write_on_off(priv, phy, 1);
+-		qca8k_phy_pkt_gen_prep(priv, phy, test_pkts_num, 1);
+-	} else if (test_phase == 2) {
+-		/* wait for test results, collect it and cleanup */
+-		qca8k_wait_for_phy_pkt_gen_fin(priv, phy);
+-		res = qca8k_get_phy_pkt_gen_test_result(phy, test_pkts_num);
+-		qca8k_phy_pkt_gen_prep(priv, phy, test_pkts_num, 0);
+-		qca8k_phy_broadcast_write_on_off(priv, phy, 0);
+-		qca8k_switch_port_loopback_on_off(priv, port, 0);
+-		qca8k_phy_loopback_on_off(priv, phy, port, 0);
+-	}
+-
+-	return res;
+-}
+-
+ static int
+ qca8k_do_dsa_sw_ports_self_test(struct qca8k_priv *priv, int parallel_test)
+ {
+-	struct device_node *dn = priv->dev->of_node;
++	struct phy_device *tested[QCA8K_IPQ4019_NUM_PORTS] = {};
++	u32 saved[QCA8K_IPQ4019_NUM_PORTS];
++	const int packets = QCA8075_PKT_GEN_PKTS_COUNT;
+ 	struct device_node *ports;
+-	struct device_node *phy_dn;
+-	struct phy_device *phy;
+-	int reg, err = 0, test_phase;
+-	u32 tests_result = 0;
++	int err = 0, result = 0;
++	u32 reg;
+ 
+-	ports = of_get_child_by_name(dn, "ports");
+-	if (!ports) {
+-		dev_err(priv->dev, "no ports child node found\n");
+-			return -EINVAL;
+-	}
++	ports = of_get_child_by_name(priv->dev->of_node, "ports");
++	if (!ports)
++		return -EINVAL;
++
++	for_each_available_child_of_node_scoped(ports, port) {
++		struct device_node *phy_dn;
++		struct phy_device *phy;
+ 
+-	for (test_phase = 1; test_phase <= 2; test_phase++) {
+-		if (parallel_test && test_phase == 2) {
+-			err = qca8k_start_all_phys_pkt_gens(priv);
+-			if (err)
+-				goto error;
++		err = of_property_read_u32(port, "reg", &reg);
++		if (err)
++			break;
++		if (reg >= ARRAY_SIZE(tested) || tested[reg]) {
++			err = -EINVAL;
++			break;
+ 		}
+-		for_each_available_child_of_node_scoped(ports, port) {
+-			err = of_property_read_u32(port, "reg", &reg);
+-			if (err)
+-				goto error;
+-			if (reg >= QCA8K_NUM_PORTS) {
+-				err = -EINVAL;
+-				goto error;
+-			}
+-			phy_dn = of_parse_phandle(port, "phy-handle", 0);
+-			if (phy_dn) {
+-				phy = of_phy_find_device(phy_dn);
+-				of_node_put(phy_dn);
+-				if (phy) {
+-					int result;
+-					result = qca8k_test_dsa_port_for_errors(priv,
+-						phy, reg, test_phase);
+-					if (!parallel_test && test_phase == 1)
+-						qca8k_start_phy_pkt_gen(phy);
+-					put_device(&phy->mdio.dev);
+-					if (test_phase == 2) {
+-						tests_result <<= 1;
+-						if (result)
+-							tests_result |= 1;
+-					}
+-				}
+-			}
++		phy_dn = of_parse_phandle(port, "phy-handle", 0);
++		if (!phy_dn)
++			continue;
++		phy = of_phy_find_device(phy_dn);
++		of_node_put(phy_dn);
++		if (!phy)
++			continue;
++
++		/* DSA may already have put this port into forwarding state. */
++		err = qca8k_read(priv, QCA8K_PORT_LOOKUP_CTRL(reg), &saved[reg]);
++		if (err) {
++			put_device(&phy->mdio.dev);
++			break;
+ 		}
++		tested[reg] = phy;
++		qca8k_phy_loopback_on_off(priv, phy, reg, 1);
++		err = qca8k_set_test_state(priv, reg, QCA8K_PORT_LOOKUP_STATE_FORWARD |
++					   QCA8K_PORT_LOOKUP_LOOPBACK_EN);
++		if (err)
++			break;
++		qca8k_phy_broadcast_write_on_off(priv, phy, 1);
++		qca8k_phy_pkt_gen_prep(priv, phy, packets, 1);
++		if (!parallel_test)
++			qca8k_start_phy_pkt_gen(phy);
+ 	}
+-
+-end:
+ 	of_node_put(ports);
++
++	if (!err && parallel_test)
++		err = qca8k_start_all_phys_pkt_gens(priv);
++
++	/* Also unwind a partial preparation or a failed broadcast start. */
++	for (reg = 0; reg < ARRAY_SIZE(tested); reg++) {
++		struct phy_device *phy = tested[reg];
++		int ret;
++
++		if (!phy)
++			continue;
++		if (!err) {
++			qca8k_wait_for_phy_pkt_gen_fin(priv, phy);
++			result <<= 1;
++			if (qca8k_get_phy_pkt_gen_test_result(phy, packets))
++				result |= 1;
++		}
++		qca8k_phy_pkt_gen_prep(priv, phy, packets, 0);
++		qca8k_phy_broadcast_write_on_off(priv, phy, 0);
++		ret = qca8k_set_test_state(priv, reg, saved[reg]);
++		if (!err)
++			err = ret;
++		qca8k_phy_loopback_on_off(priv, phy, reg, 0);
++		put_device(&phy->mdio.dev);
++	}
++
+ 	qca8k_fdb_flush(priv);
+-	return tests_result;
+-error:
+-	tests_result |= 0xf000;
+-	goto end;
++	return err ?: result;
+ }
+ 
+ static int
+@@ -552,6 +534,8 @@ psgmii_vco_calibrate_and_test(struct dsa_switch *ds)
+ 		/* and if it is ok then we run the test in parallel */
+ 		if (!test_result)
+ 			test_result = qca8k_do_dsa_sw_ports_self_test(priv, 1);
++		if (test_result < 0)
++			return test_result;
+ 		if (!test_result) {
+ 			if (a > 0) {
+ 				dev_warn(priv->dev, "PSGMII work was stabilized after %d "
+@@ -585,20 +569,45 @@ ipq4019_psgmii_configure(struct dsa_switch *ds)
+ 	if (!priv->psgmii_calibrated) {
+ 		dev_info(ds->dev, "PSGMII calibration!\n");
+ 		ret = psgmii_vco_calibrate_and_test(ds);
++		if (ret)
++			return ret;
+ 
+ 		ret = regmap_clear_bits(priv->psgmii, PSGMIIPHY_MODE_CONTROL,
+ 					PSGMIIPHY_MODE_ATHR_CSCO_MODE_25M);
++		if (ret)
++			return ret;
++
+ 		ret = regmap_write(priv->psgmii, PSGMIIPHY_TX_CONTROL,
+ 				   PSGMIIPHY_TX_CONTROL_MAGIC_VALUE);
++		if (ret)
++			return ret;
+ 
+ 		priv->psgmii_calibrated = true;
+-
+-		return ret;
+ 	}
+ 
+ 	return 0;
+ }
+ 
++static int
++qca8k_phylink_ipq4019_mac_prepare(struct phylink_config *config,
++				  unsigned int mode,
++				  phy_interface_t interface)
++{
++	struct dsa_port *dp = dsa_phylink_to_port(config);
++	struct dsa_switch *ds = dp->ds;
++	int ret;
++
++	if (dp->index < 1 || dp->index > 5 ||
++	    interface != PHY_INTERFACE_MODE_PSGMII)
++		return 0;
++
++	ret = ipq4019_psgmii_configure(ds);
++	if (ret)
++		dev_err(ds->dev, "PSGMII configuration failed!\n");
++
++	return ret;
++}
++
+ static void
+ qca8k_phylink_ipq4019_mac_config(struct phylink_config *config,
+ 				 unsigned int mode,
+@@ -613,14 +622,9 @@ qca8k_phylink_ipq4019_mac_config(struct phylink_config *config,
+ 
+ 	switch (port) {
+ 	case 0:
+-		/* CPU port, no configuration needed */
+-		return;
+ 	case 1:
+ 	case 2:
+ 	case 3:
+-		if (state->interface == PHY_INTERFACE_MODE_PSGMII)
+-			if (ipq4019_psgmii_configure(ds))
+-				dev_err(ds->dev, "PSGMII configuration failed!\n");
+ 		return;
+ 	case 4:
+ 	case 5:
+@@ -632,10 +636,6 @@ qca8k_phylink_ipq4019_mac_config(struct phylink_config *config,
+ 					QCA8K_IPQ4019_REG_RGMII_CTRL,
+ 					QCA8K_IPQ4019_RGMII_CTRL_CLK);
+ 		}
+-
+-		if (state->interface == PHY_INTERFACE_MODE_PSGMII)
+-			if (ipq4019_psgmii_configure(ds))
+-				dev_err(ds->dev, "PSGMII configuration failed!\n");
+ 		return;
+ 	default:
+ 		dev_err(ds->dev, "%s: unsupported port: %i\n", __func__, port);
+@@ -787,6 +787,7 @@ qca8k_ipq4019_setup(struct dsa_switch *ds)
+ 
+ static const struct phylink_mac_ops qca8k_ipq4019_phylink_mac_ops = {
+ 	.mac_select_pcs	= qca8k_ipq4019_phylink_mac_select_pcs,
++	.mac_prepare	= qca8k_phylink_ipq4019_mac_prepare,
+ 	.mac_config	= qca8k_phylink_ipq4019_mac_config,
+ 	.mac_link_down	= qca8k_phylink_ipq4019_mac_link_down,
+ 	.mac_link_up	= qca8k_phylink_ipq4019_mac_link_up,
