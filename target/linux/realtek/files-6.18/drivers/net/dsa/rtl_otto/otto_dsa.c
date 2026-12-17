@@ -945,6 +945,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->r = r;
 	priv->mirror = r->mirror;
 	priv->pie = r->pie;
+	priv->qos = r->qos;
 	priv->stats = r->stats;
 	priv->storm = r->storm;
 	priv->map = syscon_node_to_regmap(dev->of_node);
@@ -1054,8 +1055,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	otto_l2_get_ageing_time(priv);
 
-	if (priv->r->qos_init)
-		priv->r->qos_init(priv);
+	if (priv->qos->init)
+		priv->qos->init(priv);
 
 	/* Clear all destination ports for mirror groups */
 	for (int i = 0; i < 4; i++)

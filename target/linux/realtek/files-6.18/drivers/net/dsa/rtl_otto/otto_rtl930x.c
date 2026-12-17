@@ -22,8 +22,6 @@
 
 #define RTL930X_VLAN_PORT_AFT			(0x8260)
 
-#define RTL930X_PRI_SEL_PORT_PRI(p)		(0x9AE8 + (((p) / 10) * 4))
-
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 
 #define RTL930X_TRK_HASH_CTRL			(0x9F80)
@@ -448,6 +446,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.max_frame = RTL930X_MAX_FRAME,
 	.mirror = &otto_mirror_930x_cfg,
 	.pie = &otto_pie_930x_cfg,
+	.qos = &otto_qos_930x_cfg,
 	.stats = &otto_stats_930x_cfg,
 	.storm = &otto_storm_930x_cfg,
 	.l2_port_new_salrn = otto_l2_930x_port_new_salrn,
@@ -478,16 +477,9 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.l2_write_entry_using_hash = otto_l2_930x_write_entry_using_hash,
 	.l2_write_mcast_pmask = otto_l2_930x_write_mcast_pmask,
 	.set_receive_management_action = rtldsa_930x_set_receive_management_action,
-	.qos_queue_sched_set = otto_qos_930x_queue_sched_set,
-	.qos_red_set = otto_qos_930x_red_set,
-	.qos_queue_drops_update = otto_qos_930x_queue_drops_update,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,
-	.qos_init = otto_qos_930x_init,
-	.pri_sel_port_pri = RTL930X_PRI_SEL_PORT_PRI(0),
-	.pri_sel_remap_dscp = RTL930X_REMAP_DSCP(0),
-	.pri_sel_port_tbl_idx = RTL930X_PORT_TBL_IDX_CTRL(0),
 	.trk_ctrl = RTL930X_TRK_CTRL,
 	.trk_hash_ctrl = RTL930X_TRK_HASH_CTRL,
 	.prepare_lag_fdb = otto_lag_93xx_prepare_fdb,

@@ -23,6 +23,7 @@
 #include "otto_mac.h"
 #include "otto_mirror.h"
 #include "otto_pie.h"
+#include "otto_qos.h"
 #include "otto_stats.h"
 #include "otto_storm.h"
 #include "otto_stp.h"
@@ -396,9 +397,6 @@ struct otto_dsa_cfg {
 	bool l2_cam_nexthop;
 	int trk_ctrl;
 	int trk_hash_ctrl;
-	int pri_sel_port_pri;
-	int pri_sel_remap_dscp;
-	int pri_sel_port_tbl_idx;
 	void (*stp_init)(struct otto_dsa_priv *priv);
 	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_tagged)(u32 vlan, struct otto_vlan_info *info);
@@ -470,6 +468,7 @@ struct otto_dsa_cfg {
 	int max_frame;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
+	const struct otto_qos_cfg *qos;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 
@@ -499,16 +498,10 @@ struct otto_dsa_cfg {
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);
 	void (*led_init)(struct otto_dsa_priv *priv);
-	void (*qos_queue_sched_set)(struct otto_dsa_priv *priv, int port, int queue, u32 weight,
-				    bool strict);
-	int (*qos_red_set)(struct otto_dsa_priv *priv, int port,
-			   const struct tc_red_qopt_offload_params **p);
-	void (*qos_queue_drops_update)(struct otto_dsa_priv *priv, int port);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
 	int sflow_ctrl;
-	void (*qos_init)(struct otto_dsa_priv *priv);
 	int (*trk_mbr_ctr)(int group);
 	void (*lag_switch_init)(struct otto_dsa_priv *priv);
 	void (*prepare_lag_fdb)(struct otto_l2_entry *e, int lag_group);
@@ -561,6 +554,7 @@ struct otto_dsa_priv {
 	const struct otto_dsa_cfg *r;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
+	const struct otto_qos_cfg *qos;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	struct otto_l3_ctrl *l3_ctrl;
