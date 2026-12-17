@@ -10,6 +10,13 @@
 		label-mac-device = &ethernet0;
 	};
 
+	led_set {
+		compatible = "realtek,rtl8380-leds";
+
+		led_set0 = <RTL838X_LED_LINK_ACT_1G RTL838X_LED_LINK_ACT_100M_10M>;
+		led_set1 = <RTL838X_LED_LINK_ACT_1G RTL838X_LED_DISABLED>;
+	};
+
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x08000000>;
