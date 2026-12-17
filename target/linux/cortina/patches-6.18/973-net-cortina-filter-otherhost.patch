@@ -1,0 +1,31 @@
+From 77fd18a47d253817cd2e1c2c1788378d589fdf1e Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 22:11:28 +0300
+Subject: [PATCH] net: cortina: filter foreign unicast before GRO
+
+The FE steers all traffic by ingress port. Drop foreign unicast
+after Ethernet classification unless the port is promiscuous or
+carries DSA traffic.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_ne.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -1178,6 +1178,14 @@ static bool cs_ne_rx_packet(struct cs_ne
+ 	} else {
+ 		dev_sw_netstats_rx_add(ndev, skb->len);
+ 		skb->protocol = eth_type_trans(skb, ndev);
++		/* The FE steers by ingress port, regardless of destination. */
++		if (unlikely(skb->pkt_type == PACKET_OTHERHOST) &&
++		    !(READ_ONCE(ndev->flags) & IFF_PROMISC) &&
++		    skb->protocol != htons(ETH_P_XDSA)) {
++			dev_core_stats_rx_otherhost_dropped_inc(ndev);
++			kfree_skb_reason(skb, SKB_DROP_REASON_OTHERHOST);
++			goto recycle;
++		}
+ 		napi_gro_receive(&port->napi, skb);
+ 	}
+ recycle:

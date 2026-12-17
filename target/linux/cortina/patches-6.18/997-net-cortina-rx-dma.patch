@@ -1,0 +1,62 @@
+From 989bbd7b872e6dff9947bb8dc03c73884f6f6e4f Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 00:17:06 +0300
+Subject: [PATCH] net: cortina: publish initial RX buffer contents
+
+Use bidirectional DMA consistently so initial CPU writes reach
+RAM on non-coherent ARM before the first receive operation.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_ne.c | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -763,7 +763,7 @@ static void cs_ne_rx_cleanup(void *data)
+ 			continue;
+ 		xa_erase(&ne->rx_buffers, index);
+ 		list_del_init(&buf->pending);
+-		dma_unmap_page(ne->dev, buf->dma, CS_NE_RX_BUF_SIZE, DMA_FROM_DEVICE);
++		dma_unmap_page(ne->dev, buf->dma, CS_NE_RX_BUF_SIZE, DMA_BIDIRECTIONAL);
+ 		__free_page(buf->page);
+ 		kfree(buf);
+ 	}
+@@ -787,8 +787,9 @@ static int cs_ne_rx_refill(struct cs_ne_
+ 		buf->cpu = page_address(buf->page);
+ 		if (!buf->cpu)
+ 			goto free_page;
++		/* Publish the initial zeroes on non-coherent ARM as well. */
+ 		buf->dma = dma_map_page(ne->dev, buf->page, 0, CS_NE_RX_BUF_SIZE,
+-					DMA_FROM_DEVICE);
++					DMA_BIDIRECTIONAL);
+ 		if (dma_mapping_error(ne->dev, buf->dma))
+ 			goto free_page;
+ 		/* Hardware stores a 32-bit, 4 KiB aligned buffer address. */
+@@ -806,7 +807,7 @@ static int cs_ne_rx_refill(struct cs_ne_
+ 		spin_unlock_bh(&ne->rx_lock);
+ 		continue;
+ unmap:
+-		dma_unmap_page(ne->dev, buf->dma, CS_NE_RX_BUF_SIZE, DMA_FROM_DEVICE);
++		dma_unmap_page(ne->dev, buf->dma, CS_NE_RX_BUF_SIZE, DMA_BIDIRECTIONAL);
+ free_page:
+ 		__free_page(buf->page);
+ free_buf:
+@@ -867,7 +868,7 @@ static void *cs_ne_rx_buf_cpu(struct cs_
+ 	end = max_t(u32, off + len, buf->sync_off + buf->sync_len);
+ 	buf->sync_off = start;
+ 	buf->sync_len = end - start;
+-	dma_sync_single_range_for_cpu(ne->dev, buf->dma, off, len, DMA_FROM_DEVICE);
++	dma_sync_single_range_for_cpu(ne->dev, buf->dma, off, len, DMA_BIDIRECTIONAL);
+ 	return buf->cpu + off;
+ }
+ 
+@@ -883,7 +884,7 @@ static void cs_ne_rx_recycle(struct cs_n
+ 			continue;
+ 		if (buf->sync_len)
+ 			dma_sync_single_range_for_device(ne->dev, buf->dma, buf->sync_off,
+-							 buf->sync_len, DMA_FROM_DEVICE);
++							 buf->sync_len, DMA_BIDIRECTIONAL);
+ 		list_add_tail(&buf->pending, recycled);
+ 	}
+ }

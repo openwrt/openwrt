@@ -1,0 +1,123 @@
+From a7a4e081fc4da2d82efb06d0b96000417ac46b3d Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Sun, 13 Dec 2026 19:09:54 +0300
+Subject: [PATCH] net: mdio: cortina: wait for a previous manual frame to
+ finish
+
+On CS7542 a slow frame can remain active after a software timeout.
+Check START before changing command registers and discard any late
+DONE before issuing the next frame. Consume read data before
+acknowledging completion.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/mdio/mdio-cs75xx.c | 65 ++++++++++++++++++++++++----------
+ 1 file changed, 46 insertions(+), 19 deletions(-)
+
+--- a/drivers/net/mdio/mdio-cs75xx.c
++++ b/drivers/net/mdio/mdio-cs75xx.c
+@@ -29,44 +29,65 @@ struct cs75xx_mdio {
+ 	void __iomem *base;
+ };
+ 
++/* START remains set while a manual frame is on the wire, including
++ * after a software timeout. Do not clear DONE or replace the address
++ * until the previous command has finished.
++ */
++static int cs75xx_mdio_wait_idle(struct cs75xx_mdio *priv)
++{
++	u32 val;
++
++	return readl_poll_timeout(priv->base + PER_MDIO_CTRL, val,
++				  !(val & MDIO_CTRL_START), CS75XX_MDIO_POLL_US,
++				  CS75XX_MDIO_TIMEOUT_US);
++}
++
+ static int cs75xx_mdio_wait(struct cs75xx_mdio *priv)
+ {
+ 	u32 val;
+-	int ret;
+ 
+-	ret = readl_poll_timeout(priv->base + PER_MDIO_CTRL, val,
+-				 val & MDIO_CTRL_DONE, CS75XX_MDIO_POLL_US,
+-				 CS75XX_MDIO_TIMEOUT_US);
+-	if (!ret)
+-		writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);
+-	return ret;
++	return readl_poll_timeout(priv->base + PER_MDIO_CTRL, val,
++				  val & MDIO_CTRL_DONE, CS75XX_MDIO_POLL_US,
++				  CS75XX_MDIO_TIMEOUT_US);
+ }
+ 
+-static int cs75xx_mdio_read(struct mii_bus *bus, int phy, int reg)
++static int cs75xx_mdio_xfer(struct mii_bus *bus, u32 addr, u16 data)
+ {
+ 	struct cs75xx_mdio *priv = bus->priv;
+ 	int ret;
+ 
++	ret = cs75xx_mdio_wait_idle(priv);
++	if (ret)
++		return ret;
++
+ 	writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);
+-	writel(MDIO_ADDR_READ | FIELD_PREP(MDIO_ADDR_REG, reg) |
+-	       FIELD_PREP(MDIO_ADDR_PHY, phy), priv->base + PER_MDIO_ADDR);
++	writel(addr, priv->base + PER_MDIO_ADDR);
++	if (!(addr & MDIO_ADDR_READ))
++		writel(data, priv->base + PER_MDIO_WRDATA);
+ 	writel(MDIO_CTRL_START, priv->base + PER_MDIO_CTRL);
++
+ 	ret = cs75xx_mdio_wait(priv);
+ 	if (ret)
+ 		return ret;
+-	return readl(priv->base + PER_MDIO_RDDATA) & 0xffff;
++
++	if (addr & MDIO_ADDR_READ)
++		ret = readl(priv->base + PER_MDIO_RDDATA) & 0xffff;
++	writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);
++
++	return ret;
+ }
+ 
+-static int cs75xx_mdio_write(struct mii_bus *bus, int phy, int reg, u16 val)
++static int cs75xx_mdio_read(struct mii_bus *bus, int phy, int reg)
+ {
+-	struct cs75xx_mdio *priv = bus->priv;
++	return cs75xx_mdio_xfer(bus, MDIO_ADDR_READ |
++			       FIELD_PREP(MDIO_ADDR_REG, reg) |
++			       FIELD_PREP(MDIO_ADDR_PHY, phy), 0);
++}
+ 
+-	writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);
+-	writel(FIELD_PREP(MDIO_ADDR_REG, reg) | FIELD_PREP(MDIO_ADDR_PHY, phy),
+-	       priv->base + PER_MDIO_ADDR);
+-	writel(val, priv->base + PER_MDIO_WRDATA);
+-	writel(MDIO_CTRL_START, priv->base + PER_MDIO_CTRL);
+-	return cs75xx_mdio_wait(priv);
++static int cs75xx_mdio_write(struct mii_bus *bus, int phy, int reg, u16 val)
++{
++	return cs75xx_mdio_xfer(bus, FIELD_PREP(MDIO_ADDR_REG, reg) |
++			       FIELD_PREP(MDIO_ADDR_PHY, phy), val);
+ }
+ 
+ static int cs75xx_mdio_probe(struct platform_device *pdev)
+@@ -76,6 +97,7 @@ static int cs75xx_mdio_probe(struct plat
+ 	struct mii_bus *bus;
+ 	struct clk *clk;
+ 	u32 cfg;
++	int ret;
+ 
+ 	bus = devm_mdiobus_alloc_size(dev, sizeof(*priv));
+ 	if (!bus)
+@@ -96,6 +118,11 @@ static int cs75xx_mdio_probe(struct plat
+ 	 * Read-modify-write preserves the firmware MDC prescaler in bits 31:16.
+ 	 */
+ 	cfg = readl(priv->base + PER_MDIO_CFG);
++	if (cfg & MDIO_CFG_MANUAL) {
++		ret = cs75xx_mdio_wait_idle(priv);
++		if (ret)
++			return dev_err_probe(dev, ret, "MDIO busy at probe\n");
++	}
+ 	cfg |= MDIO_CFG_MANUAL;
+ 	writel(cfg, priv->base + PER_MDIO_CFG);
+ 	writel(MDIO_CTRL_DONE, priv->base + PER_MDIO_CTRL);

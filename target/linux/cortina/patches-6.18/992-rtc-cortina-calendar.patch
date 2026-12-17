@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 00:17:03 +0300
+Subject: [PATCH] rtc: cortina: separate the calendar validation steps
+
+Retry snapshots taken across a second boundary. Check packed BCD
+before conversion and calendar limits afterwards.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/rtc/rtc-cs75xx.c | 92 +++++++++++++++++++++++++++-------------
+ 1 file changed, 63 insertions(+), 29 deletions(-)
+
+--- a/drivers/rtc/rtc-cs75xx.c
++++ b/drivers/rtc/rtc-cs75xx.c
+@@ -9,6 +9,7 @@
+ #include <linux/bcd.h>
+ #include <linux/io.h>
+ #include <linux/of.h>
++#include <linux/timekeeping.h>
+ 
+ #define DRV_NAME	"cs75xx-rtc"
+ 
+@@ -47,6 +48,35 @@ static void g2_rtc_update_bits(struct g2
+ 	writel((reg & ~mask) | (val & mask), p->base + addr);
+ }
+ 
++static bool g2_rtc_valid_bcd(u8 sec, u8 min, u8 hour, u8 day, u8 mon, u32 year)
++{
++	if (!bcd_is_valid(sec) || !bcd_is_valid(min) || !bcd_is_valid(hour))
++		return false;
++
++	if (!bcd_is_valid(day) || !bcd_is_valid(mon))
++		return false;
++
++	/* The year and century occupy separate BCD bytes. */
++	return bcd_is_valid(year & 0xff) && bcd_is_valid(year >> 8);
++}
++
++static bool g2_rtc_valid_calendar(const struct rtc_time *tm)
++{
++	if (tm->tm_year < -1900 || tm->tm_year > 9999 - 1900)
++		return false;
++
++	/* Check the month before indexing the month length table. */
++	if ((unsigned int)tm->tm_mon >= 12)
++		return false;
++
++	if (tm->tm_mday < 1 || tm->tm_mday > rtc_month_days(tm->tm_mon, tm->tm_year + 1900))
++		return false;
++
++	return (unsigned int)tm->tm_hour < 24 &&
++	       (unsigned int)tm->tm_min < 60 &&
++	       (unsigned int)tm->tm_sec < 60;
++}
++
+ static int g2_rtc_gettime(struct device *dev, struct rtc_time *tm)
+ {
+ 	struct g2_rtc *p = dev_get_drvdata(dev);
+@@ -59,39 +89,35 @@ static int g2_rtc_gettime(struct device
+ 		return -EINVAL;
+ 
+ 	for (retry = 0; retry < 3; retry++) {
++		time64_t start = ktime_get_seconds();
++
+ 		sec = g2_rtc_readb(p, G2_RTC_RTCSEC);
+ 		min = g2_rtc_readb(p, G2_RTC_RTCMIN);
+ 		hour = g2_rtc_readb(p, G2_RTC_RTCHOUR);
+ 		day = g2_rtc_readb(p, G2_RTC_RTCDATE);
+ 		mon = g2_rtc_readb(p, G2_RTC_RTCMON);
+ 		year = g2_rtc_readl(p, G2_RTC_RTCYEAR) & 0xffff;
+-		if (sec == g2_rtc_readb(p, G2_RTC_RTCSEC)) {
+-			if (!bcd_is_valid(sec) || !bcd_is_valid(min) ||
+-			    !bcd_is_valid(hour) || !bcd_is_valid(day) ||
+-			    !bcd_is_valid(mon) || !bcd_is_valid(year & 0xff) ||
+-			    !bcd_is_valid(year >> 8))
+-				return -EINVAL;
+-
+-			tm->tm_sec = bcd2bin(sec);
+-			tm->tm_min = bcd2bin(min);
+-			tm->tm_hour = bcd2bin(hour);
+-			tm->tm_mday = bcd2bin(day);
+-			tm->tm_mon = bcd2bin(mon) - 1;
+-			tm->tm_year = bcd2bin(year & 0xff) +
+-				      bcd2bin(year >> 8) * 100 - 1900;
+-			if ((unsigned int)tm->tm_mon >= 12 ||
+-			    tm->tm_mday < 1 ||
+-			    tm->tm_mday > rtc_month_days(tm->tm_mon,
+-							 tm->tm_year + 1900) ||
+-			    tm->tm_hour >= 24 || tm->tm_min >= 60 ||
+-			    tm->tm_sec >= 60)
+-				return -EINVAL;
+-
+-			/* The core remaps early years before validating them. */
+-			if (tm->tm_year >= 70)
+-				rtc_time64_to_tm(rtc_tm_to_time64(tm), tm);
+-			return 0;
+-		}
++		/* Retry if the counter advanced while reading the calendar. */
++		/* A preempted reader can miss a whole turn of the seconds field. */
++		if (sec != g2_rtc_readb(p, G2_RTC_RTCSEC) || ktime_get_seconds() != start)
++			continue;
++
++		if (!g2_rtc_valid_bcd(sec, min, hour, day, mon, year))
++			return -EINVAL;
++
++		tm->tm_sec = bcd2bin(sec);
++		tm->tm_min = bcd2bin(min);
++		tm->tm_hour = bcd2bin(hour);
++		tm->tm_mday = bcd2bin(day);
++		tm->tm_mon = bcd2bin(mon) - 1;
++		tm->tm_year = bcd2bin(year & 0xff) + bcd2bin(year >> 8) * 100 - 1900;
++		if (!g2_rtc_valid_calendar(tm))
++			return -EINVAL;
++
++		/* The core remaps early years before validating them. */
++		if (tm->tm_year >= 70)
++			rtc_time64_to_tm(rtc_tm_to_time64(tm), tm);
++		return 0;
+ 	}
+ 
+ 	return -EAGAIN;
+@@ -100,7 +126,12 @@ static int g2_rtc_gettime(struct device
+ static int g2_rtc_settime(struct device *dev, struct rtc_time *tm)
+ {
+ 	struct g2_rtc *p = dev_get_drvdata(dev);
+-	int year = tm->tm_year + 1900;
++	int year;
++
++	/* The core can shift the requested date into the hardware range. */
++	if (!g2_rtc_valid_calendar(tm))
++		return -EINVAL;
++	year = tm->tm_year + 1900;
+ 
+ 	g2_rtc_update_bits(p, G2_RTC_RTCCON,
+ 			   G2_RTC_RTCCON_CLKRST | G2_RTC_RTCCON_RTCEN | G2_RTC_RTCCON_STARTB,
+@@ -127,15 +158,18 @@ static const struct rtc_class_ops g2_rtc
+ static int g2_rtc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct resource *res;
+ 	struct g2_rtc *p;
+ 
+ 	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
+ 	if (!p)
+ 		return -ENOMEM;
+ 
+-	p->base = devm_platform_ioremap_resource(pdev, 0);
++	p->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+ 	if (IS_ERR(p->base))
+ 		return PTR_ERR(p->base);
++	if (resource_size(res) < G2_RTC_RTCYEAR + sizeof(u32))
++		return dev_err_probe(dev, -EINVAL, "RTC register window too small\n");
+ 
+ 	platform_set_drvdata(pdev, p);
+ 

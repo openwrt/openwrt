@@ -1,0 +1,26 @@
+From e0b7dd9d5d56c1ae808089caec4e7b44a0271db0 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 22:11:27 +0300
+Subject: [PATCH] net: cortina: leave IP lifetime checks to Linux on CPU paths
+
+The default ingress rules also carry local and bridged traffic.
+Disable the SDB zero TTL and hop limit discard on these paths so
+the kernel can decide whether to deliver, bridge or forward.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_fe.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_fe.c
++++ b/drivers/net/ethernet/cortina/cs752x_fe.c
+@@ -349,7 +349,8 @@ static int fe_sdb_write(struct device *d
+ {
+ 	u32 data[7] = {};
+ 
+-	fe_set_field(data, FE_SDB_TTL_HOPLIMIT_ZERO_DISCARD_EN, 1);
++	/* Leave IP lifetime checks to Linux on the CPU path. */
++	fe_set_field(data, FE_SDB_TTL_HOPLIMIT_ZERO_DISCARD_EN, 0);
+ 	fe_set_field(data, FE_SDB_UU_FLOWIDX, fwdrslt_idx);
+ 	fe_set_field(data, FE_SDB_BC_FLOWIDX, fwdrslt_idx);
+ 	fe_set_field(data, FE_SDB_UM_FLOWIDX, fwdrslt_idx);
