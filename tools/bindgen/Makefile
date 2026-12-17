@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=bindgen-cli
 PKG_VERSION:=0.73.2
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 # Vendor tarball: upstream source + vendor/ + .cargo/config.toml.
 # Generated from the upstream .crate via DownloadMethod/cargo-vendor-crate, or
