@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ronny Kramer <legodevgit@mailbox.org>
+Date: Thu, 17 Dec 2026 10:20:00 +0000
+Subject: [PATCH] net: ipqess: pair IRQ acquisition with NAPI and retry lifetime
+
+Request all TX/RX IRQ handlers before enabling NAPI and unwind partial
+pairs on failure. Serialize NAPI scheduling (including ipqess_tx_timeout
+and TX queue pressure) and IRQ rearming with ipqess_stop() via per-pair
+irq_lock and irq_active. Acknowledge TX ISR before reading the consumer
+index, drain both directions on open, and wake stopped TX queues only
+when MAX_SKB_FRAGS + 2 descriptors are available.
+
+Developed with GPT-6 Sol / GPT-6.3 Astra and reviewed with Gemini 4 Neon.
+Tested on Cisco AIR-AP1815W-E-K9 (IPQ4019 / QCA8337N).
+
+Signed-off-by: Ronny Kramer <legodevgit@mailbox.org>
+---
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
+@@ -220,13 +220,30 @@ static int ipqess_rx_buf_alloc(struct ipqess_rx_ring *rx_ring)
+ 	return ipqess_rx_buf_prepare(buf, rx_ring);
+ }
+ 
+-static void ipqess_rx_schedule(struct ipqess_rx_ring *rx_ring)
++/* Each RX ring shares its IRQ state with the corresponding TX ring. */
++static void ipqess_schedule(struct ipqess_rx_ring *pair, struct napi_struct *napi,
++			    u16 mask_reg)
+ {
+-	if (likely(napi_schedule_prep(&rx_ring->napi_rx))) {
+-		ipqess_w32(rx_ring->ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx),
+-			   0x0);
+-		__napi_schedule(&rx_ring->napi_rx);
++	unsigned long flags;
++
++	spin_lock_irqsave(&pair->irq_lock, flags);
++	if (pair->irq_active && napi_schedule_prep(napi)) {
++		ipqess_w32(pair->ess, mask_reg, 0);
++		__napi_schedule(napi);
+ 	}
++	spin_unlock_irqrestore(&pair->irq_lock, flags);
++}
++
++static void ipqess_rx_schedule(struct ipqess_rx_ring *rx_ring)
++{
++	ipqess_schedule(rx_ring, &rx_ring->napi_rx,
++			IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx));
++}
++
++static void ipqess_tx_schedule(struct ipqess_tx_ring *tx_ring)
++{
++	ipqess_schedule(&tx_ring->ess->rx_ring[tx_ring->ring_id], &tx_ring->napi_tx,
++			IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx));
+ }
+ 
+ static void ipqess_refill_work(struct work_struct *work)
+@@ -236,10 +253,7 @@ static void ipqess_refill_work(struct work_struct *work)
+ 						      refill_work);
+ 
+ 	/* NAPI owns the producer index and refill count, even on retry. */
+-	spin_lock_bh(&rx_ring->irq_lock);
+-	if (netif_running(rx_ring->ess->netdev))
+-		ipqess_rx_schedule(rx_ring);
+-	spin_unlock_bh(&rx_ring->irq_lock);
++	ipqess_rx_schedule(rx_ring);
+ }
+ 
+ static void ipqess_rx_refill(struct ipqess_rx_ring *rx_ring, u32 count)
+@@ -248,8 +262,14 @@ static void ipqess_rx_refill(struct ipqess_rx_ring *rx_ring, u32 count)
+ 		count--;
+ 
+ 	rx_ring->refill_count = count;
+-	if (unlikely(count))
+-		schedule_delayed_work(&rx_ring->refill_work, msecs_to_jiffies(20));
++	if (unlikely(count)) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&rx_ring->irq_lock, flags);
++		if (rx_ring->irq_active)
++			schedule_delayed_work(&rx_ring->refill_work, msecs_to_jiffies(20));
++		spin_unlock_irqrestore(&rx_ring->irq_lock, flags);
++	}
+ }
+ 
+ static int ipqess_rx_ring_alloc(struct ipqess *ess)
+@@ -456,6 +476,14 @@ skip:
+ 	return done;
+ }
+ 
++static u16 ipqess_tx_desc_available(struct ipqess_tx_ring *tx_ring)
++{
++	u16 head = READ_ONCE(tx_ring->head);
++	u16 tail = READ_ONCE(tx_ring->tail);
++
++	return (tail - head - 1) & (IPQESS_TX_RING_SIZE - 1);
++}
++
+ static int ipqess_tx_complete(struct ipqess_tx_ring *tx_ring, int budget)
+ {
+ 	int total = 0, ret;
+@@ -486,7 +514,10 @@ static int ipqess_tx_complete(struct ipqess_tx_ring *tx_ring, int budget)
+ 	ipqess_w32(tx_ring->ess, IPQESS_REG_TX_SW_CONS_IDX_Q(tx_ring->idx),
+ 		   tx_ring->tail);
+ 
+-	if (netif_tx_queue_stopped(tx_ring->nq)) {
++	/* A BUSY retry may poll after another CPU has already reclaimed space. */
++	if (netif_tx_queue_stopped(tx_ring->nq) &&
++	    netif_running(tx_ring->ess->netdev) &&
++	    ipqess_tx_desc_available(tx_ring) >= MAX_SKB_FRAGS + 2) {
+ 		netdev_dbg(tx_ring->ess->netdev, "waking up tx queue %d\n",
+ 			   tx_ring->idx);
+ 		netif_tx_wake_queue(tx_ring->nq);
+@@ -497,25 +528,36 @@ static int ipqess_tx_complete(struct ipqess_tx_ring *tx_ring, int budget)
+ 	return done;
+ }
+ 
++static void ipqess_complete(struct ipqess_rx_ring *pair, struct napi_struct *napi,
++			    int done, u16 mask_reg)
++{
++	unsigned long flags;
++
++	/* Completing GRO may enter the stack. Keep it outside the IRQ lock. */
++	if (!napi_complete_done(napi, done))
++		return;
++
++	spin_lock_irqsave(&pair->irq_lock, flags);
++	if (pair->irq_active && !napi_is_scheduled(napi))
++		ipqess_w32(pair->ess, mask_reg, 1);
++	spin_unlock_irqrestore(&pair->irq_lock, flags);
++}
++
+ static int ipqess_tx_napi(struct napi_struct *napi, int budget)
+ {
+ 	struct ipqess_tx_ring *tx_ring = container_of(napi, struct ipqess_tx_ring,
+ 						    napi_tx);
+-	int work_done = 0;
+-	u32 tx_status;
+-
+-	tx_status = ipqess_r32(tx_ring->ess, IPQESS_REG_TX_ISR);
+-	tx_status &= BIT(tx_ring->idx);
++	int work_done;
+ 
+-	work_done = ipqess_tx_complete(tx_ring, budget);
+-
+-	ipqess_w32(tx_ring->ess, IPQESS_REG_TX_ISR, tx_status);
++	/* Acknowledge before taking the consumer snapshot so a new event survives. */
++	ipqess_w32(tx_ring->ess, IPQESS_REG_TX_ISR, BIT(tx_ring->idx));
++	work_done = ipqess_tx_complete(tx_ring, budget ?: IPQESS_TX_RING_SIZE);
++	if (!budget)
++		return 0;
+ 
+-	if (likely(work_done < budget)) {
+-		if (napi_complete_done(napi, work_done))
+-			ipqess_w32(tx_ring->ess,
+-				   IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx), 0x1);
+-	}
++	if (work_done < budget)
++		ipqess_complete(&tx_ring->ess->rx_ring[tx_ring->ring_id], napi,
++				work_done, IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx));
+ 
+ 	return work_done;
+ }
+@@ -548,26 +590,15 @@ static int ipqess_rx_napi(struct napi_struct *napi, int budget)
+ 	if (remaining_budget <= 0)
+ 		return budget;
+ 
+-	/* Keep stop and refill from racing the final IRQ unmask. */
+-	spin_lock_bh(&rx_ring->irq_lock);
+-	if (napi_complete_done(napi, budget - remaining_budget) &&
+-	    netif_running(ess->netdev))
+-		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx), 0x1);
+-	spin_unlock_bh(&rx_ring->irq_lock);
++	ipqess_complete(rx_ring, napi, budget - remaining_budget,
++			IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx));
+ 
+ 	return budget - remaining_budget;
+ }
+ 
+ static irqreturn_t ipqess_interrupt_tx(int irq, void *priv)
+ {
+-	struct ipqess_tx_ring *tx_ring = (struct ipqess_tx_ring *)priv;
+-
+-	if (likely(napi_schedule_prep(&tx_ring->napi_tx))) {
+-		ipqess_w32(tx_ring->ess, IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx),
+-			   0x0);
+-		__napi_schedule(&tx_ring->napi_tx);
+-	}
+-
++	ipqess_tx_schedule(priv);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -577,25 +608,14 @@ static irqreturn_t ipqess_interrupt_rx(int irq, void *priv)
+ 	return IRQ_HANDLED;
+ }
+ 
+-static void ipqess_irq_enable(struct ipqess *ess)
+-{
+-	int i;
+-
+-	ipqess_w32(ess, IPQESS_REG_RX_ISR, 0xff);
+-	ipqess_w32(ess, IPQESS_REG_TX_ISR, 0xffff);
+-	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+-		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(ess->rx_ring[i].idx), 1);
+-		ipqess_w32(ess, IPQESS_REG_TX_INT_MASK_Q(ess->tx_ring[i].idx), 1);
+-	}
+-}
+-
+-static void ipqess_irq_disable(struct ipqess *ess)
++static void ipqess_free_irqs(struct ipqess *ess, int pairs)
+ {
+-	int i;
++	while (pairs--) {
++		struct ipqess_rx_ring *rx = &ess->rx_ring[pairs];
++		struct ipqess_tx_ring *tx = &ess->tx_ring[pairs];
+ 
+-	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+-		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(ess->rx_ring[i].idx), 0);
+-		ipqess_w32(ess, IPQESS_REG_TX_INT_MASK_Q(ess->tx_ring[i].idx), 0);
++		devm_free_irq(&ess->netdev->dev, ess->rx_irq[rx->idx], rx);
++		devm_free_irq(&ess->netdev->dev, ess->tx_irq[tx->idx], tx);
+ 	}
+ }
+ 
+@@ -619,38 +639,53 @@ static int ipqess_open(struct net_device *netdev)
+ 	struct ipqess *ess = netdev_priv(netdev);
+ 	int i, err;
+ 
++	/* Keep all pairs inactive until every handler has been installed. */
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+-		int qid;
++		struct ipqess_tx_ring *tx = &ess->tx_ring[i];
++		struct ipqess_rx_ring *rx = &ess->rx_ring[i];
+ 
+-		qid = ess->tx_ring[i].idx;
+-		err = devm_request_irq(&netdev->dev, ess->tx_irq[qid],
++		err = devm_request_irq(&netdev->dev, ess->tx_irq[tx->idx],
+ 				       ipqess_interrupt_tx, 0,
+-				       ess->tx_irq_names[qid],
+-				       &ess->tx_ring[i]);
++				       ess->tx_irq_names[tx->idx], tx);
+ 		if (err)
+-			return err;
++			goto err_irqs;
+ 
+-		qid = ess->rx_ring[i].idx;
+-		err = devm_request_irq(&netdev->dev, ess->rx_irq[qid],
++		err = devm_request_irq(&netdev->dev, ess->rx_irq[rx->idx],
+ 				       ipqess_interrupt_rx, 0,
+-				       ess->rx_irq_names[qid],
+-				       &ess->rx_ring[i]);
+-		if (err)
+-			return err;
++				       ess->rx_irq_names[rx->idx], rx);
++		if (err) {
++			devm_free_irq(&netdev->dev, ess->tx_irq[tx->idx], tx);
++			goto err_irqs;
++		}
++	}
+ 
++	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+ 		napi_enable(&ess->tx_ring[i].napi_tx);
+ 		napi_enable(&ess->rx_ring[i].napi_rx);
+ 	}
+ 
+-	ipqess_irq_enable(ess);
+-	/* Resume any pending refill or RX completions from before stop. */
+-	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++)
+-		ipqess_rx_schedule(&ess->rx_ring[i]);
+-
+ 	phylink_start(ess->phylink);
+ 	netif_tx_start_all_queues(netdev);
+ 
++	/* Both sources are still masked. Drain completions and resume refill
++	 * before each poll unmasks its own interrupt.
++	 */
++	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
++		struct ipqess_rx_ring *rx = &ess->rx_ring[i];
++		unsigned long flags;
++
++		spin_lock_irqsave(&rx->irq_lock, flags);
++		rx->irq_active = true;
++		napi_schedule(&ess->tx_ring[i].napi_tx);
++		napi_schedule(&rx->napi_rx);
++		spin_unlock_irqrestore(&rx->irq_lock, flags);
++	}
++
+ 	return 0;
++
++err_irqs:
++	ipqess_free_irqs(ess, i);
++	return err;
+ }
+ 
+ static int ipqess_stop(struct net_device *netdev)
+@@ -658,34 +693,31 @@ static int ipqess_stop(struct net_device *netdev)
+ 	struct ipqess *ess = netdev_priv(netdev);
+ 	int i;
+ 
+-	netif_tx_stop_all_queues(netdev);
++	netif_tx_disable(netdev);
+ 	phylink_stop(ess->phylink);
+-	ipqess_irq_disable(ess);
+ 
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+-		struct ipqess_rx_ring *rx_ring = &ess->rx_ring[i];
+-		int qid;
++		struct ipqess_rx_ring *rx = &ess->rx_ring[i];
++		struct ipqess_tx_ring *tx = &ess->tx_ring[i];
++		unsigned long flags;
++
++		spin_lock_irqsave(&rx->irq_lock, flags);
++		rx->irq_active = false;
++		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(rx->idx), 0);
++		ipqess_w32(ess, IPQESS_REG_TX_INT_MASK_Q(tx->idx), 0);
++		spin_unlock_irqrestore(&rx->irq_lock, flags);
++	}
+ 
++	/* No IRQ, poll or refill worker can rearm or queue new work now. */
++	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
++		cancel_delayed_work_sync(&ess->rx_ring[i].refill_work);
+ 		napi_disable(&ess->tx_ring[i].napi_tx);
+-		napi_disable(&rx_ring->napi_rx);
+-		cancel_delayed_work_sync(&rx_ring->refill_work);
+-
+-		/* napi_disable() can return while the poll is still unmasking. */
+-		spin_lock_bh(&rx_ring->irq_lock);
+-		ipqess_w32(ess, IPQESS_REG_RX_INT_MASK_Q(rx_ring->idx), 0);
+-		spin_unlock_bh(&rx_ring->irq_lock);
+-
+-		qid = ess->tx_ring[i].idx;
+-		devm_free_irq(&netdev->dev,
+-			      ess->tx_irq[qid],
+-			      &ess->tx_ring[i]);
+-
+-		qid = ess->rx_ring[i].idx;
+-		devm_free_irq(&netdev->dev,
+-			      ess->rx_irq[qid],
+-			      &ess->rx_ring[i]);
++		napi_disable(&ess->rx_ring[i].napi_rx);
+ 	}
+ 
++	ipqess_free_irqs(ess, IPQESS_NETDEV_QUEUES);
++	netif_tx_stop_all_queues(netdev);
++
+ 	return 0;
+ }
+ 
+@@ -696,18 +728,6 @@ static int ipqess_do_ioctl(struct net_device *netdev, struct ifreq *ifr, int cmd
+ 	return phylink_mii_ioctl(ess->phylink, ifr, cmd);
+ }
+ 
+-static u16 ipqess_tx_desc_available(struct ipqess_tx_ring *tx_ring)
+-{
+-	u16 count = 0;
+-
+-	if (tx_ring->tail <= tx_ring->head)
+-		count = IPQESS_TX_RING_SIZE;
+-
+-	count += tx_ring->tail - tx_ring->head - 1;
+-
+-	return count;
+-}
+-
+ static int ipqess_cal_txd_req(struct sk_buff *skb)
+ {
+ 	int tpds;
+@@ -933,8 +953,8 @@ static netdev_tx_t ipqess_xmit(struct sk_buff *skb, struct net_device *netdev)
+ 			   ipqess_r32(tx_ring->ess,
+ 				      IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx)));
+ 		netif_tx_stop_queue(tx_ring->nq);
+-		ipqess_w32(tx_ring->ess, IPQESS_REG_TX_INT_MASK_Q(tx_ring->idx), 0x1);
+ 		ipqess_kick_tx(tx_ring);
++		ipqess_tx_schedule(tx_ring);
+ 		return NETDEV_TX_BUSY;
+ 	}
+ 
+@@ -1002,10 +1022,7 @@ static void ipqess_tx_timeout(struct net_device *netdev, unsigned int txq_id)
+ 	/* A lost or masked TX completion interrupt leaves descriptors pending
+ 	 * forever. Force the TX completion path to run and re-kick the producer.
+ 	 */
+-	if (napi_schedule_prep(&tr->napi_tx)) {
+-		__napi_schedule(&tr->napi_tx);
+-		ipqess_w32(ess, IPQESS_REG_TX_INT_MASK_Q(tr->idx), 0x0);
+-	}
++	ipqess_tx_schedule(tr);
+ 
+ 	ipqess_kick_tx(tr);
+ }
+@@ -1086,8 +1103,11 @@ static int ipqess_hw_init(struct ipqess *ess)
+ 
+ 	ipqess_hw_stop(ess);
+ 
+-	ipqess_m32(ess, BIT(IPQESS_INTR_SW_IDX_W_TYP_SHIFT),
+-		   IPQESS_INTR_SW_IDX_W_TYPE << IPQESS_INTR_SW_IDX_W_TYP_SHIFT,
++	/* RX and TX acknowledge their own queue bit by writing one. */
++	ipqess_m32(ess, BIT(IPQESS_INTR_SW_IDX_W_TYP_SHIFT) |
++		   BIT(IPQESS_INTR_CLR_TYP_SHIFT),
++		   (IPQESS_INTR_SW_IDX_W_TYPE << IPQESS_INTR_SW_IDX_W_TYP_SHIFT) |
++		   (IPQESS_INTR_CLEAR_TYPE_W1 << IPQESS_INTR_CLR_TYP_SHIFT),
+ 		   IPQESS_REG_INTR_CTRL);
+ 
+ 	/* enable IRQ delay slot */
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
+@@ -149,7 +149,8 @@ struct ipqess_rx_ring {
+ 	dma_addr_t dma;
+ 	u16 head;
+ 	u16 tail;
+-	spinlock_t irq_lock; /* Serialize RX IRQ rearm with refill and stop */
++	spinlock_t irq_lock; /* Protect the IRQ state of this RX/TX pair */
++	bool irq_active;
+ 	u32 refill_count;
+ 	struct delayed_work refill_work;
+ };
