@@ -1,0 +1,417 @@
+From 644c709be0342282c8181b4a18f6c4bff69a1ac5 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Wed, 2 Dec 2026 15:59:34 +0000
+Subject: [PATCH] FIX DNSSEC validation bypass in prove_non_existence()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Fix DNSSEC validation bypass caused by failure to check the signer
+of RRSIG records for NSEC and NSEC3 records. This allows an attacker
+to downgrade any zone to insecure and thus bypass DNSSEC checks for
+any zone.
+
+Thanks to Dickson Wu, Özgün Kültekin, Oliver Zimmermann and Lin Ao for
+reporting this and for much assistance in authoring and testing
+the fix.
+---
+ src/dnssec.c | 240 +++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 168 insertions(+), 72 deletions(-)
+
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1262,6 +1262,45 @@ static int check_type_bitmap(unsigned ch
+   return 0;
+ }
+   
++static int nsec_bitmap_has(unsigned char *p, int rdlen, int type)
++{
++  while (rdlen >= 2 && rdlen >= p[1] + 2)
++    {
++      if (check_type_bitmap(p, type))
++	return 1;
++      rdlen -= p[1] + 2;
++      p += p[1] + 2;
++    }
++
++  return 0;
++}
++
++static int nsec_is_cut(unsigned char *p, int rdlen)
++{
++  return nsec_bitmap_has(p, rdlen, T_DNAME) ||
++    (nsec_bitmap_has(p, rdlen, T_NS) && !nsec_bitmap_has(p, rdlen, T_SOA));
++}
++
++static int nsec_is_ancestor_cut(unsigned char *p, int rdlen, char *owner, char *name)
++{
++  return hostname_issubdomain(owner, name) == 1 && nsec_is_cut(p, rdlen);
++}
++
++static int nsec3_is_cut(unsigned char *p)
++{
++  unsigned char *psave;
++  int rdlen;
++
++  p += 8;
++  GETSHORT(rdlen, p);
++  psave = p;
++  p += 4;
++  p += *p + 1;
++  p += *p + 1;
++
++  return nsec_is_cut(p, rdlen - (p - psave));
++}
++
+ /* returns 0 on success, or DNSSEC_FAIL_* value on failure. */
+ static int prove_non_existence_nsec(struct dns_header *header, size_t plen, unsigned char **nsecs, unsigned char **labels, int nsec_count,
+ 				    char *workspace1_in, char *workspace2, char *name, int type, int *nons)
+@@ -1330,6 +1369,9 @@ static int prove_non_existence_nsec(stru
+ 	      /* If we can prove that there's no NS record, return that information. */
+ 	      if (nons && check_type_bitmap(p, T_NS))
+ 		*nons = 0;
++
++	      if (type != T_DS && check_type_bitmap(p, T_NS) && !check_type_bitmap(p, T_SOA))
++		return DNSSEC_FAIL_NONSEC;
+ 	      
+ 	      /* NSEC with the same name as the RR we're testing, check
+ 		 that the type in question doesn't appear in the type map */
+@@ -1361,13 +1403,15 @@ static int prove_non_existence_nsec(stru
+ 	{
+ 	  /* Normal case, name falls between NSEC name and next domain name,
+ 	     wrap around case, name falls between NSEC name (rc == -1) and end */
+-	  if (hostname_cmp(workspace2, name) >= 0 || hostname_cmp(workspace1, workspace2) >= 0)
++	  if ((hostname_cmp(workspace2, name) >= 0 || hostname_cmp(workspace1, workspace2) >= 0) &&
++	      !nsec_is_ancestor_cut(p, rdlen, workspace1, name))
+ 	    return 0;
+ 	}
+       else 
+ 	{
+ 	  /* wrap around case, name falls between start and next domain name */
+-	  if (hostname_cmp(workspace1, workspace2) >= 0 && hostname_cmp(workspace2, name) >=0 )
++	  if (hostname_cmp(workspace1, workspace2) >= 0 && hostname_cmp(workspace2, name) >=0 &&
++	      !nsec_is_ancestor_cut(p, rdlen, workspace1, name))
+ 	    return 0;
+ 	}
+     }
+@@ -1440,7 +1484,7 @@ static int base32_decode(char *in, unsig
+   return p - out;
+ }
+ 
+-/* return 1 if we can prove record _doesn't_ exist */
++/* return non-zero if we can prove record _doesn't_ exist, 1 for matching NSEC, 2 for falls in a gap. */
+ static int check_nsec3_coverage(struct dns_header *header, size_t plen, int digest_len, unsigned char *digest, int type,
+ 				char *workspace1, char *workspace2, unsigned char **nsecs, int nsec_count, int *nons, int name_labels)
+ {
+@@ -1489,6 +1533,9 @@ static int check_nsec3_coverage(struct d
+ 		    if (nons && check_type_bitmap(p, T_NS))
+ 		      *nons = 0;
+ 
++		    if (type != T_DS && check_type_bitmap(p, T_NS) && !check_type_bitmap(p, T_SOA))
++		      return 0;
++
+ 		    /* Does the NSEC3 say our type exists? */
+ 		    if (check_type_bitmap(p, type))
+ 		      return 0;
+@@ -1519,7 +1566,7 @@ static int check_nsec3_coverage(struct d
+ 		    if ((flags & 0x01) && nons) /* opt out */
+ 		      *nons = 0;
+ 
+-		    return 1;
++		    return 2;
+ 		  }
+ 	      }
+ 	    else 
+@@ -1530,7 +1577,7 @@ static int check_nsec3_coverage(struct d
+ 		    if ((flags & 0x01) && nons) /* opt out */
+ 		      *nons = 0;
+ 
+-		    return 1;
++		    return 2;
+ 		  }
+ 	      }
+ 	  }
+@@ -1541,15 +1588,19 @@ static int check_nsec3_coverage(struct d
+ 
+ /* returns 0 on success, or DNSSEC_FAIL_* value on failure. */
+ static int prove_non_existence_nsec3(struct dns_header *header, size_t plen, unsigned char **nsecs, int nsec_count, char *workspace1,
+-				     char *workspace2, char *name, int type, int wild_offset, int *nons, int *validate_counter)
++				     char *workspace2, char *name, int type, int wild_offset, int *nonsp, int *validate_counter)
+ {
+   unsigned char *salt, *p, *digest;
+   int digest_len, i, iterations, salt_len, base32_len, algo = 0;
+   struct nettle_hash const *hash = NULL;
+   char *closest_encloser, *next_closest, *wildcard;
++  int local_nons, *nons;
++
++  /* If our caller doesn't provide a return, we still need this variable. */
++  if (!(nons = nonsp))
++    nons = &local_nons;
+   
+-  if (nons)
+-    *nons = 1;
++  *nons = 1;
+   
+   /* Look though the NSEC3 records to find the first one with 
+      an algorithm we support.
+@@ -1626,9 +1677,11 @@ static int prove_non_existence_nsec3(str
+   if ((digest_len = hash_name(name, &digest, hash, salt, salt_len, iterations)) == 0)
+     return DNSSEC_FAIL_NONSEC;
+   
+-  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, count_labels(name)))
++  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, count_labels(name)) == 1)
+     return 0;
+ 
++  *nons = 1;
++
+   /* Can't find an NSEC3 which covers the name directly, we need the "closest encloser NSEC3" 
+      or an answer inferred from a wildcard record. */
+   closest_encloser = name;
+@@ -1663,11 +1716,19 @@ static int prove_non_existence_nsec3(str
+ 	  }
+       
+       if (i != nsec_count)
+-	break;
++	{
++	  if (nsec3_is_cut(p))
++	    return DNSSEC_FAIL_NONSEC;
++	  break;
++	}
+       
+       next_closest = closest_encloser;
++
++      /* Only exit after trying the root, point to /000 at end of name, so that wildcard check above works. */
++      if (!(closest_encloser = strchr(closest_encloser, '.')) && *next_closest != 0)
++	for (closest_encloser = next_closest; *closest_encloser; closest_encloser++);
+     }
+-  while ((closest_encloser = strchr(closest_encloser, '.')));
++  while (closest_encloser);
+   
+   if (!closest_encloser || !next_closest)
+     return DNSSEC_FAIL_NONSEC;
+@@ -1679,11 +1740,11 @@ static int prove_non_existence_nsec3(str
+   if ((digest_len = hash_name(next_closest, &digest, hash, salt, salt_len, iterations)) == 0)
+     return DNSSEC_FAIL_NONSEC;
+ 
+-  if (!check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, NULL, 1))
++  if (check_nsec3_coverage(header, plen, digest_len, digest, type, workspace1, workspace2, nsecs, nsec_count, nons, 1) != 2)
+     return DNSSEC_FAIL_NONSEC;
+   
+   /* Finally, check that there's no seat of wildcard synthesis */
+-  if (wild_offset == 0)
++  if (wild_offset == 0 && *nons)
+     {
+       if (!(wildcard = strchr(next_closest, '.')) || wildcard == next_closest)
+ 	return DNSSEC_FAIL_NONSEC;
+@@ -1707,6 +1768,10 @@ static int prove_non_existence_nsec3(str
+ }
+ 
+ /* returns 0 on success, or DNSSEC_FAIL_* value on failure. */
++/* Inputs are header,plen,name,qtype,qclass,wild_offset.
++   keyname is workspace
++   outputs via nons, nsec_ttl, validate_counter
++*/
+ static int prove_non_existence(struct dns_header *header, size_t plen, char *keyname, char *name, int qtype, int qclass,
+ 			      int wild_offset, int *nons, int *nsec_ttl, int *validate_counter)
+ {
+@@ -1714,17 +1779,17 @@ static int prove_non_existence(struct dn
+   static int nsecset_sz = 0, rrsig_labels_sz = 0;
+   
+   int type_found = 0;
+-  unsigned char *auth_start, *p = skip_questions(header, plen);
+-  int type, class, rdlen, i, nsecs_found;
++  unsigned char *ans_start, *p = skip_questions(header, plen);
++  int type, class, rdlen, i, nsecs_found, signer_labels;
+   unsigned long ttl;
+   
++  ans_start = p;
++
+   /* Move to NS section */
+   if (!p || !(p = skip_section(p, ntohs(header->ancount), header, plen)))
+     return DNSSEC_FAIL_BADPACKET;
+ 
+-  auth_start = p;
+-  
+-  for (nsecs_found = 0, i = 0; i < ntohs(header->nscount); i++)
++  for (signer_labels = 0, nsecs_found = 0, i = 0; i < ntohs(header->nscount); i++)
+     {
+       unsigned char *pstart = p;
+       
+@@ -1741,6 +1806,9 @@ static int prove_non_existence(struct dn
+       
+       if (class == qclass && (type == T_NSEC || type == T_NSEC3))
+ 	{
++	  unsigned char *p1;
++	  int res, j, rdlen1, type1, class1;
++
+ 	  if (nsec_ttl)
+ 	    {
+ 	      /* Limit TTL with sig TTL */
+@@ -1758,74 +1826,104 @@ static int prove_non_existence(struct dn
+ 	  if (!expand_workspace(&nsecset, &nsecset_sz, nsecs_found))
+ 	    return DNSSEC_FAIL_BADPACKET; 
+ 	  
+-	  if (type == T_NSEC)
++	  /* Find the corresponding SIGs, to extract the labels value,
++	     which we need in case of NSECs are the result of wildcard expansion,
++	     and also check the signer name.
++	     If there are no SIGs, that's an error
++	  */
++	  if (!expand_workspace(&rrsig_labels, &rrsig_labels_sz, nsecs_found))
++	    return DNSSEC_FAIL_BADPACKET;
++	  
++	  rrsig_labels[nsecs_found] = NULL;
++	      
++	  /* Important to check ans and auth sections, to avoid an attacker
++	     sneaking a sig into the wrong section. */
++	  for (p1 = ans_start, j = ntohs(header->ancount) + ntohs(header->nscount); j != 0; j--)
+ 	    {
+-	      /* If we're looking for NSECs, find the corresponding SIGs, to 
+-		 extract the labels value, which we need in case the NSECs
+-		 are the result of wildcard expansion.
+-		 Note that the NSEC may not have been validated yet
+-		 so if there are multiple SIGs, make sure the label value
+-		 is the same in all, to avoid be duped by a rogue one.
+-		 If there are no SIGs, that's an error */
+-	      unsigned char *p1 = auth_start;
+-	      int res, j, rdlen1, type1, class1;
++	      unsigned char *psav;
+ 	      
+-	      if (!expand_workspace(&rrsig_labels, &rrsig_labels_sz, nsecs_found))
++	      /* Need RRSIG with same name as NSEC/NSEC3 */
++	      if (!(res = extract_name(header, plen, &p1, daemon->workspacename, EXTR_NAME_COMPARE, 10)))
+ 		return DNSSEC_FAIL_BADPACKET;
+ 	      
+-	      rrsig_labels[nsecs_found] = NULL;
++	      GETSHORT(type1, p1); 
++	      GETSHORT(class1, p1);
++	      p1 += 4; /* TTL */
++	      GETSHORT(rdlen1, p1);
+ 	      
+-	      for (j = ntohs(header->nscount); j != 0; j--)
++	      psav = p1;
++		   
++	      if (!CHECK_LEN(header, p1, plen, rdlen1))
++		return DNSSEC_FAIL_BADPACKET;
++	      
++	      if (res == 1 && class1 == qclass && type1 == T_RRSIG)
+ 		{
+-		  unsigned char *psav;
+-
+-		  if (!(res = extract_name(header, plen, &p1, daemon->workspacename, EXTR_NAME_COMPARE, 10)))
+-		    return DNSSEC_FAIL_BADPACKET;
++		  int type_covered;
++		  unsigned char *label_ptr = p1+3; /* pointer to number of labels field */
+ 		  
+-		   GETSHORT(type1, p1); 
+-		   GETSHORT(class1, p1);
+-		   p1 += 4; /* TTL */
+-		   GETSHORT(rdlen1, p1);
+-
+-		   psav = p1;
+-		   
+-		   if (!CHECK_LEN(header, p1, plen, rdlen1))
+-		     return DNSSEC_FAIL_BADPACKET;
+-		   
+-		   if (res == 1 && class1 == qclass && type1 == T_RRSIG)
+-		     {
+-		       int type_covered;
+-		   		       
+-		       if (rdlen1 < 18)
+-			 return DNSSEC_FAIL_BADPACKET; /* bad packet */
+-
+-		       GETSHORT(type_covered, p1);
+-
+-		       if (type_covered == T_NSEC)
+-			 {
+-			   p1++; /* algo */
+-			   
+-			   /* labels field must be the same in every SIG we find. */
+-			   if (!rrsig_labels[nsecs_found])
+-			     rrsig_labels[nsecs_found] = p1;
+-			   else if (*rrsig_labels[nsecs_found] != *p1) /* algo */
+-			     return DNSSEC_FAIL_NONSEC;
+-			 }
+-		     }
+-		   
+-		   p1 = psav + rdlen1;
++		  if (rdlen1 < 18)
++		    return DNSSEC_FAIL_BADPACKET; /* bad packet */
++		  
++		  GETSHORT(type_covered, p1);
++		  
++		  if (type_covered == type_found)
++		    {
++		      /* Note that NSEC/NSEC3 may not have been validated yet
++			 so if there are multiple SIGs, make sure the label value
++			 and the signer name are the same in all, to avoid be duped by a rogue one. */
++		      
++		      p1 += 16; /* bump to signer name */
++
++		      /* First RRSIG:  get signer in keyname */
++		      if (!rrsig_labels[nsecs_found])
++			{
++			  if (!extract_name(header, plen, &p1, keyname, EXTR_NAME_EXTRACT, 0))
++			    return DNSSEC_FAIL_BADPACKET;
++			}
++		      /* signer must be the same in every SIG we find. */
++		      else if (!(res = extract_name(header, plen, &p1, keyname, EXTR_NAME_COMPARE, 0)))
++			return DNSSEC_FAIL_BADPACKET;
++		      else if (res != 1)
++			return DNSSEC_FAIL_NONSEC;
++	     		      
++		      /* no-of-labels value must be the same in every sig */
++		      if (!rrsig_labels[nsecs_found])
++			rrsig_labels[nsecs_found] = label_ptr;
++		      else if (*rrsig_labels[nsecs_found] != *label_ptr) 
++			return DNSSEC_FAIL_NONSEC;
++		    }
+ 		}
++	      
++	      p1 = psav + rdlen1;
++	    }
+ 
+-	      /* Must have found at least one sig. */
+-	      if (!rrsig_labels[nsecs_found])
+-		return DNSSEC_FAIL_NONSEC;
++	  /* Must have found at least one sig. */
++	  if (!rrsig_labels[nsecs_found])
++	    return DNSSEC_FAIL_NONSEC;
++
++	  /* signer must  enclose the query name and be a proper ancestor of a DS's name */
++	  if ((res = hostname_issubdomain(keyname, name)) != 0 && (res == 1 || qtype != T_DS))
++	    {
++	      int labels = count_labels(keyname);
++
++	      /* Keep only NSEC/NSEC3 from the deepest zone. */
++	      if (labels >= signer_labels)
++		{
++		  if (labels > signer_labels)
++		    {
++		      signer_labels = labels;
++		      nsecs_found = 0;
++		    }
++		  nsecset[nsecs_found++] = pstart;
++		}
+ 	    }
+-	  else if (type == T_NSEC3)
++	  
++	  if (type == T_NSEC3)
+ 	    {
+ 	      /* Decode the packet structure enough to check that rdlen is big enough
+ 		 to contain everything other than the type bitmap.
+ 		 (packet checked to be long enough to contain rdlen above)
+-		 We don't need to do any further length checks in check_nes3_coverage()
++		 We don't need to do any further length checks in check_nsec3_coverage()
+ 		 or prove_non_existence_nsec3() */
+ 	      
+ 	      int salt_len, hash_len;
+@@ -1846,8 +1944,6 @@ static int prove_non_existence(struct dn
+ 
+ 	      p = psav;
+ 	    }
+-
+-	  nsecset[nsecs_found++] = pstart;   
+ 	}
+       
+       p += rdlen;
