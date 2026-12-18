@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_VERSION:=2026.07
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 PKG_HASH:=78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
 PKG_BUILD_DEPENDS:=!(TARGET_ramips||TARGET_mediatek_mt7623):arm-trusted-firmware-tools/host
 PKG_PARALLEL_VARIANTS:=1
@@ -627,6 +627,18 @@ define U-Boot/mt7981_netis_n6-v2
   BUILD_SUBTARGET:=filogic
   BUILD_DEVICES:=netis_n6-v2
   UBOOT_CONFIG:=mt7981_netis_n6-v2
+  UBOOT_IMAGE:=u-boot.fip
+  BL2_BOOTDEV:=spim-nand
+  BL2_SOC:=mt7981
+  BL2_DDRTYPE:=ddr3-1866
+  DEPENDS:=+trusted-firmware-a-mt7981-spim-nand-ddr3-1866
+endef
+
+define U-Boot/mt7981_netis_nr109gpe-v2
+  NAME:=netis NR109GPE V2
+  BUILD_SUBTARGET:=filogic
+  BUILD_DEVICES:=netis_nr109gpe-v2
+  UBOOT_CONFIG:=mt7981_netis_nr109gpe-v2
   UBOOT_IMAGE:=u-boot.fip
   BL2_BOOTDEV:=spim-nand
   BL2_SOC:=mt7981
@@ -1591,6 +1603,7 @@ UBOOT_TARGETS := \
 	mt7981_mercusys_mr85x \
 	mt7981_netis_eap930-v1 \
 	mt7981_netis_n6-v2 \
+	mt7981_netis_nr109gpe-v2 \
 	mt7981_netis_nx30v2 \
 	mt7981_netis_nx31 \
 	mt7981_netis_nx32u \
