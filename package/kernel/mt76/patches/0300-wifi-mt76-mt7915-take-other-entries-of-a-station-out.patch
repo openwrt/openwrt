@@ -1,0 +1,235 @@
+From 49d41072aa4859c03c9114ca22129dc732514e5c Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 23:13:38 +0100
+Subject: [PATCH] wifi: mt76: mt7915: take other entries of a station out of
+ the RX search
+
+[ Upstream mt76 commit 891d4ba8a6ee43b660796be80c4a4d3dd53ced81 ]
+
+When a client moves to another AP interface of the same device, the
+WTBL holds two entries with its address until mt7915_drop_other_sta()
+removes the old one at authorization. The RX search of the hardware
+returns the entry with the lower wlan index, so frames for the new
+interface can carry the wcid of the old station. mac80211 then passes
+EAPOL message 2/4 to the old interface, which drops it, and the 4-way
+handshake stalls until hostapd removes the old station.
+
+At association, clear the RX valid bit of each other AP entry with the
+same address, so that only the new entry matches. If the new station
+leaves the associated state before it is authorized, set the bit again
+on the entries it took out, since the old stations then stay in place.
+
+The firmware writes the RX bits with a read-modify-write of the entry,
+which can lose a power save change that the hardware makes to the old
+entry at the same time. This has no effect, since no frame matches the
+old entry afterwards, and the authorization of the new entry or hostapd
+removes it shortly after.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+[hauke: Add the conn_state field of struct mt7915_sta and its updates
+ in mt7915_mac_sta_event() from commit 716e3cd2a5e3 ("wifi: mt76: mt7915:
+ fix the WDS entry move of a 4-address station"), which the restore
+ of the other entries checks.]
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ mt7915/main.c   | 90 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ mt7915/mcu.c    | 23 +++++++++++++
+ mt7915/mt7915.h |  7 ++++
+ 3 files changed, 119 insertions(+), 1 deletion(-)
+
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -772,6 +772,7 @@ int mt7915_mac_sta_add(struct mt76_dev *
+ 	INIT_LIST_HEAD(&msta->rc_list);
+ 	INIT_LIST_HEAD(&msta->wcid.poll_list);
+ 	msta->vif = mvif;
++	msta->rx_off_owner = NULL;
+ 	msta->wcid.sta_disabled = 1;
+ 	msta->wcid.idx = idx;
+ 	msta->wcid.phy_idx = ext_phy;
+@@ -811,6 +812,7 @@ __mt7915_drop_sta(void *ptr, u8 *mac, st
+ 	mt7915_mcu_add_sta(data->dev, vif, sta, CONN_STATE_DISCONNECT, false);
+ 	msta->wcid.sta_disabled = 1;
+ 	msta->wcid.sta = 0;
++	msta->rx_off_owner = NULL;
+ }
+ 
+ static void
+@@ -837,6 +839,76 @@ mt7915_drop_other_sta(struct mt7915_dev
+ 	ieee80211_iterate_active_interfaces(data.hw, 0, __mt7915_drop_sta, &data);
+ }
+ 
++static struct ieee80211_sta *
++mt7915_rx_sta_get(struct mt7915_dev *dev, int idx)
++{
++	struct mt76_wcid *wcid;
++
++	wcid = rcu_dereference_protected(dev->mt76.wcid[idx],
++					 lockdep_is_held(&dev->mt76.mutex));
++	return wcid_to_sta(wcid);
++}
++
++/* The RX search of the hardware takes the lower wlan index of two entries
++ * with one address, so a new entry gets its frames only after the others
++ * left the search.
++ */
++static void
++mt7915_rx_off_other_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
++			struct ieee80211_sta *sta)
++{
++	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
++	int i;
++
++	if (vif->type != NL80211_IFTYPE_AP)
++		return;
++
++	mutex_lock(&dev->mt76.mutex);
++	msta->rx_off_owner = NULL;
++	for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
++		struct ieee80211_sta *other = mt7915_rx_sta_get(dev, i);
++		struct ieee80211_vif *other_vif;
++		struct mt7915_sta *other_msta;
++
++		if (!other || other == sta ||
++		    !ether_addr_equal(other->addr, sta->addr))
++			continue;
++
++		other_msta = (struct mt7915_sta *)other->drv_priv;
++		other_vif = container_of((void *)other_msta->vif,
++					 struct ieee80211_vif, drv_priv);
++		if (other_vif->type != NL80211_IFTYPE_AP)
++			continue;
++
++		if (!mt7915_mcu_set_wtbl_rx(dev, &other_msta->wcid, false))
++			other_msta->rx_off_owner = msta;
++	}
++	mutex_unlock(&dev->mt76.mutex);
++}
++
++static void
++mt7915_rx_restore_other_sta(struct mt7915_dev *dev, struct mt7915_sta *msta)
++{
++	int i;
++
++	lockdep_assert_held(&dev->mt76.mutex);
++
++	for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
++		struct ieee80211_sta *other = mt7915_rx_sta_get(dev, i);
++		struct mt7915_sta *other_msta;
++
++		if (!other)
++			continue;
++
++		other_msta = (struct mt7915_sta *)other->drv_priv;
++		if (other_msta->rx_off_owner != msta)
++			continue;
++
++		other_msta->rx_off_owner = NULL;
++		mt7915_mcu_set_wtbl_rx(dev, &other_msta->wcid, true);
++	}
++}
++
+ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+ 			 struct ieee80211_sta *sta, enum mt76_sta_event ev)
+ {
+@@ -861,12 +933,19 @@ int mt7915_mac_sta_event(struct mt76_dev
+ 		msta->wcid.tx_info |= MT_WCID_TX_INFO_SET;
+ 		msta->wcid.sta = 1;
+ 		msta->wcid.sta_disabled = 0;
++		mt7915_rx_off_other_sta(dev, vif, sta);
++		msta->conn_state = CONN_STATE_CONNECT;
+ 
+ 		return 0;
+ 
+ 	case MT76_STA_EVENT_AUTHORIZE:
+ 		mt7915_drop_other_sta(dev, vif, sta);
+-		return mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE, false);
++		ret = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE,
++					 false);
++		if (!ret)
++			msta->conn_state = CONN_STATE_PORT_SECURE;
++
++		return ret;
+ 
+ 	case MT76_STA_EVENT_DISASSOC:
+ 		mutex_lock(&dev->mt76.mutex);
+@@ -875,6 +954,12 @@ int mt7915_mac_sta_event(struct mt76_dev
+ 		mutex_unlock(&dev->mt76.mutex);
+ 
+ 		mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, false);
++		if (msta->conn_state == CONN_STATE_CONNECT) {
++			mutex_lock(&dev->mt76.mutex);
++			mt7915_rx_restore_other_sta(dev, msta);
++			mutex_unlock(&dev->mt76.mutex);
++		}
++		msta->conn_state = CONN_STATE_DISCONNECT;
+ 		msta->wcid.sta_disabled = 1;
+ 		msta->wcid.sta = 0;
+ 		return 0;
+@@ -892,6 +977,9 @@ void mt7915_mac_sta_remove(struct mt76_d
+ 	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+ 
++	if (msta->conn_state == CONN_STATE_CONNECT)
++		mt7915_rx_restore_other_sta(dev, msta);
++
+ 	spin_lock_bh(&mdev->sta_poll_lock);
+ 	if (!list_empty(&msta->wcid.poll_list))
+ 		list_del_init(&msta->wcid.poll_list);
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -1443,6 +1443,29 @@ int mt7915_mcu_add_smps(struct mt7915_de
+ 					      RATE_PARAM_MMPS_UPDATE);
+ }
+ 
++int mt7915_mcu_set_wtbl_rx(struct mt7915_dev *dev, struct mt76_wcid *wcid,
++			   bool enable)
++{
++	struct wtbl_req_hdr *wtbl_hdr;
++	struct sk_buff *skb = NULL;
++	struct wtbl_rx *rx;
++	struct tlv *tlv;
++
++	wtbl_hdr = mt76_connac_mcu_alloc_wtbl_req(&dev->mt76, wcid, WTBL_SET,
++						  NULL, &skb);
++	if (IS_ERR(wtbl_hdr))
++		return PTR_ERR(wtbl_hdr);
++
++	tlv = mt76_connac_mcu_add_nested_tlv(skb, WTBL_RX, sizeof(*rx),
++					     wtbl_hdr, NULL);
++	rx = (struct wtbl_rx *)tlv;
++	rx->rca2 = 1;
++	rx->rv = enable;
++
++	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
++				     MCU_EXT_CMD(WTBL_UPDATE), true);
++}
++
+ static int
+ mt7915_mcu_set_spe_idx(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+ 		       struct ieee80211_sta *sta)
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -149,6 +149,11 @@ struct mt7915_sta {
+ 	unsigned long jiffies;
+ 	struct mt76_connac_sta_key_conf bip;
+ 
++	u8 conn_state;
++
++	/* entry whose association took this one out of the RX search */
++	struct mt7915_sta *rx_off_owner;
++
+ 	struct {
+ 		u8 flowid_mask;
+ 		struct mt7915_twt_flow flow[MT7915_MAX_STA_TWT_AGRT];
+@@ -510,6 +515,8 @@ int mt7915_mcu_add_rate_ctrl(struct mt79
+ 			     bool changed);
+ int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+ 			struct ieee80211_sta *sta);
++int mt7915_mcu_set_wtbl_rx(struct mt7915_dev *dev, struct mt76_wcid *wcid,
++			   bool enable);
+ int mt7915_set_channel(struct mt76_phy *mphy);
+ int mt7915_mcu_set_chan_info(struct mt7915_phy *phy, int cmd);
+ int mt7915_mcu_set_tx(struct mt7915_dev *dev, struct ieee80211_vif *vif);
