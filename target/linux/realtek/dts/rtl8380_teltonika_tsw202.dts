@@ -64,6 +64,15 @@
 		pinctrl-0 = <&pinmux_disable_sys_led>;
 	};
 
+	port-leds {
+		compatible = "realtek,rtl8380-leds";
+		/* From Teltonika's GPL TSW2xx LED table; hardware mode */
+		realtek,led-glb-ctrl = <0x1b>;
+		realtek,led-mode-ctrl = <0xe0>;
+		/* copper ports 8-15, SFP ports 24-27 */
+		realtek,led-port-mask = <0x0f00ff00>;
+	};
+
 	keys {
 		compatible = "gpio-keys";
 
