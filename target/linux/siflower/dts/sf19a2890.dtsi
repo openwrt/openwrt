@@ -2,6 +2,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/interrupt-controller/mips-gic.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	compatible = "siflower,sf19a2890";
@@ -26,10 +27,22 @@
 
 		wlan24_dsp: wlandsp@1f00000 {
 			reg = <0x01f00000 0x200000>;
+			no-map;
 		};
 
 		wlan5_dsp: wlandsp@2100000 {
 			reg = <0x02100000 0x200000>;
+			no-map;
+		};
+
+		/* LMAC IPC shared memory: the WiFi driver uses LB_IRAM_BASE
+		 * 0xbc000000 and HB_IRAM_BASE 0xbc008000 (KSEG1, phys 0x1c000000 and
+		 * 0x1c008000) directly, 64K in all. Keep it out of the page
+		 * allocator.
+		 */
+		wlan_iram: wlan-iram@1c000000 {
+			reg = <0x1c000000 0x10000>;
+			no-map;
 		};
 	};
 
@@ -123,16 +136,59 @@
 			};
 		};
 
-		wlan_rf: phy@11c00000{
+		/* 2.4 GHz LMAC. The driver enables every listed clock and needs
+		 * at least 8. Anything the WiFi subsystem needs and no other
+		 * consumer claims must be listed here, or clk_disable_unused()
+		 * gates it at late boot, such as the SFDSP core (m_sfdsp) that
+		 * runs the LMAC firmware.
+		 */
+		wlan_lb: wlan-lb@11000000 {
+			compatible = "siflower,sf19a2890-lb";
+			reg = <0x11000000 0x400000>;
+			interrupts = <GIC_SHARED 90 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 89 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 115 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 187 IRQ_TYPE_LEVEL_LOW>;
+			/* Index 0 unused, 1 = UMAC IRQ, 2 = IQ engine IRQ, 3 = RF
+			 * STOP_REQ/calibration IRQ (the RF node's line, shared with wlan_hb;
+			 * each band services only its own STOP_REQ bit).
+			 */
+			clocks = <&wlan24clk 2>,
+				 <&wlan24clk 0>,
+				 <&wlan24clk 1>,
+				 <&clk CLK_MUXDIV_BUS2>,
+				 <&clk CLK_MUXDIV_M6250_0>,
+				 <&wlan5clk 2>,
+				 <&clk CLK_MUXDIV_BUS3>,
+				 <&clk CLK_MUXDIV_WLAN24_PLF>;
+			clock-names = "wlan_clk",
+				      "axi_clk",
+				      "axim_clk",
+				      "bus_clk",
+				      "m_sfdsp",
+				      "other_band_pl_clk",
+				      "other_band_bus_clk",
+				      "wlan_plf";
+			resets = <&wlan24rst 0>, <&iramrst 0>;
+			reset-names = "wlan_reset", "iram_reset";
+			status = "disabled";
+		};
+
+		wlan_rf: phy@11c00000 {
 			compatible = "siflower,sf19a2890-rf";
 			reg = <0x11c00000 0x600000>;
-			interrupts = <GIC_SHARED 187 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <GIC_SHARED 187 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&rfclk 1>, <&rfclk 2>, <&rfclk 3>;
 			clock-names = "axi", "boot", "lp";
 			resets = <&rfrst 0>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&wlan_pins>;
 			status = "disabled";
+			/* Both the sensor and the cooling device of the rf-thermal
+			 * zone below.
+			 */
+			#thermal-sensor-cells = <0>;
+			#cooling-cells = <2>;
 		};
 
 		usb: usb@17000000 {
@@ -147,6 +203,38 @@
 			phys = <&usb_phy>;
 			phy-names = "usb2-phy";
 			g-np-tx-fifo-size = <768>;
+			status = "disabled";
+		};
+
+		/* 5 GHz LMAC, see wlan_lb above */
+		wlan_hb: wlan-hb@17800000 {
+			compatible = "siflower,sf19a2890-hb";
+			reg = <0x17800000 0x400000>;
+			interrupts = <GIC_SHARED 186 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 185 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 115 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 187 IRQ_TYPE_LEVEL_LOW>;
+			/* index 3 = RF chip STOP_REQ/calibration IRQ, same physical
+			 * line as wlan_lb's index 3 -- see the comment there.
+			 */
+			clocks = <&wlan5clk 2>,
+				 <&wlan5clk 0>,
+				 <&wlan5clk 1>,
+				 <&clk CLK_MUXDIV_BUS3>,
+				 <&clk CLK_MUXDIV_M6250_1>,
+				 <&wlan24clk 2>,
+				 <&clk CLK_MUXDIV_BUS2>,
+				 <&clk CLK_MUXDIV_WLAN5_PLF>;
+			clock-names = "wlan_clk",
+				      "axi_clk",
+				      "axim_clk",
+				      "bus_clk",
+				      "m_sfdsp",
+				      "other_band_pl_clk",
+				      "other_band_bus_clk",
+				      "wlan_plf";
+			resets = <&wlan5rst 0>;
+			reset-names = "wlan_reset";
 			status = "disabled";
 		};
 
@@ -239,6 +327,16 @@
 			#interrupt-cells = <2>;
 		};
 
+		/* IRAM holding the 2.4 GHz LMAC firmware. That LMAC needs this
+		 * reset and wlan24rst; the vendor SDK also toggles all 8 bits.
+		 */
+		iramrst: reset-controller@19e00c00 {
+			compatible = "siflower,sf19a2890-periph-reset";
+			reg = <0x19e00c00 0x4>;
+			#reset-cells = <1>;
+			siflower,reset-masks = <0xFF>;
+		};
+
 		clk: clock-controller@19e01000 {
 			compatible = "siflower,sf19a2890-clk";
 			reg = <0x19e01000 0x800>;
@@ -292,7 +390,10 @@
 			compatible = "siflower,sf19a2890-periph-reset";
 			reg = <0x19e08800 0x4>;
 			#reset-cells = <1>;
-			siflower,reset-masks = <0x7>;
+			/* 0xf, not 0x7: bit 3 is a reset line too, asserted after reset
+			 * until released.
+			 */
+			siflower,reset-masks = <0xf>;
 		};
 
 		rfclk: clock-controller@19e08804 {
@@ -646,6 +747,310 @@
 				compatible = "mti,gic-timer";
 				interrupts = <GIC_LOCAL 1 IRQ_TYPE_NONE>;
 				clocks = <&clk CLK_MUXDIV_CPU>;
+			};
+		};
+	};
+
+	/* RF gain compensation against temperature (sf16a18_rf COOLING_TEMP),
+	 * as in the vendor devicetree. wlan_rf is both the sensor and
+	 * the cooling device, and the driver reads the cooling *state* as a
+	 * temperature bucket: state N <=> trip N, 5C apart from -30C to
+	 * +120C, and turns the step from the factory calibration temperature
+	 * into a gain offset for the LMAC (MM_CHANGE_POWER_REQ). All trips are
+	 * passive, as in the vendor devicetree, so a sensor glitch can't shut the box down.
+	 * The driver takes the trip list from the first thermal zone: keep
+	 * this zone first.
+	 */
+	thermal-zones {
+		rf-thermal {
+			polling-delay-passive = <2000>;
+			polling-delay = <4000>;
+			thermal-sensors = <&wlan_rf>;
+
+			trips {
+				rf_alert0: rf-alert0 {
+					temperature = <(-30000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert1: rf-alert1 {
+					temperature = <(-25000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert2: rf-alert2 {
+					temperature = <(-20000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert3: rf-alert3 {
+					temperature = <(-15000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert4: rf-alert4 {
+					temperature = <(-10000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert5: rf-alert5 {
+					temperature = <(-5000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				/* not 0: the vendor's 4.14 kernel ignores a trip at 0 */
+				rf_alert6: rf-alert6 {
+					temperature = <(1000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert7: rf-alert7 {
+					temperature = <(5000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert8: rf-alert8 {
+					temperature = <(10000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert9: rf-alert9 {
+					temperature = <(15000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert10: rf-alert10 {
+					temperature = <(20000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert11: rf-alert11 {
+					temperature = <(25000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert12: rf-alert12 {
+					temperature = <(30000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert13: rf-alert13 {
+					temperature = <(35000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert14: rf-alert14 {
+					temperature = <(40000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert15: rf-alert15 {
+					temperature = <(45000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert16: rf-alert16 {
+					temperature = <(50000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert17: rf-alert17 {
+					temperature = <(55000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert18: rf-alert18 {
+					temperature = <(60000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert19: rf-alert19 {
+					temperature = <(65000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert20: rf-alert20 {
+					temperature = <(70000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert21: rf-alert21 {
+					temperature = <(75000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert22: rf-alert22 {
+					temperature = <(80000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert23: rf-alert23 {
+					temperature = <(85000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert24: rf-alert24 {
+					temperature = <(90000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert25: rf-alert25 {
+					temperature = <(95000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert26: rf-alert26 {
+					temperature = <(100000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert27: rf-alert27 {
+					temperature = <(105000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert28: rf-alert28 {
+					temperature = <(110000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert29: rf-alert29 {
+					temperature = <(115000)>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+				rf_alert30: rf-crit {
+					temperature = <120000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&rf_alert0>;
+					cooling-device = <&wlan_rf 0 1>;
+				};
+				map1 {
+					trip = <&rf_alert1>;
+					cooling-device = <&wlan_rf 1 2>;
+				};
+				map2 {
+					trip = <&rf_alert2>;
+					cooling-device = <&wlan_rf 2 3>;
+				};
+				map3 {
+					trip = <&rf_alert3>;
+					cooling-device = <&wlan_rf 3 4>;
+				};
+				map4 {
+					trip = <&rf_alert4>;
+					cooling-device = <&wlan_rf 4 5>;
+				};
+				map5 {
+					trip = <&rf_alert5>;
+					cooling-device = <&wlan_rf 5 6>;
+				};
+				map6 {
+					trip = <&rf_alert6>;
+					cooling-device = <&wlan_rf 6 7>;
+				};
+				map7 {
+					trip = <&rf_alert7>;
+					cooling-device = <&wlan_rf 7 8>;
+				};
+				map8 {
+					trip = <&rf_alert8>;
+					cooling-device = <&wlan_rf 8 9>;
+				};
+				map9 {
+					trip = <&rf_alert9>;
+					cooling-device = <&wlan_rf 9 10>;
+				};
+				map10 {
+					trip = <&rf_alert10>;
+					cooling-device = <&wlan_rf 10 11>;
+				};
+				map11 {
+					trip = <&rf_alert11>;
+					cooling-device = <&wlan_rf 11 12>;
+				};
+				map12 {
+					trip = <&rf_alert12>;
+					cooling-device = <&wlan_rf 12 13>;
+				};
+				map13 {
+					trip = <&rf_alert13>;
+					cooling-device = <&wlan_rf 13 14>;
+				};
+				map14 {
+					trip = <&rf_alert14>;
+					cooling-device = <&wlan_rf 14 15>;
+				};
+				map15 {
+					trip = <&rf_alert15>;
+					cooling-device = <&wlan_rf 15 16>;
+				};
+				map16 {
+					trip = <&rf_alert16>;
+					cooling-device = <&wlan_rf 16 17>;
+				};
+				map17 {
+					trip = <&rf_alert17>;
+					cooling-device = <&wlan_rf 17 18>;
+				};
+				map18 {
+					trip = <&rf_alert18>;
+					cooling-device = <&wlan_rf 18 19>;
+				};
+				map19 {
+					trip = <&rf_alert19>;
+					cooling-device = <&wlan_rf 19 20>;
+				};
+				map20 {
+					trip = <&rf_alert20>;
+					cooling-device = <&wlan_rf 20 21>;
+				};
+				map21 {
+					trip = <&rf_alert21>;
+					cooling-device = <&wlan_rf 21 22>;
+				};
+				map22 {
+					trip = <&rf_alert22>;
+					cooling-device = <&wlan_rf 22 23>;
+				};
+				map23 {
+					trip = <&rf_alert23>;
+					cooling-device = <&wlan_rf 23 24>;
+				};
+				map24 {
+					trip = <&rf_alert24>;
+					cooling-device = <&wlan_rf 24 25>;
+				};
+				map25 {
+					trip = <&rf_alert25>;
+					cooling-device = <&wlan_rf 25 26>;
+				};
+				map26 {
+					trip = <&rf_alert26>;
+					cooling-device = <&wlan_rf 26 27>;
+				};
+				map27 {
+					trip = <&rf_alert27>;
+					cooling-device = <&wlan_rf 27 28>;
+				};
+				map28 {
+					trip = <&rf_alert28>;
+					cooling-device = <&wlan_rf 28 29>;
+				};
+				map29 {
+					trip = <&rf_alert29>;
+					cooling-device = <&wlan_rf 29 30>;
+				};
+				map30 {
+					trip = <&rf_alert30>;
+					cooling-device = <&wlan_rf 30 31>;
+				};
 			};
 		};
 	};
