@@ -410,6 +410,55 @@ static int sfphy_restart_aneg(struct phy_device *phydev)
 	return 0;
 }
 
+struct sfphy_reg_val {
+	u16 reg;
+	u16 val;
+};
+
+/* LED setup from the BPI-RV2 BSP, applied to every board with these PHYs */
+static const struct sfphy_reg_val sf1211f_led_cfg[] = {
+	{ SF1211F_EXTREG_LED0, 0x00 },
+	{ SF1211F_EXTREG_LED1, 0x2f },
+	{ SF1211F_EXTREG_LED2, 0x40 },
+};
+
+static const struct sfphy_reg_val sf1240_led_cfg[] = {
+	{ SF1240_EXTREG_LEDCTRL, 0x00 },	/* LED output polarity */
+	{ SF1240_EXTREG_LED0_1, 0x00 },
+	{ SF1240_EXTREG_LED0_2, 0x0e },
+	{ SF1240_EXTREG_LED1_1, 0xf0 },
+	{ SF1240_EXTREG_LED1_2, 0x0e },
+	{ SF1240_EXTREG_LED2_1, 0x00 },
+	{ SF1240_EXTREG_LED2_2, 0x1e },
+	{ SF1240_EXTREG_LED3_1, 0xf0 },
+	{ SF1240_EXTREG_LED3_2, 0x1e },
+	{ SF1240_EXTREG_LED4_1, 0x00 },
+	{ SF1240_EXTREG_LED4_2, 0x2e },
+	{ SF1240_EXTREG_LED5_1, 0xf0 },
+	{ SF1240_EXTREG_LED5_2, 0x2e },
+	{ SF1240_EXTREG_LED6_1, 0x00 },
+	{ SF1240_EXTREG_LED6_2, 0x3e },
+	{ SF1240_EXTREG_LED7_1, 0xf0 },
+	{ SF1240_EXTREG_LED7_2, 0x3e },
+};
+
+/* A failed LED write is not worth losing the port over: warn and go on. */
+static void sfphy_led_init(struct phy_device *phydev,
+			   const struct sfphy_reg_val *cfg, size_t n)
+{
+	size_t i;
+	int ret;
+
+	for (i = 0; i < n; i++) {
+		ret = siflower_phy_ext_write(phydev, cfg[i].reg, cfg[i].val);
+		if (ret < 0) {
+			phydev_warn(phydev, "LED setup failed at reg 0x%04x: %pe\n",
+				    cfg[i].reg, ERR_PTR(ret));
+			return;
+		}
+	}
+}
+
 static int sf1211f_config_aneg(struct phy_device *phydev)
 {
 	int ret, phymode, oldpage = 0;
@@ -768,6 +817,9 @@ static int sf1240_config_init(struct phy_device *phydev)
 			phydev->supported, ESTATUS_1000_TFULL);
 	linkmode_mod_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
 			phydev->advertising, ESTATUS_1000_TFULL);
+
+	sfphy_led_init(phydev, sf1240_led_cfg, ARRAY_SIZE(sf1240_led_cfg));
+
 	return 0;
 }
 
@@ -823,6 +875,8 @@ static int sf1211f_config_init(struct phy_device *phydev)
 	wol.wolopts |= WAKE_MAGIC;
 	siflower_set_wol(phydev, &wol);
 #endif
+
+	sfphy_led_init(phydev, sf1211f_led_cfg, ARRAY_SIZE(sf1211f_led_cfg));
 
 	return 0;
 }
