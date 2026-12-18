@@ -58,6 +58,17 @@ int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv
 	return -EINVAL;
 }
 
+int otto_dsa_num_user_ports(struct otto_dsa_priv *priv)
+{
+	struct dsa_port *dp;
+	int n = 0;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		n++;
+
+	return n;
+}
+
 /* DSA callbacks */
 
 static enum dsa_tag_protocol otto_dsa_get_tag_protocol(struct dsa_switch *ds,

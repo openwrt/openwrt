@@ -619,20 +619,15 @@ static void otto_qos_930x_set_scheduling_queue_weights(struct otto_dsa_priv *pri
 static void otto_qos_930x_set_fc_thresholds(struct otto_dsa_priv *priv)
 {
 	u32 mask = RTL930X_FC_GLB_THR_ON_MASK | RTL930X_FC_GLB_THR_OFF_MASK;
-	int num_user_ports = 0;
-	struct dsa_port *dp;
 	bool few_ports;
 	u32 hi, lo;
-
-	dsa_switch_for_each_user_port(dp, priv->ds)
-		num_user_ports++;
 
 	/* The vendor SDK sets these per board profile. Its 8x10G profile gives the global pool
 	 * more of the packet buffer than its 24G+4x10G and 24x2.5G+2x10G profiles, as fewer
 	 * ports need less reserve. Take the 8x10G values for up to 8 user ports and the values
 	 * the larger profiles share otherwise.
 	 */
-	few_ports = num_user_ports <= 8;
+	few_ports = otto_dsa_num_user_ports(priv) <= 8;
 
 	hi = FIELD_PREP(RTL930X_FC_GLB_THR_ON_MASK, few_ports ? 0xa20 : 0x890) |
 	     FIELD_PREP(RTL930X_FC_GLB_THR_OFF_MASK, few_ports ? 0x9d0 : 0x778);
