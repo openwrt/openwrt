@@ -192,6 +192,31 @@ define Device/aruba_ap-365
 endef
 TARGET_DEVICES += aruba_ap-365
 
+define Device/asus_4g-ac53u
+	$(call Device/FitImageLzma)
+	DEVICE_VENDOR := ASUS
+	DEVICE_MODEL := 4G-AC53U
+	SOC := qcom-ipq4019
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 20439364
+	FILESYSTEMS := squashfs
+#	ASUS rescue mode ("Firmware Restoration") wants a legacy uImage header named
+#	<4 version bytes><model>; printf, because echo -e would eat the "4" of the model
+	UIMAGE_NAME := $(shell printf '\003\001\001\001%s' '4G-AC53U')
+ifeq ($(IB),)
+ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
+	ARTIFACTS := initramfs-factory.trx
+	ARTIFACT/initramfs-factory.trx := append-image-stage initramfs-uImage.itb | \
+		uImage none
+endif
+endif
+	DEVICE_PACKAGES := -kmod-ath10k-ct kmod-ath10k-ct-smallbuffers \
+		kmod-gpio-nxp-74hc164 kmod-spi-gpio kmod-usb-ledtrig-usbport \
+		kmod-usb-acm kmod-usb-net-qmi-wwan uqmi ipq-wifi-asus_4g-ac53u
+endef
+TARGET_DEVICES += asus_4g-ac53u
+
 define Device/asus_map-ac1300
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := ASUS
