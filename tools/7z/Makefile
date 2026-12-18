@@ -18,7 +18,9 @@ HOST_MAKE_PATH:=CPP/7zip/Bundles/Alone7z
 include $(INCLUDE_DIR)/host-build.mk
 
 TAR_OPTIONS := -C $(HOST_BUILD_DIR) $(TAR_OPTIONS)
-HOST_MAKE_FLAGS += -f makefile.gcc
+
+HOST_MAKE_FLAGS += -f makefile.gcc \
+	CFLAGS_WARN_WALL="-Wall -Wextra"
 
 define Host/Install
 	$(INSTALL_BIN) $(HOST_BUILD_DIR)/$(HOST_MAKE_PATH)/_o/7zr $(STAGING_DIR_HOST)/bin/
