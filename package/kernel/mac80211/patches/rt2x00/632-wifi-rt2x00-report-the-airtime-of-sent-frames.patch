@@ -1,0 +1,152 @@
+From 2a90270bdc3f18ad0f74ba8b706d2e67d38246ef Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 18 Dec 2026 03:39:47 +0000
+Subject: [PATCH] wifi: rt2x00: report the airtime of sent frames
+
+mac80211 shares the airtime of an access category between the stations
+with traffic only when the driver reports how much airtime each one
+used. Without it, rt2x00 gets the frames of the stations in schedule
+order until its queue is full, and the station that filled the queue
+goes first again at every wake: while one station downloads, the others
+on the AC hardly get a frame through. With airtime fairness, that
+station gives up its turn once it has used its share.
+
+rt2800 reports the rate a frame was last sent at, and the fallback
+steps before it, in its TX status, which rt2x00 already turns into the
+status rates. Charge the airtime of those attempts to the station with
+ieee80211_sta_register_airtime(), as mt76x02 does for its TX status,
+and set NL80211_EXT_FEATURE_AIRTIME_FAIRNESS. The station comes from
+the WCID of the status, looked up under RCU as for a status that
+matched no frame; the other rt2x00 drivers do not set it and report
+no airtime.
+
+The airtime is an estimate: ieee80211_calc_tx_airtime() charges every
+frame a preamble of its own, while rt2800 sends most frames of a
+download in aggregates, which share one. For full-size frames in long
+aggregates that comes to about 30% too much at MCS 12 and 17% at MCS 5,
+so a fast station gets somewhat less than an even share. A status that
+matched no frame is not charged.
+
+On an MT7620 AP (rt2800soc, TP-Link TL-WPA7510 v2) with three stations
+downloading (two 802.11n, one 802.11g), best-effort pings to a fourth
+station had a median of 302 ms and 24% loss; with this, 45 ms and 0.8%,
+and the stations had 38%, 35% and 27% of the airtime. The total rate
+was 18.2 Mbit/s instead of 18.0 (three runs each). With two stations
+downloading, it was 16.2 instead of 18.5 and 17.0 instead of 19.2 (one
+run each; runs varied by about 2 Mbit/s), with pings at a median of
+48 and 45 ms instead of 326 and 87 ms. One station alone downloaded at
+32 Mbit/s.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    | 30 ++++++++++------
+ .../net/wireless/ralink/rt2x00/rt2x00dev.c    | 35 +++++++++++++++++++
+ 2 files changed, 55 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1106,18 +1106,21 @@ void rt2800_txdone_entry(struct queue_en
+ 	if (txdesc.retry)
+ 		__set_bit(TXDONE_FALLBACK, &txdesc.flags);
+ 
+-	if (!match) {
+-		/* RCU assures non-null sta will not be freed by mac80211. */
+-		rcu_read_lock();
+-		if (likely(wcid >= WCID_START && wcid <= WCID_END))
+-			skbdesc->sta = drv_data->wcid_to_sta[wcid - WCID_START];
+-		else
+-			skbdesc->sta = NULL;
++	/*
++	 * The station is needed to report the frame's airtime, and for a
++	 * status that matched no frame. RCU assures non-null sta will not
++	 * be freed by mac80211.
++	 */
++	rcu_read_lock();
++	if (likely(wcid >= WCID_START && wcid <= WCID_END))
++		skbdesc->sta = drv_data->wcid_to_sta[wcid - WCID_START];
++	else
++		skbdesc->sta = NULL;
++	if (!match)
+ 		rt2x00lib_txdone_nomatch(entry, &txdesc);
+-		rcu_read_unlock();
+-	} else {
++	else
+ 		rt2x00lib_txdone(entry, &txdesc);
+-	}
++	rcu_read_unlock();
+ }
+ EXPORT_SYMBOL_GPL(rt2800_txdone_entry);
+ 
+@@ -11858,6 +11861,13 @@ static int rt2800_probe_hw_mode(struct r
+ 
+ 	ieee80211_hw_set(rt2x00dev->hw, MFP_CAPABLE);
+ 
++	/*
++	 * The airtime of every frame is reported from its TX status, so
++	 * mac80211 can share the airtime between the stations.
++	 */
++	wiphy_ext_feature_set(rt2x00dev->hw->wiphy,
++			      NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
++
+ 	SET_IEEE80211_DEV(rt2x00dev->hw, rt2x00dev->dev);
+ 	SET_IEEE80211_PERM_ADDR(rt2x00dev->hw,
+ 				rt2800_eeprom_addr(rt2x00dev,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
+@@ -381,6 +381,38 @@ static void rt2x00lib_fill_tx_status(str
+ 	}
+ }
+ 
++static void rt2x00lib_tx_airtime(struct queue_entry *entry,
++				 struct ieee80211_sta *sta,
++				 struct ieee80211_tx_info *tx_info)
++{
++	static const u8 ac_to_tid[] = {
++		[IEEE80211_AC_VO] = 6,
++		[IEEE80211_AC_VI] = 4,
++		[IEEE80211_AC_BE] = 0,
++		[IEEE80211_AC_BK] = 1,
++	};
++	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
++	enum data_queue_qid qid = entry->queue->qid;
++	u32 airtime;
++
++	/*
++	 * Only the drivers that know the station of a TX status set it
++	 * (rt2800), and only data queues have an access category, which
++	 * the queue number is.
++	 */
++	if (!sta || qid > QID_AC_BK)
++		return;
++
++	/*
++	 * The airtime of all the frame's attempts, at the rates the TX
++	 * status reports, each counted as a frame of its own.
++	 */
++	airtime = ieee80211_calc_tx_airtime(rt2x00dev->hw, tx_info,
++					    entry->skb->len);
++	if (airtime)
++		ieee80211_sta_register_airtime(sta, ac_to_tid[qid], airtime, 0);
++}
++
+ static void rt2x00lib_clear_entry(struct rt2x00_dev *rt2x00dev,
+ 				  struct queue_entry *entry)
+ {
+@@ -464,6 +496,7 @@ void rt2x00lib_txdone(struct queue_entry
+ 	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(entry->skb);
+ 	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
+ 	u8 skbdesc_flags = skbdesc->flags;
++	struct ieee80211_sta *sta = skbdesc->sta;
+ 	unsigned int header_length;
+ 	bool success;
+ 
+@@ -533,6 +566,8 @@ void rt2x00lib_txdone(struct queue_entry
+ 	 * send the status report back.
+ 	 */
+ 	if (!(skbdesc_flags & SKBDESC_NOT_MAC80211)) {
++		rt2x00lib_tx_airtime(entry, sta, tx_info);
++
+ 		if (rt2x00_has_cap_flag(rt2x00dev, REQUIRE_TASKLET_CONTEXT))
+ 			ieee80211_tx_status_skb(rt2x00dev->hw, entry->skb);
+ 		else
