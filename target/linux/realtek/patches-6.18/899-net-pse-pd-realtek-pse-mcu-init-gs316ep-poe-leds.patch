@@ -1,0 +1,93 @@
+From aa7cf127eb7b8c11dce7c6917a1f5d6f7a3df5f3 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Fri, 18 Dec 2026 10:53:35 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: set up GS316EP PoE LEDs
+
+On the GS316EP a cold start can leave the port PoE indicators dark
+while the MCU is delivering power. Initialize the shared display once
+when the MCU reports the known reset profile. Check the reply and
+read back the profile. The MCU then tracks power state per port.
+
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c |   56 ++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -56,6 +56,10 @@
+ #define RTPSE_MCU_DEVICE_ID_BCM59121		0xe121
+ #define RTPSE_MCU_DEVICE_ID_GS316EP		0xe1ff
+ 
++/* GS316EP Gen1 display commands. */
++#define RTPSE_GS316EP_SET_LEDS			0x41
++#define RTPSE_GS316EP_GET_LEDS			0x42
++
+ #define RTPSE_MCU_PORT_STS_DISABLED		0x00
+ #define RTPSE_MCU_PORT_STS_SEARCHING		0x01
+ #define RTPSE_MCU_PORT_STS_DELIVERING		0x02
+@@ -354,6 +358,51 @@ static int rtpse_mcu_port_cmd(struct rtp
+ 
+ /* Global operations */
+ 
++/* The GS316EP family uses one MCU display profile for all PoE
++ * indicators. The enable bit alone does not select the active
++ * profile. Only change the observed reset profile and leave
++ * other profiles intact.
++ */
++static int rtpse_mcu_gs316ep_init_leds(struct rtpse_mcu_ctrl *pse)
++{
++	static const u8 reset[] = { 0, 0, 0, 2, 0, 2, 2, 1, 0 };
++	static const u8 active[] = { 1, 0, 0, 2, 3, 2, 2, 1, 0 };
++	struct rtpse_mcu_msg req, resp;
++	int ret;
++
++	rtpse_mcu_msg_init(&req, RTPSE_GS316EP_GET_LEDS);
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++
++	if (!memcmp(resp.payload, active, sizeof(active))) {
++		dev_info(pse->dev, "PoE LED profile already active\n");
++		return 0;
++	}
++
++	if (memcmp(resp.payload, reset, sizeof(reset)))
++		return -EOPNOTSUPP;
++
++	/* The last byte is 0xff on writes and zero on reads. */
++	rtpse_mcu_msg_init(&req, RTPSE_GS316EP_SET_LEDS);
++	memcpy(req.payload, active, sizeof(active) - 1);
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++	if (resp.payload[0])
++		return -EIO;
++
++	rtpse_mcu_msg_init(&req, RTPSE_GS316EP_GET_LEDS);
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++	if (memcmp(resp.payload, active, sizeof(active)))
++		return -EIO;
++
++	dev_info(pse->dev, "PoE LED profile applied and verified\n");
++	return 0;
++}
++
+ static int rtpse_mcu_get_info(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_info *info)
+ {
+ 	struct rtpse_mcu_msg req, resp;
+@@ -1231,6 +1280,13 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		goto err_restore_budget;
+ 
++	/* Failure to configure the indicators must not interrupt power. */
++	if (pse->chip == &gs316ep_info) {
++		ret = rtpse_mcu_gs316ep_init_leds(pse);
++		if (ret)
++			dev_warn(pse->dev, "PoE LED profile setup failed: %d\n", ret);
++	}
++
+ 	return 0;
+ 
+ err_restore_budget:
