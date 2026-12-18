@@ -34,8 +34,9 @@
 	ethernet-pse {
 		compatible = "netgear,gs316ep-pse", "realtek,pse-mcu-gen1";
 		current-speed = <19200>;
+		nvmem-cells = <&bdinfo_prjflag>, <&bdinfo_boardmodel>;
+		nvmem-cell-names = "prjflag", "boardmodel";
 
-		/* Keep the MCU's model-specific power budget. */
 		pse-pis {
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -85,6 +86,12 @@
 
 				nvmem-layout {
 					compatible = "u-boot,env";
+
+					bdinfo_prjflag: prjflag {
+					};
+
+					bdinfo_boardmodel: boardmodel {
+					};
 
 					macaddr_bdinfo_ethaddr: ethaddr {
 						#nvmem-cell-cells = <1>;
