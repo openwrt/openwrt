@@ -1,0 +1,86 @@
+From d1757c60afa129df51adda910e645110c12bf38f Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:22:28 +0100
+Subject: [PATCH ath-next v2 05/15] wifi: ath11k: power cycle on a reset once
+ the first radio waits
+
+ath11k_core_reset() restarts mac80211 on every started radio and waits
+up to ATH11K_RECOVER_START_TIMEOUT_HZ (20 s) for recovery_start before
+it powers the device down and up. ath11k_mac_wait_reconfigure() counts
+the radios that reach ath11k_mac_op_start() and completes recovery_start
+only when the count reaches ab->num_radios; each radio then waits up to
+ATH11K_RECONFIGURE_TIMEOUT_HZ (10 s) for the firmware to come back.
+
+Each radio is its own ieee80211_hw, and ieee80211_restart_work() holds
+the RTNL from before ieee80211_reconfig() calls drv_start(), so the
+restart of the second radio waits for the first radio's op_start to
+return. With two radios the count stays at 1: the first radio gives up
+waiting after 10 s and reconfigures its interfaces and stations on the
+firmware that has not been reset yet, while ath11k_core_reset() still
+waits, and the power cycle comes 10 s later under the reconfigured
+radio. With a radio that is not started, which never reaches op_start,
+the count stays short in the same way.
+
+Complete recovery_start from the first radio that waits in op_start:
+the radios after it cannot reach op_start before it returns, and they
+find reconfigure_complete done once the firmware is back.
+
+Fixes: 38194f3a605e ("ath11k: add synchronization operation between reconfigure of mac80211 and ath11k_base")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c |  1 -
+ drivers/net/wireless/ath/ath11k/core.h |  1 -
+ drivers/net/wireless/ath/ath11k/mac.c  | 19 ++++++++-----------
+ 3 files changed, 8 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2801,7 +2801,6 @@ static void ath11k_core_reset(struct wor
+ 	ab->is_reset = true;
+ 	atomic_set(&ab->recovery_count, 0);
+ 	reinit_completion(&ab->recovery_start);
+-	atomic_set(&ab->recovery_start_count, 0);
+ 
+ 	ath11k_coredump_collect(ab);
+ 	ath11k_core_pre_reconfigure_recovery(ab);
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1040,7 +1040,6 @@ struct ath11k_base {
+ 	struct work_struct reset_work;
+ 	atomic_t reset_count;
+ 	atomic_t recovery_count;
+-	atomic_t recovery_start_count;
+ 	bool is_reset;
+ 	struct completion reset_complete;
+ 	struct completion reconfigure_complete;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6675,20 +6675,17 @@ static int ath11k_mac_config_mon_status_
+ 
+ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
+ {
+-	int recovery_start_count;
+-
+ 	if (!ab->is_reset)
+ 		return;
+ 
+-	recovery_start_count = atomic_inc_return(&ab->recovery_start_count);
+-	ath11k_dbg(ab, ATH11K_DBG_MAC, "recovery start count %d\n", recovery_start_count);
+-
+-	if (recovery_start_count == ab->num_radios) {
+-		complete(&ab->recovery_start);
+-		ath11k_dbg(ab, ATH11K_DBG_MAC, "recovery started success\n");
+-	}
+-
+-	ath11k_dbg(ab, ATH11K_DBG_MAC, "waiting reconfigure...\n");
++	/*
++	 * Each radio is restarted by an ieee80211_restart_work() that holds
++	 * the RTNL across ath11k_mac_op_start(), so the restart of the other
++	 * radios waits for this one to return: the first radio to get here
++	 * is all ath11k_core_reset() can wait for.
++	 */
++	complete(&ab->recovery_start);
++	ath11k_dbg(ab, ATH11K_DBG_MAC, "recovery started, waiting reconfigure...\n");
+ 
+ 	wait_for_completion_timeout(&ab->reconfigure_complete,
+ 				    ATH11K_RECONFIGURE_TIMEOUT_HZ);

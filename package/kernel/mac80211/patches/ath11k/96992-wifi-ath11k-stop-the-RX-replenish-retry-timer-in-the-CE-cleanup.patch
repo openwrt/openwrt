@@ -1,0 +1,48 @@
+From b069e9493da7c55ba31d8e81c3f9dd2ca7763a40 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:20:00 +0100
+Subject: [PATCH ath-next v2 03/15] wifi: ath11k: stop the RX replenish retry
+ timer in the CE cleanup
+
+ath11k_ce_rx_post_buf() and ath11k_ce_recv_process_cb() arm
+rx_replenish_retry when a receive buffer cannot be allocated or DMA
+mapped for a CE pipe, and the timer posts again from
+ath11k_ce_rx_post_buf(). ath11k_ahb_stop() deletes the timer before
+ath11k_ce_cleanup_pipes(), but ath11k_pcic_stop(), the hif stop of PCI
+devices and of WCN6750, and ath11k_core_reconfigure_on_crash() do not.
+A timer armed before either then maps and posts new receive buffers to
+the rings that ath11k_ce_rx_pipe_cleanup() empties without the ce_lock
+the timer posts under, and on PCI removal it can fire after
+ath11k_core_free() has freed the ath11k_base that holds it.
+
+Delete the timer in ath11k_ce_cleanup_pipes(), for all three callers,
+instead of in ath11k_ahb_stop() alone.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Fixes: 7f4beda2ba03 ("ath11k: pci: add HAL, CE and core initialisation")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/ahb.c | 1 -
+ drivers/net/wireless/ath/ath11k/ce.c  | 1 +
+ 2 files changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -438,7 +438,6 @@ static void ath11k_ahb_ce_irq_disable_sy
+ static void ath11k_ahb_stop(struct ath11k_base *ab)
+ {
+ 	ath11k_ahb_ce_irq_disable_sync(ab);
+-	timer_delete_sync(&ab->rx_replenish_retry);
+ 	ath11k_ce_cleanup_pipes(ab);
+ }
+ 
+--- a/drivers/net/wireless/ath/ath11k/ce.c
++++ b/drivers/net/wireless/ath/ath11k/ce.c
+@@ -876,6 +876,7 @@ void ath11k_ce_cleanup_pipes(struct ath1
+ 	if (!test_bit(ATH11K_FLAG_CE_RINGS_SETUP, &ab->dev_flags))
+ 		return;
+ 
++	timer_delete_sync(&ab->rx_replenish_retry);
+ 	ath11k_ce_stop_shadow_timers(ab);
+ 
+ 	for (pipe_num = 0; pipe_num < ab->hw_params.ce_count; pipe_num++) {
