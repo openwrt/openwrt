@@ -1,0 +1,55 @@
+From afa92a4c034e7faf11023333e7adcd3bfac41af9 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Sat, 19 Dec 2026 06:30:00 +0100
+Subject: [PATCH] riscv: errata: use the T-Head cache operations on the C908
+
+The C908 implements Zicbom, so the kernel uses cbo.clean and friends for
+devices that do not snoop the caches. But on this core the data of a
+clean can still be on its way to the memory after a fence, and even
+after the write to a device register that follows it. The device then
+reads what was in the memory before.
+
+On a Siflower SF21H8898 about one of 140,000 packets sent by the CPU
+left the Ethernet port with 16 to 200 bytes of old memory contents.
+
+In floods of 200-byte packets, with this between dma_map_single() and
+the write of the descriptor:
+
+  nothing     23 bad packets of 3.4 million
+  dma_wmb()   13 of 1.4 million
+  mb()         8 of 1.4 million
+  th.sync.s    0 of 2.0 million
+
+The cache operations for the older T-Head cores end with th.sync.s. The
+C908 has the same instructions, so use these operations there too. They
+take precedence over the Zicbom ones. With this patch there was no bad
+packet in 3.5 million.
+
+Suggested-by: Qingfang Deng <qingfang.deng@linux.dev>
+Link: https://lore.kernel.org/linux-riscv/20261221121140.36526-1-matjss3346@gmail.com/
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+--- a/arch/riscv/errata/thead/errata.c
++++ b/arch/riscv/errata/thead/errata.c
+@@ -24,6 +24,8 @@
+ #define CSR_TH_SXSTATUS		0x5c0
+ #define SXSTATUS_MAEE		_AC(0x200000, UL)
+ 
++#define THEAD_C908_ARCH_ID	(BIT(BITS_PER_LONG - 1) | 0x09140d00)
++
+ static bool errata_probe_mae(unsigned int stage,
+ 			     unsigned long arch_id, unsigned long impid)
+ {
+@@ -112,7 +114,11 @@ static bool errata_probe_cmo(unsigned in
+ 	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_CMO))
+ 		return false;
+ 
+-	if (arch_id != 0 || impid != 0)
++	/*
++	 * The C908 also has Zicbom, but a fence does not wait until the data
++	 * of a cache clean has reached the memory. th.sync.s does.
++	 */
++	if (arch_id != THEAD_C908_ARCH_ID && (arch_id != 0 || impid != 0))
+ 		return false;
+ 
+ 	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT)
