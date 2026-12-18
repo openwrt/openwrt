@@ -14,6 +14,70 @@
 #include "otto_mac.h"
 #include "otto_dsa.h"
 
+#define RTL838X_MAC_FORCE_MODE_CTRL		(0xa104)
+
+#define RTL83XX_FORCE_EN			BIT(0)
+#define RTL83XX_FORCE_LINK_EN			BIT(1)
+
+#define RTL838X_DUPLEX_MODE			BIT(3)
+#define RTL838X_SPEED_SHIFT			(4)
+#define RTL838X_SPEED_MASK			(3 << RTL838X_SPEED_SHIFT)
+#define RTL838X_TX_PAUSE_EN			BIT(6)
+#define RTL838X_RX_PAUSE_EN			BIT(7)
+
+#define RTL839X_DUPLEX_MODE			BIT(2)
+#define RTL839X_SPEED_SHIFT			(3)
+#define RTL839X_SPEED_MASK			(3 << RTL839X_SPEED_SHIFT)
+#define RTL839X_TX_PAUSE_EN			BIT(5)
+#define RTL839X_RX_PAUSE_EN			BIT(6)
+
+#define RTL930X_FORCE_EN			BIT(0)
+#define RTL930X_FORCE_LINK_EN			BIT(1)
+#define RTL930X_DUPLEX_MODE			BIT(2)
+#define RTL930X_SPEED_SHIFT			(3)
+#define RTL930X_SPEED_MASK			(15 << RTL930X_SPEED_SHIFT)
+#define RTL930X_TX_PAUSE_EN			BIT(7)
+#define RTL930X_RX_PAUSE_EN			BIT(8)
+#define RTL930X_MAC_FORCE_FC_EN			BIT(9)
+/* EEE/EEEP enables for 100M, 500M, 1G, 2.5G, 5G and 10G */
+#define RTL930X_MAC_FORCE_EEE_MASK		GENMASK(15, 10)
+#define RTL930X_MEDIA_SEL			BIT(16)
+
+#define RTL931X_FORCE_LINK_EN			BIT(0)
+#define RTL931X_FORCE_DUPLEX_EN			BIT(2)
+#define RTL931X_FORCE_SPEED_EN			BIT(3)
+#define RTL931X_MAC_FORCE_FC_EN			BIT(4)
+#define RTL931X_FORCE_LINK			BIT(9)
+#define RTL931X_DUPLEX_MODE			BIT(11)
+#define RTL931X_SPEED_SHIFT			(12)
+#define RTL931X_SPEED_MASK			(15 << RTL931X_SPEED_SHIFT)
+#define RTL931X_TX_PAUSE_EN			BIT(16)
+#define RTL931X_RX_PAUSE_EN			BIT(17)
+/* EEE enables: 100M@18, 1G@20, 2.5G@21, 5G@22, 10G@23 (bit 19 reserved) */
+#define RTL931X_MAC_FORCE_EEE_MASK		(BIT(18) | GENMASK(23, 20))
+
+/* MAC maximum packet length (jumbo frame) control.
+ *
+ * The switch MAC drops frames whose L2 length exceeds the configured maximum.
+ * A family holds either one register per user port or a single one for the
+ * whole switch. The length is a direct byte value held in two 14-bit fields
+ * (high-speed links in [13:0], 10/100M links in [27:14]); bit 28 selects
+ * whether VLAN tag bytes count towards the limit.
+ */
+
+/* RTL838x and RTL839x hold one limit for the whole switch instead, bounding
+ * the CPU port with it. RTL838x mirrors it in a second register, and the
+ * vendor SDK writes both (dal_maple_switch_maxPktLenLinkSpeed_set()).
+ */
+#define RTL838X_MAC_MAX_LEN_CTRL		(0xa9e0)
+#define RTL838X_MAC_MAX_LEN_CTRL_DUP		(0x6b00)
+
+#define RTL838X_MAC_LINK_STS			(0xa188)
+#define RTL839X_MAC_MAX_LEN_CTRL		(0x02b0)
+#define RTL839X_MAC_LINK_STS			(0x0390)
+#define RTL930X_MAC_LINK_STS			(0xCB10)
+#define RTL931X_MAC_LINK_STS			(0x0EC0)
+
 /* Both length fields are 14 bits wide (hardware maximum 16383 bytes). */
 #define RTLDSA_MAC_MAX_LEN_FIELD		GENMASK(13, 0)
 /* Mask of both length fields, leaving the tag-inclusion bit (28) untouched. */
@@ -113,18 +177,18 @@
 #define RTL931X_SMI_PHY_ABLTY_SDS		0x2
 #define RTL931X_SMI_PHY_ABLTY_MASK(port)	(GENMASK(1, 0) << (((port) % 16) * 2))
 
-int otto_mac_838x_force_mode_ctrl(int p)
+static int otto_mac_838x_force_mode_ctrl(int p)
 {
 	return RTL838X_MAC_FORCE_MODE_CTRL + (p << 2);
 }
 
-int otto_mac_838x_port_ctrl(int p)
+static int otto_mac_838x_port_ctrl(int p)
 {
 	return RTL838X_MAC_PORT_CTRL(p);
 }
 
 /* Enables or disables the EEE/EEEP capability of a port */
-void otto_mac_838x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_mac_838x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	u32 v;
 
@@ -136,7 +200,7 @@ void otto_mac_838x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	v = enable ? 0x3 : 0x0;
 
 	/* Set EEE state for 100 (bit 9) & 1000MBit (bit 10) */
-	regmap_write_bits(priv->map, priv->r->mac_force_mode_ctrl(port), GENMASK(10, 9), v << 9);
+	regmap_write_bits(priv->map, priv->mac->force_mode_ctrl(port), GENMASK(10, 9), v << 9);
 
 	/* Set TX/RX EEE state */
 	if (enable) {
@@ -149,7 +213,7 @@ void otto_mac_838x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	priv->ports[port].eee_enabled = enable;
 }
 
-void otto_mac_838x_init_eee(struct otto_dsa_priv *priv, bool enable)
+static void otto_mac_838x_init_eee(struct otto_dsa_priv *priv, bool enable)
 {
 	pr_debug("Setting up EEE, state: %d\n", enable);
 	regmap_write_bits(priv->map, RTL838X_SMI_GLB_CTRL, BIT(2), 0);
@@ -159,18 +223,18 @@ void otto_mac_838x_init_eee(struct otto_dsa_priv *priv, bool enable)
 	regmap_write(priv->map, RTL838X_EEE_TX_TIMER_GELITE_CTRL, 0x5001417);
 }
 
-int otto_mac_839x_force_mode_ctrl(int p)
+static int otto_mac_839x_force_mode_ctrl(int p)
 {
 	return RTL839X_MAC_FORCE_MODE_CTRL + (p << 2);
 }
 
-int otto_mac_839x_port_ctrl(int p)
+static int otto_mac_839x_port_ctrl(int p)
 {
 	return RTL839X_MAC_PORT_CTRL(p);
 }
 
 /* Enables or disables the EEE/EEEP capability of a port */
-void otto_mac_839x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_mac_839x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	u32 v;
 
@@ -192,7 +256,7 @@ void otto_mac_839x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	priv->ports[port].eee_enabled = enable;
 }
 
-void otto_mac_839x_init_eee(struct otto_dsa_priv *priv, bool enable)
+static void otto_mac_839x_init_eee(struct otto_dsa_priv *priv, bool enable)
 {
 	pr_debug("Setting up EEE, state: %d\n", enable);
 
@@ -205,23 +269,23 @@ void otto_mac_839x_init_eee(struct otto_dsa_priv *priv, bool enable)
 	regmap_write_bits(priv->map, RTL839X_EEE_TX_TIMER_10G_CTRL, GENMASK(27, 20), 0x11 << 20);
 }
 
-int otto_mac_930x_force_mode_ctrl(int p)
+static int otto_mac_930x_force_mode_ctrl(int p)
 {
 	return RTL930X_MAC_FORCE_MODE_CTRL + (p << 2);
 }
 
-int otto_mac_930x_port_ctrl(int p)
+static int otto_mac_930x_port_ctrl(int p)
 {
 	return RTL930X_MAC_L2_PORT_CTRL(p);
 }
 
-int otto_mac_930x_max_len_reg(int p)
+static int otto_mac_930x_max_len_reg(int p)
 {
 	return RTL930X_MAC_L2_PORT_MAX_LEN_CTRL(p);
 }
 
 /* Enables or disables the EEE/EEEP capability of a port */
-void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	u32 v;
 
@@ -243,7 +307,7 @@ void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	priv->ports[port].eee_enabled = enable;
 }
 
-int
+static int
 otto_mac_930x_link_state_source_set(struct otto_dsa_priv *priv,
 				    int port,
 				    enum rtldsa_mac_link_state_source source,
@@ -272,23 +336,23 @@ otto_mac_930x_link_state_source_set(struct otto_dsa_priv *priv,
 				  mask, field_prep(mask, src_val));
 }
 
-int otto_mac_931x_force_mode_ctrl(int p)
+static int otto_mac_931x_force_mode_ctrl(int p)
 {
 	return RTL931X_MAC_FORCE_MODE_CTRL + (p << 2);
 }
 
-int otto_mac_931x_port_ctrl(int p)
+static int otto_mac_931x_port_ctrl(int p)
 {
 	return RTL931X_MAC_L2_PORT_CTRL + (p << 7);
 }
 
-int otto_mac_931x_max_len_reg(int p)
+static int otto_mac_931x_max_len_reg(int p)
 {
 	return RTL931X_MAC_L2_PORT_MAX_LEN_CTRL + (p << 2);
 }
 
 /* Enables or disables the EEE capability of a port */
-void otto_mac_931x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_mac_931x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	bool tx_lpi = enable && priv->ports[port].eee_tx_lpi;
 	int word = port / 32;
@@ -311,7 +375,7 @@ void otto_mac_931x_set_eee(struct otto_dsa_priv *priv, int port, bool enable)
 	priv->ports[port].eee_enabled = enable;
 }
 
-int
+static int
 otto_mac_931x_link_state_source_set(struct otto_dsa_priv *priv,
 				    int port,
 				    enum rtldsa_mac_link_state_source source,
@@ -348,7 +412,7 @@ void otto_mac_phylink_get_caps(struct dsa_switch *ds, int port,
 {
 	struct dsa_port *dp = dsa_to_port(ds, port);
 	struct otto_dsa_priv *priv = ds->priv;
-	unsigned long caps = priv->r->mac_capabilities;
+	unsigned long caps = priv->mac->capabilities;
 
 	/* TODO: This needs to take into account the MAC to SERDES mapping */
 	config->mac_capabilities = caps;
@@ -395,7 +459,7 @@ static void otto_mac_83xx_phylink_config(struct phylink_config *config,
 	if (dsa_port_is_cpu(dp))
 		return;
 
-	regmap_read(priv->map, priv->r->mac_force_mode_ctrl(port), &mcr);
+	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	if (mode == MLO_AN_PHY || phylink_autoneg_inband(mode)) {
 		pr_debug("port %d PHY autonegotiates\n", port);
 
@@ -403,7 +467,7 @@ static void otto_mac_83xx_phylink_config(struct phylink_config *config,
 	} else {
 		mcr &= ~RTL838X_NWAY_EN;
 	}
-	regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), mcr);
+	regmap_write(priv->map, priv->mac->force_mode_ctrl(port), mcr);
 }
 
 static void
@@ -413,10 +477,10 @@ otto_mac_link_state_source_set(struct otto_dsa_priv *priv, int port,
 {
 	int err;
 
-	if (!priv->r->mac_link_state_source_set)
+	if (!priv->mac->link_state_source_set)
 		return;
 
-	err = priv->r->mac_link_state_source_set(priv, port, source, interface);
+	err = priv->mac->link_state_source_set(priv, port, source, interface);
 	if (err)
 		dev_err(priv->dev,
 			"failed to set MAC link-state source for port %d: %d\n",
@@ -429,7 +493,7 @@ static void otto_mac_93xx_phylink_config(struct phylink_config *config,
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct otto_dsa_priv *priv = dp->ds->priv;
-	const struct rtldsa_mac_force_mode_cfg *cfg;
+	const struct otto_mac_force_mode_cfg *cfg;
 	bool force_dynamic_phy;
 	int port = dp->index;
 	u32 eee = 0;
@@ -438,13 +502,13 @@ static void otto_mac_93xx_phylink_config(struct phylink_config *config,
 	if (port == priv->r->cpu_port)
 		return;
 
-	cfg = &priv->r->mac_force_mode;
+	cfg = &priv->mac->force_mode;
 
 	guard(mutex)(&priv->reg_mutex);
 
 	/* Keep the EEE enables when the register is rewritten below */
 	if (priv->ports[port].eee_enabled)
-		eee = priv->r->mac_force_mode_eee_mask;
+		eee = priv->mac->force_mode_eee_mask;
 
 	force_dynamic_phy = !priv->ports[port].phy &&
 		(mode == MLO_AN_PHY || state->interface == PHY_INTERFACE_MODE_SGMII);
@@ -458,7 +522,7 @@ static void otto_mac_93xx_phylink_config(struct phylink_config *config,
 
 	if (mode == MLO_AN_FIXED || force_dynamic_phy) {
 		/* Keep links that require force mode forced down. */
-		regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port),
+		regmap_write(priv->map, priv->mac->force_mode_ctrl(port),
 			     cfg->force_en_mask | cfg->fc_force_en_mask | eee);
 		if (force_dynamic_phy)
 			otto_mac_link_state_source_set(priv, port,
@@ -466,7 +530,7 @@ static void otto_mac_93xx_phylink_config(struct phylink_config *config,
 						       state->interface);
 	} else {
 		/* Disable MAC completely, retaining EEE enables */
-		regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), eee);
+		regmap_write(priv->map, priv->mac->force_mode_ctrl(port), eee);
 	}
 }
 
@@ -476,16 +540,16 @@ static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct otto_dsa_priv *priv = dp->ds->priv;
-	const struct rtldsa_mac_force_mode_cfg *cfg;
+	const struct otto_mac_force_mode_cfg *cfg;
 	int port = dp->index;
 
-	cfg = &priv->r->mac_force_mode;
+	cfg = &priv->mac->force_mode;
 
 	/* Stop TX/RX to port */
-	regmap_update_bits(priv->map, priv->r->mac_port_ctrl(port), 0x3, 0);
+	regmap_update_bits(priv->map, priv->mac->port_ctrl(port), 0x3, 0);
 
 	/* No longer force link */
-	regmap_update_bits(priv->map, priv->r->mac_force_mode_ctrl(port),
+	regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
 			   cfg->force_en_mask | cfg->link_up_mask, 0);
 }
 
@@ -495,16 +559,16 @@ static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct otto_dsa_priv *priv = dp->ds->priv;
-	const struct rtldsa_mac_force_mode_cfg *cfg;
+	const struct otto_mac_force_mode_cfg *cfg;
 	bool force_dynamic_phy;
 	int port = dp->index;
 
-	cfg = &priv->r->mac_force_mode;
+	cfg = &priv->mac->force_mode;
 	force_dynamic_phy = !priv->ports[port].phy &&
 		(mode == MLO_AN_PHY || interface == PHY_INTERFACE_MODE_SGMII);
 
 	/* Stop TX/RX to port */
-	regmap_update_bits(priv->map, priv->r->mac_port_ctrl(port), 0x3, 0);
+	regmap_update_bits(priv->map, priv->mac->port_ctrl(port), 0x3, 0);
 
 	if (!priv->ports[port].phy && phylink_autoneg_inband(mode) &&
 	    !force_dynamic_phy)
@@ -514,7 +578,7 @@ static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
 
 	if (dsa_port_is_cpu(dp) || mode == MLO_AN_FIXED || force_dynamic_phy) {
 		/* Preserve force mode while forcing the link down. */
-		regmap_update_bits(priv->map, priv->r->mac_force_mode_ctrl(port),
+		regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
 				   cfg->link_up_mask, 0);
 		if (force_dynamic_phy)
 			otto_mac_link_state_source_set(priv, port,
@@ -522,7 +586,7 @@ static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
 						       interface);
 	} else {
 		/* No longer force link */
-		regmap_update_bits(priv->map, priv->r->mac_force_mode_ctrl(port),
+		regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
 				   cfg->force_en_mask | cfg->fc_force_en_mask |
 				   cfg->link_up_mask, 0);
 	}
@@ -537,7 +601,7 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct otto_dsa_priv *priv = dp->ds->priv;
-	const struct rtldsa_mac_force_mode_cfg *cfg;
+	const struct otto_mac_force_mode_cfg *cfg;
 	int port = dp->index;
 	u32 mcr, spdsel;
 
@@ -548,8 +612,8 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 	else
 		spdsel = RTL_SPEED_10;
 
-	cfg = &priv->r->mac_force_mode;
-	regmap_read(priv->map, priv->r->mac_force_mode_ctrl(port), &mcr);
+	cfg = &priv->mac->force_mode;
+	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	mcr &= ~(cfg->rx_pause_mask | cfg->tx_pause_mask |
 		 cfg->duplex_mask | cfg->speed_mask);
 	mcr |= cfg->link_up_mask;
@@ -566,10 +630,10 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 
 	pr_debug("%s port %d, mode %x, speed %d, duplex %d, txpause %d, rxpause %d: set mcr=%08x\n",
 		 __func__, port, mode, speed, duplex, tx_pause, rx_pause, mcr);
-	regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), mcr);
+	regmap_write(priv->map, priv->mac->force_mode_ctrl(port), mcr);
 
 	/* Restart TX/RX to port */
-	regmap_update_bits(priv->map, priv->r->mac_port_ctrl(port), 0x3, 0x3);
+	regmap_update_bits(priv->map, priv->mac->port_ctrl(port), 0x3, 0x3);
 }
 
 static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
@@ -581,7 +645,7 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct otto_dsa_priv *priv = dp->ds->priv;
-	const struct rtldsa_mac_force_mode_cfg *cfg;
+	const struct otto_mac_force_mode_cfg *cfg;
 	int port = dp->index;
 	bool dynamic_phy, force_dynamic_phy, keep_forced;
 	u32 mcr, spdsel;
@@ -608,7 +672,7 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 	 * Dynamic USXGMII PHYs use PCS state after a force pulse refreshes the
 	 * MAC parameters; fixed links and CPU ports also remain forced.
 	 */
-	cfg = &priv->r->mac_force_mode;
+	cfg = &priv->mac->force_mode;
 	dynamic_phy = !priv->ports[port].phy && phydev;
 	force_dynamic_phy = dynamic_phy &&
 		(!phylink_autoneg_inband(mode) ||
@@ -627,7 +691,7 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 	/* Serialize the read-modify-write with the EEE bits set by ethtool */
 	guard(mutex)(&priv->reg_mutex);
 
-	regmap_read(priv->map, priv->r->mac_force_mode_ctrl(port), &mcr);
+	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	mcr &= ~(cfg->rx_pause_mask | cfg->tx_pause_mask);
 	mcr |= cfg->fc_force_en_mask;
 	if (tx_pause)
@@ -641,7 +705,7 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 						       RTLDSA_MAC_LINK_STATE_SOURCE_PCS,
 						       interface);
 		mcr &= ~cfg->force_en_mask;
-		regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), mcr);
+		regmap_write(priv->map, priv->mac->force_mode_ctrl(port), mcr);
 		goto restart;
 	}
 
@@ -669,12 +733,12 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 
 	pr_debug("%s port %d, mode %x, speed %d, duplex %d, txpause %d, rxpause %d: set mcr=%08x\n",
 		 __func__, port, mode, speed, duplex, tx_pause, rx_pause, mcr);
-	regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), mcr);
+	regmap_write(priv->map, priv->mac->force_mode_ctrl(port), mcr);
 	/* Pulse state force enables so hardware latches the new parameters. */
-	regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port),
+	regmap_write(priv->map, priv->mac->force_mode_ctrl(port),
 		     mcr & ~cfg->force_en_mask);
 	if (keep_forced)
-		regmap_write(priv->map, priv->r->mac_force_mode_ctrl(port), mcr);
+		regmap_write(priv->map, priv->mac->force_mode_ctrl(port), mcr);
 
 	/* Keep force mode active while switching hardware link sources. */
 	if (force_dynamic_phy)
@@ -684,7 +748,7 @@ static void otto_mac_93xx_phylink_link_up(struct phylink_config *config,
 
 restart:
 	/* Restart TX/RX to port */
-	regmap_update_bits(priv->map, priv->r->mac_port_ctrl(port), 0x3, 0x3);
+	regmap_update_bits(priv->map, priv->mac->port_ctrl(port), 0x3, 0x3);
 }
 
 int otto_mac_port_max_mtu(struct dsa_switch *ds, int port)
@@ -694,10 +758,10 @@ int otto_mac_port_max_mtu(struct dsa_switch *ds, int port)
 	/* Families that cannot limit the frame length keep advertising the
 	 * ether_setup() default their ports always had.
 	 */
-	if (!priv->r->max_frame)
+	if (!priv->mac->max_frame)
 		return ETH_DATA_LEN;
 
-	return priv->r->max_frame - RTLDSA_FRAME_OVERHEAD - RTLDSA_TAG_OVERHEAD;
+	return priv->mac->max_frame - RTLDSA_FRAME_OVERHEAD - RTLDSA_TAG_OVERHEAD;
 }
 
 static int otto_mac_largest_mtu(struct dsa_switch *ds, int port, int new_mtu)
@@ -720,7 +784,7 @@ int otto_mac_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
 	struct otto_dsa_priv *priv = ds->priv;
 	int frame_size;
 
-	if (!priv->r->max_frame)
+	if (!priv->mac->max_frame)
 		return -EOPNOTSUPP;
 
 	/* The ethernet driver owns the limits of the CPU port and programs them
@@ -736,10 +800,10 @@ int otto_mac_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
 	 * bytes are not counted twice. The tail tag towards the CPU port takes
 	 * the place of the FCS and needs no room of its own.
 	 */
-	if (priv->r->mac_max_len_reg) {
+	if (priv->mac->max_len_reg) {
 		frame_size = new_mtu + RTLDSA_FRAME_OVERHEAD;
 
-		regmap_write_bits(priv->map, priv->r->mac_max_len_reg(port),
+		regmap_write_bits(priv->map, priv->mac->max_len_reg(port),
 				  RTLDSA_MAC_MAX_LEN_MASK,
 				  RTLDSA_MAC_MAX_LEN_VAL(frame_size));
 
@@ -749,11 +813,11 @@ int otto_mac_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu)
 	/* One register for all ports, so it has to fit the largest of them */
 	frame_size = otto_mac_largest_mtu(ds, port, new_mtu) + RTLDSA_FRAME_OVERHEAD;
 
-	regmap_write_bits(priv->map, priv->r->mac_max_len_ctrl,
+	regmap_write_bits(priv->map, priv->mac->max_len_ctrl,
 			  RTLDSA_MAC_MAX_LEN_MASK, RTLDSA_MAC_MAX_LEN_VAL(frame_size));
 
-	if (priv->r->mac_max_len_ctrl_dup)
-		regmap_write_bits(priv->map, priv->r->mac_max_len_ctrl_dup,
+	if (priv->mac->max_len_ctrl_dup)
+		regmap_write_bits(priv->map, priv->mac->max_len_ctrl_dup,
 				  RTLDSA_MAC_MAX_LEN_MASK,
 				  RTLDSA_MAC_MAX_LEN_VAL(frame_size));
 
@@ -777,17 +841,17 @@ int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e)
 
 		if (e->eee_enabled && !priv->eee_enabled) {
 			pr_info("Globally enabling EEE\n");
-			if (priv->r->mac_init_eee)
-				priv->r->mac_init_eee(priv, true);
+			if (priv->mac->init_eee)
+				priv->mac->init_eee(priv, true);
 
 			for (int i = 0; i < priv->r->cpu_port; i++) {
 				if (priv->ports[i].phy)
-					priv->r->mac_set_eee(priv, i, true);
+					priv->mac->set_eee(priv, i, true);
 			}
 			priv->eee_enabled = true;
 		}
 
-		priv->r->mac_set_eee(priv, port, e->eee_enabled);
+		priv->mac->set_eee(priv, port, e->eee_enabled);
 	}
 
 	if (e->eee_enabled)
@@ -798,14 +862,108 @@ int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e)
 	return 0;
 }
 
-const struct phylink_mac_ops otto_mac_83xx_phylink_ops = {
+static const struct phylink_mac_ops otto_mac_83xx_phylink_ops = {
 	.mac_config		= otto_mac_83xx_phylink_config,
 	.mac_link_down		= otto_mac_83xx_phylink_link_down,
 	.mac_link_up		= otto_mac_83xx_phylink_link_up,
 };
 
-const struct phylink_mac_ops otto_mac_93xx_phylink_ops = {
+static const struct phylink_mac_ops otto_mac_93xx_phylink_ops = {
 	.mac_config		= otto_mac_93xx_phylink_config,
 	.mac_link_down		= otto_mac_93xx_phylink_link_down,
 	.mac_link_up		= otto_mac_93xx_phylink_link_up,
+};
+
+const struct otto_mac_cfg otto_mac_838x_cfg = {
+	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
+	.force_mode = {
+		.duplex_mask = RTL838X_DUPLEX_MODE,
+		.force_en_mask = RTL83XX_FORCE_EN,
+		.link_up_mask = RTL83XX_FORCE_LINK_EN,
+		.rx_pause_mask = RTL838X_RX_PAUSE_EN,
+		.speed_mask = RTL838X_SPEED_MASK,
+		.tx_pause_mask = RTL838X_TX_PAUSE_EN,
+	},
+	.link_sts = RTL838X_MAC_LINK_STS,
+	.max_frame = RTL838X_MAX_FRAME,
+	.max_len_ctrl = RTL838X_MAC_MAX_LEN_CTRL,
+	.max_len_ctrl_dup = RTL838X_MAC_MAX_LEN_CTRL_DUP,
+	.phylink_ops = &otto_mac_83xx_phylink_ops,
+
+	.force_mode_ctrl = otto_mac_838x_force_mode_ctrl,
+	.init_eee = otto_mac_838x_init_eee,
+	.port_ctrl = otto_mac_838x_port_ctrl,
+	.set_eee = otto_mac_838x_set_eee,
+};
+
+const struct otto_mac_cfg otto_mac_839x_cfg = {
+	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
+	.force_mode = {
+		.duplex_mask = RTL839X_DUPLEX_MODE,
+		.force_en_mask = RTL83XX_FORCE_EN,
+		.link_up_mask = RTL83XX_FORCE_LINK_EN,
+		.rx_pause_mask = RTL839X_RX_PAUSE_EN,
+		.speed_mask = RTL839X_SPEED_MASK,
+		.tx_pause_mask = RTL839X_TX_PAUSE_EN,
+	},
+	.link_sts = RTL839X_MAC_LINK_STS,
+	.max_frame = RTL839X_MAX_FRAME,
+	.max_len_ctrl = RTL839X_MAC_MAX_LEN_CTRL,
+	.phylink_ops = &otto_mac_83xx_phylink_ops,
+
+	.force_mode_ctrl = otto_mac_839x_force_mode_ctrl,
+	.init_eee = otto_mac_839x_init_eee,
+	.port_ctrl = otto_mac_839x_port_ctrl,
+	.set_eee = otto_mac_839x_set_eee,
+};
+
+const struct otto_mac_cfg otto_mac_930x_cfg = {
+	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 |
+			MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
+	.force_mode = {
+		.duplex_mask = RTL930X_DUPLEX_MODE,
+		.fc_force_en_mask = RTL930X_MAC_FORCE_FC_EN,
+		.force_en_mask = RTL930X_FORCE_EN,
+		.link_up_mask = RTL930X_FORCE_LINK_EN,
+		.media_mask = RTL930X_MEDIA_SEL,
+		.rx_pause_mask = RTL930X_RX_PAUSE_EN,
+		.speed_mask = RTL930X_SPEED_MASK,
+		.tx_pause_mask = RTL930X_TX_PAUSE_EN,
+	},
+	.force_mode_eee_mask = RTL930X_MAC_FORCE_EEE_MASK,
+	.link_sts = RTL930X_MAC_LINK_STS,
+	.max_frame = RTL930X_MAX_FRAME,
+	.phylink_ops = &otto_mac_93xx_phylink_ops,
+
+	.force_mode_ctrl = otto_mac_930x_force_mode_ctrl,
+	.link_state_source_set = otto_mac_930x_link_state_source_set,
+	.max_len_reg = otto_mac_930x_max_len_reg,
+	.port_ctrl = otto_mac_930x_port_ctrl,
+	.set_eee = otto_mac_930x_set_eee,
+};
+
+const struct otto_mac_cfg otto_mac_931x_cfg = {
+	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 |
+			MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
+	.force_mode = {
+		.duplex_mask = RTL931X_DUPLEX_MODE,
+		.fc_force_en_mask = RTL931X_MAC_FORCE_FC_EN,
+		.force_en_mask = RTL931X_FORCE_LINK_EN |
+				 RTL931X_FORCE_DUPLEX_EN |
+				 RTL931X_FORCE_SPEED_EN,
+		.link_up_mask = RTL931X_FORCE_LINK,
+		.rx_pause_mask = RTL931X_RX_PAUSE_EN,
+		.speed_mask = RTL931X_SPEED_MASK,
+		.tx_pause_mask = RTL931X_TX_PAUSE_EN,
+	},
+	.force_mode_eee_mask = RTL931X_MAC_FORCE_EEE_MASK,
+	.link_sts = RTL931X_MAC_LINK_STS,
+	.max_frame = RTL931X_MAX_FRAME,
+	.phylink_ops = &otto_mac_93xx_phylink_ops,
+
+	.force_mode_ctrl = otto_mac_931x_force_mode_ctrl,
+	.link_state_source_set = otto_mac_931x_link_state_source_set,
+	.max_len_reg = otto_mac_931x_max_len_reg,
+	.port_ctrl = otto_mac_931x_port_ctrl,
+	.set_eee = otto_mac_931x_set_eee,
 };

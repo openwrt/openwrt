@@ -927,7 +927,7 @@ int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
 			return err;
 	} else {
 		/* the bucket is 16 bit wide and has to hold the burst and one frame */
-		burst = min_t(u32, act->police.burst, U16_MAX - priv->r->max_frame);
+		burst = min_t(u32, act->police.burst, U16_MAX - priv->mac->max_frame);
 
 		err = regmap_write(priv->map, addr + 4, burst);
 		if (err)

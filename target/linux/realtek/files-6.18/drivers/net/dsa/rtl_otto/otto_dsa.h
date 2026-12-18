@@ -371,7 +371,6 @@ struct pie_rule {
 
 struct otto_dsa_cfg {
 	const struct dsa_switch_ops *switch_ops;
-	const struct phylink_mac_ops *phylink_mac_ops;
 	void (*traffic_enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
@@ -420,50 +419,9 @@ struct otto_dsa_cfg {
 	void (*l2_write_entry_using_hash)(struct otto_dsa_priv *priv, u32 hash, u32 pos,
 					struct otto_l2_entry *e);
 	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
-	int mac_link_sts;
-	struct rtldsa_mac_force_mode_cfg mac_force_mode;
-	u32 mac_force_mode_eee_mask;
-	int  (*mac_force_mode_ctrl)(int port);
-	int  (*mac_port_ctrl)(int port);
-	int (*mac_link_state_source_set)(struct otto_dsa_priv *priv,
-					 int port,
-					 enum rtldsa_mac_link_state_source source,
-					 phy_interface_t interface);
 
-	/**
-	 * @mac_capabilities: supported MAC capabilities
-	 */
-	unsigned long mac_capabilities;
-
-	/**
-	 * @mac_max_len_reg: Return the switch register holding the MAC maximum
-	 * accepted L2 frame length of user port @p. Families whose limit is one
-	 * register for the whole switch leave this unset and set
-	 * @mac_max_len_ctrl instead.
-	 */
-	int  (*mac_max_len_reg)(int p);
-
-	/**
-	 * @mac_max_len_ctrl: Register holding that same limit for every port of
-	 * the switch at once, on the families that have no per port register.
-	 * Set this or @mac_max_len_reg, never both.
-	 */
-	int mac_max_len_ctrl;
-
-	/**
-	 * @mac_max_len_ctrl_dup: Second register mirroring @mac_max_len_ctrl,
-	 * where the family has one. The vendor SDK writes both.
-	 */
-	int mac_max_len_ctrl_dup;
-
-	/**
-	 * @max_frame: Largest L2 frame the family switches, and what turns the
-	 * MTU operations on: families leaving it unset keep the ether_setup()
-	 * default MTU and refuse changes. Set together with a max-length
-	 * register.
-	 */
-	int max_frame;
 	const struct otto_led_cfg *led;
+	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
@@ -480,9 +438,6 @@ struct otto_dsa_cfg {
 	void (*print_matrix)(struct otto_dsa_priv *priv);
 	int rma_bpdu_fld_pmask;
 	int spcl_trap_eapol_ctrl;
-	/* EEE operations are called with reg_mutex held */
-	void (*mac_init_eee)(struct otto_dsa_priv *priv, bool enable);
-	void (*mac_set_eee)(struct otto_dsa_priv *priv, int port, bool enable);
 	u64 (*l2_hash_seed)(u64 mac, u32 vid);
 	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u32 vlan_port_aft;
@@ -551,6 +506,7 @@ struct otto_dsa_priv {
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
 	const struct otto_led_cfg *led;
+	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;

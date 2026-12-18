@@ -170,7 +170,6 @@ static void rtl931x_traffic_disable(struct otto_dsa_priv *priv, int source, int 
 
 const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
-	.phylink_mac_ops = &otto_mac_93xx_phylink_ops,
 	.l2_bucket_size = 8,
 	.num_lag_ids = 16,
 	.cpu_port = RTL931X_CPU_PORT,
@@ -198,28 +197,8 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.vlan_fwd_on_inner = otto_vlan_931x_port_forward_on_inner,
 	.vlan_port_aft = RTL931X_VLAN_PORT_AFT,
 	.vlan_port_igr_fltr = RTL931X_VLAN_PORT_IGR_FLTR,
-	.mac_force_mode = {
-		.force_en_mask = RTL931X_FORCE_LINK_EN |
-				 RTL931X_FORCE_DUPLEX_EN |
-				 RTL931X_FORCE_SPEED_EN,
-		.fc_force_en_mask = RTL931X_MAC_FORCE_FC_EN,
-		.link_up_mask = RTL931X_FORCE_LINK,
-		.duplex_mask = RTL931X_DUPLEX_MODE,
-		.speed_mask = RTL931X_SPEED_MASK,
-		.tx_pause_mask = RTL931X_TX_PAUSE_EN,
-		.rx_pause_mask = RTL931X_RX_PAUSE_EN,
-	},
-	.mac_force_mode_ctrl = otto_mac_931x_force_mode_ctrl,
-	.mac_force_mode_eee_mask = RTL931X_MAC_FORCE_EEE_MASK,
-	.mac_set_eee = otto_mac_931x_set_eee,
-	.mac_link_state_source_set = otto_mac_931x_link_state_source_set,
-	.mac_link_sts = RTL931X_MAC_LINK_STS,
-	.mac_port_ctrl = otto_mac_931x_port_ctrl,
-	.mac_capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 |
-			    MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
-	.mac_max_len_reg = otto_mac_931x_max_len_reg,
-	.max_frame = RTL931X_MAX_FRAME,
 	.led = &otto_led_931x_cfg,
+	.mac = &otto_mac_931x_cfg,
 	.mirror = &otto_mirror_931x_cfg,
 	.pie = &otto_pie_931x_cfg,
 	.qos = &otto_qos_931x_cfg,

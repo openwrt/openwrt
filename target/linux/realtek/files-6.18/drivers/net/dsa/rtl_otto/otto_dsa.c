@@ -803,9 +803,9 @@ static irqreturn_t otto_dsa_switch_irq(int irq, void *dev_id)
 			break;
 
 		/* read latched */
-		if (regmap_read(priv->map, priv->r->mac_link_sts + i * 4, &link))
+		if (regmap_read(priv->map, priv->mac->link_sts + i * 4, &link))
 			break;
-		if (regmap_read(priv->map, priv->r->mac_link_sts + i * 4, &link))
+		if (regmap_read(priv->map, priv->mac->link_sts + i * 4, &link))
 			break;
 
 		for (int port = i * 32; port < (i + 1) * 32 && port < priv->r->cpu_port; port++)
@@ -1010,6 +1010,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->r = r;
 	priv->led = r->led;
+	priv->mac = r->mac;
 	priv->mirror = r->mirror;
 	priv->pie = r->pie;
 	priv->qos = r->qos;
@@ -1048,7 +1049,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->ds->max_num_bridges = min_t(unsigned int, priv->r->cpu_port,
 					  OTTO_DSA_MAX_BRIDGES - 1);
 	priv->ds->ops = priv->r->switch_ops;
-	priv->ds->phylink_mac_ops = priv->r->phylink_mac_ops;
+	priv->ds->phylink_mac_ops = priv->mac->phylink_ops;
 	priv->ds->num_lag_ids = priv->r->num_lag_ids;
 	priv->ds->num_ports = priv->r->cpu_port + 1;
 
