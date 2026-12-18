@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+
+START=98
+
+boot() {
+	# configure the onboard fan controller to regulate the fan on its own
+	# see https://www.kernel.org/doc/Documentation/hwmon/sysfs-interface
+
+	case $(board_name) in
+	netgear,readynas-102)
+		path_to_hwmon="$(grep -l -x g762 /sys/class/hwmon/hwmon*/name | head -n 1)"
+		[ -n "$path_to_hwmon" ] || return 1
+		path_to_hwmon="${path_to_hwmon%/name}"
+		echo 2 > "$path_to_hwmon/pwm1_enable" # closed-loop (rpm) mode
+		echo 1200 > "$path_to_hwmon/fan1_target" # set target rpm
+		;;
+	esac
+}

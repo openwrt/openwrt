@@ -35,6 +35,14 @@
 #define RTSDS_931X_PAGE_CNT		192
 #define RTSDS_931X_BASE			0x5638
 
+#define RTSDS_933X_SDS_CNT		40
+#define RTSDS_933X_PAGE_CNT		64
+#define RTSDS_933X_BASE			0x1a10
+
+#define RTSDS_933X_CMD_SDS_MASK		GENMASK(7, 2)
+#define RTSDS_933X_CMD_PAGE_MASK	GENMASK(13, 8)
+#define RTSDS_933X_CMD_REG_MASK		GENMASK(18, 14)
+
 #define RTSDS_93XX_CMD_READ		0
 #define RTSDS_93XX_CMD_WRITE		BIT(1)
 #define RTSDS_93XX_CMD_BUSY		BIT(0)
@@ -57,22 +65,30 @@ struct rtsds_config {
 	int sds_cnt;
 	int page_cnt;
 	int base;
+	u32 cmd_sds_mask;
+	u32 cmd_page_mask;
+	u32 cmd_reg_mask;
 	unsigned int post_op_delay_us;
 	int (*get_backing_sds)(int sds, int page);
 	int (*read)(struct rtsds_ctrl *ctrl, int sds, int page, int regnum);
 	int (*write)(struct rtsds_ctrl *ctrl, int sds, int page, int regnum, u16 value);
 };
 
+/* VEND1 addresses SerDes 0-31, VEND2 addresses 32-63, subject to variant bounds. */
 static bool rtsds_mmd_to_sds(struct rtsds_ctrl *ctrl, int addr, int devad, int mmd_regnum,
-			     int *sds_page, int *sds_regnum)
+			     int *sds, int *sds_page, int *sds_regnum)
 {
+	if (addr < 0 || addr >= PHY_MAX_ADDR ||
+	    (devad != MDIO_MMD_VEND1 && devad != MDIO_MMD_VEND2))
+		return false;
+
+	*sds = addr + (devad == MDIO_MMD_VEND2 ? PHY_MAX_ADDR : 0);
 	*sds_page = FIELD_GET(RTSDS_MMD_PAGE_MASK, mmd_regnum);
 	*sds_regnum = FIELD_GET(RTSDS_MMD_REG_MASK, mmd_regnum);
 
-	return !(addr < 0 || addr >= ctrl->cfg->sds_cnt ||
-		 *sds_page < 0 || *sds_page >= ctrl->cfg->page_cnt ||
-		 *sds_regnum < 0 || *sds_regnum >= RTSDS_REG_CNT ||
-		 devad != MDIO_MMD_VEND1);
+	return *sds < ctrl->cfg->sds_cnt &&
+	       *sds_page < ctrl->cfg->page_cnt &&
+	       *sds_regnum < RTSDS_REG_CNT;
 }
 
 #ifdef CONFIG_DEBUG_FS
@@ -82,7 +98,7 @@ static bool rtsds_mmd_to_sds(struct rtsds_ctrl *ctrl, int addr, int devad, int m
  * with mdio command line tools can be time consuming. Provide a convenient register dump.
  */
 
-#define RTSDS_DBG_PAGE_NAMES	0x36
+#define RTSDS_DBG_PAGE_NAMES	0x40
 #define RTSDS_DBG_ROOT_DIR	"realtek_otto_serdes"
 
 struct rtsds_debug_info {
@@ -97,7 +113,16 @@ static const char * const rtsds_page_name[RTSDS_DBG_PAGE_NAMES] = {
 	[0x06] = "TGR_PRO_0",	[0x07] = "TGR_PRO_1",
 	[0x08] = "TGX_STD_0",	[0x09] = "TGX_STD_1",
 	[0x0a] = "TGX_PRO_0",	[0x0b] = "TGX_PRO_1",
-	[0x0c] = "WSDS_DIG",	[0x1f] = "WDIG",
+	[0x0c] = "WSDS_DIG",	[0x0d] = "MMD",
+	[0x0e] = "TGR_STD_3",	[0x0f] = "TGR_STD_4",
+	[0x10] = "TGR_STD_5",	[0x11] = "TGR_STD_6",
+	[0x12] = "TGR_STD_7",	[0x13] = "TGR_STD_8",
+	[0x14] = "TGR_STD_9",	[0x15] = "TGR_STD_10",
+	[0x16] = "TGR_STD_11",	[0x17] = "TGR_STD_12",
+	[0x18] = "TGR_STD_13",	[0x19] = "TGR_STD_14",
+	[0x1a] = "TGR_STD_15",	[0x1b] = "TGR_STD_16",
+	[0x1c] = "TGR_STD_17",
+	[0x1e] = "TGR_PRO_2",	[0x1f] = "WDIG",
 	[0x20] = "ANA_MISC",	[0x21] = "ANA_COM",
 	[0x22] = "ANA_SPD",	[0x23] = "ANA_SPD_EXT",
 	[0x24] = "ANA_1G2",	[0x25] = "ANA_1G2_EXT",
@@ -109,6 +134,16 @@ static const char * const rtsds_page_name[RTSDS_DBG_PAGE_NAMES] = {
 	[0x30] = "GPON_SP",	[0x31] = "GPON_SP_EXT",
 	[0x32] = "EPON_SP",	[0x33] = "EPON_SP_EXT",
 	[0x34] = "ANA_6G0",	[0x35] = "ANA_6G0_EXT",
+	[0x36] = "ANA_COM_EXT",
+	[0x37] = "ANA_25G",
+	[0x38] = "ANA_25G_EXT",
+	[0x39] = "ANA_1G2_EXT2",
+	[0x3a] = "ANA_3G1_EXT2",
+	[0x3b] = "ANA_5G0_EXT2",
+	[0x3c] = "ANA_10G_EXT2",
+	[0x3d] = "ANA_25G_EXT2",
+	[0x3e] = "ANA_COM_EXT2",
+	[0x3f] = "ANA_SPD_EXT2",
 };
 
 static int rtsds_sds_to_mmd(int sds_page, int sds_regnum)
@@ -123,6 +158,8 @@ static int rtsds_dbg_registers_show(struct seq_file *seqf, void *unused)
 	struct rtsds_ctrl *ctrl = dbg_info->ctrl;
 	struct mii_bus *bus = ctrl->bus;
 	int sds = dbg_info->sds;
+	int devad = MDIO_MMD_VEND1 + sds / PHY_MAX_ADDR;
+	int addr = sds % PHY_MAX_ADDR;
 	int regnum, page = 0;
 	int subpage;
 
@@ -142,7 +179,7 @@ static int rtsds_dbg_registers_show(struct seq_file *seqf, void *unused)
 
 		for (regnum = 0; regnum < RTSDS_REG_CNT; regnum++)
 			seq_printf(seqf, "%04X ",
-				   mdiobus_c45_read(bus, sds, MDIO_MMD_VEND1,
+				   mdiobus_c45_read(bus, addr, devad,
 						    rtsds_sds_to_mmd(page, regnum)));
 		seq_puts(seqf, "\n");
 	} while (++page < ctrl->cfg->page_cnt);
@@ -311,9 +348,9 @@ static int rtsds_rt93xx_io(struct rtsds_ctrl *ctrl, int sds, int page, int regnu
 {
 	int ret, op, value;
 
-	op = FIELD_PREP(RTSDS_93XX_CMD_SDS_MASK, sds) |
-	     FIELD_PREP(RTSDS_93XX_CMD_PAGE_MASK, page) |
-	     FIELD_PREP(RTSDS_93XX_CMD_REG_MASK, regnum) |
+	op = field_prep(ctrl->cfg->cmd_sds_mask, sds) |
+	     field_prep(ctrl->cfg->cmd_page_mask, page) |
+	     field_prep(ctrl->cfg->cmd_reg_mask, regnum) |
 	     RTSDS_93XX_CMD_BUSY | cmd;
 
 	regmap_write(ctrl->map, ctrl->cfg->base, op);
@@ -337,6 +374,11 @@ static int rtsds_rt93xx_io(struct rtsds_ctrl *ctrl, int sds, int page, int regnu
  * - SerDes 0-1 exist on the RTL9301 and 9302B and are QSGMII capable
  * - SerDes 2-9 are USXGMII capabable with either quad or single configuration
  * - SerDes 10-11 are 10GBase-R capable
+ *
+ * RTL9330 has 16x10G and 24x25G SerDes, 40 in total. RTL933x passes SerDes
+ * IDs directly to hardware without the RTL931x frontend-backend mapping.
+ * The indirect access method resembles RTL930x/RTL931x, but the register
+ * layout differs to accommodate the higher SerDes count.
  */
 static int rtsds_930x_get_backing_sds(int sds, int page)
 {
@@ -481,23 +523,23 @@ static int rtsds_960x_write(struct rtsds_ctrl *ctrl, int sds, int page, int regn
 static int rtsds_read(struct mii_bus *bus, int addr, int devad, int regnum)
 {
 	struct rtsds_ctrl *ctrl = bus->priv;
-	int sds_page, sds_regnum;
+	int sds, sds_page, sds_regnum;
 
-	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds_page, &sds_regnum))
+	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds, &sds_page, &sds_regnum))
 		return -EINVAL;
 
-	return ctrl->cfg->read(ctrl, addr, sds_page, sds_regnum);
+	return ctrl->cfg->read(ctrl, sds, sds_page, sds_regnum);
 }
 
 static int rtsds_write(struct mii_bus *bus, int addr, int devad, int regnum, u16 value)
 {
 	struct rtsds_ctrl *ctrl = bus->priv;
-	int sds_page, sds_regnum;
+	int sds, sds_page, sds_regnum;
 
-	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds_page, &sds_regnum))
+	if (!rtsds_mmd_to_sds(ctrl, addr, devad, regnum, &sds, &sds_page, &sds_regnum))
 		return -EINVAL;
 
-	return ctrl->cfg->write(ctrl, addr, sds_page, sds_regnum, value);
+	return ctrl->cfg->write(ctrl, sds, sds_page, sds_regnum, value);
 }
 
 static int rtsds_probe(struct platform_device *pdev)
@@ -564,6 +606,9 @@ static const struct rtsds_config rtsds_930x_cfg = {
 	.sds_cnt		= RTSDS_930X_SDS_CNT,
 	.page_cnt		= RTSDS_930X_PAGE_CNT,
 	.base			= RTSDS_930X_BASE,
+	.cmd_sds_mask		= RTSDS_93XX_CMD_SDS_MASK,
+	.cmd_page_mask		= RTSDS_93XX_CMD_PAGE_MASK,
+	.cmd_reg_mask		= RTSDS_93XX_CMD_REG_MASK,
 	/* RTL930x needs an idle interval between SerDes transactions. */
 	.post_op_delay_us	= 10,
 	.get_backing_sds	= rtsds_930x_get_backing_sds,
@@ -575,7 +620,22 @@ static const struct rtsds_config rtsds_931x_cfg = {
 	.sds_cnt		= RTSDS_931X_SDS_CNT,
 	.page_cnt		= RTSDS_931X_PAGE_CNT,
 	.base			= RTSDS_931X_BASE,
+	.cmd_sds_mask		= RTSDS_93XX_CMD_SDS_MASK,
+	.cmd_page_mask		= RTSDS_93XX_CMD_PAGE_MASK,
+	.cmd_reg_mask		= RTSDS_93XX_CMD_REG_MASK,
 	.get_backing_sds	= rtsds_931x_get_backing_sds,
+	.read			= rtsds_93xx_read,
+	.write			= rtsds_93xx_write,
+};
+
+static const struct rtsds_config rtsds_933x_cfg = {
+	.sds_cnt		= RTSDS_933X_SDS_CNT,
+	.page_cnt		= RTSDS_933X_PAGE_CNT,
+	.base			= RTSDS_933X_BASE,
+	.cmd_sds_mask		= RTSDS_933X_CMD_SDS_MASK,
+	.cmd_page_mask		= RTSDS_933X_CMD_PAGE_MASK,
+	.cmd_reg_mask		= RTSDS_933X_CMD_REG_MASK,
+	.get_backing_sds	= rtsds_930x_get_backing_sds,
 	.read			= rtsds_93xx_read,
 	.write			= rtsds_93xx_write,
 };
@@ -605,6 +665,10 @@ static const struct of_device_id rtsds_of_match[] = {
 	{
 		.compatible = "realtek,rtl9311-serdes-mdio",
 		.data = &rtsds_931x_cfg,
+	},
+	{
+		.compatible = "realtek,rtl9330-serdes-mdio",
+		.data = &rtsds_933x_cfg,
 	},
 	{
 		.compatible = "realtek,rtl9607c-serdes-mdio",

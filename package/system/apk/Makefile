@@ -1,14 +1,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=apk
-PKG_RELEASE:=4
+PKG_RELEASE:=1
 
 PKG_SOURCE_URL=https://gitlab.alpinelinux.org/alpine/apk-tools.git
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_VERSION:=b5a31c0d865342ad80be10d68f1bb3d3ad9b0866
-PKG_MIRROR_HASH:=bdb70571302d4baeafd4558522a49ce4c834c2acb51b954a19a3eea7f20b01b7
+PKG_SOURCE_VERSION:=ad83904cb7ce27acf3e132846026e6d148f32727
+PKG_MIRROR_HASH:=2c87d8a5216ed6b1c3f896b51c1c95a6d8893e0455d4dcc53e0b8e2b67a9855d
 
-PKG_VERSION=3.0.5
+PKG_VERSION:=3.0.10_git20261208
 
 PKG_MAINTAINER:=Paul Spooren <mail@aparcar.org>
 PKG_LICENSE:=GPL-2.0-only
@@ -26,7 +26,7 @@ define Package/apk/default
   SECTION:=base
   CATEGORY:=Base system
   TITLE:=apk package manager
-  DEPENDS:=+zlib +wget-any
+  DEPENDS:=+zlib +libuclient
   URL:=$(PKG_SOURCE_URL)
   PROVIDES:=apk
 endef
@@ -57,17 +57,18 @@ MESON_COMMON_ARGS = \
 	-Dhelp=enabled \
 	-Dlua_version=5.1 \
 	-Ddefault_library=static \
-	-Durl_backend=wget \
 	-Dzstd=disabled \
 	-Dpython=disabled \
 	-Dtests=disabled
 
 MESON_HOST_ARGS += \
 	$(MESON_COMMON_ARGS) \
+	-Durl_backend=wget \
 	-Dcrypto_backend=openssl
 
 MESON_ARGS += \
 	$(MESON_COMMON_ARGS) \
+	-Durl_backend=libuclient \
 	-Dcrypto_backend=$(BUILD_VARIANT) \
 	-Dminimal=true
 

@@ -1,0 +1,428 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: add broadcast TWT schedules of an AP link
+
+Pass the broadcast TWT schedules that user space adds to an AP link to
+the driver, and keep them per link, since each affiliated AP of an AP
+MLD has schedules of its own. The driver can set the TSF of a service
+period start, from which the other service periods follow.
+
+Add the schedules again after a hardware restart, once the link beacons
+and before the stations come back, since the device loses them. The
+driver gets the start TSF from before the restart, so that a device
+whose TSF goes on can keep the service periods where the stations
+expect them. The driver writes into a copy of the schedules, which then
+replaces the list, since readers under RCU can hold the old list.
+Delete the schedules when the link stops.
+
+Refuse a schedule on a nontransmitted BSSID, since its broadcast TWT
+element is in the profile of the transmitted BSSID, where the Target
+Wake Time field is not kept current.
+
+Co-developed-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Signed-off-by: Yi-Chia Hsieh <Yi-Chia.Hsieh@mediatek.com>
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4097,6 +4097,22 @@ enum ieee80211_reconfig_type {
+ };
+ 
+ /**
++ * struct ieee80211_btwt_sched - broadcast TWT schedule of an AP link
++ *
++ * @params: the parameters that user space set
++ * @start_tsf: TSF of the start of a service period, a multiple of 1024 us;
++ *	the other service periods start a multiple of the TWT Wake Interval
++ *	before or after it. 0 unless the driver sets it in the add_btwt
++ *	callback. When mac80211 adds the schedule again after a hardware
++ *	restart, it holds the value from before the restart, which the driver
++ *	keeps or replaces.
++ */
++struct ieee80211_btwt_sched {
++	struct cfg80211_broadcast_twt_settings params;
++	u64 start_tsf;
++};
++
++/**
+  * struct ieee80211_prep_tx_info - prepare TX information
+  * @duration: if non-zero, hint about the required duration,
+  *	only used with the mgd_prepare_tx() method.
+@@ -4763,6 +4779,13 @@ struct ieee80211_flow_stats {
+  *	twt structure.
+  * @twt_teardown_request: Update the hw with TWT teardown request received
+  *	from the peer.
++ * @add_btwt: Add a broadcast TWT schedule to an AP link, see
++ *	%NL80211_CMD_ADD_BROADCAST_TWT. The driver can set @sched->start_tsf.
++ *	mac80211 calls it again for each schedule after a hardware restart,
++ *	with the @sched->start_tsf of the schedule. This callback can sleep.
++ * @del_btwt: Delete the broadcast TWT schedule with the given Broadcast TWT
++ *	ID from an AP link, also when the link stops. mac80211 removes the
++ *	members of the schedule before. This callback can sleep.
+  * @set_radar_background: Configure dedicated offchannel chain available for
+  *	radar/CAC detection on some hw. This chain can't be used to transmit
+  *	or receive frames and it is bounded to a running wdev.
+@@ -5284,6 +5307,11 @@ struct ieee80211_ops {
+ 			      struct ieee80211_twt_setup *twt);
+ 	void (*twt_teardown_request)(struct ieee80211_hw *hw,
+ 				     struct ieee80211_sta *sta, u8 flowid);
++	int (*add_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			struct ieee80211_bss_conf *link_conf,
++			struct ieee80211_btwt_sched *sched);
++	void (*del_btwt)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			 struct ieee80211_bss_conf *link_conf, u8 id);
+ 	int (*set_radar_background)(struct ieee80211_hw *hw,
+ 				    struct cfg80211_chan_def *chandef);
+ 	int (*net_fill_forward_path)(struct ieee80211_hw *hw,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -2442,6 +2442,7 @@ static int ieee80211_stop_ap(struct wiph
+ 	link_conf->unsol_bcast_probe_resp_interval = 0;
+ 
+ 	__sta_info_flush(sdata, true, link_id, NULL);
++	ieee80211_btwt_flush(link);
+ 
+ 	ieee80211_stop_mbssid_link(sdata, link_conf);
+ 	RCU_INIT_POINTER(link_conf->tx_bss_conf, NULL);
+@@ -6574,6 +6575,35 @@ ieee80211_adv_ttlm_cancel(struct wiphy *
+ }
+ 
+ static int
++ieee80211_add_btwt(struct wiphy *wiphy, struct net_device *dev,
++		   unsigned int link_id,
++		   const struct cfg80211_broadcast_twt_settings *settings)
++{
++	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++	struct ieee80211_link_data *link;
++
++	link = sdata_dereference(sdata->link[link_id], sdata);
++	if (!link)
++		return -ENOLINK;
++
++	return ieee80211_btwt_add(link, settings);
++}
++
++static int
++ieee80211_del_btwt(struct wiphy *wiphy, struct net_device *dev,
++		   unsigned int link_id, u8 id)
++{
++	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
++	struct ieee80211_link_data *link;
++
++	link = sdata_dereference(sdata->link[link_id], sdata);
++	if (!link)
++		return -ENOLINK;
++
++	return ieee80211_btwt_del(link, id);
++}
++
++static int
+ ieee80211_assoc_ml_reconf(struct wiphy *wiphy, struct net_device *dev,
+ 			  struct cfg80211_ml_reconf_req *req)
+ {
+@@ -6766,6 +6796,8 @@ const struct cfg80211_ops mac80211_confi
+ 	.set_ttlm = ieee80211_set_ttlm,
+ 	.adv_ttlm_request = ieee80211_adv_ttlm_request,
+ 	.adv_ttlm_cancel = ieee80211_adv_ttlm_cancel,
++	.add_btwt = ieee80211_add_btwt,
++	.del_btwt = ieee80211_del_btwt,
+ 	.set_sta_ttlm = ieee80211_set_sta_ttlm,
+ 	.get_radio_mask = ieee80211_get_radio_mask,
+ 	.assoc_ml_reconf = ieee80211_assoc_ml_reconf,
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -1765,6 +1765,42 @@ static inline void drv_twt_teardown_requ
+ 	trace_drv_return_void(local);
+ }
+ 
++static inline int drv_add_btwt(struct ieee80211_local *local,
++			       struct ieee80211_sub_if_data *sdata,
++			       struct ieee80211_bss_conf *link_conf,
++			       struct ieee80211_btwt_sched *sched)
++{
++	int ret = -EOPNOTSUPP;
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++	if (!check_sdata_in_driver(sdata))
++		return -EIO;
++
++	trace_drv_add_btwt(local, sdata, link_conf, sched->params.id);
++	if (local->ops->add_btwt)
++		ret = local->ops->add_btwt(&local->hw, &sdata->vif, link_conf,
++					   sched);
++	trace_drv_return_int(local, ret);
++
++	return ret;
++}
++
++static inline void drv_del_btwt(struct ieee80211_local *local,
++				struct ieee80211_sub_if_data *sdata,
++				struct ieee80211_bss_conf *link_conf, u8 id)
++{
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++	if (!check_sdata_in_driver(sdata))
++		return;
++
++	trace_drv_del_btwt(local, sdata, link_conf, id);
++	if (local->ops->del_btwt)
++		local->ops->del_btwt(&local->hw, &sdata->vif, link_conf, id);
++	trace_drv_return_void(local);
++}
++
+ static inline int drv_net_fill_forward_path(struct ieee80211_local *local,
+ 					    struct ieee80211_sub_if_data *sdata,
+ 					    struct ieee80211_sta *sta,
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1187,6 +1187,12 @@ ieee80211_mbssid_link(struct ieee80211_l
+ 
+ #define IEEE80211_ADV_TTLM_DURATION_SET	BIT(31)
+ 
++struct ieee80211_btwt_list {
++	struct rcu_head rcu_head;
++	u8 n;
++	struct ieee80211_btwt_sched sched[] __counted_by(n);
++};
++
+ struct ieee80211_link_data_ap {
+ 	struct beacon_data __rcu *beacon;
+ 	struct probe_resp __rcu *probe_resp;
+@@ -1209,6 +1215,8 @@ struct ieee80211_link_data_ap {
+ 	spinlock_t cntdwn_lock;
+ 	/* boottime ns of the last beacon pull that was no template */
+ 	u64 beacon_pulled;
++
++	struct ieee80211_btwt_list __rcu *btwt;
+ };
+ 
+ struct ieee80211_link_data {
+@@ -2557,6 +2565,11 @@ void ieee80211_s1g_rx_twt_action(struct
+ 				 struct sk_buff *skb);
+ void ieee80211_s1g_status_twt_action(struct ieee80211_sub_if_data *sdata,
+ 				     struct sk_buff *skb);
++int ieee80211_btwt_add(struct ieee80211_link_data *link,
++		       const struct cfg80211_broadcast_twt_settings *settings);
++int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id);
++void ieee80211_btwt_flush(struct ieee80211_link_data *link);
++void ieee80211_btwt_reconfig(struct ieee80211_link_data *link);
+ void ieee80211_s1g_cap_to_sta_s1g_cap(struct ieee80211_sub_if_data *sdata,
+ 				      const struct ieee80211_s1g_cap *s1g_cap_ie,
+ 				      struct link_sta_info *link_sta);
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -93,6 +93,144 @@ ieee80211_s1g_send_twt_teardown(struct i
+ 	ieee80211_tx_skb(sdata, skb);
+ }
+ 
++static struct ieee80211_btwt_sched *
++ieee80211_btwt_find(struct ieee80211_btwt_list *list, u8 id)
++{
++	int i;
++
++	if (!list)
++		return NULL;
++
++	for (i = 0; i < list->n; i++)
++		if (list->sched[i].params.id == id)
++			return &list->sched[i];
++
++	return NULL;
++}
++
++static void ieee80211_btwt_set(struct ieee80211_link_data *link,
++			       struct ieee80211_btwt_list *list)
++{
++	struct ieee80211_btwt_list *old;
++
++	old = sdata_dereference(link->u.ap.btwt, link->sdata);
++	rcu_assign_pointer(link->u.ap.btwt, list);
++	if (old)
++		kfree_rcu(old, rcu_head);
++}
++
++int ieee80211_btwt_add(struct ieee80211_link_data *link,
++		       const struct cfg80211_broadcast_twt_settings *settings)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_btwt_list *old, *new;
++	struct ieee80211_btwt_sched sched = {
++		.params = *settings,
++	};
++	int n = 0, ret;
++
++	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++
++	/* the TWT element of a nontransmitted profile gets no update */
++	if (link->conf->nontransmitted)
++		return -EOPNOTSUPP;
++
++	old = sdata_dereference(link->u.ap.btwt, sdata);
++	if (ieee80211_btwt_find(old, settings->id))
++		return -EEXIST;
++
++	if (old)
++		n = old->n;
++
++	new = kzalloc_flex(*new, sched, n + 1);
++	if (!new)
++		return -ENOMEM;
++
++	ret = drv_add_btwt(sdata->local, sdata, link->conf, &sched);
++	if (ret) {
++		kfree(new);
++		return ret;
++	}
++
++	new->n = n + 1;
++	if (n)
++		memcpy(new->sched, old->sched, n * sizeof(*new->sched));
++	new->sched[n] = sched;
++	ieee80211_btwt_set(link, new);
++
++	return 0;
++}
++
++int ieee80211_btwt_del(struct ieee80211_link_data *link, u8 id)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_btwt_list *old, *new = NULL;
++	struct ieee80211_btwt_sched *sched;
++	int i, n = 0;
++
++	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++
++	old = sdata_dereference(link->u.ap.btwt, sdata);
++	sched = ieee80211_btwt_find(old, id);
++	if (!sched)
++		return -ENOENT;
++
++	if (old->n > 1) {
++		new = kzalloc_flex(*new, sched, old->n - 1);
++		if (!new)
++			return -ENOMEM;
++
++		new->n = old->n - 1;
++		for (i = 0; i < old->n; i++)
++			if (&old->sched[i] != sched)
++				new->sched[n++] = old->sched[i];
++	}
++
++	drv_del_btwt(sdata->local, sdata, link->conf, id);
++	ieee80211_btwt_set(link, new);
++
++	return 0;
++}
++
++void ieee80211_btwt_flush(struct ieee80211_link_data *link)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_btwt_list *list;
++	int i;
++
++	list = sdata_dereference(link->u.ap.btwt, sdata);
++	if (!list)
++		return;
++
++	for (i = 0; i < list->n; i++)
++		drv_del_btwt(sdata->local, sdata, link->conf,
++			     list->sched[i].params.id);
++
++	ieee80211_btwt_set(link, NULL);
++}
++
++void ieee80211_btwt_reconfig(struct ieee80211_link_data *link)
++{
++	struct ieee80211_sub_if_data *sdata = link->sdata;
++	struct ieee80211_btwt_list *list;
++	int i;
++
++	list = sdata_dereference(link->u.ap.btwt, sdata);
++	if (!list)
++		return;
++
++	/* the driver can write the start; RCU readers hold the old list */
++	list = kmemdup(list, struct_size(list, sched, list->n), GFP_KERNEL);
++	if (WARN_ON(!list))
++		return;
++
++	for (i = 0; i < list->n; i++)
++		WARN_ON(drv_add_btwt(sdata->local, sdata, link->conf,
++				     &list->sched[i]));
++
++	ieee80211_btwt_set(link, list);
++}
++
+ static void
+ ieee80211_s1g_rx_twt_setup(struct ieee80211_sub_if_data *sdata,
+ 			   struct sta_info *sta, struct sk_buff *skb)
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -2603,6 +2603,47 @@ TRACE_EVENT(drv_twt_teardown_request,
+ 	)
+ );
+ 
++DECLARE_EVENT_CLASS(local_sdata_link_btwt,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_bss_conf *link_conf, u8 id),
++
++	TP_ARGS(local, sdata, link_conf, id),
++
++	TP_STRUCT__entry(
++		LOCAL_ENTRY
++		VIF_ENTRY
++		__field(u32, link_id)
++		__field(u8, id)
++	),
++
++	TP_fast_assign(
++		LOCAL_ASSIGN;
++		VIF_ASSIGN;
++		__entry->link_id = link_conf->link_id;
++		__entry->id = id;
++	),
++
++	TP_printk(
++		LOCAL_PR_FMT VIF_PR_FMT " link:%u id:%u",
++		LOCAL_PR_ARG, VIF_PR_ARG, __entry->link_id, __entry->id
++	)
++);
++
++DEFINE_EVENT(local_sdata_link_btwt, drv_add_btwt,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_bss_conf *link_conf, u8 id),
++	TP_ARGS(local, sdata, link_conf, id)
++);
++
++DEFINE_EVENT(local_sdata_link_btwt, drv_del_btwt,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_bss_conf *link_conf, u8 id),
++	TP_ARGS(local, sdata, link_conf, id)
++);
++
+ DEFINE_EVENT(sta_event, drv_net_fill_forward_path,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1882,6 +1882,7 @@ static void ieee80211_reconfig_ap_links(
+ 			   BSS_CHANGED_BEACON_ENABLED;
+ 
+ 		ieee80211_link_info_change_notify(sdata, link, changed);
++		ieee80211_btwt_reconfig(link);
+ 	}
+ }
+ 
+@@ -2223,6 +2224,8 @@ int ieee80211_reconfig(struct ieee80211_
+ 				changed |= BSS_CHANGED_BEACON |
+ 					   BSS_CHANGED_BEACON_ENABLED;
+ 				ieee80211_bss_info_change_notify(sdata, changed);
++				if (sdata->vif.type == NL80211_IFTYPE_AP)
++					ieee80211_btwt_reconfig(&sdata->deflink);
+ 			}
+ 			break;
+ 		case NL80211_IFTYPE_NAN:

@@ -8,7 +8,7 @@
 
 VIDEO_MENU:=Video Support
 
-FBDEV_TARGETS:=@(TARGET_bcm27xx||TARGET_sunxi||TARGET_x86_legacy||TARGET_x86_geode)
+FBDEV_TARGETS:=@(TARGET_bcm27xx||TARGET_x86_legacy||TARGET_x86_geode)
 
 #
 # Media
@@ -111,7 +111,8 @@ $(eval $(call KernelPackage,backlight-pwm))
 define KernelPackage/fb
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Framebuffer and framebuffer console support
-  DEPENDS:=video-support $(FBDEV_TARGETS) +PACKAGE_kmod-backlight:kmod-backlight
+  DEPENDS:=video-support $(FBDEV_TARGETS) +PACKAGE_kmod-backlight:kmod-backlight \
+	+PACKAGE_kmod-videomode:kmod-videomode
   KCONFIG:= \
 	CONFIG_FB \
 	CONFIG_FB_DEVICE=y \
@@ -305,6 +306,40 @@ endef
 $(eval $(call KernelPackage,cec-core))
 
 
+define KernelPackage/hdmi
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=HDMI infoframe helpers
+  HIDDEN:=1
+  KCONFIG:=CONFIG_HDMI
+  FILES:=$(LINUX_DIR)/drivers/video/hdmi.ko
+  AUTOLOAD:=$(call AutoProbe,hdmi)
+endef
+
+define KernelPackage/hdmi/description
+  Helpers to pack and unpack HDMI infoframes, used by DRM, ASoC and V4L2
+  drivers.
+endef
+
+$(eval $(call KernelPackage,hdmi))
+
+
+define KernelPackage/videomode
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Display timing and videomode helpers
+  HIDDEN:=1
+  KCONFIG:=CONFIG_VIDEOMODE_HELPERS
+  FILES:=$(LINUX_DIR)/drivers/video/videomode-helpers.ko
+  AUTOLOAD:=$(call AutoProbe,videomode-helpers)
+endef
+
+define KernelPackage/videomode/description
+  Helpers to read display timings from the device tree and convert them
+  into video modes.
+endef
+
+$(eval $(call KernelPackage,videomode))
+
+
 define KernelPackage/drm
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Direct Rendering Manager (DRM) support
@@ -343,7 +378,7 @@ $(eval $(call KernelPackage,drm-buddy))
 define KernelPackage/drm-display-helper
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=DRM helpers for display adapters drivers
-  DEPENDS:=video-support +kmod-drm-kms-helper +kmod-cec-core
+  DEPENDS:=video-support +kmod-drm-kms-helper +kmod-cec-core +kmod-hdmi
   HIDDEN:=1
   KCONFIG:=CONFIG_DRM_DISPLAY_HELPER
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/display/drm_display_helper.ko
@@ -421,6 +456,58 @@ define KernelPackage/drm-mipi-dbi/description
 endef
 
 $(eval $(call KernelPackage,drm-mipi-dbi))
+
+
+define KernelPackage/drm-mipi-dsi
+  SUBMENU:=$(VIDEO_MENU)
+  HIDDEN:=1
+  TITLE:=MIPI DSI bus
+  KCONFIG:=CONFIG_DRM_MIPI_DSI
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/drm_mipi_dsi.ko
+  AUTOLOAD:=$(call AutoProbe,drm_mipi_dsi)
+endef
+
+define KernelPackage/drm-mipi-dsi/description
+  MIPI Display Serial Interface (DSI) bus, which DSI hosts and DSI panel
+  and bridge drivers register on.
+endef
+
+$(eval $(call KernelPackage,drm-mipi-dsi))
+
+
+define KernelPackage/drm-videomode
+  SUBMENU:=$(VIDEO_MENU)
+  HIDDEN:=1
+  TITLE:=DRM videomode conversion helpers
+  DEPENDS:=+kmod-drm +kmod-videomode
+  KCONFIG:=CONFIG_DRM_VIDEOMODE_HELPERS
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/drm_videomode.ko
+  AUTOLOAD:=$(call AutoProbe,drm_videomode)
+endef
+
+define KernelPackage/drm-videomode/description
+  Conversions between videomode, device tree display timings and DRM
+  display modes.
+endef
+
+$(eval $(call KernelPackage,drm-videomode))
+
+
+define KernelPackage/phy-mipi-dphy
+  SUBMENU:=$(VIDEO_MENU)
+  HIDDEN:=1
+  TITLE:=MIPI D-PHY configuration helpers
+  KCONFIG:=CONFIG_GENERIC_PHY_MIPI_DPHY
+  FILES:=$(LINUX_DIR)/drivers/phy/phy-core-mipi-dphy.ko
+  AUTOLOAD:=$(call AutoProbe,phy-core-mipi-dphy)
+endef
+
+define KernelPackage/phy-mipi-dphy/description
+  Helpers that compute and validate MIPI D-PHY timings for D-PHY, DSI
+  and CSI-2 drivers.
+endef
+
+$(eval $(call KernelPackage,phy-mipi-dphy))
 
 
 define KernelPackage/drm-sched
@@ -647,7 +734,7 @@ $(eval $(call KernelPackage,drm-dw-hdmi-ahb-audio))
 define KernelPackage/drm-dw-mipi-dsi
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Synopsys DesignWare MIPI DSI bridge support
-  DEPENDS:=video-support +kmod-drm-kms-helper
+  DEPENDS:=video-support +kmod-drm-kms-helper +kmod-drm-mipi-dsi
   KCONFIG:=CONFIG_DRM_DW_MIPI_DSI
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.ko
   AUTOLOAD:=$(call AutoProbe,dw-mipi-dsi)
@@ -664,7 +751,7 @@ $(eval $(call KernelPackage,drm-dw-mipi-dsi))
 define KernelPackage/drm-dw-mipi-dsi2
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Synopsys DesignWare MIPI DSI2 bridge support
-  DEPENDS:=video-support +kmod-drm-kms-helper
+  DEPENDS:=video-support +kmod-drm-kms-helper +kmod-drm-mipi-dsi
   KCONFIG:=CONFIG_DRM_DW_MIPI_DSI2
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi2.ko
   AUTOLOAD:=$(call AutoProbe,dw-mipi-dsi2)
@@ -745,7 +832,7 @@ define KernelPackage/drm-i915
 	video-support +kmod-backlight +kmod-drm-ttm \
 	+kmod-drm-ttm-helper +kmod-drm-kms-helper +kmod-i2c-algo-bit +i915-firmware-dmc \
 	+kmod-drm-display-helper +kmod-drm-buddy +kmod-acpi-video \
-	+kmod-drm-exec +kmod-drm-suballoc-helper
+	+kmod-drm-exec +kmod-drm-suballoc-helper +kmod-drm-mipi-dsi
   KCONFIG:=CONFIG_DRM_I915 \
 	CONFIG_DRM_I915_CAPTURE_ERROR=y \
 	CONFIG_DRM_I915_COMPRESS_ERROR=y \
@@ -798,7 +885,7 @@ $(eval $(call KernelPackage,drm-ivpu))
 define KernelPackage/drm-imx
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Freescale i.MX DRM support
-  DEPENDS:=@TARGET_imx +kmod-drm-kms-helper
+  DEPENDS:=@TARGET_imx +kmod-drm-kms-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_IMX \
 	CONFIG_IMX_IPUV3_CORE \
 	CONFIG_RESET_CONTROLLER=y \
@@ -861,7 +948,7 @@ $(eval $(call KernelPackage,drm-imx-ldb))
 define KernelPackage/drm-panel-mipi-dbi
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Generic MIPI DBI LCD panel
-  DEPENDS:=+kmod-drm-mipi-dbi +kmod-drm-dma-helper
+  DEPENDS:=+kmod-drm-mipi-dbi +kmod-drm-dma-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_PANEL_MIPI_DBI
   FILES:= \
 	$(LINUX_DIR)/drivers/gpu/drm/tiny/panel-mipi-dbi.ko
@@ -895,7 +982,8 @@ $(eval $(call KernelPackage,drm-panel-backlight-quirks))
 define KernelPackage/drm-panel-simple
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Simple (non-eDP) TFT panels
-  DEPENDS:=@USES_DEVICETREE @USES_PM +kmod-drm +kmod-backlight
+  DEPENDS:=@USES_DEVICETREE @USES_PM +kmod-drm +kmod-backlight \
+	+kmod-drm-mipi-dsi +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_PANEL_SIMPLE \
 	CONFIG_DRM_PANEL=y
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/panel/panel-simple.ko
@@ -912,11 +1000,10 @@ $(eval $(call KernelPackage,drm-panel-simple))
 define KernelPackage/drm-panel-tc358762
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=TC358762 DSI/DPI bridge
-  DEPENDS:=+kmod-drm-kms-helper
+  DEPENDS:=+kmod-drm-kms-helper +kmod-drm-mipi-dsi
   KCONFIG:=CONFIG_DRM_TOSHIBA_TC358762 \
 	CONFIG_DRM_BRIDGE=y \
-	CONFIG_DRM_MIPI_DSI=y \
-	CONFIG_DRM_PANEL=y
+	CONFIG_DRM_PANEL=y \
 	CONFIG_DRM_PANEL_BRIDGE=y
   FILES:= \
 	$(LINUX_DIR)/drivers/gpu/drm/bridge/tc358762.ko
@@ -953,7 +1040,7 @@ define KernelPackage/drm-xen-frontend
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Xen para-virtualised frontend DRM support
   DEPENDS:=@(TARGET_x86_64||TARGET_x86_generic||TARGET_layerscape_armv8_64b) \
-	video-support +kmod-drm-kms-helper
+	video-support +kmod-drm-kms-helper +kmod-drm-videomode
   KCONFIG:=CONFIG_DRM_XEN_FRONTEND
   FILES:= \
 	$(LINUX_DIR)/drivers/xen/xen-front-pgdir-shbuf.ko \

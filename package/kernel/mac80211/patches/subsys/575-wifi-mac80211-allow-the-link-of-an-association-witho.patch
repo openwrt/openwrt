@@ -1,0 +1,31 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 06 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: allow the link of an association without
+ authentication
+
+Since commit eb7186bd827d ("wifi: mac80211: verify state before
+connection"), ieee80211_prep_connection() warns and fails where the
+interface has a link and no station exists yet. An association without
+a preceding authentication, as after a fast BSS transition over the DS,
+sets up its association link in ieee80211_mgd_assoc() before it calls
+ieee80211_prep_connection(), so the association of a non-AP MLD fails
+with the warning. Reachable via NL80211_CMD_ASSOCIATE with MLO links and
+no NL80211_CMD_AUTHENTICATE before it.
+
+Accept the association link that this path set up.
+
+Fixes: eb7186bd827d ("wifi: mac80211: verify state before connection")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -9854,7 +9854,8 @@ static int ieee80211_prep_connection(str
+ 		have_sta = sta_info_get(sdata, ap_mld_addr);
+ 
+ 	if (mlo && !have_sta &&
+-	    WARN_ON(sdata->vif.valid_links || sdata->vif.active_links))
++	    WARN_ON((sdata->vif.valid_links | sdata->vif.active_links) &
++		    ~(assoc ? new_links : 0)))
+ 		return -EINVAL;
+ 
+ 	err = ieee80211_vif_set_links(sdata, new_links, 0);

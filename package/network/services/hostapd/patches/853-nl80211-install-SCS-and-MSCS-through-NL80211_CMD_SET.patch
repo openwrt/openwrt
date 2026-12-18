@@ -7,17 +7,16 @@ that a peer requested with SCS and MSCS. It takes the descriptors of an
 SCS Request and the MSCS Descriptor element with the classifier elements
 as received, and answers each with a status code.
 
-Copy the commands, the attributes and the nested descriptor enums into
-nl80211_copy.h, map NL80211_EXT_FEATURE_SCS and _MSCS to
-WPA_DRIVER_FLAGS2_SCS and _MSCS, and add the driver operations set_scs()
-and set_mscs(), which install, change or remove one SCS descriptor or the
-MSCS of a peer and return the status code of the kernel's reply.
+Map NL80211_EXT_FEATURE_SCS and _MSCS to WPA_DRIVER_FLAGS2_SCS and
+_MSCS, and add the driver operations set_scs() and set_mscs(), which
+install, change or remove one SCS descriptor or the MSCS of a peer and
+return the status code of the kernel's reply.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ap_drv_ops.c
 +++ b/src/ap/ap_drv_ops.c
-@@ -1191,6 +1191,26 @@ int hostapd_drv_set_qos_map(struct hosta
+@@ -1259,6 +1259,26 @@ int hostapd_drv_set_qos_map(struct hosta
  }
  
  
@@ -46,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				      int acs_ch_list_all, bool allow_disabled,
 --- a/src/ap/ap_drv_ops.h
 +++ b/src/ap/ap_drv_ops.h
-@@ -165,6 +165,10 @@ int hostapd_drv_wnm_oper(struct hostapd_
+@@ -170,6 +170,10 @@ int hostapd_drv_wnm_oper(struct hostapd_
  			 enum wnm_oper oper, const u8 *peer,
  			 u8 *buf, u16 *buf_len);
  
@@ -59,7 +58,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver.h
 +++ b/src/drivers/driver.h
-@@ -826,6 +826,46 @@ enum wps_mode {
+@@ -838,6 +838,46 @@ enum wps_mode {
  };
  
  /**
@@ -106,18 +105,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * struct hostapd_freq_params - Channel parameters
   */
  struct hostapd_freq_params {
-@@ -2597,6 +2637,10 @@ struct wpa_driver_capa {
+@@ -2646,6 +2686,10 @@ struct wpa_driver_capa {
   * in the Beacon frames and reports its expiry with
   * EVENT_AP_REMOVAL_TIMER_EXPIRED */
- #define WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD	0x0000010000000000ULL
+ #define WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD	0x0000040000000000ULL
 +/** Driver installs the SCS descriptors of a peer, see set_scs */
-+#define WPA_DRIVER_FLAGS2_SCS			0x0000020000000000ULL
++#define WPA_DRIVER_FLAGS2_SCS			0x0000080000000000ULL
 +/** Driver installs the MSCS of a peer, see set_mscs */
-+#define WPA_DRIVER_FLAGS2_MSCS			0x0000040000000000ULL
++#define WPA_DRIVER_FLAGS2_MSCS			0x0000100000000000ULL
  	u64 flags2;
- 
- #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
-@@ -4844,6 +4888,30 @@ struct wpa_driver_ops {
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -4920,6 +4964,30 @@ struct wpa_driver_ops {
  			   u8 qos_map_set_len);
  
  	/**
@@ -150,7 +149,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	 * @version: IP version of the IP address, 4 or 6
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -12985,6 +12985,144 @@ static int nl80211_set_qos_map(void *pri
+@@ -13150,6 +13150,144 @@ static int nl80211_set_qos_map(void *pri
  }
  
  
@@ -295,7 +294,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int get_wowlan_handler(struct nl_msg *msg, void *arg)
  {
  	struct nlattr *tb[NL80211_ATTR_MAX + 1];
-@@ -17037,6 +17175,8 @@ const struct wpa_driver_ops wpa_driver_n
+@@ -17391,6 +17529,8 @@ const struct wpa_driver_ops wpa_driver_n
  #endif /* ANDROID */
  	.vendor_cmd = nl80211_vendor_cmd,
  	.set_qos_map = nl80211_set_qos_map,
@@ -306,7 +305,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	.set_mac_addr = nl80211_set_mac_addr,
 --- a/src/drivers/driver_nl80211_capa.c
 +++ b/src/drivers/driver_nl80211_capa.c
-@@ -615,6 +615,10 @@ static void wiphy_info_ext_feature_flags
+@@ -618,6 +618,10 @@ static void wiphy_info_ext_feature_flags
  	if (ext_feature_isset(ext_features, len,
  			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
  		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
@@ -319,7 +318,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		capa->flags |= WPA_DRIVER_FLAGS_SCHED_SCAN_RELATIVE_RSSI;
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -205,6 +205,8 @@ static const char * nl80211_command_to_s
+@@ -211,6 +211,8 @@ static const char * nl80211_command_to_s
  	C2S(NL80211_CMD_ADV_TTLM_STARTED)
  	C2S(NL80211_CMD_ADV_TTLM_ESTABLISHED)
  	C2S(NL80211_CMD_ADV_TTLM_ENDED)
@@ -328,145 +327,3 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	C2S(__NL80211_CMD_AFTER_LAST)
  	}
  #undef C2S
---- a/src/drivers/nl80211_copy.h
-+++ b/src/drivers/nl80211_copy.h
-@@ -1505,6 +1505,18 @@
-  *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
-  *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
-  *
-+ * @NL80211_CMD_SET_SCS: Add, change or remove stream classification service
-+ *	descriptors of the peer given by %NL80211_ATTR_MAC, as requested in an
-+ *	SCS Request frame. The descriptors are in
-+ *	%NL80211_ATTR_SCS_DESCRIPTORS. The reply repeats the attribute with
-+ *	the identifier and the status code of each descriptor. A declined
-+ *	descriptor does not make the command fail.
-+ * @NL80211_CMD_SET_MSCS: Install, change or remove the mirrored stream
-+ *	classification service of the peer given by %NL80211_ATTR_MAC, as
-+ *	requested in an MSCS Request frame or a (Re)Association Request. The
-+ *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
-+ *	the status code in %NL80211_ATTR_STATUS_CODE.
-+ *
-  * @NL80211_CMD_MAX: highest used command number
-  * @__NL80211_CMD_AFTER_LAST: internal use
-  */
-@@ -1793,6 +1805,9 @@ enum nl80211_commands {
- 	NL80211_CMD_ADV_TTLM_ESTABLISHED,
- 	NL80211_CMD_ADV_TTLM_ENDED,
- 
-+	NL80211_CMD_SET_SCS,
-+	NL80211_CMD_SET_MSCS,
-+
- 	/* add new commands above here */
- 
- 	/* used to define NL80211_CMD_MAX below */
-@@ -3308,6 +3323,12 @@ enum nl80211_commands {
-  *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
-  *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
-  *
-+ * @NL80211_ATTR_SCS_DESCRIPTORS: Nested array of SCS descriptors, each one a
-+ *	nested set of &enum nl80211_scs_desc_attr attributes. Used with
-+ *	%NL80211_CMD_SET_SCS in both directions.
-+ * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
-+ *	attributes. Used with %NL80211_CMD_SET_MSCS.
-+ *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3922,6 +3943,9 @@ enum nl80211_attrs {
- 	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
- 	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
- 
-+	NL80211_ATTR_SCS_DESCRIPTORS,
-+	NL80211_ATTR_MSCS_DESCRIPTOR,
-+
- 	/* add attributes here, update the policy in nl80211.c */
- 
- 	__NL80211_ATTR_AFTER_LAST,
-@@ -6203,6 +6227,87 @@ enum nl80211_tx_power_setting {
- };
- 
- /**
-+ * enum nl80211_scs_req_type - SCS or MSCS request type
-+ *
-+ * The values match the Request Type field of the descriptor on the air.
-+ *
-+ * @NL80211_SCS_REQ_ADD: create the stream, replacing an active one of the
-+ *	same identifier
-+ * @NL80211_SCS_REQ_REMOVE: terminate the stream
-+ * @NL80211_SCS_REQ_CHANGE: modify an active stream, leaving it in force if
-+ *	the request is declined
-+ */
-+enum nl80211_scs_req_type {
-+	NL80211_SCS_REQ_ADD,
-+	NL80211_SCS_REQ_REMOVE,
-+	NL80211_SCS_REQ_CHANGE,
-+};
-+
-+/**
-+ * enum nl80211_scs_desc_attr - one SCS descriptor
-+ *
-+ * @__NL80211_SCS_DESC_ATTR_INVALID: invalid
-+ * @NL80211_SCS_DESC_ATTR_ID: SCSID (u8, 1 to 255)
-+ * @NL80211_SCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
-+ * @NL80211_SCS_DESC_ATTR_UP: user priority to assign to a matching MSDU
-+ *	(u8, 0 to 7), from the Intra-Access Category Priority element.
-+ *	Required for a downlink descriptor or one without
-+ *	%NL80211_SCS_DESC_ATTR_QOS_CHAR, and rejected otherwise.
-+ * @NL80211_SCS_DESC_ATTR_TCLAS: one or more TCLAS elements and at most one
-+ *	TCLAS Processing element (binary), as received over the air
-+ * @NL80211_SCS_DESC_ATTR_QOS_CHAR: the whole QoS Characteristics element
-+ *	(binary), header included, as received over the air
-+ * @NL80211_SCS_DESC_ATTR_STATUS: IEEE status code (u16), kernel to userspace
-+ *
-+ * @__NL80211_SCS_DESC_ATTR_AFTER_LAST: internal use
-+ * @NL80211_SCS_DESC_ATTR_MAX: highest attribute
-+ */
-+enum nl80211_scs_desc_attr {
-+	__NL80211_SCS_DESC_ATTR_INVALID,
-+	NL80211_SCS_DESC_ATTR_ID,
-+	NL80211_SCS_DESC_ATTR_REQ_TYPE,
-+	NL80211_SCS_DESC_ATTR_UP,
-+	NL80211_SCS_DESC_ATTR_TCLAS,
-+	NL80211_SCS_DESC_ATTR_QOS_CHAR,
-+	NL80211_SCS_DESC_ATTR_STATUS,
-+
-+	__NL80211_SCS_DESC_ATTR_AFTER_LAST,
-+	NL80211_SCS_DESC_ATTR_MAX = __NL80211_SCS_DESC_ATTR_AFTER_LAST - 1
-+};
-+
-+/**
-+ * enum nl80211_mscs_desc_attr - the MSCS of one peer
-+ *
-+ * @__NL80211_MSCS_DESC_ATTR_INVALID: invalid
-+ * @NL80211_MSCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
-+ * @NL80211_MSCS_DESC_ATTR_UP_BITMAP: user priorities that the AP learns
-+ *	from, one bit each (u8)
-+ * @NL80211_MSCS_DESC_ATTR_UP_LIMIT: ceiling for the assigned user priority
-+ *	(u8, 0 to 7)
-+ * @NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT: minimum lifetime of a learned
-+ *	value, in TUs (u32)
-+ * @NL80211_MSCS_DESC_ATTR_TCLAS_MASK: one or more TCLAS Mask elements
-+ *	(binary), as received over the air. Required for add and change,
-+ *	rejected for remove.
-+ *
-+ * @__NL80211_MSCS_DESC_ATTR_AFTER_LAST: internal use
-+ * @NL80211_MSCS_DESC_ATTR_MAX: highest attribute
-+ */
-+enum nl80211_mscs_desc_attr {
-+	__NL80211_MSCS_DESC_ATTR_INVALID,
-+	NL80211_MSCS_DESC_ATTR_REQ_TYPE,
-+	NL80211_MSCS_DESC_ATTR_UP_BITMAP,
-+	NL80211_MSCS_DESC_ATTR_UP_LIMIT,
-+	NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT,
-+	NL80211_MSCS_DESC_ATTR_TCLAS_MASK,
-+
-+	__NL80211_MSCS_DESC_ATTR_AFTER_LAST,
-+	NL80211_MSCS_DESC_ATTR_MAX = __NL80211_MSCS_DESC_ATTR_AFTER_LAST - 1
-+};
-+
-+/**
-  * enum nl80211_tid_config - TID config state
-  * @NL80211_TID_CONFIG_ENABLE: Enable config for the TID
-  * @NL80211_TID_CONFIG_DISABLE: Disable config for the TID

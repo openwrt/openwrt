@@ -1,0 +1,139 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: cfg80211/mac80211: add elements and a link to ML
+ reconfiguration
+
+With OCV in use, a non-AP MLD that adds links puts an OCI element after
+the Reconfiguration Multi-Link element of its Link Reconfiguration
+Request frame, for the channel of the link that sends the frame. User
+space builds the OCI of the other frames that carry one, but the
+request has no way to pass it, and the driver picks the link that sends
+the frame.
+
+Let user space pass elements for the end of the frame and the link to
+send it on. mac80211 appends the elements unparsed, since user space
+owns their content. Without a link, the driver picks one as before.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -3538,11 +3538,19 @@ struct cfg80211_assoc_link {
+  * @rem_links: bitmap of links to remove
+  * @ext_mld_capa_ops: extended MLD capabilities and operations set by
+  *	userspace for the ML reconfiguration action frame
++ * @ie: elements to add after the Reconfiguration Multi-Link element of
++ *	the ML reconfiguration action frame, or %NULL
++ * @ie_len: length of @ie in octets
++ * @link_id: the link to send the ML reconfiguration action frame on, or -1
++ *	to let the driver pick it
+  */
+ struct cfg80211_ml_reconf_req {
+ 	struct cfg80211_assoc_link add_links[IEEE80211_MLD_MAX_NUM_LINKS];
+ 	u16 rem_links;
+ 	u16 ext_mld_capa_ops;
++	const u8 *ie;
++	size_t ie_len;
++	int link_id;
+ };
+ 
+ /**
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1420,6 +1420,12 @@
+  *      case of AP-initiated link recommendation requests, received via
+  *      a BTM (BSS Transition Management) request or a link reconfig notify
+  *      frame, where the driver handles the link recommendation offload.
++ *      In the request, %NL80211_ATTR_IE optionally holds elements that the
++ *      Link Reconfiguration Request frame carries after its Reconfiguration
++ *      Multi-Link element, for example an OCI element, and
++ *      %NL80211_ATTR_MLO_LINK_ID optionally names the link to send the frame
++ *      on. That link must be an active link that the request does not
++ *      remove. Without it the driver picks the link.
+  *
+  * @NL80211_CMD_EPCS_CFG: EPCS configuration for a station. Used by userland to
+  *	control EPCS configuration. Used to notify userland on the current state
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -11434,7 +11434,8 @@ disconnect:
+ static struct sk_buff *
+ ieee80211_build_ml_reconf_req(struct ieee80211_sub_if_data *sdata,
+ 			      struct ieee80211_mgd_assoc_data *add_links_data,
+-			      u16 removed_links, __le16 ext_mld_capa_ops)
++			      u16 removed_links, __le16 ext_mld_capa_ops,
++			      const u8 *extra_elems, size_t extra_elems_len)
+ {
+ 	struct ieee80211_local *local = sdata->local;
+ 	struct ieee80211_mgmt *mgmt;
+@@ -11518,6 +11519,8 @@ ieee80211_build_ml_reconf_req(struct iee
+ 							 elems_len);
+ 	}
+ 
++	size += extra_elems_len;
++
+ 	skb = alloc_skb(size, GFP_KERNEL);
+ 	if (!skb)
+ 		return NULL;
+@@ -11655,6 +11658,9 @@ ieee80211_build_ml_reconf_req(struct iee
+ 
+ 	ieee80211_fragment_element(skb, ml_elem_len, WLAN_EID_FRAGMENT);
+ 
++	if (extra_elems)
++		skb_put_data(skb, extra_elems, extra_elems_len);
++
+ 	info = IEEE80211_SKB_CB(skb);
+ 	info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
+ 
+@@ -11683,6 +11689,10 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+ 	    sdata->u.mgd.reconf.removed_links)
+ 		return -EBUSY;
+ 
++	if (req->link_id >= 0 &&
++	    !(sdata->vif.active_links & ~req->rem_links & BIT(req->link_id)))
++		return -EINVAL;
++
+ 	added_links = 0;
+ 	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
+ 		if (!req->add_links[link_id].bss)
+@@ -11842,7 +11852,8 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+ 	 */
+ 	skb = ieee80211_build_ml_reconf_req(sdata, data, req->rem_links,
+ 					    cpu_to_le16(req->ext_mld_capa_ops |
+-							driver_ext_mld_capa_ops));
++							driver_ext_mld_capa_ops),
++					    req->ie, req->ie_len);
+ 	if (!skb) {
+ 		err = -ENOMEM;
+ 		goto err_free;
+@@ -11870,7 +11881,7 @@ int ieee80211_mgd_assoc_ml_reconf(struct
+ 	sdata_info(sdata, "mlo: reconf: adding=0x%x, removed=0x%x\n",
+ 		   added_links, req->rem_links);
+ 
+-	ieee80211_tx_skb(sdata, skb);
++	ieee80211_tx_skb_tid(sdata, skb, NULL, 7, req->link_id);
+ 
+ 	sdata->u.mgd.reconf.added_links = added_links;
+ 	sdata->u.mgd.reconf.add_links_data = data;
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -20455,6 +20455,20 @@ static int nl80211_assoc_ml_reconf(struc
+ 		req.ext_mld_capa_ops =
+ 			nla_get_u16(info->attrs[NL80211_ATTR_EXT_MLD_CAPA_AND_OPS]);
+ 
++	if (info->attrs[NL80211_ATTR_IE]) {
++		req.ie = nla_data(info->attrs[NL80211_ATTR_IE]);
++		req.ie_len = nla_len(info->attrs[NL80211_ATTR_IE]);
++	}
++
++	req.link_id = nl80211_link_id_or_invalid(info->attrs);
++	if (req.link_id >= 0 &&
++	    !(wdev->valid_links & ~req.rem_links & BIT(req.link_id))) {
++		GENL_SET_ERR_MSG(info,
++				 "the request must go on a link that stays valid");
++		err = -EINVAL;
++		goto out;
++	}
++
+ 	err = cfg80211_assoc_ml_reconf(rdev, dev, &req);
+ 
+ out:

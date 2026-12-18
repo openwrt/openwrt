@@ -28,6 +28,10 @@ include $(INCLUDE_DIR)/hardening.mk
 
 TARGET_CFLAGS:= $(filter-out -O%,$(TARGET_CFLAGS))
 TARGET_CFLAGS+= $(if $(CONFIG_MUSL_DISABLE_CRYPT_SIZE_HACK),,-DCRYPT_SIZE_HACK)
+# musl is configured with --enable-debug, so its objects carry the build
+# directory in their debug information. crti.o and crtn.o are linked into
+# every shared library, which takes that path into its build ID.
+TARGET_CFLAGS+= $(call iremap,$(HOST_BUILD_DIR),$(notdir $(HOST_BUILD_DIR)))
 
 MUSL_CONFIGURE:= \
 	$(TARGET_CONFIGURE_OPTS) \

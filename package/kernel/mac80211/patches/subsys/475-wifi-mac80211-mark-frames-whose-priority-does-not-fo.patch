@@ -12,31 +12,42 @@ interface and an SCS or MSCS rule.
 Mark such frames with IEEE80211_TX_CTRL_EXPLICIT_UP, so that a driver
 can hand skb->priority to the device for them. Compare after the
 downgrade for admission control, which can change the priority as well.
-A frame without a DSCP is expected at priority 0.
-cfg80211_classify8021d() gives an 802.21 frame priority 7 and an MPLS
-frame the traffic class of its label, so these frames are marked unless
-their priority is 0.
+A frame without a DSCP is expected at priority 0. A frame to a station
+without QoS gets priority 0, so it is marked where its DSCP maps to
+another priority. cfg80211_classify8021d() gives an 802.21
+frame priority 7 and an MPLS frame the traffic class of its label, so
+these frames are marked unless their priority is 0. Only the 802.3
+path marks frames, since an 802.11 frame carries its TID in the QoS
+Control field.
+
+The SCS and MSCS lookup and cfg80211_classify8021d_dscp() report the
+DSCP of the frame, so that the comparison does not read the IP header
+again. The type is read from the frame, since skb->protocol is
+ETH_P_802_3 for a frame forwarded between two stations. Like
+cfg80211_classify8021d(), the comparison reads no DSCP behind a VLAN
+tag in the payload, so the SCS and MSCS lookup do not report the DSCP
+that they read behind one.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -1131,6 +1131,10 @@ enum mac80211_tx_info_flags {
+@@ -1129,6 +1129,10 @@ enum mac80211_tx_info_flags {
+  * @IEEE80211_TX_CTRL_DONT_USE_RATE_MASK: Don't use rate mask for this frame
+  *	which is transmitted due to scanning or offchannel TX, not in normal
   *	operation on the interface.
-  * @IEEE80211_TX_CTRL_STREAM_CLASSIFIED: SCS or MSCS set the priority of this
-  *	frame, so it does not follow from the frame contents.
-+ * @IEEE80211_TX_CTRL_EXPLICIT_UP: the priority of this frame is not the one
-+ *	that cfg80211_dscp_to_up() without a QoS map gives its DSCP, or not 0
-+ *	for a frame without a DSCP. A device that classifies an 802.3 frame by
-+ *	its DSCP itself must take skb->priority for this frame.
++ * @IEEE80211_TX_CTRL_EXPLICIT_UP: set on an 802.3 frame whose priority is
++ *	not the one that cfg80211_dscp_to_up() without a QoS map gives its
++ *	DSCP, or not 0 for one without a DSCP, which includes a VLAN tagged
++ *	frame. A device that classifies by DSCP must take skb->priority.
   * @IEEE80211_TX_CTRL_MLO_LINK: If not @IEEE80211_LINK_UNSPECIFIED, this
   *	frame should be transmitted on the specific link. This really is
   *	only relevant for frames that do not have data present, and is
-@@ -1153,6 +1157,7 @@ enum mac80211_tx_control_flags {
+@@ -1150,6 +1154,7 @@ enum mac80211_tx_control_flags {
+ 	IEEE80211_TX_CTRL_DONT_REORDER		= BIT(8),
  	IEEE80211_TX_CTRL_MCAST_MLO_FIRST_TX	= BIT(9),
  	IEEE80211_TX_CTRL_DONT_USE_RATE_MASK	= BIT(10),
- 	IEEE80211_TX_CTRL_STREAM_CLASSIFIED	= BIT(11),
-+	IEEE80211_TX_CTRL_EXPLICIT_UP		= BIT(12),
++	IEEE80211_TX_CTRL_EXPLICIT_UP		= BIT(11),
  	IEEE80211_TX_CTRL_MLO_LINK		= 0xf0000000,
  };
  
@@ -50,29 +61,47 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include <net/ip.h>
  #include <net/pkt_sched.h>
  
-@@ -144,6 +145,29 @@ u16 ieee80211_select_queue_80211(struct
+@@ -144,13 +145,56 @@ u16 ieee80211_select_queue_80211(struct
  	return ieee80211_downgrade_queue(sdata, NULL, skb);
  }
  
 +/*
-+ * Whether the priority of @skb is the one that the RFC 8325 mapping gives
-+ * its DSCP, or 0 for a frame without a DSCP. A device that classifies an
-+ * 802.3 frame by its DSCP itself arrives at that priority.
++ * Read the type from the frame, since skb->protocol is ETH_P_802_3 for a
++ * frame forwarded between two stations. As for cfg80211_classify8021d(),
++ * a frame with a VLAN tag in its payload has no DSCP.
 + */
-+static bool ieee80211_prio_follows_dscp(struct sk_buff *skb)
++static int ieee80211_tx_dscp(struct sk_buff *skb)
++{
++	const struct ethhdr *eth = (void *)skb->data;
++
++	switch (eth->h_proto) {
++	case htons(ETH_P_IP): {
++		struct iphdr iph_buf, *iph;
++
++		iph = skb_header_pointer(skb, ETH_HLEN, sizeof(*iph), &iph_buf);
++		return iph ? ipv4_get_dsfield(iph) >> 2 : -1;
++	}
++	case htons(ETH_P_IPV6): {
++		struct ipv6hdr ip6h_buf, *ip6h;
++
++		ip6h = skb_header_pointer(skb, ETH_HLEN, sizeof(*ip6h),
++					  &ip6h_buf);
++		return ip6h ? ipv6_get_dsfield(ip6h) >> 2 : -1;
++	}
++	default:
++		return -1;
++	}
++}
++
++/* @dscp is the DSCP that the classification read, negative if it read none */
++static bool ieee80211_prio_follows_dscp(struct sk_buff *skb, int dscp)
 +{
 +	unsigned int up = 0;
 +
-+	switch (skb->protocol) {
-+	case htons(ETH_P_IP):
-+		up = cfg80211_dscp_to_up(ipv4_get_dsfield(ip_hdr(skb)) >> 2,
-+					 NULL);
-+		break;
-+	case htons(ETH_P_IPV6):
-+		up = cfg80211_dscp_to_up(ipv6_get_dsfield(ipv6_hdr(skb)) >> 2,
-+					 NULL);
-+		break;
-+	}
++	if (dscp < 0)
++		dscp = ieee80211_tx_dscp(skb);
++	if (dscp >= 0)
++		up = cfg80211_dscp_to_up(dscp, NULL);
 +
 +	return skb->priority == up;
 +}
@@ -80,24 +109,91 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
  			   struct sta_info *sta, struct sk_buff *skb,
  			   u32 *ctrl_flags)
-@@ -151,6 +175,7 @@ u16 ieee80211_select_queue(struct ieee80
+ {
  	const struct ethhdr *eth = (void *)skb->data;
  	struct mac80211_qos_map *qos_map;
++	int dscp = -1, cls_dscp;
  	bool qos;
 +	u16 ac;
  
  	/* Ensure hash is set prior to potential SW encryption */
  	skb_get_hash(skb);
-@@ -192,7 +217,11 @@ u16 ieee80211_select_queue(struct ieee80
- 					       &qos_map->qos_map : NULL);
+@@ -167,6 +211,8 @@ u16 ieee80211_select_queue(struct ieee80
+ 
+ 	if (!qos) {
+ 		skb->priority = 0; /* required for correct WPA/11i MIC */
++		if (ctrl_flags && !ieee80211_prio_follows_dscp(skb, dscp))
++			*ctrl_flags |= IEEE80211_TX_CTRL_EXPLICIT_UP;
+ 		return IEEE80211_AC_BE;
+ 	}
+ 
+@@ -179,17 +225,24 @@ u16 ieee80211_select_queue(struct ieee80
+ 	if (sta &&
+ 	    (sdata->vif.type == NL80211_IFTYPE_AP ||
+ 	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
+-	    ieee80211_flow_classify(sta, skb))
++	    ieee80211_flow_classify(sta, skb, &dscp))
+ 		goto downgrade;
+ 
+ 	/* use the data classifier to determine what 802.1d tag the
+ 	 * data frame has */
+ 	qos_map = rcu_dereference(sdata->qos_map);
+-	skb->priority = cfg80211_classify8021d(skb, qos_map ?
+-					       &qos_map->qos_map : NULL);
++	skb->priority = cfg80211_classify8021d_dscp(skb, qos_map ?
++						    &qos_map->qos_map : NULL,
++						    &cls_dscp);
++	if (cls_dscp >= 0)
++		dscp = cls_dscp;
  
   downgrade:
 -	return ieee80211_downgrade_queue(sdata, sta, skb);
 +	ac = ieee80211_downgrade_queue(sdata, sta, skb);
-+	if (ctrl_flags && !ieee80211_prio_follows_dscp(skb))
++	if (ctrl_flags && !ieee80211_prio_follows_dscp(skb, dscp))
 +		*ctrl_flags |= IEEE80211_TX_CTRL_EXPLICIT_UP;
 +
 +	return ac;
  }
  
  /**
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2295,7 +2295,8 @@ int ieee80211_set_mscs(struct wiphy *wip
+ 		       const u8 *peer, struct cfg80211_mscs_desc *desc);
+ void ieee80211_sta_scs_reconfig(struct sta_info *sta);
+ void ieee80211_sta_scs_free(struct sta_info *sta);
+-bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb);
++bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb,
++			     int *dscp);
+ void ieee80211_flow_learn(struct ieee80211_rx_data *rx);
+ int ieee80211_flow_tbl_init(struct ieee80211_sub_if_data *sdata);
+ void ieee80211_flow_tbl_destroy(struct ieee80211_sub_if_data *sdata);
+--- a/net/mac80211/scs.c
++++ b/net/mac80211/scs.c
+@@ -184,11 +184,14 @@ static bool ieee80211_flow_lookup(struct
+  *
+  * @sta: the receiver
+  * @skb: the MSDU, in IEEE 802.3 format
++ * @dscp: receives the DSCP of the MSDU, unless a VLAN tag in the payload
++ *	precedes it
+  *
+  * Return: %true when it set skb->priority, %false to leave the frame to the
+  *	QoS map.
+  */
+-bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb)
++bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb,
++			     int *dscp)
+ {
+ 	struct cfg80211_scs_verdict verdict;
+ 	struct cfg80211_flow_info info;
+@@ -199,6 +202,10 @@ bool ieee80211_flow_classify(struct sta_
+ 	if (!cfg80211_flow_parse(skb, &info))
+ 		return false;
+ 
++	if (info.l3_off == ETH_HLEN &&
++	    info.present & BIT(CFG80211_FLOW_F_DSCP))
++		*dscp = info.key.dscp;
++
+ 	if (!ieee80211_flow_lookup(sta, &info, &verdict))
+ 		return false;
+ 

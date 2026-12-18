@@ -36,7 +36,7 @@ define Device/Default
   DTS_DIR := $(DTS_DIR)/ti/omap
   DEVICE_DTS = $(lastword $(subst _, ,$(1)))
   IMAGES := sdcard.img.gz
-  IMAGE/sdcard.img.gz := omap-sdcard | append-metadata | gzip
+  IMAGE/sdcard.img.gz := omap-sdcard | append-metadata | libdeflate-gzip
 endef
 
 #uboot-omap-am335x_evm uboot-omap-omap3_beagle uboot-omap-omap4_panda
@@ -52,6 +52,9 @@ define Device/ti_am335x-bone-black
   DEVICE_VENDOR := Texas Instruments
   DEVICE_MODEL := AM335x BeagleBone Black
   DEVICE_DTS := am335x-boneblack
+  KERNEL_LOADADDR := 0x80008000
+  KERNEL_INITRAMFS := kernel-bin | libdeflate-gzip | fit gzip $$(DTS_DIR)/$$(DEVICE_DTS).dtb
+  KERNEL_INITRAMFS_SUFFIX := -initramfs.itb
 endef
 
 TARGET_DEVICES += ti_am335x-bone-black

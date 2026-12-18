@@ -35,6 +35,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  src/ap/ubus.h     |   5 +-
  4 files changed, 115 insertions(+), 34 deletions(-)
 
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1662,6 +1662,9 @@ struct sta_info * hostapd_ml_move_assoc_
+ 	os_memset(sta->scs_active, 0, sizeof(sta->scs_active));
+ 	assoc_sta->mscs_active = sta->mscs_active;
+ 	sta->mscs_active = false;
++	os_memcpy(assoc_sta->scs_configured, sta->scs_configured,
++		  sizeof(sta->scs_configured));
++	os_memset(sta->scs_configured, 0, sizeof(sta->scs_configured));
+ #endif /* CONFIG_ROBUST_AV */
+ 	return assoc_sta;
+ }
 --- a/src/ap/scs.c
 +++ b/src/ap/scs.c
 @@ -63,14 +63,15 @@ static void robust_av_notify(struct host
@@ -292,23 +304,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		count++;
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -389,6 +389,7 @@ struct sta_info {
+@@ -394,6 +394,7 @@ struct sta_info {
  	u8 unsolicited_dialog_token;
  	struct dscp_policy_state dscp_state;
  	u8 scs_active[32]; /* bitmap of the SCSIDs with an active stream */
 +	u8 scs_configured[32]; /* bitmap of the SCSIDs of configured rules */
  	bool mscs_active;
  #endif /* CONFIG_ROBUST_AV */
- };
---- a/src/ap/ieee802_11_eht.c
-+++ b/src/ap/ieee802_11_eht.c
-@@ -1681,6 +1681,9 @@ struct sta_info * hostapd_ml_move_assoc_
- 	os_memset(sta->scs_active, 0, sizeof(sta->scs_active));
- 	assoc_sta->mscs_active = sta->mscs_active;
- 	sta->mscs_active = false;
-+	os_memcpy(assoc_sta->scs_configured, sta->scs_configured,
-+		  sizeof(sta->scs_configured));
-+	os_memset(sta->scs_configured, 0, sizeof(sta->scs_configured));
- #endif /* CONFIG_ROBUST_AV */
- 	return assoc_sta;
- }
+ 

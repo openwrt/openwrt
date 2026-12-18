@@ -32,13 +32,14 @@ export SOURCE_DATE_EPOCH
 
 define Helptext
 Available Commands:
-	help:	This help text
-	info:	Show a list of available target profiles
-	clean:	Remove images and temporary build files
-	image:	Build an image (see below for more information).
-	manifest: Show all package that will be installed into the image
+	help:                This help text
+	info:                Show a list of available target profiles
+	clean:               Remove images and temporary build files
+	image:               Build an image (see below for more information).
+	manifest:            Show all packages that will be installed into the image
+	filesystems:         Show all filesystems this image builder was built with
 	package_whatdepends: Show which packages have a dependency on this
-	package_depends: Show installation dependency of the package
+	package_depends:     Show installation dependency of the package
 
 image:
 	By default 'make image' will create an image with the default
@@ -183,6 +184,8 @@ $(strip $(foreach pkg,$(strip $(subst ",,$(1))),
 ))
 endef
 
+IMAGE_MANIFEST:=$(TMP_DIR)/image_manifest
+
 PACKAGES:=
 
 _call_image: staging_dir/host/.prereq-build
@@ -193,6 +196,7 @@ _call_image: staging_dir/host/.prereq-build
 	mkdir -p $(TARGET_DIR) $(BIN_DIR) $(TMP_DIR) $(DL_DIR)
 	$(MAKE) package_reload
 	$(MAKE) package_install
+	$(call package_manifest,$(TARGET_DIR),1) > $(IMAGE_MANIFEST)
 	$(MAKE) -s prepare_rootfs
 	$(MAKE) -s build_image
 	$(MAKE) -s json_overview_image_info
@@ -203,12 +207,7 @@ _call_manifest: FORCE
 	mkdir -p $(TARGET_DIR) $(BIN_DIR) $(TMP_DIR) $(DL_DIR)
 	$(MAKE) package_reload >/dev/null
 	$(MAKE) package_install >/dev/null
-ifeq ($(CONFIG_USE_APK),)
-	$(OPKG) list-installed $(if $(STRIP_ABI),--strip-abi)
-else
-	$(APK) query --format json --fields name,version,$(if $(STRIP_ABI),tags) --installed '*' | \
-		$(SCRIPT_DIR)/make-index-json.py -a $(ARCH_PACKAGES) -f apk --manifest -
-endif
+	$(call package_manifest,$(TARGET_DIR),$(STRIP_ABI))
 
 package_index: FORCE
 	@echo >&2
@@ -216,7 +215,7 @@ package_index: FORCE
 	@mkdir -p $(TMP_DIR) $(TARGET_DIR)/tmp
 ifeq ($(CONFIG_USE_APK),)
 	(cd $(PACKAGE_DIR); $(SCRIPT_DIR)/ipkg-make-index.sh . > Packages && \
-		gzip -9nc Packages > Packages.gz; \
+		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz; \
 		$(if $(CONFIG_SIGNATURE_CHECK), \
 			$(STAGING_DIR_HOST)/bin/usign -S -m Packages -s $(BUILD_KEY)) \
 	) >/dev/null 2>/dev/null
@@ -299,10 +298,10 @@ build_image: FORCE
 	rm -rf $(BUILD_DIR)/json_info_files/
 	if [ -d "target/linux/feeds/$(BOARD)" ]; then \
 		$(NO_TRACE_MAKE) -C target/linux/feeds/$(BOARD)/image install TARGET_BUILD=1 IB=1 EXTRA_IMAGE_NAME="$(EXTRA_IMAGE_NAME)" \
-			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)"); \
+			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
 	else \
 		$(NO_TRACE_MAKE) -C target/linux/$(BOARD)/image install TARGET_BUILD=1 IB=1 EXTRA_IMAGE_NAME="$(EXTRA_IMAGE_NAME)" \
-			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)"); \
+			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
 	fi
 
 $(BIN_DIR)/profiles.json: FORCE
@@ -398,6 +397,9 @@ manifest: FORCE
 		$(if $(PROFILE),USER_PROFILE="$(PROFILE_FILTER)") \
 		$(if $(PACKAGES),USER_PACKAGES="$(PACKAGES)"))
 
+filesystems:
+	@echo '$(strip $(IB_FILESYSTEMS))'
+
 package_whatdepends: FORCE
 ifeq ($(PACKAGE),)
 	@echo 'Variable `PACKAGE` is not set but required by `whatdepends`'
@@ -422,4 +424,4 @@ else
 	@$(APK) info --depends $(PACKAGE)
 endif
 
-.SILENT: help info image manifest package_whatdepends package_depends
+.SILENT: help info image manifest filesystems package_whatdepends package_depends

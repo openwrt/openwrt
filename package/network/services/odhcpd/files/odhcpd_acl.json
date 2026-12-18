@@ -1,0 +1,27 @@
+{
+	"user": "odhcpd",
+	"publish": [
+		"dhcp"
+	],
+	"subscribe": [
+		"network.interface"
+	],
+	"listen": [
+		"ubus.object.add"
+	],
+	"send": [
+		"dhcp.hosts.update"
+	],
+	"access": {
+		"network.interface": {
+			"methods": [
+				"dump"
+			]
+		},
+		"service": {
+			"methods": [
+				"event"
+			]
+		}
+	}
+}

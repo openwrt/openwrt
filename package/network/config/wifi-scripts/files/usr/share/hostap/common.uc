@@ -202,6 +202,7 @@ function macaddr_args(data)
 				continue;
 			break;
 		case "static":
+		case "exact":
 		case "any_radio":
 		case "replace":
 			val = !!val;
@@ -255,6 +256,18 @@ function macaddr_sync_entry(phy, radio, macaddr, data)
 		macaddr, phy,
 		radio: radio ?? -1,
 	});
+}
+
+// BSSID(i) of a multiple BSSID set, IEEE 802.11-2024 9.4.2.44
+function macaddr_mbssid(ref, index, bits)
+{
+	let addr = map(split(ref, ":"), (val) => hex(val));
+	let mask = (1 << bits) - 1;
+	let low = addr[5] & mask;
+
+	addr[5] += ((low + index) & mask) - low;
+
+	return join(":", map(addr, (val) => sprintf("%02x", val)));
 }
 
 function macaddr_release_defer(ubus, owner, name, move)
@@ -439,4 +452,4 @@ function vlist_new(cb) {
 	}, vlist_proto);
 }
 
-export { wdev_remove, wdev_create, wdev_set_mesh_params, wdev_set_radio_mask, wdev_set_up, is_equal, vlist_new, phy_is_fullmac, phy_open, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, mld_prev_match };
+export { wdev_remove, wdev_create, wdev_set_mesh_params, wdev_set_radio_mask, wdev_set_up, is_equal, vlist_new, phy_is_fullmac, phy_open, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, macaddr_mbssid, mld_prev_match };

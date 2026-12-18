@@ -10,9 +10,9 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=bridger
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=https://github.com/nbd168/bridger
-PKG_SOURCE_DATE:=2026-09-18
-PKG_SOURCE_VERSION:=2a2d1261d12e3054b9e3f9e134f51048bb1ba1ad
-PKG_MIRROR_HASH:=a87c8620ff83d8a1a96b2dba5ef248a3b0ea9c4ea5cac206c05b9c7232c37320
+PKG_SOURCE_DATE:=2026-11-22
+PKG_SOURCE_VERSION:=8c0806b72d3fc69a1c3a020ee98e9ecdbeca07c6
+PKG_MIRROR_HASH:=d46b5b0c7584003b01fffc27cd9ca74f06caf0d46194c8b777c7b55a376adfba
 
 PKG_LICENSE:=GPL-2.0
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
@@ -30,8 +30,21 @@ define Package/bridger
   SECTION:=utils
   CATEGORY:=Base system
   TITLE:=Bridge forwarding accelerator
-  DEPENDS:=+libbpf +libubox +libubus +libudebug +libnl-tiny +kmod-sched-core +kmod-sched-flower +kmod-sched-bpf +kmod-sched-act-vlan $(BPF_DEPENDS)
+  DEPENDS:=+libbpf +libubox +libubus +libudebug +libnl-tiny +kmod-sched-core +kmod-sched-flower +kmod-sched-bpf +kmod-sched-act-vlan +BRIDGER_CLIENT_BRIDGE:kmod-tun $(BPF_DEPENDS)
 endef
+
+define Package/bridger/config
+config BRIDGER_CLIENT_BRIDGE
+	bool "Client bridge for stations without 4-address mode"
+	depends on PACKAGE_bridger
+	default y
+	help
+	  Connects a Wi-Fi station without WDS to a bridge through MAC
+	  address translation. Enable it per station with the wifi-iface
+	  option client_bridge.
+endef
+
+PKG_CONFIG_DEPENDS += CONFIG_BRIDGER_CLIENT_BRIDGE
 
 TARGET_CFLAGS += \
 	-I$(STAGING_DIR)/usr/include/libnl-tiny \
@@ -39,10 +52,12 @@ TARGET_CFLAGS += \
 
 CMAKE_OPTIONS += \
 	-DLIBNL_LIBS=-lnl-tiny \
-	-DNL_UDEBUG=ON
+	-DNL_UDEBUG=ON \
+	-DMAT_SUPPORT=$(if $(CONFIG_BRIDGER_CLIENT_BRIDGE),ON,OFF)
 
 define Build/Compile
 	$(call CompileBPF,$(PKG_BUILD_DIR)/bridger-bpf.c)
+	$(if $(CONFIG_BRIDGER_CLIENT_BRIDGE),$(call CompileBPF,$(PKG_BUILD_DIR)/bridger-mat-bpf.c))
 	$(Build/Compile/Default)
 endef
 
@@ -53,6 +68,7 @@ define Package/bridger/install
 		$(1)/lib/bpf \
 		$(1)/usr/sbin
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/bridger-bpf.o $(1)/lib/bpf
+	$(if $(CONFIG_BRIDGER_CLIENT_BRIDGE),$(INSTALL_DATA) $(PKG_BUILD_DIR)/bridger-mat-bpf.o $(1)/lib/bpf)
 	$(INSTALL_BIN) \
 		$(PKG_INSTALL_DIR)/usr/bin/bridger \
 		$(1)/usr/sbin/

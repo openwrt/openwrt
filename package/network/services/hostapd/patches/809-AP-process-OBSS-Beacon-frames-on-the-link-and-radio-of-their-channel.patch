@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8152,6 +8152,10 @@ static void handle_beacon(struct hostapd
+@@ -9811,6 +9811,10 @@ static void handle_beacon(struct hostapd
  		return;
  	}
  
@@ -33,7 +33,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					     sizeof(mgmt->u.beacon)), &elems,
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -1090,6 +1090,7 @@ static int process_beacon_event(struct n
+@@ -1091,6 +1091,7 @@ static int process_beacon_event(struct n
  	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
  	struct nlattr *tb[NL80211_ATTR_MAX + 1];
  	union wpa_event_data event;
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	nla_parse(tb, NL80211_ATTR_MAX, genlmsg_attrdata(gnlh, 0),
  		  genlmsg_attrlen(gnlh, 0), NULL);
-@@ -1103,11 +1104,20 @@ static int process_beacon_event(struct n
+@@ -1104,11 +1105,20 @@ static int process_beacon_event(struct n
  	if (!tb[NL80211_ATTR_FRAME])
  		return NL_SKIP;
  
@@ -64,17 +64,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/drivers/driver_nl80211.h
 +++ b/src/drivers/driver_nl80211.h
-@@ -401,6 +401,7 @@ const char * nl80211_iftype_str(enum nl8
+@@ -403,6 +403,7 @@ const char * nl80211_iftype_str(enum nl8
  void nl80211_restore_ap_mode(struct i802_bss *bss);
  struct i802_link * nl80211_get_link(struct i802_bss *bss, s8 link_id);
  u8 nl80211_get_link_id_from_link(struct i802_bss *bss, struct i802_link *link);
 +s8 nl80211_get_link_id_by_freq(struct i802_bss *bss, unsigned int freq);
  int nl80211_remove_link(struct i802_bss *bss, int link_id);
- void nl80211_update_active_links(struct i802_bss *bss, int link_id);
- int nl80211_has_ifidx(struct wpa_driver_nl80211_data *drv, int ifidx,
+ void nl80211_update_active_links(struct i802_bss *bss, int link_id,
+ 				 bool set_active_links);
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -1836,8 +1836,7 @@ static void mlme_event_link_addition(str
+@@ -1858,8 +1858,7 @@ static void mlme_event_link_addition(str
  }
  
  

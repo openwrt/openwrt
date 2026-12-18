@@ -1,0 +1,58 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 07 Dec 2026 14:00:00 +0100
+Subject: [PATCH] wifi: mac80211: ignore an advertised TTLM announcement
+ already handled
+
+Since the advertised TID-to-link mapping is applied ahead of its switch
+time, the AP MLD still announces it after
+ieee80211_tid_to_link_map_work() ran. ieee80211_process_adv_ttlm()
+handles such an announcement as a new one: it replaces the active
+mapping in ttlm_info and queues the work again, which clears and sets
+the dormant links once more. This happens for each Beacon frame between
+the work and the switch time whose CRC changed.
+
+Ignore an announcement with the switch time, the duration and the
+mapping of the pending one, and an announcement with the mapping that
+is already active. The duration does not matter for an active mapping,
+since the removal of the element ends it.
+
+Fixes: b1a23f8ae0d7 ("wifi: mac80211: fix advertised TTLM scheduling")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8051,6 +8051,20 @@ void ieee80211_mgd_sta_authorized(struct
+ 				 &sdata->u.mgd.ttlm_work, 0);
+ }
+ 
++static bool
++ieee80211_adv_ttlm_known(struct ieee80211_sub_if_data *sdata,
++			 const struct ieee80211_adv_ttlm_info *ttlm_info)
++{
++	const struct ieee80211_adv_ttlm_info *cur = &sdata->u.mgd.ttlm_info;
++
++	if (cur->switch_time)
++		return cur->switch_time == ttlm_info->switch_time &&
++		       cur->duration == ttlm_info->duration &&
++		       cur->map == ttlm_info->map;
++
++	return cur->active && cur->map == ttlm_info->map;
++}
++
+ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
+ 				       struct ieee802_11_elems *elems,
+ 				       u64 beacon_ts)
+@@ -8121,6 +8135,13 @@ static bool ieee80211_process_adv_ttlm(s
+ 			u64 delay_usec;
+ 			u64 mask;
+ 
++			/*
++			 * The AP MLD announces the mapping up to the switch
++			 * time, also after the work applied it.
++			 */
++			if (ieee80211_adv_ttlm_known(sdata, &ttlm_info))
++				return true;
++
+ 			/* The t2l map switch time is indicated with a partial
+ 			 * TSF value (bits 10 to 25), get the partial beacon TS
+ 			 * as well, and calc the delay to the start time.

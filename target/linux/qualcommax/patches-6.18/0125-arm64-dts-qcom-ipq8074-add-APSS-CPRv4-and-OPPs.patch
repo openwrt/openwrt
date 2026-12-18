@@ -1,0 +1,210 @@
+From 9895a65835f6483540e3d404413ccb0f843c3da1 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Mon, 30 Nov 2026 17:49:17 +0100
+Subject: [PATCH 125/126] arm64: dts: qcom: ipq8074: add APSS CPRv4 and OPPs
+
+Describe the IPQ8074 APSS CPRv4 controller, its calibration fuses and
+voltage corner OPPs. Supply the controller from PMP8074 S3 and connect
+it to the APCS array power mux.
+
+Add a CPU OPP table and connect all four Cortex-A53 CPUs to the APSS
+clock and CPR power domain. This enables CPU frequency scaling, with
+each CPU OPP requiring the corresponding CPR voltage corner.
+
+The cpufreq driver uses the SoC ID to select AC or HK frequencies. AC
+supports up to 1.3824 GHz and HK up to 2.208 GHz.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 138 ++++++++++++++++++++++++++
+ 1 file changed, 138 insertions(+)
+
+--- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/clock/qcom,apss-ipq.h>
+ #include <dt-bindings/clock/qcom,gcc-ipq8074.h>
+ #include <dt-bindings/clock/qcom,ipq8074-cmn-pll.h>
+ 
+@@ -45,6 +46,11 @@
+ 			reg = <0x0>;
+ 			next-level-cache = <&l2_0>;
+ 			enable-method = "psci";
++			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 		};
+ 
+ 		cpu1: cpu@1 {
+@@ -53,6 +59,11 @@
+ 			enable-method = "psci";
+ 			reg = <0x1>;
+ 			next-level-cache = <&l2_0>;
++			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 		};
+ 
+ 		cpu2: cpu@2 {
+@@ -61,6 +72,11 @@
+ 			enable-method = "psci";
+ 			reg = <0x2>;
+ 			next-level-cache = <&l2_0>;
++			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 		};
+ 
+ 		cpu3: cpu@3 {
+@@ -69,6 +85,11 @@
+ 			enable-method = "psci";
+ 			reg = <0x3>;
+ 			next-level-cache = <&l2_0>;
++			clocks = <&apcs_glb APCS_ALIAS0_CORE_CLK>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&apc_cpr 0>;
++			power-domain-names = "cpr";
+ 		};
+ 
+ 		l2_0: l2-cache {
+@@ -78,6 +99,89 @@
+ 		};
+ 	};
+ 
++	cpr_opp_table: opp-table-cpr {
++		compatible = "operating-points-v2-qcom-level";
++
++		cpr_opp1: opp-1 {
++			opp-level = <1>;
++			qcom,opp-fuse-level = <1>;
++		};
++
++		cpr_opp2: opp-2 {
++			opp-level = <2>;
++			qcom,opp-fuse-level = <2>;
++		};
++
++		cpr_opp3: opp-3 {
++			opp-level = <3>;
++			qcom,opp-fuse-level = <2>;
++		};
++
++		cpr_opp4: opp-4 {
++			opp-level = <4>;
++			qcom,opp-fuse-level = <3>;
++		};
++
++		cpr_opp5: opp-5 {
++			opp-level = <5>;
++			qcom,opp-fuse-level = <3>;
++		};
++
++		cpr_opp6: opp-6 {
++			opp-level = <6>;
++			qcom,opp-fuse-level = <4>;
++		};
++	};
++
++	/* HK and AC speed grades share corners; the SoC ID selects OPPs. */
++	cpu_opp_table: opp-table-cpu {
++		compatible = "operating-points-v2-kryo-cpu";
++		nvmem-cells = <&cpr_efuse_speedbin>;
++		opp-shared;
++
++		opp-1017600000 {
++			opp-hz = /bits/ 64 <1017600000>;
++			required-opps = <&cpr_opp1>;
++			opp-supported-hw = <0xf>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1382400000 {
++			opp-hz = /bits/ 64 <1382400000>;
++			required-opps = <&cpr_opp2>;
++			opp-supported-hw = <0xf>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1651200000 {
++			opp-hz = /bits/ 64 <1651200000>;
++			required-opps = <&cpr_opp3>;
++			opp-supported-hw = <0x1>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1843200000 {
++			opp-hz = /bits/ 64 <1843200000>;
++			required-opps = <&cpr_opp4>;
++			opp-supported-hw = <0x1>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-1920000000 {
++			opp-hz = /bits/ 64 <1920000000>;
++			required-opps = <&cpr_opp5>;
++			opp-supported-hw = <0x1>;
++			clock-latency-ns = <200000>;
++		};
++
++		opp-2208000000 {
++			opp-hz = /bits/ 64 <2208000000>;
++			required-opps = <&cpr_opp6>;
++			opp-supported-hw = <0x1>;
++			clock-latency-ns = <200000>;
++		};
++	};
++
+ 	pmu {
+ 		compatible = "arm,cortex-a53-pmu";
+ 		interrupts = <GIC_PPI 7 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+@@ -878,6 +982,40 @@
+ 			timeout-sec = <30>;
+ 		};
+ 
++		apc_cpr: power-controller@b018000 {
++			compatible = "qcom,ipq8074-cpr4";
++			reg = <0x0b018000 0x4000>;
++			interrupts = <GIC_SPI 15 IRQ_TYPE_EDGE_RISING>;
++			clocks = <&xo>;
++			vdd-supply = <&s3>;
++			#power-domain-cells = <1>;
++			operating-points-v2 = <&cpr_opp_table>;
++			nvmem-cells = <&cpr_efuse_ro_sel0>,
++				      <&cpr_efuse_init_voltage0>,
++				      <&cpr_efuse_quot0>,
++				      <&cpr_efuse_ro_sel1>,
++				      <&cpr_efuse_init_voltage1>,
++				      <&cpr_efuse_quot1>,
++				      <&cpr_efuse_quot1_offset>,
++				      <&cpr_efuse_ro_sel2>,
++				      <&cpr_efuse_init_voltage2>,
++				      <&cpr_efuse_quot2>,
++				      <&cpr_efuse_quot2_offset>,
++				      <&cpr_efuse_ro_sel3>,
++				      <&cpr_efuse_init_voltage3>,
++				      <&cpr_efuse_quot3>,
++				      <&cpr_efuse_quot3_offset>;
++			nvmem-cell-names = "cpr0_ring_osc1", "cpr0_init_voltage1",
++					   "cpr0_quotient1", "cpr0_ring_osc2",
++					   "cpr0_init_voltage2", "cpr0_quotient2",
++					   "cpr0_quotient_offset2", "cpr0_ring_osc3",
++					   "cpr0_init_voltage3", "cpr0_quotient3",
++					   "cpr0_quotient_offset3", "cpr0_ring_osc4",
++					   "cpr0_init_voltage4", "cpr0_quotient4",
++					   "cpr0_quotient_offset4";
++			qcom,apm-ctrl = <&apcs_glb>;
++		};
++
+ 		apcs_glb: mailbox@b111000 {
+ 			compatible = "qcom,ipq8074-apcs-apps-global",
+ 				     "qcom,ipq6018-apcs-apps-global";

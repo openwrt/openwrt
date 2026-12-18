@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -2428,6 +2428,17 @@ static int mac80211_hwsim_set_key(struct
+@@ -2423,6 +2423,17 @@ static int mac80211_hwsim_set_key(struct
  	case WLAN_CIPHER_SUITE_GCMP:
  	case WLAN_CIPHER_SUITE_GCMP_256:
  		break;
@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	default:
  		return 1;
  	}
-@@ -3273,6 +3284,11 @@ static void __mac80211_hwsim_beacon_tx(s
+@@ -3311,6 +3322,11 @@ static void __mac80211_hwsim_beacon_tx(s
  		dev_kfree_skb(skb);
  		return;
  	}

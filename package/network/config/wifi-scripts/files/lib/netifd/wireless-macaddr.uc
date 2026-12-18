@@ -1,7 +1,7 @@
 'use strict';
 
 import * as nl80211 from "nl80211";
-import { readfile } from "fs";
+import { readfile, lsdir } from "fs";
 
 const MACADDR_IDS = 32;
 const MACADDR_RADIO_IDS = 16;
@@ -85,11 +85,97 @@ function macaddr_radio_slot(addrs, radio_idx, base_addr, idx)
 	return idx + radio_idx * MACADDR_RADIO_IDS;
 }
 
-function macaddr_generate(info, radio_idx, options, idx)
+// The blocks of 16 in the last octet that an address without mbssid can take
+// with the octets 0 to 4 of a set. A global address reaches them only with
+// its local bit set, a local one also by the add and mask plans.
+function macaddr_plain_blocks(set_addr, base_addrs)
 {
-	let mbssid = options.mbssid > 0;
+	let used = {};
+
+	for (let str in base_addrs) {
+		if (!str)
+			continue;
+
+		let addr = macaddr_split(str);
+		if ((addr[0] | 2) != set_addr[0] ||
+		    join(":", slice(addr, 1, 5)) != join(":", slice(set_addr, 1, 5)))
+			continue;
+
+		for (let i = 0; i < MACADDR_IDS; i++) {
+			if (i && !(addr[0] & 2))
+				break;
+
+			used[(addr[5] ^ i) & 0xf0] = true;
+			if (addr[5] + i <= 0xff)
+				used[(addr[5] + i) & 0xf0] = true;
+		}
+	}
+
+	return used;
+}
+
+function wiphy_addrs_all()
+{
+	let addrs = [];
+
+	for (let phy in lsdir("/sys/class/ieee80211") ?? []) {
+		let info = phy_info(phy);
+		if (info)
+			push(addrs, info.macaddress, ...info.addrs);
+	}
+
+	return addrs;
+}
+
+// The table keeps the addresses of two wiphys apart by their phy alone.
+function macaddr_foreign_blocks(used, phy, set_addr)
+{
+	let prefix = join(":", slice(set_addr, 0, 5));
+
+	for (let key, entry in entries) {
+		if (entry.phy == phy)
+			continue;
+
+		let addr = macaddr_split(entry.macaddr);
+		if (join(":", slice(addr, 0, 5)) == prefix)
+			used[addr[5] & 0xf0] = true;
+	}
+}
+
+// Each radio's multiple BSSID set takes an aligned block of 16 that no MLD
+// address, no address without mbssid of any wiphy and no address that
+// another wiphy holds can take.
+function macaddr_mbssid_generate(phy, info, radio_idx, options, idx)
+{
+	if (idx >= MACADDR_RADIO_IDS)
+		return null;
+
+	let base = options.macaddr_base || info.macaddress;
+	let addr = macaddr_split(base);
+	addr[0] |= 2;
+
+	let used = macaddr_plain_blocks(addr, [ base, ...wiphy_addrs_all() ]);
+	macaddr_foreign_blocks(used, phy, addr);
+	let slot = radio_idx ?? 0;
+	for (let i = 1; i < MACADDR_RADIO_IDS; i++) {
+		let block = (addr[5] & 0xf0) ^ (i << 4);
+		if (used[block] || slot-- > 0)
+			continue;
+
+		addr[5] = block ^ idx;
+		return macaddr_join(addr);
+	}
+
+	return null;
+}
+
+function macaddr_generate(phy, info, radio_idx, options, idx)
+{
+	if (options.mbssid > 0)
+		return macaddr_mbssid_generate(phy, info, radio_idx, options, idx);
+
 	let num_global = options.num_global;
-	let use_global = !mbssid && idx < num_global;
+	let use_global = idx < num_global;
 	let base_addr = info.macaddress;
 	let base_mask = info.mask;
 
@@ -118,16 +204,14 @@ function macaddr_generate(info, radio_idx, options, idx)
 		}
 	}
 
-	if (!idx && !mbssid)
+	if (!idx)
 		return base_addr;
 
 	let addr = macaddr_split(base_addr);
 	let mask = macaddr_split(base_mask);
 	let type;
 
-	if (mbssid)
-		type = "b5";
-	else if (use_global)
+	if (use_global)
 		type = "add";
 	else if (mask[0] > 0)
 		type = "b1";
@@ -144,8 +228,6 @@ function macaddr_generate(info, radio_idx, options, idx)
 		addr[0] ^= idx << 2;
 		break;
 	case "b5":
-		if (mbssid)
-			addr[0] |= 2;
 		addr[5] ^= idx;
 		break;
 	default:
@@ -225,6 +307,14 @@ function entry_shares(entry, ctx)
 	return entry.share != null && entry.share == ctx.name;
 }
 
+// the owner's request moves the addresses within its group
+function ctx_group_skip(ctx, owner, group)
+{
+	for (let key, entry in entries)
+		if (entry.owner == owner && entry.group == group)
+			ctx.skip[key] = true;
+}
+
 // A stale entry keeps its address for its name. A new name takes it only
 // when the range is full; a request that names the address always does.
 function macaddr_holder(ctx, macaddr)
@@ -270,7 +360,7 @@ function macaddr_next(ctx, info, radio, options)
 		let pass_ctx = { ...ctx, yield: pass > 0 };
 
 		for (let id = 0; id < MACADDR_IDS; id++) {
-			let addr = macaddr_generate(info, radio, options, id);
+			let addr = macaddr_generate(ctx.phy, info, radio, options, id);
 			if (!addr)
 				break;
 
@@ -367,6 +457,17 @@ export function macaddr_get(args)
 		return entry_set(key, args, { macaddr, static: true, options });
 	}
 
+	if (macaddr && args.exact) {
+		ctx_group_skip(ctx, args.owner, args.group ?? "");
+		let holder = macaddr_holder(ctx, macaddr);
+		if (holder) {
+			log_warn(`${key}: ${macaddr} is in use by ${holder}`);
+			return { error: "conflict", holder };
+		}
+
+		return entry_set(key, args, { macaddr, static: false, options });
+	}
+
 	if (macaddr && !macaddr_holder(ctx, macaddr))
 		return entry_set(key, args, { macaddr, static: false, options });
 
@@ -402,9 +503,7 @@ function sync_value_apply(args, name, val, prev, options, taken)
 		yield: true,
 	};
 
-	for (let cur_key, entry in entries)
-		if (entry.owner == args.owner && entry.group == args.group)
-			ctx.skip[cur_key] = true;
+	ctx_group_skip(ctx, args.owner, args.group);
 	if (share_key)
 		ctx.skip[share_key] = true;
 

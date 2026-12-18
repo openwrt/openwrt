@@ -6,15 +6,14 @@
 #
 
 include $(TOPDIR)/rules.mk
-include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=strace
-PKG_VERSION:=6.18
-PKG_RELEASE:=2
+PKG_VERSION:=7.3
+PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=https://strace.io/files/$(PKG_VERSION)
-PKG_HASH:=0ad5dcba973a69e779650ef1cb335b12ee60716fc7326609895bd33e6d2a7325
+PKG_HASH:=529634c40910895a9a1f3c5c1e65da2ca9ed72fb158dfc4bcc89efdf05e39b72
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 PKG_LICENSE:=LGPL-2.1-or-later
@@ -29,13 +28,16 @@ PKG_CONFIG_DEPENDS := \
 	CONFIG_STRACE_LIBUNWIND
 
 include $(INCLUDE_DIR)/package.mk
-include $(INCLUDE_DIR)/nls.mk
 
 CONFIGURE_VARS+= \
 	LDFLAGS_FOR_BUILD="$(HOST_LDFLAGS)" \
 	CPPFLAGS_FOR_BUILD="$(HOST_CPPFLAGS)" \
 	CFLAGS_FOR_BUILD="$(HOST_CFLAGS)" \
-	CC_FOR_BUILD="$(HOST_CC)"
+	CC_FOR_BUILD="$(HOSTCC)"
+
+# Do not link ncurses only to query terminal color support.
+# Without it, strace checks the TERM name instead.
+CONFIGURE_VARS += ac_cv_header_termcap_h=no
 
 define Package/strace
   SECTION:=utils
@@ -73,8 +75,8 @@ CONFIGURE_ARGS += \
 	--enable-bundled=yes \
 	--without-libselinux
 
-MAKE_FLAGS := \
-	CCOPT="$(TARGET_CFLAGS)"
+# Keep the architecture and compiler selected by configure.
+MAKE_FLAGS:=
 
 define Package/strace/install
 	$(INSTALL_DIR) $(1)/usr/bin

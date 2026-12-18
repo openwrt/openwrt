@@ -2942,6 +2942,8 @@ int qca_ppe_setup_tc_mqprio(struct qca_ppe_priv *priv, int port,
 	netdev_reset_tc(dev);
 
 	if (!q->num_tc) {
+		if (priv->shaper[port].mqprio_users)
+			ppe_flow_root_gone(priv, port);
 		priv->shaper[port].mqprio_users = 0;
 		return 0;
 	}
@@ -3147,8 +3149,10 @@ int qca_ppe_setup_tc_ets(struct qca_ppe_priv *priv, int port,
 		}
 		return 0;
 	case TC_ETS_DESTROY:
-		if (qopt->handle == sh->bands_handle)
+		if (qopt->handle == sh->bands_handle) {
 			sh->bands_handle = 0;
+			ppe_flow_root_gone(priv, port);
+		}
 		if (p && qopt->handle == sh->drr_handle) {
 			ppe_bands_drr_set(priv, p, 0, 0);
 			sh->drr_handle = 0;
@@ -3181,8 +3185,10 @@ int qca_ppe_setup_tc_prio(struct qca_ppe_priv *priv, int port,
 					 qopt->replace_params.bands,
 					 qopt->replace_params.priomap);
 	case TC_PRIO_DESTROY:
-		if (qopt->handle == sh->bands_handle)
+		if (qopt->handle == sh->bands_handle) {
 			sh->bands_handle = 0;
+			ppe_flow_root_gone(priv, port);
+		}
 		return 0;
 	case TC_PRIO_STATS:
 		if (!sh->bands_handle || qopt->handle != sh->bands_handle)
@@ -3700,7 +3706,9 @@ int qca_ppe_setup_tc_tbf(struct qca_ppe_priv *priv, int port,
 			return 0;
 
 		priv->shaper[port].tbf_handle = 0;
-		return ppe_port_shaper_set(priv, port, 0, 0);
+		ret = ppe_port_shaper_set(priv, port, 0, 0);
+		ppe_flow_root_gone(priv, port);
+		return ret;
 	case TC_TBF_STATS:
 		if (!priv->shaper[port].tbf_handle ||
 		    qopt->handle != priv->shaper[port].tbf_handle)
@@ -3727,6 +3735,8 @@ int qca_ppe_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type type,
 	switch (type) {
 	case TC_SETUP_FT:
 		return ppe_setup_ft_block(priv, type_data);
+	case TC_SETUP_ROOT_QDISC:
+		return ppe_flow_root_qdisc(priv, port, type_data);
 	case TC_SETUP_QDISC_TBF:
 		return qca_ppe_setup_tc_tbf(priv, port, type_data);
 	case TC_SETUP_QDISC_ETS:

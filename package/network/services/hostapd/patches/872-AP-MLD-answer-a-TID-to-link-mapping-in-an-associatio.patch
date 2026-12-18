@@ -24,11 +24,19 @@ A mapping that names a link the response refuses is rejected with the
 default mapping as the preferred one, since the link status is known
 only when the response is built.
 
+A mapping that maps no TID to the link of the request is rejected as
+well. Before RSNA, IEEE Std 802.11be-2024 12.7.6.1 sends each message of
+the 4-way handshake on the link of the latest (Re)Association exchange,
+while 35.3.7.2.1 keeps individually addressed frames off a disabled
+link. The default mapping then applies during the association
+(35.3.7.2.3), and the station can request the mapping again once the
+handshake is complete.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5713,6 +5713,9 @@ static int __check_assoc_ies(struct host
+@@ -7195,6 +7195,9 @@ static int __check_assoc_ies(struct host
  			resp = hostapd_process_ml_assoc_req(hapd, elems, sta);
  			if (resp != WLAN_STATUS_SUCCESS)
  				goto out;
@@ -38,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  	}
  #endif /* CONFIG_IEEE80211BE */
-@@ -7163,10 +7166,12 @@ rsnxe_done:
+@@ -8755,10 +8758,12 @@ rsnxe_done:
  			p = hostapd_eid_eht_ml_assoc(hapd, sta, p);
  		p = hostapd_eid_eht_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_eht_operation(hapd, p);
@@ -54,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -345,6 +345,11 @@ void hostapd_neg_ttlm_teardown(struct ho
+@@ -348,6 +348,11 @@ void hostapd_neg_ttlm_teardown(struct ho
  			       struct sta_info *sta);
  void hostapd_neg_ttlm_assoc_cb(struct hostapd_data *hapd,
  			       struct sta_info *sta);
@@ -63,12 +71,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +				const struct ieee802_11_elems *elems);
 +u8 * hostapd_eid_neg_ttlm_assoc(struct hostapd_data *hapd,
 +				struct sta_info *sta, u8 *eid);
- void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
+ void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links);
  
  size_t hostapd_eid_eht_ml_tid_to_link_map_len(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -3103,12 +3103,80 @@ void hostapd_neg_ttlm_resp_tx_status(str
+@@ -3089,12 +3089,92 @@ void hostapd_neg_ttlm_resp_tx_status(str
  }
  
  
@@ -91,6 +99,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		sta->neg_ttlm_assoc = true;
 +	else
 +		sta->neg_ttlm_assoc_reject = true;
++
++	/* Before RSNA, the 4-way handshake uses the association link (IEEE Std
++	 * 802.11be-2024, 12.7.6.1), which a disabled link cannot (35.3.7.2.1) */
++	if (sta->neg_ttlm_assoc && !sta->neg_ttlm_req_dflt &&
++	    !(hostapd_neg_ttlm_links(&sta->neg_ttlm_req) &
++	      BIT(hapd->mld_link_id))) {
++		sta->neg_ttlm_assoc = false;
++		sta->neg_ttlm_assoc_reject = true;
++		wpa_printf(MSG_DEBUG,
++			   "MLD: TTLM in the association request of " MACSTR
++			   " disables the association link", MAC2STR(sta->addr));
++	}
 +
 +	wpa_printf(MSG_DEBUG,
 +		   "MLD: TTLM in the association request of " MACSTR " %s",
@@ -152,7 +172,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -373,6 +373,9 @@ struct sta_info {
+@@ -379,6 +379,9 @@ struct sta_info {
  	bool neg_ttlm_req_dflt;
  	u8 neg_ttlm_req_token;
  	struct eht_neg_ttlm neg_ttlm_req;
@@ -161,4 +181,4 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	bool neg_ttlm_assoc_reject;
  #endif /* CONFIG_IEEE80211BE */
  
- 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 	u8 auth_reply_addr[ETH_ALEN];

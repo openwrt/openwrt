@@ -1,0 +1,35 @@
+From 7c158524e7551ad752eebe7b255968ca4b2f636b Mon Sep 17 00:00:00 2001
+From: Joshua Covington <joshuacov@gmail.com>
+Date: Sun, 22 Nov 2026 01:14:54 +0000
+Subject: [PATCH] rpi-pmic: use hexdump instead of od and avoid tr character
+ classes
+
+od and tr character classes are not available in the default OpenWrt
+busybox configuration, which leaves the reset reason at 0 and the EVT
+register unreadable. Use hexdump instead and list whitespace explicitly.
+
+Signed-off-by: Joshua Covington <joshuacov@gmail.com>
+---
+ rpi-pmic/rpi-pmic | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/rpi-pmic/rpi-pmic
++++ b/rpi-pmic/rpi-pmic
+@@ -47,7 +47,7 @@ fi
+ 
+ if [ -r "$POWER_RESET" ]; then
+     reset_value=0
+-    for byte in $(od -An -v -tu1 "$POWER_RESET"); do
++    for byte in $(hexdump -v -e '1/1 "%u "' "$POWER_RESET"); do
+         reset_value=$(( (reset_value << 8) | byte ))
+     done
+     echo "PMIC reset reason at power on ($POWER_RESET) = 0x$(printf '%08x' "$reset_value")"
+@@ -69,7 +69,7 @@ fi
+ raw_output=$(vcgencmd pmicrd "$REG_ADDR" 2>&1 || true)
+ 
+ # expected form: "[3018] = 00"
+-hex_value=$(echo "$raw_output" | awk -F'=' '{print $2}' | tr -d '[:space:]')
++hex_value=$(echo "$raw_output" | awk -F'=' '{print $2}' | tr -d ' \t\r\n')
+ hex_value=${hex_value#0x}
+ 
+ case $hex_value in

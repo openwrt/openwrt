@@ -23,7 +23,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -4240,6 +4240,43 @@ struct cfg80211_tclas {
+@@ -4242,6 +4242,43 @@ struct cfg80211_tclas {
  };
  
  /**
@@ -69,10 +69,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * NAN uses two interface types:
 --- a/net/wireless/scs.c
 +++ b/net/wireless/scs.c
-@@ -466,3 +466,227 @@ int cfg80211_parse_tclas_mask(const u8 *
+@@ -474,3 +474,226 @@ int cfg80211_parse_tclas_mask(const u8 *
  
  	return 0;
  }
++EXPORT_SYMBOL_IF_CFG80211_KUNIT(cfg80211_parse_tclas_mask);
 +
 +#define FLOW_F_PORTS	(FLOW_F(SRC_PORT) | FLOW_F(DST_PORT))
 +
@@ -257,20 +258,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +/**
-+ * cfg80211_flow_key_build - build an MSCS lookup key
++ * cfg80211_flow_key_build - build a flow key
 + *
-+ * @info: parsed frame, from cfg80211_flow_parse()
-+ * @fields: classifier parameters of the MSCS, a bitmap of
++ * @info: the frame or flow
++ * @fields: the classifier parameters to keep, a bitmap of
 + *	&enum cfg80211_flow_field
-+ * @dir: %CFG80211_FLOW_MIRRORED when @info describes an uplink frame and the
-+ *	key must describe the downlink direction
++ * @dir: whether the key describes @info or the reverse direction
 + * @key: receives the key
 + *
 + * Everything that @fields does not select stays zero, so the key is hashed and
 + * compared as a byte string.
 + *
-+ * Return: %false when @info lacks a parameter that @fields selects, in which
-+ *	case the MSDU is not classified at all.
++ * Return: %false when @info lacks a parameter that @fields selects
 + */
 +bool cfg80211_flow_key_build(const struct cfg80211_flow_info *info, u32 fields,
 +			     enum cfg80211_flow_dir dir,

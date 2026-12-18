@@ -2,85 +2,32 @@
 
 . /usr/share/libubox/jshn.sh
 
-pio_file_check() {
-	local file valid
+# Delete an option from all sections of a type, return 1 if there was none
+uci_drop_option() {
+	local type="$1" opt="$2" sec ret=1
 
-	file=$1
-	valid=0
-
-	json_init
-	json_load_file $file 2> /dev/null
-
-	if json_is_a slaac array; then
-		local keys len
-
-		json_select slaac
-		json_get_keys keys
-
-		len=$(echo $keys | wc -w)
-		if [ $len -gt 0 ]; then
-			valid=1
-		fi
-	fi
-
-	echo $valid
-}
-
-pio_folder_migrate() {
-	local piodir piofolder
-
-	piofolder=$1
-	piodir=$2
-
-	[ -d $piofolder ] || return
-	[ -d $piodir ] || mkdir -p $piodir
-
-	for file in $piofolder/*; do
-		[ -e "$file" ] || continue
-		if [ $(pio_file_check $file) -eq 1 ]; then
-			mv $file $piodir/odhcpd.pio.$(basename $file)
-		fi
+	for sec in $(uci -q -X show dhcp | sed -n "s/^dhcp\.\([^.=]*\)\.$opt=.*/\1/p"); do
+		[ "$(uci -q get "dhcp.$sec")" = "$type" ] || continue
+		uci delete "dhcp.$sec.$opt"
+		ret=0
 	done
+
+	return $ret
 }
 
 if [ -n "$(uci -q get dhcp.odhcpd)" ]; then
-	local commit hostsfile piodir piofolder
-
 	commit=0
 
-	piodir=$(uci -q get dhcp.odhcpd.piodir)
-	if [ -z "$piodir" ]; then
-		piodir=/tmp/odhcpd-piodir
-		uci set dhcp.odhcpd.piodir=$piodir
+	if [ -z "$(uci -q get dhcp.odhcpd.leasedir)" ]; then
+		uci set dhcp.odhcpd.leasedir=/tmp/odhcpd/leases
 		commit=1
 	fi
 
-	piofolder=$(uci -q get dhcp.odhcpd.piofolder)
-	if [ -n "$piofolder" ]; then
-		pio_folder_migrate $piofolder $piodir
-		uci delete dhcp.odhcpd.piofolder
-		commit=1
-	fi
-
-	if [ -n "$(uci -q get dhcp.odhcpd.legacy)" ]; then
-		uci delete dhcp.odhcpd.legacy
-		commit=1
-	fi
-
-	hostsfile=$(uci -q get dhcp.odhcpd.hostsfile)
-	if [ -n "$hostsfile" ]; then
-		uci delete dhcp.odhcpd.hostsfile
-		uci set dhcp.odhcpd.hostsdir="$(dirname $hostsfile)"
-		commit=1
-	elif [ -z "$(uci -q get dhcp.odhcpd.hostsdir)" ]; then
-		uci set dhcp.odhcpd.hostsdir=/tmp/hosts
-		commit=1
-	fi
-
-	if [ "$(uci -q get dhcp.odhcpd.leasefile)" == "/tmp/hosts/odhcpd" ]; then
-		uci set dhcp.odhcpd.leasefile=/tmp/odhcpd.leases
-		commit=1
-	fi
+	# Options odhcpd no longer supports
+	uci_drop_option dhcp dhcpv4_forcereconf && commit=1
+	uci_drop_option odhcpd enable_tz && commit=1
+	uci_drop_option odhcpd leasefile && commit=1
+	uci_drop_option odhcpd leasetrigger && commit=1
 
 	[ "$commit" -eq 1 ] && uci commit dhcp
 
@@ -114,8 +61,6 @@ uci -q get dhcp.lan || {
 uci batch <<EOF
 set dhcp.lan=dhcp
 set dhcp.lan.interface='lan'
-set dhcp.lan.start='100'
-set dhcp.lan.limit='150'
 set dhcp.lan.leasetime='12h'
 set dhcp.lan.domain='lan'
 EOF
@@ -124,11 +69,10 @@ EOF
 uci batch <<EOF
 set dhcp.odhcpd=odhcpd
 set dhcp.odhcpd.maindhcp=$ODHCPDONLY
-set dhcp.odhcpd.leasefile=/tmp/odhcpd.leases
-set dhcp.odhcpd.leasetrigger=/usr/sbin/odhcpd-update
 set dhcp.odhcpd.loglevel=4
 set dhcp.odhcpd.piodir=/tmp/odhcpd-piodir
 set dhcp.odhcpd.hostsdir=/tmp/hosts
+set dhcp.odhcpd.leasedir=/tmp/odhcpd/leases
 set dhcp.lan.dhcpv4=$V4MODE
 set dhcp.lan.dhcpv6=$V6MODE
 set dhcp.lan.ra=$V6MODE

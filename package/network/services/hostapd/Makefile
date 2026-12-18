@@ -5,13 +5,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=hostapd
-PKG_RELEASE:=7
+PKG_RELEASE:=4
 
 PKG_SOURCE_URL:=https://w1.fi/hostap.git
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_DATE:=2026-08-07
-PKG_SOURCE_VERSION:=831364bf02710ad09c2f27d3efa92abeeb5634c0
-PKG_MIRROR_HASH:=d1b9ca0e6aaaba928fc5d5b02c0084083e745a38ae1214d0e2dc5d1ea6d50393
+PKG_SOURCE_DATE:=2026-12-03
+PKG_SOURCE_VERSION:=96e58eab7e597c0e4ba5cc5a931df9b4b20057e6
+PKG_MIRROR_HASH:=887ce6f40aa1a23ccbd1ff06c80c09d8ec549f96355158319e6f4ab028020fc7
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 PKG_LICENSE:=BSD-3-Clause
@@ -32,6 +32,9 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_WPA_ENABLE_WEP
 
 PKG_BUILD_FLAGS:=gc-sections lto
+PKG_BUILD_DEPENDS:=mac80211
+
+NL80211_UAPI:=$(STAGING_DIR)/usr/include/mac80211/uapi/linux/nl80211.h
 
 EAPOL_TEST_PROVIDERS:=eapol-test eapol-test-openssl eapol-test-wolfssl
 
@@ -80,6 +83,12 @@ include $(INCLUDE_DIR)/package.mk
 TARGET_LDFLAGS_C:=$(TARGET_LDFLAGS)
 
 STAMP_CONFIGURED:=$(STAMP_CONFIGURED)_$(CONFIG_WPA_MSG_MIN_PRIORITY)
+
+# The build tracks no header dependencies, so a changed nl80211.h must
+# rebuild every object through a new configure stamp.
+ifneq ($(wildcard $(NL80211_UAPI)),)
+  STAMP_CONFIGURED:=$(STAMP_CONFIGURED)_$(shell $(MKHASH) md5 $(NL80211_UAPI))
+endif
 
 ifneq ($(CONFIG_DRIVER_11AC_SUPPORT),)
   HOSTAPD_IEEE80211AC:=y
@@ -167,7 +176,7 @@ define Package/hostapd/Default
   SUBMENU:=WirelessAPD
   TITLE:=IEEE 802.1x Authenticator
   URL:=https://w1.fi/hostapd/
-  DEPENDS:=$(DRV_DEPENDS) +hostapd-common $(CORE_DEPENDS)
+  DEPENDS:=$(DRV_DEPENDS) +hostapd-common +wifi-scripts $(CORE_DEPENDS)
   EXTRA_DEPENDS:=hostapd-common (=$(PKG_VERSION)-r$(PKG_RELEASE))
   USERID:=network=101:network=101
   PROVIDES:=hostapd
@@ -273,7 +282,7 @@ define Package/wpad/Default
   CATEGORY:=Network
   SUBMENU:=WirelessAPD
   TITLE:=IEEE 802.1x Auth/Supplicant
-  DEPENDS:=$(DRV_DEPENDS) +hostapd-common $(CORE_DEPENDS)
+  DEPENDS:=$(DRV_DEPENDS) +hostapd-common +wifi-scripts $(CORE_DEPENDS)
   EXTRA_DEPENDS:=hostapd-common (=$(PKG_VERSION)-r$(PKG_RELEASE))
   USERID:=network=101:network=101
   URL:=https://w1.fi/
@@ -418,7 +427,7 @@ define Package/wpa-supplicant/Default
   SUBMENU:=WirelessAPD
   TITLE:=WPA Supplicant
   URL:=https://w1.fi/wpa_supplicant/
-  DEPENDS:=$(DRV_DEPENDS) +hostapd-common $(CORE_DEPENDS)
+  DEPENDS:=$(DRV_DEPENDS) +hostapd-common +wifi-scripts $(CORE_DEPENDS)
   EXTRA_DEPENDS:=hostapd-common (=$(PKG_VERSION)-r$(PKG_RELEASE))
   USERID:=network=101:network=101
   PROVIDES:=wpa-supplicant
@@ -589,6 +598,7 @@ endif
 
 define Build/Configure
 	$(Build/Configure/rebuild)
+	$(CP) $(NL80211_UAPI) $(PKG_BUILD_DIR)/src/drivers/nl80211_copy.h
 	$(if $(wildcard ./files/hostapd-$(CONFIG_VARIANT).config), \
 		$(CP) ./files/hostapd-$(CONFIG_VARIANT).config $(PKG_BUILD_DIR)/hostapd/.config \
 	)

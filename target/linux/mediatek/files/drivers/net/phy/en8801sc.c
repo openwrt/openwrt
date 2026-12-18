@@ -28,7 +28,6 @@
 #include <linux/delay.h>
 
 #include <linux/uaccess.h>
-#include <linux/version.h>
 
 #include "en8801sc.h"
 

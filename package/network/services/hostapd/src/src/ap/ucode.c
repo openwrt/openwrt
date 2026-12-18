@@ -6,6 +6,7 @@
 #include "utils/base64.h"
 #include "sta_info.h"
 #include "beacon.h"
+#include "ieee802_11.h"
 #include "hw_features.h"
 #include "ap_drv_ops.h"
 #include "dfs.h"
@@ -291,13 +292,27 @@ bss_reload_vlans(struct hostapd_data *hapd, struct hostapd_bss_config *bss)
 	return 0;
 }
 
-static void
+static int
 __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 {
+	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
 	struct hostapd_iface *iface = hapd->iface;
 
 	if (!hapd->started)
-		return;
+		return 0;
+
+	/* The BSS would start again on the channel that the switch leaves */
+	if (hapd->csa_in_progress || tx_bss->csa_in_progress)
+		return -1;
+
+	if (hostapd_mbssid_profile_drop(hapd))
+		return -1;
+
+	/* The stop ends a channel switch with no event */
+	hostapd_postponed_switches_drop(hapd);
+#ifdef NEED_AP_MLME
+	hostapd_cleanup_cs_params(hapd);
+#endif
 
 	hostapd_bss_deinit_no_free(hapd);
 	hostapd_drv_stop_ap(hapd);
@@ -309,6 +324,10 @@ __uc_hostapd_bss_stop(struct hostapd_data *hapd)
 #endif
 
 	hostapd_free_hapd_data(hapd);
+#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
+	hostapd_postponed_switches_start(iface);
+#endif
+	return 0;
 }
 
 static int
@@ -373,13 +392,19 @@ uc_hostapd_bss_set_config(uc_vm_t *vm, size_t nargs)
 	} while (0)
 
 		swap_field(ssid.wpa_psk_file);
+#ifdef CONFIG_IEEE80211BE
+		swap_field(epcs_sta);
+		old_bss->num_epcs_sta = bss->num_epcs_sta;
+		hostapd_epcs_sta_list_changed(hapd);
+#endif /* CONFIG_IEEE80211BE */
 		ret = bss_reload_vlans(hapd, bss);
 		goto free;
 	}
 
 	started = hapd->started;
 	beaconing = started && hapd->beacon_set_done;
-	__uc_hostapd_bss_stop(hapd);
+	if (__uc_hostapd_bss_stop(hapd))
+		goto free;
 
 	/*
 	 * start_disabled is only meaningful for the initial apsta bring-up. When
@@ -453,6 +478,9 @@ uc_hostapd_bss_delete(uc_vm_t *vm, size_t nargs)
 	if (idx == iface->num_bss)
 		return NULL;
 
+	if (idx && hostapd_mbssid_profile_drop(hapd))
+		return ucv_int64_new(-1);
+
 	for (i = idx + 1; i < iface->num_bss; i++)
 		iface->bss[i - 1] = iface->bss[i];
 
@@ -461,6 +489,10 @@ uc_hostapd_bss_delete(uc_vm_t *vm, size_t nargs)
 	iface->bss[0]->interface_added = 0;
 	hostapd_drv_set_first_bss(iface->bss[0]);
 	hapd->interface_added = 1;
+
+	/* before the STOP_AP, which leaves the transmitted BSS running */
+	if (idx)
+		hostapd_mbssid_bss_left(iface);
 
 #ifdef CONFIG_IEEE80211BE
 	/* The link STOP_AP flushes every station that holds the link */
@@ -480,8 +512,7 @@ uc_hostapd_bss_delete(uc_vm_t *vm, size_t nargs)
 	hostapd_remove_iface_bss_conf(iface->conf, hapd->conf);
 	hostapd_config_free_bss(hapd->conf);
 #ifdef CONFIG_IEEE80211BE
-	if (hapd->mld)
-		hapd->mld->refcount--;
+	hostapd_mld_ref_dec(hapd);
 #endif
 	os_free(hapd);
 
@@ -524,9 +555,9 @@ static uc_value_t *
 uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 {
 	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
-	struct hostapd_bss_config *bss;
+	struct hostapd_bss_config *bss, **conf_list;
 	struct hostapd_config *conf = NULL;
-	struct hostapd_data *hapd;
+	struct hostapd_data *hapd, **bss_list;
 	uc_value_t *file = uc_fn_arg(0);
 	uc_value_t *index = uc_fn_arg(1);
 	unsigned int idx = 0;
@@ -562,21 +593,29 @@ uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 	    interfaces->ctrl_iface_init(hapd) < 0)
 		goto free_hapd;
 
+	bss_list = os_realloc_array(iface->bss, iface->num_bss + 1,
+				    sizeof(*iface->bss));
+	if (!bss_list)
+		goto deinit_ctrl;
+	iface->bss = bss_list;
+
+	conf_list = os_realloc_array(iface->conf->bss, iface->conf->num_bss + 1,
+				     sizeof(*iface->conf->bss));
+	if (!conf_list)
+		goto deinit_ctrl;
+	iface->conf->bss = conf_list;
+
+	/* hostapd_setup_bss() expects the new BSS in iface->bss[] */
+	iface->bss[iface->num_bss++] = hapd;
+	iface->conf->bss[iface->conf->num_bss++] = bss;
+
 	if (iface->state == HAPD_IFACE_ENABLED) {
 		if (iface->bss[0]->beacon_set_done)
 			hapd->conf->start_disabled = 0;
 		if (hostapd_setup_bss(hapd, false, true))
-			goto deinit_ctrl;
+			goto remove_bss;
 	}
 
-	iface->bss = os_realloc_array(iface->bss, iface->num_bss + 1,
-				      sizeof(*iface->bss));
-	iface->bss[iface->num_bss++] = hapd;
-
-	iface->conf->bss = os_realloc_array(iface->conf->bss,
-					    iface->conf->num_bss + 1,
-					    sizeof(*iface->conf->bss));
-	iface->conf->bss[iface->conf->num_bss] = bss;
 	conf->bss[idx] = NULL;
 	ret = hostapd_ucode_bss_get_uval(hapd);
 	hostapd_neighbor_set_own_report(hapd);
@@ -584,6 +623,9 @@ uc_hostapd_iface_add_bss(uc_vm_t *vm, size_t nargs)
 	hostapd_owe_update_trans(iface);
 	goto out;
 
+remove_bss:
+	iface->num_bss--;
+	iface->conf->num_bss--;
 deinit_ctrl:
 	hostapd_bss_link_deinit(hapd);
 	if (interfaces->ctrl_iface_deinit)
@@ -591,8 +633,7 @@ deinit_ctrl:
 free_hapd:
 	hostapd_free_hapd_data(hapd);
 #ifdef CONFIG_IEEE80211BE
-	if (hapd->mld)
-		hapd->mld->refcount--;
+	hostapd_mld_ref_dec(hapd);
 #endif
 	os_free(hapd);
 	hostapd_cleanup_unused_mlds(iface->interfaces);
@@ -934,11 +975,17 @@ uc_hostapd_iface_switch_channel(uc_vm_t *vm, size_t nargs)
 		csa.freq_params.center_freq1 = intval;
 	if ((intval = ucv_int64_get(ucv_object_get(info, "center_freq2", NULL))) && !errno)
 		csa.freq_params.center_freq2 = intval;
+	if (csa.freq_params.bandwidth == 20 && !csa.freq_params.center_freq1)
+		csa.freq_params.center_freq1 = csa.freq_params.freq;
 
 	/* mac80211 completes the switch only if every BSS of the radio
 	 * takes part */
 	for (i = 0; i < iface->num_bss && !ret; i++)
 		ret = hostapd_switch_channel(iface->bss[i], &csa);
+
+	intval = ucv_int64_get(ucv_object_get(info, "vht_capab_160", NULL));
+	if (!ret && !errno)
+		conf->vht_capab_160 = intval & VHT_CAP_160MHZ;
 
 	return ucv_boolean_new(!ret);
 }
@@ -954,44 +1001,106 @@ uc_hostapd_iface_csa_in_progress(uc_vm_t *vm, size_t nargs)
 	return ucv_boolean_new(hostapd_csa_in_progress(iface));
 }
 
+/* A channel switch to a usable DFS channel runs the CAC after the switch */
+static uc_value_t *
+uc_hostapd_iface_dfs_cac_after_csa(uc_vm_t *vm, size_t nargs)
+{
+	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
+
+	if (!iface)
+		return NULL;
+
+	return ucv_boolean_new(!!(iface->drv_flags2 &
+				  WPA_DRIVER_FLAGS2_DFS_CAC_AFTER_CSA));
+}
+
+static uc_value_t *
+hostapd_ucode_freq_info(int freq, int sec_channel, u8 seg0_idx)
+{
+	uc_value_t *ret = ucv_object_new(vm);
+
+	ucv_object_add(ret, "frequency", ucv_int64_new(freq));
+	ucv_object_add(ret, "sec_channel", ucv_int64_new(sec_channel));
+	ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(seg0_idx));
+
+	return ret;
+}
+
 /* The channel the interface runs, which a channel switch hostapd made by
  * itself (a radar) moves away from the one its configuration names. */
 static uc_value_t *
 uc_hostapd_iface_freq_running(uc_vm_t *vm, size_t nargs)
 {
 	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
-	uc_value_t *ret;
 
 	if (!iface || !iface->freq)
 		return NULL;
 
-	ret = ucv_object_new(vm);
-	ucv_object_add(ret, "frequency", ucv_int64_new(iface->freq));
-	ucv_object_add(ret, "sec_channel", ucv_int64_new(iface->conf->secondary_channel));
-	ucv_object_add(ret, "center_seg0_idx",
-		       ucv_int64_new(hostapd_get_oper_centr_freq_seg0_idx(iface->conf)));
+	return hostapd_ucode_freq_info(iface->freq,
+				       iface->conf->secondary_channel,
+				       hostapd_get_oper_centr_freq_seg0_idx(iface->conf));
+}
 
-	return ret;
+/* The channel that a running channel switch moves the interface to: the
+ * interface keeps the old channel until the switch finishes. */
+static struct hostapd_freq_params *
+hostapd_ucode_switching_freq(struct hostapd_iface *iface)
+{
+	size_t i;
+
+	for (i = 0; i < iface->num_bss; i++)
+		if (iface->bss[i]->csa_in_progress)
+			return &iface->bss[i]->cs_freq_params;
+
+	return NULL;
+}
+
+static uc_value_t *
+uc_hostapd_iface_freq_switching(uc_vm_t *vm, size_t nargs)
+{
+	struct hostapd_iface *iface = uc_fn_thisval("hostapd.iface");
+	struct hostapd_freq_params *cs;
+	u8 seg0_idx = 0;
+
+	if (!iface)
+		return NULL;
+
+	cs = hostapd_ucode_switching_freq(iface);
+	if (!cs)
+		return NULL;
+
+	ieee80211_freq_to_chan(cs->center_freq1, &seg0_idx);
+	return hostapd_ucode_freq_info(cs->freq, cs->sec_channel_offset,
+				       seg0_idx);
 }
 
 static uc_value_t *
 hostapd_ucode_cac_get(struct hostapd_iface *iface)
 {
+	struct hostapd_freq_params *cs = NULL;
 	struct os_reltime age;
 	u8 op_class = 0, channel = 0;
+	int freq = iface->freq;
 	uc_value_t *ret;
 
 	if (!iface->cac_started)
 		return NULL;
 
-	ieee80211_freq_to_channel_ext(iface->freq,
+	if (iface->csa_cac)
+		cs = hostapd_ucode_switching_freq(iface);
+	if (cs)
+		freq = cs->freq;
+
+	ieee80211_freq_to_channel_ext(freq,
+				      cs ? cs->sec_channel_offset :
 				      iface->conf->secondary_channel,
+				      cs ? hostapd_chan_width_from_freq_params(cs) :
 				      hostapd_get_oper_chwidth(iface->conf),
 				      &op_class, &channel);
 	os_reltime_age(&iface->dfs_cac_start, &age);
 
 	ret = ucv_object_new(vm);
-	ucv_object_add(ret, "freq", ucv_int64_new(iface->freq));
+	ucv_object_add(ret, "freq", ucv_int64_new(freq));
 	ucv_object_add(ret, "op_class", ucv_int64_new(op_class));
 	ucv_object_add(ret, "channel", ucv_int64_new(channel));
 	ucv_object_add(ret, "cac_seconds", ucv_int64_new(iface->dfs_cac_ms / 1000));
@@ -1089,11 +1198,13 @@ uc_hostapd_bss_rename(uc_vm_t *vm, size_t nargs)
 	for (sta = hapd->sta_list; sta; sta = sta->next) {
 		char cur_name[IFNAMSIZ + 1], new_name[IFNAMSIZ + 1];
 
-		if (!sta->wds_vlan)
+		if (!sta->wds_vlan_id)
 			continue;
 
-		snprintf(cur_name, sizeof(cur_name), "%s.sta%d", prev_ifname, sta->aid);
-		snprintf(new_name, sizeof(new_name), "%s.sta%d", ifname, sta->aid);
+		snprintf(cur_name, sizeof(cur_name), "%s.sta%d", prev_ifname,
+			 sta->wds_vlan_id);
+		snprintf(new_name, sizeof(new_name), "%s.sta%d", ifname,
+			 sta->wds_vlan_id);
 		hostapd_drv_if_rename(hapd, WPA_IF_AP_VLAN, cur_name, new_name);
 	}
 
@@ -1566,7 +1677,9 @@ int hostapd_ucode_init(struct hapd_interfaces *ifaces)
 		{ "start", uc_hostapd_iface_start },
 		{ "switch_channel", uc_hostapd_iface_switch_channel },
 		{ "csa_in_progress", uc_hostapd_iface_csa_in_progress },
+		{ "dfs_cac_after_csa", uc_hostapd_iface_dfs_cac_after_csa },
 		{ "freq_running", uc_hostapd_iface_freq_running },
+		{ "freq_switching", uc_hostapd_iface_freq_switching },
 		{ "cac", uc_hostapd_iface_cac },
 	};
 

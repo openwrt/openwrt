@@ -20,7 +20,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
-@@ -640,10 +640,9 @@ static void wpa_rekey_gtk(void *eloop_ct
+@@ -639,10 +639,9 @@ static void wpa_rekey_gtk(void *eloop_ct
  
  static void wpa_rekey_ptk(void *eloop_ctx, void *timeout_ctx)
  {
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			"rekeying PTK");
  	wpa_request_new_ptk(sm);
  	wpa_sm_step(sm);
-@@ -659,7 +658,7 @@ void wpa_auth_set_ptk_rekey_timer(struct
+@@ -658,7 +657,7 @@ void wpa_auth_set_ptk_rekey_timer(struct
  			   sm->wpa_auth->conf.wpa_ptk_rekey);
  		eloop_cancel_timeout(wpa_rekey_ptk, ELOOP_ALL_CTX, sm);
  		eloop_register_timeout(sm->wpa_auth->conf.wpa_ptk_rekey, 0,
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  }
  
-@@ -2111,17 +2110,16 @@ static int wpa_gmk_to_gtk(const u8 *gmk,
+@@ -2112,17 +2111,16 @@ static int wpa_gmk_to_gtk(const u8 *gmk,
  
  static void wpa_send_eapol_timeout(void *eloop_ctx, void *timeout_ctx)
  {
@@ -61,7 +61,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			"EAPOL-Key timeout");
  	sm->TimeoutEvt = true;
  	wpa_sm_step(sm);
-@@ -2417,7 +2415,7 @@ skip_tx:
+@@ -2420,7 +2418,7 @@ skip_tx:
  		   "WPA: Use EAPOL-Key timeout of %u ms (retry counter %u)",
  		   timeout_ms, ctr);
  	eloop_register_timeout(timeout_ms / 1000, (timeout_ms % 1000) * 1000,
@@ -70,7 +70,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -7388,7 +7386,7 @@ void wpa_auth_eapol_key_tx_status(struct
+@@ -7551,7 +7549,7 @@ void wpa_auth_eapol_key_tx_status(struct
  		eloop_cancel_timeout(wpa_send_eapol_timeout, ELOOP_ALL_CTX, sm);
  		eloop_register_timeout(timeout_ms / 1000,
  				       (timeout_ms % 1000) * 1000,

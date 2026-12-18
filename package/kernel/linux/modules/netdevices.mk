@@ -1786,6 +1786,7 @@ define KernelPackage/dummy
   KCONFIG:=CONFIG_DUMMY
   FILES:=$(LINUX_DIR)/drivers/net/dummy.ko
   AUTOLOAD:=$(call AutoLoad,34,dummy)
+  MODPARAMS.dummy:=numdummies=0
 endef
 
 define KernelPackage/dummy/description

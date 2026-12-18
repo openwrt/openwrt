@@ -5,7 +5,20 @@ Subject: [PATCH] wifi: mac80211: learn MSCS flows on receive
 An AP with an MSCS mirrors the uplink priority of a flow onto its
 downlink. Record the priority of individually addressed frames from
 the station, for the user priorities that its request selected, on
-both the regular and the 802.3 decapsulated receive path.
+both the regular and the 802.3 decapsulated receive path. On the
+latter, the priority comes from the driver, so a driver that advertises
+MSCS has to set it.
+
+As 802.11-2024 asks, only a QoS Data frame with a TID of 0 to 7 and an
+Ack Policy other than No Ack is learned: a frame of a traffic stream,
+a non-QoS Data frame and a No Ack frame carry no user priority for
+the flow. ieee80211_parse_qos() marks such a frame in its receive
+status, so that the mark stays with the frame when the reorder buffer
+releases it later, also with the rx data of a BlockAckReq, and the
+subframes of an A-MSDU take the mark of their frame. On the 802.3
+decapsulated path, mac80211 sees neither the Ack Policy nor the frame
+subtype, so the driver reports such a frame with no_flow_learn in its
+receive status, and mac80211 marks it the same way.
 
 The key is built for the reverse direction at learn time, so that the
 transmit path can look it up as is. Entries live in one rhashtable per
@@ -15,16 +28,37 @@ entries for teardown and expiry.
 
 A learned priority is only valid for the stream timeout of the
 request, so a delayed work drops idle entries and reschedules itself
-for the next expiry. Installing a new MSCS purges the old entries,
-because their keys were built with the old classifier layout.
+for the next expiry. The collection keeps a minimum interval between
+two runs, since the stream timeout is only a minimum lifetime.
+Installing a new MSCS purges the old entries, because their keys were
+built with the old classifier layout.
 
-The number of learned entries is limited to 64 per station.
+The number of learned entries is limited per station. A full set takes
+no new entry, and the limit is checked before the allocation, so that
+a flood of new flows causes no allocation per frame.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -352,6 +352,10 @@ struct ieee80211_if_ap {
+@@ -210,6 +210,8 @@ struct ieee80211_tx_data {
+  * @IEEE80211_RX_AMSDU: a-MSDU packet
+  * @IEEE80211_RX_MALFORMED_ACTION_FRM: action frame is malformed
+  * @IEEE80211_RX_DEFERRED_RELEASE: frame was subjected to receive reordering
++ * @IEEE80211_RX_NO_FLOW_LEARN: non-QoS Data frame, frame of a traffic stream
++ *	or No Ack frame, from which MSCS does not learn a flow
+  *
+  * These are per-frame flags that are attached to a frame in the
+  * @rx_flags field of &struct ieee80211_rx_status.
+@@ -218,6 +220,7 @@ enum ieee80211_packet_rx_flags {
+ 	IEEE80211_RX_AMSDU			= BIT(3),
+ 	IEEE80211_RX_MALFORMED_ACTION_FRM	= BIT(4),
+ 	IEEE80211_RX_DEFERRED_RELEASE		= BIT(5),
++	IEEE80211_RX_NO_FLOW_LEARN		= BIT(6),
+ };
+ 
+ /**
+@@ -352,6 +355,12 @@ struct ieee80211_if_ap {
  
  	bool multicast_to_unicast;
  	bool active;
@@ -32,10 +66,12 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	/* learned MSCS entries of every station of this BSS, and its VLANs */
 +	struct rhashtable flow_tbl;
 +	struct wiphy_delayed_work flow_gc_work;
++	unsigned long flow_gc_last;
++	atomic_t flow_gc_kick;
  };
  
  struct ieee80211_if_vlan {
-@@ -2281,6 +2285,9 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -2281,6 +2290,9 @@ int ieee80211_set_mscs(struct wiphy *wip
  		       const u8 *peer, struct cfg80211_mscs_desc *desc);
  void ieee80211_sta_scs_free(struct sta_info *sta);
  bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb);
@@ -56,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		local->fif_pspoll--;
  		local->fif_probe_req--;
  	} else if (sdata->vif.type == NL80211_IFTYPE_ADHOC) {
-@@ -1423,6 +1425,10 @@ int ieee80211_do_open(struct wireless_de
+@@ -1419,6 +1421,10 @@ int ieee80211_do_open(struct wireless_de
  		break;
  		}
  	case NL80211_IFTYPE_AP:
@@ -67,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	case NL80211_IFTYPE_MESH_POINT:
  	case NL80211_IFTYPE_STATION:
  	case NL80211_IFTYPE_MONITOR:
-@@ -1457,7 +1463,7 @@ int ieee80211_do_open(struct wireless_de
+@@ -1453,7 +1459,7 @@ int ieee80211_do_open(struct wireless_de
  			 * no need to worry about AP_VLAN/NAN_DATA cleanup since
  			 * in that case we can't have open_count == 0
  			 */
@@ -76,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  		ieee80211_led_radio(local, true);
  		ieee80211_mod_tpt_led_trig(local,
-@@ -1633,6 +1639,9 @@ int ieee80211_do_open(struct wireless_de
+@@ -1629,6 +1635,9 @@ int ieee80211_do_open(struct wireless_de
  		list_del(&sdata->u.vlan.list);
  	/* Might not be initialized yet, but it is harmless */
  	sdata->bss = NULL;
@@ -88,7 +124,26 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -2815,6 +2815,9 @@ ieee80211_deliver_skb(struct ieee80211_r
+@@ -994,6 +994,10 @@ static void ieee80211_parse_qos(struct i
+ 		tid = *qc & IEEE80211_QOS_CTL_TID_MASK;
+ 		if (*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT)
+ 			status->rx_flags |= IEEE80211_RX_AMSDU;
++		if (tid >= IEEE80211_NUM_UPS ||
++		    (*qc & IEEE80211_QOS_CTL_ACK_POLICY_MASK) ==
++		    IEEE80211_QOS_CTL_ACK_POLICY_NOACK)
++			status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
+ 
+ 		seqno_idx = tid;
+ 		security_idx = tid;
+@@ -1014,6 +1018,7 @@ static void ieee80211_parse_qos(struct i
+ 		if (ieee80211_is_mgmt(hdr->frame_control))
+ 			security_idx = IEEE80211_NUM_TIDS;
+ 		tid = 0;
++		status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
+ 	}
+ 
+ 	rx->seqno_idx = seqno_idx;
+@@ -2815,6 +2820,9 @@ ieee80211_deliver_skb(struct ieee80211_r
  		u64_stats_update_end(&rx->link_sta->rx_stats.syncp);
  	}
  
@@ -98,10 +153,29 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if ((sdata->vif.type == NL80211_IFTYPE_AP ||
  	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
  	    !(sdata->flags & IEEE80211_SDATA_DONT_BRIDGE_PACKETS) &&
-@@ -4980,6 +4983,8 @@ static void ieee80211_rx_8023(struct iee
+@@ -3151,6 +3159,8 @@ __ieee80211_rx_h_amsdu(struct ieee80211_
+ 	struct sk_buff_head frame_list;
+ 	struct ethhdr ethhdr;
+ 	const u8 *check_da = ethhdr.h_dest, *check_sa = ethhdr.h_source;
++	u8 no_learn = IEEE80211_SKB_RXCB(skb)->rx_flags &
++		      IEEE80211_RX_NO_FLOW_LEARN;
+ 
+ 	if (unlikely(ieee80211_has_a4(hdr->frame_control))) {
+ 		check_da = NULL;
+@@ -3209,6 +3219,7 @@ __ieee80211_rx_h_amsdu(struct ieee80211_
+ 
+ 	while (!skb_queue_empty(&frame_list)) {
+ 		rx->skb = __skb_dequeue(&frame_list);
++		IEEE80211_SKB_RXCB(rx->skb)->rx_flags |= no_learn;
+ 
+ 		switch (ieee80211_rx_mesh_data(rx->sdata, rx->sta, rx->skb)) {
+ 		case RX_QUEUED:
+@@ -4995,6 +5006,10 @@ static void ieee80211_rx_8023(struct iee
  	u64_stats_add(&stats->bytes, orig_len);
  	u64_stats_update_end(&stats->syncp);
  
++	if (status->no_flow_learn)
++		status->rx_flags |= IEEE80211_RX_NO_FLOW_LEARN;
 +	ieee80211_flow_learn(rx);
 +
  	if (fast_rx->internal_forward) {
@@ -109,12 +183,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (is_multicast_ether_addr(da)) {
 --- a/net/mac80211/scs.c
 +++ b/net/mac80211/scs.c
-@@ -12,6 +12,20 @@
+@@ -12,6 +12,23 @@
  /* An hour, in TUs of 1024 microseconds */
  #define IEEE80211_MSCS_TIMEOUT_MAX_TU	3515625
  
 +/* Limit on learned MSCS entries per station */
 +#define IEEE80211_MSCS_ENTRIES_MAX	64
++
++/* The stream timeout is a minimum, so an entry may outlive it by this much */
++#define IEEE80211_MSCS_GC_INTERVAL	HZ
 +
 +/* The hashed bytes must hold no padding between the peer and the key */
 +static_assert(offsetofend(struct ieee80211_flow_hkey, key) ==
@@ -130,7 +207,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t ieee80211_scs_rule_size(const struct cfg80211_scs_desc *desc)
  {
  	return ALIGN(struct_size(desc, tclas, desc->n_tclas) +
-@@ -115,6 +129,214 @@ bool ieee80211_flow_classify(struct sta_
+@@ -115,6 +132,243 @@ bool ieee80211_flow_classify(struct sta_
  	return true;
  }
  
@@ -190,12 +267,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +static void ieee80211_flow_gc_work(struct wiphy *wiphy, struct wiphy_work *work)
 +{
 +	struct ieee80211_sub_if_data *sdata;
++	unsigned long now = jiffies, next;
 +	struct ieee80211_if_ap *ap;
 +	unsigned long delay = 0;
 +	struct sta_info *sta;
++	int kick;
 +
 +	ap = container_of(work, struct ieee80211_if_ap, flow_gc_work.work);
 +	sdata = container_of(ap, struct ieee80211_sub_if_data, u.ap);
++
++	/* An insert can kick the work early; the walk runs once per interval */
++	next = ap->flow_gc_last + IEEE80211_MSCS_GC_INTERVAL;
++	if (time_in_range_open(now, ap->flow_gc_last, next)) {
++		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work, next - now);
++		return;
++	}
++
++	ap->flow_gc_last = now;
++	kick = atomic_read(&ap->flow_gc_kick);
 +
 +	list_for_each_entry(sta, &sdata->local->sta_list, list) {
 +		unsigned long sta_delay;
@@ -209,13 +298,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
 +
 +	if (delay)
-+		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work, delay);
++		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work,
++					 max_t(unsigned long, delay,
++					       IEEE80211_MSCS_GC_INTERVAL));
++
++	/* The requeue can replace the kick of an insert during the walk */
++	smp_mb();
++	if (atomic_read(&ap->flow_gc_kick) != kick)
++		wiphy_delayed_work_queue(wiphy, &ap->flow_gc_work, 1);
 +}
 +
 +int ieee80211_flow_tbl_init(struct ieee80211_sub_if_data *sdata)
 +{
 +	wiphy_delayed_work_init(&sdata->u.ap.flow_gc_work,
 +				ieee80211_flow_gc_work);
++	sdata->u.ap.flow_gc_last = jiffies - IEEE80211_MSCS_GC_INTERVAL;
 +
 +	return rhashtable_init(&sdata->u.ap.flow_tbl, &flow_rht_params);
 +}
@@ -241,6 +338,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	struct ieee80211_flow_entry *entry, *other;
 +	bool first;
++
++	/* Avoid an allocation per frame for a full MSCS */
++	if (READ_ONCE(mscs->n_entries) >= IEEE80211_MSCS_ENTRIES_MAX)
++		return;
 +
 +	entry = kzalloc_obj(*entry, GFP_ATOMIC);
 +	if (!entry)
@@ -278,9 +379,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	spin_unlock_bh(&mscs->lock);
 +
 +	/* The work requeues itself while entries remain */
-+	if (first)
++	if (first) {
++		atomic_inc(&sdata->bss->flow_gc_kick);
++		/* Pairs with the smp_mb() at the end of the collection */
++		smp_mb__after_atomic();
 +		wiphy_delayed_work_queue(sdata->local->hw.wiphy,
 +					 &sdata->bss->flow_gc_work, 1);
++	}
 +
 +	return;
 +
@@ -316,7 +421,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!mscs)
 +		return;
 +
-+	if (up > 7 || !(mscs->up_bitmap & BIT(up)))
++	if (up > 7 || !(mscs->up_bitmap & BIT(up)) ||
++	    IEEE80211_SKB_RXCB(rx->skb)->rx_flags & IEEE80211_RX_NO_FLOW_LEARN)
 +		return;
 +
 +	if (is_multicast_ether_addr(eth->h_dest) ||
@@ -344,8 +450,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
  int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
  		      const u8 *peer, struct cfg80211_scs_desc * const *desc,
- 		      struct cfg80211_scs_result *res, u8 n_desc)
-@@ -188,6 +410,10 @@ int ieee80211_set_mscs(struct wiphy *wip
+ 		      u16 *status, u8 n_desc)
+@@ -191,6 +445,10 @@ int ieee80211_set_mscs(struct wiphy *wip
  
  	lockdep_assert_wiphy(wiphy);
  
@@ -356,7 +462,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sta = sta_info_get_bss(sdata, peer);
  	if (!sta)
  		return -ENOENT;
-@@ -208,12 +434,22 @@ int ieee80211_set_mscs(struct wiphy *wip
+@@ -211,12 +469,22 @@ int ieee80211_set_mscs(struct wiphy *wip
  		 */
  		tu = min(desc->stream_timeout, IEEE80211_MSCS_TIMEOUT_MAX_TU);
  		mscs->timeout = max(1UL, usecs_to_jiffies(tu * 1024));
@@ -380,7 +486,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return 0;
  }
-@@ -230,5 +466,9 @@ void ieee80211_sta_scs_free(struct sta_i
+@@ -233,5 +501,9 @@ void ieee80211_sta_scs_free(struct sta_i
  
  	mscs = rcu_dereference_raw(sta->mscs);
  	RCU_INIT_POINTER(sta->mscs, NULL);
@@ -446,3 +552,36 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  /**
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -1633,7 +1633,9 @@ ieee80211_tx_info_clear_status(struct ie
+  *	in &struct ieee80211_rx_status.  Note that if this value isn't
+  *	known the frame shouldn't be reported.
+  * @RX_FLAG_8023: the frame has an 802.3 header (decap offload performed by
+- *	hardware or driver)
++ *	hardware or driver). With %NL80211_EXT_FEATURE_MSCS, the driver sets
++ *	skb->priority to the TID of a QoS Data frame and sets
++ *	&ieee80211_rx_status.no_flow_learn where it applies.
+  * @RX_FLAG_RADIOTAP_VHT: VHT radiotap data is present
+  */
+ enum mac80211_rx_flags {
+@@ -1762,6 +1764,10 @@ enum mac80211_rx_encoding {
+  *	is set only when connection is MLO.
+  * @link_id: id of the link used to receive the packet. This is used along with
+  *	@link_valid.
++ * @no_flow_learn: MSCS learns no flow from this frame: a non-QoS Data frame,
++ *	a frame of a traffic stream or a No Ack frame. A driver that classifies
++ *	the user priority of a frame itself (for example of an %RX_FLAG_8023
++ *	frame) sets it, since mac80211 sees no 802.11 header then.
+  */
+ struct ieee80211_rx_status {
+ 	u64 mactime;
+@@ -1801,7 +1807,7 @@ struct ieee80211_rx_status {
+ 	u8 chains;
+ 	s8 chain_signal[IEEE80211_MAX_CHAINS];
+ 	u8 zero_length_psdu_type;
+-	u8 link_valid:1, link_id:4;
++	u8 link_valid:1, link_id:4, no_flow_learn:1;
+ };
+ 
+ static_assert(sizeof(struct ieee80211_rx_status) <= sizeof_field(struct sk_buff, cb));

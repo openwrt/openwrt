@@ -18,16 +18,17 @@ other descriptor needs one, and a TCLAS Processing element only with
 more than one TCLAS element. The default processing mode is not
 supported. A match-all descriptor whose elements require different
 values for the same parameter can never match, so it is declined as
-well.
+well. A descriptor with an SCSID of 0 or an unknown request type is
+declined, so that a malformed request is answered per descriptor.
 
-An MSCS descriptor needs a classifier mask unless it is a removal, and
-a non-zero stream timeout.
+An MSCS descriptor needs a known request type, a classifier mask unless
+it is a removal, and a non-zero stream timeout.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -4279,21 +4279,46 @@ bool cfg80211_flow_key_build(const struc
+@@ -4281,21 +4281,46 @@ bool cfg80211_flow_key_build(const struc
  /**
   * struct cfg80211_scs_desc - one SCS descriptor
   *
@@ -87,7 +88,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define EXPORT_SYMBOL_IF_CFG80211_KUNIT(sym) EXPORT_SYMBOL_IF_KUNIT(sym)
 --- a/net/wireless/scs.c
 +++ b/net/wireless/scs.c
-@@ -882,3 +882,96 @@ void cfg80211_scs_evaluate(struct cfg802
+@@ -906,3 +906,103 @@ void cfg80211_scs_evaluate(struct cfg802
  	}
  }
  EXPORT_SYMBOL(cfg80211_scs_evaluate);
@@ -123,6 +124,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	bool want_tclas = true;
 +	unsigned int i, j;
++
++	if (!desc->id || desc->req_type > NL80211_SCS_REQ_CHANGE)
++		return false;
 +
 +	if (desc->req_type == NL80211_SCS_REQ_REMOVE)
 +		return true;
@@ -166,6 +170,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	return true;
 +}
++EXPORT_SYMBOL_IF_CFG80211_KUNIT(cfg80211_scs_desc_valid);
 +
 +/**
 + * cfg80211_mscs_desc_valid - validate an MSCS descriptor
@@ -178,6 +183,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +{
 +	bool remove = desc->req_type == NL80211_SCS_REQ_REMOVE;
 +
++	if (desc->req_type > NL80211_SCS_REQ_CHANGE)
++		return false;
++
 +	if (remove == !!desc->fields)
 +		return false;
 +
@@ -186,7 +194,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -6199,6 +6199,23 @@ enum nl80211_tx_power_setting {
+@@ -6299,6 +6299,23 @@ enum nl80211_tx_power_setting {
  };
  
  /**

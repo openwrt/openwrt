@@ -12,6 +12,7 @@
 #include "utils/wpabuf.h"
 #include "common/ieee802_11_defs.h"
 #include "common/hw_features_common.h"
+#include "common/wpa_common.h"
 #include "hostapd.h"
 #include "neighbor_db.h"
 #include "wps_hostapd.h"
@@ -22,6 +23,7 @@
 #include "beacon.h"
 #include "rrm.h"
 #include "wnm_ap.h"
+#include "wpa_auth.h"
 #include "taxonomy.h"
 #include "airtime_policy.h"
 #include "hw_features.h"
@@ -365,6 +367,25 @@ blobmsg_add_hex(struct blob_buf *buf, const char *name, const u8 *data,
 	return 0;
 }
 
+#ifdef CONFIG_IEEE80211BE
+static void
+hostapd_ubus_neg_ttlm_add(const struct eht_neg_ttlm *ttlm)
+{
+	void *map;
+	int tid;
+
+	map = blobmsg_open_array(&b, "downlink");
+	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++)
+		blobmsg_add_u32(&b, NULL, ttlm->dlink[tid]);
+	blobmsg_close_array(&b, map);
+
+	map = blobmsg_open_array(&b, "uplink");
+	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++)
+		blobmsg_add_u32(&b, NULL, ttlm->ulink[tid]);
+	blobmsg_close_array(&b, map);
+}
+#endif /* CONFIG_IEEE80211BE */
+
 /* The accepted links are read from the station of the association link */
 static void
 hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
@@ -372,15 +393,20 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 #ifdef CONFIG_IEEE80211BE
 	struct hostapd_data *assoc_hapd;
 	struct sta_info *assoc_sta;
-	void *links, *l;
+	void *links, *l, *ttlm;
 	unsigned int i;
+	u16 eml_capa;
 
 	assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta, &assoc_hapd);
 	if (!assoc_sta || !hapd->mld)
 		return;
 
+	eml_capa = assoc_sta->mld_info.common_info.eml_capa;
 	blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
 	blobmsg_add_u32(&b, "assoc_link_id", assoc_sta->mld_assoc_link_id);
+	blobmsg_add_u8(&b, "epcs", assoc_sta->epcs_enabled);
+	blobmsg_add_u8(&b, "emlsr", !!(eml_capa & EHT_ML_EML_CAPA_EMLSR_SUPP));
+	blobmsg_add_u8(&b, "emlmr", !!(eml_capa & EHT_ML_EML_CAPA_EMLMR_SUPP));
 	links = blobmsg_open_array(&b, "links");
 	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
 		struct mld_link_info *link = &assoc_sta->mld_info.links[i];
@@ -392,10 +418,47 @@ hostapd_ubus_sta_mld_add(struct hostapd_data *hapd, struct sta_info *sta)
 		blobmsg_add_u32(&b, "link_id", i);
 		blobmsg_add_macaddr(&b, "address", link->peer_addr);
 		blobmsg_add_macaddr(&b, "bssid", link->local_addr);
+		if (link->nstr_bitmap_len == 2)
+			blobmsg_add_u32(&b, "nstr_bitmap",
+					WPA_GET_LE16(link->nstr_bitmap));
+		else if (link->nstr_bitmap_len == 1)
+			blobmsg_add_u32(&b, "nstr_bitmap", link->nstr_bitmap[0]);
 		blobmsg_close_table(&b, l);
 	}
 	blobmsg_close_array(&b, links);
+
+	if (assoc_sta->neg_ttlm_valid) {
+		ttlm = blobmsg_open_table(&b, "ttlm");
+		hostapd_ubus_neg_ttlm_add(&assoc_sta->neg_ttlm);
+		blobmsg_close_table(&b, ttlm);
+	}
 #endif /* CONFIG_IEEE80211BE */
+}
+
+static void
+hostapd_ubus_sta_security_add(struct sta_info *sta)
+{
+	struct wpa_state_machine *sm = sta->wpa_sm;
+	int akm, pairwise, proto;
+	const char *auth_alg;
+	void *security;
+
+	if (!(sta->flags & WLAN_STA_AUTHORIZED) || !sm)
+		return;
+
+	akm = wpa_auth_sta_key_mgmt(sm);
+	pairwise = wpa_auth_get_pairwise(sm);
+	proto = wpa_auth_sta_wpa_version(sm);
+	if (akm <= 0 || pairwise <= 0 || !proto)
+		return;
+
+	security = blobmsg_open_table(&b, "security");
+	blobmsg_add_string(&b, "akm", wpa_key_mgmt_txt(akm, proto));
+	blobmsg_add_string(&b, "pairwise_cipher", wpa_cipher_txt(pairwise));
+	auth_alg = ap_sta_auth_alg_txt(sta->auth_alg);
+	if (auth_alg)
+		blobmsg_add_string(&b, "auth_alg", auth_alg);
+	blobmsg_close_table(&b, security);
 }
 
 /* A non-AP MLD is listed once, with the station of its association link. */
@@ -483,6 +546,7 @@ hostapd_bss_clients_add(struct hostapd_data *hapd)
 			blobmsg_add_u32(&b, "signal", sta_driver_data.signal);
 		}
 
+		hostapd_ubus_sta_security_add(sta);
 		hostapd_parse_capab_blobmsg(sta);
 		hostapd_ubus_sta_mld_add(hapd, sta);
 
@@ -799,6 +863,7 @@ enum {
 	DEL_CLIENT_BAN_STATUS,
 	DEL_CLIENT_BAN_ONLY,
 	DEL_CLIENT_DEAUTH_NOW,
+	DEL_CLIENT_SILENT,
 	__DEL_CLIENT_MAX
 };
 
@@ -1018,6 +1083,7 @@ static const struct blobmsg_policy del_policy[__DEL_CLIENT_MAX] = {
 	[DEL_CLIENT_BAN_STATUS] = { "ban_status", BLOBMSG_TYPE_INT32 },
 	[DEL_CLIENT_BAN_ONLY] = { "ban_only", BLOBMSG_TYPE_INT8 },
 	[DEL_CLIENT_DEAUTH_NOW] = { "deauth_now", BLOBMSG_TYPE_INT8 },
+	[DEL_CLIENT_SILENT] = { "silent", BLOBMSG_TYPE_INT8 },
 };
 
 static void
@@ -1060,6 +1126,22 @@ hostapd_bss_client_disconnect(struct hostapd_data *hapd, const u8 *addr,
 	}
 }
 
+/* The path of a disassociation that the driver reports: no frame goes */
+static void
+hostapd_bss_client_drop(struct hostapd_data *hapd, const u8 *addr)
+{
+	struct hostapd_data *sta_bss;
+	struct sta_info *sta;
+
+	if (is_broadcast_ether_addr(addr)) {
+		hostapd_free_stas_all_links(hapd);
+		return;
+	}
+
+	sta_bss = hostapd_ubus_sta_bss(hapd, addr, &sta);
+	hostapd_notif_disassoc(sta_bss, addr);
+}
+
 static int
 hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 			struct ubus_request_data *req, const char *method,
@@ -1067,7 +1149,7 @@ hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 {
 	struct blob_attr *tb[__DEL_CLIENT_MAX];
 	struct hostapd_data *hapd = get_hapd_from_object(obj);
-	bool deauth = false, deauth_now = false;
+	bool deauth = false, deauth_now = false, silent = false, ban_only = false;
 	int reason = WLAN_REASON_UNSPECIFIED;
 	u32 ban_status = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
 	u8 addr[ETH_ALEN];
@@ -1096,7 +1178,15 @@ hostapd_bss_del_client(struct ubus_context *ctx, struct ubus_object *obj,
 	if (tb[DEL_CLIENT_DEAUTH_NOW])
 		deauth_now = blobmsg_get_bool(tb[DEL_CLIENT_DEAUTH_NOW]);
 
-	if (!tb[DEL_CLIENT_BAN_ONLY] || !blobmsg_get_bool(tb[DEL_CLIENT_BAN_ONLY]))
+	if (tb[DEL_CLIENT_SILENT])
+		silent = blobmsg_get_bool(tb[DEL_CLIENT_SILENT]);
+
+	if (tb[DEL_CLIENT_BAN_ONLY])
+		ban_only = blobmsg_get_bool(tb[DEL_CLIENT_BAN_ONLY]);
+
+	if (silent && !ban_only)
+		hostapd_bss_client_drop(hapd, addr);
+	else if (!ban_only)
 		hostapd_bss_client_disconnect(hapd, addr, reason, deauth,
 					      deauth_now);
 
@@ -1126,18 +1216,6 @@ hostapd_bss_list_bans(struct ubus_context *ctx, struct ubus_object *obj,
 	return 0;
 }
 
-#ifdef CONFIG_WPS
-enum {
-	WPS_LINK_ID,
-	__WPS_LINK_MAX
-};
-
-static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
-	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
-};
-
-/* Each link of an AP MLD is a BSS of its own, and with wps_independent the
- * push button reaches the BSS it is pressed on alone. */
 static struct hostapd_data *
 hostapd_ubus_link_hapd(struct ubus_object *obj, int link_id)
 {
@@ -1157,6 +1235,18 @@ hostapd_ubus_link_hapd(struct ubus_object *obj, int link_id)
 	return NULL;
 }
 
+#ifdef CONFIG_WPS
+enum {
+	WPS_LINK_ID,
+	__WPS_LINK_MAX
+};
+
+static const struct blobmsg_policy wps_link_policy[__WPS_LINK_MAX] = {
+	[WPS_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
+};
+
+/* Each link of an AP MLD is a BSS of its own, and with wps_independent the
+ * push button reaches the BSS it is pressed on alone. */
 static struct hostapd_data *
 hostapd_ubus_wps_hapd(struct ubus_object *obj, struct blob_attr *msg)
 {
@@ -1313,6 +1403,36 @@ static void switch_chan_fallback_cb(void *eloop_data, void *user_ctx)
 }
 
 #ifdef NEED_AP_MLME
+static bool
+hostapd_switch_chan_keeps_block(struct hostapd_iface *iface,
+				const struct hostapd_freq_params *params,
+				int conf_bandwidth)
+{
+	int conf_center_freq1 = iface->freq +
+		5 * (hostapd_get_oper_centr_freq_seg0_idx(iface->conf) -
+		     iface->conf->channel);
+
+	return params->bandwidth == conf_bandwidth &&
+	       params->center_freq1 == conf_center_freq1;
+}
+
+static bool
+hostapd_switch_chan_punct_valid(const struct hostapd_freq_params *params)
+{
+	int start_freq = params->center_freq1 - params->bandwidth / 2;
+
+	if (!params->eht_enabled)
+		return false;
+
+	if (params->freq < start_freq ||
+	    params->freq >= start_freq + params->bandwidth)
+		return false;
+
+	return is_punct_bitmap_valid(params->bandwidth,
+				     (params->freq - start_freq) / 20,
+				     params->punct_bitmap);
+}
+
 static int
 hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		    struct ubus_request_data *req, const char *method,
@@ -1332,6 +1452,8 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 		}
 	};
 	u8 chwidth = hostapd_get_oper_chwidth(iconf);
+	struct hostapd_channel_info info;
+	int conf_bandwidth;
 	u8 seg0 = 0, seg1 = 0;
 	int ret = UBUS_STATUS_OK;
 	int i;
@@ -1341,20 +1463,24 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	if (!tb[CSA_FREQ])
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
-	switch (iconf->vht_oper_chwidth) {
-	case CHANWIDTH_USE_HT:
+	switch (chwidth) {
+	case CONF_OPER_CHWIDTH_USE_HT:
 		if (iconf->secondary_channel)
 			css.freq_params.bandwidth = 40;
 		else
 			css.freq_params.bandwidth = 20;
 		break;
-	case CHANWIDTH_160MHZ:
+	case CONF_OPER_CHWIDTH_160MHZ:
 		css.freq_params.bandwidth = 160;
+		break;
+	case CONF_OPER_CHWIDTH_320MHZ:
+		css.freq_params.bandwidth = 320;
 		break;
 	default:
 		css.freq_params.bandwidth = 80;
 		break;
 	}
+	conf_bandwidth = css.freq_params.bandwidth;
 
 	css.freq_params.freq = blobmsg_get_u32(tb[CSA_FREQ]);
 
@@ -1373,39 +1499,68 @@ hostapd_switch_chan(struct ubus_context *ctx, struct ubus_object *obj,
 	SET_CSA_SETTING(CSA_VHT, freq_params.vht_enabled, bool);
 	SET_CSA_SETTING(CSA_HE, freq_params.he_enabled, bool);
 	SET_CSA_SETTING(CSA_BLOCK_TX, block_tx, bool);
+	css.freq_params.eht_enabled = iconf->ieee80211be &&
+				      css.freq_params.he_enabled;
 
 	css.freq_params.channel = hostapd_hw_get_channel(hapd, css.freq_params.freq);
 	if (!css.freq_params.channel)
 		return UBUS_STATUS_NOT_SUPPORTED;
 
 	switch (css.freq_params.bandwidth) {
+	case 320:
+		chwidth = CONF_OPER_CHWIDTH_320MHZ;
+		break;
 	case 160:
-		chwidth = CHANWIDTH_160MHZ;
+		chwidth = CONF_OPER_CHWIDTH_160MHZ;
 		break;
 	case 80:
-		chwidth = css.freq_params.center_freq2 ? CHANWIDTH_80P80MHZ : CHANWIDTH_80MHZ;
+		chwidth = css.freq_params.center_freq2 ? CONF_OPER_CHWIDTH_80P80MHZ : CONF_OPER_CHWIDTH_80MHZ;
 		break;
 	default:
-		chwidth = CHANWIDTH_USE_HT;
+		chwidth = CONF_OPER_CHWIDTH_USE_HT;
 		break;
 	}
 
-	hostapd_set_freq_params(&css.freq_params, iconf->hw_mode,
-				css.freq_params.freq,
-				css.freq_params.channel, iconf->enable_edmg,
-				iconf->edmg_channel,
-				css.freq_params.ht_enabled,
-				css.freq_params.vht_enabled,
-				css.freq_params.he_enabled,
-				css.freq_params.eht_enabled,
-				css.freq_params.sec_channel_offset,
-				chwidth, seg0, seg1,
-				iconf->vht_capab,
-				mode ? &mode->he_capab[IEEE80211_MODE_AP] :
-				NULL,
-				mode ? &mode->eht_capab[IEEE80211_MODE_AP] :
-				NULL,
-				hostapd_get_punct_bitmap(hapd));
+	if (css.freq_params.center_freq1 &&
+	    ieee80211_freq_to_chan(css.freq_params.center_freq1, &seg0) == NUM_HOSTAPD_MODES)
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (css.freq_params.center_freq2 &&
+	    ieee80211_freq_to_chan(css.freq_params.center_freq2, &seg1) == NUM_HOSTAPD_MODES)
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	info = (struct hostapd_channel_info) {
+		.mode = iconf->hw_mode,
+		.freq = css.freq_params.freq,
+		.channel = css.freq_params.channel,
+		.edmg.enabled = iconf->enable_edmg,
+		.edmg.channel = iconf->edmg_channel,
+		.ht.enabled = css.freq_params.ht_enabled,
+		.vht.enabled = css.freq_params.vht_enabled,
+		.he.enabled = css.freq_params.he_enabled,
+		.eht.enabled = css.freq_params.eht_enabled,
+		.ht.sec_channel_offset = css.freq_params.sec_channel_offset,
+		.oper_chwidth = chwidth,
+		.center_segment0 = seg0,
+		.center_segment1 = seg1,
+		.vht.caps = iconf->vht_capab | iconf->vht_capab_160,
+		.he.cap = mode ? &mode->he_capab[IEEE80211_MODE_AP] : NULL,
+		.eht.cap = mode ? &mode->eht_capab[IEEE80211_MODE_AP] : NULL,
+		.eht.punct_bitmap = hostapd_get_punct_bitmap(hapd, false),
+	};
+	if (hostapd_set_freq_params(&css.freq_params, &info))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	if (css.freq_params.punct_bitmap &&
+	    !hostapd_switch_chan_keeps_block(hapd->iface, &css.freq_params,
+					     conf_bandwidth)) {
+		info.eht.punct_bitmap = 0;
+		if (hostapd_set_freq_params(&css.freq_params, &info))
+			return UBUS_STATUS_INVALID_ARGUMENT;
+	}
+
+	if (css.freq_params.punct_bitmap &&
+	    !hostapd_switch_chan_punct_valid(&css.freq_params))
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	for (i = 0; i < hapd->iface->num_bss && !ret; i++) {
 		struct hostapd_data *bss = hapd->iface->bss[i];
@@ -2924,18 +3079,14 @@ static const struct blobmsg_policy neg_ttlm_pref_policy[__NEG_TTLM_PREF_MAX] = {
 };
 
 static int
-hostapd_neg_ttlm_pref_parse(struct blob_attr *attr,
+hostapd_neg_ttlm_pref_parse(void *data, size_t len,
 			    struct hostapd_neg_ttlm_pref *pref)
 {
 	struct blob_attr *tb[__NEG_TTLM_PREF_MAX], *cur;
 	int rem, tid = 0;
 	u32 links;
 
-	if (blobmsg_type(attr) != BLOBMSG_TYPE_TABLE)
-		return -1;
-
-	blobmsg_parse(neg_ttlm_pref_policy, __NEG_TTLM_PREF_MAX, tb,
-		      blobmsg_data(attr), blobmsg_data_len(attr));
+	blobmsg_parse(neg_ttlm_pref_policy, __NEG_TTLM_PREF_MAX, tb, data, len);
 
 	os_memset(pref, 0, sizeof(*pref));
 	if (!tb[NEG_TTLM_PREF_ADDR] ||
@@ -2985,7 +3136,10 @@ hostapd_bss_ttlm_negotiation(struct ubus_context *ctx, struct ubus_object *obj,
 	if (tb[NEG_TTLM_MAPPINGS]) {
 		blobmsg_for_each_attr(cur, tb[NEG_TTLM_MAPPINGS], rem) {
 			if (num == HOSTAPD_NEG_TTLM_PREF_MAX ||
-			    hostapd_neg_ttlm_pref_parse(cur, &pref[num]))
+			    blobmsg_type(cur) != BLOBMSG_TYPE_TABLE ||
+			    hostapd_neg_ttlm_pref_parse(blobmsg_data(cur),
+							blobmsg_data_len(cur),
+							&pref[num]))
 				return UBUS_STATUS_INVALID_ARGUMENT;
 			num++;
 		}
@@ -2996,7 +3150,380 @@ hostapd_bss_ttlm_negotiation(struct ubus_context *ctx, struct ubus_object *obj,
 
 	return 0;
 }
+
+enum {
+	STA_ADDR,
+	__STA_ADDR_MAX
+};
+
+static const struct blobmsg_policy sta_addr_policy[__STA_ADDR_MAX] = {
+	[STA_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
+};
+
+static int hostapd_ubus_errno_status(int ret)
+{
+	switch (ret) {
+	case -ENOENT:
+		return UBUS_STATUS_NOT_FOUND;
+	case -EPERM:
+		return UBUS_STATUS_PERMISSION_DENIED;
+	case -EOPNOTSUPP:
+		return UBUS_STATUS_NOT_SUPPORTED;
+	case -EINVAL:
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	default:
+		return ret < 0 ? UBUS_STATUS_UNKNOWN_ERROR : UBUS_STATUS_OK;
+	}
+}
+
+/* IEEE Std 802.11be-2024, 35.3.7.2.3: a TID-To-Link Mapping Request of the AP
+ * MLD to the associated non-AP MLD addr. The reply holds its Dialog Token; the
+ * neg-ttlm notification carries the outcome. */
+static int
+hostapd_bss_ttlm_request(struct ubus_context *ctx, struct ubus_object *obj,
+			 struct ubus_request_data *req, const char *method,
+			 struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	struct hostapd_neg_ttlm_pref ttlm;
+	struct sta_info *sta;
+	int ret;
+
+	if (hostapd_neg_ttlm_pref_parse(blob_data(msg), blob_len(msg), &ttlm))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	hapd = hostapd_ubus_sta_bss(hapd, ttlm.addr, &sta);
+	ret = hostapd_neg_ttlm_request(hapd, &ttlm);
+	if (ret < 0)
+		return hostapd_ubus_errno_status(ret);
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_u32(&b, "dialog_token", ret);
+	ubus_send_reply(ctx, req, b.head);
+
+	return UBUS_STATUS_OK;
+}
+
+static int
+hostapd_bss_ttlm_teardown(struct ubus_context *ctx, struct ubus_object *obj,
+			  struct ubus_request_data *req, const char *method,
+			  struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	struct blob_attr *tb[__STA_ADDR_MAX];
+	struct sta_info *sta;
+	u8 addr[ETH_ALEN];
+
+	blobmsg_parse(sta_addr_policy, __STA_ADDR_MAX, tb, blob_data(msg),
+		      blob_len(msg));
+
+	if (!tb[STA_ADDR] || hwaddr_aton(blobmsg_data(tb[STA_ADDR]), addr))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
+	return hostapd_ubus_errno_status(
+		hostapd_neg_ttlm_teardown_request(hapd, addr));
+}
+
+enum {
+	EPCS_ADDR,
+	EPCS_EDCA_BE,
+	EPCS_EDCA_BK,
+	EPCS_EDCA_VI,
+	EPCS_EDCA_VO,
+	__EPCS_MAX
+};
+
+/* The edca_<ac> keys in ACI order */
+static const struct blobmsg_policy epcs_policy[__EPCS_MAX] = {
+	[EPCS_ADDR] = { "addr", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_BE] = { "edca_be", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_BK] = { "edca_bk", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_VI] = { "edca_vi", BLOBMSG_TYPE_STRING },
+	[EPCS_EDCA_VO] = { "edca_vo", BLOBMSG_TYPE_STRING },
+};
+
+/* IEEE Std 802.11be-2024, 35.16.2.2.3 and 35.16.3.3.1: the EPCS procedures
+ * that the AP MLD starts for the associated non-AP MLD addr. A request replies
+ * its Dialog Token; the epcs notification carries the outcome. */
+static int
+hostapd_bss_epcs(struct ubus_context *ctx, struct ubus_object *obj,
+		 struct ubus_request_data *req, const char *method,
+		 struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	struct hostapd_epcs_edca edca = {};
+	struct blob_attr *tb[__EPCS_MAX];
+	struct sta_info *sta;
+	u8 addr[ETH_ALEN];
+	int aci, ret;
+
+	blobmsg_parse(epcs_policy, __EPCS_MAX, tb, blob_data(msg),
+		      blob_len(msg));
+
+	if (!tb[EPCS_ADDR] || hwaddr_aton(blobmsg_data(tb[EPCS_ADDR]), addr))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	for (aci = 0; aci < WMM_AC_NUM; aci++) {
+		if (tb[EPCS_EDCA_BE + aci] &&
+		    hostapd_epcs_edca_parse(
+			    blobmsg_get_string(tb[EPCS_EDCA_BE + aci]), aci,
+			    &edca))
+			return UBUS_STATUS_INVALID_ARGUMENT;
+	}
+
+	hapd = hostapd_ubus_sta_bss(hapd, addr, &sta);
+	if (!os_strcmp(method, "epcs_request"))
+		ret = hostapd_epcs_request(hapd, addr, &edca);
+	else if (!os_strcmp(method, "epcs_update"))
+		ret = hostapd_epcs_update(hapd, addr, &edca);
+	else
+		ret = hostapd_epcs_teardown_request(hapd, addr);
+
+	if (ret < 0 || os_strcmp(method, "epcs_request"))
+		return hostapd_ubus_errno_status(ret);
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_u32(&b, "dialog_token", ret);
+	ubus_send_reply(ctx, req, b.head);
+
+	return UBUS_STATUS_OK;
+}
 #endif /* CONFIG_IEEE80211BE */
+
+#ifdef CONFIG_IEEE80211AX
+enum {
+	BTWT_LINK_ID,
+	BTWT_ID,
+	BTWT_DURATION,
+	BTWT_MANTISSA,
+	BTWT_EXPONENT,
+	BTWT_TRIGGER,
+	BTWT_FLOW_TYPE,
+	BTWT_RECOMMENDATION,
+	BTWT_DL_TID,
+	BTWT_UL_TID,
+	__BTWT_MAX
+};
+
+static const struct blobmsg_policy btwt_policy[__BTWT_MAX] = {
+	[BTWT_LINK_ID] = { "link_id", BLOBMSG_TYPE_INT32 },
+	[BTWT_ID] = { "id", BLOBMSG_TYPE_INT32 },
+	[BTWT_DURATION] = { "duration", BLOBMSG_TYPE_INT32 },
+	[BTWT_MANTISSA] = { "mantissa", BLOBMSG_TYPE_INT32 },
+	[BTWT_EXPONENT] = { "exponent", BLOBMSG_TYPE_INT32 },
+	[BTWT_TRIGGER] = { "trigger", BLOBMSG_TYPE_BOOL },
+	[BTWT_FLOW_TYPE] = { "flow_type", BLOBMSG_TYPE_BOOL },
+	[BTWT_RECOMMENDATION] = { "recommendation", BLOBMSG_TYPE_INT32 },
+	[BTWT_DL_TID] = { "dl_tid", BLOBMSG_TYPE_INT32 },
+	[BTWT_UL_TID] = { "ul_tid", BLOBMSG_TYPE_INT32 },
+};
+
+/* A schedule belongs to one link of an AP MLD, so the object of an AP MLD
+ * needs the link and the object of a BSS takes none */
+static struct hostapd_data *
+hostapd_ubus_btwt_hapd(struct ubus_object *obj, struct blob_attr *link_id,
+		       int *status)
+{
+	struct hostapd_data *hapd;
+
+	*status = UBUS_STATUS_INVALID_ARGUMENT;
+	if (!hostapd_ubus_obj_state(obj)->mld)
+		return link_id ? NULL : get_hapd_from_object(obj);
+
+	if (!link_id)
+		return NULL;
+
+	hapd = hostapd_ubus_link_hapd(obj, blobmsg_get_u32(link_id));
+	if (!hapd)
+		*status = UBUS_STATUS_NOT_FOUND;
+
+	return hapd;
+}
+
+static int hostapd_ubus_btwt_status(int ret)
+{
+	switch (ret) {
+	case 0:
+		return 0;
+	case -EINVAL:
+	case -EEXIST:
+	case -EBUSY:
+	case -EALREADY:
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	case -ENOENT:
+		return UBUS_STATUS_NOT_FOUND;
+	case -EOPNOTSUPP:
+		return UBUS_STATUS_NOT_SUPPORTED;
+	default:
+		return UBUS_STATUS_UNKNOWN_ERROR;
+	}
+}
+
+static bool hostapd_ubus_btwt_u8(struct blob_attr *attr, u32 max, u8 *val)
+{
+	u32 v;
+
+	if (!attr)
+		return true;
+
+	v = blobmsg_get_u32(attr);
+	if (v > max)
+		return false;
+
+	*val = v;
+	return true;
+}
+
+static int
+hostapd_bss_btwt_add(struct ubus_context *ctx, struct ubus_object *obj,
+		     struct ubus_request_data *req, const char *method,
+		     struct blob_attr *msg)
+{
+	struct blob_attr *tb[__BTWT_MAX];
+	struct broadcast_twt_param param = {
+		.persist = HOSTAPD_BTWT_PERSISTENCE,
+	};
+	struct hostapd_data *hapd;
+	int status;
+	u32 mantissa;
+
+	blobmsg_parse(btwt_policy, __BTWT_MAX, tb, blob_data(msg), blob_len(msg));
+
+	hapd = hostapd_ubus_btwt_hapd(obj, tb[BTWT_LINK_ID], &status);
+	if (!hapd)
+		return status;
+
+	if (!tb[BTWT_ID] || !tb[BTWT_DURATION] || !tb[BTWT_MANTISSA] ||
+	    !tb[BTWT_EXPONENT])
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	mantissa = blobmsg_get_u32(tb[BTWT_MANTISSA]);
+	if (mantissa > 0xffff ||
+	    !hostapd_ubus_btwt_u8(tb[BTWT_ID], 255, &param.id) ||
+	    !hostapd_ubus_btwt_u8(tb[BTWT_DURATION], 255, &param.min_wake_dur) ||
+	    !hostapd_ubus_btwt_u8(tb[BTWT_EXPONENT], 255, &param.wake_intv_exp) ||
+	    !hostapd_ubus_btwt_u8(tb[BTWT_RECOMMENDATION], 255,
+				  &param.recommendation))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	if (param.recommendation == TWT_BCAST_RECOMMENDATION_RTWT) {
+		param.dl_tids = 0xff;
+		param.ul_tids = 0xff;
+	} else if (tb[BTWT_DL_TID] || tb[BTWT_UL_TID]) {
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	}
+
+	if (!hostapd_ubus_btwt_u8(tb[BTWT_DL_TID], 255, &param.dl_tids) ||
+	    !hostapd_ubus_btwt_u8(tb[BTWT_UL_TID], 255, &param.ul_tids))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	param.wake_intv_mantissa = mantissa;
+	if (tb[BTWT_TRIGGER])
+		param.trigger = blobmsg_get_bool(tb[BTWT_TRIGGER]);
+	if (tb[BTWT_FLOW_TYPE])
+		param.flow_type = blobmsg_get_bool(tb[BTWT_FLOW_TYPE]);
+
+	return hostapd_ubus_btwt_status(hostapd_btwt_add(hapd, &param,
+							 HOSTAPD_BTWT_SOURCE_UBUS));
+}
+
+static int
+hostapd_bss_btwt_del(struct ubus_context *ctx, struct ubus_object *obj,
+		     struct ubus_request_data *req, const char *method,
+		     struct blob_attr *msg)
+{
+	struct blob_attr *tb[__BTWT_MAX];
+	struct hostapd_data *hapd;
+	int status;
+	u8 id;
+
+	blobmsg_parse(btwt_policy, __BTWT_MAX, tb, blob_data(msg), blob_len(msg));
+
+	hapd = hostapd_ubus_btwt_hapd(obj, tb[BTWT_LINK_ID], &status);
+	if (!hapd)
+		return status;
+
+	if (!tb[BTWT_ID] || !hostapd_ubus_btwt_u8(tb[BTWT_ID], 255, &id))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	return hostapd_ubus_btwt_status(hostapd_btwt_del(hapd, id,
+							 HOSTAPD_BTWT_SOURCE_UBUS));
+}
+
+static const char *hostapd_ubus_btwt_source(struct hostapd_btwt *entry)
+{
+	if (entry->configured)
+		return "config";
+
+	return entry->demand ? "demand" : "runtime";
+}
+
+static void hostapd_ubus_btwt_list_bss(struct hostapd_data *hapd)
+{
+	struct hostapd_btwt *entry;
+	void *t;
+
+	dl_list_for_each(entry, &hapd->btwt_sp_list, struct hostapd_btwt,
+			 list) {
+		struct broadcast_twt_param *param = &entry->param;
+
+		t = blobmsg_open_table(&b, NULL);
+#ifdef CONFIG_IEEE80211BE
+		if (hapd->conf->mld_ap)
+			blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
+#endif /* CONFIG_IEEE80211BE */
+		blobmsg_add_u32(&b, "id", param->id);
+		blobmsg_add_u32(&b, "duration", param->min_wake_dur);
+		blobmsg_add_u32(&b, "mantissa", param->wake_intv_mantissa);
+		blobmsg_add_u32(&b, "exponent", param->wake_intv_exp);
+		blobmsg_add_u8(&b, "trigger", param->trigger);
+		blobmsg_add_u8(&b, "flow_type", param->flow_type);
+		blobmsg_add_u32(&b, "recommendation", param->recommendation);
+		blobmsg_add_u32(&b, "persistence", param->persist);
+		blobmsg_add_string(&b, "source", hostapd_ubus_btwt_source(entry));
+		blobmsg_add_u8(&b, "active", entry->active);
+		blobmsg_add_u8(&b, "terminating", entry->ending);
+		if (param->recommendation == TWT_BCAST_RECOMMENDATION_RTWT) {
+			blobmsg_add_u32(&b, "dl_tid", param->dl_tids);
+			blobmsg_add_u32(&b, "ul_tid", param->ul_tids);
+			blobmsg_add_u32(&b, "members", entry->members);
+		}
+		blobmsg_close_table(&b, t);
+	}
+}
+
+static int
+hostapd_bss_btwt_list(struct ubus_context *ctx, struct ubus_object *obj,
+		      struct ubus_request_data *req, const char *method,
+		      struct blob_attr *msg)
+{
+	struct hostapd_data *hapd = get_hapd_from_object(obj);
+	void *a;
+
+	blob_buf_init(&b, 0);
+	a = blobmsg_open_array(&b, "schedules");
+#ifdef CONFIG_IEEE80211BE
+	if (hostapd_ubus_obj_state(obj)->mld) {
+		struct hostapd_ubus_mld *umld;
+		unsigned int i;
+
+		umld = container_of(hostapd_ubus_obj_state(obj),
+				    struct hostapd_ubus_mld, ubus);
+		for (i = 0; i < MAX_NUM_MLD_LINKS; i++)
+			if (umld->links[i])
+				hostapd_ubus_btwt_list_bss(umld->links[i]);
+		hapd = NULL;
+	}
+#endif /* CONFIG_IEEE80211BE */
+	if (hapd)
+		hostapd_ubus_btwt_list_bss(hapd);
+	blobmsg_close_array(&b, a);
+	ubus_send_reply(ctx, req, b.head);
+
+	return 0;
+}
+#endif /* CONFIG_IEEE80211AX */
 
 static const struct ubus_method bss_methods[] = {
 	UBUS_METHOD_NOARG("reload", hostapd_bss_reload),
@@ -3020,11 +3547,21 @@ static const struct ubus_method bss_methods[] = {
 #ifdef CONFIG_IEEE80211BE
 	UBUS_METHOD("ttlm_advertise", hostapd_bss_ttlm_advertise, adv_ttlm_policy),
 	UBUS_METHOD("ttlm_negotiation", hostapd_bss_ttlm_negotiation, neg_ttlm_policy),
+	UBUS_METHOD("ttlm_request", hostapd_bss_ttlm_request, neg_ttlm_pref_policy),
+	UBUS_METHOD("ttlm_teardown", hostapd_bss_ttlm_teardown, sta_addr_policy),
+	UBUS_METHOD("epcs_request", hostapd_bss_epcs, epcs_policy),
+	UBUS_METHOD("epcs_update", hostapd_bss_epcs, epcs_policy),
+	UBUS_METHOD("epcs_teardown", hostapd_bss_epcs, sta_addr_policy),
 #endif
 #ifdef NEED_AP_MLME
 	UBUS_METHOD("switch_chan", hostapd_switch_chan, csa_policy),
 #endif
 	UBUS_METHOD("set_vendor_elements", hostapd_vendor_elements, ve_policy),
+#ifdef CONFIG_IEEE80211AX
+	UBUS_METHOD("btwt_add", hostapd_bss_btwt_add, btwt_policy),
+	UBUS_METHOD("btwt_del", hostapd_bss_btwt_del, btwt_policy),
+	UBUS_METHOD_NOARG("btwt_list", hostapd_bss_btwt_list),
+#endif /* CONFIG_IEEE80211AX */
 #ifdef CONFIG_ROBUST_AV
 	UBUS_METHOD("dscp_policy_request", hostapd_dscp_policy_request, dscp_req_policy),
 	UBUS_METHOD("robust_av_disallow", hostapd_robust_av_disallow, robust_av_disallow_policy),
@@ -3800,6 +4337,8 @@ int hostapd_ubus_notify_bss_transition_query(
 	ubus_complete_request(ctx, &ureq.nreq.req, 100);
 
 	return ureq.resp;
+#else
+	return 0;
 #endif
 }
 
@@ -3867,6 +4406,32 @@ void hostapd_ubus_notify_robust_av(struct hostapd_data *hapd,
 }
 #endif /* CONFIG_ROBUST_AV */
 
+#ifdef CONFIG_IEEE80211BE
+void hostapd_ubus_notify_epcs(struct hostapd_data *hapd, struct sta_info *sta,
+			      const char *cause, const char *initiator,
+			      u16 status)
+{
+	struct ubus_object *obj = hostapd_ubus_notify_obj(hapd);
+
+	if (!obj->has_subscribers)
+		return;
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_macaddr(&b, "address", sta->addr);
+	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
+	if (hapd->mld)
+		blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
+	blobmsg_add_string(&b, "state",
+			   sta->epcs_enabled ? "enabled" : "torn-down");
+	blobmsg_add_string(&b, "cause", cause);
+	if (initiator)
+		blobmsg_add_string(&b, "initiator", initiator);
+	blobmsg_add_u32(&b, "status", status);
+
+	ubus_notify(ctx, obj, "epcs", b.head, -1);
+}
+#endif /* CONFIG_IEEE80211BE */
+
 #ifdef CONFIG_APUP
 void hostapd_ubus_notify_apup_newpeer(
 	struct hostapd_data *hapd, const u8 *addr, const char *ifname)
@@ -3933,4 +4498,56 @@ void hostapd_ubus_notify_adv_ttlm(struct hostapd_data *hapd)
 
 	ubus_notify(ctx, obj, "adv-ttlm", b.head, -1);
 }
+
+void hostapd_ubus_notify_neg_ttlm(struct hostapd_data *hapd,
+				  struct sta_info *sta, const char *cause,
+				  const char *initiator, u16 status,
+				  const u8 *elem, size_t elem_len)
+{
+	struct ubus_object *obj = hostapd_ubus_notify_obj(hapd);
+
+	if (!obj->has_subscribers)
+		return;
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_macaddr(&b, "address", sta->addr);
+	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
+	if (hapd->mld)
+		blobmsg_add_macaddr(&b, "ap_mld_address", hapd->mld->mld_addr);
+	blobmsg_add_string(&b, "state",
+			   sta->neg_ttlm_valid ? "negotiated" : "default");
+	if (sta->neg_ttlm_valid)
+		hostapd_ubus_neg_ttlm_add(&sta->neg_ttlm);
+	blobmsg_add_string(&b, "cause", cause);
+	if (initiator)
+		blobmsg_add_string(&b, "initiator", initiator);
+	blobmsg_add_u32(&b, "status", status);
+	if (elem_len && blobmsg_add_hex(&b, "element", elem, elem_len))
+		return;
+
+	ubus_notify(ctx, obj, "neg-ttlm", b.head, -1);
+}
 #endif /* CONFIG_IEEE80211BE */
+
+#ifdef CONFIG_IEEE80211AX
+void hostapd_ubus_notify_btwt(struct hostapd_data *hapd, u8 id, bool add,
+			      const char *source)
+{
+	struct ubus_object *obj = hostapd_ubus_notify_obj(hapd);
+
+	if (!obj->has_subscribers)
+		return;
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_string(&b, "ifname", hapd->conf->iface);
+#ifdef CONFIG_IEEE80211BE
+	if (hapd->conf->mld_ap)
+		blobmsg_add_u32(&b, "link_id", hapd->mld_link_id);
+#endif /* CONFIG_IEEE80211BE */
+	blobmsg_add_u32(&b, "id", id);
+	blobmsg_add_string(&b, "action", add ? "add" : "del");
+	blobmsg_add_string(&b, "source", source);
+
+	ubus_notify(ctx, obj, "btwt", b.head, -1);
+}
+#endif /* CONFIG_IEEE80211AX */

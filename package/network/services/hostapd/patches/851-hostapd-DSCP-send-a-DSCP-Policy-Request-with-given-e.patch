@@ -12,26 +12,101 @@ Add hostapd_send_dscp_policy_request_raw(), which sends one unsolicited
 DSCP Policy Request with the station's next Dialog Token and the given
 QoS Management elements unchanged, and stores no policy.
 
+The function refuses the whole request where it breaks a rule of QoS
+Management v4.0 3.4.3 or 5.2 for a DSCP Policy Request:
+- Reset 0 and no element;
+- an element without exactly one DSCP Policy attribute;
+- an attribute other than Port Range, DSCP Policy, TCLAS and Domain
+  Name, an attribute type twice, or a remainder that is not a whole
+  attribute;
+- a reserved DSCP Policy ID, Request Type or DSCP value;
+- ADD/UPDATE without a classifier, REMOVE with a classifier or with a
+  DSCP other than 255, REMOVE under Reset 1;
+- two elements with one DSCP Policy ID;
+- a TCLAS that is not a type 4 classifier of IP version 4 or 6, a TCLAS
+  with the DSCP bit of its Classifier Mask set, a TCLAS Destination IP
+  with a Domain Name, a TCLAS Destination Port with a Port Range;
+- a Port Range of another length than 4, an End Port below the Start
+  Port.
+The classifier attributes go through the parser of the DSCP Policy Query.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/robust_av.c
 +++ b/src/ap/robust_av.c
-@@ -673,6 +673,57 @@ static bool is_valid_qm_elem(const u8 *i
+@@ -923,6 +923,125 @@ static int hostapd_parse_query_elements(
  }
  
  
++static int check_dscp_policy_req_elem(const struct element *elem,
++				      struct hostapd_dscp_policy *policy)
++{
++	const u8 *attr = elem->data + 4;
++	size_t rem = elem->datalen - 4;
++	bool dscp_policy = false, classifier;
++
++	os_memset(policy, 0, sizeof(*policy));
++
++	while (rem >= 2 && rem >= 2 + (size_t) attr[1]) {
++		u8 id = attr[0], len = attr[1];
++
++		if (id == QM_ATTR_DSCP_POLICY) {
++			if (dscp_policy || len < QM_ATTR_DSCP_POLICY_LEN)
++				return -EINVAL;
++			policy->policy_id = attr[2];
++			policy->req_type = attr[3];
++			policy->dscp = attr[4];
++			dscp_policy = true;
++		} else if (id < QM_ATTR_PORT_RANGE || id > QM_ATTR_DOMAIN_NAME ||
++			   (id == QM_ATTR_PORT_RANGE && len != 4) ||
++			   hostapd_parse_query_elements(policy, id, len,
++							&attr[2])) {
++			return -EINVAL;
++		}
++
++		rem -= 2 + len;
++		attr += 2 + len;
++	}
++
++	if (rem || !dscp_policy || validate_dscp_policy(policy))
++		return -EINVAL;
++
++	if (policy->port_range_info && policy->end_port < policy->start_port)
++		return -EINVAL;
++
++	if (policy->frame_classifier &&
++	    (policy->frame_classifier[1] & TCLAS_MASK_DSCP))
++		return -EINVAL;
++
++	classifier = policy->frame_classifier || policy->domain_name ||
++		policy->port_range_info;
++
++	switch (policy->req_type) {
++	case DSCP_POLICY_REQ_ADD:
++		return classifier && policy->dscp <= 63 ? 0 : -EINVAL;
++	case DSCP_POLICY_REQ_REMOVE:
++		return !classifier && policy->dscp == 255 ? 0 : -EINVAL;
++	default:
++		return -EINVAL;
++	}
++}
++
++
 +/*
 + * Send an unsolicited DSCP Policy Request that carries the QoS Management
 + * elements as given, for a caller that keeps the policies itself. Returns the
 + * Dialog Token, -EOPNOTSUPP where the BSS or the station has no DSCP Policy
 + * capability, -EINVAL where the elements are not whole QoS Management
-+ * elements or do not fit in one frame, and -EIO where the send fails.
++ * elements, break a rule of QoS Management v4.0 3.4.3 or 5.2 for a DSCP
++ * Policy Request, or do not fit in one frame, and -EIO where the send fails.
 + */
 +int hostapd_send_dscp_policy_request_raw(struct hostapd_data *hapd,
 +					 struct sta_info *sta, bool reset,
 +					 const u8 *elems, size_t elems_len)
 +{
 +	const struct element *elem;
++	struct hostapd_dscp_policy policy;
++	u8 policy_ids[256 / 8] = { 0 };
 +	struct wpabuf *frame;
 +	u8 dialog_token;
 +	int ret;
@@ -41,10 +116,21 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return -EOPNOTSUPP;
 +
 +	for_each_element(elem, elems, elems_len) {
-+		if (!is_valid_qm_elem((const u8 *) elem, 2 + elem->datalen))
++		if (!is_valid_qm_elem((const u8 *) elem, 2 + elem->datalen) ||
++		    check_dscp_policy_req_elem(elem, &policy) ||
++		    (reset && policy.req_type == DSCP_POLICY_REQ_REMOVE) ||
++		    (policy_ids[policy.policy_id / 8] &
++		     BIT(policy.policy_id % 8))) {
++			wpa_printf(MSG_INFO,
++				   "DSCP: Invalid QoS Management element for a DSCP Policy Request");
 +			return -EINVAL;
++		}
++		policy_ids[policy.policy_id / 8] |= BIT(policy.policy_id % 8);
 +	}
 +	if (!for_each_element_completed(elem, elems, elems_len))
++		return -EINVAL;
++
++	if (!reset && !elems_len)
 +		return -EINVAL;
 +
 +	dialog_token = get_next_unsolicited_dialog_token(sta);
@@ -71,12 +157,20 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
- static int set_frame_classifier_type4_ipv4(struct hostapd_dscp_policy *policy)
- {
- 	u8 classifier_mask;
+ static int parse_single_policy(const u8 *ie, size_t ie_len,
+ 			       struct hostapd_dscp_policy **el_out,
+ 			       unsigned int index)
 --- a/src/ap/robust_av.h
 +++ b/src/ap/robust_av.h
-@@ -143,6 +143,9 @@ int hostapd_send_unsolicited_dscp_policy
+@@ -20,6 +20,7 @@ struct sta_info;
+ #define TCLAS_MASK_DST_IP	BIT(2)
+ #define TCLAS_MASK_SRC_PORT	BIT(3)
+ #define TCLAS_MASK_DST_PORT	BIT(4)
++#define TCLAS_MASK_DSCP		BIT(5)
+ #define TCLAS_MASK_PROTOCOL	BIT(6)
+ 
+ #define IPV4_CLASSIFIER_LEN 18
+@@ -143,6 +144,9 @@ int hostapd_send_unsolicited_dscp_policy
  						 u8 reset,
  						 const int *policy_ids,
  						 unsigned int num_policies);

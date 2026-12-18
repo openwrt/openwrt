@@ -24,7 +24,9 @@ realtek_setup_interfaces()
 	local lan_list="$2"
 
 	case $board in
-	bt-pon,bt-g711ax)
+	alphion,asee-1447|\
+	bt-pon,bt-g711ax|\
+	eltex,rg-5520)
 		ucidef_set_interface_lan "$lan_list"
 		;;
 	buffalo,wsr-1500ax2s)
@@ -186,6 +188,17 @@ realtek_setup_macs()
 		lan_mac_start=$lan_mac
 		eth0_mac=$lan_mac
 		;;
+	alphion,asee-1447)
+		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
+			ELAN_MAC_ADDR)
+		[ -n "$lan_mac" ] || \
+			logger -t 02_network "$board: label MAC not found in ubi_Config"
+		eth0_mac=$lan_mac
+		label_mac=$lan_mac
+		for port in $lan_list; do
+			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
+		done
+		;;
 	buffalo,wsr-1500ax2s)
 		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
 			ELAN_MAC_ADDR)
@@ -198,6 +211,7 @@ realtek_setup_macs()
 		done
 		;;
 	d-link,dgs-1250-28x|\
+	d-link,dgs-1250-52xmp|\
 	draytek,g2282x|\
 	hasivo,s1100wp-8gt-se|\
 	hasivo,s600wp-5gt-2sx-se|\
@@ -217,9 +231,12 @@ realtek_setup_macs()
 	plasmacloud,psx8|\
 	plasmacloud,psx10|\
 	plasmacloud,psx28|\
+	sirivision,sr-s5g3008|\
 	sirivision,sr-st3408f|\
 	sirivision,sr-st3808f|\
 	sirivision,sr-st31212f|\
+	tplink,tl-st5008f-v2|\
+	ubnt,usw-pro-max-16-poe|\
 	ubnt,usw-pro-max-24-poe|\
 	ubnt,usw-pro-xg-10-poe|\
 	ubnt,usw-pro-xg-8-poe|\
@@ -234,6 +251,7 @@ realtek_setup_macs()
 	linksys,lgs328c|\
 	linksys,lgs328mpc-v2|\
 	linksys,lgs352c|\
+	linksys,lgs352mpc-v2|\
 	netgear,gs108t-v3|\
 	netgear,gs110tp-v3|\
 	netgear,gs110tpp-v1|\
@@ -256,6 +274,11 @@ realtek_setup_macs()
 	zyxel,xgs1250-12-b1)
 		lan_mac=$(get_mac_label)
 		lan_mac_start=$lan_mac
+		;;
+	eltex,rg-5520)
+		lan_mac=$(mtd_get_mac_text factory 0x64)
+		eth0_mac=$lan_mac
+		label_mac=$lan_mac
 		;;
 	hasivo,f1100w-4sx-4xgt|\
 	hasivo,f1100w-4sx-4xgt-512mb|\
@@ -318,9 +341,6 @@ realtek_setup_poe()
 	edgecore,ecs4100-12ph)
 		ucidef_set_poe 130 "$(filter_port_list "$lan_list" "lan9 lan10")"
 		;;
-	d-link,dgs-1210-10p)
-		ucidef_set_poe 65 "$(filter_port_list "$lan_list" "lan9 lan10")"
-		;;
 	d-link,dgs-1210-28mp-f)
 		ucidef_set_poe 370 "lan8 lan7 lan6 lan5 lan4 lan3 lan2 lan1 lan16 lan15 lan14 lan13 lan12 lan11 lan10 lan9 lan24 lan23
 				lan22 lan21 lan20 lan19 lan18 lan17"
@@ -351,9 +371,6 @@ realtek_setup_poe()
 		;;
 	netgear,gs110tup-v1)
 		ucidef_set_poe 240 "$(filter_port_list "$lan_list" "lan9 lan10")"
-		;;
-	zyxel,gs1900-24ep-a1)
-		ucidef_set_poe 130 "lan1 lan2 lan3 lan4 lan5 lan6 lan7 lan8 lan9 lan10 lan11 lan12"
 		;;
 	zyxel,gs1900-24hp-a1|\
 	zyxel,gs1900-24hp-b1)

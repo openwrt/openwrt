@@ -7,12 +7,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gdb
-PKG_VERSION:=16.3
+PKG_VERSION:=18.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=@GNU/gdb
-PKG_HASH:=bcfcd095528a987917acf9fff3f1672181694926cc18d609c99d0042c00224c5
+PKG_HASH:=cd9fc3fe2b47743840e42c1592d3d87f8302eb18639c0b8b4ba0898002e2348f
 PKG_CPE_ID:=cpe:/a:gnu:gdb
 GDB_DIR:=$(PKG_NAME)-$(PKG_VERSION)
 
@@ -37,11 +37,11 @@ HOST_CONFIGURE_ARGS = \
 	--with-gmp=$(STAGING_DIR_HOST) \
 	--with-mpfr=$(STAGING_DIR_HOST) \
 	--with-mpc=$(STAGING_DIR_HOST) \
-	--with-expat=$(STAGING_DIR_HOST) \
+	--with-expat \
+	--with-libexpat-prefix=$(STAGING_DIR_HOST) \
+	--without-xxhash \
 	--disable-werror \
-	--without-uiout \
 	--enable-tui --disable-gdbtk --without-x \
-	--without-included-gettext \
 	--enable-threads \
 	--disable-unit-tests \
 	--disable-ubsan \
@@ -62,7 +62,7 @@ define Host/Install
 	ln -fs $(TARGET_CROSS)gdb $(TOOLCHAIN_DIR)/bin/$(GNU_TARGET_NAME)-gdb
 	strip $(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)gdb
 	mkdir -p $(TOOLCHAIN_DIR)/share/gdb
-	-cp -R $(HOST_BUILD_DIR)/gdb/data-directory/python $(TOOLCHAIN_DIR)/share/gdb/
+	$(if $(CONFIG_GDB_PYTHON),cp -R $(HOST_BUILD_DIR)/gdb/data-directory/python $(TOOLCHAIN_DIR)/share/gdb/)
 	cp -R $(HOST_BUILD_DIR)/gdb/data-directory/syscalls $(TOOLCHAIN_DIR)/share/gdb/
 	cp -R $(HOST_BUILD_DIR)/gdb/data-directory/system-gdbinit $(TOOLCHAIN_DIR)/share/gdb/
 endef

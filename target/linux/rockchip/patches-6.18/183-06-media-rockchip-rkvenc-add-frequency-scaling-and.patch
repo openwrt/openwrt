@@ -1,6 +1,6 @@
-From 37c56aa3b70a0eda2d0d2ef705921890b2264ece Mon Sep 17 00:00:00 2001
+From 3eb3d94ca402d91a5cd08ffdeffe696ae0e3b0f3 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
-Date: Fri, 16 Oct 2026 23:57:17 +0100
+Date: Sat, 14 Nov 2026 13:25:33 +0000
 Subject: [PATCH] media: rockchip: rkvenc: Add frequency scaling and cooling
 
 The encoder core runs at the fixed 396 MHz of the clock tree setup,
@@ -24,16 +24,15 @@ the frame rate once the lowest point is reached. The cooling device,
 the QoS request and the devfreq device are removed from remove(),
 before the driver data goes away, since their callbacks use it.
 
-Assisted-by: LLM
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
  .../media/platform/rockchip/rkvenc/Kconfig    |   3 +
  .../media/platform/rockchip/rkvenc/Makefile   |   1 +
- .../platform/rockchip/rkvenc/rkvenc-dvfs.c    | 370 ++++++++++++++++++
- .../platform/rockchip/rkvenc/rkvenc-v4l2.c    |  20 +-
- .../media/platform/rockchip/rkvenc/rkvenc.c   |  11 +-
+ .../platform/rockchip/rkvenc/rkvenc-dvfs.c    | 364 ++++++++++++++++++
+ .../platform/rockchip/rkvenc/rkvenc-v4l2.c    |  16 +-
+ .../media/platform/rockchip/rkvenc/rkvenc.c   |  10 +-
  .../media/platform/rockchip/rkvenc/rkvenc.h   |  47 +++
- 6 files changed, 449 insertions(+), 3 deletions(-)
+ 6 files changed, 437 insertions(+), 4 deletions(-)
  create mode 100644 drivers/media/platform/rockchip/rkvenc/rkvenc-dvfs.c
 
 --- a/drivers/media/platform/rockchip/rkvenc/Kconfig
@@ -60,19 +59,13 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  		     rkvenc-ref.o \
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-dvfs.c
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,364 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Rockchip RKVENC v1 frequency scaling and thermal cooling.
-+ *
-+ * The core clock follows the load through devfreq. The governor is
-+ * evaluated once per round of the streaming contexts, so there is no
-+ * polling interval and the load covers one job of every context. The
-+ * clock only changes while no job is running.
-+ *
-+ * The cooling device lowers the highest allowed frequency state by state.
-+ * Once the lowest operating point is reached, further states stretch the
-+ * period between jobs so that the busy time stays within a share of it.
++ * Frequency scaling and cooling of the RKVENC v1 encoder. devfreq is
++ * evaluated once per round of the streaming contexts, so no polling
++ * interval is involved. Below the lowest operating point, cooling
++ * stretches the period between jobs.
 + */
 +
 +#include <linux/devfreq.h>
@@ -433,7 +426,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
-@@ -398,6 +398,7 @@ static void rkvenc_stop_streaming(struct
+@@ -351,6 +351,7 @@ static void rkvenc_stop_streaming(struct
  	struct vb2_v4l2_buffer *vbuf;
  
  	v4l2_m2m_update_stop_streaming_state(ctx->m2m_ctx, q);
@@ -441,7 +434,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
  		while ((vbuf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx)))
-@@ -518,17 +519,22 @@ static void rkvenc_device_run(void *priv
+@@ -457,17 +458,22 @@ static void rkvenc_device_run(void *priv
  	else
  		rkvenc_hevc_build_pic(ctx, &f.hevc, idr);
  
@@ -466,24 +459,18 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  finish_error:
  	dev->job_running = false;
  	dev->job_ctx = NULL;
-@@ -539,8 +545,16 @@ finish_error:
- 		v4l2_m2m_job_finish(dev->m2m_dev, ctx->m2m_ctx);
+@@ -481,7 +487,9 @@ static int rkvenc_job_ready(void *priv)
+ {
+ 	struct rkvenc_ctx *ctx = priv;
+ 
+-	return ctx->consecutive_errors < RKVENC_MAX_CONSEC_ERRORS;
++	if (ctx->consecutive_errors >= RKVENC_MAX_CONSEC_ERRORS)
++		return 0;
++	return rkvenc_dvfs_start_allowed(ctx->dev);
  }
  
-+static int rkvenc_job_ready(void *priv)
-+{
-+	struct rkvenc_ctx *ctx = priv;
-+
-+	return rkvenc_dvfs_start_allowed(ctx->dev);
-+}
-+
  const struct v4l2_m2m_ops rkvenc_m2m_ops = {
- 	.device_run = rkvenc_device_run,
-+	.job_ready = rkvenc_job_ready,
- };
- 
- /* ----------------------------------------------------------------------- */
-@@ -1025,6 +1039,7 @@ static int rkvenc_open(struct file *filp
+@@ -951,6 +959,7 @@ static int rkvenc_open(struct file *filp
  	if (ret)
  		goto err_m2m;
  
@@ -491,7 +478,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	v4l2_fh_add(&ctx->fh, filp);
  	return 0;
  
-@@ -1040,6 +1055,7 @@ static int rkvenc_release(struct file *f
+@@ -966,6 +975,7 @@ static int rkvenc_release(struct file *f
  {
  	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(filp->private_data);
  
@@ -501,23 +488,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	v4l2_fh_del(&ctx->fh, filp);
 --- a/drivers/media/platform/rockchip/rkvenc/rkvenc.c
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
-@@ -236,6 +236,7 @@ static void rkvenc_finish_job(struct rkv
- 			ctx->joined_header_done = false;
- 		dev->job_ctx = NULL;
- 		pm_runtime_put(dev->dev);
-+		rkvenc_dvfs_job_end(dev, ctx);
- 		rkvenc_m2m_ops.device_run(ctx);
- 		return;
- 	} else {
-@@ -259,6 +260,7 @@ static void rkvenc_finish_job(struct rkv
+@@ -222,6 +222,7 @@ static void rkvenc_finish_job(struct rkv
  
  	dev->job_ctx = NULL;
  	pm_runtime_put(dev->dev);
 +	rkvenc_dvfs_job_end(dev, ctx);
  
- 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->m2m_ctx, state);
- }
-@@ -485,12 +487,18 @@ static int rkvenc_probe(struct platform_
+ 	if (state == VB2_BUF_STATE_DONE) {
+ 		rkvenc_job_done(dev, ctx, bytes, qp_sum);
+@@ -453,12 +454,18 @@ static int rkvenc_probe(struct platform_
  		goto err_unreg_v4l2;
  	}
  
@@ -537,7 +516,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  err_release_m2m:
  	v4l2_m2m_release(rkvenc->m2m_dev);
  err_unreg_v4l2:
-@@ -505,6 +513,7 @@ static void rkvenc_remove(struct platfor
+@@ -473,6 +480,7 @@ static void rkvenc_remove(struct platfor
  	struct rkvenc_dev *rkvenc = platform_get_drvdata(pdev);
  
  	cancel_delayed_work_sync(&rkvenc->watchdog);
@@ -547,7 +526,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	v4l2_device_unregister(&rkvenc->v4l2_dev);
 --- a/drivers/media/platform/rockchip/rkvenc/rkvenc.h
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
-@@ -15,8 +15,14 @@
+@@ -12,8 +12,14 @@
  #include <linux/clk.h>
  #include <linux/completion.h>
  #include <linux/delay.h>
@@ -562,15 +541,13 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #include <linux/workqueue.h>
  #include <linux/reset.h>
  
-@@ -37,6 +43,7 @@
- /* Clock and reset names, in bulk-programming order (design/02 3). */
+@@ -30,11 +36,40 @@
+ 
  #define RKVENC_NUM_CLKS		3
  #define RKVENC_NUM_RESETS	3
 +#define RKVENC_CLK_CORE 2
  
- /* Consecutive-job failure policy (design/04 C10: "needs approval").
-  * A second consecutive failed job of one context ends the stream. Until
-@@ -47,6 +54,34 @@
+ #define RKVENC_MAX_CONSEC_ERRORS	2
  
  struct rkvenc_dev;
  
@@ -604,8 +581,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
  /**
   * struct rkvenc_variant - per-SoC integration differences.
-  * @vepu540: true for the RK3566/RK3568 "vepu540" (longer HEVC L2, tiles,
-@@ -78,6 +113,7 @@ struct rkvenc_dev {
+  * @vepu540: RK3566/RK3568 "vepu540" rather than RV1109/RV1126 "vepu541".
+@@ -59,6 +94,7 @@ struct rkvenc_dev {
  	const struct rkvenc_variant *variant;
  
  	struct rkvenc_img img;
@@ -613,7 +590,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	struct mutex vdev_lock;		/* serialises the video node ioctls */
  	spinlock_t irq_lock;
-@@ -144,6 +180,7 @@ struct rkvenc_ctx {
+@@ -120,6 +156,7 @@ struct rkvenc_ctx {
  	struct v4l2_m2m_ctx *m2m_ctx;
  	struct v4l2_ctrl_handler ctrl_hdl;
  	struct mutex vlock;
@@ -621,7 +598,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	u32 src_fourcc;
  	u32 coded_fourcc;
-@@ -219,6 +256,16 @@ void rkvenc_hw_recover(struct rkvenc_dev
+@@ -183,6 +220,16 @@ void rkvenc_job_fail(struct rkvenc_dev *
  int rkvenc_v4l2_init(struct rkvenc_dev *dev);
  void rkvenc_v4l2_cleanup(struct rkvenc_dev *dev);
  

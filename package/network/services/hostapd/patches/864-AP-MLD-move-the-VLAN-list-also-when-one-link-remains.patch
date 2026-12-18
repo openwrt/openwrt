@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/ap_config.h
 +++ b/src/ap/ap_config.h
-@@ -1498,6 +1498,7 @@ void hostapd_config_free_eap_user(struct
+@@ -1542,6 +1542,7 @@ void hostapd_config_free_eap_user(struct
  void hostapd_config_free_eap_users(struct hostapd_eap_user *user);
  void hostapd_config_clear_wpa_psk(struct hostapd_wpa_psk **p);
  void hostapd_config_clear_rxkhs(struct hostapd_bss_config *conf);
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_maclist_found(struct mac_acl_entry *list, int num_entries,
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -1767,14 +1767,15 @@ void hostapd_free_hapd_data(struct hosta
+@@ -1770,14 +1770,15 @@ void hostapd_free_hapd_data(struct hosta
  /* hostapd_mld_move_vlan_list - Move the VLAN list to the new first bss
   *
   * This function is used to copy the reference to the VLAN list from the old
@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  #endif /* CONFIG_IEEE80211BE */
  
-@@ -6893,16 +6894,9 @@ int hostapd_mld_remove_link(struct hosta
+@@ -7033,16 +7034,9 @@ int hostapd_mld_remove_link(struct hosta
  	if (dl_list_empty(&mld->links)) {
  		mld->fbss = NULL;
  	} else {

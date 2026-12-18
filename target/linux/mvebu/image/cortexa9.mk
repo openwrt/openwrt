@@ -399,6 +399,20 @@ define Device/marvell_axp-gp
 endef
 TARGET_DEVICES += marvell_axp-gp
 
+define Device/netgear_readynas-102
+  $(Device/NAND-128K)
+  DEVICE_VENDOR := NETGEAR
+  DEVICE_MODEL := ReadyNAS 102
+  DEVICE_DTS := armada-370-netgear-rn102
+  KERNEL_SIZE := 6144k
+  KERNEL_IN_UBI :=
+  DEVICE_PACKAGES := \
+    kmod-ata-ahci kmod-hwmon-drivetemp kmod-hwmon-g762 kmod-rtc-ds1307 \
+    kmod-usb3 kmod-md-mod kmod-md-raid0 kmod-md-raid1 mdadm e2fsprogs \
+    -ppp -kmod-nft-offload -dnsmasq -odhcpd-ipv6only
+endef
+TARGET_DEVICES += netgear_readynas-102
+
 define Device/plathome_openblocks-ax3-4
   DEVICE_VENDOR := Plat'Home
   DEVICE_MODEL := OpenBlocks AX3

@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	WLAN_EID_EXT_EHT_CAPABILITY = 108,
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -4102,6 +4102,144 @@ struct cfg80211_qos_map {
+@@ -4104,6 +4104,144 @@ struct cfg80211_qos_map {
  };
  
  /**
@@ -207,13 +207,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define VISIBLE_IF_CFG80211_KUNIT
 --- /dev/null
 +++ b/net/wireless/scs.c
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,476 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Stream classification service (SCS) and mirrored SCS (MSCS)
 + *
 + * Copyright (C) 2026 Felix Fietkau <nbd@nbd.name>
 + */
++#include <kunit/visibility.h>
 +#include <linux/ieee80211.h>
 +#include <linux/if_vlan.h>
 +#include <linux/ip.h>
@@ -447,20 +448,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +static int tclas_parse_vlan(struct cfg80211_flow_key *key, const u8 *data,
-+			    size_t len)
++			    size_t len, bool values)
 +{
 +	const struct tclas_fc_vlan *fc = (const void *)data;
 +	u16 tci;
++	u8 pcp;
 +
 +	if (len != sizeof(*fc))
 +		return -EINVAL;
 +
-+	if (fc->pcp > 7 || fc->dei > 1 || be16_to_cpu(fc->vid) > 0xfff)
++	if (!values)
++		return 0;
++
++	pcp = fc->pcp & 0x0f;
++	if (pcp > 7)
 +		return -EINVAL;
 +
-+	tci = fc->pcp << 13;
-+	tci |= fc->dei << 12;
-+	tci |= be16_to_cpu(fc->vid);
++	tci = pcp << 13;
++	tci |= (fc->dei & 1) << 12;
++	tci |= be16_to_cpu(fc->vid) & 0x0fff;
 +	key->vlan_tci = cpu_to_be16(tci);
 +
 +	return 0;
@@ -510,10 +516,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		ret = tclas_parse_ip(&raw, data, len, values);
 +		break;
 +	case CFG80211_TCLAS_VLAN:
-+		ret = tclas_parse_vlan(&raw, data, len);
++		ret = tclas_parse_vlan(&raw, data, len, values);
 +		break;
 +	case CFG80211_TCLAS_FILTER:
-+		/* A mask element selects fields, which a filter does not */
++		/* The flow key of an MSCS holds no payload octets */
 +		if (!values)
 +			return -EOPNOTSUPP;
 +
@@ -565,6 +571,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	return n;
 +}
++EXPORT_SYMBOL_IF_CFG80211_KUNIT(cfg80211_tclas_count);
 +
 +/**
 + * cfg80211_parse_tclas - parse a chain of TCLAS elements
@@ -580,8 +587,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * The chain holds TCLAS elements and at most one TCLAS Processing element.
 + *
 + * Return: 0 on success, -EINVAL for a malformed chain, -EOPNOTSUPP for a
-+ *	classifier the kernel cannot evaluate, -ENOSPC for a chain that no
-+ *	longer fits @out.
++ *	classifier the kernel cannot evaluate, -ENOSPC for a chain that does
++ *	not fit @out.
 + */
 +int cfg80211_parse_tclas(const u8 *elems, size_t len,
 +			 struct cfg80211_tclas *out, u8 n_tclas,
@@ -636,6 +643,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	return 0;
 +}
++EXPORT_SYMBOL_IF_CFG80211_KUNIT(cfg80211_parse_tclas);
 +
 +/**
 + * cfg80211_parse_tclas_mask - parse a chain of TCLAS Mask elements

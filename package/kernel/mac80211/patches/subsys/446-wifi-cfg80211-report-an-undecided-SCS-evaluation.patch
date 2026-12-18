@@ -17,7 +17,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/include/net/cfg80211.h
 +++ b/include/net/cfg80211.h
-@@ -4331,11 +4331,15 @@ struct cfg80211_mscs_desc {
+@@ -4324,11 +4324,15 @@ struct cfg80211_mscs_desc {
   * struct cfg80211_scs_verdict - result of an SCS evaluation
   *
   * @match: an SCS descriptor matched the MSDU
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
 --- a/net/wireless/scs.c
 +++ b/net/wireless/scs.c
-@@ -756,14 +756,18 @@ static bool tclas_filter_offset(const st
+@@ -780,14 +780,18 @@ static bool tclas_filter_offset(const st
  }
  
  static bool tclas_filter_match(const struct cfg80211_tclas *t,
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!tclas_filter_offset(info, f, &off))
  		return false;
-@@ -780,16 +784,19 @@ static bool tclas_filter_match(const str
+@@ -804,16 +808,19 @@ static bool tclas_filter_match(const str
  }
  
  static bool tclas_match(const struct cfg80211_tclas *t,
@@ -79,7 +79,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	return !memcmp(&key, &t->key, sizeof(key));
  }
-@@ -807,13 +814,14 @@ static u16 tclas_param_count(const struc
+@@ -831,13 +838,14 @@ static u16 tclas_param_count(const struc
  }
  
  static bool scs_desc_match(const struct cfg80211_scs_desc *desc,
@@ -96,7 +96,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			any = true;
  			continue;
  		}
-@@ -866,10 +874,14 @@ void cfg80211_scs_evaluate(struct cfg802
+@@ -890,10 +898,14 @@ void cfg80211_scs_evaluate(struct cfg802
  	memset(verdict, 0, sizeof(*verdict));
  
  	for (i = 0; i < n_desc; i++) {

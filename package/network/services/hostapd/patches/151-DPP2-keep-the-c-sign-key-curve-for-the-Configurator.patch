@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/common/dpp.c
 +++ b/src/common/dpp.c
-@@ -4017,6 +4017,7 @@ dpp_keygen_configurator(const char *curv
+@@ -4019,6 +4019,7 @@ dpp_keygen_configurator(const char *curv
  			size_t privkey_len, const u8 *pp_key, size_t pp_key_len)
  {
  	struct dpp_configurator *conf;
@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	conf = os_zalloc(sizeof(*conf));
  	if (!conf)
-@@ -4034,12 +4035,20 @@ dpp_keygen_configurator(const char *curv
+@@ -4036,12 +4037,20 @@ dpp_keygen_configurator(const char *curv
  					      privkey_len);
  	else
  		conf->csign = dpp_gen_keypair(conf->curve);

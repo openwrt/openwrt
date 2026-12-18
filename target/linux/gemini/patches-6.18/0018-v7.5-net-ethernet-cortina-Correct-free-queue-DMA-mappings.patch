@@ -1,0 +1,285 @@
+From 393fe895f6adad918e314594ffb256e36275d068 Mon Sep 17 00:00:00 2001
+From: Linus Walleij <linusw@kernel.org>
+Date: Fri, 25 Sep 2026 22:40:24 +0200
+Subject: [PATCH] net: ethernet: cortina: Correct free queue DMA mappings
+
+The free queue maps complete pages and splits each mapping between its
+fragment descriptors. The mapping variable is advanced while filling the
+descriptors and that advanced address is then saved as the page mapping.
+
+Replacement also reads the old address after overwriting the descriptor
+with the new mapping, so it unmaps the new buffer while leaving the old
+mapping live.
+
+The same reassignment leaves replacement metadata holding the new page
+base while gmac_rx() still adds PAGE_SIZE before lookup. Once a page is
+replaced under RX load, lookup therefore normally fails with "could not
+find mapping" and drops the frame. If the resulting key matches another
+page, RX can instead attach that page to the skb and drop the wrong page
+reference.
+
+Keep the page DMA base separate from the fragment iterator and remove the
+invalid replacement unmap. The replaced mapping cannot be released until
+its in-flight fragments have been claimed, which is handled with their
+lifetime later in the series. Use the saved DMA base and PAGE_SIZE when
+unwinding setup and tearing down the current queue.
+
+Reject mappings that cannot fit in the 32-bit hardware descriptors and
+derive fragment offsets from the saved DMA base instead of assuming
+page-aligned DMA addresses. Snapshot the page, DMA base and offset under
+the free queue lock so refill cannot replace them between lookup and use.
+
+The locked linear scan is temporary: the following "Index free queue
+fragments with XArray" patch removes it. Backport this change together
+with that patch, "Preserve in-flight free queue pages" and "Recycle
+claimed free queue pages", which complete the mapping lifetime and DMA
+synchronization fixes.
+
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.c | 112 ++++++++++++++++++----------------
+ 1 file changed, 58 insertions(+), 54 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -759,32 +759,43 @@ static int gmac_setup_rxq(struct net_dev
+ 	return 0;
+ }
+ 
+-static struct gmac_queue_page *
+-gmac_get_queue_page(struct gemini_ethernet *geth,
+-		    struct gemini_ethernet_port *port,
+-		    dma_addr_t addr)
++static struct page *geth_freeq_lookup(struct gemini_ethernet *geth,
++				      dma_addr_t mapping,
++				      unsigned int *page_offs)
+ {
++	unsigned int frag_len = 1 << geth->freeq_frag_order;
+ 	struct gmac_queue_page *gpage;
+-	dma_addr_t mapping;
++	unsigned long flags;
++	dma_addr_t page_mapping;
++	struct page *page = NULL;
+ 	int i;
+ 
+-	/* Only look for even pages */
+-	mapping = addr & PAGE_MASK;
+-
++	spin_lock_irqsave(&geth->freeq_lock, flags);
+ 	if (!geth->freeq_pages) {
+ 		dev_err_ratelimited(geth->dev,
+ 				    "try to get page with no page list\n");
+-		return NULL;
++		goto unlock;
+ 	}
+ 
+ 	/* Look up a ring buffer page from virtual mapping */
+ 	for (i = 0; i < geth->num_freeq_pages; i++) {
+ 		gpage = &geth->freeq_pages[i];
+-		if (gpage->mapping == mapping)
+-			return gpage;
++		if (!gpage->page || mapping < gpage->mapping)
++			continue;
++
++		page_mapping = gpage->mapping;
++		if (mapping - page_mapping > PAGE_SIZE - frag_len ||
++		    ((mapping - page_mapping) & (frag_len - 1)))
++			continue;
++
++		page = gpage->page;
++		*page_offs = mapping - page_mapping;
++		break;
+ 	}
+ 
+-	return NULL;
++unlock:
++	spin_unlock_irqrestore(&geth->freeq_lock, flags);
++	return page;
+ }
+ 
+ static void gmac_cleanup_rxq(struct net_device *netdev)
+@@ -792,11 +803,12 @@ static void gmac_cleanup_rxq(struct net_
+ 	struct gemini_ethernet_port *port = netdev_priv(netdev);
+ 	struct gemini_ethernet *geth = port->geth;
+ 	struct gmac_rxdesc *rxd = port->rxq_ring;
+-	static struct gmac_queue_page *gpage;
+ 	struct nontoe_qhdr __iomem *qhdr;
+ 	void __iomem *dma_reg;
+ 	void __iomem *ptr_reg;
++	unsigned int page_offs;
+ 	dma_addr_t mapping;
++	struct page *page;
+ 	union dma_rwptr rw;
+ 	unsigned int r, w;
+ 
+@@ -823,14 +835,13 @@ static void gmac_cleanup_rxq(struct net_
+ 		if (!mapping)
+ 			continue;
+ 
+-		/* Freeq pointers are one page off */
+-		gpage = gmac_get_queue_page(geth, port, mapping + PAGE_SIZE);
+-		if (!gpage) {
++		page = geth_freeq_lookup(geth, mapping, &page_offs);
++		if (!page) {
+ 			dev_err(geth->dev, "could not find page\n");
+ 			continue;
+ 		}
+ 		/* Release the RX queue reference to the page */
+-		put_page(gpage->page);
++		put_page(page);
+ 	}
+ 
+ 	dma_free_coherent(geth->dev, sizeof(*port->rxq_ring) << port->rxq_order,
+@@ -844,6 +855,7 @@ static struct page *geth_freeq_alloc_map
+ 	struct gmac_queue_page *gpage;
+ 	unsigned int fpp_order;
+ 	unsigned int frag_len;
++	dma_addr_t page_mapping;
+ 	dma_addr_t mapping;
+ 	struct page *page;
+ 	int i;
+@@ -853,9 +865,17 @@ static struct page *geth_freeq_alloc_map
+ 	if (!page)
+ 		return NULL;
+ 
+-	mapping = dma_map_single(geth->dev, page_address(page),
+-				 PAGE_SIZE, DMA_FROM_DEVICE);
+-	if (dma_mapping_error(geth->dev, mapping)) {
++	page_mapping = dma_map_single(geth->dev, page_address(page),
++				      PAGE_SIZE, DMA_FROM_DEVICE);
++	if (dma_mapping_error(geth->dev, page_mapping)) {
++		put_page(page);
++		return NULL;
++	}
++	if (page_mapping > U32_MAX - (PAGE_SIZE - 1)) {
++		dev_err_ratelimited(geth->dev,
++				    "freeq DMA mapping exceeds 32 bits\n");
++		dma_unmap_single(geth->dev, page_mapping, PAGE_SIZE,
++				 DMA_FROM_DEVICE);
+ 		put_page(page);
+ 		return NULL;
+ 	}
+@@ -868,31 +888,25 @@ static struct page *geth_freeq_alloc_map
+ 	 */
+ 	frag_len = 1 << geth->freeq_frag_order; /* Usually 2048 */
+ 	fpp_order = PAGE_SHIFT - geth->freeq_frag_order;
++	gpage = &geth->freeq_pages[pn];
++	if (gpage->page)
++		put_page(gpage->page);
++
++	/* Then put our new mapping into the page table */
++	gpage->mapping = page_mapping;
++	gpage->page = page;
++
+ 	freeq_entry = geth->freeq_ring + (pn << fpp_order);
+ 	dev_dbg(geth->dev, "allocate page %d fragment length %d fragments per page %d, freeq entry %p\n",
+-		 pn, frag_len, (1 << fpp_order), freeq_entry);
++		pn, frag_len, (1 << fpp_order), freeq_entry);
++	mapping = page_mapping;
+ 	for (i = (1 << fpp_order); i > 0; i--) {
+ 		freeq_entry->word2.buf_adr = mapping;
+ 		freeq_entry++;
+ 		mapping += frag_len;
+ 	}
+-
+-	/* If the freeq entry already has a page mapped, then unmap it. */
+-	gpage = &geth->freeq_pages[pn];
+-	if (gpage->page) {
+-		mapping = geth->freeq_ring[pn << fpp_order].word2.buf_adr;
+-		dma_unmap_single(geth->dev, mapping, frag_len, DMA_FROM_DEVICE);
+-		/* This should be the last reference to the page so it gets
+-		 * released
+-		 */
+-		put_page(gpage->page);
+-	}
+-
+-	/* Then put our new mapping into the page table */
+-	dev_dbg(geth->dev, "page %d, DMA addr: %08x, page %p\n",
+-		pn, (unsigned int)mapping, page);
+-	gpage->mapping = mapping;
+-	gpage->page = page;
++	dev_dbg(geth->dev, "page %d, DMA addr: %pad, page %p\n",
++		pn, &page_mapping, page);
+ 
+ 	return page;
+ }
+@@ -963,7 +977,6 @@ static unsigned int geth_fill_freeq(stru
+ static int geth_setup_freeq(struct gemini_ethernet *geth)
+ {
+ 	unsigned int fpp_order = PAGE_SHIFT - geth->freeq_frag_order;
+-	unsigned int frag_len = 1 << geth->freeq_frag_order;
+ 	unsigned int len = 1 << geth->freeq_order;
+ 	unsigned int pages = len >> fpp_order;
+ 	union queue_threshold qt;
+@@ -1016,12 +1029,11 @@ static int geth_setup_freeq(struct gemin
+ err_freeq_alloc:
+ 	while (pn > 0) {
+ 		struct gmac_queue_page *gpage;
+-		dma_addr_t mapping;
+ 
+ 		--pn;
+-		mapping = geth->freeq_ring[pn << fpp_order].word2.buf_adr;
+-		dma_unmap_single(geth->dev, mapping, frag_len, DMA_FROM_DEVICE);
+ 		gpage = &geth->freeq_pages[pn];
++		dma_unmap_single(geth->dev, gpage->mapping, PAGE_SIZE,
++				 DMA_FROM_DEVICE);
+ 		put_page(gpage->page);
+ 	}
+ 
+@@ -1043,7 +1055,6 @@ err_freeq:
+ static void geth_cleanup_freeq(struct gemini_ethernet *geth)
+ {
+ 	unsigned int fpp_order = PAGE_SHIFT - geth->freeq_frag_order;
+-	unsigned int frag_len = 1 << geth->freeq_frag_order;
+ 	unsigned int len = 1 << geth->freeq_order;
+ 	unsigned int pages = len >> fpp_order;
+ 	unsigned int pn;
+@@ -1057,12 +1068,10 @@ static void geth_cleanup_freeq(struct ge
+ 
+ 	for (pn = 0; pn < pages; pn++) {
+ 		struct gmac_queue_page *gpage;
+-		dma_addr_t mapping;
+-
+-		mapping = geth->freeq_ring[pn << fpp_order].word2.buf_adr;
+-		dma_unmap_single(geth->dev, mapping, frag_len, DMA_FROM_DEVICE);
+ 
+ 		gpage = &geth->freeq_pages[pn];
++		dma_unmap_single(geth->dev, gpage->mapping, PAGE_SIZE,
++				 DMA_FROM_DEVICE);
+ 		while (page_ref_count(gpage->page) > 0)
+ 			put_page(gpage->page);
+ 	}
+@@ -1520,7 +1529,6 @@ static unsigned int gmac_rx(struct net_d
+ 	unsigned int consumed = 0;
+ 	unsigned int frame_len, frag_len;
+ 	struct gmac_rxdesc *rx = NULL;
+-	struct gmac_queue_page *gpage;
+ 	unsigned int received = 0;
+ 	bool dropping = port->rx_dropping;
+ 	union gmac_rxdesc_0 word0;
+@@ -1557,8 +1565,6 @@ static unsigned int gmac_rx(struct net_d
+ 
+ 		frag_len = word0.bits.buffer_size;
+ 		frame_len = word1.bits.byte_count;
+-		page_offs = mapping & ~PAGE_MASK;
+-
+ 		if (word3.bits32 & SOF_BIT) {
+ 			if (skb) {
+ 				napi_free_frags(&port->napi);
+@@ -1577,14 +1583,12 @@ static unsigned int gmac_rx(struct net_d
+ 			goto err_drop;
+ 		}
+ 
+-		/* Freeq pointers are one page off */
+-		gpage = gmac_get_queue_page(geth, port, mapping + PAGE_SIZE);
+-		if (!gpage) {
++		page = geth_freeq_lookup(geth, mapping, &page_offs);
++		if (!page) {
+ 			dev_err_ratelimited(geth->dev,
+ 					    "could not find mapping\n");
+ 			goto err_drop;
+ 		}
+-		page = gpage->page;
+ 
+ 		if (word3.bits32 & SOF_BIT) {
+ 			skb = gmac_skb_if_good_frame(port, word0, frame_len);

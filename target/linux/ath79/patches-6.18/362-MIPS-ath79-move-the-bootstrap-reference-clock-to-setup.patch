@@ -16,11 +16,15 @@ When the device tree does give a rate, warn if it disagrees with the
 pins: a wrong rate leaves the CPU, DDR and AHB rates off, the UART baud
 rate included.
 
+A PLL node without a clocks property is no longer handled, and the
+error is reported. The binding has required the property since it was
+added in 2015, and every in-tree and OpenWrt device tree has it.
+
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
 ---
- arch/mips/ath79/clock.c | 65 +++++-----------------------
- arch/mips/ath79/setup.c | 94 +++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 105 insertions(+), 54 deletions(-)
+ arch/mips/ath79/clock.c |  65 +++++-------------------
+ arch/mips/ath79/setup.c | 106 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 117 insertions(+), 54 deletions(-)
 
 --- a/arch/mips/ath79/clock.c
 +++ b/arch/mips/ath79/clock.c
@@ -180,7 +184,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  #include <linux/of_clk.h>
  #include <linux/of_fdt.h>
  #include <linux/irqchip.h>
-@@ -235,6 +237,97 @@ void __init plat_mem_setup(void)
+@@ -235,6 +237,109 @@ void __init plat_mem_setup(void)
  	pm_power_off = ath79_halt;
  }
  
@@ -246,11 +250,18 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +
 +	strap_rate = ath79_bootstrap_ref_rate(&strapped);
 +
-+	np = of_find_matching_node(NULL, ath79_pll_ids);
-+	ref_np = np ? of_parse_phandle(np, "clocks", 0) : NULL;
-+	of_node_put(np);
-+	if (!ref_np)
++	for_each_matching_node(np, ath79_pll_ids)
++		if (of_device_is_available(np))
++			break;
++	if (!np)
 +		return;
++
++	ref_np = of_parse_phandle(np, "clocks", 0);
++	of_node_put(np);
++	if (!ref_np) {
++		pr_err("ath79: the PLL node has no reference clock\n");
++		return;
++	}
 +
 +	if (!of_property_read_u32(ref_np, "clock-frequency", &dt_rate)) {
 +		if (strapped && dt_rate != strap_rate)
@@ -258,6 +269,11 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +				dt_rate, strap_rate);
 +		goto out_put;
 +	}
++
++	/* stand in only for a fixed-clock that has no rate */
++	if (!of_device_is_compatible(ref_np, "fixed-clock") ||
++	    !of_device_is_available(ref_np))
++		goto out_put;
 +
 +	hw = clk_hw_register_fixed_rate(NULL, "ref", NULL, 0, strap_rate);
 +	if (IS_ERR(hw)) {
@@ -278,7 +294,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  void __init plat_time_init(void)
  {
  	struct device_node *np;
-@@ -254,6 +347,7 @@ void __init plat_time_init(void)
+@@ -254,6 +359,7 @@ void __init plat_time_init(void)
  		ath79_reset_wr(AR71XX_RESET_REG_MISC_INT_ENABLE, misc);
  	}
  

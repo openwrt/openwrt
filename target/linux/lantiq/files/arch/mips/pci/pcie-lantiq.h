@@ -21,7 +21,6 @@
 *******************************************************************************/
 #ifndef IFXMIPS_PCIE_REG_H
 #define IFXMIPS_PCIE_REG_H
-#include <linux/version.h>
 #include <linux/types.h>
 #include <linux/pci.h>
 #include <linux/interrupt.h>

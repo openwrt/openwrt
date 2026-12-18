@@ -1,0 +1,47 @@
+From 6242086bb1767294c114391f64425d1ce79570ed Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 1 Dec 2026 15:53:57 +0100
+Subject: [PATCH 134/135] cpufreq: qcom: attach CPRv4 domain for IPQ6018
+
+Attach the CPU devices to the CPR power domain so their required OPPs
+request the matching CPR performance state during frequency changes.
+
+The CPR controller needs a supply it can set, and only IPQ6018 boards
+with the MP5496 PMIC have one. The other boards describe no domain on
+their CPUs, and dev_pm_domain_attach_list() fails with -ENODEV for a
+name the node does not list. Attach the domains only when the CPU node
+names them, so those boards keep frequency scaling as before.
+
+[Julius: attach the domains only when the CPU node names them]
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -421,6 +421,8 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq6018 = {
+ 	.get_version = qcom_cpufreq_ipq6018_name_version,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
+ };
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8064 = {
+@@ -523,7 +525,12 @@ static int qcom_cpufreq_probe(struct pla
+ 			}
+ 		}
+ 
+-		if (drv->data->pd_names) {
++		/*
++		 * A board whose CPU rail has no supply for the domain to
++		 * drive leaves it out of the CPU nodes and scales frequency only.
++		 */
++		if (drv->data->pd_names &&
++		    of_property_present(cpu_dev->of_node, "power-domain-names")) {
+ 			struct dev_pm_domain_attach_data attach_data = {
+ 				.pd_names = drv->data->pd_names,
+ 				.num_pd_names = drv->data->num_pd_names,

@@ -1,79 +1,70 @@
-From 8f270f912d743d34cefbfa08770eda2fc91b4f94 Mon Sep 17 00:00:00 2001
+From 01af6a10e33e6df02a2d597c1d2c120c0264faee Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
-Date: Fri, 16 Oct 2026 23:57:02 +0100
-Subject: [PATCH] media: platform: rockchip: Add RKVENC v1 encoder driver
+Date: Sat, 14 Nov 2026 13:25:33 +0000
+Subject: [PATCH] media: rockchip: Add RKVENC v1 video encoder driver
 
-Add a stateful V4L2 memory-to-memory encoder driver for the Rockchip
-RKVENC v1 video encoder, found in the RV1126/RV1109 ("vepu541") and
-RK3566/RK3568 ("vepu540") SoCs. The hardware produces H.264 (AVC)
-and H.265 (HEVC) bitstreams; this driver exposes them through the
-standard V4L2 stateful encoder interface.
+Add a stateful V4L2 memory-to-memory encoder driver for the RKVENC v1
+H.264 and HEVC encoder of the RV1109/RV1126 ("vepu541") and the
+RK3566/RK3568 ("vepu540").
 
-The code is split into an engine that depends on plain C types only and
-a V4L2 front end:
+The driver takes NV12 or NV12M and produces low-delay streams of IDR
+and P pictures with one short-term reference, POC type 0 and no B
+frames. It writes the SPS, PPS and VPS itself, the hardware writes
+the slice headers and data. The SEPARATE and JOINED_WITH_1ST_FRAME
+header modes are supported, the latter also with
+PREPEND_SPSPPS_TO_IDR. Pictures too small for P frames are coded as
+IDR pictures only.
 
-  * The engine (rkvenc-vepu541*.c and rkvenc-{h264,hevc,nal,gop,ref,rc}.c)
-    builds the hardware register image, writes the parameter sets
-    (SPS/PPS/VPS), manages the GOP structure (a single short-term
-    reference, low-delay IDR+P, POC type 0, no B-frames), the two-slot
-    reference ping-pong and the per-frame rate control. Pictures whose
-    size does not allow P frames are coded as IDR frames only.
+The register image builder takes a struct rkvenc_frame with no V4L2
+types, so that a stateless front end can drive the same hardware back
+end; rkvenc-v4l2.c is the stateful front end on the mem2mem framework.
 
-  * The front end (rkvenc.c, rkvenc-v4l2.c) binds the engine to the V4L2
-    mem2mem framework: format negotiation with SPS/VPS cropping for
-    sizes that are not a multiple of the coding block, the control set
-    (H.264 profile, level, CABAC or CAVLC, 8x8 transform and loop filter
-    controls, the HEVC counterparts, CBR bitrate, GOP size, force
-    keyframe), buffer queueing, the device_run to hardware job mapping
-    and the hard-IRQ/threaded-IRQ completion model with claim-under-lock
-    job ownership and a watchdog. A failed job is cleared with a force
-    clear and resets the block only when that does not stop it. A
-    bitstream overflow is a rate-control event: the controller restarts
-    that frame type from its control QP and the frame is run once more.
+Rate control is frame level CBR: the hardware row rate control stays
+off and every picture is coded at one QP. An I picture takes the mean
+P QP of the previous GOP lowered by 4 for HEVC and 2 for H.264, at
+least the QP at which the previous I picture would fill three quarters
+of the capture buffer. The first P picture of a stream starts as far
+above its control QP as the first I picture had to go above its own.
+The P QP moves by at most one per picture, and the deviation from the
+plan is taken at GOP boundaries and spread over the next GOP.
 
-Both V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE and JOINED_WITH_1ST_FRAME
-(with PREPEND_SPSPPS_TO_IDR) are supported. Hardware row-level rate
-control is left disabled; the driver varies the per-picture QP only. An
-I frame takes the mean QP of the P frames of the previous GOP lowered by
-Rockchip MPP's default qp_delta_ip (4 for HEVC, 2 for H.264, h265e_api.c
-and h264e_api_v2.c), so that it is not coarser than the pictures it
-replaces. The P frame QP moves by at most one per frame and follows a
-running average of the P frame complexity, as frames below the skip
-threshold otherwise flip it every frame. The bucket holds one GOP of
-bits and starts empty; since the plan budgets the I frame, its deviation
-is taken at each GOP boundary and spread over the next GOP, which keeps
-the P frame QP flat within a GOP. The measured constants are noted in
-rkvenc-rc.c. The raw frames are imported without a kernel mapping and a
-capture buffer holds half as many bytes as the picture has pixels, so
-that 4K streams fit the vmalloc area of 32-bit systems.
+A picture that overflows the capture buffer is queued again as a new
+job, 6 QP coarser, which halves its expected size, so other contexts
+run before the retry; an overflow at the highest allowed QP fails the
+picture. A failed job is stopped with a force clear, and with a safe
+clear and a block reset only when that does not stop it. Its OUTPUT
+buffer is returned with an error and its CAPTURE buffer stays queued,
+since user space reads an empty CAPTURE buffer as the end of a drain.
+A second consecutive failure puts both queues in the error state.
 
-The RK3568 HEVC tiles wider than 1920 pixels and the Q6 VEPU variant
-are out of scope.
+Source frames are imported without a kernel mapping and a capture
+buffer is sized to half the pixel count, so that 4K streams fit the
+vmalloc space of 32-bit systems.
 
-Assisted-by: LLM
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
+ MAINTAINERS                                   |    1 +
  drivers/media/platform/rockchip/Kconfig       |    1 +
  drivers/media/platform/rockchip/Makefile      |    1 +
  .../media/platform/rockchip/rkvenc/Kconfig    |   17 +
  .../media/platform/rockchip/rkvenc/Makefile   |   15 +
- .../platform/rockchip/rkvenc/rkvenc-gop.c     |   82 ++
- .../platform/rockchip/rkvenc/rkvenc-h264.c    |   90 ++
+ .../platform/rockchip/rkvenc/rkvenc-gop.c     |   72 ++
+ .../platform/rockchip/rkvenc/rkvenc-h264.c    |   82 ++
  .../platform/rockchip/rkvenc/rkvenc-hevc.c    |   63 +
- .../platform/rockchip/rkvenc/rkvenc-nal.c     |  353 +++++
+ .../platform/rockchip/rkvenc/rkvenc-nal.c     |  351 ++++++
  .../platform/rockchip/rkvenc/rkvenc-nal.h     |   12 +
- .../platform/rockchip/rkvenc/rkvenc-rc.c      |  256 ++++
- .../platform/rockchip/rkvenc/rkvenc-ref.c     |  121 ++
- .../platform/rockchip/rkvenc/rkvenc-v4l2.c    | 1150 +++++++++++++++++
- .../rockchip/rkvenc/rkvenc-vepu541-h264.c     |  207 +++
- .../rockchip/rkvenc/rkvenc-vepu541-hevc.c     |  183 +++
- .../rockchip/rkvenc/rkvenc-vepu541-regs.h     |  284 ++++
- .../rockchip/rkvenc/rkvenc-vepu541-tables.c   |  278 ++++
- .../platform/rockchip/rkvenc/rkvenc-vepu541.c |  218 ++++
+ .../platform/rockchip/rkvenc/rkvenc-rc.c      |  271 +++++
+ .../platform/rockchip/rkvenc/rkvenc-ref.c     |  114 ++
+ .../platform/rockchip/rkvenc/rkvenc-v4l2.c    | 1076 +++++++++++++++++
+ .../rockchip/rkvenc/rkvenc-vepu541-h264.c     |  206 ++++
+ .../rockchip/rkvenc/rkvenc-vepu541-hevc.c     |  182 +++
+ .../rockchip/rkvenc/rkvenc-vepu541-regs.h     |  283 +++++
+ .../rockchip/rkvenc/rkvenc-vepu541-tables.c   |  256 ++++
+ .../platform/rockchip/rkvenc/rkvenc-vepu541.c |  215 ++++
  .../platform/rockchip/rkvenc/rkvenc-vepu541.h |  201 +++
- .../media/platform/rockchip/rkvenc/rkvenc.c   |  552 ++++++++
- .../media/platform/rockchip/rkvenc/rkvenc.h   |  254 ++++
- 20 files changed, 4338 insertions(+)
+ .../media/platform/rockchip/rkvenc/rkvenc.c   |  520 ++++++++
+ .../media/platform/rockchip/rkvenc/rkvenc.h   |  219 ++++
+ 21 files changed, 4158 insertions(+)
  create mode 100644 drivers/media/platform/rockchip/rkvenc/Kconfig
  create mode 100644 drivers/media/platform/rockchip/rkvenc/Makefile
  create mode 100644 drivers/media/platform/rockchip/rkvenc/rkvenc-gop.c
@@ -93,6 +84,16 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  create mode 100644 drivers/media/platform/rockchip/rkvenc/rkvenc.c
  create mode 100644 drivers/media/platform/rockchip/rkvenc/rkvenc.h
 
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -22344,6 +22344,7 @@ L:	linux-media@vger.kernel.org
+ L:	linux-rockchip@lists.infradead.org
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/media/rockchip,rv1126-rkvenc.yaml
++F:	drivers/media/platform/rockchip/rkvenc/
+ 
+ ROCKCHIP RK3308 INTERNAL AUDIO CODEC
+ M:	Luca Ceresoli <luca.ceresoli@bootlin.com>
 --- a/drivers/media/platform/rockchip/Kconfig
 +++ b/drivers/media/platform/rockchip/Kconfig
 @@ -7,3 +7,4 @@ source "drivers/media/platform/rockchip/
@@ -147,16 +148,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +obj-$(CONFIG_VIDEO_ROCKCHIP_RKVENC) += rockchip-rkvenc.o
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-gop.c
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,72 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * GOP / frame-type state machine for the RKVENC v1 encoder.
-+ *
-+ * One short-term reference, low-delay IDR+P, POC type 0, no B frames.
-+ * The slot ping-pong (cur writes, last is the reference; after a good
-+ * frame last = cur; cur ^= 1) mirrors the validated lab harness exactly
-+ * so the driver produces the same coding structure the hardware was
-+ * measured against. A failed frame never commits, so rollback is free.
++ * Low-delay IDR + P structure of the RKVENC v1 encoder: one short-term
++ * reference, no B frames. A failed frame never commits, so rollback is
++ * free.
 + */
 +
 +#include "rkvenc.h"
@@ -171,7 +168,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	ctx->consecutive_errors = 0;
 +}
 +
-+/* Pictures too small for the hardware to code P frames correctly. */
++/* The hardware codes P frames of these sizes wrongly */
 +static bool rkvenc_gop_intra_only(struct rkvenc_ctx *ctx)
 +{
 +	u32 w16 = ALIGN(ctx->width, 16) / 16;
@@ -183,7 +180,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return !((w16 >= 3 && h16 >= 2) || (w16 == 1 && h16 == 1));
 +}
 +
-+/* Decide whether the next frame is an IDR. Called from device_run(). */
 +bool rkvenc_gop_is_idr(struct rkvenc_ctx *ctx)
 +{
 +	struct rkvenc_gop *g = &ctx->gop;
@@ -194,7 +190,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		return true;
 +	if (ctx->c.force_keyframe)
 +		return true;
-+	/* After a recovery with no usable reference, resync with an IDR. */
 +	if (!ctx->last_good_valid)
 +		return true;
 +	return false;
@@ -208,7 +203,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		g->idr_pic_id++;
 +		ctx->last_good = ctx->cur;
 +		ctx->last_good_valid = true;
-+		/* A new GOP starts; the next (P) frame is #1 of it. */
 +		g->frames_since_idr = 1;
 +	} else {
 +		g->frames_since_idr++;
@@ -220,9 +214,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +void rkvenc_gop_rollback(struct rkvenc_ctx *ctx)
 +{
-+	/* The failed frame did not touch the reference slot, so there is
-+	 * nothing to undo except to drop the consumed force-key-frame flag.
-+	 */
 +	ctx->c.force_keyframe = false;
 +}
 +
@@ -232,17 +223,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-h264.c
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * H.264 syntax state and parameter-set generation for the RKVENC v1
-+ * encoder. The same struct rkvenc_h264_seq feeds both the hardware
-+ * SYNT_* registers (through the engine) and the software SPS/PPS writer,
-+ * so the slice header the hardware emits and the SPS/PPS cannot disagree.
-+ *
-+ * POC type 0, one short-term reference, max_num_ref_frames 1, every intra
-+ * picture is an IDR (spec/05 2, 8.2). The parameter sets are cached at
-+ * stream configuration and copied (not regenerated) per IDR.
++ * H.264 parameter sets of the RKVENC v1 encoder. One struct
++ * rkvenc_h264_seq feeds both the slice header registers and the SPS/PPS
++ * writer, so the two cannot disagree.
 + */
 +
 +#include <linux/string.h>
@@ -276,7 +262,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +}
 +
-+/* Build the per-stream SPS/PPS values from the control snapshot. */
 +int rkvenc_h264_setup(struct rkvenc_ctx *ctx)
 +{
 +	struct rkvenc_h264_seq *seq = &ctx->h264_seq;
@@ -286,9 +271,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	seq->height = ctx->height;
 +	seq->profile_idc = rkvenc_h264_profile_idc(ctx->c.profile);
 +	seq->level_idc = rkvenc_h264_level(ctx->c.level);
-+	/* Smallest frame-num / POC ranges that exceed any reachable GOP. */
-+	seq->log2_max_frame_num_m4 = 4;	/* 2^8 = 256 */
-+	seq->log2_max_poc_lsb_m4 = 5;		/* 2^9 = 512 */
++	seq->log2_max_frame_num_m4 = 4;
++	seq->log2_max_poc_lsb_m4 = 5;
 +	seq->pic_init_qp = ctx->c.p_frame_qp;
 +	seq->chroma_qp_offset = ctx->c.chroma_qp_offset;
 +	seq->cabac = ctx->c.cabac && seq->profile_idc != 66;
@@ -303,7 +287,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return rkvenc_h264_headers_write(seq, ctx->hdr, RKVENC_HDR_MAX);
 +}
 +
-+/* Copy the cached parameter sets into a capture buffer. */
 +int rkvenc_h264_write_headers(struct rkvenc_ctx *ctx, u8 *buf, u32 size)
 +{
 +	if (ctx->hdr_len > size)
@@ -328,18 +311,18 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 @@ -0,0 +1,63 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * HEVC syntax state and parameter-set generation for the RKVENC v1
-+ * encoder. Same discipline as rkvenc-h264.c: one struct rkvenc_hevc_seq
-+ * feeds both the engine and the VPS/SPS/PPS writer. Fixed coding
-+ * structure of spec/06 1.2: Main profile, one short-term reference, POC
-+ * type 0, nal_unit_type 19 for IDR and 1 for P (the reference value;
-+ * question Q12 on type 20 is open).
++ * HEVC parameter sets of the RKVENC v1 encoder. One struct
++ * rkvenc_hevc_seq feeds both the slice header registers and the
++ * VPS/SPS/PPS writer.
 + */
 +
 +#include <linux/string.h>
 +
 +#include "rkvenc.h"
 +#include "rkvenc-nal.h"
++
++#define HEVC_NAL_TRAIL_R 1
++#define HEVC_NAL_IDR_W_RADL 19
 +
 +static const u16 rkvenc_hevc_level_idc[] = {
 +	30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186,
@@ -360,7 +343,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	seq->width = ctx->width;
 +	seq->height = ctx->height;
 +	seq->level_idc = rkvenc_hevc_level(ctx->c.level);
-+	seq->log2_max_poc_lsb_m4 = 4;	/* 2^8 = 256 */
++	seq->log2_max_poc_lsb_m4 = 4;
 +	seq->pic_init_qp = ctx->c.p_frame_qp;
 +	seq->max_merge_cand = ctx->c.hevc_max_merge ?: 2;
 +	seq->sao = ctx->c.hevc_sao;
@@ -386,18 +369,16 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			   struct rkvenc_hevc_pic *pic, bool idr)
 +{
 +	pic->seq = &ctx->hevc_seq;
-+	pic->nal_unit_type = idr ? 19 : 1;
++	pic->nal_unit_type = idr ? HEVC_NAL_IDR_W_RADL : HEVC_NAL_TRAIL_R;
 +	pic->poc_lsb = ctx->gop.frames_since_idr & 0xff;
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-nal.c
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,351 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Parameter-set writer for the vepu541 lab harness: H.264 SPS/PPS
-+ * (ITU-T H.264 7.3.2) and HEVC VPS/SPS/PPS (ITU-T H.265 7.3.2), with
-+ * the fixed coding structure the hardware assumes (spec/05 2, spec/06
-+ * 1.2, 2.2, 2.3).
++ * H.264 SPS/PPS (ITU-T H.264 7.3.2) and HEVC VPS/SPS/PPS (ITU-T H.265 7.3.2)
++ * writer for the RKVENC v1 encoder.
 + */
 +
 +#include "rkvenc-nal.h"
@@ -453,7 +434,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		bw_put(bw, 0, 1);
 +}
 +
-+/* Start code, NAL header, RBSP with emulation prevention (H.264 7.4.1). */
 +static int nal_emit(const struct nal_bw *bw, const u8 *hdr, u32 hdr_len,
 +		    u8 *out, u32 size)
 +{
@@ -469,6 +449,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	for (i = 0; i < hdr_len; i++)
 +		out[pos++] = hdr[i];
 +
++	/* Emulation prevention, H.264 7.4.1 */
 +	for (i = 0; i < len; i++) {
 +		if (pos + 2 > size)
 +			return -ENOSPC;
@@ -485,14 +466,14 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +static void h264_vui_write(struct nal_bw *bw, const struct rkvenc_h264_seq *seq)
 +{
-+	bw_put(bw, 0, 4);	/* aspect, overscan, video signal, chroma loc */
++	bw_put(bw, 0, 4);
 +	bw_put(bw, seq->timing, 1);
 +	if (seq->timing) {
 +		bw_put(bw, 1, 32);
 +		bw_put(bw, 2 * seq->fps, 32);
 +		bw_put(bw, 1, 1);
 +	}
-+	bw_put(bw, 0, 3);	/* nal hrd, vcl hrd, pic_struct */
++	bw_put(bw, 0, 3);
 +	bw_put(bw, 1, 1);	/* bitstream_restriction_flag */
 +	bw_put(bw, 1, 1);
 +	bw_ue(bw, 0);
@@ -533,8 +514,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	bw_put(bw, 0, 1);
 +	bw_ue(bw, w16 / 16 - 1);
 +	bw_ue(bw, h16 / 16 - 1);
-+	bw_put(bw, 1, 1);	/* frame_mbs_only_flag */
-+	bw_put(bw, 1, 1);	/* direct_8x8_inference_flag */
++	bw_put(bw, 1, 1);
++	bw_put(bw, 1, 1);
 +	bw_put(bw, crop, 1);
 +	if (crop) {
 +		bw_ue(bw, 0);
@@ -556,15 +537,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	bw_ue(bw, 0);
 +	bw_ue(bw, 0);
 +	bw_ue(bw, 0);
-+	bw_put(bw, 0, 3);	/* weighted_pred_flag, weighted_bipred_idc */
++	bw_put(bw, 0, 3);
 +	bw_se(bw, seq->pic_init_qp - 26);
 +	bw_se(bw, 0);
 +	bw_se(bw, seq->chroma_qp_offset);
-+	bw_put(bw, 1, 1);	/* deblocking_filter_control_present_flag */
++	bw_put(bw, 1, 1);
 +	bw_put(bw, 0, 2);
 +	if (seq->transform_8x8) {
-+		bw_put(bw, 1, 1); /* transform_8x8_mode_flag */
-+		bw_put(bw, 0, 1); /* pic_scaling_matrix_present_flag */
++		bw_put(bw, 1, 1);
++		bw_put(bw, 0, 1);
 +		bw_se(bw, seq->chroma_qp_offset);
 +	}
 +	bw_trailing(bw);
@@ -597,14 +578,14 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +static void hevc_ptl_write(struct nal_bw *bw, const struct rkvenc_hevc_seq *seq)
 +{
-+	bw_put(bw, 0, 2);		/* general_profile_space */
-+	bw_put(bw, 0, 1);		/* general_tier_flag: Main */
++	bw_put(bw, 0, 2);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, 1, 5);		/* general_profile_idc: Main */
 +	bw_put(bw, 0x60000000, 32);	/* compatible with profiles 1, 2 */
-+	bw_put(bw, 1, 1);		/* progressive_source */
-+	bw_put(bw, 0, 1);		/* interlaced_source */
-+	bw_put(bw, 0, 1);		/* non_packed_constraint */
-+	bw_put(bw, 1, 1);		/* frame_only_constraint */
++	bw_put(bw, 1, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 1, 1);
 +	bw_put(bw, 0, 32);
 +	bw_put(bw, 0, 12);
 +	bw_put(bw, seq->level_idc, 8);
@@ -664,15 +645,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	bw_ue(bw, 3);			/* max TU 32x32 */
 +	bw_ue(bw, 0);
 +	bw_ue(bw, 0);
-+	bw_put(bw, 0, 1);		/* scaling_list_enabled_flag */
-+	bw_put(bw, 0, 1);		/* amp_enabled_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, seq->sao, 1);
-+	bw_put(bw, 0, 1);		/* pcm_enabled_flag */
-+	bw_ue(bw, 0);			/* num_short_term_ref_pic_sets */
-+	bw_put(bw, 0, 1);		/* long_term_ref_pics_present_flag */
-+	bw_put(bw, 0, 1);		/* sps_temporal_mvp_enabled_flag */
++	bw_put(bw, 0, 1);
++	bw_ue(bw, 0);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, seq->strong_intra_smoothing, 1);
-+	bw_put(bw, 0, 1);		/* vui_parameters_present_flag */
++	bw_put(bw, 0, 1);
 +	bw_put(bw, 0, 1);
 +	bw_trailing(bw);
 +}
@@ -681,39 +662,39 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +{
 +	bw_ue(bw, 0);
 +	bw_ue(bw, 0);
-+	bw_put(bw, 0, 1);		/* dependent_slice_segments_enabled */
-+	bw_put(bw, 0, 1);		/* output_flag_present_flag */
-+	bw_put(bw, 0, 3);		/* num_extra_slice_header_bits */
-+	bw_put(bw, 0, 1);		/* sign_data_hiding_enabled_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 3);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, seq->cabac_init_present, 1);
 +	bw_ue(bw, 0);
 +	bw_ue(bw, 0);
 +	bw_se(bw, seq->pic_init_qp - 26);
-+	bw_put(bw, 0, 1);		/* constrained_intra_pred_flag */
-+	bw_put(bw, 0, 1);		/* transform_skip_enabled_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, 1, 1);		/* cu_qp_delta_enabled_flag */
 +	bw_ue(bw, 0);
 +	bw_se(bw, 0);
 +	bw_se(bw, 0);
-+	bw_put(bw, 0, 1);		/* slice chroma qp offsets */
-+	bw_put(bw, 0, 1);		/* weighted_pred_flag */
-+	bw_put(bw, 0, 1);		/* weighted_bipred_flag */
-+	bw_put(bw, 0, 1);		/* transquant_bypass_enabled_flag */
-+	bw_put(bw, 0, 1);		/* tiles_enabled_flag */
-+	bw_put(bw, 0, 1);		/* entropy_coding_sync_enabled_flag */
-+	bw_put(bw, 0, 1);		/* loop filter across slices */
-+	bw_put(bw, 1, 1); /* deblocking_filter_control_present_flag */
-+	bw_put(bw, 0, 1); /* deblocking_filter_override_enabled_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
++	bw_put(bw, 1, 1);
++	bw_put(bw, 0, 1);
 +	bw_put(bw, seq->deblock_disabled, 1);
 +	if (!seq->deblock_disabled) {
 +		bw_se(bw, seq->beta_offset);
 +		bw_se(bw, seq->tc_offset);
 +	}
-+	bw_put(bw, 0, 1);		/* pps_scaling_list_data_present_flag */
-+	bw_put(bw, 0, 1);		/* lists_modification_present_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
 +	bw_ue(bw, 0);
-+	bw_put(bw, 0, 1);		/* slice header extension */
-+	bw_put(bw, 0, 1);		/* pps_extension_present_flag */
++	bw_put(bw, 0, 1);
++	bw_put(bw, 0, 1);
 +	bw_trailing(bw);
 +}
 +
@@ -762,22 +743,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-rc.c
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,271 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Frame-level integer rate controller for the RKVENC v1 encoder
-+ * (design/02 section 12.3).
-+ *
-+ * The hardware row-level RC is intentionally left disabled in this series
-+ * (the engine is given f->rc == NULL), so the controller only varies the
-+ * per-picture QP; the picture itself is encoded at a constant QP. The QP
-+ * scale qs[] is shared by H.264 and HEVC (quantiser step doubles every
-+ * six QP) and is derived exactly from round(256 * 2^((q-4)/6)).
-+ *
-+ * Of the policy constants the design marks "needs approval", the C11 VBV
-+ * size and the D horizon are one GOP of bits, C6 is the usual 30 fps,
-+ * and the C12 I/P ratio clamp, the C13 QP step and the P complexity
-+ * weight are measured on RV1126 camera streams at 4K and 720p.
++ * Frame-level rate control of the RKVENC v1 encoder. The hardware row-level
++ * rate control is off, every picture is coded at one QP picked here.
 + */
 +
 +#include <linux/math.h>
@@ -788,19 +758,25 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +/* qs[q] = round(256 * 2^((q-4)/6)) in Q8, q = 0..51. */
 +#define RKVENC_QS_BASE	{ 256, 287, 323, 362, 406, 456 }
 +
-+/* Derived safe policy values (design/04 "needs approval" boxes). */
-+#define RKVENC_RC_DEFAULT_FPS	30u	/* C6: default frame rate (S_PARM) */
++#define RKVENC_RC_DEFAULT_FPS 30u
 +
-+/* C12: I/P complexity ratio cap, Q8; static scenes measured up to 37 */
++/* I/P complexity ratio cap, Q8; static scenes reach 37 */
 +#define RKVENC_RC_W_CLAMP (64u * 256)
-+/* C13: max P QP change per frame; a larger step makes the P QP flip */
++/* A larger step makes the P QP alternate between two values */
 +#define RKVENC_RC_QP_STEP 1
-+/* Weight of a new P frame in the P complexity, Q8; measured */
++/* Q8 weight of the newest P frame in the P complexity */
 +#define RKVENC_RC_X_WEIGHT 32
 +
-+/* I-frame QP below the P-frame QP, Rockchip MPP's qp_delta_ip defaults */
++/* I frame QP offset below the mean P frame QP */
 +#define RKVENC_RC_QP_DELTA_IP_HEVC 4
 +#define RKVENC_RC_QP_DELTA_IP_H264 2
++
++/* qs[] doubles every 6 QP, so the retry halves the expected frame size */
++#define RKVENC_RC_OFLW_QP_STEP 6
++
++/* Share of the capture buffer an I frame is planned to fill at most */
++#define RKVENC_RC_I_FIT_NUM 3
++#define RKVENC_RC_I_FIT_DEN 4
 +
 +static u32 rkvenc_qs[RKVENC_QP_MAX + 1];
 +
@@ -824,7 +800,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +}
 +
-+/* C11: the bucket holds Bs = T_avg * GOP length (one GOP of bits). */
 +static u32 rkvenc_rc_capacity(struct rkvenc_ctx *ctx)
 +{
 +	if (ctx->c.vbv_size)
@@ -832,10 +807,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return ctx->rc_tavg * max_t(u32, ctx->c.gop_size, 1);
 +}
 +
-+/*
-+ * The plan budgets the I frame of a GOP, so the bucket is only on plan
-+ * at a GOP boundary: its deviation there is spread over the next GOP.
-+ */
++/* The plan budgets the I frame, so the bucket is on plan at GOP starts */
 +static u64 rkvenc_rc_correct(struct rkvenc_ctx *ctx, u64 t_t, u32 n)
 +{
 +	s64 c = div_s64(ctx->rc_buf_gop, n);
@@ -847,11 +819,28 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return t_t - (u64)c;
 +}
 +
-+/* X_t = S * qs[q_avg] / 256. */
++static u32 rkvenc_rc_x(u64 s, u32 qp)
++{
++	u64 x = div_u64(s * rkvenc_qs[min(qp, RKVENC_QP_MAX)], 256);
++
++	return min_t(u64, x, U32_MAX);
++}
++
++static int rkvenc_rc_qp_for(u32 x, u64 bits)
++{
++	u64 target = div64_u64((u64)x * 256, max_t(u64, bits, 1));
++	int q;
++
++	for (q = 0; q < RKVENC_QP_MAX; q++)
++		if (rkvenc_qs[q] >= target)
++			break;
++	return q;
++}
++
 +static u32 rkvenc_rc_complexity(struct rkvenc_ctx *ctx, unsigned int t, u64 s,
 +				u32 qp_avg)
 +{
-+	u32 x = (u32)div_u64(s * rkvenc_qs[min(qp_avg, RKVENC_QP_MAX)], 256);
++	u32 x = rkvenc_rc_x(s, qp_avg);
 +
 +	/* a P frame below the skip threshold alone would swing the model */
 +	if (!t || ctx->rc_first[1])
@@ -861,7 +850,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			    256);
 +}
 +
-+/* Rounded mean QP of the P frames since the last I frame; resets it. */
 +static int rkvenc_rc_p_qp_mean(struct rkvenc_ctx *ctx)
 +{
 +	int q = ctx->rc_qp[1];
@@ -892,56 +880,25 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	ctx->rc_qp[1] = ctx->c.p_frame_qp;
 +	ctx->rc_first[0] = true;
 +	ctx->rc_first[1] = true;
++	ctx->rc_floor[0] = 0;
++	ctx->rc_floor[1] = 0;
 +}
 +
-+/*
-+ * Pick the QP for the next frame of type t (0 = I, 1 = P). Called from
-+ * device_run(); the chosen value is written to *qp.
-+ */
-+void rkvenc_rc_pick(struct rkvenc_ctx *ctx, u8 *qp, u8 frame_type)
++static int rkvenc_rc_model_qp(struct rkvenc_ctx *ctx, unsigned int t)
 +{
-+	unsigned int t = frame_type ? 1 : 0;
++	s32 prev = ctx->rc_qp[t];
 +	u8 lo = ctx->c.min_qp;
 +	u8 hi = ctx->c.max_qp;
-+	s32 prev = ctx->rc_qp[t];
-+	u32 target;
 +	int q;
 +
-+	if (!ctx->rc_active) {
-+		*qp = frame_type ? ctx->c.p_frame_qp : ctx->c.i_frame_qp;
-+		return;
-+	}
-+
-+	/* First frame of a type: no model yet, use the control QP. */
-+	if (ctx->rc_first[t]) {
-+		*qp = frame_type ? ctx->c.p_frame_qp : ctx->c.i_frame_qp;
-+		return;
-+	}
-+
-+	if (!t)
-+		ctx->rc_buf_gop = ctx->rc_buf;
-+
-+	/* An I frame coarser than the P frames before it shows as a pulse. */
++	/* An I frame coarser than the P frames of the GOP shows as a pulse */
 +	if (!t && !ctx->rc_first[1]) {
-+		/* the GOP mean: the last P QP alone makes I sizes swing */
 +		q = rkvenc_rc_p_qp_mean(ctx);
 +		if (ctx->codec == RKVENC_CODEC_HEVC)
-+			q -= RKVENC_RC_QP_DELTA_IP_HEVC;
-+		else
-+			q -= RKVENC_RC_QP_DELTA_IP_H264;
-+		q = clamp_t(int, q, lo, hi);
-+		ctx->rc_qp[0] = (s8)q;
-+		*qp = q;
-+		return;
++			return q - RKVENC_RC_QP_DELTA_IP_HEVC;
++		return q - RKVENC_RC_QP_DELTA_IP_H264;
 +	}
 +
-+	/*
-+	 * T_I/T_P keep the GOP average at T_avg; the buffer correction
-+	 * over a GOP pulls the rate back toward target. qs_target is
-+	 * the quantiser step that, at the measured complexity, would
-+	 * have produced T bits; the smallest QP whose qs[] reaches it
-+	 * wins.
-+	 */
 +	if (ctx->rc_x[0] && ctx->rc_x[1]) {
 +		u64 w = div_u64((u64)ctx->rc_x[0] * 256,
 +				ctx->rc_x[1] ?: 1);
@@ -952,45 +909,72 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		t_p = div64_u64((u64)ctx->rc_tavg * n * 256,
 +				w + 256 * (n - 1));
 +		t_t = t ? t_p : t_p * w / 256;
-+		/* Buffer correction: spend down an excess, save a deficit. */
 +		t_t = rkvenc_rc_correct(ctx, t_t, n);
 +
-+		target = (u32)div_u64((u64)ctx->rc_x[t] * 256, t_t);
-+
-+		for (q = 0; q <= RKVENC_QP_MAX; q++)
-+			if (rkvenc_qs[q] >= target)
-+				break;
-+		if (q > RKVENC_QP_MAX)
-+			q = RKVENC_QP_MAX;
++		q = rkvenc_rc_qp_for(ctx->rc_x[t], t_t);
 +	} else {
 +		q = prev;
 +	}
 +
 +	q = clamp_t(int, q, lo, hi);
-+	/* C13: limit the per-type QP swing to avoid oscillation. */
 +	if (q > prev + RKVENC_RC_QP_STEP)
 +		q = prev + RKVENC_RC_QP_STEP;
 +	if (q < prev - RKVENC_RC_QP_STEP)
 +		q = prev - RKVENC_RC_QP_STEP;
-+	q = clamp_t(int, q, lo, hi);
-+
-+	ctx->rc_qp[t] = (s8)q;
-+	if (t) {
-+		ctx->rc_p_qp_sum += q;
-+		ctx->rc_p_qp_cnt++;
-+	}
-+	*qp = q;
++	return q;
 +}
 +
-+/*
-+ * Update the controller after a completed frame of type t produced
-+ * bytes = hdr + ST_BSL bits of output at average QP qp_avg.
-+ */
++/* The I model is one GOP old, the margin covers the scene change since */
++static int rkvenc_rc_i_fit_qp(struct rkvenc_ctx *ctx, u32 cap_bytes)
++{
++	u64 bits = (u64)cap_bytes * 8;
++
++	if (!ctx->rc_x[0])
++		return 0;
++	bits = div_u64(bits * RKVENC_RC_I_FIT_NUM, RKVENC_RC_I_FIT_DEN);
++	return rkvenc_rc_qp_for(ctx->rc_x[0], bits);
++}
++
++static int rkvenc_rc_first_qp(struct rkvenc_ctx *ctx, unsigned int t)
++{
++	if (!t)
++		return ctx->c.i_frame_qp;
++	if (ctx->rc_first[0])
++		return ctx->c.p_frame_qp;
++	/* An I frame raised above its control QP found a harder scene */
++	return ctx->c.p_frame_qp + max(ctx->rc_qp[0] - ctx->c.i_frame_qp, 0);
++}
++
++void rkvenc_rc_pick(struct rkvenc_ctx *ctx, u8 *qp, u8 frame_type,
++		    u32 cap_bytes)
++{
++	unsigned int t = frame_type ? 1 : 0;
++	int q;
++
++	if (!ctx->rc_active) {
++		*qp = frame_type ? ctx->c.p_frame_qp : ctx->c.i_frame_qp;
++		return;
++	}
++
++	if (ctx->rc_first[t]) {
++		q = rkvenc_rc_first_qp(ctx, t);
++	} else {
++		if (!t)
++			ctx->rc_buf_gop = ctx->rc_buf;
++		q = rkvenc_rc_model_qp(ctx, t);
++	}
++
++	if (!t)
++		q = max(q, rkvenc_rc_i_fit_qp(ctx, cap_bytes));
++	q = max_t(int, q, ctx->rc_floor[t]);
++	*qp = clamp_t(int, q, ctx->c.min_qp, ctx->c.max_qp);
++}
++
 +void rkvenc_rc_update(struct rkvenc_ctx *ctx, u32 bytes, u32 qp_avg,
 +		     u8 frame_type)
 +{
 +	unsigned int t = frame_type ? 1 : 0;
-+	u64 s = (u64)bytes * 8;		/* frame size in bits */
++	u64 s = (u64)bytes * 8;
 +	s64 cap = max_t(u64, rkvenc_rc_capacity(ctx), 1);
 +
 +	if (!ctx->rc_active)
@@ -998,39 +982,46 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	ctx->rc_x[t] = rkvenc_rc_complexity(ctx, t, s, qp_avg);
 +
-+	/* Leaky bucket: f += S - T_avg, clamped to [-Bs, Bs]. */
 +	ctx->rc_buf += (s32)s - (s32)ctx->rc_tavg;
 +	ctx->rc_buf = clamp_t(s64, ctx->rc_buf, -cap, cap);
 +
++	/* Only delivered frames: a retried pick would drag the P mean down */
++	ctx->rc_qp[t] = ctx->cur_qp;
++	if (t) {
++		ctx->rc_p_qp_sum += ctx->cur_qp;
++		ctx->rc_p_qp_cnt++;
++	}
++
 +	ctx->rc_first[t] = false;
++	ctx->rc_floor[t] = 0;
 +}
 +
 +/*
-+ * A frame of type t overflowed its capture buffer of bytes at the picked
-+ * QP. The retry restarts from the control QP; the step limit alone would
-+ * need frames that the overflow keeps dropping.
++ * The capture size at the overflowing QP is a lower bound of the frame,
++ * which is discarded and so not charged to the bucket.
 + */
-+void rkvenc_rc_overflow(struct rkvenc_ctx *ctx, u32 bytes, u8 frame_type)
++bool rkvenc_rc_overflow(struct rkvenc_ctx *ctx, u32 bytes, u8 frame_type)
 +{
-+	s8 start = frame_type ? ctx->c.p_frame_qp : ctx->c.i_frame_qp;
 +	unsigned int t = frame_type ? 1 : 0;
++	int floor;
++	u32 x;
 +
-+	rkvenc_rc_update(ctx, bytes, ctx->cur_qp, frame_type);
-+	if (ctx->rc_qp[t] < start)
-+		ctx->rc_qp[t] = start;
++	if (!ctx->rc_active || ctx->cur_qp >= ctx->c.max_qp)
++		return false;
++
++	x = rkvenc_rc_x((u64)bytes * 8, ctx->cur_qp);
++	ctx->rc_x[t] = max(ctx->rc_x[t], x);
++	floor = ctx->cur_qp + RKVENC_RC_OFLW_QP_STEP;
++	ctx->rc_floor[t] = min_t(int, floor, ctx->c.max_qp);
++	return true;
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-ref.c
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,114 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Reconstruction / reference slot pool for the RKVENC v1 encoder.
-+ *
-+ * Two slots alternate in the single short-term reference (spec/05 8.4,
-+ * spec/06 3.10): a failed frame never touches a reference slot, so
-+ * rollback is free. The buffers are sized by the validated formulas in
-+ * rkvenc_vepu541_slot_sizes() and allocated as separate DMA regions so an
-+ * overrun of one cannot silently corrupt another.
++ * Reconstruction and reference buffers of the RKVENC v1 encoder: two slots
++ * alternate as the single short-term reference.
 + */
 +
 +#include <linux/dma-mapping.h>
@@ -1038,7 +1029,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +#include "rkvenc.h"
 +
-+/* Index into slot_cpu[][4] / the per-slot allocation order. */
 +enum {
 +	RKVENC_BUF_HDR = 0,
 +	RKVENC_BUF_BODY,
@@ -1049,8 +1039,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +static void rkvenc_ref_free_slot(struct rkvenc_ctx *ctx, unsigned int i)
 +{
 +	struct device *dev = ctx->dev->dev;
-+	size_t sizes[4];
-+	u32 handles[4];
++	size_t sizes[RKVENC_SLOT_BUFS];
++	u32 handles[RKVENC_SLOT_BUFS];
 +	unsigned int b;
 +
 +	sizes[RKVENC_BUF_HDR] = ctx->slot_sz.rfp_hdr;
@@ -1062,7 +1052,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	handles[RKVENC_BUF_DSP] = ctx->slot[i].dsp;
 +	handles[RKVENC_BUF_CMV] = ctx->slot[i].cmv;
 +
-+	for (b = 0; b < 4; b++) {
++	for (b = 0; b < RKVENC_SLOT_BUFS; b++) {
 +		if (ctx->slot_cpu[i][b])
 +			dma_free_attrs(dev, sizes[b], ctx->slot_cpu[i][b],
 +				       handles[b], DMA_ATTR_NO_KERNEL_MAPPING);
@@ -1086,7 +1076,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	rkvenc_vepu541_slot_sizes(ctx->codec, ctx->width, ctx->height, sz);
 +
 +	for (i = 0; i < RKVENC_SLOTS; i++) {
-+		/* Reconstruction header. Body follows it with a 4 KiB step. */
 +		cpu = dma_alloc_attrs(dev, sz->rfp_hdr, &dma, GFP_KERNEL,
 +				      DMA_ATTR_NO_KERNEL_MAPPING);
 +		if (!cpu)
@@ -1145,24 +1134,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
-@@ -0,0 +1,1150 @@
+@@ -0,0 +1,1076 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * V4L2 stateful mem-to-mem front end for the Rockchip RKVENC v1 encoder.
-+ *
-+ * This file is the thin V4L2 (and only V4L2) layer: it exposes the OUTPUT
-+ * (raw) and CAPTURE (coded) queues, the standard encoder controls, the
-+ * format/sizing negotiation and the m2m job hook that hands a fully formed
-+ * struct rkvenc_frame to the codec-neutral engine. All coding-structure
-+ * knowledge (GOP, reference picture management, rate control, parameter
-+ * sets) lives in the engine and is driven here through rkvenc_*.c.
-+ *
-+ * Coding structure (see design/02-architecture.md): low-delay IDR+P, one
-+ * short-term reference, POC type 0, no B frames. The parameter sets for a
-+ * stream are generated once and copied (never regenerated differently)
-+ * into every IDR; in SEPARATE_HEADER_MODE they are emitted as the first
-+ * CAPTURE buffer, in JOINED_WITH_1ST_FRAME they are prepended to the first
-+ * IDR's coded slice data.
++ * V4L2 stateful encoder front end of the Rockchip RKVENC v1 encoder.
 + */
 +
 +#include <linux/dma-mapping.h>
@@ -1181,22 +1156,16 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return container_of(priv, struct rkvenc_ctx, fh);
 +}
 +
-+/* ----------------------------------------------------------------------- */
-+/* Format tables                                                            */
-+/* ----------------------------------------------------------------------- */
-+
 +struct rkvenc_fmt {
 +	u32 fourcc;
 +	u8 num_planes;
 +};
 +
-+/* OUTPUT (raw) formats: the engine only understands NV12. */
 +static const struct rkvenc_fmt rkvenc_output_fmts[] = {
 +	{ V4L2_PIX_FMT_NV12, 1 },
 +	{ V4L2_PIX_FMT_NV12M, 2 },
 +};
 +
-+/* CAPTURE (coded) formats. */
 +static const struct rkvenc_fmt rkvenc_capture_fmts[] = {
 +	{ V4L2_PIX_FMT_H264, 1 },
 +	{ V4L2_PIX_FMT_HEVC, 1 },
@@ -1218,10 +1187,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return fourcc == V4L2_PIX_FMT_H264;
 +}
 +
-+/* ----------------------------------------------------------------------- */
-+/* Control snapshot helpers                                                 */
-+/* ----------------------------------------------------------------------- */
-+
 +static u32 rkvenc_ctrl_val(struct rkvenc_ctx *ctx, u32 id)
 +{
 +	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl, id);
@@ -1231,12 +1196,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return ctrl->cur.val;
 +}
 +
-+/*
-+ * Read the live control values into the per-stream snapshot ctx->c and
-+ * derive rc_active. Called from device_run() (every frame) so runtime
-+ * control changes (QP limits, GOP size, level, ...) take effect on the
-+ * next frame.
-+ */
++/* Runs for every frame, so that control changes apply to the next one */
 +static void rkvenc_apply_ctrls(struct rkvenc_ctx *ctx)
 +{
 +	struct rkvenc_ctrls *c = &ctx->c;
@@ -1279,7 +1239,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			rkvenc_ctrl_val(ctx, V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP);
 +		c->p_frame_qp =
 +			rkvenc_ctrl_val(ctx, V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP);
-+		/* Either GOP_SIZE or I_PERIOD may drive IDR cadence. */
 +		if (rkvenc_ctrl_val(ctx, V4L2_CID_MPEG_VIDEO_H264_I_PERIOD) >
 +		    c->gop_size)
 +			c->gop_size =
@@ -1304,8 +1263,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		c->hevc_max_merge =
 +			rkvenc_ctrl_val(ctx,
 +				V4L2_CID_MPEG_VIDEO_HEVC_MAX_NUM_MERGE_MV_MINUS1);
-+		/* No HEVC_SAO control in this uAPI revision; SAO tracks the
-+		 * loop-filter mode (a disabled loop filter implies no SAO). */
++		/* There is no SAO control, SAO follows the loop filter mode */
 +		c->hevc_sao =
 +			c->lf_mode != V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_DISABLED;
 +		c->hevc_strong_intra =
@@ -1314,9 +1272,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		c->hevc_tmv =
 +			rkvenc_ctrl_val(ctx,
 +				V4L2_CID_MPEG_VIDEO_HEVC_TMV_PREDICTION);
-+		/* HEVC bitstreams are always CABAC; no cabac_init control. */
 +		c->hevc_cabac_init = 0;
-+		/* Either GOP_SIZE or REFRESH_PERIOD may drive IDR cadence. */
 +		if (rkvenc_ctrl_val(ctx, V4L2_CID_MPEG_VIDEO_HEVC_REFRESH_PERIOD) >
 +		    c->gop_size)
 +			c->gop_size =
@@ -1328,7 +1284,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	ctx->rc_active = c->frame_rc_enable;
 +}
 +
-+/* Generate (or refresh) the parameter sets cached in ctx->hdr/hdr_len. */
 +static void rkvenc_refresh_header(struct rkvenc_ctx *ctx)
 +{
 +	rkvenc_apply_ctrls(ctx);
@@ -1363,17 +1318,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +}
 +
-+/* ----------------------------------------------------------------------- */
-+/* Sizing                                                                   */
-+/* ----------------------------------------------------------------------- */
-+
 +static u32 rkvenc_output_plane_size(struct rkvenc_ctx *ctx, unsigned int plane)
 +{
 +	u32 bpl = ctx->bytesperline;
 +	u32 h = ctx->height;
 +
-+	/* NV12: luma + interleaved chroma share the buffer; the chroma
-+	 * starts at bpl * h. NV12M: two distinct planes. */
 +	if (ctx->src_num_planes == 1)
 +		return bpl * h * 3 / 2;
 +	return plane == 0 ? bpl * h : bpl * h / 2;
@@ -1390,10 +1339,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +	return ctx->width * ctx->height / 2 + RKVENC_HDR_MAX;
 +}
-+
-+/* ----------------------------------------------------------------------- */
-+/* vb2 queue callbacks                                                      */
-+/* ----------------------------------------------------------------------- */
 +
 +static int rkvenc_queue_setup(struct vb2_queue *vq, unsigned int *num_buffers,
 +			      unsigned int *num_planes, unsigned int sizes[],
@@ -1451,7 +1396,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 +
 +	if (V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type)) {
-+		/* Drain: mark the last queued capture buffer with LAST. */
 +		if (vb2_is_streaming(vb->vb2_queue) &&
 +		    v4l2_m2m_dst_buf_is_last(ctx->m2m_ctx)) {
 +			vb2_set_plane_payload(vb, 0, 0);
@@ -1460,8 +1404,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			return;
 +		}
 +
-+		/* SEPARATE header: emit the cached parameter sets as the
-+		 * first CAPTURE buffer, without consuming a source frame. */
++		/* The parameter sets take a CAPTURE buffer of their own */
 +		if (ctx->header_pending &&
 +		    ctx->c.header_mode ==
 +			V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) {
@@ -1512,13 +1455,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	if (V4L2_TYPE_IS_OUTPUT(q->type))
 +		return 0;
 +
-+	/* Both formats must be set before the capture queue streams on. */
 +	if (!ctx->coded_fourcc || !ctx->src_fourcc) {
 +		rkvenc_return_dst_bufs(ctx);
 +		return -EINVAL;
 +	}
 +
-+	/* H.264 pictures up to two macroblocks wide and two rows high hang. */
++	/* Hardware bug: H.264 at most 2 MBs wide and over 1 MB high hangs */
 +	if (ctx->codec == RKVENC_CODEC_H264 && ALIGN(ctx->width, 16) <= 32 &&
 +	    ALIGN(ctx->height, 16) > 16) {
 +		rkvenc_return_dst_bufs(ctx);
@@ -1567,10 +1509,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	.stop_streaming = rkvenc_stop_streaming,
 +};
 +
-+/* ----------------------------------------------------------------------- */
-+/* m2m job hook                                                             */
-+/* ----------------------------------------------------------------------- */
-+
 +static void rkvenc_device_run(void *priv)
 +{
 +	struct rkvenc_ctx *ctx = priv;
@@ -1593,24 +1531,17 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	idr = rkvenc_gop_is_idr(ctx);
 +
-+	/*
-+	 * The IDR frame is frame #0 of its GOP, so the per-picture
-+	 * numbering (frame_num / poc_lsb) must start from zero. Reset the
-+	 * counter here, before build_pic() reads it (design/02 12.2).
-+	 */
 +	if (idr)
 +		ctx->gop.frames_since_idr = 0;
 +
 +	rkvenc_apply_ctrls(ctx);
-+	rkvenc_rc_pick(ctx, &qp, idr ? 0 : 1);
++	rkvenc_rc_pick(ctx, &qp, idr ? 0 : 1, vb2_plane_size(&dst->vb2_buf, 0));
 +	ctx->cur_qp = qp;
 +	ctx->cur_intra = idr;
 +
 +	if (idr)
 +		rkvenc_refresh_header(ctx);
 +
-+	/* JOINED_WITH_1ST_FRAME: prepend the parameter sets to the first
-+	 * (or, with PREPEND_SPSPPS_TO_IDR, every requested) IDR. */
 +	if (ctx->c.header_mode ==
 +		V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME &&
 +	    idr && (!ctx->joined_header_done || ctx->c.prepend_spspps)) {
@@ -1649,15 +1580,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	f.bs.size = vb2_plane_size(&dst->vb2_buf, 0);
 +	f.bs.offset = hdr_len;
 +
-+	/* Slot ping-pong (design/02 12.2): write to cur, reference last
-+	 * (or cur for an IDR); gop_commit flips them after a good frame. */
 +	f.recon = ctx->slot[ctx->cur];
 +	f.ref = idr ? ctx->slot[ctx->cur] : ctx->slot[ctx->last];
 +
 +	f.qp = qp;
 +	f.qp_min = ctx->c.min_qp;
 +	f.qp_max = ctx->c.max_qp;
-+	/* Hardware row-level RC is left disabled in this series. */
 +	f.rc = NULL;
 +	f.wdg_vs_load = 0;
 +
@@ -1681,19 +1609,22 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	dev->job_running = false;
 +	dev->job_ctx = NULL;
 +	if (src && dst)
-+		v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->m2m_ctx,
-+						 VB2_BUF_STATE_ERROR);
++		rkvenc_job_fail(dev, ctx, 0);
 +	else
 +		v4l2_m2m_job_finish(dev->m2m_dev, ctx->m2m_ctx);
 +}
 +
++static int rkvenc_job_ready(void *priv)
++{
++	struct rkvenc_ctx *ctx = priv;
++
++	return ctx->consecutive_errors < RKVENC_MAX_CONSEC_ERRORS;
++}
++
 +const struct v4l2_m2m_ops rkvenc_m2m_ops = {
 +	.device_run = rkvenc_device_run,
++	.job_ready = rkvenc_job_ready,
 +};
-+
-+/* ----------------------------------------------------------------------- */
-+/* Controls                                                                 */
-+/* ----------------------------------------------------------------------- */
 +
 +static int rkvenc_s_ctrl(struct v4l2_ctrl *ctrl)
 +{
@@ -1705,8 +1636,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		rkvenc_gop_force_keyframe(ctx);
 +		break;
 +	case V4L2_CID_MPEG_VIDEO_HEADER_MODE:
-+		/* Switching to SEPARATE_HEADER_MODE re-emits the parameter sets
-+		 * on the next stream; JOINED stays valid for the running one. */
 +		if (ctrl->val == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)
 +			ctx->header_pending = true;
 +		break;
@@ -1726,7 +1655,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	v4l2_ctrl_handler_init(hdl, 48);
 +
-+	/* Bitrate / rate control. Only CBR is wired to the engine. */
 +	v4l2_ctrl_new_std_menu(hdl, &rkvenc_ctrl_ops,
 +			       V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
 +			       V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
@@ -1739,7 +1667,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops, V4L2_CID_MPEG_VIDEO_VBV_SIZE,
 +			  0, 1 << 24, 1, 0);
 +
-+	/* GOP / key frames. */
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops, V4L2_CID_MPEG_VIDEO_GOP_SIZE,
 +			  0, 300, 1, 30);
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops,
@@ -1754,7 +1681,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops,
 +			  V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
 +
-+	/* Header placement. */
 +	v4l2_ctrl_new_std_menu(hdl, &rkvenc_ctrl_ops,
 +			       V4L2_CID_MPEG_VIDEO_HEADER_MODE,
 +			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,
@@ -1764,7 +1690,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			  V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR,
 +			  0, 1, 1, 0);
 +
-+	/* H.264 specific. */
 +	v4l2_ctrl_new_std_menu(hdl, &rkvenc_ctrl_ops,
 +			       V4L2_CID_MPEG_VIDEO_H264_PROFILE,
 +			       V4L2_MPEG_VIDEO_H264_PROFILE_HIGH,
@@ -1798,7 +1723,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			  V4L2_CID_MPEG_VIDEO_H264_CHROMA_QP_INDEX_OFFSET,
 +			  -12, 12, 1, 0);
 +
-+	/* HEVC specific. */
 +	v4l2_ctrl_new_std_menu(hdl, &rkvenc_ctrl_ops,
 +			       V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
 +			       V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN, 0,
@@ -1833,8 +1757,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			  V4L2_CID_MPEG_VIDEO_HEVC_MAX_NUM_MERGE_MV_MINUS1,
 +			  0, 4, 1, 2);
 +
-+	/* QP controls (per codec; the driver applies only the one matching
-+	 * the active coded format). */
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops, V4L2_CID_MPEG_VIDEO_H264_MIN_QP,
 +			  1, 51, 1, 1);
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops, V4L2_CID_MPEG_VIDEO_H264_MAX_QP,
@@ -1852,7 +1774,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops,
 +			  V4L2_CID_MPEG_VIDEO_HEVC_P_FRAME_QP, 1, 51, 1, 28);
 +
-+	/* Read-only average QP (updated by the IRQ thread). */
 +	v4l2_ctrl_new_std(hdl, &rkvenc_ctrl_ops,
 +			  V4L2_CID_MPEG_VIDEO_AVERAGE_QP, 0, 51, 1, 0);
 +
@@ -1861,8 +1782,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	v4l2_ctrl_handler_setup(hdl);
 +
-+	/* With SEPARATE the first CAPTURE buffer carries the parameter
-+	 * sets. */
 +	ctx->header_pending =
 +		rkvenc_ctrl_val(ctx, V4L2_CID_MPEG_VIDEO_HEADER_MODE) ==
 +		V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE;
@@ -1870,10 +1789,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	ctx->fh.ctrl_handler = hdl;
 +	return 0;
 +}
-+
-+/* ----------------------------------------------------------------------- */
-+/* Format negotiation                                                       */
-+/* ----------------------------------------------------------------------- */
 +
 +static int rkvenc_querycap(struct file *file, void *priv,
 +			   struct v4l2_capability *cap)
@@ -2296,14 +2211,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	video_unregister_device(&dev->vdev);
 +	media_device_cleanup(&dev->mdev);
 +}
-\ No newline at end of file
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,206 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * vepu541 register image builder, H.264 view (spec/05, spec/03 4,
-+ * spec/04 2.8 default scene).
++ * RKVENC v1 register image builder, H.264 part.
 + */
 +
 +#include "rkvenc-vepu541.h"
@@ -2316,7 +2229,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define H264_SLICE_P		0
 +#define H264_SLICE_I		2
 +
-+/* Coarse-ME RAM height by MB-aligned width, vepu541 (spec/05 6.1). */
++/* Coarse-ME RAM height by MB-aligned width */
 +static const u16 h264_rama_h_width[] = {
 +	3584, 3136, 2816, 2560, 2368, 2176, 2048, 1856, 1792,
 +};
@@ -2436,7 +2349,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	rkvenc_img_l2(img, RKVENC_L2_IPRD_WGTY16, rkvenc_bytes(48, 60, 40, 48));
 +	rkvenc_img_l2(img, RKVENC_L2_IPRD_WGTC8, rkvenc_bytes(36, 42, 28, 32));
 +
-+	/* Rounding offsets in 1/2048 units (spec/11 10.7). */
++	/* Rounding offsets in 1/2048 units */
 +	rkvenc_img_l2(img, RKVENC_L2_QNT_BIAS,
 +		      FIELD_PREP(RKVENC_L2_QNT_BIAS_I, f->intra ? 683 : 583) |
 +		      FIELD_PREP(RKVENC_L2_QNT_BIAS_P, 171));
@@ -2509,11 +2422,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-hevc.c
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,182 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * vepu541 register image builder, HEVC view (spec/06, spec/03b,
-+ * spec/04 2.8 default scene).
++ * RKVENC v1 register image builder, HEVC part.
 + */
 +
 +#include "rkvenc-vepu541.h"
@@ -2598,7 +2510,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		sli0 |= RKVENC_HEVC_SLI0_SAO_LUMA | RKVENC_HEVC_SLI0_SAO_CHRM;
 +	rkvenc_img_l1(img, RKVENC_SYNT_SLI0, sli0);
 +
-+	/* pic_qp quantises, sli_qp is the header QP: keep them equal (spec/11 10.3). */
++	/* The header QP must match the QP the picture is quantised with */
 +	sli1 = FIELD_PREP(RKVENC_HEVC_SLI1_SLI_QP, f->qp) |
 +	       FIELD_PREP(RKVENC_HEVC_SLI1_MAX_MRG_CND, seq->max_merge_cand) |
 +	       RKVENC_HEVC_SLI1_COL_FRM_L0;
@@ -2634,7 +2546,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	rkvenc_img_l2_u8(img, RKVENC_L2_HEVC_INTRA_WGT16(0),
 +			 rkvenc_hevc_intra_wgt16, 7);
 +
-+	/* Rounding offsets in 1/512 units, bits [8:0] used (spec/11 10.7). */
++	/* Rounding offsets in 1/512 units */
 +	rkvenc_img_l2(img, RKVENC_L2_QNT_BIAS,
 +		      FIELD_PREP(RKVENC_L2_QNT_BIAS_I, 171) |
 +		      FIELD_PREP(RKVENC_L2_QNT_BIAS_P, 85));
@@ -2695,7 +2607,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,283 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef RKVENC_VEPU541_REGS_H
 +#define RKVENC_VEPU541_REGS_H
@@ -2934,7 +2846,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define RKVENC_L2CFG_WDATA			0x3f4
 +#define RKVENC_L2CFG_RDATA			0x3f8
 +
-+/* L2 space of vepu541: words 0x004..0x30c (spec/11 2.3). */
 +#define RKVENC_L2_FIRST				0x004
 +#define RKVENC_L2_H264_LAST			0x30c
 +#define RKVENC_L2_HEVC_LAST			0x300
@@ -2982,13 +2893,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-tables.c
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,256 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Tuning tables of the vepu541 encoder (spec/04). Where the spec gives a
-+ * closed form that reproduces a table exactly, the entries are computed
-+ * from it once at module load, with integer fixed-point arithmetic. The
-+ * tables are read-only afterwards, so the encoding path only copies them.
++ * Tuning tables of the RKVENC v1 encoder. Tables with a closed form are
++ * computed once at module load in integer fixed-point arithmetic.
 + */
 +
 +#include <linux/build_bug.h>
@@ -3007,30 +2916,21 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define RKVENC_SIXTHS_PER_OCTAVE 6
 +#define RKVENC_SIXTHS_PER_STEP 2
 +
-+/* T01: weight k = floor(16 * 2^(k / 3)); 16 is the neutral weight */
++/* H.264 weight k = floor(16 * 2^(k / 3)); 16 is the neutral weight */
 +#define RKVENC_H264_KLUT_NEUTRAL 16
 +
-+/* T03: entry j = floor(3.6 * 2^((j + 5) / 3)), the factor as 18 / 5 */
++/* H.264 lambda j = floor(3.6 * 2^((j + 5) / 3)), the factor as 18 / 5 */
 +#define RKVENC_H264_LAMBDA_FACTOR_NUM 18
 +#define RKVENC_H264_LAMBDA_FACTOR_DEN 5
 +#define RKVENC_H264_LAMBDA_J_OFFSET 5
 +
-+/*
-+ * T04, T05: HM lambda 0.57 * 2^((q - 12) / 3) as unsigned fixed point with
-+ * 11 fraction bits. The factor is given in percent, the QP reference is the
-+ * QP at which the lambda equals the factor.
-+ */
++/* HEVC lambda 0.57 * 2^((q - 12) / 3), 11 fraction bits */
 +#define RKVENC_HEVC_LAMBDA_PCT 57
 +#define RKVENC_HEVC_LAMBDA_QP_REF 12
 +#define RKVENC_HEVC_LAMBDA_FRAC 11
 +#define RKVENC_PERCENT 100
 +
-+/*
-+ * T02, T06: weight i = S[i mod 3] * 2^(i div 3), with the first octave of
-+ * the chroma cost weights S0..S2 (128 = 2^7, then about 2^(7 + 1/3) and
-+ * 2^(7 + 2/3)) and of the lambda B S0..S2. T02 saturates at the 18 bits of
-+ * a table entry.
-+ */
++/* HEVC weight i = S[i mod 3] * 2^(i div 3), S about 2^(7 + n / 3) */
 +#define RKVENC_HEVC_KLUT_S0 128
 +#define RKVENC_HEVC_KLUT_S1 161
 +#define RKVENC_HEVC_KLUT_S2 204
@@ -3039,13 +2939,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define RKVENC_HEVC_LAMBDA_B_S2 176
 +#define RKVENC_KLUT_ENTRY_BITS 18
 +
-+/*
-+ * Packing of the KLUT weights (spec/04 section 2.1): three weights per
-+ * word pair. The middle weight is split, its low part in the bits above
-+ * RKVENC_KLUT_SPLIT_EVEN_SHIFT of the even word and its high part in the low
-+ * bits of the odd word, which carries the third weight above
-+ * RKVENC_KLUT_LAST_ODD_SHIFT.
-+ */
++/* Three KLUT weights per word pair, the middle one split across both */
 +#define RKVENC_KLUT_PAIRS (RKVENC_KLUT_WORDS / 2)
 +#define RKVENC_KLUT_EVEN_WORD(n) (2 * (n))
 +#define RKVENC_KLUT_ODD_WORD(n) (2 * (n) + 1)
@@ -3178,11 +3072,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	}
 +}
 +
-+/*
-+ * T05 is 0.57 * 2^((q - 12) / 3) * 2048, which is 72.96 * 2^(q / 3), and
-+ * T04 is sqrt(0.57) * 2^((q - 12) / 6) * 2048 with the QP reference and
-+ * the scale folded into the integer exponent.
-+ */
++/* The SATD lambda is the square root, sqrt(0.57) * 2^((q - 12) / 6) */
 +static void hevc_lambda_init(const u64 *sixth, u64 sqrt_factor)
 +{
 +	u32 pct = (RKVENC_HEVC_LAMBDA_PCT << RKVENC_HEVC_LAMBDA_FRAC) >>
@@ -3236,7 +3126,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	hevc_lambda_init(sixth, sqrt_factor);
 +}
 +
-+/* spec/04 T07..T11 */
++/* Values without a closed form */
 +const u8 rkvenc_h264_aq_thd[16] = {
 +	0, 0, 0, 0, 3, 3, 5, 5, 8, 8, 8, 15, 15, 20, 25, 25,
 +};
@@ -3257,19 +3147,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 7, 8,
 +};
 +
-+/* spec/04 T12..T15 */
 +const u16 rkvenc_hevc_intra_thd[4] = { 2, 6, 16, 36 };
 +const u8 rkvenc_hevc_intra_wgt32[7] = { 23, 22, 21, 20, 22, 24, 26 };
 +const u8 rkvenc_hevc_intra_wgt16[7] = { 17, 17, 17, 18, 17, 18, 18 };
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.c
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,215 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * vepu541 register image builder, codec-independent part.
-+ *
-+ * Pure functions of struct rkvenc_frame into struct rkvenc_img; shared
-+ * unchanged by the lab harness and the driver.
++ * RKVENC v1 register image builder, codec independent part.
 + */
 +
 +#include <linux/math64.h>
@@ -3351,10 +3237,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	rkvenc_img_l1(img, RKVENC_RC_CFG, cfg);
 +
 +	ebit64 = div_u64(16ULL * rc->target_bits, blocks);
-+	ebit = min(ebit64, (u64)RKVENC_RC_TGT_CTU_EBIT);
++	ebit = min_t(u64, ebit64, RKVENC_RC_TGT_CTU_EBIT);
 +	rkvenc_img_l1(img, RKVENC_RC_TGT, ebit);
 +
-+	/* Deviation is per interval of row_blocks blocks (spec/11 9.1). */
++	/* The row rate control measures its deviation per row of blocks */
 +	d = ebit * row_blocks / 16 * 5 / 16;
 +	thd[0] = -2 * (s32)d;
 +	thd[1] = -(s32)d;
@@ -3426,12 +3312,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	    f->qp_max > RKVENC_QP_MAX)
 +		return -EINVAL;
 +
-+	/* H.264 pictures one or two MBs wide with two MB rows hang (spec/11 8.2). */
++	/* Hardware bug: H.264 at most 2 MBs wide and over 1 MB high hangs */
 +	if (f->codec == RKVENC_CODEC_H264 && ALIGN(w, 16) <= 32 &&
 +	    ALIGN(h, 16) > 16)
 +		return -EINVAL;
 +
-+	/* HEVC P pictures one CTU row high decode wrongly (spec/11 8.3). */
++	/* Hardware bug: HEVC P pictures one CTU row high decode wrongly */
 +	if (f->codec == RKVENC_CODEC_HEVC && !f->intra && h <= 64)
 +		return -EINVAL;
 +
@@ -3688,18 +3574,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,520 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Rockchip RKVENC v1 platform driver: probe/remove, clocks, resets, power
-+ * management, the interrupt (hard + threaded) model, the job watchdog and
-+ * the hardware programming of one frame.
-+ *
-+ * The validated register image is built by the codec-neutral engine in
-+ * rkvenc-vepu541*.c (rkvenc_vepu541_img_build()); this file only writes
-+ * that image to the device and reacts to its completion. See
-+ * design/02-architecture.md section 7 (interrupt/job/watchdog) and
-+ * section 10 (register programming).
++ * Rockchip RKVENC v1 H.264/HEVC encoder: platform driver, interrupt and
++ * job handling.
 + */
 +
 +#include <linux/clk.h>
@@ -3717,29 +3596,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#include "rkvenc-vepu541-regs.h"
 +#include "rkvenc.h"
 +
-+/*
-+ * Job watchdog delay. design/04 section 1.2 lists this as C1, "needs
-+ * approval": a bound is unavoidable because the awaited event (the
-+ * frame-done interrupt) is exactly the one that failed to arrive. The
-+ * lab harness measures the worst frame at 4096x2304 HEVC P as 40.8 ms;
-+ * one second leaves a wide safety factor for lower core clocks and
-+ * scheduling variance. Replace with the owner-approved value when known.
-+ */
 +#define RKVENC_WATCHDOG_MS	1000
-+
-+/*
-+ * Safe-clear completion bound (design/04 C3, "needs approval"). Only a
-+ * safety net for the wait on sclr_done during recovery; derived generous
-+ * placeholder until measured.
-+ */
 +#define RKVENC_SAFE_CLEAR_MS	100
-+
-+/*
-+ * CRU reset pulse (design/04 C4, "needs approval"). Rockchip soft-reset
-+ * ops have assert/deassert only, so this is the delay between the two.
-+ * Derived placeholder; the vendor's 5 us has no stated derivation.
-+ */
 +#define RKVENC_RESET_PULSE_US	5
++
++#define RKVENC_L1_CFG_START 0x00c
 +
 +static const struct rkvenc_variant rkvenc_variant_rv1126 = {
 +	.vepu540 = false,
@@ -3749,7 +3610,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	.vepu540 = true,
 +};
 +
-+/* rkvenc_hw_run(): build and program one frame, arm the watchdog. */
 +int rkvenc_hw_run(struct rkvenc_dev *dev, const struct rkvenc_frame *f)
 +{
 +	struct rkvenc_img *img = &dev->img;
@@ -3761,32 +3621,21 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	if (WARN_ON(ret))
 +		return ret;
 +
-+	/*
-+	 * INT_STA latches across a start; clear it first (lab harness
-+	 * spec/11 4.1, design/02 7). The relaxed writes below are ordered
-+	 * before the final ENC_STRT writel() (design/02 10.2 step 5).
-+	 */
++	/* INT_STA keeps its bits across a start */
 +	writel(RKVENC_INT_ALL, regs + RKVENC_INT_CLR);
 +
-+	/* L2 window, ascending, with address auto-increment (spec/01 2.2). */
 +	writel(RKVENC_L2_FIRST | RKVENC_L2CFG_ADDR_AUTO_INC,
 +	       regs + RKVENC_L2CFG_ADDR);
 +	for (a = RKVENC_L2_FIRST; a <= img->l2_last; a += 4)
 +		writel(img->l2[a / 4], regs + RKVENC_L2CFG_WDATA);
 +
-+	/*
-+	 * L1 configuration, descending. Skip VERSION/ENC_STRT (below the
-+	 * window), ENC_CLR and the gaps of spec/02 4, which
-+	 * rkvenc_vepu541_l1_written() already excludes; ENC_CLR (0x008)
-+	 * is intentionally omitted (design/02 10.2).
-+	 */
-+	for (a = RKVENC_L1_CFG_END - 4; a >= 0x00c; a -= 4)
++	/* A write to ENC_CLR would clear the job, so L1 starts above it */
++	for (a = RKVENC_L1_CFG_END - 4; a >= RKVENC_L1_CFG_START; a -= 4)
 +		if (rkvenc_vepu541_l1_written(a))
 +			writel(img->l1[a / 4], regs + a);
 +
 +	/* A timed out job must not be judged by the previous status. */
 +	dev->irq_sta = 0;
-+	/* Order every relaxed write before the start (spec/01 5.4). */
 +	writel(img->enc_strt, regs + RKVENC_ENC_STRT);
 +
 +	schedule_delayed_work(&dev->watchdog,
@@ -3827,31 +3676,23 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	dev_err(dev->dev, "job did not stop on force clear, resetting\n");
 +
-+	/*
-+	 * Mask every source except safe-clear, clear all latched status
-+	 * (design/02 13 step 1).
-+	 */
 +	writel(RKVENC_INT_ALL & ~RKVENC_INT_SCLR_DONE, regs + RKVENC_INT_MSK);
 +	writel(RKVENC_INT_ALL, regs + RKVENC_INT_CLR);
 +
-+	/* Safe clear; wait for sclr_done through the hard-IRQ completion. */
 +	reinit_completion(&dev->sclr_done);
 +	writel(RKVENC_ENC_CLR_SAFE, regs + RKVENC_ENC_CLR);
 +	wait_for_completion_timeout(&dev->sclr_done,
 +				    msecs_to_jiffies(RKVENC_SAFE_CLEAR_MS));
 +
-+	/* Full CRU reset (design/02 13 step 3a). */
 +	if (dev->num_resets) {
 +		reset_control_bulk_assert(dev->num_resets, dev->resets);
 +		udelay(RKVENC_RESET_PULSE_US);
 +		reset_control_bulk_deassert(dev->num_resets, dev->resets);
 +	}
 +
-+	/* Re-enable all interrupt sources. */
 +	writel(0, regs + RKVENC_INT_MSK);
 +}
 +
-+/* Hard IRQ: latch INT_STA, clear it, wake the threaded handler. */
 +static irqreturn_t rkvenc_irq(int irq, void *priv)
 +{
 +	struct rkvenc_dev *dev = priv;
@@ -3862,13 +3703,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		return IRQ_NONE;
 +
 +	writel(sta, dev->regs + RKVENC_INT_CLR);
-+	/* Read INT_STA back to flush the posted clear write (design/02 7). */
++	/* Flush the posted clear before the interrupt line is sampled again */
 +	readl(dev->regs + RKVENC_INT_STA);
 +
-+	/*
-+	 * If recovery is waiting on a safe clear, let it know (design/02 7
-+	 * step 3). Harmless if nobody is waiting.
-+	 */
 +	if (sta & RKVENC_INT_SCLR_DONE)
 +		complete(&dev->sclr_done);
 +
@@ -3876,82 +3713,113 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return IRQ_WAKE_THREAD;
 +}
 +
-+static void rkvenc_finish_job(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
-+			      enum vb2_buffer_state state)
++static void rkvenc_job_done(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
++			    u32 bytes, u32 qp_sum)
 +{
++	u32 payload = ctx->cur_prepend + bytes;
++	u8 frame_type = ctx->cur_intra ? 0 : 1;
 +	struct vb2_v4l2_buffer *src, *dst;
-+	u32 payload, int_sta, bytes, qp_sum;
-+	u8 frame_type, qp_avg;
 +	struct v4l2_ctrl *avg_qp;
-+
-+	rkvenc_hw_status_read(dev, &int_sta, &bytes, &qp_sum);
-+
-+	if (state == VB2_BUF_STATE_DONE) {
-+		src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
-+		dst = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);
-+
-+		payload = ctx->cur_prepend + bytes;
-+		frame_type = ctx->cur_intra ? 0 : 1;
-+		if (ctx->qp_blocks)
-+			qp_avg = (u8)(qp_sum / ctx->qp_blocks);
-+		else
-+			qp_avg = ctx->cur_qp;
-+
-+		if (dst) {
-+			vb2_set_plane_payload(&dst->vb2_buf, 0, payload);
-+			if (src)
-+				v4l2_m2m_buf_copy_metadata(src, dst);
-+			dst->flags |= ctx->cur_intra ? V4L2_BUF_FLAG_KEYFRAME
-+						     : V4L2_BUF_FLAG_PFRAME;
-+		}
-+
-+		rkvenc_rc_update(ctx, payload, qp_avg, frame_type);
-+		rkvenc_gop_commit(ctx);
-+		ctx->consecutive_errors = 0;
-+		ctx->overflow_retried = false;
-+
-+		avg_qp = v4l2_ctrl_find(&ctx->ctrl_hdl,
-+					V4L2_CID_MPEG_VIDEO_AVERAGE_QP);
-+		if (avg_qp)
-+			v4l2_ctrl_s_ctrl(avg_qp, qp_avg);
-+	} else if (ctx->rc_active && !ctx->overflow_retried &&
-+		   (int_sta & RKVENC_INT_ERRORS) == RKVENC_INT_OFLW) {
-+		/* The job stays running for the framework: the frame is retried */
-+		dst = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);
-+		rkvenc_hw_recover(dev);
-+		rkvenc_rc_overflow(ctx,
-+				   dst ? vb2_plane_size(&dst->vb2_buf, 0) : 0,
-+				   ctx->cur_intra ? 0 : 1);
-+		ctx->overflow_retried = true;
-+		if (ctx->cur_prepend)
-+			ctx->joined_header_done = false;
-+		dev->job_ctx = NULL;
-+		pm_runtime_put(dev->dev);
-+		rkvenc_m2m_ops.device_run(ctx);
-+		return;
-+	} else {
-+		rkvenc_hw_recover(dev);
-+		rkvenc_gop_rollback(ctx);
-+		ctx->overflow_retried = false;
-+		ctx->consecutive_errors++;
-+		if (ctx->consecutive_errors >= RKVENC_MAX_CONSEC_ERRORS) {
-+			vb2_queue_error(&ctx->m2m_ctx->out_q_ctx.q);
-+			vb2_queue_error(&ctx->m2m_ctx->cap_q_ctx.q);
-+		}
-+	}
++	u8 qp_avg;
 +
 +	src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
 +	dst = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);
-+	if (src && dst &&
-+	    v4l2_m2m_is_last_draining_src_buf(ctx->m2m_ctx, src)) {
++
++	if (ctx->qp_blocks)
++		qp_avg = (u8)(qp_sum / ctx->qp_blocks);
++	else
++		qp_avg = ctx->cur_qp;
++
++	vb2_set_plane_payload(&dst->vb2_buf, 0, payload);
++	v4l2_m2m_buf_copy_metadata(src, dst);
++	dst->flags |= ctx->cur_intra ? V4L2_BUF_FLAG_KEYFRAME :
++				       V4L2_BUF_FLAG_PFRAME;
++	if (v4l2_m2m_is_last_draining_src_buf(ctx->m2m_ctx, src)) {
 +		dst->flags |= V4L2_BUF_FLAG_LAST;
 +		v4l2_m2m_mark_stopped(ctx->m2m_ctx);
 +	}
 +
++	rkvenc_rc_update(ctx, payload, qp_avg, frame_type);
++	rkvenc_gop_commit(ctx);
++	ctx->consecutive_errors = 0;
++
++	avg_qp = v4l2_ctrl_find(&ctx->ctrl_hdl, V4L2_CID_MPEG_VIDEO_AVERAGE_QP);
++	if (avg_qp)
++		v4l2_ctrl_s_ctrl(avg_qp, qp_avg);
++
++	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->m2m_ctx,
++					 VB2_BUF_STATE_DONE);
++}
++
++/*
++ * The CAPTURE buffer stays queued for the next frame: an empty CAPTURE
++ * buffer without the LAST flag reads as the end of a drain to user space.
++ */
++void rkvenc_job_fail(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
++		     u32 int_sta)
++{
++	struct vb2_v4l2_buffer *src, *dst;
++
++	dev_warn_ratelimited(dev->dev,
++			     "%s frame failed at QP %u, int_sta %#x\n",
++			     ctx->cur_intra ? "I" : "P", ctx->cur_qp, int_sta);
++
++	rkvenc_gop_rollback(ctx);
++	if (ctx->cur_prepend)
++		ctx->joined_header_done = false;
++	ctx->consecutive_errors++;
++	if (ctx->consecutive_errors >= RKVENC_MAX_CONSEC_ERRORS) {
++		vb2_queue_error(&ctx->m2m_ctx->out_q_ctx.q);
++		vb2_queue_error(&ctx->m2m_ctx->cap_q_ctx.q);
++	}
++
++	src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
++	if (v4l2_m2m_is_last_draining_src_buf(ctx->m2m_ctx, src)) {
++		dst = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
++		vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
++		dst->flags |= V4L2_BUF_FLAG_LAST;
++		v4l2_m2m_buf_done(dst, VB2_BUF_STATE_DONE);
++		v4l2_m2m_mark_stopped(ctx->m2m_ctx);
++	}
++
++	src = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
++	v4l2_m2m_buf_done(src, VB2_BUF_STATE_ERROR);
++	v4l2_m2m_job_finish(dev->m2m_dev, ctx->m2m_ctx);
++}
++
++static void rkvenc_finish_job(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
++			      enum vb2_buffer_state state)
++{
++	u32 int_sta, bytes, qp_sum, cap_size;
++	struct vb2_v4l2_buffer *dst;
++
++	rkvenc_hw_status_read(dev, &int_sta, &bytes, &qp_sum);
++	if (state != VB2_BUF_STATE_DONE)
++		rkvenc_hw_recover(dev);
++
 +	dev->job_ctx = NULL;
 +	pm_runtime_put(dev->dev);
 +
-+	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->m2m_ctx, state);
++	if (state == VB2_BUF_STATE_DONE) {
++		rkvenc_job_done(dev, ctx, bytes, qp_sum);
++		return;
++	}
++
++	dst = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);
++	cap_size = vb2_plane_size(&dst->vb2_buf, 0);
++	if ((int_sta & RKVENC_INT_ERRORS) != RKVENC_INT_OFLW ||
++	    !rkvenc_rc_overflow(ctx, cap_size, ctx->cur_intra ? 0 : 1)) {
++		rkvenc_job_fail(dev, ctx, int_sta);
++		return;
++	}
++
++	dev_dbg(dev->dev, "%s frame overflowed %u bytes at QP %u\n",
++		ctx->cur_intra ? "I" : "P", cap_size, ctx->cur_qp);
++
++	/* Both buffers stay queued, other contexts run before the retry */
++	if (ctx->cur_prepend)
++		ctx->joined_header_done = false;
++	v4l2_m2m_job_finish(dev->m2m_dev, ctx->m2m_ctx);
 +}
 +
 +static irqreturn_t rkvenc_irq_thread(int irq, void *priv)
@@ -3962,11 +3830,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	u32 int_sta, bytes, qp_sum;
 +	unsigned long flags;
 +
-+	/*
-+	 * Claim the job under the IRQ lock: whoever clears job_running
-+	 * first (this thread or the watchdog) owns the completion, so the
-+	 * other path backs off. This prevents a double finish.
-+	 */
++	/* Whoever clears job_running first, IRQ or watchdog, finishes the job */
 +	spin_lock_irqsave(&dev->irq_lock, flags);
 +	if (!dev->job_running) {
 +		spin_unlock_irqrestore(&dev->irq_lock, flags);
@@ -3976,12 +3840,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	dev->job_running = false;
 +	spin_unlock_irqrestore(&dev->irq_lock, flags);
 +
-+	/* We own the job now; stop the watchdog from finishing it too. */
 +	cancel_delayed_work(&dev->watchdog);
 +
 +	rkvenc_hw_status_read(dev, &int_sta, &bytes, &qp_sum);
 +
-+	/* Success iff frame done (bit 0) and no error bits 4..8 (design/02 7). */
 +	if ((int_sta & RKVENC_INT_ENC_DONE) &&
 +	    !(int_sta & RKVENC_INT_ERRORS))
 +		state = VB2_BUF_STATE_DONE;
@@ -3992,7 +3854,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return IRQ_HANDLED;
 +}
 +
-+/* Watchdog: the frame-done interrupt never arrived. */
 +static void rkvenc_watchdog_work(struct work_struct *work)
 +{
 +	struct rkvenc_dev *dev = container_of(to_delayed_work(work),
@@ -4044,10 +3905,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	ret = pm_runtime_force_resume(dev);
 +	if (ret)
 +		return ret;
-+	/*
-+	 * Every job rewrites L1 and L2 and the reconstruction buffers keep
-+	 * their content, so the GOP continues without an IDR (design/02 5).
-+	 */
++	/* Jobs rewrite every register and the references stay in memory */
 +	v4l2_m2m_resume(rkvenc->m2m_dev);
 +	return 0;
 +}
@@ -4091,7 +3949,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	init_completion(&rkvenc->sclr_done);
 +	INIT_DELAYED_WORK(&rkvenc->watchdog, rkvenc_watchdog_work);
 +
-+	/* One register window 0x000..0xeff (design/03, spec/01 2.1). */
 +	rkvenc->regs = devm_platform_ioremap_resource(pdev, 0);
 +	if (IS_ERR(rkvenc->regs))
 +		return PTR_ERR(rkvenc->regs);
@@ -4131,14 +3988,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +	pm_runtime_enable(dev);
 +
-+	/*
-+	 * Read VERSION to derive the size limit (design/03 step 6). Keep
-+	 * the device on only for the read.
-+	 */
 +	ret = pm_runtime_resume_and_get(dev);
 +	if (ret)
 +		return ret;
 +
++	/* VERSION tells the 4K encoder from the 1080p one */
 +	ver = readl(rkvenc->regs + RKVENC_VERSION);
 +	pic_size = (ver >> 12) & 0xf;
 +	switch (pic_size) {
@@ -4243,16 +4097,13 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,219 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Rockchip RKVENC v1 H.264 / HEVC encoder driver.
 + *
-+ * Stateful V4L2 memory-to-memory encoder for the RV1109/RV1126
-+ * ("vepu541") and RK3566/RK3568 ("vepu540") encoder. The hardware
-+ * programming, reference management, rate control and parameter-set
-+ * writing are kept free of V4L2 types so a later stateless or hybrid
-+ * front end can reuse them (see design/02-architecture.md).
++ * struct rkvenc_frame carries no V4L2 types, so that a stateless front end
++ * can drive the same hardware back end.
 + */
 +
 +#ifndef RKVENC_H
@@ -4272,42 +4123,26 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +#include "rkvenc-vepu541.h"
 +
-+/* Worst-case parameter-set bytes written ahead of the hardware output.
-+ * H.264 SPS+PPS and HEVC VPS+SPS+PPS fit well within this; the design
-+ * notes it is a safe upper bound to be tightened by a KUnit test.
-+ */
 +#define RKVENC_HDR_MAX		1024
 +
 +#define RKVENC_SLOTS		2
++#define RKVENC_SLOT_BUFS 4
 +
-+/* Clock and reset names, in bulk-programming order (design/02 3). */
 +#define RKVENC_NUM_CLKS		3
 +#define RKVENC_NUM_RESETS	3
 +
-+/* Consecutive-job failure policy (design/04 C10: "needs approval").
-+ * A second consecutive failed job of one context ends the stream. Until
-+ * the owner approves a different value, 2 is the safe, conventional
-+ * choice (more retries would hide a persistent fault).
-+ */
 +#define RKVENC_MAX_CONSEC_ERRORS	2
 +
 +struct rkvenc_dev;
 +
 +/**
 + * struct rkvenc_variant - per-SoC integration differences.
-+ * @vepu540: true for the RK3566/RK3568 "vepu540" (longer HEVC L2, tiles,
-+ *	     scaling-list bit 20, OSD_INV_CFG); false for RV1109/RV1126
-+ *	     "vepu541". The shared register range is identical; the vepu540
-+ *	     extras are added in series D.
++ * @vepu540: RK3566/RK3568 "vepu540" rather than RV1109/RV1126 "vepu541".
 + */
 +struct rkvenc_variant {
 +	bool vepu540;
 +};
 +
-+/**
-+ * struct rkvenc_dev - device-wide state.
-+ * @img: register image of the single in-flight job (one job at a time).
-+ */
 +struct rkvenc_dev {
 +	struct v4l2_device v4l2_dev;
 +	struct media_device mdev;
@@ -4336,7 +4171,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	u32 max_height;
 +};
 +
-+/* Snapshot of the codec controls, taken at device_run() time. */
 +struct rkvenc_ctrls {
 +	u32 bitrate_mode;
 +	u32 bitrate;
@@ -4373,7 +4207,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	u32 framerate;
 +};
 +
-+/* GOP / frame-number state machine (design/02 section 12.2). */
 +struct rkvenc_gop {
 +	u32 frames_since_idr;
 +	u32 idr_pic_id;
@@ -4381,9 +4214,6 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	u16 poc_lsb;
 +};
 +
-+/**
-+ * struct rkvenc_ctx - per-file-handle (per-stream) state.
-+ */
 +struct rkvenc_ctx {
 +	struct v4l2_fh fh;
 +	struct rkvenc_dev *dev;
@@ -4404,54 +4234,40 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	struct rkvenc_gop gop;
 +	struct rkvenc_slot slot[RKVENC_SLOTS];
 +	struct rkvenc_slot_sizes slot_sz;
-+	/* Allocation cookies (hdr, body, dsp, cmv) for freeing; the
-+	 * hardware addresses live in slot[]. */
-+	void *slot_cpu[RKVENC_SLOTS][4];
++	void *slot_cpu[RKVENC_SLOTS][RKVENC_SLOT_BUFS];
 +	bool slots_alloc;
 +	int cur;
 +	int last;
 +	bool last_good_valid;
 +	int last_good;
 +	u32 consecutive_errors;
-+	bool overflow_retried;
 +
-+	/* OUTPUT (raw) format details. */
 +	u32 src_num_planes;
 +
-+	/* JOINED_WITH_1ST_FRAME header bookkeeping: once the first IDR
-+	 * has prepended its parameter sets, no later IDR in this stream
-+	 * does (PREPEND_SPSPPS_TO_IDR additionally forces it). */
 +	bool joined_header_done;
 +
-+	/* Driver-side frame-level rate-control state. The hardware
-+	 * row-level RC is left disabled (the engine gets f->rc == NULL),
-+	 * so only the per-picture QP is varied, exactly as a fixed-QP
-+	 * stream with a software-chosen QP per frame.
-+	 */
-+	s32 rc_buf;		/* virtual buffer fullness, in bits */
-+	u32 rc_tavg;		/* target bits per frame */
-+	s8 rc_qp[2];		/* last chosen QP per type: 0=I, 1=P */
-+	u32 rc_x[2]; /* last measured complexity per type */
-+	s32 rc_buf_gop; /* buffer fullness at the last GOP boundary */
-+	u32 rc_p_qp_sum; /* P frame QPs since the last I frame */
++	s32 rc_buf; /* in bits */
++	u32 rc_tavg;
++	s8 rc_qp[2]; /* indexed by frame type, 0 = I, 1 = P */
++	u32 rc_x[2];
++	s32 rc_buf_gop;
++	u32 rc_p_qp_sum;
 +	u32 rc_p_qp_cnt;
 +	bool rc_active;
-+	bool rc_first[2];	/* first frame of each type seen */
++	bool rc_first[2];
++	u8 rc_floor[2];
 +
 +	bool header_pending;
 +	u8 hdr[RKVENC_HDR_MAX];
 +	u32 hdr_len;
 +
-+	u32 fps;		/* frame rate for RC and VUI timing */
-+	u32 blocks;		/* coding-block count of the current stream */
-+	u32 qp_blocks; /* blocks summed into the hardware QP sum */
++	u32 fps;
++	u32 blocks;
++	u32 qp_blocks;
 +
-+	/* Per-job bookkeeping for the IRQ thread / watchdog. Set in
-+	 * rkvenc_device_run(), read in the completion path.
-+	 */
-+	bool cur_intra;		/* IDR (keyframe) vs P */
-+	u8 cur_qp;		/* QP chosen for the running frame */
-+	u32 cur_prepend;	/* header bytes prepended before this frame */
++	bool cur_intra;
++	u8 cur_qp;
++	u32 cur_prepend;
 +
 +	struct rkvenc_h264_seq h264_seq;
 +	struct rkvenc_hevc_seq hevc_seq;
@@ -4462,6 +4278,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +void rkvenc_hw_status_read(struct rkvenc_dev *dev, u32 *int_sta, u32 *bytes,
 +			   u32 *qp_sum);
 +void rkvenc_hw_recover(struct rkvenc_dev *dev);
++void rkvenc_job_fail(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
++		     u32 int_sta);
 +int rkvenc_v4l2_init(struct rkvenc_dev *dev);
 +void rkvenc_v4l2_cleanup(struct rkvenc_dev *dev);
 +
@@ -4481,10 +4299,11 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +
 +/* rkvenc-rc.c */
 +void rkvenc_rc_init(struct rkvenc_ctx *ctx);
-+void rkvenc_rc_pick(struct rkvenc_ctx *ctx, u8 *qp, u8 frame_type);
++void rkvenc_rc_pick(struct rkvenc_ctx *ctx, u8 *qp, u8 frame_type,
++		    u32 cap_bytes);
 +void rkvenc_rc_update(struct rkvenc_ctx *ctx, u32 bytes, u32 qp_avg,
 +		      u8 frame_type);
-+void rkvenc_rc_overflow(struct rkvenc_ctx *ctx, u32 bytes, u8 frame_type);
++bool rkvenc_rc_overflow(struct rkvenc_ctx *ctx, u32 bytes, u8 frame_type);
 +
 +/* rkvenc-h264.c / rkvenc-hevc.c */
 +int rkvenc_h264_setup(struct rkvenc_ctx *ctx);

@@ -19,11 +19,18 @@ links, also of one whose association link is another link of the AP
 MLD. hostapd_free_stas() frees only the link STA of such a non-AP MLD
 on the stopped link, so free it on all its links first.
 
+The stop also ends a BSS colour change countdown and a channel switch
+in the driver, and mac80211 reports no end of either. End the colour
+change of the BSS as an aborted one (hostapd_cca_abort()), and clear
+the channel switch state of the BSS as a DISABLE does, so that the next
+start can set the beacons, on the channel of the BSS, and neither
+change seems to go on.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -2017,6 +2017,21 @@ void hostapd_bss_deinit_no_free(struct h
+@@ -2025,6 +2025,29 @@ void hostapd_bss_deinit_no_free(struct h
  }
  
  
@@ -39,6 +46,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	hostapd_flush_old_stations(hapd, WLAN_REASON_DEAUTH_LEAVING);
 +	hostapd_drv_stop_ap(hapd);
 +	hapd->beacon_set_done = 0;
++#ifdef CONFIG_IEEE80211AX
++	/* The stop ends a colour change countdown with no event */
++	hostapd_cca_abort(hapd);
++#endif /* CONFIG_IEEE80211AX */
++#ifdef NEED_AP_MLME
++	/* The stop ends a channel switch with no event */
++	hostapd_cleanup_cs_params(hapd);
++#endif /* NEED_AP_MLME */
 +}
 +
 +
@@ -47,7 +62,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @iface: Pointer to interface data
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -905,6 +905,7 @@ int hostapd_reload_iface(struct hostapd_
+@@ -914,6 +914,7 @@ int hostapd_reload_iface(struct hostapd_
  int hostapd_reload_bss_only(struct hostapd_data *bss);
  int hostapd_disable_iface(struct hostapd_iface *hapd_iface);
  void hostapd_bss_deinit_no_free(struct hostapd_data *hapd);
@@ -57,7 +72,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_add_iface(struct hapd_interfaces *ifaces, char *buf);
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2401,6 +2401,28 @@ void hostapd_free_mld_partner_stas(struc
+@@ -2406,6 +2406,28 @@ void hostapd_free_mld_partner_stas(struc
  		ap_sta_remove_link_sta(hapd, sta);
  	}
  }
@@ -88,7 +103,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -524,6 +524,7 @@ void ap_sta_mld_info_copy(struct mld_inf
+@@ -540,6 +540,7 @@ void ap_sta_mld_info_copy(struct mld_inf
  void ap_free_link_sta(struct hostapd_data *lhapd, struct sta_info *lsta);
  void hostapd_free_link_stas(struct hostapd_data *hapd);
  void hostapd_free_mld_partner_stas(struct hostapd_data *hapd);

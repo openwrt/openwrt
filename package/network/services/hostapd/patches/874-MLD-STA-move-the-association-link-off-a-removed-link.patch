@@ -2,24 +2,24 @@ From: Felix Fietkau <nbd@nbd.name>
 Date: Sun, 25 Oct 2026 16:53:50 +0100
 Subject: [PATCH] MLD STA: move the association link off a removed link
 
-When the AP MLD removes the link that a non-AP MLD used for its
-association, or the station deletes it by link reconfiguration, the
-nl80211 link removal event leaves sta_mlo_info.assoc_link_id on the
-removed link, and wpa_s->assoc_freq keeps its frequency. Action frames
-that are sent on assoc_freq, such as the BSS Transition Management
-Response, then go off-channel to a channel on which the AP MLD no
-longer operates, and the AP does not receive them.
+Since hostap commit c1593dfbdc65 ("nl80211: Select a new association
+link on link removal"), the nl80211 link removal event moves
+sta_mlo_info.assoc_link_id to the lowest remaining link, as the QCA link
+reconfiguration event does. wpa_s->assoc_freq keeps the frequency of the
+removed link. Action frames that are sent on assoc_freq, such as the BSS
+Transition Management Response, then go off-channel to a channel on
+which the AP MLD no longer operates, and the AP does not receive them.
 
-IEEE Std 802.11be-2024, 35.3.6.3 requires the non-AP MLD to consider the
-removed link nonexistent, but names no successor of the association
-link. Take the lowest remaining link, as the QCA link reconfiguration
-event already does, and follow its frequency in assoc_freq.
+Follow the frequency of the new association link in assoc_freq. Move
+the selection of the new association link, which both events copy, into
+one helper. drv->bssid can hold the AP MLD address, so the helper
+replaces it only where it is the BSSID of the removed link.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/drivers/driver_nl80211_event.c
 +++ b/src/drivers/driver_nl80211_event.c
-@@ -364,6 +364,28 @@ static void mlme_event_assoc(struct wpa_
+@@ -370,6 +370,28 @@ static void mlme_event_assoc(struct wpa_
  }
  
  
@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_DRIVER_NL80211_QCA
  
  static int qca_drv_connect_fail_reason_code_handler(struct nl_msg *msg,
-@@ -456,7 +478,6 @@ static void qca_nl80211_link_reconfig_ev
+@@ -462,7 +484,6 @@ static void qca_nl80211_link_reconfig_ev
  	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_LINK_RECONFIG_MAX + 1];
  	u16 removed_links;
  	u8 *ap_mld;
@@ -56,7 +56,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!data)
  		return;
-@@ -499,18 +520,8 @@ static void qca_nl80211_link_reconfig_ev
+@@ -505,18 +526,8 @@ static void qca_nl80211_link_reconfig_ev
  
  	drv->sta_mlo_info.valid_links &= ~removed_links;
  
@@ -77,19 +77,30 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "nl80211: Removed MLO links bitmap: 0x%x",
  		   removed_links);
-@@ -984,6 +995,9 @@ static void mlme_event_link_removal(stru
+@@ -990,18 +1001,8 @@ static void mlme_event_link_removal(stru
  	drv->sta_mlo_info.valid_links &= ~removed_links;
  	drv->sta_mlo_info.req_links &= ~removed_links;
  
+-	/*
+-	 * Set default BSSID to the BSSID of the lowest link ID of remaining
+-	 * links when the link used for (re)association is removed.
+-	 */
+-	if (removed_links & BIT(drv->sta_mlo_info.assoc_link_id)) {
+-		for_each_link(drv->sta_mlo_info.valid_links, i) {
+-			os_memcpy(drv->bssid, drv->sta_mlo_info.links[i].bssid,
+-				  ETH_ALEN);
+-			drv->sta_mlo_info.assoc_link_id = i;
+-			break;
+-		}
+-	}
 +	if (removed_links & BIT(drv->sta_mlo_info.assoc_link_id))
 +		nl80211_mlo_assoc_link_move(drv);
-+
+ 
  	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
  		if (!(removed_links & BIT(i)))
- 			continue;
 --- a/wpa_supplicant/events.c
 +++ b/wpa_supplicant/events.c
-@@ -6764,6 +6764,10 @@ static void wpas_link_reconfig(struct wp
+@@ -7223,6 +7223,10 @@ static void wpas_link_reconfig(struct wp
  		return;
  	}
  

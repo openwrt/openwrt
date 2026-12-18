@@ -158,7 +158,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +}
 --- a/net/bridge/br_private.h
 +++ b/net/bridge/br_private.h
-@@ -1995,6 +1995,19 @@ struct nf_br_ops {
+@@ -1998,6 +1998,19 @@ struct nf_br_ops {
  };
  extern const struct nf_br_ops __rcu *nf_br_ops;
  
@@ -180,7 +180,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  int br_nf_core_init(void);
 --- a/net/netfilter/core.c
 +++ b/net/netfilter/core.c
-@@ -802,6 +802,9 @@ static struct pernet_operations netfilte
+@@ -818,6 +818,9 @@ static struct pernet_operations netfilte
  	.exit = netfilter_net_exit,
  };
  
@@ -210,7 +210,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  		flow_tuple->out.hw_ifidx = route->tuple[dir].out.hw_ifindex;
  		dst_release(dst);
  		break;
-@@ -565,6 +569,40 @@ static void nf_flow_table_extend_ct_time
+@@ -566,6 +570,40 @@ static void nf_flow_table_extend_ct_time
  	nf_ct_put(ct);
  }
  
@@ -251,7 +251,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
  				    struct flow_offload *flow, void *data)
  {
-@@ -577,6 +615,8 @@ static void nf_flow_offload_gc_step(stru
+@@ -578,6 +616,8 @@ static void nf_flow_offload_gc_step(stru
  
  	if (nf_flow_has_expired(flow) ||
  	    nf_ct_is_dying(flow->ct) ||

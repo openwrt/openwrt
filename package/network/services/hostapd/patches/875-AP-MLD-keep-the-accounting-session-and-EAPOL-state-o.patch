@@ -112,8 +112,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#include "ieee802_1x.h"
  
  
- static u16 ieee80211_eht_ppet_size(u16 ppe_thres_hdr, const u8 *phy_cap_info)
-@@ -1651,7 +1653,8 @@ static void hostapd_ml_reconf_adds_rever
+ 
+@@ -1632,7 +1634,8 @@ static void hostapd_ml_reconf_adds_rever
  
  
  /* Makes the STA of the non-AP MLD on link_id its association STA, which takes
@@ -123,7 +123,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct sta_info * hostapd_ml_move_assoc_sta(struct hostapd_data *hapd,
  					    struct sta_info *sta, u8 link_id,
  					    struct hostapd_data **assoc_hapd)
-@@ -1675,6 +1678,8 @@ struct sta_info * hostapd_ml_move_assoc_
+@@ -1656,6 +1659,8 @@ struct sta_info * hostapd_ml_move_assoc_
  	wpa_reset_assoc_sm_info(assoc_sta->wpa_sm, (*assoc_hapd)->wpa_auth,
  				link_id);
  	ap_sta_move_session_timeouts(hapd, sta, *assoc_hapd, assoc_sta);
@@ -134,7 +134,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		  sizeof(sta->scs_active));
 --- a/src/ap/ieee802_1x.c
 +++ b/src/ap/ieee802_1x.c
-@@ -1550,6 +1550,30 @@ void ieee802_1x_free_station(struct host
+@@ -1553,6 +1553,30 @@ void ieee802_1x_free_station(struct host
  }
  
  
@@ -178,7 +178,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_1x_set_sta_authorized(struct hostapd_data *hapd,
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -1070,10 +1070,10 @@ void ap_sta_session_warning_timeout(stru
+@@ -1062,10 +1062,10 @@ void ap_sta_session_warning_timeout(stru
  
  
  #ifdef CONFIG_IEEE80211BE
@@ -195,7 +195,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -451,6 +451,10 @@ void ap_sta_no_session_timeout(struct ho
+@@ -465,6 +465,10 @@ void ap_sta_no_session_timeout(struct ho
  			       struct sta_info *sta);
  void ap_sta_session_warning_timeout(struct hostapd_data *hapd,
  				    struct sta_info *sta, int warning_time);

@@ -11,21 +11,54 @@ fails and the frame is dropped. A non-AP MLD that scans the channel of
 another link of its AP MLD sends its Probe Requests from its MLD
 address, so the AP MLD does not answer them.
 
-On an MLD interface, resolve the station only by a link address, and
-handle a frame from any other address like one from an unknown sender.
-On its links a non-AP MLD transmits from its link addresses, and a
-non-MLO station of an MLD interface has a link station as well. This is
-the rule for such frames of commit 6d531b9af16e ("wifi: mac80211:
-rework RX packet handling"), without the rest of that rework.
+A link station that matches is used whatever the receive frequency. A
+non-MLO station of an AP MLD has a link station on its own link, so a
+management frame that it sends to another link of the AP MLD is
+handled on the link of the station. User space then drops the frame as
+addressed to another BSS: an Authentication or a Reassociation Request
+of a non-MLD STA that moves to another link of its AP MLD gets no
+answer.
 
+On an MLD interface, resolve the station only by a link address, and
+only where the frame is received on the channel of that link; handle
+any other frame like one from an unknown sender, on the link that the
+driver reports or the link of its receive frequency. On its links a
+non-AP MLD transmits from its link addresses, and a non-MLO station of
+an MLD interface has a link station as well. These are the rules for
+such frames of commit 6d531b9af16e ("wifi: mac80211: rework RX packet
+handling"), without the rest of that rework.
+
+Fixes: 892b3bceb0b5 ("wifi: mac80211: rx: accept link-addressed frames")
 Fixes: ea9d807b5642 ("wifi: mac80211: add link information in ieee80211_rx_status")
 Fixes: 4970e393eb5d ("wifi: mac80211: determine missing link_id in ieee80211_rx_for_interface() based on frequency")
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/net/mac80211/rx.c
 +++ b/net/mac80211/rx.c
-@@ -5438,7 +5438,7 @@ static bool ieee80211_rx_for_interface(s
+@@ -5459,12 +5459,29 @@ drop:
+ 	dev_kfree_skb(skb);
+ }
+ 
++static bool ieee80211_rx_valid_freq(struct ieee80211_rx_status *status,
++				    struct ieee80211_link_data *link)
++{
++	struct ieee80211_chanctx_conf *conf;
++
++	if (!status->freq)
++		return true;
++
++	conf = rcu_dereference(link->conf->chanctx_conf);
++	if (!conf || !conf->def.chan)
++		return false;
++
++	return ieee80211_rx_status_to_khz(status) ==
++	       ieee80211_channel_to_khz(conf->def.chan);
++}
++
+ static bool ieee80211_rx_for_interface(struct ieee80211_rx_data *rx,
+ 				       struct sk_buff *skb, bool consume)
  {
++	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
  	struct link_sta_info *link_sta;
  	struct ieee80211_hdr *hdr = (void *)skb->data;
 -	struct sta_info *sta;
@@ -33,10 +66,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int link_id = -1;
  
  	if (ieee80211_is_s1g_beacon(hdr->frame_control)) {
-@@ -5461,7 +5461,9 @@ static bool ieee80211_rx_for_interface(s
+@@ -5481,13 +5498,21 @@ static bool ieee80211_rx_for_interface(s
+ 	 * have the link information if needed.
+ 	 */
+ 	link_sta = link_sta_info_get_bss(rx->sdata, hdr->addr2);
++	if (link_sta && ieee80211_vif_is_mld(&rx->sdata->vif)) {
++		struct ieee80211_link_data *link;
++
++		link = rcu_dereference(rx->sdata->link[link_sta->link_id]);
++		if (!link || !ieee80211_rx_valid_freq(status, link))
++			link_sta = NULL;
++	}
++
+ 	if (link_sta) {
+ 		sta = link_sta->sta;
+ 		link_id = link_sta->link_id;
  	} else {
- 		struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
- 
+-		struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
+-
 -		sta = sta_info_get_bss(rx->sdata, hdr->addr2);
 +		/* On an MLD interface, only a link address resolves a station */
 +		if (!ieee80211_vif_is_mld(&rx->sdata->vif))

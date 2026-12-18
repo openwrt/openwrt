@@ -1,0 +1,25 @@
+From c247952fde496d496dd422d208f13e820c4cf45e Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Mon, 30 Nov 2026 13:05:13 +0100
+Subject: [PATCH 123/126] cpufreq: qcom: attach IPQ8074 CPUs to CPRv4 domain
+
+Attach the CPR power domain while setting up the IPQ8074 CPU OPP
+configuration. The existing SoC ID filter keeps AC and HK frequencies
+separate while both speed grades receive CPR voltage control.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -429,6 +429,8 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8074 = {
+ 	.get_version = qcom_cpufreq_ipq8074_name_version,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
+ };
+ 
+ static void qcom_cpufreq_suspend_pd_devs(struct qcom_cpufreq_drv *drv, unsigned int cpu)

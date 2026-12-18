@@ -22,7 +22,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2768,6 +2768,7 @@ static int __ieee802_11_set_beacon(struc
+@@ -2846,6 +2846,7 @@ static int __ieee802_11_set_beacon(struc
  #endif /* CONFIG_IEEE80211AX */
  
  	hapd->beacon_set_done = 1;
@@ -32,7 +32,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return -1;
 --- a/src/ap/drv_callbacks.c
 +++ b/src/ap/drv_callbacks.c
-@@ -2542,7 +2542,8 @@ static void hostapd_iface_enable(struct
+@@ -2581,7 +2581,8 @@ static void hostapd_iface_enable(struct
  		else
  			hostapd_reconfig_encryption(hapd);
  		hapd->reenable_beacon = 1;
@@ -54,7 +54,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	accounting_deinit(hapd);
 --- a/src/ap/hostapd.h
 +++ b/src/ap/hostapd.h
-@@ -200,6 +200,7 @@ struct hostapd_data {
+@@ -187,6 +187,7 @@ struct hostapd_data {
  	unsigned int started:1;
  	unsigned int disabled:1;
  	unsigned int reenable_beacon:1;

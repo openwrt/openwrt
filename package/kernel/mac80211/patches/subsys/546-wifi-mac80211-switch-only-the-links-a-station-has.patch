@@ -1,0 +1,62 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 20 Nov 2026 20:40:37 +0100
+Subject: [PATCH] wifi: mac80211: switch only the links a station has
+
+_ieee80211_set_active_links() passes the active links of the interface
+to drv_change_sta_links() for every station of the interface. A TDLS
+peer on an MLD client has only the link of its setup, so the driver
+gets links without a link station. With debugfs enabled,
+drv_change_sta_links() then passes the NULL link station of such a link
+to ieee80211_link_sta_debugfs_drv_add() and
+ieee80211_link_sta_debugfs_drv_remove(), which dereference it.
+Reachable through a TID-to-link mapping or an ML reconfiguration that
+changes the active links while a TDLS peer exists.
+
+Only switch the links that the station has.
+
+Fixes: 3d9011029227 ("wifi: mac80211: implement link switching")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/link.c
++++ b/net/mac80211/link.c
+@@ -607,6 +607,8 @@ static int _ieee80211_set_active_links(s
+ 	}
+ 
+ 	list_for_each_entry(sta, &local->sta_list, list) {
++		u16 sta_links = sta->sta.valid_links;
++
+ 		if (sdata != sta->sdata)
+ 			continue;
+ 
+@@ -615,8 +617,9 @@ static int _ieee80211_set_active_links(s
+ 						  old_active | active_links);
+ 
+ 		ret = drv_change_sta_links(local, sdata, &sta->sta,
+-					   old_active,
+-					   old_active | active_links);
++					   old_active & sta_links,
++					   (old_active | active_links) &
++					   sta_links);
+ 		WARN_ON_ONCE(ret);
+ 	}
+ 
+@@ -624,14 +627,17 @@ static int _ieee80211_set_active_links(s
+ 	WARN_ON_ONCE(ret);
+ 
+ 	list_for_each_entry(sta, &local->sta_list, list) {
++		u16 sta_links = sta->sta.valid_links;
++
+ 		if (sdata != sta->sdata)
+ 			continue;
+ 
+ 		__ieee80211_sta_recalc_aggregates(sta, active_links);
+ 
+ 		ret = drv_change_sta_links(local, sdata, &sta->sta,
+-					   old_active | active_links,
+-					   active_links);
++					   (old_active | active_links) &
++					   sta_links,
++					   active_links & sta_links);
+ 		WARN_ON_ONCE(ret);
+ 
+ 		/*

@@ -1,0 +1,136 @@
+From: Ramasamy Kaliappan <ramasamy.kaliappan@oss.qualcomm.com>
+Date: Thu, 6 Aug 2026 22:01:44 +0530
+Subject: [PATCH] hostapd: Handle no_sta flag in association
+
+When handling association frames, no_sta flag is used to determine
+whether MLD address translation occurred, and the association
+response is sent to the corresponding MLD address. Otherwise,
+the response is sent to the source address of the received
+frame.
+
+Signed-off-by: Ramasamy Kaliappan <ramasamy.kaliappan@oss.qualcomm.com>
+Link: https://patchwork.ozlabs.org/project/hostap/patch/20260806163147.808172-4-ramasamy.kaliappan@oss.qualcomm.com/
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -8259,8 +8259,13 @@ static u16 send_assoc_resp(struct hostap
+ 	struct ieee80211_mgmt *reply;
+ 	u8 *p;
+ 	u16 res = WLAN_STATUS_SUCCESS;
++	bool drv_no_sta = false;
+ 
+ 	buflen = sizeof(struct ieee80211_mgmt) + 1224;
++
++	if (sta && sta->no_sta)
++		drv_no_sta = sta->no_sta;
++
+ #ifdef CONFIG_FILS
+ 	if (sta && sta->fils_hlp_resp)
+ 		buflen += wpabuf_len(sta->fils_hlp_resp);
+@@ -8708,13 +8713,18 @@ rsnxe_done:
+ 	}
+ #endif /* CONFIG_FILS */
+ 
+-	if (hostapd_drv_send_mlme(hapd, reply, send_len, 0, NULL, 0, 0) < 0) {
++	if (hostapd_drv_send_mgmt_resp(hapd, reply, send_len, 0, NULL, 0, 0,
++				       drv_no_sta) < 0) {
+ 		wpa_printf(MSG_INFO, "Failed to send assoc resp: %s",
+ 			   strerror(errno));
+ 		res = WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 	}
+ 
+ done:
++	if (sta && sta->no_sta)
++		/* Reset no_sta flag after sending the response */
++		sta->no_sta = false;
++
+ 	os_free(buf);
+ 	return res;
+ }
+@@ -8874,7 +8884,7 @@ static struct sta_info * handle_mlo_tran
+ 
+ static void handle_assoc(struct hostapd_data *hapd,
+ 			 const struct ieee80211_mgmt *mgmt, size_t len,
+-			 int reassoc, int rssi)
++			 int reassoc, int rssi, bool drv_no_sta)
+ {
+ 	u16 capab_info, listen_interval, seq_ctrl, fc;
+ 	int resp = WLAN_STATUS_SUCCESS;
+@@ -8890,6 +8900,8 @@ static void handle_assoc(struct hostapd_
+ 	bool set_beacon = false;
+ 	bool mld_addrs_not_translated = false;
+ 	bool epp_sta = false;
++	bool no_sta = drv_no_sta;
++	const u8 *dst = mgmt->sa;
+ 
+ 	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
+ 				      sizeof(mgmt->u.assoc_req))) {
+@@ -8927,10 +8939,11 @@ static void handle_assoc(struct hostapd_
+ 			mgmt->u.reassoc_req.listen_interval);
+ 		wpa_printf(MSG_DEBUG, "reassociation request: STA=" MACSTR
+ 			   " capab_info=0x%02x listen_interval=%d current_ap="
+-			   MACSTR " seq_ctrl=0x%x%s",
++			   MACSTR " seq_ctrl=0x%x%s no_sta=%d",
+ 			   MAC2STR(mgmt->sa), capab_info, listen_interval,
+ 			   MAC2STR(mgmt->u.reassoc_req.current_ap),
+-			   seq_ctrl, (fc & WLAN_FC_RETRY) ? " retry" : "");
++			   seq_ctrl, (fc & WLAN_FC_RETRY) ? " retry" : "",
++			   no_sta);
+ 		left = len - (IEEE80211_HDRLEN + sizeof(mgmt->u.reassoc_req));
+ 		pos = mgmt->u.reassoc_req.variable;
+ 	} else {
+@@ -8939,9 +8952,10 @@ static void handle_assoc(struct hostapd_
+ 			mgmt->u.assoc_req.listen_interval);
+ 		wpa_printf(MSG_DEBUG, "association request: STA=" MACSTR
+ 			   " capab_info=0x%02x listen_interval=%d "
+-			   "seq_ctrl=0x%x%s",
++			   " seq_ctrl=0x%x%s no_sta=%d",
+ 			   MAC2STR(mgmt->sa), capab_info, listen_interval,
+-			   seq_ctrl, (fc & WLAN_FC_RETRY) ? " retry" : "");
++			   seq_ctrl, (fc & WLAN_FC_RETRY) ? " retry" : "",
++			   no_sta);
+ 		left = len - (IEEE80211_HDRLEN + sizeof(mgmt->u.assoc_req));
+ 		pos = mgmt->u.assoc_req.variable;
+ 	}
+@@ -9063,6 +9077,9 @@ static void handle_assoc(struct hostapd_
+ 	wpabuf_free(sta->unacked_assoc_resp);
+ 	sta->unacked_assoc_resp = NULL;
+ 
++	if (!no_sta)
++		dst = sta->addr;
++
+ 	if ((fc & WLAN_FC_RETRY) &&
+ 	    sta->last_seq_ctrl != WLAN_INVALID_MGMT_SEQ &&
+ 	    sta->last_seq_ctrl == seq_ctrl &&
+@@ -9077,6 +9094,7 @@ static void handle_assoc(struct hostapd_
+ 	sta->last_seq_ctrl = seq_ctrl;
+ 	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
+ 		WLAN_FC_STYPE_ASSOC_REQ;
++	sta->no_sta = no_sta;
+ 
+ 	if (hapd->tkip_countermeasures) {
+ 		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+@@ -9349,7 +9367,7 @@ static void handle_assoc(struct hostapd_
+ 		reply_res = send_assoc_resp(hapd,
+ 					    mld_addrs_not_translated ?
+ 					    NULL : sta,
+-					    mgmt->sa, resp, reassoc,
++					    dst, resp, reassoc,
+ 					    pos, left, rssi, omit_rsnxe);
+ 
+ 	if (set_beacon)
+@@ -10012,12 +10030,12 @@ int ieee802_11_mgmt(struct hostapd_data
+ 		break;
+ 	case WLAN_FC_STYPE_ASSOC_REQ:
+ 		wpa_printf(MSG_DEBUG, "mgmt::assoc_req");
+-		handle_assoc(hapd, mgmt, len, 0, ssi_signal);
++		handle_assoc(hapd, mgmt, len, 0, ssi_signal, no_sta);
+ 		ret = 1;
+ 		break;
+ 	case WLAN_FC_STYPE_REASSOC_REQ:
+ 		wpa_printf(MSG_DEBUG, "mgmt::reassoc_req");
+-		handle_assoc(hapd, mgmt, len, 1, ssi_signal);
++		handle_assoc(hapd, mgmt, len, 1, ssi_signal, no_sta);
+ 		ret = 1;
+ 		break;
+ 	case WLAN_FC_STYPE_DISASSOC:

@@ -1,0 +1,60 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 07 Dec 2026 06:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: accept an EML Operating Mode
+ Notification
+
+mac80211 answers an EML Operating Mode Notification of an associated
+non-AP MLD only where the driver's set_eml_op_mode op returns 0. hwsim
+declares EMLSR support for the AP interface type but has no such op, so
+an AP MLD on hwsim never answers the frame. hwsim stations also declare
+no EML Capabilities, so they cannot claim EMLSR support in their
+Association Request.
+
+Add a set_eml_op_mode op that takes every request: hwsim has no
+hardware state for the EMLSR or EMLMR links. Declare EMLSR support for
+the station interface type, with padding and transition delay 0.
+
+With EMLSR support declared, wpa_supplicant rates an AP MLD with EMLSR
+support by its best link and an AP MLD without it by the link it
+scanned, and no longer by the sum of its links
+(mlo_scan_est_throughput()).
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -5359,6 +5359,18 @@ static int mac80211_hwsim_change_sta_lin
+ 	return 0;
+ }
+ 
++static int
++mac80211_hwsim_set_eml_op_mode(struct ieee80211_hw *hw,
++			       struct ieee80211_vif *vif,
++			       struct ieee80211_sta *sta,
++			       struct ieee80211_eml_params *eml_params)
++{
++	hwsim_check_magic(vif);
++	hwsim_check_sta_magic(sta);
++
++	return 0;
++}
++
+ static void
+ mac80211_hwsim_link_sta_statistics(struct ieee80211_hw *hw,
+ 				   struct ieee80211_vif *vif,
+@@ -6357,6 +6369,7 @@ static const struct ieee80211_ops mac802
+ 	.adv_ttlm_cancel = mac80211_hwsim_adv_ttlm_cancel,
+ 	.set_sta_ttlm = mac80211_hwsim_set_sta_ttlm,
+ 	.sta_set_epcs = mac80211_hwsim_sta_set_epcs,
++	.set_eml_op_mode = mac80211_hwsim_set_eml_op_mode,
+ };
+ 
+ struct hwsim_new_radio_params {
+@@ -7912,6 +7925,7 @@ static const struct wiphy_iftype_ext_cap
+ 		.extended_capabilities = iftypes_ext_capa_sta,
+ 		.extended_capabilities_mask = iftypes_ext_capa_sta,
+ 		.extended_capabilities_len = sizeof(iftypes_ext_capa_sta),
++		.eml_capabilities = IEEE80211_EML_CAP_EMLSR_SUPP,
+ 		.mld_capa_and_ops =
+ 			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS,
+ 					 IEEE80211_MLD_MAX_NUM_LINKS - 1),

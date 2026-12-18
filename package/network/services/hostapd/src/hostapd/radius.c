@@ -167,10 +167,9 @@ load_userfile(struct radius_state *s)
 		[USERDATA_PHASE1] = { "phase1", BLOBMSG_TYPE_TABLE },
 		[USERDATA_PHASE2] = { "phase2", BLOBMSG_TYPE_TABLE },
 	};
-	struct blob_attr *tb[__USERDATA_MAX], *cur;
+	struct blob_attr *tb[__USERDATA_MAX];
 	static struct blob_buf b;
 	struct stat st;
-	int rem;
 
 	if (stat(s->user_file, &st))
 		return;
@@ -276,7 +275,6 @@ radius_count_attrs(struct blob_attr **tb, int *n_attr, size_t *attr_size)
 
 	blobmsg_for_each_attr(cur, data, rem) {
 		struct radius_parse_attr_data *data;
-		size_t prev = *attr_size;
 
 		data = radius_parse_attr(cur);
 		if (!data)
@@ -340,7 +338,6 @@ static void
 radius_parse_attrs(struct blob_attr **tb, struct radius_parse_attr_state *state)
 {
 	struct blob_attr *data = tb[USER_ATTR_RADIUS];
-	struct hostapd_radius_attr *prev = NULL;
 	struct blob_attr *cur;
 	int len, rem;
 	void *val;
@@ -372,7 +369,6 @@ radius_parse_attrs(struct blob_attr **tb, struct radius_parse_attr_state *state)
 	blobmsg_for_each_attr(cur, data, rem) {
 		struct radius_parse_attr_data *data;
 		void *val;
-		int size;
 
 		data = radius_parse_attr(cur);
 		if (!data)
@@ -453,13 +449,10 @@ radius_user_get_state(struct radius_user_data *u, struct blob_attr *data,
 	struct blob_attr *tb[__USER_ATTR_MAX], *cur;
 	char *password_buf, *salt_buf, *name_buf;
 	struct radius_parse_attr_state astate = {};
-	struct hostapd_radius_attr *attr;
 	struct radius_user_state *state;
 	int pw_len = 0, salt_len = 0;
 	struct eap_user *eap;
-	struct wpabuf *val;
 	size_t attrsize = 0;
-	void *attrdata;
 	int n_attr = 0;
 
 	state = avl_find_element(&u->user_state, id, state, node);
@@ -601,7 +594,7 @@ static int radius_setup(struct radius_state *s, struct radius_config *c)
 	return 0;
 }
 
-static int radius_init(struct radius_state *s)
+static void radius_init(struct radius_state *s)
 {
 	memset(s, 0, sizeof(*s));
 	radius_userdata_init(&s->phase1);

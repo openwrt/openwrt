@@ -11,17 +11,23 @@ code of each descriptor, from which userspace builds the response.
 The TCLAS, TCLAS Mask and QoS Characteristics elements are passed as
 raw elements, so that cfg80211 holds the only parser. A malformed or
 unsupported element came from the air, so it is answered with a status
-code in the reply and the netlink return stays zero. A netlink error is
-reserved for what the caller built itself, such as a missing SCSID or
-request type, or a TCLAS Mask that contradicts the request type.
+code in the reply and the netlink return stays zero. This also holds
+for an SCSID of 0, an unknown request type, an SCSID that the request
+repeats and a TCLAS Mask that contradicts the request type. A netlink
+error is reserved for what the caller must always give, such as the
+SCSID and the request type, or the UP bitmap of an MSCS add or change.
+The reply lists the descriptors in the order of the request, and it is
+allocated before the driver applies the request, so that an allocation
+failure cannot follow an applied change. An accepted removal is
+answered with TCLAS_PROCESSING_TERMINATED, the status code reserved for
+it.
 
 A removal names only an SCSID, so its elements are not parsed. Parsing
 them would let a malformed classifier decline the removal, and the
 stream that the peer asked to tear down would stay installed.
 
-SCS also accepts a station interface, which installs the traffic
-description of its own uplink stream. MSCS does not, since only an AP
-mirrors an uplink priority onto the downlink.
+Both commands are for an AP or a P2P GO, since a peer sends its SCS and
+MSCS requests to an AP.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
@@ -39,7 +45,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	WLAN_STATUS_FCG_NOT_SUPP = 78,
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -623,6 +623,31 @@ sar_policy[NL80211_SAR_ATTR_MAX + 1] = {
+@@ -623,6 +623,29 @@ sar_policy[NL80211_SAR_ATTR_MAX + 1] = {
  	[NL80211_SAR_ATTR_SPECS] = NLA_POLICY_NESTED_ARRAY(sar_specs_policy),
  };
  
@@ -49,9 +55,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + */
 +static const struct nla_policy
 +nl80211_scs_desc_policy[NL80211_SCS_DESC_ATTR_MAX + 1] = {
-+	[NL80211_SCS_DESC_ATTR_ID] = NLA_POLICY_MIN(NLA_U8, 1),
-+	[NL80211_SCS_DESC_ATTR_REQ_TYPE] =
-+		NLA_POLICY_MAX(NLA_U8, NL80211_SCS_REQ_CHANGE),
++	[NL80211_SCS_DESC_ATTR_ID] = { .type = NLA_U8 },
++	[NL80211_SCS_DESC_ATTR_REQ_TYPE] = { .type = NLA_U8 },
 +	[NL80211_SCS_DESC_ATTR_UP] = NLA_POLICY_MAX(NLA_U8, 7),
 +	[NL80211_SCS_DESC_ATTR_TCLAS] = { .type = NLA_BINARY },
 +	[NL80211_SCS_DESC_ATTR_QOS_CHAR] = { .type = NLA_BINARY },
@@ -60,8 +65,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +static const struct nla_policy
 +nl80211_mscs_desc_policy[NL80211_MSCS_DESC_ATTR_MAX + 1] = {
-+	[NL80211_MSCS_DESC_ATTR_REQ_TYPE] =
-+		NLA_POLICY_MAX(NLA_U8, NL80211_SCS_REQ_CHANGE),
++	[NL80211_MSCS_DESC_ATTR_REQ_TYPE] = { .type = NLA_U8 },
 +	[NL80211_MSCS_DESC_ATTR_UP_BITMAP] = { .type = NLA_U8 },
 +	[NL80211_MSCS_DESC_ATTR_UP_LIMIT] = NLA_POLICY_MAX(NLA_U8, 7),
 +	[NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT] = { .type = NLA_U32 },
@@ -71,38 +75,25 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static const struct nla_policy
  nl80211_mbssid_config_policy[NL80211_MBSSID_CONFIG_ATTR_MAX + 1] = {
  	[NL80211_MBSSID_CONFIG_ATTR_MAX_INTERFACES] = NLA_POLICY_MIN(NLA_U8, 2),
-@@ -1109,6 +1134,10 @@ static const struct nla_policy nl80211_p
- 		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_adv_ttlm_range[1]),
- 	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF] = { .type = NLA_U16 },
- 	[NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME] = { .type = NLA_U64 },
+@@ -1102,6 +1125,10 @@ static const struct nla_policy nl80211_p
+ 		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_punct_bitmap_range),
+ 	[NL80211_ATTR_STA_DUMP_LINK_STATS] = { .type = NLA_FLAG },
+ 	[NL80211_ATTR_FRAME_NO_STA] = { .type = NLA_FLAG },
 +	[NL80211_ATTR_SCS_DESCRIPTORS] =
 +		NLA_POLICY_NESTED_ARRAY(nl80211_scs_desc_policy),
 +	[NL80211_ATTR_MSCS_DESCRIPTOR] =
 +		NLA_POLICY_NESTED(nl80211_mscs_desc_policy),
- };
- 
- /* policy for the key attributes */
-@@ -18270,6 +18299,390 @@ static int nl80211_set_qos_map(struct sk
+ 	[NL80211_ATTR_CRIT_UPDATE_ID] = NLA_POLICY_MIN(NLA_U32, 1),
+ 	[NL80211_ATTR_MLO_ADV_TTLM_LINKS] = NLA_POLICY_MIN(NLA_U16, 1),
+ 	[NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TIME] =
+@@ -18274,6 +18301,397 @@ static int nl80211_set_qos_map(struct sk
  	return ret;
  }
  
 +#define NL80211_MAX_SCS_DESC	255
 +
-+/* A station can install the traffic description of its uplink stream */
++/* A peer sends its SCS and MSCS requests to an AP */
 +static int nl80211_scs_iftype_ok(struct net_device *dev)
-+{
-+	switch (dev->ieee80211_ptr->iftype) {
-+	case NL80211_IFTYPE_AP:
-+	case NL80211_IFTYPE_P2P_GO:
-+	case NL80211_IFTYPE_STATION:
-+		return 0;
-+	default:
-+		return -EOPNOTSUPP;
-+	}
-+}
-+
-+/* Only an AP mirrors an uplink priority onto the downlink */
-+static int nl80211_mscs_iftype_ok(struct net_device *dev)
 +{
 +	switch (dev->ieee80211_ptr->iftype) {
 +	case NL80211_IFTYPE_AP:
@@ -137,7 +128,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +static struct cfg80211_scs_desc *
-+nl80211_parse_scs_desc(struct nlattr *attr, struct cfg80211_scs_result *res,
++nl80211_parse_scs_desc(struct nlattr *attr, u16 *status,
 +		       struct genl_info *info)
 +{
 +	enum cfg80211_tclas_processing processing =
@@ -225,30 +216,29 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
 +
 +	if (err)
-+		res->status = nl80211_scs_status(err);
++		*status = nl80211_scs_status(err);
 +	else if (!cfg80211_scs_desc_valid(desc))
-+		res->status = WLAN_STATUS_REQUEST_DECLINED;
++		*status = WLAN_STATUS_REQUEST_DECLINED;
 +
 +	return desc;
 +}
 +
-+static int nl80211_set_scs_reply(struct genl_info *info,
++static struct sk_buff *nl80211_set_scs_reply_alloc(unsigned int n_desc)
++{
++	size_t size = nla_total_size(nla_total_size(sizeof(u8)) +
++				     nla_total_size(sizeof(u16)));
++
++	return nlmsg_new(NLMSG_DEFAULT_SIZE + n_desc * size, GFP_KERNEL);
++}
++
++static int nl80211_set_scs_reply(struct genl_info *info, struct sk_buff *msg,
 +				 struct cfg80211_scs_desc * const *desc,
-+				 const struct cfg80211_scs_result *res,
++				 const u16 *status,
 +				 unsigned int n_desc)
 +{
 +	struct nlattr *list, *entry;
-+	struct sk_buff *msg;
 +	unsigned int i;
-+	size_t size;
 +	void *hdr;
-+
-+	size = nla_total_size(nla_total_size(sizeof(u8)) +
-+			      nla_total_size(sizeof(u16)));
-+
-+	msg = nlmsg_new(NLMSG_DEFAULT_SIZE + n_desc * size, GFP_KERNEL);
-+	if (!msg)
-+		return -ENOMEM;
 +
 +	hdr = nl80211hdr_put(msg, info->snd_portid, info->snd_seq, 0,
 +			     NL80211_CMD_SET_SCS);
@@ -266,7 +256,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +		if (nla_put_u8(msg, NL80211_SCS_DESC_ATTR_ID, desc[i]->id) ||
 +		    nla_put_u16(msg, NL80211_SCS_DESC_ATTR_STATUS,
-+				res[i].status))
++				status[i]))
 +			goto nla_put_failure;
 +
 +		nla_nest_end(msg, entry);
@@ -288,9 +278,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct cfg80211_registered_device *rdev = info->user_ptr[0];
 +	struct net_device *dev = info->user_ptr[1];
 +	unsigned int i, n_desc = 0, n_apply = 0;
-+	struct cfg80211_scs_result *res;
 +	struct cfg80211_scs_desc **desc;
++	DECLARE_BITMAP(seen, 256) = {};
++	struct sk_buff *msg;
 +	struct nlattr *nla;
++	u16 *status;
 +	int rem, err;
 +
 +	if (!wiphy_ext_feature_isset(&rdev->wiphy, NL80211_EXT_FEATURE_SCS))
@@ -316,20 +308,19 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	if (!n_desc || n_desc > NL80211_MAX_SCS_DESC)
 +		return -EINVAL;
 +
-+	desc = kcalloc(n_desc, sizeof(*desc), GFP_KERNEL);
-+	if (!desc)
-+		return -ENOMEM;
-+
-+	res = kcalloc(n_desc, sizeof(*res), GFP_KERNEL);
-+	if (!res) {
-+		kfree(desc);
-+		return -ENOMEM;
++	/* Both halves hold n_desc entries: the request, then the applied ones */
++	desc = kcalloc(2 * n_desc, sizeof(*desc), GFP_KERNEL);
++	status = kcalloc(2 * n_desc, sizeof(*status), GFP_KERNEL);
++	msg = nl80211_set_scs_reply_alloc(n_desc);
++	if (!desc || !status || !msg) {
++		err = -ENOMEM;
++		goto out;
 +	}
 +
 +	i = 0;
 +	nla_for_each_nested(nla, info->attrs[NL80211_ATTR_SCS_DESCRIPTORS],
 +			    rem) {
-+		desc[i] = nl80211_parse_scs_desc(nla, &res[i], info);
++		desc[i] = nl80211_parse_scs_desc(nla, &status[i], info);
 +		if (IS_ERR(desc[i])) {
 +			err = PTR_ERR(desc[i]);
 +			desc[i] = NULL;
@@ -339,41 +330,49 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		i++;
 +	}
 +
-+	/* Pass only the descriptors that were not declined to the driver */
 +	for (i = 0; i < n_desc; i++) {
-+		if (res[i].status != WLAN_STATUS_SUCCESS)
-+			continue;
++		if (test_and_set_bit(desc[i]->id, seen))
++			status[i] = WLAN_STATUS_REQUEST_DECLINED;
 +
-+		swap(desc[i], desc[n_apply]);
-+		swap(res[i], res[n_apply]);
-+		n_apply++;
++		if (status[i] == WLAN_STATUS_SUCCESS)
++			desc[n_desc + n_apply++] = desc[i];
 +	}
 +
 +	if (n_apply) {
 +		err = rdev_set_scs(rdev, dev,
 +				   nla_data(info->attrs[NL80211_ATTR_MAC]),
-+				   desc, res, n_apply);
++				   &desc[n_desc], &status[n_desc], n_apply);
 +		if (err)
 +			goto out;
 +	}
 +
-+	err = nl80211_set_scs_reply(info, desc, res, n_desc);
++	n_apply = 0;
++	for (i = 0; i < n_desc; i++) {
++		if (status[i] != WLAN_STATUS_SUCCESS)
++			continue;
++
++		status[i] = status[n_desc + n_apply++];
++		if (status[i] == WLAN_STATUS_SUCCESS &&
++		    desc[i]->req_type == NL80211_SCS_REQ_REMOVE)
++			status[i] = WLAN_STATUS_TCLAS_PROCESSING_TERMINATED;
++	}
++
++	err = nl80211_set_scs_reply(info, msg, desc, status, n_desc);
++	msg = NULL;
 +
 +out:
-+	kfree(res);
-+	nl80211_free_scs_desc(desc, n_desc);
++	nlmsg_free(msg);
++	kfree(status);
++	if (desc)
++		nl80211_free_scs_desc(desc, n_desc);
 +
 +	return err;
 +}
 +
-+static int nl80211_send_status_code(struct genl_info *info, u32 cmd, u16 status)
++static int nl80211_send_status_code(struct genl_info *info, struct sk_buff *msg,
++				    u32 cmd, u16 status)
 +{
-+	struct sk_buff *msg;
 +	void *hdr;
-+
-+	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
-+	if (!msg)
-+		return -ENOMEM;
 +
 +	hdr = nl80211hdr_put(msg, info->snd_portid, info->snd_seq, 0, cmd);
 +	if (!hdr || nla_put_u16(msg, NL80211_ATTR_STATUS_CODE, status)) {
@@ -393,6 +392,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct net_device *dev = info->user_ptr[1];
 +	struct cfg80211_mscs_desc desc = {};
 +	u16 status = WLAN_STATUS_SUCCESS;
++	struct sk_buff *msg;
 +	struct nlattr *mask;
 +	bool remove;
 +	int err;
@@ -410,7 +410,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +		return -EINVAL;
 +	}
 +
-+	err = nl80211_mscs_iftype_ok(dev);
++	err = nl80211_scs_iftype_ok(dev);
 +	if (err)
 +		return err;
 +
@@ -429,10 +429,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	desc.req_type = nla_get_u8(tb[NL80211_MSCS_DESC_ATTR_REQ_TYPE]);
 +	remove = desc.req_type == NL80211_SCS_REQ_REMOVE;
 +
-+	if (remove == !!tb[NL80211_MSCS_DESC_ATTR_TCLAS_MASK]) {
-+		GENL_SET_ERR_MSG(info,
-+				 "TCLAS Mask does not match the request type");
++	if (!remove && !tb[NL80211_MSCS_DESC_ATTR_UP_BITMAP]) {
++		GENL_SET_ERR_MSG(info, "MSCS descriptor without a UP bitmap");
 +		return -EINVAL;
++	}
++
++	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
++	if (!msg)
++		return -ENOMEM;
++
++	if (remove == !!tb[NL80211_MSCS_DESC_ATTR_TCLAS_MASK]) {
++		status = WLAN_STATUS_REQUEST_DECLINED;
++		goto reply;
 +	}
 +
 +	desc.up_bitmap =
@@ -460,20 +468,23 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	err = rdev_set_mscs(rdev, dev,
 +			    nla_data(info->attrs[NL80211_ATTR_MAC]), &desc);
-+	if (err)
++	if (err) {
++		nlmsg_free(msg);
 +		return err;
++	}
 +
 +	if (remove)
 +		status = WLAN_STATUS_TCLAS_PROCESSING_TERMINATED;
 +
 +reply:
-+	return nl80211_send_status_code(info, NL80211_CMD_SET_MSCS, status);
++	return nl80211_send_status_code(info, msg, NL80211_CMD_SET_MSCS,
++					status);
 +}
 +
  static int nl80211_add_tx_ts(struct sk_buff *skb, struct genl_info *info)
  {
  	struct cfg80211_registered_device *rdev = info->user_ptr[0];
-@@ -20505,6 +20918,18 @@ static const struct genl_small_ops nl802
+@@ -20509,6 +20927,18 @@ static const struct genl_small_ops nl802
  		.flags = GENL_UNS_ADMIN_PERM,
  		.internal_flags = IFLAGS(NL80211_FLAG_NEED_NETDEV_UP),
  	},
@@ -494,74 +505,80 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1501,6 +1501,18 @@
-  *	The events of an advertised mapping carry %NL80211_ATTR_WIPHY,
-  *	%NL80211_ATTR_IFINDEX, %NL80211_ATTR_WDEV and %NL80211_ATTR_COOKIE.
+@@ -1548,6 +1548,17 @@
+  *	addresses (%NL80211_ATTR_MLO_LINKS, each nested link with
+  *	%NL80211_ATTR_MLO_LINK_ID, %NL80211_ATTR_BSSID and %NL80211_ATTR_MAC).
   *
 + * @NL80211_CMD_SET_SCS: Add, change or remove stream classification service
 + *	descriptors of the peer given by %NL80211_ATTR_MAC, as requested in an
 + *	SCS Request frame. The descriptors are in
 + *	%NL80211_ATTR_SCS_DESCRIPTORS. The reply repeats the attribute with
-+ *	the identifier and the status code of each descriptor. A declined
-+ *	descriptor does not make the command fail.
++ *	the identifier and the status code of each descriptor, in the order
++ *	of the request. A declined descriptor does not make the command fail.
 + * @NL80211_CMD_SET_MSCS: Install, change or remove the mirrored stream
 + *	classification service of the peer given by %NL80211_ATTR_MAC, as
 + *	requested in an MSCS Request frame or a (Re)Association Request. The
 + *	parameters are in %NL80211_ATTR_MSCS_DESCRIPTOR. The reply carries
 + *	the status code in %NL80211_ATTR_STATUS_CODE.
-+ *
-  * @NL80211_CMD_MAX: highest used command number
-  * @__NL80211_CMD_AFTER_LAST: internal use
-  */
-@@ -1789,6 +1801,9 @@ enum nl80211_commands {
- 	NL80211_CMD_ADV_TTLM_ESTABLISHED,
- 	NL80211_CMD_ADV_TTLM_ENDED,
+  * @NL80211_CMD_CRIT_UPDATE_DONE: Notify user space that the Critical Update
+  *	flag is clear in the Beacon frames of an AP link, after the DTIM Beacon
+  *	frame that followed the start of the critical update. The event carries
+@@ -1882,6 +1893,9 @@ enum nl80211_commands {
+ 	NL80211_CMD_EXECUTE_SMD_TRANSITION,
+ 	NL80211_CMD_COMPLETED_SMD_TRANSITION,
  
 +	NL80211_CMD_SET_SCS,
 +	NL80211_CMD_SET_MSCS,
 +
- 	/* add new commands above here */
+ 	NL80211_CMD_CRIT_UPDATE_DONE,
  
- 	/* used to define NL80211_CMD_MAX below */
-@@ -3304,6 +3319,12 @@ enum nl80211_commands {
-  *	advertised TID-to-link mapping, in ns of %CLOCK_BOOTTIME, see
-  *	%NL80211_CMD_ADV_TTLM_STARTED and %NL80211_CMD_ADV_TTLM_ESTABLISHED.
+ 	NL80211_CMD_ADV_TTLM_REQUEST,
+@@ -3380,6 +3394,12 @@ enum nl80211_commands {
   *
+  * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
+  *	requires protected TWT support (flag attribute)
++ *
 + * @NL80211_ATTR_SCS_DESCRIPTORS: Nested array of SCS descriptors, each one a
 + *	nested set of &enum nl80211_scs_desc_attr attributes. Used with
 + *	%NL80211_CMD_SET_SCS in both directions.
 + * @NL80211_ATTR_MSCS_DESCRIPTOR: Nested set of &enum nl80211_mscs_desc_attr
 + *	attributes. Used with %NL80211_CMD_SET_MSCS.
-+ *
-  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
-  * @NL80211_ATTR_MAX: highest attribute number currently defined
-  * @__NL80211_ATTR_AFTER_LAST: internal use
-@@ -3918,6 +3939,9 @@ enum nl80211_attrs {
- 	NL80211_ATTR_MLO_ADV_TTLM_SWITCH_TSF,
- 	NL80211_ATTR_MLO_ADV_TTLM_TBTT_BOOTTIME,
+  * @NL80211_ATTR_CRIT_UPDATE_ID: u32 ID, not 0, of the critical update to
+  *	which the Critical Update flag in the beacon head belongs. Used with
+  *	the beacon of %NL80211_CMD_START_AP, %NL80211_CMD_SET_BEACON and the
+@@ -4010,6 +4030,10 @@ enum nl80211_attrs {
+ 	NL80211_ATTR_CIP_CAPABILITIES,
  
+ 	NL80211_ATTR_ASSOC_PROTECTED_TWT,
++
 +	NL80211_ATTR_SCS_DESCRIPTORS,
 +	NL80211_ATTR_MSCS_DESCRIPTOR,
 +
- 	/* add attributes here, update the policy in nl80211.c */
+ 	NL80211_ATTR_CRIT_UPDATE_ID,
  
- 	__NL80211_ATTR_AFTER_LAST,
-@@ -6216,6 +6240,70 @@ enum nl80211_scs_req_type {
+ 	NL80211_ATTR_MLO_ADV_TTLM_LINKS,
+@@ -6316,6 +6340,78 @@ enum nl80211_scs_req_type {
  };
  
  /**
 + * enum nl80211_scs_desc_attr - one SCS descriptor
 + *
 + * @__NL80211_SCS_DESC_ATTR_INVALID: invalid
-+ * @NL80211_SCS_DESC_ATTR_ID: SCSID (u8, 1 to 255)
++ * @NL80211_SCS_DESC_ATTR_ID: SCSID (u8, 1 to 255). An SCSID of 0 is
++ *	declined with a status code.
 + * @NL80211_SCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
++ *	&enum nl80211_scs_req_type). Other values are declined with a status
++ *	code.
 + * @NL80211_SCS_DESC_ATTR_UP: user priority to assign to a matching MSDU
 + *	(u8, 0 to 7), from the Intra-Access Category Priority element.
-+ *	Required for a downlink descriptor or one without
-+ *	%NL80211_SCS_DESC_ATTR_QOS_CHAR, and rejected otherwise.
++ *	Required for an add or change of a downlink descriptor or of one
++ *	without %NL80211_SCS_DESC_ATTR_QOS_CHAR, and declined with a status
++ *	code for any other add or change. A removal ignores it.
 + * @NL80211_SCS_DESC_ATTR_TCLAS: one or more TCLAS elements and at most one
-+ *	TCLAS Processing element (binary), as received over the air
++ *	TCLAS Processing element (binary), as received over the air.
++ *	Required for an add or change of a downlink descriptor or of one
++ *	without %NL80211_SCS_DESC_ATTR_QOS_CHAR, and declined with a status
++ *	code for any other add or change. A removal ignores it.
 + * @NL80211_SCS_DESC_ATTR_QOS_CHAR: the whole QoS Characteristics element
 + *	(binary), header included, as received over the air
 + * @NL80211_SCS_DESC_ATTR_STATUS: IEEE status code (u16), kernel to userspace
@@ -587,16 +604,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + *
 + * @__NL80211_MSCS_DESC_ATTR_INVALID: invalid
 + * @NL80211_MSCS_DESC_ATTR_REQ_TYPE: request type (u8, see
-+ *	&enum nl80211_scs_req_type)
++ *	&enum nl80211_scs_req_type). Other values are declined with a status
++ *	code.
 + * @NL80211_MSCS_DESC_ATTR_UP_BITMAP: user priorities that the AP learns
-+ *	from, one bit each (u8)
++ *	from, one bit each (u8). Required for an add or change.
 + * @NL80211_MSCS_DESC_ATTR_UP_LIMIT: ceiling for the assigned user priority
-+ *	(u8, 0 to 7)
++ *	(u8, 0 to 7). 7 when absent.
 + * @NL80211_MSCS_DESC_ATTR_STREAM_TIMEOUT: minimum lifetime of a learned
-+ *	value, in TUs (u32)
++ *	value, in TUs (u32). An add or change without it, or with 0, is
++ *	declined with a status code.
 + * @NL80211_MSCS_DESC_ATTR_TCLAS_MASK: one or more TCLAS Mask elements
-+ *	(binary), as received over the air. Required for add and change,
-+ *	rejected for remove.
++ *	(binary), as received over the air. An add or change without it,
++ *	or a remove with it, is declined with a status code.
 + *
 + * @__NL80211_MSCS_DESC_ATTR_AFTER_LAST: internal use
 + * @NL80211_MSCS_DESC_ATTR_MAX: highest attribute

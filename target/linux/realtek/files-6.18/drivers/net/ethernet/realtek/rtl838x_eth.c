@@ -22,6 +22,7 @@
 #include <linux/pkt_sched.h>
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
+#include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <net/dsa.h>
 #include <net/dst_metadata.h>
@@ -34,7 +35,7 @@ static void rteth_838x_create_tx_header(struct rteth_frag *frag, unsigned int po
 	/* cpu_tag[0] is reserved on the RTL83XX SoCs */
 	frag->cpu_tag[1] = FIELD_PREP(RTETH_838X_TAG1_PROTO_MASK, RTETH_838X_TAG1_PROTO) |
 			   RTETH_838X_TAG1_BP_FLTR2;
-	frag->cpu_tag[2] = 0x0200;  /* Set only AS_DPM, to enable DPM settings below */
+	frag->cpu_tag[2] = RTETH_838X_TAG2_AS_DPM | RTETH_838X_TAG2_DPM_PHYSICAL;
 	frag->cpu_tag[3] = 0x0000;
 	frag->cpu_tag[4] = BIT(port) >> 16;
 	frag->cpu_tag[5] = BIT(port) & 0xffff;
@@ -48,9 +49,10 @@ static void rteth_839x_create_tx_header(struct rteth_frag *frag, unsigned int po
 {
 	/* cpu_tag[0] is reserved on the RTL83XX SoCs */
 	frag->cpu_tag[1] = 0x0100; /* RTL8390_CPU_TAG marker */
+	frag->cpu_tag[1] |= RTETH_839X_TAG1_DPM_PHYSICAL;
 	frag->cpu_tag[2] = BIT(4); /* AS_DPM flag */
 	frag->cpu_tag[3] = frag->cpu_tag[4] = frag->cpu_tag[5] = 0;
-	/* h->cpu_tag[1] |= BIT(1) | BIT(0); */ /* Bypass filter 1/2 */
+	frag->cpu_tag[1] |= RTETH_839X_TAG1_BP_FLTR2;
 	if (port >= 32) {
 		port -= 32;
 		frag->cpu_tag[2] |= (BIT(port) >> 16) & 0xf;
@@ -186,13 +188,16 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->crc_error = t->reason == 13;
 
 	pr_debug("Reason: %d\n", t->reason);
-	/* A tc trap rule sets ACL_HIT */
-	if (t->reason != 2 && /* NIC_RX_REASON_RMA */
-	    t->reason != 6 && /* NIC_RX_REASON_SPECIAL_TRAP */
-	    !(frag->cpu_tag[2] & BIT(11)))
-		t->l2_offloaded = 1;
-	else
+	/* A tc trap rule sets ACL_HIT. A frame trapped for its unknown source
+	 * address, as on a locked port, sets NEW_SA and has no reason.
+	 */
+	if (t->reason == 2 || /* NIC_RX_REASON_RMA */
+	    t->reason == 6 || /* NIC_RX_REASON_SPECIAL_TRAP */
+	    frag->cpu_tag[2] & BIT(11) ||
+	    (!t->reason && frag->cpu_tag[4] & BIT(7)))
 		t->l2_offloaded = 0;
+	else
+		t->l2_offloaded = 1;
 
 	return t->l2_offloaded;
 }
@@ -207,12 +212,15 @@ static bool rteth_839x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 
 	pr_debug("Reason: %d\n", t->reason);
 	/* A tc trap rule leaves REASON 0 and sets ACL_HIT with its PIE row in
-	 * ACL_IDX. L3 rules set ACL_HIT too, from rows of their own.
+	 * ACL_IDX. L3 rules set ACL_HIT too, from rows of their own. A frame
+	 * trapped for its unknown source address, as on a locked port, sets
+	 * NEW_SA and has no reason.
 	 */
 	if ((t->reason >= 7 && t->reason <= 13) || /* NIC_RX_REASON_RMA */
 	    (t->reason >= 23 && t->reason <= 25) || /* NIC_RX_REASON_SPECIAL_TRAP */
 	    ((frag->cpu_tag[3] & BIT(15)) &&
-	     (frag->cpu_tag[2] & 0xfff) < RTL839X_PIE_L3_FIRST))
+	     (frag->cpu_tag[2] & 0xfff) < RTL839X_PIE_L3_FIRST) ||
+	    (!t->reason && frag->cpu_tag[5] & BIT(7)))
 		t->l2_offloaded = 0;
 	else
 		t->l2_offloaded = 1;
@@ -225,8 +233,13 @@ static bool rteth_93xx_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->port = (frag->cpu_tag[0] >> 8) & 0x3f;
 	t->queue = (frag->cpu_tag[2] >> 11) & 0x1f;
 	t->reason = frag->cpu_tag[7] & 0x3f;
+	t->sflow = (frag->cpu_tag[4] >> 10) & 0x3;
 	t->crc_error = frag->cpu_tag[1] & BIT(6);
-	t->l2_offloaded = (t->reason >= 19 && t->reason <= 28) || t->reason == 55 ? 0 : 1;
+	/* A frame trapped for its unknown source address, as on a locked port,
+	 * sets NEW_SA and has no reason.
+	 */
+	t->l2_offloaded = !((t->reason >= 19 && t->reason <= 28) || t->reason == 55 ||
+			    (!t->reason && frag->cpu_tag[6] & BIT(7)));
 
 	if (t->reason != 63)
 		pr_debug("%s: Reason %d, port %d, queue %d\n", __func__, t->reason, t->port, t->queue);
@@ -444,7 +457,7 @@ static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 			   ctrl->cfg->tx_rx_enable, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port */
-	regmap_update_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, 0x3, 0x3);
+	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
 	/* Set Speed, duplex, flow control
 	 * RTETH_FORCE_EN | LINK_EN | RTETH_NWAY_EN | DUP_SEL
 	 * | SPD_SEL = 0b10 | FORCE_FC_EN | PHY_MASTER_SLV_MANUAL_EN
@@ -471,11 +484,9 @@ static void rteth_839x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_update_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(3), 0x3 | BIT(3));
 
-	/* CPU port joins Lookup Miss Flooding Portmask */
-	/* TODO: The code below should also work for the RTL838x */
-	regmap_write(ctrl->map, RTETH_839X_TBL_ACCESS_L2_CTRL, 0x28000);
-	regmap_update_bits(ctrl->map, RTETH_839X_TBL_ACCESS_L2_DATA(0), BIT(31), BIT(31));
-	regmap_write(ctrl->map, RTETH_839X_TBL_ACCESS_L2_CTRL, 0x38000);
+	/* Do not write multicast portmask entry 0 here. That entry is an
+	 * MDB group, not the unknown-unicast flood mask, and DSA owns it.
+	 */
 
 	/* Force CPU port link up */
 	regmap_update_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x3, 0x3);
@@ -489,7 +500,10 @@ static void rteth_930x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
 
-	regmap_set_bits(ctrl->map, RTETH_930X_L2_UNKN_UC_FLD_PMSK, BIT(ctrl->cfg->cpu_port));
+	/* Do not join the CPU to L2_UNKN_UC_FLD_PMSK. DSA programs that
+	 * mask to front-panel ports only so FDB-miss unicast is not DMA'd
+	 * to the MIPS core; broadcast flood still includes the CPU.
+	 */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x217);
 
 	/*
@@ -508,7 +522,10 @@ static void rteth_931x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
 
-	regmap_set_bits(ctrl->map, RTETH_931X_L2_UNKN_UC_FLD_PMSK, BIT(ctrl->cfg->cpu_port));
+	/* Do not join the CPU to L2_UNKN_UC_FLD_PMSK. DSA programs that
+	 * mask to front-panel ports only so FDB-miss unicast is not DMA'd
+	 * to the MIPS core; broadcast flood still includes the CPU.
+	 */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x2a1d);
 }
 
@@ -591,6 +608,58 @@ static void rteth_free_rx_buffers(struct rteth_ctrl *ctrl)
 	}
 }
 
+static struct sk_buff *rteth_create_skb_unaligned(struct rteth_rx_info *rx,
+						  struct page *page, unsigned int offset,
+						  unsigned int frag_len)
+{
+	unsigned int len = min(frag_len, RTETH_RX_ALIGN_LEN);
+	struct sk_buff *skb;
+
+	skb = napi_alloc_skb(&rx->napi, len);
+	if (unlikely(!skb))
+		return NULL;
+
+	offset += rx->ctrl->rx_headroom;
+	skb_put_data(skb, page_address(page) + offset, len);
+	if (len < frag_len)
+		skb_add_rx_frag(skb, 0, page, offset + len, frag_len - len,
+				RTETH_PPOOL_FRAG_SIZE);
+	else
+		page_pool_put_full_page(rx->pool, page, true);
+
+	return skb;
+}
+
+static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
+						struct page *page, unsigned int offset,
+						unsigned int frag_len)
+{
+	struct sk_buff *skb;
+
+	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
+	if (unlikely(!skb))
+		return NULL;
+
+	skb_reserve(skb, rx->ctrl->rx_headroom);
+	skb_put(skb, frag_len);
+
+	return skb;
+}
+
+/*
+ * RTL838x drops two bytes at every fragment boundary when an RX buffer starts at the 2-byte
+ * offset that aligns the IP header. Frames that fit into one buffer are not affected. So use
+ * that offset only as long as no frame of the MTU can be split.
+ */
+static unsigned int rteth_rx_headroom(struct rteth_ctrl *ctrl, int mtu)
+{
+	if (ctrl->cfg->align_jumbo_frags &&
+	    mtu + RTETH_FRAME_OVERHEAD > RTETH_SKB_FRAG_SIZE - NET_IP_ALIGN)
+		return RTETH_SKB_HEADROOM_UNALIGNED;
+
+	return RTETH_SKB_HEADROOM_ALIGNED;
+}
+
 static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 {
 	struct rteth_frag *frag;
@@ -604,8 +673,14 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 	 * and the DMA capabilities of the network adapter. Be defensive and add some checks to
 	 * assist further error analysis.
 	 */
-	BUILD_BUG_ON(RTETH_SKB_HEADROOM_FAST + RTETH_SKB_FRAG_SIZE +
+	BUILD_BUG_ON(RTETH_SKB_HEADROOM_ALIGNED + RTETH_SKB_FRAG_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RTETH_PPOOL_FRAG_SIZE);
+
+	ctrl->rx_headroom = rteth_rx_headroom(ctrl, ctrl->dev->mtu);
+	if (ctrl->rx_headroom == RTETH_SKB_HEADROOM_ALIGNED)
+		ctrl->create_skb = rteth_create_skb_aligned;
+	else
+		ctrl->create_skb = rteth_create_skb_unaligned;
 
 	for (int r = 0; r < RTETH_RX_RINGS; r++) {
 		for (int i = 0; i < RTETH_RX_RING_SIZE; i++) {
@@ -624,7 +699,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 
 			frag->size = RTETH_SKB_FRAG_SIZE;
 			frag->dma = page_pool_get_dma_addr(page)
-				    + ctrl->cfg->skb_headroom + offset;
+				    + ctrl->rx_headroom + offset;
 			ctrl->rx_info[r].page[i] = page;
 			ctrl->rx_info[r].offset[i] = offset;
 			ctrl->rx_data[r].ring[i] = ctrl->rx_dma +
@@ -636,6 +711,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 
 		ctrl->rx_info[r].slot = 0;
 		ctrl->rx_info[r].skb = NULL;
+		ctrl->rx_info[r].more = false;
 		ctrl->rx_data[r].ring[RTETH_RX_RING_SIZE - 1] |= RTETH_RING_WRAP;
 	}
 
@@ -755,53 +831,23 @@ static int rteth_open(struct net_device *dev)
 
 static void rteth_838x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	u32 val;
-
-	/* Block all ports. TODO: this is an unprotected table access */
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(0), 0x3000000);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(1), 0x0);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_CTRL_0, 1 << 15 | 2 << 12);
-
-	/* Disable FAST_AGE_OUT otherwise flush will hang */
-	regmap_clear_bits(ctrl->map, RTETH_838X_L2_CTRL_1, BIT(23));
-
-	/* Flush L2 address cache */
-	for (int i = 0; i <= ctrl->cfg->cpu_port; i++) {
-		regmap_write(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl, BIT(26) | BIT(23) | i << 5);
-		regmap_read_poll_timeout(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl,
-					 val, !(val & BIT(26)), 100, 100000);
-	}
-
 	/* CPU-Port: Link down */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x6192C);
 }
 
 static void rteth_839x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	u32 val;
-
-	/* Flush L2 address cache */
-	for (int i = 0; i <= ctrl->cfg->cpu_port; i++) {
-		regmap_write(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl, BIT(28) | BIT(25) | i << 5);
-		regmap_read_poll_timeout(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl,
-					 val, !(val & BIT(28)), 100, 100000);
-	}
-
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x75);
 }
 
 static void rteth_930x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	/* TODO: L2 flush needed */
-
 	/* CPU-Port: Link down */
 	regmap_clear_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x3);
 }
 
 static void rteth_931x_hw_stop(struct rteth_ctrl *ctrl)
 {
-	/* TODO: L2 flush needed */
-
 	/* CPU-Port: Link down */
 	regmap_clear_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, BIT(0) | BIT(9));
 }
@@ -844,6 +890,7 @@ static int rteth_change_mtu(struct net_device *dev, int mtu)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 	bool grow = mtu > dev->mtu;
+	int ret;
 
 	/* A frame of that size must still fit into the linear part and fragments of a single skb */
 	if (mtu + RTETH_FRAME_OVERHEAD > (MAX_SKB_FRAGS + 1) * RTETH_SKB_FRAG_SIZE)
@@ -854,6 +901,18 @@ static int rteth_change_mtu(struct net_device *dev, int mtu)
 	/* Opening the interface programs both limits from the MTU, so leave the hardware alone */
 	if (!netif_running(dev))
 		return 0;
+
+	/* Moving the RX buffers to the other headroom needs a NIC reset, see rteth_reset_work() */
+	if (rteth_rx_headroom(ctrl, mtu) != ctrl->rx_headroom) {
+		rteth_stop(dev);
+		ret = rteth_open(dev);
+		if (ret) {
+			netdev_err(dev, "restart for the new MTU failed: %d\n", ret);
+			netif_device_detach(dev);
+		}
+
+		return ret;
+	}
 
 	netdev_warn(dev, "changing the MTU may have unexpected effects under high receive load\n");
 
@@ -876,17 +935,19 @@ static void rteth_838x_set_rx_mode(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 
-	/* Flood all classes of RMA addresses (01-80-C2-00-00-{01..2F})
-	 * CTRL_0_FULL = GENMASK(21, 0) = 0x3FFFFF
-	 */
+	/* Trap the RMA classes of 01-80-C2-00-00-0X, flood the others (up to 2F) */
 	if (!(dev->flags & (IFF_PROMISC | IFF_ALLMULTI))) {
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, 0);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, 0);
 	}
 	if (dev->flags & IFF_ALLMULTI)
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 	if (dev->flags & IFF_PROMISC) {
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, GENMASK(14, 0));
 	}
 
@@ -939,64 +1000,26 @@ static void rteth_839x_set_rx_mode(struct net_device *dev)
 	regmap_write(ctrl->map, RTETH_839X_RMA_CTRL_2, rma_actions);
 }
 
-static void rteth_930x_set_rx_mode(struct net_device *dev)
+static void rteth_93xx_set_rx_mode(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
+	u32 base = ctrl->cfg->rma_ctrl_base;
 	u32 rma_actions = 0;
 	u32 rma0;
 
-	/* Trap all classes of RMA addresses (01-80-C2-00-00-{01..2F}) to the
-	 * CPU. On RTL93xx, 3 in an RMA action field traps to the master CPU,
-	 * which on a standalone switch is this one; unlike RTL838x, there is
-	 * no flood action for these addresses.
-	 * CTRL_0_FULL = GENMASK(31, 2) = 0xFFFFFFFC
-	 * Lower two bits are reserved, corresponding to RMA 01-80-C2-00-00-00
-	 * CTRL_1_FULL = CTRL_2_FULL = GENMASK(31, 0)
-	 */
+	/* Action 3 traps all RMA classes to the master CPU. */
 	if (dev->flags & (IFF_ALLMULTI | IFF_PROMISC))
 		rma_actions = GENMASK(31, 0);
 
-	/*
-	 * Always trap slow protocols (01-80-C2-00-00-02, e.g. LACP) to the
-	 * CPU. A trapped slow-protocol frame bypasses STP and VLAN filtering.
-	 * Bits 1:0 of RMA_CTRL_0 are reserved.
+	/* Always trap slow protocols (01-80-C2-00-00-02) to the CPU,
+	 * bypassing STP and VLAN filtering. Bits 1:0 are reserved.
 	 */
 	rma0 = (rma_actions & GENMASK(31, 2) & ~RTETH_93XX_RMA_02_ACT) |
 	       RTETH_93XX_RMA_CTRL_0_SLOW_TRAP;
 
-	regmap_update_bits(ctrl->map, RTETH_930X_RMA_CTRL_0, GENMASK(31, 2), rma0);
-	regmap_write(ctrl->map, RTETH_930X_RMA_CTRL_1, rma_actions);
-	regmap_write(ctrl->map, RTETH_930X_RMA_CTRL_2, rma_actions);
-}
-
-static void rteth_931x_set_rx_mode(struct net_device *dev)
-{
-	struct rteth_ctrl *ctrl = netdev_priv(dev);
-	u32 rma_actions = 0;
-	u32 rma0;
-
-	/* Trap all classes of RMA addresses (01-80-C2-00-00-{01..2F}) to the
-	 * CPU. On RTL93xx, 3 in an RMA action field traps to the master CPU,
-	 * which on a standalone switch is this one; unlike RTL838x, there is
-	 * no flood action for these addresses.
-	 * CTRL_0_FULL = GENMASK(31, 2) = 0xFFFFFFFC
-	 * Lower two bits are reserved, corresponding to RMA 01-80-C2-00-00-00.
-	 * CTRL_1_FULL = CTRL_2_FULL = GENMASK(31, 0)
-	 */
-	if (dev->flags & (IFF_ALLMULTI | IFF_PROMISC))
-		rma_actions = GENMASK(31, 0);
-
-	/*
-	 * Always trap slow protocols (01-80-C2-00-00-02, e.g. LACP) to the
-	 * CPU. A trapped slow-protocol frame bypasses STP and VLAN filtering.
-	 * Bits 1:0 of RMA_CTRL_0 are reserved.
-	 */
-	rma0 = (rma_actions & GENMASK(31, 2) & ~RTETH_93XX_RMA_02_ACT) |
-	       RTETH_93XX_RMA_CTRL_0_SLOW_TRAP;
-
-	regmap_update_bits(ctrl->map, RTETH_931X_RMA_CTRL_0, GENMASK(31, 2), rma0);
-	regmap_write(ctrl->map, RTETH_931X_RMA_CTRL_1, rma_actions);
-	regmap_write(ctrl->map, RTETH_931X_RMA_CTRL_2, rma_actions);
+	regmap_update_bits(ctrl->map, base, GENMASK(31, 2), rma0);
+	regmap_write(ctrl->map, base + 4, rma_actions);
+	regmap_write(ctrl->map, base + 8, rma_actions);
 }
 
 static void rteth_reset_work(struct work_struct *work)
@@ -1127,30 +1150,32 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static struct sk_buff *rteth_create_skb(struct rteth_ctrl *ctrl, int ring, int slot)
+static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag)
 {
-	struct rteth_frag *frag = &ctrl->rx_data[ring].frag[slot];
-	unsigned int offset = ctrl->rx_info[ring].offset[slot];
-	struct page *page = ctrl->rx_info[ring].page[slot];
-	struct page_pool *pool = ctrl->rx_info[ring].pool;
+	unsigned int offset = rx->offset[rx->slot];
+	struct page *page = rx->page[rx->slot];
+	struct rteth_ctrl *ctrl = rx->ctrl;
 	struct net_device *dev = ctrl->dev;
-	unsigned int len = frag->len;
 	struct metadata_dst *md_dst;
-	struct rteth_dsa_tag tag;
+	struct rteth_dsa_tag tag = {};
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(pool, page, offset + ctrl->cfg->skb_headroom, len);
-	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
+	skb = ctrl->create_skb(rx, page, offset, frag->len);
 	if (unlikely(!skb)) {
-		page_pool_put_full_page(pool, page, true);
+		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
 	}
-
-	skb_reserve(skb, ctrl->cfg->skb_headroom);
 	skb_mark_for_recycle(skb);
-	skb_put(skb, len);
 
 	ctrl->cfg->decode_tag(frag, &tag);
+	if (unlikely(tag.sflow)) {
+		RTETH_SKB_CB(skb)->sflow = tag.sflow;
+		RTETH_SKB_CB(skb)->port = tag.port;
+
+		return skb;
+	}
+
 	if (netdev_uses_dsa(dev) && tag.port < ctrl->cfg->cpu_port) {
 		md_dst = tag.l2_offloaded ? ctrl->dsa_meta[tag.port] : ctrl->dsa_meta_trapped[tag.port];
 		skb_dst_set_noref(skb, &md_dst->dst);
@@ -1166,57 +1191,50 @@ static struct sk_buff *rteth_create_skb(struct rteth_ctrl *ctrl, int ring, int s
 	return skb;
 }
 
-static int rteth_append_skb(struct sk_buff *skb, struct rteth_ctrl *ctrl, int ring, int slot)
+static int rteth_append_skb(struct sk_buff *skb, struct rteth_rx_info *rx, unsigned int len)
 {
-	struct rteth_frag *frag = &ctrl->rx_data[ring].frag[slot];
-	unsigned int offset = ctrl->rx_info[ring].offset[slot];
-	struct page *page = ctrl->rx_info[ring].page[slot];
+	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->rx_headroom;
 	unsigned int nr_frags = skb_shinfo(skb)->nr_frags;
-	struct page_pool *pool = ctrl->rx_info[ring].pool;
-	unsigned int len = frag->len;
+	struct page *page = rx->page[rx->slot];
 
 	if (nr_frags >= MAX_SKB_FRAGS) {
-		page_pool_put_full_page(pool, page, true);
+		page_pool_put_full_page(rx->pool, page, true);
 		return -ENOMEM;
 	}
 
-	page_pool_dma_sync_for_cpu(pool, page, offset + ctrl->cfg->skb_headroom, len);
-	skb_add_rx_frag(skb, nr_frags, page, offset + ctrl->cfg->skb_headroom,
-			len, RTETH_PPOOL_FRAG_SIZE);
+	page_pool_dma_sync_for_cpu(rx->pool, page, data_offset, len);
+	skb_add_rx_frag(skb, nr_frags, page, data_offset, len, RTETH_PPOOL_FRAG_SIZE);
 
 	return 0;
 }
 
-static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
+static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 {
+	struct rteth_ctrl *ctrl = rx_info->ctrl;
 	int slot, work_done = 0, rx_packets = 0, rx_bytes = 0, rx_dropped = 0, rx_errors = 0;
-	struct rteth_ctrl *ctrl = netdev_priv(dev);
-	struct rteth_rx_info *rx_info = &ctrl->rx_info[ring];
+	struct rteth_rx_data *rx_data = &ctrl->rx_data[rx_info->id];
+	struct page_pool *pool = rx_info->pool;
+	struct net_device *dev = ctrl->dev;
+	struct sk_buff *skb = rx_info->skb;
+	bool is_head, more = rx_info->more;
 	unsigned int len, new_offset;
 	struct rteth_frag *frag;
-	struct page_pool *pool;
 	struct page *new_page;
 	dma_addr_t packet_dma;
-	bool is_head, is_tail;
-	struct sk_buff *skb;
-
-	pool = rx_info->pool;
-	skb = rx_info->skb;
-	is_tail = !skb;
 
 	while (work_done < budget) {
 		slot = rx_info->slot;
-		packet_dma = ctrl->rx_data[ring].ring[slot];
+		packet_dma = rx_data->ring[slot];
 		rmb();
 
 		if (packet_dma & RTETH_RING_OWN_HW)
 			break;
 
-		frag = &ctrl->rx_data[ring].frag[slot];
+		frag = &rx_data->frag[slot];
 		len = frag->len;
-		is_head = is_tail;
-		is_tail = !frag->more;
-		if (is_tail)
+		is_head = !more;
+		more = frag->more;
+		if (!more)
 			work_done++;
 
 		if (unlikely(len > RTETH_SKB_FRAG_SIZE)) {
@@ -1227,6 +1245,13 @@ static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
 
 		if (unlikely(!skb && !is_head))
 			goto recycle;
+
+		/* Split frames are corrupted here, see rteth_rx_headroom(). Drop them. */
+		if (unlikely(is_head && more && ctrl->cfg->align_jumbo_frags &&
+			     ctrl->rx_headroom == RTETH_SKB_HEADROOM_ALIGNED)) {
+			rx_errors++;
+			goto recycle;
+		}
 
 		/*
 		 * Avoid complex error handling by allocating the new page before SKB consumption.
@@ -1240,21 +1265,26 @@ static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
 		}
 
 		if (is_head) {
-			skb = rteth_create_skb(ctrl, ring, slot);
+			skb = rteth_create_skb(rx_info, frag);
 			if (unlikely(!skb)) {
 				netdev_err(dev, "skb creation failed\n");
 				rx_dropped++;
 			}
-		} else {
-			if (unlikely(rteth_append_skb(skb, ctrl, ring, slot))) {
-				netdev_err(dev, "skb append failed\n");
-				rx_dropped += rteth_free_skb(&skb);
-			}
+		} else if (unlikely(rteth_append_skb(skb, rx_info, len))) {
+			netdev_err(dev, "skb append failed\n");
+			rx_dropped += rteth_free_skb(&skb);
 		}
 
-		if (is_tail && skb) {
+		if (!more && skb) {
 			if (unlikely(skb->len < ETH_HLEN + ETH_FCS_LEN)) {
 				rx_errors += rteth_free_skb(&skb);
+			} else if (unlikely(RTETH_SKB_CB(skb)->sflow)) {
+				pskb_trim(skb, skb->len - ETH_FCS_LEN);
+				if (IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) &&
+				    IS_BUILTIN(CONFIG_NET_RTL838X) &&
+				    RTETH_SKB_CB(skb)->sflow == RTETH_93XX_SFLOW_RX)
+					otto_tc_sample_rx(dev, RTETH_SKB_CB(skb)->port, skb);
+				rteth_free_skb(&skb);
 			} else {
 				pskb_trim(skb, skb->len - ETH_FCS_LEN);
 				rx_bytes += skb->len;
@@ -1268,15 +1298,15 @@ static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
 		rx_info->page[slot] = new_page;
 		rx_info->offset[slot] = new_offset;
 		frag->dma = page_pool_get_dma_addr(new_page) +
-			    new_offset + ctrl->cfg->skb_headroom;
+			    new_offset + ctrl->rx_headroom;
 recycle:
 		dma_wmb();
-		ctrl->rx_data[ring].ring[slot] = packet_dma | RTETH_RING_OWN_HW;
+		rx_data->ring[slot] = packet_dma | RTETH_RING_OWN_HW;
 		rx_info->slot = (slot + 1) % RTETH_RX_RING_SIZE;
 	}
 
 	spin_lock(&ctrl->rx_lock);
-	ctrl->cfg->update_counter(ctrl, ring, work_done);
+	ctrl->cfg->update_counter(ctrl, rx_info->id, work_done);
 	dev->stats.rx_packets += rx_packets;
 	dev->stats.rx_dropped += rx_dropped;
 	dev->stats.rx_errors += rx_errors;
@@ -1284,6 +1314,7 @@ recycle:
 	spin_unlock(&ctrl->rx_lock);
 
 	rx_info->skb = skb;
+	rx_info->more = more;
 
 	return work_done;
 }
@@ -1296,7 +1327,7 @@ static int rteth_poll_rx(struct napi_struct *napi, int budget)
 
 	rteth_reclaim_tx_rings(ctrl);
 
-	work_done = rteth_hw_receive(ctrl->dev, ring, budget);
+	work_done = rteth_hw_receive(rx_q, budget);
 	if (work_done < budget && napi_complete_done(napi, work_done))
 		ctrl->cfg->enable_rx_irq(ctrl, ring);
 
@@ -1339,13 +1370,11 @@ static void rteth_mac_link_up(struct phylink_config *config,
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
 }
 
-static void rteth_set_mac_hw(struct net_device *dev, u8 *mac)
+static void rteth_set_mac_hw(struct net_device *dev, const u8 *mac)
 {
-	u32 mac_lo = (mac[2] << 24) | (mac[3] << 16) | (mac[4] << 8) | mac[5];
-	u32 mac_hi = (mac[0] << 8) | mac[1];
-	struct rteth_ctrl *ctrl;
-
-	ctrl = netdev_priv(dev);
+	struct rteth_ctrl *ctrl = netdev_priv(dev);
+	u32 mac_hi = get_unaligned_be16(mac);
+	u32 mac_lo = get_unaligned_be32(mac + 2);
 
 	for (int i = 0; i < RTETH_MAX_MAC_REGS; i++)
 		if (ctrl->cfg->mac_reg[i]) {
@@ -1357,13 +1386,12 @@ static void rteth_set_mac_hw(struct net_device *dev, u8 *mac)
 static int rteth_set_mac_address(struct net_device *dev, void *p)
 {
 	const struct sockaddr *addr = p;
-	u8 *mac = (u8 *)(addr->sa_data);
 
 	if (!is_valid_ether_addr(addr->sa_data))
 		return -EADDRNOTAVAIL;
 
 	dev_addr_set(dev, addr->sa_data);
-	rteth_set_mac_hw(dev, mac);
+	rteth_set_mac_hw(dev, dev->dev_addr);
 
 	pr_info("Using MAC %pM\n", dev->dev_addr);
 
@@ -1519,11 +1547,10 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.dma_tx_base		= RTETH_838X_DMA_TX_BASE,
 	.mac_force_mode_ctrl	= RTETH_838X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_838X_RST_GLB_CTRL_0,
-	.skb_headroom		= RTETH_SKB_HEADROOM_SLOW,
+	.align_jumbo_frags	= true,
 	.mac_reg		= { RTETH_838X_MAC_ADDR_CTRL,
 				    RTETH_838X_MAC_ADDR_CTRL_ALE,
 				    RTETH_838X_MAC_ADDR_CTRL_MAC },
-	.l2_tbl_flush_ctrl	= RTETH_838X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
@@ -1558,9 +1585,7 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.dma_tx_base		= RTETH_839X_DMA_TX_BASE,
 	.mac_force_mode_ctrl	= RTETH_839X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_839X_RST_GLB_CTRL,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_839X_MAC_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_839X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
@@ -1583,6 +1608,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_930X_MAC_L2_PORT_CTRL,
+	.rma_ctrl_base		= RTETH_930X_RMA_CTRL_0,
 	.qm_rsn2cpuqid_ctrl	= RTETH_930X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_930X_QM_RSN2CPUQID_CTRL_CNT,
 	.dma_if_ctrl		= RTETH_930X_DMA_IF_CTRL,
@@ -1596,10 +1622,8 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_930X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_930X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_930X_RST_GLB_CTRL_0,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_930X_MAC_L2_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_930X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
@@ -1612,7 +1636,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.init_mac		= rteth_930x_init_mac,
 	.set_hol		= rteth_93xx_set_hol,
 	.set_max_packet_length	= rteth_930x_set_max_packet_length,
-	.set_rx_mode		= rteth_930x_set_rx_mode,
+	.set_rx_mode		= rteth_93xx_set_rx_mode,
 };
 
 static const struct rteth_cfg rteth_931x_cfg = {
@@ -1622,6 +1646,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_931X_MAC_L2_PORT_CTRL,
+	.rma_ctrl_base		= RTETH_931X_RMA_CTRL_0,
 	.qm_rsn2cpuqid_ctrl	= RTETH_931X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_931X_QM_RSN2CPUQID_CTRL_CNT,
 	.dma_if_ctrl		= RTETH_931X_DMA_IF_CTRL,
@@ -1635,9 +1660,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_931X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_931X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_931X_RST_GLB_CTRL,
-	.skb_headroom		= RTETH_SKB_HEADROOM_FAST,
 	.mac_reg		= { RTETH_931X_MAC_L2_ADDR_CTRL },
-	.l2_tbl_flush_ctrl	= RTETH_931X_L2_TBL_FLUSH_CTRL,
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
@@ -1650,7 +1673,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.init_mac		= rteth_931x_init_mac,
 	.set_hol		= rteth_93xx_set_hol,
 	.set_max_packet_length	= rteth_931x_set_max_packet_length,
-	.set_rx_mode		= rteth_931x_set_rx_mode,
+	.set_rx_mode		= rteth_93xx_set_rx_mode,
 };
 
 static const struct phylink_mac_ops rteth_mac_ops = {
@@ -1790,23 +1813,16 @@ static int rteth_probe(struct platform_device *pdev)
 		regmap_read(ctrl->map, ctrl->cfg->mac_reg[0], &mac_hi);
 		regmap_read(ctrl->map, ctrl->cfg->mac_reg[0] + 4, &mac_lo);
 
-		mac_addr[0] = (mac_hi >> 8) & 0xff;
-		mac_addr[1] = mac_hi & 0xff;
-		mac_addr[2] = (mac_lo >> 24) & 0xff;
-		mac_addr[3] = (mac_lo >> 16) & 0xff;
-		mac_addr[4] = (mac_lo >> 8) & 0xff;
-		mac_addr[5] = mac_lo & 0xff;
+		put_unaligned_be16(mac_hi, mac_addr);
+		put_unaligned_be32(mac_lo, mac_addr + 2);
 	}
-	dev_addr_set(dev, mac_addr);
-	/* if the address is invalid, use a random value */
-	if (!is_valid_ether_addr(dev->dev_addr)) {
-		struct sockaddr sa = { AF_UNSPEC };
 
+	if (is_valid_ether_addr(mac_addr)) {
+		dev_addr_set(dev, mac_addr);
+	} else {
 		dev_warn(&pdev->dev, "Invalid MAC address, using random\n");
 		eth_hw_addr_random(dev);
-		memcpy(sa.sa_data, dev->dev_addr, ETH_ALEN);
-		if (rteth_set_mac_address(dev, &sa))
-			dev_warn(&pdev->dev, "Failed to set MAC address.\n");
+		rteth_set_mac_hw(dev, dev->dev_addr);
 	}
 	dev_info(&pdev->dev, "Using MAC %pM\n", dev->dev_addr);
 	strscpy(dev->name, "eth%d", sizeof(dev->name));

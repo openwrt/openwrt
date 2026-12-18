@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	rcu_assign_pointer(sdata->u.vlan.sta, sta);
-@@ -6006,14 +5978,19 @@ ieee80211_add_link_station(struct wiphy
+@@ -6012,14 +5984,19 @@ ieee80211_add_link_station(struct wiphy
  	if (sta->sta.valid_links & BIT(params->link_id))
  		return -EALREADY;
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	if (test_sta_flag(sta, WLAN_STA_ASSOC)) {
-@@ -6024,7 +6001,11 @@ ieee80211_add_link_station(struct wiphy
+@@ -6030,7 +6007,11 @@ ieee80211_add_link_station(struct wiphy
  	}
  
  	/* ieee80211_sta_activate_link frees the link upon failure */
@@ -120,7 +120,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static int
-@@ -6069,6 +6050,7 @@ ieee80211_del_link_station(struct wiphy
+@@ -6075,6 +6056,7 @@ ieee80211_del_link_station(struct wiphy
  		return -EINVAL;
  
  	ieee80211_sta_remove_link(sta, params->link_id);
@@ -130,7 +130,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -2311,6 +2311,9 @@ static inline void ieee80211_vif_clear_l
+@@ -2316,6 +2316,9 @@ static inline void ieee80211_vif_clear_l
  
  void ieee80211_apvlan_link_setup(struct ieee80211_sub_if_data *sdata);
  void ieee80211_apvlan_link_clear(struct ieee80211_sub_if_data *sdata);

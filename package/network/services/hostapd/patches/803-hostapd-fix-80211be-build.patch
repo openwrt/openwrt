@@ -1,9 +1,9 @@
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -2314,3 +2314,22 @@ void ap_sta_free_sta_profile(struct mld_
- 	}
+@@ -2354,3 +2354,22 @@ void ap_sta_free_ml_kem_data(struct eap_
+ 	auth_data->ml_kem_ciphertext = NULL;
+ #endif /* CONFIG_PQC */
  }
- #endif /* CONFIG_IEEE80211BE */
 +
 +bool ap_sta_is_mld(struct hostapd_data *hapd,
 +		   struct sta_info *sta)
@@ -25,7 +25,7 @@
 +
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -462,23 +462,8 @@ int ap_sta_re_add(struct hostapd_data *h
+@@ -490,23 +490,8 @@ int ap_sta_re_add(struct hostapd_data *h
  
  void ap_free_sta_pasn(struct hostapd_data *hapd, struct sta_info *sta);
  
@@ -50,4 +50,4 @@
 +void ap_sta_set_mld(struct sta_info *sta, bool mld);
  
  void ap_sta_free_sta_profile(struct mld_info *info);
- 
+ void ap_sta_free_ml_kem_data(struct eap_over_auth_data *auth_data);

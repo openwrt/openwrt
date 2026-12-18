@@ -1,0 +1,36 @@
+From 47ba4cdddaa50d126d6c2ad9b3cd01d2fc0630e1 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Thu, 12 Nov 2026 19:53:29 +0100
+Subject: [PATCH] clk: en7523: do not sleep in the EN7581 PCIe clock disable
+
+en7581_pci_disable() is the .disable callback of the PCIe clock gate.
+The clock core calls .disable with the enable spinlock held and
+interrupts off, but the callback sleeps with usleep_range(). Every boot
+where no consumer holds the clock reports "BUG: scheduling while atomic"
+from clk_disable_unused(), and so does the unwind of a PCIe probe that
+finds no link.
+
+Drop the sleep. Commit 90d4e466c9ea ("PCI: mediatek-gen3: Move reset
+delay in mtk_pcie_en7581_power_up()") already moved the wait of the
+enable side into the PCIe driver, and nothing depends on a wait after
+the disable.
+
+Fixes: 66bc47326ce2 ("clk: en7523: Add EN7581 support")
+Signed-off-by: John Crispin <john@phrozen.org>
+Acked-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261112185329.1314427-1-john@phrozen.org
+Signed-off-by: Brian Masney <masneyb@kernel.org>
+---
+ drivers/clk/clk-en7523.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -689,7 +689,6 @@ static void en7581_pci_disable(struct cl
+ 	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
+ 	val = readl(np_base + REG_PCI_CONTROL);
+ 	writel(val & ~mask, np_base + REG_PCI_CONTROL);
+-	usleep_range(1000, 2000);
+ }
+ 
+ static void en7523_register_clocks(struct device *dev, struct clk_hw_onecell_data *clk_data,

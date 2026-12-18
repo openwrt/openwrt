@@ -26,9 +26,12 @@ that length.
 
 An advertised mapping disables the links outside it for all TIDs
 (35.3.7.2.4). Deny a request that maps a TID to such a link while an
-advertised mapping is requested or established, and tear down the
-negotiated mappings that use such a link when an advertised mapping is
-requested.
+advertised mapping is requested or established. When an advertised
+mapping is requested, and again when it is established, tear down the
+negotiated mappings that use such a link, and those whose links are the
+advertised links of the station: an advertised link set that is a subset
+of the negotiated one discards the negotiated mapping. A request between
+the two can map all TIDs to the advertised links alone.
 
 Only the links that the station set up with success count as its
 links, so that no mapping names a refused link. A move of the
@@ -52,14 +55,22 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	}
  
 -	return ret;
-+	hostapd_neg_ttlm_adv_request(hapd, links);
++	hostapd_neg_ttlm_adv_discard(hapd, links);
 +	return 0;
  }
  
  
+@@ -1550,6 +1553,7 @@ void hostapd_adv_ttlm_event(struct hosta
+ 		else
+ 			os_get_reltime(&mld->adv_ttlm_established);
+ 		mld->adv_ttlm_state = HOSTAPD_ADV_TTLM_ESTABLISHED;
++		hostapd_neg_ttlm_adv_discard(hapd, mld->adv_ttlm_links);
+ 		break;
+ 	case ADV_TTLM_ENDED:
+ 		hostapd_adv_ttlm_clear(hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8459,7 +8459,8 @@ static int handle_action(struct hostapd_
+@@ -10113,7 +10113,8 @@ static int handle_action(struct hostapd_
  	struct sta_info *sta;
  	u8 *action __maybe_unused;
  
@@ -69,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
  			       HOSTAPD_LEVEL_DEBUG,
  			       "handle_action - too short payload (len=%lu)",
-@@ -9207,6 +9208,11 @@ skip_update:
+@@ -10904,6 +10905,11 @@ skip_update:
  
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -81,7 +92,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
  		wpa_printf(MSG_DEBUG, "Enable 4-address WDS mode for STA "
  			   MACSTR " based on pending request",
-@@ -9419,6 +9425,14 @@ static void handle_action_cb(struct host
+@@ -11132,6 +11138,14 @@ static void handle_action_cb(struct host
  		hostapd_link_reconf_resp_tx_status(hapd, sta, mgmt, len, ok);
  		return;
  	}
@@ -98,7 +109,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifndef CONFIG_NO_RRM
 --- a/src/ap/ieee802_11.h
 +++ b/src/ap/ieee802_11.h
-@@ -336,6 +336,16 @@ void hostapd_link_reconf_resp_tx_status(
+@@ -339,6 +339,16 @@ void hostapd_link_reconf_resp_tx_status(
  					struct sta_info *sta,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len, int ok);
@@ -111,13 +122,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +			       struct sta_info *sta);
 +void hostapd_neg_ttlm_assoc_cb(struct hostapd_data *hapd,
 +			       struct sta_info *sta);
-+void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links);
++void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links);
  
  size_t hostapd_eid_eht_ml_tid_to_link_map_len(struct hostapd_data *hapd);
  u8 * hostapd_eid_eht_ml_tid_to_link_map(struct hostapd_data *hapd, u8 *eid,
 --- a/src/ap/ieee802_11_eht.c
 +++ b/src/ap/ieee802_11_eht.c
-@@ -1685,6 +1685,12 @@ struct sta_info * hostapd_ml_move_assoc_
+@@ -1666,6 +1666,12 @@ struct sta_info * hostapd_ml_move_assoc_
  		  sizeof(sta->scs_configured));
  	os_memset(sta->scs_configured, 0, sizeof(sta->scs_configured));
  #endif /* CONFIG_ROBUST_AV */
@@ -130,7 +141,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return assoc_sta;
  }
  
-@@ -2856,6 +2862,294 @@ out:
+@@ -2842,6 +2848,301 @@ out:
  }
  
  
@@ -386,17 +397,24 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+/* An advertised mapping disables the links outside @links for all TIDs
-+ * (35.3.7.2.4), so a negotiated mapping that uses one of them ends */
-+void hostapd_neg_ttlm_adv_request(struct hostapd_data *hapd, u16 links)
++/* An advertised mapping disables the links outside @links for all TIDs, and a
++ * negotiated mapping stays only where its links are a strict subset of the
++ * advertised links of the station (35.3.7.2.4) */
++void hostapd_neg_ttlm_adv_discard(struct hostapd_data *hapd, u16 links)
 +{
 +	struct hostapd_data *link_bss;
 +	struct sta_info *sta;
 +
 +	for_each_mld_link(link_bss, hapd) {
 +		for (sta = link_bss->sta_list; sta; sta = sta->next) {
-+			if (sta->neg_ttlm_valid &&
-+			    (hostapd_neg_ttlm_links(&sta->neg_ttlm) & ~links))
++			u16 neg, adv;
++
++			if (!sta->neg_ttlm_valid)
++				continue;
++
++			neg = hostapd_neg_ttlm_links(&sta->neg_ttlm);
++			adv = links & hostapd_sta_setup_links(sta);
++			if ((neg & ~adv) || neg == adv)
 +				hostapd_neg_ttlm_teardown(link_bss, sta);
 +		}
 +	}
@@ -425,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
  					const struct ieee80211_mgmt *mgmt,
  					size_t len)
-@@ -2876,6 +3170,12 @@ void ieee802_11_rx_protected_eht_action(
+@@ -2862,6 +3163,12 @@ void ieee802_11_rx_protected_eht_action(
  			wpa_printf(MSG_INFO,
  				   "MLD: Link Reconf Request processing failed");
  		return;
@@ -440,7 +458,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG,
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -363,6 +363,16 @@ struct sta_info {
+@@ -369,6 +369,16 @@ struct sta_info {
  	u8 mld_assoc_link_id;
  	struct link_reconf_req_list *reconf_req;
  	bool link_removal_tx;
@@ -456,10 +474,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct eht_neg_ttlm neg_ttlm_req;
  #endif /* CONFIG_IEEE80211BE */
  
- 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 	u8 auth_reply_addr[ETH_ALEN];
 --- a/src/drivers/driver_nl80211.c
 +++ b/src/drivers/driver_nl80211.c
-@@ -3207,6 +3207,12 @@ static int nl80211_action_subscribe_ap(s
+@@ -3231,6 +3231,12 @@ static int nl80211_action_subscribe_ap(s
  	/* Protected EHT - Link Reconfiguration Request */
  	if (nl80211_register_action_frame(bss, (u8 *) "\x25\x0b", 2) < 0)
  		ret = -1;

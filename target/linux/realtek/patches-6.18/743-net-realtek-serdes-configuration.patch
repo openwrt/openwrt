@@ -1,3 +1,13 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Damien Dejean <dam.dejean@gmail.com>
+Date: Thu, 17 Jul 2025 16:52:40 +0200
+Subject: [PATCH] net: phy: realtek: add RTL8224 SerDes initialization
+
+Adds an initialization sequence for the RTL8224. It relies a lot on magic
+values, however it explicitely initializes the SerDes part of the chip.
+
+Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
+---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
 @@ -195,6 +195,41 @@
@@ -42,7 +52,7 @@
  #define RTL8221B_PHYCR1				0xa430
  #define RTL8221B_PHYCR1_ALDPS_EN		BIT(2)
  #define RTL8221B_PHYCR1_ALDPS_XTAL_OFF_EN	BIT(12)
-@@ -3006,6 +3041,147 @@ static int rtl8224_get_base_addr(struct
+@@ -3007,6 +3042,147 @@ static int rtl8224_get_base_addr(struct
  	return 0;
  }
  
@@ -190,7 +200,7 @@
  static int rtl8224_mdi_config_order(struct phy_device *phydev, u8 port_offset)
  {
  	struct device_node *np = phydev->mdio.dev.of_node;
-@@ -3066,6 +3242,10 @@ static int rtl8224_config_init(struct ph
+@@ -3067,6 +3243,10 @@ static int rtl8224_config_init(struct ph
  		return ret;
  
  	port_offset = phydev->mdio.addr - base_addr;

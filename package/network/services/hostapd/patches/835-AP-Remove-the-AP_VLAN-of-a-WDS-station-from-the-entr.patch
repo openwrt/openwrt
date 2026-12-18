@@ -24,38 +24,43 @@ the entry state they come from:
   the link station that sees no partner, and again from the station of
   the removed link BSS when it is freed.
 
-Mark the entry on which hostapd created or enabled again the AP_VLAN,
-and remove the AP_VLAN only from that entry. The mark is set also where
-hostapd_set_wds_sta() fails, because the driver can create the AP_VLAN
-and then fail to add it to the bridge or to move the station to it.
-Where the marked link station of a non-AP MLD is freed and another link
-station of the MLD stays, the mark passes to that station. A link BSS
-that left the AP MLD still reaches the remaining links through
-hapd->mld. Upstream main 741d70dd8e32 decides by the flags as before.
+Record in the entry the ifname_id with which hostapd created or enabled
+again the AP_VLAN, and remove the AP_VLAN only from that entry, by that
+ID. The ID is recorded also where hostapd_set_wds_sta() fails, because
+the driver can create the AP_VLAN and then fail to add it to the bridge
+or to move the station to it. Where the recording link station of a
+non-AP MLD is freed and another link station of the MLD stays, the ID
+passes to that station. A link BSS that left the AP MLD still reaches
+the remaining links through hapd->mld.
+
+The AP_VLAN of a WDS non-AP MLD takes its name from wds_ifname_id,
+which another link station takes only when it enables 4-address mode
+itself. That ID passes with the AP_VLAN, and only the entry that
+removes the AP_VLAN releases it for the AP MLD.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9164,6 +9164,7 @@ skip_update:
- 			   MAC2STR(sta->addr), sta->aid);
+@@ -10922,6 +10922,7 @@ skip_update:
+ 			   MAC2STR(sta->addr), ifname_id);
  		ret = hostapd_set_wds_sta(hapd, ifname_wds, sta->addr,
- 					  sta->aid, 1);
-+		sta->wds_vlan = 1;
+ 					  ifname_id, 1);
++		sta->wds_vlan_id = ifname_id;
  		if (!ret)
  			hostapd_set_wds_encryption(hapd, sta, ifname_wds);
  	}
-@@ -9534,6 +9535,7 @@ void ieee802_11_rx_from_unknown(struct h
+@@ -11327,6 +11328,7 @@ void ieee802_11_rx_from_unknown(struct h
  			sta->flags |= WLAN_STA_WDS;
  			ret = hostapd_set_wds_sta(hapd, ifname_wds,
- 						  sta->addr, sta->aid, 1);
-+			sta->wds_vlan = 1;
+ 						  sta->addr, ifname_id, 1);
++			sta->wds_vlan_id = ifname_id;
  			if (!ret)
  				hostapd_set_wds_encryption(hapd, sta,
  							   ifname_wds);
 --- a/src/ap/sta_info.c
 +++ b/src/ap/sta_info.c
-@@ -402,11 +402,7 @@ void ap_free_sta(struct hostapd_data *ha
+@@ -388,17 +388,10 @@ void ap_free_sta(struct hostapd_data *ha
  	ap_sta_set_authorized(hapd, sta, 0);
  	hostapd_set_sta_flags(hapd, sta);
  
@@ -64,25 +69,45 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 -	     (hapd->conf->multi_ap & BACKHAUL_BSS) &&
 -	     hapd->conf->wds_sta &&
 -	     !(sta->flags & WLAN_STA_WPS))) {
-+	if (sta->wds_vlan) {
+-		int ifname_id = sta->aid;
++	if (sta->wds_vlan_id) {
++		int ifname_id = sta->wds_vlan_id;
+ 
  #ifdef CONFIG_IEEE80211BE
+-		if (hapd->conf->mld_ap && (sta->flags & WLAN_STA_WDS))
+-			ifname_id = sta->wds_ifname_id;
+-
  		if (ap_sta_is_mld(hapd, sta)) {
  			struct hostapd_data *phapd;
-@@ -418,6 +414,7 @@ void ap_free_sta(struct hostapd_data *ha
+ 			struct sta_info *psta;
+@@ -409,6 +402,10 @@ void ap_free_sta(struct hostapd_data *ha
  
  				psta = ap_get_sta(phapd, sta->addr);
  				if (psta) {
-+					psta->wds_vlan = 1;
++					psta->wds_vlan_id = sta->wds_vlan_id;
++					if (!psta->wds_ifname_id)
++						psta->wds_ifname_id =
++							sta->wds_ifname_id;
  					remove = false;
  					break;
  				}
+@@ -439,7 +436,7 @@ void ap_free_sta(struct hostapd_data *ha
+ 			~BIT((sta->aid - 1) % 32);
+ 
+ #ifdef CONFIG_IEEE80211BE
+-	if (sta->wds_ifname_id > 0 && remove) {
++	if (sta->wds_vlan_id && sta->wds_ifname_id > 0 && remove) {
+ 		struct hostapd_mld *mld = hapd->mld;
+ 
+ 		if (mld)
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
-@@ -166,6 +166,7 @@ struct sta_info {
- 	unsigned int ecsa_supported:1;
- 	unsigned int added_unassoc:1;
- 	unsigned int pending_wds_enable:1;
-+	unsigned int wds_vlan:1; /* owns the AP_VLAN of the station */
- 	unsigned int power_capab:1;
- 	unsigned int agreed_to_steer:1;
- 	unsigned int hs20_t_c_filtering:1;
+@@ -116,6 +116,8 @@ struct sta_info {
+ 			    * WDS stations, used to generate unique interface
+ 			    * names. 0 if not yet assigned. */
+ #endif /* CONFIG_IEEE80211BE */
++	u16 wds_vlan_id; /* ifname_id of the AP_VLAN that this entry created,
++			  * 0 for none */
+ 	u16 disconnect_reason_code; /* RADIUS server override */
+ 	unsigned long long flags; /* Bitfield of WLAN_STA_* */
+ 	u16 capability;

@@ -2,8 +2,7 @@ DTS_DIR := $(DTS_DIR)/qcom
 DEVICE_VARS += NETGEAR_BOARD_ID NETGEAR_FLASH_SCRIPT NETGEAR_HW_ID TPLINK_SUPPORT_STRING ZYXEL_MODEL_ID
 
 define Build/asus-fake-ramdisk
-	rm -rf $(KDIR)/tmp/fakerd
-	dd if=/dev/zero bs=32 count=1 > $(KDIR)/tmp/fakerd
+	dd if=/dev/zero bs=32 count=1 > $@.fakerd
 	$(info KERNEL_INITRAMFS is $(KERNEL_INITRAMFS))
 endef
 
@@ -11,10 +10,10 @@ define Build/asus-fake-rootfs
 	$(eval comp=$(word 1,$(1)))
 	$(eval filepath=$(word 2,$(1)))
 	$(eval filecont=$(word 3,$(1)))
-	rm -rf $(KDIR)/tmp/fakefs $(KDIR)/tmp/fakehsqs
-	mkdir -p $(KDIR)/tmp/fakefs/$$(dirname $(filepath))
-	echo '$(filecont)' > $(KDIR)/tmp/fakefs/$(filepath)
-	$(STAGING_DIR_HOST)/bin/mksquashfs4 $(KDIR)/tmp/fakefs $(KDIR)/tmp/fakehsqs -comp $(comp) \
+	rm -rf $@.fakefs $@.fakehsqs
+	mkdir -p $@.fakefs/$$(dirname $(filepath))
+	echo '$(filecont)' > $@.fakefs/$(filepath)
+	$(STAGING_DIR_HOST)/bin/mksquashfs4 $@.fakefs $@.fakehsqs -comp $(comp) \
 		-b 4096 -no-exports -no-sparse -no-xattrs -all-root -noappend \
 		$(wordlist 4,$(words $(1)),$(1))
 endef
@@ -91,7 +90,7 @@ define Device/asus_rt-ax89x-common
 	KERNEL_IN_UBI := 1
 	IMAGE/sysupgrade.bin/squashfs := \
 		append-kernel | asus-fake-ramdisk |\
-		multiImage gzip $$(KDIR)/tmp/fakerd $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
+		multiImage gzip $$$$@.fakerd $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
 		sysupgrade-tar kernel=$$$$@ | append-metadata
 ifeq ($(IB),)
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
@@ -101,7 +100,7 @@ ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 	ARTIFACT/initramfs-factory.trx := \
 		append-image-stage initramfs-kernel.bin |\
 		asus-fake-rootfs xz /lib/firmware/IPQ8074A/fw_version.txt "fake" -no-compression |\
-		multiImage gzip $$(KDIR)/tmp/fakehsqs $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
+		multiImage gzip $$$$@.fakehsqs $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
 		asus-trx -v 2 -n RT-AX89U -b 388 -e 49000
 endif
 endif

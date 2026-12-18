@@ -1,0 +1,42 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 06:40:28 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: run the CAC after a channel switch
+
+Support NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA: mac80211 runs the CAC,
+and hwsim must not choose a link in the TX blocked state for the frames
+of an MLD peer. A station link in that state also sends no null frame
+when it goes inactive.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -2436,7 +2436,8 @@ mac80211_hwsim_select_tx_link(struct mac
+ 			continue;
+ 
+ 		/* can happen while switching links */
+-		if (!rcu_access_pointer(bss_conf->chanctx_conf))
++		if (!rcu_access_pointer(bss_conf->chanctx_conf) ||
++		    bss_conf->tx_blocked)
+ 			continue;
+ 
+ 		sp->last_link = link_id;
+@@ -5285,7 +5286,8 @@ static void mac80211_hwsim_unassign_vif_
+ 	hwsim_check_chanctx_magic(ctx);
+ 
+ 	/* if we deactivate a link while associated suspend it first */
+-	if (vif->type == NL80211_IFTYPE_STATION && vif->cfg.assoc) {
++	if (vif->type == NL80211_IFTYPE_STATION && vif->cfg.assoc &&
++	    !link_conf->tx_blocked) {
+ 		struct sk_buff *skb;
+ 
+ 		skb = ieee80211_nullfunc_get(hw, vif, link_conf->link_id, true);
+@@ -8377,6 +8379,8 @@ static int mac80211_hwsim_new_radio(stru
+ 			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT);
+ 	wiphy_ext_feature_set(hw->wiphy,
+ 			      NL80211_EXT_FEATURE_CSA_BEACON_UPDATE);
++	wiphy_ext_feature_set(hw->wiphy,
++			      NL80211_EXT_FEATURE_DFS_CAC_AFTER_CSA);
+ 
+ 	hw->wiphy->interface_modes = param->iftypes;
+ 

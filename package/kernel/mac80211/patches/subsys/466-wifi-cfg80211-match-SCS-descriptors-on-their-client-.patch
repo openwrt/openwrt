@@ -11,34 +11,188 @@ Only match a descriptor with a client against an MSDU whose destination
 address equals it. The client is not a classifier parameter and does
 not count towards the granularity of a descriptor.
 
+The client can be missing from a flow description, like a classifier
+parameter. Replace the undecided flag of the matchers with a match
+result of three values, so that the client and each TCLAS element give
+a definite result where they can. A TCLAS element whose parameters the
+MSDU carries in part compares those first, and only an equal result is
+undecided. The verdict is undecided only where an undecided descriptor
+could take precedence over the result. Each descriptor holds its
+parameter count, so that the evaluation of an MSDU does not count the
+parameters of every descriptor again.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/net/wireless/scs.c
 +++ b/net/wireless/scs.c
-@@ -833,6 +833,22 @@ static bool scs_desc_match(const struct
- 	return any;
+@@ -779,50 +779,55 @@ static bool tclas_filter_offset(const st
+ 	return false;
  }
  
-+/* The client is not a classifier parameter, so it does not add to the count */
-+static bool scs_desc_client_match(const struct cfg80211_scs_desc *desc,
-+				  const struct cfg80211_flow_info *info,
-+				  bool *undecided)
+-static bool tclas_filter_match(const struct cfg80211_tclas *t,
+-			       const struct cfg80211_flow_info *info,
+-			       bool *undecided)
++enum scs_match {
++	SCS_MATCH_NO,
++	SCS_MATCH_YES,
++	SCS_MATCH_UNDECIDED,
++};
++
++static enum scs_match tclas_filter_match(const struct cfg80211_tclas *t,
++					 const struct cfg80211_flow_info *info)
+ {
+ 	const struct cfg80211_tclas_filter *f = &t->filter;
+ 	u8 buf[CFG80211_TCLAS_FILTER_LEN], *p;
+ 	unsigned int i, off;
+ 
+-	if (!info->skb) {
+-		*undecided = true;
+-
+-		return false;
+-	}
++	if (!info->skb)
++		return SCS_MATCH_UNDECIDED;
+ 
+ 	if (!tclas_filter_offset(info, f, &off))
+-		return false;
++		return SCS_MATCH_NO;
+ 
+ 	p = skb_header_pointer(info->skb, off, f->len, buf);
+ 	if (!p)
+-		return false;
++		return SCS_MATCH_NO;
+ 
+ 	for (i = 0; i < f->len; i++)
+ 		if ((p[i] ^ f->value[i]) & f->mask[i])
+-			return false;
++			return SCS_MATCH_NO;
+ 
+-	return true;
++	return SCS_MATCH_YES;
+ }
+ 
+-static bool tclas_match(const struct cfg80211_tclas *t,
+-			const struct cfg80211_flow_info *info, bool *undecided)
++static enum scs_match tclas_match(const struct cfg80211_tclas *t,
++				  const struct cfg80211_flow_info *info)
+ {
+-	struct cfg80211_flow_key key;
++	u32 fields = t->fields & info->present;
++	struct cfg80211_flow_key key, want;
+ 
+ 	if (t->type == CFG80211_TCLAS_FILTER)
+-		return tclas_filter_match(t, info, undecided);
+-
+-	if (!cfg80211_flow_key_build(info, t->fields, CFG80211_FLOW_AS_IS,
+-				     &key)) {
+-		*undecided = true;
++		return tclas_filter_match(t, info);
+ 
+-		return false;
+-	}
++	flow_key_select(&info->key, fields, &key);
++	flow_key_select(&t->key, fields, &want);
++	if (memcmp(&key, &want, sizeof(key)))
++		return SCS_MATCH_NO;
++
++	/* A parameter that @info does not carry could still differ */
++	if (fields != t->fields)
++		return SCS_MATCH_UNDECIDED;
+ 
+-	return !memcmp(&key, &t->key, sizeof(key));
++	return SCS_MATCH_YES;
+ }
+ 
+ /* Number of classifier parameters required for a match, see 11.25.2 */
+@@ -837,27 +842,61 @@ static u16 tclas_param_count(const struc
+ 	return hweight32(t->fields & ~FLOW_F(IP_VERSION));
+ }
+ 
+-static bool scs_desc_match(const struct cfg80211_scs_desc *desc,
+-			   const struct cfg80211_flow_info *info,
+-			   bool *undecided)
++static enum scs_match
++scs_desc_client_match(const struct cfg80211_scs_desc *desc,
++		      const struct cfg80211_flow_info *info)
 +{
 +	if (is_zero_ether_addr(desc->client))
-+		return true;
++		return SCS_MATCH_YES;
 +
-+	if (!(info->present & FLOW_F(ETH_DA))) {
-+		*undecided = true;
-+		return false;
-+	}
++	if (!(info->present & FLOW_F(ETH_DA)))
++		return SCS_MATCH_UNDECIDED;
 +
-+	return ether_addr_equal(desc->client, info->key.da);
++	if (!ether_addr_equal(desc->client, info->key.da))
++		return SCS_MATCH_NO;
++
++	return SCS_MATCH_YES;
 +}
 +
- static u16 scs_desc_param_count(const struct cfg80211_scs_desc *desc)
++/* A definite result of one element decides over an undecided one */
++static enum scs_match scs_desc_match(const struct cfg80211_scs_desc *desc,
++				     const struct cfg80211_flow_info *info)
+ {
++	bool all = desc->tclas_processing == CFG80211_TCLAS_PROCESSING_ALL;
++	enum scs_match ret = all ? SCS_MATCH_YES : SCS_MATCH_NO;
++	enum scs_match client;
+ 	unsigned int i;
+-	bool any = false;
++
++	client = scs_desc_client_match(desc, info);
++	if (client == SCS_MATCH_NO)
++		return SCS_MATCH_NO;
+ 
+ 	for (i = 0; i < desc->n_tclas; i++) {
+-		if (tclas_match(&desc->tclas[i], info, undecided)) {
+-			any = true;
+-			continue;
+-		}
++		enum scs_match m = tclas_match(&desc->tclas[i], info);
+ 
+-		if (desc->tclas_processing == CFG80211_TCLAS_PROCESSING_ALL)
+-			return false;
++		if (m == SCS_MATCH_UNDECIDED)
++			ret = SCS_MATCH_UNDECIDED;
++		else if (all && m == SCS_MATCH_NO)
++			return SCS_MATCH_NO;
++		else if (!all && m == SCS_MATCH_YES)
++			return client;
+ 	}
+ 
+-	return any;
++	if (ret == SCS_MATCH_YES)
++		return client;
++
++	return ret;
+ }
+ 
+-static u16 scs_desc_param_count(const struct cfg80211_scs_desc *desc)
++/**
++ * cfg80211_scs_desc_param_count - count the parameters of a descriptor
++ *
++ * @desc: the descriptor, with its classifier parsed
++ *
++ * Return: the number of classifier parameters that a match of @desc
++ *	requires, for &cfg80211_scs_desc.n_params
++ */
++u16 cfg80211_scs_desc_param_count(const struct cfg80211_scs_desc *desc)
  {
  	unsigned int i;
-@@ -862,7 +878,8 @@ static u16 scs_desc_param_count(const st
+ 	u16 count;
+@@ -876,46 +915,56 @@ static u16 scs_desc_param_count(const st
+ 
+ 	return count;
+ }
++EXPORT_SYMBOL_IF_CFG80211_KUNIT(cfg80211_scs_desc_param_count);
+ 
+ /**
+  * cfg80211_scs_evaluate - pick the SCS descriptor that matches a flow
+  *
+- * @desc: the active descriptors of one peer
++ * @desc: the active descriptors of one peer, with
++ *	&cfg80211_scs_desc.n_params set
+  * @n_desc: number of entries in @desc
+- * @info: the flow, from cfg80211_flow_parse()
++ * @info: the frame or flow to classify
   * @verdict: receives the result
   *
   * When several descriptors match, the one with the most classifier parameters
@@ -48,13 +202,103 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
  void cfg80211_scs_evaluate(struct cfg80211_scs_desc * const *desc, u8 n_desc,
  			   const struct cfg80211_flow_info *info,
-@@ -877,7 +894,8 @@ void cfg80211_scs_evaluate(struct cfg802
- 		bool undecided = false;
- 		u16 count;
+ 			   struct cfg80211_scs_verdict *verdict)
+ {
+-	unsigned int i;
++	unsigned int i, best_idx = 0;
+ 	int best = -1;
  
+ 	memset(verdict, 0, sizeof(*verdict));
+ 
+ 	for (i = 0; i < n_desc; i++) {
+-		bool undecided = false;
+-		u16 count;
+-
 -		if (!scs_desc_match(desc[i], info, &undecided)) {
-+		if (!scs_desc_client_match(desc[i], info, &undecided) ||
-+		    !scs_desc_match(desc[i], info, &undecided)) {
- 			/* A missing parameter only matters without a match */
- 			verdict->undecided |= undecided;
+-			/* A missing parameter only matters without a match */
+-			verdict->undecided |= undecided;
+-			continue;
+-		}
++		u16 count = desc[i]->n_params;
+ 
+-		count = scs_desc_param_count(desc[i]);
+-		if (count <= best)
++		if (count <= best ||
++		    scs_desc_match(desc[i], info) != SCS_MATCH_YES)
  			continue;
+ 
+ 		best = count;
++		best_idx = i;
+ 		verdict->match = true;
+ 		verdict->scsid = desc[i]->id;
+ 		verdict->up = desc[i]->up;
+ 	}
++
++	/* Only a descriptor that could beat the match leaves it undecided */
++	for (i = 0; i < n_desc; i++) {
++		int count = desc[i]->n_params;
++
++		if (count < best || (count == best && i >= best_idx))
++			continue;
++
++		if (scs_desc_match(desc[i], info) == SCS_MATCH_UNDECIDED) {
++			verdict->undecided = true;
++			break;
++		}
++	}
+ }
+ EXPORT_SYMBOL(cfg80211_scs_evaluate);
+ 
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -4293,6 +4293,8 @@ bool cfg80211_flow_key_build(const struc
+  *	to, matched against the destination address of an MSDU. All zero
+  *	for every MSDU sent to the peer. The client does not scope @id,
+  *	which names one descriptor among all descriptors of the peer.
++ * @n_params: number of classifier parameters that a match requires, set
++ *	by cfg80211. Of two matching descriptors, the one with more wins.
+  * @n_tclas: number of entries in @tclas
+  * @tclas: the classifier
+  */
+@@ -4304,6 +4306,7 @@ struct cfg80211_scs_desc {
+ 	u8 up;
+ 	u16 qos_char_len;
+ 	u8 client[ETH_ALEN];
++	u16 n_params;
+ 	u8 n_tclas;
+ 	struct cfg80211_tclas tclas[] __counted_by(n_tclas);
+ };
+@@ -4336,9 +4339,10 @@ struct cfg80211_mscs_desc {
+  * struct cfg80211_scs_verdict - result of an SCS evaluation
+  *
+  * @match: an SCS descriptor matched the MSDU
+- * @undecided: a descriptor that did not match selects a parameter that the
+- *	MSDU lacks. A caller that evaluates a flow instead of a frame must
+- *	not derive a flow rule from this verdict.
++ * @undecided: a descriptor that would take precedence over the result
++ *	matches every parameter that the MSDU carries, but selects one that
++ *	it lacks. A caller that evaluates a flow instead of a frame must not
++ *	derive a flow rule from this verdict.
+  * @scsid: identifier of the matching descriptor
+  * @up: user priority to assign
+  */
+--- a/net/wireless/core.h
++++ b/net/wireless/core.h
+@@ -646,6 +646,7 @@ int cfg80211_parse_tclas(const u8 *elems
+ 			 struct cfg80211_tclas *out, u8 n_tclas,
+ 			 enum cfg80211_tclas_processing *processing);
+ int cfg80211_parse_tclas_mask(const u8 *elems, size_t len, u32 *fields);
++u16 cfg80211_scs_desc_param_count(const struct cfg80211_scs_desc *desc);
+ bool cfg80211_scs_desc_valid(const struct cfg80211_scs_desc *desc);
+ bool cfg80211_mscs_desc_valid(const struct cfg80211_mscs_desc *desc);
+ 
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -18441,6 +18441,7 @@ nl80211_parse_scs_desc(struct nlattr *at
+ 	}
+ 
+ 	desc->tclas_processing = processing;
++	desc->n_params = cfg80211_scs_desc_param_count(desc);
+ 
+ 	if (!err && qos_attr) {
+ 		if (!qos_char) {

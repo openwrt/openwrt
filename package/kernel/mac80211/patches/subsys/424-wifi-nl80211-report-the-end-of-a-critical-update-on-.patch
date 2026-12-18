@@ -47,7 +47,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct mac_address {
-@@ -10746,6 +10751,20 @@ cfg80211_6ghz_power_type(u8 control, u32
+@@ -10750,6 +10755,20 @@ cfg80211_6ghz_power_type(u8 control, u32
  void cfg80211_links_removed(struct net_device *dev, u16 link_mask);
  
  /**
@@ -70,15 +70,15 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @len: length of the frame data
 --- a/net/wireless/nl80211.c
 +++ b/net/wireless/nl80211.c
-@@ -1096,6 +1096,7 @@ static const struct nla_policy nl80211_p
- 	[NL80211_ATTR_NPCA_PUNCT_BITMAP] =
+@@ -1097,6 +1097,7 @@ static const struct nla_policy nl80211_p
  		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_punct_bitmap_range),
  	[NL80211_ATTR_STA_DUMP_LINK_STATS] = { .type = NLA_FLAG },
+ 	[NL80211_ATTR_FRAME_NO_STA] = { .type = NLA_FLAG },
 +	[NL80211_ATTR_CRIT_UPDATE_ID] = NLA_POLICY_MIN(NLA_U32, 1),
  };
  
  /* policy for the key attributes */
-@@ -6794,6 +6795,15 @@ static int nl80211_parse_beacon(struct c
+@@ -6795,6 +6796,15 @@ static int nl80211_parse_beacon(struct c
  		bcn->he_bss_color_valid = true;
  	}
  
@@ -94,7 +94,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (attrs[NL80211_ATTR_MBSSID_ELEMS]) {
  		struct cfg80211_mbssid_elems *mbssid =
  			nl80211_parse_mbssid_elems(&rdev->wiphy,
-@@ -21496,6 +21506,61 @@ void cfg80211_links_removed(struct net_d
+@@ -21500,6 +21510,61 @@ void cfg80211_links_removed(struct net_d
  }
  EXPORT_SYMBOL(cfg80211_links_removed);
  
@@ -185,10 +185,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		 const u8 *buf, size_t len, bool driver_initiated),
 --- a/include/uapi/linux/nl80211.h
 +++ b/include/uapi/linux/nl80211.h
-@@ -1457,6 +1457,14 @@
-  *	and multiple can be nested in %NL80211_ATTR_MLO_LINKS but then the
-  *	update isn't atomic if any failures happen.
-  *	Only supported with %NL80211_EXT_FEATURE_UPDATE_BEACON.
+@@ -1548,6 +1548,14 @@
+  *	addresses (%NL80211_ATTR_MLO_LINKS, each nested link with
+  *	%NL80211_ATTR_MLO_LINK_ID, %NL80211_ATTR_BSSID and %NL80211_ATTR_MAC).
+  *
 + * @NL80211_CMD_CRIT_UPDATE_DONE: Notify user space that the Critical Update
 + *	flag is clear in the Beacon frames of an AP link, after the DTIM Beacon
 + *	frame that followed the start of the critical update. The event carries
@@ -200,15 +200,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @NL80211_CMD_MAX: highest used command number
   * @__NL80211_CMD_AFTER_LAST: internal use
   */
-@@ -1738,6 +1746,7 @@ enum nl80211_commands {
- 	NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS,
+@@ -1835,6 +1843,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_EXECUTE_SMD_TRANSITION,
+ 	NL80211_CMD_COMPLETED_SMD_TRANSITION,
  
- 	NL80211_CMD_UPDATE_BEACON,
 +	NL80211_CMD_CRIT_UPDATE_DONE,
- 
++
  	/* add new commands above here */
  
-@@ -3230,6 +3239,12 @@ enum nl80211_commands {
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3326,6 +3336,12 @@ enum nl80211_commands {
   *
   * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
   *	requires protected TWT support (flag attribute)
@@ -221,7 +222,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_ATTR: total number of nl80211_attrs available
   * @NL80211_ATTR_MAX: highest attribute number currently defined
-@@ -3837,6 +3852,7 @@ enum nl80211_attrs {
+@@ -3933,6 +3949,7 @@ enum nl80211_attrs {
  	NL80211_ATTR_CIP_CAPABILITIES,
  
  	NL80211_ATTR_ASSOC_PROTECTED_TWT,
@@ -229,7 +230,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/* add attributes here, update the policy in nl80211.c */
  
-@@ -7169,6 +7185,21 @@ enum nl80211_feature_flags {
+@@ -7265,6 +7282,21 @@ enum nl80211_feature_flags {
   *
   * @NL80211_EXT_FEATURE_UPDATE_BEACON: Driver supports
   *	%NL80211_CMD_UPDATE_BEACON.
@@ -251,7 +252,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   *
   * @NUM_NL80211_EXT_FEATURES: number of extended features.
   * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
-@@ -7254,6 +7285,7 @@ enum nl80211_ext_feature_index {
+@@ -7350,6 +7382,7 @@ enum nl80211_ext_feature_index {
  	NL80211_EXT_FEATURE_PROBE_AP,
  	NL80211_EXT_FEATURE_FAST_ROAM_OFFLOAD,
  	NL80211_EXT_FEATURE_UPDATE_BEACON,

@@ -1,0 +1,21 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 22:00:00 +0100
+Subject: [PATCH] hostapd: report EPCS priority access on ubus
+
+Send the ubus notification epcs from hostapd_epcs_notify(), so that it
+reports each EPCS request of a non-AP MLD and each change of the EPCS
+state of a station. The package's src/ap/ubus.c holds the notification
+and the EPCS methods of the ubus objects.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -4056,6 +4056,7 @@ static void hostapd_epcs_notify(struct h
+ 		   MAC2STR(sta->addr),
+ 		   sta->epcs_enabled ? "enabled" : "torn down", cause,
+ 		   initiator ? initiator : "none", status);
++	hostapd_ubus_notify_epcs(hapd, sta, cause, initiator, status);
+ }
+ 
+ 

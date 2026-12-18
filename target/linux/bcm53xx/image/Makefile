@@ -207,6 +207,8 @@ define Device/asus_rt-ac68u
   DEVICE_ALT0_VENDOR := ASUS
   DEVICE_ALT0_MODEL := RT-AC66U
   DEVICE_ALT0_VARIANT := B1
+  DEVICE_ALT1_VENDOR := ASUS
+  DEVICE_ALT1_MODEL := RT-AC68W
   DEVICE_PACKAGES := $(USB3_PACKAGES)
   ASUS_PRODUCTID := RT-AC68U
 endef
@@ -342,6 +344,14 @@ define Device/linksys_ea6500-v2
   DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
 endef
 TARGET_DEVICES += linksys_ea6500-v2
+
+define Device/linksys_ea6900
+  DEVICE_VENDOR := Linksys
+  DEVICE_MODEL := EA6900
+  DEVICE_VARIANT := v1
+  DEVICE_PACKAGES := $(USB3_PACKAGES)
+endef
+TARGET_DEVICES += linksys_ea6900
 
 define Device/linksys_ea9200
   DEVICE_VENDOR := Linksys

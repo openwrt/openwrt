@@ -1,0 +1,277 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 14:00:00 +0100
+Subject: [PATCH] wpa_supplicant: answer an EPCS Enable Request of the AP MLD
+
+IEEE Std 802.11be-2024 gives the decision on an EPCS Priority Access
+Enable Request of the AP MLD to the SME of the non-AP MLD. A driver that
+declares NL80211_EXT_FEATURE_EPCS_STA_RESP passes the request to user
+space and sends the response with the status code that user space gives
+with NL80211_CMD_EPCS_CFG; for a success it also enables EPCS priority
+access with the EDCA parameter sets of the request.
+
+Register for the request on a station interface of such a driver.
+Accept a request of the associated AP MLD where every setup link
+advertises EPCS priority access support, and refuse it with status
+code 132 otherwise, or where the driver refuses the success. The new
+global parameter epcs_accept=0 refuses every request. Report each
+answer with CTRL-EVENT-EPCS-REQUEST.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/common/wpa_ctrl.h
++++ b/src/common/wpa_ctrl.h
+@@ -116,6 +116,8 @@ extern "C" {
+ #define WPA_EVENT_SKIP_ROAM "CTRL-EVENT-SKIP-ROAM "
+ /** TID-to-link mapping response event */
+ #define WPA_EVENT_T2LM_UPDATE "CTRL-EVENT-T2LM-UPDATE "
++/** Answer to an EPCS Priority Access Enable Request of the AP MLD */
++#define WPA_EVENT_EPCS_REQUEST "CTRL-EVENT-EPCS-REQUEST "
+ /** MLO link reconfiguration event */
+ #define WPA_EVENT_LINK_RECONFIG "CTRL-EVENT-LINK-RECONFIG "
+ /** MLO link STA removed through link reconfiguration */
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2732,6 +2732,9 @@ struct wpa_driver_capa {
+  * profile in the Beacon frames of the transmitted BSSID, see
+  * mbssid_data::crit_update */
+ #define WPA_DRIVER_FLAGS2_MBSSID_CRIT_UPDATE	0x0000800000000000ULL
++/** Driver lets the station answer an EPCS Priority Access Enable Request of
++ * the AP MLD, see epcs_ena_resp */
++#define WPA_DRIVER_FLAGS2_EPCS_STA_RESP		0x0040000000000000ULL
+ /** Driver applies the EPCS priority access state of a non-AP MLD, see
+  * set_sta_epcs */
+ #define WPA_DRIVER_FLAGS2_AP_EPCS		0x0001000000000000ULL
+@@ -6009,6 +6012,19 @@ struct wpa_driver_ops {
+ 			    const struct eht_neg_ttlm *ttlm);
+ 
+ 	/**
++	 * epcs_ena_resp - Answer an EPCS Priority Access Enable Request
++	 * @priv: Private driver interface data
++	 * @dialog_token: Dialog Token of the request of the AP MLD
++	 * @status_code: Status code of the response
++	 * Returns: 0 on success, negative errno on failure
++	 *
++	 * With %WLAN_STATUS_SUCCESS the driver also enables EPCS priority
++	 * access with the EDCA parameter sets of the request (see
++	 * %WPA_DRIVER_FLAGS2_EPCS_STA_RESP).
++	 */
++	int (*epcs_ena_resp)(void *priv, u8 dialog_token, u16 status_code);
++
++	/**
+ 	 * set_sta_epcs - Set the EPCS priority access state of a non-AP MLD
+ 	 * @priv: Private driver interface data
+ 	 * @addr: MLD address of the associated non-AP MLD
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3168,6 +3168,11 @@ static int nl80211_mgmt_subscribe_non_ap
+ 					  5) < 0)
+ 		ret = -1;
+ 
++	/* Protected EHT - EPCS Priority Access Enable Request */
++	if ((drv->capa.flags2 & WPA_DRIVER_FLAGS2_EPCS_STA_RESP) &&
++	    nl80211_register_action_frame(bss, (u8 *) "\x25\x03", 2) < 0)
++		ret = -1;
++
+ 	nl80211_mgmt_handle_register_eloop(bss);
+ 
+ 	return ret;
+@@ -12383,6 +12388,28 @@ static int nl80211_put_epcs_link(struct
+ }
+ 
+ 
++static int nl80211_epcs_ena_resp(void *priv, u8 dialog_token, u16 status_code)
++{
++	struct i802_bss *bss = priv;
++	struct nl_msg *msg;
++	int ret;
++
++	msg = nl80211_bss_msg(bss, 0, NL80211_CMD_EPCS_CFG);
++	if (!msg ||
++	    nla_put_u8(msg, NL80211_ATTR_TDLS_DIALOG_TOKEN, dialog_token) ||
++	    nla_put_u16(msg, NL80211_ATTR_STATUS_CODE, status_code)) {
++		nlmsg_free(msg);
++		return -ENOBUFS;
++	}
++
++	ret = send_and_recv_cmd(bss->drv, msg);
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: EPCS response dialog_token=%u status=%u: ret=%d (%s)",
++		   dialog_token, status_code, ret, strerror(-ret));
++	return ret;
++}
++
++
+ static int nl80211_set_sta_epcs(void *priv, const u8 *addr,
+ 				const struct epcs_link_edca *links,
+ 				size_t num_links)
+@@ -17890,6 +17917,7 @@ const struct wpa_driver_ops wpa_driver_n
+ 	.link_remove = driver_nl80211_link_remove,
+ 	.adv_ttlm_request = nl80211_adv_ttlm_request,
+ 	.set_sta_ttlm = nl80211_set_sta_ttlm,
++	.epcs_ena_resp = nl80211_epcs_ena_resp,
+ 	.set_sta_epcs = nl80211_set_sta_epcs,
+ 	.is_drv_shared = nl80211_is_drv_shared,
+ 	.link_sta_remove = wpa_driver_nl80211_link_sta_remove,
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -628,6 +628,9 @@ static void wiphy_info_ext_feature_flags
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_NEG_TTLM))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_NEG_TTLM;
++	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_EPCS_STA_RESP))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_EPCS_STA_RESP;
+ 	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_AP_EPCS))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_EPCS;
+ 	if (ext_feature_isset(ext_features, len,
+--- a/wpa_supplicant/config.c
++++ b/wpa_supplicant/config.c
+@@ -5086,6 +5086,7 @@ struct wpa_config * wpa_config_alloc_emp
+ 	config->ap_isolate = DEFAULT_AP_ISOLATE;
+ 	config->access_network_type = DEFAULT_ACCESS_NETWORK_TYPE;
+ 	config->scan_cur_freq = DEFAULT_SCAN_CUR_FREQ;
++	config->epcs_accept = DEFAULT_EPCS_ACCEPT;
+ 	config->scan_res_valid_for_connect = DEFAULT_SCAN_RES_VALID_FOR_CONNECT;
+ 	config->wmm_ac_params[0] = ac_be;
+ 	config->wmm_ac_params[1] = ac_bk;
+@@ -6168,6 +6169,7 @@ static const struct global_parse_data gl
+ #endif /* CONFIG_TESTING_OPTIONS */
+ #endif /* CONFIG_PASN */
+ 	{ INT_RANGE(mld_force_single_link, 0, 1), 0 },
++	{ INT_RANGE(epcs_accept, 0, 1), 0 },
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	{ INT_RANGE(mld_connect_band_pref, 0, MLD_CONNECT_BAND_PREF_MAX), 0 },
+ 	{ FUNC(mld_connect_bssid_pref), 0 },
+--- a/wpa_supplicant/config.h
++++ b/wpa_supplicant/config.h
+@@ -49,6 +49,7 @@
+ #define DEFAULT_SCAN_RES_VALID_FOR_CONNECT 5
+ #define DEFAULT_MLD_CONNECT_BAND_PREF MLD_CONNECT_BAND_PREF_AUTO
+ #define DEFAULT_SECURITY_PROFILES 0
++#define DEFAULT_EPCS_ACCEPT 1
+ 
+ #include "config_ssid.h"
+ #include "wps/wps.h"
+@@ -1878,6 +1879,15 @@ struct wpa_config {
+ 
+ 	int mld_force_single_link;
+ 
++	/**
++	 * epcs_accept - Answer to an EPCS Priority Access Enable Request
++	 *
++	 * 0 = refuse every request of the AP MLD
++	 * 1 = accept a request where every link of the AP MLD supports EPCS
++	 *	priority access, refuse it otherwise (default)
++	 */
++	int epcs_accept;
++
+ 	/* Cipher version type */
+ 	int dik_cipher;
+ 
+--- a/wpa_supplicant/config_file.c
++++ b/wpa_supplicant/config_file.c
+@@ -1825,6 +1825,8 @@ static void wpa_config_write_global(FILE
+ 		fprintf(f, "rsn_overriding=%d\n", config->rsn_overriding);
+ 	if (config->mld_force_single_link)
+ 		fprintf(f, "mld_force_single_link=1\n");
++	if (config->epcs_accept != DEFAULT_EPCS_ACCEPT)
++		fprintf(f, "epcs_accept=%d\n", config->epcs_accept);
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	if (config->mld_connect_band_pref != MLD_CONNECT_BAND_PREF_AUTO)
+ 		fprintf(f, "mld_connect_band_pref=%d\n",
+--- a/wpa_supplicant/driver_i.h
++++ b/wpa_supplicant/driver_i.h
+@@ -1060,6 +1060,15 @@ static inline int wpa_drv_get_pref_freq_
+ 						 num, freq_list);
+ }
+ 
++static inline int wpa_drv_epcs_ena_resp(struct wpa_supplicant *wpa_s,
++					u8 dialog_token, u16 status_code)
++{
++	if (!wpa_s->driver->epcs_ena_resp)
++		return -1;
++	return wpa_s->driver->epcs_ena_resp(wpa_s->drv_priv, dialog_token,
++					    status_code);
++}
++
+ static inline int wpa_drv_set_prob_oper_freq(struct wpa_supplicant *wpa_s,
+ 					     unsigned int freq)
+ {
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -6401,6 +6401,60 @@ void wpa_supplicant_update_channel_list(
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++static bool wpas_epcs_links_supported(struct wpa_supplicant *wpa_s)
++{
++	const struct ieee80211_eht_capabilities *cap;
++	const u8 *ie;
++	int i;
++
++	for_each_link(wpa_s->valid_links, i) {
++		if (!wpa_s->links[i].bss)
++			return false;
++
++		ie = wpa_bss_get_ie_ext(wpa_s->links[i].bss,
++					WLAN_EID_EXT_EHT_CAPABILITIES);
++		if (!ie || ie[1] < 1 + sizeof(cap->mac_cap))
++			return false;
++
++		cap = (const struct ieee80211_eht_capabilities *) (ie + 3);
++		if (!(le_to_host16(cap->mac_cap) & EHT_MACCAP_EPCS_PRIO))
++			return false;
++	}
++
++	return true;
++}
++
++
++static void wpas_epcs_rx_req(struct wpa_supplicant *wpa_s, const u8 *sa,
++			     u8 dialog_token)
++{
++	u16 status = WLAN_STATUS_EPCS_DENIED;
++	int ret;
++
++	if (!wpa_s->valid_links || !dialog_token ||
++	    !ether_addr_equal(sa, wpa_s->ap_mld_addr)) {
++		wpa_printf(MSG_DEBUG,
++			   "EPCS: Ignore Enable Request from " MACSTR
++			   " with Dialog Token %u", MAC2STR(sa), dialog_token);
++		return;
++	}
++
++	if (wpa_s->conf->epcs_accept && wpas_epcs_links_supported(wpa_s))
++		status = WLAN_STATUS_SUCCESS;
++
++	ret = wpa_drv_epcs_ena_resp(wpa_s, dialog_token, status);
++	if (ret && status == WLAN_STATUS_SUCCESS) {
++		status = WLAN_STATUS_EPCS_DENIED;
++		ret = wpa_drv_epcs_ena_resp(wpa_s, dialog_token, status);
++	}
++
++	wpa_msg(wpa_s, MSG_INFO, WPA_EVENT_EPCS_REQUEST
++		"dialog_token=%u status=%u ret=%d", dialog_token, status, ret);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static void wpas_event_rx_mgmt_action(struct wpa_supplicant *wpa_s,
+ 				      const u8 *frame, size_t len, int freq,
+ 				      int rssi, int link_id)
+@@ -6645,6 +6699,14 @@ static void wpas_event_rx_mgmt_action(st
+ 	}
+ #endif /* CONFIG_NO_ROBUST_AV */
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (category == WLAN_ACTION_PROTECTED_EHT && plen >= 2 &&
++	    payload[0] == WLAN_PROT_EHT_EPCS_ENABLE_REQUEST) {
++		wpas_epcs_rx_req(wpa_s, mgmt->sa, payload[1]);
++		return;
++	}
++#endif /* CONFIG_IEEE80211BE */
++
+ 	wpas_p2p_rx_action(wpa_s, mgmt->da, mgmt->sa, mgmt->bssid,
+ 			   category, payload, plen, freq);
+ 	if (wpa_s->ifmsh)

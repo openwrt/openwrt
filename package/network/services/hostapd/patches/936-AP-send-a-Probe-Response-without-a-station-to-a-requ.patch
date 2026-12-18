@@ -1,0 +1,110 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 24 Nov 2026 12:00:00 +0100
+Subject: [PATCH] AP: send a Probe Response without a station to a request without one
+
+The Probe Response frame and the Deauthentication frame that refuses an
+association before authentication go out with a driver station. To a
+non-MLO STA that uses the MLD MAC address of a non-AP MLD that the AP
+MLD still holds, the driver sends them to a link address of the non-AP
+MLD, so the STA gets no directed Probe Response.
+
+Send both with the no-station flag of the frame they answer, as the
+Authentication and (Re)Association Response frames.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -1516,7 +1516,7 @@ static bool parse_ml_probe_req(const str
+ 
+ void handle_probe_req(struct hostapd_data *hapd,
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+-		      int ssi_signal)
++		      int ssi_signal, bool no_sta)
+ {
+ 	struct ieee802_11_elems elems;
+ 	const u8 *ie;
+@@ -1553,7 +1553,7 @@ void handle_probe_req(struct hostapd_dat
+ 	ie_len = len - IEEE80211_HDRLEN;
+ 
+ 	ret = hostapd_allowed_address(hapd, mgmt->sa, (const u8 *) mgmt, len,
+-				      false, &rad_info, 1);
++				      no_sta, &rad_info, 1);
+ 	if (ret == HOSTAPD_ACL_REJECT) {
+ 		wpa_msg(hapd->msg_ctx, MSG_DEBUG,
+ 			"Ignore Probe Request frame from " MACSTR
+@@ -1851,10 +1851,10 @@ void handle_probe_req(struct hostapd_dat
+ 				params.ecsa_pos - (u8 *) params.resp;
+ 	}
+ 
+-	ret = hostapd_drv_send_mlme(hostapd_mbssid_get_tx_bss(hapd),
+-				    params.resp, params.resp_len, noack,
+-				    csa_offs_len ? csa_offs : NULL,
+-				    csa_offs_len, 0);
++	ret = hostapd_drv_send_mgmt_resp(hostapd_mbssid_get_tx_bss(hapd),
++					 params.resp, params.resp_len, noack,
++					 csa_offs_len ? csa_offs : NULL,
++					 csa_offs_len, 0, no_sta);
+ 
+ 	if (ret < 0)
+ 		wpa_printf(MSG_INFO, "handle_probe_req: send failed");
+--- a/src/ap/beacon.h
++++ b/src/ap/beacon.h
+@@ -14,7 +14,7 @@ struct ieee80211_mgmt;
+ 
+ void handle_probe_req(struct hostapd_data *hapd,
+ 		      const struct ieee80211_mgmt *mgmt, size_t len,
+-		      int ssi_signal);
++		      int ssi_signal, bool no_sta);
+ void ieee802_11_set_beacon_per_bss_only(struct hostapd_data *hapd);
+ int ieee802_11_set_beacon(struct hostapd_data *hapd);
+ int ieee802_11_start_beacon(struct hostapd_data *hapd);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -8555,7 +8555,7 @@ int hostapd_process_assoc_ml_info(struct
+ 
+ 
+ static void send_deauth(struct hostapd_data *hapd, const u8 *addr,
+-			u16 reason_code, int no_encrypt)
++			u16 reason_code, int no_encrypt, bool no_sta)
+ {
+ 	int send_len;
+ 	struct ieee80211_mgmt reply;
+@@ -8570,8 +8570,8 @@ static void send_deauth(struct hostapd_d
+ 	send_len = IEEE80211_HDRLEN + sizeof(reply.u.deauth);
+ 	reply.u.deauth.reason_code = host_to_le16(reason_code);
+ 
+-	if (hostapd_drv_send_mlme(hapd, &reply, send_len, 0,
+-				  NULL, 0, no_encrypt) < 0)
++	if (hostapd_drv_send_mgmt_resp(hapd, &reply, send_len, 0, NULL, 0,
++				       no_encrypt, no_sta) < 0)
+ 		wpa_printf(MSG_INFO, "Failed to send deauth: %s",
+ 			   strerror(errno));
+ }
+@@ -9552,7 +9552,7 @@ static void handle_assoc(struct hostapd_
+ 				       sta ? sta->flags : 0);
+ 			send_deauth(hapd, mgmt->sa,
+ 				    WLAN_REASON_CLASS2_FRAME_FROM_NONAUTH_STA,
+-				    0);
++				    0, no_sta);
+ 			return;
+ 		}
+ 	}
+@@ -9828,7 +9828,7 @@ static void handle_assoc(struct hostapd_
+ 			hapd->conf->sa_query_timeout_deauth_class2 = 0;
+ 			send_deauth(hapd, mgmt->sa,
+ 				    WLAN_REASON_CLASS2_FRAME_FROM_NONAUTH_STA,
+-				    1);
++				    1, no_sta);
+ 			hostapd_drv_sta_remove(hapd, sta->addr);
+ 			return;
+ 		}
+@@ -10675,7 +10675,7 @@ int ieee802_11_mgmt(struct hostapd_data
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (stype == WLAN_FC_STYPE_PROBE_REQ) {
+-		handle_probe_req(hapd, mgmt, len, ssi_signal);
++		handle_probe_req(hapd, mgmt, len, ssi_signal, no_sta);
+ 		return 1;
+ 	}
+ 

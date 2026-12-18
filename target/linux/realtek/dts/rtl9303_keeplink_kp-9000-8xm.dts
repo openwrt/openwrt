@@ -205,11 +205,13 @@
 	};
 };
 
-&mdio_aux {
+&mdio_aux_ctrl {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinmux_gpio_mdio_en>;
 	status = "okay";
+};
 
+&mdio_aux_bus0 {
 	gpio1: gpio@0 {
 		compatible = "realtek,rtl8231";
 		reg = <0>;

@@ -1,0 +1,73 @@
+From 8b194478720fa0695963adc59a854c3813c8cc42 Mon Sep 17 00:00:00 2001
+From: Rylee Dunn <ryleedunn111@gmail.com>
+Date: Sat, 5 Dec 2026 16:19:49 -0500
+Subject: [PATCH] ARM: dts: armada-370-netgear-rn102: adapt for OpenWrt
+
+- add LED aliases for the OpenWrt boot/failsafe/running/upgrade states
+- ignore the stock bootloader arguments (they carry a ReadyNAS OS root=)
+- make "u-boot-env" writable, so fw_setenv can be used
+- rename "uImage" to "kernel" and merge "minirootfs" and "ubifs" into a
+  single "ubi" partition, matching the ReadyNAS Duo v2 layout
+
+Signed-off-by: Rylee Dunn <ryleedunn111@gmail.com>
+---
+ .../dts/marvell/armada-370-netgear-rn102.dts  | 25 +++++++++++--------
+ 1 file changed, 14 insertions(+), 11 deletions(-)
+
+--- a/arch/arm/boot/dts/marvell/armada-370-netgear-rn102.dts
++++ b/arch/arm/boot/dts/marvell/armada-370-netgear-rn102.dts
+@@ -15,8 +15,17 @@
+ 	model = "NETGEAR ReadyNAS 102";
+ 	compatible = "netgear,readynas-102", "marvell,armada370", "marvell,armada-370-xp";
+ 
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
+ 	chosen {
++		bootargs = "console=ttyS0,115200";
+ 		stdout-path = "serial0:115200n8";
++		append-rootblock = "nullparameter="; /* override the bootloader args */
+ 	};
+ 
+ 	memory@0 {
+@@ -100,7 +109,7 @@
+ 			     &backup_led_pin>;
+ 		pinctrl-names = "default";
+ 
+-		blue-power-led {
++		led_power: blue-power-led {
+ 			label = "rn102:blue:pwr";
+ 			gpios = <&gpio1 25 GPIO_ACTIVE_LOW>;
+ 			default-state = "keep";
+@@ -253,23 +262,17 @@
+ 			partition@180000 {
+ 				label = "u-boot-env";
+ 				reg = <0x180000 0x20000>;    /* 128KB */
+-				read-only;
+ 			};
+ 
+ 			partition@200000 {
+-				label = "uImage";
++				label = "kernel";
+ 				reg = <0x0200000 0x600000>;    /* 6MB */
+ 			};
+ 
+-			partition@800000 {
+-				label = "minirootfs";
+-				reg = <0x0800000 0x400000>;    /* 4MB */
+-			};
+-
+ 			/* Last MB is for the BBT, i.e. not writable */
+-			partition@c00000 {
+-				label = "ubifs";
+-				reg = <0x0c00000 0x7400000>; /* 116MB */
++			partition@800000 {
++				label = "ubi";
++				reg = <0x0800000 0x7800000>; /* 120MB */
+ 			};
+ 		};
+ 	};

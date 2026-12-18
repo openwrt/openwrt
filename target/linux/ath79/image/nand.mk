@@ -4,7 +4,7 @@ define Build/dongwon-header
 	tail -c +9 $@ >> $@.tmp
 	( \
 		header_crc="$$(head -c 68 $@.tmp | gzip -c | \
-			tail -c 8 | od -An -N4 -tx4 --endian little | tr -d ' \n')"; \
+			tail -c 8 | od -An -tx4 --endian little | tr -d ' \n' | cut -c1-8)"; \
 		head -c 4 $@.tmp; \
 		printf "$$(echo $$header_crc | sed 's/../\\x&/g')"; \
 		tail -c +9 $@.tmp; \
@@ -553,7 +553,7 @@ define Device/zyxel_nbg6716
   IMAGE/sysupgrade.tar/squashfs := append-rootfs | pad-to $$$$(BLOCKSIZE) | \
 	sysupgrade-tar rootfs=$$$$@ | append-metadata
   IMAGE/sysupgrade-4M-Kernel.bin/squashfs := append-kernel | \
-	pad-to $$$$(KERNEL_SIZE) | append-ubi | pad-to 263192576 | gzip
+	pad-to $$$$(KERNEL_SIZE) | append-ubi | pad-to 263192576 | libdeflate-gzip
   IMAGE/factory.bin := append-kernel | pad-to $$$$(KERNEL_SIZE) | append-ubi | \
 	zyxel-factory
   UBINIZE_OPTS := -E 5

@@ -1,0 +1,158 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 3 Dec 2026 16:29:14 +0100
+Subject: [PATCH] MBSSID: Keep the DTIM period of a running nontransmitted BSSID
+
+With EMA, hostapd_eid_mbssid_elem() sets the DTIM period of each
+nontransmitted BSSID to the element count where the configured period is
+no multiple of it. It does so at each build of the Beacon frames of the
+transmitted BSSID, and writes the result into the configuration of the
+BSS.
+
+The driver takes the DTIM period only when the Beacon frames of a BSS
+start: nl80211 has no DTIM period for a running AP. When the element
+count of a running set changes, for example when a BSS is added or
+removed or a profile grows, the profile announces a DTIM period that
+the driver does not count, and the DTIM Count of the profile no longer
+leads a station to the DTIM Beacon frames of its BSS. The configured
+period is also lost: it does not come back with the old element count,
+and a later start of the BSS uses the overwritten value.
+
+Select the DTIM period of a nontransmitted BSSID of an EMA set at the
+first build that carries its profile, which comes before the start of
+its own Beacon frames, and keep it until hostapd frees the data of the
+BSS. The driver, the profile, the DTIM Info of the Basic Multi-Link
+element, the STATUS output and the other readers of the period of a
+running BSS take that value, and the configuration keeps the configured
+one. After a change of the element count the period can be
+no multiple of the Full Set Rx Periodicity, as the driver cannot follow
+a change of the period of a running BSS.
+
+Fixes: 920b56322da9 ("mbssid: Functions for building Multiple BSSID elements")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2743,7 +2743,7 @@ int ieee802_11_build_ap_params(struct ho
+ 	params->tail_len = tail_len;
+ 	params->proberesp = resp;
+ 	params->proberesp_len = resp_len;
+-	params->dtim_period = hapd->conf->dtim_period;
++	params->dtim_period = hostapd_dtim_period(hapd);
+ 	params->beacon_int = hapd->iconf->beacon_int;
+ 	params->basic_rates = hapd->basic_rates;
+ 	params->beacon_rate = hapd->conf->beacon_rate;
+--- a/src/ap/ctrl_iface_ap.c
++++ b/src/ap/ctrl_iface_ap.c
+@@ -1034,7 +1034,7 @@ int hostapd_ctrl_iface_status(struct hos
+ 			  hostapd_is_eht_enabled(hapd),
+ 			  hostapd_is_uhr_enabled(hapd),
+ 			  iface->conf->beacon_int,
+-			  hapd->conf->dtim_period);
++			  hostapd_dtim_period(hapd));
+ 	if (os_snprintf_error(buflen - len, ret))
+ 		return len;
+ 	len += ret;
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1000,7 +1000,7 @@ static u8 dfs_csa_count(struct hostapd_i
+ 	int count = 10;
+ 
+ 	for (i = 0; i < iface->num_bss; i++)
+-		count = MAX(count, 2 * iface->bss[i]->conf->dtim_period);
++		count = MAX(count, 2 * hostapd_dtim_period(iface->bss[i]));
+ 
+ 	return MAX(MIN(count, MIN(limit, 255)), 6);
+ }
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -514,7 +514,7 @@ bool hostapd_link_remove_critical_update
+ 			link_bss->eht_mld_link_removal_count;
+ 
+ 		if (link_bss->eht_mld_link_removal_count &&
+-		    announced <= hapd->conf->dtim_period)
++		    announced <= hostapd_dtim_period(hapd))
+ 			return true;
+ 	}
+ 
+@@ -1864,7 +1864,7 @@ int hostapd_adv_ttlm_request(struct host
+ 	 * MLD in power save receives before the switch
+ 	 * (IEEE Std 802.11be-2024, 35.3.7.2.4) */
+ 	if (!switch_time)
+-		switch_time = 2 * hapd->conf->dtim_period *
++		switch_time = 2 * hostapd_dtim_period(hapd) *
+ 			hapd->iconf->beacon_int;
+ 
+ 	/* The Mapping Switch Time field holds bits 10 to 25 of the TSF */
+@@ -2229,6 +2229,7 @@ void hostapd_free_hapd_data(struct hosta
+ 	hapd->started = 0;
+ 	hapd->beacon_set_done = 0;
+ 	hapd->beacon_started = 0;
++	hapd->ema_dtim_period = 0;
+ #ifdef CONFIG_OWE
+ 	hapd->owe_trans_ssid_len = 0;
+ #endif /* CONFIG_OWE */
+@@ -2346,6 +2347,14 @@ void hostapd_free_hapd_data(struct hosta
+ }
+ 
+ 
++int hostapd_dtim_period(struct hostapd_data *hapd)
++{
++	if (hapd->ema_dtim_period)
++		return hapd->ema_dtim_period;
++	return hapd->conf->dtim_period;
++}
++
++
+ #ifdef CONFIG_IEEE80211BE
+ /* hostapd_mld_move_vlan_list - Move the VLAN list to the new first bss
+  *
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -300,6 +300,8 @@ struct hostapd_data {
+ 	struct wps_context *wps;
+ 
+ 	int beacon_set_done;
++	/* DTIM period of a nontransmitted BSSID of an EMA set while it runs */
++	int ema_dtim_period;
+ #ifdef CONFIG_OWE
+ 	/* OWE transition mode information of owe_transition_ifname */
+ 	u8 owe_trans_bssid[ETH_ALEN];
+@@ -948,6 +950,7 @@ int hostapd_disable_iface(struct hostapd
+ void hostapd_bss_deinit_no_free(struct hostapd_data *hapd);
+ void hostapd_bss_stop_ap(struct hostapd_data *hapd);
+ void hostapd_free_hapd_data(struct hostapd_data *hapd);
++int hostapd_dtim_period(struct hostapd_data *hapd);
+ void hostapd_cleanup_iface_partial(struct hostapd_iface *iface);
+ int hostapd_add_iface(struct hapd_interfaces *ifaces, char *buf);
+ int hostapd_remove_iface(struct hapd_interfaces *ifaces, char *buf);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -13369,10 +13369,14 @@ static u8 * hostapd_eid_mbssid_elem(stru
+ 		if (frame_type == WLAN_FC_STYPE_BEACON) {
+ 			*eid++ = 3;
+ 			*eid++ = mbssindex; /* BSSID Index */
++			/* The driver takes the DTIM period only at the start of
++			 * the Beacon frames, so a later count keeps it */
+ 			if (hapd->iconf->mbssid == ENHANCED_MBSSID_ENABLED &&
+-			    (conf->dtim_period % elem_count))
+-				conf->dtim_period = elem_count;
+-			*eid++ = conf->dtim_period;
++			    !bss->ema_dtim_period)
++				bss->ema_dtim_period =
++					conf->dtim_period % elem_count ?
++					elem_count : conf->dtim_period;
++			*eid++ = hostapd_dtim_period(bss);
+ 			/* The driver is expected to update the DTIM Count
+ 			 * field for each BSS that corresponds to a
+ 			 * nontransmitted BSSID. The value is initialized to
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -634,7 +634,7 @@ u8 * hostapd_eid_eht_basic_ml_common(str
+ 
+ 		/* DTIM Info */
+ 		wpabuf_put_u8(buf, 0); /* DTIM Count */
+-		wpabuf_put_u8(buf, link_bss->conf->dtim_period);
++		wpabuf_put_u8(buf, hostapd_dtim_period(link_bss));
+ 
+ 		/* BSS Parameters Change Count */
+ 		if (include_bpcc)

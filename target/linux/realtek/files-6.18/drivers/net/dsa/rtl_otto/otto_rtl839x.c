@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <asm/mach-rtl-otto/mach-rtl-otto.h>
+#include <linux/etherdevice.h>
+#include <linux/regmap.h>
+
+#include "otto_lag.h"
+#include "otto_l2.h"
+#include "otto_l3.h"
+#include "otto_pie.h"
+#include "otto_qos.h"
+#include "otto_mirror.h"
+#include "otto_mac.h"
+#include "otto_dsa.h"
+#include "otto_stats.h"
+#include "otto_vlan.h"
+#include "otto_stp.h"
+
+#define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
+
+#define RTL839X_RMA_BPDU_FLD_PMSK		(0x125C)
+
+#define RTL839X_SPCL_TRAP_EAPOL_CTRL		(0x105C)
+#define RTL839X_SPCL_TRAP_SWITCH_MAC_CTRL	(0x1068)
+#define RTL839X_VLAN_PORT_AFT			(0x2600)
+
+#define RTL839X_IMR_GLB				(0x0064)
+#define RTL839X_IMR_PORT_LINK_STS_CHG		(0x0068)
+#define RTL839X_ISR_GLB_SRC			(0x009c)
+#define RTL839X_ISR_PORT_LINK_STS_CHG		(0x00a0)
+
+#define RTL839X_RMA_BPDU_CTRL			(0x122C)
+
+#define RTL839X_RMA_PTP_CTRL			(0x123C)
+
+#define RTL839X_RMA_LLDP_CTRL			(0x124C)
+
+static u64 rtl839x_read_debug_matrix(struct otto_dsa_priv *priv, int port)
+{
+	u32 v[2];
+
+	if (regmap_bulk_read(priv->map, RTL839X_PORT_ISO_CTRL(port), v, ARRAY_SIZE(v)))
+		return 0;
+	return ((u64)v[0] << 32) | v[1];
+}
+
+static void rtldsa_839x_print_matrix(struct otto_dsa_priv *priv)
+{
+	for (int i = 0; i < 52; i += 4)
+		pr_debug("> %16llx %16llx %16llx %16llx\n",
+			 rtl839x_read_debug_matrix(priv, i + 0),
+			 rtl839x_read_debug_matrix(priv, i + 1),
+			 rtl839x_read_debug_matrix(priv, i + 2),
+			 rtl839x_read_debug_matrix(priv, i + 3));
+	pr_debug("CPU_PORT> %16llx\n", rtl839x_read_debug_matrix(priv, 52));
+}
+
+static inline int rtl839x_port_iso_ctrl(int p)
+{
+	return RTL839X_PORT_ISO_CTRL(p);
+}
+
+static void rtl839x_traffic_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
+{
+	u64 ports = dest_matrix | BIT_ULL(source);
+	u32 reg = rtl839x_port_iso_ctrl(source);
+
+	/* The isolation mask also applies to frames routed in hardware, which
+	 * may have to leave through the port they came in on. The SDK keeps a
+	 * port in its own mask; a bridged frame is still not sent back out of
+	 * its ingress port.
+	 */
+	regmap_write(priv->map, reg, upper_32_bits(ports));
+	regmap_write(priv->map, reg + 4, lower_32_bits(ports));
+}
+
+static void rtl839x_traffic_enable(struct otto_dsa_priv *priv, int source, int dest)
+{
+	u64 mask = BIT_ULL(dest);
+	u32 reg = rtl839x_port_iso_ctrl(source);
+
+	regmap_write_bits(priv->map, reg, upper_32_bits(mask), upper_32_bits(mask));
+	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), lower_32_bits(mask));
+}
+
+static void rtl839x_traffic_disable(struct otto_dsa_priv *priv, int source, int dest)
+{
+	u64 mask = BIT_ULL(dest);
+	u32 reg = rtl839x_port_iso_ctrl(source);
+
+	regmap_write_bits(priv->map, reg, upper_32_bits(mask), 0);
+	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), 0);
+}
+
+static void rtl839x_set_receive_management_action(struct otto_dsa_priv *priv,
+						int port, rma_ctrl_t type,
+						action_type_t action)
+{
+	switch (type) {
+	case BPDU:
+		regmap_write_bits(priv->map, RTL839X_RMA_BPDU_CTRL + ((port >> 4) << 2),
+				  GENMASK(1, 0) << ((port & 0xf) << 1),
+				  (u32)(action & 0x3) << ((port & 0xf) << 1));
+		break;
+	case PTP:
+		regmap_write_bits(priv->map, RTL839X_RMA_PTP_CTRL + ((port >> 4) << 2),
+				  GENMASK(1, 0) << ((port & 0xf) << 1),
+				  (u32)(action & 0x3) << ((port & 0xf) << 1));
+		break;
+	case LLDP:
+		regmap_write_bits(priv->map, RTL839X_RMA_LLDP_CTRL + ((port >> 4) << 2),
+				  GENMASK(1, 0) << ((port & 0xf) << 1),
+				  (u32)(action & 0x3) << ((port & 0xf) << 1));
+		break;
+	default:
+		break;
+	}
+}
+
+const struct otto_dsa_cfg otto_dsa_839x_cfg = {
+	.switch_ops = &rtldsa_83xx_switch_ops,
+	.phylink_mac_ops = &otto_mac_83xx_phylink_ops,
+	.l2_bucket_size = 4,
+	.num_lag_ids = 16,
+	.cpu_port = RTL839X_CPU_PORT,
+	.l2_uc_tbl = RTL8390_TBL_L2_UC,
+	.l2_cam_tbl = RTL8390_TBL_L2_CAM_UC,
+	.traffic_enable = rtl839x_traffic_enable,
+	.traffic_disable = rtl839x_traffic_disable,
+	.traffic_set = rtl839x_traffic_set,
+	.l2_ctrl_1 = RTL839X_L2_CTRL_1,
+	.self_mac_trap_ctrl = RTL839X_SPCL_TRAP_SWITCH_MAC_CTRL,
+	.l2_port_aging_out = RTL839X_L2_PORT_AGING_OUT,
+	.set_ageing_time = otto_l2_839x_set_ageing_time,
+	.isr_glb_src = RTL839X_ISR_GLB_SRC,
+	.isr_port_link_sts_chg = RTL839X_ISR_PORT_LINK_STS_CHG,
+	.imr_port_link_sts_chg = RTL839X_IMR_PORT_LINK_STS_CHG,
+	.imr_glb = RTL839X_IMR_GLB,
+	.port_ignore = 0x3f,
+	.vlan_tables_read = otto_vlan_839x_tables_read,
+	.vlan_set_tagged = otto_vlan_839x_set_tagged,
+	.vlan_set_untagged = otto_vlan_839x_set_untagged,
+	.vlan_profile_dump = otto_vlan_839x_profile_dump,
+	.vlan_profile_setup = otto_vlan_839x_profile_setup,
+	.vlan_port_aft = RTL839X_VLAN_PORT_AFT,
+	.vlan_port_igr_fltr = RTL839X_VLAN_PORT_IGR_FLTR,
+	.vlan_fwd_on_inner = otto_vlan_839x_port_forward_on_inner,
+	.vlan_port_keep_tag_set = otto_vlan_839x_port_keep_tag_set,
+	.vlan_port_qinq_set = otto_vlan_839x_port_qinq_set,
+	.vlan_port_tag_ctrl = RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE,
+	.vlan_port_tag_keep = RTL839X_VLAN_PORT_TAG_KEEP,
+	.vlan_port_pvid_set = otto_vlan_839x_port_pvid_set,
+	.vlan_set_egr_filter = otto_vlan_839x_set_egr_filter,
+	.l2_enable_bcast_flood = otto_l2_839x_enable_bcast_flood,
+	.l2_enable_flood = otto_l2_839x_enable_flood,
+	.l2_enable_learning = otto_l2_839x_enable_learning,
+	.l2_enable_mcast_flood = otto_l2_839x_enable_mcast_flood,
+	.l2_fast_age = otto_l2_839x_fast_age,
+	.l2_read_cam = otto_l2_839x_read_cam,
+	.l2_read_entry_using_hash = otto_l2_839x_read_entry_using_hash,
+	.l2_read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
+	.l2_set_port_new_sa_trap = otto_l2_839x_set_port_new_sa_trap,
+	.l2_set_uc_lm_act = otto_l2_839x_set_uc_lm_act,
+	.l2_write_cam = otto_l2_839x_write_cam,
+	.l2_write_entry_using_hash = otto_l2_839x_write_entry_using_hash,
+	.l2_write_mcast_pmask = otto_l2_839x_write_mcast_pmask,
+	.set_static_move_action = otto_l2_839x_set_static_move_action,
+	.mac_force_mode = {
+		.force_en_mask = RTL83XX_FORCE_EN,
+		.link_up_mask = RTL83XX_FORCE_LINK_EN,
+		.duplex_mask = RTL839X_DUPLEX_MODE,
+		.speed_mask = RTL839X_SPEED_MASK,
+		.tx_pause_mask = RTL839X_TX_PAUSE_EN,
+		.rx_pause_mask = RTL839X_RX_PAUSE_EN,
+	},
+	.mac_force_mode_ctrl = otto_mac_839x_force_mode_ctrl,
+	.mac_link_sts = RTL839X_MAC_LINK_STS,
+	.mac_port_ctrl = otto_mac_839x_port_ctrl,
+	.mac_capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
+	.mac_max_len_ctrl = RTL839X_MAC_MAX_LEN_CTRL,
+	.max_frame = RTL839X_MAX_FRAME,
+	.mirror = &otto_mirror_839x_cfg,
+	.pie = &otto_pie_839x_cfg,
+	.qos = &otto_qos_839x_cfg,
+	.stats = &otto_stats_839x_cfg,
+	.stp = &otto_stp_839x_cfg,
+	.l2_port_new_salrn = otto_l2_839x_port_new_salrn,
+	.print_matrix = rtldsa_839x_print_matrix,
+	.trk_mbr_ctr = otto_lag_839x_trk_mbr_ctr,
+	.rma_bpdu_fld_pmask = RTL839X_RMA_BPDU_FLD_PMSK,
+	.spcl_trap_eapol_ctrl = RTL839X_SPCL_TRAP_EAPOL_CTRL,
+	.mac_init_eee = otto_mac_839x_init_eee,
+	.mac_set_eee = otto_mac_839x_set_eee,
+	.l2_hash_seed = otto_l2_839x_hash_seed,
+	.l2_hash_key = otto_l2_839x_hash_key,
+	.l2_learning_setup = otto_l2_839x_learning_setup,
+	.set_receive_management_action = rtl839x_set_receive_management_action,
+	.lag_set_distribution_algorithm = otto_lag_839x_set_distribution_algorithm,
+	.lag_set_port_members = otto_lag_83xx_set_port_members,
+	.lag_tx_uses_member_mask = true,
+	.lag_offload_l34 = true,
+	.lag_setup_algomask = otto_lag_83xx_setup_algomask,
+};

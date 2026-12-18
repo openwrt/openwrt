@@ -149,14 +149,10 @@ define Device/zyxel_gs1920-24-v1
 endef
 TARGET_DEVICES += zyxel_gs1920-24-v1
 
-define Device/zyxel_gs1920-24hp
+define Device/zyxel_gs1920-24hp-v1
   $(Device/zyxel_gs1920)
   DEVICE_MODEL := GS1920-24HP
   DEVICE_PACKAGES += kmod-pse-realtek-mcu-i2c
-endef
-
-define Device/zyxel_gs1920-24hp-v1
-  $(Device/zyxel_gs1920-24hp)
   SOC := rtl8392
   FLASH_ADDR := 0xb40c0000
   IMAGE_SIZE := 12144k
@@ -165,10 +161,19 @@ endef
 TARGET_DEVICES += zyxel_gs1920-24hp-v1
 
 define Device/zyxel_gs1920-24hp-v2
-  $(Device/zyxel_gs1920-24hp)
+  DEVICE_VENDOR := Zyxel
+  DEVICE_MODEL := GS1920-24HP
   SOC := rtl8391
   FLASH_ADDR := 0xb4210000
   IMAGE_SIZE := 30720k
   DEVICE_VARIANT := v2
+  DEVICE_COMPAT_VERSION := 2.0
+  DEVICE_COMPAT_MESSAGE := Upgrade target partition has changed from 'firmware' \
+	to 'factory' (includes the loader now). Do not force this upgrade; \
+	manually add the device compatible to /lib/upgrade/platform.sh to the \
+	case where other Zyxel devices use 'factory' as upgrade target.
+  DEVICE_PACKAGES += kmod-hwmon-lm85 kmod-pse-realtek-mcu-i2c
+  ZYNFW_ALIGN := 0x10000
+  $(Device/zyxel_zynos)
 endef
 TARGET_DEVICES += zyxel_gs1920-24hp-v2

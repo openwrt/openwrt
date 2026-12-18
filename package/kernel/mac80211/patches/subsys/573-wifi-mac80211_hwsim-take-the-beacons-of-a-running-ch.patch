@@ -1,0 +1,23 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 10:18:58 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: take the beacons of a running channel
+ switch
+
+mac80211_hwsim pulls each Beacon frame from mac80211, which keeps the
+countdown counter of a channel switch current. Declare
+NL80211_EXT_FEATURE_CSA_BEACON_UPDATE, so that user space can replace
+the beacons of a running channel switch.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -8244,6 +8244,8 @@ static int mac80211_hwsim_new_radio(stru
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT);
+ 	wiphy_ext_feature_set(hw->wiphy,
+ 			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT);
++	wiphy_ext_feature_set(hw->wiphy,
++			      NL80211_EXT_FEATURE_CSA_BEACON_UPDATE);
+ 
+ 	hw->wiphy->interface_modes = param->iftypes;
+ 

@@ -1,0 +1,226 @@
+From b9c31e4ab5a0fccd6926be10a4be3481cc255624 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 1 Jun 2026 17:52:51 -0700
+Subject: [PATCH] crypto: amcc - embed the device context and pd_uinfo array
+
+struct crypto4xx_device is allocated separately with devm_kzalloc() in
+probe, and its pdr_uinfo array is allocated with kzalloc() in
+crypto4xx_build_pdr() and freed in crypto4xx_destroy_pdr(). Both are
+fixed-size and live exactly as long as struct crypto4xx_core_device.
+
+Embed struct crypto4xx_device in struct crypto4xx_core_device and make
+pdr_uinfo a PPC4XX_NUM_PD array inside it. This removes two allocations
+and their error handling, and leaves crypto4xx_destroy_pdr() freeing
+only the DMA memory.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 62 +++++++++++-----------------
+ drivers/crypto/amcc/crypto4xx_core.h |  5 ++-
+ drivers/crypto/amcc/crypto4xx_trng.c |  4 +-
+ 3 files changed, 28 insertions(+), 43 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -171,15 +171,6 @@ static u32 crypto4xx_build_pdr(struct cr
+ 	if (!dev->pdr)
+ 		return -ENOMEM;
+ 
+-	dev->pdr_uinfo = kcalloc(PPC4XX_NUM_PD, sizeof(struct pd_uinfo),
+-				 GFP_KERNEL);
+-	if (!dev->pdr_uinfo) {
+-		dma_free_coherent(dev->core_dev->device,
+-				  sizeof(struct ce_pd) * PPC4XX_NUM_PD,
+-				  dev->pdr,
+-				  dev->pdr_pa);
+-		return -ENOMEM;
+-	}
+ 	dev->shadow_sa_pool = dma_alloc_coherent(dev->core_dev->device,
+ 				   sizeof(union shadow_sa_buf) * PPC4XX_NUM_PD,
+ 				   &dev->shadow_sa_pool_pa,
+@@ -227,8 +218,6 @@ static void crypto4xx_destroy_pdr(struct
+ 		dma_free_coherent(dev->core_dev->device,
+ 			sizeof(struct sa_state_record) * PPC4XX_NUM_PD,
+ 			dev->shadow_sr_pool, dev->shadow_sr_pool_pa);
+-
+-	kfree(dev->pdr_uinfo);
+ }
+ 
+ static u32 crypto4xx_get_pd_from_pdr_nolock(struct crypto4xx_device *dev)
+@@ -629,9 +618,9 @@ static void crypto4xx_pd_done(struct cry
+ 
+ static void crypto4xx_stop_all(struct crypto4xx_core_device *core_dev)
+ {
+-	crypto4xx_destroy_pdr(core_dev->dev);
+-	crypto4xx_destroy_gdr(core_dev->dev);
+-	crypto4xx_destroy_sdr(core_dev->dev);
++	crypto4xx_destroy_pdr(&core_dev->dev);
++	crypto4xx_destroy_gdr(&core_dev->dev);
++	crypto4xx_destroy_sdr(&core_dev->dev);
+ }
+ 
+ static u32 get_next_gd(u32 current)
+@@ -1092,12 +1081,12 @@ static void crypto4xx_bh_tasklet_cb(unsi
+ 	struct crypto4xx_core_device *core_dev = dev_get_drvdata(dev);
+ 	struct pd_uinfo *pd_uinfo;
+ 	struct ce_pd *pd;
+-	u32 tail = core_dev->dev->pdr_tail;
+-	u32 head = core_dev->dev->pdr_head;
++	u32 tail = core_dev->dev.pdr_tail;
++	u32 head = core_dev->dev.pdr_head;
+ 
+ 	do {
+-		pd_uinfo = &core_dev->dev->pdr_uinfo[tail];
+-		pd = &core_dev->dev->pdr[tail];
++		pd_uinfo = &core_dev->dev.pdr_uinfo[tail];
++		pd = &core_dev->dev.pdr[tail];
+ 		/*
+ 		 * Pairs with smp_store_release() in crypto4xx_build_pd(): an
+ 		 * in-use entry has its stale PE_DONE cleared.
+@@ -1109,8 +1098,8 @@ static void crypto4xx_bh_tasklet_cb(unsi
+ 			break;
+ 		/* Read the results only after seeing PE_DONE. */
+ 		dma_rmb();
+-		crypto4xx_pd_done(core_dev->dev, tail);
+-		tail = crypto4xx_put_pd_to_pdr(core_dev->dev, tail);
++		crypto4xx_pd_done(&core_dev->dev, tail);
++		tail = crypto4xx_put_pd_to_pdr(&core_dev->dev, tail);
+ 	} while (head != tail);
+ }
+ 
+@@ -1122,7 +1111,7 @@ static inline irqreturn_t crypto4xx_inte
+ {
+ 	struct crypto4xx_core_device *core_dev = data;
+ 
+-	writel(clr_val, core_dev->dev->ce_base + CRYPTO4XX_INT_CLR);
++	writel(clr_val, core_dev->dev.ce_base + CRYPTO4XX_INT_CLR);
+ 	tasklet_schedule(&core_dev->tasklet);
+ 
+ 	return IRQ_HANDLED;
+@@ -1329,12 +1318,7 @@ static int crypto4xx_probe(struct platfo
+ 
+ 	dev_set_drvdata(dev, core_dev);
+ 	core_dev->ofdev = ofdev;
+-	core_dev->dev = devm_kzalloc(
+-		&ofdev->dev, sizeof(struct crypto4xx_device), GFP_KERNEL);
+-	if (!core_dev->dev)
+-		return -ENOMEM;
+-
+-	core_dev->dev->ce_base = ce_base;
++	core_dev->dev.ce_base = ce_base;
+ 
+ 	/*
+ 	 * Older version of 460EX/GT have a hardware bug.
+@@ -1350,19 +1334,19 @@ static int crypto4xx_probe(struct platfo
+ 		}
+ 	}
+ 
+-	core_dev->dev->core_dev = core_dev;
+-	core_dev->dev->is_revb = is_revb;
++	core_dev->dev.core_dev = core_dev;
++	core_dev->dev.is_revb = is_revb;
+ 	core_dev->device = dev;
+ 	spin_lock_init(&core_dev->lock);
+-	INIT_LIST_HEAD(&core_dev->dev->alg_list);
+-	rc = crypto4xx_build_sdr(core_dev->dev);
++	INIT_LIST_HEAD(&core_dev->dev.alg_list);
++	rc = crypto4xx_build_sdr(&core_dev->dev);
+ 	if (rc)
+ 		goto err_build_sdr;
+-	rc = crypto4xx_build_pdr(core_dev->dev);
++	rc = crypto4xx_build_pdr(&core_dev->dev);
+ 	if (rc)
+ 		goto err_build_sdr;
+ 
+-	rc = crypto4xx_build_gdr(core_dev->dev);
++	rc = crypto4xx_build_gdr(&core_dev->dev);
+ 	if (rc)
+ 		goto err_build_sdr;
+ 
+@@ -1380,7 +1364,7 @@ static int crypto4xx_probe(struct platfo
+ 		goto err_tasklet;
+ 
+ 	/* need to setup pdr, rdr, gdr and sdr before this */
+-	crypto4xx_hw_init(core_dev->dev);
++	crypto4xx_hw_init(&core_dev->dev);
+ 
+ 	rc = ppc4xx_trng_probe(core_dev);
+ 	if (rc)
+@@ -1391,7 +1375,7 @@ static int crypto4xx_probe(struct platfo
+ 	 * the last step: their self-tests may start running on the engine
+ 	 * right away, so nothing after this point may fail and unwind.
+ 	 */
+-	rc = crypto4xx_register_alg(core_dev->dev, crypto4xx_alg,
++	rc = crypto4xx_register_alg(&core_dev->dev, crypto4xx_alg,
+ 			       ARRAY_SIZE(crypto4xx_alg));
+ 	if (rc)
+ 		goto err_trng;
+@@ -1404,9 +1388,9 @@ err_irq:
+ err_tasklet:
+ 	tasklet_kill(&core_dev->tasklet);
+ err_build_sdr:
+-	crypto4xx_destroy_sdr(core_dev->dev);
+-	crypto4xx_destroy_gdr(core_dev->dev);
+-	crypto4xx_destroy_pdr(core_dev->dev);
++	crypto4xx_destroy_sdr(&core_dev->dev);
++	crypto4xx_destroy_gdr(&core_dev->dev);
++	crypto4xx_destroy_pdr(&core_dev->dev);
+ 	return rc;
+ }
+ 
+@@ -1424,7 +1408,7 @@ static void crypto4xx_remove(struct plat
+ 	free_irq(core_dev->irq, core_dev);
+ 	tasklet_kill(&core_dev->tasklet);
+ 	/* Un-register with Linux CryptoAPI */
+-	crypto4xx_unregister_alg(core_dev->dev);
++	crypto4xx_unregister_alg(&core_dev->dev);
+ 	/* Free all allocated memory */
+ 	crypto4xx_stop_all(core_dev);
+ }
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -96,21 +96,22 @@ struct crypto4xx_device {
+ 	u32 gdr_head;
+ 	u32 sdr_tail;
+ 	u32 sdr_head;
+-	struct pd_uinfo *pdr_uinfo;
+ 	struct list_head alg_list;	/* List of algorithm supported
+ 					by this device */
+ 	bool is_revb;
++
++	struct pd_uinfo pdr_uinfo[PPC4XX_NUM_PD];
+ };
+ 
+ struct crypto4xx_core_device {
+ 	struct device *device;
+ 	struct platform_device *ofdev;
+-	struct crypto4xx_device *dev;
+ 	struct hwrng *trng;
+ 	u32 int_status;
+ 	int irq;
+ 	struct tasklet_struct tasklet;
+ 	spinlock_t lock;
++	struct crypto4xx_device dev;
+ };
+ 
+ struct crypto4xx_ctx {
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -70,7 +70,7 @@ static const struct of_device_id ppc4xx_
+ 
+ int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev)
+ {
+-	struct crypto4xx_device *dev = core_dev->dev;
++	struct crypto4xx_device *dev = &core_dev->dev;
+ 	struct device_node *trng = NULL;
+ 	struct hwrng *rng = NULL;
+ 	int err;
+@@ -116,7 +116,7 @@ err_out:
+ void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev)
+ {
+ 	if (core_dev && core_dev->trng) {
+-		struct crypto4xx_device *dev = core_dev->dev;
++		struct crypto4xx_device *dev = &core_dev->dev;
+ 
+ 		devm_hwrng_unregister(core_dev->device, core_dev->trng);
+ 		ppc4xx_trng_enable(dev, false);

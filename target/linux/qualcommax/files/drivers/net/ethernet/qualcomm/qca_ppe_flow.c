@@ -286,10 +286,12 @@ static const char * const ppe_flow_reject_name[] = {
 	[PPE_REJECT_ACTION]		= "unsupported_action",
 	[PPE_REJECT_L2]			= "no_egress_l2_header",
 	[PPE_REJECT_EGRESS_PORT]	= "egress_not_switch_port",
+	[PPE_REJECT_VP_EGRESS]		= "vp_ingress_to_cpu_egress",
 	[PPE_REJECT_NAT_BOTH]		= "snat_and_dnat",
 	[PPE_REJECT_NAT_IPV6]		= "ipv6_nat",
 	[PPE_REJECT_RESOURCE]		= "table_full",
 	[PPE_REJECT_HW_OP]		= "hardware_op_failed",
+	[PPE_REJECT_HOST_QDISC]		= "port_host_qdisc",
 };
 
 static int ppe_offload_show(struct seq_file *s, void *data)
@@ -305,12 +307,20 @@ static int ppe_offload_show(struct seq_file *s, void *data)
 	seq_printf(s, "%-24s %u\n", "stale", priv->flow_stale);
 	seq_printf(s, "%-24s %u\n", "xmit_drop",
 		   atomic_read(&priv->flow_xmit_drop));
-	seq_printf(s, "%-24s %u\n", "xmit_stale",
-		   atomic_read(&priv->flow_xmit_stale));
+	seq_printf(s, "%-24s %u\n", "xmit_other_flow",
+		   atomic_read(&priv->flow_xmit_other_flow));
+	seq_printf(s, "%-24s %u\n", "xmit_unparsed",
+		   atomic_read(&priv->flow_xmit_unparsed));
 	seq_printf(s, "%-24s %u\n", "shaper_miss",
 		   atomic_read(&priv->flow_shaper_miss));
 	seq_printf(s, "%-24s %u\n", "shaper_busy",
 		   atomic_read(&priv->shaper_busy));
+	seq_printf(s, "%-24s %u\n", "ul_aggs",
+		   atomic_read(&priv->flow_ul_aggs));
+	seq_printf(s, "%-24s %u\n", "ul_agg_segs",
+		   atomic_read(&priv->flow_ul_agg_segs));
+	seq_printf(s, "%-24s %u\n", "shaper_pppoe_len",
+		   atomic_read(&priv->shaper_pppoe_len));
 	seq_printf(s, "%-24s %d\n", "ul_port", READ_ONCE(priv->ul_port));
 	seq_printf(s, "%-24s %u\n", "sparse_promoted",
 		   priv->flow_sparse_promoted);

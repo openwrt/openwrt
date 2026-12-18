@@ -1,0 +1,31 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 19:00:00 +0100
+Subject: [PATCH] AP: Send no empty Channel Switch Wrapper element
+
+hostapd adds a Channel Switch Wrapper element to the Beacon and Probe
+Response frames of a channel switch to a 5 GHz or 6 GHz channel with
+VHT, HE or EHT. For a switch to a 20 MHz channel with no puncturing,
+neither the Wide Bandwidth Channel Switch subelement nor the Bandwidth
+Indication subelement applies, and the element has zero subelements.
+IEEE Std 802.11-2024 does not allow a Channel Switch Wrapper element
+with zero subelements in Beacon and Probe Response frames.
+
+Leave the element out where it has no subelement.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -11347,6 +11347,11 @@ u8 * hostapd_eid_chsw_wrapper(struct hos
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
++	/* IEEE Std 802.11-2024, 11.8.8.2: no Channel Switch Wrapper element
++	 * with zero subelements in Beacon and Probe Response frames */
++	if (eid == eid_len_offset + 1)
++		return eid_len_offset - 1;
++
+ 	*eid_len_offset = (eid - eid_len_offset) - 1;
+ 	return eid;
+ }

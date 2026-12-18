@@ -699,6 +699,23 @@ END_JSON
 	print "[$json]";
 }
 
+sub image_manifest_licenses($)
+{
+	my %licenses;
+	my $file = shift;
+
+	defined $file or return;
+	open FILE, "<$file" or die "Cannot open '$file': $!\n";
+	my $packages = JSON::PP->new->decode(do { local $/; <FILE> });
+	close FILE;
+
+	foreach my $pkg (@$packages) {
+		$licenses{$pkg->{name}} = $pkg->{license} // "";
+	}
+
+	return %licenses;
+}
+
 sub image_manifest_packages($)
 {
 	my %packages;
@@ -711,6 +728,16 @@ sub image_manifest_packages($)
 	close FILE;
 
 	return %packages;
+}
+
+sub cyclonedx_licenses($)
+{
+	my $license = shift;
+
+	defined $license or return;
+	$license =~ /\s(AND|OR|WITH)\s/ and return { "expression" => $license };
+
+	return map { { "license" => { "name" => $_ } } } split(/\s+/, $license);
 }
 
 sub dump_cyclonedxsbom_json {
@@ -753,11 +780,14 @@ sub dump_cyclonedxsbom_json {
 sub gen_image_cyclonedxsbom() {
 	my $pkginfo = shift @ARGV;
 	my $imgmanifest = shift @ARGV;
+	my $imglicenses = shift @ARGV;
 	my @components;
 	my %image_packages;
+	my %image_licenses;
 
 	%image_packages = image_manifest_packages($imgmanifest);
 	%image_packages or exit 1;
+	%image_licenses = image_manifest_licenses($imglicenses);
 	parse_package_metadata($pkginfo) or exit 1;
 
 	$package{"kernel"} = {
@@ -768,10 +798,10 @@ sub gen_image_cyclonedxsbom() {
 	};
 
 	my %abimap;
-	my @abipkgs = grep { defined $package{$_}->{abi_version} } keys %package;
+	my @abipkgs = grep { !/^kmod-/ and defined $package{$_}->{abi_version} } keys %package;
 	foreach my $name (@abipkgs) {
 		my $pkg = $package{$name};
-		my $abipkg = $name . $pkg->{abi_version};
+		my $abipkg = $name . ($name =~ /\d$/ ? "-" : "") . $pkg->{abi_version};
 		$abimap{$abipkg} = $name;
 	}
 
@@ -781,14 +811,9 @@ sub gen_image_cyclonedxsbom() {
 			$pkg = $package{$abimap{$name}};
 			next if !$pkg;
 		}
+		$pkg->{license} = $image_licenses{$name} if defined $image_licenses{$name};
 
-		my @licenses;
-		my @license = split(/\s+/, $pkg->{license});
-		foreach my $lic (@license) {
-			push @licenses, (
-				{ "license" => { "name" => $lic } }
-			);
-		}
+		my @licenses = cyclonedx_licenses($pkg->{license});
 		my $type;
 		if ($pkg->{category}) {
 			my $category = $pkg->{category};
@@ -838,13 +863,7 @@ sub gen_package_cyclonedxsbom() {
 	foreach my $name (sort {uc($a) cmp uc($b)} keys %mpkgs) {
 		my $pkg = $mpkgs{$name};
 
-		my @licenses;
-		my @license = split(/\s+/, $pkg->{license});
-		foreach my $lic (@license) {
-			push @licenses, (
-				{ "license" => { "name" => $lic } }
-			);
-		}
+		my @licenses = cyclonedx_licenses($pkg->{license});
 
 		my $type;
 		if ($pkg->{section}) {
@@ -905,7 +924,7 @@ Available Commands:
 	$0 source [file] 				Package source file information
 	$0 pkgaux [file]				Package auxiliary variables in makefile format
 	$0 pkgmanifestjson [file]			Package manifests in JSON format
-	$0 imgcyclonedxsbom <file> [manifest]	Image package manifest in CycloneDX SBOM JSON format
+	$0 imgcyclonedxsbom <file> [manifest] [licenses]	Image package manifest in CycloneDX SBOM JSON format
 	$0 pkgcyclonedxsbom <file>			Package manifest in CycloneDX SBOM JSON format
 	$0 license [file] 				Package license information
 	$0 licensefull [file] 			Package license information (full list)

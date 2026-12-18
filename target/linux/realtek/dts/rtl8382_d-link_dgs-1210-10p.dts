@@ -44,19 +44,32 @@
 		tx-disable-gpio = <&gpio1 12 GPIO_ACTIVE_HIGH>;
 	};
 
+	poe_supply: supply-poe {
+		compatible = "regulator-fixed";
+		regulator-name = "poe-supply";
+		regulator-always-on;
+		regulator-boot-on;
+
+		regulator-power-budget-milliwatt = <65000>;
+	};
+
 	leds {
-		link_act {
-			label = "green:link_act";
+		led-link-act {
+			function = "lan-mode";
+			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&gpio1 28 GPIO_ACTIVE_LOW>;
+			default-state = "on";
 		};
 
-		poe {
-			label = "green:poe";
+		led-poe {
+			function = "poe-mode";
+			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&gpio1 29 GPIO_ACTIVE_LOW>;
 		};
 
-		poe_max {
-			label = "yellow:poe_max";
+		led-poe-max {
+			function = "poe-max";
+			color = <LED_COLOR_ID_AMBER>;
 			gpios = <&gpio1 27 GPIO_ACTIVE_LOW>;
 		};
 	};
@@ -72,6 +85,26 @@
 
 &uart1 {
 	status = "okay";
+
+	pse: ethernet-pse {
+		compatible = "d-link,dgs-1210-10p-pse", "realtek,pse-mcu-gen1";
+		current-speed = <19200>;
+		vmain-supply = <&poe_supply>;
+
+		pse-pis {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			PSE_PI(0)
+			PSE_PI(1)
+			PSE_PI(2)
+			PSE_PI(3)
+			PSE_PI(4)
+			PSE_PI(5)
+			PSE_PI(6)
+			PSE_PI(7)
+		};
+	};
 };
 
 &mdio_bus0 {
@@ -84,6 +117,25 @@
 	PHY_C22(14, 14)
 	PHY_C22(15, 15)
 };
+
+&pse_pi0 { vpwr-supply = <&poe_supply>; };
+&pse_pi1 { vpwr-supply = <&poe_supply>; };
+&pse_pi2 { vpwr-supply = <&poe_supply>; };
+&pse_pi3 { vpwr-supply = <&poe_supply>; };
+&pse_pi4 { vpwr-supply = <&poe_supply>; };
+&pse_pi5 { vpwr-supply = <&poe_supply>; };
+&pse_pi6 { vpwr-supply = <&poe_supply>; };
+&pse_pi7 { vpwr-supply = <&poe_supply>; };
+
+/* The MCU numbers the PoE ports in reverse: lan1..lan8 (phy8..phy15) -> MCU ports 7..0 */
+&phy8  { pses = <&pse_pi7>; };
+&phy9  { pses = <&pse_pi6>; };
+&phy10 { pses = <&pse_pi5>; };
+&phy11 { pses = <&pse_pi4>; };
+&phy12 { pses = <&pse_pi3>; };
+&phy13 { pses = <&pse_pi2>; };
+&phy14 { pses = <&pse_pi1>; };
+&phy15 { pses = <&pse_pi0>; };
 
 &switch0 {
 	ethernet-ports {

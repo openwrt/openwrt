@@ -4,17 +4,17 @@ Subject: [PATCH] wifi: mac80211_hwsim: apply the negotiated TID-to-link mapping
  of a station
 
 The AP interface type of mac80211_hwsim declares TID-To-Link Mapping
-Negotiation Support, but mac80211_hwsim_select_tx_link() picks a link
+Negotiation Support. mac80211_hwsim_select_tx_link() still picks a link
 of a non-AP MLD without regard to a negotiated mapping.
 
-Keep the downlink mapping of each TID of a station, and the links to
-which a TID maps in either direction. A link to which no TID maps is
+Follow the negotiated mapping where mac80211 names no link for a frame
+to the station. A link to which no TID maps in either direction is
 disabled for all frames, Management and Control frames included (IEEE
-802.11be-2024 35.3.7.2.1), so no frame to the station goes on it. A QoS
-Data or BlockAckReq frame goes only on a link that the downlink mapping
-of its TID gives. All of this applies within the links that an
-advertised mapping leaves enabled. Declare
-NL80211_EXT_FEATURE_AP_NEG_TTLM.
+802.11be-2024). Send no such frame on it. Send a QoS Data or BlockAckReq
+frame only on a link of the downlink mapping of its TID. These rules
+apply within the links that an advertised mapping leaves enabled.
+
+Declare NL80211_EXT_FEATURE_AP_NEG_TTLM.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
@@ -36,7 +36,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	u16 link_tx_valid;
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -2316,16 +2316,63 @@ static bool mac80211_hwsim_tx_frame_no_n
+@@ -2317,16 +2317,57 @@ static bool mac80211_hwsim_tx_frame_no_n
  	return ack;
  }
  
@@ -67,15 +67,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	struct hwsim_sta_priv *sp = (void *)sta->drv_priv;
 +	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
 +	u16 links = sta->valid_links & sp->active_links_rx;
-+	u16 disabled, mapped, dlink = 0;
++	u16 mapped, dlink = 0;
 +
-+	/* A non-AP MLD applies an advertised mapping only to its setup links
-+	 * (IEEE 802.11be-2024 35.3.7.2.4), so one without a setup link in the
-+	 * mapping keeps all of them.
-+	 */
-+	disabled = READ_ONCE(vp->adv_ttlm.disabled_links);
-+	if (sta->valid_links & ~disabled)
-+		links &= ~disabled;
++	links &= ~READ_ONCE(vp->adv_ttlm.disabled_links);
 +
 +	if (tid >= 0)
 +		dlink = READ_ONCE(sp->neg_ttlm_dlink[tid %
@@ -103,22 +97,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int i;
  
  	if (!ieee80211_vif_is_mld(vif))
-@@ -2336,13 +2383,7 @@ mac80211_hwsim_select_tx_link(struct mac
+@@ -2337,7 +2378,7 @@ mac80211_hwsim_select_tx_link(struct mac
  	if (WARN_ON_ONCE(!sta || !sta->valid_links))
  		return &vif->bss_conf;
  
--	/* A non-AP MLD applies an advertised mapping only to its setup links
--	 * (IEEE 802.11be-2024 35.3.7.2.4), so one without a setup link in the
--	 * mapping keeps all of them.
--	 */
 -	disabled = READ_ONCE(vp->adv_ttlm.disabled_links);
--	if (!(sta->valid_links & ~disabled))
--		disabled = 0;
 +	links = hwsim_sta_tx_links(vif, sta, hwsim_frame_tid(skb));
  
  	for (i = 0; i < ARRAY_SIZE(vif->link_conf); i++) {
  		struct ieee80211_bss_conf *bss_conf;
-@@ -2351,13 +2392,7 @@ mac80211_hwsim_select_tx_link(struct mac
+@@ -2346,13 +2387,7 @@ mac80211_hwsim_select_tx_link(struct mac
  		/* round-robin the available link IDs */
  		link_id = (sp->last_link + i + 1) % ARRAY_SIZE(vif->link_conf);
  
@@ -133,7 +121,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			continue;
  
  		*link_sta = rcu_dereference(sta->link[link_id]);
-@@ -2621,7 +2656,7 @@ static void mac80211_hwsim_tx(struct iee
+@@ -2617,7 +2652,7 @@ static void mac80211_hwsim_tx(struct iee
  				link_sta = rcu_dereference(sta->link[link]);
  		} else {
  			bss_conf = mac80211_hwsim_select_tx_link(data, vif, sta,
@@ -142,8 +130,8 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		if (link_sta) {
-@@ -3860,6 +3895,26 @@ mac80211_hwsim_adv_ttlm_cancel(struct ie
- 	spin_unlock_bh(&ttlm->lock);
+@@ -3909,6 +3944,26 @@ mac80211_hwsim_adv_ttlm_cancel(struct ie
+ 	hwsim_adv_ttlm_end(vif, cookie);
  }
  
 +static int
@@ -169,7 +157,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CPTCFG_NL80211_TESTMODE
  /*
   * This section contains example code for using netlink
-@@ -5282,6 +5337,7 @@ static const struct ieee80211_ops mac802
+@@ -5333,6 +5388,7 @@ static const struct ieee80211_ops mac802
  	.can_neg_ttlm = mac80211_hwsim_can_neg_ttlm,
  	.adv_ttlm_request = mac80211_hwsim_adv_ttlm_request,
  	.adv_ttlm_cancel = mac80211_hwsim_adv_ttlm_cancel,
@@ -177,7 +165,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  };
  
  struct hwsim_new_radio_params {
-@@ -7090,6 +7146,8 @@ static int mac80211_hwsim_new_radio(stru
+@@ -7141,6 +7197,8 @@ static int mac80211_hwsim_new_radio(stru
  				      NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
  		wiphy_ext_feature_set(hw->wiphy,
  				      NL80211_EXT_FEATURE_AP_ADV_TTLM);

@@ -443,6 +443,16 @@ define Device/edimax_br-6478ac-v2
 endef
 TARGET_DEVICES += edimax_br-6478ac-v2
 
+define Device/edimax_cap300
+  SOC := mt7620a
+  DEVICE_VENDOR := Edimax
+  DEVICE_MODEL := Pro CAP300
+  DEVICE_VARIANT := V1.0 A
+  IMAGE_SIZE := 12480k
+  DEVICE_PACKAGES := wpad-mbedtls -wpad-basic-mbedtls -swconfig
+endef
+TARGET_DEVICES += edimax_cap300
+
 define Device/edimax_ew-7476rpc
   SOC := mt7620a
   DEVICE_VENDOR := Edimax
@@ -1141,7 +1151,7 @@ define Device/rostelecom_rt-fl-1
 ifeq ($(IB),)
   ARTIFACT/initramfs-factory.img := \
 	append-image-stage initramfs-kernel.bin | check-size | \
-	sercomm-factory-cpj | gzip | sercomm-payload | \
+	sercomm-factory-cpj | libdeflate-gzip | sercomm-payload | \
 	sercomm-pid-setbit 0x11 | sercomm-crypto
 endif
 endef
@@ -1154,7 +1164,7 @@ define Device/rostelecom_s1010
 ifeq ($(IB),)
   ARTIFACT/initramfs-factory.img := \
 	append-image-stage initramfs-kernel.bin | check-size | \
-	sercomm-factory-cpj | gzip | sercomm-payload | sercomm-crypto
+	sercomm-factory-cpj | libdeflate-gzip | sercomm-payload | sercomm-crypto
 endif
 endef
 TARGET_DEVICES += rostelecom_s1010

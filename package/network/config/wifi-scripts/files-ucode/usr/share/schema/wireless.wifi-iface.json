@@ -163,7 +163,10 @@
 			"type": "string"
 		},
 		"basic_rate": {
-			"type": "array"
+			"type": "array",
+			"items": {
+				"type": "number"
+			}
 		},
 		"beacon_prot": {
 			"description": "Management frame protection for Beacon frames",
@@ -192,6 +195,25 @@
 		"bssid_whitelist": {
 			"type": "array"
 		},
+		"btwt": {
+			"description": "Announce broadcast TWT (HE): set the Broadcast TWT Support bit and the schedules of btwt_sched",
+			"type": "boolean"
+		},
+		"btwt_demand": {
+			"description": "With btwt: create a broadcast TWT schedule with the parameters of a station's Demand TWT, with the requested ID where it is free, and announce it until its last member leaves; without it, such a request gets Dictate TWT with the parameters of the schedule of its ID, or Reject TWT where no schedule of its ID exists",
+			"type": "boolean"
+		},
+		"rtwt_demand": {
+			"description": "With btwt on an EHT BSS with restricted TWT: create a restricted TWT schedule with the parameters and TIDs of a station's Demand TWT that the schedule of its ID does not serve, with an ID of 1..30, where each TID is mapped to the link and the radio holds fewer than 28 restricted TWT schedules; without it, such a request gets Dictate TWT with the parameters of the schedule of its ID and its TIDs that are mapped to the link, or Reject TWT where it has none or no schedule of its ID exists",
+			"type": "boolean"
+		},
+		"btwt_sched": {
+			"description": "Broadcast TWT schedules, each '<id 0..31> <min_wake_dur 1..255> <wake_intv_mantissa 1..65535> <wake_intv_exp 0..31> [trigger=<0|1>] [flow_type=<0|1>] [recommendation=<0..4>] [dl_tid=<1..255>] [ul_tid=<1..255>]', with a wake interval (mantissa << exp us) that is a multiple of 1024; recommendation 4 is a restricted TWT schedule (EHT) with an id of 1..30 and the TID bitmaps dl_tid and ul_tid (all TIDs by default), which no other schedule takes",
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
 		"ca_cert": {
 			"description": "Specifies the path the CA certificate used for authentication",
 			"type": "string"
@@ -214,6 +236,16 @@
 		"civic": {
 			"description": "The content of a location civic measurement subelement",
 			"type": "string"
+		},
+		"client_bridge": {
+			"description": "Connect a station without WDS (4-address mode) to the bridge of its network through MAC address translation. Requires bridger with client bridge support",
+			"type": "boolean"
+		},
+		"client_bridge_dhcp": {
+			"description": "DHCPv4 handling of the client bridge. broadcast = keep the client hardware address and set the broadcast flag, chaddr = use the station address as client hardware address and identify the host by a client identifier",
+			"type": "string",
+			"enum": [ "broadcast", "chaddr" ],
+			"default": "broadcast"
 		},
 		"client_cert": {
 			"description": "File path to client certificate file (PEM/DER)",
@@ -358,6 +390,33 @@
 		},
 		"encryption": {
 			"type": "string"
+		},
+		"epcs": {
+			"description": "On an AP MLD, EPCS priority access (IEEE 802.11be) for the non-AP MLDs of epcs_sta, where the driver applies it",
+			"type": "boolean"
+		},
+		"epcs_edca_be": {
+			"description": "On an AP MLD with epcs, the EDCA parameters of AC_BE for a station with EPCS priority access: '<AIFSN> <ECWmin> <ECWmax> <TXOP limit in units of 32 us>', AIFSN 2 to 15, ECWmin and ECWmax 0 to 15, ECWmin not above ECWmax, TXOP limit 0 to 65535. Without it, hostapd derives the set from the AP's own and the advertised parameters of the AC. hostapd refuses the BSS where the sets of the four ACs give no higher priority than the advertised parameters: an AC with a higher AIFSN, ECWmin or ECWmax, or no lower value in any AC",
+			"type": "string"
+		},
+		"epcs_edca_bk": {
+			"description": "As epcs_edca_be, for AC_BK",
+			"type": "string"
+		},
+		"epcs_edca_vi": {
+			"description": "As epcs_edca_be, for AC_VI",
+			"type": "string"
+		},
+		"epcs_edca_vo": {
+			"description": "As epcs_edca_be, for AC_VO",
+			"type": "string"
+		},
+		"epcs_sta": {
+			"description": "On an AP MLD with epcs, the non-AP MLDs authorized for EPCS priority access: '<MLD address> [<ac> <AIFSN> <ECWmin> <ECWmax> <TXOP limit>]...', where each AC (be, bk, vi or vo, each at most once) gives the station EDCA parameters of its own for that AC, in the form and ranges of epcs_edca_be; an AC without them takes the set of the link. An invalid entry is left out with a warning. hostapd denies the EPCS Enable Request of a station whose set gives no higher priority than the advertised parameters",
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
 		},
 		"esr": {
 			"description": "Emergency services reachable",
@@ -742,6 +801,10 @@
 		},
 		"mlo_emlsr": {
 			"description": "On an AP MLD, advertise the EMLSR support of the driver. False clears it in the EML Capabilities of the Basic Multi-Link element",
+			"type": "boolean"
+		},
+		"mlo_emlsr_one_link": {
+			"description": "On an AP MLD, advertise EMLSR Enablement On One Link Support in the Basic Multi-Link element where the driver supports it and EMLSR is advertised",
 			"type": "boolean"
 		},
 		"mobility_domain": {

@@ -1,0 +1,27 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 06 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: declare EMLSR enablement on one link
+ for AP
+
+mac80211_hwsim declares EMLSR support for the AP interface type, but no
+Extended MLD Capabilities And Operations. User space thus cannot
+advertise EMLSR Enablement On One Link Support for an AP MLD on hwsim,
+and the advertisement cannot be tested without hardware.
+
+Declare EMLSR Enablement On One Link Support for the AP interface type.
+The bit is reserved for a non-AP MLD, so the station entry stays as it
+is.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -7905,6 +7905,8 @@ static const struct wiphy_iftype_ext_cap
+ 		.eml_capabilities = IEEE80211_EML_CAP_EMLSR_SUPP |
+ 				    IEEE80211_EML_CAP_EMLMR_SUPPORT,
+ 		.mld_capa_and_ops = MAC80211_HWSIM_MLD_CAPA_OPS,
++		.ext_mld_capa_and_ops =
++			IEEE80211_EHT_ML_EXT_MLD_CAPA_EMLSR_ENA_ON_ONE_LINK,
+ 	}, {
+ 		.iftype = NL80211_IFTYPE_STATION,
+ 		.extended_capabilities = iftypes_ext_capa_sta,

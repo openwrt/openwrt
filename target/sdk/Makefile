@@ -23,6 +23,10 @@ STAGING_SUBDIR_TOOLCHAIN := staging_dir/$(TOOLCHAIN_DIR_NAME)
 BUNDLER_PATH := $(subst $(space),:,$(filter-out $(TOPDIR)/%,$(subst :,$(space),$(PATH))))
 BUNDLER_COMMAND := PATH=$(BUNDLER_PATH) $(XARGS) $(SCRIPT_DIR)/bundle-libraries.sh $(SDK_BUILD_DIR)/$(STAGING_SUBDIR_HOST)
 
+# Older strip breaks Rust's LLD-linked libraries, and bundled cargo lacks NSS.
+RUST_FILE_LIST := $(STAGING_DIR_HOST)/stamp/.rust_files
+RUST_FILE_FILTER = grep -vxF -f <(sed -n 's|^\./|$(1)/|p' $(wildcard $(RUST_FILE_LIST)) /dev/null)
+
 EXCLUDE_DIRS:= \
 	*/stamp \
 	*/stampfiles \
@@ -125,7 +129,7 @@ $(BIN_DIR)/$(SDK_NAME).tar.zst: clean
 		$(STAGING_SUBDIR_HOST)/llvm-bpf/bin $(STAGING_SUBDIR_HOST)/llvm-bpf/libexec \
 		$(STAGING_SUBDIR_TOOLCHAIN)/bin $(STAGING_SUBDIR_TOOLCHAIN)/*/bin $(STAGING_SUBDIR_TOOLCHAIN)/libexec \
 		$(KDIR_BASE) \
-		-type f | $(BUNDLER_COMMAND))
+		-type f | $(call RUST_FILE_FILTER,$(STAGING_SUBDIR_HOST)) | $(BUNDLER_COMMAND))
 
 	@-( \
 		find \
@@ -142,7 +146,8 @@ $(BIN_DIR)/$(SDK_NAME).tar.zst: clean
 			$(SDK_BUILD_DIR)/$(STAGING_SUBDIR_HOST)/llvm-bpf/lib \
 			$(SDK_BUILD_DIR)/$(STAGING_SUBDIR_HOST)/usr/lib \
 			-type f -name \*.so\*; \
-	) | xargs strip 2>/dev/null >/dev/null
+	) | $(call RUST_FILE_FILTER,$(SDK_BUILD_DIR)/$(STAGING_SUBDIR_HOST)) | \
+		xargs strip 2>/dev/null >/dev/null
 
 	mkdir -p $(SDK_BUILD_DIR)/target/linux
 	$(CP) $(GENERIC_PLATFORM_DIR) $(PLATFORM_DIR) $(SDK_BUILD_DIR)/target/linux/
@@ -188,7 +193,7 @@ $(BIN_DIR)/$(SDK_NAME).tar.zst: clean
 
 	(cd $(BUILD_DIR); \
 		tar -I '$(STAGING_DIR_HOST)/bin/zstd -T0 --ultra -20' -cf $@ $(SDK_NAME) \
-		--mtime="$(shell date --date=@$(SOURCE_DATE_EPOCH))"; \
+		--mtime="@$(SOURCE_DATE_EPOCH)"; \
 	)
 
 download:
