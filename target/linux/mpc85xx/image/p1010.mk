@@ -50,7 +50,7 @@ endef
 define Device/aerohive_br200-wp
   DEVICE_VENDOR := Aerohive
   DEVICE_MODEL := BR200-WP
-  DEVICE_PACKAGES := kmod-dsa-qca8k
+  DEVICE_PACKAGES := kmod-dsa-qca8k kmod-crypto-hw-talitos
   BLOCKSIZE := 128k
   KERNEL_NAME := simpleImage.br200-wp
   KERNEL := kernel-bin | uImage none
@@ -151,7 +151,7 @@ define Device/watchguard_firebox-t30
   DEVICE_ALT0_MODEL := Firebox T30-W
   DEVICE_PACKAGES := ath10k-firmware-qca988x-ct block-mount e2fsprogs \
     kmod-ath10k-ct kmod-dsa-mv88e6xxx kmod-fs-ext4 kmod-loop \
-    kmod-rtc-s35390a kmod-usb-storage
+    kmod-rtc-s35390a kmod-usb-storage kmod-crypto-hw-talitos
   FILESYSTEMS := squashfs
   KERNEL = kernel-bin | uImage none | watchguard-t30-bootfs
   KERNEL_INITRAMFS := kernel-bin | uImage none

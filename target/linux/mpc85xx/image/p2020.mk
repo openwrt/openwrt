@@ -27,7 +27,7 @@ define Device/cznic_turris1x
   DEVICE_PACKAGES := kmod-dsa-qca8k kmod-fs-ext4 kmod-fs-f2fs kmod-fs-vfat \
 	  kmod-gpio-pca953x kmod-hwmon-lm90 kmod-leds-turris-1x \
 	  kmod-phy-micrel kmod-rtc-ds1307 kmod-usb-storage-uas \
-	  kmod-usb3 e2fsprogs mkf2fs
+	  kmod-usb3 e2fsprogs mkf2fs kmod-crypto-hw-talitos
   BOOT_SCRIPT := turris1x
   KERNEL_NAME := zImage.la3000000
   KERNEL_LOADADDR := 0x3000000
@@ -53,7 +53,7 @@ define Device/freescale_p2020rdb
   DEVICE_COMPAT_MESSAGE := Config cannot be migrated from swconfig to DSA
   DEVICE_DTS_DIR := $(DTS_DIR)/fsl
   DEVICE_PACKAGES := kmod-dsa-vsc73xx-platform kmod-gpio-pca953x \
-	  kmod-hwmon-lm90 kmod-rtc-ds1307
+	  kmod-hwmon-lm90 kmod-rtc-ds1307 kmod-crypto-hw-talitos
   BLOCKSIZE := 128k
   KERNEL := kernel-bin | libdeflate-gzip | \
 	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
@@ -69,7 +69,7 @@ define Device/watchguard_xtm330
   DEVICE_MODEL := XTM 330
   DEVICE_VARIANT := NC5AE7
   DEVICE_PACKAGES := kmod-dsa-mv88e6xxx kmod-hwmon-w83793 \
-    kmod-rtc-rs5c372a
+    kmod-rtc-rs5c372a kmod-crypto-hw-talitos
   BLOCKSIZE := 128k
   KERNEL = kernel-bin | fit none $(KDIR)/image-$$(DEVICE_DTS).dtb
   KERNEL_NAME := zImage.la3000000
