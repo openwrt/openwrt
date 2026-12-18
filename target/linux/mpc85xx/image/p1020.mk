@@ -117,6 +117,21 @@ define Device/cisco_air-cap2702i
 endef
 TARGET_DEVICES += cisco_air-cap2702i
 
+define Device/cisco_air-cap3602i
+  $(Device/cisco_ap3g2)
+  DEVICE_MODEL := Aironet 3602i
+  DEVICE_ALT0_VENDOR := Cisco
+  DEVICE_ALT0_MODEL := AIR-CAP3602I
+  DEVICE_ALT1_VENDOR := Cisco
+  DEVICE_ALT1_MODEL := AIR-SAP3602I
+  DEVICE_DTS := cisco-air-cap3602i
+  DEVICE_PACKAGES := kmod-p1023-fman-im fman-ucode-p1023 kmod-phy-marvell \
+	kmod-mwl8k mwl8k-firmware \
+	kmod-eeprom-at24
+  KERNEL_NAME := simpleImage.cisco-air-cap3602i
+endef
+TARGET_DEVICES += cisco_air-cap3602i
+
 define Device/cisco_air-cap3702i
   $(Device/cisco_ap3g2)
   DEVICE_MODEL := Aironet 3702i
