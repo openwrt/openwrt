@@ -1,4 +1,4 @@
-From 30da5bb77fc6e8482f88f4472519e1453daa61ed Mon Sep 17 00:00:00 2001
+From bbbc3f59a8bd4a6940b548d746aa307734d14e72 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 25 Oct 2026 07:12:35 +0100
 Subject: [PATCH] net/sched: sch_cake: give the shaper timer slack
@@ -27,8 +27,8 @@ With one TCP stream shaped at 300 Mbit/s and the default target under
 QEMU, the watchdog fired 7530-7552 times per second instead of
 24040-26013, with 283-287 Mbit/s in both (2 runs each).
 
+[ 6.18: the length statistics are plain stores. ]
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
-
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u64		rate_ns;
  	u16		rate_shft;
  	u16		overflow_timeout;
-@@ -1371,18 +1372,9 @@ static u64 cake_ewma(u64 avg, u64 sample
+@@ -1372,21 +1373,13 @@ static u64 cake_ewma(u64 avg, u64 sample
  	return avg;
  }
  
@@ -49,8 +49,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +static u32 cake_wire_len(const struct cake_sched_config *q, u32 len)
  {
 -	struct cake_sched_config *q = qd->config;
--
--	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
+ 	s16 overhead = READ_ONCE(q->rate_overhead);
+ 	u8 atm_mode = READ_ONCE(q->atm_mode);
+ 	u16 mpu = READ_ONCE(q->rate_mpu);
+ 
+-	if (READ_ONCE(q->rate_flags) & CAKE_FLAG_OVERHEAD)
 -		len -= off;
 -
 -	if (qd->max_netlen < len)
@@ -58,10 +61,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 -	if (qd->min_netlen > len)
 -		qd->min_netlen = len;
 -
- 	len = max((s32)len + q->rate_overhead, (s32)q->rate_mpu);
+ 	len = max((s32)len + overhead, (s32)mpu);
  
- 	if (q->atm_mode == CAKE_ATM_ATM) {
-@@ -1397,6 +1389,23 @@ static u32 cake_calc_overhead(struct cak
+ 	if (atm_mode == CAKE_ATM_ATM) {
+@@ -1401,6 +1394,23 @@ static u32 cake_calc_overhead(struct cak
  		len += (len + 63) / 64;
  	}
  
@@ -72,7 +75,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +{
 +	struct cake_sched_config *q = qd->config;
 +
-+	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
++	if (READ_ONCE(q->rate_flags) & CAKE_FLAG_OVERHEAD)
 +		len -= off;
 +
 +	if (qd->max_netlen < len)
@@ -85,7 +88,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (qd->max_adjlen < len)
  		qd->max_adjlen = len;
  	if (qd->min_adjlen > len)
-@@ -1639,6 +1648,11 @@ static unsigned int cake_drop(struct Qdi
+@@ -1649,6 +1659,11 @@ static unsigned int cake_drop(struct Qdi
  	return idx + (tin << 16);
  }
  
@@ -97,7 +100,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
  {
  	const int offset = skb_network_offset(skb);
-@@ -1818,7 +1832,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1834,7 +1849,7 @@ static s32 cake_enqueue(struct sk_buff *
  					    ktime_to_ns(
  						   q->failsafe_next_packet));
  				sch->qstats.overlimits++;
@@ -106,7 +109,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  		}
  	}
-@@ -2086,7 +2100,7 @@ begin:
+@@ -2107,7 +2122,7 @@ begin:
  			       ktime_to_ns(q->failsafe_next_packet));
  
  		sch->qstats.overlimits++;
@@ -115,7 +118,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return NULL;
  	}
  
-@@ -2294,7 +2308,7 @@ retry:
+@@ -2313,7 +2328,7 @@ retry:
  		u64 next = min(ktime_to_ns(q->time_next_packet),
  			       ktime_to_ns(q->failsafe_next_packet));
  
@@ -124,7 +127,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	} else if (!sch->q.qlen) {
  		int i;
  
-@@ -2606,6 +2620,9 @@ static void cake_configure_rates(struct
+@@ -2635,6 +2650,9 @@ static void cake_configure_rates(struct
  	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
  	struct cake_sched_data *qd = qdisc_priv(sch);
  	struct cake_sched_config *q = qd->config;
@@ -133,8 +136,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	u32 pkt_len;
  	int c, ft;
  
- 	switch (q->tin_mode) {
-@@ -2640,6 +2657,27 @@ static void cake_configure_rates(struct
+ 	switch (READ_ONCE(q->tin_mode)) {
+@@ -2669,6 +2687,27 @@ static void cake_configure_rates(struct
  
  	qd->rate_ns   = qd->tins[ft].tin_rate_ns;
  	qd->rate_shft = qd->tins[ft].tin_rate_shft;
@@ -150,8 +153,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	 * late wakeup would still send one packet only, so the timer stays
 +	 * exact.
 +	 */
-+	pkt_len = q->rate_flags & CAKE_FLAG_OVERHEAD ? READ_ONCE(dev->mtu) :
-+						      psched_mtu(dev);
++	pkt_len = READ_ONCE(q->rate_flags) & CAKE_FLAG_OVERHEAD ?
++		  READ_ONCE(dev->mtu) : psched_mtu(dev);
 +	pkt_ns = ((u64)cake_wire_len(q, pkt_len) * qd->rate_ns) >>
 +		 qd->rate_shft;
 +	max_slack = 100 * NSEC_PER_USEC;
