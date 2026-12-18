@@ -1,0 +1,67 @@
+From a8cddb62c573f28eef5f887a8f3156e8ee22776a Mon Sep 17 00:00:00 2001
+From: Dmitry Morgun <d.morgun@ispras.ru>
+Date: Mon, 29 Jun 2026 09:44:52 +0000
+Subject: [PATCH] wifi: rtw89: check return values in rtw89_ops_start_ap()
+
+Several functions called in rtw89_ops_start_ap() may fail to allocate
+skb or fail to send H2C command to firmware, returning -ENOMEM or an
+error code. Their return values are ignored, so subsequent commands
+are executed with incorrect state.
+
+Check the return values and propagate errors.
+
+Found by Linux Verification Center (linuxtesting.org) with SVACE.
+
+Fixes: a52e4f2ce0f5 ("rtw89: implement ieee80211_ops::start_ap and stop_ap")
+Signed-off-by: Dmitry Morgun <d.morgun@ispras.ru>
+Acked-by: Ping-Ke Shih <pkshih@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20260629094452.8709-1-d.morgun@ispras.ru
+---
+ drivers/net/wireless/realtek/rtw89/mac80211.c | 35 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -826,11 +826,36 @@ static int rtw89_ops_start_ap(struct iee
+ 
+ 	ether_addr_copy(rtwvif_link->bssid, link_conf->bssid);
+ 	rtw89_cam_bssid_changed(rtwdev, rtwvif_link);
+-	rtw89_mac_port_update(rtwdev, rtwvif_link);
+-	rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
+-	rtw89_fw_h2c_role_maintain(rtwdev, rtwvif_link, NULL, RTW89_ROLE_TYPE_CHANGE);
+-	rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
+-	rtw89_fw_h2c_cam(rtwdev, rtwvif_link, NULL, NULL, RTW89_ROLE_TYPE_CHANGE);
++	ret = rtw89_mac_port_update(rtwdev, rtwvif_link);
++	if (ret) {
++		rtw89_warn(rtwdev, "failed to update mac port\n");
++		return ret;
++	}
++
++	ret = rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
++	if (ret) {
++		rtw89_warn(rtwdev, "failed to send h2c cmac table\n");
++		return ret;
++	}
++
++	ret = rtw89_fw_h2c_role_maintain(rtwdev, rtwvif_link, NULL, RTW89_ROLE_TYPE_CHANGE);
++	if (ret) {
++		rtw89_warn(rtwdev, "failed to send h2c role info\n");
++		return ret;
++	}
++
++	ret = rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
++	if (ret) {
++		rtw89_warn(rtwdev, "failed to send h2c join info\n");
++		return ret;
++	}
++
++	ret = rtw89_fw_h2c_cam(rtwdev, rtwvif_link, NULL, NULL, RTW89_ROLE_TYPE_CHANGE);
++	if (ret) {
++		rtw89_warn(rtwdev, "failed to send h2c cam\n");
++		return ret;
++	}
++
+ 	rtw89_chip_rfk_channel(rtwdev, rtwvif_link);
+ 
+ 	if (RTW89_CHK_FW_FEATURE(NOTIFY_AP_INFO, &rtwdev->fw)) {
