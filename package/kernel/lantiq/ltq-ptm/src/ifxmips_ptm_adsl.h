@@ -87,6 +87,8 @@
  * ####################################
  */
 
+#include <linux/dma-mapping.h>
+
 struct ptm_itf {
     volatile struct rx_descriptor  *rx_desc;
     unsigned int                    rx_desc_pos;
@@ -94,6 +96,8 @@ struct ptm_itf {
     volatile struct tx_descriptor  *tx_desc;
     unsigned int                    tx_desc_pos;
     struct sk_buff                **tx_skb;
+    dma_addr_t                     *tx_dma_addr;
+    unsigned int                   *tx_dma_len;
 
     struct net_device_stats         stats;
 
@@ -107,6 +111,10 @@ struct ptm_priv_data {
     void                           *rx_desc_base;
     void                           *tx_desc_base;
     void                           *tx_skb_base;
+    void                           *tx_dma_base;
+
+    dma_addr_t                      rx_desc_dma;
+    dma_addr_t                      tx_desc_dma;
 };
 
 
