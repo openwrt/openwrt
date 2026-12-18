@@ -18,6 +18,18 @@ define Build/fit-with-netgear-top-level-rootfs-node
 	$(call Build/fit-image,$(1))
 endef
 
+# Match the OEM image: spim-nand in the tar directory, spim-snand in metadata.
+define Build/ecw516l-factory
+	$(TOPDIR)/scripts/sysupgrade-tar.sh \
+		--board mediatek_mt7988d-dsa-e2p5g-spim-nand \
+		--kernel $(IMAGE_KERNEL) --rootfs $(IMAGE_ROOTFS) $@
+	printf '%s\n' $(subst "engenius$(comma)ecw516l","mediatek$(comma)mt7988d-dsa-e2p5g-spim-snand",$(metadata_json)) | \
+		fwtool -I - $@
+	$(STAGING_DIR_HOST)/bin/python3 $(TOPDIR)/scripts/senao-ecw516l-image.py \
+		--version "$(VERSION_NUMBER)" $@ $@.new
+	mv $@.new $@
+endef
+
 define Build/mt7981-bl2
 	cat $(STAGING_DIR_IMAGE)/mt7981-$1-bl2.img >> $@
 endef
@@ -1949,6 +1961,23 @@ define Device/elecom_wrc-x6000qs
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7986-firmware mt7986-wo-firmware
 endef
 TARGET_DEVICES += elecom_wrc-x6000qs
+
+define Device/engenius_ecw516l
+  DEVICE_VENDOR := EnGenius
+  DEVICE_MODEL := ECW516L
+  DEVICE_DTS := mt7988d-engenius-ecw516l
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7996-firmware kmod-mt7996-233-firmware \
+	mt7988-2p5g-phy-firmware mt7988-wo-firmware uboot-envtools \
+	kmod-spi-gpio kmod-gpio-nxp-74hc164
+  FILESYSTEMS := squashfs
+  IMAGE_SIZE := 100m
+  KERNEL_INITRAMFS :=
+  IMAGES := factory.bin sysupgrade.bin
+  IMAGE/factory.bin := ecw516l-factory | check-size
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += engenius_ecw516l
 
 define Device/gatonetworks_gdsp
   DEVICE_VENDOR := GatoNetworks
