@@ -188,12 +188,16 @@ struct port {
 	struct atm_dev *dev;
 };
 
+#include <linux/dma-mapping.h>
+
 struct connection {
 	struct atm_vcc         *vcc;
 
 	volatile struct tx_descriptor *tx_desc;
 	unsigned int tx_desc_pos;
 	struct sk_buff **tx_skb;
+	dma_addr_t *tx_dma_addr;
+	unsigned int *tx_dma_len;
 	spinlock_t lock;
 
 	unsigned int aal5_vcc_crc_err; /* number of packets with CRC error */
@@ -233,10 +237,15 @@ struct atm_priv_data {
 	unsigned int prev_wtx_total_byte;
 
 	void *aal_desc_base;
+	dma_addr_t aal_desc_dma;
 	void *oam_desc_base;
+	dma_addr_t oam_desc_dma;
 	void *oam_buf_base;
+	dma_addr_t oam_buf_dma;
 	void *tx_desc_base;
+	dma_addr_t tx_desc_dma;
 	void *tx_skb_base;
+	void *tx_dma_base;
 
 	int irq;
 };
