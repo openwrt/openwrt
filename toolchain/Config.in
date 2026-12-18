@@ -341,7 +341,7 @@ menuconfig RUST_TOOLCHAINOPTS
 
 choice
 	prompt "Rust toolchain" if RUST_TOOLCHAINOPTS
-	default RUST_TOOLCHAIN_BUILD if TARGET_mpc85xx
+	default RUST_TOOLCHAIN_BUILD if TARGET_mpc85xx || !HOST_HAS_PREBUILT_RUST
 	default RUST_TOOLCHAIN_PREBUILT
 	help
 	  With None, Rust packages build with rust/host of the packages
@@ -361,7 +361,7 @@ choice
 
 	config RUST_TOOLCHAIN_PREBUILT
 		bool "Use prebuilt Rust toolchain"
-		depends on !TARGET_mpc85xx
+		depends on !TARGET_mpc85xx && HOST_HAS_PREBUILT_RUST
 		select USE_RUST_PREBUILT
 		help
 		  Downloads rustc, cargo, the host rust-std, rust-src and
@@ -374,7 +374,7 @@ choice
 
 	config RUST_TOOLCHAIN_HOST
 		bool "Use host Rust toolchain"
-		depends on !TARGET_mpc85xx
+		depends on !TARGET_mpc85xx && HOST_HAS_PREBUILT_RUST
 		select USE_RUST_HOST
 		help
 		  Installs rustc, cargo, rust-src and llvm-tools from a
@@ -486,12 +486,16 @@ config USE_LLVM_BUILD
 	default y if !DEVEL && NEED_BPF_TOOLCHAIN && (BUILDBOT || !HAS_PREBUILT_LLVM_TOOLCHAIN)
 	bool
 
+# Build hosts with prebuilt components pinned in include/rust-values.mk
+config HOST_HAS_PREBUILT_RUST
+	def_bool $(shell, ./config/check-rust-prebuilt.sh)
+
 config USE_RUST_BUILD
-	default y if !RUST_TOOLCHAINOPTS && TARGET_mpc85xx
+	default y if !RUST_TOOLCHAINOPTS && (TARGET_mpc85xx || !HOST_HAS_PREBUILT_RUST)
 	bool
 
 config USE_RUST_PREBUILT
-	default y if !RUST_TOOLCHAINOPTS && !TARGET_mpc85xx
+	default y if !RUST_TOOLCHAINOPTS && !TARGET_mpc85xx && HOST_HAS_PREBUILT_RUST
 	bool
 
 config USE_RUST_HOST
