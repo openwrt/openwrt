@@ -37,6 +37,7 @@ ALLWIFIBOARDS:= \
 	aruba_ap-325 \
 	aruba_ap-365 \
 	askey_sbe1v1k \
+	asus_4g-ac53u \
 	asus_rt-ax89x \
 	avm_fritzbox-4050 \
 	buffalo_wxr-5950ax12 \
@@ -264,6 +265,7 @@ $(eval $(call generate-ipq-wifi-package,aruba_ap-303h,Aruba AP-303H))
 $(eval $(call generate-ipq-wifi-package,aruba_ap-325,Aruba AP-325))
 $(eval $(call generate-ipq-wifi-package,aruba_ap-365,Aruba AP-365))
 $(eval $(call generate-ipq-wifi-package,askey_sbe1v1k,Askey SBE1V1K))
+$(eval $(call generate-ipq-wifi-package,asus_4g-ac53u,ASUS 4G-AC53U))
 $(eval $(call generate-ipq-wifi-package,asus_rt-ax89x,Asus RT-AX89X))
 $(eval $(call generate-ipq-wifi-package,avm_fritzbox-4050,AVM FRITZ!Box 4050))
 $(eval $(call generate-ipq-wifi-package,buffalo_wxr-5950ax12,Buffalo WXR-5950AX12))

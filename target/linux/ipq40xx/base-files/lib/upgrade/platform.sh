@@ -6,6 +6,7 @@ RAMFS_COPY_DATA='/etc/fw_env.config /var/lock/fw_printenv.lock'
 
 platform_check_image() {
 	case "$(board_name)" in
+	asus,4g-ac53u|\
 	asus,map-ac1300|\
 	asus,rt-ac42u|\
 	asus,rt-ac58u)
@@ -143,6 +144,7 @@ platform_do_upgrade() {
 		fi
 		nand_do_upgrade "$1"
 		;;
+	asus,4g-ac53u|\
 	asus,map-ac1300|\
 	asus,map-ac2200|\
 	asus,rt-ac42u|\
