@@ -196,6 +196,7 @@ static int sf_pcie_host_init(struct dw_pcie_rp *pp)
 		return ret;
 
 	/* TODO: release power-down */
+	/* Keep PERST# asserted for 100 ms after power stabilizes (T_PVPERL). */
 	msleep(100);
 
 	sf_pcie_set_reset(sf_pcie, false);
@@ -204,6 +205,13 @@ static int sf_pcie_host_init(struct dw_pcie_rp *pp)
 	sf_pcie_enable_part_lanes_rxei_exit(sf_pcie);
 
 	gpiod_set_value_cansleep(sf_pcie->reset_gpio, 0);
+
+	/*
+	 * PCIe r6.0, sec 6.6.1: below a port limited to 5.0 GT/s, software
+	 * must wait 100 ms after exit from Conventional Reset before sending
+	 * a Configuration Request. The DWC core only waits for faster ports.
+	 */
+	msleep(PCIE_RESET_CONFIG_WAIT_MS);
 	return 0;
 }
 
