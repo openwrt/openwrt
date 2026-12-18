@@ -376,12 +376,7 @@ static int ppe_open(struct atm_vcc *vcc)
 
 #if !defined(DISABLE_QOS_WORKAROUND) || !DISABLE_QOS_WORKAROUND
 	/*  check bandwidth */
-	if ( (vcc->qos.txtp.traffic_class == ATM_CBR && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-		|| (vcc->qos.txtp.traffic_class == ATM_VBR_RT && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-#if 0
-		|| (vcc->qos.txtp.traffic_class == ATM_VBR_NRT && vcc->qos.txtp.scr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-#endif
-		|| (vcc->qos.txtp.traffic_class == ATM_UBR_PLUS && vcc->qos.txtp.min_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate)) )
+	if ( vcc->qos.txtp.traffic_class == ATM_CBR && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate) )
 	{
 		ret = -EINVAL;
 		goto PPE_OPEN_EXIT;
@@ -414,16 +409,7 @@ static int ppe_open(struct atm_vcc *vcc)
 	/*  reserve bandwidth   */
 	switch ( vcc->qos.txtp.traffic_class ) {
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		port->tx_current_cell_rate += vcc->qos.txtp.max_pcr;
-		break;
-	case ATM_VBR_NRT:
-#if 0
-		port->tx_current_cell_rate += vcc->qos.txtp.scr;
-#endif
-		break;
-	case ATM_UBR_PLUS:
-		port->tx_current_cell_rate += vcc->qos.txtp.min_pcr;
 		break;
 	}
 
@@ -493,16 +479,7 @@ static void ppe_close(struct atm_vcc *vcc)
 	switch ( vcc->qos.txtp.traffic_class )
 	{
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		port->tx_current_cell_rate -= vcc->qos.txtp.max_pcr;
-		break;
-	case ATM_VBR_NRT:
-#if 0
-		port->tx_current_cell_rate -= vcc->qos.txtp.scr;
-#endif
-		break;
-	case ATM_UBR_PLUS:
-		port->tx_current_cell_rate -= vcc->qos.txtp.min_pcr;
 		break;
 	}
 
@@ -1132,12 +1109,10 @@ static void set_qsb(struct atm_vcc *vcc, struct atm_qos *qos, unsigned int queue
 	 */
 	switch ( qos->txtp.traffic_class ) {
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		/*  real time queue gets weighted fair queueing bypass  */
 		qsb_queue_parameter_table.bit.wfqf = 0;
 		break;
-	case ATM_VBR_NRT:
-	case ATM_UBR_PLUS:
+	case ATM_VBR:
 		/*  WFQF calculation here is based on virtual cell rates, to reduce granularity for high rates  */
 		/*  WFQF is maximum cell rate / garenteed cell rate                                             */
 		/*  wfqf = qsb_minimum_cell_rate * QSB_WFQ_NONUBR_MAX / requested_minimum_peak_cell_rate        */
@@ -1161,7 +1136,7 @@ static void set_qsb(struct atm_vcc *vcc, struct atm_qos *qos, unsigned int queue
 	/*
 	 *  Sustained Cell Rate (SCR) Leaky Bucket Shaper VBR.0/VBR.1
 	 */
-	if ( qos->txtp.traffic_class == ATM_VBR_RT || qos->txtp.traffic_class == ATM_VBR_NRT ) {
+	if ( qos->txtp.traffic_class == ATM_VBR ) {
 #if 0
 		if ( qos->txtp.scr == 0 ) {
 #endif
