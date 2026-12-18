@@ -1024,12 +1024,6 @@ static int ltq_ptm_probe(struct platform_device *pdev)
             goto INIT_TABLES_FAIL;
     }
 
-    for ( i = 0; i < ARRAY_SIZE(g_net_dev); i++ ) {
-        ret = register_netdev(g_net_dev[i]);
-        if ( ret != 0 )
-            goto REGISTER_NETDEV_FAIL;
-    }
-
     g_ptm_priv_data.irq = platform_get_irq(pdev, 0);
     if (g_ptm_priv_data.irq < 0) {
         err("platform_get_irq fail");
@@ -1059,6 +1053,17 @@ static int ltq_ptm_probe(struct platform_device *pdev)
 
     enable_irq(g_ptm_priv_data.irq);
 
+    /*
+     * Register the netdevs only after the mailbox interrupt is set up.
+     * ptm_open() enables the RX interrupt in MBOX_IGU1_IER, which the
+     * plain register write above would clobber.
+     */
+    for ( i = 0; i < ARRAY_SIZE(g_net_dev); i++ ) {
+        ret = register_netdev(g_net_dev[i]);
+        if ( ret != 0 )
+            goto REGISTER_NETDEV_FAIL;
+    }
+
     ifx_mei_atm_showtime_check(&g_showtime, &port_cell, &g_xdata_addr);
     if ( g_showtime ) {
 	ptm_showtime_enter(&port_cell, &g_xdata_addr);
@@ -1074,13 +1079,12 @@ static int ltq_ptm_probe(struct platform_device *pdev)
 
     return 0;
 
-PP32_START_FAIL:
-    free_irq(g_ptm_priv_data.irq, &g_ptm_priv_data);
-REQUEST_IRQ_PPE_MAILBOX_IGU1_INT_FAIL:
-    i = ARRAY_SIZE(g_net_dev);
 REGISTER_NETDEV_FAIL:
     while ( i-- )
         unregister_netdev(g_net_dev[i]);
+PP32_START_FAIL:
+    free_irq(g_ptm_priv_data.irq, &g_ptm_priv_data);
+REQUEST_IRQ_PPE_MAILBOX_IGU1_INT_FAIL:
     i = ARRAY_SIZE(g_net_dev);
 ALLOC_NETDEV_FAIL:
     while ( i-- ) {
