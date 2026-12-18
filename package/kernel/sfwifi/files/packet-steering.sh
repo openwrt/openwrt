@@ -1,0 +1,53 @@
+#!/bin/sh
+# SF19A2890: 2 cores x 2 VPEs (cpu0/1 = core 0, cpu2/3 = core 1).
+#
+# Run the generic packet-steering.uc, then correct the WiFi layout. The
+# generic script places RPS by looking for NAPI threads. The WiFi driver
+# (sf16a18_fmac) receives from a tasklet on the IRQ CPU and runs GRO in
+# its own NAPI on the other core, so the generic script steers each WiFi
+# netdev onto its own IRQ CPU, i.e. no RPS at all (5 GHz RX then
+# saturated one VPE at ~110 Mbit/s). Steer it to the IRQ CPU's sibling
+# VPE instead.
+
+packet_steering="$1"
+[ -n "$packet_steering" ] || packet_steering="$(uci -q get network.@globals[0].packet_steering)"
+steering_flows="$(uci -q get network.@globals[0].steering_flows)"
+[ "${steering_flows:-0}" -gt 0 ] && opts="-l $steering_flows"
+
+/usr/libexec/network/packet-steering.uc $opts "$packet_steering"
+
+# 0 (off) and 2 (all CPUs) are left to the generic script
+case "$packet_steering" in
+0|2) exit 0 ;;
+esac
+
+set_rps() {
+	for q in /sys/class/net/"$1"/queues/rx-*/rps_cpus; do
+		[ -e "$q" ] && echo "$2" > "$q"
+	done
+}
+
+# first CPU set in the IRQ's affinity mask
+irq_cpu() {
+	local irq mask cpu=0
+	irq="$(awk -v n="$1" '$NF == n { sub(":", "", $1); print $1; exit }' /proc/interrupts)"
+	[ -n "$irq" ] || return 1
+	mask=$((0x$(cat /proc/irq/"$irq"/smp_affinity)))
+	while [ $cpu -lt 4 ] && [ $(( (mask >> cpu) & 1 )) -eq 0 ]; do
+		cpu=$((cpu + 1))
+	done
+	echo $((cpu & 3))
+}
+
+for dev in /sys/class/net/*; do
+	dev="${dev##*/}"
+	case "$(readlink /sys/class/net/"$dev"/device 2>/dev/null)" in
+	*wlan-lb) irq=umac-lb ;;
+	*wlan-hb) irq=umac-hb ;;
+	*) continue ;;
+	esac
+	cpu="$(irq_cpu $irq)" || continue
+	set_rps "$dev" "$(printf %x $((1 << (cpu ^ 1))))"
+done
+
+exit 0
