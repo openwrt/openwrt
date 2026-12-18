@@ -163,6 +163,8 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	 */
 	regmap_write(priv->map, priv->r->self_mac_trap_ctrl, 0x2);
 
+	otto_led_init(priv);
+
 	err = priv->pie->init(priv);
 	if (err)
 		return err;

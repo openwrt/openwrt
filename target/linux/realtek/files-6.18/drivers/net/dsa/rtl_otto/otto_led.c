@@ -9,6 +9,16 @@
 #define OTTO_LED_SETS		4
 #define OTTO_LEDS_PER_SET	4
 
+#define RTL838X_LED_MODE_SEL			0x1004
+#define RTL838X_LED_MODE_SEL_MASK		GENMASK(1, 0)
+#define RTL838X_LED_GLB_CTRL			0xa000
+#define RTL838X_LED_GLB_CTRL_MASK		0x1bf
+#define RTL838X_LED_MODE_CTRL			0xa004
+#define RTL838X_LED_MODE_CTRL_MASK		GENMASK(27, 0)
+#define RTL838X_LED_P_EN_CTRL			0xa008
+#define RTL838X_LED_SW_P_EN_CTRL(n)		(0xa010 + 4 * (n))
+#define RTL838X_LED_PORT_MASK			GENMASK(27, 0)
+
 #define RTL930X_LED_GLB_CTRL			0xcc00
 #define RTL930X_LED_PORT_COMBO_MASK_CTRL	0xcc44
 #define RTL930X_LED_PORT_COPR_MASK_CTRL		0xcc3c
@@ -179,7 +189,7 @@ static u32 otto_led_debug_read(struct otto_dsa_priv *priv, u32 reg)
 	return val;
 }
 
-void otto_led_init(struct otto_dsa_priv *priv)
+static void otto_led_93xx_init(struct otto_dsa_priv *priv)
 {
 	struct device_node *node __free(device_node) = otto_led_find_node(priv);
 	const struct otto_led_cfg *cfg = priv->led;
@@ -244,6 +254,61 @@ void otto_led_init(struct otto_dsa_priv *priv)
 			otto_led_debug_read(priv, reg));
 	}
 }
+
+/*
+ * RTL838x has no LED sets. The bootloader may leave the port LEDs under
+ * software control (LEDx_SW_P_EN_CTRL), e.g. on the Teltonika TSW202 every
+ * LED stays lit. Program the controller from the board's
+ * "realtek,rtl8380-leds" node and hand all LEDs to the switch core, so it
+ * drives link and activity itself.
+ */
+static void otto_led_838x_init(struct otto_dsa_priv *priv)
+{
+	struct device_node *node __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "realtek,rtl8380-leds");
+	u32 glb, mode, ports;
+
+	if (!node) {
+		dev_dbg(priv->dev, "No compatible LED node found\n");
+		return;
+	}
+
+	if (of_property_read_u32(node, "realtek,led-glb-ctrl", &glb) ||
+	    of_property_read_u32(node, "realtek,led-mode-ctrl", &mode) ||
+	    of_property_read_u32(node, "realtek,led-port-mask", &ports)) {
+		dev_err(priv->dev, "incomplete realtek,rtl8380-leds node, LEDs not configured\n");
+		return;
+	}
+
+	/* 0 is the value the vendor (Teltonika) firmware writes; not documented. */
+	regmap_write_bits(priv->map, RTL838X_LED_MODE_SEL, RTL838X_LED_MODE_SEL_MASK, 0);
+	regmap_write_bits(priv->map, RTL838X_LED_GLB_CTRL, RTL838X_LED_GLB_CTRL_MASK,
+			  glb & RTL838X_LED_GLB_CTRL_MASK);
+	regmap_write_bits(priv->map, RTL838X_LED_MODE_CTRL, RTL838X_LED_MODE_CTRL_MASK, mode);
+	regmap_write_bits(priv->map, RTL838X_LED_P_EN_CTRL, RTL838X_LED_PORT_MASK, ports);
+
+	/* Hardware mode: no LED of any port under software control */
+	for (int i = 0; i < 3; i++)
+		regmap_write_bits(priv->map, RTL838X_LED_SW_P_EN_CTRL(i),
+				  RTL838X_LED_PORT_MASK, 0);
+
+	dev_info(priv->dev, "port LEDs in hardware mode, ports 0x%07x\n", ports);
+}
+
+void otto_led_init(struct otto_dsa_priv *priv)
+{
+	if (!priv->led)
+		return;
+
+	if (priv->led->init)
+		priv->led->init(priv);
+	else
+		otto_led_93xx_init(priv);
+}
+
+const struct otto_led_cfg otto_led_838x_cfg = {
+	.init = otto_led_838x_init,
+};
 
 const struct otto_led_cfg otto_led_930x_cfg = {
 	.active_low = BIT(22),
