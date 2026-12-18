@@ -317,6 +317,7 @@ define Device/netgear_gs316ep
   DEVICE_MODEL := GS316EP
   DEVICE_ALT0_VENDOR := NETGEAR
   DEVICE_ALT0_MODEL := GS316EPP
+  DEVICE_PACKAGES += kmod-pse-realtek-mcu-uart
   IMAGE_SIZE := 14848k
   KERNEL := $$(KERNEL/rt-loader) | uImage none | netgear-gs316-header
   KERNEL_INITRAMFS := $$(KERNEL/rt-loader) | uImage none | netgear-gs316-header | check-size
