@@ -35,6 +35,8 @@ usage() {
 	printf "\n\t-l ==> legacy mode character (@ etc otherwise -)"
 	printf "\n\t-o ==> create output file 'its_file'"
 	printf "\n\t-O ==> create config with dt overlay 'name:dtb'"
+	printf "\n\t-M ==> create config 'name' with description 'desc'"
+	printf "\n\t\tand device tree blob 'dtb', given as 'name:desc:dtb'"
 	printf "\n\t-s ==> set FDT load address to 'addr' (hex)"
 	printf "\n\t\t(can be specified more than once)\n"
 	exit 1
@@ -47,9 +49,10 @@ INITRDNUM=1
 HASH=sha1
 LOADABLES=
 DTOVERLAY=
+DTCONFIGS=
 DTADDR=
 
-while getopts ":A:a:c:C:D:d:e:f:i:k:l:n:o:O:v:r:s:H:" OPTION
+while getopts ":A:a:c:C:D:d:e:f:i:k:l:M:n:o:O:v:r:s:H:" OPTION
 do
 	case $OPTION in
 		A ) ARCH=$OPTARG;;
@@ -63,6 +66,7 @@ do
 		i ) INITRD=$OPTARG;;
 		k ) KERNEL=$OPTARG;;
 		l ) REFERENCE_CHAR=$OPTARG;;
+		M ) DTCONFIGS="$DTCONFIGS ${OPTARG}";;
 		n ) FDTNUM=$OPTARG;;
 		o ) OUTPUT=$OPTARG;;
 		O ) DTOVERLAY="$DTOVERLAY ${OPTARG}";;
@@ -196,6 +200,53 @@ OVCONFIGS=""
 	"
 done
 
+# add configurations with their own description and DTB, for bootloaders
+# which select the configuration to boot by its description
+DTCONFIG_FDT_NODES=""
+DTCONFIG_NODES=""
+DTCONFIG_FDTNUM=$FDTNUM
+[ "$DTCONFIGS" ] && for dtconfig in $DTCONFIGS ; do
+	dtconfig_name=${dtconfig%%:*}
+	dtconfig_blob=${dtconfig##*:}
+	dtconfig_desc=${dtconfig#*:}
+	dtconfig_desc=${dtconfig_desc%:*}
+
+	if [ -n "${DTB}" ] && [ "$dtconfig_blob" = "${DTB}" ]; then
+		dtconfig_fdt="fdt${REFERENCE_CHAR}$FDTNUM"
+	else
+		DTCONFIG_FDTNUM=$((DTCONFIG_FDTNUM + 1))
+		dtconfig_fdt="fdt${REFERENCE_CHAR}$DTCONFIG_FDTNUM"
+		DTCONFIG_FDT_NODES="$DTCONFIG_FDT_NODES
+
+		${dtconfig_fdt} {
+			description = \"${ARCH_UPPER} OpenWrt ${DEVICE} device tree blob ${dtconfig_desc}\";
+			data = /incbin/(\"${dtconfig_blob}\");
+			type = \"flat_dt\";
+			${DTADDR:+load = <${DTADDR}>;}
+			arch = \"${ARCH}\";
+			compression = \"none\";
+			hash${REFERENCE_CHAR}1 {
+				algo = \"crc32\";
+			};
+			hash${REFERENCE_CHAR}2 {
+				algo = \"${HASH}\";
+			};
+		};
+"
+	fi
+
+	DTCONFIG_NODES="$DTCONFIG_NODES
+
+		${dtconfig_name} {
+			description = \"${dtconfig_desc}\";
+			kernel = \"kernel${REFERENCE_CHAR}1\";
+			fdt = \"${dtconfig_fdt}\";
+			${LOADABLES:+loadables = ${LOADABLES};}
+			${INITRD_PROP}
+		};
+	"
+done
+
 # Create a default, fully populated DTS file
 DATA="/dts-v1/;
 
@@ -222,6 +273,7 @@ DATA="/dts-v1/;
 		};
 ${INITRD_NODE}
 ${FDT_NODE}
+${DTCONFIG_FDT_NODES}
 ${FDTOVERLAY_NODE}
 ${ROOTFS_NODE}
 	};
@@ -237,6 +289,7 @@ ${ROOTFS_NODE}
 			${INITRD_PROP}
 		};
 		${OVCONFIGS}
+		${DTCONFIG_NODES}
 	};
 };"
 

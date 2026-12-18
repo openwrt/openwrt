@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Teltonika RUTX boards with the STM32 based I/O expander ("R2EC")
+ * found on earlier hardware revisions.
+ */
+
+#include "qcom-ipq4018-rutx.dtsi"
+
+#include <dt-bindings/leds/common.h>
+
+&blsp1_i2c3 {
+	status = "okay";
+	pinctrl-0 = <&i2c_0_pins>;
+	pinctrl-names = "default";
+	clock-frequency = <400000>;
+
+	stm32_io: gpio@74 {
+		compatible = "tlt,stm32v1";
+		reg = <0x74>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+};
