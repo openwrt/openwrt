@@ -99,6 +99,25 @@ endef
 $(eval $(call KernelPackage,rtc-em3027))
 
 
+define KernelPackage/rtc-hym8563
+  SUBMENU:=$(RTC_MENU)
+  TITLE:=Haoyu Microelectronics HYM8563 RTC support
+  DEFAULT:=m if ALL_KMODS && RTC_SUPPORT
+  DEPENDS:=+kmod-i2c-core
+  KCONFIG:=CONFIG_RTC_DRV_HYM8563 \
+	CONFIG_RTC_CLASS=y
+  FILES:=$(LINUX_DIR)/drivers/rtc/rtc-hym8563.ko
+  AUTOLOAD:=$(call AutoLoad,50,rtc-hym8563,1)
+endef
+
+define KernelPackage/rtc-hym8563/description
+ Kernel module for Haoyu Microelectronics HYM8563 RTC, which also
+ provides a clock output of up to 32 kHz.
+endef
+
+$(eval $(call KernelPackage,rtc-hym8563))
+
+
 define KernelPackage/rtc-isl1208
   SUBMENU:=$(RTC_MENU)
   TITLE:=Intersil ISL1208 RTC support
