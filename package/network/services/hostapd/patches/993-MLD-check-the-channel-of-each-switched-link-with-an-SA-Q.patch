@@ -148,7 +148,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */
-@@ -6563,7 +6546,9 @@ void hostapd_new_assoc_sta(struct hostap
+@@ -6555,7 +6538,9 @@ void hostapd_new_assoc_sta(struct hostap
  	}
  #endif /* CONFIG_IEEE80211BE */
  
@@ -159,7 +159,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  #ifdef CONFIG_P2P
  	if (sta->p2p_ie == NULL && !sta->no_p2p_set) {
-@@ -7224,6 +7209,22 @@ void hostapd_cleanup_cs_params(struct ho
+@@ -7216,6 +7201,22 @@ void hostapd_cleanup_cs_params(struct ho
  }
  
  
@@ -182,7 +182,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_chan_switch_config(struct hostapd_data *hapd,
  				struct hostapd_freq_params *freq_params)
  {
-@@ -7433,6 +7434,10 @@ static int hostapd_switch_channel_start(
+@@ -7425,6 +7426,10 @@ static int hostapd_switch_channel_start(
  		return ret;
  	}
  
@@ -193,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
  	free_beacon_data(&settings->beacon_after);
-@@ -8238,24 +8243,140 @@ void hostapd_periodic_iface(struct hosta
+@@ -8230,24 +8235,140 @@ void hostapd_periodic_iface(struct hosta
  
  
  #ifdef CONFIG_OCV

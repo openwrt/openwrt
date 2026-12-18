@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	return 0;
  }
  
-@@ -6368,6 +6423,11 @@ int hostapd_build_beacon_data(struct hos
+@@ -6360,6 +6415,11 @@ int hostapd_build_beacon_data(struct hos
  	if (ret < 0)
  		return ret;
  
@@ -303,7 +303,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
  					 &proberesp_extra,
  					 &assocresp_extra);
-@@ -6854,9 +6914,137 @@ static void hostapd_switch_refused(struc
+@@ -6846,9 +6906,137 @@ static void hostapd_switch_refused(struc
  }
  
  
@@ -443,7 +443,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	int ret;
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
-@@ -6864,9 +7052,12 @@ int hostapd_switch_channel(struct hostap
+@@ -6856,9 +7044,12 @@ int hostapd_switch_channel(struct hostap
  		return -1;
  	}
  
@@ -457,7 +457,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	ret = hostapd_drv_switch_channel(hapd, settings);
  	free_beacon_data(&settings->beacon_csa);
-@@ -6876,6 +7067,7 @@ int hostapd_switch_channel(struct hostap
+@@ -6868,6 +7059,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -465,7 +465,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		hostapd_switch_refused(hapd, "channel switch", ret);
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
-@@ -6883,10 +7075,49 @@ int hostapd_switch_channel(struct hostap
+@@ -6875,10 +7067,49 @@ int hostapd_switch_channel(struct hostap
  	}
  
  	hapd->csa_in_progress = 1;
@@ -515,7 +515,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_force_channel_switch(struct hostapd_iface *iface,
  				 struct csa_settings *settings)
  {
-@@ -7075,10 +7306,23 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7067,10 +7298,23 @@ int hostapd_cca_start(struct hostapd_ifa
  	iface->cca_by_ctrl = by_ctrl;
  	hostapd_bss_color_disabled_save(iface);
  	iface->cca_retry_before = iface->bss_color_change_retry;
@@ -539,7 +539,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct cca_settings settings;
  		int ret;
  
-@@ -7087,7 +7331,10 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7079,7 +7323,10 @@ int hostapd_cca_start(struct hostapd_ifa
  		bss->cca_color = color;
  		bss->cca_count = 10;
  
@@ -551,7 +551,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			hostapd_cleanup_cca_params(bss);
  			continue;
  		}
-@@ -7099,6 +7346,7 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -7091,6 +7338,7 @@ int hostapd_cca_start(struct hostapd_ifa
  		} else {
  			started++;
  		}
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (ret == -EOPNOTSUPP)
  			unsupported = true;
  
-@@ -7446,6 +7694,78 @@ void hostapd_switch_color(struct hostapd
+@@ -7438,6 +7686,78 @@ void hostapd_switch_color(struct hostapd
  			       hapd, NULL);
  }
  

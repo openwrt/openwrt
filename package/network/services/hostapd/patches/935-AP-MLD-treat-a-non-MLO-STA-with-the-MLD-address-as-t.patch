@@ -483,7 +483,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_printf(MSG_DEBUG, "%s: Removing STA " MACSTR " from kernel driver",
  		   hapd->conf->iface, MAC2STR(sta->addr));
  	if (hostapd_drv_sta_remove(hapd, sta->addr) &&
-@@ -2419,8 +2427,8 @@ void ap_sta_link_event(struct hostapd_da
+@@ -2433,8 +2441,8 @@ void ap_sta_link_event(struct hostapd_da
  }
  
  
@@ -494,7 +494,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct hostapd_data *tmp_hapd;
  
-@@ -2603,6 +2611,24 @@ bool ap_sta_is_mld(struct hostapd_data *
+@@ -2617,6 +2625,24 @@ bool ap_sta_is_mld(struct hostapd_data *
  #else /* CONFIG_IEEE80211BE */
  	return false;
  #endif /* CONFIG_IEEE80211BE */

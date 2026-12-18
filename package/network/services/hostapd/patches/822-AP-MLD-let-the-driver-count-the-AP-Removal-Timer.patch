@@ -585,7 +585,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  
  	os_free(hapd->probereq_cb);
-@@ -5762,6 +6105,29 @@ void hostapd_chan_switch_config(struct h
+@@ -5754,6 +6097,29 @@ void hostapd_chan_switch_config(struct h
  }
  
  
@@ -615,7 +615,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  int hostapd_switch_channel(struct hostapd_data *hapd,
  			   struct csa_settings *settings)
  {
-@@ -5784,6 +6150,7 @@ int hostapd_switch_channel(struct hostap
+@@ -5776,6 +6142,7 @@ int hostapd_switch_channel(struct hostap
  #endif /* CONFIG_IEEE80211AX */
  
  	if (ret) {
@@ -623,7 +623,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		/* if we failed, clean cs parameters */
  		hostapd_cleanup_cs_params(hapd);
  		return ret;
-@@ -6000,10 +6367,12 @@ int hostapd_cca_start(struct hostapd_ifa
+@@ -5992,10 +6359,12 @@ int hostapd_cca_start(struct hostapd_ifa
  		}
  
  		ret = hostapd_drv_switch_color(bss, &settings);

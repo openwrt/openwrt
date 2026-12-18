@@ -435,7 +435,7 @@ probe/assoc/auth requests via object subscribe.
  		ap_free_sta(hapd, sta);
  		break;
  	}
-@@ -1877,6 +1881,26 @@ bool ap_sta_set_authorized_flag(struct h
+@@ -1891,6 +1895,26 @@ bool ap_sta_set_authorized_flag(struct h
  }
  
  
@@ -462,7 +462,7 @@ probe/assoc/auth requests via object subscribe.
  void ap_sta_set_authorized_event(struct hostapd_data *hapd,
  				 struct sta_info *sta, int authorized)
  {
-@@ -1904,17 +1928,20 @@ void ap_sta_set_authorized_event(struct
+@@ -1918,17 +1942,20 @@ void ap_sta_set_authorized_event(struct
  		os_snprintf(buf, sizeof(buf), MACSTR, MAC2STR(sta->addr));
  
  	if (authorized) {
@@ -483,7 +483,7 @@ probe/assoc/auth requests via object subscribe.
  
  #ifdef CONFIG_P2P
  		if (wpa_auth_get_ip_addr(sta->wpa_sm, ip_addr_buf) == 0) {
-@@ -1926,6 +1953,12 @@ void ap_sta_set_authorized_event(struct
+@@ -1940,6 +1967,12 @@ void ap_sta_set_authorized_event(struct
  		}
  #endif /* CONFIG_P2P */
  
@@ -496,7 +496,7 @@ probe/assoc/auth requests via object subscribe.
  		keyid = ap_sta_wpa_get_keyid(hapd, sta);
  		if (keyid) {
  			os_snprintf(keyid_buf, sizeof(keyid_buf),
-@@ -1950,17 +1983,19 @@ void ap_sta_set_authorized_event(struct
+@@ -1964,17 +1997,19 @@ void ap_sta_set_authorized_event(struct
  				    " vlanid=%u", sta->vlan_id);
  #endif /* CONFIG_NO_VLAN */
  

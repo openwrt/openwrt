@@ -98,7 +98,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				  hapd->iface->num_hw_features);
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -5007,17 +5007,13 @@ hostapd_switch_channel_fallback(struct h
+@@ -4999,17 +4999,13 @@ hostapd_switch_channel_fallback(struct h
  		bw = CONF_OPER_CHWIDTH_USE_HT;
  		break;
  	case 80:
@@ -118,7 +118,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		break;
  	case 320:
  		bw = CONF_OPER_CHWIDTH_320MHZ;
-@@ -5043,6 +5039,7 @@ hostapd_switch_channel_fallback(struct h
+@@ -5035,6 +5031,7 @@ hostapd_switch_channel_fallback(struct h
  	hostapd_set_oper_centr_freq_seg0_idx(iface->conf, seg0_idx);
  	hostapd_set_oper_centr_freq_seg1_idx(iface->conf, seg1_idx);
  	hostapd_set_oper_chwidth(iface->conf, bw);
