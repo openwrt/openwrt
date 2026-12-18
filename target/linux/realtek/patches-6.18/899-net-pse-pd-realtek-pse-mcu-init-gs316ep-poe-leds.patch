@@ -1,0 +1,175 @@
+From aa7cf127eb7b8c11dce7c6917a1f5d6f7a3df5f3 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Fri, 18 Dec 2026 10:53:35 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: handle PoE LEDs through
+ the MCU dialect
+
+Gen1 exposes a shared LED configuration. Gate both commands on the
+dialect and a known board profile. Only restore a matching reset state,
+verify the result and leave PoE available if the display setup fails.
+On Gen2 these opcodes refer to power and port status instead.
+
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c | 106 ++++++++++++++++++++++++++
+ 1 file changed, 106 insertions(+)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -41,6 +41,7 @@
+ #include <linux/property.h>
+ #include <linux/pse-pd/pse.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/stddef.h>
+ #include <linux/sysfs.h>
+ #include <linux/unaligned.h>
+ 
+@@ -88,6 +89,8 @@ enum rtpse_mcu_cmd {
+ 	RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE,
+ 	RTPSE_MCU_CMD_GET_POWER_STATUS,
+ 	RTPSE_MCU_CMD_SET_GLOBAL_BUDGET,
++	RTPSE_MCU_CMD_GET_LEDS,
++	RTPSE_MCU_CMD_SET_LEDS,
+ 
+ 	RTPSE_MCU_CMD_PORT_ENABLE,
+ 	RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE,
+@@ -235,16 +238,64 @@ static const struct rtpse_mcu_chip_info
+ 	.pw_set_lsb_mW = 200,
+ };
+ 
++/* Gen1 port LED configuration (SET 0x41 / GET 0x42). */
++struct rtpse_mcu_led_config {
++	u8 enable;
++	u8 interface;
++	u8 shift_order;
++	u8 port_led_count;
++	u8 off;
++	u8 requesting;
++	u8 error;
++	u8 on;
++	u8 blink_override;
++};
++
++static_assert(sizeof(struct rtpse_mcu_led_config) ==
++	      sizeof_field(struct rtpse_mcu_msg, payload));
++
++struct rtpse_mcu_led_profile {
++	struct rtpse_mcu_led_config reset;
++	struct rtpse_mcu_led_config active;
++};
++
++static const struct rtpse_mcu_led_profile gs316ep_leds = {
++	.reset = {
++		.enable = 0,
++		.interface = 0, /* SPI */
++		.shift_order = 0, /* LSB first */
++		.port_led_count = 2,
++		.off = 0,
++		.requesting = 2,
++		.error = 2,
++		.on = 1,
++		.blink_override = 0,
++	},
++	.active = {
++		.enable = 1,
++		.interface = 0, /* SPI */
++		.shift_order = 0, /* LSB first */
++		.port_led_count = 2,
++		.off = 3,
++		.requesting = 2,
++		.error = 2,
++		.on = 1,
++		.blink_override = 0,
++	},
++};
++
+ /* Some Gen1 MCUs report 0xe1ff instead of identifying the manager.
+  * Only a verified board can disambiguate this response.
+  */
+ struct rtpse_mcu_board {
+ 	const struct rtpse_mcu_chip_info *chip;
++	const struct rtpse_mcu_led_profile *leds;
+ 	u8 wired_ports;
+ };
+ 
+ static const struct rtpse_mcu_board gs316ep_board = {
+ 	.chip = &bcm59011_30w_info,
++	.leds = &gs316ep_leds,
+ 	.wired_ports = 15, /* Port 16 is SFP. */
+ };
+ 
+@@ -369,6 +420,52 @@ static int rtpse_mcu_port_cmd(struct rtp
+ 
+ /* Global operations */
+ 
++/* The dialect defines the commands. The board selects the display
++ * wiring. Never replace an unrecognized or already active profile.
++ */
++static int rtpse_mcu_init_leds(struct rtpse_mcu_ctrl *pse,
++			       const struct rtpse_mcu_led_profile *profile)
++{
++	const struct rtpse_mcu_opcode *get, *set;
++	struct rtpse_mcu_msg req, resp;
++	int ret;
++
++	get = &pse->dialect->opcode[RTPSE_MCU_CMD_GET_LEDS];
++	set = &pse->dialect->opcode[RTPSE_MCU_CMD_SET_LEDS];
++	if (!profile || !get->valid || !set->valid)
++		return 0;
++
++	rtpse_mcu_msg_init(&req, get->op);
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++
++	if (!memcmp(resp.payload, &profile->active, sizeof(resp.payload)))
++		return 0;
++	if (memcmp(resp.payload, &profile->reset, sizeof(resp.payload)))
++		return -EOPNOTSUPP;
++
++	/* Leave the optional blink override at 0xff on writes. */
++	rtpse_mcu_msg_init(&req, set->op);
++	memcpy(req.payload, &profile->active,
++	       offsetof(struct rtpse_mcu_led_config, blink_override));
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++	if (resp.payload[0])
++		return -EIO;
++
++	rtpse_mcu_msg_init(&req, get->op);
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++	if (memcmp(resp.payload, &profile->active, sizeof(resp.payload)))
++		return -EIO;
++
++	dev_info(pse->dev, "PoE LED profile applied and verified\n");
++	return 0;
++}
++
+ static int rtpse_mcu_get_info(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_info *info)
+ {
+ 	struct rtpse_mcu_msg req, resp;
+@@ -1248,6 +1345,13 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		goto err_restore_budget;
+ 
++	/* Failure to configure the indicators must not interrupt power. */
++	if (info.board) {
++		ret = rtpse_mcu_init_leds(pse, info.board->leds);
++		if (ret)
++			dev_warn(pse->dev, "PoE LED profile setup failed: %d\n", ret);
++	}
++
+ 	return 0;
+ 
+ err_restore_budget:
+@@ -1360,6 +1464,8 @@ static const struct rtpse_mcu_dialect rt
+ 		[RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE] = RTPSE_MCU_OP(0x17),
+ 		[RTPSE_MCU_CMD_GET_POWER_STATUS]	= RTPSE_MCU_OP(0x23),
+ 		[RTPSE_MCU_CMD_SET_GLOBAL_BUDGET]	= RTPSE_MCU_OP(0x18),
++		[RTPSE_MCU_CMD_GET_LEDS]		= RTPSE_MCU_OP(0x42),
++		[RTPSE_MCU_CMD_SET_LEDS]		= RTPSE_MCU_OP(0x41),
+ 
+ 		[RTPSE_MCU_CMD_PORT_ENABLE]		= RTPSE_MCU_OP(0x00),
+ 		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE] = RTPSE_MCU_OP(0x15),
