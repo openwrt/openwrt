@@ -152,6 +152,29 @@ define Device/iomega_nas100d
 endef
 TARGET_DEVICES += iomega_nas100d
 
+define Device/ligowave_lgo2agn
+	DEVICE_VENDOR := LigoWave
+	DEVICE_MODEL := LGO2AGN
+	DEVICE_ALT0_VENDOR := Titan Wireless
+	DEVICE_ALT0_MODEL := TW-266-2
+	DEVICE_ALT1_VENDOR := Lanready
+	DEVICE_ALT1_MODEL := FN522P
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-input-gpio-keys wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-ligowave-lgo2agn
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15872k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50040000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += ligowave_lgo2agn
+
 define Device/linksys_nslu2
 	DEVICE_VENDOR := Linksys
 	DEVICE_MODEL := NSLU2
