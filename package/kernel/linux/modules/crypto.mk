@@ -577,6 +577,33 @@ endef
 
 $(eval $(call KernelPackage,crypto-hw-eip93))
 
+define KernelPackage/crypto-hw-qce
+  TITLE:=Qualcomm crypto engine (QCE) module
+  DEPENDS:=@TARGET_ipq40xx \
+	+kmod-crypto-manager \
+	+kmod-crypto-authenc \
+	+kmod-crypto-cbc \
+	+kmod-crypto-des \
+	+kmod-crypto-ecb \
+	+kmod-crypto-sha1 \
+	+kmod-crypto-sha256 \
+	+kmod-crypto-xts
+  KCONFIG:= \
+	CONFIG_CRYPTO_HW=y \
+	CONFIG_CRYPTO_DEV_QCE \
+	CONFIG_CRYPTO_DEV_QCE_ENABLE_ALL=y \
+	CONFIG_CRYPTO_DEV_QCE_SW_MAX_LEN=512
+  FILES:=$(LINUX_DIR)/drivers/crypto/qce/qcrypto.ko
+  AUTOLOAD:=$(call AutoLoad,09,qcrypto)
+  $(call AddDepends/crypto)
+endef
+
+define KernelPackage/crypto-hw-qce/description
+Kernel module for the Qualcomm crypto engine found in IPQ40xx SoCs.
+endef
+
+$(eval $(call KernelPackage,crypto-hw-qce))
+
 define KernelPackage/crypto-kpp
   TITLE:=Key-agreement Protocol Primitives
   KCONFIG:=CONFIG_CRYPTO_KPP
