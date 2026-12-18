@@ -1,0 +1,86 @@
+From 35ecd04bc97e15cdad049cfcdee43418e68fd280 Mon Sep 17 00:00:00 2001
+From: Vlad Banea <montrealtango@gmail.com>
+Date: Thu, 12 Nov 2026 21:31:58 -0500
+Subject: [PATCH] riscv: dts: spacemit: k1: Assign PCIe port its own DMA
+ window
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+On K1 SoC, a PCIe master only sees DDR: bus addresses 0-2 GB map to CPU
+0-2 GB and bus 2-16 GB to CPU 4-18 GB. A root port does not forward
+upstream an inbound access that falls inside its own memory window, so
+dma-ranges must skip each port's own outbound window; the other ports'
+windows reach memory.
+
+The shared pcie-bus skips all three windows, bus 0x8000_0000-0xb7ff_ffff,
+which leaves CPU addresses 0x1_0000_0000-0x1_37ff_ffff unreachable from
+every port. Give each port its own bus that skips only its own window.
+On boards with more than 2 GB of RAM, each port can then reach another
+512-640 MB without SWIOTLB bouncing.
+
+Signed-off-by: Vlad Banea <montrealtango@gmail.com>
+Reviewed-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Reviewed-by: Yixun Lan <dlan@kernel.org>
+Tested-by: Frédéric Mahé <frederic.mahe@cirad.fr>
+Link: https://patch.msgid.link/20261113023158.2872492-1-montrealtango@gmail.com
+Signed-off-by: Yixun Lan <dlan@kernel.org>
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -1150,13 +1150,14 @@
+ 			};
+ 		};
+ 
+-		pcie-bus {
++		pcie0-bus {
+ 			compatible = "simple-bus";
+ 			ranges;
+ 			#address-cells = <2>;
+ 			#size-cells = <2>;
++			/* skips pcie0's own window, bus 0x8000_0000-0x8fff_ffff */
+ 			dma-ranges = <0x0 0x00000000 0x0 0x00000000 0x0 0x80000000>,
+-				     <0x0 0xb8000000 0x1 0x38000000 0x3 0x48000000>;
++				     <0x0 0x90000000 0x1 0x10000000 0x3 0x70000000>;
+ 
+ 			pcie0: pcie@ca000000 {
+ 				device_type = "pci";
+@@ -1201,6 +1202,17 @@
+ 					ranges;
+ 				};
+ 			};
++		};
++
++		pcie1-bus {
++			compatible = "simple-bus";
++			ranges;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			/* skips pcie1's own window, bus 0x9000_0000-0x9fff_ffff */
++			dma-ranges = <0x0 0x00000000 0x0 0x00000000 0x0 0x80000000>,
++				     <0x0 0x80000000 0x1 0x00000000 0x0 0x10000000>,
++				     <0x0 0xa0000000 0x1 0x20000000 0x3 0x60000000>;
+ 
+ 			pcie1: pcie@ca400000 {
+ 				device_type = "pci";
+@@ -1245,6 +1257,17 @@
+ 					ranges;
+ 				};
+ 			};
++		};
++
++		pcie2-bus {
++			compatible = "simple-bus";
++			ranges;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			/* skips pcie2's own window, bus 0xa000_0000-0xb7ff_ffff */
++			dma-ranges = <0x0 0x00000000 0x0 0x00000000 0x0 0x80000000>,
++				     <0x0 0x80000000 0x1 0x00000000 0x0 0x20000000>,
++				     <0x0 0xb8000000 0x1 0x38000000 0x3 0x48000000>;
+ 
+ 			pcie2: pcie@ca800000 {
+ 				device_type = "pci";
