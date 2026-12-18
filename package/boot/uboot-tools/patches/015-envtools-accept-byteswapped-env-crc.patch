@@ -1,0 +1,115 @@
+--- a/tools/env/fw_env.c
++++ b/tools/env/fw_env.c
+@@ -116,6 +116,7 @@ struct environment {
+ 	char *data;
+ 	enum flag_scheme flag_scheme;
+ 	int dirty;
++	int crc_swapped; /* stored CRC is byteswapped */
+ };
+ 
+ static struct environment environment = {
+@@ -508,6 +509,30 @@ int fw_printenv(int argc, char *argv[],
+ 	return rc;
+ }
+ 
++/*
++ * Some boards store the CRC in the env partition header byteswapped
++ * relative to the expected byte order. Accept both orders so images
++ * read correctly, and report which one matched so writes keep
++ * the same order.
++ *
++ * Current solution assumes that the only other env user is the bootloader
++ * so crc-byteorder taken from the most recent env (in case of redundancy).
++ * The logic would fail if some crc-byteorder-unaware tool will try to
++ * update env.
++ */
++static int env_crc_matches(uint32_t calc, uint32_t stored, int *swapped)
++{
++	if (calc == stored) {
++		*swapped = 0;
++		return 1;
++	}
++	if (calc == __swab32(stored)) {
++		*swapped = 1;
++		return 1;
++	}
++	return 0;
++}
++
+ int fw_env_flush(struct env_opts *opts)
+ {
+ 	if (!opts)
+@@ -517,9 +542,11 @@ int fw_env_flush(struct env_opts *opts)
+ 		return 0;
+ 
+ 	/*
+-	 * Update CRC
++	 * Update CRC, keeping the byte order the environment image uses
+ 	 */
+ 	*environment.crc = crc32(0, (uint8_t *) environment.data, ENV_SIZE);
++	if (environment.crc_swapped)
++		*environment.crc = __swab32(*environment.crc);
+ 
+ 	/* write environment back to flash */
+ 	if (flash_io(O_RDWR, environment.image, CUR_ENVSIZE)) {
+@@ -1402,10 +1429,12 @@ static int flash_io(int mode, void *buf,
+ int fw_env_open(struct env_opts *opts)
+ {
+ 	int crc0, crc0_ok;
++	int crc0_swapped = 0;
+ 	unsigned char flag0;
+ 	void *buf0 = NULL;
+ 
+ 	int crc1, crc1_ok;
++	int crc1_swapped = 0;
+ 	unsigned char flag1;
+ 	void *buf1 = NULL;
+ 
+@@ -1436,7 +1465,7 @@ int fw_env_open(struct env_opts *opts)
+ 		struct env_image_single *single = buf0;
+ 
+ 		crc0 = crc32(0, (uint8_t *)single->data, ENV_SIZE);
+-		crc0_ok = (crc0 == single->crc);
++		crc0_ok = env_crc_matches(crc0, single->crc, &crc0_swapped);
+ 		if (!crc0_ok) {
+ 			fprintf(stderr,
+ 				"Warning: Bad CRC, using default environment\n");
+@@ -1449,12 +1478,13 @@ int fw_env_open(struct env_opts *opts)
+ 		environment.crc = &single->crc;
+ 		environment.flags = NULL;
+ 		environment.data = single->data;
++		environment.crc_swapped = crc0_swapped;
+ 	} else {
+ 		struct env_image_redundant *redundant0 = buf0;
+ 		struct env_image_redundant *redundant1;
+ 
+ 		crc0 = crc32(0, (uint8_t *)redundant0->data, ENV_SIZE);
+-		crc0_ok = (crc0 == redundant0->crc);
++		crc0_ok = env_crc_matches(crc0, redundant0->crc, &crc0_swapped);
+ 
+ 		flag0 = redundant0->flags;
+ 
+@@ -1499,7 +1529,7 @@ int fw_env_open(struct env_opts *opts)
+ 
+ 		crc1 = crc32(0, (uint8_t *)redundant1->data, ENV_SIZE);
+ 
+-		crc1_ok = (crc1 == redundant1->crc);
++		crc1_ok = env_crc_matches(crc1, redundant1->crc, &crc1_swapped);
+ 		flag1 = redundant1->flags;
+ 
+ 		if (memcmp(redundant0->data, redundant1->data, ENV_SIZE) ||
+@@ -1562,12 +1592,14 @@ int fw_env_open(struct env_opts *opts)
+ 			environment.crc = &redundant1->crc;
+ 			environment.flags = &redundant1->flags;
+ 			environment.data = redundant1->data;
++			environment.crc_swapped = crc1_swapped;
+ 			free(buf0);
+ 		} else {
+ 			environment.image = buf0;
+ 			environment.crc = &redundant0->crc;
+ 			environment.flags = &redundant0->flags;
+ 			environment.data = redundant0->data;
++			environment.crc_swapped = crc0_swapped;
+ 			free(buf1);
+ 		}
+ #ifdef DEBUG
