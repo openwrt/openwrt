@@ -1,0 +1,64 @@
+From ae5d737d20db83bb5601235bae44df3877879435 Mon Sep 17 00:00:00 2001
+From: Marek Figielski <marek@vanilla.pl>
+Date: Fri, 18 Dec 2026 21:15:08 +0100
+Subject: [PATCH] net: usb: qmi_wwan: add ASKEY WWHC050 with Qualcomm ID
+
+Add the ASKEY WWHC050 (Qualcomm MDM9635) LTE module as built into the
+ASUS 4G-AC53U router. This variant enumerates with the generic Qualcomm
+0x9026 product ID instead of the ASKEY 1690:7588 ID that is already
+supported, using this composition:
+
+DIAG + ADB + MODEM + MODEM + RMNET
+
+The RMNET interface needs DTR set. Without it the data call connects
+and ARP and DHCP towards the module work, but no traffic is forwarded
+to or from the network.
+
+The existing QMI_FIXED_INTF(0x05c6, 0x9026, 3) entry belongs to another
+composition using this product ID. It does not match this module, where
+interface 3 is a CDC data interface.
+
+T:  Bus=01 Lev=01 Prnt=01 Port=00 Cnt=01 Dev#=  2 Spd=480  MxCh= 0
+D:  Ver= 2.10 Cls=00(>ifc ) Sub=00 Prot=00 MxPS=64 #Cfgs=  1
+P:  Vendor=05c6 ProdID=9026 Rev=ff.ff
+S:  Manufacturer=Android
+S:  Product=Android
+S:  SerialNumber=xxxxxxxxxxxx
+C:* #Ifs= 7 Cfg#= 1 Atr=80 MxPwr=500mA
+A:  FirstIf#= 2 IfCount= 2 Cls=02(comm.) Sub=02 Prot=01
+A:  FirstIf#= 4 IfCount= 2 Cls=02(comm.) Sub=02 Prot=01
+I:* If#= 0 Alt= 0 #EPs= 2 Cls=ff(vend.) Sub=ff Prot=ff Driver=(none)
+E:  Ad=81(I) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+E:  Ad=01(O) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+I:* If#= 1 Alt= 0 #EPs= 2 Cls=ff(vend.) Sub=42 Prot=01 Driver=(none)
+E:  Ad=02(O) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+E:  Ad=82(I) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+I:* If#= 2 Alt= 0 #EPs= 1 Cls=02(comm.) Sub=02 Prot=01 Driver=cdc_acm
+E:  Ad=84(I) Atr=03(Int.) MxPS=  10 Ivl=32ms
+I:* If#= 3 Alt= 0 #EPs= 2 Cls=0a(data ) Sub=00 Prot=00 Driver=cdc_acm
+E:  Ad=83(I) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+E:  Ad=03(O) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+I:* If#= 4 Alt= 0 #EPs= 1 Cls=02(comm.) Sub=02 Prot=01 Driver=cdc_acm
+E:  Ad=86(I) Atr=03(Int.) MxPS=  10 Ivl=32ms
+I:* If#= 5 Alt= 0 #EPs= 2 Cls=0a(data ) Sub=00 Prot=00 Driver=cdc_acm
+E:  Ad=85(I) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+E:  Ad=04(O) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+I:* If#= 6 Alt= 0 #EPs= 3 Cls=ff(vend.) Sub=ff Prot=ff Driver=qmi_wwan
+E:  Ad=88(I) Atr=03(Int.) MxPS=   8 Ivl=32ms
+E:  Ad=87(I) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+E:  Ad=05(O) Atr=02(Bulk) MxPS= 512 Ivl=0ms
+
+Link: https://lore.kernel.org/netdev/20261218234326.2473304-1-marek@vanilla.pl/
+Signed-off-by: Marek Figielski <marek@vanilla.pl>
+---
+
+--- a/drivers/net/usb/qmi_wwan.c
++++ b/drivers/net/usb/qmi_wwan.c
+@@ -1125,6 +1125,7 @@ static const struct usb_device_id produc
+ 	{QMI_FIXED_INTF(0x05c6, 0x9022, 2)},
+ 	{QMI_QUIRK_SET_DTR(0x05c6, 0x9025, 4)},	/* Alcatel-sbell ASB TL131 TDD LTE (China Mobile) */
+ 	{QMI_FIXED_INTF(0x05c6, 0x9026, 3)},
++	{QMI_QUIRK_SET_DTR(0x05c6, 0x9026, 6)},	/* ASKEY WWHC050 (Qualcomm ID) */
+ 	{QMI_FIXED_INTF(0x05c6, 0x902e, 5)},
+ 	{QMI_FIXED_INTF(0x05c6, 0x9031, 5)},
+ 	{QMI_FIXED_INTF(0x05c6, 0x9032, 4)},
