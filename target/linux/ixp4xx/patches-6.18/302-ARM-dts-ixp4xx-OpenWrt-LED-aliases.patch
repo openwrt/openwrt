@@ -12,11 +12,12 @@ Signed-off-by: Linus Walleij <linus.walleij@linaro.org>
  .../boot/dts/intel/ixp/intel-ixp42x-freecom-fsg-3.dts  | 10 +++++++---
  .../dts/intel/ixp/intel-ixp42x-gateworks-gw2348.dts    |  6 +++++-
  .../boot/dts/intel/ixp/intel-ixp42x-iomega-nas100d.dts |  9 ++++++---
+ .../dts/intel/ixp/intel-ixp42x-ligowave-lgo2agn.dts   |  6 +++++-
  .../boot/dts/intel/ixp/intel-ixp42x-linksys-nslu2.dts  |  9 ++++++---
  .../dts/intel/ixp/intel-ixp42x-netgear-wg302v1.dts     |  3 +++
  .../dts/intel/ixp/intel-ixp42x-usrobotics-usr8200.dts  |  5 ++++-
  .../dts/intel/ixp/intel-ixp43x-gateworks-gw2358.dts    |  6 +++++-
- 8 files changed, 42 insertions(+), 15 deletions(-)
+ 9 files changed, 47 insertions(+), 16 deletions(-)
 
 --- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-dlink-dsm-g600.dts
 +++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-dlink-dsm-g600.dts
@@ -146,6 +147,28 @@ Signed-off-by: Linus Walleij <linus.walleij@linaro.org>
  		};
  	};
  
+--- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-ligowave-lgo2agn.dts
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-ligowave-lgo2agn.dts
+@@ -30,6 +30,10 @@
+ 	};
+ 
+ 	aliases {
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
+ 		serial0 = &uart0;
+ 	};
+ 
+@@ -46,7 +50,7 @@
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
+-		led-status {
++		led_status: led-status {
+ 			/* D14 */
+ 			function = LED_FUNCTION_STATUS;
+ 			color = <LED_COLOR_ID_GREEN>;
 --- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-linksys-nslu2.dts
 +++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-linksys-nslu2.dts
 @@ -26,18 +26,21 @@
