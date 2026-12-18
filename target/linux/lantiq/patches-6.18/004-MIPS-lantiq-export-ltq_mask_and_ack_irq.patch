@@ -1,0 +1,25 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: MIPS: lantiq: export ltq_mask_and_ack_irq()
+
+The out-of-tree ltq-adsl-mei and ltq-vmmc drivers construct an
+irq_data by hand and call the ICU mask-and-ack internal directly.
+Export it for them until they grow proper interrupt handling.
+
+--- a/arch/mips/lantiq/irq.c
++++ b/arch/mips/lantiq/irq.c
+@@ -13,6 +13,7 @@
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_irq.h>
++#include <linux/module.h>
+ 
+ #include <asm/bootinfo.h>
+ #include <asm/irq_cpu.h>
+@@ -93,6 +94,7 @@ void ltq_disable_irq(struct irq_data *d)
+ 	}
+ 	raw_spin_unlock_irqrestore(&ltq_icu_lock, flags);
+ }
++EXPORT_SYMBOL(ltq_mask_and_ack_irq);
+ 
+ void ltq_mask_and_ack_irq(struct irq_data *d)
+ {
