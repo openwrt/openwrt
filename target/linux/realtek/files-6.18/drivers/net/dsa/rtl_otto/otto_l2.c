@@ -94,7 +94,7 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 }
 
 /* Unknown unicast is flooded to front ports only. See
- * otto_dsa_83xx_mc_pmasks_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
+ * otto_l2_83xx_flood_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
  *
  * A standalone port has CPU-port FDB rows for its own addresses. It drops its
  * lookup misses, or traps them to the CPU in promiscuous mode. A bridged port
@@ -237,6 +237,22 @@ bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2
 	u64 entry = otto_l2_read(priv, idx, e);
 
 	return e->valid && otto_l2_seed_match(entry, seed);
+}
+
+void otto_l2_83xx_flood_setup(struct otto_dsa_priv *priv)
+{
+	/* RTL8380 and RTL8390 use an index into the portmask table to set the
+	 * unknown multicast, broadcast and unknown unicast portmasks, which the
+	 * flood flags of the bridge ports change. ALL_PORTS for broadcast and
+	 * UNKN_MC include the CPU port. FRONT_PORTS does not, so that unknown
+	 * unicast is not sent to the CPU.
+	 * On RTL93XX, the portmasks are directly set in the profile and in
+	 * L2_UNKN_UC_FLD_PMSK, see e.g. otto_vlan_930x_profile_setup()
+	 */
+	priv->r->l2_write_mcast_pmask(MC_PMASK_ALL_PORTS_IDX, ~0);
+	priv->r->l2_write_mcast_pmask(MC_PMASK_UNKN_MC_IDX, ~0);
+	priv->r->l2_write_mcast_pmask(MC_PMASK_FRONT_PORTS_IDX,
+				      GENMASK_ULL(priv->r->cpu_port - 1, 0));
 }
 
 static void otto_l2_flood_set(struct otto_dsa_priv *priv, int idx, int port, bool enable)

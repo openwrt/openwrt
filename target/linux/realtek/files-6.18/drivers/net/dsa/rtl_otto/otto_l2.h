@@ -87,6 +87,7 @@ int otto_l2_find(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
 int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
 bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2_entry *e);
 bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx);
+void otto_l2_83xx_flood_setup(struct otto_dsa_priv *priv);
 void otto_l2_enable_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
