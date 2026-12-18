@@ -2326,19 +2326,38 @@ static bool ppe_aqm_tick(struct qca_ppe_priv *priv, u64 now)
 	return busy;
 }
 
+/* Wait out a tick. The thread is asleep, not blocked on anything, so it sleeps
+ * in TASK_IDLE: usleep_range() and msleep() sleep in TASK_UNINTERRUPTIBLE, which
+ * counts as one task on the load average for as long as any queue is watched.
+ * A wakeup ends the sleep early, where usleep_range() and msleep() sleep on
+ * until the time is up, so kthread_stop() does not wait out a tick.
+ */
+static void ppe_aqm_sleep(u64 us, u64 slack_us)
+{
+	ktime_t t = us * NSEC_PER_USEC;
+
+	set_current_state(TASK_IDLE);
+	if (kthread_should_stop()) {
+		__set_current_state(TASK_RUNNING);
+		return;
+	}
+	schedule_hrtimeout_range(&t, slack_us * NSEC_PER_USEC, HRTIMER_MODE_REL);
+}
+
 static int ppe_aqm_thread(void *data)
 {
 	struct qca_ppe_priv *priv = data;
 	struct ppe_aqm *a = &priv->aqm;
 
 	while (!kthread_should_stop()) {
+		uint tick = READ_ONCE(ppe_aqm_tick_us);
 		bool busy = false;
 		u64 now;
 
 		/* The period is a module parameter nothing announces a change
 		 * of, so an idle wait looks again every second.
 		 */
-		if (!READ_ONCE(a->nqueues) || !READ_ONCE(ppe_aqm_tick_us)) {
+		if (!READ_ONCE(a->nqueues) || !tick) {
 			scoped_guard(mutex, &a->lock)
 				ppe_aqm_release(priv);
 			wait_event_interruptible_timeout(a->wait,
@@ -2356,10 +2375,10 @@ static int ppe_aqm_thread(void *data)
 		}
 
 		if (busy)
-			usleep_range(ppe_aqm_tick_us,
-				     ppe_aqm_tick_us + ppe_aqm_tick_us / 8);
+			ppe_aqm_sleep(tick, tick / 8);
 		else
-			msleep(PPE_AQM_IDLE_MS);
+			ppe_aqm_sleep(PPE_AQM_IDLE_MS * USEC_PER_MSEC,
+				      PPE_AQM_IDLE_MS * USEC_PER_MSEC / 8);
 	}
 
 	guard(mutex)(&a->lock);
