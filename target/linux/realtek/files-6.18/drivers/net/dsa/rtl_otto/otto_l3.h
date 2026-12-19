@@ -138,6 +138,8 @@ struct otto_l3_config {
 	bool use_l3_tables;
 	/* Can keep packets on the CPU while rebuilding the FIB. */
 	bool fib_replay;
+	int (*fib_lookup)(struct otto_dsa_priv *priv, u8 families);
+	int (*fib_guard)(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable);
 	/* RTL83xx: a route holds the source MAC entry of the device it goes
 	 * out of, which its DMAC entry names on RTL839x, and the source MAC
 	 * entries are also the MACs whose frames are routed. A route whose
@@ -209,6 +211,9 @@ struct otto_l3_ctrl {
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
 	bool resync_wanted;
+	struct delayed_work guard_work;
+	u8 guard_want;		/* families to trap, under resource_lock */
+	u8 guard_dirty;		/* hardware state not yet confirmed */
 	struct work_struct fast_age_work;
 	struct work_struct port_work;	/* places the routes of ports again */
 	struct work_struct bridge_work;	/* follows the VIDs of bridges */
