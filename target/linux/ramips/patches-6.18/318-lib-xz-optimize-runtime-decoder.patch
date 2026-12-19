@@ -1,0 +1,22 @@
+From 43346db1db78874a1bcf6da0d414b04453736bfd Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Tue, 17 Nov 2026 23:46:18 +0000
+Subject: [PATCH] lib/xz: optimize the runtime LZMA2 decoder on ramips
+
+Build the hot decoder object at -O3 on ramips. The early decompressor
+includes the decoder source directly and uses its existing build flags.
+
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+---
+ lib/xz/Makefile | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/lib/xz/Makefile
++++ b/lib/xz/Makefile
+@@ -1,4 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++CFLAGS_xz_dec_lzma2.o += -O3
++
+ obj-$(CONFIG_XZ_DEC) += xz_dec.o
+ xz_dec-y := xz_dec_syms.o xz_dec_stream.o xz_dec_lzma2.o
+ xz_dec-$(CONFIG_XZ_DEC_BCJ) += xz_dec_bcj.o
