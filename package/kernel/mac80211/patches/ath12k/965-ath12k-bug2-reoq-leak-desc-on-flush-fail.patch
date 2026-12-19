@@ -1,0 +1,40 @@
+From 3a1f9c2d4e8b7a6c5d0e9f1a2b3c4d5e6f7a8b9c Mon Sep 17 00:00:00 2001
+From: Gendmyb Liang <gendmybfufu@gmail.com>
+Date: Fri, 11 Dec 2026 16:00:00 +0800
+Subject: wifi: ath12k: leak REO queue descriptor when its cache flush fails
+
+ath12k_dp_reo_cmd_free() freed the REO queue descriptor even when the
+HAL_REO_CMD_FLUSH_CACHE command had failed. REO may still hold the
+descriptor in its cache and write it back later, into whatever object
+reuses the memory (kmalloc-2048, shared with netlink sockets). Leak the
+descriptor instead and say so in the (ratelimited) warning.
+
+Ported from perceival/openwrt-flint3 PR#118 patch 342 (fb2338597a).
+
+Signed-off-by: Gendmyb Liang <gendmybfufu@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/dp_rx.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/dp_rx.c
+@@ -408,9 +408,16 @@
+ {
+ 	struct ath12k_dp_rx_tid_rxq *rx_tid = ctx;
+ 
+-	if (status != HAL_REO_CMD_SUCCESS)
+-		ath12k_warn(dp->ab, "failed to flush rx tid hw desc, tid %d status %d\n",
+-			    rx_tid->tid, status);
++	if (status != HAL_REO_CMD_SUCCESS) {
++		/* REO may still hold this descriptor in its cache and write
++		 * it back later. Freeing it would let that write land in
++		 * whatever object reuses the memory, so leak it instead.
++		 */
++		ath12k_warn(dp->ab,
++			    "failed to flush rx tid %d hw desc, status %d: leaking %u byte descriptor\n",
++			    rx_tid->tid, status, rx_tid->qbuf.size);
++		return;
++	}
+ 
+ 	ath12k_dp_rx_tid_cleanup(dp->ab, &rx_tid->qbuf);
+ }
