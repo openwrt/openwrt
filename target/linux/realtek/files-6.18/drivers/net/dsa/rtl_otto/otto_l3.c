@@ -177,6 +177,7 @@ struct otto_l3_fib_event_work {
 	};
 	unsigned int members;
 	unsigned long event;
+	bool ipv6;
 };
 
 struct otto_l3_walk_data {
@@ -340,10 +341,41 @@ static void otto_l3_mark_stale(struct otto_l3_ctrl *ctrl)
 	otto_l3_guard_set(ctrl, FIB_GUARD_BOTH);
 }
 
+/* Probe holds the work disabled through the first replay attempt, and a
+ * work that is disabled does not queue: the request is noted first, for probe
+ * to find once it has enabled the work.
+ */
+static void otto_l3_resync_request(struct otto_l3_ctrl *ctrl, unsigned long delay)
+{
+	WRITE_ONCE(ctrl->resync_wanted, true);
+	smp_mb(); /* pairs with the one after enable_delayed_work() in probe */
+	queue_delayed_work(system_long_wq, &ctrl->resync_work, delay);
+}
+
+static u8 otto_l3_guard_bit(u8 type)
+{
+	return type == ROUTE_TYPE_IP6UC ? FIB_GUARD_V6 : FIB_GUARD_V4;
+}
+
+/* A hole can send packets down a shorter prefix. Hold the affected
+ * family on the CPU until a complete replay proves the hole is gone.
+ */
 static void otto_l3_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
 {
-	if (ctrl->replaying)
-		ctrl->replay_failed |= type == ROUTE_TYPE_IP6UC ? FIB_GUARD_V6 : FIB_GUARD_V4;
+	u8 bit = otto_l3_guard_bit(type);
+
+	if (!ctrl->cfg->fib_guard || ctrl->prefix_rows_stale)
+		return;
+
+	if (ctrl->replaying) {
+		ctrl->replay_failed |= bit;
+		return;
+	}
+
+	if (!(ctrl->guard_want & bit))
+		otto_l3_guard_set(ctrl, ctrl->guard_want | bit);
+	if (!(ctrl->prefix_full & bit))
+		otto_l3_resync_request(ctrl, HZ);
 }
 
 /* The port isolation mask of an RTL838x or RTL839x applies to frames routed in
@@ -1985,8 +2017,10 @@ static int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 		int v4_rows = otto_l3_prefix_rows(ctrl, ROUTE_TYPE_IP4UC, 0);
 
 		if (otto_l3_v6_row(ctrl, rows) < FIRST_PREFIX_ROW + v4_rows) {
-			dev_err(ctrl->dev, "prefix route table full, %d IPv4 and %d IPv6 routes\n",
-				v4_rows, rows);
+			if (ctrl->cfg->fib_guard)
+				ctrl->prefix_full |= FIB_GUARD_V6;
+			dev_err_ratelimited(ctrl->dev, "prefix table full: %d IPv4, %d IPv6\n",
+					    v4_rows, rows);
 			return -1;
 		}
 
@@ -2021,8 +2055,10 @@ static int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 
 	if (last >= ctrl->cfg->prefix_rows ||
 	    (v6_rows && otto_l3_v6_row(ctrl, v6_rows - 1) <= last)) {
-		dev_err(ctrl->dev, "prefix route table full, %d IPv4 and %d IPv6 routes\n",
-			rows, v6_rows);
+		if (ctrl->cfg->fib_guard)
+			ctrl->prefix_full |= FIB_GUARD_V4;
+		dev_err_ratelimited(ctrl->dev, "prefix table full: %d IPv4, %d IPv6\n",
+				    rows, v6_rows);
 		return -1;
 	}
 
@@ -2297,8 +2333,8 @@ static int otto_l3_route_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 	}
 	if (r->row < 0) {
 		otto_l3_fib_failed(ctrl, r->attr.type);
-		dev_err(ctrl->dev, "no row for prefix route %s\n",
-			otto_l3_route_dst(r, dst, sizeof(dst)));
+		dev_err_ratelimited(ctrl->dev, "no row for prefix route %s\n",
+				    otto_l3_route_dst(r, dst, sizeof(dst)));
 		return -ENOSPC;
 	}
 
@@ -2756,6 +2792,63 @@ static void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_
 		fib6_info_hw_flags_set(&init_net, r->f6i, false, false, true);
 }
 
+/* FIB acknowledgements may precede the ordered worker by an entire batch.
+ * Trap the affected family before returning from the notifier. Updating a
+ * PIE table would sleep here, so probe installs the two rules in advance.
+ */
+static void otto_l3_lookup_sync(struct otto_l3_ctrl *ctrl)
+{
+	u8 want = ctrl->lookup_blocked;
+	int err;
+
+	lockdep_assert_held(&ctrl->lookup_lock);
+	if (ctrl->fib_pending[0])
+		want |= FIB_GUARD_V4;
+	if (ctrl->fib_pending[1])
+		want |= FIB_GUARD_V6;
+	if (want == ctrl->lookup_active && !ctrl->lookup_dirty)
+		return;
+
+	err = ctrl->cfg->fib_lookup(ctrl->priv, want);
+	if (err)
+		err = ctrl->cfg->fib_lookup(ctrl->priv, want);
+	ctrl->lookup_dirty = !!err;
+	if (!err) {
+		ctrl->lookup_active = want;
+		return;
+	}
+
+	dev_err_ratelimited(ctrl->dev, "FIB hold mask %u failed: %d\n", want, err);
+	queue_delayed_work(ctrl->priv->wq, &ctrl->guard_work, HZ);
+}
+
+static void otto_l3_lookup_hold(struct otto_l3_ctrl *ctrl, bool ipv6)
+{
+	if (!ctrl->cfg->fib_lookup)
+		return;
+
+	guard(spinlock_irqsave)(&ctrl->lookup_lock);
+	ctrl->fib_pending[ipv6]++;
+	otto_l3_lookup_sync(ctrl);
+}
+
+/* A failed permanent guard must stay covered even after the last queued
+ * event. Only the worker holding resource_lock can mirror guard_dirty.
+ */
+static void otto_l3_lookup_finish(struct otto_l3_ctrl *ctrl,
+				  const struct otto_l3_fib_event_work *done)
+{
+	if (!ctrl->cfg->fib_lookup)
+		return;
+
+	lockdep_assert_held(&ctrl->resource_lock);
+	guard(spinlock_irqsave)(&ctrl->lookup_lock);
+	if (done)
+		ctrl->fib_pending[done->ipv6]--;
+	ctrl->lookup_blocked = ctrl->guard_dirty;
+	otto_l3_lookup_sync(ctrl);
+}
+
 /* A failed write may have reached the switch. Retry even if the desired
  * state changes back before the next attempt. Do not claim a trap until
  * the read-back has confirmed it.
@@ -2798,6 +2891,7 @@ static int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 			otto_l3_fib6_flags_report(ctrl, r);
 	}
 
+	otto_l3_lookup_finish(ctrl, NULL);
 	if (!ctrl->guard_dirty)
 		return 0;
 
@@ -2813,6 +2907,7 @@ static void otto_l3_guard_work_do(struct work_struct *work)
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
 	otto_l3_guard_set(ctrl, ctrl->guard_want);
+	otto_l3_lookup_finish(ctrl, NULL);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -4355,8 +4450,14 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	 * turns it into a forwarding one once the gateway resolves. The next
 	 * hop index stays zero until then, as on any entry that only traps.
 	 */
-	if (nh->fib_nh_gw4 || !route->is_host_route)
+	if (nh->fib_nh_gw4 || !route->is_host_route) {
 		otto_l3_route_trap_new(ctrl, route);
+		/* A failed PIE placement owns no row. Do not consume a
+		 * software route ID or resolve its gateway while full.
+		 */
+		if (ctrl->cfg->fib_guard && route->row < FIRST_PREFIX_ROW)
+			goto out_free_rt;
+	}
 
 	/* We need to resolve the mac address of the GW */
 	if (nh->fib_nh_gw4)
@@ -4670,17 +4771,6 @@ static bool otto_l3_route_has_srcs(struct otto_l3_route *r)
 	return !list_empty(&r->srcs) || r->srcs_incomplete;
 }
 
-/* Probe holds the work disabled through the first replay attempt, and a
- * work that is disabled does not queue: the request is noted first, for probe
- * to find once it has enabled the work.
- */
-static void otto_l3_resync_request(struct otto_l3_ctrl *ctrl)
-{
-	WRITE_ONCE(ctrl->resync_wanted, true);
-	smp_mb(); /* pairs with the one after enable_delayed_work() in probe */
-	queue_delayed_work(system_long_wq, &ctrl->resync_work, 0);
-}
-
 /* A source-specific route matches only the packets from its source, and the
  * hardware matches on the destination alone, so the destination traps for as
  * long as one of them remains. The trap row counts the members of each source
@@ -4735,7 +4825,7 @@ static int otto_l3_fib_add_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *r
 			dev_err(ctrl->dev, "%pI6c/%d from %pI6c/%d: no memory to track the source\n",
 				&rt->fib6_dst.addr, rt->fib6_dst.plen,
 				&rt->fib6_src.addr, rt->fib6_src.plen);
-			otto_l3_resync_request(ctrl);
+			otto_l3_resync_request(ctrl, 0);
 			return -ENOMEM;
 		}
 		s->addr = rt->fib6_src.addr;
@@ -5221,6 +5311,31 @@ static void otto_l3_local_prefix_check(struct otto_l3_ctrl *ctrl, struct fib_not
 	}
 }
 
+/* A delete in either family can free a shared row. A delete in the
+ * affected family can also withdraw the missing prefix itself without
+ * freeing a row. Coalesce a burst into one delayed dump. The dump only
+ * adds routes, so another full table cannot start a retry loop.
+ */
+static void otto_l3_prefix_deleted(struct otto_l3_ctrl *ctrl, u8 type)
+{
+	if (!ctrl->prefix_full || ctrl->prefix_rows_stale)
+		return;
+
+	if (!(ctrl->prefix_full & otto_l3_guard_bit(type)) &&
+	    otto_l3_prefix_rows(ctrl, ROUTE_TYPE_IP4UC, 0) +
+	    otto_l3_prefix_rows(ctrl, ROUTE_TYPE_IP6UC, 0) >=
+	    ctrl->cfg->prefix_rows - FIRST_PREFIX_ROW)
+		return;
+
+	/* A live delete can follow the dump onto the queue before the
+	 * worker drains it. This is a capacity change, not a lost event.
+	 */
+	if (ctrl->replaying)
+		ctrl->prefix_changed = true;
+	else
+		otto_l3_resync_request(ctrl, HZ);
+}
+
 static void otto_l3_fib_event_work_do(struct work_struct *work)
 {
 	struct otto_l3_fib_event_work *fib_work =
@@ -5253,6 +5368,8 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		break;
 	case FIB_EVENT_ENTRY_DEL:
 		err = otto_l3_fib_del_v4(ctrl, &fib_work->fen_info);
+		if (fib_work->fen_info.dst_len)
+			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP4UC);
 		if (err)
 			dev_err(ctrl->dev, "fib_del() failed\n");
 
@@ -5266,6 +5383,7 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_rule_put(rule);
 		break;
 	}
+	otto_l3_lookup_finish(ctrl, fib_work);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 	kfree(fib_work);
@@ -5289,13 +5407,17 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		break;
 	case FIB_EVENT_ENTRY_DEL:
 		err = otto_l3_fib_del_v6(ctrl, &fib_work->fen6_info, fib_work->members);
+		if (fib_work->fen6_info.rt->fib6_dst.plen)
+			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP6UC);
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
 	}
 	if (err) {
 		otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
-		dev_err(ctrl->dev, "FIB6 event %ld failed: %d\n", fib_work->event, err);
+		dev_err_ratelimited(ctrl->dev, "FIB6 event %ld failed: %d\n",
+				    fib_work->event, err);
 	}
+	otto_l3_lookup_finish(ctrl, fib_work);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 
@@ -5335,7 +5457,7 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 
 	fib_work = kzalloc(sizeof(*fib_work), GFP_ATOMIC);
 	if (!fib_work) {
-		otto_l3_resync_request(ctrl);
+		otto_l3_resync_request(ctrl, 0);
 		return NOTIFY_BAD;
 	}
 
@@ -5408,6 +5530,8 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 		return NOTIFY_DONE;
 	}
 
+	fib_work->ipv6 = info->family == AF_INET6;
+	otto_l3_lookup_hold(ctrl, fib_work->ipv6);
 	queue_work(priv->wq, &fib_work->work);
 
 	return NOTIFY_DONE;
@@ -5468,7 +5592,7 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 
 		net_work = kzalloc(sizeof(*net_work), GFP_ATOMIC);
 		if (!net_work) {
-			otto_l3_resync_request(ctrl);
+			otto_l3_resync_request(ctrl, 0);
 			return NOTIFY_BAD;
 		}
 
@@ -6277,6 +6401,8 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 
 	/* Only the next dump counts. A stale row stays pinned separately. */
 	ctrl->replay_failed = 0;
+	ctrl->prefix_full = 0;
+	ctrl->prefix_changed = false;
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -6338,8 +6464,13 @@ static int otto_l3_replay_end(struct otto_l3_ctrl *ctrl)
 		if (READ_ONCE(ctrl->resync_wanted))
 			ctrl->replay_failed = FIB_GUARD_BOTH;
 		otto_l3_guard_set(ctrl, ctrl->replay_failed);
-		if (ctrl->replay_failed)
+		/* A new dump cannot make room in a full table. Keep its
+		 * guards, but wait for a deletion before trying again.
+		 */
+		if (ctrl->replay_failed & ~ctrl->prefix_full)
 			err = -EAGAIN;
+		else if (ctrl->prefix_changed)
+			otto_l3_resync_request(ctrl, HZ);
 	}
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -6516,6 +6647,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	if (!match)
 		return dev_err_probe(dev, -EINVAL, "No compatible configuration found\n");
 	ctrl->cfg = match->data;
+	spin_lock_init(&ctrl->lookup_lock);
 	if (ctrl->cfg->fib_lookup) {
 		if (regmap_might_sleep(priv->map))
 			return dev_err_probe(dev, -EOPNOTSUPP, "FIB lookup needs atomic MMIO\n");
@@ -6615,7 +6747,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		err = otto_l3_replay_end(ctrl);
 	}
 	if (err)
-		otto_l3_resync_request(ctrl);
+		otto_l3_resync_request(ctrl, 0);
 
 	if (ctrl->cfg->fib_replay) {
 		enable_delayed_work(&ctrl->resync_work);
