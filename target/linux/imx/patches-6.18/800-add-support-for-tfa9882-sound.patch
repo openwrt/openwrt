@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexey Sadkov <alx.v.sadkov@gmail.com>
+Subject: [PATCH] ASoC: codecs: add support for NXP TFA9882 amplifier
+
+Add NXP Semiconductors TFA9882 DAC with amplifier support
+for Xiaomi Lumi Gateway MIEU01.
+
+Signed-off-by: Alexey Sadkov <alx.v.sadkov@gmail.com>
+
+---
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -276,6 +276,7 @@ config SND_SOC_ALL_CODECS
+ 	imply SND_SOC_TAS6424
+ 	imply SND_SOC_TDA7419
+ 	imply SND_SOC_TFA9879
++	imply SND_SOC_TFA9882
+ 	imply SND_SOC_TFA989X
+ 	imply SND_SOC_TLV320ADC3XXX
+ 	imply SND_SOC_TLV320ADCX140
+@@ -2174,6 +2175,10 @@ config SND_SOC_TLV320ADC3XXX
+ 	 Enable support for Texas Instruments TLV320ADC3001 and TLV320ADC3101
+ 	 ADCs.
+ 
++config SND_SOC_TFA9882
++	tristate "NXP Semiconductors TFA9882 DAC with amplifier"
++
++
+ config SND_SOC_TLV320AIC23
+ 	tristate
+ 
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -322,6 +322,7 @@ snd-soc-tas2781-fmwlib-y := tas2781-fmwl
+ snd-soc-tas2781-i2c-y := tas2781-i2c.o
+ snd-soc-tas2783-sdw-y := tas2783-sdw.o
+ snd-soc-tfa9879-y := tfa9879.o
++snd-soc-tfa9882-y := tfa9882.o
+ snd-soc-tfa989x-y := tfa989x.o
+ snd-soc-tlv320adc3xxx-y := tlv320adc3xxx.o
+ snd-soc-tlv320aic23-y := tlv320aic23.o
+@@ -755,6 +756,7 @@ obj-$(CONFIG_SND_SOC_TAS6424)	+= snd-soc
+ obj-$(CONFIG_SND_SOC_TDA7419)	+= snd-soc-tda7419.o
+ obj-$(CONFIG_SND_SOC_TAS2770) += snd-soc-tas2770.o
+ obj-$(CONFIG_SND_SOC_TFA9879)	+= snd-soc-tfa9879.o
++obj-$(CONFIG_SND_SOC_TFA9882)	+= snd-soc-tfa9882.o
+ obj-$(CONFIG_SND_SOC_TFA989X)	+= snd-soc-tfa989x.o
+ obj-$(CONFIG_SND_SOC_TLV320ADC3XXX)	+= snd-soc-tlv320adc3xxx.o
+ obj-$(CONFIG_SND_SOC_TLV320AIC23)	+= snd-soc-tlv320aic23.o
+--- /dev/null
++++ b/sound/soc/codecs/tfa9882.c
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * tfa9882.c  --  TFA9882 ALSA SoC Audio driver
++ *
++ * Copyright 2009 Wolfson Microelectronics plc
++ * Copyright 2017 NXP
++ *
++ * Based on WM8524 ALSA SoC Audio driver written by Mihai Serban
++ */
++
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <sound/pcm.h>
++#include <sound/soc.h>
++
++static const struct snd_soc_dapm_widget tfa9882_dapm_widgets[] = {
++	SND_SOC_DAPM_DAC("DAC", "Playback", SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_OUTPUT("OUT"),
++};
++
++static const struct snd_soc_dapm_route tfa9882_dapm_routes[] = {
++	{ "OUT", NULL, "DAC" },
++};
++
++static int tfa9882_set_fmt(struct snd_soc_dai *codec_dai, unsigned int fmt)
++{
++	fmt &= (SND_SOC_DAIFMT_FORMAT_MASK | SND_SOC_DAIFMT_INV_MASK |
++		SND_SOC_DAIFMT_MASTER_MASK);
++
++	if (fmt != (SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
++		    SND_SOC_DAIFMT_CBC_CFC)) {
++		dev_err(codec_dai->dev, "Invalid DAI format\n");
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/*
++ * TFA9882 supports 32, 44.1 and 48 kHz I2S with BCK = 64 * fs and
++ * has no MCLK input. With a fixed 12.288 MHz source clock, integer
++ * dividers cannot generate BCK for 44.1 kHz.
++ * Advertise only 32/48 kHz so ALSA plug/dmix can select 48 kHz and
++ * resample 44.1 kHz audio instead of requesting an unsupported BCK.
++ */
++#define TFA9882_RATES (SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000)
++
++#define TFA9882_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | \
++			SNDRV_PCM_FMTBIT_S32_LE)
++
++static const struct snd_soc_dai_ops tfa9882_dai_ops = {
++	.set_fmt	= tfa9882_set_fmt,
++};
++
++static struct snd_soc_dai_driver tfa9882_dai = {
++	.name = "tfa9882-hifi",
++	.playback = {
++		.stream_name = "Playback",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = TFA9882_RATES,
++		.formats = TFA9882_FORMATS,
++	},
++	.ops = &tfa9882_dai_ops,
++};
++
++static const struct snd_soc_component_driver soc_component_dev_tfa9882 = {
++	.dapm_widgets		= tfa9882_dapm_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(tfa9882_dapm_widgets),
++	.dapm_routes		= tfa9882_dapm_routes,
++	.num_dapm_routes	= ARRAY_SIZE(tfa9882_dapm_routes),
++	.idle_bias_on		= 1,
++	.use_pmdown_time	= 1,
++	.endianness		= 1,
++};
++
++static const struct of_device_id tfa9882_of_match[] = {
++	{ .compatible = "fsl,tfa9882" },
++	{ /* sentinel*/ }
++};
++MODULE_DEVICE_TABLE(of, tfa9882_of_match);
++
++static int tfa9882_codec_probe(struct platform_device *pdev)
++{
++	int ret;
++
++	ret = devm_snd_soc_register_component(&pdev->dev,
++			&soc_component_dev_tfa9882, &tfa9882_dai, 1);
++	if (ret < 0)
++		dev_err(&pdev->dev, "Failed to register component: %d\n", ret);
++
++	return ret;
++}
++
++static struct platform_driver tfa9882_codec_driver = {
++	.probe		= tfa9882_codec_probe,
++	.driver		= {
++		.name	= "tfa9882-codec",
++		.of_match_table = tfa9882_of_match,
++	},
++};
++module_platform_driver(tfa9882_codec_driver);
++
++MODULE_DESCRIPTION("ASoC tfa9882 driver");
++MODULE_AUTHOR("-=Alx=- <alx.v.sadkov@gmail.com>");
++MODULE_ALIAS("platform:tfa9882-codec");
++MODULE_LICENSE("GPL");
