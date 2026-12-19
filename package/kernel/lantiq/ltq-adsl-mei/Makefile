@@ -7,7 +7,8 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ltq-adsl-mei
-PKG_RELEASE:=2
+PKG_RELEASE:=3
+PKG_BUILD_DEPENDS:=ltq-dsl-headers
 
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
 PKG_CHECK_FORMAT_SECURITY:=0

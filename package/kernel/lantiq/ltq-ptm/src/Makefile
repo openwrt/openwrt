@@ -15,3 +15,5 @@ ifeq ($(BUILD_VARIANT),vr9)
   obj-m = ltq_ptm_vr9.o
   ltq_ptm_vr9-objs = ifxmips_ptm_vdsl.o ifxmips_ptm_vr9.o
 endif
+
+ccflags-y += -I$(STAGING_DIR)/usr/include

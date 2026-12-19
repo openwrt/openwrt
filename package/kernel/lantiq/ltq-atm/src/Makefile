@@ -21,3 +21,5 @@ ifeq ($(BUILD_VARIANT),vr9)
   obj-m = ltq_atm_vr9.o
   ltq_atm_vr9-objs = ltq_atm.o ifxmips_atm_vr9.o
 endif
+
+ccflags-y += -I$(STAGING_DIR)/usr/include
