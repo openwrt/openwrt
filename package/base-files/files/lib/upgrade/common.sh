@@ -35,6 +35,12 @@ install_bin() {
 	install_file $files
 }
 
+get_overlay_name() {
+	local name="$(cmdline_get_var fstools_overlay_name)"
+
+	echo "${name:-rootfs_data}"
+}
+
 run_hooks() {
 	local arg="$1"; shift
 	for func in "$@"; do
