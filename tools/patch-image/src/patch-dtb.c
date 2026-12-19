@@ -29,75 +29,103 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <string.h>
+#include <errno.h>
+#include <stdint.h>
 
 #define DTB_MAX	(16 * 1024)
 
 int main(int argc, char **argv)
 {
-	int fd, fddtb, found = 0, len, ret = -1;
-	char *ptr, *ptrdtb, *p;
+	int fd = -1, fddtb = -1, ret = -1;
+	char *ptr = MAP_FAILED, *ptrdtb = MAP_FAILED, *p = NULL, *end;
 	struct stat s;
-	unsigned int search_space , dtb_max_size;
+	size_t search_space = DTB_MAX, dtb_max_size = DTB_MAX;
+	size_t len = 0, map_len = 0, offset;
+	unsigned long size;
 
 	if (argc <= 2 || argc > 4) {
 		fprintf(stderr, "Usage: %s <file> <dtb> [size]\n", argv[0]);
-		goto err1;
+		goto out;
 	} else if (argc == 3) {
 		fprintf(stdout, "DT size used is default of 16KB\n");
-		search_space = dtb_max_size = DTB_MAX;
 	} else {
-		search_space = dtb_max_size = atoi(argv[3]);
+		errno = 0;
+		size = strtoul(argv[3], &end, 10);
+		if (errno || argv[3][0] < '0' || argv[3][0] > '9' ||
+		    *end || size <= 8 || size > SIZE_MAX / 2) {
+			fprintf(stderr, "Invalid DTB area size\n");
+			goto out;
+		}
+		search_space = dtb_max_size = size;
 	}
 
-	if (stat(argv[2], &s)) {
-		fprintf(stderr, "DTB not found\n");
-		goto err1;
+	fddtb = open(argv[2], O_RDONLY);
+	if (fddtb < 0 || fstat(fddtb, &s)) {
+		perror("Could not open DTB");
+		goto out;
 	}
 
+	if (s.st_size <= 0 || (uintmax_t)s.st_size > dtb_max_size - 8) {
+		fprintf(stderr, "Invalid DTB size\n");
+		goto out;
+	}
 	len = s.st_size;
-	if (len + 8 > dtb_max_size) {
-		fprintf(stderr, "DTB too big\n");
-		goto err1;
+
+	ptrdtb = mmap(NULL, len, PROT_READ, MAP_SHARED, fddtb, 0);
+	if (ptrdtb == MAP_FAILED) {
+		perror("Could not map DTB");
+		goto out;
 	}
 
-        if (((fddtb = open(argv[2], O_RDONLY)) < 0) ||
-		(ptrdtb = (char *) mmap(0, dtb_max_size, PROT_READ, MAP_SHARED, fddtb, 0)) == (void *) (-1)) {
-		fprintf(stderr, "Could not open DTB");
-		goto err2;
+	fd = open(argv[1], O_RDWR);
+	if (fd < 0 || fstat(fd, &s)) {
+		perror("Could not open kernel image");
+		goto out;
+	}
+	if (s.st_size < 8) {
+		fprintf(stderr, "Kernel image too small\n");
+		goto out;
+	}
+	map_len = search_space + dtb_max_size;
+	if ((uintmax_t)s.st_size < map_len)
+		map_len = s.st_size;
+	ptr = mmap(NULL, map_len, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+	if (ptr == MAP_FAILED) {
+		perror("Could not map kernel image");
+		goto out;
 	}
 
-	if (((fd = open(argv[1], O_RDWR)) < 0) ||
-		(ptr = (char *) mmap(0, search_space + dtb_max_size, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)) == (void *) (-1)) {
-		fprintf(stderr, "Could not open kernel image");
-		goto err3;
-	}
-
-	for (p = ptr; p < (ptr + search_space); p += 4) {
-		if (memcmp(p, "OWRTDTB:", 8) == 0) {
-			found = 1;
-			p += 8;
+	for (offset = 0; offset < search_space && offset <= map_len - 8; offset += 4) {
+		if (memcmp(ptr + offset, "OWRTDTB:", 8) == 0) {
+			p = ptr + offset + 8;
 			break;
 		}
 	}
-	if (!found) {
+	if (!p) {
 		fprintf(stderr, "DTB marker not found!\n");
-		goto err4;
+		goto out;
+	}
+	if (dtb_max_size - 8 > map_len - (p - ptr)) {
+		fprintf(stderr, "DTB area extends beyond kernel image\n");
+		goto out;
 	}
 
 	memset(p, 0, dtb_max_size - 8);
 	memcpy(p, ptrdtb, len);
-	msync(p, len, MS_SYNC|MS_INVALIDATE);
+	if (msync(ptr, map_len, MS_SYNC)) {
+		perror("Could not sync kernel image");
+		goto out;
+	}
 	ret = 0;
 
-err4:
-	munmap((void *) ptr, len);
-err3:
-	if (fd > 0)
+out:
+	if (ptr != MAP_FAILED)
+		munmap(ptr, map_len);
+	if (fd >= 0)
 		close(fd);
-	munmap((void *) ptrdtb, len);
-err2:
-	if (fddtb > 0)
+	if (ptrdtb != MAP_FAILED)
+		munmap(ptrdtb, len);
+	if (fddtb >= 0)
 		close(fddtb);
-err1:
 	return ret;
 }
