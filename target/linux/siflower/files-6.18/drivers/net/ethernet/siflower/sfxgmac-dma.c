@@ -170,10 +170,16 @@ static int xgmac_dma_poll_rx(struct xgmac_rxq *rxq, int budget)
 		entry = next_entry;
 		buf = &rxq->buf_pool[entry];
 
-		rx = __READ_ONCE(*(struct xgmac_dma_desc_rx *)&rxq->dma_rx[next_entry]);
 		/* check if owned by the DMA otherwise go ahead */
-		if (unlikely(le32_to_cpu(rx.ctxt.des3) & XGMAC_RDES3_OWN))
+		if (unlikely(le32_to_cpu(READ_ONCE(rxq->dma_rx[entry + 1].des3)) &
+			     XGMAC_RDES3_OWN))
 			break;
+
+		/* The DMA writes the context descriptor last: read the rest of
+		 * both descriptors only after its OWN bit.
+		 */
+		dma_rmb();
+		rx = __READ_ONCE(*(struct xgmac_dma_desc_rx *)&rxq->dma_rx[entry]);
 
 		rxq->cur_rx = (entry + 2) % DMA_RX_SIZE;
 		next_entry = rxq->cur_rx;
