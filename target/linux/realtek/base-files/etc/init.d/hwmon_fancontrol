@@ -230,6 +230,145 @@ linksys_lgs352c() (
 	[ "$(cat "$path_to_hwmon/pwm1_freq")" = 23 ]
 )
 
+# Datto L24 (RTL8382M): LM63 at 0x4c on the bit-banged i2c-gpio bus it shares
+# with the PoE MCU (0x21). The bootloader leaves the LM63 at PWM 0, so the
+# fans stand still until the chip is programmed.
+#
+# Register layout as written by the Datto/Open Mesh vendor firmware on the
+# sibling E24: PWM frequency PFR 31, so duty = value/0x3e. The vendor table
+# (50 % from 10 C, 100 % from 49 C) is loud for an idle L24, so this curve,
+# on the LM63 remote temperature, is quieter:
+#   >= 10 C  0x00   0 %  (off; first point low enough to always apply)
+#   >= 40 C  0x16  35 %
+#   >= 45 C  0x1f  50 %
+#   >= 52 C  0x2b  69 %
+#   >= 58 C  0x3e 100 %
+# Hysteresis 4 C, so the fans stop again below 36 C.
+# Fans-off is only used when the LM63 spin-up (reg 0x4b, bits 2:0 = spin-up
+# time) is active, so a stopped fan gets a full-power kick when it has to
+# start again. Otherwise the first point is 35 % instead of off.
+# Unused table points are parked at 127 C / 100 %.
+# An open or missing remote diode reads as hot, which means full speed.
+#
+# Raw i2cset is needed because this register image cannot be expressed through
+# the lm63 hwmon sysfs attributes, and the lm63 driver claims 0x4c (hence -f).
+# On any failure the chip is forced to manual mode at full PWM: noisy is fine,
+# unventilated is not.
+
+datto_l24_lm63=0x4c
+
+datto_l24_eq() {
+	case "$1" in
+	0x[0-9a-fA-F] | 0x[0-9a-fA-F][0-9a-fA-F]) ;;
+	*) return 1 ;;
+	esac
+	[ "$(($1))" -eq "$(($2))" ]
+}
+
+datto_l24_rd() {
+	i2cget -y -f "$1" "$datto_l24_lm63" "$2" 2>/dev/null
+}
+
+datto_l24_bus() {
+	local d bus
+
+	for d in /sys/bus/i2c/drivers/lm63/*-004c; do
+		[ -e "$d" ] || continue
+		bus="${d##*/}"
+		printf '%s\n' "${bus%%-*}"
+		return 0
+	done
+
+	return 1
+}
+
+datto_l24_wr() {
+	local bus="$1" reg="$2" val="$3"
+	local try=1 got
+
+	while [ "$try" -le 3 ]; do
+		i2cset -y -f "$bus" "$datto_l24_lm63" "$reg" "$val" 2>/dev/null
+		got="$(datto_l24_rd "$bus" "$reg")"
+		datto_l24_eq "$got" "$val" && return 0
+		try=$((try + 1))
+	done
+
+	logger -t hwmon_fancontrol \
+		"Datto L24: LM63 reg $reg did not read back as $val (got ${got:-none})"
+	return 1
+}
+
+datto_l24_fans_full() {
+	local bus="$1"
+
+	# 0x4a bit 0x20: lookup table off, manual mode, 0x4c writable.
+	# 0x3e = 2 * PFR 31 = 100 % duty.
+	if datto_l24_wr "$bus" 0x4a 0x2a &&
+	   datto_l24_wr "$bus" 0x4d 0x1f &&
+	   datto_l24_wr "$bus" 0x4c 0x3e; then
+		logger -t hwmon_fancontrol "Datto L24: LM63 forced to full speed"
+		return 0
+	fi
+
+	logger -t hwmon_fancontrol \
+		"Datto L24: could not force LM63 to full speed, fan state unknown"
+	return 1
+}
+
+datto_l24() {
+	local bus man chip spinup low
+
+	if ! command -v i2cset >/dev/null 2>&1; then
+		logger -t hwmon_fancontrol "Datto L24: i2c-tools missing, fans NOT configured"
+		return 0
+	fi
+
+	bus="$(datto_l24_bus)" || {
+		logger -t hwmon_fancontrol "Datto L24: LM63 not found, fans NOT configured"
+		return 0
+	}
+
+	# Never write to an address that is not an LM63: the PoE MCU shares the bus.
+	man="$(datto_l24_rd "$bus" 0xfe)"
+	chip="$(datto_l24_rd "$bus" 0xff)"
+	if ! datto_l24_eq "$man" 0x01 || ! datto_l24_eq "$chip" 0x41; then
+		logger -t hwmon_fancontrol \
+			"Datto L24: i2c-$bus 0x4c is not an LM63 (man=${man:-none} chip=${chip:-none}), fans NOT configured"
+		return 0
+	fi
+
+	# Fans off at low temperature only if the chip will kick them on again.
+	spinup="$(datto_l24_rd "$bus" 0x4b)"
+	if datto_l24_eq "$spinup" "$spinup" && [ $((spinup & 0x07)) -ne 0 ]; then
+		low=0x00
+	else
+		low=0x16
+	fi
+
+	# Vendor order: unlock the table (0x4a = 0x2a), write it, lock it and
+	# hand control to the chip (0x4a = 0x0a).
+	if datto_l24_wr "$bus" 0x4a 0x2a &&
+		datto_l24_wr "$bus" 0x4d 0x1f &&
+		datto_l24_wr "$bus" 0x4f 0x04 &&
+		datto_l24_wr "$bus" 0x50 0x0a && datto_l24_wr "$bus" 0x51 "$low" &&
+		datto_l24_wr "$bus" 0x52 0x28 && datto_l24_wr "$bus" 0x53 0x16 &&
+		datto_l24_wr "$bus" 0x54 0x2d && datto_l24_wr "$bus" 0x55 0x1f &&
+		datto_l24_wr "$bus" 0x56 0x34 && datto_l24_wr "$bus" 0x57 0x2b &&
+		datto_l24_wr "$bus" 0x58 0x3a && datto_l24_wr "$bus" 0x59 0x3e &&
+		datto_l24_wr "$bus" 0x5a 0x7f && datto_l24_wr "$bus" 0x5b 0x3e &&
+		datto_l24_wr "$bus" 0x5c 0x7f && datto_l24_wr "$bus" 0x5d 0x3e &&
+		datto_l24_wr "$bus" 0x5e 0x7f && datto_l24_wr "$bus" 0x5f 0x3e &&
+		datto_l24_wr "$bus" 0x4a 0x0a
+	then
+		logger -t hwmon_fancontrol \
+			"Datto L24: LM63 on i2c-$bus programmed (below 40 C: pwm $low, spin-up ${spinup:-none}; 100 % from 58 C), automatic fan control active"
+	else
+		datto_l24_fans_full "$bus"
+	fi
+
+	return 0
+}
+
 boot() {
 	case $(board_name) in
 	d-link,dgs-1210-28mp-f|\
@@ -241,6 +380,9 @@ boot() {
 		;;
 	d-link,dgs-1250-52xmp)
 		dlink_dgs_1250_52xmp
+		;;
+	datto,l24)
+		datto_l24
 		;;
 	horaco,zx-swtgw2c48ns)
 		# Duty 40 (the stock idle speed) from 45 C, full speed at 71.67 C;
