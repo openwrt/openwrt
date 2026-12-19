@@ -18,7 +18,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
 ---
 --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
 +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
-@@ -4706,9 +4706,22 @@ static int mtk_free_dev(struct mtk_eth *
+@@ -4712,9 +4712,22 @@ static int mtk_free_dev(struct mtk_eth *
  	int i;
  
  	for (i = 0; i < MTK_MAX_DEVS; i++) {
@@ -41,7 +41,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	}
  
  	for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {
-@@ -4729,8 +4742,10 @@ static int mtk_unreg_dev(struct mtk_eth
+@@ -4735,8 +4748,10 @@ static int mtk_unreg_dev(struct mtk_eth
  		if (!eth->netdev[i])
  			continue;
  		mac = netdev_priv(eth->netdev[i]);
@@ -53,7 +53,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  
  		if (eth->netdev[i]->reg_state != NETREG_REGISTERED)
  			continue;
-@@ -4751,9 +4766,9 @@ static void mtk_sgmii_destroy(struct mtk
+@@ -4757,9 +4772,9 @@ static void mtk_sgmii_destroy(struct mtk
  
  static int mtk_cleanup(struct mtk_eth *eth)
  {
@@ -64,7 +64,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	cancel_work_sync(&eth->pending_work);
  	cancel_delayed_work_sync(&eth->reset.monitor_work);
  
-@@ -5314,6 +5329,8 @@ no_pcs:
+@@ -5320,6 +5335,8 @@ no_pcs:
  
  free_netdev:
  	free_netdev(eth->netdev[id]);
@@ -73,7 +73,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	return err;
  }
  
-@@ -5597,7 +5614,7 @@ static int mtk_probe(struct platform_dev
+@@ -5603,7 +5620,7 @@ static int mtk_probe(struct platform_dev
  		err = mtk_add_mac(eth, mac_np);
  		if (err) {
  			of_node_put(mac_np);
@@ -82,7 +82,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  		}
  	}
  
-@@ -5610,7 +5627,7 @@ static int mtk_probe(struct platform_dev
+@@ -5616,7 +5633,7 @@ static int mtk_probe(struct platform_dev
  
  		err = mtk_mac_assign_address(eth, i, true);
  		if (err)
@@ -91,7 +91,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	}
  
  	/* now actually assign MAC addresses to netdevs */
-@@ -5620,7 +5637,7 @@ static int mtk_probe(struct platform_dev
+@@ -5626,7 +5643,7 @@ static int mtk_probe(struct platform_dev
  
  		err = mtk_mac_assign_address(eth, i, false);
  		if (err)
@@ -100,7 +100,7 @@ Signed-off-by: John Audia <therealgraysky@proton.me>
  	}
  
  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
-@@ -5724,7 +5741,6 @@ err_deinit_ppe:
+@@ -5730,7 +5747,6 @@ err_deinit_ppe:
  	mtk_mdio_cleanup(eth);
  err_free_dev:
  	mtk_free_dev(eth);
