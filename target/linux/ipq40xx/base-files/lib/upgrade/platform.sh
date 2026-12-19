@@ -1,7 +1,7 @@
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=1
 
-RAMFS_COPY_BIN='fw_printenv fw_setenv'
+RAMFS_COPY_BIN='fw_printenv fw_setenv qca-bootconfig'
 RAMFS_COPY_DATA='/etc/fw_env.config /var/lock/fw_printenv.lock'
 
 platform_check_image() {
@@ -245,7 +245,9 @@ platform_do_upgrade() {
 		nand_do_upgrade "$1"
 		;;
 	teltonika,rutx10|\
-	teltonika,rutx50|\
+	teltonika,rutx50)
+		teltonika_rutx_do_upgrade "$1"
+		;;
 	zte,mf18a|\
 	zte,mf282plus|\
 	zte,mf286d|\
