@@ -38,27 +38,8 @@
 
 		tcsr@1957000 {
 			compatible = "qcom,tcsr";
-			reg = <0x1957000 0x100>;
+			reg = <0x1957000 0x40>;
 			qcom,wifi_noc_memtype_m0_m2 = <TCSR_WIFI_NOC_MEMTYPE_M0_M2>;
-		};
-	};
-
-	led_spi {
-		compatible = "spi-gpio";
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		sck-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
-		mosi-gpios = <&tlmm 36 GPIO_ACTIVE_HIGH>;
-		num-chipselects = <0>;
-
-		led_gpio: led_gpio@0 {
-			compatible = "fairchild,74hc595";
-			reg = <0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			registers-number = <1>;
-			spi-max-frequency = <1000000>;
 		};
 	};
 
@@ -77,34 +58,6 @@
 			label = "blue:can";
 			gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		};
-
-		wan {
-			function = LED_FUNCTION_WAN;
-			color = <LED_COLOR_ID_BLUE>;
-			gpios = <&led_gpio 0 GPIO_ACTIVE_LOW>;
-		};
-
-		lan1 {
-			label = "blue:lan1";
-			gpios = <&led_gpio 1 GPIO_ACTIVE_LOW>;
-		};
-
-		lan2 {
-			label = "blue:lan2";
-			gpios = <&led_gpio 2 GPIO_ACTIVE_LOW>;
-		};
-
-		wlan2g {
-			label = "blue:wlan2g";
-			gpios = <&led_gpio 5 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "phy0tpt";
-		};
-
-		wlan5g {
-			label = "blue:wlan5g";
-			gpios = <&led_gpio 6 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "phy1tpt";
-		};
 	};
 
 	keys {
@@ -115,6 +68,55 @@
 			gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 		};
+	};
+};
+
+&ledc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ledc_pins>;
+
+	qcom,serial-clock-hz = <4000000>;
+	qcom,serial-frame-interval-us = <16000>;
+	qcom,serial-shift-bits = <8>;
+	qcom,serial-data-pin = <0>;
+	qcom,serial-clock-pin = <4>;
+
+	status = "okay";
+
+	led@1 {
+		reg = <1>;
+		active-low;
+		label = "blue:wlan5g";
+		linux,default-trigger = "phy1tpt";
+	};
+
+	led@2 {
+		reg = <2>;
+		active-low;
+		label = "blue:wlan2g";
+		linux,default-trigger = "phy0tpt";
+	};
+
+	led@5 {
+		reg = <5>;
+		active-low;
+		label = "blue:lan2";
+		trigger-sources = <&swport3>;
+	};
+
+	led@6 {
+		reg = <6>;
+		active-low;
+		label = "blue:lan1";
+		trigger-sources = <&swport4>;
+	};
+
+	led@7 {
+		reg = <7>;
+		active-low;
+		function = LED_FUNCTION_WAN;
+		color = <LED_COLOR_ID_BLUE>;
+		trigger-sources = <&swport5>;
 	};
 };
 
@@ -253,6 +255,20 @@
 };
 
 &tlmm {
+	ledc_pins: ledc-state {
+		data-pins {
+			pins = "gpio36";
+			function = "led0";
+			bias-pull-down;
+		};
+
+		clock-pins {
+			pins = "gpio40";
+			function = "led4";
+			bias-pull-down;
+		};
+	};
+
 	mdio_pins: mdio_pinmux {
 		mux_1 {
 			pins = "gpio6";
@@ -353,18 +369,21 @@
 
 &swport3 {
 	status = "okay";
+	#trigger-source-cells = <0>;
 
 	label = "lan2";
 };
 
 &swport4 {
 	status = "okay";
+	#trigger-source-cells = <0>;
 
 	label = "lan1";
 };
 
 &swport5 {
 	status = "okay";
+	#trigger-source-cells = <0>;
 
 	nvmem-cells = <&macaddr_art_5006>;
 	nvmem-cell-names = "mac-address";

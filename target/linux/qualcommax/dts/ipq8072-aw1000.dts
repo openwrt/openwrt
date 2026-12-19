@@ -82,80 +82,6 @@
 		};
 	};
 
-	led-spi {
-		compatible = "spi-gpio";
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		sck-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
-		mosi-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
-
-		led_gpio: led-gpio@0 {
-			compatible = "fairchild,74hc595";
-			reg = <0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			registers-number = <2>;
-			spi-max-frequency = <1000000>;
-			enable-gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
-		};
-	};
-
-	leds {
-		compatible = "gpio-leds";
-
-		led_power: power {
-			function = LED_FUNCTION_POWER;
-			color = <LED_COLOR_ID_GREEN>;
-			gpios = <&led_gpio 0 GPIO_ACTIVE_HIGH>;
-		};
-
-		wifi {
-			label = "green:wifi";
-			gpios = <&led_gpio 1 GPIO_ACTIVE_HIGH>;
-		};
-
-		internet {
-			label = "green:internet";
-			gpios = <&led_gpio 2 GPIO_ACTIVE_HIGH>;
-		};
-
-		5g-red {
-			label = "red:5g";
-			gpios = <&led_gpio 3 GPIO_ACTIVE_LOW>;
-		};
-
-		5g-green {
-			label = "green:5g";
-			gpios = <&led_gpio 4 GPIO_ACTIVE_LOW>;
-		};
-
-		5g-blue {
-			label = "blue:5g";
-			gpios = <&led_gpio 5 GPIO_ACTIVE_LOW>;
-		};
-
-		signal-red {
-			label = "red:signal";
-			gpios = <&led_gpio 6 GPIO_ACTIVE_LOW>;
-		};
-
-		signal-green {
-			label = "green:signal";
-			gpios = <&led_gpio 8 GPIO_ACTIVE_LOW>;
-		};
-
-		signal-blue {
-			label = "blue:signal";
-			gpios = <&led_gpio 9 GPIO_ACTIVE_LOW>;
-		};
-
-		phone {
-			label = "green:phone";
-			gpios = <&led_gpio 11 GPIO_ACTIVE_HIGH>;
-		};
-	};
-
 	usb_vbus: regulator-usb-vbus {
 		compatible = "regulator-fixed";
 		regulator-name = "usb_vbus";
@@ -166,7 +92,105 @@
 	};
 };
 
+&ledc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ledc_pins>;
+
+	qcom,serial-clock-hz = <2000000>;
+	qcom,serial-frame-interval-us = <16000>;
+	qcom,serial-shift-bits = <16>;
+	qcom,serial-clock-pin = <0>;
+	qcom,serial-data-pin = <1>;
+
+	/* QSDK pulses LED_CLR low during the first shift. */
+	qcom,serial-strobe-pin = <2>;
+	qcom,serial-strobe-slot = <0>;
+	qcom,serial-strobe-active-low;
+
+	status = "okay";
+
+	led@4 {
+		reg = <4>;
+		label = "green:phone";
+	};
+
+	led@6 {
+		reg = <6>;
+		active-low;
+		label = "blue:signal";
+	};
+
+	led@7 {
+		reg = <7>;
+		active-low;
+		label = "green:signal";
+	};
+
+	led@9 {
+		reg = <9>;
+		active-low;
+		label = "red:signal";
+	};
+
+	led@a {
+		reg = <10>;
+		active-low;
+		label = "blue:5g";
+	};
+
+	led@b {
+		reg = <11>;
+		active-low;
+		label = "green:5g";
+	};
+
+	led@c {
+		reg = <12>;
+		active-low;
+		label = "red:5g";
+	};
+
+	led@d {
+		reg = <13>;
+		label = "green:internet";
+	};
+
+	led@e {
+		reg = <14>;
+		label = "green:wifi";
+	};
+
+	led_power: led@f {
+		reg = <15>;
+		function = LED_FUNCTION_POWER;
+		color = <LED_COLOR_ID_GREEN>;
+	};
+};
+
 &tlmm {
+	ledc_pins: ledc-state {
+		clock-pins {
+			pins = "gpio18";
+			function = "led0";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		data-pins {
+			pins = "gpio19";
+			function = "led1";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		strobe-pins {
+			pins = "gpio20";
+			function = "led2";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+
 	mdio_pins: mdio-pins {
 		mdc {
 			pins = "gpio68";

@@ -28,7 +28,7 @@
 
 		tcsr@1957000 {
 			compatible = "qcom,tcsr";
-			reg = <0x1957000 0x100>;
+			reg = <0x1957000 0x40>;
 			qcom,wifi_noc_memtype_m0_m2 = <TCSR_WIFI_NOC_MEMTYPE_M0_M2>;
 		};
 	};
@@ -60,24 +60,6 @@
 			gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
 		};
 
-		2g_blue {
-			label = "blue:2g";
-			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "phy1tpt";
-		};
-
-		2g_green {
-			label = "green:5g1";
-			gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "phy0tpt";
-		};
-
-		5g2_green {
-			label = "green:5g2";
-			gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "phy2tpt";
-		};
-
 		led_status_blue: status_blue {
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_BLUE>;
@@ -95,6 +77,39 @@
 };
 
 &tlmm {
+	wlan_2g_gpio: wlan-2g-gpio-state {
+		pins = "gpio46";
+		function = "gpio";
+	};
+
+	wlan_2g_ledc: wlan-2g-ledc-state {
+		pins = "gpio46";
+		function = "led7";
+		output-enable;
+	};
+
+	wlan_5g1_gpio: wlan-5g1-gpio-state {
+		pins = "gpio47";
+		function = "gpio";
+	};
+
+	wlan_5g1_ledc: wlan-5g1-ledc-state {
+		pins = "gpio47";
+		function = "led8";
+		output-enable;
+	};
+
+	wlan_5g2_gpio: wlan-5g2-gpio-state {
+		pins = "gpio48";
+		function = "gpio";
+	};
+
+	wlan_5g2_ledc: wlan-5g2-ledc-state {
+		pins = "gpio48";
+		function = "led9";
+		output-enable;
+	};
+
 	serial_pins: serial_pinmux {
 		mux {
 			pins = "gpio16", "gpio17";
@@ -236,4 +251,41 @@
 
 	nvmem-cell-names = "pre-calibration";
 	nvmem-cells = <&precal_art_5000>;
+};
+
+&ledc {
+	status = "okay";
+
+	led@7 {
+		reg = <7>;
+		label = "blue:2g";
+		active-low;
+		gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
+		linux,default-trigger = "phy1tpt";
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&wlan_2g_gpio>;
+		pinctrl-1 = <&wlan_2g_ledc>;
+	};
+
+	led@8 {
+		reg = <8>;
+		label = "green:5g1";
+		active-low;
+		gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
+		linux,default-trigger = "phy0tpt";
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&wlan_5g1_gpio>;
+		pinctrl-1 = <&wlan_5g1_ledc>;
+	};
+
+	led@9 {
+		reg = <9>;
+		label = "green:5g2";
+		active-low;
+		gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
+		linux,default-trigger = "phy2tpt";
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&wlan_5g2_gpio>;
+		pinctrl-1 = <&wlan_5g2_ledc>;
+	};
 };

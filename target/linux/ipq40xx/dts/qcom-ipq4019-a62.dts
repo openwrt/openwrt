@@ -36,7 +36,7 @@
 
 		tcsr@1957000 {
 			compatible = "qcom,tcsr";
-			reg = <0x1957000 0x100>;
+			reg = <0x1957000 0x40>;
 			qcom,wifi_noc_memtype_m0_m2 = <TCSR_WIFI_NOC_MEMTYPE_M0_M2>;
 		};
 	};
@@ -67,18 +67,6 @@
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
 		};
-
-		led_status_green: status_green {
-			function = LED_FUNCTION_STATUS;
-			color = <LED_COLOR_ID_GREEN>;
-			gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
-		};
-
-		status_blue {
-			function = LED_FUNCTION_STATUS;
-			color = <LED_COLOR_ID_BLUE>;
-			gpios = <&tlmm 46 GPIO_ACTIVE_HIGH>;
-		};
 	};
 
 	watchdog {
@@ -100,6 +88,28 @@
 };
 
 &tlmm {
+	status_green_gpio: status-green-gpio-state {
+		pins = "gpio45";
+		function = "gpio";
+	};
+
+	status_green_ledc: status-green-ledc-state {
+		pins = "gpio45";
+		function = "led6";
+		output-enable;
+	};
+
+	status_blue_gpio: status-blue-gpio-state {
+		pins = "gpio46";
+		function = "gpio";
+	};
+
+	status_blue_ledc: status-blue-ledc-state {
+		pins = "gpio46";
+		function = "led7";
+		output-enable;
+	};
+
 	serial_pins: serial_pinmux {
 		mux {
 			pins = "gpio16", "gpio17";
@@ -256,4 +266,28 @@
 
 	nvmem-cell-names = "pre-calibration";
 	nvmem-cells = <&precal_art_5000>;
+};
+
+&ledc {
+	status = "okay";
+
+	led_status_green: led@6 {
+		reg = <6>;
+		function = LED_FUNCTION_STATUS;
+		color = <LED_COLOR_ID_GREEN>;
+		gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&status_green_gpio>;
+		pinctrl-1 = <&status_green_ledc>;
+	};
+
+	led@7 {
+		reg = <7>;
+		function = LED_FUNCTION_STATUS;
+		color = <LED_COLOR_ID_BLUE>;
+		gpios = <&tlmm 46 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&status_blue_gpio>;
+		pinctrl-1 = <&status_blue_ledc>;
+	};
 };
