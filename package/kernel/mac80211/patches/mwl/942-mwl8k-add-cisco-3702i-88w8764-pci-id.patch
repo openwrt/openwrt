@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Wed, 16 Dec 2026 23:23:20 -0800
+Subject: [PATCH] mwl8k: add Cisco Aironet 3702i 88W8764 PCI ID
+
+Add the Cisco Aironet 3702i (AP3G2) 2.4 GHz Marvell 88W8764 PCI ID
+(11ab:b024) to mwl8k_pci_id_table[] with driver_data MWL8764 so the
+2.4 GHz radio probes automatically with mwl8k/fmimage_8764_ap-1.fw.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/drivers/net/wireless/marvell/mwl8k.c
++++ b/drivers/net/wireless/marvell/mwl8k.c
+@@ -5806,6 +5806,7 @@ static const struct pci_device_id mwl8k_
+ 	{ PCI_VDEVICE(MARVELL, 0x2a42), .driver_data = MWL8366, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2a43), .driver_data = MWL8366, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b36), .driver_data = MWL8764, },
++	{ PCI_VDEVICE(MARVELL, 0xb024), .driver_data = MWL8764, },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(pci, mwl8k_pci_id_table);
