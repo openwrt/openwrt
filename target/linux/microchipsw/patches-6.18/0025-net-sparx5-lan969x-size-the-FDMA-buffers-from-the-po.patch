@@ -36,16 +36,16 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
 
 --- a/drivers/net/ethernet/microchip/sparx5/lan969x/lan969x_fdma.c
 +++ b/drivers/net/ethernet/microchip/sparx5/lan969x/lan969x_fdma.c
-@@ -128,7 +128,7 @@ static struct sk_buff *lan969x_fdma_rx_g
- 	if (WARN_ON(!port))
+@@ -131,7 +131,7 @@ static struct sk_buff *lan969x_fdma_rx_g
  		goto free_page;
+ 	}
  
 -	skb = build_skb(page_address(page), fdma->db_size);
 +	skb = build_skb(page_address(page), PAGE_SIZE << rx->page_order);
  	if (unlikely(!skb))
  		goto free_page;
  
-@@ -158,21 +158,27 @@ free_page:
+@@ -161,21 +161,27 @@ free_page:
  	return NULL;
  }
  
@@ -76,7 +76,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	};
  
  	rx->page_pool = page_pool_create(&pp_params);
-@@ -266,7 +272,11 @@ static void lan969x_fdma_rx_init(struct
+@@ -269,7 +275,11 @@ static void lan969x_fdma_rx_init(struct
  	fdma->n_dbs = 1;
  	fdma->priv = sparx5;
  	fdma->size = fdma_get_size(fdma);
@@ -89,7 +89,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	fdma->ops.dataptr_cb = &lan969x_fdma_rx_dataptr_cb;
  	fdma->ops.nextptr_cb = &fdma_nextptr_cb;
  
-@@ -412,6 +422,7 @@ int lan969x_fdma_init(struct sparx5 *spa
+@@ -413,6 +423,7 @@ int lan969x_fdma_init(struct sparx5 *spa
  	struct sparx5_rx *rx = &sparx5->rx;
  	int err;
  
@@ -107,7 +107,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  #define FDMA_WEIGHT			4
  #define SPX5_FDMA_STOP_SLEEP_US		500
  #define SPX5_FDMA_STOP_TIMEOUT_US	10000
-@@ -218,6 +217,10 @@ int sparx5_fdma_xmit(struct sparx5 *spar
+@@ -224,6 +223,10 @@ int sparx5_fdma_xmit(struct sparx5 *spar
  	struct fdma *fdma = &tx->fdma;
  	void *virt_addr;
  
@@ -118,7 +118,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	if (!fdma_db_is_done(fdma_db_get(fdma, fdma->dcb_index, 0)))
  		return -EINVAL;
  
-@@ -289,6 +292,33 @@ static int sparx5_fdma_tx_alloc(struct s
+@@ -295,6 +298,33 @@ static int sparx5_fdma_tx_alloc(struct s
  	return 0;
  }
  
@@ -152,7 +152,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  static void sparx5_fdma_rx_init(struct sparx5 *sparx5,
  				struct sparx5_rx *rx, int channel, u32 db_size)
  {
-@@ -418,7 +448,7 @@ void sparx5_fdma_injection_mode(struct s
+@@ -424,7 +454,7 @@ void sparx5_fdma_injection_mode(struct s
  
  int sparx5_fdma_init(struct sparx5 *sparx5)
  {
@@ -161,7 +161,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	int err;
  
  	/* Reset FDMA state */
-@@ -435,6 +465,7 @@ int sparx5_fdma_init(struct sparx5 *spar
+@@ -441,6 +471,7 @@ int sparx5_fdma_init(struct sparx5 *spar
  		 sparx5, CPU_PROC_CTRL);
  
  	sparx5_fdma_injection_mode(sparx5);

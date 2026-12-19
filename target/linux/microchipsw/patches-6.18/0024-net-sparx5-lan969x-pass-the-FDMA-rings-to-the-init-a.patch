@@ -51,7 +51,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	lan969x_fdma_free_pages(rx);
  	fdma_free_coherent(sparx5->dev, &rx->fdma);
  	page_pool_destroy(rx->page_pool);
-@@ -160,9 +158,8 @@ free_page:
+@@ -163,9 +161,8 @@ free_page:
  	return NULL;
  }
  
@@ -62,7 +62,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	struct fdma *fdma = &rx->fdma;
  	int err;
  
-@@ -192,7 +189,7 @@ static int lan969x_fdma_rx_alloc(struct
+@@ -195,7 +192,7 @@ static int lan969x_fdma_rx_alloc(struct
  			     FDMA_DCB_INFO_DATAL(fdma->db_size),
  			     FDMA_DCB_STATUS_INTR);
  	if (err)
@@ -71,7 +71,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  
  	return err;
  }
-@@ -260,9 +257,9 @@ static void lan969x_fdma_tx_free(struct
+@@ -263,9 +260,9 @@ static void lan969x_fdma_tx_free(struct
  	kfree(tx->dbs);
  }
  
@@ -83,7 +83,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  
  	fdma->channel_id = FDMA_XTR_CHANNEL;
  	fdma->n_dcbs = FDMA_DCB_MAX;
-@@ -278,7 +275,7 @@ static void lan969x_fdma_rx_init(struct
+@@ -281,7 +278,7 @@ static void lan969x_fdma_rx_init(struct
  		struct sparx5_port *port = sparx5->ports[idx];
  
  		if (port && port->ndev) {
@@ -92,7 +92,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  			break;
  		}
  	}
-@@ -412,9 +409,10 @@ int lan969x_fdma_xmit(struct sparx5 *spa
+@@ -413,9 +410,10 @@ int lan969x_fdma_xmit(struct sparx5 *spa
  
  int lan969x_fdma_init(struct sparx5 *sparx5)
  {
@@ -104,7 +104,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	lan969x_fdma_tx_init(sparx5);
  	sparx5_fdma_injection_mode(sparx5);
  
-@@ -424,7 +422,7 @@ int lan969x_fdma_init(struct sparx5 *spa
+@@ -425,7 +423,7 @@ int lan969x_fdma_init(struct sparx5 *spa
  		return err;
  	}
  
@@ -113,7 +113,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	if (err) {
  		dev_err(sparx5->dev, "Failed to allocate RX buffers: %d\n",
  			err);
-@@ -433,7 +431,7 @@ int lan969x_fdma_init(struct sparx5 *spa
+@@ -434,7 +432,7 @@ int lan969x_fdma_init(struct sparx5 *spa
  
  	err = lan969x_fdma_tx_alloc(sparx5);
  	if (err) {
@@ -122,7 +122,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  		dev_err(sparx5->dev, "Failed to allocate TX buffers: %d\n",
  			err);
  		return err;
-@@ -448,9 +446,11 @@ int lan969x_fdma_init(struct sparx5 *spa
+@@ -449,9 +447,11 @@ int lan969x_fdma_init(struct sparx5 *spa
  
  int lan969x_fdma_deinit(struct sparx5 *sparx5)
  {
@@ -147,7 +147,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	struct sk_buff *skb;
  
  	skb = __netdev_alloc_skb(rx->ndev, fdma->db_size, GFP_ATOMIC);
-@@ -258,9 +257,8 @@ static void sparx5_fdma_rx_free(struct s
+@@ -264,9 +263,8 @@ static void sparx5_fdma_rx_free(struct s
  	fdma_free_phys(fdma);
  }
  
@@ -158,7 +158,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	struct fdma *fdma = &rx->fdma;
  	int err;
  
-@@ -276,9 +274,8 @@ static int sparx5_fdma_rx_alloc(struct s
+@@ -282,9 +280,8 @@ static int sparx5_fdma_rx_alloc(struct s
  	return err;
  }
  
@@ -169,7 +169,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	struct fdma *fdma = &tx->fdma;
  	int err;
  
-@@ -293,7 +290,7 @@ static int sparx5_fdma_tx_alloc(struct s
+@@ -299,7 +296,7 @@ static int sparx5_fdma_tx_alloc(struct s
  }
  
  static void sparx5_fdma_rx_init(struct sparx5 *sparx5,
@@ -178,7 +178,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  {
  	struct fdma *fdma = &rx->fdma;
  	int idx;
-@@ -302,8 +299,8 @@ static void sparx5_fdma_rx_init(struct s
+@@ -308,8 +305,8 @@ static void sparx5_fdma_rx_init(struct s
  	fdma->n_dcbs = FDMA_DCB_MAX;
  	fdma->n_dbs = FDMA_RX_DCB_MAX_DBS;
  	fdma->priv = sparx5;
@@ -189,7 +189,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	fdma->ops.dataptr_cb = &sparx5_fdma_rx_dataptr_cb;
  	fdma->ops.nextptr_cb = &fdma_nextptr_cb;
  	/* Fetch a netdev for SKB and NAPI use, any will do */
-@@ -318,7 +315,7 @@ static void sparx5_fdma_rx_init(struct s
+@@ -324,7 +321,7 @@ static void sparx5_fdma_rx_init(struct s
  }
  
  static void sparx5_fdma_tx_init(struct sparx5 *sparx5,
@@ -198,7 +198,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  {
  	struct fdma *fdma = &tx->fdma;
  
-@@ -326,8 +323,8 @@ static void sparx5_fdma_tx_init(struct s
+@@ -332,8 +329,8 @@ static void sparx5_fdma_tx_init(struct s
  	fdma->n_dcbs = FDMA_DCB_MAX;
  	fdma->n_dbs = FDMA_TX_DCB_MAX_DBS;
  	fdma->priv = sparx5;
@@ -209,7 +209,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	fdma->ops.dataptr_cb = &sparx5_fdma_tx_dataptr_cb;
  	fdma->ops.nextptr_cb = &fdma_nextptr_cb;
  }
-@@ -421,6 +418,7 @@ void sparx5_fdma_injection_mode(struct s
+@@ -427,6 +424,7 @@ void sparx5_fdma_injection_mode(struct s
  
  int sparx5_fdma_init(struct sparx5 *sparx5)
  {
@@ -217,7 +217,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	int err;
  
  	/* Reset FDMA state */
-@@ -437,14 +435,14 @@ int sparx5_fdma_init(struct sparx5 *spar
+@@ -443,14 +441,14 @@ int sparx5_fdma_init(struct sparx5 *spar
  		 sparx5, CPU_PROC_CTRL);
  
  	sparx5_fdma_injection_mode(sparx5);
