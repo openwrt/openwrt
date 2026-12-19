@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] net: phy: restart negotiation when the QCA81xx advertisement changes
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/phy/phy-c45.c
++++ b/drivers/net/phy/phy-c45.c
+@@ -1356,16 +1356,16 @@ int genphy_c45_read_status(struct phy_de
+ EXPORT_SYMBOL_GPL(genphy_c45_read_status);
+ 
+ /**
+- * genphy_c45_config_aneg - restart auto-negotiation or forced setup
++ * __genphy_c45_config_aneg - configure Clause 45 auto-negotiation
+  * @phydev: target phy_device struct
++ * @changed: a driver-specific advertisement field has already changed
+  *
+  * Description: If auto-negotiation is enabled, we configure the
+  *   advertising, and then restart auto-negotiation.  If it is not
+  *   enabled, then we force a configuration.
+  */
+-int genphy_c45_config_aneg(struct phy_device *phydev)
++int __genphy_c45_config_aneg(struct phy_device *phydev, bool changed)
+ {
+-	bool changed = false;
+ 	int ret;
+ 
+ 	if (phydev->autoneg == AUTONEG_DISABLE)
+@@ -1387,6 +1387,12 @@ int genphy_c45_config_aneg(struct phy_de
+ 
+ 	return genphy_c45_check_and_restart_aneg(phydev, changed);
+ }
++EXPORT_SYMBOL_GPL(__genphy_c45_config_aneg);
++
++int genphy_c45_config_aneg(struct phy_device *phydev)
++{
++	return __genphy_c45_config_aneg(phydev, false);
++}
+ EXPORT_SYMBOL_GPL(genphy_c45_config_aneg);
+ 
+ /* The gen10g_* functions are the old Clause 45 stub */
+--- a/drivers/net/phy/qca81xx.c
++++ b/drivers/net/phy/qca81xx.c
+@@ -423,16 +423,17 @@ static int qca81xx_config_aneg(struct ph
+ {
+ 	int ret;
+ 
+-	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII)
++	if (phydev->interface != PHY_INTERFACE_MODE_USXGMII ||
++	    phydev->autoneg == AUTONEG_DISABLE)
+ 		return genphy_c45_config_aneg(phydev);
+ 
+-	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND2, MII_CTRL1000,
+-			     ADVERTISE_1000FULL,
+-			     linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
+-					       phydev->advertising) ? ADVERTISE_1000FULL : 0);
++	ret = phy_modify_mmd_changed(phydev, MDIO_MMD_VEND2, MII_CTRL1000,
++				     ADVERTISE_1000FULL,
++				     linkmode_adv_to_mii_ctrl1000_t(phydev->advertising) &
++				     ADVERTISE_1000FULL);
+ 	if (ret < 0)
+ 		return ret;
+-	return genphy_c45_config_aneg(phydev);
++	return __genphy_c45_config_aneg(phydev, ret > 0);
+ }
+ 
+ static int qca81xx_probe(struct phy_device *phydev)
+--- a/include/linux/phy.h
++++ b/include/linux/phy.h
+@@ -2027,6 +2027,7 @@ int genphy_c45_read_eee_abilities(struct
+ int genphy_c45_pma_baset1_read_master_slave(struct phy_device *phydev);
+ int genphy_c45_read_status(struct phy_device *phydev);
+ int genphy_c45_baset1_read_status(struct phy_device *phydev);
++int __genphy_c45_config_aneg(struct phy_device *phydev, bool changed);
+ int genphy_c45_config_aneg(struct phy_device *phydev);
+ int genphy_c45_loopback(struct phy_device *phydev, bool enable, int speed);
+ int genphy_c45_pma_resume(struct phy_device *phydev);
