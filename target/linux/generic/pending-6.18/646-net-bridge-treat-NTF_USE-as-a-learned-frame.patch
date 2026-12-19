@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Tue, 15 Dec 2026 15:09:46 +0100
+Subject: [PATCH] net: bridge: treat NTF_USE as a learned frame
+
+RTM_NEWNEIGH with NTF_USE is the way for user space to refresh an FDB
+entry of the bridge, in place of the frames the bridge does not see.
+bridger uses it for the flows it forwards before the bridge.
+
+The refresh also marks the entry as added by the user. switchdev is not
+notified of the dynamic entries of the user, so from the first refresh on
+the driver misses every move of that address to another port, until the
+entry expires.
+
+On a GL-MT6000 (MT7531) the PC and a second access point are behind lan1.
+A client that came back from the second access point was in the bridge on
+the Wi-Fi port, while the switch still had it on lan1 and dropped the
+frames of the PC to it: 200 pings were lost and added 204 to RxFiltering
+of lan1. It lasted almost 4 minutes, until the switch aged the entry out.
+
+Update the entry as a frame from that address does, without the user mark.
+An entry that the refresh creates is then a learned one and counts for
+fdb_max_learned: at the limit, the refresh of an address that is not in
+the table creates nothing, as a frame does not either.
+
+A frame also refreshes one entry only, while a request without a VLAN
+refreshed the one of VID 0 and those of every VLAN of the port. When the
+client roams, its frames move only their own entry. The others stay on
+the old port, and the drivers would now be notified of them.
+
+Without a VLAN in the request, refresh only the entry that an untagged
+frame does: VID 0, or the PVID of the port with VLAN filtering. On a port
+without a PVID the bridge drops such a frame. The request now fails there
+and has to name the VLAN.
+
+Tested with user mode Linux and a notifier that prints the FDB events: an
+address learned on a port, refreshed with "bridge fdb replace ... master
+use dynamic" and moved to a second port gives no event without this
+change, and the deletion and the addition with it. With VLAN filtering
+and two VLANs on both ports, no entry is left on the first port.
+
+On the GL-MT6000 with this change, without VLAN filtering, a client that
+came back the same way was unreachable from the PC for 2.8 s, and lan1
+did not keep its address.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -1287,9 +1287,13 @@ static int __br_fdb_add(struct ndmsg *nd
+ 		if (!nbp_state_should_learn(p))
+ 			return 0;
+ 
++		/* Same as a frame from this address on the port. The entry is
++		 * not marked as added by the user: switchdev is not notified of
++		 * such dynamic entries, and would miss the next roaming.
++		 */
+ 		local_bh_disable();
+ 		rcu_read_lock();
+-		br_fdb_update(br, p, addr, vid, BIT(BR_FDB_ADDED_BY_USER));
++		br_fdb_update(br, p, addr, vid, 0);
+ 		rcu_read_unlock();
+ 		local_bh_enable();
+ 	} else if (ndm->ndm_flags & NTF_EXT_LEARNED) {
+@@ -1383,6 +1387,21 @@ int br_fdb_add(struct ndmsg *ndm, struct
+ 		/* VID was specified, so use it. */
+ 		err = __br_fdb_add(ndm, br, p, addr, nlh_flags, vid, nfea_tb,
+ 				   notified, extack);
++	} else if (ndm->ndm_flags & NTF_USE) {
++		/* Same as a frame without a VLAN tag: it refreshes one entry,
++		 * the one of VID 0 or, with VLAN filtering, of the PVID.
++		 */
++		if (br_opt_get(br, BROPT_VLAN_ENABLED)) {
++			vid = br_get_pvid(vg);
++			if (!vid) {
++				NL_SET_ERR_MSG_MOD(extack,
++						   "FDB refresh without a VLAN needs a PVID");
++				return -EINVAL;
++			}
++		}
++
++		err = __br_fdb_add(ndm, br, p, addr, nlh_flags, vid, nfea_tb,
++				   notified, extack);
+ 	} else {
+ 		err = __br_fdb_add(ndm, br, p, addr, nlh_flags, 0, nfea_tb,
+ 				   notified, extack);
