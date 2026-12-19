@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Tue, 8 Dec 2026 18:12:54 -0800
+Subject: [PATCH] wifi: mt76: mt76x2u: don't calibrate the channel being
+ scanned
+
+mt76x2u_phy_set_channel() clears channel_cal_done and skips the channel
+calibration while scanning. The calibration work runs every second
+regardless, finds channel_cal_done clear and calibrates the scan
+channel: it stops the MAC with mt76x2u_mac_stop() and runs the MCU
+calibrations, about 1.15 s on an MT7612U, on a channel that the scan
+leaves again shortly after. A single-channel off-channel scan took 2.8 s
+instead of 1.5 s because of it. mt76x2u_set_channel() used to cancel the
+work on every channel change, until commit f4fdd7716290 ("wifi: mt76:
+partially move channel change code to core") moved the channel change
+to the core.
+
+Cancel the calibration work when a scan starts, waiting for a run that
+has already started. Also skip it while scanning, without queueing it
+again: a run can still start after mt76_sw_scan() sets MT76_SCANNING and
+before the work is cancelled, and the cancel would then wait for the
+whole calibration. mt76x2u_phy_set_channel() already doesn't queue the
+work while scanning. mt76x02_sw_scan_complete() queues it to run at once
+when the scan is done, which does nothing while the work is still
+pending, so a pending run left over from before the scan would also
+have delayed the calibration of the operating channel by up to a
+second.
+
+With this, a single-channel off-channel scan takes 0.77 s, and the
+calibration work runs right after mt76x02_sw_scan_complete() (traced on
+an MT7612U).
+
+Fixes: f4fdd7716290 ("wifi: mt76: partially move channel change code to core")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x2/usb_main.c
++++ b/mt76x2/usb_main.c
+@@ -89,6 +89,22 @@ mt76x2u_config(struct ieee80211_hw *hw,
+ 	return err;
+ }
+ 
++static void
++mt76x2u_sw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++		const u8 *mac)
++{
++	struct mt76x02_dev *dev = hw->priv;
++
++	mt76_sw_scan(hw, vif, mac);
++
++	/* Calibration stops the MAC for over a second, so it must not run
++	 * on the channels being scanned. Wait for a run that has already
++	 * started, and drop a pending one: mt76x02_sw_scan_complete()
++	 * queues it again, and that is a no-op while it is still pending.
++	 */
++	cancel_delayed_work_sync(&dev->cal_work);
++}
++
+ const struct ieee80211_ops mt76x2u_ops = {
+ 	.add_chanctx = ieee80211_emulate_add_chanctx,
+ 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
+@@ -108,7 +124,7 @@ const struct ieee80211_ops mt76x2u_ops =
+ 	.bss_info_changed = mt76x02_bss_info_changed,
+ 	.configure_filter = mt76x02_configure_filter,
+ 	.conf_tx = mt76x02_conf_tx,
+-	.sw_scan_start = mt76_sw_scan,
++	.sw_scan_start = mt76x2u_sw_scan,
+ 	.sw_scan_complete = mt76x02_sw_scan_complete,
+ 	.sta_rate_tbl_update = mt76x02_sta_rate_tbl_update,
+ 	.get_txpower = mt76_get_txpower,
+--- a/mt76x2/usb_phy.c
++++ b/mt76x2/usb_phy.c
+@@ -45,6 +45,16 @@ void mt76x2u_phy_calibrate(struct work_s
+ 
+ 	dev = container_of(work, struct mt76x02_dev, cal_work.work);
+ 
++	/* Don't calibrate the channel being scanned: it is left again
++	 * shortly, and the calibration stops the MAC for over a second.
++	 * A run can start between mt76_sw_scan() setting MT76_SCANNING
++	 * and mt76x2u_sw_scan() cancelling the work, which then waits for
++	 * it. Don't queue the work again either:
++	 * mt76x02_sw_scan_complete() queues it when the scan is done.
++	 */
++	if (test_bit(MT76_SCANNING, &dev->mphy.state))
++		return;
++
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+ 	mt76x2u_phy_channel_calibrate(dev, false);
