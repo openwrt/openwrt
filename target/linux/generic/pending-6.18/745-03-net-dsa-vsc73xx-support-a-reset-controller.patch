@@ -1,0 +1,113 @@
+From 02ddf54aa84975932f80d727ff22ba306a3ca4ed Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 8 Dec 2026 11:25:02 +0100
+Subject: [PATCH 3/5] net: dsa: vsc73xx: support a reset controller for the
+ reset pin
+
+The driver can only pulse the chip reset through a GPIO. Some boards,
+such as the Atheros AP83, drive the switch reset pin from a SoC reset
+controller line instead.
+
+Look up an optional reset control alongside the reset GPIO and drive
+both through a common helper, so either can be used to bring the chip
+out of reset at probe time, to recover a chip that does not respond,
+and to put it back into reset on removal.
+
+The removal path now uses gpiod_set_value_cansleep() via the helper,
+which also avoids a warning when the reset GPIO sits on a controller
+that can sleep.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/dsa/vitesse-vsc73xx-core.c | 26 ++++++++++++++++++++++----
+ drivers/net/dsa/vitesse-vsc73xx.h      |  4 ++++
+ 2 files changed, 26 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/dsa/vitesse-vsc73xx-core.c
++++ b/drivers/net/dsa/vitesse-vsc73xx-core.c
+@@ -2330,6 +2330,16 @@ static int vsc73xx_gpio_probe(struct vsc
+ 	return 0;
+ }
+ 
++static void vsc73xx_set_reset(struct vsc73xx *vsc, bool assert)
++{
++	gpiod_set_value_cansleep(vsc->reset, assert);
++
++	if (assert)
++		reset_control_assert(vsc->rstc);
++	else
++		reset_control_deassert(vsc->rstc);
++}
++
+ int vsc73xx_probe(struct vsc73xx *vsc)
+ {
+ 	struct device *dev = vsc->dev;
+@@ -2341,20 +2351,28 @@ int vsc73xx_probe(struct vsc73xx *vsc)
+ 		dev_err(dev, "failed to get RESET GPIO\n");
+ 		return PTR_ERR(vsc->reset);
+ 	}
+-	if (vsc->reset)
++
++	vsc->rstc = devm_reset_control_get_optional_exclusive(dev, NULL);
++	if (IS_ERR(vsc->rstc))
++		return dev_err_probe(dev, PTR_ERR(vsc->rstc),
++				     "failed to get reset control\n");
++
++	if (vsc->reset || vsc->rstc) {
++		vsc73xx_set_reset(vsc, false);
+ 		/* Wait 20ms according to datasheet table 245 */
+ 		msleep(20);
++	}
+ 
+ 	ret = vsc73xx_detect(vsc);
+ 	if (ret == -EAGAIN) {
+ 		dev_err(vsc->dev,
+ 			"Chip seems to be out of control. Assert reset and try again.\n");
+-		gpiod_set_value_cansleep(vsc->reset, 1);
++		vsc73xx_set_reset(vsc, true);
+ 		/* Reset pulse should be 20ns minimum, according to datasheet
+ 		 * table 245, so 10us should be fine
+ 		 */
+ 		usleep_range(10, 100);
+-		gpiod_set_value_cansleep(vsc->reset, 0);
++		vsc73xx_set_reset(vsc, false);
+ 		/* Wait 20ms according to datasheet table 245 */
+ 		msleep(20);
+ 		ret = vsc73xx_detect(vsc);
+@@ -2401,7 +2419,7 @@ EXPORT_SYMBOL(vsc73xx_probe);
+ void vsc73xx_remove(struct vsc73xx *vsc)
+ {
+ 	dsa_unregister_switch(vsc->ds);
+-	gpiod_set_value(vsc->reset, 1);
++	vsc73xx_set_reset(vsc, true);
+ }
+ EXPORT_SYMBOL(vsc73xx_remove);
+ 
+--- a/drivers/net/dsa/vitesse-vsc73xx.h
++++ b/drivers/net/dsa/vitesse-vsc73xx.h
+@@ -2,6 +2,7 @@
+ #include <linux/device.h>
+ #include <linux/etherdevice.h>
+ #include <linux/gpio/driver.h>
++#include <linux/reset.h>
+ 
+ /* The VSC7395 switch chips have 5+1 ports which means 5 ordinary ports and
+  * a sixth CPU port facing the processor with an RGMII interface. These ports
+@@ -34,6 +35,8 @@ struct vsc73xx_portinfo {
+  * struct vsc73xx - VSC73xx state container: main data structure
+  * @dev: The device pointer
+  * @reset: The descriptor for the GPIO line tied to the reset pin
++ * @rstc: Reset controller line tied to the reset pin, used when the reset
++ *	pin is driven by a SoC reset controller instead of a GPIO
+  * @ds: Pointer to the DSA core structure
+  * @gc: Main structure of the GPIO controller
+  * @chipid: Storage for the Chip ID value read from the CHIPID register of the
+@@ -50,6 +53,7 @@ struct vsc73xx_portinfo {
+ struct vsc73xx {
+ 	struct device			*dev;
+ 	struct gpio_desc		*reset;
++	struct reset_control		*rstc;
+ 	struct dsa_switch		*ds;
+ 	struct gpio_chip		gc;
+ 	u16				chipid;
