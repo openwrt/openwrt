@@ -241,7 +241,7 @@ struct otto_l3_ctrl {
 	struct work_struct fwd_report_work;	/* logs the state once at probe */
 	bool v4_sysctl_off;	/* because of the forwarding sysctls */
 	bool v6_sysctl_off;
-	struct socket *netconf_sock;	/* tells of netconf changes */
+	struct socket *netconf_sock;	/* tells of netconf and link changes */
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */

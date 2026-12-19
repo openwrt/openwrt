@@ -5205,14 +5205,16 @@ static void otto_l3_netconf_data_ready(struct sock *sk)
 }
 
 /* No notifier tells the kernel's own code of a forwarding sysctl changing,
- * only an RTM_NEWNETCONF to netlink listeners, sent under rtnl. Listen to
- * those.
+ * only an RTM_NEWNETCONF to netlink listeners, sent under rtnl. A device
+ * joining or leaving a bridge or LAG, which changes the devices that count,
+ * comes as an RTM_NEWLINK. Listen to both.
  */
 static int otto_l3_netconf_open(struct otto_l3_ctrl *ctrl)
 {
 	struct sockaddr_nl snl = {
 		.nl_family = AF_NETLINK,
-		.nl_groups = BIT(RTNLGRP_IPV4_NETCONF - 1) | BIT(RTNLGRP_IPV6_NETCONF - 1),
+		.nl_groups = BIT(RTNLGRP_LINK - 1) | BIT(RTNLGRP_IPV4_NETCONF - 1) |
+			     BIT(RTNLGRP_IPV6_NETCONF - 1),
 	};
 	struct socket *sock;
 	int err;
