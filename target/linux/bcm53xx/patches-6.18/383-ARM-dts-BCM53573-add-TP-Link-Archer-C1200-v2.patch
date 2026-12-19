@@ -1,0 +1,111 @@
+From d66c704f4788a59b206df6b088a7edab979dc811 Mon Sep 17 00:00:00 2001
+From: Ryszard Gwizdak <rgw@marm.pl>
+Date: Sun, 29 Nov 2026 18:15:10 +0000
+Subject: [PATCH] ARM: dts: BCM53573: add TP-Link Archer C1200 v2
+
+Describe the EU v2 board using the BCM53573 SoC description. Keep one
+DSA CPU port (port 5 to gmac1), as tested by the original board port.
+The GPIO assignments come from the factory NVRAM.
+
+Based on the board DTS and switch-port fix by Vygis1.
+Link: https://github.com/Vygis1/archer-c1200-v2-openwrt/commit/511e3a77eca83b2ec0e76553edae302e0c474f83
+
+Signed-off-by: Ryszard Gwizdak <rgw@marm.pl>
+---
+ arch/arm/boot/dts/broadcom/Makefile           |  1 +
+ .../bcm47189-tplink-archer-c1200-v2.dts       | 79 +++++++++++++++++++
+ 2 files changed, 80 insertions(+)
+ create mode 100644 arch/arm/boot/dts/broadcom/bcm47189-tplink-archer-c1200-v2.dts
+
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -104,6 +104,7 @@ dtb-$(CONFIG_ARCH_BCM_53573) += \
+ 	bcm47189-luxul-xap-1440.dtb \
+ 	bcm47189-luxul-xap-810.dtb \
+ 	bcm47189-tenda-ac9.dtb \
++	bcm47189-tplink-archer-c1200-v2.dtb \
+ 	bcm947189acdbmr.dtb
+ dtb-$(CONFIG_ARCH_BCM_CYGNUS) += \
+ 	bcm911360_entphn.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm47189-tplink-archer-c1200-v2.dts
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * TP-Link Archer C1200 v2 (BCM47189). Based on bcm47189-tenda-ac9.dts.
++ * GPIOs from the stock NVRAM: fr_gpio=7, gpio9=wps_button, gpio10=wps_led.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/leds/common.h>
++
++#include "bcm53573.dtsi"
++
++/ {
++	compatible = "tplink,archer-c1200-v2", "brcm,bcm47189", "brcm,bcm53573";
++	model = "TP-Link Archer C1200 v2";
++
++	chosen {
++		bootargs = "console=ttyS0,115200 earlycon";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x08000000>;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-wps {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WPS;
++			gpios = <&chipcommon 10 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button-restart {
++			label = "Reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&chipcommon 7 GPIO_ACTIVE_LOW>;
++		};
++
++		button-wps {
++			label = "WPS";
++			linux,code = <KEY_WPS_BUTTON>;
++			gpios = <&chipcommon 9 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++&switch {
++	status = "okay";
++
++	ports {
++		port@0 {
++			label = "wan";
++		};
++
++		port@1 {
++			label = "lan1";
++		};
++
++		port@2 {
++			label = "lan2";
++		};
++
++		port@3 {
++			label = "lan3";
++		};
++
++		port@4 {
++			label = "lan4";
++		};
++
++		/delete-node/ port@8;
++	};
++};

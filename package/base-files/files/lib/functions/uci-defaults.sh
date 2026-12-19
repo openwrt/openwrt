@@ -39,13 +39,15 @@ ucidef_set_interface() {
 
 		[ -n "$opt" -a -n "$val" ] || break
 
-		[ "$opt" = "device" -a "$val" != "${val/ //}" ] && {
+		# An explicit ports list also creates a bridge for a single port.
+		if [ "$opt" = "ports" ] ||
+		   [ "$opt" = "device" -a "$val" != "${val/ //}" ]; then
 			json_select_array "ports"
 			for e in $val; do json_add_string "" "$e"; done
 			json_close_array
-		} || {
+		else
 			json_add_string "$opt" "$val"
-		}
+		fi
 	done
 
 	if ! json_is_a protocol string; then

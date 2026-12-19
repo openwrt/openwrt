@@ -43,6 +43,11 @@ bcm53xx_setup_interfaces()
 	phicomm,k3)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		;;
+	tplink,archer-c1200-v2)
+		ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+		# This switch setup needs a bridge for WAN ingress to reach the CPU.
+		ucidef_set_interface wan ports "wan"
+		;;
 	*)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
 		;;
@@ -53,9 +58,21 @@ bcm53xx_setup_macs()
 {
 	local board="$1"
 
+	local label_mac wan_macaddr
+
 	wan_macaddr="$(nvram get wan_hwaddr)"
 
 	case "$board" in
+	tplink,archer-c1200-v2)
+		label_mac="$(mtd_get_mac_binary tplink 8)"
+		if [ -n "$label_mac" ] && [ "$label_mac" != 00:00:00:00:00:00 ] &&
+		   [ "$label_mac" != ff:ff:ff:ff:ff:ff ]; then
+			ucidef_set_label_macaddr "$label_mac"
+			ucidef_set_interface_macaddr "lan" "$label_mac"
+			# Derive a WAN MAC without consuming another vendor address.
+			wan_macaddr="$(macaddr_setbit_la "$label_mac")"
+		fi
+		;;
 	netgear,r7900 | \
 	netgear,r8000 | \
 	netgear,r8500)
