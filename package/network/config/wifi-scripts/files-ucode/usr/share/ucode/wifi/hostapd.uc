@@ -222,7 +222,18 @@ function device_htmode_append(config) {
 	case 'VHT40':
 	case 'HE40':
 	case 'EHT40':
-		config.vht_oper_centr_freq_seg0_idx = config.channel + (((config.channel / 4) + config.channel_offset) % 2 ? 2 : -2);
+		if (config.band == '2g') {
+			/* 2.4GHz VHT40 is an HT40 secondary-channel extension;
+			 * derive the VHT center from the already-selected HT40
+			 * offset instead of the 5GHz channel-modulo formula.
+			 */
+			if (config.channel >= 7)
+				config.vht_oper_centr_freq_seg0_idx = config.channel - 2;
+			else
+				config.vht_oper_centr_freq_seg0_idx = config.channel + 2;
+		} else {
+			config.vht_oper_centr_freq_seg0_idx = config.channel + (((config.channel / 4) + config.channel_offset) % 2 ? 2 : -2);
+		}
 		break;
 
 	case 'VHT80':
@@ -304,7 +315,10 @@ function device_htmode_append(config) {
 		append_vars(config, [ 'op_class' ]);
 	}
 
-	if (config.ieee80211ac && config.hw_mode == 'a') {
+	/* 2.4 GHz only has VHT when the band opted into QAM-256; otherwise
+	 * hostapd would beacon a VHT IE with an empty MCS map.
+	 */
+	if (config.ieee80211ac && (config.hw_mode == 'a' || phy_capabilities.vht_capa)) {
 		/* VHT capab */
 		if (config.vht_oper_chwidth < 2) {
 			config.vht160 = 0;
