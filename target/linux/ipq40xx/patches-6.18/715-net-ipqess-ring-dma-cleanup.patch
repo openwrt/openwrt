@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ronny Kramer <legodevgit@mailbox.org>
+Date: Thu, 17 Dec 2026 10:20:00 +0000
+Subject: [PATCH] net: ipqess: unwind partial RX rings and release mapped TX slots
+
+Make ipqess_rx_ring_free() safe on partially allocated rings and call
+it if RX allocation fails in ipqess_hw_init(). Flush queue-disable
+writes before freeing rings, drain outstanding TX descriptors from tail
+to head, mark IPQESS_DESC_PAGE only after skb_frag_dma_map() succeeds,
+and still kick previously batched TX packets if the final packet fails.
+
+Developed with GPT-6 Sol / GPT-6.3 Astra and reviewed with Gemini 4 Neon.
+Tested on Cisco AIR-AP1815W-E-K9 (IPQ4019 / QCA8337N).
+
+Signed-off-by: Ronny Kramer <legodevgit@mailbox.org>
+---
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
+@@ -155,18 +155,19 @@ static void ipqess_tx_ring_free(struct ipqess *ess)
+ 	int i;
+ 
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+-		int j;
++		struct ipqess_tx_ring *ring = &ess->tx_ring[i];
+ 
+-		if (ess->tx_ring[i].hw_desc)
++		if (!ring->hw_desc || !ring->buf)
+ 			continue;
+ 
+-		for (j = 0; j < IPQESS_TX_RING_SIZE; j++) {
+-			struct ipqess_buf *buf = &ess->tx_ring[i].buf[j];
+-
+-			ipqess_tx_unmap_and_free(&ess->pdev->dev, buf);
++		/* Even across wrap, unmap all fragments before freeing the skb. */
++		while (ring->tail != ring->head) {
++			ipqess_tx_unmap_and_free(&ess->pdev->dev,
++						 &ring->buf[ring->tail]);
++			ring->tail = IPQESS_NEXT_IDX(ring->tail, ring->count);
+ 		}
+ 
+-		ess->tx_ring[i].buf = NULL;
++		ring->buf = NULL;
+ 	}
+ }
+ 
+@@ -253,7 +254,7 @@ static void ipqess_rx_refill(struct ipqess_rx_ring *rx_ring, u32 count)
+ 
+ static int ipqess_rx_ring_alloc(struct ipqess *ess)
+ {
+-	int i;
++	int i, err;
+ 
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+ 		int j;
+@@ -278,13 +279,15 @@ static int ipqess_rx_ring_alloc(struct ipqess *ess)
+ 		if (!ess->rx_ring[i].hw_desc)
+ 			return -ENOMEM;
+ 
+-		for (j = 0; j < IPQESS_RX_RING_SIZE; j++)
+-			if (ipqess_rx_buf_alloc(&ess->rx_ring[i]) < 0)
+-				return -ENOMEM;
+-
+ 		spin_lock_init(&ess->rx_ring[i].irq_lock);
+ 		INIT_DELAYED_WORK(&ess->rx_ring[i].refill_work, ipqess_refill_work);
+ 
++		for (j = 0; j < IPQESS_RX_RING_SIZE; j++) {
++			err = ipqess_rx_buf_alloc(&ess->rx_ring[i]);
++			if (err)
++				return err;
++		}
++
+ 		ipqess_w32(ess, IPQESS_REG_RFD_BASE_ADDR_Q(ess->rx_ring[i].idx),
+ 			   (u32)(ess->rx_ring[i].dma));
+ 	}
+@@ -303,6 +306,9 @@ static void ipqess_rx_ring_free(struct ipqess *ess)
+ 	for (i = 0; i < IPQESS_NETDEV_QUEUES; i++) {
+ 		int j;
+ 
++		if (!ess->rx_ring[i].hw_desc)
++			continue;
++
+ 		cancel_delayed_work_sync(&ess->rx_ring[i].refill_work);
+ 
+ 		for (j = 0; j < IPQESS_RX_RING_SIZE; j++) {
+@@ -314,6 +320,7 @@ static void ipqess_rx_ring_free(struct ipqess *ess)
+ 					 ess->rx_ring[i].buf[j].length,
+ 					 DMA_FROM_DEVICE);
+ 			dev_kfree_skb_any(ess->rx_ring[i].buf[j].skb);
++			ess->rx_ring[i].buf[j].skb = NULL;
+ 		}
+ 	}
+ }
+@@ -871,13 +878,13 @@ static int ipqess_tx_map_and_fill(struct ipqess_tx_ring *tx_ring,
+ 		desc = ipqess_tx_desc_next(tx_ring);
+ 		buf = ipqess_get_tx_buffer(tx_ring, desc);
+ 		buf->length = len;
+-		buf->flags |= IPQESS_DESC_PAGE;
+ 		buf->dma = skb_frag_dma_map(&pdev->dev, frag, 0, len,
+ 					    DMA_TO_DEVICE);
+ 
+ 		if (dma_mapping_error(&pdev->dev, buf->dma))
+ 			goto dma_error;
+ 
++		buf->flags |= IPQESS_DESC_PAGE;
+ 		desc->addr = cpu_to_le32(buf->dma);
+ 		desc->len  = cpu_to_le16(len);
+ 		desc->svlan_tag = cpu_to_le16(svlan_tag);
+@@ -935,17 +942,18 @@ static netdev_tx_t ipqess_xmit(struct sk_buff *skb, struct net_device *netdev)
+ 	if (ret) {
+ 		dev_kfree_skb_any(skb);
+ 		ess->stats.tx_errors++;
+-		goto err_out;
++		goto kick;
+ 	}
+ 
+ 	ess->stats.tx_packets++;
+ 	ess->stats.tx_bytes += skb->len;
+ 	netdev_tx_sent_queue(tx_ring->nq, skb->len);
+ 
++kick:
++	/* A failed final packet must still publish an earlier batched packet. */
+ 	if (!netdev_xmit_more() || netif_xmit_stopped(tx_ring->nq))
+ 		ipqess_kick_tx(tx_ring);
+ 
+-err_out:
+ 	return NETDEV_TX_OK;
+ }
+ 
+@@ -1067,6 +1075,8 @@ static void ipqess_hw_stop(struct ipqess *ess)
+ 	/* disable RX and TX queues */
+ 	ipqess_m32(ess, IPQESS_RXQ_CTRL_EN_MASK, 0, IPQESS_REG_RXQ_CTRL);
+ 	ipqess_m32(ess, IPQESS_TXQ_CTRL_TXQ_EN, 0, IPQESS_REG_TXQ_CTRL);
++	/* Flush the posted queue-disable writes before releasing mappings. */
++	ipqess_r32(ess, IPQESS_REG_TXQ_CTRL);
+ }
+ 
+ static int ipqess_hw_init(struct ipqess *ess)
+@@ -1116,7 +1126,7 @@ static int ipqess_hw_init(struct ipqess *ess)
+ 
+ 	err = ipqess_rx_ring_alloc(ess);
+ 	if (err)
+-		return err;
++		goto err_rx_ring_free;
+ 
+ 	err = ipqess_tx_ring_alloc(ess);
+ 	if (err)
+@@ -1164,7 +1174,7 @@ static int ipqess_hw_init(struct ipqess *ess)
+ 	return 0;
+ 
+ err_rx_ring_free:
+-
++	/* Ring bases have not been loaded and both queues are still disabled. */
+ 	ipqess_rx_ring_free(ess);
+ 	return err;
+ }

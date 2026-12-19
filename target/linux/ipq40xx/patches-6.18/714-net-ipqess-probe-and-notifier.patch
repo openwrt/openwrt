@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ronny Kramer <legodevgit@mailbox.org>
+Date: Thu, 17 Dec 2026 10:20:00 +0000
+Subject: [PATCH] net: ipqess: propagate probe errors and unregister the notifier
+
+Use devm_clk_get_enabled() so clock enable and disable stay paired.
+Propagate reset and platform_get_irq() errors (including -EPROBE_DEFER)
+before initializing rings, and unregister the global netdevice notifier
+in ipqess_axi_remove() before unregistering the netdev.
+
+Developed with GPT-6 Sol / GPT-6.3 Astra and reviewed with Gemini 4 Neon.
+Tested on Cisco AIR-AP1815W-E-K9 (IPQ4019 / QCA8337N).
+
+Signed-off-by: Ronny Kramer <legodevgit@mailbox.org>
+---
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
+@@ -1197,19 +1197,26 @@ static struct phylink_mac_ops ipqess_phylink_mac_ops = {
+ 	.mac_link_down		= ipqess_mac_link_down,
+ };
+ 
+-static void ipqess_reset(struct ipqess *ess)
++static int ipqess_reset(struct ipqess *ess)
+ {
+-	reset_control_assert(ess->ess_rst);
++	int err;
++
++	err = reset_control_assert(ess->ess_rst);
++	if (err)
++		return err;
+ 
+ 	mdelay(10);
+ 
+-	reset_control_deassert(ess->ess_rst);
++	err = reset_control_deassert(ess->ess_rst);
++	if (err)
++		return err;
+ 
+ 	/* Waiting for all inner tables to be flushed and reinitialized.
+ 	 * This takes between 5 and 10 ms
+ 	 */
+ 
+ 	mdelay(10);
++	return 0;
+ }
+ 
+ static int ipqess_axi_probe(struct platform_device *pdev)
+@@ -1218,7 +1225,8 @@ static int ipqess_axi_probe(struct platform_device *pdev)
+ 	struct net_device *netdev;
+ 	phy_interface_t phy_mode;
+ 	struct ipqess *ess;
+-	int i, err = 0;
++	struct clk *clk;
++	int i, err;
+ 
+ 	netdev = devm_alloc_etherdev_mqs(&pdev->dev, sizeof(*ess),
+ 					 IPQESS_NETDEV_QUEUES,
+@@ -1253,15 +1261,18 @@ static int ipqess_axi_probe(struct platform_device *pdev)
+ 		return err;
+ 	}
+ 
+-	ess->ess_clk = devm_clk_get(&pdev->dev, NULL);
+-	if (!IS_ERR(ess->ess_clk))
+-		clk_prepare_enable(ess->ess_clk);
++	clk = devm_clk_get_enabled(&pdev->dev, NULL);
++	if (IS_ERR(clk))
++		return dev_err_probe(&pdev->dev, PTR_ERR(clk), "failed to enable ESS clock\n");
+ 
+ 	ess->ess_rst = devm_reset_control_get(&pdev->dev, NULL);
+ 	if (IS_ERR(ess->ess_rst))
+-		goto err_clk;
++		return dev_err_probe(&pdev->dev, PTR_ERR(ess->ess_rst),
++				     "failed to get ESS reset\n");
+ 
+-	ipqess_reset(ess);
++	err = ipqess_reset(ess);
++	if (err)
++		return dev_err_probe(&pdev->dev, err, "failed to reset ESS\n");
+ 
+ 	ess->phylink_config.dev = &netdev->dev;
+ 	ess->phylink_config.type = PHYLINK_NETDEV;
+@@ -1274,19 +1285,23 @@ static int ipqess_axi_probe(struct platform_device *pdev)
+ 	ess->phylink = phylink_create(&ess->phylink_config,
+ 				      of_fwnode_handle(np), phy_mode,
+ 				      &ipqess_phylink_mac_ops);
+-	if (IS_ERR(ess->phylink)) {
+-		err = PTR_ERR(ess->phylink);
+-		goto err_clk;
+-	}
++	if (IS_ERR(ess->phylink))
++		return PTR_ERR(ess->phylink);
+ 
+ 	for (i = 0; i < IPQESS_MAX_TX_QUEUE; i++) {
+-		ess->tx_irq[i] = platform_get_irq(pdev, i);
++		err = platform_get_irq(pdev, i);
++		if (err < 0)
++			goto err_phylink;
++		ess->tx_irq[i] = err;
+ 		scnprintf(ess->tx_irq_names[i], sizeof(ess->tx_irq_names[i]),
+ 			  "%s:txq%d", pdev->name, i);
+ 	}
+ 
+ 	for (i = 0; i < IPQESS_MAX_RX_QUEUE; i++) {
+-		ess->rx_irq[i] = platform_get_irq(pdev, i + IPQESS_MAX_TX_QUEUE);
++		err = platform_get_irq(pdev, i + IPQESS_MAX_TX_QUEUE);
++		if (err < 0)
++			goto err_phylink;
++		ess->rx_irq[i] = err;
+ 		scnprintf(ess->rx_irq_names[i], sizeof(ess->rx_irq_names[i]),
+ 			  "%s:rxq%d", pdev->name, i);
+ 	}
+@@ -1340,9 +1355,6 @@ err_hw_stop:
+ err_phylink:
+ 	phylink_destroy(ess->phylink);
+ 
+-err_clk:
+-	clk_disable_unprepare(ess->ess_clk);
+-
+ 	return err;
+ }
+ 
+@@ -1351,6 +1363,7 @@ static void ipqess_axi_remove(struct platform_device *pdev)
+ 	const struct net_device *netdev = platform_get_drvdata(pdev);
+ 	struct ipqess *ess = netdev_priv(netdev);
+ 
++	unregister_netdevice_notifier(&ess->netdev_notifier);
+ 	unregister_netdev(ess->netdev);
+ 	ipqess_hw_stop(ess);
+ 
+@@ -1358,7 +1371,6 @@ static void ipqess_axi_remove(struct platform_device *pdev)
+ 	ipqess_rx_ring_free(ess);
+ 
+ 	phylink_destroy(ess->phylink);
+-	clk_disable_unprepare(ess->ess_clk);
+ }
+ 
+ static const struct of_device_id ipqess_of_mtable[] = {
+--- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
++++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.h
+@@ -160,7 +160,6 @@ struct ipqess {
+ 	struct net_device *netdev;
+ 	void __iomem *hw_addr;
+ 
+-	struct clk *ess_clk;
+ 	struct reset_control *ess_rst;
+ 
+ 	struct ipqess_rx_ring rx_ring[IPQESS_NETDEV_QUEUES];
