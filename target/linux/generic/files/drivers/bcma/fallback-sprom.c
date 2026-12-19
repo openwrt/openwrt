@@ -59,18 +59,22 @@ int bcma_get_fallback_sprom(struct bcma_bus *bus, struct ssb_sprom *out)
 	struct bcma_fbs *pos;
 	u32 pci_bus, pci_dev;
 
-	if (bus->hosttype != BCMA_HOSTTYPE_PCI)
+	if (bus->hosttype == BCMA_HOSTTYPE_SOC) {
+		pci_bus = 0;
+		pci_dev = 0;
+	} else if (bus->hosttype == BCMA_HOSTTYPE_PCI) {
+		pci_bus = bus->host_pci->bus->number;
+		pci_dev = PCI_SLOT(bus->host_pci->devfn);
+	} else {
 		return -ENOENT;
-
-	pci_bus = bus->host_pci->bus->number;
-	pci_dev = PCI_SLOT(bus->host_pci->devfn);
+	}
 
 	list_for_each_entry(pos, &bcma_fbs_list, list) {
 		if (pos->pci_bus != pci_bus ||
 		    pos->pci_dev != pci_dev)
 		    	continue;
 
-		if (pos->devid_override)
+		if (pos->devid_override && bus->hosttype == BCMA_HOSTTYPE_PCI && bus->host_pci)
 			bus->host_pci->device = pos->sprom.dev_id;
 
 		memcpy(out, &pos->sprom, sizeof(struct ssb_sprom));
