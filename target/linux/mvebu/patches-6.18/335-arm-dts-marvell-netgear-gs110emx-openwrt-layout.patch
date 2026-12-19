@@ -1,0 +1,142 @@
+From f371931e466fd545f2764584d09b15381411eb62 Mon Sep 17 00:00:00 2001
+From: Pierre S <fun_key@mysweethome.ch>
+Date: Sat, 5 Dec 2026 08:30:00 +0100
+Subject: [PATCH] ARM: dts: marvell: gs110emx: fix CPU port, 10G ports, MAC
+ address and flash layout
+
+Merge the stock image0, config and debug partitions into a single
+"firmware" partition holding the NETGEAR header + FIT kernel + rootfs,
+split by mtdsplit-fit. Read the MAC address from the U-Boot environment
+and fix the partition unit addresses.
+
+Use the ethernet0 alias for eth0: U-Boot fills in the MAC address of the
+ethernetN alias from the matching environment variable, and ethernet1
+makes it use the eth1addr placeholder (00:50:43:82:30:38) instead of the
+real ethaddr.
+
+The RGMII delays between the CPU and the switch must be added by the
+switch: mvneta cannot insert them, so with "rgmii-id" on eth0 and "rgmii"
+on switch port 0 no delay is applied at all and every frame is received
+with a bad CRC. Swap the modes so that mv88e6xxx enables its RX/TX
+timing delays on port 0.
+
+The 88X3310P PHYs on switch ports 9 and 10 are strapped for RXAUI
+(MACTYPE 0: RXAUI, SGMII below 10G), not XAUI. Use "rxaui" so that the
+switch matches the PHYs.
+
+Raise the SPI flash clock from 3 MHz to 40 MHz. The stock firmware
+uses 108 MHz in its DT (capped to 50 MHz by the controller); reads are
+CPU bound with orion-spi, so 40 MHz is as fast as 50 MHz (~600 KB/s vs
+~240 KB/s at 3 MHz) with more margin.
+
+Signed-off-by: Pierre S <fun_key@mysweethome.ch>
+---
+ .../marvell/armada-381-netgear-gs110emx.dts   | 49 +++++++++++--------
+ 1 file changed, 29 insertions(+), 20 deletions(-)
+
+--- a/arch/arm/boot/dts/marvell/armada-381-netgear-gs110emx.dts
++++ b/arch/arm/boot/dts/marvell/armada-381-netgear-gs110emx.dts
+@@ -12,7 +12,8 @@
+ 
+ 	aliases {
+ 		/* So that mvebu u-boot can update the MAC addresses */
+-		ethernet1 = &eth0;
++		ethernet0 = &eth0;
++		label-mac-device = &eth0;
+ 	};
+ 
+ 	chosen {
+@@ -60,7 +61,9 @@
+ 	bm,pool-long = <0>;
+ 	bm,pool-short = <1>;
+ 	buffer-manager = <&bm>;
+-	phy-mode = "rgmii-id";
++	nvmem-cells = <&macaddr_uboot_ethaddr 0>;
++	nvmem-cell-names = "mac-address";
++	phy-mode = "rgmii";
+ 	pinctrl-0 = <&ge0_rgmii_pins>;
+ 	pinctrl-names = "default";
+ 	status = "okay";
+@@ -146,7 +149,7 @@
+ 
+ 			ethernet-port@0 {
+ 				ethernet = <&eth0>;
+-				phy-mode = "rgmii";
++				phy-mode = "rgmii-id";
+ 				reg = <0>;
+ 
+ 				fixed-link {
+@@ -208,7 +211,7 @@
+ 				/* 88X3310P external phy */
+ 				label = "lan9";
+ 				phy-handle = <&phy1>;
+-				phy-mode = "xaui";
++				phy-mode = "rxaui";
+ 				reg = <9>;
+ 			};
+ 
+@@ -216,7 +219,7 @@
+ 				/* 88X3310P external phy */
+ 				label = "lan10";
+ 				phy-handle = <&phy2>;
+-				phy-mode = "xaui";
++				phy-mode = "rxaui";
+ 				reg = <0xa>;
+ 			};
+ 		};
+@@ -245,7 +248,7 @@
+ 		#size-cells = <1>;
+ 		compatible = "jedec,spi-nor";
+ 		reg = <0>; /* Chip select 0 */
+-		spi-max-frequency = <3000000>;
++		spi-max-frequency = <40000000>;
+ 
+ 		partitions {
+ 			compatible = "fixed-partitions";
+@@ -261,26 +264,32 @@
+ 			partition@100000 {
+ 				label = "env";
+ 				reg = <0x00100000 0x00010000>;
+-			};
+ 
+-			partition@200000 {
+-				label = "rsv";
+-				reg = <0x00110000 0x00010000>;
+-			};
++				nvmem-layout {
++					compatible = "u-boot,env";
+ 
+-			partition@300000 {
+-				label = "image0";
+-				reg = <0x00120000 0x00900000>;
++					macaddr_uboot_ethaddr: ethaddr {
++						#nvmem-cell-cells = <1>;
++					};
++				};
+ 			};
+ 
+-			partition@400000 {
+-				label = "config";
+-				reg = <0x00a20000 0x00300000>;
++			partition@110000 {
++				label = "rsv";
++				read-only;
++				reg = <0x00110000 0x00010000>;
+ 			};
+ 
+-			partition@480000 {
+-				label = "debug";
+-				reg = <0x00d20000 0x002e0000>;
++			/*
++			 * Stock image0 (9M), config (3M) and debug (~2.9M)
++			 * merged. Images start with a 0x40 byte NETGEAR
++			 * header followed by the FIT kernel and the rootfs.
++			 */
++			partition@120000 {
++				label = "firmware";
++				compatible = "denx,fit";
++				openwrt,fit-offset = <0x40>;
++				reg = <0x00120000 0x00ee0000>;
+ 			};
+ 		};
+ 	};
