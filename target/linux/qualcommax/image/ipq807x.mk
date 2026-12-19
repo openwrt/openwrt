@@ -417,8 +417,7 @@ define Device/netgear_wax620
 	SOC := ipq8072
 	IMAGES += ui-factory.tar
 	IMAGE/ui-factory.tar := append-ubi | qsdk-ipq-factory-nand | pad-to 4096 | wax6xx-netgear-tar
-	DEVICE_PACKAGES := kmod-spi-gpio kmod-gpio-nxp-74hc164 \
-		ipq-wifi-netgear_wax620
+	DEVICE_PACKAGES := ipq-wifi-netgear_wax620
 endef
 TARGET_DEVICES += netgear_wax620
 
