@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "rtl8380_tplink_sg2xxx.dtsi"
+
+/ {
+	compatible = "tplink,sg2210mp-v1", "realtek,rtl838x-soc";
+	model = "TP-Link SG2210MP v1";
+
+	memory@0 {
+		reg = <0x0 0x8000000>;
+	};
+
+	/* no GPIO power LED; gpio0 13 is the reset key */
+	aliases {
+		/delete-property/ led-boot;
+		/delete-property/ led-failsafe;
+		/delete-property/ led-running;
+		/delete-property/ led-upgrade;
+	};
+
+	/delete-node/ leds;
+
+	keys {
+		reset {
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		};
+
+		led-mode {
+			label = "led-mode";
+			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
+			linux,code = <BTN_0>;
+		};
+	};
+
+	watchdog {
+		gpios = <&gpio0 4 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&gpio0 {
+	poe-reset {
+		gpio-hog;
+		gpios = <5 GPIO_ACTIVE_LOW>;
+		output-low;
+		line-name = "poe-reset";
+	};
+
+	sfp1-tx-disable {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sfp1-tx-disable";
+	};
+
+	sfp2-tx-disable {
+		gpio-hog;
+		gpios = <10 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sfp2-tx-disable";
+	};
+};
+
+/* front ports are numbered the other way round than on the SG2210P v3 */
+&port8 { label = SWITCH_PORT_LABEL(1); };
+&port9 { label = SWITCH_PORT_LABEL(2); };
+&port10 { label = SWITCH_PORT_LABEL(3); };
+&port11 { label = SWITCH_PORT_LABEL(4); };
+&port12 { label = SWITCH_PORT_LABEL(5); };
+&port13 { label = SWITCH_PORT_LABEL(6); };
+&port14 { label = SWITCH_PORT_LABEL(7); };
+&port15 { label = SWITCH_PORT_LABEL(8); };
+
+&port24 {
+	managed = "in-band-status";
+	/delete-node/ fixed-link;
+};
+
+&port26 {
+	managed = "in-band-status";
+	/delete-node/ fixed-link;
+};
