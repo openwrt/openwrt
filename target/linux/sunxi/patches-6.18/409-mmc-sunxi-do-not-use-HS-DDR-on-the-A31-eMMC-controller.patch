@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 22:43:49 +0100
+Subject: [PATCH] mmc: sunxi: do not use HS-DDR on the A31 eMMC controller
+
+The A31 MMC controllers use the A20 variant, for which HS-DDR modes are
+enabled. On the Theobroma Systems A31-uQ7 (Pangolin) the eMMC then comes
+up in DDR52 mode and every read fails with data errors. In 8-bit HS
+(SDR) mode, as used by U-Boot and the vendor kernel, it works.
+
+Treat the A31 eMMC controller like the H5 one and leave the HS-DDR modes
+off.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/mmc/host/sunxi-mmc.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/mmc/host/sunxi-mmc.c
++++ b/drivers/mmc/host/sunxi-mmc.c
+@@ -1434,15 +1434,17 @@ static int sunxi_mmc_probe(struct platfo
+ 				  MMC_CAP_SDIO_IRQ;
+ 
+ 	/*
+-	 * Some H5 devices do not have signal traces precise enough to
+-	 * use HS DDR mode for their eMMC chips.
++	 * Some H5 and A31 devices do not have signal traces precise enough
++	 * to use HS DDR mode for their eMMC chips.
+ 	 *
+ 	 * We still enable HS DDR modes for all the other controller
+ 	 * variants that support them.
+ 	 */
+ 	if ((host->cfg->clk_delays || host->use_new_timings) &&
+ 	    !of_device_is_compatible(pdev->dev.of_node,
+-				     "allwinner,sun50i-h5-emmc"))
++				     "allwinner,sun50i-h5-emmc") &&
++	    !of_device_is_compatible(pdev->dev.of_node,
++				     "allwinner,sun6i-a31-emmc"))
+ 		mmc->caps      |= MMC_CAP_1_8V_DDR | MMC_CAP_3_3V_DDR;
+ 
+ 	ret = mmc_of_parse(mmc);

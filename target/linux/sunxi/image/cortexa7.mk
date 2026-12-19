@@ -261,6 +261,17 @@ define Device/sinovoip_bpi-p2-zero
 endef
 TARGET_DEVICES += sinovoip_bpi-p2-zero
 
+define Device/theobroma_a31-yq7
+  $(call Device/FitImageGzip)
+  DEVICE_VENDOR := Theobroma Systems
+  DEVICE_MODEL := A31-yQ7
+  DEVICE_PACKAGES:=kmod-hwmon-amc6821 kmod-leds-gpio kmod-rtc-isl1208
+  SUPPORTED_DEVICES += tsd,a31-pangolin
+  SOC := sun6i-a31
+  SUNXI_DTS := $$(SUNXI_DTS_DIR)$$(SOC)-pangolin
+endef
+TARGET_DEVICES += theobroma_a31-yq7
+
 define Device/xunlong_orangepi-one
   $(call Device/FitImageGzip)
   DEVICE_VENDOR := Xunlong

@@ -1,0 +1,26 @@
+From 5f8a9207bac71dac1a27d65c33fc60e69cba54f9 Mon Sep 17 00:00:00 2001
+From: Philipp Tomsich <philipp.tomsich@theobroma-systems.com>
+Date: Sat, 12 Dec 2026 19:27:06 +0100
+Subject: [PATCH] sunxi: sun6i: wait 200us after enabling the DRAM master clock
+
+Give the DRAM controller and PHY time to settle after the master clock
+is enabled and before the channels are initialized.
+
+Taken from the Theobroma Systems A31-uQ7 (Pangolin) vendor U-Boot,
+commit 191adb9d5573 ("sun6i: Add 200us delay after unmasking DRAM clk").
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/mach-sunxi/dram_sun6i.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/mach-sunxi/dram_sun6i.c
++++ b/arch/arm/mach-sunxi/dram_sun6i.c
+@@ -357,6 +357,7 @@ unsigned long sunxi_dram_init(void)
+ 	}
+ 
+ 	setbits_le32(&mctl_com->ccr, MCTL_CCR_MASTER_CLK_EN);
++	udelay(200);
+ 
+ 	mctl_channel_init(0, &para);
+ 	if (para.chan == 2)

@@ -1,6 +1,6 @@
 --- a/arch/arm/mach-sunxi/board.c
 +++ b/arch/arm/mach-sunxi/board.c
-@@ -191,6 +191,10 @@ static int gpio_init(void)
+@@ -195,6 +195,10 @@ static int gpio_init(void)
  	sunxi_gpio_set_cfgpin(SUNXI_GPL(2), SUN8I_GPL_R_UART);
  	sunxi_gpio_set_cfgpin(SUNXI_GPL(3), SUN8I_GPL_R_UART);
  	sunxi_gpio_set_pull(SUNXI_GPL(3), SUNXI_GPIO_PULL_UP);
@@ -13,7 +13,7 @@
  	sunxi_gpio_set_cfgpin(SUNXI_GPE(7), 3);
 --- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
 +++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
-@@ -620,6 +620,7 @@ static const struct sunxi_pinctrl_functi
+@@ -622,6 +622,7 @@ static const struct sunxi_pinctrl_functi
  #else
  	{ "uart3",	7 },	/* PB6-PB7 */
  #endif

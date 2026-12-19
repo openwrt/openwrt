@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sun, 13 Dec 2026 21:52:20 +0100
+Subject: [PATCH] clk: sunxi-ng: a31: gate then ungate PLL CPU after rate change
+
+On the Theobroma Systems A31-uQ7 the first CPU frequency change after
+boot hangs the SoC when more than one core is online. U-Boot leaves
+PLL-CPU at 1008 MHz with N=21, K=4, M=2, and Linux reprograms it to
+N=18, K=2, M=1 for 864 MHz. The CPU is parked on the 24 MHz oscillator
+and the driver waits for the lock bit, but the system still stops and
+the watchdog resets it.
+
+The same sequence does not hang with a single core online, nor when
+PLL-CPU already uses M=1 factors before Linux changes it.
+
+The CCU drivers of the A33, H3, R40, A64, H616, A100 and F1C100s gate
+PLL-CPU, ungate it and wait for it to lock again after each rate change,
+before the CPU is moved back to it. Do the same on the A31. With it,
+three out of three first frequency changes with four cores online passed
+where three out of three hung before, and 10 minutes of full load with
+CPU frequency cooling made 202 frequency changes without a hang.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/clk/sunxi-ng/ccu-sun6i-a31.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun6i-a31.c
++++ b/drivers/clk/sunxi-ng/ccu-sun6i-a31.c
+@@ -1220,6 +1220,13 @@ static const struct sunxi_ccu_desc sun6i
+ 	.num_resets	= ARRAY_SIZE(sun6i_a31_ccu_resets),
+ };
+ 
++static struct ccu_pll_nb sun6i_a31_pll_cpu_nb = {
++	.common	= &pll_cpu_clk.common,
++	/* copy from pll_cpu_clk */
++	.enable	= BIT(31),
++	.lock	= BIT(28),
++};
++
+ static struct ccu_mux_nb sun6i_a31_cpu_nb = {
+ 	.common		= &cpu_clk.common,
+ 	.cm		= &cpu_clk.mux,
+@@ -1261,6 +1268,10 @@ static int sun6i_a31_ccu_probe(struct pl
+ 	if (ret)
+ 		return ret;
+ 
++	/* Gate then ungate PLL CPU after any rate changes */
++	ccu_pll_notifier_register(&sun6i_a31_pll_cpu_nb);
++
++	/* Reparent CPU during PLL CPU rate changes */
+ 	ccu_mux_notifier_register(pll_cpu_clk.common.hw.clk,
+ 				  &sun6i_a31_cpu_nb);
+ 

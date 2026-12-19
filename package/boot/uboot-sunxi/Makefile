@@ -269,7 +269,8 @@ endef
 
 define U-Boot/pangolin
   BUILD_SUBTARGET:=cortexa7
-  NAME:=Theobroma A31-yQ7 devboard
+  NAME:=Theobroma Systems A31-yQ7
+  BUILD_DEVICES:=theobroma_a31-yq7
   UENV:=pangolin
 endef
 
