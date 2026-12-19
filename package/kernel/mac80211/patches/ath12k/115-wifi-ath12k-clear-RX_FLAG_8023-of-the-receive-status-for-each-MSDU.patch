@@ -1,0 +1,45 @@
+From 1ce18c5b7ae3bfb10f042bafdaf9074eb2b7df8b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:17:13 +0100
+Subject: [PATCH ath-next v2 6/6] wifi: ath12k: clear RX_FLAG_8023 of the
+ receive status for each MSDU
+
+Since commit c4aa897fe234 ("wifi: ath12k: Handle DP_RX_DECAP_TYPE_8023
+type in Rx path"), ath12k_dp_rx_h_undecap() sets RX_FLAG_8023 in the
+receive status that ath12k_wifi7_dp_rx_process_received_packets()
+keeps for all MSDUs of a REO reap. Before, ath12k_dp_rx_deliver_msdu()
+set it in the copy it hands to mac80211. Nothing clears it, so every
+MSDU after the first one delivered as 802.3 reaches mac80211 with
+RX_FLAG_8023, including those that carry an 802.11 header:
+ath12k_dp_rx_h_undecap() rebuilds one for EAPOL frames, for decrypted
+group-addressed frames and for frames from a 3-address peer with both
+DS bits set, and native Wi-Fi decap delivers one.
+
+mac80211 hands such a frame to __ieee80211_rx_handle_8023(), which
+drops it when the station has no fast-RX state, as before its 4-way
+handshake completes, and otherwise handles it as an Ethernet frame
+whose addresses and EtherType are bytes of the 802.11 header. An EAPOL
+frame that follows a data frame of any station in the same reap is lost
+this way, and so is a decrypted group-addressed frame.
+
+Clear RX_FLAG_8023 with the other per-MPDU flags in
+ath12k_wifi7_dp_rx_h_mpdu(), before ath12k_dp_rx_h_undecap() sets it.
+
+Fixes: c4aa897fe234 ("wifi: ath12k: Handle DP_RX_DECAP_TYPE_8023 type in Rx path")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -393,7 +393,8 @@ static int ath12k_wifi7_dp_rx_h_mpdu(str
+ 			     RX_FLAG_MMIC_STRIPPED |
+ 			     RX_FLAG_MIC_STRIPPED |
+ 			     RX_FLAG_ICV_STRIPPED |
+-			     RX_FLAG_PN_VALIDATED);
++			     RX_FLAG_PN_VALIDATED |
++			     RX_FLAG_8023);
+ 
+ 	if (err_bitmap & HAL_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;

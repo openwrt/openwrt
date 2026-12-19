@@ -1,0 +1,48 @@
+From 58ce387b20da95495f71f09ed3ec9f37322717d8 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 21:14:08 +0100
+Subject: [PATCH ath-next v2 10/15] wifi: ath11k: clear is_reset before a reset
+ ends
+
+ath11k_core_reset_done() ends a reset by decrementing reset_count and
+completing reset_complete, and only then clears is_reset. A firmware
+crash reported in between queues a reset that finds reset_count back at
+zero, does not wait, and sets is_reset; the late store of the ending
+reset then clears it again. The new reset runs with is_reset clear:
+ath11k_mac_op_start() does not wait for its firmware in
+ath11k_mac_wait_reconfigure(), and ath11k_core_restart() treats its
+restart as one without a reset and never ends it.
+
+Clear is_reset and fail_cont_count first, and order those stores before
+the decrement with smp_mb__before_atomic(). The atomic_inc_return() in
+ath11k_core_reset() is fully ordered, so a reset that sees the
+decremented count also sees is_reset cleared, and its own store wins.
+
+Fixes: 13da397f884d ("ath11k: add support for device recovery for QCA6390/WCN6855")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2794,10 +2794,17 @@ static int ath11k_core_post_reconfigure_
+  */
+ void ath11k_core_reset_done(struct ath11k_base *ab)
+ {
+-	atomic_dec(&ab->reset_count);
+-	complete(&ab->reset_complete);
+ 	ab->is_reset = false;
+ 	atomic_set(&ab->fail_cont_count, 0);
++
++	/*
++	 * A reset that starts once reset_count is down sets is_reset; order
++	 * the stores above before it. Pairs with the atomic_inc_return() in
++	 * ath11k_core_reset().
++	 */
++	smp_mb__before_atomic();
++	atomic_dec(&ab->reset_count);
++	complete(&ab->reset_complete);
+ 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset success\n");
+ }
+ 

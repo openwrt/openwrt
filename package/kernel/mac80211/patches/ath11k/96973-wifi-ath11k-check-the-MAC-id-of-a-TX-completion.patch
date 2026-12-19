@@ -1,0 +1,39 @@
+From 9a25da5d0719a0ac0d0e29a828092f1d8239b3f1 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:35:25 +0100
+Subject: [PATCH 3/4] wifi: ath11k: check the MAC id of a TX completion
+
+The software cookie of a TX descriptor carries the pdev index of its
+radio in DP_TX_DESC_ID_MAC_ID, a 2-bit field.
+ath11k_dp_tx_completion_handler() reads it back from the WBM release
+entry the device writes and uses it unchecked as an index into
+ab->pdevs[], which has MAX_RADIOS (3) entries: for a release by the TQM
+directly, and for a release by the firmware through
+ath11k_dp_tx_free_txbuf(). A MAC id of 3 reads past ab->pdevs[] and
+takes what follows as the radio; a MAC id for which no radio exists
+gives a NULL radio. Either is dereferenced.
+
+Skip such an entry with a warning. The frame its MSDU id names stays in
+the IDR of the ring, which frees it when the ring is torn down.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -735,6 +735,12 @@ void ath11k_dp_tx_completion_handler(str
+ 		mac_id = FIELD_GET(DP_TX_DESC_ID_MAC_ID, desc_id);
+ 		msdu_id = FIELD_GET(DP_TX_DESC_ID_MSDU_ID, desc_id);
+ 
++		if (unlikely(mac_id >= ab->num_radios)) {
++			ath11k_warn(ab, "tx completion with invalid mac id %u\n",
++				    mac_id);
++			continue;
++		}
++
+ 		if (unlikely(ts.buf_rel_source == HAL_WBM_REL_SRC_MODULE_FW)) {
+ 			ath11k_dp_tx_process_htt_tx_complete(ab,
+ 							     (void *)tx_status,
