@@ -8,7 +8,7 @@ define Build/fit-avm
 		-e 's/compression = "none";/compression = "lzma";/g' \
 		$@.its
 	$(eval dtb=$(basename $(word 2,$(1))))
-	$(if $(dtb),$(STAGING_DIR_HOST)/bin/lzma e $(dtb) -lc3 -lp0 -pb2 $(dtb).lzma)
+	$(if $(dtb),$(STAGING_DIR_HOST)/bin/lzma e -mt -lc3 -lp0 -pb2 $(dtb) $(dtb).lzma)
 	$(call Build/fit-image,$(1))
 endef
 

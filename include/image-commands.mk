@@ -603,7 +603,7 @@ endef
 
 define Build/lzma-no-dict
 	$(CACHE_RUN) $(call cache_slot,$@).lzma $@ $@.new \
-		$(STAGING_DIR_HOST)/bin/lzma e $@ $(1) $@.new
+		$(STAGING_DIR_HOST)/bin/lzma e -mt $(1) $@ $@.new
 	@mv $@.new $@
 endef
 
