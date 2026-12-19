@@ -176,6 +176,7 @@ platform_do_upgrade() {
 	zyxel,xgs2220-30hp|\
 	zyxel,xmg1915-10e|\
 	zyxel,xmg1915-10ep|\
+	zyxel,xmg1915-18ep|\
 	zyxel,xs1930-10|\
 	zyxel,xs1930-12f|\
 	zyxel,xs1930-12hp)
