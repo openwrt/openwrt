@@ -6,7 +6,8 @@ platform_check_image() {
 	dasan,h660gm-a-airtel|\
 	dasan,h660gm-a-generic|\
 	jiofiber,jcow407|\
-	jiofiber,jcow414)
+	jiofiber,jcow414|\
+	raisecom,dr5364)
 		return 0
 		;;
 	esac
@@ -22,7 +23,8 @@ platform_do_upgrade() {
 	dasan,h660gm-a-airtel|\
 	dasan,h660gm-a-generic|\
 	jiofiber,jcow407|\
-	jiofiber,jcow414)
+	jiofiber,jcow414|\
+	raisecom,dr5364)
 		CI_KERNPART="tclinux_kernel"
 		nand_do_upgrade "$1"
 		;;

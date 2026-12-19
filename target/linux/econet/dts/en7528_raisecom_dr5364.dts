@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Raisecom DR5364 - China Mobile Wi-Fi 6 router
+ *
+ * SoC:    EcoNet EN7528 (mipsel, MIPS 1004Kc, 4 VPE, no FPU)
+ * RAM:    256 MiB DDR3 (244 MiB usable)
+ * NAND:   128 MiB SPI-NAND, 128 KiB erase blocks
+ * WiFi:   MT7915 DBDC on pcie1 (MT7916 on pcie0 not enabled yet)
+ *
+ * ---------------------------------------------------------------------
+ * Verified on the M.32/GD01 unit with OpenWrt.
+ *
+ * Current OpenWrt partition layout (8 MTD partitions):
+ *   mtd0 bootloader    0x00000000  0x00040000
+ *   mtd1 romfile       0x00040000  0x00040000
+ *   mtd2 tclinux       0x00080000  0x01900000  vendor master slot
+ *   mtd3 tclinux_slave 0x01980000  0x01900000  active boot slot
+ *   mtd4 tclinux_kernel 0x01980000 0x00400000
+ *   mtd5 ubi           0x01d80000  0x01500000
+ *   mtd6 yaffs         0x03280000  0x00500000
+ *   mtd7 reservearea   0x03780000  0x00240000
+ *
+ * U-Boot boot flag 1 boots the image from the slave slot at 0x1980000.
+ * The factory image (4 MiB kernel TRX + UBI rootfs) is written there; the
+ * UBI rootfs starts at 0x1d80000 and is exposed as the "ubi" partition.
+ *
+ * WiFi EEPROM:
+ *   0x4c000  MT7915 calibration block (slot1/pcie1, enabled)
+ *   0x4c020  MT7916 header (pcie0/slot0, not enabled yet)
+ *   The 0x4b000/0x1c0000 offsets used by JioFiber are 0xFF here.
+ * ---------------------------------------------------------------------
+ */
+
+/dts-v1/;
+
+#include "en7528.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "Raisecom DR5364";
+	compatible = "raisecom,dr5364", "econet,en7528";
+
+	aliases {
+		led-boot = &led_status_green;
+		led-failsafe = &led_status_red;
+		led-running = &led_status_green;
+		led-upgrade = &led_status_red;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		/* 244 MiB usable (MemTotal 244832 kB on the running unit).
+		 * en7528.dtsi reserves the low 0x20000 hand-off page.
+		 */
+		reg = <0x00000000 0x0f400000>;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 ubi.mtd=ubi root=/dev/ubiblock0_0 rootfstype=squashfs rootwait";
+		stdout-path = "/serial@1fbf0000:115200";
+		linux,usable-memory-range = <0x00020000 0x0f3e0000>;
+	};
+
+	/* ------------------------------------------------------------------
+	 * Front panel indicators. GPIO numbers follow the vendor pinctrl
+	 * bank assignment; verify each one on first boot and adjust.
+	 * ------------------------------------------------------------------ */
+	leds {
+		compatible = "gpio-leds";
+
+		led_status_green: status-green {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&pinctrl 2 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "default-on";
+		};
+
+		led_status_red: status-red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&pinctrl 3 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wlan2g: wlan2g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			function-enumerator = <1>;
+			gpios = <&pinctrl 4 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		led_wlan5g: wlan5g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			function-enumerator = <2>;
+			gpios = <&pinctrl 5 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy1tpt";
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		key-reset {
+			label = "reset";
+			gpios = <&pinctrl 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+
+};
+
+/* =====================================================================
+ * PCIe - pcie1 carries the MT7915 DBDC radio. pcie0 and its slot0
+ * (MT7916) are left disabled until that radio path is supported.
+ * ===================================================================== */
+&pcie0 {
+	status = "disabled";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&slot1 {
+	status = "okay";
+
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0x0000 0 0 0 0>;
+		nvmem-cells = <&macaddr_bl 2>, <&eeprom_wifi>;
+		nvmem-cell-names = "mac-address", "eeprom";
+	};
+};
+
+/* =====================================================================
+ * Ethernet - 3x 1G LAN + 1x WAN (EN7528 internal GSW)
+ * Socket numbering runs opposite to the silkscreen on this platform,
+ * same convention as the DASAN H660GM-A reference port.
+ * ===================================================================== */
+&gmac0 {
+	status = "okay";
+	nvmem-cells = <&macaddr_bl 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&switch {
+	status = "okay";
+};
+
+&gsw_port1 {
+	label = "lan3";
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	status = "okay";
+};
+
+&gsw_port3 {
+	label = "lan1";
+	status = "okay";
+};
+
+&gsw_port4 {
+	label = "wan";
+	status = "okay";
+};
+
+/* =====================================================================
+ * SPI-NAND
+ * econet,enable-remap collapses the spare area so the offsets below are
+ * the same ones /proc/mtd reports on the vendor firmware.
+ * ===================================================================== */
+&nand {
+	status = "okay";
+	econet,bmt;
+	econet,bbt-table-size = <250>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x00000000 0x00040000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				/* Base MAC is stored right after the U-Boot environment block. */
+				macaddr_bl: macaddr@3fe48 {
+					compatible = "mac-base";
+					reg = <0x0003fe48 0x6>;
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+
+		partition@40000 {
+			label = "romfile";
+			reg = <0x00040000 0x00040000>;
+			read-only;
+		};
+
+		/* Vendor master-slot image; kept for recovery. */
+		partition@80000 {
+			label = "tclinux";
+			reg = <0x00080000 0x01900000>;
+			econet,enable-remap;
+		};
+
+		/* Active slot: the EN7528 free bootbase boots the image from
+		 * this slot (boot flag 1).
+		 */
+		partition@1980000 {
+			label = "tclinux_slave";
+			reg = <0x01980000 0x01900000>;
+			econet,enable-remap;
+		};
+
+		tclinux_kernel: partition1@1980000 {
+			label = "tclinux_kernel";
+			reg = <0x01980000 0x00400000>;
+			econet,enable-remap;
+		};
+
+		/* UBI rootfs starts right after the 4 MiB kernel, matching the
+		 * tclinux-ubi image recipe.
+		 */
+		ubi: partition@1d80000 {
+			label = "ubi";
+			reg = <0x01d80000 0x01500000>;
+		};
+
+		/* Vendor mounts this jffs2 on /usr/osgi. */
+		partition@3280000 {
+			label = "yaffs";
+			reg = <0x03280000 0x00500000>;
+		};
+
+		/* Per-unit radio calibration. Verified offsets below; the
+		 * JioFiber reference values (0x4b000 / 0x1c0000) are blank
+		 * 0xFF regions on this hardware.
+		 */
+		partition@3780000 {
+			label = "reservearea";
+			reg = <0x03780000 0x00240000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				/* MT7915 calibration block used by slot1.
+				 * The MT7916 header at +0x20 is present but that radio
+				 * path (pcie0/slot0) is not enabled yet.
+				 */
+				eeprom_wifi: eeprom@4c000 {
+					reg = <0x0004c000 0x00002000>;
+				};
+			};
+		};
+	};
+};
+
+/* GPHY LED pinmux for the four internal RMII GPHYs.
+ * The mtk-ge-soc PHY driver looks for the "gbe-led" pinctrl state via the
+ * PHY device node; without it the LED pins stay in their reset state and all
+ * LAN LEDs appear lit. Pin groups follow the EN7528 reference design
+ * (phyN_led1 on gpio31/33/35/37) which matches the vendor LED GPIO table
+ * (LAN1 = gpio35, WAN/Internet = gpio37).
+ */
+&pinctrl {
+	gswp1_led1_pins: gswp1-led1-pins {
+		mux {
+			function = "phy1_led1";
+			groups = "gpio31";
+		};
+	};
+	gswp2_led1_pins: gswp2-led1-pins {
+		mux {
+			function = "phy2_led1";
+			groups = "gpio33";
+		};
+	};
+	gswp3_led1_pins: gswp3-led1-pins {
+		mux {
+			function = "phy3_led1";
+			groups = "gpio35";
+		};
+	};
+	gswp4_led1_pins: gswp4-led1-pins {
+		mux {
+			function = "phy4_led1";
+			groups = "gpio37";
+		};
+	};
+};
+
+&gsw_phy1 {
+	pinctrl-names = "gbe-led";
+	pinctrl-0 = <&gswp1_led1_pins>;
+};
+&gsw_phy2 {
+	pinctrl-names = "gbe-led";
+	pinctrl-0 = <&gswp2_led1_pins>;
+};
+&gsw_phy3 {
+	pinctrl-names = "gbe-led";
+	pinctrl-0 = <&gswp3_led1_pins>;
+};
+&gsw_phy4 {
+	pinctrl-names = "gbe-led";
+	pinctrl-0 = <&gswp4_led1_pins>;
+};
+
+/* Enable the GPHY LED class devices so the PHY LED hardware is programmed for
+ * LAN link/activity (same schema as the EN7528 reference board DTS files).
+ * gsw_port1=lan3, port2=lan2, port3=lan1, port4=wan; enumerators follow labels.
+ */
+&gsw_phy1_led1 {
+	color = <LED_COLOR_ID_GREEN>;
+	function = LED_FUNCTION_LAN;
+	function-enumerator = <3>;
+	active-low;
+	status = "okay";
+};
+&gsw_phy2_led1 {
+	color = <LED_COLOR_ID_GREEN>;
+	function = LED_FUNCTION_LAN;
+	function-enumerator = <2>;
+	active-low;
+	status = "okay";
+};
+&gsw_phy3_led1 {
+	color = <LED_COLOR_ID_GREEN>;
+	function = LED_FUNCTION_LAN;
+	function-enumerator = <1>;
+	active-low;
+	status = "okay";
+};
+&gsw_phy4_led1 {
+	color = <LED_COLOR_ID_GREEN>;
+	function = LED_FUNCTION_LAN;
+	function-enumerator = <4>;
+	active-low;
+	status = "okay";
+};
