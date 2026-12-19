@@ -79,6 +79,18 @@ static inline int has_feature(const char *feat)
 	if (!strcmp(feat, "robust-av-scs"))
 		return 1;
 #endif
+#ifdef CONFIG_WNM_AP
+	if (!strcmp(feat, "wnm-ap"))
+		return 1;
+#endif
+#ifdef CONFIG_MBO
+	if (!strcmp(feat, "mbo"))
+		return 1;
+#endif
+#ifdef CONFIG_PROXYARP
+	if (!strcmp(feat, "proxyarp"))
+		return 1;
+#endif
 	return 0;
 }
 
