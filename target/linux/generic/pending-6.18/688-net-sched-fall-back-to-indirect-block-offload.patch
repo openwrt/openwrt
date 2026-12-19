@@ -1,0 +1,39 @@
+From ee69d8522167b35421f3503b691337bcb3a42adc Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 27 Nov 2026 18:04:30 +0000
+Subject: [PATCH] net: sched: fall back to indirect block offload
+
+A device whose driver implements ndo_setup_tc() only for qdiscs rejects
+TC_SETUP_BLOCK, and its filter blocks are then not offloaded, even when
+another driver offloads them through an indirect block callback.
+
+Use the indirect block callbacks when the driver does not support
+TC_SETUP_BLOCK, as for devices without ndo_setup_tc().
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ net/sched/cls_api.c | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+--- a/net/sched/cls_api.c
++++ b/net/sched/cls_api.c
+@@ -851,13 +851,14 @@ static int tcf_block_offload_cmd(struct
+ 		int err;
+ 
+ 		err = dev->netdev_ops->ndo_setup_tc(dev, TC_SETUP_BLOCK, &bo);
+-		if (err < 0) {
+-			if (err != -EOPNOTSUPP)
++		/* drivers that only offload qdiscs leave filters to others */
++		if (err != -EOPNOTSUPP) {
++			if (err < 0) {
+ 				NL_SET_ERR_MSG(extack, "Driver ndo_setup_tc failed");
+-			return err;
++				return err;
++			}
++			return tcf_block_setup(block, &bo);
+ 		}
+-
+-		return tcf_block_setup(block, &bo);
+ 	}
+ 
+ 	flow_indr_dev_setup_offload(dev, sch, TC_SETUP_BLOCK, block, &bo,

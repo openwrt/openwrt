@@ -765,6 +765,8 @@ enum {
 #define XGMAC_RDES0_SPORT   	GENMASK(31, 16)
 #define XGMAC_RDES0_ETH_TYPE	GENMASK(15, 0)
 #define XGMAC_RDES1_UP_REASON   GENMASK(31, 24)
+/* a copy of a packet the NPU forwarded to the ports of its MAC table entry */
+#define XGMAC_UP_REASON_FWD_COPY	132
 #define XGMAC_RDES1_RXHASH      GENMASK(23, 8)
 #define XGMAC_RDES1_TNP     	BIT(6)
 #define XGMAC_RDES1_DSCP        GENMASK(5, 0)

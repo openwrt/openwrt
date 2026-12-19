@@ -11,6 +11,7 @@
 #include <linux/crc32.h>
 #include <linux/platform_device.h>
 #include <linux/phylink.h>
+#include <linux/rtnetlink.h>
 #include <linux/reset.h>
 
 #include "dma.h"
@@ -664,19 +665,37 @@ static int xgmac_change_mtu(struct net_device *dev, int new_mtu)
 	return 0;
 }
 
+/* qdiscs go to the NPU traffic manager, which sits in front of the port */
+static int xgmac_setup_tc(struct net_device *dev, enum tc_setup_type type,
+			  void *type_data)
+{
+	struct xgmac_priv *priv = netdev_priv(dev);
+
+	/*
+	 * Flowtables and filter blocks reach the NPU driver through indirect
+	 * block callbacks; qdiscs are set up with RTNL, like the hook.
+	 */
+	if (type == TC_SETUP_FT || type == TC_SETUP_BLOCK || !priv->npu_setup_tc)
+		return -EOPNOTSUPP;
+
+	ASSERT_RTNL();
+	return priv->npu_setup_tc(priv->npu, dev, type, type_data);
+}
+
 static const struct net_device_ops xgmac_netdev_ops = {
 	.ndo_open		= xgmac_open,
 	.ndo_stop		= xgmac_stop,
 	.ndo_start_xmit		= xgmac_dma_xmit_fast,
 	.ndo_set_rx_mode	= xgmac_set_rx_mode,
 	.ndo_set_mac_address	= xgmac_set_mac_address,
-	.ndo_do_ioctl		= xgmac_ioctl,
+	.ndo_eth_ioctl		= xgmac_ioctl,
 	.ndo_set_features	= xgmac_set_features,
 	.ndo_get_phys_port_id	= xgmac_get_phys_port_id,
 	.ndo_get_port_parent_id	= xgmac_get_port_parent_id,
 	.ndo_neigh_destroy	= xgmac_neigh_destroy,
 	.ndo_get_stats64	= xgmac_get_stats64,
 	.ndo_change_mtu		= xgmac_change_mtu,
+	.ndo_setup_tc		= xgmac_setup_tc,
 };
 
 static struct xgmac_priv *sfxgmac_phylink_to_port(struct phylink_config *config)
@@ -899,9 +918,20 @@ static int xgmac_ethtool_set_pauseparam(struct net_device *dev,
 }
 
 
+/* counters of the port in the NPU, while the DPNS driver drives it */
+static const char xgmac_npu_stats[GMAC_NPU_STATS][ETH_GSTRING_LEN] = {
+	"npu_rx_packets",
+	"npu_rx_bytes",
+	"npu_rx_dropped",
+	"npu_rx_rate_limited",
+	"npu_tx_packets",
+	"npu_tx_dropped",
+};
+
 static void xgmac_ethtool_get_strings(struct net_device *dev, u32 stringset,
 				      u8 *data)
 {
+	struct xgmac_priv *priv = netdev_priv(dev);
 	int i;
 
 	if (stringset != ETH_SS_STATS)
@@ -911,6 +941,8 @@ static void xgmac_ethtool_get_strings(struct net_device *dev, u32 stringset,
 		memcpy(data, xgmac_mib[i].name, ETH_GSTRING_LEN);
 		data += ETH_GSTRING_LEN;
 	}
+	if (priv->npu_get_stats)
+		memcpy(data, xgmac_npu_stats, sizeof(xgmac_npu_stats));
 }
 
 static void xgmac_ethtool_get_stats(struct net_device *dev,
@@ -922,6 +954,9 @@ static void xgmac_ethtool_get_stats(struct net_device *dev,
 	xgmac_mib_sync(priv);
 	memcpy(data, priv->mib_cache, sizeof(priv->mib_cache));
 	xgmac_mib_sync_end(priv);
+
+	if (priv->npu_get_stats)
+		priv->npu_get_stats(priv->npu, dev, data + ARRAY_SIZE(xgmac_mib));
 }
 
 static int xgmac_ethtool_reset(struct net_device *dev, u32 *flags)
@@ -941,9 +976,12 @@ static int xgmac_ethtool_reset(struct net_device *dev, u32 *flags)
 
 static int xgmac_ethtool_get_sset_count(struct net_device *dev, int stringset)
 {
+	struct xgmac_priv *priv = netdev_priv(dev);
+
 	switch (stringset) {
 	case ETH_SS_STATS:
-		return ARRAY_SIZE(xgmac_mib);
+		return ARRAY_SIZE(xgmac_mib) +
+		       (priv->npu_get_stats ? GMAC_NPU_STATS : 0);
 	default:
 		return -EOPNOTSUPP;
 	}
