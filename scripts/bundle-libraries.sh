@@ -107,7 +107,8 @@ _patch_ldso() {
 	_cp "$1" "$1.patched"
 	sed -i -e 's,/\(usr\|lib\|etc\)/,/###/,g' "$1.patched"
 
-	if "$1.patched" 2>&1 | grep -q -- --library-path; then
+	# Since glibc 2.33 only --help prints the usage.
+	if { "$1.patched"; "$1.patched" --help; } 2>&1 | grep -q -- --library-path; then
 		_mv "$1.patched" "$1"
 	else
 		echo "binary patched ${1##*/} not executable, using original" >&2
