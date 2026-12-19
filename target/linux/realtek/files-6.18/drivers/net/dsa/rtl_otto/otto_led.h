@@ -21,8 +21,10 @@ struct otto_led_cfg {
 	bool wide_mask;
 
 	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
+	void (*init)(struct otto_dsa_priv *priv);
 };
 
+extern const struct otto_led_cfg otto_led_838x_cfg;
 extern const struct otto_led_cfg otto_led_930x_cfg;
 extern const struct otto_led_cfg otto_led_931x_cfg;
 

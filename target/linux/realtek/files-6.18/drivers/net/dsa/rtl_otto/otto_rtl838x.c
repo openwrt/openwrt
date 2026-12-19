@@ -157,6 +157,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.mac = &otto_mac_838x_cfg,
 	.mirror = &otto_mirror_838x_cfg,
 	.pie = &otto_pie_838x_cfg,
+	.led = &otto_led_838x_cfg,
 	.qos = &otto_qos_838x_cfg,
 	.stats = &otto_stats_838x_cfg,
 	.stp = &otto_stp_838x_cfg,
