@@ -575,6 +575,16 @@ define Device/avm_fritz1750e
 endef
 TARGET_DEVICES += avm_fritz1750e
 
+define Device/avm_fritz2400
+  $(Device/avm)
+  SOC := qcn5502
+  IMAGE_SIZE := 32192k
+  DEVICE_MODEL := FRITZ!Repeater 2400
+  DEVICE_PACKAGES += fritz-caldata rssileds kmod-ath10k-ct \
+	ath10k-firmware-qca9984-ct -swconfig
+endef
+TARGET_DEVICES += avm_fritz2400
+
 define Device/avm_fritz300e
   $(Device/avm)
   SOC := ar7242

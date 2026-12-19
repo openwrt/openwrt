@@ -46,8 +46,12 @@ static int mtdsplit_parse_eva(struct mtd_info *master,
 	if (retlen != sizeof(hdr))
 		return -EIO;
 
+	/*
+	 * -ENOENT, not -EINVAL, when there is no OpenWrt image: any other
+	 * error makes add_mtd_partitions() drop all partitions of the flash.
+	 */
 	if (le32_to_cpu(hdr.magic) != EVA_MAGIC)
-		return -EINVAL;
+		return -ENOENT;
 
 	kernel_size = le32_to_cpu(hdr.size) + EVA_FOOTER_SIZE;
 
@@ -58,11 +62,11 @@ static int mtdsplit_parse_eva(struct mtd_info *master,
 	rootfs_offset += EVA_DUMMY_SQUASHFS_SIZE;
 
 	if (rootfs_offset >= master->size)
-		return -EINVAL;
+		return -ENOENT;
 
 	err = mtd_check_rootfs_magic(master, rootfs_offset, NULL);
 	if (err)
-		return err;
+		return err == -EINVAL ? -ENOENT : err;
 
 	parts = kcalloc(EVA_NR_PARTS, sizeof(*parts), GFP_KERNEL);
 	if (!parts)
