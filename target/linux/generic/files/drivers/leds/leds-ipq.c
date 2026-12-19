@@ -9,6 +9,7 @@
 #include <linux/bitmap.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
@@ -23,8 +24,10 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/pwm.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/time64.h>
 #include <linux/types.h>
 
 #define IPQ_LEDC_REGS			12
@@ -1200,13 +1203,179 @@ static int ipq_ledc_register_leds(struct device *dev, void __iomem *base, u32 ra
 	return 0;
 }
 
+struct ipq_ledc_pwm {
+	void __iomem *base;
+	u32 rate;
+	enum pwm_polarity polarity;
+};
+
+static void ipq_ledc_pwm_program(struct ipq_ledc_pwm *priv, u32 timing, bool invert)
+{
+	u32 config = timing | FIELD_PREP(IPQ_LEDC_MODE, IPQ_LEDC_MODE_CONTINUOUS) |
+		     IPQ_LEDC_CLK_ENABLE;
+	u32 polarity = invert ? IPQ_LEDC_CLK_INVERT : 0;
+	void __iomem *cg0 = priv->base + IPQ_LEDC_CG(0);
+	void __iomem *cg8 = priv->base + IPQ_LEDC_CG(8);
+
+	writel(polarity, cg8);
+	writel(config, cg0);
+}
+
+static void ipq_ledc_pwm_stop(void *data)
+{
+	struct ipq_ledc_pwm *priv = data;
+	void __iomem *cg0 = priv->base + IPQ_LEDC_CG(0);
+	unsigned long delay_us;
+	u32 config;
+
+	/* P = 1, C = 16384 holds the clock at its idle polarity. */
+	ipq_ledc_pwm_program(priv, FIELD_PREP(IPQ_LEDC_CLK_PERIOD, 1),
+			     priv->polarity == PWM_POLARITY_INVERSED);
+	config = readl(cg0);
+	/* A live period reduction can take a full 14-bit counter wrap.
+	 * For a 100MHz reference clock, this needs at most 164 microseconds.
+	 */
+	delay_us = DIV_ROUND_UP_ULL((u64)IPQ_LEDC_CLK_PERIOD_MAX * USEC_PER_SEC, priv->rate);
+	if (delay_us > MAX_UDELAY_MS * USEC_PER_MSEC) {
+		mdelay(delay_us / USEC_PER_MSEC);
+		delay_us %= USEC_PER_MSEC;
+	}
+	udelay(delay_us);
+	writel(config & ~IPQ_LEDC_CLK_ENABLE, cg0);
+}
+
+static int ipq_ledc_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
+			      const struct pwm_state *state)
+{
+	struct ipq_ledc_pwm *priv = pwmchip_get_drvdata(chip);
+	bool invert = state->polarity == PWM_POLARITY_INVERSED;
+	void __iomem *cg0 = priv->base + IPQ_LEDC_CG(0);
+	u32 period, duty, compare, timing;
+	u64 max_ns;
+
+	if (!state->enabled) {
+		if (priv->polarity != state->polarity ||
+		    (readl(cg0) & IPQ_LEDC_CLK_ENABLE)) {
+			priv->polarity = state->polarity;
+			ipq_ledc_pwm_stop(priv);
+		}
+		return 0;
+	}
+
+	max_ns = DIV_ROUND_UP_ULL((u64)IPQ_LEDC_CLK_PERIOD_MAX * NSEC_PER_SEC, priv->rate);
+	if (state->period > max_ns)
+		return -ERANGE;
+
+	/* The period bound also keeps both products within 64 bits. */
+	period = min_t(u64, IPQ_LEDC_CLK_PERIOD_MAX,
+		       div_u64(state->period * priv->rate, NSEC_PER_SEC));
+	if (!period)
+		return -ERANGE;
+	duty = min_t(u64, period, div_u64(state->duty_cycle * priv->rate, NSEC_PER_SEC));
+
+	/* C = P holds the active level. Invert that level for 0% duty. */
+	compare = (period - duty) ?: period;
+	if (!duty)
+		invert = !invert;
+
+	timing = FIELD_PREP(IPQ_LEDC_CLK_PERIOD, period & FIELD_MAX(IPQ_LEDC_CLK_PERIOD)) |
+		 FIELD_PREP(IPQ_LEDC_CLK_COMPARE, compare & FIELD_MAX(IPQ_LEDC_CLK_COMPARE));
+	ipq_ledc_pwm_program(priv, timing, invert);
+	priv->polarity = state->polarity;
+	return 0;
+}
+
+static int ipq_ledc_pwm_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
+				  struct pwm_state *state)
+{
+	struct ipq_ledc_pwm *priv = pwmchip_get_drvdata(chip);
+	u32 cg0 = readl(priv->base + IPQ_LEDC_CG(0));
+	u32 period, compare, duty;
+	bool invert;
+
+	*state = (struct pwm_state) {
+		.enabled = !!(cg0 & IPQ_LEDC_CLK_ENABLE),
+		.polarity = priv->polarity,
+	};
+	if (!state->enabled)
+		return 0;
+
+	period = FIELD_GET(IPQ_LEDC_CLK_PERIOD, cg0) ?: IPQ_LEDC_CLK_PERIOD_MAX;
+	compare = FIELD_GET(IPQ_LEDC_CLK_COMPARE, cg0) ?: IPQ_LEDC_CLK_PERIOD_MAX;
+	duty = compare == period ? period : period - min(period, compare);
+	invert = readl(priv->base + IPQ_LEDC_CG(8)) & IPQ_LEDC_CLK_INVERT;
+	if (invert != (state->polarity == PWM_POLARITY_INVERSED))
+		duty = period - duty;
+
+	/* Round up so reapplying a read-back duration reproduces its tick count. */
+	state->period = DIV_ROUND_UP_ULL((u64)period * NSEC_PER_SEC, priv->rate);
+	state->duty_cycle = DIV_ROUND_UP_ULL((u64)duty * NSEC_PER_SEC, priv->rate);
+	return 0;
+}
+
+static const struct pwm_ops ipq_ledc_pwm_ops = {
+	.apply = ipq_ledc_pwm_apply,
+	.get_state = ipq_ledc_pwm_get_state,
+};
+
+static int ipq_ledc_register_pwm(struct device *dev, void __iomem *base, u32 rate, u32 pin)
+{
+	struct ipq_ledc_pwm *priv;
+	struct pwm_chip *chip;
+	int ret;
+
+	chip = devm_pwmchip_alloc(dev, 1, sizeof(*priv));
+	if (IS_ERR(chip))
+		return PTR_ERR(chip);
+	priv = pwmchip_get_drvdata(chip);
+	priv->base = base;
+	priv->rate = rate;
+	priv->polarity = PWM_POLARITY_NORMAL;
+	chip->ops = &ipq_ledc_pwm_ops;
+	chip->atomic = true;
+
+	ret = devm_add_action(dev, ipq_ledc_pwm_stop, priv);
+	if (ret)
+		return ret;
+
+	writel(FIELD_PREP(IPQ_LEDC_MODE, IPQ_LEDC_MODE_CONTINUOUS), base + IPQ_LEDC_CG(0));
+	writel(ipq_ledc_route_pin(IPQ_LEDC_PIN_SELECT, pin, IPQ_LEDC_PIN_CLOCK),
+	       base + IPQ_LEDC_CG(11));
+
+	return devm_pwmchip_add(dev, chip);
+}
+
 static int ipq_ledc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct device_node *np = dev->of_node;
 	void __iomem *base;
 	unsigned long rate;
 	struct clk *clk;
+	u32 cells, pin = 0;
+	bool pwm;
 	int ret;
+
+	ret = of_property_read_u32(np, "#pwm-cells", &cells);
+	if (ret && ret != -EINVAL)
+		return ret;
+
+	pwm = !ret;
+	if (pwm) {
+		if (!IS_ENABLED(CONFIG_PWM))
+			return -EOPNOTSUPP;
+
+		if (cells != 3)
+			return -EINVAL;
+
+		ret = of_property_read_u32(np, "qcom,serial-clock-pin", &pin);
+		if (ret)
+			return ret;
+
+		if (pin >= (uintptr_t)device_get_match_data(dev) ||
+		    of_get_child_count(np) || ipq_ledc_has_serial_settings(np))
+			return -EINVAL;
+	}
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
@@ -1221,6 +1390,9 @@ static int ipq_ledc_probe(struct platform_device *pdev)
 	rate = clk_get_rate(clk);
 	if (rate < MSEC_PER_SEC || rate > U32_MAX)
 		return -EINVAL;
+
+	if (pwm)
+		return ipq_ledc_register_pwm(dev, base, rate, pin);
 
 	return ipq_ledc_register_leds(dev, base, rate);
 }

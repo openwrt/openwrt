@@ -5,7 +5,7 @@ Subject: [PATCH] leds: add shared Qualcomm IPQ LED controller
 
 Support the IPQ4019 and IPQ8074 LED controllers. Each board describes
 its shift register or direct LEDs. The switch supplies native Ethernet
-activity signals.
+activity signals. A board can dedicate the clock pin to PWM.
 
 Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
 
@@ -25,7 +25,7 @@ Signed-off-by: Qingfang Deng <qingfang.deng@linux.dev>
 +	  Use it to drive a serial shift register or individual GPIO LEDs.
 +	  The four blink generators share a timebase. The LED core handles
 +	  other timings in software. Ethernet LEDs can use native activity
-+	  signals from the switch.
++	  signals from the switch. The clock pin can provide PWM in a dedicated mode.
 +
  config LEDS_GPIO
  	tristate "LED Support for GPIO connected LEDs"
