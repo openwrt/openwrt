@@ -211,8 +211,15 @@ struct otto_l3_ctrl {
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
 	bool resync_wanted;
+	spinlock_t lookup_lock;	/* pending counts and lookup bits shared with the notifier */
+	unsigned int fib_pending[2];	/* queued IPv4 and IPv6 events */
+	u8 lookup_blocked;	/* unconfirmed permanent guards under lookup_lock */
+	u8 lookup_active;	/* last verified temporary guards */
+	bool lookup_dirty;
 	bool replaying;
+	bool prefix_changed;	/* a delete raced the last dump */
 	u8 replay_failed;	/* families with incomplete hardware state */
+	u8 prefix_full;		/* families waiting for space, shared table */
 	struct delayed_work guard_work;
 	u8 guard_want;		/* families to trap, under resource_lock */
 	u8 guard_dirty;		/* hardware state not yet confirmed */
