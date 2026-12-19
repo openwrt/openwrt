@@ -9,10 +9,16 @@ default.
 We do however need to move the __napi_schedule() after HW IRQ has been
 cleared in order to avoid concurency issues.
 
+Threaded mode is enabled in ipqess_open() once the NAPIs are enabled.
+A NAPI gets its ID in napi_enable() since Linux 6.13 (napi_config), and
+its thread is named napi/<dev>-<ID> when it is created. Enabled in
+probe, every thread was named napi/eth0-0, so packet steering could not
+tell the RX threads apart and put all of them on one CPU.
+
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- drivers/net/ethernet/qualcomm/ipqess/ipqess.c | 6 ++++--
- 1 file changed, 4 insertions(+), 2 deletions(-)
+ drivers/net/ethernet/qualcomm/ipqess/ipqess.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
 
 --- a/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
 +++ b/drivers/net/ethernet/qualcomm/ipqess/ipqess.c
@@ -38,12 +44,16 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  	}
  
  	return IRQ_HANDLED;
-@@ -1296,6 +1296,8 @@ static int ipqess_axi_probe(struct platf
- 	if (err)
- 		goto err_notifier_unregister;
+@@ -616,6 +616,12 @@ static int ipqess_open(struct net_device
+ 		napi_enable(&ess->rx_ring[i].napi_rx);
+ 	}
  
++	/* A NAPI gets its ID in napi_enable(), and a NAPI thread is named
++	 * after the ID its NAPI has when the thread is created: enable
++	 * threaded mode once the NAPIs have their IDs.
++	 */
 +	dev_set_threaded(netdev, NETDEV_NAPI_THREADED_ENABLED);
 +
- 	return 0;
- 
- err_notifier_unregister:
+ 	ipqess_irq_enable(ess);
+ 	phylink_start(ess->phylink);
+ 	netif_tx_start_all_queues(netdev);
