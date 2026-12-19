@@ -1,0 +1,191 @@
+From 8c3a8d05d8fdc61d75a2b8a0a23ec7efe21194d6 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Fri, 18 Dec 2026 11:03:55 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: restore the GS316EP PoE budget
+
+The GS316EP and GS316EPP share a board name and MCU ID but differ
+in the power supply shipped with the switch. Use their U-Boot
+environment to select the model budget after power loss and verify
+the result. Keep nonzero limits and explicit regulator settings.
+
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c |  116 +++++++++++++++++++++++++++++-
+ 1 file changed, 114 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -38,9 +38,11 @@
+ #include <linux/math.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/nvmem-consumer.h>
+ #include <linux/property.h>
+ #include <linux/pse-pd/pse.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/slab.h>
+ #include <linux/sysfs.h>
+ #include <linux/unaligned.h>
+ 
+@@ -483,7 +485,7 @@ static int rtpse_mcu_set_power_managemen
+ }
+ 
+ static int rtpse_mcu_get_global_budget(struct rtpse_mcu_ctrl *pse, u8 *budget_idx,
+-				       u16 *budget_raw)
++				       u16 *budget_raw, u16 *load_raw)
+ {
+ 	struct rtpse_mcu_msg req, resp;
+ 	const struct rtpse_mcu_opcode *opc;
+@@ -503,6 +505,9 @@ static int rtpse_mcu_get_global_budget(s
+ 
+ 	*budget_idx = resp.payload[4];
+ 	*budget_raw = get_unaligned_be16(&resp.payload[2]);
++	if (load_raw)
++		*load_raw = get_unaligned_be16(resp.payload);
++
+ 	return 0;
+ }
+ 
+@@ -531,6 +536,97 @@ static int rtpse_mcu_set_global_budget(s
+ 	return 0;
+ }
+ 
++/* Both models can report GS316EP_RTL8380_BOARD. The project flag
++ * identifies the shipped power supply, not a replacement adapter.
++ * NVMEM returns the U-Boot environment values without a trailing NUL.
++ */
++static int rtpse_mcu_gs316ep_budget(struct device *dev)
++{
++	static const char board[] = "GS316EP_RTL8380_BOARD";
++	static const char rev_d[] = "GS316EP_RTL8380_8218D";
++	struct nvmem_cell *cell;
++	int ret, mw = -EINVAL;
++	size_t len;
++	u8 flag;
++	char *id;
++
++	ret = nvmem_cell_read_u8(dev, "prjflag", &flag);
++	if (ret)
++		return ret;
++
++	cell = nvmem_cell_get(dev, "boardmodel");
++	if (IS_ERR(cell))
++		return PTR_ERR(cell);
++
++	id = nvmem_cell_read(cell, &len);
++	nvmem_cell_put(cell);
++	if (IS_ERR(id))
++		return PTR_ERR(id);
++
++	if (len == sizeof(board) - 1 && !memcmp(id, board, len)) {
++		if (flag == '0')
++			mw = 180000;
++		else if (flag == '1')
++			mw = 231000;
++	} else if (len == sizeof(rev_d) - 1 && !memcmp(id, rev_d, len) &&
++		   flag == '1') {
++		mw = 231000;
++	}
++
++	kfree(id);
++	return mw;
++}
++
++/* A cold boot can leave the MCU at 0 W. Preserve provisioned budgets,
++ * including the 224 W setting seen on a GS316EPP.
++ */
++static int rtpse_mcu_gs316ep_restore_budget(struct rtpse_mcu_ctrl *pse, int mw)
++{
++	const char *model = mw == 180000 ? "GS316EP" : "GS316EPP";
++	u16 target = mw / RTPSE_MCU_GLOBAL_BUDGET_LSB_MW;
++	u16 value, load;
++	u8 index;
++	int ret, i;
++
++	/* Require two zero budget and load readings from supply 0. */
++	for (i = 0; i < 2; i++) {
++		ret = rtpse_mcu_get_global_budget(pse, &index, &value, &load);
++		if (ret)
++			return ret;
++		if (index)
++			return -EINVAL;
++
++		if (value) {
++			dev_info(pse->dev, "%s: keeping %u mW PoE budget (nominal %d mW)\n",
++				 model, value * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW, mw);
++			return 0;
++		}
++
++		if (load) {
++			dev_warn(pse->dev, "%s: active load with zero PoE budget, skipping recovery\n",
++				 model);
++			return 0;
++		}
++	}
++
++	ret = rtpse_mcu_set_global_budget(pse, 0, target);
++	if (ret)
++		dev_warn(pse->dev, "PoE budget acknowledgment failed: %d\n", ret);
++
++	/* Verify even if the acknowledgment was lost. Never repeat the
++	 * write on a timeout or an unexpected readback.
++	 */
++	msleep(200);
++	ret = rtpse_mcu_get_global_budget(pse, &index, &value, NULL);
++	if (ret)
++		return ret;
++	if (index || value != target)
++		return -EIO;
++
++	dev_info(pse->dev, "%s: restored and verified %d mW PoE budget\n", model, mw);
++	return 0;
++}
++
+ static void rtpse_mcu_restore_global_budget(struct rtpse_mcu_ctrl *pse,
+ 					    u8 budget_idx, u16 budget_raw)
+ {
+@@ -569,7 +665,7 @@ static int rtpse_mcu_apply_global_budget
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = rtpse_mcu_get_global_budget(pse, budget_idx, old_budget_raw);
++	ret = rtpse_mcu_get_global_budget(pse, budget_idx, old_budget_raw, NULL);
+ 	if (ret)
+ 		goto err_free_budget;
+ 
+@@ -1164,6 +1260,7 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	struct rtpse_mcu_info info;
+ 	struct gpio_desc *gpiod;
+ 	struct regulator *vmain;
++	int board_mw = 0;
+ 	u16 old_budget_raw;
+ 	u8 budget_idx;
+ 	int ret;
+@@ -1210,6 +1307,15 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		return ret;
+ 
++	if (pse->chip == &gs316ep_info && !vmain) {
++		board_mw = rtpse_mcu_gs316ep_budget(pse->dev);
++		if (board_mw == -EPROBE_DEFER)
++			return board_mw;
++		if (board_mw < 0)
++			dev_warn(pse->dev, "unknown PoE budget, leaving MCU unchanged: %d\n",
++				 board_mw);
++	}
++
+ 	/*
+ 	 * Some boards gate all ports through a hardware line; deassert it only
+ 	 * after the MCU is confirmed, so a discover failure never ungates the
+@@ -1282,6 +1388,12 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 
+ 	/* Failure to configure the indicators must not interrupt power. */
+ 	if (pse->chip == &gs316ep_info) {
++		if (board_mw > 0) {
++			ret = rtpse_mcu_gs316ep_restore_budget(pse, board_mw);
++			if (ret)
++				dev_warn(pse->dev, "PoE budget recovery failed: %d\n", ret);
++		}
++
+ 		ret = rtpse_mcu_gs316ep_init_leds(pse);
+ 		if (ret)
+ 			dev_warn(pse->dev, "PoE LED profile setup failed: %d\n", ret);

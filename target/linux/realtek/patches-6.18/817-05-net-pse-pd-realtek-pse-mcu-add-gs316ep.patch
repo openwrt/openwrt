@@ -1,0 +1,61 @@
+From b3792eca95048f7f557152b99545154a7bf5572a Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Fri, 18 Dec 2026 10:00:06 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: handle the GS316EP Gen1 MCU
+
+The NETGEAR GS316EP and GS316EPP both report 0xe1ff. This does not
+identify the silicon, so match the board and the observed Gen1 MCU
+configuration before selecting the 30 W, 200 mW per step profile.
+
+Limit the number of registered lines to the wired channels. Otherwise
+the per-port sysfs controls also expose the unused sixteenth channel.
+
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -52,6 +52,7 @@
+ #define RTPSE_MCU_DEVICE_ID_BCM59011		0xe011
+ #define RTPSE_MCU_DEVICE_ID_BCM59111		0xe111
+ #define RTPSE_MCU_DEVICE_ID_BCM59121		0xe121
++#define RTPSE_MCU_DEVICE_ID_GS316EP		0xe1ff
+ 
+ #define RTPSE_MCU_PORT_STS_DISABLED		0x00
+ #define RTPSE_MCU_PORT_STS_SEARCHING		0x01
+@@ -217,6 +218,15 @@ static const struct rtpse_mcu_chip_info
+ 	.pw_set_lsb_mW = 200,
+ };
+ 
++/* The MCU reports 0xe1ff on both models. The PSE part is unknown. */
++static const struct rtpse_mcu_chip_info gs316ep_info = {
++	.max_mW_per_port = 30000,
++	.name = "GS316EP/EPP",
++	.pw_read_lsb_mW = 200,
++	.pw_set_cmd = RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT,
++	.pw_set_lsb_mW = 200,
++};
++
+ /* Helpers and basic functions */
+ 
+ static struct rtpse_mcu_ctrl *to_rtpse_mcu_ctrl(struct pse_controller_dev *pcdev)
+@@ -915,6 +925,18 @@ static int rtpse_mcu_discover(struct rtp
+ 	case RTPSE_MCU_DEVICE_ID_BCM59121:
+ 		pse->chip = &bcm59121_info;
+ 		break;
++	case RTPSE_MCU_DEVICE_ID_GS316EP:
++		if (device_property_match_string(pse->dev, "compatible",
++						 "netgear,gs316ep-pse") < 0 ||
++		    pse->dialect != rtpse_mcu_gen1_data.dialect ||
++		    info->mcu_type != 0x06 || info->max_ports != 16)
++			return dev_err_probe(pse->dev, -ENODEV,
++					     "unsupported PSE configuration for 0xe1ff\n");
++
++		/* Only the first 15 channels are wired. Port 16 is SFP. */
++		info->max_ports = 15;
++		pse->chip = &gs316ep_info;
++		break;
+ 	default:
+ 		return dev_err_probe(pse->dev, -EINVAL, "unknown PSE id 0x%x\n",
+ 				     info->device_id);
