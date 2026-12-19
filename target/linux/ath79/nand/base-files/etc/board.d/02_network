@@ -48,6 +48,9 @@ ath79_setup_interfaces()
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan" "2:lan" "3:lan" "4:lan" "5:wan"
 		;;
+	meraki,z1-nor)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		;;
 	netgear,pgzng1)
 		ucidef_set_interfaces_lan_wan "eth1" "eth0"
 		;;
@@ -110,6 +113,11 @@ ath79_setup_macs()
 		;;
 	meraki,z1)
 		base_mac=$(mtd_get_mac_binary_ubi board-config 102)
+		wan_mac=$(macaddr_add "$base_mac" 1)
+		;;
+	meraki,z1-nor)
+		base_mac=$(fw_printenv -n ethaddr 2>/dev/null)
+		[ -z "$base_mac" ] && base_mac=$(macaddr_random)
 		wan_mac=$(macaddr_add "$base_mac" 1)
 		;;
 	netgear,wndr3700-v4|\
