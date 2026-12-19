@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+config RTL9303_FAN
+	tristate "RTL9303 TL-ST2008/TL-ST5008 chassis fan controller"
+	depends on I2C && GPIOLIB && HWMON && THERMAL
+	default m if TARGET_REALTEK_RTL930X
+	help
+	  Fan controller for the TP-Link TL-ST2008 / TL-ST5008 (RTL9303).
+	  Reads an external LM75-family I2C temperature sensor at 0x49 on the
+	  RTL9303 I2C master #1 and drives two chassis fans (GPIO 15/16,
+	  active low) plus a tachometer input (GPIO 10), reproducing the stock
+	  TP-Link fan curve (45/50/60/70 C with hold bands, 40 s poll).
+
+	  If you don't know what this is, say N.
