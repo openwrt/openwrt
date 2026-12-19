@@ -14,17 +14,6 @@ define Device/linksys_wrt300n-v1.1
 endef
 TARGET_DEVICES += linksys_wrt300n-v1.1
 
-define Device/linksys_wrt310n-v1
-  DEVICE_MODEL := WRT310N
-  DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-tg3 kmod-b43
-  $(Device/linksys)
-  DEVICE_ID := 310N
-  VERSION := 1.0.10
-  DEFAULT := n
-endef
-TARGET_DEVICES += linksys_wrt310n-v1
-
 define Device/linksys_wrt350n-v1
   DEVICE_MODEL := WRT350N
   DEVICE_VARIANT := v1

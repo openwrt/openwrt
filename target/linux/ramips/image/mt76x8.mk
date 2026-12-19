@@ -1164,20 +1164,6 @@ define Device/tplink_tl-wr840n-v4
 endef
 TARGET_DEVICES += tplink_tl-wr840n-v4
 
-define Device/tplink_tl-wr840n-v5
-  $(Device/tplink-v2)
-  IMAGE_SIZE := 3904k
-  DEVICE_MODEL := TL-WR840N
-  DEVICE_VARIANT := v5
-  TPLINK_FLASHLAYOUT := 4Mmtk
-  TPLINK_HWID := 0x08400005
-  TPLINK_HWREVADD := 0x5
-  IMAGES := sysupgrade.bin
-  SUPPORTED_DEVICES += tl-wr840n-v5
-  DEFAULT := n
-endef
-TARGET_DEVICES += tplink_tl-wr840n-v5
-
 define Device/tplink_tl-wr841n-v13
   $(Device/tplink-v2)
   IMAGE_SIZE := 7808k
@@ -1192,20 +1178,6 @@ define Device/tplink_tl-wr841n-v13
   SUPPORTED_DEVICES += tl-wr841n-v13
 endef
 TARGET_DEVICES += tplink_tl-wr841n-v13
-
-define Device/tplink_tl-wr841n-v14
-  $(Device/tplink-v2)
-  IMAGE_SIZE := 3968k
-  DEVICE_MODEL := TL-WR841N
-  DEVICE_VARIANT := v14
-  TPLINK_FLASHLAYOUT := 4MLmtk
-  TPLINK_HWID := 0x08410014
-  TPLINK_HWREVADD := 0x14
-  IMAGES := sysupgrade.bin tftp-recovery.bin
-  IMAGE/tftp-recovery.bin := pad-extra 64k | $$(IMAGE/factory.bin)
-  DEFAULT := n
-endef
-TARGET_DEVICES += tplink_tl-wr841n-v14
 
 define Device/tplink_tl-wr842n-v5
   $(Device/tplink-v2)

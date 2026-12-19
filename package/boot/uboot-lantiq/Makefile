@@ -23,25 +23,6 @@ define U-Boot/Default
   DDR_SETTINGS:=
 endef
 
-define U-Boot/arv4519pw_ram
-  NAME:=Arcadyan arv4519pw (RAM)
-  BUILD_SUBTARGET:=xway
-  BUILD_DEVICES:=arcadyan_arv4519pw
-  DDR_SETTINGS:=board/arcadyan/arv4519pw/ddr_settings.h
-endef
-
-define U-Boot/arv4519pw_nor
-  NAME:=Arcadyan arv4519pw (NOR)
-  BUILD_SUBTARGET:=xway
-  BUILD_DEVICES:=arcadyan_arv4519pw
-endef
-
-define U-Boot/arv4519pw_brn
-  NAME:=Arcadyan arv4519pw (BRN)
-  BUILD_SUBTARGET:=xway
-  BUILD_DEVICES:=arcadyan_arv4519pw
-endef
-
 define U-Boot/arv7506pw11_ram
   NAME:=Arcadyan ARV7506PW11 (RAM)
   BUILD_SUBTARGET:=xway
@@ -333,7 +314,6 @@ define U-Boot/vgv7519_ram
 endef
 
 UBOOT_TARGETS:= \
-	arv4519pw_ram arv4519pw_nor arv4519pw_brn \
 	arv7506pw11_ram arv7506pw11_nor arv7506pw11_brn \
 	arv7510pw_ram arv7510pw_nor arv7510pw_brn \
 	arv7510pw22_ram arv7510pw22_nor arv7510pw22_brn \

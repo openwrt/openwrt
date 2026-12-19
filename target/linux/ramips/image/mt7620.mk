@@ -834,22 +834,6 @@ define Device/netcore_nw5212
 endef
 TARGET_DEVICES += netcore_nw5212
 
-define Device/netgear_ex2700
-  SOC := mt7620a
-  NETGEAR_HW_ID := 29764623+4+0+32+2x2+0
-  NETGEAR_BOARD_ID := EX2700
-  IMAGE_SIZE := 3776k
-  IMAGES += factory.bin
-  KERNEL := $(KERNEL_DTB) | uImage lzma | pad-offset 64k 64 | \
-	append-uImage-fakehdr filesystem
-  IMAGE/factory.bin := $$(sysupgrade_bin) | check-size | netgear-dni
-  DEVICE_VENDOR := NETGEAR
-  DEVICE_MODEL := EX2700
-  SUPPORTED_DEVICES += ex2700
-  DEFAULT := n
-endef
-TARGET_DEVICES += netgear_ex2700
-
 define Device/netgear_ex3700
   SOC := mt7620a
   NETGEAR_BOARD_ID := U12H319T00_NETGEAR
@@ -886,21 +870,6 @@ define Device/netgear_ex6130
   DEVICE_MODEL := EX6130
 endef
 TARGET_DEVICES += netgear_ex6130
-
-define Device/netgear_jwnr2010-v5
-  $(Device/netgear_sercomm_nor)
-  SOC := mt7620n
-  IMAGE_SIZE := 3840k
-  DEVICE_MODEL := JWNR2010
-  DEVICE_VARIANT := v5
-  SERCOMM_HWNAME := N300
-  SERCOMM_HWID := ASW
-  SERCOMM_HWVER := A001
-  SERCOMM_SWVER := 0x0040
-  SERCOMM_PAD := 128k
-  DEFAULT := n
-endef
-TARGET_DEVICES += netgear_jwnr2010-v5
 
 define Device/netgear_pr2000
   $(Device/netgear_sercomm_nor)
@@ -958,20 +927,6 @@ define Device/netis_wf2770
   KERNEL_INITRAMFS := $(KERNEL_DTB) | netis-tail WF2770 | uImage lzma
 endef
 TARGET_DEVICES += netis_wf2770
-
-define Device/nexx_wt3020-4m
-  SOC := mt7620n
-  IMAGE_SIZE := 3776k
-  IMAGES += factory.bin
-  IMAGE/factory.bin := $$(sysupgrade_bin) | check-size | \
-	poray-header -B WT3020 -F 4M
-  DEVICE_VENDOR := Nexx
-  DEVICE_MODEL := WT3020
-  DEVICE_VARIANT := 4M
-  SUPPORTED_DEVICES += wt3020 wt3020-4M
-  DEFAULT := n
-endef
-TARGET_DEVICES += nexx_wt3020-4m
 
 define Device/nexx_wt3020-8m
   SOC := mt7620n
@@ -1366,15 +1321,6 @@ define Device/trendnet_tha103ac
   SUPPORTED_DEVICES += mt7620a_mt7610e
 endef
 TARGET_DEVICES += trendnet_tha103ac
-
-define Device/vonets_var11n-300
-  SOC := mt7620n
-  IMAGE_SIZE := 3776k
-  DEVICE_VENDOR := Vonets
-  DEVICE_MODEL := VAR11N-300
-  DEFAULT := n
-endef
-TARGET_DEVICES += vonets_var11n-300
 
 define Device/wavlink_wl-wn530hg4
   SOC := mt7620a

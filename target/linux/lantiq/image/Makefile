@@ -147,16 +147,6 @@ define Device/AVM_preloader
   KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | eva-image
 endef
 
-ifeq ($(SUBTARGET),ase)
-DEFAULT_SOC := amazonse
-include amazonse.mk
-endif
-
-ifeq ($(SUBTARGET),xway_legacy)
-DEFAULT_SOC := danube
-include xway_legacy.mk
-endif
-
 ifeq ($(SUBTARGET),xway)
 include danube.mk
 include ar9.mk

@@ -128,15 +128,6 @@ configure_by_model() {
 	fi
 
 	case "$model" in
-	"Asus WLHDD" | \
-	"Asus WL300G")
-		ucidef_set_interface_lan "eth1"
-		;;
-
-	"Asus WL330GE")
-		ucidef_add_switch "switch0" "4:lan" "5t@eth0"
-		;;
-
 	"Asus WL500G" | \
 	"Microsoft MN-700")
 		ucidef_set_interfaces_lan_wan "eth0" "eth1"
@@ -150,7 +141,6 @@ configure_by_model() {
 	"Asus RT-N12"* | \
 	"Buffalo WHR-G125" | \
 	"D-Link DIR-330" | \
-	"Motorola WR850G" | \
 	"Siemens SE505 V2")
 		ucidef_add_switch "switch0" \
 			"0:lan" "1:lan" "2:lan" "3:lan" "4:wan" "5@eth0"
@@ -171,7 +161,6 @@ configure_by_model() {
 	"Asus RT-N16"* | \
 	"Linksys E3000 V1" | \
 	"Linksys WRT610N V2" | \
-	"Netgear WNR3500 V2" | \
 	"Netgear WNR3500L" | \
 	"Netgear WNR3500L V2")
 		ucidef_add_switch "switch0" \
