@@ -374,14 +374,6 @@ struct otto_dsa_cfg {
 	void (*traffic_enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*traffic_set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
-	int l2_ctrl_1;
-	bool high_res_l2_age;
-	u32 self_mac_trap_ctrl;
-	u32 l2_port_aging_out;
-	u32 l2_port_action_bits;	/* width of a port's field in the next three */
-	u32 l2_port_new_sa_fwd;
-	u32 l2_port_mv_act;
-	u32 l2_port_static_mv_act;
 	int isr_glb_src;
 	int isr_port_link_sts_chg;
 	int imr_port_link_sts_chg;
@@ -389,11 +381,6 @@ struct otto_dsa_cfg {
 	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;
-	u8 l2_bucket_size;
-	enum otto_table_id l2_uc_tbl;
-	enum otto_table_id l2_cam_tbl;
-	/* An L3 next hop can name a CAM entry by its L2 index */
-	bool l2_cam_nexthop;
 	int trk_ctrl;
 	int trk_hash_ctrl;
 	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
@@ -406,20 +393,8 @@ struct otto_dsa_cfg {
 	void (*vlan_port_keep_tag_set)(struct otto_dsa_priv *priv, int port, bool keep_outer,
 				       bool keep_inner);
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
-	void (*l2_enable_bcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*l2_enable_flood)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*l2_enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*l2_enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
-	int (*l2_fast_age)(struct otto_dsa_priv *priv, int port, int vid);
-	u64 (*l2_read_cam)(int idx, struct otto_l2_entry *e);
-	u64 (*l2_read_entry_using_hash)(u32 hash, u32 position, struct otto_l2_entry *e);
-	u64 (*l2_read_mcast_pmask)(int idx);
-	void (*l2_set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
-	void (*l2_write_cam)(int idx, struct otto_l2_entry *e);
-	void (*l2_write_entry_using_hash)(struct otto_dsa_priv *priv, u32 hash, u32 pos,
-					struct otto_l2_entry *e);
-	void (*l2_write_mcast_pmask)(int idx, u64 portmask);
 
+	const struct otto_l2_cfg *l2;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;
@@ -429,8 +404,6 @@ struct otto_dsa_cfg {
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
 
-	int  (*l2_port_new_salrn)(int port);
-	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
 	int (*port_rate_police_add)(struct dsa_switch *ds, int port,
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
@@ -438,8 +411,6 @@ struct otto_dsa_cfg {
 	void (*print_matrix)(struct otto_dsa_priv *priv);
 	int rma_bpdu_fld_pmask;
 	int spcl_trap_eapol_ctrl;
-	u64 (*l2_hash_seed)(u64 mac, u32 vid);
-	u32 (*l2_hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u32 vlan_port_aft;
 	u32 vlan_port_igr_fltr;
 	int vlan_port_tag_ctrl;
@@ -448,7 +419,6 @@ struct otto_dsa_cfg {
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
 	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
 					      rma_ctrl_t type, action_type_t action);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
@@ -505,6 +475,7 @@ struct otto_dsa_priv {
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
+	const struct otto_l2_cfg *l2;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;

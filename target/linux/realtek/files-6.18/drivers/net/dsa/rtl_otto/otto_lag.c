@@ -246,12 +246,12 @@ static void otto_lag_mc_primary_move(struct otto_dsa_priv *priv, int old, int ne
 	unsigned int i;
 
 	for_each_set_bit(i, priv->mc_group_bm, MC_PMASK_GROUPS) {
-		u64 pmask = priv->r->l2_read_mcast_pmask(i);
+		u64 pmask = priv->l2->read_mcast_pmask(i);
 
 		if (!(pmask & BIT_ULL(old)))
 			continue;
 
-		priv->r->l2_write_mcast_pmask(i, (pmask & ~BIT_ULL(old)) | BIT_ULL(new));
+		priv->l2->write_mcast_pmask(i, (pmask & ~BIT_ULL(old)) | BIT_ULL(new));
 	}
 }
 
