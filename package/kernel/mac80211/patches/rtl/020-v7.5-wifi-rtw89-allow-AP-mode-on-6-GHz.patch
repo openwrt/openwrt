@@ -1,0 +1,209 @@
+From b866fd20c9077c979a6269594f9cf7f77df09119 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 9 Dec 2026 17:28:12 +0200
+Subject: [PATCH] wifi: rtw89: allow AP mode on 6 GHz
+
+Since commit f6baa1d3d570 ("wifi: rtw89: process regulatory for 6 GHz
+power type") rtw89 refuses to start an AP on 6 GHz. The 6 GHz power
+type follows the AP that a station connects to, and nothing selects one
+for an AP of its own.
+
+mac80211 sets no power type for an AP. Read it from the HE operation
+element of the beacon instead, as cfg80211 does for its regulatory
+checks. Allow LPI and VLP when the AP starts, and refuse other power
+types. Recalculate the 6 GHz power type when the AP starts, stops,
+changes its beacon or leaves 6 GHz, and undo it when starting the AP
+fails. If a later beacon has a power type that cannot be used, fall
+back to the default power type.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Reviewed-by: Zong-Zhe Yang <kevin_yang@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261209152812.61713-4-pepe.schlehofer@gmail.com
+---
+ drivers/net/wireless/realtek/rtw89/mac80211.c | 27 ++++++--
+ drivers/net/wireless/realtek/rtw89/regd.c     | 67 ++++++++++++++++++-
+ 2 files changed, 86 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -755,6 +755,7 @@ static void rtw89_ops_link_info_changed(
+ 	struct rtw89_dev *rtwdev = hw->priv;
+ 	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
+ 	struct rtw89_vif_link *rtwvif_link;
++	int ret;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
+@@ -775,8 +776,14 @@ static void rtw89_ops_link_info_changed(
+ 		WRITE_ONCE(rtwvif_link->sync_bcn_tsf, 0);
+ 	}
+ 
+-	if (changed & BSS_CHANGED_BEACON)
++	if (changed & BSS_CHANGED_BEACON) {
++		/* a beacon update cannot be refused, fall back to the default power type */
++		ret = rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true);
++		if (ret)
++			rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
++
+ 		rtw89_chip_h2c_update_beacon(rtwdev, rtwvif_link);
++	}
+ 
+ 	if (changed & BSS_CHANGED_ERP_SLOT)
+ 		rtw89_conf_tx(rtwdev, rtwvif_link);
+@@ -804,7 +811,6 @@ static int rtw89_ops_start_ap(struct iee
+ 	struct rtw89_dev *rtwdev = hw->priv;
+ 	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
+ 	struct rtw89_vif_link *rtwvif_link;
+-	const struct rtw89_chan *chan;
+ 	int ret = 0;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+@@ -817,10 +823,6 @@ static int rtw89_ops_start_ap(struct iee
+ 		return -ENOLINK;
+ 	}
+ 
+-	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
+-	if (chan->band_type == RTW89_BAND_6G)
+-		return -EOPNOTSUPP;
+-
+ 	if (rtwdev->scanning)
+ 		rtw89_hw_scan_abort(rtwdev, rtwdev->scan_info.scanning_vif);
+ 
+@@ -856,17 +858,26 @@ static int rtw89_ops_start_ap(struct iee
+ 		return ret;
+ 	}
+ 
++	/* must do rtw89_reg_6ghz_recalc() before rfk channel */
++	ret = rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true);
++	if (ret)
++		return ret;
++
+ 	rtw89_chip_rfk_channel(rtwdev, rtwvif_link);
+ 
+ 	if (RTW89_CHK_FW_FEATURE(NOTIFY_AP_INFO, &rtwdev->fw)) {
+ 		ret = rtw89_fw_h2c_ap_info_refcount(rtwdev, true);
+ 		if (ret)
+-			return ret;
++			goto err;
+ 	}
+ 
+ 	rtw89_queue_chanctx_work(rtwdev);
+ 
+ 	return 0;
++
++err:
++	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
++	return ret;
+ }
+ 
+ static
+@@ -893,6 +904,8 @@ void rtw89_ops_stop_ap(struct ieee80211_
+ 	rtw89_mac_stop_ap(rtwdev, rtwvif_link);
+ 	rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
+ 	rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
++
++	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+ }
+ 
+ static int rtw89_ops_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
+--- a/drivers/net/wireless/realtek/rtw89/regd.c
++++ b/drivers/net/wireless/realtek/rtw89/regd.c
+@@ -1123,16 +1123,72 @@ static bool __rtw89_reg_6ghz_power_recal
+ 	return true;
+ }
+ 
++static int rtw89_reg_6ghz_ap_power_type(struct rtw89_dev *rtwdev,
++					struct rtw89_vif_link *rtwvif_link,
++					enum ieee80211_ap_reg_power *power_type)
++{
++	const size_t ies_offset = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
++	const struct ieee80211_he_6ghz_oper *he_6ghz_oper;
++	const struct ieee80211_he_operation *he_oper;
++	enum ieee80211_ap_reg_power type;
++	const struct rtw89_chan *chan;
++	const struct element *elem;
++	struct sk_buff *skb;
++	int ret = -EOPNOTSUPP;
++
++	*power_type = IEEE80211_REG_UNSET_AP;
++
++	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
++	if (chan->band_type != RTW89_BAND_6G)
++		return 0;
++
++	skb = ieee80211_beacon_get_template(rtwdev->hw, vif, NULL,
++					    rtwvif_link->link_id);
++	if (!skb)
++		return ret;
++
++	if (skb->len < ies_offset)
++		goto out;
++
++	elem = cfg80211_find_ext_elem(WLAN_EID_EXT_HE_OPERATION,
++				      skb->data + ies_offset,
++				      skb->len - ies_offset);
++	if (!elem || elem->datalen < sizeof(*he_oper) + 1 ||
++	    elem->datalen < ieee80211_he_oper_size(elem->data + 1))
++		goto out;
++
++	he_oper = (const void *)&elem->data[1];
++	he_6ghz_oper = ieee80211_he_6ghz_oper(he_oper);
++	if (!he_6ghz_oper)
++		goto out;
++
++	type = cfg80211_6ghz_power_type(he_6ghz_oper->control, 0);
++
++	/* only LPI and VLP are supported for an AP */
++	if (type == IEEE80211_REG_LPI_AP || type == IEEE80211_REG_VLP_AP) {
++		*power_type = type;
++		ret = 0;
++	}
++
++out:
++	dev_kfree_skb_any(skb);
++	return ret;
++}
++
+ static int rtw89_reg_6ghz_power_recalc(struct rtw89_dev *rtwdev,
+ 				       struct rtw89_vif_link *rtwvif_link, bool active,
+ 				       unsigned int *changed)
+ {
+ 	struct rtw89_regulatory_info *regulatory = &rtwdev->regulatory;
++	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
+ 	const struct rtw89_regd *regd = regulatory->regd;
+ 	bool blocked[NUM_OF_RTW89_REG_6GHZ_POWER] = {};
+ 	u8 index = rtw89_regd_get_index(rtwdev, regd);
++	enum ieee80211_ap_reg_power power_type;
+ 	struct ieee80211_bss_conf *bss_conf;
+ 	bool dflt = false;
++	int ret = 0;
+ 
+ 	if (index == RTW89_REGD_MAX_COUNTRY_NUM ||
+ 	    test_bit(index, regulatory->block_6ghz_vlp))
+@@ -1143,7 +1199,13 @@ static int rtw89_reg_6ghz_power_recalc(s
+ 	bss_conf = rtw89_vif_rcu_dereference_link(rtwvif_link, true);
+ 
+ 	if (active) {
+-		switch (bss_conf->power_type) {
++		if (vif->type == NL80211_IFTYPE_AP)
++			ret = rtw89_reg_6ghz_ap_power_type(rtwdev, rtwvif_link,
++							   &power_type);
++		else
++			power_type = bss_conf->power_type;
++
++		switch (power_type) {
+ 		case IEEE80211_REG_VLP_AP:
+ 			rtwvif_link->reg_6ghz_power = RTW89_REG_6GHZ_POWER_VLP;
+ 			break;
+@@ -1165,6 +1227,9 @@ static int rtw89_reg_6ghz_power_recalc(s
+ 
+ 	rcu_read_unlock();
+ 
++	if (ret)
++		return ret;
++
+ 	if (!dflt && blocked[rtwvif_link->reg_6ghz_power]) {
+ 		rtw89_debug(rtwdev, RTW89_DBG_REGD,
+ 			    "%c%c 6 GHz power type-%u is blocked by policy\n",
