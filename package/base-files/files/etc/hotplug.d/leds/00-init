@@ -1,3 +1,6 @@
 #!/bin/sh
 
+# /etc/init.d/led sets up all LEDs at boot, later ones are handled here
+[ -e /var/run/led.ready ] || exit 0
+
 [ "$ACTION" = "add" ] && /etc/init.d/led start "$DEVICENAME"
