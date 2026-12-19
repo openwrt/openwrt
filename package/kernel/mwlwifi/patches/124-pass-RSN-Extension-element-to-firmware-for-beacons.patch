@@ -23,13 +23,13 @@ in the beacon.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: Anders Kaseorg <andersk@mit.edu>
 ---
- core.h      |  2 ++
- hif/fwcmd.c | 11 +++++++++++
- 2 files changed, 13 insertions(+)
+ core.h      | 2 ++
+ hif/fwcmd.c | 6 ++++++
+ 2 files changed, 8 insertions(+)
 
 --- a/core.h
 +++ b/core.h
-@@ -375,6 +375,7 @@ struct beacon_info {
+@@ -376,6 +376,7 @@ struct beacon_info {
  	u8 *ie_rsn_ptr;
  	u8 *ie_rsn48_ptr;
  	u8 *ie_mde_ptr;
@@ -37,17 +37,17 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  	u8 *ie_ht_ptr;
  	u8 *ie_vht_ptr;
  	u8 *ie_country_ptr;
-@@ -386,6 +387,7 @@ struct beacon_info {
- 	u8 ie_rsn_len;
- 	u8 ie_rsn48_len;
- 	u8 ie_mde_len;
-+	u8 ie_rsnx_len;
- 	u8 ie_ht_len;
- 	u8 ie_vht_len;
- 	u8 ie_country_len;
+@@ -396,6 +397,7 @@ struct beacon_info {
+ 	u16 ie_rsn_len;
+ 	u16 ie_rsn48_len;
+ 	u16 ie_mde_len;
++	u16 ie_rsnx_len;
+ 	u16 ie_ht_len;
+ 	u16 ie_vht_len;
+ 	u16 ie_country_len;
 --- a/hif/fwcmd.c
 +++ b/hif/fwcmd.c
-@@ -488,6 +488,10 @@ static void mwl_fwcmd_parse_beacon(struc
+@@ -492,6 +492,10 @@ static void mwl_fwcmd_parse_beacon(struc
  			beacon_info->ie_mde_len = (elen + 2);
  			beacon_info->ie_mde_ptr = (pos - 2);
  			break;
@@ -58,17 +58,12 @@ Signed-off-by: Anders Kaseorg <andersk@mit.edu>
  		case WLAN_EID_HT_CAPABILITY:
  		case WLAN_EID_HT_OPERATION:
  		case WLAN_EID_OVERLAP_BSS_SCAN_PARAM:
-@@ -614,6 +618,13 @@ static int mwl_fwcmd_set_ies(struct mwl_
- 	       beacon->ie_mde_ptr, beacon->ie_mde_len);
- 	ie_list_len_proprietary += mwl_vif->beacon_info.ie_mde_len;
- 
-+	if (ie_list_len_proprietary + beacon->ie_rsnx_len <=
-+	    sizeof(pcmd->ie_list_proprietary)) {
-+		memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-+		       beacon->ie_rsnx_ptr, beacon->ie_rsnx_len);
-+		ie_list_len_proprietary += beacon->ie_rsnx_len;
-+	}
-+
- 	pcmd->ie_list_len_proprietary = cpu_to_le16(ie_list_len_proprietary);
- 
- 	if (mwl_hif_exec_cmd(priv->hw, HOSTCMD_CMD_SET_IES)) {
+@@ -676,6 +680,8 @@ static int mwl_fwcmd_set_ies(struct mwl_
+ 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+ 				  beacon->ie_mde_ptr, beacon->ie_mde_len);
+ 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
++				  beacon->ie_rsnx_ptr, beacon->ie_rsnx_len);
++	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+ 				  beacon->ie_vendor_ptr, beacon->ie_vendor_len);
+ 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+ 				  beacon->ie_neighbor_report_ptr,
