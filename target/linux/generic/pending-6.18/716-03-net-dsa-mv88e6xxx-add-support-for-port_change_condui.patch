@@ -1,0 +1,110 @@
+From b21b9677e8c5bd88222ff05de304e1ae5ec89828 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 7 Dec 2026 13:14:43 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: add support for port_change_conduit
+
+Boards such as the Turris Omnia and the Linksys WRT AC series connect
+two CPU ports of the switch to the SoC, but mv88e6xxx does not
+implement port_change_conduit, so every user port stays on the first
+CPU port and the second conduit carries no traffic.
+
+The CPU port a user port reaches is set by its port based VLAN map.
+Reprogram the map with the new CPU port, and on chips with a per port
+upstream port, point that at the new CPU port as well. Rejoining the
+bridge, which the DSA core does after the change, rebuilds the map from
+the new assignment.
+
+Other chips send trapped frames to a switch wide CPU destination, and
+the tagger delivers them whichever conduit receives them. Keep that
+destination on the first CPU port that still has user ports assigned,
+so that it does not stay on a conduit that no user port brings up.
+
+LAG conduits are not supported.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/net/dsa/mv88e6xxx/chip.c | 66 ++++++++++++++++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -1610,6 +1610,71 @@ static int mv88e6xxx_port_vlan_map(struc
+ 	return mv88e6xxx_port_set_vlan_map(chip, port, output_ports);
+ }
+ 
++/* On chips with a switch wide CPU destination, trapped frames from every
++ * port go to a single CPU port. Keep it on the first CPU port that still
++ * has user ports assigned, as their conduit is brought up with them.
++ */
++static int mv88e6xxx_update_cpu_dest(struct mv88e6xxx_chip *chip, int port,
++				     struct dsa_port *new_cpu_dp)
++{
++	struct dsa_switch *ds = chip->ds;
++	struct dsa_port *cpu_dp, *dp, *user_cpu_dp;
++
++	if (!chip->info->ops->set_cpu_port)
++		return 0;
++
++	dsa_switch_for_each_cpu_port(cpu_dp, ds) {
++		dsa_switch_for_each_user_port(dp, ds) {
++			if (dp->index == port)
++				user_cpu_dp = new_cpu_dp;
++			else
++				user_cpu_dp = dp->cpu_dp;
++
++			if (user_cpu_dp == cpu_dp)
++				return chip->info->ops->set_cpu_port(chip,
++								     cpu_dp->index);
++		}
++	}
++
++	return 0;
++}
++
++static int mv88e6xxx_port_change_conduit(struct dsa_switch *ds, int port,
++					 struct net_device *conduit,
++					 struct netlink_ext_ack *extack)
++{
++	struct mv88e6xxx_chip *chip = ds->priv;
++	struct dsa_port *cpu_dp;
++	int err;
++
++	if (netif_is_lag_master(conduit)) {
++		NL_SET_ERR_MSG_MOD(extack, "LAG DSA conduit not supported");
++		return -EOPNOTSUPP;
++	}
++
++	cpu_dp = conduit->dsa_ptr;
++	if (cpu_dp->ds != ds) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Conduit must be attached to this switch");
++		return -EOPNOTSUPP;
++	}
++
++	/* The DSA core has taken the port out of its bridge, and only
++	 * updates dp->cpu_dp once this returns, so program the new CPU
++	 * port directly. Rejoining the bridge rebuilds the map.
++	 */
++	mv88e6xxx_reg_lock(chip);
++	err = mv88e6xxx_port_set_vlan_map(chip, port, BIT(cpu_dp->index));
++	if (!err && chip->info->ops->port_set_upstream_port)
++		err = chip->info->ops->port_set_upstream_port(chip, port,
++							      cpu_dp->index);
++	if (!err)
++		err = mv88e6xxx_update_cpu_dest(chip, port, cpu_dp);
++	mv88e6xxx_reg_unlock(chip);
++
++	return err;
++}
++
+ static void mv88e6xxx_port_stp_state_set(struct dsa_switch *ds, int port,
+ 					 u8 state)
+ {
+@@ -7221,6 +7286,7 @@ static const struct dsa_switch_ops mv88e
+ 	.port_lag_change	= mv88e6xxx_port_lag_change,
+ 	.port_lag_join		= mv88e6xxx_port_lag_join,
+ 	.port_lag_leave		= mv88e6xxx_port_lag_leave,
++	.port_change_conduit	= mv88e6xxx_port_change_conduit,
+ 	.crosschip_lag_change	= mv88e6xxx_crosschip_lag_change,
+ 	.crosschip_lag_join	= mv88e6xxx_crosschip_lag_join,
+ 	.crosschip_lag_leave	= mv88e6xxx_crosschip_lag_leave,

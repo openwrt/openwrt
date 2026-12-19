@@ -1,0 +1,31 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] ARM: dts: marvell: mamba: add eth1 as a second CPU port
+
+The 88E6172 switch on the WRT1900AC v1 has two CPU ports: port 5 on
+eth0 and port 6 on eth1, both RGMII. Only port 5 is described, so eth1
+carries no switch traffic even though it is enabled.
+
+Add port 6 as a second CPU port, described like port 5.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+--- a/arch/arm/boot/dts/marvell/armada-xp-linksys-mamba.dts
++++ b/arch/arm/boot/dts/marvell/armada-xp-linksys-mamba.dts
+@@ -403,6 +403,16 @@
+ 					full-duplex;
+ 				};
+ 			};
++
++			ethernet-port@6 {
++				reg = <6>;
++				phy-mode = "rgmii-id";
++				ethernet = <&eth1>;
++				fixed-link {
++					speed = <1000>;
++					full-duplex;
++				};
++			};
+ 		};
+ 	};
+ };

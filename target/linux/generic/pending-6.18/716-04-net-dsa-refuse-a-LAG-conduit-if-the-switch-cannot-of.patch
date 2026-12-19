@@ -1,0 +1,59 @@
+From e36d6751b4dd12170d8298ed522557239dd01feb Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 7 Dec 2026 16:48:50 -0800
+Subject: [PATCH] net: dsa: refuse a LAG conduit if the switch cannot offload
+ LAG FDB entries
+
+When a user port's conduit is a LAG, DSA installs its host addresses
+towards the LAG: dsa_switch_host_fdb_add() calls ds->ops->lag_fdb_add()
+for the CPU port, without checking that the switch implements it.
+
+A switch that accepts a LAG conduit in port_change_conduit and supports
+port_lag_join, but not lag_fdb_add, lets the conduits join a LAG and
+the user ports move to it, and the first host address then calls a
+NULL pointer:
+
+  Unable to handle kernel NULL pointer dereference at virtual address 00000000 when execute
+  PC is at 0x0
+  Workqueue: dsa_ordered dsa_user_switchdev_event_work [dsa_core]
+  Call trace:
+   dsa_switch_event [dsa_core] from raw_notifier_call_chain+0x34/0x68
+   raw_notifier_call_chain from dsa_tree_notify+0xc/0x20 [dsa_core]
+   dsa_tree_notify [dsa_core] from __dsa_port_bridge_host_fdb_add+0x100/0x108 [dsa_core]
+   __dsa_port_bridge_host_fdb_add [dsa_core] from dsa_user_switchdev_event_work+0x1d0/0x5e0 [dsa_core]
+
+No switch in the tree is affected yet: felix implements the LAG FDB ops
+and mt7530 does not implement port_lag_join. The oops above was hit
+with mv88e6xxx, after adding port_change_conduit and accepting LAG
+conduits there, before it implemented lag_fdb_add, by bonding the two
+conduits of a Linksys WRT3200ACM.
+
+Refuse to set up a LAG conduit when the switch lacks the LAG FDB ops.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ net/dsa/conduit.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/net/dsa/conduit.c
++++ b/net/dsa/conduit.c
+@@ -491,9 +491,19 @@ int dsa_conduit_lag_setup(struct net_dev
+ 			  struct netdev_lag_upper_info *uinfo,
+ 			  struct netlink_ext_ack *extack)
+ {
++	struct dsa_switch *ds = cpu_dp->ds;
+ 	bool conduit_setup = false;
+ 	int err;
+ 
++	/* Host addresses of user ports behind a LAG conduit are installed
++	 * towards the LAG, through the lag_fdb_add and lag_fdb_del ops.
++	 */
++	if (!ds->ops->lag_fdb_add || !ds->ops->lag_fdb_del) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Switch does not support FDB entries on a LAG conduit");
++		return -EOPNOTSUPP;
++	}
++
+ 	if (!netdev_uses_dsa(lag_dev)) {
+ 		err = dsa_conduit_setup(lag_dev, cpu_dp);
+ 		if (err)
