@@ -1,0 +1,46 @@
+From 7a50a2ad2423f460765436a46d4c9c6259696ad2 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Thu, 3 Dec 2026 01:05:25 +0100
+Subject: [PATCH] net: dsa: realtek: rtl83xx: pass a precious_reg callback to
+ regmap
+
+Some switch registers change when they are read. An example is a link
+status register whose read clears the latched link losses. A read of
+such a register through the regmap debugfs file loses state that the
+driver needs.
+
+Add an optional precious_reg callback to struct realtek_variant.
+rtl83xx_probe() passes the callback to the configuration of both
+register maps. The regmap debugfs dump then skips these registers. The
+existing variants do not set the callback, so nothing changes for them.
+The RTL8372N driver, which is added later in this series, sets the
+callback for its link status register.
+---
+ drivers/net/dsa/realtek/realtek.h | 5 +++++
+ drivers/net/dsa/realtek/rtl83xx.c | 1 +
+ 2 files changed, 6 insertions(+)
+
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -172,6 +172,11 @@ struct realtek_variant {
+ 	/* Regulator supplies to enable at probe, or NULL */
+ 	const char *const *supplies;
+ 	int num_supplies;
++	/* Registers that a read changes, or NULL. Passed to regmap as
++	 * precious_reg; decides from the address alone, without register
++	 * access or locks.
++	 */
++	bool (*precious_reg)(struct device *dev, unsigned int reg);
+ };
+ 
+ /* RTL8366 library helpers */
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -197,6 +197,7 @@ rtl83xx_probe(struct device *dev,
+ 		rc.val_bits = interface_info->val_bits;
+ 	if (interface_info->reg_stride)
+ 		rc.reg_stride = interface_info->reg_stride;
++	rc.precious_reg = var->precious_reg;
+ 
+ 	rc.lock_arg = priv;
+ 	priv->map = devm_regmap_init(dev, NULL, priv, &rc);
