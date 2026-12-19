@@ -8,6 +8,7 @@
 
 #include "otto_dsa.h"
 #include "otto_fdb.h"
+#include "otto_flow.h"
 #include "otto_l3.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
@@ -1098,6 +1099,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 
 	pr_debug("%s: port %d\n", __func__, port);
+	otto_flow_flush_all(priv);
 	mutex_lock(&priv->reg_mutex);
 
 	if (vlan_filtering) {
@@ -1210,6 +1212,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	if (proto < 0)
 		return proto;
 
+	otto_flow_flush_all(priv);
 	mutex_lock(&priv->reg_mutex);
 	priv->r->vlan_tables_read(vlan->vid, &info);
 
@@ -1294,6 +1297,7 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	if (vlan->vid >= OTTO_VLAN_RSV_START)
 		return 0;
 
+	otto_flow_flush_all(priv);
 	mutex_lock(&priv->reg_mutex);
 	pvid = priv->ports[port].pvid;
 
