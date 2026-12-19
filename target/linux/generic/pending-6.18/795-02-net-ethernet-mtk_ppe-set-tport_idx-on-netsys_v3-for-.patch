@@ -29,7 +29,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
-@@ -479,6 +479,7 @@ int mtk_foe_entry_set_queue(struct mtk_e
+@@ -494,6 +494,7 @@ int mtk_foe_entry_set_queue(struct mtk_e
  			    unsigned int queue)
  {
  	u32 *ib2 = mtk_foe_entry_ib2(eth, entry);
@@ -37,7 +37,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
  	if (mtk_is_netsys_v2_or_greater(eth)) {
  		*ib2 &= ~MTK_FOE_IB2_QID_V2;
-@@ -490,6 +491,12 @@ int mtk_foe_entry_set_queue(struct mtk_e
+@@ -505,6 +506,12 @@ int mtk_foe_entry_set_queue(struct mtk_e
  		*ib2 |= MTK_FOE_IB2_PSE_QOS;
  	}
  
