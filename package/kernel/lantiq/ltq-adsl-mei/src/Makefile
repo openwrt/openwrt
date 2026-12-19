@@ -11,3 +11,5 @@ ifeq ($(BUILD_VARIANT),ar9)
 endif
 
 obj-m = drv_mei_cpe.o
+
+ccflags-y += -I$(STAGING_DIR)/usr/include
