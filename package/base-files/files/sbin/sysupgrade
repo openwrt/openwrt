@@ -270,6 +270,7 @@ create_backup_archive() {
 	local conf_tar="$1"
 	local disabled
 	local err
+	local file mode
 
 	[ "$(rootfs_type)" = "tmpfs" ] && {
 		echo "Cannot save config while running from ramdisk." >&2
@@ -296,6 +297,17 @@ create_backup_archive() {
 			done
 			disabled="$disabled\nexit 0"
 			tar_print_member "/etc/uci-defaults/10_disable_services" "$(echo -e $disabled)" "$(date -r /etc/rc.d "+%s")" || ret=1
+		fi
+
+		# base state of the user db files, for three-way merge at restore
+		if [ $ret -eq 0 ] && [ -d /rom/etc ]; then
+			for file in passwd group shadow; do
+				mode=644
+				[ "$file" = shadow ] && mode=600
+				tar_print_member "tmp/.base.$file" \
+					"$(cat /rom/etc/$file 2>/dev/null)" \
+					"$(date -r /rom/etc/$file "+%s")" "$mode" || ret=1
+			done
 		fi
 
 		# Part of archive with installed packages info
@@ -379,14 +391,24 @@ if [ -n "$CONF_RESTORE" ]; then
 	[ "$VERBOSE" -gt 1 ] && TAR_V="v" || TAR_V=""
 	v "Restoring config files..."
 	cp /etc/profile /tmp/profile.new
+	users_snapshot="$(mktemp -d /tmp/.users-snapshot.XXXXXX)" || exit 1
+	cp /etc/passwd /etc/group /etc/shadow "$users_snapshot"
+	rm -f /tmp/.base.*
 	if [ "$(type -t platform_restore_backup)" == 'platform_restore_backup' ]; then
-		platform_restore_backup "$TAR_V"
+		platform_restore_backup v
 	else
-		tar -C / -x${TAR_V}zf "$CONF_RESTORE"
-	fi
+		tar -C / -xvzf "$CONF_RESTORE"
+	fi > "$users_snapshot/members"
 	ret=$?
+	[ -n "$TAR_V" ] && cat "$users_snapshot/members"
+	for file in passwd group shadow; do
+		base="/tmp/.base.$file"
+		grep -qxF "tmp/.base.$file" "$users_snapshot/members" || base=""
+		merge_users_restore "/etc/$file" "$base" "$users_snapshot/$file" "$file"
+	done
 	profile_migrate /tmp/profile.new
-	rm -f /tmp/profile.new
+	rm -rf "$users_snapshot"
+	rm -f /tmp/profile.new /tmp/.base.*
 	exit $ret
 fi
 
