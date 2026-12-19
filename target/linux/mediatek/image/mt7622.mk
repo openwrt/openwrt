@@ -71,6 +71,25 @@ define Device/asiarf_ap7622-wh1
 endef
 TARGET_DEVICES += asiarf_ap7622-wh1
 
+define Device/asus_4g-ac86u
+  DEVICE_VENDOR := ASUS
+  DEVICE_MODEL := 4G-AC86U
+  DEVICE_DTS := mt7622-asus-4g-ac86u
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 kmod-dsa-rtl8365mb \
+	kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan kmod-usb-serial-option \
+	umbim uqmi
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 6144k
+  IMAGE_SIZE := 51200k
+  KERNEL := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb | \
+	uImage none | asus-trx -v 2 -n $$(DEVICE_MODEL) -b 382 -e 41621
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += asus_4g-ac86u
+
 define Device/smartrg_sdg-841-t6
   DEVICE_VENDOR := Adtran
   DEVICE_DTS_DIR := ../dts
