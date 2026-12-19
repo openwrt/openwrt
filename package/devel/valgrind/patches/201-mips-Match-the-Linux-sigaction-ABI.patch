@@ -215,7 +215,7 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
  
 --- a/coregrind/m_syswrap/syswrap-linux.c
 +++ b/coregrind/m_syswrap/syswrap-linux.c
-@@ -4894,10 +4894,27 @@ void convert_sigset_to_rt(const vki_old_
+@@ -4921,10 +4921,27 @@ void convert_sigset_to_rt(const vki_old_
     VG_(sigemptyset)(set);
     set->sig[0] = *oldset;
  }
@@ -243,7 +243,7 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
  
     PRINT("sys_sigaction ( %ld, %#lx, %#lx )",  SARG1, ARG2, ARG3);
     PRE_REG_READ3(int, "sigaction",
-@@ -4907,21 +4924,20 @@ PRE(sys_sigaction)
+@@ -4934,21 +4951,20 @@ PRE(sys_sigaction)
     newp = oldp = NULL;
  
     if (ARG2 != 0) {
@@ -271,7 +271,7 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
        oldp = &old;
     }
  
-@@ -4929,39 +4945,43 @@ PRE(sys_sigaction)
+@@ -4956,39 +4972,43 @@ PRE(sys_sigaction)
        aren't accessible then sigaction returns EFAULT and we cannot
        use either struct for our own bookkeeping. Just fail early. */
     if (ARG2 != 0
@@ -324,7 +324,7 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
        }
    }
  }
-@@ -4969,8 +4989,9 @@ POST(sys_sigaction)
+@@ -4996,8 +5016,9 @@ POST(sys_sigaction)
  {
     vg_assert(SUCCESS);
     if (RES == 0 && ARG3 != 0)
@@ -335,7 +335,7 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
  #endif
  
  PRE(sys_signalfd)
-@@ -5035,7 +5056,7 @@ PRE(sys_rt_sigaction)
+@@ -5062,7 +5083,7 @@ PRE(sys_rt_sigaction)
        PRE_MEM_READ( "rt_sigaction(act->sa_handler)", (Addr)&sa->ksa_handler, sizeof(sa->ksa_handler));
        PRE_MEM_READ( "rt_sigaction(act->sa_mask)", (Addr)&sa->sa_mask, sizeof(sa->sa_mask));
        PRE_MEM_READ( "rt_sigaction(act->sa_flags)", (Addr)&sa->sa_flags, sizeof(sa->sa_flags));
