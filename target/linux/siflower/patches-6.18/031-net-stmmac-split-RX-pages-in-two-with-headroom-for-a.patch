@@ -1,0 +1,165 @@
+From 0b471026931037585f2b8cc0f7e26aac37d5d18b Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Thu, 8 Oct 2026 23:31:39 +0530
+Subject: net: stmmac: split RX pages in two, with headroom for a TX header
+
+Without XDP, stmmac_rx() builds the skb around a whole page_pool page
+for each frame, with NET_SKB_PAD + NET_IP_ALIGN of headroom (34 bytes
+with 32-byte cache lines). A frame bridged to a device that needs a
+larger TX header is then copied by that device's driver: the SF19A2890
+WiFi driver needs 252 bytes.
+
+When XDP and split header are off and the buffer fits, split each
+page_pool page into two 2 KB buffers, which also halves the pages the
+RX ring holds. All of the half page the frame does not need goes to
+headroom (254 bytes on 32-bit), kept 2 mod 4 so the IP header stays
+aligned. The page goes back to the pool through skb recycling and is
+synced for the device once, whole, for both halves.
+
+Measured on SF19A2890 with 6.12, where stmmac_rx() still copied every
+frame into a new skb: RX IRQ CPU softirq 89% -> 40% on a
+router-terminated TCP download over the wired WAN port. The headroom
+alone (66 -> 254 bytes) took a phone download bridged from the GMAC to
+WiFi from 150-270 to 390-450 Mbit/s. With this patch on 6.18 the same
+phone download runs at 450-525 Mbit/s; there is no 6.18 measurement
+without it.
+
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+---
+ drivers/net/ethernet/stmicro/stmmac/stmmac.h  | 15 +++++
+ .../net/ethernet/stmicro/stmmac/stmmac_main.c | 65 +++++++++++++++----
+ 2 files changed, 68 insertions(+), 12 deletions(-)
+
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac.h
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac.h
+@@ -128,6 +128,8 @@ struct stmmac_rx_queue {
+ 	unsigned int dirty_rx;
+ 	unsigned int buf_alloc_num;
+ 	unsigned int napi_skb_frag_size;
++	/* RX buffers are page halves (STMMAC_RX_FRAG_SIZE) */
++	bool rx_frag;
+ 	dma_addr_t dma_rx_phy;
+ 	u32 rx_tail_addr;
+ 	unsigned int state_saved;
+@@ -418,6 +420,19 @@ static inline bool stmmac_xdp_is_enabled
+ 	return !!priv->xdp_prog;
+ }
+ 
++/* Without XDP, each RX buffer is half a page and the skb is built around
++ * it. The buffer holds the headroom, a DEFAULT_BUFSIZE (1536) frame and
++ * the skb_shared_info; all the space the frame does not need goes to
++ * headroom, kept 2 mod 4 so the IP header stays aligned. A bridged frame
++ * can then take a large TX header in front (the SF19A2890 WiFi driver
++ * needs 252 bytes) instead of being copied.
++ */
++#define STMMAC_RX_FRAG_SIZE	2048
++#define STMMAC_RX_FRAG_HEADROOM						\
++	(ALIGN_DOWN(STMMAC_RX_FRAG_SIZE -				\
++		    SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) -	\
++		    1536 - NET_IP_ALIGN, 4) + NET_IP_ALIGN)
++
+ void stmmac_disable_rx_queue(struct stmmac_priv *priv, u32 queue);
+ void stmmac_enable_rx_queue(struct stmmac_priv *priv, u32 queue);
+ void stmmac_disable_tx_queue(struct stmmac_priv *priv, u32 queue);
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -1453,6 +1453,26 @@ static bool stmmac_rx_check_buf2_cap(str
+  * Description: this function is called to allocate a receive buffer, perform
+  * the DMA mapping and init the descriptor.
+  */
++static struct page *stmmac_rx_alloc_buf(struct stmmac_priv *priv,
++					struct stmmac_rx_queue *rx_q,
++					struct stmmac_rx_buffer *buf, gfp_t gfp)
++{
++	unsigned int offset;
++
++	if (rx_q->rx_frag) {
++		buf->page = page_pool_alloc_frag(rx_q->page_pool, &offset,
++						 STMMAC_RX_FRAG_SIZE, gfp);
++		if (buf->page)
++			buf->page_offset = offset + STMMAC_RX_FRAG_HEADROOM;
++	} else {
++		buf->page = page_pool_alloc_pages(rx_q->page_pool, gfp);
++		if (buf->page)
++			buf->page_offset = stmmac_rx_offset(priv);
++	}
++
++	return buf->page;
++}
++
+ static int stmmac_init_rx_buffers(struct stmmac_priv *priv,
+ 				  struct stmmac_dma_conf *dma_conf,
+ 				  struct dma_desc *p,
+@@ -1465,12 +1485,8 @@ static int stmmac_init_rx_buffers(struct
+ 	if (priv->dma_cap.host_dma_width <= 32)
+ 		gfp |= GFP_DMA32;
+ 
+-	if (!buf->page) {
+-		buf->page = page_pool_alloc_pages(rx_q->page_pool, gfp);
+-		if (!buf->page)
+-			return -ENOMEM;
+-		buf->page_offset = stmmac_rx_offset(priv);
+-	}
++	if (!buf->page && !stmmac_rx_alloc_buf(priv, rx_q, buf, gfp))
++		return -ENOMEM;
+ 
+ 	if (stmmac_rx_check_buf2_cap(priv) && !buf->sec_page) {
+ 		buf->sec_page = page_pool_alloc_pages(rx_q->page_pool, gfp);
+@@ -2060,6 +2076,18 @@ static int __alloc_dma_rx_desc_resources
+ 	pp_params.offset = 0;
+ 	pp_params.max_len = dma_conf->dma_buf_sz + stmmac_rx_offset(priv);
+ 
++	rx_q->rx_frag = !xdp_prog && !priv->sph_active &&
++			PAGE_SIZE >= 2 * STMMAC_RX_FRAG_SIZE &&
++			STMMAC_RX_FRAG_HEADROOM + dma_conf->dma_buf_sz +
++			SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) <=
++			STMMAC_RX_FRAG_SIZE;
++	if (rx_q->rx_frag) {
++		/* Both halves are synced for the device when the page
++		 * comes back to the pool.
++		 */
++		pp_params.max_len = PAGE_SIZE;
++	}
++
+ 	rx_q->page_pool = page_pool_create(&pp_params);
+ 	if (IS_ERR(rx_q->page_pool)) {
+ 		ret = PTR_ERR(rx_q->page_pool);
+@@ -4916,11 +4944,8 @@ static inline void stmmac_rx_refill(stru
+ 		else
+ 			p = rx_q->dma_rx + entry;
+ 
+-		if (!buf->page) {
+-			buf->page = page_pool_alloc_pages(rx_q->page_pool, gfp);
+-			if (!buf->page)
+-				break;
+-		}
++		if (!buf->page && !stmmac_rx_alloc_buf(priv, rx_q, buf, gfp))
++			break;
+ 
+ 		if (stmmac_rx_check_buf2_cap(priv) && !buf->sec_page) {
+ 			buf->sec_page = page_pool_alloc_pages(rx_q->page_pool, gfp);
+@@ -5754,7 +5779,23 @@ read_again:
+ 			}
+ 		}
+ 
+-		if (!skb) {
++		if (!skb && rx_q->rx_frag) {
++			/* No XDP: the half-page buffer becomes the skb head */
++			skb = napi_build_skb(page_address(buf->page) +
++					     buf->page_offset -
++					     STMMAC_RX_FRAG_HEADROOM,
++					     STMMAC_RX_FRAG_SIZE);
++			if (!skb) {
++				rx_dropped++;
++				error = 1;
++				goto drain_data;
++			}
++
++			skb_reserve(skb, STMMAC_RX_FRAG_HEADROOM);
++			skb_put(skb, buf1_len);
++			skb_mark_for_recycle(skb);
++			buf->page = NULL;
++		} else if (!skb) {
+ 			unsigned int metasize;
+ 
+ 			/* XDP program may expand or reduce tail */

@@ -1,0 +1,24 @@
+. /lib/functions.sh
+
+[ "$(board_name)" = tenda,ac10-v5 ] || exit 0
+
+# 64 MiB of RAM, ~52 MiB usable after the WiFi DSP carve-outs. Written
+# on first boot, applied by /etc/init.d/sysctl after its generic defaults.
+cat > /etc/sysctl.d/30-tenda-ac10-v5.conf <<'CONF'
+# The generic min_free_kbytes for the 64 MiB class (8192) raises the zone
+# high watermark to ~12 MiB and leaves ~10 MiB available with WiFi up;
+# the vendor firmware runs 1024. Keep some headroom over that for the
+# atomic RX refills (stmmac page_pool, WiFi RX buffers).
+vm.min_free_kbytes = 2048
+
+# Watermark boosting raises the reclaim floor by up to 15% of RAM after
+# fragmentation events: during a 5 GHz client upload it lifted "min" to
+# 10 MiB and the OOM killer took hostapd with 5 MiB still free.
+vm.watermark_boost_factor = 0
+
+# Bound the packets queued per unresolved neighbour (default ~212 KiB
+# each), as the vendor firmware does.
+net.ipv4.neigh.default.unres_qlen_bytes = 10000
+CONF
+
+exit 0
