@@ -57,7 +57,17 @@ def decode_header(datafile):
 
 def extract(datafile):
     '''Extract the sections of the tplink2022 image to separate files'''
+
+    def open_output(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW, 0o666)
+
     header = decode_header(datafile)
+
+    for section in header['items']:
+        name = section['name']
+        if (not name or name in ('.', '..') or os.path.isabs(name) or
+                '/' in name or '\\' in name or '\0' in name):
+            raise ValueError('Unsafe section name: %r' % name)
 
     pretty = pprint.PrettyPrinter(indent=4, sort_dicts=False)
     pretty.pprint(header)
@@ -66,10 +76,10 @@ def extract(datafile):
         datafile.seek(0x1814 + section['offset'])
         section_contents = datafile.read(section['size'])
 
-        with open(f"{section['name']}.bin", 'wb') as section_file:
+        with open(f"{section['name']}.bin", 'wb', opener=open_output) as section_file:
             section_file.write(section_contents)
 
-    with open('leftover.bin', 'wb') as extras_file:
+    with open('leftover.bin', 'wb', opener=open_output) as extras_file:
         extras_file.write(datafile.read())
 
 def get_section_contents(section):
