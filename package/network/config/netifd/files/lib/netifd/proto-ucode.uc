@@ -68,12 +68,14 @@ let proto = {
 		return proto_notify({ action: 5, available });
 	},
 
-	add_host_dependency: function(host, ifname) {
+	add_host_dependency: function(host, ifname, id) {
 		let msg = { action: 6 };
 		if (host)
 			msg.host = host;
 		if (ifname)
 			msg.ifname = ifname;
+		if (id)
+			msg.id = id;
 		return proto_notify(msg);
 	},
 
