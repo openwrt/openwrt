@@ -1,0 +1,29 @@
+From 8b628591698ef427b02aa2dceda6c959571776bc Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:46:04 +0100
+Subject: [PATCH] MIPS: CPS: skip unused reset vectors on GRX500
+
+GRX500 boots the second core through VMB. Its DDR starts at
+0x20000000, outside the physical window used by the 32-bit CPS
+allocator. Match the existing setup_cps_vecs() guard so we never
+reserve unused memory or report a spurious allocation failure.
+Keep the generic CPS path unchanged for all other platforms.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/kernel/smp-cps.c
++++ b/arch/mips/kernel/smp-cps.c
+@@ -297,7 +297,12 @@ static void __init cps_smp_setup(void)
+ 	/* Make core 0 coherent with everything */
+ 	write_gcr_cl_coherence(0xff);
+ 
+-	if (allocate_cps_vecs())
++	/*
++	 * GRX500 starts the second core through the firmware mailbox.
++	 * Its DDR starts outside the low KSEG1 allocation window and
++	 * cps_prepare_cpus() skips setup_cps_vecs() on this SoC.
++	 */
++	if (!IS_ENABLED(CONFIG_SOC_GRX500) && allocate_cps_vecs())
+ 		pr_err("Failed to allocate CPS vectors\n");
+ 
+ 	if (core_entry_reg && mips_cm_revision() >= CM_REV_CM3)
