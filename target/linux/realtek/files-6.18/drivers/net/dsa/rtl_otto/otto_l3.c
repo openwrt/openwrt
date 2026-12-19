@@ -70,12 +70,12 @@
  *   debugfs, under realtek_otto_l3.
  * - RTL839x: IPv4 and IPv6 unicast routes through a gateway are forwarded,
  *   through the last 512 ingress PIE rules, after the ingress ACL ones, with
- *   the MAC of the device they go out of. IPv4 rules run up from the second
+ *   the MAC of the device they go out of. IPv4 rules run up from the third
  *   rule, IPv6 ones down from the last. Up to 15 MACs besides the switch's
  *   own are taken; a route out of a device whose MAC finds no entry traps. A
  *   route counts its packets from when its gateway resolves, while a counter
- *   is free. Trapped to the CPU: the same routes as on RTL930x. An event the
- *   driver could not take is not replayed.
+ *   is free. The first pair of rules traps routed traffic during FIB replay,
+ *   until the queued updates have reached hardware.
  * - RTL838x: as RTL839x, through the 512 PIE rules of the last two logical
  *   blocks, but all routes leave with the one switch MAC: a route out of a
  *   device with another MAC stays in software.
@@ -329,6 +329,23 @@ static int otto_l3_83xx_fib_guard(struct otto_l3_ctrl *ctrl, bool ipv6, bool ena
 	return otto_l3_83xx_guard_write(ctrl, ipv6, enable, false);
 }
 
+static int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want);
+
+/* A replay cannot repair a partial move: even a complete FIB dump does
+ * not tell us where the stale hardware entries are.
+ */
+static void otto_l3_mark_stale(struct otto_l3_ctrl *ctrl)
+{
+	ctrl->prefix_rows_stale = true;
+	otto_l3_guard_set(ctrl, FIB_GUARD_BOTH);
+}
+
+static void otto_l3_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
+{
+	if (ctrl->replaying)
+		ctrl->replay_failed |= type == ROUTE_TYPE_IP6UC ? FIB_GUARD_V6 : FIB_GUARD_V4;
+}
+
 /* The port isolation mask of an RTL838x or RTL839x applies to frames routed in
  * hardware as well, and nothing lets a route bypass it (RTL930x has
  * PORT_ISO_RESTRICT_ROUTE_CTRL for that). A frame routed out of @port from a
@@ -530,12 +547,15 @@ static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
 	 * list says. trap is written and done with, and takes the second rule.
 	 */
 	if (failed && !otto_l3_83xx_row_safe(priv, idx, first, &pr, &trap)) {
-		ctrl->prefix_rows_stale = true;
+		otto_l3_mark_stale(ctrl);
 		dev_err(ctrl->dev,
 			"L3 row %d not left in a state it can route with, no prefix route will be placed again\n",
 			idx);
 		err = err ?: ret ?: -EIO;
 	}
+
+	if (err && rt && rt->attr.valid)
+		otto_l3_fib_failed(ctrl, rt->attr.type);
 
 	/* After a failed write, a mask no ports give: the next change of
 	 * isolation writes the row again
@@ -1935,7 +1955,7 @@ static void otto_l3_rows_stale(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 	if (ctrl->prefix_rows_stale)
 		return;
 
-	ctrl->prefix_rows_stale = true;
+	otto_l3_mark_stale(ctrl);
 	dev_err(ctrl->dev,
 		"prefix route %d: row %d not moved, no prefix route will be placed again\n",
 		r->id, row);
@@ -2119,7 +2139,8 @@ static void otto_l3_fib4_flags_set(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 		fib_alias_hw_flags_set(&init_net, &fri);
 }
 
-static void otto_l3_fib4_info_failed(struct fib_entry_notifier_info *info)
+static void otto_l3_fib4_info_failed(struct otto_l3_ctrl *ctrl,
+				     struct fib_entry_notifier_info *info)
 {
 	struct fib_rt_info fri = {
 		.fi = info->fi,
@@ -2131,6 +2152,7 @@ static void otto_l3_fib4_info_failed(struct fib_entry_notifier_info *info)
 		.offload_failed = true,
 	};
 
+	otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP4UC);
 	fib_alias_hw_flags_set(&init_net, &fri);
 }
 
@@ -2274,6 +2296,7 @@ static int otto_l3_route_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 		r->row_reserved = r->row >= FIRST_PREFIX_ROW;
 	}
 	if (r->row < 0) {
+		otto_l3_fib_failed(ctrl, r->attr.type);
 		dev_err(ctrl->dev, "no row for prefix route %s\n",
 			otto_l3_route_dst(r, dst, sizeof(dst)));
 		return -ENOSPC;
@@ -2970,7 +2993,8 @@ static void otto_l3_offers_add(struct otto_l3_ctrl *ctrl, struct list_head *offe
 		if (o->f6i) {
 			struct fib6_entry_notifier_info info = { .rt = o->f6i };
 
-			otto_l3_fib_add_v6(ctrl, &info, 1);
+			if (otto_l3_fib_add_v6(ctrl, &info, 1))
+				otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
 			fib6_info_release(o->f6i);
 		} else {
 			otto_l3_fib_add_v4(ctrl, &o->v4);
@@ -3967,6 +3991,8 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 					found = otto_l3_route_matches(ctrl, id, r);
 			}
 			if (!found && id >= FIRST_PREFIX_ROW) {
+				if (ctrl->cfg->fib_guard)
+					otto_l3_mark_stale(ctrl);
 				dev_err(ctrl->dev, "prefix route %s: row %d holds another route\n",
 					otto_l3_route_dst(r, dst, sizeof(dst)), id);
 				id = -1;
@@ -3984,7 +4010,7 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 				/* The route may still hold a row that the block,
 				 * counted from the list, will no longer include
 				 */
-				ctrl->prefix_rows_stale = true;
+				otto_l3_mark_stale(ctrl);
 				dev_err(ctrl->dev,
 					"prefix route %s: hardware lookup timed out, no prefix route will be placed again\n",
 					otto_l3_route_dst(r, dst, sizeof(dst)));
@@ -3993,7 +4019,7 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 				 * it stays as it is, and so do the egress interface,
 				 * DMAC and switch MAC entries it names
 				 */
-				ctrl->prefix_rows_stale = true;
+				otto_l3_mark_stale(ctrl);
 				dev_err(ctrl->dev,
 					"prefix route %s: row %d not read: %d, no prefix route will be placed again\n",
 					otto_l3_route_dst(r, dst, sizeof(dst)), id, found);
@@ -4136,7 +4162,7 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
 				    ROUTE_HOST : ROUTE_PREFIX);
 	if (!route) {
 		dev_err(ctrl->dev, "no row to trap %pI4/%d\n", &info->dst, info->dst_len);
-		otto_l3_fib4_info_failed(info);
+		otto_l3_fib4_info_failed(ctrl, info);
 		return NULL;
 	}
 
@@ -4157,7 +4183,7 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
 		 */
 		if (route->row < FIRST_PREFIX_ROW)
 			otto_l3_route_free(ctrl, route);
-		otto_l3_fib4_info_failed(info);
+		otto_l3_fib4_info_failed(ctrl, info);
 		return NULL;
 	}
 
@@ -4272,7 +4298,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	else {
 		dev_err(ctrl->dev, "could not allocate a route for gw %pI4\n",
 			&nh->fib_nh_gw4);
-		otto_l3_fib4_info_failed(info);
+		otto_l3_fib4_info_failed(ctrl, info);
 		return -ENOSPC;
 	}
 
@@ -4343,7 +4369,7 @@ out_free_rt:
 	otto_l3_route_put_intf(ctrl, route);
 	otto_l3_switch_mac_put(ctrl, route->switch_mac_id);
 	otto_l3_route_free(ctrl, route);
-	otto_l3_fib4_info_failed(info);
+	otto_l3_fib4_info_failed(ctrl, info);
 	return 0;
 }
 
@@ -4644,7 +4670,7 @@ static bool otto_l3_route_has_srcs(struct otto_l3_route *r)
 	return !list_empty(&r->srcs) || r->srcs_incomplete;
 }
 
-/* Probe holds the work disabled until the FIB notifier is in place, and a
+/* Probe holds the work disabled through the first replay attempt, and a
  * work that is disabled does not queue: the request is noted first, for probe
  * to find once it has enabled the work.
  */
@@ -5266,8 +5292,10 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
 	}
-	if (err)
+	if (err) {
+		otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
 		dev_err(ctrl->dev, "FIB6 event %ld failed: %d\n", fib_work->event, err);
+	}
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 
@@ -6095,6 +6123,7 @@ static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
 }
 
 const struct otto_l3_config otto_l3_838x_cfg = {
+	.fib_replay = true,
 	.fib_guard = otto_l3_83xx_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = 1,
@@ -6114,6 +6143,7 @@ const struct otto_l3_config otto_l3_838x_cfg = {
 
 const struct otto_l3_config otto_l3_839x_cfg = {
 	.fib_lookup = otto_pie_839x_l3_lookup,
+	.fib_replay = true,
 	.fib_guard = otto_l3_83xx_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = MAX_SWITCH_MACS,
@@ -6244,6 +6274,9 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 	list_for_each_entry_safe(r, tmp, &fw->ctrl->routes_list, list)
 		if (r->tb_id)
 			otto_l3_route_teardown(fw->ctrl, r);
+
+	/* Only the next dump counts. A stale row stays pinned separately. */
+	ctrl->replay_failed = 0;
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -6266,12 +6299,69 @@ static void otto_l3_fib_dump_flush(struct notifier_block *nb)
 	destroy_work_on_stack(&fw.work);
 }
 
-/* An event the notifiers had no memory to queue is lost, and with it what it
- * would have changed: a deleted route or a neighbour gone can stay forwarding.
- * Take every route out and have the kernel replay the FIB, as when the notifier
- * is first registered. The stale entry forwards until the flush, which waits
- * for the work already queued; from there until the replay has brought the
- * routes back, the catch-all rows trap what comes.
+/* The notifier may flush a partial dump and start over inside registration.
+ * Arm both guards before even the first dump, and before unregistering a
+ * live notifier. The ordered workqueue must be able to take both locks.
+ */
+static int otto_l3_replay_begin(struct otto_l3_ctrl *ctrl)
+{
+	int err;
+
+	if (!ctrl->cfg->fib_guard)
+		return 0;
+
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	err = otto_l3_guard_set(ctrl, FIB_GUARD_BOTH);
+	ctrl->replaying = !err;
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
+
+	return err;
+}
+
+/* Registration only queued the dump. Wait outside RTNL for all its writes,
+ * including any that failed after the notifier returned success.
+ */
+static int otto_l3_replay_end(struct otto_l3_ctrl *ctrl)
+{
+	int err = 0;
+
+	if (!ctrl->cfg->fib_guard)
+		return 0;
+
+	flush_workqueue(ctrl->priv->wq);
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	ctrl->replaying = false;
+	if (!ctrl->prefix_rows_stale) {
+		if (READ_ONCE(ctrl->resync_wanted))
+			ctrl->replay_failed = FIB_GUARD_BOTH;
+		otto_l3_guard_set(ctrl, ctrl->replay_failed);
+		if (ctrl->replay_failed)
+			err = -EAGAIN;
+	}
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
+
+	return err;
+}
+
+static int otto_l3_fib_register(struct otto_l3_ctrl *ctrl)
+{
+	int err;
+
+	ctrl->fib_nb.notifier_call = otto_l3_fib_notifier;
+	err = register_fib_notifier(&init_net, &ctrl->fib_nb, otto_l3_fib_dump_flush, NULL);
+	if (err)
+		ctrl->fib_nb.notifier_call = NULL;
+
+	return err;
+}
+
+/* Recover lost events by asking the kernel for a complete dump. RTL930x
+ * has catch-all rows. On RTL83xx no route may be flushed until the PIE
+ * guards have been verified, including on a retry after registration failed.
  */
 static void otto_l3_resync_work_do(struct work_struct *work)
 {
@@ -6280,25 +6370,35 @@ static void otto_l3_resync_work_do(struct work_struct *work)
 	int err;
 
 	WRITE_ONCE(ctrl->resync_wanted, false);
-	if (!ctrl->resync_delay)
-		dev_warn(ctrl->dev, "an L3 event could not be queued, replaying the FIB\n");
-	unregister_fib_notifier(&init_net, &ctrl->fib_nb);
+	err = otto_l3_replay_begin(ctrl);
+	if (err)
+		goto retry;
+
+	if (ctrl->fib_nb.notifier_call) {
+		unregister_fib_notifier(&init_net, &ctrl->fib_nb);
+		ctrl->fib_nb.notifier_call = NULL;
+	}
 	otto_l3_fib_dump_flush(&ctrl->fib_nb);
 
-	err = register_fib_notifier(&init_net, &ctrl->fib_nb, otto_l3_fib_dump_flush, NULL);
+	err = otto_l3_fib_register(ctrl);
+	if (err) {
+		/* The kernel does not flush a dump that failed halfway. */
+		otto_l3_fib_dump_flush(&ctrl->fib_nb);
+		goto retry;
+	}
+
+	err = otto_l3_replay_end(ctrl);
 	if (!err) {
 		ctrl->resync_delay = 0;
 		return;
 	}
 
-	/* A dump that failed half way is not flushed by the kernel */
-	otto_l3_fib_dump_flush(&ctrl->fib_nb);
-
+retry:
 	/* Memory may still be short, or a route the notifier refuses may have come
 	 * in while it was away: try again, less and less often
 	 */
 	ctrl->resync_delay = clamp(2 * ctrl->resync_delay, HZ, 64 * HZ);
-	dev_err(ctrl->dev, "FIB replay failed: %d, routes stay in software, next try in %us\n",
+	dev_err(ctrl->dev, "FIB replay failed: %d, next try in %us\n",
 		err, ctrl->resync_delay / HZ);
 	mod_delayed_work(system_long_wq, &ctrl->resync_work, ctrl->resync_delay);
 }
@@ -6505,13 +6605,18 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	 * Register Forwarding Information Base notifier to offload routes where possible. Only
 	 * FIBs pointing to our own netdevs are programmed into the device.
 	 */
-	ctrl->fib_nb.notifier_call = otto_l3_fib_notifier;
-	err = register_fib_notifier(&init_net, &ctrl->fib_nb, otto_l3_fib_dump_flush, NULL);
-	if (err) {
-		ctrl->fib_nb.notifier_call = NULL;
-		otto_l3_remove(priv);
-		return dev_err_probe(dev, err, "Failed to register fib event notifier\n");
+	err = otto_l3_replay_begin(ctrl);
+	if (!err) {
+		err = otto_l3_fib_register(ctrl);
+		if (err) {
+			otto_l3_remove(priv);
+			return dev_err_probe(dev, err, "Failed to register fib event notifier\n");
+		}
+		err = otto_l3_replay_end(ctrl);
 	}
+	if (err)
+		otto_l3_resync_request(ctrl);
+
 	if (ctrl->cfg->fib_replay) {
 		enable_delayed_work(&ctrl->resync_work);
 		smp_mb(); /* pairs with the one in otto_l3_resync_request() */

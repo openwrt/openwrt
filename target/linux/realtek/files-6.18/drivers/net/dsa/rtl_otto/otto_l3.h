@@ -211,6 +211,8 @@ struct otto_l3_ctrl {
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
 	bool resync_wanted;
+	bool replaying;
+	u8 replay_failed;	/* families with incomplete hardware state */
 	struct delayed_work guard_work;
 	u8 guard_want;		/* families to trap, under resource_lock */
 	u8 guard_dirty;		/* hardware state not yet confirmed */
