@@ -536,6 +536,16 @@ static bool edma_tx_room(struct edma_queue *q)
 	       skb_queue_empty_lockless(&q->src_backlog);
 }
 
+/* The switch's ops, once its pointer is there to call them with: a poll may
+ * run on another CPU while the switch binds, and the ops are published after
+ * the pointer.
+ */
+static const struct qca_edma_switch_ops *edma_sw_ops(struct edma_priv *priv)
+{
+	/* pairs with the release in qca_edma_switch_register() */
+	return smp_load_acquire(&priv->sw_ops);
+}
+
 /* A qdisc of the switch that stopped because this queue refused a frame
  * goes on once the queue has room. The barrier orders the room just made,
  * by a completion's wake or drain, before the switch looks at who waits; the
@@ -544,7 +554,7 @@ static bool edma_tx_room(struct edma_queue *q)
 static void edma_tx_ready(struct edma_queue *q)
 {
 	struct edma_priv *priv = q->priv;
-	const struct qca_edma_switch_ops *ops = READ_ONCE(priv->sw_ops);
+	const struct qca_edma_switch_ops *ops = edma_sw_ops(priv);
 
 	if (!ops || !ops->tx_wake)
 		return;
@@ -843,7 +853,7 @@ static bool edma_rx_flow(struct net_device *netdev, struct sk_buff *skb,
 	struct edma_priv *priv = netdev_priv(netdev);
 	const struct qca_edma_switch_ops *ops;
 
-	ops = READ_ONCE(priv->sw_ops);
+	ops = edma_sw_ops(priv);
 	if (!ops || !ops->flow_xmit)
 		return false;
 
@@ -861,7 +871,7 @@ static bool edma_rx_vp(struct net_device *netdev, struct sk_buff *skb,
 	struct edma_priv *priv = netdev_priv(netdev);
 	const struct qca_edma_switch_ops *ops;
 
-	ops = READ_ONCE(priv->sw_ops);
+	ops = edma_sw_ops(priv);
 	if (!ops || !ops->vp_rx)
 		return false;
 
@@ -1539,7 +1549,7 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 			  const struct edma_tcp *t)
 {
 	struct edma_priv *priv = q->priv;
-	const struct qca_edma_switch_ops *ops = READ_ONCE(priv->sw_ops);
+	const struct qca_edma_switch_ops *ops = edma_sw_ops(priv);
 	struct edma_gro *g = &q->gro;
 	netdev_features_t need = NETIF_F_SG | (t->v6 ? NETIF_F_TSO6 :
 						      NETIF_F_TSO);
@@ -4469,7 +4479,8 @@ int qca_edma_switch_register(struct net_device *conduit, struct dsa_switch *ds,
 		return -ENODEV;
 	priv = netdev_priv(conduit);
 	WRITE_ONCE(priv->sw_ds, ds);
-	WRITE_ONCE(priv->sw_ops, ops);
+	/* pairs with the acquire in edma_sw_ops() */
+	smp_store_release(&priv->sw_ops, ops);
 
 	return 0;
 }
