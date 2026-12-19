@@ -326,6 +326,23 @@ define Device/liteon_wpx8324
 endef
 TARGET_DEVICES += liteon_wpx8324
 
+define Device/mercusys_h80x-v1
+	$(call Device/FitImageLzma)
+	DEVICE_VENDOR := MERCUSYS
+	DEVICE_MODEL := Halo H80X
+	DEVICE_VARIANT := v1
+	SOC := ipq5018
+	DEVICE_DTS_CONFIG := config@mp03.3
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	NAND_SIZE := 128m
+	KERNEL_IN_UBI := 1
+	IMAGE_SIZE := 43008k
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		ipq-wifi-mercusys_h80x-v1 kmod-dsa-rtl8365mb
+endef
+TARGET_DEVICES += mercusys_h80x-v1
+
 define Device/mercusys_mr80x-v2
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := MERCUSYS
