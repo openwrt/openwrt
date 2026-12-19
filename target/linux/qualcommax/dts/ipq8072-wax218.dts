@@ -39,55 +39,50 @@
 			linux,code = <KEY_RESTART>;
 		};
 	};
-
-	led_spi {
-		compatible = "spi-gpio";
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		sck-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
-		mosi-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
-
-		led_gpio: led_gpio@0 {
-			compatible = "fairchild,74hc595";
-			reg = <0>;
-			gpio-controller;
-			#gpio-cells = <2>;
-			registers-number = <1>;
-			enable-gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
-			spi-max-frequency = <1000000>;
-		};
-	};
-
-	leds {
-		compatible = "gpio-leds";
-
-		led_power_amber: led_power {
-			function = LED_FUNCTION_POWER;
-			color = <LED_COLOR_ID_AMBER>;
-			gpios = <&led_gpio 1 GPIO_ACTIVE_HIGH>;
-		};
-
-		led_lan {
-			function = LED_FUNCTION_LAN;
-			color = <LED_COLOR_ID_BLUE>;
-			gpios = <&led_gpio 2 GPIO_ACTIVE_HIGH>;
-		};
-
-		led_wlan_2g {
-			label = "blue:wlan2g";
-			gpios = <&led_gpio 3 GPIO_ACTIVE_HIGH>;
-		};
-
-		led_wlan_5g {
-			label = "blue:wlan5g";
-			gpios = <&led_gpio 4 GPIO_ACTIVE_HIGH>;
-		};
-	};
 };
 
 &edma {
 	status = "okay";
+};
+
+&ledc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&ledc_pins>;
+
+	qcom,serial-clock-hz = <2000000>;
+	qcom,serial-frame-interval-us = <16000>;
+	qcom,serial-shift-bits = <8>;
+	qcom,serial-clock-pin = <0>;
+	qcom,serial-data-pin = <1>;
+
+	/* QSDK pulses LED_CLR low during the first shift. */
+	qcom,serial-strobe-pin = <2>;
+	qcom,serial-strobe-slot = <0>;
+	qcom,serial-strobe-active-low;
+
+	status = "okay";
+
+	led@3 {
+		reg = <3>;
+		label = "blue:wlan5g";
+	};
+
+	led@4 {
+		reg = <4>;
+		label = "blue:wlan2g";
+	};
+
+	led@5 {
+		reg = <5>;
+		function = LED_FUNCTION_LAN;
+		color = <LED_COLOR_ID_BLUE>;
+	};
+
+	led_power_amber: led@6 {
+		reg = <6>;
+		function = LED_FUNCTION_POWER;
+		color = <LED_COLOR_ID_AMBER>;
+	};
 };
 
 &uniphy2 {
@@ -125,6 +120,29 @@
 };
 
 &tlmm {
+	ledc_pins: ledc-state {
+		clock-pins {
+			pins = "gpio18";
+			function = "led0";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		data-pins {
+			pins = "gpio19";
+			function = "led1";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		strobe-pins {
+			pins = "gpio20";
+			function = "led2";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+
 	mdio_pins: mdio-pins {
 		mdc {
 			pins = "gpio68";

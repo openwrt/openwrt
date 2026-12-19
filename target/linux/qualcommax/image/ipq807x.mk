@@ -402,8 +402,7 @@ ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 		ubinize-kernel | qsdk-ipq-factory-nand
 endif
 endif
-	DEVICE_PACKAGES := kmod-spi-gpio kmod-spi-bitbang kmod-gpio-nxp-74hc164 \
-		ipq-wifi-netgear_wax218
+	DEVICE_PACKAGES := ipq-wifi-netgear_wax218
 endef
 TARGET_DEVICES += netgear_wax218
 
