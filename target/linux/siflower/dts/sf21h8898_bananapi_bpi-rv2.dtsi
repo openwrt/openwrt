@@ -30,7 +30,7 @@
 		regulator-max-microvolt = <3300000>;
 		gpios = <&gpio 38 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		regulator-always-on;
+		regulator-boot-on;
 	};
 };
 
@@ -168,11 +168,10 @@
 };
 
 /*
- * M.2 Key B slot. Other GPIO pins connected to the slot:
+ * MiniPCIE slot. Other GPIO pins connected to the slot:
  *  GPIO0: WAKEUP
  *  GPIO8: W_DISABLE
  *  GPIO10: CLKREQ_N
- *  GPIO38: FULL_CARD_POFF
  */
 &pcie0 {
 	reset-gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
@@ -180,12 +179,14 @@
 };
 
 /*
- * MiniPCIE slot. Other GPIO pins connected to the slot:
+ * M.2 Key B slot. Other GPIO pins connected to the slot:
  *  GPIO11: PEWAKE
  *  GPIO12: CLKREQ_N
+ *  GPIO38: FULL_CARD_POFF
  */
 &pcie1 {
 	reset-gpios = <&gpio 9 GPIO_ACTIVE_LOW>;
+	vpcie3v3-supply = <&m2keyb_pwren>;
 	status = "okay";
 };
 
