@@ -1,0 +1,32 @@
+From fb8a4b2828bcf31e42ce475f3e9107b697e231cf Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 17 Dec 2026 21:46:47 +0200
+Subject: [PATCH] rust: kbuild: declare the wchar_t size of the kernel
+
+The kernel builds its C code with -fshort-wchar. rustc sets no
+"wchar_size" LLVM module flag, and since LLVM 23 the ARM backend then
+records the 4 byte wchar_t of the target triple in the build attributes
+of every Rust object. GNU ld warns about the mix, which fails the link
+of vmlinux.o and of Rust modules with CONFIG_WERROR:
+
+  ld: warning: rust/core.o uses 4-byte wchar_t yet the output is to use 2-byte wchar_t; use of wchar_t values across objects may fail
+
+Pass the 2 byte wchar_t of the C code to LLVM, with the merge behaviour
+clang uses for the same flag.
+
+Link: https://github.com/llvm/llvm-project/commit/5a88dffc40d2
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ Makefile | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Makefile
++++ b/Makefile
+@@ -618,6 +618,7 @@ KBUILD_RUSTFLAGS := $(rust_common_flags)
+ 		    -Crelocation-model=static \
+ 		    -Zfunction-sections=n \
+ 		    -Zmerge-functions=disabled \
++		    -Zllvm_module_flag=wchar_size:u32:2:error \
+ 		    -Wclippy::float_arithmetic
+ KBUILD_RUSTFLAGS_OPTION_CHKS :=
+ 
