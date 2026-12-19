@@ -1,0 +1,146 @@
+From 5628836d798457a8df9efcbe4c2e05546b2f7a74 Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Sat, 19 Dec 2026 21:17:27 +0530
+Subject: [PATCH] MIPS: lib: prefetch inside the source in memcpy()
+
+memcpy.S drops all prefetching when DMA is non-coherent: a prefetch
+running past the end of the source can pull in a line of a buffer a
+device is still writing, and on cores that need no post-DMA invalidate
+the CPU would later read the stale copy. The received data itself is
+never in the cache after such a DMA, so copying it to user space or
+between buffers takes a full miss for every line.
+
+Prefetch only addresses that the copy itself loads later in the same
+call. That never brings in a line the copy would not fetch anyway. The
+new loop works five 32-byte lines ahead while more than 224 bytes (288
+on 64-bit) are left, and the old loop copies the rest, so shorter copies
+only pay for one length check. This covers memcpy(), copy_to_user() and
+copy_from_user(), which share the loop, when source and destination are
+word aligned. MIPSr6, EVA and Malta are unchanged.
+
+SF19A2890 (interAptiv, 800 MHz, 32-byte lines, 128 KiB L2), old and new
+routine run from user space in one process, MB/s:
+
+  size (bytes)        64   128   256   512  1024  1460  2048
+  uncached, old      109   110   116   121   118   117   117
+  uncached, new      110   111   212   259   305   316   337
+  cached, old        600   819   934   931  1044  1047  1043
+  cached, new        631   789   894   917  1032  1008  1043
+
+Every length from 0 to 1024 at source alignments 0 to 31 and
+destination alignments 0 to 7, plus larger sizes up to 32 KiB, copies
+correctly and writes nothing outside the destination.
+
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+---
+ arch/mips/lib/memcpy.S | 79 +++++++++++++++++++++++++++++++-----------
+ 1 file changed, 59 insertions(+), 20 deletions(-)
+
+--- a/arch/mips/lib/memcpy.S
++++ b/arch/mips/lib/memcpy.S
+@@ -22,6 +22,12 @@
+  * end of memory on some systems.  It's also a seriously bad idea on non
+  * dma-coherent systems.
+  */
++#if defined(CONFIG_CPU_HAS_PREFETCH) && defined(CONFIG_DMA_NONCOHERENT) && \
++    !defined(CONFIG_MIPS_MALTA) && !defined(CONFIG_CPU_MIPSR6) && \
++    !defined(CONFIG_EVA)
++/* Only prefetch addresses that the copy itself loads later */
++#define PREFETCH_INSIDE_SRC
++#endif
+ #ifdef CONFIG_DMA_NONCOHERENT
+ #undef CONFIG_CPU_HAS_PREFETCH
+ #endif
+@@ -262,6 +268,29 @@
+ 
+ 	.align	5
+ 
++/* One pass of the main copy loop: 8 units from src to dst, both aligned */
++#define COPY_8UNITS							\
++	R10KCBARRIER(0(ra));						\
++	LOAD(t0, UNIT(0)(src), .Ll_exc\@);				\
++	LOAD(t1, UNIT(1)(src), .Ll_exc_copy\@);				\
++	LOAD(t2, UNIT(2)(src), .Ll_exc_copy\@);				\
++	LOAD(t3, UNIT(3)(src), .Ll_exc_copy\@);				\
++	SUB	len, len, 8*NBYTES;					\
++	LOAD(t4, UNIT(4)(src), .Ll_exc_copy\@);				\
++	LOAD(t7, UNIT(5)(src), .Ll_exc_copy\@);				\
++	STORE(t0, UNIT(0)(dst),	.Ls_exc_p8u\@);				\
++	STORE(t1, UNIT(1)(dst),	.Ls_exc_p7u\@);				\
++	LOAD(t0, UNIT(6)(src), .Ll_exc_copy\@);				\
++	LOAD(t1, UNIT(7)(src), .Ll_exc_copy\@);				\
++	ADD	src, src, 8*NBYTES;					\
++	ADD	dst, dst, 8*NBYTES;					\
++	STORE(t2, UNIT(-6)(dst), .Ls_exc_p6u\@);			\
++	STORE(t3, UNIT(-5)(dst), .Ls_exc_p5u\@);			\
++	STORE(t4, UNIT(-4)(dst), .Ls_exc_p4u\@);			\
++	STORE(t7, UNIT(-3)(dst), .Ls_exc_p3u\@);			\
++	STORE(t0, UNIT(-2)(dst), .Ls_exc_p2u\@);			\
++	STORE(t1, UNIT(-1)(dst), .Ls_exc_p1u\@)
++
+ 	/*
+ 	 * Macro to build the __copy_user common code
+ 	 * Arguments:
+@@ -319,28 +348,42 @@
+ 	 and	rem, len, (8*NBYTES-1)	 # rem = len % (8*NBYTES)
+ 	PREFS(	0, 3*32(src) )
+ 	PREFD(	1, 3*32(dst) )
++#ifdef PREFETCH_INSIDE_SRC
++	/*
++	 * Received data is never in the cache after a non-coherent DMA, so
++	 * prefetch, but only inside the source: a line past its end could
++	 * belong to a buffer a device is still writing. A pass of this loop
++	 * starts with more than 5*32 + 16*NBYTES bytes left, so the address
++	 * 5*32 ahead is one to be loaded both before and after it. The loop
++	 * below copies the rest.
++	 */
++	sltu	t0, len, 5*32+16*NBYTES+1
++	bnez	t0, 1f
++	 nop
++	.set	push
++	.set	arch=r5000
++	pref	0, 1*32(src)
++	pref	0, 2*32(src)
++	pref	0, 3*32(src)
++	pref	0, 4*32(src)
++	pref	0, 5*32(src)
++	.align	4
++2:
++	COPY_8UNITS
++	COPY_8UNITS
++	sltu	t0, len, 5*32+16*NBYTES+1
++#ifdef USE_DOUBLE
++	pref	0, 5*32-12*NBYTES(src)
++	pref	0, 5*32-4*NBYTES(src)
++#endif
++	pref	0, 5*32-8*NBYTES(src)
++	beqz	t0, 2b
++	 pref	0, 5*32(src)
++	.set	pop
++#endif
+ 	.align	4
+ 1:
+-	R10KCBARRIER(0(ra))
+-	LOAD(t0, UNIT(0)(src), .Ll_exc\@)
+-	LOAD(t1, UNIT(1)(src), .Ll_exc_copy\@)
+-	LOAD(t2, UNIT(2)(src), .Ll_exc_copy\@)
+-	LOAD(t3, UNIT(3)(src), .Ll_exc_copy\@)
+-	SUB	len, len, 8*NBYTES
+-	LOAD(t4, UNIT(4)(src), .Ll_exc_copy\@)
+-	LOAD(t7, UNIT(5)(src), .Ll_exc_copy\@)
+-	STORE(t0, UNIT(0)(dst),	.Ls_exc_p8u\@)
+-	STORE(t1, UNIT(1)(dst),	.Ls_exc_p7u\@)
+-	LOAD(t0, UNIT(6)(src), .Ll_exc_copy\@)
+-	LOAD(t1, UNIT(7)(src), .Ll_exc_copy\@)
+-	ADD	src, src, 8*NBYTES
+-	ADD	dst, dst, 8*NBYTES
+-	STORE(t2, UNIT(-6)(dst), .Ls_exc_p6u\@)
+-	STORE(t3, UNIT(-5)(dst), .Ls_exc_p5u\@)
+-	STORE(t4, UNIT(-4)(dst), .Ls_exc_p4u\@)
+-	STORE(t7, UNIT(-3)(dst), .Ls_exc_p3u\@)
+-	STORE(t0, UNIT(-2)(dst), .Ls_exc_p2u\@)
+-	STORE(t1, UNIT(-1)(dst), .Ls_exc_p1u\@)
++	COPY_8UNITS
+ 	PREFS(	0, 8*32(src) )
+ 	PREFD(	1, 8*32(dst) )
+ 	bne	len, rem, 1b
