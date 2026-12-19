@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:50:34 -0800
+Subject: [PATCH] net: pcs: airoha: fix AN_FORCE_CL37 register bank and clear on mode change
+
+In airoha_pcs_config(), AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_FORCE_CL37 is
+written through maps->hsgmii_pcs instead of maps->hsgmii_an (the HSGMII
+AN register bank where all AIROHA_PCS_HSGMII_AN_SGMII_REG_* registers
+live), and neither AIROHA_PCS_SGMII_SEND_AN_ERR_EN nor
+AIROHA_PCS_HSGMII_AN_FORCE_AN_DONE is ever cleared when switching away
+from forced 1000BASE-X to in-band 1000BASE-X, SGMII, or 2500BASE-X.
+
+Program AN_FORCE_CL37 in maps->hsgmii_an and update both bits explicitly
+for SGMII, 1000BASE-X, and 2500BASE-X so forced Clause 37 state does not
+leak across mode changes.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -682,13 +682,23 @@ static int airoha_pcs_config(struct phyl
+ 				AIROHA_PCS_HSGMII_PCS_MODE2_EN);
+ 	}
+ 
+-	if (interface == PHY_INTERFACE_MODE_1000BASEX &&
+-	    neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED) {
+-		regmap_set_bits(maps->hsgmii_pcs, AIROHA_PCS_HSGMII_PCS_CTROL_1,
+-				AIROHA_PCS_SGMII_SEND_AN_ERR_EN);
++	if (interface == PHY_INTERFACE_MODE_SGMII ||
++	    interface == PHY_INTERFACE_MODE_1000BASEX ||
++	    interface == PHY_INTERFACE_MODE_2500BASEX) {
++		bool force_cl37 = interface == PHY_INTERFACE_MODE_1000BASEX &&
++				  neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED;
+ 
+-		regmap_set_bits(maps->hsgmii_pcs, AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_FORCE_CL37,
+-				AIROHA_PCS_HSGMII_AN_FORCE_AN_DONE);
++		regmap_update_bits(maps->hsgmii_pcs,
++				   AIROHA_PCS_HSGMII_PCS_CTROL_1,
++				   AIROHA_PCS_SGMII_SEND_AN_ERR_EN,
++				   force_cl37 ?
++				   AIROHA_PCS_SGMII_SEND_AN_ERR_EN : 0);
++
++		regmap_update_bits(maps->hsgmii_an,
++				   AIROHA_PCS_HSGMII_AN_SGMII_REG_AN_FORCE_CL37,
++				   AIROHA_PCS_HSGMII_AN_FORCE_AN_DONE,
++				   force_cl37 ?
++				   AIROHA_PCS_HSGMII_AN_FORCE_AN_DONE : 0);
+ 	}
+ 
+ 	if (interface == PHY_INTERFACE_MODE_2500BASEX) {
