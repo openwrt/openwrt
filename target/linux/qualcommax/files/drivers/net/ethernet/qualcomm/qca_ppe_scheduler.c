@@ -2326,19 +2326,38 @@ static bool ppe_aqm_tick(struct qca_ppe_priv *priv, u64 now)
 	return busy;
 }
 
+/* Wait out a tick. The thread is asleep, not blocked on anything, so it sleeps
+ * in TASK_IDLE: usleep_range() and msleep() sleep in TASK_UNINTERRUPTIBLE, which
+ * counts as one task on the load average for as long as any queue is watched.
+ * A wakeup ends the sleep early, where usleep_range() and msleep() sleep on
+ * until the time is up, so kthread_stop() does not wait out a tick.
+ */
+static void ppe_aqm_sleep(u64 us, u64 slack_us)
+{
+	ktime_t t = us * NSEC_PER_USEC;
+
+	set_current_state(TASK_IDLE);
+	if (kthread_should_stop()) {
+		__set_current_state(TASK_RUNNING);
+		return;
+	}
+	schedule_hrtimeout_range(&t, slack_us * NSEC_PER_USEC, HRTIMER_MODE_REL);
+}
+
 static int ppe_aqm_thread(void *data)
 {
 	struct qca_ppe_priv *priv = data;
 	struct ppe_aqm *a = &priv->aqm;
 
 	while (!kthread_should_stop()) {
+		uint tick = READ_ONCE(ppe_aqm_tick_us);
 		bool busy = false;
 		u64 now;
 
 		/* The period is a module parameter nothing announces a change
 		 * of, so an idle wait looks again every second.
 		 */
-		if (!READ_ONCE(a->nqueues) || !READ_ONCE(ppe_aqm_tick_us)) {
+		if (!READ_ONCE(a->nqueues) || !tick) {
 			scoped_guard(mutex, &a->lock)
 				ppe_aqm_release(priv);
 			wait_event_interruptible_timeout(a->wait,
@@ -2356,10 +2375,10 @@ static int ppe_aqm_thread(void *data)
 		}
 
 		if (busy)
-			usleep_range(ppe_aqm_tick_us,
-				     ppe_aqm_tick_us + ppe_aqm_tick_us / 8);
+			ppe_aqm_sleep(tick, tick / 8);
 		else
-			msleep(PPE_AQM_IDLE_MS);
+			ppe_aqm_sleep(PPE_AQM_IDLE_MS * USEC_PER_MSEC,
+				      PPE_AQM_IDLE_MS * USEC_PER_MSEC / 8);
 	}
 
 	guard(mutex)(&a->lock);
@@ -3369,6 +3388,22 @@ static int ppe_red_scope(struct ppe_port_shaper *sh,
 	return band;
 }
 
+/* A red over all of the port's queues takes the bands' as well. It is offloaded
+ * before the ets or prio it replaces is destroyed, and with it that one's band
+ * reds, which find their slot by handle: they are forgotten here, their queues
+ * left to the new red, so that their destroy clears nothing it programmed.
+ */
+static void ppe_red_bands_forget(struct ppe_port_shaper *sh, int scope)
+{
+	int i;
+
+	if (scope != PPE_QOS_BANDS)
+		return;
+
+	for (i = 0; i < PPE_QOS_BANDS; i++)
+		sh->red[i].handle = 0;
+}
+
 static void ppe_red_queues_set(struct qca_ppe_priv *priv,
 			       const struct port_l0_params *p,
 			       const struct ppe_red *red, u16 max, u16 gap,
@@ -3450,6 +3485,7 @@ static int qca_ppe_setup_tc_red(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
@@ -3610,6 +3646,7 @@ static int qca_ppe_setup_tc_gred(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
