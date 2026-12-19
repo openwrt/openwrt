@@ -1,5 +1,8 @@
 REQUIRE_IMAGE_METADATA=1
 RAMFS_COPY_BIN='fitblk fit_check_sign'
+case "$(board_name)" in
+	engenius,ecw516l) RAMFS_COPY_BIN="$RAMFS_COPY_BIN head mktemp sha256sum" ;;
+esac
 
 asus_initial_setup()
 {
@@ -348,6 +351,13 @@ platform_do_upgrade() {
 		esac
 		nand_do_upgrade "$1"
 		;;
+	engenius,ecw516l)
+		if ecw516l_do_upgrade "$1"; then
+			nand_do_upgrade_success
+		else
+			nand_do_upgrade_failed
+		fi
+		;;
 	mercusys,h90x-v1|\
 	mercusys,mr80x-v3|\
 	mercusys,mr85x|\
@@ -503,6 +513,10 @@ platform_check_image() {
 		}
 
 		return 0
+		;;
+	engenius,ecw516l)
+		ecw516l_check_image "$1"
+		return $?
 		;;
 	*)
 		nand_do_platform_check "$board" "$1"
