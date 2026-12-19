@@ -1,0 +1,504 @@
+From d3b2e272dcc86050f1d5acf28a3ff52c952e7d26 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:02 +0100
+Subject: [PATCH 11/25] process: exchange bounded binary data with a helper
+
+The existing process runner forwards line-oriented output to logs.
+A signer needs to exchange raw bytes and must not hang APK or flood
+it with output. Poll both pipes with a size limit and one deadline
+for launch, I/O and exit. On timeout or cancellation, terminate
+the process group and reap the child before returning.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/apk_process.h     |  11 ++
+ libapk/libapk.sym        |   1 +
+ libapk/process.c         | 201 ++++++++++++++++++++++++++++++++++++-
+ test/process-helper.sh   |   6 ++
+ test/unit/process_test.c | 212 +++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 429 insertions(+), 2 deletions(-)
+ create mode 100755 test/process-helper.sh
+
+--- a/libapk/apk_process.h
++++ b/libapk/apk_process.h
+@@ -36,3 +36,14 @@ int apk_process_spawn(struct apk_process
+ int apk_process_run(struct apk_process *p);
+ int apk_process_cleanup(struct apk_process *p);
+ struct apk_istream *apk_process_istream(char * const* argv, struct apk_out *out, const char *argv0);
++
++/**
++ * Run path directly and return the number of bytes read from stdout.
++ * A zero timeout defaults to two minutes. If cancel_signal is supplied,
++ * the caller handles SIGINT and SIGTERM after cleanup.
++ *
++ * Errors include -ENOEXEC on launch failure, -ECHILD on unsuccessful exit,
++ * -EIO on I/O or wait failure, -EOVERFLOW, -ETIMEDOUT and -ECANCELED.
++ */
++ssize_t apk_process_run_blob(const char *path, char * const* argv, apk_blob_t input,
++	apk_blob_t output, unsigned int timeout_ms, int *cancel_signal);
+--- a/libapk/libapk.sym
++++ b/libapk/libapk.sym
+@@ -307,6 +307,7 @@ global:
+ 	apk_process_init;
+ 	apk_process_istream;
+ 	apk_process_run;
++	apk_process_run_blob;
+ 	apk_progress_istream;
+ 	apk_repoparser_free;
+ 	apk_repoparser_init;
+--- a/libapk/process.c
++++ b/libapk/process.c
+@@ -9,8 +9,12 @@
+ #include <poll.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <signal.h>
+ #include <spawn.h>
+ #include <unistd.h>
++#ifdef __linux__
++#include <sys/syscall.h>
++#endif
+ #include <sys/wait.h>
+ 
+ #include "apk_internal.h"
+@@ -43,9 +47,13 @@ static void close_fd(int *fd)
+ 	*fd = -1;
+ }
+ 
+-static void set_non_blocking(int fd)
++static int set_non_blocking(int fd)
+ {
+-	if (fd >= 0) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
++	int flags;
++
++	if (fd < 0) return -1;
++	flags = fcntl(fd, F_GETFL);
++	return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+ }
+ 
+ int apk_process_init(struct apk_process *p, const char *argv0, const char *logpfx, struct apk_out *out, struct apk_istream *is)
+@@ -352,3 +360,192 @@ err:
+ 	free(pis);
+ 	return ERR_PTR(r);
+ }
++
++static int helper_closefrom(int first)
++{
++	long limit;
++
++#ifdef SYS_close_range
++	if (syscall(SYS_close_range, first, ~0U, 0) == 0) return 0;
++#endif
++	limit = sysconf(_SC_OPEN_MAX);
++	if (limit < 0) return -1;
++	for (int fd = first; fd < limit; fd++) close(fd);
++	return 0;
++}
++
++static void helper_exec(const char *path, char * const* argv, int in, int out, int err, const sigset_t *mask)
++{
++	int sink = open("/dev/null", O_WRONLY);
++
++	if (sink < 0 || setpgid(0, 0) < 0 ||
++	    dup2(in, STDIN_FILENO) < 0 || fcntl(STDIN_FILENO, F_SETFD, 0) < 0 ||
++	    dup2(out, STDOUT_FILENO) < 0 || dup2(sink, STDERR_FILENO) < 0)
++		goto fail;
++
++	/* Keep the error pipe open until exec closes it */
++	for (int fd = 3; fd < err; fd++) close(fd);
++	if (helper_closefrom(err + 1) < 0) goto fail;
++	if (sigprocmask(SIG_SETMASK, mask, NULL) == 0) execv(path, argv);
++fail:
++	while (write(err, "!", 1) < 0 && errno == EINTR);
++	_exit(127);
++}
++
++static int64_t monotonic_ms(void)
++{
++	struct timespec ts;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return -1;
++	return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static int consume_pending_signal(int sig)
++{
++	sigset_t pending, set;
++
++	if (sigpending(&pending) < 0) return -EIO;
++	if (!sigismember(&pending, sig)) return 0;
++	sigemptyset(&set);
++	sigaddset(&set, sig);
++	return sigwait(&set, &sig) == 0 ? sig : -EIO;
++}
++
++static ssize_t helper_exchange(pid_t *pid, struct pollfd *fds, apk_blob_t input,
++	apk_blob_t output, int64_t deadline, const sigset_t *mask)
++{
++	struct pollfd *launch = &fds[0], *in = &fds[1], *out = &fds[2];
++	sigset_t pending;
++	int64_t now;
++	ssize_t len = 0;
++	char extra;
++	int status, delay, r;
++
++	if (!input.len) close_fd(&in->fd);
++	for (;;) {
++		if (sigpending(&pending) < 0) return -EIO;
++		if ((!sigismember(mask, SIGINT) && sigismember(&pending, SIGINT)) ||
++		    (!sigismember(mask, SIGTERM) && sigismember(&pending, SIGTERM)))
++			return -ECANCELED;
++
++		now = monotonic_ms();
++		if (now < 0) return -EIO;
++		if (now >= deadline) return -ETIMEDOUT;
++		delay = min(deadline - now, 100);
++		if (launch->fd < 0 && in->fd < 0 && out->fd < 0) {
++			/* The helper may still be running after closing stdout */
++			pid_t child = waitpid(*pid, &status, WNOHANG);
++			if (child > 0) {
++				*pid = 0;
++				if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return -ECHILD;
++				return input.len ? -EIO : len;
++			}
++			if (child < 0) {
++				if (errno == EINTR) continue;
++				if (errno == ECHILD) *pid = 0;
++				return -EIO;
++			}
++			delay = min(delay, 5);
++		}
++
++		/* Check for exec errors before a write can mask them with EPIPE */
++		r = poll(fds, launch->fd >= 0 ? 1 : 3, delay);
++		if (r < 0 && errno != EINTR) return -EIO;
++		if (r <= 0) continue;
++		if (launch->fd >= 0) {
++			ssize_t n = read(launch->fd, &extra, 1);
++			if (n < 0 && errno == EINTR) continue;
++			if (n < 0) return -EIO;
++			if (n) return -ENOEXEC;
++			close_fd(&launch->fd);
++			continue;
++		}
++		if (out->revents) {
++			ssize_t n;
++
++			/* Read one more byte to distinguish EOF from overflow */
++			if (len == output.len) n = read(out->fd, &extra, 1);
++			else n = read(out->fd, output.ptr + len, output.len - len);
++			if (n < 0) {
++				if (errno == EAGAIN || errno == EINTR) continue;
++				return -EIO;
++			}
++			if (!n) close_fd(&out->fd);
++			else if (len == output.len) return -EOVERFLOW;
++			else len += n;
++		}
++		if (in->revents) {
++			ssize_t n = write(in->fd, input.ptr, input.len);
++			if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
++			/* Collect the exit status even if the helper closed stdin early */
++			if (n < 0 && errno == EPIPE) {
++				if (!sigismember(&pending, SIGPIPE)) consume_pending_signal(SIGPIPE);
++				close_fd(&in->fd);
++				continue;
++			}
++			if (n <= 0) return -EIO;
++			input.ptr += n;
++			input.len -= n;
++			if (!input.len) close_fd(&in->fd);
++		}
++	}
++}
++
++ssize_t apk_process_run_blob(const char *path, char * const* argv, apk_blob_t input,
++	apk_blob_t output, unsigned int timeout_ms, int *cancel_signal)
++{
++	int in[2] = { -1, -1 }, out[2] = { -1, -1 }, launch[2] = { -1, -1 };
++	sigset_t block, mask;
++	pid_t pid = -1;
++	ssize_t r = -ENOEXEC;
++	int64_t start = monotonic_ms();
++
++	if (cancel_signal) *cancel_signal = 0;
++	if (start < 0 || input.len < 0 || output.len < 0) return -EIO;
++
++	/* Defer cancellation until the helper has been reaped */
++	sigemptyset(&block);
++	sigaddset(&block, SIGINT);
++	sigaddset(&block, SIGTERM);
++	sigaddset(&block, SIGPIPE);
++	if (sigprocmask(SIG_BLOCK, &block, &mask) < 0) return -EIO;
++
++	if (pipe2(in, O_CLOEXEC) == 0 && pipe2(out, O_CLOEXEC) == 0 &&
++	    pipe2(launch, O_CLOEXEC) == 0 && set_non_blocking(in[1]) == 0 &&
++	    set_non_blocking(out[0]) == 0)
++		pid = fork();
++	if (!pid) helper_exec(path, argv, in[0], out[1], launch[1], &mask);
++	close_fd(&in[0]);
++	close_fd(&out[1]);
++	close_fd(&launch[1]);
++
++	struct pollfd fds[] = {
++		{ .fd = launch[0], .events = POLLIN },
++		{ .fd = in[1],     .events = POLLOUT },
++		{ .fd = out[0],    .events = POLLIN },
++	};
++	if (pid > 0)
++		r = helper_exchange(&pid, fds, input, output, start + (timeout_ms ?: 120000), &mask);
++	if (pid > 0) {
++		/* The child may not have called setpgid yet */
++		if (kill(-pid, SIGKILL) < 0) kill(pid, SIGKILL);
++		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR);
++	}
++	for (int i = 0; i < ARRAY_SIZE(fds); i++) close_fd(&fds[i].fd);
++
++	/* Leave signals blocked by the caller pending */
++	if (cancel_signal) {
++		const int signals[] = { SIGINT, SIGTERM };
++		for (int i = 0; i < ARRAY_SIZE(signals); i++) {
++			if (sigismember(&mask, signals[i])) continue;
++			int sig = consume_pending_signal(signals[i]);
++			if (sig < 0) r = sig;
++			if (sig > 0) {
++				if (!*cancel_signal) *cancel_signal = sig;
++				r = -ECANCELED;
++			}
++		}
++	}
++	sigprocmask(SIG_SETMASK, &mask, NULL);
++	return r;
++}
+--- /dev/null
++++ b/test/process-helper.sh
+@@ -0,0 +1,6 @@
++#!/bin/sh
++
++set -eu
++
++printf '%s\0' "$0" "$@" "$APK_TEST_VALUE"
++exec cat
+--- a/test/unit/process_test.c
++++ b/test/unit/process_test.c
+@@ -1,4 +1,6 @@
++#include <signal.h>
+ #include <stdlib.h>
++#include <sys/wait.h>
+ #include <unistd.h>
+ 
+ #include "apk_test.h"
+@@ -165,3 +167,213 @@ APK_TEST(pid_istream_fail) {
+ 		"ERROR: process-istream.sh: exited with error 10\n",
+ 		"hello\n");
+ }
++
++APK_TEST(pid_blob_arguments) {
++	char dir[] = "/tmp/apk-helper.XXXXXX";
++	char path[128], target[PATH_MAX], output[256];
++	char *argv[] = { path, "0", "SHA512", "./a key; $(echo bad) * '\".pem", NULL };
++	apk_blob_t input = APK_BLOB_STRLIT("\0\n\x80\xff\0");
++
++	assert_non_null(mkdtemp(dir));
++	assert_non_null(realpath("../process-helper.sh", target));
++	snprintf(path, sizeof path, "%s/helper ;$() *", dir);
++	assert_int_equal(0, symlink(target, path));
++	assert_int_equal(0, setenv("APK_TEST_VALUE", "inherited", 1));
++	ssize_t n = apk_process_run_blob(path, argv, input, APK_BLOB_BUF(output), 0, NULL);
++	unsetenv("APK_TEST_VALUE");
++	unlink(path);
++	rmdir(dir);
++
++	char *p = output;
++	for (int i = 0; argv[i]; i++) {
++		size_t len = strlen(argv[i]) + 1;
++		assert_true(n >= (ssize_t) len);
++		assert_memory_equal(argv[i], p, len);
++		p += len;
++		n -= len;
++	}
++	assert_int_equal(sizeof("inherited") + input.len, n);
++	assert_memory_equal("inherited", p, sizeof("inherited"));
++	assert_memory_equal(input.ptr, p + sizeof("inherited"), input.len);
++
++	/* Do not search PATH for the helper */
++	char *cat[] = { "cat", NULL };
++	assert_int_equal(-ENOEXEC, apk_process_run_blob("cat", cat, input, APK_BLOB_BUF(output), 0, NULL));
++}
++
++static ssize_t run_helper(char *script, apk_blob_t input, apk_blob_t output, unsigned int timeout_ms)
++{
++	char *argv[] = { "/bin/sh", "-c", script, NULL };
++	return apk_process_run_blob(argv[0], argv, input, output, timeout_ms, NULL);
++}
++
++APK_TEST(pid_blob_limits) {
++	apk_blob_t input = APK_BLOB_STRLIT("\0one\n\xff\0");
++	char output[8] = { [7] = '!' };
++	apk_blob_t buf = APK_BLOB_PTR_LEN(output, input.len);
++
++	assert_int_equal(input.len, run_helper("cat", input, buf, 0));
++	assert_memory_equal(input.ptr, output, input.len);
++	assert_int_equal(-EOVERFLOW, run_helper("cat; printf x", input, buf, 0));
++	assert_int_equal('!', output[7]);
++	assert_int_equal(0, run_helper("cat", APK_BLOB_NULL, APK_BLOB_NULL, 0));
++	assert_int_equal(-EOVERFLOW, run_helper("printf x", APK_BLOB_NULL, APK_BLOB_NULL, 0));
++}
++
++/* Exceed the default Linux pipe capacity of 16 pages even with 64 KiB pages. */
++#define LARGE_BLOB_SIZE (2 * 1024 * 1024)
++
++APK_TEST(pid_blob_full_duplex) {
++	size_t size = LARGE_BLOB_SIZE;
++	char *input = malloc(size), *output = malloc(2 * size);
++	ssize_t n;
++
++	assert_non_null(input);
++	assert_non_null(output);
++	memset(input, 0xa5, size);
++	memset(output, 0x55, 2 * size);
++
++	/* Write more than a pipe buffer before reading stdin */
++	n = run_helper(
++		"set -e; dd if=/dev/zero bs=2048 count=1024 >&2; "
++		"dd if=/dev/zero bs=2048 count=1024; exec cat",
++		APK_BLOB_PTR_LEN(input, size), APK_BLOB_PTR_LEN(output, 2 * size), 5000);
++	assert_int_equal(2 * size, n);
++	assert_memory_equal(input, output + size, size);
++	memset(input, 0, size);
++	assert_memory_equal(input, output, size);
++	free(output);
++	free(input);
++}
++
++static void assert_no_children(void)
++{
++	assert_int_equal(-1, waitpid(-1, NULL, WNOHANG));
++	assert_int_equal(ECHILD, errno);
++}
++
++APK_TEST(pid_blob_failures) {
++	char output[4] = {0}, cmd[128];
++	apk_blob_t buf = APK_BLOB_BUF(output);
++	char *missing[] = { "./missing-helper", NULL };
++	size_t size = LARGE_BLOB_SIZE;
++	char *input = calloc(1, size);
++	int before[64];
++	const int min_fd = ARRAY_SIZE(before);
++	int fd = fcntl(STDOUT_FILENO, F_DUPFD, min_fd);
++	void (*old)(int);
++	ssize_t r;
++
++	assert_non_null(input);
++	assert_true(fd >= min_fd);
++	snprintf(cmd, sizeof cmd, "test ! -e /proc/self/fd/%d", fd);
++	assert_int_equal(0, run_helper(cmd, APK_BLOB_NULL, buf, 0));
++
++	for (int i = 0; i < ARRAY_SIZE(before); i++) before[i] = fcntl(i, F_GETFD);
++	assert_int_equal(-EIO, run_helper("exit 0", APK_BLOB_PTR_LEN(input, size), buf, 0));
++
++	/* Check the exit status and timeout even after EPIPE */
++	old = signal(SIGPIPE, SIG_DFL);
++	assert_int_equal(-ETIMEDOUT, run_helper("exec 0<&-; exec sleep 10", APK_BLOB_PTR_LEN(input, size), buf, 100));
++	for (int i = 0; i < 5; i++) {
++		assert_int_equal(-ENOEXEC, apk_process_run_blob(missing[0], missing, buf, buf, 0, NULL));
++		assert_int_equal(-EIO, run_helper("exit 0", APK_BLOB_PTR_LEN(input, size), buf, 0));
++		assert_int_equal(-ECHILD, run_helper("exit 42", APK_BLOB_PTR_LEN(input, size), buf, 0));
++		assert_int_equal(-ECHILD, run_helper("kill -KILL $$", APK_BLOB_PTR_LEN(input, size), buf, 0));
++		assert_int_equal(-ECHILD, run_helper("printf done; exit 127", APK_BLOB_NULL, buf, 0));
++		assert_int_equal(-ECHILD, run_helper("kill -KILL $$", APK_BLOB_NULL, buf, 0));
++		assert_int_equal(-EOVERFLOW, run_helper("printf extra", APK_BLOB_NULL, buf, 0));
++		assert_int_equal(-ETIMEDOUT, run_helper("exec sleep 10", APK_BLOB_NULL, buf, 50));
++		assert_no_children();
++	}
++	signal(SIGPIPE, old);
++
++	/* Ignoring SIGCHLD makes waitpid fail with ECHILD */
++	old = signal(SIGCHLD, SIG_IGN);
++	r = run_helper("exit 0", APK_BLOB_NULL, buf, 0);
++	signal(SIGCHLD, old);
++	assert_int_equal(-EIO, r);
++
++	for (int i = 0; i < ARRAY_SIZE(before); i++) assert_int_equal(before[i], fcntl(i, F_GETFD));
++	assert_int_not_equal(-1, fcntl(fd, F_GETFD));
++	close(fd);
++	free(input);
++}
++
++APK_TEST(pid_blob_wait_timeout) {
++	char output[4] = {0};
++	struct timespec start, end;
++	ssize_t r;
++	long ms;
++
++	clock_gettime(CLOCK_MONOTONIC, &start);
++	r = run_helper("printf done; exec >&-; exec sleep 10", APK_BLOB_NULL, APK_BLOB_BUF(output), 500);
++	clock_gettime(CLOCK_MONOTONIC, &end);
++	assert_int_equal(-ETIMEDOUT, r);
++	assert_memory_equal("done", output, 4);
++	ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
++	assert_true(ms >= 490 && ms < 5000);
++	assert_no_children();
++}
++
++static volatile sig_atomic_t caught_signal;
++
++static void catch_signal(int sig)
++{
++	caught_signal = sig;
++}
++
++APK_TEST(pid_blob_interrupt) {
++	char output[4];
++	apk_blob_t buf = APK_BLOB_BUF(output);
++	void (*old)(int);
++	pid_t other;
++	ssize_t r;
++	int status;
++
++	old = signal(SIGUSR1, catch_signal);
++	assert_int_equal(4, run_helper("kill -USR1 $PPID; printf done", APK_BLOB_NULL, buf, 0));
++	signal(SIGUSR1, old);
++	assert_int_equal(SIGUSR1, caught_signal);
++	assert_memory_equal("done", output, 4);
++
++	/* Cancelling the helper must leave other children running */
++	other = fork();
++	assert_true(other >= 0);
++	if (!other) {
++		sleep(5);
++		_exit(1);
++	}
++	old = signal(SIGINT, catch_signal);
++	r = run_helper("kill -INT $PPID; exec sleep 10", APK_BLOB_NULL, buf, 2000);
++	signal(SIGINT, old);
++	kill(other, SIGTERM);
++	assert_int_equal(other, waitpid(other, &status, 0));
++	assert_true(WIFSIGNALED(status));
++	assert_int_equal(SIGTERM, WTERMSIG(status));
++	assert_int_equal(-ECANCELED, r);
++	assert_int_equal(SIGINT, caught_signal);
++	assert_no_children();
++}
++
++APK_TEST(pid_blob_deferred_cancel) {
++	char *argv[] = { "/bin/sh", "-c", "kill -INT $PPID; exec sleep 10", NULL };
++	sigset_t set, mask, pending;
++	int sig, saved;
++	ssize_t r;
++
++	/* SIGTERM was already blocked and must remain pending */
++	sigemptyset(&set);
++	sigaddset(&set, SIGTERM);
++	assert_int_equal(0, sigprocmask(SIG_BLOCK, &set, &mask));
++	assert_int_equal(0, raise(SIGTERM));
++	r = apk_process_run_blob(argv[0], argv, APK_BLOB_NULL, APK_BLOB_NULL, 2000, &sig);
++	assert_int_equal(0, sigpending(&pending));
++	assert_true(sigismember(&pending, SIGTERM));
++	assert_int_equal(0, sigwait(&set, &saved));
++	assert_int_equal(0, sigprocmask(SIG_SETMASK, &mask, NULL));
++	assert_int_equal(SIGTERM, saved);
++	assert_int_equal(-ECANCELED, r);
++	assert_int_equal(SIGINT, sig);
++	assert_no_children();
++}

@@ -1,0 +1,59 @@
+From 973f5abd1f637bd6c132edb9879853eb60ad5981 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:51 +0100
+Subject: [PATCH 19/25] scripts: sign with PKCS#11 RSA keys through pkcs11-tool
+
+Token-backed builds need to sign without exporting the private RSA
+key. Delegate object selection and signing to OpenSC. Read the PIN
+from the configured file, pass it through the environment and
+return the binary signature for APK to verify.
+
+With the token configured, sign a trusted unsigned build:
+
+    apk adbsign --allow-untrusted \
+        --sign-cmd keys/token.pem:./scripts/apk-sign-pkcs11 demo.apk
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ scripts/apk-sign-pkcs11 | 26 ++++++++++++++++++++++++++
+ test/shellcheck.sh      |  2 +-
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+ create mode 100755 scripts/apk-sign-pkcs11
+
+--- /dev/null
++++ b/scripts/apk-sign-pkcs11
+@@ -0,0 +1,26 @@
++#!/bin/sh
++
++set +x
++
++# Select the token key by ID and let APK verify the signature against the PEM file
++if [ "$#" -ne 3 ] || [ "$1" != 0 ] || [ "$2" != SHA512 ] || [ -z "$3" ]; then
++	echo "Usage: apk-sign-pkcs11 0 SHA512 KEY_FILENAME" >&2
++	exit 1
++fi
++
++: "${APK_PKCS11_MODULE:?missing module path}"
++: "${APK_PKCS11_TOKEN:?missing token label}"
++: "${APK_PKCS11_PIN_FILE:?missing PIN file}"
++case "$APK_PKCS11_ID" in
++	''|*[!0123456789abcdefABCDEF]*) exit 1 ;;
++esac
++[ "$((${#APK_PKCS11_ID} % 2))" -eq 0 ] || exit 1
++
++# Keep stdin and stdout available for the message and signature
++[ -f "$APK_PKCS11_PIN_FILE" ] && [ -r "$APK_PKCS11_PIN_FILE" ] || exit 1
++unset TOKEN_PIN
++TOKEN_PIN=$(cat < "$APK_PKCS11_PIN_FILE") || exit 1
++[ -n "$TOKEN_PIN" ] || exit 1
++export TOKEN_PIN
++exec pkcs11-tool --module "$APK_PKCS11_MODULE" --token-label "$APK_PKCS11_TOKEN" \
++	--id "$APK_PKCS11_ID" --login --pin env:TOKEN_PIN --sign --mechanism SHA512-RSA-PKCS
+--- a/test/shellcheck.sh
++++ b/test/shellcheck.sh
+@@ -7,4 +7,4 @@ TESTDIR="${TESTDIR:-.}"
+ cd "$TESTDIR" || exit 1
+ 
+ # SC2001 "See if you can use ${variable//search/replace} instead" on bash conflicts with dash
+-$SHELLCHECK -x -e SC2001 -s "$SHELL" -- *.sh */*.sh
++$SHELLCHECK -x -e SC2001 -s "$SHELL" -- *.sh */*.sh ../scripts/apk-sign-pkcs11
