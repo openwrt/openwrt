@@ -1,0 +1,37 @@
+From 569b57762694e7a4d4cffde35f65dbab5a2fc9cf Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Tue, 20 Oct 2026 19:11:33 +0200
+Subject: [PATCH] net: pse-pd: si3474: use dev_err_probe() for controller
+ registration
+
+si3474 prints the error of a failed controller registration as a hex
+number, such as 0xfffffff4 for -ENOMEM. Use dev_err_probe(), as
+pd692x0 and tps23881 already do. It prints the error by name, and if
+the registration ever returns -EPROBE_DEFER, it does not log that as
+an error.
+
+Only the log message changes.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Link: https://patch.msgid.link/20261020171134.852878-3-github@szelinsky.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/pse-pd/si3474.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/pse-pd/si3474.c
++++ b/drivers/net/pse-pd/si3474.c
+@@ -554,10 +554,9 @@ static int si3474_i2c_probe(struct i2c_c
+ 	priv->pcdev.nr_lines = SI3474_MAX_CHANS;
+ 
+ 	ret = devm_pse_controller_register(dev, &priv->pcdev);
+-	if (ret) {
+-		dev_err(dev, "Failed to register PSE controller: 0x%x\n", ret);
+-		return ret;
+-	}
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "Failed to register PSE controller\n");
+ 
+ 	return 0;
+ }
