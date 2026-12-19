@@ -1,6 +1,6 @@
 BOARDNAME := Devices which boot from SATA (NAS)
 DEVICE_TYPE := nas
-FEATURES += boot-part ext4 legacy-sdcard rootfs-part
+FEATURES += boot-part ext4 legacy-sdcard rootfs-part separate_ramdisk
 DEFAULT_PACKAGES += badblocks block-mount e2fsprogs kmod-hwmon-drivetemp \
 		    kmod-dm kmod-md-mod mkf2fs f2fsck
 
