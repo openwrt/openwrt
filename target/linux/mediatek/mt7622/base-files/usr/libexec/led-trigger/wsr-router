@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$sysfs" = "green:indicator" ] || return 0
+[ "$(board_name)" = "buffalo,wsr-3200ax4s" ] || return 0
+
+# The gpio-keys driver owns the three active-low inputs. Its initial
+# switch events can precede hotplug. Read the named lines at LED startup
+# and on changes without claiming their GPIOs or assuming a chip base.
+wsr_router_led() {
+	local led="/sys/class/leds/green:indicator"
+	local gpio="/sys/kernel/debug/gpio"
+	local level=0
+
+	[ -w "$led/brightness" ] || return 0
+	if [ -r "$gpio" ] && awk '
+		/[|]manual +[)] +in +lo / { manual++ }
+		/[|]router +[)] +in +lo / { router++ }
+		/[|]wb +[)] +in +hi /     { wb++ }
+		END { exit !(manual == 1 && router == 1 && wb == 1) }
+	' "$gpio"; then
+		level=1
+	fi
+
+	# AUTO does not select a role in OpenWrt. Only show MANUAL + ROUTER.
+	echo none > "$led/trigger"
+	echo "$level" > "$led/brightness"
+}
+
+wsr_router_led

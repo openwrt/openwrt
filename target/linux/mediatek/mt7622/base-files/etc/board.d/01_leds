@@ -6,6 +6,10 @@ board=$(board_name)
 board_config_update
 
 case $board in
+buffalo,wsr-3200ax4s)
+	_ucidef_set_led_trigger "router" "Router" "green:indicator" "wsr-router"
+	ucidef_set_led_netdev "internet" "Internet" "green:wan" "wan" "link"
+	;;
 linksys,e8450|\
 linksys,e8450-ubi|\
 netgear,wax206)
