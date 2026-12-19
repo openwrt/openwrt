@@ -268,6 +268,7 @@ case "$board" in
 		[ "$PHYNBR" = "0" ] && echo "$addr_2g" > /sys${DEVPATH}/macaddress
 		[ "$PHYNBR" = "1" ] && echo "$addr_5g" > /sys${DEVPATH}/macaddress
 		;;
+	netcore,n30-pro|\
 	netis,nx31|\
 	netis,nx32u)
 		addr=$(mtd_get_mac_binary "Factory" 0x4)

@@ -207,6 +207,7 @@ platform_do_upgrade() {
 	nokia,ea0326gmp|\
 	openwrt,one|\
 	oray,pgy-x1pro|\
+	netcore,n30-pro|\
 	netcore,n60|\
 	netcore,n60-pro|\
 	qihoo,360t7|\
