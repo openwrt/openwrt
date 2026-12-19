@@ -1,0 +1,118 @@
+From c00193929a9669f9b2907f5e4ded97cda5f9ab99 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Sat, 19 Dec 2026 07:00:00 +0100
+Subject: [PATCH] netfilter: flowtable: look up the xfrm policies after NAT
+
+If NAT changes the source of a packet, nf_xfrm_me_harder() looks up the
+xfrm policies again with the new addresses and ports. nft_flow_route()
+does not: it takes the dst that the packet has in the forward hook,
+before source NAT, and for the other direction it only does a route
+lookup. So the flow gets a plain route, and all packets after the first
+ones leave in plaintext.
+
+This happens for example on a router that is an IPsec client, with the
+LAN behind the tunnel address: the outbound policy matches only after
+NAT. It also happens if the first packet that reaches the flowtable
+comes from the other side and did not arrive through IPsec.
+
+Look up the xfrm policies for both directions when the flow is set up,
+with the addresses and ports that the packets leave with. Flows that go
+through IPsec then use FLOW_OFFLOAD_XMIT_XFRM as before. If a policy
+blocks the packets, or there is no state yet, leave the flow to the
+normal path.
+
+Fixes: a3c90f7a2323 ("netfilter: nf_tables: flow offload expression")
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -9,6 +9,7 @@
+ #include <linux/netfilter/nf_tables.h>
+ #include <net/ip.h>
+ #include <net/inet_dscp.h>
++#include <net/xfrm.h>
+ #include <net/netfilter/nf_tables.h>
+ #include <net/netfilter/nf_tables_core.h>
+ #include <net/netfilter/nf_conntrack_core.h>
+@@ -254,6 +255,62 @@ static int nft_dev_forward_path(struct n
+ 	return 0;
+ }
+ 
++/* Look up the xfrm policy for the packets of this direction as they leave the
++ * box: with the addresses and ports after NAT, like nf_xfrm_me_harder() does
++ * for each packet. Consumes the reference on dst.
++ */
++static struct dst_entry *nft_flow_xfrm_lookup(const struct nft_pktinfo *pkt,
++					      const struct nf_conn *ct,
++					      struct dst_entry *dst,
++					      enum ip_conntrack_dir dir)
++{
++#ifdef CONFIG_XFRM
++	const struct nf_conntrack_tuple *tuple = &ct->tuplehash[!dir].tuple;
++	struct flowi fl = {
++		.flowi_oif	= dst->dev->ifindex,
++		.flowi_mark	= pkt->skb->mark,
++		.flowi_proto	= tuple->dst.protonum,
++	};
++	struct dst_entry *path = dst;
++	union flowi_uli *uli;
++
++	if (dst_xfrm(dst))
++		path = ((struct xfrm_dst *)dst)->route;
++
++	switch (nft_pf(pkt)) {
++	case NFPROTO_IPV4:
++		fl.u.ip4.saddr = tuple->dst.u3.ip;
++		fl.u.ip4.daddr = tuple->src.u3.ip;
++		uli = &fl.u.ip4.uli;
++		break;
++	case NFPROTO_IPV6:
++		fl.u.ip6.saddr = tuple->dst.u3.in6;
++		fl.u.ip6.daddr = tuple->src.u3.in6;
++		uli = &fl.u.ip6.uli;
++		break;
++	default:
++		return dst;
++	}
++
++	switch (tuple->dst.protonum) {
++	case IPPROTO_TCP:
++	case IPPROTO_UDP:
++		uli->ports.sport = tuple->dst.u.all;
++		uli->ports.dport = tuple->src.u.all;
++		break;
++	}
++
++	if (path != dst) {
++		dst_hold(path);
++		dst_release(dst);
++	}
++
++	return xfrm_lookup(nft_net(pkt), path, &fl, NULL, 0);
++#else
++	return dst;
++#endif
++}
++
+ int nft_flow_route(const struct nft_pktinfo *pkt, const struct nf_conn *ct,
+ 		   struct nf_flow_route *route, enum ip_conntrack_dir dir,
+ 		   struct nft_flowtable *ft)
+@@ -292,6 +349,18 @@ int nft_flow_route(const struct nft_pkti
+ 		dst_release(this_dst);
+ 		return -ENOENT;
+ 	}
++
++	this_dst = nft_flow_xfrm_lookup(pkt, ct, this_dst, dir);
++	if (IS_ERR(this_dst)) {
++		dst_release(other_dst);
++		return -ENOENT;
++	}
++
++	other_dst = nft_flow_xfrm_lookup(pkt, ct, other_dst, !dir);
++	if (IS_ERR(other_dst)) {
++		dst_release(this_dst);
++		return -ENOENT;
++	}
+ 
+ 	nft_default_forward_path(route, this_dst, dir);
+ 	nft_default_forward_path(route, other_dst, !dir);
