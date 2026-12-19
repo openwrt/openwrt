@@ -316,6 +316,8 @@ define Device/bt_homehub-v5a
   DEVICE_ALT1_VENDOR := Plusnet
   DEVICE_ALT1_MODEL := Hub One
   BOARD_NAME := BTHOMEHUBV5A
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+  KERNEL_INITRAMFS := $$(KERNEL)
   DEVICE_PACKAGES := kmod-ath9k kmod-owl-loader  kmod-ath10k-ct \
 	ath10k-firmware-qca988x-ct wpad-basic-mbedtls kmod-usb-dwc2 \
 	xrx200-rev1.1-phy11g-firmware xrx200-rev1.2-phy11g-firmware
