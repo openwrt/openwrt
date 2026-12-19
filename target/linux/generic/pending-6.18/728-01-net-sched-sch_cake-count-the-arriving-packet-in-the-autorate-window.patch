@@ -1,0 +1,35 @@
+From de8fcb6e9be603f5be1c004a6ff98e78e9771c5c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 15:12:31 +0100
+Subject: [PATCH] net/sched: sch_cake: count the arriving packet in the
+ autorate window
+
+With autorate-ingress, cake_enqueue() adds the length of each arriving
+packet to avg_window_bytes, the byte count of the current estimation
+window, which it resets to 0 when it closes a window. When the ACK
+filter drops a queued ACK for the new packet, it adds the new length
+minus that of the dropped ACK. The filter can drop an ACK that is
+longer than the new one: an older ACK whose SACK blocks the new one
+covers, for example two blocks merged into one, which is 8 bytes
+shorter. Right after a window close the u64 count then wraps to nearly
+2^64, and when this packet closes the window as well, the sample taken
+from it sets avg_peak_bandwidth and, through cake_reconfigure(), the
+shaper rate to tens of Gbit/s.
+
+The dropped ACK was counted in the window it arrived in. Count what
+arrives: the window measures the arrival rate, not the queue.
+
+Fixes: 8b7138814f29 ("sch_cake: Add optional ACK filter")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -1867,7 +1867,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 		b->backlogs[idx]    += len - ack_pkt_len;
+ 		b->tin_backlog      += len - ack_pkt_len;
+ 		sch->qstats.backlog += len - ack_pkt_len;
+-		q->avg_window_bytes += len - ack_pkt_len;
++		q->avg_window_bytes += len;
+ 	}
+ 
+ 	if (q->overflow_timeout)

@@ -1,0 +1,38 @@
+From ebffc248aff5ff6dd489223c6aa31cf6338ff722 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 10:23:26 +0100
+Subject: [PATCH] net: gso: count the inner UDP header of encapsulated UDP GSO
+ packets
+
+skb_gso_transport_seglen() adds the inner TCP header length for an
+encapsulated GSO packet, but not the inner UDP header for
+SKB_GSO_UDP_L4, whose gso_size covers the payload only. Every segment
+of a UDP GSO packet in a UDP tunnel, built by UDP GRO behind a tunnel
+socket or sent with UDP_SEGMENT over VXLAN, is counted 8 bytes short.
+The MTU checks of ip_forward(), ip6_forward(), ip_finish_output_gso() and
+ip6_finish_output_gso() then let segments that exceed the MTU by up to
+8 bytes leave whole.
+
+Add the inner UDP header as the unencapsulated branch does.
+
+Fixes: ee80d1ebe5ba ("udp: add udp gso")
+Reviewed-by: Simon Horman <horms@kernel.org>
+Reviewed-by: Eric Dumazet <edumazet@kernel.org>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://patch.msgid.link/d35328b48278de27eafce89a6bbb0172aceac8bd.1796548830.git.julius@bairaktaris.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ net/core/gso.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/net/core/gso.c
++++ b/net/core/gso.c
+@@ -152,6 +152,8 @@ static unsigned int skb_gso_transport_se
+ 
+ 		if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6)))
+ 			thlen += inner_tcp_hdrlen(skb);
++		else if (shinfo->gso_type & SKB_GSO_UDP_L4)
++			thlen += sizeof(struct udphdr);
+ 	} else if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))) {
+ 		thlen = tcp_hdrlen(skb);
+ 	} else if (unlikely(skb_is_gso_sctp(skb))) {
