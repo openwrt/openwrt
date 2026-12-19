@@ -1,0 +1,68 @@
+From f2a4206f38870df3dd0824fbc1fd9e543cebab2c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 14 Dec 2026 15:00:15 -0800
+Subject: [PATCH] net: ibm: emac: skip GRO on a DSA conduit
+
+Frames received on a DSA conduit still carry the switch tag and are
+typed ETH_P_XDSA, which no GRO handler takes, so napi_gro_receive() on
+the conduit only adds overhead. The EMAC has no hardware untagging, and
+DSA runs GRO on the user port after removing the tag.
+
+Collect those frames during a poll and pass them to
+netif_receive_skb_list() instead.
+
+Routing on a Meraki MX60 (APM82181, iperf3 through the qca8k switch):
+722 -> 737 Mbit/s LAN to WAN, 524 -> 530 Mbit/s WAN to LAN, and
+685 -> 700 Mbit/s WAN to LAN with nftables flow offloading.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/ibm/emac/core.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -41,6 +41,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <net/dsa.h>
+ #include <net/page_pool/helpers.h>
+ 
+ #include <asm/processor.h>
+@@ -1725,6 +1726,11 @@ static int emac_poll_rx(void *param, int
+ {
+ 	struct emac_instance *dev = param;
+ 	int slot = dev->rx_slot, received = 0;
++	/* Frames on a DSA conduit carry a switch tag, so GRO can't merge
++	 * them here; DSA runs GRO on the user port after untagging.
++	 */
++	bool gro = !netdev_uses_dsa(dev->ndev);
++	LIST_HEAD(rx_list);
+ 
+ 	DBG2(dev, "poll_rx(%d)" NL, budget);
+ 
+@@ -1782,7 +1788,10 @@ static int emac_poll_rx(void *param, int
+ 		skb->protocol = eth_type_trans(skb, dev->ndev);
+ 		emac_rx_csum(dev, skb, ctrl);
+ 
+-		napi_gro_receive(&dev->mal->napi, skb);
++		if (gro)
++			napi_gro_receive(&dev->mal->napi, skb);
++		else
++			list_add_tail(&skb->list, &rx_list);
+ 	next:
+ 		++dev->stats.rx_packets;
+ 	skip:
+@@ -1824,6 +1833,11 @@ static int emac_poll_rx(void *param, int
+ 		goto next;
+ 	}
+ 
++	if (!list_empty(&rx_list)) {
++		netif_receive_skb_list(&rx_list);
++		INIT_LIST_HEAD(&rx_list);
++	}
++
+ 	if (received) {
+ 		DBG2(dev, "rx %d BDs" NL, received);
+ 		dev->rx_slot = slot;

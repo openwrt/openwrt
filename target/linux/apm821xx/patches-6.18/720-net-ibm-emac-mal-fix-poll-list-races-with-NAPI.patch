@@ -1,0 +1,110 @@
+From 509ce3b7138949e23b401e10e96f365646bf25f2 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 9 Nov 2026 17:51:47 -0800
+Subject: [PATCH] net: ibm: emac: mal: fix poll list races with NAPI
+
+mal_poll() walks mal->poll_list without mal->lock, while
+mal_poll_add() and mal_poll_del() modify it from emac_open() and
+emac_close(). The MAL NAPI instance is shared by every EMAC on the MAL
+and can be scheduled at any time by EOB interrupts or by another EMAC,
+so on SMP:
+
+- list_del() poisons the next pointer of the entry that a concurrent
+  mal_poll() may be on, which it then dereferences.
+- list_add_tail() can publish a new entry before its next pointer is
+  set.
+- emac_close() cleans the TX ring right after mal_poll_del(), while
+  emac_poll_tx() for the same EMAC may still be running. A cleaned
+  descriptor reads as completed, so the skb can be freed twice.
+
+Make the poll list RCU protected and wait for running polls in
+mal_poll_del(). NAPI polls run with BHs disabled, which is an RCU
+read-side critical section, so once synchronize_net() returns no poll
+can reach the removed commac.
+
+Fixes: 1d3bb996481e ("Device tree aware EMAC driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/net/ethernet/ibm/emac/mal.c | 27 ++++++++++++++-------------
+ 1 file changed, 14 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/ethernet/ibm/emac/mal.c
++++ b/drivers/net/ethernet/ibm/emac/mal.c
+@@ -25,6 +25,7 @@
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
++#include <linux/rculist.h>
+ 
+ #include "core.h"
+ #include <asm/dcr-regs.h>
+@@ -216,7 +217,7 @@ void mal_poll_add(struct mal_instance *m
+ 	/* starts disabled */
+ 	set_bit(MAL_COMMAC_POLL_DISABLED, &commac->flags);
+ 
+-	list_add_tail(&commac->poll_list, &mal->poll_list);
++	list_add_tail_rcu(&commac->poll_list, &mal->poll_list);
+ 
+ 	spin_unlock_irqrestore(&mal->lock, flags);
+ }
+@@ -229,9 +230,15 @@ void mal_poll_del(struct mal_instance *m
+ 
+ 	MAL_DBG(mal, "poll_del(%p)" NL, commac);
+ 
+-	list_del(&commac->poll_list);
++	list_del_rcu(&commac->poll_list);
+ 
+ 	spin_unlock_irqrestore(&mal->lock, flags);
++
++	/* mal_poll() walks the list without mal->lock. Wait for a poll that
++	 * may still be running for this commac, so the caller can free its
++	 * TX and RX rings.
++	 */
++	synchronize_net();
+ }
+ 
+ /* synchronized by mal_poll() */
+@@ -431,28 +438,24 @@ void mal_poll_enable(struct mal_instance
+ static int mal_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct mal_instance *mal = container_of(napi, struct mal_instance, napi);
+-	struct list_head *l;
++	struct mal_commac *mc;
+ 	int received = 0;
+ 	unsigned long flags;
+ 
+ 	MAL_DBG2(mal, "poll(%d)" NL, budget);
+ 
+ 	/* Process TX skbs */
+-	list_for_each(l, &mal->poll_list) {
+-		struct mal_commac *mc =
+-			list_entry(l, struct mal_commac, poll_list);
++	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list)
+ 		mc->ops->poll_tx(mc->dev);
+-	}
+ 
+ 	/* Process RX skbs.
+ 	 *
+ 	 * We _might_ need something more smart here to enforce polling
+ 	 * fairness.
+ 	 */
+-	list_for_each(l, &mal->poll_list) {
+-		struct mal_commac *mc =
+-			list_entry(l, struct mal_commac, poll_list);
++	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list) {
+ 		int n;
++
+ 		if (unlikely(test_bit(MAL_COMMAC_POLL_DISABLED, &mc->flags)))
+ 			continue;
+ 		n = mc->ops->poll_rx(mc->dev, budget - received);
+@@ -471,9 +474,7 @@ static int mal_poll(struct napi_struct *
+ 	}
+ 
+ 	/* Check for "rotting" packet(s) */
+-	list_for_each(l, &mal->poll_list) {
+-		struct mal_commac *mc =
+-			list_entry(l, struct mal_commac, poll_list);
++	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list) {
+ 		if (unlikely(test_bit(MAL_COMMAC_POLL_DISABLED, &mc->flags)))
+ 			continue;
+ 		if (unlikely(mc->ops->peek_rx(mc->dev) ||
