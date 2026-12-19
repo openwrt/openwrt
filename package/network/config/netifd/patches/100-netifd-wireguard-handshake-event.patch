@@ -1,0 +1,248 @@
+From ccc4be30fe915d3b50472a0ace9b89e0c5e36f3c Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sat, 12 Dec 2026 16:24:51 +0100
+Subject: [PATCH] system-linux: forward WireGuard handshake timeout events to
+ ubus
+
+Subscribe to the WireGuard handshake multicast group and forward peer
+timeout events to ubus. Track family registration through the Generic
+Netlink controller so late-loaded modules are supported. Keep DNS
+policy outside netifd. The optional listener does not prevent netifd
+from starting on unpatched kernels.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ system-linux.c | 208 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 208 insertions(+)
+
+--- a/system-linux.c
++++ b/system-linux.c
+@@ -83,6 +83,7 @@
+ #include "device.h"
+ #include "system.h"
+ #include "utils.h"
++#include "ubus.h"
+ 
+ struct event_socket {
+ 	struct uloop_fd uloop;
+@@ -310,6 +311,211 @@ create_hotplug_event_socket(struct event
+ 	return true;
+ }
+ 
++/* Experimental ABI shared with the WireGuard handshake timeout RFC.
++ * Keep local until the notification is available in the toolchain UAPI.
++ */
++#define WG_RFC_CMD_HANDSHAKE_TIMEOUT 2
++#define WG_RFC_KEY_LEN 32
++#define WG_RFC_VERSION 1
++
++enum {
++	WG_RFC_A_UNSPEC,
++	WG_RFC_A_IFINDEX,
++	WG_RFC_A_PUBLIC_KEY,
++	WG_RFC_A_ENDPOINT,
++	WG_RFC_A_RETRIES,
++	__WG_RFC_A_MAX,
++};
++
++static struct event_socket wg_event;
++static int wg_family = -1;
++static int wg_group = -1;
++
++static void
++wireguard_event_refresh(void)
++{
++	struct nl_sock *query;
++	int family, group;
++
++	/* The controller may reuse IDs after module unload. Rejoin even if
++	 * the new group has the same ID as the old one.
++	 */
++	if (wg_group > 0)
++		nl_socket_drop_membership(wg_event.sock, wg_group);
++	wg_group = -1;
++	wg_family = -1;
++
++	/* Never issue synchronous requests on the nonblocking event socket. */
++	query = nl_socket_alloc();
++	if (!query)
++		return;
++	if (genl_connect(query))
++		goto out;
++	family = genl_ctrl_resolve(query, "wireguard");
++	if (family < 0)
++		goto out;
++	group = genl_ctrl_resolve_grp(query, "wireguard", "handshake");
++	if (group <= 0)
++		goto out;
++	if (nl_socket_add_membership(wg_event.sock, group))
++		goto out;
++	wg_family = family;
++	wg_group = group;
++out:
++	nl_socket_free(query);
++}
++
++static int
++cb_wireguard_event(struct nl_msg *msg, void *arg)
++{
++	static const struct nla_policy ctrl_policy[CTRL_ATTR_MAX + 1] = {
++		[CTRL_ATTR_FAMILY_NAME] = { .type = NLA_STRING },
++	};
++	static const struct nla_policy policy[__WG_RFC_A_MAX] = {
++		[WG_RFC_A_IFINDEX] = { .type = NLA_U32 },
++		[WG_RFC_A_PUBLIC_KEY] = { .minlen = WG_RFC_KEY_LEN,
++					  .maxlen = WG_RFC_KEY_LEN },
++		[WG_RFC_A_ENDPOINT] = { .minlen = sizeof(struct sockaddr_in),
++					.maxlen = sizeof(struct sockaddr_in6) },
++		[WG_RFC_A_RETRIES] = { .type = NLA_U32 },
++	};
++	struct nlmsghdr *nlh = nlmsg_hdr(msg);
++	struct genlmsghdr *ghdr;
++	struct nlattr *tb[__WG_RFC_A_MAX];
++	struct sockaddr_storage addr = {};
++	struct blob_buf b = {};
++	char ifname[IFNAMSIZ], key[B64_ENCODE_LEN(WG_RFC_KEY_LEN)];
++	char host[NI_MAXHOST], port[NI_MAXSERV];
++	char endpoint[NI_MAXHOST + NI_MAXSERV + 4];
++	uint32_t ifindex;
++	socklen_t len;
++
++	if (nlmsg_get_src(msg)->nl_pid || !genlmsg_valid_hdr(nlh, 0))
++		return NL_SKIP;
++	ghdr = nlmsg_data(nlh);
++	if (nlh->nlmsg_type == GENL_ID_CTRL) {
++		struct nlattr *ctrl[CTRL_ATTR_MAX + 1];
++
++		if (ghdr->cmd != CTRL_CMD_NEWFAMILY &&
++		    ghdr->cmd != CTRL_CMD_DELFAMILY)
++			return NL_SKIP;
++		if (!genlmsg_parse(nlh, 0, ctrl, CTRL_ATTR_MAX, ctrl_policy) &&
++		    ctrl[CTRL_ATTR_FAMILY_NAME] &&
++		    !nla_strcmp(ctrl[CTRL_ATTR_FAMILY_NAME], "wireguard"))
++			wireguard_event_refresh();
++		return NL_SKIP;
++	}
++
++	if (nlh->nlmsg_type != wg_family ||
++	    ghdr->cmd != WG_RFC_CMD_HANDSHAKE_TIMEOUT ||
++	    ghdr->version != WG_RFC_VERSION)
++		return NL_SKIP;
++	if (genlmsg_parse(nlh, 0, tb, __WG_RFC_A_MAX - 1, policy) ||
++	    !tb[WG_RFC_A_IFINDEX] || !tb[WG_RFC_A_PUBLIC_KEY] ||
++	    !tb[WG_RFC_A_ENDPOINT] || !tb[WG_RFC_A_RETRIES] ||
++	    nla_len(tb[WG_RFC_A_IFINDEX]) != sizeof(uint32_t) ||
++	    nla_len(tb[WG_RFC_A_RETRIES]) != sizeof(uint32_t))
++		return NL_SKIP;
++
++	ifindex = nla_get_u32(tb[WG_RFC_A_IFINDEX]);
++	if (!if_indextoname(ifindex, ifname))
++		return NL_SKIP;
++	if (b64_encode(nla_data(tb[WG_RFC_A_PUBLIC_KEY]), WG_RFC_KEY_LEN,
++		       key, sizeof(key)) < 0)
++		return NL_SKIP;
++
++	len = nla_len(tb[WG_RFC_A_ENDPOINT]);
++	memcpy(&addr, nla_data(tb[WG_RFC_A_ENDPOINT]), len);
++	if ((addr.ss_family == AF_INET && len != sizeof(struct sockaddr_in)) ||
++	    (addr.ss_family == AF_INET6 && len != sizeof(struct sockaddr_in6)) ||
++	    (addr.ss_family != AF_INET && addr.ss_family != AF_INET6))
++		return NL_SKIP;
++	if (getnameinfo((struct sockaddr *)&addr, len, host, sizeof(host),
++			port, sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV))
++		return NL_SKIP;
++	if (addr.ss_family == AF_INET6)
++		snprintf(endpoint, sizeof(endpoint), "[%s]:%s", host, port);
++	else
++		snprintf(endpoint, sizeof(endpoint), "%s:%s", host, port);
++
++	if (!ubus_ctx)
++		return NL_SKIP;
++	if (!blob_buf_init(&b, 0) &&
++	    !blobmsg_add_string(&b, "interface", ifname) &&
++	    !blobmsg_add_u32(&b, "ifindex", ifindex) &&
++	    !blobmsg_add_string(&b, "public_key", key) &&
++	    !blobmsg_add_string(&b, "endpoint", endpoint) &&
++	    !blobmsg_add_u32(&b, "retries", nla_get_u32(tb[WG_RFC_A_RETRIES])))
++		ubus_send_event(ubus_ctx, "wireguard.handshake_timeout", b.head);
++	blob_buf_free(&b);
++	return NL_OK;
++}
++
++static void
++handler_wireguard_event(struct uloop_fd *u, unsigned int events)
++{
++	int ret = nl_recvmsgs_default(wg_event.sock);
++
++	/* The routing socket handler sends RTM_GETLINK on ENOBUFS, which
++	 * is inappropriate here. Lost handshake events cannot be replayed.
++	 * Refresh membership in case a controller event was also dropped.
++	 */
++	if (ret == -NLE_NOMEM) {
++		event_socket_drain(&wg_event);
++		wireguard_event_refresh();
++	} else if (ret < 0 && ret != -NLE_AGAIN && ret != -NLE_INTR) {
++		netifd_log_message(L_WARNING, "WireGuard event socket error: %d\n", ret);
++		uloop_fd_delete(u);
++		nl_socket_free(wg_event.sock);
++		wg_event.sock = NULL;
++	}
++	u->error = false;
++}
++
++static void
++wireguard_event_init(void)
++{
++	struct nl_sock *query;
++	int group;
++
++	query = nl_socket_alloc();
++	if (!query)
++		return;
++	group = genl_connect(query);
++	if (!group)
++		group = genl_ctrl_resolve_grp(query, "nlctrl", "notify");
++	nl_socket_free(query);
++	if (group <= 0)
++		return;
++
++	wg_event.sock = nl_socket_alloc();
++	if (!wg_event.sock)
++		return;
++	if (genl_connect(wg_event.sock))
++		goto error;
++	wg_event.uloop.fd = nl_socket_get_fd(wg_event.sock);
++	wg_event.uloop.cb = handler_wireguard_event;
++	system_fd_set_cloexec(wg_event.uloop.fd);
++	nl_socket_disable_seq_check(wg_event.sock);
++	if (nl_socket_modify_cb(wg_event.sock, NL_CB_VALID, NL_CB_CUSTOM,
++				cb_wireguard_event, NULL))
++		goto error;
++	wg_event.bufsize = 65535;
++	if (nl_socket_set_buffer_size(wg_event.sock, wg_event.bufsize, 0) ||
++	    nl_socket_add_membership(wg_event.sock, group) ||
++	    uloop_fd_add(&wg_event.uloop, ULOOP_READ | ULOOP_ERROR_CB))
++		goto error;
++
++	/* Subscribe to the controller before looking up WireGuard, to avoid
++	 * missing a registration racing with netifd startup.
++	 */
++	wireguard_event_refresh();
++	return;
++error:
++	nl_socket_free(wg_event.sock);
++	wg_event.sock = NULL;
++}
++
+ static bool
+ system_rtn_aton(const char *src, unsigned int *dst)
+ {
+@@ -400,6 +606,8 @@ int system_init(void)
+ 	/* Receive network link events form kernel */
+ 	nl_socket_add_membership(rtnl_event.sock, RTNLGRP_LINK);
+ 
++	wireguard_event_init();
++
+ 	return 0;
+ }
+ 
