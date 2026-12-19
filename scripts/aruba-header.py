@@ -187,7 +187,7 @@ def make_header(data: bytes, build: str, version: str, oem: str, imageType: int,
     curSum += sum(int.from_bytes(data[i : i + 4], 'big') for i in range(0, len(data), 4))
 
     # Set checksum
-    checksum = 0x100000000 - (curSum % 0x100000000)
+    checksum = (-curSum) & 0xffffffff
     header = header[:8] + checksum.to_bytes(4, 'big') + header[12:]
 
     return header
