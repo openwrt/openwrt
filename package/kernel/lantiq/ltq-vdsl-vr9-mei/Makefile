@@ -9,11 +9,11 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ltq-vdsl-vr9-mei
 PKG_VERSION:=1.5.17.6
-PKG_RELEASE:=7
+PKG_RELEASE:=9
 
 PKG_BASE_NAME:=drv_mei_cpe
 PKG_SOURCE:=$(PKG_BASE_NAME)-$(PKG_VERSION).tar.gz
-PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(PKG_BASE_NAME)-$(PKG_VERSION)
+PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(if $(BUILD_VARIANT),$(PKG_NAME)-$(BUILD_VARIANT)/)$(PKG_BASE_NAME)-$(PKG_VERSION)
 PKG_SOURCE_URL:=@OPENWRT
 PKG_HASH:=94f6904364348b7f74087e721968abc28b2564fb9bd8899aa930d36490387662
 PKG_FIXUP:=autoreconf
@@ -29,6 +29,7 @@ define KernelPackage/ltq-vdsl-vr9-mei
   TITLE:=mei driver for vdsl
   SECTION:=sys
   SUBMENU:=Network Devices
+  VARIANT:=vr9
   DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy) +kmod-ltq-ifxos +kmod-ltq-vectoring
   FILES:=$(PKG_BUILD_DIR)/src/drv_mei_cpe.ko
   AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
@@ -38,15 +39,48 @@ define KernelPackage/ltq-vdsl-vr9-mei/description
 	Lantiq MEI CPE Kernel Module Driver
 endef
 
+define KernelPackage/ltq-vdsl-vr10-mei
+  TITLE:=mei driver for vdsl (VRX320/VRX318 over PCIe)
+  SECTION:=sys
+  SUBMENU:=Network Devices
+  VARIANT:=vr10
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq) +kmod-ltq-ifxos +kmod-ltq-vectoring +kmod-vrx320-ep +kmod-vrx320-tc-ptm
+  CONFLICTS:=kmod-ltq-vdsl-vr9-mei
+  FILES:=$(PKG_BUILD_DIR)/src/drv_mei_cpe.ko
+  AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
+endef
+
+define KernelPackage/ltq-vdsl-vr10-mei/description
+	Lantiq MEI CPE Kernel Module Driver for the VRX320/VRX318
+	SmartPHY modems attached by PCIe (same source, built for the
+	vr10_320 device: the MEI attaches through the vrx320_ep driver
+	instead of the SoC internals).
+endef
+
 
 define Package/ltq-vdsl-vr9-mei-test
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Lantiq mei driver test tool
+  VARIANT:=vr9
   DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy)
 endef
 
 define Package/ltq-vdsl-vr9-mei-test/description
+	Userland tool to directly control the mei driver, this is only needed
+	for test and development purposes.
+endef
+
+define Package/ltq-vdsl-vr10-mei-test
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=Lantiq mei driver test tool (VRX320/VRX318 over PCIe)
+  VARIANT:=vr10
+  DEPENDS:=@(TARGET_ipq806x||TARGET_intel_mips||TARGET_lantiq)
+  CONFLICTS:=ltq-vdsl-vr9-mei-test
+endef
+
+define Package/ltq-vdsl-vr10-mei-test/description
 	Userland tool to directly control the mei driver, this is only needed
 	for test and development purposes.
 endef
@@ -64,9 +98,19 @@ MEI_DRV_CFLAGS = \
 	-DMEI_SUPPORT_DEBUG_STREAMS=1 \
 	-DMEI_SUPPORT_OPTIMIZED_FW_DL=1
 
+ifeq ($(BUILD_VARIANT),vr10)
+MEI_DRV_CFLAGS += \
+	-I$(STAGING_DIR)/usr/include/vrx320 \
+	-I$(STAGING_DIR)/usr/include \
+	-Wno-error
+MEI_DEVICE:=vr10_320
+else
+MEI_DEVICE:=vr9
+endif
+
 CONFIGURE_ARGS += \
 	--enable-kernelincl="$(LINUX_DIR)/include" \
-	--enable-device=vr9 \
+	--enable-device=$(MEI_DEVICE) \
 	--with-max-device=1 \
 	--with-lines-per-device=1 \
 	--enable-debug \
@@ -89,10 +133,17 @@ define Build/InstallDev
 endef
 
 $(eval $(call KernelPackage,ltq-vdsl-vr9-mei))
+$(eval $(call KernelPackage,ltq-vdsl-vr10-mei))
 
 define Package/ltq-vdsl-vr9-mei-test/install
 	$(INSTALL_DIR) $(1)/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/mei_cpe_drv_test $(1)/bin
 endef
 
+define Package/ltq-vdsl-vr10-mei-test/install
+	$(INSTALL_DIR) $(1)/bin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/mei_cpe_drv_test $(1)/bin
+endef
+
 $(eval $(call BuildPackage,ltq-vdsl-vr9-mei-test))
+$(eval $(call BuildPackage,ltq-vdsl-vr10-mei-test))

@@ -1,0 +1,21 @@
+From 684a6e1ef859620d25c71559a2554880130ea53a Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: use the generic kernel IRQ header
+
+The bare <irq.h> is the MIPS platform header, which <linux/irq.h>
+pulls in anyway through <asm/irq.h>. Including <linux/irq.h> instead
+works on every architecture, including the foreign host SoCs carrying
+a PCIe-attached modem; the driver uses nothing from the platform
+header directly.
+
+--- a/src/drv_mei_cpe_linux.h
++++ b/src/drv_mei_cpe_linux.h
+@@ -44,7 +44,7 @@
+       #include <linux/irq.h>
+    #endif
+ #else
+-   #include <irq.h>
++   #include <linux/irq.h>
+    #include <net/net_namespace.h>
+    #include <linux/platform_device.h>
+    #include <linux/of_irq.h>

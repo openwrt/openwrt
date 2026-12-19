@@ -1,0 +1,246 @@
+--- a/src/drv_mei_cpe_download_vrx.c
++++ b/src/drv_mei_cpe_download_vrx.c
+@@ -19,6 +19,10 @@
+ 
+ /* get at first the driver configuration */
+ #include "drv_mei_cpe_config.h"
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++#  include <linux/io.h>
++#  include <linux/unaligned.h>
++#endif
+ 
+ #include "ifx_types.h"
+ #include "drv_mei_cpe_os.h"
+@@ -876,7 +880,7 @@
+    if (MEI_DEVICE_CFG_IS_PLATFORM(e_MEI_DEV_PLATFORM_CONFIG_VR10) ||
+        MEI_DEVICE_CFG_IS_PLATFORM(e_MEI_DEV_PLATFORM_CONFIG_VR10_320))
+    {
+-      P0_IN = *MEI_GPIO_U32REG(GPIO_P0_IN);
++      P0_IN = MEI_WINREG_RD(MEI_GPIO_U32REG(GPIO_P0_IN));
+ 
+       PRN_DBG_USR_NL( MEI_DRV, MEI_DRV_PRN_LEVEL_LOW,
+          ("MEI_DRV: *MEI_GPIO_U32REG(0x%08X)=0x%08X" MEI_DRV_CRLF,
+@@ -1526,14 +1530,15 @@
+    IFX_uint32_t ppe_timeout = 0;
+ 
+    /* Check PDBRAM ownership */
+-   if (*MEI_PPE_U32REG(PPE_S_44K_OWN) & 0x1)
++   if (MEI_WINREG_RD(MEI_PPE_U32REG(PPE_S_44K_OWN)) & 0x1)
+    {
+       /* PDBRAM is busy by PPE */
+       PRN_ERR_USR_NL( MEI_DRV, MEI_DRV_PRN_LEVEL_LOW,
+          ("MEI_DRV: waiting PDBRAM access"MEI_DRV_CRLF));
+ 
+       /* Set FORCE_LINK_DOWN flag for PPE */
+-      *MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN) |= 0x1;
++      MEI_WINREG_WR(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN),
++                    MEI_WINREG_RD(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN)) | 0x1);
+       /* Try several attemps to access PDBRAM */
+       do
+       {
+@@ -1541,7 +1546,8 @@
+          if (ppe_timeout >= MEI_CFG_DEF_WAIT_FOR_PDBRAM_ACCESS_TOTAL)
+          {
+             /* Clear FORCE_LINK_DOWN flag for PPE */
+-            *MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN) &= ~0x1;
++            MEI_WINREG_WR(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN),
++                          MEI_WINREG_RD(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN)) & ~0x1);
+ 
+             PRN_ERR_USR_NL( MEI_DRV, MEI_DRV_PRN_LEVEL_ERR,
+                ("MEI_DRV: PDBRAM access timeout"MEI_DRV_CRLF));
+@@ -1551,7 +1557,7 @@
+          /* Sleep some time... */
+          MEI_DRVOS_Wait_ms(MEI_CFG_DEF_WAIT_FOR_PDBRAM_ACCESS_ATTEMPT);
+          ppe_timeout += MEI_CFG_DEF_WAIT_FOR_PDBRAM_ACCESS_ATTEMPT;
+-      } while (*MEI_PPE_U32REG(PPE_S_44K_OWN) & 0x1);
++      } while (MEI_WINREG_RD(MEI_PPE_U32REG(PPE_S_44K_OWN)) & 0x1);
+    }
+ 
+    /* PDBRAM is free, we could use it */
+@@ -1634,7 +1640,22 @@
+          ("================== BOOTLOADER ====================" MEI_DRV_CRLF));
+ 
+    do {
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++      {
++         /* The image chunk holds the firmware as host-order words
++            (see the SWAP32_BYTE_ORDER pass when the chunk is filled),
++            and PDBRAM is little-endian memory behind the PCIe outbound
++            window. Copy it as 32-bit values with writel; a byte copy
++            through the window would land byte-swapped. */
++         IFX_uint32_t n;
++
++         for (n = 0; n < copySize_byte; n += 4)
++            writel(*(IFX_uint32_t *)(pChunk + n),
++                   (volatile void __iomem *)(pvPDBRAM + n));
++      }
++#else
+       memcpy(pvPDBRAM, pChunk, copySize_byte);
++#endif
+ 
+       PRN_DBG_USR_NL( MEI_DRV, MEI_DRV_PRN_LEVEL_NORMAL,
+          ("Dest (PDBRAM, addr 0x%08X), Src (chunk[%02d], addr 0x%08X), copy %i (0x%x) bytes" MEI_DRV_CRLF,
+@@ -2285,7 +2306,8 @@
+        MEI_DEVICE_CFG_IS_PLATFORM(e_MEI_DEV_PLATFORM_CONFIG_VR10_320))
+    {
+       /* Clear FORCE_LINK_DOWN flag for PPE */
+-      *MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN) &= ~0x1;
++      MEI_WINREG_WR(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN),
++                    MEI_WINREG_RD(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN)) & ~0x1);
+    }
+ 
+ #if MEI_DBG_CECK_BOOTLOADER_START == 1
+--- a/src/drv_mei_cpe_mei_access_vrx.c
++++ b/src/drv_mei_cpe_mei_access_vrx.c
+@@ -150,6 +150,16 @@
+    /* set access functions for MEI register access */
+ #  define MEI_REG_WRAP_GET(pRegAddr)            MEI_RegAccessRd((MEI_MeiReg_t *)&(pRegAddr))
+ #  define MEI_REG_WRAP_SET(pRegAddr, val)       MEI_RegAccessWr((MEI_MeiReg_t *)&(pRegAddr), val)
++#elif (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++   /*
++    * The MEI register block of a PCIe endpoint (VRX318/VRX320) is
++    * little-endian MMIO behind the PCIe outbound window. Use the
++    * proper accessors so the access is correct on any host byte
++    * order, with the window left in its power-on configuration.
++    */
++#  include <linux/io.h>
++#  define MEI_REG_WRAP_GET(pRegAddr)            readl((const volatile void __iomem *)&(pRegAddr))
++#  define MEI_REG_WRAP_SET(pRegAddr, val)       writel((val), (volatile void __iomem *)&(pRegAddr))
+ #else
+    /* set access MACROS for MEI register access */
+ #  define MEI_REG_WRAP_GET(pRegAddr)            pRegAddr
+@@ -581,20 +591,23 @@
+       {
+          if (MEI_GET_ENTITY_FROM_DEVNUM(pMeiDrvCntrl->dslLineNum))
+          {
+-            *MEI_RCU_SLAVE_RST_REQ |= (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE);
++            MEI_WINREG_WR(MEI_RCU_SLAVE_RST_REQ, MEI_WINREG_RD(MEI_RCU_SLAVE_RST_REQ) |
++                    (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE));
+          }
+          else
+          {
+             /* Set RCU register. Reset DFE and AFE parts*/
+             /* Reset cleared after approx. 20 cycles (36 MHz clock) */
+-            *MEI_RCU_RST_REQ |= (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE);
++            MEI_WINREG_WR(MEI_RCU_RST_REQ, MEI_WINREG_RD(MEI_RCU_RST_REQ) |
++                    (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE));
+          }
+       }
+       else
+       {
+          /* Set RCU register. Reset DFE and AFE parts*/
+          /* Reset cleared after approx. 20 cycles (36 MHz clock) */
+-         *MEI_RCU_RST_REQ |= (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE);
++         MEI_WINREG_WR(MEI_RCU_RST_REQ, MEI_WINREG_RD(MEI_RCU_RST_REQ) |
++                    (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE));
+       }
+ 
+       /* Wait after RCU reset register */
+@@ -624,7 +637,8 @@
+ {
+    /* Set RCU register. Reset DFE and AFE parts*/
+    /* Reset cleared after approx. 20 cycles (36 MHz clock)*/
+-   *MEI_RCU_RST_REQ |= (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE);
++   MEI_WINREG_WR(MEI_RCU_RST_REQ, MEI_WINREG_RD(MEI_RCU_RST_REQ) |
++                    (MEI_RCU_RST_REQ_DFE | MEI_RCU_RST_REQ_AFE));
+ 
+    /* Wait after RCU reset register */
+    MEI_DRVOS_Wait_ms(10);
+--- a/src/drv_mei_cpe_mei_vrx.h
++++ b/src/drv_mei_cpe_mei_vrx.h
+@@ -58,6 +58,18 @@
+    ========================================================================= */
+ #define MEI_PCIE_PERIPHERIAL(mod_offset)  \
+ (MEI_DRV_PCIE_VIRT_MEMBASE_GET(&pMeiDev->meiDrvCntrl) | (mod_offset))
++
++/* Peripheral registers of the device reached through the PCIe outbound
++   window are little-endian MMIO and take readl/writel. On a device on
++   the host AHB they are native memory-mapped registers. */
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++#  include <linux/io.h>
++#  define MEI_WINREG_RD(pReg)        readl((const volatile void __iomem *)(pReg))
++#  define MEI_WINREG_WR(pReg, val)   writel((val), (volatile void __iomem *)(pReg))
++#else
++#  define MEI_WINREG_RD(pReg)        (*(pReg))
++#  define MEI_WINREG_WR(pReg, val)   (*(pReg) = (val))
++#endif
+ #define PPE_SB_OFFSET                    0x12000
+ #define PPE_SB_RAM_BLOCK_4_OFFSET        0x6000
+ #define PPE_FORCE_LINK_DOWN              0x7DC1
+--- a/src/drv_mei_cpe_device_vrx.c
++++ b/src/drv_mei_cpe_device_vrx.c
+@@ -223,8 +223,12 @@
+    }
+ 
+    /* Clear LIF bits (0, 3, 8) of P0_ALSEL0 and P0_ALSEL1 */
+-   *MEI_GPIO_U32REG(GPIO_P0_ALSEL0) &= ~((1 << 0) | (1 << 3) | (1 << 8));
+-   *MEI_GPIO_U32REG(GPIO_P0_ALSEL1) &= ~((1 << 0) | (1 << 3) | (1 << 8));
++   MEI_WINREG_WR(MEI_GPIO_U32REG(GPIO_P0_ALSEL0),
++                 MEI_WINREG_RD(MEI_GPIO_U32REG(GPIO_P0_ALSEL0)) &
++                 ~((1 << 0) | (1 << 3) | (1 << 8)));
++   MEI_WINREG_WR(MEI_GPIO_U32REG(GPIO_P0_ALSEL1),
++                 MEI_WINREG_RD(MEI_GPIO_U32REG(GPIO_P0_ALSEL1)) &
++                 ~((1 << 0) | (1 << 3) | (1 << 8)));
+ 
+    return IFX_SUCCESS;
+ #else
+--- a/src/drv_mei_cpe_linux.c
++++ b/src/drv_mei_cpe_linux.c
+@@ -2867,7 +2867,8 @@
+        MEI_DEVICE_CFG_IS_PLATFORM(e_MEI_DEV_PLATFORM_CONFIG_VR10_320))
+    {
+       /* Clear FORCE_LINK_DOWN flag for PPE */
+-      *MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN) &= ~0x1;
++      MEI_WINREG_WR(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN),
++                    MEI_WINREG_RD(MEI_PPE_U32REG(PPE_FORCE_LINK_DOWN)) & ~0x1);
+    }
+ 
+    /*
+--- a/src/drv_mei_cpe_mei_access.h
++++ b/src/drv_mei_cpe_mei_access.h
+@@ -37,6 +37,19 @@
+ #define MEI_PARAM_COUNT_32_TO_16(paramCount32bit)   ((paramCount32bit)*sizeof(IFX_uint16_t))
+ #define MEI_PARAM_COUNT_16_TO_8(paramCount16bit)    ((paramCount16bit)*sizeof(IFX_uint16_t))
+ 
++/* Register accessors for use outside the MEI access module. The MEI
++   register block of a PCIe endpoint (VR10_320) is little-endian MMIO
++   behind the PCIe outbound window and takes readl/writel; on an AHB
++   device it is a plain register struct. */
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++#  include <linux/io.h>
++#  define MEI_MEIREG_SET(ref, val)   writel((IFX_uint32_t)(val), (volatile void __iomem *)&(ref))
++#  define MEI_MEIREG_GET(ref)        readl((const volatile void __iomem *)&(ref))
++#else
++#  define MEI_MEIREG_SET(ref, val)   ((ref) = (IFX_vuint32_t)(val))
++#  define MEI_MEIREG_GET(ref)        (ref)
++#endif
++
+ /** MEI Register Access */
+ #define MEI_REG_ACCESS_OFFSET_SET(pMeiDrvCntrl, offset, val) \
+             MEI_REG_WRAP_SET((pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regRaw[offset], (val))
+@@ -165,19 +178,19 @@
+ 
+ /** BARx Register*/
+ #define MEI_REG_ACCESS_ME_XMEM_BAR_SET(pMeiDrvCntrl, barIdx,val) \
+-            (pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XMEM_BARx[ \
+-            barIdx % (MEI_TOTAL_BAR_REGISTER_COUNT)] = (IFX_vuint32_t)(val)
++            MEI_MEIREG_SET((pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XMEM_BARx[ \
++            barIdx % (MEI_TOTAL_BAR_REGISTER_COUNT)], (val))
+ 
+ #define MEI_REG_ACCESS_ME_XMEM_BAR_GET(pMeiDrvCntrl, barIdx) \
+-            (pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XMEM_BARx[ \
+-            barIdx % (MEI_TOTAL_BAR_REGISTER_COUNT)]
++            MEI_MEIREG_GET((pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XMEM_BARx[ \
++            barIdx % (MEI_TOTAL_BAR_REGISTER_COUNT)])
+ 
+ /** Shadow Register for XDATA base address*/
+ #define MEI_REG_ACCESS_ME_XDATA_BASE_SH_SET(pMeiDrvCntrl, val) \
+-            (pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XDATA_BASE_SH = (IFX_vuint32_t)(val)
++            MEI_MEIREG_SET((pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XDATA_BASE_SH, (val))
+ 
+ #define MEI_REG_ACCESS_ME_XDATA_BASE_SH_GET(pMeiDrvCntrl) \
+-            (pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XDATA_BASE_SH
++            MEI_MEIREG_GET((pMeiDrvCntrl)->pMeiIfCntrl->pVirtMeiRegIf->regStruct.ME_XDATA_BASE_SH)
+ 
+ /* ============================================================================
+    Target Control Macros (common)
