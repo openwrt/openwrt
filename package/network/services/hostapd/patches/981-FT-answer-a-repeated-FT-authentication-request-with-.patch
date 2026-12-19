@@ -1,7 +1,8 @@
+From e713b87c2dfb1c6901fd3cf26e7f75e9a346ce71 Mon Sep 17 00:00:00 2001
 From: Felix Fietkau <nbd@nbd.name>
 Date: Sun, 6 Dec 2026 17:05:24 +0100
-Subject: [PATCH] FT: answer a repeated FT authentication request with the
- same response
+Subject: [PATCH] FT: answer a repeated FT authentication request with the same
+ response
 
 An FTO that receives no response to its FT Authentication Request sends
 the request again (IEEE Std 802.11-2024, 13.5.2). mac80211 does so 100 ms
@@ -22,7 +23,20 @@ authentication until the next event of the state machine, and answer a
 request with the same elements with the same response, with no new
 ANonce, PTK or driver station.
 
+The over-the-air authentication handler applies MAC ACL attributes before
+the FT code checks for a cached response. On an identical retry, an
+ordinary local ACL acceptance supplies an empty VLAN and can clear the
+VLAN and session attributes installed from PMK-R1. Resending the cached
+response skips the FT processing that installed those attributes.
+
+Run the MAC ACL check as usual and preserve the FT state for authenticated
+stations when the local ACL accepts without a VLAN and both the request
+and reply are cached. Invalidate the cached reply on other matching
+requests so that FT processing runs after applying the ACL result.
+
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
+Assisted-by: Codex <codex@openai.com> (GPT-6.2 Sol)
+Signed-off-by: Geoffrey McRae <geoff@hostfission.com>
 ---
 --- a/src/ap/wpa_auth.c
 +++ b/src/ap/wpa_auth.c
@@ -72,10 +86,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +}
 +
 +
-+static bool wpa_ft_auth_repeated(struct wpa_state_machine *sm,
-+				 const u8 *ies, size_t ies_len)
++bool wpa_ft_auth_repeated(struct wpa_state_machine *sm,
++			  const u8 *ies, size_t ies_len)
 +{
-+	return sm->ft_auth_req_ies &&
++	return sm && sm->ft_auth_req_ies && sm->ft_auth_resp_ies &&
 +		wpabuf_len(sm->ft_auth_req_ies) == ies_len &&
 +		os_memcmp(wpabuf_head(sm->ft_auth_req_ies), ies, ies_len) == 0;
 +}
@@ -131,11 +145,13 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/wpa_auth.h
 +++ b/src/ap/wpa_auth.h
-@@ -602,6 +602,7 @@ void wpa_ft_process_auth(struct wpa_stat
+@@ -602,6 +602,9 @@ void wpa_ft_process_auth(struct wpa_stat
  				    u16 auth_transaction, u16 resp,
  				    const u8 *ies, size_t ies_len),
  			 void *ctx);
 +void wpa_ft_auth_resp_clear(struct wpa_state_machine *sm);
++bool wpa_ft_auth_repeated(struct wpa_state_machine *sm, const u8 *ies,
++			  size_t ies_len);
  int wpa_ft_validate_reassoc(struct wpa_state_machine *sm, const u8 *ies,
  			    size_t ies_len);
  int wpa_ft_action_rx(struct wpa_state_machine *sm, const u8 *data, size_t len);
@@ -150,3 +166,51 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211R_AP */
  
  	int pending_1_of_4_timeout;
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5952,6 +5952,7 @@ static void handle_auth(struct hostapd_d
+ 	u16 seq_ctrl;
+ 	struct radius_sta rad_info;
+ 	const u8 *dst, *sa;
++	bool preserve_ft_radius_state = false;
+ #ifdef CONFIG_IEEE80211BE
+ 	const u8 *mld_addr;
+ #endif /* CONFIG_IEEE80211BE */
+@@ -6378,11 +6379,32 @@ static void handle_auth(struct hostapd_d
+ 		  frame_no_sta ? mgmt->sa : sa, ETH_ALEN);
+ 	sta->no_sta = frame_no_sta;
+ 
+-	res = ieee802_11_set_radius_info(hapd, sta, res, &rad_info);
+-	if (res) {
+-		wpa_printf(MSG_DEBUG, "ieee802_11_set_radius_info() failed");
+-		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+-		goto fail;
++#ifdef CONFIG_IEEE80211R_AP
++	if (auth_alg == WLAN_AUTH_FT &&
++	    wpa_ft_auth_repeated(sta->wpa_sm, mgmt->u.auth.variable,
++				 len - IEEE80211_HDRLEN -
++				 sizeof(mgmt->u.auth))) {
++		/*
++		 * An empty local MAC ACL result would clear the station
++		 * attributes installed by FT before the cached response
++		 * is sent. Reprocess FT if ACL policy provides attributes.
++		 */
++		preserve_ft_radius_state = (sta->flags & WLAN_STA_AUTH) &&
++			res == HOSTAPD_ACL_ACCEPT &&
++			!rad_info.vlan_id.notempty &&
++			hapd->conf->macaddr_acl != USE_EXTERNAL_RADIUS_AUTH;
++		if (!preserve_ft_radius_state)
++			wpa_ft_auth_resp_clear(sta->wpa_sm);
++	}
++#endif /* CONFIG_IEEE80211R_AP */
++	if (!preserve_ft_radius_state) {
++		res = ieee802_11_set_radius_info(hapd, sta, res, &rad_info);
++		if (res) {
++			wpa_printf(MSG_DEBUG,
++				   "ieee802_11_set_radius_info() failed");
++			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto fail;
++		}
+ 	}
+ 
+ 	res = hostapd_ucode_sta_auth(hapd, sta);
