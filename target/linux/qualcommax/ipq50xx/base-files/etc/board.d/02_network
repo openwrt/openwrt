@@ -55,6 +55,9 @@ ipq50xx_setup_interfaces()
 	ubnt,unifi-6-pro)
 		ucidef_set_interface_lan "lan" "dhcp"
 		;;
+	tplink,festa-f65-wall-v1)
+		ucidef_set_interface_lan "wan lan1 lan2 lan3" "dhcp"
+		;;
 	zte,t5400)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "eth0"
 		;;
@@ -91,6 +94,7 @@ ipq50xx_setup_macs()
 		ucidef_set_network_device_mac "eth0" "$label_mac"
 		;;
 	tplink,eap650-outdoor-v1|\
+	tplink,festa-f65-wall-v1|\
 	tplink,re700x)
 		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
 		[ -n "$label_mac" ] || return
