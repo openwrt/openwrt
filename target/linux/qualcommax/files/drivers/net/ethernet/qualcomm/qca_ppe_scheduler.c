@@ -3388,6 +3388,22 @@ static int ppe_red_scope(struct ppe_port_shaper *sh,
 	return band;
 }
 
+/* A red over all of the port's queues takes the bands' as well. It is offloaded
+ * before the ets or prio it replaces is destroyed, and with it that one's band
+ * reds, which find their slot by handle: they are forgotten here, their queues
+ * left to the new red, so that their destroy clears nothing it programmed.
+ */
+static void ppe_red_bands_forget(struct ppe_port_shaper *sh, int scope)
+{
+	int i;
+
+	if (scope != PPE_QOS_BANDS)
+		return;
+
+	for (i = 0; i < PPE_QOS_BANDS; i++)
+		sh->red[i].handle = 0;
+}
+
 static void ppe_red_queues_set(struct qca_ppe_priv *priv,
 			       const struct port_l0_params *p,
 			       const struct ppe_red *red, u16 max, u16 gap,
@@ -3469,6 +3485,7 @@ static int qca_ppe_setup_tc_red(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
@@ -3629,6 +3646,7 @@ static int qca_ppe_setup_tc_gred(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
