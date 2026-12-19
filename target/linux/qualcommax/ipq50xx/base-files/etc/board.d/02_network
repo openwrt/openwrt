@@ -16,6 +16,7 @@ ipq50xx_setup_interfaces()
 	zyxel,scr50axe)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
 		;;
+	airtel,aap321nk|
 	glinet,gl-b3000)
 		ucidef_set_interfaces_lan_wan "lan1 lan2" "wan"
 		;;
@@ -69,6 +70,15 @@ ipq50xx_setup_macs()
 	local wan_mac=""
 
 	case $board in
+	airtel,aap321nk)
+		label_mac=$(grep -a -o -m1 -E "macaddr .[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" "$(find_mtd_part cfg)" 2>/dev/null | grep -o -E "[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$" | tr "A-F" "a-f")
+		[ -n "$label_mac" ] && {
+			lan_mac=$(macaddr_add "$label_mac" 1)
+			[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+			wan_mac=$(macaddr_add "$label_mac" 2)
+			[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+		}
+		;;
 	avm,fritzbox-4050)
 		wan_mac=$(cat /proc/device-tree/chosen/macdsl)
 		lan_mac=$(cat /proc/device-tree/chosen/maca)
