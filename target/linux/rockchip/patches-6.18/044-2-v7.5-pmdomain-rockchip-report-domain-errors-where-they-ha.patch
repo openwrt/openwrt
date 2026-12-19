@@ -17,7 +17,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
 
 --- a/drivers/pmdomain/rockchip/pm-domains.c
 +++ b/drivers/pmdomain/rockchip/pm-domains.c
-@@ -820,17 +820,19 @@ static int rockchip_pm_add_one_domain(st
+@@ -849,17 +849,19 @@ static int rockchip_pm_add_one_domain(st
  	for (i = 0; i < pd->num_clks; i++) {
  		pd->clks[i].clk = of_clk_get(node, i);
  		if (IS_ERR(pd->clks[i].clk)) {
@@ -42,7 +42,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  
  	pd->num_qos = of_count_phandle_with_args(node, "pm_qos",
  						 NULL);
-@@ -858,13 +860,18 @@ static int rockchip_pm_add_one_domain(st
+@@ -887,13 +889,18 @@ static int rockchip_pm_add_one_domain(st
  		for (j = 0; j < pd->num_qos; j++) {
  			qos_node = of_parse_phandle(node, "pm_qos", j);
  			if (!qos_node) {
@@ -63,7 +63,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  				goto err_unprepare_clocks;
  			}
  		}
-@@ -1018,13 +1025,8 @@ static int rockchip_pm_add_subdomain(str
+@@ -1047,13 +1054,8 @@ static int rockchip_pm_add_subdomain(str
  
  		error = rockchip_pm_add_one_domain(pmu, np,
  						   to_rockchip_pd(parent_domain));
@@ -78,7 +78,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  
  		error = of_property_read_u32(np, "reg", &idx);
  		if (error) {
-@@ -1116,20 +1118,12 @@ static int rockchip_pm_domain_probe(stru
+@@ -1145,20 +1147,12 @@ static int rockchip_pm_domain_probe(stru
  
  	for_each_available_child_of_node_scoped(np, node) {
  		error = rockchip_pm_add_one_domain(pmu, node, NULL);

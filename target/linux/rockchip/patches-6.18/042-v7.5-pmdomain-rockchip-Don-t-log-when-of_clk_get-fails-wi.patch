@@ -21,7 +21,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
 
 --- a/drivers/pmdomain/rockchip/pm-domains.c
 +++ b/drivers/pmdomain/rockchip/pm-domains.c
-@@ -819,9 +819,9 @@ static int rockchip_pm_add_one_domain(st
+@@ -850,9 +850,9 @@ static int rockchip_pm_add_one_domain(st
  		pd->clks[i].clk = of_clk_get(node, i);
  		if (IS_ERR(pd->clks[i].clk)) {
  			error = PTR_ERR(pd->clks[i].clk);
@@ -34,9 +34,9 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  			goto err_put_clocks;
  		}
  	}
-@@ -974,8 +974,10 @@ static int rockchip_pm_add_subdomain(str
- 
- 		error = rockchip_pm_add_one_domain(pmu, np);
+@@ -1048,8 +1048,10 @@ static int rockchip_pm_add_subdomain(str
+ 		error = rockchip_pm_add_one_domain(pmu, np,
+ 						   to_rockchip_pd(parent_domain));
  		if (error) {
 -			dev_err(pmu->dev, "failed to handle node %pOFn: %d\n",
 -				np, error);
@@ -47,9 +47,9 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  			return error;
  		}
  
-@@ -1070,15 +1072,17 @@ static int rockchip_pm_domain_probe(stru
+@@ -1144,15 +1146,17 @@ static int rockchip_pm_domain_probe(stru
  	for_each_available_child_of_node_scoped(np, node) {
- 		error = rockchip_pm_add_one_domain(pmu, node);
+ 		error = rockchip_pm_add_one_domain(pmu, node, NULL);
  		if (error) {
 -			dev_err(dev, "failed to handle node %pOFn: %d\n",
 -				node, error);
@@ -68,4 +68,4 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
 +					node, error);
  			goto err_out;
  		}
- 	}
+ 
