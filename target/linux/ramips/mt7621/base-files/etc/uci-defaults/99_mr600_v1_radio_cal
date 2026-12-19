@@ -1,0 +1,30 @@
+#!/bin/sh
+#
+# TP-Link Archer MR600 v1 (EU): both radios read their EEPROM from the "radio"
+# partition at 0xff0000. No stock partition covers that region, so a unit can
+# reach OpenWrt with it blank (0xff). mt76 then falls back to in-driver
+# defaults: both bands still come up, uncalibrated, and nothing in the log
+# distinguishes that from a calibrated unit.
+#
+# Say so once, at first boot. This writes nothing and carries no calibration
+# data: the values are per unit - the stock rootfs holds them as
+# /etc/MT76*_EEPROM.bin - so an image must not supply them.
+
+. /lib/functions.sh
+
+[ "$(board_name)" = "tplink,mr600-v1-eu" ] || exit 0
+
+mtd=$(awk -F: '/"radio"/ { print $1 }' /proc/mtd)
+[ -n "$mtd" ] || exit 0
+
+# The first two bytes of each EEPROM identify the chip: 03 76 is the MT7603E at
+# 0x0000, 62 76 the MT7612E at 0x8000.
+read_id() {
+	dd if="/dev/$mtd" bs=1 skip="$1" count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+
+for id in "$(read_id 0)" "$(read_id 32768)"; do
+	[ "$id" = "ffff" ] || continue
+	logger -t mr600 "radio calibration is blank; both bands will run on driver defaults rather than this unit's calibration"
+	break
+done
