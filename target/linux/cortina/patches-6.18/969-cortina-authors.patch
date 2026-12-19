@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:51 +0300
+Subject: [PATCH] cortina: record the authorship of local loadable drivers
+
+Use the names and addresses from the original contributions.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/rtc/rtc-cs75xx.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/rtc/rtc-cs75xx.c
++++ b/drivers/rtc/rtc-cs75xx.c
+@@ -165,6 +165,7 @@ static struct platform_driver g2_rtc_dri
+ };
+ module_platform_driver(g2_rtc_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina CS75xx RTC driver");
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("platform:cs75xx-rtc");

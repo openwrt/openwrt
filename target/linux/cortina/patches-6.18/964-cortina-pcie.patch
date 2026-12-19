@@ -1,0 +1,1361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:43 +0300
+Subject: [PATCH] PCI: cortina: keep each active link across host rebind
+
+Bind PHY lifetime to the host, handle INTx through a dedicated IRQ
+and restore MSI after a root port reset. Describe GPIO92 once per
+consumer and let the reset controller arbitrate the shared line.
+Avoid creating a late proxy link for an already bound parent.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../cortina/cs7542-securifi-almondplus.dts    |   8 +-
+ drivers/base/core.c                           |  11 +
+ drivers/pci/controller/dwc/Kconfig            |   9 +-
+ drivers/pci/controller/dwc/pcie-cs7542.c      | 728 +++++++++++++-----
+ drivers/phy/phy-cs7542-pcie.c                 |  63 +-
+ 5 files changed, 625 insertions(+), 194 deletions(-)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -254,7 +254,7 @@
+ };
+ 
+ &pcie0_port {
+-	/* GPIO92 resets both Wi-Fi endpoints; only this port owns it. */
++	/* GPIO92 is shared by the PCIe endpoints. */
+ 	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
+ 
+ 	wifi@0,0 {
+@@ -270,6 +270,8 @@
+ };
+ 
+ &pcie1_port {
++	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
++
+ 	wifi@0,0 {
+ 		compatible = "pci168c,0033";
+ 		reg = <0 0 0 0 0>;
+@@ -282,6 +284,10 @@
+ 	status = "okay";
+ };
+ 
++&pcie2_port {
++	reset-gpios = <&gpio2 28 GPIO_ACTIVE_LOW>;
++};
++
+ &mdio0 {
+ 	status = "okay";
+ 
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -2209,6 +2209,17 @@ static int fw_devlink_create_devlink(str
+ 		pr_info("%pfwf: Fixed dependency cycle(s) with %pfwf\n",
+ 			link->consumer, sup_handle);
+ 	}
++
++	/*
++	 * A proxy link only delays sync_state() until the consumer's
++	 * parent has probed. Re-registering a supplier after that point
++	 * cannot create such a link. Keep the fwnode link for the child.
++	 */
++	if (con->fwnode != link->consumer &&
++	    con->links.status == DL_DEV_DRIVER_BOUND) {
++		device_links_write_unlock();
++		return -EINVAL;
++	}
+ 	device_links_write_unlock();
+ 
+ 	if (con->fwnode == link->consumer)
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -95,12 +95,15 @@ config PCIE_BT1
+ 
+ config PCIE_CS7542
+ 	tristate "Cortina Systems CS7542 PCIe controller"
+-	depends on OF && HAS_IOMEM && PCI_MSI && COMMON_CLK
++	depends on ARM || COMPILE_TEST
++	depends on OF && HAS_IOMEM && PCI_MSI && COMMON_CLK && RESET_CONTROLLER
+ 	select PCIE_DW_HOST
+-	select GENERIC_PHY
++	select PHY_CS7542_PCIE
++	select RESET_GPIO if GPIOLIB
+ 	help
+ 	  Enable the DesignWare PCIe host controllers on Cortina CS7542.
+-	  The global clock/reset provider and a generic PHY are required.
++	  Each port uses one lane of the CS7542 SerDes and the global
++	  clock and reset controllers.
+ 	  The application interrupt handles both legacy INTx and MSI.
+ 	  The module is called pcie-cs7542.
+ 
+--- a/drivers/pci/controller/dwc/pcie-cs7542.c
++++ b/drivers/pci/controller/dwc/pcie-cs7542.c
+@@ -2,10 +2,9 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+-#include <linux/gpio/consumer.h>
++#include <linux/device.h>
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
+-#include <linux/irqchip/chained_irq.h>
+ #include <linux/irqdomain.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -13,10 +12,13 @@
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_pci.h>
++#include <linux/of_platform.h>
+ #include <linux/pci.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/reset.h>
++#include <linux/slab.h>
+ #include <linux/resource.h>
+ 
+ #include "../../pci.h"
+@@ -61,20 +63,33 @@
+ #define DWC_PRIVATE_REG_BASE	0x700
+ 
+ struct cortina_pcie_port {
+-	struct gpio_desc	*perst;
++	struct reset_control	*perst;
++	bool			perst_deasserted;
+ };
+ 
+-struct cortina_pcie {
+-	struct dw_pcie		pci;
+-	void __iomem		*app;
++struct cortina_pcie_link {
++	struct device		*dev;
+ 	struct clk		*clk;
+ 	struct phy		*phy;
+ 	struct reset_control	*reset;
+ 	struct cortina_pcie_port	port;
+-	int			irq;
+ 	u8			msi_cap;
++	bool			lost;
++};
++
++struct cortina_pcie {
++	struct dw_pcie		pci;
++	void __iomem		*app;
++	struct cortina_pcie_link *link;
++	/* Only used by probe unwind and removal, never by a port reset. */
++	bool			park_link;
++	bool			removing;
++	bool			in_reset;
++	bool			monitor_link;
++	int			irq;
+ 	bool			msi_ready;
+ 	bool			link_lost;
++	bool			physical_link_lost;
+ 	bool			resetting;
+ 	bool			dbi_blocked;
+ 	u32			intx_enabled;
+@@ -88,7 +103,57 @@ struct cortina_pcie {
+ 
+ #define to_cortina_pcie(x)	container_of((x), struct cortina_pcie, pci)
+ 
+-static int cortina_pcie_port_init(struct cortina_pcie *cp)
++/*
++ * Both Wi-Fi ports on Almond+ share PERST# with the USB host.
++ * Keep one slot per Wi-Fi port. Parked links hold no mappings,
++ * IRQs, or PCI objects from their previous host binding.
++ */
++static DEFINE_MUTEX(parked_link_lock);
++static struct cortina_pcie_link *parked_links[2];
++static bool stopping;
++
++static int cortina_pcie_link_serdes(struct device *dev)
++{
++	struct platform_device *serdes;
++	struct device_node *np;
++	int ret = -EPROBE_DEFER;
++
++	/*
++	 * phy_get() holds the PHY device, but the platform driver owns its
++	 * private data and reference clock. Order host removal before the
++	 * supplier's unbind notification, including on a retained link.
++	 */
++	np = of_parse_phandle(dev->of_node, "phys", 0);
++	if (!np)
++		return -EINVAL;
++	serdes = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!serdes)
++		return -EPROBE_DEFER;
++
++	/*
++	 * Keep the supplier bound while adding the managed link. Unbind
++	 * drops the device lock while it waits for consumers, so also
++	 * check the supplier state. Probe already holds the host lock.
++	 */
++	if (device_trylock(&serdes->dev)) {
++		if (serdes->dev.links.status == DL_DEV_DRIVER_BOUND &&
++		    device_link_add(dev, &serdes->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
++			ret = 0;
++		device_unlock(&serdes->dev);
++	}
++
++	put_device(&serdes->dev);
++	return ret;
++}
++
++static bool cortina_pcie_keep_link(struct cortina_pcie *cp)
++{
++	return cp->index < ARRAY_SIZE(parked_links) &&
++	       of_machine_is_compatible("securifi,almondplus");
++}
++
++static int cortina_pcie_port_init(struct cortina_pcie *cp, bool retained)
+ {
+ 	u32 value;
+ 	int ret;
+@@ -101,33 +166,72 @@ static int cortina_pcie_port_init(struct
+ 	if (ret)
+ 		return ret;
+ 	writel(0, cp->app + APP_INT_ENABLE);
+-	writel(readl(cp->app + APP_INT_STATUS), cp->app + APP_INT_STATUS);
++	value = readl(cp->app + APP_INT_STATUS);
++	if (retained)
++		value &= ~INT_LINK_DOWN;
++	writel(value, cp->app + APP_INT_STATUS);
+ 	return 0;
+ }
+ 
+-/* APP remains accessible after link loss, unlike the DBI port debug bank. */
++/* Check the latch last so a recovered link cannot hide a prior loss. */
++static bool cortina_pcie_link_active(struct cortina_pcie *cp)
++{
++	lockdep_assert_held(&cp->lock);
++
++	if (!(readl(cp->app + APP_PM_STATUS) & APP_LINK_ACTIVE))
++		return false;
++
++	return !cp->monitor_link ||
++		!(readl(cp->app + APP_INT_STATUS) & INT_LINK_DOWN);
++}
++
+ static bool cortina_pcie_link_up(struct dw_pcie *pci)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+ 
+-	return !READ_ONCE(cp->link_lost) && !READ_ONCE(cp->resetting) &&
+-	       !!(readl(cp->app + APP_PM_STATUS) & APP_LINK_ACTIVE);
++	guard(raw_spinlock_irqsave)(&cp->lock);
++	return !cp->link_lost && !cp->resetting && cortina_pcie_link_active(cp);
+ }
+ 
+ static enum dw_pcie_ltssm cortina_pcie_get_ltssm(struct dw_pcie *pci)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+ 
++	guard(raw_spinlock_irqsave)(&cp->lock);
++	/* A lost, previously trained link is not an empty slot. */
++	if (cp->resetting || cp->link_lost ||
++	    (cp->monitor_link && !cortina_pcie_link_active(cp)))
++		return DW_PCIE_LTSSM_UNKNOWN;
++
+ 	return FIELD_GET(APP_LTSSM_STATE, readl(cp->app + APP_PM_STATUS));
+ }
+ 
+-static int cortina_pcie_start_link(struct dw_pcie *pci)
++static void cortina_pcie_assert_perst(struct cortina_pcie *cp)
++{
++	int ret;
++
++	if (!cp->link->port.perst_deasserted)
++		return;
++
++	ret = reset_control_assert(cp->link->port.perst);
++	if (ret)
++		dev_warn(cp->pci.dev, "failed to assert PERST#: %d\n", ret);
++	else
++		cp->link->port.perst_deasserted = false;
++}
++
++static int cortina_pcie_train_link(struct cortina_pcie *cp)
+ {
+-	struct cortina_pcie *cp = to_cortina_pcie(pci);
+ 	u32 value;
++	int ret;
+ 
+-	/* DesignWare calls this after programming the Root Port. */
+-	gpiod_set_value_cansleep(cp->port.perst, 0);
++	if (cp->link->port.perst && !cp->link->port.perst_deasserted) {
++		ret = reset_control_deassert(cp->link->port.perst);
++		if (ret)
++			return ret;
++
++		cp->link->port.perst_deasserted = true;
++	}
+ 	msleep(PCIE_RESET_CONFIG_WAIT_MS);
+ 
+ 	value = readl(cp->app + APP_CORE_CONFIG);
+@@ -136,38 +240,64 @@ static int cortina_pcie_start_link(struc
+ 	return 0;
+ }
+ 
+-static void cortina_pcie_stop_link(struct dw_pcie *pci)
++static int cortina_pcie_start_link(struct dw_pcie *pci)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+-	unsigned long flags;
++
++	/* Never retrain a retained link after a physical disconnect. */
++	if (cp->monitor_link)
++		return -ENOLINK;
++
++	return cortina_pcie_train_link(cp);
++}
++
++static void cortina_pcie_disable_ltssm(struct cortina_pcie *cp)
++{
+ 	u32 value;
+ 
+-	raw_spin_lock_irqsave(&cp->lock, flags);
++	guard(raw_spinlock_irqsave)(&cp->lock);
++	if (cp->in_reset)
++		return;
++
+ 	value = readl(cp->app + APP_INT_ENABLE) & ~INT_LINK_DOWN;
+ 	writel(value, cp->app + APP_INT_ENABLE);
+ 	value = readl(cp->app + APP_CORE_CONFIG);
+ 	writel(value & ~CORE_CFG_LTSSM_EN, cp->app + APP_CORE_CONFIG);
+-	raw_spin_unlock_irqrestore(&cp->lock, flags);
+ }
+ 
+-static void cortina_pcie_irq_handler(struct irq_desc *desc)
++static void cortina_pcie_stop_link(struct dw_pcie *pci)
+ {
+-	struct cortina_pcie *cp = irq_desc_get_handler_data(desc);
+-	struct irq_chip *chip = irq_desc_get_chip(desc);
++	struct cortina_pcie *cp = to_cortina_pcie(pci);
++
++	if (!cp->park_link)
++		cortina_pcie_disable_ltssm(cp);
++}
++
++static irqreturn_t cortina_pcie_irq_handler(int irq, void *data)
++{
++	struct cortina_pcie *cp = data;
+ 	u32 status, clear;
+ 	int i;
+ 
+-	chained_irq_enter(chip, desc);
+-
+ 	raw_spin_lock(&cp->lock);
++	if (cp->in_reset) {
++		raw_spin_unlock(&cp->lock);
++		return IRQ_NONE;
++	}
+ 	status = readl(cp->app + APP_INT_STATUS);
+ 	status &= readl(cp->app + APP_INT_ENABLE);
+-	clear = status & ~INT_LINK_UP;
++	if (!status) {
++		raw_spin_unlock(&cp->lock);
++		return IRQ_NONE;
++	}
++	/* Leave INTx latched until the child can handle the assertion. */
++	clear = status & ~(INT_LINK_UP | INT_INTX_ASSERT_MASK);
+ 	if (status & INT_LINK_DOWN)
+ 		clear |= INT_LINK_UP;
+ 	writel(clear, cp->app + APP_INT_STATUS);
+ 	if (status & INT_LINK_DOWN) {
+ 		/* Stop configuration access until the controller is reprobed. */
++		cp->physical_link_lost = true;
+ 		WRITE_ONCE(cp->link_lost, true);
+ 		writel(0, cp->app + APP_INT_ENABLE);
+ 	}
+@@ -175,7 +305,7 @@ static void cortina_pcie_irq_handler(str
+ 
+ 	if (status & INT_LINK_DOWN) {
+ 		dev_warn_ratelimited(cp->pci.dev, "link lost; controller reprobe required\n");
+-		goto out;
++		return IRQ_HANDLED;
+ 	}
+ 
+ 	if (status & INT_ERR_MASK)
+@@ -185,11 +315,10 @@ static void cortina_pcie_irq_handler(str
+ 	for (i = 0; i < PCI_NUM_INTX; i++)
+ 		if (status & INT_INTX_ASSERT(i))
+ 			generic_handle_domain_irq(cp->intx_domain, i);
+-	if ((status & INT_MSI) && cp->msi_ready)
++	if ((status & INT_MSI) && READ_ONCE(cp->msi_ready))
+ 		dw_handle_msi_irq(&cp->pci.pp);
+ 
+-out:
+-	chained_irq_exit(chip, desc);
++	return IRQ_HANDLED;
+ }
+ 
+ static void cortina_intx_mask(struct irq_data *d)
+@@ -206,6 +335,25 @@ static void cortina_intx_mask(struct irq
+ 	raw_spin_unlock_irqrestore(&cp->lock, flags);
+ }
+ 
++static void cortina_intx_ack(struct irq_data *d)
++{
++	struct cortina_pcie *cp = irq_data_get_irq_chip_data(d);
++	unsigned long flags;
++
++	/*
++	 * handle_level_irq() masks and acknowledges even a lazily disabled
++	 * line. Keep the assertion pending in hardware in that case, since
++	 * the IRQ core does not replay level interrupts on enable.
++	 */
++	if (irqd_irq_disabled(d))
++		return;
++
++	raw_spin_lock_irqsave(&cp->lock, flags);
++	if (!cp->resetting && !cp->link_lost)
++		writel(INT_INTX_ASSERT(d->hwirq), cp->app + APP_INT_STATUS);
++	raw_spin_unlock_irqrestore(&cp->lock, flags);
++}
++
+ static void cortina_intx_unmask(struct irq_data *d)
+ {
+ 	struct cortina_pcie *cp = irq_data_get_irq_chip_data(d);
+@@ -223,6 +371,7 @@ static void cortina_intx_unmask(struct i
+ 
+ static struct irq_chip cortina_intx_chip = {
+ 	.name		= "cortina-INTx",
++	.irq_ack	= cortina_intx_ack,
+ 	.irq_mask	= cortina_intx_mask,
+ 	.irq_unmask	= cortina_intx_unmask,
+ };
+@@ -230,6 +379,7 @@ static struct irq_chip cortina_intx_chip
+ static int cortina_pcie_intx_map(struct irq_domain *domain, unsigned int irq,
+ 				 irq_hw_number_t hwirq)
+ {
++	irq_set_status_flags(irq, IRQ_LEVEL);
+ 	irq_set_chip_and_handler(irq, &cortina_intx_chip, handle_level_irq);
+ 	irq_set_chip_data(irq, domain->host_data);
+ 	return 0;
+@@ -240,22 +390,54 @@ static const struct irq_domain_ops corti
+ 	.xlate = pci_irqd_intx_xlate,
+ };
+ 
++static int cortina_pcie_irq_domain_init(struct irq_domain *domain)
++{
++	struct cortina_pcie *cp = domain->host_data;
++	int ret;
++
++	cp->intx_domain = domain;
++	/* The parent dispatches child interrupts in hard IRQ context. */
++	ret = request_irq(cp->irq, cortina_pcie_irq_handler, IRQF_NO_THREAD,
++			  dev_name(cp->pci.dev), cp);
++	if (ret)
++		cp->intx_domain = NULL;
++
++	return ret;
++}
++
++static void cortina_pcie_irq_domain_exit(struct irq_domain *domain)
++{
++	struct cortina_pcie *cp = domain->host_data;
++	unsigned int i;
++
++	free_irq(cp->irq, cp);
++	for (i = 0; i < PCI_NUM_INTX; i++)
++		irq_dispose_mapping(irq_find_mapping(domain, i));
++}
++
+ static int cortina_pcie_init_irq_domain(struct cortina_pcie *cp)
+ {
+ 	struct device *dev = cp->pci.dev;
++	struct irq_domain_info info = {
++		.size		= PCI_NUM_INTX,
++		.hwirq_max	= PCI_NUM_INTX,
++		.ops		= &cortina_intx_domain_ops,
++		.host_data	= cp,
++		.init		= cortina_pcie_irq_domain_init,
++		.exit		= cortina_pcie_irq_domain_exit,
++	};
++	struct irq_domain *domain;
+ 	struct device_node *intc;
+-	struct fwnode_handle *fwnode;
+ 
+ 	intc = of_get_child_by_name(dev->of_node, "interrupt-controller");
+ 	if (!intc)
+ 		return dev_err_probe(dev, -ENODEV, "no interrupt-controller child\n");
+ 
+-	fwnode = of_fwnode_handle(intc);
+-	cp->intx_domain = irq_domain_create_linear(fwnode, PCI_NUM_INTX,
+-						   &cortina_intx_domain_ops, cp);
++	info.fwnode = of_fwnode_handle(intc);
++	domain = irq_domain_instantiate(&info);
+ 	of_node_put(intc);
+-	if (!cp->intx_domain)
+-		return dev_err_probe(dev, -ENOMEM, "cannot create INTx domain\n");
++	if (IS_ERR(domain))
++		return dev_err_probe(dev, PTR_ERR(domain), "cannot initialize INTx domain\n");
+ 	return 0;
+ }
+ 
+@@ -268,7 +450,7 @@ static int cortina_pcie_rd_own_conf(stru
+ 	int ret;
+ 
+ 	PCI_SET_ERROR_RESPONSE(val);
+-	if (PCI_SLOT(devfn))
++	if (devfn != PCI_DEVFN(0, 0))
+ 		return PCIBIOS_DEVICE_NOT_FOUND;
+ 	if (where < 0 || (size != 1 && size != 2 && size != 4) ||
+ 	    (where & (size - 1)))
+@@ -294,7 +476,7 @@ static int cortina_pcie_wr_own_conf(stru
+ 	unsigned long flags;
+ 	int ret;
+ 
+-	if (PCI_SLOT(devfn))
++	if (devfn != PCI_DEVFN(0, 0))
+ 		return PCIBIOS_DEVICE_NOT_FOUND;
+ 	if (where < 0 || (size != 1 && size != 2 && size != 4) ||
+ 	    (where & (size - 1)))
+@@ -350,7 +532,7 @@ static void cortina_pcie_program_msi(str
+ static void cortina_pcie_enable_msi_receiver(struct cortina_pcie *cp)
+ {
+ 	struct dw_pcie *pci = &cp->pci;
+-	u16 reg = cp->msi_cap + PCI_MSI_FLAGS;
++	u16 reg = cp->link->msi_cap + PCI_MSI_FLAGS;
+ 	u16 flags;
+ 
+ 	/*
+@@ -376,13 +558,14 @@ static int cortina_pcie_reset_root_port(
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+ 	struct pci_ops *saved_ops;
++	bool in_reset = false;
+ 	unsigned long flags;
+ 	u32 mask, status;
+ 	u16 control;
+ 	int ret;
+ 
+ 	mutex_lock(&cp->reset_lock);
+-	if (READ_ONCE(cp->link_lost)) {
++	if (cp->removing || READ_ONCE(cp->link_lost)) {
+ 		ret = -ENOLINK;
+ 		goto unlock_reset;
+ 	}
+@@ -404,15 +587,16 @@ static int cortina_pcie_reset_root_port(
+ 	readl(cp->app + APP_INT_ENABLE);
+ 	raw_spin_unlock_irqrestore(&cp->lock, flags);
+ 
+-	synchronize_irq(cp->irq);
++	disable_irq(cp->irq);
+ 	/* Drain in-flight PCI config access before resetting the DBI aperture. */
+ 	saved_ops = pci_bus_set_ops(root->bus, &cortina_reset_pci_ops);
+-	raw_spin_lock_irqsave(&cp->lock, flags);
+-	cp->dbi_blocked = true;
+-	raw_spin_unlock_irqrestore(&cp->lock, flags);
+-	if (!(readl(cp->app + APP_PM_STATUS) & APP_LINK_ACTIVE)) {
+-		ret = -ENOLINK;
+-		goto finish;
++	scoped_guard(raw_spinlock_irqsave, &cp->lock) {
++		cp->dbi_blocked = true;
++		if (!cortina_pcie_link_active(cp)) {
++			cp->physical_link_lost = true;
++			ret = -ENOLINK;
++			goto finish;
++		}
+ 	}
+ 	control = readw(pci->dbi_base + PCI_BRIDGE_CONTROL);
+ 	writew(control | PCI_BRIDGE_CTL_BUS_RESET,
+@@ -422,18 +606,20 @@ static int cortina_pcie_reset_root_port(
+ 	writew(control & ~PCI_BRIDGE_CTL_BUS_RESET,
+ 	       pci->dbi_base + PCI_BRIDGE_CONTROL);
+ 
+-	cortina_pcie_stop_link(pci);
+-	ret = reset_control_assert(cp->reset);
++	cortina_pcie_disable_ltssm(cp);
++	ret = reset_control_assert(cp->link->reset);
+ 	if (ret)
+ 		goto finish;
++	in_reset = true;
+ 	usleep_range(10000, 12000);
+-	ret = reset_control_deassert(cp->reset);
++	ret = reset_control_deassert(cp->link->reset);
+ 	if (ret)
+ 		goto finish;
+ 	usleep_range(10000, 12000);
++	in_reset = false;
+ 
+-	cortina_pcie_stop_link(pci);
+-	ret = cortina_pcie_port_init(cp);
++	cortina_pcie_disable_ltssm(cp);
++	ret = cortina_pcie_port_init(cp, false);
+ 	if (ret)
+ 		goto finish;
+ 	/* Internal DBI is ready. External config stays blocked until link-up. */
+@@ -449,7 +635,9 @@ static int cortina_pcie_reset_root_port(
+ 		cortina_pcie_enable_msi_receiver(cp);
+ 	}
+ 
+-	ret = cortina_pcie_start_link(pci);
++	/* Discard only the events caused by the intentional reset. */
++	writel(INT_LINK_DOWN | INT_LINK_UP, cp->app + APP_INT_STATUS);
++	ret = cortina_pcie_train_link(cp);
+ 	if (ret)
+ 		goto finish;
+ 	ret = readl_poll_timeout(cp->app + APP_PM_STATUS, status,
+@@ -458,19 +646,24 @@ static int cortina_pcie_reset_root_port(
+ finish:
+ 	pci_bus_set_ops(root->bus, saved_ops);
+ 	raw_spin_lock_irqsave(&cp->lock, flags);
++	cp->in_reset = in_reset;
+ 	if (!ret) {
+-		writel(INT_LINK_DOWN | INT_LINK_UP, cp->app + APP_INT_STATUS);
+-		if (cp->link_lost ||
+-		    !(readl(cp->app + APP_PM_STATUS) & APP_LINK_ACTIVE))
++		cp->monitor_link = true;
++		if (cp->link_lost || !cortina_pcie_link_active(cp)) {
++			cp->physical_link_lost = true;
+ 			ret = -ENOLINK;
++		}
+ 	}
+-	if (ret)
++	if (ret) {
++		cp->link->lost = true;
+ 		WRITE_ONCE(cp->link_lost, true);
++	}
+ 	cp->dbi_blocked = false;
+ 	WRITE_ONCE(cp->resetting, false);
+ 	if (!ret)
+ 		writel(mask | cp->intx_enabled, cp->app + APP_INT_ENABLE);
+ 	raw_spin_unlock_irqrestore(&cp->lock, flags);
++	enable_irq(cp->irq);
+ 
+ unlock_reset:
+ 	mutex_unlock(&cp->reset_lock);
+@@ -492,19 +685,26 @@ static int cortina_pcie_host_init(struct
+ static void cortina_pcie_host_post_init(struct dw_pcie_rp *pp)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(to_dw_pcie_from_pp(pp));
+-	unsigned long flags;
+ 	u32 mask;
+ 
+ 	guard(mutex)(&cp->reset_lock);
+-
+-	/* Ignore Link Down events latched during initial link training. */
+-	raw_spin_lock_irqsave(&cp->lock, flags);
+-	writel(INT_LINK_DOWN, cp->app + APP_INT_STATUS);
+-	if (!cp->link_lost && (readl(cp->app + APP_PM_STATUS) & APP_LINK_ACTIVE)) {
+-		mask = readl(cp->app + APP_INT_ENABLE) | INT_LINK_DOWN;
+-		writel(mask, cp->app + APP_INT_ENABLE);
++	guard(raw_spinlock_irqsave)(&cp->lock);
++	if (cp->link_lost)
++		return;
++
++	/* Only the first training sequence can leave a stale down event. */
++	if (!cp->monitor_link)
++		writel(INT_LINK_DOWN, cp->app + APP_INT_STATUS);
++	cp->monitor_link = true;
++	if (!cortina_pcie_link_active(cp)) {
++		cp->physical_link_lost = true;
++		WRITE_ONCE(cp->link_lost, true);
++		writel(0, cp->app + APP_INT_ENABLE);
++		return;
+ 	}
+-	raw_spin_unlock_irqrestore(&cp->lock, flags);
++
++	mask = readl(cp->app + APP_INT_ENABLE) | INT_LINK_DOWN;
++	writel(mask, cp->app + APP_INT_ENABLE);
+ }
+ 
+ static int cortina_pcie_msi_init(struct dw_pcie_rp *pp)
+@@ -512,6 +712,8 @@ static int cortina_pcie_msi_init(struct
+ 	struct cortina_pcie *cp = to_cortina_pcie(to_dw_pcie_from_pp(pp));
+ 	struct resource_entry *win;
+ 	u64 msi_addr = APP_MSI_BUS_BASE + cp->index * APP_PORT_STRIDE;
++	bool setup_receiver = !cp->link->msi_cap;
++	unsigned long flags;
+ 	u32 mask;
+ 	int ret;
+ 
+@@ -527,11 +729,13 @@ static int cortina_pcie_msi_init(struct
+ 					     "MSI token overlaps a PCI memory window\n");
+ 	}
+ 
+-	cp->msi_cap = dw_pcie_find_capability(&cp->pci, PCI_CAP_ID_MSI);
+-	if (!cp->msi_cap)
++	/* The capability is hidden once per physical link, before enumeration. */
++	if (setup_receiver)
++		cp->link->msi_cap = dw_pcie_find_capability(&cp->pci, PCI_CAP_ID_MSI);
++	if (!cp->link->msi_cap)
+ 		return dev_err_probe(cp->pci.dev, -ENODEV, "missing MSI receiver gate\n");
+ 
+-	/* The application IRQ multiplexes MSI and INTx; chain it once. */
++	/* The application IRQ handles MSI and INTx together. */
+ 	pp->msi_irq[0] = -ENODEV;
+ 	ret = dw_pcie_msi_host_init(pp);
+ 	if (ret)
+@@ -540,36 +744,28 @@ static int cortina_pcie_msi_init(struct
+ 	pp->msi_data = msi_addr;
+ 	/* This custom hook owns setup and teardown of the shared receiver. */
+ 	cortina_pcie_program_msi(pp);
+-	cortina_pcie_enable_msi_receiver(cp);
+-	cp->msi_ready = true;
++	if (setup_receiver)
++		cortina_pcie_enable_msi_receiver(cp);
++	raw_spin_lock_irqsave(&cp->lock, flags);
++	WRITE_ONCE(cp->msi_ready, true);
+ 	mask = readl(cp->app + APP_INT_ENABLE) | INT_MSI;
+ 	writel(mask, cp->app + APP_INT_ENABLE);
++	raw_spin_unlock_irqrestore(&cp->lock, flags);
+ 	return 0;
+ }
+ 
+ static void cortina_pcie_quiesce(struct cortina_pcie *cp)
+ {
+-	unsigned long flags;
+-
+ 	/* Serialize with config/DBI MMIO and prevent interrupt re-enables. */
+-	raw_spin_lock_irqsave(&cp->lock, flags);
++	guard(raw_spinlock_irqsave)(&cp->lock);
+ 	WRITE_ONCE(cp->link_lost, true);
++	if (cp->in_reset)
++		return;
++
++	if (cp->park_link)
++		cp->link->lost |= cp->physical_link_lost || !cortina_pcie_link_active(cp);
+ 	writel(0, cp->app + APP_INT_ENABLE);
+ 	readl(cp->app + APP_INT_ENABLE);
+-	raw_spin_unlock_irqrestore(&cp->lock, flags);
+-	/* The custom chained handler can still be dispatching MSI or INTx. */
+-	synchronize_irq(cp->irq);
+-}
+-
+-static void cortina_pcie_remove_irq_domain(struct cortina_pcie *cp)
+-{
+-	unsigned int i;
+-
+-	irq_set_chained_handler_and_data(cp->irq, NULL, NULL);
+-	synchronize_irq(cp->irq);
+-	for (i = 0; i < PCI_NUM_INTX; i++)
+-		irq_dispose_mapping(irq_find_mapping(cp->intx_domain, i));
+-	irq_domain_remove(cp->intx_domain);
+ }
+ 
+ static void cortina_pcie_host_deinit(struct dw_pcie_rp *pp)
+@@ -578,8 +774,9 @@ static void cortina_pcie_host_deinit(str
+ 
+ 	/* Endpoints have stopped; drain the shared IRQ before freeing domains. */
+ 	cortina_pcie_quiesce(cp);
++	synchronize_irq(cp->irq);
+ 	if (cp->msi_ready) {
+-		cp->msi_ready = false;
++		WRITE_ONCE(cp->msi_ready, false);
+ 		dw_pcie_free_msi(pp);
+ 		pp->irq_domain = NULL;
+ 	}
+@@ -641,18 +838,95 @@ static const struct dw_pcie_ops cortina_
+ 
+ static void cortina_pcie_power_off(struct cortina_pcie *cp)
+ {
+-	gpiod_set_value_cansleep(cp->port.perst, 1);
+-	reset_control_assert(cp->reset);
+-	phy_power_off(cp->phy);
+-	phy_exit(cp->phy);
+-	clk_disable_unprepare(cp->clk);
++	cortina_pcie_assert_perst(cp);
++	reset_control_assert(cp->link->reset);
++	phy_power_off(cp->link->phy);
++	phy_exit(cp->link->phy);
++	clk_disable_unprepare(cp->link->clk);
++}
++
++static void cortina_pcie_free_link(struct cortina_pcie_link *link)
++{
++	reset_control_put(link->port.perst);
++	if (!IS_ERR_OR_NULL(link->phy))
++		phy_put(link->dev, link->phy);
++	if (!IS_ERR_OR_NULL(link->reset))
++		reset_control_put(link->reset);
++	if (!IS_ERR_OR_NULL(link->clk))
++		clk_put(link->clk);
++	put_device(link->dev);
++	kfree(link);
++}
++
++static void cortina_pcie_drop_link(struct cortina_pcie_link *link)
++{
++	if (link->port.perst_deasserted)
++		reset_control_assert(link->port.perst);
++	reset_control_assert(link->reset);
++	phy_power_off(link->phy);
++	phy_exit(link->phy);
++	clk_disable_unprepare(link->clk);
++	cortina_pcie_free_link(link);
++}
++
++static void cortina_pcie_release_link(struct cortina_pcie *cp)
++{
++	if (!cp->park_link) {
++		cortina_pcie_free_link(cp->link);
++		return;
++	}
++
++	scoped_guard(mutex, &parked_link_lock) {
++		if (!stopping) {
++			parked_links[cp->index] = cp->link;
++			return;
++		}
++	}
++
++	cortina_pcie_drop_link(cp->link);
++}
++
++static struct cortina_pcie_link *
++cortina_pcie_take_parked_link(unsigned int index, struct device *dev)
++{
++	struct cortina_pcie_link *link;
++
++	guard(mutex)(&parked_link_lock);
++	link = parked_links[index];
++	if (!link || link->dev != dev)
++		return NULL;
++
++	parked_links[index] = NULL;
++	return link;
++}
++
++static void cortina_pcie_drop_parked_links(struct device *dev)
++{
++	struct cortina_pcie_link *link;
++	unsigned int i;
++
++	/*
++	 * Serialize the entire release with supplier unbind. A concurrent
++	 * reboot must finish using the PHY before its provider goes away.
++	 */
++	guard(mutex)(&parked_link_lock);
++	if (!dev)
++		stopping = true;
++
++	for (i = 0; i < ARRAY_SIZE(parked_links); i++) {
++		link = parked_links[i];
++		if (!link || (dev && link->dev != dev && link->phy->dev.parent != dev))
++			continue;
++
++		parked_links[i] = NULL;
++		cortina_pcie_drop_link(link);
++	}
+ }
+ 
+ static int cortina_pcie_parse_port(struct cortina_pcie *cp)
+ {
+ 	struct device *dev = cp->pci.dev;
+-	struct gpio_desc *perst;
+-	struct fwnode_handle *fwnode;
++	struct reset_control *perst;
+ 	bool found = false;
+ 
+ 	/* CS7542 has one Root Port per controller; keep PERST# per port. */
+@@ -667,17 +941,11 @@ static int cortina_pcie_parse_port(struc
+ 		if (!of_find_property(node, "reset-gpios", NULL))
+ 			continue;
+ 
+-		fwnode = of_fwnode_handle(node);
+-		perst = devm_fwnode_gpiod_get(dev, fwnode, "reset",
+-					      GPIOD_OUT_HIGH, "PERST#");
+-		if (IS_ERR(perst)) {
+-			if (PTR_ERR(perst) != -ENOENT)
+-				return dev_err_probe(dev,
+-						     PTR_ERR(perst),
+-						     "PERST# GPIO\n");
+-			perst = NULL;
+-		}
+-		cp->port.perst = perst;
++		perst = of_reset_control_get_shared(node, NULL);
++		if (IS_ERR(perst))
++			return dev_err_probe(dev, PTR_ERR(perst), "PERST# reset\n");
++
++		cp->link->port.perst = perst;
+ 	}
+ 
+ 	if (!found)
+@@ -686,130 +954,184 @@ static int cortina_pcie_parse_port(struc
+ 	return 0;
+ }
+ 
+-static int cortina_pcie_probe(struct platform_device *pdev)
++static int cortina_pcie_register_host(struct cortina_pcie *cp)
+ {
+-	struct device *dev = &pdev->dev;
+-	struct cortina_pcie *cp;
+-	struct dw_pcie *pci;
+-	struct resource *res;
++	struct dw_pcie *pci = &cp->pci;
++	struct device *dev = pci->dev;
+ 	int ret;
+ 
+-	cp = devm_kzalloc(dev, sizeof(*cp), GFP_KERNEL);
+-	if (!cp)
+-		return -ENOMEM;
+-
+-	pci = &cp->pci;
+-	pci->dev = dev;
+-	pci->ops = &cortina_dw_pcie_ops;
+-	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dbi");
+-	if (!res)
+-		return -EINVAL;
+-
+-	cp->dbi_phys = res->start;
+-	cp->app = devm_platform_ioremap_resource_byname(pdev, "app");
+-	if (IS_ERR(cp->app))
+-		return PTR_ERR(cp->app);
+-
+-	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "app");
+-	if (res->start < APP_PHYS_BASE ||
+-	    (res->start - APP_PHYS_BASE) % APP_PORT_STRIDE ||
+-	    (res->start - APP_PHYS_BASE) / APP_PORT_STRIDE >= 3)
+-		return -EINVAL;
++	if (cp->park_link) {
++		if (cp->link->lost || !cortina_pcie_link_up(pci)) {
++			cp->link->lost = true;
++			return dev_err_probe(dev, -ENOLINK, "retained link is down\n");
++		}
++		goto setup_host;
++	}
+ 
+-	cp->index = (res->start - APP_PHYS_BASE) / APP_PORT_STRIDE;
+-	mutex_init(&cp->reset_lock);
+-	raw_spin_lock_init(&cp->lock);
+-	cp->clk = devm_clk_get(dev, NULL);
+-	if (IS_ERR(cp->clk))
+-		return dev_err_probe(dev, PTR_ERR(cp->clk), "controller clock\n");
+-
+-	cp->reset = devm_reset_control_get_exclusive(dev, NULL);
+-	if (IS_ERR(cp->reset))
+-		return dev_err_probe(dev, PTR_ERR(cp->reset), "controller reset\n");
+-
+-	cp->phy = devm_phy_get(dev, NULL);
+-	if (IS_ERR(cp->phy))
+-		return dev_err_probe(dev, PTR_ERR(cp->phy), "SerDes\n");
++	cp->link->clk = clk_get(dev, NULL);
++	if (IS_ERR(cp->link->clk))
++		return dev_err_probe(dev, PTR_ERR(cp->link->clk), "controller clock\n");
++
++	cp->link->reset = reset_control_get_exclusive(dev, NULL);
++	if (IS_ERR(cp->link->reset))
++		return dev_err_probe(dev, PTR_ERR(cp->link->reset), "controller reset\n");
++
++	cp->link->phy = phy_get(dev, NULL);
++	if (IS_ERR(cp->link->phy))
++		return dev_err_probe(dev, PTR_ERR(cp->link->phy), "SerDes\n");
+ 
+ 	ret = cortina_pcie_parse_port(cp);
+ 	if (ret)
+ 		return ret;
+ 
+-	cp->irq = platform_get_irq(pdev, 0);
+-	if (cp->irq < 0)
+-		return cp->irq;
+-
+ 	/* Hold the endpoint and core in reset while stabilizing the PHY. */
+-	ret = reset_control_assert(cp->reset);
++	ret = reset_control_assert(cp->link->reset);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = clk_prepare_enable(cp->clk);
++	ret = clk_prepare_enable(cp->link->clk);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = phy_init(cp->phy);
++	ret = phy_init(cp->link->phy);
+ 	if (ret)
+ 		goto disable_clk;
+ 
+-	ret = phy_set_mode(cp->phy, PHY_MODE_PCIE);
++	ret = phy_set_mode(cp->link->phy, PHY_MODE_PCIE);
+ 	if (ret)
+ 		goto exit_phy;
+ 
+-	ret = phy_power_on(cp->phy);
++	ret = phy_power_on(cp->link->phy);
+ 	if (ret)
+ 		goto exit_phy;
+ 
+ 	/* The controller has remained asserted throughout PHY setup. */
+ 	usleep_range(10000, 12000);
+-	ret = reset_control_deassert(cp->reset);
++	ret = reset_control_deassert(cp->link->reset);
+ 	if (ret)
+ 		goto power_off;
+ 	usleep_range(10000, 12000);
+ 
+ 	writel(0, cp->app + APP_INT_ENABLE);
+-	cortina_pcie_stop_link(pci);
++	cortina_pcie_disable_ltssm(cp);
+ 	writel(readl(cp->app + APP_INT_STATUS), cp->app + APP_INT_STATUS);
+-	ret = cortina_pcie_port_init(cp);
++
++setup_host:
++	ret = cortina_pcie_port_init(cp, cp->monitor_link);
+ 	if (ret)
+-		goto power_off;
++		goto setup_failed;
+ 
+ 	ret = cortina_pcie_init_irq_domain(cp);
+ 	if (ret)
+-		goto power_off;
++		goto setup_failed;
+ 
+-	irq_set_chained_handler_and_data(cp->irq, cortina_pcie_irq_handler, cp);
+ 	writel(INT_ERR_MASK, cp->app + APP_INT_ENABLE);
+ 	pci->pp.ops = &cortina_pcie_host_ops;
+ 	ret = dw_pcie_host_init(&pci->pp);
+ 	if (ret)
+ 		goto remove_irq_domain;
+ 
+-	platform_set_drvdata(pdev, cp);
++	if (cp->park_link)
++		dev_info(dev, "registered host on retained link\n");
+ 	return 0;
+ 
+ remove_irq_domain:
+ 	cortina_pcie_quiesce(cp);
+-	cortina_pcie_remove_irq_domain(cp);
++	irq_domain_remove(cp->intx_domain);
++setup_failed:
++	if (cp->park_link)
++		return dev_err_probe(dev, ret, "retained host initialization\n");
+ power_off:
+-	gpiod_set_value_cansleep(cp->port.perst, 1);
+-	reset_control_assert(cp->reset);
+-	phy_power_off(cp->phy);
++	cortina_pcie_assert_perst(cp);
++	reset_control_assert(cp->link->reset);
++	phy_power_off(cp->link->phy);
+ exit_phy:
+-	phy_exit(cp->phy);
++	phy_exit(cp->link->phy);
+ disable_clk:
+-	reset_control_assert(cp->reset);
+-	clk_disable_unprepare(cp->clk);
++	reset_control_assert(cp->link->reset);
++	clk_disable_unprepare(cp->link->clk);
+ 	return dev_err_probe(dev, ret, "host initialization\n");
+ }
+ 
++static int cortina_pcie_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct cortina_pcie *cp;
++	struct dw_pcie *pci;
++	struct resource *res;
++	int ret;
++
++	cp = devm_kzalloc(dev, sizeof(*cp), GFP_KERNEL);
++	if (!cp)
++		return -ENOMEM;
++
++	pci = &cp->pci;
++	pci->dev = dev;
++	pci->ops = &cortina_dw_pcie_ops;
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dbi");
++	if (!res)
++		return -EINVAL;
++
++	cp->dbi_phys = res->start;
++	cp->app = devm_platform_ioremap_resource_byname(pdev, "app");
++	if (IS_ERR(cp->app))
++		return PTR_ERR(cp->app);
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "app");
++	if (res->start < APP_PHYS_BASE ||
++	    (res->start - APP_PHYS_BASE) % APP_PORT_STRIDE ||
++	    (res->start - APP_PHYS_BASE) / APP_PORT_STRIDE >= 3)
++		return -EINVAL;
++
++	cp->index = (res->start - APP_PHYS_BASE) / APP_PORT_STRIDE;
++	mutex_init(&cp->reset_lock);
++	raw_spin_lock_init(&cp->lock);
++	cp->irq = platform_get_irq(pdev, 0);
++	if (cp->irq < 0)
++		return cp->irq;
++
++	ret = cortina_pcie_link_serdes(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "SerDes supplier unavailable\n");
++
++	if (cortina_pcie_keep_link(cp))
++		cp->link = cortina_pcie_take_parked_link(cp->index, dev);
++
++	if (cp->link) {
++		cp->park_link = true;
++		cp->monitor_link = true;
++	} else {
++		cp->link = kzalloc(sizeof(*cp->link), GFP_KERNEL);
++		if (!cp->link)
++			return -ENOMEM;
++		cp->link->dev = get_device(dev);
++	}
++
++	ret = cortina_pcie_register_host(cp);
++	if (ret) {
++		/* Return the link while the SerDes dependency is still active. */
++		cortina_pcie_release_link(cp);
++		return ret;
++	}
++
++	platform_set_drvdata(pdev, cp);
++	return 0;
++}
++
+ static void cortina_pcie_remove(struct platform_device *pdev)
+ {
+ 	struct cortina_pcie *cp = platform_get_drvdata(pdev);
+ 
++	/* Let an active reset finish, then reject new ones during removal. */
++	scoped_guard(mutex, &cp->reset_lock) {
++		cp->removing = true;
++		cp->park_link = cortina_pcie_keep_link(cp);
++	}
+ 	dw_pcie_host_deinit(&cp->pci.pp);
+-	cortina_pcie_remove_irq_domain(cp);
+-	cortina_pcie_power_off(cp);
++	irq_domain_remove(cp->intx_domain);
++	if (!cp->park_link)
++		cortina_pcie_power_off(cp);
++	cortina_pcie_release_link(cp);
+ }
+ 
+ static void cortina_pcie_shutdown(struct platform_device *pdev)
+@@ -818,9 +1140,12 @@ static void cortina_pcie_shutdown(struct
+ 
+ 	guard(mutex)(&cp->reset_lock);
+ 	cortina_pcie_quiesce(cp);
+-	cortina_pcie_stop_link(&cp->pci);
+-	gpiod_set_value_cansleep(cp->port.perst, 1);
+-	reset_control_assert(cp->reset);
++	/* Drain child configuration cycles after blocking new ones. */
++	pci_bus_set_ops(cp->pci.pp.bridge->bus, &cortina_reset_pci_ops);
++	disable_irq(cp->irq);
++	cortina_pcie_disable_ltssm(cp);
++	cortina_pcie_assert_perst(cp);
++	reset_control_assert(cp->link->reset);
+ }
+ 
+ static const struct of_device_id cortina_pcie_of_match[] = {
+@@ -838,7 +1163,62 @@ static struct platform_driver cortina_pc
+ 		.of_match_table = cortina_pcie_of_match,
+ 	},
+ };
+-module_platform_driver(cortina_pcie_driver);
+ 
++static int cortina_pcie_bus_notify(struct notifier_block *nb,
++				   unsigned long action, void *data)
++{
++	if (action == BUS_NOTIFY_UNBIND_DRIVER || action == BUS_NOTIFY_REMOVED_DEVICE)
++		cortina_pcie_drop_parked_links(data);
++	return NOTIFY_DONE;
++}
++
++static int cortina_pcie_reboot_notify(struct notifier_block *nb,
++				      unsigned long action, void *data)
++{
++	cortina_pcie_drop_parked_links(NULL);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block cortina_pcie_bus_nb = {
++	.notifier_call = cortina_pcie_bus_notify,
++};
++
++static struct notifier_block cortina_pcie_reboot_nb = {
++	.notifier_call = cortina_pcie_reboot_notify,
++};
++
++static int __init cortina_pcie_init(void)
++{
++	int ret;
++
++	ret = bus_register_notifier(&platform_bus_type, &cortina_pcie_bus_nb);
++	if (ret)
++		return ret;
++	ret = register_reboot_notifier(&cortina_pcie_reboot_nb);
++	if (ret)
++		goto unregister_bus;
++	ret = platform_driver_register(&cortina_pcie_driver);
++	if (ret)
++		goto unregister_reboot;
++	return 0;
++
++unregister_reboot:
++	unregister_reboot_notifier(&cortina_pcie_reboot_nb);
++unregister_bus:
++	bus_unregister_notifier(&platform_bus_type, &cortina_pcie_bus_nb);
++	return ret;
++}
++module_init(cortina_pcie_init);
++
++static void __exit cortina_pcie_exit(void)
++{
++	platform_driver_unregister(&cortina_pcie_driver);
++	unregister_reboot_notifier(&cortina_pcie_reboot_nb);
++	cortina_pcie_drop_parked_links(NULL);
++	bus_unregister_notifier(&platform_bus_type, &cortina_pcie_bus_nb);
++}
++module_exit(cortina_pcie_exit);
++
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina Systems CS7542 PCIe host controller");
+ MODULE_LICENSE("GPL");
+--- a/drivers/phy/phy-cs7542-pcie.c
++++ b/drivers/phy/phy-cs7542-pcie.c
+@@ -22,6 +22,7 @@
+ #define PHY_POR_N(p)	BIT(19 + (p) * 4)
+ #define PHY_CMU_OK	BIT(18)
+ #define PHY_STATUS_STRIDE 0x80
++#define SNOW_REG_SIZE	0x148
+ #define SNOW_COM_REG0	0x00
+ #define SNOW_REG0_CFG	0x00090006
+ #define SNOW_REG0_AHB_RESETN BIT(0)
+@@ -71,6 +72,19 @@ static const struct snow_reg snow_phy_24
+ 	{ 320, 0x0000000a }, { 324, 0x00f80000 },
+ };
+ 
++/* Complete the syscon write before a delay or access to the lane. */
++static int cs7542_phy_update(struct cs7542_serdes *sd, u32 mask, u32 value)
++{
++	unsigned int control;
++	int ret;
++
++	ret = regmap_update_bits(sd->global, GLOBAL_PHY_CONTROL, mask, value);
++	if (ret)
++		return ret;
++
++	return regmap_read(sd->global, GLOBAL_PHY_CONTROL, &control);
++}
++
+ static int cs7542_phy_power_off(struct phy *phy)
+ {
+ 	struct cs7542_lane *lane = phy_get_drvdata(phy);
+@@ -78,11 +92,16 @@ static int cs7542_phy_power_off(struct p
+ 	u32 mask = PHY_PD(p) | PHY_CMU_RESETN(p) | PHY_LN0_RESETN(p) | PHY_POR_N(p);
+ 	int ret;
+ 
+-	ret = regmap_update_bits(lane->serdes->global, GLOBAL_PHY_CONTROL, mask, PHY_PD(p));
++	ret = cs7542_phy_update(lane->serdes, mask, PHY_PD(p));
+ 	if (ret)
+-		return ret;
++		dev_warn(lane->serdes->dev, "lane %u power-down failed: %d\n", p, ret);
++
++	/*
++	 * Always release the clock and the PHY core's power reference.
++	 * The next power-on starts by putting the lane into reset.
++	 */
+ 	clk_disable_unprepare(lane->serdes->ref);
+-	return ret;
++	return 0;
+ }
+ 
+ static int cs7542_phy_power_on(struct phy *phy)
+@@ -98,13 +117,11 @@ static int cs7542_phy_power_on(struct ph
+ 		return ret;
+ 	mask = PHY_PD(p) | PHY_CMU_RESETN(p) | PHY_LN0_RESETN(p) | PHY_POR_N(p) |
+ 	       PHY_REFCLK_MASK(p);
+-	ret = regmap_update_bits(sd->global, GLOBAL_PHY_CONTROL, mask,
+-				 PHY_PD(p) | PHY_REFCLK_24MHZ(p));
++	ret = cs7542_phy_update(sd, mask, PHY_PD(p) | PHY_REFCLK_24MHZ(p));
+ 	if (ret)
+ 		goto power_off;
+ 	msleep(100);
+-	ret = regmap_update_bits(sd->global, GLOBAL_PHY_CONTROL, PHY_PD(p) | PHY_POR_N(p),
+-				 PHY_POR_N(p));
++	ret = cs7542_phy_update(sd, PHY_PD(p) | PHY_POR_N(p), PHY_POR_N(p));
+ 	if (ret)
+ 		goto power_off;
+ 	usleep_range(10, 20);
+@@ -114,8 +131,8 @@ static int cs7542_phy_power_on(struct ph
+ 		writel(snow_phy_24mhz[i].val, lane->base + snow_phy_24mhz[i].off);
+ 	}
+ 	writel(SNOW_REG0_CFG | SNOW_REG0_AHB_RESETN, lane->base + SNOW_COM_REG0);
+-	ret = regmap_update_bits(sd->global, GLOBAL_PHY_CONTROL, PHY_CMU_RESETN(p),
+-				 PHY_CMU_RESETN(p));
++	readl(lane->base + SNOW_COM_REG0);
++	ret = cs7542_phy_update(sd, PHY_CMU_RESETN(p), PHY_CMU_RESETN(p));
+ 	if (ret)
+ 		goto power_off;
+ 	ret = readl_poll_timeout(sd->status + p * PHY_STATUS_STRIDE, value,
+@@ -126,17 +143,15 @@ static int cs7542_phy_power_on(struct ph
+ 	}
+ 	writel(SNOW_LANE_REG0_CFG | SNOW_LANE_REG0_MASTER_RESETN,
+ 	       lane->base + SNOW_COM_LANE_REG0);
+-	ret = regmap_update_bits(sd->global, GLOBAL_PHY_CONTROL, PHY_LN0_RESETN(p),
+-				 PHY_LN0_RESETN(p));
++	readl(lane->base + SNOW_COM_LANE_REG0);
++	ret = cs7542_phy_update(sd, PHY_LN0_RESETN(p), PHY_LN0_RESETN(p));
+ 	if (ret)
+ 		goto power_off;
+ 	msleep(100);
+ 	return 0;
+ 
+ power_off:
+-	/* Failed power_on has no generic PHY power reference to retain. */
+-	if (cs7542_phy_power_off(phy))
+-		clk_disable_unprepare(sd->ref);
++	cs7542_phy_power_off(phy);
+ 	return ret;
+ }
+ 
+@@ -161,6 +176,17 @@ static struct phy *cs7542_phy_xlate(stru
+ 	return sd->lanes[args->args[0]].phy;
+ }
+ 
++static void __iomem *cs7542_phy_map(struct platform_device *pdev, unsigned int index,
++				    resource_size_t size)
++{
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, index);
++
++	if (!res || !IS_ALIGNED(res->start, sizeof(u32)) || resource_size(res) < size)
++		return IOMEM_ERR_PTR(-EINVAL);
++
++	return devm_ioremap_resource(&pdev->dev, res);
++}
++
+ static int cs7542_phy_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -179,6 +205,9 @@ static int cs7542_phy_probe(struct platf
+ 	sd->ref = devm_clk_get(dev, NULL);
+ 	if (IS_ERR(sd->ref))
+ 		return dev_err_probe(dev, PTR_ERR(sd->ref), "reference clock\n");
++	ret = devm_clk_rate_exclusive_get(dev, sd->ref);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot pin reference clock\n");
+ 	if (clk_get_rate(sd->ref) != 24000000)
+ 		return dev_err_probe(dev, -EINVAL, "only 24 MHz reference supported\n");
+ 	ret = regmap_read(sd->global, GLOBAL_JTAG_ID, &id);
+@@ -196,7 +225,8 @@ static int cs7542_phy_probe(struct platf
+ 	default:
+ 		return dev_err_probe(dev, -ENODEV, "unsupported silicon revision %#x\n", id);
+ 	}
+-	sd->status = devm_platform_ioremap_resource(pdev, CS7542_PORTS);
++	sd->status = cs7542_phy_map(pdev, CS7542_PORTS,
++				    (CS7542_PORTS - 1) * PHY_STATUS_STRIDE + sizeof(u32));
+ 	if (IS_ERR(sd->status))
+ 		return PTR_ERR(sd->status);
+ 	for (i = 0; i < CS7542_PORTS; i++) {
+@@ -204,7 +234,7 @@ static int cs7542_phy_probe(struct platf
+ 
+ 		lane->id = i;
+ 		lane->serdes = sd;
+-		lane->base = devm_platform_ioremap_resource(pdev, i);
++		lane->base = cs7542_phy_map(pdev, i, SNOW_REG_SIZE);
+ 		if (IS_ERR(lane->base))
+ 			return PTR_ERR(lane->base);
+ 		lane->phy = devm_phy_create(dev, NULL, &cs7542_phy_ops);
+@@ -232,5 +262,6 @@ static struct platform_driver cs7542_phy
+ };
+ module_platform_driver(cs7542_phy_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina Systems CS7542 PCIe SerDes");
+ MODULE_LICENSE("GPL");

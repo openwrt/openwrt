@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:49 +0300
+Subject: [PATCH] mtd: cortina: drain transfers and pin callbacks in the core
+
+Take the module reference before entering the controller and put it
+after the last callback. Cover transfers outside the controller lock
+and invalidate the page cache when detaching. Retain the 6.18 flash
+layout and the board policy for the active boot medium.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/mtdcore.c              | 21 +++++++--------
+ drivers/mtd/nand/raw/cs752x_nand.c | 41 +++++++++++++++++-------------
+ 2 files changed, 34 insertions(+), 28 deletions(-)
+
+--- a/drivers/mtd/mtdcore.c
++++ b/drivers/mtd/mtdcore.c
+@@ -1327,18 +1327,18 @@ EXPORT_SYMBOL_GPL(get_mtd_device);
+ int __get_mtd_device(struct mtd_info *mtd)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
++	struct module *owner = master->owner;
+ 	int err;
+ 
++	if (!try_module_get(owner))
++		return -ENODEV;
++
+ 	if (master->_get_device) {
+ 		err = master->_get_device(master);
+-		if (err)
++		if (err) {
++			module_put(owner);
+ 			return err;
+-	}
+-
+-	if (!try_module_get(master->owner)) {
+-		if (master->_put_device)
+-			master->_put_device(master);
+-		return -ENODEV;
++		}
+ 	}
+ 
+ 	while (mtd) {
+@@ -1432,6 +1432,7 @@ EXPORT_SYMBOL_GPL(put_mtd_device);
+ void __put_mtd_device(struct mtd_info *mtd)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
++	struct module *owner = master->owner;
+ 
+ 	while (mtd) {
+ 		/* kref_put() can relese mtd, so keep a reference mtd->parent */
+@@ -1445,11 +1446,11 @@ void __put_mtd_device(struct mtd_info *m
+ 	if (IS_ENABLED(CONFIG_MTD_PARTITIONED_MASTER))
+ 		kref_put(&master->refcnt, mtd_device_release);
+ 
+-	module_put(master->owner);
+-
+-	/* must be the last as master can be freed in the _put_device */
++	/* _put_device() can free master. */
+ 	if (master->_put_device)
+ 		master->_put_device(master);
++
++	module_put(owner);
+ }
+ EXPORT_SYMBOL_GPL(__put_mtd_device);
+ 
+--- a/drivers/mtd/nand/raw/cs752x_nand.c
++++ b/drivers/mtd/nand/raw/cs752x_nand.c
+@@ -3,6 +3,7 @@
+ #include <linux/kref.h>
+ #include <linux/slab.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/sched.h>
+ #include <linux/platform_device.h>
+ #include <linux/reset.h>
+@@ -94,6 +95,8 @@ struct cs752x_nand_host {
+ 	struct device		*dev;
+ 	struct device_node	*flash;
+ 	struct kref		refs;
++	/* Serialize hardware transfers against detach, inside controller.lock. */
++	struct mutex		io_lock;
+ 
+ 	void __iomem		*iobase_fl;
+ 	u32			original_flash_type;
+@@ -525,10 +528,6 @@ static const struct nand_op_parser_patte
+ 			       NAND_OP_PARSER_PAT_CMD_ELEM(true),
+ 			       NAND_OP_PARSER_PAT_WAITRDY_ELEM(true)),
+ 	NAND_OP_PARSER_PATTERN(cs752x_nand_exec_subop,
+-			       NAND_OP_PARSER_PAT_DATA_IN_ELEM(false, NCNT_EMPTY_DATA)),
+-	NAND_OP_PARSER_PATTERN(cs752x_nand_exec_subop,
+-			       NAND_OP_PARSER_PAT_DATA_OUT_ELEM(false, NCNT_EMPTY_DATA)),
+-	NAND_OP_PARSER_PATTERN(cs752x_nand_exec_subop,
+ 			       NAND_OP_PARSER_PAT_WAITRDY_ELEM(false)),
+ };
+ 
+@@ -544,9 +543,6 @@ static int cs752x_nand_exec_op(struct na
+ 	unsigned int i;
+ 	int ret;
+ 
+-	if (!check_only && READ_ONCE(h->detached))
+-		return -ENODEV;
+-
+ 	if (!op->ninstrs || (op->cs && !(check_only && op->cs == UINT_MAX)))
+ 		return -EOPNOTSUPP;
+ 
+@@ -586,6 +582,11 @@ static int cs752x_nand_exec_op(struct na
+ 	if (ret || check_only)
+ 		return ret;
+ 
++	/* Some callers, including OTP operations, omit the controller lock. */
++	guard(mutex)(&h->io_lock);
++	if (h->detached)
++		return -ENODEV;
++
+ 	return nand_op_parser_exec_op(chip, &cs752x_nand_op_parser, op, false);
+ }
+ 
+@@ -684,6 +685,11 @@ static int cs752x_nand_attach_chip(struc
+ 	/* The standard Hamming layout reserves the last 24 or 48 OOB bytes. */
+ 	if (ecc_total > (mtd->oobsize == 64 ? 24 : 48))
+ 		return -EINVAL;
++	/*
++	 * The page callbacks generate and write ECC for every step. Partial
++	 * programming needs to leave the ECC of untouched steps erased so a
++	 * later write can program their data and ECC together.
++	 */
+ 	chip->options |= NAND_NO_SUBPAGE_WRITE;
+ 	chip->ecc.placement = NAND_ECC_PLACEMENT_OOB;
+ 	chip->ecc.algo = NAND_ECC_ALGO_HAMMING;
+@@ -733,8 +739,7 @@ static int cs752x_nand_mtd_get(struct mt
+ {
+ 	struct cs752x_nand_host *h = to_host(mtd_to_nand(mtd));
+ 
+-	/* MTD core drops its module reference before calling _put_device. */
+-	if (READ_ONCE(h->detached) || !try_module_get(THIS_MODULE))
++	if (READ_ONCE(h->detached))
+ 		return -ENODEV;
+ 	kref_get(&h->refs);
+ 	return 0;
+@@ -743,15 +748,17 @@ static int cs752x_nand_mtd_get(struct mt
+ static void cs752x_nand_mtd_put(struct mtd_info *mtd)
+ {
+ 	cs752x_nand_put_host(to_host(mtd_to_nand(mtd)));
+-	module_put(THIS_MODULE);
+ }
+ 
+ static void cs752x_nand_detach(struct cs752x_nand_host *h)
+ {
+-	/* Drain chip operations before devres releases the registers and clocks. */
++	/* Drain page operations (including ECC), then individual transfers. */
+ 	guard(mutex)(&h->controller.lock);
++	guard(mutex)(&h->io_lock);
++
+ 	WRITE_ONCE(h->detached, true);
+-	h->chip.pagecache.page = -1;
++	/* Discard a cached page so detached readers cannot hit in the cache. */
++	nand_get_data_buf(&h->chip);
+ }
+ 
+ static int cs752x_nand_probe(struct platform_device *pdev)
+@@ -780,10 +787,11 @@ static int cs752x_nand_probe(struct plat
+ 	if (err || cs > 1)
+ 		return dev_err_probe(dev, -EINVAL, "invalid chip select\n");
+ 
+-	h = kzalloc_obj(*h);
++	h = kzalloc(sizeof(*h), GFP_KERNEL);
+ 	if (!h)
+ 		return -ENOMEM;
+ 	kref_init(&h->refs);
++	mutex_init(&h->io_lock);
+ 	h->dev = get_device(dev);
+ 	h->flash = of_node_get(flash);
+ 	/* Unwind this reference after all resources used at remove time. */
+@@ -865,12 +873,8 @@ static void cs752x_nand_remove(struct pl
+ 
+ 	cs752x_nand_detach(h);
+ 	err = mtd_device_unregister(nand_to_mtd(&h->chip));
+-	if (err) {
+-		/* A failed unregister can leave registered device objects visible. */
+-		kref_get(&h->refs);
+-		__module_get(THIS_MODULE);
++	if (err)
+ 		dev_err(h->dev, "cannot unregister detached NAND: %d\n", err);
+-	}
+ }
+ 
+ static const struct of_device_id cs752x_nand_dt_ids[] = {
+@@ -892,5 +896,6 @@ static struct platform_driver cs752x_nan
+ module_platform_driver(cs752x_nand_driver);
+ 
+ MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("NAND flash driver for Cortina CS7542");
+ MODULE_ALIAS("platform:cs752x_nand");

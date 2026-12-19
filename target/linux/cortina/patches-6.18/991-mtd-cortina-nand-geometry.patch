@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 00:17:02 +0300
+Subject: [PATCH] mtd: rawnand: cortina: separate transfer and ECC requirements
+
+Explain the column, page and OOB requirements independently of
+the configured Hamming parameters.
+
+Raw NAND drops the maximize flag unless the default large-page
+layout is already selected. Set it before software BCH setup and
+reject steps which leave part of the page uncovered.
+
+Ask the selected layout for its ECC region before the first BBT
+access. This catches Hamming codes which exceed their reserved
+area and BCH codes overlapping the marker or default flash BBT.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/cs752x_nand.c | 234 +++++++++++++++++++++++++----
+ 1 file changed, 208 insertions(+), 26 deletions(-)
+
+--- a/drivers/mtd/nand/raw/cs752x_nand.c
++++ b/drivers/mtd/nand/raw/cs752x_nand.c
+@@ -102,6 +102,7 @@ struct cs752x_nand_host {
+ 	void __iomem		*iobase_fl;
+ 	u32			original_flash_type;
+ 	u8			cs;
++	int			bitflips;
+ 	bool			use_hwecc;
+ 	bool			scanned;
+ 	bool			detached;
+@@ -399,9 +400,16 @@ static int cs752x_nand_hwecc_op(struct c
+ 		ret = cs752x_nand_wait_ready(h, p->waitrdy_timeout_ms);
+ 	if (p->delay_ns)
+ 		ndelay(p->delay_ns);
++	if (!ret && !write) {
++		/* Consume the live correction registers before dropping io_lock. */
++		ret = hamming_correct(h, p->data->ctx.data.buf.in, p->address >> 16);
++		if (ret >= 0) {
++			h->bitflips = ret;
++			return 0;
++		}
++	}
+ 	if (ret)
+ 		cs752x_nand_reset_fsm(h);
+-	/* Read ECC registers remain live until the caller corrects the data. */
+ 	return ret;
+ }
+ 
+@@ -460,6 +468,24 @@ out:
+ 	return ret;
+ }
+ 
++static bool cs752x_nand_full_page(const struct cs752x_nand_op *op, unsigned int len,
++				  const struct mtd_info *mtd)
++{
++	/* A full page operation needs a data phase and both commands. */
++	if (!op->data || op->ncmds != 2)
++		return false;
++
++	/* Two column bytes and at least two row bytes are required. */
++	if (op->naddrs < 4)
++		return false;
++
++	/* The ECC engine starts at column zero and covers the entire page. */
++	if (op->address & 0xffff)
++		return false;
++
++	return len == mtd->writesize;
++}
++
+ static int cs752x_nand_exec_subop(struct nand_chip *chip,
+ 				  const struct nand_subop *subop)
+ {
+@@ -510,8 +536,7 @@ static int cs752x_nand_exec_subop(struct
+ 		return ret;
+ 	}
+ 
+-	if (h->use_hwecc && p.data && p.ncmds == 2 && p.naddrs >= 4 &&
+-	    !(p.address & 0xffff) && len == mtd->writesize)
++	if (h->use_hwecc && cs752x_nand_full_page(&p, len, mtd))
+ 		return cs752x_nand_hwecc_op(h, &p);
+ 
+ 	/* The register engine starts a reset command in write mode. */
+@@ -555,7 +580,11 @@ static int cs752x_nand_exec_op(struct na
+ 	unsigned int i;
+ 	int ret;
+ 
+-	if (!op->ninstrs || (op->cs && !(check_only && op->cs == UINT_MAX)))
++	if (!op->ninstrs)
++		return -EOPNOTSUPP;
++
++	/* The core can check an operation before selecting a target. */
++	if (op->cs && (!check_only || op->cs != UINT_MAX))
+ 		return -EOPNOTSUPP;
+ 
+ 	for (i = 0; i < op->ninstrs; i++) {
+@@ -606,15 +635,11 @@ static int cs752x_nand_read_page_hwecc(s
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	int ret;
+ 
++	h->bitflips = 0;
+ 	h->use_hwecc = true;
+ 	ret = nand_read_page_op(chip, page, 0, buf, mtd->writesize);
+ 	h->use_hwecc = false;
+-	if (ret)
+-		return ret;
+-	ret = hamming_correct(h, buf, page);
+-	if (ret == -ETIMEDOUT)
+-		cs752x_nand_reset_fsm(h);
+-	return ret;
++	return ret ?: h->bitflips;
+ }
+ 
+ static int cs752x_nand_write_page_hwecc(struct nand_chip *chip, const u8 *buf,
+@@ -630,6 +655,112 @@ static int cs752x_nand_write_page_hwecc(
+ 	return ret;
+ }
+ 
++static bool cs752x_nand_hamming_supported(const struct nand_chip *chip,
++					  const struct mtd_info *mtd)
++{
++	const struct nand_ecc_ctrl *ecc = &chip->ecc;
++
++	/* Only large pages have a supported hardware ECC layout. */
++	if (mtd->writesize != SZ_2K && mtd->writesize != SZ_4K)
++		return false;
++
++	/* The OOB layout defines these two spare area sizes. */
++	if (mtd->oobsize != 64 && mtd->oobsize != 128)
++		return false;
++
++	/* The parity bytes are stored separately from the page data. */
++	if (ecc->placement != NAND_ECC_PLACEMENT_UNKNOWN &&
++	    ecc->placement != NAND_ECC_PLACEMENT_OOB)
++		return false;
++
++	/* The controller also supports BCH, but this driver uses Hamming. */
++	if (ecc->algo != NAND_ECC_ALGO_UNKNOWN && ecc->algo != NAND_ECC_ALGO_HAMMING)
++		return false;
++
++	/* An unspecified step size defaults to the existing flash format. */
++	if (ecc->size && ecc->size != 256)
++		return false;
++
++	/* Hamming corrects one bit per step. */
++	if (ecc->strength && ecc->strength != 1)
++		return false;
++
++	return true;
++}
++
++static int cs752x_nand_sw_ecc(struct nand_chip *chip)
++{
++	struct nand_ecc_ctrl *ecc = &chip->ecc;
++	struct mtd_info *mtd = nand_to_mtd(chip);
++
++	if (ecc->placement != NAND_ECC_PLACEMENT_UNKNOWN &&
++	    ecc->placement != NAND_ECC_PLACEMENT_OOB)
++		return -EOPNOTSUPP;
++
++	if (ecc->algo == NAND_ECC_ALGO_UNKNOWN)
++		ecc->algo = NAND_ECC_ALGO_HAMMING;
++
++	switch (ecc->algo) {
++	case NAND_ECC_ALGO_HAMMING:
++		if (!IS_ENABLED(CONFIG_MTD_NAND_ECC_SW_HAMMING))
++			return -EOPNOTSUPP;
++		if (ecc->strength > 1 || (ecc->size && ecc->size != 256 && ecc->size != 512))
++			return -EINVAL;
++		if (mtd->oobsize != 8 && mtd->oobsize != 16 &&
++		    mtd->oobsize != 64 && mtd->oobsize != 128)
++			return -EOPNOTSUPP;
++		return 0;
++	case NAND_ECC_ALGO_BCH:
++		if (!IS_ENABLED(CONFIG_MTD_NAND_ECC_SW_BCH) || mtd->oobsize < 64)
++			return -EOPNOTSUPP;
++		if (ecc->size && mtd->writesize % ecc->size)
++			return -EINVAL;
++		if (chip->base.ecc.user_conf.flags & NAND_ECC_MAXIMIZE_STRENGTH) {
++			if (mtd->writesize < SZ_1K)
++				return -EINVAL;
++			/* The core only maximizes BCH with its large-page layout. */
++			if (mtd->ooblayout &&
++			    mtd->ooblayout != nand_get_large_page_ooblayout())
++				return -EOPNOTSUPP;
++			mtd_set_ooblayout(mtd, nand_get_large_page_ooblayout());
++			return 0;
++		}
++		/* The core supplies defaults only when both values are absent. */
++		if (!ecc->size)
++			return ecc->strength ? -EINVAL : 0;
++		if (!ecc->strength)
++			return -EINVAL;
++		return 0;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static int cs752x_nand_check_oob(struct nand_chip *chip)
++{
++	struct mtd_info *mtd = nand_to_mtd(chip);
++	struct mtd_oob_region ecc;
++	int ret;
++
++	if (chip->ecc.engine_type != NAND_ECC_ENGINE_TYPE_SOFT || mtd->oobsize < 64)
++		return 0;
++
++	ret = mtd_ooblayout_ecc(mtd, 0, &ecc);
++	if (ret)
++		return ret;
++
++	/* Leave the bad block marker intact. */
++	if (ecc.offset < 2)
++		return -EINVAL;
++
++	/* The default flash BBT uses bytes 8..11 and version byte 12. */
++	if ((chip->bbt_options & NAND_BBT_USE_FLASH) &&
++	    !(chip->bbt_options & NAND_BBT_NO_OOB) && !chip->bbt_td && ecc.offset <= 12)
++		return -EINVAL;
++
++	return 0;
++}
++
+ static int cs752x_nand_attach_chip(struct nand_chip *chip)
+ {
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+@@ -637,10 +768,17 @@ static int cs752x_nand_attach_chip(struc
+ 	int ecc_total, ret;
+ 	u32 mode;
+ 
+-	/* The data port transfers four bytes per register write on an x8 bus. */
+-	if (chip->options & NAND_BUSWIDTH_16 ||
+-	    mtd->writesize + mtd->oobsize > NCNT_EMPTY_DATA ||
+-	    mtd->writesize % sizeof(u32) || mtd->oobsize % sizeof(u32))
++	if (chip->options & (NAND_BUSWIDTH_16 | NAND_NEED_SCRAMBLING))
++		return -EOPNOTSUPP;
++
++	/* The transfer count must include spare data. */
++	if (mtd->writesize + mtd->oobsize > NCNT_EMPTY_DATA)
++		return -EOPNOTSUPP;
++
++	/* Full page transfers use the 32-bit data port. */
++	if (!IS_ALIGNED(mtd->writesize, sizeof(u32)))
++		return -EOPNOTSUPP;
++	if (!IS_ALIGNED(mtd->oobsize, sizeof(u32)))
+ 		return -EOPNOTSUPP;
+ 
+ 	switch (mtd->writesize) {
+@@ -664,7 +802,15 @@ static int cs752x_nand_attach_chip(struc
+ 
+ 	switch (chip->ecc.engine_type) {
+ 	case NAND_ECC_ENGINE_TYPE_NONE:
++		chip->ecc.read_page = nand_monolithic_read_page_raw;
++		chip->ecc.write_page = nand_monolithic_write_page_raw;
++		fallthrough;
+ 	case NAND_ECC_ENGINE_TYPE_SOFT:
++		if (chip->ecc.engine_type == NAND_ECC_ENGINE_TYPE_SOFT) {
++			ret = cs752x_nand_sw_ecc(chip);
++			if (ret)
++				return ret;
++		}
+ 		ret = check_flash_ctrl_status(h);
+ 		if (ret)
+ 			return ret;
+@@ -676,18 +822,7 @@ static int cs752x_nand_attach_chip(struc
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	/*
+-	 * The hardware also has Hamming-512 and BCH engines. This driver
+-	 * implements the Hamming-256 format used by the existing flash.
+-	 */
+-	if ((mtd->writesize != SZ_2K && mtd->writesize != SZ_4K) ||
+-	    (mtd->oobsize != 64 && mtd->oobsize != 128) ||
+-	    (chip->ecc.placement != NAND_ECC_PLACEMENT_UNKNOWN &&
+-	     chip->ecc.placement != NAND_ECC_PLACEMENT_OOB) ||
+-	    (chip->ecc.algo != NAND_ECC_ALGO_UNKNOWN &&
+-	     chip->ecc.algo != NAND_ECC_ALGO_HAMMING) ||
+-	    (chip->ecc.size && chip->ecc.size != 256) ||
+-	    (chip->ecc.strength && chip->ecc.strength != 1))
++	if (!cs752x_nand_hamming_supported(chip, mtd))
+ 		return -EINVAL;
+ 
+ 	ecc_total = mtd->writesize / 256 * 3;
+@@ -770,6 +905,32 @@ static void cs752x_nand_detach(struct cs
+ 	nand_get_data_buf(&h->chip);
+ }
+ 
++static int cs752x_nand_check_wiring(struct device_node *controller,
++				    struct device_node *flash)
++{
++	u32 rb;
++
++	if (of_property_present(flash, "rb-gpios") ||
++	    of_property_present(flash, "wp-gpios"))
++		return -EOPNOTSUPP;
++
++	/* The status register samples a single native R/B input. */
++	if (of_property_present(flash, "nand-rb") &&
++	    (of_property_count_u32_elems(flash, "nand-rb") != 1 ||
++	     of_property_read_u32(flash, "nand-rb", &rb) || rb))
++		return -EINVAL;
++
++	if (of_property_present(flash, "nand-ecc-engine")) {
++		struct device_node *engine __free(device_node) =
++			of_parse_phandle(flash, "nand-ecc-engine", 0);
++
++		if (engine != controller)
++			return -EOPNOTSUPP;
++	}
++
++	return 0;
++}
++
+ static int cs752x_nand_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -792,6 +953,13 @@ static int cs752x_nand_probe(struct plat
+ 	flash = of_get_next_available_child(dev->of_node, NULL);
+ 	if (!flash || !of_node_name_eq(flash, "nand"))
+ 		return dev_err_probe(dev, -ENODEV, "missing NAND chip node\n");
++	err = cs752x_nand_check_wiring(dev->of_node, flash);
++	if (err)
++		return dev_err_probe(dev, err, "unsupported NAND wiring or ECC engine\n");
++
++	if (of_property_count_u32_elems(flash, "reg") != 1)
++		return dev_err_probe(dev, -EINVAL, "expected one NAND chip select\n");
++
+ 	err = of_property_read_u32(flash, "reg", &cs);
+ 	if (err || cs > 1)
+ 		return dev_err_probe(dev, -EINVAL, "invalid chip select\n");
+@@ -859,11 +1027,25 @@ static int cs752x_nand_probe(struct plat
+ 	nand_set_controller_data(chip, h);
+ 	mtd->dev.parent = dev;
+ 
++	/* A flash-based BBT can be written during its initial scan. */
++	chip->options |= NAND_SKIP_BBTSCAN;
+ 	err = nand_scan(chip, 1);
+ 	if (err)
+ 		return dev_err_probe(dev, err, "NAND scan failed\n");
+ 
+ 	h->scanned = true;
++	if (chip->ecc.engine_type != NAND_ECC_ENGINE_TYPE_NONE &&
++	    !nand_ecc_is_strong_enough(&chip->base))
++		return dev_err_probe(dev, -EINVAL, "insufficient NAND ECC strength\n");
++
++	err = cs752x_nand_check_oob(chip);
++	if (err)
++		return dev_err_probe(dev, err, "invalid NAND ECC layout\n");
++
++	err = nand_create_bbt(chip);
++	if (err)
++		return dev_err_probe(dev, err, "BBT scan failed\n");
++
+ 	mtd->_get_device = cs752x_nand_mtd_get;
+ 	mtd->_put_device = cs752x_nand_mtd_put;
+ 	/* Register polling can sleep. Do not expose a panic-write path. */

@@ -1,0 +1,1793 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:50 +0300
+Subject: [PATCH] net: cortina: validate RX progress and drain TX before reset
+
+Check FE memory readiness, validate ring progress and use a bounded
+RX retry. Finish mapping fragments before publishing descriptors.
+Consume completed buffers after dropping the TX lock. Preserve
+phylink PAUSE resolution and the full interrupt description.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_fe.c     |  10 +-
+ drivers/net/ethernet/cortina/cs752x_ne.c     | 888 +++++++++++--------
+ drivers/net/ethernet/cortina/cs752x_sch_tm.c |  39 +-
+ 3 files changed, 550 insertions(+), 387 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_fe.c
++++ b/drivers/net/ethernet/cortina/cs752x_fe.c
+@@ -72,6 +72,7 @@
+ 
+ #define FE_TABLE_DATA_REGS_MAX			28
+ 
++#define FE_MEM_INIT_TIMEOUT_US			100000
+ #define FE_TABLE_ACCESS_TIMEOUT_US		10000
+ #define FE_HASH_INIT_POLL_US			1000
+ #define FE_HASH_INIT_TIMEOUT_US			1000000
+@@ -423,10 +424,11 @@ int cs752x_fe_init(struct device *dev, v
+ 	u32 val;
+ 	int ret;
+ 
+-	val = readl(fe + FETOP_FE_STS_GLBL);
+-	if (!(val & FE_STS_GLBL_MEM_INIT_DONE))
+-		dev_dbg(dev, "FE_STS_GLBL mem_init_done not set: 0x%08x\n",
+-			val);
++	ret = readl_poll_timeout(fe + FETOP_FE_STS_GLBL, val,
++				 val & FE_STS_GLBL_MEM_INIT_DONE, 10,
++				 FE_MEM_INIT_TIMEOUT_US);
++	if (ret)
++		return dev_err_probe(dev, ret, "FE memory init timeout\n");
+ 
+ 	for (i = 0; i < ARRAY_SIZE(fe_flush_tables); i++) {
+ 		ret = fe_table_flush(dev, fe, fe_flush_tables[i]);
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -1,17 +1,19 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/bitfield.h>
++#include <linux/bitops.h>
+ #include <linux/bits.h>
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/etherdevice.h>
+ #include <linux/hrtimer.h>
+ #include <linux/ethtool.h>
+-#include <linux/interrupt.h>
+ #include <linux/if_vlan.h>
++#include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
+ #include <linux/mfd/syscon.h>
++#include <linux/rcupdate.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/netdevice.h>
+@@ -51,7 +53,6 @@
+ #define CS_NE_BUF_HDR_OFF		0x100
+ #define CS_NE_TX_DESC_ORDER		10
+ #define CS_NE_TX_DESC_NUM		BIT(CS_NE_TX_DESC_ORDER)
+-#define CS_NE_TX_MIN_LEN		24
+ #define CS_NE_TX_MAX_FRAGS		16
+ #define CS_NE_TX_TIMER_US		200
+ #define CS_NE_TX_STOP_TIMER_US		100000
+@@ -59,14 +60,12 @@
+ #define CS_NE_ACCESS_TIMEOUT_US		10000
+ #define CS_NE_DRAIN_TIMEOUT_US		100000
+ #define CS_NE_LSO_TX_QUEUES		8
+-#define CS_NE_RX_TAIL_SETTLE_US		16
++#define CS_NE_RX_SETTLE_US		16
+ /* Bound immediate NAPI repolls before waiting for a DMA-owned head. */
+ #define CS_NE_RX_OWN_POLLS		4
+ #define CS_NE_HDRA_CPU_PKT		0xc30001
+ 
+ #define GLOBAL_NETWORK_ENGINE_INTENABLE_0	0x074
+-#define GLOBAL_IO_DRIVE_STRENGTH		0x0b4
+-#define   GMAC_DS_MASK				GENMASK(1, 0)
+ 
+ #define NI_INTF_RST_CONFIG		0x000
+ #define   NI_INTF_RST_GE_ALL		GENMASK(2, 0)
+@@ -117,17 +116,14 @@
+ #define NI_CPUXRAM_ADRCFG_TX(i)		(0x1d0 + (i) * 4)
+ #define NI_CPUXRAM_CFG			0x1d8
+ #define   NI_CPUXRAM_PKT_DIS_MASK	GENMASK(10, 0)
+-#define   NI_CPUXRAM_PTR_TOGGLE		GENMASK(9, 0)
++#define   NI_CPUXRAM_RX_PKT_DIS		GENMASK(8, 0)
++#define   NI_CPUXRAM_TX0_PKT_DIS	BIT(9)
+ #define NI_CPUXRAM_SCH_BP_CFG(i)	(0x1e4 + (i) * 4)
+ #define   NI_XRAM_SCH_RDY_MODE		BIT(15)
+ #define   NI_XRAM_SCH_RDY_FREE_THLD	30
+ #define NI_CPUXRAM_CPU_CFG_RX(i)	(0x204 + (i) * 24)
+ #define NI_CPUXRAM_CPU_STA_RX(i)	(0x208 + (i) * 24)
+ #define NI_CPUXRAM_INT_COLSC_CFG(i)	(0x20c + (i) * 24)
+-#define   NI_INT_COLSC_DLY_TIME		GENMASK(19, 0)
+-#define   NI_INT_COLSC_PKT		GENMASK(29, 20)
+-#define   NI_INT_COLSC_FIRST_EN		BIT(30)
+-#define   NI_INT_COLSC_EN		BIT(31)
+ #define NI_CPUXRAM_RXPKT_INTERRUPT(i)	(0x3a0 + (i) * 8)
+ #define NI_CPUXRAM_RXPKT_INTENABLE(i)	(0x3a4 + (i) * 8)
+ #define   NI_XRAM_PTR_MASK		GENMASK(10, 0)
+@@ -191,9 +187,6 @@
+ #define DMA_AXI_READ_TIMEOUT		0x320
+ #define DMA_AXI_WRITE_TIMEOUT		0x324
+ 
+-#define FETOP_FE_PRSR_CFG_0		0x03c
+-#define   FE_L4_CHKSUM_CHK_DISABLE	BIT(8)
+-
+ #define TX_DESC_OWN			BIT(31)
+ #define TX_DESC_SOF			BIT(28)
+ #define TX_DESC_EOF			BIT(27)
+@@ -212,6 +205,9 @@
+ #define CS_NE_RX_BUF_SIZE		SZ_4K
+ #define CS_NE_RX_MAX_BUFS		4
+ #define CS_NE_RX_PUBLISH_BATCH		8
++#define CS_NE_RX_REFILL_BUDGET		64
++#define CS_NE_RX_BUF_ADDR		40
++#define CS_NE_RX_LINEAR_HEAD		256
+ 
+ static const u16 cs_ne_xram_rx_units[CS_NE_RX_INSTANCES] = {
+ 	525, 525, 525, 7, 7, 7, 91, 91, 56
+@@ -247,7 +243,7 @@ struct cs_ne_tx_buf {
+ };
+ 
+ struct cs_ne_txq {
+-	u32 *desc;
++	__le32 *desc;
+ 	dma_addr_t desc_dma;
+ 	struct cs_ne_tx_buf bufs[CS_NE_TX_DESC_NUM];
+ 	u16 head;
+@@ -282,8 +278,14 @@ struct cs_ne_port {
+ 	spinlock_t rx_irq_lock;
+ 	u32 rx_poll_seq;
+ 	u32 rd;
++	u16 rx_first;
++	u16 rx_end;
++	u16 rx_batch_end;
+ 	u8 rx_owned_polls;
+-	struct delayed_work rx_owned_retry;
++	bool rx_fault;
++	struct hrtimer rx_retry;
++	ktime_t rx_batch_due;
++	u32 rx_retry_seq;
+ 	/*
+ 	 * Published under txq.lock after IRQ/NAPI setup; gates shared wakeups.
+ 	 * netif_running() is already true while ndo_open() can still fail.
+@@ -313,6 +315,11 @@ static const char * const cs_ne_reset_na
+ 	[CS_NE_RST_XRAM] = "xram",
+ };
+ 
++struct cs_ne_rx_pool {
++	/* Protects buffer ownership during NAPI claims and QM handoff. */
++	spinlock_t lock;
++} ____cacheline_aligned_in_smp;
++
+ struct cs_ne {
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	struct cs7542_fe_live *fe_live;
+@@ -333,18 +340,21 @@ struct cs_ne {
+ 	u8 addresses[CS_NE_PORTS][ETH_ALEN];
+ 	unsigned int random_addresses;
+ 	struct cs_ne_txq txq;
+-	/* RX mappings stay registered until hardware has been quiesced. */
+-	struct xarray rx_buffers;
+-	struct list_head rx_pending;
+-	/* Serializes RX buffer ownership, FIFO writes and retry work. */
++	struct list_head rx_pending[CS_NE_PORTS];
++	unsigned long rx_pending_pools;
++	unsigned int rx_next_pool;
++	/* Nested inside rx_lock only when handing a buffer to the QM. */
++	struct cs_ne_rx_pool rx_pool[CS_NE_PORTS];
++	/* Serializes pending lists, FIFO writes and refill work. */
+ 	spinlock_t rx_lock;
+ 	struct delayed_work rx_retry;
+ 	bool rx_stopping;
+ 	bool hw_active;
+-	bool hw_accessible;
+ 	bool dma_quiesced;
+ 	bool dma_pinned;
+ 	bool hw_cleanup_done;
++	/* RX mappings stay registered until hardware has been quiesced. */
++	struct xarray rx_buffers ____cacheline_aligned_in_smp;
+ };
+ 
+ static u32 ni_rd(struct cs_ne *ne, u32 off)
+@@ -423,7 +433,7 @@ static int cs_ne_voq_map_init(struct cs_
+ 	return 0;
+ }
+ 
+-static int cs_ne_port_calendar_init(struct cs_ne *ne)
++static int cs_ne_port_calendar_init(struct cs_ne *ne, unsigned int ports)
+ {
+ 	int ret, i, j;
+ 
+@@ -434,6 +444,10 @@ static int cs_ne_port_calendar_init(stru
+ 				return dev_err_probe(ne->dev, ret, "port calendar timeout\n");
+ 		}
+ 	}
++	/* Keep GE2 slots whenever the board enables that MAC. */
++	if (ports & BIT(2))
++		return 0;
++
+ 	for (i = 0; i < 12; i++) {
+ 		ret = cs_ne_set_port_calendar(ne, i * 8 + 2, 4);
+ 		if (ret)
+@@ -444,6 +458,7 @@ static int cs_ne_port_calendar_init(stru
+ 
+ static void cs_ne_xram_init(struct cs_ne *ne)
+ {
++	u32 reload = NI_CPUXRAM_RX_PKT_DIS | NI_CPUXRAM_TX0_PKT_DIS;
+ 	u32 next = 0, val;
+ 	int i;
+ 
+@@ -470,8 +485,9 @@ static void cs_ne_xram_init(struct cs_ne
+ 	}
+ 
+ 	ni_rmw(ne, NI_CPUXRAM_CFG, NI_CPUXRAM_PKT_DIS_MASK, 0);
+-	ni_rmw(ne, NI_CPUXRAM_CFG, NI_CPUXRAM_PTR_TOGGLE, NI_CPUXRAM_PTR_TOGGLE);
+-	ni_rmw(ne, NI_CPUXRAM_CFG, NI_CPUXRAM_PTR_TOGGLE, 0);
++	/* Pulse packet-disable for the RX queues and TX0 to reload pointers. */
++	ni_rmw(ne, NI_CPUXRAM_CFG, reload, reload);
++	ni_rmw(ne, NI_CPUXRAM_CFG, reload, 0);
+ }
+ 
+ static int cs_ne_check_reserved_memory(struct cs_ne *ne)
+@@ -496,8 +512,9 @@ static int cs_ne_qm_init_cfg(struct cs_n
+ {
+ 	u32 val;
+ 
+-	val = FIELD_PREP(QM_MAX_PKT_LEN, CS_NE_MAX_PKT_LEN) |
+-	      FIELD_PREP(QM_MTU, (ETH_DATA_LEN + ETH_HLEN) & 0xff) |
++	/* CS7542 does not use the legacy MTU field. Retain its reset value. */
++	val = (qm_rd(ne, QM_CONFIG_0) & QM_MTU) |
++	      FIELD_PREP(QM_MAX_PKT_LEN, CS_NE_MAX_PKT_LEN) |
+ 	      FIELD_PREP(QM_EGRESS_FC_INT_THRESHOLD, 1);
+ 	qm_wr(ne, QM_CONFIG_0, val);
+ 
+@@ -578,9 +595,6 @@ static int cs_ne_dma_init(struct cs_ne *
+ 				       &txq->desc_dma, GFP_KERNEL);
+ 	if (!txq->desc)
+ 		return -ENOMEM;
+-	txq->ne = ne;
+-	txq->stopping = true;
+-	spin_lock_init(&txq->lock);
+ 
+ 	writel(FIELD_PREP(DMA_BURST_LEN, 3), ne->dma + DMA_LSO_RXDMA_CONTROL);
+ 	writel(FIELD_PREP(DMA_BURST_LEN, 3), ne->dma + DMA_LSO_TXDMA_CONTROL);
+@@ -607,7 +621,7 @@ static int cs_ne_dma_init(struct cs_ne *
+ 	return 0;
+ }
+ 
+-static int cs_ne_ni_init(struct cs_ne *ne)
++static int cs_ne_ni_init(struct cs_ne *ne, unsigned int ports)
+ {
+ 	int ret, i;
+ 	u32 val;
+@@ -620,16 +634,12 @@ static int cs_ne_ni_init(struct cs_ne *n
+ 	for (i = 0; i < CS_NE_PORTS; i++)
+ 		ni_wr(ne, NI_ETH_MAC_CONFIG0(i), NI_MAC_CONFIG0_INIT);
+ 
+-	ret = regmap_update_bits(ne->global, GLOBAL_IO_DRIVE_STRENGTH,
+-				 GMAC_DS_MASK, GMAC_DS_MASK);
+-	if (ret)
+-		return ret;
+ 	ret = regmap_write(ne->global, GLOBAL_NETWORK_ENGINE_INTENABLE_0, 0);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ni_rmw(ne, NI_RX_AGG_CONFIG, NI_RX_PORT_CAL_DIS, 0);
+-	ret = cs_ne_port_calendar_init(ne);
++	ret = cs_ne_port_calendar_init(ne, ports);
+ 	if (ret)
+ 		return ret;
+ 	ret = cs_ne_qm_init_cfg(ne);
+@@ -659,46 +669,83 @@ static int cs_ne_ni_init(struct cs_ne *n
+ 		return ret;
+ 
+ 	for (i = 0; i < CS_NE_PORTS; i++) {
+-		ni_wr(ne, NI_CPUXRAM_INT_COLSC_CFG(i),
+-		      NI_INT_COLSC_FIRST_EN | FIELD_PREP(NI_INT_COLSC_PKT, 4));
++		/* Keep hardware RX interrupt coalescing disabled. */
++		ni_wr(ne, NI_CPUXRAM_INT_COLSC_CFG(i), 0);
+ 		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(i), 0);
+ 		ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(i), 1);
+ 	}
+ 	return 0;
+ }
+ 
+-/* Called with rx_lock: all CPU free-list producers share one FIFO. */
+-static bool cs_ne_qm_push_buffer(struct cs_ne *ne, struct cs_ne_rx_buf *buf)
++/* The pending lists share the global QM FIFO and are protected by rx_lock. */
++static void cs_ne_rx_enqueue(struct cs_ne *ne, struct cs_ne_rx_buf *buf)
+ {
+-	u32 value = qm_rd(ne, QM_CPU_PATH_STATUS_0);
++	list_add_tail(&buf->pending, &ne->rx_pending[buf->pool]);
++	ne->rx_pending_pools |= BIT(buf->pool);
++}
+ 
+-	/* Never write a full FIFO, or spin waiting for it with IRQs disabled. */
+-	if (FIELD_GET(QM_SDRAM_ADDR_FIFO_WR_CNT, value) >= 28)
+-		return false;
++static void cs_ne_qm_push_buffer(struct cs_ne *ne, struct cs_ne_rx_buf *buf)
++{
++	lockdep_assert_held(&ne->rx_lock);
++	guard(spinlock)(&ne->rx_pool[buf->pool].lock);
+ 	list_del_init(&buf->pending);
+ 	buf->state = CS_NE_RX_HW;
+ 	qm_wr(ne, QM_CPU_PATH_LINUX_SDRAM_ADDR(buf->pool), lower_32_bits(buf->dma));
+-	return true;
+ }
+ 
+-static void cs_ne_rx_kick(struct cs_ne *ne)
++static void cs_ne_rx_kick_locked(struct cs_ne *ne)
+ {
+-	struct cs_ne_rx_buf *buf;
+-	unsigned long flags;
++	const unsigned int fifo_limit = 28;
++	unsigned int budget = CS_NE_RX_REFILL_BUDGET;
++	unsigned int slots = 0;
++	unsigned long retry_delay = 0;
+ 
+-	spin_lock_irqsave(&ne->rx_lock, flags);
++	lockdep_assert_held(&ne->rx_lock);
+ 	if (ne->rx_stopping)
+-		goto unlock;
+-	while (!list_empty(&ne->rx_pending)) {
+-		buf = list_first_entry(&ne->rx_pending, struct cs_ne_rx_buf, pending);
+-		if (!cs_ne_qm_push_buffer(ne, buf))
+-			break;
++		return;
++	while (budget && ne->rx_pending_pools) {
++		struct cs_ne_rx_buf *buf;
++		unsigned int pool;
++
++		if (!slots) {
++			u32 status = qm_rd(ne, QM_CPU_PATH_STATUS_0);
++			u32 used = FIELD_GET(QM_SDRAM_ADDR_FIFO_WR_CNT, status);
++
++			/* The FIFO has one software producer under rx_lock. */
++			if (used >= fifo_limit) {
++				retry_delay = msecs_to_jiffies(1);
++				break;
++			}
++			slots = fifo_limit - used;
++		}
++		pool = find_next_bit(&ne->rx_pending_pools, CS_NE_PORTS,
++				     ne->rx_next_pool);
++		if (pool == CS_NE_PORTS)
++			pool = __ffs(ne->rx_pending_pools);
++
++		buf = list_first_entry(&ne->rx_pending[pool], struct cs_ne_rx_buf,
++				       pending);
++		cs_ne_qm_push_buffer(ne, buf);
++		slots--;
++		budget--;
++		if (list_empty(&ne->rx_pending[pool]))
++			ne->rx_pending_pools &= ~BIT(pool);
++		ne->rx_next_pool = (pool + 1) % CS_NE_PORTS;
+ 	}
+-	/* Serialized with the stop flag so cancellation cannot miss a requeue. */
+-	if (!list_empty(&ne->rx_pending))
+-		mod_delayed_work(system_wq, &ne->rx_retry, msecs_to_jiffies(1));
+-unlock:
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
++	if (!ne->rx_pending_pools)
++		return;
++
++	/* Keep an earlier retry on backpressure. Queue budget exhaustion now. */
++	if (retry_delay)
++		queue_delayed_work(system_percpu_wq, &ne->rx_retry, retry_delay);
++	else
++		mod_delayed_work(system_percpu_wq, &ne->rx_retry, 0);
++}
++
++static void cs_ne_rx_kick(struct cs_ne *ne)
++{
++	guard(spinlock_bh)(&ne->rx_lock);
++	cs_ne_rx_kick_locked(ne);
+ }
+ 
+ static void cs_ne_rx_retry(struct work_struct *work)
+@@ -711,15 +758,16 @@ static void cs_ne_rx_retry(struct work_s
+ static void cs_ne_rx_cancel_retry(void *data)
+ {
+ 	struct cs_ne *ne = data;
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&ne->rx_lock, flags);
++	spin_lock_bh(&ne->rx_lock);
+ 	ne->rx_stopping = true;
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
++	spin_unlock_bh(&ne->rx_lock);
+ 	cancel_delayed_work_sync(&ne->rx_retry);
+ }
+ 
+-/* Probe errors run before any RX address is published to hardware. */
++/* Probe failures leave only pending buffers. Once RX buffers have been
++ * handed to the queue manager, reclaim them only with the engine in reset.
++ */
+ static void cs_ne_rx_cleanup(void *data)
+ {
+ 	struct cs_ne_rx_buf *buf;
+@@ -745,14 +793,13 @@ static int cs_ne_rx_refill(struct cs_ne_
+ {
+ 	struct cs_ne *ne = port->ne;
+ 	struct cs_ne_rx_buf *buf;
+-	unsigned long flags;
+ 	int ret, i;
+ 
+ 	for (i = 0; i < count; i++) {
+ 		buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+ 		if (!buf)
+ 			break;
+-		buf->page = dev_alloc_page();
++		buf->page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+ 		if (!buf->page)
+ 			goto free_buf;
+ 		buf->cpu = page_address(buf->page);
+@@ -772,9 +819,9 @@ static int cs_ne_rx_refill(struct cs_ne_
+ 				buf, GFP_KERNEL);
+ 		if (ret)
+ 			goto unmap;
+-		spin_lock_irqsave(&ne->rx_lock, flags);
+-		list_add_tail(&buf->pending, &ne->rx_pending);
+-		spin_unlock_irqrestore(&ne->rx_lock, flags);
++		spin_lock_bh(&ne->rx_lock);
++		cs_ne_rx_enqueue(ne, buf);
++		spin_unlock_bh(&ne->rx_lock);
+ 		continue;
+ unmap:
+ 		dma_unmap_page(ne->dev, buf->dma, CS_NE_RX_BUF_SIZE, DMA_FROM_DEVICE);
+@@ -784,36 +831,41 @@ free_buf:
+ 		kfree(buf);
+ 		break;
+ 	}
+-	cs_ne_rx_kick(ne);
+ 	return i;
+ }
+ 
+ /* Claim every buffer before copying or recycling any part of the packet. */
+-static bool cs_ne_rx_claim(struct cs_ne *ne, const dma_addr_t *dma,
++static bool cs_ne_rx_claim(struct cs_ne_port *port, const dma_addr_t *dma,
+ 			   struct cs_ne_rx_buf **bufs, unsigned int count)
+ {
++	struct cs_ne *ne = port->ne;
+ 	struct cs_ne_rx_buf *buf;
+-	unsigned long flags;
+-	unsigned int i;
+-	bool valid = true;
++	unsigned int i, j;
+ 
+ 	if (!count || count > CS_NE_RX_MAX_BUFS)
+ 		return false;
+-	spin_lock_irqsave(&ne->rx_lock, flags);
++	/* Remove stops NAPI before erasing the probe-time buffer mappings. */
++	for (i = 0; i < count; i++)
++		bufs[i] = xa_load(&ne->rx_buffers, dma[i] >> CS_NE_RX_DMA_SHIFT);
++
++	/* Only this NAPI instance consumes buffers from this pool. */
++	guard(spinlock)(&ne->rx_pool[port->id].lock);
+ 	for (i = 0; i < count; i++) {
+-		bufs[i] = NULL;
+-		buf = xa_load(&ne->rx_buffers, dma[i] >> CS_NE_RX_DMA_SHIFT);
+-		if (!buf || buf->dma != dma[i] || buf->state != CS_NE_RX_HW) {
+-			valid = false;
+-			continue;
+-		}
++		buf = bufs[i];
++		if (!buf || buf->dma != dma[i] || buf->pool != port->id ||
++		    buf->state != CS_NE_RX_HW)
++			return false;
++		for (j = 0; j < i; j++)
++			if (buf == bufs[j])
++				return false;
++	}
++	for (i = 0; i < count; i++) {
++		buf = bufs[i];
+ 		buf->state = CS_NE_RX_CPU;
+ 		buf->sync_off = 0;
+ 		buf->sync_len = 0;
+-		bufs[i] = buf;
+ 	}
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
+-	return valid;
++	return true;
+ }
+ 
+ static bool cs_ne_rx_range_valid(u32 off, u32 len)
+@@ -837,38 +889,50 @@ static void *cs_ne_rx_buf_cpu(struct cs_
+ 	return buf->cpu + off;
+ }
+ 
+-static void cs_ne_rx_recycle(struct cs_ne *ne, struct cs_ne_rx_buf *buf)
++static void cs_ne_rx_recycle(struct cs_ne *ne, struct cs_ne_rx_buf **bufs,
++			     unsigned int count, struct list_head *recycled)
+ {
+-	unsigned long flags;
++	struct cs_ne_rx_buf *buf;
++	unsigned int i;
+ 
+-	if (!buf)
+-		return;
+-	/* A claimed mapping cannot be handed to another CPU while it is copied. */
+-	if (WARN_ON_ONCE(buf->state != CS_NE_RX_CPU))
+-		return;
+-	if (buf->sync_len)
+-		dma_sync_single_range_for_device(ne->dev, buf->dma, buf->sync_off,
+-						 buf->sync_len, DMA_FROM_DEVICE);
+-	spin_lock_irqsave(&ne->rx_lock, flags);
+-	buf->sync_len = 0;
+-	buf->state = CS_NE_RX_PENDING;
+-	list_add_tail(&buf->pending, &ne->rx_pending);
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
++	for (i = 0; i < count; i++) {
++		buf = bufs[i];
++		if (!buf || WARN_ON_ONCE(buf->state != CS_NE_RX_CPU))
++			continue;
++		if (buf->sync_len)
++			dma_sync_single_range_for_device(ne->dev, buf->dma, buf->sync_off,
++							 buf->sync_len, DMA_FROM_DEVICE);
++		list_add_tail(&buf->pending, recycled);
++	}
+ }
+ 
+-static void cs_ne_rx_owned_retry(struct work_struct *work)
++static void cs_ne_rx_publish(struct cs_ne_port *port, struct list_head *recycled)
+ {
+-	struct cs_ne_port *port = container_of(to_delayed_work(work),
+-					     struct cs_ne_port, rx_owned_retry);
+ 	struct cs_ne *ne = port->ne;
+-	unsigned long flags;
++	struct cs_ne_rx_buf *buf;
+ 
+-	local_bh_disable();
+-	spin_lock_irqsave(&ne->rx_lock, flags);
+-	if (READ_ONCE(port->opened) && !ne->rx_stopping)
++	if (list_empty(recycled))
++		return;
++
++	guard(spinlock_bh)(&ne->rx_lock);
++	list_for_each_entry(buf, recycled, pending) {
++		buf->sync_len = 0;
++		buf->state = CS_NE_RX_PENDING;
++	}
++	ne->rx_pending_pools |= BIT(port->id);
++	list_splice_tail_init(recycled, &ne->rx_pending[port->id]);
++	cs_ne_rx_kick_locked(ne);
++}
++
++static enum hrtimer_restart cs_ne_rx_retry_timer(struct hrtimer *timer)
++{
++	struct cs_ne_port *port = container_of(timer, struct cs_ne_port, rx_retry);
++
++	guard(spinlock_irqsave)(&port->rx_irq_lock);
++	if (port->rx_retry_seq == port->rx_poll_seq &&
++	    READ_ONCE(port->opened) && !READ_ONCE(port->rx_fault))
+ 		napi_schedule(&port->napi);
+-	spin_unlock_irqrestore(&ne->rx_lock, flags);
+-	local_bh_enable();
++	return HRTIMER_NORESTART;
+ }
+ 
+ static irqreturn_t cs_ne_rx_irq(int irq, void *data)
+@@ -883,7 +947,7 @@ static irqreturn_t cs_ne_rx_irq(int irq,
+ 		return IRQ_NONE;
+ 	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+ 	ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), status);
+-	if (READ_ONCE(port->opened))
++	if (READ_ONCE(port->opened) && !READ_ONCE(port->rx_fault))
+ 		napi_schedule(&port->napi);
+ 	return IRQ_HANDLED;
+ }
+@@ -897,10 +961,32 @@ static void cs_ne_tx_stop_all(struct cs_
+ 			netif_stop_queue(ne->ports[i]->ndev);
+ }
+ 
+-static void cs_ne_tx_complete(struct cs_ne *ne)
++static u32 cs_ne_tx_free(const struct cs_ne_txq *txq)
++{
++	return (txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
++}
++
++static void cs_ne_tx_unmap(struct cs_ne *ne, const struct cs_ne_tx_buf *buf)
++{
++	if (buf->page)
++		dma_unmap_page(ne->dev, buf->dma, buf->len, DMA_TO_DEVICE);
++	else
++		dma_unmap_single(ne->dev, buf->dma, buf->len, DMA_TO_DEVICE);
++}
++
++static void cs_ne_tx_consume(struct sk_buff_head *completed)
++{
++	struct sk_buff *skb;
++
++	while ((skb = __skb_dequeue(completed)))
++		dev_consume_skb_any(skb);
++}
++
++static void cs_ne_tx_complete(struct cs_ne *ne, struct sk_buff_head *completed)
+ {
+ 	struct cs_ne_txq *txq = &ne->txq;
+ 	struct cs_ne_tx_buf *buf;
++	u16 tail = txq->tail;
+ 	u32 rptr;
+ 	int i;
+ 
+@@ -909,35 +995,30 @@ static void cs_ne_tx_complete(struct cs_
+ 	rptr = readl(ne->dma + DMA_LSO_TXQ_RPTR(0)) & DMA_PTR_MASK;
+ 	/* Never consume unsubmitted descriptors or loop past the ring boundary. */
+ 	if (rptr >= CS_NE_TX_DESC_NUM ||
+-	    ((rptr - txq->tail) & (CS_NE_TX_DESC_NUM - 1)) >
+-	    ((txq->head - txq->tail) & (CS_NE_TX_DESC_NUM - 1))) {
+-		txq->fault = true;
++	    ((rptr - tail) & (CS_NE_TX_DESC_NUM - 1)) >
++	    ((txq->head - tail) & (CS_NE_TX_DESC_NUM - 1))) {
++		WRITE_ONCE(txq->fault, true);
+ 		cs_ne_tx_stop_all(ne);
+ 		dev_err_ratelimited(ne->dev, "invalid TX completion pointer %#x\n", rptr);
+ 		return;
+ 	}
+ 	/* This engine retires through RPTR; completed descriptors keep OWN set. */
+-	while (txq->tail != rptr) {
+-		buf = &txq->bufs[txq->tail];
++	while (tail != rptr) {
++		buf = &txq->bufs[tail];
+ 		if (buf->len) {
+-			if (buf->page)
+-				dma_unmap_page(ne->dev, buf->dma, buf->len,
+-					       DMA_TO_DEVICE);
+-			else
+-				dma_unmap_single(ne->dev, buf->dma, buf->len,
+-						 DMA_TO_DEVICE);
++			cs_ne_tx_unmap(ne, buf);
+ 			buf->len = 0;
+ 		}
+ 		if (buf->skb) {
+-			dev_consume_skb_any(buf->skb);
++			__skb_queue_tail(completed, buf->skb);
+ 			buf->skb = NULL;
+ 		}
+-		txq->tail = (txq->tail + 1) & (CS_NE_TX_DESC_NUM - 1);
++		tail = (tail + 1) & (CS_NE_TX_DESC_NUM - 1);
+ 	}
++	WRITE_ONCE(txq->tail, tail);
+ 	if (txq->stopping)
+ 		return;
+-	if (((txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1)) <
+-	    CS_NE_TX_MAX_FRAGS + 2)
++	if (cs_ne_tx_free(txq) < CS_NE_TX_MAX_FRAGS + 2)
+ 		return;
+ 	for (i = 0; i < CS_NE_PORTS; i++)
+ 		if (ne->ports[i] && READ_ONCE(ne->ports[i]->opened) &&
+@@ -945,11 +1026,6 @@ static void cs_ne_tx_complete(struct cs_
+ 			netif_wake_queue(ne->ports[i]->ndev);
+ }
+ 
+-static u32 cs_ne_tx_free(const struct cs_ne_txq *txq)
+-{
+-	return (txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
+-}
+-
+ /*
+  * There is no TX completion interrupt in use, so completed descriptors are
+  * reaped from the RX NAPI poll and from this timer. It has to be short:
+@@ -973,11 +1049,14 @@ static void cs_ne_tx_arm_timer(struct cs
+ static enum hrtimer_restart cs_ne_tx_timer(struct hrtimer *t)
+ {
+ 	struct cs_ne_txq *txq = container_of(t, struct cs_ne_txq, timer);
++	struct sk_buff_head completed;
+ 
++	__skb_queue_head_init(&completed);
+ 	spin_lock(&txq->lock);
+-	cs_ne_tx_complete(txq->ne);
++	cs_ne_tx_complete(txq->ne, &completed);
+ 	cs_ne_tx_arm_timer(txq);
+ 	spin_unlock(&txq->lock);
++	cs_ne_tx_consume(&completed);
+ 	return HRTIMER_NORESTART;
+ }
+ 
+@@ -997,14 +1076,57 @@ static void cs_ne_tx_reap(struct cs_ne *
+ {
+ 	struct cs_ne_txq *txq = &ne->txq;
+ 
++	struct sk_buff_head completed;
++
+ 	if (READ_ONCE(txq->tail) == READ_ONCE(txq->head))
+ 		return;
++	__skb_queue_head_init(&completed);
+ 	spin_lock(&txq->lock);
+-	cs_ne_tx_complete(ne);
++	cs_ne_tx_complete(ne, &completed);
+ 	spin_unlock(&txq->lock);
++	cs_ne_tx_consume(&completed);
++}
++
++static bool cs_ne_rx_in_ring(const struct cs_ne_port *port, u32 ptr)
++{
++	return ptr >= port->rx_first && ptr < port->rx_end;
++}
++
++static u32 cs_ne_rx_distance(const struct cs_ne_port *port, u32 from, u32 to)
++{
++	if (to >= from)
++		return to - from;
++	return port->rx_end - from + to - port->rx_first;
+ }
+ 
+-static void cs_ne_rx_packet(struct cs_ne_port *port, void __iomem *desc, u32 w1)
++static u32 cs_ne_rx_wr(struct cs_ne_port *port)
++{
++	return ni_rd(port->ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
++}
++
++static bool cs_ne_rx_copy(struct sk_buff *skb, const void *data, u32 len,
++			  unsigned int head_len)
++{
++	u32 linear = min_t(u32, len, head_len - skb_headlen(skb));
++	struct page *page;
++
++	if (linear)
++		skb_put_data(skb, data, linear);
++	if (linear == len)
++		return true;
++
++	/* Keep the device's DMA pages in the RX pool. */
++	page = alloc_page(GFP_ATOMIC | __GFP_NOWARN);
++	if (!page)
++		return false;
++	memcpy(page_address(page), data + linear, len - linear);
++	skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags, page, 0,
++			len - linear, PAGE_SIZE);
++	return true;
++}
++
++static bool cs_ne_rx_packet(struct cs_ne_port *port, void __iomem *desc,
++			    u32 w1, u32 desc_len, struct list_head *recycled)
+ {
+ 	struct cs_ne_rx_buf *bufs[CS_NE_RX_MAX_BUFS];
+ 	dma_addr_t dma[CS_NE_RX_MAX_BUFS];
+@@ -1012,17 +1134,24 @@ static void cs_ne_rx_packet(struct cs_ne
+ 	u32 hdre_hi, hdre_lo, pkt_size;
+ 	struct cs_ne *ne = port->ne;
+ 	u32 dma_bytes, off, total, nbufs;
+-	struct sk_buff *skb;
+-	u32 remaining, seg;
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	u32 cpu_header[4];
+ #endif
++	struct sk_buff *skb;
++	u32 remaining, seg, head_len;
+ 	unsigned int i;
+ 	void *data;
+ 	bool valid;
+ 
++	/* Even XR_ERROR packets need a valid buffer list for recycling.
++	 * NEXT_LINK alone cannot tell us which buffers to reclaim.
++	 */
++	if (desc_len < 16)
++		return false;
+ 	hdre_hi = readl(desc + 8);
+ 	hdre_lo = readl(desc + 12);
++	if (!(hdre_hi & HDRE_CPU_HEADER_HI))
++		return false;
+ 	pkt_size = FIELD_GET(HDRE_PKT_SIZE, hdre_lo);
+ 	off = CS_NE_BUF_HDR_OFF + 8 + 16 + 2;
+ 	dma_bytes = pkt_size > 16 ? pkt_size - 16 : 0;
+@@ -1033,36 +1162,40 @@ static void cs_ne_rx_packet(struct cs_ne
+ 	if (dma_bytes > CS_NE_BUF_DATA_MAX - (off & 0xff))
+ 		nbufs += DIV_ROUND_UP(dma_bytes - (CS_NE_BUF_DATA_MAX - (off & 0xff)),
+ 				      CS_NE_BUF_DATA_MAX);
+-	if (nbufs > CS_NE_RX_MAX_BUFS) {
+-		valid = false;
+-		nbufs = CS_NE_RX_MAX_BUFS;
+-	}
++	if (nbufs > CS_NE_RX_MAX_BUFS ||
++	    desc_len < CS_NE_RX_BUF_ADDR + nbufs * sizeof(u32))
++		return false;
+ 	for (i = 0; i < nbufs; i++)
+-		dma[i] = readl(desc + 40 + i * 4) & XRAM_BUF_MASK;
+-	valid = cs_ne_rx_claim(ne, dma, bufs, nbufs) && valid;
+-	valid = valid && (hdre_hi & HDRE_CPU_HEADER_HI) && !(w1 & XR_ERROR);
+-	if (!valid) {
+-		ndev->stats.rx_errors++;
+-		goto recycle;
+-	}
+-	skb = napi_alloc_skb(&port->napi, total);
+-	if (!skb) {
+-		ndev->stats.rx_dropped++;
++		dma[i] = readl(desc + CS_NE_RX_BUF_ADDR + i * 4) & XRAM_BUF_MASK;
++	if (!cs_ne_rx_claim(port, dma, bufs, nbufs))
++		return false;
++	if (!valid || (w1 & XR_ERROR)) {
++		DEV_STATS_INC(ndev, rx_errors);
+ 		goto recycle;
+ 	}
++
++	head_len = total;
++	if (total + NET_SKB_PAD + NET_IP_ALIGN > SKB_WITH_OVERHEAD(PAGE_SIZE))
++		head_len = CS_NE_RX_LINEAR_HEAD;
++	skb = napi_alloc_skb(&port->napi, head_len);
++	if (!skb)
++		goto drop;
+ 	remaining = total;
+ 	for (i = 0; i < nbufs && remaining; i++) {
+ 		seg = min_t(u32, remaining, CS_NE_BUF_DATA_MAX - (off & 0xff));
+ 		data = cs_ne_rx_buf_cpu(ne, bufs[i], off, seg);
+ 		if (!data)
+ 			break;
+-		skb_put_data(skb, data, seg);
++		if (!cs_ne_rx_copy(skb, data, seg, head_len)) {
++			dev_kfree_skb(skb);
++			goto drop;
++		}
+ 		remaining -= seg;
+ 		off = CS_NE_BUF_HDR_OFF;
+ 	}
+ 	if (remaining) {
+ 		dev_kfree_skb(skb);
+-		ndev->stats.rx_errors++;
++		DEV_STATS_INC(ndev, rx_errors);
+ 	} else {
+ 		dev_sw_netstats_rx_add(ndev, skb->len);
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+@@ -1076,8 +1209,12 @@ static void cs_ne_rx_packet(struct cs_ne
+ 		napi_gro_receive(&port->napi, skb);
+ 	}
+ recycle:
+-	for (i = 0; i < nbufs; i++)
+-		cs_ne_rx_recycle(ne, bufs[i]);
++	cs_ne_rx_recycle(ne, bufs, nbufs, recycled);
++	return true;
++
++drop:
++	DEV_STATS_INC(ndev, rx_dropped);
++	goto recycle;
+ }
+ 
+ static u32 cs_ne_rx_poll_begin(struct cs_ne_port *port)
+@@ -1089,7 +1226,7 @@ static u32 cs_ne_rx_poll_begin(struct cs
+ }
+ 
+ static void cs_ne_rx_rearm(struct cs_ne_port *port, u32 seq, u32 rd,
+-			   bool defer)
++			   ktime_t retry_at)
+ {
+ 	struct cs_ne *ne = port->ne;
+ 	u32 irq = NI_CPUXRAM_RXPKT_INTERRUPT(port->id);
+@@ -1097,12 +1234,13 @@ static void cs_ne_rx_rearm(struct cs_ne_
+ 
+ 	guard(spinlock_irqsave)(&port->rx_irq_lock);
+ 	/* A new poll may have acquired NAPI after completion. Let it rearm. */
+-	if (seq != port->rx_poll_seq || !READ_ONCE(port->opened))
++	if (seq != port->rx_poll_seq || !READ_ONCE(port->opened) ||
++	    READ_ONCE(port->rx_fault))
+ 		return;
+-	if (defer) {
+-		/* Retry a descriptor that the device still owns without an edge. */
+-		mod_delayed_work(system_wq, &port->rx_owned_retry,
+-				 msecs_to_jiffies(1));
++	if (retry_at) {
++		/* No interrupt edge is guaranteed for a pending descriptor. */
++		port->rx_retry_seq = seq;
++		hrtimer_start(&port->rx_retry, retry_at, HRTIMER_MODE_ABS_SOFT);
+ 		return;
+ 	}
+ 
+@@ -1112,7 +1250,7 @@ static void cs_ne_rx_rearm(struct cs_ne_
+ 	status = ni_rd(ne, irq);
+ 	if (status)
+ 		ni_wr(ne, irq, status);
+-	if ((ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK) != rd)
++	if (cs_ne_rx_wr(port) != rd)
+ 		napi_schedule(&port->napi);
+ 	else
+ 		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 1);
+@@ -1121,10 +1259,12 @@ static void cs_ne_rx_rearm(struct cs_ne_
+ static int cs_ne_rx_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct cs_ne_port *port = container_of(napi, struct cs_ne_port, napi);
+-	bool retry = false, defer = false;
++	ktime_t retry_at = 0;
++	bool fault;
+ 	struct cs_ne *ne = port->ne;
+-	u32 wr, rd, next, w1, seq;
++	u32 wr, rd, next = 0, w1, units, seq;
+ 	void __iomem *desc;
++	LIST_HEAD(recycled);
+ 	int done = 0;
+ 
+ 	cs_ne_tx_reap(ne);
+@@ -1132,61 +1272,94 @@ static int cs_ne_rx_poll(struct napi_str
+ 		return 0;
+ 
+ 	seq = cs_ne_rx_poll_begin(port);
+-	wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
+ 	rd = port->rd;
+-	while (rd != wr && done < budget) {
++	wr = port->rx_batch_due ? port->rx_batch_end : cs_ne_rx_wr(port);
++	fault = !cs_ne_rx_in_ring(port, rd) || !cs_ne_rx_in_ring(port, wr);
++	while (!fault && !READ_ONCE(port->rx_fault) && rd != wr && done < budget) {
++		/* The producer can advance before DMA reaches DDR. Wait once
++		 * for the whole snapshot. Later arrivals get their own deadline.
++		 */
++		if (!port->rx_batch_due) {
++			port->rx_batch_end = wr;
++			port->rx_batch_due = ktime_add_us(ktime_get(), CS_NE_RX_SETTLE_US);
++		}
++		if (ktime_before(ktime_get(), port->rx_batch_due)) {
++			retry_at = port->rx_batch_due;
++			break;
++		}
++
+ 		desc = ne->xram + rd * 8;
+ 		w1 = readl(desc + 4);
+ 		if (w1 & XR_OWNERSHIP) {
++			port->rx_batch_due = 0;
+ 			if (port->rx_owned_polls < CS_NE_RX_OWN_POLLS) {
+ 				port->rx_owned_polls++;
+-				retry = true;
++				retry_at = ktime_add_us(ktime_get(), CS_NE_RX_SETTLE_US);
+ 			} else {
+ 				if (port->rx_owned_polls == CS_NE_RX_OWN_POLLS) {
+-					port->ndev->stats.rx_fifo_errors++;
++					DEV_STATS_INC(port->ndev, rx_fifo_errors);
+ 					port->rx_owned_polls++;
+ 				}
+-				defer = true;
++				retry_at = ktime_add_ms(ktime_get(), 1);
+ 			}
+ 			break;
+ 		}
+ 		port->rx_owned_polls = 0;
+ 		next = FIELD_GET(XR_NEXT_LINK, w1);
+-		if (next == wr) {
+-			wr = ni_rd(ne, NI_CPUXRAM_CPU_STA_RX(port->id)) & NI_XRAM_PTR_MASK;
+-			/* Retain the DDR-arrival guard at the hardware tail. */
+-			if (next == wr)
+-				udelay(CS_NE_RX_TAIL_SETTLE_US);
++		if (!cs_ne_rx_in_ring(port, next) || next == rd) {
++			fault = true;
++			break;
++		}
++		if (cs_ne_rx_distance(port, rd, next) > cs_ne_rx_distance(port, rd, wr)) {
++			fault = true;
++			break;
++		}
++		units = (next > rd ? next : port->rx_end) - rd;
++		if (!cs_ne_rx_packet(port, desc, w1, units * 8, &recycled)) {
++			fault = true;
++			break;
+ 		}
+ 		rd = next;
+-		cs_ne_rx_packet(port, desc, w1);
+ 		done++;
+ 
++		if (rd == wr) {
++			port->rx_batch_due = 0;
++			if (done < budget) {
++				wr = cs_ne_rx_wr(port);
++				fault = !cs_ne_rx_in_ring(port, wr);
++			}
++		}
++
+ 		/* Return consumed slots before a busy poll fills XRAM. */
+ 		if (done % CS_NE_RX_PUBLISH_BATCH == 0 && done < budget && rd != wr) {
+-			cs_ne_rx_kick(ne);
++			cs_ne_rx_publish(port, &recycled);
+ 			ni_wr(ne, NI_CPUXRAM_CPU_CFG_RX(port->id), rd);
+ 		}
+ 	}
+-	cs_ne_rx_kick(ne);
+-	ni_wr(ne, NI_CPUXRAM_CPU_CFG_RX(port->id), rd);
+-	port->rd = rd;
+-	if (retry)
+-		return budget;
++	if (fault && !READ_ONCE(port->rx_fault)) {
++		WRITE_ONCE(port->rx_fault, true);
++		DEV_STATS_INC(port->ndev, rx_fifo_errors);
++		netdev_err(port->ndev, "RX stopped at rd=%#x wr=%#x next=%#x; rebind required\n",
++			   rd, wr, next);
++	}
++	cs_ne_rx_publish(port, &recycled);
++	if (done) {
++		ni_wr(ne, NI_CPUXRAM_CPU_CFG_RX(port->id), rd);
++		port->rd = rd;
++	}
+ 	if (done < budget) {
+ 		/* ndo_stop waits for the IRQ rearm after releasing NAPI ownership. */
+ 		rcu_read_lock();
+ 		if (napi_complete_done(napi, done))
+-			cs_ne_rx_rearm(port, seq, rd, defer);
++			cs_ne_rx_rearm(port, seq, rd, retry_at);
+ 		rcu_read_unlock();
+ 	}
+ 	return done;
+ }
+ 
+-static void cs_ne_tx_desc(struct cs_ne_txq *txq, u32 header, dma_addr_t dma,
++static void cs_ne_tx_desc(__le32 *desc, u32 header, dma_addr_t dma,
+ 			  u32 len, u32 total, bool sof, bool eof)
+ {
+-	u32 *desc = txq->desc + txq->head * 8;
+ 	u32 word0, word3;
+ 
+ 	word3 = TX_LSO_SEGMENT_EN | CS_NE_MAX_PKT_LEN;
+@@ -1198,183 +1371,132 @@ static void cs_ne_tx_desc(struct cs_ne_t
+ 	if (eof)
+ 		word0 |= TX_DESC_EOF;
+ 
+-	desc[1] = dma;
+-	desc[2] = sof ? total << 16 : 0;
+-	desc[3] = word3;
+-	desc[4] = header;
++	desc[1] = cpu_to_le32(dma);
++	desc[2] = cpu_to_le32(sof ? total << 16 : 0);
++	desc[3] = cpu_to_le32(word3);
++	desc[4] = cpu_to_le32(header);
+ 	desc[5] = 0;
+ 	desc[6] = 0;
+ 	desc[7] = 0;
+ 	dma_wmb();
+-	desc[0] = word0;
++	desc[0] = cpu_to_le32(word0);
+ }
+ 
+-static netdev_tx_t cs_ne_xmit_sg(struct sk_buff *skb, struct net_device *ndev)
++static int cs_ne_tx_map(struct cs_ne *ne, struct sk_buff *skb,
++			struct cs_ne_tx_buf *mapped, unsigned int head_len,
++			unsigned int nfrags)
+ {
+-	struct cs_ne_port *port = netdev_priv(ndev);
+-	struct cs_ne *ne = port->ne;
+-	struct cs_ne_txq *txq = &ne->txq;
+-	int nfrags = skb_shinfo(skb)->nr_frags;
+-	struct cs_ne_tx_buf *buf;
+-	u16 first = txq->head;
+-	u32 free, len;
++	unsigned int i, len;
+ 	dma_addr_t dma;
+-	int i;
+-
+-	free = (txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
+-	if (free < nfrags + 2) {
+-		cs_ne_tx_stop_all(ne);
+-		return NETDEV_TX_BUSY;
+-	}
+ 
+ 	for (i = 0; i <= nfrags; i++) {
+-		const skb_frag_t *frag = i ? &skb_shinfo(skb)->frags[i - 1] : NULL;
++		if (i) {
++			const skb_frag_t *frag = &skb_shinfo(skb)->frags[i - 1];
+ 
+-		buf = &txq->bufs[txq->head];
+-		if (frag) {
+ 			len = skb_frag_size(frag);
+-			dma = skb_frag_dma_map(ne->dev, frag, 0, len,
+-					       DMA_TO_DEVICE);
++			if (!len || len > CS_NE_MAX_PKT_LEN)
++				goto unmap;
++			dma = skb_frag_dma_map(ne->dev, frag, 0, len, DMA_TO_DEVICE);
+ 		} else {
+-			len = skb_headlen(skb);
+-			dma = dma_map_single(ne->dev, skb->data, len,
+-					     DMA_TO_DEVICE);
++			len = head_len;
++			dma = dma_map_single(ne->dev, skb->data, len, DMA_TO_DEVICE);
+ 		}
+ 		if (dma_mapping_error(ne->dev, dma))
+ 			goto unmap;
+-		buf->skb = NULL;
+-		buf->dma = dma;
+-		buf->len = len;
+-		buf->page = !!frag;
+-		cs_ne_tx_desc(txq, CS_NE_HDRA_CPU_PKT |
+-			      FIELD_PREP(TX_HDRA_DVOQ, port->id * 8),
+-			      dma, len, skb->len, !frag,
+-			      i == nfrags);
+-		txq->head = (txq->head + 1) & (CS_NE_TX_DESC_NUM - 1);
++		mapped[i] = (struct cs_ne_tx_buf) {
++			.dma = dma,
++			.len = len,
++			.page = i != 0,
++		};
+ 	}
+-	buf->skb = skb;
+-	dma_wmb();
+-	writel(txq->head, ne->dma + DMA_LSO_TXQ_WPTR(0));
+-
+-	dev_sw_netstats_tx_add(ndev, 1, skb->len);
+-	free = (txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
+-	if (free < CS_NE_TX_MAX_FRAGS + 2)
+-		cs_ne_tx_stop_all(ne);
+-	return NETDEV_TX_OK;
++	return 0;
+ 
+ unmap:
+-	while (txq->head != first) {
+-		txq->head = (txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
+-		buf = &txq->bufs[txq->head];
+-		txq->desc[txq->head * 8] = 0;
+-		if (buf->page)
+-			dma_unmap_page(ne->dev, buf->dma, buf->len,
+-				       DMA_TO_DEVICE);
+-		else
+-			dma_unmap_single(ne->dev, buf->dma, buf->len,
+-					 DMA_TO_DEVICE);
+-		buf->len = 0;
+-	}
+-	dev_kfree_skb_any(skb);
+-	ndev->stats.tx_dropped++;
+-	return NETDEV_TX_OK;
++	while (i)
++		cs_ne_tx_unmap(ne, &mapped[--i]);
++	return -EIO;
+ }
+ 
+ static netdev_tx_t cs_ne_start_xmit(struct sk_buff *skb, struct net_device *ndev)
+ {
+ 	struct cs_ne_port *port = netdev_priv(ndev);
++	u32 header = CS_NE_HDRA_CPU_PKT | FIELD_PREP(TX_HDRA_DVOQ, port->id * 8);
++	struct cs_ne_tx_buf mapped[CS_NE_TX_MAX_FRAGS + 1];
++	unsigned int head_len, total, nfrags = 0, i;
+ 	struct cs_ne *ne = port->ne;
+ 	struct cs_ne_txq *txq = &ne->txq;
++	struct sk_buff_head completed;
+ 	struct cs_ne_tx_buf *buf;
+-	u32 *desc, word3, free;
+-	dma_addr_t dma;
+-	netdev_tx_t ret;
+-	int len;
++	u16 head;
+ 
++	if (unlikely(skb->len > CS_NE_MAX_PKT_LEN))
++		goto drop;
++
++	total = skb->len;
+ 	if (skb_is_nonlinear(skb) && !skb_has_frag_list(skb) &&
+ 	    skb_shinfo(skb)->nr_frags <= CS_NE_TX_MAX_FRAGS &&
+-	    skb_headlen(skb) >= ETH_HLEN && skb->len >= CS_NE_TX_MIN_LEN) {
+-		spin_lock(&txq->lock);
+-		if (cs_ne_tx_free(txq) < CS_NE_TX_REAP_THRESH)
+-			cs_ne_tx_complete(ne);
+-		if (txq->stopping || txq->fault) {
+-			spin_unlock(&txq->lock);
+-			return NETDEV_TX_BUSY;
+-		}
+-		ret = cs_ne_xmit_sg(skb, ndev);
+-		cs_ne_tx_arm_timer(txq);
+-		spin_unlock(&txq->lock);
+-		return ret;
+-	}
+-
+-	if (skb_linearize(skb)) {
+-		dev_kfree_skb_any(skb);
+-		ndev->stats.tx_dropped++;
+-		return NETDEV_TX_OK;
+-	}
+-	len = skb->len;
+-	if (len < CS_NE_TX_MIN_LEN) {
+-		if (skb_padto(skb, CS_NE_TX_MIN_LEN)) {
+-			ndev->stats.tx_dropped++;
+-			return NETDEV_TX_OK;
++	    skb_headlen(skb) >= ETH_HLEN && total >= ETH_ZLEN) {
++		nfrags = skb_shinfo(skb)->nr_frags;
++		head_len = skb_headlen(skb);
++	} else {
++		if (skb_linearize(skb))
++			goto drop;
++		if (total < ETH_ZLEN) {
++			if (skb_padto(skb, ETH_ZLEN))
++				goto account_drop;
++			total = ETH_ZLEN;
+ 		}
+-		len = CS_NE_TX_MIN_LEN;
++		head_len = total;
+ 	}
+ 
++	if (cs_ne_tx_map(ne, skb, mapped, head_len, nfrags))
++		goto drop;
++
++	__skb_queue_head_init(&completed);
+ 	spin_lock(&txq->lock);
+ 	if (cs_ne_tx_free(txq) < CS_NE_TX_REAP_THRESH)
+-		cs_ne_tx_complete(ne);
+-	if (txq->stopping || txq->fault) {
+-		spin_unlock(&txq->lock);
+-		return NETDEV_TX_BUSY;
+-	}
+-	free = cs_ne_tx_free(txq);
+-	if (free < 2) {
++		cs_ne_tx_complete(ne, &completed);
++	if (!READ_ONCE(port->opened) || txq->stopping || txq->fault)
++		goto busy;
++	if (cs_ne_tx_free(txq) < nfrags + 2) {
+ 		cs_ne_tx_stop_all(ne);
+-		spin_unlock(&txq->lock);
+-		return NETDEV_TX_BUSY;
++		goto busy;
+ 	}
+ 
+-	dma = dma_map_single(ne->dev, skb->data, len, DMA_TO_DEVICE);
+-	if (dma_mapping_error(ne->dev, dma)) {
+-		spin_unlock(&txq->lock);
+-		dev_kfree_skb_any(skb);
+-		ndev->stats.tx_dropped++;
+-		return NETDEV_TX_OK;
++	head = txq->head;
++	for (i = 0; i <= nfrags; i++) {
++		buf = &txq->bufs[head];
++		*buf = mapped[i];
++		if (i == nfrags)
++			buf->skb = skb;
++		cs_ne_tx_desc(txq->desc + head * 8, header, buf->dma, buf->len,
++			      total, !i, i == nfrags);
++		head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
+ 	}
+-
+-	buf = &txq->bufs[txq->head];
+-	buf->skb = skb;
+-	buf->dma = dma;
+-	buf->len = len;
+-	buf->page = false;
+-
+-	word3 = TX_LSO_SEGMENT_EN | CS_NE_MAX_PKT_LEN;
+-	if (len < CS_NE_MIN_PKT_LEN)
+-		word3 |= TX_LSO_IP_LENFIX_EN;
+-
+-	desc = txq->desc + txq->head * 8;
+-	desc[1] = dma;
+-	desc[2] = len << 16;
+-	desc[3] = word3;
+-	desc[4] = CS_NE_HDRA_CPU_PKT | FIELD_PREP(TX_HDRA_DVOQ, port->id * 8);
+-	desc[5] = 0;
+-	desc[6] = 0;
+-	desc[7] = 0;
+-	dma_wmb();
+-	desc[0] = TX_DESC_OWN | TX_DESC_SOF | TX_DESC_EOF |
+-		  FIELD_PREP(TX_DESC_LEN, len);
+ 	dma_wmb();
++	WRITE_ONCE(txq->head, head);
++	writel(head, ne->dma + DMA_LSO_TXQ_WPTR(0));
+ 
+-	txq->head = (txq->head + 1) & (CS_NE_TX_DESC_NUM - 1);
+-	writel(txq->head, ne->dma + DMA_LSO_TXQ_WPTR(0));
+-
+-	dev_sw_netstats_tx_add(ndev, 1, len);
+-	free = (txq->tail - txq->head - 1) & (CS_NE_TX_DESC_NUM - 1);
+-	if (free < CS_NE_TX_MAX_FRAGS + 2)
++	dev_sw_netstats_tx_add(ndev, 1, total);
++	if (cs_ne_tx_free(txq) < CS_NE_TX_MAX_FRAGS + 2)
+ 		cs_ne_tx_stop_all(ne);
+ 	cs_ne_tx_arm_timer(txq);
+ 	spin_unlock(&txq->lock);
++	cs_ne_tx_consume(&completed);
++	return NETDEV_TX_OK;
++
++busy:
++	cs_ne_tx_arm_timer(txq);
++	spin_unlock(&txq->lock);
++	for (i = 0; i <= nfrags; i++)
++		cs_ne_tx_unmap(ne, &mapped[i]);
++	cs_ne_tx_consume(&completed);
++	return NETDEV_TX_BUSY;
++
++drop:
++	dev_kfree_skb_any(skb);
++account_drop:
++	DEV_STATS_INC(ndev, tx_dropped);
+ 	return NETDEV_TX_OK;
+ }
+ 
+@@ -1408,26 +1530,30 @@ int cs7542_ne_wfo_xmit(struct net_device
+ 	struct cs_ne_txq *txq;
+ 	struct cs_ne *ne;
+ 	dma_addr_t dma;
++	u16 head;
+ 	int error = -EAGAIN;
+ 
+ 	/* No netdev_priv access until this is an actual native NE device. */
+ 	if (!conduit || conduit->netdev_ops != &cs_ne_netdev_ops || !skb ||
+ 	    skb_is_nonlinear(skb) || skb_is_gso(skb) ||
+-	    skb->len < CS_NE_TX_MIN_LEN ||
++	    skb->len < ETH_HLEN || skb->len > CS_NE_MAX_PKT_LEN ||
+ 	    skb->ip_summed == CHECKSUM_PARTIAL || skb_vlan_tag_present(skb) ||
+ 	    !cs_wfo_frame(skb->data, skb->len, label))
+ 		return -EINVAL;
+ 	port = netdev_priv(conduit);
+ 	if (port->id != 1)
+ 		return -EXDEV;
++	/* The caller still owns the copy on failure. */
++	if (__skb_put_padto(skb, ETH_ZLEN, false))
++		return -ENOMEM;
+ 	ne = port->ne;
+ 	txq = &ne->txq;
+ 	spin_lock_bh(&txq->lock);
+ 	/* Last-port close/terminal cleanup use this same lock. */
+-	if (!port->opened || txq->stopping || txq->poll_stopping || txq->fault)
++	if (!READ_ONCE(port->opened) || txq->stopping || txq->poll_stopping || txq->fault)
+ 		goto unlock;
+-	cs_ne_tx_complete(ne);
+-	if (txq->fault || cs_ne_tx_free(txq) < 2)
++	/* Leave reclamation to NAPI and the timer outside wfo_tx_lock. */
++	if (cs_ne_tx_free(txq) < 2)
+ 		goto unlock;
+ 	dma = dma_map_single(ne->dev, skb->data, skb->len, DMA_TO_DEVICE);
+ 	if (dma_mapping_error(ne->dev, dma)) {
+@@ -1443,11 +1569,13 @@ int cs7542_ne_wfo_xmit(struct net_device
+ 	buf->dma = dma;
+ 	buf->len = skb->len;
+ 	buf->page = false;
+-	cs_ne_tx_desc(txq, cs_wfo_tx_header(), dma, skb->len, skb->len,
+-		      true, true);
++	head = txq->head;
++	cs_ne_tx_desc(txq->desc + head * 8, cs_wfo_tx_header(), dma,
++		      skb->len, skb->len, true, true);
+ 	dma_wmb();
+-	txq->head = (txq->head + 1) & (CS_NE_TX_DESC_NUM - 1);
+-	writel(txq->head, ne->dma + DMA_LSO_TXQ_WPTR(0));
++	head = (head + 1) & (CS_NE_TX_DESC_NUM - 1);
++	WRITE_ONCE(txq->head, head);
++	writel(head, ne->dma + DMA_LSO_TXQ_WPTR(0));
+ 	if (cs_ne_tx_free(txq) < CS_NE_TX_MAX_FRAGS + 2)
+ 		cs_ne_tx_stop_all(ne);
+ 	cs_ne_tx_arm_timer(txq);
+@@ -1461,9 +1589,14 @@ unlock:
+ static void cs_ne_mac_enable(struct cs_ne_port *port, bool enable)
+ {
+ 	u32 mask = NI_MAC_RX_RST | NI_MAC_TX_RST | NI_MAC_RX_EN | NI_MAC_TX_EN;
++	u32 val = NI_MAC_RX_EN | NI_MAC_TX_EN;
+ 
+-	ni_rmw(port->ne, NI_ETH_MAC_CONFIG0(port->id), mask,
+-	       enable ? (NI_MAC_RX_EN | NI_MAC_TX_EN) : 0);
++	/* Change speed with both paths disabled and the MAC out of reset. */
++	if (!enable) {
++		val = NI_MAC_RX_FLOW_DISABLE | NI_MAC_TX_FLOW_DISABLE;
++		mask |= val;
++	}
++	ni_rmw(port->ne, NI_ETH_MAC_CONFIG0(port->id), mask, val);
+ }
+ 
+ static void cs_ne_port_hw_init(struct cs_ne_port *port)
+@@ -1551,6 +1684,7 @@ static int cs_ne_open(struct net_device
+ {
+ 	struct cs_ne_port *port = netdev_priv(ndev);
+ 	struct cs_ne *ne = port->ne;
++	unsigned long flags;
+ 	int ret;
+ 
+ 	/* RTNL also protects the final probe activation. */
+@@ -1558,6 +1692,13 @@ static int cs_ne_open(struct net_device
+ 		return -ENODEV;
+ 	if (READ_ONCE(ne->txq.fault))
+ 		return -EIO;
++	/* Open does not reset XRAM or rebuild the DMA buffer pools. */
++	if (READ_ONCE(port->rx_fault))
++		return -EIO;
++
++	port->rd = ni_rd(ne, NI_CPUXRAM_CPU_CFG_RX(port->id)) & NI_XRAM_PTR_MASK;
++	if (!cs_ne_rx_in_ring(port, port->rd))
++		return -EIO;
+ 
+ 	ret = phylink_of_phy_connect(port->phylink, port->np, 0);
+ 	if (ret) {
+@@ -1565,11 +1706,12 @@ static int cs_ne_open(struct net_device
+ 		return ret;
+ 	}
+ 
+-	port->rd = ni_rd(ne, NI_CPUXRAM_CPU_CFG_RX(port->id)) & NI_XRAM_PTR_MASK;
+ 	port->rx_owned_polls = 0;
++	port->rx_batch_due = 0;
+ 	/* Invalidate an old completion after a failed open. */
+-	scoped_guard(spinlock_irqsave, &port->rx_irq_lock)
+-		port->rx_poll_seq++;
++	spin_lock_irqsave(&port->rx_irq_lock, flags);
++	port->rx_poll_seq++;
++	spin_unlock_irqrestore(&port->rx_irq_lock, flags);
+ 	napi_enable(&port->napi);
+ 	ret = request_irq(port->irq, cs_ne_rx_irq, 0, ndev->name, port);
+ 	if (ret)
+@@ -1587,10 +1729,10 @@ static int cs_ne_open(struct net_device
+ 	/* A concurrent TX fault must be able to stop this queue permanently. */
+ 	netif_start_queue(ndev);
+ 	spin_unlock_bh(&ne->txq.lock);
+-	scoped_guard(spinlock_irqsave, &port->rx_irq_lock) {
+-		ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
+-		ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), 1);
+-	}
++	spin_lock_irqsave(&port->rx_irq_lock, flags);
++	ni_wr(ne, NI_CPUXRAM_RXPKT_INTENABLE(port->id), 0);
++	ni_wr(ne, NI_CPUXRAM_RXPKT_INTERRUPT(port->id), 1);
++	spin_unlock_irqrestore(&port->rx_irq_lock, flags);
+ 	/* A packet queued while down need not produce a new interrupt edge.
+ 	 * Poll once with interrupts masked; NAPI completion rearms them.
+ 	 */
+@@ -1644,17 +1786,21 @@ static int cs_ne_stop(struct net_device
+ 	free_irq(port->irq, port);
+ 	napi_disable(&port->napi);
+ 	synchronize_net();
+-	cancel_delayed_work_sync(&port->rx_owned_retry);
++	hrtimer_cancel(&port->rx_retry);
+ 	phylink_disconnect_phy(port->phylink);
+ 	if (last) {
++		struct sk_buff_head completed;
++
++		__skb_queue_head_init(&completed);
+ 		/* DMA may complete after NAPI is disabled. Reap only confirmed
+ 		 * completions and retain polling until the shared ring is empty.
+ 		 * Hardware-owned mappings remain live until completion or reset.
+ 		 */
+ 		spin_lock_bh(&ne->txq.lock);
+-		cs_ne_tx_complete(ne);
++		cs_ne_tx_complete(ne, &completed);
+ 		cs_ne_tx_arm_timer(&ne->txq);
+ 		spin_unlock_bh(&ne->txq.lock);
++		cs_ne_tx_consume(&completed);
+ 	}
+ 	return 0;
+ }
+@@ -1686,11 +1832,11 @@ static void cs_ne_get_pauseparam(struct
+ 				 struct ethtool_pauseparam *pause)
+ {
+ 	struct cs_ne_port *port = netdev_priv(ndev);
+-	u32 val = ni_rd(port->ne, NI_ETH_MAC_CONFIG0(port->id));
++	u32 value = ni_rd(port->ne, NI_ETH_MAC_CONFIG0(port->id));
+ 
+ 	pause->autoneg = 0;
+-	pause->rx_pause = !(val & NI_MAC_RX_FLOW_DISABLE);
+-	pause->tx_pause = !(val & NI_MAC_TX_FLOW_DISABLE);
++	pause->rx_pause = !(value & NI_MAC_RX_FLOW_DISABLE);
++	pause->tx_pause = !(value & NI_MAC_TX_FLOW_DISABLE);
+ }
+ 
+ static const struct ethtool_ops cs_ne_ethtool_ops = {
+@@ -1730,6 +1876,7 @@ static const struct net_device_ops cs_ne
+ 	.ndo_open = cs_ne_open,
+ 	.ndo_stop = cs_ne_stop,
+ 	.ndo_start_xmit = cs_ne_start_xmit,
++	/* The FE CPU path steers by ingress port. The NI prefix is shared. */
+ 	.ndo_set_mac_address = eth_mac_addr,
+ 	.ndo_validate_addr = eth_validate_addr,
+ 	.ndo_eth_ioctl = cs_ne_eth_ioctl,
+@@ -1753,13 +1900,15 @@ static void cs_ne_port_cleanup(void *dat
+ #endif
+ 	if (port->registered)
+ 		unregister_netdev(port->ndev);
+-	cancel_delayed_work_sync(&port->rx_owned_retry);
++	hrtimer_cancel(&port->rx_retry);
+ #ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+ 	cs7542_ft_live_put(port->live);
+ 	port->live = NULL;
+ #endif
+ 	phylink_destroy(port->phylink);
+ 	netif_napi_del(&port->napi);
++	port->ndev->dev.of_node = NULL;
++	of_node_put(port->np);
+ 	/* The shared completion poll can outlive a closed port. */
+ 	spin_lock_bh(&port->ne->txq.lock);
+ 	port->ne->ports[port->id] = NULL;
+@@ -1789,7 +1938,7 @@ static int cs_ne_cache_addresses(struct
+ 		}
+ 	}
+ 
+-	return present ? 0 : -ENODEV;
++	return present ? (int)present : -ENODEV;
+ }
+ 
+ static int cs_ne_probe_port(struct cs_ne *ne, struct device_node *np)
+@@ -1799,7 +1948,7 @@ static int cs_ne_probe_port(struct cs_ne
+ 	struct net_device *ndev;
+ 	char irqname[8];
+ 	u32 id;
+-	int ret;
++	int i, ret;
+ 
+ 	ret = of_property_read_u32(np, "reg", &id);
+ 	if (ret || id >= CS_NE_PORTS || ne->ports[id]) {
+@@ -1814,9 +1963,11 @@ static int cs_ne_probe_port(struct cs_ne
+ 	port = netdev_priv(ndev);
+ 	port->ne = ne;
+ 	port->ndev = ndev;
+-	port->np = np;
+ 	port->id = id;
+ 	spin_lock_init(&port->rx_irq_lock);
++	for (i = 0; i < id; i++)
++		port->rx_first += cs_ne_xram_rx_units[i];
++	port->rx_end = port->rx_first + cs_ne_xram_rx_units[id];
+ 
+ 	snprintf(irqname, sizeof(irqname), "eth%u", id);
+ 	port->irq = platform_get_irq_byname(to_platform_device(dev), irqname);
+@@ -1831,17 +1982,22 @@ static int cs_ne_probe_port(struct cs_ne
+ 	if (ne->random_addresses & BIT(id))
+ 		ndev->addr_assign_type = NET_ADDR_RANDOM;
+ 
+-	ndev->dev.of_node = np;
++	port->np = of_node_get(np);
++	ndev->dev.of_node = port->np;
++	/* Completion and transmit use the shared TX lock in softirq context. */
++	ndev->priv_flags |= IFF_DISABLE_NETPOLL;
++	/* Each outstanding skb needs its own completion list links. */
++	ndev->priv_flags &= ~IFF_TX_SKB_SHARING;
+ 	ndev->netdev_ops = &cs_ne_netdev_ops;
+ 	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+ 	ndev->ethtool_ops = &cs_ne_ethtool_ops;
+-	ndev->priv_flags &= ~IFF_TX_SKB_SHARING;
+ 	ndev->hw_features = NETIF_F_SG;
+ 	ndev->features = NETIF_F_SG;
+ 	ndev->vlan_features = NETIF_F_SG;
+ 	ndev->min_mtu = ETH_MIN_MTU;
+ 	ndev->max_mtu = CS_NE_MAX_PKT_LEN - ETH_HLEN - ETH_FCS_LEN - 16;
+-	INIT_DELAYED_WORK(&port->rx_owned_retry, cs_ne_rx_owned_retry);
++	hrtimer_setup(&port->rx_retry, cs_ne_rx_retry_timer, CLOCK_MONOTONIC,
++		      HRTIMER_MODE_ABS_SOFT);
+ 	netif_napi_add(ndev, &port->napi, cs_ne_rx_poll);
+ 
+ 	port->phylink_config.dev = &ndev->dev;
+@@ -1860,11 +2016,14 @@ static int cs_ne_probe_port(struct cs_ne
+ 	if (IS_ERR(port->phylink)) {
+ 		ret = PTR_ERR(port->phylink);
+ 		netif_napi_del(&port->napi);
++		ndev->dev.of_node = NULL;
++		of_node_put(port->np);
+ 		return ret;
+ 	}
+ 	ret = devm_add_action_or_reset(dev, cs_ne_port_cleanup, port);
+ 	if (ret)
+ 		return ret;
++
+ #ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+ 	if (id == 1) {
+ 		port->live = cs7542_ft_live_create(ndev, id);
+@@ -1966,13 +2125,12 @@ static int cs_ne_drain(struct cs_ne *ne)
+ 				  20, CS_NE_DRAIN_TIMEOUT_US);
+ }
+ 
+-/* Retain the device and mappings if the engine could not be stopped. */
++/* Leave DMA buffers allocated if the engine could not be stopped. */
+ static void cs_ne_context_release(void *data)
+ {
+ 	struct cs_ne *ne = data;
+ 
+ 	if (ne->dma_pinned) {
+-		get_device(ne->dev);
+ 		dev_err(ne->dev, "DMA shutdown failed, retaining allocations until reboot\n");
+ 		return;
+ 	}
+@@ -2033,10 +2191,7 @@ static void cs_ne_hw_cleanup(void *data)
+ 	for (i = 0; i < CS_NE_TX_DESC_NUM; i++) {
+ 		buf = &txq->bufs[i];
+ 		if (buf->len) {
+-			if (buf->page)
+-				dma_unmap_page(ne->dev, buf->dma, buf->len, DMA_TO_DEVICE);
+-			else
+-				dma_unmap_single(ne->dev, buf->dma, buf->len, DMA_TO_DEVICE);
++			cs_ne_tx_unmap(ne, buf);
+ 			buf->len = 0;
+ 		}
+ 		if (buf->skb) {
+@@ -2077,7 +2232,7 @@ static void __iomem *cs_ne_iomap(struct
+ 
+ 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+ 	if (!res || resource_size(res) < minimum_size)
+-		return ERR_PTR(-EINVAL);
++		return IOMEM_ERR_PTR(-EINVAL);
+ 	return devm_ioremap_resource(&pdev->dev, res);
+ }
+ 
+@@ -2132,7 +2287,7 @@ static int cs_ne_fe_retire_quiet(void *c
+ 	int error = -EAGAIN;
+ 	bool tx_empty;
+ 
+-	if (!ne->hw_active || !ne->hw_accessible || ne->hw_cleanup_done)
++	if (!ne->hw_active || ne->hw_cleanup_done)
+ 		return -EAGAIN;
+ 	/* Endpoint removal has fenced its producers and drained CPU readers.
+ 	 * Do not mistake an empty fabric for completion of an older frame still
+@@ -2140,11 +2295,8 @@ static int cs_ne_fe_retire_quiet(void *c
+ 	 * this check; the retired endpoint cannot publish another descriptor.
+ 	 */
+ 	spin_lock_bh(&ne->txq.lock);
+-	tx_empty = false;
+-	if (!ne->txq.stopping && !ne->txq.poll_stopping && !ne->txq.fault) {
+-		cs_ne_tx_complete(ne);
+-		tx_empty = !ne->txq.fault && ne->txq.head == ne->txq.tail;
+-	}
++	tx_empty = !ne->txq.stopping && !ne->txq.poll_stopping &&
++		   !ne->txq.fault && ne->txq.head == ne->txq.tail;
+ 	spin_unlock_bh(&ne->txq.lock);
+ 	if (!tx_empty)
+ 		return -EAGAIN;
+@@ -2227,9 +2379,16 @@ static int cs_ne_probe(struct platform_d
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *np;
++	unsigned int ports;
+ 	int ret, i, nports = 0;
+ 	struct cs_ne *ne;
+ 
++	/* An IOMMU domain can be detached on unbind even if the driver
++	 * retains the buffers after a failed DMA shutdown.
++	 */
++	if (device_iommu_mapped(dev))
++		return dev_err_probe(dev, -EOPNOTSUPP, "IOMMU not supported\n");
++
+ 	ne = kzalloc(sizeof(*ne), GFP_KERNEL);
+ 	if (!ne)
+ 		return -ENOMEM;
+@@ -2239,7 +2398,10 @@ static int cs_ne_probe(struct platform_d
+ 	if (ret)
+ 		return ret;
+ 	xa_init(&ne->rx_buffers);
+-	INIT_LIST_HEAD(&ne->rx_pending);
++	for (i = 0; i < CS_NE_PORTS; i++) {
++		spin_lock_init(&ne->rx_pool[i].lock);
++		INIT_LIST_HEAD(&ne->rx_pending[i]);
++	}
+ 	spin_lock_init(&ne->rx_lock);
+ 	INIT_DELAYED_WORK(&ne->rx_retry, cs_ne_rx_retry);
+ 	/* Keep all allocated buffers CPU-owned until probe commits. */
+@@ -2289,8 +2451,9 @@ static int cs_ne_probe(struct platform_d
+ 		return ret;
+ 
+ 	ret = cs_ne_cache_addresses(ne);
+-	if (ret)
++	if (ret < 0)
+ 		return ret;
++	ports = ret;
+ 
+ #ifdef CONFIG_CS7542_FE_LIVE_OWNER
+ 	ne->fe_live = cs7542_fe_live_create(
+@@ -2323,8 +2486,7 @@ static int cs_ne_probe(struct platform_d
+ 	ret = reset_control_bulk_deassert(CS_NE_NUM_RESETS, ne->resets);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "release engine reset\n");
+-	ne->hw_accessible = true;
+-	ret = cs_ne_ni_init(ne);
++	ret = cs_ne_ni_init(ne, ports);
+ 	if (ret)
+ 		return ret;
+ 	ret = cs_ne_dma_init(ne);
+@@ -2347,8 +2509,6 @@ static int cs_ne_probe(struct platform_d
+ #endif
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "FE init failed\n");
+-	writel(readl(ne->fe + FETOP_FE_PRSR_CFG_0) & ~FE_L4_CHKSUM_CHK_DISABLE,
+-	       ne->fe + FETOP_FE_PRSR_CFG_0);
+ 
+ 	/* phylink_create() and destroy() may acquire RTNL themselves. */
+ 	for_each_available_child_of_node(dev->of_node, np) {
+@@ -2391,9 +2551,9 @@ static int cs_ne_probe(struct platform_d
+ 	cs7542_fe_live_activate(ne->fe_live);
+ #endif
+ 	/* There are no fallible probe operations after publishing DMA addresses. */
+-	spin_lock_irq(&ne->rx_lock);
++	spin_lock_bh(&ne->rx_lock);
+ 	ne->rx_stopping = false;
+-	spin_unlock_irq(&ne->rx_lock);
++	spin_unlock_bh(&ne->rx_lock);
+ 	cs_ne_rx_kick(ne);
+ 	writel(DMA_ENABLE | FIELD_PREP(DMA_BURST_LEN, 3),
+ 	       ne->dma + DMA_LSO_TXDMA_CONTROL);
+@@ -2408,7 +2568,6 @@ static const struct of_device_id cs_ne_o
+ 	{ .compatible = "cortina,cs7542-ethernet" },
+ 	{ }
+ };
+-
+ MODULE_DEVICE_TABLE(of, cs_ne_of_match);
+ 
+ static struct platform_driver cs_ne_driver = {
+@@ -2417,14 +2576,11 @@ static struct platform_driver cs_ne_driv
+ 	.shutdown = cs_ne_shutdown,
+ 	.driver = {
+ 		.name = "cs7542-ethernet",
+-#ifdef CONFIG_CS7542_FT_LIVE_BRIDGE
+-		.suppress_bind_attrs = true,
+-#endif
+ 		.of_match_table = cs_ne_of_match,
+ 	},
+ };
+-
+ module_platform_driver(cs_ne_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina CS7542 network engine driver");
+ MODULE_LICENSE("GPL");
+--- a/drivers/net/ethernet/cortina/cs752x_sch_tm.c
++++ b/drivers/net/ethernet/cortina/cs752x_sch_tm.c
+@@ -381,25 +381,30 @@ int cs752x_sch_init(struct device *dev,
+ 		ret = cs752x_sch_set_port_burst(dev, sch, port, 0);
+ 		if (ret)
+ 			return ret;
+-		ret = cs752x_sch_bypass_shaper(dev, sch, port + SCH_LT_BASE_ID, 0);
++		ret = cs752x_sch_bypass_shaper(dev, sch,
++					       port + SCH_LT_BASE_ID, 0);
+ 		if (ret)
+ 			return ret;
+-		ret = cs752x_sch_bypass_shaper(dev, sch, port + SCH_ST_BASE_ID, 0);
++		ret = cs752x_sch_bypass_shaper(dev, sch,
++					       port + SCH_ST_BASE_ID, 0);
+ 		if (ret)
+ 			return ret;
+ 
+ 		for (q = 0; q < SCH_MAX_PORT_QUEUE; q++) {
+-			ret = cs752x_sch_enable_voq_drr(dev, sch,
+-							port * SCH_MAX_PORT_QUEUE + q,
+-							SCH_DEFAULT_QUANTA, cpu_port);
+-			if (ret)
+-				return ret;
+-			ret = cs752x_sch_bypass_shaper(dev, sch,
+-						       port + SCH_DRR_BASE_ID,
+-						       cpu_port);
++			unsigned int voq = port * SCH_MAX_PORT_QUEUE + q;
++
++			ret = cs752x_sch_enable_voq_drr(dev, sch, voq,
++							SCH_DEFAULT_QUANTA,
++							cpu_port);
+ 			if (ret)
+ 				return ret;
+ 		}
++
++		/* All DRR queues on a port share one shaper. */
++		ret = cs752x_sch_bypass_shaper(dev, sch, port + SCH_DRR_BASE_ID,
++					       cpu_port);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	val = readl(sch + SCH_SHAPER_CONFIGURATION);
+@@ -425,7 +430,7 @@ static int cs752x_tm_wait_init_done(stru
+ 	u32 val;
+ 	int ret;
+ 
+-	/* init_done is valid while INIT is asserted; clearing INIT clears it. */
++	/* Clearing INIT also clears init_done. */
+ 	ret = readl_poll_timeout(tm + status_off, val, val & init_done, 10,
+ 				 TM_INIT_TIMEOUT_US);
+ 	if (ret)
+@@ -496,6 +501,7 @@ static int cs752x_tm_bm_set_voq_mem(stru
+ 	profile = voq >= TM_BM_CPU_VOQ_PROFILE_FIRST &&
+ 		  voq < TM_BM_CPU_VOQ_PROFILE_END ? 1 : 0;
+ 	wred_profile = voq & 0x1f;
++	/* BM uses the low three group bits. The QM maps the full CPU VOQ. */
+ 	dest_port = (voq >> 3) & 0x7;
+ 
+ 	word.off = TM_BM_VOQ_MEM_DATA;
+@@ -546,7 +552,7 @@ static int cs752x_tm_bm_init(struct devi
+ 	if (ret)
+ 		return ret;
+ 
+-	/* As in the SDK, bypass only the initialization walk, then restore BM. */
++	/* Restore BM after bypassing the initialization walk. */
+ 	writel(cfg, tm + TM_BM_CONFIG_0);
+ 
+ 	writel(FIELD_PREP(TM_BM_TRAFFIC_CONTROL_2_WARNING_THRESHOLD_INT, 0),
+@@ -582,6 +588,7 @@ static int cs752x_tm_pol_set_flow_police
+ 						   unsigned int id)
+ {
+ 	struct cs752x_tm_mem_word words[2];
++	u32 addr = FIELD_PREP(TM_POL_FLOW_PROFILE_MEM_ACCESS_ADDR, id);
+ 
+ 	words[0].off = TM_POL_FLOW_PROFILE_MEM_DATA0;
+ 	words[0].val = 0;
+@@ -591,9 +598,7 @@ static int cs752x_tm_pol_set_flow_police
+ 	return cs752x_tm_mem_write(dev, tm, TM_POL_CONFIG_0,
+ 				   TM_POL_CONFIG_0_CPU_FULL_ACCESS,
+ 				   TM_POL_FLOW_PROFILE_MEM_ACCESS,
+-				   FIELD_PREP(TM_POL_FLOW_PROFILE_MEM_ACCESS_ADDR,
+-					      id),
+-				   words, 2);
++				   addr, words, 2);
+ }
+ 
+ static int cs752x_tm_pol_init(struct device *dev, void __iomem *tm)
+@@ -658,8 +663,8 @@ static int cs752x_tm_pm_init(struct devi
+ 	int ret;
+ 
+ 	cfg = readl(tm + TM_PM_CONFIG_0);
+-	cfg &= ~(TM_PM_CONFIG_0_DISABLE | TM_PM_CONFIG_0_AUTO_CLEAR_ON_READ_MODE |
+-		 TM_PM_CONFIG_0_INIT);
++	cfg &= ~(TM_PM_CONFIG_0_DISABLE |
++		 TM_PM_CONFIG_0_AUTO_CLEAR_ON_READ_MODE | TM_PM_CONFIG_0_INIT);
+ 	cfg |= FIELD_PREP(TM_PM_CONFIG_0_AUTO_CLEAR_ON_READ_MODE,
+ 			  TM_PM_READ_MODE_CLEAR_ALL);
+ 
