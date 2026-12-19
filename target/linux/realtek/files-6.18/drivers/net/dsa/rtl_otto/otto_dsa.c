@@ -407,9 +407,13 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	/* reset to default flags for new net_bridge_port */
 	priv->ports[port].isolated = false;
 	priv->ports[port].cached_flags = 0;
-	/* DSA does not hand down MAB, which a LAG can have before this member joins */
+	/* DSA hands down neither MAB nor BR_ISOLATED, which a LAG can have before a member joins */
 	if (brport && br_port_flag_is_set(brport, BR_PORT_MAB))
 		priv->ports[port].cached_flags = BR_PORT_MAB;
+	if (brport && br_port_flag_is_set(brport, BR_ISOLATED)) {
+		priv->ports[port].isolated = true;
+		priv->ports[port].cached_flags |= BR_ISOLATED;
+	}
 
 	if (proto == ETH_P_8021AD) {
 		priv->r->vlan_port_qinq_set(priv, port, true);
