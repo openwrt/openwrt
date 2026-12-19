@@ -2,7 +2,7 @@
 
 import * as nl80211 from 'nl80211';
 import * as libubus from 'ubus';
-import { readfile, stat } from "fs";
+import { readfile } from "fs";
 import { json_file_read, board_wlan } from 'wifi.utils';
 
 let wifi_devices = json_file_read('/usr/share/wifi_devices.json');
@@ -52,6 +52,52 @@ function get_max_power(iface) {
 	return 0;
 }
 
+const hardware_id_attrs = [
+	[ 'vendor', 0 ],
+	[ 'device', 1 ],
+	[ 'subsystem_vendor', 2 ],
+	[ 'subsystem_device', 3 ],
+	[ '../idVendor', 2 ],
+	[ '../idProduct', 3 ],
+	[ 'idVendor', 2 ],
+	[ 'idProduct', 3 ],
+];
+
+function hardware_id_read(path) {
+	let id = [ 0, 0, 0, 0 ];
+
+	for (let attr in hardware_id_attrs) {
+		let val = trim(readfile(path + attr[0]));
+
+		if (val)
+			id[attr[1]] = hex(val);
+	}
+
+	return id;
+}
+
+function hardware_entry_matches(entry, id) {
+	for (let i = 0; i < 4; i++) {
+		let want = hex(entry[i]);
+
+		if (want != 0xffff && want != id[i])
+			return false;
+	}
+
+	return true;
+}
+
+function hardware_entry_find(id) {
+	if (!id[0] && !id[1] && !id[2] && !id[3])
+		return null;
+
+	for (let entry in wifi_devices?.pci)
+		if (hardware_entry_matches(entry, id))
+			return entry;
+
+	return null;
+}
+
 function get_hardware_id(iface) {
 	let hw = {
 		type: 'nl80211',
@@ -60,24 +106,13 @@ function get_hardware_id(iface) {
 		channel_offset: 0,
 	};
 
-	let path = `/sys/class/ieee80211/phy${iface.wiphy}/device/`;
-	if (stat(path + 'vendor')) {
-		let data = [];
-		for (let lookup in [ 'vendor', 'device', 'subsystem_vendor', 'subsystem_device' ])
-			push(data, trim(readfile(path + lookup), '\n'));
-		
-		for (let device in wifi_devices?.pci) {
-			let match = 0;
-			for (let i = 0; i < 4; i++)
-				if (lc(data[i]) == lc(device[i]))
-					match++;
-			if (match == 4) {
-				hw.type = `${data[0]}:${data[1]} ${data[2]}:${data[3]}`;
-				hw.power_offset = device[4];
-				hw.channel_offset = device[5];
-				hw.id = `${device[6]} ${device[7]}`;
-			}
-		}
+	let id = hardware_id_read(`/sys/class/ieee80211/phy${iface.wiphy}/device/`);
+	let entry = hardware_entry_find(id);
+	if (entry) {
+		hw.type = sprintf('0x%04x:0x%04x 0x%04x:0x%04x', id[0], id[1], id[2], id[3]);
+		hw.power_offset = entry[4];
+		hw.channel_offset = entry[5];
+		hw.id = `${entry[6]} ${entry[7]}`;
 	}
 
 	let compatible = trim(readfile(`/sys/class/net/${iface.ifname}/device/of_node/compatible`), '\n');
