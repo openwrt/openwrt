@@ -1,0 +1,167 @@
+From 58df9c20071f589ddb76a57e2a129772e5cc901f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 17 Dec 2026 13:13:22 +0000
+Subject: [PATCH] net: pse-pd: si3474: support reset-gpios
+
+The Si3474 keeps its port configuration across a host reboot, so a PI
+that was enabled while waiting for a PD reads as disabled when the
+driver probes again. Pulse the RESETb input described by reset-gpios
+at probe and wait the 30 ms the firmware needs to boot (data sheet rev
+0.5, 2.13); the controller does not acknowledge its I2C address before
+that, although table 5.3 lists 5 ms. A hard reset requires
+the host to write PORT_REMAP and PORTnm_2P4P_MODE once (4.24, 4.26), so
+write the identity remap the channel numbering assumes and the 4-pair
+mode of each PI, and keep the power allocation set by the AUTO pin or
+the reset default.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/net/pse-pd/si3474.c | 86 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 84 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/pse-pd/si3474.c
++++ b/drivers/net/pse-pd/si3474.c
+@@ -88,6 +88,8 @@
+ 
+ #include <linux/bitmap.h>
+ #include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -100,6 +102,16 @@
+ #define IC_ID 0x05
+ #define SI3474_DEVICE_ID (MANUFACTURER_ID << 3 | IC_ID)
+ 
++/* Data sheet rev 0.5: RESETb pulse width (pin 44) and boot time (2.13) */
++#define SI3474_RESET_PULSE_US 10
++#define SI3474_BOOT_US (30 * USEC_PER_MSEC)
++
++/* Port configuration registers, written once after a hard reset */
++#define PORT_REMAP_REG 0x26
++#define PORT_REMAP_IDENTITY 0xE4
++#define POWER_ALLOCATION_REG 0x29
++#define POWER_ALLOCATION_4P_MASK (BIT(7) | BIT(3))
++
+ /* Misc registers */
+ #define VENDOR_IC_ID_REG 0x1B
+ #define TEMPERATURE_REG 0x2C
+@@ -175,6 +187,9 @@
+ /* PORT12 / PORT34 PCUT_FAULT_4P bits of SUPPLY_EVENT */
+ #define CHAN_PCUT_FAULT_4P_BIT(chan) BIT(2 + CHAN_IDX(chan) / 2)
+ 
++/* PORT12 / PORT34 2P4P_MODE bits of POWER_ALLOCATION */
++#define CHAN_2P4P_MODE_BIT(chan) BIT(3 + 4 * (CHAN_IDX(chan) / 2))
++
+ struct si3474_pi_desc {
+ 	u8 chan[2];
+ 	bool is_4p;
+@@ -200,6 +215,7 @@ struct si3474_priv {
+ 	unsigned long class_pis;
+ 	unsigned long power_pis;
+ 	unsigned long pending_pis;
++	bool hw_reset;
+ };
+ 
+ static struct si3474_priv *to_si3474_priv(struct pse_controller_dev *pcdev)
+@@ -402,17 +418,59 @@ static int si3474_get_of_channels(struct
+ 	return 0;
+ }
+ 
++static int si3474_ports_init(struct si3474_priv *priv)
++{
++	u8 mode[2] = {};
++	int quad, id;
++	u8 chan;
++	s32 ret;
++
++	for (id = 0; id < SI3474_MAX_CHANS; id++) {
++		if (!priv->pi[id].is_4p)
++			continue;
++
++		chan = priv->pi[id].chan[0];
++		mode[si3474_chan_quad(chan)] |= CHAN_2P4P_MODE_BIT(chan);
++	}
++
++	for (quad = 0; quad < 2; quad++) {
++		ret = i2c_smbus_write_byte_data(priv->client[quad],
++						PORT_REMAP_REG,
++						PORT_REMAP_IDENTITY);
++		if (ret)
++			return ret;
++
++		ret = i2c_smbus_read_byte_data(priv->client[quad],
++					       POWER_ALLOCATION_REG);
++		if (ret < 0)
++			return ret;
++
++		ret = (ret & ~POWER_ALLOCATION_4P_MASK) | mode[quad];
++		ret = i2c_smbus_write_byte_data(priv->client[quad],
++						POWER_ALLOCATION_REG, ret);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int si3474_setup_pi_matrix(struct pse_controller_dev *pcdev)
+ {
+ 	struct si3474_priv *priv = to_si3474_priv(pcdev);
+ 	s32 ret;
+ 
+ 	ret = si3474_get_of_channels(priv);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		dev_warn(&priv->client[0]->dev,
+ 			 "Unable to parse DT PSE power interface matrix\n");
++		return ret;
++	}
+ 
+-	return ret;
++	if (!priv->hw_reset)
++		return 0;
++
++	return si3474_ports_init(priv);
+ }
+ 
+ static int si3474_pi_power_on(struct si3474_priv *priv, int id)
+@@ -937,6 +995,26 @@ static const struct pse_controller_ops s
+ 	.pi_get_pw_status = si3474_pi_get_pw_status,
+ };
+ 
++static int si3474_hw_reset(struct si3474_priv *priv, struct device *dev)
++{
++	struct gpio_desc *reset;
++
++	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset),
++				     "Failed to get reset GPIO\n");
++
++	if (!reset)
++		return 0;
++
++	usleep_range(SI3474_RESET_PULSE_US, 2 * SI3474_RESET_PULSE_US);
++	gpiod_set_value_cansleep(reset, 0);
++	fsleep(SI3474_BOOT_US);
++	priv->hw_reset = true;
++
++	return 0;
++}
++
+ static void si3474_ancillary_i2c_remove(void *data)
+ {
+ 	struct i2c_client *client = data;
+@@ -960,6 +1038,10 @@ static int si3474_i2c_probe(struct i2c_c
+ 	if (!priv)
+ 		return -ENOMEM;
+ 
++	ret = si3474_hw_reset(priv, dev);
++	if (ret)
++		return ret;
++
+ 	ret = i2c_smbus_read_byte_data(client, VENDOR_IC_ID_REG);
+ 	if (ret < 0)
+ 		return ret;

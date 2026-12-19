@@ -1,0 +1,28 @@
+From c2bc8db767e1afa7b0ca4e12a668ef423ed67e1b Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 17 Dec 2026 13:13:14 +0000
+Subject: [PATCH] dt-bindings: net: pse-pd: skyworks,si3474: add reset-gpios
+
+The Si3474 has an active-low RESETb input that boards may connect to a
+GPIO. A hard reset is the only way to bring the controller back to its
+power-up state, as it otherwise keeps its port configuration across a
+host reboot. Document it as reset-gpios.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../devicetree/bindings/net/pse-pd/skyworks,si3474.yaml       | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/pse-pd/skyworks,si3474.yaml
++++ b/Documentation/devicetree/bindings/net/pse-pd/skyworks,si3474.yaml
+@@ -30,6 +30,10 @@ properties:
+     description: INTb output, asserted low by an unserved event in either
+       quad.
+ 
++  reset-gpios:
++    maxItems: 1
++    description: RESETb input, resets both quads to their power-up state.
++
+   channels:
+     description: The Si3474 is a single-chip PoE PSE controller managing
+       8 physical power delivery channels. Internally, it's structured
