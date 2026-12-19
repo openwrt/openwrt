@@ -7,8 +7,8 @@ PKG_RELEASE:=1
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/firmware/qca-wireless.git
 PKG_SOURCE_DATE:=2026-12-12
-PKG_SOURCE_VERSION:=54a48d9628206d41496a09dc935b56c34dd775ea
-PKG_MIRROR_HASH:=9b73577cfd309e056a0f1177e595ca92a40781459726a06f8856d4411c9322dc
+PKG_SOURCE_VERSION:=7740d8300c1537865a5d8e8903e2e6805a259735
+PKG_MIRROR_HASH:=e38c84a05278959c2d1e6ebac11040e3b7806e54a92de54c2339c7fdb7576224
 PKG_FLAGS:=nonshared
 
 include $(INCLUDE_DIR)/package.mk
@@ -32,6 +32,7 @@ ALLWIFIBOARDS:= \
 	alfa-network_ap120c-ax \
 	aliyun_ap8220 \
 	arcadyan_aw1000 \
+	arista_o-105 \
 	aruba_ap-303 \
 	aruba_ap-303h \
 	aruba_ap-325 \
@@ -253,6 +254,7 @@ $(eval $(call generate-ipq-wifi-package,8devices_mango,8devices Mango))
 $(eval $(call generate-ipq-wifi-package,alfa-network_ap120c-ax,ALFA Network AP120C-AX))
 $(eval $(call generate-ipq-wifi-package,aliyun_ap8220,Aliyun AP8220))
 $(eval $(call generate-ipq-wifi-package,arcadyan_aw1000,Arcadyan AW1000))
+$(eval $(call generate-ipq-wifi-package,arista_o-105,Arista O-105))
 $(eval $(call generate-ipq-wifi-package,aruba_ap-303,Aruba AP-303))
 $(eval $(call generate-ipq-wifi-package,aruba_ap-303h,Aruba AP-303H))
 $(eval $(call generate-ipq-wifi-package,aruba_ap-325,Aruba AP-325))

@@ -12,6 +12,10 @@ case "$board" in
 alfa-network,ap120c-ac)
 	ucidef_set_led_netdev "wan" "WAN" "amber:wan" "wan"
 	;;
+arista,o-105)
+	ucidef_set_led_netdev "lan1" "LAN1" "90000.mdio-1:19:green:lan-1" "lan1" "link"
+	ucidef_set_led_netdev "lan2" "LAN2" "90000.mdio-1:1a:green:lan-2" "lan2" "link"
+	;;
 asus,rt-ac42u)
 	ucidef_set_led_netdev "lan1" "LAN1" "blue:lan-1" "lan1"
 	ucidef_set_led_netdev "lan2" "LAN2" "blue:lan-2" "lan2"
