@@ -22,7 +22,7 @@ board=$(board_name)
 
 case "$board" in
 fsl,T4240RDB)
-	local t4240_rootfs="$(platform_get_rootfs_device)"
+	t4240_rootfs="$(platform_get_rootfs_device)"
 	case "$t4240_rootfs" in
 		mmcblk*)
 			ubootenv_add_uci_config "/dev/mmcblk0" "0x101000" "0x2000" "0x1000"
