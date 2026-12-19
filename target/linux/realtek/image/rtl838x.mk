@@ -408,6 +408,16 @@ define Device/tplink_sg2210p-v3
 endef
 TARGET_DEVICES += tplink_sg2210p-v3
 
+define Device/tplink_sg2218-v1
+  SOC := rtl8382
+  KERNEL_SIZE := 6m
+  IMAGE_SIZE := 26m
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := SG2218
+  DEVICE_VARIANT := v1
+endef
+TARGET_DEVICES += tplink_sg2218-v1
+
 define Device/tplink_t1600g-28ts-v3
   SOC := rtl8382
   KERNEL_SIZE := 6m
