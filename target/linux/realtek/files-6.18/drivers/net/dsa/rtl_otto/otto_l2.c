@@ -64,6 +64,20 @@
 
 #define RTL839X_SPCL_TRAP_ARP_CTRL		(0x1060)
 
+#define SALRN_MODE_DISABLED			2
+#define SALRN_MODE_HARDWARE			0
+#define SALRN_MODE_MASK				0x3
+#define SALRN_PORT_SHIFT(p)			((p % 16) * 2)
+
+void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	int shift = SALRN_PORT_SHIFT(port);
+	int val = enable ? SALRN_MODE_HARDWARE : SALRN_MODE_DISABLED;
+
+	regmap_write_bits(priv->map, priv->r->l2_port_new_salrn(port),
+			  SALRN_MODE_MASK << shift, val << shift);
+}
+
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 {
 	u32 val, aging;

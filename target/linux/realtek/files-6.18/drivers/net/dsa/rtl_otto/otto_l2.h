@@ -45,11 +45,6 @@ enum otto_l2_action {
 #define RTL838X_L2_PORT_STATIC_MV_ACT		(0x327c)
 #define RTL839X_L2_PORT_STATIC_MV_ACT		(0x38dc)
 
-#define SALRN_PORT_SHIFT(p)			((p % 16) * 2)
-#define SALRN_MODE_MASK				0x3
-#define SALRN_MODE_HARDWARE			0
-#define SALRN_MODE_DISABLED			2
-
 #define RTL930X_L2_PORT_SABLK_CTRL		(0x905c)
 #define RTL930X_L2_PORT_DABLK_CTRL		(0x9060)
 
@@ -76,6 +71,7 @@ enum otto_l2_action {
 
 /* Returns the L2 ageing time in seconds. */
 int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
+void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
 void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,
 			     enum otto_l2_action action);

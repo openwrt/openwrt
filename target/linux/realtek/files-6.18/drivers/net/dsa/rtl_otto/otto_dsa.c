@@ -88,16 +88,6 @@ static void otto_dsa_93xx_setup_eapol_traps(struct otto_dsa_priv *priv)
 		priv->r->set_receive_management_action(priv, i, EAPOL, TRAP2CPU);
 }
 
-static void otto_dsa_port_set_salrn(struct otto_dsa_priv *priv,
-				    int port, bool enable)
-{
-	int shift = SALRN_PORT_SHIFT(port);
-	int val = enable ? SALRN_MODE_HARDWARE : SALRN_MODE_DISABLED;
-
-	regmap_write_bits(priv->map, priv->r->l2_port_new_salrn(port),
-			  SALRN_MODE_MASK << shift, val << shift);
-}
-
 /* Can be called in atomic context */
 static void otto_dsa_port_set_host_flood(struct dsa_switch *ds, int port, bool uc, bool mc)
 {
@@ -129,7 +119,7 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
-			otto_dsa_port_set_salrn(priv, i, false);
+			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
@@ -155,7 +145,7 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	priv->r->l2_learning_setup(priv);
 
-	otto_dsa_port_set_salrn(priv, priv->r->cpu_port, false);
+	otto_l2_port_set_salrn(priv, priv->r->cpu_port, false);
 	ds->assisted_learning_on_cpu_port = true;
 
 	/* Make sure all frames sent to the switch's MAC are trapped to the CPU-port
@@ -197,7 +187,7 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
-			otto_dsa_port_set_salrn(priv, i, false);
+			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
@@ -216,7 +206,7 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 
 	priv->r->l2_learning_setup(priv);
 
-	otto_dsa_port_set_salrn(priv, priv->r->cpu_port, false);
+	otto_l2_port_set_salrn(priv, priv->r->cpu_port, false);
 	ds->assisted_learning_on_cpu_port = true;
 
 	err = priv->pie->init(priv);
@@ -575,12 +565,12 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		/* A locked port must not learn addresses on its own, and the
 		 * entries it learned before are no longer authorized.
 		 */
-		otto_dsa_port_set_salrn(priv, port, false);
+		otto_l2_port_set_salrn(priv, port, false);
 
 		if (flags.mask & BR_PORT_LOCKED)
 			otto_dsa_port_fast_age_notify(dp);
 	} else {
-		otto_dsa_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
+		otto_l2_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
 	}
 
 	if ((flags.mask & BR_FLOOD) && priv->r->l2_enable_flood)
