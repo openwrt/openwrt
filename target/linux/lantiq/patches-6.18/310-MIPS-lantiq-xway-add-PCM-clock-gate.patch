@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Matthias P. Walther" <matthiaspeterw@aol.com>
+Date: Thu, 3 Dec 2026 17:00:00 +0100
+Subject: [PATCH] MIPS: lantiq: xway: add PCM clock gate for xRX200
+
+The xRX200 (VR9) has a PCM/TDM interface block at 0x1f100000 that is
+power gated by bit 25 of the PMU. There is no clock entry for it yet,
+so a driver has to poke the PMU registers directly. Register the gate
+as clkdev entry for the device 1f100000.pcm, so that a driver can use
+the common clk API instead.
+
+The gate is not switched off during init. It is on after boot on the
+boards seen so far, and disabling it here would affect every VR9
+board for a block that has no in-tree user yet.
+
+While at it, fix the con_id of the USIF clock. It is the string "NULL"
+instead of a NULL pointer in all three SoC branches, so clk_get(dev,
+NULL) never finds it. There are no in-tree users of this clock.
+
+Signed-off-by: Matthias P. Walther <matthiaspeterw@aol.com>
+---
+--- a/arch/mips/lantiq/xway/sysctrl.c
++++ b/arch/mips/lantiq/xway/sysctrl.c
+@@ -110,6 +110,7 @@ static u32 pmu_clk_cr_b[] = {
+ #define PMU_PPE_DPLUM	BIT(23)
+ #define PMU_PPE_DP	BIT(23)
+ #define PMU_PPE_DPLUS	BIT(24)
++#define PMU_TDM		BIT(25) /* vr9 */
+ #define PMU_USB1_P	BIT(26)
+ #define PMU_GPHY3	BIT(26) /* grx390 */
+ #define PMU_USB1	BIT(27)
+@@ -562,7 +563,7 @@ void __init ltq_soc_init(void)
+ 		clkdev_add_pmu("1f106a00.pcie", "pdi", 1, 1, PMU1_PCIE2_PDI);
+ 		clkdev_add_pmu("1a800000.pcie", "ctl", 1, 1, PMU1_PCIE2_CTL);
+ 		clkdev_add_pmu("1e10b308.eth", NULL, 0, 0, PMU_SWITCH | PMU_PPE_DP);
+-		clkdev_add_pmu("1da00000.usif", "NULL", 1, 0, PMU_USIF);
++		clkdev_add_pmu("1da00000.usif", NULL, 1, 0, PMU_USIF);
+ 		clkdev_add_pmu("1e103100.deu", NULL, 1, 0, PMU_DEU);
+ 	} else if (of_machine_is_compatible("lantiq,ar10")) {
+ 		clkdev_add_static(ltq_ar10_cpu_hz(), ltq_ar10_fpi_hz(),
+@@ -571,7 +572,7 @@ void __init ltq_soc_init(void)
+ 		clkdev_add_pmu("1e106000.usb", "otg", 1, 0, PMU_USB1);
+ 		clkdev_add_pmu("1e10b308.eth", NULL, 0, 0, PMU_SWITCH |
+ 			       PMU_PPE_DP | PMU_PPE_TC);
+-		clkdev_add_pmu("1da00000.usif", "NULL", 1, 0, PMU_USIF);
++		clkdev_add_pmu("1da00000.usif", NULL, 1, 0, PMU_USIF);
+ 		clkdev_add_pmu("1e103100.deu", NULL, 1, 0, PMU_DEU);
+ 		clkdev_add_pmu("1e116000.mei", "afe", 1, 2, PMU_ANALOG_DSL_AFE);
+ 		clkdev_add_pmu("1e116000.mei", "dfe", 1, 0, PMU_DFE);
+@@ -589,11 +590,12 @@ void __init ltq_soc_init(void)
+ 		clkdev_add_pmu("1d900000.pcie", "ctl", 1, 1, PMU1_PCIE_CTL);
+ 		clkdev_add_pmu(NULL, "ahb", 1, 0, PMU_AHBM | PMU_AHBS);
+ 
+-		clkdev_add_pmu("1da00000.usif", "NULL", 1, 0, PMU_USIF);
++		clkdev_add_pmu("1da00000.usif", NULL, 1, 0, PMU_USIF);
+ 		clkdev_add_pmu("1e10b308.eth", NULL, 0, 0,
+ 				PMU_SWITCH | PMU_PPE_DPLUS | PMU_PPE_DPLUM |
+ 				PMU_PPE_EMA | PMU_PPE_TC | PMU_PPE_SLL01 |
+ 				PMU_PPE_QSB | PMU_PPE_TOP);
++		clkdev_add_pmu("1f100000.pcm", NULL, 0, 0, PMU_TDM);
+ 		clkdev_add_pmu("1e108000.switch", "gphy0", 0, 0, PMU_GPHY);
+ 		clkdev_add_pmu("1e108000.switch", "gphy1", 0, 0, PMU_GPHY);
+ 		clkdev_add_pmu("1e103000.sdio", NULL, 1, 0, PMU_SDIO);

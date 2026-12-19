@@ -68,6 +68,15 @@
 		reg = <0x1f000000 0x800000>;
 		ranges = <0x0 0x1f000000 0x7fffff>;
 
+		pcm: pcm@100000 {
+			compatible = "lantiq,xrx200-pcm";
+			reg = <0x100000 0xa8>;
+			interrupt-parent = <&icu0>;
+			interrupts = <60>, <59>;
+			interrupt-names = "rx", "tx";
+			status = "disabled";
+		};
+
 		eiu0: eiu@101000 {
 			#interrupt-cells = <1>;
 			interrupt-controller;
@@ -183,7 +192,7 @@
 
 		usif: usif@da00000 {
 			compatible = "lantiq,usif";
-			reg = <0xda00000 0x1000000>;
+			reg = <0xda00000 0x100000>;
 			interrupt-parent = <&icu0>;
 			interrupts = <29 125 107 108 109 110>;
 			status = "disabled";
