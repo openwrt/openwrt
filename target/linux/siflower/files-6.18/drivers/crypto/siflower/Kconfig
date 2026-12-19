@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CRYPTO_DEV_SIFLOWER
+	tristate "Siflower SF21 crypto engine"
+	depends on ARCH_SIFLOWER || COMPILE_TEST
+	depends on HAS_DMA
+	select CRYPTO_LIB_AES
+	select CRYPTO_SKCIPHER
+	select CRYPTO_AEAD
+	select CRYPTO_HASH
+	select CRYPTO_CTR
+	select CRYPTO_GCM
+	select CRYPTO_CCM
+	select CRYPTO_MD5
+	select CRYPTO_SHA1
+	select CRYPTO_SHA256
+	select CRYPTO_SHA512
+	help
+	  Support for the crypto engine found in Siflower SF21A6826 and
+	  SF21H8898 SoCs. It offloads AES-CTR, AES-GCM, AES-CCM
+	  decryption, MD5, SHA-1 and SHA-2.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sf_crypto.
+
+config CRYPTO_DEV_SIFLOWER_DEBUG
+	bool "Tuning options for the Siflower SF21 crypto engine"
+	depends on CRYPTO_DEV_SIFLOWER
+	help
+	  Adds module parameters for experiments with the engine: sysbus_mode
+	  (also writable in debugfs, sf21-crypto/sysbus_mode) sets the DMA
+	  bus settings, some of which have been seen to corrupt data without
+	  any error. The others can be changed at any time: ccm_encrypt sends
+	  CCM encryption to the engine and gcm_window GCM encryptions of 145
+	  to 152 and decryptions of 161 to 168 bytes, all of which fail now
+	  and then (CCM encryption mostly silently unless sysbus_mode is
+	  0x01010006, and it has reset the board); ccm_split=0 runs CCM
+	  encryption all in software instead of with the engine's CTR;
+	  sw_overflow=1 runs AES requests in software when the engine's queue
+	  is full, instead of failing them; dump=0 puts a fault's descriptor
+	  and register dump at debug level, as in normal builds, instead of
+	  printing it as errors; replay=0 fails the requests an engine reset
+	  catches instead of sending them again; long_aes sends AES packets
+	  past the length limits to the engine; rx_max (at load only) sets
+	  the largest output buffer, tx_max the largest input buffer;
+	  sha1_chan and sha512_chan run SHA-1 or SHA-384/512 on another
+	  channel (0 to 3); aes_chans spreads AES over the channels of a
+	  mask; ctr_pad=0 stops padding CTR input to whole blocks;
+	  sw_faster=0 sends requests that software does faster to the engine
+	  too; and wb_check sets what happens when the length or mode the
+	  engine reports for a packet is not its request's (reset, log only,
+	  or nothing). Writing to sf21-crypto/reset in debugfs resets the
+	  engine, as after a fault.
+
+	  If unsure, say N.
