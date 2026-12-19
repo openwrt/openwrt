@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Konstantin Meshkov <skyline@mail.ru>
+Subject: [PATCH] leds: trigger: netdev: cancel pending brightness work in hw
+ control mode
+
+When the netdev trigger switches to hardware control it programs the LED
+mode through hw_control_set(). A brightness update that was queued by the
+LED core while the trigger was still running in software mode is executed
+asynchronously and may land after that programming, overwriting the
+hardware mode with a plain on/off setting.
+
+On the Marvell 88E1116R PHY this leaves the PHY LEDs dark until the link
+is renegotiated, because the deferred LED_OFF write reconfigures the LED
+function register.
+
+Cancel the pending brightness work before programming the hardware mode.
+
+Signed-off-by: Konstantin Meshkov <skyline@mail.ru>
+
+---
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -98,6 +98,13 @@
+ 
+ 	/* Already validated, hw control is possible with the requested mode */
+ 	if (trigger_data->hw_control) {
++		/*
++		 * A pending software brightness update must not run after the
++		 * hardware mode has been programmed, it would overwrite the mode
++		 * with a plain on/off setting.
++		 */
++		cancel_work_sync(&led_cdev->set_brightness_work);
++
+ 		led_cdev->hw_control_set(led_cdev, trigger_data->mode);
+ 
+ 		return;
