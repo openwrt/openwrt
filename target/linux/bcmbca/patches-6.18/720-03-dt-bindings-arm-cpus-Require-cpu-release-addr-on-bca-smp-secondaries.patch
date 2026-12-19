@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Mon, 23 Nov 2026 15:22:10 +0800
+Subject: [PATCH] dt-bindings: arm: cpus: Require cpu-release-addr on bca-smp secondaries
+
+On BCMBCA SoCs with more than two cores, CFE parks all secondary CPUs
+on the same mailbox. Extend the brcm,bca-smp schema requirement so
+cpu-release-addr is required on all secondary CPUs, not just CPU1.
+
+CFE leaves the secondary CPUs in WFI, not in a holding pen. Correct the
+property description to match.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ Documentation/devicetree/bindings/arm/cpus.yaml | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/Documentation/devicetree/bindings/arm/cpus.yaml
++++ b/Documentation/devicetree/bindings/arm/cpus.yaml
+@@ -470,15 +470,15 @@ allOf:
+           $ref: /schemas/types.yaml#/definitions/uint32
+           description:
+             Physical address of the 32-bit MMIO mailbox read by CFE after
+-            a wakeup interrupt. Required on CPU1, which CFE leaves in
+-            a holding pen. The kernel writes the ARM-state entry address
++            a wakeup interrupt. Required on secondary CPUs, which CFE leaves
++            in WFI. The kernel writes the ARM-state entry address
+             before sending the interrupt. CPU0 is already running.
+       if:
+         properties:
+           reg:
+             items:
+               - items:
+-                  - const: 1
++                  - minimum: 1
+       then:
+         required:
+           - cpu-release-addr

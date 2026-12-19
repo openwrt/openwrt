@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+. /lib/functions.sh
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+asus,rt-ax55)
+	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+	;;
+genexis,xg6846b)
+	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan sfp"
+	ucidef_set_label_macaddr "$(cat /sys/class/net/lan1/address)"
+	;;
+esac
+
+board_config_flush
+exit 0

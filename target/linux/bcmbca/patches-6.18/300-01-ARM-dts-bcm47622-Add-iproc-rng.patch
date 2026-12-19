@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Mon, 23 Nov 2026 15:42:55 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add iproc rng
+
+The BCM47622 has a standard iProc RNG200 block at offset 0xb80 on the
+peripheral bus with GIC SPI 81, matching the vendor 47622_map_part.h and
+47622_intr.h definitions and the existing brcm,iproc-rng200 binding.
+
+Add it to the BCM47622 DTSI file.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -126,6 +126,12 @@
+ 		#size-cells = <1>;
+ 		ranges = <0 0xff800000 0x800000>;
+ 
++		rng: rng@b80 {
++			compatible = "brcm,iproc-rng200";
++			reg = <0xb80 0x28>;
++			interrupts = <GIC_SPI 81 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
+ 		hsspi: spi@1000 {
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;

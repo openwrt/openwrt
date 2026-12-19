@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:47:04 +0800
+Subject: [PATCH] dt-bindings: interrupt-controller: Add Broadcom BCM6755
+ external interrupts
+
+The BCM6755 has an external interrupt controller in its peripheral block
+which connects GPIO pins to the GIC. It has eight interrupt lines, each
+wired to its own GIC SPI, and a mux per line which selects the GPIO pin.
+A level is passed on as it is, an edge is latched until it is cleared.
+
+The BCM6755 is a member of the BCM47622 family. Its SoC compatible comes
+with the device tree of the ASUS RT-AX55, which uses this controller for
+its buttons.
+
+Other BCA SoCs such as the BCM63178, BCM6756, BCM6855 and BCM4912 have
+the same block at the same address. They can add their own compatible
+with this one as the fallback. A family-wide compatible would not fit:
+the BCM6858 needs a workaround to clear an interrupt, and the BCM4908
+and BCM63138 have a different block.
+
+The register block starts at the ExtIrqCtrl register and ends with the
+second mux register. The first interrupt cell is the GPIO pin number
+counted across all GPIO banks, as the mux selects it.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+[6.18: drop the MAINTAINERS hunk, which does not apply here: the PMB
+ patches add the BCMBCA PMC3 PMB entry in its context.]
+---
+ .../brcm,bcm6755-ext-intc.yaml                | 73 +++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/interrupt-controller/brcm,bcm6755-ext-intc.yaml
+
+--- /dev/null
++++ b/Documentation/devicetree/bindings/interrupt-controller/brcm,bcm6755-ext-intc.yaml
+@@ -0,0 +1,73 @@
++# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/interrupt-controller/brcm,bcm6755-ext-intc.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Broadcom BCM6755 external interrupt controller
++
++maintainers:
++  - Ho Jie Feng <hjf3108@gmail.com>
++
++description:
++  The external interrupt controller in the peripheral block of the BCM6755
++  connects GPIO pins to interrupts of the GIC. It has eight interrupt lines,
++  each wired to its own GIC interrupt. Every line has a mux which selects its
++  GPIO pin. A level is passed on as it is, an edge is latched until it is
++  cleared.
++
++allOf:
++  - $ref: /schemas/interrupt-controller.yaml#
++
++properties:
++  compatible:
++    const: brcm,bcm6755-ext-intc
++
++  reg:
++    maxItems: 1
++
++  interrupt-controller: true
++
++  "#interrupt-cells":
++    const: 2
++    description:
++      The first cell is the GPIO pin number counted across all GPIO banks
++      (0 to 107 on the BCM6755). The second cell is the trigger type, one of
++      IRQ_TYPE_EDGE_RISING, IRQ_TYPE_EDGE_FALLING, IRQ_TYPE_EDGE_BOTH,
++      IRQ_TYPE_LEVEL_HIGH or IRQ_TYPE_LEVEL_LOW as defined in
++      dt-bindings/interrupt-controller/irq.h.
++
++  interrupts:
++    maxItems: 8
++    description:
++      The GIC interrupts of the interrupt lines, in line order. A line drives
++      its GIC interrupt high, whatever the trigger type of the GPIO pin.
++
++required:
++  - compatible
++  - reg
++  - interrupt-controller
++  - "#interrupt-cells"
++  - interrupts
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    interrupt-controller@ff800020 {
++        compatible = "brcm,bcm6755-ext-intc";
++        reg = <0xff800020 0x2c>;
++        interrupt-controller;
++        #interrupt-cells = <2>;
++        interrupts = <GIC_SPI 120 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 122 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 124 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 126 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 127 IRQ_TYPE_LEVEL_HIGH>;
++    };
