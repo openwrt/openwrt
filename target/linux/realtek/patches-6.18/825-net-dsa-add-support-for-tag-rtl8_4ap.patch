@@ -1,3 +1,12 @@
+From 77c14c5a0a0c21684feff750d0618d24f1393978 Mon Sep 17 00:00:00 2001
+From: Rustam Adilov <adilov@tutamail.com>
+Date: Sun, 1 Nov 2026 22:39:25 +0500
+Subject: [PATCH] net: dsa: add support for tag rtl8_4ap
+
+Add the DSA tag protocol for the 8 byte protocol 4 CPU tag of the
+Realtek RTL9607C switch (RTL8_4AP) and hook its tag driver into
+Kconfig and the Makefile.
+---
 --- a/include/net/dsa.h
 +++ b/include/net/dsa.h
 @@ -61,6 +61,7 @@ struct tc_action;
