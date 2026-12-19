@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dawid Czaja <czaja52@gmail.com>
+Date: Mon, 16 Nov 2026 18:00:00 +0100
+Subject: [PATCH] net: phy: air_en8811h: keep CKO state per PHY across MCU
+ restart
+
+en8811h_suspend() and en8811h_resume() call clk_save_context() and
+clk_restore_context(). These walk every clock registered in the system,
+not only the CKO of this PHY, and are meant for the late stages of
+system suspend, not for every PHY suspend and resume.
+
+phy_attach_direct() resumes the PHY unconditionally, so on the first
+attach clk_restore_context() runs before any clk_save_context().
+priv->cko_is_enabled is still 0 at that point and the restore_context
+op gates CKO, on every EN8811H in the system. On boards
+where CKO of one PHY clocks another chip, that clock disappears as soon
+as the first port is brought up. One example is the Zyxel EE3301-00,
+where the bootloader keeps CKO of the PHY at address 0xd enabled.
+
+The save and restore are there because the MCU restart in
+.config_init() turns CKO back on, even when the clock framework has
+disabled it. Handle that inside the driver instead: record the state
+the clock framework asked for in the .enable and .disable ops, start
+from the hardware state when the clock is registered, and gate CKO
+again in .config_init() if it should be off. Drop the save_context and
+restore_context ops and the custom suspend and resume callbacks.
+
+The root cause analysis, the change and this changelog were prepared
+with the help of an AI assistant (Claude, Anthropic).
+
+Fixes: 6b9c9def95cb ("net: phy: air_en8811h: Introduce resume/suspend and clk_restore_context to ensure correct CKO settings after network interface reinitialization.")
+Link: https://lore.kernel.org/all/20261219-en8811h-cko-v2-1-0f43d974d4d8@gmail.com/
+Signed-off-by: Dawid Czaja <czaja52@gmail.com>
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -11,7 +11,6 @@
+  * Copyright (C) 2023 Airoha Technology Corp.
+  */
+ 
+-#include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/phy.h>
+ #include <linux/phy/phy-common-props.h>
+@@ -839,10 +838,17 @@ static int en8811h_clk_enable(struct clk
+ {
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct phy_device *phydev = priv->phydev;
++	int ret;
++
++	ret = air_buckpbus_reg_modify(phydev, EN8811H_CLK_CGM,
++				      EN8811H_CLK_CGM_CKO,
++				      EN8811H_CLK_CGM_CKO);
++	if (ret < 0)
++		return ret;
+ 
+-	return air_buckpbus_reg_modify(phydev, EN8811H_CLK_CGM,
+-				       EN8811H_CLK_CGM_CKO,
+-				       EN8811H_CLK_CGM_CKO);
++	WRITE_ONCE(priv->cko_is_enabled, 1);
++
++	return 0;
+ }
+ 
+ static void en8811h_clk_disable(struct clk_hw *hw)
+@@ -850,6 +856,8 @@ static void en8811h_clk_disable(struct c
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct phy_device *phydev = priv->phydev;
+ 
++	WRITE_ONCE(priv->cko_is_enabled, 0);
++
+ 	air_buckpbus_reg_modify(phydev, EN8811H_CLK_CGM,
+ 				EN8811H_CLK_CGM_CKO, 0);
+ }
+@@ -868,34 +876,16 @@ static int en8811h_clk_is_enabled(struct
+ 	return (pbus_value & EN8811H_CLK_CGM_CKO);
+ }
+ 
+-static int en8811h_clk_save_context(struct clk_hw *hw)
+-{
+-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+-
+-	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
+-
+-	return 0;
+-}
+-
+-static void en8811h_clk_restore_context(struct clk_hw *hw)
+-{
+-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+-
+-	if (!priv->cko_is_enabled)
+-		en8811h_clk_disable(hw);
+-}
+-
+ static const struct clk_ops en8811h_clk_ops = {
+ 	.recalc_rate		= en8811h_clk_recalc_rate,
+ 	.enable			= en8811h_clk_enable,
+ 	.disable		= en8811h_clk_disable,
+ 	.is_enabled		= en8811h_clk_is_enabled,
+-	.save_context		= en8811h_clk_save_context,
+-	.restore_context	= en8811h_clk_restore_context,
+ };
+ 
+ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
+ {
++	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct clk_init_data init;
+ 	int ret;
+ 
+@@ -912,6 +902,9 @@ static int en8811h_clk_provider_setup(st
+ 	init.num_parents = 0;
+ 	hw->init = &init;
+ 
++	/* Start from the state the bootloader left CKO in. */
++	priv->cko_is_enabled = en8811h_clk_is_enabled(hw) != 0;
++
+ 	ret = devm_clk_hw_register(dev, hw);
+ 	if (ret)
+ 		return ret;
+@@ -1011,6 +1004,12 @@ static int en8811h_config_init(struct ph
+ 		priv->mcu_needs_restart = true;
+ 	}
+ 
++	/* Restarting the MCU turns CKO back on. Keep it off if the clock
++	 * framework has disabled it.
++	 */
++	if (IS_ENABLED(CONFIG_COMMON_CLK) && !READ_ONCE(priv->cko_is_enabled))
++		en8811h_clk_disable(&priv->hw);
++
+ 	/* Select mode 1, the only mode supported.
+ 	 * Configures the SerDes for 2500Base-X with rate adaptation
+ 	 */
+@@ -1196,20 +1195,6 @@ static irqreturn_t en8811h_handle_interr
+ 	return IRQ_HANDLED;
+ }
+ 
+-static int en8811h_resume(struct phy_device *phydev)
+-{
+-	clk_restore_context();
+-
+-	return genphy_resume(phydev);
+-}
+-
+-static int en8811h_suspend(struct phy_device *phydev)
+-{
+-	clk_save_context();
+-
+-	return genphy_suspend(phydev);
+-}
+-
+ static struct phy_driver en8811h_driver[] = {
+ {
+ 	PHY_ID_MATCH_MODEL(EN8811H_PHY_ID),
+@@ -1220,8 +1205,8 @@ static struct phy_driver en8811h_driver[
+ 	.get_rate_matching	= en8811h_get_rate_matching,
+ 	.config_aneg		= en8811h_config_aneg,
+ 	.read_status		= en8811h_read_status,
+-	.resume			= en8811h_resume,
+-	.suspend		= en8811h_suspend,
++	.resume			= genphy_resume,
++	.suspend		= genphy_suspend,
+ 	.config_intr		= en8811h_clear_intr,
+ 	.handle_interrupt	= en8811h_handle_interrupt,
+ 	.led_hw_is_supported	= en8811h_led_hw_is_supported,
