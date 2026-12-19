@@ -29,7 +29,7 @@
 			riscv,isa = "rv64imafdc_svpbmt_zba_zbb_zbc_zbs_zicbom_zicbop_zicboz";
 			riscv,isa-base = "rv64i";
 			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
-						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
+						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "ziccrse", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
 			reg = <0>;
 			i-cache-block-size = <64>;
 			i-cache-size = <32768>;
@@ -57,7 +57,7 @@
 			riscv,isa = "rv64imafdc_svpbmt_zba_zbb_zbc_zbs_zicbom_zicbop_zicboz";
 			riscv,isa-base = "rv64i";
 			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
-						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
+						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "ziccrse", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
 			reg = <1>;
 			i-cache-block-size = <64>;
 			i-cache-size = <32768>;
@@ -85,7 +85,7 @@
 			riscv,isa = "rv64imafdc_svpbmt_zba_zbb_zbc_zbs_zicbom_zicbop_zicboz";
 			riscv,isa-base = "rv64i";
 			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
-						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
+						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "ziccrse", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
 			reg = <2>;
 			i-cache-block-size = <64>;
 			i-cache-size = <32768>;
@@ -113,7 +113,7 @@
 			riscv,isa = "rv64imafdc_svpbmt_zba_zbb_zbc_zbs_zicbom_zicbop_zicboz";
 			riscv,isa-base = "rv64i";
 			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
-						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
+						"sstc", "svinval", "svnapot", "svpbmt", "zba", "zbb", "zbc", "zbs", "zfh", "zicbom", "zicbop", "zicboz", "ziccrse", "zicntr", "zicsr", "zifencei", "zihintpause", "zihpm";
 			reg = <3>;
 			i-cache-block-size = <64>;
 			i-cache-size = <32768>;
@@ -856,6 +856,8 @@
 		interrupt-controller@10c00c000 {
 			compatible = "thead,c900-aclint-sswi";
 			reg = <0x1 0xc00c000 0x0 0x1000>;
+			#interrupt-cells = <0>;
+			interrupt-controller;
 			interrupts-extended = <&cpu0_intc 1>, <&cpu1_intc 1>,
 					      <&cpu2_intc 1>, <&cpu3_intc 1>;
 		};
