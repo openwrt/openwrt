@@ -106,6 +106,60 @@ xiaomi_initial_setup()
 	esac
 }
 
+aap4221zy_initial_setup() {
+	[ "$(rootfs_type)" = "tmpfs" ] || return 0
+
+	local ubidev vol tmpfile
+
+	case "$(fw_printenv -n mtdparts 2>/dev/null)" in
+	nmbm0:*) ;;
+	*) echo "cannot read the U-Boot environment"; return 1 ;;
+	esac
+
+	# ZyXEL zloader requires a "zyfwinfo" UBI volume with valid
+	# metadata (magic + checksum) to select the boot partition.
+	# Without it, zloader refuses to boot the firmware. It has to be
+	# written before nand_do_upgrade(), which sizes rootfs_data to
+	# fill the remaining space.
+	ubidev="$(nand_attach_ubi "${CI_UBIPART:-ubi}")"
+	[ "$ubidev" ] || return 1
+
+	vol="$(nand_find_volume "$ubidev" zyfwinfo)"
+	if [ ! "$vol" ]; then
+		# rootfs_data may occupy all LEBs, nand_do_upgrade() recreates it
+		[ "$(nand_find_volume "$ubidev" rootfs_data)" ] && \
+			ubirmvol /dev/$ubidev -N rootfs_data
+		if ! ubimkvol /dev/$ubidev -N zyfwinfo -s 256 -t dynamic; then
+			echo "cannot create zyfwinfo volume"
+			return 1
+		fi
+		vol="$(nand_find_volume "$ubidev" zyfwinfo)"
+	fi
+	tmpfile="/tmp/zyfwinfo.bin"
+	echo -n -e '\x45\x58\x59\x5A\x02\x00\xB3\x15\x00\x01\x00\x00' > "$tmpfile"
+	dd if=/dev/zero bs=1 count=242 >> "$tmpfile" 2>/dev/null
+	echo -n -e '\x1B\x02' >> "$tmpfile"
+	ubiupdatevol /dev/$vol -s 256 "$tmpfile"
+	rm -f "$tmpfile"
+
+	# zloader reads "poeconf" from zyubi
+	ubidev="$(nand_attach_ubi zyubi)"
+	[ "$ubidev" ] || return 1
+
+	vol="$(nand_find_volume "$ubidev" poeconf)"
+	if [ ! "$vol" ]; then
+		ubimkvol /dev/$ubidev -N poeconf -s 1269760 -t static || return 1
+		vol="$(nand_find_volume "$ubidev" poeconf)"
+		[ "$vol" ] || return 1
+
+		printf 'MSTC\057\037\232\177poeconf=1\n' > /tmp/poeconf.bin &&
+		ubiupdatevol /dev/$vol /tmp/poeconf.bin || return 1
+	fi
+
+	# the zloader takes the partition table from the U-Boot mtdparts variable
+	fw_setenv mtdparts 'nmbm0:1024k(bl2),512k(u-boot-env),2048k(factory),1792k(fip),256k(zloader),465408k(ubi),20480k(zyubi)' || return 1
+}
+
 update_oem_ubi_volume() {
 	local oem_volume_name="$1"
 	local oem_volume_part="${2:-$CI_UBIPART}"
@@ -260,30 +314,6 @@ platform_do_upgrade() {
 		emmc_do_upgrade "$1"
 		;;
 	airtel,aap4221zy)
-		# ZyXEL zloader requires a "zyfwinfo" UBI volume with valid
-		# metadata (magic + checksum) to select the boot partition.
-		# Without it, zloader refuses to boot the firmware. It has to be
-		# written before nand_do_upgrade(), which sizes rootfs_data to
-		# fill the remaining space.
-		local ubidev="$(nand_attach_ubi "${CI_UBIPART:-ubi}")"
-		[ "$ubidev" ] || nand_do_upgrade_failed
-		local vol="$(nand_find_volume "$ubidev" zyfwinfo)"
-		if [ ! "$vol" ]; then
-			# rootfs_data may occupy all LEBs, nand_do_upgrade() recreates it
-			[ "$(nand_find_volume "$ubidev" rootfs_data)" ] && \
-				ubirmvol /dev/$ubidev -N rootfs_data
-			if ! ubimkvol /dev/$ubidev -N zyfwinfo -s 256 -t dynamic; then
-				echo "cannot create zyfwinfo volume"
-				nand_do_upgrade_failed
-			fi
-			vol="$(nand_find_volume "$ubidev" zyfwinfo)"
-		fi
-		local tmpfile="/tmp/zyfwinfo.bin"
-		echo -n -e '\x45\x58\x59\x5A\x02\x00\xB3\x15\x00\x01\x00\x00' > "$tmpfile"
-		dd if=/dev/zero bs=1 count=242 >> "$tmpfile" 2>/dev/null
-		echo -n -e '\x1B\x02' >> "$tmpfile"
-		ubiupdatevol /dev/$vol -s 256 "$tmpfile"
-		rm -f "$tmpfile"
 		nand_do_upgrade "$1"
 		;;
 	asus,rt-ax52|\
@@ -568,6 +598,9 @@ platform_pre_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	airtel,aap4221zy)
+		aap4221zy_initial_setup || exit 1
+		;;
 	asus,rt-ax52|\
 	asus,rt-ax57m|\
 	asus,rt-ax59u|\
