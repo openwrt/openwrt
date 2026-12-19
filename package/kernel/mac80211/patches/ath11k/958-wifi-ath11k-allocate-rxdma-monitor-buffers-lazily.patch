@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sahil Bakshi <sahilbakshi2001@gmail.com>
+Date: Sun, 13 Dec 2026 17:10:00 +0530
+Subject: [PATCH] wifi: ath11k: allocate RXDMA monitor buffers lazily
+
+When rxdma1_enable is set, ath11k_dp_rxdma_pdev_buf_setup() eagerly
+populates rxdma_mon_buf_ring with DP_RXDMA_MONITOR_BUF_RING_SIZE (4096)
+RX skbs at pdev initialization, pinning host memory even when no monitor
+interface is active.
+
+Defer populating rxdma_mon_buf_ring until monitor mode is started via
+ath11k_dp_tx_htt_monitor_mode_ring_config(), before enabling full monitor
+mode or configuring the HTT monitor RX filter. If the ring already holds
+buffers (e.g. monitor stop followed by restart), reuse the existing
+buffers. Once populated, buffers remain in the ring until pdev teardown
+in ath11k_dp_rx_pdev_free() so stopping monitor mode does not race with
+NAPI/DMA or desynchronize the LMAC SRNG pointers.
+
+Signed-off-by: Sahil Bakshi <sahilbakshi2001@gmail.com>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 33 +++++++++++++++++++++----
+ drivers/net/wireless/ath/ath11k/dp_rx.h |  1 +
+ drivers/net/wireless/ath/ath11k/dp_tx.c |  7 ++++++
+ 3 files changed, 36 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -492,6 +492,34 @@ static int ath11k_dp_rxdma_ring_buf_setup(struct ath11k *ar,
+ 	return 0;
+ }
+ 
++int ath11k_dp_rxdma_mon_buf_ring_setup(struct ath11k *ar)
++{
++	struct dp_rxdma_ring *rx_ring = &ar->dp.rxdma_mon_buf_ring;
++	bool empty;
++	int ret;
++
++	if (!ar->ab->hw_params.rxdma1_enable)
++		return 0;
++
++	spin_lock_bh(&rx_ring->idr_lock);
++	empty = idr_is_empty(&rx_ring->bufs_idr);
++	spin_unlock_bh(&rx_ring->idr_lock);
++
++	if (!empty)
++		return 0;
++
++	ret = ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring,
++					     HAL_RXDMA_MONITOR_BUF);
++	if (ret)
++		return ret;
++
++	spin_lock_bh(&rx_ring->idr_lock);
++	empty = idr_is_empty(&rx_ring->bufs_idr);
++	spin_unlock_bh(&rx_ring->idr_lock);
++
++	return empty ? -ENOMEM : 0;
++}
++
+ static int ath11k_dp_rxdma_pdev_buf_setup(struct ath11k *ar)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+@@ -499,11 +527,6 @@ static int ath11k_dp_rxdma_pdev_buf_setup(struct ath11k *ar)
+ 
+ 	ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_BUF);
+ 
+-	if (ar->ab->hw_params.rxdma1_enable) {
+-		rx_ring = &dp->rxdma_mon_buf_ring;
+-		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_MONITOR_BUF);
+-	}
+-
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+ 		rx_ring = &dp->rx_mon_status_refill_ring[i];
+ 		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_MONITOR_STATUS);
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.h
+@@ -91,6 +91,7 @@ int ath11k_dp_rx_mon_status_bufs_replenish(struct ath11k_base *ab, int mac_id,
+ 					   enum hal_rx_buf_return_buf_manager mgr);
+ int ath11k_dp_rx_pdev_mon_detach(struct ath11k *ar);
+ int ath11k_dp_rx_pdev_mon_attach(struct ath11k *ar);
++int ath11k_dp_rxdma_mon_buf_ring_setup(struct ath11k *ar);
+ int ath11k_peer_rx_frag_setup(struct ath11k *ar, const u8 *peer_mac, int vdev_id);
+ 
+ int ath11k_dp_rx_pktlog_start(struct ath11k_base *ab);
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -6,6 +6,7 @@
+ 
+ #include "core.h"
+ #include "dp_tx.h"
++#include "dp_rx.h"
+ #include "debug.h"
+ #include "debugfs_sta.h"
+ #include "hw.h"
+@@ -1191,6 +1192,12 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
+ 	struct htt_rx_ring_tlv_filter tlv_filter = {};
+ 	int ret = 0, ring_id = 0, i;
+ 
++	if (!reset && ab->hw_params.rxdma1_enable) {
++		ret = ath11k_dp_rxdma_mon_buf_ring_setup(ar);
++		if (ret)
++			return ret;
++	}
++
+ 	if (ab->hw_params.full_monitor_mode) {
+ 		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab,
+ 							 dp->mac_id, !reset);
