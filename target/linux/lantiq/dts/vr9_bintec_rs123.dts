@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "vr9_bintec_rs.dtsi"
+
+/ {
+	compatible = "bintec,rs123", "lantiq,xway", "lantiq,vr9";
+	model = "bintec elmeg RS123";
+
+	/*
+	 * The SFP cage and the ETH5 jack are both driven by the external PHY
+	 * on GSWIP port 5, which selects the medium itself, so only one of the
+	 * two can be used at a time. The cage is a fixed 1000BASE-X port and
+	 * needs an optical module. intel-xway has no SFP support, so the cage
+	 * is not attached to the PHY and only provides module detection and
+	 * EEPROM access. Only the i2c bus and the module-presence pin are
+	 * known: LOS was measured as not wired to a SoC GPIO, and
+	 * TX-fault/TX-disable could not be identified.
+	 */
+	sfp: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c>;
+		mod-def0-gpios = <&gpio 37 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* There is no PCIe device on this board. */
+&pcie0 {
+	status = "disabled";
+};
