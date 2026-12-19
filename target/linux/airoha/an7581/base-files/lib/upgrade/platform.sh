@@ -1,6 +1,19 @@
-RAMFS_COPY_BIN='fitblk fit_check_sign tr mktemp'
+RAMFS_COPY_BIN='fitblk fit_check_sign tr mktemp cmp'
 
 REQUIRE_IMAGE_METADATA=1
+
+# Vendor layout: DSD at 0x400000, followed by the EEPROM at block + 0x5000.
+# The factory UBI volume is a 64 KiB static image with the EEPROM at 0,
+# WAN MAC at 0x5000 and LAN MAC at 0x6000.
+GEMTEK_BLOCK_SIZE=$((0x1000))
+GEMTEK_DSD_BASE=$((0x400000))
+GEMTEK_EEPROM_DELTA=$((0x5000))
+GEMTEK_EEPROM_DATA_SIZE=$((0x1e00))
+GEMTEK_FACTORY_SIZE=$((0x10000))
+GEMTEK_WAN_OFFSET=$((0x5000))
+GEMTEK_LAN_OFFSET=$((0x6000))
+GEMTEK_FAN_OFFSET=$((0x7000))
+GEMTEK_SERIAL_OFFSET=$((0x8000))
 
 gemtek_factory_valid() {
 	local vol="$1"
@@ -8,7 +21,7 @@ gemtek_factory_valid() {
 
 	[ "$(hexdump -v -n 2 -e '2/1 "%02x"' "$vol")" = "9079" ] || return 1
 
-	for off in 0x5000 0x6000; do
+	for off in "$GEMTEK_WAN_OFFSET" "$GEMTEK_LAN_OFFSET"; do
 		mac="$(hexdump -v -s $((off)) -n 6 -e '6/1 "%02x"' "$vol")"
 		case "$mac" in
 		000000000000|ffffffffffff|?[13579bdf]*)
@@ -19,14 +32,103 @@ gemtek_factory_valid() {
 }
 
 gemtek_mac_bytes() {
-	printf "$(echo "$1" | sed 's/^/\\x/;s/:/\\x/g')"
+	local mac="$1" b oct IFS=:
+
+	for b in $mac; do
+		oct="$(printf '%03o' "$((0x$b))")"
+		# POSIX printf has no \xHH; the \NNN octal escape works in dash
+		# and BusyBox. \0NNN is only understood by %b.
+		printf "\\$oct"
+	done
+}
+
+# NAND bad-block relocation can move the provisioned DSD and EEPROM by whole
+# erase blocks. Scan the vendor area instead of assuming fixed offsets.
+# Results are returned in the GEMTEK_DSD_* and GEMTEK_EEPROM_OFFSET globals.
+gemtek_scan_vendor() {
+	local mtd="$1" ebs="$2" size="$3"
+	local off dsd count=0
+
+	GEMTEK_DSD_OFFSET=-1
+	GEMTEK_DSD_CANDIDATES=
+	GEMTEK_DSD_DATA=
+	GEMTEK_DSD_WAN=
+	GEMTEK_DSD_LAN=
+	GEMTEK_DSD_FAN=
+	GEMTEK_DSD_SERIAL=
+
+	off=$GEMTEK_DSD_BASE
+	while [ "$off" -lt "$size" ]; do
+		dsd="$(dd if="$mtd" bs=$GEMTEK_BLOCK_SIZE skip=$((off / GEMTEK_BLOCK_SIZE)) count=1 2>/dev/null | tr -c ' -~' '\n')"
+		if printf '%s\n' "$dsd" | grep -q '^wan_mac=' &&
+		   printf '%s\n' "$dsd" | grep -q '^lan_mac=' &&
+		   printf '%s\n' "$dsd" | grep -q '^fan_id=' &&
+		   printf '%s\n' "$dsd" | grep -q '^serial_number='; then
+			count=$((count + 1))
+			GEMTEK_DSD_OFFSET=$off
+			GEMTEK_DSD_CANDIDATES="$GEMTEK_DSD_CANDIDATES$(printf '0x%x ' "$off")"
+			GEMTEK_DSD_DATA=$dsd
+		fi
+		off=$((off + ebs))
+	done
+
+	[ "$count" -eq 1 ] || return 1
+	GEMTEK_DSD_WAN="$(printf '%s\n' "$GEMTEK_DSD_DATA" | sed -n '/^wan_mac=/{s///p;q}')"
+	GEMTEK_DSD_LAN="$(printf '%s\n' "$GEMTEK_DSD_DATA" | sed -n '/^lan_mac=/{s///p;q}')"
+	GEMTEK_DSD_FAN="$(printf '%s\n' "$GEMTEK_DSD_DATA" | sed -n '/^fan_id=/{s///p;q}')"
+	GEMTEK_DSD_SERIAL="$(printf '%s\n' "$GEMTEK_DSD_DATA" | sed -n '/^serial_number=/{s///p;q}')"
+}
+
+gemtek_find_eeprom() {
+	local mtd="$1" ebs="$2" size="$3" preferred="${4:-}"
+	local off candidate count=0
+
+	GEMTEK_EEPROM_OFFSET=-1
+	GEMTEK_EEPROM_CANDIDATES=
+	if [ -n "$preferred" ] && [ "$preferred" -lt "$size" ] &&
+	   [ "$(hexdump -v -s "$preferred" -n 2 -e '2/1 "%02x"' "$mtd" 2>/dev/null)" = "9079" ]; then
+		GEMTEK_EEPROM_OFFSET=$preferred
+		return 0
+	fi
+
+	off=$GEMTEK_DSD_BASE
+	while [ "$off" -lt "$size" ]; do
+		candidate=$((off + GEMTEK_EEPROM_DELTA))
+		if [ "$candidate" -lt "$size" ] &&
+		   [ "$(hexdump -v -s "$candidate" -n 2 -e '2/1 "%02x"' "$mtd" 2>/dev/null)" = "9079" ]; then
+			GEMTEK_EEPROM_OFFSET=$candidate
+			GEMTEK_EEPROM_CANDIDATES="$GEMTEK_EEPROM_CANDIDATES$(printf '0x%x ' "$candidate")"
+			count=$((count + 1))
+		fi
+		off=$((off + ebs))
+	done
+
+	[ "$count" -eq 1 ]
+}
+
+# rootfs_data normally takes every LEB left after sysupgrade. Reclaim one for
+# the factory volume when it is missing entirely, not just empty.
+gemtek_make_factory_space() {
+	local ubidev="$1" vol reserved leb
+
+	[ "$(cat "/sys/class/ubi/$ubidev/avail_eraseblocks")" -eq 0 ] || return 0
+	vol="$(nand_find_volume "$ubidev" rootfs_data)"
+	[ -n "$vol" ] || return 1
+	reserved="$(cat "/sys/class/ubi/$vol/reserved_ebs")"
+	[ "$reserved" -gt 1 ] || return 1
+	# rootfs_data is UBIFS, which cannot shrink, so cutting its last LEB
+	# invalidates the filesystem. That is acceptable here: sysupgrade
+	# recreates the volume right after this function returns, and stage2
+	# never mounts it.
+	leb="$(cat "/sys/class/ubi/$vol/usable_eb_size")"
+	ubirsvol "/dev/$ubidev" -n "${vol##*_}" -s $(((reserved - 1) * leb))
 }
 
 # The factory volume (MT7996 EEPROM and the MAC addresses) is built from the
 # vendor partition, which the install leaves untouched. Rebuild it when it is
 # missing or empty, as after the chainloader formatted the ubi partition.
 gemtek_prepare_factory() {
-	local ubidev vol mtd dsd ebs off eeprom wan lan fan serial mac
+	local ubidev vol volid voltype reserved usable recreate mtd mtd_name ebs size eeprom wan lan fan serial mac
 	local blob eeprom_blob
 
 	ubidev="$(nand_find_ubi ubi)" || return 0
@@ -36,12 +138,32 @@ gemtek_prepare_factory() {
 	mtd="$(find_mtd_index vendor)"
 	[ -n "$mtd" ] || return 0
 	mtd="/dev/mtd$mtd"
+	mtd_name=${mtd#/dev/}
+	ebs="$(cat "/sys/class/mtd/$mtd_name/erasesize")"
+	size="$(cat "/sys/class/mtd/$mtd_name/size")"
+	case "$ebs" in ''|*[!0-9]*|0)
+		v "factory: invalid erase size '$ebs', not rebuilding"
+		return 0
+		;;
+	esac
+	case "$size" in ''|*[!0-9]*)
+		v "factory: invalid vendor size '$size', not rebuilding"
+		return 0
+		;;
+	esac
+	[ "$size" -gt "$GEMTEK_DSD_BASE" ] || {
+		v "factory: vendor partition is too small ($size bytes), not rebuilding"
+		return 0
+	}
 
-	dsd="$(dd if="$mtd" bs=4096 skip=$((0x400000 / 4096)) count=1 2>/dev/null | tr -c ' -~' '\n')"
-	wan="$(echo "$dsd" | sed -n '/^wan_mac=/{s///p;q}')"
-	lan="$(echo "$dsd" | sed -n '/^lan_mac=/{s///p;q}')"
-	fan="$(echo "$dsd" | sed -n '/^fan_id=/{s///p;q}')"
-	serial="$(echo "$dsd" | sed -n '/^serial_number=/{s///p;q}')"
+	gemtek_scan_vendor "$mtd" "$ebs" "$size" || {
+		v "factory: DSD candidates: ${GEMTEK_DSD_CANDIDATES:-none}, not rebuilding"
+		return 0
+	}
+	wan=$GEMTEK_DSD_WAN
+	lan=$GEMTEK_DSD_LAN
+	fan=$GEMTEK_DSD_FAN
+	serial=$GEMTEK_DSD_SERIAL
 
 	case "$serial" in
 	XR1710G*) ;;
@@ -52,25 +174,17 @@ gemtek_prepare_factory() {
 	esac
 
 	for mac in "$wan" "$lan"; do
-		echo "$mac" | grep -qE '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$' || {
+		printf '%s\n' "$mac" | grep -qE '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$' || {
 			v "factory: invalid MAC '$mac' in the vendor partition, not rebuilding"
 			return 0
 		}
 	done
 
-	# The EEPROM is in the first good block from 0x405000.
-	ebs="$(cat /sys/class/mtd/${mtd#/dev/}/erasesize)"
-	for off in 0 1 2 3; do
-		off=$((0x405000 + off * ebs))
-		[ "$(hexdump -v -s "$off" -n 2 -e '2/1 "%02x"' "$mtd")" = "9079" ] && {
-			eeprom="$off"
-			break
-		}
-	done
-	[ -n "$eeprom" ] || {
-		v "factory: no EEPROM in the vendor partition, not rebuilding"
+	gemtek_find_eeprom "$mtd" "$ebs" "$size" "$((GEMTEK_DSD_OFFSET + GEMTEK_EEPROM_DELTA))" || {
+		v "factory: EEPROM candidates: ${GEMTEK_EEPROM_CANDIDATES:-none}, not rebuilding"
 		return 0
 	}
+	eeprom=$GEMTEK_EEPROM_OFFSET
 
 	# Build the image from fresh temporary files, so that a failed read can
 	# never fall back to a stale one. mktemp has to be present in the ramfs
@@ -91,23 +205,25 @@ gemtek_prepare_factory() {
 	# go unnoticed. Check the read itself and its length; a read that returns
 	# the full length after an uncorrectable ECC error still passes, so this
 	# detects a truncated read, not corruption.
-	if ! dd if="$mtd" of="$eeprom_blob" bs=512 skip=$((eeprom / 512)) count=15 2>/dev/null ||
-		[ "$(wc -c < "$eeprom_blob")" -ne "$((0x1e00))" ]; then
+	if ! dd if="$mtd" of="$eeprom_blob" bs=512 skip=$((eeprom / 512)) count=$((GEMTEK_EEPROM_DATA_SIZE / 512)) 2>/dev/null ||
+		[ "$(wc -c < "$eeprom_blob")" -ne "$GEMTEK_EEPROM_DATA_SIZE" ]; then
 		v "factory: incomplete EEPROM read, not rebuilding"
 		rm -f "$eeprom_blob" "$blob"
 		return 0
 	fi
 
 	if ! {
-		dd if=/dev/zero of="$blob" bs=4096 count=16 2>/dev/null &&
-		[ "$(wc -c < "$blob")" -eq "$((0x10000))" ] &&
+		dd if=/dev/zero of="$blob" bs=$GEMTEK_BLOCK_SIZE count=$((GEMTEK_FACTORY_SIZE / GEMTEK_BLOCK_SIZE)) 2>/dev/null &&
+		[ "$(wc -c < "$blob")" -eq "$GEMTEK_FACTORY_SIZE" ] &&
 		dd if="$eeprom_blob" of="$blob" bs=512 conv=notrunc 2>/dev/null &&
-		gemtek_mac_bytes "$wan" | dd of="$blob" bs=4096 seek=5 conv=notrunc 2>/dev/null &&
-		gemtek_mac_bytes "$lan" | dd of="$blob" bs=4096 seek=6 conv=notrunc 2>/dev/null &&
-		printf '%s' "$fan" | dd of="$blob" bs=4096 seek=7 conv=notrunc 2>/dev/null &&
-		printf '%s' "$serial" | dd of="$blob" bs=4096 seek=8 conv=notrunc 2>/dev/null &&
-		[ "$(wc -c < "$blob")" -eq "$((0x10000))" ] &&
-		[ "$(hexdump -v -n 2 -e '2/1 "%02x"' "$blob")" = "9079" ]
+		[ "$(gemtek_mac_bytes "$wan" | wc -c)" -eq 6 ] &&
+		[ "$(gemtek_mac_bytes "$lan" | wc -c)" -eq 6 ] &&
+		gemtek_mac_bytes "$wan" | dd of="$blob" bs=$GEMTEK_BLOCK_SIZE seek=$((GEMTEK_WAN_OFFSET / GEMTEK_BLOCK_SIZE)) conv=notrunc 2>/dev/null &&
+		gemtek_mac_bytes "$lan" | dd of="$blob" bs=$GEMTEK_BLOCK_SIZE seek=$((GEMTEK_LAN_OFFSET / GEMTEK_BLOCK_SIZE)) conv=notrunc 2>/dev/null &&
+		printf '%s' "$fan" | dd of="$blob" bs=$GEMTEK_BLOCK_SIZE seek=$((GEMTEK_FAN_OFFSET / GEMTEK_BLOCK_SIZE)) conv=notrunc 2>/dev/null &&
+		printf '%s' "$serial" | dd of="$blob" bs=$GEMTEK_BLOCK_SIZE seek=$((GEMTEK_SERIAL_OFFSET / GEMTEK_BLOCK_SIZE)) conv=notrunc 2>/dev/null &&
+		[ "$(wc -c < "$blob")" -eq "$GEMTEK_FACTORY_SIZE" ] &&
+		gemtek_factory_valid "$blob"
 	}; then
 		v "factory: failed to build a complete image, not rebuilding"
 		rm -f "$eeprom_blob" "$blob"
@@ -115,12 +231,66 @@ gemtek_prepare_factory() {
 	fi
 	rm -f "$eeprom_blob"
 
-	[ -n "$vol" ] || {
-		ubimkvol "/dev/$ubidev" -N factory -t static -s $((0x10000)) && \
-			vol="$(nand_find_volume "$ubidev" factory)"
-	}
-	[ -n "$vol" ] && ubiupdatevol "/dev/$vol" "$blob" && \
-		v "factory: rebuilt from the vendor partition (WAN $wan, LAN $lan)"
+	# The kernel only checks the volume capacity on update, not data_bytes,
+	# so a static volume can be written in place even when it is still
+	# empty. Keeping it avoids a window without a factory volume, which
+	# makes airoha_eth defer its probe. A dynamic or undersized volume has
+	# to be recreated instead.
+	recreate=1
+	if [ -n "$vol" ]; then
+		voltype="$(cat "/sys/class/ubi/$vol/type")"
+		reserved="$(cat "/sys/class/ubi/$vol/reserved_ebs")"
+		usable="$(cat "/sys/class/ubi/$vol/usable_eb_size")"
+		if [ "$voltype" = "static" ] &&
+		   [ "$reserved" -ge 1 ] &&
+		   [ "$usable" -ge "$GEMTEK_FACTORY_SIZE" ]; then
+			recreate=0
+		fi
+	fi
+
+	if [ "$recreate" = 0 ]; then
+		v "factory: updating the existing static volume in place"
+	fi
+	if [ "$recreate" = 1 ]; then
+		if [ -n "$vol" ]; then
+			volid=${vol##*_}
+			if ! ubirmvol "/dev/$ubidev" -n "$volid"; then
+				v "factory: cannot remove the invalid volume, not rebuilding"
+				rm -f "$blob"
+				return 0
+			fi
+			vol=
+		fi
+		if ! gemtek_make_factory_space "$ubidev"; then
+			v "factory: no free eraseblock for the volume, not rebuilding"
+			rm -f "$blob"
+			return 0
+		fi
+		if ! ubimkvol "/dev/$ubidev" -N factory -t static -s $GEMTEK_FACTORY_SIZE; then
+			v "factory: cannot create the volume, not rebuilding"
+			rm -f "$blob"
+			return 0
+		fi
+	fi
+	vol="$(nand_find_volume "$ubidev" factory)"
+	if [ -z "$vol" ] || ! ubiupdatevol "/dev/$vol" "$blob"; then
+		v "factory: cannot write the volume, not rebuilding"
+		rm -f "$blob"
+		return 0
+	fi
+	# Compare the exact bytes we built with the first 64 KiB of the volume.
+	# The MAC-only validator above is only a fast path for existing volumes.
+	if ! dd if="/dev/$vol" bs=$GEMTEK_BLOCK_SIZE count=$((GEMTEK_FACTORY_SIZE / GEMTEK_BLOCK_SIZE)) 2>/dev/null | cmp -s - "$blob"; then
+		# Truncate rather than remove: an absent volume makes airoha_eth
+		# defer its probe, while an empty one only loses the calibration
+		# data until the next sysupgrade retries.
+		v "factory: rebuilt volume does not match the image, truncating it"
+		ubiupdatevol -t "/dev/$vol" 2>/dev/null
+		rm -f "$blob"
+		return 0
+	fi
+
+	v "factory: rebuilt from DSD at $(printf '0x%x' "$GEMTEK_DSD_OFFSET") and EEPROM at $(printf '0x%x' "$eeprom") (WAN $wan, LAN $lan)"
 	rm -f "$blob"
 }
 
