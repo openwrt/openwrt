@@ -1,0 +1,44 @@
+From 305ffbf108c31c5c79ff7fa7ff61d954b18113be Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 20:26:29 +0300
+Subject: [PATCH] PCI: cortina: report the reset needed after retained link
+ loss
+
+A retained port preserves the loss latch across unbind and bind.
+Explain why probing it again cannot bring the link back without
+resetting the endpoint.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pci/controller/dwc/pcie-cs7542.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/pci/controller/dwc/pcie-cs7542.c
++++ b/drivers/pci/controller/dwc/pcie-cs7542.c
+@@ -296,7 +296,7 @@ static irqreturn_t cortina_pcie_irq_hand
+ 		clear |= INT_LINK_UP;
+ 	writel(clear, cp->app + APP_INT_STATUS);
+ 	if (status & INT_LINK_DOWN) {
+-		/* Stop configuration access until the controller is reprobed. */
++		/* Block configuration access even across a retained rebind. */
+ 		cp->physical_link_lost = true;
+ 		WRITE_ONCE(cp->link_lost, true);
+ 		writel(0, cp->app + APP_INT_ENABLE);
+@@ -304,7 +304,7 @@ static irqreturn_t cortina_pcie_irq_hand
+ 	raw_spin_unlock(&cp->lock);
+ 
+ 	if (status & INT_LINK_DOWN) {
+-		dev_warn_ratelimited(cp->pci.dev, "link lost; controller reprobe required\n");
++		dev_warn_ratelimited(cp->pci.dev, "link lost, configuration access blocked\n");
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -963,7 +963,7 @@ static int cortina_pcie_register_host(st
+ 	if (cp->park_link) {
+ 		if (cp->link->lost || !cortina_pcie_link_up(pci)) {
+ 			cp->link->lost = true;
+-			return dev_err_probe(dev, -ENOLINK, "retained link is down\n");
++			return dev_err_probe(dev, -ENOLINK, "link lost, endpoint reset needed\n");
+ 		}
+ 		goto setup_host;
+ 	}

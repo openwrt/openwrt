@@ -1,0 +1,336 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 18:07:46 +0300
+Subject: [PATCH] soc: cortina: finish pending random requests and validate
+ resets
+
+Wait for the previous read or reseed when the RNG is reselected.
+Reject reserved reset identifiers before accessing the controller.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/char/hw_random/cs75xx-trng.c | 162 ++++++++++++++++++++++++---
+ drivers/reset/reset-cs7542.c         |  18 +++
+ 2 files changed, 163 insertions(+), 17 deletions(-)
+
+--- a/drivers/char/hw_random/cs75xx-trng.c
++++ b/drivers/char/hw_random/cs75xx-trng.c
+@@ -15,12 +15,14 @@
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/mfd/syscon.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ 
+ #define TRNG_CTRL		0x00
+ #define TRNG_CTRL_GEN_NEW	BIT(0)
+@@ -38,12 +40,18 @@
+ #define GLOBAL_SCRATCH		0xc0
+ #define GLOBAL_SCRATCH_TRNG	BIT(5)
+ 
++#define TRNG_POLL_US		10
+ #define TRNG_TIMEOUT_US		10000
+ 
+ struct cs75xx_trng {
+ 	struct hwrng rng;
+ 	void __iomem *base;
+ 	struct regmap *global;
++	/* Serialize system sleep with hwrng reads and source changes. */
++	struct mutex lock;
++	bool active;
++	bool needs_reseed;
++	bool suspended;
+ 	bool pending;
+ };
+ 
+@@ -52,34 +60,96 @@ static int cs75xx_trng_wait(struct cs75x
+ 	u32 val;
+ 	int ret;
+ 
++	if (!t->pending)
++		return 0;
++
+ 	ret = readl_poll_timeout(t->base + TRNG_IRQ_STAT, val,
+-				 val & TRNG_IRQ_DONE, 1, TRNG_TIMEOUT_US);
++				 val & TRNG_IRQ_DONE, TRNG_POLL_US, TRNG_TIMEOUT_US);
++	if (ret)
++		return ret;
++
+ 	writel(TRNG_IRQ_DONE, t->base + TRNG_IRQ_STAT);
+-	return ret;
++	t->pending = false;
++	return 0;
+ }
+ 
+-static int cs75xx_trng_init(struct hwrng *rng)
++static int cs75xx_trng_reseed(struct cs75xx_trng *t)
+ {
+-	struct cs75xx_trng *t = container_of(rng, struct cs75xx_trng, rng);
+ 	int ret;
+ 
+-	ret = regmap_update_bits(t->global, GLOBAL_SCRATCH,
+-				 GLOBAL_SCRATCH_TRNG, GLOBAL_SCRATCH_TRNG);
++	ret = regmap_set_bits(t->global, GLOBAL_SCRATCH, GLOBAL_SCRATCH_TRNG);
+ 	if (ret)
+ 		return ret;
++
++	/* A timed-out command can still complete after a source change. */
++	ret = cs75xx_trng_wait(t);
++	if (ret)
++		return ret;
++
+ 	writel(0, t->base + TRNG_IRQ_EN);
+ 	writel(TRNG_IRQ_DONE, t->base + TRNG_IRQ_STAT);
+-	t->pending = false;
+ 	writel(TRNG_CTRL_RESEED, t->base + TRNG_CTRL);
++	t->pending = true;
+ 	return cs75xx_trng_wait(t);
+ }
+ 
++static int cs75xx_trng_init(struct hwrng *rng)
++{
++	struct cs75xx_trng *t = container_of(rng, struct cs75xx_trng, rng);
++	int ret;
++
++	guard(mutex)(&t->lock);
++	if (t->suspended)
++		return -EBUSY;
++
++	ret = cs75xx_trng_reseed(t);
++	t->active = !ret;
++	t->needs_reseed = false;
++	return ret;
++}
++
++static void cs75xx_trng_cleanup(struct hwrng *rng)
++{
++	struct cs75xx_trng *t = container_of(rng, struct cs75xx_trng, rng);
++
++	guard(mutex)(&t->lock);
++	t->active = false;
++	if (cs75xx_trng_wait(t))
++		pr_warn("%s: command still pending on deselection\n", rng->name);
++}
++
++/* Also covers a failed init, for which hwrng never calls cleanup. */
++static void cs75xx_trng_drain(void *data)
++{
++	struct cs75xx_trng *t = data;
++
++	if (cs75xx_trng_wait(t))
++		pr_warn("%s: command still pending on removal\n", t->rng.name);
++}
++
+ static int cs75xx_trng_read(struct hwrng *rng, void *buf, size_t max, bool wait)
+ {
+ 	struct cs75xx_trng *t = container_of(rng, struct cs75xx_trng, rng);
+ 	u32 data[TRNG_WORDS];
+ 	size_t done = 0;
+-	int i, ret;
++	int i, ret = 0;
++
++	guard(mutex)(&t->lock);
++	if (t->suspended)
++		return -EBUSY;
++	if (!t->active)
++		return -EIO;
++
++	/* The hwrng core keeps the source selected after a resume error. */
++	if (t->needs_reseed) {
++		if (!wait)
++			return 0;
++
++		ret = cs75xx_trng_reseed(t);
++		if (ret)
++			return ret;
++		t->needs_reseed = false;
++	}
+ 
+ 	while (done < max) {
+ 		size_t n = min(max - done, sizeof(data));
+@@ -92,16 +162,13 @@ static int cs75xx_trng_read(struct hwrng
+ 
+ 		if (wait) {
+ 			ret = cs75xx_trng_wait(t);
++			if (ret)
++				break;
+ 		} else {
+ 			if (!(readl(t->base + TRNG_IRQ_STAT) & TRNG_IRQ_DONE))
+ 				break;
+ 			writel(TRNG_IRQ_DONE, t->base + TRNG_IRQ_STAT);
+-			ret = 0;
+-		}
+-		t->pending = false;
+-		if (ret) {
+-			memzero_explicit(data, sizeof(data));
+-			return done ? done : ret;
++			t->pending = false;
+ 		}
+ 
+ 		for (i = 0; i < TRNG_WORDS; i++)
+@@ -114,9 +181,49 @@ static int cs75xx_trng_read(struct hwrng
+ 	}
+ 
+ 	memzero_explicit(data, sizeof(data));
+-	return done;
++	return done ? (int)done : ret;
+ }
+ 
++static int cs75xx_trng_suspend(struct device *dev)
++{
++	struct cs75xx_trng *t = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&t->lock);
++	ret = cs75xx_trng_wait(t);
++	if (ret)
++		return ret;
++
++	t->suspended = true;
++	return 0;
++}
++
++static int cs75xx_trng_resume(struct device *dev)
++{
++	struct cs75xx_trng *t = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&t->lock);
++	t->suspended = false;
++	if (!t->active)
++		return 0;
++
++	ret = cs75xx_trng_reseed(t);
++	t->needs_reseed = ret != 0;
++	return ret;
++}
++
++static void cs75xx_trng_shutdown(struct platform_device *pdev)
++{
++	struct cs75xx_trng *t = platform_get_drvdata(pdev);
++
++	guard(mutex)(&t->lock);
++	t->suspended = true;
++	cs75xx_trng_drain(t);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(cs75xx_trng_pm_ops, cs75xx_trng_suspend, cs75xx_trng_resume);
++
+ /* A0 ring reseeding is affected by vendor erratum 28891. Do not replace
+  * the entropy source with the vendor's RTC/timer-derived nonce workaround.
+  */
+@@ -139,6 +246,7 @@ static int cs75xx_trng_check_revision(st
+ static int cs75xx_trng_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct resource *res;
+ 	struct cs75xx_trng *t;
+ 	int ret;
+ 
+@@ -146,7 +254,12 @@ static int cs75xx_trng_probe(struct plat
+ 	if (!t)
+ 		return -ENOMEM;
+ 
+-	t->base = devm_platform_ioremap_resource(pdev, 0);
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res || !IS_ALIGNED(res->start, sizeof(u32)) ||
++	    resource_size(res) < TRNG_DATA + TRNG_WORDS * sizeof(u32))
++		return dev_err_probe(dev, -EINVAL, "invalid register window\n");
++
++	t->base = devm_ioremap_resource(dev, res);
+ 	if (IS_ERR(t->base))
+ 		return PTR_ERR(t->base);
+ 
+@@ -160,10 +273,22 @@ static int cs75xx_trng_probe(struct plat
+ 	if (ret)
+ 		return ret;
+ 
++	ret = devm_mutex_init(dev, &t->lock);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, t);
+ 	t->rng.name = dev_name(dev);
+ 	t->rng.init = cs75xx_trng_init;
++	t->rng.cleanup = cs75xx_trng_cleanup;
+ 	t->rng.read = cs75xx_trng_read;
+-	t->rng.quality = 512;
++	/* No measured entropy estimate. Zero would select the maximum. */
++	t->rng.quality = 1;
++
++	/* Release in reverse order, after the last hwrng user is gone. */
++	ret = devm_add_action_or_reset(dev, cs75xx_trng_drain, t);
++	if (ret)
++		return ret;
+ 
+ 	return devm_hwrng_register(dev, &t->rng);
+ }
+@@ -176,12 +301,15 @@ MODULE_DEVICE_TABLE(of, cs75xx_trng_of_m
+ 
+ static struct platform_driver cs75xx_trng_driver = {
+ 	.probe = cs75xx_trng_probe,
++	.shutdown = cs75xx_trng_shutdown,
+ 	.driver = {
+ 		.name = "cs75xx-trng",
+ 		.of_match_table = cs75xx_trng_of_match,
++		.pm = pm_sleep_ptr(&cs75xx_trng_pm_ops),
+ 	},
+ };
+ module_platform_driver(cs75xx_trng_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina CS75xx TRNG driver");
+ MODULE_LICENSE("GPL");
+--- a/drivers/reset/reset-cs7542.c
++++ b/drivers/reset/reset-cs7542.c
+@@ -78,6 +78,17 @@ static int cs7542_reset_status(struct re
+ 	return regmap_test_bits(rst->map, CS7542_GLOBAL_RESET, cs7542_reset_masks[id]);
+ }
+ 
++static int cs7542_reset_xlate(struct reset_controller_dev *rcdev,
++			      const struct of_phandle_args *spec)
++{
++	unsigned int id = spec->args[0];
++
++	if (id >= rcdev->nr_resets || !cs7542_reset_masks[id])
++		return -EINVAL;
++
++	return id;
++}
++
+ static const struct reset_control_ops cs7542_reset_ops = {
+ 	.assert = cs7542_reset_assert,
+ 	.deassert = cs7542_reset_deassert,
+@@ -142,6 +153,10 @@ static int cs7542_reset_probe(struct pla
+ 	struct cs7542_reset *rst;
+ 	int ret;
+ 
++	/* Clock-only descriptions also use this syscon. */
++	if (!of_property_present(dev->of_node, "#reset-cells"))
++		return 0;
++
+ 	rst = devm_kzalloc(dev, sizeof(*rst), GFP_KERNEL);
+ 	if (!rst)
+ 		return -ENOMEM;
+@@ -155,6 +170,8 @@ static int cs7542_reset_probe(struct pla
+ 	rst->rcdev.of_node = dev->of_node;
+ 	rst->rcdev.ops = &cs7542_reset_ops;
+ 	rst->rcdev.nr_resets = ARRAY_SIZE(cs7542_reset_masks);
++	rst->rcdev.of_reset_n_cells = 1;
++	rst->rcdev.of_xlate = cs7542_reset_xlate;
+ 
+ 	ret = devm_reset_controller_register(dev, &rst->rcdev);
+ 	if (ret)
+@@ -189,5 +206,6 @@ static struct platform_driver cs7542_res
+ };
+ module_platform_driver(cs7542_reset_driver);
+ 
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
+ MODULE_DESCRIPTION("Cortina Systems CS7542 global reset controller");
+ MODULE_LICENSE("GPL");

@@ -1,0 +1,112 @@
+From 73bfc10cd52267f7c681a18778f8c497b79ab693 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 7 Dec 2026 05:35:24 +0300
+Subject: [PATCH] net: cortina: enable RX-only PAUSE for fixed links
+
+The Almond+ connects its Cortina MACs to a QCA8337 over fixed links.
+Use the asymmetric-only pause property to select the local RX gate.
+Leave pause negotiation, ethtool link-mode reporting and the fixed-link
+GPIO with phylink. Keep the MAC transmit gate disabled.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../cortina/cs7542-securifi-almondplus.dts    |  2 +
+ drivers/net/ethernet/cortina/cs752x_ne.c      | 40 +++++++++++++++++--
+ 2 files changed, 38 insertions(+), 4 deletions(-)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -362,6 +362,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+@@ -375,6 +376,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -266,6 +266,7 @@ struct cs_ne_port {
+ 	 */
+ 	bool opened;
+ 	bool registered;
++	bool fixed_rx_pause;
+ };
+ 
+ #define CS_NE_NUM_RESETS 7
+@@ -1312,6 +1313,21 @@ static void cs_ne_port_hw_init(struct cs
+ 	       NI_MAC_RX_FLOW_DISABLE | NI_MAC_TX_FLOW_DISABLE);
+ }
+ 
++static bool cs_ne_fixed_rx_pause(struct device_node *np)
++{
++	struct device_node *fixed_link __free(device_node) =
++		of_get_child_by_name(np, "fixed-link");
++	u32 cells[5];
++
++	if (fixed_link)
++		return of_property_read_bool(fixed_link, "asym-pause") &&
++		       !of_property_read_bool(fixed_link, "pause");
++
++	return of_property_count_u32_elems(np, "fixed-link") == ARRAY_SIZE(cells) &&
++	       !of_property_read_u32_array(np, "fixed-link", cells, ARRAY_SIZE(cells)) &&
++	       cells[4] && !cells[3];
++}
++
+ static void cs_ne_mac_config(struct phylink_config *config, unsigned int mode,
+ 			     const struct phylink_link_state *state)
+ {
+@@ -1342,10 +1358,13 @@ static void cs_ne_mac_link_up(struct phy
+ 		val |= NI_MAC_SPEED_10;
+ 	if (duplex != DUPLEX_FULL)
+ 		val |= NI_MAC_HALF_DUPLEX;
+-	/* CONFIG0 flow control stays disabled. NI has one shared MAC prefix
+-	 * for the source of generated pause frames on all ports.
+-	 */
+-	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p), NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX, val);
++	/* Honor asymmetric fixed-link RX PAUSE. TX uses the shared MAC prefix. */
++	val |= NI_MAC_TX_FLOW_DISABLE;
++	if (mode != MLO_AN_FIXED || duplex != DUPLEX_FULL || !port->fixed_rx_pause)
++		val |= NI_MAC_RX_FLOW_DISABLE;
++	ni_rmw(ne, NI_ETH_MAC_CONFIG0(p),
++	       NI_MAC_SPEED_10 | NI_MAC_HALF_DUPLEX | NI_MAC_RX_FLOW_DISABLE |
++	       NI_MAC_TX_FLOW_DISABLE, val);
+ 	ni_rmw(ne, NI_ETH_INT_CONFIG1, NI_INT_CFG_GE_MASK(p),
+ 	       NI_INT_CFG_GE(p, speed == SPEED_1000 ? NI_INT_CFG_RGMII_1000 :
+ 			     NI_INT_CFG_RGMII_100));
+@@ -1481,7 +1500,19 @@ static int cs_ne_set_link_ksettings(stru
+ 	return phylink_ethtool_ksettings_set(port->phylink, cmd);
+ }
+ 
++static void cs_ne_get_pauseparam(struct net_device *ndev,
++				 struct ethtool_pauseparam *pause)
++{
++	struct cs_ne_port *port = netdev_priv(ndev);
++	u32 val = ni_rd(port->ne, NI_ETH_MAC_CONFIG0(port->id));
++
++	pause->autoneg = 0;
++	pause->rx_pause = !(val & NI_MAC_RX_FLOW_DISABLE);
++	pause->tx_pause = !(val & NI_MAC_TX_FLOW_DISABLE);
++}
++
+ static const struct ethtool_ops cs_ne_ethtool_ops = {
++	.get_pauseparam = cs_ne_get_pauseparam,
+ 	.get_link = ethtool_op_get_link,
+ 	.get_link_ksettings = cs_ne_get_link_ksettings,
+ 	.set_link_ksettings = cs_ne_set_link_ksettings,
+@@ -1589,6 +1620,7 @@ static int cs_ne_probe_port(struct cs_ne
+ 
+ 	port->phylink_config.dev = &ndev->dev;
+ 	port->phylink_config.type = PHYLINK_NETDEV;
++	port->fixed_rx_pause = cs_ne_fixed_rx_pause(np);
+ 	port->phylink_config.mac_capabilities = MAC_10 | MAC_100 | MAC_1000FD;
+ 	phy_interface_set_rgmii(port->phylink_config.supported_interfaces);
+ 	port->phylink = phylink_create(&port->phylink_config,

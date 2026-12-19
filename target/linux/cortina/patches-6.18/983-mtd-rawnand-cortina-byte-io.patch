@@ -1,0 +1,94 @@
+From ddde18ea93b7e786aa375494350117d5ec6cd3fd Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 23:22:43 +0300
+Subject: [PATCH] mtd: rawnand: cortina: handle non-word writes in byte mode
+
+Use the eight-bit register mode for transfers whose length is
+not a multiple of four. Keep the exact data count and present
+each byte on all lanes without reading past the source buffer.
+Leave full-word and hardware ECC page transfers unchanged.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/cs752x_nand.c | 31 +++++++++++++++++++++---------
+ 1 file changed, 22 insertions(+), 9 deletions(-)
+
+--- a/drivers/mtd/nand/raw/cs752x_nand.c
++++ b/drivers/mtd/nand/raw/cs752x_nand.c
+@@ -2,6 +2,7 @@
+ #include <linux/kernel.h>
+ #include <linux/kref.h>
+ #include <linux/slab.h>
++#include <linux/string.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/sched.h>
+@@ -409,7 +410,7 @@ static int cs752x_nand_pio(struct cs752x
+ 			   unsigned int len, bool write)
+ {
+ 	unsigned int budget = CS75XX_PIO_WAIT_BUDGET_US;
+-	unsigned int i, step = write && len ? sizeof(u32) : 1;
++	unsigned int i, step = 1;
+ 	int ret;
+ 
+ 	ret = cs752x_page_op_begin(h);
+@@ -427,13 +428,24 @@ static int cs752x_nand_pio(struct cs752x
+ 	 * Explicit row cycles are in ADDRESS_1/_2. Match the vendor erase
+ 	 * and OOB register-PIO paths, which leave aperture EXTADDR zero.
+ 	 */
++	if (write && len && IS_ALIGNED(len, sizeof(u32)))
++		step = sizeof(u32);
++
+ 	fl_writel(h, FLASH_NF_ACCESS,
+-		  (write && len ? NF_ACCESS_WIDTH32 : NF_ACCESS_WIDTH8) |
++		  (step == sizeof(u32) ? NF_ACCESS_WIDTH32 : NF_ACCESS_WIDTH8) |
+ 		  (h->cs ? NF_ACCESS_CE_ALT : 0));
+ 
+ 	for (i = 0; i < max(len, 1U); i += step) {
+-		ret = cs752x_nand_request(h, write, write && len ? buf + i : NULL,
+-					  &budget);
++		const u8 *data = write && len ? buf + i : NULL;
++		u8 byte[sizeof(u32)];
++
++		if (data && step == 1) {
++			/* Supply the same byte on every lane of the data register. */
++			memset(byte, *data, sizeof(byte));
++			data = byte;
++		}
++
++		ret = cs752x_nand_request(h, write, data, &budget);
+ 		if (ret)
+ 			goto out;
+ 		if (!write && len)
+@@ -555,9 +567,6 @@ static int cs752x_nand_exec_op(struct na
+ 				return -EOPNOTSUPP;
+ 			break;
+ 		case NAND_OP_DATA_OUT_INSTR:
+-			if (instr->ctx.data.len % sizeof(u32))
+-				return -EOPNOTSUPP;
+-			fallthrough;
+ 		case NAND_OP_DATA_IN_INSTR:
+ 			if (!instr->ctx.data.len ||
+ 			    instr->ctx.data.len > NCNT_EMPTY_DATA)
+@@ -582,7 +591,7 @@ static int cs752x_nand_exec_op(struct na
+ 	if (ret || check_only)
+ 		return ret;
+ 
+-	/* Some callers, including OTP operations, omit the controller lock. */
++	/* Serialize register access with controller detach. */
+ 	guard(mutex)(&h->io_lock);
+ 	if (h->detached)
+ 		return -ENODEV;
+@@ -832,7 +841,11 @@ static int cs752x_nand_probe(struct plat
+ 		mode = FLASH_TYPE_NAND_2K;
+ 	cs752x_set_flash_type(h, mode);
+ 
+-	/* Use the controller's default asynchronous bus timing. */
++	/*
++	 * Keep the reset timings (setup 4, hold 23, idle 3). The register
++	 * engine issues command, address and data in one sequence. Delays
++	 * within it depend on hardware; ndelay() only pads the end.
++	 */
+ 	fl_writel(h, FLASH_NF_TIMING, CS75XX_NAND_RESET_TIMING);
+ 
+ 	nand_controller_init(&h->controller);

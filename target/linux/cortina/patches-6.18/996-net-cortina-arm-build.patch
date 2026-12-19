@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 00:17:05 +0300
+Subject: [PATCH] net: cortina: allow CS7542 builds before platform support
+
+Allow the driver to be built on ARM with the DMA and OF helpers.
+Do not require the separate architecture series for selection.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/Kconfig | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/cortina/Kconfig
++++ b/drivers/net/ethernet/cortina/Kconfig
+@@ -22,13 +22,16 @@ config GEMINI_ETHERNET
+ 
+ config CS7542_ETHERNET
+ 	tristate "Cortina CS7542 network engine"
+-	depends on OF && OF_RESERVED_MEM && HAS_IOMEM
++	depends on ARM || COMPILE_TEST
++	depends on OF && OF_RESERVED_MEM && HAS_IOMEM && HAS_DMA
+ 	select PHYLINK
+ 	select MFD_SYSCON
+ 	help
+ 	  Support the CS7542 network engine GMACs with a CPU DMA datapath.
+ 	  A dedicated queue-manager DDR reservation and exclusive ownership
+ 	  of the complete NE and LSO/SSP DMA reset domain are required.
++	  The reset controller must report NI, DMA and QM reset status
++	  so the driver can drain active queues before asserting reset.
+ 	  To compile this driver as a module, choose M; the module is named
+ 	  cs7542-eth.
+ 

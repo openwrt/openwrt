@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 23:24:32 +0300
+Subject: [PATCH] mtd: rawnand: stop software ECC on raw read failure
+
+A failed raw transfer can leave part of the data or spare area
+unchanged. Propagate its error before calculating ECC or updating
+the correction statistics.
+
+Fixes: 90424de8d064 ("[MTD] [NAND] Use ecc.read/write_page_raw consequently")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_base.c | 39 +++++++++++++++++++++-----------
+ 1 file changed, 26 insertions(+), 13 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -2862,7 +2862,7 @@ int nand_monolithic_read_page_raw(struct
+ 	if (ret)
+ 		return ret;
+ 
+-	if (buf != chip->data_buf)
++	if (buf != read_buf)
+ 		memcpy(buf, read_buf, mtd->writesize);
+ 
+ 	return 0;
+@@ -2952,7 +2952,9 @@ static int nand_read_page_swecc(struct n
+ 	uint8_t *ecc_code = chip->ecc.code_buf;
+ 	unsigned int max_bitflips = 0;
+ 
+-	chip->ecc.read_page_raw(chip, buf, 1, page);
++	ret = chip->ecc.read_page_raw(chip, buf, 1, page);
++	if (ret < 0)
++		return ret;
+ 
+ 	for (i = 0; eccsteps; eccsteps--, i += eccbytes, p += eccsize)
+ 		chip->ecc.calculate(chip, p, &ecc_calc[i]);
+@@ -3550,11 +3552,10 @@ read_retry:
+ 
+ 			if (mtd->ecc_stats.failed - ecc_stats.failed) {
+ 				if (retry_mode + 1 < chip->read_retries) {
+-					retry_mode++;
+-					ret = nand_setup_read_retry(chip,
+-							retry_mode);
++					ret = nand_setup_read_retry(chip, retry_mode + 1);
+ 					if (ret < 0)
+ 						break;
++					retry_mode++;
+ 
+ 					/* Reset ecc_stats; retry */
+ 					mtd->ecc_stats = ecc_stats;
+@@ -3581,9 +3582,9 @@ read_retry:
+ 		/* Reset to retry mode 0 */
+ 		if (retry_mode) {
+ 			ret = nand_setup_read_retry(chip, 0);
++			retry_mode = 0;
+ 			if (ret < 0)
+ 				break;
+-			retry_mode = 0;
+ 		}
+ 
+ 		if (!readlen)
+@@ -3602,10 +3603,18 @@ read_retry:
+ 			nand_select_target(chip, chipnr);
+ 		}
+ 	}
++
++	/* Preserve the read error if restoring the default threshold fails. */
++	if (retry_mode && nand_setup_read_retry(chip, 0) < 0)
++		pr_warn_ratelimited("failed to restore NAND read retry mode\n");
++
+ 	nand_deselect_target(chip);
+ 
+-	if (WARN_ON_ONCE(chip->cont_read.ongoing))
++	if (chip->cont_read.ongoing) {
++		/* A transfer error can end the loop before the last page. */
++		WARN_ON_ONCE(ret >= 0);
+ 		chip->cont_read.ongoing = false;
++	}
+ 
+ 	ops->retlen = ops->len - (size_t) readlen;
+ 	if (oob)
+@@ -6300,12 +6309,16 @@ static int nand_scan_tail(struct nand_ch
+ 
+ 	case NAND_ECC_ENGINE_TYPE_NONE:
+ 		pr_warn("NAND_ECC_ENGINE_TYPE_NONE selected by board driver. This is not recommended!\n");
+-		if (!ecc->read_page_raw)
+-			ecc->read_page_raw = nand_read_page_raw;
+-		if (!ecc->write_page_raw)
+-			ecc->write_page_raw = nand_write_page_raw;
+-		ecc->read_page = ecc->read_page_raw;
+-		ecc->write_page = ecc->write_page_raw;
++		/*
++		 * A raw callback alone says nothing about normal page I/O.
++		 * Only use monolithic transfers when explicitly requested.
++		 */
++		if (ecc->read_page != nand_monolithic_read_page_raw)
++			ecc->read_page = nand_read_page_raw;
++		if (ecc->write_page != nand_monolithic_write_page_raw)
++			ecc->write_page = nand_write_page_raw;
++		ecc->read_page_raw = ecc->read_page;
++		ecc->write_page_raw = ecc->write_page;
+ 		ecc->read_oob = nand_read_oob_std;
+ 		ecc->write_oob = nand_write_oob_std;
+ 		ecc->size = mtd->writesize;

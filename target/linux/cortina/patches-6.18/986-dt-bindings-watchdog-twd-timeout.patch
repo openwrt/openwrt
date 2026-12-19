@@ -1,0 +1,33 @@
+From 3097ab4701ddb56d924c182f35ba5867c003764b Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 03:01:43 +0300
+Subject: [PATCH] dt-bindings: watchdog: arm,twd-wdt: allow timeout-sec
+
+Allow one timeout value in seconds. Check its size even if the
+node is named timer and the common watchdog schema does not
+match. Keep the existing default when the property is absent.
+
+List clocks before interrupts in the common property order.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ Documentation/devicetree/bindings/watchdog/arm,twd-wdt.yaml | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/watchdog/arm,twd-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/arm,twd-wdt.yaml
+@@ -27,10 +27,13 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  clocks:
++    maxItems: 1
++
+   interrupts:
+     maxItems: 1
+ 
+-  clocks:
++  timeout-sec:
+     maxItems: 1
+ 
+ required:

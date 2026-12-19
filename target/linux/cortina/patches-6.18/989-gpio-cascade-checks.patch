@@ -1,0 +1,90 @@
+From bbb840617ffc5060f00ce5ada61924351bcad3cf Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 00:17:01 +0300
+Subject: [PATCH] gpio: explain each requirement for a dedicated cascade
+
+Check the hard IRQ, parent and IRQ domain constraints separately
+before creating the domain. Keep the validation order and reject
+unsupported combinations before installing the action.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/gpio/gpiolib.c | 58 +++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 52 insertions(+), 6 deletions(-)
+
+--- a/drivers/gpio/gpiolib.c
++++ b/drivers/gpio/gpiolib.c
+@@ -1898,9 +1898,59 @@ static int gpiochip_request_parent_irq(s
+ 			   dev_name(&gc->gpiodev->dev), domain);
+ }
+ 
++static bool gpiochip_cascade_valid(struct gpio_chip *gc)
++{
++	const struct gpio_irq_chip *girq = &gc->irq;
++
++	/* The hard IRQ handler must be able to access the chip directly. */
++	if (gc->can_sleep)
++		return false;
++
++	/* Nested threaded children need a threaded parent. */
++	if (girq->threaded)
++		return false;
++
++	/* A chained handler would replace the requested IRQ action. */
++	if (girq->parent_handler)
++		return false;
++
++	/* The domain is the only cookie passed to the requested action. */
++	if (girq->per_parent_data)
++		return false;
++
++	/* Custom chained handler data cannot replace the domain. */
++	if (girq->parent_handler_data)
++		return false;
++
++	/* One action serves all children on one dedicated parent. */
++	if (girq->num_parents != 1)
++		return false;
++
++	/* The IRQ number must be supplied by the GPIO driver. */
++	if (!girq->parents)
++		return false;
++
++	/* Zero indicates that mapping the parent IRQ failed. */
++	if (!girq->parents[0])
++		return false;
++
++	/* The cascade allocates child IRQs dynamically. */
++	if (girq->first)
++		return false;
++
++	/* Hierarchical domains allocate a parent IRQ for each child. */
++	if (gpiochip_hierarchy_is_hierarchical(gc))
++		return false;
++
++	/* The parent can fire before gpiolib installs its IRQ chip hooks. */
++	if (!(girq->chip->flags & IRQCHIP_IMMUTABLE))
++		return false;
++
++	return true;
++}
++
+ static struct irq_domain *gpiochip_create_cascade_domain(struct gpio_chip *gc)
+ {
+-	struct gpio_irq_chip *girq = &gc->irq;
+ 	struct irq_domain_info info = {
+ 		.fwnode		= dev_fwnode(&gc->gpiodev->dev),
+ 		.size		= gc->ngpio,
+@@ -1910,11 +1960,7 @@ static struct irq_domain *gpiochip_creat
+ 		.init		= gpiochip_request_parent_irq,
+ 	};
+ 
+-	if (gc->can_sleep || girq->threaded || girq->parent_handler ||
+-	    girq->per_parent_data || girq->parent_handler_data ||
+-	    girq->num_parents != 1 || !girq->parents || !girq->parents[0] ||
+-	    girq->first || gpiochip_hierarchy_is_hierarchical(gc) ||
+-	    !(girq->chip->flags & IRQCHIP_IMMUTABLE))
++	if (!gpiochip_cascade_valid(gc))
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	/* Install the parent action before publishing the child domain. */

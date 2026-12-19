@@ -1,0 +1,133 @@
+From 27dc26758bb738a92ffe2f63b6f24628206ceb60 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 3 Dec 2026 11:23:00 +0300
+Subject: [PATCH] reset: cortina: Pulse the CS7542 external reset output on
+ restart
+
+Stock Almond+ firmware pulses the external reset output before arming
+the ARM TWD. Register a restart-prepare handler in the global reset
+controller when the board connects this output. Run after device shutdown
+and leave the final system reset to the watchdog. A failure to register
+the optional handler leaves the peripheral reset controller available.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/reset/reset-cs7542.c | 79 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 77 insertions(+), 2 deletions(-)
+
+--- a/drivers/reset/reset-cs7542.c
++++ b/drivers/reset/reset-cs7542.c
+@@ -2,17 +2,25 @@
+ /* Cortina Systems CS7542 global reset controller */
+ 
+ #include <linux/bits.h>
++#include <linux/delay.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/regmap.h>
+ #include <linux/reset-controller.h>
+ #include <linux/slab.h>
+ 
+ #include <dt-bindings/reset/cortina,cs7542-reset.h>
+ 
+-#define CS7542_GLOBAL_RESET	0x04
++#define CS7542_GLOBAL_RESET		0x04
++#define CS7542_GLOBAL_CONFIG		0x10
++#define CS7542_GLOBAL_SCRATCH		0xc0
++
++#define CS7542_WD_ROUTE_MASK		GENMASK(9, 1)
++#define CS7542_WD_ROUTE_SYSTEM		GENMASK(7, 4)
++#define CS7542_EXTERNAL_RESET		BIT(10)
+ 
+ static const u32 cs7542_reset_masks[] = {
+ 	[CS7542_RESET_PCIE0] = BIT(6),
+@@ -76,10 +84,63 @@ static const struct reset_control_ops cs
+ 	.status = cs7542_reset_status,
+ };
+ 
++static int cs7542_reboot_prepare(struct sys_off_data *data)
++{
++	struct regmap *map = data->cb_data;
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(map, CS7542_GLOBAL_CONFIG, &val);
++	if (ret)
++		goto err;
++	if ((val & CS7542_WD_ROUTE_MASK) != CS7542_WD_ROUTE_SYSTEM) {
++		dev_warn(data->dev, "Watchdog is not routed to full system reset\n");
++		return NOTIFY_DONE;
++	}
++
++	ret = regmap_read(map, CS7542_GLOBAL_SCRATCH, &val);
++	if (ret)
++		goto err;
++	if (val & CS7542_EXTERNAL_RESET) {
++		dev_warn(data->dev, "External reset is already asserted\n");
++		return NOTIFY_DONE;
++	}
++
++	ret = regmap_set_bits(map, CS7542_GLOBAL_SCRATCH, CS7542_EXTERNAL_RESET);
++	if (ret)
++		goto err;
++
++	/* Flush the write before timing the assertion, as in the bootloader. */
++	ret = regmap_read(map, CS7542_GLOBAL_SCRATCH, &val);
++	if (ret)
++		dev_warn(data->dev, "Failed to read external reset assertion: %d\n", ret);
++	else
++		dev_dbg(data->dev, "External reset asserted: %#x\n", val);
++	fsleep(500);
++	ret = regmap_clear_bits(map, CS7542_GLOBAL_SCRATCH, CS7542_EXTERNAL_RESET);
++	if (ret)
++		goto err;
++
++	ret = regmap_read(map, CS7542_GLOBAL_SCRATCH, &val);
++	if (ret)
++		goto err;
++	if (val & CS7542_EXTERNAL_RESET)
++		dev_err(data->dev, "External reset is still asserted\n");
++	else
++		dev_dbg(data->dev, "External reset released: %#x\n", val);
++
++	return NOTIFY_DONE;
++
++err:
++	dev_err(data->dev, "Failed to pulse external reset: %d\n", ret);
++	return NOTIFY_DONE;
++}
++
+ static int cs7542_reset_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct cs7542_reset *rst;
++	int ret;
+ 
+ 	rst = devm_kzalloc(dev, sizeof(*rst), GFP_KERNEL);
+ 	if (!rst)
+@@ -95,7 +156,21 @@ static int cs7542_reset_probe(struct pla
+ 	rst->rcdev.ops = &cs7542_reset_ops;
+ 	rst->rcdev.nr_resets = ARRAY_SIZE(cs7542_reset_masks);
+ 
+-	return devm_reset_controller_register(dev, &rst->rcdev);
++	ret = devm_reset_controller_register(dev, &rst->rcdev);
++	if (ret)
++		return ret;
++
++	if (!of_property_read_bool(dev->of_node, "cortina,external-reset-wired"))
++		return 0;
++
++	/* Pulse external reset after device shutdown and before ARM TWD restart. */
++	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART_PREPARE,
++					    SYS_OFF_PRIO_DEFAULT,
++					    cs7542_reboot_prepare, rst->map);
++	if (ret)
++		dev_warn(dev, "Failed to register restart preparation: %d\n", ret);
++
++	return 0;
+ }
+ 
+ static const struct of_device_id cs7542_reset_of_match[] = {

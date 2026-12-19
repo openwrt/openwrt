@@ -1,0 +1,101 @@
+From 0e37db9c6f83576538c26a639d07d94da08f62d3 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 23:02:37 +0300
+Subject: [PATCH] PCI: cs7542: distinguish initial training from link loss
+
+DesignWare can register a host with an initially inactive link.
+Keep it available for a later rescan and arm Link Down on the
+first active sample. Do not retain a never-trained empty port.
+Keep blocking access after a trained link goes down.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pci/controller/dwc/pcie-cs7542.c | 47 ++++++++++++++++++------
+ 1 file changed, 35 insertions(+), 12 deletions(-)
+
+--- a/drivers/pci/controller/dwc/pcie-cs7542.c
++++ b/drivers/pci/controller/dwc/pcie-cs7542.c
+@@ -185,12 +185,39 @@ static bool cortina_pcie_link_active(str
+ 		!(readl(cp->app + APP_INT_STATUS) & INT_LINK_DOWN);
+ }
+ 
++/* Start monitoring only once the link has actually trained. */
++static bool cortina_pcie_monitor_link(struct cortina_pcie *cp)
++{
++	u32 mask;
++
++	lockdep_assert_held(&cp->lock);
++
++	if (!cp->monitor_link) {
++		/* Ignore stale events from first training, never a retained loss. */
++		writel(INT_LINK_DOWN, cp->app + APP_INT_STATUS);
++		if (!cortina_pcie_link_active(cp))
++			return false;
++		cp->monitor_link = true;
++	}
++
++	mask = readl(cp->app + APP_INT_ENABLE) | INT_LINK_DOWN;
++	writel(mask, cp->app + APP_INT_ENABLE);
++	return true;
++}
++
+ static bool cortina_pcie_link_up(struct dw_pcie *pci)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+ 
+ 	guard(raw_spinlock_irqsave)(&cp->lock);
+-	return !cp->link_lost && !cp->resetting && cortina_pcie_link_active(cp);
++	if (cp->link_lost || cp->resetting)
++		return false;
++
++	/* A rescan may be the first observation of a working link. */
++	if (!cp->monitor_link && !cortina_pcie_monitor_link(cp))
++		return false;
++
++	return cortina_pcie_link_active(cp);
+ }
+ 
+ static enum dw_pcie_ltssm cortina_pcie_get_ltssm(struct dw_pcie *pci)
+@@ -685,26 +712,17 @@ static int cortina_pcie_host_init(struct
+ static void cortina_pcie_host_post_init(struct dw_pcie_rp *pp)
+ {
+ 	struct cortina_pcie *cp = to_cortina_pcie(to_dw_pcie_from_pp(pp));
+-	u32 mask;
+ 
+ 	guard(mutex)(&cp->reset_lock);
+ 	guard(raw_spinlock_irqsave)(&cp->lock);
+-	if (cp->link_lost)
++	if (cp->link_lost || !cortina_pcie_monitor_link(cp))
+ 		return;
+ 
+-	/* Only the first training sequence can leave a stale down event. */
+-	if (!cp->monitor_link)
+-		writel(INT_LINK_DOWN, cp->app + APP_INT_STATUS);
+-	cp->monitor_link = true;
+ 	if (!cortina_pcie_link_active(cp)) {
+ 		cp->physical_link_lost = true;
+ 		WRITE_ONCE(cp->link_lost, true);
+ 		writel(0, cp->app + APP_INT_ENABLE);
+-		return;
+ 	}
+-
+-	mask = readl(cp->app + APP_INT_ENABLE) | INT_LINK_DOWN;
+-	writel(mask, cp->app + APP_INT_ENABLE);
+ }
+ 
+ static int cortina_pcie_msi_init(struct dw_pcie_rp *pp)
+@@ -1124,8 +1142,13 @@ static void cortina_pcie_remove(struct p
+ 
+ 	/* Let an active reset finish, then reject new ones during removal. */
+ 	scoped_guard(mutex, &cp->reset_lock) {
++		guard(raw_spinlock_irqsave)(&cp->lock);
++
+ 		cp->removing = true;
+-		cp->park_link = cortina_pcie_keep_link(cp);
++		/* An empty port needs a fresh start, not a lost-link record. */
++		cp->park_link = cortina_pcie_keep_link(cp) &&
++				(cp->link_lost || cp->monitor_link ||
++				 cortina_pcie_monitor_link(cp));
+ 	}
+ 	dw_pcie_host_deinit(&cp->pci.pp);
+ 	irq_domain_remove(cp->intx_domain);

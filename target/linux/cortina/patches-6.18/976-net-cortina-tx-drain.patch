@@ -1,0 +1,38 @@
+From 38899dcac78a88c4a37efb7919b9af88c763e8ff Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 22:11:29 +0300
+Subject: [PATCH] net: cortina: identify a stalled TX queue before reset
+
+Report which queue could not drain. A persistent stall prevents
+rebind and requires a reboot. Keep the existing refusal to reset
+while the DMA engine can still own pending transactions.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs752x_ne.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs752x_ne.c
++++ b/drivers/net/ethernet/cortina/cs752x_ne.c
+@@ -1937,8 +1937,11 @@ static int cs_ne_drain(struct cs_ne *ne)
+ 				continue;
+ 			head = readl(ne->dma + DMA_LSO_TXQ_WPTR(i)) & DMA_PTR_MASK;
+ 			ret = cs_ne_wait_tx(ne, i, head);
+-			if (ret)
++			if (ret) {
++				/* Reset cannot prove outstanding AXI writes are done. */
++				dev_err(ne->dev, "TX queue %d stalled, reset skipped\n", i);
+ 				return ret;
++			}
+ 			writel(0, ne->dma + DMA_LSO_TXQ_CONTROL(i));
+ 		}
+ 	}
+@@ -2139,7 +2142,7 @@ static int cs_ne_probe(struct platform_d
+ 	/* Stop any queues left running by firmware before the first reset. */
+ 	ret = cs_ne_drain(ne);
+ 	if (ret)
+-		return dev_err_probe(dev, ret, "drain network engine\n");
++		return dev_err_probe(dev, ret, "cannot drain network engine before reset\n");
+ 
+ 	ret = devm_add_action(dev, cs_ne_hw_cleanup, ne);
+ 	if (ret)
