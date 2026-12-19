@@ -26,7 +26,7 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
  #endif
 --- a/mm/execmem.c
 +++ b/mm/execmem.c
-@@ -464,7 +464,7 @@ static bool execmem_cache_free(void *ptr
+@@ -490,7 +490,7 @@ static bool execmem_cache_free(void *ptr
  }
  #endif /* CONFIG_ARCH_HAS_EXECMEM_ROX */
  
@@ -34,8 +34,8 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
 +void *__weak arch_execmem_alloc(enum execmem_type type, size_t size)
  {
  	struct execmem_range *range = &execmem_info->ranges[type];
- 	bool use_cache = range->flags & EXECMEM_ROX_CACHE;
-@@ -497,7 +497,12 @@ void *execmem_alloc_rw(enum execmem_type
+ 	bool use_rox_cache = range->flags & EXECMEM_ROX_CACHE;
+@@ -526,7 +526,12 @@ void *execmem_alloc_rw(enum execmem_type
  	return no_free_ptr(p);
  }
  
@@ -49,7 +49,7 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
  {
  	/*
  	 * This memory may be RO, and freeing RO memory in an interrupt is not
-@@ -514,6 +519,11 @@ bool execmem_is_rox(enum execmem_type ty
+@@ -543,6 +548,11 @@ bool execmem_is_rox(enum execmem_type ty
  	return !!(execmem_info->ranges[type].flags & EXECMEM_ROX_CACHE);
  }
  
