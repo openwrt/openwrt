@@ -664,6 +664,14 @@
 			reg = <0x0 0xce01800 0x0 0x800>;
 		};
 
+		pvt: hwmon@ce02800 {
+			compatible = "siflower,sf21-pvt";
+			reg = <0x0 0xce02800 0x0 0x34>;
+			clocks = <&topcrm CLK_PVT>;
+			resets = <&reset SF21_RESET_PVT>;
+			status = "disabled";
+		};
+
 		dpns: dpns@11000000 {
 			compatible = "siflower,sf21-dpns";
 			reg = <0x0 0x11000000 0x0 0x1000000>;
