@@ -1,0 +1,14 @@
+baudrate=115200
+scr_load_addr=0x60000000
+devnum=0
+devpart=1
+kernel_addr_r=0x50000000
+bootdelay=0
+mtdparts=spi1.0:128k(bl2)ro,1m(fip)ro,128k(u-boot-env),16m(firmware),-(user)
+kernel_off_r=0x140000
+kernel_size=0x800000
+factory_img=openwrt-renesas-rzg2lx-smarc-rzg2l-squashfs-factory.img
+full_img=openwrt-renesas-rzg2lx-smarc-rzg2l-squashfs-full-qspi.img
+burn_image=tftp ${kernel_addr_r} ${full_img} && itest ${filesize} -gt 140000 && itest ${filesize} -le 1140000 && sf probe && sf update ${kernel_addr_r} 0x0 ${filesize}
+qspibootargs=setenv bootargs "earlycon rootfstype=squashfs rootwait ro mtdparts=${mtdparts}"
+bootcmd=sf probe;sf read ${kernel_addr_r} ${kernel_off_r} ${kernel_size};run qspibootargs;bootm ${kernel_addr_r}

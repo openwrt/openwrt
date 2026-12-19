@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ -e /etc/config/ubootenv ] && exit 0
+
+touch /etc/config/ubootenv
+
+. /lib/uboot-envtools.sh
+. /lib/functions.sh
+
+board=$(board_name)
+
+case "$board" in
+renesas,smarc-rzg2l)
+	ubootenv_add_mtd "u-boot-env" "0x0" "0x10000" "0x1000"
+	;;
+esac
+
+config_load ubootenv
+config_foreach ubootenv_add_app_config ubootenv
+exit 0
