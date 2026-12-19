@@ -1,0 +1,56 @@
+From 78042cfd561f1ceae14a5c6d841b287a5cd04a04 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 18 Dec 2026 15:00:00 +0200
+Subject: [PATCH 1/2] riscv: add a custom CPU tuning option
+
+The "CPU Tuning" choice has a single entry, TUNE_GENERIC, and does
+nothing. Add TUNE_CUSTOM, with RISCV_TUNE_CPU naming the CPU to pass to
+the compiler as -mtune. Tuning does not change the instruction set, so
+the kernel still runs on any CPU of the configured ISA.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+ arch/riscv/Kconfig  | 15 +++++++++++++++
+ arch/riscv/Makefile |  4 ++++
+ 2 files changed, 19 insertions(+)
+
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -476,8 +476,23 @@ choice
+ config TUNE_GENERIC
+ 	bool "generic"
+ 
++config TUNE_CUSTOM
++	bool "custom"
++	help
++	  Tune the compiled code for the CPU named in RISCV_TUNE_CPU. This
++	  does not change the instruction set: the kernel still runs on other
++	  CPUs, perhaps more slowly.
++
+ endchoice
+ 
++config RISCV_TUNE_CPU
++	string "CPU to tune for"
++	depends on TUNE_CUSTOM
++	help
++	  The compiler's name for the CPU to tune for, given to it as -mtune,
++	  for example "sifive-7-series" or "thead-c906". If the compiler does
++	  not know the name, the code is tuned as for TUNE_GENERIC.
++
+ # Common NUMA Features
+ config NUMA
+ 	bool "NUMA Memory Allocation and Scheduler Support"
+--- a/arch/riscv/Makefile
++++ b/arch/riscv/Makefile
+@@ -81,6 +81,10 @@ riscv-march-$(CONFIG_TOOLCHAIN_HAS_ZACAS) := $(riscv-march-y)_zacas
+ # Check if the toolchain supports Zabha
+ riscv-march-$(CONFIG_TOOLCHAIN_HAS_ZABHA) := $(riscv-march-y)_zabha
+ 
++ifdef CONFIG_TUNE_CUSTOM
++KBUILD_CFLAGS += $(call cc-option,-mtune=$(CONFIG_RISCV_TUNE_CPU:"%"=%))
++endif
++
+ # Remove F,D,V from isa string for all. Keep extensions between "fd" and "v" by
+ # matching non-v and non-multi-letter extensions out with the filter ([^v_]*)
+ KBUILD_CFLAGS += -march=$(shell echo $(riscv-march-y) | sed -E 's/(rv32ima|rv64ima)fd([^v_]*)v?/\1\2/')

@@ -1,0 +1,54 @@
+From 852d0dc452ed93fc707ee0137e4391e55996fd37 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 18 Dec 2026 15:05:00 +0200
+Subject: [PATCH 2/2] riscv: add an option to build the kernel for extra
+ extensions
+
+The kernel's C code is built for the base ISA, and extensions such as
+Zba, Zbb and Zbs are used only in routines written for them, patched in
+at boot where present. A kernel for a known CPU can do better by letting
+the compiler use them everywhere.
+
+Add RISCV_MARCH_EXTRA, depending on NONPORTABLE: a string of extensions
+appended to -march for all kernel and module code. Such a kernel runs
+only on CPUs that implement them.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+ arch/riscv/Kconfig  | 12 ++++++++++++
+ arch/riscv/Makefile |  2 ++
+ 2 files changed, 14 insertions(+)
+
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -748,6 +748,18 @@ config TOOLCHAIN_HAS_ZBA
+ 	depends on LD_IS_LLD || LD_VERSION >= 23900
+ 	depends on AS_HAS_OPTION_ARCH
+ 
++config RISCV_MARCH_EXTRA
++	string "Extensions to build the kernel for"
++	depends on NONPORTABLE
++	help
++	  Extensions to add to -march for all kernel and module code, for
++	  example "_zba_zbb_zbs". The compiler may then use them anywhere in
++	  the kernel, so it runs only on CPUs that implement them all. The
++	  RISCV_ISA_* options instead use an extension only where the CPU has
++	  it, and only in code written for it.
++
++	  If unsure, leave this empty.
++
+ config RISCV_ISA_ZBA
+ 	bool "Zba extension support for bit manipulation instructions"
+ 	default y
+--- a/arch/riscv/Makefile
++++ b/arch/riscv/Makefile
+@@ -85,6 +85,8 @@ ifdef CONFIG_TUNE_CUSTOM
+ KBUILD_CFLAGS += $(call cc-option,-mtune=$(CONFIG_RISCV_TUNE_CPU:"%"=%))
+ endif
+ 
++riscv-march-y := $(riscv-march-y)$(CONFIG_RISCV_MARCH_EXTRA:"%"=%)
++
+ # Remove F,D,V from isa string for all. Keep extensions between "fd" and "v" by
+ # matching non-v and non-multi-letter extensions out with the filter ([^v_]*)
+ KBUILD_CFLAGS += -march=$(shell echo $(riscv-march-y) | sed -E 's/(rv32ima|rv64ima)fd([^v_]*)v?/\1\2/')
