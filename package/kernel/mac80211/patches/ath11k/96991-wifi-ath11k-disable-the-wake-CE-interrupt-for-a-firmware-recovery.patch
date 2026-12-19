@@ -1,0 +1,50 @@
+From 7e7523cfcd3647943404be6dbe72320b508f7c29 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:18:38 +0100
+Subject: [PATCH ath-next v2 02/15] wifi: ath11k: disable the wake CE interrupt
+ for a firmware recovery
+
+ath11k_pci_disable_ce_irqs_except_wake_irq() leaves the interrupt of
+CE ATH11K_PCI_CE_WAKE_IRQ enabled so that the firmware can wake a WoW
+suspended host. WCN6750 uses it as its ce_irq_disable hif op, so
+ath11k_core_reconfigure_on_crash() also leaves that interrupt enabled
+when it tears down the CE pipes for a firmware recovery. The recovery
+then starts the hif again, and ath11k_pcic_start() enables the
+interrupt of every CE, which for the wake CE is an enable_irq() at
+depth 0: "Unbalanced enable for IRQ" with a WARN on each recovery.
+Meanwhile the wake CE interrupt stays enabled and its tasklet is not
+killed while ath11k_ce_cleanup_pipes() and ath11k_hal_srng_clear() tear
+down the rings its handler services.
+
+Disable the wake CE as well when ATH11K_FLAG_CRASH_FLUSH is set, which
+ath11k_qmi_driver_event_work() sets on the firmware's SERVER_EXIT before
+the restart work runs, so that the disable and the enable in
+ath11k_pcic_start() pair up again. The WoW suspend and resume paths run
+without that flag and keep the wake CE armed.
+
+Fixes: 69ccee619a38 ("wifi: ath11k: Add WoW support for WCN6750")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/pcic.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -908,8 +908,15 @@ void ath11k_pci_disable_ce_irqs_except_w
+ 		ce_pipe = &ab->ce.ce_pipe[i];
+ 		irq_idx = ATH11K_PCI_IRQ_CE0_OFFSET + i;
+ 
+-		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR ||
+-		    i == ATH11K_PCI_CE_WAKE_IRQ)
++		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++
++		/* The wake CE stays armed for a WoW suspend, but not when the
++		 * rings go away for a firmware recovery, which enables every CE
++		 * again in ath11k_pcic_start().
++		 */
++		if (i == ATH11K_PCI_CE_WAKE_IRQ &&
++		    !test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+ 			continue;
+ 
+ 		disable_irq_nosync(ab->irq_num[irq_idx]);

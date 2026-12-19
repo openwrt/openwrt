@@ -1,0 +1,56 @@
+From c35ce9ef131cd38c1eabd49be38f9720aceaedee Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:17:10 +0100
+Subject: [PATCH ath-next v2 4/6] wifi: ath11k: clear the crypto flags of the
+ receive status for each MSDU
+
+ath11k_dp_rx_process_received_packets() keeps one ieee80211_rx_status
+for all MSDUs of a radio that a REO reap returns, and
+ath11k_dp_rx_h_mpdu() fills it for each of them. It clears
+RX_FLAG_DECRYPTED, RX_FLAG_IV_STRIPPED and RX_FLAG_MMIC_STRIPPED of the
+MSDU before, but not the other flags it sets for a decrypted MSDU:
+RX_FLAG_MIC_STRIPPED and RX_FLAG_ICV_STRIPPED for a group-addressed
+one, RX_FLAG_PN_VALIDATED for a unicast one.
+
+A decrypted group-addressed MSDU that follows a decrypted unicast MSDU
+of the same radio in one reap would therefore reach mac80211 with
+RX_FLAG_PN_VALIDATED, although the hardware checks the PN of unicast
+frames only. ieee80211_crypto_ccmp_decrypt() and
+ieee80211_crypto_gcmp_decrypt() then skip the replay check of the
+group key.
+
+On IPQ8074 hw2.0 with WLAN.HK.2.12-01460 this is not reachable: the
+firmware releases group-addressed MSDUs through the REO error path,
+with error code DESC_ADDR_ZERO, and ath11k_dp_rx_wbm_err() gives each
+of them a receive status of its own, so no reap carries the flags of a
+unicast MSDU into a group-addressed one. An ath11k station under
+unicast load received 29011 group-addressed MSDUs there, and none of
+them entered ath11k_dp_rx_h_mpdu() with RX_FLAG_PN_VALIDATED already
+set. If a chip or firmware delivers group-addressed MSDUs through the
+REO destination ring, a radio in range that recorded a group-addressed
+data frame of the network could send it again, without any key, while
+the receiver gets unicast data, and the station or mesh point would
+accept the copy.
+
+Clear the three flags with the other per-MPDU flags.
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2379,7 +2379,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 			     RX_FLAG_MMIC_ERROR |
+ 			     RX_FLAG_DECRYPTED |
+ 			     RX_FLAG_IV_STRIPPED |
+-			     RX_FLAG_MMIC_STRIPPED);
++			     RX_FLAG_MMIC_STRIPPED |
++			     RX_FLAG_MIC_STRIPPED |
++			     RX_FLAG_ICV_STRIPPED |
++			     RX_FLAG_PN_VALIDATED);
+ 
+ 	if (err_bitmap & DP_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;

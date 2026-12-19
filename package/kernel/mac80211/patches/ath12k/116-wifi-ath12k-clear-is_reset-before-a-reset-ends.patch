@@ -1,0 +1,107 @@
+From ad6a59f044f0e1fcc478b397e5f0fc1c92d9eeb5 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 21:16:15 +0100
+Subject: [PATCH ath-next v2 12/15] wifi: ath12k: clear is_reset before a reset
+ ends
+
+ath12k ends a reset, in ath12k_mac_op_reconfig_complete() or in
+ath12k_core_restart() for a device that is not registered, by
+decrementing reset_count and completing reset_complete, and only then
+clears is_reset. A firmware crash reported in between queues a reset
+that finds reset_count back at zero, does not wait, and sets is_reset;
+the late store of the ending reset then clears it again. The new reset
+runs with is_reset clear, and its ath12k_core_restart() does not
+restart the hardware.
+
+Move the two copies of the end of a reset into ath12k_core_reset_done(),
+which clears is_reset and fail_cont_count first and orders those stores
+before the decrement with smp_mb__before_atomic(). The
+atomic_inc_return() in ath12k_core_reset() is fully ordered, so a reset
+that sees the decremented count also sees is_reset cleared, and its own
+store wins.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 33 ++++++++++++++++++++------
+ drivers/net/wireless/ath/ath12k/core.h |  1 +
+ drivers/net/wireless/ath/ath12k/mac.c  |  9 ++-----
+ 3 files changed, 29 insertions(+), 14 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1658,6 +1658,30 @@ static void ath12k_core_post_reconfigure
+ 	complete(&ab->driver_recovery);
+ }
+ 
++/**
++ * ath12k_core_reset_done() - end a reset started by ath12k_core_reset()
++ * @ab: device
++ *
++ * Called once every radio of @ab that the reset restarted has reported
++ * its mac80211 restart complete, or by the restart work when the device
++ * is not registered.
++ */
++void ath12k_core_reset_done(struct ath12k_base *ab)
++{
++	ab->is_reset = false;
++	atomic_set(&ab->fail_cont_count, 0);
++
++	/*
++	 * A reset that starts once reset_count is down sets is_reset; order
++	 * the stores above before it. Pairs with the atomic_inc_return() in
++	 * ath12k_core_reset().
++	 */
++	smp_mb__before_atomic();
++	atomic_dec(&ab->reset_count);
++	complete(&ab->reset_complete);
++	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset success\n");
++}
++
+ static void ath12k_core_restart(struct work_struct *work)
+ {
+ 	struct ath12k_base *ab = container_of(work, struct ath12k_base, restart_work);
+@@ -1672,13 +1696,8 @@ static void ath12k_core_restart(struct w
+ 	}
+ 
+ 	if (ab->is_reset) {
+-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
+-			atomic_dec(&ab->reset_count);
+-			complete(&ab->reset_complete);
+-			ab->is_reset = false;
+-			atomic_set(&ab->fail_cont_count, 0);
+-			ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset success\n");
+-		}
++		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags))
++			ath12k_core_reset_done(ab);
+ 
+ 		mutex_lock(&ag->mutex);
+ 
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -1280,6 +1280,7 @@ int ath12k_core_fetch_regdb(struct ath12
+ int ath12k_core_check_dt(struct ath12k_base *ath12k);
+ int ath12k_core_check_smbios(struct ath12k_base *ab);
+ void ath12k_core_halt(struct ath12k *ar);
++void ath12k_core_reset_done(struct ath12k_base *ab);
+ int ath12k_core_resume_early(struct ath12k_base *ab);
+ int ath12k_core_resume(struct ath12k_base *ab);
+ int ath12k_core_suspend(struct ath12k_base *ab);
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -13561,13 +13561,8 @@ ath12k_mac_op_reconfig_complete(struct i
+ 			/* When there are multiple radios in an SOC,
+ 			 * the recovery has to be done for each radio
+ 			 */
+-			if (recovery_count == ab->num_radios) {
+-				atomic_dec(&ab->reset_count);
+-				complete(&ab->reset_complete);
+-				ab->is_reset = false;
+-				atomic_set(&ab->fail_cont_count, 0);
+-				ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset success\n");
+-			}
++			if (recovery_count == ab->num_radios)
++				ath12k_core_reset_done(ab);
+ 		}
+ 
+ 		list_for_each_entry(arvif, &ar->arvifs, list) {

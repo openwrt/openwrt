@@ -1,0 +1,51 @@
+From efa09b1d4cba0a32c6c428a2bdfdd748695393a9 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:20:01 +0100
+Subject: [PATCH ath-next v2 04/15] wifi: ath11k: cancel the restart work on
+ PCI removal and shutdown
+
+ath11k_qmi_driver_event_work() queues restart_work when the firmware
+reports FW_INIT_DONE after a crash. ath11k_ahb_remove_prepare() cancels
+it, but ath11k_pci_remove() cancels only reset_work and dump_work, and
+the QMI event work runs until ath11k_qmi_deinit_service(), after
+ath11k_core_deinit(). A restart work queued before or during the removal
+then runs ath11k_core_reconfigure_on_crash() and the mac80211 restart
+against radios ath11k_core_deinit() has destroyed, or is drained by
+destroy_workqueue() in ath11k_core_free(). ath11k_pci_shutdown() cancels
+the same two works only, so a restart work there brings the device back
+up while or after ath11k_pci_power_down() powers it down.
+
+Cancel the QMI event work, which does nothing once
+ATH11K_FLAG_UNREGISTERING is set, and then the restart work, in both,
+before ath11k_core_deinit() and ath11k_pci_power_down().
+
+Fixes: 13da397f884d ("ath11k: add support for device recovery for QCA6390/WCN6855")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/pci.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -1202,6 +1202,12 @@ static void ath11k_pci_remove(struct pci
+ 
+ 	cancel_work_sync(&ab->reset_work);
+ 	cancel_work_sync(&ab->dump_work);
++	/*
++	 * The QMI event work queues the restart work, and does nothing once
++	 * ATH11K_FLAG_UNREGISTERING is set.
++	 */
++	cancel_work_sync(&ab->qmi.event_work);
++	cancel_work_sync(&ab->restart_work);
+ 	ath11k_core_deinit(ab);
+ 
+ qmi_fail:
+@@ -1230,6 +1236,8 @@ static void ath11k_pci_shutdown(struct p
+ 
+ 	cancel_work_sync(&ab->reset_work);
+ 	cancel_work_sync(&ab->dump_work);
++	cancel_work_sync(&ab->qmi.event_work);
++	cancel_work_sync(&ab->restart_work);
+ 
+ 	ath11k_pci_power_down(ab, false);
+ }
