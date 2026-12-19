@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 20 Sep 2026 22:51:29 +0100
+Subject: [PATCH 3/4] jail: act on a stop requested before the jail runs
+
+jail_handle_signal() records SIGTERM in jail_stop_requested but only
+forwards it once jail_running is set, so a stop arriving while the jail
+is still being built is recorded and then never acted on. The window
+spans dependency resolution, seccomp compilation and prepare_jail_dev(),
+and prime_jail_mount() can block in it for as long as an autofs source
+takes to mount. Check the flag in the parent immediately after
+jail_running is set, so that every earlier instant is covered by the
+check and every later one by the handler, and in the child before each
+read of the start pipe, where a container parked in created waits. The
+flag is now polled outside the handler, so it has to be volatile
+sig_atomic_t.
+
+Ignoring a signal that arrives before the jail exists is as old as the
+handler's ability to forward one and survived several rewrites of the
+function, so there is no single commit to reference.
+
+[ backport to 25.12's procd: 25.12 does not have jail_stop_requested;
+  record it on SIGTERM in jail_handle_signal() as main does since
+  237ae2b ("jail: restart the container when netifd reappears"), check it
+  before the single read of the start pipe in post_jail_fs(), and send
+  SIGKILL with kill() instead of through the pidfd ]
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+(cherry picked from commit c0036f7e4cfef71c828b90eb9eb8997f8e91b71b)
+---
+ jail/jail.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/jail/jail.c
++++ b/jail/jail.c
+@@ -1092,6 +1092,7 @@ static int setns_open(unsigned long nstype)
+ }
+ 
+ static int jail_running = 0;
++static volatile sig_atomic_t jail_stop_requested;
+ static int jail_return_code = 0;
+ 
+ static void jail_process_timeout_cb(struct uloop_timeout *t);
+@@ -1125,6 +1126,9 @@ static void jail_process_timeout_cb(struct uloop_timeout *t)
+ 
+ static void jail_handle_signal(int signo)
+ {
++	if (signo == SIGTERM)
++		jail_stop_requested = 1;
++
+ 	if (hook_running) {
+ 		DEBUG("forwarding signal %d to the hook process\n", signo);
+ 		kill(hook_process.pid, signo);
+@@ -1249,6 +1253,9 @@ static void post_jail_fs(void)
+ {
+ 	char buf[1];
+ 
++	if (jail_stop_requested)
++		free_and_exit(128 + SIGTERM);
++
+ 	if (read(pipes[2], buf, 1) < 1) {
+ 		ERROR("can't read from parent\n");
+ 		free_and_exit(EXIT_FAILURE);
+@@ -3060,6 +3067,16 @@ static void post_main(struct uloop_timeout *t)
+ 
+ 		prctl(PR_SET_SECUREBITS, 0);
+ 
++		if (jail_stop_requested) {
++			INFO("stop requested before the jail was started\n");
++			kill(jail_process.pid, SIGKILL);
++			while (waitpid(jail_process.pid, NULL, 0) < 0 &&
++			       errno == EINTR);
++			uloop_process_delete(&jail_process);
++			jail_running = 0;
++			free_and_exit(128 + SIGTERM);
++		}
++
+ 		if (pidns_fd != -1) {
+ 			setns(pidns_fd, CLONE_NEWPID);
+ 			close(pidns_fd);
