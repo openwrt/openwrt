@@ -1,0 +1,43 @@
+From e35aeb283a1c741c12dc6cd2625918dd65eb0129 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 19 Dec 2026 15:42:25 +0100
+Subject: [PATCH] ARM: dts: ixp4xx: Add OpenWrt LED aliases for SnapGear SG580
+
+This out-of-tree patch adds the OpenWrt LED aliases to the SnapGear
+SG580 DTS file. The heartbeat LED D2 becomes the status LED. Its
+heartbeat trigger is removed, because OpenWrt controls the LED now.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ .../arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
+index 8206524..155ed0e 100644
+--- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
+@@ -30,6 +30,10 @@
+ 	};
+ 
+ 	aliases {
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
+ 		serial0 = &uart0;
+ 	};
+ 
+@@ -60,12 +64,11 @@
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
+-		led-0 {
++		led_status: led-0 {
+ 			/* D2 */
+ 			function = LED_FUNCTION_HEARTBEAT;
+ 			color = <LED_COLOR_ID_GREEN>;
+ 			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
+-			linux,default-trigger = "heartbeat";
+ 		};
+ 		led-1 {
+ 			/* D3 */
