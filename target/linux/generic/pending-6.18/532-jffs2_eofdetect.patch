@@ -13,7 +13,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	dbg_fsbuild("scanned flash completely\n");
  	jffs2_dbg_dump_block_lists_nolock(c);
  
-+	if (c->flags & (1 << 7)) {
++	if ((c->flags & (1 << 7)) && !jffs2_is_readonly(c)) {
 +		printk("%s(): unlocking the mtd device... ", __func__);
 +		mtd_unlock(c->mtd, 0, c->mtd->size);
 +		printk("done.\n");
