@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erik Conijn <egc112@msn.com>
+Date: Wed, 9 Dec 2026 15:51:09 +0100
+Subject: [PATCH] bcma: bcm47xx_sprom: read the 2.4 GHz RX gain errors as
+ signed
+
+The 2.4 GHz rxgainerr SPROM fields are signed: SPROM revisions 8 to 10
+keep them at offset 0x19A (word 205), a 6-bit value for core 0 in bits
+0-5 and 5-bit ones for cores 1 and 2 in bits 6-10 and 11-15 (Broadcom's
+bcmsrom_tbl.h), and boards without an SPROM keep them in NVRAM, where -1
+means not programmed. struct ssb_sprom has them as u8 and the NVRAM
+parser reads them with kstrtou8(), so:
+
+- -1 fails with -EINVAL; a Netgear R6400 v1 logs at every boot:
+    can not parse nvram name pci/1/1/rxgainerr2ga1(null) with value -1 got -22
+- a value wider than 8 bits fails with -ERANGE; a Netgear R6400 v2 has
+  0x420d in all three and logs:
+    can not parse nvram name pci/1/1/rxgainerr2ga0(null) with value 0x420d got -34
+
+Either way the field stays 0. bcma does not read them from an SPROM at
+all.
+
+Make the fields s8. Read them from NVRAM the way Broadcom's driver does:
+parse an int and keep its low 6 (core 0) or 5 (cores 1 and 2) bits, sign
+extended, so 0x420d reads as 13; -1 when the variable is absent. Extract
+them from SPROM revisions 8 to 10 in bcma. Set -1 for revision 11, in
+bcma and in the NVRAM reader: it keeps other fields at that offset.
+
+No in-tree driver uses these fields.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Erik Conijn <egc112@msn.com>
+---
+  drivers/bcma/sprom.c                      |   14 +++++++++++
+  drivers/firmware/broadcom/bcm47xx_sprom.c |   38 +++++++++++++++++++++++++++---
+  include/linux/ssb/ssb.h                   |    2 -
+  include/linux/ssb/ssb_regs.h              |    7 +++++
+  4 files changed, 57 insertions(+), 4 deletions(-)
+
+--- a/drivers/bcma/sprom.c
++++ b/drivers/bcma/sprom.c
+@@ -461,6 +461,17 @@ static void bcma_sprom_extract_r8(struct
+ 	SPEX(stbcpo, SSB_SPROM8_STBCPO, ~0, 0);
+ 	SPEX(bwduppo, SSB_SPROM8_BWDUPPO, ~0, 0);
+ 
++	SPEX(rxgainerr2ga[0], SSB_SPROM8_RXGAINERR_2G,
++	     SSB_SPROM8_RXGAINERR_2GA0, SSB_SPROM8_RXGAINERR_2GA0_SHIFT);
++	SPEX(rxgainerr2ga[1], SSB_SPROM8_RXGAINERR_2G,
++	     SSB_SPROM8_RXGAINERR_2GA1, SSB_SPROM8_RXGAINERR_2GA1_SHIFT);
++	SPEX(rxgainerr2ga[2], SSB_SPROM8_RXGAINERR_2G,
++	     SSB_SPROM8_RXGAINERR_2GA2, SSB_SPROM8_RXGAINERR_2GA2_SHIFT);
++	/* 6 bits for core 0, 5 for cores 1 and 2, signed */
++	for (i = 0; i < ARRAY_SIZE(bus->sprom.rxgainerr2ga); i++)
++		bus->sprom.rxgainerr2ga[i] =
++			sign_extend32(bus->sprom.rxgainerr2ga[i], i ? 4 : 5);
++
+ 	SPEX(tempthresh, SSB_SPROM8_THERMAL, SSB_SPROM8_THERMAL_TRESH,
+ 	     SSB_SPROM8_THERMAL_TRESH_SHIFT);
+ 	SPEX(tempoffset, SSB_SPROM8_THERMAL, SSB_SPROM8_THERMAL_OFFSET,
+@@ -506,6 +517,9 @@ static void bcma_sprom_extract_r11(struc
+ 	BUILD_BUG_ON(ARRAY_SIZE(pwr_info_offset) >
+ 		     ARRAY_SIZE(bus->sprom.core_pwr_info));
+ 
++	/* Revision 11 keeps other fields at the offset of revisions 8 to 10 */
++	memset(bus->sprom.rxgainerr2ga, 0xff, sizeof(bus->sprom.rxgainerr2ga));
++
+ 	/* Header: rev-11 offsets, rev-8 masks/shifts. */
+ 	for (i = 0; i < 3; i++) {
+ 		v = sprom[SPOFF(SSB_SPROM11_IL0MAC) + i];
+--- a/drivers/firmware/broadcom/bcm47xx_sprom.c
++++ b/drivers/firmware/broadcom/bcm47xx_sprom.c
+@@ -95,6 +95,31 @@ NVRAM_READ_VAL(u32)
+ #undef NVRAM_READ_VAL
+ 
+ /*
++ * Read an RX gain error the way Broadcom's driver does: parse the variable
++ * as an int and sign-extend its low @bits bits; wider values are truncated,
++ * not rejected. -1 (not programmed) when the variable is absent or does not
++ * parse.
++ */
++static void nvram_read_rxgainerr(const char *prefix, const char *name,
++				 s8 *val, int bits, bool fallback)
++{
++	char buf[100];
++	int err, var;
++
++	*val = -1;
++	err = get_nvram_var(prefix, NULL, name, buf, sizeof(buf), fallback);
++	if (err < 0)
++		return;
++	err = kstrtoint(strim(buf), 0, &var);
++	if (err) {
++		pr_warn("can not parse nvram name %s%s with value %s got %i\n",
++			prefix, name, buf, err);
++		return;
++	}
++	*val = sign_extend32(var, bits - 1);
++}
++
++/*
+  * A comma-separated list of exactly n values, taken whole or not at all: a
+  * list that does not parse into n values, or has more, leaves the field as it
+  * was. Returns whether the field was set.
+@@ -492,9 +517,16 @@ static void bcm47xx_sprom_fill_auto(stru
+ 	ENTRY(0xfffff800, u16, pre, "dot11agduplrpo", dot11agduplrpo, 0, fb);
+ 
+ 	/* TODO: rev 11 support */
+-	ENTRY(0x00000700, u8, pre, "rxgainerr2ga0", rxgainerr2ga[0], 0, fb);
+-	ENTRY(0x00000700, u8, pre, "rxgainerr2ga1", rxgainerr2ga[1], 0, fb);
+-	ENTRY(0x00000700, u8, pre, "rxgainerr2ga2", rxgainerr2ga[2], 0, fb);
++	if (0x00000700 & BIT(sprom->revision)) {
++		nvram_read_rxgainerr(pre, "rxgainerr2ga0",
++				     &sprom->rxgainerr2ga[0], 6, fb);
++		nvram_read_rxgainerr(pre, "rxgainerr2ga1",
++				     &sprom->rxgainerr2ga[1], 5, fb);
++		nvram_read_rxgainerr(pre, "rxgainerr2ga2",
++				     &sprom->rxgainerr2ga[2], 5, fb);
++	} else {
++		memset(sprom->rxgainerr2ga, 0xff, sizeof(sprom->rxgainerr2ga));
++	}
+ 	ENTRY(0x00000700, u8, pre, "rxgainerr5gla0", rxgainerr5gla[0], 0, fb);
+ 	ENTRY(0x00000700, u8, pre, "rxgainerr5gla1", rxgainerr5gla[1], 0, fb);
+ 	ENTRY(0x00000700, u8, pre, "rxgainerr5gla2", rxgainerr5gla[2], 0, fb);
+--- a/include/linux/ssb/ssb.h
++++ b/include/linux/ssb/ssb.h
+@@ -143,7 +143,7 @@ struct ssb_sprom {
+ 	u16 mcs5ghpo[8];
+ 	u8 opo;
+ 
+-	u8 rxgainerr2ga[3];
++	s8 rxgainerr2ga[3];	/* -1: not programmed (bcma, NVRAM) */
+ 	u8 rxgainerr5gla[3];
+ 	u8 rxgainerr5gma[3];
+ 	u8 rxgainerr5gha[3];
+--- a/include/linux/ssb/ssb_regs.h
++++ b/include/linux/ssb/ssb_regs.h
+@@ -605,6 +605,13 @@
+ #define SSB_SPROM8_STBCPO		0x0194
+ #define SSB_SPROM8_BW40PO		0x0196
+ #define SSB_SPROM8_BWDUPPO		0x0198
++#define SSB_SPROM8_RXGAINERR_2G		0x019A
++#define  SSB_SPROM8_RXGAINERR_2GA0	0x003f
++#define  SSB_SPROM8_RXGAINERR_2GA0_SHIFT	0
++#define  SSB_SPROM8_RXGAINERR_2GA1	0x07c0
++#define  SSB_SPROM8_RXGAINERR_2GA1_SHIFT	6
++#define  SSB_SPROM8_RXGAINERR_2GA2	0xf800
++#define  SSB_SPROM8_RXGAINERR_2GA2_SHIFT	11
+ 
+ /* SROM revision 10: the rev 8 layout plus these */
+ #define SSB_SPROM10_CCKPWROFFSET	0x01B4
