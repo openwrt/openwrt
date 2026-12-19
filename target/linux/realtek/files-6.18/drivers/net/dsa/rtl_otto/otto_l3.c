@@ -114,6 +114,10 @@
 #define ROUTE_TYPE_IP6UC	2
 #define ROUTE_TYPE_IP6MC	3
 
+#define FIB_GUARD_V4	BIT(0)
+#define FIB_GUARD_V6	BIT(1)
+#define FIB_GUARD_BOTH	(FIB_GUARD_V4 | FIB_GUARD_V6)
+
 /* Route actions */
 #define ROUTE_ACT_FORWARD	0
 #define ROUTE_ACT_TRAP2CPU	1
@@ -267,6 +271,63 @@ static int otto_l3_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 
 /* Each prefix row is a pair of the PIE rules L3 keeps for itself */
 #define PIE_ROUTE_ROWS		(PIE_L3_RULES / 2)
+
+/* Take only routed frames of this family. Traffic bridged to another
+ * station must pass both guards, including while rebuilding both tables.
+ */
+static int otto_l3_83xx_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable,
+				    bool temporary)
+{
+	struct otto_dsa_priv *priv = ctrl->priv;
+	u8 frame_type = ipv6 ? 3 : 2;
+	struct pie_rule pr = {};
+	int idx = ipv6 ? 1 : 0;
+	int err;
+
+	if (enable) {
+		pr.valid = true;
+		pr.is_ipv6 = ipv6;
+		pr.frame_type = frame_type;
+		pr.frame_type_m = 3;
+		pr.dmac_hit_sw = true;
+		pr.dmac_hit_sw_m = true;
+		pr.fwd_sel = true;
+		pr.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+		pr.fwd_data = priv->r->cpu_port;
+	}
+
+	if (temporary) {
+		idx = priv->pie->l3_first - priv->pie->hold_rules + idx * PIE_BLOCK_SIZE;
+		err = priv->pie->rule_install(priv, &pr, idx);
+	} else {
+		err = otto_pie_83xx_l3_rule_write(priv, idx, &pr);
+	}
+	if (err)
+		return err;
+
+	if (temporary)
+		err = priv->pie->rule_read(priv, idx, &pr);
+	else
+		err = otto_pie_83xx_l3_rule_read(priv, idx, &pr);
+	if (err)
+		return err;
+	if (!enable)
+		return pr.valid ? -EIO : 0;
+
+	if (!pr.valid || pr.frame_type != frame_type || pr.frame_type_m != 3 ||
+	    !pr.dmac_hit_sw || !pr.dmac_hit_sw_m || pr.spm_m || pr.spn_m || pr.dip_m ||
+	    !ipv6_addr_any(&pr.dip6_m) || pr.cond_not || pr.cond_and1 || pr.cond_and2 ||
+	    !pr.fwd_sel || pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT ||
+	    pr.fwd_data != priv->r->cpu_port)
+		return -EIO;
+
+	return 0;
+}
+
+static int otto_l3_83xx_fib_guard(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable)
+{
+	return otto_l3_83xx_guard_write(ctrl, ipv6, enable, false);
+}
 
 /* The port isolation mask of an RTL838x or RTL839x applies to frames routed in
  * hardware as well, and nothing lets a route bypass it (RTL930x has
@@ -1819,7 +1880,9 @@ static int otto_l3_alloc_egress_intf(struct otto_l3_ctrl *ctrl, u64 mac, int vla
 	return free_mac;
 }
 
-/* Row 0 is not used, see otto_l3_930x_setup(). */
+/* Row zero is unusable on RTL930x. On RTL83xx its two PIE rules
+ * precede every prefix, even when the table is full.
+ */
 #define FIRST_PREFIX_ROW	1
 
 /* One access at an entry's first row reads or writes the whole entry, so a
@@ -2047,6 +2110,11 @@ static void otto_l3_fib4_flags_set(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 		.offload_failed = failed,
 	};
 
+	if (offload && ((ctrl->guard_want | ctrl->guard_dirty) & FIB_GUARD_V4)) {
+		fri.offload = false;
+		fri.offload_failed = !!(ctrl->guard_dirty & FIB_GUARD_V4);
+		fri.trap = !fri.offload_failed;
+	}
 	if (r->fi)
 		fib_alias_hw_flags_set(&init_net, &fri);
 }
@@ -2658,11 +2726,72 @@ static void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_
 	/* A route takes its row when it is added, so one still without a
 	 * row is one that could not be placed.
 	 */
-	trap = r->attr.action == ROUTE_ACT_TRAP2CPU;
-	if (r->row >= FIRST_PREFIX_ROW)
+	trap = r->attr.action == ROUTE_ACT_TRAP2CPU || (ctrl->guard_want & FIB_GUARD_V6);
+	if (r->row >= FIRST_PREFIX_ROW && !(ctrl->guard_dirty & FIB_GUARD_V6))
 		fib6_info_hw_flags_set(&init_net, r->f6i, !trap, trap, false);
 	else
 		fib6_info_hw_flags_set(&init_net, r->f6i, false, false, true);
+}
+
+/* A failed write may have reached the switch. Retry even if the desired
+ * state changes back before the next attempt. Do not claim a trap until
+ * the read-back has confirmed it.
+ */
+static int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
+{
+	struct otto_l3_route *r;
+	u8 changed, bit;
+	int err;
+
+	if (!ctrl->cfg->fib_guard)
+		return 0;
+
+	lockdep_assert_held(&ctrl->resource_lock);
+	changed = (ctrl->guard_want ^ want) | ctrl->guard_dirty;
+	if (!changed)
+		return 0;
+
+	ctrl->guard_want = want;
+	ctrl->guard_dirty = changed;
+	for (bit = FIB_GUARD_V4; bit <= FIB_GUARD_V6; bit <<= 1) {
+		if (!(changed & bit))
+			continue;
+
+		err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, want & bit);
+		if (err)
+			err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, want & bit);
+		if (!err)
+			ctrl->guard_dirty &= ~bit;
+		else
+			dev_err_ratelimited(ctrl->dev, "IPv%d guard %s failed: %d\n",
+					    bit == FIB_GUARD_V6 ? 6 : 4,
+					    want & bit ? "enable" : "disable", err);
+	}
+
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->fi && r->hw_forward && (changed & FIB_GUARD_V4))
+			otto_l3_fib4_flags_set(ctrl, r, true, false, false);
+		if (r->f6i && (changed & FIB_GUARD_V6))
+			otto_l3_fib6_flags_report(ctrl, r);
+	}
+
+	if (!ctrl->guard_dirty)
+		return 0;
+
+	queue_delayed_work(ctrl->priv->wq, &ctrl->guard_work, HZ);
+	return -EIO;
+}
+
+static void otto_l3_guard_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						 guard_work);
+
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	otto_l3_guard_set(ctrl, ctrl->guard_want);
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
 }
 
 /* Updates an L3 next hop entry in the ROUTING table */
@@ -5966,6 +6095,7 @@ static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
 }
 
 const struct otto_l3_config otto_l3_838x_cfg = {
+	.fib_guard = otto_l3_83xx_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = 1,
 	.get_dmac = otto_l3_838x_get_dmac,
@@ -5983,6 +6113,8 @@ const struct otto_l3_config otto_l3_838x_cfg = {
 };
 
 const struct otto_l3_config otto_l3_839x_cfg = {
+	.fib_lookup = otto_pie_839x_l3_lookup,
+	.fib_guard = otto_l3_83xx_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = MAX_SWITCH_MACS,
 	.get_dmac = otto_l3_839x_get_dmac,
@@ -6048,6 +6180,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 
 	/* A replay would register the FIB notifier again */
 	disable_delayed_work_sync(&ctrl->resync_work);
+	disable_delayed_work_sync(&ctrl->guard_work);
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
@@ -6086,6 +6219,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	mutex_lock(&ctrl->resource_lock);
 	list_for_each_entry_safe(r, tmp, &ctrl->routes_list, list)
 		otto_l3_route_free(ctrl, r);
+	otto_l3_guard_set(ctrl, 0);
 	list_for_each_entry_safe(d, dtmp, &ctrl->rmac_devs, list) {
 		list_del(&d->list);
 		kfree(d);
@@ -6261,6 +6395,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	ctrl->lock = &priv->reg_mutex;
 	mutex_init(&ctrl->resource_lock);
 	/* Until the FIB notifier is in place there is nothing to replay */
+	INIT_DELAYED_WORK(&ctrl->guard_work, otto_l3_guard_work_do);
 	INIT_DELAYED_WORK(&ctrl->resync_work, otto_l3_resync_work_do);
 	disable_delayed_work(&ctrl->resync_work);
 	/* Nor any route a fast age or a port left alone could leave behind */
@@ -6281,6 +6416,21 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	if (!match)
 		return dev_err_probe(dev, -EINVAL, "No compatible configuration found\n");
 	ctrl->cfg = match->data;
+	if (ctrl->cfg->fib_lookup) {
+		if (regmap_might_sleep(priv->map))
+			return dev_err_probe(dev, -EOPNOTSUPP, "FIB lookup needs atomic MMIO\n");
+		err = ctrl->cfg->fib_lookup(priv, 0);
+		if (err)
+			return dev_err_probe(dev, err, "failed to reset FIB holds\n");
+		for (int i = 0; i < 2; i++) {
+			err = otto_l3_83xx_guard_write(ctrl, i, true, true);
+			if (err)
+				return dev_err_probe(dev, err, "failed to stage FIB hold %d\n", i);
+		}
+		err = ctrl->cfg->fib_lookup(priv, 0);
+		if (err)
+			return dev_err_probe(dev, err, "failed to enable routing blocks\n");
+	}
 
 	if (ctrl->cfg->set_dmac) {
 		ctrl->dmacs = devm_kcalloc(dev, MAX_DMACS, sizeof(*ctrl->dmacs), GFP_KERNEL);

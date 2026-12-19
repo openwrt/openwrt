@@ -121,13 +121,13 @@ int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_
 	return priv->pie->rule_install(priv, pr, idx);
 }
 
-/* The tag gate is the lookup block right before L3's, so that its trap comes
+/* The tag gate precedes any temporary traps and L3 routes, so that it comes
  * before any route rule. Its rules match the source port and the VID of the
  * tag (template 0), and one that is not valid empties its entry.
  */
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
 {
-	int idx = priv->pie->l3_first - priv->pie->gate_rules + i;
+	int idx = priv->pie->l3_first - priv->pie->hold_rules - priv->pie->gate_rules + i;
 
 	if (i < 0 || i >= priv->pie->gate_rules)
 		return -EINVAL;
@@ -1253,11 +1253,14 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 
 /* RTL839X */
 
-/* L3's rules are the last four of the RTL839x ingress blocks 0-8, after the
- * ingress ACL ones: the lower block wins the forwarding decision, and tc
- * ingress comes before routing.
+/* Blocks 0..3 are for ingress tc, 4 for the tag gate. The two temporary
+ * traps must precede all route rules and have independent lookup bits.
+ * Keep all four prefix blocks and move the ingress/egress boundary by two.
+ * The CPU tag decoder treats the traps as L3, just like the prefix rules.
  */
-#define RTL839X_PIE_CUTLINE	9
+#define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
+#define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
+#define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
 /* Definition of the RTL839X-specific template field IDs as used in the PIE */
 enum rtl839x_template_field_id {
@@ -1363,6 +1366,29 @@ static enum rtl839x_template_field_id rtl839x_templates[RTL839X_N_TEMPLATES][N_F
 	  RTL839X_TEMPLATE_FIELD_SPM1, RTL839X_TEMPLATE_FIELD_SPM2, RTL839X_TEMPLATE_FIELD_SPM3
 	},
 };
+
+/* Called under lookup_lock from the atomic FIB notifier. A single MMIO
+ * update selects the preinstalled IPv4 and IPv6 traps. Reassert the
+ * prefix enables too, in case an earlier error forced a CPU fallback.
+ */
+int otto_pie_839x_l3_lookup(struct otto_dsa_priv *priv, u8 families)
+{
+	u32 routes = GENMASK(RTL839X_PIE_CUTLINE - 1, RTL839X_PREFIX_FIRST);
+	u32 mask = GENMASK(RTL839X_PIE_CUTLINE - 1, RTL839X_HOLD_FIRST);
+	u32 want = routes | ((families & 3) << RTL839X_HOLD_FIRST);
+	u32 val;
+	int err;
+
+	err = regmap_update_bits(priv->map, RTL839X_ACL_BLK_LOOKUP_CTRL, mask, want);
+	if (!err)
+		err = regmap_read(priv->map, RTL839X_ACL_BLK_LOOKUP_CTRL, &val);
+	if (!err && (val & mask) == want)
+		return 0;
+
+	/* Do not let a shorter prefix win if a hold could not be confirmed. */
+	regmap_clear_bits(priv->map, RTL839X_ACL_BLK_LOOKUP_CTRL, routes);
+	return err ?: -EIO;
+}
 
 static void otto_pie_839x_lookup_enable(struct otto_dsa_priv *priv, int index)
 {
@@ -2046,7 +2072,9 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	pr->tid_m = 0x3;
 	pr->id = idx;
 
-	otto_pie_839x_lookup_enable(priv, idx);
+	/* The FIB notifier owns the enable bits of all routing blocks. */
+	if (idx < RTL839X_PIE_L3_FIRST || idx >= RTL839X_PIE_CUTLINE * PIE_BLOCK_SIZE)
+		otto_pie_839x_lookup_enable(priv, idx);
 	err = otto_pie_839x_rule_write(priv, idx, pr);
 	if (err) {
 		struct pie_rule none = {};
@@ -2062,7 +2090,7 @@ static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	u32 t_select;
 	int idx, block, j, t;
 	int min_block = 0;
-	int max_block = priv->pie->n_blocks / 2;
+	int max_block = RTL839X_PIE_CUTLINE;
 
 	if (pr->is_egress) {
 		min_block = max_block;
@@ -2129,8 +2157,12 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	for (int i = 0; i < priv->pie->n_blocks; i++)
 		regmap_write_bits(priv->map, RTL839X_PS_ACL_PWR_CTRL, BIT(i), BIT(i));
 
-	/* Set ingress and egress ACL blocks to 50/50: first Egress block is 9 */
-	regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
+	/* Confirm the boundary before assigning any blocks. */
+	err = regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
+	if (!err)
+		err = regmap_read(priv->map, RTL839X_ACL_CTRL, &template_selectors);
+	if (err || (template_selectors & 0x1f) != RTL839X_PIE_CUTLINE)
+		return err ?: -EIO;
 	/* Field 2 of template 0 is the inner tag, not the outer one (SDK dal_cypress_acl.c) */
 	regmap_clear_bits(priv->map, RTL839X_ACL_CTRL, RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL);
 
@@ -2151,29 +2183,28 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 		return err;
 	}
 
-	/* Never hand out L3's rules, see otto_pie_839x_rule_install() */
-	bitmap_set(priv->pie_use_bm, priv->pie->l3_first, PIE_L3_RULES);
-	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST + PIE_L3_RULES != RTL839X_PIE_CUTLINE * PIE_BLOCK_SIZE);
+	/* Never allocate the tag gate, temporary guards or prefix rows to tc. */
+	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
+	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST - PIE_BLOCK_SIZE,
+		   PIE_L3_RULES + 3 * PIE_BLOCK_SIZE);
 
-	/* Ingress ACL blocks: predefined templates 2, 3 */
+	/* Keep the ingress tc templates and tag gate in their original positions. */
 	template_selectors = 2 | (3 << 3);
-	for (int i = 0; i < priv->pie->l3_first / PIE_BLOCK_SIZE; i++)
+	for (int i = 0; i < RTL839X_HOLD_FIRST - 1; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(RTL839X_HOLD_FIRST - 1), 0);
 
-	/* The block before L3's is the tag gate: template 0 has the source port and the tag */
-	bitmap_set(priv->pie_use_bm, priv->pie->l3_first - priv->pie->gate_rules,
-		   priv->pie->gate_rules);
-	regmap_write(priv->map,
-		     RTL839X_ACL_BLK_TMPLTE_CTRL(priv->pie->l3_first / PIE_BLOCK_SIZE - 1), 0);
-
-	/* L3's blocks: user template 5 for its IPv4 and IPv6 rules */
+	/* The holds and the route rules use identical match fields. */
 	template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3);
-	for (int i = priv->pie->l3_first / PIE_BLOCK_SIZE; i < RTL839X_PIE_CUTLINE; i++)
-		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	for (int i = RTL839X_HOLD_FIRST; i < RTL839X_PIE_CUTLINE; i++) {
+		err = regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+		if (err)
+			return err;
+	}
 
-	/* Enable predefined templates 0, 1 for blocks 9-11 */
+	/* Remaining egress blocks using templates 0 and 1. */
 	template_selectors = 0 | (1 << 3);
-	for (int i = 9; i < 12; i++)
+	for (int i = RTL839X_PIE_CUTLINE; i < 12; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for blocks 12-14 */
@@ -2192,7 +2223,8 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
 	.gate_rules = PIE_BLOCK_SIZE,
-	.l3_first = RTL839X_PIE_L3_FIRST,
+	.hold_rules = 2 * PIE_BLOCK_SIZE,
+	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
 	.n_blocks = 18,
 
 	.init = otto_pie_839x_init,
