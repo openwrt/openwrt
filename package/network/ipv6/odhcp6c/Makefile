@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=odhcp6c
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/odhcp6c.git
@@ -29,6 +29,7 @@ define Package/odhcp6c
   CATEGORY:=Network
   TITLE:=Embedded DHCPv6-client for OpenWrt
   DEPENDS:=@IPV6 +libubox +libubus
+  USERID:=odhcp6c=456:odhcp6c=456
 endef
 
 define Package/odhcp6c/conffiles
@@ -44,6 +45,10 @@ define Package/odhcp6c/install
 	$(INSTALL_BIN) ./files/dhcpv6.script $(1)/lib/netifd/
 	$(INSTALL_DIR) $(1)/etc/odhcp6c.user.d/
 	$(INSTALL_CONF) ./files/odhcp6c.user $(1)/etc/
+	$(INSTALL_DIR) $(1)/etc/capabilities/
+	$(INSTALL_DATA) ./files/odhcp6c.capabilities $(1)/etc/capabilities/odhcp6c.json
+	$(INSTALL_DIR) $(1)/usr/share/acl.d
+	$(INSTALL_DATA) ./files/odhcp6c_acl.json $(1)/usr/share/acl.d/odhcp6c.json
 endef
 
 $(eval $(call BuildPackage,odhcp6c))

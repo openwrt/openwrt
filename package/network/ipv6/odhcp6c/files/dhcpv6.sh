@@ -80,7 +80,7 @@ proto_dhcpv6_setup() {
 	local iface_map iface_464xlat ip6ifaceid userclass vendorclass
 	local delegate zone_dslite zone_map zone_464xlat zone encaplimit_dslite
 	local encaplimit_map skpriority soltimeout fakeroutes sourcefilter
-	local keep_ra_dnslifetime ra_holdoff verbose mtu_dslite dynamic
+	local keep_ra_dnslifetime ra_holdoff verbose mtu_dslite dynamic jail
 
 	local ip6prefix ip6prefixes
 
@@ -217,7 +217,13 @@ proto_dhcpv6_setup() {
 	fi
 
 	proto_export "INTERFACE=$config"
-	proto_run_command "$config" odhcp6c \
+
+	local caps=/etc/capabilities/odhcp6c.json
+	[ -x /sbin/ujail ] && [ -f "$caps" ] && id -u odhcp6c >/dev/null 2>&1 && {
+		jail="/sbin/ujail -t 5 -n odhcp6c -U odhcp6c -G odhcp6c -C $caps -c --"
+	}
+
+	proto_run_command "$config" $jail odhcp6c \
 		-s /lib/netifd/dhcpv6.script \
 		$opts $iface
 }
