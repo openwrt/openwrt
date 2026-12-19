@@ -1,0 +1,71 @@
+From 13be68ba503e1e6a041697a8fc3e35627825c435 Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Mon, 14 Dec 2026 21:07:38 +0300
+Subject: [PATCH] bcma: allocate an MSI vector for the Archer C2300 BCM4360
+
+Adapt the MSI fix from RouteryGuy (aleferri/b43-next#86) to the kernel
+BCMA driver used by OpenWrt. Limit it to the affected PCI endpoint and
+release the vector on both probe failure and removal.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/drivers/bcma/host_pci.c
++++ b/drivers/bcma/host_pci.c
+@@ -10,6 +10,13 @@
+ #include <linux/bcma/bcma.h>
+ #include <linux/pci.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++
++static bool bcma_pci_needs_msi(struct pci_dev *dev)
++{
++	return dev->device == 0x4360 &&
++	       of_machine_is_compatible("tplink,archer-c2300-v1");
++}
+ 
+ static void bcma_host_pci_switch_core(struct bcma_device *core)
+ {
+@@ -208,13 +215,23 @@ static int bcma_host_pci_probe(struct pc
+ 	bus->boardinfo.vendor = bus->host_pci->subsystem_vendor;
+ 	bus->boardinfo.type = bus->host_pci->subsystem_device;
+ 
++	/*
++	 * The C2300 host cannot route the BCM4360's legacy INTx. Set up
++	 * MSI before scanning the cores, which inherit the PCI IRQ.
++	 */
++	if (bcma_pci_needs_msi(dev)) {
++		err = pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSI);
++		if (err < 0)
++			goto err_pci_unmap_mmio;
++	}
++
+ 	/* Initialize struct, detect chip */
+ 	bcma_init_bus(bus);
+ 
+ 	/* Scan bus to find out generation of PCIe core */
+ 	err = bcma_bus_scan(bus);
+ 	if (err)
+-		goto err_pci_unmap_mmio;
++		goto err_free_vectors;
+ 
+ 	if (bcma_find_core(bus, BCMA_CORE_PCIE2))
+ 		bus->host_is_pcie2 = true;
+@@ -231,6 +248,9 @@ out:
+ 
+ err_unregister_cores:
+ 	bcma_unregister_cores(bus);
++err_free_vectors:
++	if (bcma_pci_needs_msi(dev))
++		pci_free_irq_vectors(dev);
+ err_pci_unmap_mmio:
+ 	pci_iounmap(dev, bus->mmio);
+ err_pci_release_regions:
+@@ -247,6 +267,8 @@ static void bcma_host_pci_remove(struct
+ 	struct bcma_bus *bus = pci_get_drvdata(dev);
+ 
+ 	bcma_bus_unregister(bus);
++	if (bcma_pci_needs_msi(dev))
++		pci_free_irq_vectors(dev);
+ 	pci_iounmap(dev, bus->mmio);
+ 	pci_release_regions(dev);
+ 	pci_disable_device(dev);

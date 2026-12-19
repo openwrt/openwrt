@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$ACTION" = released ] && [ "$SEEN" -lt 3 ] || exit 1
+. /lib/functions.sh
+[ "$(board_name)" = tplink,archer-c2300-v1 ] || exit 1
+. /lib/functions/leds.sh
+
+wps_active() {
+	local ap
+
+	for ap in $(ubus -S list 'hostapd.*'); do
+		[ "$(ubus -S -t 2 call "$ap" wps_status | jsonfilter -e '@.pbc_status')" = Active ] && return 0
+	done
+	return 1
+}
+
+# 40-wps_ap starts pairing after we return. Follow both APs until
+# neither reports an active push-button session.
+(
+	flock -n 9 || exit 0
+	sleep 1
+	while wps_active; do
+		if [ -e /var/run/c2300-leds-off ] || [ "$(uci -q get system.@system[-1].leds_off)" = 1 ]; then
+			led_off blue:wps
+		elif ! grep -q '\[timer\]' /sys/class/leds/blue:wps/trigger; then
+			led_timer blue:wps 250 250
+		fi
+		sleep 1
+	done
+	led_off blue:wps
+) 9>/var/lock/c2300-wps-led </dev/null >/dev/null 2>&1 &
+
+# Let the standard WPS handlers process the button.
+exit 1
