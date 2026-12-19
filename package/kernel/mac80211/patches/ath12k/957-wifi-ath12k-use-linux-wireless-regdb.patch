@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shine- GH <4c.fce2@proton.me>
+Date: Mon, 14 Dec 2026 09:00:00 +0100
+Subject: wifi: ath12k: use the Linux wireless-regdb as the regulatory source
+
+ath12k registers the wiphy as REGULATORY_WIPHY_SELF_MANAGED and installs
+regulatory rules reported by firmware (WMI_REG_CHAN_LIST_CC events). Those
+rules can diverge from the Linux wireless-regdb and leave channels disabled
+or with firmware-specific limits.
+
+Stop marking the wiphy as self-managed so cfg80211 applies the Linux
+wireless-regdb for the configured country. Do not install firmware-reported
+regulatory rules into cfg80211. Forward the country code to firmware so its
+internal DFS/CAC state matches the selected country, and push the channel
+list derived from cfg80211 to firmware via WMI_SCAN_CHAN_LIST so scan/AP/TX
+use the same channels, DFS flags and power limits.
+
+Keep the firmware regulatory event handling needed for boot-time frequency
+range computation, but do not let firmware regdomain override the Linux
+regdb. 11d scan is stopped after +user country changes because regulatory
+handling now belongs to cfg80211.
+
+No firmware or board file changes are required.
+
+Assisted-by: LLM
+Signed-off-by: Shine- GH <4c.fce2@proton.me>
+---
+ drivers/net/wireless/ath/ath12k/reg.c |  282 +++++++++-------------------------
+ 1 file changed, 76 insertions(+), 206 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/reg.c
++++ b/drivers/net/wireless/ath/ath12k/reg.c
+@@ -8,40 +8,23 @@
+ #include "debug.h"
+ #include "mac.h"
+ 
+-/* World regdom to be used in case default regd from fw is unavailable */
+-#define ATH12K_2GHZ_CH01_11      REG_RULE(2412 - 10, 2462 + 10, 40, 0, 20, 0)
+-#define ATH12K_5GHZ_5150_5350    REG_RULE(5150 - 10, 5350 + 10, 80, 0, 30,\
+-					  NL80211_RRF_NO_IR)
+-#define ATH12K_5GHZ_5725_5850    REG_RULE(5725 - 10, 5850 + 10, 80, 0, 30,\
+-					  NL80211_RRF_NO_IR)
+-
+ #define ETSI_WEATHER_RADAR_BAND_LOW		5590
+ #define ETSI_WEATHER_RADAR_BAND_HIGH		5650
+ #define ETSI_WEATHER_RADAR_BAND_CAC_TIMEOUT	600000
+ 
+-static const struct ieee80211_regdomain ath12k_world_regd = {
+-	.n_reg_rules = 3,
+-	.alpha2 = "00",
+-	.reg_rules = {
+-		ATH12K_2GHZ_CH01_11,
+-		ATH12K_5GHZ_5150_5350,
+-		ATH12K_5GHZ_5725_5850,
+-	}
+-};
+-
+-static bool ath12k_regdom_changes(struct ieee80211_hw *hw, char *alpha2)
+-{
+-	const struct ieee80211_regdomain *regd;
+-
+-	regd = rcu_dereference_rtnl(hw->wiphy->regd);
+-	/* This can happen during wiphy registration where the previous
+-	 * user request is received before we update the regd received
+-	 * from firmware.
+-	 */
+-	if (!regd)
+-		return true;
+-
+-	return memcmp(regd->alpha2, alpha2, 2) != 0;
++static enum ath12k_dfs_region
++ath12k_map_cfg80211_dfs_region(enum nl80211_dfs_regions dfs_region)
++{
++	switch (dfs_region) {
++	case NL80211_DFS_FCC:
++		return ATH12K_DFS_REG_FCC;
++	case NL80211_DFS_ETSI:
++		return ATH12K_DFS_REG_ETSI;
++	case NL80211_DFS_JP:
++		return ATH12K_DFS_REG_MKK;
++	default:
++		return ATH12K_DFS_REG_UNSET;
++	}
+ }
+ 
+ static void
+@@ -55,78 +38,59 @@ ath12k_reg_notifier(struct wiphy *wiphy,
+ 	int ret, i;
+ 
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_REG,
+-		   "Regulatory Notification received for %s\n", wiphy_name(wiphy));
+-
+-	if (request->initiator == NL80211_REGDOM_SET_BY_DRIVER) {
+-		ath12k_dbg(ar->ab, ATH12K_DBG_REG,
+-			   "driver initiated regd update\n");
+-		if (ah->state != ATH12K_HW_STATE_ON)
+-			return;
+-
++		   "Regulatory notification for %s: %c%c (initiator %d, dfs region %d)\n",
++		   wiphy_name(wiphy), request->alpha2[0], request->alpha2[1],
++		   request->initiator, request->dfs_region);
++
++	/* The wiphy is not self-managed, so cfg80211 has already applied the
++	 * Linux wireless-regdb rules. Forward DFS region and channel list to
++	 * firmware so its internal state matches cfg80211.
++	 */
++	spin_lock_bh(&ar->ab->base_lock);
++	ar->ab->dfs_region = ath12k_map_cfg80211_dfs_region(request->dfs_region);
++	spin_unlock_bh(&ar->ab->base_lock);
++
++	/* Firmware-reported rules are not used. Forward the country to
++	 * firmware for its internal DFS/CAC handling, but keep the Linux
++	 * wireless-regdb as the source of truth for channel rules.
++	 */
++	if (request->initiator != NL80211_REGDOM_SET_BY_DRIVER) {
+ 		for_each_ar(ah, ar, i) {
+-			ret = ath12k_reg_update_chan_list(ar, true);
+-			if (ret && ret != -EINVAL) {
+-				ath12k_warn(ar->ab,
+-					    "failed to update chan list for pdev %u, ret %d\n",
+-					    i, ret);
+-				break;
++			if (ar->ab->hw_params->current_cc_support) {
++				memcpy(&current_arg.alpha2, request->alpha2, 2);
++				memcpy(&ar->alpha2, &current_arg.alpha2, 2);
++				ret = ath12k_wmi_send_set_current_country_cmd(ar, &current_arg);
++				if (ret)
++					ath12k_warn(ar->ab,
++						    "failed set current country code: %d\n", ret);
++			} else {
++				arg.flags = ALPHA_IS_SET;
++				memcpy(&arg.cc_info.alpha2, request->alpha2, 2);
++				arg.cc_info.alpha2[2] = 0;
++
++				ret = ath12k_wmi_send_init_country_cmd(ar, &arg);
++				if (ret)
++					ath12k_warn(ar->ab,
++						    "failed set INIT Country code: %d\n", ret);
+ 			}
+-		}
+-		return;
+-	}
+ 
+-	/* Currently supporting only General User Hints. Cell base user
+-	 * hints to be handled later.
+-	 * Hints from other sources like Core, Beacons are not expected for
+-	 * self managed wiphy's
+-	 */
+-	if (!(request->initiator == NL80211_REGDOM_SET_BY_USER &&
+-	      request->user_reg_hint_type == NL80211_USER_REG_HINT_USER)) {
+-		ath12k_warn(ar->ab, "Unexpected Regulatory event for this wiphy\n");
+-		return;
+-	}
++			wiphy_lock(wiphy);
++			ath12k_mac_11d_scan_stop(ar);
++			wiphy_unlock(wiphy);
+ 
+-	if (!IS_ENABLED(CPTCFG_ATH_REG_DYNAMIC_USER_REG_HINTS)) {
+-		ath12k_dbg(ar->ab, ATH12K_DBG_REG,
+-			   "Country Setting is not allowed\n");
+-		return;
++			ar->regdom_set_by_user = true;
++		}
+ 	}
+ 
+-	if (!ath12k_regdom_changes(hw, request->alpha2)) {
+-		ath12k_dbg(ar->ab, ATH12K_DBG_REG, "Country is already set\n");
++	if (ah->state != ATH12K_HW_STATE_ON)
+ 		return;
+-	}
+-
+-	/* Allow fresh updates to wiphy regd */
+-	ah->regd_updated = false;
+ 
+-	/* Send the reg change request to all the radios */
+ 	for_each_ar(ah, ar, i) {
+-		reinit_completion(&ar->regd_update_completed);
+-
+-		if (ar->ab->hw_params->current_cc_support) {
+-			memcpy(&current_arg.alpha2, request->alpha2, 2);
+-			memcpy(&ar->alpha2, &current_arg.alpha2, 2);
+-			ret = ath12k_wmi_send_set_current_country_cmd(ar, &current_arg);
+-			if (ret)
+-				ath12k_warn(ar->ab,
+-					    "failed set current country code: %d\n", ret);
+-		} else {
+-			arg.flags = ALPHA_IS_SET;
+-			memcpy(&arg.cc_info.alpha2, request->alpha2, 2);
+-			arg.cc_info.alpha2[2] = 0;
+-
+-			ret = ath12k_wmi_send_init_country_cmd(ar, &arg);
+-			if (ret)
+-				ath12k_warn(ar->ab,
+-					    "failed set INIT Country code: %d\n", ret);
+-		}
+-
+-		wiphy_lock(wiphy);
+-		ath12k_mac_11d_scan_stop(ar);
+-		wiphy_unlock(wiphy);
+-
+-		ar->regdom_set_by_user = true;
++		ret = ath12k_reg_update_chan_list(ar, true);
++		if (ret && ret != -EINVAL)
++			ath12k_warn(ar->ab,
++				    "failed to update chan list for pdev %u, ret %d\n",
++				    i, ret);
+ 	}
+ }
+ 
+@@ -253,27 +217,11 @@ int ath12k_reg_update_chan_list(struct a
+ 	return ret;
+ }
+ 
+-static void ath12k_copy_regd(struct ieee80211_regdomain *regd_orig,
+-			     struct ieee80211_regdomain *regd_copy)
+-{
+-	u8 i;
+-
+-	/* The caller should have checked error conditions */
+-	memcpy(regd_copy, regd_orig, sizeof(*regd_orig));
+-
+-	for (i = 0; i < regd_orig->n_reg_rules; i++)
+-		memcpy(&regd_copy->reg_rules[i], &regd_orig->reg_rules[i],
+-		       sizeof(struct ieee80211_reg_rule));
+-}
+-
+ int ath12k_regd_update(struct ath12k *ar, bool init)
+ {
+ 	struct ath12k_wmi_hal_reg_capabilities_ext_arg *reg_cap;
+ 	u32 phy_id, freq_low, freq_high, supported_bands;
+ 	struct ath12k_hw *ah = ath12k_ar_to_ah(ar);
+-	struct ieee80211_hw *hw = ah->hw;
+-	struct ieee80211_regdomain *regd, *regd_copy = NULL;
+-	int ret, regd_len, pdev_id;
+ 	struct ath12k_base *ab;
+ 	long time_left;
+ 
+@@ -281,12 +229,8 @@ int ath12k_regd_update(struct ath12k *ar
+ 
+ 	time_left = wait_for_completion_timeout(&ar->regd_update_completed,
+ 						ATH12K_REG_UPDATE_TIMEOUT_HZ);
+-	if (time_left == 0) {
++	if (time_left == 0)
+ 		ath12k_warn(ab, "Timeout while waiting for regulatory update");
+-		/* Even though timeout has occurred, still continue since at least boot
+-		 * time data would be there to process
+-		 */
+-	}
+ 
+ 	supported_bands = ar->pdev->cap.supported_bands;
+ 	reg_cap = &ab->hal_reg_cap[ar->pdev_idx];
+@@ -331,83 +275,17 @@ int ath12k_regd_update(struct ath12k *ar
+ 		ath12k_mac_update_freq_range(ar, freq_low, freq_high);
+ 	}
+ 
+-	/* If one of the radios within ah has already updated the regd for
+-	 * the wiphy, then avoid setting regd again
++	/* The wiphy is no longer self-managed, so cfg80211 owns the regulatory
++	 * rules and applies the Linux wireless-regdb to the bands. There is no
++	 * firmware regdomain to install, but the firmware still needs to be
++	 * told which channels it may use.
+ 	 */
+-	if (ah->regd_updated)
+-		return 0;
+-
+-	/* firmware provides reg rules which are similar for 2 GHz and 5 GHz
+-	 * pdev but 6 GHz pdev has superset of all rules including rules for
+-	 * all bands, we prefer 6 GHz pdev's rules to be used for setup of
+-	 * the wiphy regd.
+-	 * If 6 GHz pdev was part of the ath12k_hw, wait for the 6 GHz pdev,
+-	 * else pick the first pdev which calls this function and use its
+-	 * regd to update global hw regd.
+-	 * The regd_updated flag set at the end will not allow any further
+-	 * updates.
+-	 */
+-	if (ah->use_6ghz_regd && !ar->supports_6ghz)
+-		return 0;
+-
+-	pdev_id = ar->pdev_idx;
+-
+-	spin_lock_bh(&ab->base_lock);
+-
+-	if (init) {
+-		/* Apply the regd received during init through
+-		 * WMI_REG_CHAN_LIST_CC event. In case of failure to
+-		 * receive the regd, initialize with a default world
+-		 * regulatory.
+-		 */
+-		if (ab->default_regd[pdev_id]) {
+-			regd = ab->default_regd[pdev_id];
+-		} else {
+-			ath12k_warn(ab,
+-				    "failed to receive default regd during init\n");
+-			regd = (struct ieee80211_regdomain *)&ath12k_world_regd;
+-		}
+-	} else {
+-		regd = ab->new_regd[pdev_id];
+-	}
+-
+-	if (!regd) {
+-		ret = -EINVAL;
+-		spin_unlock_bh(&ab->base_lock);
+-		goto err;
+-	}
+-
+-	regd_len = sizeof(*regd) + (regd->n_reg_rules *
+-		sizeof(struct ieee80211_reg_rule));
+-
+-	regd_copy = kzalloc(regd_len, GFP_ATOMIC);
+-	if (regd_copy)
+-		ath12k_copy_regd(regd, regd_copy);
+-
+-	spin_unlock_bh(&ab->base_lock);
+-
+-	if (!regd_copy) {
+-		ret = -ENOMEM;
+-		goto err;
+-	}
+-
+-	ret = regulatory_set_wiphy_regd(hw->wiphy, regd_copy);
+-
+-	kfree(regd_copy);
+-
+-	if (ret)
+-		goto err;
+-
+ 	if (ah->state != ATH12K_HW_STATE_ON)
+-		goto skip;
++		return 0;
+ 
+ 	ah->regd_updated = true;
+ 
+-skip:
+-	return 0;
+-err:
+-	ath12k_warn(ab, "failed to perform regd update : %d\n", ret);
+-	return ret;
++	return ath12k_reg_update_chan_list(ar, true);
+ }
+ 
+ static enum nl80211_dfs_regions
+@@ -933,7 +811,6 @@ int ath12k_reg_handle_chan_list(struct a
+ {
+ 	struct ieee80211_regdomain *regd = NULL;
+ 	int pdev_idx = reg_info->phy_id;
+-	struct ath12k *ar;
+ 
+ 	regd = ath12k_reg_build_regd(ab, reg_info, vdev_type, power_type);
+ 	if (!regd)
+@@ -941,28 +818,20 @@ int ath12k_reg_handle_chan_list(struct a
+ 
+ 	spin_lock_bh(&ab->base_lock);
+ 	if (test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
+-		/* Once mac is registered, ar is valid and all CC events from
+-		 * firmware is considered to be received due to user requests
+-		 * currently.
+-		 * Free previously built regd before assigning the newly
+-		 * generated regd to ar. NULL pointer handling will be
+-		 * taken care by kfree itself.
++		/* The wiphy is no longer self-managed, so the firmware's
++		 * regdomain is not installed into cfg80211. Keep the Linux
++		 * regdb as the source of truth.
+ 		 */
+-		ar = ab->pdevs[pdev_idx].ar;
+-		kfree(ab->new_regd[pdev_idx]);
+-		ab->new_regd[pdev_idx] = regd;
+-		queue_work(ab->workqueue, &ar->regd_update_work);
++		kfree(regd);
+ 	} else {
+-		/* Multiple events for the same *ar is not expected. But we
+-		 * can still clear any previously stored default_regd if we
+-		 * are receiving this event for the same radio by mistake.
+-		 * NULL pointer handling will be taken care by kfree itself.
+-		 */
+ 		kfree(ab->default_regd[pdev_idx]);
+-		/* This regd would be applied during mac registration */
+ 		ab->default_regd[pdev_idx] = regd;
++		/* Keep the firmware's boot-time DFS region so 5.9 GHz channel
++		 * setup happens before cfg80211's notifier provides the
++		 * Linux-regdb-derived region.
++		 */
++		ab->dfs_region = reg_info->dfs_region;
+ 	}
+-	ab->dfs_region = reg_info->dfs_region;
+ 	spin_unlock_bh(&ab->base_lock);
+ 
+ 	return 0;
+@@ -970,8 +839,9 @@ int ath12k_reg_handle_chan_list(struct a
+ 
+ void ath12k_reg_init(struct ieee80211_hw *hw)
+ {
+-	hw->wiphy->regulatory_flags = REGULATORY_WIPHY_SELF_MANAGED;
+-	hw->wiphy->flags |= WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER;
++	/* Let cfg80211 apply the Linux wireless-regdb rules for the current
++	 * regulatory domain instead of installing firmware supplied rules.
++	 */
+ 	hw->wiphy->reg_notifier = ath12k_reg_notifier;
+ }
+ 
