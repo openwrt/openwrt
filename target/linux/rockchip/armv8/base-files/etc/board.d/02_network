@@ -66,6 +66,12 @@ rockchip_setup_interfaces()
 	sinovoip,rk3568-bpi-r2pro)
 		ucidef_set_interfaces_lan_wan 'lan0 lan1 lan2 lan3' 'eth0'
 		;;
+	xunlong,orangepi-cm5-base)
+		ucidef_set_network_device_path 'eth0' 'platform/fe1c0000.ethernet'
+		ucidef_set_network_device_path 'eth1' 'platform/a40c00000.pcie/pci0003:30/0003:30:00.0/0003:31:00.0'
+		ucidef_set_network_device_path 'eth2' 'platform/a41000000.pcie/pci0004:40/0004:40:00.0/0004:41:00.0'
+		ucidef_set_interfaces_lan_wan 'eth1 eth2' 'eth0'
+		;;
 	*)
 		ucidef_set_interface_lan 'eth0'
 		;;
@@ -90,7 +96,8 @@ rockchip_setup_macs()
 	hinlink,h66k|\
 	hinlink,h68k|\
 	linkease,easepi-r1|\
-	lunzn,fastrhino-r66s)
+	lunzn,fastrhino-r66s|\
+	xunlong,orangepi-cm5-base)
 		wan_mac=$(macaddr_generate_from_mmc_cid mmcblk0)
 		lan_mac=$(macaddr_add "$wan_mac" 1)
 		;;

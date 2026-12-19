@@ -496,6 +496,14 @@ define Device/sinovoip_bpi-r2-pro
 endef
 TARGET_DEVICES += sinovoip_bpi-r2-pro
 
+define Device/xunlong_orangepi-cm5-base
+  $(Device/rk3588s)
+  DEVICE_VENDOR := Xunlong
+  DEVICE_MODEL := Orange Pi CM5 Base
+  DEVICE_PACKAGES := blkdiscard block-mount kmod-hwmon-pwmfan kmod-nvme kmod-r8169
+endef
+TARGET_DEVICES += xunlong_orangepi-cm5-base
+
 define Device/xunlong_orangepi-r1-plus
   $(Device/rk3328)
   DEVICE_VENDOR := Xunlong
