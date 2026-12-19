@@ -136,6 +136,8 @@ struct otto_l3_config {
 	 * need a PIE rule to match the destination and point at the next hop.
 	 */
 	bool use_l3_tables;
+	/* Can keep packets on the CPU while rebuilding the FIB. */
+	bool fib_replay;
 	/* RTL83xx: a route holds the source MAC entry of the device it goes
 	 * out of, which its DMAC entry names on RTL839x, and the source MAC
 	 * entries are also the MACs whose frames are routed. A route whose
