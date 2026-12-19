@@ -18,22 +18,29 @@ define Build/elecom-header
 		--owner=0 --group=0 -f $@ -C $(KDIR) v_0.0.0.bin v_0.0.0.md5
 endef
 
+define Device/dsa-migration
+  DEVICE_COMPAT_VERSION := 1.1
+  DEVICE_COMPAT_MESSAGE := Config cannot be migrated from swconfig to DSA
+endef
+
 define Device/aigale_ai-br100
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7936k
   DEVICE_VENDOR := Aigale
   DEVICE_MODEL := Ai-BR100
-  DEVICE_PACKAGES:= kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES:= kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += ai-br100
 endef
 TARGET_DEVICES += aigale_ai-br100
 
 define Device/alfa-network_ac1200rm
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ALFA Network
   DEVICE_MODEL := AC1200RM
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci uboot-envtools
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci uboot-envtools kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += ac1200rm
 endef
 TARGET_DEVICES += alfa-network_ac1200rm
@@ -99,62 +106,70 @@ endef
 TARGET_DEVICES += asus_rp-n53
 
 define Device/asus_rt-ac51u
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-AC51U
   DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += rt-ac51u
 endef
 TARGET_DEVICES += asus_rt-ac51u
 
 define Device/asus_rt-ac54u
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-AC54U
   DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += asus_rt-ac54u
 
 define Device/asus_rt-n12p
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-N11P/RT-N12+/RT-N12Eb1
   SUPPORTED_DEVICES += rt-n12p
   DEFAULT := n
+  DEVICE_PACKAGES += kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
 endef
 TARGET_DEVICES += asus_rt-n12p
 
 define Device/asus_rt-n14u
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-N14u
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 \
+	kmod-ledtrig-network -swconfig
   SUPPORTED_DEVICES += rt-n14u
 endef
 TARGET_DEVICES += asus_rt-n14u
 
 define Device/bdcom_wap2100-sk
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15808k
   DEVICE_VENDOR := BDCOM
   DEVICE_MODEL := WAP2100-SK (ZTE ZXECS EBG3130)
   DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mt76x2 kmod-mt76x0e \
-	kmod-mmc-mtk kmod-usb-ledtrig-usbport
+	kmod-mmc-mtk kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += bdcom_wap2100-sk
 
 define Device/bolt_bl100
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := Bolt
   DEVICE_MODEL := BL100
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   UIMAGE_MAGIC := 0x26112015
 endef
 TARGET_DEVICES += bolt_bl100
@@ -170,20 +185,23 @@ endef
 TARGET_DEVICES += buffalo_whr-1166d
 
 define Device/buffalo_whr-300hp2
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Buffalo
   DEVICE_MODEL := WHR-300HP2
   SUPPORTED_DEVICES += whr-300hp2
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += buffalo_whr-300hp2
 
 define Device/buffalo_whr-600d
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Buffalo
   DEVICE_MODEL := WHR-600D
-  DEVICE_PACKAGES := kmod-rt2800-pci
+  DEVICE_PACKAGES := kmod-rt2800-pci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += whr-600d
 endef
 TARGET_DEVICES += buffalo_whr-600d
@@ -244,6 +262,7 @@ endef
 TARGET_DEVICES += dlink_dir-510l
 
 define Device/dlink_dir-806a-b1
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := D-Link
@@ -253,12 +272,14 @@ define Device/dlink_dir-806a-b1
   IMAGES += factory.bin
   IMAGE/factory.bin := append-kernel | append-rootfs | pad-rootfs | check-size | \
 	sign-dlink-ru cef285a2e29e40b2baab31277d44298b
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += dlink_dir-806a-b1
 
 define Device/dlink_dir-810l
+  $(Device/dsa-migration)
   SOC := mt7620a
-  DEVICE_PACKAGES := kmod-mt76x0e
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-dsa-mt7620 -swconfig
   DEVICE_VENDOR := D-Link
   DEVICE_MODEL := DIR-810L
   IMAGE_SIZE := 6720k
@@ -267,6 +288,7 @@ endef
 TARGET_DEVICES += dlink_dir-810l
 
 define Device/dlink_dwr-116-a1
+  $(Device/dsa-migration)
   $(Device/amit_jboot)
   SOC := mt7620n
   IMAGE_SIZE := 8064k
@@ -277,6 +299,7 @@ define Device/dlink_dwr-116-a1
   DLINK_FAMILY_MEMBER := 0x6E38
   DLINK_FIRMWARE_SIZE := 0x7E0000
   DEFAULT := n
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += dlink_dwr-116-a1
 
@@ -309,6 +332,7 @@ endef
 TARGET_DEVICES += dlink_dwr-118-a2
 
 define Device/dlink_dwr-921-c1
+  $(Device/dsa-migration)
   $(Device/amit_jboot)
   SOC := mt7620n
   IMAGE_SIZE := 16256k
@@ -319,6 +343,7 @@ define Device/dlink_dwr-921-c1
   DLINK_FAMILY_MEMBER := 0x6E24
   DLINK_FIRMWARE_SIZE := 0xFE0000
   DEVICE_PACKAGES += kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
+  DEVICE_PACKAGES += kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
 endef
 TARGET_DEVICES += dlink_dwr-921-c1
 
@@ -334,6 +359,7 @@ endef
 TARGET_DEVICES += dlink_dwr-921-c3
 
 define Device/dlink_dwr-922-e2
+  $(Device/dsa-migration)
   $(Device/amit_jboot)
   SOC := mt7620n
   IMAGE_SIZE := 16256k
@@ -344,6 +370,7 @@ define Device/dlink_dwr-922-e2
   DLINK_FAMILY_MEMBER := 0x6E24
   DLINK_FIRMWARE_SIZE := 0xFE0000
   DEVICE_PACKAGES += kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi
+  DEVICE_PACKAGES += kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
 endef
 TARGET_DEVICES += dlink_dwr-922-e2
 
@@ -377,29 +404,32 @@ endef
 TARGET_DEVICES += dlink_dwr-961-a1
 
 define Device/domywifi_dm202
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := DomyWifi
   DEVICE_MODEL := DM202
-  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += domywifi_dm202
 
 define Device/domywifi_dm203
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := DomyWifi
   DEVICE_MODEL := DM203
-  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += domywifi_dm203
 
 define Device/domywifi_dw22d
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := DomyWifi
   DEVICE_MODEL := DW22D
-  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-mmc-mtk kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += domywifi_dw22d
 
@@ -414,6 +444,7 @@ endef
 TARGET_DEVICES += dovado_tiny-ac
 
 define Device/edimax_br-6208ac-v2
+  $(Device/dsa-migration)
   SOC := mt7620a
   DEVICE_VENDOR := Edimax
   DEVICE_MODEL := BR-6208AC
@@ -425,7 +456,7 @@ define Device/edimax_br-6208ac-v2
 	check-size | append-metadata
   DEVICE_PACKAGES := kmod-mt76x2 kmod-mt76x0e kmod-phy-realtek \
 	kmod-usb2 kmod-usb-ohci kmod-usb-ledtrig-usbport \
-	uboot-envtools
+	uboot-envtools kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += edimax_br-6208ac-v2
 
@@ -542,31 +573,34 @@ endef
 TARGET_DEVICES += fon_fon2601
 
 define Device/glinet_gl-mt300a
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := GL.iNet
   DEVICE_MODEL := GL-MT300A
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += gl-mt300a
 endef
 TARGET_DEVICES += glinet_gl-mt300a
 
 define Device/glinet_gl-mt300n
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := GL.iNet
   DEVICE_MODEL := GL-MT300N
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += gl-mt300n
 endef
 TARGET_DEVICES += glinet_gl-mt300n
 
 define Device/glinet_gl-mt750
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := GL.iNet
   DEVICE_MODEL := GL-MT750
-  DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += gl-mt750
 endef
 TARGET_DEVICES += glinet_gl-mt750
@@ -582,22 +616,24 @@ endef
 TARGET_DEVICES += head-weblink_hdrm200
 
 define Device/hiwifi_hc5661
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15808k
   DEVICE_VENDOR := HiWiFi
   DEVICE_MODEL := HC5661
-  DEVICE_PACKAGES := kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += hc5661
 endef
 TARGET_DEVICES += hiwifi_hc5661
 
 define Device/hiwifi_hc5761
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15808k
   DEVICE_VENDOR := HiWiFi
   DEVICE_MODEL := HC5761
   DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci kmod-mmc-mtk \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += hc5761
 endef
 TARGET_DEVICES += hiwifi_hc5761
@@ -614,22 +650,24 @@ endef
 TARGET_DEVICES += hiwifi_hc5861
 
 define Device/hnet_c108
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := HNET
   DEVICE_MODEL := C108
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += c108
 endef
 TARGET_DEVICES += hnet_c108
 
 define Device/hongdian_h8922-v30
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15808k
   DEVICE_VENDOR := Hongdian
   DEVICE_MODEL := H8922
   DEVICE_VARIANT := v30
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi uboot-envtools
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-net-qmi-wwan kmod-usb-serial-option uqmi uboot-envtools kmod-dsa-mt7620 -swconfig
   IMAGES += rootfs.bin
   IMAGE/rootfs.bin := append-rootfs | check-size 10560k
 endef
@@ -710,13 +748,14 @@ endef
 TARGET_DEVICES += iptime_a1004ns
 
 define Device/iptime_a104ns
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 8000k
   UIMAGE_NAME := a104ns
   DEVICE_VENDOR := ipTIME
   DEVICE_MODEL := A104ns
   DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += iptime_a104ns
 
@@ -785,11 +824,12 @@ endef
 TARGET_DEVICES += lb-link_bl-w1200
 
 define Device/lenovo_newifi-y1
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Lenovo
   DEVICE_MODEL := Y1
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
   SUPPORTED_DEVICES += y1
 endef
 TARGET_DEVICES += lenovo_newifi-y1
@@ -826,11 +866,12 @@ endef
 TARGET_DEVICES += microduino_microwrt
 
 define Device/netcore_nw5212
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Netcore
   DEVICE_MODEL := NW5212
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += netcore_nw5212
 
@@ -903,11 +944,12 @@ endef
 TARGET_DEVICES += netgear_jwnr2010-v5
 
 define Device/netgear_pr2000
+  $(Device/dsa-migration)
   $(Device/netgear_sercomm_nor)
   SOC := mt7620n
   IMAGE_SIZE := 15488k
   DEVICE_MODEL := PR2000
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SERCOMM_HWNAME := PR2000
   SERCOMM_HWID := AQ7
   SERCOMM_HWVER := A001
@@ -974,6 +1016,7 @@ endef
 TARGET_DEVICES += nexx_wt3020-4m
 
 define Device/nexx_wt3020-8m
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7872k
   IMAGES += factory.bin
@@ -982,39 +1025,42 @@ define Device/nexx_wt3020-8m
   DEVICE_VENDOR := Nexx
   DEVICE_MODEL := WT3020
   DEVICE_VARIANT := 8M
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += wt3020 wt3020-8M
 endef
 TARGET_DEVICES += nexx_wt3020-8m
 
 define Device/ohyeah_oy-0001
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Oh Yeah
   DEVICE_MODEL := OY-0001
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += oy-0001
 endef
 TARGET_DEVICES += ohyeah_oy-0001
 
 define Device/phicomm_k2-v22.4
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Phicomm
   DEVICE_MODEL := K2
   DEVICE_VARIANT:= v22.4 or older
-  DEVICE_PACKAGES := kmod-mt76x2
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += psg1218 psg1218a phicomm,psg1218a
 endef
 TARGET_DEVICES += phicomm_k2-v22.4
 
 define Device/phicomm_k2-v22.5
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7552k
   DEVICE_VENDOR := Phicomm
   DEVICE_MODEL := K2
   DEVICE_VARIANT:= v22.5 or newer
-  DEVICE_PACKAGES := kmod-mt76x2
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += phicomm_k2-v22.5
 
@@ -1028,22 +1074,24 @@ endef
 TARGET_DEVICES += phicomm_k2g
 
 define Device/phicomm_psg1208
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Phicomm
   DEVICE_MODEL := PSG1208
-  DEVICE_PACKAGES := kmod-mt76x2
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += psg1208
 endef
 TARGET_DEVICES += phicomm_psg1208
 
 define Device/phicomm_psg1218b
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Phicomm
   DEVICE_MODEL := PSG1218
   DEVICE_VARIANT := Bx
-  DEVICE_PACKAGES := kmod-mt76x2
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += psg1218 psg1218b
 endef
 TARGET_DEVICES += phicomm_psg1218b
@@ -1060,20 +1108,23 @@ endef
 TARGET_DEVICES += planex_cs-qr10
 
 define Device/planex_db-wrt01
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Planex
   DEVICE_MODEL := DB-WRT01
   SUPPORTED_DEVICES += db-wrt01
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += planex_db-wrt01
 
 define Device/planex_mzk-750dhp
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Planex
   DEVICE_MODEL := MZK-750DHP
-  DEVICE_PACKAGES := kmod-mt76x0e
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += mzk-750dhp
 endef
 TARGET_DEVICES += planex_mzk-750dhp
@@ -1214,6 +1265,7 @@ endef
 TARGET_DEVICES += snr_cpe-w4n-mt
 
 define Device/tplink_archer-c20i
+  $(Device/dsa-migration)
   $(Device/tplink-v2)
   SOC := mt7620a
   IMAGE_SIZE := 7808k
@@ -1221,12 +1273,13 @@ define Device/tplink_archer-c20i
   TPLINK_HWID := 0xc2000001
   TPLINK_HWREV := 58
   DEVICE_MODEL := Archer C20i
-  DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
   SUPPORTED_DEVICES += c20i
 endef
 TARGET_DEVICES += tplink_archer-c20i
 
 define Device/tplink_archer-c20-v1
+  $(Device/dsa-migration)
   $(Device/tplink-v2)
   SOC := mt7620a
   IMAGE_SIZE := 7808k
@@ -1239,7 +1292,7 @@ define Device/tplink_archer-c20-v1
   DEVICE_MODEL := Archer C20
   DEVICE_VARIANT := v1
   DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-ohci \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
 endef
 TARGET_DEVICES += tplink_archer-c20-v1
 
@@ -1277,6 +1330,7 @@ endef
 TARGET_DEVICES += tplink_archer-c5-v4
 
 define Device/tplink_archer-c50-v1
+  $(Device/dsa-migration)
   $(Device/tplink-v2)
   SOC := mt7620a
   IMAGE_SIZE := 7808k
@@ -1288,12 +1342,13 @@ define Device/tplink_archer-c50-v1
   IMAGE/factory-eu.bin := tplink-v2-image -e -w 2
   DEVICE_MODEL := Archer C50
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
   SUPPORTED_DEVICES += c50
 endef
 TARGET_DEVICES += tplink_archer-c50-v1
 
 define Device/tplink_archer-mr200
+  $(Device/dsa-migration)
   $(Device/tplink-v2)
   SOC := mt7620a
   IMAGE_SIZE := 7872k
@@ -1302,7 +1357,7 @@ define Device/tplink_archer-mr200
   TPLINK_HWREV := 0x4a
   IMAGES := sysupgrade.bin
   DEVICE_PACKAGES := kmod-mt76x0e kmod-usb2 kmod-usb-net-rndis \
-	kmod-usb-serial-option adb-enablemodem
+	kmod-usb-serial-option adb-enablemodem kmod-dsa-mt7620 kmod-ledtrig-network -swconfig
   DEVICE_MODEL := Archer MR200
   SUPPORTED_DEVICES += mr200
 endef
@@ -1349,8 +1404,9 @@ endef
 TARGET_DEVICES += tplink_re210-v1
 
 define Device/trendnet_tew-810dr
+  $(Device/dsa-migration)
   SOC := mt7620a
-  DEVICE_PACKAGES := kmod-mt76x0e
+  DEVICE_PACKAGES := kmod-mt76x0e kmod-dsa-mt7620 -swconfig
   DEVICE_VENDOR := TRENDnet
   DEVICE_MODEL := TEW-810DR
   IMAGE_SIZE := 6720k
@@ -1437,21 +1493,23 @@ endef
 TARGET_DEVICES += wevo_air-duo
 
 define Device/wrtnode_wrtnode
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := WRTNode
   DEVICE_MODEL := WRTNode
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += wrtnode
 endef
 TARGET_DEVICES += wrtnode_wrtnode
 
 define Device/xiaomi_miwifi-mini
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := MiWiFi Mini
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += miwifi-mini
 endef
 TARGET_DEVICES += xiaomi_miwifi-mini
@@ -1469,12 +1527,13 @@ endef
 TARGET_DEVICES += youku_x2
 
 define Device/youku_yk-l1
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 32448k
   DEVICE_VENDOR := Youku
   DEVICE_MODEL := YK-L1
   DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += youku-yk1 youku,yk1
   UIMAGE_MAGIC := 0x12291000
   UIMAGE_NAME := 400000000000000000000000
@@ -1482,12 +1541,13 @@ endef
 TARGET_DEVICES += youku_yk-l1
 
 define Device/youku_yk-l1c
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Youku
   DEVICE_MODEL := YK-L1c
   DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk \
-	kmod-usb-ledtrig-usbport
+	kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   UIMAGE_MAGIC := 0x12291000
   UIMAGE_NAME := 400000000000000000000000
 endef
@@ -1504,11 +1564,12 @@ endef
 TARGET_DEVICES += yukai_bocco
 
 define Device/zbtlink_zbt-ape522ii
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 15872k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-APE522II
-  DEVICE_PACKAGES := kmod-mt76x2
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += zbt-ape522ii
 endef
 TARGET_DEVICES += zbtlink_zbt-ape522ii
@@ -1524,63 +1585,70 @@ endef
 TARGET_DEVICES += zbtlink_zbt-cpe102
 
 define Device/zbtlink_zbt-wa05
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7552k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WA05
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += zbt-wa05
 endef
 TARGET_DEVICES += zbtlink_zbt-wa05
 
 define Device/zbtlink_zbt-we1026-5g-16m
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WE1026-5G
   DEVICE_VARIANT := 16M
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += we1026-5g-16m zbtlink,we1026-5g-16m
 endef
 TARGET_DEVICES += zbtlink_zbt-we1026-5g-16m
 
 define Device/zbtlink_zbt-we1026-h-32m
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 32448k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WE1026-H
   DEVICE_VARIANT := 32M
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += zbtlink_zbt-we1026-h-32m
 
 define Device/zbtlink_zbt-we2026
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7552k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WE2026
   SUPPORTED_DEVICES += zbt-we2026
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += zbtlink_zbt-we2026
 
 define Device/zbtlink_zbt-we826-16m
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WE826
   DEVICE_VARIANT := 16M
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += zbt-we826 zbt-we826-16M
 endef
 TARGET_DEVICES += zbtlink_zbt-we826-16m
 
 define Device/zbtlink_zbt-we826-32m
+  $(Device/dsa-migration)
   SOC := mt7620a
   IMAGE_SIZE := 32448k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WE826
   DEVICE_VARIANT := 32M
-  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk
+  DEVICE_PACKAGES := kmod-mt76x2 kmod-usb2 kmod-usb-ohci kmod-mmc-mtk kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += zbt-we826-32M
 endef
 TARGET_DEVICES += zbtlink_zbt-we826-32m
@@ -1596,11 +1664,12 @@ endef
 TARGET_DEVICES += zbtlink_zbt-we826-e
 
 define Device/zbtlink_zbt-wr8305rt
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Zbtlink
   DEVICE_MODEL := ZBT-WR8305RT
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-dsa-mt7620 -swconfig
   SUPPORTED_DEVICES += zbt-wr8305rt
   DEFAULT := n
 endef
@@ -1617,6 +1686,7 @@ endef
 TARGET_DEVICES += zte_q7
 
 define Device/zyxel_keenetic-lite-iii-a
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Zyxel
@@ -1625,15 +1695,17 @@ define Device/zyxel_keenetic-lite-iii-a
   IMAGES += factory.bin
   IMAGE/factory.bin := $$(sysupgrade_bin) | pad-to 64k | check-size | \
 		zyimage -d 2102018 -v "ZyXEL Keenetic Lite III"
+  DEVICE_PACKAGES += kmod-dsa-mt7620 -swconfig
 endef
 TARGET_DEVICES += zyxel_keenetic-lite-iii-a
 
 define Device/zyxel_keenetic-omni
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Zyxel
   DEVICE_MODEL := Keenetic Omni
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-ledtrig-usbport
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   IMAGES += factory.bin
   IMAGE/factory.bin := $$(sysupgrade_bin) | pad-to 64k | check-size | \
 	zyimage -d 4882 -v "ZyXEL Keenetic Omni"
@@ -1642,11 +1714,12 @@ endef
 TARGET_DEVICES += zyxel_keenetic-omni
 
 define Device/zyxel_keenetic-omni-ii
+  $(Device/dsa-migration)
   SOC := mt7620n
   IMAGE_SIZE := 7872k
   DEVICE_VENDOR := Zyxel
   DEVICE_MODEL := Keenetic Omni II
-  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-ledtrig-usbport
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-ledtrig-usbport kmod-dsa-mt7620 -swconfig
   IMAGES += factory.bin
   IMAGE/factory.bin := $$(sysupgrade_bin) | pad-to 64k | check-size | \
 	zyimage -d 2102034 -v "ZyXEL Keenetic Omni II"
