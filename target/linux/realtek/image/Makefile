@@ -26,6 +26,11 @@ define Build/hasivo-web-factory
 	}
 endef
 
+define Build/netgear-gs316-header
+	python3 $(TOPDIR)/target/linux/realtek/image/netgear-gs316-header.py $@ $@.new
+	mv $@.new $@
+endef
+
 DEVICE_VARS += \
 	BELKIN_HEADER \
 	BELKIN_MODEL \
