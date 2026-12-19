@@ -310,8 +310,8 @@ Signed-off-by: Maíra Canal <mcanal@igalia.com>
 +}
 +
  /* v3d_sched.c */
- void v3d_timestamp_query_info_free(struct v3d_timestamp_query_info *query_info,
- 				   unsigned int count);
+ void v3d_timestamp_query_info_free(struct v3d_timestamp_query_info *query_info);
+ void v3d_performance_query_info_free(struct v3d_performance_query_info *query_info);
 --- a/drivers/gpu/drm/v3d/v3d_mmu.c
 +++ b/drivers/gpu/drm/v3d/v3d_mmu.c
 @@ -37,7 +37,11 @@ static bool v3d_mmu_is_aligned(u32 page,
@@ -492,7 +492,7 @@ Signed-off-by: Maíra Canal <mcanal@igalia.com>
  	kfree(job);
  }
  
-@@ -201,13 +204,13 @@ v3d_job_init(struct v3d_dev *v3d, struct
+@@ -199,13 +202,13 @@ v3d_job_init(struct v3d_dev *v3d, struct
  				if (copy_from_user(&in, handle++, sizeof(in))) {
  					ret = -EFAULT;
  					DRM_DEBUG("Failed to copy wait dep handle.\n");
@@ -508,7 +508,7 @@ Signed-off-by: Maíra Canal <mcanal@igalia.com>
  			}
  		}
  	} else {
-@@ -215,14 +218,22 @@ v3d_job_init(struct v3d_dev *v3d, struct
+@@ -213,14 +216,22 @@ v3d_job_init(struct v3d_dev *v3d, struct
  
  		// TODO: Investigate why this was filtered out for the IOCTL.
  		if (ret && ret != -ENOENT)
