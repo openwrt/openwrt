@@ -406,6 +406,15 @@ define U-Boot/orangepi_zero3
   ATF:=h616
 endef
 
+define U-Boot/kickpi_k2b
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=KickPi K2B V1
+  BUILD_DEVICES:=kickpi_k2b
+  DEPENDS:=+PACKAGE_u-boot-kickpi_k2b:trusted-firmware-a-sunxi-h616
+  UENV:=h616
+  ATF:=h616
+endef
+
 define U-Boot/Bananapi_M2_Ultra
   BUILD_SUBTARGET:=cortexa7
   NAME:=Bananapi M2 Ultra
@@ -512,6 +521,7 @@ UBOOT_TARGETS := \
 	orangepi_zero2 \
 	orangepi_zero2w \
 	orangepi_zero3 \
+	kickpi_k2b \
 	pangolin \
 	pinecube \
 	popstick \

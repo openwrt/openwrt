@@ -77,6 +77,15 @@ define Device/friendlyarm_nanopi-r1s-h5
 endef
 TARGET_DEVICES += friendlyarm_nanopi-r1s-h5
 
+define Device/kickpi_k2b
+  DEVICE_VENDOR := KickPi
+  DEVICE_MODEL := K2B
+  DEVICE_VARIANT := V1
+  $(Device/sun50i-h618)
+  SUNXI_DTS := allwinner/sun50i-h618-kickpi-k2b
+endef
+TARGET_DEVICES += kickpi_k2b
+
 define Device/libretech_all-h3-cc-h5
   DEVICE_VENDOR := Libre Computer
   DEVICE_MODEL := ALL-H3-CC
