@@ -232,7 +232,8 @@ endif
 # The path covers everything that changes an answer: the toolchain for a target
 # package, the host compiler for a host package, and a hash of the configure
 # arguments and build flags for both. include/site/cache also starts from a
-# cold cache when the configure script or a precious variable changed.
+# cold cache when the configure script or a precious variable changed, and
+# the answers of a configure run are kept only once its build has succeeded.
 #
 # A package must opt in, because a cache is only correct for a configure script
 # that keeps its side effects outside the AC_CACHE_VAL body. ncurses appends
@@ -248,6 +249,9 @@ endif
 ifneq ($(CONFIGURE_CACHE_DIR),)
   CONFIGURE_CACHE_BASE:=$(if $(filter /%,$(CONFIGURE_CACHE_DIR)),$(CONFIGURE_CACHE_DIR),$(TOPDIR)/$(CONFIGURE_CACHE_DIR))
   strhash=$(shell printf '%s' '$(subst ','\'',$(1))' | $(MKHASH) md5)
+  # include/site/cache lets configure write to $(1).new. Keep those answers
+  # once the build that used them has succeeded.
+  configure_cache_keep=[ ! -f "$(1).new" ] || mv -f "$(1).new" "$(1)"
 endif
 
 BUILD_DIR_HOST:=$(if $(IS_PACKAGE_BUILD),$(BUILD_DIR_BASE)/hostpkg,$(BUILD_DIR_BASE)/host)
