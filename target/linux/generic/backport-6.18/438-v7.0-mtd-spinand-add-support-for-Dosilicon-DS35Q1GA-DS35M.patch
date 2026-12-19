@@ -36,9 +36,9 @@ Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
 @@ -1,5 +1,5 @@
  # SPDX-License-Identifier: GPL-2.0
  spinand-objs := core.o otp.o
--spinand-objs += alliancememory.o ato.o esmt.o etron.o fmsh.o foresee.o gigadevice.o heyangtek.o
-+spinand-objs += alliancememory.o ato.o dosilicon.o esmt.o etron.o fmsh.o foresee.o gigadevice.o heyangtek.o
- spinand-objs += macronix.o micron.o paragon.o skyhigh.o toshiba.o winbond.o xtx.o
+-spinand-objs += alliancememory.o ato.o esmt.o fmsh.o foresee.o gigadevice.o heyangtek.o macronix.o
++spinand-objs += alliancememory.o ato.o dosilicon.o esmt.o fmsh.o foresee.o gigadevice.o heyangtek.o macronix.o
+ spinand-objs += micron.o paragon.o skyhigh.o toshiba.o winbond.o xtx.o
  obj-$(CONFIG_MTD_SPI_NAND) += spinand.o
 --- a/drivers/mtd/nand/spi/core.c
 +++ b/drivers/mtd/nand/spi/core.c
@@ -49,7 +49,7 @@ Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
 +	&dosilicon_spinand_manufacturer,
  	&esmt_8c_spinand_manufacturer,
  	&esmt_c8_spinand_manufacturer,
- 	&etron_spinand_manufacturer,
+ 	&fmsh_spinand_manufacturer,
 --- /dev/null
 +++ b/drivers/mtd/nand/spi/dosilicon.c
 @@ -0,0 +1,91 @@
@@ -153,4 +153,4 @@ Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
 +extern const struct spinand_manufacturer dosilicon_spinand_manufacturer;
  extern const struct spinand_manufacturer esmt_8c_spinand_manufacturer;
  extern const struct spinand_manufacturer esmt_c8_spinand_manufacturer;
- extern const struct spinand_manufacturer etron_spinand_manufacturer;
+ extern const struct spinand_manufacturer fmsh_spinand_manufacturer;
