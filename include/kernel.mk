@@ -140,7 +140,7 @@ ifdef CONFIG_KERNEL_RUST
   KERNEL_MAKE_FLAGS += \
 	RUSTC="$(RUSTC)" \
 	BINDGEN="$(STAGING_DIR_HOST)/bin/bindgen" \
-	RUST_LIB_SRC="$(STAGING_DIR_HOST)/lib/rustlib/src/rust/library" \
+	RUST_LIB_SRC="$(STAGING_DIR_HOST)/rust/lib/rustlib/src/rust/library" \
 	LIBCLANG_PATH="$(RUST_LIBCLANG_PATH)"
 endif
 

@@ -31,7 +31,8 @@ endif
 TAR_OPTIONS+= --strip-components 1
 TAR_CMD=$(HOST_TAR) -C $(1) $(TAR_OPTIONS)
 
-RUST_PREFIX_DIR:=$(HOST_BUILD_DIR)/prefix
+RUST_STAGE_DIR:=$(HOST_BUILD_DIR)/prefix
+RUST_PREFIX_DIR:=$(RUST_STAGE_DIR)/rust
 RUST_FILE_LIST:=$(STAGING_DIR_HOST)/stamp/.rust_files
 RUST_DIR_LIST:=$(STAGING_DIR_HOST)/stamp/.rust_dirs
 RUST_CC_WRAPPER:=$(subst $(space),,$(foreach dir, \
@@ -187,7 +188,7 @@ define Host/Compile/Toolchain
 endef
 
 define Host/Install/Check
-	[ "$$$$($(STAGING_DIR_HOST)/bin/rustc --print sysroot)" = "$(shell realpath $(STAGING_DIR_HOST))" ] || { \
+	[ "$$$$($(STAGING_DIR_HOST)/bin/rustc --print sysroot)" = "$(shell realpath $(STAGING_DIR_HOST))/rust" ] || { \
 		echo "rustc from '$(RUST_HOST_SYSROOT)' is not relocatable, use a rustup toolchain or an unpacked official Rust distribution"; \
 		exit 1; \
 	}
@@ -221,14 +222,18 @@ endif
 define Host/Install
 	$(call Host/Install/Prefix)
 	$(call Host/Install/RemoveInstallerData)
-	ln -sf $(RUST_CC_WRAPPER) $(RUST_PREFIX_DIR)/bin/rust-cc-wrapper
-	ln -sf $(RUST_CC_WRAPPER) $(RUST_PREFIX_DIR)/bin/rust-cxx-wrapper
+	$(INSTALL_DIR) $(RUST_STAGE_DIR)/bin
+	for bin in $(RUST_PREFIX_DIR)/bin/*; do \
+		ln -sf ../rust/bin/$$$${bin##*/} $(RUST_STAGE_DIR)/bin/; \
+	done
+	ln -sf $(RUST_CC_WRAPPER) $(RUST_STAGE_DIR)/bin/rust-cc-wrapper
+	ln -sf $(RUST_CC_WRAPPER) $(RUST_STAGE_DIR)/bin/rust-cxx-wrapper
 	$(call Host/Uninstall)
 	$(INSTALL_DIR) $(STAGING_DIR_HOST)/stamp
-	cd $(RUST_PREFIX_DIR) && \
+	cd $(RUST_STAGE_DIR) && \
 		find . ! -type d > $(RUST_FILE_LIST) && \
 		find . -mindepth 1 -depth -type d > $(RUST_DIR_LIST)
-	$(CP) $(RUST_PREFIX_DIR)/. $(STAGING_DIR_HOST)/
+	$(CP) $(RUST_STAGE_DIR)/. $(STAGING_DIR_HOST)/
 	$(call Host/Install/Check)
 endef
 
