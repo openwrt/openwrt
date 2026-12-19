@@ -18,7 +18,8 @@ platform_do_upgrade() {
 		;;
 	sercomm,h500-s-lowi |\
 	sercomm,h500-s-vfes |\
-	sercomm,shg2500)
+	sercomm,shg2500 |\
+	sercomm,vd625)
 		nand_do_upgrade "$1"
 		;;
 	*)
