@@ -31,14 +31,6 @@
 			panic-indicator;
 		};
 
-		led-1 {
-			/* WAN left */
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_WAN;
-			function-enumerator = <0>;
-			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
-		};
-
 		led-2 {
 			/* WAN right */
 			color = <LED_COLOR_ID_GREEN>;
@@ -138,6 +130,7 @@
 };
 
 &swport1 {
+	#trigger-source-cells = <0>;
 	label = "wan";
 	status = "okay";
 };
@@ -160,4 +153,39 @@
 &swport5 {
 	label = "lan5";
 	status = "okay";
+};
+
+&tlmm {
+	wan_gpio: wan-gpio-state {
+		pins = "gpio46";
+		function = "gpio";
+	};
+
+	wan_ledc: wan-ledc-state {
+		pins = "gpio46";
+		function = "led7";
+		output-enable;
+	};
+};
+
+&{/soc/tcsr@1957000} {
+	reg = <0x01957000 0x40>;
+};
+
+&ledc {
+	status = "okay";
+
+	led@7 {
+		reg = <7>;
+		/* WAN left */
+		color = <LED_COLOR_ID_GREEN>;
+		function = LED_FUNCTION_WAN;
+		function-enumerator = <0>;
+		active-low;
+		gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "gpio", "ledc";
+		pinctrl-0 = <&wan_gpio>;
+		pinctrl-1 = <&wan_ledc>;
+		trigger-sources = <&swport1>;
+	};
 };
