@@ -1,0 +1,42 @@
+From 7ab6bc0242e086f47aa0e99b60c22e4d06f0daed Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 18 Dec 2026 02:33:08 +0000
+Subject: [PATCH] wifi: rt2800mmio: keep the TX status timer while other
+ queues wait
+
+rt2800mmio_clear_entry() cancels the TX status timer when it clears
+the last entry of a TX queue. The timer serves all TX queues, though:
+when a queue sends its only frame while another one waits for TX
+statuses, clearing that entry stops the timer of the other queue too.
+If that queue is stopped, so that no kicked frame starts the timer
+again, and its statuses do not come, nothing checks its timeouts any
+more: its entries stay, and so does the stop.
+
+Leave the timer running. rt2800mmio_tx_sta_fifo_timeout() returns
+without restarting it when no queue waits for a status, so all it costs
+is one run of the timer after the last frame. With the test patch of
+the previous fix, the BE queue still stopped in 2 of 4 one-minute runs
+with that fix alone, 6 times, and in none of 4 with this as well. A
+queue cleared its last entry while another one held frames 168 times
+in 15 minutes of those runs.
+
+Fixes: e5ceab9df437 ("rt2800mmio: use timer and work for handling tx statuses timeouts")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800mmio.c | 4 ----
+ 1 file changed, 4 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
+@@ -716,10 +716,6 @@ void rt2800mmio_clear_entry(struct queue
+ 		word = rt2x00_desc_read(entry_priv->desc, 1);
+ 		rt2x00_set_field32(&word, TXD_W1_DMA_DONE, 1);
+ 		rt2x00_desc_write(entry_priv->desc, 1, word);
+-
+-		/* If last entry stop txstatus timer */
+-		if (entry->queue->length == 1)
+-			hrtimer_cancel(&rt2x00dev->txstatus_timer);
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(rt2800mmio_clear_entry);

@@ -1,0 +1,62 @@
+From 3b0163028e7e908cf566155ed0f1fd9e3591fdbc Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 18 Dec 2026 02:33:08 +0000
+Subject: [PATCH] wifi: rt2800: see the TX statuses a full queue waits for
+
+rt2800_txstatus_pending() finds frames waiting for a TX status where
+the DMA done index of a TX queue is not on its done index. On
+rt2800mmio, rt2x00queue_map_txskb() marks an entry DMA done when it
+maps the frame, so in a full queue the DMA done index comes round to
+the done index, as in an empty one, and rt2800_txstatus_pending()
+finds nothing. rt2800mmio_work_txdone() then does not restart the TX
+status timer, and rt2800mmio_tx_sta_fifo_timeout() returns without
+queueing the work. If the statuses of the frames in the queue do not
+come, nothing checks their timeouts any more: the entries stay, the
+queue stays stopped, and its AC sends nothing until a restart.
+
+A queue can fill up although rt2x00 stops it when fewer than a tenth
+of its entries are free: the broadcast frames buffered for the DTIM go
+to rt2x00mac_tx() past the stop. Seen on an MT7620 AP (TP-Link
+TL-WPA7510 v2): a station left while downloading with the BE ring
+full, the device had fetched all 64 entries and sent no TX status for
+them, and the BE queue stayed stopped for 6 minutes, until a restart.
+
+Where the two indexes meet in a queue that is not empty, look at its
+done entry: it waits for a TX status if it is DMA done. With a test
+patch that lets the BE ring fill up and drops the TX statuses that
+come while a queue is full, the BE queue stopped in each of 5
+one-minute runs without this, 23 times in all, and with this and the
+next patch in none of 4. It costs one test of the done entry's flags
+where the indexes meet.
+
+Fixes: e5ceab9df437 ("rt2800mmio: use timer and work for handling tx statuses timeouts")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1254,10 +1254,19 @@ EXPORT_SYMBOL_GPL(rt2800_txstatus_timeou
+ bool rt2800_txstatus_pending(struct rt2x00_dev *rt2x00dev)
+ {
+ 	struct data_queue *queue;
++	struct queue_entry *entry;
+ 
+ 	tx_queue_for_each(rt2x00dev, queue) {
+-		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) !=
+-		    rt2x00queue_get_entry(queue, Q_INDEX_DONE))
++		entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) != entry)
++			return true;
++
++		/*
++		 * A full queue has its DMA done index on its done index, as an
++		 * empty one: its done entry tells whether it waits for a status.
++		 */
++		if (!rt2x00queue_empty(queue) &&
++		    test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags))
+ 			return true;
+ 	}
+ 	return false;
