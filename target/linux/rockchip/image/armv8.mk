@@ -96,6 +96,13 @@ define Device/friendlyarm_nanopi-m5
 endef
 TARGET_DEVICES += friendlyarm_nanopi-m5
 
+define Device/friendlyarm_nanopi-neo3-plus
+  $(Device/rk3528)
+  DEVICE_VENDOR := FriendlyARM
+  DEVICE_MODEL := NanoPi NEO3 Plus
+endef
+TARGET_DEVICES += friendlyarm_nanopi-neo3-plus
+
 define Device/friendlyarm_nanopi-r28s
   $(Device/rk3528)
   DEVICE_VENDOR := FriendlyARM

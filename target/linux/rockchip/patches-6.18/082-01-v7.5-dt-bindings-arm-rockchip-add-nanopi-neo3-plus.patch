@@ -1,0 +1,33 @@
+From 64ac32ca71400db753449770d81f53c7f41b112d Mon Sep 17 00:00:00 2001
+From: Jonas Karlman <jonas@kwiboo.se>
+Date: Thu, 19 Nov 2026 12:14:31 +0000
+Subject: [PATCH] dt-bindings: arm: rockchip: Add FriendlyElec NanoPi NEO3 Plus
+
+The NanoPi NEO3 Plus is a compact headless SBC based on the Rockchip
+RK3528A SoC. It shares its base devicetree with the NanoPi R28S and
+Zero2.
+
+Signed-off-by: Jonas Karlman <jonas@kwiboo.se>
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261119121433.550704-2-jonas@kwiboo.se
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
+
+[OpenWrt: group the boards on the 6.18 binding base]
+---
+--- a/Documentation/devicetree/bindings/arm/rockchip.yaml
++++ b/Documentation/devicetree/bindings/arm/rockchip.yaml
+@@ -330,9 +330,12 @@ properties:
+               - friendlyarm,nanopi-r6s
+           - const: rockchip,rk3588s
+ 
+-      - description: FriendlyElec NanoPi Zero2
++      - description: FriendlyElec NanoPi RK3528 series boards
+         items:
+-          - const: friendlyarm,nanopi-zero2
++          - enum:
++              - friendlyarm,nanopi-neo3-plus
++              - friendlyarm,nanopi-r28s
++              - friendlyarm,nanopi-zero2
+           - const: rockchip,rk3528
+ 
+       - description: FriendlyElec NanoPC T6 series boards

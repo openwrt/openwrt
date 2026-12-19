@@ -1,0 +1,140 @@
+From 6782665f70d67c0541ca6a1619b1dd7ddaf70b53 Mon Sep 17 00:00:00 2001
+From: Jonas Karlman <jonas@kwiboo.se>
+Date: Thu, 19 Nov 2026 12:14:32 +0000
+Subject: [PATCH] arm64: dts: rockchip: Add FriendlyElec NanoPi NEO3 Plus board
+
+The FriendlyElec NanoPi NEO3 Plus is a compact headless SBC based on the
+Rockchip RK3528A SoC. It shares most of its design with the NanoPi R28S
+and NanoPi Zero2 boards.
+
+Specification:
+- Rockchip RK3528A
+- 1GB/2GB LPDDR4/LPDDR4X RAM
+- eMMC module socket
+- MicroSD slot
+- Gigabit Ethernet with Realtek RTL8211F PHY
+- 1x USB 3.0 Type-A host port
+- 1x USB 2.0 Type-C device port
+- 26-pin FPC GPIO connector
+- 2x LEDs (SYS, LED1)
+- HYM8563TS RTC with battery connector
+- Fan and speaker connectors
+- Debug UART and buttons
+- 5V/2A power via USB-C (non-PD) or 2.54mm header
+
+Link: https://wiki.friendlyelec.com/wiki/index.php/NanoPi_NEO3_Plus
+Signed-off-by: Jonas Karlman <jonas@kwiboo.se>
+Link: https://patch.msgid.link/20261119121433.550704-3-jonas@kwiboo.se
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
+
+[OpenWrt: adjust Makefile context for the 6.18 Rockchip patch stack]
+---
+--- a/arch/arm64/boot/dts/rockchip/Makefile
++++ b/arch/arm64/boot/dts/rockchip/Makefile
+@@ -90,6 +90,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399-sa
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399-sapphire-excavator.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3399pro-rock-pi-n10.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-armsom-sige1.dtb
++dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-nanopi-neo3-plus.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-nanopi-r28s.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-nanopi-zero2.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3528-radxa-e20c.dtb
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/rk3528-nanopi-neo3-plus.dts
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++
++/dts-v1/;
++
++#include "rk3528-nanopi.dtsi"
++
++/ {
++	model = "FriendlyElec NanoPi NEO3 Plus";
++	compatible = "friendlyarm,nanopi-neo3-plus", "rockchip,rk3528";
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-names = "default";
++		pinctrl-0 = <&gpio4_b2_usr_btn>;
++
++		button-user {
++			debounce-interval = <50>;
++			gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_LOW>;
++			label = "USER";
++			linux,code = <BTN_1>;
++			wakeup-source;
++		};
++	};
++
++	vcc0v6_ddr: regulator-0v6-vcc-ddr {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc0v6_ddr";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <600000>;
++		regulator-max-microvolt = <600000>;
++		vin-supply = <&vcc5v0_sys>;
++	};
++
++	usb_host_5v: regulator-5v0-usb-host {
++		compatible = "regulator-fixed";
++		enable-active-high;
++		gpios = <&gpio4 RK_PB5 GPIO_ACTIVE_HIGH>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&usb_host_pwren>;
++		regulator-name = "usb_host_5v";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		vin-supply = <&vcc5v0_sys>;
++	};
++};
++
++&combphy {
++	status = "okay";
++};
++
++&led1 {
++	default-state = "on";
++	function = LED_FUNCTION_STATUS;
++	linux,default-trigger = "default-on";
++};
++
++&pinctrl {
++	gpio-keys {
++		gpio4_b2_usr_btn: gpio4-b2-usr-btn {
++			rockchip,pins = <4 RK_PB2 RK_FUNC_GPIO &pcfg_pull_up>;
++		};
++	};
++
++	usb {
++		usb_host_pwren: usb-host-pwren {
++			rockchip,pins = <4 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
++		};
++	};
++};
++
++&usb_host0_ehci {
++	status = "okay";
++};
++
++&usb_host0_ohci {
++	status = "okay";
++};
++
++&usb_host0_xhci {
++	extcon = <&usb2phy>;
++	status = "okay";
++};
++
++&usb2phy {
++	status = "okay";
++};
++
++&usb2phy_host {
++	phy-supply = <&usb_host_5v>;
++	status = "okay";
++};
++
++&usb2phy_otg {
++	status = "okay";
++};
