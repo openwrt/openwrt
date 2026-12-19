@@ -1550,9 +1550,50 @@ static void ppe_flow_shaper_track(struct qca_ppe_priv *priv,
 	ppe_flow_ndev_refresh(priv);
 }
 
+/* The device outside the switch whose size bounds the one a flow leaves at, or
+ * 0: the one it is handed to, or for an upload the uplink that device hands it
+ * on to. A flow whose headers the PPE pushes leaves at its port's size alone.
+ */
+static int ppe_flow_size_ifindex(struct qca_ppe_priv *priv,
+				 const struct ppe_flow_entry *entry)
+{
+	int up = READ_ONCE(priv->uplink_dev);
+
+	if (!entry->xdev || (entry->xdev & PPE_XDEV_PUSH))
+		return 0;
+	if ((entry->xdev & PPE_XDEV_UL) && up)
+		return up;
+
+	return entry->xdev & PPE_XDEV_IFINDEX;
+}
+
+/* The flows whose egress size was taken from @dev's mtu, by
+ * ppe_flow_egress_path(): those leaving by @port, the switch port @dev is (or
+ * -1), whether straight out of it or through a shaper that sends them on to
+ * it (xport), and those handed to @dev or sent on to it as the uplink.
+ */
+static void ppe_flow_drop_mtu(struct qca_ppe_priv *priv,
+			      struct net_device *dev, int port)
+{
+	struct ppe_flow_entry *entry, *tmp;
+	int ifindex = 0;
+
+	lockdep_assert_held(&priv->flow_lock);
+
+	if (net_eq(dev_net(dev), &init_net))
+		ifindex = dev->ifindex;
+
+	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+		if ((port >= 0 &&
+		     (entry->oport == port || entry->xport == port + 1)) ||
+		    (ifindex && ppe_flow_size_ifindex(priv, entry) == ifindex))
+			ppe_flow_drop(priv, entry);
+}
+
 /* Each half of the size check follows the device that owns it: the routing
  * domain's MRU follows the device that routes for the port, and the egress size
- * a flow was built with follows the port itself.
+ * a flow was built with follows the port itself and the device outside the
+ * switch it is handed to (ppe_flow_drop_mtu()).
  *
  * Neither can be taken from DSA's port_change_mtu. That runs before the bridge
  * recomputes its own MTU, so a bridged port reads the previous one there, and
@@ -1571,9 +1612,8 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 	struct qca_ppe_priv *priv = container_of(nb, struct qca_ppe_priv,
 						 netdev_nb);
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
-	struct ppe_flow_entry *entry, *tmp;
 	struct dsa_port *dp;
-	int i;
+	int i, port;
 
 	if (event == NETDEV_REGISTER || event == NETDEV_UNREGISTER ||
 	    event == NETDEV_CHANGENAME || event == NETDEV_UP) {
@@ -1611,18 +1651,14 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 		dp = dsa_port_from_netdev(vlan_dev_real_dev(dev));
 	else
 		dp = dsa_port_from_netdev(dev);
-	if (!IS_ERR(dp) && dp->ds == &priv->ds) {
-		if (event == NETDEV_CHANGEADDR) {
-			ppe_flow_drop_port(priv, dp->index);
-		} else {
-			list_for_each_entry_safe(entry, tmp, &priv->flow_list,
-						 list)
-				if (entry->oport == dp->index)
-					ppe_flow_drop(priv, entry);
-
-			if (!priv->port_br_dev[dp->index])
-				ppe_flow_l3_mtu_set(priv, dp->index, dev->mtu);
-		}
+	port = !IS_ERR(dp) && dp->ds == &priv->ds ? dp->index : -1;
+	if (event == NETDEV_CHANGEADDR) {
+		if (port >= 0)
+			ppe_flow_drop_port(priv, port);
+	} else {
+		ppe_flow_drop_mtu(priv, dev, port);
+		if (port >= 0 && !priv->port_br_dev[port])
+			ppe_flow_l3_mtu_set(priv, port, dev->mtu);
 	}
 
 	for (i = 0; i < QCA_PPE_MAX_PORTS; i++) {
@@ -3154,7 +3190,7 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 {
 	u32 words[PPE_NEXTHOP_WORDS] = {};
 	struct dsa_port *odp;
-	int eg_l3_if, ret;
+	int eg_l3_if, ifindex, ret;
 	u32 eg_mtu;
 	u64 mac;
 
@@ -3182,15 +3218,9 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 	 * that of the conduit standing for the port. A larger frame then takes
 	 * the host's path, which fragments it or answers with ICMP.
 	 */
-	if (entry->xdev && !(entry->xdev & PPE_XDEV_PUSH)) {
-		int ifindex = entry->xdev & PPE_XDEV_IFINDEX;
+	ifindex = ppe_flow_size_ifindex(priv, entry);
+	if (ifindex) {
 		struct net_device *ul;
-
-		/* An upload shaper on an ifb hands the frame on to the uplink,
-		 * whose size is the one that counts.
-		 */
-		if ((entry->xdev & PPE_XDEV_UL) && READ_ONCE(priv->uplink_dev))
-			ifindex = READ_ONCE(priv->uplink_dev);
 
 		rcu_read_lock();
 		ul = dev_get_by_index_rcu(&init_net, ifindex);
