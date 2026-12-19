@@ -6,6 +6,7 @@
 #include <linux/math64.h>
 #include <linux/seq_file.h>
 #include <linux/string.h>
+#include <linux/version.h>
 #include <net/dcbnl.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
@@ -3831,8 +3832,26 @@ static int ppe_cpu_port_dl_set(struct qca_ppe_priv *priv, u64 rate_bps)
 	return 0;
 }
 
+/*
+ * devlink param get() takes an extack since 6.19, validate() takes the value
+ * by pointer since 7.2.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+#define PPE_DL_GET_ARGS struct devlink_param_gset_ctx *ctx, \
+			struct netlink_ext_ack *extack
+#else
+#define PPE_DL_GET_ARGS struct devlink_param_gset_ctx *ctx
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+#define PPE_DL_VALIDATE_ARG union devlink_param_value *val
+#define PPE_DL_VSTR (val->vstr)
+#else
+#define PPE_DL_VALIDATE_ARG union devlink_param_value val
+#define PPE_DL_VSTR (val.vstr)
+#endif
+
 static int ppe_cpu_port_rate_get(struct devlink *dl, u32 id,
-				 struct devlink_param_gset_ctx *ctx)
+				 PPE_DL_GET_ARGS)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(dsa_devlink_to_ds(dl));
 
@@ -3858,7 +3877,7 @@ enum {
 };
 
 static int ppe_uplink_param_get(struct devlink *dl, u32 id,
-				struct devlink_param_gset_ctx *ctx)
+				PPE_DL_GET_ARGS)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(dsa_devlink_to_ds(dl));
 
@@ -3876,7 +3895,7 @@ static int ppe_uplink_param_set(struct devlink *dl, u32 id,
 }
 
 static int ppe_ct_dscp_get(struct devlink *dl, u32 id,
-			   struct devlink_param_gset_ctx *ctx)
+			   PPE_DL_GET_ARGS)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(dsa_devlink_to_ds(dl));
 
@@ -3895,7 +3914,7 @@ static int ppe_ct_dscp_set(struct devlink *dl, u32 id,
 }
 
 static int ppe_shaper_get(struct devlink *dl, u32 id,
-			  struct devlink_param_gset_ctx *ctx)
+			  PPE_DL_GET_ARGS)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(dsa_devlink_to_ds(dl));
 
@@ -3915,10 +3934,10 @@ static int ppe_shaper_set(struct devlink *dl, u32 id,
 }
 
 static int ppe_shaper_validate(struct devlink *dl, u32 id,
-			       union devlink_param_value val,
+			       PPE_DL_VALIDATE_ARG,
 			       struct netlink_ext_ack *extack)
 {
-	if (strnlen(val.vstr, sizeof(val.vstr)) >= IFNAMSIZ) {
+	if (strnlen(PPE_DL_VSTR, sizeof(PPE_DL_VSTR)) >= IFNAMSIZ) {
 		NL_SET_ERR_MSG_MOD(extack, "not a device name");
 		return -EINVAL;
 	}
