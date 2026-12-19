@@ -525,6 +525,25 @@ define Device/asus_rt-ax54
 endef
 TARGET_DEVICES += asus_rt-ax54
 
+define Device/asus_zenwifi-xd4-plus
+  $(Device/nand)
+  DEVICE_VENDOR := ASUS
+  DEVICE_MODEL := ZenWiFi XD4 Plus
+  IMAGE_SIZE := 51200k
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-kernel | pad-to $$(KERNEL_SIZE) | append-ubi | \
+	check-size
+  DEVICE_PACKAGES := kmod-mt7915-firmware
+ifeq ($(IB),)
+ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
+  ARTIFACTS := initramfs-factory.trx
+  ARTIFACT/initramfs-factory.trx := append-image-stage initramfs-kernel.bin | \
+	check-size 16m | asus-trx -v 2 -n XD4S -b 386 -e 19999
+endif
+endif
+endef
+TARGET_DEVICES += asus_zenwifi-xd4-plus
+
 define Device/asus_4g-ax56
   $(Device/nand)
   $(Device/uimage-lzma-loader)
