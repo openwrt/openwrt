@@ -9,12 +9,30 @@ case "$(board_name)" in
 	fsl,ls1028a-rdb-sdboot)
 		ucidef_set_interfaces_lan_wan "swp0 swp1 swp2 swp3" "eth0"
 		;;
-	watchguard,firebox-t40)
+	watchguard,firebox-t40|\
+	watchguard,firebox-t45)
 		ucidef_set_interfaces_lan_wan "eth0 eth1 eth3 eth4" "eth2"
 		;;
 	traverse,ten64)
 		ucidef_set_interface_lan "eth0 eth1 eth2 eth3"
 		ucidef_set_interface_wan "eth6"
+		;;
+esac
+
+case "$(board_name)" in
+	watchguard,firebox-t45)
+		# MACs are stored as text in wg-cfg0
+		wan_mac=$(mtd_get_mac_text wg-cfg0 0x1830)
+		lan1_mac=$(mtd_get_mac_text wg-cfg0 0x1844)
+		lan2_mac=$(mtd_get_mac_text wg-cfg0 0x1858)
+		lan3_mac=$(mtd_get_mac_text wg-cfg0 0x186c)
+		lan4_mac=$(mtd_get_mac_text wg-cfg0 0x1880)
+		[ -n "$wan_mac" ] && ucidef_set_network_device_mac eth2 "$wan_mac"
+		[ -n "$lan1_mac" ] && ucidef_set_network_device_mac eth0 "$lan1_mac"
+		[ -n "$lan2_mac" ] && ucidef_set_network_device_mac eth1 "$lan2_mac"
+		[ -n "$lan3_mac" ] && ucidef_set_network_device_mac eth3 "$lan3_mac"
+		[ -n "$lan4_mac" ] && ucidef_set_network_device_mac eth4 "$lan4_mac"
+		[ -n "$wan_mac" ] && ucidef_set_label_macaddr "$wan_mac"
 		;;
 esac
 
