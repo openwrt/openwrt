@@ -73,6 +73,11 @@
 
 #define RTL8214FC_MEDIA_COPPER		BIT(11)
 
+/* Chip-wide: FX_TX_DIS of a port follows the power-down of its fibre side, unless inverted */
+#define RTL8214FC_FIBRE_TX_PAGE		0x260
+#define RTL8214FC_FIBRE_TX_CTRL		0x14
+#define RTL8214FC_FIBRE_TX_DIS_INV	GENMASK(13, 10)
+
 #define RTL8214FC_FIBRE_RX_PAGE		0x0c
 #define RTL8214FC_FIBRE_RX_CTRL		0x16
 #define RTL8214FC_FIBRE_RX_RESET	BIT(15)
@@ -1400,6 +1405,10 @@ static int rtl8214fc_phy_probe(struct phy_device *phydev)
 		phy_write(phydev, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_INTERNAL);
 		for (int port = 0; port < 4; port++)
 			phy_modify_paged(phydev, 0x266, regs[port], 0, GENMASK(11, 10));
+
+		/* Inverted at power-on: a cage would stay dark exactly while its port uses fibre */
+		phy_modify_paged(phydev, RTL8214FC_FIBRE_TX_PAGE, RTL8214FC_FIBRE_TX_CTRL,
+				 RTL8214FC_FIBRE_TX_DIS_INV, 0);
 	}
 
 	/* Step 2 - port setup */
