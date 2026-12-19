@@ -6003,6 +6003,7 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 
 const struct otto_l3_config otto_l3_930x_cfg = {
 	.use_l3_tables = true,
+	.fib_replay = true,
 	.find_slot = otto_l3_930x_find_slot,
 	.get_egress_intf = otto_l3_930x_get_egress_intf,
 	.get_smac = otto_l3_930x_get_smac,
@@ -6361,8 +6362,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		otto_l3_remove(priv);
 		return dev_err_probe(dev, err, "Failed to register fib event notifier\n");
 	}
-	/* Only the L3 tables trap while the routes are away */
-	if (ctrl->cfg->use_l3_tables) {
+	if (ctrl->cfg->fib_replay) {
 		enable_delayed_work(&ctrl->resync_work);
 		smp_mb(); /* pairs with the one in otto_l3_resync_request() */
 		if (READ_ONCE(ctrl->resync_wanted))
