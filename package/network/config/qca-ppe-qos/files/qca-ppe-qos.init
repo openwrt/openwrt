@@ -92,16 +92,39 @@ switch_ports() {
 	done
 }
 
+# The device a VLAN device $1 sits on: from the device section that names
+# it, under any name, else from a name of the form <device>.<vid>, which
+# also covers a section that only sets options of such a VLAN. Read from the
+# configuration, as the VLAN device may not exist yet.
+vlan_lower() {
+	local s l=""
+
+	# compared in the shell, not in a sed program: $1 can come from the
+	# wan_port option (see the trust boundary above)
+	s=$(uci -q show network | while IFS= read -r s; do
+		[ "${s#network.*.name=}" = "'$1'" ] || continue
+		s=${s#network.}
+		echo "${s%%.name=*}"
+		break
+	done)
+	[ -n "$s" ] && l=$(uci -q get "network.$s.device" || uci -q get "network.$s.ifname")
+	echo "${l:-${1%.*}}"
+}
+
 # The switch port the uplink rides, so that a rule can be applied to the
 # direction it actually matches on each side. network.wan.device names the
-# device the interface sits on ('wan.7' for a VLAN, 'wan' bare); the switch
-# knows only the port, so take the part before any VLAN id.
+# device the interface sits on, the port or a VLAN of it; the switch knows
+# only the port.
 wan_port() {
-	local dev
+	local dev seen=""
 	config_get dev global wan_port
 	[ -z "$dev" ] && dev=$(uci -q get network.wan.device)
-	dev="${dev%%.*}"
-	[ -n "$dev" ] && [ -s "/sys/class/net/$dev/phys_switch_id" ] && echo "$dev"
+	while [ -n "$dev" ] && [ ! -s "/sys/class/net/$dev/phys_switch_id" ]; do
+		case " $seen " in *" $dev "*) return 0 ;; esac
+		seen="$seen $dev"
+		dev=$(vlan_lower "$dev")
+	done
+	[ -n "$dev" ] && echo "$dev"
 }
 
 # One flower filter per ECN codepoint. $1=port $2=protocol $3=ip_proto
