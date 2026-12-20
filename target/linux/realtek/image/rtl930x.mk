@@ -439,7 +439,7 @@ define Device/xikestor_sks7300-4x4t
   SOC := rtl9303
   DEVICE_VENDOR := XikeStor
   DEVICE_MODEL := SKS7300-4X4T
-  DEVICE_PACKAGES := kmod-hwmon-lm75
+  DEVICE_PACKAGES := kmod-hwmon-lm75 rtl826x-firmware
   KERNEL_SIZE:= 8192k
   IMAGE_SIZE := 28160k
   KERNEL := \
