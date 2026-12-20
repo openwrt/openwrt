@@ -208,6 +208,7 @@ struct otto_l3_ctrl {
 	struct notifier_block fib_nb;
 	struct notifier_block ne_nb;
 	struct notifier_block nd_nb;
+	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */
 	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
 	struct delayed_work resync_work;
 	unsigned int resync_delay;

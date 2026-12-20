@@ -42,9 +42,9 @@
  * entries of that family into traps until those rules are gone, and so do
  * forwarding sysctls under which the kernel would not forward a packet that
  * came in through the switch (net.ipv4.ip_forward and the per-device IPv4
- * forwarding, net.ipv6.conf.all.forwarding and force_forwarding). An event the
- * driver could not take, for want of memory, has the routes flushed and the
- * FIB replayed.
+ * forwarding, net.ipv6.conf.all.forwarding, force_forwarding and
+ * disable_ipv6). An event the driver could not take, for want of memory, has
+ * the routes flushed and the FIB replayed.
  *
  * Driver logic on RTL839x. The PIE rules L3 keeps for itself are the prefix
  * rows, and every route takes one, in the same order and with the same traps.
@@ -5420,11 +5420,12 @@ static void otto_l3_sysctl_set(struct otto_l3_ctrl *ctrl, int family, struct net
 
 /* The kernel forwards an IPv4 packet only if the device it came in on has an
  * in_device with forwarding on (net.ipv4.ip_forward sets it on all of them).
- * It drops any IPv6 packet from a device without an inet6_dev, and forwards
- * one only if net.ipv6.conf.all.forwarding is on, or force_forwarding on the
- * device it came in on. The switch's rules cannot tell those devices apart,
- * so it forwards a family only while the kernel would forward from every
- * device the switch may route from. Called with rtnl and resource_lock held.
+ * It drops any IPv6 packet from a device without an inet6_dev or with IPv6
+ * disabled, and forwards one only if net.ipv6.conf.all.forwarding is on, or
+ * force_forwarding on the device it came in on. The switch's rules cannot
+ * tell those devices apart, so it forwards a family only while the kernel
+ * would forward from every device the switch may route from. Called with
+ * rtnl and resource_lock held.
  */
 static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 {
@@ -5457,6 +5458,9 @@ static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 			if (!idev) {
 				v6_dev = dev;
 				v6_why = "has no inet6_dev";
+			} else if (READ_ONCE(idev->cnf.disable_ipv6)) {
+				v6_dev = dev;
+				v6_why = "has IPv6 disabled";
 			} else if (!v6_all && !READ_ONCE(idev->cnf.force_forwarding)) {
 				v6_dev = dev;
 				v6_why = "has no force_forwarding and all.forwarding is 0";
@@ -5560,6 +5564,28 @@ static void otto_l3_netconf_close(struct otto_l3_ctrl *ctrl)
 	sock_release(ctrl->netconf_sock);
 	ctrl->netconf_sock = NULL;
 }
+
+#if IS_REACHABLE(CONFIG_IPV6)
+/* A change of disable_ipv6 reaches neither netconf nor the netdevice
+ * notifier: dev_disable_change() calls addrconf_notify() directly. Turning
+ * IPv6 off removes the device's addresses, turning it on adds its link-local
+ * one, so look again when an address comes or goes. Atomic context.
+ */
+static int otto_l3_inet6addr_notifier(struct notifier_block *nb, unsigned long event,
+				      void *ptr)
+{
+	struct otto_l3_ctrl *ctrl = container_of(nb, struct otto_l3_ctrl, inet6addr_nb);
+	struct inet6_ifaddr *ifa = ptr;
+
+	if (!net_eq(dev_net(ifa->idev->dev), &init_net))
+		return NOTIFY_DONE;
+
+	if (event == NETDEV_UP || event == NETDEV_DOWN)
+		queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+
+	return NOTIFY_DONE;
+}
+#endif
 
 /* A main route inside a local prefix that came or went decides again whether
  * it forwards, the way the policy rules bring a route back: through its
@@ -6641,6 +6667,12 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 		unregister_netdevice_notifier(&ctrl->nd_nb);
 		ctrl->nd_nb.notifier_call = NULL;
 	}
+#if IS_REACHABLE(CONFIG_IPV6)
+	if (ctrl->inet6addr_nb.notifier_call) {
+		unregister_inet6addr_notifier(&ctrl->inet6addr_nb);
+		ctrl->inet6addr_nb.notifier_call = NULL;
+	}
+#endif
 	if (ctrl->sw_nb.notifier_call) {
 		unregister_switchdev_blocking_notifier(&ctrl->sw_nb);
 		ctrl->sw_nb.notifier_call = NULL;
@@ -7029,6 +7061,16 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		otto_l3_remove(priv);
 		return dev_err_probe(dev, err, "Failed to register netdevice notifier\n");
 	}
+
+#if IS_REACHABLE(CONFIG_IPV6)
+	ctrl->inet6addr_nb.notifier_call = otto_l3_inet6addr_notifier;
+	err = register_inet6addr_notifier(&ctrl->inet6addr_nb);
+	if (err) {
+		ctrl->inet6addr_nb.notifier_call = NULL;
+		otto_l3_remove(priv);
+		return dev_err_probe(dev, err, "Failed to register inet6addr notifier\n");
+	}
+#endif
 
 	if (priv->pie && priv->pie->gate_rules) {
 		ctrl->sw_nb.notifier_call = otto_l3_switchdev_blocking_notifier;
