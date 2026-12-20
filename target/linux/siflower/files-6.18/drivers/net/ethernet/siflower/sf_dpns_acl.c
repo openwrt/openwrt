@@ -356,7 +356,7 @@ static int dpns_acl_parse_match(struct flow_cls_offload *f,
 	struct flow_rule *fr = flow_cls_offload_flow_rule(f);
 	struct flow_dissector *d = fr->match.dissector;
 	bool v6_prefix = false;
-	u16 n_proto = 0;
+	u16 n_proto = 0, addr_type = 0;
 
 	if (d->used_keys & ~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
 			     BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
@@ -377,6 +377,11 @@ static int dpns_acl_parse_match(struct flow_cls_offload *f,
 			NL_SET_ERR_MSG_MOD(extack, "Fragment flags not supported");
 			return -EOPNOTSUPP;
 		}
+		/*
+		 * flower keeps both kinds of addresses in one place, so an
+		 * IPv6 source address also sets the IPv4 key
+		 */
+		addr_type = m.key->addr_type;
 	}
 
 	if (flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_BASIC)) {
@@ -428,7 +433,8 @@ static int dpns_acl_parse_match(struct flow_cls_offload *f,
 			       m.key->vlan_id, m.mask->vlan_id);
 	}
 
-	if (flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
+	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS &&
+	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
 		struct flow_match_ipv4_addrs m;
 
 		if (n_proto != ETH_P_IP) {
@@ -442,7 +448,8 @@ static int dpns_acl_parse_match(struct flow_cls_offload *f,
 			       ntohl(m.mask->dst));
 	}
 
-	if (flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_IPV6_ADDRS)) {
+	if (addr_type == FLOW_DISSECTOR_KEY_IPV6_ADDRS &&
+	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_IPV6_ADDRS)) {
 		struct flow_match_ipv6_addrs m;
 
 		if (n_proto != ETH_P_IPV6) {
