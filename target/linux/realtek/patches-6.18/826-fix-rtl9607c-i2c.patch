@@ -1,0 +1,105 @@
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -69,6 +69,8 @@ struct rtl9300_i2c_drv_data {
+ 	int (*config_chan)(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan);
+ 	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
+ 	int (*misc_init)(struct rtl9300_i2c *i2c);
++	const struct i2c_adapter_quirks *quirks;
++	const struct i2c_algorithm *algo;
+ 	u32 rd_reg;
+ 	u32 wd_reg;
+ 	u8 max_nchan;
+@@ -248,9 +250,6 @@ static int rtl9300_i2c_read(struct rtl93
+ 	u32 vals[4] = {};
+ 	int i, ret;
+ 
+-	if (len > 16)
+-		return -EIO;
+-
+ 	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
+ 	if (ret)
+ 		return ret;
+@@ -268,9 +267,6 @@ static int rtl9300_i2c_write(struct rtl9
+ 	u32 vals[4] = {};
+ 	int i;
+ 
+-	if (len > 16)
+-		return -EIO;
+-
+ 	for (i = 0; i < len; i++) {
+ 		unsigned int shift = (i % 4) * 8;
+ 		unsigned int reg = i / 4;
+@@ -446,17 +442,34 @@ static u32 rtl9300_i2c_func(struct i2c_a
+ 	       I2C_FUNC_SMBUS_I2C_BLOCK;
+ }
+ 
++static u32 rtl9607_i2c_func(struct i2c_adapter *a)
++{
++	return I2C_FUNC_SMBUS_BYTE | I2C_FUNC_SMBUS_BYTE_DATA |
++	       I2C_FUNC_SMBUS_WORD_DATA;
++}
++
+ static const struct i2c_algorithm rtl9300_i2c_algo = {
+ 	.smbus_xfer	= rtl9300_i2c_smbus_xfer,
+ 	.functionality	= rtl9300_i2c_func,
+ };
+ 
+-static struct i2c_adapter_quirks rtl9300_i2c_quirks = {
++static const struct i2c_algorithm rtl9607_i2c_algo = {
++	.smbus_xfer	= rtl9300_i2c_smbus_xfer,
++	.functionality	= rtl9607_i2c_func,
++};
++
++static const struct i2c_adapter_quirks rtl9300_i2c_quirks = {
+ 	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
+ 	.max_read_len	= 16,
+ 	.max_write_len	= 16,
+ };
+ 
++static const struct i2c_adapter_quirks rtl9607_i2c_quirks = {
++	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
++	.max_read_len	= RTL9607_I2C_MAX_DATA_LEN,
++	.max_write_len	= RTL9607_I2C_MAX_DATA_LEN,
++};
++
+ static int rtl9300_i2c_init(struct rtl9300_i2c *i2c)
+ {
+ 	/* only use standard read format */
+@@ -548,8 +561,8 @@ static int rtl9300_i2c_probe(struct plat
+ 
+ 		adap = &i2c->chans[i].adap;
+ 		adap->owner = THIS_MODULE;
+-		adap->algo = &rtl9300_i2c_algo;
+-		adap->quirks = &rtl9300_i2c_quirks;
++		adap->algo = drv_data->algo;
++		adap->quirks = drv_data->quirks;
+ 		adap->retries = 3;
+ 		adap->dev.parent = dev;
+ 		i2c_set_adapdata(adap, chan);
+@@ -599,6 +612,8 @@ static const struct rtl9300_i2c_drv_data
+ 	.max_nchan = RTL9300_I2C_MUX_NCHAN,
+ 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
+ 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
++	.algo = &rtl9300_i2c_algo,
++	.quirks = &rtl9300_i2c_quirks,
+ };
+ 
+ static const struct rtl9300_i2c_drv_data rtl9310_i2c_drv_data = {
+@@ -626,6 +641,8 @@ static const struct rtl9300_i2c_drv_data
+ 	.max_nchan = RTL9310_I2C_MUX_NCHAN,
+ 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
+ 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
++	.algo = &rtl9300_i2c_algo,
++	.quirks = &rtl9300_i2c_quirks,
+ };
+ 
+ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
+@@ -651,6 +668,8 @@ static const struct rtl9300_i2c_drv_data
+ 	.max_nchan = RTL9607_I2C_MUX_NCHAN,
+ 	.max_data_len = RTL9607_I2C_MAX_DATA_LEN,
+ 	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
++	.algo = &rtl9607_i2c_algo,
++	.quirks = &rtl9607_i2c_quirks,
+ };
+ 
+ static const struct of_device_id i2c_rtl9300_dt_ids[] = {
