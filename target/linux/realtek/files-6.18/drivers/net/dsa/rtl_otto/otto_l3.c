@@ -3979,6 +3979,30 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
 
+	/* Which devices count for the forwarding sysctls depends on bridge and
+	 * LAG membership, which changes without a netconf message. The worker
+	 * looks once the change is complete and the port flags are final.
+	 * IPv4 settings written through RTNETLINK (IFLA_INET_CONF) send no
+	 * netconf message either, only NETDEV_CHANGE, and only while the device
+	 * is up: NETDEV_UP covers what changed while it was down. A device, or
+	 * its in_device or inet6_dev, coming or going is reported through
+	 * netconf as well; those events are only a safety net.
+	 */
+	switch (event) {
+	case NETDEV_CHANGEUPPER:
+	case NETDEV_CHANGE:
+	case NETDEV_UP:
+	case NETDEV_REGISTER:
+	case NETDEV_UNREGISTER:
+	case NETDEV_CHANGEMTU:
+		queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+		break;
+	}
+
+	/* The rest only for the chips that use it */
+	if (!ctrl->cfg->set_router_mac && !ctrl->cfg->smac_per_route)
+		return NOTIFY_DONE;
+
 	/* A VLAN upper or a bridge coming up or going down, or a port joining
 	 * a LAG, changes what the tag gate lets through
 	 */
@@ -6997,14 +7021,13 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		return dev_err_probe(dev, err, "Failed to register netevent notifier\n");
 	}
 
-	if (ctrl->cfg->set_router_mac || ctrl->cfg->smac_per_route) {
-		ctrl->nd_nb.notifier_call = otto_l3_netdev_notifier;
-		err = register_netdevice_notifier(&ctrl->nd_nb);
-		if (err) {
-			ctrl->nd_nb.notifier_call = NULL;
-			otto_l3_remove(priv);
-			return dev_err_probe(dev, err, "Failed to register netdevice notifier\n");
-		}
+	/* On every chip: it also tells the forwarding check of topology changes */
+	ctrl->nd_nb.notifier_call = otto_l3_netdev_notifier;
+	err = register_netdevice_notifier(&ctrl->nd_nb);
+	if (err) {
+		ctrl->nd_nb.notifier_call = NULL;
+		otto_l3_remove(priv);
+		return dev_err_probe(dev, err, "Failed to register netdevice notifier\n");
 	}
 
 	if (priv->pie && priv->pie->gate_rules) {
