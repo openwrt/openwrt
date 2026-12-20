@@ -5254,26 +5254,44 @@ static bool otto_l3_rules_allow(int family)
 	return main_seen;
 }
 
-static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
+static void otto_l3_fwd_report(struct otto_l3_ctrl *ctrl, int family)
+{
+	bool off = family == AF_INET6 ? ctrl->v6_fwd_off : ctrl->v4_fwd_off;
+	const char *fam = family == AF_INET6 ? "IPv6" : "IPv4";
+
+	if (off)
+		dev_info(ctrl->dev, "Realtek Otto %s routing offload deactivated (policy rules)\n",
+			 fam);
+	else
+		dev_info(ctrl->dev, "Realtek Otto %s routing offload activated\n", fam);
+}
+
+/* Forwarding of @family stays in software while one of the reasons for it
+ * holds. When that changes, the forwarding rows of the family turn into
+ * traps, or back. Called with rtnl and resource_lock held.
+ */
+static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 {
 	u8 type = family == AF_INET6 ? ROUTE_TYPE_IP6UC : ROUTE_TYPE_IP4UC;
 	bool *off = family == AF_INET6 ? &ctrl->v6_fwd_off : &ctrl->v4_fwd_off;
 	struct neigh_table *tbl = &arp_tbl;
 	struct otto_l3_route *r;
 	struct net_device *dev;
+	bool want;
 
-	if (otto_l3_rules_allow(family) != *off)
+	want = family == AF_INET6 ? ctrl->v6_rules_off : ctrl->v4_rules_off;
+	if (want == *off)
 		return;
 
-	*off = !*off;
-	dev_info(ctrl->dev, "%s forwarding offload %s by the policy rules\n",
-		 family == AF_INET6 ? "IPv6" : "IPv4", *off ? "suspended" : "resumed");
+	*off = want;
 
 	if (family == AF_INET6) {
 		if (!IS_REACHABLE(CONFIG_IPV6))
 			return;
 		tbl = &nd_tbl;
 	}
+	if (ctrl->fwd_reported)
+		otto_l3_fwd_report(ctrl, family);
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		if (r->attr.type != type || !r->tb_id)
@@ -5300,6 +5318,34 @@ static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
 		if (dev)
 			otto_l3_port_gw_resolve(ctrl, r, dev, tbl, &r->gw_ip);
 	}
+}
+
+static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
+{
+	bool *rules_off = family == AF_INET6 ? &ctrl->v6_rules_off : &ctrl->v4_rules_off;
+
+	if (otto_l3_rules_allow(family) != *rules_off)
+		return;
+
+	*rules_off = !*rules_off;
+	dev_dbg(ctrl->dev, "%s policy rules %s routing offload\n",
+		family == AF_INET6 ? "IPv6" : "IPv4", *rules_off ? "block" : "allow");
+	otto_l3_fwd_apply(ctrl, family);
+}
+
+/* Runs after the FIB notifier's replay on the ordered workqueue, so the
+ * policy rules it brings are in by then
+ */
+static void otto_l3_fwd_report_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, fwd_report_work);
+
+	mutex_lock(&ctrl->resource_lock);
+	otto_l3_fwd_report(ctrl, AF_INET);
+	if (IS_REACHABLE(CONFIG_IPV6))
+		otto_l3_fwd_report(ctrl, AF_INET6);
+	ctrl->fwd_reported = true;
+	mutex_unlock(&ctrl->resource_lock);
 }
 
 /* A main route inside a local prefix that came or went decides again whether
@@ -6367,6 +6413,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	/* A replay would register the FIB notifier again */
 	disable_delayed_work_sync(&ctrl->resync_work);
 	disable_delayed_work_sync(&ctrl->guard_work);
+	disable_work_sync(&ctrl->fwd_report_work);
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
@@ -6682,6 +6729,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_delayed_work(&ctrl->l2_wait_work);
 	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
 	disable_delayed_work(&ctrl->isolation_work);
+	INIT_WORK(&ctrl->fwd_report_work, otto_l3_fwd_report_work_do);
 	/* otto_l3_fast_aged() and the other work callers find the controller from here on */
 	smp_store_release(&priv->l3_ctrl, ctrl);
 
@@ -6788,6 +6836,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		}
 		err = otto_l3_replay_end(ctrl);
 	}
+	queue_work(priv->wq, &ctrl->fwd_report_work);
 	if (err)
 		otto_l3_resync_request(ctrl, 0);
 

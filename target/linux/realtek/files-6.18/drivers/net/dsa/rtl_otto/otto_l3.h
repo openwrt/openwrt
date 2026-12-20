@@ -249,8 +249,12 @@ struct otto_l3_ctrl {
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
 	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
 	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
-	bool v4_fwd_off;	/* policy rules keep IPv4 forwarding in software */
-	bool v6_fwd_off;	/* policy rules keep IPv6 forwarding in software */
+	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
+	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
+	bool v4_rules_off;	/* because of the policy rules */
+	bool v6_rules_off;
+	bool fwd_reported;	/* otto_l3_fwd_apply() logs changes from here on */
+	struct work_struct fwd_report_work;	/* logs the state once at probe */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */
 	struct mutex resource_lock;
