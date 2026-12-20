@@ -13,6 +13,7 @@
 #include "otto_dsa.h"
 
 struct seq_file;
+struct socket;
 
 #define MAX_SMACS 64
 #define MAX_DMACS 2048
@@ -255,6 +256,10 @@ struct otto_l3_ctrl {
 	bool v6_rules_off;
 	bool fwd_reported;	/* otto_l3_fwd_apply() logs changes from here on */
 	struct work_struct fwd_report_work;	/* logs the state once at probe */
+	bool v4_sysctl_off;	/* because of the forwarding sysctls */
+	bool v6_sysctl_off;
+	struct socket *netconf_sock;	/* tells of netconf changes */
+	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */
 	struct mutex resource_lock;

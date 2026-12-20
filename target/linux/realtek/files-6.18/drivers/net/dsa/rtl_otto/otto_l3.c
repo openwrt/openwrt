@@ -39,7 +39,10 @@
  * and a catch-all row below each block hands lookup misses to the CPU, which
  * the hardware would otherwise drop. Policy rules under which the kernel's
  * lookup for a forwarded packet is not local, then main, turn the forwarding
- * entries of that family into traps until those rules are gone. An event the
+ * entries of that family into traps until those rules are gone, and so do
+ * forwarding sysctls under which the kernel would not forward a packet that
+ * came in through the switch (net.ipv4.ip_forward and the per-device IPv4
+ * forwarding, net.ipv6.conf.all.forwarding and force_forwarding). An event the
  * driver could not take, for want of memory, has the routes flushed and the
  * FIB replayed.
  *
@@ -87,16 +90,19 @@
 #include <linux/if_vlan.h>
 #include <linux/inet.h>
 #include <linux/inetdevice.h>
+#include <linux/net.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
+#include <net/addrconf.h>
 #include <net/arp.h>
 #include <net/fib_notifier.h>
 #include <net/ip6_fib.h>
 #include <net/ndisc.h>
 #include <net/netevent.h>
 #include <net/nexthop.h>
+#include <net/sock.h>
 #include <net/switchdev.h>
 #include <uapi/linux/rtnetlink.h>
 
@@ -5256,19 +5262,25 @@ static bool otto_l3_rules_allow(int family)
 
 static void otto_l3_fwd_report(struct otto_l3_ctrl *ctrl, int family)
 {
-	bool off = family == AF_INET6 ? ctrl->v6_fwd_off : ctrl->v4_fwd_off;
-	const char *fam = family == AF_INET6 ? "IPv6" : "IPv4";
+	bool v6 = family == AF_INET6;
+	bool rules = v6 ? ctrl->v6_rules_off : ctrl->v4_rules_off;
+	bool sysctl = v6 ? ctrl->v6_sysctl_off : ctrl->v4_sysctl_off;
+	const char *fam = v6 ? "IPv6" : "IPv4";
 
-	if (off)
-		dev_info(ctrl->dev, "Realtek Otto %s routing offload deactivated (policy rules)\n",
+	if (!(v6 ? ctrl->v6_fwd_off : ctrl->v4_fwd_off))
+		dev_info(ctrl->dev, "Realtek Otto %s routing offload activated\n", fam);
+	else if (rules && sysctl)
+		dev_info(ctrl->dev,
+			 "Realtek Otto %s routing offload deactivated (policy rules, forwarding sysctls)\n",
 			 fam);
 	else
-		dev_info(ctrl->dev, "Realtek Otto %s routing offload activated\n", fam);
+		dev_info(ctrl->dev, "Realtek Otto %s routing offload deactivated (%s)\n", fam,
+			 rules ? "policy rules" : "forwarding sysctls");
 }
 
-/* Forwarding of @family stays in software while one of the reasons for it
- * holds. When that changes, the forwarding rows of the family turn into
- * traps, or back. Called with rtnl and resource_lock held.
+/* Forwarding of @family stays in software while the policy rules or the
+ * forwarding sysctls say so. When that changes, the forwarding rows of the
+ * family turn into traps, or back. Called with rtnl and resource_lock held.
  */
 static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 {
@@ -5279,7 +5291,10 @@ static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 	struct net_device *dev;
 	bool want;
 
-	want = family == AF_INET6 ? ctrl->v6_rules_off : ctrl->v4_rules_off;
+	if (family == AF_INET6)
+		want = ctrl->v6_rules_off || ctrl->v6_sysctl_off;
+	else
+		want = ctrl->v4_rules_off || ctrl->v4_sysctl_off;
 	if (want == *off)
 		return;
 
@@ -5346,6 +5361,180 @@ static void otto_l3_fwd_report_work_do(struct work_struct *work)
 		otto_l3_fwd_report(ctrl, AF_INET6);
 	ctrl->fwd_reported = true;
 	mutex_unlock(&ctrl->resource_lock);
+}
+
+/* A device the switch may route packets from, as the kernel sees them come
+ * in: a switch port, or a device on top of one, whose packets no bridge or
+ * LAG takes over. Called with rtnl held.
+ */
+static bool otto_l3_fwd_ingress(struct otto_l3_ctrl *ctrl, struct net_device *dev)
+{
+	if (netif_is_bridge_port(dev) || netif_is_lag_port(dev))
+		return false;
+
+	return otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0 ||
+	       otto_l3_port_dev_lower_find(dev, ctrl) >= 0;
+}
+
+static void otto_l3_sysctl_set(struct otto_l3_ctrl *ctrl, int family, struct net_device *dev,
+			       const char *why)
+{
+	bool *sysctl_off = family == AF_INET6 ? &ctrl->v6_sysctl_off : &ctrl->v4_sysctl_off;
+	const char *fam = family == AF_INET6 ? "IPv6" : "IPv4";
+
+	if (!!dev == *sysctl_off)
+		return;
+
+	*sysctl_off = !!dev;
+	if (dev)
+		dev_dbg(ctrl->dev, "%s forwarding sysctls block routing offload: %s %s\n", fam,
+			dev->name, why);
+	else
+		dev_dbg(ctrl->dev, "%s forwarding sysctls allow routing offload\n", fam);
+	otto_l3_fwd_apply(ctrl, family);
+}
+
+/* The kernel forwards an IPv4 packet only if the device it came in on has an
+ * in_device with forwarding on (net.ipv4.ip_forward sets it on all of them).
+ * It drops any IPv6 packet from a device without an inet6_dev, and forwards
+ * one only if net.ipv6.conf.all.forwarding is on, or force_forwarding on the
+ * device it came in on. The switch's rules cannot tell those devices apart,
+ * so it forwards a family only while the kernel would forward from every
+ * device the switch may route from. Called with rtnl and resource_lock held.
+ */
+static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
+{
+	struct net_device *dev, *v4_dev = NULL, *v6_dev = NULL;
+	const char *v4_why = NULL, *v6_why = NULL;
+#if IS_REACHABLE(CONFIG_IPV6)
+	bool v6_all = READ_ONCE(init_net.ipv6.devconf_all->forwarding);
+#endif
+
+	for_each_netdev(&init_net, dev) {
+		struct in_device *in_dev;
+
+		if (v4_dev && (v6_dev || !IS_REACHABLE(CONFIG_IPV6)))
+			break;
+		if (!otto_l3_fwd_ingress(ctrl, dev))
+			continue;
+
+		in_dev = __in_dev_get_rtnl(dev);
+		if (!v4_dev && !in_dev) {
+			v4_dev = dev;
+			v4_why = "has no in_device";
+		} else if (!v4_dev && !IN_DEV_FORWARD(in_dev)) {
+			v4_dev = dev;
+			v4_why = "has forwarding 0";
+		}
+#if IS_REACHABLE(CONFIG_IPV6)
+		if (!v6_dev) {
+			struct inet6_dev *idev = __in6_dev_get(dev);
+
+			if (!idev) {
+				v6_dev = dev;
+				v6_why = "has no inet6_dev";
+			} else if (!v6_all && !READ_ONCE(idev->cnf.force_forwarding)) {
+				v6_dev = dev;
+				v6_why = "has no force_forwarding and all.forwarding is 0";
+			}
+		}
+#endif
+	}
+
+	otto_l3_sysctl_set(ctrl, AF_INET, v4_dev, v4_why);
+	otto_l3_sysctl_set(ctrl, AF_INET6, v6_dev, v6_why);
+}
+
+#define OTTO_L3_NETCONF_BUDGET	1024	/* receives per run of fwd_work */
+
+static void otto_l3_fwd_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, fwd_work);
+	struct kvec vec;
+	struct msghdr msg;
+	char buf[NLMSG_HDRLEN];
+	int err, i;
+
+	/* Only that something changed matters, not what. Empty the queue before
+	 * looking, so a change after the look queues the work again; the
+	 * receive also clears the congestion that an overflow left behind.
+	 */
+	for (i = 0; i < OTTO_L3_NETCONF_BUDGET; i++) {
+		memset(&msg, 0, sizeof(msg));
+		vec.iov_base = buf;
+		vec.iov_len = sizeof(buf);
+		err = kernel_recvmsg(ctrl->netconf_sock, &msg, &vec, 1, sizeof(buf),
+				     MSG_DONTWAIT | MSG_TRUNC);
+		if (err < 0 && err != -ENOBUFS)
+			break;
+	}
+	/* Messages left behind would keep a congested socket refusing new ones */
+	if (i == OTTO_L3_NETCONF_BUDGET)
+		queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	otto_l3_sysctl_check(ctrl);
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
+}
+
+static void otto_l3_netconf_data_ready(struct sock *sk)
+{
+	struct otto_l3_ctrl *ctrl = sk->sk_user_data;
+
+	queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+}
+
+/* No notifier tells the kernel's own code of a forwarding sysctl changing,
+ * only an RTM_NEWNETCONF to netlink listeners, sent under rtnl. Listen to
+ * those.
+ */
+static int otto_l3_netconf_open(struct otto_l3_ctrl *ctrl)
+{
+	struct sockaddr_nl snl = {
+		.nl_family = AF_NETLINK,
+		.nl_groups = BIT(RTNLGRP_IPV4_NETCONF - 1) | BIT(RTNLGRP_IPV6_NETCONF - 1),
+	};
+	struct socket *sock;
+	int err;
+
+	err = sock_create_kern(&init_net, AF_NETLINK, SOCK_RAW, NETLINK_ROUTE, &sock);
+	if (err)
+		return err;
+
+	/* Before the bind, which starts the messages. A message that cannot be
+	 * cloned for this socket comes only as sk_error_report: netlink_overrun()
+	 * sets ENOBUFS and marks the socket congested, which refuses every later
+	 * message until a receive empties the queue, so queue the work for that
+	 * too.
+	 */
+	write_lock_bh(&sock->sk->sk_callback_lock);
+	sock->sk->sk_user_data = ctrl;
+	sock->sk->sk_data_ready = otto_l3_netconf_data_ready;
+	sock->sk->sk_error_report = otto_l3_netconf_data_ready;
+	write_unlock_bh(&sock->sk->sk_callback_lock);
+
+	err = kernel_bind(sock, (struct sockaddr *)&snl, sizeof(snl));
+	if (err) {
+		sock_release(sock);
+		return err;
+	}
+
+	ctrl->netconf_sock = sock;
+	return 0;
+}
+
+/* The release takes the socket out of the groups once no broadcast is
+ * delivering to it, so nothing queues the work after it.
+ */
+static void otto_l3_netconf_close(struct otto_l3_ctrl *ctrl)
+{
+	if (!ctrl->netconf_sock)
+		return;
+
+	sock_release(ctrl->netconf_sock);
+	ctrl->netconf_sock = NULL;
 }
 
 /* A main route inside a local prefix that came or went decides again whether
@@ -6414,6 +6603,9 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	disable_delayed_work_sync(&ctrl->resync_work);
 	disable_delayed_work_sync(&ctrl->guard_work);
 	disable_work_sync(&ctrl->fwd_report_work);
+	/* No work once the socket is gone, and none queued after this */
+	disable_work_sync(&ctrl->fwd_work);
+	otto_l3_netconf_close(ctrl);
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
@@ -6730,6 +6922,8 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
 	disable_delayed_work(&ctrl->isolation_work);
 	INIT_WORK(&ctrl->fwd_report_work, otto_l3_fwd_report_work_do);
+	INIT_WORK(&ctrl->fwd_work, otto_l3_fwd_work_do);
+	disable_work(&ctrl->fwd_work);
 	/* otto_l3_fast_aged() and the other work callers find the controller from here on */
 	smp_store_release(&priv->l3_ctrl, ctrl);
 
@@ -6821,6 +7015,26 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 			otto_l3_remove(priv);
 			return dev_err_probe(dev, err, "Failed to register switchdev notifier\n");
 		}
+	}
+
+	/* Before the FIB notifier, so that no route forwards in hardware while
+	 * the kernel would not forward. Without the socket the driver cannot
+	 * follow the sysctls, and keeps all forwarding in software.
+	 */
+	err = otto_l3_netconf_open(ctrl);
+	if (err) {
+		dev_err(dev, "cannot follow the forwarding sysctls (%d), forwarding stays in software\n",
+			err);
+		ctrl->v4_sysctl_off = ctrl->v6_sysctl_off = true;
+		ctrl->v4_fwd_off = ctrl->v6_fwd_off = true;
+	} else {
+		/* A message since the bind could not queue the work yet */
+		enable_and_queue_work(priv->wq, &ctrl->fwd_work);
+		rtnl_lock();
+		mutex_lock(&ctrl->resource_lock);
+		otto_l3_sysctl_check(ctrl);
+		mutex_unlock(&ctrl->resource_lock);
+		rtnl_unlock();
 	}
 
 	/*
