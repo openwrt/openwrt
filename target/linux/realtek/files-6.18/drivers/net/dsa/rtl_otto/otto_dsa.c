@@ -163,6 +163,8 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 			return err;
 	}
 
+	otto_led_init(priv);
+
 	return 0;
 }
 

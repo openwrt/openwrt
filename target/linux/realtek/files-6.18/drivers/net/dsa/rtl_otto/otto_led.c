@@ -9,6 +9,15 @@
 #define OTTO_LED_SETS		4
 #define OTTO_LEDS_PER_SET	4
 
+#define RTL838X_LED_DISABLED			31
+#define RTL838X_LED_MODE_SEL			0x1004
+#define RTL838X_LED_GLB_CTRL			0xa000
+#define RTL838X_LED_MODE_CTRL			0xa004
+#define RTL838X_LED_P_EN_CTRL			0xa008
+#define RTL838X_LED_SW_P_EN_CTRL(i)		(0xa010 + 4 * (i))
+#define RTL838X_LED_PORT_MASK			GENMASK(27, 0)
+#define RTL838X_LED_COMBO_MASK			GENMASK(8, 7)
+
 #define RTL930X_LED_GLB_CTRL			0xcc00
 #define RTL930X_LED_PORT_COMBO_MASK_CTRL	0xcc44
 #define RTL930X_LED_PORT_COPR_MASK_CTRL		0xcc3c
@@ -53,7 +62,7 @@ struct device_node *otto_led_find_node(struct otto_dsa_priv *priv)
 	if (!priv->led)
 		return NULL;
 
-	return of_find_compatible_node(NULL, NULL, "realtek,rtl9300-leds");
+	return of_find_compatible_node(NULL, NULL, priv->led->compatible);
 }
 
 int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
@@ -62,7 +71,7 @@ int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *no
 	struct otto_led_port *led = &priv->ports[port].led;
 	char name[sizeof("led_set4294967295")];
 
-	if (!node)
+	if (!node || !priv->led->per_port_sets)
 		return 0;
 
 	if (of_property_read_u32(dn, "led-set", &led->set))
@@ -179,19 +188,116 @@ static u32 otto_led_debug_read(struct otto_dsa_priv *priv, u32 reg)
 	return val;
 }
 
-void otto_led_init(struct otto_dsa_priv *priv)
+static int otto_led_838x_read(const struct device_node *node, const char *name, u32 *val)
 {
-	struct device_node *node __free(device_node) = otto_led_find_node(priv);
+	if (of_property_count_u32_elems(node, name) != 1)
+		return -EINVAL;
+
+	return of_property_read_u32(node, name, val);
+}
+
+static void otto_led_838x_init(struct otto_dsa_priv *priv, const struct device_node *node)
+{
+	static const char * const sets[] = { "led_set0", "led_set1" };
+	u32 glb_mask = GENMASK(5, 0), glb, ctrl = 0;
+	u32 ports = 0, mode = 0;
+	bool set_mode;
+	int count, err;
+
+	if (!of_device_is_available(node))
+		return;
+
+	/* Disabled slots still occupy positions in the serial LED chain. */
+	count = of_property_count_u32_elems(node, sets[0]);
+	if (count < 1 || count > 3 || of_property_count_u32_elems(node, sets[1]) != count)
+		goto invalid;
+
+	glb = BIT(count) - 1;
+	glb |= glb << 3;
+
+	/* Ports 0-23 and 24-27 each have three five-bit selectors. */
+	for (int set = 0; set < ARRAY_SIZE(sets); set++) {
+		u32 modes[3];
+
+		if (of_property_read_u32_array(node, sets[set], modes, count))
+			goto invalid;
+
+		for (int i = 0; i < ARRAY_SIZE(modes); i++) {
+			u32 selector = i < count ? modes[i] : RTL838X_LED_DISABLED;
+
+			if (selector > RTL838X_LED_DISABLED)
+				goto invalid;
+			ctrl |= selector << (5 * (set * ARRAY_SIZE(modes) + i));
+		}
+	}
+
+	/* A serial LED chain may also need slots for unused ports. */
+	if (of_property_present(node, "realtek,led-port-mask")) {
+		if (otto_led_838x_read(node, "realtek,led-port-mask", &ports) ||
+		    (ports & ~RTL838X_LED_PORT_MASK))
+			goto invalid;
+	} else {
+		for (int i = 0; i < priv->r->cpu_port; i++)
+			if (priv->ports[i].phy || priv->ports[i].has_pcs)
+				ports |= BIT(i);
+	}
+
+	if (!ports)
+		goto invalid;
+
+	/* Keep bootloader wiring choices unless the board specifies them. */
+	set_mode = of_property_present(node, "realtek,led-mode");
+	if (set_mode) {
+		if (otto_led_838x_read(node, "realtek,led-mode", &mode) ||
+		    mode < 1 || mode > 3)
+			goto invalid;
+
+		/* The DT modes are one-based, but LED_MODE_SEL starts at zero. */
+		mode--;
+	}
+
+	if (of_property_present(node, "realtek,led-combo-mode")) {
+		u32 combo;
+
+		if (otto_led_838x_read(node, "realtek,led-combo-mode", &combo) || combo > 2)
+			goto invalid;
+		glb_mask |= RTL838X_LED_COMBO_MASK;
+		glb |= combo << 7;
+	}
+
+	err = regmap_update_bits(priv->map, RTL838X_LED_MODE_CTRL, GENMASK(29, 0), ctrl);
+	if (!err)
+		err = regmap_update_bits(priv->map, RTL838X_LED_GLB_CTRL, glb_mask, glb);
+
+	/*
+	 * Extra enabled ports shift the serial LED chain. Program the entire
+	 * port map and release software control over the same 28 ports.
+	 */
+	if (!err)
+		err = regmap_update_bits(priv->map, RTL838X_LED_P_EN_CTRL,
+					 RTL838X_LED_PORT_MASK, ports);
+
+	for (int i = 0; i < 3 && !err; i++)
+		err = regmap_update_bits(priv->map, RTL838X_LED_SW_P_EN_CTRL(i),
+					 RTL838X_LED_PORT_MASK, 0);
+
+	if (!err && set_mode)
+		err = regmap_update_bits(priv->map, RTL838X_LED_MODE_SEL, GENMASK(1, 0), mode);
+	if (err)
+		dev_warn(priv->dev, "failed to set port LEDs: %d\n", err);
+	return;
+
+invalid:
+	dev_warn(priv->dev, "invalid port LED configuration\n");
+}
+
+static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_node *node)
+{
 	const struct otto_led_cfg *cfg = priv->led;
 	u8 forced[OTTO_DSA_MAX_PORTS] = {};
 	u8 counts[OTTO_LED_SETS] = {};
 	u64 copper = 0, fiber = 0;
 	u32 mode = 1;
-
-	if (!node) {
-		dev_dbg(priv->dev, "No compatible LED node found\n");
-		return;
-	}
 
 	otto_led_clock_set(priv, node);
 	otto_led_sets_init(priv, node, counts);
@@ -245,7 +351,25 @@ void otto_led_init(struct otto_dsa_priv *priv)
 	}
 }
 
+void otto_led_init(struct otto_dsa_priv *priv)
+{
+	struct device_node *node __free(device_node) = otto_led_find_node(priv);
+
+	if (!node) {
+		dev_dbg(priv->dev, "No compatible LED node found\n");
+		return;
+	}
+
+	priv->led->init(priv, node);
+}
+
+const struct otto_led_cfg otto_led_838x_cfg = {
+	.compatible = "realtek,rtl8380-leds",
+	.init = otto_led_838x_init,
+};
+
 const struct otto_led_cfg otto_led_930x_cfg = {
+	.compatible = "realtek,rtl9300-leds",
 	.active_low = BIT(22),
 	.clk_shift = 16,
 	.copr_sel = RTL930X_LED_PORT_COPR_SET_SEL_CTRL,
@@ -254,13 +378,16 @@ const struct otto_led_cfg otto_led_930x_cfg = {
 	.glb_ctrl = RTL930X_LED_GLB_CTRL,
 	.port_num = RTL930X_LED_PORT_NUM_CTRL,
 	.set_ctrl = RTL930X_LED_SET0_0_CTRL,
+	.per_port_sets = true,
 	.validate_mode = false,
 	.wide_mask = false,
 
+	.init = otto_led_93xx_init,
 	.write_masks = otto_led_930x_write_masks,
 };
 
 const struct otto_led_cfg otto_led_931x_cfg = {
+	.compatible = "realtek,rtl9300-leds",
 	.active_low = BIT(21),
 	.clk_shift = 15,
 	.copr_sel = RTL931X_LED_PORT_COPR_SET_SEL_CTRL,
@@ -269,8 +396,10 @@ const struct otto_led_cfg otto_led_931x_cfg = {
 	.glb_ctrl = RTL931X_LED_GLB_CTRL,
 	.port_num = RTL931X_LED_PORT_NUM_CTRL,
 	.set_ctrl = RTL931X_LED_SET0_0_CTRL,
+	.per_port_sets = true,
 	.validate_mode = true,
 	.wide_mask = true,
 
+	.init = otto_led_93xx_init,
 	.write_masks = otto_led_931x_write_masks,
 };
