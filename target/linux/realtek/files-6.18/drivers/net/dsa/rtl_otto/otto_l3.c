@@ -4490,7 +4490,12 @@ out_free_rt:
 	return 0;
 }
 
-static int otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifier_info *info)
+/* A delete can free a prefix row or withdraw a prefix that never got
+ * one. Report either case so the worker can retry a full table, but
+ * leave ignored routes and rows still in use out of the retry path.
+ */
+static bool otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl,
+			       struct fib_entry_notifier_info *info)
 {
 	struct otto_l3_route *route;
 	struct in6_addr gw;
@@ -4505,15 +4510,16 @@ static int otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	    info->dscp) {
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
 					   NULL, info->dst_len);
-		if (route)
-			otto_l3_route_teardown(ctrl, route);
-		return 0;
+		if (!route)
+			return ctrl->prefix_full & FIB_GUARD_V4;
+		otto_l3_route_teardown(ctrl, route);
+		return true;
 	}
 
 	nh = fib_info_nh(info->fi, 0);
 
 	if (otto_l3_fib_check_v4(ctrl, info, FIB_EVENT_ENTRY_DEL))
-		return 0;
+		return false;
 
 	/* The entry that traps for a route left out carries no gateway,
 	 * whatever gateway the route itself names
@@ -4522,7 +4528,7 @@ static int otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 				   info->dst_len);
 	if (route && !route->gw_ip.s6_addr32[3]) {
 		otto_l3_route_teardown(ctrl, route);
-		return 0;
+		return true;
 	}
 
 	ipv6_addr_set_v4mapped(nh->fib_nh_gw4, &gw);
@@ -4530,14 +4536,14 @@ static int otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	if (!route || !ipv6_addr_equal(&route->gw_ip, &gw)) {
 		dev_err(ctrl->dev, "no route %pI4/%d via %pI4\n",
 			&info->dst, info->dst_len, &nh->fib_nh_gw4);
-		return -ENOENT;
+		return !route && (ctrl->prefix_full & FIB_GUARD_V4);
 	}
 	dev_dbg(ctrl->dev, "found a route with id %d, nh-id %d\n",
 		route->id, route->nh.id);
 
 	otto_l3_route_teardown(ctrl, route);
 
-	return 0;
+	return true;
 }
 
 /* Call after excluding nexthop objects. A directly connected host has
@@ -4755,18 +4761,19 @@ static int otto_l3_fib_add_v6_local(struct otto_l3_ctrl *ctrl, struct fib6_info 
 	return err;
 }
 
-static int otto_l3_fib_del_v6_local(struct otto_l3_ctrl *ctrl, struct fib6_info *rt)
+static bool otto_l3_fib_del_v6_local(struct otto_l3_ctrl *ctrl, struct fib6_info *rt)
 {
 	struct otto_l3_route *route;
 
 	route = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
 	if (!route)
-		return 0;
+		return !rt->nh && !ipv6_addr_loopback(&rt->fib6_dst.addr) &&
+		       (ctrl->prefix_full & FIB_GUARD_V6);
 
 	otto_l3_route_teardown(ctrl, route);
 
-	return 0;
+	return true;
 }
 
 static struct otto_l3_route_src *otto_l3_route_src_find(struct otto_l3_route *r,
@@ -4853,33 +4860,36 @@ static int otto_l3_fib_add_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *r
 	return 0;
 }
 
-static int otto_l3_fib_del_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
-				  unsigned int members)
+static bool otto_l3_fib_del_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
+				   unsigned int members)
 {
 	struct otto_l3_route_src *s;
 	struct otto_l3_route *route;
 
 	route = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
-	if (!route || !ipv6_addr_any(&route->gw_ip))
-		return 0;
+	if (!route)
+		return rt->fib6_type != RTN_MULTICAST && (ctrl->prefix_full & FIB_GUARD_V6);
+	if (!ipv6_addr_any(&route->gw_ip))
+		return false;
 
 	s = otto_l3_route_src_find(route, &rt->fib6_src);
 	if (!s)
-		return 0;
+		return false;
 
 	if (s->members > members) {
 		s->members -= members;
-		return 0;
+		return false;
 	}
 
 	list_del(&s->list);
 	kfree(s);
 
-	if (!otto_l3_route_has_srcs(route) && !route->members)
-		otto_l3_route_teardown(ctrl, route);
+	if (otto_l3_route_has_srcs(route) || route->members)
+		return false;
 
-	return 0;
+	otto_l3_route_teardown(ctrl, route);
+	return true;
 }
 
 /* A destination with no row of its own misses the route lookup, and the miss
@@ -5086,8 +5096,9 @@ not_offloaded:
 	return 0;
 }
 
-static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notifier_info *info,
-			      unsigned int members)
+static bool otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl,
+			       struct fib6_entry_notifier_info *info,
+			       unsigned int members)
 {
 	struct fib6_info *rt = info->rt;
 	struct otto_l3_route *route;
@@ -5102,30 +5113,36 @@ static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
 
+	if (!route)
+		return rt->fib6_type != RTN_MULTICAST && (ctrl->prefix_full & FIB_GUARD_V6);
+
 	/* A route left out of the offload holds at most the row trapping it.
 	 * A multipath route keeps that row until its last member is gone: a
 	 * delete names only the members that leave. The row stays while it
 	 * also stands for source-specific routes.
 	 */
-	if (route && ipv6_addr_any(&route->gw_ip)) {
-		if (route->members > members)
+	if (ipv6_addr_any(&route->gw_ip)) {
+		if (route->members > members) {
 			route->members -= members;
-		else if (otto_l3_route_has_srcs(route))
+			return false;
+		}
+		if (otto_l3_route_has_srcs(route)) {
 			route->members = 0;
-		else
-			otto_l3_route_teardown(ctrl, route);
-		return 0;
+			return false;
+		}
+		otto_l3_route_teardown(ctrl, route);
+		return true;
 	}
 
 	if (otto_l3_fib_check_v6(ctrl, rt, members))
-		return 0;
+		return false;
 
 	/* A delete arrives with the sibling count already cleared. Match the
 	 * next hop. For direct host routes this is always the destination,
 	 * so check the output device too.
 	 */
 	gw = otto_l3_fib_v6_nexthop(rt);
-	if (!route || !ipv6_addr_equal(&route->gw_ip, gw) ||
+	if (!ipv6_addr_equal(&route->gw_ip, gw) ||
 	    (!rt->fib6_nh->fib_nh_gw_family &&
 	     route->gw_ifindex != rt->fib6_nh->fib_nh_dev->ifindex)) {
 		/* Most IPv6 routes are never offloaded, so this is the ordinary
@@ -5133,12 +5150,11 @@ static int otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 		 */
 		dev_dbg(ctrl->dev, "no route %pI6c/%d via %pI6c\n",
 			&rt->fib6_dst.addr, rt->fib6_dst.plen, gw);
-		return 0;
+		return false;
 	}
 
 	otto_l3_route_teardown(ctrl, route);
-
-	return 0;
+	return true;
 }
 
 /* A dscp selector the rule was given explicitly, 0 included, is kept in the
@@ -5383,11 +5399,8 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_info_put(fib_work->fen_info.fi);
 		break;
 	case FIB_EVENT_ENTRY_DEL:
-		err = otto_l3_fib_del_v4(ctrl, &fib_work->fen_info);
-		if (fib_work->fen_info.dst_len)
+		if (otto_l3_fib_del_v4(ctrl, &fib_work->fen_info) && fib_work->fen_info.dst_len)
 			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP4UC);
-		if (err)
-			dev_err(ctrl->dev, "fib_del() failed\n");
 
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen_info.info);
 		fib_info_put(fib_work->fen_info.fi);
@@ -5422,8 +5435,8 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
 	case FIB_EVENT_ENTRY_DEL:
-		err = otto_l3_fib_del_v6(ctrl, &fib_work->fen6_info, fib_work->members);
-		if (fib_work->fen6_info.rt->fib6_dst.plen)
+		if (otto_l3_fib_del_v6(ctrl, &fib_work->fen6_info, fib_work->members) &&
+		    fib_work->fen6_info.rt->fib6_dst.plen)
 			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP6UC);
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
@@ -5609,6 +5622,7 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 
 		net_work = kzalloc(sizeof(*net_work), GFP_ATOMIC);
 		if (!net_work) {
+			otto_l3_lookup_lost(ctrl, otto_l3_is_nd_tbl(n->tbl));
 			otto_l3_resync_request(ctrl, 0);
 			return NOTIFY_BAD;
 		}
