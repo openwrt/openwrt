@@ -25,6 +25,7 @@
 #include "otto_mirror.h"
 #include "otto_pie.h"
 #include "otto_qos.h"
+#include "otto_rma.h"
 #include "otto_stats.h"
 #include "otto_storm.h"
 #include "otto_stp.h"
@@ -32,37 +33,6 @@
 
 #define MAX_PRIOS 8
 #define MAX_INTF_MTUS 8
-
-/* special port action controls */
-/* values:
- *      0 = FORWARD (default)
- *      1 = DROP
- *      2 = TRAP2CPU
- *      3 = FLOOD IN ALL PORT
- *
- *      Register encoding.
- *      offset = CTRL + (port >> 4) << 2
- *      value/mask = 3 << ((port & 0xF) << 1)
- */
-
-typedef enum {
-	BPDU = 0,
-	PTP,
-	PTP_UDP,
-	PTP_ETH2,
-	LLDP,
-	EAPOL,
-	GRATARP,
-} rma_ctrl_t;
-
-typedef enum {
-	FORWARD = 0,
-	DROP,
-	TRAP2CPU,
-	FLOODALL,
-	TRAP2MASTERCPU,
-	COPY2CPU,
-} action_type_t;
 
 struct otto_dsa_qdisc_stats {
 	u64 tx_bytes;
@@ -398,6 +368,7 @@ struct otto_dsa_cfg {
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
+	const struct otto_rma_cfg *rma;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
@@ -407,8 +378,6 @@ struct otto_dsa_cfg {
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
 	void (*print_matrix)(struct otto_dsa_priv *priv);
-	int rma_bpdu_fld_pmask;
-	int spcl_trap_eapol_ctrl;
 	u32 vlan_port_aft;
 	u32 vlan_port_igr_fltr;
 	int vlan_port_tag_ctrl;
@@ -417,8 +386,6 @@ struct otto_dsa_cfg {
 	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
 	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*set_receive_management_action)(struct otto_dsa_priv *priv, int port,
-					      rma_ctrl_t type, action_type_t action);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
@@ -450,6 +417,7 @@ struct otto_dsa_priv {
 	const struct otto_mirror_cfg *mirror;
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
+	const struct otto_rma_cfg *rma;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;

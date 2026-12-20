@@ -18,27 +18,17 @@
 #include "otto_storm.h"
 #include "otto_tc.h"
 #include "otto_vlan.h"
+#include "otto_rma.h"
 #include "otto_stp.h"
 
 #define RTL930X_VLAN_PORT_AFT			(0x8260)
 
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 
-#define RTL930X_RMA_BPDU_FLD_PMSK		(0x9F18)
-
 #define RTL930X_IMR_GLB				(0xC628)
 #define RTL930X_IMR_PORT_LINK_STS_CHG		(0xC62C)
 #define RTL930X_ISR_GLB				(0xC658)
 #define RTL930X_ISR_PORT_LINK_STS_CHG		(0xC660)
-
-#define RTL930X_RMA_BPDU_CTRL			(0x9E7C)
-
-#define RTL930X_RMA_PTP_CTRL			(0x9E88)
-
-#define RTL930X_RMA_LLDP_CTRL			(0x9EFC)
-
-#define RTL930X_RMA_EAPOL_CTRL			(0x9F08)
-#define RTL930X_SPCL_TRAP_PORT_CTRL		(0xA1A0)
 
 static void rtldsa_930x_print_matrix(struct otto_dsa_priv *priv)
 {
@@ -50,91 +40,6 @@ static void rtldsa_930x_print_matrix(struct otto_dsa_priv *priv)
 		pr_debug("> %08x\n", v);
 	}
 	otto_table_release(tbl);
-}
-
-static void rtldsa_930x_set_receive_management_action(struct otto_dsa_priv *priv,
-						int port, rma_ctrl_t type,
-						action_type_t action)
-{
-	u32 shift;
-	u32 value;
-	u32 reg;
-
-	/* hack for value mapping */
-	if (type == GRATARP && action == COPY2CPU)
-		action = TRAP2MASTERCPU;
-
-	/* PTP doesn't allow to flood to all ports */
-	if (action == FLOODALL &&
-	    (type == PTP || type == PTP_UDP || type == PTP_ETH2)) {
-		pr_warn("%s: Port flooding not supported for PTP\n", __func__);
-		return;
-	}
-
-	switch (action) {
-	case FORWARD:
-		value = 0;
-		break;
-	case DROP:
-		value = 1;
-		break;
-	case TRAP2CPU:
-		value = 2;
-		break;
-	case TRAP2MASTERCPU:
-		value = 3;
-		break;
-	case FLOODALL:
-		value = 4;
-		break;
-	default:
-		return;
-	}
-
-	switch (type) {
-	case BPDU:
-		reg = RTL930X_RMA_BPDU_CTRL + (port / 10) * 4;
-		shift = (port % 10) * 3;
-		regmap_write_bits(priv->map, reg, GENMASK(shift + 2, shift), value << shift);
-		break;
-	case PTP:
-		reg = RTL930X_RMA_PTP_CTRL + port * 4;
-
-		/* udp */
-		regmap_write_bits(priv->map, reg, GENMASK(3, 2), value << 2);
-
-		/* eth2 */
-		regmap_write_bits(priv->map, reg, GENMASK(1, 0), value);
-		break;
-	case PTP_UDP:
-		reg = RTL930X_RMA_PTP_CTRL + port * 4;
-		regmap_write_bits(priv->map, reg, GENMASK(3, 2), value << 2);
-		break;
-	case PTP_ETH2:
-		reg = RTL930X_RMA_PTP_CTRL + port * 4;
-		regmap_write_bits(priv->map, reg, GENMASK(1, 0), value);
-		break;
-	case LLDP:
-		reg = RTL930X_RMA_LLDP_CTRL + (port / 10) * 4;
-		shift = (port % 10) * 3;
-		regmap_write_bits(priv->map, reg, GENMASK(shift + 2, shift), value << shift);
-		break;
-	case EAPOL:
-		reg = RTL930X_RMA_EAPOL_CTRL + (port / 10) * 4;
-		shift = (port % 10) * 3;
-		regmap_write_bits(priv->map, reg, GENMASK(shift + 2, shift), value << shift);
-		break;
-	case GRATARP:
-		/* The two-bit action field cannot encode FLOODALL (4). */
-		if (value > 3) {
-			pr_warn("%s: Port flooding not supported for GRATARP\n", __func__);
-			return;
-		}
-		reg = RTL930X_SPCL_TRAP_PORT_CTRL + (port / 16) * 4;
-		shift = (port % 16) * 2;
-		regmap_write_bits(priv->map, reg, GENMASK(shift + 1, shift), value << shift);
-		break;
-	}
 }
 
 /* Enable traffic between a source port and a destination port matrix */
@@ -235,6 +140,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.qos = &otto_qos_930x_cfg,
 	.stats = &otto_stats_930x_cfg,
 	.storm = &otto_storm_930x_cfg,
+	.rma = &otto_rma_930x_cfg,
 	.stp = &otto_stp_930x_cfg,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
@@ -243,8 +149,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.vlan_port_tag_ctrl = RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE,
 	.vlan_port_tag_keep = RTL930X_VLAN_PORT_TAG_KEEP,
 	.vlan_port_pvid_set = otto_vlan_930x_port_pvid_set,
-	.rma_bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,
-	.set_receive_management_action = rtldsa_930x_set_receive_management_action,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,

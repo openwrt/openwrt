@@ -14,25 +14,17 @@
 #include "otto_dsa.h"
 #include "otto_stats.h"
 #include "otto_vlan.h"
+#include "otto_rma.h"
 #include "otto_stp.h"
 
 #define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
 
-#define RTL839X_RMA_BPDU_FLD_PMSK		(0x125C)
-
-#define RTL839X_SPCL_TRAP_EAPOL_CTRL		(0x105C)
 #define RTL839X_VLAN_PORT_AFT			(0x2600)
 
 #define RTL839X_IMR_GLB				(0x0064)
 #define RTL839X_IMR_PORT_LINK_STS_CHG		(0x0068)
 #define RTL839X_ISR_GLB_SRC			(0x009c)
 #define RTL839X_ISR_PORT_LINK_STS_CHG		(0x00a0)
-
-#define RTL839X_RMA_BPDU_CTRL			(0x122C)
-
-#define RTL839X_RMA_PTP_CTRL			(0x123C)
-
-#define RTL839X_RMA_LLDP_CTRL			(0x124C)
 
 static u64 rtl839x_read_debug_matrix(struct otto_dsa_priv *priv, int port)
 {
@@ -91,31 +83,6 @@ static void rtl839x_traffic_disable(struct otto_dsa_priv *priv, int source, int 
 	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), 0);
 }
 
-static void rtl839x_set_receive_management_action(struct otto_dsa_priv *priv,
-						int port, rma_ctrl_t type,
-						action_type_t action)
-{
-	switch (type) {
-	case BPDU:
-		regmap_write_bits(priv->map, RTL839X_RMA_BPDU_CTRL + ((port >> 4) << 2),
-				  GENMASK(1, 0) << ((port & 0xf) << 1),
-				  (u32)(action & 0x3) << ((port & 0xf) << 1));
-		break;
-	case PTP:
-		regmap_write_bits(priv->map, RTL839X_RMA_PTP_CTRL + ((port >> 4) << 2),
-				  GENMASK(1, 0) << ((port & 0xf) << 1),
-				  (u32)(action & 0x3) << ((port & 0xf) << 1));
-		break;
-	case LLDP:
-		regmap_write_bits(priv->map, RTL839X_RMA_LLDP_CTRL + ((port >> 4) << 2),
-				  GENMASK(1, 0) << ((port & 0xf) << 1),
-				  (u32)(action & 0x3) << ((port & 0xf) << 1));
-		break;
-	default:
-		break;
-	}
-}
-
 const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.cpu_port = RTL839X_CPU_PORT,
@@ -148,9 +115,7 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.pie = &otto_pie_839x_cfg,
 	.qos = &otto_qos_839x_cfg,
 	.stats = &otto_stats_839x_cfg,
+	.rma = &otto_rma_839x_cfg,
 	.stp = &otto_stp_839x_cfg,
 	.print_matrix = rtldsa_839x_print_matrix,
-	.rma_bpdu_fld_pmask = RTL839X_RMA_BPDU_FLD_PMSK,
-	.spcl_trap_eapol_ctrl = RTL839X_SPCL_TRAP_EAPOL_CTRL,
-	.set_receive_management_action = rtl839x_set_receive_management_action,
 };

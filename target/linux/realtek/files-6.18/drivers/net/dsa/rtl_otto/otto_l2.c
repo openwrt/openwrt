@@ -1634,7 +1634,7 @@ static void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv)
 		     lower_32_bits(RTL931X_MC_PMASK_FRONT_PORTS));
 
 	/* Limit learning to maximum: 64k entries, after that just flood (bits 0-2) */
-	regmap_write(priv->map, RTL931X_L2_LRN_CONSTRT_CTRL, (0xffff << 3) | FORWARD);
+	regmap_write(priv->map, RTL931X_L2_LRN_CONSTRT_CTRL, (0xffff << 3) | OTTO_L2_ACTION_FORWARD);
 }
 
 static void otto_l2_931x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable)
