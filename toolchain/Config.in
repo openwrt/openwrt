@@ -424,13 +424,13 @@ config KERNEL_RUST
 	depends on aarch64 || (arm && arm_v7 && !BIG_ENDIAN && !KERNEL_KASAN) \
 		|| (loongarch64 && !KERNEL_KASAN) || x86_64
 	select BUILD_BINDGEN
-	default y if USE_LLVM_HOST || USE_LLVM_PREBUILT || BUILDBOT
+	default y if EXPERIMENTAL && (USE_LLVM_HOST || USE_LLVM_PREBUILT || BUILDBOT)
 	help
 	  Builds bindgen and passes RUSTC/BINDGEN/RUST_LIB_SRC to the kernel
 	  Kbuild, enabling CONFIG_RUST to be selected in the kernel .config.
 	  riscv64 is excluded: kernel Rust on riscv64 requires CC_IS_CLANG.
-	  On by default with a host or prebuilt LLVM toolchain, and on the
-	  buildbots, as bindgen needs libclang.
+	  On by default with EXPERIMENTAL, given a host or prebuilt LLVM
+	  toolchain or a buildbot build, as bindgen needs libclang.
 
 config BUILD_BINDGEN
 	bool
