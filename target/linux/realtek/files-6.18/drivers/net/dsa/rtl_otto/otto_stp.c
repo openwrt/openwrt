@@ -143,7 +143,7 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	if (mst_slot)
 		priv->msts[mst_slot - 1].port_req[port] = state;
 
-	/* With lag_tx_uses_member_mask, a LAG member that may not transmit is
+	/* With tx_uses_member_mask, a LAG member that may not transmit is
 	 * taken out of the hardware trunk. With link up it then floods and
 	 * learns as a port of its own, next to the trunk the bridge sees as
 	 * one port: a loop STP cannot break. Keep such a port blocking until
@@ -154,7 +154,7 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	 * offload.
 	 */
 	dp = dsa_to_port(priv->ds, port);
-	if (priv->r->lag_tx_uses_member_mask && dp &&
+	if (priv->lag->tx_uses_member_mask && dp &&
 	    (priv->lagmembers & BIT_ULL(port)) &&
 	    !dp->lag_tx_enabled && state != BR_STATE_DISABLED)
 		state = BR_STATE_BLOCKING;
@@ -449,7 +449,7 @@ void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 	/* for unbridged ports, also force the same state to the MSTIs */
 	if (!dp->bridge)
 		otto_stp_port_non_cist_states_set(priv, port, state);
-	else if (priv->r->lag_tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
+	else if (priv->lag->tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
 		otto_stp_lag_member_mst_sync(priv, port);
 
 	mutex_unlock(&priv->reg_mutex);

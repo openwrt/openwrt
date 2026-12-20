@@ -17,9 +17,6 @@
 #include "otto_vlan.h"
 #include "otto_stp.h"
 
-#define RTL931X_TRK_HASH_CTRL			(0xBA70)
-#define RTL931X_TRK_CTRL			(0xBA78)
-
 #define RTL931X_RMA_BPDU_FLD_PMSK		(0x8950)
 
 #define RTL931X_VLAN_PORT_AFT			(0x9400)
@@ -170,7 +167,6 @@ static void rtl931x_traffic_disable(struct otto_dsa_priv *priv, int source, int 
 
 const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
-	.num_lag_ids = 16,
 	.cpu_port = RTL931X_CPU_PORT,
 	.traffic_enable = rtl931x_traffic_enable,
 	.traffic_disable = rtl931x_traffic_disable,
@@ -189,6 +185,7 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.vlan_port_aft = RTL931X_VLAN_PORT_AFT,
 	.vlan_port_igr_fltr = RTL931X_VLAN_PORT_IGR_FLTR,
 	.l2 = &otto_l2_931x_cfg,
+	.lag = &otto_lag_931x_cfg,
 	.led = &otto_led_931x_cfg,
 	.mac = &otto_mac_931x_cfg,
 	.mirror = &otto_mirror_931x_cfg,
@@ -203,24 +200,10 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.vlan_port_tag_ctrl = RTL931X_VLAN_PORT_TAG_CTRL_BASE,
 	.vlan_port_tag_keep = RTL931X_VLAN_PORT_TAG_KEEP,
 	.vlan_port_pvid_set = otto_vlan_931x_port_pvid_set,
-	.trk_mbr_ctr = otto_lag_931x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL931X_RMA_BPDU_FLD_PMSK,
 	.vlan_set_egr_filter = otto_vlan_931x_set_egr_filter,
 	.set_receive_management_action = rtldsa_931x_set_receive_management_action,
 	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
 	.tc_max_burst = U16_MAX,
 	.sflow_ctrl = RTL931X_SFLOW_CTRL,
-	.trk_ctrl = RTL931X_TRK_CTRL,
-	.trk_hash_ctrl = RTL931X_TRK_HASH_CTRL,
-	.prepare_lag_fdb = otto_lag_93xx_prepare_fdb,
-	.lag_switch_init = otto_lag_93xx_switch_init,
-	.lag_set_port_members = otto_lag_93xx_set_port_members,
-	.lag_set_distribution_algorithm = otto_lag_93xx_set_distribution_algorithm,
-	.lag_set_local_group_id = otto_lag_931x_set_local_group_id,
-	.lag_write_data = otto_lag_931x_write_data,
-	.lag_fill_data = otto_lag_931x_fill_data,
-	.lag_set_local_port2group = otto_lag_931x_set_local_port2group,
-	.lag_set_port2group = otto_lag_931x_set_port2group,
-	.lag_sync_tables = otto_lag_931x_sync_tables,
-	.lag_table = otto_lag_931x_table,
 };

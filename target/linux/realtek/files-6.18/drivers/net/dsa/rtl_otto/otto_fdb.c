@@ -547,8 +547,8 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	u16 hw_vid;
 
 	lag_group = otto_lag_find_group_from_port(priv, port);
-	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
-		priv->r->prepare_lag_fdb(&e, lag_group);
+	if (lag_group >= 0 && priv->lag->prepare_fdb) {
+		priv->lag->prepare_fdb(&e, lag_group);
 	} else {
 		if (priv->lag_non_primary & BIT_ULL(port)) {
 			pr_debug("%s: %d is lag slave but prepare_lag_fdb is not supported. ignore\n",

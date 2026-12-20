@@ -24,9 +24,6 @@
 
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 
-#define RTL930X_TRK_HASH_CTRL			(0x9F80)
-#define RTL930X_TRK_CTRL			(0x9F88)
-
 #define RTL930X_RMA_BPDU_FLD_PMSK		(0x9F18)
 
 #define RTL930X_IMR_GLB				(0xC628)
@@ -209,7 +206,6 @@ void rtl9300_dump_debug(struct otto_dsa_priv *priv)
 
 const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
-	.num_lag_ids = 16,
 	.cpu_port = RTL930X_CPU_PORT,
 	.traffic_enable = rtl930x_traffic_enable,
 	.traffic_disable = rtl930x_traffic_disable,
@@ -231,6 +227,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.vlan_port_qinq_set = otto_vlan_930x_port_qinq_set,
 	.vlan_set_egr_filter = otto_vlan_930x_set_egr_filter,
 	.l2 = &otto_l2_930x_cfg,
+	.lag = &otto_lag_930x_cfg,
 	.led = &otto_led_930x_cfg,
 	.mac = &otto_mac_930x_cfg,
 	.mirror = &otto_mirror_930x_cfg,
@@ -246,23 +243,9 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.vlan_port_tag_ctrl = RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE,
 	.vlan_port_tag_keep = RTL930X_VLAN_PORT_TAG_KEEP,
 	.vlan_port_pvid_set = otto_vlan_930x_port_pvid_set,
-	.trk_mbr_ctr = otto_lag_930x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,
 	.set_receive_management_action = rtldsa_930x_set_receive_management_action,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,
-	.trk_ctrl = RTL930X_TRK_CTRL,
-	.trk_hash_ctrl = RTL930X_TRK_HASH_CTRL,
-	.prepare_lag_fdb = otto_lag_93xx_prepare_fdb,
-	.lag_switch_init = otto_lag_93xx_switch_init,
-	.lag_set_port_members = otto_lag_93xx_set_port_members,
-	.lag_set_distribution_algorithm = otto_lag_93xx_set_distribution_algorithm,
-	.lag_set_local_group_id = otto_lag_930x_set_local_group_id,
-	.lag_write_data = otto_lag_930x_write_data,
-	.lag_fill_data = otto_lag_930x_fill_data,
-	.lag_set_local_port2group = otto_lag_930x_set_local_port2group,
-	.lag_set_port2group = otto_lag_930x_set_port2group,
-	.lag_sync_tables = otto_lag_930x_sync_tables,
-	.lag_table = otto_lag_930x_table,
 };

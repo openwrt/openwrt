@@ -378,11 +378,8 @@ struct otto_dsa_cfg {
 	int isr_port_link_sts_chg;
 	int imr_port_link_sts_chg;
 	int imr_glb;
-	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;
-	int trk_ctrl;
-	int trk_hash_ctrl;
 	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_tagged)(u32 vlan, struct otto_vlan_info *info);
 	void (*vlan_set_untagged)(u32 vlan, u64 portmask);
@@ -395,6 +392,7 @@ struct otto_dsa_cfg {
 	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
 
 	const struct otto_l2_cfg *l2;
+	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;
@@ -425,36 +423,6 @@ struct otto_dsa_cfg {
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
 	int sflow_ctrl;
-	int (*trk_mbr_ctr)(int group);
-	void (*lag_switch_init)(struct otto_dsa_priv *priv);
-	void (*prepare_lag_fdb)(struct otto_l2_entry *e, int lag_group);
-	int (*lag_set_port_members)(struct otto_dsa_priv *priv, int group, u64 members,
-				    struct netdev_lag_upper_info *info);
-	/**
-	 * @lag_tx_uses_member_mask: Write only LAG members with lag_tx_enabled
-	 * to the trunk member mask and keep the others blocking in hardware
-	 * STP.
-	 */
-	bool lag_tx_uses_member_mask;
-	/**
-	 * @lag_offload_l34: Offload bonds with xmit_hash_policy layer3+4; the
-	 * hash setup of this family programs the L4 port bits.
-	 */
-	bool lag_offload_l34;
-	int (*lag_setup_algomask)(struct otto_dsa_priv *priv, int group,
-				  struct netdev_lag_upper_info *info);
-	int (*lag_set_distribution_algorithm)(struct otto_dsa_priv *priv,
-					      int group, int algoidx,
-					      u32 algomask);
-	void (*lag_set_local_group_id)(struct otto_dsa_priv *priv,
-				       int local_group, int global_group, bool valid);
-	void (*lag_write_data)(u32 data[], struct otto_lag_93xx_entry *e);
-	void (*lag_fill_data)(u32 data[], struct otto_lag_93xx_entry *e);
-	void (*lag_set_local_port2group)(struct otto_dsa_priv *priv,
-					 int group, int port, bool valid);
-	void (*lag_set_port2group)(int group, int port, bool valid);
-	int (*lag_table)(void);
-	void (*lag_sync_tables)(struct otto_dsa_priv *priv);
 };
 
 struct otto_dsa_priv {
@@ -476,6 +444,7 @@ struct otto_dsa_priv {
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
 	const struct otto_l2_cfg *l2;
+	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
 	const struct otto_mirror_cfg *mirror;
