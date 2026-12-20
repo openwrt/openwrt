@@ -542,22 +542,19 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
 	struct otto_l2_hold *h;
-	struct otto_l2_entry e;
+	struct otto_l2_entry e = {};
 	int idx, lag_group;
+	bool use_trunk;
 	u16 hw_vid;
 
-	lag_group = otto_lag_find_group_from_port(priv, port);
-	if (lag_group >= 0 && priv->lag->prepare_fdb) {
-		priv->lag->prepare_fdb(&e, lag_group);
-	} else {
-		if (priv->lag_non_primary & BIT_ULL(port)) {
-			pr_debug("%s: %d is lag slave but prepare_lag_fdb is not supported. ignore\n",
-				 __func__, port);
-			return 0;
-		}
-	}
-
 	guard(mutex)(&priv->reg_mutex);
+
+	lag_group = otto_lag_find_group_from_port(priv, port);
+	use_trunk = lag_group >= 0 && priv->lag->prepare_fdb;
+	if (!use_trunk && (priv->lag_non_primary & BIT_ULL(port))) {
+		pr_debug("%s: ignoring non-primary LAG port %d\n", __func__, port);
+		return 0;
+	}
 
 	hw_vid = otto_vlan_db_vid(priv, &db, vid);
 	seed = priv->l2->hash_seed(mac, hw_vid);
@@ -579,6 +576,9 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		otto_l3_port_changed(priv, e.port);
 
 	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
+	if (use_trunk)
+		priv->lag->prepare_fdb(&e, lag_group);
+
 	otto_l2_write(priv, idx, &e);
 
 	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
@@ -602,6 +602,8 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 		 * that the switch learns the address again where it shows up.
 		 */
 		if (h->routes && e.next_hop) {
+			e.is_trunk = false;
+			e.stack_dev = 0;
 			e.port = priv->r->port_ignore;
 			e.age = 0;
 			e.is_static = false;

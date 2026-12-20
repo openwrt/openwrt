@@ -1124,18 +1124,17 @@ static void otto_l2_930x_fill_entry(u32 r[], struct otto_l2_entry *e)
 
 	/* Is it a unicast entry? check multicast bit */
 	if (!(e->mac[0] & 1)) {
+		u32 dest = (r[2] >> 20) & 0x3ff;
+
 		e->type = L2_UNICAST;
 		e->is_static = !!(r[2] & BIT(14));
-		e->port = (r[2] >> 20) & 0x3ff;
-		/* Check for trunk port */
-		if (r[2] & BIT(30)) {
-			e->is_trunk = true;
-			e->stack_dev = (e->port >> 9) & 1;
-			e->trunk = e->port & 0x3f;
+		e->port = dest & 0x3f;
+		e->is_trunk = !!(r[2] & BIT(30));
+		if (e->is_trunk) {
+			e->stack_dev = dest >> 9;
+			e->trunk = dest & 0x3f;
 		} else {
-			e->is_trunk = false;
-			e->stack_dev = (e->port >> 6) & 0xf;
-			e->port = e->port & 0x3f;
+			e->stack_dev = dest >> 6;
 		}
 
 		e->block_da = !!(r[2] & BIT(15));
@@ -1184,7 +1183,7 @@ static void otto_l2_930x_fill_row(u32 r[], struct otto_l2_entry *e)
 		r[2] |= e->is_static ? BIT(14) : 0;
 		if (e->is_trunk) {
 			r[2] |= BIT(30);
-			port = e->stack_dev << 9 | (e->port & 0x3f);
+			port = (e->stack_dev & 1) << 9 | (e->trunk & 0x3f);
 		} else {
 			port = (e->stack_dev & 0xf) << 6;
 			port |= e->port & 0x3f;
