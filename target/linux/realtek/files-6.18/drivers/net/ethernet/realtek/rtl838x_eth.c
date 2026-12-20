@@ -1199,7 +1199,8 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag)
+static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag,
+				       unsigned int len)
 {
 	unsigned int offset = rx->offset[rx->slot];
 	struct page *page = rx->page[rx->slot];
@@ -1209,8 +1210,8 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	struct rteth_dsa_tag tag = {};
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
-	skb = ctrl->create_skb(rx, page, offset, frag->len);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, len);
+	skb = ctrl->create_skb(rx, page, offset, len);
 	if (unlikely(!skb)) {
 		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
@@ -1280,7 +1281,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 			break;
 
 		frag = &rx_data->frag[slot];
-		len = frag->len;
+		len = READ_ONCE(frag->len);
 		is_head = !more;
 		more = frag->more;
 		if (!more)
@@ -1314,7 +1315,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		}
 
 		if (is_head) {
-			skb = rteth_create_skb(rx_info, frag);
+			skb = rteth_create_skb(rx_info, frag, len);
 			if (unlikely(!skb)) {
 				netdev_err(dev, "skb creation failed\n");
 				rx_dropped++;
