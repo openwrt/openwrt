@@ -577,54 +577,6 @@ static void fe_get_stats64(struct net_device *dev,
 	storage->tx_dropped = priv->netdev->stats.tx_dropped;
 }
 
-static int fe_vlan_rx_add_vid(struct net_device *dev,
-			      __be16 proto, u16 vid)
-{
-	struct fe_priv *priv = netdev_priv(dev);
-	u32 idx = (vid & 0xf);
-	u32 vlan_cfg;
-
-	if (!((fe_reg_table[FE_REG_FE_DMA_VID_BASE]) &&
-	      (dev->features & NETIF_F_HW_VLAN_CTAG_TX)))
-		return 0;
-
-	if (test_bit(idx, &priv->vlan_map)) {
-		netdev_warn(dev, "disable tx vlan offload\n");
-		dev->wanted_features &= ~NETIF_F_HW_VLAN_CTAG_TX;
-		netdev_update_features(dev);
-	} else {
-		vlan_cfg = fe_r32(fe_reg_table[FE_REG_FE_DMA_VID_BASE] +
-				((idx >> 1) << 2));
-		if (idx & 0x1) {
-			vlan_cfg &= 0xffff;
-			vlan_cfg |= (vid << 16);
-		} else {
-			vlan_cfg &= 0xffff0000;
-			vlan_cfg |= vid;
-		}
-		fe_w32(vlan_cfg, fe_reg_table[FE_REG_FE_DMA_VID_BASE] +
-				((idx >> 1) << 2));
-		set_bit(idx, &priv->vlan_map);
-	}
-
-	return 0;
-}
-
-static int fe_vlan_rx_kill_vid(struct net_device *dev,
-			       __be16 proto, u16 vid)
-{
-	struct fe_priv *priv = netdev_priv(dev);
-	u32 idx = (vid & 0xf);
-
-	if (!((fe_reg_table[FE_REG_FE_DMA_VID_BASE]) &&
-	      (dev->features & NETIF_F_HW_VLAN_CTAG_TX)))
-		return 0;
-
-	clear_bit(idx, &priv->vlan_map);
-
-	return 0;
-}
-
 static inline u32 fe_empty_txd(struct fe_tx_ring *ring)
 {
 	barrier();
@@ -772,7 +724,7 @@ static int fe_tx_map_dma(struct sk_buff *skb, struct net_device *dev,
 		else
 			st.txd.txd4 |= TX_DMA_INS_VLAN |
 				((tag >> VLAN_PRIO_SHIFT) << 4) |
-				(tag & 0xF);
+				(tag & TX_DMA_VIDX_MASK);
 	}
 
 	/* TSO: fill MSS info in tcp checksum field */
@@ -858,11 +810,18 @@ err_out:
 	return -1;
 }
 
-#if IS_ENABLED(CONFIG_NET_DSA)
 static netdev_features_t fe_features_check(struct sk_buff *skb,
 					   struct net_device *dev,
 					   netdev_features_t features)
 {
+	/* The indexed descriptor carries only the VLAN slot and priority.
+	 * Let the stack insert tags the identity table cannot represent.
+	 */
+	if (!IS_ENABLED(CONFIG_SOC_MT7621) && skb_vlan_tag_present(skb) &&
+	    (skb_vlan_tag_get_id(skb) > TX_DMA_VIDX_MASK || skb_vlan_tag_get_cfi(skb)))
+		features &= ~NETIF_F_HW_VLAN_CTAG_TX;
+
+#if IS_ENABLED(CONFIG_NET_DSA)
 	if (skb->ip_summed == CHECKSUM_PARTIAL && netdev_uses_dsa(dev)) {
 		const struct dsa_device_ops *tag_ops = dev->dsa_ptr->tag_ops;
 
@@ -875,11 +834,11 @@ static netdev_features_t fe_features_check(struct sk_buff *skb,
 		if (tag_ops->proto == DSA_TAG_PROTO_RTL8_4)
 			features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
 	}
+#endif
 
 	/* This callback replaces the stack's own check for stacked tags */
 	return vlan_features_check(skb, features);
 }
-#endif
 
 static inline int fe_skb_padto(struct sk_buff *skb, struct fe_priv *priv)
 {
@@ -1354,9 +1313,9 @@ static void fe_hw_config(struct net_device *dev)
 
 	fe_int_disable(priv->soc->tx_int | priv->soc->rx_int);
 
-	/* frame engine will push VLAN tag regarding to VIDX feild in Tx desc */
+	/* Keep slot i mapped to VID i, including while descriptors are in flight. */
 	if (fe_reg_table[FE_REG_FE_DMA_VID_BASE])
-		for (i = 0; i < 16; i += 2)
+		for (i = 0; i <= TX_DMA_VIDX_MASK; i += 2)
 			fe_w32(((i + 1) << 16) + i,
 			       fe_reg_table[FE_REG_FE_DMA_VID_BASE] +
 			       (i * 2));
@@ -1628,13 +1587,9 @@ static const struct net_device_ops fe_netdev_ops = {
 	.ndo_change_mtu		= fe_change_mtu,
 	.ndo_tx_timeout		= fe_tx_timeout,
 	.ndo_get_stats64        = fe_get_stats64,
-	.ndo_vlan_rx_add_vid	= fe_vlan_rx_add_vid,
-	.ndo_vlan_rx_kill_vid	= fe_vlan_rx_kill_vid,
+	.ndo_features_check	= fe_features_check,
 #ifdef CONFIG_NET_POLL_CONTROLLER
 	.ndo_poll_controller	= fe_poll_controller,
-#endif
-#if IS_ENABLED(CONFIG_NET_DSA)
-	.ndo_features_check     = fe_features_check,
 #endif
 };
 
@@ -1747,10 +1702,6 @@ static int fe_probe(struct platform_device *pdev)
 
 	if (IS_ENABLED(CONFIG_SOC_MT7620) || IS_ENABLED(CONFIG_SOC_MT7621))
 		netdev->max_mtu = 2048;
-
-	/* fake rx vlan filter func. to support tx vlan offload func */
-	if (fe_reg_table[FE_REG_FE_DMA_VID_BASE])
-		netdev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
 
 	if (fe_reg_table[FE_REG_FE_COUNTER_BASE]) {
 		priv->hw_stats = devm_kzalloc(&pdev->dev, sizeof(*priv->hw_stats), GFP_KERNEL);
