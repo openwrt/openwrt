@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sat, 21 Nov 2026 16:40:00 -0600
+Subject: [PATCH] net: ethernet: qualcomm: edma: spread Tx completion ring
+ interrupts over the cores
+
+Each port has one Tx descriptor ring per core, and each of those has its
+own Tx completion ring (edma_cfg_tx_fill_per_port_tx_map()). Nothing
+assigns the completion interrupts to the cores, so all of them are
+serviced on the boot CPU, on top of whatever else runs there.
+
+Set the affinity (and hint) of each Tx completion ring interrupt to the
+core whose Tx ring it serves when the interrupts are requested, and
+clear the hint before they are freed, as is done for the Rx descriptor
+rings. User space (irqbalance, /proc/irq) can still override it.
+
+On an IPQ9574 access point (Arista C-460, 10G uplink) with these
+affinities set by hand, sending 9.3 Gbit/s of TCP from the device left
+CPU 0 59% busy instead of 92-94%. With this patch the uplink's four Tx
+completion rings are each serviced on their own core.
+
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma.c
+@@ -399,6 +399,14 @@ static int edma_irq_register(void)
+ 			goto txcmpl_ring_intr_req_fail;
+ 		}
+ 
++		/* Each Tx completion ring serves the Tx descriptor ring of one
++		 * core (see edma_cfg_tx_fill_per_port_tx_map()), so steer its
++		 * interrupt to that core instead of leaving them all on the
++		 * boot CPU.
++		 */
++		irq_set_affinity_and_hint(edma_ctx->intr_info.intr_txcmpl[i],
++					  cpumask_of(i % num_possible_cpus()));
++
+ 		pr_debug("TXCMPL ring: %d IRQ:%d request success: %s\n",
+ 			 txcmpl->ring_start + i,
+ 			 edma_ctx->intr_info.intr_txcmpl[i],
+@@ -477,6 +485,7 @@ rxdesc_ring_irq_name_alloc_fail:
+ rxdesc_irq_name_alloc_fail:
+ 	for (i = 0; i < txcmpl->num_rings; i++) {
+ 		synchronize_irq(edma_ctx->intr_info.intr_txcmpl[i]);
++		irq_update_affinity_hint(edma_ctx->intr_info.intr_txcmpl[i], NULL);
+ 		free_irq(edma_ctx->intr_info.intr_txcmpl[i],
+ 			 (void *)&edma_ctx->txcmpl_rings[i]);
+ 	}
+@@ -797,6 +806,7 @@ void edma_destroy(struct ppe_device *ppe
+ 	/* Free IRQ for Tx cmpl rings. */
+ 	for (i = 0; i < txcmpl->num_rings; i++) {
+ 		synchronize_irq(edma_ctx->intr_info.intr_txcmpl[i]);
++		irq_update_affinity_hint(edma_ctx->intr_info.intr_txcmpl[i], NULL);
+ 
+ 		free_irq(edma_ctx->intr_info.intr_txcmpl[i],
+ 			 (void *)&edma_ctx->txcmpl_rings[i]);
