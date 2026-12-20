@@ -26,7 +26,7 @@ extern const struct otto_stp_cfg otto_stp_930x_cfg;
 extern const struct otto_stp_cfg otto_stp_931x_cfg;
 
 /* OTTO_DSA_MAX_PORTS comes from otto_dsa.h, which defines it before including this file */
-struct rtldsa_mst {
+struct otto_stp_mst {
 	/** @msti: MSTI mapped to this slot. 0 == unused */
 	u16 msti;
 

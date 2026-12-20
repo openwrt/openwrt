@@ -538,7 +538,7 @@ struct otto_dsa_priv {
 	 * @msts: MSTI to HW MST slot allocations. index 0 is for HW slot 1 because CIST is
 	 * not stored in @msts
 	 */
-	struct rtldsa_mst msts[];
+	struct otto_stp_mst msts[];
 };
 
 struct fdb_update_work {
