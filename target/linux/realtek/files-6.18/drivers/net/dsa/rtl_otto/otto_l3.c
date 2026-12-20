@@ -6258,6 +6258,7 @@ static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
 }
 
 const struct otto_l3_config otto_l3_838x_cfg = {
+	.fib_lookup = otto_pie_838x_l3_lookup,
 	.fib_replay = true,
 	.fib_guard = otto_l3_83xx_fib_guard,
 	.smac_per_route = true,
