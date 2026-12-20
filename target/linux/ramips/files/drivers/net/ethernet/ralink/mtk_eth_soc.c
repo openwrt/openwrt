@@ -863,14 +863,7 @@ static netdev_features_t fe_features_check(struct sk_buff *skb,
 					   struct net_device *dev,
 					   netdev_features_t features)
 {
-	/* No point in doing any of this if neither checksum nor GSO are
-	 * being requested for this frame. We can rule out both by just
-	 * checking for CHECKSUM_PARTIAL
-	 */
-	if (skb->ip_summed != CHECKSUM_PARTIAL)
-		return features;
-
-	if (netdev_uses_dsa(dev)) {
+	if (skb->ip_summed == CHECKSUM_PARTIAL && netdev_uses_dsa(dev)) {
 		const struct dsa_device_ops *tag_ops = dev->dsa_ptr->tag_ops;
 
 		/* RTL8_4 hides the L2 ethertype this driver relies on for
@@ -883,7 +876,8 @@ static netdev_features_t fe_features_check(struct sk_buff *skb,
 			features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
 	}
 
-	return features;
+	/* This callback replaces the stack's own check for stacked tags */
+	return vlan_features_check(skb, features);
 }
 #endif
 
