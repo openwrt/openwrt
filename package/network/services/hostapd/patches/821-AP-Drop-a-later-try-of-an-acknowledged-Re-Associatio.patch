@@ -149,7 +149,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ht40_intolerant_remove(hapd->iface, sta);
  
  #ifdef CONFIG_P2P
-@@ -1925,15 +1927,25 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
+@@ -1925,6 +1927,15 @@ const u8 * ap_sta_wpa_get_dpp_pkhash(str
  }
  
  
@@ -165,18 +165,14 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  bool ap_sta_set_authorized_flag(struct hostapd_data *hapd, struct sta_info *sta,
  				int authorized)
  {
- 	if (!!authorized == !!(sta->flags & WLAN_STA_AUTHORIZED))
- 		return false;
- 
--	if (authorized)
-+	if (authorized) {
+@@ -1946,6 +1957,7 @@ bool ap_sta_set_authorized_flag(struct h
+ 			hostapd_prune_associations(hapd, sta->addr,
+ 						   mld_assoc_link_id);
  		sta->flags |= WLAN_STA_AUTHORIZED;
--	else
 +		ap_sta_clear_assoc_req(sta);
-+	} else
+ 	} else {
  		sta->flags &= ~WLAN_STA_AUTHORIZED;
- 
- 	return true;
+ 	}
 --- a/src/ap/sta_info.h
 +++ b/src/ap/sta_info.h
 @@ -280,6 +280,10 @@ struct sta_info {

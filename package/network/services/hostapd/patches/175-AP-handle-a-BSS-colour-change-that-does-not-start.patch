@@ -161,7 +161,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (iface->current_mode)
  		acs_cleanup(iface);
  	hostapd_free_hw_features(iface->hw_features, iface->num_hw_features);
-@@ -5123,58 +5127,37 @@ int hostapd_fill_cca_settings(struct hos
+@@ -5115,58 +5119,37 @@ int hostapd_fill_cca_settings(struct hos
  }
  
  
@@ -241,7 +241,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		bss->cca_count = 10;
  
  		if (hostapd_fill_cca_settings(bss, &settings)) {
-@@ -5185,11 +5168,37 @@ void hostapd_switch_color_timeout_handle
+@@ -5177,11 +5160,37 @@ void hostapd_switch_color_timeout_handle
  		ret = hostapd_drv_switch_color(bss, &settings);
  		if (ret)
  			hostapd_cleanup_cca_params(bss);
@@ -279,7 +279,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -5207,7 +5216,10 @@ void hostapd_switch_color_timeout_handle
+@@ -5199,7 +5208,10 @@ void hostapd_switch_color_timeout_handle
   * Stations stop reporting while the AP disables BSS Color (26.17.3.5.2), and
   * mac80211 compares no OBSS colour then, so the ageing pauses while BSS Color
   * is disabled: its clock stays at the start of the pause, and the length of
@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define BSS_COLOR_EVENT_AGE (DOT11BSS_COLOR_COLLISION_AP_PERIOD + 10)
  #define BSS_COLOR_REPORT_AGE (120 + 10)
  
-@@ -5225,7 +5237,8 @@ static void hostapd_bss_colors_in_use_ag
+@@ -5217,7 +5229,8 @@ static void hostapd_bss_colors_in_use_ag
  
  	eloop_cancel_timeout(hostapd_bss_colors_in_use_timeout, iface, NULL);
  
@@ -301,7 +301,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (paused && !iface->bss_color_aging_paused) {
  		iface->bss_color_aging_paused = true;
  		iface->bss_color_paused_at = now;
-@@ -5273,10 +5286,13 @@ void hostapd_bss_colors_in_use_timeout(v
+@@ -5265,10 +5278,13 @@ void hostapd_bss_colors_in_use_timeout(v
  
  
  /* BSS Color Disabled pauses and resumes the ageing, so each runtime change of
@@ -316,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	hostapd_bss_colors_in_use_age(iface, 0, 0);
  }
  
-@@ -5319,6 +5335,108 @@ u64 hostapd_bss_colors_avoided(struct ho
+@@ -5311,6 +5327,108 @@ u64 hostapd_bss_colors_avoided(struct ho
  }
  
  

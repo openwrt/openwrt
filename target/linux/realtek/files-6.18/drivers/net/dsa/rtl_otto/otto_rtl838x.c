@@ -18,11 +18,12 @@
 #include "otto_vlan.h"
 #include "otto_stp.h"
 
+#define RTL838X_PORT_ISO_CTRL(port)		(0x4100 + ((port) << 2))
+
 /* 802.1X */
 #define RTL838X_RMA_BPDU_FLD_PMSK		(0x4348)
 
 #define RTL838X_SPCL_TRAP_EAPOL_CTRL		(0x6988)
-#define RTL838X_SPCL_TRAP_SWITCH_MAC_CTRL	(0x6998)
 #define RTL838X_VLAN_PORT_AFT			(0x3A00)
 
 /* Switch interrupts */
@@ -111,23 +112,11 @@ static void rtl838x_set_receive_management_action(struct otto_dsa_priv *priv,
 
 const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
-	.l2_bucket_size = 4,
 	.num_lag_ids = 8,
 	.cpu_port = RTL838X_CPU_PORT,
-	.l2_uc_tbl = RTL8380_TBL_L2_UC,
-	.l2_cam_tbl = RTL8380_TBL_L2_CAM_UC,
 	.traffic_enable = rtl838x_traffic_enable,
 	.traffic_disable = rtl838x_traffic_disable,
 	.traffic_set = rtl838x_traffic_set,
-	.l2_ctrl_1 = RTL838X_L2_CTRL_1,
-	.high_res_l2_age = true,
-	.self_mac_trap_ctrl = RTL838X_SPCL_TRAP_SWITCH_MAC_CTRL,
-	.l2_port_aging_out = RTL838X_L2_PORT_AGING_OUT,
-	.l2_port_action_bits = 2,
-	.l2_port_new_sa_fwd = RTL838X_L2_PORT_NEW_SA_FWD,
-	.l2_port_mv_act = RTL838X_L2_PORT_MV_ACT,
-	.l2_port_static_mv_act = RTL838X_L2_PORT_STATIC_MV_ACT,
-	.set_ageing_time = otto_l2_838x_set_ageing_time,
 	.isr_glb_src = RTL838X_ISR_GLB_SRC,
 	.isr_port_link_sts_chg = RTL838X_ISR_PORT_LINK_STS_CHG,
 	.imr_port_link_sts_chg = RTL838X_IMR_PORT_LINK_STS_CHG,
@@ -142,25 +131,13 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.vlan_port_igr_fltr = RTL838X_VLAN_PORT_IGR_FLTR,
 	.vlan_fwd_on_inner = otto_vlan_838x_port_forward_on_inner,
 	.vlan_set_egr_filter = otto_vlan_838x_set_egr_filter,
-	.l2_enable_bcast_flood = otto_l2_enable_bcast_flood,
-	.l2_enable_flood = otto_l2_enable_flood,
-	.l2_enable_learning = otto_l2_838x_enable_learning,
-	.l2_enable_mcast_flood = otto_l2_enable_mcast_flood,
-	.l2_fast_age = otto_l2_838x_fast_age,
-	.l2_read_cam = otto_l2_838x_read_cam,
-	.l2_read_entry_using_hash = otto_l2_838x_read_entry_using_hash,
-	.l2_read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
-	.l2_set_uc_lm_act = otto_l2_838x_set_uc_lm_act,
-	.l2_write_cam = otto_l2_838x_write_cam,
-	.l2_write_entry_using_hash = otto_l2_838x_write_entry_using_hash,
-	.l2_write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
+	.l2 = &otto_l2_838x_cfg,
 	.mac = &otto_mac_838x_cfg,
 	.mirror = &otto_mirror_838x_cfg,
 	.pie = &otto_pie_838x_cfg,
 	.qos = &otto_qos_838x_cfg,
 	.stats = &otto_stats_838x_cfg,
 	.stp = &otto_stp_838x_cfg,
-	.l2_port_new_salrn = otto_l2_838x_port_new_salrn,
 	.print_matrix = rtldsa_838x_print_matrix,
 	.vlan_port_keep_tag_set = otto_vlan_838x_port_keep_tag_set,
 	.vlan_port_qinq_set = otto_vlan_838x_port_qinq_set,
@@ -170,9 +147,6 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.trk_mbr_ctr = otto_lag_838x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL838X_RMA_BPDU_FLD_PMSK,
 	.spcl_trap_eapol_ctrl = RTL838X_SPCL_TRAP_EAPOL_CTRL,
-	.l2_hash_seed = otto_l2_838x_hash_seed,
-	.l2_hash_key = otto_l2_838x_hash_key,
-	.l2_learning_setup = otto_l2_838x_learning_setup,
 	.set_receive_management_action = rtl838x_set_receive_management_action,
 	.lag_set_distribution_algorithm = otto_lag_838x_set_distribution_algorithm,
 	.lag_set_port_members = otto_lag_83xx_set_port_members,

@@ -19,6 +19,6 @@ include $(INCLUDE_DIR)/target.mk
 
 DEFAULT_PACKAGES += \
 	kmod-gpio-button-hotplug kmod-leds-gpio kmod-ath9k wpad-basic-mbedtls \
-	kmod-usb2 uboot-envtools kmod-crypto-hw-talitos
+	kmod-usb2 uboot-envtools
 
 $(eval $(call BuildTarget))

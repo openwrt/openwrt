@@ -120,7 +120,7 @@ else
 
 RUST_UNPACK_DIR:=$(HOST_BUILD_DIR)/unpacked
 
-$(if $(RUST_RUSTC_HASH),,$(error No prebuilt Rust components for the build host $(RUSTC_HOST_ARCH)))
+$(if $(RUST_RUSTC_HASH),,$(error No prebuilt Rust components for the build host $(RUSTC_HOST_ARCH), build the Rust toolchain from source))
 
 define Download/rust-src
   FILE:=rust-src-$(PKG_VERSION).tar.xz
