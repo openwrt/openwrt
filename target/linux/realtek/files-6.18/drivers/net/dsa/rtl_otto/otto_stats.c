@@ -650,21 +650,21 @@ static void otto_stats_update_port_counters(struct otto_dsa_priv *priv, int port
 				  &mib_desc->tx_pause_frames);
 
 	/* prepare get_stats64 reply without requiring caller waiting for mutex */
-	spin_lock(&counters->link_stat_lock);
+	spin_lock_bh(&counters->link_stat_lock);
 	otto_stats_update_link(&counters->link_stat, counters);
-	spin_unlock(&counters->link_stat_lock);
+	spin_unlock_bh(&counters->link_stat_lock);
 }
 
 static void otto_stats_counters_lock_register(struct otto_dsa_priv *priv, int port)
 	__acquires(&priv->ports[port].counters.lock)
 {
-	spin_lock(&priv->ports[port].counters.lock);
+	spin_lock_bh(&priv->ports[port].counters.lock);
 }
 
 static void otto_stats_counters_unlock_register(struct otto_dsa_priv *priv, int port)
 	__releases(&priv->ports[port].counters.lock)
 {
-	spin_unlock(&priv->ports[port].counters.lock);
+	spin_unlock_bh(&priv->ports[port].counters.lock);
 }
 
 static void otto_stats_counters_lock_table(struct otto_dsa_priv *priv, int port __maybe_unused)
@@ -942,9 +942,9 @@ void otto_stats_get64(struct dsa_switch *ds, int port,
 		priv->stats->update_counters_atomically(priv, port);
 
 	/* retrieve prepared return data without potentially sleeping via mutex */
-	spin_lock(&counters->link_stat_lock);
+	spin_lock_bh(&counters->link_stat_lock);
 	memcpy(s, &counters->link_stat, sizeof(*s));
-	spin_unlock(&counters->link_stat_lock);
+	spin_unlock_bh(&counters->link_stat_lock);
 }
 
 void otto_stats_get_pause(struct dsa_switch *ds, int port,
