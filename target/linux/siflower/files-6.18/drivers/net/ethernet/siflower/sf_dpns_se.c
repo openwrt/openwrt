@@ -71,9 +71,9 @@
 #define EVLKP_PORTS_LEN			27
 
 /*
- * L2 isolation entry: egress ports allowed for L2 forwarding. Entries 0-31
- * apply to lookups the host requests, entry 32 + p to packets from port p.
- * Routed (NAT) packets are not restricted by it.
+ * L2 isolation entry: egress ports allowed for L2 forwarding. Entry 32 + p
+ * applies to IPv4 packets from port p, entry p to all others. Routed (NAT)
+ * packets are not restricted by it.
  */
 #define L2ISO_WORDS			2
 #define L2ISO_ALLOW_OFS			0
@@ -81,7 +81,8 @@
 #define L2ISO_OFFLOAD_OFS		27
 #define L2ISO_OFFLOAD_LEN		27
 #define L2ISO_ENTRIES			64
-#define L2ISO_PORT(p)			(32 + (p))
+#define L2ISO_PORT(p)			(p)
+#define L2ISO_PORT_IP4(p)		(32 + (p))
 
 #define DPNS_ALL_PORTS			GENMASK(DPNS_PORTS - 1, 0)
 
@@ -286,11 +287,11 @@ static int dpns_se_init_tables(struct dpns_priv *priv)
 	/* no L2 forwarding between the ports until they share a bridge */
 	DPNS_SET(iso, L2ISO_OFFLOAD, DPNS_ALL_PORTS);
 	DPNS_SET(iso, L2ISO_ALLOW, DPNS_ALL_PORTS);
-	for (i = 0; i < L2ISO_PORT(0) && !ret; i++)
+	for (i = 0; i < L2ISO_PORT_IP4(0) && !ret; i++)
 		ret = dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION, i, iso,
 				       L2ISO_WORDS);
-	for (i = L2ISO_PORT(0); i < L2ISO_ENTRIES && !ret; i++)
-		ret = dpns_se_port_l2_allow(priv, i - L2ISO_PORT(0), 0);
+	for (i = L2ISO_PORT_IP4(0); i < L2ISO_ENTRIES && !ret; i++)
+		ret = dpns_se_port_l2_allow(priv, i - L2ISO_PORT_IP4(0), 0);
 
 	return ret;
 }
@@ -334,11 +335,18 @@ int dpns_se_port_pvid(struct dpns_priv *priv, unsigned int port, u16 pvid)
 int dpns_se_port_l2_allow(struct dpns_priv *priv, unsigned int port, u32 ports)
 {
 	u32 iso[L2ISO_WORDS] = {};
+	int ret;
 
 	DPNS_SET(iso, L2ISO_OFFLOAD, DPNS_ALL_PORTS);
 	DPNS_SET(iso, L2ISO_ALLOW, ports | BIT(DPNS_HOST_PORT));
-	return dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION, L2ISO_PORT(port),
-				iso, L2ISO_WORDS);
+	ret = dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION,
+			       L2ISO_PORT_IP4(port), iso, L2ISO_WORDS);
+	/* the host sends to any port */
+	if (!ret && port < DPNS_HOST_PORT)
+		ret = dpns_table_write(priv, DPNS_TABLE_L2_ISOLATION,
+				       L2ISO_PORT(port), iso, L2ISO_WORDS);
+
+	return ret;
 }
 
 int dpns_se_init(struct dpns_priv *priv)
