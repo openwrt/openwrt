@@ -10,6 +10,7 @@ platform_check_image() {
 
 	case "$board" in
 	cisco,air-cap2702i|\
+	cisco,air-cap3602i|\
 	cisco,air-cap3702i)
 		echo "Sysupgrade is not currently supported on $board (copy initramfs-kernel.bin to flash: via ROMMON)."
 		return 1
@@ -28,6 +29,7 @@ platform_do_upgrade() {
 
 	case "$board" in
 	cisco,air-cap2702i|\
+	cisco,air-cap3602i|\
 	cisco,air-cap3702i)
 		echo "Sysupgrade is not currently supported on $board (copy initramfs-kernel.bin to flash: via ROMMON)."
 		return 1
