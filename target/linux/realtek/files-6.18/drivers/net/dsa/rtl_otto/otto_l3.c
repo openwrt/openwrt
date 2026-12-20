@@ -315,9 +315,15 @@ static int otto_l3_83xx_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool e
 	if (!enable)
 		return pr.valid ? -EIO : 0;
 
+	/* Only the IP family and the switch MAC hit may restrict a guard. */
+	if (pr.spmmask_fix_m || pr.spn_m || pr.mgnt_vlan_m || pr.not_first_frag_m ||
+	    pr.frame_type_l4_m || pr.frame_type_l2_m || pr.otag_fmt_m || pr.itag_fmt_m ||
+	    pr.otag_exist_m || pr.itag_exist_m || pr.spm_m || pr.dip_m ||
+	    !ipv6_addr_any(&pr.dip6_m) || pr.icmp_igmp_m || pr.tos_proto_m)
+		return -EIO;
+
 	if (!pr.valid || pr.frame_type != frame_type || pr.frame_type_m != 3 ||
-	    !pr.dmac_hit_sw || !pr.dmac_hit_sw_m || pr.spm_m || pr.spn_m || pr.dip_m ||
-	    !ipv6_addr_any(&pr.dip6_m) || pr.cond_not || pr.cond_and1 || pr.cond_and2 ||
+	    !pr.dmac_hit_sw || !pr.dmac_hit_sw_m || pr.cond_not || pr.cond_and1 || pr.cond_and2 ||
 	    !pr.fwd_sel || pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT ||
 	    pr.fwd_data != priv->r->cpu_port)
 		return -EIO;

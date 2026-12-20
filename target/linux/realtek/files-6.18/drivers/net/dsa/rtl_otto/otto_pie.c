@@ -140,6 +140,22 @@ int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_
 	return priv->pie->rule_install(priv, pr, idx);
 }
 
+static int otto_pie_83xx_lookup_update(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 want)
+{
+	u32 val;
+	int err;
+
+	err = regmap_update_bits(priv->map, reg, mask, want);
+	if (err)
+		return err;
+
+	err = regmap_read(priv->map, reg, &val);
+	if (err)
+		return err;
+
+	return (val & mask) == want ? 0 : -EIO;
+}
+
 /* Called under lookup_lock from the atomic FIB notifier. A single MMIO
  * update selects the preinstalled IPv4 and IPv6 traps. Reassert the
  * prefix enables too, in case an earlier error forced a CPU fallback.
@@ -150,18 +166,20 @@ static int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families, u32 
 	u32 routes = GENMASK(PIE_L3_RULES / PIE_BLOCK_SIZE - 1, 0) << (first + 2);
 	u32 mask = routes | (3U << first);
 	u32 want = routes | ((families & 3U) << first);
-	u32 val;
-	int err;
+	int err, fallback;
 
-	err = regmap_update_bits(priv->map, reg, mask, want);
+	err = otto_pie_83xx_lookup_update(priv, reg, mask, want);
 	if (!err)
-		err = regmap_read(priv->map, reg, &val);
-	if (!err && (val & mask) == want)
 		return 0;
 
 	/* Do not let a shorter prefix win if a hold could not be confirmed. */
-	regmap_clear_bits(priv->map, reg, routes);
-	return err ?: -EIO;
+	fallback = otto_pie_83xx_lookup_update(priv, reg, routes, 0);
+	if (fallback)
+		dev_err_ratelimited(priv->dev, "PIE routing block shutdown unconfirmed: %d\n",
+				    fallback);
+
+	/* Even a verified fallback needs a retry of the requested mask. */
+	return err;
 }
 
 /* RTL838X */
