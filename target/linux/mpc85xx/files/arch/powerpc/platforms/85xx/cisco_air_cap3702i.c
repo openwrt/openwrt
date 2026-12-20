@@ -94,12 +94,12 @@ static void __init cisco_air_cap3702i_pic_init(void)
 static void __init cisco_air_cap3702i_setup_arch(void)
 {
 	if (ppc_md.progress)
-		ppc_md.progress("cisco-3702i: setup_arch()", 0);
+		ppc_md.progress("cisco-ap3g2: setup_arch()", 0);
 
 	mpc85xx_smp_init();
 	fsl_pci_assign_primary();
 
-	pr_info("Cisco Aironet 3702i (AIR-CAP3702I) board\n");
+	pr_info("Cisco Aironet AP3G2 board\n");
 }
 
 static int __init cisco_air_cap3702i_publish_devices(void)
@@ -110,8 +110,8 @@ static int __init cisco_air_cap3702i_publish_devices(void)
 machine_arch_initcall(cisco_air_cap3702i, cisco_air_cap3702i_publish_devices);
 
 define_machine(cisco_air_cap3702i) {
-	.name			= "Cisco Aironet 3702i",
-	.compatible		= "cisco,air-cap3702i",
+	.name			= "Cisco Aironet AP3G2",
+	.compatible		= "cisco,ap3g2",
 	.setup_arch		= cisco_air_cap3702i_setup_arch,
 	.init_IRQ		= cisco_air_cap3702i_pic_init,
 #ifdef CONFIG_PCI

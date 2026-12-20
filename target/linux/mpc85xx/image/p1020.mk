@@ -89,20 +89,13 @@ define Device/aerohive_hiveap-330
 endef
 TARGET_DEVICES += aerohive_hiveap-330
 
-define Device/cisco_air-cap3702i
+define Device/cisco_ap3g2
   DEVICE_VENDOR := Cisco
-  DEVICE_MODEL := Aironet 3702i
-  DEVICE_ALT0_VENDOR := Cisco
-  DEVICE_ALT0_MODEL := AIR-CAP3702I
-  DEVICE_ALT1_VENDOR := Cisco
-  DEVICE_ALT1_MODEL := AIR-SAP3702I
-  DEVICE_DTS := cisco-air-cap3702i
   DEVICE_PACKAGES := kmod-p1023-fman-im fman-ucode-p1023 kmod-phy-marvell \
 	kmod-mwlwifi mwlwifi-firmware-88w8864 \
 	kmod-mwl8k mwl8k-firmware \
 	kmod-eeprom-at24
   BLOCKSIZE := 128k
-  KERNEL_NAME := simpleImage.cisco-air-cap3702i
   KERNEL_ENTRY := 0x03000000
   KERNEL_LOADADDR := 0x03000000
   CISCO_LOADER_LOADADDR := 0x02ffe000
@@ -111,6 +104,29 @@ define Device/cisco_air-cap3702i
   KERNEL := kernel-bin | cisco-smp-loader $(1) | cisco-ap3g2-image raw
   KERNEL_INITRAMFS := kernel-bin | cisco-smp-loader $(1) | cisco-ap3g2-image raw
   IMAGES :=
+endef
+
+define Device/cisco_air-cap2702i
+  $(Device/cisco_ap3g2)
+  DEVICE_MODEL := Aironet 2702i
+  DEVICE_ALT0_VENDOR := Cisco
+  DEVICE_ALT0_MODEL := AIR-CAP2702I
+  DEVICE_ALT1_VENDOR := Cisco
+  DEVICE_ALT1_MODEL := AIR-SAP2702I
+  DEVICE_DTS := cisco-air-cap2702i
+  KERNEL_NAME := simpleImage.cisco-air-cap2702i
+endef
+TARGET_DEVICES += cisco_air-cap2702i
+
+define Device/cisco_air-cap3702i
+  $(Device/cisco_ap3g2)
+  DEVICE_MODEL := Aironet 3702i
+  DEVICE_ALT0_VENDOR := Cisco
+  DEVICE_ALT0_MODEL := AIR-CAP3702I
+  DEVICE_ALT1_VENDOR := Cisco
+  DEVICE_ALT1_MODEL := AIR-SAP3702I
+  DEVICE_DTS := cisco-air-cap3702i
+  KERNEL_NAME := simpleImage.cisco-air-cap3702i
 endef
 TARGET_DEVICES += cisco_air-cap3702i
 
