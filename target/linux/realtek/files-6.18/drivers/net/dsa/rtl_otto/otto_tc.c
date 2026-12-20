@@ -275,26 +275,6 @@ static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 	return 0;
 }
 
-static int otto_tc_parse_fwd(struct otto_dsa_priv *priv,
-			     const struct flow_action_entry *act, struct rtl83xx_flow *flow)
-{
-	struct net_device *dev = act->dev;
-	int port;
-
-	port = otto_dsa_port_from_netdev(dev, priv);
-	if (port < 0) {
-		netdev_info(dev, "not a DSA port on this switch\n");
-		return -EINVAL;
-	}
-
-	flow->rule.fwd_sel = true;
-	flow->rule.fwd_data = port;
-	dev_dbg(priv->dev, "redirect/mirror to port %d\n", port);
-	otto_tc_flow_bypass_all(flow);
-
-	return 0;
-}
-
 static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload *f,
 			    struct rtl83xx_flow *flow)
 {
@@ -371,27 +351,25 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			return -EOPNOTSUPP;
 
 		case FLOW_ACTION_REDIRECT:
-			dev_dbg(priv->dev, "action REDIRECT\n");
-			err = otto_tc_parse_fwd(priv, act, flow);
-			if (err)
-				return err;
-			flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
-			break;
-
 		case FLOW_ACTION_MIRRED:
-			dev_dbg(priv->dev, "action MIRRED\n");
-			if (!priv->mirror->pie_group) {
-				err = otto_tc_parse_fwd(priv, act, flow);
-				if (err)
-					return err;
-				flow->rule.fwd_act = PIE_ACT_COPY_TO_PORT;
-				break;
-			}
 			port = otto_dsa_port_from_netdev(act->dev, priv);
 			if (port < 0) {
-				netdev_info(act->dev, "not a DSA port on this switch\n");
-				return -EINVAL;
+				NL_SET_ERR_MSG_MOD(f->common.extack,
+						   "target must be a user port on this switch");
+				return port;
 			}
+
+			if (act->id == FLOW_ACTION_REDIRECT || !priv->mirror->pie_group) {
+				flow->rule.fwd_sel = true;
+				flow->rule.fwd_data = port;
+				if (act->id == FLOW_ACTION_REDIRECT)
+					flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+				else
+					flow->rule.fwd_act = PIE_ACT_COPY_TO_PORT;
+				otto_tc_flow_bypass_all(flow);
+				break;
+			}
+
 			/* A copy through the forwarding action would take over the
 			 * forwarding decision of the L3 rules in later blocks.
 			 */

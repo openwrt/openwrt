@@ -48,10 +48,13 @@ int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv
 	 * }
 	 */
 
+	if (!dev)
+		return -EINVAL;
+
 	for (int i = 0; i < priv->r->cpu_port; i++) {
-		if (!priv->ports[i].dp)
-			continue;
-		if (priv->ports[i].dp->user == dev)
+		const struct dsa_port *dp = priv->ports[i].dp;
+
+		if (dp && dp->type == DSA_PORT_TYPE_USER && dp->user == dev)
 			return i;
 	}
 
