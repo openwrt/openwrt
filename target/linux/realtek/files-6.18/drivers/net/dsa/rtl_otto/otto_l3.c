@@ -2798,7 +2798,7 @@ static void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_
  */
 static void otto_l3_lookup_sync(struct otto_l3_ctrl *ctrl)
 {
-	u8 want = ctrl->lookup_blocked;
+	u8 want = ctrl->lookup_blocked | ctrl->lookup_lost;
 	int err;
 
 	lockdep_assert_held(&ctrl->lookup_lock);
@@ -2829,6 +2829,16 @@ static void otto_l3_lookup_hold(struct otto_l3_ctrl *ctrl, bool ipv6)
 
 	guard(spinlock_irqsave)(&ctrl->lookup_lock);
 	ctrl->fib_pending[ipv6]++;
+	otto_l3_lookup_sync(ctrl);
+}
+
+static void otto_l3_lookup_lost(struct otto_l3_ctrl *ctrl, bool ipv6)
+{
+	if (!ctrl->cfg->fib_lookup)
+		return;
+
+	guard(spinlock_irqsave)(&ctrl->lookup_lock);
+	ctrl->lookup_lost |= ipv6 ? FIB_GUARD_V6 : FIB_GUARD_V4;
 	otto_l3_lookup_sync(ctrl);
 }
 
@@ -5457,6 +5467,7 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 
 	fib_work = kzalloc(sizeof(*fib_work), GFP_ATOMIC);
 	if (!fib_work) {
+		otto_l3_lookup_lost(ctrl, info->family == AF_INET6);
 		otto_l3_resync_request(ctrl, 0);
 		return NOTIFY_BAD;
 	}
@@ -6398,6 +6409,16 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 	list_for_each_entry_safe(r, tmp, &fw->ctrl->routes_list, list)
 		if (r->tb_id)
 			otto_l3_route_teardown(fw->ctrl, r);
+
+	/* The notifier is detached. Only verified guards can take over
+	 * events lost before this dump, including a missed deletion.
+	 */
+	if (ctrl->cfg->fib_lookup && ctrl->replaying &&
+	    ctrl->guard_want == FIB_GUARD_BOTH && !ctrl->guard_dirty) {
+		guard(spinlock_irqsave)(&ctrl->lookup_lock);
+		ctrl->lookup_lost = 0;
+		otto_l3_lookup_sync(ctrl);
+	}
 
 	/* Only the next dump counts. A stale row stays pinned separately. */
 	ctrl->replay_failed = 0;
