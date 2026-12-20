@@ -1,0 +1,37 @@
+From 07da63054ca3a0ed6c0cdd0115ccd8c23b654e08 Mon Sep 17 00:00:00 2001
+From: Michael Zavertkin <misha.zavertkin@mail.ru>
+Date: Fri, 25 Dec 2026 23:38:44 +0700
+Subject: [PATCH 3/4] i2c: rtl9300: WARN on possible buffer overruns
+
+If an invalid length get past the check in rtl9300_i2c_prepare_xfer(),
+there is definitely a bug in the driver that is worth a WARN().
+
+Signed-off-by: Michael Zavertkin <misha.zavertkin@mail.ru>
+---
+ drivers/i2c/busses/i2c-rtl9300.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -250,8 +250,8 @@ static int rtl9300_i2c_read(struct rtl93
+ 	u32 vals[4] = {};
+ 	int i, ret;
+ 
+-	if (len > 16)
+-		return -EIO;
++	if (WARN_ON_ONCE(len > sizeof(vals)))
++		return -EINVAL;
+ 
+ 	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
+ 	if (ret)
+@@ -270,8 +270,8 @@ static int rtl9300_i2c_write(struct rtl9
+ 	u32 vals[4] = {};
+ 	int i;
+ 
+-	if (len > 16)
+-		return -EIO;
++	if (WARN_ON_ONCE(len > sizeof(vals)))
++		return -EINVAL;
+ 
+ 	for (i = 0; i < len; i++) {
+ 		unsigned int shift = (i % 4) * 8;
