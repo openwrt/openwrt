@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Common Device Tree Include for Cisco Aironet AP3G2 family
+ * (Freescale/NXP QorIQ P1023 dual-core e500v2 @ 800 MHz, FMan v2)
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+/include/ "fsl/p1023si-pre.dtsi"
+
+/ {
+	aliases {
+		ethernet0 = &enet0;
+		label-mac-device = &enet0;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,9600 pci=realloc";
+		bootargs-override = "console=ttyS0,9600 pci=realloc";
+		stdout-path = &serial0;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * Secondary-core boot page + ePAPR spin table, installed by
+		 * cisco-smp-loader before the OpenWrt boot wrapper starts.
+		 * Kept in the linear map (no "no-map") because smp_85xx_start_cpu()
+		 * accesses lowmem cpu-release-addr via phys_to_virt().
+		 */
+		cpu1-bootpage@ff00000 {
+			reg = <0x0 0x0ff00000 0x0 0x00001000>;
+		};
+
+		bman_fbpr: bman-fbpr {
+		};
+
+		qman_fqd: qman-fqd {
+		};
+
+		qman_pfdr: qman-pfdr {
+		};
+	};
+
+	qportals: qman-portals {
+	};
+
+	bportals: bman-portals {
+	};
+
+	lbc: localbus@e0005000 {
+		reg = <0x0 0xe0005000 0x0 0x1000>;
+		ranges = <0x0 0x0 0x0 0xe8000000 0x04000000>; /* 64 MiB NOR window (LAW00) */
+
+		flash: flash@0 {
+			compatible = "cfi-flash";
+			reg = <0x0 0x0 0x04000000>; /* 64 MiB NOR Flash */
+			bank-width = <2>;
+			device-width = <2>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "flashfs_low";
+					reg = <0x00000000 0x03800000>;
+					read-only;
+				};
+
+				partition@3800000 {
+					label = "rootfs_data";
+					reg = <0x03800000 0x00400000>;
+				};
+
+				partition@3c00000 {
+					label = "rommon_env";
+					reg = <0x03c00000 0x00400000>;
+					read-only;
+				};
+			};
+		};
+	};
+
+	soc: soc@e0000000 {
+		/* 2 MiB P1023 CCSR window covering peripherals (0x0..0xfffff) and FMan (0x100000..0x1fffff) */
+		ranges = <0x0 0x0 0xe0000000 0x200000>;
+
+		i2c@3000 {
+			eeprom@50 {
+				compatible = "atmel,24c02";
+				reg = <0x50>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					macaddr_eeprom_1a: mac-address@1a {
+						compatible = "mac-base";
+						reg = <0x1a 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+		};
+
+		gpio0: gpio-controller@fc00 {
+			/*
+			 * Cisco AP3G2 radio power and reset GPIOs on P1023 GPIO0
+			 * (big-endian bit numbering, 0 = MSB):
+			 *   GPIO 1  (0x40000000): 2.4 GHz radio reset, active-low
+			 *   GPIO 3  (0x10000000): 5 GHz radio reset, active-low
+			 *   GPIO 9  (0x00400000): Radio power rail 0 enable, active-high
+			 *   GPIO 10 (0x00200000): Radio power rail 1 enable, active-high
+			 */
+			radio-power-en0-hog {
+				gpio-hog;
+				gpios = <9 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-power-en0";
+			};
+
+			radio-power-en1-hog {
+				gpio-hog;
+				gpios = <10 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-power-en1";
+			};
+
+			radio-24g-reset-hog {
+				gpio-hog;
+				gpios = <1 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-24g-reset-n";
+			};
+
+			radio-5g-reset-hog {
+				gpio-hog;
+				gpios = <3 GPIO_ACTIVE_HIGH>;
+				output-high;
+				line-name = "radio-5g-reset-n";
+			};
+		};
+
+		enet0: ethernet@100000 {
+			compatible = "fsl,p1023-fman-im";
+			reg = <0x100000 0x100000>;
+			phy-handle = <&phy0>;
+			phy-connection-type = "rgmii-id";
+			nvmem-cells = <&macaddr_eeprom_1a 0>;
+			nvmem-cell-names = "mac-address";
+		};
+
+		mdio@1e1120 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "fsl,fman-mdio";
+			reg = <0x1e1120 0xee0>;
+
+			phy0: ethernet-phy@0 {
+				reg = <0x0>;
+				compatible = "marvell,88e1510", "ethernet-phy-ieee802.3-c22";
+			};
+		};
+	};
+
+	/*
+	 * P1023 PCIe controller @ 0x9000 (5 GHz radio, domain 9000:).
+	 * Placed before @ 0xa000 so the 5 GHz radio enumerates first as phy0.
+	 */
+	pci0: pcie@e0009000 {
+		reg = <0x0 0xe0009000 0x0 0x1000>;
+		ranges = <0x2000000 0x0 0x80000000 0 0x80000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc10000 0x0 0x10000>;
+
+		pcie@0 {
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				0000 0x0 0x0 0x1 &mpic 4 2 0 0
+				0000 0x0 0x0 0x2 &mpic 5 2 0 0
+				0000 0x0 0x0 0x3 &mpic 6 2 0 0
+				0000 0x0 0x0 0x4 &mpic 7 2 0 0
+			>;
+			ranges = <0x2000000 0x0 0x80000000
+				  0x2000000 0x0 0x80000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+
+			wifi@0,0 {
+				reg = <0x0000 0 0 0 0>;
+				nvmem-cells = <&macaddr_eeprom_1a 1>;
+				nvmem-cell-names = "mac-address";
+			};
+		};
+	};
+
+	/* P1023 PCIe controller @ 0xa000 (2.4 GHz radio, domain a000:) */
+	pci1: pcie@e000a000 {
+		reg = <0x0 0xe000a000 0x0 0x1000>;
+		ranges = <0x2000000 0x0 0xa0000000 0 0xa0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc20000 0x0 0x10000>;
+
+		pcie@0 {
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				/*
+				 * P1023 routing: controller @a000 -> MPIC external IRQ 0..3.
+				 * INTA on IRQ 0 verified on hardware (mwl8k); B..D per SoC convention.
+				 */
+				0000 0x0 0x0 0x1 &mpic 0 2 0 0
+				0000 0x0 0x0 0x2 &mpic 1 2 0 0
+				0000 0x0 0x0 0x3 &mpic 2 2 0 0
+				0000 0x0 0x0 0x4 &mpic 3 2 0 0
+			>;
+			ranges = <0x2000000 0x0 0xa0000000
+				  0x2000000 0x0 0xa0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+
+			wifi@0,0 {
+				reg = <0x0000 0 0 0 0>;
+				nvmem-cells = <&macaddr_eeprom_1a 2>;
+				nvmem-cell-names = "mac-address";
+			};
+		};
+	};
+
+	/* P1023 PCIe controller @ 0xb000 (optional RM3000 expansion module, domain b000:) */
+	pci2: pcie@e000b000 {
+		reg = <0x0 0xe000b000 0x0 0x1000>;
+		status = "disabled";
+		ranges = <0x2000000 0x0 0xc0000000 0 0xc0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0 0xefc30000 0x0 0x10000>;
+
+		pcie@0 {
+			interrupt-map-mask = <0xf800 0 0 7>;
+			interrupt-map = <
+				0000 0x0 0x0 0x1 &mpic 8 2 0 0
+				0000 0x0 0x0 0x2 &mpic 9 2 0 0
+				0000 0x0 0x0 0x3 &mpic 10 2 0 0
+				0000 0x0 0x0 0x4 &mpic 11 2 0 0
+			>;
+			ranges = <0x2000000 0x0 0xc0000000
+				  0x2000000 0x0 0xc0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+		};
+	};
+};
+
+/include/ "fsl/p1023si-post.dtsi"
+
+/*
+ * Cisco ROMMON does not apply U-Boot FDT clock fixups or configure QMan/BMan
+ * portal LAWs. Populate explicit CPU/CCB/UART clocks after p1023si-post.dtsi,
+ * drop pci* aliases so PCI domains remain 9000:/a000:/b000:, and remove/disable
+ * unused QMan/BMan and unrouted SoC peripherals.
+ */
+/delete-node/ &bman_fbpr;
+/delete-node/ &qman_fqd;
+/delete-node/ &qman_pfdr;
+/delete-node/ &qportals;
+/delete-node/ &bportals;
+/delete-node/ &qman;
+/delete-node/ &bman;
+/delete-node/ &crypto;
+
+/ {
+	aliases {
+		/delete-property/ serial1;
+		/delete-property/ pci0;
+		/delete-property/ pci1;
+		/delete-property/ pci2;
+		/delete-property/ crypto;
+		/delete-property/ sec_jr0;
+		/delete-property/ sec_jr1;
+		/delete-property/ sec_jr2;
+		/delete-property/ sec_jr3;
+		/delete-property/ rtic_a;
+		/delete-property/ rtic_b;
+		/delete-property/ rtic_c;
+		/delete-property/ rtic_d;
+	};
+
+	cpus {
+		PowerPC,P1023@0 {
+			bus-frequency = <320000000>;
+			clock-frequency = <800000000>;
+			timebase-frequency = <40000000>;
+		};
+
+		PowerPC,P1023@1 {
+			bus-frequency = <320000000>;
+			clock-frequency = <800000000>;
+			timebase-frequency = <40000000>;
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x0ff00800>;
+		};
+	};
+};
+
+&soc {
+	bus-frequency = <320000000>;
+
+	serial@4500 {
+		clock-frequency = <320000000>;
+		current-speed = <9600>;
+	};
+
+	serial@4600 {
+		status = "disabled";
+	};
+
+	spi@7000 {
+		status = "disabled";
+	};
+
+	usb@22000 {
+		status = "disabled";
+	};
+};

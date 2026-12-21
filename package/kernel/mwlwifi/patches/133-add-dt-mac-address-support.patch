@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:05:00 -0800
+Subject: [PATCH] mwlwifi: support reading permanent MAC address from Device Tree
+
+Support reading the radio MAC address from Device Tree / NVMEM via
+of_get_mac_address() (handling -EPROBE_DEFER before touching PCI
+hardware in pcie_probe()). Cisco AP3G2 boards do not program valid IEEE
+MAC addresses into Marvell radio OTP; without a Device Tree / NVMEM MAC
+override, radios either register unprogrammed OTP bytes or fail
+interface bring-up with -EADDRNOTAVAIL when the OTP multicast bit is
+set.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/core.c
++++ b/core.c
+@@ -16,6 +16,7 @@
+ /* Description:  This file implements core layer related functions. */
+ 
+ #include <linux/etherdevice.h>
++#include <linux/of_net.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -852,6 +853,13 @@ static int mwl_wl_init(struct mwl_priv *
+ 		goto err_hif_init;
+ 	}
+ 
++	if (priv->dev) {
++		u8 dt_mac[ETH_ALEN];
++
++		if (!of_get_mac_address(priv->dev->of_node, dt_mac))
++			ether_addr_copy(priv->hw_data.mac_addr, dt_mac);
++	}
++
+ 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
+ 
+ 	if (priv->chip_type == MWL8964) {
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -17,6 +17,7 @@
+ 
+ #include <linux/module.h>
+ #include <linux/etherdevice.h>
++#include <linux/of_net.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -1692,6 +1693,13 @@ static int pcie_probe(struct pci_dev *pd
+ 	if (id->driver_data >= MWLUNKNOWN)
+ 		return -ENODEV;
+ 
++	{
++		u8 dt_mac[ETH_ALEN];
++
++		if (of_get_mac_address(pdev->dev.of_node, dt_mac) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++	}
++
+ 	if (!printed_version) {
+ 		pr_info("<<%s version %s>>\n",
+ 			PCIE_DRV_DESC, PCIE_DRV_VERSION);
