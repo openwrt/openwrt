@@ -65,10 +65,16 @@
 	};
 
 	gpio-keys {
-		compatible = "gpio-keys-polled";
+		compatible = "gpio-keys";
 		pinctrl-0 = <&gpio_keys_default>;
 		pinctrl-names = "default";
-		poll-interval = <100>;
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
 
 		button-wps {
 			label = "wps";
@@ -81,12 +87,14 @@
 			label = "rfkill";
 			linux,code = <KEY_RFKILL>;
 			gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
 		};
 
 		button-led {
 			label = "lights_toggle";
 			linux,code = <KEY_LIGHTS_TOGGLE>;
 			gpios = <&tlmm 64 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
 		};
 	};
 
@@ -168,7 +176,7 @@
 	};
 
 	gpio_keys_default: gpio-keys-default-state {
-		pins = "gpio19", "gpio43", "gpio64";
+		pins = "gpio19", "gpio43", "gpio44", "gpio64";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
