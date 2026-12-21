@@ -1,0 +1,41 @@
+From 49a5de57fbf3f08864b8593dde37945298ff0df4 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 25 Nov 2026 19:08:53 +0100
+Subject: [PATCH] drm/sun4i: vi scaler: Fix shifted field macros
+
+Some VSU field macros mask the value after shifting it, so they always
+evaluate to zero. Mask the value first. These macros aren't used yet.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -57,19 +57,19 @@
+ #define SUN8I_SCALER_VSU_CTRL_EN		BIT(0)
+ #define SUN8I_SCALER_VSU_CTRL_COEFF_RDY		BIT(4)
+ 
+-#define SUN50I_SCALER_VSU_SUB_ZERO_DIR_THR(x)	(((x) << 24) & 0xFF)
+-#define SUN50I_SCALER_VSU_ZERO_DIR_THR(x)		(((x) << 16) & 0xFF)
+-#define SUN50I_SCALER_VSU_HORZ_DIR_THR(x)		(((x) << 8) & 0xFF)
++#define SUN50I_SCALER_VSU_SUB_ZERO_DIR_THR(x)	(((x) & 0xFF) << 24)
++#define SUN50I_SCALER_VSU_ZERO_DIR_THR(x)		(((x) & 0xFF) << 16)
++#define SUN50I_SCALER_VSU_HORZ_DIR_THR(x)		(((x) & 0xFF) << 8)
+ #define SUN50I_SCALER_VSU_VERT_DIR_THR(x)		((x) & 0xFF)
+ 
+ #define SUN50I_SCALER_VSU_SCALE_MODE_UI		0
+ #define SUN50I_SCALER_VSU_SCALE_MODE_NORMAL	1
+ #define SUN50I_SCALER_VSU_SCALE_MODE_ED_SCALE	2
+ 
+-#define SUN50I_SCALER_VSU_EDGE_SHIFT(x)		(((x) << 16) & 0xF)
++#define SUN50I_SCALER_VSU_EDGE_SHIFT(x)		(((x) & 0xF) << 16)
+ #define SUN50I_SCALER_VSU_EDGE_OFFSET(x)		((x) & 0xFF)
+ 
+-#define SUN50I_SCALER_VSU_ANGLE_SHIFT(x)		(((x) << 16) & 0xF)
++#define SUN50I_SCALER_VSU_ANGLE_SHIFT(x)		(((x) & 0xF) << 16)
+ #define SUN50I_SCALER_VSU_ANGLE_OFFSET(x)		((x) & 0xFF)
+ 
+ void sun8i_vi_scaler_disable(struct sun8i_layer *layer);

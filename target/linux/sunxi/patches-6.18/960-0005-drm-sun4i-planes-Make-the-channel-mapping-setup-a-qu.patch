@@ -1,4 +1,4 @@
-From a7ecc270c84fa7b72432029dacf1a452e4364ea5 Mon Sep 17 00:00:00 2001
+From be2979a80079df811d6e4b8939bcce66c7d157b4 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Thu, 26 Nov 2026 02:10:47 +0000
 Subject: [PATCH] drm/sun4i: planes: Make the channel mapping setup a quirk
@@ -66,15 +66,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
  	.def_map = {
  		{
-@@ -36,6 +78,7 @@ static const struct sun50i_planes_quirks
- 		.scaler_mask    = 0,
- 		.scanline_yuv	= 4096,
+@@ -45,6 +87,7 @@ static const struct sun50i_planes_quirks
+ 		.scanline_rgb	= {2048, 2048, 2048, 0, 0, 0, 2048, 2048, 2048},
+ 		.scanline_ed	= {4096},
  	},
 +	.init_mapping = sun50i_h616_planes_init_mapping,
  };
  
  static const struct of_device_id sun50i_planes_of_table[] = {
-@@ -122,38 +165,6 @@ sun50i_planes_setup(struct device *dev,
+@@ -119,38 +162,6 @@ sun50i_planes_setup(struct device *dev,
  	return drm_planes;
  }
  
@@ -110,12 +110,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -	}
 -}
 -
- static const struct regmap_config sun50i_planes_regmap_config = {
- 	.name		= "planes",
- 	.reg_bits	= 32,
-@@ -210,7 +221,7 @@ static int sun50i_planes_probe(struct pl
- 	if (IS_ERR(planes->regs))
- 		return PTR_ERR(planes->regs);
+ static int sun50i_planes_probe(struct platform_device *pdev)
+ {
+ 	struct platform_device *clk_pdev;
+@@ -200,7 +211,7 @@ static int sun50i_planes_probe(struct pl
+ 		return dev_err_probe(dev, ret,
+ 				     "Couldn't get register offset\n");
  
 -	sun50i_planes_init_mapping(planes);
 +	planes->quirks->init_mapping(planes);
@@ -125,9 +125,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.h
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
 @@ -17,6 +17,7 @@
- 
  struct regmap;
  struct drm_device;
+ struct sun8i_shadow;
 +struct sun50i_planes;
  
  struct default_map {

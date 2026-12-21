@@ -1,0 +1,40 @@
+From fd39baecd14ebd66b4beac334282d24907e9726e Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 14 Mar 2026 20:23:45 +0100
+Subject: [PATCH] drm/sun4i: mixer: Remove read-modify-write operations
+
+Display Engine registers do not provide reliable readback, so
+read-modify-write accesses can occasionally use a stale value. One mixer
+update is redundant with the preceding full write and the other only
+preserves bits that are always zero. Replace both with complete writes.
+
+Fixes: 9d75b8c0b999 ("drm/sun4i: add support for Allwinner DE2 mixers")
+Fixes: d8b3f454dab4 ("drm/sun4i: sun8i: Avoid clearing blending order at each atomic commit")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 6 +-----
+ 1 file changed, 1 insertion(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -414,8 +414,7 @@ static void sun8i_mixer_mode_set(struct
+ 	else
+ 		val = 0;
+ 
+-	regmap_update_bits(engine->regs, SUN8I_MIXER_BLEND_OUTCTL(bld_base),
+-			   SUN8I_MIXER_BLEND_OUTCTL_INTERLACED, val);
++	regmap_write(engine->regs, SUN8I_MIXER_BLEND_OUTCTL(bld_base), val);
+ 
+ 	DRM_DEBUG_DRIVER("Switching display mixer interlaced mode %s\n",
+ 			 interlaced ? "on" : "off");
+@@ -517,9 +516,6 @@ static void sun8i_mixer_init(struct sun8
+ 		regmap_write(mixer->engine.regs,
+ 			     SUN8I_MIXER_BLEND_MODE(base, i),
+ 			     SUN8I_MIXER_BLEND_MODE_DEF);
+-
+-	regmap_update_bits(mixer->engine.regs, SUN8I_MIXER_BLEND_PIPE_CTL(base),
+-			   SUN8I_MIXER_BLEND_PIPE_CTL_EN_MSK, 0);
+ }
+ 
+ static int sun8i_mixer_bind(struct device *dev, struct device *master,

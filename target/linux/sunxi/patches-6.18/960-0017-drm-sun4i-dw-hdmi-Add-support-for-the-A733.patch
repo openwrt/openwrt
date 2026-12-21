@@ -1,4 +1,4 @@
-From 4a30fe90b36f2c94fbc1efad0824a7cdc571ff22 Mon Sep 17 00:00:00 2001
+From e5210645642a967e30c5ddbefa8c4d7fa3fb9008 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Thu, 26 Nov 2026 02:20:32 +0000
 Subject: [PATCH] drm/sun4i: dw-hdmi: Add support for the A733
@@ -57,7 +57,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	sun8i_hdmi_phy_set_ops(hdmi->phy, plat_data);
  
  	platform_set_drvdata(pdev, hdmi);
-@@ -251,6 +277,11 @@ static const struct sun8i_dw_hdmi_quirks
+@@ -252,6 +278,11 @@ static const struct sun8i_dw_hdmi_quirks
  	.use_drm_infoframe = true,
  };
  
@@ -69,7 +69,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct of_device_id sun8i_dw_hdmi_dt_ids[] = {
  	{
  		.compatible = "allwinner,sun8i-a83t-dw-hdmi",
-@@ -260,6 +291,10 @@ static const struct of_device_id sun8i_d
+@@ -261,6 +292,10 @@ static const struct of_device_id sun8i_d
  		.compatible = "allwinner,sun50i-h6-dw-hdmi",
  		.data = &sun50i_h6_quirks,
  	},

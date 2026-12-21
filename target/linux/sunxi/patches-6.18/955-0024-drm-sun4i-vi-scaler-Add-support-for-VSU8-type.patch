@@ -1,0 +1,102 @@
+From 23c877eb53d247a585e353e6c7372619cfdcea47 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 14 Mar 2026 15:37:21 +0100
+Subject: [PATCH] drm/sun4i: vi scaler: Add support for VSU8 type
+
+VSU8 type of VI scaler first appeared with DE33. It seems to be stripped
+down version of VSU10.
+
+Add support for it. Like the vendor driver, use scale mode 0 for packed
+YUV 4:2:2 formats on VSU8.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 50 ++++++++++++++++++++++---
+ 1 file changed, 45 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -898,9 +898,40 @@ static int sun8i_vi_scaler_coef_offset(u
+ }
+ 
+ /* Returns true if any coefficient has changed. */
+-static bool sun8i_vi_scaler_set_coeff(struct sun8i_shadow_block *shadow,
+-				      u32 hstep, u32 vstep,
+-				      const struct drm_format_info *format)
++static bool sun8i_vi_scaler_set_coeff_8(struct sun8i_shadow_block *shadow,
++					u32 hstep, u32 vstep,
++					const struct drm_format_info *format)
++{
++	const u32 *cy;
++	bool changed;
++	int offset;
++
++	if (format->hsub == 1 && format->vsub == 1)
++		cy = lan2coefftab32;
++	else
++		cy = bicubic4coefftab32;
++
++	offset = sun8i_vi_scaler_coef_offset(hstep);
++	changed = sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_YHCOEFF0(0),
++				      &lan2coefftab32[offset],
++				      SUN8I_VI_SCALER_COEFF_COUNT);
++	offset = sun8i_vi_scaler_coef_offset(vstep);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_YVCOEFF(0),
++				       &lan2coefftab32[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
++
++	offset = sun8i_vi_scaler_coef_offset(hstep / format->hsub);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_CHCOEFF0(0),
++				       &cy[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
++
++	return changed;
++}
++
++/* Returns true if any coefficient has changed. */
++static bool sun8i_vi_scaler_set_coeff_10(struct sun8i_shadow_block *shadow,
++					 u32 hstep, u32 vstep,
++					 const struct drm_format_info *format)
+ {
+ 	const u32 *ch_left, *ch_right, *cy;
+ 	bool changed = false;
+@@ -961,6 +992,7 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 	unsigned int type = layer->cfg->scaler_type[layer->channel];
+ 	u32 chphase, cvphase;
+ 	u32 insize, outsize;
++	bool changed;
+ 
+ 	hphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+ 	vphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+@@ -989,6 +1021,8 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 
+ 		if (format->hsub == 1 && format->vsub == 1)
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
++		else if (type == SUN8I_SCALER_VI_8 && format->num_planes == 1)
++			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
+ 		else if (type == SUN8I_SCALER_VI_ED && format->num_planes > 1 &&
+ 			 hscale < SUN8I_VI_SCALER_SCALE_UNIT &&
+ 			 vscale < SUN8I_VI_SCALER_SCALE_UNIT &&
+@@ -1045,13 +1079,19 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 	sun8i_shadow_write(layer->scaler_shadow,
+ 			   SUN8I_SCALER_VSU_CVPHASE, cvphase);
+ 
++	if (type == SUN8I_SCALER_VI_8)
++		changed = sun8i_vi_scaler_set_coeff_8(layer->scaler_shadow,
++						      hscale, vscale, format);
++	else
++		changed = sun8i_vi_scaler_set_coeff_10(layer->scaler_shadow,
++						       hscale, vscale, format);
++
+ 	/*
+ 	 * COEFF_RDY tells the scaler to switch to the coefficients written
+ 	 * last, so it must be set every time coefficients are written and
+ 	 * only then. Otherwise the scaler switches back to the old ones.
+ 	 */
+-	if (sun8i_vi_scaler_set_coeff(layer->scaler_shadow,
+-				      hscale, vscale, format))
++	if (changed)
+ 		sun8i_shadow_write_force(layer->scaler_shadow,
+ 					 SUN8I_SCALER_VSU_CTRL,
+ 					 SUN8I_SCALER_VSU_CTRL_EN |

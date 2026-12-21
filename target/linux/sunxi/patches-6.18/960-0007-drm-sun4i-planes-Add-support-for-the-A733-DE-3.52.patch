@@ -1,4 +1,4 @@
-From 6d0eec03dc2a80ea78c4038520515be8c9cfc266 Mon Sep 17 00:00:00 2001
+From d92de243c6dc67783b5a1e0c1fe3460b429e06b1 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Thu, 26 Nov 2026 02:12:00 +0000
 Subject: [PATCH] drm/sun4i: planes: Add support for the A733 DE 3.52
@@ -22,11 +22,15 @@ The engine has 0x3000 pixels of line buffer, of which each mixer gets
 first mixer the 0x2000 a single mixer can use and the second one the
 rest, and set the memory bus urgency depth the vendor BSP uses.
 
+The last UI channel is physical channel 9, so the per-channel layer
+configuration arrays grow to ten entries.
+
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- drivers/gpu/drm/sun4i/sun50i_planes.c | 80 +++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 79 +++++++++++++++++++++++++++
  drivers/gpu/drm/sun4i/sun50i_planes.h | 21 +++++++
- 2 files changed, 101 insertions(+)
+ drivers/gpu/drm/sun4i/sun8i_mixer.h   |  2 +-
+ 3 files changed, 101 insertions(+), 1 deletion(-)
 
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
@@ -38,7 +42,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  #include <linux/device.h>
  #include <linux/io.h>
  #include <linux/module.h>
-@@ -81,11 +82,65 @@ static const struct sun50i_planes_quirks
+@@ -90,11 +91,64 @@ static const struct sun50i_planes_quirks
  	.init_mapping = sun50i_h616_planes_init_mapping,
  };
  
@@ -85,8 +89,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	},
 +	.cfg = {
 +		.de_type	= SUN8I_MIXER_DE33,
-+		.scaler_mask    = 0,
-+		.scanline_yuv	= 4096,
++		.scanline_yuv	= {4096, 4096, 4096},
 +	},
 +	.init_mapping = sun60i_a733_planes_init_mapping,
 +	.has_tcon_mux = true,
@@ -104,7 +107,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	{ }
  };
  MODULE_DEVICE_TABLE(of, sun50i_planes_of_table);
-@@ -165,6 +220,31 @@ sun50i_planes_setup(struct device *dev,
+@@ -162,6 +216,31 @@ sun50i_planes_setup(struct device *dev,
  	return drm_planes;
  }
  
@@ -133,9 +136,9 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return regmap_write(planes->mapping, SUNXI_DE352_DE2TCON_MUX_REG, val);
 +}
 +
- static const struct regmap_config sun50i_planes_regmap_config = {
- 	.name		= "planes",
- 	.reg_bits	= 32,
+ static int sun50i_planes_probe(struct platform_device *pdev)
+ {
+ 	struct platform_device *clk_pdev;
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.h
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
 @@ -11,6 +11,24 @@
@@ -161,8 +164,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +#define SUNXI_DE352_DE2TCON_MUX_NONE		0xf
 +
  #define MAX_DISP	2
- #define MAX_CHANNELS	8
  #define UI_PLANE_OFFSET	6
+ 
 @@ -28,6 +46,7 @@ struct sun50i_planes_quirks {
  	struct default_map	def_map[MAX_DISP];
  	struct sun8i_layer_cfg	cfg;
@@ -171,12 +174,23 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  };
  
  struct sun50i_planes {
-@@ -39,6 +58,8 @@ struct sun50i_planes {
+@@ -40,6 +59,8 @@ struct sun50i_planes {
  struct drm_plane **
  sun50i_planes_setup(struct device *dev, struct drm_device *drm,
- 		    unsigned int mixer);
+ 		    unsigned int mixer, struct sun8i_shadow *shadow);
 +int sun50i_planes_set_output(struct device *dev, unsigned int mixer,
 +			     unsigned int tcon);
  
  extern struct platform_driver sun50i_planes_platform_driver;
  
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -149,7 +149,7 @@
+ #define SUN50I_MIXER_CDC0_EN			0xd0000
+ #define SUN50I_MIXER_CDC1_EN			0xd8000
+ 
+-#define MAX_CHANNELS	9
++#define MAX_CHANNELS	10
+ 
+ enum {
+ 	/* First mixer or second mixer with VEP support. */

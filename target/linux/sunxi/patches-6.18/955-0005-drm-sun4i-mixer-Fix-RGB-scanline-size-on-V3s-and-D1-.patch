@@ -1,0 +1,37 @@
+From 13ced8dcf509a5361c5852537d5611c0e0025445 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 25 Nov 2026 19:08:31 +0100
+Subject: [PATCH] drm/sun4i: mixer: Fix RGB scanline size on V3s and D1 mixer1
+
+VI scalers on V3s and D1 mixer1 have 1024 pixels long line buffer for RGB
+formats too, according to the vendor driver, not 2048. Wider RGB sources
+need horizontal coarse scaling there.
+
+Fixes: a7db690c0628 ("drm/sun4i: Improve VI scaling for DE2/DE3")
+Fixes: 30d334ce97ae ("drm/sun4i: Add support for D1 mixers")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -867,7 +867,7 @@ static const struct sun8i_mixer_cfg sun8
+ 		.vi_scaler_num	= 2,
+ 		.scaler_mask	= 0x3,
+ 		.scanline_yuv	= {1024, 1024},
+-		.scanline_rgb	= {2048, 2048},
++		.scanline_rgb	= {1024, 1024},
+ 	},
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 150000000,
+@@ -898,7 +898,7 @@ static const struct sun8i_mixer_cfg sun2
+ 		.vi_scaler_num	= 1,
+ 		.scaler_mask	= 0x1,
+ 		.scanline_yuv	= {1024},
+-		.scanline_rgb	= {2048},
++		.scanline_rgb	= {1024},
+ 		.de2_fcc_alpha	= 1,
+ 	},
+ 	.de_type	= SUN8I_MIXER_DE2,

@@ -1,0 +1,122 @@
+From 3f85d82901f65b0ae10b642ab651ccf771bc3b52 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 14 Mar 2026 14:58:01 +0100
+Subject: [PATCH] drm/sun4i: vi scaler: Add edge-detection support
+
+DE3 introduces a VI scaler variant with edge detection. Describe the new
+scaler type and program its direction, edge and angle controls.
+
+Like the vendor driver, use edge-directed scaling only for upscaling
+planar YUV formats, when the source fits into the line buffer.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c   |  1 +
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     |  1 +
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |  3 +++
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 22 ++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  1 +
+ 5 files changed, 28 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -40,6 +40,7 @@ static const struct sun50i_planes_quirks
+ 		 * and third colour component wrap around after 2048 pixels.
+ 		 */
+ 		.scanline_rgb	= {2048, 2048, 2048, 0, 0, 0, 2048, 2048, 2048},
++		.scanline_ed	= {4096},
+ 	},
+ };
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -1067,6 +1067,7 @@ static const struct sun8i_mixer_cfg sun5
+ 		},
+ 		.scanline_yuv	= {4096},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
++		.scanline_ed	= {2048},
+ 	},
+ 	.de_type	= SUN8I_MIXER_DE3,
+ 	.mod_rate	= 600000000,
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -183,6 +183,8 @@ struct sun8i_shadow;
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @scanline_yuv: array of sizes of a scanline for VI scaler for YUV formats.
+  * @scanline_rgb: array of sizes of a scanline for scaler for RGB formats.
++ * @scanline_ed: array of sizes of a scanline for VI scaler in edge detection
++ *	mode.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+  *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
+  */
+@@ -193,6 +195,7 @@ struct sun8i_layer_cfg {
+ 	unsigned int	de_type;
+ 	unsigned int	scanline_yuv[MAX_CHANNELS];
+ 	unsigned int	scanline_rgb[MAX_CHANNELS];
++	unsigned int	scanline_ed[MAX_CHANNELS];
+ 	unsigned int	de2_fcc_alpha : 1;
+ };
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -14,6 +14,7 @@
+ 
+ static const struct sun8i_shadow_region sun8i_vi_scaler_regions[] = {
+ 	{ 0x000, 5 },
++	{ 0x020, 4 },
+ 	{ 0x040, 2 },
+ 	{ 0x080, 7 },
+ 	{ 0x0c0, 7 },
+@@ -957,6 +958,7 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+ 			   const struct drm_format_info *format)
+ {
++	unsigned int type = layer->cfg->scaler_type[layer->channel];
+ 	u32 chphase, cvphase;
+ 	u32 insize, outsize;
+ 
+@@ -987,6 +989,11 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 
+ 		if (format->hsub == 1 && format->vsub == 1)
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
++		else if (type == SUN8I_SCALER_VI_ED && format->num_planes > 1 &&
++			 hscale < SUN8I_VI_SCALER_SCALE_UNIT &&
++			 vscale < SUN8I_VI_SCALER_SCALE_UNIT &&
++			 src_w <= layer->cfg->scanline_ed[layer->channel])
++			val = SUN50I_SCALER_VSU_SCALE_MODE_ED_SCALE;
+ 		else
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_NORMAL;
+ 
+@@ -996,6 +1003,21 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 				   SUN50I_SCALER_VSU_GLB_ALPHA, 0xff);
+ 	}
+ 
++	if (type == SUN8I_SCALER_VI_ED) {
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_DIR_THR,
++				   SUN50I_SCALER_VSU_VERT_DIR_THR(0x01) |
++				   SUN50I_SCALER_VSU_HORZ_DIR_THR(0xff));
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_EDGE_THR,
++				   SUN50I_SCALER_VSU_EDGE_SHIFT(8));
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_EDSCL_CTRL, 0);
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_ANGLE_THR,
++				   SUN50I_SCALER_VSU_ANGLE_SHIFT(2));
++	}
++
+ 	sun8i_shadow_write(layer->scaler_shadow,
+ 			   SUN8I_SCALER_VSU_OUTSIZE, outsize);
+ 	sun8i_shadow_write(layer->scaler_shadow,
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -25,6 +25,7 @@
+ #define SUN8I_VI_SCALER_SCALE_MAX		((1UL << 20) - 1)
+ 
+ #define SUN8I_VI_SCALER_SCALE_FRAC		20
++#define SUN8I_VI_SCALER_SCALE_UNIT		BIT(SUN8I_VI_SCALER_SCALE_FRAC)
+ #define SUN8I_VI_SCALER_PHASE_FRAC		20
+ #define SUN8I_VI_SCALER_COEFF_COUNT		32
+ #define SUN8I_VI_SCALER_SIZE(w, h)		(((h) - 1) << 16 | ((w) - 1))

@@ -1,0 +1,30 @@
+From 5836596991e56b1caf51e49b154aa00151845ee3 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:14:16 +0000
+Subject: [PATCH] drm/sun4i: planes: Describe the H616 channel 1 VSU10
+
+The H616 scaler of physical channel 1 is a VSU10, like the one of
+channel 0 without edge detection, while channels 2 and 6 to 8 have a
+VSU8. The vendor driver lists exactly that in its DE 3.3 feature table
+(de330_feat.c, scaler_type). Treating channel 1 as a VSU8 programs it
+with the 4-tap horizontal and 2-tap vertical coefficients of the
+smaller scaler.
+
+Describe channel 1 as a VSU10.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -31,7 +31,7 @@ static const struct sun50i_planes_quirks
+ 		.de_type	= SUN8I_MIXER_DE33,
+ 		.scaler_type    = {
+ 			[0] = SUN8I_SCALER_VI_ED,
+-			[1] = SUN8I_SCALER_VI_8,
++			[1] = SUN8I_SCALER_VI_10,
+ 			[2] = SUN8I_SCALER_VI_8,
+ 			[6] = SUN8I_SCALER_VI_8,
+ 			[7] = SUN8I_SCALER_VI_8,

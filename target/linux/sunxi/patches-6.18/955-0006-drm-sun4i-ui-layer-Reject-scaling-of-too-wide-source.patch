@@ -1,0 +1,65 @@
+From 74f347c0dd5b3ec02de0dcc60e27c47470089bc5 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Tue, 1 Dec 2026 08:57:40 +0100
+Subject: [PATCH] drm/sun4i: ui layer: Reject scaling of too wide sources
+
+Scaler line buffer limits the width of the source. VI channels shrink
+wider sources with coarse scaling first, but UI channels on DE2 and DE3
+can't do that. Scaler output is corrupted then. On H3, 2048 pixels wide
+source is scaled properly, while with 2064 pixels wide one some pixels
+on the left side are wrong already.
+
+Reject scaling of sources which are wider than scaler line buffer.
+Planes which are not scaled are not affected.
+
+Fixes: b862a648de3b ("drm/sun4i: Add support for HW scaling to DE2")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.h    |  2 +-
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -175,7 +175,7 @@ enum sun8i_mixer_type {
+  * @ccsc: select set of CCSC base addresses from the enumeration above.
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @scanline_yuv: array of sizes of a scanline for VI scaler for YUV formats.
+- * @scanline_rgb: array of sizes of a scanline for VI scaler for RGB formats.
++ * @scanline_rgb: array of sizes of a scanline for scaler for RGB formats.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+  *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
+  */
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -154,6 +154,7 @@ static int sun8i_ui_layer_atomic_check(s
+ 	struct drm_crtc_state *crtc_state;
+ 	const struct drm_format_info *fmt;
+ 	int min_scale, max_scale, ret;
++	u32 src_w, src_h;
+ 	u32 hw_fmt;
+ 
+ 	if (!crtc)
+@@ -197,6 +198,21 @@ static int sun8i_ui_layer_atomic_check(s
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * There is no coarse scaling on UI channels which would make a wider
++	 * source fit into the scaler line buffer.
++	 */
++	src_w = drm_rect_width(&new_plane_state->src) >> 16;
++	src_h = drm_rect_height(&new_plane_state->src) >> 16;
++	if (new_plane_state->visible &&
++	    src_w > layer->cfg->scanline_rgb[layer->channel] &&
++	    (src_w != drm_rect_width(&new_plane_state->dst) ||
++	     src_h != drm_rect_height(&new_plane_state->dst) ||
++	     ((new_plane_state->src.x1 | new_plane_state->src.y1) & 0xffff))) {
++		DRM_DEBUG_DRIVER("Source is too wide for scaler\n");
++		return -EINVAL;
++	}
++
+ 	return 0;
+ }
+ 

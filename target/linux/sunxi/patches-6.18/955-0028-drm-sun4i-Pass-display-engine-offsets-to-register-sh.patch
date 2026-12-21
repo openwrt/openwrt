@@ -1,0 +1,413 @@
+From 7274086499f7d92d2beb793210ec6b67c4a30793 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 28 Nov 2026 20:38:32 +0100
+Subject: [PATCH] drm/sun4i: Pass display engine offsets to register shadows
+
+The register command queue of DE33 addresses registers by their offset
+inside the display engine, so every shadow block has to know where it is
+located.
+
+Get the offsets of the mixer and planes register ranges from DT, relative
+to the display engine bus node, and pass them down to all shadow blocks.
+Older engines have no use for them.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c   | 12 ++++++++--
+ drivers/gpu/drm/sun4i/sun50i_planes.h   |  1 +
+ drivers/gpu/drm/sun4i/sun8i_csc.c       |  6 ++---
+ drivers/gpu/drm/sun4i/sun8i_csc.h       |  2 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     | 17 ++++++++++----
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |  1 +
+ drivers/gpu/drm/sun4i/sun8i_shadow.c    | 31 ++++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_shadow.h    |  5 +++-
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c  | 11 +++++----
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.h  |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.c |  5 ++--
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.h |  2 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c  | 12 ++++++----
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.h  |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c |  5 ++--
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  2 +-
+ 16 files changed, 90 insertions(+), 28 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -100,12 +100,14 @@ sun50i_planes_setup(struct device *dev,
+ 			layer = sun8i_vi_layer_init_one(drm, type, i, phy_ch,
+ 							map->num_ch,
+ 							&quirks->cfg, shadow,
+-							planes->base);
++							planes->base,
++							planes->reg_offset);
+ 		else
+ 			layer = sun8i_ui_layer_init_one(drm, type, i, phy_ch,
+ 							map->num_ch,
+ 							&quirks->cfg, shadow,
+-							planes->base);
++							planes->base,
++							planes->reg_offset);
+ 
+ 		if (IS_ERR(layer))
+ 			return ERR_PTR(dev_err_probe(drm->dev, PTR_ERR(layer),
+@@ -155,6 +157,7 @@ static int sun50i_planes_probe(struct pl
+ 	struct device *dev = &pdev->dev;
+ 	struct sun50i_planes *planes;
+ 	struct device_node *np;
++	int ret;
+ 
+ 	planes = devm_kzalloc(dev, sizeof(*planes), GFP_KERNEL);
+ 	if (!planes)
+@@ -192,6 +195,11 @@ static int sun50i_planes_probe(struct pl
+ 	if (IS_ERR(planes->base))
+ 		return PTR_ERR(planes->base);
+ 
++	ret = sun8i_shadow_reg_offset(dev->of_node, 0, &planes->reg_offset);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "Couldn't get register offset\n");
++
+ 	sun50i_planes_init_mapping(planes);
+ 
+ 	dev_set_drvdata(dev, planes);
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.h
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
+@@ -32,6 +32,7 @@ struct sun50i_planes {
+ 	struct regmap				*mapping;
+ 	const struct sun50i_planes_quirks	*quirks;
+ 	void __iomem				*base;
++	u32					reg_offset;
+ };
+ 
+ struct drm_plane **
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -41,7 +41,7 @@ static const u32 ccsc_base[][2] = {
+ };
+ 
+ int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-		   void __iomem *reg_base)
++		   void __iomem *reg_base, u32 reg_offset_base)
+ {
+ 	const struct sun8i_shadow_region *regions;
+ 	u32 base, size;
+@@ -60,8 +60,8 @@ int sun8i_csc_init(struct sun8i_layer *l
+ 		size = 0x40;
+ 	}
+ 
+-	layer->csc_shadow = sun8i_shadow_add_block(shadow, reg_base + base, size,
+-						   regions);
++	layer->csc_shadow = sun8i_shadow_add_block(shadow, reg_base + base,
++						   reg_offset_base + base, size, regions);
+ 
+ 	return layer->csc_shadow ? 0 : -ENOMEM;
+ }
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.h
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.h
+@@ -33,6 +33,6 @@ void sun8i_csc_config(struct sun8i_layer
+ 		      struct drm_plane_state *state);
+ void sun8i_de3_ccsc_init(void __iomem *base);
+ int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-		   void __iomem *reg_base);
++		   void __iomem *reg_base, u32 reg_offset_base);
+ 
+ #endif
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -425,7 +425,8 @@ static struct drm_plane **sun8i_layers_i
+ 
+ 		layer = sun8i_vi_layer_init_one(drm, type, i, i, plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+-						mixer->shadow, mixer->base);
++						mixer->shadow, mixer->base,
++						mixer->reg_offset);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev,
+ 				"Couldn't initialize overlay plane\n");
+@@ -447,7 +448,8 @@ static struct drm_plane **sun8i_layers_i
+ 		layer = sun8i_ui_layer_init_one(drm, type, index, index,
+ 						plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+-						mixer->shadow, mixer->base);
++						mixer->shadow, mixer->base,
++						mixer->reg_offset);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev, "Couldn't initialize %s plane\n",
+ 				i ? "overlay" : "primary");
+@@ -556,7 +558,8 @@ static int sun8i_mixer_init(struct sun8i
+ 	int plane_cnt, i;
+ 
+ 	mixer->blender_shadow = sun8i_shadow_add_block(mixer->shadow,
+-						       mixer->base + base, 0x104,
++						       mixer->base + base,
++						       mixer->reg_offset + base, 0x104,
+ 						       mixer->cfg->de_type == SUN8I_MIXER_DE2 ?
+ 						       sun8i_de2_blender_regions :
+ 						       sun8i_blender_regions);
+@@ -569,7 +572,7 @@ static int sun8i_mixer_init(struct sun8i
+ 		writel(1, mixer->top + SUN50I_MIXER_GLOBAL_CLK);
+ 	} else {
+ 		mixer->global_shadow = sun8i_shadow_add_block(mixer->shadow,
+-							      mixer->base, 0x10,
++							      mixer->base, 0, 0x10,
+ 							      sun8i_global_regions);
+ 		if (!mixer->global_shadow)
+ 			return -ENOMEM;
+@@ -705,6 +708,12 @@ static int sun8i_mixer_bind(struct devic
+ 		mixer->top = devm_platform_ioremap_resource_byname(pdev, "top");
+ 		if (IS_ERR(mixer->top))
+ 			return PTR_ERR(mixer->top);
++
++		ret = sun8i_shadow_reg_offset(dev->of_node, 0,
++					      &mixer->reg_offset);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "Couldn't get register offset\n");
+ 	}
+ 
+ 	mixer->reset = devm_reset_control_get(dev, NULL);
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -232,6 +232,7 @@ struct sun8i_mixer {
+ 	struct sun8i_shadow		*shadow;
+ 	struct sun8i_shadow_block		*global_shadow;
+ 	struct sun8i_shadow_block		*blender_shadow;
++	u32				reg_offset;
+ 	void __iomem			*base;
+ 	void __iomem			*top;
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_shadow.c
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.c
+@@ -8,6 +8,8 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/list.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/string.h>
+ 
+ #include "sun8i_shadow.h"
+@@ -34,6 +36,33 @@ struct sun8i_shadow {
+ 	bool dirty;
+ };
+ 
++/*
++ * Get the offset of a register range inside the display engine, which is
++ * described by the parent bus node.
++ */
++int sun8i_shadow_reg_offset(struct device_node *np, unsigned int index,
++			    u32 *offset)
++{
++	struct device_node *bus __free(device_node) = of_get_parent(np);
++	struct resource res, bus_res;
++	int ret;
++
++	ret = of_address_to_resource(np, index, &res);
++	if (ret)
++		return ret;
++
++	ret = of_address_to_resource(bus, 0, &bus_res);
++	if (ret)
++		return ret;
++
++	if (res.start < bus_res.start || res.end > bus_res.end)
++		return -EINVAL;
++
++	*offset = res.start - bus_res.start;
++
++	return 0;
++}
++
+ struct sun8i_shadow *sun8i_shadow_init(struct device *dev)
+ {
+ 	struct sun8i_shadow *shadow;
+@@ -96,7 +125,7 @@ void sun8i_shadow_flush(struct sun8i_sha
+ 
+ struct sun8i_shadow_block *
+ sun8i_shadow_add_block(struct sun8i_shadow *shadow, void __iomem *base,
+-		       unsigned int size,
++		       u32 reg_offset, unsigned int size,
+ 		       const struct sun8i_shadow_region *regions)
+ {
+ 	const struct sun8i_shadow_region *region;
+--- a/drivers/gpu/drm/sun4i/sun8i_shadow.h
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.h
+@@ -7,6 +7,7 @@
+ #include <linux/types.h>
+ 
+ struct device;
++struct device_node;
+ struct sun8i_shadow;
+ struct sun8i_shadow_block;
+ 
+@@ -17,13 +18,15 @@ struct sun8i_shadow_region {
+ };
+ 
+ struct sun8i_shadow *sun8i_shadow_init(struct device *dev);
++int sun8i_shadow_reg_offset(struct device_node *np, unsigned int index,
++			    u32 *offset);
+ bool sun8i_shadow_dirty(struct sun8i_shadow *shadow);
+ void sun8i_shadow_flush(struct sun8i_shadow *shadow);
+ void sun8i_shadow_invalidate(struct sun8i_shadow *shadow);
+ 
+ struct sun8i_shadow_block *
+ sun8i_shadow_add_block(struct sun8i_shadow *shadow, void __iomem *base,
+-		       unsigned int size,
++		       u32 reg_offset, unsigned int size,
+ 		       const struct sun8i_shadow_region *regions);
+ void sun8i_shadow_write(struct sun8i_shadow_block *block,
+ 			unsigned int reg, u32 value);
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -313,7 +313,8 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_shadow *shadow,
+-					    void __iomem *reg_base)
++					    void __iomem *reg_base,
++					    u32 reg_offset)
+ {
+ 	struct sun8i_layer *layer;
+ 	u32 ch_base;
+@@ -331,7 +332,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 
+ 	ch_base = sun8i_channel_base(layer);
+ 	layer->layer_shadow = sun8i_shadow_add_block(shadow, reg_base + ch_base,
+-						     0x100,
++						     reg_offset + ch_base, 0x100,
+ 						     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+ 						     de33_ui_regions : ui_regions);
+ 	if (!layer->layer_shadow)
+@@ -339,9 +340,11 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 
+ 	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+ 		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+-			ret = sun8i_vi_scaler_init(layer, shadow, reg_base);
++			ret = sun8i_vi_scaler_init(layer, shadow, reg_base,
++						   reg_offset);
+ 		else
+-			ret = sun8i_ui_scaler_init(layer, shadow, reg_base);
++			ret = sun8i_ui_scaler_init(layer, shadow, reg_base,
++						   reg_offset);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+ 	}
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -57,5 +57,6 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_shadow *shadow,
+-					    void __iomem *reg_base);
++					    void __iomem *reg_base,
++					    u32 reg_offset);
+ #endif /* _SUN8I_UI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
+@@ -113,11 +113,12 @@ static u32 sun8i_ui_scaler_base(struct s
+ }
+ 
+ int sun8i_ui_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-			 void __iomem *reg_base)
++			 void __iomem *reg_base, u32 reg_offset_base)
+ {
+ 	u32 base = sun8i_ui_scaler_base(layer);
+ 
+-	layer->scaler_shadow = sun8i_shadow_add_block(shadow, reg_base + base, 0x240,
++	layer->scaler_shadow = sun8i_shadow_add_block(shadow, reg_base + base,
++						      reg_offset_base + base, 0x240,
+ 						      sun8i_ui_scaler_regions);
+ 
+ 	return layer->scaler_shadow ? 0 : -ENOMEM;
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.h
+@@ -37,7 +37,7 @@
+ 
+ void sun8i_ui_scaler_disable(struct sun8i_layer *layer);
+ int sun8i_ui_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-			 void __iomem *reg_base);
++			 void __iomem *reg_base, u32 reg_offset_base);
+ void sun8i_ui_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase);
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -429,7 +429,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_shadow *shadow,
+-					    void __iomem *reg_base)
++					    void __iomem *reg_base,
++					    u32 reg_offset)
+ {
+ 	u32 supported_encodings, supported_ranges;
+ 	unsigned int format_count;
+@@ -451,23 +452,26 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 
+ 	ch_base = sun8i_channel_base(layer);
+ 	layer->layer_shadow = sun8i_shadow_add_block(shadow, reg_base + ch_base,
++						     reg_offset + ch_base,
+ 						     0x100, vi_regions);
+ 	if (!layer->layer_shadow)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+-		ret = sun8i_vi_scaler_init(layer, shadow, reg_base);
++		ret = sun8i_vi_scaler_init(layer, shadow, reg_base, reg_offset);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+ 	}
+ 
+-	ret = sun8i_csc_init(layer, shadow, reg_base);
++	ret = sun8i_csc_init(layer, shadow, reg_base, reg_offset);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
+ 	if (layer->cfg->de2_fcc_alpha) {
+ 		layer->fcc_shadow = sun8i_shadow_add_block(shadow, reg_base + SUN8I_MIXER_FCC,
+-							   0x94, fcc_regions);
++							   reg_offset + SUN8I_MIXER_FCC,
++							   0x94,
++							   fcc_regions);
+ 		if (!layer->fcc_shadow)
+ 			return ERR_PTR(-ENOMEM);
+ 	}
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -54,5 +54,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_shadow *shadow,
+-					    void __iomem *reg_base);
++					    void __iomem *reg_base,
++					    u32 reg_offset);
+ #endif /* _SUN8I_VI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -871,11 +871,12 @@ static u32 sun8i_vi_scaler_base(struct s
+ }
+ 
+ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-			 void __iomem *reg_base)
++			 void __iomem *reg_base, u32 reg_offset_base)
+ {
+ 	u32 base = sun8i_vi_scaler_base(layer);
+ 
+-	layer->scaler_shadow = sun8i_shadow_add_block(shadow, reg_base + base, 0x880,
++	layer->scaler_shadow = sun8i_shadow_add_block(shadow, reg_base + base,
++						      reg_offset_base + base, 0x880,
+ 						      sun8i_vi_scaler_regions);
+ 
+ 	return layer->scaler_shadow ? 0 : -ENOMEM;
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -75,7 +75,7 @@
+ 
+ void sun8i_vi_scaler_disable(struct sun8i_layer *layer);
+ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+-			 void __iomem *reg_base);
++			 void __iomem *reg_base, u32 reg_offset_base);
+ void sun8i_vi_scaler_coarse(struct sun8i_layer *layer,
+ 			    const struct drm_plane_state *state, bool yuv,
+ 			    u32 *src_w, u32 *src_h, u32 dst_w, u32 dst_h);

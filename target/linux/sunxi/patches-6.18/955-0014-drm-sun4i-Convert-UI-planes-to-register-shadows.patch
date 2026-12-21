@@ -1,0 +1,241 @@
+From 61fb40c794785175db514352d1a84a4918d2ca6e Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 18 Jul 2026 13:29:54 +0200
+Subject: [PATCH] drm/sun4i: Convert UI planes to register shadows
+
+Route UI plane registers through register shadows too, so all plane types
+are written to the hardware at the same time.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c  |  3 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c    |  3 +-
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 60 ++++++++++++++------------
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.h | 41 +++++++++---------
+ 4 files changed, 57 insertions(+), 50 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -100,7 +100,8 @@ sun50i_planes_setup(struct device *dev,
+ 		else
+ 			layer = sun8i_ui_layer_init_one(drm, type, planes->regs,
+ 							i, phy_ch, map->num_ch,
+-							&quirks->cfg);
++							&quirks->cfg, shadow,
++							planes->base);
+ 
+ 		if (IS_ERR(layer))
+ 			return ERR_PTR(dev_err_probe(drm->dev, PTR_ERR(layer),
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -360,7 +360,8 @@ static struct drm_plane **sun8i_layers_i
+ 
+ 		layer = sun8i_ui_layer_init_one(drm, type, mixer->engine.regs,
+ 						index, index, plane_cnt,
+-						&mixer->cfg->lay_cfg);
++						&mixer->cfg->lay_cfg,
++						mixer->shadow, mixer->base);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev, "Couldn't initialize %s plane\n",
+ 				i ? "overlay" : "primary");
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -21,16 +21,15 @@
+ #include <drm/drm_probe_helper.h>
+ 
+ #include "sun8i_mixer.h"
++#include "sun8i_shadow.h"
+ #include "sun8i_ui_layer.h"
+ #include "sun8i_ui_scaler.h"
+ #include "sun8i_vi_scaler.h"
+ 
+ static void sun8i_ui_layer_disable(struct sun8i_layer *layer)
+ {
+-	u32 ch_base = sun8i_channel_base(layer);
+-
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_LAYER_ATTR(ch_base, layer->overlay), 0);
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_LAYER_ATTR(layer->overlay), 0);
+ }
+ 
+ static void sun8i_ui_layer_update_attributes(struct sun8i_layer *layer,
+@@ -38,9 +37,8 @@ static void sun8i_ui_layer_update_attrib
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	const struct drm_format_info *fmt;
+-	u32 val, ch_base, hw_fmt;
++	u32 val, hw_fmt;
+ 
+-	ch_base = sun8i_channel_base(layer);
+ 	fmt = state->fb->format;
+ 	sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
+ 
+@@ -51,8 +49,8 @@ static void sun8i_ui_layer_update_attrib
+ 	val |= hw_fmt << SUN8I_MIXER_CHAN_UI_LAYER_ATTR_FBFMT_OFFSET;
+ 	val |= SUN8I_MIXER_CHAN_UI_LAYER_ATTR_EN;
+ 
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_LAYER_ATTR(ch_base, layer->overlay), val);
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_LAYER_ATTR(layer->overlay), val);
+ }
+ 
+ static void sun8i_ui_layer_update_coord(struct sun8i_layer *layer,
+@@ -62,13 +60,10 @@ static void sun8i_ui_layer_update_coord(
+ 	u32 src_w, src_h, dst_w, dst_h;
+ 	u32 outsize, insize;
+ 	u32 hphase, vphase;
+-	u32 ch_base;
+ 
+ 	DRM_DEBUG_DRIVER("Updating UI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+ 
+-	ch_base = sun8i_channel_base(layer);
+-
+ 	src_w = drm_rect_width(&state->src) >> 16;
+ 	src_h = drm_rect_height(&state->src) >> 16;
+ 	dst_w = drm_rect_width(&state->dst);
+@@ -84,12 +79,10 @@ static void sun8i_ui_layer_update_coord(
+ 	DRM_DEBUG_DRIVER("Layer source offset X: %d Y: %d\n",
+ 			 state->src.x1 >> 16, state->src.y1 >> 16);
+ 	DRM_DEBUG_DRIVER("Layer source size W: %d H: %d\n", src_w, src_h);
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_LAYER_SIZE(ch_base, layer->overlay),
+-		     insize);
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_OVL_SIZE(ch_base),
+-		     insize);
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_LAYER_SIZE(layer->overlay), insize);
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_OVL_SIZE, insize);
+ 
+ 	if (insize != outsize || hphase || vphase) {
+ 		u32 hscale, vscale;
+@@ -124,24 +117,21 @@ static void sun8i_ui_layer_update_buffer
+ 	struct drm_plane_state *state = plane->state;
+ 	struct drm_framebuffer *fb = state->fb;
+ 	dma_addr_t dma_addr;
+-	u32 ch_base;
+-
+-	ch_base = sun8i_channel_base(layer);
+ 
+ 	/* Get the start of the displayed memory */
+ 	dma_addr = drm_fb_dma_get_gem_clipped_addr(fb, state, 0);
+ 
+ 	/* Set the line width */
+ 	DRM_DEBUG_DRIVER("Layer line width: %d bytes\n", fb->pitches[0]);
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_LAYER_PITCH(ch_base, layer->overlay),
+-		     fb->pitches[0]);
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_LAYER_PITCH(layer->overlay),
++			   fb->pitches[0]);
+ 
+ 	DRM_DEBUG_DRIVER("Setting buffer address to %pad\n", &dma_addr);
+ 
+-	regmap_write(layer->regs,
+-		     SUN8I_MIXER_CHAN_UI_LAYER_TOP_LADDR(ch_base, layer->overlay),
+-		     lower_32_bits(dma_addr));
++	sun8i_shadow_write(layer->layer_shadow,
++			   SUN8I_MIXER_CHAN_UI_LAYER_TOP_LADDR(layer->overlay),
++			   lower_32_bits(dma_addr));
+ }
+ 
+ static int sun8i_ui_layer_atomic_check(struct drm_plane *plane,
+@@ -276,14 +266,24 @@ static const uint64_t sun8i_layer_modifi
+ 	DRM_FORMAT_MOD_INVALID
+ };
+ 
++static const struct sun8i_shadow_region ui_regions[] = {
++	{ SUN8I_MIXER_CHAN_UI_LAYER_ATTR(0), 8 },
++	/* fill color, high addresses and overlay size */
++	{ 0x80, 3 },
++	{ }
++};
++
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+-					    const struct sun8i_layer_cfg *cfg)
++					    const struct sun8i_layer_cfg *cfg,
++					    struct sun8i_shadow *shadow,
++					    void __iomem *reg_base)
+ {
+ 	struct sun8i_layer *layer;
++	u32 ch_base;
+ 	int ret;
+ 
+ 	layer = devm_kzalloc(drm->dev, sizeof(*layer), GFP_KERNEL);
+@@ -297,6 +297,12 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 	layer->regs = regs;
+ 	layer->cfg = cfg;
+ 
++	ch_base = sun8i_channel_base(layer);
++	layer->layer_shadow = sun8i_shadow_add_block(shadow, reg_base + ch_base,
++						     0x100, ui_regions);
++	if (!layer->layer_shadow)
++		return ERR_PTR(-ENOMEM);
++
+ 	/* possible crtcs are set later */
+ 	ret = drm_universal_plane_init(drm, &layer->plane, 0,
+ 				       &sun8i_ui_layer_funcs,
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -14,26 +14,23 @@
+ 
+ #include <drm/drm_plane.h>
+ 
+-#define SUN8I_MIXER_CHAN_UI_LAYER_ATTR(base, layer) \
+-			((base) + 0x20 * (layer) + 0x0)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_SIZE(base, layer) \
+-			((base) + 0x20 * (layer) + 0x4)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_COORD(base, layer) \
+-			((base) + 0x20 * (layer) + 0x8)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_PITCH(base, layer) \
+-			((base) + 0x20 * (layer) + 0xc)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_TOP_LADDR(base, layer) \
+-			((base) + 0x20 * (layer) + 0x10)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_BOT_LADDR(base, layer) \
+-			((base) + 0x20 * (layer) + 0x14)
+-#define SUN8I_MIXER_CHAN_UI_LAYER_FCOLOR(base, layer) \
+-			((base) + 0x20 * (layer) + 0x18)
+-#define SUN8I_MIXER_CHAN_UI_TOP_HADDR(base) \
+-			((base) + 0x80)
+-#define SUN8I_MIXER_CHAN_UI_BOT_HADDR(base) \
+-			((base) + 0x84)
+-#define SUN8I_MIXER_CHAN_UI_OVL_SIZE(base) \
+-			((base) + 0x88)
++#define SUN8I_MIXER_CHAN_UI_LAYER_ATTR(layer) \
++			(0x20 * (layer) + 0x0)
++#define SUN8I_MIXER_CHAN_UI_LAYER_SIZE(layer) \
++			(0x20 * (layer) + 0x4)
++#define SUN8I_MIXER_CHAN_UI_LAYER_COORD(layer) \
++			(0x20 * (layer) + 0x8)
++#define SUN8I_MIXER_CHAN_UI_LAYER_PITCH(layer) \
++			(0x20 * (layer) + 0xc)
++#define SUN8I_MIXER_CHAN_UI_LAYER_TOP_LADDR(layer) \
++			(0x20 * (layer) + 0x10)
++#define SUN8I_MIXER_CHAN_UI_LAYER_BOT_LADDR(layer) \
++			(0x20 * (layer) + 0x14)
++#define SUN8I_MIXER_CHAN_UI_LAYER_FCOLOR(layer) \
++			(0x20 * (layer) + 0x18)
++#define SUN8I_MIXER_CHAN_UI_TOP_HADDR	0x80
++#define SUN8I_MIXER_CHAN_UI_BOT_HADDR	0x84
++#define SUN8I_MIXER_CHAN_UI_OVL_SIZE	0x88
+ 
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_EN		BIT(0)
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_MASK	GENMASK(2, 1)
+@@ -54,5 +51,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+-					    const struct sun8i_layer_cfg *cfg);
++					    const struct sun8i_layer_cfg *cfg,
++					    struct sun8i_shadow *shadow,
++					    void __iomem *reg_base);
+ #endif /* _SUN8I_UI_LAYER_H_ */

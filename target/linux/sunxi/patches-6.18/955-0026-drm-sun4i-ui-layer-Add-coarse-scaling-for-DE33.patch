@@ -1,0 +1,143 @@
+From 3fb8ff4e223214be3fce37cb176daa8e8ad5cec0 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 25 Nov 2026 19:12:30 +0100
+Subject: [PATCH] drm/sun4i: ui layer: Add coarse scaling for DE33
+
+DE33 UI channels use VI scalers, which have 2048 pixels long line
+buffer. Wider sources, or sources which the scaler can't process fast
+enough, need coarse scaling first, like on VI channels. UI channels on
+DE33 have their own coarse scaling registers for that.
+
+Use the same calculation as for VI channels and program them. Too wide
+sources don't have to be rejected on DE33 anymore.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 49 +++++++++++++++++++++++---
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.h |  5 +++
+ 2 files changed, 49 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -60,6 +60,8 @@ static void sun8i_ui_layer_update_coord(
+ 	u32 src_w, src_h, dst_w, dst_h;
+ 	u32 outsize, insize;
+ 	u32 hphase, vphase;
++	u32 hn = 0, hm = 0;
++	u32 vn = 0, vm = 0;
+ 
+ 	DRM_DEBUG_DRIVER("Updating UI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+@@ -92,13 +94,29 @@ static void sun8i_ui_layer_update_coord(
+ 		hscale = state->src_w / state->crtc_w;
+ 		vscale = state->src_h / state->crtc_h;
+ 
+-		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+-			sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
++		if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
++			u32 cs_w = src_w, cs_h = src_h;
++
++			sun8i_vi_scaler_coarse(layer, state, false,
++					       &cs_w, &cs_h, dst_w, dst_h);
++			if (cs_w != src_w) {
++				hm = src_w;
++				hn = cs_w;
++				hscale = (cs_w << 16) / dst_w;
++			}
++			if (cs_h != src_h) {
++				vm = src_h;
++				vn = cs_h;
++				vscale = (cs_h << 16) / dst_h;
++			}
++
++			sun8i_vi_scaler_setup(layer, cs_w, cs_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase,
+ 					      state->fb->format);
+-		else
++		} else {
+ 			sun8i_ui_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase);
++		}
+ 	} else {
+ 		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
+ 		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+@@ -106,6 +124,15 @@ static void sun8i_ui_layer_update_coord(
+ 		else
+ 			sun8i_ui_scaler_disable(layer);
+ 	}
++
++	if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
++		sun8i_shadow_write(layer->layer_shadow, SUN50I_MIXER_CHAN_UI_HDS,
++				   SUN50I_MIXER_CHAN_UI_DS_N(hn) |
++				   SUN50I_MIXER_CHAN_UI_DS_M(hm));
++		sun8i_shadow_write(layer->layer_shadow, SUN50I_MIXER_CHAN_UI_VDS,
++				   SUN50I_MIXER_CHAN_UI_DS_N(vn) |
++				   SUN50I_MIXER_CHAN_UI_DS_M(vm));
++	}
+ }
+ 
+ static void sun8i_ui_layer_update_buffer(struct sun8i_layer *layer,
+@@ -186,12 +213,13 @@ static int sun8i_ui_layer_atomic_check(s
+ 	}
+ 
+ 	/*
+-	 * There is no coarse scaling on UI channels which would make a wider
++	 * Only DE33 UI channels have coarse scaling, which makes a wider
+ 	 * source fit into the scaler line buffer.
+ 	 */
+ 	src_w = drm_rect_width(&new_plane_state->src) >> 16;
+ 	src_h = drm_rect_height(&new_plane_state->src) >> 16;
+ 	if (new_plane_state->visible &&
++	    layer->cfg->de_type != SUN8I_MIXER_DE33 &&
+ 	    src_w > layer->cfg->scanline_rgb[layer->channel] &&
+ 	    (src_w != drm_rect_width(&new_plane_state->dst) ||
+ 	     src_h != drm_rect_height(&new_plane_state->dst) ||
+@@ -270,6 +298,15 @@ static const struct sun8i_shadow_region
+ 	{ }
+ };
+ 
++static const struct sun8i_shadow_region de33_ui_regions[] = {
++	{ SUN8I_MIXER_CHAN_UI_LAYER_ATTR(0), 8 },
++	/* fill color, high addresses and overlay size */
++	{ 0x80, 3 },
++	/* coarse scaling */
++	{ 0xe0, 7 },
++	{ }
++};
++
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    int index, int phy_index,
+@@ -294,7 +331,9 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 
+ 	ch_base = sun8i_channel_base(layer);
+ 	layer->layer_shadow = sun8i_shadow_add_block(shadow, reg_base + ch_base,
+-						     0x100, ui_regions);
++						     0x100,
++						     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++						     de33_ui_regions : ui_regions);
+ 	if (!layer->layer_shadow)
+ 		return ERR_PTR(-ENOMEM);
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -31,6 +31,8 @@
+ #define SUN8I_MIXER_CHAN_UI_TOP_HADDR	0x80
+ #define SUN8I_MIXER_CHAN_UI_BOT_HADDR	0x84
+ #define SUN8I_MIXER_CHAN_UI_OVL_SIZE	0x88
++#define SUN50I_MIXER_CHAN_UI_HDS	0xf0
++#define SUN50I_MIXER_CHAN_UI_VDS	0xf8
+ 
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_EN		BIT(0)
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_MASK	GENMASK(2, 1)
+@@ -43,6 +45,9 @@
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_LAYER		((1) << 1)
+ #define SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_COMBINED	((2) << 1)
+ 
++#define SUN50I_MIXER_CHAN_UI_DS_N(x)		((x) << 16)
++#define SUN50I_MIXER_CHAN_UI_DS_M(x)		((x) << 0)
++
+ struct sun8i_mixer;
+ struct sun8i_layer;
+ 

@@ -1,4 +1,4 @@
-From ae10df983a7bd220ae969724201eea10bbe1c4c7 Mon Sep 17 00:00:00 2001
+From 0ad08b15e1a34f72be829620d104c2651073aa00 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Thu, 26 Nov 2026 03:27:54 +0000
 Subject: [PATCH] drm/sun4i: planes: Enable the VSU8 scalers of the A733
@@ -11,31 +11,26 @@ to unscaled RGB.
 
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- drivers/gpu/drm/sun4i/sun50i_planes.c | 9 +++++++--
- 1 file changed, 7 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
 
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
-@@ -112,6 +112,9 @@ static void sun60i_a733_planes_init_mapp
- 				      SUNXI_DE352_URGENCY_DEPTH));
- }
- 
-+/* video channels 1 and 2 and all UI channels; video channel 0 has an ASU */
-+#define SUN60I_A733_VSU8_CHANNELS	(BIT(1) | BIT(2) | GENMASK(9, 6))
-+
- static const struct sun50i_planes_quirks sun60i_a733_planes_quirks = {
- 	.def_map = {
- 		{
-@@ -125,8 +128,10 @@ static const struct sun50i_planes_quirks
+@@ -134,7 +134,16 @@ static const struct sun50i_planes_quirks
  	},
  	.cfg = {
  		.de_type	= SUN8I_MIXER_DE33,
--		.scaler_mask    = 0,
--		.scanline_yuv	= 4096,
-+		.scaler_mask    = SUN60I_A733_VSU8_CHANNELS,
-+		.scanline_yuv	= 2048,
-+		.scanline_rgb	= 2048,
-+		.vsu8		= 1,
+-		.scanline_yuv	= {4096, 4096, 4096},
++		.scaler_type    = {
++			[1] = SUN8I_SCALER_VI_8,
++			[2] = SUN8I_SCALER_VI_8,
++			[6] = SUN8I_SCALER_VI_8,
++			[7] = SUN8I_SCALER_VI_8,
++			[8] = SUN8I_SCALER_VI_8,
++			[9] = SUN8I_SCALER_VI_8,
++		},
++		.scanline_yuv	= {4096, 2048, 2048},
++		.scanline_rgb	= {0, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
  	},
  	.init_mapping = sun60i_a733_planes_init_mapping,
  	.has_tcon_mux = true,

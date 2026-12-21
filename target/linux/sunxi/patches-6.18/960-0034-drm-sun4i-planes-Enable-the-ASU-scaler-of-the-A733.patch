@@ -1,82 +1,36 @@
-From bca2166f3683d131ed8100138bebdd75c469b4f7 Mon Sep 17 00:00:00 2001
+From f3159be601270d94bc40dd665bab42ae862bce14 Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
-Date: Thu, 26 Nov 2026 03:31:10 +0000
+Date: Tue, 1 Dec 2026 19:19:41 +0000
 Subject: [PATCH] drm/sun4i: planes: Enable the ASU scaler of the A733
 
-Video channel 0 of the A733 has an ASU scaler with a line buffer of
-4096 pixels for the YUV formats, where the other channels have VSU8
-units with smaller buffers. Let the quirks carry a second layer
-configuration for a set of channels and use it for that channel, which
-makes scaling and the YUV formats available on it up to 4k.
+Video channel 0 of the A733 has an ASU scaler. The vendor BSP gives it
+line buffers of 4096 pixels for YUV and RGB and 2048 pixels for the
+edge directed mode, where the other channels have VSU8 units with
+smaller buffers. Describe it, which makes scaling and the YUV formats
+available on that channel up to 4k.
 
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- drivers/gpu/drm/sun4i/sun50i_planes.c | 18 ++++++++++++++++--
- drivers/gpu/drm/sun4i/sun50i_planes.h |  2 ++
- 2 files changed, 18 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
 
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
-@@ -114,6 +114,7 @@ static void sun60i_a733_planes_init_mapp
- 
- /* video channels 1 and 2 and all UI channels; video channel 0 has an ASU */
- #define SUN60I_A733_VSU8_CHANNELS	(BIT(1) | BIT(2) | GENMASK(9, 6))
-+#define SUN60I_A733_ASU_CHANNELS	BIT(0)
- 
- static const struct sun50i_planes_quirks sun60i_a733_planes_quirks = {
- 	.def_map = {
-@@ -133,6 +134,13 @@ static const struct sun50i_planes_quirks
- 		.scanline_rgb	= 2048,
- 		.vsu8		= 1,
+@@ -135,6 +135,7 @@ static const struct sun50i_planes_quirks
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+ 		.scaler_type    = {
++			[0] = SUN8I_SCALER_VI_ASU,
+ 			[1] = SUN8I_SCALER_VI_8,
+ 			[2] = SUN8I_SCALER_VI_8,
+ 			[6] = SUN8I_SCALER_VI_8,
+@@ -143,7 +144,8 @@ static const struct sun50i_planes_quirks
+ 			[9] = SUN8I_SCALER_VI_8,
+ 		},
+ 		.scanline_yuv	= {4096, 2048, 2048},
+-		.scanline_rgb	= {0, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
++		.scanline_rgb	= {4096, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
++		.scanline_ed	= {2048},
  	},
-+	.alt_cfg = {
-+		.de_type	= SUN8I_MIXER_DE33,
-+		.scaler_mask    = SUN60I_A733_ASU_CHANNELS,
-+		.scanline_yuv	= 4096,
-+		.asu		= 1,
-+	},
-+	.alt_channels = SUN60I_A733_ASU_CHANNELS,
  	.init_mapping = sun60i_a733_planes_init_mapping,
  	.has_tcon_mux = true,
- };
-@@ -196,9 +204,15 @@ sun50i_planes_setup(struct device *dev,
- 
- 	for (i = 0; i < map->num_ch; i++) {
- 		unsigned int phy_ch = map->map[i];
-+		const struct sun8i_layer_cfg *cfg;
- 		struct sun8i_layer *layer;
- 		enum drm_plane_type type;
- 
-+		if (quirks->alt_channels & BIT(phy_ch))
-+			cfg = &quirks->alt_cfg;
-+		else
-+			cfg = &quirks->cfg;
-+
- 		if ((i == 0 && map->num_ch == 1) || i == 1)
- 			type = DRM_PLANE_TYPE_PRIMARY;
- 		else
-@@ -207,11 +221,11 @@ sun50i_planes_setup(struct device *dev,
- 		if (phy_ch < UI_PLANE_OFFSET)
- 			layer = sun8i_vi_layer_init_one(drm, type, planes->regs,
- 							i, phy_ch, map->num_ch,
--							&quirks->cfg);
-+							cfg);
- 		else
- 			layer = sun8i_ui_layer_init_one(drm, type, planes->regs,
- 							i, phy_ch, map->num_ch,
--							&quirks->cfg);
-+							cfg);
- 
- 		if (IS_ERR(layer))
- 			return ERR_PTR(dev_err_probe(drm->dev, PTR_ERR(layer),
---- a/drivers/gpu/drm/sun4i/sun50i_planes.h
-+++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
-@@ -45,6 +45,8 @@ struct default_map {
- struct sun50i_planes_quirks {
- 	struct default_map	def_map[MAX_DISP];
- 	struct sun8i_layer_cfg	cfg;
-+	struct sun8i_layer_cfg	alt_cfg;
-+	unsigned int		alt_channels;
- 	void			(*init_mapping)(struct sun50i_planes *planes);
- 	bool			has_tcon_mux;
- };

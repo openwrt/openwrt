@@ -1,4 +1,4 @@
-From fc37cc063610844f3bdd7a93e98b93e00e705632 Mon Sep 17 00:00:00 2001
+From 3716fee72db944a44e8afbc2ec646e94b60d319a Mon Sep 17 00:00:00 2001
 From: Daniel Golle <daniel@makrotopia.org>
 Date: Thu, 26 Nov 2026 02:12:00 +0000
 Subject: [PATCH] drm/sun4i: mixer: Add support for the A733 DE 3.52
@@ -9,14 +9,17 @@ H616 leaves that to the TCON TOP. Take the mux value from the number of
 the output endpoint and hand it to the planes driver, which owns the
 routing registers. That call does nothing on the H616.
 
+The A733 gets its own mixer configuration without the register command
+queue, whose update protocol has not been verified on this SoC.
+
 Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 24 ++++++++++++++++++++++++
- 1 file changed, 24 insertions(+)
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
 
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -477,6 +477,20 @@ static int sun8i_mixer_of_get_id(struct
+@@ -590,6 +590,20 @@ static int sun8i_mixer_of_get_id(struct
  	return of_ep.id;
  }
  
@@ -34,10 +37,10 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +	return of_ep.id;
 +}
 +
- static void sun8i_mixer_init(struct sun8i_mixer *mixer)
+ static int sun8i_mixer_init(struct sun8i_mixer *mixer)
  {
  	unsigned int base = sun8i_blender_base(mixer);
-@@ -691,6 +705,12 @@ static int sun8i_mixer_bind(struct devic
+@@ -819,6 +833,12 @@ static int sun8i_mixer_bind(struct devic
  		}
  		if (ret)
  			goto err_put_device;
@@ -49,14 +52,26 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +			goto err_put_device;
  	}
  
- 	list_add_tail(&mixer->engine.list, &drv->engine_list);
-@@ -983,6 +1003,10 @@ static const struct of_device_id sun8i_m
+ 	if (mixer->cfg->has_rcq)
+@@ -1134,6 +1154,11 @@ static const struct sun8i_mixer_cfg sun5
+ 	.has_rcq	= true,
+ };
+ 
++static const struct sun8i_mixer_cfg sun60i_a733_mixer0_cfg = {
++	.de_type	= SUN8I_MIXER_DE33,
++	.mod_rate	= 600000000,
++};
++
+ static const struct of_device_id sun8i_mixer_of_table[] = {
+ 	{
+ 		.compatible = "allwinner,sun8i-a83t-de2-mixer-0",
+@@ -1183,6 +1208,10 @@ static const struct of_device_id sun8i_m
  		.compatible = "allwinner,sun50i-h616-de33-mixer-0",
  		.data = &sun50i_h616_mixer0_cfg,
  	},
 +	{
 +		.compatible = "allwinner,sun60i-a733-de352-mixer-0",
-+		.data = &sun50i_h616_mixer0_cfg,
++		.data = &sun60i_a733_mixer0_cfg,
 +	},
  	{ }
  };

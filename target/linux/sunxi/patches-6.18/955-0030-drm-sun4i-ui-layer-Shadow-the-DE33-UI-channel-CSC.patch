@@ -1,0 +1,47 @@
+From 742be818dc100301ad6c0110baebaa66d1c60677 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:12:59 +0000
+Subject: [PATCH] drm/sun4i: ui layer: Shadow the DE33 UI channel CSC
+
+On DE2 and DE3 the mixer clears its channel registers at bind time. The
+DE33 channel registers live in the shared planes block and the UI layer
+code never programs the channel CSC. A bootloader that shows a logo can
+therefore leave a channel CSC enabled: the vendor U-Boot of an H618 TV
+box leaves a BT.709 RGB to YCbCr matrix on UI channel 6, the primary
+plane of mixer 0, and everything scanned out on that plane shows white
+as pink and black as teal.
+
+Give DE33 UI channels a register shadow for their channel CSC. It is
+never configured, so the first flush after the display is enabled
+writes the CSC disabled, through the register command queue where
+there is one.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -20,6 +20,7 @@
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_probe_helper.h>
+ 
++#include "sun8i_csc.h"
+ #include "sun8i_mixer.h"
+ #include "sun8i_shadow.h"
+ #include "sun8i_ui_layer.h"
+@@ -348,6 +349,13 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 		if (ret)
+ 			return ERR_PTR(ret);
+ 	}
++
++	/* A bootloader may leave the channel CSC of a DE33 UI channel enabled. */
++	if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
++		ret = sun8i_csc_init(layer, shadow, reg_base, reg_offset);
++		if (ret)
++			return ERR_PTR(ret);
++	}
+ 
+ 	/* possible crtcs are set later */
+ 	ret = drm_universal_plane_init(drm, &layer->plane, 0,

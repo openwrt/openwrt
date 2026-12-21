@@ -1,0 +1,358 @@
+From 531ba1567c4ad863fb821bdea36231ca2e04cc83 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 18 Jul 2026 13:29:01 +0200
+Subject: [PATCH] drm/sun4i: Add register shadow helper
+
+Display engine registers are unsafe to read back and some of them take
+effect immediately, although they are documented as double buffered.
+Vendor driver deals with that by keeping register values in memory and
+copying them to the hardware at a well defined time.
+
+Add a helper for such register shadows. A block shadows one hardware
+unit and is written to the hardware in regions, which follow the vendor
+driver layout. Only regions with changed values are written, so callers
+can always set complete state.
+
+For now, changed regions are copied to MMIO at the end of the atomic
+commit.
+
+Some register bits are commands and not state. Registers with such bits
+can be written unconditionally.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/Makefile       |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c  |  28 +++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.h  |   6 +
+ drivers/gpu/drm/sun4i/sun8i_shadow.c | 176 +++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun8i_shadow.h |  33 +++++
+ 5 files changed, 234 insertions(+), 11 deletions(-)
+ create mode 100644 drivers/gpu/drm/sun4i/sun8i_shadow.c
+ create mode 100644 drivers/gpu/drm/sun4i/sun8i_shadow.h
+
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -17,7 +17,7 @@ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy_clk.
+ sun8i-mixer-y			+= sun8i_mixer.o sun8i_ui_layer.o \
+ 				   sun8i_vi_layer.o sun8i_ui_scaler.o \
+ 				   sun8i_vi_scaler.o sun8i_csc.o \
+-				   sun50i_planes.o
++				   sun50i_planes.o sun8i_shadow.o
+ 
+ sun4i-tcon-y			+= sun4i_crtc.o
+ sun4i-tcon-y			+= sun4i_tcon_dclk.o
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -27,6 +27,7 @@
+ #include "sun4i_drv.h"
+ #include "sun8i_csc.h"
+ #include "sun8i_mixer.h"
++#include "sun8i_shadow.h"
+ #include "sun8i_ui_layer.h"
+ #include "sun8i_vi_layer.h"
+ #include "sun50i_planes.h"
+@@ -307,6 +308,8 @@ static void sun8i_mixer_commit(struct su
+ 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_PIPE_CTL(bld_base),
+ 		     pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
+ 
++	sun8i_shadow_flush(mixer->shadow);
++
+ 	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
+ 		regmap_write(engine->regs, SUN8I_MIXER_GLOBAL_DBUFF,
+ 			     SUN8I_MIXER_GLOBAL_DBUFF_ENABLE);
+@@ -542,7 +545,6 @@ static int sun8i_mixer_bind(struct devic
+ 	struct drm_device *drm = data;
+ 	struct sun4i_drv *drv = drm->dev_private;
+ 	struct sun8i_mixer *mixer;
+-	void __iomem *regs;
+ 	int i, ret;
+ 
+ 	/*
+@@ -611,15 +613,15 @@ static int sun8i_mixer_bind(struct devic
+ 		mixer->engine.ops = &sun8i_engine_ops;
+ 	}
+ 
+-	regs = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(regs))
+-		return PTR_ERR(regs);
++	mixer->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(mixer->base))
++		return PTR_ERR(mixer->base);
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
+-		mixer->engine.regs = devm_regmap_init_mmio(dev, regs,
++		mixer->engine.regs = devm_regmap_init_mmio(dev, mixer->base,
+ 							   &sun50i_mixer33_regmap_config);
+ 	else
+-		mixer->engine.regs = devm_regmap_init_mmio(dev, regs,
++		mixer->engine.regs = devm_regmap_init_mmio(dev, mixer->base,
+ 							   &sun8i_mixer_regmap_config);
+ 	if (IS_ERR(mixer->engine.regs)) {
+ 		dev_err(dev, "Couldn't create the mixer regmap\n");
+@@ -627,11 +629,11 @@ static int sun8i_mixer_bind(struct devic
+ 	}
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
+-		regs = devm_platform_ioremap_resource_byname(pdev, "top");
+-		if (IS_ERR(regs))
+-			return PTR_ERR(regs);
++		mixer->top = devm_platform_ioremap_resource_byname(pdev, "top");
++		if (IS_ERR(mixer->top))
++			return PTR_ERR(mixer->top);
+ 
+-		mixer->top_regs = devm_regmap_init_mmio(dev, regs,
++		mixer->top_regs = devm_regmap_init_mmio(dev, mixer->top,
+ 							&sun8i_top_regmap_config);
+ 		if (IS_ERR(mixer->top_regs)) {
+ 			dev_err(dev, "Couldn't create the top regmap\n");
+@@ -706,6 +708,12 @@ static int sun8i_mixer_bind(struct devic
+ 			goto err_put_device;
+ 	}
+ 
++	mixer->shadow = sun8i_shadow_init(dev);
++	if (!mixer->shadow) {
++		ret = -ENOMEM;
++		goto err_put_device;
++	}
++
+ 	list_add_tail(&mixer->engine.list, &drv->engine_list);
+ 
+ 	/* Reset registers and disable unused sub-engines */
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -165,6 +165,8 @@ enum sun8i_mixer_type {
+ 	SUN8I_MIXER_DE33,
+ };
+ 
++struct sun8i_shadow;
++
+ /**
+  * struct sun8i_layer_cfg - layer configuration
+  * @vi_scaler_num: Number of VI scalers. Used on DE2 and DE3.
+@@ -219,6 +221,10 @@ struct sun8i_mixer {
+ 
+ 	struct regmap			*top_regs;
+ 	struct device			*planes_dev;
++
++	struct sun8i_shadow		*shadow;
++	void __iomem			*base;
++	void __iomem			*top;
+ };
+ 
+ enum {
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.c
+@@ -0,0 +1,176 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Copyright (C) Jernej Skrabec <jernej.skrabec@gmail.com>
++ */
++
++#include <linux/bitops.h>
++#include <linux/bug.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/list.h>
++#include <linux/string.h>
++
++#include "sun8i_shadow.h"
++
++/*
++ * A block shadows one hardware unit. Its memory is indexed by register
++ * offset. Only regions are ever written to the hardware, always as a whole,
++ * so registers inside a region which are never set are written as zero.
++ */
++struct sun8i_shadow_block {
++	struct list_head node;
++	void __iomem *base;
++	void *mem;
++	unsigned int size;
++	const struct sun8i_shadow_region *regions;
++	/* one bit per region */
++	u32 dirty;
++};
++
++struct sun8i_shadow {
++	struct device *dev;
++	struct list_head blocks;
++};
++
++struct sun8i_shadow *sun8i_shadow_init(struct device *dev)
++{
++	struct sun8i_shadow *shadow;
++
++	shadow = devm_kzalloc(dev, sizeof(*shadow), GFP_KERNEL);
++	if (!shadow)
++		return NULL;
++
++	shadow->dev = dev;
++	INIT_LIST_HEAD(&shadow->blocks);
++
++	return shadow;
++}
++
++static void sun8i_shadow_write_block(struct sun8i_shadow_block *block,
++				     u32 regions)
++{
++	const struct sun8i_shadow_region *region;
++	unsigned int i;
++
++	for (i = 0, region = block->regions; region->count; i++, region++)
++		if (regions & BIT(i))
++			__iowrite32_copy(block->base + region->offset,
++					 block->mem + region->offset,
++					 region->count);
++}
++
++/* Write all changed regions to the hardware */
++void sun8i_shadow_flush(struct sun8i_shadow *shadow)
++{
++	struct sun8i_shadow_block *block;
++
++	list_for_each_entry(block, &shadow->blocks, node) {
++		if (!block->dirty)
++			continue;
++
++		sun8i_shadow_write_block(block, block->dirty);
++		block->dirty = 0;
++	}
++}
++
++struct sun8i_shadow_block *
++sun8i_shadow_add_block(struct sun8i_shadow *shadow, void __iomem *base,
++		       unsigned int size,
++		       const struct sun8i_shadow_region *regions)
++{
++	const struct sun8i_shadow_region *region;
++	struct sun8i_shadow_block *block;
++	unsigned int count = 0;
++
++	for (region = regions; region->count; region++) {
++		if (WARN_ON(region->offset + region->count * sizeof(u32) > size))
++			return NULL;
++		count++;
++	}
++
++	if (WARN_ON(count > BITS_PER_TYPE(block->dirty)))
++		return NULL;
++
++	block = devm_kzalloc(shadow->dev, sizeof(*block), GFP_KERNEL);
++	if (!block)
++		return NULL;
++
++	block->mem = devm_kzalloc(shadow->dev, size, GFP_KERNEL);
++	if (!block->mem)
++		return NULL;
++
++	block->base = base;
++	block->size = size;
++	block->regions = regions;
++	/* The hardware state is unknown, write everything the first time. */
++	block->dirty = GENMASK(count - 1, 0);
++	list_add_tail(&block->node, &shadow->blocks);
++
++	return block;
++}
++
++static void sun8i_shadow_mark_dirty(struct sun8i_shadow_block *block,
++				    unsigned int reg, unsigned int size)
++{
++	const struct sun8i_shadow_region *region;
++	u32 dirty = 0;
++	unsigned int i;
++
++	for (i = 0, region = block->regions; region->count; i++, region++)
++		if (reg < region->offset + region->count * sizeof(u32) &&
++		    reg + size > region->offset)
++			dirty |= BIT(i);
++
++	/* Registers outside of regions would never reach the hardware. */
++	WARN_ON_ONCE(!dirty);
++	block->dirty |= dirty;
++}
++
++void sun8i_shadow_write(struct sun8i_shadow_block *block,
++			unsigned int reg, u32 value)
++{
++	u32 *ptr = block->mem + reg;
++
++	if (WARN_ON(reg + sizeof(*ptr) > block->size))
++		return;
++
++	if (*ptr == value)
++		return;
++
++	*ptr = value;
++	sun8i_shadow_mark_dirty(block, reg, sizeof(*ptr));
++}
++
++/*
++ * Some register bits are commands. Such a register has to be written to the
++ * hardware even if its value is the same as the last time.
++ */
++void sun8i_shadow_write_force(struct sun8i_shadow_block *block,
++			      unsigned int reg, u32 value)
++{
++	u32 *ptr = block->mem + reg;
++
++	if (WARN_ON(reg + sizeof(*ptr) > block->size))
++		return;
++
++	*ptr = value;
++	sun8i_shadow_mark_dirty(block, reg, sizeof(*ptr));
++}
++
++/* Returns true if any value has changed. */
++bool sun8i_shadow_memcpy(struct sun8i_shadow_block *block, unsigned int reg,
++			 const u32 *values, unsigned int count)
++{
++	unsigned int size = count * sizeof(*values);
++
++	if (WARN_ON(reg + size > block->size))
++		return false;
++
++	if (!memcmp(block->mem + reg, values, size))
++		return false;
++
++	memcpy(block->mem + reg, values, size);
++	sun8i_shadow_mark_dirty(block, reg, size);
++
++	return true;
++}
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/* Copyright (C) Jernej Skrabec <jernej.skrabec@gmail.com> */
++
++#ifndef _SUN8I_SHADOW_H_
++#define _SUN8I_SHADOW_H_
++
++#include <linux/types.h>
++
++struct device;
++struct sun8i_shadow;
++struct sun8i_shadow_block;
++
++/* Range of registers which is written to the hardware as a whole */
++struct sun8i_shadow_region {
++	unsigned int offset;
++	unsigned int count;
++};
++
++struct sun8i_shadow *sun8i_shadow_init(struct device *dev);
++void sun8i_shadow_flush(struct sun8i_shadow *shadow);
++
++struct sun8i_shadow_block *
++sun8i_shadow_add_block(struct sun8i_shadow *shadow, void __iomem *base,
++		       unsigned int size,
++		       const struct sun8i_shadow_region *regions);
++void sun8i_shadow_write(struct sun8i_shadow_block *block,
++			unsigned int reg, u32 value);
++void sun8i_shadow_write_force(struct sun8i_shadow_block *block,
++			      unsigned int reg, u32 value);
++bool sun8i_shadow_memcpy(struct sun8i_shadow_block *block, unsigned int reg,
++			 const u32 *values, unsigned int count);
++
++#endif /* _SUN8I_SHADOW_H_ */
