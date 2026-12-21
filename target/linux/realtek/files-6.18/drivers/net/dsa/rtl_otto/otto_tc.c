@@ -554,8 +554,8 @@ static int otto_tc_status_show(struct seq_file *s, void *unused)
 	}
 	seq_printf(s, "enabled 1\nactive %u\nrules_total %u\nrules_used %u\nrules_available %u\n",
 		   snapshot->count, total, used, available);
-	seq_printf(s, "flow_reserved %u\nflow_conflicting_rows %u\n",
-		   pie->flow_reserved, conflicts);
+	seq_printf(s, "flow_reserved %u\nflow_hw_error %u\nflow_conflicting_rows %u\n",
+		   pie->flow_reserved, pie->flow_failed, conflicts);
 	seq_puts(s, "block first last phase lookup failed template0 template1 owner used available tc_rules\n");
 	for (int block = 0; block < pie->n_blocks; block++) {
 		struct otto_pie_tc_block *b = &pie->blocks[block];

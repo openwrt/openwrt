@@ -400,7 +400,9 @@ struct otto_dsa_priv {
 	const struct otto_tc_cfg *tc;
 	const struct otto_vlan_cfg *vlan;
 	struct otto_l3_ctrl *l3_ctrl;
+	struct otto_pie_flow_state *flow_pie;
 	bool flow_pie_reserved;
+	bool flow_pie_failed;	/* flow blocks stay disabled after a hardware error */
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
 
