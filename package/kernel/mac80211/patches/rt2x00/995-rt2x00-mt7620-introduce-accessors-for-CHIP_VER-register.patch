@@ -13,7 +13,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 ---
 --- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
 +++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
-@@ -79,6 +79,9 @@ struct rt2800_ops {
+@@ -80,6 +80,9 @@ struct rt2800_ops {
  	int (*drv_init_registers)(struct rt2x00_dev *rt2x00dev);
  	__le32 *(*drv_get_txwi)(struct queue_entry *entry);
  	unsigned int (*drv_get_dma_done)(struct data_queue *queue);
@@ -23,7 +23,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  };
  
  static inline u32 rt2800_register_read(struct rt2x00_dev *rt2x00dev,
-@@ -187,6 +190,27 @@ static inline unsigned int rt2800_drv_ge
+@@ -188,6 +191,27 @@ static inline unsigned int rt2800_drv_ge
  	return rt2800ops->drv_get_dma_done(queue);
  }
  
@@ -129,7 +129,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct rt2x00lib_ops rt2800soc_rt2x00_ops = {
 --- a/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
 +++ b/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
-@@ -628,6 +628,10 @@ static int rt2800usb_probe_hw(struct rt2
+@@ -636,6 +636,10 @@ static int rt2800usb_probe_hw(struct rt2
  	return 0;
  }
  
@@ -140,7 +140,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static const struct ieee80211_ops rt2800usb_mac80211_ops = {
  	.add_chanctx = ieee80211_emulate_add_chanctx,
  	.remove_chanctx = ieee80211_emulate_remove_chanctx,
-@@ -677,6 +681,9 @@ static const struct rt2800_ops rt2800usb
+@@ -685,6 +689,9 @@ static const struct rt2800_ops rt2800usb
  	.drv_init_registers	= rt2800usb_init_registers,
  	.drv_get_txwi		= rt2800usb_get_txwi,
  	.drv_get_dma_done	= rt2800usb_get_dma_done,

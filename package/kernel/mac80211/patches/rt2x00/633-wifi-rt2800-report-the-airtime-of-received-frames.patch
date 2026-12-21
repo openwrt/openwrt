@@ -1,0 +1,259 @@
+From ae5b3782c1eb4416b58c6e024daaae0fcf9c3e9b Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Mon, 21 Dec 2026 11:04:59 +0000
+Subject: [PATCH] wifi: rt2800: report the airtime of received frames
+
+mac80211 shares the airtime of an access category between the stations
+by the airtime of the frames sent to each one and of those received
+from it, as far as the driver reports them (AIRTIME_USE_TX and
+AIRTIME_USE_RX, both set by default). rt2800 reports only the frames it
+sends. A station that uploads is charged only for the frames sent to
+it, such as TCP acknowledgements, so they go out as if it used almost
+no airtime.
+
+Charge the airtime of each data frame received from a station to it
+with ieee80211_sta_register_airtime(), as mt76x02 and ath9k do. The
+station comes from the WCID that the hardware matched the transmitter
+with, in the RXWI, looked up under RCU in wcid_to_sta[]; a frame from
+another address than the station that has the WCID now is not charged.
+The airtime is estimated by ieee80211_calc_rx_airtime() from the rate
+in the RXWI and the length of the frame, and the TID comes from its
+QoS control field. Frames too short for their header, and invalid
+rates or MCS 32 and above, which the estimate does not cover, are not
+charged.
+
+rt2800 marks the frames it receives in an A-MPDU. The frames of an
+A-MPDU after the first from the same WCID share its preamble, so they
+are charged only for their own length. mt76x02, which uses the same
+AMPDU and RSSI bits, takes a valid RSSI as the mark of the last frame of
+an A-MPDU, and so does this. On MT7620, though, the RSSI bit was set on
+only 7 of 106,074 frames marked as in an A-MPDU while one station
+downloaded, and on fewer than 2 in 1,000 while an 802.11n station
+uploaded. Consecutive A-MPDUs from the same WCID can therefore share one
+estimated preamble there: each after the first is then charged 40 us too
+little with one spatial stream and 44 us with two. That is under 3% of
+an A-MPDU of 20 full-size frames at MCS 15, but more for short A-MPDUs,
+such as of TCP acknowledgements. The same happens wherever the last
+frame of an A-MPDU is lost.
+
+mac80211 deducts the airtime of received frames from a station's share
+only while its queue of the same access category has been active in
+the last 100 ms, so a station that only sends, as with UDP, is not held
+back. For one whose upload waits on frames from the AP, as with TCP,
+the frames queued for it, such as acknowledgements, can wait longer
+while other stations have frames waiting, which slows its upload; the
+AP cannot schedule the station's own transmissions. Short CCK preambles
+are counted as long ones.
+
+On an MT7620 AP (rt2800soc, TP-Link TL-WPA7510 v2), counting the airtime
+of received frames as well as of sent ones, instead of only of sent ones
+(airtime_flags 3 against 1): while an 802.11n station uploaded over TCP,
+another 802.11n station downloaded at 6.7 Mbit/s instead of 0.95, 17%
+instead of 2% of the 38.7 Mbit/s it had alone, for about the same total
+rate, 61.6 Mbit/s instead of 61.9. An 802.11g station downloaded at 2.5
+Mbit/s instead of 0.5, 19% instead of 4% of 13.3, and the total fell by
+10%. With the 802.11n and the 802.11g station both uploading over TCP,
+the total fell by 4%, to 41.6 Mbit/s, and the 802.11g station got 62% of
+the 26.1 Mbit/s it had alone instead of 54%, and 57% of the two
+stations' reported RX airtime instead of 48%. Best-effort pings to an
+idle station had a median of 87 ms instead of 70 with the 802.11n
+download and 168 instead of 94 with the 802.11g one, as the median of
+the runs' medians, and 116 ms against 115 with the two uploads.
+Voice-priority pings also took longer in the two mixed cases and changed
+little with the two uploads. Each case ran three times for a minute and
+each station once alone in each direction tested, in the same session;
+rates come from the AP's station byte counters. An earlier run of the
+same cases on a test build of the same code, with a stronger signal from
+the 802.11g station, gave a total 5%, 10% and 18% lower.
+Each data frame received from a station costs a WCID lookup, one or two
+airtime estimates and taking the queue lock of its access category.
+Writing 1 to the airtime_flags file of mac80211 in debugfs stops
+deducting the airtime of received frames; the station's airtime
+statistics still count it.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    | 83 +++++++++++++++++++
+ .../net/wireless/ralink/rt2x00/rt2800lib.h    |  1 +
+ .../net/wireless/ralink/rt2x00/rt2800mmio.c   | 11 +++
+ .../net/wireless/ralink/rt2x00/rt2800usb.c    |  8 ++
+ .../net/wireless/ralink/rt2x00/rt2x00queue.h  |  4 +
+ 5 files changed, 107 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -900,16 +900,97 @@ static int rt2800_agc_to_rssi(struct rt2
+ 	return (int)max(rssi0, rssi2);
+ }
+ 
++/*
++ * Report the airtime of a data frame a station sent. The frames of an
++ * A-MPDU after the first share its preamble, so they are charged only
++ * for their own length. rx_ampdu_wcid is the WCID of an A-MPDU whose
++ * last frame has not been seen yet, or 0.
++ */
++static void rt2800_rx_airtime(struct queue_entry *entry,
++			      struct rxdone_entry_desc *rxdesc, u8 wcid)
++{
++	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
++	struct rt2800_drv_data *drv_data = rt2x00dev->drv_data;
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)entry->skb->data;
++	struct ieee80211_rx_status status = {
++		.band = rt2x00dev->curr_band,
++		.enc_flags = rxdesc->enc_flags,
++		.bw = rxdesc->bw,
++		.rate_idx = rxdesc->signal,
++	};
++	struct ieee80211_sta *sta;
++	bool shares_preamble;
++	u32 airtime;
++	u8 tid = 0;
++
++	shares_preamble = (rxdesc->dev_flags & RXDONE_AMPDU) &&
++			  drv_data->rx_ampdu_wcid == wcid;
++	if ((rxdesc->dev_flags & RXDONE_AMPDU) &&
++	    !(rxdesc->dev_flags & RXDONE_AMPDU_LAST))
++		drv_data->rx_ampdu_wcid = wcid;
++	else
++		drv_data->rx_ampdu_wcid = 0;
++
++	if ((rxdesc->flags & RX_FLAG_FAILED_FCS_CRC) ||
++	    wcid < WCID_START || wcid > WCID_END ||
++	    rxdesc->size < sizeof(struct ieee80211_hdr_3addr) ||
++	    rxdesc->size > entry->queue->data_size ||
++	    rxdesc->size > entry->skb->len)
++		return;
++
++	if (!ieee80211_is_data(hdr->frame_control) ||
++	    ieee80211_hdrlen(hdr->frame_control) > rxdesc->size)
++		return;
++
++	switch (rxdesc->rate_mode) {
++	case RATE_MODE_CCK:
++		if (status.band != NL80211_BAND_2GHZ || status.rate_idx > 3)
++			return;
++		break;
++	case RATE_MODE_OFDM:
++		if (status.rate_idx > 7)
++			return;
++		if (status.band == NL80211_BAND_2GHZ)
++			status.rate_idx += 4;
++		break;
++	default:
++		/* The estimate does not cover MCS 32 and above. */
++		if (status.rate_idx > 31)
++			return;
++		status.encoding = RX_ENC_HT;
++		break;
++	}
++
++	if (ieee80211_is_data_qos(hdr->frame_control))
++		tid = ieee80211_get_tid(hdr);
++
++	rcu_read_lock();
++	sta = rcu_dereference(drv_data->wcid_to_sta[wcid - WCID_START]);
++	/* The WCID may belong to another station by now. */
++	if (sta && ether_addr_equal(sta->addr, hdr->addr2)) {
++		airtime = ieee80211_calc_rx_airtime(rt2x00dev->hw, &status,
++						    rxdesc->size);
++		if (shares_preamble)
++			airtime -= ieee80211_calc_rx_airtime(rt2x00dev->hw,
++							     &status, 0);
++		if (airtime)
++			ieee80211_sta_register_airtime(sta, tid, 0, airtime);
++	}
++	rcu_read_unlock();
++}
++
+ void rt2800_process_rxwi(struct queue_entry *entry,
+ 			 struct rxdone_entry_desc *rxdesc)
+ {
+ 	__le32 *rxwi = (__le32 *) entry->skb->data;
+ 	u32 word;
++	u8 wcid;
+ 
+ 	word = rt2x00_desc_read(rxwi, 0);
+ 
+ 	rxdesc->cipher = rt2x00_get_field32(word, RXWI_W0_UDF);
+ 	rxdesc->size = rt2x00_get_field32(word, RXWI_W0_MPDU_TOTAL_BYTE_COUNT);
++	wcid = rt2x00_get_field32(word, RXWI_W0_WIRELESS_CLI_ID);
+ 
+ 	word = rt2x00_desc_read(rxwi, 1);
+ 
+@@ -942,6 +1023,8 @@ void rt2800_process_rxwi(struct queue_en
+ 	 * Remove RXWI descriptor from start of the buffer.
+ 	 */
+ 	skb_pull(entry->skb, entry->queue->winfo_size);
++
++	rt2800_rx_airtime(entry, rxdesc, wcid);
+ }
+ EXPORT_SYMBOL_GPL(rt2800_process_rxwi);
+ 
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800mmio.c
+@@ -176,6 +176,17 @@ void rt2800mmio_fill_rxdone(struct queue
+ 	if (rt2x00_get_field32(word, RXD_W3_L2PAD))
+ 		rxdesc->dev_flags |= RXDONE_L2PAD;
+ 
++	if (rt2x00_get_field32(word, RXD_W3_AMPDU)) {
++		rxdesc->dev_flags |= RXDONE_AMPDU;
++
++		/*
++		 * mt76x02 takes a valid RSSI as the mark of the last
++		 * frame. MT7620 hardly ever sets it.
++		 */
++		if (rt2x00_get_field32(word, RXD_W3_RSSI))
++			rxdesc->dev_flags |= RXDONE_AMPDU_LAST;
++	}
++
+ 	/*
+ 	 * Process the RXWI structure that is at the start of the buffer.
+ 	 */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
+@@ -565,6 +565,14 @@ static void rt2800usb_fill_rxdone(struct
+ 	if (rt2x00_get_field32(word, RXD_W0_L2PAD))
+ 		rxdesc->dev_flags |= RXDONE_L2PAD;
+ 
++	if (rt2x00_get_field32(word, RXD_W0_AMPDU)) {
++		rxdesc->dev_flags |= RXDONE_AMPDU;
++
++		/* mt76x02 takes a valid RSSI as the mark of the last frame. */
++		if (rt2x00_get_field32(word, RXD_W0_RSSI))
++			rxdesc->dev_flags |= RXDONE_AMPDU_LAST;
++	}
++
+ 	/*
+ 	 * Remove RXD descriptor from end of buffer.
+ 	 */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
+@@ -149,6 +149,8 @@ static inline struct skb_frame_desc* get
+  * @RXDONE_CRYPTO_IV: Driver provided IV/EIV data.
+  * @RXDONE_CRYPTO_ICV: Driver provided ICV data.
+  * @RXDONE_L2PAD: 802.11 payload has been padded to 4-byte boundary.
++ * @RXDONE_AMPDU: Frame was received in an A-MPDU.
++ * @RXDONE_AMPDU_LAST: Frame is taken as the last one of its A-MPDU.
+  */
+ enum rxdone_entry_desc_flags {
+ 	RXDONE_SIGNAL_PLCP = BIT(0),
+@@ -158,6 +160,8 @@ enum rxdone_entry_desc_flags {
+ 	RXDONE_CRYPTO_IV = BIT(4),
+ 	RXDONE_CRYPTO_ICV = BIT(5),
+ 	RXDONE_L2PAD = BIT(6),
++	RXDONE_AMPDU = BIT(7),
++	RXDONE_AMPDU_LAST = BIT(8),
+ };
+ 
+ /**
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
+@@ -46,6 +46,7 @@ struct rt2800_drv_data {
+ 	u32 tx_ampdu_status;
+ 	u8 tx_ampdu_retry;
+ 	u8 tx_ampdu_frames;
++	u8 rx_ampdu_wcid;
+ 	DECLARE_BITMAP(sta_ids, STA_IDS_SIZE);
+ 	struct ieee80211_sta __rcu *wcid_to_sta[STA_IDS_SIZE];
+ };
