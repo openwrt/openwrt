@@ -506,14 +506,6 @@ int otto_dsa_num_user_ports(struct otto_dsa_priv *priv);
 
 void rtl9300_dump_debug(struct otto_dsa_priv *priv);
 
-extern const struct dsa_switch_ops rtldsa_83xx_switch_ops;
-extern const struct dsa_switch_ops rtldsa_93xx_switch_ops;
-
-extern const struct otto_dsa_cfg otto_dsa_838x_cfg;
-extern const struct otto_dsa_cfg otto_dsa_839x_cfg;
-extern const struct otto_dsa_cfg otto_dsa_930x_cfg;
-extern const struct otto_dsa_cfg otto_dsa_931x_cfg;
-
 /* TODO actually from arch/mips/rtl838x/prom.c */
 extern struct rtl83xx_soc_info soc_info;
 

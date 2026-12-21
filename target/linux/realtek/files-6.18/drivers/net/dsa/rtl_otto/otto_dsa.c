@@ -37,6 +37,23 @@
 #include "otto_tc.h"
 #include "otto_vlan.h"
 
+/* Switch interrupts */
+#define RTL838X_IMR_GLB				(0x1100)
+#define RTL838X_IMR_PORT_LINK_STS_CHG		(0x1104)
+#define RTL838X_ISR_GLB_SRC			(0x1148)
+#define RTL838X_ISR_PORT_LINK_STS_CHG		(0x114C)
+#define RTL839X_IMR_GLB				(0x0064)
+#define RTL839X_IMR_PORT_LINK_STS_CHG		(0x0068)
+#define RTL839X_ISR_GLB_SRC			(0x009c)
+#define RTL839X_ISR_PORT_LINK_STS_CHG		(0x00a0)
+#define RTL930X_IMR_GLB				(0xC628)
+#define RTL930X_IMR_PORT_LINK_STS_CHG		(0xC62C)
+#define RTL930X_ISR_GLB				(0xC658)
+#define RTL930X_ISR_PORT_LINK_STS_CHG		(0xC660)
+#define RTL931X_IMR_PORT_LINK_STS_CHG		(0x126C)
+#define RTL931X_ISR_GLB_SRC			(0x12B4)
+#define RTL931X_ISR_PORT_LINK_STS_CHG		(0x12B8)
+
 int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv *priv)
 {
 	/* Is the lower network device a DSA user network device of our RTL930X-switch?
@@ -560,7 +577,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	return 0;
 }
 
-const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
+static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.setup			= otto_dsa_83xx_setup,
 
@@ -622,7 +639,7 @@ const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
 };
 
-const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
+static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.setup			= otto_dsa_93xx_setup,
 
@@ -1132,6 +1149,139 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 
 	dev_set_drvdata(&pdev->dev, NULL);
 }
+
+static u32 rtl930x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
+{
+	u32 val;
+
+	if (regmap_read(priv->map, reg, &val))
+		return 0;
+	return val;
+}
+
+void rtl9300_dump_debug(struct otto_dsa_priv *priv)
+{
+	u16 r = RTL930X_STAT_PRVTE_DROP_COUNTER0;
+
+	for (int i = 0; i < 10; i++) {
+		pr_debug("# %d %08x %08x %08x %08x %08x %08x %08x %08x\n", i * 8,
+			 rtl930x_read_debug_reg(priv, r),
+			 rtl930x_read_debug_reg(priv, r + 4),
+			 rtl930x_read_debug_reg(priv, r + 8),
+			 rtl930x_read_debug_reg(priv, r + 12),
+			 rtl930x_read_debug_reg(priv, r + 16),
+			 rtl930x_read_debug_reg(priv, r + 20),
+			 rtl930x_read_debug_reg(priv, r + 24),
+			 rtl930x_read_debug_reg(priv, r + 28));
+		r += 32;
+	}
+	pr_debug("# %08x %08x %08x %08x %08x\n",
+		 rtl930x_read_debug_reg(priv, r),
+		 rtl930x_read_debug_reg(priv, r + 4),
+		 rtl930x_read_debug_reg(priv, r + 8),
+		 rtl930x_read_debug_reg(priv, r + 12),
+		 rtl930x_read_debug_reg(priv, r + 16));
+	priv->iso->print_matrix(priv);
+	pr_debug("RTL930X_L2_PORT_SABLK_CTRL: %08x, RTL930X_L2_PORT_DABLK_CTRL %08x\n",
+		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_SABLK_CTRL),
+		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_DABLK_CTRL));
+}
+
+static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
+	.switch_ops = &rtldsa_83xx_switch_ops,
+	.cpu_port = RTL838X_CPU_PORT,
+	.isr_glb_src = RTL838X_ISR_GLB_SRC,
+	.isr_port_link_sts_chg = RTL838X_ISR_PORT_LINK_STS_CHG,
+	.imr_port_link_sts_chg = RTL838X_IMR_PORT_LINK_STS_CHG,
+	.imr_glb = RTL838X_IMR_GLB,
+	.port_ignore = 0x1f,
+
+	.iso = &otto_iso_838x_cfg,
+	.l2 = &otto_l2_838x_cfg,
+	.lag = &otto_lag_838x_cfg,
+	.mac = &otto_mac_838x_cfg,
+	.led = &otto_led_838x_cfg,
+	.mirror = &otto_mirror_838x_cfg,
+	.pie = &otto_pie_838x_cfg,
+	.qos = &otto_qos_838x_cfg,
+	.stats = &otto_stats_838x_cfg,
+	.rma = &otto_rma_838x_cfg,
+	.stp = &otto_stp_838x_cfg,
+	.tc = &otto_tc_838x_cfg,
+	.vlan = &otto_vlan_838x_cfg,
+};
+
+static const struct otto_dsa_cfg otto_dsa_839x_cfg = {
+	.switch_ops = &rtldsa_83xx_switch_ops,
+	.cpu_port = RTL839X_CPU_PORT,
+	.isr_glb_src = RTL839X_ISR_GLB_SRC,
+	.isr_port_link_sts_chg = RTL839X_ISR_PORT_LINK_STS_CHG,
+	.imr_port_link_sts_chg = RTL839X_IMR_PORT_LINK_STS_CHG,
+	.imr_glb = RTL839X_IMR_GLB,
+	.port_ignore = 0x3f,
+
+	.iso = &otto_iso_839x_cfg,
+	.l2 = &otto_l2_839x_cfg,
+	.lag = &otto_lag_839x_cfg,
+	.mac = &otto_mac_839x_cfg,
+	.mirror = &otto_mirror_839x_cfg,
+	.pie = &otto_pie_839x_cfg,
+	.qos = &otto_qos_839x_cfg,
+	.stats = &otto_stats_839x_cfg,
+	.rma = &otto_rma_839x_cfg,
+	.stp = &otto_stp_839x_cfg,
+	.tc = &otto_tc_839x_cfg,
+	.vlan = &otto_vlan_839x_cfg,
+};
+
+static const struct otto_dsa_cfg otto_dsa_930x_cfg = {
+	.switch_ops = &rtldsa_93xx_switch_ops,
+	.cpu_port = RTL930X_CPU_PORT,
+	.isr_glb_src = RTL930X_ISR_GLB,
+	.isr_port_link_sts_chg = RTL930X_ISR_PORT_LINK_STS_CHG,
+	.imr_port_link_sts_chg = RTL930X_IMR_PORT_LINK_STS_CHG,
+	.imr_glb = RTL930X_IMR_GLB,
+	.port_ignore = 0x3f,
+
+	.iso = &otto_iso_930x_cfg,
+	.l2 = &otto_l2_930x_cfg,
+	.lag = &otto_lag_930x_cfg,
+	.led = &otto_led_930x_cfg,
+	.mac = &otto_mac_930x_cfg,
+	.mirror = &otto_mirror_930x_cfg,
+	.pie = &otto_pie_930x_cfg,
+	.qos = &otto_qos_930x_cfg,
+	.stats = &otto_stats_930x_cfg,
+	.storm = &otto_storm_930x_cfg,
+	.rma = &otto_rma_930x_cfg,
+	.stp = &otto_stp_930x_cfg,
+	.tc = &otto_tc_930x_cfg,
+	.vlan = &otto_vlan_930x_cfg,
+};
+
+static const struct otto_dsa_cfg otto_dsa_931x_cfg = {
+	.switch_ops = &rtldsa_93xx_switch_ops,
+	.cpu_port = RTL931X_CPU_PORT,
+	.isr_glb_src = RTL931X_ISR_GLB_SRC,
+	.isr_port_link_sts_chg = RTL931X_ISR_PORT_LINK_STS_CHG,
+	.imr_port_link_sts_chg = RTL931X_IMR_PORT_LINK_STS_CHG,
+	/* imr_glb does not exist on RTL931X */
+	.port_ignore = 0x3f,
+
+	.iso = &otto_iso_931x_cfg,
+	.l2 = &otto_l2_931x_cfg,
+	.lag = &otto_lag_931x_cfg,
+	.led = &otto_led_931x_cfg,
+	.mac = &otto_mac_931x_cfg,
+	.mirror = &otto_mirror_931x_cfg,
+	.pie = &otto_pie_931x_cfg,
+	.qos = &otto_qos_931x_cfg,
+	.stats = &otto_stats_931x_cfg,
+	.rma = &otto_rma_931x_cfg,
+	.stp = &otto_stp_931x_cfg,
+	.tc = &otto_tc_931x_cfg,
+	.vlan = &otto_vlan_931x_cfg,
+};
 
 static const struct of_device_id rtl83xx_switch_of_ids[] = {
 	{
