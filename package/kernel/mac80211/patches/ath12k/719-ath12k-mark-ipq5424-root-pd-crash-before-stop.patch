@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] wifi: ath12k: mark IPQ5424 root PD crash before shutdown
+
+Set CRASH_FLUSH from the root PD crash notification. Waiting for QMI
+server exit can be too late when the QMI event worker is still handling
+firmware ready. Keep the change limited to IPQ5424 during bring-up.
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -826,6 +826,7 @@
+ static int ath12k_ahb_root_pd_state_notifier(struct notifier_block *nb,
+ 					     const unsigned long event, void *data)
+ {
++	const struct qcom_ssr_notify_data *notify = data;
+ 	struct ath12k_ahb *ab_ahb = container_of(nb, struct ath12k_ahb, root_pd_nb);
+ 	struct ath12k_base *ab = ab_ahb->ab;
+ 
+@@ -829,6 +830,12 @@
+ 	struct ath12k_ahb *ab_ahb = container_of(nb, struct ath12k_ahb, root_pd_nb);
+ 	struct ath12k_base *ab = ab_ahb->ab;
+ 
++	if (event == QCOM_SSR_BEFORE_SHUTDOWN && notify && notify->crashed &&
++	    ab->hw_rev == ATH12K_HW_IPQ5424_HW10) {
++		set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++		ath12k_dbg(ab, ATH12K_DBG_AHB, "IPQ5424 Q6 crashed\n");
++	}
++
+ 	if (event == ATH12K_RPROC_AFTER_POWERUP) {
+ 		ath12k_dbg(ab, ATH12K_DBG_AHB, "Root PD is UP\n");
+ 		complete(&ab_ahb->rootpd_ready);

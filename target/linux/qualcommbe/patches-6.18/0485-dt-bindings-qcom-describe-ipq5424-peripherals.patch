@@ -1,0 +1,525 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Gao <1226010136@qq.com>
+Subject: [PATCH] dt-bindings: describe IPQ5424 peripheral and board resources
+
+Signed-off-by: Alan Gao <1226010136@qq.com>
+
+--- a/Documentation/devicetree/bindings/net/qcom,ipq9574-ppe.yaml
++++ b/Documentation/devicetree/bindings/net/qcom,ipq9574-ppe.yaml
+@@ -77,24 +77,19 @@ description: |
+ properties:
+   compatible:
+     enum:
++      - qcom,ipq5424-ppe
+       - qcom,ipq9574-ppe
+ 
+   reg:
+     maxItems: 1
+ 
+   clocks:
+-    items:
+-      - description: PPE core clock
+-      - description: PPE APB (Advanced Peripheral Bus) clock
+-      - description: PPE IPE (Ingress Process Engine) clock
+-      - description: PPE BM, QM and scheduler clock
++    minItems: 4
++    maxItems: 16
+ 
+   clock-names:
+-    items:
+-      - const: ppe
+-      - const: apb
+-      - const: ipe
+-      - const: btq
++    minItems: 4
++    maxItems: 16
+ 
+   resets:
+     maxItems: 1
+@@ -105,24 +100,12 @@ properties:
+     description: PPE switch miscellaneous interrupt
+ 
+   interconnects:
+-    items:
+-      - description: Bus interconnect path leading to PPE switch core function
+-      - description: Bus interconnect path leading to PPE register access
+-      - description: Bus interconnect path leading to QoS generation
+-      - description: Bus interconnect path leading to timeout reference
+-      - description: Bus interconnect path leading to NSS NOC from memory NOC
+-      - description: Bus interconnect path leading to memory NOC from NSS NOC
+-      - description: Bus interconnect path leading to enhanced memory NOC from NSS NOC
++    minItems: 5
++    maxItems: 7
+ 
+   interconnect-names:
+-    items:
+-      - const: ppe
+-      - const: ppe_cfg
+-      - const: qos_gen
+-      - const: timeout_ref
+-      - const: nssnoc_memnoc
+-      - const: memnoc_nssnoc
+-      - const: memnoc_nssnoc_1
++    minItems: 5
++    maxItems: 7
+ 
+   ethernet-dma:
+     type: object
+@@ -144,15 +127,20 @@ properties:
+           - const: apb
+ 
+       resets:
+-        maxItems: 1
+-        description: EDMA reset
++        minItems: 1
++        maxItems: 2
++
++      reset-names:
++        items:
++          - const: sys
++          - const: apb
+ 
+       interrupts:
+-        minItems: 65
++        minItems: 17
+         maxItems: 65
+ 
+       interrupt-names:
+-        minItems: 65
++        minItems: 17
+         maxItems: 65
+         items:
+           oneOf:
+@@ -176,46 +164,50 @@ properties:
+   ethernet-ports:
+     patternProperties:
+       "^ethernet-port@[1-6]+$":
+-        type: object
+-        unevaluatedProperties: false
+-        $ref: ethernet-switch-port.yaml#
+-
+-        properties:
+-          reg:
+-            minimum: 1
+-            maximum: 6
+-            description: PPE Ethernet port ID
+-
+-          clocks:
+-            items:
+-              - description: Port MAC clock
+-              - description: Port RX clock
+-              - description: Port TX clock
+-
+-          clock-names:
+-            items:
+-              - const: mac
+-              - const: rx
+-              - const: tx
+-
+-          resets:
+-            items:
+-              - description: Port MAC reset
+-              - description: Port RX reset
+-              - description: Port TX reset
+-
+-          reset-names:
+-            items:
+-              - const: mac
+-              - const: rx
+-              - const: tx
+-
+-        required:
+-          - reg
+-          - clocks
+-          - clock-names
+-          - resets
+-          - reset-names
++        $ref: "#/$defs/ethernet-port"
++
++$defs:
++  ethernet-port:
++    type: object
++    unevaluatedProperties: false
++    $ref: ethernet-switch-port.yaml#
++
++    properties:
++      reg:
++        minimum: 1
++        maximum: 6
++        description: PPE Ethernet port ID
++
++      clocks:
++        items:
++          - description: Port MAC clock
++          - description: Port RX clock
++          - description: Port TX clock
++
++      clock-names:
++        items:
++          - const: mac
++          - const: rx
++          - const: tx
++
++      resets:
++        items:
++          - description: Port MAC reset
++          - description: Port RX reset
++          - description: Port TX reset
++
++      reset-names:
++        items:
++          - const: mac
++          - const: rx
++          - const: tx
++
++    required:
++      - reg
++      - clocks
++      - clock-names
++      - resets
++      - reset-names
+ 
+ required:
+   - compatible
+@@ -229,6 +221,112 @@ required:
+ 
+ allOf:
+   - $ref: ethernet-switch.yaml
++  - if:
++      properties:
++        compatible:
++          const: qcom,ipq5424-ppe
++    then:
++      properties:
++        # The 6.18 backport supplies the PPE source, switch and NoC clocks.
++        clocks:
++          minItems: 16
++        clock-names:
++          items:
++            - const: ppe
++            - const: ppe_switch
++            - const: ppe_switch_cfg
++            - const: ppe_switch_btq
++            - const: ppe_switch_ipe
++            - const: nss_ts
++            - const: nssnoc_nsscc
++            - const: nssnoc_snoc_1
++            - const: nssnoc_snoc
++            - const: nsscfg
++            - const: nssnoc_pcnoc_1
++            - const: nssnoc_timeout_ref
++            - const: nssnoc_qosgen_ref
++            - const: nssnoc_xo_dcd
++            - const: nssnoc_memnoc
++            - const: nssnoc_memnoc_1
++        interconnects:
++          maxItems: 5
++        interconnect-names:
++          items:
++            - const: ppe
++            - const: ppe_cfg
++            - const: nssnoc_ce_axi
++            - const: nssnoc_ce_apb
++            - const: nssnoc_nss_csr
++        ethernet-dma:
++          properties:
++            resets:
++              minItems: 2
++            # Only the IRQs routed to the host in this backport.
++            interrupts:
++              maxItems: 17
++            interrupt-names:
++              items:
++                - const: txcmpl_4
++                - const: txcmpl_5
++                - const: txcmpl_6
++                - const: txcmpl_7
++                - const: txcmpl_8
++                - const: txcmpl_9
++                - const: txcmpl_10
++                - const: txcmpl_11
++                - const: txcmpl_12
++                - const: txcmpl_13
++                - const: txcmpl_14
++                - const: txcmpl_15
++                - const: rxdesc_20
++                - const: rxdesc_21
++                - const: rxdesc_22
++                - const: rxdesc_23
++                - const: misc
++          required:
++            - reset-names
++        ports: false
++        ethernet-ports:
++          patternProperties:
++            "^(ethernet-)?port@[0-9a-f]+$":
++              $ref: "#/$defs/ethernet-port"
++              properties:
++                reg:
++                  maximum: 3
++    else:
++      properties:
++        clocks:
++          items:
++            - description: PPE core clock
++            - description: PPE APB (Advanced Peripheral Bus) clock
++            - description: PPE IPE (Ingress Process Engine) clock
++            - description: PPE BM, QM and scheduler clock
++        clock-names:
++          items:
++            - const: ppe
++            - const: apb
++            - const: ipe
++            - const: btq
++        interconnects:
++          minItems: 7
++        interconnect-names:
++          items:
++            - const: ppe
++            - const: ppe_cfg
++            - const: qos_gen
++            - const: timeout_ref
++            - const: nssnoc_memnoc
++            - const: memnoc_nssnoc
++            - const: memnoc_nssnoc_1
++        ethernet-dma:
++          properties:
++            resets:
++              maxItems: 1
++            reset-names: false
++            interrupts:
++              minItems: 65
++            interrupt-names:
++              minItems: 65
+ 
+ unevaluatedProperties: false
+ 
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath12k-wsi.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath12k-wsi.yaml
+@@ -52,6 +52,12 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  "#address-cells":
++    const: 1
++
++  "#size-cells":
++    const: 0
++
+   qcom,split-phy:
+     type: boolean
+     description:
+@@ -88,6 +94,30 @@ properties:
+           This is the RX port of WSI interface. It is attached to the TX
+           port of the previous device in the WSI connection.
+ 
++patternProperties:
++  "^radio@[01]$":
++    type: object
++    additionalProperties: false
++    description: Physical radio indexed by its firmware pdev number.
++    properties:
++      reg:
++        enum: [0, 1]
++
++      nvmem-cells:
++        maxItems: 1
++
++      nvmem-cell-names:
++        const: mac-address
++
++    required:
++      - reg
++      - nvmem-cells
++      - nvmem-cell-names
++
++dependencies:
++  radio@0: ["#address-cells", "#size-cells"]
++  radio@1: ["#address-cells", "#size-cells"]
++
+ required:
+   - compatible
+   - reg
+@@ -226,6 +256,20 @@ examples:
+                 reg = <0x0 0x0 0x0 0x0 0x0>;
+ 
+                 qcom,split-phy;
++                #address-cells = <1>;
++                #size-cells = <0>;
++
++                radio@0 {
++                    reg = <0>;
++                    nvmem-cells = <&mac0>;
++                    nvmem-cell-names = "mac-address";
++                };
++
++                radio@1 {
++                    reg = <1>;
++                    nvmem-cells = <&mac1>;
++                    nvmem-cell-names = "mac-address";
++                };
+             };
+         };
+     };
+--- a/Documentation/devicetree/bindings/remoteproc/qcom,wcss-sec-pil.yaml
++++ b/Documentation/devicetree/bindings/remoteproc/qcom,wcss-sec-pil.yaml
+@@ -56,9 +56,8 @@ properties:
+       - const: interconnect
+ 
+   mboxes:
++    description: TMECom mailbox used for secure subsystem requests
+     maxItems: 1
+-    items:
+-      - description: A phandle to the TMECom mailbox device node
+ 
+   qcom,bootargs_smem:
+     $ref: /schemas/types.yaml#/definitions/uint32
+@@ -84,7 +83,11 @@ properties:
+     description: States used by the AP to signal the remote processor
+     items:
+       - description: Stop Q6
++        minItems: 2
++        maxItems: 2
+       - description: Shutdown Q6
++        minItems: 2
++        maxItems: 2
+ 
+   qcom,smem-state-names:
+     description:
+@@ -94,8 +97,13 @@ properties:
+       - const: shutdown
+ 
+   memory-region:
++    minItems: 1
+     items:
+-      - description: Q6 reserved region
++      - description: Q6 firmware load and dump region
++      - description: M3 dump region
++      - description: Q6 ETR trace dump region
++      - description: Q6 calibration database region
++      - description: Multi-Link Operation (MLO) global memory
+ 
+   glink-edge:
+     $ref: /schemas/remoteproc/qcom,glink-edge.yaml#
+@@ -114,12 +122,27 @@ required:
+   - qcom,smem-state-names
+   - memory-region
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: qcom,ipq5424-wcss-sec-pil
++    then:
++      properties:
++        memory-region:
++          oneOf:
++            - maxItems: 1
++            - minItems: 5
++    else:
++      properties:
++        memory-region:
++          maxItems: 1
++
+ additionalProperties: false
+ 
+ examples:
+   - |
+     #include <dt-bindings/interrupt-controller/arm-gic.h>
+-    #include <dt-bindings/clock/qcom,ipq5424-gcc.h>
+     remoteproc@d100000 {
+       compatible = "qcom,ipq5424-wcss-sec-pil";
+       reg = <0x0d100000 0x4040>;
+@@ -135,16 +158,14 @@ examples:
+                         "handover",
+                         "stop-ack";
+ 
+-      clocks = <&gcc GCC_IM_SLEEP_CLK>;
+-      clock-names = "sleep";
+-
+       mboxes = <&tmel_qmp 0>;
+       qcom,smem-states = <&wcss_smp2p_out 1>,
+                          <&wcss_smp2p_out 0>;
+       qcom,smem-state-names = "stop",
+                               "shutdown";
+ 
+-      memory-region = <&q6_region>;
++      memory-region = <&q6_region>, <&m3_dump>, <&q6_etr_region>,
++                      <&q6_ipq5424_caldb>, <&mlo_global_mem0>;
+ 
+       glink-edge {
+         interrupts = <GIC_SPI 500 IRQ_TYPE_EDGE_RISING>;
+--- a/Documentation/devicetree/bindings/spi/qcom,spi-qpic-snand.yaml
++++ b/Documentation/devicetree/bindings/spi/qcom,spi-qpic-snand.yaml
+@@ -25,8 +25,11 @@ properties:
+       - items:
+           - enum:
+               - qcom,ipq5018-snand
++              - qcom,ipq5424-snand
+           - const: qcom,ipq9574-snand
+-      - const: qcom,ipq9574-snand
++      - enum:
++          - qcom,ipq5424-snand
++          - qcom,ipq9574-snand
+ 
+   reg:
+     maxItems: 1
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ipq5332-wifi.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ipq5332-wifi.yaml
+@@ -17,6 +17,7 @@ properties:
+   compatible:
+     enum:
+       - qcom,ipq5332-wifi
++      - qcom,ipq5424-wifi
+ 
+   reg:
+     maxItems: 1
+@@ -149,6 +150,12 @@ properties:
+       - const: q6-caldb
+       - const: mlo-global-mem
+ 
++  nvmem-cells:
++    maxItems: 1
++
++  nvmem-cell-names:
++    const: mac-address
++
+   qcom,calibration-variant:
+     $ref: /schemas/types.yaml#/definitions/string
+     description:
+@@ -167,8 +174,14 @@ properties:
+     description: States used by the AP to signal the remote processor
+     items:
+       - description: Shutdown WCSS pd
++        minItems: 2
++        maxItems: 2
+       - description: Stop WCSS pd
++        minItems: 2
++        maxItems: 2
+       - description: Spawn WCSS pd
++        minItems: 2
++        maxItems: 2
+ 
+   qcom,smem-state-names:
+     description:
+@@ -191,6 +204,20 @@ required:
+   - qcom,smem-states
+   - qcom,smem-state-names
+ 
++dependencies:
++  nvmem-cells: [nvmem-cell-names]
++  nvmem-cell-names: [nvmem-cells]
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: qcom,ipq5332-wifi
++    then:
++      properties:
++        nvmem-cells: false
++        nvmem-cell-names: false
++
+ additionalProperties: false
+ 
+ examples:

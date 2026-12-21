@@ -1,0 +1,20 @@
+. /lib/functions/uci-defaults.sh
+
+ipq54xx_setup_interfaces() {
+	local board="$1"
+
+	case "$board" in
+	wallys,dr5424s)
+		ucidef_set_interfaces_lan_wan "lan1 lan2" "wan"
+		;;
+	*)
+		echo "Unsupported hardware. Network interfaces not initialized"
+		;;
+	esac
+}
+
+board_config_update
+ipq54xx_setup_interfaces "$(board_name)"
+board_config_flush
+
+exit 0
