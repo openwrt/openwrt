@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:05:00 -0800
+Subject: [PATCH] mwl8k: support reading permanent MAC address from Device Tree
+
+Support reading the radio MAC address from Device Tree / NVMEM via
+of_get_mac_address() (handling -EPROBE_DEFER before touching PCI
+hardware in mwl8k_probe()). Apply the override in mwl8k_probe_hw()
+immediately after GET_HW_SPEC so boards without valid IEEE MACs in
+radio OTP retain their Device Tree / NVMEM MAC across firmware reloads
+and hardware restarts.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/drivers/net/wireless/marvell/mwl8k.c
++++ b/drivers/net/wireless/marvell/mwl8k.c
+@@ -24,6 +24,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/firmware.h>
+ #include <linux/workqueue.h>
++#include <linux/of_net.h>
+ 
+ #define MWL8K_DESC	"Marvell TOPDOG(R) 802.11 Wireless Network Driver"
+ #define MWL8K_NAME	KBUILD_MODNAME
+@@ -6050,6 +6051,13 @@ static int mwl8k_probe_hw(struct ieee802
+ 		goto err_free_irq;
+ 	}
+ 
++	{
++		u8 dt_mac[ETH_ALEN];
++
++		if (!of_get_mac_address(priv->pdev->dev.of_node, dt_mac))
++			SET_IEEE80211_PERM_ADDR(hw, dt_mac);
++	}
++
+ 	/* Turn radio off */
+ 	rc = mwl8k_cmd_radio_disable(hw);
+ 	if (rc) {
+@@ -6292,6 +6300,13 @@ static int mwl8k_probe(struct pci_dev *p
+ 	struct mwl8k_device_info *di;
+ 	int rc;
+ 
++	{
++		u8 dt_mac[ETH_ALEN];
++
++		if (of_get_mac_address(pdev->dev.of_node, dt_mac) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++	}
++
+ 	if (!printed_version) {
+ 		printk(KERN_INFO "%s version %s\n", MWL8K_DESC, MWL8K_VERSION);
+ 		printed_version = 1;

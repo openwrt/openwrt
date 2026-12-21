@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Mon, 30 Nov 2026 17:37:45 -0800
+Subject: [PATCH] mwlwifi: add PPC SMP TX tasklet offload and doorbell batching
+
+Optimize the 88W8864 PCIe TX data path for dual-core PowerPC SMP
+platforms (such as NXP P1023 / Cisco Aironet 3702i where Ethernet and
+mac80211 TX run on CPU1 via RPS while PCIe IRQ/NAPI runs on CPU0):
+
+1. Cross-CPU SMP TX tasklet offload (gated by CONFIG_SMP && CONFIG_PPC
+   so mvebu ARM targets and UP builds are unaffected):
+   Schedule pcie_priv->tx_task onto CPU0 via lockless
+   smp_call_function_single_async(0, &pcie_priv->tx_csd) when
+   pcie_8864_tx_xmit() is invoked on a non-zero CPU. If async IPI
+   submission fails, clear tx_csd_pending and fall back to local
+   tasklet_schedule(). In pcie_disable_data_tasks() and
+   pcie_disable_data_tasks_ndp(), spin until tx_csd_pending clears with
+   acquire/release ordering before disabling tx_task.
+
+2. Batch the MACREG_H2ARIC_BIT_PPA_READY PCIe doorbell write once per
+   queue flush in pcie_8864_tx_skbs() instead of per descriptor in
+   pcie_tx_skb(), latching pcie_priv->tx_kicked inside pcie_tx_skb()
+   whenever a descriptor is handed to firmware (including mid-loop full
+   A-MSDU flushes in pcie_tx_do_amsdu()).
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/hif/pcie/8864/tx.c
++++ b/hif/pcie/8864/tx.c
+@@ -293,11 +293,7 @@ static inline void pcie_tx_skb(struct mw
+ 	tx_desc->pkt_ptr = cpu_to_le32(dma);
+ 	dma_wmb();
+ 	tx_desc->status = cpu_to_le32(EAGLE_TXD_STATUS_FW_OWNED);
+-	/* make sure all the memory transactions done by cpu were completed */
+-	wmb();	/*Data Memory Barrier*/
+-
+-	writel(MACREG_H2ARIC_BIT_PPA_READY,
+-	       pcie_priv->iobase1 + MACREG_REG_H2A_INTERRUPT_EVENTS);
++	pcie_priv->tx_kicked = true;
+ 	pcie_priv->desc_data[desc_num].pnext_tx_hndl = tx_hndl->pnext;
+ 	pcie_priv->fw_desc_cnt[desc_num]++;
+ }
+@@ -409,6 +405,35 @@ struct sk_buff *pcie_tx_do_amsdu(struct
+ 	return NULL;
+ }
+ 
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++static void pcie_8864_tx_csd_func(void *info)
++{
++	struct pcie_priv *pcie_priv = info;
++
++	tasklet_schedule(&pcie_priv->tx_task);
++	atomic_set_release(&pcie_priv->tx_csd_pending, 0);
++}
++
++static inline void pcie_8864_schedule_tx(struct pcie_priv *pcie_priv)
++{
++	if (raw_smp_processor_id() != 0 && cpu_online(0)) {
++		if (atomic_cmpxchg(&pcie_priv->tx_csd_pending, 0, 1) == 0) {
++			if (smp_call_function_single_async(0, &pcie_priv->tx_csd)) {
++				atomic_set_release(&pcie_priv->tx_csd_pending, 0);
++				tasklet_schedule(&pcie_priv->tx_task);
++			}
++		}
++	} else {
++		tasklet_schedule(&pcie_priv->tx_task);
++	}
++}
++#else
++static inline void pcie_8864_schedule_tx(struct pcie_priv *pcie_priv)
++{
++	tasklet_schedule(&pcie_priv->tx_task);
++}
++#endif
++
+ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
+ {
+ 	struct pcie_priv *pcie_priv = priv->hif.priv;
+@@ -496,10 +521,16 @@ next:
+ int pcie_8864_tx_init(struct ieee80211_hw *hw)
+ {
+ 	struct mwl_priv *priv = hw->priv;
++	struct pcie_priv *pcie_priv = priv->hif.priv;
+ 	struct sk_buff skb;
+ 	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(&skb);
+ 	int rc;
+ 
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++	INIT_CSD(&pcie_priv->tx_csd, pcie_8864_tx_csd_func, pcie_priv);
++	atomic_set(&pcie_priv->tx_csd_pending, 0);
++#endif
++
+ 	if (sizeof(struct pcie_tx_ctrl) >
+ 	    sizeof(tx_info->driver_data)) {
+ 		wiphy_err(hw->wiphy, "driver data is not enough: %zu (%zu)\n",
+@@ -546,6 +577,8 @@ void pcie_8864_tx_skbs(unsigned long dat
+ 
+ 	spin_lock_bh(&pcie_priv->tx_desc_lock);
+ 	while (num--) {
++		pcie_priv->tx_kicked = false;
++
+ 		while (true) {
+ 			struct ieee80211_tx_info *tx_info;
+ 			struct pcie_tx_ctrl *tx_ctrl;
+@@ -589,6 +622,13 @@ void pcie_8864_tx_skbs(unsigned long dat
+ 		}
+ 		spin_unlock_bh(&priv->sta_lock);
+ 
++		if (pcie_priv->tx_kicked) {
++			wmb(); /* ensure descriptor updates precede doorbell */
++			writel(MACREG_H2ARIC_BIT_PPA_READY,
++			       pcie_priv->iobase1 +
++			       MACREG_REG_H2A_INTERRUPT_EVENTS);
++		}
++
+ 		if (skb_queue_len(&pcie_priv->txq[num]) <
+ 		    pcie_priv->txq_wake_threshold) {
+ 			int queue;
+@@ -812,7 +852,7 @@ void pcie_8864_tx_xmit(struct ieee80211_
+ 
+ 	skb_queue_tail(&pcie_priv->txq[index], skb);
+ 
+-	tasklet_schedule(&pcie_priv->tx_task);
++	pcie_8864_schedule_tx(pcie_priv);
+ 
+ 	/* Initiate the ampdu session here */
+ 	if (start_ba_session) {
+--- a/hif/pcie/dev.h
++++ b/hif/pcie/dev.h
+@@ -24,6 +24,9 @@
+ #include <linux/firmware.h>
+ #include <linux/delay.h>
+ #include <linux/bitops.h>
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++#include <linux/smp.h>
++#endif
+ #include <net/mac80211.h>
+ 
+ #define PCIE_DRV_NAME    KBUILD_MODNAME
+@@ -582,6 +585,11 @@ struct pcie_priv {
+ 	spinlock_t int_mask_lock ____cacheline_aligned_in_smp;
+ 	struct tasklet_struct tx_task;
+ 	struct tasklet_struct tx_done_task;
++	bool tx_kicked;
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++	call_single_data_t tx_csd;
++	atomic_t tx_csd_pending;
++#endif
+ 	/* NAPI */
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6,14,0)
+ 	struct net_device napi_dev;
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -461,6 +461,10 @@ static void pcie_disable_data_tasks(stru
+ 	struct mwl_priv *priv = hw->priv;
+ 	struct pcie_priv *pcie_priv = priv->hif.priv;
+ 
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++	while (atomic_read_acquire(&pcie_priv->tx_csd_pending))
++		cpu_relax();
++#endif
+ 	tasklet_disable(&pcie_priv->tx_task);
+ 	tasklet_disable(&pcie_priv->tx_done_task);
+ 	napi_synchronize(&pcie_priv->napi);
+@@ -1030,6 +1034,10 @@ static void pcie_disable_data_tasks_ndp(
+ 	struct mwl_priv *priv = hw->priv;
+ 	struct pcie_priv *pcie_priv = priv->hif.priv;
+ 
++#if defined(CONFIG_SMP) && defined(CONFIG_PPC)
++	while (atomic_read_acquire(&pcie_priv->tx_csd_pending))
++		cpu_relax();
++#endif
+ 	tasklet_disable(&pcie_priv->tx_task);
+ 	tasklet_disable(&pcie_priv->rx_task);
+ }
