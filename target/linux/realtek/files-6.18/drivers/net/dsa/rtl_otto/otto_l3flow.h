@@ -14,6 +14,7 @@ void otto_l3flow_flush_sysctl(struct otto_dsa_priv *priv);
 /* Runtime transitions hold RTNL, but no L3 resource or hardware locks. */
 int otto_l3flow_prepare(struct otto_dsa_priv *priv);
 int otto_l3flow_set_enabled(struct otto_dsa_priv *priv, bool enabled);
+bool otto_l3flow_enabled(struct otto_dsa_priv *priv);
 int otto_l3flow_setup_tc(struct dsa_switch *ds, int port,
 			 enum tc_setup_type type, void *type_data);
 

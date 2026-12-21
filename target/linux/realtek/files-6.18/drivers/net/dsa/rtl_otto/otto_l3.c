@@ -3476,6 +3476,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.offload_resume = otto_l3tbl_930x_offload_resume,
 	.routes_clear = otto_l3tbl_930x_routes_clear,
 	.cpu_nh_setup = otto_l3tbl_930x_cpu_nh_setup,
+	.flow_mtu_setup = otto_l3tbl_930x_flow_mtu_setup,
 	.synth_hosts = MAX_HOST_ROUTES,
 	.synth_room = otto_l3tbl_synth_room,
 	.synth_prepare = otto_l3tbl_route_intf_get,
@@ -3498,6 +3499,7 @@ enum otto_l3_devlink_param_id {
 	OTTO_L3_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
 	OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
 	OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
+	OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD,
 };
 
 static const struct devlink_param otto_l3_devlink_params[] = {
@@ -3506,6 +3508,9 @@ static const struct devlink_param otto_l3_devlink_params[] = {
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
 				 "l3_host_synthesis", DEVLINK_PARAM_TYPE_BOOL,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD,
+				 "l3_flow_offload", DEVLINK_PARAM_TYPE_U8,
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 };
 
@@ -3531,6 +3536,34 @@ static u8 otto_l3_offload_state(struct otto_l3_ctrl *ctrl, bool enabled)
 	return enabled ? OTTO_L3_OFFLOAD_ENABLED : OTTO_L3_OFFLOAD_DISABLED;
 }
 
+/* A failed change can also leave the routes as they were, set up for flows, while
+ * no flow is accepted. The same goes for a hardware error in the PIE. That reads
+ * as suspended too, so that both values can be written.
+ */
+static u8 otto_l3_flow_offload_state(struct otto_l3_ctrl *ctrl)
+{
+	u8 state = otto_l3_offload_state(ctrl, otto_l3flow_enabled(ctrl->priv));
+
+	if (state == OTTO_L3_OFFLOAD_DISABLED && READ_ONCE(ctrl->fasttrack))
+		return OTTO_L3_OFFLOAD_SUSPENDED;
+
+	return state;
+}
+
+/* Switch flowtable offload. Off is kept even if the change fails, and on only once
+ * it succeeds: a later write of l3_route_offload must not turn on flow offload that
+ * was not on.
+ */
+static int otto_l3_flow_offload_set(struct otto_l3_ctrl *ctrl, bool enabled)
+{
+	int err = otto_l3tbl_mode_set(ctrl, enabled, ctrl->route_offload);
+
+	if (!err || !enabled)
+		ctrl->flow_offload = enabled;
+
+	return err;
+}
+
 int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -3542,6 +3575,9 @@ int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_para
 		return 0;
 	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
 		ctx->val.vbool = READ_ONCE(ctrl->synthesize);
+		return 0;
+	case OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD:
+		ctx->val.vu8 = otto_l3_flow_offload_state(ctrl);
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -3560,10 +3596,18 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 		if (ctx->val.vu8 > OTTO_L3_OFFLOAD_ENABLED)
 			err = -EINVAL;
 		else
-			err = otto_l3tbl_mode_set(ctrl, ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
+			err = otto_l3tbl_mode_set(ctrl, ctrl->flow_offload,
+						  ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
 		break;
 	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
 		err = otto_l3synth_set(ctrl, ctx->val.vbool);
+		break;
+	case OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD:
+		if (ctx->val.vu8 > OTTO_L3_OFFLOAD_ENABLED)
+			err = -EINVAL;
+		else
+			err = otto_l3_flow_offload_set(ctrl,
+						       ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
 		break;
 	default:
 		err = -EOPNOTSUPP;
@@ -3574,8 +3618,9 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 	return err;
 }
 
-/* The parameters exist only while the L3 state does: devlink serializes their
- * accesses with registration and removal through its instance lock.
+/* The parameters exist only while the L3 state and the flow controller do:
+ * devlink serializes their accesses with registration and removal through its
+ * instance lock.
  */
 int otto_l3_devlink_register(struct otto_dsa_priv *priv)
 {
