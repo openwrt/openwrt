@@ -1,0 +1,122 @@
+From 69afda9200f136803d8b5287c80275c6fe2ec73b Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Mon, 9 Nov 2026 18:50:08 +0100
+Subject: [PATCH] staging: media: cedrus: h264: mark long-term references in
+ the frame info
+
+The frame info of a reference has a reference type for each field, in
+bits 1:0 for the top field and 5:4 for the bottom one, which is 1 for a
+long-term reference. The driver never sets it, so the hardware handles
+long-term references like short-term ones, also where they differ, like
+in temporal direct and implicit weighted prediction. The vendor library
+sets it.
+
+Set it from the DPB entry of each reference. When the second field of a
+pair is decoded into the buffer of the first one, the entry of the
+output buffer keeps the reference type of the first field.
+
+This fixes MR8_BT_B and MR9_BT_B of the H.264 conformance suite.
+
+Fixes: 6eb9b758e307 ("media: cedrus: Add H264 decoding support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Hans Verkuil <hverkuil+cisco@kernel.org>
+---
+ .../staging/media/sunxi/cedrus/cedrus_h264.c  | 24 ++++++++++++++++++-
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  8 +++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -69,13 +69,19 @@ static void cedrus_fill_ref_pic(struct c
+ 				struct cedrus_buffer *buf,
+ 				unsigned int top_field_order_cnt,
+ 				unsigned int bottom_field_order_cnt,
++				u32 ref_type,
+ 				struct cedrus_h264_sram_ref_pic *pic)
+ {
+ 	struct vb2_buffer *vbuf = &buf->m2m_buf.vb.vb2_buf;
++	u32 frame_info;
+ 
+ 	pic->top_field_order_cnt = cpu_to_le32(top_field_order_cnt);
+ 	pic->bottom_field_order_cnt = cpu_to_le32(bottom_field_order_cnt);
+-	pic->frame_info = cpu_to_le32(buf->codec.h264.pic_type << 8);
++
++	frame_info = VE_H264_FRAME_INFO_TOP_REF_TYPE(ref_type) |
++		     VE_H264_FRAME_INFO_BOT_REF_TYPE(ref_type) |
++		     VE_H264_FRAME_INFO_PIC_TYPE(buf->codec.h264.pic_type);
++	pic->frame_info = cpu_to_le32(frame_info);
+ 
+ 	pic->luma_ptr = cpu_to_le32(cedrus_buf_addr(vbuf, &ctx->dst_fmt, 0));
+ 	pic->chroma_ptr = cpu_to_le32(cedrus_buf_addr(vbuf, &ctx->dst_fmt, 1));
+@@ -83,12 +89,21 @@ static void cedrus_fill_ref_pic(struct c
+ 	pic->mv_col_bot_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 1));
+ }
+ 
++static u32 cedrus_h264_ref_type(const struct v4l2_h264_dpb_entry *dpb)
++{
++	if (dpb->flags & V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM)
++		return VE_H264_FRAME_INFO_REF_TYPE_LONG_TERM;
++
++	return VE_H264_FRAME_INFO_REF_TYPE_SHORT_TERM;
++}
++
+ static int cedrus_write_frame_list(struct cedrus_ctx *ctx,
+ 				   struct cedrus_run *run)
+ {
+ 	struct cedrus_h264_sram_ref_pic pic_list[CEDRUS_H264_FRAME_NUM];
+ 	const struct v4l2_ctrl_h264_decode_params *decode = run->h264.decode_params;
+ 	const struct v4l2_ctrl_h264_sps *sps = run->h264.sps;
++	u32 output_ref_type = VE_H264_FRAME_INFO_REF_TYPE_SHORT_TERM;
+ 	struct vb2_queue *cap_q;
+ 	struct cedrus_buffer *output_buf;
+ 	struct cedrus_dev *dev = ctx->dev;
+@@ -117,8 +132,13 @@ static int cedrus_write_frame_list(struc
+ 		position = cedrus_buf->codec.h264.position;
+ 		used_dpbs |= BIT(position);
+ 
++		/*
++		 * The second field of a pair is decoded into the buffer of the
++		 * first one, which keeps its reference type.
++		 */
+ 		if (run->dst->vb2_buf.timestamp == dpb->reference_ts) {
+ 			output = position;
++			output_ref_type = cedrus_h264_ref_type(dpb);
+ 			continue;
+ 		}
+ 
+@@ -128,6 +148,7 @@ static int cedrus_write_frame_list(struc
+ 		cedrus_fill_ref_pic(ctx, cedrus_buf,
+ 				    dpb->top_field_order_cnt,
+ 				    dpb->bottom_field_order_cnt,
++				    cedrus_h264_ref_type(dpb),
+ 				    &pic_list[position]);
+ 	}
+ 
+@@ -174,6 +195,7 @@ static int cedrus_write_frame_list(struc
+ 	cedrus_fill_ref_pic(ctx, output_buf,
+ 			    decode->top_field_order_cnt,
+ 			    decode->bottom_field_order_cnt,
++			    output_ref_type,
+ 			    &pic_list[position]);
+ 
+ 	cedrus_h264_write_sram(dev, CEDRUS_SRAM_H264_FRAMEBUFFER_LIST,
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -616,6 +616,14 @@
+ #define VE_AVC_SRAM_PORT_OFFSET		0x2e0
+ #define VE_AVC_SRAM_PORT_DATA		0x2e4
+ 
++/* Frame info word of a frame buffer list entry in the AVC SRAM */
++#define VE_H264_FRAME_INFO_PIC_TYPE(v)		SHIFT_AND_MASK_BITS(v, 9, 8)
++#define VE_H264_FRAME_INFO_BOT_REF_TYPE(v)	SHIFT_AND_MASK_BITS(v, 5, 4)
++#define VE_H264_FRAME_INFO_TOP_REF_TYPE(v)	SHIFT_AND_MASK_BITS(v, 1, 0)
++
++#define VE_H264_FRAME_INFO_REF_TYPE_SHORT_TERM	0
++#define VE_H264_FRAME_INFO_REF_TYPE_LONG_TERM	1
++
+ #define VE_VP8_PPS			0x214
+ #define VE_VP8_PPS_PIC_TYPE_P_FRAME		BIT(31)
+ #define VE_VP8_PPS_LAST_SHARPNESS_LEVEL(v)	SHIFT_AND_MASK_BITS(v, 30, 28)

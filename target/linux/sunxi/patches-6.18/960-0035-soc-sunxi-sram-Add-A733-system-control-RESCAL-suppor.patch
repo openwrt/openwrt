@@ -14,7 +14,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
 
 --- a/drivers/soc/sunxi/sunxi_sram.c
 +++ b/drivers/soc/sunxi/sunxi_sram.c
-@@ -290,6 +290,7 @@ EXPORT_SYMBOL(sunxi_sram_release);
+@@ -332,6 +332,7 @@ EXPORT_SYMBOL(sunxi_sram_release);
  struct sunxi_sramc_variant {
  	int num_emac_clocks;
  	bool has_ldo_ctrl;
@@ -22,7 +22,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  	bool has_ths_offset;
  };
  
-@@ -319,9 +320,15 @@ static const struct sunxi_sramc_variant
+@@ -361,9 +362,15 @@ static const struct sunxi_sramc_variant
  	.num_emac_clocks = 2,
  };
  
@@ -38,7 +38,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  
  static bool sunxi_sram_regmap_accessible_reg(struct device *dev,
  					     unsigned int reg)
-@@ -335,6 +342,8 @@ static bool sunxi_sram_regmap_accessible
+@@ -377,6 +384,8 @@ static bool sunxi_sram_regmap_accessible
  		return true;
  	if (reg == SUNXI_SYS_LDO_CTRL_REG && variant->has_ldo_ctrl)
  		return true;
@@ -47,7 +47,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  
  	return false;
  }
-@@ -358,7 +367,7 @@ static const struct regmap_config sunxi_
+@@ -400,7 +409,7 @@ static const struct regmap_config sunxi_
  	.val_bits       = 32,
  	.reg_stride     = 4,
  	/* last defined register */
@@ -56,7 +56,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  	/* other devices have no business accessing other registers */
  	.readable_reg	= sunxi_sram_regmap_accessible_reg,
  	.writeable_reg	= sunxi_sram_regmap_accessible_reg,
-@@ -386,7 +395,8 @@ static int __init sunxi_sram_probe(struc
+@@ -428,7 +437,8 @@ static int __init sunxi_sram_probe(struc
  	if (IS_ERR(base))
  		return PTR_ERR(base);
  
@@ -66,7 +66,7 @@ Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
  		regmap = devm_regmap_init_mmio(dev, base, &sunxi_sram_regmap_config);
  		if (IS_ERR(regmap))
  			return PTR_ERR(regmap);
-@@ -449,6 +459,10 @@ static const struct of_device_id sunxi_s
+@@ -491,6 +501,10 @@ static const struct of_device_id sunxi_s
  		.data = &sun55i_a523_sramc_variant,
  	},
  	{

@@ -1,0 +1,119 @@
+From 9901bf265444e002a488354b671a8401fa32dccf Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Mon, 9 Nov 2026 18:50:14 +0100
+Subject: [PATCH] staging: media: cedrus: h616: use the 256-bit DDR mode
+
+With the DDR mode in VE_MODE set to 128-bit, which the driver uses on
+all SoCs, the H616 H.264 engine reads corrupted reference chroma, while
+luma is fine. H.264 and VP8 P frames come out with bit-exact luma, but
+with about 22 dB PSNR chroma. H.265 and MPEG-2 are unaffected.
+
+The vendor library selects the DDR mode based on the VE IC version. It
+uses the 256-bit mode without the 2 MiB reconstruction write mode on
+the H616, and keeps the 128-bit mode with the 2 MiB reconstruction
+write mode on older SoCs, like the H6. Doing the same on the H616 makes
+all codecs bit-exact (tested with BA_MW_D, CABA2_Sony_E,
+vp80-00-comprehensive-002, AMP_A_Samsung_7 and MEI.stream16).
+
+Make the VE_MODE DDR settings a variant property and add an H616
+variant, which uses the 256-bit mode. Replace the FIXME about the
+DDR mode with a description of what the vendor library does.
+
+Fixes: 1f24d4307515 ("staging: media: sunxi: cedrus: add H616 variant")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Hans Verkuil <hverkuil+cisco@kernel.org>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c    | 14 +++++++++++++-
+ drivers/staging/media/sunxi/cedrus/cedrus.h    |  2 ++
+ drivers/staging/media/sunxi/cedrus/cedrus_hw.c | 14 ++++++++++----
+ 3 files changed, 25 insertions(+), 5 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -27,6 +27,7 @@
+ #include "cedrus_video.h"
+ #include "cedrus_dec.h"
+ #include "cedrus_hw.h"
++#include "cedrus_regs.h"
+ 
+ #define CEDRUS_VP8_MAX_WIDTH	4080U
+ 
+@@ -679,6 +680,17 @@ static const struct cedrus_variant sun50
+ 	.mod_rate	= 600000000,
+ };
+ 
++static const struct cedrus_variant sun50i_h616_cedrus_variant = {
++	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++			  CEDRUS_CAPABILITY_MPEG2_DEC |
++			  CEDRUS_CAPABILITY_H264_DEC |
++			  CEDRUS_CAPABILITY_H265_DEC |
++			  CEDRUS_CAPABILITY_H265_10_DEC |
++			  CEDRUS_CAPABILITY_VP8_DEC,
++	.mod_rate	= 600000000,
++	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
++};
++
+ static const struct of_device_id cedrus_dt_match[] = {
+ 	{
+ 		.compatible = "allwinner,sun4i-a10-video-engine",
+@@ -726,7 +738,7 @@ static const struct of_device_id cedrus_
+ 	},
+ 	{
+ 		.compatible = "allwinner,sun50i-h616-video-engine",
+-		.data = &sun50i_h6_cedrus_variant,
++		.data = &sun50i_h616_cedrus_variant,
+ 	},
+ 	{ /* sentinel */ }
+ };
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -181,6 +181,7 @@ struct cedrus_dec_ops {
+ struct cedrus_variant {
+ 	unsigned int	capabilities;
+ 	unsigned int	mod_rate;
++	u32		ve_mode_ddr;
+ };
+ 
+ struct cedrus_dev {
+@@ -204,6 +205,7 @@ struct cedrus_dev {
+ 	struct reset_control	*rstc;
+ 
+ 	unsigned int		capabilities;
++	u32			ve_mode_ddr;
+ 
+ 	struct delayed_work	watchdog_work;
+ };
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -36,11 +36,16 @@ int cedrus_engine_enable(struct cedrus_c
+ 	u32 reg = 0;
+ 
+ 	/*
+-	 * FIXME: This is only valid on 32-bits DDR's, we should test
+-	 * it on the A13/A33.
++	 * The DDR mode depends on the SoC. Like the vendor library, use the
++	 * 128-bit mode with the 2 MiB reconstruction write mode, unless the
++	 * variant says otherwise.
+ 	 */
+-	reg |= VE_MODE_REC_WR_MODE_2MB;
+-	reg |= VE_MODE_DDR_MODE_BW_128;
++	if (ctx->dev->ve_mode_ddr) {
++		reg |= ctx->dev->ve_mode_ddr;
++	} else {
++		reg |= VE_MODE_REC_WR_MODE_2MB;
++		reg |= VE_MODE_DDR_MODE_BW_128;
++	}
+ 
+ 	switch (ctx->src_fmt.pixelformat) {
+ 	case V4L2_PIX_FMT_MPEG2_SLICE:
+@@ -254,6 +259,7 @@ int cedrus_hw_probe(struct cedrus_dev *d
+ 		return -EINVAL;
+ 
+ 	dev->capabilities = variant->capabilities;
++	dev->ve_mode_ddr = variant->ve_mode_ddr;
+ 
+ 	irq_dec = platform_get_irq(dev->pdev, 0);
+ 	if (irq_dec <= 0)

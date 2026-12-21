@@ -15,7 +15,7 @@ exposing them.
 
 --- a/drivers/soc/sunxi/sunxi_sram.c
 +++ b/drivers/soc/sunxi/sunxi_sram.c
-@@ -321,7 +321,6 @@ static const struct sunxi_sramc_variant
+@@ -363,7 +363,6 @@ static const struct sunxi_sramc_variant
  };
  
  static const struct sunxi_sramc_variant sun60i_a733_sramc_variant = {
@@ -23,7 +23,7 @@ exposing them.
  	.has_rescal_ctrl = true,
  };
  
-@@ -329,6 +328,7 @@ static const struct sunxi_sramc_variant
+@@ -371,6 +370,7 @@ static const struct sunxi_sramc_variant
  #define SUNXI_SRAM_EMAC_CLOCK_REG	0x30
  #define SUNXI_SYS_LDO_CTRL_REG		0x150
  #define SUNXI_SYS_RESCAL_CTRL_REG	0x160
@@ -31,7 +31,7 @@ exposing them.
  
  static bool sunxi_sram_regmap_accessible_reg(struct device *dev,
  					     unsigned int reg)
-@@ -342,7 +342,8 @@ static bool sunxi_sram_regmap_accessible
+@@ -384,7 +384,8 @@ static bool sunxi_sram_regmap_accessible
  		return true;
  	if (reg == SUNXI_SYS_LDO_CTRL_REG && variant->has_ldo_ctrl)
  		return true;
@@ -41,7 +41,7 @@ exposing them.
  		return true;
  
  	return false;
-@@ -367,7 +368,7 @@ static const struct regmap_config sunxi_
+@@ -409,7 +410,7 @@ static const struct regmap_config sunxi_
  	.val_bits       = 32,
  	.reg_stride     = 4,
  	/* last defined register */

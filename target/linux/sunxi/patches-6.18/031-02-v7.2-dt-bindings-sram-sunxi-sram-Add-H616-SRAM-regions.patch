@@ -1,0 +1,52 @@
+From 775c75e4ae2b0277b5e55644f9890afef4dedee9 Mon Sep 17 00:00:00 2001
+From: Chen-Yu Tsai <wens@kernel.org>
+Date: Wed, 25 Mar 2026 00:43:50 +0800
+Subject: [PATCH] dt-bindings: sram: sunxi-sram: Add H616 SRAM regions
+
+The Allwinner H616 has two switchable peripheral SRAM regions:
+
+- The VE SRAM is a 2 MB dedicated SRAM for the Video Engine. CPU access
+  to this region is enabled by default. CPU access can be disabled,
+  after which reads will show the same stale value for all addresses,
+  while writes are ignored.
+
+  The mux value for this region is different from previous generations.
+
+- The SRAM C region is an alias of the first 128 KB of VE SRAM, plus 64
+  KB of DE SRAM. The latter is otherwise unaccessible from the CPU. When
+  CPU access is disabled, the whole region reads as zero, while writes
+  are ignored.
+
+  The mux value for this region is the same as on the A64 and H6.
+
+Add compatible strings for both of them.
+
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+Acked-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20260324164357.1607247-3-wens@kernel.org
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ .../bindings/sram/allwinner,sun4i-a10-system-control.yaml    | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/sram/allwinner,sun4i-a10-system-control.yaml
++++ b/Documentation/devicetree/bindings/sram/allwinner,sun4i-a10-system-control.yaml
+@@ -80,6 +80,7 @@ patternProperties:
+               - const: allwinner,sun4i-a10-sram-c1
+               - const: allwinner,sun4i-a10-sram-d
+               - const: allwinner,sun50i-a64-sram-c
++              - const: allwinner,sun50i-h616-ve-sram
+               - items:
+                   - enum:
+                       - allwinner,sun5i-a13-sram-a3-a4
+@@ -103,7 +104,9 @@ patternProperties:
+                       - allwinner,sun7i-a20-sram-d
+                   - const: allwinner,sun4i-a10-sram-d
+               - items:
+-                  - const: allwinner,sun50i-h6-sram-c
++                  - enum:
++                      - allwinner,sun50i-h6-sram-c
++                      - allwinner,sun50i-h616-sram-c
+                   - const: allwinner,sun50i-a64-sram-c
+ 
+ required:

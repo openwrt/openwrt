@@ -14,15 +14,15 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 
 --- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
 +++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
-@@ -24,6 +24,7 @@ properties:
-       - allwinner,sun50i-a64-video-engine
+@@ -25,6 +25,7 @@ properties:
        - allwinner,sun50i-h5-video-engine
        - allwinner,sun50i-h6-video-engine
+       - allwinner,sun50i-h616-video-engine
 +      - allwinner,sun60i-a733-video-engine
  
    reg:
      maxItems: 1
-@@ -60,6 +61,9 @@ properties:
+@@ -65,6 +66,9 @@ properties:
        - description: VE port on IOMMU
        - description: VE_R port on IOMMU
  
@@ -32,25 +32,32 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
    memory-region:
      maxItems: 1
      description:
-@@ -83,7 +87,20 @@ required:
+@@ -88,7 +92,6 @@ required:
    - clocks
    - clock-names
    - resets
 -  - allwinner,sram
-+
-+if:
-+  properties:
-+    compatible:
-+      contains:
-+        const: allwinner,sun60i-a733-video-engine
-+then:
-+  properties:
-+    allwinner,sram: false
-+  required:
-+    - power-domains
-+else:
-+  required:
-+    - allwinner,sram
  
  allOf:
    - if:
+@@ -123,6 +126,20 @@ allOf:
+         allwinner,sram:
+           maxItems: 1
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: allwinner,sun60i-a733-video-engine
++    then:
++      properties:
++        allwinner,sram: false
++      required:
++        - power-domains
++    else:
++      required:
++        - allwinner,sram
++
+ additionalProperties: false
+ 
+ examples:

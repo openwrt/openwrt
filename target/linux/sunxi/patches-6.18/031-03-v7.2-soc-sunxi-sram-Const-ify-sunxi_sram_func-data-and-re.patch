@@ -1,0 +1,63 @@
+From 7765752f528b5b516d8cdf94faaabcba935dff41 Mon Sep 17 00:00:00 2001
+From: Chen-Yu Tsai <wens@kernel.org>
+Date: Wed, 25 Mar 2026 00:43:51 +0800
+Subject: [PATCH] soc: sunxi: sram: Const-ify sunxi_sram_func data and
+ references
+
+sunxi_sram_func contains value mapping that do not change at runtime.
+
+Const-ify them.
+
+Reviewed-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20260324164357.1607247-4-wens@kernel.org
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/soc/sunxi/sunxi_sram.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+--- a/drivers/soc/sunxi/sunxi_sram.c
++++ b/drivers/soc/sunxi/sunxi_sram.c
+@@ -29,11 +29,11 @@ struct sunxi_sram_func {
+ };
+ 
+ struct sunxi_sram_data {
+-	char			*name;
+-	u8			reg;
+-	u8			offset;
+-	u8			width;
+-	struct sunxi_sram_func	*func;
++	char				*name;
++	u8				reg;
++	u8				offset;
++	u8				width;
++	const struct sunxi_sram_func	*func;
+ };
+ 
+ struct sunxi_sram_desc {
+@@ -54,7 +54,7 @@ struct sunxi_sram_desc {
+ 		.reg = _reg,					\
+ 		.offset = _off,					\
+ 		.width = _width,				\
+-		.func = (struct sunxi_sram_func[]){		\
++		.func = (const struct sunxi_sram_func[]){	\
+ 			__VA_ARGS__, { } },			\
+ 	}
+ 
+@@ -111,7 +111,7 @@ static int sunxi_sram_show(struct seq_fi
+ 	struct device_node *sram_node, *section_node;
+ 	const struct sunxi_sram_data *sram_data;
+ 	const struct of_device_id *match;
+-	struct sunxi_sram_func *func;
++	const struct sunxi_sram_func *func;
+ 	const __be32 *sram_addr_p, *section_addr_p;
+ 	u32 val;
+ 
+@@ -169,7 +169,7 @@ static const struct sunxi_sram_data *sun
+ {
+ 	const struct of_device_id *match;
+ 	const struct sunxi_sram_data *data;
+-	struct sunxi_sram_func *func;
++	const struct sunxi_sram_func *func;
+ 	struct of_phandle_args args;
+ 	u8 val;
+ 	int ret;
