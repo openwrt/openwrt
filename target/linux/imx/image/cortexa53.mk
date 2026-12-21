@@ -84,6 +84,7 @@ define Device/gateworks_venice
 	kmod-dsa-ksz9477-i2c
   IMAGES := img.gz
   IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | libdeflate-gzip | append-metadata
+  DEFAULT := n
 endef
 TARGET_DEVICES += gateworks_venice
 
