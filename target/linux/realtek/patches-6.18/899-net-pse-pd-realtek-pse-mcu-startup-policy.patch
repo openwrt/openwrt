@@ -1,0 +1,150 @@
+From 1b71740852df3565de27a41052e6c087a75784d7 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Tue, 22 Dec 2026 02:09:01 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: respect disabled ports before recovery
+
+After a cold start the MCU may enable every port while its supply
+budget is zero. Restoring that budget before userspace can disable
+ports would briefly power devices the administrator switched off.
+
+For boards opting into recovery, consume an explicit startup mask.
+Confirm the admin and detection states before registering the PSE
+and again before recovery. If no policy was supplied or a port did
+not stop, leave the budget alone and keep diagnostics available.
+
+---
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -814,6 +814,9 @@ static int rtpse_mcu_port_get_config(str
+ 	if (ret)
+ 		return ret;
+ 
++	if (pse->chip == &bcm59011_30w_info && resp.payload[1] > 1)
++		return -EIO;
++
+ 	config->enable = (resp.payload[1] == 1);
+ 	config->detection_type = resp.payload[3];
+ 
+@@ -852,6 +855,80 @@ static int rtpse_mcu_port_set_state(stru
+ 	return rtpse_mcu_port_cmd(pse, port, opc->op, enable ? 0x1 : 0x0);
+ }
+ 
++/* An omitted policy must not look like an explicit empty mask. Only
++ * opted-in controllers with a recovery profile consume this parameter.
++ */
++static unsigned int startup_off_mask = UINT_MAX;
++module_param(startup_off_mask, uint, 0444);
++MODULE_PARM_DESC(startup_off_mask, "Ports to disable before recovery, bit 0 is channel 0");
++
++static int rtpse_mcu_port_is_off(struct rtpse_mcu_ctrl *pse, unsigned int port)
++{
++	struct rtpse_mcu_port_config cfg;
++	struct rtpse_mcu_port_status status;
++	int ret;
++
++	ret = rtpse_mcu_port_get_config(pse, port, &cfg);
++	if (ret)
++		return ret;
++	if (cfg.enable)
++		return -EBUSY;
++
++	ret = rtpse_mcu_port_get_status(pse, port, &status);
++	if (ret)
++		return ret;
++
++	return status.sts1 == RTPSE_MCU_PORT_STS_DISABLED ? 0 : -EBUSY;
++}
++
++static int rtpse_mcu_stop_port(struct rtpse_mcu_ctrl *pse, unsigned int port)
++{
++	int ret, attempt;
++
++	if (!rtpse_mcu_port_is_off(pse, port))
++		return 0;
++
++	ret = rtpse_mcu_port_set_state(pse, port, false);
++	if (ret)
++		dev_warn(pse->dev, "port %u disable ack: %d, checking state\n", port, ret);
++
++	/* A missed acknowledgment need not mean the command failed. */
++	for (attempt = 0; attempt < 5; attempt++) {
++		if (attempt)
++			msleep(100);
++		ret = rtpse_mcu_port_is_off(pse, port);
++		if (!ret)
++			break;
++	}
++
++	return ret;
++}
++
++static int rtpse_mcu_check_off(struct rtpse_mcu_ctrl *pse, unsigned int ports, bool apply)
++{
++	unsigned int port;
++	int ret, err = 0;
++
++	if (!ports || ports >= 32 || startup_off_mask >= BIT(ports))
++		return -EINVAL;
++
++	for (port = 0; port < ports; port++) {
++		if (!(startup_off_mask & BIT(port)))
++			continue;
++
++		if (apply)
++			ret = rtpse_mcu_stop_port(pse, port);
++		else
++			ret = rtpse_mcu_port_is_off(pse, port);
++		if (ret) {
++			dev_err(pse->dev, "port %u disable unconfirmed: %d\n", port, ret);
++			err = ret;
++		}
++	}
++
++	return err;
++}
++
+ /* PSE controller ops */
+ 
+ static int rtpse_mcu_port_get_admin_state(struct pse_controller_dev *pcdev, int id,
+@@ -1325,6 +1402,7 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	struct gpio_desc *gpiod;
+ 	struct regulator *vmain;
+ 	bool recover = false;
++	int off_err = 0;
+ 	u32 guard_mw = 0;
+ 	int budget_raw;
+ 	u16 old_budget_raw;
+@@ -1407,6 +1485,10 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (budget_raw < 0)
+ 		return dev_err_probe(pse->dev, budget_raw, "failed to reserve PoE budget\n");
+ 
++	/* The PSE core must sample the disabled state during registration. */
++	if (budget_raw > 0 && recover)
++		off_err = rtpse_mcu_check_off(pse, info.max_ports, true);
++
+ 	if (budget_raw > 0 && !recover) {
+ 		ret = rtpse_mcu_apply_global_budget(pse, budget_raw, &budget_idx,
+ 						    &old_budget_raw);
+@@ -1459,9 +1541,19 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 		goto err_restore_budget;
+ 
+ 	if (budget_raw > 0 && recover) {
+-		ret = rtpse_mcu_recover_budget(pse, budget_raw, guard_mw);
+-		if (ret)
+-			dev_warn(pse->dev, "PoE budget recovery failed: %d\n", ret);
++		if (!off_err)
++			off_err = rtpse_mcu_check_off(pse, info.max_ports, false);
++		if (off_err) {
++			dev_err(pse->dev, "startup policy unconfirmed (%d), skipping PoE recovery\n",
++				off_err);
++		} else {
++			dev_info(pse->dev, "PoE off mask %#x verified before recovery\n",
++				 startup_off_mask);
++			ret = rtpse_mcu_recover_budget(pse, budget_raw, guard_mw);
++			if (ret)
++				dev_warn(pse->dev, "PoE budget recovery failed: %d\n", ret);
++			rtpse_mcu_check_off(pse, info.max_ports, false);
++		}
+ 	}
+ 
+ 	/* Failure to configure the indicators must not interrupt power. */
