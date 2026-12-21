@@ -602,7 +602,7 @@ resume:
 					continue;
 				else {
 					perror("read");
-					break;
+					exit(EXIT_FAILURE);
 				}
 			}
 
