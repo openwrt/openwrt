@@ -1,0 +1,37 @@
+From 5c10268407bda877c6ba98f17ef2d91cb9e25a99 Mon Sep 17 00:00:00 2001
+From: Chukun Pan <amadeus@jmu.edu.cn>
+Date: Sun, 20 Dec 2026 18:05:08 +0800
+Subject: [PATCH] riscv: dts: spacemit: enable USB2.0 controller on OrangePi R2S
+
+Enable the USB 2.0 controller and its associated PHY on the
+OrangePi R2S. The VBUS for both USB 2.0 and USB 3.0 ports
+is controlled by the same GPIO.
+
+Signed-off-by: Chukun Pan <amadeus@jmu.edu.cn>
+---
+ arch/riscv/boot/dts/spacemit/k1-orangepi-r2s.dts | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/arch/riscv/boot/dts/spacemit/k1-orangepi-r2s.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-orangepi-r2s.dts
+@@ -343,10 +343,20 @@
+ 	status = "okay";
+ };
+ 
++&usbphy0 {
++	status = "okay";
++};
++
+ &usbphy2 {
+ 	status = "okay";
+ };
+ 
++&usb2_0 {
++	dr_mode = "host";
++	vbus-supply = <&vcc5v0_usb>;
++	status = "okay";
++};
++
+ &usb_dwc3 {
+ 	dr_mode = "host";
+ 	vbus-supply = <&vcc5v0_usb>;
