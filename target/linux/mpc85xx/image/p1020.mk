@@ -117,6 +117,37 @@ define Device/hpe_msm460
 endef
 TARGET_DEVICES += hpe_msm460
 
+define Build/hpe-msm720-uimage
+	$(TARGET_CC) -c -x assembler-with-cpp -Wa,-mregnames -mcpu=8548 \
+		-DFDT_ADDR=0x2ff1000 -DIMA_HI=0x800 -DWRAP_ADDR=0x3000000 \
+		./hpe-msm720-stub.S -o $@.stub.o
+	$(TARGET_CROSS)objcopy -O binary -j .text $@.stub.o $@.stub
+	python3 ./hpe-msm720-uimage.py $@.stub \
+		$(KDIR)/image-$(DEVICE_DTS).dtb $@ $@.new
+	mv $@.new $@
+	rm -f $@.stub $@.stub.o
+endef
+
+define Device/hpe_msm720
+  DEVICE_VENDOR := Hewlett-Packard
+  DEVICE_MODEL := MSM720
+  DEVICE_VARIANT := J9694A
+  DEVICE_DTS := msm720
+  DEVICE_DTC_FLAGS := -p 4096
+  DEVICE_PACKAGES := kmod-msm720-poncat2 kmod-msm720-cpld
+  KERNEL = kernel-bin | hpe-msm720-uimage
+  KERNEL_NAME := zImage.la3000000
+  KERNEL_ENTRY := 0x3000000
+  KERNEL_LOADADDR := 0x3000000
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  SUBPAGESIZE := 2048
+  UBINIZE_OPTS := -E 5
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += hpe_msm720
+
 define Device/ocedo_panda
   DEVICE_VENDOR := OCEDO
   DEVICE_MODEL := Panda

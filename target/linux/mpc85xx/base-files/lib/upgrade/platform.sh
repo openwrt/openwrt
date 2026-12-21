@@ -24,6 +24,7 @@ platform_do_upgrade() {
 		turris1x_do_upgrade "$1"
 		;;
 	hpe,msm460|\
+	hpe,msm720|\
 	ocedo,panda|\
 	sophos,red-15w-rev1|\
 	watchguard,firebox-t10|\
