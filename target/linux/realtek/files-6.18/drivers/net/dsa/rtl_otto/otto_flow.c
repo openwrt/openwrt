@@ -5,8 +5,12 @@
 #include <linux/if_vlan.h>
 #include <linux/kref.h>
 #include <net/addrconf.h>
+#include <net/fib_notifier.h>
+#include <net/arp.h>
 #include <net/flow_offload.h>
 #include <net/ipv6.h>
+#include <net/ndisc.h>
+#include <net/netevent.h>
 #include <net/net_namespace.h>
 #include <net/route.h>
 #include <net/tcp.h>
@@ -38,6 +42,13 @@ struct otto_flow_ctrl {
 	struct mutex lock;
 	struct otto_dsa_priv *priv;
 	struct list_head flows;
+	struct notifier_block fib_nb;
+	struct notifier_block ne_nb;
+	struct notifier_block nd_nb;
+	struct work_struct invalidate_work;
+	struct work_struct neigh_work;
+	atomic_t generation;
+	atomic_t pending_invalidations;
 	bool enabled;
 	u64 installs;
 	u64 refreshes;
@@ -57,6 +68,7 @@ struct otto_flow {
 	struct pie_rule rule;
 	struct otto_l3_nexthop nh;
 	struct list_head neighbours;
+	int generation;
 	unsigned long lastused;
 };
 
@@ -99,6 +111,125 @@ static void otto_flow_flush(struct otto_flow_ctrl *ctrl, enum otto_flow_remove_r
 
 	list_for_each_entry_safe(flow, tmp, &ctrl->flows, list)
 		otto_flow_remove(ctrl, flow, reason);
+}
+
+static void otto_flow_flush_now(struct otto_dsa_priv *priv,
+				enum otto_flow_remove_reason reason)
+{
+	struct otto_flow_ctrl *ctrl = otto_flow_ctrl_get(priv);
+
+	if (!ctrl)
+		return;
+	mutex_lock(&ctrl->lock);
+	if (ctrl->priv) {
+		atomic_inc(&ctrl->generation);
+		otto_flow_flush(ctrl, reason);
+	}
+	mutex_unlock(&ctrl->lock);
+	kref_put(&ctrl->refs, otto_flow_ctrl_free);
+}
+
+/* Called before VLAN hardware changes, which do not necessarily send a
+ * netdevice event. The caller must not hold a register or PIE mutex.
+ */
+void otto_flow_flush_all(struct otto_dsa_priv *priv)
+{
+	otto_flow_flush_now(priv, OTTO_FLOW_VLAN);
+}
+
+/* A flow keeps the decision the kernel made under the forwarding sysctls of
+ * the time. Only netconf messages tell of a change, so the L3 code calls this
+ * for every batch it receives. The caller must not hold an L3 lock, or a
+ * register or PIE mutex.
+ */
+void otto_flow_flush_sysctl(struct otto_dsa_priv *priv)
+{
+	otto_flow_flush_now(priv, OTTO_FLOW_ROUTE);
+}
+
+/* Topology and route changes retire saved forwarding decisions. No notifier
+ * waits for RTNL or a flow workqueue: NETDEV_DOWN itself flushes netfilter's
+ * offload workqueues while holding RTNL.
+ */
+static void otto_flow_invalidate_work(struct work_struct *work)
+{
+	struct otto_flow_ctrl *ctrl = container_of(work, struct otto_flow_ctrl,
+						 invalidate_work);
+	int pending;
+
+	guard(mutex)(&ctrl->lock);
+	pending = atomic_xchg(&ctrl->pending_invalidations, 0);
+	if (ctrl->priv && pending)
+		otto_flow_flush(ctrl, pending & BIT(OTTO_FLOW_ROUTE) ?
+				 OTTO_FLOW_ROUTE : OTTO_FLOW_DEVICE);
+}
+
+static void otto_flow_invalidate(struct otto_flow_ctrl *ctrl, enum otto_flow_remove_reason reason)
+{
+	atomic_inc(&ctrl->generation);
+	atomic_or(BIT(reason), &ctrl->pending_invalidations);
+	schedule_work(&ctrl->invalidate_work);
+}
+
+static void otto_flow_neigh_work(struct work_struct *work)
+{
+	struct otto_flow_ctrl *ctrl = container_of(work, struct otto_flow_ctrl, neigh_work);
+	struct otto_flow *flow, *tmp;
+
+	guard(mutex)(&ctrl->lock);
+	if (!ctrl->priv)
+		return;
+	list_for_each_entry_safe(flow, tmp, &ctrl->flows, list)
+		if (!otto_flow_neigh_valid(&flow->neighbours, flow->nh.mac))
+			otto_flow_remove(ctrl, flow, OTTO_FLOW_NEIGHBOUR);
+}
+
+static int otto_flow_fib_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_flow_ctrl *ctrl = container_of(nb, struct otto_flow_ctrl, fib_nb);
+	struct fib_notifier_info *info = ptr;
+
+	if (info->family == AF_INET || info->family == AF_INET6)
+		otto_flow_invalidate(ctrl, OTTO_FLOW_ROUTE);
+	return NOTIFY_DONE;
+}
+
+static int otto_flow_neigh_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_flow_ctrl *ctrl = container_of(nb, struct otto_flow_ctrl, ne_nb);
+	struct neighbour *neigh = ptr;
+
+	/* Reachability refreshes do not change forwarding. Revalidate held
+	 * ARP/ND neighbours instead of deleting every flow for any ARP/ND event.
+	 * A valid neighbour whose MAC changed must still retire affected rules.
+	 */
+	if (event == NETEVENT_NEIGH_UPDATE &&
+	    (neigh->tbl == &arp_tbl || (IS_REACHABLE(CONFIG_IPV6) && neigh->tbl == &nd_tbl)) &&
+	    net_eq(dev_net(neigh->dev), &init_net))
+		schedule_work(&ctrl->neigh_work);
+	return NOTIFY_DONE;
+}
+
+static int otto_flow_netdev_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_flow_ctrl *ctrl = container_of(nb, struct otto_flow_ctrl, nd_nb);
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	if (!net_eq(dev_net(dev), &init_net))
+		return NOTIFY_DONE;
+
+	switch (event) {
+	case NETDEV_DOWN:
+	case NETDEV_UNREGISTER:
+	case NETDEV_CHANGEADDR:
+	case NETDEV_CHANGEUPPER:
+	case NETDEV_CHANGELOWERSTATE:
+	case NETDEV_CHANGE:
+	case NETDEV_CHANGEMTU:
+		otto_flow_invalidate(ctrl, OTTO_FLOW_DEVICE);
+		break;
+	}
+	return NOTIFY_DONE;
 }
 
 static struct otto_flow *otto_flow_find(struct otto_flow_block *block, unsigned long cookie)
@@ -404,7 +535,7 @@ static int otto_flow_replace(struct otto_flow_block *block, struct flow_cls_offl
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct otto_flow *flow;
 	u8 eth[2 * ETH_ALEN] = {};
-	int err, out_port;
+	int err, out_port, generation;
 	u16 out_vid;
 
 	flow = otto_flow_find(block, cls->cookie);
@@ -412,7 +543,8 @@ static int otto_flow_replace(struct otto_flow_block *block, struct flow_cls_offl
 		/* Software flowtable hits can refresh the same cookie repeatedly.
 		 * Keep a still-current classifier, next hop, and counter intact.
 		 */
-		if (otto_flow_neigh_valid(&flow->neighbours, flow->nh.mac) &&
+		if (flow->generation == atomic_read(&ctrl->generation) &&
+		    otto_flow_neigh_valid(&flow->neighbours, flow->nh.mac) &&
 		    otto_fdb_nexthop_current(priv, &flow->nh)) {
 			ctrl->refreshes++;
 			return 0;
@@ -425,6 +557,7 @@ static int otto_flow_replace(struct otto_flow_block *block, struct flow_cls_offl
 	 */
 	if (!rtnl_trylock())
 		return -EAGAIN;
+	generation = atomic_read(&ctrl->generation);
 	flow = kzalloc(sizeof(*flow), GFP_KERNEL);
 	if (!flow) {
 		err = -ENOMEM;
@@ -451,8 +584,14 @@ static int otto_flow_replace(struct otto_flow_block *block, struct flow_cls_offl
 	err = otto_pie_930x_flow_rule_add(priv, &flow->rule);
 	if (err)
 		goto put;
+	if (generation != atomic_read(&ctrl->generation)) {
+		otto_pie_930x_flow_rule_rm(priv, &flow->rule);
+		err = -EAGAIN;
+		goto put;
+	}
 	flow->cookie = cls->cookie;
 	flow->block = block;
+	flow->generation = generation;
 	flow->lastused = jiffies;
 	list_add_tail(&flow->list, &ctrl->flows);
 	ctrl->installs++;
@@ -619,6 +758,7 @@ int otto_flow_setup_tc(struct dsa_switch *ds, int port,
 int otto_flow_init(struct otto_dsa_priv *priv)
 {
 	struct otto_flow_ctrl *ctrl;
+	int err;
 
 	/* Keep bindings alive while disabled so an existing nft hardware
 	 * flowtable can start offloading when the parameter is enabled later.
@@ -631,11 +771,36 @@ int otto_flow_init(struct otto_dsa_priv *priv)
 	kref_init(&ctrl->refs);
 	mutex_init(&ctrl->lock);
 	INIT_LIST_HEAD(&ctrl->flows);
+	INIT_WORK(&ctrl->invalidate_work, otto_flow_invalidate_work);
+	INIT_WORK(&ctrl->neigh_work, otto_flow_neigh_work);
+	atomic_set(&ctrl->generation, 0);
+	atomic_set(&ctrl->pending_invalidations, 0);
 	ctrl->priv = priv;
+	ctrl->nd_nb.notifier_call = otto_flow_netdev_event;
+	err = register_netdevice_notifier(&ctrl->nd_nb);
+	if (err)
+		goto free;
+	ctrl->ne_nb.notifier_call = otto_flow_neigh_event;
+	err = register_netevent_notifier(&ctrl->ne_nb);
+	if (err)
+		goto unregister_netdev;
+	ctrl->fib_nb.notifier_call = otto_flow_fib_event;
+	err = register_fib_notifier(&init_net, &ctrl->fib_nb, NULL, NULL);
+	if (err)
+		goto unregister_neigh;
 	mutex_lock(&priv->reg_mutex);
 	priv->flow_ctrl = ctrl;
 	mutex_unlock(&priv->reg_mutex);
 	return 0;
+unregister_neigh:
+	unregister_netevent_notifier(&ctrl->ne_nb);
+unregister_netdev:
+	unregister_netdevice_notifier(&ctrl->nd_nb);
+free:
+	cancel_work_sync(&ctrl->invalidate_work);
+	cancel_work_sync(&ctrl->neigh_work);
+	kref_put(&ctrl->refs, otto_flow_ctrl_free);
+	return err;
 }
 
 /* The L3 transition prepares the classifier while ordinary route forwarding
@@ -678,6 +843,7 @@ int otto_flow_set_enabled(struct otto_dsa_priv *priv, bool enabled)
 			ctrl->enabled = true;
 	} else {
 		ctrl->enabled = false;
+		atomic_inc(&ctrl->generation);
 		otto_flow_flush(ctrl, OTTO_FLOW_DISABLED);
 		/* Also undo a prepare that never opened the admission gate. */
 		err = otto_pie_930x_flow_cleanup(priv);
@@ -698,6 +864,11 @@ void otto_flow_cleanup(struct otto_dsa_priv *priv)
 	mutex_unlock(&priv->reg_mutex);
 	if (!ctrl)
 		return;
+	unregister_fib_notifier(&init_net, &ctrl->fib_nb);
+	unregister_netevent_notifier(&ctrl->ne_nb);
+	unregister_netdevice_notifier(&ctrl->nd_nb);
+	cancel_work_sync(&ctrl->invalidate_work);
+	cancel_work_sync(&ctrl->neigh_work);
 	mutex_lock(&ctrl->lock);
 	ctrl->enabled = false;
 	otto_flow_flush(ctrl, OTTO_FLOW_SHUTDOWN);
