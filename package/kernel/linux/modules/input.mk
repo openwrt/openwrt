@@ -422,3 +422,37 @@ define KernelPackage/rc-core/description
 endef
 
 $(eval $(call KernelPackage,rc-core))
+
+define KernelPackage/rc-nec-decoder
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=IR raw decoder for the NEC protocol
+  DEPENDS:=+kmod-rc-core
+  KCONFIG:= \
+	CONFIG_RC_DECODERS=y \
+	CONFIG_IR_NEC_DECODER
+  FILES:=$(LINUX_DIR)/drivers/media/rc/ir-nec-decoder.ko
+  AUTOLOAD:=$(call AutoProbe,ir-nec-decoder)
+endef
+
+define KernelPackage/rc-nec-decoder/description
+ Software decoder for the NEC, NECX and NEC32 infrared protocols, used by
+ raw IR receivers.
+endef
+
+$(eval $(call KernelPackage,rc-nec-decoder))
+
+define KernelPackage/rc-map-x96max
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=Keymap for the X96 Max IR remote
+  DEPENDS:=+kmod-rc-core
+  KCONFIG:=CONFIG_RC_MAP
+  FILES:=$(LINUX_DIR)/drivers/media/rc/keymaps/rc-x96max.ko
+  AUTOLOAD:=$(call AutoProbe,rc-x96max)
+endef
+
+define KernelPackage/rc-map-x96max/description
+ Remote controller keymap for the X96 Max remote, which is also shipped
+ with other Allwinner and Amlogic TV boxes.
+endef
+
+$(eval $(call KernelPackage,rc-map-x96max))
