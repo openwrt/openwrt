@@ -164,9 +164,9 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
 +		       sparx5->ports[fi.src_port] :
 +		       NULL;
  	if (!port || !port->ndev) {
- 		dev_err(sparx5->dev, "Data on inactive port %d\n", fi.src_port);
- 		sparx5_xtr_flush(sparx5, XTR_QUEUE);
-@@ -288,7 +290,7 @@ static void sparx5_fdma_rx_init(struct s
+ 		dev_err_ratelimited(sparx5->dev, "Data on inactive port %d\n",
+ 				    fi.src_port);
+@@ -294,7 +296,7 @@ static void sparx5_fdma_rx_init(struct s
  	fdma->ops.dataptr_cb = &sparx5_fdma_rx_dataptr_cb;
  	fdma->ops.nextptr_cb = &fdma_nextptr_cb;
  	/* Fetch a netdev for SKB and NAPI use, any will do */
@@ -196,7 +196,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  	}
  
  	mutex_lock(&sparx5->lock);
-@@ -371,7 +372,7 @@ static void sparx5_mact_handle_entry(str
+@@ -373,7 +374,7 @@ static void sparx5_mact_handle_entry(str
  		return;
  
  	port = LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_ADDR_GET(cfg2);
