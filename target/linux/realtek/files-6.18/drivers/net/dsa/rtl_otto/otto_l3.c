@@ -1699,10 +1699,9 @@ static void otto_l3_930x_get_egress_intf(struct otto_l3_ctrl *ctrl, int idx,
 	intf->ip6_pbr_icmp_redirect = data[1] & 0x7;
 }
 
-/*
- * Sets up an egress interface for L3 actions Actions for ip4/6_icmp_redirect, ip4/6_pbr_icmp_redirect are:
- * 0: FORWARD, 1: DROP, 2: TRAP2CPU, 3: COPY2CPU, 4: TRAP2MASTERCPU, 5: COPY2MASTERCPU,  6: HARDDROP
- * idx is the index in the HW interface table: idx < 0x80
+/* Set an egress interface (idx < 0x80). Longan's ICMP redirect action fields
+ * encode 0: TRAP2CPU, 1: DROP, 2: FORWARD, 3: COPY2CPU, 4: TRAP2MASTERCPU,
+ * 5: COPY2MASTERCPU. This applies to both IP families and the PBR fields.
  */
 static int otto_l3_930x_set_egress_intf(struct otto_l3_ctrl *ctrl, int idx,
 					struct otto_l3_intf *intf)
