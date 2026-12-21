@@ -72,7 +72,7 @@ Signed-off-by: David S. Miller <davem@davemloft.net>
  }
  
  static int at803x_get_downshift(struct phy_device *phydev, u8 *d)
-@@ -2118,6 +2106,32 @@ static int qca808x_get_features(struct p
+@@ -2171,6 +2159,32 @@ static int qca808x_get_features(struct p
  	return 0;
  }
  
@@ -105,7 +105,7 @@ Signed-off-by: David S. Miller <davem@davemloft.net>
  static void qca808x_link_change_notify(struct phy_device *phydev)
  {
  	/* Assert interface sgmii fifo on link down, deassert it on link up,
-@@ -2295,7 +2309,7 @@ static struct phy_driver at803x_driver[]
+@@ -2349,7 +2363,7 @@ static struct phy_driver at803x_driver[]
  	.set_wol		= at803x_set_wol,
  	.get_wol		= at803x_get_wol,
  	.get_features		= qca808x_get_features,

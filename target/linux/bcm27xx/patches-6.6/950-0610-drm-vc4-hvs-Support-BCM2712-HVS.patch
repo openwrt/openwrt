@@ -154,7 +154,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  	if (node) {
 --- a/drivers/gpu/drm/vc4/vc4_drv.h
 +++ b/drivers/gpu/drm/vc4/vc4_drv.h
-@@ -331,8 +331,10 @@ struct vc4_hvs {
+@@ -339,8 +339,10 @@ struct vc4_hvs {
  	unsigned int dlist_mem_size;
  
  	struct clk *core_clk;
@@ -165,7 +165,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		unsigned int enabled: 1;
  	} eof_irq[HVS_NUM_CHANNELS];
  
-@@ -344,6 +346,11 @@ struct vc4_hvs {
+@@ -352,6 +354,11 @@ struct vc4_hvs {
  	struct drm_mm dlist_mm;
  	/* Memory manager for the LBM memory used by HVS scaling. */
  	struct drm_mm lbm_mm;
@@ -177,7 +177,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  	spinlock_t mm_lock;
  
  	struct list_head stale_dlist_entries;
-@@ -368,6 +375,8 @@ struct vc4_hvs {
+@@ -376,6 +383,8 @@ struct vc4_hvs {
  	bool vc5_hdmi_enable_4096by2160;
  };
  
@@ -186,7 +186,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  struct vc4_hvs_state {
  	struct drm_private_state base;
  	unsigned long core_clock_rate;
-@@ -436,6 +445,15 @@ struct vc4_plane_state {
+@@ -444,6 +453,15 @@ struct vc4_plane_state {
  	/* Our allocation in LBM for temporary storage during scaling. */
  	struct drm_mm_node lbm;
  

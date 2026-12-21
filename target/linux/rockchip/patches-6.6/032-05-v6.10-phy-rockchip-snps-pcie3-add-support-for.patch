@@ -34,7 +34,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
 
 --- a/drivers/phy/rockchip/phy-rockchip-snps-pcie3.c
 +++ b/drivers/phy/rockchip/phy-rockchip-snps-pcie3.c
-@@ -35,11 +35,17 @@
+@@ -38,11 +38,17 @@
  #define RK3588_PCIE3PHY_GRF_CMN_CON0		0x0
  #define RK3588_PCIE3PHY_GRF_PHY0_STATUS1	0x904
  #define RK3588_PCIE3PHY_GRF_PHY1_STATUS1	0xa04
@@ -52,7 +52,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  #define RK3588_PCIE1LN_SEL_EN			(GENMASK(1, 0) << 16)
  #define RK3588_PCIE30_PHY_MODE_EN		(GENMASK(2, 0) << 16)
  
-@@ -60,6 +66,7 @@ struct rockchip_p3phy_priv {
+@@ -63,6 +69,7 @@ struct rockchip_p3phy_priv {
  	int num_clks;
  	int num_lanes;
  	u32 lanes[4];
@@ -60,7 +60,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  };
  
  struct rockchip_p3phy_ops {
-@@ -137,6 +144,19 @@ static int rockchip_p3phy_rk3588_init(st
+@@ -140,6 +147,19 @@ static int rockchip_p3phy_rk3588_init(st
  	u8 mode = RK3588_LANE_AGGREGATION; /* default */
  	int ret;
  
@@ -80,7 +80,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  	/* Deassert PCIe PMA output clamp mode */
  	regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_CMN_CON0, BIT(8) | BIT(24));
  
-@@ -275,6 +295,23 @@ static int rockchip_p3phy_probe(struct p
+@@ -278,6 +298,23 @@ static int rockchip_p3phy_probe(struct p
  		return priv->num_lanes;
  	}
  

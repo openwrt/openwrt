@@ -88,7 +88,20 @@ Signed-off-by: David S. Miller <davem@davemloft.net>
  }
  
  static int at803x_suspend(struct phy_device *phydev)
-@@ -2175,9 +2175,9 @@ static struct phy_driver at803x_driver[]
+@@ -2229,9 +2229,9 @@ static struct phy_driver at803x_driver[]
+ 	.config_init		= qca83xx_config_init,
+ 	.soft_reset		= genphy_soft_reset,
+ 	.read_status		= qca8337_read_status,
+-	.get_sset_count		= at803x_get_sset_count,
+-	.get_strings		= at803x_get_strings,
+-	.get_stats		= at803x_get_stats,
++	.get_sset_count		= qca83xx_get_sset_count,
++	.get_strings		= qca83xx_get_strings,
++	.get_stats		= qca83xx_get_stats,
+ 	.suspend		= qca83xx_suspend,
+ 	.resume			= qca83xx_resume,
+ }, {
+@@ -2245,9 +2245,9 @@ static struct phy_driver at803x_driver[]
  	.flags			= PHY_IS_INTERNAL,
  	.config_init		= qca83xx_config_init,
  	.soft_reset		= genphy_soft_reset,
@@ -101,20 +114,7 @@ Signed-off-by: David S. Miller <davem@davemloft.net>
  	.suspend		= qca83xx_suspend,
  	.resume			= qca83xx_resume,
  }, {
-@@ -2191,9 +2191,9 @@ static struct phy_driver at803x_driver[]
- 	.flags			= PHY_IS_INTERNAL,
- 	.config_init		= qca83xx_config_init,
- 	.soft_reset		= genphy_soft_reset,
--	.get_sset_count		= at803x_get_sset_count,
--	.get_strings		= at803x_get_strings,
--	.get_stats		= at803x_get_stats,
-+	.get_sset_count		= qca83xx_get_sset_count,
-+	.get_strings		= qca83xx_get_strings,
-+	.get_stats		= qca83xx_get_stats,
- 	.suspend		= qca83xx_suspend,
- 	.resume			= qca83xx_resume,
- }, {
-@@ -2207,9 +2207,9 @@ static struct phy_driver at803x_driver[]
+@@ -2261,9 +2261,9 @@ static struct phy_driver at803x_driver[]
  	.flags			= PHY_IS_INTERNAL,
  	.config_init		= qca83xx_config_init,
  	.soft_reset		= genphy_soft_reset,
