@@ -289,6 +289,10 @@ struct pie_rule {
 	u16 dport;		/* TCP/UDP destination port */
 	u16 icmp_igmp;
 	u16 tcp_info;
+	u16 l34_header;
+	u16 field_selector0;
+	u16 field_selector1;
+	u16 field_selector_valid;
 	u16 dsap_ssap;		/* Destination / Source Service Access Point bytes (802.3) */
 
 	u64 spm_m;
@@ -307,6 +311,10 @@ struct pie_rule {
 	u16 dport_m;
 	u16 icmp_igmp_m;
 	u16 tcp_info_m;
+	u16 l34_header_m;
+	u16 field_selector0_m;
+	u16 field_selector1_m;
+	u16 field_selector_valid_m;
 	u16 dsap_ssap_m;
 
 	/* Data associated with actions */

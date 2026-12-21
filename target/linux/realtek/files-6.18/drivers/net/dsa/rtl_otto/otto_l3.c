@@ -204,7 +204,7 @@ static void otto_l3_route_attrs(struct otto_l3_ctrl *ctrl, struct otto_l3_route_
 	attr->ttl_check = false;
 }
 
-static bool otto_l3_fasttrack(struct otto_dsa_priv *priv)
+bool otto_l3_fasttrack(struct otto_dsa_priv *priv)
 {
 	return priv->l3_ctrl && READ_ONCE(priv->l3_ctrl->fasttrack);
 }
