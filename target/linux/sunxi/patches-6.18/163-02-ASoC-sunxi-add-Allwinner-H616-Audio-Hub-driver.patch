@@ -1,0 +1,1260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 15:03:07 +0000
+Subject: [PATCH] ASoC: sunxi: add Allwinner H616 Audio Hub driver
+
+The H616 has no standalone I2S controllers. Its I2S/PCM interfaces sit
+behind the Audio Hub, a crossbar that also holds the APB DMA FIFOs, and
+I2S1 is the only audio path to the HDMI transmitter.
+
+The driver binds I2S0, I2S1 and I2S2 to APB interfaces 0, 1 and 2, and
+I2S3 to APB interface 2 shared with I2S2, routes the crossbar to match
+and registers one DAI per I2S interface. The HDMI DAI spreads its
+channels two per data lane as the DesignWare HDMI I2S input expects.
+The generic dmaengine PCM handles a single channel pair per device, so
+the component requests the DMA channels per DAI. The module clock is
+shared by all interfaces and is held at its rate while a stream uses
+it.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ sound/soc/sunxi/Kconfig            |   10 +
+ sound/soc/sunxi/Makefile           |    1 +
+ sound/soc/sunxi/sun50i-h616-ahub.c | 1205 ++++++++++++++++++++++++++++
+ 3 files changed, 1216 insertions(+)
+ create mode 100644 sound/soc/sunxi/sun50i-h616-ahub.c
+
+--- a/sound/soc/sunxi/Kconfig
++++ b/sound/soc/sunxi/Kconfig
+@@ -63,6 +63,16 @@ config SND_SUN50I_DMIC
+ 	  Say Y or M to add support for the DMIC audio block in the Allwinner
+ 	  H6 and affiliated SoCs.
+ 
++config SND_SUN50I_H616_AHUB
++	tristate "Allwinner H616 Audio Hub Support"
++	depends on OF && COMMON_CLK
++	select SND_DMAENGINE_PCM
++	select REGMAP_MMIO
++	help
++	  Say Y or M to add support for the Audio Hub of the Allwinner H616
++	  and affiliated SoCs, which provides the I2S interfaces and the
++	  audio link to the HDMI transmitter.
++
+ config SND_SUN8I_ADDA_PR_REGMAP
+ 	tristate
+ 	select REGMAP
+--- a/sound/soc/sunxi/Makefile
++++ b/sound/soc/sunxi/Makefile
+@@ -7,3 +7,4 @@ obj-$(CONFIG_SND_SUN50I_CODEC_ANALOG) +=
+ obj-$(CONFIG_SND_SUN8I_CODEC) += sun8i-codec.o
+ obj-$(CONFIG_SND_SUN8I_ADDA_PR_REGMAP) += sun8i-adda-pr-regmap.o
+ obj-$(CONFIG_SND_SUN50I_DMIC) += sun50i-dmic.o
++obj-$(CONFIG_SND_SUN50I_H616_AHUB) += sun50i-h616-ahub.o
+--- /dev/null
++++ b/sound/soc/sunxi/sun50i-h616-ahub.c
+@@ -0,0 +1,1205 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Allwinner H616 Audio Hub (AHUB) driver
++ *
++ * The Audio Hub is a crossbar between three APB DMA interfaces (APBIF),
++ * four I2S/PCM interfaces and two digital audio mixers. I2S1 is wired
++ * internally to the HDMI transmitter. This driver binds each I2S
++ * interface to a fixed APBIF and exposes one DAI per I2S interface.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/reset.h>
++
++#include <sound/dmaengine_pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++#define SUN50I_H616_AHUB_RST_REG		0x008
++#define SUN50I_H616_AHUB_GAT_REG		0x00c
++#define SUN50I_H616_AHUB_APBIF_TXDIF(n)		BIT(31 - (n))
++#define SUN50I_H616_AHUB_APBIF_RXDIF(n)		BIT(27 - (n))
++#define SUN50I_H616_AHUB_I2S(n)			BIT(23 - (n))
++
++#define SUN50I_H616_AHUB_TX_CTRL_REG(n)		(0x010 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_IRQ_CTRL_REG(n)	(0x014 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_IRQ_STS_REG(n)	(0x018 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_FIFO_CTRL_REG(n)	(0x020 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_FIFO_STS_REG(n)	(0x024 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_FIFO_REG(n)		(0x030 + (n) * 0x30)
++#define SUN50I_H616_AHUB_TX_FIFO_CNT_REG(n)	(0x034 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_CTRL_REG(n)		(0x100 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_IRQ_CTRL_REG(n)	(0x104 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_IRQ_STS_REG(n)	(0x108 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_FIFO_CTRL_REG(n)	(0x110 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_FIFO_STS_REG(n)	(0x114 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_CONT_REG(n)		(0x118 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_FIFO_REG(n)		(0x120 + (n) * 0x30)
++#define SUN50I_H616_AHUB_RX_FIFO_CNT_REG(n)	(0x124 + (n) * 0x30)
++#define SUN50I_H616_AHUB_APBIF_CTRL_WS		GENMASK(18, 16)
++#define SUN50I_H616_AHUB_APBIF_CTRL_CHAN_NUM	GENMASK(11, 8)
++#define SUN50I_H616_AHUB_APBIF_CTRL_START	BIT(4)
++#define SUN50I_H616_AHUB_APBIF_IRQ_CTRL_DRQ	BIT(3)
++#define SUN50I_H616_AHUB_APBIF_FIFO_CTRL_FLUSH	BIT(12)
++#define SUN50I_H616_AHUB_TX_FIFO_CTRL_IM_LSB	BIT(0)
++#define SUN50I_H616_AHUB_RX_FIFO_CTRL_OM	GENMASK(1, 0)
++#define SUN50I_H616_AHUB_RX_FIFO_CTRL_OM_SEXT	1
++
++#define SUN50I_H616_AHUB_I2S_BASE(n)		(0x200 + (n) * 0x100)
++#define SUN50I_H616_AHUB_I2S_CTRL_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x00)
++#define SUN50I_H616_AHUB_I2S_CTRL_CLK_OUT	BIT(18)
++#define SUN50I_H616_AHUB_I2S_CTRL_SDI_EN(m)	BIT(12 + (m))
++#define SUN50I_H616_AHUB_I2S_CTRL_SDO_EN_MASK	GENMASK(11, 8)
++#define SUN50I_H616_AHUB_I2S_CTRL_SDO_EN(m)	BIT(8 + (m))
++#define SUN50I_H616_AHUB_I2S_CTRL_OUT_MUTE	BIT(6)
++#define SUN50I_H616_AHUB_I2S_CTRL_MODE		GENMASK(5, 4)
++#define SUN50I_H616_AHUB_I2S_CTRL_MODE_PCM	0
++#define SUN50I_H616_AHUB_I2S_CTRL_MODE_LEFT	1
++#define SUN50I_H616_AHUB_I2S_CTRL_MODE_RIGHT	2
++#define SUN50I_H616_AHUB_I2S_CTRL_TXEN		BIT(2)
++#define SUN50I_H616_AHUB_I2S_CTRL_RXEN		BIT(1)
++#define SUN50I_H616_AHUB_I2S_CTRL_GEN		BIT(0)
++#define SUN50I_H616_AHUB_I2S_FMT0_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x04)
++#define SUN50I_H616_AHUB_I2S_FMT0_LRCK_WIDTH	BIT(30)
++#define SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL	BIT(19)
++#define SUN50I_H616_AHUB_I2S_FMT0_LRCK_PERIOD	GENMASK(17, 8)
++#define SUN50I_H616_AHUB_I2S_FMT0_BCLK_POL	BIT(7)
++#define SUN50I_H616_AHUB_I2S_FMT0_SR		GENMASK(6, 4)
++#define SUN50I_H616_AHUB_I2S_FMT0_SW		GENMASK(2, 0)
++#define SUN50I_H616_AHUB_I2S_CLKD_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x0c)
++#define SUN50I_H616_AHUB_I2S_CLKD_MCLKO_EN	BIT(8)
++#define SUN50I_H616_AHUB_I2S_CLKD_BCLKDIV	GENMASK(7, 4)
++#define SUN50I_H616_AHUB_I2S_CLKD_MCLKDIV	GENMASK(3, 0)
++#define SUN50I_H616_AHUB_I2S_RX_CONT_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x20)
++#define SUN50I_H616_AHUB_I2S_CHCFG_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x24)
++#define SUN50I_H616_AHUB_I2S_CHCFG_RX_CHAN_NUM	GENMASK(7, 4)
++#define SUN50I_H616_AHUB_I2S_CHCFG_TX_CHAN_NUM	GENMASK(3, 0)
++#define SUN50I_H616_AHUB_I2S_IRQ_STS_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x2c)
++#define SUN50I_H616_AHUB_I2S_OUT_SLOT_REG(n, m)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x30 + (m) * 0x10)
++#define SUN50I_H616_AHUB_I2S_OUT_CHMAP0_REG(n, m) \
++	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x34 + (m) * 0x10)
++#define SUN50I_H616_AHUB_I2S_OUT_CHMAP1_REG(n, m) \
++	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x38 + (m) * 0x10)
++#define SUN50I_H616_AHUB_I2S_IN_SLOT_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x70)
++#define SUN50I_H616_AHUB_I2S_IN_CHMAP3_REG(n)	(SUN50I_H616_AHUB_I2S_BASE(n) + 0x80)
++#define SUN50I_H616_AHUB_I2S_SLOT_OFFSET	GENMASK(21, 20)
++#define SUN50I_H616_AHUB_I2S_SLOT_NUM		GENMASK(19, 16)
++#define SUN50I_H616_AHUB_I2S_SLOT_EN		GENMASK(15, 0)
++
++#define SUN50I_H616_AHUB_SRC_APBIF_TXDIF(n)	BIT(31 - (n))
++
++#define SUN50I_H616_AHUB_NUM_I2S		4
++#define SUN50I_H616_AHUB_NUM_APBIF		3
++#define SUN50I_H616_AHUB_NUM_LANES		4
++#define SUN50I_H616_AHUB_MAX_SLOTS		16
++#define SUN50I_H616_AHUB_SLOTS_PER_CHMAP	8
++#define SUN50I_H616_AHUB_HDMI_I2S		1
++
++/* Below the reset TX and RX FIFO trigger levels of 32 and 64 words */
++#define SUN50I_H616_AHUB_DMA_MAXBURST		8
++
++#define SUN50I_H616_AHUB_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | \
++					 SNDRV_PCM_FMTBIT_S24_LE | \
++					 SNDRV_PCM_FMTBIT_S32_LE)
++
++struct sun50i_h616_ahub_link {
++	struct snd_dmaengine_dai_dma_data dma_data[SNDRV_PCM_STREAM_LAST + 1];
++	struct dma_chan *chan[SNDRV_PCM_STREAM_LAST + 1];
++	bool rate_held[SNDRV_PCM_STREAM_LAST + 1];
++	unsigned int slot_width;
++	unsigned int mclk_freq;
++	unsigned int slots;
++	unsigned int fmt;
++};
++
++struct sun50i_h616_ahub {
++	struct sun50i_h616_ahub_link link[SUN50I_H616_AHUB_NUM_I2S];
++	struct sun50i_h616_ahub_link *apbif_owner[SUN50I_H616_AHUB_NUM_APBIF]
++						 [SNDRV_PCM_STREAM_LAST + 1];
++	struct reset_control *rst;
++	struct regmap *regmap;
++	struct clk *bus_clk;
++	struct clk *mod_clk;
++	/* protects apbif_owner and the module clock rate */
++	struct mutex lock;
++	phys_addr_t base;
++};
++
++/* I2S3 shares APBIF2 with I2S2, only one of them can run at a time */
++static const unsigned int sun50i_h616_ahub_apbif[SUN50I_H616_AHUB_NUM_I2S] = {
++	0, 1, 2, 2
++};
++
++static const u32 sun50i_h616_ahub_i2s_src[SUN50I_H616_AHUB_NUM_I2S] = {
++	BIT(27), BIT(26), BIT(25), BIT(23)
++};
++
++static const char * const sun50i_h616_ahub_dma_names[SUN50I_H616_AHUB_NUM_APBIF]
++						     [SNDRV_PCM_STREAM_LAST + 1] = {
++	{ "tx0", "rx0" },
++	{ "tx1", "rx1" },
++	{ "tx2", "rx2" },
++};
++
++/* BCLKDIV and MCLKDIV encode these ratios as their index plus one */
++static const unsigned int sun50i_h616_ahub_clk_div[] = {
++	1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, 192
++};
++
++static int sun50i_h616_ahub_get_clk_div(unsigned long parent_rate,
++					unsigned long rate)
++{
++	unsigned int i;
++
++	if (!rate || parent_rate % rate)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(sun50i_h616_ahub_clk_div); i++)
++		if (sun50i_h616_ahub_clk_div[i] == parent_rate / rate)
++			return i + 1;
++
++	return -EINVAL;
++}
++
++/* SR, SW and WS encode a width of 8 to 32 bits in steps of 4 as width / 4 - 1 */
++static int sun50i_h616_ahub_get_width(unsigned int width)
++{
++	if (width < 8 || width > 32 || width % 4)
++		return -EINVAL;
++
++	return width / 4 - 1;
++}
++
++static unsigned int sun50i_h616_ahub_apbif_bits(unsigned int apbif, int stream)
++{
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK)
++		return SUN50I_H616_AHUB_APBIF_TXDIF(apbif);
++
++	return SUN50I_H616_AHUB_APBIF_RXDIF(apbif);
++}
++
++static int sun50i_h616_ahub_set_mod_rate(struct sun50i_h616_ahub *ahub,
++					 struct sun50i_h616_ahub_link *link,
++					 int stream, unsigned int rate)
++{
++	unsigned long clk_rate;
++	int ret;
++
++	switch (rate) {
++	case 176400:
++	case 88200:
++	case 44100:
++	case 22050:
++	case 11025:
++		clk_rate = 22579200;
++		break;
++
++	case 192000:
++	case 96000:
++	case 64000:
++	case 48000:
++	case 32000:
++	case 24000:
++	case 16000:
++	case 12000:
++	case 8000:
++		clk_rate = 24576000;
++		break;
++
++	default:
++		return -EINVAL;
++	}
++
++	if (link->rate_held[stream]) {
++		clk_rate_exclusive_put(ahub->mod_clk);
++		link->rate_held[stream] = false;
++	}
++
++	ret = clk_set_rate_exclusive(ahub->mod_clk, clk_rate);
++	if (ret)
++		return ret;
++
++	link->rate_held[stream] = true;
++
++	return 0;
++}
++
++static void sun50i_h616_ahub_put_mod_rate(struct sun50i_h616_ahub *ahub,
++					  struct sun50i_h616_ahub_link *link,
++					  int stream)
++{
++	if (!link->rate_held[stream])
++		return;
++
++	clk_rate_exclusive_put(ahub->mod_clk);
++	link->rate_held[stream] = false;
++}
++
++static int sun50i_h616_ahub_set_clk(struct snd_soc_dai *dai, int stream,
++				    unsigned int rate, unsigned int bclk)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	struct sun50i_h616_ahub_link *link = &ahub->link[dai->id];
++	unsigned long clk_rate;
++	int bclk_div, mclk_div;
++	u32 val;
++	int ret;
++
++	mutex_lock(&ahub->lock);
++	ret = sun50i_h616_ahub_set_mod_rate(ahub, link, stream, rate);
++	mutex_unlock(&ahub->lock);
++	if (ret) {
++		dev_err(dai->dev, "Cannot set module clock for %u Hz: %d\n",
++			rate, ret);
++		return ret;
++	}
++
++	clk_rate = clk_get_rate(ahub->mod_clk);
++
++	bclk_div = sun50i_h616_ahub_get_clk_div(clk_rate, bclk);
++	if (bclk_div < 0) {
++		dev_err(dai->dev, "Cannot derive BCLK %u Hz from %lu Hz\n",
++			bclk, clk_rate);
++		ret = bclk_div;
++		goto err_put_rate;
++	}
++
++	val = FIELD_PREP(SUN50I_H616_AHUB_I2S_CLKD_BCLKDIV, bclk_div);
++
++	if (link->mclk_freq) {
++		mclk_div = sun50i_h616_ahub_get_clk_div(clk_rate,
++							link->mclk_freq);
++		if (mclk_div < 0) {
++			dev_err(dai->dev, "Cannot derive MCLK %u Hz from %lu Hz\n",
++				link->mclk_freq, clk_rate);
++			ret = mclk_div;
++			goto err_put_rate;
++		}
++
++		val |= FIELD_PREP(SUN50I_H616_AHUB_I2S_CLKD_MCLKDIV, mclk_div) |
++		       SUN50I_H616_AHUB_I2S_CLKD_MCLKO_EN;
++	}
++
++	regmap_write(ahub->regmap, SUN50I_H616_AHUB_I2S_CLKD_REG(dai->id), val);
++
++	return 0;
++
++err_put_rate:
++	mutex_lock(&ahub->lock);
++	sun50i_h616_ahub_put_mod_rate(ahub, link, stream);
++	mutex_unlock(&ahub->lock);
++
++	return ret;
++}
++
++static void sun50i_h616_ahub_set_out_lanes(struct sun50i_h616_ahub *ahub,
++					   unsigned int i2s,
++					   unsigned int channels,
++					   unsigned int lanes,
++					   unsigned int lane_slots,
++					   unsigned int offset)
++{
++	u32 sdo_en = 0;
++	unsigned int lane, slot, chan;
++	u32 map[2], slot_en;
++
++	for (lane = 0; lane < SUN50I_H616_AHUB_NUM_LANES; lane++) {
++		map[0] = 0;
++		map[1] = 0;
++		slot_en = 0;
++
++		for (slot = 0; slot < lane_slots && lane < lanes; slot++) {
++			chan = lane * lane_slots + slot;
++			if (chan >= channels)
++				break;
++
++			map[slot / SUN50I_H616_AHUB_SLOTS_PER_CHMAP] |=
++				chan << (slot % SUN50I_H616_AHUB_SLOTS_PER_CHMAP * 4);
++			slot_en |= BIT(slot);
++		}
++
++		if (slot_en)
++			sdo_en |= SUN50I_H616_AHUB_I2S_CTRL_SDO_EN(lane);
++
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_I2S_OUT_SLOT_REG(i2s, lane),
++			     FIELD_PREP(SUN50I_H616_AHUB_I2S_SLOT_OFFSET, offset) |
++			     FIELD_PREP(SUN50I_H616_AHUB_I2S_SLOT_NUM,
++					lane_slots - 1) |
++			     FIELD_PREP(SUN50I_H616_AHUB_I2S_SLOT_EN, slot_en));
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_I2S_OUT_CHMAP0_REG(i2s, lane),
++			     map[0]);
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_I2S_OUT_CHMAP1_REG(i2s, lane),
++			     map[1]);
++	}
++
++	regmap_update_bits(ahub->regmap, SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++			   SUN50I_H616_AHUB_I2S_CTRL_SDO_EN_MASK, sdo_en);
++}
++
++static void sun50i_h616_ahub_set_soc_fmt(struct sun50i_h616_ahub *ahub,
++					 unsigned int i2s, unsigned int fmt,
++					 unsigned int lrck_period,
++					 int sr, int sw)
++{
++	u32 mode, lrck_pol, bclk_pol, clk_out;
++
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S:
++		mode = SUN50I_H616_AHUB_I2S_CTRL_MODE_LEFT;
++		lrck_pol = 0;
++		break;
++	case SND_SOC_DAIFMT_LEFT_J:
++		mode = SUN50I_H616_AHUB_I2S_CTRL_MODE_LEFT;
++		lrck_pol = SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL;
++		break;
++	case SND_SOC_DAIFMT_RIGHT_J:
++		mode = SUN50I_H616_AHUB_I2S_CTRL_MODE_RIGHT;
++		lrck_pol = SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL;
++		break;
++	default:
++		mode = SUN50I_H616_AHUB_I2S_CTRL_MODE_PCM;
++		lrck_pol = SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL;
++		break;
++	}
++
++	bclk_pol = 0;
++	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_IB_IF:
++		lrck_pol ^= SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL;
++		bclk_pol = SUN50I_H616_AHUB_I2S_FMT0_BCLK_POL;
++		break;
++	case SND_SOC_DAIFMT_IB_NF:
++		bclk_pol = SUN50I_H616_AHUB_I2S_FMT0_BCLK_POL;
++		break;
++	case SND_SOC_DAIFMT_NB_IF:
++		lrck_pol ^= SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL;
++		break;
++	}
++
++	clk_out = 0;
++	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) == SND_SOC_DAIFMT_BP_FP)
++		clk_out = SUN50I_H616_AHUB_I2S_CTRL_CLK_OUT;
++
++	regmap_update_bits(ahub->regmap, SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++			   SUN50I_H616_AHUB_I2S_CTRL_CLK_OUT |
++			   SUN50I_H616_AHUB_I2S_CTRL_MODE,
++			   clk_out |
++			   FIELD_PREP(SUN50I_H616_AHUB_I2S_CTRL_MODE, mode));
++	regmap_update_bits(ahub->regmap, SUN50I_H616_AHUB_I2S_FMT0_REG(i2s),
++			   SUN50I_H616_AHUB_I2S_FMT0_LRCK_WIDTH |
++			   SUN50I_H616_AHUB_I2S_FMT0_LRCK_POL |
++			   SUN50I_H616_AHUB_I2S_FMT0_LRCK_PERIOD |
++			   SUN50I_H616_AHUB_I2S_FMT0_BCLK_POL |
++			   SUN50I_H616_AHUB_I2S_FMT0_SR |
++			   SUN50I_H616_AHUB_I2S_FMT0_SW,
++			   lrck_pol | bclk_pol |
++			   FIELD_PREP(SUN50I_H616_AHUB_I2S_FMT0_LRCK_PERIOD,
++				      lrck_period - 1) |
++			   FIELD_PREP(SUN50I_H616_AHUB_I2S_FMT0_SR, sr) |
++			   FIELD_PREP(SUN50I_H616_AHUB_I2S_FMT0_SW, sw));
++}
++
++static int sun50i_h616_ahub_hw_params(struct snd_pcm_substream *substream,
++				      struct snd_pcm_hw_params *params,
++				      struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	struct sun50i_h616_ahub_link *link = &ahub->link[dai->id];
++	unsigned int apbif = sun50i_h616_ahub_apbif[dai->id];
++	unsigned int channels = params_channels(params);
++	unsigned int rate = params_rate(params);
++	unsigned int slot_width, lrck_period;
++	unsigned int lanes, lane_slots;
++	unsigned int offset;
++	bool pcm_mode;
++	int sr, sw;
++
++	slot_width = link->slot_width ? link->slot_width : 32;
++
++	sr = sun50i_h616_ahub_get_width(params_width(params));
++	sw = sun50i_h616_ahub_get_width(slot_width);
++	if (sr < 0 || sw < 0 || params_width(params) > slot_width)
++		return -EINVAL;
++
++	switch (params_physical_width(params)) {
++	case 16:
++		link->dma_data[substream->stream].addr_width =
++			DMA_SLAVE_BUSWIDTH_2_BYTES;
++		break;
++	case 32:
++		link->dma_data[substream->stream].addr_width =
++			DMA_SLAVE_BUSWIDTH_4_BYTES;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (link->fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S:
++	case SND_SOC_DAIFMT_DSP_A:
++		offset = 1;
++		break;
++	default:
++		offset = 0;
++		break;
++	}
++
++	switch (link->fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_DSP_A:
++	case SND_SOC_DAIFMT_DSP_B:
++		pcm_mode = true;
++		break;
++	default:
++		pcm_mode = false;
++		break;
++	}
++
++	/*
++	 * The HDMI transmitter takes two channels per data lane, an
++	 * external interface carries all slots on its first lane.
++	 */
++	if (dai->id == SUN50I_H616_AHUB_HDMI_I2S) {
++		lanes = DIV_ROUND_UP(channels, 2);
++		lane_slots = 2;
++	} else {
++		lanes = 1;
++		lane_slots = link->slots ? link->slots : channels;
++		if (!pcm_mode)
++			lane_slots = round_up(lane_slots, 2);
++	}
++
++	if (lanes > SUN50I_H616_AHUB_NUM_LANES || lanes * lane_slots < channels ||
++	    lane_slots > SUN50I_H616_AHUB_MAX_SLOTS)
++		return -EINVAL;
++
++	lrck_period = lane_slots * slot_width;
++	if (!pcm_mode)
++		lrck_period /= 2;
++
++	sun50i_h616_ahub_set_soc_fmt(ahub, dai->id, link->fmt, lrck_period,
++				     sr, sw);
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		regmap_write(ahub->regmap, SUN50I_H616_AHUB_TX_CTRL_REG(apbif),
++			     FIELD_PREP(SUN50I_H616_AHUB_APBIF_CTRL_WS, sr) |
++			     FIELD_PREP(SUN50I_H616_AHUB_APBIF_CTRL_CHAN_NUM,
++					channels - 1));
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_TX_FIFO_CTRL_REG(apbif),
++				   SUN50I_H616_AHUB_TX_FIFO_CTRL_IM_LSB,
++				   SUN50I_H616_AHUB_TX_FIFO_CTRL_IM_LSB);
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_I2S_CHCFG_REG(dai->id),
++				   SUN50I_H616_AHUB_I2S_CHCFG_TX_CHAN_NUM,
++				   FIELD_PREP(SUN50I_H616_AHUB_I2S_CHCFG_TX_CHAN_NUM,
++					      channels - 1));
++		sun50i_h616_ahub_set_out_lanes(ahub, dai->id, channels, lanes,
++					       lane_slots, offset);
++	} else {
++		regmap_write(ahub->regmap, SUN50I_H616_AHUB_RX_CTRL_REG(apbif),
++			     FIELD_PREP(SUN50I_H616_AHUB_APBIF_CTRL_WS, sr) |
++			     FIELD_PREP(SUN50I_H616_AHUB_APBIF_CTRL_CHAN_NUM,
++					channels - 1));
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_RX_FIFO_CTRL_REG(apbif),
++				   SUN50I_H616_AHUB_RX_FIFO_CTRL_OM,
++				   FIELD_PREP(SUN50I_H616_AHUB_RX_FIFO_CTRL_OM,
++					      SUN50I_H616_AHUB_RX_FIFO_CTRL_OM_SEXT));
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_I2S_CHCFG_REG(dai->id),
++				   SUN50I_H616_AHUB_I2S_CHCFG_RX_CHAN_NUM,
++				   FIELD_PREP(SUN50I_H616_AHUB_I2S_CHCFG_RX_CHAN_NUM,
++					      channels - 1));
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_I2S_IN_SLOT_REG(dai->id),
++			     FIELD_PREP(SUN50I_H616_AHUB_I2S_SLOT_OFFSET, offset) |
++			     FIELD_PREP(SUN50I_H616_AHUB_I2S_SLOT_NUM,
++					lane_slots - 1));
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_I2S_CTRL_REG(dai->id),
++				   SUN50I_H616_AHUB_I2S_CTRL_SDI_EN(0),
++				   SUN50I_H616_AHUB_I2S_CTRL_SDI_EN(0));
++	}
++
++	return sun50i_h616_ahub_set_clk(dai, substream->stream, rate,
++					rate * lane_slots * slot_width);
++}
++
++static int sun50i_h616_ahub_hw_free(struct snd_pcm_substream *substream,
++				    struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++
++	mutex_lock(&ahub->lock);
++	sun50i_h616_ahub_put_mod_rate(ahub, &ahub->link[dai->id],
++				      substream->stream);
++	mutex_unlock(&ahub->lock);
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	bool hdmi = dai->id == SUN50I_H616_AHUB_HDMI_I2S;
++
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_I2S:
++	case SND_SOC_DAIFMT_LEFT_J:
++	case SND_SOC_DAIFMT_RIGHT_J:
++		break;
++	case SND_SOC_DAIFMT_DSP_A:
++	case SND_SOC_DAIFMT_DSP_B:
++		if (hdmi)
++			return -EINVAL;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_IB_IF:
++	case SND_SOC_DAIFMT_IB_NF:
++	case SND_SOC_DAIFMT_NB_IF:
++	case SND_SOC_DAIFMT_NB_NF:
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
++	case SND_SOC_DAIFMT_BP_FP:
++		break;
++	case SND_SOC_DAIFMT_BC_FC:
++		if (hdmi)
++			return -EINVAL;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	ahub->link[dai->id].fmt = fmt;
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_set_sysclk(struct snd_soc_dai *dai, int clk_id,
++				       unsigned int freq, int dir)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++
++	if (clk_id != 0)
++		return -EINVAL;
++
++	if (dai->id == SUN50I_H616_AHUB_HDMI_I2S)
++		return 0;
++
++	ahub->link[dai->id].mclk_freq = freq;
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_set_tdm_slot(struct snd_soc_dai *dai,
++					 unsigned int tx_mask,
++					 unsigned int rx_mask,
++					 int slots, int slot_width)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++
++	if (slots > SUN50I_H616_AHUB_MAX_SLOTS)
++		return -EINVAL;
++
++	if (dai->id == SUN50I_H616_AHUB_HDMI_I2S && slots)
++		return -EINVAL;
++
++	ahub->link[dai->id].slots = slots;
++	ahub->link[dai->id].slot_width = slot_width;
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_startup(struct snd_pcm_substream *substream,
++				    struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	struct sun50i_h616_ahub_link *link = &ahub->link[dai->id];
++	unsigned int apbif = sun50i_h616_ahub_apbif[dai->id];
++	int stream = substream->stream;
++	u32 bits;
++
++	mutex_lock(&ahub->lock);
++	if (ahub->apbif_owner[apbif][stream]) {
++		mutex_unlock(&ahub->lock);
++		return -EBUSY;
++	}
++	ahub->apbif_owner[apbif][stream] = link;
++	mutex_unlock(&ahub->lock);
++
++	bits = sun50i_h616_ahub_apbif_bits(apbif, stream) |
++	       SUN50I_H616_AHUB_I2S(dai->id);
++	regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_RST_REG, bits);
++	regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_GAT_REG, bits);
++
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK)
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_I2S_RX_CONT_REG(dai->id),
++			     SUN50I_H616_AHUB_SRC_APBIF_TXDIF(apbif));
++	else
++		regmap_write(ahub->regmap, SUN50I_H616_AHUB_RX_CONT_REG(apbif),
++			     sun50i_h616_ahub_i2s_src[dai->id]);
++
++	regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_I2S_CTRL_REG(dai->id),
++			SUN50I_H616_AHUB_I2S_CTRL_GEN);
++
++	return 0;
++}
++
++static void sun50i_h616_ahub_shutdown(struct snd_pcm_substream *substream,
++				      struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	unsigned int apbif = sun50i_h616_ahub_apbif[dai->id];
++	int stream = substream->stream;
++	u32 bits;
++
++	bits = sun50i_h616_ahub_apbif_bits(apbif, stream);
++	if (!snd_soc_dai_stream_active(dai, !stream)) {
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_I2S_CTRL_REG(dai->id),
++				  SUN50I_H616_AHUB_I2S_CTRL_GEN);
++		bits |= SUN50I_H616_AHUB_I2S(dai->id);
++	}
++
++	regmap_clear_bits(ahub->regmap, SUN50I_H616_AHUB_GAT_REG, bits);
++	regmap_clear_bits(ahub->regmap, SUN50I_H616_AHUB_RST_REG, bits);
++
++	mutex_lock(&ahub->lock);
++	ahub->apbif_owner[apbif][stream] = NULL;
++	mutex_unlock(&ahub->lock);
++}
++
++static int sun50i_h616_ahub_prepare(struct snd_pcm_substream *substream,
++				    struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	unsigned int apbif = sun50i_h616_ahub_apbif[dai->id];
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		regmap_set_bits(ahub->regmap,
++				SUN50I_H616_AHUB_TX_FIFO_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_FIFO_CTRL_FLUSH);
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_TX_FIFO_CNT_REG(apbif), 0);
++	} else {
++		regmap_set_bits(ahub->regmap,
++				SUN50I_H616_AHUB_RX_FIFO_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_FIFO_CTRL_FLUSH);
++		regmap_write(ahub->regmap,
++			     SUN50I_H616_AHUB_RX_FIFO_CNT_REG(apbif), 0);
++	}
++
++	return 0;
++}
++
++static void sun50i_h616_ahub_start(struct sun50i_h616_ahub *ahub,
++				   unsigned int i2s, int stream)
++{
++	unsigned int apbif = sun50i_h616_ahub_apbif[i2s];
++
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_TX_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_CTRL_START);
++		regmap_set_bits(ahub->regmap,
++				SUN50I_H616_AHUB_TX_IRQ_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_IRQ_CTRL_DRQ);
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++				   SUN50I_H616_AHUB_I2S_CTRL_OUT_MUTE |
++				   SUN50I_H616_AHUB_I2S_CTRL_TXEN,
++				   SUN50I_H616_AHUB_I2S_CTRL_TXEN);
++	} else {
++		regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++				SUN50I_H616_AHUB_I2S_CTRL_RXEN);
++		regmap_set_bits(ahub->regmap, SUN50I_H616_AHUB_RX_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_CTRL_START);
++		regmap_set_bits(ahub->regmap,
++				SUN50I_H616_AHUB_RX_IRQ_CTRL_REG(apbif),
++				SUN50I_H616_AHUB_APBIF_IRQ_CTRL_DRQ);
++	}
++}
++
++static void sun50i_h616_ahub_stop(struct sun50i_h616_ahub *ahub,
++				  unsigned int i2s, int stream)
++{
++	unsigned int apbif = sun50i_h616_ahub_apbif[i2s];
++
++	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		regmap_update_bits(ahub->regmap,
++				   SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++				   SUN50I_H616_AHUB_I2S_CTRL_OUT_MUTE |
++				   SUN50I_H616_AHUB_I2S_CTRL_TXEN,
++				   SUN50I_H616_AHUB_I2S_CTRL_OUT_MUTE);
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_TX_IRQ_CTRL_REG(apbif),
++				  SUN50I_H616_AHUB_APBIF_IRQ_CTRL_DRQ);
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_TX_CTRL_REG(apbif),
++				  SUN50I_H616_AHUB_APBIF_CTRL_START);
++	} else {
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_RX_IRQ_CTRL_REG(apbif),
++				  SUN50I_H616_AHUB_APBIF_IRQ_CTRL_DRQ);
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_RX_CTRL_REG(apbif),
++				  SUN50I_H616_AHUB_APBIF_CTRL_START);
++		regmap_clear_bits(ahub->regmap,
++				  SUN50I_H616_AHUB_I2S_CTRL_REG(i2s),
++				  SUN50I_H616_AHUB_I2S_CTRL_RXEN);
++	}
++}
++
++static int sun50i_h616_ahub_trigger(struct snd_pcm_substream *substream,
++				    int cmd, struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++	case SNDRV_PCM_TRIGGER_RESUME:
++		sun50i_h616_ahub_start(ahub, dai->id, substream->stream);
++		break;
++
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++		sun50i_h616_ahub_stop(ahub, dai->id, substream->stream);
++		break;
++
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_dai_probe(struct snd_soc_dai *dai)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_dai_get_drvdata(dai);
++	struct sun50i_h616_ahub_link *link = &ahub->link[dai->id];
++	unsigned int apbif = sun50i_h616_ahub_apbif[dai->id];
++
++	link->dma_data[SNDRV_PCM_STREAM_PLAYBACK].addr =
++		ahub->base + SUN50I_H616_AHUB_TX_FIFO_REG(apbif);
++	link->dma_data[SNDRV_PCM_STREAM_PLAYBACK].maxburst =
++		SUN50I_H616_AHUB_DMA_MAXBURST;
++	link->dma_data[SNDRV_PCM_STREAM_CAPTURE].addr =
++		ahub->base + SUN50I_H616_AHUB_RX_FIFO_REG(apbif);
++	link->dma_data[SNDRV_PCM_STREAM_CAPTURE].maxburst =
++		SUN50I_H616_AHUB_DMA_MAXBURST;
++
++	snd_soc_dai_init_dma_data(dai,
++				  &link->dma_data[SNDRV_PCM_STREAM_PLAYBACK],
++				  &link->dma_data[SNDRV_PCM_STREAM_CAPTURE]);
++
++	return 0;
++}
++
++static const struct snd_soc_dai_ops sun50i_h616_ahub_dai_ops = {
++	.probe		= sun50i_h616_ahub_dai_probe,
++	.startup	= sun50i_h616_ahub_startup,
++	.shutdown	= sun50i_h616_ahub_shutdown,
++	.hw_params	= sun50i_h616_ahub_hw_params,
++	.hw_free	= sun50i_h616_ahub_hw_free,
++	.prepare	= sun50i_h616_ahub_prepare,
++	.trigger	= sun50i_h616_ahub_trigger,
++	.set_fmt	= sun50i_h616_ahub_set_fmt,
++	.set_sysclk	= sun50i_h616_ahub_set_sysclk,
++	.set_tdm_slot	= sun50i_h616_ahub_set_tdm_slot,
++};
++
++#define SUN50I_H616_AHUB_STREAM(_name, _min, _max)	\
++	{						\
++		.stream_name	= _name,		\
++		.channels_min	= _min,			\
++		.channels_max	= _max,			\
++		.rates		= SNDRV_PCM_RATE_8000_192000, \
++		.formats	= SUN50I_H616_AHUB_FORMATS, \
++	}
++
++#define SUN50I_H616_AHUB_I2S_DAI(_id)				\
++	{							\
++		.name		= "ahub-i2s" #_id,		\
++		.id		= _id,				\
++		.playback	= SUN50I_H616_AHUB_STREAM("I2S" #_id " Playback", 1, 8), \
++		.capture	= SUN50I_H616_AHUB_STREAM("I2S" #_id " Capture", 1, 8), \
++		.ops		= &sun50i_h616_ahub_dai_ops,	\
++		.symmetric_rate	= 1,				\
++		.symmetric_channels = 1,			\
++		.symmetric_sample_bits = 1,			\
++	}
++
++static struct snd_soc_dai_driver sun50i_h616_ahub_dais[] = {
++	SUN50I_H616_AHUB_I2S_DAI(0),
++	{
++		.name		= "ahub-hdmi",
++		.id		= SUN50I_H616_AHUB_HDMI_I2S,
++		.playback	= SUN50I_H616_AHUB_STREAM("HDMI Playback", 2, 8),
++		.ops		= &sun50i_h616_ahub_dai_ops,
++	},
++	SUN50I_H616_AHUB_I2S_DAI(2),
++	SUN50I_H616_AHUB_I2S_DAI(3),
++};
++
++static struct sun50i_h616_ahub_link *
++sun50i_h616_ahub_rtd_link(struct snd_soc_component *component,
++			  struct snd_soc_pcm_runtime *rtd)
++{
++	struct sun50i_h616_ahub *ahub = snd_soc_component_get_drvdata(component);
++
++	return &ahub->link[snd_soc_rtd_to_cpu(rtd, 0)->id];
++}
++
++static int sun50i_h616_ahub_pcm_open(struct snd_soc_component *component,
++				     struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sun50i_h616_ahub_link *link;
++	struct snd_dmaengine_dai_dma_data *dma_data;
++	struct snd_pcm_hardware hw = { };
++	struct dma_chan *chan;
++	int ret;
++
++	link = sun50i_h616_ahub_rtd_link(component, rtd);
++	chan = link->chan[substream->stream];
++	dma_data = &link->dma_data[substream->stream];
++
++	hw.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		  SNDRV_PCM_INFO_INTERLEAVED;
++	hw.periods_min = 2;
++	hw.periods_max = UINT_MAX;
++	hw.period_bytes_min = dma_data->maxburst * DMA_SLAVE_BUSWIDTH_4_BYTES;
++	hw.period_bytes_max = dma_get_max_seg_size(chan->device->dev);
++	hw.buffer_bytes_max = SIZE_MAX;
++
++	ret = snd_dmaengine_pcm_refine_runtime_hwparams(substream, dma_data,
++							&hw, chan);
++	if (ret)
++		return ret;
++
++	ret = snd_soc_set_runtime_hwparams(substream, &hw);
++	if (ret)
++		return ret;
++
++	return snd_dmaengine_pcm_open(substream, chan);
++}
++
++static int sun50i_h616_ahub_pcm_close(struct snd_soc_component *component,
++				      struct snd_pcm_substream *substream)
++{
++	return snd_dmaengine_pcm_close(substream);
++}
++
++static int sun50i_h616_ahub_pcm_hw_params(struct snd_soc_component *component,
++					  struct snd_pcm_substream *substream,
++					  struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sun50i_h616_ahub_link *link;
++	struct dma_slave_config config;
++	int ret;
++
++	link = sun50i_h616_ahub_rtd_link(component, rtd);
++
++	memset(&config, 0, sizeof(config));
++	ret = snd_hwparams_to_dma_slave_config(substream, params, &config);
++	if (ret)
++		return ret;
++
++	snd_dmaengine_pcm_set_config_from_dai_data(substream,
++						   &link->dma_data[substream->stream],
++						   &config);
++
++	return dmaengine_slave_config(link->chan[substream->stream], &config);
++}
++
++static int sun50i_h616_ahub_pcm_trigger(struct snd_soc_component *component,
++					struct snd_pcm_substream *substream,
++					int cmd)
++{
++	return snd_dmaengine_pcm_trigger(substream, cmd);
++}
++
++static snd_pcm_uframes_t
++sun50i_h616_ahub_pcm_pointer(struct snd_soc_component *component,
++			     struct snd_pcm_substream *substream)
++{
++	return snd_dmaengine_pcm_pointer(substream);
++}
++
++static int sun50i_h616_ahub_pcm_sync_stop(struct snd_soc_component *component,
++					  struct snd_pcm_substream *substream)
++{
++	return snd_dmaengine_pcm_sync_stop(substream);
++}
++
++static void sun50i_h616_ahub_pcm_destruct(struct snd_soc_component *component,
++					  struct snd_pcm *pcm)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_pcm_chip(pcm);
++	struct sun50i_h616_ahub_link *link;
++	int i;
++
++	link = sun50i_h616_ahub_rtd_link(component, rtd);
++
++	for_each_pcm_streams(i) {
++		if (!link->chan[i])
++			continue;
++
++		dma_release_channel(link->chan[i]);
++		link->chan[i] = NULL;
++	}
++}
++
++static int sun50i_h616_ahub_pcm_construct(struct snd_soc_component *component,
++					  struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_dai *dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct sun50i_h616_ahub_link *link;
++	struct snd_pcm_substream *substream;
++	struct dma_chan *chan;
++	const char *name;
++	int i;
++
++	link = sun50i_h616_ahub_rtd_link(component, rtd);
++
++	for_each_pcm_streams(i) {
++		substream = rtd->pcm->streams[i].substream;
++		if (!substream)
++			continue;
++
++		name = sun50i_h616_ahub_dma_names[sun50i_h616_ahub_apbif[dai->id]][i];
++		chan = dma_request_chan(component->dev, name);
++		if (IS_ERR(chan)) {
++			sun50i_h616_ahub_pcm_destruct(component, rtd->pcm);
++			return dev_err_probe(component->dev, PTR_ERR(chan),
++					     "Cannot request DMA channel %s\n",
++					     name);
++		}
++
++		link->chan[i] = chan;
++		snd_pcm_set_managed_buffer(substream, SNDRV_DMA_TYPE_DEV,
++					   chan->device->dev, 0, SIZE_MAX);
++	}
++
++	return 0;
++}
++
++static const struct snd_soc_component_driver sun50i_h616_ahub_component = {
++	.name		= "sun50i-h616-ahub",
++	.open		= sun50i_h616_ahub_pcm_open,
++	.close		= sun50i_h616_ahub_pcm_close,
++	.hw_params	= sun50i_h616_ahub_pcm_hw_params,
++	.trigger	= sun50i_h616_ahub_pcm_trigger,
++	.pointer	= sun50i_h616_ahub_pcm_pointer,
++	.sync_stop	= sun50i_h616_ahub_pcm_sync_stop,
++	.pcm_construct	= sun50i_h616_ahub_pcm_construct,
++	.pcm_destruct	= sun50i_h616_ahub_pcm_destruct,
++};
++
++static bool sun50i_h616_ahub_rd_reg(struct device *dev, unsigned int reg)
++{
++	unsigned int apbif;
++
++	for (apbif = 0; apbif < SUN50I_H616_AHUB_NUM_APBIF; apbif++)
++		if (reg == SUN50I_H616_AHUB_TX_FIFO_REG(apbif))
++			return false;
++
++	return true;
++}
++
++static bool sun50i_h616_ahub_wr_reg(struct device *dev, unsigned int reg)
++{
++	unsigned int apbif;
++
++	for (apbif = 0; apbif < SUN50I_H616_AHUB_NUM_APBIF; apbif++)
++		if (reg == SUN50I_H616_AHUB_TX_FIFO_STS_REG(apbif) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_STS_REG(apbif) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_REG(apbif))
++			return false;
++
++	return true;
++}
++
++static bool sun50i_h616_ahub_volatile_reg(struct device *dev, unsigned int reg)
++{
++	unsigned int n;
++
++	for (n = 0; n < SUN50I_H616_AHUB_NUM_APBIF; n++)
++		if (reg == SUN50I_H616_AHUB_TX_IRQ_STS_REG(n) ||
++		    reg == SUN50I_H616_AHUB_TX_FIFO_CTRL_REG(n) ||
++		    reg == SUN50I_H616_AHUB_TX_FIFO_STS_REG(n) ||
++		    reg == SUN50I_H616_AHUB_TX_FIFO_REG(n) ||
++		    reg == SUN50I_H616_AHUB_TX_FIFO_CNT_REG(n) ||
++		    reg == SUN50I_H616_AHUB_RX_IRQ_STS_REG(n) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_CTRL_REG(n) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_STS_REG(n) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_REG(n) ||
++		    reg == SUN50I_H616_AHUB_RX_FIFO_CNT_REG(n))
++			return true;
++
++	for (n = 0; n < SUN50I_H616_AHUB_NUM_I2S; n++)
++		if (reg == SUN50I_H616_AHUB_I2S_IRQ_STS_REG(n))
++			return true;
++
++	return false;
++}
++
++static const struct regmap_config sun50i_h616_ahub_regmap_config = {
++	.reg_bits	= 32,
++	.reg_stride	= 4,
++	.val_bits	= 32,
++	.max_register	= SUN50I_H616_AHUB_I2S_IN_CHMAP3_REG(SUN50I_H616_AHUB_NUM_I2S - 1),
++	.cache_type	= REGCACHE_MAPLE,
++	.readable_reg	= sun50i_h616_ahub_rd_reg,
++	.writeable_reg	= sun50i_h616_ahub_wr_reg,
++	.volatile_reg	= sun50i_h616_ahub_volatile_reg,
++};
++
++static int sun50i_h616_ahub_runtime_resume(struct device *dev)
++{
++	struct sun50i_h616_ahub *ahub = dev_get_drvdata(dev);
++	int ret;
++
++	ret = clk_prepare_enable(ahub->bus_clk);
++	if (ret) {
++		dev_err(dev, "Failed to enable bus clock\n");
++		return ret;
++	}
++
++	ret = clk_prepare_enable(ahub->mod_clk);
++	if (ret) {
++		dev_err(dev, "Failed to enable module clock\n");
++		goto err_disable_bus_clk;
++	}
++
++	regcache_cache_only(ahub->regmap, false);
++	regcache_mark_dirty(ahub->regmap);
++
++	ret = regcache_sync(ahub->regmap);
++	if (ret) {
++		dev_err(dev, "Failed to sync regmap cache\n");
++		goto err_disable_mod_clk;
++	}
++
++	return 0;
++
++err_disable_mod_clk:
++	regcache_cache_only(ahub->regmap, true);
++	clk_disable_unprepare(ahub->mod_clk);
++err_disable_bus_clk:
++	clk_disable_unprepare(ahub->bus_clk);
++	return ret;
++}
++
++static int sun50i_h616_ahub_runtime_suspend(struct device *dev)
++{
++	struct sun50i_h616_ahub *ahub = dev_get_drvdata(dev);
++
++	regcache_cache_only(ahub->regmap, true);
++
++	clk_disable_unprepare(ahub->mod_clk);
++	clk_disable_unprepare(ahub->bus_clk);
++
++	return 0;
++}
++
++static int sun50i_h616_ahub_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sun50i_h616_ahub *ahub;
++	struct resource *res;
++	void __iomem *regs;
++	int ret;
++
++	ahub = devm_kzalloc(dev, sizeof(*ahub), GFP_KERNEL);
++	if (!ahub)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, ahub);
++
++	ret = devm_mutex_init(dev, &ahub->lock);
++	if (ret)
++		return ret;
++
++	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
++	if (IS_ERR(regs))
++		return PTR_ERR(regs);
++	ahub->base = res->start;
++
++	ahub->regmap = devm_regmap_init_mmio(dev, regs,
++					     &sun50i_h616_ahub_regmap_config);
++	if (IS_ERR(ahub->regmap))
++		return dev_err_probe(dev, PTR_ERR(ahub->regmap),
++				     "Failed to initialise regmap\n");
++
++	ahub->bus_clk = devm_clk_get(dev, "apb");
++	if (IS_ERR(ahub->bus_clk))
++		return dev_err_probe(dev, PTR_ERR(ahub->bus_clk),
++				     "Failed to get bus clock\n");
++
++	ahub->mod_clk = devm_clk_get(dev, "mod");
++	if (IS_ERR(ahub->mod_clk))
++		return dev_err_probe(dev, PTR_ERR(ahub->mod_clk),
++				     "Failed to get module clock\n");
++
++	ahub->rst = devm_reset_control_get_exclusive_deasserted(dev, NULL);
++	if (IS_ERR(ahub->rst))
++		return dev_err_probe(dev, PTR_ERR(ahub->rst),
++				     "Failed to get reset control\n");
++
++	regcache_cache_only(ahub->regmap, true);
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	return devm_snd_soc_register_component(dev, &sun50i_h616_ahub_component,
++					       sun50i_h616_ahub_dais,
++					       ARRAY_SIZE(sun50i_h616_ahub_dais));
++}
++
++static const struct of_device_id sun50i_h616_ahub_of_match[] = {
++	{ .compatible = "allwinner,sun50i-h616-ahub" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sun50i_h616_ahub_of_match);
++
++static const struct dev_pm_ops sun50i_h616_ahub_pm_ops = {
++	RUNTIME_PM_OPS(sun50i_h616_ahub_runtime_suspend,
++		       sun50i_h616_ahub_runtime_resume, NULL)
++};
++
++static struct platform_driver sun50i_h616_ahub_driver = {
++	.probe	= sun50i_h616_ahub_probe,
++	.driver	= {
++		.name		= "sun50i-h616-ahub",
++		.of_match_table	= sun50i_h616_ahub_of_match,
++		.pm		= pm_ptr(&sun50i_h616_ahub_pm_ops),
++	},
++};
++module_platform_driver(sun50i_h616_ahub_driver);
++
++MODULE_DESCRIPTION("Allwinner H616 Audio Hub driver");
++MODULE_LICENSE("GPL");

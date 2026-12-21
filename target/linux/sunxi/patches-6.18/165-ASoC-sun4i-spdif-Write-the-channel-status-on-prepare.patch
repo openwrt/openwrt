@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 13:00:16 +0000
+Subject: [PATCH] ASoC: sun4i-spdif: Write the channel status on prepare
+
+The IEC958 Playback Default control reads and writes TXCHSTA0/1
+directly. Outside a stream the device is runtime suspended with its
+clocks off, so reads return garbage (0x00000002 on H616, which reads
+back as the non-audio bit) and writes are lost. Every stream then goes
+out with an all-zero channel status: copyright asserted, 44.1 kHz and
+no word length, whatever the rate of the stream.
+
+Keep a copy of the channel status in the driver, initialised to the
+consumer default, and write it to the hardware in prepare, with the
+sample rate and word length filled from the stream unless the control
+sets them. prepare runs after alsa-lib's IEC958 hooks, which write the
+control once hw_params is done.
+
+Fixes: 679de7b64f96 ("ASoC: sunxi: sun4i-spdif: Implement IEC958 control")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ sound/soc/sunxi/Kconfig       |  1 +
+ sound/soc/sunxi/sun4i-spdif.c | 85 ++++++++++++++++++-----------------
+ 2 files changed, 45 insertions(+), 41 deletions(-)
+
+--- a/sound/soc/sunxi/Kconfig
++++ b/sound/soc/sunxi/Kconfig
+@@ -50,6 +50,7 @@ config SND_SUN4I_I2S
+ config SND_SUN4I_SPDIF
+ 	tristate "Allwinner A10 SPDIF Support"
+ 	depends on OF
++	select SND_PCM_IEC958
+ 	select SND_SOC_GENERIC_DMAENGINE_PCM
+ 	select REGMAP_MMIO
+ 	help
+--- a/sound/soc/sunxi/sun4i-spdif.c
++++ b/sound/soc/sunxi/sun4i-spdif.c
+@@ -23,6 +23,7 @@
+ #include <linux/spinlock.h>
+ #include <sound/asoundef.h>
+ #include <sound/dmaengine_pcm.h>
++#include <sound/pcm_iec958.h>
+ #include <sound/pcm_params.h>
+ #include <sound/soc.h>
+ 
+@@ -165,6 +166,9 @@
+ #define SUN4I_SPDIF_SAMFREQ_176_4KHZ		0xc
+ #define SUN4I_SPDIF_SAMFREQ_192KHZ		0xe
+ 
++/* TXCHSTA0 holds status bytes 0-3, TXCHSTA1 byte 4 and two bits of byte 5 */
++#define SUN4I_SPDIF_CHSTA_BYTES			6
++
+ /**
+  * struct sun4i_spdif_quirks - Differences between SoC variants.
+  *
+@@ -190,6 +194,7 @@ struct sun4i_spdif_dev {
+ 	struct snd_dmaengine_dai_dma_data dma_params_tx;
+ 	const struct sun4i_spdif_quirks *quirks;
+ 	spinlock_t lock;
++	u8 ch_status[SUN4I_SPDIF_CHSTA_BYTES];
+ };
+ 
+ static void sun4i_spdif_configure(struct sun4i_spdif_dev *host)
+@@ -366,6 +371,36 @@ static int sun4i_spdif_hw_params(struct
+ 	return 0;
+ }
+ 
++static int sun4i_spdif_prepare(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *cpu_dai)
++{
++	struct sun4i_spdif_dev *host = snd_soc_dai_get_drvdata(cpu_dai);
++	u8 cs[SUN4I_SPDIF_CHSTA_BYTES];
++	unsigned long flags;
++	u32 reg;
++
++	spin_lock_irqsave(&host->lock, flags);
++	memcpy(cs, host->ch_status, sizeof(cs));
++	spin_unlock_irqrestore(&host->lock, flags);
++
++	/* 22.05 kHz has no helper rate code and stays not indicated */
++	snd_pcm_fill_iec958_consumer(substream->runtime, cs, sizeof(cs));
++
++	reg = (u32)cs[3] << 24 | (u32)cs[2] << 16 | (u32)cs[1] << 8 | cs[0];
++	regmap_write(host->regmap, SUN4I_SPDIF_TXCHSTA0, reg);
++
++	reg = (u32)cs[5] << 8 | cs[4];
++	regmap_update_bits(host->regmap, SUN4I_SPDIF_TXCHSTA1,
++			   GENMASK(9, 0), reg);
++
++	if (cs[0] & IEC958_AES0_NONAUDIO)
++		regmap_update_bits(host->regmap, SUN4I_SPDIF_TXCFG,
++				   SUN4I_SPDIF_TXCFG_NONAUDIO,
++				   SUN4I_SPDIF_TXCFG_NONAUDIO);
++
++	return 0;
++}
++
+ static int sun4i_spdif_trigger(struct snd_pcm_substream *substream, int cmd,
+ 			       struct snd_soc_dai *dai)
+ {
+@@ -424,24 +459,11 @@ static int sun4i_spdif_get_status(struct
+ {
+ 	struct snd_soc_dai *cpu_dai = snd_kcontrol_chip(kcontrol);
+ 	struct sun4i_spdif_dev *host = snd_soc_dai_get_drvdata(cpu_dai);
+-	u8 *status = ucontrol->value.iec958.status;
+ 	unsigned long flags;
+-	unsigned int reg;
+ 
+ 	spin_lock_irqsave(&host->lock, flags);
+-
+-	regmap_read(host->regmap, SUN4I_SPDIF_TXCHSTA0, &reg);
+-
+-	status[0] = reg & 0xff;
+-	status[1] = (reg >> 8) & 0xff;
+-	status[2] = (reg >> 16) & 0xff;
+-	status[3] = (reg >> 24) & 0xff;
+-
+-	regmap_read(host->regmap, SUN4I_SPDIF_TXCHSTA1, &reg);
+-
+-	status[4] = reg & 0xff;
+-	status[5] = (reg >> 8) & 0x3;
+-
++	memcpy(ucontrol->value.iec958.status, host->ch_status,
++	       sizeof(host->ch_status));
+ 	spin_unlock_irqrestore(&host->lock, flags);
+ 
+ 	return 0;
+@@ -454,36 +476,14 @@ static int sun4i_spdif_set_status(struct
+ 	struct sun4i_spdif_dev *host = snd_soc_dai_get_drvdata(cpu_dai);
+ 	u8 *status = ucontrol->value.iec958.status;
+ 	unsigned long flags;
+-	unsigned int reg;
+-	bool chg0, chg1;
++	bool changed;
+ 
+ 	spin_lock_irqsave(&host->lock, flags);
+-
+-	reg = (u32)status[3] << 24;
+-	reg |= (u32)status[2] << 16;
+-	reg |= (u32)status[1] << 8;
+-	reg |= (u32)status[0];
+-
+-	regmap_update_bits_check(host->regmap, SUN4I_SPDIF_TXCHSTA0,
+-				 GENMASK(31,0), reg, &chg0);
+-
+-	reg = (u32)status[5] << 8;
+-	reg |= (u32)status[4];
+-
+-	regmap_update_bits_check(host->regmap, SUN4I_SPDIF_TXCHSTA1,
+-				 GENMASK(9,0), reg, &chg1);
+-
+-	reg = SUN4I_SPDIF_TXCFG_CHSTMODE;
+-	if (status[0] & IEC958_AES0_NONAUDIO)
+-		reg |= SUN4I_SPDIF_TXCFG_NONAUDIO;
+-
+-	regmap_update_bits(host->regmap, SUN4I_SPDIF_TXCFG,
+-			   SUN4I_SPDIF_TXCFG_CHSTMODE |
+-			   SUN4I_SPDIF_TXCFG_NONAUDIO, reg);
+-
++	changed = memcmp(host->ch_status, status, sizeof(host->ch_status));
++	memcpy(host->ch_status, status, sizeof(host->ch_status));
+ 	spin_unlock_irqrestore(&host->lock, flags);
+ 
+-	return chg0 || chg1;
++	return changed;
+ }
+ 
+ static struct snd_kcontrol_new sun4i_spdif_controls[] = {
+@@ -519,6 +519,7 @@ static const struct snd_soc_dai_ops sun4
+ 	.startup	= sun4i_spdif_startup,
+ 	.trigger	= sun4i_spdif_trigger,
+ 	.hw_params	= sun4i_spdif_hw_params,
++	.prepare	= sun4i_spdif_prepare,
+ };
+ 
+ static const struct regmap_config sun4i_spdif_regmap_config = {
+@@ -663,6 +664,8 @@ static int sun4i_spdif_probe(struct plat
+ 
+ 	host->pdev = pdev;
+ 	spin_lock_init(&host->lock);
++	snd_pcm_create_iec958_consumer_default(host->ch_status,
++					       sizeof(host->ch_status));
+ 
+ 	/* Initialize this copy of the CPU DAI driver structure */
+ 	memcpy(&host->cpu_dai_drv, &sun4i_spdif_dai, sizeof(sun4i_spdif_dai));

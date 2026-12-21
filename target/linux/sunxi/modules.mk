@@ -142,6 +142,22 @@ endef
 
 $(eval $(call KernelPackage,sound-soc-sunxi-spdif))
 
+define KernelPackage/sound-soc-sunxi-ahub
+  TITLE:=Allwinner H616 Audio Hub support
+  KCONFIG:=CONFIG_SND_SUN50I_H616_AHUB
+  FILES:=$(LINUX_DIR)/sound/soc/sunxi/sun50i-h616-ahub.ko
+  AUTOLOAD:=$(call AutoProbe,sun50i-h616-ahub)
+  DEPENDS:=@TARGET_sunxi_cortexa53 +kmod-sound-soc-core
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-sunxi-ahub/description
+  Audio Hub of the Allwinner H616, which provides the I2S interfaces
+  and the audio link to the HDMI transmitter.
+endef
+
+$(eval $(call KernelPackage,sound-soc-sunxi-ahub))
+
 define KernelPackage/phy-sun6i-mipi-dphy
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Allwinner MIPI D-PHY support
