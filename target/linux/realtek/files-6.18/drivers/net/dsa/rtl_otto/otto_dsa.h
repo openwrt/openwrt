@@ -30,6 +30,7 @@
 #include "otto_stats.h"
 #include "otto_storm.h"
 #include "otto_stp.h"
+#include "otto_tc.h"
 #include "otto_vlan.h"
 
 #define MAX_PRIOS 8
@@ -361,16 +362,8 @@ struct otto_dsa_cfg {
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
+	const struct otto_tc_cfg *tc;
 	const struct otto_vlan_cfg *vlan;
-
-	int (*port_rate_police_add)(struct dsa_switch *ds, int port,
-				    const struct flow_action_entry *act, bool ingress);
-	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
-				    bool ingress);
-	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
-				    u64 rate_bytes_ps, u32 burst);
-	u32 tc_max_burst;
-	int sflow_ctrl;
 };
 
 struct otto_dsa_priv {
@@ -403,6 +396,7 @@ struct otto_dsa_priv {
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
+	const struct otto_tc_cfg *tc;
 	const struct otto_vlan_cfg *vlan;
 	struct otto_l3_ctrl *l3_ctrl;
 	bool flow_pie_reserved;

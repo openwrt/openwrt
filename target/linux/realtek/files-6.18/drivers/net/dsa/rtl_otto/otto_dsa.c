@@ -950,6 +950,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->stats = r->stats;
 	priv->storm = r->storm;
 	priv->stp = r->stp;
+	priv->tc = r->tc;
 	priv->vlan = r->vlan;
 	priv->map = syscon_node_to_regmap(dev->of_node);
 	if (IS_ERR(priv->map))

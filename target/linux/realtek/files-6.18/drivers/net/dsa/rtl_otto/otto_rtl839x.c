@@ -13,6 +13,7 @@
 #include "otto_mac.h"
 #include "otto_dsa.h"
 #include "otto_stats.h"
+#include "otto_tc.h"
 #include "otto_vlan.h"
 #include "otto_rma.h"
 #include "otto_stp.h"
@@ -40,5 +41,6 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.stats = &otto_stats_839x_cfg,
 	.rma = &otto_rma_839x_cfg,
 	.stp = &otto_stp_839x_cfg,
+	.tc = &otto_tc_839x_cfg,
 	.vlan = &otto_vlan_839x_cfg,
 };

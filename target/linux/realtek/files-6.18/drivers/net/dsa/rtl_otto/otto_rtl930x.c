@@ -21,8 +21,6 @@
 #include "otto_rma.h"
 #include "otto_stp.h"
 
-#define RTL930X_SFLOW_CTRL			(0xBEA0)
-
 #define RTL930X_IMR_GLB				(0xC628)
 #define RTL930X_IMR_PORT_LINK_STS_CHG		(0xC62C)
 #define RTL930X_ISR_GLB				(0xC658)
@@ -85,10 +83,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.storm = &otto_storm_930x_cfg,
 	.rma = &otto_rma_930x_cfg,
 	.stp = &otto_stp_930x_cfg,
+	.tc = &otto_tc_930x_cfg,
 	.vlan = &otto_vlan_930x_cfg,
-	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
-	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
-	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
-	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
-	.sflow_ctrl = RTL930X_SFLOW_CTRL,
 };

@@ -18,8 +18,6 @@
 #include "otto_rma.h"
 #include "otto_stp.h"
 
-#define RTL931X_SFLOW_CTRL			(0x8400)
-
 /* IMR_GLB does not exit on RTL931X */
 #define RTL931X_IMR_PORT_LINK_STS_CHG		(0x126C)
 #define RTL931X_ISR_GLB_SRC			(0x12B4)
@@ -44,10 +42,6 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.stats = &otto_stats_931x_cfg,
 	.rma = &otto_rma_931x_cfg,
 	.stp = &otto_stp_931x_cfg,
+	.tc = &otto_tc_931x_cfg,
 	.vlan = &otto_vlan_931x_cfg,
-	.port_rate_police_add = otto_tc_931x_port_rate_police_add,
-	.port_rate_police_del = otto_tc_931x_port_rate_police_del,
-	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
-	.tc_max_burst = U16_MAX,
-	.sflow_ctrl = RTL931X_SFLOW_CTRL,
 };
