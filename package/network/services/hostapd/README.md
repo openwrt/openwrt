@@ -170,7 +170,7 @@ Show associated clients.
 
 
 ## get_features
-Show HT/VHT support.
+Show HT/VHT support, and that `switch_chan` can widen a radio set up narrower than 160 MHz to 160 MHz (`csa160`).
 
 ### example
 `ubus call hostapd.wl5-fb get_features`
@@ -179,7 +179,8 @@ Show HT/VHT support.
 ```json
 {
         "ht_supported": true,
-        "vht_supported": true
+        "vht_supported": true,
+        "csa160": true
 }
 ```
 
@@ -359,6 +360,8 @@ Configure Vendor-specific Information Elements for BSS.
 Initiate a channel switch.
 
 :warning: trying to switch to the channel that is currently in use will fail: `Command failed: Operation not supported`
+
+A switch to 160 or 80+80 MHz on a radio set up narrower gives it the 160 MHz VHT capabilities of its configuration (`vht160`, `short_gi_160`), which are not advertised below 160 MHz. They are advertised from the end of the switch, and cleared again by a switch to a narrower width.
 
 ### arguments
 | Name | Type | Required | Description |

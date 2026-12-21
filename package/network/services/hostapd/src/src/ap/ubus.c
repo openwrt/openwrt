@@ -590,6 +590,10 @@ hostapd_bss_get_features(struct ubus_context *ctx, struct ubus_object *obj,
 	blob_buf_init(&b, 0);
 	blobmsg_add_u8(&b, "ht_supported", ht_supported(hapd->iface->hw_features));
 	blobmsg_add_u8(&b, "vht_supported", vht_supported(hapd->iface->hw_features));
+#ifdef NEED_AP_MLME
+	/* switch_chan widens a radio set up narrower to 160 MHz */
+	blobmsg_add_u8(&b, "csa160", 1);
+#endif
 #ifdef CONFIG_WPS
 	blobmsg_add_u8(&b, "wps_link_start", 1);
 	blobmsg_add_u8(&b, "wps_link_cancel", 1);
