@@ -297,6 +297,13 @@ static int ptm_hard_start_xmit(struct sk_buff *skb, struct net_device *dev)
         goto PTM_HARD_START_XMIT_FAIL;
     }
 
+    /*  Pad short frames to ETH_ZLEN so the bytes after the frame are
+     *  zeros rather than stale memory.  */
+    if ( eth_skb_pad(skb) ) {
+        g_ptm_priv_data.itf[0].stats.tx_dropped++;
+        return NETDEV_TX_OK;
+    }
+
     /*  allocate descriptor */
     desc_base = get_tx_desc(0, &f_full);
     if ( f_full ) {
@@ -346,7 +353,7 @@ static int ptm_hard_start_xmit(struct sk_buff *skb, struct net_device *dev)
     /*  update descriptor   */
     reg_desc.small   = 0;
     reg_desc.dataptr = (unsigned int)skb->data & (0x0FFFFFFF ^ (DATA_BUFFER_ALIGNMENT - 1));
-    reg_desc.datalen = skb->len < ETH_ZLEN ? ETH_ZLEN : skb->len;
+    reg_desc.datalen = skb->len;
     reg_desc.qid     = g_ptm_prio_queue_map[skb->priority > 7 ? 7 : skb->priority];
     reg_desc.byteoff = byteoff;
     reg_desc.own     = 1;
