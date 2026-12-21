@@ -1,0 +1,278 @@
+From 47c5794755effbe914f8667ff992c8dc1cc69a31 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 11 Dec 2026 22:49:49 +0000
+Subject: [PATCH] mmc: sunxi: tune the sample point on the H616
+
+Without an execute_tuning callback, SDR50, SDR104 and HS200 sample at
+the reset sample phase with a zero sample delay, wherever the data eye
+of the board and card lies. On SMHC0/1 in new timing mode the sample
+delay chain does not move the sample point, so tune the NTSR sample
+phase instead: try 90, 180 and 270 degrees with the tuning block and
+keep the passing phase farthest from a failing one; the result replaces
+the clk-phase sample phase for that timing. SMHC2 has no NTSR, but its
+delay chain works: a cell is about 0.2 ns (one module clock period per
+calibration, H616 UM 5.3.3.5), so the 64 cells span more than one bit
+period above 80 MHz, and the tuning sweeps all of them and takes the
+centre of the widest passing window. A failed tuning try is expected,
+so the manual stop after it, which ends the data transfer in the
+controller, is not logged as an error.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/mmc/host/sunxi-mmc.c | 146 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 136 insertions(+), 10 deletions(-)
+
+--- a/drivers/mmc/host/sunxi-mmc.c
++++ b/drivers/mmc/host/sunxi-mmc.c
+@@ -224,6 +224,7 @@
+ #define SDXC_2X_TIMING_MODE	BIT(31)
+ #define SDXC_NTSR_DAT_SAMPLE_PHASE GENMASK(9, 8)
+ #define SDXC_NTSR_CMD_SAMPLE_PHASE GENMASK(5, 4)
++#define SDXC_NUM_SAMPLE_PHASES 3
+ 
+ #define SDXC_DRV_DL_DAT_PHASE_180 BIT(17)
+ #define SDXC_DRV_DL_CMD_PHASE_180 BIT(16)
+@@ -234,6 +235,7 @@
+ #define SDXC_CAL_DL_SW_EN	BIT(7)
+ #define SDXC_CAL_DL_SW_SHIFT	0
+ #define SDXC_CAL_DL_MASK	0x3f
++#define SDXC_NUM_SAMPLE_DELAYS (SDXC_CAL_DL_MASK + 1)
+ 
+ #define SDXC_CAL_TIMEOUT	3	/* in seconds, 3s is enough*/
+ 
+@@ -273,6 +275,9 @@ struct sunxi_mmc_cfg {
+ 
+ 	bool has_drive_phase;
+ 	bool has_sample_phase;
++
++	bool tune_sample_phase;
++	bool tune_sample_delay;
+ };
+ 
+ struct sunxi_mmc_host {
+@@ -312,6 +317,7 @@ struct sunxi_mmc_host {
+ 	bool		use_new_timings;
+ 	u32 drive_phase[MMC_NUM_CLK_PHASES];
+ 	u32 sample_phase[MMC_NUM_CLK_PHASES];
++	u32 sample_delay[MMC_NUM_CLK_PHASES];
+ };
+ 
+ static int sunxi_mmc_reset_host(struct sunxi_mmc_host *host)
+@@ -480,7 +486,9 @@ static void sunxi_mmc_send_manual_stop(s
+ 		 time_before(jiffies, expire));
+ 
+ 	if (!(ri & SDXC_COMMAND_DONE) || (ri & SDXC_INTERRUPT_ERROR_BIT)) {
+-		dev_err(mmc_dev(host->mmc), "send stop command failed\n");
++		if (!mmc_op_tuning(req->cmd->opcode))
++			dev_err(mmc_dev(host->mmc),
++				"send stop command failed\n");
+ 		if (req->stop)
+ 			req->stop->resp[0] = -ETIMEDOUT;
+ 	} else {
+@@ -648,7 +656,9 @@ static irqreturn_t sunxi_mmc_handle_manu
+ 		return IRQ_HANDLED;
+ 	}
+ 
+-	dev_err(mmc_dev(host->mmc), "data error, sending stop command\n");
++	if (!mmc_op_tuning(mrq->cmd->opcode))
++		dev_err(mmc_dev(host->mmc),
++			"data error, sending stop command\n");
+ 
+ 	/*
+ 	 * We will never have more than one outstanding request,
+@@ -711,7 +721,8 @@ static int sunxi_mmc_oclk_onoff(struct s
+ 	return 0;
+ }
+ 
+-static int sunxi_mmc_calibrate(struct sunxi_mmc_host *host, int reg_off)
++static int sunxi_mmc_calibrate(struct sunxi_mmc_host *host, int reg_off,
++			       u32 delay)
+ {
+ 	if (!host->cfg->can_calibrate)
+ 		return 0;
+@@ -719,17 +730,23 @@ static int sunxi_mmc_calibrate(struct su
+ 	/*
+ 	 * FIXME:
+ 	 * This is not clear how the calibration is supposed to work
+-	 * yet. The best rate have been obtained by simply setting the
+-	 * delay to 0, as Allwinner does in its BSP.
++	 * yet. Untuned timings use a delay of 0, as Allwinner does in
++	 * its BSP.
+ 	 *
+ 	 * The only mode that doesn't have such a delay is HS400, that
+ 	 * is in itself a TODO.
+ 	 */
+-	writel(SDXC_CAL_DL_SW_EN, host->reg_base + reg_off);
++	writel(SDXC_CAL_DL_SW_EN | delay, host->reg_base + reg_off);
+ 
+ 	return 0;
+ }
+ 
++static u32 sunxi_mmc_sample_phase(unsigned int sel)
++{
++	return FIELD_PREP(SDXC_NTSR_DAT_SAMPLE_PHASE, sel) |
++	       FIELD_PREP(SDXC_NTSR_CMD_SAMPLE_PHASE, sel);
++}
++
+ static void sunxi_mmc_set_timing_phase(struct sunxi_mmc_host *host,
+ 				       unsigned char timing)
+ {
+@@ -882,7 +899,8 @@ static int sunxi_mmc_clk_set_rate(struct
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = sunxi_mmc_calibrate(host, SDXC_REG_SAMP_DL_REG);
++	ret = sunxi_mmc_calibrate(host, SDXC_REG_SAMP_DL_REG,
++				  host->sample_delay[ios->timing]);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1147,6 +1165,113 @@ static int sunxi_mmc_card_busy(struct mm
+ 	return !!(mmc_readl(host, REG_STAS) & SDXC_CARD_DATA_BUSY);
+ }
+ 
++static unsigned int sunxi_mmc_phase_margin(const bool *pass, unsigned int sel)
++{
++	unsigned int margin = SDXC_NUM_SAMPLE_PHASES;
++	unsigned int i;
++
++	for (i = 0; i < SDXC_NUM_SAMPLE_PHASES; i++) {
++		if (!pass[i])
++			margin = min(margin, abs_diff(sel, i));
++	}
++
++	return margin;
++}
++
++static int sunxi_mmc_tune_sample_phase(struct sunxi_mmc_host *host, u32 opcode)
++{
++	unsigned char timing = host->mmc->ios.timing;
++	u32 old_phase = host->sample_phase[timing];
++	bool pass[SDXC_NUM_SAMPLE_PHASES];
++	unsigned int margin, best_margin;
++	unsigned int sel, best_sel;
++
++	for (sel = 0; sel < SDXC_NUM_SAMPLE_PHASES; sel++) {
++		host->sample_phase[timing] = sunxi_mmc_sample_phase(sel);
++		sunxi_mmc_set_timing_phase(host, timing);
++		pass[sel] = !mmc_send_tuning(host->mmc, opcode, NULL);
++	}
++
++	best_margin = 0;
++	best_sel = 0;
++	for (sel = 0; sel < SDXC_NUM_SAMPLE_PHASES; sel++) {
++		if (!pass[sel])
++			continue;
++		margin = sunxi_mmc_phase_margin(pass, sel);
++		if (margin > best_margin) {
++			best_margin = margin;
++			best_sel = sel;
++		}
++	}
++
++	if (!best_margin) {
++		host->sample_phase[timing] = old_phase;
++		sunxi_mmc_set_timing_phase(host, timing);
++		return -EIO;
++	}
++
++	host->sample_phase[timing] = sunxi_mmc_sample_phase(best_sel);
++	sunxi_mmc_set_timing_phase(host, timing);
++	dev_dbg(mmc_dev(host->mmc), "timing %u: sample phase %u degrees\n",
++		timing, (best_sel + 1) * 90);
++
++	return 0;
++}
++
++static int sunxi_mmc_tune_sample_delay(struct sunxi_mmc_host *host, u32 opcode)
++{
++	unsigned int start = 0, len = 0, best_start = 0, best_len = 0;
++	void __iomem *samp_dl = host->reg_base + SDXC_REG_SAMP_DL_REG;
++	unsigned char timing = host->mmc->ios.timing;
++	unsigned int delay;
++
++	for (delay = 0; delay < SDXC_NUM_SAMPLE_DELAYS; delay++) {
++		writel(SDXC_CAL_DL_SW_EN | delay, samp_dl);
++		if (mmc_send_tuning(host->mmc, opcode, NULL)) {
++			len = 0;
++			continue;
++		}
++		if (!len)
++			start = delay;
++		len++;
++		if (len > best_len) {
++			best_start = start;
++			best_len = len;
++		}
++	}
++
++	if (best_len)
++		host->sample_delay[timing] = best_start + best_len / 2;
++
++	writel(SDXC_CAL_DL_SW_EN | host->sample_delay[timing], samp_dl);
++	if (!best_len)
++		return -EIO;
++
++	dev_dbg(mmc_dev(host->mmc),
++		"timing %u: sample delay %u, window %u-%u\n", timing,
++		host->sample_delay[timing], best_start,
++		best_start + best_len - 1);
++
++	return 0;
++}
++
++static int sunxi_mmc_execute_tuning(struct mmc_host *mmc, u32 opcode)
++{
++	struct sunxi_mmc_host *host = mmc_priv(mmc);
++
++	if (mmc->ios.timing != MMC_TIMING_UHS_SDR50 &&
++	    mmc->ios.timing != MMC_TIMING_UHS_SDR104 &&
++	    mmc->ios.timing != MMC_TIMING_MMC_HS200)
++		return 0;
++
++	if (host->cfg->tune_sample_phase)
++		return sunxi_mmc_tune_sample_phase(host, opcode);
++	if (host->cfg->tune_sample_delay)
++		return sunxi_mmc_tune_sample_delay(host, opcode);
++
++	return 0;
++}
++
+ static const struct mmc_host_ops sunxi_mmc_ops = {
+ 	.request	 = sunxi_mmc_request,
+ 	.set_ios	 = sunxi_mmc_set_ios,
+@@ -1156,6 +1281,7 @@ static const struct mmc_host_ops sunxi_m
+ 	.start_signal_voltage_switch = sunxi_mmc_volt_switch,
+ 	.card_hw_reset	 = sunxi_mmc_hw_reset,
+ 	.card_busy	 = sunxi_mmc_card_busy,
++	.execute_tuning	 = sunxi_mmc_execute_tuning,
+ };
+ 
+ static const struct sunxi_mmc_clk_delay sunxi_mmc_clk_delays[] = {
+@@ -1237,6 +1363,7 @@ static const struct sunxi_mmc_cfg sun50i
+ 	.needs_new_timings = true,
+ 	.has_drive_phase = true,
+ 	.has_sample_phase = true,
++	.tune_sample_phase = true,
+ };
+ 
+ static const struct sunxi_mmc_cfg sun50i_h616_emmc_cfg = {
+@@ -1245,6 +1372,7 @@ static const struct sunxi_mmc_cfg sun50i
+ 	.can_calibrate = true,
+ 	.needs_new_timings = true,
+ 	.has_drive_phase = true,
++	.tune_sample_delay = true,
+ };
+ 
+ static const struct sunxi_mmc_cfg sun50i_a100_emmc_cfg = {
+@@ -1451,9 +1579,7 @@ static int sunxi_mmc_parse_timing_phase(
+ 		host->drive_phase[timing] = 0;
+ 
+ 	sel = phase->in_deg / 90 - 1;
+-	host->sample_phase[timing] =
+-		FIELD_PREP(SDXC_NTSR_DAT_SAMPLE_PHASE, sel) |
+-		FIELD_PREP(SDXC_NTSR_CMD_SAMPLE_PHASE, sel);
++	host->sample_phase[timing] = sunxi_mmc_sample_phase(sel);
+ 
+ 	return 0;
+ }

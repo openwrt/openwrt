@@ -112,6 +112,72 @@ endef
 
 $(eval $(call KernelPackage,phy-xpowers-acx00))
 
+define KernelPackage/pwm-sun8i
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=Allwinner H616 PWM support
+  DEPENDS:=@TARGET_sunxi_cortexa53
+  KCONFIG:=CONFIG_PWM_SUN8I
+  FILES:=$(LINUX_DIR)/drivers/pwm/pwm-sun8i.ko
+  AUTOLOAD:=$(call AutoProbe,pwm-sun8i,1)
+endef
+
+define KernelPackage/pwm-sun8i/description
+  PWM controller of the Allwinner H616, whose channel bypass outputs
+  also serve as clocks, for example for the co-packaged Ethernet PHY.
+endef
+
+$(eval $(call KernelPackage,pwm-sun8i))
+
+define KernelPackage/tm16xx
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx LED display controller core
+  HIDDEN:=1
+  DEPENDS:=@TARGET_sunxi +kmod-input-core +kmod-input-matrixkmap \
+	+kmod-line-display
+  KCONFIG:=CONFIG_TM16XX
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx)
+endef
+
+define KernelPackage/tm16xx/description
+  Core of the drivers for the TM16xx-compatible LED matrix display
+  controllers found in the front panels of TV boxes.
+endef
+
+$(eval $(call KernelPackage,tm16xx))
+
+define KernelPackage/tm16xx-spi
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx SPI LED display controller support
+  DEPENDS:=@TARGET_sunxi +kmod-tm16xx
+  KCONFIG:=CONFIG_TM16XX_SPI
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx_spi.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx_spi)
+endef
+
+define KernelPackage/tm16xx-spi/description
+  TM1618, TM1620, TM1628, TM1638, FD620, FD628, AiP1618, AiP1628 and
+  PT6964 LED display controllers on a 3-wire SPI bus.
+endef
+
+$(eval $(call KernelPackage,tm16xx-spi))
+
+define KernelPackage/tm16xx-i2c
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx I2C LED display controller support
+  DEPENDS:=@TARGET_sunxi +kmod-i2c-core +kmod-tm16xx
+  KCONFIG:=CONFIG_TM16XX_I2C
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx_i2c.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx_i2c)
+endef
+
+define KernelPackage/tm16xx-i2c/description
+  TM1650, FD650, FD655, FD6551, AiP650 and HBS658 LED display
+  controllers on a 2-wire I2C bus.
+endef
+
+$(eval $(call KernelPackage,tm16xx-i2c))
+
 define KernelPackage/sound-soc-sunxi
   TITLE:=AllWinner built-in SoC sound support
   KCONFIG:=CONFIG_SND_SUN4I_CODEC
