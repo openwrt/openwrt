@@ -17,6 +17,7 @@
 #include <linux/vmalloc.h>
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 
+#include "otto_flow.h"
 #include "otto_mac.h"
 #include "otto_mirror.h"
 #include "otto_pie.h"
@@ -2210,6 +2211,8 @@ int otto_tc_port_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type ty
 	struct otto_dsa_priv *priv = ds->priv;
 
 	switch (type) {
+	case TC_SETUP_FT:
+		return otto_flow_setup_tc(ds, port, type, type_data);
 	case TC_SETUP_QDISC_RED:
 		return otto_tc_setup_qdisc_red(priv, port, type_data);
 	case TC_SETUP_QDISC_TBF:

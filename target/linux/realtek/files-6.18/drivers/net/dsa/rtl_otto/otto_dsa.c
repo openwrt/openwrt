@@ -22,6 +22,7 @@
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 
 #include "otto_fdb.h"
+#include "otto_flow.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_lag.h"
@@ -1096,6 +1097,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	err = otto_l3_probe(dev, priv);
 	if (err)
 		goto err_vlan_macs;
+	err = otto_flow_init(priv);
+	if (err)
+		dev_warn(dev, "flow offload unavailable (%d)\n", err);
 	err = otto_l3_devlink_register(priv);
 	if (err)
 		dev_warn(dev, "L3 devlink parameters unavailable (%d)\n", err);
@@ -1151,6 +1155,10 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	if (priv->link_state_irq_requested)
 		free_irq(priv->link_state_irq, priv->ds);
 	dsa_unregister_switch(priv->ds);
+	/* Unregistering the ports unbinds their flowtables, whose callbacks
+	 * still use the flow controller.
+	 */
+	otto_flow_cleanup(priv);
 
 	otto_tc_cleanup(priv);
 
