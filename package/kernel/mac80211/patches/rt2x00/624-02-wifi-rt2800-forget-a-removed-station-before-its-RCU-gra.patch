@@ -1,0 +1,157 @@
+From 6bea0631f8bed15b4311b4cdda4453d26193b3fc Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Mon, 21 Dec 2026 02:10:51 +0000
+Subject: [PATCH] wifi: rt2800: forget a removed station before its RCU grace
+ period
+
+rt2800_txdone_entry() looks up the station of a TX status that matched
+no frame by the WCID of the status in wcid_to_sta[], under
+rcu_read_lock(), and passes it to mac80211 with the status. The entry
+is cleared in rt2800_sta_remove(), but mac80211 frees a station without
+an RCU grace period after the sta_remove callback, so a TX status
+handled while a station is removed can find the station and use it
+after it was freed. The queue flush before the removal does not rule
+that out: mac80211 flushes only for a station that was authorized, and
+the flush can time out.
+
+Clear the entry in the sta_pre_rcu_remove callback as well, which
+mac80211 calls before it waits for the RCU readers. The hardware WCID
+and its release stay with sta_remove, and a TX status for the WCID in
+between gets no station, as one for a WCID without a station does. If
+the station left the associated state earlier, sta_remove ran then and
+its WCID may be another station's by now, so the entry is cleared only
+if it still points to the station. No grace period is added: mac80211
+already waits for one after this callback.
+
+Mark the table __rcu and access it with the RCU accessors, so that its
+entries are published and read as RCU requires and sparse can check
+them.
+
+Fixes: 293dff78ee05 ("rt2x00: use txdone_nomatch on rt2800usb")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    | 30 ++++++++++++++++---
+ .../net/wireless/ralink/rt2x00/rt2800lib.h    |  5 +++-
+ .../net/wireless/ralink/rt2x00/rt2800pci.c    |  1 +
+ .../net/wireless/ralink/rt2x00/rt2800soc.c    |  1 +
+ .../net/wireless/ralink/rt2x00/rt2800usb.c    |  1 +
+ 5 files changed, 33 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1110,7 +1110,7 @@ void rt2800_txdone_entry(struct queue_en
+ 		/* RCU assures non-null sta will not be freed by mac80211. */
+ 		rcu_read_lock();
+ 		if (likely(wcid >= WCID_START && wcid <= WCID_END))
+-			skbdesc->sta = drv_data->wcid_to_sta[wcid - WCID_START];
++			skbdesc->sta = rcu_dereference(drv_data->wcid_to_sta[wcid - WCID_START]);
+ 		else
+ 			skbdesc->sta = NULL;
+ 		rt2x00lib_txdone_nomatch(entry, &txdesc);
+@@ -1946,7 +1946,7 @@ int rt2800_sta_add(struct ieee80211_hw *
+ 		return 0;
+ 
+ 	__set_bit(wcid - WCID_START, drv_data->sta_ids);
+-	drv_data->wcid_to_sta[wcid - WCID_START] = sta;
++	rcu_assign_pointer(drv_data->wcid_to_sta[wcid - WCID_START], sta);
+ 
+ 	/*
+ 	 * Clean up WCID attributes and write STA address to the device.
+@@ -1979,13 +1979,35 @@ int rt2800_sta_remove(struct ieee80211_h
+ 	 * get renewed when the WCID is reused.
+ 	 */
+ 	rt2800_config_wcid(rt2x00dev, NULL, wcid);
+-	drv_data->wcid_to_sta[wcid - WCID_START] = NULL;
++	RCU_INIT_POINTER(drv_data->wcid_to_sta[wcid - WCID_START], NULL);
+ 	__clear_bit(wcid - WCID_START, drv_data->sta_ids);
+ 
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(rt2800_sta_remove);
+ 
++void rt2800_sta_pre_rcu_remove(struct ieee80211_hw *hw,
++			       struct ieee80211_vif *vif,
++			       struct ieee80211_sta *sta)
++{
++	struct rt2x00_dev *rt2x00dev = hw->priv;
++	struct rt2800_drv_data *drv_data = rt2x00dev->drv_data;
++	struct rt2x00_sta *sta_priv = sta_to_rt2x00_sta(sta);
++	int wcid = sta_priv->wcid;
++
++	/*
++	 * mac80211 frees the station without an RCU grace period after
++	 * sta_remove, so a TX status must not find it from here on. If
++	 * sta_remove ran before, the WCID may be another station's already.
++	 */
++	if (wcid > WCID_END ||
++	    rcu_access_pointer(drv_data->wcid_to_sta[wcid - WCID_START]) != sta)
++		return;
++
++	RCU_INIT_POINTER(drv_data->wcid_to_sta[wcid - WCID_START], NULL);
++}
++EXPORT_SYMBOL_GPL(rt2800_sta_pre_rcu_remove);
++
+ void rt2800_pre_reset_hw(struct rt2x00_dev *rt2x00dev)
+ {
+ 	struct rt2800_drv_data *drv_data = rt2x00dev->drv_data;
+@@ -1994,7 +2016,7 @@ void rt2800_pre_reset_hw(struct rt2x00_d
+ 	int i, wcid;
+ 
+ 	for (wcid = WCID_START; wcid <= WCID_END; wcid++) {
+-		drv_data->wcid_to_sta[wcid - WCID_START] = NULL;
++		RCU_INIT_POINTER(drv_data->wcid_to_sta[wcid - WCID_START], NULL);
+ 		__clear_bit(wcid - WCID_START, drv_data->sta_ids);
+ 	}
+ 
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.h
+@@ -44,7 +44,7 @@ struct rt2800_drv_data {
+ 	unsigned int tbtt_tick;
+ 	unsigned int ampdu_factor_cnt[4];
+ 	DECLARE_BITMAP(sta_ids, STA_IDS_SIZE);
+-	struct ieee80211_sta *wcid_to_sta[STA_IDS_SIZE];
++	struct ieee80211_sta __rcu *wcid_to_sta[STA_IDS_SIZE];
+ };
+ 
+ struct rt2800_ops {
+@@ -225,6 +225,9 @@ int rt2800_sta_add(struct ieee80211_hw *
+ 		   struct ieee80211_sta *sta);
+ int rt2800_sta_remove(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 		      struct ieee80211_sta *sta);
++void rt2800_sta_pre_rcu_remove(struct ieee80211_hw *hw,
++			       struct ieee80211_vif *vif,
++			       struct ieee80211_sta *sta);
+ void rt2800_config_filter(struct rt2x00_dev *rt2x00dev,
+ 			  const unsigned int filter_flags);
+ void rt2800_config_intf(struct rt2x00_dev *rt2x00dev, struct rt2x00_intf *intf,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800pci.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800pci.c
+@@ -313,6 +313,7 @@ static const struct ieee80211_ops rt2800
+ 	.set_rts_threshold	= rt2800_set_rts_threshold,
+ 	.sta_add		= rt2800_sta_add,
+ 	.sta_remove		= rt2800_sta_remove,
++	.sta_pre_rcu_remove	= rt2800_sta_pre_rcu_remove,
+ 	.bss_info_changed	= rt2x00mac_bss_info_changed,
+ 	.conf_tx		= rt2800_conf_tx,
+ 	.get_tsf		= rt2800_get_tsf,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800soc.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800soc.c
+@@ -180,6 +180,7 @@ static const struct ieee80211_ops rt2800
+ 	.set_rts_threshold	= rt2800_set_rts_threshold,
+ 	.sta_add		= rt2800_sta_add,
+ 	.sta_remove		= rt2800_sta_remove,
++	.sta_pre_rcu_remove	= rt2800_sta_pre_rcu_remove,
+ 	.bss_info_changed	= rt2x00mac_bss_info_changed,
+ 	.conf_tx		= rt2800_conf_tx,
+ 	.get_tsf		= rt2800_get_tsf,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800usb.c
+@@ -650,6 +650,7 @@ static const struct ieee80211_ops rt2800
+ 	.set_rts_threshold	= rt2800_set_rts_threshold,
+ 	.sta_add		= rt2800_sta_add,
+ 	.sta_remove		= rt2800_sta_remove,
++	.sta_pre_rcu_remove	= rt2800_sta_pre_rcu_remove,
+ 	.bss_info_changed	= rt2x00mac_bss_info_changed,
+ 	.conf_tx		= rt2800_conf_tx,
+ 	.get_tsf		= rt2800_get_tsf,
