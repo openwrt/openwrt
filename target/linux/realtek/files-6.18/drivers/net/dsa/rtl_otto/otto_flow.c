@@ -1,25 +1,63 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Conntrack-approved IPv4/IPv6 flows, routed by the RTL930x VACL/L3 engine. */
 
+#include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
 #include <linux/kref.h>
+#include <net/addrconf.h>
 #include <net/flow_offload.h>
+#include <net/ipv6.h>
 #include <net/net_namespace.h>
+#include <net/route.h>
+#include <net/tcp.h>
 
+#include "otto_fdb.h"
 #include "otto_flow.h"
+#include "otto_flow_neigh.h"
+#include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_pie.h"
+
+enum otto_flow_remove_reason {
+	OTTO_FLOW_CONNTRACK,
+	OTTO_FLOW_NEIGHBOUR,
+	OTTO_FLOW_FDB,
+	OTTO_FLOW_ROUTE,
+	OTTO_FLOW_DEVICE,
+	OTTO_FLOW_VLAN,
+	OTTO_FLOW_REPLACE,
+	OTTO_FLOW_HW_ERROR,
+	OTTO_FLOW_UNBIND,
+	OTTO_FLOW_DISABLED,
+	OTTO_FLOW_SHUTDOWN,
+	OTTO_FLOW_REMOVE_REASONS,
+};
 
 struct otto_flow_ctrl {
 	struct kref refs;
 	struct mutex lock;
 	struct otto_dsa_priv *priv;
+	struct list_head flows;
 	bool enabled;
+	u64 installs;
+	u64 refreshes;
+	u64 removed[OTTO_FLOW_REMOVE_REASONS];
 };
 
 struct otto_flow_block {
 	struct otto_flow_ctrl *ctrl;
 	struct net *net;
 	unsigned int port_refs[57];
+};
+
+struct otto_flow {
+	struct list_head list;
+	struct otto_flow_block *block;
+	unsigned long cookie;
+	struct pie_rule rule;
+	struct otto_l3_nexthop nh;
+	struct list_head neighbours;
+	unsigned long lastused;
 };
 
 static LIST_HEAD(otto_flow_block_list);
@@ -43,10 +81,400 @@ static void otto_flow_ctrl_free(struct kref *ref)
 	kfree(ctrl);
 }
 
+static void otto_flow_remove(struct otto_flow_ctrl *ctrl, struct otto_flow *flow,
+			     enum otto_flow_remove_reason reason)
+{
+	/* Withdraw the classifier before releasing anything it can reference. */
+	otto_pie_930x_flow_rule_rm(ctrl->priv, &flow->rule);
+	otto_l3_flow_nexthop_put(ctrl->priv, &flow->nh);
+	otto_flow_neigh_put(&flow->neighbours);
+	ctrl->removed[reason]++;
+	list_del(&flow->list);
+	kfree(flow);
+}
+
+static void otto_flow_flush(struct otto_flow_ctrl *ctrl, enum otto_flow_remove_reason reason)
+{
+	struct otto_flow *flow, *tmp;
+
+	list_for_each_entry_safe(flow, tmp, &ctrl->flows, list)
+		otto_flow_remove(ctrl, flow, reason);
+}
+
+static struct otto_flow *otto_flow_find(struct otto_flow_block *block, unsigned long cookie)
+{
+	struct otto_flow *flow;
+
+	list_for_each_entry(flow, &block->ctrl->flows, list)
+		if (flow->block == block && flow->cookie == cookie)
+			return flow;
+	return NULL;
+}
+
+/* Decode netfilter's four Ethernet writes explicitly. The offset-4 writes
+ * describe native u16 values in fixed numeric halves of a u32; applying them
+ * to a native u32 loaded from the packet swaps the two halves on big endian.
+ */
+static int otto_flow_eth_mangle(const struct flow_action_entry *act, u8 *eth, u8 *written)
+{
+	u16 half;
+	u32 offset = act->mangle.offset;
+
+	if (act->mangle.htype != FLOW_ACT_MANGLE_HDR_TYPE_ETH ||
+	    offset > 8 || offset % 4)
+		return -EOPNOTSUPP;
+	if ((offset == 0 || offset == 8) && !act->mangle.mask) {
+		memcpy(eth + offset, &act->mangle.val, sizeof(u32));
+		memset(written + offset, 0xff, sizeof(u32));
+	} else if (offset == 4 && act->mangle.mask == 0x0000ffff &&
+		   !(act->mangle.val & 0x0000ffff)) {
+		half = act->mangle.val >> 16;
+		memcpy(eth + 6, &half, sizeof(half));
+		memset(written + 6, 0xff, sizeof(half));
+	} else if (offset == 4 && act->mangle.mask == 0xffff0000 &&
+		   !(act->mangle.val & 0xffff0000)) {
+		half = act->mangle.val;
+		memcpy(eth + 4, &half, sizeof(half));
+		memset(written + 4, 0xff, sizeof(half));
+	} else {
+		return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
+static int otto_flow_upper_check(struct net_device *dev, struct netdev_nested_priv *nested)
+{
+	/* The flower API does not carry the routed MTU. Only admit paths whose
+	 * VLAN and bridge devices share the flow engine's 1500-byte limit.
+	 */
+	if (dev->mtu != ETH_DATA_LEN ||
+	    (!is_vlan_dev(dev) && !netif_is_bridge_master(dev)))
+		return -EOPNOTSUPP;
+	return 0;
+}
+
+static bool otto_flow_path_supported(struct net_device *dev)
+{
+	struct netdev_nested_priv nested = {};
+
+	return dev->mtu == ETH_DATA_LEN &&
+	       !netdev_walk_all_upper_dev_rcu(dev, otto_flow_upper_check, &nested);
+}
+
+static bool otto_flow_addresses_supported(struct net *net, __be32 src, __be32 dst)
+{
+	return inet_addr_type(net, src) == RTN_UNICAST &&
+	       inet_addr_type(net, dst) == RTN_UNICAST;
+}
+
+static bool otto_flow_ipv6_addresses_supported(struct net *net,
+					      const struct in6_addr *src,
+					      const struct in6_addr *dst)
+{
+	if (!IS_REACHABLE(CONFIG_IPV6))
+		return false;
+
+	/* Scoped and IPv4-mapped endpoints are outside this routed flow path.
+	 * Include tentative local addresses in the CPU-only boundary as well.
+	 */
+	return ipv6_addr_type(src) == IPV6_ADDR_UNICAST &&
+	       ipv6_addr_type(dst) == IPV6_ADDR_UNICAST &&
+	       !ipv6_chk_addr_and_flags(net, src, NULL, true, 0, 0) &&
+	       !ipv6_chk_addr_and_flags(net, dst, NULL, true, 0, 0);
+}
+
+static int otto_flow_parse_addresses(struct net *net, struct flow_rule *rule,
+				     struct pie_rule *pr)
+{
+	struct flow_match_control control;
+	struct flow_match_basic basic;
+
+	flow_rule_match_control(rule, &control);
+	flow_rule_match_basic(rule, &basic);
+	if (basic.mask->n_proto != htons(U16_MAX) || control.mask->addr_type != U16_MAX)
+		return -EOPNOTSUPP;
+	if (basic.key->n_proto == htons(ETH_P_IP)) {
+		struct flow_match_ipv4_addrs ipv4;
+
+		if (control.key->addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS ||
+		    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS) ||
+		    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS))
+			return -EOPNOTSUPP;
+		flow_rule_match_ipv4_addrs(rule, &ipv4);
+		if (ipv4.mask->src != htonl(U32_MAX) || ipv4.mask->dst != htonl(U32_MAX) ||
+		    !otto_flow_addresses_supported(net, ipv4.key->src, ipv4.key->dst))
+			return -EOPNOTSUPP;
+		pr->is_ipv6 = false;
+		pr->frame_type = 2;
+		pr->sip = ntohl(ipv4.key->src);
+		pr->sip_m = U32_MAX;
+		pr->dip = ntohl(ipv4.key->dst);
+		pr->dip_m = U32_MAX;
+	} else if (basic.key->n_proto == htons(ETH_P_IPV6)) {
+		struct flow_match_ipv6_addrs ipv6;
+
+		if (control.key->addr_type != FLOW_DISSECTOR_KEY_IPV6_ADDRS ||
+		    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS) ||
+		    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS))
+			return -EOPNOTSUPP;
+		flow_rule_match_ipv6_addrs(rule, &ipv6);
+		memset(&pr->sip6_m, 0xff, sizeof(pr->sip6_m));
+		memset(&pr->dip6_m, 0xff, sizeof(pr->dip6_m));
+		if (memcmp(&ipv6.mask->src, &pr->sip6_m, sizeof(pr->sip6_m)) ||
+		    memcmp(&ipv6.mask->dst, &pr->dip6_m, sizeof(pr->dip6_m)) ||
+		    !otto_flow_ipv6_addresses_supported(net, &ipv6.key->src, &ipv6.key->dst))
+			return -EOPNOTSUPP;
+		pr->is_ipv6 = true;
+		pr->frame_type = 3;
+		pr->sip6 = ipv6.key->src;
+		pr->dip6 = ipv6.key->dst;
+	} else {
+		return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
+static int otto_flow_parse(struct otto_flow_block *block, struct flow_cls_offload *cls,
+			   struct otto_flow *flow, int *out_port, u16 *out_vid,
+			   u8 *eth)
+{
+	struct otto_dsa_priv *priv = block->ctrl->priv;
+	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
+	struct flow_match_control control;
+	struct flow_match_basic basic;
+	struct flow_match_ports ports;
+	struct flow_match_meta meta;
+	const struct flow_action_entry *act;
+	struct net_device *indev, *outdev = NULL;
+	u8 written[2 * ETH_ALEN] = {};
+	bool push = false, pop = false;
+	u64 required, allowed;
+	int in_port, i, err;
+
+	required = BIT_ULL(FLOW_DISSECTOR_KEY_META) |
+		   BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
+		   BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+		   BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+	if ((rule->match.dissector->used_keys & required) != required)
+		return -EOPNOTSUPP;
+	flow_rule_match_basic(rule, &basic);
+	if (basic.key->n_proto == htons(ETH_P_IP))
+		required |= BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS);
+	else if (basic.key->n_proto == htons(ETH_P_IPV6))
+		required |= BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS);
+	else
+		return -EOPNOTSUPP;
+	allowed = required | BIT_ULL(FLOW_DISSECTOR_KEY_TCP) |
+		  BIT_ULL(FLOW_DISSECTOR_KEY_VLAN);
+	if ((rule->match.dissector->used_keys & required) != required ||
+	    rule->match.dissector->used_keys & ~allowed || cls->common.chain_index)
+		return -EOPNOTSUPP;
+
+	flow_rule_match_meta(rule, &meta);
+	flow_rule_match_control(rule, &control);
+	flow_rule_match_ports(rule, &ports);
+	if (meta.mask->ingress_ifindex != U32_MAX || meta.mask->ingress_iftype ||
+	    meta.mask->l2_miss ||
+	    control.mask->addr_type != U16_MAX || control.mask->flags || control.mask->thoff ||
+	    basic.mask->ip_proto != U8_MAX ||
+	    ports.mask->src != htons(U16_MAX) || ports.mask->dst != htons(U16_MAX))
+		return -EOPNOTSUPP;
+
+	/* The nftables forwarding hook already excludes INPUT and OUTPUT.
+	 * Enforce the same boundary here before allocating any hardware state:
+	 * neither direction of a connection to this router may be offloaded.
+	 */
+	err = otto_flow_parse_addresses(block->net, rule, &flow->rule);
+	if (err)
+		return err;
+
+	indev = __dev_get_by_index(block->net, meta.key->ingress_ifindex);
+	if (!indev || !dsa_user_dev_check(indev))
+		return -EOPNOTSUPP;
+	in_port = dsa_port_from_netdev(indev)->index;
+	if (dsa_port_from_netdev(indev)->ds != priv->ds || !netif_running(indev))
+		return -EOPNOTSUPP;
+	if (!block->port_refs[in_port])
+		return -EOPNOTSUPP;
+	if (priv->lagmembers & BIT_ULL(in_port))
+		return -EOPNOTSUPP;
+
+	flow->rule.phase = PHASE_VACL;
+	flow->rule.spn = in_port;
+	flow->rule.spn_m = 0x7f;
+	flow->rule.frame_type_m = 3;
+	flow->rule.not_first_frag_m = true;
+	flow->rule.content_too_deep_m = true;
+	flow->rule.sport = ntohs(ports.key->src);
+	flow->rule.sport_m = U16_MAX;
+	flow->rule.dport = ntohs(ports.key->dst);
+	flow->rule.dport_m = U16_MAX;
+	flow->rule.tos_proto = basic.key->ip_proto;
+	flow->rule.tos_proto_m = U8_MAX;
+	flow->rule.frame_type_l4_m = 7;
+	if (basic.key->ip_proto == IPPROTO_TCP) {
+		struct flow_match_tcp tcp;
+
+		if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP))
+			return -EOPNOTSUPP;
+		flow_rule_match_tcp(rule, &tcp);
+		if (tcp.key->flags || tcp.mask->flags != htons(TCPHDR_FIN | TCPHDR_RST))
+			return -EOPNOTSUPP;
+		flow->rule.frame_type_l4 = 1;
+		/* Leave tuple reuse and TCP closing packets on the CPU path. */
+		flow->rule.tcp_info_m = TCPHDR_FIN | TCPHDR_RST | TCPHDR_SYN;
+	} else if (basic.key->ip_proto != IPPROTO_UDP ||
+		   flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP)) {
+		return -EOPNOTSUPP;
+	}
+
+	/* The VID match is the classified inner VID; tag presence keeps an
+	 * untagged flow from admitting tagged packets in a different domain.
+	 */
+	flow->rule.itag_m = VLAN_VID_MASK;
+	flow->rule.itag_exist_m = true;
+	flow->rule.otag_exist_m = true;
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
+		struct flow_match_vlan vlan;
+
+		flow_rule_match_vlan(rule, &vlan);
+		if (vlan.mask->vlan_id != VLAN_VID_MASK || vlan.mask->vlan_priority ||
+		    vlan.mask->vlan_dei || vlan.mask->vlan_eth_type ||
+		    vlan.mask->vlan_tpid != htons(U16_MAX) ||
+		    vlan.key->vlan_tpid != htons(ETH_P_8021Q) || !vlan.key->vlan_id)
+			return -EOPNOTSUPP;
+		flow->rule.itag = vlan.key->vlan_id;
+		flow->rule.itag_exist = true;
+	} else {
+		flow->rule.itag = priv->ports[in_port].pvid;
+	}
+
+	*out_vid = 0;
+	flow_action_for_each(i, act, &rule->action) {
+		switch (act->id) {
+		case FLOW_ACTION_MANGLE:
+			err = otto_flow_eth_mangle(act, eth, written);
+			if (err)
+				return err;
+			break;
+		case FLOW_ACTION_VLAN_POP:
+			if (pop || !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN))
+				return -EOPNOTSUPP;
+			pop = true;
+			break;
+		case FLOW_ACTION_VLAN_PUSH:
+			if (push || act->vlan.proto != htons(ETH_P_8021Q) ||
+			    act->vlan.prio || !act->vlan.vid || act->vlan.vid >= VLAN_VID_MASK)
+				return -EOPNOTSUPP;
+			push = true;
+			*out_vid = act->vlan.vid;
+			break;
+		case FLOW_ACTION_REDIRECT:
+			if (outdev)
+				return -EOPNOTSUPP;
+			outdev = act->dev;
+			break;
+		default:
+			/* Includes every NAT, checksum, tunnel and PPPoE action. */
+			return -EOPNOTSUPP;
+		}
+	}
+	if (!outdev || !dsa_user_dev_check(outdev) ||
+	    dsa_port_from_netdev(outdev)->ds != priv->ds ||
+	    !net_eq(dev_net(outdev), block->net) || !netif_running(outdev) ||
+	    !is_valid_ether_addr(eth) || !is_valid_ether_addr(eth + ETH_ALEN))
+		return -EOPNOTSUPP;
+	if (pop != flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN))
+		return -EOPNOTSUPP;
+	for (i = 0; i < sizeof(written); i++)
+		if (written[i] != U8_MAX)
+			return -EOPNOTSUPP;
+
+	*out_port = dsa_port_from_netdev(outdev)->index;
+	if (!push)
+		*out_vid = priv->ports[*out_port].pvid;
+	if (!otto_flow_path_supported(indev) || !otto_flow_path_supported(outdev))
+		return -EOPNOTSUPP;
+	return 0;
+}
+
+static int otto_flow_replace(struct otto_flow_block *block, struct flow_cls_offload *cls)
+{
+	struct otto_flow_ctrl *ctrl = block->ctrl;
+	struct otto_dsa_priv *priv = ctrl->priv;
+	struct otto_flow *flow;
+	u8 eth[2 * ETH_ALEN] = {};
+	int err, out_port;
+	u16 out_vid;
+
+	flow = otto_flow_find(block, cls->cookie);
+	if (flow) {
+		/* Software flowtable hits can refresh the same cookie repeatedly.
+		 * Keep a still-current classifier, next hop, and counter intact.
+		 */
+		if (otto_flow_neigh_valid(&flow->neighbours, flow->nh.mac) &&
+		    otto_fdb_nexthop_current(priv, &flow->nh)) {
+			ctrl->refreshes++;
+			return 0;
+		}
+		otto_flow_remove(ctrl, flow, OTTO_FLOW_REPLACE);
+	}
+
+	/* Never wait for RTNL: device-down holds it while flushing this very
+	 * callback's netfilter workqueue. Contention leaves the flow in software.
+	 */
+	if (!rtnl_trylock())
+		return -EAGAIN;
+	flow = kzalloc(sizeof(*flow), GFP_KERNEL);
+	if (!flow) {
+		err = -ENOMEM;
+		goto unlock;
+	}
+	INIT_LIST_HEAD(&flow->neighbours);
+	err = otto_flow_parse(block, cls, flow, &out_port, &out_vid, eth);
+	if (err)
+		goto free;
+	err = otto_flow_neigh_get(&flow->neighbours, block->net, eth + ETH_ALEN,
+				  eth, out_vid, flow->rule.is_ipv6 ? AF_INET6 : AF_INET);
+	if (err)
+		goto free;
+	err = otto_l3_flow_nexthop_get(priv, &flow->nh,
+				       ether_addr_to_u64(eth + ETH_ALEN),
+				       ether_addr_to_u64(eth), out_vid, out_port);
+	if (err)
+		goto free;
+	flow->rule.fwd_sel = true;
+	flow->rule.fwd_act = PIE_ACT_ROUTE_UC;
+	flow->rule.fwd_data = flow->nh.id;
+	flow->rule.log_sel = true;
+	flow->rule.packet_cntr = -1;
+	err = otto_pie_930x_flow_rule_add(priv, &flow->rule);
+	if (err)
+		goto put;
+	flow->cookie = cls->cookie;
+	flow->block = block;
+	flow->lastused = jiffies;
+	list_add_tail(&flow->list, &ctrl->flows);
+	ctrl->installs++;
+	rtnl_unlock();
+	return 0;
+put:
+	otto_l3_flow_nexthop_put(priv, &flow->nh);
+free:
+	otto_flow_neigh_put(&flow->neighbours);
+	kfree(flow);
+unlock:
+	rtnl_unlock();
+	return err;
+}
+
 static int otto_flow_cb(enum tc_setup_type type, void *type_data, void *cb_priv)
 {
 	struct otto_flow_block *block = cb_priv;
 	struct otto_flow_ctrl *ctrl = block->ctrl;
+	struct flow_cls_offload *cls = type_data;
+	struct otto_flow *flow;
+	u32 packets, delta;
 
 	if (type != TC_SETUP_CLSFLOWER)
 		return -EOPNOTSUPP;
@@ -55,16 +483,54 @@ static int otto_flow_cb(enum tc_setup_type type, void *type_data, void *cb_priv)
 		return -ENODEV;
 	if (!ctrl->enabled)
 		return -EOPNOTSUPP;
-	if (READ_ONCE(ctrl->priv->flow_pie_failed))
+	if (READ_ONCE(ctrl->priv->flow_pie_failed)) {
+		otto_flow_flush(ctrl, OTTO_FLOW_HW_ERROR);
 		return -EIO;
-	return -EOPNOTSUPP;
+	}
+	if (cls->command == FLOW_CLS_REPLACE)
+		return otto_flow_replace(block, cls);
+	flow = otto_flow_find(block, cls->cookie);
+	if (!flow)
+		return -ENOENT;
+	switch (cls->command) {
+	case FLOW_CLS_DESTROY:
+		otto_flow_remove(ctrl, flow, OTTO_FLOW_CONNTRACK);
+		return 0;
+	case FLOW_CLS_STATS:
+		if (!otto_flow_neigh_valid(&flow->neighbours, flow->nh.mac)) {
+			otto_flow_remove(ctrl, flow, OTTO_FLOW_NEIGHBOUR);
+			return -ENOENT;
+		}
+		if (!otto_fdb_nexthop_current(ctrl->priv, &flow->nh)) {
+			otto_flow_remove(ctrl, flow, OTTO_FLOW_FDB);
+			return -ENOENT;
+		}
+		mutex_lock(&ctrl->priv->reg_mutex);
+		packets = ctrl->priv->stats->packet_cntr_read(ctrl->priv, flow->rule.packet_cntr);
+		mutex_unlock(&ctrl->priv->reg_mutex);
+		delta = packets - flow->rule.last_packet_cnt;
+		flow->rule.last_packet_cnt = packets;
+		if (delta)
+			flow->lastused = jiffies;
+		flow_stats_update(&cls->stats, 0, delta, 0, flow->lastused,
+				  FLOW_ACTION_HW_STATS_DELAYED);
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static void otto_flow_block_release(void *cb_priv)
 {
 	struct otto_flow_block *block = cb_priv;
 	struct otto_flow_ctrl *ctrl = block->ctrl;
+	struct otto_flow *flow, *tmp;
 
+	mutex_lock(&ctrl->lock);
+	list_for_each_entry_safe(flow, tmp, &ctrl->flows, list)
+		if (flow->block == block)
+			otto_flow_remove(ctrl, flow, OTTO_FLOW_UNBIND);
+	mutex_unlock(&ctrl->lock);
 	put_net(block->net);
 	kref_put(&ctrl->refs, otto_flow_ctrl_free);
 	kfree(block);
@@ -164,6 +630,7 @@ int otto_flow_init(struct otto_dsa_priv *priv)
 		return -ENOMEM;
 	kref_init(&ctrl->refs);
 	mutex_init(&ctrl->lock);
+	INIT_LIST_HEAD(&ctrl->flows);
 	ctrl->priv = priv;
 	mutex_lock(&priv->reg_mutex);
 	priv->flow_ctrl = ctrl;
@@ -211,6 +678,7 @@ int otto_flow_set_enabled(struct otto_dsa_priv *priv, bool enabled)
 			ctrl->enabled = true;
 	} else {
 		ctrl->enabled = false;
+		otto_flow_flush(ctrl, OTTO_FLOW_DISABLED);
 		/* Also undo a prepare that never opened the admission gate. */
 		err = otto_pie_930x_flow_cleanup(priv);
 	}
@@ -232,6 +700,7 @@ void otto_flow_cleanup(struct otto_dsa_priv *priv)
 		return;
 	mutex_lock(&ctrl->lock);
 	ctrl->enabled = false;
+	otto_flow_flush(ctrl, OTTO_FLOW_SHUTDOWN);
 	otto_pie_930x_flow_cleanup(priv);
 	ctrl->priv = NULL;
 	mutex_unlock(&ctrl->lock);
