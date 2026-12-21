@@ -40,6 +40,7 @@
 /* User templates 5-7: 12 fields of 6 bits, five to a register */
 #define RTL838X_ACL_TMPLTE_CTRL(t)		(0x6138 + ((t) - 5) * 12)
 #define RTL839X_ACL_TMPLTE_CTRL(t)		(0x4200 + ((t) - 5) * 12)
+#define RTL930X_PIE_TMPLTE_CTRL(t)		(0xa5a8 + ((t) - 5) * 12)
 #define PIE_USER_TEMPLATE			5
 
 #define RTL838X_ACL_BLK_GROUP_CTRL		(0x615C)
@@ -57,6 +58,9 @@
 
 #define RTL930X_PIE_BLK_PHASE_CTRL		(0xA5A4)
 #define RTL931X_PIE_BLK_PHASE_CTRL		(0x4184)
+
+#define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
+#define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
 
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
@@ -79,19 +83,55 @@ static int otto_pie_find_free_slot(struct otto_dsa_priv *priv, int block)
 	return idx;
 }
 
-/* Set up a user template on RTL838x or RTL839x from the IDs of its 12 fields */
-static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
-{
-	u32 w[3] = {};
-	int err = 0;
+/* The registers of a user template hold the IDs of its 12 fields */
+#define PIE_USER_TEMPLATE_WORDS		DIV_ROUND_UP(N_FIXED_FIELDS, 5)
 
+static void otto_pie_user_template_pack(const u8 *fields, u32 *w)
+{
+	memset(w, 0, PIE_USER_TEMPLATE_WORDS * sizeof(*w));
 	for (int i = 0; i < N_FIXED_FIELDS; i++)
 		w[i / 5] |= (u32)(fields[i] & 0x3f) << (i % 5 * 6);
+}
+
+/* Set up a user template on RTL838x, RTL839x or RTL930x from the IDs of its fields */
+static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+{
+	u32 w[PIE_USER_TEMPLATE_WORDS];
+	int err = 0;
+
+	otto_pie_user_template_pack(fields, w);
 
 	for (int i = 0; i < ARRAY_SIZE(w) && !err; i++)
 		err = regmap_write(priv->map, reg + i * 4, w[i]);
 
 	return err;
+}
+
+/* The bits a register of a user template uses */
+static u32 otto_pie_user_template_mask(int word)
+{
+	return GENMASK(min(N_FIXED_FIELDS - word * 5, 5) * 6 - 1, 0);
+}
+
+/* Verify that a user template holds these fields */
+static int otto_pie_user_template_check(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+{
+	u32 w[PIE_USER_TEMPLATE_WORDS];
+	int err;
+
+	otto_pie_user_template_pack(fields, w);
+
+	for (int i = 0; i < ARRAY_SIZE(w); i++) {
+		u32 v;
+
+		err = regmap_read(priv->map, reg + i * 4, &v);
+		if (err)
+			return err;
+		if ((v & otto_pie_user_template_mask(i)) != w[i])
+			return -EIO;
+	}
+
+	return 0;
 }
 
 int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
@@ -2303,10 +2343,9 @@ enum rtl930x_template_field_id {
  */
 #define RTL930X_TEMPLATE_FIELD_VLAN RTL930X_TEMPLATE_FIELD_ITAG
 
-/* Number of fixed templates predefined in the RTL9300 SoC */
-#define RTL930X_N_FIXED_TEMPLATES 5
-/* RTL9300 specific predefined templates */
-static enum rtl930x_template_field_id rtl930x_fixed_templates[RTL930X_N_FIXED_TEMPLATES][N_FIXED_FIELDS] = {
+/* Templates 0-4 are predefined in the SoC; otto_pie_930x_init() sets up user template 5 */
+#define RTL930X_N_TEMPLATES 6
+static enum rtl930x_template_field_id rtl930x_templates[RTL930X_N_TEMPLATES][N_FIXED_FIELDS] = {
 	{
 	  RTL930X_TEMPLATE_FIELD_DMAC0, RTL930X_TEMPLATE_FIELD_DMAC1, RTL930X_TEMPLATE_FIELD_DMAC2,
 	  RTL930X_TEMPLATE_FIELD_SMAC0, RTL930X_TEMPLATE_FIELD_SMAC1, RTL930X_TEMPLATE_FIELD_SMAC2,
@@ -2333,7 +2372,42 @@ static enum rtl930x_template_field_id rtl930x_fixed_templates[RTL930X_N_FIXED_TE
 	  RTL930X_TEMPLATE_FIELD_SIP6, RTL930X_TEMPLATE_FIELD_SIP7, RTL930X_TEMPLATE_FIELD_VLAN,
 	  RTL930X_TEMPLATE_FIELD_RANGE_CHK, RTL930X_TEMPLATE_FIELD_SPM0, RTL930X_TEMPLATE_FIELD_SPM1
 	},
+	{
+	  /* User template 5: an IPv6 source, the protocol and the ports */
+	  RTL930X_TEMPLATE_FIELD_SIP0, RTL930X_TEMPLATE_FIELD_SIP1, RTL930X_TEMPLATE_FIELD_SIP2,
+	  RTL930X_TEMPLATE_FIELD_SIP3, RTL930X_TEMPLATE_FIELD_SIP4, RTL930X_TEMPLATE_FIELD_SIP5,
+	  RTL930X_TEMPLATE_FIELD_SIP6, RTL930X_TEMPLATE_FIELD_SIP7,
+	  RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO, RTL930X_TEMPLATE_FIELD_TCP_INFO,
+	  RTL930X_TEMPLATE_FIELD_L4_SPORT, RTL930X_TEMPLATE_FIELD_L4_DPORT
+	},
 };
+
+/* Template fields SIP2 to SIP7 share their IDs with the parser's field selectors
+ * 6 to 11, so these have to extract the words of the IPv6 source address.
+ */
+static int otto_pie_930x_sip_selectors(struct otto_dsa_priv *priv, bool program)
+{
+	for (int i = 6; i < 12; i++) {
+		u32 reg = RTL930X_PARSER_FIELD_SELECTOR(i);
+		u32 value = 4 | ((15 - i) << 3);
+		u32 v;
+		int err;
+
+		if (program) {
+			err = regmap_write_bits(priv->map, reg,
+						RTL930X_PARSER_FIELD_SELECTOR_MASK, value);
+			if (err)
+				return err;
+		}
+		err = regmap_read(priv->map, reg, &v);
+		if (err)
+			return err;
+		if ((v & RTL930X_PARSER_FIELD_SELECTOR_MASK) != value)
+			return -EIO;
+	}
+
+	return 0;
+}
 
 static int otto_pie_930x_lookup_enable(struct otto_dsa_priv *priv, int index)
 {
@@ -2629,12 +2703,12 @@ static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 		if (err)
 			return err;
 		template = (t_select >> (pr->tid * 4)) & 0xf;
-		if (template >= ARRAY_SIZE(rtl930x_fixed_templates))
+		if (template >= ARRAY_SIZE(rtl930x_templates))
 			return -EOPNOTSUPP;
 
 		pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 		otto_pie_930x_write_fixed_fields(r, pr);
-		otto_pie_930x_write_templated(r, pr, rtl930x_fixed_templates[template]);
+		otto_pie_930x_write_templated(r, pr, rtl930x_templates[template]);
 		otto_pie_930x_write_action(r, pr);
 	}
 
@@ -2682,11 +2756,11 @@ static void otto_pie_930x_rule_rollback(struct otto_dsa_priv *priv, struct pie_r
 
 static bool otto_pie_930x_templ_has(int t, enum rtl930x_template_field_id field_type)
 {
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_fixed_templates))
+	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
 		return false;
 
 	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		enum rtl930x_template_field_id ft = rtl930x_fixed_templates[t][i];
+		enum rtl930x_template_field_id ft = rtl930x_templates[t][i];
 
 		if (field_type == ft)
 			return true;
@@ -2701,7 +2775,7 @@ static bool otto_pie_930x_templ_has(int t, enum rtl930x_template_field_id field_
  */
 static bool otto_pie_930x_verify_template(const struct pie_rule *pr, int t)
 {
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_fixed_templates))
+	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
 		return false;
 
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SIP0))
@@ -2903,6 +2977,7 @@ static void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *p
 
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
+	u8 fields[N_FIXED_FIELDS];
 	u32 template_selectors;
 	int err;
 
@@ -2945,6 +3020,34 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	template_selectors = 2 | (3 << 4);
 	for (int i = priv->pie->n_blocks * 3 / 4; i < priv->pie->n_blocks; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	for (int i = 0; i < N_FIXED_FIELDS; i++)
+		fields[i] = rtl930x_templates[PIE_USER_TEMPLATE][i];
+	err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+					   fields);
+	if (!err)
+		err = otto_pie_user_template_check(priv,
+						   RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+						   fields);
+	if (!err)
+		err = otto_pie_930x_sip_selectors(priv, true);
+	if (err) {
+		/* Blocks 1 and 2 keep the predefined templates chosen above */
+		dev_err(priv->dev, "PIE user template %d not set up (%d)\n",
+			PIE_USER_TEMPLATE, err);
+		return 0;
+	}
+
+	/* TC keeps blocks 0 to 2 when flow offload reserves the others: they
+	 * hold templates 0/1, 2/4 and 3/5. Templates 3 and 5 share a block, so
+	 * that rows for an IPv6 destination and an IPv6 source can be joined.
+	 */
+	err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(1), 2 | (4 << 4));
+	if (!err)
+		err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(2),
+				   3 | (PIE_USER_TEMPLATE << 4));
+	if (err)
+		dev_err(priv->dev, "PIE templates for blocks 1 and 2 not selected (%d)\n", err);
 
 	return 0;
 }
