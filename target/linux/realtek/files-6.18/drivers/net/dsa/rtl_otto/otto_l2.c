@@ -1545,6 +1545,7 @@ static void otto_l2_931x_fill_row(u32 r[], struct otto_l2_entry *e)
 			r[3] |= (e->l2_tunnel_id & 0xf) << 28;
 		}
 	} else { /* L2_MULTICAST */
+		r[2] |= e->is_local_forward ? BIT(31) : 0;
 		r[2] |= (e->mc_portmask_index & 0xfff) << 18;
 	}
 }

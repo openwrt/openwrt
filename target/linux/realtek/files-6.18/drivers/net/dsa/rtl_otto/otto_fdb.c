@@ -965,6 +965,7 @@ static void otto_fdb_mc_entry_setup(struct otto_l2_entry *e, int vid, u64 mac, i
 
 	e->type = L2_MULTICAST;
 	e->valid = true;
+	e->is_local_forward = true;
 
 	e->mc_portmask_index = mc_group;
 
