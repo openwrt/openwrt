@@ -205,6 +205,14 @@ define Package/rtl8851be-firmware/install
 endef
 $(eval $(call BuildPackage,rtl8851be-firmware))
 
+Package/rtl8851bubt-firmware = $(call Package/firmware-default,RealTek RTL8851BU Bluetooth firmware)
+define Package/rtl8851bubt-firmware/install
+	$(INSTALL_DIR) $(1)/lib/firmware/rtl_bt
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/rtl_bt/rtl8761bu_config.bin $(1)/lib/firmware/rtl_bt/rtl8851bu_config.bin
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/rtl_bt/rtl8851bu_fw.bin $(1)/lib/firmware/rtl_bt
+endef
+$(eval $(call BuildPackage,rtl8851bubt-firmware))
+
 Package/rtl8852ae-firmware = $(call Package/firmware-default,RealTek RTL8852AE firmware)
 define Package/rtl8852ae-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/rtw89
