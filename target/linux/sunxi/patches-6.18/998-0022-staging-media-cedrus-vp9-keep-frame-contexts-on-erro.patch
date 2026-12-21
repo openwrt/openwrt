@@ -1,0 +1,56 @@
+From 86b15f657b6d116981473975fcab008f6949de34 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 10:02:18 +0000
+Subject: [PATCH] staging: media: cedrus: vp9: keep frame contexts on errors
+
+A VP9 frame that sets refresh_frame_context saves its probabilities
+into frame context frame_context_idx at the end of the frame (VP9
+bitstream specification v0.7, section 6.1.2, refresh_probs()). With
+frame_parallel_decoding_mode set, the probabilities are not adapted to
+the decoded symbols, so the saved context follows from the frame
+headers alone, and the next frame can start as soon as the headers are
+parsed (section 7.2). FFmpeg's VP9 decoder saves it in that case before
+it decodes the tile data (vp9_decode_frame() in libavcodec/vp9.c).
+
+cedrus_vp9_adapt_probs() returns before the save when the decoder
+reports an error, so the next frames load a context that misses the
+probability updates of the failed frame. A stream that refreshes the
+context of every frame in parallel mode then fails to decode every
+frame after a single error, until a key frame. On the H616, such a run
+of errors in a 4K stream ends in a decoder that never completes a job.
+
+Save the header-derived context of a failed frame when
+refresh_frame_context and parallel decoding mode are set.
+
+This is a fix-up for "staging: media: cedrus: add VP9 decoding support"
+(<20261127065523.3685726-4-jernej.skrabec@gmail.com>), which is not
+merged yet, to be folded into it.
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_vp9.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -1109,14 +1109,20 @@ static void cedrus_vp9_adapt_probs(struc
+ 	if (!dec)
+ 		return;
+ 
++	refresh = dec->flags & V4L2_VP9_FRAME_FLAG_REFRESH_FRAME_CTX;
++	parallel = cedrus_vp9_parallel(dec);
++
+ 	/* The counts, MVs and segment map of a failed frame are garbage. */
+ 	if (!vp9->decode_ok) {
+ 		vp9->last_valid = false;
++
++		/* Without adaptation, the context depends on the headers only. */
++		if (refresh && parallel)
++			vp9->frame_ctx[vp9->frame_ctx_idx] = vp9->cur_probs;
++
+ 		return;
+ 	}
+ 
+-	refresh = dec->flags & V4L2_VP9_FRAME_FLAG_REFRESH_FRAME_CTX;
+-	parallel = cedrus_vp9_parallel(dec);
+ 	intra_only = !!(dec->flags & (V4L2_VP9_FRAME_FLAG_KEY_FRAME |
+ 				      V4L2_VP9_FRAME_FLAG_INTRA_ONLY));
+ 

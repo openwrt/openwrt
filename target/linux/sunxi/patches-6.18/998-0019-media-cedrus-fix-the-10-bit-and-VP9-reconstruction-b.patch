@@ -1,0 +1,174 @@
+From b1cff5825e27645fd09b9b7d74f77a29e0d97a83 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 31 Oct 2026 10:37:40 +0100
+Subject: [PATCH] media: cedrus: fix the 10-bit and VP9 reconstruction buffer
+ layout
+
+Several layout details didn't match what the hardware does:
+ - The 2-bit plane stride was computed from the truncated width / 4 for
+   the allocation, but from the line stride for the hardware, so widths
+   like 1281 overran the buffer.
+ - The hidden P010 reconstruction surface must start 1 KiB aligned.
+ - The hardware derives the line stride of the VP9 references from
+   their width aligned to 64 bytes, so use that alignment for the
+   reconstruction stride and program it in LAST_SCALE1, instead of
+   padding the height until the chroma plane is 1 KiB aligned.
+ - The primary output line stride and chroma size were derived from the
+   width instead of the line stride of the format.
+
+This makes the 10-bit VP9 streams with widths of 352 and 1281 bit-exact.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.h   | 43 +++++++++++++++----
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  |  2 +-
+ .../staging/media/sunxi/cedrus/cedrus_vp9.c   | 10 ++---
+ 3 files changed, 39 insertions(+), 16 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -37,6 +37,14 @@
+ #define CEDRUS_CAPABILITY_VP9_DEC	BIT(6)
+ 
+ /*
++ * The VP9 decoder takes its reconstruction addresses in 1 KiB units, so
++ * the chroma plane, at bytesperline * height, must be 1 KiB aligned. A
++ * 64 byte aligned line stride guarantees it for any 16 line aligned
++ * height.
++ */
++#define CEDRUS_RECON_STRIDE_ALIGN 64
++
++/*
+  * VP9 needs 1 KiB aligned chroma planes and derives the reference stride
+  * from the width aligned to a power of two.
+  */
+@@ -53,7 +61,7 @@ static inline unsigned int cedrus_vp9_st
+ 	if (pixelformat == V4L2_PIX_FMT_NV12_32L32)
+ 		return 32;
+ 
+-	return 64;
++	return CEDRUS_RECON_STRIDE_ALIGN;
+ }
+ 
+ enum cedrus_irq_status {
+@@ -298,12 +306,22 @@ static inline dma_addr_t cedrus_dst_buf_
+ }
+ 
+ /*
++ * Line stride of the low-2-bit plane the hardware appends after the 8-bit
++ * NV12 planes for 10-bit reconstruction. The same value must be used for
++ * the allocation and programmed into the hardware.
++ */
++static inline u32 cedrus_dst_2bit_stride(unsigned int width)
++{
++	return ALIGN(DIV_ROUND_UP(width, 4), 32);
++}
++
++/*
+  * Size of the low-2-bit plane the hardware appends after the 8-bit NV12
+  * planes for 10-bit reconstruction.  Shared by all codecs.
+  */
+ static inline u32 cedrus_dst_2bit_size(unsigned int width, unsigned int height)
+ {
+-	return ALIGN(width / 4, 32) * height * 3 / 2;
++	return cedrus_dst_2bit_stride(width) * height * 3 / 2;
+ }
+ 
+ static inline bool cedrus_dst_is_p010(struct cedrus_ctx *ctx)
+@@ -311,10 +329,14 @@ static inline bool cedrus_dst_is_p010(st
+ 	return ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_P010;
+ }
+ 
+-/* Size of the userspace-visible P010 surface at the buffer start. */
+-static inline u32 cedrus_dst_p010_size(struct cedrus_ctx *ctx)
++/*
++ * Offset of the hidden reconstruction surface, which follows the
++ * userspace-visible P010 surface at the start of the buffer. The
++ * hardware needs it 1 KiB aligned.
++ */
++static inline u32 cedrus_p010_recon_offset(const struct v4l2_pix_format *fmt)
+ {
+-	return ctx->dst_fmt.bytesperline * ctx->dst_fmt.height * 3 / 2;
++	return ALIGN(fmt->bytesperline * fmt->height * 3 / 2, SZ_1K);
+ }
+ 
+ /*
+@@ -330,7 +352,7 @@ cedrus_dst_frame_fmt(struct cedrus_ctx *
+ 
+ 	if (cedrus_dst_is_p010(ctx)) {
+ 		fmt.pixelformat = V4L2_PIX_FMT_NV12;
+-		fmt.bytesperline = ALIGN(fmt.width, 16);
++		fmt.bytesperline = ALIGN(fmt.width, CEDRUS_RECON_STRIDE_ALIGN);
+ 	}
+ 
+ 	return fmt;
+@@ -353,7 +375,7 @@ static inline dma_addr_t cedrus_dst_fram
+ 
+ 	addr = vb2_dma_contig_plane_dma_addr(buf, 0);
+ 	if (cedrus_dst_is_p010(ctx))
+-		addr += cedrus_dst_p010_size(ctx);
++		addr += cedrus_p010_recon_offset(&ctx->dst_fmt);
+ 
+ 	return addr + (dma_addr_t)fmt.bytesperline * fmt.height * plane;
+ }
+@@ -366,10 +388,15 @@ static inline dma_addr_t cedrus_dst_fram
+ static inline unsigned int
+ cedrus_dst_p010_extra_size(struct v4l2_pix_format *pix_fmt)
+ {
++	u32 visible = pix_fmt->bytesperline * pix_fmt->height * 3 / 2;
++
+ 	if (pix_fmt->pixelformat != V4L2_PIX_FMT_P010)
+ 		return 0;
+ 
+-	return ALIGN(pix_fmt->width, 16) * pix_fmt->height * 3 / 2;
++	/* Hidden NV12 reconstruction surface, 1 KiB aligned. */
++	return cedrus_p010_recon_offset(pix_fmt) - visible +
++	       ALIGN(pix_fmt->width, CEDRUS_RECON_STRIDE_ALIGN) *
++		       pix_fmt->height * 3 / 2;
+ }
+ 
+ static inline void cedrus_write_ref_buf_addr(struct cedrus_ctx *ctx,
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -806,7 +806,7 @@ static int cedrus_h265_setup(struct cedr
+ 
+ 	if (ctx->bit_depth > 8) {
+ 		struct v4l2_pix_format recon = cedrus_dst_frame_fmt(ctx);
+-		unsigned int stride = ALIGN(recon.width / 4, 32);
++		unsigned int stride = cedrus_dst_2bit_stride(recon.width);
+ 
+ 		/*
+ 		 * Offset of the appended low-2-bit reconstruction plane from
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -269,11 +269,6 @@ static bool cedrus_vp9_parallel(const st
+ 			     V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT);
+ }
+ 
+-static u32 cedrus_vp9_2bit_stride(unsigned int width)
+-{
+-	return ALIGN(DIV_ROUND_UP(width, 4), 32);
+-}
+-
+ static int cedrus_vp9_seg_qindex(const struct v4l2_ctrl_vp9_frame *dec,
+ 				 unsigned int seg_id)
+ {
+@@ -1021,7 +1016,8 @@ static int cedrus_vp9_setup(struct cedru
+ 		cedrus_write(dev, VE_DEC_VP9_FIRST_OUT_OFFSET,
+ 			     reg & GENMASK(27, 0));
+ 
+-		reg = VE_DEC_VP9_10BIT_CFG_STRIDE(cedrus_vp9_2bit_stride(recon.width));
++		reg = cedrus_dst_2bit_stride(recon.width);
++		reg = VE_DEC_VP9_10BIT_CFG_STRIDE(reg);
+ 		if (p010)
+ 			reg |= VE_DEC_10BIT_CFG_P010;
+ 		cedrus_write(dev, VE_DEC_VP9_10BIT_CFG, reg);
+@@ -1248,7 +1244,7 @@ static void cedrus_vp9_irq_clear_and_ada
+ static unsigned int cedrus_vp9_extra_cap_size(struct cedrus_ctx *ctx,
+ 					      struct v4l2_pix_format *pix_fmt)
+ {
+-	u32 stride = cedrus_vp9_2bit_stride(pix_fmt->width);
++	u32 stride = cedrus_dst_2bit_stride(pix_fmt->width);
+ 
+ 	if (ctx->bit_depth <= 8)
+ 		return 0;

@@ -384,7 +384,8 @@ $(eval $(call KernelPackage,drm-sun8i-dw-hdmi))
 
 define KernelPackage/video-sunxi-cedrus
   TITLE:=Allwinner Cedrus video decoder support
-  DEPENDS:=@TARGET_sunxi +kmod-video-mem2mem +kmod-video-dma-contig
+  DEPENDS:=@TARGET_sunxi +kmod-video-mem2mem +kmod-video-dma-contig \
+	+kmod-video-v4l2-vp9
   KCONFIG:= \
 	CONFIG_STAGING_MEDIA=y \
 	CONFIG_MEDIA_CONTROLLER_REQUEST_API=y \
@@ -397,7 +398,7 @@ endef
 
 define KernelPackage/video-sunxi-cedrus/description
   Stateless V4L2 decoder driver for the Allwinner video engine, which
-  decodes MPEG-2, H.264, HEVC and VP8 depending on the SoC.
+  decodes MPEG-2, H.264, HEVC, VP8 and VP9 depending on the SoC.
 endef
 
 $(eval $(call KernelPackage,video-sunxi-cedrus))

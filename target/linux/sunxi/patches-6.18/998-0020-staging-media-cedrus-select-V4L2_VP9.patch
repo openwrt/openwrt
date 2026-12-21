@@ -1,0 +1,29 @@
+From 856d2ad6655d2df95e0ad7dcd4c1a5b57b0d578d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 03:27:07 +0000
+Subject: [PATCH] staging: media: cedrus: select V4L2_VP9
+
+The VP9 decoder calls the V4L2 VP9 helpers, such as
+v4l2_vp9_fw_update_probs() and v4l2_vp9_adapt_coef_probs(), which are
+built only when V4L2_VP9 is set. VIDEO_SUNXI_CEDRUS does not select
+it, so a configuration without another VP9 decoder driver, such as
+hantro or rkvdec, fails at modpost on the undefined v4l2_vp9_*
+symbols. Select V4L2_VP9 like those drivers do.
+
+Fix-up for "staging: media: cedrus: add VP9 decoding support"
+(<20261127065523.3685726-4-jernej.skrabec@gmail.com>), which is not
+merged yet; to be folded into it.
+---
+ drivers/staging/media/sunxi/cedrus/Kconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/staging/media/sunxi/cedrus/Kconfig
++++ b/drivers/staging/media/sunxi/cedrus/Kconfig
+@@ -9,6 +9,7 @@ config VIDEO_SUNXI_CEDRUS
+ 	select SUNXI_SRAM
+ 	select VIDEOBUF2_DMA_CONTIG
+ 	select V4L2_MEM2MEM_DEV
++	select V4L2_VP9
+ 	help
+ 	  Support for the VPU found in Allwinner SoCs, also known as the Cedar
+ 	  video engine.

@@ -1,0 +1,286 @@
+From 75c7fb9ce06e6dfc4dc64195ff8f4c00c5415067 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 10:04:31 +0000
+Subject: [PATCH] staging: media: cedrus: add AFBC capture for H.265 and VP9
+
+The video engine of the H6 and H616 can write its reconstruction as an
+ARM frame buffer compressed (AFBC) 16x16 block surface, which also
+serves as the compressed reference. This takes less memory bandwidth
+than the linear formats, and the display engine can scan it out.
+
+Offer the YUV420_8_AFBC_16X16_SPLIT and YUV420_10_AFBC_16X16_SPLIT
+capture formats for H.265 and VP9 streams of the matching bit depth on
+variants that decode 10-bit H.265. They are listed after the existing
+formats, so the default capture format stays NV12 or P010. The VE_MODE
+compression bits and the buffer size follow the vendor library
+(enableDecoder() in ve/veAw/veAw.c and the AFBC size in
+vdecoder/fbm.c of the H6 CedarC library). References are addressed by
+the AFBC base address. H.265 still writes the 2-bit plane of 10-bit
+pictures, which follows the compressed body, while VP9 writes none.
+
+The register and buffer handling is taken from Jernej Skrabec's
+LibreELEC patches for the H616.
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.h   | 11 ++++
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  | 19 +++++--
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    |  9 ++++
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  5 ++
+ .../staging/media/sunxi/cedrus/cedrus_video.c | 54 +++++++++++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_vp9.c   | 19 ++++---
+ 6 files changed, 108 insertions(+), 9 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -330,6 +330,17 @@ static inline bool cedrus_dst_is_p010(st
+ 	return ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_P010;
+ }
+ 
++static inline bool cedrus_is_afbc_format(u32 format)
++{
++	return format == V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT ||
++	       format == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT;
++}
++
++static inline bool cedrus_dst_is_afbc(struct cedrus_ctx *ctx)
++{
++	return cedrus_is_afbc_format(ctx->dst_fmt.pixelformat);
++}
++
+ /*
+  * The motion compensation reads 32x32 tiled references much faster than
+  * linear ones. With a secondary output, H.265 reconstructs into a hidden
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -99,6 +99,16 @@ cedrus_h265_frame_info_mv_col_buf_addr(s
+ 	       field * cedrus_buf->codec.h265.mv_col_buf_size / 2;
+ }
+ 
++/* AFBC frames are addressed through their base address only. */
++static dma_addr_t cedrus_h265_chroma_addr(struct cedrus_ctx *ctx,
++					  struct vb2_buffer *buf)
++{
++	if (cedrus_dst_is_afbc(ctx))
++		return 0;
++
++	return cedrus_dst_frame_addr(ctx, buf, 1);
++}
++
+ static void cedrus_h265_frame_info_write_single(struct cedrus_ctx *ctx,
+ 						unsigned int index,
+ 						bool field_pic,
+@@ -107,7 +117,7 @@ static void cedrus_h265_frame_info_write
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
+ 	dma_addr_t dst_luma_addr = cedrus_dst_frame_addr(ctx, buf, 0);
+-	dma_addr_t dst_chroma_addr = cedrus_dst_frame_addr(ctx, buf, 1);
++	dma_addr_t dst_chroma_addr = cedrus_h265_chroma_addr(ctx, buf);
+ 	dma_addr_t mv_col_buf_addr[2] = {
+ 		cedrus_h265_frame_info_mv_col_buf_addr(buf, 0),
+ 		cedrus_h265_frame_info_mv_col_buf_addr(buf, field_pic ? 1 : 0)
+@@ -816,7 +826,8 @@ static int cedrus_h265_setup(struct cedr
+ 			reg = cedrus_recon_size(&recon);
+ 		else
+ 			reg = recon.sizeimage -
+-			      cedrus_dst_2bit_size(recon.width, recon.height);
++			      cedrus_dst_2bit_size(recon.width,
++						   ALIGN(recon.height, 16));
+ 		cedrus_write(dev, VE_DEC_H265_OFFSET_ADDR_FIRST_OUT, reg);
+ 
+ 		reg = VE_DEC_H265_10BIT_CONFIGURE_FIRST_2BIT_STRIDE(stride);
+@@ -928,8 +939,10 @@ static unsigned int cedrus_h265_extra_ca
+ 	struct v4l2_pix_format recon = cedrus_recon_fmt(ctx, pix_fmt);
+ 	unsigned int extra = cedrus_dst_hidden_extra_size(ctx, pix_fmt);
+ 
++	/* Also for AFBC, which the 2-bit plane follows. */
+ 	if (ctx->bit_depth > 8)
+-		extra += cedrus_dst_2bit_size(recon.width, recon.height);
++		extra += cedrus_dst_2bit_size(recon.width,
++					      ALIGN(recon.height, 16));
+ 
+ 	return extra;
+ }
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -76,6 +76,11 @@ int cedrus_engine_enable(struct cedrus_c
+ 	if (ctx->src_fmt.width > 2048)
+ 		reg |= VE_MODE_PIC_WIDTH_MORE_2048;
+ 
++	if (cedrus_dst_is_afbc(ctx))
++		reg |= VE_MODE_COMPRESS_EN | VE_MODE_MIN_VAL_WRAP_EN |
++		       VE_MODE_RGB_DEF_COLOR_EN | VE_MODE_BODYBUF_1K_ALIGNED |
++		       VE_MODE_COMPRESS_MODE_AFBC;
++
+ 	cedrus_write(ctx->dev, VE_MODE, reg);
+ 
+ 	return 0;
+@@ -110,6 +115,10 @@ void cedrus_dst_format_set(struct cedrus
+ 	u32 reg;
+ 
+ 	switch (fmt->pixelformat) {
++	case V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT:
++	case V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT:
++		/* Selected in VE_MODE by cedrus_engine_enable(). */
++		break;
+ 	case V4L2_PIX_FMT_NV12:
+ 	case V4L2_PIX_FMT_NV21:
+ 	case V4L2_PIX_FMT_YUV420:
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -38,12 +38,17 @@
+ /* Unknown function, required for VP9 on H616. */
+ #define VE_MODE_RAMPD				BIT(31)
+ #define VE_MODE_H616_VP9_RESERVED		BIT(30)
++#define VE_MODE_COMPRESS_EN BIT(29)
++#define VE_MODE_MIN_VAL_WRAP_EN BIT(27)
++#define VE_MODE_RGB_DEF_COLOR_EN BIT(26)
+ #define VE_MODE_PIC_WIDTH_IS_4096		BIT(22)
+ #define VE_MODE_PIC_WIDTH_MORE_2048		BIT(21)
+ #define VE_MODE_REC_WR_MODE_2MB			(0x01 << 20)
+ #define VE_MODE_REC_WR_MODE_1MB			(0x00 << 20)
+ #define VE_MODE_DDR_MODE_BW_128			(0x03 << 16)
+ #define VE_MODE_DDR_MODE_BW_256			(0x02 << 16)
++#define VE_MODE_BODYBUF_1K_ALIGNED BIT(12)
++#define VE_MODE_COMPRESS_MODE_AFBC (0x01 << 4)
+ #define VE_MODE_DISABLED			(0x07 << 0)
+ #define VE_MODE_DEC_H265			(0x04 << 0)
+ #define VE_MODE_DEC_H264			(0x01 << 0)
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -85,10 +85,37 @@ static struct cedrus_format cedrus_forma
+ 		.directions	= CEDRUS_DECODE_DST,
+ 		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
+ 	},
++	{
++		.pixelformat = V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
++		.directions = CEDRUS_DECODE_DST,
++		.capabilities = CEDRUS_CAPABILITY_UNTILED |
++				CEDRUS_CAPABILITY_H265_10_DEC,
++	},
++	{
++		.pixelformat = V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
++		.directions = CEDRUS_DECODE_DST,
++		.capabilities = CEDRUS_CAPABILITY_UNTILED |
++				CEDRUS_CAPABILITY_H265_10_DEC,
++	},
+ };
+ 
+ #define CEDRUS_FORMATS_COUNT	ARRAY_SIZE(cedrus_formats)
+ 
++/* The AFBC formats carry the full sample depth of the stream. */
++static bool cedrus_afbc_format_supported(struct cedrus_ctx *ctx, u32 format)
++{
++	unsigned int depth = 8;
++
++	if (ctx->src_fmt.pixelformat != V4L2_PIX_FMT_HEVC_SLICE &&
++	    ctx->src_fmt.pixelformat != V4L2_PIX_FMT_VP9_FRAME)
++		return false;
++
++	if (format == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT)
++		depth = 10;
++
++	return ctx->bit_depth == depth;
++}
++
+ static bool cedrus_is_10bit_dst_format_supported(struct cedrus_ctx *ctx)
+ {
+ 	if (ctx->bit_depth <= 8)
+@@ -112,6 +139,10 @@ static bool cedrus_check_format(struct c
+ 	    !(fmt->directions & directions))
+ 		return false;
+ 
++	if (cedrus_is_afbc_format(fmt->pixelformat) &&
++	    !cedrus_afbc_format_supported(ctx, fmt->pixelformat))
++		return false;
++
+ 	/*
+ 	 * The 10-bit P010 format is only usable when the current
+ 	 * stream is actually 10-bit; skip it otherwise so the
+@@ -158,6 +189,18 @@ static struct cedrus_format *cedrus_find
+ 	return &cedrus_formats[i];
+ }
+ 
++/*
++ * One 16 byte header and one body per 16x16 block, plus the 4 extra lines
++ * and the 32 byte and 1 KiB tails the vendor library allocates.
++ */
++static unsigned int cedrus_afbc_size(unsigned int width, unsigned int height,
++				     unsigned int body)
++{
++	return DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height + 4, 16) *
++		       (body + 16) +
++	       32 + SZ_1K;
++}
++
+ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+ {
+ 	unsigned int width = pix_fmt->width;
+@@ -230,6 +273,17 @@ void cedrus_prepare_format(struct v4l2_p
+ 		sizeimage = bytesperline * height * 3 / 2;
+ 
+ 		break;
++
++	case V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT:
++		bytesperline = 0;
++		sizeimage = cedrus_afbc_size(width, height, 16 * 16 * 3 / 2);
++		break;
++
++	case V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT:
++		/* 480 bytes of 10-bit 4:2:0 samples, rounded up to 512. */
++		bytesperline = 0;
++		sizeimage = cedrus_afbc_size(width, height, 512);
++		break;
+ 	}
+ 
+ 	pix_fmt->width = width;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -763,8 +763,8 @@ static int cedrus_vp9_setup(struct cedru
+ 	struct v4l2_pix_format recon, out;
+ 	dma_addr_t src_dma, src_end, luma, chroma;
+ 	u32 src_len, hdr_off, cur_w, cur_h, mi_cols, mi_rows;
+-	u32 hdr_syn, fc, reg;
+-	bool intra_only, p010, resolution_change, use_temporal_mv;
++	u32 hdr_syn, fc, reg, dst_h, align_h;
++	bool intra_only, p010, afbc, resolution_change, use_temporal_mv;
+ 	int ret;
+ 
+ 	if (!dec || !prob)
+@@ -776,11 +776,17 @@ static int cedrus_vp9_setup(struct cedru
+ 	cur_w = dec->frame_width_minus_1 + 1;
+ 	cur_h = dec->frame_height_minus_1 + 1;
+ 	p010 = cedrus_dst_is_p010(ctx);
++	afbc = cedrus_dst_is_afbc(ctx);
++
++	/* AFBC buffers are sized for whole 16x16 blocks. */
++	dst_h = ctx->dst_fmt.height;
++	if (afbc)
++		dst_h = ALIGN(dst_h, 16);
++	align_h = cedrus_vp9_is_planar(ctx->dst_fmt.pixelformat) ? 8 : 16;
+ 
+ 	/* The hardware writes whole 16x16 blocks, 8 lines for planar formats. */
+ 	if (ALIGN(cur_w, 16) > ALIGN(ctx->dst_fmt.width, 16) ||
+-	    ALIGN(cur_h, cedrus_vp9_is_planar(ctx->dst_fmt.pixelformat) ? 8 : 16) >
+-	    ctx->dst_fmt.height)
++	    ALIGN(cur_h, align_h) > dst_h)
+ 		return -EINVAL;
+ 
+ 	/* The 2-bit plane exists only in buffers sized for 10-bit frames. */
+@@ -1009,7 +1015,8 @@ static int cedrus_vp9_setup(struct cedru
+ 		cedrus_write(dev, VE_DEC_VP9_SDRT_CHROMA_ADDR, 0);
+ 	}
+ 
+-	if (dec->bit_depth > 8) {
++	/* AFBC carries all 10 bits of a sample, there is no 2-bit plane. */
++	if (dec->bit_depth > 8 && !afbc) {
+ 		/* After the chroma rows of the frame, not of the buffer. */
+ 		reg = (chroma - luma) +
+ 		      recon.bytesperline * (ALIGN(cur_h, 8) / 2);
+@@ -1252,7 +1259,7 @@ static unsigned int cedrus_vp9_extra_cap
+ {
+ 	u32 stride = cedrus_dst_2bit_stride(pix_fmt->width);
+ 
+-	if (ctx->bit_depth <= 8)
++	if (ctx->bit_depth <= 8 || cedrus_is_afbc_format(pix_fmt->pixelformat))
+ 		return 0;
+ 
+ 	/* The 2-bit plane is written in whole 16x16 blocks. */
