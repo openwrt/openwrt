@@ -192,6 +192,18 @@ struct otto_l3_config {
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
+	/* What otto_l3_mode_set() needs to turn ordinary hardware routing off
+	 * and on. A family without them always routes in hardware.
+	 *
+	 * offload_suspend() sends every packet that would be routed to the CPU,
+	 * by whatever means the family has, while the routes are rebuilt, and
+	 * offload_resume() undoes that. They set and clear offload_suspended.
+	 * Suspending again after an error is allowed.
+	 */
+	int (*offload_suspend)(struct otto_l3_ctrl *ctrl);
+	int (*offload_resume)(struct otto_l3_ctrl *ctrl);
+	/* Empty the route tables */
+	int (*routes_clear)(struct otto_l3_ctrl *ctrl);
 	/* Write the next hop CPU_NH_ID, which sends packets to the CPU. A family
 	 * whose route_write needs no such next hop leaves it out.
 	 */
@@ -267,6 +279,10 @@ struct otto_l3_ctrl {
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool route_offload;	/* requested: ordinary routes forward in hardware */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
+	bool devlink_registered;
+	bool cpu_nh_reserved;	/* routes may name CPU_NH_ID */
+	bool offload_suspended;	/* routed packets trap until a mode change completes */
+	u32 suspended_router_macs[MAX_ROUTER_MACS][7];	/* entries to resume with */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */
 	struct mutex resource_lock;
 	struct mutex *lock; /* protect register access */
@@ -278,6 +294,9 @@ void otto_l3_fast_aged(struct otto_dsa_priv *priv);
 void otto_l3_port_changed(struct otto_dsa_priv *priv, int port);
 void otto_l3_bridge_changed(struct otto_dsa_priv *priv);
 void otto_l3_isolation_changed(struct otto_dsa_priv *priv);
+int otto_l3_devlink_register(struct otto_dsa_priv *priv);
+int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
+int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
 /* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
 int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 			     u64 smac, u64 dmac, u16 vlan, int port);
