@@ -220,16 +220,34 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		CRTC_WRITE(PV_MUX_CFG,
  			   VC4_SET_FIELD(PV_MUX_CFG_RGB_PIXEL_MUX_MODE_NO_SWAP,
  					 PV_MUX_CFG_RGB_PIXEL_MUX_MODE));
-@@ -937,7 +937,7 @@ static int vc4_async_set_fence_cb(struct
- 	struct dma_fence *fence;
- 	int ret;
+@@ -896,7 +896,7 @@ vc4_async_page_flip_complete(struct vc4_
+ 		 * it's available, so that we can get rid of this
+ 		 * hand-made cleanup_fb() logic.
+ 		 */
+-		if (!vc4->is_vc5) {
++		if (vc4->gen == VC4_GEN_4) {
+ 			struct drm_gem_dma_object *dma_bo =
+ 				drm_fb_dma_get_gem_obj(flip_state->old_fb, 0);
  
--	if (!vc4->is_vc5) {
-+	if (vc4->gen == VC4_GEN_4) {
+@@ -956,7 +956,7 @@ vc4_async_page_flip_common(struct drm_cr
+ 	if (!flip_state)
+ 		return -ENOMEM;
+ 
+-	if (vc4->is_vc5) {
++	if (vc4->gen > VC4_GEN_4) {
+ 		ret = dma_resv_get_singleton(dma_bo->base.resv, DMA_RESV_USAGE_READ,
+ 					     &fence);
+ 		if (ret) {
+@@ -990,7 +990,7 @@ vc4_async_page_flip_common(struct drm_cr
+ 	 */
+ 	drm_atomic_set_fb_for_plane(plane->state, fb);
+ 
+-	if (vc4->is_vc5) {
++	if (vc4->gen > VC4_GEN_4) {
+ 		vc4_async_set_fence_cb(flip_state, fence);
+ 	} else {
  		struct vc4_bo *bo = to_vc4_bo(&dma_bo->base);
- 
- 		return vc4_queue_seqno_cb(dev, &flip_state->cb.seqno, bo->seqno,
-@@ -1024,7 +1024,7 @@ static int vc4_async_page_flip(struct dr
+@@ -1020,7 +1020,7 @@ static int vc4_async_page_flip(struct dr
  	struct vc4_bo *bo = to_vc4_bo(&dma_bo->base);
  	int ret;
  
@@ -238,7 +256,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	/*
-@@ -1067,7 +1067,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
+@@ -1063,7 +1063,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
  		struct drm_device *dev = crtc->dev;
  		struct vc4_dev *vc4 = to_vc4_dev(dev);
  
@@ -247,7 +265,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  			return vc5_async_page_flip(crtc, fb, event, flags);
  		else
  			return vc4_async_page_flip(crtc, fb, event, flags);
-@@ -1356,13 +1356,13 @@ int __vc4_crtc_init(struct drm_device *d
+@@ -1352,13 +1352,13 @@ int __vc4_crtc_init(struct drm_device *d
  
  	drm_crtc_helper_add(crtc, crtc_helper_funcs);
  
@@ -970,14 +988,14 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  try_again:
 @@ -326,7 +326,7 @@ int vc4_v3d_bin_bo_get(struct vc4_dev *v
  {
- 	int ret = 0;
+ 	int ret;
  
 -	if (WARN_ON_ONCE(vc4->is_vc5))
 +	if (WARN_ON_ONCE(vc4->gen == VC4_GEN_5))
  		return -ENODEV;
  
- 	mutex_lock(&vc4->bin_bo_lock);
-@@ -361,7 +361,7 @@ static void bin_bo_release(struct kref *
+ 	ret = vc4_v3d_pm_get(vc4);
+@@ -366,7 +366,7 @@ static void bin_bo_release(struct kref *
  
  void vc4_v3d_bin_bo_put(struct vc4_dev *vc4)
  {

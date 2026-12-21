@@ -152,7 +152,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  	if (!args->len)
 --- a/drivers/gpu/drm/vc4/vc4_crtc.c
 +++ b/drivers/gpu/drm/vc4/vc4_crtc.c
-@@ -1024,7 +1024,7 @@ static int vc4_async_page_flip(struct dr
+@@ -1020,7 +1020,7 @@ static int vc4_async_page_flip(struct dr
  	struct vc4_bo *bo = to_vc4_bo(&dma_bo->base);
  	int ret;
  
@@ -161,7 +161,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	/*
-@@ -1067,7 +1067,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
+@@ -1063,7 +1063,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
  		struct drm_device *dev = crtc->dev;
  		struct vc4_dev *vc4 = to_vc4_dev(dev);
  
@@ -510,14 +510,14 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  try_again:
 @@ -326,7 +326,7 @@ int vc4_v3d_bin_bo_get(struct vc4_dev *v
  {
- 	int ret = 0;
+ 	int ret;
  
 -	if (WARN_ON_ONCE(vc4->gen == VC4_GEN_5))
 +	if (WARN_ON_ONCE(vc4->gen > VC4_GEN_4))
  		return -ENODEV;
  
- 	mutex_lock(&vc4->bin_bo_lock);
-@@ -361,7 +361,7 @@ static void bin_bo_release(struct kref *
+ 	ret = vc4_v3d_pm_get(vc4);
+@@ -366,7 +366,7 @@ static void bin_bo_release(struct kref *
  
  void vc4_v3d_bin_bo_put(struct vc4_dev *vc4)
  {

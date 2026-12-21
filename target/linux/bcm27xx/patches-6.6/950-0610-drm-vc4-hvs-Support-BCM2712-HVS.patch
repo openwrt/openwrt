@@ -892,7 +892,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  	default:
  		return -EINVAL;
  	}
-@@ -1479,10 +1954,16 @@ static int vc4_hvs_bind(struct device *d
+@@ -1479,20 +1954,34 @@ static int vc4_hvs_bind(struct device *d
  		return PTR_ERR(hvs);
  
  	hvs->regset.base = hvs->regs;
@@ -912,9 +912,6 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		struct rpi_firmware *firmware;
  		struct device_node *node;
  		unsigned int max_rate;
-@@ -1496,12 +1977,20 @@ static int vc4_hvs_bind(struct device *d
- 		if (!firmware)
- 			return -EPROBE_DEFER;
  
 -		hvs->core_clk = devm_clk_get(&pdev->dev, NULL);
 +		hvs->core_clk = devm_clk_get(&pdev->dev,
@@ -931,9 +928,9 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
 +			return PTR_ERR(hvs->disp_clk);
 +		}
 +
- 		max_rate = rpi_firmware_clk_get_max_rate(firmware,
- 							 RPI_FIRMWARE_CORE_CLK_ID);
- 		rpi_firmware_put(firmware);
+ 		node = rpi_firmware_find_node();
+ 		if (!node)
+ 			return -EINVAL;
 @@ -1518,14 +2007,51 @@ static int vc4_hvs_bind(struct device *d
  			dev_err(&pdev->dev, "Couldn't enable the core clock\n");
  			return ret;
