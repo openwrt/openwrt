@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Conntrack-approved IPv4/IPv6 flows, routed by the RTL930x VACL/L3 engine. */
 
+#include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
 #include <linux/kref.h>
+#include <linux/seq_file.h>
 #include <net/addrconf.h>
 #include <net/fib_notifier.h>
 #include <net/arp.h>
@@ -39,6 +41,20 @@ enum otto_l3flow_remove_reason {
 	OTTO_L3FLOW_REMOVE_REASONS,
 };
 
+static const char * const otto_l3flow_remove_names[] = {
+	[OTTO_L3FLOW_CONNTRACK] = "conntrack",
+	[OTTO_L3FLOW_NEIGHBOUR] = "neighbour",
+	[OTTO_L3FLOW_FDB] = "fdb",
+	[OTTO_L3FLOW_ROUTE] = "route",
+	[OTTO_L3FLOW_DEVICE] = "device",
+	[OTTO_L3FLOW_VLAN] = "vlan",
+	[OTTO_L3FLOW_REPLACE] = "replace",
+	[OTTO_L3FLOW_HW_ERROR] = "hw_error",
+	[OTTO_L3FLOW_UNBIND] = "unbind",
+	[OTTO_L3FLOW_DISABLED] = "disabled",
+	[OTTO_L3FLOW_SHUTDOWN] = "shutdown",
+};
+
 struct otto_l3flow_ctrl {
 	struct kref refs;
 	struct mutex lock;	/* flows and state, taken before the L3 resource_lock */
@@ -51,6 +67,7 @@ struct otto_l3flow_ctrl {
 	struct work_struct neigh_work;
 	atomic_t generation;
 	atomic_t pending_invalidations;
+	struct dentry *debugfs;
 	bool enabled;
 	u64 installs;
 	u64 refreshes;
@@ -733,6 +750,156 @@ static void otto_l3flow_block_release(void *cb_priv)
 	module_put(THIS_MODULE);
 }
 
+static int otto_l3flow_show(struct seq_file *s, void *unused)
+{
+	struct otto_l3flow_ctrl *ctrl = s->private;
+	struct otto_l3flow *flow;
+
+	guard(mutex)(&ctrl->lock);
+	seq_puts(s, "rule nexthop ingress vlan proto source destination packets idle_ms cookie block\n");
+	list_for_each_entry(flow, &ctrl->flows, list) {
+		seq_printf(s, "%d %u %u %u %u ",
+			   flow->rule.id, flow->nh.id, flow->rule.spn, flow->rule.itag,
+			   flow->rule.tos_proto);
+		if (flow->rule.is_ipv6) {
+			seq_printf(s, "[%pI6c]:%u [%pI6c]:%u ",
+				   &flow->rule.sip6, flow->rule.sport,
+				   &flow->rule.dip6, flow->rule.dport);
+		} else {
+			__be32 src = htonl(flow->rule.sip);
+			__be32 dst = htonl(flow->rule.dip);
+
+			seq_printf(s, "%pI4:%u %pI4:%u ", &src, flow->rule.sport,
+				   &dst, flow->rule.dport);
+		}
+		seq_printf(s, "%u %u %p %p\n", flow->rule.last_packet_cnt,
+			   jiffies_to_msecs(jiffies - flow->lastused),
+			   (void *)flow->cookie, flow->block);
+	}
+	return 0;
+}
+
+static int otto_l3flow_hardware_show(struct seq_file *s, void *unused)
+{
+	struct otto_l3flow_ctrl *ctrl = s->private;
+	struct otto_l3flow *flow;
+	int err;
+
+	guard(mutex)(&ctrl->lock);
+	if (!ctrl->priv)
+		return -ENODEV;
+	err = otto_l3tbl_flow_dump(ctrl->priv, s);
+	if (err)
+		return err;
+	err = otto_pie_930x_flow_dump(ctrl->priv, s, NULL);
+	if (err)
+		return err;
+	list_for_each_entry(flow, &ctrl->flows, list) {
+		seq_printf(s, "flow rule %d nexthop %u cookie %p block %p\n",
+			   flow->rule.id, flow->nh.id, (void *)flow->cookie, flow->block);
+		err = otto_pie_930x_flow_dump(ctrl->priv, s, &flow->rule);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+static int otto_l3flow_status_show(struct seq_file *s, void *unused)
+{
+	struct otto_l3flow_ctrl *ctrl = s->private;
+	struct otto_l3flow *flow;
+	unsigned int active = 0;
+	unsigned int v4_used = 0, v6_used = 0;
+	const unsigned int v4_total = RTL930X_PIE_FLOW6_FIRST - RTL930X_PIE_FLOW_FIRST;
+	const unsigned int v6_total = RTL930X_PIE_FLOW_END - RTL930X_PIE_FLOW6_FIRST;
+	bool enabled;
+
+	guard(mutex)(&ctrl->lock);
+	list_for_each_entry(flow, &ctrl->flows, list) {
+		active++;
+		if (flow->rule.is_ipv6)
+			v6_used += 2;
+		else
+			v4_used++;
+	}
+	enabled = ctrl->priv && ctrl->enabled && !READ_ONCE(ctrl->priv->flow_pie_failed);
+	seq_printf(s, "enabled %u\nactive %u\ninstalls %llu\nrefreshes %llu\n",
+		   enabled, active,
+		   ctrl->installs, ctrl->refreshes);
+	seq_printf(s, "rules_total %u\nrules_used %u\nrules_available %u\n",
+		   v4_total + v6_total, v4_used + v6_used,
+		   enabled ? v4_total + v6_total - v4_used - v6_used : 0);
+	seq_printf(s, "ipv4_rules_total %u\nipv4_rules_used %u\nipv4_rules_available %u\n",
+		   v4_total, v4_used, enabled ? v4_total - v4_used : 0);
+	seq_printf(s, "ipv6_rules_total %u\nipv6_rules_used %u\nipv6_rules_available %u\n",
+		   v6_total, v6_used, enabled ? v6_total - v6_used : 0);
+	for (int i = 0; i < OTTO_L3FLOW_REMOVE_REASONS; i++)
+		seq_printf(s, "removed_%s %llu\n", otto_l3flow_remove_names[i], ctrl->removed[i]);
+	return 0;
+}
+
+static int otto_l3flow_debugfs_open_common(struct inode *inode, struct file *file,
+					   int (*show)(struct seq_file *, void *))
+{
+	struct otto_l3flow_ctrl *ctrl = inode->i_private;
+	int err;
+
+	kref_get(&ctrl->refs);
+	err = single_open(file, show, ctrl);
+	if (err)
+		kref_put(&ctrl->refs, otto_l3flow_ctrl_free);
+	return err;
+}
+
+static int otto_l3flow_debugfs_open(struct inode *inode, struct file *file)
+{
+	return otto_l3flow_debugfs_open_common(inode, file, otto_l3flow_show);
+}
+
+static int otto_l3flow_status_open(struct inode *inode, struct file *file)
+{
+	return otto_l3flow_debugfs_open_common(inode, file, otto_l3flow_status_show);
+}
+
+static int otto_l3flow_hardware_open(struct inode *inode, struct file *file)
+{
+	return otto_l3flow_debugfs_open_common(inode, file, otto_l3flow_hardware_show);
+}
+
+static int otto_l3flow_debugfs_release(struct inode *inode, struct file *file)
+{
+	struct seq_file *seq = file->private_data;
+	struct otto_l3flow_ctrl *ctrl = seq->private;
+	int err = single_release(inode, file);
+
+	kref_put(&ctrl->refs, otto_l3flow_ctrl_free);
+	return err;
+}
+
+static const struct file_operations otto_l3flow_debugfs_fops = {
+	.owner = THIS_MODULE,
+	.open = otto_l3flow_debugfs_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = otto_l3flow_debugfs_release,
+};
+
+static const struct file_operations otto_l3flow_status_fops = {
+	.owner = THIS_MODULE,
+	.open = otto_l3flow_status_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = otto_l3flow_debugfs_release,
+};
+
+static const struct file_operations otto_l3flow_hardware_fops = {
+	.owner = THIS_MODULE,
+	.open = otto_l3flow_hardware_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = otto_l3flow_debugfs_release,
+};
+
 static int otto_l3flow_setup_block(struct otto_l3flow_ctrl *ctrl, int port,
 				   struct flow_block_offload *f)
 {
@@ -845,6 +1012,10 @@ int otto_l3flow_init(struct otto_dsa_priv *priv)
 	err = register_fib_notifier(&init_net, &ctrl->fib_nb, NULL, NULL);
 	if (err)
 		goto unregister_neigh;
+	ctrl->debugfs = debugfs_create_dir("realtek_otto_flow", NULL);
+	debugfs_create_file("flows", 0400, ctrl->debugfs, ctrl, &otto_l3flow_debugfs_fops);
+	debugfs_create_file("status", 0400, ctrl->debugfs, ctrl, &otto_l3flow_status_fops);
+	debugfs_create_file("hardware", 0400, ctrl->debugfs, ctrl, &otto_l3flow_hardware_fops);
 	mutex_lock(&priv->reg_mutex);
 	priv->flow_ctrl = ctrl;
 	mutex_unlock(&priv->reg_mutex);
@@ -932,6 +1103,7 @@ void otto_l3flow_cleanup(struct otto_dsa_priv *priv)
 	mutex_unlock(&priv->reg_mutex);
 	if (!ctrl)
 		return;
+	debugfs_remove_recursive(ctrl->debugfs);
 	unregister_fib_notifier(&init_net, &ctrl->fib_nb);
 	unregister_netevent_notifier(&ctrl->ne_nb);
 	unregister_netdevice_notifier(&ctrl->nd_nb);
