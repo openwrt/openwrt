@@ -7,9 +7,9 @@
 -	u8 marker[2] = { };
 +	u8 marker[1] = { };
  	struct nand_page_io_req req = {
+ 		.type = NAND_PAGE_READ,
  		.pos = *pos,
- 		.ooblen = sizeof(marker),
-@@ -755,7 +755,7 @@ static bool spinand_isbad(struct nand_de
+@@ -756,7 +756,7 @@ static bool spinand_isbad(struct nand_de
  
  	spinand_select_target(spinand, pos->target);
  	spinand_read_page(spinand, &req);

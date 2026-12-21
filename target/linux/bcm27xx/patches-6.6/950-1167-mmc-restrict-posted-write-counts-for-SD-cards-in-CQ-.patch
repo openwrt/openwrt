@@ -30,7 +30,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
 
 --- a/drivers/mmc/core/block.c
 +++ b/drivers/mmc/core/block.c
-@@ -1561,6 +1561,8 @@ static void mmc_blk_cqe_complete_rq(stru
+@@ -1562,6 +1562,8 @@ static void mmc_blk_cqe_complete_rq(stru
  
  	spin_lock_irqsave(&mq->lock, flags);
  
@@ -39,7 +39,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
  	mq->in_flight[issue_type] -= 1;
  
  	put_card = (mmc_tot_in_flight(mq) == 0);
-@@ -2077,6 +2079,8 @@ static void mmc_blk_mq_complete_rq(struc
+@@ -2078,6 +2080,8 @@ static void mmc_blk_mq_complete_rq(struc
  	struct mmc_queue_req *mqrq = req_to_mmc_queue_req(req);
  	unsigned int nr_bytes = mqrq->brq.data.bytes_xfered;
  
@@ -48,7 +48,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
  	if (nr_bytes) {
  		if (blk_update_request(req, BLK_STS_OK, nr_bytes))
  			blk_mq_requeue_request(req, true);
-@@ -2173,13 +2177,16 @@ static void mmc_blk_mq_poll_completion(s
+@@ -2174,13 +2178,16 @@ static void mmc_blk_mq_poll_completion(s
  	mmc_blk_urgent_bkops(mq, mqrq);
  }
  
@@ -66,7 +66,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
  	mq->in_flight[issue_type] -= 1;
  
  	put_card = (mmc_tot_in_flight(mq) == 0);
-@@ -2213,7 +2220,7 @@ static void mmc_blk_mq_post_req(struct m
+@@ -2214,7 +2221,7 @@ static void mmc_blk_mq_post_req(struct m
  			blk_mq_complete_request(req);
  	}
  

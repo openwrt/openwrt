@@ -57,7 +57,7 @@ Signed-off-by: Ulf Hansson <ulf.hansson@linaro.org>
  
  	if (host->datactrl_reg != datactrl) {
  		host->datactrl_reg = datactrl;
-@@ -1761,6 +1765,25 @@ static irqreturn_t mmci_pio_irq(int irq,
+@@ -1762,6 +1766,25 @@ static irqreturn_t mmci_pio_irq(int irq,
  	return IRQ_HANDLED;
  }
  
@@ -83,7 +83,7 @@ Signed-off-by: Ulf Hansson <ulf.hansson@linaro.org>
  /*
   * Handle completion of command and data transfers.
   */
-@@ -1805,6 +1828,9 @@ static irqreturn_t mmci_irq(int irq, voi
+@@ -1806,6 +1829,9 @@ static irqreturn_t mmci_irq(int irq, voi
  			mmci_data_irq(host, host->data, status);
  		}
  
@@ -93,7 +93,7 @@ Signed-off-by: Ulf Hansson <ulf.hansson@linaro.org>
  		/*
  		 * Busy detection has been handled by mmci_cmd_irq() above.
  		 * Clear the status bit to prevent polling in IRQ context.
-@@ -2041,6 +2067,35 @@ static int mmci_sig_volt_switch(struct m
+@@ -2042,6 +2068,35 @@ static int mmci_sig_volt_switch(struct m
  	return ret;
  }
  
@@ -129,7 +129,7 @@ Signed-off-by: Ulf Hansson <ulf.hansson@linaro.org>
  static struct mmc_host_ops mmci_ops = {
  	.request	= mmci_request,
  	.pre_req	= mmci_pre_request,
-@@ -2316,6 +2371,16 @@ static int mmci_probe(struct amba_device
+@@ -2317,6 +2372,16 @@ static int mmci_probe(struct amba_device
  		mmc->caps |= MMC_CAP_WAIT_WHILE_BUSY;
  	}
  
