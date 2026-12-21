@@ -17,81 +17,20 @@
 #include "otto_rma.h"
 #include "otto_stp.h"
 
-#define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
-
 #define RTL839X_IMR_GLB				(0x0064)
 #define RTL839X_IMR_PORT_LINK_STS_CHG		(0x0068)
 #define RTL839X_ISR_GLB_SRC			(0x009c)
 #define RTL839X_ISR_PORT_LINK_STS_CHG		(0x00a0)
 
-static u64 rtl839x_read_debug_matrix(struct otto_dsa_priv *priv, int port)
-{
-	u32 v[2];
-
-	if (regmap_bulk_read(priv->map, RTL839X_PORT_ISO_CTRL(port), v, ARRAY_SIZE(v)))
-		return 0;
-	return ((u64)v[0] << 32) | v[1];
-}
-
-static void rtldsa_839x_print_matrix(struct otto_dsa_priv *priv)
-{
-	for (int i = 0; i < 52; i += 4)
-		pr_debug("> %16llx %16llx %16llx %16llx\n",
-			 rtl839x_read_debug_matrix(priv, i + 0),
-			 rtl839x_read_debug_matrix(priv, i + 1),
-			 rtl839x_read_debug_matrix(priv, i + 2),
-			 rtl839x_read_debug_matrix(priv, i + 3));
-	pr_debug("CPU_PORT> %16llx\n", rtl839x_read_debug_matrix(priv, 52));
-}
-
-static inline int rtl839x_port_iso_ctrl(int p)
-{
-	return RTL839X_PORT_ISO_CTRL(p);
-}
-
-static void rtl839x_traffic_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	u64 ports = dest_matrix | BIT_ULL(source);
-	u32 reg = rtl839x_port_iso_ctrl(source);
-
-	/* The isolation mask also applies to frames routed in hardware, which
-	 * may have to leave through the port they came in on. The SDK keeps a
-	 * port in its own mask; a bridged frame is still not sent back out of
-	 * its ingress port.
-	 */
-	regmap_write(priv->map, reg, upper_32_bits(ports));
-	regmap_write(priv->map, reg + 4, lower_32_bits(ports));
-}
-
-static void rtl839x_traffic_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	u64 mask = BIT_ULL(dest);
-	u32 reg = rtl839x_port_iso_ctrl(source);
-
-	regmap_write_bits(priv->map, reg, upper_32_bits(mask), upper_32_bits(mask));
-	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), lower_32_bits(mask));
-}
-
-static void rtl839x_traffic_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	u64 mask = BIT_ULL(dest);
-	u32 reg = rtl839x_port_iso_ctrl(source);
-
-	regmap_write_bits(priv->map, reg, upper_32_bits(mask), 0);
-	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), 0);
-}
-
 const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.cpu_port = RTL839X_CPU_PORT,
-	.traffic_enable = rtl839x_traffic_enable,
-	.traffic_disable = rtl839x_traffic_disable,
-	.traffic_set = rtl839x_traffic_set,
 	.isr_glb_src = RTL839X_ISR_GLB_SRC,
 	.isr_port_link_sts_chg = RTL839X_ISR_PORT_LINK_STS_CHG,
 	.imr_port_link_sts_chg = RTL839X_IMR_PORT_LINK_STS_CHG,
 	.imr_glb = RTL839X_IMR_GLB,
 	.port_ignore = 0x3f,
+	.iso = &otto_iso_839x_cfg,
 	.l2 = &otto_l2_839x_cfg,
 	.lag = &otto_lag_839x_cfg,
 	.mac = &otto_mac_839x_cfg,
@@ -102,5 +41,4 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.rma = &otto_rma_839x_cfg,
 	.stp = &otto_stp_839x_cfg,
 	.vlan = &otto_vlan_839x_cfg,
-	.print_matrix = rtldsa_839x_print_matrix,
 };

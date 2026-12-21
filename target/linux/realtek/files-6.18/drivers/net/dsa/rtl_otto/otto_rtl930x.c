@@ -28,48 +28,6 @@
 #define RTL930X_ISR_GLB				(0xC658)
 #define RTL930X_ISR_PORT_LINK_STS_CHG		(0xC660)
 
-static void rtldsa_930x_print_matrix(struct otto_dsa_priv *priv)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	for (int i = 0; i < 29; i++) {
-		__otto_table_read(tbl, i, &v);
-		pr_debug("> %08x\n", v);
-	}
-	otto_table_release(tbl);
-}
-
-/* Enable traffic between a source port and a destination port matrix */
-static void rtl930x_traffic_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	u32 v = dest_matrix << 3;
-
-	otto_table_write(RTL9300_TBL_PORT_ISO_CTRL, source, &v);
-}
-
-static void rtl930x_traffic_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	__otto_table_read(tbl, source, &v);
-	v |= BIT(dest + 3);
-	__otto_table_write(tbl, source, &v);
-	otto_table_release(tbl);
-}
-
-static void rtl930x_traffic_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	__otto_table_read(tbl, source, &v);
-	v &= ~BIT(dest + 3);
-	__otto_table_write(tbl, source, &v);
-	otto_table_release(tbl);
-}
-
 static u32 rtl930x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
 {
 	u32 val;
@@ -101,7 +59,7 @@ void rtl9300_dump_debug(struct otto_dsa_priv *priv)
 		 rtl930x_read_debug_reg(priv, r + 8),
 		 rtl930x_read_debug_reg(priv, r + 12),
 		 rtl930x_read_debug_reg(priv, r + 16));
-	rtldsa_930x_print_matrix(priv);
+	priv->iso->print_matrix(priv);
 	pr_debug("RTL930X_L2_PORT_SABLK_CTRL: %08x, RTL930X_L2_PORT_DABLK_CTRL %08x\n",
 		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_SABLK_CTRL),
 		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_DABLK_CTRL));
@@ -110,14 +68,12 @@ void rtl9300_dump_debug(struct otto_dsa_priv *priv)
 const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.cpu_port = RTL930X_CPU_PORT,
-	.traffic_enable = rtl930x_traffic_enable,
-	.traffic_disable = rtl930x_traffic_disable,
-	.traffic_set = rtl930x_traffic_set,
 	.isr_glb_src = RTL930X_ISR_GLB,
 	.isr_port_link_sts_chg = RTL930X_ISR_PORT_LINK_STS_CHG,
 	.imr_port_link_sts_chg = RTL930X_IMR_PORT_LINK_STS_CHG,
 	.imr_glb = RTL930X_IMR_GLB,
 	.port_ignore = 0x3f,
+	.iso = &otto_iso_930x_cfg,
 	.l2 = &otto_l2_930x_cfg,
 	.lag = &otto_lag_930x_cfg,
 	.led = &otto_led_930x_cfg,
@@ -132,7 +88,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.vlan = &otto_vlan_930x_cfg,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
-	.print_matrix = rtldsa_930x_print_matrix,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,

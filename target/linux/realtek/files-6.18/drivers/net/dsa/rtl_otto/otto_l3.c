@@ -390,44 +390,6 @@ static void otto_l3_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
 		otto_l3_resync_request(ctrl, HZ);
 }
 
-/* The port isolation mask of an RTL838x or RTL839x applies to frames routed in
- * hardware as well, and nothing lets a route bypass it (RTL930x has
- * PORT_ISO_RESTRICT_ROUTE_CTRL for that). A frame routed out of @port from a
- * port whose mask does not hold it is dropped: a port outside its bridge, or
- * an isolated port when @port is isolated too, otto_dsa_update_port_member().
- * The switch moves a learnt gateway to another port of its bridge without the
- * driver hearing of it, so for a bridge port this holds for all enabled ports
- * of the bridge. A port that is not enabled receives nothing and is left out.
- */
-static u64 otto_l3_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
-{
-	const struct net_device *br = NULL;
-	struct dsa_port *dp;
-	u64 targets = BIT_ULL(port);
-	u64 blocked = 0;
-
-	/* The masks change under reg_mutex, and a u64 is two loads on these CPUs */
-	guard(mutex)(&priv->reg_mutex);
-
-	if (port < priv->ds->num_ports)
-		br = priv->ports[port].bridge_dev;
-	if (br)
-		dsa_switch_for_each_user_port(dp, priv->ds)
-			if (priv->ports[dp->index].enable &&
-			    priv->ports[dp->index].bridge_dev == br)
-				targets |= BIT_ULL(dp->index);
-
-	dsa_switch_for_each_user_port(dp, priv->ds) {
-		struct otto_dsa_port *p = &priv->ports[dp->index];
-		u64 others = targets & ~BIT_ULL(dp->index);
-
-		if (p->enable && (p->pm & others) != others)
-			blocked |= BIT_ULL(dp->index);
-	}
-
-	return blocked;
-}
-
 /* Whether the destination of @inner lies inside the prefix of @outer */
 static bool otto_l3_83xx_dst_within(const struct pie_rule *outer, const struct pie_rule *inner)
 {
@@ -542,7 +504,7 @@ static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
 			pr.fwd_act = PIE_ACT_ROUTE_UC;
 			pr.fwd_data = rt->nh.l2_id;
 			/* An SPM of 0 under the mask: the ingress port is not one of them */
-			pr.spm_m = otto_l3_83xx_ingress_blocked(priv, rt->nh.port);
+			pr.spm_m = otto_iso_83xx_ingress_blocked(priv, rt->nh.port);
 			if (!pr.spm_m)
 				trap = (struct pie_rule){};
 		} else {
@@ -3472,7 +3434,7 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 		}
 
 		if (r->ingress_blocked !=
-		    otto_l3_83xx_ingress_blocked(ctrl->priv, r->nh.port))
+		    otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.port))
 			err = otto_l3_route_rewrite(ctrl, r) ?: err;
 	}
 	mutex_unlock(&ctrl->resource_lock);

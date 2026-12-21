@@ -114,12 +114,12 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
-			priv->r->traffic_set(priv, i, BIT_ULL(i));
+			priv->iso->set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
 			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
-	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
+	priv->iso->set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
 
 	/* For standalone ports, forward packets even if a static fdb
 	 * entry for the source address exists on another port.
@@ -128,7 +128,7 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 		otto_l2_port_action_set(priv, priv->l2->port_static_mv_act, i,
 					OTTO_L2_ACTION_FORWARD);
 
-	priv->r->print_matrix(priv);
+	priv->iso->print_matrix(priv);
 	otto_stats_init(priv);
 	otto_stats_init_counters(priv);
 
@@ -183,13 +183,13 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
-			priv->r->traffic_set(priv, i, BIT_ULL(i));
+			priv->iso->set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
 			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
-	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
-	priv->r->print_matrix(priv);
+	priv->iso->set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
+	priv->iso->print_matrix(priv);
 
 	otto_stats_init(priv);
 	otto_stats_init_counters(priv);
@@ -233,10 +233,10 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 		return 0;
 
 	/* add port to switch mask of CPU_PORT */
-	priv->r->traffic_enable(priv, priv->r->cpu_port, port);
+	priv->iso->enable(priv, priv->r->cpu_port, port);
 
 	/* add all other ports in the same bridge to switch mask of port */
-	priv->r->traffic_set(priv, port, priv->ports[port].pm);
+	priv->iso->set(priv, port, priv->ports[port].pm);
 	otto_l3_isolation_changed(priv);
 
 	return 0;
@@ -252,10 +252,10 @@ static void otto_dsa_port_disable(struct dsa_switch *ds, int port)
 		return;
 
 	/* remove port from switch mask of CPU_PORT */
-	priv->r->traffic_disable(priv, priv->r->cpu_port, port);
+	priv->iso->disable(priv, priv->r->cpu_port, port);
 
 	/* remove all other ports from switch mask of port */
-	priv->r->traffic_set(priv, port, 0);
+	priv->iso->set(priv, port, 0);
 
 	priv->ports[port].enable = false;
 	otto_l3_isolation_changed(priv);
@@ -266,50 +266,6 @@ static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
 	struct otto_dsa_priv *priv = ds->priv;
 
 	return priv->l2->set_ageing_time(priv, msec);
-}
-
-static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
-					const struct net_device *bridge_dev, bool join)
-					__must_hold(&priv->reg_mutex)
-{
-	struct dsa_port *dp = dsa_to_port(priv->ds, port);
-	struct otto_dsa_port *p = &priv->ports[port];
-	struct dsa_port *cpu_dp = dp->cpu_dp;
-	u64 port_mask = BIT_ULL(cpu_dp->index);
-	struct otto_dsa_port *other_p;
-	struct dsa_port *other_dp;
-	int other_port;
-	bool isolated;
-
-	dsa_switch_for_each_user_port(other_dp, priv->ds) {
-		other_port = other_dp->index;
-		other_p = &priv->ports[other_port];
-
-		if (dp == other_dp)
-			continue;
-
-		if (!dsa_port_offloads_bridge_dev(other_dp, bridge_dev))
-			continue;
-
-		isolated = p->isolated && other_p->isolated;
-
-		if (join && !isolated) {
-			port_mask |= BIT_ULL(other_port);
-			other_p->pm |= BIT_ULL(port);
-		} else {
-			other_p->pm &= ~BIT_ULL(port);
-		}
-
-		if (other_p->enable)
-			priv->r->traffic_set(priv, other_port, other_p->pm);
-	}
-
-	p->pm = port_mask;
-
-	if (p->enable)
-		priv->r->traffic_set(priv, port, port_mask);
-
-	otto_l3_isolation_changed(priv);
 }
 
 /* On a locked port, trap frames with an unknown source address to the CPU, so that
@@ -412,7 +368,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
-	otto_dsa_update_port_member(priv, port, bridge.dev, true);
+	otto_iso_update_port_member(priv, port, bridge.dev, true);
 
 	/* The bridge moves a static entry unless it is sticky: let it see the frame */
 	otto_l2_port_action_set(priv, priv->l2->port_static_mv_act, port,
@@ -437,7 +393,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 
 	mutex_lock(&priv->reg_mutex);
 
-	otto_dsa_update_port_member(priv, port, bridge.dev, false);
+	otto_iso_update_port_member(priv, port, bridge.dev, false);
 
 	if (priv->ports[port].qinq) {
 		priv->vlan->port_qinq_set(priv, port, false);
@@ -597,7 +553,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 
 		mutex_lock(&priv->reg_mutex);
-		otto_dsa_update_port_member(priv, port, bridge_dev, true);
+		otto_iso_update_port_member(priv, port, bridge_dev, true);
 		mutex_unlock(&priv->reg_mutex);
 	}
 
@@ -982,6 +938,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->r = r;
+	priv->iso = r->iso;
 	priv->l2 = r->l2;
 	priv->lag = r->lag;
 	priv->led = r->led;

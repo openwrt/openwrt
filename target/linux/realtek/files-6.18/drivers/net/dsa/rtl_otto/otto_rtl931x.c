@@ -25,62 +25,15 @@
 #define RTL931X_ISR_GLB_SRC			(0x12B4)
 #define RTL931X_ISR_PORT_LINK_STS_CHG		(0x12B8)
 
-static void rtldsa_931x_print_matrix(struct otto_dsa_priv *priv)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	u32 v[2];
-
-	for (int i = 0; i < 64; i++) {
-		__otto_table_read(tbl, i, &v);
-		pr_debug("> %08x %08x\n", v[0], v[1]);
-	}
-	otto_table_release(tbl);
-}
-
-/* Enable traffic between a source port and a destination port matrix */
-static void rtl931x_traffic_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	u32 buf[2] = { dest_matrix >> (32 - 7), dest_matrix << 7 };
-
-	otto_table_write(RTL9310_TBL_PORT_ISO_CTRL, source, &buf);
-}
-
-/* The ternary below only ever selects word 0 or 1, whatever dest is */
-static void rtl931x_traffic_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	int idx = (dest + 7) / 32 ? 0 : 1;
-	u32 buf[2];
-
-	__otto_table_read(tbl, source, &buf);
-	buf[idx] |= BIT((dest + 7) % 32);
-	__otto_table_write(tbl, source, &buf);
-	otto_table_release(tbl);
-}
-
-static void rtl931x_traffic_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	int idx = (dest + 7) / 32 ? 0 : 1;
-	u32 buf[2];
-
-	__otto_table_read(tbl, source, &buf);
-	buf[idx] &= ~BIT((dest + 7) % 32);
-	__otto_table_write(tbl, source, &buf);
-	otto_table_release(tbl);
-}
-
 const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.cpu_port = RTL931X_CPU_PORT,
-	.traffic_enable = rtl931x_traffic_enable,
-	.traffic_disable = rtl931x_traffic_disable,
-	.traffic_set = rtl931x_traffic_set,
 	.isr_glb_src = RTL931X_ISR_GLB_SRC,
 	.isr_port_link_sts_chg = RTL931X_ISR_PORT_LINK_STS_CHG,
 	.imr_port_link_sts_chg = RTL931X_IMR_PORT_LINK_STS_CHG,
 	/* imr_glb does not exist on RTL931X */
 	.port_ignore = 0x3f,
+	.iso = &otto_iso_931x_cfg,
 	.l2 = &otto_l2_931x_cfg,
 	.lag = &otto_lag_931x_cfg,
 	.led = &otto_led_931x_cfg,
@@ -94,7 +47,6 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.vlan = &otto_vlan_931x_cfg,
 	.port_rate_police_add = otto_tc_931x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_931x_port_rate_police_del,
-	.print_matrix = rtldsa_931x_print_matrix,
 	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
 	.tc_max_burst = U16_MAX,
 	.sflow_ctrl = RTL931X_SFLOW_CTRL,

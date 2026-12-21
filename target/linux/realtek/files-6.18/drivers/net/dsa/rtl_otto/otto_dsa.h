@@ -18,6 +18,7 @@
 /* DSA bridge numbers start at 1 and stay below this */
 #define OTTO_DSA_MAX_BRIDGES 32
 
+#include "otto_iso.h"
 #include "otto_l2.h"
 #include "otto_lag.h"
 #include "otto_led.h"
@@ -341,9 +342,6 @@ struct pie_rule {
 
 struct otto_dsa_cfg {
 	const struct dsa_switch_ops *switch_ops;
-	void (*traffic_enable)(struct otto_dsa_priv *priv, int source, int dest);
-	void (*traffic_disable)(struct otto_dsa_priv *priv, int source, int dest);
-	void (*traffic_set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
 	int isr_glb_src;
 	int isr_port_link_sts_chg;
 	int imr_port_link_sts_chg;
@@ -351,6 +349,7 @@ struct otto_dsa_cfg {
 	u8 cpu_port;
 	u8 port_ignore;
 
+	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
 	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
@@ -368,7 +367,6 @@ struct otto_dsa_cfg {
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
-	void (*print_matrix)(struct otto_dsa_priv *priv);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
@@ -393,6 +391,7 @@ struct otto_dsa_priv {
 	int mirror_group_ports[4];
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
+	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
 	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
