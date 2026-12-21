@@ -115,7 +115,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- /dev/null
 +++ b/net/netfilter/xt_FLOWOFFLOAD.c
-@@ -0,0 +1,734 @@
+@@ -0,0 +1,803 @@
 +/*
 + * Copyright (C) 2018-2021 Felix Fietkau <nbd@nbd.name>
 + *
@@ -129,6 +129,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +#include <linux/netfilter/xt_FLOWOFFLOAD.h>
 +#include <linux/if_vlan.h>
 +#include <net/ip.h>
++#include <net/xfrm.h>
 +#include <net/netfilter/nf_conntrack.h>
 +#include <net/netfilter/nf_conntrack_extend.h>
 +#include <net/netfilter/nf_conntrack_helper.h>
@@ -563,6 +564,62 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +	return 0;
 +}
 +
++/* Look up the xfrm policy for the packets of this direction as they leave the
++ * box: with the addresses and ports after NAT, like nft_flow_xfrm_lookup().
++ * Consumes the reference on dst.
++ */
++static struct dst_entry *
++xt_flowoffload_xfrm_lookup(const struct sk_buff *skb, const struct nf_conn *ct,
++			   const struct xt_action_param *par,
++			   struct dst_entry *dst, enum ip_conntrack_dir dir)
++{
++#ifdef CONFIG_XFRM
++	const struct nf_conntrack_tuple *tuple = &ct->tuplehash[!dir].tuple;
++	struct flowi fl = {
++		.flowi_oif	= dst->dev->ifindex,
++		.flowi_mark	= skb->mark,
++		.flowi_proto	= tuple->dst.protonum,
++	};
++	struct dst_entry *path = dst;
++	union flowi_uli *uli;
++
++	if (dst_xfrm(dst))
++		path = ((struct xfrm_dst *)dst)->route;
++
++	switch (xt_family(par)) {
++	case NFPROTO_IPV4:
++		fl.u.ip4.saddr = tuple->dst.u3.ip;
++		fl.u.ip4.daddr = tuple->src.u3.ip;
++		uli = &fl.u.ip4.uli;
++		break;
++	case NFPROTO_IPV6:
++		fl.u.ip6.saddr = tuple->dst.u3.in6;
++		fl.u.ip6.daddr = tuple->src.u3.in6;
++		uli = &fl.u.ip6.uli;
++		break;
++	default:
++		return dst;
++	}
++
++	switch (tuple->dst.protonum) {
++	case IPPROTO_TCP:
++	case IPPROTO_UDP:
++		uli->ports.sport = tuple->dst.u.all;
++		uli->ports.dport = tuple->src.u.all;
++		break;
++	}
++
++	if (path != dst) {
++		dst_hold(path);
++		dst_release(dst);
++	}
++
++	return xfrm_lookup(xt_net(par), path, &fl, NULL, 0);
++#else
++	return dst;
++#endif
++}
++
 +static int
 +xt_flowoffload_route(struct sk_buff *skb, const struct nf_conn *ct,
 +		     const struct xt_action_param *par,
@@ -591,6 +648,18 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +
 +	nf_route(xt_net(par), &other_dst, &fl, false, xt_family(par));
 +	if (!other_dst) {
++		dst_release(this_dst);
++		return -ENOENT;
++	}
++
++	this_dst = xt_flowoffload_xfrm_lookup(skb, ct, par, this_dst, dir);
++	if (IS_ERR(this_dst)) {
++		dst_release(other_dst);
++		return -ENOENT;
++	}
++
++	other_dst = xt_flowoffload_xfrm_lookup(skb, ct, par, other_dst, !dir);
++	if (IS_ERR(other_dst)) {
 +		dst_release(this_dst);
 +		return -ENOENT;
 +	}
