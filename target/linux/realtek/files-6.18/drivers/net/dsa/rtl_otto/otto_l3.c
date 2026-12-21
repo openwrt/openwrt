@@ -95,6 +95,7 @@
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
+#include <linux/vmalloc.h>
 #include <net/addrconf.h>
 #include <net/arp.h>
 #include <net/fib_notifier.h>
@@ -6603,30 +6604,85 @@ static void otto_l3_930x_dump_print(struct seq_file *m, const struct otto_l3_930
  * because the position no longer identifies it. single_open() renders the
  * whole dump in one pass.
  */
-static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
+/* A small readback cache avoids nesting the host and prefix table locks,
+ * which share one hardware access register. Index zero terminates each list.
+ */
+struct otto_l3_synth_dump {
+	u32 data[5];
+	u32 addr, dst_ip;
+	struct in6_addr dst_ip6;
+	u8 type;
+	u16 next;
+	bool valid;
+};
+
+static int otto_l3_930x_dump_show_locked(struct seq_file *m, void *v)
 {
 	DECLARE_BITMAP(cpu_nh, MAX_ROUTES + MAX_HOST_ROUTES);
 	struct otto_l3_ctrl *ctrl = m->private;
 	struct otto_l3_930x_dump_rec rec;
+	struct otto_l3_synth_dump *children = NULL;
+	struct otto_l3_route *r;
+	u16 *host_map = NULL, *heads = NULL;
+	unsigned int count = 0, child;
+	int err = 0, host_rows;
 	unsigned int mc_seen = 0;
 	u32 prefix_data[20];
 	u32 host_data[11];
-	unsigned int n;
+	unsigned int n, width;
 	int handle;
 	int rows;
 	u32 addr;
+
+	host_rows = otto_table_rows(RTL9300_TBL_L3_HOST_ROUTE_IPMC);
+	if (host_rows < 0)
+		return host_rows;
+	list_for_each_entry(r, &ctrl->synth_routes, synth_list)
+		count++;
+	if (count) {
+		children = kvcalloc(count + 1, sizeof(*children), GFP_KERNEL);
+		host_map = kvcalloc(host_rows + MAX_ROUTES, sizeof(*host_map), GFP_KERNEL);
+		if (!children || !host_map) {
+			err = -ENOMEM;
+			goto out;
+		}
+		heads = host_map + host_rows;
+		child = 0;
+		list_for_each_entry(r, &ctrl->synth_routes, synth_list) {
+			int row = r->parent->row;
+			u32 address;
+
+			if (r->synth_slot < 0 || row < FIRST_PREFIX_ROW || row >= MAX_ROUTES)
+				continue;
+			address = (r->synth_slot / 6) * 8 + r->synth_slot % 6;
+			if (address >= host_rows)
+				continue;
+			child++;
+			children[child].addr = address;
+			children[child].dst_ip = r->dst_ip;
+			children[child].dst_ip6 = r->dst_ip6;
+			children[child].type = r->attr.type;
+			children[child].next = heads[row];
+			heads[row] = child;
+			host_map[address] = child;
+		}
+	}
 
 	otto_l3_930x_dump_cpu_nexthops(ctrl, cpu_nh);
 
 	seq_puts(m, "TABLE    IDX   ADDR HASH SLOT WIDTH V TYPE   HIT DESTINATION                                      ACTION NH_ID NULL TTL      QOS\n");
 
 	rows = otto_table_rows(RTL9300_TBL_L3_HOST_ROUTE_IPMC);
-	if (rows < 0)
-		return rows;
+	if (rows < 0) {
+		err = rows;
+		goto out;
+	}
 
 	handle = otto_table_acquire(RTL9300_TBL_L3_HOST_ROUTE_IPMC);
-	if (handle < 0)
-		return handle;
+	if (handle < 0) {
+		err = handle;
+		goto out;
+	}
 
 	for (addr = 0, n = 0; addr < rows; n++) {
 		if (!(n % 64))
@@ -6646,19 +6702,32 @@ static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
 		if (!rec.decoded)
 			mc_seen++;
 
-		otto_l3_930x_dump_print(m, &rec, cpu_nh);
+		child = host_map ? host_map[addr] : 0;
+		if (child && rec.decoded && rec.rt.attr.type == children[child].type &&
+		    (rec.rt.attr.type == ROUTE_TYPE_IP4UC ?
+		     rec.rt.dst_ip == children[child].dst_ip :
+		     ipv6_addr_equal(&rec.rt.dst_ip6, &children[child].dst_ip6))) {
+			memcpy(children[child].data, host_data, sizeof(children[child].data));
+			children[child].valid = true;
+		} else {
+			otto_l3_930x_dump_print(m, &rec, cpu_nh);
+		}
 		addr += rec.width;
 	}
 
 	otto_table_release(handle);
 
 	rows = otto_table_rows(RTL9300_TBL_L3_PREFIX_ROUTE_IPMC);
-	if (rows < 0)
-		return rows;
+	if (rows < 0) {
+		err = rows;
+		goto out;
+	}
 
 	handle = otto_table_acquire(RTL9300_TBL_L3_PREFIX_ROUTE_IPMC);
-	if (handle < 0)
-		return handle;
+	if (handle < 0) {
+		err = handle;
+		goto out;
+	}
 
 	for (addr = 0, n = 0; addr < rows; n++) {
 		if (!(n % 64))
@@ -6673,8 +6742,19 @@ static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
 		if (!rec.decoded)
 			mc_seen++;
 
+		width = rec.width;
 		otto_l3_930x_dump_print(m, &rec, cpu_nh);
-		addr += rec.width;
+		if (host_map) {
+			for (child = heads[addr]; child; child = children[child].next) {
+				if (!children[child].valid ||
+				    !otto_l3_930x_dump_decode_host(children[child].data,
+							       children[child].addr, &rec))
+					continue;
+				seq_puts(m, "  ");
+				otto_l3_930x_dump_print(m, &rec, cpu_nh);
+			}
+		}
+		addr += width;
 	}
 
 	otto_table_release(handle);
@@ -6688,7 +6768,21 @@ static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
 			   "routes: %u multicast entries printed as type only, field layout not implemented\n",
 			   mc_seen);
 
-	return 0;
+out:
+	kvfree(host_map);
+	kvfree(children);
+	return err;
+}
+
+static int otto_l3_930x_dump_show(struct seq_file *m, void *v)
+{
+	struct otto_l3_ctrl *ctrl = m->private;
+	int err;
+
+	mutex_lock(&ctrl->resource_lock);
+	err = otto_l3_930x_dump_show_locked(m, v);
+	mutex_unlock(&ctrl->resource_lock);
+	return err;
 }
 
 static int otto_l3_930x_route_open(struct inode *inode, struct file *filp)
