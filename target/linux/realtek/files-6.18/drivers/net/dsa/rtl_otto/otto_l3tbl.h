@@ -105,6 +105,9 @@ int otto_l3tbl_host_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_host_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3tbl_route_intf_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *route,
 			      struct net_device *ndev, int vlan);
+bool otto_l3tbl_synth_room(struct otto_l3_ctrl *ctrl);
+int otto_l3tbl_synth_clear(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+bool otto_l3tbl_930x_synth_used(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_egress_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
 void otto_l3tbl_catchalls_init(struct otto_l3_ctrl *ctrl);
 

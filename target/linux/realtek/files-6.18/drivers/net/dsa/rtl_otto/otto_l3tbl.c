@@ -1386,13 +1386,17 @@ int otto_l3tbl_host_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	slot = ctrl->cfg->find_slot(ctrl, r, true);
 	if (slot == -ENOENT)
 		slot = ctrl->cfg->find_slot(ctrl, r, false);
-	if (slot == -ENOSPC)
+	if (slot == -ENOSPC && !r->synthesized && otto_l3synth_make_room(ctrl))
+		slot = ctrl->cfg->find_slot(ctrl, r, false);
+	if (slot == -ENOSPC && !r->synthesized)
 		dev_err(ctrl->dev, "no slot for host route %pI4\n", &r->dst_ip);
 	if (slot < 0)
 		return slot;
 
 	dev_dbg(ctrl->dev, "Got slot for route: %d\n", slot);
 	err = ctrl->cfg->host_route_write(ctrl, slot, r);
+	if (!err)
+		r->host_slot = slot;
 	if (!err && r->tb_id == RT_TABLE_LOCAL)
 		otto_l3tbl_host_shadow(ctrl, r);
 	return err;
@@ -1435,6 +1439,48 @@ void otto_l3tbl_host_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 
 	if (r->tb_id == RT_TABLE_LOCAL && !r->replaced)
 		otto_l3tbl_host_unshadow(ctrl, r);
+}
+
+/* A synthesized host needs an ID for its next hop, for which otto_l3_route_alloc()
+ * would have the others make way. A bucket without a free slot only shows later.
+ */
+bool otto_l3tbl_synth_room(struct otto_l3_ctrl *ctrl)
+{
+	return !bitmap_full(ctrl->host_route_use_bm, MAX_HOST_ROUTES);
+}
+
+int otto_l3tbl_synth_clear(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	int slot, err;
+
+	slot = ctrl->cfg->find_slot(ctrl, r, true);
+	if (slot < 0)
+		return slot == -ENOENT ? 0 : slot;
+
+	r->attr.valid = false;
+	err = ctrl->cfg->host_route_write(ctrl, slot, r);
+	if (err)
+		r->attr.valid = true;
+
+	return err;
+}
+
+/* The switch sets the HIT bit of an entry it routes with, and never clears it.
+ * Writing the entry again does. A host whose entry cannot be read counts as in
+ * use.
+ */
+bool otto_l3tbl_930x_synth_used(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	struct otto_l3_route entry;
+
+	if (r->host_slot < 0 || otto_l3tbl_930x_host_route_read(ctrl, r->host_slot, &entry))
+		return true;
+	if (!entry.attr.valid || !entry.attr.hit)
+		return false;
+
+	otto_l3tbl_930x_host_route_write(ctrl, r->host_slot, r);
+
+	return true;
 }
 
 /* Drops a hold on an egress interface, and frees one no route holds any
@@ -1599,6 +1645,8 @@ int otto_l3tbl_route_intf_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r
 
 	/* vid = 0: Do not care about VID */
 	route->nh.if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, vlan, ROUTE_MTU_ID);
+	if (route->nh.if_id == -ENOSPC && !route->synthesized && otto_l3synth_make_room(ctrl))
+		route->nh.if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, vlan, ROUTE_MTU_ID);
 	return route->nh.if_id < 0 ? route->nh.if_id : 0;
 }
 
@@ -2460,6 +2508,10 @@ int otto_l3tbl_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
 		err = -EAGAIN;
 		goto unlock;
 	}
+	/* These hosts are no FIB routes to rebuild, and one may use CPU_NH_ID */
+	err = otto_l3synth_purge(ctrl);
+	if (err)
+		goto unlock;
 	if (!route_offload && ctrl->cfg->cpu_nh_setup && !ctrl->cpu_nh_reserved &&
 	    test_bit(CPU_NH_ID - MAX_ROUTES, ctrl->host_route_use_bm)) {
 		err = -EBUSY;
@@ -2512,5 +2564,6 @@ suspended:
 			err);
 unlock:
 	mutex_unlock(&ctrl->resource_lock);
+	otto_l3synth_request(ctrl);
 	return err;
 }
