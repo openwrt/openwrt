@@ -821,6 +821,21 @@ int otto_flow_prepare(struct otto_dsa_priv *priv)
 	return err;
 }
 
+/* Whether flows are accepted right now, whatever mode was requested */
+bool otto_flow_enabled(struct otto_dsa_priv *priv)
+{
+	struct otto_flow_ctrl *ctrl = otto_flow_ctrl_get(priv);
+	bool enabled;
+
+	if (!ctrl)
+		return false;
+	mutex_lock(&ctrl->lock);
+	enabled = ctrl->priv && ctrl->enabled && !READ_ONCE(ctrl->priv->flow_pie_failed);
+	mutex_unlock(&ctrl->lock);
+	kref_put(&ctrl->refs, otto_flow_ctrl_free);
+	return enabled;
+}
+
 int otto_flow_set_enabled(struct otto_dsa_priv *priv, bool enabled)
 {
 	struct otto_flow_ctrl *ctrl = otto_flow_ctrl_get(priv);

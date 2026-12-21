@@ -172,14 +172,15 @@
 #define CPU_NH_ID (MAX_ROUTES + MAX_HOST_ROUTES - 2)
 #define CPU_NH_INTF 127
 
-/* Explicit FIB traps can preempt force-PBR. CPU-only routing uses the
- * CPU-action next hop instead, so a policy rule can still route a packet.
+/* Explicit FIB traps can preempt force-PBR. CPU-only routing, and traps
+ * while flow offload is enabled, use the CPU-action next hop instead.
  */
 static bool otto_l3_route_cpu(struct otto_l3_ctrl *ctrl, const struct otto_l3_route_attr *attr)
 {
 	return (attr->type == ROUTE_TYPE_IP4UC || attr->type == ROUTE_TYPE_IP6UC) &&
 	       (attr->action == ROUTE_ACT_FORWARD || attr->action == ROUTE_ACT_TRAP2CPU) &&
-	       !ctrl->route_offload;
+	       (!ctrl->route_offload ||
+		(ctrl->fasttrack && attr->action == ROUTE_ACT_TRAP2CPU));
 }
 
 /* Whether ordinary routes forward in hardware right now. route_offload is what
@@ -1869,6 +1870,33 @@ static int otto_l3_930x_cpu_nh_setup(struct otto_l3_ctrl *ctrl)
 	if (err)
 		return err;
 	return (next_read & GENMASK(21, 0)) == next ? 0 : -EIO;
+}
+
+static int otto_l3_930x_flow_mtu_setup(struct otto_l3_ctrl *ctrl, bool enabled)
+{
+	struct otto_dsa_priv *priv = ctrl->priv;
+	u32 mtu = enabled ? ETH_DATA_LEN : DEFAULT_MTU;
+	u32 ip = 0, ip6 = 0;
+	int err;
+
+	/* The SDK writes MTUs in IP bytes, independently for both families. */
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP_MTU_CTRL(FLOW_MTU_ID), 0xffff, mtu);
+	if (err)
+		return err;
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP6_MTU_CTRL(FLOW_MTU_ID), 0xffff, mtu);
+	if (err)
+		return err;
+	err = regmap_read(priv->map, RTL930X_L3_IP_MTU_CTRL(FLOW_MTU_ID), &ip);
+	if (err)
+		return err;
+	err = regmap_read(priv->map, RTL930X_L3_IP6_MTU_CTRL(FLOW_MTU_ID), &ip6);
+	if (err)
+		return err;
+	if ((ip & 0xffff) != mtu || (ip6 & 0xffff) != mtu)
+		return -EIO;
+	priv->intf_mtus[FLOW_MTU_ID] = enabled ? mtu : 0;
+	priv->intf_mtu_count[FLOW_MTU_ID] = enabled ? 1 : 0;
+	return 0;
 }
 
 /* Configure L3 routing settings of the device:
@@ -7351,6 +7379,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.offload_resume = otto_l3_930x_offload_resume,
 	.routes_clear = otto_l3_930x_routes_clear,
 	.cpu_nh_setup = otto_l3_930x_cpu_nh_setup,
+	.flow_mtu_setup = otto_l3_930x_flow_mtu_setup,
 };
 
 const struct otto_l3_config otto_l3_931x_cfg = {
@@ -7466,24 +7495,46 @@ static void otto_l3_cpu_nh_put(struct otto_l3_ctrl *ctrl)
 	ctrl->cpu_nh_reserved = false;
 }
 
-/* Switch whether ordinary routes forward in hardware. Called under RTNL, never
- * under resource_lock.
+/* Withdraw every flow and stop accepting new ones. Without a flow controller
+ * there are none, which must not keep the routing mode from changing.
  */
-static int otto_l3_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
+static int otto_l3_flow_disable(struct otto_l3_ctrl *ctrl)
 {
+	int err = otto_flow_set_enabled(ctrl->priv, false);
+
+	return err == -EOPNOTSUPP ? 0 : err;
+}
+
+/* Switch flowtable offload (enabled) and whether ordinary routes forward in
+ * hardware. Called under RTNL, never under resource_lock: the flow controller
+ * takes that lock while withdrawing next hops.
+ */
+static int otto_l3_mode_set(struct otto_l3_ctrl *ctrl, bool enabled, bool route_offload)
+{
+	bool previous = ctrl->fasttrack;
 	bool retry;
 	int err;
 
 	ASSERT_RTNL();
-	if (!ctrl->offload_suspended && ctrl->route_offload == route_offload)
-		return 0;
+	if (!ctrl->offload_suspended && previous == enabled && ctrl->route_offload == route_offload)
+		return enabled ? otto_flow_set_enabled(ctrl->priv, true) :
+				 otto_l3_flow_disable(ctrl);
+
+	/* A routing mode change also withdraws active flow rules before tables
+	 * are rebuilt. Accept flows again only once the new mode is in place.
+	 */
+	err = otto_l3_flow_disable(ctrl);
+	if (!err && enabled)
+		err = otto_flow_prepare(ctrl->priv);
+	if (err)
+		return err;
 
 	mutex_lock(&ctrl->resource_lock);
 	if (ctrl->prefix_rows_stale || !otto_l3_mode_catchalls(ctrl)) {
 		err = -EAGAIN;
 		goto unlock;
 	}
-	if (!route_offload && ctrl->cfg->cpu_nh_setup && !ctrl->cpu_nh_reserved &&
+	if ((enabled || !route_offload) && ctrl->cfg->cpu_nh_setup && !ctrl->cpu_nh_reserved &&
 	    test_bit(CPU_NH_ID - MAX_ROUTES, ctrl->host_route_use_bm)) {
 		err = -EBUSY;
 		goto unlock;
@@ -7503,9 +7554,15 @@ static int otto_l3_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
 	err = otto_l3_synth_purge(ctrl, NULL);
 	if (err)
 		goto suspended;
+	WRITE_ONCE(ctrl->fasttrack, enabled);
 	WRITE_ONCE(ctrl->route_offload, route_offload);
-	if (!route_offload) {
+	if (enabled || !route_offload) {
 		err = otto_l3_cpu_nh_get(ctrl);
+		if (err)
+			goto suspended;
+	}
+	if (ctrl->cfg->flow_mtu_setup) {
+		err = ctrl->cfg->flow_mtu_setup(ctrl, enabled);
 		if (err)
 			goto suspended;
 	}
@@ -7518,19 +7575,26 @@ static int otto_l3_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
 		ctrl->cfg->offload_suspend(ctrl);
 		goto suspended;
 	}
-	if (route_offload)
+	if (!enabled && route_offload)
 		otto_l3_cpu_nh_put(ctrl);
 	otto_l3_mode_report(ctrl);
 	goto unlock;
 
 suspended:
 	/* Everything already traps. Keep offload suspended and the CPU next hop
-	 * reserved until a later write succeeds.
+	 * reserved, and accept no flows, until a later write succeeds.
 	 */
+	WRITE_ONCE(ctrl->fasttrack, previous || enabled);
 	otto_l3_mode_report(ctrl);
 	dev_err(ctrl->dev, "L3 mode transition failed (%d), routing remains on CPU\n", err);
 unlock:
 	mutex_unlock(&ctrl->resource_lock);
+	if (enabled) {
+		if (err)
+			otto_l3_flow_disable(ctrl);
+		else
+			err = otto_flow_set_enabled(ctrl->priv, true);
+	}
 	otto_l3_synth_request(ctrl);
 	return err;
 }
@@ -7559,6 +7623,7 @@ enum otto_l3_devlink_param_id {
 	OTTO_L3_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
 	OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
 	OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
+	OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD,
 };
 
 static const struct devlink_param otto_l3_devlink_params[] = {
@@ -7567,6 +7632,9 @@ static const struct devlink_param otto_l3_devlink_params[] = {
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
 				 "l3_host_synthesis", DEVLINK_PARAM_TYPE_BOOL,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD,
+				 "l3_flow_offload", DEVLINK_PARAM_TYPE_BOOL,
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 };
 
@@ -7582,6 +7650,9 @@ int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_para
 	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
 		ctx->val.vbool = READ_ONCE(ctrl->synthesize);
 		return 0;
+	case OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD:
+		ctx->val.vbool = otto_flow_enabled(priv);
+		return 0;
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -7596,10 +7667,13 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 	rtnl_lock();
 	switch (id) {
 	case OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD:
-		err = otto_l3_mode_set(ctrl, ctx->val.vbool);
+		err = otto_l3_mode_set(ctrl, ctrl->fasttrack, ctx->val.vbool);
 		break;
 	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
 		err = otto_l3_synth_set(ctrl, ctx->val.vbool);
+		break;
+	case OTTO_L3_DEVLINK_PARAM_ID_FLOW_OFFLOAD:
+		err = otto_l3_mode_set(ctrl, ctx->val.vbool, ctrl->route_offload);
 		break;
 	default:
 		err = -EOPNOTSUPP;
@@ -7610,8 +7684,9 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 	return err;
 }
 
-/* The parameters exist only while the L3 state does: devlink serializes their
- * accesses with registration and removal through its instance lock.
+/* The parameters exist only while the L3 state and the flow controller do:
+ * devlink serializes their accesses with registration and removal through its
+ * instance lock.
  */
 int otto_l3_devlink_register(struct otto_dsa_priv *priv)
 {

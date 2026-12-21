@@ -195,8 +195,9 @@ struct otto_l3_config {
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
-	/* What otto_l3_mode_set() needs to turn ordinary hardware routing off
-	 * and on. A family without them always routes in hardware.
+	/* What otto_l3_mode_set() needs to turn ordinary hardware routing and
+	 * flowtable offload off and on. A family without them always routes in
+	 * hardware and offloads no flows.
 	 *
 	 * offload_suspend() sends every packet that would be routed to the CPU,
 	 * by whatever means the family has, while the routes are rebuilt, and
@@ -211,6 +212,8 @@ struct otto_l3_config {
 	 * whose route_write needs no such next hop leaves it out.
 	 */
 	int (*cpu_nh_setup)(struct otto_l3_ctrl *ctrl);
+	/* Set the MTU entry that the next hops of flows use */
+	int (*flow_mtu_setup)(struct otto_l3_ctrl *ctrl, bool enabled);
 };
 
 /* A VID the tag gate lets through from some ports, only tagged or all frames */
@@ -285,7 +288,7 @@ struct otto_l3_ctrl {
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool route_offload;	/* requested: ordinary routes forward in hardware */
 	bool synthesize;	/* derive host entries from resolved on-link neighbours */
-	bool fasttrack;	/* only flowtable rules may forward in hardware */
+	bool fasttrack;	/* flowtable offload and CPU next hops for unicast traps */
 	bool devlink_registered;
 	bool cpu_nh_reserved;	/* routes may name CPU_NH_ID */
 	bool offload_suspended;	/* routed packets trap until a mode change completes */
