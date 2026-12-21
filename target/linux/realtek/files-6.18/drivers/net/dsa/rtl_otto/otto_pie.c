@@ -51,6 +51,7 @@
 #define RTL838X_ACL_CLR_CTRL			(0x6168)
 #define RTL839X_ACL_CLR_CTRL			(0x12fc)
 #define RTL930X_PIE_CLR_CTRL			(0xa66c)
+#define RTL930X_PIE_RULE_HIT_INDICATION(word)	(0xa670 + (word) * 4)
 #define RTL931X_PIE_CLR_CTRL			(0x42D8)
 
 #define RTL838X_DMY_REG27			(0x3378)
@@ -365,6 +366,7 @@ static void otto_pie_field_get(const struct otto_pie_cfg *cfg, const struct pie_
 		*mask = pr->otag_m;
 		break;
 	case PIE_FIELD_ITAG:
+	case PIE_FIELD_FWD_VID:
 		*data = pr->itag;
 		*mask = pr->itag_m;
 		break;
@@ -421,13 +423,24 @@ static void otto_pie_field_get(const struct otto_pie_cfg *cfg, const struct pie_
 		*data = pr->field_range_check;
 		*mask = pr->field_range_check_m;
 		break;
+	case PIE_FIELD_L34_HEADER:
+		*data = pr->l34_header;
+		*mask = pr->l34_header_m;
+		break;
+	case PIE_FIELD_SELECTOR0:
+		*data = pr->field_selector0;
+		*mask = pr->field_selector0_m;
+		break;
+	case PIE_FIELD_SELECTOR1:
+		*data = pr->field_selector1;
+		*mask = pr->field_selector1_m;
+		break;
+	case PIE_FIELD_SELECTOR_VALID:
+		*data = pr->field_selector_valid;
+		*mask = pr->field_selector_valid_m;
+		break;
 	case PIE_FIELD_META_DATA:
 	case PIE_FIELD_SLP:
-	case PIE_FIELD_FWD_VID:
-	case PIE_FIELD_L34_HEADER:
-	case PIE_FIELD_SELECTOR0:
-	case PIE_FIELD_SELECTOR1:
-	case PIE_FIELD_SELECTOR_VALID:
 		break;	/* no rule matches these */
 	}
 }
@@ -1908,11 +1921,12 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
 		/* The SDK calls this bit FWD_SEL, and our fwd_sel ACT_MSK_FWD.
-		 * It lets the forward action overwrite any drop. Without
-		 * ACT_MSK_FWD there is no forward action and it does nothing,
-		 * so the companion row of a pair can have it set.
+		 * It lets the forward action overwrite any drop. TC rules that
+		 * forward bypass all other checks and have it. A flow rule does
+		 * not, or it would undo the drop of a TC rule that matches the
+		 * same packet.
 		 */
-		r[14] |= BIT(14);
+		r[14] |= pr->bypass_sel ? BIT(14) : 0;
 	}
 	if (pr->phase == PHASE_VACL)
 		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
@@ -2312,6 +2326,176 @@ out_fail:
 out_unlock:
 	mutex_unlock(&priv->pie_mutex);
 	return err;
+}
+
+static int otto_pie_930x_flow_counters_clear(struct otto_dsa_priv *priv, int idx, int rows)
+{
+	u32 empty[2] = {};
+	int err = 0;
+
+	mutex_lock(&priv->reg_mutex);
+	for (int i = 0; i < rows; i++) {
+		err = otto_table_write(RTL9300_TBL_LOG, idx + i, &empty);
+		if (err)
+			break;
+		/* Longan hit indications are sticky W1C bits, independent of LOG.
+		 * Reset only this owned row after its counter is initialized. This
+		 * refreshes diagnostics; forwarding and aging use the LOG counter.
+		 */
+		err = regmap_write(priv->map, RTL930X_PIE_RULE_HIT_INDICATION((idx + i) / 32),
+				   BIT((idx + i) % 32));
+		if (err)
+			break;
+	}
+	mutex_unlock(&priv->reg_mutex);
+	return err;
+}
+
+int otto_pie_930x_flow_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+{
+	struct pie_rule companion = {};
+	int idx, err;
+
+	mutex_lock(&priv->pie_mutex);
+	if (!READ_ONCE(priv->flow_pie_reserved)) {
+		err = -EOPNOTSUPP;
+		goto out_unlock;
+	}
+	if (READ_ONCE(priv->flow_pie_failed)) {
+		err = -EIO;
+		goto out_unlock;
+	}
+	if (pr->is_ipv6) {
+		for (idx = RTL930X_PIE_FLOW6_FIRST; idx < RTL930X_PIE_FLOW_END; idx += 2)
+			if (!test_bit(idx, priv->pie_use_bm) &&
+			    !test_bit(idx + 1, priv->pie_use_bm))
+				break;
+	} else {
+		idx = find_next_zero_bit(priv->pie_use_bm, RTL930X_PIE_FLOW6_FIRST,
+					 RTL930X_PIE_FLOW_FIRST);
+	}
+	if (idx >= (pr->is_ipv6 ? RTL930X_PIE_FLOW_END : RTL930X_PIE_FLOW6_FIRST)) {
+		err = -ENOSPC;
+		goto out_unlock;
+	}
+
+	pr->phase = PHASE_VACL;
+	pr->id = idx;
+	pr->n_rows = pr->is_ipv6 ? 2 : 1;
+	pr->tid = 0;
+	pr->tid_m = 1;
+	pr->frame_type = pr->is_ipv6 ? 3 : 2;
+	pr->frame_type_m = 3;
+	pr->cond_and1 = pr->is_ipv6;
+	pr->cond_and2 = false;
+	pr->igr_normal_port = true;
+	pr->igr_normal_port_m = true;
+	pr->not_first_frag = false;
+	pr->not_first_frag_m = true;
+	pr->content_too_deep = false;
+	pr->content_too_deep_m = true;
+	/* L34_HEADER bit 2 catches every fragment, including the first one.
+	 * TTL buckets 2 (2..254) and 3 (255) both have bit 1 set.
+	 */
+	pr->l34_header = BIT(1);
+	pr->l34_header_m = BIT(1) | BIT(2);
+	if (pr->is_ipv6) {
+		pr->l34_header_m |= GENMASK(12, 6);
+		pr->field_selector1 = (pr->tos_proto & 0xff) << 8;
+		pr->field_selector1_m = 0xff00;
+		pr->field_selector_valid = BIT(1);
+		pr->field_selector_valid_m = BIT(1);
+	} else {
+		pr->field_selector0 = 0x4500;
+		pr->field_selector0_m = 0xff00;
+		pr->field_selector_valid = BIT(0);
+		pr->field_selector_valid_m = BIT(0);
+	}
+	pr->packet_cntr = idx;
+	pr->last_packet_cnt = 0;
+	pr->log_sel = true;
+	pr->log_octets = false;
+	pr->valid = true;
+
+	/* RTL930x logs one complete LOG entry per rule ID. Clear it before
+	 * publishing the classifier so recycled IDs never inherit traffic.
+	 */
+	err = otto_pie_930x_flow_counters_clear(priv, idx, pr->n_rows);
+	if (err)
+		goto out_fail;
+
+	if (pr->is_ipv6) {
+		/* Longan aggr_1 joins even row 2n with 2n+1 in one block. The
+		 * combined hit belongs to the lower row, which alone has actions.
+		 * Publish the inert companion first and the AND1 head last: no
+		 * intermediate state can route a partial IPv6 address match.
+		 */
+		companion.phase = PHASE_VACL;
+		companion.is_ipv6 = true;
+		companion.valid = true;
+		companion.tid = 1;
+		companion.tid_m = 1;
+		companion.frame_type = 3;
+		companion.frame_type_m = 3;
+		companion.frame_type_l4 = pr->frame_type_l4;
+		companion.frame_type_l4_m = pr->frame_type_l4_m;
+		companion.dip6 = pr->dip6;
+		companion.dip6_m = pr->dip6_m;
+		companion.tos_proto = pr->tos_proto;
+		companion.tos_proto_m = pr->tos_proto_m;
+		companion.tcp_info = pr->tcp_info;
+		companion.tcp_info_m = pr->tcp_info_m;
+		companion.sport = pr->sport;
+		companion.sport_m = pr->sport_m;
+		companion.dport = pr->dport;
+		companion.dport_m = pr->dport_m;
+		err = otto_pie_row_write(priv, idx + 1, &companion);
+		if (err)
+			goto out_fail;
+	}
+
+	err = otto_pie_row_write(priv, idx, pr);
+	if (err)
+		goto out_fail;
+	for (int i = 0; i < pr->n_rows; i++)
+		set_bit(idx + i, priv->pie_use_bm);
+	err = regmap_set_bits(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, BIT(idx / PIE_BLOCK_SIZE));
+	if (err)
+		goto out_fail;
+	goto out_unlock;
+out_fail:
+	pr->valid = false;
+	otto_pie_930x_flow_fail(priv);
+out_unlock:
+	mutex_unlock(&priv->pie_mutex);
+	return err;
+}
+
+void otto_pie_930x_flow_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+{
+	int rows = otto_pie_rule_rows(pr);
+	int err = 0;
+
+	if (pr->id < RTL930X_PIE_FLOW_FIRST || pr->id + rows > RTL930X_PIE_FLOW_END)
+		return;
+
+	mutex_lock(&priv->pie_mutex);
+	pr->valid = false;
+	if (!READ_ONCE(priv->flow_pie_failed)) {
+		/* Withdraw the forwarding head before touching its companion. */
+		for (int i = 0; i < rows; i++) {
+			err = otto_pie_row_write(priv, pr->id + i, NULL);
+			if (err)
+				break;
+		}
+		if (!err)
+			err = otto_pie_930x_flow_counters_clear(priv, pr->id, rows);
+		if (err)
+			otto_pie_930x_flow_fail(priv);
+	}
+	for (int i = 0; i < rows; i++)
+		clear_bit(pr->id + i, priv->pie_use_bm);
+	mutex_unlock(&priv->pie_mutex);
 }
 
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
