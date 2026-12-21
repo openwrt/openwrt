@@ -8,6 +8,7 @@
 #include <linux/iopoll.h>
 #include <linux/lockdep.h>
 #include <linux/regmap.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <net/ipv6.h>
 
@@ -3511,6 +3512,87 @@ int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv)
 out_fail:
 	otto_pie_930x_flow_fail(priv);
 out_unlock:
+	mutex_unlock(&priv->pie_mutex);
+	return err;
+}
+
+/* A register in a debug dump, zero if it cannot be read */
+static u32 otto_pie_930x_dump_reg(struct otto_dsa_priv *priv, u32 reg)
+{
+	u32 v = 0;
+
+	regmap_read(priv->map, reg, &v);
+
+	return v;
+}
+
+/* Read the hardware image, rather than re-encoding the software rule. The flow
+ * controller holds its lock so row ownership cannot change during this dump.
+ */
+int otto_pie_930x_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s,
+			  const struct pie_rule *pr)
+{
+	u32 entry[19], counter[2];
+	int rows = pr && pr->n_rules == 2 ? 2 : 1;
+	int err = 0;
+
+	if (priv->pie->n_blocks != 16)
+		return -EOPNOTSUPP;
+	if (pr && (pr->id < RTL930X_PIE_FLOW_FIRST ||
+		   pr->id + rows > RTL930X_PIE_FLOW_END))
+		return -EINVAL;
+	mutex_lock(&priv->pie_mutex);
+	mutex_lock(&priv->reg_mutex);
+	if (!pr) {
+		seq_printf(s, "phase %08x\nlookup %08x\n",
+			   otto_pie_930x_dump_reg(priv, RTL930X_PIE_BLK_PHASE_CTRL),
+			   otto_pie_930x_dump_reg(priv, RTL930X_PIE_BLK_LOOKUP_CTRL));
+		for (int i = 0; i < 12; i++) {
+			u32 reg = RTL930X_PARSER_FIELD_SELECTOR(i);
+
+			if (i > 1 && i < 6)
+				continue;
+			seq_printf(s, "selector %d %08x\n", i, otto_pie_930x_dump_reg(priv, reg));
+		}
+		for (int t = RTL930X_PIE_FLOW_TEMPLATE;
+		     t <= RTL930X_PIE_FLOW6_TAIL_TEMPLATE; t++) {
+			u32 reg = RTL930X_PIE_TMPLTE_CTRL(t);
+
+			seq_printf(s, "template %d %08x %08x %08x\n", t,
+				   otto_pie_930x_dump_reg(priv, reg),
+				   otto_pie_930x_dump_reg(priv, reg + 4),
+				   otto_pie_930x_dump_reg(priv, reg + 8));
+		}
+		for (int block = RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE;
+		     block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE; block++)
+			seq_printf(s, "block %d templates %08x group %08x\n", block,
+				   otto_pie_930x_dump_reg(priv, RTL930X_PIE_BLK_TMPLTE_CTRL(block)),
+				   otto_pie_930x_dump_reg(priv, RTL930X_PIE_BLK_GROUP_CTRL(block)));
+		goto out_unlock;
+	}
+	for (int i = 0; i < rows; i++) {
+		int row = pr->id + i;
+		u32 hits = otto_pie_930x_dump_reg(priv, RTL930X_PIE_RULE_HIT_INDICATION(row / 32));
+
+		seq_printf(s, "row %d hit %u\n", row, !!(hits & BIT(row % 32)));
+		err = otto_table_read(RTL9300_TBL_IACL, row, &entry);
+		if (err) {
+			seq_printf(s, "row %d acl_error %d\n", row, err);
+			break;
+		}
+		seq_printf(s, "row %d acl", row);
+		for (int word = 0; word < ARRAY_SIZE(entry); word++)
+			seq_printf(s, " %08x", entry[word]);
+		seq_putc(s, '\n');
+		err = otto_table_read(RTL9300_TBL_LOG, row, &counter);
+		if (err) {
+			seq_printf(s, "row %d log_error %d\n", row, err);
+			break;
+		}
+		seq_printf(s, "row %d log %08x %08x\n", row, counter[0], counter[1]);
+	}
+out_unlock:
+	mutex_unlock(&priv->reg_mutex);
 	mutex_unlock(&priv->pie_mutex);
 	return err;
 }

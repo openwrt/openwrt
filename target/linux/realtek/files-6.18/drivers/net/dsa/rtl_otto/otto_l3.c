@@ -6950,17 +6950,21 @@ static int otto_l3_930x_router_mac_dump(struct otto_l3_ctrl *ctrl, struct seq_fi
 /* Every router MAC update holds the register lock, and every mode change the
  * resource lock as well.
  */
-static int otto_l3_router_mac_show(struct seq_file *m, void *v)
+static int otto_l3_router_mac_dump(struct otto_l3_ctrl *ctrl, struct seq_file *s)
 {
-	struct otto_l3_ctrl *ctrl = m->private;
 	int err;
 
 	mutex_lock(&ctrl->resource_lock);
 	mutex_lock(ctrl->lock);
-	err = ctrl->cfg->router_mac_dump(ctrl, m);
+	err = ctrl->cfg->router_mac_dump(ctrl, s);
 	mutex_unlock(ctrl->lock);
 	mutex_unlock(&ctrl->resource_lock);
 	return err;
+}
+
+static int otto_l3_router_mac_show(struct seq_file *m, void *v)
+{
+	return otto_l3_router_mac_dump(m->private, m);
 }
 DEFINE_SHOW_ATTRIBUTE(otto_l3_router_mac);
 
@@ -7392,6 +7396,16 @@ static const struct of_device_id otto_l3_of_ids[] = {
 	{ .compatible = "realtek,rtl9311-switch", .data = &otto_l3_931x_cfg, },
 	{ /* sentinel */ }
 };
+
+/* The caller holds the flow-controller lock, keeping @priv alive */
+int otto_l3_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s)
+{
+	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
+
+	if (!ctrl || !ctrl->cfg->router_mac_dump)
+		return -EOPNOTSUPP;
+	return otto_l3_router_mac_dump(ctrl, s);
+}
 
 static bool otto_l3_mode_catchalls(struct otto_l3_ctrl *ctrl)
 {

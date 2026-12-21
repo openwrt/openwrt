@@ -305,6 +305,7 @@ void otto_l3_port_changed(struct otto_dsa_priv *priv, int port);
 void otto_l3_bridge_changed(struct otto_dsa_priv *priv);
 void otto_l3_isolation_changed(struct otto_dsa_priv *priv);
 bool otto_l3_fasttrack(struct otto_dsa_priv *priv);
+int otto_l3_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s);
 int otto_l3_devlink_register(struct otto_dsa_priv *priv);
 int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
 int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
