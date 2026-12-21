@@ -21,8 +21,11 @@
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
-/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
+/* Flow offload uses blocks 3..15 as VACL; blocks 0..2 retain priority for tc.
+ * Blocks 3..8 hold IPv4 rows; blocks 9..15 hold IPv6 row pairs.
+ */
 #define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW6_FIRST	(9 * PIE_BLOCK_SIZE)
 #define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
 
 struct pie_rule;
@@ -43,6 +46,7 @@ struct otto_pie_tc_status {
 	struct otto_pie_tc_block blocks[MAX_PIE_ENTRIES / PIE_BLOCK_SIZE];
 	int n_blocks;
 	bool flow_reserved;
+	bool flow_failed;
 };
 
 /* What the rows are for that tc does not get */
@@ -151,5 +155,7 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
 void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_init(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_PIE_H */

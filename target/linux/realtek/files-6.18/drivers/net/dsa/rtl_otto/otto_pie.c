@@ -8,6 +8,7 @@
 #include <linux/iopoll.h>
 #include <linux/lockdep.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <net/ipv6.h>
 
@@ -66,6 +67,12 @@
 #define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
 #define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
 
+/* User templates of the blocks that flow offload reserves */
+#define RTL930X_PIE_FLOW_TEMPLATE		6
+#define RTL930X_PIE_FLOW6_HEAD_TEMPLATE		7
+#define RTL930X_PIE_FLOW6_TAIL_TEMPLATE		8
+#define RTL930X_PIE_FLOW_BLOCKS			GENMASK(15, 3)
+
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
 #define PIE_ENTRY_WORDS 22		/* of the widest row, on RTL931x */
@@ -75,6 +82,7 @@ void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *s
 {
 	guard(mutex)(&priv->pie_mutex);
 	status->flow_reserved = priv->flow_pie_reserved;
+	status->flow_failed = priv->flow_pie_failed;
 	status->n_blocks = priv->pie->n_blocks;
 	for (int block = 0; block < status->n_blocks; block++) {
 		struct otto_pie_tc_block *b = &status->blocks[block];
@@ -245,6 +253,11 @@ enum otto_pie_field {
 	PIE_FIELD_RANGE_CHK,
 	PIE_FIELD_META_DATA,
 	PIE_FIELD_SLP,		/* Source logical port */
+	PIE_FIELD_FWD_VID,	/* VLAN the frame is forwarded in */
+	PIE_FIELD_L34_HEADER,	/* TTL, fragments and IPv6 extension headers */
+	PIE_FIELD_SELECTOR0,	/* 16 bits from where a parser field selector points */
+	PIE_FIELD_SELECTOR1,
+	PIE_FIELD_SELECTOR_VALID,	/* The selectors that found theirs */
 };
 
 /* Whether template t has every field that the rule matches */
@@ -410,6 +423,11 @@ static void otto_pie_field_get(const struct otto_pie_cfg *cfg, const struct pie_
 		break;
 	case PIE_FIELD_META_DATA:
 	case PIE_FIELD_SLP:
+	case PIE_FIELD_FWD_VID:
+	case PIE_FIELD_L34_HEADER:
+	case PIE_FIELD_SELECTOR0:
+	case PIE_FIELD_SELECTOR1:
+	case PIE_FIELD_SELECTOR_VALID:
 		break;	/* no rule matches these */
 	}
 }
@@ -1725,7 +1743,8 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 
 /* RTL930X */
 
-/* Templates 0-4 are predefined in the SoC; otto_pie_930x_init() sets up user template 5.
+/* Templates 0-4 are predefined in the SoC; otto_pie_930x_init() sets up user template 5
+ * and otto_pie_930x_flow_init() the user templates 6-8.
  * Their VLAN field can be another tag, depending on RTL930X_PIE_CTRL: we use the inner one.
  */
 static const u8 rtl930x_templates[][N_FIXED_FIELDS] = {
@@ -1754,36 +1773,84 @@ static const u8 rtl930x_templates[][N_FIXED_FIELDS] = {
 		PIE_FIELD_SIP0, PIE_FIELD_SIP1, PIE_FIELD_SIP2, PIE_FIELD_SIP3,
 		PIE_FIELD_SIP4, PIE_FIELD_SIP5, PIE_FIELD_SIP6, PIE_FIELD_SIP7,
 		PIE_FIELD_IP_TOS_PROTO, PIE_FIELD_TCP_INFO, PIE_FIELD_L4_SPORT, PIE_FIELD_L4_DPORT,
+	}, {
+		/* 6: an IPv4 flow */
+		PIE_FIELD_SIP0, PIE_FIELD_SIP1, PIE_FIELD_DIP0, PIE_FIELD_DIP1,
+		PIE_FIELD_IP_TOS_PROTO, PIE_FIELD_TCP_INFO, PIE_FIELD_L4_SPORT, PIE_FIELD_L4_DPORT,
+		PIE_FIELD_FWD_VID, PIE_FIELD_L34_HEADER, PIE_FIELD_SELECTOR0,
+		PIE_FIELD_SELECTOR_VALID,
+	}, {
+		/* 7: the head row of an IPv6 flow */
+		PIE_FIELD_SIP0, PIE_FIELD_SIP1, PIE_FIELD_SIP2, PIE_FIELD_SIP3,
+		PIE_FIELD_SIP4, PIE_FIELD_SIP5, PIE_FIELD_SIP6, PIE_FIELD_SIP7,
+		PIE_FIELD_SELECTOR1, PIE_FIELD_L34_HEADER, PIE_FIELD_FWD_VID,
+		PIE_FIELD_SELECTOR_VALID,
+	}, {
+		/* 8: and its companion, with the fields of template 3 */
+		PIE_FIELD_DIP0, PIE_FIELD_DIP1, PIE_FIELD_DIP2, PIE_FIELD_DIP3,
+		PIE_FIELD_DIP4, PIE_FIELD_DIP5, PIE_FIELD_DIP6, PIE_FIELD_DIP7,
+		PIE_FIELD_IP_TOS_PROTO, PIE_FIELD_TCP_INFO, PIE_FIELD_L4_SPORT, PIE_FIELD_L4_DPORT,
 	},
 };
 
-/* What the SoC calls the fields of user template 5 */
-static const u8 rtl930x_user_template[N_FIXED_FIELDS] = {
-	11, 12, 27, 28, 29, 30, 31, 32, 15, 19, 16, 17,
+/* What the SoC calls the fields of the user templates, from template 5 on */
+static const u8 rtl930x_user_templates[][N_FIXED_FIELDS] = {
+	{ 11, 12, 27, 28, 29, 30, 31, 32, 15, 19, 16, 17 },
+	{ 11, 12, 13, 14, 15, 19, 16, 17, 43, 18, 21, 20 },
+	{ 11, 12, 27, 28, 29, 30, 31, 32, 22, 18, 43, 20 },
+	{ 13, 14, 33, 34, 35, 36, 37, 38, 15, 19, 16, 17 },
 };
 
 /* Template fields SIP2 to SIP7 share their IDs with the parser's field selectors
- * 6 to 11, so set these up to extract the words of the IPv6 source address.
+ * 6 to 11, so these extract the words of the IPv6 source address.
  */
-static int otto_pie_930x_setup_sip_selectors(struct otto_dsa_priv *priv)
+static u32 otto_pie_930x_sip_selector(int i)
+{
+	return 4 | ((15 - i) << 3);
+}
+
+static int otto_pie_930x_check_sip_selectors(struct otto_dsa_priv *priv)
 {
 	for (int i = 6; i < 12; i++) {
-		u32 reg = RTL930X_PARSER_FIELD_SELECTOR(i);
-		u32 value = 4 | ((15 - i) << 3);
 		u32 v;
 		int err;
 
-		err = regmap_write_bits(priv->map, reg, RTL930X_PARSER_FIELD_SELECTOR_MASK, value);
+		err = regmap_read(priv->map, RTL930X_PARSER_FIELD_SELECTOR(i), &v);
 		if (err)
 			return err;
-		err = regmap_read(priv->map, reg, &v);
-		if (err)
-			return err;
-		if ((v & RTL930X_PARSER_FIELD_SELECTOR_MASK) != value)
+		if ((v & RTL930X_PARSER_FIELD_SELECTOR_MASK) != otto_pie_930x_sip_selector(i))
 			return -EIO;
 	}
 
 	return 0;
+}
+
+static int otto_pie_930x_setup_sip_selectors(struct otto_dsa_priv *priv)
+{
+	for (int i = 6; i < 12; i++) {
+		int err = regmap_write_bits(priv->map, RTL930X_PARSER_FIELD_SELECTOR(i),
+					    RTL930X_PARSER_FIELD_SELECTOR_MASK,
+					    otto_pie_930x_sip_selector(i));
+
+		if (err)
+			return err;
+	}
+
+	return otto_pie_930x_check_sip_selectors(priv);
+}
+
+static int otto_pie_930x_template_check(struct otto_dsa_priv *priv, int t)
+{
+	return otto_pie_user_template_check(priv, RTL930X_PIE_TMPLTE_CTRL(t),
+					    rtl930x_user_templates[t - PIE_USER_TEMPLATE]);
+}
+
+static int otto_pie_930x_template_setup(struct otto_dsa_priv *priv, int t)
+{
+	int err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(t),
+					       rtl930x_user_templates[t - PIE_USER_TEMPLATE]);
+
+	return err ? err : otto_pie_930x_template_check(priv, t);
 }
 
 static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
@@ -1952,6 +2019,301 @@ void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
 	WRITE_ONCE(priv->flow_pie_reserved, false);
 }
 
+/* -EIO if a register field does not hold the value */
+static int otto_pie_930x_verify(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 value)
+{
+	u32 v = 0;
+	int err;
+
+	err = regmap_read(priv->map, reg, &v);
+	if (err)
+		return err;
+
+	return (v & mask) == value ? 0 : -EIO;
+}
+
+/* Write a register field and read it back: -EIO if the hardware did not keep it */
+static int otto_pie_930x_write_verify(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 value)
+{
+	int err = regmap_write_bits(priv->map, reg, mask, value);
+
+	return err ? err : otto_pie_930x_verify(priv, reg, mask, value);
+}
+
+/* The rows of a block are written for the templates it is noted to select */
+static int otto_pie_930x_flow_block_templates(struct otto_dsa_priv *priv, int block, const u8 *t)
+{
+	int err = otto_pie_block_templates_write(priv, block, t);
+
+	return err ? err : otto_pie_930x_verify(priv, RTL930X_PIE_BLK_TMPLTE_CTRL(block),
+						GENMASK(7, 0), t[0] | t[1] << 4);
+}
+
+/* A timed-out table operation may have left a rule active. Disable every
+ * flow block before the caller releases or reuses its next-hop resources.
+ * No later operation may re-enable these blocks until the switch restarts.
+ */
+static void otto_pie_930x_flow_fail(struct otto_dsa_priv *priv)
+{
+	u32 v;
+
+	if (!READ_ONCE(priv->flow_pie_failed))
+		dev_err(priv->dev, "flow table programming failed, disabling flow offload\n");
+	WRITE_ONCE(priv->flow_pie_failed, true);
+	if (regmap_write_bits(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, RTL930X_PIE_FLOW_BLOCKS, 0))
+		dev_err(priv->dev, "flow blocks not disabled\n");
+	/* Flush the register write before returning resources to the caller. */
+	regmap_read(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, &v);
+}
+
+/* Only registers changed by flow preparation belong to this snapshot. Restore
+ * their defined fields, preserving concurrent changes to retained TC blocks.
+ */
+struct otto_pie_flow_state {
+	/* 19 shared registers plus the group of each of 13 flow blocks. */
+	struct {
+		u32 reg, mask, value;
+	} regs[32];
+	u8 templates[RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE][PIE_BLOCK_TEMPLATES];
+	unsigned int n_regs;
+	int err;	/* first register that could not be saved */
+};
+
+static void otto_pie_930x_flow_save(struct otto_dsa_priv *priv, struct otto_pie_flow_state *state,
+				    u32 reg, u32 mask)
+{
+	unsigned int i = state->n_regs++;
+	u32 v = 0;
+
+	state->regs[i].reg = reg;
+	state->regs[i].mask = mask;
+	if (!state->err)
+		state->err = regmap_read(priv->map, reg, &v);
+	state->regs[i].value = v & mask;
+}
+
+static int otto_pie_930x_flow_restore(struct otto_dsa_priv *priv,
+				      struct otto_pie_flow_state *state, unsigned int i)
+{
+	return otto_pie_930x_write_verify(priv, state->regs[i].reg, state->regs[i].mask,
+					  state->regs[i].value);
+}
+
+int otto_pie_930x_flow_init(struct otto_dsa_priv *priv)
+{
+	struct otto_pie_flow_state *state = NULL;
+	int idx, err = 0;
+
+	if (priv->pie->n_blocks != 16)
+		return -EOPNOTSUPP;
+	mutex_lock(&priv->pie_mutex);
+	if (READ_ONCE(priv->flow_pie_failed) ||
+	    (priv->pie_failed_blocks & RTL930X_PIE_FLOW_BLOCKS)) {
+		err = -EIO;
+		goto out_free;
+	}
+	if (READ_ONCE(priv->flow_pie_reserved))
+		goto out_free;
+	state = devm_kzalloc(priv->dev, sizeof(*state), GFP_KERNEL);
+	if (!state) {
+		err = -ENOMEM;
+		goto out_unlock;
+	}
+	/* TC template 5 and fixed template 4 use the same source selectors as
+	 * flow offload. Verify their baseline before touching shared selectors.
+	 * Other configurable templates may use selectors with another meaning.
+	 */
+	for (int block = 0; block < RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE; block++) {
+		u32 templates;
+
+		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &templates);
+		if (err)
+			goto out_free;
+		for (int i = 0; i < 2; i++) {
+			u32 t = (templates >> (i * 4)) & 0xf;
+
+			if ((t >= RTL930X_PIE_FLOW_TEMPLATE && t <= 9) ||
+			    ((t == 4 || t == PIE_USER_TEMPLATE) &&
+			     otto_pie_930x_check_sip_selectors(priv)) ||
+			    (t == PIE_USER_TEMPLATE &&
+			     otto_pie_930x_template_check(priv, t))) {
+				err = -EBUSY;
+				goto out_free;
+			}
+		}
+	}
+
+	/* Keep the reservation throughout preparation, even while L3 mode is
+	 * still off.
+	 */
+	err = otto_pie_930x_flow_reserve(priv);
+	if (err)
+		goto out_free;
+	priv->flow_pie = state;
+
+	/* Lookup is saved first and restored last, after every row is empty. */
+	otto_pie_930x_flow_save(priv, state, RTL930X_PIE_BLK_LOOKUP_CTRL, RTL930X_PIE_FLOW_BLOCKS);
+	otto_pie_930x_flow_save(priv, state, RTL930X_PIE_BLK_PHASE_CTRL, RTL930X_PIE_FLOW_BLOCKS);
+	for (int t = RTL930X_PIE_FLOW_TEMPLATE; t <= RTL930X_PIE_FLOW6_TAIL_TEMPLATE; t++)
+		for (int i = 0; i < PIE_USER_TEMPLATE_WORDS; i++)
+			otto_pie_930x_flow_save(priv, state, RTL930X_PIE_TMPLTE_CTRL(t) + i * 4,
+						otto_pie_user_template_mask(i));
+	for (int i = 0; i < 12; i++)
+		if (i < 2 || i >= 6)
+			otto_pie_930x_flow_save(priv, state, RTL930X_PARSER_FIELD_SELECTOR(i),
+						RTL930X_PARSER_FIELD_SELECTOR_MASK);
+	for (int block = RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE;
+	     block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE; block++)
+		otto_pie_930x_flow_save(priv, state, RTL930X_PIE_BLK_GROUP_CTRL(block),
+					GENMASK(7, 0));
+	memcpy(state->templates, priv->pie_templates, sizeof(state->templates));
+	/* A snapshot that misses a register cannot be restored */
+	err = state->err;
+	if (err)
+		goto out_fail;
+
+	err = otto_pie_930x_write_verify(priv, RTL930X_PIE_BLK_LOOKUP_CTRL,
+					 RTL930X_PIE_FLOW_BLOCKS, 0);
+	if (err)
+		goto out_fail;
+	for (idx = RTL930X_PIE_FLOW_FIRST; idx < RTL930X_PIE_FLOW_END; idx++) {
+		err = otto_pie_row_write(priv, idx, NULL);
+		if (err)
+			goto out_fail;
+	}
+
+	/* SDK dal_longan_pie_template_set(): five six-bit field selectors per
+	 * register, three registers for each configurable template (IDs 5..9).
+	 */
+	for (int t = RTL930X_PIE_FLOW_TEMPLATE; t <= RTL930X_PIE_FLOW6_TAIL_TEMPLATE; t++) {
+		err = otto_pie_930x_template_setup(priv, t);
+		if (err)
+			goto out_fail;
+	}
+
+	/* Format 4 starts at the IP header; offset zero yields version/IHL and
+	 * TOS. Requiring 0x45 in its first byte leaves IPv4 options in software.
+	 */
+	err = otto_pie_930x_write_verify(priv, RTL930X_PARSER_FIELD_SELECTOR(0),
+					 RTL930X_PARSER_FIELD_SELECTOR_MASK, 4);
+	if (err)
+		goto out_fail;
+	/* L3 format 2 starts after EtherType and bypasses VLAN tags. RTL9303
+	 * hardware captures confirm that the offset counts 16-bit words:
+	 * offset 3 selects IPv6 bytes 6..7 (Next Header and Hop Limit).
+	 * Match the base Next Header to exclude extension chains even when
+	 * the parser exposes their final transport fields.
+	 */
+	err = otto_pie_930x_write_verify(priv, RTL930X_PARSER_FIELD_SELECTOR(1),
+					 RTL930X_PARSER_FIELD_SELECTOR_MASK, 2 | (3 << 3));
+	if (err)
+		goto out_fail;
+	/* Longan assigns the same physical template IDs to SIP2..7 and user
+	 * selectors 6..11. Define both interpretations identically instead of
+	 * depending on parser reset/bootloader state. IPv6 SIP2 is header bytes
+	 * 18..19, through SIP7 at bytes 8..9: word offsets 9 down to 4.
+	 */
+	err = otto_pie_930x_setup_sip_selectors(priv);
+	if (err)
+		goto out_fail;
+	/* Longan permits any block to select VACL, including blocks 8..15
+	 * that the default driver setup assigns to IACL. Force-routing action
+	 * 6 is a VACL action. Leave the earlier tc blocks and their templates
+	 * untouched so they retain priority over connection forwarding.
+	 */
+	err = otto_pie_930x_write_verify(priv, RTL930X_PIE_BLK_PHASE_CTRL,
+					 RTL930X_PIE_FLOW_BLOCKS, 0);
+	if (err)
+		goto out_fail;
+	for (int block = RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE;
+	     block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE; block++) {
+		static const u8 v4[] = { RTL930X_PIE_FLOW_TEMPLATE, 0 };
+		static const u8 v6[] = { RTL930X_PIE_FLOW6_HEAD_TEMPLATE,
+					 RTL930X_PIE_FLOW6_TAIL_TEMPLATE };
+		bool ipv6 = block >= RTL930X_PIE_FLOW6_FIRST / PIE_BLOCK_SIZE;
+
+		/* Lower group, logic, then physical block IDs win. Give flows
+		 * the lowest group/logic priority; any earlier tc block wins,
+		 * including when it also uses the maximum group/logic IDs.
+		 */
+		err = otto_pie_930x_write_verify(priv, RTL930X_PIE_BLK_GROUP_CTRL(block),
+						 GENMASK(7, 0), GENMASK(7, 0));
+		if (err)
+			goto out_fail;
+		err = otto_pie_930x_flow_block_templates(priv, block, ipv6 ? v6 : v4);
+		if (err)
+			goto out_fail;
+	}
+
+	goto out_unlock;
+out_fail:
+	otto_pie_930x_flow_fail(priv);
+	goto out_unlock;
+out_free:
+	if (state)
+		devm_kfree(priv->dev, state);
+out_unlock:
+	mutex_unlock(&priv->pie_mutex);
+	return err;
+}
+
+/* The flow controller gates callbacks and removes all rules before release.
+ * Failed hardware operations retain ownership until reboot: restoring a saved
+ * lookup bit could otherwise expose a stale rule with a reused next-hop.
+ */
+int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv)
+{
+	struct otto_pie_flow_state *state;
+	int idx, err = 0;
+
+	mutex_lock(&priv->pie_mutex);
+	if (!READ_ONCE(priv->flow_pie_reserved))
+		goto out_unlock;
+	if (READ_ONCE(priv->flow_pie_failed)) {
+		err = -EIO;
+		goto out_unlock;
+	}
+	idx = find_next_bit(priv->pie_use_bm, RTL930X_PIE_FLOW_END,
+			    RTL930X_PIE_FLOW_FIRST);
+	if (idx < RTL930X_PIE_FLOW_END) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
+	state = priv->flow_pie;
+	err = otto_pie_930x_write_verify(priv, RTL930X_PIE_BLK_LOOKUP_CTRL,
+					 RTL930X_PIE_FLOW_BLOCKS, 0);
+	if (err)
+		goto out_fail;
+	for (idx = RTL930X_PIE_FLOW_FIRST; idx < RTL930X_PIE_FLOW_END; idx++) {
+		err = otto_pie_row_write(priv, idx, NULL);
+		if (err)
+			goto out_fail;
+	}
+	for (unsigned int i = 1; i < state->n_regs; i++) {
+		err = otto_pie_930x_flow_restore(priv, state, i);
+		if (err)
+			goto out_fail;
+	}
+	for (int block = RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE;
+	     block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE; block++) {
+		err = otto_pie_930x_flow_block_templates(priv, block, state->templates[block]);
+		if (err)
+			goto out_fail;
+	}
+	err = otto_pie_930x_flow_restore(priv, state, 0);
+	if (err)
+		goto out_fail;
+	otto_pie_930x_flow_release(priv);
+	priv->flow_pie = NULL;
+	devm_kfree(priv->dev, state);
+	goto out_unlock;
+out_fail:
+	otto_pie_930x_flow_fail(priv);
+out_unlock:
+	mutex_unlock(&priv->pie_mutex);
+	return err;
+}
+
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
 	int err;
@@ -1987,12 +2349,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	if (err)
 		return err;
 
-	err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
-					   rtl930x_user_template);
-	if (!err)
-		err = otto_pie_user_template_check(priv,
-						   RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
-						   rtl930x_user_template);
+	err = otto_pie_930x_template_setup(priv, PIE_USER_TEMPLATE);
 	if (!err)
 		err = otto_pie_930x_setup_sip_selectors(priv);
 	if (err) {
