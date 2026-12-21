@@ -18,6 +18,10 @@
 /* The entries a family that routes through the PIE keeps for L3, from l3_first on */
 #define PIE_L3_RULES		512
 
+/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
+#define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
+
 struct pie_rule;
 struct otto_dsa_priv;
 
@@ -51,5 +55,7 @@ int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_
 
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
+int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
+void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_PIE_H */

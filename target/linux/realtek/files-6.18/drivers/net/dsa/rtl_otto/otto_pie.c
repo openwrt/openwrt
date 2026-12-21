@@ -2765,6 +2765,10 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	mutex_lock(&priv->pie_mutex);
 
 	for (block = min_block; block < max_block; block++) {
+		if (READ_ONCE(priv->flow_pie_reserved) &&
+		    block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
+		    block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE)
+			continue;
 		if (priv->pie_failed_blocks & BIT(block))
 			continue;
 		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
@@ -2807,6 +2811,45 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 out_unlock:
 	mutex_unlock(&priv->pie_mutex);
 	return err;
+}
+
+/* Reserve PIE rows RTL930X_PIE_FLOW_FIRST to RTL930X_PIE_FLOW_END, and the
+ * LOG entries their rule IDs count into, for a classifier that programs them
+ * itself. TC rules and standalone packet counters must not use any of them
+ * yet. The row check holds pie_mutex and the LOG check the counter
+ * allocator's lock, so neither allocator can hand out what was checked. The
+ * caller holds pie_mutex. A reservation has a single owner: until it is
+ * released, reserving again fails.
+ */
+int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv)
+{
+	int idx;
+
+	lockdep_assert_held(&priv->pie_mutex);
+	if (priv->flow_pie_reserved)
+		return -EBUSY;
+	idx = find_next_bit(priv->pie_use_bm, RTL930X_PIE_FLOW_END, RTL930X_PIE_FLOW_FIRST);
+	if (idx < RTL930X_PIE_FLOW_END)
+		return -EBUSY;
+
+	guard(mutex)(&priv->reg_mutex);
+	idx = find_next_bit(priv->octet_cntr_use_bm, RTL930X_PIE_FLOW_END,
+			    RTL930X_PIE_FLOW_FIRST);
+	if (idx < RTL930X_PIE_FLOW_END)
+		return -EBUSY;
+	WRITE_ONCE(priv->flow_pie_reserved, true);
+
+	return 0;
+}
+
+/* Return the reserved rows to TC and their LOG entries to the counter
+ * allocator. The caller holds pie_mutex and has emptied every reserved row.
+ */
+void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
+{
+	lockdep_assert_held(&priv->pie_mutex);
+	guard(mutex)(&priv->reg_mutex);
+	WRITE_ONCE(priv->flow_pie_reserved, false);
 }
 
 /* Delete a range of Packet Inspection Engine rules */

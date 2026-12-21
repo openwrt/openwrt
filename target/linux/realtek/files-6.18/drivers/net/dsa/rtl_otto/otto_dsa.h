@@ -422,6 +422,7 @@ struct otto_dsa_priv {
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
 	struct otto_l3_ctrl *l3_ctrl;
+	bool flow_pie_reserved;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
 
