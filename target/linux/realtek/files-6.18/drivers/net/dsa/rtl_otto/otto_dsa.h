@@ -197,6 +197,7 @@ enum pie_phase {
  */
 struct pie_rule {
 	int id;
+	u8 n_rules;		/* 2 for a pair of rows, else the rule is a single row */
 	enum pie_phase phase;	/* Phase in which this template is applied */
 	int packet_cntr;	/* ID of a packet counter assigned to this rule */
 	int octet_cntr;		/* ID of a byte counter assigned to this rule */
