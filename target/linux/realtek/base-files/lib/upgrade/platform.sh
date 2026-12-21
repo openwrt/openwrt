@@ -82,7 +82,8 @@ platform_check_image() {
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
 		;;
-	netgear,gs316ep)
+	netgear,gs316ep|\
+	netgear,gs316epp)
 		# The firmware partition covers only the first runtime slot.
 		local sysinfo slot
 

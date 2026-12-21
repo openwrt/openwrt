@@ -1,0 +1,357 @@
+From 0d078d73f452d03093e061d996a77b3916c976f1 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Mon, 21 Dec 2026 10:31:54 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: recover an empty Gen1 supply
+
+Take the power budget from VMAIN. On verified controllers with a
+restore guard band, recover supply zero only after two readings of
+zero budget and zero load. Check both the net budget and the raw
+supply and guard settings. Leave other VMAIN users in normal mode.
+
+---
+ .../drivers/net/pse-pd/realtek-pse-mcu-core.c      |  200 ++++++++++++++++----
+ 1 file changed, 160 insertions(+), 40 deletions(-)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -73,6 +73,8 @@
+ 
+ #define RTPSE_MCU_GLOBAL_BUDGET_LSB_MW		100
+ 
++#define RTPSE_MCU_RESTORE_GUARD			"realtek,restore-guard-band-milliwatt"
++
+ /* Bounded resends when the MCU replies NOT_READY (busy). */
+ #define RTPSE_MCU_NOT_READY_RETRIES		3
+ 
+@@ -89,6 +91,7 @@ enum rtpse_mcu_cmd {
+ 	RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE,
+ 	RTPSE_MCU_CMD_GET_POWER_STATUS,
+ 	RTPSE_MCU_CMD_SET_GLOBAL_BUDGET,
++	RTPSE_MCU_CMD_GET_SOURCE,
+ 	RTPSE_MCU_CMD_GET_LEDS,
+ 	RTPSE_MCU_CMD_SET_LEDS,
+ 
+@@ -328,18 +331,22 @@ static u8 rtpse_mcu_checksum(const u8 *b
+ 	return sum;
+ }
+ 
+-static int rtpse_mcu_do_xfer(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_msg *req,
+-			     struct rtpse_mcu_msg *resp)
++static int rtpse_mcu_do_xfer_raw(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_msg *req,
++				 struct rtpse_mcu_msg *resp, const u8 *byte1)
+ {
+ 	unsigned int tries;
+ 	int ret;
+ 
+ 	for (tries = 0; ; tries++) {
+ 		scoped_guard(mutex, &pse->mutex) {
+-			/* Rolling seq_num (skip 0) so a stale/all-zero reply can't match. */
+-			if (++pse->seq == 0)
+-				pse->seq = 1;
+-			req->seq_num = pse->seq;
++			if (byte1) {
++				req->seq_num = *byte1;
++			} else {
++				/* Skip zero so a stale/all-zero reply cannot match. */
++				if (++pse->seq == 0)
++					pse->seq = 1;
++				req->seq_num = pse->seq;
++			}
+ 			req->checksum = rtpse_mcu_checksum((u8 *)req, RTPSE_MCU_MSG_SIZE - 1);
+ 
+ 			ret = pse->transport->send(pse, req);
+@@ -380,6 +387,12 @@ static int rtpse_mcu_do_xfer(struct rtps
+ 	return 0;
+ }
+ 
++static int rtpse_mcu_do_xfer(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_msg *req,
++			     struct rtpse_mcu_msg *resp)
++{
++	return rtpse_mcu_do_xfer_raw(pse, req, resp, NULL);
++}
++
+ static int rtpse_mcu_port_query(struct rtpse_mcu_ctrl *pse, unsigned int port, u8 opcode,
+ 				struct rtpse_mcu_msg *resp)
+ {
+@@ -546,7 +559,7 @@ static int rtpse_mcu_set_power_managemen
+ }
+ 
+ static int rtpse_mcu_get_global_budget(struct rtpse_mcu_ctrl *pse, u8 *budget_idx,
+-				       u16 *budget_raw)
++				       u16 *budget_raw, u16 *load_raw)
+ {
+ 	struct rtpse_mcu_msg req, resp;
+ 	const struct rtpse_mcu_opcode *opc;
+@@ -566,11 +579,14 @@ static int rtpse_mcu_get_global_budget(s
+ 
+ 	*budget_idx = resp.payload[4];
+ 	*budget_raw = get_unaligned_be16(&resp.payload[2]);
++	if (load_raw)
++		*load_raw = get_unaligned_be16(resp.payload);
++
+ 	return 0;
+ }
+ 
+ static int rtpse_mcu_set_global_budget(struct rtpse_mcu_ctrl *pse, u8 budget_idx,
+-				       u16 budget_raw)
++				       u16 budget_raw, u16 guard_raw)
+ {
+ 	const struct rtpse_mcu_opcode *opc;
+ 	struct rtpse_mcu_msg req, resp;
+@@ -583,7 +599,7 @@ static int rtpse_mcu_set_global_budget(s
+ 	rtpse_mcu_msg_init(&req, opc->op);
+ 	req.payload[0] = budget_idx;
+ 	put_unaligned_be16(budget_raw, &req.payload[1]);
+-	put_unaligned_be16(0, &req.payload[3]);
++	put_unaligned_be16(guard_raw, &req.payload[3]);
+ 
+ 	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
+ 	if (ret)
+@@ -594,12 +610,87 @@ static int rtpse_mcu_set_global_budget(s
+ 	return 0;
+ }
+ 
++/* Only recover a lost supply setting. A running MCU may already
++ * be delivering power with an administrator-selected budget.
++ */
++static int rtpse_mcu_recover_budget(struct rtpse_mcu_ctrl *pse, u16 target, u32 guard_mw)
++{
++	const struct rtpse_mcu_opcode *opc;
++	struct rtpse_mcu_msg req, resp;
++	const u8 source = 0;
++	u16 guard_raw;
++	u16 value, load;
++	u8 index;
++	int ret, i;
++
++	opc = &pse->dialect->opcode[RTPSE_MCU_CMD_GET_SOURCE];
++	if (!opc->valid)
++		return -EOPNOTSUPP;
++
++	if (!guard_mw || guard_mw >= target * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW ||
++	    guard_mw % RTPSE_MCU_GLOBAL_BUDGET_LSB_MW)
++		return -EINVAL;
++
++	guard_raw = guard_mw / RTPSE_MCU_GLOBAL_BUDGET_LSB_MW;
++
++	/* Require two zero budget and load readings from supply 0. */
++	for (i = 0; i < 2; i++) {
++		ret = rtpse_mcu_get_global_budget(pse, &index, &value, &load);
++		if (ret)
++			return ret;
++		if (index)
++			return -EINVAL;
++
++		if (value) {
++			dev_info(pse->dev, "keeping %u mW PoE budget\n",
++				 value * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW);
++			return 0;
++		}
++
++		if (load) {
++			dev_warn(pse->dev, "active load with zero PoE budget, skipping recovery\n");
++			return 0;
++		}
++	}
++
++	ret = rtpse_mcu_set_global_budget(pse, 0, target, guard_raw);
++	if (ret)
++		dev_warn(pse->dev, "PoE budget acknowledgment failed: %d\n", ret);
++
++	/* Verify even if the acknowledgment was lost. Never repeat the
++	 * write on a timeout or an unexpected readback.
++	 */
++	msleep(200);
++	ret = rtpse_mcu_get_global_budget(pse, &index, &value, NULL);
++	if (ret)
++		return ret;
++	if (index || value != target - guard_raw)
++		return -EIO;
++
++	/* GET_SOURCE echoes the supply index in byte 1, not a sequence
++	 * number. Check both fields against the requested settings in
++	 * addition to the independently queried global budget above.
++	 */
++	rtpse_mcu_msg_init(&req, opc->op);
++	ret = rtpse_mcu_do_xfer_raw(pse, &req, &resp, &source);
++	if (ret)
++		return ret;
++	if (get_unaligned_be16(&resp.payload[1]) != target ||
++	    get_unaligned_be16(&resp.payload[3]) != guard_raw)
++		return -EIO;
++
++	dev_info(pse->dev, "verified %u mW supply, %u mW guard band, %u mW PoE budget\n",
++		 target * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW, guard_mw,
++		 value * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW);
++	return 0;
++}
++
+ static void rtpse_mcu_restore_global_budget(struct rtpse_mcu_ctrl *pse,
+ 					    u8 budget_idx, u16 budget_raw)
+ {
+ 	int ret;
+ 
+-	ret = rtpse_mcu_set_global_budget(pse, budget_idx, budget_raw);
++	ret = rtpse_mcu_set_global_budget(pse, budget_idx, budget_raw, 0);
+ 	if (ret)
+ 		dev_warn(pse->dev, "failed to restore global power budget: %d\n", ret);
+ }
+@@ -611,49 +702,53 @@ static void rtpse_mcu_free_global_budget
+ 	regulator_free_power_budget(pse->vmain, pse->requested_budget_mW);
+ }
+ 
+-static int rtpse_mcu_apply_global_budget(struct rtpse_mcu_ctrl *pse,
+-					 struct regulator *vmain,
+-					 u8 *budget_idx,
+-					 u16 *old_budget_raw)
++/* Return a reserved budget in MCU units, zero to leave the controller
++ * unchanged, or a negative error. Only a positive result may be written.
++ */
++static int rtpse_mcu_reserve_budget(struct rtpse_mcu_ctrl *pse, struct regulator *vmain)
+ {
+ 	int budget, ret;
+-	u16 budget_raw;
++
++	if (!vmain)
++		return 0;
+ 
+ 	budget = regulator_get_unclaimed_power_budget(vmain);
+ 	if (budget == INT_MAX)
+-		return -ENODATA;
+-	if (budget > U16_MAX * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW)
++		return 0;
++	if (budget < 0)
++		return budget;
++	if (budget < RTPSE_MCU_GLOBAL_BUDGET_LSB_MW ||
++	    budget > U16_MAX * RTPSE_MCU_GLOBAL_BUDGET_LSB_MW)
+ 		return -ERANGE;
+ 
+ 	budget = rounddown(budget, RTPSE_MCU_GLOBAL_BUDGET_LSB_MW);
+-	budget_raw = budget / RTPSE_MCU_GLOBAL_BUDGET_LSB_MW;
+-
+ 	ret = regulator_request_power_budget(vmain, budget);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = rtpse_mcu_get_global_budget(pse, budget_idx, old_budget_raw);
+-	if (ret)
+-		goto err_free_budget;
+-
+ 	pse->vmain = vmain;
+ 	pse->requested_budget_mW = budget;
+ 
+-	ret = rtpse_mcu_set_global_budget(pse, *budget_idx, budget_raw);
++	ret = devm_add_action_or_reset(pse->dev, rtpse_mcu_free_global_budget, pse);
+ 	if (ret)
+-		goto err_restore_budget;
++		return ret;
+ 
+-	ret = devm_add_action(pse->dev, rtpse_mcu_free_global_budget, pse);
+-	if (ret)
+-		goto err_restore_budget;
++	return budget / RTPSE_MCU_GLOBAL_BUDGET_LSB_MW;
++}
+ 
+-	return 0;
++static int rtpse_mcu_apply_global_budget(struct rtpse_mcu_ctrl *pse, u16 budget_raw,
++					 u8 *budget_idx, u16 *old_budget_raw)
++{
++	int ret;
+ 
+-err_restore_budget:
+-	rtpse_mcu_restore_global_budget(pse, *budget_idx, *old_budget_raw);
++	ret = rtpse_mcu_get_global_budget(pse, budget_idx, old_budget_raw, NULL);
++	if (ret)
++		return ret;
++
++	ret = rtpse_mcu_set_global_budget(pse, *budget_idx, budget_raw, 0);
++	if (ret)
++		rtpse_mcu_restore_global_budget(pse, *budget_idx, *old_budget_raw);
+ 
+-err_free_budget:
+-	regulator_free_power_budget(vmain, budget);
+ 	return ret;
+ }
+ 
+@@ -1229,6 +1324,9 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	struct rtpse_mcu_info info;
+ 	struct gpio_desc *gpiod;
+ 	struct regulator *vmain;
++	bool recover = false;
++	u32 guard_mw = 0;
++	int budget_raw;
+ 	u16 old_budget_raw;
+ 	u8 budget_idx;
+ 	int ret;
+@@ -1275,6 +1373,20 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		return ret;
+ 
++	/* Never force a budget write for an unrecognized controller
++	 * or an invalid recovery property.
++	 */
++	if (vmain && device_property_present(pse->dev, RTPSE_MCU_RESTORE_GUARD)) {
++		if (!info.board ||
++		    device_property_count_u32(pse->dev, RTPSE_MCU_RESTORE_GUARD) != 1 ||
++		    device_property_read_u32(pse->dev, RTPSE_MCU_RESTORE_GUARD, &guard_mw)) {
++			dev_warn(pse->dev, "unsupported PoE recovery profile, keeping MCU budget\n");
++			vmain = NULL;
++		} else {
++			recover = true;
++		}
++	}
++
+ 	/*
+ 	 * Some boards gate all ports through a hardware line; deassert it only
+ 	 * after the MCU is confirmed, so a discover failure never ungates the
+@@ -1291,13 +1403,14 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		dev_warn_probe(pse->dev, ret, "failed to set power management mode\n");
+ 
+-	if (vmain) {
+-		ret = rtpse_mcu_apply_global_budget(pse, vmain,
+-						    &budget_idx,
++	budget_raw = rtpse_mcu_reserve_budget(pse, vmain);
++	if (budget_raw < 0)
++		return dev_err_probe(pse->dev, budget_raw, "failed to reserve PoE budget\n");
++
++	if (budget_raw > 0 && !recover) {
++		ret = rtpse_mcu_apply_global_budget(pse, budget_raw, &budget_idx,
+ 						    &old_budget_raw);
+-		if (ret == -ENODATA)
+-			vmain = NULL;
+-		else if (ret)
++		if (ret)
+ 			return dev_err_probe(pse->dev, ret,
+ 					     "failed to apply global power budget\n");
+ 	}
+@@ -1345,6 +1458,12 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		goto err_restore_budget;
+ 
++	if (budget_raw > 0 && recover) {
++		ret = rtpse_mcu_recover_budget(pse, budget_raw, guard_mw);
++		if (ret)
++			dev_warn(pse->dev, "PoE budget recovery failed: %d\n", ret);
++	}
++
+ 	/* Failure to configure the indicators must not interrupt power. */
+ 	if (info.board) {
+ 		ret = rtpse_mcu_init_leds(pse, info.board->leds);
+@@ -1355,7 +1474,7 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	return 0;
+ 
+ err_restore_budget:
+-	if (vmain)
++	if (budget_raw > 0 && !recover)
+ 		rtpse_mcu_restore_global_budget(pse, budget_idx,
+ 						old_budget_raw);
+ 
+@@ -1464,6 +1583,7 @@ static const struct rtpse_mcu_dialect rt
+ 		[RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE] = RTPSE_MCU_OP(0x17),
+ 		[RTPSE_MCU_CMD_GET_POWER_STATUS]	= RTPSE_MCU_OP(0x23),
+ 		[RTPSE_MCU_CMD_SET_GLOBAL_BUDGET]	= RTPSE_MCU_OP(0x18),
++		[RTPSE_MCU_CMD_GET_SOURCE]		= RTPSE_MCU_OP(0x27),
+ 		[RTPSE_MCU_CMD_GET_LEDS]		= RTPSE_MCU_OP(0x42),
+ 		[RTPSE_MCU_CMD_SET_LEDS]		= RTPSE_MCU_OP(0x41),
+ 
