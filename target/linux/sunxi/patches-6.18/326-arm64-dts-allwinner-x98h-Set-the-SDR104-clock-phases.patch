@@ -1,0 +1,28 @@
+From 9269b902765715a9922a0e70d2f5b921ec665fea Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 17 Dec 2026 13:04:15 +0000
+Subject: [PATCH] arm64: dts: allwinner: x98h: Set the SDR104 clock phases
+
+At SDR104 (150 MHz) SMHC1 drives data at its reset output phase of 90
+degrees, and the AIC8800D80 then rejects some CMD53 block writes with
+a negative CRC status token: the first Wi-Fi firmware upload failed in
+6 of 31 boots. With the data driven at 180 degrees it succeeded in 40
+of 40 boots, matching the data drive setting of the vendor device tree
+for this clock. Describe the SDR104 phases as 90 degrees sample, which
+the tuning starts from, and 180 degrees drive.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
+@@ -266,6 +266,7 @@
+ 	sd-uhs-sdr50;
+ 	sd-uhs-ddr50;
+ 	sd-uhs-sdr104;
++	clk-phase-uhs-sdr104 = <90 180>;
+ 	cap-sdio-irq;
+ 	keep-power-in-suspend;
+ 	non-removable;

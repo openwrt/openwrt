@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 15:03:08 +0000
+Subject: [PATCH] arm64: dts: allwinner: h616: add Audio Hub and HDMI sound
+
+Describe the Audio Hub with the DMA request lines of its three APB
+interfaces, and a disabled simple-audio-card that links its HDMI DAI
+to the HDMI transmitter.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun50i-h616.dtsi | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
+@@ -103,6 +103,23 @@
+ 		status = "disabled";
+ 	};
+ 
++	hdmi_sound: hdmi-sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,name = "allwinner-hdmi";
++		simple-audio-card,bitclock-master = <&hdmi_sound_cpu>;
++		simple-audio-card,frame-master = <&hdmi_sound_cpu>;
++		status = "disabled";
++
++		hdmi_sound_cpu: simple-audio-card,cpu {
++			sound-dai = <&ahub 1>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&hdmi>;
++		};
++	};
++
+ 	reserved-memory {
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+@@ -924,6 +941,19 @@
+ 			status = "disabled";
+ 		};
+ 
++		ahub: audio-controller@5097000 {
++			compatible = "allwinner,sun50i-h616-ahub";
++			reg = <0x05097000 0x1000>;
++			clocks = <&ccu CLK_BUS_AUDIO_HUB>, <&ccu CLK_AUDIO_HUB>;
++			clock-names = "apb", "mod";
++			resets = <&ccu RST_BUS_AUDIO_HUB>;
++			dmas = <&dma 3>, <&dma 3>, <&dma 4>, <&dma 4>,
++			       <&dma 5>, <&dma 5>;
++			dma-names = "tx0", "rx0", "tx1", "rx1", "tx2", "rx2";
++			#sound-dai-cells = <1>;
++			status = "disabled";
++		};
++
+ 		usbotg: usb@5100000 {
+ 			compatible = "allwinner,sun50i-h616-musb",
+ 				     "allwinner,sun8i-h3-musb";
+@@ -1099,6 +1129,7 @@
+ 			reset-names = "ctrl", "hdcp";
+ 			phys = <&hdmi_phy>;
+ 			phy-names = "phy";
++			#sound-dai-cells = <0>;
+ 			status = "disabled";
+ 
+ 			ports {

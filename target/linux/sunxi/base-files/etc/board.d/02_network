@@ -4,6 +4,7 @@
 
 . /lib/functions/uci-defaults.sh
 . /lib/functions/system.sh
+. /lib/functions/sunxi-secure-storage.sh
 
 sunxi_setup_interfaces()
 {
@@ -60,6 +61,10 @@ sunxi_setup_macs()
 	local label_mac=""
 
 	case "$board" in
+	amediatech,x98h)
+		lan_mac=$(sunxi_secure_storage_get_mac mac)
+		label_mac=$lan_mac
+		;;
 	friendlyarm,nanopi-r1)
 		wan_mac=$(nanopi_r1_get_mac wan)
 		lan_mac=$(nanopi_r1_get_mac lan)
