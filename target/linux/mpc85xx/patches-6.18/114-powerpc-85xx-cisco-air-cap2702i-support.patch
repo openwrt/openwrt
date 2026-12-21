@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:08:00 -0800
+Subject: [PATCH] powerpc: 85xx: add Cisco Aironet 2702i simpleImage target
+
+Build simpleImage.cisco-air-cap2702i alongside simpleImage.cisco-air-cap3702i
+for the Cisco AP3G2 family.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/arch/powerpc/boot/Makefile
++++ b/arch/powerpc/boot/Makefile
+@@ -354,6 +354,7 @@ image-$(CONFIG_WS_AP3710I)		+= simpleIma
+ image-$(CONFIG_WS_AP3715I)		+= simpleImage.ws-ap3715i
+ image-$(CONFIG_WS_AP3825I)		+= simpleImage.ws-ap3825i
+ image-$(CONFIG_CISCO_AIR_CAP3702I)	+= simpleImage.cisco-air-cap3702i
++image-$(CONFIG_CISCO_AIR_CAP3702I)	+= simpleImage.cisco-air-cap2702i
+ # Board ports in arch/powerpc/platform/86xx/Kconfig
+ image-$(CONFIG_MVME7100)                += dtbImage.mvme7100
+ 
