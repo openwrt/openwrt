@@ -9,6 +9,8 @@ struct otto_dsa_priv;
 
 int otto_l3flow_init(struct otto_dsa_priv *priv);
 void otto_l3flow_cleanup(struct otto_dsa_priv *priv);
+void otto_l3flow_flush_all(struct otto_dsa_priv *priv);
+void otto_l3flow_flush_sysctl(struct otto_dsa_priv *priv);
 /* Runtime transitions hold RTNL, but no L3 resource or hardware locks. */
 int otto_l3flow_prepare(struct otto_dsa_priv *priv);
 int otto_l3flow_set_enabled(struct otto_dsa_priv *priv, bool enabled);

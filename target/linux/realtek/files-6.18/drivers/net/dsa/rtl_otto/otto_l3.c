@@ -107,6 +107,7 @@
 
 #include "otto_fdb.h"
 #include "otto_l3.h"
+#include "otto_l3flow.h"
 #include "otto_l3pie.h"
 #include "otto_l3tbl.h"
 #include "otto_pie.h"
@@ -2888,6 +2889,7 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 	struct kvec vec;
 	struct msghdr msg;
 	char buf[NLMSG_HDRLEN];
+	bool changed = false;
 	bool vrf_ingress;
 	int err, i;
 
@@ -2903,10 +2905,15 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 				     MSG_DONTWAIT | MSG_TRUNC);
 		if (err < 0 && err != -ENOBUFS)
 			break;
+		changed = true;
 	}
 	/* Messages left behind would keep a congested socket refusing new ones */
 	if (i == OTTO_L3_NETCONF_BUDGET)
 		queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+
+	/* Outside resource_lock: the flow controller takes it inside its own */
+	if (changed)
+		otto_l3flow_flush_sysctl(ctrl->priv);
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
