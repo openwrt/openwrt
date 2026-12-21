@@ -89,6 +89,9 @@ struct otto_l3_nexthop {
 };
 
 struct otto_l3_route {
+	struct otto_l3_route *parent;	/* non-NULL for synthesized hosts */
+	struct list_head synth_list;	/* synthesized hosts, independent of FIB walks */
+	int synth_slot;			/* logical host slot, valid for synthesized hosts */
 	struct fib6_info *f6i;		/* FIB entry to report the offload on */
 	struct in6_addr gw_ip;		/* Gateway of the route, IPv4 v4-mapped */
 	int gw_ifindex;			/* Device the gateway is reached on */
@@ -227,6 +230,9 @@ struct otto_l3_ctrl {
 	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */
 	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
 	struct delayed_work resync_work;
+	struct delayed_work synth_work;
+	struct list_head synth_routes;
+	bool synth_running;
 	unsigned int resync_delay;
 	bool resync_wanted;
 	spinlock_t lookup_lock;	/* pending counts and lookup bits shared with the notifier */
@@ -278,6 +284,7 @@ struct otto_l3_ctrl {
 	struct socket *netconf_sock;	/* tells of netconf changes */
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool route_offload;	/* requested: ordinary routes forward in hardware */
+	bool synthesize;	/* derive host entries from resolved on-link neighbours */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	bool devlink_registered;
 	bool cpu_nh_reserved;	/* routes may name CPU_NH_ID */

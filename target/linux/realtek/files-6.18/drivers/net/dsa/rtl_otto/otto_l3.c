@@ -99,6 +99,8 @@
 #include <net/arp.h>
 #include <net/fib_notifier.h>
 #include <net/ip6_fib.h>
+#include <net/ip6_route.h>
+#include <net/ip_fib.h>
 #include <net/ndisc.h>
 #include <net/netevent.h>
 #include <net/nexthop.h>
@@ -948,6 +950,7 @@ static int otto_l3_930x_host_route_write(struct otto_l3_ctrl *ctrl, int idx,
 	struct otto_l3_route_attr attr = rt->attr;
 	u32 data[5];
 	u32 v;
+	int err;
 
 	otto_l3_route_attrs(ctrl, &attr);
 
@@ -990,7 +993,10 @@ static int otto_l3_930x_host_route_write(struct otto_l3_ctrl *ctrl, int idx,
 		return -EOPNOTSUPP;
 	}
 
-	return otto_table_write(RTL9300_TBL_L3_HOST_ROUTE_IPUC, idx, &data);
+	err = otto_table_write(RTL9300_TBL_L3_HOST_ROUTE_IPUC, idx, &data);
+	if (!err && rt->parent)
+		rt->synth_slot = (idx / 8) * 6 + idx % 8;
+	return err;
 }
 
 /* Slots one entry occupies, by type: IPv4 unicast, IPv4 multicast, IPv6
@@ -3141,6 +3147,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notifier_info *info,
 			      unsigned int members);
 static bool otto_l3_route_has_srcs(struct otto_l3_route *r);
+static void otto_l3_synth_request(struct otto_l3_ctrl *ctrl);
 static int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 				   struct net_device *dev, struct neigh_table *tbl,
 				   const struct in6_addr *gw);
@@ -3279,6 +3286,7 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 		otto_l3_route_flags_report(ctrl, r);
 	}
 	otto_l3_offers_add(ctrl, &offers);
+	otto_l3_synth_request(ctrl);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -3635,7 +3643,7 @@ static struct otto_l3_route *otto_l3_route_find(struct otto_l3_ctrl *ctrl, u32 t
 	struct otto_l3_route *r;
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (r->tb_id != tb_id || r->attr.type != type ||
+		if (r->parent || r->tb_id != tb_id || r->attr.type != type ||
 		    r->prefix_len != prefix_len)
 			continue;
 
@@ -4129,6 +4137,7 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 		break;
 	}
 
+	otto_l3_synth_request(ctrl);
 	return NOTIFY_DONE;
 }
 
@@ -4141,6 +4150,8 @@ static void otto_l3_fib6_put(struct otto_l3_route *r)
 	fib6_info_release(r->f6i);
 	r->f6i = NULL;
 }
+
+static int otto_l3_synth_purge(struct otto_l3_ctrl *ctrl, struct otto_l3_route *parent);
 
 static void otto_l3_route_free(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
@@ -4165,6 +4176,8 @@ static void otto_l3_route_free(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 		fib_info_put(r->fi);
 	}
 
+	if (r->parent)
+		list_del(&r->synth_list);
 	list_del(&r->list);
 	kfree(r);
 }
@@ -4271,14 +4284,38 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 	}
 }
 
-static void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+static int otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
+
+	int slot, err;
+
+	if (r->parent) {
+		/* A failed host-table write must not release a live next hop.
+		 * Keep the child and its parent until a later retry can retire it.
+		 */
+		slot = ctrl->cfg->find_slot(ctrl, r, true);
+		if (slot < 0 && slot != -ENOENT)
+			return slot;
+		if (slot >= 0) {
+			r->attr.valid = false;
+			err = ctrl->cfg->host_route_write(ctrl, slot, r);
+			if (err) {
+				r->attr.valid = true;
+				return err;
+			}
+		}
+	} else {
+		err = otto_l3_synth_purge(ctrl, r);
+		if (err)
+			return err;
+	}
 
 	/* What forwards through the route goes before the next hop it forwards
 	 * to
 	 */
-	otto_l3_route_remove(ctrl, r);
+	if (!r->parent)
+		otto_l3_route_remove(ctrl, r);
 
 	/* Once the rows are not where the list says, after a failed move, a
 	 * lookup that timed out or a row that could not be read, the row of a
@@ -4300,6 +4337,7 @@ static void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 	}
 
 	otto_l3_route_free(ctrl, r);
+	return 0;
 }
 
 static struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
@@ -4348,6 +4386,339 @@ static struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 	mutex_unlock(ctrl->lock);
 
 	return r;
+}
+
+/* Synthetic entries are driver-owned host routes, not kernel FIB entries.
+ * All callers serialize the route lists with resource_lock. The second list
+ * lets a parent retire children without invalidating a walk over FIB routes.
+ */
+static int otto_l3_synth_purge(struct otto_l3_ctrl *ctrl, struct otto_l3_route *parent)
+{
+	struct otto_l3_route *r, *tmp;
+	int err, first_err = 0;
+
+	list_for_each_entry_safe(r, tmp, &ctrl->synth_routes, synth_list) {
+		if (parent && r->parent != parent)
+			continue;
+		err = otto_l3_route_teardown(ctrl, r);
+		if (err && !first_err)
+			first_err = err;
+	}
+	return first_err;
+}
+
+static struct otto_l3_route *otto_l3_synth_parent(struct otto_l3_ctrl *ctrl,
+					       struct net_device *dev, __be32 address)
+{
+	struct flowi4 fl4 = { .daddr = address };
+	struct fib_result res;
+	struct otto_l3_route *parent = NULL, *r;
+	u32 ip = be32_to_cpu(address), mask;
+
+	if (!otto_l3_route_offloaded(ctrl) || !ctrl->synthesize ||
+	    ctrl->prefix_rows_stale || ctrl->v4_fwd_off || !netif_running(dev) ||
+	    !net_eq(dev_net(dev), &init_net) || ipv4_is_zeronet(address) ||
+	    ipv4_is_loopback(address) || ipv4_is_multicast(address) || ipv4_is_lbcast(address))
+		return NULL;
+
+	/* The kernel lookup rules out local/broadcast addresses and more-specific
+	 * routes, including routes the driver could not offload. Never turn a
+	 * neighbour merely covered by an on-link prefix into a forwarding entry.
+	 */
+	rcu_read_lock();
+	if (fib_lookup(&init_net, &fl4, &res, FIB_LOOKUP_NOREF) || res.type != RTN_UNICAST)
+		goto out;
+	/* That lookup leaves out routes for a DSCP value. A host row would also
+	 * take the traffic of a more specific one, which has to reach the CPU.
+	 */
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->parent || r->attr.type != ROUTE_TYPE_IP4UC || !r->dscp ||
+		    r->prefix_len <= res.prefixlen)
+			continue;
+		mask = be32_to_cpu(inet_make_mask(r->prefix_len));
+		if ((ip & mask) == r->dst_ip)
+			goto out;
+	}
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->parent || !r->fi || r->fi != res.fi || r->tb_id != RT_TABLE_MAIN ||
+		    r->attr.type != ROUTE_TYPE_IP4UC || r->fib_type != RTN_UNICAST ||
+		    !r->attr.valid || r->row < FIRST_PREFIX_ROW || r->gw_ip.s6_addr32[3] ||
+		    r->prefix_len <= 0 || r->prefix_len >= 32 || r->prefix_len != res.prefixlen ||
+		    r->gw_ifindex != dev->ifindex || r->nh.if_id < 0 || r->dscp)
+			continue;
+		mask = be32_to_cpu(inet_make_mask(r->prefix_len));
+		if ((ip & mask) != r->dst_ip)
+			continue;
+		if (r->prefix_len < 31 && (ip == r->dst_ip || ip == (r->dst_ip | ~mask)))
+			continue;
+		parent = r;
+		break;
+	}
+out:
+	rcu_read_unlock();
+	return parent;
+}
+
+/* Only ordinary, unscoped IPv6 unicast addresses may become hardware
+ * hosts. Exclude RFC 2526 reserved anycast IIDs and all local addresses,
+ * including tentative/optimistic addresses not yet present in the FIB.
+ */
+static struct otto_l3_route *otto_l3_synth_parent6(struct otto_l3_ctrl *ctrl,
+						   struct net_device *dev,
+						   const struct in6_addr *address)
+{
+	struct otto_l3_route *parent = NULL, *r;
+	struct flowi6 fl6 = { .daddr = *address };
+	struct dst_entry *dst;
+	struct fib6_info *f6i;
+	struct rt6_info *rt;
+
+	if (!IS_REACHABLE(CONFIG_IPV6) || !otto_l3_route_offloaded(ctrl) ||
+	    !ctrl->synthesize || ctrl->prefix_rows_stale || ctrl->v6_fwd_off ||
+	    !netif_running(dev) || !net_eq(dev_net(dev), &init_net) ||
+	    ipv6_addr_type(address) != IPV6_ADDR_UNICAST ||
+	    (address->s6_addr32[2] == cpu_to_be32(0xfdffffff) &&
+	     (address->s6_addr32[3] & cpu_to_be32(0xffffff80)) == cpu_to_be32(0xffffff80)) ||
+	    ipv6_chk_addr_and_flags(&init_net, address, NULL, true, 0, 0))
+		return NULL;
+
+	rcu_read_lock();
+	/* A destination-only hardware row would also win for sources omitted
+	 * from this lookup. Reject every covering source-specific prefix,
+	 * including a more-specific one and an incompletely tracked source set.
+	 */
+	list_for_each_entry(r, &ctrl->routes_list, list)
+		if (!r->parent && r->attr.type == ROUTE_TYPE_IP6UC &&
+		    (r->srcs_incomplete || !list_empty(&r->srcs)) &&
+		    ipv6_prefix_equal(address, &r->dst_ip6, r->prefix_len))
+			goto unlock;
+
+	/* Use an exported lookup API so modular IPv6 builds work as well.
+	 * The selected cached route may carry a redirect: it must still be
+	 * directly connected through the neighbour's actual device.
+	 */
+	dst = ip6_route_lookup(&init_net, &fl6, NULL, 0);
+	if (dst->error || dst->dev != dev)
+		goto put;
+	rt = dst_rt6_info(dst);
+	f6i = rcu_dereference(rt->from);
+	if (!f6i || f6i->nh || f6i->fib6_type != RTN_UNICAST ||
+	    f6i->fib6_src.plen || f6i->fib6_nsiblings || fib6_check_expired(f6i) ||
+	    (f6i->fib6_flags & RTF_REJECT) || (rt->rt6i_flags & RTF_GATEWAY) ||
+	    f6i->fib6_nh->fib_nh_gw_family || f6i->fib6_nh->fib_nh_lws ||
+	    fib6_metric_locked(f6i, RTAX_MTU))
+		goto put;
+
+	list_for_each_entry(r, &ctrl->routes_list, list) {
+		if (r->parent || r->f6i != f6i || r->attr.type != ROUTE_TYPE_IP6UC ||
+		    r->tb_id != RT_TABLE_MAIN || !r->attr.valid || r->row < FIRST_PREFIX_ROW ||
+		    !ipv6_addr_any(&r->gw_ip) || r->members != 1 ||
+		    r->prefix_len <= 0 || r->prefix_len >= 128 || r->gw_ifindex != dev->ifindex ||
+		    !ipv6_prefix_equal(address, &r->dst_ip6, r->prefix_len))
+			continue;
+		/* RFC 6164 disables Subnet-Router anycast on /127 links. */
+		if (r->prefix_len < 127 && ipv6_addr_equal(address, &r->dst_ip6))
+			continue;
+		parent = r;
+		break;
+	}
+put:
+	dst_release(dst);
+unlock:
+	rcu_read_unlock();
+	return parent;
+}
+
+static struct neigh_table *otto_l3_synth_table(u8 type)
+{
+	if (type == ROUTE_TYPE_IP4UC)
+		return &arp_tbl;
+	if (IS_REACHABLE(CONFIG_IPV6) && type == ROUTE_TYPE_IP6UC)
+		return &nd_tbl;
+	return NULL;
+}
+
+static struct otto_l3_route *otto_l3_synth_neigh_parent(struct otto_l3_ctrl *ctrl,
+							struct neighbour *n)
+{
+	if (n->tbl == &arp_tbl)
+		return otto_l3_synth_parent(ctrl, n->dev, *(__be32 *)n->primary_key);
+	if (IS_REACHABLE(CONFIG_IPV6) && n->tbl == &nd_tbl)
+		return otto_l3_synth_parent6(ctrl, n->dev, (struct in6_addr *)n->primary_key);
+	return NULL;
+}
+
+/* neigh_for_each() holds a spinlock. Only acquire references there; all
+ * allocation, FIB decisions and hardware writes happen after it returns.
+ */
+struct otto_l3_synth_neighs {
+	struct otto_l3_ctrl *ctrl;
+	struct neighbour **entries;
+	unsigned int count;
+};
+
+static void otto_l3_synth_collect(struct neighbour *n, void *data)
+{
+	struct otto_l3_synth_neighs *snapshot = data;
+
+	/* Neighbours on other devices must not use up the scan */
+	if (snapshot->count >= MAX_HOST_ROUTES || !net_eq(dev_net(n->dev), &init_net) ||
+	    otto_l3_port_dev_lower_find(n->dev, snapshot->ctrl) < 0)
+		return;
+	read_lock_bh(&n->lock);
+	if (!n->dead && (n->nud_state & NUD_VALID) && is_valid_ether_addr(n->ha)) {
+		neigh_hold(n);
+		snapshot->entries[snapshot->count++] = n;
+	}
+	read_unlock_bh(&n->lock);
+}
+
+static void otto_l3_synth_sync(struct otto_l3_ctrl *ctrl)
+{
+	struct otto_l3_synth_neighs snapshot = { .ctrl = ctrl };
+	struct otto_l3_route *parent, *r, *tmp;
+	struct net_device *dev;
+	struct neighbour *n;
+	struct neigh_table *table;
+	const void *key;
+	struct in6_addr gw;
+	unsigned int i;
+	u8 type;
+	u64 mac;
+	bool valid;
+	int vid;
+
+	ASSERT_RTNL();
+	if (!otto_l3_route_offloaded(ctrl) || !ctrl->synthesize ||
+	    ctrl->prefix_rows_stale) {
+		otto_l3_synth_purge(ctrl, NULL);
+		return;
+	}
+
+	/* Validate installed hosts independently of the bounded discovery scan.
+	 * Even if ARP/ND contain more entries than the hardware can hold, an invalid
+	 * installed host must still be withdrawn on this pass.
+	 */
+	list_for_each_entry_safe(r, tmp, &ctrl->synth_routes, synth_list) {
+		dev = __dev_get_by_index(&init_net, r->gw_ifindex);
+		table = otto_l3_synth_table(r->attr.type);
+		key = r->attr.type == ROUTE_TYPE_IP4UC ?
+			(const void *)&r->gw_ip.s6_addr32[3] : &r->gw_ip;
+		n = dev && table ? neigh_lookup(table, key, dev) : NULL;
+		valid = false;
+		if (n) {
+			read_lock_bh(&n->lock);
+			valid = !n->dead && (n->nud_state & NUD_VALID) &&
+				is_valid_ether_addr(n->ha);
+			mac = ether_addr_to_u64(n->ha);
+			read_unlock_bh(&n->lock);
+		}
+		/* A host whose device moved to another VID is set up again below */
+		if (!valid || r->vid_lost || otto_vlan_l3_vid(ctrl->priv, dev) != r->nh.rvid ||
+		    otto_l3_synth_neigh_parent(ctrl, n) != r->parent) {
+			otto_l3_route_teardown(ctrl, r);
+		} else {
+			if (!r->hw_forward || r->nh.mac != mac ||
+			    !otto_fdb_nexthop_current(ctrl->priv, &r->nh))
+				otto_l3_route_update_hw(ctrl, r, mac);
+			/* Let ARP/ND perform real reachability probes for stale hosts;
+			 * hardware traffic itself does not refresh software NUD state.
+			 */
+			neigh_event_send(n, NULL);
+		}
+		if (n)
+			neigh_release(n);
+	}
+
+	snapshot.entries = kcalloc(MAX_HOST_ROUTES, sizeof(*snapshot.entries), GFP_KERNEL);
+	if (!snapshot.entries)
+		return;
+	/* Separate discovery passes prevent ARP from consuming the ND scan
+	 * budget. The hardware resources themselves remain shared.
+	 */
+	for (type = ROUTE_TYPE_IP4UC; type <= ROUTE_TYPE_IP6UC; type += 2) {
+		table = otto_l3_synth_table(type);
+		if (!table)
+			continue;
+		snapshot.count = 0;
+		neigh_for_each(table, otto_l3_synth_collect, &snapshot);
+		for (i = 0; i < snapshot.count; i++) {
+			n = snapshot.entries[i];
+			dev = n->dev;
+			vid = otto_vlan_l3_vid(ctrl->priv, dev);
+			if (vid < 0)
+				goto release;
+			parent = otto_l3_synth_neigh_parent(ctrl, n);
+			if (!parent)
+				goto release;
+			if (type == ROUTE_TYPE_IP4UC)
+				ipv6_addr_set_v4mapped(*(__be32 *)n->primary_key, &gw);
+			else
+				gw = *(struct in6_addr *)n->primary_key;
+			list_for_each_entry(r, &ctrl->synth_routes, synth_list)
+				if (r->attr.type == type && r->gw_ifindex == dev->ifindex &&
+				    ipv6_addr_equal(&r->gw_ip, &gw))
+					goto release;
+			read_lock_bh(&n->lock);
+			valid = !n->dead && (n->nud_state & NUD_VALID) &&
+				is_valid_ether_addr(n->ha);
+			mac = ether_addr_to_u64(n->ha);
+			read_unlock_bh(&n->lock);
+			if (!valid)
+				goto release;
+			r = otto_l3_route_alloc(ctrl, &gw, ROUTE_HOST);
+			if (!r)
+				goto release;
+			r->parent = parent;
+			r->synth_slot = -1;
+			list_add_tail(&r->synth_list, &ctrl->synth_routes);
+			r->dst_ip = be32_to_cpu(gw.s6_addr32[3]);
+			r->dst_ip6 = gw;
+			r->prefix_len = type == ROUTE_TYPE_IP4UC ? 32 : 128;
+			r->tb_id = RT_TABLE_MAIN;
+			r->fib_type = RTN_UNICAST;
+			r->gw_ifindex = dev->ifindex;
+			r->gw_port = otto_l3_port_dev_find(dev, ctrl);
+			r->nh.rvid = vid;
+			r->attr.type = type;
+			r->attr.action = ROUTE_ACT_TRAP2CPU;
+			r->nh.if_id = otto_l3_alloc_egress_intf(ctrl,
+								ether_addr_to_u64(dev->dev_addr),
+								r->nh.rvid, ROUTE_MTU_ID);
+			if (r->nh.if_id < 0) {
+				otto_l3_route_free(ctrl, r);
+				goto release;
+			}
+			otto_l3_route_update_hw(ctrl, r, mac);
+			if (r->synth_slot < 0)
+				otto_l3_route_teardown(ctrl, r);
+release:
+			neigh_release(n);
+		}
+	}
+	kfree(snapshot.entries);
+}
+
+static void otto_l3_synth_request(struct otto_l3_ctrl *ctrl)
+{
+	if (READ_ONCE(ctrl->synth_running))
+		mod_delayed_work(system_long_wq, &ctrl->synth_work, 0);
+}
+
+static void otto_l3_synth_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						 synth_work);
+
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	if (ctrl->synth_running) {
+		otto_l3_synth_sync(ctrl);
+		if (ctrl->synthesize && ctrl->route_offload)
+			queue_delayed_work(system_long_wq, &ctrl->synth_work, 5 * HZ);
+	}
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
 }
 
 static int otto_l3_fib_check_v4(struct otto_l3_ctrl *ctrl,
@@ -4794,6 +5165,18 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 	route->attr.action = ROUTE_ACT_TRAP2CPU;
 	route->attr.valid = true;
 	route->members = members;
+
+	if (ctrl->cfg->use_l3_tables && ndev && !rt->nh && members == 1 &&
+	    rt->fib6_type == RTN_UNICAST && !rt->fib6_src.plen &&
+	    !rt->fib6_nh->fib_nh_gw_family && !rt->fib6_nh->fib_nh_lws &&
+	    rt->fib6_dst.plen > 0 && rt->fib6_dst.plen < 128) {
+		/* Whether the device has a switch port and a VID can change
+		 * later, so the scan for hosts checks that.
+		 */
+		route->f6i = rt;
+		fib6_info_hold(rt);
+		route->gw_ifindex = ndev->ifindex;
+	}
 
 	/* An address or an on-link prefix on one of our devices holds the
 	 * switch MAC entry of that device, as on IPv4. An IPv6-only device with
@@ -5757,6 +6140,18 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 	/* Protect internal structures from changes */
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
+	err = otto_l3_synth_purge(ctrl, NULL);
+	if (err) {
+		/* Replaying the FIB retries withdrawal before a real /32 can
+		 * take over a slot still owned by a synthesized host.
+		 */
+		otto_l3_resync_request(ctrl, 0);
+		if (fib_work->event == FIB_EVENT_RULE_ADD || fib_work->event == FIB_EVENT_RULE_DEL)
+			fib_rule_put(fib_work->fr_info.rule);
+		else
+			fib_info_put(fib_work->fen_info.fi);
+		goto unlock;
+	}
 	dev_dbg(ctrl->dev, "doing work, event %ld\n", fib_work->event);
 	switch (fib_work->event) {
 	case FIB_EVENT_ENTRY_ADD:
@@ -5790,6 +6185,8 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_rule_put(rule);
 		break;
 	}
+unlock:
+	otto_l3_synth_request(ctrl);
 	otto_l3_lookup_finish(ctrl, fib_work);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -5806,6 +6203,11 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 	/* Protect internal structures from changes */
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
+	err = otto_l3_synth_purge(ctrl, NULL);
+	if (err) {
+		otto_l3_resync_request(ctrl, 0);
+		goto unlock;
+	}
 	switch (fib_work->event) {
 	case FIB_EVENT_ENTRY_REPLACE:
 	case FIB_EVENT_ENTRY_APPEND:
@@ -5819,6 +6221,8 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
 	}
+unlock:
+	otto_l3_synth_request(ctrl);
 	if (err) {
 		otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
 		dev_err_ratelimited(ctrl->dev, "FIB6 event %ld failed: %d\n",
@@ -5953,6 +6357,7 @@ static void otto_l3_net_event_work_do(struct work_struct *work)
 	mutex_lock(&net_work->ctrl->resource_lock);
 	otto_l3_nexthop_update(net_work->ctrl, net_work->type, net_work->ifindex,
 			       &net_work->gw_addr, net_work->mac, net_work->valid);
+	otto_l3_synth_request(net_work->ctrl);
 	mutex_unlock(&net_work->ctrl->resource_lock);
 
 	kfree(net_work);
@@ -6994,6 +7399,9 @@ static int otto_l3_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
 			otto_l3_mode_report(ctrl);
 		goto unlock;
 	}
+	err = otto_l3_synth_purge(ctrl, NULL);
+	if (err)
+		goto suspended;
 	WRITE_ONCE(ctrl->route_offload, route_offload);
 	if (!route_offload) {
 		err = otto_l3_cpu_nh_get(ctrl);
@@ -7022,17 +7430,42 @@ suspended:
 	dev_err(ctrl->dev, "L3 mode transition failed (%d), routing remains on CPU\n", err);
 unlock:
 	mutex_unlock(&ctrl->resource_lock);
+	otto_l3_synth_request(ctrl);
+	return err;
+}
+
+/* Switch whether resolved on-link neighbours get host routes. Called under
+ * RTNL, never under resource_lock.
+ */
+static int otto_l3_synth_set(struct otto_l3_ctrl *ctrl, bool enabled)
+{
+	int err = 0;
+
+	mutex_lock(&ctrl->resource_lock);
+	if (!enabled)
+		err = otto_l3_synth_purge(ctrl, NULL);
+	if (!err) {
+		WRITE_ONCE(ctrl->synthesize, enabled);
+		otto_l3_synth_sync(ctrl);
+	}
+	mutex_unlock(&ctrl->resource_lock);
+	otto_l3_synth_request(ctrl);
+
 	return err;
 }
 
 enum otto_l3_devlink_param_id {
 	OTTO_L3_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
 	OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
+	OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
 };
 
 static const struct devlink_param otto_l3_devlink_params[] = {
 	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
 				 "l3_route_offload", DEVLINK_PARAM_TYPE_BOOL,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
+				 "l3_host_synthesis", DEVLINK_PARAM_TYPE_BOOL,
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 };
 
@@ -7044,6 +7477,9 @@ int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_para
 	switch (id) {
 	case OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD:
 		ctx->val.vbool = otto_l3_route_offloaded(ctrl);
+		return 0;
+	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
+		ctx->val.vbool = READ_ONCE(ctrl->synthesize);
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -7060,6 +7496,9 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 	switch (id) {
 	case OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD:
 		err = otto_l3_mode_set(ctrl, ctx->val.vbool);
+		break;
+	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
+		err = otto_l3_synth_set(ctrl, ctx->val.vbool);
 		break;
 	default:
 		err = -EOPNOTSUPP;
@@ -7081,6 +7520,7 @@ int otto_l3_devlink_register(struct otto_dsa_priv *priv)
 	if (!ctrl->cfg->offload_suspend)
 		return 0;
 
+	WRITE_ONCE(ctrl->synth_running, true);
 	err = dsa_devlink_params_register(priv->ds, otto_l3_devlink_params,
 					  ARRAY_SIZE(otto_l3_devlink_params));
 	ctrl->devlink_registered = !err;
@@ -7108,6 +7548,10 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	struct otto_l3_route *r, *tmp;
 
 	otto_l3_devlink_unregister(priv);
+
+	/* Neighbour work requests runs without RTNL: stop it queueing one */
+	WRITE_ONCE(ctrl->synth_running, false);
+	disable_delayed_work_sync(&ctrl->synth_work);
 
 	/* A replay would register the FIB notifier again */
 	disable_delayed_work_sync(&ctrl->resync_work);
@@ -7182,6 +7626,8 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
+	if (otto_l3_synth_purge(ctrl, NULL))
+		goto unlock;
 	list_for_each_entry_safe(r, tmp, &fw->ctrl->routes_list, list)
 		if (r->tb_id)
 			otto_l3_route_teardown(fw->ctrl, r);
@@ -7200,6 +7646,7 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 	ctrl->replay_failed = 0;
 	ctrl->prefix_full = 0;
 	ctrl->prefix_changed = false;
+unlock:
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -7425,6 +7872,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	/* Until the FIB notifier is in place there is nothing to replay */
 	INIT_DELAYED_WORK(&ctrl->guard_work, otto_l3_guard_work_do);
 	INIT_DELAYED_WORK(&ctrl->resync_work, otto_l3_resync_work_do);
+	INIT_DELAYED_WORK(&ctrl->synth_work, otto_l3_synth_work_do);
 	disable_delayed_work(&ctrl->resync_work);
 	/* Nor any route a fast age or a port left alone could leave behind */
 	INIT_WORK(&ctrl->fast_age_work, otto_l3_fast_age_work_do);
@@ -7480,6 +7928,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	}
 
 	INIT_LIST_HEAD(&ctrl->routes_list);
+	INIT_LIST_HEAD(&ctrl->synth_routes);
 	INIT_LIST_HEAD(&ctrl->rmac_devs);
 
 	/* Before the notifiers, so no destination is dropped in the window
