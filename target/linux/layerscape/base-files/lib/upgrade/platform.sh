@@ -49,62 +49,82 @@ platform_do_upgrade_traverse_slotubi() {
 	return $?
 }
 
-platform_do_upgrade_t40() {
-	local diskdev rootpart bootpart
-	local tar_file="$1"
-	local tar_opt=""
-	local board_dir
-	local tmpdir
-	local fit_img
-	local has_rootfs
-	local has_kernel
+t40_get_image_sizes() {
+	local tar_file="$1" tar_opt="$2" board_dir="$3"
+	local list root_size
 
-	if [ "$(identify_magic_long "$(get_magic_long "$tar_file" cat)")" = "gzip" ]; then
-		tar_opt="z"
-	fi
-
-	board_dir=$(tar t${tar_opt}f "$tar_file" | grep -m 1 '^sysupgrade-.*/$') || {
-		echo "Unable to locate sysupgrade payload"
-		return 1
-	}
-	board_dir=${board_dir%/}
-	tar t${tar_opt}f "$tar_file" "${board_dir}/root" 1>/dev/null 2>/dev/null && has_rootfs=1
-	tar t${tar_opt}f "$tar_file" "${board_dir}/kernel" 1>/dev/null 2>/dev/null && has_kernel=1
-	[ "$has_rootfs" = 1 ] || {
-		echo "T40 sysupgrade image is missing the rootfs payload"
-		return 1
-	}
-	[ "$has_kernel" = 1 ] || {
-		echo "T40 sysupgrade image is missing the FIT payload"
+	list=$(tar t${tar_opt}vf - < "$tar_file") || return 1
+	T40_FIT_SIZE=$(echo "$list" | awk -v f="$board_dir/kernel" '$NF == f { print $3 }')
+	root_size=$(echo "$list" | awk -v f="$board_dir/root" '$NF == f { print $3 }')
+	[ "${T40_FIT_SIZE:-0}" -gt 0 ] && [ "${root_size:-0}" -gt 0 ] || {
+		echo "Missing or empty T40 FIT or SquashFS"
 		return 1
 	}
 
-	tmpdir="/tmp/t40-sysupgrade"
-	rm -rf "$tmpdir"
-	mkdir -p "$tmpdir" || return 1
-	trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
+	# rootdisk starts the overlay at the next 64 KiB boundary.
+	T40_ROOTFS_BLOCKS=$(((root_size + 65535) / 65536 * 128))
+}
 
-	export_bootdevice && export_partdevice diskdev 0 && \
-		export_partdevice rootpart 4 && export_partdevice bootpart 3 || {
+t40_check_space() {
+	local sectors backup_size="${1:-4096}"
+
+	export_bootdevice && [ -n "$BOOTDEV_DISKSEQ" ] &&
+		export_partdevice rootpart 4 && export_partdevice bootpart 3 &&
+		[ "$(cmdline_get_var root)" = "/dev/$rootpart" ] || {
 		echo "Unable to determine T40 upgrade device"
 		return 1
 	}
 
+	read -r sectors < "/sys/class/block/$bootpart/size" || return 1
+	[ "$T40_FIT_SIZE" -le $((sectors * 512)) ] || {
+		echo "T40 boot partition too small"
+		return 1
+	}
+
+	read -r sectors < "/sys/class/block/$rootpart/size" || return 1
+	[ "$sectors" -ge $((T40_ROOTFS_BLOCKS + (backup_size + 511) / 512)) ] || {
+		echo "T40 root partition too small"
+		return 1
+	}
+}
+
+platform_do_upgrade_t40() {
+	local rootpart bootpart
+	local tar_file="$1"
+	local tar_opt="$(identify_if_gzip "$1")"
+	local board_dir="sysupgrade-${board//,/_}"
+	local tmpdir
+	local fit_img backup_size
+
+	# The backup is created after image validation.
+	if [ -n "$UPGRADE_BACKUP" ]; then
+		backup_size=$(wc -c < "$UPGRADE_BACKUP") || return 1
+	fi
+	t40_get_image_sizes "$tar_file" "$tar_opt" "$board_dir" || return 1
+	t40_check_space "$backup_size" || return 1
+
+	tmpdir=$(busybox mktemp -d /tmp/t40-sysupgrade.XXXXXX) || return 1
+	trap "rm -rf '$tmpdir'" EXIT HUP INT TERM
+
 	fit_img="$tmpdir/kernel.itb"
 	tar x${tar_opt}f "$tar_file" "${board_dir}/kernel" -O > "$fit_img" || return 1
 
-	export T40_ROOT_DEV="/dev/$rootpart"
-
-	echo "Writing squashfs rootfs to $T40_ROOT_DEV..."
-	export T40_ROOTFS_BLOCKS=$(($(tar x${tar_opt}f "$tar_file" "${board_dir}/root" -O | dd of="$T40_ROOT_DEV" bs=512 2>&1 | grep "records out" | cut -d' ' -f1)))
-	T40_ROOTFS_BLOCKS=$(((T40_ROOTFS_BLOCKS + 127) & ~127))
-	sync || return 1
 	echo "Updating boot FIT in /dev/$bootpart..."
 	mount -t ext2 -o rw,noatime "/dev/$bootpart" /mnt 2>&1 || {
 		echo "Unable to mount T40 boot partition"
 		return 1
 	}
-	cp -f "$fit_img" /mnt/kernel_T20_T40_prod.itb.new || {
+	# Make sure the new FIT fits alongside the old one before overwriting rootfs.
+	export T40_ROOT_DEV="/dev/$rootpart"
+	[ ! -d /mnt/kernel_T20_T40_prod.itb ] &&
+		rm -f /mnt/kernel_T20_T40_prod.itb.new &&
+		cp -f "$fit_img" /mnt/kernel_T20_T40_prod.itb.new && sync && (
+		echo "Writing squashfs rootfs to $T40_ROOT_DEV..."
+		set -o pipefail
+		tar x${tar_opt}f "$tar_file" "${board_dir}/root" -O |
+			dd of="$T40_ROOT_DEV" bs=512k conv=fsync
+	) || {
+		rm -f /mnt/kernel_T20_T40_prod.itb.new
 		umount /mnt
 		return 1
 	}
@@ -150,7 +170,10 @@ platform_copy_config() {
 			echo "Unable to determine T40 config destination"
 			return 1
 		}
-		dd if="$UPGRADE_BACKUP" of="$T40_ROOT_DEV" bs=512 seek=$T40_ROOTFS_BLOCKS || return 1
+		dd if="$UPGRADE_BACKUP" of="$T40_ROOT_DEV" bs=512 seek=$T40_ROOTFS_BLOCKS conv=fsync || {
+			echo "Unable to save T40 config backup"
+			return 1
+		}
 		;;
 	fsl,ls1012a-frwy-sdboot | \
 	fsl,ls1021a-iot-sdboot | \
@@ -169,6 +192,20 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
+	watchguard,firebox-t40)
+		local tar_opt="$(identify_if_gzip "$1")"
+		local board_dir="sysupgrade-${board//,/_}"
+
+		nand_do_platform_check "$board" "$1" || return 74
+		t40_get_image_sizes "$1" "$tar_opt" "$board_dir" || return 74
+		[ "$(identify_tar "$1" "${tar_opt}cat" "$board_dir/kernel")" = fit ] &&
+			[ "$(identify_tar "$1" "${tar_opt}cat" "$board_dir/root")" = squashfs ] || {
+			echo "Invalid T40 FIT or SquashFS"
+			return 74
+		}
+		t40_check_space || return 74
+		return 0
+		;;
 	traverse,ten64)
 		nand_do_platform_check "ten64-mtd" $1
 		return $?
@@ -181,7 +218,6 @@ platform_check_image() {
 	fsl,ls1021a-twr-sdboot | \
 	fsl,ls1028a-rdb | \
 	fsl,ls1028a-rdb-sdboot | \
-	watchguard,firebox-t40 | \
 	fsl,ls1043a-rdb | \
 	fsl,ls1043a-rdb-sdboot | \
 	fsl,ls1046a-frwy | \
@@ -214,7 +250,8 @@ platform_do_upgrade() {
 		platform_do_upgrade_traverse_slotubi "${1}"
 		;;
 	watchguard,firebox-t40)
-		platform_do_upgrade_t40 "${1}"
+		# do_stage2 would otherwise continue with platform_copy_config.
+		platform_do_upgrade_t40 "${1}" || exit 1
 		;;
 	fsl,ls1012a-frdm | \
 	fsl,ls1012a-rdb | \
