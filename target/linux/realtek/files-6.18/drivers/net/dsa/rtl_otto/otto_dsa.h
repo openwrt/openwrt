@@ -453,6 +453,7 @@ struct otto_dsa_priv {
 	u64 mc_lag_del[MAX_MC_GROUPS];
 	struct rhashtable tc_ht;
 	bool tc_initialized;
+	struct dentry *tc_debugfs;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);

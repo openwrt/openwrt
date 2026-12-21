@@ -102,6 +102,22 @@ static int otto_pie_find_free_pair(struct otto_dsa_priv *priv, int block)
 	return -ENOSPC;
 }
 
+/* How each PIE block is set up and used, for debugfs */
+void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status)
+{
+	guard(mutex)(&priv->pie_mutex);
+	status->flow_reserved = priv->flow_pie_reserved;
+	status->n_blocks = priv->pie->n_blocks;
+	for (int block = 0; block < status->n_blocks; block++) {
+		struct otto_pie_tc_block *b = &status->blocks[block];
+
+		b->used = bitmap_weight(priv->pie_use_bm + BIT_WORD(block * PIE_BLOCK_SIZE),
+					PIE_BLOCK_SIZE);
+		b->failed = !!(priv->pie_failed_blocks & BIT(block));
+		priv->pie->tc_block_status(priv, block, b);
+	}
+}
+
 static int otto_pie_rule_rows(const struct pie_rule *pr)
 {
 	return pr->n_rows == 2 ? 2 : 1;
@@ -2925,6 +2941,25 @@ static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
 	       block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
 }
 
+/* A register that cannot be read shows as zero */
+static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
+					  struct otto_pie_tc_block *b)
+{
+	u32 phase = 0, lookup = 0, templates = 0;
+
+	regmap_read(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, &phase);
+	regmap_read(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, &lookup);
+	regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &templates);
+
+	b->ingress = block < priv->pie->n_blocks / 2;
+	b->flow = block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
+		  block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
+	b->iacl = !!(phase & BIT(block));
+	b->lookup = !!(lookup & BIT(block));
+	b->templates[0] = templates & 0xf;
+	b->templates[1] = (templates >> 4) & 0xf;
+}
+
 /* Find free rows for a rule in a block whose templates hold it: a pair of rows if
  * it has a companion @tail, else one. The companion uses the other template of the
  * block. Return the first row, and in @tid which of the two templates @head uses.
@@ -3198,6 +3233,7 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.init = otto_pie_930x_init,
 	.rule_add = otto_pie_930x_rule_add,
 	.rule_rm = otto_pie_930x_rule_rm,
+	.tc_block_status = otto_pie_930x_tc_block_status,
 };
 
 /* RTL931X */
