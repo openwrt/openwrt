@@ -13,6 +13,7 @@
 #include "otto_stp.h"
 
 /* VLAN register definitions private to this translation unit. */
+#define RTL838X_VLAN_PORT_AFT			(0x3A00)
 #define RTL838X_VLAN_PROFILE(idx)		(0x3A88 + ((idx) << 2))
 #define RTL838X_VLAN_PORT_PB_VLAN		(0x3C00)
 #define RTL838X_VLAN_L2_LEARN_EN(i)		(i)
@@ -23,6 +24,7 @@
 #define RTL838X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	((p >> 1) & (MAX_MC_PMASKS - 1))
 #define RTL838X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	((p >> 10) & (MAX_MC_PMASKS - 1))
 #define RTL838X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	((p >> 19) & (MAX_MC_PMASKS - 1))
+#define RTL839X_VLAN_PORT_AFT			(0x2600)
 #define RTL839X_VLAN_PROFILE(idx)		(0x25C0 + (((idx) << 3)))
 #define RTL839X_VLAN_PORT_PB_VLAN		(0x26D8)
 #define RTL839X_VLAN_L2_LEARN_EN(i)		(i)
@@ -33,6 +35,7 @@
 #define RTL839X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	((p[1] >> 1) & (MAX_MC_PMASKS - 1))
 #define RTL839X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	((p[1] >> 13) & (MAX_MC_PMASKS - 1))
 #define RTL839X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	((p[0]) & (MAX_MC_PMASKS - 1))
+#define RTL930X_VLAN_PORT_AFT			(0x8260)
 #define RTL930X_VLAN_PROFILE_SET(idx)		(0x9c60 + (((idx) * 20)))
 #define RTL930X_VLAN_PORT_PB_VLAN		(0x82D8)
 #define RTL930X_VLAN_L2_UNKN_MC_FLD(pmsk)	(pmsk)
@@ -42,6 +45,7 @@
 #define RTL930X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	(p[2] & RTL930X_MC_PMASK_ALL_PORTS)
 #define RTL930X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	(p[3] & RTL930X_MC_PMASK_ALL_PORTS)
 #define RTL930X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	(p[4] & RTL930X_MC_PMASK_ALL_PORTS)
+#define RTL931X_VLAN_PORT_AFT			(0x9400)
 #define RTL931X_VLAN_PROFILE_SET(idx)		(0x9800 + (((idx) * 28)))
 #define RTL931X_VLAN_PORT_IGR_CTRL		(0x94E8)
 #define RTL931X_VLAN_L2_UNKN_MC_FLD_H(pmsk)	(((u64)pmsk) >> 32)
@@ -130,14 +134,14 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 	struct otto_dsa_port *p = &priv->ports[port];
 	u32 aft = RTLDSA_VLAN_PORT_AFT_ALL;
 
-	if (!priv->r->vlan_port_aft || port == priv->r->cpu_port)
+	if (!priv->vlan->port_aft || port == priv->r->cpu_port)
 		return;
 
 	if (p->bridged && p->vlan_filtering && !p->pvid)
 		aft &= ~(p->qinq ? RTLDSA_VLAN_PORT_AFT_OTAG_UNTAG :
 				   RTLDSA_VLAN_PORT_AFT_ITAG_UNTAG);
 
-	regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2), aft);
+	regmap_write(priv->map, priv->vlan->port_aft + (port << 2), aft);
 }
 
 /* The VID the switch looks up the addresses of a database with */
@@ -248,21 +252,21 @@ static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
 void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port)
 {
 	if (priv->ports[port].qinq && !otto_vlan_port_unaware(priv, port)) {
-		priv->r->vlan_port_qinq_set(priv, port, true);
+		priv->vlan->port_qinq_set(priv, port, true);
 		return;
 	}
 
-	priv->r->vlan_port_keep_tag_set(priv, port, 0, 1);
+	priv->vlan->port_keep_tag_set(priv, port, 0, 1);
 	if (priv->ports[port].bridged && otto_vlan_port_unaware(priv, port))
-		regmap_set_bits(priv->map, priv->r->vlan_port_tag_ctrl + (port << 2),
-				priv->r->vlan_port_tag_keep);
+		regmap_set_bits(priv->map, priv->vlan->port_tag_ctrl + (port << 2),
+				priv->vlan->port_tag_keep);
 }
 
 static void otto_vlan_port_member_set(struct otto_dsa_priv *priv, int port, u16 vid, bool member)
 {
 	struct otto_vlan_info info;
 
-	priv->r->vlan_tables_read(vid, &info);
+	priv->vlan->tables_read(vid, &info);
 	if (member) {
 		info.member_ports |= BIT_ULL(port);
 		info.untagged_ports |= BIT_ULL(port);
@@ -270,8 +274,8 @@ static void otto_vlan_port_member_set(struct otto_dsa_priv *priv, int port, u16 
 		info.member_ports &= ~BIT_ULL(port);
 		info.untagged_ports &= ~BIT_ULL(port);
 	}
-	priv->r->vlan_set_untagged(vid, info.untagged_ports);
-	priv->r->vlan_set_tagged(vid, &info);
+	priv->vlan->set_untagged(vid, info.untagged_ports);
+	priv->vlan->set_tagged(vid, &info);
 }
 
 /*
@@ -309,8 +313,8 @@ void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 		unaware_vid = priv->bridge_vid[num];
 	otto_vlan_port_set_unaware_vid(priv, port, unaware_vid);
 
-	priv->r->vlan_port_pvid_set(priv, port, unaware ? unaware_vid : priv->ports[port].pvid,
-				    unaware);
+	priv->vlan->port_pvid_set(priv, port, unaware ? unaware_vid : priv->ports[port].pvid,
+				  unaware);
 	otto_vlan_port_commit_tags(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 }
@@ -324,7 +328,7 @@ static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pv
 static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
 				     enum igr_filter state)
 {
-	u32 reg = priv->r->vlan_port_igr_fltr + (port / 16) * 4;
+	u32 reg = priv->vlan->port_igr_fltr + (port / 16) * 4;
 	u32 shift = (port % 16) * 2;
 
 	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
@@ -340,11 +344,11 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 
 	pr_info("In %s\n", __func__);
 
-	priv->r->vlan_profile_setup(priv, 0);
-	priv->r->vlan_profile_dump(priv, 0);
+	priv->vlan->profile_setup(priv, 0);
+	priv->vlan->profile_dump(priv, 0);
 
-	if (priv->r->vlan_qinq_setup)
-		priv->r->vlan_qinq_setup(priv);
+	if (priv->vlan->qinq_setup)
+		priv->vlan->qinq_setup(priv);
 
 	/* Initialize normal VLANs 1-4095. Their untagged ports keep what they
 	 * held at boot until a bridge writes the VLAN, and frames routed into the
@@ -352,8 +356,8 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 	 * leave untagged.
 	 */
 	for (int i = 1; i < MAX_VLANS; i++) {
-		priv->r->vlan_set_tagged(i, &info);
-		priv->r->vlan_set_untagged(i, 0);
+		priv->vlan->set_tagged(i, &info);
+		priv->vlan->set_untagged(i, 0);
 	}
 
 	/*
@@ -367,31 +371,32 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 		otto_vlan_port_pvid_set(priv, i, 0);
 		info.member_ports |= BIT_ULL(i);
 	}
-	priv->r->vlan_set_tagged(0, &info);
+	priv->vlan->set_tagged(0, &info);
 
 	/* The ports join these with otto_vlan_port_set_unaware_vid() */
 	info.member_ports = BIT_ULL(priv->r->cpu_port);
 	for (int i = OTTO_VLAN_RSV_START; i < MAX_VLANS; i++)
-		priv->r->vlan_set_tagged(i, &info);
+		priv->vlan->set_tagged(i, &info);
 
 	/* Set forwarding action based on inner VLAN tag. Ports start without
 	 * VLAN filtering, and DSA reports only a change of it.
 	 */
 	for (int i = 0; i < priv->r->cpu_port; i++) {
-		priv->r->vlan_fwd_on_inner(priv, i, true);
+		priv->vlan->fwd_on_inner(priv, i, true);
 		otto_vlan_set_igr_filter(priv, i, IGR_FORWARD);
-		priv->r->vlan_set_egr_filter(priv, i, EGR_DISABLE);
+		priv->vlan->set_egr_filter(priv, i, EGR_DISABLE);
 	}
 }
 
 /* RTL838x VLAN operations */
-void otto_vlan_838x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
+static void otto_vlan_838x_set_egr_filter(struct otto_dsa_priv *priv, int port,
+					  enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL838X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
 			  BIT(port % 0x1d), (u32)(state & 0x1) << (port % 0x1d));
 }
 
-void otto_vlan_838x_tables_read(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_838x_tables_read(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 buf[2];
 	u32 untag;
@@ -411,7 +416,7 @@ void otto_vlan_838x_tables_read(u32 vlan, struct otto_vlan_info *info)
 	info->untagged_ports = untag;
 }
 
-void otto_vlan_838x_set_tagged(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_838x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 buf[2];
 	u32 v;
@@ -427,7 +432,7 @@ void otto_vlan_838x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 	otto_table_write(RTL8380_TBL_VLAN, vlan, &buf);
 }
 
-void otto_vlan_838x_set_untagged(u32 vlan, u64 portmask)
+static void otto_vlan_838x_set_untagged(u32 vlan, u64 portmask)
 {
 	u32 buf[1];
 
@@ -438,14 +443,14 @@ void otto_vlan_838x_set_untagged(u32 vlan, u64 portmask)
 
 /* Sets the L2 forwarding to be based on either the inner VLAN tag or the outer
  */
-void otto_vlan_838x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
+static void otto_vlan_838x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
 {
 	regmap_assign_bits(priv->map, RTL838X_VLAN_PORT_FWD,
 			   BIT(port), !is_set);
 }
 
-int
-otto_vlan_838x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan_profile *profile)
+static int otto_vlan_838x_profile_get(struct otto_dsa_priv *priv, int idx,
+				      struct otto_vlan_profile *profile)
 {
 	u32 p;
 
@@ -467,7 +472,7 @@ otto_vlan_838x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan
 	return 0;
 }
 
-void otto_vlan_838x_profile_setup(struct otto_dsa_priv *priv, int profile)
+static void otto_vlan_838x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	u32 p = RTL838X_VLAN_L2_LEARN_EN(1) |
 		RTL838X_VLAN_L2_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX) |
@@ -477,8 +482,8 @@ void otto_vlan_838x_profile_setup(struct otto_dsa_priv *priv, int profile)
 	regmap_write(priv->map, RTL838X_VLAN_PROFILE(profile), p);
 }
 
-void otto_vlan_838x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
-				      bool keep_inner)
+static void otto_vlan_838x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
+					     bool keep_inner)
 {
 	regmap_write(priv->map, RTL838X_VLAN_PORT_TAG_STS_CTRL(port),
 		     FIELD_PREP(RTL838X_VLAN_PORT_TAG_STS_CTRL_OTAG_STS_MASK,
@@ -501,14 +506,14 @@ static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid,
 	regmap_write_bits(priv->map, reg, GENMASK(27, 0), val);
 }
 
-void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
-				  bool all_frames)
+static void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+					 bool all_frames)
 {
 	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
 			      all_frames);
 }
 
-void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	otto_vlan_838x_port_forward_on_inner(priv, port, !enable);
 	regmap_write(priv->map, RTL838X_VLAN_PORT_OTAG_TPID_CMP_MSK(port), enable ? BIT(0) : 0);
@@ -529,8 +534,7 @@ void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool ena
 				RTL838X_VLAN_PORT_TAG_KEEP_FORMAT));
 }
 
-void
-otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
+static void otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
 {
 	struct otto_vlan_profile p;
 
@@ -544,13 +548,14 @@ otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
 }
 
 /* RTL839x VLAN operations */
-void otto_vlan_839x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
+static void otto_vlan_839x_set_egr_filter(struct otto_dsa_priv *priv, int port,
+					  enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL839X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
 			  BIT(port % 0x20), (u32)(state & 0x1) << (port % 0x20));
 }
 
-void otto_vlan_839x_tables_read(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_839x_tables_read(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 buf[3], untag[2];
 	u32 u, v, w;
@@ -575,7 +580,7 @@ void otto_vlan_839x_tables_read(u32 vlan, struct otto_vlan_info *info)
 	info->untagged_ports = (info->untagged_ports << 21) | ((v >> 11) & 0x1fffff);
 }
 
-void otto_vlan_839x_set_tagged(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_839x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 buf[3];
 	u32 u, v, w;
@@ -595,7 +600,7 @@ void otto_vlan_839x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 	otto_table_write(RTL8390_TBL_VLAN, vlan, &buf);
 }
 
-void otto_vlan_839x_set_untagged(u32 vlan, u64 portmask)
+static void otto_vlan_839x_set_untagged(u32 vlan, u64 portmask)
 {
 	u32 buf[2];
 	u32 u, v;
@@ -610,14 +615,14 @@ void otto_vlan_839x_set_untagged(u32 vlan, u64 portmask)
 }
 
 /* Sets the L2 forwarding to be based on either the inner VLAN tag or the outer */
-void otto_vlan_839x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
+static void otto_vlan_839x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
 {
 	regmap_assign_bits(priv->map, RTL839X_VLAN_PORT_FWD + (port / 32) * 4,
 			   BIT(port % 32), !is_set);
 }
 
-int
-otto_vlan_839x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan_profile *profile)
+static int otto_vlan_839x_profile_get(struct otto_dsa_priv *priv, int idx,
+				      struct otto_vlan_profile *profile)
 {
 	u32 p[2];
 
@@ -640,7 +645,7 @@ otto_vlan_839x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan
 	return 0;
 }
 
-void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile)
+static void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	u32 p[2] = { 0, 0 };
 
@@ -653,8 +658,7 @@ void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile)
 	regmap_write(priv->map, RTL839X_VLAN_PROFILE(profile) + 4, p[1]);
 }
 
-void
-otto_vlan_839x_profile_dump(struct otto_dsa_priv *priv, int idx)
+static void otto_vlan_839x_profile_dump(struct otto_dsa_priv *priv, int idx)
 {
 	struct otto_vlan_profile p;
 	u32 raw[2];
@@ -673,8 +677,8 @@ otto_vlan_839x_profile_dump(struct otto_dsa_priv *priv, int idx)
 		raw[0], raw[1]);
 }
 
-void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
-				      bool keep_inner)
+static void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
+					     bool keep_inner)
 {
 	regmap_write(priv->map, RTL839X_VLAN_PORT_TAG_STS_CTRL(port),
 		     FIELD_PREP(RTL839X_VLAN_PORT_TAG_STS_CTRL_OTAG_STS_MASK,
@@ -685,14 +689,14 @@ void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 					     RTL839X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
-void otto_vlan_839x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
-				  bool all_frames)
+static void otto_vlan_839x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+					 bool all_frames)
 {
 	otto_vlan_pb_vlan_set(priv, RTL839X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
 			      all_frames);
 }
 
-void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	otto_vlan_839x_port_forward_on_inner(priv, port, !enable);
 	regmap_write(priv->map, RTL839X_VLAN_PORT_OTAG_TPID_CMP_MSK(port), enable ? BIT(0) : 0);
@@ -712,13 +716,14 @@ void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool ena
 }
 
 /* RTL930x VLAN operations */
-void otto_vlan_930x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
+static void otto_vlan_930x_set_egr_filter(struct otto_dsa_priv *priv, int port,
+					  enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
 			  BIT(port % 0x1D), (u32)(state & 0x1) << (port % 0x1D));
 }
 
-void otto_vlan_930x_tables_read(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_930x_tables_read(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 buf[2];
 	u32 v, w;
@@ -742,7 +747,7 @@ void otto_vlan_930x_tables_read(u32 vlan, struct otto_vlan_info *info)
 /* Group mask bits for the IGMP and MLD actions of VLAN_APP_PKT_CTRL */
 #define RTLDSA_93XX_VLAN_GROUP_IGMP_MLD	(BIT(2) | BIT(3))
 
-void otto_vlan_930x_set_tagged(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_930x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 v, w;
 	u32 buf[2];
@@ -761,8 +766,8 @@ void otto_vlan_930x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 	otto_table_write(RTL9300_TBL_VLAN, vlan, &buf);
 }
 
-int
-otto_vlan_930x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan_profile *profile)
+static int otto_vlan_930x_profile_get(struct otto_dsa_priv *priv, int idx,
+				      struct otto_vlan_profile *profile)
 {
 	u32 p[5];
 
@@ -791,8 +796,7 @@ otto_vlan_930x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan
 	return 0;
 }
 
-void
-otto_vlan_930x_profile_dump(struct otto_dsa_priv *priv, int idx)
+static void otto_vlan_930x_profile_dump(struct otto_dsa_priv *priv, int idx)
 {
 	struct otto_vlan_profile p;
 	u32 raw[5];
@@ -817,7 +821,7 @@ otto_vlan_930x_profile_dump(struct otto_dsa_priv *priv, int idx)
 		raw[4] & 0x1FFFFFFF);
 }
 
-void otto_vlan_930x_set_untagged(u32 vlan, u64 portmask)
+static void otto_vlan_930x_set_untagged(u32 vlan, u64 portmask)
 {
 	u32 v = portmask << 3;
 
@@ -825,14 +829,14 @@ void otto_vlan_930x_set_untagged(u32 vlan, u64 portmask)
 }
 
 /* Sets the L2 forwarding to be based on either the inner VLAN tag or the outer */
-void otto_vlan_930x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
+static void otto_vlan_930x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
 {
 	/* Always set all tag modes to fwd based on either inner or outer tag */
 	regmap_assign_bits(priv->map, RTL930X_VLAN_PORT_FWD + (port << 2),
 			   0xf, !is_set);
 }
 
-void otto_vlan_930x_profile_setup(struct otto_dsa_priv *priv, int profile)
+static void otto_vlan_930x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	const u32 masks[] = {
 		RTL930X_VLAN_L2_UNKN_MC_FLD(RTL930X_MC_PMASK_ALL_PORTS),
@@ -861,7 +865,7 @@ out_err:
 	dev_err(priv->dev, "Failed to configure VLAN profile %d: %d\n", profile, err);
 }
 
-void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
+static void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
 {
 	int cpu_port = priv->r->cpu_port;
 
@@ -874,7 +878,7 @@ void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL930X_VLAN_PORT_ITAG_TPID_CMP_MSK(port), BIT(0));
 		regmap_write(priv->map, RTL930X_VLAN_PORT_OTAG_TPID_CMP_MSK(port),
 			     port == cpu_port ? BIT(0) : 0);
-		regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2),
+		regmap_write(priv->map, priv->vlan->port_aft + (port << 2),
 			     RTLDSA_VLAN_PORT_AFT_ALL);
 	}
 
@@ -882,7 +886,19 @@ void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
 			  BIT(3) | BIT(2));
 }
 
-void otto_vlan_930x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
+static void otto_vlan_930x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
+					     bool keep_inner)
+{
+	regmap_write(priv->map, RTL930X_VLAN_PORT_TAG_STS_CTRL(port),
+		     FIELD_PREP(RTL930X_VLAN_PORT_TAG_STS_CTRL_EGR_OTAG_STS_MASK,
+				keep_outer ? RTL930X_VLAN_PORT_TAG_STS_TAGGED :
+					     RTL930X_VLAN_PORT_TAG_STS_UNTAG) |
+		     FIELD_PREP(RTL930X_VLAN_PORT_TAG_STS_CTRL_EGR_ITAG_STS_MASK,
+				keep_inner ? RTL930X_VLAN_PORT_TAG_STS_TAGGED :
+					     RTL930X_VLAN_PORT_TAG_STS_UNTAG));
+}
+
+static void otto_vlan_930x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)
 {
 	otto_vlan_930x_port_forward_on_inner(priv, port, !enable);
 
@@ -907,34 +923,23 @@ void otto_vlan_930x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool ena
 		     RTL930X_VLAN_PORT_TAG_STS_CTRL_IGR_P_ITAG_KEEP_MASK);
 }
 
-void otto_vlan_930x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
-				      bool keep_inner)
-{
-	regmap_write(priv->map, RTL930X_VLAN_PORT_TAG_STS_CTRL(port),
-		     FIELD_PREP(RTL930X_VLAN_PORT_TAG_STS_CTRL_EGR_OTAG_STS_MASK,
-				keep_outer ? RTL930X_VLAN_PORT_TAG_STS_TAGGED :
-					     RTL930X_VLAN_PORT_TAG_STS_UNTAG) |
-		     FIELD_PREP(RTL930X_VLAN_PORT_TAG_STS_CTRL_EGR_ITAG_STS_MASK,
-				keep_inner ? RTL930X_VLAN_PORT_TAG_STS_TAGGED :
-					     RTL930X_VLAN_PORT_TAG_STS_UNTAG));
-}
-
-void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
-				  bool all_frames)
+static void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+					 bool all_frames)
 {
 	otto_vlan_pb_vlan_set(priv, RTL930X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
 			      all_frames);
 }
 
 /* RTL931x VLAN operations */
-void otto_vlan_931x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
+static void otto_vlan_931x_set_egr_filter(struct otto_dsa_priv *priv, int port,
+					  enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
 			  BIT(port % 0x20), (u32)(state & 0x1) << (port % 0x20));
 }
 
-int
-otto_vlan_931x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan_profile *profile)
+static int otto_vlan_931x_profile_get(struct otto_dsa_priv *priv, int idx,
+				      struct otto_vlan_profile *profile)
 {
 	u32 p[7];
 
@@ -956,8 +961,7 @@ otto_vlan_931x_profile_get(struct otto_dsa_priv *priv, int idx, struct otto_vlan
 	return 0;
 }
 
-void
-otto_vlan_931x_profile_dump(struct otto_dsa_priv *priv, int idx)
+static void otto_vlan_931x_profile_dump(struct otto_dsa_priv *priv, int idx)
 {
 	struct otto_vlan_profile p;
 
@@ -970,7 +974,7 @@ otto_vlan_931x_profile_dump(struct otto_dsa_priv *priv, int idx)
 		p.unkn_mc_fld.pmsks.ip, p.unkn_mc_fld.pmsks.ip6);
 }
 
-void otto_vlan_931x_tables_read(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_931x_tables_read(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 v, w, x, y;
 	u32 buf[4], buf2[2];
@@ -1002,7 +1006,7 @@ void otto_vlan_931x_tables_read(u32 vlan, struct otto_vlan_info *info)
 	info->untagged_ports |= buf2[1] >> 7;
 }
 
-void otto_vlan_931x_set_tagged(u32 vlan, struct otto_vlan_info *info)
+static void otto_vlan_931x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 {
 	u32 v, w, x, y;
 	u32 buf[4];
@@ -1030,21 +1034,21 @@ void otto_vlan_931x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 	otto_table_write(RTL9310_TBL_VLAN, vlan, &buf);
 }
 
-void otto_vlan_931x_set_untagged(u32 vlan, u64 portmask)
+static void otto_vlan_931x_set_untagged(u32 vlan, u64 portmask)
 {
 	u32 buf[2] = { portmask >> (32 - 7), portmask << 7 };
 
 	otto_table_write(RTL9310_TBL_VLAN_UNTAG, vlan, &buf);
 }
 
-void otto_vlan_931x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
+static void otto_vlan_931x_port_forward_on_inner(struct otto_dsa_priv *priv, int port, bool is_set)
 {
 	/* Always set all tag modes to fwd based on either inner or outer tag */
 	regmap_assign_bits(priv->map, RTL931X_VLAN_PORT_FWD + (port << 2),
 			   0xf, !is_set);
 }
 
-void otto_vlan_931x_profile_setup(struct otto_dsa_priv *priv, int profile)
+static void otto_vlan_931x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	u32 p[7];
 
@@ -1067,8 +1071,8 @@ void otto_vlan_931x_profile_setup(struct otto_dsa_priv *priv, int profile)
 	pr_debug("Leaving %s\n", __func__);
 }
 
-void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
-				      bool keep_inner)
+static void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
+					     bool keep_inner)
 {
 	regmap_write(priv->map, RTL931X_VLAN_PORT_TAG_CTRL(port),
 		     FIELD_PREP(RTL931X_VLAN_PORT_TAG_EGR_OTAG_STS_MASK,
@@ -1079,8 +1083,8 @@ void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool
 					     RTL931X_VLAN_PORT_TAG_STS_UNTAG));
 }
 
-void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
-				  bool all_frames)
+static void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
+					 bool all_frames)
 {
 	/* RTL931x places the two mode bits above each PVID. */
 	u32 mode = all_frames ? PBVLAN_MODE_ALL_PKT : PBVLAN_MODE_UNTAG_AND_PRITAG;
@@ -1111,10 +1115,10 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		 */
 		if (port != priv->r->cpu_port) {
 			otto_vlan_set_igr_filter(priv, port, IGR_DROP);
-			priv->r->vlan_set_egr_filter(priv, port, EGR_ENABLE);
+			priv->vlan->set_egr_filter(priv, port, EGR_ENABLE);
 		} else {
 			otto_vlan_set_igr_filter(priv, port, IGR_TRAP);
-			priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
+			priv->vlan->set_egr_filter(priv, port, EGR_DISABLE);
 		}
 
 	} else {
@@ -1122,7 +1126,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		if (port != priv->r->cpu_port)
 			otto_vlan_set_igr_filter(priv, port, IGR_FORWARD);
 
-		priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
+		priv->vlan->set_egr_filter(priv, port, EGR_DISABLE);
 	}
 
 	priv->ports[port].vlan_filtering = vlan_filtering;
@@ -1168,7 +1172,7 @@ int otto_vlan_bridge_proto(struct otto_dsa_priv *priv, const struct net_device *
 	if (bridge)
 		br_vlan_get_proto(bridge, &proto);
 
-	if (proto == ETH_P_8021Q || (proto == ETH_P_8021AD && priv->r->vlan_port_qinq_set))
+	if (proto == ETH_P_8021Q || (proto == ETH_P_8021AD && priv->vlan->port_qinq_set))
 		return proto;
 
 	NL_SET_ERR_MSG_MOD(extack, "802.1ad bridges are not supported");
@@ -1211,7 +1215,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		return proto;
 
 	mutex_lock(&priv->reg_mutex);
-	priv->r->vlan_tables_read(vlan->vid, &info);
+	priv->vlan->tables_read(vlan->vid, &info);
 
 	if (dsa_is_user_port(ds, port)) {
 		if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port)))
@@ -1259,10 +1263,10 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	else
 		info.untagged_ports &= ~BIT_ULL(port);
 
-	priv->r->vlan_set_untagged(vlan->vid, info.untagged_ports);
+	priv->vlan->set_untagged(vlan->vid, info.untagged_ports);
 	pr_debug("Untagged ports, VLAN %d: %llx\n", vlan->vid, info.untagged_ports);
 
-	priv->r->vlan_set_tagged(vlan->vid, &info);
+	priv->vlan->set_tagged(vlan->vid, &info);
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
 
 	mutex_unlock(&priv->reg_mutex);
@@ -1302,7 +1306,7 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 		otto_vlan_port_pvid_set(priv, port, 0);
 
 	/* Get port memberships of this vlan */
-	priv->r->vlan_tables_read(vlan->vid, &info);
+	priv->vlan->tables_read(vlan->vid, &info);
 
 	/* remove port from both tables */
 	info.untagged_ports &= (~BIT_ULL(port));
@@ -1323,10 +1327,10 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 		otto_stp_slot_put(priv, mst);
 	}
 
-	priv->r->vlan_set_untagged(vlan->vid, info.untagged_ports);
+	priv->vlan->set_untagged(vlan->vid, info.untagged_ports);
 	pr_debug("Untagged ports, VLAN %d: %llx\n", vlan->vid, info.untagged_ports);
 
-	priv->r->vlan_set_tagged(vlan->vid, &info);
+	priv->vlan->set_tagged(vlan->vid, &info);
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
 
 	mutex_unlock(&priv->reg_mutex);
@@ -1349,7 +1353,7 @@ int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,
 	int mst_slot;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
-		priv->r->vlan_tables_read(msti->vid, &info);
+		priv->vlan->tables_read(msti->vid, &info);
 		mst_slot_old = info.fid;
 
 		/* find HW slot for MSTI */
@@ -1358,8 +1362,80 @@ int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,
 			return mst_slot;
 
 		info.fid = mst_slot;
-		priv->r->vlan_set_tagged(msti->vid, &info);
+		priv->vlan->set_tagged(msti->vid, &info);
 	}
 
 	return 0;
 }
+
+const struct otto_vlan_cfg otto_vlan_838x_cfg = {
+	.port_aft = RTL838X_VLAN_PORT_AFT,
+	.port_igr_fltr = RTL838X_VLAN_PORT_IGR_FLTR,
+	.port_tag_ctrl = RTL838X_VLAN_PORT_TAG_STS_CTRL_BASE,
+	.port_tag_keep = RTL838X_VLAN_PORT_TAG_KEEP,
+
+	.fwd_on_inner = otto_vlan_838x_port_forward_on_inner,
+	.port_keep_tag_set = otto_vlan_838x_port_keep_tag_set,
+	.port_pvid_set = otto_vlan_838x_port_pvid_set,
+	.port_qinq_set = otto_vlan_838x_port_qinq_set,
+	.profile_dump = otto_vlan_838x_profile_dump,
+	.profile_setup = otto_vlan_838x_profile_setup,
+	.set_egr_filter = otto_vlan_838x_set_egr_filter,
+	.set_tagged = otto_vlan_838x_set_tagged,
+	.set_untagged = otto_vlan_838x_set_untagged,
+	.tables_read = otto_vlan_838x_tables_read,
+};
+
+const struct otto_vlan_cfg otto_vlan_839x_cfg = {
+	.port_aft = RTL839X_VLAN_PORT_AFT,
+	.port_igr_fltr = RTL839X_VLAN_PORT_IGR_FLTR,
+	.port_tag_ctrl = RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE,
+	.port_tag_keep = RTL839X_VLAN_PORT_TAG_KEEP,
+
+	.fwd_on_inner = otto_vlan_839x_port_forward_on_inner,
+	.port_keep_tag_set = otto_vlan_839x_port_keep_tag_set,
+	.port_pvid_set = otto_vlan_839x_port_pvid_set,
+	.port_qinq_set = otto_vlan_839x_port_qinq_set,
+	.profile_dump = otto_vlan_839x_profile_dump,
+	.profile_setup = otto_vlan_839x_profile_setup,
+	.set_egr_filter = otto_vlan_839x_set_egr_filter,
+	.set_tagged = otto_vlan_839x_set_tagged,
+	.set_untagged = otto_vlan_839x_set_untagged,
+	.tables_read = otto_vlan_839x_tables_read,
+};
+
+const struct otto_vlan_cfg otto_vlan_930x_cfg = {
+	.port_aft = RTL930X_VLAN_PORT_AFT,
+	.port_igr_fltr = RTL930X_VLAN_PORT_IGR_FLTR,
+	.port_tag_ctrl = RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE,
+	.port_tag_keep = RTL930X_VLAN_PORT_TAG_KEEP,
+
+	.fwd_on_inner = otto_vlan_930x_port_forward_on_inner,
+	.port_keep_tag_set = otto_vlan_930x_port_keep_tag_set,
+	.port_pvid_set = otto_vlan_930x_port_pvid_set,
+	.port_qinq_set = otto_vlan_930x_port_qinq_set,
+	.profile_dump = otto_vlan_930x_profile_dump,
+	.profile_setup = otto_vlan_930x_profile_setup,
+	.qinq_setup = otto_vlan_930x_qinq_setup,
+	.set_egr_filter = otto_vlan_930x_set_egr_filter,
+	.set_tagged = otto_vlan_930x_set_tagged,
+	.set_untagged = otto_vlan_930x_set_untagged,
+	.tables_read = otto_vlan_930x_tables_read,
+};
+
+const struct otto_vlan_cfg otto_vlan_931x_cfg = {
+	.port_aft = RTL931X_VLAN_PORT_AFT,
+	.port_igr_fltr = RTL931X_VLAN_PORT_IGR_FLTR,
+	.port_tag_ctrl = RTL931X_VLAN_PORT_TAG_CTRL_BASE,
+	.port_tag_keep = RTL931X_VLAN_PORT_TAG_KEEP,
+
+	.fwd_on_inner = otto_vlan_931x_port_forward_on_inner,
+	.port_keep_tag_set = otto_vlan_931x_port_keep_tag_set,
+	.port_pvid_set = otto_vlan_931x_port_pvid_set,
+	.profile_dump = otto_vlan_931x_profile_dump,
+	.profile_setup = otto_vlan_931x_profile_setup,
+	.set_egr_filter = otto_vlan_931x_set_egr_filter,
+	.set_tagged = otto_vlan_931x_set_tagged,
+	.set_untagged = otto_vlan_931x_set_untagged,
+	.tables_read = otto_vlan_931x_tables_read,
+};

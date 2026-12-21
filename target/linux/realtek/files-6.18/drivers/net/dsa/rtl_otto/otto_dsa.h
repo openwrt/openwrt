@@ -350,16 +350,6 @@ struct otto_dsa_cfg {
 	int imr_glb;
 	u8 cpu_port;
 	u8 port_ignore;
-	void (*vlan_tables_read)(u32 vlan, struct otto_vlan_info *info);
-	void (*vlan_set_tagged)(u32 vlan, struct otto_vlan_info *info);
-	void (*vlan_set_untagged)(u32 vlan, u64 portmask);
-	void (*vlan_profile_dump)(struct otto_dsa_priv *priv, int index);
-	void (*vlan_profile_setup)(struct otto_dsa_priv *priv, int profile);
-	void (*vlan_port_pvid_set)(struct otto_dsa_priv *priv, int port, u16 pvid,
-				   bool all_frames);
-	void (*vlan_port_keep_tag_set)(struct otto_dsa_priv *priv, int port, bool keep_outer,
-				       bool keep_inner);
-	void (*vlan_set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
 
 	const struct otto_l2_cfg *l2;
 	const struct otto_lag_cfg *lag;
@@ -372,20 +362,13 @@ struct otto_dsa_cfg {
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
+	const struct otto_vlan_cfg *vlan;
 
 	int (*port_rate_police_add)(struct dsa_switch *ds, int port,
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
 	void (*print_matrix)(struct otto_dsa_priv *priv);
-	u32 vlan_port_aft;
-	u32 vlan_port_igr_fltr;
-	int vlan_port_tag_ctrl;
-	/* Keep the tags of a frame, set on its ingress and egress port */
-	u32 vlan_port_tag_keep;
-	void (*vlan_fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
-	void (*vlan_qinq_setup)(struct otto_dsa_priv *priv);
-	void (*vlan_port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
@@ -421,6 +404,7 @@ struct otto_dsa_priv {
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
+	const struct otto_vlan_cfg *vlan;
 	struct otto_l3_ctrl *l3_ctrl;
 	bool flow_pie_reserved;
 	u64 irq_mask;

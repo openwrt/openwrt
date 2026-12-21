@@ -682,7 +682,7 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	if (h && h->seen)
 		return 0;
 
-	priv->r->vlan_tables_read(vid, &info);
+	priv->vlan->tables_read(vid, &info);
 	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br)) {
 		dev_dbg_ratelimited(priv->dev, "%s: skip VLAN %u MAC %pM due to bridge overlap\n",
 				    br->name, vid, addr);

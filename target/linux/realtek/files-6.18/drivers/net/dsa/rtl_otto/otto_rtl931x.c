@@ -18,8 +18,6 @@
 #include "otto_rma.h"
 #include "otto_stp.h"
 
-#define RTL931X_VLAN_PORT_AFT			(0x9400)
-
 #define RTL931X_SFLOW_CTRL			(0x8400)
 
 /* IMR_GLB does not exit on RTL931X */
@@ -83,14 +81,6 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.imr_port_link_sts_chg = RTL931X_IMR_PORT_LINK_STS_CHG,
 	/* imr_glb does not exist on RTL931X */
 	.port_ignore = 0x3f,
-	.vlan_tables_read = otto_vlan_931x_tables_read,
-	.vlan_set_tagged = otto_vlan_931x_set_tagged,
-	.vlan_set_untagged = otto_vlan_931x_set_untagged,
-	.vlan_profile_dump = otto_vlan_931x_profile_dump,
-	.vlan_profile_setup = otto_vlan_931x_profile_setup,
-	.vlan_fwd_on_inner = otto_vlan_931x_port_forward_on_inner,
-	.vlan_port_aft = RTL931X_VLAN_PORT_AFT,
-	.vlan_port_igr_fltr = RTL931X_VLAN_PORT_IGR_FLTR,
 	.l2 = &otto_l2_931x_cfg,
 	.lag = &otto_lag_931x_cfg,
 	.led = &otto_led_931x_cfg,
@@ -101,14 +91,10 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.stats = &otto_stats_931x_cfg,
 	.rma = &otto_rma_931x_cfg,
 	.stp = &otto_stp_931x_cfg,
+	.vlan = &otto_vlan_931x_cfg,
 	.port_rate_police_add = otto_tc_931x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_931x_port_rate_police_del,
 	.print_matrix = rtldsa_931x_print_matrix,
-	.vlan_port_keep_tag_set = otto_vlan_931x_port_keep_tag_set,
-	.vlan_port_tag_ctrl = RTL931X_VLAN_PORT_TAG_CTRL_BASE,
-	.vlan_port_tag_keep = RTL931X_VLAN_PORT_TAG_KEEP,
-	.vlan_port_pvid_set = otto_vlan_931x_port_pvid_set,
-	.vlan_set_egr_filter = otto_vlan_931x_set_egr_filter,
 	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
 	.tc_max_burst = U16_MAX,
 	.sflow_ctrl = RTL931X_SFLOW_CTRL,

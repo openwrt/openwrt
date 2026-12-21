@@ -21,8 +21,6 @@
 #include "otto_rma.h"
 #include "otto_stp.h"
 
-#define RTL930X_VLAN_PORT_AFT			(0x8260)
-
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 
 #define RTL930X_IMR_GLB				(0xC628)
@@ -120,17 +118,6 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.imr_port_link_sts_chg = RTL930X_IMR_PORT_LINK_STS_CHG,
 	.imr_glb = RTL930X_IMR_GLB,
 	.port_ignore = 0x3f,
-	.vlan_tables_read = otto_vlan_930x_tables_read,
-	.vlan_set_tagged = otto_vlan_930x_set_tagged,
-	.vlan_set_untagged = otto_vlan_930x_set_untagged,
-	.vlan_profile_dump = otto_vlan_930x_profile_dump,
-	.vlan_profile_setup = otto_vlan_930x_profile_setup,
-	.vlan_port_aft = RTL930X_VLAN_PORT_AFT,
-	.vlan_port_igr_fltr = RTL930X_VLAN_PORT_IGR_FLTR,
-	.vlan_fwd_on_inner = otto_vlan_930x_port_forward_on_inner,
-	.vlan_qinq_setup = otto_vlan_930x_qinq_setup,
-	.vlan_port_qinq_set = otto_vlan_930x_port_qinq_set,
-	.vlan_set_egr_filter = otto_vlan_930x_set_egr_filter,
 	.l2 = &otto_l2_930x_cfg,
 	.lag = &otto_lag_930x_cfg,
 	.led = &otto_led_930x_cfg,
@@ -142,13 +129,10 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.storm = &otto_storm_930x_cfg,
 	.rma = &otto_rma_930x_cfg,
 	.stp = &otto_stp_930x_cfg,
+	.vlan = &otto_vlan_930x_cfg,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
 	.print_matrix = rtldsa_930x_print_matrix,
-	.vlan_port_keep_tag_set = otto_vlan_930x_port_keep_tag_set,
-	.vlan_port_tag_ctrl = RTL930X_VLAN_PORT_TAG_STS_CTRL_BASE,
-	.vlan_port_tag_keep = RTL930X_VLAN_PORT_TAG_KEEP,
-	.vlan_port_pvid_set = otto_vlan_930x_port_pvid_set,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,

@@ -19,8 +19,6 @@
 
 #define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
 
-#define RTL839X_VLAN_PORT_AFT			(0x2600)
-
 #define RTL839X_IMR_GLB				(0x0064)
 #define RTL839X_IMR_PORT_LINK_STS_CHG		(0x0068)
 #define RTL839X_ISR_GLB_SRC			(0x009c)
@@ -94,20 +92,6 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.imr_port_link_sts_chg = RTL839X_IMR_PORT_LINK_STS_CHG,
 	.imr_glb = RTL839X_IMR_GLB,
 	.port_ignore = 0x3f,
-	.vlan_tables_read = otto_vlan_839x_tables_read,
-	.vlan_set_tagged = otto_vlan_839x_set_tagged,
-	.vlan_set_untagged = otto_vlan_839x_set_untagged,
-	.vlan_profile_dump = otto_vlan_839x_profile_dump,
-	.vlan_profile_setup = otto_vlan_839x_profile_setup,
-	.vlan_port_aft = RTL839X_VLAN_PORT_AFT,
-	.vlan_port_igr_fltr = RTL839X_VLAN_PORT_IGR_FLTR,
-	.vlan_fwd_on_inner = otto_vlan_839x_port_forward_on_inner,
-	.vlan_port_keep_tag_set = otto_vlan_839x_port_keep_tag_set,
-	.vlan_port_qinq_set = otto_vlan_839x_port_qinq_set,
-	.vlan_port_tag_ctrl = RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE,
-	.vlan_port_tag_keep = RTL839X_VLAN_PORT_TAG_KEEP,
-	.vlan_port_pvid_set = otto_vlan_839x_port_pvid_set,
-	.vlan_set_egr_filter = otto_vlan_839x_set_egr_filter,
 	.l2 = &otto_l2_839x_cfg,
 	.lag = &otto_lag_839x_cfg,
 	.mac = &otto_mac_839x_cfg,
@@ -117,5 +101,6 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.stats = &otto_stats_839x_cfg,
 	.rma = &otto_rma_839x_cfg,
 	.stp = &otto_stp_839x_cfg,
+	.vlan = &otto_vlan_839x_cfg,
 	.print_matrix = rtldsa_839x_print_matrix,
 };

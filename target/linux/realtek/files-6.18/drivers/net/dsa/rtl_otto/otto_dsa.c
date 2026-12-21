@@ -402,7 +402,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	}
 
 	if (proto == ETH_P_8021AD) {
-		priv->r->vlan_port_qinq_set(priv, port, true);
+		priv->vlan->port_qinq_set(priv, port, true);
 		priv->ports[port].qinq = true;
 	}
 
@@ -440,7 +440,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	otto_dsa_update_port_member(priv, port, bridge.dev, false);
 
 	if (priv->ports[port].qinq) {
-		priv->r->vlan_port_qinq_set(priv, port, false);
+		priv->vlan->port_qinq_set(priv, port, false);
 		priv->ports[port].qinq = false;
 	}
 
@@ -993,6 +993,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->stats = r->stats;
 	priv->storm = r->storm;
 	priv->stp = r->stp;
+	priv->vlan = r->vlan;
 	priv->map = syscon_node_to_regmap(dev->of_node);
 	if (IS_ERR(priv->map))
 		return dev_err_probe(dev, PTR_ERR(priv->map),
