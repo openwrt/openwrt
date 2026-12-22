@@ -1,0 +1,44 @@
+From 757c978eca66af477dceccf3c82f57dd2c13d5d7 Mon Sep 17 00:00:00 2001
+From: Bryam Vargas <hexlabsecurity@proton.me>
+Date: Thu, 10 Dec 2026 03:44:23 -0500
+Subject: [PATCH] wifi: mt76: mt792x: disable the USB reset work before the
+ device is freed
+
+mt792xu_reset_work_cleanup() cancels usb_reset_work, but a control
+request that fails later queues it again through the ctrl_timeout hook.
+mt792xu_disconnect() still sends control requests after that call: in
+mt76_unregister_device() and in the WFSYS reset that mt792xu_cleanup()
+runs. If the work has not run by the time mt76_free_device() returns,
+it runs on a freed device.
+
+Disable the work instead of canceling it. No caller needs a USB reset
+after mt792xu_reset_work_cleanup() runs: the two probe error paths and
+mt792xu_disconnect() are tearing the device down. Print the "queueing
+device reset" line only when the work was queued.
+
+The work normally runs at once. The use-after-free was seen only with
+a delay added to the work.
+
+Fixes: e137e5fd245c ("wifi: mt76: mt792x: stop USB register access after bus hang")
+Signed-off-by: Bryam Vargas <hexlabsecurity@proton.me>
+Link: https://patch.msgid.link/20261210-b4-disp-8f62f040-v1-4-787a36f1a1dc@proton.me
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+[Linux 6.6 has no disable_work_sync(). Cancel the work again once the device is
+marked removed, as nothing can queue it after that.]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ mt792x_usb.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/mt792x_usb.c
++++ b/mt792x_usb.c
+@@ -525,6 +525,9 @@ void mt792xu_disconnect(struct usb_inter
+ 	mt792xu_cleanup(dev);
+ 	set_bit(MT76_REMOVED, &dev->mphy.state);
+ 
++	/* a control request that failed above can have queued the work again */
++	mt792xu_reset_work_cleanup(dev);
++
+ 	usb_set_intfdata(usb_intf, NULL);
+ 	usb_put_dev(interface_to_usbdev(usb_intf));
+ 
