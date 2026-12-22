@@ -15,6 +15,10 @@ case "$board" in
 	traverse,ten64)
 		ubootenv_add_uci_config "/dev/mtd3" "0x0000" "0x80000" "0x80000"
 	;;
+	watchguard,firebox-t20|\
+	watchguard,firebox-t40)
+		ubootenv_add_mtd "u-boot-env" "0x0000" "0x2000" "0x1000"
+	;;
 esac
 
 config_load ubootenv

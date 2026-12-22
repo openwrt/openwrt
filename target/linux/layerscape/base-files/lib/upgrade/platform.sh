@@ -164,6 +164,7 @@ platform_copy_config() {
 	local board=$(board_name)
 
 	case "$board" in
+	watchguard,firebox-t20|\
 	watchguard,firebox-t40)
 		echo "Saving config backup..."
 		[ "$T40_ROOT_DEV" -a "$T40_ROOTFS_BLOCKS" ] || {
@@ -192,6 +193,7 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
+	watchguard,firebox-t20|\
 	watchguard,firebox-t40)
 		local tar_opt="$(identify_if_gzip "$1")"
 		local board_dir="sysupgrade-${board//,/_}"
@@ -249,6 +251,7 @@ platform_do_upgrade() {
 	traverse,ten64)
 		platform_do_upgrade_traverse_slotubi "${1}"
 		;;
+	watchguard,firebox-t20|\
 	watchguard,firebox-t40)
 		# do_stage2 would otherwise continue with platform_copy_config.
 		platform_do_upgrade_t40 "${1}" || exit 1
