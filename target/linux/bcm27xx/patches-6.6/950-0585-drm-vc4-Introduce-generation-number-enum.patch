@@ -74,7 +74,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  }
 --- a/drivers/gpu/drm/vc4/vc4_bo.c
 +++ b/drivers/gpu/drm/vc4/vc4_bo.c
-@@ -251,7 +251,7 @@ void vc4_bo_add_to_purgeable_pool(struct
+@@ -252,7 +252,7 @@ void vc4_bo_add_to_purgeable_pool(struct
  {
  	struct vc4_dev *vc4 = to_vc4_dev(bo->base.base.dev);
  
@@ -83,7 +83,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	mutex_lock(&vc4->purgeable.lock);
-@@ -265,7 +265,7 @@ static void vc4_bo_remove_from_purgeable
+@@ -266,7 +266,7 @@ static void vc4_bo_remove_from_purgeable
  {
  	struct vc4_dev *vc4 = to_vc4_dev(bo->base.base.dev);
  
@@ -92,7 +92,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	/* list_del_init() is used here because the caller might release
-@@ -396,7 +396,7 @@ struct drm_gem_object *vc4_create_object
+@@ -397,7 +397,7 @@ struct drm_gem_object *vc4_create_object
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	struct vc4_bo *bo;
  
@@ -101,7 +101,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return ERR_PTR(-ENODEV);
  
  	bo = kzalloc(sizeof(*bo), GFP_KERNEL);
-@@ -427,7 +427,7 @@ struct vc4_bo *vc4_bo_create(struct drm_
+@@ -428,7 +428,7 @@ struct vc4_bo *vc4_bo_create(struct drm_
  	struct drm_gem_dma_object *dma_obj;
  	struct vc4_bo *bo;
  
@@ -110,7 +110,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return ERR_PTR(-ENODEV);
  
  	if (size == 0)
-@@ -496,7 +496,7 @@ int vc4_bo_dumb_create(struct drm_file *
+@@ -497,7 +497,7 @@ int vc4_bo_dumb_create(struct drm_file *
  	struct vc4_bo *bo = NULL;
  	int ret;
  
@@ -119,7 +119,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	ret = vc4_dumb_fixup_args(args);
-@@ -622,7 +622,7 @@ int vc4_bo_inc_usecnt(struct vc4_bo *bo)
+@@ -623,7 +623,7 @@ int vc4_bo_inc_usecnt(struct vc4_bo *bo)
  	struct vc4_dev *vc4 = to_vc4_dev(bo->base.base.dev);
  	int ret;
  
@@ -128,7 +128,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	/* Fast path: if the BO is already retained by someone, no need to
-@@ -661,7 +661,7 @@ void vc4_bo_dec_usecnt(struct vc4_bo *bo
+@@ -662,7 +662,7 @@ void vc4_bo_dec_usecnt(struct vc4_bo *bo
  {
  	struct vc4_dev *vc4 = to_vc4_dev(bo->base.base.dev);
  
@@ -137,7 +137,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	/* Fast path: if the BO is still retained by someone, no need to test
-@@ -790,7 +790,7 @@ int vc4_create_bo_ioctl(struct drm_devic
+@@ -791,7 +791,7 @@ int vc4_create_bo_ioctl(struct drm_devic
  	struct vc4_bo *bo = NULL;
  	int ret;
  
@@ -146,7 +146,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	ret = vc4_grab_bin_bo(vc4, vc4file);
-@@ -820,7 +820,7 @@ int vc4_mmap_bo_ioctl(struct drm_device
+@@ -821,7 +821,7 @@ int vc4_mmap_bo_ioctl(struct drm_device
  	struct drm_vc4_mmap_bo *args = data;
  	struct drm_gem_object *gem_obj;
  
@@ -155,8 +155,8 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	gem_obj = drm_gem_object_lookup(file_priv, args->handle);
-@@ -846,7 +846,7 @@ vc4_create_shader_bo_ioctl(struct drm_de
- 	struct vc4_bo *bo = NULL;
+@@ -861,7 +861,7 @@ vc4_create_shader_bo_ioctl(struct drm_de
+ 	u32 offset, size;
  	int ret;
  
 -	if (WARN_ON_ONCE(vc4->is_vc5))
@@ -164,7 +164,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (args->size == 0)
-@@ -925,7 +925,7 @@ int vc4_set_tiling_ioctl(struct drm_devi
+@@ -948,7 +948,7 @@ int vc4_set_tiling_ioctl(struct drm_devi
  	struct vc4_bo *bo;
  	bool t_format;
  
@@ -173,7 +173,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (args->flags != 0)
-@@ -971,7 +971,7 @@ int vc4_get_tiling_ioctl(struct drm_devi
+@@ -994,7 +994,7 @@ int vc4_get_tiling_ioctl(struct drm_devi
  	struct drm_gem_object *gem_obj;
  	struct vc4_bo *bo;
  
@@ -182,7 +182,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (args->flags != 0 || args->modifier != 0)
-@@ -1014,7 +1014,7 @@ int vc4_bo_cache_init(struct drm_device
+@@ -1037,7 +1037,7 @@ int vc4_bo_cache_init(struct drm_device
  	int ret;
  	int i;
  
@@ -191,7 +191,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	/* Create the initial set of BO labels that the kernel will
-@@ -1079,7 +1079,7 @@ int vc4_label_bo_ioctl(struct drm_device
+@@ -1102,7 +1102,7 @@ int vc4_label_bo_ioctl(struct drm_device
  	struct drm_gem_object *gem_obj;
  	int ret = 0, label;
  
@@ -220,16 +220,34 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		CRTC_WRITE(PV_MUX_CFG,
  			   VC4_SET_FIELD(PV_MUX_CFG_RGB_PIXEL_MUX_MODE_NO_SWAP,
  					 PV_MUX_CFG_RGB_PIXEL_MUX_MODE));
-@@ -937,7 +937,7 @@ static int vc4_async_set_fence_cb(struct
- 	struct dma_fence *fence;
- 	int ret;
+@@ -896,7 +896,7 @@ vc4_async_page_flip_complete(struct vc4_
+ 		 * it's available, so that we can get rid of this
+ 		 * hand-made cleanup_fb() logic.
+ 		 */
+-		if (!vc4->is_vc5) {
++		if (vc4->gen == VC4_GEN_4) {
+ 			struct drm_gem_dma_object *dma_bo =
+ 				drm_fb_dma_get_gem_obj(flip_state->old_fb, 0);
  
--	if (!vc4->is_vc5) {
-+	if (vc4->gen == VC4_GEN_4) {
+@@ -956,7 +956,7 @@ vc4_async_page_flip_common(struct drm_cr
+ 	if (!flip_state)
+ 		return -ENOMEM;
+ 
+-	if (vc4->is_vc5) {
++	if (vc4->gen > VC4_GEN_4) {
+ 		ret = dma_resv_get_singleton(dma_bo->base.resv, DMA_RESV_USAGE_READ,
+ 					     &fence);
+ 		if (ret) {
+@@ -990,7 +990,7 @@ vc4_async_page_flip_common(struct drm_cr
+ 	 */
+ 	drm_atomic_set_fb_for_plane(plane->state, fb);
+ 
+-	if (vc4->is_vc5) {
++	if (vc4->gen > VC4_GEN_4) {
+ 		vc4_async_set_fence_cb(flip_state, fence);
+ 	} else {
  		struct vc4_bo *bo = to_vc4_bo(&dma_bo->base);
- 
- 		return vc4_queue_seqno_cb(dev, &flip_state->cb.seqno, bo->seqno,
-@@ -1024,7 +1024,7 @@ static int vc4_async_page_flip(struct dr
+@@ -1020,7 +1020,7 @@ static int vc4_async_page_flip(struct dr
  	struct vc4_bo *bo = to_vc4_bo(&dma_bo->base);
  	int ret;
  
@@ -238,7 +256,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	/*
-@@ -1067,7 +1067,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
+@@ -1063,7 +1063,7 @@ int vc4_page_flip(struct drm_crtc *crtc,
  		struct drm_device *dev = crtc->dev;
  		struct vc4_dev *vc4 = to_vc4_dev(dev);
  
@@ -247,7 +265,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  			return vc5_async_page_flip(crtc, fb, event, flags);
  		else
  			return vc4_async_page_flip(crtc, fb, event, flags);
-@@ -1356,13 +1356,13 @@ int __vc4_crtc_init(struct drm_device *d
+@@ -1352,13 +1352,13 @@ int __vc4_crtc_init(struct drm_device *d
  
  	drm_crtc_helper_add(crtc, crtc_helper_funcs);
  
@@ -360,7 +378,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  
 --- a/drivers/gpu/drm/vc4/vc4_gem.c
 +++ b/drivers/gpu/drm/vc4/vc4_gem.c
-@@ -77,7 +77,7 @@ vc4_get_hang_state_ioctl(struct drm_devi
+@@ -76,7 +76,7 @@ vc4_get_hang_state_ioctl(struct drm_devi
  	u32 i;
  	int ret = 0;
  
@@ -369,7 +387,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (!vc4->v3d) {
-@@ -392,7 +392,7 @@ vc4_wait_for_seqno(struct drm_device *de
+@@ -408,7 +408,7 @@ vc4_wait_for_seqno(struct drm_device *de
  	unsigned long timeout_expire;
  	DEFINE_WAIT(wait);
  
@@ -378,7 +396,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (vc4->finished_seqno >= seqno)
-@@ -477,7 +477,7 @@ vc4_submit_next_bin_job(struct drm_devic
+@@ -493,7 +493,7 @@ vc4_submit_next_bin_job(struct drm_devic
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	struct vc4_exec_info *exec;
  
@@ -387,7 +405,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  again:
-@@ -525,7 +525,7 @@ vc4_submit_next_render_job(struct drm_de
+@@ -541,7 +541,7 @@ vc4_submit_next_render_job(struct drm_de
  	if (!exec)
  		return;
  
@@ -396,7 +414,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	/* A previous RCL may have written to one of our textures, and
-@@ -546,7 +546,7 @@ vc4_move_job_to_render(struct drm_device
+@@ -562,7 +562,7 @@ vc4_move_job_to_render(struct drm_device
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	bool was_empty = list_empty(&vc4->render_job_list);
  
@@ -405,7 +423,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	list_move_tail(&exec->head, &vc4->render_job_list);
-@@ -981,7 +981,7 @@ vc4_job_handle_completed(struct vc4_dev
+@@ -997,7 +997,7 @@ vc4_job_handle_completed(struct vc4_dev
  	unsigned long irqflags;
  	struct vc4_seqno_cb *cb, *cb_temp;
  
@@ -414,7 +432,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return;
  
  	spin_lock_irqsave(&vc4->job_lock, irqflags);
-@@ -1020,7 +1020,7 @@ int vc4_queue_seqno_cb(struct drm_device
+@@ -1036,7 +1036,7 @@ int vc4_queue_seqno_cb(struct drm_device
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	unsigned long irqflags;
  
@@ -423,7 +441,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	cb->func = func;
-@@ -1076,7 +1076,7 @@ vc4_wait_seqno_ioctl(struct drm_device *
+@@ -1092,7 +1092,7 @@ vc4_wait_seqno_ioctl(struct drm_device *
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	struct drm_vc4_wait_seqno *args = data;
  
@@ -432,7 +450,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	return vc4_wait_for_seqno_ioctl_helper(dev, args->seqno,
-@@ -1093,7 +1093,7 @@ vc4_wait_bo_ioctl(struct drm_device *dev
+@@ -1109,7 +1109,7 @@ vc4_wait_bo_ioctl(struct drm_device *dev
  	struct drm_gem_object *gem_obj;
  	struct vc4_bo *bo;
  
@@ -441,7 +459,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (args->pad != 0)
-@@ -1142,7 +1142,7 @@ vc4_submit_cl_ioctl(struct drm_device *d
+@@ -1158,7 +1158,7 @@ vc4_submit_cl_ioctl(struct drm_device *d
  				  args->shader_rec_size,
  				  args->bo_handle_count);
  
@@ -450,7 +468,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	if (!vc4->v3d) {
-@@ -1279,7 +1279,7 @@ int vc4_gem_init(struct drm_device *dev)
+@@ -1295,7 +1295,7 @@ int vc4_gem_init(struct drm_device *dev)
  	struct vc4_dev *vc4 = to_vc4_dev(dev);
  	int ret;
  
@@ -459,7 +477,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	vc4->dma_fence_context = dma_fence_context_alloc(1);
-@@ -1338,7 +1338,7 @@ int vc4_gem_madvise_ioctl(struct drm_dev
+@@ -1354,7 +1354,7 @@ int vc4_gem_madvise_ioctl(struct drm_dev
  	struct vc4_bo *bo;
  	int ret;
  
@@ -970,14 +988,14 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  try_again:
 @@ -326,7 +326,7 @@ int vc4_v3d_bin_bo_get(struct vc4_dev *v
  {
- 	int ret = 0;
+ 	int ret;
  
 -	if (WARN_ON_ONCE(vc4->is_vc5))
 +	if (WARN_ON_ONCE(vc4->gen == VC4_GEN_5))
  		return -ENODEV;
  
- 	mutex_lock(&vc4->bin_bo_lock);
-@@ -361,7 +361,7 @@ static void bin_bo_release(struct kref *
+ 	ret = vc4_v3d_pm_get(vc4);
+@@ -366,7 +366,7 @@ static void bin_bo_release(struct kref *
  
  void vc4_v3d_bin_bo_put(struct vc4_dev *vc4)
  {
@@ -1015,7 +1033,7 @@ Signed-off-by: Maxime Ripard <maxime@cerno.tech>
  		return -ENODEV;
  
  	while (src_offset < len) {
-@@ -959,7 +959,7 @@ vc4_validate_shader_recs(struct drm_devi
+@@ -960,7 +960,7 @@ vc4_validate_shader_recs(struct drm_devi
  	uint32_t i;
  	int ret = 0;
  

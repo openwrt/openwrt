@@ -22,7 +22,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  
  static inline void desc_set_label(struct gpio_desc *d, const char *label)
  {
-@@ -746,6 +747,7 @@ int gpiochip_add_data_with_key(struct gp
+@@ -789,6 +790,7 @@ int gpiochip_add_data_with_key(struct gp
  	unsigned int i;
  	int base = 0;
  	int ret = 0;
@@ -30,7 +30,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  
  	/*
  	 * First: allocate and populate the internal stat container, and
-@@ -770,7 +772,16 @@ int gpiochip_add_data_with_key(struct gp
+@@ -813,7 +815,16 @@ int gpiochip_add_data_with_key(struct gp
  	else if (gc->parent)
  		device_set_node(&gdev->dev, dev_fwnode(gc->parent));
  

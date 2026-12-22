@@ -150,7 +150,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	phydev->priv = priv;
  
  	ret = at803x_parse_dt(phydev);
-@@ -2235,6 +2320,242 @@ static void qca808x_link_change_notify(s
+@@ -2288,6 +2373,242 @@ static void qca808x_link_change_notify(s
  				   phydev->link ? QCA8081_PHY_FIFO_RSTN : 0);
  }
  
@@ -393,7 +393,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  static struct phy_driver at803x_driver[] = {
  {
  	/* Qualcomm Atheros AR8035 */
-@@ -2411,6 +2732,12 @@ static struct phy_driver at803x_driver[]
+@@ -2465,6 +2786,12 @@ static struct phy_driver at803x_driver[]
  	.cable_test_start	= qca808x_cable_test_start,
  	.cable_test_get_status	= qca808x_cable_test_get_status,
  	.link_change_notify	= qca808x_link_change_notify,
