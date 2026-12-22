@@ -227,8 +227,6 @@
 	status = "okay";
 
 	flash@0 {
-		#address-cells = <1>;
-		#size-cells = <1>;
 		reg = <0x00>;
 		/* "n25q128a11" required for u-boot patching, see nand node */
 		compatible = "n25q128a11", "jedec,spi-nor";
@@ -236,6 +234,8 @@
 
 		partitions {
 			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
 		};
 	};
 };
