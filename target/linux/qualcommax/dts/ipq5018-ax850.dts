@@ -351,23 +351,15 @@
 &pcie0 {
 	status = "okay";
 
-	bridge@0,0 {
-		reg = <0x00000000 0 0 0 0>;
-		#address-cells = <3>;
-		#size-cells = <2>;
-		ranges;
+	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
 
-		wifi@1,0 {
-			status = "okay";
+		wifi@0,0 {
 			/* QCN9074: ath11k lacks DT compatible for PCI cards */
 			compatible = "pci17cb,1104";
 			reg = <0x00010000 0 0 0 0>;
 			qcom,calibration-variant = "Yuncore-AX850";
 		};
-	};
-
-	pcie@0 {
-		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
 	};
 };
 
