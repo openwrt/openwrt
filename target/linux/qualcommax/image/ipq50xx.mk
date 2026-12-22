@@ -71,6 +71,21 @@ define Device/alta_ap6
 endef
 TARGET_DEVICES += alta_ap6
 
+define Device/alta_ap6-pro
+	$(call Device/FitImageLzma)
+	$(call Device/EmmcImage)
+	DEVICE_VENDOR := Alta Labs
+	DEVICE_MODEL := AP6 Pro
+	SOC := ipq5018
+	DEVICE_DTS_CONFIG := config@1
+	KERNEL_SIZE := 6144k
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018 \
+		kmod-ath11k-pci \
+		ath11k-firmware-qcn9074 \
+		kmod-fs-f2fs f2fs-tools
+endef
+TARGET_DEVICES += alta_ap6-pro
+
 define Device/avm_fritzbox-4050
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := AVM
