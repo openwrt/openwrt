@@ -22,6 +22,7 @@
 #include <linux/if_pppox.h>
 #include <linux/if_vlan.h>
 #include <linux/netdevice.h>
+#include <linux/of.h>
 #include <linux/ppp_defs.h>
 #include <linux/rhashtable.h>
 #include <linux/unaligned.h>
@@ -1590,6 +1591,35 @@ static void ppe_flow_drop_mtu(struct qca_ppe_priv *priv,
 			ppe_flow_drop(priv, entry);
 }
 
+/* The ports of a switch behind port @dev take their features from the port's
+ * vlan_features. Their frames carry that switch's tag behind the addresses,
+ * where the EDMA expects the ethertype to find the IP header by and inserts a
+ * VLAN tag, so they get no offload that needs either.
+ */
+static void ppe_port_nested_features(struct qca_ppe_priv *priv,
+				     struct net_device *dev)
+{
+	struct dsa_port *dp = dsa_port_from_netdev(dev);
+	struct device_node *cpu_port;
+
+	if (IS_ERR(dp) || dp->ds != &priv->ds)
+		return;
+
+	for_each_node_with_property(cpu_port, "ethernet") {
+		struct device_node *conduit __free(device_node) =
+			of_parse_phandle(cpu_port, "ethernet", 0);
+
+		if (conduit != dp->dn)
+			continue;
+
+		dev->vlan_features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK |
+					NETIF_F_HW_VLAN_CTAG_TX |
+					NETIF_F_HW_VLAN_STAG_TX);
+		of_node_put(cpu_port);
+		return;
+	}
+}
+
 /* Each half of the size check follows the device that owns it: the routing
  * domain's MRU follows the device that routes for the port, and the egress size
  * a flow was built with follows the port itself and the device outside the
@@ -1614,6 +1644,11 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 	struct dsa_port *dp;
 	int i, port;
+
+	if (event == NETDEV_POST_INIT) {
+		ppe_port_nested_features(priv, dev);
+		return NOTIFY_DONE;
+	}
 
 	if (event == NETDEV_REGISTER || event == NETDEV_UNREGISTER ||
 	    event == NETDEV_CHANGENAME || event == NETDEV_UP) {
