@@ -182,7 +182,7 @@ define KernelPackage/crypto-ctr
   DEPENDS:=+kmod-crypto-manager +kmod-crypto-seqiv
   KCONFIG:= \
 	CONFIG_CRYPTO_CTR \
-	CONFIG_CRYPTO_AES_ARM64_CE \
+	CONFIG_CRYPTO_AES_ARM64_CE@lt7.0 \
 	CONFIG_CRYPTO_AES_ARM64_CE_BLK
   FILES:=$(LINUX_DIR)/crypto/ctr.ko
   AUTOLOAD:=$(call AutoLoad,09,ctr)
@@ -575,7 +575,7 @@ define KernelPackage/crypto-hw-caam
 	CONFIG_CRYPTO_DEV_FSL_CAAM_PKC_API=y \
 	CONFIG_CRYPTO_DEV_FSL_CAAM_RNG_API=y \
 	CONFIG_CRYPTO_DEV_FSL_CAAM_RNG_TEST=n \
-	CONFIG_CRYPTO_DEV_FSL_CAAM_PRNG_API=n
+	CONFIG_CRYPTO_DEV_FSL_CAAM_PRNG_API=n@lt7.3
   FILES:= \
 	$(LINUX_DIR)/drivers/crypto/caam/caam.ko \
 	$(LINUX_DIR)/drivers/crypto/caam/caam_jr.ko \
