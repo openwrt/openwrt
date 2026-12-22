@@ -199,6 +199,34 @@ avm,fritz7590ax-v2)
 		;;
 	esac
 	;;
+draytek,vigor166)
+	#
+	# A DSL modem with two Ethernet sockets, marked P1 and P2, and no
+	# WAN socket. Both ship as LAN, as on the 7560: the uplink is DSL,
+	# and the VRX618 has no driver in this tree.
+	#
+	ucidef_set_interface_lan "lan1 lan2"
+
+	#
+	# The unit's Ethernet address is in the last eight bytes of the boot
+	# loader's flash partition, six bytes of address at 0x3fff8. The
+	# boot loader's environment holds the same address as text, and it
+	# is the address printed on the label.
+	#
+	# Applied per device and per interface for the reasons given in the
+	# 7560 arm. Anything that does not look like an address leaves the
+	# random ones in place.
+	#
+	mac=$(mtd_get_mac_binary bootloader 0x3fff8)
+	case "$mac" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+		ucidef_set_network_device_mac lan1 "$mac"
+		ucidef_set_network_device_mac lan2 "$mac"
+		ucidef_set_interface_macaddr "lan" "$mac"
+		ucidef_set_label_macaddr "$mac"
+		;;
+	esac
+	;;
 esac
 
 #

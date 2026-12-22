@@ -68,6 +68,14 @@ platform_ubi_is_foreign() {
 }
 
 platform_check_image() {
+	case "$(board_name)" in
+	draytek,vigor166)
+		# SPI NOR and a plain image: the metadata check that
+		# sysupgrade has already done is all there is.
+		return 0
+		;;
+	esac
+
 	nand_do_platform_check "$(board_name)" "$1"
 }
 
@@ -110,6 +118,13 @@ platform_do_upgrade() {
 	local cmd kernel=/tmp/kernel.eva
 
 	case "$(board_name)" in
+	draytek,vigor166)
+		# One "firmware" partition behind the boot loader. The kernel
+		# splits it into kernel, rootfs and rootfs_data.
+		PART_NAME=firmware
+		default_do_upgrade "$1"
+		return
+		;;
 	avm,fritz7560|avm,fritz7580|avm,fritz7583-vdsl|avm,fritz7590|\
 	avm,fritz7590ax|avm,fritz7590ax-v2)
 		cmd="$(identify_if_gzip "$1")cat"

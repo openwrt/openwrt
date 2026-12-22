@@ -127,6 +127,16 @@ avm,fritz7590|avm,fritz7590ax|avm,fritz7590ax-v2)
 	#
 	ucidef_set_led_netdev "wan" "WAN" "green:fon" "wan"
 	;;
+draytek,vigor166)
+	#
+	# The lamps P1 and P2 are wired to GPIOs of the SoC and not to the
+	# PHYs, so nothing lights them unless a trigger does. The names are
+	# composed from colour, function and enumerator of the LED nodes in
+	# draytek_vigor166.dts and have to track them.
+	#
+	ucidef_set_led_netdev "lan1" "LAN1" "green:lan-1" "lan1" "link tx rx"
+	ucidef_set_led_netdev "lan2" "LAN2" "green:lan-2" "lan2" "link tx rx"
+	;;
 esac
 
 board_config_flush
