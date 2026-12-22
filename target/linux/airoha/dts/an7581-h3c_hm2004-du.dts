@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+
+#include "an7581-h3c_hm2004-du-common.dtsi"
+
+/ {
+	model = "H3C HM2004-DU";
+	compatible = "h3c,hm2004-du", "airoha,an7581", "airoha,en7581";
+
+	virtual_flash {
+		compatible = "mtd-concat";
+		devices = <&ubi1 &ubi2 &ubi3 &ubi4 &ubi5 &ubi6 &ubi7
+			   &ubi8>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "ubi";
+				reg = <0x0 0x0>;
+			};
+		};
+	};
+};
+
+&gdm1 {
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_env 0>;
+};
+
+&gdm4 {
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_env 0>;
+};
+
+&wifi {
+	nvmem-cells = <&eeprom_reservearea_4c000>;
+	nvmem-cell-names = "eeprom";
+};
+
+&band0 {
+	nvmem-cells = <&macaddr_env 4>;
+	nvmem-cell-names = "mac-address";
+};
+
+&band1 {
+	nvmem-cells = <&macaddr_env 5>;
+	nvmem-cell-names = "mac-address";
+};
+
+&partitions {
+	partition@0 {
+		label = "bootloader";
+		reg = <0x0 0x60000>;
+		read-only;
+	};
+
+	partition@60000 {
+		label = "u-boot-env";
+		reg = <0x60000 0x20000>;
+
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@1c000 {
+			label = "env";
+			reg = <0x1c000 0x4000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "u-boot,env";
+
+				macaddr_env: ethaddr {
+					compatible = "mac-base";
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+	};
+
+	partition@c0000 {
+		label = "tclinux";
+		reg = <0xc0000 0x3200000>;
+
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "kernel";
+			reg = <0x0 0x800000>;
+		};
+
+		ubi1: partition@800000 {
+			label = "rootfs_1";
+			reg = <0x800000 0x2a00000>;
+		};
+	};
+
+	ubi2: partition@32c0000 {
+		label = "tclinux2";
+		reg = <0x32c0000 0x3200000>;
+	};
+
+	ubi3: partition@64c0000 {
+		label = "opt0";
+		reg = <0x64c0000 0x1000000>;
+	};
+
+	ubi4: partition@74c0000 {
+		label = "opt1";
+		reg = <0x74c0000 0x1000000>;
+	};
+
+	ubi5: partition@84c0000 {
+		label = "ubifs";
+		reg = <0x84c0000 0x3000000>;
+	};
+
+	ubi6: partition@b4c0000 {
+		label = "private_apps";
+		reg = <0xb4c0000 0x2200000>;
+	};
+
+	ubi7: partition@d6c0000 {
+		label = "config";
+		reg = <0xd6c0000 0x200000>;
+	};
+
+	ubi8: partition@d8c0000 {
+		label = "h3c";
+		reg = <0xd8c0000 0x400000>;
+	};
+
+	factory: partition@ddc0000 {
+		label = "reservearea";
+		reg = <0xddc0000 0x240000>;
+		read-only;
+	};
+};
+
+&factory {
+	nvmem-layout {
+		compatible = "fixed-layout";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		eeprom_reservearea_4c000: eeprom@4c000 {
+			reg = <0x4c000 0x1000>;
+		};
+
+		gponserial_reservearea_14102c: gponserial@14102c {
+			reg = <0x14102c 0x000c>;
+		};
+
+		gponpass_reservearea_141090: gponpass@141090 {
+			reg = <0x141090 0x000a>;
+		};
+
+		gponcal_reservearea_1c0400: gponcal@1c0400 {
+			reg = <0x1c0400 0xff>;
+		};
+	};
+};
