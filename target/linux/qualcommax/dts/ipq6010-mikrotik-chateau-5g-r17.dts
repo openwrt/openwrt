@@ -13,13 +13,6 @@
 	model = "MikroTik S53UG+5HaxD2HaxD&RG650E-EU (Chateau 5G R17 ax)";
 	compatible = "mikrotik,chateau-5g-r17-ax", "qcom,ipq6018";
 
-	/*
-	 * Normally injected into the DTB by the QSDK U-Boot; RouterBOOT does
-	 * not do this. Without it the CPR driver hits BUG_ON() in
-	 * read_ipq_soc_version_major().
-	 */
-	soc_version_major = <1>;
-
 	aliases {
 		serial0 = &blsp1_uart3;
 		label-mac-device = &dp1;
