@@ -1,0 +1,24 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 19:13:02 +0100
+Subject: [PATCH] dt-bindings: leds: Allow the mac80211 assoc, radio and tpt
+ triggers
+
+mac80211 registers an assoc, a radio and a tpt trigger for each PHY next
+to rx and tx, but the binding accepts only the last two. dtbs_check
+rejects phy0tpt and phy1tpt on the ALFA Network AP120C-AC, phy0tpt on
+the Check Point L-50 and phy0assoc on the BeagleBone Blue.
+
+[julius: 7.3 has only tx in the list]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/leds/common.yaml
++++ b/Documentation/devicetree/bindings/leds/common.yaml
+@@ -147,7 +147,7 @@ properties:
+         # LED is triggered by SD/MMC activity
+       - pattern: "^mmc[0-9]+$"
+         # LED is triggered by WLAN activity
+-      - pattern: "^phy[0-9]+tx$"
++      - pattern: "^phy[0-9]+(assoc|radio|rx|tpt|tx)$"
+ 
+   led-pattern:
+     description: |

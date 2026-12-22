@@ -1,0 +1,28 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 19:13:05 +0100
+Subject: [PATCH] dt-bindings: net: qcom,qca807x: fix the tx-drive-strength
+ type
+
+dt-schema defines every property with the -milliwatt suffix as a
+uint32-array. The uint32 reference in this binding contradicts that, and
+dtbs_check rejects every PHY package that sets the property, for example
+on the 8devices Jalapeno and the other IPQ4019 boards:
+
+  ethernet-phy-package@0 (qcom,qca8075-package):
+  qcom,tx-drive-strength-milliwatt: 300 is not of type 'array'
+
+Drop the reference, the type comes from the suffix.
+
+Fixes: dd87eaa13787 ("dt-bindings: net: Document Qcom QCA807x PHY package")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/net/qcom,qca807x.yaml
++++ b/Documentation/devicetree/bindings/net/qcom,qca807x.yaml
+@@ -59,7 +59,6 @@ properties:
+ 
+   qcom,tx-drive-strength-milliwatt:
+     description: set the TX Amplifier value in mv.
+-    $ref: /schemas/types.yaml#/definitions/uint32
+     enum: [140, 160, 180, 200, 220,
+            240, 260, 280, 300, 320,
+            400, 500, 600]
