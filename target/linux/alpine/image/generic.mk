@@ -125,3 +125,43 @@ define Device/mikrotik_rb4011igs-rm
 		kmod-sfp
 endef
 TARGET_DEVICES += mikrotik_rb4011igs-rm
+
+define Device/netgear_r9000
+	DEVICE_VENDOR := NETGEAR
+	DEVICE_MODEL := Nighthawk X10 R9000
+	DEVICE_ALT0_VENDOR := NETGEAR
+	DEVICE_ALT0_MODEL := Nighthawk Pro Gaming XR700
+	DEVICE_DTS := alpine-netgear-r9000
+	KERNEL := kernel-bin | append-dtb | uImage none
+	KERNEL_INITRAMFS := kernel-bin | append-dtb | uImage none
+	KERNEL_LOADADDR := 0x8000
+	KERNEL_NAME := zImage
+	KERNEL_SIZE := 32768k
+	KERNEL_SUFFIX := -uImage
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	UBINIZE_OPTS := -E 5
+	SUPPORTED_DEVICES += netgear,xr700
+	NETGEAR_BOARD_ID := R9000
+	NETGEAR_HW_ID := 29765235+0+512+1024+4x4+4x4
+	IMAGES += factory.img
+	IMAGE/factory.img := append-string -e '\xff\xff\xff\xff' | append-kernel | \
+		pad-offset $$$$(BLOCKSIZE) 64 | append-uImage-fakehdr filesystem | \
+		pad-to $$$$(KERNEL_SIZE) | append-ubi | netgear-dni
+	IMAGE/sysupgrade.bin := append-string -e '\xff\xff\xff\xff' | append-kernel | \
+		pad-offset $$$$(BLOCKSIZE) 64 | append-uImage-fakehdr filesystem | \
+		sysupgrade-tar kernel=$$$$@ | append-metadata
+	DEVICE_PACKAGES := \
+		ath10k-firmware-qca9984 \
+		kmod-ath10k \
+		kmod-dsa-qca8k \
+		kmod-gpio-pca953x \
+		kmod-hwmon-g762 \
+		kmod-i2c-designware-platform \
+		kmod-mdio-gpio \
+		kmod-usb3 \
+		kmod-usb-ledtrig-usbport \
+		kmod-usb-storage \
+		wpad-basic-mbedtls
+endef
+TARGET_DEVICES += netgear_r9000

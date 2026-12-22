@@ -20,6 +20,9 @@ alpine_setup_interfaces()
 	mikrotik,rb4011igs-rm)
 		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4 lan5 lan6 lan7 lan8 lan9 lan10 eth0" "lan1"
 		;;
+	netgear,r9000)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 lan5 lan6 eth0" "wan"
+		;;
 	*)
 		echo "Unsupported hardware. Network interfaces not initialized"
 		;;
@@ -60,6 +63,13 @@ alpine_setup_macs()
 		done
 		ucidef_set_network_device_mac "eth0" "$(macaddr_add "$base_mac" 10)"
 		ucidef_set_label_macaddr "$base_mac"
+		;;
+	netgear,r9000)
+		lan_mac=$(mtd_get_mac_binary ART 0x0)
+		wan_mac=$(mtd_get_mac_binary ART 0xc)
+		[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+		[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+		[ -n "$lan_mac" ] && ucidef_set_label_macaddr "$lan_mac"
 		;;
 	esac
 }
