@@ -1,0 +1,82 @@
+From cd3fd5bdc8ea763d73a99cde7171b3e88988b690 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:24:33 +0100
+Subject: [PATCH ath-next v6 15/15] wifi: ath11k: stop the work of the old
+ firmware before a reset
+
+ath11k_core_reset() power cycles the device from reset_work. The restart
+work of an earlier crash can still be running then, waiting up to
+ATH11K_QMI_WLANFW_TIMEOUT_MS for the firmware that the reset takes down.
+It can then send its requests to the firmware that the power cycle
+starts, ahead of that firmware's own start sequence, and so can QMI
+events of the old firmware that are still queued.
+
+Stop both before the power down and replace the QMI client after it, as
+the AHB SSR notifier does. Do it before is_reset is set, because the
+restart work completes reconfigure_complete when it finds is_reset set,
+and the radios would then start before the new firmware is ready.
+
+A restart work that is stopped can have disabled the CE IRQs already, and
+the next recovery disables them again. ath11k_pcic_start() enables them
+only once, so with one MSI vector per CE they stay masked. Disable them
+only when ATH11K_FLAG_CE_IRQ_ENABLED is set. The ce_irq_disable op of
+QCN6122 does not use that flag, as it leaves the wake CE enabled for WoW,
+so stop the CEs with ath11k_hif_stop() in a recovery.
+
+Fixes: 13da397f884d ("ath11k: add support for device recovery for QCA6390/WCN6855")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c |   12 +++++++++---
+ drivers/net/wireless/ath/ath11k/pcic.c |    3 ++-
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2492,12 +2492,10 @@ static int ath11k_core_reconfigure_on_cr
+ 
+ 	mutex_lock(&ab->core_lock);
+ 	ath11k_hif_irq_disable(ab);
+-	ath11k_hif_ce_irq_disable(ab);
++	ath11k_hif_stop(ab);
+ 	ath11k_dp_pdev_free(ab);
+ 	ath11k_cfr_deinit(ab);
+ 	ath11k_spectral_deinit(ab);
+-	timer_delete_sync(&ab->rx_replenish_retry);
+-	ath11k_ce_cleanup_pipes(ab);
+ 	ath11k_wmi_detach(ab);
+ 	ath11k_dp_pdev_reo_cleanup(ab);
+ 	mutex_unlock(&ab->core_lock);
+@@ -3195,6 +3193,12 @@ static void ath11k_core_reset(struct wor
+ 	spin_unlock_bh(&ab->base_lock);
+ 	ath11k_core_reset_uncount(ab);
+ 
++	/*
++	 * The restart work of the old firmware tests is_reset and completes
++	 * reconfigure_complete, so end it before they are set up for the reset.
++	 */
++	ath11k_core_firmware_going_down(ab);
++
+ 	ab->is_reset = true;
+ 	atomic_set(&ab->reset_radios, 0);
+ 	reinit_completion(&ab->recovery_start);
+@@ -3223,6 +3227,8 @@ static void ath11k_core_reset(struct wor
+ 	}
+ 
+ 	ath11k_hif_power_down(ab, false);
++	/* Does nothing when the SSR notifier did it during the power down */
++	ath11k_qmi_firmware_went_down(ab);
+ 	ath11k_hif_power_up(ab);
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -397,7 +397,8 @@ static void ath11k_pcic_ce_irqs_disable(
+ {
+ 	int i;
+ 
+-	clear_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags);
++	if (!test_and_clear_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return;
+ 
+ 	for (i = 0; i < ab->hw_params.ce_count; i++) {
+ 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
