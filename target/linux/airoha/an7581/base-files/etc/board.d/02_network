@@ -18,12 +18,14 @@ an7581_setup_interfaces()
 	gemtek,xr1710g-ubi)
 		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "wan"
 		;;
-	nokia,valyrian)
-		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 10g" "wan"
-		;;
+	h3c,hm2004-du|\
+	h3c,hm2004-du-ubi|\
 	nokia,xg-040g-md |\
 	nokia,xg-040g-md-ubi)
 		ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+		;;
+	nokia,valyrian)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 10g" "wan"
 		;;
 	quantum,q1000k-ubi)
 		# Both copper ports are LAN; the upstream connection is PON.
