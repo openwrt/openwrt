@@ -42,7 +42,7 @@ define Device/Default
   KERNEL_NAME := zImage
   KERNEL := kernel-bin
   IMAGES := sdcard.img.gz
-  IMAGE/sdcard.img.gz := exynos4412-sdcard | gzip | append-metadata
+  IMAGE/sdcard.img.gz := exynos4412-sdcard | libdeflate-gzip | append-metadata
   UBOOT := odroid
 endef
 
