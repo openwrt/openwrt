@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 21 Dec 2026 23:35:51 +0100
+Subject: [PATCH] wifi: ath6kl: do not hold ar->sem while interfaces are removed
+
+ath6kl_stop_txrx() takes RTNL and the wiphy mutex with ar->sem held. A
+station query waits for ar->sem with the wiphy mutex held, and ethtool -S
+with RTNL held, so either can deadlock with the removal of the device
+until a signal ends its wait. A signal can also end the wait for ar->sem
+in ath6kl_stop_txrx(), which then returns and leaves the interfaces
+registered.
+
+The removal only has to let the current holder finish. Wait for ar->sem
+without a signal ending it and release it before the interfaces are
+removed. The holders wait for the firmware for at most two seconds at a
+time.
+
+DESTROY_IN_PROGRESS is set before that. Check it wherever ar->sem is
+taken, once the caller holds it, so that a later holder does not use the
+device. This includes two debugfs files that could use the freed WMI.
+
+Fixes: bdcd81707973 ("Add ath6kl cleaned up driver")
+Cc: <stable+noautosel@kernel.org> # part of a series, not tested alone
+Link: https://patch.msgid.link/20261222184941.63865-3-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 11 +++++++++++
+ drivers/net/wireless/ath/ath6kl/debug.c    | 10 ++++++++++
+ drivers/net/wireless/ath/ath6kl/init.c     | 13 +++++++------
+ 3 files changed, 28 insertions(+), 6 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -841,6 +841,12 @@ static int ath6kl_cfg80211_disconnect(st
+ 		return -ERESTARTSYS;
+ 	}
+ 
++	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
++		ath6kl_err("busy, destroy in progress\n");
++		up(&ar->sem);
++		return -EBUSY;
++	}
++
+ 	vif->reconnect_flag = 0;
+ 	ath6kl_disconnect(vif);
+ 	memset(vif->ssid, 0, sizeof(vif->ssid));
+@@ -1801,6 +1807,11 @@ static int ath6kl_get_station(struct wip
+ 	if (down_interruptible(&ar->sem))
+ 		return -EBUSY;
+ 
++	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
++		up(&ar->sem);
++		return -EBUSY;
++	}
++
+ 	set_bit(STATS_UPDATE_PEND, &vif->flags);
+ 
+ 	ret = ath6kl_wmi_get_stats_cmd(ar->wmi, vif->fw_vif_idx);
+--- a/drivers/net/wireless/ath/ath6kl/debug.c
++++ b/drivers/net/wireless/ath/ath6kl/debug.c
+@@ -106,6 +106,11 @@ int ath6kl_read_tgt_stats(struct ath6kl
+ 	if (down_interruptible(&ar->sem))
+ 		return -EBUSY;
+ 
++	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
++		up(&ar->sem);
++		return -EBUSY;
++	}
++
+ 	set_bit(STATS_UPDATE_PEND, &vif->flags);
+ 
+ 	if (ath6kl_wmi_get_stats_cmd(ar->wmi, 0)) {
+@@ -1173,6 +1178,11 @@ static ssize_t ath6kl_roam_table_read(st
+ 	if (down_interruptible(&ar->sem))
+ 		return -EBUSY;
+ 
++	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
++		up(&ar->sem);
++		return -EBUSY;
++	}
++
+ 	set_bit(ROAM_TBL_PEND, &ar->flag);
+ 
+ 	ret = ath6kl_wmi_get_roam_tbl_cmd(ar->wmi);
+--- a/drivers/net/wireless/ath/ath6kl/init.c
++++ b/drivers/net/wireless/ath/ath6kl/init.c
+@@ -1995,10 +1995,13 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
+ 
+ 	set_bit(DESTROY_IN_PROGRESS, &ar->flag);
+ 
+-	if (down_interruptible(&ar->sem)) {
+-		ath6kl_err("down_interruptible failed\n");
+-		return;
+-	}
++	/*
++	 * Let the current holder of ar->sem finish. A later one sees
++	 * DESTROY_IN_PROGRESS and gives up. Do not hold ar->sem from here on,
++	 * since others wait for it with the wiphy mutex or RTNL held.
++	 */
++	down(&ar->sem);
++	up(&ar->sem);
+ 
+ 	for (i = 0; i < AP_MAX_NUM_STA; i++)
+ 		aggr_reset_state(ar->sta_list[i].aggr_conn);
+@@ -2049,7 +2052,5 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
+ 	 * configure NOT to reset the target during a debug session.
+ 	 */
+ 	ath6kl_init_hw_reset(ar);
+-
+-	up(&ar->sem);
+ }
+ EXPORT_SYMBOL(ath6kl_stop_txrx);

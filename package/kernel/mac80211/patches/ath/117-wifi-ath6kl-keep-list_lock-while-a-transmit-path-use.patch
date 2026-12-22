@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 14 Dec 2026 12:39:06 +0200
+Subject: [PATCH] wifi: ath6kl: keep list_lock while a transmit path uses an interface
+
+ath6kl_tx_queue_full() and ath6kl_tx_complete() drop list_lock before they
+stop or wake the queue of an interface that they found in vif_list. The
+interface can be removed and freed in between, and ath6kl_tx_complete()
+then also walks on from a removed entry.
+
+Keep the lock until the interface is not used any more. Stopping and
+waking a queue does not sleep. Found by reading the code.
+
+Fixes: 990bd9151927 ("ath6kl: Maintain virtual interface in a list")
+Cc: <stable+noautosel@kernel.org> # part of a series, not tested alone
+Link: https://patch.msgid.link/20261222184941.63865-5-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/txrx.c | 12 ++----------
+ 1 file changed, 2 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/txrx.c
++++ b/drivers/net/wireless/ath/ath6kl/txrx.c
+@@ -621,17 +621,13 @@ enum htc_send_full_action ath6kl_tx_queu
+ 		 */
+ 		action = HTC_SEND_FULL_DROP;
+ 
+-	/* FIXME: Locking */
+ 	spin_lock_bh(&ar->list_lock);
+ 	list_for_each_entry(vif, &ar->vif_list, list) {
+ 		if (vif->nw_type == ADHOC_NETWORK ||
+ 		    action != HTC_SEND_FULL_DROP) {
+-			spin_unlock_bh(&ar->list_lock);
+-
+ 			set_bit(NETQ_STOPPED, &vif->flags);
+ 			netif_stop_queue(vif->ndev);
+-
+-			return action;
++			break;
+ 		}
+ 	}
+ 	spin_unlock_bh(&ar->list_lock);
+@@ -794,15 +790,11 @@ void ath6kl_tx_complete(struct htc_targe
+ 
+ 	__skb_queue_purge(&skb_queue);
+ 
+-	/* FIXME: Locking */
+ 	spin_lock_bh(&ar->list_lock);
+ 	list_for_each_entry(vif, &ar->vif_list, list) {
+ 		if (test_bit(CONNECTED, &vif->flags) &&
+-		    !flushing[vif->fw_vif_idx]) {
+-			spin_unlock_bh(&ar->list_lock);
++		    !flushing[vif->fw_vif_idx])
+ 			netif_wake_queue(vif->ndev);
+-			spin_lock_bh(&ar->list_lock);
+-		}
+ 	}
+ 	spin_unlock_bh(&ar->list_lock);
+ 

@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 14 Dec 2026 21:30:24 +0200
+Subject: [PATCH] wifi: ath6kl: report the AP channel from a wiphy work
+
+The start event of an AP is handled in the receive path and takes the
+wiphy mutex to report the channel. cfg80211 ops hold that mutex while they
+wait for a WMI reply from the same path. If the event comes in during such
+a wait, the reply is not handled until the wait times out.
+
+Report the channel from a wiphy work, and only for an AP that is still
+up. Drop a pending report when the AP starts again or the interface is
+removed. The report now comes after the carrier is on and may come after
+the first station event.
+
+Also skip a frequency without a channel, check HT support on the band of
+the channel, and drop the mode argument, which was always the same.
+
+Fixes: 076fc8775daf ("wifi: cfg80211: remove wdev mutex")
+Cc: <stable+noautosel@kernel.org> # part of a series, not tested alone
+Link: https://patch.msgid.link/20261222184941.63865-4-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 97 ++++++++++++++++++++++++------
+ drivers/net/wireless/ath/ath6kl/cfg80211.h |  3 +-
+ drivers/net/wireless/ath/ath6kl/core.h     |  5 ++
+ drivers/net/wireless/ath/ath6kl/main.c     |  8 +--
+ 4 files changed, 90 insertions(+), 23 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -1108,31 +1108,88 @@ out:
+ 	vif->scan_req = NULL;
+ }
+ 
+-void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, int freq,
+-				      enum wmi_phy_mode mode)
++/*
++ * Tells cfg80211 the channel of the APs that the firmware has started. The
++ * work runs with the wiphy mutex held, and an interface is only unregistered
++ * with that mutex held, so an interface found on the list stays until the
++ * work is done with it.
++ */
++static void ath6kl_cfg80211_ch_switch_work(struct wiphy *wiphy,
++					   struct wiphy_work *work)
+ {
++	struct ath6kl *ar = container_of(work, struct ath6kl, ch_switch_work);
++	struct ath6kl_vif *vif, *found;
+ 	struct ieee80211_channel *chan;
+ 	struct cfg80211_chan_def chandef;
++	u16 freq;
++	bool ht;
++	u8 idx;
++
++	for (idx = 0; idx < ATH6KL_VIF_MAX; idx++) {
++		found = NULL;
++
++		spin_lock_bh(&ar->list_lock);
++		freq = ar->ch_switch_freq[idx];
++		if (ar->ch_switch_pending & BIT(idx)) {
++			ar->ch_switch_pending &= ~BIT(idx);
++			list_for_each_entry(vif, &ar->vif_list, list) {
++				if (vif->fw_vif_idx == idx) {
++					found = vif;
++					break;
++				}
++			}
++		}
++		spin_unlock_bh(&ar->list_lock);
+ 
+-	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG,
+-		   "channel switch notify nw_type %d freq %d mode %d\n",
+-		   vif->nw_type, freq, mode);
++		/* the AP can be stopped or the interface gone by now */
++		if (!found ||
++		    (found->wdev.iftype != NL80211_IFTYPE_AP &&
++		     found->wdev.iftype != NL80211_IFTYPE_P2P_GO) ||
++		    !test_bit(CONNECTED, &found->flags))
++			continue;
+ 
+-	chan = ieee80211_get_channel(vif->ar->wiphy, freq);
+-	if (!chan) {
+-		ath6kl_err("channel switch to unsupported frequency %d MHz\n",
+-			   freq);
+-		return;
++		chan = ieee80211_get_channel(wiphy, freq);
++		if (!chan)
++			continue;
++
++		/* we actually don't know the phymode, default to HT20 */
++		ht = wiphy->bands[chan->band]->ht_cap.ht_supported;
++		cfg80211_chandef_create(&chandef, chan,
++					ht ? NL80211_CHAN_HT20 :
++					     NL80211_CHAN_NO_HT);
++
++		cfg80211_ch_switch_notify(found->ndev, &chandef, 0);
+ 	}
++}
+ 
+-	cfg80211_chandef_create(&chandef, chan,
+-				(mode == WMI_11G_HT20 &&
+-				 vif->ar->band_2ghz.ht_cap.ht_supported) ?
+-					NL80211_CHAN_HT20 : NL80211_CHAN_NO_HT);
+-
+-	wiphy_lock(vif->ar->wiphy);
+-	cfg80211_ch_switch_notify(vif->ndev, &chandef, 0);
+-	wiphy_unlock(vif->ar->wiphy);
++/*
++ * Called where the firmware events are handled, which must not wait for the
++ * wiphy mutex. So the notification is left to a wiphy work.
++ */
++void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, u16 freq)
++{
++	struct ath6kl *ar = vif->ar;
++
++	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG,
++		   "channel switch notify nw_type %d freq %u\n",
++		   vif->nw_type, freq);
++
++	spin_lock_bh(&ar->list_lock);
++	ar->ch_switch_freq[vif->fw_vif_idx] = freq;
++	ar->ch_switch_pending |= BIT(vif->fw_vif_idx);
++	spin_unlock_bh(&ar->list_lock);
++
++	wiphy_work_queue(ar->wiphy, &ar->ch_switch_work);
++}
++
++/* Drops a channel report that is still pending for the interface. */
++static void ath6kl_cfg80211_ch_switch_cancel(struct ath6kl_vif *vif)
++{
++	struct ath6kl *ar = vif->ar;
++
++	spin_lock_bh(&ar->list_lock);
++	ar->ch_switch_pending &= ~BIT(vif->fw_vif_idx);
++	spin_unlock_bh(&ar->list_lock);
+ }
+ 
+ static int ath6kl_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+@@ -3003,6 +3060,8 @@ static int ath6kl_start_ap(struct wiphy
+ 	}
+ 
+ 	memcpy(&vif->profile, &p, sizeof(p));
++	/* a report still pending from an earlier AP is not for this one */
++	ath6kl_cfg80211_ch_switch_cancel(vif);
+ 	res = ath6kl_wmi_ap_profile_commit(ar->wmi, vif->fw_vif_idx, &p);
+ 	if (res < 0) {
+ 		ath6kl_ap_reset_rsn_capab(vif);
+@@ -3705,6 +3764,9 @@ void ath6kl_cfg80211_vif_cleanup(struct
+ 
+ 	aggr_module_destroy(vif->aggr_cntxt);
+ 
++	/* a pending channel report is not for the next user of the index */
++	ath6kl_cfg80211_ch_switch_cancel(vif);
++
+ 	ar->avail_idx_map |= BIT(vif->fw_vif_idx);
+ 
+ 	if (vif->nw_type == ADHOC_NETWORK)
+@@ -4145,6 +4207,7 @@ struct ath6kl *ath6kl_cfg80211_create(vo
+ 
+ 	ar = wiphy_priv(wiphy);
+ 	ar->wiphy = wiphy;
++	wiphy_work_init(&ar->ch_switch_work, ath6kl_cfg80211_ch_switch_work);
+ 
+ 	return ar;
+ }
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.h
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.h
+@@ -28,8 +28,7 @@ struct wireless_dev *ath6kl_interface_ad
+ 					  unsigned char name_assign_type,
+ 					  enum nl80211_iftype type,
+ 					  u8 fw_vif_idx, u8 nw_type);
+-void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, int freq,
+-				      enum wmi_phy_mode mode);
++void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, u16 freq);
+ void ath6kl_cfg80211_scan_complete_event(struct ath6kl_vif *vif, bool aborted);
+ 
+ void ath6kl_cfg80211_connect_event(struct ath6kl_vif *vif, u16 channel,
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -773,6 +773,11 @@ struct ath6kl {
+ 	u32 want_ch_switch;
+ 	u16 last_ch;
+ 
++	struct wiphy_work ch_switch_work;
++	/* AP starts that the channel work reports, under list_lock */
++	u8 ch_switch_pending;
++	u16 ch_switch_freq[ATH6KL_VIF_MAX];
++
+ 	/*
+ 	 * FIXME: protects access to mcastpsq but is actually useless as
+ 	 * all skbe_queue_*() functions provide serialisation themselves
+--- a/drivers/net/wireless/ath/ath6kl/main.c
++++ b/drivers/net/wireless/ath/ath6kl/main.c
+@@ -411,13 +411,13 @@ void ath6kl_connect_ap_mode_bss(struct a
+ 		break;
+ 	}
+ 
+-	if (ar->last_ch != channel)
+-		/* we actually don't know the phymode, default to HT20 */
+-		ath6kl_cfg80211_ch_switch_notify(vif, channel, WMI_11G_HT20);
+-
+ 	ath6kl_wmi_bssfilter_cmd(ar->wmi, vif->fw_vif_idx, NONE_BSS_FILTER, 0);
+ 	set_bit(CONNECTED, &vif->flags);
+ 	netif_carrier_on(vif->ndev);
++
++	/* after CONNECTED, which the channel work checks */
++	if (ar->last_ch != channel)
++		ath6kl_cfg80211_ch_switch_notify(vif, channel);
+ }
+ 
+ void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
