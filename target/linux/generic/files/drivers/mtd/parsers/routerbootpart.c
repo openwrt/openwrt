@@ -260,7 +260,7 @@ static int routerboot_partitions_parse(struct mtd_info *master,
 				       const struct mtd_partition **pparts,
 				       struct mtd_part_parser_data *data)
 {
-	struct device_node *rbpart_node, *pp;
+	struct device_node *rbpart_node;
 	struct mtd_partition *parts;
 	const char *partname;
 	size_t master_ofs;
@@ -309,8 +309,8 @@ static int routerboot_partitions_parse(struct mtd_info *master,
 			s_cells = of_n_size_cells(pp);
 
 			if ((len / 4) != (a_cells + s_cells)) {
-				pr_debug("%s: routerboot partition %pOF (%pOF) error parsing reg property.\n",
-					 master->name, pp, rbpart_node);
+				pr_err("%s: routerboot partition %pOF (%pOF) error parsing reg property.\n",
+				       master->name, pp, rbpart_node);
 				goto rbpart_fail;
 			}
 
@@ -336,8 +336,8 @@ static int routerboot_partitions_parse(struct mtd_info *master,
 			if (sz) {
 				s_cells = of_n_size_cells(pp);
 				if ((len / 4) != s_cells) {
-					pr_debug("%s: routerboot partition %pOF (%pOF) error parsing size property.\n",
-						 master->name, pp, rbpart_node);
+					pr_err("%s: routerboot partition %pOF (%pOF) error parsing size property.\n",
+					       master->name, pp, rbpart_node);
 					goto rbpart_fail;
 				}
 
@@ -421,8 +421,8 @@ static int routerboot_partitions_parse(struct mtd_info *master,
 	return np;
 
 rbpart_fail:
-	pr_err("%s: error parsing routerboot partition %pOF (%pOF)\n",
-	       master->name, pp, rbpart_node);
+	pr_err("%s: error parsing routerboot partitions (%pOF)\n",
+	       master->name, rbpart_node);
 	kfree(parts);
 	return -EINVAL;
 }
