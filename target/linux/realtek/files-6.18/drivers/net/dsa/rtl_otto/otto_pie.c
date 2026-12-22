@@ -2755,6 +2755,12 @@ static bool otto_pie_930x_verify_template(const struct pie_rule *pr, int t)
 	if (pr->icmp_igmp_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
 		return false;
 
+	if (pr->tos_proto_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO))
+		return false;
+
+	if (pr->tcp_info_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_TCP_INFO))
+		return false;
+
 	/* TODO: Check more */
 
 	return true;
