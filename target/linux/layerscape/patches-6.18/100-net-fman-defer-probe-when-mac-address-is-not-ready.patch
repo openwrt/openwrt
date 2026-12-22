@@ -1,0 +1,58 @@
+From: Pawel Dembicki <paweldembicki@gmail.com>
+Subject: [PATCH net] net: fman: defer probe when the MAC address is not ready
+Date: Tue, 22 Dec 2026 23:46:34 +0100
+Message-ID: <20261222224637.1930690-1-paweldembicki@gmail.com>
+
+of_get_mac_address() can return -EPROBE_DEFER if the NVMEM cell
+containing the MAC address is not yet available. mac_probe() treats
+this like a missing address and continues probing. DPAA then assigns
+a random MAC address and the driver core never retries the probe.
+
+Commit b5be87951929 ("nvmem: layouts: Add fixed-layout driver") exposed
+this bug on the WatchGuard Firebox T20. The SPI NOR partition holding
+the factory addresses is registered before FMan probes, but the
+fixed-layout driver registers the cells afterwards.
+
+Propagate -EPROBE_DEFER so the driver core can retry the probe.
+Keep the existing fallback for other errors.
+
+The issue surfaced during OpenWrt bring-up on a Firebox T20 (LS1023A)
+with Linux 6.18.68. To reproduce, boot with FMan and the fixed-layout
+driver built in, the MAC addresses supplied by NVMEM and no valid MAC
+addresses supplied by U-Boot. No kernel instrumentation or fault
+injection was needed.
+
+Without the fix, all five ports received random addresses even though
+the NVMEM cells contained the factory addresses. With the fix, the
+address of each port matched its cell in the wg-cfg0 partition.
+Reverting the fixed-layout driver change alone gave the same result.
+Kernel selftests were not run.
+
+Fixes: d01f449c008a ("of_net: add NVMEM support to of_get_mac_address")
+Cc: stable@vger.kernel.org
+Signed-off-by: Pawel Dembicki <paweldembicki@gmail.com>
+---
+
+Notes (netdev):
+    OpenAI Codex helped diagnose the probe order from boot logs and kernel
+    sources, drafted the fix and commit message, and helped build and test
+    the images. The hardware checks compared the interface addresses with
+    the NVMEM cells over SSH.
+
+    Build-tested on net/main (dab06e925883) for arm64 with W=1, with
+    CONFIG_FSL_FMAN=m and CONFIG_FSL_FMAN=y.
+
+ drivers/net/ethernet/freescale/fman/mac.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/ethernet/freescale/fman/mac.c
++++ b/drivers/net/ethernet/freescale/fman/mac.c
+@@ -224,6 +224,8 @@ static int mac_probe(struct platform_dev
+ 
+ 	/* Get the MAC address */
+ 	err = of_get_mac_address(mac_node, mac_dev->addr);
++	if (err == -EPROBE_DEFER)
++		goto _return_dev_put;
+ 	if (err)
+ 		dev_warn(dev, "of_get_mac_address(%pOF) failed\n", mac_node);
+ 
