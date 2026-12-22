@@ -266,7 +266,7 @@ define Kernel/CompileImage/Initramfs
 			STAGING_PREFIX=$(STAGING_DIR_HOST) \
 			PKG_CONFIG_PATH=$(STAGING_DIR_HOST)/lib/pkgconfig \
 			PKG_CONFIG_LIBDIR=$(STAGING_DIR_HOST)/lib/pkgconfig \
-			$(KERNEL_MAKE) $(if $(2),-C $(LINUX_DIR)$(2)) $(KERNEL_MAKEOPTS_IMAGE) $(if $(KERNELNAME),$(KERNELNAME),all);) \
+			$(KERNEL_MAKE) $(if $(2),-C $(LINUX_DIR)$(2)) $(KERNEL_MAKEOPTS_IMAGE) $(if $(KERNELNAME),$(KERNELNAME),all) || exit 1;) \
 		$(call Kernel/CopyImage,-initramfs,$(2)); \
 		$(if $(2),rm -rf $(LINUX_DIR)$(2);) \
 	}, gen-initramfs$(2));
