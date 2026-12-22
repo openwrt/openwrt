@@ -6,7 +6,7 @@ ARCH:=riscv64
 BOARD:=spacemit
 BOARDNAME:=SpacemiT RISC-V
 SUBTARGETS:=k1
-FEATURES:=boot-part emmc erofs fpu legacy-sdcard rootfs-part separate_ramdisk
+FEATURES:=boot-part emmc erofs fpu legacy-sdcard rootfs-part separate_ramdisk usbgadget
 
 KERNEL_PATCHVER:=6.18
 
