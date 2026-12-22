@@ -2695,21 +2695,20 @@ static bool otto_pie_930x_templ_has(int t, enum rtl930x_template_field_id field_
 	return false;
 }
 
-/* Verify that the rule pr is compatible with a given template t in block
+/* Verify that a template t holds every field that the rule pr matches
  * Note that this function is SoC specific since the values of e.g. RTL930X_TEMPLATE_FIELD_SIP0
  * depend on the SoC
  */
-static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
-					 struct pie_rule *pr, int t, int block)
+static bool otto_pie_930x_verify_template(const struct pie_rule *pr, int t)
 {
 	if (t < 0 || t >= ARRAY_SIZE(rtl930x_fixed_templates))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SIP0))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DIP0))
-		return -1;
+		return false;
 
 	if (pr->is_ipv6) {
 		if ((pr->sip6_m.s6_addr32[0] ||
@@ -2717,36 +2716,36 @@ static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
 		     pr->sip6_m.s6_addr32[2] ||
 		     pr->sip6_m.s6_addr32[3]) &&
 		    !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SIP2))
-			return -1;
+			return false;
 		if ((pr->dip6_m.s6_addr32[0] ||
 		     pr->dip6_m.s6_addr32[1] ||
 		     pr->dip6_m.s6_addr32[2] ||
 		     pr->dip6_m.s6_addr32[3]) &&
 		    !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DIP2))
-			return -1;
+			return false;
 	}
 
 	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SMAC0))
-		return -1;
+		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DMAC0))
-		return -1;
+		return false;
 
 	if (pr->ethertype_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_ETHERTYPE))
-		return -1;
+		return false;
 
 	if (pr->itag_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_VLAN))
-		return -1;
+		return false;
 
 	if (pr->sport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	if (pr->dport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_DPORT))
-		return -1;
+		return false;
 
 	/* TODO: Check more */
 
-	return otto_pie_find_free_slot(priv, block);
+	return true;
 }
 
 static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
@@ -2755,6 +2754,7 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	int idx, block, j, t, err;
 	int min_block = 0;
 	int max_block = priv->pie->n_blocks / 2;
+	bool fits = false;
 
 	if (pr->is_egress) {
 		min_block = max_block;
@@ -2769,8 +2769,6 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 		    block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
 		    block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE)
 			continue;
-		if (priv->pie_failed_blocks & BIT(block))
-			continue;
 		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
 		if (err)
 			goto out_unlock;
@@ -2779,16 +2777,22 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 			pr_debug("Testing block %d, template %d, template id %d\n", block, j, t);
 			pr_debug("%s: %08x\n",
 				 __func__, t_select);
-			idx = otto_pie_930x_verify_template(priv, pr, t, block);
-			if (idx >= 0)
+			if (otto_pie_930x_verify_template(pr, t))
 				break;
 		}
-		if (j < 2)
+		if (j == 2)
+			continue;
+		/* The rule can be offloaded, unless no such block has a row left */
+		fits = true;
+		if (priv->pie_failed_blocks & BIT(block))
+			continue;
+		idx = otto_pie_find_free_slot(priv, block);
+		if (idx >= 0)
 			break;
 	}
 
 	if (block >= max_block) {
-		err = -EOPNOTSUPP;
+		err = fits ? -ENOSPC : -EOPNOTSUPP;
 		goto out_unlock;
 	}
 
