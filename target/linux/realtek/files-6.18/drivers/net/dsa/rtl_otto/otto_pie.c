@@ -2562,7 +2562,7 @@ static void otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	if (pr->drop) {
 		r[14] |= BIT(24) | BIT(25) | BIT(26); /* Do Green, Yellow and Red drops */
 		/* Actually DROP, not PERMIT in Green / Yellow / Red */
-		r[14] |= BIT(23) | BIT(22) | BIT(20);
+		r[14] |= BIT(23) | BIT(22) | BIT(21);
 	} else {
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
