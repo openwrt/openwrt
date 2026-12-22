@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/ {
+	reg_usb_phy: regulator-usb-phy {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-phy";
+		regulator-always-on;
+	};
+};
+
+&usbphy0 {
+	vdd-supply = <&reg_usb_phy>;
+};

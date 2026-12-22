@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/ {
+	/* The PHY rails are not switched, one node stands for all of them. */
+	reg_usb_phy: regulator-usb-phy {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-phy";
+		regulator-always-on;
+	};
+};
+
+&qusb_phy_0 {
+	vdd-supply = <&reg_usb_phy>;
+	vdda-pll-supply = <&reg_usb_phy>;
+	vdda-phy-dpdm-supply = <&reg_usb_phy>;
+};
+
+&qusb_phy_1 {
+	vdd-supply = <&reg_usb_phy>;
+	vdda-pll-supply = <&reg_usb_phy>;
+	vdda-phy-dpdm-supply = <&reg_usb_phy>;
+};
+
+&ssphy_0 {
+	vdda-phy-supply = <&reg_usb_phy>;
+	vdda-pll-supply = <&reg_usb_phy>;
+};
