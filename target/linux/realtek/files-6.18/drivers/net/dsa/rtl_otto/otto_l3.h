@@ -192,6 +192,10 @@ struct otto_l3_config {
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
+	/* Write the next hop CPU_NH_ID, which sends packets to the CPU. A family
+	 * whose route_write needs no such next hop leaves it out.
+	 */
+	int (*cpu_nh_setup)(struct otto_l3_ctrl *ctrl);
 };
 
 /* A VID the tag gate lets through from some ports, only tagged or all frames */
@@ -261,6 +265,7 @@ struct otto_l3_ctrl {
 	bool v6_sysctl_off;
 	struct socket *netconf_sock;	/* tells of netconf changes */
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
+	bool route_offload;	/* requested: ordinary routes forward in hardware */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */
 	struct mutex resource_lock;
