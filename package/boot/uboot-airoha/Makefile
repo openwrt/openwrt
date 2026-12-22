@@ -31,6 +31,13 @@ define U-Boot/an7581_gemtek_xr1710g
   BUILD_SUBTARGET:=an7581
 endef
 
+define U-Boot/an7581_h3c_hm2004-du
+  NAME:=H3C HM2004-DU
+  UBOOT_CONFIG:=an7581_h3c_hm2004-du
+  BUILD_DEVICES:=h3c_hm2004-du-ubi
+  BUILD_SUBTARGET:=an7581
+endef
+
 define U-Boot/an7581_nokia_valyrian
   NAME:=Nokia Valyrian
   UBOOT_CONFIG:=an7581_nokia_valyrian
@@ -91,6 +98,7 @@ endef
 UBOOT_TARGETS := \
 	an7581_gemtek_w1700k \
 	an7581_gemtek_xr1710g \
+	an7581_h3c_hm2004-du \
 	an7581_nokia_valyrian \
 	an7581_nokia_xg-040g-md \
 	an7581_rfb \
