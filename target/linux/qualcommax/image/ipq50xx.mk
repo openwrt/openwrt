@@ -58,6 +58,19 @@ define Build/tplink-re700x-factory
 	mv $@.factory $@
 endef
 
+define Device/alta_ap6
+	$(call Device/FitImageLzma)
+	$(call Device/EmmcImage)
+	DEVICE_VENDOR := Alta Labs
+	DEVICE_MODEL := AP6
+	SOC := ipq5018
+	DEVICE_DTS_CONFIG := config@1
+	KERNEL_SIZE := 6144k
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		kmod-fs-f2fs f2fs-tools
+endef
+TARGET_DEVICES += alta_ap6
+
 define Device/avm_fritzbox-4050
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := AVM

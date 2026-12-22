@@ -189,6 +189,13 @@ platform_pre_upgrade() {
 
 platform_do_upgrade() {
 	case "$(board_name)" in
+	alta,ap6)
+		# OpenWrt boots from slot 1, slot 0 and the raw stock
+		# image area are left untouched
+		CI_KERNPART="0:HLOS_1"
+		CI_ROOTPART="rootfs_1"
+		emmc_do_upgrade "$1"
+		;;
 	avm,fritzbox-4050)
 		sync
 		CI_KERNPART="fit0"
@@ -374,6 +381,7 @@ platform_do_upgrade() {
 
 platform_copy_config() {
 	case "$(board_name)" in
+	alta,ap6|\
 	ubnt,unifi-6-pro)
 		emmc_copy_config
 		;;
