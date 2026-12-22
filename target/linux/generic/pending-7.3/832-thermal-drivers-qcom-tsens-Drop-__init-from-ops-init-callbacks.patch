@@ -1,0 +1,110 @@
+From: Lee Jones <lee@kernel.org>
+Date: Thu, 17 Dec 2026 16:25:31 +0000
+Subject: [PATCH v3 2/5] thermal/drivers/qcom/tsens: Drop __init from ops init callbacks
+
+The TSENS ops init callbacks (init_common and the per-SoC init helpers)
+are annotated with __init even though they are stored in const struct
+tsens_ops tables and invoked from non-__init tsens_probe().  When built
+into the kernel, deferred probe or driver rebind after free_initmem()
+jumps into freed init text.
+
+Remove __init from all nine init callbacks.
+
+Fixes: 9066073c6c27 ("thermal: qcom: tsens: Add a skeletal TSENS drivers")
+Closes: https://sashiko.dev/#/bug/linux-efcbd818-b857-4c2b-831f-3fe62a3050ee
+Cc: stable@vger.kernel.org
+Tested-by: Julius Bairaktaris <julius@bairaktaris.de> # IPQ8074, backported to 7.3
+Signed-off-by: Lee Jones <lee@kernel.org>
+Link: https://lore.kernel.org/all/20261217162622.3203486-3-lee@kernel.org/
+[Julius: rebased onto 7.3, which has no init_8952(), so eight callbacks
+ change.]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/thermal/qcom/tsens-v0_1.c | 9 +++++----
+ drivers/thermal/qcom/tsens-v1.c   | 5 +++--
+ drivers/thermal/qcom/tsens-v2.c   | 2 +-
+ drivers/thermal/qcom/tsens.c      | 2 +-
+ 4 files changed, 10 insertions(+), 8 deletions(-)
+
+--- a/drivers/thermal/qcom/tsens-v0_1.c
++++ b/drivers/thermal/qcom/tsens-v0_1.c
+@@ -207,7 +207,7 @@ static int calibrate_8974(struct tsens_p
+ 	return 0;
+ }
+ 
+-static int __init init_8226(struct tsens_priv *priv)
++static int init_8226(struct tsens_priv *priv)
+ {
+ 	priv->sensor[0].slope = 2901;
+ 	priv->sensor[1].slope = 2846;
+@@ -219,7 +219,7 @@ static int __init init_8226(struct tsens
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_8909(struct tsens_priv *priv)
++static int init_8909(struct tsens_priv *priv)
+ {
+ 	int i;
+ 
+@@ -240,7 +240,8 @@ static int __init init_8909(struct tsens
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_8939(struct tsens_priv *priv) {
++static int init_8939(struct tsens_priv *priv)
++{
+ 	priv->sensor[0].slope = 2911;
+ 	priv->sensor[1].slope = 2789;
+ 	priv->sensor[2].slope = 2906;
+@@ -255,7 +256,7 @@ static int __init init_8939(struct tsens
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_9607(struct tsens_priv *priv)
++static int init_9607(struct tsens_priv *priv)
+ {
+ 	int i;
+ 
+--- a/drivers/thermal/qcom/tsens-v1.c
++++ b/drivers/thermal/qcom/tsens-v1.c
+@@ -145,7 +145,8 @@ static const struct reg_field tsens_v1_r
+ 	[TRDY] = REG_FIELD(TM_TRDY_OFF, 0, 0),
+ };
+ 
+-static int __init init_8956(struct tsens_priv *priv) {
++static int init_8956(struct tsens_priv *priv)
++{
+ 	priv->sensor[0].slope = 3313;
+ 	priv->sensor[1].slope = 3275;
+ 	priv->sensor[2].slope = 3320;
+@@ -161,7 +162,7 @@ static int __init init_8956(struct tsens
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_tsens_v1_no_rpm(struct tsens_priv *priv)
++static int init_tsens_v1_no_rpm(struct tsens_priv *priv)
+ {
+ 	int i, ret;
+ 	u32 mask = 0;
+--- a/drivers/thermal/qcom/tsens-v2.c
++++ b/drivers/thermal/qcom/tsens-v2.c
+@@ -220,7 +220,7 @@ static int tsens_v2_calibration(struct t
+ 	return 0;
+ }
+ 
+-static int __init init_tsens_v2_no_rpm(struct tsens_priv *priv)
++static int init_tsens_v2_no_rpm(struct tsens_priv *priv)
+ {
+ 	struct device *dev = priv->dev;
+ 	int i, ret;
+--- a/drivers/thermal/qcom/tsens.c
++++ b/drivers/thermal/qcom/tsens.c
+@@ -929,7 +929,7 @@ static const struct regmap_config tsens_
+ 	.reg_stride	= 4,
+ };
+ 
+-int __init init_common(struct tsens_priv *priv)
++int init_common(struct tsens_priv *priv)
+ {
+ 	void __iomem *tm_base, *srot_base;
+ 	struct device *dev = priv->dev;
