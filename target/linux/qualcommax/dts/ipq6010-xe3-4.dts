@@ -216,7 +216,7 @@
 			phy-mode = "psgmii";
 			pcs-handle = <&uniphy0 3>;
 			nvmem-cell-names = "mac-address";
-			nvmem-cells = <&eth1addr 0>;
+			nvmem-cells = <&eth1addr>;
 		};
 
 		swport5: port@5 {
@@ -357,7 +357,7 @@
 					compatible = "u-boot,env";
 
 					ethaddr: ethaddr {
-						#nvmem-cell-cells = <0>;
+						#nvmem-cell-cells = <1>;
 					};
 
 					eth1addr: eth1addr {
