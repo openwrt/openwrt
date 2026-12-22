@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:56:31 +0100
+Subject: [PATCH] remoteproc: qcom: wcss-sec: check the firmware name allocation
+
+wcss_sec_probe() passes the devm_kcalloc() result for the firmware
+names to of_property_read_string_array() unchecked. With a NULL array
+that call only counts the strings and returns their number, so the
+probe goes on and reads firmware[0] through the NULL pointer. Return
+-ENOMEM when the allocation fails.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -322,6 +322,8 @@ static int wcss_sec_probe(struct platfor
+ 
+ 	firmware = devm_kcalloc(&pdev->dev, MAX_FIRMWARE,
+ 				sizeof(*firmware), GFP_KERNEL);
++	if (!firmware)
++		return -ENOMEM;
+ 
+ 	ret = of_property_read_string_array(pdev->dev.of_node, "firmware-name",
+ 					    firmware, MAX_FIRMWARE);
