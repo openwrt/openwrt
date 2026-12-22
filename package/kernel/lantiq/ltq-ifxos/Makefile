@@ -32,7 +32,7 @@ define KernelPackage/ltq-ifxos
   CATEGORY:=Kernel modules
   SUBMENU:=Libraries
   TITLE:=Lantiq OS abstraction library
-  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx)
+  DEPENDS:=@(TARGET_lantiq||TARGET_ipq40xx||TARGET_intel_mips)
   FILES:=$(PKG_BUILD_DIR)/src/drv_ifxos.ko
   AUTOLOAD:=$(call AutoLoad,10,drv_ifxos)
 endef
