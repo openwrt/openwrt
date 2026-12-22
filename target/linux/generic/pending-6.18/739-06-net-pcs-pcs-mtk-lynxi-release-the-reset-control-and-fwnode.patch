@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:20:00 +0100
+Subject: [PATCH] net: pcs: pcs-mtk-lynxi: release the reset control and fwnode
+
+mtk_pcs_lynxi_probe() takes the shared reset control of the parent node
+with of_reset_control_get_shared() and deasserts it, and
+mtk_pcs_lynxi_init() takes a reference on the fwnode. Neither is
+released: every later error return of the probe, a probe deferral for a
+clock or the XFI T-PHY included, and an unbind leave both behind.
+
+A shared reset control is counted. A deferred probe gets the same
+reset_control back on its next attempt and deasserts it again, so after
+one deferral the deassert count is 2 once the probe succeeds. The
+reset_control_assert() in mtk_sgmii_reset() then only lowers the count
+to 1 and does not assert the reset, and the SGMII reset on an interface
+change is lost.
+
+Release both through devm actions: put the reset control, assert it
+again once the deassert succeeded, and put the fwnode once
+mtk_pcs_lynxi_init() returned it. Check the result of the deassert.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/pcs/pcs-mtk-lynxi.c
++++ b/drivers/net/pcs/pcs-mtk-lynxi.c
+@@ -526,6 +526,21 @@ void mtk_pcs_lynxi_destroy(struct phylin
+ EXPORT_SYMBOL(mtk_pcs_lynxi_destroy);
+ 
+ #ifdef CONFIG_FWNODE_PCS
++static void mtk_pcs_lynxi_reset_put(void *rstc)
++{
++	reset_control_put(rstc);
++}
++
++static void mtk_pcs_lynxi_reset_assert(void *rstc)
++{
++	reset_control_assert(rstc);
++}
++
++static void mtk_pcs_lynxi_fwnode_put(void *fwnode)
++{
++	fwnode_handle_put(fwnode);
++}
++
+ static int mtk_pcs_lynxi_probe(struct platform_device *pdev)
+ {
+ 	struct fwnode_pcs_provider *provider;
+@@ -534,6 +549,7 @@ static int mtk_pcs_lynxi_probe(struct pl
+ 	struct mtk_pcs_lynxi *mpcs;
+ 	struct phylink_pcs *pcs;
+ 	struct regmap *regmap;
++	int ret;
+ 
+ 	mpcs = devm_kzalloc(dev, sizeof(*mpcs), GFP_KERNEL);
+ 	if (!mpcs)
+@@ -548,7 +564,18 @@ static int mtk_pcs_lynxi_probe(struct pl
+ 	if (IS_ERR(mpcs->rstc))
+ 		return PTR_ERR(mpcs->rstc);
+ 
+-	reset_control_deassert(mpcs->rstc);
++	ret = devm_add_action_or_reset(dev, mtk_pcs_lynxi_reset_put, mpcs->rstc);
++	if (ret)
++		return ret;
++
++	ret = reset_control_deassert(mpcs->rstc);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, mtk_pcs_lynxi_reset_assert, mpcs->rstc);
++	if (ret)
++		return ret;
++
+ 	mpcs->sgmii_sel = devm_clk_get_enabled(dev, "sgmii_sel");
+ 	if (IS_ERR(mpcs->sgmii_sel))
+ 		return PTR_ERR(mpcs->sgmii_sel);
+@@ -571,6 +598,10 @@ static int mtk_pcs_lynxi_probe(struct pl
+ 	if (IS_ERR(pcs))
+ 		return PTR_ERR(pcs);
+ 
++	ret = devm_add_action_or_reset(dev, mtk_pcs_lynxi_fwnode_put, mpcs->fwnode);
++	if (ret)
++		return ret;
++
+ 	regmap_set_bits(mpcs->regmap, SGMSYS_QPHY_PWR_STATE_CTRL, SGMII_PHYA_PWD);
+ 
+ 	platform_set_drvdata(pdev, mpcs);
