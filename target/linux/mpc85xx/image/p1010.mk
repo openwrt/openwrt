@@ -122,6 +122,7 @@ define Device/watchguard_firebox-t10
   KERNEL_NAME := zImage.la3000000
   KERNEL_ENTRY := 0x3000000
   KERNEL_LOADADDR := 0x3000000
+  KERNEL_SIZE := 5m
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
@@ -140,6 +141,7 @@ define Device/watchguard_firebox-t15
   KERNEL_NAME := zImage.la3000000
   KERNEL_ENTRY := 0x3000000
   KERNEL_LOADADDR := 0x3000000
+  KERNEL_SIZE := 5m
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
