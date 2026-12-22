@@ -1,0 +1,125 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 14:46:00 +0100
+Subject: [PATCH] dt-bindings: net: dsa: realtek: require the mdio node on
+ MDIO switches
+
+The driver registers the bus of the internal PHYs from the mdio node of the
+switch and fails to probe without it ("no MDIO bus node"). Since the commit
+below it does this for a switch behind MDIO too, but the binding still
+forbids the node there. dtbs_check rejects the Radxa E54C for having it:
+
+  rk3582-radxa-e54c.dtb: ethernet-switch@29 (realtek,rtl8365mb): False
+  schema does not allow {'#address-cells': 1, '#size-cells': 0,
+  'ethernet-phy@0': [...]
+
+Require the node on both interfaces and add it to the MDIO example.
+
+I found this with dtbs_check on OpenWrt's boards with such a switch. With
+the change dtbs_check of the E54C is clean and dt_binding_check passes.
+
+Fixes: bba140a566ed ("net: dsa: realtek: use the same mii bus driver for both interfaces")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/net/dsa/realtek.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/realtek.yaml
+@@ -118,26 +118,23 @@ then:
+     required:
+       - mdc-gpios
+       - mdio-gpios
+-      - mdio
+ 
+   properties:
+     mdc-gpios: false
+     mdio-gpios: false
+-    mdio: false
+ 
+ else:
+   required:
+     - mdc-gpios
+     - mdio-gpios
+-    - mdio
+ 
+ required:
+   - compatible
++  - mdio
+ 
+     #  - mdc-gpios
+     #  - mdio-gpios
+     #  - reset-gpios
+-    #  - mdio
+ 
+ unevaluatedProperties: false
+ 
+@@ -351,26 +348,31 @@ examples:
+                             ethernet-port@0 {
+                                     reg = <0>;
+                                     label = "lan4";
++                                    phy-handle = <&swphy0>;
+                             };
+ 
+                             ethernet-port@1 {
+                                     reg = <1>;
+                                     label = "lan3";
++                                    phy-handle = <&swphy1>;
+                             };
+ 
+                             ethernet-port@2 {
+                                     reg = <2>;
+                                     label = "lan2";
++                                    phy-handle = <&swphy2>;
+                             };
+ 
+                             ethernet-port@3 {
+                                     reg = <3>;
+                                     label = "lan1";
++                                    phy-handle = <&swphy3>;
+                             };
+ 
+                             ethernet-port@4 {
+                                     reg = <4>;
+                                     label = "wan";
++                                    phy-handle = <&swphy4>;
+                             };
+ 
+                             ethernet-port@7 {
+@@ -386,5 +388,40 @@ examples:
+                                     };
+                             };
+                     };
++
++                    mdio {
++                            #address-cells = <1>;
++                            #size-cells = <0>;
++
++                            swphy0: ethernet-phy@0 {
++                                    reg = <0>;
++                                    interrupt-parent = <&switch_intc3>;
++                                    interrupts = <0>;
++                            };
++
++                            swphy1: ethernet-phy@1 {
++                                    reg = <1>;
++                                    interrupt-parent = <&switch_intc3>;
++                                    interrupts = <1>;
++                            };
++
++                            swphy2: ethernet-phy@2 {
++                                    reg = <2>;
++                                    interrupt-parent = <&switch_intc3>;
++                                    interrupts = <2>;
++                            };
++
++                            swphy3: ethernet-phy@3 {
++                                    reg = <3>;
++                                    interrupt-parent = <&switch_intc3>;
++                                    interrupts = <3>;
++                            };
++
++                            swphy4: ethernet-phy@4 {
++                                    reg = <4>;
++                                    interrupt-parent = <&switch_intc3>;
++                                    interrupts = <4>;
++                            };
++                    };
+             };
+       };
