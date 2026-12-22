@@ -1,0 +1,43 @@
+From: Sander van Deijck <sander@vandeijck.com>
+Date: Tue, 22 Dec 2026 22:00:00 +0100
+Subject: [PATCH] net: dsa: qca8k: clear trunks set up by the bootloader
+
+The driver only resets the switch if there is a reset GPIO. On boards
+without one, trunks that were set up by the bootloader stay active. The
+driver never touches the trunk registers, unless a LAG is configured.
+
+U-Boot on the Netgear R9000 puts ports 0 and 5 in a trunk when it boots
+Linux from NAND, as found by Alexander Egorenkov. Linux only uses port 0
+as CPU port, so the switch would send a part of the traffic for the CPU
+to port 5, where it is lost.
+
+Clear all trunk registers during setup.
+
+Signed-off-by: Sander van Deijck <sander@vandeijck.com>
+
+---
+ drivers/net/dsa/qca/qca8k-8xxx.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/drivers/net/dsa/qca/qca8k-8xxx.c
++++ b/drivers/net/dsa/qca/qca8k-8xxx.c
+@@ -1998,6 +1998,19 @@ qca8k_setup(struct dsa_switch *ds)
+ 		return ret;
+ 	}
+ 
++	/* Without a reset the trunks set up by the bootloader stay active */
++	ret = qca8k_write(priv, QCA8K_REG_GOL_TRUNK_CTRL0, 0);
++	if (ret)
++		return ret;
++
++	ret = qca8k_write(priv, QCA8K_REG_GOL_TRUNK_CTRL(0), 0);
++	if (ret)
++		return ret;
++
++	ret = qca8k_write(priv, QCA8K_REG_GOL_TRUNK_CTRL(2), 0);
++	if (ret)
++		return ret;
++
+ 	/* Enable MIB counters */
+ 	ret = qca8k_mib_init(priv);
+ 	if (ret)
