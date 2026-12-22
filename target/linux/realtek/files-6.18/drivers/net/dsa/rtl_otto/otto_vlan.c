@@ -867,23 +867,16 @@ out_err:
 
 static void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
 {
-	int cpu_port = priv->r->cpu_port;
-
 	for (int i = 0; i < 4; i++)
 		regmap_write(priv->map, RTL930X_VLAN_TAG_TPID_CTRL(i),
 			     (ETH_P_8021AD << 16) | ETH_P_8021Q);
 
-	/* the CPU port parses S-TAGs too, so injected S-tagged frames select the outer VID */
-	for (int port = 0; port <= cpu_port; port++) {
+	for (int port = 0; port <= priv->r->cpu_port; port++) {
 		regmap_write(priv->map, RTL930X_VLAN_PORT_ITAG_TPID_CMP_MSK(port), BIT(0));
-		regmap_write(priv->map, RTL930X_VLAN_PORT_OTAG_TPID_CMP_MSK(port),
-			     port == cpu_port ? BIT(0) : 0);
+		regmap_write(priv->map, RTL930X_VLAN_PORT_OTAG_TPID_CMP_MSK(port), 0);
 		regmap_write(priv->map, priv->vlan->port_aft + (port << 2),
 			     RTLDSA_VLAN_PORT_AFT_ALL);
 	}
-
-	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_FWD + (cpu_port << 2), GENMASK(3, 0),
-			  BIT(3) | BIT(2));
 }
 
 static void otto_vlan_930x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
