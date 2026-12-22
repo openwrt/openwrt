@@ -293,11 +293,12 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  			}
  			if (path->type == DEV_PATH_PPPOE) {
  				memcpy(info->h_dest, path->encap.h_dest, ETH_ALEN);
-@@ -183,6 +188,13 @@ static int nft_dev_path_info(struct net_
+@@ -183,6 +188,14 @@ static int nft_dev_path_info(struct net_
  			case DEV_PATH_BR_VLAN_KEEP:
  				break;
  			}
 +			info->bridge_path = 1;
++			info->port_vlans = 0;
 +			n = info->num_encaps;
 +			info->bridge_vlan = path->bridge.vlan_id && n &&
 +					    info->encap[n - 1].id ==
@@ -307,7 +308,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
  			break;
  		default:
-@@ -260,6 +272,9 @@ static int nft_dev_forward_path(const st
+@@ -260,6 +273,9 @@ static int nft_dev_forward_path(const st
  	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
  		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
  		memcpy(route->tuple[dir].out.h_dest, info.h_dest, ETH_ALEN);
