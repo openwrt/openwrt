@@ -1,0 +1,28 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:00 +0100
+Subject: [PATCH] dt-bindings: arm: qcom: Accept every IPQ5018, IPQ6018 and IPQ8074 board
+
+OpenWrt's boards are not listed upstream. Accept any board compatible in
+front of the SoC one.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -106,9 +106,15 @@ properties:
+           - const: qcom,ipq4019
+ 
+       - items:
++          - pattern: "^(?!qcom,)[a-z0-9-]+,[a-z0-9.-]+$"
++          - enum:
++              - qcom,ipq5018
++              - qcom,ipq6018
++              - qcom,ipq8074
++
++      - items:
+           - enum:
+               - qcom,ipq5018-rdp432-c2
+-              - tplink,archer-ax55-v1
+           - const: qcom,ipq5018
+ 
+       - items:
