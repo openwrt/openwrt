@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pengji Li <wjjsn@qq.com>
+Subject: [PATCH] wifi: rtw89: honor device tree frequency limits
+
+Build per-device channel tables before selecting the default channel.
+Exclude unsupported UNII-4 channels and channels outside the board's
+frequency ranges, including after a regulatory change. Validate scan
+channel corrections against the resulting tables.
+
+Backport to 7.2, which uses a fixed 2 GHz default channel and has no
+per-device supported_bands bitmap.
+
+Signed-off-by: Pengji Li <wjjsn@qq.com>
+---
+--- a/drivers/net/wireless/realtek/rtw89/chan.c
++++ b/drivers/net/wireless/realtek/rtw89/chan.c
+@@ -297,7 +297,8 @@ static void rtw89_config_default_chandef
+ {
+ 	struct cfg80211_chan_def chandef = {0};
+ 
+-	rtw89_get_default_chandef(&chandef);
++	if (rtw89_get_default_chandef(rtwdev, &chandef))
++		return;
+ 	__rtw89_config_entity_chandef(rtwdev, RTW89_CHANCTX_0, &chandef);
+ }
+ 
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -79,14 +79,11 @@ static struct ieee80211_channel rtw89_ch
+ 	RTW89_DEF_CHAN_5G(5785, 157),
+ 	RTW89_DEF_CHAN_5G(5805, 161),
+ 	RTW89_DEF_CHAN_5G_NO_HT40MINUS(5825, 165),
+-	RTW89_DEF_CHAN_5G(5845, 169),
++	RTW89_DEF_CHAN_5G(5845, RTW89_UNII4_FIRST_CHAN),
+ 	RTW89_DEF_CHAN_5G(5865, 173),
+ 	RTW89_DEF_CHAN_5G(5885, 177),
+ };
+ 
+-static_assert(RTW89_5GHZ_UNII4_START_INDEX + RTW89_5GHZ_UNII4_CHANNEL_NUM ==
+-	      ARRAY_SIZE(rtw89_channels_5ghz));
+-
+ static struct ieee80211_channel rtw89_channels_6ghz[] = {
+ 	RTW89_DEF_CHAN_6G(5955, 1),
+ 	RTW89_DEF_CHAN_6G(5975, 5),
+@@ -392,10 +389,40 @@ static void rtw89_traffic_stats_accu(str
+ 	}
+ }
+ 
+-void rtw89_get_default_chandef(struct cfg80211_chan_def *chandef)
++static struct ieee80211_channel *
++rtw89_core_get_default_channel(struct rtw89_dev *rtwdev)
+ {
+-	cfg80211_chandef_create(chandef, &rtw89_channels_2ghz[0],
+-				NL80211_CHAN_NO_HT);
++	struct wiphy *wiphy = rtwdev->hw->wiphy;
++	struct ieee80211_supported_band *sband;
++	enum nl80211_band band;
++	int i;
++
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
++		if (!sband)
++			continue;
++
++		for (i = 0; i < sband->n_channels; i++) {
++			struct ieee80211_channel *chan = &sband->channels[i];
++
++			if (!(chan->flags & IEEE80211_CHAN_DISABLED))
++				return chan;
++		}
++	}
++
++	return NULL;
++}
++
++int rtw89_get_default_chandef(struct rtw89_dev *rtwdev,
++			      struct cfg80211_chan_def *chandef)
++{
++	struct ieee80211_channel *dflt = rtw89_core_get_default_channel(rtwdev);
++
++	if (!dflt)
++		return -EINVAL;
++
++	cfg80211_chandef_create(chandef, dflt, NL80211_CHAN_NO_HT);
++	return 0;
+ }
+ 
+ void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
+@@ -3787,7 +3814,10 @@ static void rtw89_core_update_rx_freq_fr
+ 					      struct ieee80211_rx_status *rx_status)
+ {
+ 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
++	struct ieee80211_channel *channel;
++	enum nl80211_band band;
+ 	size_t hdr_len, ielen;
++	int freq;
+ 	u8 *variable;
+ 	int chan;
+ 
+@@ -3821,8 +3851,15 @@ static void rtw89_core_update_rx_freq_fr
+ 	if (chan == -1)
+ 		return;
+ 
+-	rx_status->band = chan > 14 ? RTW89_BAND_5G : RTW89_BAND_2G;
+-	rx_status->freq = ieee80211_channel_to_frequency(chan, rx_status->band);
++	band = chan > 14 ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
++	freq = ieee80211_channel_to_frequency(chan, band);
++	channel = ieee80211_get_channel(rtwdev->hw->wiphy, freq);
++	if (!channel || channel->band != band ||
++	    channel->flags & IEEE80211_CHAN_DISABLED)
++		return;
++
++	rx_status->band = band;
++	rx_status->freq = freq;
+ }
+ 
+ static void rtw89_core_correct_mcc_chan(struct rtw89_dev *rtwdev,
+@@ -6324,44 +6361,86 @@ rtw89_core_sband_dup(struct rtw89_dev *r
+ 	return dup;
+ }
+ 
+-static int rtw89_core_set_supported_band(struct rtw89_dev *rtwdev)
++/* Build the channel tables before the first channel context is created. */
++static int rtw89_core_init_channels(struct rtw89_dev *rtwdev)
+ {
+-	struct ieee80211_hw *hw = rtwdev->hw;
++	static const struct ieee80211_supported_band * const bands[] = {
++		[NL80211_BAND_2GHZ] = &rtw89_sband_2ghz,
++		[NL80211_BAND_5GHZ] = &rtw89_sband_5ghz,
++		[NL80211_BAND_6GHZ] = &rtw89_sband_6ghz,
++	};
++	struct wiphy *wiphy = rtwdev->hw->wiphy;
+ 	struct ieee80211_supported_band *sband;
+-	u8 support_bands = rtwdev->chip->support_bands;
+-	int ret;
++	enum nl80211_band band;
++	int i, n;
+ 
+-	if (support_bands & BIT(NL80211_BAND_2GHZ)) {
+-		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_2ghz);
++	for (band = 0; band < ARRAY_SIZE(bands); band++) {
++		if (!bands[band] ||
++		    !(rtwdev->chip->support_bands & BIT(band)))
++			continue;
++
++		sband = rtw89_core_sband_dup(rtwdev, bands[band]);
+ 		if (!sband)
+ 			return -ENOMEM;
+-		rtw89_init_ht_cap(rtwdev, &sband->ht_cap);
+-		ret = rtw89_init_he_eht_cap(rtwdev, NL80211_BAND_2GHZ, sband);
+-		if (ret)
+-			return ret;
+-		hw->wiphy->bands[NL80211_BAND_2GHZ] = sband;
++
++		wiphy->bands[band] = sband;
+ 	}
+ 
+-	if (support_bands & BIT(NL80211_BAND_5GHZ)) {
+-		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_5ghz);
++	wiphy_read_of_freq_limits(wiphy);
++
++	/* A strict regulatory hint can overwrite even orig_flags. Keep
++	 * only wired channels so that it cannot restore the others.
++	 */
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
+ 		if (!sband)
+-			return -ENOMEM;
+-		rtw89_init_ht_cap(rtwdev, &sband->ht_cap);
+-		rtw89_init_vht_cap(rtwdev, &sband->vht_cap);
+-		ret = rtw89_init_he_eht_cap(rtwdev, NL80211_BAND_5GHZ, sband);
+-		if (ret)
+-			return ret;
+-		hw->wiphy->bands[NL80211_BAND_5GHZ] = sband;
++			continue;
++
++		for (i = 0, n = 0; i < sband->n_channels; i++) {
++			struct ieee80211_channel *chan = &sband->channels[i];
++
++			if (band == NL80211_BAND_5GHZ &&
++			    !rtwdev->chip->support_unii4 &&
++			    chan->hw_value >= RTW89_UNII4_FIRST_CHAN)
++				continue;
++			if (chan->flags & IEEE80211_CHAN_DISABLED)
++				continue;
++			if (n != i)
++				sband->channels[n] = *chan;
++			n++;
++		}
++		sband->n_channels = n;
++		if (!n)
++			wiphy->bands[band] = NULL;
++	}
++
++	if (!rtw89_core_get_default_channel(rtwdev)) {
++		rtw89_err(rtwdev, "no usable channels after frequency limits\n");
++		return -EINVAL;
+ 	}
+ 
+-	if (support_bands & BIT(NL80211_BAND_6GHZ)) {
+-		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_6ghz);
++	return 0;
++}
++
++static int rtw89_core_init_band_caps(struct rtw89_dev *rtwdev)
++{
++	struct wiphy *wiphy = rtwdev->hw->wiphy;
++	struct ieee80211_supported_band *sband;
++	enum nl80211_band band;
++	int ret;
++
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
+ 		if (!sband)
+-			return -ENOMEM;
+-		ret = rtw89_init_he_eht_cap(rtwdev, NL80211_BAND_6GHZ, sband);
++			continue;
++
++		if (band != NL80211_BAND_6GHZ)
++			rtw89_init_ht_cap(rtwdev, &sband->ht_cap);
++		if (band == NL80211_BAND_5GHZ)
++			rtw89_init_vht_cap(rtwdev, &sband->vht_cap);
++		ret = rtw89_init_he_eht_cap(rtwdev, band, sband);
+ 		if (ret)
+ 			return ret;
+-		hw->wiphy->bands[NL80211_BAND_6GHZ] = sband;
+ 	}
+ 
+ 	return 0;
+@@ -6869,12 +6948,17 @@ int rtw89_core_init(struct rtw89_dev *rt
+ {
+ 	struct rtw89_btc *btc = &rtwdev->btc;
+ 	u8 band;
++	int ret;
+ 
+ 	rtwdev->io = rtw89_fw_cmd_ofld_alloc_and_get_io_ops(rtwdev);
+ 
+ 	bitmap_or(rtwdev->quirks, rtwdev->quirks, &rtwdev->chip->default_quirks,
+ 		  NUM_OF_RTW89_QUIRKS);
+ 
++	ret = rtw89_core_init_channels(rtwdev);
++	if (ret)
++		return ret;
++
+ 	INIT_LIST_HEAD(&rtwdev->ba_list);
+ 	INIT_LIST_HEAD(&rtwdev->forbid_ba_list);
+ 	INIT_LIST_HEAD(&rtwdev->rtwvifs_list);
+@@ -7461,7 +7545,7 @@ static int rtw89_core_register_hw(struct
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SCAN_RANDOM_SN);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SET_SCAN_DWELL);
+ 
+-	ret = rtw89_core_set_supported_band(rtwdev);
++	ret = rtw89_core_init_band_caps(rtwdev);
+ 	if (ret) {
+ 		rtw89_err(rtwdev, "failed to set supported band\n");
+ 		return ret;
+@@ -7473,6 +7557,9 @@ static int rtw89_core_register_hw(struct
+ 		return ret;
+ 	}
+ 
++	if (!rtw89_core_get_default_channel(rtwdev))
++		return -EINVAL;
++
+ 	hw->wiphy->sar_capa = &rtw89_sar_capa;
+ 
+ 	ret = ieee80211_register_hw(hw);
+--- a/drivers/net/wireless/realtek/rtw89/core.h
++++ b/drivers/net/wireless/realtek/rtw89/core.h
+@@ -5862,8 +5862,7 @@ struct rtw89_regd_ctrl {
+ };
+ 
+ #define RTW89_REGD_MAX_COUNTRY_NUM U8_MAX
+-#define RTW89_5GHZ_UNII4_CHANNEL_NUM 3
+-#define RTW89_5GHZ_UNII4_START_INDEX 25
++#define RTW89_UNII4_FIRST_CHAN 169
+ 
+ struct rtw89_regulatory_info {
+ 	struct rtw89_regd_ctrl ctrl;
+@@ -8155,7 +8154,8 @@ void rtw89_chip_rfk_channel(struct rtw89
+ 			    struct rtw89_vif_link *rtwvif_link);
+ const struct rtw89_6ghz_span *
+ rtw89_get_6ghz_span(struct rtw89_dev *rtwdev, u32 center_freq);
+-void rtw89_get_default_chandef(struct cfg80211_chan_def *chandef);
++int rtw89_get_default_chandef(struct rtw89_dev *rtwdev,
++			      struct cfg80211_chan_def *chandef);
+ void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
+ 			      struct rtw89_chan *chan);
+ int rtw89_set_channel(struct rtw89_dev *rtwdev);
+--- a/drivers/net/wireless/realtek/rtw89/regd.c
++++ b/drivers/net/wireless/realtek/rtw89/regd.c
+@@ -373,10 +373,8 @@ static void rtw89_regd_setup_unii4(struc
+ 	if (!sband)
+ 		return;
+ 
+-	if (!chip->support_unii4) {
+-		sband->n_channels -= RTW89_5GHZ_UNII4_CHANNEL_NUM;
++	if (!chip->support_unii4)
+ 		return;
+-	}
+ 
+ 	if (skip_acpi_dsm)
+ 		return;
+@@ -588,8 +586,7 @@ bottom:
+ 
+ static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
+ {
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+-	bool chip_support_6ghz = chip->support_bands & BIT(NL80211_BAND_6GHZ);
++	bool chip_support_6ghz = !!wiphy->bands[NL80211_BAND_6GHZ];
+ 	bool skip_acpi_dsm = rtwdev->hci.type == RTW89_HCI_TYPE_USB;
+ 	bool regd_allow_6ghz = chip_support_6ghz;
+ 	struct ieee80211_supported_band *sband;
+@@ -792,8 +789,10 @@ static void rtw89_regd_apply_policy_unii
+ 	rtw89_debug(rtwdev, RTW89_DBG_REGD, "%c%c unii-4 is blocked by policy\n",
+ 		    regd->alpha2[0], regd->alpha2[1]);
+ 
+-	for (i = RTW89_5GHZ_UNII4_START_INDEX; i < sband->n_channels; i++)
+-		sband->channels[i].flags |= IEEE80211_CHAN_DISABLED;
++	for (i = 0; i < sband->n_channels; i++) {
++		if (sband->channels[i].hw_value >= RTW89_UNII4_FIRST_CHAN)
++			sband->channels[i].flags |= IEEE80211_CHAN_DISABLED;
++	}
+ }
+ 
+ static bool regd_is_6ghz_blocked(struct rtw89_dev *rtwdev)

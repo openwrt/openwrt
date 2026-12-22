@@ -82,6 +82,14 @@ platform_check_image() {
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
 		;;
+	tcl,t20-pro)
+		# Missing factory configuration cannot be overridden with -F.
+		[ -e /tmp/ubi_Config/config_hs.xml ] || {
+			echo "Factory configuration is unavailable. Restore ubi_Config before upgrading." >&2
+			return 74
+		}
+		nand_do_platform_check "$board" "$1" || return 1
+		;;
 	esac
 
 	return 0
@@ -152,7 +160,8 @@ platform_do_upgrade() {
 	linksys,lgs328c|\
 	linksys,lgs328mpc-v2|\
 	linksys,lgs352c|\
-	linksys,lgs352mpc-v2)
+	linksys,lgs352mpc-v2|\
+	tcl,t20-pro)
 		nand_do_upgrade "$1"
 		;;
 	plasmacloud,esx28|\
