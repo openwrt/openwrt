@@ -1,0 +1,52 @@
+From 7e65c0b13e68875bcfc90d085547af33a9c5e64e Mon Sep 17 00:00:00 2001
+From: Georgi Valkov <gvalkov@gmail.com>
+Date: Sun, 20 Dec 2026 13:45:49 +0200
+Subject: [PATCH] wifi: mwifiex: sdio: add extra delay for firmware ready on
+ SD8887
+
+Commit 1c5d463c0770 ("wifi: mwifiex: add extra delay for firmware
+ready") added a 100 ms delay after the firmware reports ready, to work
+around the firmware returning ready before it has completed its
+initialization. It was enabled only for the IW416 (SD8978).
+
+The same problem is seen on the 88W8887 (SD8887). On a Linksys
+WRT3200ACM (Armada 385, 88W8887 on SDIO), the Bluetooth driver
+(btmrvl_sdio) downloads the combined firmware image first, so mwifiex
+finds the firmware already running and skips the download. The first
+command sent to the firmware after that, FUNC_INIT, then sometimes
+never gets a response:
+
+  mwifiex_sdio mmc0:0001:1: WLAN FW already running! Skip FW dnld
+  mwifiex_sdio mmc0:0001:1: WLAN FW is active
+  mwifiex_sdio mmc0:0001:1: mwifiex_cmd_timeout_func: Timeout
+    cmd id = 0xa9, act = 0x0
+  mwifiex_sdio mmc0:0001:1: info: _mwifiex_fw_dpc: unregister device
+
+The driver is then unloaded and the radio stays unavailable until the
+next reboot. Both warm and cold boots are affected.
+
+Instrumenting mwifiex_check_fw_status() showed that the firmware
+status is already FIRMWARE_READY_SDIO on the first poll, so the extra
+delay is the only thing the flag changes.
+
+Without the delay, 2 out of 3 boots hit the timeout. With the delay
+enabled, none of 7 boots (warm and cold) did.
+
+Enable fw_ready_extra_delay for SD8887.
+
+Signed-off-by: Georgi Valkov <gvalkov@gmail.com>
+---
+ drivers/net/wireless/marvell/mwifiex/sdio.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/marvell/mwifiex/sdio.c
++++ b/drivers/net/wireless/marvell/mwifiex/sdio.c
+@@ -454,7 +454,7 @@ static const struct mwifiex_sdio_device
+ 	.can_dump_fw = false,
+ 	.can_auto_tdls = true,
+ 	.can_ext_scan = true,
+-	.fw_ready_extra_delay = false,
++	.fw_ready_extra_delay = true,
+ 	.host_mlme = false,
+ };
+ 
