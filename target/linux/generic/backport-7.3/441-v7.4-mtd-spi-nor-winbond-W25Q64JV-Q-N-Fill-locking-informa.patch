@@ -1,0 +1,31 @@
+From 3b1fba74306b3a0d0d4052c00940b6e3c74dd2ca Mon Sep 17 00:00:00 2001
+From: Miquel Raynal <miquel.raynal@bootlin.com>
+Date: Fri, 4 Sep 2026 19:19:09 +0200
+Subject: mtd: spi-nor: winbond: W25Q64JV-Q/N: Fill locking information
+
+The SFDP table does not advertize the locking capabilities of the
+device, flag these capabilities.
+
+The CMP capability was historically not supported by non-SFDP chips, so
+a Winbond wide late hook already makes sure the bit remains disabled for
+them, for backward compatibility reasons.
+
+Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
+Signed-off-by: Michael Walle <mwalle@kernel.org>
+[ Backport to 7.3: the late hook that keeps CMP disabled on non-SFDP chips
+  is missing and the entry does not set SPI_NOR_QUAD_PP yet, so only add
+  SPI_NOR_HAS_LOCK and SPI_NOR_HAS_TB. ]
+---
+ drivers/mtd/spi-nor/winbond.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/mtd/spi-nor/winbond.c
++++ b/drivers/mtd/spi-nor/winbond.c
+@@ -227,6 +227,7 @@ static const struct flash_info winbond_n
+ 		.name = "w25q64",
+ 		.size = SZ_8M,
+ 		.no_sfdp_flags = SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_READ,
++		.flags = SPI_NOR_HAS_LOCK | SPI_NOR_HAS_TB,
+ 	}, {
+ 		.id = SNOR_ID(0xef, 0x40, 0x18),
+ 		/* Flavors w/ and w/o SFDP. */

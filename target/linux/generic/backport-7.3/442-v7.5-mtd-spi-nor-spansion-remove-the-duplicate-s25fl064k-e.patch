@@ -1,0 +1,47 @@
+From 30ddb852ec652f6017a3a867b288dc1bf195b84c Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Thu, 10 Dec 2026 20:18:15 +0530
+Subject: mtd: spi-nor: spansion: remove the duplicate s25fl064k entry
+
+The S25FL064K uses the Winbond manufacturer ID and has the same JEDEC
+ID as the W25Q64, ef4017. Its data sheet (Spansion S25FL064K_00,
+revision 03) also shows the same status registers: BP0-2, TB and SEC in
+SR1, CMP in bit 6 of SR2, and it supports Quad Page Program (32h).
+
+The spansion table is searched before the winbond one, so ef4017 always
+matches s25fl064k, and the w25q64 entry, which has the locking
+information since commit 3b1fba74306b ("mtd: spi-nor: winbond:
+W25Q64JV-Q/N: Fill locking information"), is never used. As s25fl064k
+has no SPI_NOR_HAS_LOCK, the block protection is never cleared, so on a
+W25Q64 that ships fully protected, erases and writes silently fail.
+
+Remove the s25fl064k entry so that ef4017 matches w25q64, whose flags
+also fit the S25FL064K. Keep "s25fl064k" in spi_nor_dev_ids[] for DTs
+that use it without "jedec,spi-nor": when the name has no flash_info
+entry, spi_nor_get_flash_info() falls back to the JEDEC ID.
+
+The flash is now reported as winbond w25q64 instead of spansion
+s25fl064k in sysfs.
+
+Suggested-by: Takahiro Kuwano <takahiro.kuwano@infineon.com>
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Reviewed-by: Takahiro Kuwano <takahiro.kuwano@infineon.com>
+Signed-off-by: Michael Walle <mwalle@kernel.org>
+---
+ drivers/mtd/spi-nor/spansion.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+--- a/drivers/mtd/spi-nor/spansion.c
++++ b/drivers/mtd/spi-nor/spansion.c
+@@ -1078,11 +1078,6 @@ static const struct flash_info spansion_
+ 		.name = "s25fl016k",
+ 		.size = SZ_2M,
+ 		.no_sfdp_flags = SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_READ,
+-	}, {
+-		.id = SNOR_ID(0xef, 0x40, 0x17),
+-		.name = "s25fl064k",
+-		.size = SZ_8M,
+-		.no_sfdp_flags = SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_READ,
+ 	}
+ };
+ 
