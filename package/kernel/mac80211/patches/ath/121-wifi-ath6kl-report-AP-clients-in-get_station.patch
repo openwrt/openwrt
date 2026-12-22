@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 12 Dec 2026 20:24:44 +0200
+Subject: [PATCH] wifi: ath6kl: report AP clients in get_station
+
+ath6kl_get_station() only knows the BSSID of a station interface. For a
+client of an AP it returns -ENOENT.
+
+hostapd asks the driver about a client when its inactivity timer runs
+out, after 300 seconds by default. It runs that timer unless the firmware
+has the INACTIVITY_TIMEOUT capability. hostapd 2.12 takes -ENOENT for a
+lost station and disconnects the client, even a busy one.
+
+Report a client of a running AP as known, without statistics. No inactive
+time is given, because hostapd would use it to poll an idle client.
+Without probe_client that is a null data frame, which cfg80211 rejects,
+and the client would be dropped.
+
+A client that leaves is still removed by the disconnect event of the
+firmware. One that vanishes without a word is now only removed when the
+firmware reports it.
+
+ath6kl_find_sta() takes a const address now, as get_station passes one.
+
+Fixes: 6a7c9badab15 ("ath6kl: Add functionality for starting AP mode")
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/20261222212645.3295-1-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 15 +++++++++++++++
+ drivers/net/wireless/ath/ath6kl/core.h     |  2 +-
+ drivers/net/wireless/ath/ath6kl/main.c     |  2 +-
+ 3 files changed, 17 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -1868,6 +1868,21 @@ static int ath6kl_get_station(struct wip
+ 	int ret;
+ 	u8 mcs;
+ 
++	/*
++	 * The statistics of an AP client are not read here. Report a client
++	 * of a running AP without them, so user space does not take it for
++	 * a station that the driver has lost. No inactive time is given,
++	 * because user space has no way to poll a client of this driver
++	 * once that time is up. The station table belongs to the device,
++	 * as everywhere else in the driver.
++	 */
++	if (vif->nw_type == AP_NETWORK) {
++		if (!test_bit(CONNECTED, &vif->flags))
++			return -ENOENT;
++
++		return ath6kl_find_sta(vif, mac) ? 0 : -ENOENT;
++	}
++
+ 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
+ 		return -ENOENT;
+ 
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -970,7 +970,7 @@ struct htc_packet *ath6kl_alloc_amsdu_rx
+ void aggr_module_destroy(struct aggr_info *aggr_info);
+ void aggr_reset_state(struct aggr_info_conn *aggr_conn);
+ 
+-struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, u8 *node_addr);
++struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, const u8 *node_addr);
+ struct ath6kl_sta *ath6kl_find_sta_by_aid(struct ath6kl *ar, u8 aid);
+ void ath6kl_cleanup_vif_stas(struct ath6kl_vif *vif);
+ 
+--- a/drivers/net/wireless/ath/ath6kl/main.c
++++ b/drivers/net/wireless/ath/ath6kl/main.c
+@@ -23,7 +23,7 @@
+ #include "target.h"
+ #include "debug.h"
+ 
+-struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, u8 *node_addr)
++struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, const u8 *node_addr)
+ {
+ 	struct ath6kl *ar = vif->ar;
+ 	struct ath6kl_sta *conn = NULL;
