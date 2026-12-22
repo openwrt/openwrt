@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:56:30 +0100
+Subject: [PATCH] remoteproc: qcom: wcss-sec: map each coredump chunk for its copy
+
+wcss_sec_copy_segment() maps the whole segment on its first call,
+copies only while offset + size < segment->size and unmaps otherwise.
+A copy that ends at the segment end therefore copies nothing: with the
+coredump set to "enabled", rproc_coredump() copies each segment in one
+call of exactly segment->size, so every segment of the dump is left as
+the uninitialised vmalloc() buffer; with "inline", the last chunk of
+each segment is missing. A dump read that stops before the end of a
+segment leaves the mapping in place, and rproc_coredump_cleanup() frees
+the segment with kfree() alone. The copy also reads the mapping with
+memcpy() instead of memcpy_fromio().
+
+Map only the requested chunk, copy it with memcpy_fromio() and unmap it.
+On a mapping failure fill the chunk with 0xff, as rproc_copy_segment()
+does for a request it cannot serve. This drops the io_ptr member the
+series adds to struct rproc_dump_segment, which has no other user.
+
+v14 of the series still keeps the mapping across calls:
+https://lore.kernel.org/all/20260803-rproc-v14-3-a1f87b0b0ad2@oss.qualcomm.com/
+Drop this patch when the carried series is updated to a version that
+fixes it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -207,22 +207,18 @@ static void wcss_sec_copy_segment(struct
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+ 	struct device *dev = wcss->dev;
++	void __iomem *ptr;
+ 
+-	if (!segment->io_ptr)
+-		segment->io_ptr = ioremap_wc(segment->da, segment->size);
+-
+-	if (!segment->io_ptr) {
+-		dev_err(dev, "Failed to ioremap segment %pad size 0x%zx\n",
+-			&segment->da, segment->size);
++	ptr = ioremap_wc(segment->da + offset, size);
++	if (!ptr) {
++		dev_err(dev, "Failed to ioremap segment %pad offset 0x%zx size 0x%zx\n",
++			&segment->da, offset, size);
++		memset(dest, 0xff, size);
+ 		return;
+ 	}
+ 
+-	if (offset + size < segment->size) {
+-		memcpy(dest, segment->io_ptr + offset, size);
+-	} else {
+-		iounmap(segment->io_ptr);
+-		segment->io_ptr = NULL;
+-	}
++	memcpy_fromio(dest, ptr, size);
++	iounmap(ptr);
+ }
+ 
+ static int wcss_sec_dump_segments(struct rproc *rproc,
+--- a/include/linux/remoteproc.h
++++ b/include/linux/remoteproc.h
+@@ -204,7 +204,6 @@ enum rproc_dump_mechanism {
+  * @node:	list node related to the rproc segment list
+  * @da:		device address of the segment
+  * @size:	size of the segment
+- * @io_ptr:	ptr to store the ioremapped dump segment
+  * @priv:	private data associated with the dump_segment
+  * @dump:	custom dump function to fill device memory segment associated
+  *		with coredump
+@@ -216,7 +215,6 @@ struct rproc_dump_segment {
+ 	dma_addr_t da;
+ 	size_t size;
+ 
+-	void *io_ptr;
+ 	void *priv;
+ 	void (*dump)(struct rproc *rproc, struct rproc_dump_segment *segment,
+ 		     void *dest, size_t offset, size_t size);
