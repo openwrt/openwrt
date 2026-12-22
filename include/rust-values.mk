@@ -36,6 +36,10 @@ else ifdef CONFIG_USE_LLVM_PREBUILT
   RUST_CLANG_PATH:=$(TOPDIR)/llvm-bpf/bin/clang
 endif
 
+# The SDK runs clang through the bundled dynamic loader, and clang then looks
+# for its builtin headers next to the loader.
+RUST_CLANG_RESOURCE_DIR=$(if $(RUST_CLANG_PATH),$(firstword $(wildcard $(RUST_LIBCLANG_PATH)/clang/*)))
+
 ifeq ($(CONFIG_USE_RUST_TOOLCHAIN)$(CONFIG_RUST_SCCACHE),yy)
   RUST_SCCACHE_DIR:=$(or $(call qstrip,$(CONFIG_RUST_SCCACHE_DIR)),$(TOPDIR)/.sccache)
   RUST_SCCACHE_VARS = \
