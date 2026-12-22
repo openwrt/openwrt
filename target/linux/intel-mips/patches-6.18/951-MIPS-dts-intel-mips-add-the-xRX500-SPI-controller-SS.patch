@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Tue, 22 Dec 2026 22:41:19 +0100
+Subject: MIPS: dts: intel-mips: add the xRX500 SPI controller SSC0
+
+SSC0 at 0x16800000 is the SPI controller the SoC can boot a serial
+flash from. Describe it in the SoC file, disabled, so that a board with
+a flash on it only has to enable the node and add the flash.
+
+The interrupts are GIC shared 14, 15 and 16 for receive, transmit and
+error, as in AVM's device tree for the family. Intel's reference tree,
+which the DrayTek Vigor166 carries in its firmware, names 99, 100 and
+101 instead. With those every transfer timed out on a Vigor166.
+
+They are edge triggered. Declared level triggered, the kernel stalled in
+interrupt handling as soon as the driver enabled them.
+
+The clock driver has no gate for the SSCs. The bus clock is given twice,
+as "freq" and as "gate", because the driver refuses to probe without a
+gate clock. The gate itself is left as the boot loader set it.
+
+Tested on a DrayTek Vigor166 together with the flash node of that board.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ arch/mips/boot/dts/intel-mips/xrx500.dtsi | 32 +++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/arch/mips/boot/dts/intel-mips/xrx500.dtsi b/arch/mips/boot/dts/intel-mips/xrx500.dtsi
+index 1e074c44e4a5..4b8b1b116c53 100644
+--- a/arch/mips/boot/dts/intel-mips/xrx500.dtsi
++++ b/arch/mips/boot/dts/intel-mips/xrx500.dtsi
+@@ -196,6 +196,38 @@ asc0: serial@16600000 {
+ 		clock-names = "freq", "asc";
+ 	};
+ 
++	/*
++	 * SSC0, the SPI controller that boards with a serial flash boot
++	 * from. Its pins are 16 (clock), 17 (transmit) and 18 (receive) on
++	 * function 1, and the chip selects are board wiring.
++	 *
++	 * The three interrupts are edge triggered and a request stays
++	 * latched in the controller until the driver acknowledges it.
++	 * Declared level triggered, the line never goes away and the kernel
++	 * stalls in interrupt handling.
++	 *
++	 * The clock driver registers no gate for the SSCs, so the bus clock
++	 * stands in for the gate clock the driver asks for. A board that
++	 * enables this node relies on its boot loader to leave the gate on.
++	 */
++	ssc0: spi@16800000 {
++		compatible = "intel,xrx500-spi";
++		reg = <0x16800000 0x400>;
++
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SHARED 14 IRQ_TYPE_EDGE_RISING>,
++			<GIC_SHARED 15 IRQ_TYPE_EDGE_RISING>,
++			<GIC_SHARED 16 IRQ_TYPE_EDGE_RISING>;
++		interrupt-names = "spi_rx", "spi_tx", "spi_err";
++		clocks = <&cgu CLK_SSX4>, <&cgu CLK_SSX4>;
++		clock-names = "freq", "gate";
++
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		status = "disabled";
++	};
++
+ 	/*
+ 	 * Equilibrium pinmux / pad controller. eqbr_build_groups() walks
+ 	 * every child, enabled or not, and returns -EINVAL for the first one

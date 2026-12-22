@@ -571,3 +571,17 @@ CONFIG_WATCHDOG_PRETIMEOUT_DEFAULT_GOV_NOOP=y
 CONFIG_PSTORE=y
 CONFIG_PSTORE_RAM=y
 CONFIG_PSTORE_CONSOLE=y
+
+# SPI NOR flash on the SoC's SSC, for the boards that boot from a serial
+# flash instead of NAND (DrayTek Vigor166). The generic config has SPI and
+# MTD_SPI_NOR off. SPI_LANTIQ_SSC is built in, not a module, because the
+# root file system is on that flash. MTD_SPLIT_UIMAGE_FW finds the root
+# file system behind the kernel's uImage in the "firmware" partition and
+# MTD_SPLIT_FIRMWARE is what runs it.
+CONFIG_SPI=y
+CONFIG_SPI_MASTER=y
+CONFIG_SPI_MEM=y
+CONFIG_SPI_LANTIQ_SSC=y
+CONFIG_MTD_SPI_NOR=y
+CONFIG_MTD_SPLIT_FIRMWARE=y
+CONFIG_MTD_SPLIT_UIMAGE_FW=y

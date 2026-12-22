@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Tue, 22 Dec 2026 22:41:05 +0100
+Subject: spi: lantiq-ssc: add the xRX500 variant
+
+The SSC of the xRX500 SoCs (GRX350, GRX550) has three interrupt lines
+like the xRX200 one, but its interrupt node registers are laid out as on
+Lightning Mountain: IRNCR at 0xF8 and IRNICR at 0xFC. A request stays
+latched in IRNCR until it is written back, which is what the vendor
+driver spi-grx500.c does. The lines are edge triggered.
+
+Add a hardware configuration for it under the compatible
+"intel,xrx500-spi" and let the driver build for INTEL_MIPS.
+
+Two things are needed on top of the acknowledge the driver already has
+for Lightning Mountain.
+
+A transmit-only transfer is complete once the last word is in the FIFO.
+The handler used to wait for an empty FIFO, but the controller raises no
+further transmit request once the FIFO has drained below its threshold,
+so that interrupt never came. The busy work that runs after the
+completion already waits for the shift register.
+
+The transmit and receive requests are masked when a transfer completes,
+and stale requests are cleared in IRNCR before they are enabled again
+for the next transfer, so that a request left over from one transfer
+cannot be taken for the first request of the next one.
+
+Tested on a DrayTek Vigor166 (GRX350, Macronix MX25L12835F on chip
+select 1, 20 MHz). Without the acknowledge every transfer timed out.
+With the acknowledge alone the flash could be read, but a write of 8 MiB
+stopped with "SPI transfer timed out" and every later transfer timed out
+as well. With this patch the 15 MiB firmware partition was erased and
+written several times and read back with the checksum of the image.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ .../bindings/spi/spi-lantiq-ssc.txt           |  2 +-
+ drivers/spi/Kconfig                           |  4 +-
+ drivers/spi/spi-lantiq-ssc.c                  | 40 ++++++++++++++++++-
+ 3 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/spi/spi-lantiq-ssc.txt b/Documentation/devicetree/bindings/spi/spi-lantiq-ssc.txt
+index 76a3dd35f796..156dff39a3a5 100644
+--- a/Documentation/devicetree/bindings/spi/spi-lantiq-ssc.txt
++++ b/Documentation/devicetree/bindings/spi/spi-lantiq-ssc.txt
+@@ -2,7 +2,7 @@ Lantiq Synchronous Serial Controller (SSC) SPI master driver
+ 
+ Required properties:
+ - compatible: "lantiq,ase-spi", "lantiq,falcon-spi", "lantiq,xrx100-spi",
+-  "intel,lgm-spi"
++  "intel,lgm-spi", "intel,xrx500-spi"
+ - #address-cells: see spi-bus.txt
+ - #size-cells: see spi-bus.txt
+ - reg: address and length of the spi master registers
+diff --git a/drivers/spi/Kconfig b/drivers/spi/Kconfig
+index 1872f9d54a5c..a0721387b25a 100644
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -780,11 +780,11 @@ config SPI_NPCM_PSPI
+ 
+ config SPI_LANTIQ_SSC
+ 	tristate "Lantiq SSC SPI controller"
+-	depends on LANTIQ || X86 || COMPILE_TEST
++	depends on LANTIQ || INTEL_MIPS || X86 || COMPILE_TEST
+ 	help
+ 	  This driver supports the Lantiq SSC SPI controller in master
+ 	  mode. This controller is found on Intel (former Lantiq) SoCs like
+-	  the Danube, Falcon, xRX200, xRX300, Lightning Mountain.
++	  the Danube, Falcon, xRX200, xRX300, xRX500, Lightning Mountain.
+ 
+ config SPI_OC_TINY
+ 	tristate "OpenCores tiny SPI"
+diff --git a/drivers/spi/spi-lantiq-ssc.c b/drivers/spi/spi-lantiq-ssc.c
+index 97dbd58244b1..74859a387ee5 100644
+--- a/drivers/spi/spi-lantiq-ssc.c
++++ b/drivers/spi/spi-lantiq-ssc.c
+@@ -160,6 +160,7 @@ struct lantiq_ssc_hwcfg {
+ 	unsigned int	irnicr;
+ 	bool		irq_ack;
+ 	u32		fifo_size_mask;
++	bool		irq_rearm;
+ };
+ 
+ struct lantiq_ssc_spi {
+@@ -637,7 +638,7 @@ static irqreturn_t lantiq_ssc_xmit_interrupt(int irq, void *data)
+ 
+ 		if (spi->tx_todo)
+ 			tx_fifo_write(spi);
+-		else if (!tx_fifo_level(spi))
++		else if (hwcfg->irq_rearm || !tx_fifo_level(spi))
+ 			goto completed;
+ 	} else if (spi->rx) {
+ 		if (spi->rx_todo) {
+@@ -656,6 +657,9 @@ static irqreturn_t lantiq_ssc_xmit_interrupt(int irq, void *data)
+ 	return IRQ_HANDLED;
+ 
+ completed:
++	if (hwcfg->irq_rearm)
++		lantiq_ssc_maskl(spi, hwcfg->irnen_t | hwcfg->irnen_r, 0,
++				 LTQ_SPI_IRNEN);
+ 	queue_work(spi->wq, &spi->work);
+ 	spin_unlock(&spi->lock);
+ 
+@@ -726,6 +730,19 @@ static int transfer_start(struct lantiq_ssc_spi *spi, struct spi_device *spidev,
+ 
+ 	spin_lock_irqsave(&spi->lock, flags);
+ 
++	if (spi->hwcfg->irq_rearm) {
++		/*
++		 * Requests are latched in IRNCR and the interrupt lines are
++		 * edge triggered: drop anything left over from the previous
++		 * transfer, then enable the transmit and receive requests
++		 * that the completion path has masked.
++		 */
++		lantiq_ssc_writel(spi, LTQ_SPI_IRNEN_ALL, spi->hwcfg->irncr);
++		lantiq_ssc_maskl(spi, 0,
++				 spi->hwcfg->irnen_t | spi->hwcfg->irnen_r,
++				 LTQ_SPI_IRNEN);
++	}
++
+ 	spi->tx = t->tx_buf;
+ 	spi->rx = t->rx_buf;
+ 
+@@ -892,11 +909,32 @@ static const struct lantiq_ssc_hwcfg intel_ssc_lgm = {
+ 	.irq_ack	= true,
+ };
+ 
++/*
++ * xRX500 (GRX350/GRX550): three interrupt lines like the older parts, but the
++ * interrupt node registers sit where Lightning Mountain has them and a
++ * request stays latched until it is written back to IRNCR. There is no
++ * further transmit request once the FIFO has drained below its threshold, so
++ * a transfer is complete as soon as the last word has been handed to the
++ * FIFO; the busy work then waits for the shift register. The vendor driver
++ * spi-grx500.c does the same.
++ */
++static const struct lantiq_ssc_hwcfg intel_ssc_xrx500 = {
++	.cfg_irq	= lantiq_cfg_irq,
++	.irnen_r	= LTQ_SPI_IRNEN_R_XRX,
++	.irnen_t	= LTQ_SPI_IRNEN_T_XRX,
++	.irnicr		= 0xFC,
++	.irncr		= 0xF8,
++	.fifo_size_mask	= GENMASK(5, 0),
++	.irq_ack	= true,
++	.irq_rearm	= true,
++};
++
+ static const struct of_device_id lantiq_ssc_match[] = {
+ 	{ .compatible = "lantiq,ase-spi", .data = &lantiq_ssc_xway, },
+ 	{ .compatible = "lantiq,falcon-spi", .data = &lantiq_ssc_xrx, },
+ 	{ .compatible = "lantiq,xrx100-spi", .data = &lantiq_ssc_xrx, },
+ 	{ .compatible = "intel,lgm-spi", .data = &intel_ssc_lgm, },
++	{ .compatible = "intel,xrx500-spi", .data = &intel_ssc_xrx500, },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, lantiq_ssc_match);
