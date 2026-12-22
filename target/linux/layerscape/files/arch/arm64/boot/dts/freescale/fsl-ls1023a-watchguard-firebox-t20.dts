@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device Tree file for the WatchGuard Firebox T20.
+ */
+
+/dts-v1/;
+#include "watchguard-firebox-T20-T40.dtsi"
+
+/ {
+	model = "WatchGuard Firebox T20";
+	compatible = "watchguard,firebox-t20", "fsl,ls1043a";
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * The vendor bootloader hard-codes root=/dev/mmcblk0p3, but OpenWrt now
+		 * boots from the squashfs rootfs on p4. Override the full cmdline so
+		 * Linux does not try to mount the bootfs-only SYSA partition as /.
+		 */
+		bootargs-override = "console=ttyS0,115200 earlycon=uart8250,mmio,0x21c0500 root=/dev/mmcblk0p4 rootwait rootfstype=squashfs";
+	};
+
+	aliases {
+		/* Prevent U-Boot from overriding factory MAC addresses. */
+		/delete-property/ ethernet0;
+		/delete-property/ ethernet1;
+		/delete-property/ ethernet2;
+		/delete-property/ ethernet3;
+		/delete-property/ ethernet4;
+		/delete-property/ ethernet5;
+		/delete-property/ ethernet6;
+	};
+
+};
+
+/* The LS1023A has only the first two cores of the LS1043A. */
+/delete-node/ &cpu2;
+/delete-node/ &cpu3;
+
+&{/thermal-zones/cluster-thermal/cooling-maps/map0} {
+	cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+			 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+};
+
+&{/pmu} {
+	interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-affinity = <&cpu0>, <&cpu1>;
+};
+
+&sata {
+	status = "disabled";
+};
