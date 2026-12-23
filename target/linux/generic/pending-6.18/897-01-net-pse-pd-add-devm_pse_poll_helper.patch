@@ -68,7 +68,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  static DEFINE_MUTEX(pse_list_mutex);
  static LIST_HEAD(pse_controller_list);
  static DEFINE_XARRAY_ALLOC(pse_pw_d_map);
-@@ -1194,6 +1201,15 @@ int pse_controller_register(struct pse_c
+@@ -1250,6 +1257,15 @@ int pse_controller_register(struct pse_c
  	blocking_notifier_call_chain(&pse_controller_notifier,
  				     PSE_REGISTERED, pcdev);
  
@@ -84,16 +84,16 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	return 0;
  }
  EXPORT_SYMBOL_GPL(pse_controller_register);
-@@ -1210,6 +1226,8 @@ void pse_controller_unregister(struct ps
- 	pse_flush_pw_ds(pcdev);
+@@ -1276,6 +1292,8 @@ void pse_controller_unregister(struct ps
+ 	 */
  	if (pcdev->irq)
  		disable_irq(pcdev->irq);
 +	if (pcdev->polling)
 +		cancel_delayed_work_sync(&pcdev->poll_work);
- 	pse_release_pis(pcdev);
- 	cancel_work_sync(&pcdev->ntf_work);
- 	kfifo_free(&pcdev->ntf_fifo);
-@@ -1332,66 +1350,104 @@ static int pse_set_config_isr(struct pse
+ 	/* Unlink before the PI array is freed: of_pse_control_get() walks
+ 	 * the list and reads pcdev->pi[].
+ 	 */
+@@ -1403,66 +1421,104 @@ static int pse_set_config_isr(struct pse
  }
  
  /**
@@ -229,7 +229,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  /**
   * devm_pse_irq_helper - Register IRQ based PSE event notifier
   * @pcdev: a pointer to the PSE
-@@ -1449,6 +1505,61 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1520,6 +1576,61 @@ int devm_pse_irq_helper(struct pse_contr
  }
  EXPORT_SYMBOL_GPL(devm_pse_irq_helper);
  
@@ -306,7 +306,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
   * @pis_prio_max: Maximum value allowed for the PSE PIs priority
   * @supp_budget_eval_strategies: budget evaluation strategies supported
   *				 by the PSE
-@@ -313,6 +319,12 @@ struct pse_controller_dev {
+@@ -315,6 +321,12 @@ struct pse_controller_dev {
  	struct pse_pi *pi;
  	bool no_of_pse_pi;
  	int irq;
@@ -319,7 +319,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	unsigned int pis_prio_max;
  	u32 supp_budget_eval_strategies;
  	struct work_struct ntf_work;
-@@ -364,6 +376,8 @@ int devm_pse_controller_register(struct
+@@ -367,6 +379,8 @@ int devm_pse_controller_register(struct
  				 struct pse_controller_dev *pcdev);
  int devm_pse_irq_helper(struct pse_controller_dev *pcdev, int irq,
  			int irq_flags, const struct pse_irq_desc *d);

@@ -47,7 +47,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  #include <linux/notifier.h>
  #include <linux/of.h>
  #include <linux/phy.h>
-@@ -750,6 +751,168 @@ static int _pse_pi_delivery_power_sw_pw_
+@@ -761,6 +762,168 @@ static int _pse_pi_delivery_power_sw_pw_
  	return 0;
  }
  
@@ -216,7 +216,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  static int pse_pi_enable(struct regulator_dev *rdev)
  {
  	struct pse_controller_dev *pcdev = rdev_get_drvdata(rdev);
-@@ -775,6 +938,7 @@ static int pse_pi_enable(struct regulato
+@@ -791,6 +954,7 @@ static int pse_pi_enable(struct regulato
  			pcdev->pi[id].admin_state_enabled = 1;
  			ret = 0;
  		}
@@ -224,7 +224,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  		mutex_unlock(&pcdev->lock);
  		return ret;
  	}
-@@ -782,6 +946,7 @@ static int pse_pi_enable(struct regulato
+@@ -798,6 +962,7 @@ static int pse_pi_enable(struct regulato
  	ret = ops->pi_enable(pcdev, id);
  	if (!ret)
  		pcdev->pi[id].admin_state_enabled = 1;
@@ -232,15 +232,15 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	mutex_unlock(&pcdev->lock);
  
  	return ret;
-@@ -805,6 +970,7 @@ static int pse_pi_disable(struct regulat
+@@ -815,6 +980,7 @@ static int pse_pi_disable(struct regulat
  	ret = _pse_pi_disable(pcdev, id);
  	if (!ret)
- 		pcdev->pi[id].admin_state_enabled = 0;
+ 		pi->admin_state_enabled = 0;
 +	pse_led_update(pcdev, id);
  
  	mutex_unlock(&pcdev->lock);
  	return 0;
-@@ -1165,6 +1331,17 @@ int pse_controller_register(struct pse_c
+@@ -1221,6 +1387,17 @@ int pse_controller_register(struct pse_c
  			return ret;
  	}
  
@@ -258,7 +258,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	/* Each regulator name len is pcdev dev name + 7 char +
  	 * int max digit number (10) + 1
  	 */
-@@ -1194,6 +1371,19 @@ int pse_controller_register(struct pse_c
+@@ -1250,6 +1427,19 @@ int pse_controller_register(struct pse_c
  	if (ret)
  		return ret;
  
@@ -278,20 +278,20 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	mutex_lock(&pse_list_mutex);
  	list_add(&pcdev->list, &pse_controller_list);
  	mutex_unlock(&pse_list_mutex);
-@@ -1229,6 +1419,12 @@ void pse_controller_unregister(struct ps
- 	if (pcdev->polling)
- 		cancel_delayed_work_sync(&pcdev->poll_work);
- 	pse_release_pis(pcdev);
+@@ -1302,6 +1492,12 @@ void pse_controller_unregister(struct ps
+ 	mutex_unlock(&pse_list_mutex);
+ 	cancel_work_sync(&pcdev->ntf_work);
+ 	pse_flush_pw_ds(pcdev);
 +	/* The pi_led_trigs array is devm-allocated and freed only after this
 +	 * function returns. Clear the pointer now so a deferred regulator
 +	 * disable flushed during regulator_unregister() makes pse_led_update()
 +	 * short-circuit instead of walking soon-to-be-freed trigger state.
 +	 */
 +	pcdev->pi_led_trigs = NULL;
- 	cancel_work_sync(&pcdev->ntf_work);
  	kfifo_free(&pcdev->ntf_fifo);
- 	mutex_lock(&pse_list_mutex);
-@@ -1364,12 +1560,21 @@ static void pse_handle_events(struct pse
+ }
+ EXPORT_SYMBOL_GPL(pse_controller_unregister);
+@@ -1435,12 +1631,21 @@ static void pse_handle_events(struct pse
  {
  	int i;
  
@@ -346,18 +346,18 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
   * struct pse_ntf - PSE notification element
   *
   * @id: ID of the PSE control
-@@ -305,6 +321,7 @@ struct pse_ntf {
-  * @ntf_work: workqueue for PSE notification management
-  * @ntf_fifo: PSE notifications FIFO
+@@ -307,6 +323,7 @@ struct pse_ntf {
   * @ntf_fifo_lock: protect @ntf_fifo writer
+  * @unregistering: set under @lock when unregistering starts; the PSE
+  *		   core switches no PI on after that
 + * @pi_led_trigs: per-PI LED trigger state array
   */
  struct pse_controller_dev {
  	const struct pse_controller_ops *ops;
-@@ -330,6 +347,7 @@ struct pse_controller_dev {
- 	struct work_struct ntf_work;
+@@ -333,6 +350,7 @@ struct pse_controller_dev {
  	DECLARE_KFIFO_PTR(ntf_fifo, struct pse_ntf);
  	spinlock_t ntf_fifo_lock; /* Protect @ntf_fifo writer */
+ 	bool unregistering;
 +	struct pse_pi_led_triggers *pi_led_trigs;
  };
  
