@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 18:34:25 +0100
+Subject: [PATCH] wifi: ath11k: support AP_VLAN interfaces
+
+hostapd moves the stations of a dynamic VLAN, or of a passphrase with a
+VLAN ID, to an AP_VLAN interface per VLAN, each with a group key of its
+own. mac80211 encrypts with that key in software and does not hand it to
+the driver (ieee80211_key_enable_hw_accel()), so it leaves a driver with
+SW_CRYPTO_CONTROL to advertise the interface type itself, if it can send
+frames encrypted in software. ath11k cannot: it would pass such a frame to
+the hardware as a native Wi-Fi one, to be encrypted once more with the
+group key of the vdev.
+
+Send it through the firmware in raw mode instead, behind an HTT MSDU
+extension descriptor that says not to encrypt it, and remove the
+descriptor on completion, where mac80211 reads the 802.11 header again.
+
+An AP_VLAN can be without a group key, after it was set down and up for
+example. The hardware would encrypt its group frames with the group key of
+the vdev, for the stations of the AP to read. Drop them.
+
+Advertise AP_VLAN on the AP chips: IPQ8074, IPQ6018, IPQ5018 and QCN9074.
+
+Seevalamuthu Mariappan posted this use of the descriptor in 2022 [1].
+
+Link: https://lore.kernel.org/linux-wireless/1641786090-10232-1-git-send-email-quic_seevalam@quicinc.com/ # [1]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -164,6 +164,7 @@ static struct ath11k_hw_params ath11k_hw
+ 
+ 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
+ 					BIT(NL80211_IFTYPE_AP) |
++					BIT(NL80211_IFTYPE_AP_VLAN) |
+ 					BIT(NL80211_IFTYPE_MESH_POINT),
+ 		.supports_monitor = true,
+ 		.full_monitor_mode = false,
+@@ -252,6 +253,7 @@ static struct ath11k_hw_params ath11k_hw
+ 
+ 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
+ 					BIT(NL80211_IFTYPE_AP) |
++					BIT(NL80211_IFTYPE_AP_VLAN) |
+ 					BIT(NL80211_IFTYPE_MESH_POINT),
+ 		.supports_monitor = true,
+ 		.full_monitor_mode = false,
+@@ -431,6 +433,7 @@ static struct ath11k_hw_params ath11k_hw
+ 
+ 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
+ 					BIT(NL80211_IFTYPE_AP) |
++					BIT(NL80211_IFTYPE_AP_VLAN) |
+ 					BIT(NL80211_IFTYPE_MESH_POINT),
+ 		.supports_monitor = true,
+ 		.full_monitor_mode = true,
+@@ -785,6 +788,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.htt_peer_map_v2 = true,
+ 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
+ 			BIT(NL80211_IFTYPE_AP) |
++			BIT(NL80211_IFTYPE_AP_VLAN) |
+ 			BIT(NL80211_IFTYPE_MESH_POINT),
+ 		.supports_monitor = false,
+ 		.supports_sta_ps = false,
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -123,6 +123,7 @@ struct ath11k_skb_cb {
+ 	dma_addr_t paddr;
+ 	u8 eid;
+ 	u8 flags;
++	u8 pkt_offset;
+ 	u32 cipher;
+ 	struct ath11k *ar;
+ 	struct ieee80211_vif *vif;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -368,6 +368,20 @@ struct ath11k_dp {
+ /* peer meta data */
+ #define HTT_TCL_META_DATA_PEER_ID		GENMASK(15, 2)
+ 
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE	BIT(8)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_ENCRYPT_TYPE		GENMASK(16, 15)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL	BIT(31)
++
++#define HTT_TX_MSDU_DESC_EXT_ALIGN	8
++
++/* In front of a frame sent with HTT_TCL_META_DATA_VALID_HTT, at an address
++ * aligned to HTT_TX_MSDU_DESC_EXT_ALIGN.
++ */
++struct htt_tx_msdu_desc_ext {
++	__le32 info0;
++	__le32 rsvd[6];
++} __packed;
++
+ #define HTT_TX_WBM_COMP_STATUS_OFFSET 8
+ 
+ #define HTT_INVALID_PEER_ID	0xffff
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -284,6 +284,46 @@ bool ath11k_dp_tx_idr_has_room(struct dp
+ 	return data_race(tx_ring->num_free) >= n;
+ }
+ 
++static bool ath11k_dp_tx_is_sw_encrypted(struct ath11k_base *ab,
++					 struct sk_buff *skb)
++{
++	struct ieee80211_hdr *hdr = (void *)skb->data;
++	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
++
++	return !(skb_cb->flags & (ATH11K_SKB_HW_80211_ENCAP |
++				  ATH11K_SKB_CIPHER_SET)) &&
++	       ieee80211_has_protected(hdr->frame_control) &&
++	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
++}
++
++static int ath11k_dp_tx_push_no_encrypt(struct sk_buff *skb,
++					struct hal_tx_info *ti)
++{
++	const u32 len = ALIGN(sizeof(struct htt_tx_msdu_desc_ext),
++			      HTT_TX_MSDU_DESC_EXT_ALIGN);
++	struct htt_tx_msdu_desc_ext *desc;
++	int ret;
++
++	ret = skb_cow_head(skb, len + HTT_TX_MSDU_DESC_EXT_ALIGN - 1);
++	if (ret)
++		return ret;
++
++	ti->pkt_offset = len + ((unsigned long)skb->data &
++				(HTT_TX_MSDU_DESC_EXT_ALIGN - 1));
++
++	desc = skb_push(skb, ti->pkt_offset);
++	memset(desc, 0, ti->pkt_offset);
++	desc->info0 = cpu_to_le32(HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE |
++				  HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL);
++
++	ti->meta_data_flags |= HTT_TCL_META_DATA_VALID_HTT;
++	ti->flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
++	ti->encap_type = HAL_TCL_ENCAP_TYPE_RAW;
++	ti->encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
++
++	return 0;
++}
++
+ /*
+  * A caller that passes @held_ring holds that TCL ring's lock with an access
+  * open, and ends the access itself once it has queued its last frame; the frame
+@@ -308,6 +348,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 	u32 ring_selector = 0;
+ 	u8 ring_map = 0;
+ 	bool tcl_ring_retry;
++	bool sw_encrypted;
+ 	bool more;
+ 
+ 	if (unlikely(test_bit_acquire(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)))
+@@ -317,6 +358,8 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 		     !ieee80211_is_data(hdr->frame_control)))
+ 		return -EOPNOTSUPP;
+ 
++	sw_encrypted = ath11k_dp_tx_is_sw_encrypted(ab, skb);
++
+ 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
+ 
+ 	if (held_ring >= 0)
+@@ -407,7 +450,9 @@ tcl_ring_sel:
+ 
+ 	switch (ti.encap_type) {
+ 	case HAL_TCL_ENCAP_TYPE_NATIVE_WIFI:
+-		ath11k_dp_tx_encap_nwifi(skb);
++		/* The MIC covers the QoS control field */
++		if (likely(!sw_encrypted))
++			ath11k_dp_tx_encap_nwifi(skb);
+ 		break;
+ 	case HAL_TCL_ENCAP_TYPE_RAW:
+ 		if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
+@@ -426,15 +471,24 @@ tcl_ring_sel:
+ 		goto fail_remove_idr;
+ 	}
+ 
++	if (unlikely(sw_encrypted)) {
++		ret = ath11k_dp_tx_push_no_encrypt(skb, &ti);
++		if (ret) {
++			atomic_inc(&ab->soc_stats.tx_err.misc_fail);
++			goto fail_remove_idr;
++		}
++	}
++
+ 	ti.paddr = dma_map_single(ab->dev, skb->data, skb->len, DMA_TO_DEVICE);
+ 	if (unlikely(dma_mapping_error(ab->dev, ti.paddr))) {
+ 		atomic_inc(&ab->soc_stats.tx_err.misc_fail);
+ 		ath11k_warn(ab, "failed to DMA map data Tx buffer\n");
+ 		ret = -ENOMEM;
+-		goto fail_remove_idr;
++		goto fail_pull;
+ 	}
+ 
+-	ti.data_len = skb->len;
++	ti.data_len = skb->len - ti.pkt_offset;
++	skb_cb->pkt_offset = ti.pkt_offset;
+ 	skb_cb->paddr = ti.paddr;
+ 	skb_cb->vif = arvif->vif;
+ 	skb_cb->ar = ar;
+@@ -494,7 +548,10 @@ tcl_ring_sel:
+ 	return 0;
+ 
+ fail_unmap_dma:
+-	dma_unmap_single(ab->dev, ti.paddr, ti.data_len, DMA_TO_DEVICE);
++	dma_unmap_single(ab->dev, ti.paddr, skb->len, DMA_TO_DEVICE);
++
++fail_pull:
++	skb_pull(skb, ti.pkt_offset);
+ 
+ fail_remove_idr:
+ 	spin_lock_bh(&tx_ring->tx_idr_lock);
+@@ -1180,6 +1237,7 @@ static void ath11k_dp_tx_free_txbuf(stru
+ 
+ 	dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
+ 			 DMA_TO_DEVICE);
++	skb_pull(msdu, skb_cb->pkt_offset);
+ 
+ 	__set_bit(mac_id * IEEE80211_NUM_ACS + skb_get_queue_mapping(msdu),
+ 		  push);
+@@ -1227,6 +1285,7 @@ void ath11k_dp_tx_free_pending(struct at
+ 		skb_cb = ATH11K_SKB_CB(msdu);
+ 		dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
+ 				 DMA_TO_DEVICE);
++		skb_pull(msdu, skb_cb->pkt_offset);
+ 		ath11k_dp_tx_drop_queued(skb_cb->ar, msdu);
+ 	}
+ 
+@@ -1285,6 +1344,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+ 
+ 	dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
+ 			 DMA_TO_DEVICE);
++	skb_pull(msdu, skb_cb->pkt_offset);
+ 
+ 	if (!vif) {
+ 		ieee80211_free_txskb(ar->hw, msdu);
+@@ -1590,6 +1650,7 @@ static void ath11k_dp_tx_complete_msdu(s
+ 
+ 	dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
+ 			 DMA_TO_DEVICE);
++	skb_pull(msdu, skb_cb->pkt_offset);
+ 
+ 	if (unlikely(!rcu_access_pointer(ab->pdevs_active[ar->pdev_idx]))) {
+ 		ath11k_dp_tx_drop_queued(ar, msdu);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6735,6 +6735,35 @@ static void ath11k_mac_tx_to_ethernet(st
+ 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
+ }
+ 
++/* On an AP with encryption, a group frame that mac80211 has no key for is one
++ * of an AP_VLAN without a GTK, unless it was injected. The firmware would
++ * encrypt it with the GTK of the AP.
++ */
++static bool ath11k_mac_tx_lacks_gtk(struct ath11k_vif *arvif,
++				    struct ieee80211_sta *sta,
++				    struct sk_buff *skb)
++{
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++
++	if (info->control.hw_key || sta ||
++	    info->flags & IEEE80211_TX_CTL_INJECTED ||
++	    arvif->vif->type != NL80211_IFTYPE_AP)
++		return false;
++
++	/* wpaie_present of a nontransmitted BSS is the one of another BSS */
++	if (!arvif->rsnie_present &&
++	    (!arvif->wpaie_present || arvif->vif->bss_conf.nontransmitted))
++		return false;
++
++	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)
++		return is_multicast_ether_addr(skb->data);
++
++	return ieee80211_is_data_present(hdr->frame_control) &&
++	       is_multicast_ether_addr(hdr->addr1) &&
++	       !ieee80211_has_protected(hdr->frame_control);
++}
++
+ static int ath11k_mac_tx(struct ieee80211_hw *hw,
+ 			 struct ieee80211_tx_control *control,
+ 			 struct sk_buff *skb, int held_ring)
+@@ -6750,7 +6779,11 @@ static int ath11k_mac_tx(struct ieee8021
+ 	bool is_prb_rsp;
+ 	int ret;
+ 
+-	/* needs info->control, which skb_cb overlays */
++	/* These need info->control, which skb_cb overlays */
++	if (unlikely(ath11k_mac_tx_lacks_gtk(arvif, control->sta, skb))) {
++		ieee80211_free_txskb(hw, skb);
++		return 0;
++	}
+ 	ath11k_mac_tx_to_ethernet(skb);
+ 
+ 	memset(skb_cb, 0, sizeof(*skb_cb));
