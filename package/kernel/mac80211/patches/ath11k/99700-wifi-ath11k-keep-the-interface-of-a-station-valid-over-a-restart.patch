@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 15:17:55 +0100
+Subject: [PATCH] wifi: ath11k: keep the interface of a station valid over a restart
+
+mac80211 adds every station again after a firmware restart, while its
+debugfs files stay. ath11k clears the whole station data then and sets the
+pointer to the interface right after it. The debugfs files find the radio,
+and with it the lock to take, through this pointer. A read at that moment
+dereferences NULL.
+
+The pointer does not change while the station exists. Clear only what
+follows it.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -11069,8 +11069,9 @@ static int ath11k_mac_op_sta_state(struc
+ 
+ 	if (old_state == IEEE80211_STA_NOTEXIST &&
+ 	    new_state == IEEE80211_STA_NONE) {
+-		memset_after(arsta, 0, decap_offload);
++		/* debugfs reads arvif without a lock */
+ 		arsta->arvif = arvif;
++		memset_after(arsta, 0, arvif);
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+ 

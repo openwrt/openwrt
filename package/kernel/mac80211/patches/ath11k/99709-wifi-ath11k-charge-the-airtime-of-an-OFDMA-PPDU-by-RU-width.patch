@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:09:09 +0100
+Subject: [PATCH] wifi: ath11k: charge the airtime of an OFDMA PPDU by RU width
+
+The stations of a multi-user PPDU are charged equal parts of its airtime.
+In an OFDMA PPDU a station on a 26-tone RU then pays as much as one on a
+484-tone RU that takes 18 times the bandwidth, and airtime fairness
+serves it less often.
+
+Divide the airtime by the width of the RUs. The stations of a MU-MIMO
+PPDU all use the full width and still pay equal parts.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1918,6 +1918,43 @@ static bool ath11k_dp_aql_ppdu(struct at
+ 	return true;
+ }
+ 
++/* The part of the airtime of a PPDU that @user holds. The stations of an OFDMA
++ * PPDU share its bandwidth in RUs, counted here in units of 26 tones. Those of
++ * a MU-MIMO PPDU all have the same RU.
++ */
++static u32 ath11k_dp_ppdu_airtime(const struct htt_ppdu_stats *ppdu_stats, u8 user)
++{
++	const struct htt_ppdu_stats_common *common = &ppdu_stats->common;
++	const struct htt_ppdu_stats_user_rate *rate;
++	u32 width, user_width = 0, sum = 0;
++	int i, num_users = 0;
++
++	if (common->num_users <= 1)
++		return common->fes_duration_us;
++
++	for (i = 0; i < HTT_PPDU_STATS_MAX_USERS; i++) {
++		if (!(ppdu_stats->user_stats[i].tlv_flags &
++		      BIT(HTT_PPDU_STATS_TAG_USR_RATE)))
++			continue;
++
++		rate = &ppdu_stats->user_stats[i].rate;
++		if (rate->ru_end < rate->ru_start)
++			break;
++
++		width = rate->ru_end - rate->ru_start + 1;
++		if (i == user)
++			user_width = width;
++		sum += width;
++		num_users++;
++	}
++
++	/* without the RU of every user the shares are not known */
++	if (!user_width || num_users != common->num_users)
++		return common->fes_duration_us / common->num_users;
++
++	return div_u64((u64)common->fes_duration_us * user_width, sum);
++}
++
+ static void
+ ath11k_update_per_peer_tx_stats(struct ath11k *ar,
+ 				struct htt_ppdu_stats *ppdu_stats, u8 user)
+@@ -1958,12 +1995,7 @@ ath11k_update_per_peer_tx_stats(struct a
+ 				usr_stats->ack_ba.info);
+ 	}
+ 
+-	/* fes_duration_us is in the common TLV, one value for the whole PPDU
+-	 * that every user's stats repeat; a user holds its share of it.
+-	 */
+-	if (common->fes_duration_us)
+-		tx_duration = common->fes_duration_us /
+-			      max_t(u8, common->num_users, 1);
++	tx_duration = ath11k_dp_ppdu_airtime(ppdu_stats, user);
+ 
+ 	user_rate = &usr_stats->rate;
+ 	flags = HTT_USR_RATE_PREAMBLE(user_rate->rate_flags);
