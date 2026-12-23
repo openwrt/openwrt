@@ -1134,6 +1134,16 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 	port = rteth_get_dsa_port(skb, dev);
+
+	/* What the conduit sends for itself (IPv6, LLDP) is for no port, and
+	 * the descriptor still names the one of an earlier frame
+	 */
+	if (unlikely(port < 0 && netdev_uses_dsa(dev))) {
+		dev_kfree_skb_any(skb);
+		DEV_STATS_INC(dev, tx_dropped);
+		return NETDEV_TX_OK;
+	}
+
 	if (port < 0)
 		len += ETH_FCS_LEN; /* No reusable 4 byte tag, add space for 4 byte layer 2 FCS */
 
