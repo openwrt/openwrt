@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 09:17:44 +0100
+Subject: [PATCH] wifi: ath11k: let the firmware fill in the ESP element in beacons
+
+An AP can announce how much airtime it has left in the Estimated Service
+Parameters element. When user space adds the element to the beacon, the
+firmware can fill it in, but it has to know the offset and to be told to
+estimate the airtime. ath11k does neither, so the values never change.
+
+Start the estimation when a beacon has the element, and pass the offset.
+With the offset alone the firmware announces that no airtime is left, as it
+does until the first estimate after 5 seconds.
+
+The firmware writes an element with one entry, for best effort. Given one
+with four entries it shortens the element, but leaves the other three where
+they are, and a station then cannot parse the rest of the beacon. It does so
+even without an offset, and then announces that no airtime is left. Start the
+estimation and pass the offset only for an element with one entry, the only
+one that works.
+
+An IPQ8074 AP with WLAN.HK.2.12-01460 announces 95 % on the idle channel
+and 53 % while one station receives as much UDP as it can take.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1066,6 +1066,10 @@ struct ath11k {
+ 	struct ath11k_cfr cfr;
+ #endif
+ 	bool cfr_enabled;
++	/* The firmware estimates the airtime for the ESP element, protected by
++	 * conf_mutex
++	 */
++	bool esp_started;
+ };
+ 
+ struct ath11k_band_cap {
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1501,6 +1501,33 @@ static int ath11k_mac_remove_vendor_ie(s
+ 	return 0;
+ }
+ 
++#define ATH11K_ESP_PERIOD	5
++
++/* Without the estimation the firmware writes into the element that no airtime
++ * is left.
++ */
++static void ath11k_mac_start_esp(struct ath11k *ar, const struct sk_buff *bcn)
++{
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (ar->esp_started ||
++	    !test_bit(WMI_TLV_SERVICE_ESP_SUPPORT, ar->ab->wmi_ab.svc_map) ||
++	    !ath11k_wmi_bcn_esp_offset(bcn))
++		return;
++
++	ret = ath11k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_ESP_INDICATION_PERIOD,
++					ATH11K_ESP_PERIOD, ar->pdev->pdev_id);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to start the ESP estimation: %d\n",
++			    ret);
++		return;
++	}
++
++	ar->esp_started = true;
++}
++
+ static int ath11k_mac_set_vif_params(struct ath11k_vif *arvif,
+ 				     struct sk_buff *bcn)
+ {
+@@ -1525,6 +1552,8 @@ static int ath11k_mac_set_vif_params(str
+ 	else
+ 		arvif->wpaie_present = false;
+ 
++	ath11k_mac_start_esp(arvif->ar, bcn);
++
+ 	if (arvif->vdev_subtype != WMI_VDEV_SUBTYPE_P2P_GO)
+ 		return ret;
+ 
+@@ -7377,6 +7406,7 @@ static int ath11k_mac_op_start(struct ie
+ 
+ 	ath11k_reg_update_chan_list(ar, false);
+ 
++	ar->esp_started = false;
+ 	ar->txpower_limit_2g = 0;
+ 	ar->txpower_limit_5g = 0;
+ 	ar->num_started_vdevs = 0;
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -1920,6 +1920,27 @@ int ath11k_wmi_p2p_go_bcn_ie(struct ath1
+ 	return ret;
+ }
+ 
++/* The extension element ID and one entry of 3 bytes */
++#define ATH11K_ESP_LEN	4
++
++/* Offset of the ESP element from the start of the beacon frame, 0 if the beacon
++ * does not have one that the firmware can fill in. The firmware always writes
++ * an element with one entry and does not move the elements behind it.
++ */
++u32 ath11k_wmi_bcn_esp_offset(const struct sk_buff *bcn)
++{
++	const struct ieee80211_mgmt *mgmt = (const void *)bcn->data;
++	const u8 *ies = mgmt->u.beacon.variable;
++	const struct element *elem;
++
++	elem = cfg80211_find_ext_elem(WLAN_EID_EXT_ESTIMATED_SERVICE_PARAMS, ies,
++				      skb_tail_pointer(bcn) - ies);
++	if (!elem || elem->datalen != ATH11K_ESP_LEN)
++		return 0;
++
++	return (const u8 *)elem - bcn->data;
++}
++
+ int ath11k_wmi_bcn_tmpl(struct ath11k *ar, u32 vdev_id,
+ 			struct ieee80211_mutable_offsets *offs,
+ 			struct sk_buff *bcn, u32 ema_params)
+@@ -1961,6 +1982,8 @@ int ath11k_wmi_bcn_tmpl(struct ath11k *a
+ 
+ 	cmd->buf_len = bcn->len;
+ 	cmd->mbssid_ie_offset = offs->mbssid_off;
++	if (ar->esp_started)
++		cmd->esp_ie_offset = ath11k_wmi_bcn_esp_offset(bcn);
+ 	cmd->ema_params = ema_params;
+ 
+ 	ptr = skb->data + sizeof(*cmd);
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -986,6 +986,8 @@ enum wmi_tlv_pdev_param {
+ 	WMI_PDEV_PARAM_RADIO_CHAN_STATS_ENABLE,
+ 	WMI_PDEV_PARAM_RADIO_DIAGNOSIS_ENABLE,
+ 	WMI_PDEV_PARAM_MESH_MCAST_ENABLE,
++	/* seconds between two estimates of the airtime for the ESP element */
++	WMI_PDEV_PARAM_ESP_INDICATION_PERIOD = 0xa7,
+ 	WMI_PDEV_PARAM_PER_PEER_CFR_ENABLE = 0xa8,
+ 	WMI_PDEV_PARAM_SET_CMD_OBSS_PD_THRESHOLD = 0xbc,
+ 	WMI_PDEV_PARAM_SET_CMD_OBSS_PD_PER_AC = 0xbe,
+@@ -6615,6 +6617,7 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+ 			 struct sk_buff *frame, bool cfr_capture);
+ int ath11k_wmi_p2p_go_bcn_ie(struct ath11k *ar, u32 vdev_id,
+ 			     const u8 *p2p_ie);
++u32 ath11k_wmi_bcn_esp_offset(const struct sk_buff *bcn);
+ int ath11k_wmi_bcn_tmpl(struct ath11k *ar, u32 vdev_id,
+ 			struct ieee80211_mutable_offsets *offs,
+ 			struct sk_buff *bcn, u32 ema_param);
+--- a/include/linux/ieee80211.h
++++ b/include/linux/ieee80211.h
+@@ -1813,6 +1813,7 @@ enum ieee80211_eid_ext {
+ 	WLAN_EID_EXT_FILS_IP_ADDR_ASSIGN = 6,
+ 	WLAN_EID_EXT_KEY_DELIVERY = 7,
+ 	WLAN_EID_EXT_FILS_WRAPPED_DATA = 8,
++	WLAN_EID_EXT_ESTIMATED_SERVICE_PARAMS = 11,
+ 	WLAN_EID_EXT_FILS_PUBLIC_KEY = 12,
+ 	WLAN_EID_EXT_FILS_NONCE = 13,
+ 	WLAN_EID_EXT_FUTURE_CHAN_GUIDANCE = 14,
