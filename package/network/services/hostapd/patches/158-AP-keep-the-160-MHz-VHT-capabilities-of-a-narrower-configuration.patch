@@ -1,0 +1,37 @@
+From e6e8b96a7e3cf389e4b11ea401878966f8a70b43 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sun, 20 Dec 2026 23:29:22 -0600
+Subject: [PATCH] AP: keep the 160 MHz VHT capabilities of a narrower
+ configuration for a channel switch
+
+vht_capab_160 keeps the 160 MHz VHT capabilities of the configuration,
+and a channel switch applies them at an operating channel width of 160
+or 80+80 MHz and clears them at a narrower width. A configuration
+narrower than 160 MHz still advertises the capabilities it gives from
+the start, so a configuration that keeps them for a later switch to
+160 MHz advertises them at 80 MHz too, which degrades the uplink of
+stations that take them.
+
+At the end of reading the configuration, leave the 160 MHz VHT
+capabilities out of vht_capab when the operating channel width is
+narrower than 160 MHz. vht_capab_160 still holds them, so a channel
+switch to 160 or 80+80 MHz, by ubus switch_chan or by a reload,
+advertises them as a configuration at that width does.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -5381,6 +5381,11 @@ struct hostapd_config * hostapd_config_r
+ 
+ 	hostapd_config_apply_wmm_override(conf);
+ 
++	/* A configuration narrower than 160 MHz does not advertise the 160 MHz
++	 * capabilities; vht_capab_160 keeps them for a channel switch */
++	if (hostapd_get_oper_chwidth(conf) < CONF_OPER_CHWIDTH_160MHZ)
++		conf->vht_capab &= ~VHT_CAP_160MHZ;
++
+ 	if (hostapd_config_check(conf, 1))
+ 		errors++;
+ 
