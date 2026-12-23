@@ -5,12 +5,13 @@ Subject: kernel: add a config option for keeping the kallsyms table uncompressed
 lede-commit: e0e3509b5ce2ccf93d4d67ea907613f5f7ec2eed
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
- init/Kconfig            | 11 +++++++++++
- kernel/kallsyms.c       |  8 ++++++++
- kernel/vmcore_info.c    |  2 ++
- scripts/kallsyms.c      | 12 ++++++++++++
- scripts/link-vmlinux.sh |  4 ++++
- 5 files changed, 37 insertions(+)
+ init/Kconfig               | 11 +++++++++++
+ kernel/kallsyms.c          |  8 ++++++++
+ kernel/kallsyms_selftest.c |  2 ++
+ kernel/vmcore_info.c       |  2 ++
+ scripts/kallsyms.c         | 12 ++++++++++++
+ scripts/link-vmlinux.sh    |  4 ++++
+ 6 files changed, 39 insertions(+)
 
 --- a/init/Kconfig
 +++ b/init/Kconfig
@@ -46,16 +47,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	while (len) {
  		tptr = &kallsyms_token_table[kallsyms_token_index[*data]];
  		data++;
-@@ -101,6 +106,9 @@ tail:
-  */
- static char kallsyms_get_symbol_type(unsigned int off)
- {
+@@ -108,6 +113,9 @@ static char kallsyms_get_symbol_type(uns
+ 	 */
+ 	if (kallsyms_names[off] & 0x80)
+ 		off++;
 +#ifdef CONFIG_KALLSYMS_UNCOMPRESSED
 +	return kallsyms_names[off + 1];
 +#endif
- 	/*
- 	 * Get just the first code, look it up in the token table,
- 	 * and return the first char from this token. If MSB of length
+ 	return kallsyms_token_table[kallsyms_token_index[kallsyms_names[off + 1]]];
+ }
+ 
 --- a/kernel/vmcore_info.c
 +++ b/kernel/vmcore_info.c
 @@ -239,8 +239,10 @@ static int __init crash_save_vmcoreinfo_
@@ -183,3 +184,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	info KSYMS "${2}.S"
  	scripts/kallsyms ${kallsymopt} "${1}" > "${2}.S"
  
+--- a/kernel/kallsyms_selftest.c
++++ b/kernel/kallsyms_selftest.c
+@@ -140,9 +140,11 @@ static void test_kallsyms_compression_ra
+ 	 *    kallsyms_token_index[] needs to be counted.
+ 	 */
+ 	total_size = off - num;
++#ifndef CONFIG_KALLSYMS_UNCOMPRESSED
+ 	pos = kallsyms_token_index[0xff];
+ 	total_size += pos + strlen(&kallsyms_token_table[pos]) + 1;
+ 	total_size += 0x100 * sizeof(u16);
++#endif
+ 
+ 	pr_info(" ---------------------------------------------------------\n");
+ 	pr_info("| nr_symbols | compressed size | original size | ratio(%%) |\n");

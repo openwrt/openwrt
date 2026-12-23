@@ -124,11 +124,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #include "../include/asm/insn.h" /* __ignore_sync_check__ */
  #include <linux/unaligned.h> /* __ignore_sync_check__ */
  
-+#ifdef __KERNEL__
++#ifdef __KERNEL__ /* __ignore_sync_check__ */
  #include <linux/errno.h>
-+#else
-+#include <errno.h>
-+#endif
++#else /* __ignore_sync_check__ */
++#include <errno.h> /* __ignore_sync_check__ */
++#endif /* __ignore_sync_check__ */
  #include <linux/kconfig.h>
  
  #include "../include/asm/emulate_prefix.h" /* __ignore_sync_check__ */
