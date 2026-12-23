@@ -1061,7 +1061,7 @@ static void ppe_flow_entry_free_rcu(struct rcu_head *head)
 	struct ppe_flow_entry *entry = container_of(head, struct ppe_flow_entry,
 						    rcu);
 
-	if (entry->ct)
+	if (IS_ENABLED(CONFIG_NF_CONNTRACK) && entry->ct)
 		nf_conntrack_put(&((struct nf_conn *)(entry->ct & ~1UL))->ct_general);
 	kfree(entry);
 }
@@ -3044,7 +3044,7 @@ enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
 	if (entry->dscp && ppe_flow_dscp_segs(skb, entry->dscp & 0x3f))
 		return PPE_VP_SHAPE_HOST;
 
-	if (!skb->_nfct)
+	if (!skb_get_nfct(skb))
 		ppe_flow_ct_attach(entry, skb);
 
 	if (!entry->v6 &&
