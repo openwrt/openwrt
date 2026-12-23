@@ -21,3 +21,25 @@ define Build/fit-inline-rootfs
 	[ "$$(( $$rootfs_offset % 4096 ))" -eq 0 ] || { echo "SquashFS is misaligned in $@"; exit 1; }; \
 	rm -f $@.dtb $@.kernel
 endef
+
+define Device/iodata_wn-7d36qr
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := I-O DATA
+	DEVICE_MODEL := WN-7D36QR
+	DEVICE_DTS := ipq5332-iodata-wn-7d36qr
+	# Stock U-Boot 2016.01 bootipq asks the kernel FIT for config@mi04.1-c2.
+	DEVICE_DTS_CONFIG := config@mi04.1-c2
+	SOC := ipq5332
+	SUPPORTED_DEVICES += iodata,wn-7d36qr
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	KERNEL_INSTALL := 1
+	KERNEL_SIZE := 6096k
+	# rootfs MTD partition is 0x33c0000 (51.75 MiB); rootfs_1 is the fallback.
+	IMAGE_SIZE := 52992k
+	NAND_SIZE := 128m
+	DEVICE_PACKAGES := kmod-ath12k ipq-wifi-iodata_wn-7d36qr \
+		kmod-phy-realtek kmod-qrtr-smd
+endef
+TARGET_DEVICES += iodata_wn-7d36qr
