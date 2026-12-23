@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:17:37 +0100
+Subject: [PATCH] wifi: ath11k: show a monitor the frames of the firmware
+
+A monitor on an access point sees the frames that mac80211 sends, but
+not those the firmware builds and sends by itself, such as beacons. A
+capture taken on the access point has no beacons of its own networks.
+
+The firmware can hand out a copy of such a frame as a TLV of the PPDU
+statistics. Ask for it while a monitor is up and report the frame to
+mac80211 as sent. The frames that mac80211 sends do not come this way,
+so none shows up twice.
+
+The TLV has neither the rate nor the outcome, so the radiotap header has
+no rate and no failure flag. Control frames and beacons follow the filter
+flags. A monitor with the skip_tx flag gets nothing of this, as for any
+other frame that is sent.
+
+The set of TLVs now depends on both the monitor and the packet log.
+Compute it in one place.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -998,33 +998,15 @@ static ssize_t ath11k_write_pktlog_filte
+ 	}
+ 
+ 	old_mode = ar->debug.pktlog_mode;
++	ar->debug.pktlog_mode = mode;
+ 
+-	if (mode == ATH11K_PKTLOG_MODE_FULL) {
+-		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+-							  HTT_PPDU_STATS_TAG_DEFAULT);
+-		if (ret) {
+-			ath11k_err(ar->ab, "failed to enable pktlog full: %d\n", ret);
+-			goto out;
+-		}
+-	} else if (mode == ATH11K_PKTLOG_MODE_LITE) {
+-		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+-							  HTT_PPDU_STATS_TAG_PKTLOG);
+-		if (ret) {
+-			ath11k_err(ar->ab, "failed to enable pktlog lite: %d\n", ret);
+-			goto out;
+-		}
+-	} else {
+-		ar->debug.pktlog_mode = mode;
+-		ret = ath11k_dp_tx_htt_ppdu_stats_update(ar);
+-		if (ret) {
+-			ath11k_err(ar->ab, "failed to send htt ppdu stats req: %d\n",
+-				   ret);
+-			goto out;
+-		}
++	ret = ath11k_dp_tx_htt_ppdu_stats_update(ar);
++	if (ret) {
++		ath11k_err(ab, "failed to send htt ppdu stats req: %d\n", ret);
++		ar->debug.pktlog_mode = old_mode;
++		goto out;
+ 	}
+ 
+-	ar->debug.pktlog_mode = mode;
+-
+ 	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
+ 	if (ret) {
+ 		ath11k_warn(ab, "failed to set rx filter for monitor status ring\n");
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -1525,6 +1525,14 @@ struct htt_ppdu_stats_usr_cmpltn_cmn {
+ 
+ #define HTT_PPDU_STATS_NON_QOS_TID	16
+ 
++#define HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_FRAME_LEN	GENMASK(15, 0)
++
++struct htt_ppdu_stats_tx_mgmtctrl_payload {
++	__le32 info; /* %HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_ */
++	__le32 reserved[2];
++	u8 frame[];
++} __packed;
++
+ struct htt_ppdu_stats_usr_cmpltn_ack_ba_status {
+ 	u32 ppdu_id;
+ 	u16 sw_peer_id;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2145,6 +2145,72 @@ struct htt_ppdu_stats_info *ath11k_dp_ht
+ 	return ppdu_info;
+ }
+ 
++static bool ath11k_dp_mon_tx_wanted(struct ath11k *ar, __le16 fc)
++{
++	unsigned int flags = READ_ONCE(ar->filter_flags);
++
++	if (ieee80211_is_ctl(fc))
++		return flags & FIF_CONTROL;
++
++	if (ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc))
++		return flags & FIF_BCN_PRBRESP_PROMISC;
++
++	return ieee80211_is_mgmt(fc);
++}
++
++/* Give a monitor a frame that the firmware built and sent by itself. */
++static int ath11k_dp_mon_tx_deliver(struct ath11k_base *ab, u16 tag, u16 len,
++				    const void *ptr, void *data)
++{
++	const struct htt_ppdu_stats_tx_mgmtctrl_payload *payload = ptr;
++	const struct ieee80211_hdr *hdr;
++	struct ieee80211_tx_status status = {};
++	struct ath11k *ar = data;
++	struct sk_buff *skb;
++	u32 frame_len;
++
++	if (tag != HTT_PPDU_STATS_TAG_TX_MGMTCTRL_PAYLOAD)
++		return 0;
++
++	if (len < sizeof(*payload))
++		goto err_len;
++
++	frame_len = le32_get_bits(payload->info,
++				  HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_FRAME_LEN);
++	hdr = (const struct ieee80211_hdr *)payload->frame;
++	if (frame_len > len - sizeof(*payload) ||
++	    frame_len < sizeof(hdr->frame_control) ||
++	    frame_len < ieee80211_hdrlen(hdr->frame_control))
++		goto err_len;
++
++	if (!ath11k_dp_mon_tx_wanted(ar, hdr->frame_control))
++		return 0;
++
++	skb = dev_alloc_skb(IEEE80211_TX_STATUS_HEADROOM + frame_len);
++	if (!skb)
++		return -ENOMEM;
++
++	skb_reserve(skb, IEEE80211_TX_STATUS_HEADROOM);
++	skb_put_data(skb, payload->frame, frame_len);
++
++	status.skb = skb;
++	status.info = IEEE80211_SKB_CB(skb);
++	status.info->status.rates[0].idx = -1;
++
++	/* The outcome is not known. Without the flag mac80211 would report a
++	 * failure.
++	 */
++	status.info->flags = IEEE80211_TX_STAT_ACK;
++
++	ieee80211_tx_status_ext(ar->hw, &status);
++
++	return 0;
++
++err_len:
++	ath11k_warn(ab, "invalid len %u for the tag 0x%x\n", len, tag);
++	return -EINVAL;
++}
++
+ static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
+ 				      struct sk_buff *skb)
+ {
+@@ -2177,6 +2243,10 @@ static int ath11k_htt_pull_ppdu_stats(st
+ 	if (ath11k_debugfs_is_pktlog_lite_mode_enabled(ar))
+ 		trace_ath11k_htt_ppdu_stats(ar, skb->data, skb->len);
+ 
++	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
++		ath11k_dp_htt_tlv_iter(ab, msg->data, len,
++				       ath11k_dp_mon_tx_deliver, ar);
++
+ 	spin_lock_bh(&ar->data_lock);
+ 	ppdu_info = ath11k_dp_htt_get_ppdu_desc(ar, ppdu_id);
+ 	if (!ppdu_info) {
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2366,16 +2366,20 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
+  * The TLVs the driver does not parse (user common, scheduler command status,
+  * flush, user array) go only to pktlog and the trace point. The pktlog lite
+  * mode asks for its own set, and the full pktlog, the monitor and the
+- * extended statistics debugfs file keep the whole default set.
++ * extended statistics debugfs file keep the whole default set. The monitor
++ * also gets the frames the firmware sends.
+  */
+ static u32 ath11k_dp_tx_htt_ppdu_stats_mask(struct ath11k *ar)
+ {
+ 	if (ath11k_debugfs_is_pktlog_lite_mode_enabled(ar))
+ 		return HTT_PPDU_STATS_TAG_PKTLOG;
+ 
++	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
++		return HTT_PPDU_STATS_TAG_DEFAULT |
++		       BIT(HTT_PPDU_STATS_TAG_TX_MGMTCTRL_PAYLOAD);
++
+ 	if (ath11k_debugfs_is_extd_tx_stats_enabled(ar) ||
+-	    ath11k_debugfs_is_pktlog_enabled(ar) ||
+-	    test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
++	    ath11k_debugfs_is_pktlog_enabled(ar))
+ 		return HTT_PPDU_STATS_TAG_DEFAULT;
+ 
+ 	return HTT_PPDU_STATS_TAG_USED;
