@@ -196,7 +196,7 @@ define Device/hasivo_s600wp-5gt-2sx-se
 endef
 TARGET_DEVICES += hasivo_s600wp-5gt-2sx-se
 
-define Device/horaco_zx-sw82ts-l2p
+define Device/horaco_zx-sw82ts-l2p-common
   SOC := rtl9302
   UIMAGE_MAGIC := 0x93000000
   HASIVO_MODEL := 9312
@@ -217,7 +217,21 @@ define Device/horaco_zx-sw82ts-l2p
 	check-size 7168k | \
 	hasivo-web-factory
 endef
-TARGET_DEVICES += horaco_zx-sw82ts-l2p
+
+define Device/horaco_zx-sw82ts-l2p-v103
+  $(Device/horaco_zx-sw82ts-l2p-common)
+  DEVICE_VARIANT := v1.03
+  DEVICE_ALT0_VARIANT := v1.03
+  SUPPORTED_DEVICES += horaco,zx-sw82ts-l2p
+endef
+TARGET_DEVICES += horaco_zx-sw82ts-l2p-v103
+
+define Device/horaco_zx-sw82ts-l2p-v104
+  $(Device/horaco_zx-sw82ts-l2p-common)
+  DEVICE_VARIANT := v1.04
+  DEVICE_ALT0_VARIANT := v1.04
+endef
+TARGET_DEVICES += horaco_zx-sw82ts-l2p-v104
 
 define Device/horaco_zx-swtgw2c8f
   SOC := rtl9303

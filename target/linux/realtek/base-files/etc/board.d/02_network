@@ -300,7 +300,8 @@ realtek_setup_macs()
 		lan_mac_start=$lan_mac
 		eth0_mac=$lan_mac
 		;;
-	horaco,zx-sw82ts-l2p)
+	horaco,zx-sw82ts-l2p-v103|\
+	horaco,zx-sw82ts-l2p-v104)
 		lan_mac=$(mtd_get_mac_ascii u-boot-env ethaddr)
 		mac_prefix=$(echo "$lan_mac" | cut -d: -f1-5)
 		if [ -z "$lan_mac" ] || [ "$mac_prefix" = "00:e0:4c:00:00" ]; then
