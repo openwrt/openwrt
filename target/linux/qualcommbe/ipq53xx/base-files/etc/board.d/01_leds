@@ -1,0 +1,23 @@
+#
+# Copyright (C) 2015 OpenWrt.org
+#
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+board=$(board_name)
+
+case "$board" in
+iodata,wn-7d36qr)
+	ucidef_set_led_wlan "wlan2g" "2.4GHz" "green:wlan-2ghz" "phy0radio"
+	ucidef_set_led_wlan "wlan5g" "5GHz" "green:wlan-5ghz" "phy1radio"
+	ucidef_set_led_netdev "internet" "Internet" "green:wan" "eth0" \
+		"tx rx link_10 link_100 link_1000 link_2500"
+	ucidef_set_led_default "router" "Router" "green:status-0" 1
+	;;
+esac
+
+board_config_flush
+
+exit 0
