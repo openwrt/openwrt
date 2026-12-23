@@ -24,12 +24,14 @@
 #define RTL838X_SPEED_MASK			(3 << RTL838X_SPEED_SHIFT)
 #define RTL838X_TX_PAUSE_EN			BIT(6)
 #define RTL838X_RX_PAUSE_EN			BIT(7)
+#define RTL838X_MAC_FORCE_FC_EN			BIT(8)
 
 #define RTL839X_DUPLEX_MODE			BIT(2)
 #define RTL839X_SPEED_SHIFT			(3)
 #define RTL839X_SPEED_MASK			(3 << RTL839X_SPEED_SHIFT)
 #define RTL839X_TX_PAUSE_EN			BIT(5)
 #define RTL839X_RX_PAUSE_EN			BIT(6)
+#define RTL839X_MAC_FORCE_FC_EN			BIT(7)
 
 #define RTL930X_FORCE_EN			BIT(0)
 #define RTL930X_FORCE_LINK_EN			BIT(1)
@@ -550,7 +552,7 @@ static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 
 	/* No longer force link */
 	regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
-			   cfg->force_en_mask | cfg->link_up_mask, 0);
+			   cfg->force_en_mask | cfg->fc_force_en_mask | cfg->link_up_mask, 0);
 }
 
 static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
@@ -616,7 +618,7 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	mcr &= ~(cfg->rx_pause_mask | cfg->tx_pause_mask |
 		 cfg->duplex_mask | cfg->speed_mask);
-	mcr |= cfg->link_up_mask;
+	mcr |= cfg->fc_force_en_mask | cfg->link_up_mask;
 	mcr |= field_prep(cfg->speed_mask, spdsel);
 
 	if (tx_pause)
@@ -878,6 +880,7 @@ const struct otto_mac_cfg otto_mac_838x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
 	.force_mode = {
 		.duplex_mask = RTL838X_DUPLEX_MODE,
+		.fc_force_en_mask = RTL838X_MAC_FORCE_FC_EN,
 		.force_en_mask = RTL83XX_FORCE_EN,
 		.link_up_mask = RTL83XX_FORCE_LINK_EN,
 		.rx_pause_mask = RTL838X_RX_PAUSE_EN,
@@ -900,6 +903,7 @@ const struct otto_mac_cfg otto_mac_839x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
 	.force_mode = {
 		.duplex_mask = RTL839X_DUPLEX_MODE,
+		.fc_force_en_mask = RTL839X_MAC_FORCE_FC_EN,
 		.force_en_mask = RTL83XX_FORCE_EN,
 		.link_up_mask = RTL83XX_FORCE_LINK_EN,
 		.rx_pause_mask = RTL839X_RX_PAUSE_EN,
