@@ -4562,6 +4562,16 @@ static int edma_irq_index(unsigned int queue, unsigned int which)
 		       (queue - 1) * EDMA_IRQS_PER_QUEUE + which : which;
 }
 
+/* The interrupts are freed by devres, which leaves the hints to the driver. */
+static void edma_irq_hint_clear(void *data)
+{
+	struct edma_queue *q = data;
+
+	irq_update_affinity_hint(q->txcmpl_irq, NULL);
+	irq_update_affinity_hint(q->rxfill_irq, NULL);
+	irq_update_affinity_hint(q->rxdesc_irq, NULL);
+}
+
 static int edma_irq_init(struct edma_priv *priv)
 {
 	struct platform_device *pdev = priv->pdev;
@@ -4618,6 +4628,10 @@ static int edma_irq_init(struct edma_priv *priv)
 		irq_set_affinity_and_hint(q->txcmpl_irq, cpu);
 		irq_set_affinity_and_hint(q->rxfill_irq, cpu);
 		irq_set_affinity_and_hint(q->rxdesc_irq, cpu);
+
+		ret = devm_add_action_or_reset(dev, edma_irq_hint_clear, q);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
