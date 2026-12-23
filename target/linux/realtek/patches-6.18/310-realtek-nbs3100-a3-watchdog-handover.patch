@@ -1,0 +1,413 @@
+From c50dfe4fd56db7794951dce3d18a7cc7cbad0f25 Mon Sep 17 00:00:00 2001
+From: Haitao Sun <swanduron@gmail.com>
+Date: Wed, 23 Dec 2026 08:35:13 +0000
+Subject: [PATCH] realtek: rtl838x: bridge the NBS3100 watchdog until gpio-wdt
+ binds
+
+Keep the always-running A3 watchdog fed during early kernel startup.
+Use the platform bus notifier from board-realtek.c to pause direct
+GPIO writes before the Otto GPIO controller probes. Resume direct
+pulses if the controller fails to bind. Once it binds, feed A3
+through the GPIO chip callbacks so writes share the GPIO driver's
+register cache and lock.
+
+Pause the bridge while gpio-wdt probes. If probe fails, restore A3
+as an output and resume feeding it through the GPIO chip. Shut down
+the bridge timer once gpio-wdt successfully binds.
+
+Limit the bridge to the RG-NBS3100-8GT2SFP compatible and retain the
+early feed points needed before the bridge timer starts.
+
+Signed-off-by: Haitao Sun <swanduron@gmail.com>
+---
+ arch/mips/generic/board-realtek.c             | 255 ++++++++++++++++++
+ .../include/asm/mach-rtl-otto/mach-rtl-otto.h |   2 +
+ arch/mips/kernel/setup.c                      |   9 +
+ init/main.c                                   |  21 ++
+ 4 files changed, 287 insertions(+)
+
+--- a/arch/mips/generic/board-realtek.c
++++ b/arch/mips/generic/board-realtek.c
+@@ -4,11 +4,18 @@
+  */
+ 
+ #include <linux/errno.h>
++#include <linux/gpio/driver.h>
++#include <linux/jiffies.h>
+ #include <linux/libfdt.h>
+ #include <linux/memblock.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
+ #include <linux/printk.h>
+ #include <linux/sizes.h>
++#include <linux/spinlock.h>
+ #include <linux/swiotlb.h>
++#include <linux/timer.h>
+ #include <linux/types.h>
+ 
+ #include <asm/fw/fw.h>
+@@ -274,6 +281,253 @@ static void rtl930x_prepare_highmem(void
+ 	__sync();
+ }
+ 
++#ifdef CONFIG_RTL838X
++/*
++ * The external watchdog is already running on entry. Keep pulsing GPIO A3
++ * until the always-running GPIO watchdog driver has taken over.
++ */
++enum nbs3100_bridge_mode {
++	NBS3100_BRIDGE_RAW,
++	NBS3100_BRIDGE_GPIO_PROBE,
++	NBS3100_BRIDGE_GPIO,
++	NBS3100_BRIDGE_DONE,
++};
++
++static bool nbs3100_wdt_active __ro_after_init;
++static struct timer_list nbs3100_wdt_timer;
++static DEFINE_RAW_SPINLOCK(nbs3100_wdt_lock);
++/* Serialize provider/watchdog notifications, including GPIO direction changes. */
++static DEFINE_MUTEX(nbs3100_wdt_notify_lock);
++static enum nbs3100_bridge_mode nbs3100_wdt_mode;
++static struct gpio_chip *nbs3100_wdt_chip;
++static bool nbs3100_wdt_gpio_level;
++static bool nbs3100_wdt_probing;
++static bool nbs3100_wdt_restore_direction;
++
++static void nbs3100_wdt_pulse(void)
++{
++	volatile u32 *gpio = (volatile u32 *)0xb8003500;
++	volatile unsigned int spin;
++
++	gpio[0] &= ~BIT(27);	/* CNR: select GPIO */
++	gpio[2] |= BIT(27);	/* DIR: output */
++	gpio[3] |= BIT(27);	/* DATA: high */
++	for (spin = 0; spin < 40000; spin++)
++		;
++	gpio[3] &= ~BIT(27);	/* DATA: low */
++}
++
++void __init rtl838x_early_wdt_kick(void)
++{
++	if (nbs3100_wdt_active)
++		nbs3100_wdt_pulse();
++}
++
++static void nbs3100_wdt_chip_kick(void)
++{
++	nbs3100_wdt_gpio_level = !nbs3100_wdt_gpio_level;
++	nbs3100_wdt_chip->set(nbs3100_wdt_chip, 3, nbs3100_wdt_gpio_level);
++}
++
++static void nbs3100_wdt_timer_fn(struct timer_list *timer)
++{
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++	if (nbs3100_wdt_mode == NBS3100_BRIDGE_RAW) {
++		nbs3100_wdt_pulse();
++	} else if (nbs3100_wdt_mode == NBS3100_BRIDGE_GPIO && !nbs3100_wdt_probing &&
++		   !nbs3100_wdt_restore_direction) {
++		nbs3100_wdt_chip_kick();
++	}
++	raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++	mod_timer(timer, jiffies + msecs_to_jiffies(100));
++}
++
++static int __init nbs3100_wdt_bridge_start(void)
++{
++	if (!nbs3100_wdt_active)
++		return 0;
++
++	nbs3100_wdt_pulse();
++	timer_setup(&nbs3100_wdt_timer, nbs3100_wdt_timer_fn, 0);
++	mod_timer(&nbs3100_wdt_timer, jiffies + msecs_to_jiffies(100));
++	return 0;
++}
++early_initcall(nbs3100_wdt_bridge_start);
++
++/*
++ * The notification mutex pins our use of the chip against the provider's
++ * unbind notification. Keep timer pings blocked until direction is restored.
++ */
++static void nbs3100_wdt_restore_gpio(void)
++{
++	unsigned long flags;
++	int ret;
++
++	if (!nbs3100_wdt_chip || nbs3100_wdt_mode != NBS3100_BRIDGE_GPIO)
++		return;
++
++	ret = nbs3100_wdt_chip->direction_output(nbs3100_wdt_chip, 3, 0);
++	if (ret) {
++		pr_err("nbs3100: restore GPIO direction failed: %d\n", ret);
++		return;
++	}
++
++	raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++	nbs3100_wdt_gpio_level = false;
++	nbs3100_wdt_chip_kick();
++	nbs3100_wdt_restore_direction = false;
++	raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++}
++
++static void nbs3100_wdt_provider_event(struct device *dev, unsigned long event)
++{
++	unsigned long flags;
++	struct gpio_device *gdev;
++	struct gpio_chip *chip;
++	bool restore;
++
++	if (nbs3100_wdt_mode == NBS3100_BRIDGE_DONE)
++		return;
++
++	switch (event) {
++	case BUS_NOTIFY_BIND_DRIVER:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_mode = NBS3100_BRIDGE_GPIO_PROBE;
++		nbs3100_wdt_pulse();
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		break;
++	case BUS_NOTIFY_BOUND_DRIVER:
++		gdev = gpio_device_find_by_fwnode(dev_fwnode(dev));
++		chip = gdev ? gpio_device_get_chip(gdev) : NULL;
++		if (gdev)
++			gpio_device_put(gdev);
++		if (!chip || chip->can_sleep || chip->ngpio <= 3 ||
++		    !chip->set || !chip->direction_output) {
++			pr_err("nbs3100: bound GPIO chip unavailable\n");
++			break;
++		}
++
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_chip = chip;
++		nbs3100_wdt_mode = NBS3100_BRIDGE_GPIO;
++		nbs3100_wdt_gpio_level = false;
++		restore = !nbs3100_wdt_probing && nbs3100_wdt_restore_direction;
++		if (!nbs3100_wdt_probing && !restore)
++			nbs3100_wdt_chip_kick();
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		if (restore)
++			nbs3100_wdt_restore_gpio();
++		break;
++	case BUS_NOTIFY_UNBIND_DRIVER:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_mode = NBS3100_BRIDGE_GPIO_PROBE;
++		nbs3100_wdt_chip = NULL;
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		break;
++	case BUS_NOTIFY_DRIVER_NOT_BOUND:
++	case BUS_NOTIFY_UNBOUND_DRIVER:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_chip = NULL;
++		nbs3100_wdt_pulse();
++		nbs3100_wdt_mode = NBS3100_BRIDGE_RAW;
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		break;
++	}
++}
++
++static void nbs3100_wdt_consumer_event(unsigned long event)
++{
++	unsigned long flags;
++
++	if (nbs3100_wdt_mode == NBS3100_BRIDGE_DONE)
++		return;
++
++	switch (event) {
++	case BUS_NOTIFY_BIND_DRIVER:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		if (nbs3100_wdt_mode == NBS3100_BRIDGE_GPIO && !nbs3100_wdt_restore_direction)
++			nbs3100_wdt_chip_kick();
++		nbs3100_wdt_probing = true;
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		break;
++	case BUS_NOTIFY_DRIVER_NOT_BOUND:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_restore_direction = true;
++		nbs3100_wdt_probing = false;
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_restore_gpio();
++		break;
++	case BUS_NOTIFY_BOUND_DRIVER:
++		raw_spin_lock_irqsave(&nbs3100_wdt_lock, flags);
++		nbs3100_wdt_mode = NBS3100_BRIDGE_DONE;
++		nbs3100_wdt_chip = NULL;
++		raw_spin_unlock_irqrestore(&nbs3100_wdt_lock, flags);
++		timer_shutdown_sync(&nbs3100_wdt_timer);
++		pr_info("nbs3100: GPIO watchdog took over A3\n");
++		break;
++	}
++}
++
++static int nbs3100_wdt_bound(struct notifier_block *nb,
++			     unsigned long event, void *data)
++{
++	struct device *dev = data;
++	struct device_node *np = dev->of_node;
++	bool provider;
++
++	if (!np)
++		return NOTIFY_DONE;
++
++	provider = of_device_is_compatible(np, "realtek,rtl8380-gpio");
++	if (!provider &&
++	    (!of_node_name_eq(np, "watchdog-gpio") ||
++	     !of_device_is_compatible(np, "linux,wdt-gpio") ||
++	     !of_property_read_bool(np, "always-running")))
++		return NOTIFY_DONE;
++
++	mutex_lock(&nbs3100_wdt_notify_lock);
++	if (provider)
++		nbs3100_wdt_provider_event(dev, event);
++	else
++		nbs3100_wdt_consumer_event(event);
++	mutex_unlock(&nbs3100_wdt_notify_lock);
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block nbs3100_wdt_notifier = {
++	.notifier_call = nbs3100_wdt_bound,
++};
++
++static int __init nbs3100_wdt_watch_probe(void)
++{
++	int ret;
++
++	if (!nbs3100_wdt_active)
++		return 0;
++
++	/* Wait for the platform bus before registering the bind notifier. */
++	ret = bus_register_notifier(&platform_bus_type, &nbs3100_wdt_notifier);
++	if (ret)
++		pr_warn("nbs3100: keeping A3 bridge, watchdog notifier failed (%d)\n",
++			ret);
++
++	return 0;
++}
++postcore_initcall(nbs3100_wdt_watch_probe);
++
++static void __init nbs3100_wdt_init(const void *fdt)
++{
++	nbs3100_wdt_active = !fdt_node_check_compatible(fdt, 0,
++						      "ruijie,nbs3100-8gt2sfp");
++	rtl838x_early_wdt_kick();
++}
++#else
++static inline void nbs3100_wdt_init(const void *fdt) { }
++#endif
++
+ static void __init realtek_prom_init(const void *fdt, const void *match_data)
+ {
+ 	const struct realtek_soc_data *cfg = match_data;
+@@ -387,6 +641,7 @@ static __init const void *realtek_fixup_
+ 	if (fdt_check_header(fdt))
+ 		panic("Corrupt DT");
+ 
++	nbs3100_wdt_init(fdt);
+ 	realtek_prom_init(fdt, match_data);
+ 
+ 	fw_init_cmdline();
+--- a/arch/mips/include/asm/mach-rtl-otto/mach-rtl-otto.h
++++ b/arch/mips/include/asm/mach-rtl-otto/mach-rtl-otto.h
+@@ -63,4 +63,6 @@ struct rtl83xx_soc_info {
+ 	int memory_size;
+ };
+ 
++void rtl838x_early_wdt_kick(void);
++
+ #endif /* _MACH_RTL838X_H_ */
+--- a/arch/mips/kernel/setup.c
++++ b/arch/mips/kernel/setup.c
+@@ -45,6 +45,9 @@
+ #include <asm/mips-cps.h>
+ #include <asm/prom.h>
+ #include <asm/fw/fw.h>
++#ifdef CONFIG_RTL838X
++#include <mach-rtl-otto.h>
++#endif
+ 
+ #ifdef CONFIG_MIPS_ELF_APPENDED_DTB
+ char __section(".appended_dtb") __appended_dtb[0x100000];
+@@ -795,8 +798,14 @@ void __init setup_arch(char **cmdline_p)
+ 	plat_smp_setup();
+ 	prefill_possible_map();
+ 
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 	cpu_cache_init();
+ 	paging_init();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 
+ 	memblock_dump_all();
+ 
+--- a/init/main.c
++++ b/init/main.c
+@@ -26,6 +26,9 @@
+ #include <linux/delay.h>
+ #include <linux/ioport.h>
+ #include <linux/init.h>
++#ifdef CONFIG_RTL838X
++#include <mach-rtl-otto.h>
++#endif
+ #include <linux/initrd.h>
+ #include <linux/memblock.h>
+ #include <linux/acpi.h>
+@@ -935,6 +938,9 @@ void start_kernel(void)
+ 	setup_command_line(command_line);
+ 	setup_nr_cpu_ids();
+ 	setup_per_cpu_areas();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 	smp_prepare_boot_cpu();	/* arch-specific boot-cpu hooks */
+ 	early_numa_node_init();
+ 	boot_cpu_hotplug_init();
+@@ -965,7 +971,13 @@ void start_kernel(void)
+ 	vfs_caches_init_early();
+ 	sort_main_extable();
+ 	trap_init();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 	mm_core_init();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 	maple_tree_init();
+ 	poking_init();
+ 	ftrace_init();
+@@ -979,6 +991,9 @@ void start_kernel(void)
+ 	 * time - but meanwhile we still have a functioning scheduler.
+ 	 */
+ 	sched_init();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 
+ 	if (WARN(!irqs_disabled(),
+ 		 "Interrupts were enabled *very* early, fixing it\n"))
+@@ -1011,6 +1026,9 @@ void start_kernel(void)
+ 	/* init some links before init_ISA_irqs() */
+ 	early_irq_init();
+ 	init_IRQ();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 	tick_init();
+ 	rcu_init_nohz();
+ 	timers_init();
+@@ -1019,6 +1037,9 @@ void start_kernel(void)
+ 	softirq_init();
+ 	timekeeping_init();
+ 	time_init();
++#ifdef CONFIG_RTL838X
++	rtl838x_early_wdt_kick();
++#endif
+ 
+ 	/* This must be after timekeeping is initialized */
+ 	random_init();
