@@ -61,20 +61,20 @@ endif
 ifdef CONFIG_PKG_RELRO_PARTIAL
   ifeq ($(strip $(PKG_RELRO)),1)
     TARGET_CFLAGS += -Wl,-z,relro
-    TARGET_LDFLAGS += -zrelro
+    TARGET_LDFLAGS += -Wl,-z,relro
   endif
 endif
 ifdef CONFIG_PKG_RELRO_FULL
   ifeq ($(strip $(PKG_RELRO)),1)
     TARGET_CFLAGS += -Wl,-z,now -Wl,-z,relro
-    TARGET_LDFLAGS += -znow -zrelro
+    TARGET_LDFLAGS += -Wl,-z,now -Wl,-z,relro
   endif
 endif
 
 ifdef CONFIG_PKG_DT_RELR
   ifeq ($(strip $(PKG_DT_RELR)),1)
     TARGET_CFLAGS += -Wl,-z,pack-relative-relocs
-    TARGET_LDFLAGS += -zpack-relative-relocs
+    TARGET_LDFLAGS += -Wl,-z,pack-relative-relocs
   endif
 endif
 
