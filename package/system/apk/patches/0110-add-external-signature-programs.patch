@@ -1,0 +1,258 @@
+From: Paul Spooren <mail@aparcar.org>
+Subject: [PATCH] add support for external signature programs
+
+Add signatures of version 1, which external programs make and check. The
+signed message is a line of text with the schema and the SHA-512 of the
+adb block. This allows signature formats which the crypto backend lacks,
+such as SSH signatures, and private keys which apk can't access.
+
+--external-signer is used in addition to --sign-key. Releases without this
+change ignore signatures of version 1, so a file can have both.
+
+Signed-off-by: Paul Spooren <mail@aparcar.org>
+---
+--- a/doc/apk.8.scd
++++ b/doc/apk.8.scd
+@@ -147,6 +147,13 @@
+ *--check-certificate*[=_BOOL_]
+ 	When disabled, omits the validation of the HTTPS server certificate.
+ 
++*--external-verifier* _PROGRAM_
++	Check signatures made with *--external-signer* using _PROGRAM_. It gets the
++	directory of the trusted keys and the signed message as arguments, and
++	the signature on the standard input. The signature is trusted if it exits
++	with status 0. Defaults to _/usr/libexec/apk-verify_ unless *--root* is
++	used. Without the program such signatures are ignored.
++
+ *--force*, *-f*
+ 	Enable selected --force-\* options (deprecated).
+ 
+@@ -346,6 +353,11 @@
+ *--sign-key* _KEYFILE_
+ 	Sign the file with a private key in the specified _KEYFILE_.
+ 
++*--external-signer* _COMMAND_
++	Sign the file with an external program. The shell runs _COMMAND_ with the
++	message to sign as an additional argument. It must print the signature.
++	See *--external-verifier* for the counterpart.
++
+ # ENVIRONMENT
+ 
+ *APK_CONFIG*
+--- a/libapk/adb.c
++++ b/libapk/adb.c
+@@ -2,6 +2,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <errno.h>
++#include <limits.h>
++#include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/uio.h>
+@@ -15,6 +17,8 @@
+ #include "apk_io_internal.h"
+ #include "apk_list.h"
+ #include "apk_trust.h"
++#include "apk_print.h"
++#include "apk_process.h"
+ #include "apk_extract.h"
+ 
+ static char padding_zeroes[ADB_BLOCK_ALIGNMENT] = {0};
+@@ -1222,6 +1226,7 @@
+ 
+ /* Signatures */
+ #define ADB_MAX_SIGNATURE_LEN 65536
++#define ADB_V1_MESSAGE_MAX 192
+ #define ADB_V0_SIGNED_MAX (sizeof(uint32_t) + sizeof(struct adb_sign_v0) + APK_DIGEST_LENGTH_MAX)
+ 
+ // The message signed by a v0 signature: schema, signature header and the adb digest
+@@ -1237,6 +1242,65 @@
+ 	return apk_blob_pushed(APK_BLOB_PTR_LEN((char *) buf, ADB_V0_SIGNED_MAX), to);
+ }
+ 
++// The message signed by a v1 signature. It is text, as it is an argument of
++// the external programs, and whoever signs can see what it is.
++static int adb_v1_message(char *buf, size_t sz, uint32_t schema, apk_blob_t md)
++{
++	char hex[2*APK_DIGEST_LENGTH_SHA512];
++	apk_blob_t to = APK_BLOB_BUF(hex);
++
++	apk_blob_push_hexdump(&to, md);
++	if (APK_BLOB_IS_NULL(to)) return -APKE_BUFFER_SIZE;
++	return apk_fmt(buf, sz, "apk adb schema=%08x sha512=%.*s", schema, (int) (to.ptr - hex), hex);
++}
++
++static int adb_v1_sign(struct apk_trust *trust, uint32_t schema, apk_blob_t md, uint8_t *sig, size_t *siglen)
++{
++	char msg[ADB_V1_MESSAGE_MAX], cmd[PATH_MAX];
++	char *argv[] = { "/bin/sh", "-c", cmd, "sh", msg, NULL };
++	struct apk_istream *is;
++	ssize_t len;
++	int r;
++
++	r = adb_v1_message(msg, sizeof msg, schema, md);
++	if (r < 0) return r;
++	r = apk_fmt(cmd, sizeof cmd, "%s \"$1\"", trust->sign_program);
++	if (r < 0) return r;
++
++	is = apk_process_istream(argv, trust->out, "external signer: ");
++	if (IS_ERR(is)) return PTR_ERR(is);
++	len = apk_istream_read_max(is, sig, *siglen);
++	r = apk_istream_close(is);
++	if (len < 0) return len;
++	if (r || len == 0 || len == *siglen) return -APKE_CRYPTO_ERROR;
++	*siglen = len;
++	return 0;
++}
++
++static int adb_v1_verify(struct apk_trust *trust, uint32_t schema, apk_blob_t md, apk_blob_t sig)
++{
++	char msg[ADB_V1_MESSAGE_MAX];
++	char *argv[] = { (char *) trust->verify_program, (char *) trust->keys_dir, msg, NULL };
++	struct apk_process p;
++	struct apk_istream is;
++	int r;
++
++	r = adb_v1_message(msg, sizeof msg, schema, md);
++	if (r < 0) return r;
++	r = apk_process_init(&p, apk_last_path_segment(argv[0]), "", trust->out, apk_istream_from_blob(&is, sig));
++	if (r) return r;
++	r = apk_process_spawn(&p, argv[0], argv, NULL);
++	if (r) {
++		apk_err(trust->out, "%s: %s", argv[0], apk_error_str(r));
++		// There is no process for apk_process_run() to wait for
++		close(p.pipe_stdin[1]);
++		close(p.pipe_stdout[0]);
++		close(p.pipe_stderr[0]);
++		return r;
++	}
++	return apk_process_run(&p);
++}
++
+ int adb_trust_write_signatures(struct apk_trust *trust, struct adb *db, struct adb_verify_ctx *vfy, struct apk_ostream *os)
+ {
+ 	union {
+@@ -1274,6 +1338,15 @@
+ 		r = adb_c_block(os, ADB_BLOCK_SIG, APK_BLOB_PTR_LEN((char*) &sig, sizeof(sig.v0) + siglen));
+ 		if (r < 0) goto err;
+ 	}
++	if (trust->sign_program) {
++		sig.hdr = (struct adb_sign_hdr) { .sign_ver = 1, .hash_alg = APK_DIGEST_SHA512 };
++		siglen = sizeof sig.buf - sizeof sig.hdr;
++		r = adb_v1_sign(trust, db->schema, md, sig.buf + sizeof sig.hdr, &siglen);
++		if (r != 0) goto err;
++
++		r = adb_c_block(os, ADB_BLOCK_SIG, APK_BLOB_PTR_LEN((char*) &sig, sizeof(sig.hdr) + siglen));
++		if (r < 0) goto err;
++	}
+ 	return 0;
+ err:
+ 	apk_ostream_cancel(os, r);
+@@ -1293,6 +1366,16 @@
+ 	if (sigb.len < sizeof(struct adb_sign_hdr)) return -APKE_ADB_SIGNATURE;
+ 
+ 	sig  = (struct adb_sign_hdr *) sigb.ptr;
++	if (sig->sign_ver == 1) {
++		if (sig->hash_alg != APK_DIGEST_SHA512) return -APKE_ADB_SIGNATURE;
++		if (!trust->verify_program || access(trust->verify_program, X_OK) != 0)
++			return -APKE_SIGNATURE_UNTRUSTED;
++		if (adb_digest_adb(vfy, sig->hash_alg, db->adb, &md) != 0) return -APKE_ADB_SIGNATURE;
++		if (adb_v1_verify(trust, db->schema, md,
++				APK_BLOB_PTR_LEN(sigb.ptr + sizeof *sig, sigb.len - sizeof *sig)) != 0)
++			return -APKE_SIGNATURE_UNTRUSTED;
++		return 0;
++	}
+ 	if (sig->sign_ver != 0) return -APKE_ADB_SIGNATURE;
+ 	if (sigb.len < sizeof(struct adb_sign_v0)) return -APKE_ADB_SIGNATURE;
+ 	sig0 = (struct adb_sign_v0 *) sigb.ptr;
+--- a/libapk/apk_trust.h
++++ b/libapk/apk_trust.h
+@@ -17,11 +17,18 @@
+ 
+ };
+ 
++struct apk_out;
++
+ struct apk_trust {
+ 	struct apk_digest_ctx dctx;
+ 	struct list_head trusted_key_list;
+ 	struct list_head private_key_list;
+ 	unsigned int allow_untrusted : 1;
++
++	// Programs that make and check signatures of version 1
++	const char *sign_program, *verify_program;
++	const char *keys_dir;
++	struct apk_out *out;
+ };
+ 
+ void apk_trust_init(struct apk_trust *trust);
+--- a/libapk/context.c
++++ b/libapk/context.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <errno.h>
++#include <limits.h>
+ #include <unistd.h>
+ #include <sys/stat.h>
+ #include "apk_internal.h"
+@@ -80,6 +81,18 @@
+ 	if (!ac->cache_dir) ac->cache_dir = "etc/apk/cache";
+ 	else ac->cache_dir_set = 1;
+ 	if (!ac->root) ac->root = "/";
++
++	ac->trust.out = &ac->out;
++	// The program is not taken from another root, that may be a foreign system
++	if (!ac->trust.verify_program && !strcmp(ac->root, "/")) ac->trust.verify_program = "/usr/libexec/apk-verify";
++	if (ac->keys_dir && ac->keys_dir[0] == '/') {
++		ac->trust.keys_dir = ac->keys_dir;
++	} else {
++		char buf[PATH_MAX];
++		apk_blob_t b = apk_blob_fmt(buf, sizeof buf, "%s/%s", ac->root, ac->keys_dir ?: "etc/apk/keys");
++		if (APK_BLOB_IS_NULL(b)) return -ENAMETOOLONG;
++		ac->trust.keys_dir = apk_balloc_cstr(&ac->ba, b);
++	}
+ 	if (ac->cache_predownload) ac->cache_packages = 1;
+ 
+ 	if (!strcmp(ac->root, "/")) {
+--- a/src/apk.c
++++ b/src/apk.c
+@@ -50,6 +50,7 @@
+ 	OPT(OPT_GLOBAL_cache_packages,		APK_OPT_BOOL "cache-packages") \
+ 	OPT(OPT_GLOBAL_cache_predownload,	APK_OPT_BOOL "cache-predownload") \
+ 	OPT(OPT_GLOBAL_check_certificate,	APK_OPT_BOOL "check-certificate") \
++	OPT(OPT_GLOBAL_external_verifier,	APK_OPT_ARG "external-verifier") \
+ 	OPT(OPT_GLOBAL_force,			APK_OPT_SH("f") "force") \
+ 	OPT(OPT_GLOBAL_force_binary_stdout,	"force-binary-stdout") \
+ 	OPT(OPT_GLOBAL_force_broken_world,	"force-broken-world") \
+@@ -132,6 +133,9 @@
+ 	case OPT_GLOBAL_check_certificate:
+ 		ac->url_no_check_certificate = !APK_OPTARG_VAL(optarg);
+ 		break;
++	case OPT_GLOBAL_external_verifier:
++		ac->trust.verify_program = optarg;
++		break;
+ 	case OPT_GLOBAL_force:
+ 		ac->force |= APK_FORCE_OVERWRITE | APK_FORCE_OLD_APK
+ 			| APK_FORCE_NON_REPOSITORY | APK_FORCE_BINARY_STDOUT;
+@@ -287,7 +291,8 @@
+ 
+ #define GENERATION_OPTIONS(OPT) \
+ 	OPT(OPT_GENERATION_compression,	APK_OPT_ARG APK_OPT_SH("c") "compression") \
+-	OPT(OPT_GENERATION_sign_key,	APK_OPT_ARG "sign-key")
++	OPT(OPT_GENERATION_sign_key,	APK_OPT_ARG "sign-key") \
++	OPT(OPT_GENERATION_external_signer, APK_OPT_ARG "external-signer")
+ 
+ APK_OPTIONS(optgroup_generation_desc, GENERATION_OPTIONS);
+ 
+@@ -311,6 +316,9 @@
+ 		}
+ 		list_add_tail(&key->key_node, &trust->private_key_list);
+ 		break;
++	case OPT_GENERATION_external_signer:
++		trust->sign_program = optarg;
++		break;
+ 	default:
+ 		return -ENOTSUP;
+ 	}

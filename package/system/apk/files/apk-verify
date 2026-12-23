@@ -1,0 +1,21 @@
+#!/bin/sh
+# Called by apk to check a signature made by scripts/apk-sign.sh
+# 1: directory of the trusted keys, 2: signed message, stdin: signature
+
+NAMESPACE="apk@openwrt.org"
+
+dir="$(mktemp -d)" || exit 1
+trap 'rm -rf "$dir"' EXIT
+
+cat > "$dir/sig"
+grep -hs . "$1"/*.pub > "$dir/keys"
+
+if command -v dropbearverify >/dev/null; then
+	printf '%s' "$2" | dropbearverify -n "$NAMESPACE" /proc/self/fd/0 \
+		"$dir/sig" "$dir/keys" >/dev/null
+else
+	# the build host
+	sed 's/^/* /' "$dir/keys" > "$dir/signers"
+	printf '%s' "$2" | ssh-keygen -Y verify -n "$NAMESPACE" -I apk \
+		-f "$dir/signers" -s "$dir/sig" >/dev/null
+fi
