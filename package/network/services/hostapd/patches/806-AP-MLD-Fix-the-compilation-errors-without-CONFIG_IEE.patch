@@ -1,0 +1,89 @@
+From 9a771d4d7916b799f3aa3afdfd595e04ab2741a4 Mon Sep 17 00:00:00 2001
+From: Shwetha G K <kshwetha@qti.qualcomm.com>
+Date: Thu, 19 Feb 2026 09:38:43 +0530
+Subject: [PATCH] AP MLD: Fix the compilation errors without
+ CONFIG_IEEE80211BE
+
+Fix the compilation errors by protecting the access to mld_ap in
+RNR handlers for the CONFIG_IEEE80211BE disabled case.
+
+Fixes: 7907603de14d ("RNR: Fix RNR issues in legacy Beacon frames")
+Signed-off-by: Shwetha G K <kshwetha@qti.qualcomm.com>
+---
+ src/ap/ieee802_11.c | 23 +++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -7991,6 +7991,12 @@ static bool hostapd_skip_rnr(size_t i, s
+ 			     struct hostapd_data *reporting_hapd,
+ 			     struct hostapd_data *bss, u8 *match_idx)
+ {
++	bool reporting_ap_mld = false;
++
++#ifdef CONFIG_IEEE80211BE
++	reporting_ap_mld = !!reporting_hapd->conf->mld_ap;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (!mld_update && skip_profiles &&
+ 	    i >= skip_profiles->start && i < skip_profiles->end)
+ 		return true;
+@@ -7998,8 +8004,7 @@ static bool hostapd_skip_rnr(size_t i, s
+ 	/* No need to report if length is for normal TBTT and both the reporting
+ 	 * AP and neighbor AP are affiliated with an AP MLD. MLD TBTT will
+ 	 * include this. */
+-	if (tbtt_info_len == RNR_TBTT_INFO_LEN && ap_mld &&
+-	    reporting_hapd->conf->mld_ap)
++	if (tbtt_info_len == RNR_TBTT_INFO_LEN && ap_mld && reporting_ap_mld)
+ 		return true;
+ 
+ 	/* No need to report if length is for MLD TBTT and the BSS is not
+@@ -8045,6 +8050,11 @@ hostapd_eid_rnr_iface_len(struct hostapd
+ 	size_t i, start;
+ 	u8 tbtt_info_len = mld_update ? RNR_TBTT_INFO_MLD_LEN :
+ 		RNR_TBTT_INFO_LEN;
++	bool reporting_ap_mld = false;
++
++#ifdef CONFIG_IEEE80211BE
++	reporting_ap_mld = !!reporting_hapd->conf->mld_ap;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ repeat_rnr_len:
+ 	start = 0;
+@@ -8099,7 +8109,7 @@ repeat_rnr_len:
+ 	 * ML TBTTs if the reporting AP is affiliated with an AP MLD.
+ 	 */
+ 	if (!mld_update && tbtt_info_len == RNR_TBTT_INFO_LEN &&
+-	    reporting_hapd->conf->mld_ap) {
++	    reporting_ap_mld) {
+ 		tbtt_info_len = RNR_TBTT_INFO_MLD_LEN;
+ 
+ 		/* If no TBTT was found, adjust the len and total_len since it
+@@ -8438,6 +8448,7 @@ static u8 * hostapd_eid_rnr_iface(struct
+ 	u8 tbtt_count, total_tbtt_count = 0, op_class, channel;
+ 	u8 tbtt_info_len = mld_update ? RNR_TBTT_INFO_MLD_LEN :
+ 		RNR_TBTT_INFO_LEN;
++	bool reporting_ap_mld = false;
+ 
+ 	if (!(iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA) || !iface->freq)
+ 		return eid;
+@@ -8449,6 +8460,10 @@ static u8 * hostapd_eid_rnr_iface(struct
+ 	    NUM_HOSTAPD_MODES)
+ 		return eid;
+ 
++#ifdef CONFIG_IEEE80211BE
++	reporting_ap_mld = !!reporting_hapd->conf->mld_ap;
++#endif /* CONFIG_IEEE80211BE */
++
+ repeat_rnr:
+ 	start = 0;
+ 	tbtt_count = 0;
+@@ -8486,7 +8501,7 @@ repeat_rnr:
+ 	 * ML TBTTs if the reporting AP is affiliated with an AP MLD.
+ 	 */
+ 	if (!mld_update && tbtt_info_len == RNR_TBTT_INFO_LEN &&
+-	    reporting_hapd->conf->mld_ap) {
++	    reporting_ap_mld) {
+ 		tbtt_info_len = RNR_TBTT_INFO_MLD_LEN;
+ 		goto repeat_rnr;
+ 	}
