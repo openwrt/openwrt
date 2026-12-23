@@ -76,8 +76,9 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
-	alphion,asee-1447)
-		alphion_asee1447_check_slot || return 1
+	alphion,asee-1447|\
+	eltex,rg-5520)
+		platform_check_image_rtl9607c_oneslot || return 1
 		;;
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
@@ -85,36 +86,6 @@ platform_check_image() {
 	esac
 
 	return 0
-}
-
-# Both slots hold stock firmware. The committed one (sw_commit), which
-# U-Boot boots, and an older one left over from a previous update.
-# OpenWrt always installs to slot 1, so a first install is only allowed
-# if the committed stock firmware is in slot 0. If it is in slot 1,
-# refuse unless the user forces it with -F or changes sw_commit.
-alphion_asee1447_check_slot() {
-	local commit_slot
-
-	[ "$(rootfs_type)" = "tmpfs" ] || return 0
-
-	commit_slot=$(fw_printenv -n sw_commit 2>/dev/null)
-	case "$commit_slot" in
-	0)
-		return 0
-		;;
-	1)
-		echo "alphion,asee-1447: The active stock firmware is in slot 1." >&2
-		echo "Installing OpenWrt will overwrite slot 1 containing the active stock firmware." >&2
-		echo "Set sw_commit=0 to switch to slot 0 and retry," >&2
-		echo "or use sysupgrade -F to overwrite slot 1 anyway." >&2
-		return 1
-		;;
-	*)
-		echo "alphion,asee-1447: Could not read sw_commit from U-Boot environment." >&2
-		echo "Refusing to install OpenWrt." >&2
-		return 1
-		;;
-	esac
 }
 
 # Active slot is a "bootpartition" variable in the SYSINFO mtd
