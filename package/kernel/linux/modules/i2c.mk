@@ -179,7 +179,8 @@ $(eval $(call KernelPackage,i2c-hid))
 
 
 I2C_HID_ACPI_MODULES:= \
-  CONFIG_I2C_HID_ACPI:drivers/hid/i2c-hid/i2c-hid-acpi
+  CONFIG_I2C_HID_ACPI:drivers/hid/i2c-hid/i2c-hid-acpi \
+  CONFIG_I2C_HID_ACPI:drivers/hid/i2c-hid/i2c-hid-acpi-prp0001
 
 define KernelPackage/i2c-hid-acpi
   $(call i2c_defaults,$(I2C_HID_ACPI_MODULES),61)
