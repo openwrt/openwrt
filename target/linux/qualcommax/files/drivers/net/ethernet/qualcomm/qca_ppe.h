@@ -1623,8 +1623,9 @@ struct qca_ppe_priv {
 	int uplink_dev;
 	char uplink_name[IFNAMSIZ];
 	/* Where the uplink device meets the switch: the port, and the VLAN and
-	 * PPPoE session on it, zero for none. ul_port is -1 while the path is
-	 * not known. ul_tpid is the VLAN's protocol, zero when the port
+	 * PPPoE session on it, zero for none. ul_port is PPE_UL_UNKNOWN while
+	 * the path is not known, and PPE_UL_FOREIGN when it leads to a port of
+	 * another switch. ul_tpid is the VLAN's protocol, zero when the port
 	 * carries more than one tag. ul_dev is the uplink_dev the path was resolved
 	 * for, zero when the upload shaper's device stood in. Written under
 	 * flow_lock and ul_seq.
@@ -1979,6 +1980,10 @@ int ppe_flow_root_qdisc(struct qca_ppe_priv *priv, int port,
 void ppe_flow_root_gone(struct qca_ppe_priv *priv, int port);
 int ppe_flow_shaper_set(struct qca_ppe_priv *priv, bool upload,
 			const char *name);
+
+/* Values of ul_port that name no port of this switch. */
+#define PPE_UL_UNKNOWN		(-1)
+#define PPE_UL_FOREIGN		(-2)
 
 /* An ifindex takes all of an int, so the flags go above it. */
 #define PPE_XDEV_IFINDEX	GENMASK_ULL(31, 0)

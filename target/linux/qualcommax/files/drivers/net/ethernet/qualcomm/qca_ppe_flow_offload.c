@@ -1364,8 +1364,8 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
 
 /* Find where the uplink device - or, unnamed, the upload shaper's - meets the
  * switch, the way the flowtable resolves a device: down through PPPoE and
- * VLAN to a port of this switch. A path that does not reach one leaves
- * ul_port at -1. Returns whether it changed.
+ * VLAN to a port of this switch. A path that reaches no switch port leaves
+ * ul_port at PPE_UL_UNKNOWN. Returns whether it changed.
  *
  * The VLAN is the one the frames carry on the port, as the walk leaves it in
  * the path context: a VLAN device adds its tag, and a VLAN-filtering bridge
@@ -1373,14 +1373,20 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
  * tag off for a port that is an untagged one (br_fill_forward_path()). With
  * two tags on the port only the topmost VID and no protocol are recorded, as
  * nothing that builds the uplink's frames puts on more than one tag.
+ *
+ * The first switch port decides. The path goes on to its conduit, and that of
+ * a port of another switch may be a port of this one, which the frames only
+ * reach with the other switch's tag. No port of this switch is such an uplink
+ * (PPE_UL_FOREIGN).
  */
 static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 {
-	int port = -1, vid = 0, sid = 0, i;
+	int port = PPE_UL_UNKNOWN, vid = 0, sid = 0, i;
 	u64 h_dest = 0, h_source = 0;
 	__be16 tpid = 0;
 	struct net_device_path_ctx ctx = {};
 	struct net_device_path_stack stack;
+	struct dsa_port *dp = NULL;
 	struct net_device *dev;
 	bool changed;
 
@@ -1391,9 +1397,8 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 	dev = i ? dev_get_by_index_rcu(&init_net, i) : NULL;
 	ctx.dev = dev;
 	if (dev && !dev_fill_forward_path(&ctx, &stack)) {
-		for (i = 0; i < stack.num_paths; i++) {
+		for (i = 0; i < stack.num_paths && !dp; i++) {
 			const struct net_device_path *path = &stack.path[i];
-			struct dsa_port *dp;
 
 			switch (path->type) {
 			case DEV_PATH_PPPOE:
@@ -1407,8 +1412,8 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 				break;
 			case DEV_PATH_DSA:
 				dp = dsa_port_from_netdev((struct net_device *)path->dev);
-				if (!IS_ERR(dp) && dp->ds == &priv->ds)
-					port = path->dsa.port;
+				port = !IS_ERR(dp) && dp->ds == &priv->ds ?
+				       path->dsa.port : PPE_UL_FOREIGN;
 				if (!h_source)
 					h_source = ether_addr_to_u64(path->dev->dev_addr);
 				break;
@@ -1812,12 +1817,13 @@ static bool ppe_cpu_xmit_ok(const struct ppe_flow_data *data)
 /* Whether a flow's side of the switch is the shaped uplink: the port, VLAN
  * and, upstream, the PPPoE session the upload shaper's device sits on. A
  * second routed port, a DMZ or another VLAN on the WAN port is not, and its
- * flows stay in hardware. Until the path is known, any routed port is.
+ * flows stay in hardware. Until the path is known, any routed port is. With an
+ * uplink on another switch, none is.
  */
 static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, u16 vid,
 			       u16 sid, bool upload)
 {
-	if (priv->ul_port < 0)
+	if (priv->ul_port == PPE_UL_UNKNOWN)
 		return !priv->port_br_dev[port];
 
 	/* The VLAN of a flow in hardware is an 802.1Q one: a flow with the
@@ -4390,7 +4396,7 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 				    sizeof(*priv->my_mac), GFP_KERNEL);
 	priv->flow_slot = devm_kcalloc(dev, priv->data->num_flow_entries,
 				       sizeof(*priv->flow_slot), GFP_KERNEL);
-	priv->ul_port = -1;
+	priv->ul_port = PPE_UL_UNKNOWN;
 	seqlock_init(&priv->ul_seq);
 	if (!priv->eg_l3_if || !priv->pub_ip || !priv->nexthop ||
 	    !priv->host_ref || !priv->my_mac || !priv->flow_slot)
