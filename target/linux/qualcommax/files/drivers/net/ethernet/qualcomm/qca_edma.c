@@ -3785,16 +3785,6 @@ static netdev_features_t edma_ndo_features_check(struct sk_buff *skb,
 	      edma_tx_fraglist_thoff(skb, skb_network_offset(skb)) < 0)))
 		features &= ~NETIF_F_GSO_MASK;
 
-	/* The switch inserts a C-tag behind an S-tag already in the frame and
-	 * drops a tag of the type the frame starts with, so on a tagged frame
-	 * only an S-tag over a C-tag comes out as the outer tag.
-	 */
-	if (skb_vlan_tag_present(skb) && eth_type_vlan(skb->protocol) &&
-	    (skb->vlan_proto != htons(ETH_P_8021AD) ||
-	     skb->protocol != htons(ETH_P_8021Q)))
-		features &= ~(NETIF_F_HW_VLAN_CTAG_TX |
-			      NETIF_F_HW_VLAN_STAG_TX);
-
 	return vlan_features_check(skb, features);
 }
 
@@ -3833,6 +3823,32 @@ static u16 edma_tx_port(struct sk_buff *skb, struct net_device *netdev,
 	       ((ffs(ports) - 1) & EDMA_DST_PORT_ID_MASK);
 }
 
+/* The switch inserts a C-tag behind an S-tag already in the frame and drops a
+ * tag of the type the frame starts with, so on a tagged frame it is only given
+ * an S-tag over a C-tag. Any other tag is put in here, at the end of a MAC
+ * header of @mac_len: the features check cannot leave it to the stack, which
+ * puts it in front of the QCA tag.
+ */
+static int edma_tx_vlan_push(struct sk_buff *skb, unsigned int mac_len)
+{
+	int ret;
+
+	if (!skb_vlan_tag_present(skb) || !eth_type_vlan(skb->protocol) ||
+	    (skb->vlan_proto == htons(ETH_P_8021AD) &&
+	     skb->protocol == htons(ETH_P_8021Q)))
+		return 0;
+
+	ret = __vlan_insert_inner_tag(skb, skb->vlan_proto,
+				      skb_vlan_tag_get(skb), mac_len);
+	if (ret)
+		return ret;
+
+	skb->protocol = skb->vlan_proto;
+	__vlan_hwaccel_clear_tag(skb);
+
+	return 0;
+}
+
 static netdev_tx_t edma_xmit_frame(struct edma_queue *q, struct sk_buff *skb,
 				   struct net_device *netdev, u16 src_info,
 				   u16 dst_info, bool tagged)
@@ -3858,6 +3874,9 @@ static netdev_tx_t edma_xmit_frame(struct edma_queue *q, struct sk_buff *skb,
 		goto drop;
 
 	if (edma_tx_needs_linearize(skb) && skb_linearize(skb))
+		goto drop;
+
+	if (edma_tx_vlan_push(skb, ETH_HLEN + (tagged ? QCA_HDR_LEN : 0)))
 		goto drop;
 
 	/* skb_padto() zero-fills the tailroom but leaves the tail where it
@@ -5007,12 +5026,14 @@ static int edma_probe(struct platform_device *pdev)
 	netdev->hw_features = NETIF_F_RXCSUM | NETIF_F_IP_CSUM |
 			      NETIF_F_IPV6_CSUM | NETIF_F_SG | NETIF_F_TSO |
 			      NETIF_F_TSO6 | NETIF_F_RXHASH | NETIF_F_FRAGLIST |
-			      NETIF_F_GSO_FRAGLIST |
-			      NETIF_F_HW_VLAN_CTAG_RX | NETIF_F_HW_VLAN_CTAG_TX |
-			      NETIF_F_HW_VLAN_STAG_TX;
-	netdev->features = netdev->hw_features;
+			      NETIF_F_GSO_FRAGLIST | NETIF_F_HW_VLAN_CTAG_RX;
+	/* Insertion cannot be turned off, for the reason edma_tx_vlan_push()
+	 * gives.
+	 */
+	netdev->features = netdev->hw_features | NETIF_F_HW_VLAN_CTAG_TX |
+			   NETIF_F_HW_VLAN_STAG_TX;
 	/* A DSA user port takes its features from the conduit's vlan_features. */
-	netdev->vlan_features = netdev->hw_features & ~NETIF_F_HW_VLAN_CTAG_RX;
+	netdev->vlan_features = netdev->features & ~NETIF_F_HW_VLAN_CTAG_RX;
 	netdev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
 	netdev->max_mtu = EDMA_MAX_MTU;
 	netdev->needed_headroom = EDMA_TX_PREHDR_SIZE;
