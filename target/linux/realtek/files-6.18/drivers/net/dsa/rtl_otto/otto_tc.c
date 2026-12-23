@@ -688,9 +688,9 @@ out_unlock:
 static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 				struct flow_cls_offload *cls_flower)
 {
-	struct rtl83xx_flow *flow;
-	unsigned long lastused = 0;
 	u32 total_packets, new_packets = 0;
+	struct rtl83xx_flow *flow;
+	u64 lastused = 0;
 	int err = 0;
 
 	dev_dbg(priv->dev, "reading flower rule stats\n");
@@ -720,6 +720,12 @@ static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 
 		new_packets = total_packets - flow->rule.last_packet_cnt;
 		flow->rule.last_packet_cnt = total_packets;
+
+		/* The TC core keeps the largest time, and on 32 bit jiffies starts
+		 * again at 0 five minutes after boot
+		 */
+		if (new_packets)
+			lastused = get_jiffies_64();
 	}
 
 	/* We have no byte counter, report packets only */
