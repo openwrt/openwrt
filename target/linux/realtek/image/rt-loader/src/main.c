@@ -68,9 +68,9 @@ void *relocate(void *src, int len, unsigned long reg_a1, unsigned long reg_a2)
 	unsigned int offs;
 	unsigned int max_mem = board_get_memory();
 
-	/* Limit to 256MB lowmem */
-	if (max_mem > 0x10000000UL)
-		max_mem = 0x10000000UL;
+	/* Limit relocation to low memory, or a lower board-specific limit. */
+	if (max_mem > MEM_LIMIT)
+		max_mem = MEM_LIMIT;
 
 	/* Avoid collision with U-Boot argument / environment tables. */
 	for (int i = 0; i < 2; i++) {
@@ -139,7 +139,9 @@ void *decompress(void *out, void *in, int len)
 		board_panic();
 
 	printf("Final kernel size is %d bytes\n", outlen);
+	board_wdt_kick();
 	flush_cache(out, outlen);
+	board_wdt_kick();
 
 	return out;
 }
@@ -214,6 +216,8 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	void *kernel_addr = (void *)KERNEL_ADDR; /* from makefile */
 	entry_func_t fn;
 
+	board_wdt_kick();
+
 	/*
 	 * During first run relocate the whole package to the end of memory. Use
 	 * _my_load_size as relocation length. That includes the bss section, aka
@@ -242,5 +246,6 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	fn = decompress(_kernel_load_addr, _kernel_data_addr, _kernel_data_size);
 
 	printf("Booting kernel from 0x%08x ...\n\n", fn);
+	board_wdt_kick();
 	fn(reg_a0, reg_a1, reg_a2, reg_a3);
 }
