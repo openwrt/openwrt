@@ -1,0 +1,26 @@
+From: fanboy <fanboy@openwrt.org>
+Date: Sat, 19 Dec 2026 14:27:47 -1000
+Subject: [PATCH] crypto: eip93 - drop IRQF_ONESHOT from the hard IRQ handler
+
+The driver requests its interrupt with IRQF_ONESHOT but without a
+threaded handler. Linux 7.3 warns about that in __setup_irq().
+
+The handler masks the interrupt and schedules a tasklet, so it does not
+need a thread. Use devm_request_irq() without the flag.
+
+Signed-off-by: John Audia <therealgraysky@proton.me>
+---
+--- a/drivers/crypto/inside-secure/eip93/eip93-main.c
++++ b/drivers/crypto/inside-secure/eip93/eip93-main.c
+@@ -430,9 +430,8 @@ static int eip93_crypto_probe(struct pla
+ 	if (eip93->irq < 0)
+ 		return eip93->irq;
+ 
+-	ret = devm_request_threaded_irq(eip93->dev, eip93->irq, eip93_irq_handler,
+-					NULL, IRQF_ONESHOT,
+-					dev_name(eip93->dev), eip93);
++	ret = devm_request_irq(eip93->dev, eip93->irq, eip93_irq_handler, 0,
++			       dev_name(eip93->dev), eip93);
+ 	if (ret)
+ 		return ret;
+ 
