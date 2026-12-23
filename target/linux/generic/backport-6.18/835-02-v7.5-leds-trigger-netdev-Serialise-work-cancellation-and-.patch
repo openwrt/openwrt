@@ -1,0 +1,145 @@
+From be29a52d48b5c61ff9c9c3d092af43b2365af809 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Wed, 21 Oct 2026 12:32:16 +0000
+Subject: [PATCH] leds: trigger: netdev: Serialise work cancellation and state
+ updates
+
+set_device_name() and netdev_trig_notify() cancel trigger_data->work
+before acquiring trigger_data->lock, whilst netdev_led_attr_store() and
+interval_store() cancel trigger_data->work, update trigger_data state,
+and call set_baseline_state() without holding trigger_data->lock at all.
+
+Because set_baseline_state() can re-arm trigger_data->work outside the
+lock, a concurrent notifier or sysfs store can re-schedule
+netdev_trig_work() after cancel_delayed_work_sync() has returned and
+whilst set_device_name() or netdev_trig_notify() is replacing or
+dropping trigger_data->net_dev, leading to a use-after-free in
+netdev_trig_work().
+
+Move cancel_delayed_work_sync() inside trigger_data->lock in
+set_device_name() and netdev_trig_notify(), and hold trigger_data->lock
+across work cancellation, state updates, and set_baseline_state() in
+netdev_led_attr_store() and interval_store().
+
+Fixes: 06f502f57d0d ("leds: trigger: Introduce a NETDEV trigger")
+Closes: https://sashiko.dev/#/bug/linux-b2b6c3bb-8017-4623-94d4-2999efa6a663
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/20261021123406.3163547-8-lee@kernel.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+[6.18: adjust context, set_device_name() does not take the netdev
+ instance lock, and the trigger has no link speeds above 10G, which came
+ with 7ddc04d1bd08 ("leds: trigger: netdev: Extend speeds up to 100G")]
+---
+ drivers/leds/trigger/ledtrig-netdev.c | 35 ++++++++++++++++++++++++----------
+ 1 file changed, 25 insertions(+), 10 deletions(-)
+
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -264,14 +264,14 @@ static int set_device_name(struct led_ne
+ 	if (size >= IFNAMSIZ)
+ 		return -EINVAL;
+ 
+-	cancel_delayed_work_sync(&trigger_data->work);
+-
+ 	/*
+ 	 * Take RTNL lock before trigger_data lock to prevent potential
+ 	 * deadlock with netdev notifier registration.
+ 	 */
+ 	mutex_lock(&trigger_data->lock);
+ 
++	cancel_delayed_work_sync(&trigger_data->work);
++
+ 	if (trigger_data->net_dev) {
+ 		dev_put(trigger_data->net_dev);
+ 		trigger_data->net_dev = NULL;
+@@ -359,7 +359,7 @@ static ssize_t netdev_led_attr_store(str
+ {
+ 	struct led_netdev_data *trigger_data = led_trigger_get_drvdata(dev);
+ 	struct led_classdev *led_cdev = trigger_data->led_cdev;
+-	unsigned long state, mode = trigger_data->mode;
++	unsigned long state, mode;
+ 	int ret;
+ 	int bit;
+ 
+@@ -387,6 +387,9 @@ static ssize_t netdev_led_attr_store(str
+ 		return -EINVAL;
+ 	}
+ 
++	mutex_lock(&trigger_data->lock);
++
++	mode = trigger_data->mode;
+ 	if (state)
+ 		set_bit(bit, &mode);
+ 	else
+@@ -398,8 +401,10 @@ static ssize_t netdev_led_attr_store(str
+ 	     test_bit(TRIGGER_NETDEV_LINK_1000, &mode) ||
+ 	     test_bit(TRIGGER_NETDEV_LINK_2500, &mode) ||
+ 	     test_bit(TRIGGER_NETDEV_LINK_5000, &mode) ||
+-	     test_bit(TRIGGER_NETDEV_LINK_10000, &mode)))
++	     test_bit(TRIGGER_NETDEV_LINK_10000, &mode))) {
++		mutex_unlock(&trigger_data->lock);
+ 		return -EINVAL;
++	}
+ 
+ 	cancel_delayed_work_sync(&trigger_data->work);
+ 
+@@ -407,11 +412,15 @@ static ssize_t netdev_led_attr_store(str
+ 	trigger_data->hw_control = can_hw_control(trigger_data);
+ 
+ 	if (!led_cdev->brightness_set && !led_cdev->brightness_set_blocking &&
+-	    !trigger_data->hw_control)
++	    !trigger_data->hw_control) {
++		mutex_unlock(&trigger_data->lock);
+ 		return -EOPNOTSUPP;
++	}
+ 
+ 	set_baseline_state(trigger_data);
+ 
++	mutex_unlock(&trigger_data->lock);
++
+ 	return size;
+ }
+ 
+@@ -459,13 +468,17 @@ static ssize_t interval_store(struct dev
+ 	unsigned long value;
+ 	int ret;
+ 
+-	if (trigger_data->hw_control)
+-		return -EINVAL;
+-
+ 	ret = kstrtoul(buf, 0, &value);
+ 	if (ret)
+ 		return ret;
+ 
++	mutex_lock(&trigger_data->lock);
++
++	if (trigger_data->hw_control) {
++		mutex_unlock(&trigger_data->lock);
++		return -EINVAL;
++	}
++
+ 	/* impose some basic bounds on the timer interval */
+ 	if (value >= 5 && value <= 10000) {
+ 		cancel_delayed_work_sync(&trigger_data->work);
+@@ -474,6 +487,8 @@ static ssize_t interval_store(struct dev
+ 		set_baseline_state(trigger_data);	/* resets timer */
+ 	}
+ 
++	mutex_unlock(&trigger_data->lock);
++
+ 	return size;
+ }
+ 
+@@ -586,10 +601,10 @@ static int netdev_trig_notify(struct not
+ 	      (evt == NETDEV_REGISTER && !strcmp(dev->name, trigger_data->device_name))))
+ 		return NOTIFY_DONE;
+ 
+-	cancel_delayed_work_sync(&trigger_data->work);
+-
+ 	mutex_lock(&trigger_data->lock);
+ 
++	cancel_delayed_work_sync(&trigger_data->work);
++
+ 	trigger_data->carrier_link_up = false;
+ 	trigger_data->link_speed = SPEED_UNKNOWN;
+ 	trigger_data->duplex = DUPLEX_UNKNOWN;
