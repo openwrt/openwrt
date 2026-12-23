@@ -34,7 +34,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  			goto err_put_clocks;
  		}
  	}
-@@ -1048,8 +1048,10 @@ static int rockchip_pm_add_subdomain(str
+@@ -1081,8 +1081,10 @@ static int rockchip_pm_add_subdomain(str
  		error = rockchip_pm_add_one_domain(pmu, np,
  						   to_rockchip_pd(parent_domain));
  		if (error) {
@@ -47,7 +47,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  			return error;
  		}
  
-@@ -1144,15 +1146,17 @@ static int rockchip_pm_domain_probe(stru
+@@ -1177,15 +1179,17 @@ static int rockchip_pm_domain_probe(stru
  	for_each_available_child_of_node_scoped(np, node) {
  		error = rockchip_pm_add_one_domain(pmu, node, NULL);
  		if (error) {
