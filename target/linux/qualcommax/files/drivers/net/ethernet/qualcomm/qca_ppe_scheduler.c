@@ -1786,7 +1786,8 @@ int ppe_police_rate(const struct flow_action_police *p, u64 *rate_bps,
  */
 static u32 ppe_port_frame_len(struct qca_ppe_priv *priv, int port)
 {
-	struct dsa_port *dp = priv->ds.dst ? dsa_to_port(&priv->ds, port) : NULL;
+	struct dsa_port *dp = priv->ds.setup ?
+			      dsa_to_port(&priv->ds, port) : NULL;
 	struct net_device *dev = dp ? dp->user : NULL;
 
 	return (dev ? dev->mtu : ETH_DATA_LEN) + ETH_HLEN + ETH_FCS_LEN;
@@ -2171,8 +2172,10 @@ static void ppe_aqm_rebuild(struct qca_ppe_priv *priv)
 					ppe_port_frame_len(priv,
 							   QCA_PPE_CPU_PORT));
 
-	/* Before the switch registers and after it goes, there is no tree. */
-	if (!priv->ds.dst)
+	/* Before the switch registers and after it goes, there is no tree. DSA
+	 * leaves a pointer to the freed one in ds.dst.
+	 */
+	if (!priv->ds.setup)
 		goto out;
 
 	dsa_switch_for_each_user_port(dp, &priv->ds) {
