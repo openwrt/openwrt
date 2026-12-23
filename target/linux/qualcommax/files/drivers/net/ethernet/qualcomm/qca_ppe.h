@@ -1560,6 +1560,7 @@ struct qca_ppe_priv {
 	u32 flow_cmd_id;
 	struct rhashtable flow_table;
 	struct list_head flow_list;
+	bool ft_stopped;
 	struct ppe_res *eg_l3_if;
 	struct ppe_res *pub_ip;
 	struct ppe_res *nexthop;
@@ -1965,6 +1966,7 @@ struct flow_block_offload;
 int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 		       struct flow_block_offload *f);
 int ppe_flow_offload_init(struct qca_ppe_priv *priv);
+void ppe_flow_offload_stop(struct qca_ppe_priv *priv);
 bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow);
 void ppe_shaper_tx_wake(struct dsa_switch *ds, unsigned int queue);
 struct qca_edma_gso;

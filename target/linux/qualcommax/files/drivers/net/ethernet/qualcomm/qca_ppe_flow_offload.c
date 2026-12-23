@@ -127,6 +127,8 @@ struct ppe_flow_entry {
  * one point where that block's flows are known dead.
  */
 struct ppe_flow_block {
+	struct list_head list;
+	/* NULL from ppe_flow_offload_stop() until a new bind of the block */
 	struct qca_ppe_priv *priv;
 	struct flow_block *block;
 	/* The namespace of the flowtable, which its ingress ifindex is in */
@@ -4084,14 +4086,24 @@ static int ppe_flow_offload_stats(struct qca_ppe_priv *priv,
 	return 0;
 }
 
+/* Guards the blocks, their priv and ft_stopped. Taken before flow_lock. */
+static DEFINE_MUTEX(ppe_block_lock);
+static LIST_HEAD(ppe_block_list);
+
 static int ppe_flow_block_cb(enum tc_setup_type type, void *type_data,
 			     void *cb_priv)
 {
 	struct flow_cls_offload *cls = type_data;
 	struct ppe_flow_block *fb = cb_priv;
-	struct qca_ppe_priv *priv = fb->priv;
+	struct qca_ppe_priv *priv;
 
 	if (type != TC_SETUP_CLSFLOWER)
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&ppe_block_lock);
+
+	priv = fb->priv;
+	if (!priv)
 		return -EOPNOTSUPP;
 
 	switch (cls->command) {
@@ -4106,47 +4118,58 @@ static int ppe_flow_block_cb(enum tc_setup_type type, void *type_data,
 	}
 }
 
-static LIST_HEAD(ppe_block_cb_list);
+static void ppe_flow_block_flush(struct qca_ppe_priv *priv,
+				 struct flow_block *block)
+{
+	struct ppe_flow_entry *entry, *tmp;
+
+	guard(mutex)(&priv->flow_lock);
+	guard(mutex)(&priv->vlan_lock);
+
+	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+		if (entry->block == block)
+			ppe_flow_free(priv, entry);
+}
 
 static void ppe_flow_block_release(void *cb_priv)
 {
 	struct ppe_flow_block *fb = cb_priv;
-	struct qca_ppe_priv *priv = fb->priv;
-	struct ppe_flow_entry *entry, *tmp;
 
-	mutex_lock(&priv->flow_lock);
-	mutex_lock(&priv->vlan_lock);
-	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
-		if (entry->block != fb->block)
-			continue;
-
-		ppe_flow_free(priv, entry);
+	scoped_guard(mutex, &ppe_block_lock) {
+		list_del(&fb->list);
+		if (fb->priv)
+			ppe_flow_block_flush(fb->priv, fb->block);
 	}
-	mutex_unlock(&priv->vlan_lock);
-	mutex_unlock(&priv->flow_lock);
 
 	kfree(fb);
 }
 
 /* Every user port of the switch binds the same flowtable block, so it is shared
- * and reference counted rather than refused as busy.
+ * and reference counted rather than refused as busy. It is identified by the
+ * device, which stays the same over an unbind of the driver.
  */
 int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 		       struct flow_block_offload *f)
 {
+	struct device *dev = priv->ds.dev;
 	struct flow_block_cb *block_cb;
 	struct ppe_flow_block *fb;
 
 	if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
 		return -EOPNOTSUPP;
 
-	f->driver_block_list = &ppe_block_cb_list;
+	guard(mutex)(&ppe_block_lock);
+
+	block_cb = flow_block_cb_lookup(f->block, ppe_flow_block_cb, dev);
 
 	switch (f->command) {
 	case FLOW_BLOCK_BIND:
-		block_cb = flow_block_cb_lookup(f->block, ppe_flow_block_cb,
-						priv);
+		if (priv->ft_stopped)
+			return -EOPNOTSUPP;
+
 		if (block_cb) {
+			fb = block_cb->cb_priv;
+			fb->priv = priv;
 			flow_block_cb_incref(block_cb);
 			return 0;
 		}
@@ -4158,7 +4181,7 @@ int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 		fb->block = f->block;
 		fb->net = f->net;
 
-		block_cb = flow_block_cb_alloc(ppe_flow_block_cb, priv, fb,
+		block_cb = flow_block_cb_alloc(ppe_flow_block_cb, dev, fb,
 					       ppe_flow_block_release);
 		if (IS_ERR(block_cb)) {
 			kfree(fb);
@@ -4167,22 +4190,40 @@ int ppe_setup_ft_block(struct qca_ppe_priv *priv,
 
 		flow_block_cb_incref(block_cb);
 		flow_block_cb_add(block_cb, f);
-		list_add_tail(&block_cb->driver_list, &ppe_block_cb_list);
+		list_add_tail(&fb->list, &ppe_block_list);
 		return 0;
 	case FLOW_BLOCK_UNBIND:
-		block_cb = flow_block_cb_lookup(f->block, ppe_flow_block_cb,
-						priv);
 		if (!block_cb)
 			return -ENOENT;
 
-		if (!flow_block_cb_decref(block_cb)) {
+		if (!flow_block_cb_decref(block_cb))
 			flow_block_cb_remove(block_cb, f);
-			list_del(&block_cb->driver_list);
-		}
 		return 0;
 	default:
 		return -EOPNOTSUPP;
 	}
+}
+
+/* No flowtable reaches the switch once this returns, and no flow is left. Needs
+ * the switch's ports, which freeing a flow looks up to count its last packets.
+ */
+void ppe_flow_offload_stop(struct qca_ppe_priv *priv)
+{
+	struct ppe_flow_entry *entry, *tmp;
+	struct ppe_flow_block *fb;
+
+	guard(mutex)(&ppe_block_lock);
+
+	priv->ft_stopped = true;
+	list_for_each_entry(fb, &ppe_block_list, list)
+		if (fb->priv == priv)
+			fb->priv = NULL;
+
+	guard(mutex)(&priv->flow_lock);
+	guard(mutex)(&priv->vlan_lock);
+
+	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+		ppe_flow_free(priv, entry);
 }
 
 /* A shared queue gives a sparse flow the loss rate the bulk imposes on it,
@@ -4434,19 +4475,10 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 
 void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 {
-	struct ppe_flow_entry *entry, *tmp;
 	int i;
 
 	unregister_netdevice_notifier(&priv->netdev_nb);
 	cancel_delayed_work_sync(&priv->sparse_work);
-
-	mutex_lock(&priv->flow_lock);
-	mutex_lock(&priv->vlan_lock);
-	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
-		ppe_flow_free(priv, entry);
-	}
-	mutex_unlock(&priv->vlan_lock);
-	mutex_unlock(&priv->flow_lock);
 	/* The entries' callbacks are code of this module. */
 	rcu_barrier();
 

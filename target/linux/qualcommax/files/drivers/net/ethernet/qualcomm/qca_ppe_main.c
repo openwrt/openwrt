@@ -979,6 +979,7 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 	u32 val;
 	int i, ret;
 
+	priv->ft_stopped = false;
 	port_mask = BIT(num_ports) - 1;
 	frame_size = PPE_DEFAULT_MTU + 2 * VLAN_HLEN;
 
@@ -2441,6 +2442,7 @@ static void qca_ppe_teardown(struct dsa_switch *ds)
 
 	dsa_switch_for_each_cpu_port(cpu_dp, ds)
 		qca_edma_switch_unregister(cpu_dp->conduit);
+	ppe_flow_offload_stop(priv);
 	cancel_delayed_work_sync(&priv->mib_work);
 	ppe_devlink_teardown(ds);
 }
@@ -3449,10 +3451,8 @@ static void qca_ppe_remove(struct platform_device *pdev)
 	ppe_debugfs_exit(priv);
 	ppe_scheduler_unready(priv);
 	ppe_vp_stop(priv);
+	ppe_flow_offload_stop(priv);
 	dsa_unregister_switch(&priv->ds);
-	/* After the switch is gone: unregistering its ports unbinds the
-	 * flowtable blocks, and the block release walks the flow table.
-	 */
 	ppe_flow_offload_exit(priv);
 	ppe_vp_exit(priv);
 	ppe_acl_exit(priv);
