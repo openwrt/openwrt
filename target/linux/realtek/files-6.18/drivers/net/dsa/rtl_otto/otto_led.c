@@ -65,23 +65,39 @@ struct device_node *otto_led_find_node(struct otto_dsa_priv *priv)
 	return of_find_compatible_node(NULL, NULL, priv->led->compatible);
 }
 
+/* Number of LEDs in LED set @set, or -EINVAL if a port cannot use the set */
+static int otto_led_set_size(const struct device_node *node, u32 set)
+{
+	char name[sizeof("led_set4294967295")];
+	int count;
+
+	if (set >= OTTO_LED_SETS)
+		return -EINVAL;
+
+	snprintf(name, sizeof(name), "led_set%u", set);
+	count = of_property_count_u32_elems(node, name);
+	if (count < 1 || count > OTTO_LEDS_PER_SET)
+		return -EINVAL;
+
+	return count;
+}
+
 int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
 			const struct device_node *dn, unsigned int port)
 {
 	struct otto_led_port *led = &priv->ports[port].led;
-	char name[sizeof("led_set4294967295")];
 
-	if (!node || !priv->led->per_port_sets)
+	/* The CPU port has no LEDs */
+	if (!node || !priv->led->per_port_sets || port == priv->r->cpu_port)
 		return 0;
 
 	if (of_property_read_u32(dn, "led-set", &led->set))
 		led->set = 0;
 
-	snprintf(name, sizeof(name), "led_set%u", led->set);
-	led->count = of_property_count_u32_elems(node, name);
-	if (led->count > OTTO_LEDS_PER_SET) {
-		dev_err(priv->dev, "%s for port %u configuration is invalid\n", name, port);
-		return -ENODEV;
+	led->count = otto_led_set_size(node, led->set);
+	if (led->count < 0) {
+		dev_err(priv->dev, "invalid led-set %u for port %u\n", led->set, port);
+		return led->count;
 	}
 
 	return 0;
@@ -308,7 +324,7 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 		int shift = (i % 16) * 2;
 		u32 mask = GENMASK(1, 0) << shift;
 		u32 offset = (i / 16) * 4;
-		u32 set = (p->led.set & 3) << shift;
+		u32 set = p->led.set << shift;
 
 		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask, 0);
 		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, 0);
