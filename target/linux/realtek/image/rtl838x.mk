@@ -340,6 +340,20 @@ define Device/panasonic_m8eg-pn28080k
 endef
 TARGET_DEVICES += panasonic_m8eg-pn28080k
 
+define Device/ruijie_nbs3100-8gt2sfp
+  SOC := rtl8380
+  IMAGE_SIZE := 15040k
+  DEVICE_VENDOR := Ruijie
+  DEVICE_MODEL := RG-NBS3100-8GT2SFP
+  RT_LOADER_WDT_A3 := 1
+  KERNEL := kernel-bin | append-dtb | rt-compress | rt-loader-no-uimage 0x0e000000 | uImage none
+  # Stock U-Boot runs the raw TFTP payload at 0x81000000.
+  # Keep the loader relocation below U-Boot's reserved memory.
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | rt-compress | rt-loader-no-uimage 0x0e000000
+  IMAGES := sysupgrade.bin
+endef
+TARGET_DEVICES += ruijie_nbs3100-8gt2sfp
+
 define Device/teltonika_tsw202
   SOC := rtl8380
   IMAGE_SIZE := 15168k
