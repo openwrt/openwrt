@@ -8,6 +8,13 @@
 struct device_node;
 struct otto_dsa_priv;
 
+/* Ports with copper LEDs, with fiber LEDs, and with LEDs shared by both media */
+struct otto_led_masks {
+	u64 copper;
+	u64 fiber;
+	u64 combo;
+};
+
 struct otto_led_cfg {
 	const char *compatible;
 	u32 active_low;
@@ -19,11 +26,12 @@ struct otto_led_cfg {
 	u32 port_num;
 	u32 set_ctrl;
 	bool per_port_sets;
+	bool split_masks;	/* a port counts as copper or fiber, not as both */
 	bool validate_mode;
 	bool wide_mask;
 
 	void (*init)(struct otto_dsa_priv *priv, const struct device_node *node);
-	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
+	void (*write_masks)(struct otto_dsa_priv *priv, const struct otto_led_masks *masks);
 };
 
 extern const struct otto_led_cfg otto_led_838x_cfg;
