@@ -1,0 +1,441 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:32:22 +0100
+Subject: [PATCH] wifi: ath11k: restart all AP vdevs with one command
+
+On a channel switch ath11k restarts the vdevs of a radio one after the
+other and waits for the answer to each. With several BSSs the first ones
+are on the new channel while the last ones still wait, and the switch
+takes longer with every BSS. In an MBSSID group the transmitting BSS and
+its non-transmitting ones are on different channels meanwhile.
+
+The firmware has a command that restarts a list of vdevs on a new channel
+and answers once, with a bitmap of the vdevs it restarted. Use it when
+the firmware announces both the command and the answer and at least two AP
+vdevs are up. The firmware of the IPQ8074 sets the pdev id in the answer
+to 0 for the 5 GHz radio, which is pdev 1, so find the radio by its vdevs.
+
+When the command fails or a vdev is missing in the answer, stop and start
+the vdev on its own. The firmware may have restarted it all the same, and a
+vdev that is down can not be restarted.
+
+All vdevs of a group are down after the command. Bring the transmitting
+BSS up before the non-transmitting ones.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -972,6 +972,11 @@ struct ath11k {
+ 	struct completion install_key_done;
+ 
+ 	int last_wmi_vdev_start_status;
++	/* vdevs of the multiple vdev restart that waits for its answer, and those
++	 * that the last one has restarted, protected by data_lock
++	 */
++	u64 restarting_vdev_map;
++	u64 restarted_vdev_map;
+ 	struct completion vdev_setup_done;
+ 	struct completion vdev_delete_done;
+ 
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -8657,8 +8657,104 @@ void ath11k_mac_radar_detected(struct at
+ 	wiphy_work_queue(ar->hw->wiphy, &ar->radar_work);
+ }
+ 
++/* Restart the AP vdevs that are up with one command, for which the firmware
++ * sends one answer. Returns the vdevs that were in the command.
++ */
++static u64
++ath11k_mac_multiple_vdev_restart(struct ath11k *ar,
++				 struct ieee80211_vif_chanctx_switch *vifs,
++				 int n_vifs)
++{
++	struct ieee80211_chanctx_conf *ctx = NULL;
++	struct ath11k_base *ab = ar->ab;
++	struct wmi_channel_arg channel = {};
++	struct ath11k_vif *arvif;
++	u64 vdev_map = 0;
++	int ret, i;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!test_bit(WMI_TLV_SERVICE_MULTIPLE_VDEV_RESTART,
++		      ab->wmi_ab.svc_map) ||
++	    !test_bit(WMI_TLV_SERVICE_MULTIPLE_VDEV_RESTART_RESP,
++		      ab->wmi_ab.svc_map))
++		return 0;
++
++	for (i = 0; i < n_vifs; i++) {
++		arvif = ath11k_vif_to_arvif(vifs[i].vif);
++
++		if (vifs[i].vif->type != NL80211_IFTYPE_AP ||
++		    !arvif->is_started || !arvif->is_up)
++			continue;
++
++		/* the command has one channel */
++		if (!ctx) {
++			ctx = vifs[i].new_ctx;
++			ath11k_mac_vdev_fill_channel(arvif, ctx, &channel);
++		} else if (vifs[i].new_ctx != ctx) {
++			continue;
++		}
++
++		vdev_map |= BIT_ULL(arvif->vdev_id);
++	}
++
++	if (hweight64(vdev_map) < 2)
++		return 0;
++
++	reinit_completion(&ar->vdev_setup_done);
++
++	spin_lock_bh(&ar->data_lock);
++	ar->restarting_vdev_map = vdev_map;
++	ar->restarted_vdev_map = 0;
++	spin_unlock_bh(&ar->data_lock);
++
++	ret = ath11k_wmi_pdev_multiple_vdev_restart(ar, &channel, vdev_map);
++	if (!ret)
++		ret = ath11k_mac_vdev_setup_sync(ar);
++	if (ret)
++		ath11k_warn(ab, "failed to restart vdevs 0x%llx: %d\n",
++			    vdev_map, ret);
++
++	/* A late answer must not end the wait for another command. */
++	spin_lock_bh(&ar->data_lock);
++	ar->restarting_vdev_map = 0;
++	if (ret)
++		ar->restarted_vdev_map = 0;
++	spin_unlock_bh(&ar->data_lock);
++
++	return vdev_map;
++}
++
++/* Start a vdev that was in a multiple vdev restart but not in its answer. The
++ * firmware may have restarted it all the same. It is down then, and a vdev that
++ * is down can't be restarted. A stop works in both cases.
++ */
++static int ath11k_mac_vdev_stop_start(struct ath11k_vif *arvif,
++				      struct ieee80211_chanctx_conf *ctx)
++{
++	bool csa_up_pending = arvif->csa_up_pending;
++	int ret;
++
++	ret = ath11k_wmi_vdev_down(arvif->ar, arvif->vdev_id);
++	if (ret)
++		return ret;
++
++	ret = ath11k_mac_vdev_stop(arvif);
++	if (ret)
++		return ret;
++
++	ret = ath11k_mac_vdev_start(arvif, ctx);
++	if (ret)
++		return ret;
++
++	arvif->csa_up_pending = csa_up_pending;
++
++	return 0;
++}
++
+ static void
+-ath11k_mac_vdev_switch_chan(const struct ieee80211_vif_chanctx_switch *sw)
++ath11k_mac_vdev_switch_chan(const struct ieee80211_vif_chanctx_switch *sw,
++			    u64 multiple_restart_map)
+ {
+ 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(sw->vif);
+ 	struct ath11k_base *ab = arvif->ar->ab;
+@@ -8675,7 +8771,15 @@ ath11k_mac_vdev_switch_chan(const struct
+ 	 * If vdev is down then it expect vdev_stop->vdev_start.
+ 	 */
+ 	if (arvif->is_up) {
+-		ret = ath11k_mac_vdev_restart(arvif, sw->new_ctx);
++		if (!(multiple_restart_map & BIT_ULL(arvif->vdev_id))) {
++			ret = ath11k_mac_vdev_restart(arvif, sw->new_ctx);
++		} else if (arvif->ar->restarted_vdev_map &
++			   BIT_ULL(arvif->vdev_id)) {
++			ath11k_mac_vdev_started(arvif, sw->new_ctx);
++			ret = 0;
++		} else {
++			ret = ath11k_mac_vdev_stop_start(arvif, sw->new_ctx);
++		}
+ 		if (ret) {
+ 			ath11k_warn(ab, "failed to restart vdev %d: %d\n",
+ 				    arvif->vdev_id, ret);
+@@ -8714,6 +8818,7 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 			   struct ieee80211_vif_chanctx_switch *vifs,
+ 			   int n_vifs)
+ {
++	u64 multiple_restart_map;
+ 	int ret;
+ 	int i;
+ 	bool monitor_vif = false;
+@@ -8726,8 +8831,20 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 
+ 	/* TODO: Update ar->rx_channel */
+ 
++	multiple_restart_map = ath11k_mac_multiple_vdev_restart(ar, vifs, n_vifs);
++
++	/* The beacon of a non-transmitting BSS is part of the beacon of its
++	 * transmitting BSS, which has to be up first.
++	 */
++	for (i = 0; i < n_vifs; i++)
++		if (!vifs[i].vif->bss_conf.nontransmitted)
++			ath11k_mac_vdev_switch_chan(&vifs[i],
++						    multiple_restart_map);
++
+ 	for (i = 0; i < n_vifs; i++)
+-		ath11k_mac_vdev_switch_chan(&vifs[i]);
++		if (vifs[i].vif->bss_conf.nontransmitted)
++			ath11k_mac_vdev_switch_chan(&vifs[i],
++						    multiple_restart_map);
+ 
+ 	/* Restart the internal monitor vdev on new channel */
+ 	if (!monitor_vif &&
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -1106,6 +1106,81 @@ int ath11k_wmi_vdev_start(struct ath11k
+ 	return ret;
+ }
+ 
++static void *ath11k_wmi_put_u32_list(void *ptr, u32 num, u32 val)
++{
++	struct wmi_tlv *tlv = ptr;
++	u32 *list = (u32 *)tlv->value;
++
++	tlv->header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_ARRAY_UINT32) |
++		      FIELD_PREP(WMI_TLV_LEN, num * sizeof(*list));
++	memset32(list, val, num);
++
++	return list + num;
++}
++
++int ath11k_wmi_pdev_multiple_vdev_restart(struct ath11k *ar,
++					  const struct wmi_channel_arg *channel,
++					  u64 vdev_map)
++{
++	struct wmi_pdev_multiple_vdev_restart_req_cmd *cmd;
++	struct ath11k_pdev_wmi *wmi = ar->wmi;
++	u32 num_vdevs = hweight64(vdev_map);
++	struct wmi_channel *chan;
++	struct wmi_tlv *tlv;
++	struct sk_buff *skb;
++	u32 *vdev_ids;
++	int ret, len;
++	void *ptr;
++
++	/* four lists with one word per vdev */
++	len = sizeof(*cmd) + sizeof(*chan) +
++	      4 * (TLV_HDR_SIZE + num_vdevs * sizeof(u32));
++
++	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, len);
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct wmi_pdev_multiple_vdev_restart_req_cmd *)skb->data;
++	cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG,
++				     WMI_TAG_PDEV_MULTIPLE_VDEV_RESTART_REQUEST_CMD) |
++			  FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
++	cmd->pdev_id = ar->pdev->pdev_id;
++	cmd->num_vdevs = num_vdevs;
++	cmd->flags = WMI_MULTIPLE_VDEV_RESTART_FLAG_RESP |
++		     WMI_MULTIPLE_VDEV_RESTART_FLAG_PHYMODE;
++
++	tlv = (struct wmi_tlv *)(skb->data + sizeof(*cmd));
++	vdev_ids = (u32 *)tlv->value;
++	ptr = ath11k_wmi_put_u32_list(tlv, num_vdevs, 0);
++	for (; vdev_map; vdev_map &= vdev_map - 1)
++		*vdev_ids++ = __ffs64(vdev_map);
++
++	chan = ptr;
++	ath11k_wmi_put_wmi_channel(chan, channel);
++	chan->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_CHANNEL) |
++			   FIELD_PREP(WMI_TLV_LEN,
++				      sizeof(*chan) - TLV_HDR_SIZE);
++	ptr += sizeof(*chan);
++
++	/* phy modes, preferred tx streams, preferred rx streams */
++	ptr = ath11k_wmi_put_u32_list(ptr, num_vdevs, channel->mode);
++	ptr = ath11k_wmi_put_u32_list(ptr, num_vdevs, ar->num_tx_chains);
++	ath11k_wmi_put_u32_list(ptr, num_vdevs, ar->num_rx_chains);
++
++	ret = ath11k_wmi_cmd_send(wmi, skb,
++				  WMI_PDEV_MULTIPLE_VDEV_RESTART_REQUEST_CMDID);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to submit multiple vdev restart cmd\n");
++		dev_kfree_skb(skb);
++	}
++
++	ath11k_dbg(ar->ab, ATH11K_DBG_WMI,
++		   "cmd pdev multiple vdev restart num_vdevs %u freq %u mode 0x%x\n",
++		   num_vdevs, channel->freq, channel->mode);
++
++	return ret;
++}
++
+ int ath11k_wmi_vdev_up(struct ath11k *ar, u32 vdev_id, u32 aid, const u8 *bssid,
+ 		       u8 *tx_bssid, u32 nontx_profile_idx, u32 nontx_profile_cnt)
+ {
+@@ -7671,6 +7746,85 @@ static inline const char *ath11k_wmi_vde
+ 	}
+ }
+ 
++struct ath11k_wmi_multiple_vdev_restart_parse {
++	const struct wmi_pdev_multiple_vdev_restart_resp_event *ev;
++	u64 vdev_map;
++};
++
++static int
++ath11k_wmi_tlv_multiple_vdev_restart_parse(struct ath11k_base *ab, u16 tag,
++					   u16 len, const void *ptr, void *data)
++{
++	struct ath11k_wmi_multiple_vdev_restart_parse *parse = data;
++	const u32 *bitmap = ptr;
++
++	switch (tag) {
++	case WMI_TAG_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENT:
++		if (len < sizeof(*parse->ev))
++			return -EPROTO;
++		parse->ev = ptr;
++		break;
++	case WMI_TAG_ARRAY_UINT32:
++		if (len >= sizeof(u32))
++			parse->vdev_map = bitmap[0];
++		if (len >= 2 * sizeof(u32))
++			parse->vdev_map |= (u64)bitmap[1] << 32;
++		break;
++	}
++
++	return 0;
++}
++
++static void ath11k_wmi_multiple_vdev_restart_resp_event(struct ath11k_base *ab,
++							struct sk_buff *skb)
++{
++	struct ath11k_wmi_multiple_vdev_restart_parse parse = {};
++	struct ath11k *ar = NULL;
++	int ret;
++
++	ret = ath11k_wmi_tlv_iter(ab, skb->data, skb->len,
++				  ath11k_wmi_tlv_multiple_vdev_restart_parse,
++				  &parse);
++	if (ret || !parse.ev) {
++		ath11k_warn(ab, "failed to parse multiple vdev restart resp: %d\n",
++			    ret);
++		return;
++	}
++
++	ath11k_dbg(ab, ATH11K_DBG_WMI,
++		   "event multiple vdev restart resp pdev %u status %u vdev map 0x%llx\n",
++		   parse.ev->pdev_id, parse.ev->status, parse.vdev_map);
++
++	if (parse.ev->status)
++		ath11k_warn(ab, "multiple vdev restart resp error status %u (%s)\n",
++			    parse.ev->status,
++			    ath11k_wmi_vdev_resp_print(parse.ev->status));
++
++	rcu_read_lock();
++	/* The pdev id is 0 also in the answer for another radio. */
++	if (parse.vdev_map)
++		ar = ath11k_mac_get_ar_by_vdev_id(ab, __ffs64(parse.vdev_map));
++	if (!ar) {
++		ath11k_warn(ab, "no radio for vdev map 0x%llx in multiple vdev restart resp\n",
++			    parse.vdev_map);
++		goto exit;
++	}
++
++	spin_lock_bh(&ar->data_lock);
++	if (parse.vdev_map & ~ar->restarting_vdev_map) {
++		ath11k_warn(ab, "unexpected vdev map 0x%llx in multiple vdev restart resp, expected 0x%llx\n",
++			    parse.vdev_map, ar->restarting_vdev_map);
++	} else {
++		ar->last_wmi_vdev_start_status = parse.ev->status;
++		ar->restarted_vdev_map = parse.vdev_map;
++		complete(&ar->vdev_setup_done);
++	}
++	spin_unlock_bh(&ar->data_lock);
++
++exit:
++	rcu_read_unlock();
++}
++
+ static void ath11k_vdev_start_resp_event(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct wmi_vdev_start_resp_event vdev_start_resp;
+@@ -9270,6 +9424,9 @@ static void ath11k_wmi_tlv_op_rx(struct
+ 	case WMI_PDEV_UTF_EVENTID:
+ 		ath11k_tm_wmi_event(ab, id, skb);
+ 		break;
++	case WMI_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENTID:
++		ath11k_wmi_multiple_vdev_restart_resp_event(ab, skb);
++		break;
+ 	case WMI_PDEV_TEMPERATURE_EVENTID:
+ 		ath11k_wmi_pdev_temperature_event(ab, skb);
+ 		break;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -666,7 +666,8 @@ enum wmi_tlv_event_id {
+ 	WMI_PDEV_RAP_INFO_EVENTID,
+ 	WMI_CHAN_RF_CHARACTERIZATION_INFO_EVENTID,
+ 	WMI_SERVICE_READY_EXT2_EVENTID,
+-	WMI_PDEV_GET_TPC_STATS_EVENTID = WMI_SERVICE_READY_EXT2_EVENTID + 2,
++	WMI_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENTID,
++	WMI_PDEV_GET_TPC_STATS_EVENTID,
+ 	WMI_VDEV_START_RESP_EVENTID = WMI_TLV_CMD(WMI_GRP_VDEV),
+ 	WMI_VDEV_STOPPED_EVENTID,
+ 	WMI_VDEV_INSTALL_KEY_COMPLETE_EVENTID,
+@@ -1898,6 +1899,7 @@ enum wmi_tlv_tag {
+ 	WMI_TAG_PEER_CFR_CAPTURE_EVENT = 0x317,
+ 	WMI_TAG_CFR_CAPTURE_PHASE_PARAM = 0x33b,
+ 	WMI_TAG_FILS_DISCOVERY_TMPL_CMD = 0x344,
++	WMI_TAG_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENT = 0x365,
+ 	WMI_TAG_PDEV_SRG_BSS_COLOR_BITMAP_CMD = 0x37b,
+ 	WMI_TAG_PDEV_SRG_PARTIAL_BSSID_BITMAP_CMD,
+ 	WMI_TAG_PDEV_SRG_OBSS_COLOR_ENABLE_BITMAP_CMD = 0x381,
+@@ -2141,6 +2143,7 @@ enum wmi_tlv_service {
+ 	WMI_TLV_SERVICE_RX_FSE_SUPPORT = 218,
+ 	WMI_TLV_SERVICE_FREQINFO_IN_METADATA = 219,
+ 	WMI_TLV_SERVICE_EXT2_MSG = 220,
++	WMI_TLV_SERVICE_MULTIPLE_VDEV_RESTART_RESP = 235,
+ 	WMI_TLV_SERVICE_PEER_POWER_SAVE_DURATION_SUPPORT = 246,
+ 	WMI_TLV_SERVICE_SRG_SRP_SPATIAL_REUSE_SUPPORT = 249,
+ 	WMI_TLV_SERVICE_TPC_STATS_EVENT = 251,
+@@ -4992,6 +4995,27 @@ struct wmi_pdev_ctl_failsafe_chk_event {
+ 	u32 ctl_failsafe_status;
+ } __packed;
+ 
++/* Send one WMI_PDEV_MULTIPLE_VDEV_RESTART_RESP_EVENTID for all vdevs */
++#define WMI_MULTIPLE_VDEV_RESTART_FLAG_RESP	BIT(0)
++/* The list of phy modes is valid */
++#define WMI_MULTIPLE_VDEV_RESTART_FLAG_PHYMODE	BIT(1)
++
++struct wmi_pdev_multiple_vdev_restart_req_cmd {
++	u32 tlv_header;
++	u32 pdev_id;
++	u32 requestor_id;
++	u32 disable_hw_ack;
++	u32 cac_duration_ms;
++	u32 num_vdevs;
++	u32 flags;
++} __packed;
++
++struct wmi_pdev_multiple_vdev_restart_resp_event {
++	u32 pdev_id;
++	u32 requestor_id;
++	u32 status;
++} __packed;
++
+ struct wmi_pdev_csa_switch_ev {
+ 	u32 pdev_id;
+ 	u32 current_switch_count;
+@@ -6636,6 +6660,9 @@ int ath11k_wmi_vdev_up(struct ath11k *ar
+ int ath11k_wmi_vdev_stop(struct ath11k *ar, u8 vdev_id);
+ int ath11k_wmi_vdev_start(struct ath11k *ar, struct wmi_vdev_start_req_arg *arg,
+ 			  bool restart);
++int ath11k_wmi_pdev_multiple_vdev_restart(struct ath11k *ar,
++					  const struct wmi_channel_arg *channel,
++					  u64 vdev_map);
+ int ath11k_wmi_set_peer_param(struct ath11k *ar, const u8 *peer_addr,
+ 			      u32 vdev_id, u32 param_id, u32 param_val);
+ int ath11k_wmi_set_peer_tid_conf(struct ath11k *ar,
