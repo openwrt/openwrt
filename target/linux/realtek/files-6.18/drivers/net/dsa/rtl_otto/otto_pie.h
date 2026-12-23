@@ -29,6 +29,7 @@ struct otto_pie_cfg {
 	int n_blocks;
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
+	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
 	int (*init)(struct otto_dsa_priv *priv);
 	int (*rule_add)(struct otto_dsa_priv *priv, struct pie_rule *pr);
 	void (*rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *pr);

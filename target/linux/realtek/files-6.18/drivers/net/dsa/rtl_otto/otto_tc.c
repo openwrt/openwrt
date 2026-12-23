@@ -26,6 +26,7 @@ struct rtl83xx_flow {
 	struct rcu_head rcu_head;
 	struct otto_dsa_priv *priv;
 	struct pie_rule rule;
+	int port;
 	u32 flags;
 	bool may_match_bcast;
 };
@@ -533,6 +534,33 @@ static bool otto_tc_flower_may_match_bcast(struct flow_cls_offload *cls)
 	return true;
 }
 
+/* SPN is the same for all members of a LAG, SPM is not, but only some templates have it. */
+static int otto_tc_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr, int port,
+			    struct netlink_ext_ack *extack)
+{
+	int err;
+
+	if (priv->pie->spm_tells_lag_members) {
+		pr->spm = BIT_ULL(port);
+		pr->spm_m = BIT_ULL(port);
+		err = priv->pie->rule_add(priv, pr);
+		if (err != -EOPNOTSUPP)
+			return err;
+		pr->spm = 0;
+		pr->spm_m = 0;
+	}
+
+	if (priv->lagmembers & BIT_ULL(port)) {
+		NL_SET_ERR_MSG_MOD(extack, "the rule cannot tell LAG members apart");
+		return -EOPNOTSUPP;
+	}
+
+	pr->spn = port;
+	pr->spn_m = 0x7f;
+
+	return priv->pie->rule_add(priv, pr);
+}
+
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 				    struct flow_cls_offload *f, int ingress_port)
 {
@@ -588,6 +616,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	flow->cookie = f->cookie;
 	flow->priv = priv;
+	flow->port = ingress_port;
 	flow->may_match_bcast = may_match_bcast;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
 	flow->rule.packet_cntr = -1;
@@ -601,9 +630,6 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	err = otto_tc_add_flow(priv, f, flow);
 	if (err)
 		goto out_remove;
-
-	flow->rule.spn = ingress_port;
-	flow->rule.spn_m = 0x7f;
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
 	 * counter is implied by the rule and only known once pie_rule_add() has
@@ -621,7 +647,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = priv->pie->rule_add(priv, &flow->rule);
+	err = otto_tc_rule_add(priv, &flow->rule, ingress_port, f->common.extack);
 	if (err)
 		goto out_remove;
 
@@ -632,6 +658,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
 	otto_tc_packet_cntr_clear(priv, flow->rule.packet_cntr);
 	priv->ports[ingress_port].pie_rules++;
+	if (flow->rule.spn_m)
+		p->pie_spn_rules++;
 
 	mutex_unlock(&priv->tc_flow_lock);
 	return 0;
@@ -681,9 +709,11 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 
 	priv->pie->rule_rm(priv, &flow->rule);
-	priv->ports[flow->rule.spn].pie_rules--;
+	priv->ports[flow->port].pie_rules--;
+	if (flow->rule.spn_m)
+		priv->ports[flow->port].pie_spn_rules--;
 	if (flow->may_match_bcast)
-		priv->ports[flow->rule.spn].pie_bcast--;
+		priv->ports[flow->port].pie_bcast--;
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);

@@ -106,6 +106,7 @@ struct otto_dsa_port {
 	u8 sample_user_cookie[TC_COOKIE_MAX_SIZE];
 	u8 sample_user_cookie_len;
 	u16 pie_rules;
+	u16 pie_spn_rules;	/* those that cannot tell LAG members apart */
 	u16 pie_bcast;
 	u8 ingress_mirrors;
 	u32 ets_handle;
