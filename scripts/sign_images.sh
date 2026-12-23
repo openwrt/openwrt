@@ -2,7 +2,7 @@
 
 # directory where search for images
 TOP_DIR="${TOP_DIR:-./bin/targets}"
-# key to sign images
+# SSH key to sign images
 BUILD_KEY="${BUILD_KEY:-key-build}" # TODO unify naming?
 # remove other signatures (added e.g.  by buildbot)
 REMOVE_OTER_SIGNATURES="${REMOVE_OTER_SIGNATURES:-1}"
@@ -19,9 +19,8 @@ for image in $(find $TOP_DIR -type f -name "*-sysupgrade.bin"); do
 			done
 		fi
 		# run same operation as build root does for signing
-		cp "$BUILD_KEY.ucert" "$image.ucert"
-		usign -S -m "$image" -s "$BUILD_KEY" -x "$image.sig"
-		ucert -A -c "$image.ucert" -x "$image.sig"
-		fwtool -S "$image.ucert" "$image"
+		ssh-keygen -q -Y sign -f "$BUILD_KEY" -n firmware@openwrt.org \
+			< "$image" > "$image.sig" || exit 1
+		fwtool -S "$image.sig" "$image" || exit 1
 	fi
 done

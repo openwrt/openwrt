@@ -80,6 +80,9 @@ $(BUILD_KEY_APK_SEC):
 $(BUILD_KEY_APK_PUB): $(BUILD_KEY_APK_SEC)
 	$(STAGING_DIR_HOST)/bin/openssl ec -in $(BUILD_KEY_APK_SEC) -pubout > $(BUILD_KEY_APK_PUB)
 
+$(BUILD_KEY).pub:
+	$(ssh_generate_key)
+
 $(curdir)/merge-index: $(curdir)/merge
 ifneq ($(CONFIG_USE_APK),)
 	[ -f $(PACKAGE_INDEX_FILE) ] || \
@@ -107,6 +110,10 @@ else
 ifneq ($(CONFIG_USE_APK),)
   $(curdir)//compile += $(BUILD_KEY_APK_SEC) $(BUILD_KEY_APK_PUB)
 endif
+endif
+
+ifneq ($(CONFIG_SIGN_FIRMWARE),)
+  $(curdir)//compile += $(BUILD_KEY).pub
 endif
 
 # The rootfs is a function of the package index, which holds a hash of every

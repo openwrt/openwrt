@@ -90,9 +90,13 @@ menu "Global build settings"
 		default n if BUILDBOT
 		default y
 		help
-		  Append a signature to firmware images so that sysupgrade can verify
-		  their authenticity before flashing. OpenWrt's build infrastructure
-		  signs images with temporary keys; disabling this drops the signature.
+		  Append a signature made by ssh-keygen to firmware images so that
+		  sysupgrade can verify their authenticity before flashing. The key
+		  is key-build, an Ed25519 key is generated if it doesn't exist. To
+		  use a key of an SSH agent, provide only its key-build.pub.
+
+		  Images are only rejected if REQUIRE_IMAGE_SIGNATURE=1 is set on
+		  the device, otherwise a missing or bad signature is a warning.
 
 	comment "General build options"
 

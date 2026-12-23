@@ -16,12 +16,12 @@ PKG_FLAGS:=nonshared
 PKG_RELEASE:=$(COMMITCOUNT)
 
 PKG_FILE_DEPENDS:=$(PLATFORM_DIR)/ $(GENERIC_PLATFORM_DIR)/base-files/
-PKG_BUILD_DEPENDS:=usign/host ucert/host
 PKG_LICENSE:=GPL-2.0
 
 # Extend depends from version.mk
 PKG_CONFIG_DEPENDS += \
 	CONFIG_SIGNED_PACKAGES \
+	CONFIG_SIGN_FIRMWARE \
 	CONFIG_TARGET_INIT_PATH \
 	CONFIG_TARGET_PREINIT_DISABLE_FAILSAFE \
 	CONFIG_TARGET_SERIAL \
@@ -131,6 +131,15 @@ ifndef CONFIG_BUILDBOT
 endif
 endif
 
+ifdef CONFIG_SIGN_FIRMWARE
+ifndef CONFIG_BUILDBOT
+  define Package/base-files/install-firmware-key
+	mkdir -p $(1)/etc/sysupgrade-keys
+	$(CP) $(BUILD_KEY).pub $(1)/etc/sysupgrade-keys/
+  endef
+endif
+endif
+
 ifeq ($(CONFIG_NAND_SUPPORT),)
   define Package/base-files/nand-support
 	rm -f $(1)/lib/upgrade/nand.sh
@@ -153,6 +162,7 @@ endif
 define Package/base-files/install
 	$(CP) ./files/* $(1)/
 	$(Package/base-files/install-key)
+	$(Package/base-files/install-firmware-key)
 	$(Package/base-files/nand-support)
 	$(Package/base-files/legacy-sdcard-support)
 	$(Package/base-files/emmc-support)

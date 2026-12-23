@@ -277,6 +277,12 @@ prepare_rootfs: FORCE
 			cp $(BUILD_KEY_APK_PUB) $(TARGET_DIR)/etc/apk/keys/; \
 		) \
 	)
+	$(if $(CONFIG_SIGN_FIRMWARE), \
+		$(if $(ADD_LOCAL_KEY), \
+			mkdir -p $(TARGET_DIR)/etc/sysupgrade-keys/; \
+			cp $(BUILD_KEY).pub $(TARGET_DIR)/etc/sysupgrade-keys/local-key-build.pub; \
+		) \
+	)
 	$(call prepare_rootfs,$(TARGET_DIR),$(USER_FILES),$(DISABLED_SERVICES))
 
 build_image: FORCE
@@ -335,7 +341,11 @@ ifneq ($(ROOTFS_FILESYSTEM),)
   endif
 endif
 
-_check_keys: FORCE
+$(BUILD_KEY).pub:
+	@echo Generate local signing keys... >&2
+	@$(ssh_generate_key)
+
+_check_keys: FORCE $(if $(CONFIG_SIGN_FIRMWARE),$(BUILD_KEY).pub)
 ifneq ($(CONFIG_SIGNATURE_CHECK),)
 	@if [ ! -s $(BUILD_KEY_APK_SEC) -o ! -s $(BUILD_KEY_APK_PUB) ]; then \
 		echo Generate local signing keys... >&2; \
