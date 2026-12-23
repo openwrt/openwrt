@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Wed, 23 Dec 2026 17:14:34 +0100
+Subject: dsl_gfast_drv_dp: byte queue limits for the software path
+
+The software path took packets from the stack until tx_max of them were
+with the chip, whatever the line could take. Tell the stack how many bytes
+were given to the chip and how many came back, per transmit queue, so that
+it holds packets back in the qdisc as soon as more are on their way than
+the chip returns from one poll to the next. The input slows down to what
+the line takes, the waiting packets stay where they can be scheduled and
+dropped, and tx_max is left as the upper bound.
+
+The driver of the VRX518 (vrx518_tc, sw_plat.c) accounts its packets the
+same way.
+
+The accounting is cleared with the rings, and never reports more than was
+accounted. "bql=0" at load time turns it off.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c | 89 +++++++++++++++++++-
+ 1 file changed, 85 insertions(+), 4 deletions(-)
+
+diff --git a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+index b0848fd..0a6ff13 100644
+--- a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
++++ b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+@@ -58,6 +58,11 @@
+ 
+ #define SWP_BUF_PER_PAGE	(PAGE_SIZE / DSL_DP_SWP_BUF_SIZE)
+ 
++/* Transmit queues of the stack with their own byte queue limits; packets of
++ * a queue beyond these are not accounted.
++ */
++#define SWP_BQL_QUEUES		8
++
+ /* Number of frames in a row which decide whether there is an FCS */
+ #define SWP_FCS_DETECT		8
+ 
+@@ -90,6 +95,18 @@ static unsigned int swp_tx_limit(void)
+ 	return clamp(READ_ONCE(tx_max), 1U, SWP_TX_NUM - 1U);
+ }
+ 
++/*
++ * Byte queue limits: the stack is told how many bytes were given to the chip
++ * and how many came back, and holds packets back in the qdisc as soon as more
++ * are on their way than the chip returns from one poll to the next. This slows
++ * the input down to what the line takes, well before tx_max is reached, and
++ * leaves the waiting packets where they can be scheduled and dropped. The
++ * driver of the VRX518 does the same.
++ */
++static bool bql = true;
++module_param(bql, bool, 0444);
++MODULE_PARM_DESC(bql, "Byte queue limits for the transmit queues (default on, at load time only)");
++
+ static unsigned int gap_ms = 100;
+ module_param(gap_ms, uint, 0644);
+ MODULE_PARM_DESC(gap_ms, "Skip an empty TXOUT or RXOUT entry when a later one stayed filled for this many milliseconds, 0 never (default 100)");
+@@ -110,6 +127,8 @@ struct swp_buf {
+ 	void *va;
+ 	dma_addr_t pa;
+ 	bool busy;		/* TX only: owned by the chip */
++	u8 txq;			/* TX only: queue of the stack it came from */
++	u16 len;		/* TX only: bytes accounted for that queue */
+ };
+ 
+ struct swp_stats {
+@@ -154,6 +173,9 @@ struct dsl_dp_swp {
+ 	unsigned int tx_oldest;	/* where to look for a returned buffer */
+ 	unsigned int tx_busy;
+ 	bool tx_stopped;	/* queues stopped for lack of buffers */
++	bool bql;		/* byte queue limits in use */
++	unsigned int bql_bytes[SWP_BQL_QUEUES];	/* accounted and not back */
++	unsigned int bql_pkts[SWP_BQL_QUEUES];
+ 
+ 	struct swp_desc *rxout;
+ 	dma_addr_t rxout_pa;
+@@ -293,8 +315,21 @@ int dsl_dp_swp_xmit(struct dsl_dp_swp *swp, const struct sk_buff *skb,
+ 	dma_sync_single_for_device(swp->dev, buf->pa, len, DMA_TO_DEVICE);
+ 
+ 	buf->busy = true;
++	buf->len = 0;
+ 	swp->tx_busy++;
+ 	swp->tx_next = (i + 1) % SWP_TX_NUM;
++	if (swp->bql) {
++		unsigned int q = skb_get_queue_mapping(skb);
++
++		if (q < SWP_BQL_QUEUES && q < swp->ndev->real_num_tx_queues) {
++			buf->txq = q;
++			buf->len = len;
++			swp->bql_bytes[q] += len;
++			swp->bql_pkts[q]++;
++			netdev_tx_sent_queue(netdev_get_tx_queue(swp->ndev, q),
++					     len);
++		}
++	}
+ 
+ 	desc = &swp->txin[swp->txin_idx];
+ 	desc->dw[0] = qid;
+@@ -477,7 +512,9 @@ static bool swp_gap_check(struct dsl_dp_swp *swp)
+ 
+ static void swp_tx_reap(struct dsl_dp_swp *swp)
+ {
+-	unsigned int cnt;
++	unsigned int done_bytes[SWP_BQL_QUEUES] = {};
++	unsigned int done_pkts[SWP_BQL_QUEUES] = {};
++	unsigned int cnt, q;
+ 
+ 	spin_lock(&swp->tx_lock);
+ 
+@@ -518,6 +555,26 @@ static void swp_tx_reap(struct dsl_dp_swp *swp)
+ 		swp->tx_busy--;
+ 		swp->tx_oldest = (i + 1) % SWP_TX_NUM;
+ 		swp->st.tx_returned++;
++		if (swp->tx_buf[i].len) {
++			done_bytes[swp->tx_buf[i].txq] += swp->tx_buf[i].len;
++			done_pkts[swp->tx_buf[i].txq]++;
++			swp->tx_buf[i].len = 0;
++		}
++	}
++
++	/* Never report more than was accounted: the kernel stops on that. */
++	for (q = 0; q < SWP_BQL_QUEUES; q++) {
++		if (!done_pkts[q])
++			continue;
++		if (WARN_ON_ONCE(done_bytes[q] > swp->bql_bytes[q] ||
++				 done_pkts[q] > swp->bql_pkts[q])) {
++			done_bytes[q] = min(done_bytes[q], swp->bql_bytes[q]);
++			done_pkts[q] = min(done_pkts[q], swp->bql_pkts[q]);
++		}
++		swp->bql_bytes[q] -= done_bytes[q];
++		swp->bql_pkts[q] -= done_pkts[q];
++		netdev_tx_completed_queue(netdev_get_tx_queue(swp->ndev, q),
++					  done_pkts[q], done_bytes[q]);
+ 	}
+ 
+ 	if (cnt) {
+@@ -854,8 +911,9 @@ void dsl_dp_swp_start(struct dsl_dp_swp *swp)
+ 	swp->stall_returned = swp->st.tx_returned;
+ 	swp->stall_since = jiffies;
+ 	netdev_info(swp->ndev,
+-		    "software path started: polling every %u us, at most %u packets with the chip, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
+-		    poll_us, swp_tx_limit(), gap_ms, tx_stall_s);
++		    "software path started: polling every %u us, at most %u packets with the chip, byte queue limits %s, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
++		    poll_us, swp_tx_limit(), swp->bql ? "on" : "off", gap_ms,
++		    tx_stall_s);
+ 	napi_enable(&swp->napi);
+ 	spin_lock_bh(&swp->tx_lock);
+ 	swp->running = true;
+@@ -880,6 +938,7 @@ void dsl_dp_swp_stop(struct dsl_dp_swp *swp)
+ void dsl_dp_swp_attach(struct dsl_dp_swp *swp, struct net_device *ndev)
+ {
+ 	swp->ndev = ndev;
++	swp->bql = bql;
+ 	swp->rx_fcs_state = -1;
+ 	swp->rx_fcs_run = 0;
+ 	netif_napi_add(ndev, &swp->napi, swp_poll);
+@@ -905,8 +964,22 @@ void dsl_dp_swp_reset(struct dsl_dp_swp *swp)
+ 	memset(swp->txin, 0, SWP_TX_NUM * sizeof(*swp->txin));
+ 	memset(swp->txout, 0, SWP_TX_NUM * sizeof(*swp->txout));
+ 	memset(swp->rxout, 0, SWP_RXOUT_NUM * sizeof(*swp->rxout));
+-	for (i = 0; i < SWP_TX_NUM; i++)
++	/* The stack may send while the rings are cleared: it is turned away
++	 * as long as the path does not run, under the same lock.
++	 */
++	spin_lock_bh(&swp->tx_lock);
++	for (i = 0; i < SWP_TX_NUM; i++) {
+ 		swp->tx_buf[i].busy = false;
++		swp->tx_buf[i].len = 0;
++	}
++	if (swp->bql && swp->ndev) {
++		for (i = 0; i < SWP_BQL_QUEUES &&
++			    i < swp->ndev->real_num_tx_queues; i++)
++			netdev_tx_reset_queue(netdev_get_tx_queue(swp->ndev, i));
++	}
++	memset(swp->bql_bytes, 0, sizeof(swp->bql_bytes));
++	memset(swp->bql_pkts, 0, sizeof(swp->bql_pkts));
++	spin_unlock_bh(&swp->tx_lock);
+ 	swp->txin_idx = 0;
+ 	swp->txout_idx = 0;
+ 	swp->rxout_idx = 0;
+@@ -1001,6 +1074,12 @@ err:
+ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ {
+ 	const struct swp_stats *st = &swp->st;
++	unsigned int bql_bytes = 0, bql_pkts = 0, q;
++
++	for (q = 0; q < SWP_BQL_QUEUES; q++) {
++		bql_bytes += READ_ONCE(swp->bql_bytes[q]);
++		bql_pkts += READ_ONCE(swp->bql_pkts[q]);
++	}
+ 
+ 	return scnprintf(buf, size,
+ 		"running:     %d\n"
+@@ -1022,6 +1101,7 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		"hd counters: txin %u, txout %u, rxin %u, rxout %u\n"
+ 		"tx stalls:   %llu\n"
+ 		"tx limit:    %u\n"
++		"tx bql:      %s, %u bytes in %u packets accounted\n"
+ 		"tx gaps:     %llu (%llu entries skipped)\n"
+ 		"rx gaps:     %llu (%llu entries skipped)\n"
+ 		"chip hd:     txin %u, txout %u, rxin %u, rxout %u\n",
+@@ -1036,6 +1116,7 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		readl(swp->cnt + SWP_HD_RXOUT_CNT),
+ 		st->tx_stalls,
+ 		swp_tx_limit(),
++		swp->bql ? "on" : "off", bql_bytes, bql_pkts,
+ 		st->tx_gaps, st->tx_gap_slots, st->rx_gaps, st->rx_gap_slots,
+ 		readl(swp->bar + SWP_ACA_GNRC_HD_TXIN),
+ 		readl(swp->bar + SWP_ACA_GNRC_HD_TXOUT),
