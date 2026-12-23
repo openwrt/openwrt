@@ -7,6 +7,10 @@ ipq50xx_setup_interfaces()
 {
 	local board="$1"
 	case $board in
+	airtel,aap321nk|\
+	glinet,gl-b3000)
+		ucidef_set_interfaces_lan_wan "lan1 lan2" "wan"
+		;;
 	elecom,wrc-x3000gs2|\
 	elecom,wrc-x3000gst2|\
 	iodata,wn-dax3000gr|\
@@ -15,9 +19,6 @@ ipq50xx_setup_interfaces()
 	tplink,archer-ax55-v1|\
 	zyxel,scr50axe)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
-		;;
-	glinet,gl-b3000)
-		ucidef_set_interfaces_lan_wan "lan1 lan2" "wan"
 		;;
 	glinet,gl-x2000)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
@@ -69,6 +70,18 @@ ipq50xx_setup_macs()
 	local wan_mac=""
 
 	case $board in
+	airtel,aap321nk)
+		# The base MAC is stored in the Nokia "cfg" partition as
+		# ASCII: macaddr '<base>'. Layout: LAN = macaddr,
+		# WAN = macaddr + 2; 11-ath11k-caldata derives the WiFi
+		# MACs as macaddr + 1 (2.4G) and macaddr + 3 (5G).
+		label_mac=$(grep -a -o -m1 -E "macaddr .[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" "$(find_mtd_part cfg)" 2>/dev/null | grep -o -E "[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$" | tr "A-F" "a-f")
+		[ -n "$label_mac" ] || return
+		ucidef_set_interface_macaddr "lan" "$label_mac"
+		ucidef_set_interface_macaddr "wan" "$(macaddr_add "$label_mac" 2)"
+		ucidef_set_network_device_mac "eth1" "$label_mac"
+		ucidef_set_label_macaddr "$label_mac"
+		;;
 	avm,fritzbox-4050)
 		wan_mac=$(cat /proc/device-tree/chosen/macdsl)
 		lan_mac=$(cat /proc/device-tree/chosen/maca)
