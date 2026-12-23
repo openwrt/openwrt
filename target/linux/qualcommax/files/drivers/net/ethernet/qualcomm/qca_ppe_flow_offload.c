@@ -3209,16 +3209,16 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 		ppe_entry_set(words, PPE_EG_L3_IF_PPPOE_EN_OFF,
 			      PPE_EG_L3_IF_PPPOE_EN_LEN, 1);
 	}
-	/* The size a routed frame leaves at, which the hardware compares before
-	 * it egresses and sends the frame to the CPU when it does not fit. The
-	 * port's mtu carries one mac header and the vlan tag the nexthop pushes;
-	 * a pppoe session header rides inside that mtu rather than on top of it.
-	 * It joins the key because two interfaces sharing a source address need
-	 * separate entries when they do not share a size.
+	/* The size a routed frame leaves at. The hardware compares the length of
+	 * the IP packet with it, without any header in front, and sends a larger
+	 * one to the CPU. A pppoe session header the nexthop pushes rides inside
+	 * the port's mtu rather than on top of it. The size joins the key because
+	 * two interfaces sharing a source address need separate entries when they
+	 * do not share a size.
 	 */
 	odp = dsa_to_port(&priv->ds, port);
-	eg_mtu = odp->user->mtu + ETH_HLEN +
-		 (data->vlan_valid && push ? VLAN_HLEN : 0);
+	eg_mtu = odp->user->mtu -
+		 (data->pppoe_valid && push ? PPPOE_SES_HLEN : 0);
 	/* A flow handed to a host device leaves at that device's size: the
 	 * uplink's, which for PPPoE is under the port's, or for a flow routed
 	 * out of the CPU port the size of the device outside the switch, not
@@ -3232,7 +3232,7 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 		rcu_read_lock();
 		ul = dev_get_by_index_rcu(&init_net, ifindex);
 		if (ul)
-			eg_mtu = min_t(u32, eg_mtu, ul->mtu + ETH_HLEN);
+			eg_mtu = min_t(u32, eg_mtu, ul->mtu);
 		rcu_read_unlock();
 	}
 	words[PPE_EG_L3_IF_WORDS] = eg_mtu;
