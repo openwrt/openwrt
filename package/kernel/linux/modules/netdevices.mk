@@ -1770,7 +1770,7 @@ define KernelPackage/solos-pci
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=Solos ADSL2+ multiport modem
   DEPENDS:=@PCI_SUPPORT +kmod-atm
-  KCONFIG:=CONFIG_ATM_SOLOS
+  KCONFIG:=CONFIG_ATM_SOLOS CONFIG_ATM_DRIVERS=y
   FILES:=$(LINUX_DIR)/drivers/atm/solos-pci.ko
   AUTOLOAD:=$(call AutoProbe,solos-pci)
 endef
