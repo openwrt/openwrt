@@ -113,3 +113,19 @@ void board_panic(void)
 	while (1) {
 	}
 }
+
+#if BOARD_WDT_A3
+/* Pulse the external watchdog on RTL838x GPIO A3. */
+void board_wdt_kick(void)
+{
+	volatile unsigned int *g = (volatile unsigned int *)0xb8003500;
+	volatile unsigned int spin;
+
+	g[0] &= ~0x08000000u;	/* CNR: GPIO function */
+	g[2] |=  0x08000000u;	/* DIR: output */
+	g[3] |=  0x08000000u;	/* DATA: high */
+	for (spin = 0; spin < 40000; spin++)
+		;
+	g[3] &= ~0x08000000u;	/* DATA: low */
+}
+#endif
