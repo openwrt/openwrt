@@ -1,0 +1,591 @@
+From 1fb4d9021a735b50a4873743c7740bb513c60620 Mon Sep 17 00:00:00 2001
+From: Vladimir Bely <vlwwwwww@gmail.com>
+Date: Wed, 23 Dec 2026 19:00:00 +0300
+Subject: [PATCH] net: dsa: mt7530: isolate the FDB of VLAN-unaware bridges
+
+All VLAN-unaware bridges use VID 0, and thus share one address table. If a
+station is reachable through ports of two bridges, e.g. because an 8021q
+upper of one bridge is a port of another one, a frame to it can match the
+entry that was learned in the other bridge. That port is not in the port
+matrix of the ingress port, so the switch drops the frame instead of
+passing it to the CPU:
+
+  br-lan:  lan1            (untagged and VLAN 3)
+  br-home: br-lan.3, lan2
+
+A station in VLAN 3 behind lan1 can't reach a station behind lan2.
+
+The switch assigns the FID per VLAN table entry and not per port, so give
+every bridge a VID of its own for VLAN-unaware operation, and declare FDB
+isolation so that DSA passes the bridge number for VID 0 entries. For
+non-zero VIDs, VLAN-aware bridges still share the address table, so use
+dsa_fdb_present_in_other_db() and dsa_mdb_present_in_other_db() on CPU
+port entries to preserve shared reference counting.
+
+The first bridge keeps VID 0, the second one gets VID 4095, which the user
+can't configure either. Further bridges get the highest unused VID that
+also has no entries in the address table.
+
+Only the VLAN-unaware ports of the bridge and the CPU port are members of
+such a VLAN, so VLAN-aware ports still drop frames tagged with its VID. If
+the user configures the VID, move the bridge to another one. If all VIDs
+are in use, a new bridge is not offloaded, and a VLAN that would need the
+VID of a bridge is refused.
+
+Link: https://github.com/openwrt/openwrt/issues/27778
+Signed-off-by: Vladimir Bely <vlwwwwww@gmail.com>
+---
+--- a/drivers/net/dsa/mt7530.c
++++ b/drivers/net/dsa/mt7530.c
+@@ -3,8 +3,10 @@
+  * Mediatek MT7530 DSA Switch driver
+  * Copyright (C) 2017 Sean Wang <sean.wang@mediatek.com>
+  */
++#include <linux/bitmap.h>
+ #include <linux/etherdevice.h>
+ #include <linux/if_bridge.h>
++#include <linux/if_vlan.h>
+ #include <linux/iopoll.h>
+ #include <linux/mdio.h>
+ #include <linux/mfd/syscon.h>
+@@ -1628,26 +1630,6 @@ mt7530_port_bridge_flags(struct dsa_swit
+ }
+ 
+ static int
+-mt7530_port_bridge_join(struct dsa_switch *ds, int port,
+-			struct dsa_bridge bridge, bool *tx_fwd_offload,
+-			struct netlink_ext_ack *extack)
+-{
+-	struct mt7530_priv *priv = ds->priv;
+-
+-	mutex_lock(&priv->reg_mutex);
+-
+-	mt7530_update_port_member(priv, port, bridge.dev, true);
+-
+-	/* Set to fallback mode for independent VLAN learning */
+-	mt7530_rmw(priv, MT7530_PCR_P(port), PCR_PORT_VLAN_MASK,
+-		   MT7530_PORT_FALLBACK_MODE);
+-
+-	mutex_unlock(&priv->reg_mutex);
+-
+-	return 0;
+-}
+-
+-static int
+ mt7530_vlan_cmd(struct mt7530_priv *priv, enum mt7530_vlan_cmd cmd, u16 vid)
+ {
+ 	u32 val;
+@@ -1679,19 +1661,210 @@ mt7530_vlan_cmd(struct mt7530_priv *priv
+ }
+ 
+ static int
+-mt7530_setup_vlan0(struct mt7530_priv *priv)
++mt7530_setup_unaware_vid(struct mt7530_priv *priv, u16 vid, u8 members)
+ {
+ 	u32 val;
+ 
+ 	/* Validate the entry with independent learning, keep the original
+ 	 * ingress tag attribute.
+ 	 */
+-	val = IVL_MAC | EG_CON | PORT_MEM(MT7530_ALL_MEMBERS) | FID(FID_BRIDGED) |
++	val = IVL_MAC | EG_CON | PORT_MEM(members) | FID(FID_BRIDGED) |
+ 	      VLAN_VALID;
+ 	mt7530_write(priv, MT7530_VAWD1, val);
+ 	mt7530_write(priv, MT7530_VAWD2, 0);
+ 
+-	return mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID, 0);
++	return mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID, vid);
++}
++
++/* VID 4095 can't be configured by the user, so it is the first choice.
++ * Skip VIDs that still have entries in the address table, e.g. static FDB
++ * entries left behind after deleting a VLAN from its last port.
++ */
++static int
++mt7530_find_free_vid(struct mt7530_priv *priv)
++{
++	int cnt = MT7530_NUM_FDB_RECORDS;
++	struct mt7530_fdb fdb;
++	unsigned long *used;
++	u32 rsp = 0;
++	int ret;
++	u16 vid;
++
++	used = bitmap_zalloc(VLAN_N_VID, GFP_KERNEL);
++	if (!used)
++		return -ENOMEM;
++
++	ret = mt7530_fdb_cmd(priv, MT7530_FDB_START, &rsp);
++	while (!ret) {
++		if (rsp & ATC_SRCH_HIT) {
++			mt7530_fdb_read(priv, &fdb);
++			__set_bit(fdb.vid, used);
++		}
++		if (!--cnt || (rsp & ATC_SRCH_END))
++			break;
++		ret = mt7530_fdb_cmd(priv, MT7530_FDB_NEXT, &rsp);
++	}
++	if (ret)
++		goto out;
++
++	for (vid = VLAN_N_VID - 1; vid; vid--) {
++		if (test_bit(vid, used))
++			continue;
++		ret = mt7530_vlan_cmd(priv, MT7530_VTCR_RD_VID, vid);
++		if (ret)
++			goto out;
++		if (!(mt7530_read(priv, MT7530_VAWD1) & VLAN_VALID))
++			break;
++	}
++	ret = vid;
++
++out:
++	bitmap_free(used);
++
++	return ret;
++}
++
++/* Only the VLAN-unaware ports of a bridge are members of its VID. A VLAN-aware
++ * port has to drop frames that carry this VID in their tag.
++ */
++static void
++mt7530_bridge_vid_set_member(struct mt7530_priv *priv, unsigned int bridge_num,
++			     int port, bool member)
++{
++	u16 vid = priv->bridge_vid[bridge_num];
++
++	if (!vid)
++		return;
++
++	mt7530_vlan_cmd(priv, MT7530_VTCR_RD_VID, vid);
++	mt7530_rmw(priv, MT7530_VAWD1, PORT_MEM(BIT(port)),
++		   member ? PORT_MEM(BIT(port)) : 0);
++	mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID, vid);
++}
++
++/* All frames received on a VLAN-unaware port are classified to its PVID */
++static void
++mt7530_port_set_unaware_pvid(struct mt7530_priv *priv, int port)
++{
++	struct dsa_port *dp = dsa_to_port(priv->ds, port);
++	unsigned int bridge_num = dsa_port_bridge_num_get(dp);
++
++	mt7530_bridge_vid_set_member(priv, bridge_num, port, true);
++	mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
++		   G0_PORT_VID(priv->bridge_vid[bridge_num]));
++}
++
++/* If a bridge uses the VID that the user is about to configure, move the bridge
++ * and its address table entries to another one.
++ */
++static int
++mt7530_vacate_vid(struct mt7530_priv *priv, u16 vid)
++{
++	int num, i, ret, n = 0, cnt = MT7530_NUM_FDB_RECORDS;
++	struct mt7530_fdb *fdb;
++	struct dsa_port *dp;
++	u32 rsp = 0;
++	u16 new;
++
++	for (num = 0; num < ARRAY_SIZE(priv->bridge_vid); num++)
++		if (priv->bridge_vid[num] == vid)
++			break;
++
++	if (num == ARRAY_SIZE(priv->bridge_vid))
++		return 0;
++
++	ret = mt7530_find_free_vid(priv);
++	if (ret < 0)
++		return ret;
++	if (!ret)
++		return -ENOSPC;
++	new = ret;
++
++	fdb = kcalloc(cnt, sizeof(*fdb), GFP_KERNEL);
++	if (!fdb)
++		return -ENOMEM;
++
++	/* Copy the VLAN table entry */
++	mt7530_vlan_cmd(priv, MT7530_VTCR_RD_VID, vid);
++	mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID, new);
++	priv->bridge_vid[num] = new;
++
++	dsa_switch_for_each_user_port(dp, priv->ds)
++		if (dsa_port_bridge_num_get(dp) == num &&
++		    !dsa_port_is_vlan_filtering(dp))
++			mt7530_port_set_unaware_pvid(priv, dp->index);
++
++	/* Read the entries first, writes may disturb the search */
++	if (!mt7530_fdb_cmd(priv, MT7530_FDB_START, &rsp))
++		do {
++			if (rsp & ATC_SRCH_HIT) {
++				mt7530_fdb_read(priv, &fdb[n]);
++				if (fdb[n].vid == vid)
++					n++;
++			}
++		} while (--cnt && !(rsp & ATC_SRCH_END) &&
++			 !mt7530_fdb_cmd(priv, MT7530_FDB_NEXT, &rsp));
++
++	for (i = 0; i < n; i++) {
++		mt7530_fdb_write(priv, vid, 0, fdb[i].mac, -1, STATIC_EMP);
++		mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
++		if (!fdb[i].noarp)
++			continue;
++
++		mt7530_fdb_write(priv, new, fdb[i].port_mask, fdb[i].mac, -1,
++				 STATIC_ENT);
++		mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
++	}
++	kfree(fdb);
++
++	mt7530_write(priv, MT7530_VAWD1, 0);
++	mt7530_write(priv, MT7530_VAWD2, 0);
++
++	return mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID, vid);
++}
++
++static int
++mt7530_port_bridge_join(struct dsa_switch *ds, int port,
++			struct dsa_bridge bridge, bool *tx_fwd_offload,
++			struct netlink_ext_ack *extack)
++{
++	struct mt7530_priv *priv = ds->priv;
++	int ret = 0;
++	u16 vid;
++
++	mutex_lock(&priv->reg_mutex);
++
++	/* The VID is part of the key of the address table, so every bridge
++	 * needs its own for VLAN-unaware operation. The first one uses VID 0.
++	 */
++	if (bridge.num > 1 && !priv->bridge_vid[bridge.num]) {
++		ret = mt7530_find_free_vid(priv);
++		if (ret < 0)
++			goto unlock;
++		if (!ret) {
++			ret = -EOPNOTSUPP;
++			goto unlock;
++		}
++		vid = ret;
++
++		ret = mt7530_setup_unaware_vid(priv, vid, dsa_cpu_ports(ds));
++		if (ret)
++			goto unlock;
++
++		priv->bridge_vid[bridge.num] = vid;
++	}
++
++	mt7530_update_port_member(priv, port, bridge.dev, true);
++	mt7530_port_set_unaware_pvid(priv, port);
++
++	/* Set to fallback mode for independent VLAN learning */
++	mt7530_rmw(priv, MT7530_PCR_P(port), PCR_PORT_VLAN_MASK,
++		   MT7530_PORT_FALLBACK_MODE);
++
++unlock:
++	mutex_unlock(&priv->reg_mutex);
++
++	return ret;
+ }
+ 
+ static void
+@@ -1714,9 +1887,9 @@ mt7530_port_set_vlan_unaware(struct dsa_
+ 		   PVC_EG_TAG(MT7530_VLAN_EG_CONSISTENT) |
+ 		   MT7530_VLAN_ACC_ALL);
+ 
+-	/* Set PVID to 0 */
+-	mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
+-		   G0_PORT_VID_DEF);
++	mutex_lock(&priv->reg_mutex);
++	mt7530_port_set_unaware_pvid(priv, port);
++	mutex_unlock(&priv->reg_mutex);
+ 
+ 	for (i = 0; i < priv->ds->num_ports; i++) {
+ 		if (i == port)
+@@ -1733,7 +1906,7 @@ mt7530_port_set_vlan_unaware(struct dsa_
+ 	 */
+ 	if (all_user_ports_removed) {
+ 		mutex_lock(&priv->reg_mutex);
+-		mt7530_setup_vlan0(priv);
++		mt7530_setup_unaware_vid(priv, 0, MT7530_ALL_MEMBERS);
+ 		mutex_unlock(&priv->reg_mutex);
+ 	}
+ }
+@@ -1741,6 +1914,7 @@ mt7530_port_set_vlan_unaware(struct dsa_
+ static void
+ mt7530_port_set_vlan_aware(struct dsa_switch *ds, int port)
+ {
++	struct dsa_port *dp = dsa_to_port(ds, port);
+ 	struct mt7530_priv *priv = ds->priv;
+ 
+ 	/* Trapped into security mode allows packet forwarding through VLAN
+@@ -1765,6 +1939,11 @@ mt7530_port_set_vlan_aware(struct dsa_sw
+ 			   VLAN_ATTR_MASK | PVC_EG_TAG_MASK,
+ 			   VLAN_ATTR(MT7530_VLAN_USER) |
+ 			   PVC_EG_TAG(MT7530_VLAN_EG_DISABLED));
++
++		mutex_lock(&priv->reg_mutex);
++		mt7530_bridge_vid_set_member(priv, dsa_port_bridge_num_get(dp),
++					     port, false);
++		mutex_unlock(&priv->reg_mutex);
+ 	} else {
+ 		/* Also set CPU ports to the "user" VLAN port attribute, to
+ 		 * allow VLAN classification, but keep the EG_TAG attribute as
+@@ -1783,6 +1962,8 @@ mt7530_port_bridge_leave(struct dsa_swit
+ 			 struct dsa_bridge bridge)
+ {
+ 	struct mt7530_priv *priv = ds->priv;
++	bool last = true;
++	struct dsa_port *dp;
+ 
+ 	mutex_lock(&priv->reg_mutex);
+ 
+@@ -1795,6 +1976,23 @@ mt7530_port_bridge_leave(struct dsa_swit
+ 	mt7530_rmw(priv, MT7530_PCR_P(port), PCR_PORT_VLAN_MASK,
+ 		   MT7530_PORT_MATRIX_MODE);
+ 
++	mt7530_bridge_vid_set_member(priv, bridge.num, port, false);
++	mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
++		   G0_PORT_VID_DEF);
++
++	dsa_switch_for_each_user_port(dp, ds)
++		if (dp->index != port &&
++		    dsa_port_bridge_num_get(dp) == bridge.num)
++			last = false;
++
++	if (last && priv->bridge_vid[bridge.num]) {
++		mt7530_write(priv, MT7530_VAWD1, 0);
++		mt7530_write(priv, MT7530_VAWD2, 0);
++		mt7530_vlan_cmd(priv, MT7530_VTCR_WR_VID,
++				priv->bridge_vid[bridge.num]);
++		priv->bridge_vid[bridge.num] = 0;
++	}
++
+ 	mutex_unlock(&priv->reg_mutex);
+ }
+ 
+@@ -1807,7 +2005,18 @@ mt7530_port_fdb_add(struct dsa_switch *d
+ 	int ret;
+ 	u8 port_mask = BIT(port);
+ 
++	/* Standalone ports send all frames to the CPU port */
++	if (db.type != DSA_DB_BRIDGE)
++		return 0;
++
++	/* VLAN-aware bridges share their FDB on non-zero VIDs */
++	if (dsa_is_cpu_port(ds, port) && vid &&
++	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
++		return 0;
++
+ 	mutex_lock(&priv->reg_mutex);
++	if (!vid)
++		vid = priv->bridge_vid[db.bridge.num];
+ 	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_ENT);
+ 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
+ 	mutex_unlock(&priv->reg_mutex);
+@@ -1824,7 +2033,18 @@ mt7530_port_fdb_del(struct dsa_switch *d
+ 	int ret;
+ 	u8 port_mask = BIT(port);
+ 
++	/* Standalone ports send all frames to the CPU port */
++	if (db.type != DSA_DB_BRIDGE)
++		return 0;
++
++	/* VLAN-aware bridges share their FDB on non-zero VIDs */
++	if (dsa_is_cpu_port(ds, port) && vid &&
++	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
++		return 0;
++
+ 	mutex_lock(&priv->reg_mutex);
++	if (!vid)
++		vid = priv->bridge_vid[db.bridge.num];
+ 	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_EMP);
+ 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
+ 	mutex_unlock(&priv->reg_mutex);
+@@ -1836,6 +2056,7 @@ static int
+ mt7530_port_fdb_dump(struct dsa_switch *ds, int port,
+ 		     dsa_fdb_dump_cb_t *cb, void *data)
+ {
++	unsigned int bridge_num = dsa_port_bridge_num_get(dsa_to_port(ds, port));
+ 	struct mt7530_priv *priv = ds->priv;
+ 	struct mt7530_fdb _fdb = { 0 };
+ 	int cnt = MT7530_NUM_FDB_RECORDS;
+@@ -1851,6 +2072,8 @@ mt7530_port_fdb_dump(struct dsa_switch *
+ 	do {
+ 		if (rsp & ATC_SRCH_HIT) {
+ 			mt7530_fdb_read(priv, &_fdb);
++			if (_fdb.vid == priv->bridge_vid[bridge_num])
++				_fdb.vid = 0;
+ 			if (_fdb.port_mask & BIT(port)) {
+ 				ret = cb(_fdb.mac, _fdb.vid, _fdb.noarp,
+ 					 data);
+@@ -1878,7 +2101,18 @@ mt7530_port_mdb_add(struct dsa_switch *d
+ 	u8 port_mask = 0;
+ 	int ret;
+ 
++	/* Standalone ports send all frames to the CPU port */
++	if (db.type != DSA_DB_BRIDGE)
++		return 0;
++
++	/* VLAN-aware bridges share their MDB on non-zero VIDs */
++	if (dsa_is_cpu_port(ds, port) && vid &&
++	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
++		return 0;
++
+ 	mutex_lock(&priv->reg_mutex);
++	if (!vid)
++		vid = priv->bridge_vid[db.bridge.num];
+ 
+ 	mt7530_fdb_write(priv, vid, 0, addr, 0, STATIC_EMP);
+ 	if (!mt7530_fdb_cmd(priv, MT7530_FDB_READ, NULL))
+@@ -1905,7 +2139,18 @@ mt7530_port_mdb_del(struct dsa_switch *d
+ 	u8 port_mask = 0;
+ 	int ret;
+ 
++	/* Standalone ports send all frames to the CPU port */
++	if (db.type != DSA_DB_BRIDGE)
++		return 0;
++
++	/* VLAN-aware bridges share their MDB on non-zero VIDs */
++	if (dsa_is_cpu_port(ds, port) && vid &&
++	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
++		return 0;
++
+ 	mutex_lock(&priv->reg_mutex);
++	if (!vid)
++		vid = priv->bridge_vid[db.bridge.num];
+ 
+ 	mt7530_fdb_write(priv, vid, 0, addr, 0, STATIC_EMP);
+ 	if (!mt7530_fdb_cmd(priv, MT7530_FDB_READ, NULL))
+@@ -2035,16 +2280,24 @@ mt7530_port_vlan_add(struct dsa_switch *
+ 	bool pvid = vlan->flags & BRIDGE_VLAN_INFO_PVID;
+ 	struct mt7530_hw_vlan_entry new_entry;
+ 	struct mt7530_priv *priv = ds->priv;
++	int ret = 0;
+ 
+ 	mutex_lock(&priv->reg_mutex);
+ 
+-	/* VID 0 is managed exclusively by mt7530_setup_vlan0() for
++	/* VID 0 is managed exclusively by mt7530_setup_unaware_vid() for
+ 	 * VLAN-unaware bridge operation. Don't let the bridge overwrite
+ 	 * its EG_CON flag with VTAG_EN and corrupt PORT_MEM.
+ 	 */
+ 	if (vlan->vid == 0)
+ 		goto skip_vlan_table;
+ 
++	ret = mt7530_vacate_vid(priv, vlan->vid);
++	if (ret) {
++		if (ret == -ENOSPC)
++			NL_SET_ERR_MSG_MOD(extack, "No VLAN ID left for a VLAN-unaware bridge");
++		goto unlock;
++	}
++
+ 	mt7530_hw_vlan_entry_init(&new_entry, port, untagged);
+ 	mt7530_hw_vlan_update(priv, vlan->vid, &new_entry, mt7530_hw_vlan_add);
+ 
+@@ -2067,17 +2320,18 @@ skip_vlan_table:
+ 		priv->ports[port].pvid = G0_PORT_VID_DEF;
+ 
+ 		/* Only accept tagged frames if the port is VLAN-aware */
+-		if (dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++		if (dsa_port_is_vlan_filtering(dsa_to_port(ds, port))) {
+ 			mt7530_rmw(priv, MT7530_PVC_P(port), ACC_FRM_MASK,
+ 				   MT7530_VLAN_ACC_TAGGED);
+-
+-		mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
+-			   G0_PORT_VID_DEF);
++			mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
++				   G0_PORT_VID_DEF);
++		}
+ 	}
+ 
++unlock:
+ 	mutex_unlock(&priv->reg_mutex);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int
+@@ -2089,7 +2343,7 @@ mt7530_port_vlan_del(struct dsa_switch *
+ 
+ 	mutex_lock(&priv->reg_mutex);
+ 
+-	/* VID 0 is managed exclusively by mt7530_setup_vlan0(). */
++	/* VID 0 is managed exclusively by mt7530_setup_unaware_vid(). */
+ 	if (vlan->vid == 0)
+ 		goto skip_vlan_table;
+ 
+@@ -2105,12 +2359,12 @@ skip_vlan_table:
+ 		priv->ports[port].pvid = G0_PORT_VID_DEF;
+ 
+ 		/* Only accept tagged frames if the port is VLAN-aware */
+-		if (dsa_port_is_vlan_filtering(dsa_to_port(ds, port)))
++		if (dsa_port_is_vlan_filtering(dsa_to_port(ds, port))) {
+ 			mt7530_rmw(priv, MT7530_PVC_P(port), ACC_FRM_MASK,
+ 				   MT7530_VLAN_ACC_TAGGED);
+-
+-		mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
+-			   G0_PORT_VID_DEF);
++			mt7530_rmw(priv, MT7530_PPBV1_P(port), G0_PORT_VID_MASK,
++				   G0_PORT_VID_DEF);
++		}
+ 	}
+ 
+ 
+@@ -2476,6 +2730,8 @@ mt7530_setup(struct dsa_switch *ds)
+ 
+ 	ds->assisted_learning_on_cpu_port = true;
+ 	ds->untag_vlan_aware_bridge_pvid = true;
++	ds->fdb_isolation = true;
++	ds->max_num_bridges = MT7530_MAX_NUM_BRIDGES;
+ 	ds->mtu_enforcement_ingress = true;
+ 	ds->ageing_time_min = 2 * 1000;
+ 	ds->ageing_time_max = (AGE_CNT_MAX + 1) * (AGE_UNIT_MAX + 1) * 1000;
+@@ -2595,7 +2851,7 @@ mt7530_setup(struct dsa_switch *ds)
+ 	mt7530_set(priv, MT753X_AGC, LOCAL_EN);
+ 
+ 	/* Setup VLAN ID 0 for VLAN-unaware bridges */
+-	ret = mt7530_setup_vlan0(priv);
++	ret = mt7530_setup_unaware_vid(priv, 0, MT7530_ALL_MEMBERS);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2668,6 +2924,8 @@ mt7531_setup_common(struct dsa_switch *d
+ 
+ 	ds->assisted_learning_on_cpu_port = true;
+ 	ds->untag_vlan_aware_bridge_pvid = true;
++	ds->fdb_isolation = true;
++	ds->max_num_bridges = MT7530_MAX_NUM_BRIDGES;
+ 	ds->mtu_enforcement_ingress = true;
+ 	ds->ageing_time_min = 2 * 1000;
+ 	ds->ageing_time_max = (AGE_CNT_MAX + 1) * (AGE_UNIT_MAX + 1) * 1000;
+@@ -2728,7 +2986,7 @@ mt7531_setup_common(struct dsa_switch *d
+ 		return ret;
+ 
+ 	/* Setup VLAN ID 0 for VLAN-unaware bridges */
+-	return mt7530_setup_vlan0(priv);
++	return mt7530_setup_unaware_vid(priv, 0, MT7530_ALL_MEMBERS);
+ }
+ 
+ static int
+--- a/drivers/net/dsa/mt7530.h
++++ b/drivers/net/dsa/mt7530.h
+@@ -10,6 +10,8 @@
+ #define MT7530_NUM_PHYS			5
+ #define MT7530_NUM_FDB_RECORDS		2048
+ #define MT7530_ALL_MEMBERS		0xff
++/* The limit of the DSA core */
++#define MT7530_MAX_NUM_BRIDGES		(BITS_PER_LONG - 1)
+ 
+ #define MTK_HDR_LEN	4
+ #define MT7530_MAX_MTU	(15 * 1024 - ETH_HLEN - ETH_FCS_LEN - MTK_HDR_LEN)
+@@ -901,6 +903,8 @@ struct mt7530_priv {
+ 	u8			mirror_tx;
+ 	struct mt7530_port	ports[MT7530_NUM_PORTS];
+ 	struct mt753x_pcs	pcs[MT7530_NUM_PORTS];
++	/* VID of each bridge while it is VLAN-unaware, 0 for the first one */
++	u16			bridge_vid[MT7530_MAX_NUM_BRIDGES + 1];
+ 	/* protect among processes for registers access*/
+ 	struct mutex reg_mutex;
+ 	struct irq_domain *irq_domain;
