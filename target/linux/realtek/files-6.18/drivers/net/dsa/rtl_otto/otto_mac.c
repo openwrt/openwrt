@@ -461,6 +461,8 @@ static void otto_mac_83xx_phylink_config(struct phylink_config *config,
 	if (dsa_port_is_cpu(dp))
 		return;
 
+	guard(mutex)(&priv->reg_mutex);
+
 	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	if (mode == MLO_AN_PHY || phylink_autoneg_inband(mode)) {
 		pr_debug("port %d PHY autonegotiates\n", port);
@@ -615,6 +617,10 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 		spdsel = RTL_SPEED_10;
 
 	cfg = &priv->mac->force_mode;
+
+	/* Serialize the read-modify-write with the EEE bits set by ethtool */
+	guard(mutex)(&priv->reg_mutex);
+
 	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	mcr &= ~(cfg->rx_pause_mask | cfg->tx_pause_mask |
 		 cfg->duplex_mask | cfg->speed_mask);
