@@ -1,0 +1,54 @@
+#!/bin/sh
+
+# Restart radios with stale interfaces after PHY re-registration.
+
+[ "$ACTION" = "add" ] || exit 0
+[ -n "$DEVICENAME" ] || exit 0
+
+. /usr/share/libubox/jshn.sh
+
+restart_radio() {
+	local arg="{\"device\":\"$1\"}"
+
+	ubus call network.wireless down "$arg" &&
+		ubus call network.wireless up "$arg"
+}
+
+has_stale_interface() {
+	local interfaces iface ifname
+
+	json_select interfaces || return 1
+	json_get_keys interfaces
+
+	for iface in $interfaces; do
+		json_select "$iface"
+		json_get_var ifname ifname
+		json_select ..
+
+		[ -n "$ifname" ] || continue
+		[ -e "/sys/class/net/$ifname" ] && continue
+
+		json_select ..
+		return 0
+	done
+
+	json_select ..
+	return 1
+}
+
+json_load "$(ubus -S call network.wireless status)"
+json_get_keys radios
+
+for radio in $radios; do
+	json_select "$radio"
+	json_get_vars up autostart
+
+	if [ "$up" = 1 ] && [ "$autostart" = 1 ] &&
+	   [ "$(iwinfo nl80211 phyname "$radio")" = "$DEVICENAME" ]; then
+		has_stale_interface && restart_radio "$radio"
+	fi
+
+	json_select ..
+done
+
+exit 0
