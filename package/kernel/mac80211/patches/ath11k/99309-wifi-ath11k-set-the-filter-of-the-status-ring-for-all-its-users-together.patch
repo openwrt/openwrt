@@ -1,0 +1,461 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:09:57 +0100
+Subject: [PATCH] wifi: ath11k: set the filter of the status ring for all its users together
+
+The monitor status ring serves the signal strength of the stations, the
+extended RX statistics, the packet log and a monitor interface. Each of
+them sends the firmware a filter with only what it needs itself, and the
+last one wins:
+
+- Writing pktlog_filter while a monitor runs takes the frames of other
+  networks from it.
+- When a monitor stops, the packet log loses the TLVs that the default
+  filter does not have, such as the start of a PPDU.
+- Turning ext_rx_stats on while the packet log runs in full mode takes
+  the MSDU TLVs from it, and turning it off takes the PPDU TLVs too.
+- Turning ext_rx_stats on while a monitor runs has no effect once the
+  monitor stops, because the filter to go back to is not updated.
+- ext_rx_stats configures only the first ring of QCA6390 and WCN6855,
+  which have two.
+
+Compute the filter in one place from what is in use, and send that every
+time.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Fixes: 67a9d399fcb0 ("ath11k: enable RX PPDU stats in monitor co-exist mode")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -718,7 +718,6 @@ struct ath11k_debug {
+ 	u32 pktlog_mode;
+ 	u32 pktlog_peer_valid;
+ 	u8 pktlog_peer_addr[ETH_ALEN];
+-	u32 rx_filter;
+ 	u32 mem_offset;
+ 	u32 module_id_bitmap[MAX_MODULE_ID_BITMAP_WORDS];
+ 	struct ath11k_debug_dbr *dbr_debug[WMI_DIRECT_BUF_MAX];
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -497,10 +497,7 @@ static ssize_t ath11k_write_extd_rx_stat
+ 					  size_t count, loff_t *ppos)
+ {
+ 	struct ath11k *ar = file->private_data;
+-	struct ath11k_base *ab = ar->ab;
+-	struct htt_rx_ring_tlv_filter tlv_filter = {};
+-	u32 enable, rx_filter = 0, ring_id;
+-	int i;
++	u32 enable;
+ 	int ret;
+ 
+ 	if (kstrtouint_from_user(ubuf, count, 0, &enable))
+@@ -523,45 +520,15 @@ static ssize_t ath11k_write_extd_rx_stat
+ 		goto exit;
+ 	}
+ 
+-	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags)) {
+-		ar->debug.extd_rx_stats = enable;
+-		ret = count;
+-		goto exit;
+-	}
+-
+-	if (enable) {
+-		rx_filter =  HTT_RX_FILTER_TLV_FLAGS_MPDU_START;
+-		rx_filter |= HTT_RX_FILTER_TLV_FLAGS_PPDU_START;
+-		rx_filter |= HTT_RX_FILTER_TLV_FLAGS_PPDU_END;
+-		rx_filter |= HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS;
+-		rx_filter |= HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS_EXT;
+-		rx_filter |= HTT_RX_FILTER_TLV_FLAGS_PPDU_END_STATUS_DONE;
+-
+-		tlv_filter.rx_filter = rx_filter;
+-		tlv_filter.pkt_filter_flags0 = HTT_RX_FP_MGMT_FILTER_FLAGS0;
+-		tlv_filter.pkt_filter_flags1 = HTT_RX_FP_MGMT_FILTER_FLAGS1;
+-		tlv_filter.pkt_filter_flags2 = HTT_RX_FP_CTRL_FILTER_FLASG2;
+-		tlv_filter.pkt_filter_flags3 = HTT_RX_FP_CTRL_FILTER_FLASG3 |
+-			HTT_RX_FP_DATA_FILTER_FLASG3;
+-	} else {
+-		tlv_filter = ath11k_mac_mon_status_filter_default;
+-	}
+-
+-	ar->debug.rx_filter = tlv_filter.rx_filter;
+-
+-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+-		ring_id = ar->dp.rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+-		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, ar->dp.mac_id,
+-						       HAL_RXDMA_MONITOR_STATUS,
+-						       DP_RX_BUFFER_SIZE, &tlv_filter);
++	ar->debug.extd_rx_stats = enable;
+ 
+-		if (ret) {
+-			ath11k_warn(ar->ab, "failed to set rx filter for monitor status ring\n");
+-			goto exit;
+-		}
++	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to set rx filter for monitor status ring\n");
++		ar->debug.extd_rx_stats = !enable;
++		goto exit;
+ 	}
+ 
+-	ar->debug.extd_rx_stats = enable;
+ 	ret = count;
+ exit:
+ 	mutex_unlock(&ar->conf_mutex);
+@@ -990,11 +957,10 @@ static ssize_t ath11k_write_pktlog_filte
+ {
+ 	struct ath11k *ar = file->private_data;
+ 	struct ath11k_base *ab = ar->ab;
+-	struct htt_rx_ring_tlv_filter tlv_filter = {};
+-	u32 rx_filter = 0, ring_id, filter, mode;
++	u32 filter, mode, old_mode;
+ 	u8 buf[128] = {};
+-	int i, ret, rx_buf_sz = 0;
+ 	ssize_t rc;
++	int ret;
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 	if (ar->state != ATH11K_STATE_ON) {
+@@ -1031,24 +997,7 @@ static ssize_t ath11k_write_pktlog_filte
+ 		}
+ 	}
+ 
+-	/* Clear rx filter set for monitor mode and rx status */
+-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+-		ring_id = ar->dp.rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+-		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, ar->dp.mac_id,
+-						       HAL_RXDMA_MONITOR_STATUS,
+-						       rx_buf_sz, &tlv_filter);
+-		if (ret) {
+-			ath11k_warn(ar->ab, "failed to set rx filter for monitor status ring\n");
+-			goto out;
+-		}
+-	}
+-#define HTT_RX_FILTER_TLV_LITE_MODE \
+-			(HTT_RX_FILTER_TLV_FLAGS_PPDU_START | \
+-			HTT_RX_FILTER_TLV_FLAGS_PPDU_END | \
+-			HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS | \
+-			HTT_RX_FILTER_TLV_FLAGS_PPDU_END_USER_STATS_EXT | \
+-			HTT_RX_FILTER_TLV_FLAGS_PPDU_END_STATUS_DONE | \
+-			HTT_RX_FILTER_TLV_FLAGS_MPDU_START)
++	old_mode = ar->debug.pktlog_mode;
+ 
+ 	if (mode == ATH11K_PKTLOG_MODE_FULL) {
+ 		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+@@ -1057,14 +1006,6 @@ static ssize_t ath11k_write_pktlog_filte
+ 			ath11k_err(ar->ab, "failed to enable pktlog full: %d\n", ret);
+ 			goto out;
+ 		}
+-
+-		rx_filter = HTT_RX_FILTER_TLV_LITE_MODE |
+-			    HTT_RX_FILTER_TLV_FLAGS_MSDU_START |
+-			    HTT_RX_FILTER_TLV_FLAGS_MSDU_END |
+-			    HTT_RX_FILTER_TLV_FLAGS_MPDU_END |
+-			    HTT_RX_FILTER_TLV_FLAGS_PACKET_HEADER |
+-			    HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
+-		rx_buf_sz = DP_RX_BUFFER_SIZE;
+ 	} else if (mode == ATH11K_PKTLOG_MODE_LITE) {
+ 		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+ 							  HTT_PPDU_STATS_TAG_PKTLOG);
+@@ -1072,14 +1013,7 @@ static ssize_t ath11k_write_pktlog_filte
+ 			ath11k_err(ar->ab, "failed to enable pktlog lite: %d\n", ret);
+ 			goto out;
+ 		}
+-
+-		rx_filter = HTT_RX_FILTER_TLV_LITE_MODE;
+-		rx_buf_sz = DP_RX_BUFFER_SIZE_LITE;
+ 	} else {
+-		rx_buf_sz = DP_RX_BUFFER_SIZE;
+-		tlv_filter = ath11k_mac_mon_status_filter_default;
+-		rx_filter = tlv_filter.rx_filter;
+-
+ 		ar->debug.pktlog_mode = mode;
+ 		ret = ath11k_dp_tx_htt_ppdu_stats_update(ar);
+ 		if (ret) {
+@@ -1089,33 +1023,19 @@ static ssize_t ath11k_write_pktlog_filte
+ 		}
+ 	}
+ 
+-	tlv_filter.rx_filter = rx_filter;
+-	if (rx_filter) {
+-		tlv_filter.pkt_filter_flags0 = HTT_RX_FP_MGMT_FILTER_FLAGS0;
+-		tlv_filter.pkt_filter_flags1 = HTT_RX_FP_MGMT_FILTER_FLAGS1;
+-		tlv_filter.pkt_filter_flags2 = HTT_RX_FP_CTRL_FILTER_FLASG2;
+-		tlv_filter.pkt_filter_flags3 = HTT_RX_FP_CTRL_FILTER_FLASG3 |
+-					       HTT_RX_FP_DATA_FILTER_FLASG3;
+-	}
+-
+-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+-		ring_id = ar->dp.rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+-		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id,
+-						       ar->dp.mac_id + i,
+-						       HAL_RXDMA_MONITOR_STATUS,
+-						       rx_buf_sz, &tlv_filter);
++	ar->debug.pktlog_mode = mode;
+ 
+-		if (ret) {
+-			ath11k_warn(ab, "failed to set rx filter for monitor status ring\n");
+-			goto out;
+-		}
++	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
++	if (ret) {
++		ath11k_warn(ab, "failed to set rx filter for monitor status ring\n");
++		ar->debug.pktlog_mode = old_mode;
++		goto out;
+ 	}
+ 
+ 	ath11k_info(ab, "pktlog mode %s\n",
+ 		    ((mode == ATH11K_PKTLOG_MODE_FULL) ? "full" : "lite"));
+ 
+ 	ar->debug.pktlog_filter = filter;
+-	ar->debug.pktlog_mode = mode;
+ 	ret = count;
+ 
+ out:
+--- a/drivers/net/wireless/ath/ath11k/debugfs.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs.h
+@@ -274,6 +274,11 @@ static inline bool ath11k_debugfs_is_pkt
+ 	return ar->debug.pktlog_mode;
+ }
+ 
++static inline bool ath11k_debugfs_is_pktlog_full_mode_enabled(struct ath11k *ar)
++{
++	return (ar->debug.pktlog_mode == ATH11K_PKTLOG_MODE_FULL);
++}
++
+ static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
+ {
+ 	return (!ar->debug.pktlog_peer_valid && ar->debug.pktlog_mode);
+@@ -295,11 +300,6 @@ static inline int ath11k_debugfs_is_extd
+ 	return ar->debug.extd_rx_stats;
+ }
+ 
+-static inline int ath11k_debugfs_rx_filter(struct ath11k *ar)
+-{
+-	return ar->debug.rx_filter;
+-}
+-
+ void ath11k_debugfs_op_vif_add(struct ieee80211_hw *hw,
+ 			       struct ieee80211_vif *vif);
+ void ath11k_debugfs_add_dbring_entry(struct ath11k *ar,
+@@ -364,19 +364,19 @@ static inline bool ath11k_debugfs_is_pkt
+ 	return false;
+ }
+ 
+-static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
++static inline bool ath11k_debugfs_is_pktlog_full_mode_enabled(struct ath11k *ar)
+ {
+ 	return false;
+ }
+ 
+-static inline bool ath11k_debugfs_is_pktlog_peer_valid(struct ath11k *ar, u8 *addr)
++static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
+ {
+ 	return false;
+ }
+ 
+-static inline int ath11k_debugfs_rx_filter(struct ath11k *ar)
++static inline bool ath11k_debugfs_is_pktlog_peer_valid(struct ath11k *ar, u8 *addr)
+ {
+-	return 0;
++	return false;
+ }
+ 
+ static inline void
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2386,6 +2386,74 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struc
+ 	return 0;
+ }
+ 
++static void ath11k_dp_tx_monitor_pkt_filter(struct htt_rx_ring_tlv_filter *filter)
++{
++	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
++				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
++	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
++				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
++	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
++				    HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
++	filter->pkt_filter_flags3 = HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
++				    HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
++				    HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
++				    HTT_RX_MON_MO_DATA_FILTER_FLASG3;
++}
++
++/* The status ring serves the statistics of the stations, the packet log and
++ * a monitor. Ask for what those in use need together.
++ */
++int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable)
++{
++	bool monitor = test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags);
++	bool lite = ath11k_debugfs_is_pktlog_lite_mode_enabled(ar);
++	bool full = ath11k_debugfs_is_pktlog_full_mode_enabled(ar);
++	struct htt_rx_ring_tlv_filter tlv_filter = {};
++	struct ath11k_pdev_dp *dp = &ar->dp;
++	struct ath11k_base *ab = ar->ab;
++	u32 ring_id;
++	int i, ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (enable) {
++		tlv_filter = ath11k_mac_mon_status_filter_default;
++
++		if (monitor || lite || full ||
++		    ath11k_debugfs_is_extd_rx_stats_enabled(ar))
++			tlv_filter.rx_filter |=
++				HTT_RX_MON_FILTER_TLV_FLAGS_MON_STATUS_RING;
++
++		if (full)
++			tlv_filter.rx_filter |=
++				HTT_RX_FILTER_TLV_FLAGS_MSDU_START |
++				HTT_RX_FILTER_TLV_FLAGS_MSDU_END |
++				HTT_RX_FILTER_TLV_FLAGS_MPDU_END |
++				HTT_RX_FILTER_TLV_FLAGS_PACKET_HEADER |
++				HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
++
++		if (monitor)
++			ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
++	}
++
++	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
++		ring_id = dp->rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
++		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id, dp->mac_id + i,
++						       HAL_RXDMA_MONITOR_STATUS,
++						       lite ? DP_RX_BUFFER_SIZE_LITE :
++							      DP_RX_BUFFER_SIZE,
++						       &tlv_filter);
++		if (ret)
++			return ret;
++	}
++
++	if (enable && !ab->hw_params.rxdma1_enable)
++		mod_timer(&ab->mon_reap_timer, jiffies +
++			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++
++	return 0;
++}
++
+ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+@@ -2406,20 +2474,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_c
+ 
+ 	if (!reset) {
+ 		tlv_filter.rx_filter = HTT_RX_MON_FILTER_TLV_FLAGS_MON_BUF_RING;
+-		tlv_filter.pkt_filter_flags0 =
+-					HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
+-					HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
+-		tlv_filter.pkt_filter_flags1 =
+-					HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
+-					HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
+-		tlv_filter.pkt_filter_flags2 =
+-					HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
+-					HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
+-		tlv_filter.pkt_filter_flags3 =
+-					HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
+-					HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
+-					HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
+-					HTT_RX_MON_MO_DATA_FILTER_FLASG3;
++		ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
+ 	}
+ 
+ 	if (ab->hw_params.rxdma1_enable) {
+@@ -2449,30 +2504,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_c
+ 	if (ret)
+ 		return ret;
+ 
+-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+-		ring_id = dp->rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+-		if (!reset) {
+-			tlv_filter.rx_filter =
+-					HTT_RX_MON_FILTER_TLV_FLAGS_MON_STATUS_RING;
+-		} else {
+-			tlv_filter = ath11k_mac_mon_status_filter_default;
+-
+-			if (ath11k_debugfs_is_extd_rx_stats_enabled(ar))
+-				tlv_filter.rx_filter = ath11k_debugfs_rx_filter(ar);
+-		}
+-
+-		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id,
+-						       dp->mac_id + i,
+-						       HAL_RXDMA_MONITOR_STATUS,
+-						       DP_RXDMA_REFILL_RING_SIZE,
+-						       &tlv_filter);
+-	}
+-
+-	if (!ar->ab->hw_params.rxdma1_enable)
+-		mod_timer(&ar->ab->mon_reap_timer, jiffies +
+-			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+-
+-	return ret;
++	return ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
+ }
+ 
+ int ath11k_dp_tx_htt_rx_full_mon_setup(struct ath11k_base *ab, int mac_id,
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -53,6 +53,7 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struc
+ 				   struct htt_ext_stats_cfg_params *cfg_params,
+ 				   u64 cookie);
+ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset);
++int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable);
+ 
+ int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *ab, u32 ring_id,
+ 				     int mac_id, enum hal_ring_type ring_type,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6681,35 +6681,6 @@ void ath11k_mac_drain_tx(struct ath11k *
+ 	ath11k_mgmt_over_wmi_tx_purge(ar);
+ }
+ 
+-static int ath11k_mac_config_mon_status_default(struct ath11k *ar, bool enable)
+-{
+-	struct htt_rx_ring_tlv_filter tlv_filter = {};
+-	struct ath11k_base *ab = ar->ab;
+-	int i, ret = 0;
+-	u32 ring_id;
+-
+-	if (enable) {
+-		tlv_filter = ath11k_mac_mon_status_filter_default;
+-		if (ath11k_debugfs_rx_filter(ar))
+-			tlv_filter.rx_filter = ath11k_debugfs_rx_filter(ar);
+-	}
+-
+-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+-		ring_id = ar->dp.rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+-		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
+-						       ar->dp.mac_id + i,
+-						       HAL_RXDMA_MONITOR_STATUS,
+-						       DP_RX_BUFFER_SIZE,
+-						       &tlv_filter);
+-	}
+-
+-	if (enable && !ar->ab->hw_params.rxdma1_enable)
+-		mod_timer(&ar->ab->mon_reap_timer, jiffies +
+-			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+-
+-	return ret;
+-}
+-
+ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
+ {
+ 	if (!ab->is_reset)
+@@ -6934,7 +6905,7 @@ static int ath11k_mac_op_start(struct ie
+ 	/* Configure monitor status ring with default rx_filter to get rx status
+ 	 * such as rssi, rx_duration.
+ 	 */
+-	ret = ath11k_mac_config_mon_status_default(ar, true);
++	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to configure monitor status ring with default rx_filter: (%d)\n",
+ 			   ret);
+@@ -7012,7 +6983,7 @@ static void ath11k_mac_op_stop(struct ie
+ 	ath11k_mac_drain_tx(ar);
+ 
+ 	mutex_lock(&ar->conf_mutex);
+-	ret = ath11k_mac_config_mon_status_default(ar, false);
++	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, false);
+ 	if (ret)
+ 		ath11k_err(ar->ab, "failed to clear rx_filter for monitor status ring: (%d)\n",
+ 			   ret);

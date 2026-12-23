@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:53:37 +0100
+Subject: [PATCH] wifi: ath11k: do not send the old beacon on the new channel after a CSA
+
+When the countdown of a channel switch ends, mac80211 calls
+switch_vif_chanctx() and sets the beacon for the new channel afterwards,
+in a work of its own for each AP. ath11k restarts the vdev in the callback,
+installs the beacon again and brings the vdev up. That beacon is still the
+one of the countdown. It names the old channel and announces a switch with
+the full count.
+
+The vdev sends it on the new channel until the work has run. The work waits
+for the wiphy mutex, which is held until the vdevs of all APs of the radio
+are restarted, one after the other.
+
+Leave the vdev of an AP down after the restart and bring it up when
+mac80211 has set the new beacon. A non-transmitting BSS is announced in the
+beacon of its transmitting BSS, so bring it up after that one. ath12k waits
+for the new beacon in the same way since
+commit 6917e268c433 ("wifi: ath12k: Defer vdev bring-up until CSA finalize
+to avoid stale beacon").
+
+mac80211 can also change the width of the channel context during the
+countdown, with change_chanctx(). The countdown goes on after that, so keep
+bringing the vdev up at once there.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -430,6 +430,8 @@ struct ath11k_vif {
+ 
+ 	bool is_started;
+ 	bool is_up;
++	/* restarted for a channel switch, waits for the new beacon */
++	bool csa_up_pending;
+ 	bool ftm_responder;
+ 	bool spectral_enabled;
+ 	bool ps;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1712,6 +1712,48 @@ void ath11k_mac_bcn_tx_event(struct ath1
+ 	ath11k_mac_setup_bcn_tmpl(arvif);
+ }
+ 
++static void ath11k_mac_vdev_up_after_switch(struct ath11k_vif *arvif)
++{
++	struct ath11k_vif *tx_arvif = ath11k_mac_get_tx_arvif(arvif);
++	struct ath11k *ar = arvif->ar;
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	arvif->csa_up_pending = false;
++
++	ret = ath11k_wmi_vdev_up(ar, arvif->vdev_id, arvif->aid, arvif->bssid,
++				 tx_arvif ? tx_arvif->bssid : NULL,
++				 arvif->vif->bss_conf.bssid_index,
++				 1 << arvif->vif->bss_conf.bssid_indicator);
++	if (ret)
++		ath11k_warn(ar->ab, "failed to bring vdev up %d: %d\n",
++			    arvif->vdev_id, ret);
++}
++
++/* mac80211 has set the beacon for the channel that the AP switched to */
++static void ath11k_mac_csa_beacon_set(struct ath11k_vif *arvif)
++{
++	struct ath11k_vif *tx_arvif = ath11k_mac_get_tx_arvif(arvif);
++	struct ath11k_vif *iter;
++
++	if (!arvif->csa_up_pending)
++		return;
++
++	/* The beacon of a non-transmitting BSS is part of the beacon of its
++	 * transmitting BSS, which has to be up first.
++	 */
++	if (tx_arvif && tx_arvif != arvif && tx_arvif->csa_up_pending)
++		return;
++
++	ath11k_mac_vdev_up_after_switch(arvif);
++
++	list_for_each_entry(iter, &arvif->ar->arvifs, list)
++		if (iter->csa_up_pending &&
++		    ath11k_mac_get_tx_arvif(iter) == arvif)
++			ath11k_mac_vdev_up_after_switch(iter);
++}
++
+ static void ath11k_control_beaconing(struct ath11k_vif *arvif,
+ 				     struct ieee80211_bss_conf *info)
+ {
+@@ -3670,6 +3712,8 @@ static void ath11k_mac_op_bss_info_chang
+ 					    ret);
+ 		}
+ 
++		ath11k_mac_csa_beacon_set(arvif);
++
+ 		if (arvif->bcca_zero_sent)
+ 			arvif->do_not_send_tmpl = true;
+ 		else
+@@ -8106,6 +8150,8 @@ err:
+ static int ath11k_mac_vdev_start(struct ath11k_vif *arvif,
+ 				 struct ieee80211_chanctx_conf *ctx)
+ {
++	arvif->csa_up_pending = false;
++
+ 	return ath11k_mac_vdev_start_restart(arvif, ctx, false);
+ }
+ 
+@@ -8230,7 +8276,7 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 			   int n_vifs)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+-	struct ath11k_vif *arvif, *tx_arvif;
++	struct ath11k_vif *arvif;
+ 	int ret;
+ 	int i;
+ 	bool monitor_vif = false;
+@@ -8261,6 +8307,7 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 			if (ret) {
+ 				ath11k_warn(ab, "failed to restart vdev %d: %d\n",
+ 					    arvif->vdev_id, ret);
++				arvif->csa_up_pending = false;
+ 				continue;
+ 			}
+ 		} else {
+@@ -8279,22 +8326,15 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 			continue;
+ 		}
+ 
++		if (arvif->csa_up_pending)
++			continue;
++
+ 		ret = ath11k_mac_setup_bcn_tmpl(arvif);
+ 		if (ret)
+ 			ath11k_warn(ab, "failed to update bcn tmpl during csa: %d\n",
+ 				    ret);
+ 
+-		tx_arvif = ath11k_mac_get_tx_arvif(arvif);
+-		ret = ath11k_wmi_vdev_up(arvif->ar, arvif->vdev_id, arvif->aid,
+-					 arvif->bssid,
+-					 tx_arvif ? tx_arvif->bssid : NULL,
+-					 arvif->vif->bss_conf.bssid_index,
+-					 1 << arvif->vif->bss_conf.bssid_indicator);
+-		if (ret) {
+-			ath11k_warn(ab, "failed to bring vdev up %d: %d\n",
+-				    arvif->vdev_id, ret);
+-			continue;
+-		}
++		ath11k_mac_vdev_up_after_switch(arvif);
+ 	}
+ 
+ 	/* Restart the internal monitor vdev on new channel */
+@@ -9054,6 +9094,8 @@ ath11k_mac_op_switch_vif_chanctx(struct
+ 				 enum ieee80211_chanctx_switch_mode mode)
+ {
+ 	struct ath11k *ar = hw->priv;
++	struct ath11k_vif *arvif;
++	int i;
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
+@@ -9063,6 +9105,16 @@ ath11k_mac_op_switch_vif_chanctx(struct
+ 	if (n_vifs)
+ 		ar->prev_chandef = vifs[0].old_ctx->def;
+ 
++	/* The beacon of an AP is the one for the old channel until mac80211
++	 * sets the new one with BSS_CHANGED_BEACON.
++	 */
++	for (i = 0; i < n_vifs; i++) {
++		arvif = ath11k_vif_to_arvif(vifs[i].vif);
++		if (vifs[i].vif->type == NL80211_IFTYPE_AP &&
++		    vifs[i].vif->bss_conf.csa_active && arvif->is_up)
++			arvif->csa_up_pending = true;
++	}
++
+ 	ath11k_mac_update_vif_chan(ar, vifs, n_vifs);
+ 
+ 	/* A hit on the old channel is reported before the answer to the

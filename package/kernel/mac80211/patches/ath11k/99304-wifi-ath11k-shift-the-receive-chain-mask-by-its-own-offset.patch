@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:10:49 +0100
+Subject: [PATCH] wifi: ath11k: shift the receive chain mask by its own offset
+
+The HE receive MCS map takes the mask of the receive chains, but shifts it
+by the position of the first transmit chain. The two are reported apart by
+the firmware. If they differ, the map has the wrong number of spatial
+streams.
+
+Fixes: ebf82988f844 ("wifi: ath11k: generate rx and tx mcs maps for supported HE mcs")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6018,7 +6018,7 @@ static void ath11k_mac_set_hemcsmap(stru
+ 			txmcs_map |= IEEE80211_HE_MCS_NOT_SUPPORTED << (i * 2);
+ 
+ 		if (i < ar->num_rx_chains &&
+-		    (ar->cfg_rx_chainmask >> cap->tx_chain_mask_shift) & BIT(i))
++		    (ar->cfg_rx_chainmask >> cap->rx_chain_mask_shift) & BIT(i))
+ 			rxmcs_map |= IEEE80211_HE_MCS_SUPPORT_0_11 << (i * 2);
+ 		else
+ 			rxmcs_map |= IEEE80211_HE_MCS_NOT_SUPPORTED << (i * 2);

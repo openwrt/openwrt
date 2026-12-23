@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:55:22 +0100
+Subject: [PATCH] wifi: ath11k: keep the rate mask over a restart
+
+User space can restrict the TX rates of an interface ("iw dev <dev> set
+bitrates ..."). mac80211 passes the mask on once, when it is set. After
+a firmware restart it adds the interface again and does not repeat the
+mask, and ath11k resets its own copy to all rates when the interface is
+added. The restriction is gone, while mac80211 still holds the mask.
+
+Keep the mask in the interface data and apply it again once the
+interfaces and their stations are back.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -388,6 +388,12 @@ struct ath11k_reg_tpc_power_info {
+ };
+ 
+ struct ath11k_vif {
++	/* Set by user space and not repeated by mac80211 after a restart, must
++	 * be first.
++	 */
++	struct cfg80211_bitrate_mask user_bitrate_mask;
++	bool has_user_bitrate_mask;
++
+ 	u32 vdev_id;
+ 	enum wmi_vdev_type vdev_type;
+ 	enum wmi_vdev_subtype vdev_subtype;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7373,7 +7373,10 @@ static int ath11k_mac_op_add_interface(s
+ 		goto err;
+ 	}
+ 
+-	memset(arvif, 0, sizeof(*arvif));
++	if (ar->state == ATH11K_STATE_RESTARTED)
++		memset_after(arvif, 0, has_user_bitrate_mask);
++	else
++		memset(arvif, 0, sizeof(*arvif));
+ 
+ 	arvif->ar = ar;
+ 	arvif->vif = vif;
+@@ -9573,6 +9576,9 @@ ath11k_mac_op_set_bitrate_mask(struct ie
+ 	if (ret) {
+ 		ath11k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
+ 			    arvif->vdev_id, ret);
++	} else {
++		arvif->user_bitrate_mask = *mask;
++		arvif->has_user_bitrate_mask = true;
+ 	}
+ 
+ 	mutex_unlock(&ar->conf_mutex);
+@@ -9592,6 +9598,11 @@ ath11k_mac_op_reconfig_complete(struct i
+ 	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
+ 		return;
+ 
++	list_for_each_entry(arvif, &ar->arvifs, list)
++		if (arvif->has_user_bitrate_mask)
++			ath11k_mac_op_set_bitrate_mask(hw, arvif->vif,
++						       &arvif->user_bitrate_mask);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	/*

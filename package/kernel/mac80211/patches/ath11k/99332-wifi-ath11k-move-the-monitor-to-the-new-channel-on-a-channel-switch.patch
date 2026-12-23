@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 06:49:45 +0100
+Subject: [PATCH] wifi: ath11k: move the monitor to the new channel on a channel switch
+
+When the channel of a radio changes, ath11k stops the vdev of the monitor
+interface and starts it again on the channel of a channel context of
+mac80211. The context that replaces another one is listed only after
+switch_vif_chanctx() has returned. ath11k finds the old one and starts the
+monitor on the old channel.
+
+The firmware then divides its time between the two channels. On IPQ8074 an
+AP that went from channel 36 to 44 sent no beacon for 1.3 seconds, and
+after that one every 204.8 ms instead of every 102.4 ms.
+
+Start the monitor on the channel the interfaces are switched to.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Fixes: 689a5e6fff75 ("ath11k: monitor mode clean up to use separate APIs")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1157,9 +1157,9 @@ static int ath11k_mac_monitor_vdev_delet
+ 	return ret;
+ }
+ 
+-static int ath11k_mac_monitor_start(struct ath11k *ar)
++static int ath11k_mac_monitor_start(struct ath11k *ar,
++				    struct cfg80211_chan_def *chandef)
+ {
+-	struct cfg80211_chan_def *chandef = NULL;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&ar->conf_mutex);
+@@ -1167,9 +1167,10 @@ static int ath11k_mac_monitor_start(stru
+ 	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
+ 		return 0;
+ 
+-	ieee80211_iter_chan_contexts_atomic(ar->hw,
+-					    ath11k_mac_get_any_chandef_iter,
+-					    &chandef);
++	if (!chandef)
++		ieee80211_iter_chan_contexts_atomic(ar->hw,
++						    ath11k_mac_get_any_chandef_iter,
++						    &chandef);
+ 	if (!chandef)
+ 		return 0;
+ 
+@@ -1328,7 +1329,7 @@ static int ath11k_mac_op_config(struct i
+ 				goto out;
+ 			}
+ 
+-			ret = ath11k_mac_monitor_start(ar);
++			ret = ath11k_mac_monitor_start(ar, NULL);
+ 			if (ret) {
+ 				ath11k_warn(ar->ab, "failed to start monitor: %d",
+ 					    ret);
+@@ -8351,7 +8352,8 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 			return;
+ 		}
+ 
+-		ret = ath11k_mac_monitor_start(ar);
++		/* mac80211 lists the new context only after the switch */
++		ret = ath11k_mac_monitor_start(ar, &vifs[0].new_ctx->def);
+ 		if (ret) {
+ 			ath11k_warn(ar->ab, "failed to start monitor during vif channel update: %d",
+ 				    ret);
+@@ -8975,7 +8977,7 @@ ath11k_mac_op_assign_vif_chanctx(struct
+ 	}
+ 
+ 	if (arvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
+-		ret = ath11k_mac_monitor_start(ar);
++		ret = ath11k_mac_monitor_start(ar, NULL);
+ 		if (ret) {
+ 			ath11k_warn(ar->ab, "failed to start monitor during vif channel context assignment: %d",
+ 				    ret);
+@@ -9000,7 +9002,7 @@ ath11k_mac_op_assign_vif_chanctx(struct
+ 
+ 	if (arvif->vdev_type != WMI_VDEV_TYPE_MONITOR &&
+ 	    test_bit(ATH11K_FLAG_MONITOR_VDEV_CREATED, &ar->monitor_flags)) {
+-		ret = ath11k_mac_monitor_start(ar);
++		ret = ath11k_mac_monitor_start(ar, NULL);
+ 		if (ret) {
+ 			ath11k_warn(ar->ab, "failed to start monitor during vif channel context assignment: %d",
+ 				    ret);

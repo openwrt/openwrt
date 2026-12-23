@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 19:44:30 +0100
+Subject: [PATCH] wifi: ath11k: give an Ethernet mode vdev Ethernet frames
+
+mac80211 hands over some data frames with an 802.11 header although the
+vdev is set to Ethernet encapsulation: all frames of a TKIP station, and
+all frames of an interface that does not use the encapsulation offload.
+In this mode the firmware sets the A-MSDU present bit in the ARP frames
+it queues itself, and in the EAPOL frames that follow them, but the frame
+holds a single MSDU. The receiver takes the LLC header for the address of
+an A-MSDU subframe and drops the frame.
+
+An ARP request to a station, seen on air and decrypted, and the same
+request handed over with an Ethernet header:
+
+  QoS control 0x0080  aa aa 03 00 00 00 08 06 00 01 08 00 06 04 ...
+  QoS control 0x0000  aa aa 03 00 00 00 08 06 00 01 08 00 06 04 ...
+
+With frame_mode=2 a TKIP station gets no ARP reply and has no
+connection.
+
+Turn the 802.11 header into the Ethernet one the vdev is set up for.
+EAPOL without a key and software encrypted frames stay as they are.
+
+Fixes: e7f33e0c52c0 ("ath11k: add tx hw 802.11 encapsulation offloading support")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6634,6 +6634,45 @@ static int ath11k_mac_mgmt_tx(struct ath
+ 	return 0;
+ }
+ 
++/* On a vdev with Ethernet encapsulation the firmware marks an 802.11 frame it
++ * queues itself, such as ARP, as an A-MSDU, and the receiver drops the frame.
++ */
++static void ath11k_mac_tx_to_ethernet(struct sk_buff *skb)
++{
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	unsigned int hdrlen;
++	struct ethhdr eth;
++
++	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP ||
++	    !(info->control.vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED) ||
++	    !ieee80211_is_data_present(hdr->frame_control))
++		return;
++
++	/* Software encrypted, or EAPOL before there is a key */
++	if (!info->control.hw_key &&
++	    (ieee80211_has_protected(hdr->frame_control) ||
++	     info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO))
++		return;
++
++	if (ieee80211_has_a4(hdr->frame_control))
++		return;
++
++	hdrlen = ieee80211_hdrlen(hdr->frame_control);
++	if (skb_headlen(skb) < hdrlen + sizeof(rfc1042_header) + sizeof(eth.h_proto) ||
++	    !ether_addr_equal_unaligned(skb->data + hdrlen, rfc1042_header))
++		return;
++
++	ether_addr_copy(eth.h_dest, ieee80211_get_DA(hdr));
++	ether_addr_copy(eth.h_source, ieee80211_get_SA(hdr));
++
++	/* The type is where it has to be */
++	skb_pull(skb, hdrlen + sizeof(rfc1042_header) - 2 * ETH_ALEN);
++	memcpy(skb->data, &eth, 2 * ETH_ALEN);
++
++	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
++}
++
+ static int ath11k_mac_tx(struct ieee80211_hw *hw,
+ 			 struct ieee80211_tx_control *control,
+ 			 struct sk_buff *skb, int held_ring)
+@@ -6646,10 +6685,12 @@ static int ath11k_mac_tx(struct ieee8021
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+ 	struct ieee80211_key_conf *key = info->control.hw_key;
+ 	struct ath11k_sta *arsta = NULL;
+-	u32 info_flags = info->flags;
+ 	bool is_prb_rsp;
+ 	int ret;
+ 
++	/* needs info->control, which skb_cb overlays */
++	ath11k_mac_tx_to_ethernet(skb);
++
+ 	memset(skb_cb, 0, sizeof(*skb_cb));
+ 	skb_cb->vif = vif;
+ 
+@@ -6658,7 +6699,7 @@ static int ath11k_mac_tx(struct ieee8021
+ 		skb_cb->flags |= ATH11K_SKB_CIPHER_SET;
+ 	}
+ 
+-	if (info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
++	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
+ 		skb_cb->flags |= ATH11K_SKB_HW_80211_ENCAP;
+ 	} else if (ieee80211_is_mgmt(hdr->frame_control)) {
+ 		is_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);

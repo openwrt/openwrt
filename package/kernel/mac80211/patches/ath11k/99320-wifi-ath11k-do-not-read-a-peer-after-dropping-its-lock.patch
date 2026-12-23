@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:02:40 +0100
+Subject: [PATCH] wifi: ath11k: do not read a peer after dropping its lock
+
+ath11k_peer_sta_kickout_event() looks up the peer under base_lock and
+drops the lock before it looks up the radio. When there is no radio for
+the vdev, the warning reads the vdev id from the peer again, which can
+be freed by then: ath11k_peer_unmap_event() frees a peer under base_lock
+and without an RCU grace period.
+
+Print the copy that was taken under the lock.
+
+Fixes: 4c375743c5fe ("ath11k: avoid unnecessary BH disable lock in STA kickout event")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -8003,7 +8003,7 @@ static void ath11k_peer_sta_kickout_even
+ 	ar = ath11k_mac_get_ar_by_vdev_id(ab, vdev_id);
+ 	if (!ar) {
+ 		ath11k_warn(ab, "invalid vdev id in peer sta kickout ev %d",
+-			    peer->vdev_id);
++			    vdev_id);
+ 		goto exit;
+ 	}
+ 

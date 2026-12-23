@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:23:58 +0100
+Subject: [PATCH] wifi: ath11k: count the last user of a full MU PPDU
+
+ath11k_get_ppdu_user_index() and ath11k_htt_update_ppdu_stats() loop up
+to HTT_PPDU_STATS_MAX_USERS - 1 and leave the last of the eight entries
+of user_stats[] unused. In a PPDU to eight stations the eighth one gets
+no entry: its PPDU statistics are thrown away, and its TX rate and TX
+duration miss the PPDU.
+
+Use all entries.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1669,7 +1669,7 @@ static inline int ath11k_get_ppdu_user_i
+ {
+ 	int i;
+ 
+-	for (i = 0; i < HTT_PPDU_STATS_MAX_USERS - 1; i++) {
++	for (i = 0; i < HTT_PPDU_STATS_MAX_USERS; i++) {
+ 		if (ppdu_stats->user_stats[i].is_valid_peer_id) {
+ 			if (peer_id == ppdu_stats->user_stats[i].peer_id)
+ 				return i;
+@@ -2107,7 +2107,7 @@ static void ath11k_htt_update_ppdu_stats
+ {
+ 	u8 user;
+ 
+-	for (user = 0; user < HTT_PPDU_STATS_MAX_USERS - 1; user++)
++	for (user = 0; user < HTT_PPDU_STATS_MAX_USERS; user++)
+ 		ath11k_update_per_peer_tx_stats(ar, ppdu_stats, user);
+ }
+ 

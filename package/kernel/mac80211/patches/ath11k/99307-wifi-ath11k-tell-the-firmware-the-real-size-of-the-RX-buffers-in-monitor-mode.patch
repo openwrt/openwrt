@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:06:55 +0100
+Subject: [PATCH] wifi: ath11k: tell the firmware the real size of the RX buffers in monitor mode
+
+Chips without a separate monitor ring, such as QCA6390 and WCN6855,
+receive a monitor's frames through the ring for data. When a monitor
+starts, ath11k sends a new filter for this ring and gives 1024 as the
+size of a buffer. That is the number of entries in the ring. The buffers
+have 2048 bytes, so the hardware uses only half of each and spreads a
+longer frame over several, for the monitor as for the traffic of a
+station.
+
+Fixes: 701e48a43e15 ("ath11k: add packet log support for QCA6390")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2434,7 +2434,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_c
+ 			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
+ 							       dp->mac_id + i,
+ 							       HAL_RXDMA_BUF,
+-							       1024,
++							       DP_RX_BUFFER_SIZE,
+ 							       &tlv_filter);
+ 		}
+ 	}
