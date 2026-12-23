@@ -1,0 +1,113 @@
+From c4ed2d0162282f49aab6763eaa2f857622b0c0ca Mon Sep 17 00:00:00 2001
+From: Gregory CLEMENT <gregory.clement@bootlin.com>
+Date: Fri, 4 Dec 2026 17:20:54 +0100
+Subject: [PATCH] ARM: dts: armada-38x: rename sdhci@d8000 node to mmc@d8000
+
+The MMC controller node name does not match the ^mmc(@.*)?$ pattern of
+mmc-controller.yaml. sdhci-pxa.yaml references that schema and sets
+unevaluatedProperties: false. Because this reference fails, the
+validation reports the MMC common properties and child nodes as
+unevaluated.
+
+Reported-by: kernel test robot <lkp@intel.com>
+Closes: https://lore.kernel.org/oe-kbuild-all/20261203232919.g1yXOQod-lkp@intel.com/
+Signed-off-by: Gregory CLEMENT <gregory.clement@bootlin.com>
+---
+ arch/arm/boot/dts/marvell/armada-385-clearfog-gtr.dtsi | 2 +-
+ arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts  | 2 +-
+ arch/arm/boot/dts/marvell/armada-388-clearfog.dtsi     | 2 +-
+ arch/arm/boot/dts/marvell/armada-388-db.dts            | 2 +-
+ arch/arm/boot/dts/marvell/armada-388-gp.dts            | 2 +-
+ arch/arm/boot/dts/marvell/armada-388-helios4.dts       | 2 +-
+ arch/arm/boot/dts/marvell/armada-388-rd.dts            | 2 +-
+ arch/arm/boot/dts/marvell/armada-38x.dtsi              | 2 +-
+ 8 files changed, 8 insertions(+), 8 deletions(-)
+
+--- a/arch/arm/boot/dts/marvell/armada-385-clearfog-gtr.dtsi
++++ b/arch/arm/boot/dts/marvell/armada-385-clearfog-gtr.dtsi
+@@ -228,7 +228,7 @@
+ 				};
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				bus-width = <4>;
+ 				no-1-8-v;
+ 				non-removable;
+--- a/arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts
++++ b/arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts
+@@ -52,7 +52,7 @@
+ 				status = "okay";
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				pinctrl-names = "default";
+ 				pinctrl-0 = <&sdhci_pins>;
+ 				status = "okay";
+--- a/arch/arm/boot/dts/marvell/armada-388-clearfog.dtsi
++++ b/arch/arm/boot/dts/marvell/armada-388-clearfog.dtsi
+@@ -40,7 +40,7 @@
+ 				status = "okay";
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				bus-width = <4>;
+ 				cd-gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;
+ 				no-1-8-v;
+--- a/arch/arm/boot/dts/marvell/armada-388-db.dts
++++ b/arch/arm/boot/dts/marvell/armada-388-db.dts
+@@ -96,7 +96,7 @@
+ 				status = "okay";
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				broken-cd;
+ 				wp-inverted;
+ 				bus-width = <8>;
+--- a/arch/arm/boot/dts/marvell/armada-388-gp.dts
++++ b/arch/arm/boot/dts/marvell/armada-388-gp.dts
+@@ -169,7 +169,7 @@
+ 				};
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				pinctrl-names = "default";
+ 				pinctrl-0 = <&sdhci_pins>;
+ 				no-1-8-v;
+--- a/arch/arm/boot/dts/marvell/armada-388-helios4.dts
++++ b/arch/arm/boot/dts/marvell/armada-388-helios4.dts
+@@ -260,7 +260,7 @@
+ 				};
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				bus-width = <4>;
+ 				cd-gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;
+ 				no-1-8-v;
+--- a/arch/arm/boot/dts/marvell/armada-388-rd.dts
++++ b/arch/arm/boot/dts/marvell/armada-388-rd.dts
+@@ -38,7 +38,7 @@
+ 				clock-frequency = <100000>;
+ 			};
+ 
+-			sdhci@d8000 {
++			mmc@d8000 {
+ 				pinctrl-names = "default";
+ 				pinctrl-0 = <&sdhci_pins>;
+ 				broken-cd;
+--- a/arch/arm/boot/dts/marvell/armada-38x.dtsi
++++ b/arch/arm/boot/dts/marvell/armada-38x.dtsi
+@@ -619,7 +619,7 @@
+ 				status = "disabled";
+ 			};
+ 
+-			sdhci: sdhci@d8000 {
++			sdhci: mmc@d8000 {
+ 				compatible = "marvell,armada-380-sdhci";
+ 				reg-names = "sdhci", "mbus", "conf-sdio3";
+ 				reg = <0xd8000 0x1000>,
