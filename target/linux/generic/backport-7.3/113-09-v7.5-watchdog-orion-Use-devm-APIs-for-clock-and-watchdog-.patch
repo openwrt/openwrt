@@ -21,7 +21,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
 
 --- a/drivers/watchdog/orion_wdt.c
 +++ b/drivers/watchdog/orion_wdt.c
-@@ -82,16 +82,9 @@ struct orion_watchdog {
+@@ -83,16 +83,9 @@ struct orion_watchdog {
  static int orion_wdt_clock_init(struct platform_device *pdev,
  				struct orion_watchdog *dev)
  {
@@ -39,7 +39,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	dev->clk_rate = clk_get_rate(dev->clk);
  	return 0;
-@@ -100,16 +93,9 @@ static int orion_wdt_clock_init(struct p
+@@ -101,16 +94,9 @@ static int orion_wdt_clock_init(struct p
  static int armada370_wdt_clock_init(struct platform_device *pdev,
  				    struct orion_watchdog *dev)
  {
@@ -57,7 +57,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	/* Setup watchdog input clock */
  	atomic_io_modify(dev->reg + TIMER_CTRL,
-@@ -123,16 +109,11 @@ static int armada370_wdt_clock_init(stru
+@@ -124,16 +110,11 @@ static int armada370_wdt_clock_init(stru
  static int armada375_wdt_clock_init(struct platform_device *pdev,
  				    struct orion_watchdog *dev)
  {
@@ -78,7 +78,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  		atomic_io_modify(dev->reg + TIMER_CTRL,
  				WDT_AXP_FIXED_ENABLE_BIT,
  				WDT_AXP_FIXED_ENABLE_BIT);
-@@ -142,16 +123,10 @@ static int armada375_wdt_clock_init(stru
+@@ -143,16 +124,10 @@ static int armada375_wdt_clock_init(stru
  	}
  
  	/* Mandatory fallback for proper devicetree backward compatibility */
@@ -96,7 +96,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	atomic_io_modify(dev->reg + TIMER_CTRL,
  			WDT_A370_RATIO_MASK(WDT_A370_RATIO_SHIFT),
  			WDT_A370_RATIO_MASK(WDT_A370_RATIO_SHIFT));
-@@ -163,17 +138,11 @@ static int armada375_wdt_clock_init(stru
+@@ -164,17 +139,11 @@ static int armada375_wdt_clock_init(stru
  static int armadaxp_wdt_clock_init(struct platform_device *pdev,
  				   struct orion_watchdog *dev)
  {
@@ -115,7 +115,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	/* Fix the wdt and timer1 clock frequency to 25MHz */
  	val = WDT_AXP_FIXED_ENABLE_BIT | TIMER1_FIXED_ENABLE_BIT;
-@@ -654,10 +623,8 @@ static int orion_wdt_probe(struct platfo
+@@ -655,10 +624,8 @@ static int orion_wdt_probe(struct platfo
  	 * the watchdog, so that the stop also stops TIMER1.
  	 */
  	pre_irq = platform_get_irq_optional(pdev, 1);
@@ -128,7 +128,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	if (pre_irq > 0)
  		orion_wdt_info.options |= WDIOF_PRETIMEOUT;
  
-@@ -674,10 +641,8 @@ static int orion_wdt_probe(struct platfo
+@@ -675,10 +642,8 @@ static int orion_wdt_probe(struct platfo
  
  	/* Request the IRQ only after the watchdog is disabled */
  	irq = platform_get_irq_optional(pdev, 0);
@@ -141,7 +141,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	if (irq > 0) {
  		/*
  		 * Not all supported platforms specify an interrupt for the
-@@ -686,40 +651,25 @@ static int orion_wdt_probe(struct platfo
+@@ -687,40 +652,25 @@ static int orion_wdt_probe(struct platfo
  		ret = devm_request_irq(&pdev->dev, irq, orion_wdt_irq, 0,
  				       pdev->name, dev);
  		if (ret < 0)
@@ -186,7 +186,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  }
  
  static void orion_wdt_shutdown(struct platform_device *pdev)
-@@ -753,7 +703,6 @@ static DEFINE_SIMPLE_DEV_PM_OPS(orion_wd
+@@ -754,7 +704,6 @@ static DEFINE_SIMPLE_DEV_PM_OPS(orion_wd
  
  static struct platform_driver orion_wdt_driver = {
  	.probe		= orion_wdt_probe,

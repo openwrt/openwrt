@@ -35,9 +35,9 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
 -#include <linux/of_device.h>
 +#include <linux/property.h>
  #include <linux/spinlock.h>
+ #include <linux/stringify.h>
  
- /* RSTOUT mask register physical address for Orion5x, Kirkwood and Dove */
-@@ -615,7 +615,6 @@ static int orion_wdt_get_regs(struct pla
+@@ -616,7 +616,6 @@ static int orion_wdt_get_regs(struct pla
  static int orion_wdt_probe(struct platform_device *pdev)
  {
  	struct orion_watchdog *dev;
@@ -45,7 +45,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	unsigned int wdt_max_duration;	/* (seconds) */
  	int ret, irq, pre_irq;
  
-@@ -625,16 +624,10 @@ static int orion_wdt_probe(struct platfo
+@@ -626,16 +625,10 @@ static int orion_wdt_probe(struct platfo
  		return -ENOMEM;
  
  	spin_lock_init(&dev->lock);

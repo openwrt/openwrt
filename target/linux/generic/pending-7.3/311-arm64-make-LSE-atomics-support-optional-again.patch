@@ -136,7 +136,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.capability = ARM64_HAS_VIRT_HOST_EXTN,
 --- a/arch/arm64/kvm/at.c
 +++ b/arch/arm64/kvm/at.c
-@@ -1783,6 +1783,7 @@ static int __lsui_swap_desc(u64 __user *
+@@ -1833,6 +1833,7 @@ static int __lsui_swap_desc(u64 __user *
  	return ret;
  }
  
@@ -144,7 +144,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int __lse_swap_desc(u64 __user *ptep, u64 old, u64 new)
  {
  	u64 tmp = old;
-@@ -1807,6 +1808,12 @@ static int __lse_swap_desc(u64 __user *p
+@@ -1857,6 +1858,12 @@ static int __lse_swap_desc(u64 __user *p
  
  	return ret;
  }
