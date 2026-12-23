@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:17:25 +0100
+Subject: [PATCH] wifi: mac80211: let drivers encrypt the group frames of AP_VLANs
+
+The GTK of an AP_VLAN interface never reaches the driver, as it could not
+tell it from the one of the AP. The broadcast and multicast frames of
+dynamic VLANs are encrypted in software, and take the 802.11 transmit
+path, even where the hardware holds several group keys per BSS.
+
+Add IEEE80211_HW_SUPPORTS_AP_VLAN_GTK for such drivers. set_key() then
+gets these GTKs too, marked with IEEE80211_KEY_FLAG_AP_VLAN, and a frame
+names its key in control.hw_key as any other frame does, so the driver
+still needs to know nothing about the interface. With a key in the
+driver, the frames can use the multicast encapsulation offload as well.
+
+The driver may refuse a key, for example when it has no slot left; it is
+then used in software as before. A frame of an AP_VLAN that has no key
+reaches the driver without one, and must not get the key of the AP.
+4-address interfaces are left out: their group frames go to one station,
+with its pairwise key.
+
+Multicast to one VLAN on an IPQ8074 access point (ath11k, four Cortex-A53,
+CCMP with the crypto extensions, 54 Mbit/s basic rate, mean of three
+runs), key in software and in hardware:
+
+  frame size           1316 bytes        200 bytes
+  cycles per frame     80.6k -> 68.6k    74.2k -> 61.0k
+  CPU busy             4.9% -> 3.9%      6.3% -> 5.0%
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -2415,6 +2415,9 @@ static inline bool lockdep_vif_wiphy_mut
+  *	number generation only
+  * @IEEE80211_KEY_FLAG_SPP_AMSDU: SPP A-MSDUs can be used with this key
+  *	(set by mac80211 from the sta->spp_amsdu flag)
++ * @IEEE80211_KEY_FLAG_AP_VLAN: This key is the GTK of an AP_VLAN interface on
++ *	the given AP interface (set by mac80211, only with
++ *	%IEEE80211_HW_SUPPORTS_AP_VLAN_GTK).
+  */
+ enum ieee80211_key_flags {
+ 	IEEE80211_KEY_FLAG_GENERATE_IV_MGMT	= BIT(0),
+@@ -2429,6 +2432,7 @@ enum ieee80211_key_flags {
+ 	IEEE80211_KEY_FLAG_NO_AUTO_TX		= BIT(9),
+ 	IEEE80211_KEY_FLAG_GENERATE_MMIE	= BIT(10),
+ 	IEEE80211_KEY_FLAG_SPP_AMSDU		= BIT(11),
++	IEEE80211_KEY_FLAG_AP_VLAN		= BIT(13),
+ };
+ 
+ /**
+@@ -3136,6 +3140,13 @@ struct ieee80211_txq {
+  *	without this hold, so it also refuses a channel switch or a colour
+  *	change whose beacons announce a new removal.
+  *
++ * @IEEE80211_HW_SUPPORTS_AP_VLAN_GTK: The driver takes the GTKs of AP_VLAN
++ *	interfaces, marked with %IEEE80211_KEY_FLAG_AP_VLAN, besides the ones
++ *	of the AP interface, and encrypts a group-addressed frame with the key
++ *	in its control.hw_key. It may refuse such a key, which is then used in
++ *	software. It must not encrypt a frame that comes without a key with
++ *	the GTK of the AP.
++ *
+  * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
+  */
+ enum ieee80211_hw_flags {
+@@ -3199,6 +3210,7 @@ enum ieee80211_hw_flags {
+ 	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
+ 	IEEE80211_HW_DEFERRED_AIRTIME_REPORT,
+ 	IEEE80211_HW_AP_REMOVAL_BEACON_HOLD,
++	IEEE80211_HW_SUPPORTS_AP_VLAN_GTK,
+ 
+ 	/* keep last, obviously */
+ 	NUM_IEEE80211_HW_FLAGS
+--- a/net/mac80211/debugfs.c
++++ b/net/mac80211/debugfs.c
+@@ -525,6 +525,7 @@ static const char *hw_flag_names[] = {
+ 	FLAG(SUPPORTS_NDP_BLOCKACK),
+ 	FLAG(DEFERRED_AIRTIME_REPORT),
+ 	FLAG(AP_REMOVAL_BEACON_HOLD),
++	FLAG(SUPPORTS_AP_VLAN_GTK),
+ #undef FLAG
+ };
+ 
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -166,11 +166,20 @@ static int ieee80211_key_enable_hw_accel
+ 	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
+ 		/*
+ 		 * The driver doesn't know anything about VLAN interfaces.
+-		 * Hence, don't send GTKs for VLAN interfaces to the driver.
++		 * Hence, don't send GTKs for VLAN interfaces to the driver,
++		 * unless it can keep them apart from the ones of the AP. The
++		 * group frames of a 4-address VLAN use the PTK.
+ 		 */
+ 		if (!(key->conf.flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+-			ret = 1;
+-			goto out_unsupported;
++			if (!ieee80211_hw_check(&key->local->hw,
++						SUPPORTS_AP_VLAN_GTK) ||
++			    sdata->wdev.use_4addr ||
++			    key->conf.keyidx >= NUM_DEFAULT_KEYS) {
++				ret = 1;
++				goto out_unsupported;
++			}
++
++			key->conf.flags |= IEEE80211_KEY_FLAG_AP_VLAN;
+ 		}
+ 	}
+ 
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -4935,6 +4935,11 @@ static bool __ieee80211_tx_8023(struct i
+ 
+ 	control.sta = pubsta;
+ 
++	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
++		sdata = container_of(sdata->bss,
++				     struct ieee80211_sub_if_data, u.ap);
++	info->control.vif = &sdata->vif;
++
+ 	drv_tx(local, &control, skb);
+ 
+ 	return true;
+@@ -5013,6 +5018,7 @@ static void ieee80211_8023_xmit(struct i
+ {
+ 	struct ieee80211_tx_info *info;
+ 	struct ieee80211_local *local = sdata->local;
++	struct ieee80211_vif *vif = &sdata->vif;
+ 	struct ieee80211_chanctx_conf *chanctx_conf;
+ 	struct tid_ampdu_tx *tid_tx = NULL;
+ 	struct sk_buff *seg, *next;
+@@ -5086,7 +5092,9 @@ static void ieee80211_8023_xmit(struct i
+ 	}
+ 
+ 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
+-	info->control.vif = &sdata->vif;
++
++	/* the key of a group frame is found by the AP_VLAN */
++	info->control.vif = sta ? &sdata->vif : vif;
+ 	info->control.flags |= ctrl_flags;
+ 
+ 	if (key)
+@@ -5141,11 +5149,20 @@ static bool ieee80211_check_mcast_offloa
+ {
+ 	struct ethhdr *ehdr = (struct ethhdr *)skb->data;
+ 
+-	if ((ieee80211_vif_is_mld(&sdata->vif) &&
+-	     (sdata->vif.type == NL80211_IFTYPE_AP &&
+-	      !ieee80211_hw_check(&sdata->local->hw, MLO_MCAST_MULTI_LINK_TX))) ||
+-	    (sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
+-	     !sdata->wdev.use_4addr))
++	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN) {
++		if (sdata->wdev.use_4addr ||
++		    !ieee80211_hw_check(&sdata->local->hw, SUPPORTS_AP_VLAN_GTK))
++			return false;
++
++		sdata = container_of(sdata->bss, struct ieee80211_sub_if_data,
++				     u.ap);
++		if (ieee80211_vif_is_mld(&sdata->vif))
++			return false;
++	}
++
++	if (ieee80211_vif_is_mld(&sdata->vif) &&
++	    sdata->vif.type == NL80211_IFTYPE_AP &&
++	    !ieee80211_hw_check(&sdata->local->hw, MLO_MCAST_MULTI_LINK_TX))
+ 		return false;
+ 
+ 	if (!is_multicast_ether_addr(skb->data) ||

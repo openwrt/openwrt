@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:17:27 +0100
+Subject: [PATCH] wifi: ath11k: encrypt the group frames of AP_VLANs in hardware
+
+The firmware can hold several group keys per vdev. A key is installed
+with a group key ID, and a frame names the ID in the HTT descriptor in
+front of it. Without one it uses the GTK of the BSS.
+
+Enable this on AP vdevs where the firmware announces it, give each GTK of
+an AP_VLAN an ID of its own, and set the ID in its frames. The ID that
+has been free for the longest time is used next, because a frame may
+still wait in the firmware when its key is replaced. When all IDs are
+taken, mac80211 encrypts the frames.
+
+Do not clear a key in the firmware when mac80211 removes it. A clear with
+an install right behind it can leave the firmware without a key, as the
+comment in ath11k_mac_op_set_key() describes for the GTK of the BSS. The
+firmware then keeps all group frames until the next rekey. The next key
+with the same ID replaces the old one.
+
+The driver does not know how far the firmware has counted the packet
+number of a key. When mac80211 installs a key again that was in use, go on
+with it in software from 2^40, which takes more than 100 days to reach at
+100000 frames a second. The next rekey brings the VLAN back to hardware.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -10,6 +10,7 @@
+ #include <linux/types.h>
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
++#include <linux/kfifo.h>
+ #include <linux/bitfield.h>
+ #include <linux/dmi.h>
+ #include <linux/ctype.h>
+@@ -47,6 +48,9 @@
+ #define ATH11K_PRB_RSP_DROP_THRESHOLD ((ATH11K_TX_MGMT_TARGET_MAX_SUPPORT_WMI * 3) / 4)
+ 
+ #define ATH11K_INVALID_HW_MAC_ID	0xFF
++
++#define ATH11K_MAX_GROUP_KEYS	32
++#define ATH11K_GTK_SW_PN	BIT_ULL(40)
+ #define ATH11K_CONNECTION_LOSS_HZ	(3 * HZ)
+ 
+ #define	ATH11K_QCN6122_USERPD_2		1
+@@ -121,9 +125,14 @@ enum ath11k_skb_flags {
+ 
+ struct ath11k_skb_cb {
+ 	dma_addr_t paddr;
+-	u8 eid;
++	union {
++		/* of an HTC frame */
++		u8 eid;
++		/* of a data frame */
++		u8 pkt_offset;
++	};
+ 	u8 flags;
+-	u8 pkt_offset;
++	u8 group_key_id;
+ 	u32 cipher;
+ 	struct ath11k *ar;
+ 	struct ieee80211_vif *vif;
+@@ -456,6 +465,9 @@ struct ath11k_vif {
+ 	u8 deferred_peer_addr[ETH_ALEN];
+ 	bool deferred_peer_delete;
+ 
++	/* free IDs for the GTKs of the AP_VLANs, protected by ar->conf_mutex */
++	DECLARE_KFIFO(group_key_ids, u8, ATH11K_MAX_GROUP_KEYS);
++
+ 	struct ath11k_reg_tpc_power_info reg_tpc_info;
+ 
+ 	/* Must be last - ends in a flexible-array member.
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -369,8 +369,10 @@ struct ath11k_dp {
+ #define HTT_TCL_META_DATA_PEER_ID		GENMASK(15, 2)
+ 
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE	BIT(8)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_KEY_FLAGS	BIT(9)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_ENCRYPT_TYPE		GENMASK(16, 15)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL	BIT(31)
++#define HTT_TX_MSDU_DESC_EXT_INFO2_KEY_FLAGS		GENMASK(15, 8)
+ 
+ #define HTT_TX_MSDU_DESC_EXT_ALIGN	8
+ 
+@@ -379,7 +381,9 @@ struct ath11k_dp {
+  */
+ struct htt_tx_msdu_desc_ext {
+ 	__le32 info0;
+-	__le32 rsvd[6];
++	__le32 info1;
++	__le32 info2;
++	__le32 rsvd[4];
+ } __packed;
+ 
+ #define HTT_TX_WBM_COMP_STATUS_OFFSET 8
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -296,8 +296,8 @@ static bool ath11k_dp_tx_is_sw_encrypted
+ 	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
+ }
+ 
+-static int ath11k_dp_tx_push_no_encrypt(struct sk_buff *skb,
+-					struct hal_tx_info *ti)
++static int ath11k_dp_tx_push_htt_desc(struct sk_buff *skb, struct hal_tx_info *ti,
++				      u32 info0, u32 info2)
+ {
+ 	const u32 len = ALIGN(sizeof(struct htt_tx_msdu_desc_ext),
+ 			      HTT_TX_MSDU_DESC_EXT_ALIGN);
+@@ -313,17 +313,43 @@ static int ath11k_dp_tx_push_no_encrypt(
+ 
+ 	desc = skb_push(skb, ti->pkt_offset);
+ 	memset(desc, 0, ti->pkt_offset);
+-	desc->info0 = cpu_to_le32(HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE |
++	desc->info0 = cpu_to_le32(info0 |
+ 				  HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL);
++	desc->info2 = cpu_to_le32(info2);
+ 
+ 	ti->meta_data_flags |= HTT_TCL_META_DATA_VALID_HTT;
+ 	ti->flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
++
++	return 0;
++}
++
++static int ath11k_dp_tx_push_no_encrypt(struct sk_buff *skb,
++					struct hal_tx_info *ti)
++{
++	int ret;
++
++	ret = ath11k_dp_tx_push_htt_desc(skb, ti,
++					 HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE,
++					 0);
++	if (ret)
++		return ret;
++
+ 	ti->encap_type = HAL_TCL_ENCAP_TYPE_RAW;
+ 	ti->encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
+ 
+ 	return 0;
+ }
+ 
++/* Without the ID the firmware would use the GTK of the AP */
++static int ath11k_dp_tx_push_group_key_id(struct sk_buff *skb,
++					  struct hal_tx_info *ti)
++{
++	return ath11k_dp_tx_push_htt_desc(skb, ti,
++					  HTT_TX_MSDU_DESC_EXT_INFO0_VALID_KEY_FLAGS,
++					  FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO2_KEY_FLAGS,
++						     ATH11K_SKB_CB(skb)->group_key_id));
++}
++
+ /*
+  * A caller that passes @held_ring holds that TCL ring's lock with an access
+  * open, and ends the access itself once it has queued its last frame; the frame
+@@ -484,12 +510,15 @@ tcl_ring_sel:
+ 		goto fail_remove_idr;
+ 	}
+ 
+-	if (unlikely(sw_encrypted)) {
++	if (unlikely(sw_encrypted))
+ 		ret = ath11k_dp_tx_push_no_encrypt(skb, &ti);
+-		if (ret) {
+-			atomic_inc(&ab->soc_stats.tx_err.misc_fail);
+-			goto fail_remove_idr;
+-		}
++	else if (unlikely(skb_cb->group_key_id))
++		ret = ath11k_dp_tx_push_group_key_id(skb, &ti);
++	else
++		ret = 0;
++	if (unlikely(ret)) {
++		atomic_inc(&ab->soc_stats.tx_err.misc_fail);
++		goto fail_remove_idr;
+ 	}
+ 
+ 	ti.paddr = dma_map_single(ab->dev, skb->data, skb->len, DMA_TO_DEVICE);
+@@ -880,6 +909,8 @@ static int ath11k_dp_tx_ext(struct ath11
+ 	if (!ab->hw_params.tx_tso ||
+ 	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ||
+ 	    ath11k_dp_tx_get_encap_type(arvif, skb) != HAL_TCL_ENCAP_TYPE_ETHERNET ||
++	    /* its ID goes into a descriptor in front of a linear frame */
++	    skb_cb->group_key_id ||
+ 	    (!tso && skb_has_frag_list(skb)) ||
+ 	    refcount_read(&skb->users) != 1 ||
+ 	    n > ATH11K_DP_TX_TSO_MAX_SEGS)
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -4504,6 +4504,9 @@ static int ath11k_install_key(struct ath
+ 		.macaddr = macaddr,
+ 	};
+ 
++	if (key->flags & IEEE80211_KEY_FLAG_AP_VLAN)
++		arg.group_key_id = key->hw_key_idx;
++
+ 	lockdep_assert_held(&arvif->ar->conf_mutex);
+ 
+ 	reinit_completion(&ar->install_key_done);
+@@ -4631,6 +4634,70 @@ static int ath11k_set_group_keys(struct
+ 	return first_errno;
+ }
+ 
++static int ath11k_mac_set_vlan_gtk(struct ath11k_vif *arvif, enum set_key_cmd cmd,
++				   struct ieee80211_key_conf *key)
++{
++	const u8 *addr = arvif->vif->addr;
++	int ret;
++	u8 id;
++
++	lockdep_assert_held(&arvif->ar->conf_mutex);
++
++	/* Not cleared in the firmware, see ath11k_mac_op_set_key() */
++	if (cmd == DISABLE_KEY) {
++		kfifo_put(&arvif->group_key_ids, key->hw_key_idx);
++		return 0;
++	}
++
++	/* In use before, with an unknown packet number */
++	if (key->hw_key_idx || atomic64_read(&key->tx_pn)) {
++		if (atomic64_read(&key->tx_pn) < ATH11K_GTK_SW_PN)
++			atomic64_set(&key->tx_pn, ATH11K_GTK_SW_PN);
++		return 1;
++	}
++
++	if (!kfifo_get(&arvif->group_key_ids, &id))
++		return 1;	/* use the key in software */
++
++	key->hw_key_idx = id;
++	ret = ath11k_install_key(arvif, key, cmd, addr, WMI_KEY_GROUP);
++	if (ret) {
++		kfifo_put(&arvif->group_key_ids, id);
++		return 1;
++	}
++
++	return 0;
++}
++
++static void ath11k_mac_enable_group_keys(struct ath11k_vif *arvif)
++{
++	struct ath11k *ar = arvif->ar;
++	int ret;
++	u8 id;
++
++	if (!ieee80211_hw_check(ar->hw, SUPPORTS_AP_VLAN_GTK) ||
++	    arvif->vif->type != NL80211_IFTYPE_AP)
++		return;
++
++	INIT_KFIFO(arvif->group_key_ids);
++
++	ret = ath11k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++					    WMI_VDEV_PARAM_ENABLE_MULTI_GROUP_KEY, 1);
++	if (!ret)
++		ret = ath11k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++						    WMI_VDEV_PARAM_NUM_GROUP_KEYS,
++						    ATH11K_MAX_GROUP_KEYS);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to enable the group keys of vdev %d: %d\n",
++			    arvif->vdev_id, ret);
++		return;
++	}
++
++	/* 0 is no ID */
++	for (id = 1; id < ATH11K_MAX_GROUP_KEYS; id++)
++		kfifo_put(&arvif->group_key_ids, id);
++}
++
+ static int ath11k_mac_clear_ptk(struct ath11k_vif *arvif,
+ 				struct ieee80211_sta *sta)
+ {
+@@ -4690,6 +4757,11 @@ static int ath11k_mac_op_set_key(struct
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
++	if (key->flags & IEEE80211_KEY_FLAG_AP_VLAN) {
++		ret = ath11k_mac_set_vlan_gtk(arvif, cmd, key);
++		goto exit;
++	}
++
+ 	if (sta)
+ 		peer_addr = sta->addr;
+ 	else if (arvif->vdev_type == WMI_VDEV_TYPE_STA)
+@@ -6798,6 +6870,8 @@ static int ath11k_mac_tx(struct ieee8021
+ 	if (key) {
+ 		skb_cb->cipher = key->cipher;
+ 		skb_cb->flags |= ATH11K_SKB_CIPHER_SET;
++		if (key->flags & IEEE80211_KEY_FLAG_AP_VLAN)
++			skb_cb->group_key_id = key->hw_key_idx;
+ 	}
+ 
+ 	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
+@@ -7670,6 +7744,7 @@ static int ath11k_mac_op_add_interface(s
+ 	spin_unlock_bh(&ar->data_lock);
+ 
+ 	ath11k_mac_op_update_vif_offload(hw, vif);
++	ath11k_mac_enable_group_keys(arvif);
+ 
+ 	nss = get_num_chains(ar->cfg_tx_chainmask) ? : 1;
+ 	ret = ath11k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+@@ -11555,6 +11630,10 @@ static int __ath11k_mac_register(struct
+ 		ar->hw->netdev_features = NETIF_F_HW_CSUM;
+ 		ieee80211_hw_set(ar->hw, SW_CRYPTO_CONTROL);
+ 		ieee80211_hw_set(ar->hw, SUPPORT_FAST_XMIT);
++
++		if (test_bit(WMI_TLV_SERVICE_VDEV_MULTI_GROUP_KEY_SUPPORT,
++			     ab->wmi_ab.svc_map))
++			ieee80211_hw_set(ar->hw, SUPPORTS_AP_VLAN_GTK);
+ 	}
+ 
+ 	if (test_bit(WMI_TLV_SERVICE_BIOS_SAR_SUPPORT, ar->ab->wmi_ab.svc_map) &&
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -1911,6 +1911,8 @@ int ath11k_wmi_vdev_install_key(struct a
+ 	cmd->key_len = arg->key_len;
+ 	cmd->key_txmic_len = arg->key_txmic_len;
+ 	cmd->key_rxmic_len = arg->key_rxmic_len;
++	cmd->is_group_key_id_valid = !!arg->group_key_id;
++	cmd->group_key_id = arg->group_key_id;
+ 
+ 	if (arg->key_rsc_counter)
+ 		memcpy(&cmd->key_rsc_counter, &arg->key_rsc_counter,
+@@ -4285,6 +4287,7 @@ ath11k_wmi_copy_resource_config(struct w
+ 	wmi_cfg->bpf_instruction_size = tg_cfg->bpf_instruction_size;
+ 	wmi_cfg->max_bssid_rx_filters = tg_cfg->max_bssid_rx_filters;
+ 	wmi_cfg->use_pdev_id = tg_cfg->use_pdev_id;
++	wmi_cfg->max_num_group_keys = tg_cfg->max_num_group_keys;
+ 	wmi_cfg->flag1 = tg_cfg->flag1;
+ 	wmi_cfg->peer_map_unmap_v2_support = tg_cfg->peer_map_unmap_v2_support;
+ 	wmi_cfg->sched_params = tg_cfg->sched_params;
+@@ -4577,6 +4580,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
+ 		     ab->wmi_ab.svc_map))
+ 		config.is_reg_cc_ext_event_supported = 1;
+ 
++	if (test_bit(WMI_TLV_SERVICE_VDEV_MULTI_GROUP_KEY_SUPPORT,
++		     ab->wmi_ab.svc_map))
++		config.max_num_group_keys = ATH11K_MAX_GROUP_KEYS;
++
+ 	memcpy(&wmi_ab->wlan_resource_config, &config, sizeof(config));
+ 
+ 	init_param.res_cfg = &wmi_ab->wlan_resource_config;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -1102,6 +1102,8 @@ enum wmi_tlv_vdev_param {
+ 	WMI_VDEV_PARAM_ENABLE_BCAST_PROBE_RESPONSE,
+ 	WMI_VDEV_PARAM_FILS_MAX_CHANNEL_GUARD_TIME,
+ 	WMI_VDEV_PARAM_HE_LTF = 0x74,
++	WMI_VDEV_PARAM_ENABLE_MULTI_GROUP_KEY = 0x76,
++	WMI_VDEV_PARAM_NUM_GROUP_KEYS = 0x77,
+ 	WMI_VDEV_PARAM_ENABLE_DISABLE_RTT_RESPONDER_ROLE = 0x7d,
+ 	WMI_VDEV_PARAM_BA_MODE = 0x7e,
+ 	WMI_VDEV_PARAM_AUTORATE_MISC_CFG = 0x80,
+@@ -3690,6 +3692,7 @@ struct wmi_vdev_install_key_arg {
+ 	u32 key_txmic_len;
+ 	u32 key_rxmic_len;
+ 	u64 key_rsc_counter;
++	u32 group_key_id;
+ 	const void *key_data;
+ };
+ 
+@@ -5841,6 +5844,7 @@ struct target_resource_config {
+ 	u32 bpf_instruction_size;
+ 	u32 max_bssid_rx_filters;
+ 	u32 use_pdev_id;
++	u32 max_num_group_keys;
+ 	u32 peer_map_unmap_v2_support;
+ 	u32 sched_params;
+ 	u32 twt_ap_pdev_count;
