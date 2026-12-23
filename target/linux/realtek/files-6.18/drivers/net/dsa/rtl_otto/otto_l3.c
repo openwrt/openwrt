@@ -65,8 +65,9 @@
  *   up to 1536 host routes. Trapped to the CPU: addresses of the box, on-link
  *   prefixes, blackhole, unreachable and prohibit routes, routes through a
  *   device outside the switch, a nexthop object or a lightweight tunnel,
- *   multipath routes, IPv4 routes for one DSCP value and, for IPv6,
- *   source-specific and RA-learnt routes.
+ *   multipath routes, IPv4 routes for one DSCP value or with an MTU of their
+ *   own and, for IPv6, source-specific and RA-learnt routes and those with a
+ *   locked MTU.
  *   Default routes have no entry, so their packets reach the CPU through the
  *   catch-all rows. Multicast routing is not offloaded, and all egress
  *   interfaces share one 1536 byte MTU. The programmed state is shown in
@@ -4301,20 +4302,21 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
  * CPU to encapsulate what the hardware would forward bare, a multipath
  * route would be forwarded through its first next hop alone, and a route
  * for one DSCP value would carry every other value too, since the entry
- * matches on the destination only. None is offloaded, and at most an entry
- * that traps stands for it.
+ * matches on the destination only. The MTU of a route limits what Linux
+ * forwards through it, and the hardware does not look at it. None is
+ * offloaded, and at most an entry that traps stands for it.
  */
 static bool otto_l3_fib_v4_requires_cpu(const struct fib_entry_notifier_info *info)
 {
 	struct fib_info *fi = info->fi;
 
 	return fi->nh || !fib_info_nh(fi, 0)->fib_nh_dev || fib_info_nh(fi, 0)->fib_nh_lws ||
-	       fib_info_num_path(fi) > 1 || info->dscp;
+	       fib_info_num_path(fi) > 1 || info->dscp || fi->fib_mtu;
 }
 
-/* A link-scope /32 has just one ARP neighbour. Keep connected prefixes,
- * addresses of the switch and routes with their own MTU on the CPU. Only
- * the PIE families use this path, leaving the RTL930x host table alone.
+/* A link-scope /32 has just one ARP neighbour. Keep connected prefixes and
+ * addresses of the switch on the CPU. Only the PIE families use this path,
+ * leaving the RTL930x host table alone.
  */
 static __be32 otto_l3_fib_v4_nexthop(const struct otto_l3_ctrl *ctrl,
 				      const struct fib_entry_notifier_info *info,
@@ -4327,7 +4329,7 @@ static __be32 otto_l3_fib_v4_nexthop(const struct otto_l3_ctrl *ctrl,
 
 	if (ctrl->cfg->use_l3_tables || info->tb_id != RT_TABLE_MAIN ||
 	    info->type != RTN_UNICAST || info->dst_len != 32 ||
-	    info->fi->fib_scope != RT_SCOPE_LINK || info->fi->fib_mtu)
+	    info->fi->fib_scope != RT_SCOPE_LINK)
 		return 0;
 
 	if (ipv4_is_multicast(dst) || ipv4_is_lbcast(dst) ||
@@ -4360,7 +4362,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	/* A route left out can replace one that is offloaded */
 	if (otto_l3_fib_v4_requires_cpu(info)) {
 		dev_dbg(ctrl->dev,
-			"route not offloaded: no device, nexthop object, tunnel, ECMP or DSCP\n");
+			"route not offloaded: no device, nexthop object, tunnel, ECMP, DSCP or MTU\n");
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
 					   NULL, info->dst_len);
 		if (route) {
