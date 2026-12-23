@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 04:27:21 +0100
+Subject: [PATCH] wifi: ath11k: drop an MSDU whose 802.11 header is not in its descriptor
+
+With Ethernet decap ath11k gives an EAPOL frame, and a frame with a source
+address other than its peer's, their 802.11 header back. It takes the header
+from the RX descriptor, but only the descriptor of the first MSDU of an
+A-MSDU holds it. The others have the A-MSDU subframe header in its place,
+and mac80211 gets a frame whose 802.11 header is made of the addresses and
+the payload the sender put there.
+
+Drop such a frame, and one with a wrong MIC: mac80211 does not look for the
+error in an 802.3 frame.
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2929,6 +2929,10 @@ static int ath11k_dp_rx_h_undecap(struct
+ 
+ 		/* mac80211 allows fast path only for authorized STA */
+ 		if (ehdr->h_proto == cpu_to_be16(ETH_P_PAE)) {
++			/* The descriptor has no 802.11 header to put back */
++			if (!ATH11K_SKB_RXCB(msdu)->is_first_msdu)
++				return -EINVAL;
++
+ 			ATH11K_SKB_RXCB(msdu)->is_eapol = true;
+ 			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
+ 						   enctype, status);
+@@ -3118,8 +3122,11 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 		 */
+ 		if (!peer || !ether_addr_equal(eth->h_source, peer_addr) ||
+ 		    decap == DP_RX_DECAP_TYPE_8023 ||
+-		    ntohs(eth->h_proto) < ETH_P_802_3_MIN)
++		    ntohs(eth->h_proto) < ETH_P_802_3_MIN) {
++			if (!rxcb->is_first_msdu)
++				return -EINVAL;
+ 			rxcb->eth_native = true;
++		}
+ 	}
+ 
+ 	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
+@@ -5953,7 +5960,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ {
+ 	u16 msdu_len;
+ 	struct hal_rx_desc *desc = (struct hal_rx_desc *)msdu->data;
+-	u8 l3pad_bytes;
++	u8 l3pad_bytes, decap;
+ 	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+ 	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
+ 	struct ath11k_base *ab = ar->ab;
+@@ -5983,8 +5990,18 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ 	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
+ 			 RX_FLAG_DECRYPTED);
+ 
+-	/* mac80211 reports the error only for an 802.11 frame */
+-	rxcb->eth_native = true;
++	/*
++	 * mac80211 reports the error only for an 802.11 frame, and only the
++	 * descriptor of the first MSDU of an MPDU holds the header for one
++	 */
++	decap = ath11k_dp_rx_h_msdu_start_decap_type(ab, desc);
++	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
++	    decap == DP_RX_DECAP_TYPE_8023) {
++		if (!rxcb->is_first_msdu)
++			return true;
++		rxcb->eth_native = true;
++	}
++
+ 	if (ath11k_dp_rx_h_undecap(ar, msdu, desc,
+ 				   HAL_ENCRYPT_TYPE_TKIP_MIC, status, false))
+ 		return true;

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:04:03 +0100
+Subject: [PATCH] wifi: ath11k: check the payload length of HTT statistics messages
+
+ath11k_htt_pull_ppdu_stats() and ath11k_debugfs_htt_ext_stats_handler()
+take the length of the TLVs from the header of the message and parse as
+many bytes. Nothing compares it with the size of the message, so a wrong
+length from the firmware makes them read past the end of the skb.
+
+Drop such a message. The PPDU statistics need room for four bytes more
+than the message has: for a control frame, such as a block ack request,
+the firmware of the IPQ8074 counts the header of the TLV twice. The frame
+itself is complete.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
+@@ -4578,6 +4578,13 @@ void ath11k_debugfs_htt_ext_stats_handle
+ 		return;
+ 	}
+ 
++	len = FIELD_GET(HTT_T2H_EXT_STATS_INFO1_LENGTH, msg->info1);
++	if (struct_size(msg, data, len) > skb->len) {
++		ath11k_warn(ab, "invalid length %u for HTT stats in a message of %u bytes\n",
++			    len, skb->len);
++		return;
++	}
++
+ 	stats_req = ar->debug.htt_stats.stats_req;
+ 	if (!stats_req)
+ 		return;
+@@ -4590,7 +4597,6 @@ void ath11k_debugfs_htt_ext_stats_handle
+ 
+ 	spin_unlock_bh(&ar->debug.htt_stats.lock);
+ 
+-	len = FIELD_GET(HTT_T2H_EXT_STATS_INFO1_LENGTH, msg->info1);
+ 	ret = ath11k_dp_htt_tlv_iter(ab, msg->data, len,
+ 				     ath11k_dbg_htt_ext_stats_parse,
+ 				     stats_req);
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2157,6 +2157,13 @@ static int ath11k_htt_pull_ppdu_stats(st
+ 
+ 	msg = (struct ath11k_htt_ppdu_stats_msg *)skb->data;
+ 	len = FIELD_GET(HTT_T2H_PPDU_STATS_INFO_PAYLOAD_SIZE, msg->info);
++	/* The firmware counts the header of a TLV with a control frame twice */
++	if (struct_size(msg, data, len) > skb->len + sizeof(struct htt_tlv)) {
++		ath11k_warn(ab, "invalid length %u for HTT PPDU stats in a message of %u bytes\n",
++			    len, skb->len);
++		return -EINVAL;
++	}
++
+ 	pdev_id = FIELD_GET(HTT_T2H_PPDU_STATS_INFO_PDEV_ID, msg->info);
+ 	ppdu_id = msg->ppdu_id;
+ 

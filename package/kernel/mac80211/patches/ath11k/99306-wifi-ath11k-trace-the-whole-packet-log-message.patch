@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:04:16 +0100
+Subject: [PATCH] wifi: ath11k: trace the whole packet log message
+
+An HTT packet log message is a 4-byte HTT header and then the packet log
+header with the log. ath11k_htt_pktlog() looks for the packet log header
+at the start of the message. What it takes for the size of the log is
+the number of missed entries, so the trace event usually has no data.
+When entries were missed it has that many bytes, which can be more than
+the message holds.
+
+Trace all that follows the HTT header, as ath10k does.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs.h
+@@ -88,16 +88,6 @@ struct debug_htt_stats_req {
+ 	u8 buf[];
+ };
+ 
+-struct ath_pktlog_hdr {
+-	u16 flags;
+-	u16 missed_cnt;
+-	u16 log_type;
+-	u16 size;
+-	u32 timestamp;
+-	u32 type_specific_data;
+-	u8 payload[];
+-};
+-
+ #define ATH11K_HTT_PEER_STATS_RESET BIT(16)
+ 
+ #define ATH11K_HTT_STATS_BUF_SIZE (1024 * 512)
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2205,10 +2205,12 @@ out:
+ static void ath11k_htt_pktlog(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct htt_pktlog_msg *data = (struct htt_pktlog_msg *)skb->data;
+-	struct ath_pktlog_hdr *hdr = (struct ath_pktlog_hdr *)data;
+ 	struct ath11k *ar;
+ 	u8 pdev_id;
+ 
++	if (skb->len < sizeof(*data))
++		return;
++
+ 	pdev_id = FIELD_GET(HTT_T2H_PPDU_STATS_INFO_PDEV_ID, data->hdr);
+ 
+ 	rcu_read_lock();
+@@ -2219,7 +2221,7 @@ static void ath11k_htt_pktlog(struct ath
+ 		goto out;
+ 	}
+ 
+-	trace_ath11k_htt_pktlog(ar, data->payload, hdr->size,
++	trace_ath11k_htt_pktlog(ar, data->payload, skb->len - sizeof(*data),
+ 				ar->ab->pktlog_defs_checksum);
+ 
+ out:

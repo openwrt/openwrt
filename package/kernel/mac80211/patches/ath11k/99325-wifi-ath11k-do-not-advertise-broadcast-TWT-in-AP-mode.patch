@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:27:44 +0100
+Subject: [PATCH] wifi: ath11k: do not advertise broadcast TWT in AP mode
+
+The firmware sets Broadcast TWT Support in the HE MAC capabilities, and
+ath11k copies it into the capabilities of the AP interface. hostapd puts
+them into beacons and association responses, so stations are told that
+they can join broadcast TWT schedules.
+
+ath11k never enables broadcast TWT in the TWT enable command, and it has
+no code to announce a schedule. On IPQ8074, the firmware also refuses a
+broadcast dialog when the command enables it. Clear the bit for AP
+interfaces, as ath12k does since commit cfe8af4b5626 ("wifi: ath12k:
+Disable broadcast TWT feature in HE MAC capabilities"). Individual TWT
+is not affected.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Fixes: 9f056ed8ee01 ("ath11k: add HE support")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6138,6 +6138,8 @@ static int ath11k_mac_copy_he_cap(struct
+ 
+ 		switch (i) {
+ 		case NL80211_IFTYPE_AP:
++			he_cap_elem->mac_cap_info[2] &=
++				~IEEE80211_HE_MAC_CAP2_BCAST_TWT;
+ 			he_cap_elem->phy_cap_info[3] &=
+ 				~IEEE80211_HE_PHY_CAP3_DCM_MAX_CONST_TX_MASK;
+ 			he_cap_elem->phy_cap_info[9] |=
