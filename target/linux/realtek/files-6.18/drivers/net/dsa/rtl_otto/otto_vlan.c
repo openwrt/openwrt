@@ -1336,6 +1336,10 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	mutex_unlock(&priv->reg_mutex);
 	otto_fdb_vlan_macs_changed(priv);
 
+	/* The bridge forgets what it has learnt there as well */
+	if (dsa_is_user_port(ds, port))
+		otto_dsa_fast_age(priv, port, vlan->vid);
+
 	return 0;
 }
 
