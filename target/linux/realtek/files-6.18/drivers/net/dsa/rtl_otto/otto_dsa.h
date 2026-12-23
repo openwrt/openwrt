@@ -93,6 +93,7 @@ struct otto_dsa_port {
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	bool host_uc_flood;	/* protected by uc_lm_lock */
+	bool uc_copy;		/* protected by uc_lm_lock, shares a VLAN with a foreign port */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
@@ -472,6 +473,7 @@ struct otto_dsa_priv {
 	struct mutex counters_lock;
 
 	struct notifier_block vlan_mac_nb;
+	struct notifier_block vlan_obj_nb;
 	struct delayed_work vlan_mac_work;
 	u8 vlan_mac_retry_shift;
 

@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/xarray.h>
+#include <net/switchdev.h>
 
 #include "otto_fdb.h"
 #include "otto_l2.h"
@@ -792,6 +793,49 @@ static bool otto_fdb_bridge_has_vid(struct dsa_switch *ds, struct net_device *br
 	return false;
 }
 
+/* Linux floods unknown unicast to the bridge ports that the switch cannot reach,
+ * such as a WLAN, a tunnel or a LAG that is not offloaded, so it needs a copy.
+ * The switch has one setting per port for that, not per VLAN: a port that shares
+ * a VLAN with one of them also copies what comes in for its other VLANs.
+ */
+static void otto_fdb_uc_copy_sync(struct otto_dsa_priv *priv, struct net_device *br)
+{
+	DECLARE_BITMAP(foreign, VLAN_N_VID) = {};
+	struct bridge_vlan_info info;
+	struct net_device *lower;
+	struct list_head *iter;
+	struct dsa_port *dp;
+	u16 vid;
+
+	netdev_for_each_lower_dev(br, lower, iter) {
+		if (dsa_tree_offloads_bridge_port(priv->ds->dst, lower))
+			continue;
+
+		if (!br_vlan_enabled(br)) {
+			bitmap_fill(foreign, VLAN_N_VID);
+			break;
+		}
+
+		for (vid = 0; vid < VLAN_N_VID; vid++)
+			if (!br_vlan_get_info(lower, vid, &info))
+				__set_bit(vid, foreign);
+	}
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		if (dsa_port_bridge_dev_get(dp) != br)
+			continue;
+
+		for_each_set_bit(vid, foreign, VLAN_N_VID)
+			if (!br_vlan_enabled(br) ||
+			    !br_vlan_get_info(dsa_port_to_bridge_port(dp), vid, &info))
+				break;
+
+		scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+			priv->ports[dp->index].uc_copy = vid < VLAN_N_VID;
+		otto_l2_port_sync_uc_lm(priv, dp->index);
+	}
+}
+
 static void otto_fdb_vlan_macs_work(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
@@ -808,9 +852,12 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	mutex_lock(&priv->reg_mutex);
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		br = dsa_port_bridge_dev_get(dp);
-		if (!br || !br_vlan_enabled(br) ||
-		    !otto_fdb_first_bridge_port(priv->ds, dp, br) ||
-		    br_vlan_get_proto(br, &proto))
+		if (!br || !otto_fdb_first_bridge_port(priv->ds, dp, br))
+			continue;
+
+		otto_fdb_uc_copy_sync(priv, br);
+
+		if (!br_vlan_enabled(br) || br_vlan_get_proto(br, &proto))
 			continue;
 
 		netdev_for_each_upper_dev_rcu(br, upper, iter) {
@@ -869,6 +916,21 @@ static int otto_fdb_vlan_mac_event(struct notifier_block *nb, unsigned long even
 	return NOTIFY_DONE;
 }
 
+/* DSA counts the VLANs of ports that are not its own at the CPU port, so the
+ * driver only hears of the first and the last one
+ */
+static int otto_fdb_vlan_obj_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_obj_nb);
+	struct switchdev_notifier_port_obj_info *info = ptr;
+
+	if ((event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) &&
+	    info->obj->id == SWITCHDEV_OBJ_ID_PORT_VLAN)
+		otto_fdb_vlan_macs_changed(priv);
+
+	return NOTIFY_DONE;
+}
+
 int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 {
 	int err;
@@ -878,6 +940,13 @@ int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 	if (err)
 		return err;
 
+	priv->vlan_obj_nb.notifier_call = otto_fdb_vlan_obj_event;
+	err = register_switchdev_blocking_notifier(&priv->vlan_obj_nb);
+	if (err) {
+		unregister_netdevice_notifier(&priv->vlan_mac_nb);
+		return err;
+	}
+
 	enable_delayed_work(&priv->vlan_mac_work);
 	otto_fdb_vlan_macs_changed(priv);
 	return 0;
@@ -885,6 +954,7 @@ int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 
 void otto_fdb_vlan_macs_stop(struct otto_dsa_priv *priv)
 {
+	unregister_switchdev_blocking_notifier(&priv->vlan_obj_nb);
 	unregister_netdevice_notifier(&priv->vlan_mac_nb);
 	disable_delayed_work_sync(&priv->vlan_mac_work);
 	guard(mutex)(&priv->reg_mutex);
