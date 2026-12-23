@@ -1350,6 +1350,7 @@ static void ppe_flow_shaper_drop(struct qca_ppe_priv *priv, bool upload)
 
 		if (upload)
 			hit = entry->xdev & PPE_XDEV_UL ||
+			      entry->oport == priv->ul_port ||
 			      (entry->oport != QCA_PPE_CPU_PORT &&
 			       !priv->port_br_dev[entry->oport]);
 		else
