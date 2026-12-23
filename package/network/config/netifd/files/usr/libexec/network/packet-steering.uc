@@ -267,15 +267,11 @@ for (let path in glob(`${dt}/*/phandle`, `${dt}/*/*/phandle`)) {
 	push(gic_phandles, be32(readfile(path), 0));
 }
 
-// Interrupts of a PCI device, or of a device tree node wired to a GIC
-function dev_irqs(path)
+// Interrupts of a device tree node wired to a GIC
+function node_irqs(node)
 {
-	let irqs = map(glob(`${path}/msi_irqs/*`), (v) => basename(v));
-	if (length(irqs) > 0)
-		return irqs;
-
-	let node = realpath(`${path}/of_node`);
-	let spec = node ? readfile(`${node}/interrupts`) : null;
+	let irqs = [];
+	let spec = readfile(`${node}/interrupts`);
 	if (!spec || length(spec) % 12)
 		return [];
 
@@ -298,6 +294,26 @@ function dev_irqs(path)
 		if (irq)
 			push(irqs, irq);
 	}
+	return irqs;
+}
+
+// Interrupts of a PCI device, or of its device tree node. A driver may
+// keep them in a child node instead (qcom_ppe: ethernet-dma).
+function dev_irqs(path)
+{
+	let irqs = map(glob(`${path}/msi_irqs/*`), (v) => basename(v));
+	if (length(irqs) > 0)
+		return irqs;
+
+	let node = realpath(`${path}/of_node`);
+	if (!node)
+		return [];
+
+	irqs = node_irqs(node);
+	if (!length(irqs))
+		for (let sub in glob(`${node}/*/interrupts`))
+			for (let irq in node_irqs(dirname(sub)))
+				push(irqs, irq);
 	return irqs;
 }
 
