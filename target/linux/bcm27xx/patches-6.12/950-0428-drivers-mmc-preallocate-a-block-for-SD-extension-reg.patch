@@ -34,7 +34,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
  	struct scatterlist sg;
  	u8 *reg_buf;
  
--	reg_buf = kzalloc(512, GFP_KERNEL);
+-	reg_buf = kzalloc(512, GFP_NOIO);
 -	if (!reg_buf)
 -		return -ENOMEM;
 +	reg_buf = card->ext_reg_buf;
@@ -106,7 +106,7 @@ Signed-off-by: Jonathan Bell <jonathan@raspberrypi.com>
  	if (!sd_cache_enabled(host))
  		return 0;
  
--	reg_buf = kzalloc(512, GFP_KERNEL);
+-	reg_buf = kzalloc(512, GFP_NOIO);
 -	if (!reg_buf)
 -		return -ENOMEM;
 +	reg_buf = card->ext_reg_buf;
