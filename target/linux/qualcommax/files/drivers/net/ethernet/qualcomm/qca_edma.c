@@ -4530,13 +4530,15 @@ EXPORT_SYMBOL_GPL(qca_edma_switch_unregister);
 static int edma_ndo_setup_tc(struct net_device *netdev,
 			     enum tc_setup_type type, void *type_data)
 {
-	struct dsa_port *cpu_dp = netdev->dsa_ptr;
+	struct edma_priv *priv = netdev_priv(netdev);
+	struct dsa_switch *ds;
 
-	if (type != TC_SETUP_FT || !cpu_dp || !cpu_dp->ds->ops->port_setup_tc)
+	/* DSA has dsa_ptr unset while the ports come and go. */
+	ds = READ_ONCE(priv->sw_ds);
+	if (type != TC_SETUP_FT || !ds || !ds->ops->port_setup_tc)
 		return -EOPNOTSUPP;
 
-	return cpu_dp->ds->ops->port_setup_tc(cpu_dp->ds, cpu_dp->index, type,
-					      type_data);
+	return ds->ops->port_setup_tc(ds, 0, type, type_data);
 }
 
 static const struct net_device_ops edma_netdev_ops = {
