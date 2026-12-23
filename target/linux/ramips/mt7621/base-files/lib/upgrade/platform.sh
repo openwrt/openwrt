@@ -178,6 +178,12 @@ platform_do_upgrade() {
 		iodata_mstc_set_flag "bootnum" "persist" "0x4" "1,2" "1"
 		nand_do_upgrade "$1"
 		;;
+	gemtek,wltfsm-136acn)
+		if [ "$(fw_printenv -n mtddevnum 2>/dev/null)" != "5" ]; then
+			fw_setenv mtddevnum 5 || exit 1
+		fi
+		nand_do_upgrade "$1"
+		;;
 	iodata,wn-ax1167gr2|\
 	iodata,wn-ax2033gr|\
 	iodata,wn-ax2033gr2|\
