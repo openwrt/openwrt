@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 04:27:27 +0100
+Subject: [PATCH] wifi: ath11k: receive the frames of an access point as 802.3 frames
+
+On a client interface the source address of a frame is that of the host
+behind the access point. ath11k takes it for a wrong source, gives every such
+frame its 802.11 header back and leaves it to the slow path of mac80211. The
+MSDUs behind the first one of an A-MSDU have no header to give back, they
+are lost.
+
+mac80211 takes the 802.3 frames of an access point with any source. Leave
+them as they are.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 23 +++++++++++++----------
+ 1 file changed, 13 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3020,12 +3020,12 @@ static bool ath11k_dp_rx_h_has_a4(struct
+ }
+ 
+ /*
+- * Whether the 802.3 frames of @peer reach a 4-address AP_VLAN interface, where
+- * the hosts behind the station are allowed as source. mac80211 tells ath11k
+- * about 4-address mode before it moves the station there from the interface of
+- * the BSS.
++ * Whether the 802.3 frames of @peer may have the hosts behind it as source: it
++ * is the access point of a client interface, or a station with a 4-address
++ * AP_VLAN interface. mac80211 tells ath11k about 4-address mode before it moves
++ * the station there from the interface of the BSS.
+  */
+-static bool ath11k_dp_rx_h_wds_8023(struct ath11k_peer *peer)
++static bool ath11k_dp_rx_h_any_sa_8023(struct ath11k_peer *peer)
+ {
+ 	struct net_device *dev;
+ 	struct ath11k_sta *arsta;
+@@ -3035,6 +3035,9 @@ static bool ath11k_dp_rx_h_wds_8023(stru
+ 		return false;
+ 
+ 	arsta = ath11k_sta_to_arsta(peer->sta);
++	if (arsta->arvif->vdev_type == WMI_VDEV_TYPE_STA)
++		return true;
++
+ 	if (!arsta->use_4addr_set || arsta->arvif->vdev_type != WMI_VDEV_TYPE_AP)
+ 		return false;
+ 
+@@ -3071,7 +3074,7 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ {
+ 	bool  fill_crypto_hdr;
+ 	enum hal_encrypt_type enctype;
+-	bool check_sa = false, wds_8023 = false;
++	bool check_sa = false, any_sa_8023 = false;
+ 	bool is_decrypted = false;
+ 	struct ath11k_peer *peer;
+ 	struct rx_attention *rx_attention;
+@@ -3111,7 +3114,7 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 			ether_addr_copy(peer_addr, peer->addr);
+ 			check_sa = decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+ 				   ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer);
+-			wds_8023 = ath11k_dp_rx_h_wds_8023(peer);
++			any_sa_8023 = ath11k_dp_rx_h_any_sa_8023(peer);
+ 		}
+ 		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && peer->sta &&
+ 		    rxcb->is_first_msdu &&
+@@ -3140,8 +3143,8 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 		 * of, or from the subframe header of an A-MSDU. mac80211
+ 		 * checks the source of a native frame against the station, and
+ 		 * has to see every frame whose source is not the peer's
+-		 * address, unless the station has a 4-address interface of
+-		 * its own.
++		 * address, unless the peer may forward frames of other
++		 * hosts.
+ 		 *
+ 		 * A frame of the 802.3 decap type, and one with a length field
+ 		 * in place of the type, is not the DIX frame mac80211's 802.3
+@@ -3150,7 +3153,7 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 		 * same way.
+ 		 */
+ 		if (!peer ||
+-		    (!wds_8023 && !ether_addr_equal(eth->h_source, peer_addr)) ||
++		    (!any_sa_8023 && !ether_addr_equal(eth->h_source, peer_addr)) ||
+ 		    decap == DP_RX_DECAP_TYPE_8023 ||
+ 		    ntohs(eth->h_proto) < ETH_P_802_3_MIN) {
+ 			if (!rxcb->is_first_msdu)

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 18:44:48 +0100
+Subject: [PATCH] wifi: ath11k: offload the encapsulation of multicast frames
+
+With frame_mode=2 the multicast and broadcast frames of an access point
+still get their 802.11 header in software, as ath11k does not set
+IEEE80211_OFFLOAD_ENCAP_MCAST. The firmware takes them as Ethernet frames
+too, and sends them with the group key of the vdev.
+
+The group frames of a dynamic VLAN are not affected: their key is not in
+the hardware, and mac80211 keeps them out of this offload.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7362,9 +7362,11 @@ static void ath11k_mac_op_update_vif_off
+ 		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
+ 	}
+ 
+-	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED &&
+-	    ab->hw_params.htt_peer_map_v2)
+-		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
++	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED) {
++		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_MCAST;
++		if (ab->hw_params.htt_peer_map_v2)
++			vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
++	}
+ 
+ 	param_id = WMI_VDEV_PARAM_RX_DECAP_TYPE;
+ 	if (vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED)
