@@ -100,6 +100,15 @@ int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *no
 		return led->count;
 	}
 
+	/* Both media of a port have the same number of LEDs */
+	if (of_property_read_u32(dn, "realtek,led-set-fiber", &led->set_fiber))
+		led->set_fiber = led->set;
+	if (otto_led_set_size(node, led->set_fiber) != led->count) {
+		dev_err(priv->dev, "invalid realtek,led-set-fiber %u for port %u\n",
+			led->set_fiber, port);
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -324,7 +333,6 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 		int shift = (i % 16) * 2;
 		u32 mask = GENMASK(1, 0) << shift;
 		u32 offset = (i / 16) * 4;
-		u32 set = p->led.set << shift;
 
 		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask, 0);
 		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, 0);
@@ -344,8 +352,9 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 		else
 			fiber |= BIT_ULL(i);
 
-		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, set);
-		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask, set);
+		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, p->led.set << shift);
+		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask,
+				  p->led.set_fiber << shift);
 	}
 
 	of_property_read_u32(node, "realtek,led-mode", &mode);

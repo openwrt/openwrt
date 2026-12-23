@@ -32,6 +32,7 @@ extern const struct otto_led_cfg otto_led_931x_cfg;
 
 struct otto_led_port {
 	u32 set;
+	u32 set_fiber;
 	int count;
 };
 
