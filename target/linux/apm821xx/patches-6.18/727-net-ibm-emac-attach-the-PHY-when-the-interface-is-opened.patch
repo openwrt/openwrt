@@ -1,0 +1,152 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] net: ibm: emac: attach the PHY when the interface is opened
+
+The PHY is attached in probe. phylib binds a PHY without a driver to the
+generic one at that point, so with the EMAC built in and the PHY driver
+built as a module, the PHY always ends up with the generic driver. On the
+Meraki MR24, that leaves the AR8035 not fully configured and no traffic
+gets through after a cold boot.
+
+Attach the PHY in ndo_open and detach it in ndo_stop. Probe still
+registers the MDIO bus, so a PHY driver loaded before the interface is
+opened binds to its PHY.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Assisted-by: LLM
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -1268,18 +1268,57 @@ static struct page_pool *emac_create_rx_
+ 	return page_pool_create(&pp);
+ }
+ 
++/* Attaching the PHY binds it to the generic driver when no other driver has
++ * claimed it. Do this when the interface is opened and not in probe, so that a
++ * PHY driver built as a module can be loaded first.
++ */
++static int emac_connect_phy(struct emac_instance *dev)
++{
++	struct device_node *np = dev->ofdev->dev.of_node;
++	int res;
++
++	/* PHY clock workaround */
++	emac_rx_clk_tx(dev);
++
++	if (dev->legacy_phy)
++		res = phylink_connect_phy(dev->phylink, dev->legacy_phy);
++	else if (of_property_present(np, "phy-handle"))
++		res = phylink_of_phy_connect(dev->phylink, np, 0);
++	else
++		return 0;
++
++	if (res) {
++		netdev_err(dev->ndev, "failed to attach PHY (%d)\n", res);
++		return res;
++	}
++
++	/* There is no PHY if "fixed-link" is used along with "phy-handle" */
++	if (dev->ndev->phydev) {
++		dev->phy_addr = dev->ndev->phydev->mdio.addr;
++		phy_attached_info(dev->ndev->phydev);
++	}
++
++	return 0;
++}
++
+ /* Process ctx, rtnl_lock semaphore */
+ static int emac_open(struct net_device *ndev)
+ {
+ 	struct emac_instance *dev = netdev_priv(ndev);
+ 	struct page_pool *pool;
+-	int i;
++	int i, res;
+ 
+ 	DBG(dev, "open" NL);
+ 
++	res = emac_connect_phy(dev);
++	if (res)
++		return res;
++
+ 	pool = emac_create_rx_pool(dev);
+-	if (IS_ERR(pool))
+-		return PTR_ERR(pool);
++	if (IS_ERR(pool)) {
++		res = PTR_ERR(pool);
++		goto err_phy;
++	}
+ 	dev->rx_pool = pool;
+ 
+ 	/* Allocate RX ring */
+@@ -1289,6 +1328,7 @@ static int emac_open(struct net_device *
+ 		if (!va) {
+ 			printk(KERN_ERR "%s: failed to allocate RX ring\n",
+ 			       ndev->name);
++			res = -ENOMEM;
+ 			goto oom;
+ 		}
+ 		emac_prepare_rx_buf(dev, i, va);
+@@ -1323,7 +1363,9 @@ static int emac_open(struct net_device *
+ 	return 0;
+  oom:
+ 	emac_clean_rx_ring(dev);
+-	return -ENOMEM;
++ err_phy:
++	phylink_disconnect_phy(dev->phylink);
++	return res;
+ }
+ 
+ /* Process ctx, rtnl_lock semaphore */
+@@ -1349,6 +1391,7 @@ static int emac_close(struct net_device
+ 	emac_clean_tx_ring(dev);
+ 	emac_clean_rx_ring(dev);
+ 
++	phylink_disconnect_phy(dev->phylink);
+ 	netif_carrier_off(ndev);
+ 
+ 	return 0;
+@@ -2478,9 +2521,6 @@ static const struct phylink_mac_ops emac
+ 
+ static void emac_release_phy(struct emac_instance *dev)
+ {
+-	rtnl_lock();
+-	phylink_disconnect_phy(dev->phylink);
+-	rtnl_unlock();
+ 	phylink_destroy(dev->phylink);
+ 	dev->phylink = NULL;
+ 
+@@ -2580,23 +2620,16 @@ static int emac_init_phy(struct emac_ins
+ 	emac_configure(dev);
+ 
+ 	if (of_property_present(np, "phy-handle")) {
++		/* emac_open() attaches the PHY */
+ 		res = emac_dt_mdio_probe(dev);
+-		if (!res)
+-			res = phylink_of_phy_connect(pl, np, 0);
+-		if (res)
+-			dev_err(&dev->ofdev->dev,
+-				"failed to attach dt phy (%d).\n", res);
+-		else
+-			dev->phy_addr = dev->ndev->phydev->mdio.addr;
+ 	} else {
+ 		if (dev->phy_address != 0xffffffff)
+ 			phy_mask = ~(1 << dev->phy_address);
+ 
+ 		phy = emac_legacy_phy_probe(dev, phy_mask);
+ 		res = PTR_ERR_OR_ZERO(phy);
+-		if (!res)
+-			res = phylink_connect_phy(pl, phy);
+ 		if (!res) {
++			dev->legacy_phy = phy;
+ 			dev->phy_addr = phy->mdio.addr;
+ 			dev->busy_phy_bit = 1 << dev->phy_addr;
+ 			busy_phy_map |= dev->busy_phy_bit;
+--- a/drivers/net/ethernet/ibm/emac/core.h
++++ b/drivers/net/ethernet/ibm/emac/core.h
+@@ -179,6 +179,7 @@ struct emac_instance {
+ 	u32				phy_address;
+ 	int				phy_addr;	/* attached PHY or -1 */
+ 	u32				busy_phy_bit;
++	struct phy_device		*legacy_phy;	/* no "phy-handle" */
+ 	struct phylink			*phylink;
+ 	struct phylink_config		phylink_config;
+ 	struct mutex			link_lock;
