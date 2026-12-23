@@ -1,0 +1,392 @@
+From: Paul Spooren <mail@aparcar.org>
+Subject: [PATCH] Add dropbearverify to verify signatures of files
+
+This verifies detached signatures made by "ssh-keygen -Y sign", for
+example of firmware images. ECDSA, Ed25519 and security keys are
+supported. RSA isn't, since OpenSSH signs files with rsa-sha2-512.
+
+As with ssh-keygen the namespace must always be given.
+
+It isn't built by default, add dropbearverify to PROGRAMS.
+
+Signed-off-by: Paul Spooren <mail@aparcar.org>
+---
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -74,6 +74,9 @@
+ _CONVERTOBJS=dropbearconvert.o keyimport.o signkey_ossh.o
+ CONVERTOBJS = $(patsubst %,$(OBJ_DIR)/%,$(_CONVERTOBJS))
+ 
++_VERIFYOBJS=dropbearverify.o
++VERIFYOBJS = $(patsubst %,$(OBJ_DIR)/%,$(_VERIFYOBJS))
++
+ _SCPOBJS=scp.o progressmeter.o atomicio.o scpmisc.o compat.o dbctype.o
+ SCPOBJS = $(patsubst %,$(OBJ_DIR)/%,$(_SCPOBJS))
+ 
+@@ -86,6 +89,7 @@
+ 	dbclientobjs=$(allobjs) $(OBJ_DIR)/cli-main.o
+ 	dropbearkeyobjs=$(allobjs) $(KEYOBJS)
+ 	dropbearconvertobjs=$(allobjs) $(CONVERTOBJS)
++	dropbearverifyobjs=$(allobjs) $(VERIFYOBJS)
+ 	# CXX only set when fuzzing
+ 	CXX=@CXX@
+ 	FUZZ_CLEAN=fuzz-clean
+@@ -94,6 +98,7 @@
+ 	dbclientobjs=$(COMMONOBJS) $(CLISVROBJS) $(CLIOBJS)
+ 	dropbearkeyobjs=$(COMMONOBJS) $(KEYOBJS)
+ 	dropbearconvertobjs=$(COMMONOBJS) $(CONVERTOBJS)
++	dropbearverifyobjs=$(COMMONOBJS) $(VERIFYOBJS)
+ 	scpobjs=$(SCPOBJS)
+ endif
+ 
+@@ -211,6 +216,7 @@
+ dbclient: $(dbclientobjs)
+ dropbearkey: $(dropbearkeyobjs)
+ dropbearconvert: $(dropbearconvertobjs)
++dropbearverify: $(dropbearverifyobjs)
+ 
+ dropbear: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
+@@ -218,7 +224,7 @@
+ dbclient: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
+ 
+-dropbearkey dropbearconvert: $(HEADERS) $(LIBTOM_DEPS) Makefile
++dropbearkey dropbearconvert dropbearverify: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
+ 
+ # scp doesn't use the libs so is special.
+@@ -265,7 +271,7 @@
+ 
+ thisclean:
+ 	-rm -f dropbear$(EXEEXT) dbclient$(EXEEXT) dropbearkey$(EXEEXT) \
+-			dropbearconvert$(EXEEXT) scp$(EXEEXT) scp-progress$(EXEEXT) \
++			dropbearconvert$(EXEEXT) dropbearverify$(EXEEXT) scp$(EXEEXT) scp-progress$(EXEEXT) \
+ 			dropbearmulti$(EXEEXT) *.o *.da *.bb *.bbg *.prof \
+ 			$(OBJ_DIR)/*
+ 
+--- a/src/dbmulti.c
++++ b/src/dbmulti.c
+@@ -51,6 +51,11 @@
+ 			return dropbearconvert_main(argc, argv);
+ 		}
+ #endif
++#ifdef DBMULTI_dropbearverify
++		if (strcmp(progname, "dropbearverify") == 0) {
++			return dropbearverify_main(argc, argv);
++		}
++#endif
+ #ifdef DBMULTI_scp
+ 		if (strcmp(progname, "scp") == 0) {
+ 			return scp_main(argc, argv);
+@@ -94,6 +99,9 @@
+ #ifdef DBMULTI_dropbearconvert
+ 			"'dropbearconvert' - the key converter\n"
+ #endif
++#ifdef DBMULTI_dropbearverify
++			"'dropbearverify' - the file signature verifier\n"
++#endif
+ #ifdef DBMULTI_scp
+ 			"'scp' - secure copy\n"
+ #endif
+--- a/src/dbutil.h
++++ b/src/dbutil.h
+@@ -118,6 +118,7 @@
+ int cli_main(int argc, char ** argv);
+ int dropbearkey_main(int argc, char ** argv);
+ int dropbearconvert_main(int argc, char ** argv);
++int dropbearverify_main(int argc, char ** argv);
+ int scp_main(int argc, char ** argv);
+ 
+ #define ARRAY_SIZE(x) (sizeof(x)/sizeof(x[0]))
+--- /dev/null
++++ b/src/dropbearverify.c
+@@ -0,0 +1,288 @@
++/* Verifies detached signatures of files, as made by "ssh-keygen -Y sign".
++ * The format is described in OpenSSH's PROTOCOL.sshsig */
++
++#include "includes.h"
++#include "dbutil.h"
++#include "buffer.h"
++#include "signkey.h"
++#include "crypto_desc.h"
++#include "ssh.h"
++
++#if !DROPBEAR_SIGNKEY_VERIFY
++#error dropbearverify requires DROPBEAR_SVR_PUBKEY_AUTH or DROPBEAR_CLIENT
++#endif
++
++#define SSHSIG_MAGIC "SSHSIG"
++#define SSHSIG_VERSION 1
++#define SSHSIG_BEGIN "-----BEGIN SSH SIGNATURE-----"
++#define SSHSIG_END "-----END SSH SIGNATURE-----"
++/* Larger than any supported signature */
++#define MAX_SIG_FILE 8192
++#define MAX_HASH_SIZE 64
++
++#define EXIT_USAGE 2
++
++static void printhelp(const char *progname) {
++	fprintf(stderr, "Usage: %s -n <namespace> <file> <signature> <trusted_keys>\n"
++			"Verifies a signature made by \"ssh-keygen -Y sign\".\n"
++			"-n namespace   Must match the one used for signing, for example \"file\"\n"
++			"trusted_keys has a public key per line, like authorized_keys\n"
++			"but without options.\n"
++			"Exits with status 0 only if the signature is valid.\n",
++			progname);
++}
++
++/* Returns the decoded data, or NULL */
++static buffer *decode_base64(const char *b64, unsigned int b64len) {
++	buffer *buf = NULL;
++	unsigned long len = b64len;
++
++	if (b64len == 0) {
++		return NULL;
++	}
++	buf = buf_new(b64len);
++	if (base64_decode((const unsigned char*)b64, b64len,
++			buf_getwriteptr(buf, b64len), &len) != CRYPT_OK) {
++		buf_free(buf);
++		return NULL;
++	}
++	buf_incrwritepos(buf, len);
++	buf_setpos(buf, 0);
++	return buf;
++}
++
++/* Returns the binary contents of an armored signature file, or NULL */
++static buffer *read_signature(const char *filename) {
++	buffer *file = NULL, *ret = NULL;
++	char *text = NULL, *end = NULL;
++	unsigned int i, len = 0;
++
++	file = buf_new(MAX_SIG_FILE);
++	if (buf_readfile(file, filename) != DROPBEAR_SUCCESS) {
++		dropbear_exit("Failed reading '%s'", filename);
++	}
++	if (file->len == file->size) {
++		/* Too long, and no room for a null terminator */
++		goto out;
++	}
++	buf_putbyte(file, '\0');
++	buf_setpos(file, 0);
++	text = (char*)buf_getptr(file, file->len);
++
++	if (strncmp(text, SSHSIG_BEGIN, strlen(SSHSIG_BEGIN)) != 0) {
++		goto out;
++	}
++	text += strlen(SSHSIG_BEGIN);
++	end = strstr(text, SSHSIG_END);
++	if (!end) {
++		goto out;
++	}
++	/* Remove line breaks */
++	for (i = 0; &text[i] < end; i++) {
++		if (text[i] != '\n' && text[i] != '\r') {
++			text[len] = text[i];
++			len++;
++		}
++	}
++	ret = decode_base64(text, len);
++
++out:
++	buf_free(file);
++	return ret;
++}
++
++/* Returns DROPBEAR_SUCCESS if keyblob is one of the keys in the file.
++ * Lines that aren't a plain public key are ignored. */
++static int key_is_trusted(const char *filename, const buffer *keyblob) {
++	FILE *f = NULL;
++	buffer *line = NULL;
++	int ret = DROPBEAR_FAILURE;
++
++	f = fopen(filename, "r");
++	if (!f) {
++		dropbear_exit("Failed opening '%s': %s", filename, strerror(errno));
++	}
++	line = buf_new(DROPBEAR_MAX_LINE_LENGTH);
++	while (ret != DROPBEAR_SUCCESS && buf_getline(line, f) == DROPBEAR_SUCCESS) {
++		unsigned int start;
++		/* "type base64 comment" */
++		while (line->pos < line->len && buf_getbyte(line) != ' ') {}
++		start = line->pos;
++		if (start == line->len) {
++			continue;
++		}
++		while (line->pos < line->len && buf_getbyte(line) != ' ') {}
++		buf_setlen(line, line->pos);
++		buf_setpos(line, start);
++		ret = cmp_base64_key(keyblob->data, keyblob->len,
++				line->data, start - 1, line, NULL);
++	}
++	fclose(f);
++	buf_free(line);
++	return ret;
++}
++
++/* Appends the hash of a file to buf, as a string */
++static void put_file_hash(buffer *buf, const struct ltc_hash_descriptor *desc,
++		const char *filename) {
++	unsigned char data[4096], hash[MAX_HASH_SIZE];
++	hash_state hs;
++	int fd, len;
++
++	fd = open(filename, O_RDONLY);
++	if (fd < 0) {
++		dropbear_exit("Failed opening '%s': %s", filename, strerror(errno));
++	}
++	desc->init(&hs);
++	while ((len = read(fd, data, sizeof(data))) != 0) {
++		if (len < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			dropbear_exit("Failed reading '%s': %s", filename, strerror(errno));
++		}
++		desc->process(&hs, data, len);
++	}
++	m_close(fd);
++	desc->done(&hs, hash);
++	buf_putstring(buf, (const char*)hash, desc->hashsize);
++}
++
++static int string_equals(const buffer *buf, const char *str) {
++	return buf->len == strlen(str) && memcmp(buf->data, str, buf->len) == 0;
++}
++
++/* Returns the type of the signature at the current position of sig, which must
++ * be a string that ends at the end of the buffer. The position isn't changed. */
++static enum signature_type get_sigtype(buffer *sig) {
++	const unsigned int pos = sig->pos;
++	enum signature_type type;
++	char *name = NULL;
++	unsigned int len;
++
++	if (buf_getint(sig) != sig->len - sig->pos) {
++		return DROPBEAR_SIGNATURE_NONE;
++	}
++	name = buf_getstring(sig, &len);
++	type = signature_type_from_name(name, len);
++	m_free(name);
++	buf_setpos(sig, pos);
++	return type;
++}
++
++/* RSA isn't supported since OpenSSH signs files with rsa-sha2-512, which
++ * Dropbear lacks. DSS is too weak. */
++static int keytype_allowed(enum signkey_type type) {
++#if DROPBEAR_RSA
++	if (type == DROPBEAR_SIGNKEY_RSA) {
++		return 0;
++	}
++#endif
++#if DROPBEAR_DSS
++	if (type == DROPBEAR_SIGNKEY_DSS) {
++		return 0;
++	}
++#endif
++	return type != DROPBEAR_SIGNKEY_NONE;
++}
++
++/* Exits if the signature isn't valid. Otherwise returns the binary public key.
++ * Truncated data also exits, from the buf_get functions. */
++static buffer *verify_file(const char *filename, const char *sigfile,
++		const char *keysfile, const char *namespace) {
++	const struct ltc_hash_descriptor *hash_desc = NULL;
++	buffer *sig = NULL, *keyblob = NULL, *sig_namespace = NULL;
++	buffer *hash_name = NULL, *signed_data = NULL;
++	unsigned int start, len;
++	sign_key *key = NULL;
++	enum signkey_type keytype = DROPBEAR_SIGNKEY_ANY;
++	enum signature_type sigtype;
++	const unsigned int magic_len = strlen(SSHSIG_MAGIC);
++
++	sig = read_signature(sigfile);
++	if (!sig || sig->len < magic_len
++			|| memcmp(buf_getptr(sig, magic_len), SSHSIG_MAGIC, magic_len) != 0) {
++		dropbear_exit("'%s' is not a SSH signature", sigfile);
++	}
++	buf_incrpos(sig, magic_len);
++	if (buf_getint(sig) != SSHSIG_VERSION) {
++		dropbear_exit("Unsupported signature version");
++	}
++	keyblob = buf_getstringbuf(sig);
++	start = sig->pos;
++	sig_namespace = buf_getstringbuf(sig);
++	buf_eatstring(sig); /* reserved */
++	hash_name = buf_getstringbuf(sig);
++	len = sig->pos - start;
++
++	/* Without this a signature made for another purpose could be reused */
++	if (!string_equals(sig_namespace, namespace)) {
++		dropbear_exit("The signature isn't for namespace '%s'", namespace);
++	}
++	if (string_equals(hash_name, "sha256")) {
++		hash_desc = &sha256_desc;
++	}
++#if DROPBEAR_SHA512
++	if (string_equals(hash_name, "sha512")) {
++		hash_desc = &sha512_desc;
++	}
++#endif
++	if (!hash_desc) {
++		dropbear_exit("Unsupported signature hash");
++	}
++
++	if (key_is_trusted(keysfile, keyblob) != DROPBEAR_SUCCESS) {
++		dropbear_exit("NOT VERIFIED: the signing key isn't in '%s'", keysfile);
++	}
++
++	key = new_sign_key();
++	buf_setpos(keyblob, 0);
++	if (buf_get_pub_key(keyblob, key, &keytype) != DROPBEAR_SUCCESS
++			|| !keytype_allowed(keytype)) {
++		dropbear_exit("Unsupported key type");
++	}
++#if DROPBEAR_SK_ECDSA || DROPBEAR_SK_ED25519
++	key->sk_flags_mask = SSH_SK_USER_PRESENCE_REQD;
++#endif
++	sigtype = get_sigtype(sig);
++	if (sigtype == DROPBEAR_SIGNATURE_NONE
++			|| signkey_type_from_signature(sigtype) != keytype) {
++		dropbear_exit("Bad signature type");
++	}
++
++	signed_data = buf_new(magic_len + len + 4 + MAX_HASH_SIZE);
++	buf_putbytes(signed_data, (const unsigned char*)SSHSIG_MAGIC, magic_len);
++	buf_putbytes(signed_data, &sig->data[start], len);
++	put_file_hash(signed_data, hash_desc, filename);
++
++	if (buf_verify(sig, key, sigtype, signed_data) != DROPBEAR_SUCCESS) {
++		dropbear_exit("NOT VERIFIED: bad signature for '%s'", filename);
++	}
++
++	return keyblob;
++}
++
++#if defined(DBMULTI_dropbearverify) || !DROPBEAR_MULTI
++#if defined(DBMULTI_dropbearverify) && DROPBEAR_MULTI
++int dropbearverify_main(int argc, char ** argv) {
++#else
++int main(int argc, char ** argv) {
++#endif
++	const char *filename = NULL;
++	buffer *keyblob = NULL;
++	char *fp = NULL;
++
++	if (argc != 6 || strcmp(argv[1], "-n") != 0) {
++		printhelp(argv[0]);
++		exit(EXIT_USAGE);
++	}
++
++	filename = argv[3];
++	crypto_init();
++
++	keyblob = verify_file(filename, argv[4], argv[5], argv[2]);
++	fp = sign_key_fingerprint(keyblob->data, keyblob->len);
++	printf("OK: '%s' is signed by %s\n", filename, fp);
++	return EXIT_SUCCESS;
++}
++#endif

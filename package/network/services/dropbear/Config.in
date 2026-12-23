@@ -319,6 +319,16 @@ config DROPBEAR_SCP
 
 		Default: enabled.
 
+config DROPBEAR_VERIFY
+	bool "File signature verification program"
+	default y
+	depends on DROPBEAR_ED25519 || DROPBEAR_ECDSA
+	help
+		Include dropbearverify, which verifies signatures made by
+		"ssh-keygen -Y sign".
+
+		Default: enabled.
+
 config DROPBEAR_SFTPSERVER
 	bool "Support external SFTP server"
 	default y if !SMALL_FLASH
