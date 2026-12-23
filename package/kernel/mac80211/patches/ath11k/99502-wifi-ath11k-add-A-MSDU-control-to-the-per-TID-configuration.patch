@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:06:31 +0100
+Subject: [PATCH] wifi: ath11k: add A-MSDU control to the per-TID configuration
+
+An A-MSDU is acknowledged as a whole. When it is lost, all of its frames
+are sent again, which costs a TID with small and urgent frames more than
+the aggregation saves. nl80211 can turn it off for a TID, but ath11k
+does not support that.
+
+The command that limits the MPDUs in a PPDU also takes the number of
+MSDUs in an MPDU. Set it to one to turn A-MSDU off, or to zero to go
+back to the default of the firmware.
+
+The firmware looks at the limits only when the same command enables
+aggregation. Send both of them each time, so that turning ACKs off and
+on again keeps the setting. Without ACKs aggregation is disabled, so
+refuse to turn A-MSDU on then.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -406,6 +406,7 @@ struct ath11k_tid_conf {
+ 	u8 retries;
+ 	bool noack;
+ 	bool ampdu;
++	bool amsdu;
+ };
+ 
+ struct ath11k_vif {
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3229,6 +3229,10 @@ static int ath11k_mac_send_tid_conf(stru
+ 			WRITE_ONCE(arsta->noack_tids, arsta->noack_tids & ~BIT(tid));
+ 	}
+ 
++	/* The limit goes along with A-MPDU control */
++	if (changed & BIT(NL80211_TID_CONFIG_ATTR_AMSDU_CTRL))
++		changed |= BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
++
+ 	if (changed & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL)) {
+ 		conf = ath11k_mac_get_tid_conf(arsta, tid,
+ 					       NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
+@@ -3239,8 +3243,13 @@ static int ath11k_mac_send_tid_conf(stru
+ 			 * it comes with a limit. 0 is the default limit.
+ 			 */
+ 			arg.aggr_control = WMI_PEER_TID_AGGR_CONTROL_ENABLE;
+-			arg.ext_valid = WMI_PEER_TID_EXT_MAX_MPDU_IN_PPDU;
++			arg.ext_valid = WMI_PEER_TID_EXT_MAX_MPDU_IN_PPDU |
++					WMI_PEER_TID_EXT_MAX_MSDU_IN_MPDU;
+ 			arg.max_mpdu_in_ppdu = conf && !conf->ampdu ? 1 : 0;
++
++			conf = ath11k_mac_get_tid_conf(arsta, tid,
++						       NL80211_TID_CONFIG_ATTR_AMSDU_CTRL);
++			arg.max_msdu_in_mpdu = conf && !conf->amsdu ? 1 : 0;
+ 		}
+ 	}
+ 
+@@ -9952,6 +9961,9 @@ static int ath11k_mac_parse_tid_conf(con
+ 	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL))
+ 		conf->ampdu = cfg->ampdu == NL80211_TID_CONFIG_ENABLE;
+ 
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMSDU_CTRL))
++		conf->amsdu = cfg->amsdu == NL80211_TID_CONFIG_ENABLE;
++
+ 	conf->set |= cfg->mask;
+ 
+ 	/* An A-MPDU needs a block ack. Turning ACKs off suspends aggregation that
+@@ -9961,6 +9973,11 @@ static int ath11k_mac_parse_tid_conf(con
+ 	    conf->ampdu && conf->noack)
+ 		return -EINVAL;
+ 
++	/* No aggregation at all is allowed without ACKs */
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMSDU_CTRL) &&
++	    conf->amsdu && conf->noack)
++		return -EINVAL;
++
+ 	return 0;
+ }
+ 
+@@ -11848,7 +11865,8 @@ static int __ath11k_mac_register(struct
+ 			     ab->wmi_ab.svc_map))
+ 			ar->hw->wiphy->tid_config_support.vif |=
+ 				BIT(NL80211_TID_CONFIG_ATTR_NOACK) |
+-				BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
++				BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL) |
++				BIT(NL80211_TID_CONFIG_ATTR_AMSDU_CTRL);
+ 		ar->hw->wiphy->tid_config_support.peer =
+ 			ar->hw->wiphy->tid_config_support.vif;
+ 		ar->hw->wiphy->tid_config_support.max_retry =
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -1291,6 +1291,7 @@ int ath11k_wmi_set_peer_tid_conf(struct
+ 	cmd->sw_retry_threshold = arg->sw_retry_threshold;
+ 	cmd->ext_valid_bitmap = arg->ext_valid;
+ 	cmd->max_num_mpdu_in_ppdu = arg->max_mpdu_in_ppdu;
++	cmd->max_num_msdu_in_mpdu = arg->max_msdu_in_mpdu;
+ 
+ 	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_PEER_TID_CONFIGURATIONS_CMDID);
+ 	if (ret) {
+@@ -1300,9 +1301,10 @@ int ath11k_wmi_set_peer_tid_conf(struct
+ 	}
+ 
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_WMI,
+-		   "cmd peer tid configurations vdev %d peer %pM tid %d ack %d aggr %d retry %d ext 0x%x mpdus %d\n",
++		   "cmd peer tid configurations vdev %d peer %pM tid %d ack %d aggr %d retry %d ext 0x%x mpdus %d msdus %d\n",
+ 		   arg->vdev_id, arg->peer_addr, arg->tid, arg->ack_policy,
+-		   arg->aggr_control, arg->sw_retry_threshold, arg->ext_valid, arg->max_mpdu_in_ppdu);
++		   arg->aggr_control, arg->sw_retry_threshold, arg->ext_valid, arg->max_mpdu_in_ppdu,
++		   arg->max_msdu_in_mpdu);
+ 
+ 	return ret;
+ }
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -3169,6 +3169,7 @@ enum wmi_peer_tid_aggr_control {
+ };
+ 
+ #define WMI_PEER_TID_EXT_MAX_MPDU_IN_PPDU	BIT(1)
++#define WMI_PEER_TID_EXT_MAX_MSDU_IN_MPDU	BIT(2)
+ 
+ /* the default of WMI_VDEV_PARAM_AGG_SW_RETRY_TH */
+ #define WMI_PEER_TID_SW_RETRY_DEFAULT	15
+@@ -3186,6 +3187,7 @@ struct wmi_peer_tid_conf_arg {
+ 	u32 ext_valid;
+ 	/* 0 for the default of the firmware */
+ 	u32 max_mpdu_in_ppdu;
++	u32 max_msdu_in_mpdu;
+ };
+ 
+ struct wmi_peer_tid_configurations_cmd {
