@@ -90,7 +90,7 @@ ifneq ($(CONFIG_USE_APK),)
 			--root $(TOPDIR) \
 			--keys-dir $(TOPDIR) \
 			--allow-untrusted \
-			$(if $(CONFIG_SIGNED_PACKAGES),--sign $(BUILD_KEY_APK_SEC),) \
+			$(if $(CONFIG_SIGNED_PACKAGES),$(apk_sign),) \
 			--output packages.adb \
 			*.apk; \
 	)
@@ -112,7 +112,7 @@ ifneq ($(CONFIG_USE_APK),)
 endif
 endif
 
-ifneq ($(CONFIG_SIGN_FIRMWARE),)
+ifneq ($(CONFIG_SIGN_FIRMWARE)$(CONFIG_SIGNED_PACKAGES),)
   $(curdir)//compile += $(BUILD_KEY).pub
 endif
 
@@ -203,7 +203,7 @@ ifneq ($(CONFIG_USE_APK),)
 			--root $(TOPDIR) \
 			--keys-dir $(TOPDIR) \
 			--allow-untrusted \
-			$(if $(CONFIG_SIGNED_PACKAGES),--sign $(BUILD_KEY_APK_SEC),) \
+			$(if $(CONFIG_SIGNED_PACKAGES),$(apk_sign),) \
 			--output packages.adb \
 			*.apk; \
 		$(STAGING_DIR_HOST)/bin/apk adbdump --format json packages.adb | \

@@ -127,6 +127,7 @@ ifndef CONFIG_BUILDBOT
   define Package/base-files/install-key
 	mkdir -p $(1)/etc/apk/keys
 	$(CP) $(BUILD_KEY_APK_PUB) $(1)/etc/apk/keys/
+	$(if $(CONFIG_SIGNED_PACKAGES),$(CP) $(BUILD_KEY).pub $(1)/etc/apk/keys/)
   endef
 endif
 endif

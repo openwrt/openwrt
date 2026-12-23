@@ -218,7 +218,7 @@ ifeq ($(CONFIG_USE_APK),)
 	$(OPKG) update >&2 || true
 else
 	(cd $(PACKAGE_DIR); $(APK) mkndx \
-		$(if $(CONFIG_SIGNATURE_CHECK), --keys-dir $(APK_KEYS) --sign $(BUILD_KEY_APK_SEC)) \
+		$(if $(CONFIG_SIGNATURE_CHECK), --keys-dir $(APK_KEYS) $(apk_sign)) \
 		--allow-untrusted --output packages.adb *.apk) >/dev/null 2>/dev/null || true
 endif
 
@@ -275,6 +275,7 @@ prepare_rootfs: FORCE
 		$(if $(ADD_LOCAL_KEY), \
 			mkdir -p $(TARGET_DIR)/etc/apk/keys/; \
 			cp $(BUILD_KEY_APK_PUB) $(TARGET_DIR)/etc/apk/keys/; \
+			cp $(BUILD_KEY).pub $(TARGET_DIR)/etc/apk/keys/local-key-build.pub; \
 		) \
 	)
 	$(if $(CONFIG_SIGN_FIRMWARE), \
@@ -345,7 +346,7 @@ $(BUILD_KEY).pub:
 	@echo Generate local signing keys... >&2
 	@$(ssh_generate_key)
 
-_check_keys: FORCE $(if $(CONFIG_SIGN_FIRMWARE),$(BUILD_KEY).pub)
+_check_keys: FORCE $(if $(CONFIG_SIGN_FIRMWARE)$(CONFIG_SIGNATURE_CHECK),$(BUILD_KEY).pub)
 ifneq ($(CONFIG_SIGNATURE_CHECK),)
 	@if [ ! -s $(BUILD_KEY_APK_SEC) -o ! -s $(BUILD_KEY_APK_PUB) ]; then \
 		echo Generate local signing keys... >&2; \

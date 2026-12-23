@@ -351,6 +351,7 @@ HOST_CFLAGS:=$(strip $(HOST_FLAGS_OPT) $(HOST_EXTRA_CFLAGS) $(HOST_CPPFLAGS) $(H
 HOST_CXXFLAGS:=$(strip $(HOST_CFLAGS) $(HOST_EXTRA_CXXFLAGS))
 HOST_LDFLAGS:=$(strip -L$(STAGING_DIR_HOST)/lib $(if $(IS_PACKAGE_BUILD),-L$(STAGING_DIR_HOSTPKG)/lib -L$(STAGING_DIR)/host/lib) $(HOST_EXTRA_LDFLAGS) $(HOST_FLAGS_STRIP))
 
+# SSH key for firmware images and package indexes, see ssh_sign
 BUILD_KEY=$(TOPDIR)/key-build
 BUILD_KEY_APK_SEC=$(TOPDIR)/private-key.pem
 BUILD_KEY_APK_PUB=$(TOPDIR)/public-key.pem
@@ -358,6 +359,8 @@ BUILD_KEY_APK_PUB=$(TOPDIR)/public-key.pem
 # The private key can also be in an SSH agent, then only $(BUILD_KEY).pub is needed
 # 1: namespace, 2: file, 3: signature
 ssh_sign=ssh-keygen -q -Y sign -f "$(BUILD_KEY)" -n $(1) < "$(2)" > "$(3)"
+
+apk_sign=--sign $(BUILD_KEY_APK_SEC) --external-signer '$(SCRIPT_DIR)/apk-sign.sh $(BUILD_KEY)'
 
 define ssh_generate_key
 	if [ -s "$(BUILD_KEY)" ]; then \
