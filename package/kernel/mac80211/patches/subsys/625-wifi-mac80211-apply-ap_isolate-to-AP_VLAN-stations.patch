@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Hill <ch6574@gmail.com>
+Date: Wed, 02 Dec 2026 09:09:22 -0500
+Subject: [PATCH] wifi: mac80211: apply ap_isolate to AP_VLAN stations
+
+ap_isolate is set via nl80211 SET_BSS, which is only accepted on AP and
+P2P GO interfaces, so ieee80211_change_bss() sets
+IEEE80211_SDATA_DONT_BRIDGE_PACKETS on the AP sdata only. AP_VLAN
+interfaces never get it, but the intra-BSS forwarding decisions in
+ieee80211_deliver_skb() and ieee80211_check_fast_rx() test the flag on
+the station's own sdata, which is the AP_VLAN for stations assigned to a
+VLAN (e.g. hostapd dynamic_vlan). As a result, mac80211 keeps forwarding
+frames between stations of the same AP_VLAN although ap_isolate is
+enabled, and client isolation is silently ineffective for them.
+
+Copy the flag from the AP to an AP_VLAN when the AP_VLAN is opened, like
+the control port settings, and apply a change of ap_isolate to the open
+AP_VLANs of the AP as well. ieee80211_check_fast_rx_iface() already
+re-evaluates the fast-rx state of the AP_VLAN stations afterwards. An
+AP_VLAN that is not open takes the current value when it is opened.
+
+Fixes: 7b7b5e56d7bd ("mac80211: implement ap isolation support")
+Closes: https://lore.kernel.org/linux-wireless/20E87267-920A-4FD9-9443-050AE7676E45@gmail.com/
+Signed-off-by: Christopher Hill <ch6574@gmail.com>
+---
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -3840,10 +3840,20 @@ static int ieee80211_change_bss(struct w
+ 	}
+ 
+ 	if (params->ap_isolate >= 0) {
++		struct ieee80211_sub_if_data *vlan;
++
+ 		if (params->ap_isolate)
+ 			sdata->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
+ 		else
+ 			sdata->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
++
++		list_for_each_entry(vlan, &sdata->u.ap.vlans, u.vlan.list) {
++			if (params->ap_isolate)
++				vlan->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
++			else
++				vlan->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
++		}
++
+ 		ieee80211_check_fast_rx_iface(sdata);
+ 	}
+ 
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1450,6 +1450,11 @@ int ieee80211_do_open(struct wireless_de
+ 		       sizeof(sdata->vif.hw_queue));
+ 		sdata->vif.bss_conf.chanreq = master->vif.bss_conf.chanreq;
+ 
++		if (master->flags & IEEE80211_SDATA_DONT_BRIDGE_PACKETS)
++			sdata->flags |= IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
++		else
++			sdata->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
++
+ 		sdata->crypto_tx_tailroom_needed_cnt +=
+ 			master->crypto_tx_tailroom_needed_cnt;
+ 
