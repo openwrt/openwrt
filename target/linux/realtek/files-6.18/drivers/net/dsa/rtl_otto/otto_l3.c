@@ -4295,6 +4295,23 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
 	return route;
 }
 
+/* A route through a nexthop object has no nexthop array to read, a
+ * blackhole, unreachable or prohibit route has no device behind its
+ * nexthop, a route with a lightweight tunnel (seg6, MPLS) needs the
+ * CPU to encapsulate what the hardware would forward bare, a multipath
+ * route would be forwarded through its first next hop alone, and a route
+ * for one DSCP value would carry every other value too, since the entry
+ * matches on the destination only. None is offloaded, and at most an entry
+ * that traps stands for it.
+ */
+static bool otto_l3_fib_v4_requires_cpu(const struct fib_entry_notifier_info *info)
+{
+	struct fib_info *fi = info->fi;
+
+	return fi->nh || !fib_info_nh(fi, 0)->fib_nh_dev || fib_info_nh(fi, 0)->fib_nh_lws ||
+	       fib_info_num_path(fi) > 1 || info->dscp;
+}
+
 /* A link-scope /32 has just one ARP neighbour. Keep connected prefixes,
  * addresses of the switch and routes with their own MTU on the CPU. Only
  * the PIE families use this path, leaving the RTL930x host table alone.
@@ -4340,18 +4357,8 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	struct fib_nh *nh;
 	int port, vlan;
 
-	/* A route through a nexthop object has no nexthop array to read, a
-	 * blackhole, unreachable or prohibit route has no device behind its
-	 * nexthop, a route with a lightweight tunnel (seg6, MPLS) needs the
-	 * CPU to encapsulate what the hardware would forward bare, a multipath
-	 * route would be forwarded through its first next hop alone, and a route
-	 * for one DSCP value would carry every other value too, since the entry
-	 * matches on the destination only. None is offloaded, but any can
-	 * replace a route that is.
-	 */
-	if (info->fi->nh || !fib_info_nh(info->fi, 0)->fib_nh_dev ||
-	    fib_info_nh(info->fi, 0)->fib_nh_lws || fib_info_num_path(info->fi) > 1 ||
-	    info->dscp) {
+	/* A route left out can replace one that is offloaded */
+	if (otto_l3_fib_v4_requires_cpu(info)) {
 		dev_dbg(ctrl->dev,
 			"route not offloaded: no device, nexthop object, tunnel, ECMP or DSCP\n");
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
@@ -4524,13 +4531,7 @@ static bool otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl,
 	struct in6_addr gw;
 	struct fib_nh *nh;
 
-	/* A route through a nexthop object, without a device, with a
-	 * lightweight tunnel, with several paths or for one DSCP value holds at
-	 * most a trap entry
-	 */
-	if (info->fi->nh || !fib_info_nh(info->fi, 0)->fib_nh_dev ||
-	    fib_info_nh(info->fi, 0)->fib_nh_lws || fib_info_num_path(info->fi) > 1 ||
-	    info->dscp) {
+	if (otto_l3_fib_v4_requires_cpu(info)) {
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
 					   NULL, info->dst_len);
 		if (!route)
