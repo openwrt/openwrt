@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:35:13 +0100
+Subject: [PATCH] wifi: ath11k: parse the chain mask capabilities
+
+The firmware reports for each chain mask of a radio what it can do with
+it, for example whether a chain is left to look for radar on another
+channel (agile DFS). ath11k skips these tables.
+
+Read them and keep the masks with agile DFS for each 5 GHz radio, for the
+background radar detection that follows. Print every entry with the WMI
+debug messages. A malformed table does not stop the driver, which has
+worked without it so far.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1088,6 +1088,9 @@ struct ath11k_band_cap {
+ 	u16 he_6ghz_capa;
+ };
+ 
++/* a chain mask has one bit for each of up to eight chains */
++#define ATH11K_NUM_CHAINMASKS	256
++
+ struct ath11k_pdev_cap {
+ 	u32 supported_bands;
+ 	u32 ampdu_density;
+@@ -1101,6 +1104,9 @@ struct ath11k_pdev_cap {
+ 	struct ath11k_band_cap band[NUM_NL80211_BANDS];
+ 	bool nss_ratio_enabled;
+ 	u8 nss_ratio_info;
++	/* chain masks of the 5 GHz phy that support agile DFS */
++	u32 chainmask_table_id;
++	DECLARE_BITMAP(adfs_chainmasks, ATH11K_NUM_CHAINMASKS);
+ };
+ 
+ struct ath11k_pdev {
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -47,6 +47,9 @@ struct wmi_tlv_svc_rdy_ext_parse {
+ 	struct wmi_soc_hal_reg_capabilities *soc_hal_reg_caps;
+ 	struct wmi_hal_reg_capabilities_ext *ext_hal_reg_caps;
+ 	u32 n_ext_hal_reg_caps;
++	const struct wmi_mac_phy_chainmask_combo *chainmask_combos;
++	u32 n_chainmask_combos;
++	u32 n_chainmask_caps;
+ 	struct wmi_tlv_dma_ring_caps_parse dma_caps_parse;
+ 	bool hw_mode_done;
+ 	bool mac_phy_done;
+@@ -477,6 +480,7 @@ ath11k_pull_mac_phy_cap_svc_ready_ext(st
+ 			WMI_NSS_RATIO_ENABLE_DISABLE_GET(mac_phy_caps->nss_ratio);
+ 		pdev_cap->nss_ratio_info =
+ 			WMI_NSS_RATIO_INFO_GET(mac_phy_caps->nss_ratio);
++		pdev_cap->chainmask_table_id = mac_phy_caps->chainmask_table_id;
+ 	}
+ 
+ 	/* tx/rx chainmask reported from fw depends on the actual hw chains used,
+@@ -5257,6 +5261,105 @@ static int ath11k_wmi_tlv_ext_soc_hal_re
+ 	return 0;
+ }
+ 
++static int ath11k_wmi_tlv_chainmask_combo_parse(struct ath11k_base *ab,
++						u16 tag, u16 len,
++						const void *ptr, void *data)
++{
++	struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext = data;
++
++	if (tag != WMI_TAG_MAC_PHY_CHAINMASK_COMBO ||
++	    len != sizeof(*svc_rdy_ext->chainmask_combos) - TLV_HDR_SIZE)
++		return -EPROTO;
++
++	svc_rdy_ext->n_chainmask_combos++;
++	return 0;
++}
++
++static void ath11k_wmi_tlv_chainmask_combos(struct ath11k_base *ab, u16 len,
++					    const void *ptr,
++					    struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext)
++{
++	int ret;
++
++	svc_rdy_ext->chainmask_combos = ptr;
++	ret = ath11k_wmi_tlv_iter(ab, ptr, len,
++				  ath11k_wmi_tlv_chainmask_combo_parse,
++				  svc_rdy_ext);
++	if (ret) {
++		ath11k_warn(ab, "failed to parse chainmask tables: %d\n", ret);
++		svc_rdy_ext->n_chainmask_combos = 0;
++	}
++}
++
++static int ath11k_wmi_tlv_chainmask_cap_parse(struct ath11k_base *ab,
++					      u16 tag, u16 len,
++					      const void *ptr, void *data)
++{
++	struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext = data;
++
++	if (tag != WMI_TAG_MAC_PHY_CHAINMASK_CAPABILITY ||
++	    len != sizeof(struct wmi_mac_phy_chainmask_cap) - TLV_HDR_SIZE)
++		return -EPROTO;
++
++	svc_rdy_ext->n_chainmask_caps++;
++	return 0;
++}
++
++static void ath11k_wmi_add_chainmask_cap(struct ath11k_base *ab, u32 table_id,
++					 const struct wmi_mac_phy_chainmask_cap *cap)
++{
++	struct ath11k_pdev_cap *pdev_cap;
++	int i;
++
++	ath11k_dbg(ab, ATH11K_DBG_WMI,
++		   "chainmask table %u mask 0x%x flags 0x%08x adfs %d\n",
++		   table_id, cap->chainmask, cap->supported_flags,
++		   !!(cap->supported_flags & WMI_CHAINMASK_CAP_ADFS));
++
++	if (!(cap->supported_flags & WMI_CHAINMASK_CAP_ADFS) ||
++	    cap->chainmask >= ATH11K_NUM_CHAINMASKS)
++		return;
++
++	for (i = 0; i < ab->num_radios; i++) {
++		pdev_cap = &ab->pdevs[i].cap;
++
++		if ((pdev_cap->supported_bands & WMI_HOST_WLAN_5G_CAP) &&
++		    pdev_cap->chainmask_table_id == table_id)
++			__set_bit(cap->chainmask, pdev_cap->adfs_chainmasks);
++	}
++}
++
++static void ath11k_wmi_tlv_chainmask_caps(struct ath11k_base *ab, u16 len,
++					  const void *ptr,
++					  struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext)
++{
++	const struct wmi_mac_phy_chainmask_combo *combo;
++	const struct wmi_mac_phy_chainmask_cap *cap = ptr;
++	u32 i, j, n = 0;
++	int ret;
++
++	ret = ath11k_wmi_tlv_iter(ab, ptr, len,
++				  ath11k_wmi_tlv_chainmask_cap_parse,
++				  svc_rdy_ext);
++	if (ret) {
++		ath11k_warn(ab, "failed to parse chainmask capabilities: %d\n",
++			    ret);
++		return;
++	}
++
++	for (i = 0; i < svc_rdy_ext->n_chainmask_combos; i++) {
++		combo = &svc_rdy_ext->chainmask_combos[i];
++
++		for (j = 0; j < combo->num_valid_chainmask; j++) {
++			if (n == svc_rdy_ext->n_chainmask_caps)
++				return;
++
++			ath11k_wmi_add_chainmask_cap(ab, combo->chainmask_table_id,
++						     &cap[n++]);
++		}
++	}
++}
++
+ static int ath11k_wmi_tlv_dma_ring_caps_parse(struct ath11k_base *soc,
+ 					      u16 tag, u16 len,
+ 					      const void *ptr, void *data)
+@@ -5404,8 +5507,10 @@ static int ath11k_wmi_tlv_svc_rdy_ext_pa
+ 
+ 			svc_rdy_ext->ext_hal_reg_done = true;
+ 		} else if (!svc_rdy_ext->mac_phy_chainmask_combo_done) {
++			ath11k_wmi_tlv_chainmask_combos(ab, len, ptr, svc_rdy_ext);
+ 			svc_rdy_ext->mac_phy_chainmask_combo_done = true;
+ 		} else if (!svc_rdy_ext->mac_phy_chainmask_cap_done) {
++			ath11k_wmi_tlv_chainmask_caps(ab, len, ptr, svc_rdy_ext);
+ 			svc_rdy_ext->mac_phy_chainmask_cap_done = true;
+ 		} else if (!svc_rdy_ext->oem_dma_ring_cap_done) {
+ 			svc_rdy_ext->oem_dma_ring_cap_done = true;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -2561,6 +2561,26 @@ struct wmi_mac_phy_capabilities {
+ 	u32 nss_ratio;
+ } __packed;
+ 
++struct wmi_mac_phy_chainmask_combo {
++	u32 tlv_header;
++	u32 chainmask_table_id;
++	u32 num_valid_chainmask;
++} __packed;
++
++/* The chain mask leaves a chain that can look for radar on a channel other
++ * than the operating one (agile DFS).
++ */
++#define WMI_CHAINMASK_CAP_ADFS	BIT(31)
++
++/* The capabilities of all masks of the first table are followed by those of
++ * the second one and so on.
++ */
++struct wmi_mac_phy_chainmask_cap {
++	u32 tlv_header;
++	u32 supported_flags;
++	u32 chainmask;
++} __packed;
++
+ struct wmi_hal_reg_capabilities_ext {
+ 	u32 tlv_header;
+ 	u32 phy_id;
