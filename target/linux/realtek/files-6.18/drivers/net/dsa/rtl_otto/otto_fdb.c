@@ -859,6 +859,7 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		       dsa_fdb_dump_cb_t *cb, void *data)
 {
 	struct otto_dsa_priv *priv = ds->priv;
+	int err;
 
 	guard(mutex)(&priv->reg_mutex);
 
@@ -873,9 +874,13 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		if (!e.valid || e.type != L2_UNICAST || e.is_trunk)
 			continue;
 
-		if (e.port == port || e.port == priv->r->port_ignore)
-			cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
-			   e.is_static, data);
+		if (e.port != port && e.port != priv->r->port_ignore)
+			continue;
+
+		err = cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
+			 e.is_static, data);
+		if (err)
+			return err;
 	}
 
 	return 0;
