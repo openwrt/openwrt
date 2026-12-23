@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:58:37 +0100
+Subject: [PATCH] wifi: ath11k: transmit an injected data frame as it is
+
+A data frame that is injected without encryption goes to the hardware in
+native Wi-Fi mode, or as an Ethernet frame on a vdev that offloads the
+encapsulation. The hardware then builds a new 802.11 header, and encrypts
+the frame when the peer has a key. The frame on the air is not the one
+that was injected.
+
+Hand over such a frame like one that mac80211 has encrypted, as a raw
+frame that needs no encryption.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -284,15 +284,15 @@ bool ath11k_dp_tx_idr_has_room(struct dp
+ 	return data_race(tx_ring->num_free) >= n;
+ }
+ 
+-static bool ath11k_dp_tx_is_sw_encrypted(struct ath11k_base *ab,
+-					 struct sk_buff *skb)
++static bool ath11k_dp_tx_is_complete(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct ieee80211_hdr *hdr = (void *)skb->data;
+ 	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
+ 
+ 	return !(skb_cb->flags & (ATH11K_SKB_HW_80211_ENCAP |
+ 				  ATH11K_SKB_CIPHER_SET)) &&
+-	       ieee80211_has_protected(hdr->frame_control) &&
++	       (ieee80211_has_protected(hdr->frame_control) ||
++		IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_INJECTED) &&
+ 	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
+ }
+ 
+@@ -374,7 +374,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 	u32 ring_selector = 0;
+ 	u8 ring_map = 0;
+ 	bool tcl_ring_retry;
+-	bool sw_encrypted;
++	bool complete;
+ 	bool eth_4addr;
+ 	bool more;
+ 
+@@ -385,7 +385,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 		     !ieee80211_is_data(hdr->frame_control)))
+ 		return -EOPNOTSUPP;
+ 
+-	sw_encrypted = ath11k_dp_tx_is_sw_encrypted(ab, skb);
++	complete = ath11k_dp_tx_is_complete(ab, skb);
+ 	eth_4addr = info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP &&
+ 		    arsta && READ_ONCE(arsta->use_4addr_set);
+ 
+@@ -490,7 +490,7 @@ tcl_ring_sel:
+ 	switch (ti.encap_type) {
+ 	case HAL_TCL_ENCAP_TYPE_NATIVE_WIFI:
+ 		/* The MIC covers the QoS control field */
+-		if (likely(!sw_encrypted))
++		if (likely(!complete))
+ 			ath11k_dp_tx_encap_nwifi(skb);
+ 		break;
+ 	case HAL_TCL_ENCAP_TYPE_RAW:
+@@ -510,7 +510,7 @@ tcl_ring_sel:
+ 		goto fail_remove_idr;
+ 	}
+ 
+-	if (unlikely(sw_encrypted))
++	if (unlikely(complete))
+ 		ret = ath11k_dp_tx_push_no_encrypt(skb, &ti);
+ 	else if (unlikely(skb_cb->group_key_id))
+ 		ret = ath11k_dp_tx_push_group_key_id(skb, &ti);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6898,9 +6898,10 @@ static void ath11k_mac_tx_to_ethernet(st
+ 	    !ieee80211_is_data_present(hdr->frame_control))
+ 		return;
+ 
+-	/* Software encrypted, or EAPOL before there is a key */
++	/* Software encrypted, injected, or EAPOL before there is a key */
+ 	if (!info->control.hw_key &&
+ 	    (ieee80211_has_protected(hdr->frame_control) ||
++	     info->flags & IEEE80211_TX_CTL_INJECTED ||
+ 	     info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO))
+ 		return;
+ 

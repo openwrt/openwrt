@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:00:00 +0100
+Subject: [PATCH] wifi: ath11k: use the rate of an injected frame
+
+mac80211 passes on the rate, the retries and the antennas that the
+radiotap header of an injected frame asks for. ath11k ignores them, and
+the firmware picks a rate of its own.
+
+Put them into the HTT descriptor in front of a data frame and into the
+send parameters of a frame that goes out with the WMI command. The latter
+have no field for the guard interval. max_rate_tries is what fits the
+retry limit of both; it was 0, and mac80211 capped the retries to it.
+
+The numbers are what the firmware of the IPQ8074 does with them. Bit 0 of
+the bandwidth mask is 20 MHz and bit 3 is 160 MHz. With the WMI command
+it sends a frame once more than the retry limit says, and up to 15 times
+with a limit of 0. The smallest limit is therefore 1: a frame injected
+without retries is sent a second time when no ACK comes back.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -121,8 +121,18 @@ enum ath11k_skb_flags {
+ 	ATH11K_SKB_HW_80211_ENCAP = BIT(0),
+ 	ATH11K_SKB_CIPHER_SET = BIT(1),
+ 	ATH11K_SKB_STA = BIT(2),
++	ATH11K_SKB_HAS_RATE = BIT(4),
+ };
+ 
++/* Rate of an injected frame; the number of tries is never 0 */
++#define ATH11K_SKB_RATE_MCS		GENMASK(3, 0)
++#define ATH11K_SKB_RATE_NSS		GENMASK(6, 4)
++#define ATH11K_SKB_RATE_PREAMBLE	GENMASK(9, 7)
++#define ATH11K_SKB_RATE_BW		GENMASK(12, 10)
++#define ATH11K_SKB_RATE_SGI		BIT(13)
++#define ATH11K_SKB_RATE_TRIES		GENMASK(17, 14)
++#define ATH11K_SKB_RATE_CHAINS		GENMASK(25, 18)
++
+ struct ath11k_skb_cb {
+ 	dma_addr_t paddr;
+ 	union {
+@@ -132,22 +142,33 @@ struct ath11k_skb_cb {
+ 		u8 pkt_offset;
+ 	};
+ 	u8 flags;
+-	u8 group_key_id;
+ 	u32 cipher;
+ 	struct ath11k *ar;
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
+-	/*
+-	 * Of a frame sent from an MSDU extension descriptor: the most tries
+-	 * of its segments so far, and how many were not acked
+-	 */
+-	u8 tso_try;
+-	u8 tso_bad;
+-	/*
+-	 * Of a batch whose segments are counted here instead of in the skb's
+-	 * reference count: the segments whose completion is still to come
+-	 */
+-	u8 tso_left;
++	union {
++		struct {
++			/*
++			 * Of a frame sent from an MSDU extension descriptor:
++			 * the most tries of its segments so far, and how many
++			 * were not acked
++			 */
++			u8 tso_try;
++			u8 tso_bad;
++			/*
++			 * Of a batch whose segments are counted here instead
++			 * of in the skb's reference count: the segments whose
++			 * completion is still to come
++			 */
++			u8 tso_left;
++			u8 group_key_id;
++		} __packed;
++		/*
++		 * Of an injected frame, with ATH11K_SKB_HAS_RATE. mac80211
++		 * does not inject on an AP_VLAN, so it has no group key ID.
++		 */
++		u32 rate;
++	} __packed;
+ } __packed;
+ 
+ struct ath11k_skb_rxcb {
+@@ -1523,6 +1544,13 @@ static inline struct ath11k_skb_cb *ATH1
+ 	return (struct ath11k_skb_cb *)&IEEE80211_SKB_CB(skb)->driver_data;
+ }
+ 
++static inline u32 ath11k_skb_rate(struct sk_buff *skb)
++{
++	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
++
++	return skb_cb->flags & ATH11K_SKB_HAS_RATE ? skb_cb->rate : 0;
++}
++
+ static inline struct ath11k_skb_rxcb *ATH11K_SKB_RXCB(struct sk_buff *skb)
+ {
+ 	BUILD_BUG_ON(sizeof(struct ath11k_skb_rxcb) > sizeof(skb->cb));
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -368,12 +368,32 @@ struct ath11k_dp {
+ /* peer meta data */
+ #define HTT_TCL_META_DATA_PEER_ID		GENMASK(15, 2)
+ 
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_MCS_MASK	BIT(1)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_NSS_MASK	BIT(2)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_PREAMBLE	BIT(3)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_RETRIES	BIT(4)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_BW_INFO	BIT(5)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_GI		BIT(6)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_CHAIN_MASK	BIT(7)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE	BIT(8)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_KEY_FLAGS	BIT(9)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_GI			GENMASK(14, 13)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_ENCRYPT_TYPE		GENMASK(16, 15)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_RETRY_LIMIT		GENMASK(20, 17)
++#define HTT_TX_MSDU_DESC_EXT_INFO0_BW_MASK		GENMASK(30, 25)
+ #define HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL	BIT(31)
++
++#define HTT_TX_MSDU_DESC_EXT_GI_0_4_US	0
++#define HTT_TX_MSDU_DESC_EXT_GI_0_8_US	1
++
++#define HTT_TX_MSDU_DESC_EXT_INFO1_MCS_MASK		GENMASK(19, 8)
++#define HTT_TX_MSDU_DESC_EXT_INFO1_NSS_MASK		GENMASK(27, 20)
++#define HTT_TX_MSDU_DESC_EXT_INFO1_PREAMBLE		GENMASK(30, 28)
++#define HTT_TX_MSDU_DESC_EXT_INFO2_CHAIN_MASK		GENMASK(7, 0)
+ #define HTT_TX_MSDU_DESC_EXT_INFO2_KEY_FLAGS		GENMASK(15, 8)
+ 
++#define HTT_TX_MSDU_DESC_EXT_INFO3_STANDALONE		BIT(1)
++
+ #define HTT_TX_MSDU_DESC_EXT_ALIGN	8
+ 
+ /* In front of a frame sent with HTT_TCL_META_DATA_VALID_HTT, at an address
+@@ -383,7 +403,10 @@ struct htt_tx_msdu_desc_ext {
+ 	__le32 info0;
+ 	__le32 info1;
+ 	__le32 info2;
+-	__le32 rsvd[4];
++	__le32 expire_tsf_lo;
++	__le32 expire_tsf_hi;
++	__le32 info3;
++	__le32 host_opaque_cookie;
+ } __packed;
+ 
+ #define HTT_TX_WBM_COMP_STATUS_OFFSET 8
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -296,11 +296,53 @@ static bool ath11k_dp_tx_is_complete(str
+ 	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
+ }
+ 
++static void ath11k_dp_tx_set_rate(struct htt_tx_msdu_desc_ext *desc, u32 rate)
++{
++	u8 preamble = FIELD_GET(ATH11K_SKB_RATE_PREAMBLE, rate);
++	u8 chains = FIELD_GET(ATH11K_SKB_RATE_CHAINS, rate);
++	u32 info0, info1;
++	u8 gi;
++
++	info0 = HTT_TX_MSDU_DESC_EXT_INFO0_VALID_MCS_MASK |
++		HTT_TX_MSDU_DESC_EXT_INFO0_VALID_NSS_MASK |
++		HTT_TX_MSDU_DESC_EXT_INFO0_VALID_PREAMBLE |
++		HTT_TX_MSDU_DESC_EXT_INFO0_VALID_RETRIES |
++		HTT_TX_MSDU_DESC_EXT_INFO0_VALID_BW_INFO |
++		FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO0_RETRY_LIMIT,
++			   FIELD_GET(ATH11K_SKB_RATE_TRIES, rate)) |
++		FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO0_BW_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_BW, rate)));
++
++	if (preamble >= WMI_RATE_PREAMBLE_HT) {
++		gi = rate & ATH11K_SKB_RATE_SGI ? HTT_TX_MSDU_DESC_EXT_GI_0_4_US :
++						  HTT_TX_MSDU_DESC_EXT_GI_0_8_US;
++		info0 |= HTT_TX_MSDU_DESC_EXT_INFO0_VALID_GI |
++			 FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO0_GI, gi);
++	}
++
++	if (chains)
++		info0 |= HTT_TX_MSDU_DESC_EXT_INFO0_VALID_CHAIN_MASK;
++
++	info1 = FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO1_MCS_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_MCS, rate))) |
++		FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO1_NSS_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_NSS, rate))) |
++		FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO1_PREAMBLE, preamble);
++
++	desc->info0 |= cpu_to_le32(info0);
++	desc->info1 = cpu_to_le32(info1);
++	desc->info2 |= cpu_to_le32(FIELD_PREP(HTT_TX_MSDU_DESC_EXT_INFO2_CHAIN_MASK,
++					      chains));
++	/* not in one PPDU with frames that have no rate of their own */
++	desc->info3 = cpu_to_le32(HTT_TX_MSDU_DESC_EXT_INFO3_STANDALONE);
++}
++
+ static int ath11k_dp_tx_push_htt_desc(struct sk_buff *skb, struct hal_tx_info *ti,
+ 				      u32 info0, u32 info2)
+ {
+ 	const u32 len = ALIGN(sizeof(struct htt_tx_msdu_desc_ext),
+ 			      HTT_TX_MSDU_DESC_EXT_ALIGN);
++	u32 rate = ath11k_skb_rate(skb);
+ 	struct htt_tx_msdu_desc_ext *desc;
+ 	int ret;
+ 
+@@ -317,6 +359,9 @@ static int ath11k_dp_tx_push_htt_desc(st
+ 				  HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL);
+ 	desc->info2 = cpu_to_le32(info2);
+ 
++	if (unlikely(rate))
++		ath11k_dp_tx_set_rate(desc, rate);
++
+ 	ti->meta_data_flags |= HTT_TCL_META_DATA_VALID_HTT;
+ 	ti->flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
+ 
+@@ -512,6 +557,8 @@ tcl_ring_sel:
+ 
+ 	if (unlikely(complete))
+ 		ret = ath11k_dp_tx_push_no_encrypt(skb, &ti);
++	else if (unlikely(ath11k_skb_rate(skb)))
++		ret = ath11k_dp_tx_push_htt_desc(skb, &ti, 0, 0);
+ 	else if (unlikely(skb_cb->group_key_id))
+ 		ret = ath11k_dp_tx_push_group_key_id(skb, &ti);
+ 	else
+@@ -909,8 +956,8 @@ static int ath11k_dp_tx_ext(struct ath11
+ 	if (!ab->hw_params.tx_tso ||
+ 	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ||
+ 	    ath11k_dp_tx_get_encap_type(arvif, skb) != HAL_TCL_ENCAP_TYPE_ETHERNET ||
+-	    /* its ID goes into a descriptor in front of a linear frame */
+-	    skb_cb->group_key_id ||
++	    /* they go into a descriptor in front of a linear frame */
++	    ath11k_skb_rate(skb) || skb_cb->group_key_id ||
+ 	    (!tso && skb_has_frag_list(skb)) ||
+ 	    refcount_read(&skb->users) != 1 ||
+ 	    n > ATH11K_DP_TX_TSO_MAX_SEGS)
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6972,6 +6972,59 @@ static bool ath11k_mac_tx_lacks_peer(str
+ 	       !is_multicast_ether_addr(hdr->addr1);
+ }
+ 
++static u32 ath11k_mac_tx_injected_rate(struct ath11k *ar,
++				       const struct ieee80211_tx_info *info)
++{
++	const struct ieee80211_tx_rate *rate = &info->control.rates[0];
++	const struct ieee80211_rate *legacy;
++	enum wmi_rate_preamble preamble;
++	u8 mcs, nss, bw, chains, tries;
++
++	if (likely(!(info->control.flags & IEEE80211_TX_CTRL_RATE_INJECT)))
++		return 0;
++
++	if (rate->flags & IEEE80211_TX_RC_VHT_MCS) {
++		preamble = WMI_RATE_PREAMBLE_VHT;
++		mcs = ieee80211_rate_get_vht_mcs(rate);
++		nss = ieee80211_rate_get_vht_nss(rate) - 1;
++	} else if (rate->flags & IEEE80211_TX_RC_MCS) {
++		preamble = WMI_RATE_PREAMBLE_HT;
++		mcs = rate->idx % 8;
++		nss = rate->idx / 8;
++	} else {
++		legacy = &ar->hw->wiphy->bands[info->band]->bitrates[rate->idx];
++		preamble = ath11k_mac_bitrate_is_cck(legacy->bitrate) ?
++			   WMI_RATE_PREAMBLE_CCK : WMI_RATE_PREAMBLE_OFDM;
++		/* the firmware numbers them in the order of the table */
++		mcs = legacy - ath11k_legacy_rates;
++		nss = 0;
++	}
++
++	if (rate->flags & IEEE80211_TX_RC_160_MHZ_WIDTH)
++		bw = 3;
++	else if (rate->flags & IEEE80211_TX_RC_80_MHZ_WIDTH)
++		bw = 2;
++	else if (rate->flags & IEEE80211_TX_RC_40_MHZ_WIDTH)
++		bw = 1;
++	else
++		bw = 0;
++
++	/* the firmware picks them when this is 0 */
++	chains = (info->control.antennas << ar->pdev->cap.tx_chain_mask_shift) &
++		 ar->cfg_tx_chainmask;
++	/* mac80211 turns 255 retries into 0 tries */
++	tries = info->flags & IEEE80211_TX_CTL_NO_ACK ? 1 : rate->count ?: 1;
++
++	return FIELD_PREP(ATH11K_SKB_RATE_MCS, mcs) |
++	       FIELD_PREP(ATH11K_SKB_RATE_NSS, nss) |
++	       FIELD_PREP(ATH11K_SKB_RATE_PREAMBLE, preamble) |
++	       FIELD_PREP(ATH11K_SKB_RATE_BW, bw) |
++	       FIELD_PREP(ATH11K_SKB_RATE_SGI,
++			  !!(rate->flags & IEEE80211_TX_RC_SHORT_GI)) |
++	       FIELD_PREP(ATH11K_SKB_RATE_TRIES, tries) |
++	       FIELD_PREP(ATH11K_SKB_RATE_CHAINS, chains);
++}
++
+ static int ath11k_mac_tx(struct ieee80211_hw *hw,
+ 			 struct ieee80211_tx_control *control,
+ 			 struct sk_buff *skb, int held_ring)
+@@ -6985,6 +7038,7 @@ static int ath11k_mac_tx(struct ieee8021
+ 	struct ieee80211_key_conf *key = info->control.hw_key;
+ 	struct ath11k_sta *arsta = NULL;
+ 	bool is_prb_rsp;
++	u32 rate;
+ 	int ret;
+ 	u8 tid;
+ 
+@@ -6994,9 +7048,14 @@ static int ath11k_mac_tx(struct ieee8021
+ 		return 0;
+ 	}
+ 	ath11k_mac_tx_to_ethernet(control->sta, skb);
++	rate = ath11k_mac_tx_injected_rate(ar, info);
+ 
+ 	memset(skb_cb, 0, sizeof(*skb_cb));
+ 	skb_cb->vif = vif;
++	if (unlikely(rate)) {
++		skb_cb->rate = rate;
++		skb_cb->flags |= ATH11K_SKB_HAS_RATE;
++	}
+ 
+ 	if (key) {
+ 		skb_cb->cipher = key->cipher;
+@@ -11867,6 +11926,7 @@ static int __ath11k_mac_register(struct
+ 		wiphy_ext_feature_set(ar->hw->wiphy,
+ 				      NL80211_EXT_FEATURE_ACK_SIGNAL_SUPPORT);
+ 
++	ar->hw->max_rate_tries = FIELD_MAX(ATH11K_SKB_RATE_TRIES);
+ 	ar->hw->queues = ATH11K_HW_MAX_QUEUES;
+ 	ar->hw->wiphy->tx_queue_len = ATH11K_QUEUE_LEN;
+ 	ar->hw->offchannel_tx_hw_queue = ATH11K_HW_MAX_QUEUES - 1;
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -703,6 +703,29 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
+ 	return freq;
+ }
+ 
++static void ath11k_wmi_mgmt_set_rate(struct wmi_mgmt_send_params *params, u32 rate)
++{
++	u32 retries = FIELD_GET(ATH11K_SKB_RATE_TRIES, rate) - 1;
++
++	/* The firmware takes 0 for its default, 15 transmissions */
++	retries = max(retries, 1);
++
++	params->tx_params_dword0 |=
++		FIELD_PREP(WMI_TX_PARAMS_DWORD0_MCS_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_MCS, rate))) |
++		FIELD_PREP(WMI_TX_PARAMS_DWORD0_NSS_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_NSS, rate))) |
++		FIELD_PREP(WMI_TX_PARAMS_DWORD0_RETRY_LIMIT, retries);
++
++	params->tx_params_dword1 |=
++		FIELD_PREP(WMI_TX_PARAMS_DWORD1_CHAIN_MASK,
++			   FIELD_GET(ATH11K_SKB_RATE_CHAINS, rate)) |
++		FIELD_PREP(WMI_TX_PARAMS_DWORD1_BW_MASK,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_BW, rate))) |
++		FIELD_PREP(WMI_TX_PARAMS_DWORD1_PREAMBLE_TYPE,
++			   BIT(FIELD_GET(ATH11K_SKB_RATE_PREAMBLE, rate)));
++}
++
+ int ath11k_wmi_mgmt_send(struct ath11k *ar, u32 vdev_id, u32 buf_id,
+ 			 struct sk_buff *frame, bool cfr_capture)
+ {
+@@ -710,7 +733,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+ 	struct ath11k_pdev_wmi *wmi = ar->wmi;
+ 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(frame);
+ 	bool is_data = ieee80211_is_data(hdr->frame_control);
+-	bool tx_params_valid = cfr_capture || is_data;
++	u32 rate = ath11k_skb_rate(frame);
++	bool tx_params_valid = cfr_capture || is_data || rate;
+ 	struct wmi_mgmt_send_cmd *cmd;
+ 	struct wmi_mgmt_send_params *params;
+ 	struct wmi_tlv *frame_tlv;
+@@ -759,6 +783,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+ 			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_FRAME_TYPE;
+ 		if (cfr_capture)
+ 			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
++		if (rate)
++			ath11k_wmi_mgmt_set_rate(params, rate);
+ 	}
+ 
+ 	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_MGMT_TX_SEND_CMDID);
