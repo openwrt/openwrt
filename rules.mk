@@ -355,6 +355,18 @@ BUILD_KEY=$(TOPDIR)/key-build
 BUILD_KEY_APK_SEC=$(TOPDIR)/private-key.pem
 BUILD_KEY_APK_PUB=$(TOPDIR)/public-key.pem
 
+# The private key can also be in an SSH agent, then only $(BUILD_KEY).pub is needed
+# 1: namespace, 2: file, 3: signature
+ssh_sign=ssh-keygen -q -Y sign -f "$(BUILD_KEY)" -n $(1) < "$(2)" > "$(3)"
+
+define ssh_generate_key
+	if [ -s "$(BUILD_KEY)" ]; then \
+		pub="$$(ssh-keygen -y -f "$(BUILD_KEY)")" && echo "$$pub" > "$(BUILD_KEY).pub"; \
+	else \
+		ssh-keygen -q -t ed25519 -N "" -C "Local build key" -f "$(BUILD_KEY)"; \
+	fi
+endef
+
 FAKEROOT:=$(STAGING_DIR_HOST)/bin/fakeroot
 
 TARGET_AR:=$(TARGET_CROSS)gcc-ar

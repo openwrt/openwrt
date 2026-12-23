@@ -218,6 +218,11 @@ $(eval $(call TestHostCommand,python3-stdlib, \
 $(eval $(call SetupHostCommand,file,Please install the 'file' package, \
 	file --version 2>&1 | grep file))
 
+ifneq ($(CONFIG_SIGN_FIRMWARE)$(CONFIG_SIGNED_PACKAGES),)
+  $(eval $(call SetupHostCommand,ssh-keygen,Please install OpenSSH 8.1 or later for 'ssh-keygen -Y sign', \
+	ssh-keygen -Y sign 2>&1 | grep namespace))
+endif
+
 $(eval $(call SetupHostCommand,which,Please install 'which', \
 	/usr/bin/which which, \
 	/bin/which which, \
