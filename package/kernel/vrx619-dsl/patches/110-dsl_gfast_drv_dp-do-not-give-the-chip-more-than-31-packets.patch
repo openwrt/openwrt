@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Wed, 23 Dec 2026 16:21:26 +0100
+Subject: dsl_gfast_drv_dp: do not give the chip more than 31 packets at a time
+
+The chip is told at start that at most 32 TXOUT entries may wait for the
+host (ACA_HIF_TX_OUT_MAX_HD is set to the size of its TXOUT buffer list,
+32), and the vendor's kernel connects TXOUT to a port of the buffer
+manager with 32 entries which takes them at once. The software path let
+the chip own up to 127 packets.
+
+With four uploads and four downloads at the same time the datapath
+stopped within seconds: the chip's counters said that every buffer had
+been given back, but 11 of them were missing in TXOUT, and it took no
+more packets. A stop under little load had shown one missing entry in
+TXOUT and one in RXOUT at the same moment.
+
+Stop the transmit queue at tx_max packets with the chip (default 31, can
+be changed while running) and wake it at half of that.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c | 29 ++++++++++++++++----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+index fe5387c..b0848fd 100644
+--- a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
++++ b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+@@ -73,6 +73,23 @@ static unsigned int tx_stall_s = 30;
+ module_param(tx_stall_s, uint, 0644);
+ MODULE_PARM_DESC(tx_stall_s, "Restart the ACA when no sent buffer came back for this many seconds, 0 never (default 30)");
+ 
++/*
++ * The chip is told at start that at most 32 TXOUT entries may wait for the
++ * host (ACA_HIF_TX_OUT_MAX_HD), and its own list of them has 32 places: the
++ * vendor's kernel connects TXOUT to a port of the buffer manager with 32
++ * entries which takes them at once. With more sent buffers than that waiting
++ * for the host, entries were seen to be lost and the chip stopped. So do not
++ * give the chip more packets than it can give back while the host is late.
++ */
++static unsigned int tx_max = 31;
++module_param(tx_max, uint, 0644);
++MODULE_PARM_DESC(tx_max, "Packets the chip may own at a time, 1 to 127 (default 31)");
++
++static unsigned int swp_tx_limit(void)
++{
++	return clamp(READ_ONCE(tx_max), 1U, SWP_TX_NUM - 1U);
++}
++
+ static unsigned int gap_ms = 100;
+ module_param(gap_ms, uint, 0644);
+ MODULE_PARM_DESC(gap_ms, "Skip an empty TXOUT or RXOUT entry when a later one stayed filled for this many milliseconds, 0 never (default 100)");
+@@ -251,7 +268,7 @@ int dsl_dp_swp_xmit(struct dsl_dp_swp *swp, const struct sk_buff *skb,
+ 		ret = -ENETDOWN;
+ 		goto out;
+ 	}
+-	if (swp->tx_busy >= SWP_TX_NUM - 1) {
++	if (swp->tx_busy >= swp_tx_limit()) {
+ 		swp->st.tx_full++;
+ 		ret = -EBUSY;
+ 		goto out;
+@@ -300,7 +317,7 @@ int dsl_dp_swp_xmit(struct dsl_dp_swp *swp, const struct sk_buff *skb,
+ 	wmb();		/* descriptor before the doorbell */
+ 	writel(1, swp->cnt + SWP_HD_TXIN_ADD);
+ 
+-	if (swp->tx_busy >= SWP_TX_NUM - 1) {
++	if (swp->tx_busy >= swp_tx_limit()) {
+ 		netif_tx_stop_all_queues(swp->ndev);
+ 		swp->tx_stopped = true;
+ 	}
+@@ -506,7 +523,7 @@ static void swp_tx_reap(struct dsl_dp_swp *swp)
+ 	if (cnt) {
+ 		wmb();	/* cleared entries before they are given back */
+ 		writel(cnt, swp->cnt + SWP_HD_TXOUT_SUB);
+-		if (swp->tx_stopped && swp->tx_busy <= SWP_TX_NUM - SWP_TX_WAKE) {
++		if (swp->tx_stopped && swp->tx_busy <= swp_tx_limit() / 2) {
+ 			swp->tx_stopped = false;
+ 			if (netif_running(swp->ndev))
+ 				netif_tx_wake_all_queues(swp->ndev);
+@@ -837,8 +854,8 @@ void dsl_dp_swp_start(struct dsl_dp_swp *swp)
+ 	swp->stall_returned = swp->st.tx_returned;
+ 	swp->stall_since = jiffies;
+ 	netdev_info(swp->ndev,
+-		    "software path started: polling every %u us, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
+-		    poll_us, gap_ms, tx_stall_s);
++		    "software path started: polling every %u us, at most %u packets with the chip, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
++		    poll_us, swp_tx_limit(), gap_ms, tx_stall_s);
+ 	napi_enable(&swp->napi);
+ 	spin_lock_bh(&swp->tx_lock);
+ 	swp->running = true;
+@@ -1004,6 +1021,7 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		"ring index:  txin %u, txout %u, rxout %u\n"
+ 		"hd counters: txin %u, txout %u, rxin %u, rxout %u\n"
+ 		"tx stalls:   %llu\n"
++		"tx limit:    %u\n"
+ 		"tx gaps:     %llu (%llu entries skipped)\n"
+ 		"rx gaps:     %llu (%llu entries skipped)\n"
+ 		"chip hd:     txin %u, txout %u, rxin %u, rxout %u\n",
+@@ -1017,6 +1035,7 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		readl(swp->cnt + SWP_HD_RXIN_CNT),
+ 		readl(swp->cnt + SWP_HD_RXOUT_CNT),
+ 		st->tx_stalls,
++		swp_tx_limit(),
+ 		st->tx_gaps, st->tx_gap_slots, st->rx_gaps, st->rx_gap_slots,
+ 		readl(swp->bar + SWP_ACA_GNRC_HD_TXIN),
+ 		readl(swp->bar + SWP_ACA_GNRC_HD_TXOUT),

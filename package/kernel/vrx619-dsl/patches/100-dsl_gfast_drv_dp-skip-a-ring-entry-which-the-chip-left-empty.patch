@@ -1,0 +1,347 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Wed, 23 Dec 2026 15:54:29 +0100
+Subject: dsl_gfast_drv_dp: skip a ring entry which the chip left empty
+
+On a Vigor166 (GRX350, VRX618) the datapath stopped after 36 minutes in
+showtime. The dump of the stall check showed the host waiting at
+TXOUT[89], which was empty, while TXOUT[90] held the address of the
+oldest buffer the chip owned. The chip's host descriptor counters said it
+had taken 793829 packets and returned 793828, the host had seen 793817
+come back. RXOUT showed the same at the same time: the chip had written
+one entry more than the host found at the entry it waited at. Restarting
+the ACA did not help, it took no packet from TXIN afterwards.
+
+Why the chip leaves an entry out is not known. Until it is, go on at the
+next filled entry when the one the host waits at has stayed empty for
+gap_ms (default 100, 0 disables this) while one of the next eight is
+filled, for TXOUT and for RXOUT. The skipped entry is not given back to
+the chip and no buffer is taken for it, because the chip did not count
+it either. Every skip is logged with the counters of both sides and
+counted in dev_statistic_info.
+
+The stall dump now lists every filled TXOUT entry and the RXOUT entries
+the host waits at, and the start of the software path is logged with its
+parameters.
+
+The module parameter test_gap moves the host's TXOUT (1) or RXOUT (2)
+index one entry back once, which leaves the host waiting at an empty
+entry the way it was seen, to try the skipping without waiting for the
+chip to do it.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c | 225 ++++++++++++++++++-
+ 1 file changed, 222 insertions(+), 3 deletions(-)
+
+diff --git a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+index b98f611..fe5387c 100644
+--- a/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
++++ b/dsl_gfast_drv_dp/src/drv_dsl_vrx618_dp_swp.c
+@@ -73,6 +73,14 @@ static unsigned int tx_stall_s = 30;
+ module_param(tx_stall_s, uint, 0644);
+ MODULE_PARM_DESC(tx_stall_s, "Restart the ACA when no sent buffer came back for this many seconds, 0 never (default 30)");
+ 
++static unsigned int gap_ms = 100;
++module_param(gap_ms, uint, 0644);
++MODULE_PARM_DESC(gap_ms, "Skip an empty TXOUT or RXOUT entry when a later one stayed filled for this many milliseconds, 0 never (default 100)");
++
++static unsigned int test_gap;
++module_param(test_gap, uint, 0644);
++MODULE_PARM_DESC(test_gap, "For testing: 1 moves the TXOUT index, 2 the RXOUT index one entry back, once, as if the chip had left an entry out");
++
+ static unsigned int trace_pkts;
+ module_param(trace_pkts, uint, 0644);
+ MODULE_PARM_DESC(trace_pkts, "Log this many descriptors and frame headers, counts down");
+@@ -102,6 +110,10 @@ struct swp_stats {
+ 	u64 rx_ctl_dw2;		/* position of the control word in RXOUT */
+ 	u64 rx_ctl_dw3;
+ 	u64 tx_stalls;		/* restarts because sent buffers did not come back */
++	u64 tx_gaps;		/* times an empty TXOUT entry was skipped */
++	u64 tx_gap_slots;
++	u64 rx_gaps;		/* the same for RXOUT */
++	u64 rx_gap_slots;
+ };
+ 
+ struct dsl_dp_swp {
+@@ -137,6 +149,14 @@ struct dsl_dp_swp {
+ 
+ 	struct swp_stats st;
+ 
++	/* an empty entry with filled ones behind it */
++	unsigned long tx_gap_since;	/* jiffies, 0: none seen */
++	unsigned int tx_gap_idx;
++	unsigned int tx_gap_skip;	/* entries to skip, set by the timer */
++	unsigned long rx_gap_since;
++	unsigned int rx_gap_idx;
++	unsigned int rx_gap_skip;
++
+ 	/* sent buffers which do not come back */
+ 	u64 stall_returned;	/* tx_returned when last seen moving */
+ 	unsigned long stall_since;	/* jiffies */
+@@ -290,12 +310,168 @@ out:
+ 	return ret;
+ }
+ 
++/* === an empty ring entry with filled ones behind it ===
++ *
++ * Both sides walk the rings entry by entry. It was seen that the chip left
++ * one TXOUT entry empty and wrote the address of the oldest sent buffer into
++ * the next one, and at the same moment did the same to RXOUT: the host then
++ * waits at the empty entry for ever, no sent buffer comes back, the transmit
++ * queue stays stopped and nothing is received. The chip's own counters did
++ * not count the empty entry.
++ *
++ * So when the entry the host waits at stays empty for gap_ms while one of the
++ * next SWP_GAP_LOOK entries is filled, go on at the filled one. The skipped
++ * entry is not given back to the chip and no buffer is taken for it.
++ */
++#define SWP_GAP_LOOK		8
++
++#define SWP_ACA_GNRC_HD_TXIN	0x5C0E8
++#define SWP_ACA_GNRC_HD_TXOUT	0x5C0EC
++#define SWP_ACA_GNRC_HD_RXIN	0x5C0F0
++#define SWP_ACA_GNRC_HD_RXOUT	0x5C0F4
++
++static bool swp_rxout_own(struct dsl_dp_swp *swp, unsigned int idx)
++{
++	struct swp_desc *desc = &swp->rxout[idx % SWP_RXOUT_NUM];
++
++	return (READ_ONCE(desc->dw[2]) | READ_ONCE(desc->dw[3])) & SWP_DESC_OWN;
++}
++
++/* Number of entries to skip from idx to the next filled one, 0 if none */
++static unsigned int swp_tx_gap_len(struct dsl_dp_swp *swp, unsigned int idx)
++{
++	unsigned int k;
++
++	if (READ_ONCE(swp->txout[idx]))
++		return 0;
++	for (k = 1; k <= SWP_GAP_LOOK; k++)
++		if (READ_ONCE(swp->txout[(idx + k) % SWP_TX_NUM]))
++			return k;
++	return 0;
++}
++
++static unsigned int swp_rx_gap_len(struct dsl_dp_swp *swp, unsigned int idx)
++{
++	unsigned int k;
++
++	if (swp_rxout_own(swp, idx))
++		return 0;
++	for (k = 1; k <= SWP_GAP_LOOK; k++)
++		if (swp_rxout_own(swp, idx + k))
++			return k;
++	return 0;
++}
++
++/* tx_lock held */
++static void swp_tx_gap_skip(struct dsl_dp_swp *swp)
++{
++	unsigned int idx = swp->txout_idx, k;
++
++	if (likely(!swp->tx_gap_skip))
++		return;
++	swp->tx_gap_skip = 0;
++	k = swp_tx_gap_len(swp, idx);
++	if (!k)
++		return;		/* it has filled in the meantime */
++
++	swp->st.tx_gaps++;
++	swp->st.tx_gap_slots += k;
++	netdev_warn(swp->ndev,
++		    "tx gap %llu: TXOUT[%u] stayed empty, going on at [%u] = %08x; tx %llu returned %llu busy %u, hd txin %u txout %u, chip txin %08x txout %08x\n",
++		    swp->st.tx_gaps, idx, (idx + k) % SWP_TX_NUM,
++		    READ_ONCE(swp->txout[(idx + k) % SWP_TX_NUM]),
++		    swp->st.tx, swp->st.tx_returned, swp->tx_busy,
++		    readl(swp->cnt + SWP_HD_TXIN_CNT),
++		    readl(swp->cnt + SWP_HD_TXOUT_CNT),
++		    readl(swp->bar + SWP_ACA_GNRC_HD_TXIN),
++		    readl(swp->bar + SWP_ACA_GNRC_HD_TXOUT));
++	swp->txout_idx = (idx + k) % SWP_TX_NUM;
++}
++
++/* NAPI context */
++static void swp_rx_gap_skip(struct dsl_dp_swp *swp)
++{
++	unsigned int idx = swp->rxout_idx, k;
++
++	if (likely(!READ_ONCE(swp->rx_gap_skip)))
++		return;
++	WRITE_ONCE(swp->rx_gap_skip, 0);
++	k = swp_rx_gap_len(swp, idx);
++	if (!k)
++		return;
++
++	swp->st.rx_gaps++;
++	swp->st.rx_gap_slots += k;
++	netdev_warn(swp->ndev,
++		    "rx gap %llu: RXOUT[%u] stayed empty (%08x %08x), going on at [%u] (%08x %08x); rx %llu, hd rxin %u rxout %u, chip rxin %08x rxout %08x\n",
++		    swp->st.rx_gaps, idx, swp->rxout[idx].dw[2], swp->rxout[idx].dw[3],
++		    (idx + k) % SWP_RXOUT_NUM,
++		    swp->rxout[(idx + k) % SWP_RXOUT_NUM].dw[2],
++		    swp->rxout[(idx + k) % SWP_RXOUT_NUM].dw[3],
++		    swp->st.rx,
++		    readl(swp->cnt + SWP_HD_RXIN_CNT),
++		    readl(swp->cnt + SWP_HD_RXOUT_CNT),
++		    readl(swp->bar + SWP_ACA_GNRC_HD_RXIN),
++		    readl(swp->bar + SWP_ACA_GNRC_HD_RXOUT));
++	swp->rxout_idx = (idx + k) % SWP_RXOUT_NUM;
++}
++
++/* Timer context: only looks, the skipping is left to NAPI. True if there is
++ * something for NAPI to do.
++ */
++static bool swp_gap_check(struct dsl_dp_swp *swp)
++{
++	unsigned int ms = READ_ONCE(gap_ms), idx;
++	bool work = false;
++
++	if (!ms)
++		return false;
++
++	idx = READ_ONCE(swp->txout_idx);
++	if (READ_ONCE(swp->tx_busy) && swp_tx_gap_len(swp, idx)) {
++		if (!swp->tx_gap_since || swp->tx_gap_idx != idx) {
++			swp->tx_gap_since = jiffies | 1;
++			swp->tx_gap_idx = idx;
++		} else if (time_after(jiffies, swp->tx_gap_since + msecs_to_jiffies(ms))) {
++			swp->tx_gap_since = 0;
++			WRITE_ONCE(swp->tx_gap_skip, 1);
++			work = true;
++		}
++	} else {
++		swp->tx_gap_since = 0;
++	}
++
++	idx = READ_ONCE(swp->rxout_idx);
++	if (swp_rx_gap_len(swp, idx)) {
++		if (!swp->rx_gap_since || swp->rx_gap_idx != idx) {
++			swp->rx_gap_since = jiffies | 1;
++			swp->rx_gap_idx = idx;
++		} else if (time_after(jiffies, swp->rx_gap_since + msecs_to_jiffies(ms))) {
++			swp->rx_gap_since = 0;
++			WRITE_ONCE(swp->rx_gap_skip, 1);
++			work = true;
++		}
++	} else {
++		swp->rx_gap_since = 0;
++	}
++
++	return work;
++}
++
+ static void swp_tx_reap(struct dsl_dp_swp *swp)
+ {
+ 	unsigned int cnt;
+ 
+ 	spin_lock(&swp->tx_lock);
+ 
++	if (unlikely(READ_ONCE(test_gap) & 1)) {
++		test_gap &= ~1U;
++		swp->txout_idx = (swp->txout_idx + SWP_TX_NUM - 1) % SWP_TX_NUM;
++		netdev_warn(swp->ndev, "test: TXOUT index moved back to %u\n",
++			    swp->txout_idx);
++	}
++	swp_tx_gap_skip(swp);
++
+ 	for (cnt = 0; cnt < SWP_TX_NUM; cnt++) {
+ 		u32 pa = READ_ONCE(swp->txout[swp->txout_idx]);
+ 		int i;
+@@ -453,6 +629,14 @@ static int swp_rx(struct dsl_dp_swp *swp, int budget)
+ {
+ 	int cnt;
+ 
++	if (unlikely(READ_ONCE(test_gap) & 2)) {
++		test_gap &= ~2U;
++		swp->rxout_idx = (swp->rxout_idx + SWP_RXOUT_NUM - 1) % SWP_RXOUT_NUM;
++		netdev_warn(swp->ndev, "test: RXOUT index moved back to %u\n",
++			    swp->rxout_idx);
++	}
++	swp_rx_gap_skip(swp);
++
+ 	for (cnt = 0; cnt < budget && swp_rx_pending(swp); cnt++) {
+ 		struct swp_desc *desc = &swp->rxout[swp->rxout_idx];
+ 		u32 ctl, ptr;
+@@ -561,6 +745,23 @@ static void swp_stall_dump(struct dsl_dp_swp *swp)
+ 	for (n = 0, i = swp->txout_idx; n < 2; n++, i = (i + 1) % SWP_TX_NUM)
+ 		netdev_warn(swp->ndev, "tx stall: TXOUT[%u] %08x\n", i,
+ 			    swp->txout[i]);
++
++	/* every filled TXOUT entry, and RXOUT around the entry waited at */
++	for (n = 0, i = 0; i < SWP_TX_NUM; i++) {
++		if (!swp->txout[i])
++			continue;
++		if (n++ < 24)
++			netdev_warn(swp->ndev, "tx stall: filled TXOUT[%u] %08x\n",
++				    i, swp->txout[i]);
++	}
++	netdev_warn(swp->ndev, "tx stall: %u filled TXOUT entries, gaps skipped tx %llu rx %llu\n",
++		    n, st->tx_gaps, st->rx_gaps);
++	for (n = 0; n < 4; n++) {
++		i = (swp->rxout_idx + n) % SWP_RXOUT_NUM;
++		netdev_warn(swp->ndev, "tx stall: RXOUT[%u] %08x %08x %08x %08x\n", i,
++			    swp->rxout[i].dw[0], swp->rxout[i].dw[1],
++			    swp->rxout[i].dw[2], swp->rxout[i].dw[3]);
++	}
+ }
+ 
+ static void swp_stall_work(struct work_struct *work)
+@@ -612,7 +813,10 @@ static enum hrtimer_restart swp_timer(struct hrtimer *timer)
+ 	struct dsl_dp_swp *swp = container_of(timer, struct dsl_dp_swp, timer);
+ 	unsigned int us = clamp(READ_ONCE(poll_us), 50U, 10000U);
+ 
+-	if (swp_rx_pending(swp) || READ_ONCE(swp->txout[READ_ONCE(swp->txout_idx)]))
++	bool gap = swp_gap_check(swp);
++
++	if (swp_rx_pending(swp) || READ_ONCE(swp->txout[READ_ONCE(swp->txout_idx)]) ||
++	    gap)
+ 		napi_schedule(&swp->napi);
+ 
+ 	swp_stall_check(swp);
+@@ -632,6 +836,9 @@ void dsl_dp_swp_start(struct dsl_dp_swp *swp)
+ 
+ 	swp->stall_returned = swp->st.tx_returned;
+ 	swp->stall_since = jiffies;
++	netdev_info(swp->ndev,
++		    "software path started: polling every %u us, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
++		    poll_us, gap_ms, tx_stall_s);
+ 	napi_enable(&swp->napi);
+ 	spin_lock_bh(&swp->tx_lock);
+ 	swp->running = true;
+@@ -691,6 +898,10 @@ void dsl_dp_swp_reset(struct dsl_dp_swp *swp)
+ 	swp->tx_busy = 0;
+ 	swp->tx_stopped = false;
+ 	swp->rx_next = 0;
++	swp->tx_gap_since = 0;
++	swp->tx_gap_skip = 0;
++	swp->rx_gap_since = 0;
++	swp->rx_gap_skip = 0;
+ 	wmb();	/* clean rings before the chip is started */
+ }
+ 
+@@ -792,7 +1003,10 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		"rx ctl word: dw2 %llu, dw3 %llu\n"
+ 		"ring index:  txin %u, txout %u, rxout %u\n"
+ 		"hd counters: txin %u, txout %u, rxin %u, rxout %u\n"
+-		"tx stalls:   %llu\n",
++		"tx stalls:   %llu\n"
++		"tx gaps:     %llu (%llu entries skipped)\n"
++		"rx gaps:     %llu (%llu entries skipped)\n"
++		"chip hd:     txin %u, txout %u, rxin %u, rxout %u\n",
+ 		swp->running, st->polls, st->tx, st->tx_returned, swp->tx_busy,
+ 		st->tx_unknown, st->tx_full, st->rx, st->rx_unknown,
+ 		st->rx_bad_len, st->rx_bad_desc, st->rx_nomem, st->rx_down,
+@@ -802,5 +1016,10 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
+ 		readl(swp->cnt + SWP_HD_TXOUT_CNT),
+ 		readl(swp->cnt + SWP_HD_RXIN_CNT),
+ 		readl(swp->cnt + SWP_HD_RXOUT_CNT),
+-		st->tx_stalls);
++		st->tx_stalls,
++		st->tx_gaps, st->tx_gap_slots, st->rx_gaps, st->rx_gap_slots,
++		readl(swp->bar + SWP_ACA_GNRC_HD_TXIN),
++		readl(swp->bar + SWP_ACA_GNRC_HD_TXOUT),
++		readl(swp->bar + SWP_ACA_GNRC_HD_RXIN),
++		readl(swp->bar + SWP_ACA_GNRC_HD_RXOUT));
+ }
