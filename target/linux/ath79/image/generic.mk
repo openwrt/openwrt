@@ -3264,6 +3264,27 @@ define Device/watchguard_ap300
 endef
 TARGET_DEVICES += watchguard_ap300
 
+define Device/waveshare_ws431e
+  $(Device/loader-okli-uimage)
+  SOC := qca9533
+  DEVICE_VENDOR := Waveshare
+  DEVICE_MODEL := WS-431E
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-net-qmi-wwan \
+	kmod-usb-serial-option uqmi
+  LOADER_FLASH_OFFS := 0x50000
+  LOADER_KERNEL_MAGIC := 0x68737173
+  KERNEL := kernel-bin | append-dtb | lzma | uImage lzma -M 0x68737173
+  IMAGE_SIZE := 15808k
+  # the vendor sysupgrade checks the uImage name at 0xdb0020 (the loader)
+  COMPILE/loader-$(1).uImage := loader-okli-compile | pad-to 64k | \
+	lzma | uImage lzma -n USR-G806w-OpenWrt-loader
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-kernel | pad-to $$$$(BLOCKSIZE) | \
+	append-rootfs | pad-rootfs | check-size 14016k | pad-to 14016k | \
+	append-loader-okli-uimage $(1) | pad-to 64k
+endef
+TARGET_DEVICES += waveshare_ws431e
+
 define Device/wd_mynet-n600
   $(Device/seama)
   SOC := ar9344
