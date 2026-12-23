@@ -8,10 +8,17 @@ external management MCU found on Hasivo / Horaco network switches.
 The sensor driver is a child of the hasivo MCU MFD (syscon regmap) and
 reads temperature, capability and fan registers over I2C.
 
-The same temperature/fan register map is shared across Hasivo boards
-(verified by diffing the stock firmware of the S1300WP-8XGT-4S+ and
-S1100W-8XGT-SE); register 0xFD is a per-board firmware revision byte, not
-a fixed chip identity, so the driver does not gate on a specific value.
+The same standalone temperature/fan register map is shared across
+Hasivo boards with a dedicated management MCU (compatible
+"hasivo,mcu-sensor", e.g. at I2C 0x6f on S1300WP-8XGT-4S+,
+S1100W-8XGT-SE and ZX-SW82TS-L2P v1.03, using 0xFA/0xFB/0xFD/0xFE).
+Boards that consolidate management and PoE LEDs into a single MCU
+(compatible "hasivo,mcu-sensor-combined", e.g. at I2C 0x6e on
+F1100WP-4SX-4XGT and ZX-SW82TS-L2P v1.04) use 0x64/0x65/0x66/0x67 and
+repurpose registers 0x01/0x02 for PoE LEDs, so CPU temperature is
+unconditionally disabled for that variant. The revision register
+(0xFD/0x66) is a per-board firmware revision byte, not a fixed chip
+identity, so the driver does not gate on a specific value.
 
 The driver, its device-tree binding and the Kconfig/Makefile wiring are
 added to the kernel tree as a realtek target patch and exposed as the
@@ -20,10 +27,11 @@ tree lets dt_binding_check exercise it and makes the driver easy to drop
 once it lands upstream.
 
 Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Signed-off-by: Manuel Stocker <mensi@mensi.ch>
 ---
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/hwmon/hasivo,mcu-sensor.yaml
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,65 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -37,15 +45,23 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +
 +description: |
 +  Sensor node of the Hasivo management MCU MFD (compatible
-+  "hasivo,stc8-mfd"). The microcontroller reports CPU and system
-+  temperatures and provides a 3-state fan control (auto / force-on /
-+  force-off) and reports the fan drive state. Fan speed is regulated
-+  internally by the microcontroller; there is no host-side PWM duty or
-+  tachometer register.
++  "hasivo,stc8-mfd"). The microcontroller reports temperatures, provides
++  a 3-state fan control (auto / force-on / force-off), and reports the
++  fan drive state. Fan speed is regulated internally by the
++  microcontroller; there is no host-side PWM duty or tachometer
++  register.
++
++  Two register layouts exist: "hasivo,mcu-sensor" describes standalone
++  management MCUs (e.g. at 0x6f) with CPU and system temperatures, while
++  "hasivo,mcu-sensor-combined" describes combined management and PoE LED
++  MCUs (e.g. at 0x6e) where registers 0x01/0x02 drive PoE LEDs and only
++  system temperature is supported.
 +
 +properties:
 +  compatible:
-+    const: hasivo,mcu-sensor
++    enum:
++      - hasivo,mcu-sensor
++      - hasivo,mcu-sensor-combined
 +
 +required:
 +  - compatible
@@ -64,6 +80,20 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +
 +            sensor {
 +                compatible = "hasivo,mcu-sensor";
++            };
++        };
++    };
++  - |
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        stc8: stc8@6e {
++            compatible = "hasivo,stc8-mfd", "syscon";
++            reg = <0x6e>;
++
++            sensor {
++                compatible = "hasivo,mcu-sensor-combined";
 +            };
 +        };
 +    };
@@ -103,7 +133,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  obj-$(CONFIG_SENSORS_HTU31)	+= htu31.o
 --- /dev/null
 +++ b/drivers/hwmon/hasivo-mcu-sensor.c
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,432 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Hasivo management MCU sensor driver
@@ -111,23 +141,31 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 + * Exposes CPU/system temperatures and fan control as hwmon attributes via
 + * the parent MFD's syscon regmap. The MCU regulates fan speed internally;
 + * the host can only pick one of three modes (auto / force-on / force-off)
-+ * via the fan-control register 0xFA, with pwm_enable following the hwmon
-+ * convention:
++ * via the fan-control register (0xFA on standalone "hasivo,mcu-sensor"
++ * MCUs, 0x64 on combined "hasivo,mcu-sensor-combined" MCUs), with
++ * pwm_enable following the hwmon convention:
 + *   0 = no host control (fan forced full speed)
 + *   1 = manual (state determined by pwm_input)
 + *   2 = automatic (MCU regulates based on internal temperature)
 + *
-+ * There is no tachometer. The fan-status register 0xFB reflects the MCU's
-+ * effective drive state (0x4f = auto-running, 0x5f = force-on, 0x40 = off),
-+ * not actual rotation: blocking the blade while force-on still reads 0x5f.
-+ * So pwm_input reports the live drive state from 0xFB (accurate in auto
-+ * too), and no fanN_alarm is exposed - a stuck/dead fan is not detectable
-+ * from these registers, and thermal protection is the MCU's own job.
++ * There is no tachometer. The fan-status register (0xFB on standalone,
++ * 0x65 on combined) reflects the MCU's effective drive state (0x4f =
++ * auto-running, 0x5f = force-on, 0x40 = off), not actual rotation:
++ * blocking the blade while force-on still reads 0x5f. So pwm_input
++ * reports the live drive state from that register (accurate in auto
++ * too), and no fanN_alarm is exposed - a stuck/dead fan is not
++ * detectable from these registers, and thermal protection is the MCU's
++ * own job.
 + *
 + * Register protocol reverse-engineered from the stock 'imi' binary and
-+ * verified on hardware. The same temperature/fan register map is shared
-+ * across Hasivo boards (S1300WP-8XGT-4S+, S1100W-8XGT-SE); reg 0xFD is a
-+ * per-board firmware revision byte (0x91 / 0xFC), not a fixed chip identity.
++ * verified on hardware. Two register layouts exist, selected by DT
++ * compatible: "hasivo,mcu-sensor" (standalone management MCU, e.g. at
++ * 0x6f) uses 0xFA/0xFB/0xFD/0xFE (fan_ctrl/fan_stat/rev/cap) and
++ * supports CPU + system temperatures; "hasivo,mcu-sensor-combined"
++ * (combined management + PoE LED MCU, e.g. at 0x6e) uses
++ * 0x64/0x65/0x66/0x67 and repurposes 0x01/0x02 for PoE LEDs, so CPU
++ * temperature is disabled. The revision register holds a per-board
++ * firmware revision byte (0x91 / 0xFC), not a fixed chip ID.
 + *
 + * Copyright (C) 2026 Carlo Szelinsky <github@szelinsky.de>
 + */
@@ -140,16 +178,40 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
++#include <linux/property.h>
 +#include <linux/regmap.h>
 +
 +#define MCU_REG_CPU_TEMP_SIGN		0x01
 +#define MCU_REG_CPU_TEMP_MAG		0x02
 +#define MCU_REG_SYS_TEMP_SIGN		0x03
 +#define MCU_REG_SYS_TEMP_MAG		0x04
-+#define MCU_REG_FAN_CONTROL		0xfa
-+#define MCU_REG_FAN_STATUS		0xfb
-+#define MCU_REG_REVISION		0xfd
-+#define MCU_REG_CAPABILITIES		0xfe
++
++struct mcu_regmap {
++	const char *name;
++	u8 fan_control;
++	u8 fan_status;
++	u8 revision;
++	u8 capabilities;
++	bool has_cpu_temp;
++};
++
++static const struct mcu_regmap mcu_regs_standalone = {
++	.name = "standalone",
++	.fan_control = 0xfa,
++	.fan_status = 0xfb,
++	.revision = 0xfd,
++	.capabilities = 0xfe,
++	.has_cpu_temp = true,
++};
++
++static const struct mcu_regmap mcu_regs_combined = {
++	.name = "combined",
++	.fan_control = 0x64,
++	.fan_status = 0x65,
++	.revision = 0x66,
++	.capabilities = 0x67,
++	.has_cpu_temp = false,
++};
 +
 +#define MCU_CAP_FAN_PRESENT		BIT(6)
 +#define MCU_CAP_TEMP_MASK		GENMASK(5, 0)
@@ -157,8 +219,9 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +#define MCU_TEMP_FLAG_SYSTEM_ONLY	2
 +
 +/*
-+ * Values written to the fan-control register (0xFA); the fan-status
-+ * register (0xFB) reports the MCU's effective drive using the same encoding.
++ * Values written to the fan-control register (0xFA/0x64); the fan-status
++ * register (0xFB/0x65) reports the MCU's effective drive using the same
++ * encoding.
 + */
 +#define MCU_FAN_VAL_AUTO		0x4f
 +#define MCU_FAN_VAL_FORCE_ON		0x5f
@@ -173,6 +236,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +
 +struct mcu_sensor {
 +	struct regmap *regmap;
++	const struct mcu_regmap *regs;
 +	bool fan_present;
 +	bool cpu_temp_avail;
 +	bool sys_temp_avail;
@@ -271,11 +335,12 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +		switch (attr) {
 +		case hwmon_pwm_enable:
 +			/*
-+			 * Mode from the control register (0xFA), per the hwmon
-+			 * convention: 0 = force-on (full speed), 1 = manual
-+			 * (force-off; pwm_input drives it), 2 = automatic.
++			 * Mode from the control register (0xFA/0x64), per the
++			 * hwmon convention: 0 = force-on (full speed),
++			 * 1 = manual (force-off; pwm_input drives it),
++			 * 2 = automatic.
 +			 */
-+			ret = regmap_read(priv->regmap, MCU_REG_FAN_CONTROL, &v);
++			ret = regmap_read(priv->regmap, priv->regs->fan_control, &v);
 +			if (ret)
 +				return ret;
 +			switch (v) {
@@ -293,17 +358,18 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +		case hwmon_pwm_input:
 +			/*
 +			 * Echo the commanded state from the control register
-+			 * (0xFA) so a pwm write reads back consistently. The
-+			 * control register carries no duty in automatic mode,
-+			 * so there fall back to the live drive state (0xFB):
-+			 * 0x4f (auto-running) / 0x5f mean driven on, else off.
++			 * (0xFA/0x64) so a pwm write reads back consistently.
++			 * The control register carries no duty in automatic
++			 * mode, so there fall back to the live drive state
++			 * (0xFB/0x65): 0x4f (auto-running) / 0x5f mean driven
++			 * on, else off.
 +			 */
-+			ret = regmap_read(priv->regmap, MCU_REG_FAN_CONTROL, &v);
++			ret = regmap_read(priv->regmap, priv->regs->fan_control, &v);
 +			if (ret)
 +				return ret;
 +			if (v == MCU_FAN_VAL_AUTO) {
 +				ret = regmap_read(priv->regmap,
-+						  MCU_REG_FAN_STATUS, &v);
++						  priv->regs->fan_status, &v);
 +				if (ret)
 +					return ret;
 +			}
@@ -373,7 +439,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +		return -EOPNOTSUPP;
 +	}
 +
-+	return regmap_write(priv->regmap, MCU_REG_FAN_CONTROL, byte);
++	return regmap_write(priv->regmap, priv->regs->fan_control, byte);
 +}
 +
 +static const struct hwmon_channel_info *const mcu_sensor_info[] = {
@@ -408,19 +474,24 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +	if (!priv)
 +		return -ENOMEM;
 +
++	priv->regs = device_get_match_data(dev);
++	if (!priv->regs)
++		return -ENODEV;
++
 +	priv->regmap = syscon_node_to_regmap(dev_of_node(dev->parent));
 +	if (IS_ERR(priv->regmap))
 +		return dev_err_probe(dev, PTR_ERR(priv->regmap),
 +				     "failed to get parent regmap\n");
 +
 +	/*
-+	 * Register 0xFD holds a board/firmware revision byte (e.g. 0x91 on the
-+	 * S1300WP-8XGT-4S+, 0xFC on the S1100W-8XGT-SE), not a fixed chip ID;
++	 * The revision register (0xFD standalone, 0x66 combined) holds a
++	 * board/firmware revision byte (e.g. 0x91 on the S1300WP-8XGT-4S+ and
++	 * ZX-SW82TS-L2P, 0xFC on the S1100W-8XGT-SE), not a fixed chip ID;
 +	 * the stock firmware never gates on a specific value. Only reject the
 +	 * all-zero / all-ones reads that mean the MCU isn't responding, and
 +	 * leave actual feature detection to the capability register below.
 +	 */
-+	ret = regmap_read(priv->regmap, MCU_REG_REVISION, &rev);
++	ret = regmap_read(priv->regmap, priv->regs->revision, &rev);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "failed to read revision\n");
 +	if (rev == 0x00 || rev == 0xff)
@@ -428,17 +499,19 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +				     "MCU not responding (revision 0x%02x)\n",
 +				     rev);
 +
-+	ret = regmap_read(priv->regmap, MCU_REG_CAPABILITIES, &caps);
++	ret = regmap_read(priv->regmap, priv->regs->capabilities, &caps);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "failed to read capabilities\n");
 +
 +	priv->fan_present = !!(caps & MCU_CAP_FAN_PRESENT);
 +	flag = caps & MCU_CAP_TEMP_MASK;
-+	priv->cpu_temp_avail = flag != MCU_TEMP_FLAG_NONE &&
++	priv->cpu_temp_avail = priv->regs->has_cpu_temp &&
++			       flag != MCU_TEMP_FLAG_NONE &&
 +			       flag != MCU_TEMP_FLAG_SYSTEM_ONLY;
 +	priv->sys_temp_avail = flag != MCU_TEMP_FLAG_NONE;
 +
-+	dev_info(dev, "rev 0x%02x: fan=%s cpu_temp=%s sys_temp=%s\n", rev,
++	dev_info(dev, "%s MCU rev 0x%02x: fan=%s cpu_temp=%s sys_temp=%s\n",
++		 priv->regs->name, rev,
 +		 priv->fan_present ? "present" : "absent",
 +		 priv->cpu_temp_avail ? "yes" : "no",
 +		 priv->sys_temp_avail ? "yes" : "no");
@@ -455,6 +528,10 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +static void mcu_sensor_remove(struct platform_device *pdev)
 +{
 +	struct mcu_sensor *priv = platform_get_drvdata(pdev);
++	int ret;
++
++	if (!priv->fan_present)
++		return;
 +
 +	/*
 +	 * Restore AUTO mode so the MCU resumes thermal regulation after
@@ -462,13 +539,16 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 +	 * effect indefinitely (e.g. fan off after a force-off
 +	 * experiment + reboot), which is a real thermal-safety hazard.
 +	 */
-+	if (priv->fan_present)
-+		regmap_write(priv->regmap, MCU_REG_FAN_CONTROL,
-+			     MCU_FAN_VAL_AUTO);
++	ret = regmap_write(priv->regmap, priv->regs->fan_control,
++			   MCU_FAN_VAL_AUTO);
++	if (ret)
++		dev_warn(&pdev->dev,
++			 "failed to restore automatic fan mode: %d\n", ret);
 +}
 +
 +static const struct of_device_id mcu_sensor_of_match[] = {
-+	{ .compatible = "hasivo,mcu-sensor" },
++	{ .compatible = "hasivo,mcu-sensor", .data = &mcu_regs_standalone },
++	{ .compatible = "hasivo,mcu-sensor-combined", .data = &mcu_regs_combined },
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(of, mcu_sensor_of_match);
