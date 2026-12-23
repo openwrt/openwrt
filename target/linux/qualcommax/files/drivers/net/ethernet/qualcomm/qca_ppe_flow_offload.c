@@ -1558,7 +1558,7 @@ static void ppe_flow_shaper_track(struct qca_ppe_priv *priv,
 
 /* The device outside the switch whose size bounds the one a flow leaves at, or
  * 0: the one it is handed to, or for an upload the uplink that device hands it
- * on to. A flow whose headers the PPE pushes leaves at its port's size alone.
+ * on to. A flow whose headers the PPE pushes passes no such device.
  */
 static int ppe_flow_size_ifindex(struct qca_ppe_priv *priv,
 				 const struct ppe_flow_entry *entry)
@@ -3195,6 +3195,7 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 				int nh_port, bool push, bool snat, bool dnat,
 				u32 *nh)
 {
+	const struct flow_offload_tuple *tuple = (void *)entry->cookie;
 	u32 words[PPE_NEXTHOP_WORDS] = {};
 	struct dsa_port *odp;
 	int eg_l3_if, ifindex, ret;
@@ -3212,13 +3213,14 @@ static int ppe_flow_egress_path(struct qca_ppe_priv *priv,
 	/* The size a routed frame leaves at. The hardware compares the length of
 	 * the IP packet with it, without any header in front, and sends a larger
 	 * one to the CPU. A pppoe session header the nexthop pushes rides inside
-	 * the port's mtu rather than on top of it. The size joins the key because
-	 * two interfaces sharing a source address need separate entries when they
-	 * do not share a size.
+	 * the port's mtu rather than on top of it. The route may allow less than
+	 * the port. The size joins the key because two interfaces sharing a
+	 * source address need separate entries when they do not share a size.
 	 */
 	odp = dsa_to_port(&priv->ds, port);
 	eg_mtu = odp->user->mtu -
 		 (data->pppoe_valid && push ? PPPOE_SES_HLEN : 0);
+	eg_mtu = min_t(u32, eg_mtu, tuple->mtu);
 	/* A flow handed to a host device leaves at that device's size: the
 	 * uplink's, which for PPPoE is under the port's, or for a flow routed
 	 * out of the CPU port the size of the device outside the switch, not
