@@ -17,7 +17,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
 
 --- a/drivers/watchdog/orion_wdt.c
 +++ b/drivers/watchdog/orion_wdt.c
-@@ -613,10 +613,8 @@ static int orion_wdt_probe(struct platfo
+@@ -657,19 +657,15 @@ static int orion_wdt_probe(struct platfo
  		 */
  		ret = devm_request_irq(&pdev->dev, irq, orion_wdt_irq, 0,
  				       pdev->name, dev);
@@ -28,10 +28,8 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
 -		}
  	}
  
- 	/* Optional 2nd interrupt for pretimeout */
-@@ -625,10 +623,8 @@ static int orion_wdt_probe(struct platfo
- 		orion_wdt_info.options |= WDIOF_PRETIMEOUT;
- 		ret = devm_request_irq(&pdev->dev, irq, orion_wdt_pre_irq,
+ 	if (pre_irq > 0) {
+ 		ret = devm_request_irq(&pdev->dev, pre_irq, orion_wdt_pre_irq,
  				       0, pdev->name, dev);
 -		if (ret < 0) {
 -			dev_err(&pdev->dev, "failed to request IRQ\n");
