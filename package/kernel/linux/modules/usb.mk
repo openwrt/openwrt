@@ -504,7 +504,7 @@ $(eval $(call KernelPackage,usb-cdns))
 define KernelPackage/usb-cdns3
   SUBMENU:=$(USB_MENU)
   TITLE:=Cadence USB3 USB controller driver
-  DEPENDS:=+kmod-usb-cdns
+  DEPENDS:=+kmod-usb-cdns +USB_SUPPORT:kmod-usb3
   KCONFIG:= \
 	CONFIG_USB_CDNS3 \
 	CONFIG_USB_CDNS3_GADGET=$(if $(CONFIG_USB_GADGET_SUPPORT),y,n) \
