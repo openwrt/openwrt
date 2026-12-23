@@ -756,6 +756,19 @@ static bool otto_fdb_bridge_has_vid(struct dsa_switch *ds, struct net_device *br
 	return false;
 }
 
+/* Such as a WLAN, a tunnel or a LAG that is not offloaded */
+static bool otto_fdb_bridge_has_foreign_port(struct dsa_switch *ds, struct net_device *br)
+{
+	struct net_device *lower;
+	struct list_head *iter;
+
+	netdev_for_each_lower_dev(br, lower, iter)
+		if (!dsa_tree_offloads_bridge_port(ds->dst, lower))
+			return true;
+
+	return false;
+}
+
 static void otto_fdb_vlan_macs_work(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
@@ -772,6 +785,13 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	mutex_lock(&priv->reg_mutex);
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		br = dsa_port_bridge_dev_get(dp);
+
+		/* Linux floods unknown unicast to a foreign port, so it needs a copy */
+		scoped_guard(spinlock_bh, &priv->uc_lm_lock)
+			priv->ports[dp->index].uc_copy =
+				br && otto_fdb_bridge_has_foreign_port(priv->ds, br);
+		otto_l2_port_sync_uc_lm(priv, dp->index);
+
 		if (!br || !br_vlan_enabled(br) ||
 		    !otto_fdb_first_bridge_port(priv->ds, dp, br) ||
 		    br_vlan_get_proto(br, &proto))

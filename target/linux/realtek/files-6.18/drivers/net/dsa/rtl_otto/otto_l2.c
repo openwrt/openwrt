@@ -134,7 +134,8 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
  * lookup misses, or traps them to the CPU in promiscuous mode. A bridged port
  * forwards the miss whatever DSA asks for: the bridge keeps its ports
  * promiscuous as soon as more than one of them learns, and the bridge MAC is
- * a static CPU-port FDB row from assisted learning.
+ * a static CPU-port FDB row from assisted learning. The CPU only gets a copy
+ * if the bridge has a port that the switch cannot reach.
  */
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 {
@@ -150,7 +151,8 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 	guard(spinlock_bh)(&priv->uc_lm_lock);
 
 	if (priv->ports[port].bridged)
-		action = OTTO_L2_ACTION_FORWARD;
+		action = priv->ports[port].uc_copy ? OTTO_L2_ACTION_COPY2CPU :
+						     OTTO_L2_ACTION_FORWARD;
 	else if (priv->ports[port].host_uc_flood ||
 		 (priv->host_uc_missing_ports & BIT_ULL(port)))
 		action = OTTO_L2_ACTION_TRAP2CPU;

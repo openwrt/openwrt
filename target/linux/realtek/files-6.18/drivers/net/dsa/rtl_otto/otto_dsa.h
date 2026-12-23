@@ -93,6 +93,7 @@ struct otto_dsa_port {
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	bool host_uc_flood;	/* protected by uc_lm_lock */
+	bool uc_copy;		/* protected by uc_lm_lock, the bridge has a foreign port */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
