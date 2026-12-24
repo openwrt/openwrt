@@ -336,7 +336,7 @@ static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_m
 
 static void otto_stp_slot_release(struct kref *ref)
 {
-	struct rtldsa_mst *slot = container_of(ref, struct rtldsa_mst, refcount);
+	struct otto_stp_mst *slot = container_of(ref, struct otto_stp_mst, refcount);
 
 	slot->msti = 0;
 }

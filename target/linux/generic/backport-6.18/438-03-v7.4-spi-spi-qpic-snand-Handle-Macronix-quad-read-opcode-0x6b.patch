@@ -1,0 +1,41 @@
+From 7e3ffa9f46b7157d4f4c562f46b200336c34e25b Mon Sep 17 00:00:00 2001
+From: Md Sadre Alam <md.alam@oss.qualcomm.com>
+Date: Fri, 7 Aug 2026 21:33:57 +0530
+Subject: [PATCH] spi: spi-qpic-snand: Handle Macronix quad read opcode 0x6b
+
+Macronix SPI-NAND devices use opcode 0x6b for quad output cache reads,
+while most other devices use opcode 0xeb. The QPIC SPI-NAND driver does
+not currently recognize opcode 0x6b, causing read operations to fail
+when Macronix devices select this cache read variant.
+
+Add the Macronix-specific read opcode to the command mapping logic and
+treat it the same as the existing quad read operations.
+
+This allows Macronix SPI-NAND devices to operate correctly in quad read
+mode.
+
+Signed-off-by: Md Sadre Alam <md.alam@oss.qualcomm.com>
+Link: https://patch.msgid.link/20260807-quad-v2-3-8ec821e2f22b@oss.qualcomm.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ drivers/spi/spi-qpic-snand.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/spi/spi-qpic-snand.c
++++ b/drivers/spi/spi-qpic-snand.c
+@@ -52,6 +52,7 @@
+ #define SPINAND_READ_CACHE		0x0b
+ #define SPINAND_READ			0x13
+ #define SPINAND_READ_QUAD		0xeb
++#define SPINAND_READ_MACRONIX		0x6b
+ #define SPINAND_ERASE			0xd8
+ #define SPINAND_WRITE_EN		0x06
+ #define SPINAND_PROGRAM_EXECUTE		0x10
+@@ -1039,6 +1040,7 @@ static int qcom_spi_cmd_mapping(struct q
+ 	case SPINAND_READ:
+ 	case SPINAND_READ_QUAD:
+ 	case SPINAND_READ_CACHE:
++	case SPINAND_READ_MACRONIX:
+ 		if (snandc->qspi->raw_rw) {
+ 			*cmd = (PAGE_ACC | LAST_PAGE | transfer_mode |
+ 					SPI_WP | SPI_HOLD | OP_PAGE_READ);

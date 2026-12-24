@@ -13,6 +13,7 @@
 #include "otto_dsa.h"
 
 struct seq_file;
+struct socket;
 
 #define MAX_SMACS 64
 #define MAX_DMACS 2048
@@ -207,6 +208,7 @@ struct otto_l3_ctrl {
 	struct notifier_block fib_nb;
 	struct notifier_block ne_nb;
 	struct notifier_block nd_nb;
+	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */
 	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
@@ -249,8 +251,16 @@ struct otto_l3_ctrl {
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
 	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
 	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
-	bool v4_fwd_off;	/* policy rules keep IPv4 forwarding in software */
-	bool v6_fwd_off;	/* policy rules keep IPv6 forwarding in software */
+	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
+	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
+	bool v4_rules_off;	/* because of the policy rules */
+	bool v6_rules_off;
+	bool fwd_reported;	/* otto_l3_fwd_apply() logs changes from here on */
+	struct work_struct fwd_report_work;	/* logs the state once at probe */
+	bool v4_sysctl_off;	/* because of the forwarding sysctls */
+	bool v6_sysctl_off;
+	struct socket *netconf_sock;	/* tells of netconf changes */
+	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
 	/* Shared FIB/flow resources. Lock order: RTNL -> resources -> registers. */
 	struct mutex resource_lock;

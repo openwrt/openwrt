@@ -312,6 +312,11 @@ struct rteth_ctrl {
 	struct rteth_tx_data	*tx_data;
 	struct timer_list	tx_timer;
 	struct work_struct	reset_work;
+	enum {
+		RTETH_RESET_DISABLED,
+		RTETH_RESET_IDLE,
+		RTETH_RESET_PENDING,
+	} reset_state; /* protected by tx_lock */
 };
 
 struct rteth_cfg {

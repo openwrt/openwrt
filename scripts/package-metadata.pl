@@ -740,6 +740,21 @@ sub cyclonedx_licenses($)
 	return map { { "license" => { "name" => $_ } } } split(/\s+/, $license);
 }
 
+sub cyclonedx_version($$)
+{
+	my ($name, $version) = @_;
+	return $version unless $version;
+
+	# Separately versioned kmods append their source version to the kernel
+	# version, using a dot or a plus sign depending on the OpenWrt release.
+	return $version if $name =~ /^kmod-/ and
+		$version =~ /^\d+\.\d+(?:\.\d+(?:[-_]rc\d+)?|[-_]rc\d+)[.+]/;
+
+	$version =~ s/-r\d+$//;
+	return $1 if $name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/;
+	return $version;
+}
+
 sub dump_cyclonedxsbom_json {
 	my (@components) = @_;
 
@@ -830,14 +845,7 @@ sub gen_image_cyclonedxsbom() {
 			}
 		}
 
-		my $version = $pkg->{version};
-		if ($image_packages{$name}) {
-			$version = $image_packages{$name};
-		}
-		$version =~ s/-r\d+$// if $version;
-		if ($name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/) {
-			$version = $1;
-		}
+		my $version = cyclonedx_version($name, $image_packages{$name} || $pkg->{version});
 
 		push @components, {
 			name => $pkg->{name},
@@ -880,11 +888,7 @@ sub gen_package_cyclonedxsbom() {
 			}
 		}
 
-		my $version = $pkg->{version};
-		$version =~ s/-r\d+$// if $version;
-		if ($name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/) {
-			$version = $1;
-		}
+		my $version = cyclonedx_version($name, $pkg->{version});
 
 		push @components, {
 			name => $name,

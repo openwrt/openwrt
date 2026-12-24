@@ -1,0 +1,54 @@
+From 37f1ed4e8bf5833cc249ab4df6953de84b247432 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robert.marko@sartura.hr>
+Date: Mon, 24 Aug 2026 15:18:13 +0200
+Subject: [PATCH] arm64: dts: microchip: lan969x: add fan controller
+
+LAN969x provides a PWM fan output and tachometer input in a register
+block separate from the temperature sensor. Describe it as its own
+fan-controller node and keep the temperature sensor compatible.
+
+Connect the EV23X71A fan to the controller and route its pins. Use a
+25 kHz normal-polarity PWM for the board low-side FET. Set cooling
+levels so the fan starts at full speed.
+
+Signed-off-by: Robert Marko <robert.marko@sartura.hr>
+---
+ arch/arm64/boot/dts/microchip/lan9691.dtsi         | 7 +++++++
+ arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts | 8 +++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+--- a/arch/arm64/boot/dts/microchip/lan9691.dtsi
++++ b/arch/arm64/boot/dts/microchip/lan9691.dtsi
+@@ -522,6 +522,13 @@
+ 			};
+ 		};
+ 
++		fanctrl: fan-controller@e2010348 {
++			compatible = "microchip,lan9691-fan";
++			reg = <0xe2010348 0xc>;
++			clocks = <&fx100_clk>;
++			#pwm-cells = <2>;
++		};
++
+ 		tmon: hwmon@e2020100 {
+ 			compatible = "microchip,lan9691-temp", "microchip,sparx5-temp";
+ 			reg = <0xe2020100 0xc>;
+--- a/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
++++ b/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
+@@ -763,9 +763,15 @@
+ 	};
+ };
+ 
+-&tmon {
++&fanctrl {
+ 	pinctrl-0 = <&fan_pins>;
+ 	pinctrl-names = "default";
++
++	fan {
++		pwms = <&fanctrl 40000 0>;
++		cooling-levels = <0 128 192 255>;
++		#cooling-cells = <2>;
++	};
+ };
+ 
+ &usart0 {

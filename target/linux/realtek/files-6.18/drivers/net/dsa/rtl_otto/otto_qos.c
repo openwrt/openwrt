@@ -47,8 +47,8 @@
 #define RTL839X_RMK_PORT_DEI_TAG_CTRL(p)	(0x6A9C + (((p >> 5) << 2)))
 #define RTL839X_PRI_SEL_IPRI_REMAP		(0x1080)
 #define RTL838X_PRI_SEL_IPRI_REMAP		(0x5F8C)
-#define RTL838X_PRI_SEL_OPRI_DEI0_REMAP		(0x5F90)
-#define RTL838X_PRI_SEL_OPRI_DEI1_REMAP		(0x5F94)
+#define RTL930X_PRI_SEL_REMAP_IPRI_CFI0		(0x9AF4)
+#define RTL931X_PRI_SEL_REMAP_IPRI_CFI0		(0x9024)
 #define RTL839X_PRI_SEL_DEI2DP_REMAP		(0x10EC)
 #define RTL839X_RMK_DEI_CTRL			(0x6AA4)
 #define RTL839X_WRED_PORT_THR_CTRL(i)		(0x6084 + ((i) << 2))
@@ -59,6 +59,12 @@
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
 #define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
+#define RTL838X_FC_P_EGR_THR(p)			(0xB7F0 + (((p) >> 4) << 2))
+#define   RTL838X_FC_P_EGR_THR_SET(p, set)	((set) << (((p) & 0xf) << 1))
+/* Two queues in each word, the first word has queues 7 and 6 */
+#define RTL838X_FC_Q_EGR_DROP_THR(set, q)	(0xB808 + ((set) << 4) + (((7 - (q)) >> 1) << 2))
+#define   RTL838X_FC_Q_EGR_DROP_THR_ODD		GENMASK(26, 16)
+#define   RTL838X_FC_Q_EGR_DROP_THR_EVEN	GENMASK(10, 0)
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -148,7 +154,6 @@ static const struct otto_qos_trust otto_qos_93xx_trust[] = {
 
 static int otto_qos_max_available_queue[] = {0, 1, 2, 3, 4, 5, 6, 7};
 static int otto_qos_default_queue_weights[] = {1, 1, 1, 1, 1, 1, 1, 1};
-static int dot1p_priority_remapping[] = {0, 1, 2, 3, 4, 5, 6, 7};
 
 u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port)
 {
@@ -431,6 +436,42 @@ out:
 		dev_err(priv->dev, "Failed to set queue weights on port %d: %d\n", port, err);
 }
 
+/* Under congestion every queue loses what exceeds its threshold. The default of 36
+ * pages suits 28 ports with one busy queue each: 28 * 36 is about the upper global
+ * threshold of 984. With fewer ports each queue can have more, up to 123 pages: then
+ * all eight queues of a single port still fit into the 984.
+ */
+static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
+{
+	u32 thr = max(984 / max(otto_dsa_num_user_ports(priv), 8), 36);
+	int cpu_port = priv->r->cpu_port;
+
+	for (int q = 0; q < MAX_PRIOS; q += 2)
+		regmap_update_bits(priv->map, RTL838X_FC_Q_EGR_DROP_THR(0, q),
+				   RTL838X_FC_Q_EGR_DROP_THR_ODD | RTL838X_FC_Q_EGR_DROP_THR_EVEN,
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_ODD, thr) |
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN, thr));
+
+	/* The CPU port drops by its threshold at any time: set 1 keeps the default for it */
+	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR(cpu_port),
+			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 3),
+			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 1));
+}
+
+/* The table for the inner tag, two on RTL93xx for CFI 0 and 1, is followed by those for the outer
+ * tag with DEI 0 and 1. After reset they swap PCP 0 and 1.
+ */
+static void otto_qos_remap_pcp(struct otto_dsa_priv *priv, int ipri_remap, int num_tables)
+{
+	u32 v = 0;
+
+	for (int pcp = 0; pcp < MAX_PRIOS; pcp++)
+		v |= pcp << (pcp * 3);
+
+	for (int i = 0; i < num_tables; i++)
+		regmap_write(priv->map, ipri_remap + i * 4, v);
+}
+
 static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 {
 	u32 v = 0;
@@ -461,13 +502,7 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL838X_RMK_OPRI_CTRL, v);
 	regmap_write(priv->map, RTL838X_RMK_IPRI_CTRL, v);
 
-	v = 0;
-	for (int p = 0; p < 8; p++)
-		v |= (dot1p_priority_remapping[p] & 0x7) << (p * 3);
-	regmap_write(priv->map, RTL838X_PRI_SEL_IPRI_REMAP, v);
-	/* The outer tag as well, with and without DEI; their reset swaps PCP 0 and 1 */
-	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI0_REMAP, v);
-	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI1_REMAP, v);
+	otto_qos_remap_pcp(priv, RTL838X_PRI_SEL_IPRI_REMAP, 3);
 
 	/*
 	 * On all ports set scheduler type to WFQ. WFQ needs the egress leaky bucket of the
@@ -481,6 +516,8 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 			     RTL838X_SCHED_P_EGR_RATE_MAX);
 		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
 	}
+
+	otto_qos_838x_set_fc_thresholds(priv);
 
 	/* Enable egress drop allways on */
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
@@ -517,11 +554,7 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 				  BIT(port % 32), BIT(port % 32));
 	}
 
-	/* Remap dot1p priorities to internal priority, for this the outer tag needs be re-marked */
-	v = 0;
-	for (int p = 0; p < 8; p++)
-		v |= (dot1p_priority_remapping[p] & 0x7) << (p * 3);
-	regmap_write(priv->map, RTL839X_PRI_SEL_IPRI_REMAP, v);
+	otto_qos_remap_pcp(priv, RTL839X_PRI_SEL_IPRI_REMAP, 3);
 
 	/* Configure Drop Precedence for Drop Eligible Indicator (DEI)
 	 * Index 0: 0
@@ -616,20 +649,15 @@ static void otto_qos_930x_set_scheduling_queue_weights(struct otto_dsa_priv *pri
 static void otto_qos_930x_set_fc_thresholds(struct otto_dsa_priv *priv)
 {
 	u32 mask = RTL930X_FC_GLB_THR_ON_MASK | RTL930X_FC_GLB_THR_OFF_MASK;
-	int num_user_ports = 0;
-	struct dsa_port *dp;
 	bool few_ports;
 	u32 hi, lo;
-
-	dsa_switch_for_each_user_port(dp, priv->ds)
-		num_user_ports++;
 
 	/* The vendor SDK sets these per board profile. Its 8x10G profile gives the global pool
 	 * more of the packet buffer than its 24G+4x10G and 24x2.5G+2x10G profiles, as fewer
 	 * ports need less reserve. Take the 8x10G values for up to 8 user ports and the values
 	 * the larger profiles share otherwise.
 	 */
-	few_ports = num_user_ports <= 8;
+	few_ports = otto_dsa_num_user_ports(priv) <= 8;
 
 	hi = FIELD_PREP(RTL930X_FC_GLB_THR_ON_MASK, few_ports ? 0xa20 : 0x890) |
 	     FIELD_PREP(RTL930X_FC_GLB_THR_OFF_MASK, few_ports ? 0x9d0 : 0x778);
@@ -810,6 +838,7 @@ static int otto_qos_930x_red_set(struct otto_dsa_priv *priv, int port,
 static void otto_qos_930x_init(struct otto_dsa_priv *priv)
 {
 	otto_qos_930x_prio2queue_matrix(priv, otto_qos_max_available_queue);
+	otto_qos_remap_pcp(priv, RTL930X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
 	/* configure priority weights */
 	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++)
@@ -924,6 +953,7 @@ static void otto_qos_931x_set_scheduling_queue_weights(struct otto_dsa_priv *pri
 static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 {
 	otto_qos_931x_prio2queue_matrix(priv, otto_qos_max_available_queue);
+	otto_qos_remap_pcp(priv, RTL931X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
 	/* configure priority weights */
 	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++) {

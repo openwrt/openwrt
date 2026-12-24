@@ -969,6 +969,35 @@ static int qca_ppe_devlink_info_get(struct dsa_switch *ds,
 					      buf);
 }
 
+/* The PHY's SerDes has to be reset after the UNIPHY, and qca807x resets it
+ * only when DSA connects the first port.
+ */
+static int ppe_shared_lane_init(struct dsa_switch *ds)
+{
+	struct phylink_pcs *pcs;
+	phy_interface_t mode;
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		if (of_get_phy_mode(dp->dn, &mode) ||
+		    (mode != PHY_INTERFACE_MODE_PSGMII &&
+		     mode != PHY_INTERFACE_MODE_QSGMII))
+			continue;
+
+		pcs = fwnode_pcs_get(of_fwnode_handle(dp->dn), 0);
+		if (pcs == ERR_PTR(-ENODEV))
+			return -EPROBE_DEFER;
+		if (IS_ERR(pcs))
+			continue;
+
+		/* After an error phylink configures it again at port up */
+		pcs->ops->pcs_config(pcs, PHYLINK_PCS_NEG_INBAND_ENABLED,
+				     mode, NULL, false);
+	}
+
+	return 0;
+}
+
 static int qca_ppe_setup(struct dsa_switch *ds)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
@@ -979,6 +1008,11 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 	u32 val;
 	int i, ret;
 
+	ret = ppe_shared_lane_init(ds);
+	if (ret)
+		return ret;
+
+	priv->ft_stopped = false;
 	port_mask = BIT(num_ports) - 1;
 	frame_size = PPE_DEFAULT_MTU + 2 * VLAN_HLEN;
 
@@ -2441,6 +2475,7 @@ static void qca_ppe_teardown(struct dsa_switch *ds)
 
 	dsa_switch_for_each_cpu_port(cpu_dp, ds)
 		qca_edma_switch_unregister(cpu_dp->conduit);
+	ppe_flow_offload_stop(priv);
 	cancel_delayed_work_sync(&priv->mib_work);
 	ppe_devlink_teardown(ds);
 }
@@ -3449,10 +3484,8 @@ static void qca_ppe_remove(struct platform_device *pdev)
 	ppe_debugfs_exit(priv);
 	ppe_scheduler_unready(priv);
 	ppe_vp_stop(priv);
+	ppe_flow_offload_stop(priv);
 	dsa_unregister_switch(&priv->ds);
-	/* After the switch is gone: unregistering its ports unbinds the
-	 * flowtable blocks, and the block release walks the flow table.
-	 */
 	ppe_flow_offload_exit(priv);
 	ppe_vp_exit(priv);
 	ppe_acl_exit(priv);

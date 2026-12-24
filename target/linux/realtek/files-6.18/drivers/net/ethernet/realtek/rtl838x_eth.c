@@ -841,6 +841,50 @@ static void rteth_disable_napi(struct rteth_ctrl *ctrl)
 		napi_disable(&ctrl->rx_info[i].napi);
 }
 
+static void rteth_start_tx(struct rteth_ctrl *ctrl)
+{
+	guard(spinlock_bh)(&ctrl->tx_lock);
+
+	ctrl->reset_state = RTETH_RESET_IDLE;
+	netif_tx_start_all_queues(ctrl->dev);
+}
+
+static void rteth_disable_reset(struct rteth_ctrl *ctrl)
+{
+	guard(spinlock_bh)(&ctrl->tx_lock);
+
+	ctrl->reset_state = RTETH_RESET_DISABLED;
+}
+
+static void rteth_stop_tx(struct rteth_ctrl *ctrl)
+{
+	/* Drop tx_lock before netif_tx_disable() takes tx_global_lock. */
+	rteth_disable_reset(ctrl);
+
+	/* The reset worker takes RTNL and can itself call rteth_stop(). */
+	cancel_work(&ctrl->reset_work);
+	netif_tx_disable(ctrl->dev);
+}
+
+static void rteth_schedule_reset(struct rteth_ctrl *ctrl)
+{
+	guard(spinlock)(&ctrl->tx_lock);
+
+	if (ctrl->reset_state != RTETH_RESET_IDLE)
+		return;
+
+	ctrl->reset_state = RTETH_RESET_PENDING;
+	netif_tx_stop_all_queues(ctrl->dev);
+	schedule_work(&ctrl->reset_work);
+}
+
+static bool rteth_reset_pending(struct rteth_ctrl *ctrl)
+{
+	guard(spinlock_bh)(&ctrl->tx_lock);
+
+	return ctrl->reset_state == RTETH_RESET_PENDING;
+}
+
 static int rteth_open(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
@@ -860,7 +904,7 @@ static int rteth_open(struct net_device *dev)
 	rteth_set_max_packet_length(ctrl);
 	rteth_enable_all_rx_irqs(ctrl);
 	ctrl->cfg->hw_en_rxtx(ctrl);
-	netif_tx_start_all_queues(dev);
+	rteth_start_tx(ctrl);
 
 	return 0;
 }
@@ -912,7 +956,7 @@ static int rteth_stop(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 
-	netif_tx_stop_all_queues(dev);
+	rteth_stop_tx(ctrl);
 	phylink_stop(ctrl->phylink);
 	rteth_hw_stop(ctrl);
 	rteth_disable_napi(ctrl);
@@ -1067,7 +1111,8 @@ static void rteth_reset_work(struct work_struct *work)
 
 	rtnl_lock();
 
-	if (!netif_running(dev))
+	/* A stop and reopen may have superseded this timeout while we waited. */
+	if (!rteth_reset_pending(ctrl) || !netif_running(dev))
 		goto out;
 
 	rteth_stop(dev);
@@ -1088,8 +1133,7 @@ static void rteth_tx_timeout(struct net_device *dev, unsigned int txqueue)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 
-	netif_tx_stop_all_queues(dev);
-	schedule_work(&ctrl->reset_work);
+	rteth_schedule_reset(ctrl);
 }
 
 static int rteth_get_dsa_port(struct sk_buff *skb, struct net_device *dev)
@@ -1134,6 +1178,16 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 	port = rteth_get_dsa_port(skb, dev);
+
+	/* What the conduit sends for itself (IPv6, LLDP) is for no port, and
+	 * the descriptor still names the one of an earlier frame
+	 */
+	if (unlikely(port < 0 && netdev_uses_dsa(dev))) {
+		dev_kfree_skb_any(skb);
+		DEV_STATS_INC(dev, tx_dropped);
+		return NETDEV_TX_OK;
+	}
+
 	if (port < 0)
 		len += ETH_FCS_LEN; /* No reusable 4 byte tag, add space for 4 byte layer 2 FCS */
 
@@ -1189,7 +1243,8 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag)
+static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag,
+				       unsigned int len)
 {
 	unsigned int offset = rx->offset[rx->slot];
 	struct page *page = rx->page[rx->slot];
@@ -1199,8 +1254,8 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	struct rteth_dsa_tag tag = {};
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, frag->len);
-	skb = ctrl->create_skb(rx, page, offset, frag->len);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->rx_headroom, len);
+	skb = ctrl->create_skb(rx, page, offset, len);
 	if (unlikely(!skb)) {
 		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
@@ -1270,7 +1325,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 			break;
 
 		frag = &rx_data->frag[slot];
-		len = frag->len;
+		len = READ_ONCE(frag->len);
 		is_head = !more;
 		more = frag->more;
 		if (!more)
@@ -1304,7 +1359,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		}
 
 		if (is_head) {
-			skb = rteth_create_skb(rx_info, frag);
+			skb = rteth_create_skb(rx_info, frag, len);
 			if (unlikely(!skb)) {
 				netdev_err(dev, "skb creation failed\n");
 				rx_dropped++;

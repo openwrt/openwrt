@@ -244,8 +244,8 @@ Package/i915-firmware-dmc = $(call Package/firmware-default,Intel I915 DMC firmw
 define Package/i915-firmware-dmc/install
 	$(INSTALL_DIR) $(1)/lib/firmware/i915
 	for f in $(PKG_BUILD_DIR)/i915/*_dmc*.bin; do                        \
-	  t=`echo $$$${f##*/} | cut -d_ -f2 | cut -d. -f1`;                  \
-	  if [ "$$$$t" = dmc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
+	  t=`echo $$$${f##*/} | grep -o -E '_(dmc|guc|huc|gsc)' | head -n 1`; \
+	  if [ "$$$$t" = _dmc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
 	done
 endef
 $(eval $(call BuildPackage,i915-firmware-dmc))
@@ -254,8 +254,8 @@ Package/i915-firmware-guc = $(call Package/firmware-default,Intel I915 GUC firmw
 define Package/i915-firmware-guc/install
 	$(INSTALL_DIR) $(1)/lib/firmware/i915
 	for f in $(PKG_BUILD_DIR)/i915/*_guc*.bin; do                        \
-	  t=`echo $$$${f##*/} | cut -d_ -f2 | cut -d. -f1`;                  \
-	  if [ "$$$$t" = guc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
+	  t=`echo $$$${f##*/} | grep -o -E '_(dmc|guc|huc|gsc)' | head -n 1`; \
+	  if [ "$$$$t" = _guc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
 	done
 endef
 $(eval $(call BuildPackage,i915-firmware-guc))
@@ -264,8 +264,8 @@ Package/i915-firmware-huc = $(call Package/firmware-default,Intel I915 HUC firmw
 define Package/i915-firmware-huc/install
 	$(INSTALL_DIR) $(1)/lib/firmware/i915
 	for f in $(PKG_BUILD_DIR)/i915/*_huc*.bin; do                        \
-	  t=`echo $$$${f##*/} | cut -d_ -f2 | cut -d. -f1`;                  \
-	  if [ "$$$$t" = huc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
+	  t=`echo $$$${f##*/} | grep -o -E '_(dmc|guc|huc|gsc)' | head -n 1`; \
+	  if [ "$$$$t" = _huc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
 	done
 endef
 $(eval $(call BuildPackage,i915-firmware-huc))
@@ -274,8 +274,8 @@ Package/i915-firmware-gsc = $(call Package/firmware-default,Intel I915 GSC firmw
 define Package/i915-firmware-gsc/install
 	$(INSTALL_DIR) $(1)/lib/firmware/i915
 	for f in $(PKG_BUILD_DIR)/i915/*_gsc*.bin; do                        \
-	  t=`echo $$$${f##*/} | cut -d_ -f2 | cut -d. -f1`;                  \
-	  if [ "$$$$t" = gsc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
+	  t=`echo $$$${f##*/} | grep -o -E '_(dmc|guc|huc|gsc)' | head -n 1`; \
+	  if [ "$$$$t" = _gsc ]; then $(CP) $$$$f $(1)/lib/firmware/i915/; fi \
 	done
 endef
 $(eval $(call BuildPackage,i915-firmware-gsc))

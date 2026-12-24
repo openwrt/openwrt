@@ -39,7 +39,8 @@ MESON_RUST_VARS=$(if $(__inc_rust_values), \
 	$(if $(RUST_CLANG_PATH),CLANG_PATH=$(RUST_CLANG_PATH)))
 # libclang does not recognise the OpenWrt GCC under the Rust target triple
 MESON_BINDGEN_CLANG_ARGS=--sysroot=$(TOOLCHAIN_ROOT_DIR) \
-	--gcc-install-dir=$(patsubst %/,%,$(dir $(shell $(TARGET_CC_NOCACHE) -print-libgcc-file-name)))
+	--gcc-install-dir=$(patsubst %/,%,$(dir $(shell $(TARGET_CC_NOCACHE) -print-libgcc-file-name))) \
+	$(if $(RUST_CLANG_RESOURCE_DIR),-resource-dir=$(RUST_CLANG_RESOURCE_DIR))
 PKG_BUILD_DEPENDS += $(if $(__inc_rust_values),$(RUST_PKG_BUILD_DEPENDS))
 PKG_CONFIG_DEPENDS += $(if $(__inc_rust_values),$(RUST_PKG_CONFIG_DEPENDS))
 
