@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+
+/dts-v1/;
+
+#include "mt7988a.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "EnGenius ECW516L";
+	compatible = "engenius,ecw516l", "mediatek,mt7988d";
+
+	aliases {
+		serial0 = &serial0;
+		led-boot = &power;
+		led-failsafe = &power;
+		led-running = &power;
+		led-upgrade = &power;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs-append = " console=ttyS0,115200n8 ubi.mtd=ubi ubi.block=0,rootfs rootfstype=squashfs";
+	};
+
+	cpus {
+		/delete-node/ cpu@3;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+
+	reserved-memory {
+		/* Keep the stock secure monitor and TOPS firmware regions intact. */
+		secmon@43000000 {
+			reg = <0 0x43000000 0 0x80000>;
+			no-map;
+		};
+
+		tops-emi@4f500000 {
+			reg = <0 0x4f500000 0 0x100000>;
+			no-map;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	spi {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sck-gpios = <&pio 17 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&pio 18 GPIO_ACTIVE_HIGH>;
+		num-chipselects = <0>;
+
+		led_gpio: gpio@0 {
+			compatible = "fairchild,74hc595";
+			reg = <0>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			registers-number = <1>;
+			spi-max-frequency = <1000000>;
+			enable-gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		power: led-0 {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&led_gpio 0 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&led_gpio 1 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-2 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_WLAN_2GHZ;
+			gpios = <&led_gpio 2 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-3 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_WLAN_5GHZ;
+			gpios = <&led_gpio 3 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-4 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_WLAN_6GHZ;
+			gpios = <&led_gpio 4 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&cci {
+	proc-supply = <&vproc>;
+};
+
+&cpu0 {
+	proc-supply = <&vproc>;
+};
+
+&cpu1 {
+	proc-supply = <&vproc>;
+};
+
+&cpu2 {
+	proc-supply = <&vproc>;
+};
+
+&gmac0 {
+	status = "disabled";
+};
+
+&gmac1 {
+	phy-mode = "internal";
+	phy-handle = <&int_2p5g_phy>;
+	openwrt,netdev-name = "lan";
+	status = "okay";
+};
+
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pmic_pins>;
+	status = "okay";
+
+	pmic@64 {
+		compatible = "richtek,rt5190a";
+		reg = <0x64>;
+		vin2-supply = <&vin>;
+		vin3-supply = <&vin>;
+		vin4-supply = <&vin>;
+
+		regulators {
+			vin: buck1 {
+				regulator-min-microvolt = <5090000>;
+				regulator-max-microvolt = <5090000>;
+				regulator-always-on;
+			};
+
+			buck2 {
+				regulator-name = "vcore";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1400000>;
+				regulator-always-on;
+			};
+
+			vproc: buck3 {
+				regulator-name = "vproc";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1400000>;
+				regulator-always-on;
+			};
+
+			buck4 {
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <850000>;
+				regulator-always-on;
+			};
+
+			ldo {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&int_2p5g_phy {
+	pinctrl-names = "i2p5gbe-led";
+	pinctrl-0 = <&phy_led_pins>;
+};
+
+&pcie0 {
+	reset-gpios = <&pio 7 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	pcie@0,0 {
+		reg = <0 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0,0 {
+			reg = <0 0 0 0 0>;
+			nvmem-cells = <&wifi_eeprom>;
+			nvmem-cell-names = "eeprom";
+		};
+	};
+};
+
+&pcie0_pins {
+	mux {
+		groups = "pcie_2l_0_pereset", "pcie_clk_req_n0_0";
+	};
+};
+
+&pcie3 {
+	status = "okay";
+};
+
+&pio {
+	flash_pins: flash-pins {
+		mux {
+			function = "spi";
+			groups = "spi0", "spi0_wp_hold";
+		};
+	};
+
+	phy_led_pins: phy-led-pins {
+		mux {
+			function = "led";
+			groups = "2p5gbe_led0";
+		};
+	};
+
+	pmic_pins: pmic-pins {
+		mux {
+			function = "i2c";
+			groups = "i2c0_1";
+		};
+	};
+};
+
+&serial0 {
+	status = "okay";
+};
+
+&spi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&flash_pins>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <52000000>;
+		spi-rx-bus-width = <4>;
+		spi-tx-bus-width = <4>;
+		spi-cal-enable;
+		spi-cal-mode = "read-data";
+		spi-cal-datalen = <7>;
+		spi-cal-data = /bits/ 8 <0x53 0x50 0x49 0x4e 0x41 0x4e 0x44>;
+		spi-cal-addrlen = <5>;
+		spi-cal-addr = <0 0 0 0 0>;
+		mediatek,nmbm;
+		/* Preserve the stock mapping without read-triggered remaps. */
+		mediatek,bmt-remap-range = <0 0>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "BL2";
+				reg = <0 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "u-boot-env";
+				reg = <0x100000 0x80000>;
+			};
+
+			partition@180000 {
+				label = "Factory";
+				reg = <0x180000 0x400000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					wifi_eeprom: eeprom@0 {
+						reg = <0 0x1e00>;
+					};
+				};
+			};
+
+			partition@580000 {
+				label = "FIP";
+				reg = <0x580000 0x200000>;
+				read-only;
+			};
+
+			/* Stock U-Boot swaps these labels when booting FW2. */
+			partition@780000 {
+				label = "ubi";
+				reg = <0x780000 0x6d00000>;
+			};
+
+			partition@7480000 {
+				label = "ubi_1";
+				reg = <0x7480000 0x6d00000>;
+			};
+
+			partition@e180000 {
+				label = "cert";
+				reg = <0xe180000 0x60000>;
+				read-only;
+			};
+
+			partition@e1e0000 {
+				label = "userconfig";
+				reg = <0xe1e0000 0xa0000>;
+				read-only;
+			};
+
+			partition@e280000 {
+				label = "crashdump";
+				reg = <0xe280000 0x60000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&switch {
+	status = "disabled";
+};
