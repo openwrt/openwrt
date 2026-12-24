@@ -28,8 +28,9 @@ define Device/draytek_vigor166
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := append-kernel | pad-to $$$$(BLOCKSIZE) | \
 	append-rootfs | pad-rootfs | check-size | append-metadata
-  # The four lamps of the panel hang off GPIOs of the SoC.
+  # The four lamps of the panel hang off GPIOs of the SoC. The DSL chip is
+  # a VRX618 on PCIe: kernel drivers and the daemon that runs the line.
   DEVICE_PACKAGES := kmod-dsa-lantiq-gswip-xrx500 xrx500-phy11g-firmware \
-	pciutils kmod-leds-gpio
+	pciutils kmod-leds-gpio kmod-vrx619-dsl vrx618-dsl-control
 endef
 TARGET_DEVICES += draytek_vigor166

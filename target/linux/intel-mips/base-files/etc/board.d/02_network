@@ -202,10 +202,17 @@ avm,fritz7590ax-v2)
 draytek,vigor166)
 	#
 	# A DSL modem with two Ethernet sockets, marked P1 and P2, and no
-	# WAN socket. Both ship as LAN, as on the 7560: the uplink is DSL,
-	# and the VRX618 has no driver in this tree.
+	# WAN socket. Both are LAN, the uplink is the DSL line.
+	#
+	# ptm0 is the network device of the VRX618's datapath driver. It
+	# appears when vrx618d has loaded the drivers and carries packets
+	# once the line is in showtime. PPPoE without a VLAN is the default
+	# of the other boards with DSL (dsl0 there). Where the provider
+	# wants a VLAN, that is configuration: the device of wan becomes
+	# ptm0.7, for instance.
 	#
 	ucidef_set_interface_lan "lan1 lan2"
+	ucidef_set_interface_wan "ptm0" "pppoe"
 
 	#
 	# The unit's Ethernet address is in the last eight bytes of the boot
