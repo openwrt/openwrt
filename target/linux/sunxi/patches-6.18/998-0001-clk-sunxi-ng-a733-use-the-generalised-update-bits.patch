@@ -1,0 +1,48 @@
+From cf5ea06e0061b71efb63893bbcb8b083604634ed Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 23 Dec 2026 21:24:46 +0000
+Subject: [PATCH] clk: sunxi-ng: a733: use the generalised update bits
+
+The mbus, gpu0 and dram0 clocks of the A733 main CCU apply register
+changes only when bit 27 is set. Describe that bit through the
+update_bits field of struct ccu_common, which replaces the
+CCU_FEATURE_UPDATE_BIT flag.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -539,8 +539,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE_FE
+ 					   0, 5,	/* M */
+ 					   24, 3,	/* mux */
+ 					   BIT(31),	/* gate */
+-					   CLK_IS_CRITICAL,
+-					   CCU_FEATURE_UPDATE_BIT);
++					   BIT(27),	/* update */
++					   CLK_IS_CRITICAL, 0);
+ static const struct clk_hw *mbus_hws[] = { &mbus_clk.common.hw };
+ 
+ static SUNXI_CCU_GATE_HWS(mbus_iommu0_sys_clk, "mbus-iommu0-sys", mbus_hws, 0x58c, BIT(0), 0);
+@@ -903,7 +903,7 @@ static struct ccu_div gpu0_clk = {
+ 	.mux		= _SUNXI_CCU_MUX(24, 3),
+ 	.common		= {
+ 		.reg		= 0xb20,
+-		.features	= CCU_FEATURE_UPDATE_BIT,
++		.update_bits	= BIT(27),
+ 		.hw.init	= CLK_HW_INIT_PARENTS_DATA("gpu0", gpu_parents,
+ 							   &ccu_div_ops, 0),
+ 	}
+@@ -921,8 +921,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE_FE
+ 					   0, 5,	/* M */
+ 					   24, 3,	/* mux */
+ 					   BIT(31),	/* gate */
+-					   CLK_IS_CRITICAL,
+-					   CCU_FEATURE_UPDATE_BIT);
++					   BIT(27),	/* update */
++					   CLK_IS_CRITICAL, 0);
+ static SUNXI_CCU_GATE_HWS(bus_dram0_clk, "bus-dram0", ahb_hws, 0xc0c,
+ 			  BIT(0), CLK_IS_CRITICAL);
+ 

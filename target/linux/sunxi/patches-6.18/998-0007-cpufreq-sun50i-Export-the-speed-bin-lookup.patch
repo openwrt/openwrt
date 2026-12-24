@@ -1,0 +1,113 @@
+From 6b7f4332e7a17c98272e82aa683311c26e465ccb Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 13:26:28 +0000
+Subject: [PATCH] cpufreq: sun50i: Export the speed bin lookup
+
+Make the speed bin lookup take the device and its OPP table node and
+export it, so that the driver of another device whose OPP table is
+keyed by the same speed bin, the A733 DSU, reads the bin through the
+same decode as the CPUs.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/cpufreq/sun50i-cpufreq-nvmem.c   | 47 ++++++++++++++++--------
+ include/linux/soc/sunxi/sun50i_cpufreq.h | 11 ++++++
+ 2 files changed, 43 insertions(+), 15 deletions(-)
+ create mode 100644 include/linux/soc/sunxi/sun50i_cpufreq.h
+
+--- a/drivers/cpufreq/sun50i-cpufreq-nvmem.c
++++ b/drivers/cpufreq/sun50i-cpufreq-nvmem.c
+@@ -18,6 +18,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+ #include <linux/slab.h>
++#include <linux/soc/sunxi/sun50i_cpufreq.h>
+ 
+ #define NVMEM_MASK	0x7
+ #define NVMEM_SHIFT	5
+@@ -245,40 +246,56 @@ static bool dt_has_supported_hw(void)
+ }
+ 
+ /**
+- * sun50i_cpufreq_get_efuse() - Determine speed grade from efuse value
++ * sun50i_cpufreq_get_speed_index() - Determine speed grade from efuse value
++ * @dev: device for error reporting
++ * @opp_np: node of the OPP table whose compatible selects the efuse layout
+  *
+  * Returns non-negative speed bin index on success, a negative error
+  * value otherwise.
+  */
+-static int sun50i_cpufreq_get_efuse(void)
++int sun50i_cpufreq_get_speed_index(struct device *dev,
++				   struct device_node *opp_np)
+ {
+ 	const struct sunxi_cpufreq_data *opp_data;
+ 	const struct of_device_id *match;
+-	struct device *cpu_dev;
+ 	u32 speedbin;
+ 	int ret;
+ 
+-	cpu_dev = get_cpu_device(0);
+-	if (!cpu_dev)
+-		return -ENODEV;
+-
+-	struct device_node *np __free(device_node) =
+-		dev_pm_opp_of_get_opp_desc_node(cpu_dev);
+-	if (!np)
+-		return -ENOENT;
+-
+-	match = of_match_node(cpu_opp_match_list, np);
++	match = of_match_node(cpu_opp_match_list, opp_np);
+ 	if (!match)
+ 		return -ENOENT;
+ 
+ 	opp_data = match->data;
+ 
+-	ret = sun50i_cpufreq_read_cell(cpu_dev, np, NULL, &speedbin);
++	ret = sun50i_cpufreq_read_cell(dev, opp_np, NULL, &speedbin);
+ 	if (ret)
+ 		return ret;
+ 
+ 	return opp_data->efuse_xlate(speedbin);
+-};
++}
++EXPORT_SYMBOL_GPL(sun50i_cpufreq_get_speed_index);
++
++/**
++ * sun50i_cpufreq_get_efuse() - Determine speed grade from efuse value
++ *
++ * Returns non-negative speed bin index on success, a negative error
++ * value otherwise.
++ */
++static int sun50i_cpufreq_get_efuse(void)
++{
++	struct device *cpu_dev;
++
++	cpu_dev = get_cpu_device(0);
++	if (!cpu_dev)
++		return -ENODEV;
++
++	struct device_node *np __free(device_node) =
++		dev_pm_opp_of_get_opp_desc_node(cpu_dev);
++	if (!np)
++		return -ENOENT;
++
++	return sun50i_cpufreq_get_speed_index(cpu_dev, np);
++}
+ 
+ static int sun50i_cpufreq_nvmem_probe(struct platform_device *pdev)
+ {
+--- /dev/null
++++ b/include/linux/soc/sunxi/sun50i_cpufreq.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __LINUX_SOC_SUNXI_SUN50I_CPUFREQ_H
++#define __LINUX_SOC_SUNXI_SUN50I_CPUFREQ_H
++
++struct device;
++struct device_node;
++
++int sun50i_cpufreq_get_speed_index(struct device *dev,
++				   struct device_node *opp_np);
++
++#endif

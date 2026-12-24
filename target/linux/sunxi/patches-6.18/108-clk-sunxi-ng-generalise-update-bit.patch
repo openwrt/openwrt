@@ -1,0 +1,224 @@
+From fffe8b3dfa8968766c1bed067db827d4e6a162ca Mon Sep 17 00:00:00 2001
+From: Andre Przywara <andre.przywara@arm.com>
+Date: Sat, 26 Sep 2026 00:51:09 +0200
+Subject: [PATCH] clk: sunxi-ng: generalise update bit
+
+A few of the Allwinner A523 CCU clock registers introduced an "update" bit,
+which must be set for changes to the other bits to take effect.
+Of the three clocks where this was used, it was always bit 27, so we just
+encoded this as a single bit feature flag.
+
+Now the CPU PLL also features the update bit, but puts it at bit 26, so
+this flag trick won't work anymore.
+
+Add an "update_bit" field to the common sunxi clock struct, which takes a
+bitmask, so we can encode any bit to use, even potentially multiple of
+them. As uninitialised fields are set to 0, we can use this as a default
+bitmask to set, so can OR this in unconditionally.
+It turns out that the "update key" feature is doing something very
+similar, so just convert it over to also use this same bitmask approach.
+
+Change the existing update bit users to use this new encoding, and add
+support for the ccu_nm clock on the way, since we will need it there
+shortly.
+
+Signed-off-by: Andre Przywara <andre.przywara@arm.com>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Link: https://lore.kernel.org/r/20260925225112.14081-2-andre.przywara@arm.com
+[ Ported to Linux 6.18: the A523 users there are the M-only
+  SUNXI_CCU_M_DATA_WITH_MUX_GATE_FEAT, which takes the update bits
+  instead of the MP macro. ]
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun55i-a523.c | 12 ++++++------
+ drivers/clk/sunxi-ng/ccu-sun6i-rtc.c   |  4 ++--
+ drivers/clk/sunxi-ng/ccu_common.h      |  8 +++-----
+ drivers/clk/sunxi-ng/ccu_div.c         |  3 +--
+ drivers/clk/sunxi-ng/ccu_div.h         |  6 ++++--
+ drivers/clk/sunxi-ng/ccu_gate.c        |  6 ++----
+ drivers/clk/sunxi-ng/ccu_mux.c         |  8 +-------
+ drivers/clk/sunxi-ng/ccu_nm.c          |  1 +
+ 8 files changed, 20 insertions(+), 28 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+@@ -385,8 +385,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE_FE
+ 					   0, 5,	/* M */
+ 					   24, 3,	/* mux */
+ 					   BIT(31),	/* gate */
+-					   CLK_IS_CRITICAL,
+-					   CCU_FEATURE_UPDATE_BIT);
++					   BIT(27),	/* update*/
++					   CLK_IS_CRITICAL, 0);
+ 
+ static const struct clk_hw *mbus_hws[] = { &mbus_clk.common.hw };
+ 
+@@ -577,8 +577,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE_FE
+ 					   0, 5,	/* M */
+ 					   24, 3,	/* mux */
+ 					   BIT(31),	/* gate */
+-					   CLK_SET_RATE_PARENT,
+-					   CCU_FEATURE_UPDATE_BIT);
++					   BIT(27),	/* update */
++					   CLK_SET_RATE_PARENT, 0);
+ 
+ static SUNXI_CCU_GATE_HWS(bus_iommu_clk, "bus-iommu", apb0_hws, 0x7bc,
+ 			  BIT(0), 0);
+@@ -595,8 +595,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE_FE
+ 					   0, 5,	/* M */
+ 					   24, 3,	/* mux */
+ 					   BIT(31),	/* gate */
+-					   CLK_IS_CRITICAL,
+-					   CCU_FEATURE_UPDATE_BIT);
++					   BIT(27),	/* update*/
++					   CLK_IS_CRITICAL, 0);
+ 
+ static SUNXI_CCU_GATE_HWS(mbus_dma_clk, "mbus-dma", mbus_hws,
+ 			  0x804, BIT(0), 0);
+--- a/drivers/clk/sunxi-ng/ccu-sun6i-rtc.c
++++ b/drivers/clk/sunxi-ng/ccu-sun6i-rtc.c
+@@ -214,7 +214,7 @@ static struct ccu_mux osc32k_clk = {
+ 	.mux	= _SUNXI_CCU_MUX(0, 1),
+ 	.common	= {
+ 		.reg		= LOSC_CTRL_REG,
+-		.features	= CCU_FEATURE_KEY_FIELD,
++		.update_bits	= CCU_MUX_KEY_VALUE,
+ 		.hw.init	= &osc32k_init_data,
+ 	},
+ };
+@@ -280,7 +280,7 @@ static struct ccu_mux rtc_32k_clk = {
+ 	.mux	= _SUNXI_CCU_MUX(1, 1),
+ 	.common	= {
+ 		.reg		= LOSC_CTRL_REG,
+-		.features	= CCU_FEATURE_KEY_FIELD,
++		.update_bits	= CCU_MUX_KEY_VALUE,
+ 		.hw.init	= &rtc_32k_init_data,
+ 	},
+ };
+--- a/drivers/clk/sunxi-ng/ccu_common.h
++++ b/drivers/clk/sunxi-ng/ccu_common.h
+@@ -17,17 +17,14 @@
+ #define CCU_FEATURE_LOCK_REG		BIT(5)
+ #define CCU_FEATURE_MMC_TIMING_SWITCH	BIT(6)
+ #define CCU_FEATURE_SIGMA_DELTA_MOD	BIT(7)
+-#define CCU_FEATURE_KEY_FIELD		BIT(8)
+ #define CCU_FEATURE_CLOSEST_RATE	BIT(9)
+ #define CCU_FEATURE_DUAL_DIV		BIT(10)
+-#define CCU_FEATURE_UPDATE_BIT		BIT(11)
+-#define CCU_FEATURE_IOSC_CALIBRATION	BIT(12)
++#define CCU_FEATURE_IOSC_CALIBRATION	BIT(11)
+ 
+ /* MMC timing mode switch bit */
+ #define CCU_MMC_NEW_TIMING_MODE		BIT(30)
+ 
+-/* Some clocks need this bit to actually apply register changes */
+-#define CCU_SUNXI_UPDATE_BIT		BIT(27)
++#define CCU_MUX_KEY_VALUE		0x16aa0000
+ 
+ struct device_node;
+ 
+@@ -36,6 +33,7 @@ struct ccu_common {
+ 	u16		reg;
+ 	u16		lock_reg;
+ 	u32		prediv;
++	u32		update_bits;
+ 
+ 	unsigned long	min_rate;
+ 	unsigned long	max_rate;
+--- a/drivers/clk/sunxi-ng/ccu_div.c
++++ b/drivers/clk/sunxi-ng/ccu_div.c
+@@ -119,8 +119,7 @@ static int ccu_div_set_rate(struct clk_h
+ 
+ 	reg = readl(cd->common.base + cd->common.reg);
+ 	reg &= ~GENMASK(cd->div.width + cd->div.shift - 1, cd->div.shift);
+-	if (cd->common.features & CCU_FEATURE_UPDATE_BIT)
+-		reg |= CCU_SUNXI_UPDATE_BIT;
++	reg |= cd->common.update_bits;
+ 
+ 	writel(reg | (val << cd->div.shift),
+ 	       cd->common.base + cd->common.reg);
+--- a/drivers/clk/sunxi-ng/ccu_div.h
++++ b/drivers/clk/sunxi-ng/ccu_div.h
+@@ -215,7 +215,8 @@ struct ccu_div {
+ #define SUNXI_CCU_M_DATA_WITH_MUX_GATE_FEAT(_struct, _name, _parents, _reg, \
+ 					    _mshift, _mwidth,		\
+ 					    _muxshift, _muxwidth,	\
+-					    _gate, _flags, _features)	\
++					    _gate, _key_update,		\
++					    _flags, _features)		\
+ 	struct ccu_div _struct = {					\
+ 		.enable	= _gate,					\
+ 		.div	= _SUNXI_CCU_DIV(_mshift, _mwidth),		\
+@@ -223,6 +224,7 @@ struct ccu_div {
+ 		.common	= {						\
+ 			.reg		= _reg,				\
+ 			.features	= _features,			\
++			.update_bits	= _key_update,			\
+ 			.hw.init	= CLK_HW_INIT_PARENTS_DATA(_name, \
+ 								   _parents, \
+ 								   &ccu_div_ops, \
+@@ -237,7 +239,7 @@ struct ccu_div {
+ 	SUNXI_CCU_M_DATA_WITH_MUX_GATE_FEAT(_struct, _name, _parents, _reg, \
+ 					    _mshift, _mwidth,		\
+ 					    _muxshift, _muxwidth,	\
+-					    _gate, _flags, 0)
++					    _gate, 0, _flags, 0)
+ 
+ #define SUNXI_CCU_M_DATA_WITH_MUX(_struct, _name, _parents, _reg,	\
+ 				  _mshift, _mwidth,			\
+--- a/drivers/clk/sunxi-ng/ccu_gate.c
++++ b/drivers/clk/sunxi-ng/ccu_gate.c
+@@ -20,8 +20,7 @@ void ccu_gate_helper_disable(struct ccu_
+ 	spin_lock_irqsave(common->lock, flags);
+ 
+ 	reg = readl(common->base + common->reg);
+-	if (common->features & CCU_FEATURE_UPDATE_BIT)
+-		reg |= CCU_SUNXI_UPDATE_BIT;
++	reg |= common->update_bits;
+ 	writel(reg & ~gate, common->base + common->reg);
+ 
+ 	spin_unlock_irqrestore(common->lock, flags);
+@@ -46,8 +45,7 @@ int ccu_gate_helper_enable(struct ccu_co
+ 	spin_lock_irqsave(common->lock, flags);
+ 
+ 	reg = readl(common->base + common->reg);
+-	if (common->features & CCU_FEATURE_UPDATE_BIT)
+-		reg |= CCU_SUNXI_UPDATE_BIT;
++	reg |= common->update_bits;
+ 	writel(reg | gate, common->base + common->reg);
+ 
+ 	spin_unlock_irqrestore(common->lock, flags);
+--- a/drivers/clk/sunxi-ng/ccu_mux.c
++++ b/drivers/clk/sunxi-ng/ccu_mux.c
+@@ -12,8 +12,6 @@
+ #include "ccu_gate.h"
+ #include "ccu_mux.h"
+ 
+-#define CCU_MUX_KEY_VALUE		0x16aa0000
+-
+ static u16 ccu_mux_get_prediv(struct ccu_common *common,
+ 			      struct ccu_mux_internal *cm,
+ 			      int parent_index)
+@@ -203,11 +201,7 @@ int ccu_mux_helper_set_parent(struct ccu
+ 
+ 	reg = readl(common->base + common->reg);
+ 
+-	/* The key field always reads as zero. */
+-	if (common->features & CCU_FEATURE_KEY_FIELD)
+-		reg |= CCU_MUX_KEY_VALUE;
+-	if (common->features & CCU_FEATURE_UPDATE_BIT)
+-		reg |= CCU_SUNXI_UPDATE_BIT;
++	reg |= common->update_bits;
+ 
+ 	reg &= ~GENMASK(cm->width + cm->shift - 1, cm->shift);
+ 	writel(reg | (index << cm->shift), common->base + common->reg);
+--- a/drivers/clk/sunxi-ng/ccu_nm.c
++++ b/drivers/clk/sunxi-ng/ccu_nm.c
+@@ -219,6 +219,7 @@ static int ccu_nm_set_rate(struct clk_hw
+ 
+ 	reg |= (_nm.n - nm->n.offset) << nm->n.shift;
+ 	reg |= (_nm.m - nm->m.offset) << nm->m.shift;
++	reg |= nm->common.update_bits;
+ 	writel(reg, nm->common.base + nm->common.reg);
+ 
+ 	spin_unlock_irqrestore(nm->common.lock, flags);
