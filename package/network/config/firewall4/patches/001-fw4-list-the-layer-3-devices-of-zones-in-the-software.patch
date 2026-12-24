@@ -1,0 +1,66 @@
+From b25508586879c84607ca5d47443c291dc8e9442f Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 8 Nov 2026 12:55:54 +0100
+Subject: fw4: list the layer 3 devices of zones in the software flowtable
+
+fw4 builds the software flowtable from the device each zone network is
+set up on. A WireGuard interface has no such device, so its device is
+never listed and none of its flows is offloaded. A PPPoE interface
+contributes the Ethernet or VLAN device below it, while its pppoe
+device is listed only when another interface, such as wan6, names it.
+
+List the layer 3 device of each zone network as well. In QEMU (x86-64
+r37896, 6.18.55), a TCP transfer through WireGuard took the forward
+chain with 11024 to 45276 packets in 6 s before and with 6 to 7 after,
+IPv4 and IPv6, both directions, 3 runs each.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://github.com/openwrt/firewall4/pull/116
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+[adapted to the device list of 25.12, test left out]
+---
+ root/usr/share/ucode/fw4.uc | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -551,6 +551,13 @@ return {
+ 					if (fs.access(`/sys/class/net/${device}`))
+ 						push(devices, device);
+ 
++			// the layer 3 device of a zone network, such as a PPPoE or
++			// WireGuard interface
++			for (let zone in this.zones())
++				for (let device in zone.related_l3devs)
++					if (fs.access(`/sys/class/net/${device}`))
++						push(devices, device);
++
+ 			devices = sort(uniq(devices));
+ 		}
+ 
+@@ -2046,6 +2053,7 @@ return {
+ 
+ 		let match_devices = [];
+ 		let related_physdevs = [];
++		let related_l3devs = [];
+ 		let related_subnets = [];
+ 		let related_ubus_networks = [];
+ 		let match_subnets, masq_src_subnets, masq_dest_subnets;
+@@ -2071,6 +2079,9 @@ return {
+ 				if (net.physdev && !e.invert)
+ 					push(related_physdevs, net.physdev);
+ 
++				if (net.device && net.device != net.physdev && !e.invert)
++					push(related_l3devs, net.device);
++
+ 				push(related_subnets, ...(net.ipaddrs || []));
+ 			}
+ 		}
+@@ -2204,6 +2215,7 @@ return {
+ 
+ 		zone.related_subnets = related_subnets;
+ 		zone.related_physdevs = related_physdevs;
++		zone.related_l3devs = related_l3devs;
+ 
+ 		if (zone.masq || zone.masq6)
+ 			zone.dflags.snat = true;
