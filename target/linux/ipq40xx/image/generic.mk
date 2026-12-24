@@ -1,5 +1,5 @@
 DTS_DIR := $(DTS_DIR)/qcom
-DEVICE_VARS += NETGEAR_BOARD_ID NETGEAR_HW_ID
+DEVICE_VARS += NETGEAR_BOARD_ID NETGEAR_HW_ID NETGEAR_DNI_VERSION_PREFIX
 DEVICE_VARS += RAS_BOARD RAS_ROOTFS_SIZE RAS_VERSION
 DEVICE_VARS += WRGG_DEVNAME WRGG_SIGNATURE
 DEVICE_VARS += SUPPORTED_TELTONIKA_DEVICES
@@ -39,6 +39,7 @@ define Device/DniImage
 	$(call Device/FitzImage)
 	NETGEAR_BOARD_ID :=
 	NETGEAR_HW_ID :=
+	NETGEAR_DNI_VERSION_PREFIX :=
 	IMAGES += factory.img
 	IMAGE/factory.img := append-kernel | netgear-fit-padding | append-uImage-fakehdr filesystem | append-rootfs | pad-rootfs | netgear-dni
 	IMAGE/sysupgrade.bin := append-kernel | netgear-fit-padding | append-uImage-fakehdr filesystem | \
@@ -1061,6 +1062,40 @@ define Device/netgear_rbr50
 endef
 TARGET_DEVICES += netgear_rbr50
 
+define Device/netgear_rbx50-v2
+	$(call Device/DniImage)
+	DEVICE_VENDOR := NETGEAR
+	NETGEAR_HW_ID := 29765352+0+4000+512+2x2+2x2+4x4
+	SOC := qcom-ipq4019
+	DEVICE_DTS_CONFIG := config@2
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	UBINIZE_OPTS := -E 5
+	IMAGE/factory.img := append-kernel | pad-offset $$$$(BLOCKSIZE) 64 | \
+		append-uImage-fakehdr filesystem | pad-to $$$$(KERNEL_SIZE) | \
+		append-ubi | netgear-dni
+	IMAGE/sysupgrade.bin := append-kernel | pad-offset $$$$(BLOCKSIZE) 64 | \
+		append-uImage-fakehdr filesystem | sysupgrade-tar kernel=$$$$@ | \
+		append-metadata
+	DEVICE_PACKAGES += ath10k-firmware-qca9984-ct ipq-wifi-netgear_rbk50v2 \
+		kmod-leds-tlc591xx
+endef
+
+define Device/netgear_rbr50-v2
+	$(call Device/netgear_rbx50-v2)
+	DEVICE_MODEL := RBR50
+	DEVICE_VARIANT := v2
+	NAND_SIZE := 512m
+	KERNEL_SIZE := 6815744
+	ROOTFS_SIZE := 98041856
+	IMAGE_SIZE := 104857600
+	NETGEAR_BOARD_ID := RBR50
+	# stock web UI: at least 2.2.2.10 is required, above 2.2.2.13 the
+	# image may be written to the second firmware slot
+	NETGEAR_DNI_VERSION_PREFIX := .2.2.2.12.
+endef
+TARGET_DEVICES += netgear_rbr50-v2
+
 define Device/netgear_rbs50
 	$(call Device/netgear_rbx50)
 	DEVICE_MODEL := RBS50
@@ -1068,6 +1103,18 @@ define Device/netgear_rbs50
 	NETGEAR_BOARD_ID := RBS50
 endef
 TARGET_DEVICES += netgear_rbs50
+
+define Device/netgear_rbs50-v2
+	$(call Device/netgear_rbx50-v2)
+	DEVICE_MODEL := RBS50
+	DEVICE_VARIANT := v2
+	NAND_SIZE := 128m
+	KERNEL_SIZE := 6815744
+	ROOTFS_SIZE := 74448896
+	IMAGE_SIZE := 81264640
+	NETGEAR_BOARD_ID := RBS50
+endef
+TARGET_DEVICES += netgear_rbs50-v2
 
 define Device/netgear_srx60
 	$(call Device/netgear_orbi)
