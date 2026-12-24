@@ -1,0 +1,36 @@
+From 16ff6513a7d4316f615e5c14d5367aa577f21ca4 Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Sat, 26 Sep 2026 19:13:59 +0800
+Subject: [PATCH 1/2] dt-bindings: reset: mediatek: add MT7629 TOPRGU reset
+ indices
+
+Define all seven reset IDs documented in the MT7629 TOPRGU SWSYSRST
+register: INFRA, ETHDMA, DDRPHY, INFRA_AO, CONN, APMIXED and CONN_MCU.
+Use their register bit positions as reset IDs.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Link: https://patch.msgid.link/20260926-b4-mt7629-toprgu-v1-1-c124bf9ac273@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ include/dt-bindings/reset/mt7629-resets.h | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/include/dt-bindings/reset/mt7629-resets.h
++++ b/include/dt-bindings/reset/mt7629-resets.h
+@@ -53,6 +53,15 @@
+ #define MT7629_PCIE0_USER_RST			30
+ #define MT7629_PCIE0_PIPE_RST			31
+ 
++/* TOPRGU resets */
++#define MT7629_TOPRGU_INFRA_SW_RST		0
++#define MT7629_TOPRGU_ETHDMA_SW_RST		1
++#define MT7629_TOPRGU_DDRPHY_SW_RST		6
++#define MT7629_TOPRGU_INFRA_AO_SW_RST		8
++#define MT7629_TOPRGU_CONN_SW_RST		9
++#define MT7629_TOPRGU_APMIXED_SW_RST		10
++#define MT7629_TOPRGU_CONN_MCU_SW_RST		12
++
+ /* SSUSB Subsystem resets */
+ #define MT7629_SSUSB_PHY_PWR_RST		3
+ #define MT7629_SSUSB_MAC_PWR_RST		4
