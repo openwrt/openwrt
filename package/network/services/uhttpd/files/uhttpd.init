@@ -281,11 +281,11 @@ uhttpd_vrf_trigger()
 	local cfg="$1"
 	local vrf
 
-	# An instance in a VRF is not started at boot. If no listen address
-	# points to an interface, no interface trigger would start it later,
-	# so any interface coming up starts it.
+	# An instance in a VRF is not started at boot, and it has to be started
+	# again when the VRF device was recreated. The interface with the listen
+	# address may not change then, so any interface coming up starts it.
 	config_get vrf "$cfg" vrf
-	[ -n "$vrf" ] && [ -z "$(uhttpd_interfaces "$cfg")" ] && all=1
+	[ -n "$vrf" ] && all=1
 }
 
 service_triggers()
