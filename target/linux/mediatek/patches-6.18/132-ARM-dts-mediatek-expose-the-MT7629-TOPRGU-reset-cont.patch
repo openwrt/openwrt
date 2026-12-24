@@ -1,0 +1,23 @@
+From 0174ba50d5fc72cab1f727c03bf4180d83c6ab2d Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Sat, 26 Sep 2026 16:38:08 +0800
+Subject: [PATCH] ARM: dts: mediatek: expose the MT7629 TOPRGU reset controller
+
+The watchdog block also provides subsystem resets through TOPRGU.
+Add #reset-cells so that devices can reference these reset lines.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+---
+ arch/arm/boot/dts/mediatek/mt7629.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/boot/dts/mediatek/mt7629.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7629.dtsi
+@@ -144,6 +144,7 @@
+ 			compatible = "mediatek,mt7629-wdt",
+ 				     "mediatek,mt6589-wdt";
+ 			reg = <0x10212000 0x100>;
++			#reset-cells = <1>;
+ 		};
+ 
+ 		pio: pinctrl@10217000 {
