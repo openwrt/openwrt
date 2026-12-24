@@ -159,6 +159,10 @@ platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	nradio,c8-660)
+		CI_UBIPART="ubi"
+		nand_do_upgrade "$1"
+		;;
 	abt,asr3000|\
 	acer,predator-w6x-ubootmod|\
 	asus,rt-ax59u-ubi|\
@@ -424,6 +428,9 @@ platform_check_image() {
 	[ "$#" -gt 1 ] && return 1
 
 	case "$board" in
+	nradio,c8-660)
+	nand_do_platform_check "$board" "$1"
+	;;
 	abt,asr3000|\
 	acer,predator-w6x-ubootmod|\
 	asus,rt-ax59u-ubi|\
