@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dawid Czaja <czaja52@gmail.com>
+Date: Mon, 16 Nov 2026 18:00:00 +0100
+Subject: [PATCH] an7581: add uboot chainloader for Zyxel EE3301-00 (UBI, full flash)
+
+Second chainloader variant for the Zyxel EE3301-00. The vendor firmware is
+removed: the vendor U-Boot (bootflag = 0) loads this chainloader from the
+first 2 MiB of its `tclinux` slot, and the rest of the flash up to the radio
+calibration (`art`) is a single UBI device with ubootenv, ubootenv2,
+recovery, fit and rootfs_data volumes.
+
+The environment lives only in UBI (the board has no eMMC). The default boot
+reads `fit` and falls back to the `recovery` volume, so no TFTP is needed
+for recovery.
+
+The change and this description were prepared with the help of an AI
+assistant (Claude, Anthropic).
+
+Signed-off-by: Dawid Czaja <czaja52@gmail.com>
+---
+--- /dev/null
++++ b/configs/an7581_ee3301_ubi_defconfig
+@@ -0,0 +1,108 @@
++CONFIG_ARM=y
++CONFIG_ARCH_AIROHA=y
++CONFIG_AUTOBOOT_KEYED=y
++CONFIG_AUTOBOOT_MENU_SHOW=y
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_TARGET_AN7581=y
++CONFIG_TEXT_BASE=0x81E00000
++CONFIG_SYS_MALLOC_F_LEN=0x4000
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_ENV_SIZE=0x4000
++CONFIG_ENV_OFFSET=0x7c000
++CONFIG_DM_GPIO=y
++CONFIG_DEFAULT_DEVICE_TREE="airoha/an7581-ee3301-ubi"
++CONFIG_SYS_LOAD_ADDR=0x81800000
++CONFIG_BUILD_TARGET="u-boot.bin"
++# CONFIG_EFI_LOADER is not set
++CONFIG_FIT=y
++CONFIG_FIT_VERBOSE=y
++CONFIG_BOOTDELAY=30
++CONFIG_DEFAULT_FDT_FILE="an7581-ee3301-ubi"
++CONFIG_SYS_PBSIZE=1049
++CONFIG_SYS_CONSOLE_IS_IN_ENV=y
++# CONFIG_DISPLAY_BOARDINFO is not set
++CONFIG_HUSH_PARSER=y
++CONFIG_SYS_PROMPT="U-Boot> "
++CONFIG_SYS_MAXARGS=8
++CONFIG_CMD_BOOTZ=y
++CONFIG_CMD_BOOTMENU=y
++# CONFIG_CMD_ELF is not set
++# CONFIG_CMD_XIMG is not set
++CONFIG_CMD_BIND=y
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_MMC=y
++CONFIG_CMD_MTD=y
++CONFIG_CMD_SF_TEST=y
++CONFIG_CMD_SPI=y
++# CONFIG_CMD_SETEXPR is not set
++CONFIG_CMD_PING=y
++CONFIG_CMD_EXT4=y
++CONFIG_CMD_FAT=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_CMD_MTDPARTS=y
++CONFIG_CMD_LOG=y
++CONFIG_OF_UPSTREAM=y
++CONFIG_ENV_OVERWRITE=y
++# CONFIG_ENV_IS_IN_MMC is not set
++# CONFIG_ENV_IS_IN_MTD is not set
++CONFIG_ENV_RELOC_GD_ENV_ADDR=y
++CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG=y
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_SYS_RX_ETH_BUFFER=8
++CONFIG_REGMAP=y
++CONFIG_SYSCON=y
++CONFIG_CLK=y
++CONFIG_DMA=y
++CONFIG_LED=y
++CONFIG_LED_GPIO=y
++CONFIG_MMC_HS200_SUPPORT=y
++CONFIG_MMC_MTK=y
++CONFIG_MTD=y
++CONFIG_DM_MTD=y
++CONFIG_MTD_SPI_NAND=y
++CONFIG_DM_SPI_FLASH=y
++CONFIG_SPI_FLASH_EON=y
++CONFIG_SPI_FLASH_GIGADEVICE=y
++CONFIG_SPI_FLASH_ISSI=y
++CONFIG_SPI_FLASH_MACRONIX=y
++CONFIG_SPI_FLASH_MICRON=y
++CONFIG_SPI_FLASH_SPANSION=y
++CONFIG_SPI_FLASH_STMICRO=y
++CONFIG_SPI_FLASH_WINBOND=y
++CONFIG_SPI_FLASH_MTD=y
++CONFIG_AIROHA_ETH=y
++CONFIG_DM_MDIO=y
++CONFIG_CMD_MII=y
++CONFIG_CMD_MDIO=y
++CONFIG_PHY=y
++CONFIG_PINCTRL=y
++CONFIG_PINCTRL_AIROHA_AN7581=y
++CONFIG_POWER_DOMAIN=y
++CONFIG_DM_REGULATOR=y
++CONFIG_DM_REGULATOR_FIXED=y
++CONFIG_RAM=y
++CONFIG_DM_SERIAL=y
++CONFIG_SYS_NS16550=y
++CONFIG_SPI=y
++CONFIG_DM_SPI=y
++CONFIG_AIROHA_SNFI_SPI=y
++CONFIG_CMD_UBI=y
++# CONFIG_CMD_UBI_RENAME is not set
++CONFIG_CMD_UBIFS=y
++CONFIG_ENV_IS_IN_UBI=y
++CONFIG_ENV_REDUNDANT=y
++CONFIG_ENV_UBI_PART="ubi"
++CONFIG_ENV_UBI_VOLUME="ubootenv"
++CONFIG_ENV_UBI_VOLUME_REDUND="ubootenv2"
++CONFIG_ENV_UBI_VID_OFFSET=0
++CONFIG_MTD_UBI=y
++CONFIG_MTD_UBI_MODULE=y
++CONFIG_MTD_UBI_WL_THRESHOLD=4096
++CONFIG_MTD_UBI_BEB_LIMIT=20
++# CONFIG_MTD_UBI_FASTMAP is not set
++CONFIG_UBI_BLOCK=y
++# CONFIG_UBIFS_SILENCE_MSG is not set
++# CONFIG_UBIFS_SILENCE_DEBUG_DUMP is not set
++CONFIG_ENV_USE_DEFAULT_ENV_TEXT_FILE=y
++CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="defenvs/an7581_ee3301_ubi_env"
++CONFIG_SHA512=y
+--- /dev/null
++++ b/defenvs/an7581_ee3301_ubi_env
+@@ -0,0 +1,24 @@
++loadaddr=0x81800000
++initaddr=0x89000000
++ipaddr=192.168.1.1
++serverip=192.168.1.141
++bootfile=openwrt-airoha-an7581-zyxel_ee3301-00-ubi-initramfs-recovery.itb
++bootled_pwr=power:green
++bootled_rec=power:red
++bootconf=config-1
++boot_ubi=ubi part ubi && run boot_production ; run boot_recovery
++boot_production=led $bootled_pwr on ; run ubi_read_production && bootm $loadaddr#$bootconf ; led $bootled_pwr off
++boot_recovery=led $bootled_rec on ; ubi part ubi && run ubi_read_recovery && bootm $initaddr#$bootconf ; led $bootled_rec off
++boot_tftp=tftpboot $initaddr $bootfile && bootm $initaddr#$bootconf
++ubi_read_production=ubi read $loadaddr fit && iminfo $loadaddr
++ubi_read_recovery=ubi check recovery && ubi read $initaddr recovery && iminfo $initaddr
++bootcmd=run boot_ubi
++bootdelay=3
++bootmenu_confirm_return=askenv - Press ENTER to return to menu ; bootmenu 60
++bootmenu_default=0
++bootmenu_delay=3
++bootmenu_title=      34m( ( ( mOpenWrt34m ) ) )
++bootmenu_0=Run default boot command.=run boot_ubi
++bootmenu_1=Boot recovery system from flash.=run boot_recovery ; run bootmenu_confirm_return
++bootmenu_2=Boot system via TFTP.=run boot_tftp ; run bootmenu_confirm_return
++bootmenu_3=Reboot.=reset
+--- /dev/null
++++ b/dts/upstream/src/arm64/airoha/an7581-ee3301-ubi.dts
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/dts-v1/;
++
++/* Bootloader installs ATF here */
++/memreserve/ 0x80000000 0x200000;
++
++#include <dt-bindings/input/linux-event-codes.h>
++#include <dt-bindings/gpio/gpio.h>
++#include "en7581.dtsi"
++
++/ {
++	model = "Zyxel EE3301-00 (UBI)";
++	compatible = "zyxel,ee3301-00-ubi", "airoha,an7581", "airoha,en7581";
++
++	aliases {
++		serial0 = &uart1;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++		linux,usable-memory-range = <0x0 0x80200000 0x0 0x7fe00000>;
++	};
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x0 0x80000000 0x0 0x20000000>;
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-restart {
++			label = "reset";
++			gpios = <&en7581_pinctrl 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++	};
++
++	gpio-leds {
++		compatible = "gpio-leds";
++
++		/* stock zyled-green-pwr, active HIGH */
++		led_power_green {
++			label = "power:green";
++			gpios = <&en7581_pinctrl 17 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++		};
++
++		/* stock zyled-red-pwr */
++		led_power_red {
++			label = "power:red";
++			gpios = <&en7581_pinctrl 14 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		/* stock zyled-green-status */
++		led_status_green {
++			label = "status:green";
++			gpios = <&en7581_pinctrl 18 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		/* stock zyled-amber-status */
++		led_status_amber {
++			label = "status:amber";
++			gpios = <&en7581_pinctrl 23 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++	};
++};
++
++&snfi {
++	status = "okay";
++};
++
++&spi_nand {
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		/* BL2/FIP, vendor U-Boot, zloader FIT (0x60000), env (0x7c000) */
++		bootloader@0 {
++			label = "bootloader";
++			reg = <0x00000000 0x00080000>;
++			read-only;
++		};
++
++		/* this chainloader (vendor "tclinux" slot, boot flag 0) */
++		chainloader@80000 {
++			label = "chainloader";
++			reg = <0x00080000 0x00200000>;
++			read-only;
++		};
++
++		/* single UBI: ubootenv, ubootenv2, recovery, fit, rootfs_data */
++		ubi@280000 {
++			label = "ubi";
++			reg = <0x00280000 0x1ba00000>;
++		};
++
++		/* vendor "art": radio calibration data */
++		art@1bc80000 {
++			label = "art";
++			reg = <0x1bc80000 0x00380000>;
++			read-only;
++		};
++	};
++};
++
++&en7581_pinctrl {
++	gpio-ranges = <&en7581_pinctrl 0 13 47>;
++
++	pcie0_rst_pins: pcie0-rst-pins {
++		conf {
++			pins = "pcie_reset0";
++			drive-open-drain = <1>;
++		};
++	};
++};
++
++&pcie0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&pcie0_rst_pins>;
++	status = "okay";
++};
++
++&i2c0 {
++	status = "okay";
++};
++
++&eth {
++	status = "okay";
++};
++
++&gdm1 {
++	status = "okay";
++};
+--- /dev/null
++++ b/arch/arm/dts/an7581-ee3301-ubi-u-boot.dtsi
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++
++#include "an7581-ee3301-u-boot.dtsi"

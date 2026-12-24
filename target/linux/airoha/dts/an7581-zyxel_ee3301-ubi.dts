@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Zyxel EE3301-00, full flash: the vendor U-Boot (boot flag 0) loads the
+ * U-Boot chainloader from the start of the "tclinux" slot, which boots
+ * OpenWrt from a single UBI with the ubootenv, ubootenv2, recovery, fit
+ * and rootfs_data volumes. Never use the vendor "ATSW" command on this
+ * layout: it rewrites a block that belongs to UBI here.
+ */
+
+/dts-v1/;
+
+#include "an7581-zyxel_ee3301.dtsi"
+
+/ {
+	model = "Zyxel EE3301-00 (UBI)";
+	compatible = "zyxel,ee3301-00-ubi", "airoha,an7581", "airoha,en7581";
+};
+
+&spi_nand {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x0 0x80000>;
+			read-only;
+		};
+
+		/* written from the vendor U-Boot only, it goes through its BMT */
+		partition@80000 {
+			label = "chainloader";
+			reg = <0x80000 0x200000>;
+			read-only;
+		};
+
+		/* same offset and size as in the chainloader */
+		partition@280000 {
+			label = "ubi";
+			reg = <0x280000 0x1ba00000>;
+			compatible = "linux,ubi";
+
+			volumes {
+				ubi_rootfs: ubi-volume-fit {
+					volname = "fit";
+				};
+			};
+		};
+
+		/* calibration data, the last block holds the vendor boot flag */
+		partition@1bc80000 {
+			label = "art";
+			reg = <0x1bc80000 0x380000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				eeprom_art: eeprom@40000 {
+					reg = <0x40000 0x1e00>;
+				};
+			};
+		};
+
+		/*
+		 * Vendor U-Boot environment at the end of "bootloader".
+		 * Listed last so that the mtd numbering above is kept.
+		 */
+		partition@7c000 {
+			label = "stock-env";
+			reg = <0x7c000 0x4000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "u-boot,env";
+
+				macaddr_stock_env: ethaddr {
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+	};
+};
