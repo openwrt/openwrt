@@ -1,3 +1,12 @@
+From 088eea282d0b6b33d089440e097422b7d4256145 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@openwrt.org>
+Date: Tue, 17 Dec 2013 15:59:29 +0000
+Subject: [PATCH] iproute2: reduce .ipk package size from ~100k down to ~60k
+
+Signed-off-by: Felix Fietkau <nbd@openwrt.org>
+
+SVN-Revision: 39119
+---
 --- a/ip/Makefile
 +++ b/ip/Makefile
 @@ -19,6 +19,13 @@ RTMONOBJ=rtmon.o
@@ -28,7 +37,7 @@
 @@ -59,11 +59,17 @@ static void usage(void)
  	fprintf(stderr,
  		"Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
- 		"       ip [ -force ] -batch filename\n"
+ 		"       ip [ -force ] -b[atch] filename\n"
 +#ifndef IPROUTE2_TINY
  		"where  OBJECT := { address | addrlabel | fou | help | ila | ioam | l2tp | link |\n"
  		"                   macsec | maddress | monitor | mptcp | mroute | mrule |\n"
@@ -40,8 +49,8 @@
 +		"                   neighbor | neighbour | netns | route |\n"
 +		"                   rule | stats | token | tunnel }\n"
 +#endif
- 		"       OPTIONS := { -V[ersion] | -s[tatistics] | -d[etails] | -r[esolve] |\n"
- 		"                    -h[uman-readable] | -iec | -j[son] | -p[retty] |\n"
+ 		"       OPTIONS := { -V[ersion] | -he[lp] | -s[tatistics] | -d[etails] |\n"
+ 		"                    -r[esolve] | -h[uman-readable] | -iec | -j[son] | -p[retty] |\n"
  		"                    -f[amily] { inet | inet6 | mpls | bridge | link } |\n"
 @@ -86,37 +92,49 @@ static const struct cmd {
  	int (*func)(int argc, char **argv);
