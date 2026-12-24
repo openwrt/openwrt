@@ -6,6 +6,11 @@ board=$(board_name)
 board_config_update
 
 case $board in
+nradio,c8-660)
+	ucidef_set_led_default "power" "POWER" "blue:power" "1"
+	ucidef_set_led_netdev "wifi" "WIFI" "blue:wlan" "phy0-ap0" "link tx rx"
+	ucidef_set_led_netdev "wifi5g" "WIFI5G" "blue:wlan" "phy1-ap0" "link tx rx"
+	;;
 airpi,ap3000m)
 	ucidef_set_led_netdev "wlan2g" "WLAN2G" "orange:wlan-2ghz" "phy0-ap0" "link tx rx"
 	ucidef_set_led_netdev "wlan5g" "WLAN5G" "white:wlan-5ghz" "phy1-ap0" "link tx rx"
