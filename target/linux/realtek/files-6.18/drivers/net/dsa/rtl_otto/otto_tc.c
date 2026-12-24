@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <net/dsa.h>
+#include <net/netfilter/nf_tables_offload.h>
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
@@ -27,6 +28,9 @@ struct rtl83xx_flow {
 	struct list_head list;
 	struct otto_dsa_priv *priv;
 	struct pie_rule rule;
+	u32 prio;
+	const void *mask;	/* flower's mask, shared by its filters of one pref, NULL for nft */
+	u32 mask_seq;		/* when flower added that mask */
 	u32 flags;
 	bool may_match_bcast;
 };
@@ -70,6 +74,17 @@ struct rtl83xx_flow {
 #define RTL93XX_SFLOW_CTRL_CPU_SEL		BIT(1)
 #define RTL93XX_SFLOW_PORT_CTRL(ctrl, port)	((ctrl) + 4 + ((port) * 4))
 #define RTL93XX_SFLOW_PORT_RATE_INGRESS		GENMASK(15, 0)
+
+/* Whether a rule comes from nft and not from tc flower. nft keeps the key and the
+ * mask of a rule in one struct, where flower shares its masks between filters.
+ */
+static bool otto_tc_rule_is_nft(const struct flow_rule *rule)
+{
+	const struct nft_flow_match *match = container_of(rule->match.dissector,
+							  struct nft_flow_match, dissector);
+
+	return rule->match.key == &match->key && rule->match.mask == &match->mask;
+}
 
 /* Parse the flow rule for the matching conditions */
 static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
@@ -607,12 +622,35 @@ static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *
 	return best;
 }
 
+/* tc tries the rules of a port by pref, and within one pref flower tries its masks in the
+ * order it added them. Its filters of one pref share their masks, and a new one goes to the
+ * end of its list. The rules of an nft chain have one priority and match in the order they
+ * were added, so each counts as a mask of its own; nft frees them once it is done.
+ */
+static void otto_tc_flow_mask_seq(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	struct rtl83xx_flow *f;
+	u32 last = 0;
+
+	list_for_each_entry(f, &priv->tc_flows, list) {
+		if (flow->mask && f->mask == flow->mask) {
+			flow->mask_seq = f->mask_seq;
+			return;
+		}
+		last = max(last, f->mask_seq);
+	}
+
+	flow->mask_seq = last + 1;
+}
+
 /* Install the rule of a flow in the first free entry of its port's logical block */
 static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow,
 			      struct netlink_ext_ack *extack)
 {
 	int first = otto_tc_lblock_pick(priv, flow);
 	int err = -EBUSY;
+
+	otto_tc_flow_mask_seq(priv, flow);
 
 	if (first < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "no free PIE entry with a template for this rule");
@@ -690,6 +728,9 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	}
 
 	flow->cookie = f->cookie;
+	flow->prio = f->common.prio;
+	if (!otto_tc_rule_is_nft(flow_cls_offload_flow_rule(f)))
+		flow->mask = flow_cls_offload_flow_rule(f)->match.mask;
 	flow->priv = priv;
 	flow->may_match_bcast = may_match_bcast;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
