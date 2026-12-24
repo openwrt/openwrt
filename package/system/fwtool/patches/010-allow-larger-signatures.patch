@@ -1,0 +1,46 @@
+From: Paul Spooren <mail@aparcar.org>
+Subject: [PATCH] fwtool: allow larger signatures and fail if they don't fit
+
+Post-quantum SSH signatures take about 5 KB (ML-DSA-44 with Ed25519) to
+10 KB (ML-DSA-87), more than the limit of 1 KB. Raise it to 16 KB.
+Existing versions can extract such signatures, only appending them was
+limited.
+
+If the data was too large, the return value of ftruncate() replaced the
+error, so the image was left unsigned with exit code 0. Return the error.
+
+Signed-off-by: Paul Spooren <mail@aparcar.org>
+---
+--- a/fwtool.c
++++ b/fwtool.c
+@@ -23,7 +23,7 @@
+ #include "crc32.h"
+ 
+ #define METADATA_MAXLEN		30 * 1024
+-#define SIGNATURE_MAXLEN	1 * 1024
++#define SIGNATURE_MAXLEN	16 * 1024
+ 
+ #define BUFLEN			(METADATA_MAXLEN + SIGNATURE_MAXLEN + 1024)
+ 
+@@ -123,8 +123,10 @@
+ 			break;
+ 
+ 		maxlen -= len;
+-		if (maxlen < 0)
++		if (maxlen < 0) {
++			msg("Error: data to append is too large\n");
+ 			return 1;
++		}
+ 
+ 		tr->size += len;
+ 		trailer_update_crc(tr, buf, len);
+@@ -216,8 +218,7 @@
+ 
+ 	if (ret) {
+ 		fflush(firmware_file);
+-		ret = ftruncate(fileno(firmware_file), file_len);
+-		if (ret < 0)
++		if (ftruncate(fileno(firmware_file), file_len) < 0)
+ 			msg("Error during ftruncate: %m\n");
+ 	}
+ 
