@@ -1,0 +1,373 @@
+From c9a0ac8ba3706f601c1c42a97ec1b0243e1057ec Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:52:26 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add CPU operating points
+
+Add the speed grade cell of the SID and OPP tables for both CPU
+clusters, with the voltages of each speed grade from Allwinner's
+kernel for a 26 MHz oscillator. Boards that describe their CPU supplies
+include the tables.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../dts/allwinner/sun60i-a733-cpu-opp.dtsi    | 339 ++++++++++++++++++
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi |   4 +
+ 2 files changed, 343 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/allwinner/sun60i-a733-cpu-opp.dtsi
+
+--- /dev/null
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-cpu-opp.dtsi
+@@ -0,0 +1,339 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++
++/ {
++	cpu_l_opp_table: opp-table-cpul {
++		compatible = "allwinner,sun60i-a733-operating-points";
++		nvmem-cells = <&cpu_speed_grade>;
++		opp-shared;
++
++		opp-416000000 {
++			opp-hz = /bits/ 64 <416000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-728000000 {
++			opp-hz = /bits/ 64 <728000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-780000000 {
++			opp-hz = /bits/ 64 <780000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1fe>;
++		};
++
++		opp-1014000000 {
++			opp-hz = /bits/ 64 <1014000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1092000000 {
++			opp-hz = /bits/ 64 <1092000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x02>;
++		};
++
++		opp-1196000000 {
++			opp-hz = /bits/ 64 <1196000000>;
++			opp-microvolt-speed0 = <800000>;
++			opp-microvolt-speed1 = <850000>;
++			opp-microvolt-speed2 = <800000>;
++			opp-microvolt-speed3 = <800000>;
++			opp-microvolt-speed4 = <800000>;
++			opp-microvolt-speed5 = <800000>;
++			opp-microvolt-speed6 = <800000>;
++			opp-microvolt-speed7 = <800000>;
++			opp-microvolt-speed8 = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1300000000 {
++			opp-hz = /bits/ 64 <1300000000>;
++			opp-microvolt-speed1 = <900000>;
++			opp-microvolt-speed2 = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x06>;
++		};
++
++		opp-1404000000 {
++			opp-hz = /bits/ 64 <1404000000>;
++			opp-microvolt-speed0 = <800000>;
++			opp-microvolt-speed1 = <950000>;
++			opp-microvolt-speed2 = <850000>;
++			opp-microvolt-speed3 = <860000>;
++			opp-microvolt-speed4 = <840000>;
++			opp-microvolt-speed5 = <800000>;
++			opp-microvolt-speed6 = <840000>;
++			opp-microvolt-speed7 = <800000>;
++			opp-microvolt-speed8 = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1508000000 {
++			opp-hz = /bits/ 64 <1508000000>;
++			opp-microvolt-speed1 = <1000000>;
++			opp-microvolt-speed2 = <900000>;
++			opp-microvolt-speed4 = <880000>;
++			opp-microvolt-speed5 = <820000>;
++			opp-microvolt-speed7 = <820000>;
++			opp-microvolt-speed8 = <820000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b6>;
++		};
++
++		opp-1586000000 {
++			opp-hz = /bits/ 64 <1586000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-1612000000 {
++			opp-hz = /bits/ 64 <1612000000>;
++			opp-microvolt-speed1 = <1050000>;
++			opp-microvolt-speed2 = <950000>;
++			opp-microvolt-speed4 = <920000>;
++			opp-microvolt-speed5 = <860000>;
++			opp-microvolt-speed7 = <860000>;
++			opp-microvolt-speed8 = <840000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b6>;
++		};
++
++		opp-1716000000 {
++			opp-hz = /bits/ 64 <1716000000>;
++			opp-microvolt-speed2 = <1000000>;
++			opp-microvolt-speed4 = <960000>;
++			opp-microvolt-speed5 = <900000>;
++			opp-microvolt-speed7 = <900000>;
++			opp-microvolt-speed8 = <860000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b4>;
++		};
++
++		opp-1794000000 {
++			opp-hz = /bits/ 64 <1794000000>;
++			opp-microvolt-speed0 = <1000000>;
++			opp-microvolt-speed2 = <1050000>;
++			opp-microvolt-speed4 = <1000000>;
++			opp-microvolt-speed5 = <950000>;
++			opp-microvolt-speed7 = <950000>;
++			opp-microvolt-speed8 = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b5>;
++		};
++	};
++
++	cpu_b_opp_table: opp-table-cpub {
++		compatible = "allwinner,sun60i-a733-operating-points";
++		nvmem-cells = <&cpu_speed_grade>;
++		opp-shared;
++
++		opp-416000000 {
++			opp-hz = /bits/ 64 <416000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-728000000 {
++			opp-hz = /bits/ 64 <728000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-780000000 {
++			opp-hz = /bits/ 64 <780000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1fe>;
++		};
++
++		opp-1014000000 {
++			opp-hz = /bits/ 64 <1014000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1196000000 {
++			opp-hz = /bits/ 64 <1196000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1300000000 {
++			opp-hz = /bits/ 64 <1300000000>;
++			opp-microvolt = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x02>;
++		};
++
++		opp-1404000000 {
++			opp-hz = /bits/ 64 <1404000000>;
++			opp-microvolt-speed0 = <800000>;
++			opp-microvolt-speed1 = <850000>;
++			opp-microvolt-speed2 = <800000>;
++			opp-microvolt-speed3 = <820000>;
++			opp-microvolt-speed4 = <800000>;
++			opp-microvolt-speed5 = <800000>;
++			opp-microvolt-speed6 = <800000>;
++			opp-microvolt-speed7 = <800000>;
++			opp-microvolt-speed8 = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1508000000 {
++			opp-hz = /bits/ 64 <1508000000>;
++			opp-microvolt-speed0 = <800000>;
++			opp-microvolt-speed1 = <900000>;
++			opp-microvolt-speed2 = <800000>;
++			opp-microvolt-speed3 = <860000>;
++			opp-microvolt-speed4 = <820000>;
++			opp-microvolt-speed5 = <800000>;
++			opp-microvolt-speed6 = <800000>;
++			opp-microvolt-speed7 = <800000>;
++			opp-microvolt-speed8 = <800000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1ff>;
++		};
++
++		opp-1586000000 {
++			opp-hz = /bits/ 64 <1586000000>;
++			opp-microvolt = <850000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-1612000000 {
++			opp-hz = /bits/ 64 <1612000000>;
++			opp-microvolt-speed1 = <950000>;
++			opp-microvolt-speed2 = <850000>;
++			opp-microvolt-speed3 = <900000>;
++			opp-microvolt-speed4 = <840000>;
++			opp-microvolt-speed5 = <820000>;
++			opp-microvolt-speed6 = <850000>;
++			opp-microvolt-speed7 = <820000>;
++			opp-microvolt-speed8 = <820000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1fe>;
++		};
++
++		opp-1690000000 {
++			opp-hz = /bits/ 64 <1690000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-1716000000 {
++			opp-hz = /bits/ 64 <1716000000>;
++			opp-microvolt-speed1 = <1000000>;
++			opp-microvolt-speed2 = <900000>;
++			opp-microvolt-speed4 = <870000>;
++			opp-microvolt-speed5 = <850000>;
++			opp-microvolt-speed7 = <850000>;
++			opp-microvolt-speed8 = <840000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b6>;
++		};
++
++		opp-1794000000 {
++			opp-hz = /bits/ 64 <1794000000>;
++			opp-microvolt-speed0 = <950000>;
++			opp-microvolt-speed1 = <1050000>;
++			opp-microvolt-speed2 = <950000>;
++			opp-microvolt-speed4 = <920000>;
++			opp-microvolt-speed5 = <900000>;
++			opp-microvolt-speed7 = <900000>;
++			opp-microvolt-speed8 = <870000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b7>;
++		};
++
++		opp-1898000000 {
++			opp-hz = /bits/ 64 <1898000000>;
++			opp-microvolt-speed0 = <1000000>;
++			opp-microvolt-speed2 = <1000000>;
++			opp-microvolt-speed4 = <970000>;
++			opp-microvolt-speed5 = <940000>;
++			opp-microvolt-speed7 = <940000>;
++			opp-microvolt-speed8 = <900000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b5>;
++		};
++
++		opp-1950000000 {
++			opp-hz = /bits/ 64 <1950000000>;
++			opp-microvolt-speed4 = <1000000>;
++			opp-microvolt-speed5 = <970000>;
++			opp-microvolt-speed7 = <970000>;
++			opp-microvolt-speed8 = <930000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b0>;
++		};
++
++		opp-1976000000 {
++			opp-hz = /bits/ 64 <1976000000>;
++			opp-microvolt = <1050000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x01>;
++		};
++
++		opp-2002000000 {
++			opp-hz = /bits/ 64 <2002000000>;
++			opp-microvolt-speed2 = <1050000>;
++			opp-microvolt-speed4 = <1050000>;
++			opp-microvolt-speed5 = <1000000>;
++			opp-microvolt-speed7 = <1000000>;
++			opp-microvolt-speed8 = <960000>;
++			clock-latency-ns = <244144>; /* 8 32k periods */
++			opp-supported-hw = <0x1b4>;
++		};
++	};
++};
++
++&cpu0 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu1 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu2 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu3 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu4 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu5 {
++	operating-points-v2 = <&cpu_l_opp_table>;
++};
++
++&cpu6 {
++	operating-points-v2 = <&cpu_b_opp_table>;
++};
++
++&cpu7 {
++	operating-points-v2 = <&cpu_b_opp_table>;
++};
+\ No newline at end of file
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -768,6 +768,10 @@
+ 			ths_calibration: ths-calibration@44 {
+ 				reg = <0x44 0xa>;
+ 			};
++
++			cpu_speed_grade: cpu-speed-grade@24c {
++				reg = <0x24c 0x4>;
++			};
+ 		};
+ 
+ 		gic: interrupt-controller@3400000 {

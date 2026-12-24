@@ -1,0 +1,92 @@
+From 8b9c11ccc9d53efc765435b26ccc06b0b9b76120 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 03:19:03 +0000
+Subject: [PATCH] cpufreq: sun50i: Add A733 speed bin support
+
+The A733 keeps its speed bin code in SID byte 0x24d, with a backup copy
+in byte 0x24e that takes precedence once programmed. Nine codes select
+distinct voltage sets; every other code gets the voltages of code 0x01,
+the conservative set that Allwinner's own kernel falls back to. The SID
+is addressed in 32-bit words, so the speed bin cell is the word at 0x24c
+and the decode takes both bytes from it.
+
+Add the A733 to the speed bin driver and keep the generic cpufreq-dt
+device from probing on it.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -112,6 +112,7 @@ static const struct of_device_id blockli
+ 	{ .compatible = "allwinner,sun50i-h616", },
+ 	{ .compatible = "allwinner,sun50i-h618", },
+ 	{ .compatible = "allwinner,sun50i-h700", },
++	{ .compatible = "allwinner,sun60i-a733", },
+ 
+ 	{ .compatible = "apple,arm-platform", },
+ 
+--- a/drivers/cpufreq/sun50i-cpufreq-nvmem.c
++++ b/drivers/cpufreq/sun50i-cpufreq-nvmem.c
+@@ -152,6 +152,33 @@ static u32 sun50i_h616_efuse_xlate(u32 s
+ 	return value;
+ }
+ 
++static u32 sun60i_a733_efuse_xlate(u32 speedbin)
++{
++	u32 bak = (speedbin >> 16) & 0xff;
++	u32 ori = (speedbin >> 8) & 0xff;
++	u32 code;
++
++	/* A programmed backup copy supersedes the original speed bin. */
++	code = bak ? bak : ori;
++
++	switch (code) {
++	case 0x00:
++	case 0x01:
++	case 0x02:
++	case 0x03:
++	case 0x04:
++	case 0x05:
++	case 0x06:
++		return code;
++	case 0x14:
++		return 7;
++	case 0x15:
++		return 8;
++	default:
++		return 1;
++	}
++}
++
+ static struct sunxi_cpufreq_data sun50i_h6_cpufreq_data = {
+ 	.efuse_xlate = sun50i_h6_efuse_xlate,
+ };
+@@ -164,6 +191,10 @@ static struct sunxi_cpufreq_data sun50i_
+ 	.efuse_xlate = sun50i_h616_efuse_xlate,
+ };
+ 
++static struct sunxi_cpufreq_data sun60i_a733_cpufreq_data = {
++	.efuse_xlate = sun60i_a733_efuse_xlate,
++};
++
+ static const struct of_device_id cpu_opp_match_list[] = {
+ 	{ .compatible = "allwinner,sun50i-h6-operating-points",
+ 	  .data = &sun50i_h6_cpufreq_data,
+@@ -174,6 +205,9 @@ static const struct of_device_id cpu_opp
+ 	{ .compatible = "allwinner,sun50i-h616-operating-points",
+ 	  .data = &sun50i_h616_cpufreq_data,
+ 	},
++	{ .compatible = "allwinner,sun60i-a733-operating-points",
++	  .data = &sun60i_a733_cpufreq_data,
++	},
+ 	{}
+ };
+ 
+@@ -339,6 +373,7 @@ static const struct of_device_id sun50i_
+ 	{ .compatible = "allwinner,sun50i-h616" },
+ 	{ .compatible = "allwinner,sun50i-h618" },
+ 	{ .compatible = "allwinner,sun50i-h700" },
++	{ .compatible = "allwinner,sun60i-a733" },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, sun50i_cpufreq_match_list);
