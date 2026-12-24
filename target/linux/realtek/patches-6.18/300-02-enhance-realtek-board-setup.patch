@@ -5,6 +5,8 @@ Subject: [PATCH] MIPS: generic: consolidate Realtek board setup
 
 Set up Realtek boards, reserve 32 KiB for FDT fixups and configure
 SWIOTLB for high memory.
+Initialize the RTL931x L2 cache before DMA cache maintenance can
+write back lines with uninitialized tags.
 
 Original patches in application order:
   300-02-enhance-realtek-board-setup.patch
@@ -14,6 +16,9 @@ Original patches in application order:
   301-mips-generic-realtek-swiotlb-setup.patch
     Carlo Szelinsky
 
+RTL931x L2 cache initialization by Markus Stockhausen.
+
+Suggested-by: ehb beh <github@couchlock.de>
 Assisted-by: Claude:claude-sonnet-5
 Signed-off-by: Rustam Adilov <adilov@tutamail.com>
 Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
@@ -32,7 +37,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -5,12 +5,330 @@
+@@ -5,11 +5,384 @@
  
  #include <linux/errno.h>
  #include <linux/libfdt.h>
@@ -43,8 +48,12 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  #include <linux/types.h>
  
  #include <asm/fw/fw.h>
++#include <asm/hazards.h>
  #include <asm/machine.h>
- 
++#include <asm/mips-cps.h>
++#include <asm/mipsregs.h>
++#include <asm/r4kcache.h>
++
 +#include <mach-rtl-otto.h>
 +
 +#define RTL_SOC_BASE			((volatile void *) 0xB8000000)
@@ -63,6 +72,13 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +#define RTL9300_O0DMAR2			0x4224
 +
 +#define RTL931X_DRAM_CONFIG		0x14304c
++
++/* CP0 Config2 */
++#define RTL931X_L2_BYPASS_MODE		BIT(12)
++
++/* GCR_BASE override for the cache coherency attribute (CCA) */
++#define RTL931X_CCA_OVERRIDE		GENMASK(7, 4)
++#define RTL931X_CCA_OVERRIDE_UC		0x50
 +
 +#define soc_r32(reg)			__raw_readl(RTL_SOC_BASE + reg)
 +#define soc_w32(val, reg)		__raw_writel(val, RTL_SOC_BASE + reg)
@@ -98,8 +114,52 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	return freq / 2;
 +}
 +
++/*
++ * The boot loader keeps the L2 cache out of use by forcing all requests to uncached
++ * and leaves its tags as they were at power-on. Linux finds the cache nevertheless and
++ * writes it back for DMA. A tag that happens to match then puts a line of garbage into
++ * the buffer. Clear the tags and end the uncached mode, as the vendor kernel does.
++ */
++static void __init rtl931x_init_l2_cache(void)
++{
++	unsigned int config2 = read_c0_config2();
++	unsigned int sets = (config2 >> 8) & 0xf;
++	unsigned int line = (config2 >> 4) & 0xf;
++	unsigned int ways = config2 & 0xf;
++	unsigned long addr, size;
++
++	/* Only enable caches that mips_sc_probe() can maintain. */
++	if ((config2 & RTL931X_L2_BYPASS_MODE) ||
++	    !line || line > 7 || sets > 7 || ways > 7)
++		return;
++
++	if (!mips_cm_present() ||
++	    (read_gcr_base() & RTL931X_CCA_OVERRIDE) != RTL931X_CCA_OVERRIDE_UC)
++		return;
++
++	line = 2 << line;
++	size = line * (64 << sets) * (ways + 1);
++
++	__sync();
++	write_c0_staglo(0);
++	__write_32bit_c0_register($28, 5, 0);	/* L23DataLo */
++	__write_32bit_c0_register($29, 5, 0);	/* L23DataHi */
++	back_to_back_c0_hazard();
++
++	for (addr = CKSEG0; addr < CKSEG0 + size; addr += line)
++		cache_op(Index_Store_Tag_SD, addr);
++	__sync();
++
++	change_gcr_base(RTL931X_CCA_OVERRIDE, 0);
++	__sync();
++
++	pr_info("RTL931x L2 cache with %lu kB initialized\n", size >> 10);
++}
++
 +static void __init rtl931x_apply_early_quirks(const void *fdt)
 +{
++	rtl931x_init_l2_cache();
++
 +	if (fdt_node_offset_by_compatible(fdt, -1, "diodes,pt7a75xx-wdt") < 0)
 +		return;
 +
@@ -359,11 +419,10 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	swiotlb_init(true, SWIOTLB_VERBOSE);
 +}
 +#endif
-+
+ 
  static __init int realtek_add_initrd(void *fdt)
  {
- 	int node, err;
-@@ -52,12 +370,25 @@ static const struct mips_fdt_fixup realt
+@@ -52,12 +425,25 @@ static const struct mips_fdt_fixup realt
  
  static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
  {
@@ -390,7 +449,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +399,78 @@ static __init const void *realtek_fixup_
+@@ -68,12 +454,78 @@ static __init const void *realtek_fixup_
  
  }
  
