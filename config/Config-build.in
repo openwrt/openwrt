@@ -58,10 +58,12 @@ menu "Global build settings"
 
 	config SIGNED_PACKAGES
 		bool "Cryptographically signed package lists"
+		depends on USE_APK
 		default y
 
 	config SIGNATURE_CHECK
-		bool "Enable signature checking in opkg"
+		bool "Enable signature checking in apk"
+		depends on USE_APK
 		default SIGNED_PACKAGES
 
 	config DOWNLOAD_CHECK_CERTIFICATE

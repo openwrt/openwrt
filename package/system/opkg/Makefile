@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=opkg
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_FLAGS:=essential
 
 PKG_SOURCE_PROTO:=git
@@ -23,7 +23,6 @@ PKG_MAINTAINER:=
 
 # Extend depends from version.mk
 PKG_CONFIG_DEPENDS += \
-	CONFIG_SIGNATURE_CHECK \
 	CONFIG_TARGET_INIT_PATH
 
 HOST_BUILD_DEPENDS:=libubox/host
@@ -56,7 +55,6 @@ endef
 
 define Package/opkg/conffiles
 /etc/opkg.conf
-/etc/opkg/keys/
 /etc/opkg/customfeeds.conf
 endef
 
@@ -84,11 +82,6 @@ define Package/opkg/install
 	$(INSTALL_DATA) ./files/opkg$(2).conf $(1)/etc/opkg.conf
 	$(INSTALL_BIN) ./files/20_migrate-feeds $(1)/etc/uci-defaults/
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/opkg-cl $(1)/bin/opkg
-  ifneq ($(CONFIG_SIGNATURE_CHECK),)
-	echo "option check_signature" >> $(1)/etc/opkg.conf
-  endif
-	$(INSTALL_DIR) $(1)/usr/sbin
-	$(INSTALL_BIN) ./files/opkg-key $(1)/usr/sbin/
 endef
 
 define Host/Install
