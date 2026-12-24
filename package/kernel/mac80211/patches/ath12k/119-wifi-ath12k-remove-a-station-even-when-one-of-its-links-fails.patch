@@ -1,0 +1,57 @@
+From e7c2bffdac5ad9448b1b8eacd45a1eee8730f837 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 7 Dec 2026 11:54:00 +0100
+Subject: [PATCH ath-next v2 15/15] wifi: ath12k: remove a station even when
+ one of its links fails
+
+mac80211 moves a station down its states whatever the driver returns,
+and frees it once drv_sta_state() for NONE to NOTEXIST has returned;
+a failure only triggers a warning. ath12k_mac_op_sta_state() returns at
+the first link whose ath12k_mac_handle_link_sta_state() fails, so for
+NONE to NOTEXIST it skips the remaining links,
+ath12k_mac_ml_station_remove() and ath12k_dp_peer_delete().
+
+For an MLO station on a station vdev, ath12k_mac_station_remove()
+returns the error of the vdev stop, for example -ESHUTDOWN while the
+firmware is being recovered, before any peer is removed. The dp_peer
+and its link peers then stay in dp_peers[] with ->sta pointing at the
+station that mac80211 frees. The RX path and the TX completion path
+pass that pointer to ieee80211_rx_napi() and ieee80211_tx_status_ext(),
+and ath12k_mac_dp_peer_cleanup() writes to it through
+ath12k_peer_ml_free() at the next hardware restart. For a non-MLO
+station whose peer delete fails, the dp_peer stays in the peer hash
+with the stale ->sta, and ath12k_dp_peer_create() refuses a later MLO
+station with the same address with -EEXIST.
+
+For a change down the list, log a link that fails and go on with the
+other links and the removal of the station, and return 0, as ath11k
+does. The warnings still say what the firmware failed.
+
+Fixes: 8e6f8bc28603 ("wifi: ath12k: Add MLO station state change handling")
+Fixes: ee16dcf573d5 ("wifi: ath12k: Define ath12k_dp_peer structure & APIs for create & delete")
+Link: https://lore.kernel.org/all/20261219055956.3803827-16-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+v2: new in v2.
+
+ drivers/net/wireless/ath/ath12k/mac.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -7883,6 +7883,15 @@ int ath12k_mac_op_sta_state(struct ieee8
+ 			ath12k_hw_warn(ah, "unable to move link sta %d of sta %pM from state %d to %d",
+ 				       link_id, arsta->addr, old_state, new_state);
+ 
++			/*
++			 * mac80211 moves the station down whatever is
++			 * returned, and frees it after NONE -> NOTEXIST.
++			 * Go on with the other links and the removal of
++			 * the station below; the warning says what failed.
++			 */
++			if (new_state < old_state)
++				continue;
++
+ 			if (old_state == IEEE80211_STA_NOTEXIST &&
+ 			    new_state == IEEE80211_STA_NONE)
+ 				goto peer_delete;

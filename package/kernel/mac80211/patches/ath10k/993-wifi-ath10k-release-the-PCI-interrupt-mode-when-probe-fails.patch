@@ -1,0 +1,38 @@
+From 1011274b97f95fc061cc9f8aa678c41b65352a43 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 8 Nov 2026 11:13:51 +0100
+Subject: [PATCH ath-next v2 1/2] wifi: ath10k: release the PCI interrupt mode
+ when probe fails
+
+Since commit 1cfd3426ef98 ("ath10k: Fix NULL pointer dereference in AHB
+device probe") the err_deinit_irq label of ath10k_pci_probe() only calls
+ath10k_pci_release_resource(), so a probe that fails after
+ath10k_pci_init_irq() leaves MSI enabled on the device, or the legacy
+interrupt enabled in the target. With MSI, the device's MSI data is
+released at the end of the failed probe while its vectors are still
+allocated, which warns in msi_device_data_release(), and the next probe
+of the device hits the WARN_ON_ONCE(dev->msi_enabled) in
+__pci_enable_msi_range() and falls back to legacy interrupts.
+
+Call ath10k_pci_deinit_irq() again before releasing the resources, as
+ath10k_pci_remove() does.
+
+Fixes: 1cfd3426ef98 ("ath10k: Fix NULL pointer dereference in AHB device probe")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+Changes in v2:
+- New: the probe error path left MSI enabled (found while testing 2/2).
+
+ drivers/net/wireless/ath/ath10k/pci.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/net/wireless/ath/ath10k/pci.c
++++ b/drivers/net/wireless/ath/ath10k/pci.c
+@@ -3732,6 +3732,7 @@ err_free_irq:
+ 	ath10k_pci_free_irq(ar);
+ 
+ err_deinit_irq:
++	ath10k_pci_deinit_irq(ar);
+ 	ath10k_pci_release_resource(ar);
+ 
+ err_sleep:
