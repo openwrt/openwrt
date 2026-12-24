@@ -12,6 +12,9 @@
 #define RTL838X_L2_BC_FLD(pmsk)			(pmsk << 9)
 #define RTL838X_L2_CTRL_0			(0x3200)
 #define RTL838X_L2_CTRL_0_LUTCAM_EN		BIT(11)
+/* Source is a group address: trap 14, drop 9. Source is all zeros: action 13:12, learn 6 */
+#define RTL838X_L2_CTRL_0_BAD_SA_MASK		(BIT(14) | GENMASK(13, 12) | BIT(9) | BIT(6))
+#define RTL838X_L2_CTRL_0_BAD_SA_DROP		(BIT(12) | BIT(9))
 #define RTL838X_L2_CTRL_1			(0x3204)
 #define RTL838X_L2_FLD_PMSK			(0x3288)
 #define RTL838X_L2_LRN_CONSTRT			(0x329C)
@@ -31,6 +34,9 @@
 #define RTL839X_L2_BC_FLD(pmsk)			(pmsk << 12)
 #define RTL839X_L2_CTRL_0			(0x3800)
 #define RTL839X_L2_CTRL_0_LUTCAM_EN		BIT(11)
+/* Source is a group address: trap 16, drop 9. Source is all zeros: trap 18, drop 17, learn 6 */
+#define RTL839X_L2_CTRL_0_BAD_SA_MASK		(GENMASK(18, 16) | BIT(9) | BIT(6))
+#define RTL839X_L2_CTRL_0_BAD_SA_DROP		(BIT(17) | BIT(9))
 #define RTL839X_L2_CTRL_1			(0x3804)
 #define RTL839X_L2_FLD_PMSK			(0x38EC)
 #define RTL839X_L2_LRN_CONSTRT			(0x3910)
@@ -81,6 +87,9 @@
 #define RTL931X_L2_UNKN_UC_FLD_PMSK		(0xC8F4)
 #define RTL931X_MC_PMASK_FRONT_PORTS		(GENMASK_ULL(RTL931X_CPU_PORT - 1, 0))
 
+/* Source is a group address: action 6:5. Source is all zeros: action 4:3, learn 2 */
+#define RTL93XX_L2_CTRL_BAD_SA_MASK		GENMASK(6, 2)
+#define RTL93XX_L2_CTRL_BAD_SA_DROP		(BIT(5) | BIT(3))
 #define RTL93XX_L2_UC_LM_ACT_MASK		GENMASK(2, 0)
 #define RTL93XX_L2_UC_LM_ACT_SHIFT(p)		(((p) % 10) * 3)
 
@@ -590,6 +599,10 @@ static void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv)
 	/* Look up the CAM as well, which takes the entries of a full hash bucket */
 	regmap_set_bits(priv->map, RTL838X_L2_CTRL_0, RTL838X_L2_CTRL_0_LUTCAM_EN);
 
+	/* Drop frames from an address no station can have, as a Linux bridge does */
+	regmap_update_bits(priv->map, RTL838X_L2_CTRL_0,
+			   RTL838X_L2_CTRL_0_BAD_SA_MASK, RTL838X_L2_CTRL_0_BAD_SA_DROP);
+
 	/* Broadcast keeps ALL_PORTS (CPU included) so the local stack still
 	 * receives flooded BC. Unknown unicast uses FRONT_PORTS so FDB misses
 	 * are not DMA'd to the CPU.
@@ -916,6 +929,10 @@ static void otto_l2_839x_learning_setup(struct otto_dsa_priv *priv)
 	/* Look up the CAM as well, which takes the entries of a full hash bucket */
 	regmap_set_bits(priv->map, RTL839X_L2_CTRL_0, RTL839X_L2_CTRL_0_LUTCAM_EN);
 
+	/* Drop frames from an address no station can have, as a Linux bridge does */
+	regmap_update_bits(priv->map, RTL839X_L2_CTRL_0,
+			   RTL839X_L2_CTRL_0_BAD_SA_MASK, RTL839X_L2_CTRL_0_BAD_SA_DROP);
+
 	/* Broadcast keeps ALL_PORTS (CPU included). Unknown unicast uses
 	 * FRONT_PORTS so FDB misses are not DMA'd to the CPU.
 	 */
@@ -999,6 +1016,10 @@ static void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv)
 {
 	/* Look up the CAM as well, which takes the entries of a full hash bucket */
 	regmap_set_bits(priv->map, RTL930X_L2_CTRL, RTL930X_L2_CTRL_LUTCAM_EN);
+
+	/* Drop frames from an address no station can have, as a Linux bridge does */
+	regmap_update_bits(priv->map, RTL930X_L2_CTRL,
+			   RTL93XX_L2_CTRL_BAD_SA_MASK, RTL93XX_L2_CTRL_BAD_SA_DROP);
 
 	/* Portmask for flooding broadcast traffic (CPU included) */
 	regmap_write(priv->map, RTL930X_L2_BC_FLD_PMSK, RTL930X_MC_PMASK_ALL_PORTS);
@@ -1650,6 +1671,10 @@ static void otto_l2_931x_write_entry_using_hash(struct otto_dsa_priv *priv,
 
 static void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Drop frames from an address no station can have, as a Linux bridge does */
+	regmap_update_bits(priv->map, RTL931X_L2_CTRL,
+			   RTL93XX_L2_CTRL_BAD_SA_MASK, RTL93XX_L2_CTRL_BAD_SA_DROP);
+
 	/* Portmask for flooding broadcast traffic (CPU included) */
 	regmap_write(priv->map, RTL931X_L2_BC_FLD_PMSK,
 		     upper_32_bits(RTL931X_MC_PMASK_ALL_PORTS));
