@@ -4730,3 +4730,27 @@ define Device/nradio_c8-660
   ARTIFACT/bl31-uboot.fip := mt7981-bl31-uboot nradio_c8-660
 endef
 TARGET_DEVICES += nradio_c8-660
+
+define Device/nradio_c8-660-256m
+  DEVICE_VENDOR := NRadio
+  DEVICE_MODEL := C8-660
+  DEVICE_VARIANT := 256MiB SPI-NAND
+  DEVICE_DTS := mt7981b-nradio-c8-660-256m
+  DEVICE_DTS_DIR := ../dts
+  BOARD_NAME := nradio_c8-660
+  SUPPORTED_DEVICES += nradio,c8-660
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-serial-option \
+    kmod-usb-net-cdc-ncm kmod-usb-net-cdc-ether \
+    kmod-usb-net-cdc-mbim kmod-usb-net-rndis kmod-usb-net-qmi-wwan \
+    uqmi umbim rg200u luci-app-rg200u luci luci-i18n-base-zh-cn
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 256512k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += nradio_c8-660-256m

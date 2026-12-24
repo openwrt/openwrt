@@ -1,0 +1,111 @@
+name: Build C8-660 256MiB Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ c8-660-256m ]
+    paths:
+      - 'target/linux/mediatek/**'
+      - 'package/rg200u/**'
+      - 'package/luci-app-rg200u/**'
+      - '.github/workflows/build-c8-660-256m.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost 2>/dev/null || true
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev swig unzip python3 \
+            python3-setuptools rsync subversion flex bison libelf-dev \
+            device-tree-compiler file wget curl ccache bc zstd
+
+      - name: Cache OpenWrt downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: openwrt-c8-660-256m-dl-v1
+          restore-keys: |
+            openwrt-c8-660-256m-dl-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: openwrt-c8-660-256m-ccache-${{ github.run_id }}
+          restore-keys: |
+            openwrt-c8-660-256m-ccache-
+
+      - name: Update feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660-256m=y
+          CONFIG_CCACHE=y
+          CONFIG_BUSYBOX_CUSTOM=y
+          CONFIG_BUSYBOX_CONFIG_MICROCOM=y
+          EOF
+          make defconfig
+          echo '=== selected target/profile ==='
+          grep -E 'CONFIG_TARGET_mediatek(_filogic(_DEVICE_nradio_c8-660-256m)?|=y$)?|CONFIG_PACKAGE_(luci|luci-app-rg200u|rg200u|kmod-usb-net-cdc-ncm|luci-i18n-base-zh-cn)=' .config || true
+          grep -q 'CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660-256m=y' .config
+          grep -q 'CONFIG_PACKAGE_luci-app-rg200u=y' .config
+          grep -q 'CONFIG_PACKAGE_luci=y' .config
+          grep -q 'CONFIG_PACKAGE_rg200u=y' .config
+          grep -q 'CONFIG_BUSYBOX_CONFIG_MICROCOM=y' .config
+
+      - name: Build
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" V=w 2>&1 | tee build.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c8-660-256m-build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Collect firmware
+        run: |
+          mkdir -p out
+          for f in \
+            bin/targets/mediatek/filogic/*nradio_c8-660-256m*sysupgrade*.bin \
+            bin/targets/mediatek/filogic/*nradio_c8-660-256m*.manifest \
+            bin/targets/mediatek/filogic/*nradio_c8-660-256m*.buildinfo; do
+            [ -f "$f" ] && cp -v "$f" out/
+          done
+          test -n "$(ls -A out 2>/dev/null)"
+          ls -lh out
+          (cd out && sha256sum * > sha256sums)
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c8-660-256m-firmware-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error

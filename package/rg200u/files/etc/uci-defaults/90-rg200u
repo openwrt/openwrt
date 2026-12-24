@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# Put the RG200U-CN data interface into the WAN firewall zone so that LAN
+# clients can reach the internet through it (masquerading and forwarding).
+zone="$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^=]*\)\.name='wan'$/\1/p" | head -n 1)"
+if [ -n "$zone" ]; then
+	uci -q del_list "firewall.$zone.network=rg200u" 2>/dev/null
+	uci -q add_list "firewall.$zone.network=rg200u"
+	uci commit firewall
+fi
+
+exit 0
