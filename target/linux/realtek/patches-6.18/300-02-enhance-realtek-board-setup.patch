@@ -1,13 +1,18 @@
 From 5899b3e8af412d5ad6edd3c7fb7bdf4800cf52d1 Mon Sep 17 00:00:00 2001
 From: Markus Stockhausen <markus.stockhausen@gmx.de>
 Date: Mon, 18 May 2026 18:07:21 +0200
-Subject: [PATCH] realtek: enhance board setup
+Subject: [PATCH] MIPS: generic: consolidate Realtek board setup
 
-The Realtek targets need more than the upstream available code
-for proper initialization. Add what is needed.
+Set up Realtek boards, reserve 32 KiB for FDT fixups, configure
+SWIOTLB for high memory.
 
-Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
----
+Original patches in application order:
+  300-02-enhance-realtek-board-setup.patch
+    Markus Stockhausen <markus.stockhausen@gmx.de>
+  300-03-realtek-board-increase-fixup_fdt-buffer-to-32-KiB.patch
+    Jonas Jelonek <jelonek.jonas@gmail.com>
+  301-mips-generic-realtek-swiotlb-setup.patch
+    Carlo Szelinsky <github@szelinsky.de>
 
 --- a/arch/mips/generic/Platform
 +++ b/arch/mips/generic/Platform
@@ -21,7 +26,16 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -11,6 +11,303 @@
+@@ -5,12 +5,330 @@
+ 
+ #include <linux/errno.h>
+ #include <linux/libfdt.h>
++#include <linux/memblock.h>
+ #include <linux/printk.h>
++#include <linux/sizes.h>
++#include <linux/swiotlb.h>
+ #include <linux/types.h>
+ 
  #include <asm/fw/fw.h>
  #include <asm/machine.h>
  
@@ -322,11 +336,33 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +}
 +
 +
++#ifdef CONFIG_SWIOTLB
++/*
++ * The on-chip DMA masters cannot reach the second RAM bank at 0x90000000
++ * (HIGHMEM); writes into it are silently lost. dma-ranges on the soc bus
++ * caps device DMA to lowmem and SWIOTLB bounces anything above it. Boards
++ * without that bank need no pool. 1 MB covers the observed peak; swiotlb=
++ * on the command line still overrides it.
++ */
++void __init plat_swiotlb_setup(void)
++{
++	if (max_pfn <= max_low_pfn)
++		return;
++
++	swiotlb_adjust_size(SZ_1M);
++	swiotlb_init(true, SWIOTLB_VERBOSE);
++}
++#endif
++
  static __init int realtek_add_initrd(void *fdt)
  {
  	int node, err;
-@@ -55,9 +352,22 @@ static __init const void *realtek_fixup_
- 	static unsigned char fdt_buf[16 << 10] __initdata;
+@@ -52,12 +370,25 @@
+ 
+ static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
+ {
+-	static unsigned char fdt_buf[16 << 10] __initdata;
++	static unsigned char fdt_buf[32 << 10] __initdata;
  	int err;
  
 +	/*
@@ -348,7 +384,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +378,78 @@ static __init const void *realtek_fixup_
+@@ -68,12 +399,78 @@
  
  }
  
