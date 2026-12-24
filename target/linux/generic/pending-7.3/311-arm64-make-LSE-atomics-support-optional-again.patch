@@ -1,0 +1,200 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] arm64: make LSE atomics support optional again
+
+Commit 6191b25d8bd9 ("arm64: Unconditionally enable LSE support") builds
+the LSE atomics into every kernel, as "this really is very little code".
+The atomics are inlined, though: each atomic operation carries both the
+LL/SC and the LSE sequence and an alternative entry that picks one of
+them at boot, so the cost grows with the number of atomic call sites.
+
+On an OpenWrt kernel for Qualcomm IPQ8074 routers (Cortex-A53, ARMv8.0,
+no LSE) the LSE sequences never run. Building them in adds 196608 bytes
+to the Image (15917064 to 16113672 bytes) and 103081 bytes to the gzip
+compressed kernel; .altinstructions grows from 65196 to 165072 bytes,
+8117 of its entries being ARM64_HAS_LSE_ATOMICS. Several of these boards
+load the kernel from a 6 MiB flash partition.
+
+Bring back ARM64_USE_LSE_ATOMICS, default y, so that a kernel built only
+for CPUs without LSE can leave the LSE sequences out. A kernel that keeps
+the default is built as it is now.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ arch/arm64/Kconfig             | 16 ++++++++++++++++
+ arch/arm64/include/asm/insn.h  | 23 +++++++++++++++++++++++
+ arch/arm64/include/asm/lse.h   |  9 +++++++++
+ arch/arm64/kernel/cpufeature.c |  2 ++
+ arch/arm64/kvm/at.c            |  7 +++++++
+ arch/arm64/lib/insn.c          |  2 ++
+ arch/arm64/net/bpf_jit_comp.c  |  7 +++++++
+ 7 files changed, 66 insertions(+)
+
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2038,6 +2038,22 @@ config ARM64_HW_AFDBM
+ 	  to work on pre-ARMv8.1 hardware and the performance impact is
+ 	  minimal. If unsure, say Y.
+ 
++config ARM64_LSE_ATOMICS
++	bool
++	default ARM64_USE_LSE_ATOMICS
++
++config ARM64_USE_LSE_ATOMICS
++	bool "Atomic instructions"
++	default y
++	help
++	  As part of the Large System Extensions, ARMv8.1 introduces new
++	  atomic instructions that are designed specifically to scale in
++	  very large systems.
++
++	  Say Y here to make use of these instructions for the in-kernel
++	  atomic routines. This incurs a small overhead on CPUs that do
++	  not support these instructions.
++
+ endmenu # "ARMv8.1 architectural features"
+ 
+ menu "ARMv8.2 architectural features"
+--- a/arch/arm64/include/asm/insn.h
++++ b/arch/arm64/include/asm/insn.h
+@@ -694,6 +694,7 @@ u32 aarch64_insn_gen_extr(enum aarch64_i
+ 			  enum aarch64_insn_register Rn,
+ 			  enum aarch64_insn_register Rd,
+ 			  u8 lsb);
++#ifdef CONFIG_ARM64_LSE_ATOMICS
+ u32 aarch64_insn_gen_atomic_ld_op(enum aarch64_insn_register result,
+ 				  enum aarch64_insn_register address,
+ 				  enum aarch64_insn_register value,
+@@ -705,6 +706,28 @@ u32 aarch64_insn_gen_cas(enum aarch64_in
+ 			 enum aarch64_insn_register value,
+ 			 enum aarch64_insn_size_type size,
+ 			 enum aarch64_insn_mem_order_type order);
++#else
++static inline
++u32 aarch64_insn_gen_atomic_ld_op(enum aarch64_insn_register result,
++				  enum aarch64_insn_register address,
++				  enum aarch64_insn_register value,
++				  enum aarch64_insn_size_type size,
++				  enum aarch64_insn_mem_atomic_op op,
++				  enum aarch64_insn_mem_order_type order)
++{
++	return AARCH64_BREAK_FAULT;
++}
++
++static inline
++u32 aarch64_insn_gen_cas(enum aarch64_insn_register result,
++			 enum aarch64_insn_register address,
++			 enum aarch64_insn_register value,
++			 enum aarch64_insn_size_type size,
++			 enum aarch64_insn_mem_order_type order)
++{
++	return AARCH64_BREAK_FAULT;
++}
++#endif
+ u32 aarch64_insn_gen_dmb(enum aarch64_insn_mb_type type);
+ u32 aarch64_insn_gen_dsb(enum aarch64_insn_mb_type type);
+ u32 aarch64_insn_gen_mrs(enum aarch64_insn_register result,
+--- a/arch/arm64/include/asm/lse.h
++++ b/arch/arm64/include/asm/lse.h
+@@ -4,6 +4,8 @@
+ 
+ #include <asm/atomic_ll_sc.h>
+ 
++#ifdef CONFIG_ARM64_LSE_ATOMICS
++
+ #define __LSE_PREAMBLE	".arch_extension lse\n"
+ 
+ #include <linux/compiler_types.h>
+@@ -25,4 +27,11 @@
+ #define ARM64_LSE_ATOMIC_INSN(llsc, lse)				\
+ 	ALTERNATIVE(llsc, __LSE_PREAMBLE lse, ARM64_HAS_LSE_ATOMICS)
+ 
++#else	/* CONFIG_ARM64_LSE_ATOMICS */
++
++#define __lse_ll_sc_body(op, ...)		__ll_sc_##op(__VA_ARGS__)
++
++#define ARM64_LSE_ATOMIC_INSN(llsc, lse)	llsc
++
++#endif	/* CONFIG_ARM64_LSE_ATOMICS */
+ #endif	/* __ASM_LSE_H */
+--- a/arch/arm64/kernel/cpufeature.c
++++ b/arch/arm64/kernel/cpufeature.c
+@@ -2608,6 +2608,7 @@ static const struct arm64_cpu_capabiliti
+ 		ARM64_CPUID_FIELDS(ID_AA64MMFR1_EL1, PAN, PAN3)
+ 	},
+ #endif /* CONFIG_ARM64_EPAN */
++#ifdef CONFIG_ARM64_LSE_ATOMICS
+ 	{
+ 		.desc = "LSE atomic instructions",
+ 		.capability = ARM64_HAS_LSE_ATOMICS,
+@@ -2615,6 +2616,7 @@ static const struct arm64_cpu_capabiliti
+ 		.matches = has_cpuid_feature,
+ 		ARM64_CPUID_FIELDS(ID_AA64ISAR0_EL1, ATOMIC, IMP)
+ 	},
++#endif /* CONFIG_ARM64_LSE_ATOMICS */
+ 	{
+ 		.desc = "Virtualization Host Extensions",
+ 		.capability = ARM64_HAS_VIRT_HOST_EXTN,
+--- a/arch/arm64/kvm/at.c
++++ b/arch/arm64/kvm/at.c
+@@ -1783,6 +1783,7 @@ static int __lsui_swap_desc(u64 __user *
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_ARM64_LSE_ATOMICS
+ static int __lse_swap_desc(u64 __user *ptep, u64 old, u64 new)
+ {
+ 	u64 tmp = old;
+@@ -1807,6 +1808,12 @@ static int __lse_swap_desc(u64 __user *p
+ 
+ 	return ret;
+ }
++#else
++static int __lse_swap_desc(u64 __user *ptep, u64 old, u64 new)
++{
++	return -EINVAL;
++}
++#endif
+ 
+ static int __llsc_swap_desc(u64 __user *ptep, u64 old, u64 new)
+ {
+--- a/arch/arm64/lib/insn.c
++++ b/arch/arm64/lib/insn.c
+@@ -613,6 +613,7 @@ u32 aarch64_insn_gen_load_store_ex(enum
+ 					    state);
+ }
+ 
++#ifdef CONFIG_ARM64_LSE_ATOMICS
+ static u32 aarch64_insn_encode_ldst_order(enum aarch64_insn_mem_order_type type,
+ 					  u32 insn)
+ {
+@@ -756,6 +757,7 @@ u32 aarch64_insn_gen_cas(enum aarch64_in
+ 	return aarch64_insn_encode_register(AARCH64_INSN_REGTYPE_RS, insn,
+ 					    value);
+ }
++#endif
+ 
+ u32 aarch64_insn_gen_add_sub_imm(enum aarch64_insn_register dst,
+ 				 enum aarch64_insn_register src,
+--- a/arch/arm64/net/bpf_jit_comp.c
++++ b/arch/arm64/net/bpf_jit_comp.c
+@@ -797,6 +797,7 @@ static int emit_atomic_ld_st(const struc
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_ARM64_LSE_ATOMICS
+ static int emit_lse_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
+ {
+ 	const u8 code = insn->code;
+@@ -863,6 +864,12 @@ static int emit_lse_atomic(const struct
+ 
+ 	return 0;
+ }
++#else
++static inline int emit_lse_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
++{
++	return -EINVAL;
++}
++#endif
+ 
+ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
+ {

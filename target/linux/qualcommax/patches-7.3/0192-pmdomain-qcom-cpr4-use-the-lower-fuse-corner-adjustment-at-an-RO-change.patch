@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 10:47:23 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: use the lower fuse corner's adjustment
+ at an RO change
+
+Where a fuse corner is measured on another ring oscillator than the one
+below it, the low end of its quotient interpolation is the fused
+quotient offset below its own quotient. CPRv4 takes that offset below
+the adjusted quotient, so the low end carries the fuse corner's own
+closed-loop voltage adjustment. QCA's driver for these SoCs takes it
+below the unadjusted quotient and adds the closed-loop adjustment of the
+fuse corner below, converted with this fuse corner's ring oscillator
+scaling (cpr4_ipq807x_apss_calculate_target_quotients()): the low end
+belongs to the frequency of the lower fuse corner. Where the two
+adjustments differ, every corner between the two fuse corners gets
+another target quotient than QCA's, too high where the lower fuse
+corner has the smaller adjustment, too low where it has the larger:
+with the IPQ6018 fusing revision 2 adjustments (13, 0, 13 and 13 mV)
+and ring oscillators 5/5/2/2, the 1440 MHz corner targets 966 instead
+of 952; with 5/2/2/2 the 1056 MHz corner targets 785 instead of 799,
+and the loop settles below the voltage QCA's characterisation asks for.
+
+Add the difference of the two adjustments to the low end.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -1412,7 +1412,7 @@ static int cpr4_adjust_quot(int ring_osc
+ static int cpr_quot_low(struct device *dev, const struct cpr_fuse *cpr_fuse,
+ 			const struct fuse_corner_data *fdata,
+ 			struct fuse_corner *fuse,
+-			const struct fuse_corner *prev_fuse)
++			const struct fuse_corner *prev_fuse, int low_adjust)
+ {
+ 	u32 quot_diff;
+ 	int ret;
+@@ -1429,7 +1429,7 @@ static int cpr_quot_low(struct device *d
+ 
+ 	quot_diff *= fdata->quot_offset_scale;
+ 	quot_diff += fdata->quot_offset_adjust;
+-	fuse->quot_low = fuse->quot - quot_diff;
++	fuse->quot_low = fuse->quot - quot_diff + low_adjust;
+ 
+ 	return 0;
+ }
+@@ -1499,11 +1499,18 @@ static int cpr_fuse_corner_init(struct c
+ 		/*
+ 		 * The low end of the quotient interpolation: on the ring
+ 		 * oscillator of the fuse corner below, its quotient; on
+-		 * another one, the fused quotient offset below this one.
++		 * another one, the fused quotient offset below this one,
++		 * with the closed-loop adjustment of the fuse corner below
++		 * in place of this one's, as QCA computes it.
+ 		 */
+ 		if (cpr_fuse->quotient && i) {
++			int low_adjust;
++
++			low_adjust = cpr4_adjust_quot(factor,
++						      fdata[-1].volt_cloop_adjust) -
++				     cpr4_adjust_quot(factor, fdata->volt_cloop_adjust);
+ 			ret = cpr_quot_low(drv->dev, cpr_fuse, fdata, fuse,
+-					   prev_fuse);
++					   prev_fuse, low_adjust);
+ 			if (ret)
+ 				return ret;
+ 			if (fuse->quot < fuse->quot_low)

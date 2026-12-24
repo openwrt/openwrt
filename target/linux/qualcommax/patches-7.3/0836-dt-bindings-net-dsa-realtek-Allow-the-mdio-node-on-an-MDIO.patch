@@ -1,0 +1,24 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:00 +0100
+Subject: [PATCH] dt-bindings: net: dsa: realtek: Allow the mdio node on an MDIO switch
+
+rtl83xx_setup_user_mdio() needs the mdio node on both interfaces and fails
+without it, but the binding forbids it on a switch behind MDIO.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/net/dsa/realtek.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/realtek.yaml
+@@ -118,12 +118,10 @@ then:
+     required:
+       - mdc-gpios
+       - mdio-gpios
+-      - mdio
+ 
+   properties:
+     mdc-gpios: false
+     mdio-gpios: false
+-    mdio: false
+ 
+ else:
+   required:

@@ -1,0 +1,22 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:00 +0100
+Subject: [PATCH] dt-bindings: leds: lp55xx: Allow chan-name in a multi-led
+
+lp55xx_parse_common_child() reads chan-name for the channels of a
+multi-led as well and names the LED after it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/leds/leds-lp55xx.yaml
++++ b/Documentation/devicetree/bindings/leds/leds-lp55xx.yaml
+@@ -112,6 +112,10 @@ patternProperties:
+           reg:
+             maximum: 8
+ 
++          chan-name:
++            $ref: /schemas/types.yaml#/definitions/string
++            description: name of channel
++
+         required:
+           - reg
+ 

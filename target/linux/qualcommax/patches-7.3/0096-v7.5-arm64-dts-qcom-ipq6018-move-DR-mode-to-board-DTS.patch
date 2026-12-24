@@ -1,0 +1,48 @@
+From a94fc01b1c39 Mon Sep 17 00:00:00 2001
+From: George Moussalem <george.moussalem@outlook.com>
+Subject: [PATCH] arm64: dts: qcom: ipq6018: move DR mode to board DTS
+Date: Thu, 01 Oct 2026 11:53:47 +0400
+
+The controller is DRD capable, but it's currently set to host mode in
+the SoC dtsi. Unset it in the SoC dtsi and set it as host mode in the
+cp01-c1 board DTS file.
+
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: George Moussalem <george.moussalem@outlook.com>
+Link: https://patch.msgid.link/20261001-ipq-flatten-usb-v4-4-486a4d5ede30@outlook.com
+---
+ arch/arm64/boot/dts/qcom/ipq6018-cp01-c1.dts | 4 ++++
+ arch/arm64/boot/dts/qcom/ipq6018.dtsi        | 2 --
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/qcom/ipq6018-cp01-c1.dts
++++ b/arch/arm64/boot/dts/qcom/ipq6018-cp01-c1.dts
+@@ -48,6 +48,10 @@
+ 	};
+ };
+ 
++&dwc_1 {
++	dr_mode = "host";
++};
++
+ &tlmm {
+ 	i2c_1_pins: i2c-1-state {
+ 		pins = "gpio42", "gpio43";
+--- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
+@@ -460,7 +460,6 @@
+ 				snps,hird-threshold = /bits/ 8 <0x0>;
+ 				snps,dis_u2_susphy_quirk;
+ 				snps,dis_u3_susphy_quirk;
+-				dr_mode = "host";
+ 			};
+ 		};
+ 
+@@ -716,7 +715,6 @@
+ 				snps,hird-threshold = /bits/ 8 <0x0>;
+ 				snps,dis_u2_susphy_quirk;
+ 				snps,dis_u3_susphy_quirk;
+-				dr_mode = "host";
+ 			};
+ 		};
+ 

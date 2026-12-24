@@ -1,0 +1,44 @@
+From 728bb4b27b291a33c93d4c18a6b576c6bb2c7cd2 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 28 Nov 2026 14:26:05 +0000
+Subject: [PATCH] video: hdmi: allow the infoframe helpers to be a module
+
+HDMI is a bool, so the DRM core selecting it builds the infoframe
+helpers into vmlinux even when DRM and every HDMI driver are modules.
+Make it a tristate with a module licence, so that a modular DRM takes
+them along as hdmi.ko. Built-in users still select it to y.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/video/Kconfig | 2 +-
+ drivers/video/hdmi.c  | 4 ++++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -58,7 +58,7 @@ config VIDEOMODE_HELPERS
+ 	bool
+ 
+ config HDMI
+-	bool
++	tristate
+ 
+ endif # HAS_IOMEM
+ 
+--- a/drivers/video/hdmi.c
++++ b/drivers/video/hdmi.c
+@@ -27,6 +27,7 @@
+ #include <linux/errno.h>
+ #include <linux/export.h>
+ #include <linux/hdmi.h>
++#include <linux/module.h>
+ #include <linux/string.h>
+ #include <linux/device.h>
+ 
+@@ -1919,3 +1920,6 @@ int hdmi_infoframe_unpack(union hdmi_inf
+ 	return ret;
+ }
+ EXPORT_SYMBOL(hdmi_infoframe_unpack);
++
++MODULE_DESCRIPTION("HDMI infoframe helpers");
++MODULE_LICENSE("Dual MIT/GPL");

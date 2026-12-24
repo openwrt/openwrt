@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 02:00:00 +0100
+Subject: [PATCH] arm64: dts: qcom: ipq8074: add the NPU rail power domain
+
+Describe the NOM and TURBO fused initial voltages of the NPU rail in
+QFPROM, its open-loop power domain on the S4 regulator and the OPP table
+that maps its two performance levels to the two fuse corners.
+
+The cold adjustment of the rail applies below 0 C. TSENS on IPQ8074
+cannot set a threshold below 0 C, so give the NSS zone, which reads the
+NPU sensor, an active trip at 5 C with 5 C of hysteresis and map the
+rail to it: the rail turns warm at 5 C and cold again when the zone
+falls below 0 C.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
++++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
+@@ -187,11 +187,36 @@
+ 		};
+ 	};
+ 
++	npu_cpr_opp_table: opp-table-npu {
++		compatible = "operating-points-v2-qcom-level";
++
++		npu_cpr_opp1: opp-1 {
++			opp-level = <1>;
++			qcom,opp-fuse-level = <1>;
++		};
++
++		npu_cpr_opp2: opp-2 {
++			opp-level = <2>;
++			qcom,opp-fuse-level = <2>;
++		};
++	};
++
+ 	pmu {
+ 		compatible = "arm,cortex-a53-pmu";
+ 		interrupts = <GIC_PPI 7 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+ 	};
+ 
++	npu_cpr: power-controller-npu {
++		compatible = "qcom,ipq8074-cpr4-npu";
++		vdd-supply = <&s4>;
++		#power-domain-cells = <1>;
++		#cooling-cells = <2>;
++		operating-points-v2 = <&npu_cpr_opp_table>;
++		nvmem-cells = <&cpr_efuse_npu_init_voltage1>,
++			      <&cpr_efuse_npu_init_voltage2>;
++		nvmem-cell-names = "cpr0_init_voltage1", "cpr0_init_voltage2";
++	};
++
+ 	psci {
+ 		compatible = "arm,psci-1.0";
+ 		method = "smc";
+@@ -527,6 +552,16 @@
+ 				bits = <5 3>;
+ 			};
+ 
++			cpr_efuse_npu_init_voltage1: npu-ivoltage1@24a {
++				reg = <0x24a 0x2>;
++				bits = <6 6>;
++			};
++
++			cpr_efuse_npu_init_voltage2: npu-ivoltage2@24a {
++				reg = <0x24a 0x1>;
++				bits = <0 6>;
++			};
++
+ 		};
+ 
+ 		prng: rng@e3000 {
+@@ -1487,12 +1522,25 @@
+ 			thermal-sensors = <&tsens 5>;
+ 
+ 			trips {
++				nss0_warm: nss-0-warm {
++					temperature = <5000>;
++					hysteresis = <5000>;
++					type = "active";
++				};
++
+ 				nss-0-crit {
+ 					temperature = <110000>;
+ 					hysteresis = <1000>;
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&nss0_warm>;
++					cooling-device = <&npu_cpr 0 1>;
++				};
++			};
+ 		};
+ 
+ 		nss1-thermal {

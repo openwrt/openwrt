@@ -1,0 +1,64 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:00 +0100
+Subject: [PATCH] dt-bindings: net: wireless: ath11k: Describe the OpenWrt properties
+
+OpenWrt's ath11k reads the firmware memory mode, the board data and M3
+dump addresses, the name of the user PD and a calibration nvmem cell from
+the device tree.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath11k-pci.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath11k-pci.yaml
+@@ -22,6 +22,11 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  qcom,ath11k-fw-memory-mode:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: Memory profile of the firmware, a lower one needs more memory
++    enum: [0, 1, 2]
++
+   qcom,calibration-variant:
+     $ref: /schemas/types.yaml#/definitions/string
+     description: |
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath11k.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath11k.yaml
+@@ -42,6 +42,37 @@ properties:
+         * reg
+         * reg-names
+ 
++  nvmem-cells:
++    minItems: 1
++    maxItems: 2
++    description:
++      References to nvmem cells for MAC address and/or calibration data.
++
++  nvmem-cell-names:
++    minItems: 1
++    maxItems: 2
++    items:
++      enum:
++        - mac-address
++        - calibration
++
++  qcom,ath11k-fw-memory-mode:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: Memory profile of the firmware, a lower one needs more memory
++    enum: [0, 1, 2]
++
++  qcom,bdf-addr:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: Address at which the firmware expects the board data
++
++  qcom,m3-dump-addr:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: Address of the M3 dump region of the firmware
++
++  qcom,userpd-subsys-name:
++    $ref: /schemas/types.yaml#/definitions/string
++    description: Name of the remoteproc subsystem that runs this radio
++
+   qcom,calibration-variant:
+     $ref: /schemas/types.yaml#/definitions/string
+     description:

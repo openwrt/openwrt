@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v3 4/4] net: phy: as21xxx: handle odd firmware on loading
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 28 Oct 2026 08:30:22 +0100
+Message-Id: <20261028073024.25175-5-ansuelsmth@gmail.com>
+
+Even if firmware for AS21xxx should be always u16 aligned, we can't assume
+this will be the same forever. Better address this by simply validate the
+index before reading out of bound from the data buffer.
+
+A zero padded buffer will be passed to the AS21xxx mailbox in such case.
+
+Fixes: 830877d89edc ("net: phy: Add support for Aeonsemi AS21xxx PHYs")
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261028073024.25175-5-ansuelsmth@gmail.com/
+---
+ drivers/net/phy/as21xxx.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/phy/as21xxx.c
++++ b/drivers/net/phy/as21xxx.c
+@@ -323,9 +323,11 @@ static int aeon_firmware_boot(struct phy
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Firmware is always aligned to u16 */
++	/* Firmware should be u16 aligned, zero-pad a trailing odd byte */
+ 	for (i = 0; i < size; i += 2) {
+-		val = data[i + 1] << 8 | data[i];
++		val = data[i];
++		if (i + 1 < size)
++			val |= data[i + 1] << 8;
+ 
+ 		ret = phy_write_mmd(phydev, MDIO_MMD_VEND1,
+ 				    VEND1_GLB_REG_MDIO_INDIRECT_LOAD, val);
