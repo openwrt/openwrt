@@ -1220,8 +1220,10 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 			return err;
 	}
 
-	/* Group each pair of physical blocks together to a logical block */
-	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
+	/* A set bit joins a block with the next one to a logical block: the four of tc, so that
+	 * its rules find every template twice, and the others in pairs.
+	 */
+	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010111);
 }
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
@@ -1229,6 +1231,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.group_blocks = RTL838X_GATE_FIRST,
 	.n_blocks = 12,
 	.tc_blocks = RTL838X_GATE_FIRST,
 
@@ -2137,6 +2140,7 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.gate_rules = PIE_BLOCK_SIZE,
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.group_blocks = 1,
 	.n_blocks = 18,
 	.tc_blocks = RTL839X_HOLD_FIRST - 1,
 
@@ -2809,6 +2813,8 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.cls_flower = true,
+	.flow_first = RTL930X_PIE_FLOW_FIRST,
+	.group_blocks = 1,
 	.n_blocks = 16,
 	.rule_id_is_log_counter = true,
 	.tc_blocks = 8,
@@ -3415,6 +3421,7 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 }
 
 const struct otto_pie_cfg otto_pie_931x_cfg = {
+	.group_blocks = 1,
 	.n_blocks = 16,
 	.tc_blocks = 8,
 

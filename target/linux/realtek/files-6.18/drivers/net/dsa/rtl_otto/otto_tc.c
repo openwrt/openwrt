@@ -24,6 +24,7 @@ struct rtl83xx_flow {
 	unsigned long cookie;
 	struct rhash_head node;
 	struct rcu_head rcu_head;
+	struct list_head list;
 	struct otto_dsa_priv *priv;
 	struct pie_rule rule;
 	u32 flags;
@@ -439,6 +440,7 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 		return err;
 
 	mutex_init(&priv->tc_flow_lock);
+	INIT_LIST_HEAD(&priv->tc_flows);
 	INIT_DELAYED_WORK(&priv->drops_work, otto_tc_drops_poll);
 	priv->tc_initialized = true;
 
@@ -472,6 +474,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	struct rtl83xx_flow *flow = ptr;
 	struct otto_dsa_priv *priv = arg;
 
+	list_del(&flow->list);
 	otto_pie_rule_clear(priv, flow->rule.id);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
@@ -551,17 +554,86 @@ static int otto_tc_flow_install(struct otto_dsa_priv *priv, struct rtl83xx_flow 
 	return err;
 }
 
-/* Install the rule of a flow in the first free entry of a PIE block with a template for it */
-static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+/* tc lets only the first rule that matches a frame act and count. The PIE does the same by
+ * entry number, but only among the entries of one logical block: hits of several logical
+ * blocks act together. So all rules of a port share a logical block.
+ */
+static int otto_tc_lblock_size(struct otto_dsa_priv *priv)
 {
-	for (int idx = 0; idx < priv->pie->tc_blocks * PIE_BLOCK_SIZE; idx++) {
-		int err = otto_tc_flow_install(priv, flow, idx);
+	return priv->pie->group_blocks * PIE_BLOCK_SIZE;
+}
 
-		if (err != -EBUSY)
-			return err;
+static bool otto_tc_slot_used(struct otto_dsa_priv *priv, int idx)
+{
+	guard(mutex)(&priv->pie_mutex);
+
+	return test_bit(idx, priv->pie_use_bm);
+}
+
+/* The first entry of the logical block of a flow's port, or for a port without rules of the
+ * one with the most free entries that the rule fits. Entries flow offload may want to reserve
+ * are only taken when no logical block below them has half its entries free for the rule.
+ */
+static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	int size = otto_tc_lblock_size(priv);
+	int best = -EOPNOTSUPP, most = 0;
+	struct rtl83xx_flow *f;
+
+	list_for_each_entry(f, &priv->tc_flows, list)
+		if (f->rule.spn == flow->rule.spn)
+			return f->rule.id / size * size;
+
+	for (int first = 0; first < priv->pie->tc_blocks * PIE_BLOCK_SIZE; first += size) {
+		int count = 0;
+
+		if (first == priv->pie->flow_first && most >= size / 2)
+			break;
+
+		for (int idx = first; idx < first + size; idx++) {
+			if (!otto_tc_flow_fits(priv, flow, idx))
+				continue;
+
+			count += !otto_tc_slot_used(priv, idx);
+			if (best < 0)
+				best = -ENOSPC;	/* there is a template at least */
+		}
+		if (count > most) {
+			most = count;
+			best = first;
+		}
 	}
 
-	return -EOPNOTSUPP;
+	return best;
+}
+
+/* Install the rule of a flow in the first free entry of its port's logical block */
+static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow,
+			      struct netlink_ext_ack *extack)
+{
+	int first = otto_tc_lblock_pick(priv, flow);
+	int err = -EBUSY;
+
+	if (first < 0) {
+		NL_SET_ERR_MSG_MOD(extack, "no free PIE entry with a template for this rule");
+		return first;
+	}
+
+	for (int idx = first; idx < first + otto_tc_lblock_size(priv) && err == -EBUSY; idx++)
+		err = otto_tc_flow_install(priv, flow, idx);
+
+	if (err == -EBUSY) {
+		NL_SET_ERR_MSG_MOD(extack, "no PIE entry for this rule next to the port's others");
+		return -ENOSPC;
+	}
+	if (err) {
+		NL_SET_ERR_MSG_MOD(extack, "writing PIE rules failed");
+		return err;
+	}
+
+	list_add(&flow->list, &priv->tc_flows);
+
+	return 0;
 }
 
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
@@ -652,7 +724,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = otto_tc_flow_place(priv, flow);
+	err = otto_tc_flow_place(priv, flow, f->common.extack);
 	if (err)
 		goto out_remove;
 
@@ -709,6 +781,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_unlock;
 
+	list_del(&flow->list);
 	otto_pie_rule_clear(priv, flow->rule.id);
 	priv->ports[flow->rule.spn].pie_rules--;
 	if (flow->may_match_bcast)

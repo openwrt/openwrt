@@ -452,6 +452,7 @@ struct otto_dsa_priv {
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
+	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);
 	DECLARE_BITMAP(packet_cntr_use_bm, MAX_COUNTERS * 2);
