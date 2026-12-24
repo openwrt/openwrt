@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rodrigo Bertoldo de Sousa Martins <rodrigo.sousa.577@gmail.com>
+Date: Thu, 24 Dec 2026 13:16:06 -0300
+Subject: [PATCH] wifi: mac80211: apply encap offload ops to AP_VLANs opened before start_ap
+
+An AP_VLAN interface only gets ieee80211_dataif_8023_ops at open time
+when its BSS is already active. hostapd creates the VLAN netdevs of a
+vlan_file configuration before the AP is started, so they keep
+ieee80211_dataif_ops for good: there is no .ndo_fill_forward_path, and
+the flow offload paths (e.g. bridger/mtk PPE with WED) cannot discover
+the WDMA path of a client behind such an interface, failing with
+-EOPNOTSUPP.
+
+Re-evaluate the encap ops once the AP is active, before the VLAN
+carriers are turned on.
+
+Signed-off-by: Rodrigo Bertoldo de Sousa Martins <rodrigo.sousa.577@gmail.com>
+---
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -2330,6 +2330,12 @@ static int ieee80211_start_ap(struct wip
+ 	if (ieee80211_num_beaconing_links(sdata) <= 1)
+ 		netif_carrier_on(dev);
+ 
++	/* VLANs opened while the AP was inactive did not get the 802.3
++	 * encap offload netdev ops; apply them now that it is active.
++	 */
++	if (!list_empty(&sdata->u.ap.vlans))
++		ieee80211_recalc_offload(local);
++
+ 	list_for_each_entry(vlan, &sdata->u.ap.vlans, u.vlan.list)
+ 		netif_carrier_on(vlan->dev);
+ 
