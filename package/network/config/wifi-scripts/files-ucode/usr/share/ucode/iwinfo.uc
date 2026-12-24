@@ -208,6 +208,7 @@ export function update() {
 
 			ifaces[v.ifname].ssid = v.config.ssid || v.config.mesh_id;
 			ifaces[v.ifname].radio = data.config;
+			ifaces[v.ifname].config = v.config;
 
 			let bss_info = ifaces[v.ifname].bss_info;
 			let owe_transition_ifname = bss_info?.owe_transition_ifname;
@@ -515,6 +516,45 @@ export function freqlist(name) {
 	return channels;
 };
 
+function valid_cipher(cipher) {
+	return (cipher && cipher != 'NONE' && cipher != 'UNKNOWN') ? cipher : null;
+}
+
+function format_encryption(data) {
+	let bss = data.bss_info;
+	if (!bss)
+		return 'unknown';
+
+	if (bss.wpa_key_mgmt && bss.wpa_pairwise)
+		return `${replace(bss.wpa_key_mgmt, ' ', ' / ')} (${bss.wpa_pairwise})`;
+
+	if (bss.key_mgmt) {
+		let cipher = valid_cipher(bss.pairwise_cipher) ?? valid_cipher(bss.group_cipher);
+
+		if (bss.key_mgmt == 'NONE')
+			return cipher ? `WEP (${cipher})` : 'none';
+
+		if (bss.mode == 'mesh' && bss.key_mgmt == 'UNKNOWN') {
+			if (data.config && (!data.config.encryption || data.config.encryption == 'none'))
+				return 'none';
+			return `SAE (${cipher ?? 'CCMP'})`;
+		}
+
+		if (bss.key_mgmt != 'UNKNOWN')
+			return cipher ? `${bss.key_mgmt} (${cipher})` : bss.key_mgmt;
+
+		return 'unknown';
+	}
+
+	if (bss.wpa_state)
+		return 'unknown';
+
+	if (data.owe_transition_ifname)
+		return 'none (OWE transition)';
+
+	return 'none';
+}
+
 export function info(name) {
 	let order = [];
 	for (let iface, data in ifaces) 
@@ -539,7 +579,7 @@ export function info(name) {
 			noise: data.noise,
 			signal: 0,
 			bitrate: 0,
-			encryption: 'unknown',
+			encryption: format_encryption(data),
 			hwmode: hwmodelist(iface),
 			phy: 'phy' + data.wiphy,
 			vaps: 'no',
@@ -553,15 +593,6 @@ export function info(name) {
 		for (let limit in phy.interface_combinations?.[0]?.limits)
 			if (limit.types?.ap && limit.max > 1)
 				dev.vaps = 'yes';
-
-		if (data.bss_info) {
-			if (data.bss_info.wpa_key_mgmt && data.bss_info.wpa_pairwise)
-				dev.encryption = `${replace(data.bss_info.wpa_key_mgmt, ' ', ' / ')} (${data.bss_info.wpa_pairwise})`;
-			else if (data.owe_transition_ifname)
-				dev.encryption = 'none (OWE transition)';
-			else
-				dev.encryption = 'none';
-		}
 
 		let stations = assoclist(iface);
 		for (let k, station in stations) {
