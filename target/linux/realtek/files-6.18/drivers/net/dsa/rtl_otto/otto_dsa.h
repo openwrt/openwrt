@@ -204,7 +204,6 @@ struct pie_rule {
 	u64 last_octet_cnt;
 
 	/* The following are requirements for the pie template */
-	bool is_egress;
 	bool is_ipv6;		/* This is a rule with IPv6 fields */
 
 	/* Fixed fields that are always matched against on RTL8380 */

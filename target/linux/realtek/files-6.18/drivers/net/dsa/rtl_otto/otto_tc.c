@@ -522,6 +522,48 @@ static bool otto_tc_flower_may_match_bcast(struct flow_cls_offload *cls)
 	return true;
 }
 
+static bool otto_tc_flow_fits(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	return priv->pie->rule_template(priv, &flow->rule, idx / PIE_BLOCK_SIZE) >= 0;
+}
+
+/* Write the rule of a flow to an entry, -EBUSY if that is in use or its block has no template
+ * for the rule. The entry is held in pie_use_bm while it is written, as flow offload reserves
+ * none in use, and given back if that fails.
+ */
+static int otto_tc_flow_install(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	int err;
+
+	scoped_guard(mutex, &priv->pie_mutex) {
+		if (test_bit(idx, priv->pie_use_bm) || !otto_tc_flow_fits(priv, flow, idx))
+			return -EBUSY;
+
+		set_bit(idx, priv->pie_use_bm);
+	}
+
+	err = priv->pie->rule_install(priv, &flow->rule, idx);
+	if (err)
+		otto_pie_rule_clear(priv, idx);
+	else if (priv->pie->rule_id_is_log_counter)
+		flow->rule.packet_cntr = idx;
+
+	return err;
+}
+
+/* Install the rule of a flow in the first free entry of a PIE block with a template for it */
+static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	for (int idx = 0; idx < priv->pie->tc_blocks * PIE_BLOCK_SIZE; idx++) {
+		int err = otto_tc_flow_install(priv, flow, idx);
+
+		if (err != -EBUSY)
+			return err;
+	}
+
+	return -EOPNOTSUPP;
+}
+
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 				    struct flow_cls_offload *f, int ingress_port)
 {
@@ -595,9 +637,9 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	flow->rule.spn_m = 0x7f;
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
-	 * counter is implied by the rule and only known once pie_rule_add() has
-	 * assigned the ID. That range is kept out of otto_stats_packet_cntr_alloc(),
-	 * so the implied LOG entry cannot alias an L3 route PIE rule's counter.
+	 * counter is implied by the rule: otto_tc_flow_install() sets it. That range
+	 * is kept out of otto_stats_packet_cntr_alloc(), so the implied LOG entry
+	 * cannot alias an L3 route PIE rule's counter.
 	 * Elsewhere the rule logs into a counter of its own from the allocator.
 	 */
 	flow->rule.log_sel = true;
@@ -610,12 +652,10 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = priv->pie->rule_add(priv, &flow->rule);
+	err = otto_tc_flow_place(priv, flow);
 	if (err)
 		goto out_remove;
 
-	if (priv->pie->rule_id_is_log_counter)
-		flow->rule.packet_cntr = flow->rule.id;
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
