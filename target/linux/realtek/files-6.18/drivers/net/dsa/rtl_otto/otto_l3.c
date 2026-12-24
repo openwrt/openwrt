@@ -166,6 +166,7 @@ static bool otto_l3_fasttrack(struct otto_dsa_priv *priv)
 struct otto_l3_net_event_work {
 	struct work_struct work;
 	struct otto_l3_ctrl *ctrl;
+	struct neighbour *n;	/* held until the work has run */
 	u64 mac;
 	struct in6_addr gw_addr;
 	int ifindex;
@@ -2915,13 +2916,13 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 		if (!ipv6_addr_equal(&r->gw_ip, gw))
 			continue;
 
-		known = true;
-
 		/* An IPv4 gateway written v4-mapped is a valid IPv6 one, so
 		 * the address alone does not say whose route this is.
 		 */
 		if (r->attr.type != type || r->gw_ifindex != ifindex)
 			continue;
+
+		known = true;
 
 		if (valid && r->hw_forward && r->nh.mac == mac &&
 		    otto_fdb_nexthop_current(ctrl->priv, &r->nh))
@@ -2936,10 +2937,7 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	if (!known)
 		return -ENOENT;
 
-	/* An address of one family can be written as an address of the other,
-	 * so a neighbour of the wrong family reaches this far without having
-	 * placed anything, and has nothing to report.
-	 */
+	/* Only an IPv6 route has a FIB entry to report on from here */
 	if (type != ROUTE_TYPE_IP6UC)
 		return 0;
 
@@ -3489,9 +3487,10 @@ static int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 		otto_l3_fib6_flags_report(ctrl, r);
 	} else {
 		dev_dbg(ctrl->dev, "need to wait\n");
-		neigh_event_send(n, NULL);
 	}
 
+	/* Also a resolved one: if it is stale already, this has it probed */
+	neigh_event_send(n, NULL);
 	neigh_release(n);
 
 	return err;
@@ -5859,12 +5858,26 @@ static void otto_l3_net_event_work_do(struct work_struct *work)
 {
 	struct otto_l3_net_event_work *net_work =
 		container_of(work, struct otto_l3_net_event_work, work);
+	int err;
 
 	mutex_lock(&net_work->ctrl->resource_lock);
-	otto_l3_nexthop_update(net_work->ctrl, net_work->type, net_work->ifindex,
-			       &net_work->gw_addr, net_work->mac, net_work->valid);
+	err = otto_l3_nexthop_update(net_work->ctrl, net_work->type, net_work->ifindex,
+				     &net_work->gw_addr, net_work->mac, net_work->valid);
 	mutex_unlock(&net_work->ctrl->resource_lock);
 
+	/* The CPU sees none of the frames the switch routes, so the kernel
+	 * takes the gateway of a route for an idle neighbour, stops probing
+	 * it once it is stale, and its L2 entry ages out. Report it as used,
+	 * whether there is traffic or not: a stale neighbour is then probed.
+	 * One that does not answer is left alone, and its routes trap. With
+	 * NTF_EXT_VALIDATED it does not fail but becomes stale again, and is
+	 * probed for as long as it has a route, as it would be with traffic
+	 * through the CPU.
+	 */
+	if (!err && net_work->valid)
+		neigh_event_send(net_work->n, NULL);
+
+	neigh_release(net_work->n);
 	kfree(net_work);
 }
 
@@ -5917,6 +5930,7 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 
 		INIT_WORK(&net_work->work, otto_l3_net_event_work_do);
 		net_work->ctrl = ctrl;
+		net_work->n = neigh_clone(n);
 
 		/* A neighbour taken out of the table is marked dead, and keeps a
 		 * NUD_VALID state if it had one
