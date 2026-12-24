@@ -266,7 +266,7 @@ resolve_iface()
 
 	config_get ipaddrs "$cfg" ipaddr
 	for ipaddr in $ipaddrs; do
-		[ "$ipaddr" = "$testip" ] && echo "$cfg"
+		[ "${ipaddr%%/*}" = "$testip" ] && echo "$cfg"
 	done
 }
 
