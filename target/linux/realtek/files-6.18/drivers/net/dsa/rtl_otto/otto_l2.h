@@ -55,6 +55,7 @@ struct otto_l2_cfg {
 	u32 port_new_sa_fwd;
 	u32 port_static_mv_act;
 	u32 self_mac_trap_ctrl;
+	u32 trk_static_mv_act;
 	enum otto_table_id uc_tbl;
 
 	void (*enable_bcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
