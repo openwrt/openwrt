@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luis Mita <luis@luismita.com>
+Date: Thu, 24 Dec 2026 14:45:00 +0000
+Subject: [PATCH] mtd: parsers: add NETGEAR D2200D firmware container parser
+
+The NETGEAR D2200D uses a Westell-origin firmware container whose two
+payloads are described by headers inside the container itself:
+
+  0x000  top level header
+  0x0d0  image header, application type "A_MainApp"
+  0x174  kernel payload
+  X      image header, application type "A_ROOTFS"
+  X+0xa4 squashfs payload
+
+X is derived from the kernel image length, so the kernel/rootfs boundary
+moves with the size of the kernel and cannot be described with a static
+fixed-partitions table.
+
+The parser only validates the container headers and the squashfs magic; it
+does not verify checksums, matching the other firmware partition parsers.
+
+Signed-off-by: Luis Mita <luis@luismita.com>
+---
+--- a/drivers/mtd/parsers/Makefile
++++ b/drivers/mtd/parsers/Makefile
+@@ -8,6 +8,7 @@
+ ofpart-$(CONFIG_MTD_OF_PARTS_BCM4908)	+= ofpart_bcm4908.o
+ ofpart-$(CONFIG_MTD_OF_PARTS_LINKSYS_NS)+= ofpart_linksys_ns.o
+ obj-$(CONFIG_MTD_PARSER_IMAGETAG)	+= parser_imagetag.o
++obj-$(CONFIG_MTD_PARSER_NETGEAR_D2200D)	+= parser_netgear_d2200d.o
+ obj-$(CONFIG_MTD_AFS_PARTS)		+= afs.o
+ obj-$(CONFIG_MTD_PARSER_TPLINK_SAFELOADER)	+= tplink_safeloader.o
+ obj-$(CONFIG_MTD_PARSER_TRX)		+= parser_trx.o
+--- a/drivers/mtd/parsers/Kconfig
++++ b/drivers/mtd/parsers/Kconfig
+@@ -102,6 +102,14 @@
+ 	  This driver adds support for parsing a partition with an Image Tag
+ 	  header and creates up to two partitions, kernel and rootfs.
+ 
++config MTD_PARSER_NETGEAR_D2200D
++	tristate "Parser for NETGEAR D2200D firmware containers"
++	depends on MTD && (BMIPS_GENERIC || COMPILE_TEST)
++	help
++	  The Westell-origin container is used by the NETGEAR D2200D. The kernel
++	  and rootfs payloads are described by headers inside the container,
++	  so their boundary depends on the kernel size.
++
+ config MTD_AFS_PARTS
+ 	tristate "ARM Firmware Suite partition parsing"
+ 	depends on (ARM || ARM64)

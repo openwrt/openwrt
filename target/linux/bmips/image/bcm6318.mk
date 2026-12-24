@@ -32,3 +32,23 @@ define Device/tp-link_td-w8968-v3
     kmod-leds-bcm6328
 endef
 TARGET_DEVICES += tp-link_td-w8968-v3
+
+define Device/netgear_d2200d
+  DEVICE_VENDOR := NETGEAR
+  DEVICE_MODEL := D2200D
+  CHIP_ID := 6318
+  FLASH_MB := 16
+  FILESYSTEMS := squashfs
+  KERNEL := kernel-bin | append-dtb
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-lzma elf
+  KERNEL_INITRAMFS_SUFFIX := .elf
+  LOADER_ADDR := 0x80b00000
+  LZMA_TEXT_START := 0x81000000
+  IMAGES := factory.upg sysupgrade.bin
+  IMAGE/factory.upg := loader-lzma-flash | netgear-d2200d-upg factory
+  IMAGE/sysupgrade.bin := loader-lzma-flash | netgear-d2200d-upg sysupgrade | append-metadata
+  BLOCKSIZE := 0x10000
+  DEVICE_PACKAGES := $(B43_PACKAGES) broadcom-43217-sprom \
+    kmod-leds-bcm6328
+endef
+TARGET_DEVICES += netgear_d2200d
