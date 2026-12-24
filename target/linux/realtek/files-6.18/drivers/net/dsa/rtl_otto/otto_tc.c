@@ -458,7 +458,7 @@ static void otto_tc_packet_cntr_clear(struct otto_dsa_priv *priv, int counter)
 
 /* A flow's counter on its way out: zeroed, and handed back to the allocator
  * where it came from there. On RTL930x the counter id is the PIE rule id
- * itself: the rule owns it and pie_rule_rm() releases it.
+ * itself: the rule owns it and otto_pie_rule_clear() releases it.
  */
 static void otto_tc_packet_cntr_put(struct otto_dsa_priv *priv, int counter)
 {
@@ -472,7 +472,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	struct rtl83xx_flow *flow = ptr;
 	struct otto_dsa_priv *priv = arg;
 
-	priv->pie->rule_rm(priv, &flow->rule);
+	otto_pie_rule_clear(priv, flow->rule.id);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
@@ -493,7 +493,7 @@ void otto_tc_cleanup(struct otto_dsa_priv *priv)
 	/* Hold tc_flow_lock like the add/del/stats callbacks do: any
 	 * callback that slipped in before teardown must finish before the
 	 * table and rules are torn down, otherwise it can walk a half-freed
-	 * flow or run pie_rule_rm() against a rule this path already removed.
+	 * flow or clear the entry of a rule this path already removed.
 	 */
 	mutex_lock(&priv->tc_flow_lock);
 	rhashtable_free_and_destroy(&priv->tc_ht, otto_tc_flow_free, priv);
@@ -709,7 +709,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_unlock;
 
-	priv->pie->rule_rm(priv, &flow->rule);
+	otto_pie_rule_clear(priv, flow->rule.id);
 	priv->ports[flow->rule.spn].pie_rules--;
 	if (flow->may_match_bcast)
 		priv->ports[flow->rule.spn].pie_bcast--;
