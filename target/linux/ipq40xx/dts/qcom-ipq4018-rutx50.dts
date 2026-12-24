@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 
-#include "qcom-ipq4018-rutx.dtsi"
+#include "qcom-ipq4018-rutx-shiftreg.dtsi"
+#include "qcom-ipq4018-rutx-dsa-4lan.dtsi"
+#include "qcom-ipq4018-rutx-wifi.dtsi"
 
 / {
 	model = "Teltonika RUTX50";
@@ -9,176 +11,274 @@
 	aliases {
 		// TODO: Verify if the ethernet0 alias is needed
 		ethernet0 = &gmac;
-		led-boot = &led_rssi0;
-		led-failsafe = &led_rssi0;
-		led-running = &led_rssi0;
-		led-upgrade = &led_rssi0;
+		led-boot = &led_rssi;
+		led-failsafe = &led_rssi;
+		led-running = &led_rssi;
+		led-upgrade = &led_rssi;
 		label-mac-device = &gmac;
 	};
 
-	soc {
-		gpio-export {
-			compatible = "gpio-export";
+	/*
+	 * Hardware revision 4 and later use a different shift register
+	 * layout. Nodes with "tlt-mnf,hwver" are only enabled on
+	 * hardware revisions within the given range(s), see
+	 * CONFIG_TELTONIKA_MNF. A missing hwver is treated as 0.
+	 */
+	gpio-export {
+		compatible = "gpio-export";
 
-			gpio_modem_reset {
-				gpio-export,name = "modem_reset";
-				gpio-export,output = <0>;
-				gpios = <&shift_io 8 GPIO_ACTIVE_HIGH>;
-			};
-
-			gpio_modem_power {
-				gpio-export,name = "modem_power";
-				gpio-export,output = <1>;
-				gpios = <&shift_io 9 GPIO_ACTIVE_HIGH>;
-			};
-
-			gpio_out_1 {
-				gpio-export,name = "sim-select";
-				/* 0 = SIM1 ; 1 = SIM2 */
-				gpio-export,output = <0>;
-				gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
-			};
-
-			gpio_in_1 {
-				gpio-export,name = "sim-detect";
-				gpio-export,input = <0>;
-				gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
-			};
+		modem_reset {
+			tlt-mnf,hwver = <0 0 100 399>;
+			gpio-export,name = "modem_reset";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 8 GPIO_ACTIVE_HIGH>;
 		};
 
-		leds {
-			compatible = "gpio-leds";
-
-			led-0 {
-				label = "green:sim1";
-				gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-1 {
-				label = "green:sim2";
-				gpios = <&shift_io 15 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-2 {
-				label = "green:eth";
-				gpios = <&shift_io 6 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-3 {
-				label = "green:wifi";
-				gpios = <&shift_io 7 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-4 {
-				label = "green:3g";
-				gpios = <&shift_io 5 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-5 {
-				label = "green:4g";
-				gpios = <&shift_io 4 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-6 {
-				label = "green:5g";
-				gpios = <&shift_io 3 GPIO_ACTIVE_HIGH>;
-			};
-
-			led_rssi0: led-7 {
-				label = "green:rssi0";
-				gpios = <&shift_io 0 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-8 {
-				label = "green:rssi1";
-				gpios = <&shift_io 1 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-9 {
-				label = "green:rssi2";
-				gpios = <&shift_io 2 GPIO_ACTIVE_HIGH>;
-			};
-
-			led-10 {
-				label = "green:wifi2g";
-				gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
-				linux,default-trigger = "phy0tpt";
-			};
-
-			led-11 {
-				label = "green:wifi5g";
-				gpios = <&shift_io 13 GPIO_ACTIVE_HIGH>;
-				linux,default-trigger = "phy1tpt";
-			};
+		modem_reset_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			gpio-export,name = "modem_reset";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 16 GPIO_ACTIVE_HIGH>;
 		};
 
-		spi-gpio {
-			compatible = "spi-gpio";
-			#address-cells = <1>;
-			#size-cells = <0>;
+		modem_power {
+			tlt-mnf,hwver = <0 0 100 399>;
+			gpio-export,name = "modem_power";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 9 GPIO_ACTIVE_HIGH>;
+		};
 
-			gpio-sck = <&tlmm 1 GPIO_ACTIVE_HIGH>;
-			gpio-mosi = <&tlmm 3 GPIO_ACTIVE_HIGH>;
-			cs-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
-			num-chipselects = <1>;
+		modem_power_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			gpio-export,name = "modem_power";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 17 GPIO_ACTIVE_HIGH>;
+		};
 
-			shift_io: shift_io@0 {
-				compatible = "fairchild,74hc595";
-				reg = <0>;
-				gpio-controller;
-				#gpio-cells = <2>;
-				/* Attn: This is specific to RUTX50 in Teltonika GPL */
-				registers-number = <2>;
-				spi-max-frequency = <10000000>;
-			};
+		sim_select {
+			tlt-mnf,hwver = <0 0 100 399>;
+			/* 0 = SIM1 ; 1 = SIM2 */
+			gpio-export,name = "sim-select";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim_select_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			/* 0 = SIM1 ; 1 = SIM2 */
+			gpio-export,name = "sim-select";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 20 GPIO_ACTIVE_HIGH>;
+		};
+
+		shift_oe_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			gpio-export,name = "shift_oe";
+			gpio-export,output = <0>;
+			gpios = <&tlmm 5 GPIO_ACTIVE_LOW>;
+		};
+
+		tpm_reset_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			gpio-export,name = "tpm_reset";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim_detect {
+			gpio-export,name = "sim-detect";
+			gpio-export,input = <0>;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
 		};
 	};
-};
 
-&wifi0 {
-	status = "okay";
-	qcom,calibration-variant = "Teltonika-RUTX10";
-};
+	leds {
+		compatible = "gpio-leds";
 
-&wifi1 {
-	status = "okay";
-	qcom,calibration-variant = "Teltonika-RUTX10";
-};
+		power_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&shift_io 1 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
 
-&gmac {
-	status = "okay";
-};
+		sim1 {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
+		};
 
-&switch {
-	status = "okay";
-};
+		sim1_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&shift_io 18 GPIO_ACTIVE_HIGH>;
+		};
 
-&swport1 {
-	status = "okay";
+		sim2 {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&shift_io 15 GPIO_ACTIVE_HIGH>;
+		};
 
-	label = "lan1";
-};
+		sim2_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&shift_io 19 GPIO_ACTIVE_HIGH>;
+		};
 
-&swport2 {
-	status = "okay";
+		eth {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&shift_io 6 GPIO_ACTIVE_HIGH>;
+		};
 
-	label = "lan2";
-};
+		eth_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
+		};
 
-&swport3 {
-	status = "okay";
+		wifi {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wifi";
+			gpios = <&shift_io 7 GPIO_ACTIVE_HIGH>;
+		};
 
-	label = "lan3";
-};
+		wifi_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wifi";
+			gpios = <&shift_io 15 GPIO_ACTIVE_HIGH>;
+		};
 
-&swport4 {
-	status = "okay";
+		wan3g {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&shift_io 5 GPIO_ACTIVE_HIGH>;
+		};
 
-	label = "lan4";
-};
+		wan3g_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&shift_io 13 GPIO_ACTIVE_HIGH>;
+		};
 
-&swport5 {
-	status = "okay";
+		wan4g {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&shift_io 4 GPIO_ACTIVE_HIGH>;
+		};
 
-	label = "wan";
+		wan4g_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan5g {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan5g";
+			gpios = <&shift_io 3 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan5g_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan5g";
+			gpios = <&shift_io 11 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_rssi: rssilow {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&shift_io 0 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssilow_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&shift_io 8 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&shift_io 1 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&shift_io 9 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssihigh {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&shift_io 2 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssihigh_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		wifi2g {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_2GHZ;
+			gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		wifi2g_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_2GHZ;
+			gpios = <&shift_io 2 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		wifi5g {
+			tlt-mnf,hwver = <0 0 100 399>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_5GHZ;
+			gpios = <&shift_io 13 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy1tpt";
+		};
+
+		wifi5g_v4 {
+			tlt-mnf,hwver = <1 99 400 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_5GHZ;
+			gpios = <&shift_io 3 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy1tpt";
+		};
+	};
 };

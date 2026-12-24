@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qcom-ipq4018-rutx-shiftreg.dtsi"
+#include "qcom-ipq4018-rutx-dsa-3lan.dtsi"
+
+/ {
+	model = "Teltonika RUTX09";
+	compatible = "teltonika,rutx09";
+
+	aliases {
+		led-boot = &led_rssi;
+		led-failsafe = &led_rssi;
+		led-upgrade = &led_rssi;
+		label-mac-device = &gmac;
+	};
+
+	/*
+	 * Nodes with "tlt-mnf,hwver" are only enabled on hardware
+	 * revisions within the given range(s), see
+	 * CONFIG_TELTONIKA_MNF.
+	 */
+	gpio-export {
+		compatible = "gpio-export";
+
+		modem_reset {
+			gpio-export,name = "modem_reset";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 1 GPIO_ACTIVE_HIGH>;
+		};
+
+		modem_power {
+			gpio-export,name = "modem_power";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 2 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim_select {
+			gpio-export,name = "sim_select";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 3 GPIO_ACTIVE_LOW>;
+		};
+
+		gpio_out {
+			gpio-export,name = "gpio_out";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		gpio_in {
+			gpio-export,name = "gpio_in";
+			gpio-export,input = <0>;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		tpm_reset {
+			tlt-mnf,hwver = <1300 9999>;
+			gpio-export,name = "tpm_reset";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		sim1 {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&shift_io 21 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim1_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&shift_io 13 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim2 {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&shift_io 22 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim2_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
+		};
+
+		waneth {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&shift_io 20 GPIO_ACTIVE_HIGH>;
+		};
+
+		waneth_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan2g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan2g";
+			gpios = <&shift_io 7 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan3g {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&shift_io 8 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan3g_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&shift_io 16 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan4g {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&shift_io 9 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan4g_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&shift_io 17 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_rssi: rssilow {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssilow_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&shift_io 18 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumlow {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumlow";
+			gpios = <&shift_io 11 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumlow_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumlow";
+			gpios = <&shift_io 19 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&shift_io 20 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumhigh {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumhigh";
+			gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumhigh_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumhigh";
+			gpios = <&shift_io 22 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssihigh {
+			tlt-mnf,hwver = <0 1299>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&shift_io 15 GPIO_ACTIVE_HIGH>;
+			panic-indicator;
+		};
+
+		rssihigh_v13 {
+			tlt-mnf,hwver = <1300 9999>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&shift_io 23 GPIO_ACTIVE_HIGH>;
+			panic-indicator;
+		};
+	};
+};

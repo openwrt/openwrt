@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qcom-ipq4018-rutx-shiftreg.dtsi"
+#include "qcom-ipq4018-rutx-dsa-4lan.dtsi"
+#include "qcom-ipq4018-rutx-wifi.dtsi"
+
+/ {
+	model = "Teltonika RUTX14";
+	compatible = "teltonika,rutx14";
+
+	aliases {
+		led-boot = &led_rssi;
+		led-failsafe = &led_rssi;
+		led-upgrade = &led_rssi;
+		label-mac-device = &gmac;
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+
+		modem_reset {
+			gpio-export,name = "modem_reset";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 8 GPIO_ACTIVE_HIGH>;
+		};
+
+		modem_power {
+			gpio-export,name = "modem_power";
+			gpio-export,output = <1>;
+			gpios = <&shift_io 9 GPIO_ACTIVE_HIGH>;
+		};
+
+		gpio_out {
+			gpio-export,name = "gpio_out";
+			gpio-export,output = <0>;
+			gpios = <&shift_io 10 GPIO_ACTIVE_HIGH>;
+		};
+
+		gpio_in {
+			gpio-export,name = "gpio_in";
+			gpio-export,input = <0>;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		wifi2g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_2GHZ;
+			gpios = <&shift_io 12 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		wifi5g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_5GHZ;
+			gpios = <&shift_io 13 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy1tpt";
+		};
+
+		sim1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&shift_io 14 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&shift_io 15 GPIO_ACTIVE_HIGH>;
+		};
+
+		wanwifi {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wifi";
+			gpios = <&shift_io 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		waneth {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&shift_io 7 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan3g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&shift_io 5 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan4g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&shift_io 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_rssi: rssilow {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&shift_io 0 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&shift_io 1 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssihigh {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&shift_io 2 GPIO_ACTIVE_HIGH>;
+			panic-indicator;
+		};
+	};
+};

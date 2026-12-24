@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qcom-ipq4018-rutx-stm32.dtsi"
+#include "qcom-ipq4018-rutx-dsa-3lan.dtsi"
+#include "qcom-ipq4018-rutx-wifi.dtsi"
+
+/ {
+	model = "Teltonika RUTX11";
+	compatible = "teltonika,rutx11";
+
+	aliases {
+		led-boot = &led_rssi;
+		led-failsafe = &led_rssi;
+		led-upgrade = &led_rssi;
+		label-mac-device = &gmac;
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+
+		modem_reset {
+			gpio-export,name = "modem_reset";
+			gpio-export,output = <0>;
+			gpios = <&stm32_io 21 GPIO_ACTIVE_HIGH>;
+		};
+
+		modem_power {
+			gpio-export,name = "modem_power";
+			gpio-export,output = <1>;
+			gpios = <&stm32_io 20 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim_select {
+			gpio-export,name = "sim_select";
+			gpio-export,output = <1>;
+			gpios = <&stm32_io 22 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		wifi2g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_2GHZ;
+			gpios = <&stm32_io 19 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		wifi5g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN_5GHZ;
+			gpios = <&stm32_io 18 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "phy1tpt";
+		};
+
+		sim1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim1";
+			gpios = <&stm32_io 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		sim2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim2";
+			gpios = <&stm32_io 1 GPIO_ACTIVE_HIGH>;
+		};
+
+		wanwifi {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wifi";
+			gpios = <&stm32_io 2 GPIO_ACTIVE_HIGH>;
+		};
+
+		waneth {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "eth";
+			gpios = <&stm32_io 3 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan2g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan2g";
+			gpios = <&stm32_io 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan3g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan3g";
+			gpios = <&stm32_io 5 GPIO_ACTIVE_HIGH>;
+		};
+
+		wan4g {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "wan4g";
+			gpios = <&stm32_io 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_rssi: rssilow {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssilow";
+			gpios = <&stm32_io 7 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumlow {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumlow";
+			gpios = <&stm32_io 8 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimedium {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimedium";
+			gpios = <&stm32_io 9 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssimediumhigh {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssimediumhigh";
+			gpios = <&stm32_io 10 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "timer";
+		};
+
+		rssihigh {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssihigh";
+			gpios = <&stm32_io 11 GPIO_ACTIVE_HIGH>;
+			panic-indicator;
+		};
+	};
+};
