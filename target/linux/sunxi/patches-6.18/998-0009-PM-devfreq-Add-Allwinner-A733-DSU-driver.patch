@@ -1,0 +1,205 @@
+From 24e108f7dfef0d83f6e981d4a419170152abf660 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 13:26:28 +0000
+Subject: [PATCH] PM / devfreq: Add Allwinner A733 DSU driver
+
+The A733 DSU runs from its own PLL in the CPU CCU and shares its
+supply with the Cortex-A55 cores. Add a devfreq driver that follows
+the CPU frequency through the passive governor and scales the DSU
+clock and voltage with an OPP table selected by the speed bin, like
+the MediaTek CCI driver does for its CCI.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/devfreq/Kconfig                   |  13 ++
+ drivers/devfreq/Makefile                  |   1 +
+ drivers/devfreq/sun60i-a733-dsu-devfreq.c | 151 ++++++++++++++++++++++
+ 3 files changed, 165 insertions(+)
+ create mode 100644 drivers/devfreq/sun60i-a733-dsu-devfreq.c
+
+--- a/drivers/devfreq/Kconfig
++++ b/drivers/devfreq/Kconfig
+@@ -152,6 +152,19 @@ config ARM_RK3399_DMC_DEVFREQ
+ 	  It sets the frequency for the memory controller and reads the usage counts
+ 	  from hardware.
+ 
++config ARM_SUN60I_A733_DSU_DEVFREQ
++	tristate "Allwinner A733 DSU DEVFREQ Driver"
++	depends on ARCH_SUNXI || COMPILE_TEST
++	depends on ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM
++	select DEVFREQ_GOV_PASSIVE
++	help
++	  This adds a devfreq driver for the DynamIQ Shared Unit (DSU) of
++	  the Allwinner A733. It uses the passive governor to scale the
++	  DSU clock and voltage along with the CPU frequency.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called sun60i-a733-dsu-devfreq.
++
+ config ARM_SUN8I_A33_MBUS_DEVFREQ
+ 	tristate "sun8i/sun50i MBUS DEVFREQ Driver"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
+--- a/drivers/devfreq/Makefile
++++ b/drivers/devfreq/Makefile
+@@ -14,6 +14,7 @@ obj-$(CONFIG_ARM_IMX_BUS_DEVFREQ)	+= imx
+ obj-$(CONFIG_ARM_IMX8M_DDRC_DEVFREQ)	+= imx8m-ddrc.o
+ obj-$(CONFIG_ARM_MEDIATEK_CCI_DEVFREQ)	+= mtk-cci-devfreq.o
+ obj-$(CONFIG_ARM_RK3399_DMC_DEVFREQ)	+= rk3399_dmc.o
++obj-$(CONFIG_ARM_SUN60I_A733_DSU_DEVFREQ)	+= sun60i-a733-dsu-devfreq.o
+ obj-$(CONFIG_ARM_SUN8I_A33_MBUS_DEVFREQ)	+= sun8i-a33-mbus.o
+ obj-$(CONFIG_ARM_TEGRA_DEVFREQ)		+= tegra30-devfreq.o
+ 
+--- /dev/null
++++ b/drivers/devfreq/sun60i-a733-dsu-devfreq.c
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A733 DSU frequency scaling
++ *
++ * Copyright (C) 2026 Daniel Golle <daniel@makrotopia.org>
++ */
++
++#include <linux/clk.h>
++#include <linux/devfreq.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/soc/sunxi/sun50i_cpufreq.h>
++
++struct sun60i_a733_dsu {
++	struct devfreq_passive_data passive_data;
++	struct clk *clk;
++};
++
++static int sun60i_a733_dsu_target(struct device *dev, unsigned long *freq,
++				  u32 flags)
++{
++	struct dev_pm_opp *opp;
++	int ret;
++
++	opp = devfreq_recommended_opp(dev, freq,
++				      DEVFREQ_FLAG_LEAST_UPPER_BOUND);
++	if (IS_ERR(opp))
++		return PTR_ERR(opp);
++
++	ret = dev_pm_opp_set_rate(dev, dev_pm_opp_get_freq(opp));
++	dev_pm_opp_put(opp);
++
++	return ret;
++}
++
++static int sun60i_a733_dsu_get_cur_freq(struct device *dev,
++					unsigned long *freq)
++{
++	struct sun60i_a733_dsu *dsu = dev_get_drvdata(dev);
++
++	*freq = clk_get_rate(dsu->clk);
++
++	return 0;
++}
++
++static struct devfreq_dev_profile sun60i_a733_dsu_profile = {
++	.target = sun60i_a733_dsu_target,
++	.get_cur_freq = sun60i_a733_dsu_get_cur_freq,
++};
++
++static int sun60i_a733_dsu_opp_init(struct device *dev)
++{
++	struct device_node *opp_np __free(device_node) =
++		dev_pm_opp_of_get_opp_desc_node(dev);
++	const char *const regulator_names[] = { "dsu", NULL };
++	struct dev_pm_opp_config config = {};
++	unsigned int supported_hw;
++	char name[16];
++	int speed;
++	int ret;
++
++	if (!opp_np)
++		return -ENOENT;
++
++	speed = sun50i_cpufreq_get_speed_index(dev, opp_np);
++	if (speed < 0)
++		return speed;
++
++	supported_hw = 1U << speed;
++	snprintf(name, sizeof(name), "speed%d", speed);
++	config.supported_hw = &supported_hw;
++	config.supported_hw_count = 1;
++	config.prop_name = name;
++	config.regulator_names = regulator_names;
++
++	ret = devm_pm_opp_set_config(dev, &config);
++	if (ret < 0)
++		return ret;
++
++	return devm_pm_opp_of_add_table(dev);
++}
++
++static int sun60i_a733_dsu_opp_sync(struct device *dev, struct clk *clk)
++{
++	unsigned long rate = clk_get_rate(clk);
++	struct dev_pm_opp *opp;
++	int ret;
++
++	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
++	if (IS_ERR(opp))
++		return PTR_ERR(opp);
++
++	ret = dev_pm_opp_set_opp(dev, opp);
++	dev_pm_opp_put(opp);
++
++	return ret;
++}
++
++static int sun60i_a733_dsu_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sun60i_a733_dsu *dsu;
++	struct devfreq *devfreq;
++	int ret;
++
++	dsu = devm_kzalloc(dev, sizeof(*dsu), GFP_KERNEL);
++	if (!dsu)
++		return -ENOMEM;
++
++	dsu->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(dsu->clk))
++		return dev_err_probe(dev, PTR_ERR(dsu->clk),
++				     "failed to get clock\n");
++
++	platform_set_drvdata(pdev, dsu);
++
++	ret = sun60i_a733_dsu_opp_init(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to add OPP table\n");
++
++	ret = sun60i_a733_dsu_opp_sync(dev, dsu->clk);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to set initial OPP\n");
++
++	dsu->passive_data.parent_type = CPUFREQ_PARENT_DEV;
++	devfreq = devm_devfreq_add_device(dev, &sun60i_a733_dsu_profile,
++					  DEVFREQ_GOV_PASSIVE,
++					  &dsu->passive_data);
++
++	return PTR_ERR_OR_ZERO(devfreq);
++}
++
++static const struct of_device_id sun60i_a733_dsu_of_match[] = {
++	{ .compatible = "allwinner,sun60i-a733-dsu" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, sun60i_a733_dsu_of_match);
++
++static struct platform_driver sun60i_a733_dsu_driver = {
++	.probe = sun60i_a733_dsu_probe,
++	.driver = {
++		.name = "sun60i-a733-dsu-devfreq",
++		.of_match_table = sun60i_a733_dsu_of_match,
++	},
++};
++module_platform_driver(sun60i_a733_dsu_driver);
++
++MODULE_DESCRIPTION("Allwinner A733 DSU frequency scaling");
++MODULE_LICENSE("GPL");
