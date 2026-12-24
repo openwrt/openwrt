@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=22
+STOP=10
+USE_PROCD=1
+
+FW=/lib/firmware/09AA
+
+start_service() {
+	if [ ! -s $FW/xcpe_fw.bin ] || [ ! -s $FW/aca_fw.bin ]; then
+		logger -t vrx618-dsl -p daemon.err "no firmware: put xcpe_fw.bin and aca_fw.bin into $FW and start this service again"
+		return 0
+	fi
+	procd_open_instance
+	procd_set_param command /usr/lib/vrx618-dsl/run.sh
+	# start again after 10 s, however often it takes
+	procd_set_param respawn 3600 10 0
+	procd_set_param term_timeout 10
+	procd_close_instance
+}
+
+service_stopped() {
+	/usr/lib/vrx618-dsl/run.sh unload
+}
+
+# line down and up again, without restarting the firmware
+reload_service() {
+	local pid
+	pid=$(pidof vrx618d) && kill -USR1 $pid
+}

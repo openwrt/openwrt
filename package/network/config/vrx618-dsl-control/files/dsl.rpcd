@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# ubus object "dsl" for rpcd, in the shape of the one the Lantiq DSL daemon
+# registers, so that luci-mod-dsl and other consumers work unchanged.
+# The values are the ones vrx618d writes into its status file; the values per
+# subcarrier and the inventory of the other end are read by vrx618stat.
+
+STATUS=/var/run/vrx618/status.json
+# One empty entry per list: the LuCI spectrum page stops on an empty list.
+EMPTY='{"groupsize":1,"groups":1,"data":[null]}'
+
+case "$1" in
+list)
+	echo '{"metrics":{},"statistics":{}}'
+	;;
+call)
+	cat >/dev/null
+	case "$2" in
+	metrics)
+		# The LuCI status page reads data.atu_c.vendor, data.downstream.snr
+		# and so on without looking whether the objects are there: make
+		# sure they always are.
+		j=$(cat $STATUS 2>/dev/null)
+		case "$j" in "{"*"}") ;; *) j='{"state":"not running","up":false}';; esac
+		add=
+		case "$j" in *'"atu_c":'*) ;; *) add="$add\"atu_c\":{},";; esac
+		case "$j" in *'"power_state":'*) ;; *)
+			case "$j" in
+			*'"up":true'*) add="$add\"power_state\":\"L0 - Synchronized\",\"power_state_num\":0,";;
+			*) add="$add\"power_state\":\"L3 - No power\",\"power_state_num\":3,";;
+			esac;;
+		esac
+		case "$j" in *'"downstream":'*) ;; *) add="$add\"downstream\":{},\"upstream\":{},";; esac
+		case "$j" in *'"errors":'*) ;; *) add="$add\"errors\":{\"near\":{},\"far\":{}},";; esac
+		j="{$add${j#\{}"
+		# the inventory of the other end, read from the firmware when the
+		# line is up
+		case "$j" in *'"up":true'*'"atu_c":{}'*)
+			fe=$(timeout 10 vrx618stat farend 2>/dev/null)
+			case "$fe" in '"atu_c":{'*'}')
+				j="${j%%\"atu_c\":\{\}*}$fe${j#*\"atu_c\":\{\}}";;
+			esac;;
+		esac
+		printf '%s\n' "$j"
+		;;
+	statistics)
+		# bits, SNR, QLN and HLOG per subcarrier, read from the firmware
+		s=$(timeout 25 vrx618stat statistics 2>/dev/null)
+		case "$s" in
+		'{"bits":'*'}') printf '%s\n' "$s";;
+		*)
+			printf '{'
+			for k in bits snr qln hlog; do
+				printf '"%s":{"downstream":%s,"upstream":%s}' $k "$EMPTY" "$EMPTY"
+				[ $k = hlog ] || printf ','
+			done
+			printf '}\n'
+			;;
+		esac
+		;;
+	*)
+		echo '{}'
+		;;
+	esac
+	;;
+esac
