@@ -1,0 +1,24 @@
+From 65a8aed9a5e856ec87f3ec327b3098e644a7d7f3 Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Thu, 24 Dec 2026 19:30:13 +0800
+Subject: [PATCH 3/4] dt-bindings: clock: mediatek: mt7629: add RTC clock IDs
+
+Expose the 40 MHz / 1221 RTC source and the RTC clock mux. Keep the
+existing CLK_TOP_RTC ID for the 40 MHz / 1024 source.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+---
+ include/dt-bindings/clock/mt7629-clk.h | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/include/dt-bindings/clock/mt7629-clk.h
++++ b/include/dt-bindings/clock/mt7629-clk.h
+@@ -115,6 +115,8 @@
+ #define CLK_TOP_CRYPTO_SEL		105
+ #define CLK_TOP_SGMII_REF_1_SEL		106
+ #define CLK_TOP_10M_SEL			107
++#define CLK_TOP_RTC_32K			108
++#define CLK_TOP_RTC_SEL			109
+ 
+ /* INFRACFG */
+ #define CLK_INFRA_MUX1_SEL		0
