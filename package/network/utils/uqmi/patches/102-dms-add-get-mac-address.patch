@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Mon, 14 Dec 2026 06:58:10 +0900
+Subject: [PATCH] dms: add --get-mac-address
+
+Add the DMS "Get MAC Address" request. On Qualcomm SoCs with an
+integrated modem, the modem is the only place the factory WLAN and
+Bluetooth addresses can be read from.
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+ uqmi/commands-dms.c | 36 ++++++++++++++++++++++++++++++++++++
+ uqmi/commands-dms.h |  2 ++
+ 2 files changed, 38 insertions(+)
+
+--- a/uqmi/commands-dms.c
++++ b/uqmi/commands-dms.c
+@@ -379,6 +379,42 @@ cmd_dms_get_imei_prepare(struct qmi_dev
+ 	return QMI_CMD_REQUEST;
+ }
+ 
++static void cmd_dms_get_mac_address_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
++{
++	struct qmi_dms_get_mac_address_response res;
++	char str[18];
++
++	if (qmi_parse_dms_get_mac_address_response(msg, &res) ||
++	    res.data.mac_address_n != 6) {
++		uqmi_add_error("Invalid MAC address in response");
++		return;
++	}
++
++	snprintf(str, sizeof(str), "%02x:%02x:%02x:%02x:%02x:%02x",
++		 res.data.mac_address[0], res.data.mac_address[1],
++		 res.data.mac_address[2], res.data.mac_address[3],
++		 res.data.mac_address[4], res.data.mac_address[5]);
++	blobmsg_add_string(&status, NULL, str);
++}
++
++static enum qmi_cmd_result
++cmd_dms_get_mac_address_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
++{
++	struct qmi_dms_get_mac_address_request mac_req = {};
++
++	if (strcasecmp(arg, "wlan") == 0)
++		qmi_set(&mac_req, device, QMI_DMS_MAC_TYPE_WLAN);
++	else if (strcasecmp(arg, "bt") == 0)
++		qmi_set(&mac_req, device, QMI_DMS_MAC_TYPE_BT);
++	else {
++		uqmi_add_error("Invalid value (valid: wlan, bt)");
++		return QMI_CMD_EXIT;
++	}
++
++	qmi_set_dms_get_mac_address_request(msg, &mac_req);
++	return QMI_CMD_REQUEST;
++}
++
+ #define cmd_dms_reset_cb no_cb
+ static enum qmi_cmd_result
+ cmd_dms_reset_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+--- a/uqmi/commands-dms.h
++++ b/uqmi/commands-dms.h
+@@ -37,6 +37,7 @@
+ 	__uqmi_command(dms_get_imsi, get-imsi, no, QMI_SERVICE_DMS), \
+ 	__uqmi_command(dms_get_imei, get-imei, no, QMI_SERVICE_DMS), \
+ 	__uqmi_command(dms_get_msisdn, get-msisdn, no, QMI_SERVICE_DMS), \
++	__uqmi_command(dms_get_mac_address, get-mac-address, required, QMI_SERVICE_DMS), \
+ 	__uqmi_command(dms_get_operating_mode, get-device-operating-mode, no, QMI_SERVICE_DMS), \
+ 	__uqmi_command(dms_set_operating_mode, set-device-operating-mode, required, QMI_SERVICE_DMS), \
+ 	__uqmi_command(dms_reset, reset-dms, no, QMI_SERVICE_DMS), \
+@@ -67,6 +68,7 @@
+ 		"  --get-imsi:                       Get International Mobile Subscriber ID\n" \
+ 		"  --get-imei:                       Get International Mobile Equipment ID\n" \
+ 		"  --get-msisdn:                     Get the MSISDN (telephone number)\n" \
++		"  --get-mac-address <type>:         Get the WLAN or Bluetooth MAC address (type: wlan|bt)\n" \
+ 		"  --reset-dms:                      Reset the DMS service\n" \
+ 		"  --get-device-operating-mode       Get the device operating mode\n" \
+ 		"  --set-device-operating-mode <m>   Set the device operating mode\n" \
