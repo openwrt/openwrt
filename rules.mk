@@ -419,6 +419,9 @@ ifneq ($(CONFIG_CCACHE),)
   HOSTCXX:= ccache $(HOSTCXX)
   export CCACHE_BASEDIR:=$(TOPDIR)
   export CCACHE_DIR:=$(if $(call qstrip,$(CONFIG_CCACHE_DIR)),$(call qstrip,$(CONFIG_CCACHE_DIR)),$(TOPDIR)/.ccache)
+  ifneq ($(CONFIG_USE_ICECC),)
+    export CCACHE_CPP2:=1
+  endif
   ifeq ($(CONFIG_EXTERNAL_TOOLCHAIN),)
     export CCACHE_COMPILERCHECK:=%compiler% --version; %compiler% -dumpmachine; %compiler% -fsyntax-only -Q --help=common --help=target; echo $(TOOLCHAIN_DIR_NAME)
   endif
