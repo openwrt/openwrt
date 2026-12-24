@@ -1,0 +1,7 @@
+part uuid mmc ${devnum}:2 uuid
+
+setenv bootargs "rw earlycon root=PARTUUID=${uuid} rootfs=ext4,squashfs rootwait";
+
+ext4load mmc ${devnum}:1 ${kernel_addr_r} kernel.img
+
+bootm ${kernel_addr_r}
