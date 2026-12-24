@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marc Torlo <github@torlo.de>
+Date: Thu, 24 Dec 2026 08:50:55 +0100
+Subject: dsl_gfast_drv_pmi: do not log every open of the device
+
+pmi_open() wrote a line to the kernel log each time a program opened
+/dev/dsl_pmi_dev<n>. A status tool that opens the device for one query
+filled the log with it: a line every five seconds while a status page
+was open. The other function traces of this file depend on a debug bit
+which can be set while running; this one did not.
+
+Make it a debug message.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Marc Torlo <github@torlo.de>
+---
+ dsl_gfast_drv_pmi/src/drv_dsl_pmi_linux.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dsl_gfast_drv_pmi/src/drv_dsl_pmi_linux.c b/dsl_gfast_drv_pmi/src/drv_dsl_pmi_linux.c
+index d09ae75..0be80ad 100644
+--- a/dsl_gfast_drv_pmi/src/drv_dsl_pmi_linux.c
++++ b/dsl_gfast_drv_pmi/src/drv_dsl_pmi_linux.c
+@@ -312,7 +312,7 @@ PMI_STATIC int pmi_open(
+ 	}
+ 
+ #	if (DSL_PMI_SUPPORT_FCT_TRACE == 1)
+-	pr_info("%s - enter (dev_num=%d)\n", __func__, dev_num);
++	pr_debug("%s - enter (dev_num=%d)\n", __func__, dev_num);
+ #	endif
+ 
+ 	(void)drv_pmi_cfg_lock_get();
