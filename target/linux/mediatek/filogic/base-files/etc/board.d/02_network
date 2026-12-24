@@ -395,6 +395,9 @@ mediatek_setup_macs()
 		wan_mac=$(macaddr_add "$lan_mac" 2)
 		label_mac=$lan_mac
 		;;
+	nradio,c8-660)
+		ucidef_set_interfaces_lan_wan "wan" "lan1 lan2 lan3"
+		;;
 	qihoo,360t7)
 		lan_mac=$(mtd_get_mac_ascii factory lanMac)
 		wan_mac=$(macaddr_add "$lan_mac" 1)
