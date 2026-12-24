@@ -309,8 +309,8 @@ service_triggers()
 	if [ "$all" = "1" ]; then
 		procd_add_raw_trigger "interface.*.up" 1000 /etc/init.d/uhttpd start
 	else
-		for iface in $ifaces; do
-			procd_add_raw_trigger "interface.$iface.up" 1000 /etc/init.d/uhttpd start
+		for iface in $(printf '%s\n' $ifaces | sort -u); do
+			procd_add_interface_trigger "interface.*" "$iface" /etc/init.d/uhttpd start
 		done
 	fi
 }
