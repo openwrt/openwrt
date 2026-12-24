@@ -68,6 +68,16 @@ $(eval $(call SetupHostCommand,git,Please install Git (git-core) >= 1.7.12.2, \
 
 $(eval $(call SetupHostCommand,rsync,Please install 'rsync', \
 	rsync --version </dev/null))
+
+ifneq ($(CONFIG_USE_ICECC),)
+$(eval $(call SetupHostCommand,icecc, \
+	Please install 'icecc' (Icecream distributed compiler), \
+	icecc --version </dev/null))
+
+$(eval $(call SetupHostCommand,icecc-create-env, \
+	Please install 'icecc-create-env' (Icecream distributed compiler), \
+	icecc-create-env --help 2>&1 | grep -qi 'usage\|icecc-create-env'))
+endif
 endif # IB
 
 ifeq ($(HOST_OS),Linux)
