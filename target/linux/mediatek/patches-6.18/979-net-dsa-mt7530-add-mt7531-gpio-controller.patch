@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiwei Cao <bfdeh@126.com>
+Date: Mon, 14 Dec 2026 16:29:05 +0800
+Subject: [PATCH] net: dsa: mt7530: add GPIO controller support for MT7531
+
+Expose the 27 GPIO lines of the MT7531 GPIO controller.  The controller
+uses GPIO_DIR/GPIO_DOUT/GPIO_DIN at 0x7c00..0x7c08 and the pin mux fields
+in GPIO_MODE0..GPIO_MODE3. Unlike MT7530, where all GPIO pins are muxed
+to GPIO mode globally at chip registration, MT7531 muxes a pin on demand
+when the line is first configured as an input or output.
+
+Signed-off-by: Zhiwei Cao <bfdeh@126.com>
+---
+--- a/drivers/net/dsa/mt7530.h
++++ b/drivers/net/dsa/mt7530.h
+@@ -675,6 +675,20 @@ enum mt7531_xtal_fsel {
+ #define  MT7531_GPIO12_RG_RXD3_MASK	GENMASK(19, 16)
+ #define  MT7531_EXT_P_MDIO_12		(2 << 16)
+ 
++/* Registers for the MT7531 GPIO controller */
++#define MT7531_GPIO_DIR			0x7c00
++#define MT7531_GPIO_DOUT		0x7c04
++#define MT7531_GPIO_DIN			0x7c08
++/*
++ * GPIO16..23 are muxed by GPIO_MODE2 (0x7c14) and GPIO24..26 by
++ * GPIO_MODE3 (0x7c18). MT7531_GPIO_MODE_REG() derives both from
++ * MT7531_GPIO_MODE0, so no separate register definitions are needed.
++ */
++#define  MT7531_GPIO_MODE_REG(gpio)	(MT7531_GPIO_MODE0 + ((gpio) / 8) * 4)
++#define  MT7531_GPIO_MODE_MASK(gpio)	(GENMASK(3, 0) << (((gpio) % 8) * 4))
++#define  MT7531_GPIO_MODE_GPIO		0
++#define MT7531_NUM_GPIOS		27
++
+ #define MT753X_CPORT_SPTAG_CFG		0x7c10
+ #define  CPORT_SW2FE_STAG_EN		BIT(1)
+ #define  CPORT_FE2SW_STAG_EN		BIT(0)
+--- a/drivers/net/dsa/mt7530.c
++++ b/drivers/net/dsa/mt7530.c
+@@ -2270,6 +2270,98 @@ mt7530_setup_gpio(struct mt7530_priv *pr
+ 
+ 	return devm_gpiochip_add_data(dev, gc, priv);
+ }
++
++static int
++mt7531_gpio_get(struct gpio_chip *gc, unsigned int offset)
++{
++	struct mt7530_priv *priv = gpiochip_get_data(gc);
++	u32 bit = BIT(offset);
++	u32 val;
++
++	if (mt7530_read(priv, MT7531_GPIO_DIR) & bit)
++		val = mt7530_read(priv, MT7531_GPIO_DOUT);
++	else
++		val = mt7530_read(priv, MT7531_GPIO_DIN);
++
++	return !!(val & bit);
++}
++
++static int
++mt7531_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
++{
++	struct mt7530_priv *priv = gpiochip_get_data(gc);
++
++	mt7530_rmw(priv, MT7531_GPIO_DOUT, BIT(offset),
++		   value ? BIT(offset) : 0);
++
++	return 0;
++}
++
++static int
++mt7531_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
++{
++	struct mt7530_priv *priv = gpiochip_get_data(gc);
++
++	return (mt7530_read(priv, MT7531_GPIO_DIR) & BIT(offset)) ?
++		GPIO_LINE_DIRECTION_OUT : GPIO_LINE_DIRECTION_IN;
++}
++
++static void
++mt7531_gpio_set_mode(struct mt7530_priv *priv, unsigned int offset)
++{
++	mt7530_rmw(priv, MT7531_GPIO_MODE_REG(offset),
++		   MT7531_GPIO_MODE_MASK(offset), MT7531_GPIO_MODE_GPIO);
++}
++
++static int
++mt7531_gpio_direction_input(struct gpio_chip *gc, unsigned int offset)
++{
++	struct mt7530_priv *priv = gpiochip_get_data(gc);
++
++	mt7531_gpio_set_mode(priv, offset);
++	mt7530_clear(priv, MT7531_GPIO_DIR, BIT(offset));
++
++	return 0;
++}
++
++static int
++mt7531_gpio_direction_output(struct gpio_chip *gc, unsigned int offset,
++			     int value)
++{
++	struct mt7530_priv *priv = gpiochip_get_data(gc);
++
++	mt7531_gpio_set_mode(priv, offset);
++	mt7530_rmw(priv, MT7531_GPIO_DOUT, BIT(offset),
++		   value ? BIT(offset) : 0);
++	mt7530_set(priv, MT7531_GPIO_DIR, BIT(offset));
++
++	return 0;
++}
++
++static int
++mt7531_setup_gpio(struct mt7530_priv *priv)
++{
++	struct device *dev = priv->dev;
++	struct gpio_chip *gc;
++
++	gc = devm_kzalloc(dev, sizeof(*gc), GFP_KERNEL);
++	if (!gc)
++		return -ENOMEM;
++
++	gc->label = "mt7531";
++	gc->parent = dev;
++	gc->owner = THIS_MODULE;
++	gc->get_direction = mt7531_gpio_get_direction;
++	gc->direction_input = mt7531_gpio_direction_input;
++	gc->direction_output = mt7531_gpio_direction_output;
++	gc->get = mt7531_gpio_get;
++	gc->set = mt7531_gpio_set;
++	gc->base = -1;
++	gc->ngpio = MT7531_NUM_GPIOS;
++	gc->can_sleep = true;
++
++	return devm_gpiochip_add_data(dev, gc, priv);
++}
+ #endif /* CONFIG_GPIOLIB */
+ 
+ static void
+@@ -2808,6 +2900,14 @@ mt7531_setup(struct dsa_switch *ds)
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef CONFIG_GPIOLIB
++	if (of_property_read_bool(priv->dev->of_node, "gpio-controller")) {
++		ret = mt7531_setup_gpio(priv);
++		if (ret)
++			return ret;
++	}
++#endif /* CONFIG_GPIOLIB */
++
+ 	return 0;
+ }
+ 
+--- a/Documentation/devicetree/bindings/net/dsa/mediatek,mt7530.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/mediatek,mt7530.yaml
+@@ -113,15 +113,50 @@ properties:
+   gpio-controller:
+     type: boolean
+     description: |
+-      If defined, LED controller of the MT7530 switch will run on GPIO mode.
++      If defined, the GPIO controller of the switch will be exposed.
+ 
+-      There are 15 controllable pins.
++      On MT7530 there are 15 controllable pins and the LED controller is
++      switched to GPIO mode globally when the GPIO chip is registered:
+       port 0 LED 0..2 as GPIO 0..2
+       port 1 LED 0..2 as GPIO 3..5
+       port 2 LED 0..2 as GPIO 6..8
+       port 3 LED 0..2 as GPIO 9..11
+       port 4 LED 0..2 as GPIO 12..14
+ 
++      On MT7531 there are 27 controllable pins:
++      GPIO0  - PAD_GPIO_0
++      GPIO1  - PAD_RG_TXD3
++      GPIO2  - PAD_RG_TXD2
++      GPIO3  - PAD_RG_TXD1
++      GPIO4  - PAD_RG_TXD0
++      GPIO5  - PAD_RG_TXCTL
++      GPIO6  - PAD_RG_TXCLK
++      GPIO7  - PAD_RG_RXCLK
++      GPIO8  - PAD_RG_RXCTL
++      GPIO9  - PAD_RG_RXD0
++      GPIO10 - PAD_RG_RXD1
++      GPIO11 - PAD_RG_RXD2
++      GPIO12 - PAD_RG_RXD3
++      GPIO13 - PAD_LAN4_LED0
++      GPIO14 - PAD_LAN4_LED1
++      GPIO15 - PAD_LAN3_LED1
++      GPIO16 - PAD_GPIO_16
++      GPIO17 - PAD_LAN3_LED0
++      GPIO18 - PAD_LAN2_LED0
++      GPIO19 - PAD_GPIO_19
++      GPIO20 - PAD_LAN2_LED1
++      GPIO21 - PAD_LAN1_LED1
++      GPIO22 - PAD_LAN1_LED0
++      GPIO23 - PAD_LAN0_LED1
++      GPIO24 - PAD_LAN0_LED0
++      GPIO25 - PAD_SMI_MDC
++      GPIO26 - PAD_SMI_MDIO
++
++      Which of these pins are bonded depends on the package variant
++      (MT7531AE, MT7531BE or MT7531DE).  The GPIO_MODE field of a pin is
++      changed only when that pin is configured as an input or an output,
++      so pins which are not requested keep their previous function.
++
+   "#interrupt-cells":
+     const: 1
+ 
+@@ -299,7 +334,6 @@ allOf:
+     then:
+       $ref: "#/$defs/mt7531-dsa-port"
+       properties:
+-        gpio-controller: false
+         mediatek,mcm: false
+ 
+   - if:
