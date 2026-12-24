@@ -91,6 +91,9 @@ mediatek_setup_interfaces()
 	netcore,n60|\
 	netcore,n60-pro|\
 	nradio,c8-668gl|\
+	nradio,c8-660)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+		;;
 	ruijie,rg-x60-pro|\
 	tplink,ex820v|\
 	tplink,tl-7dr7230*|\
@@ -399,9 +402,6 @@ mediatek_setup_macs()
 		lan_mac=$(mtd_get_mac_binary bdinfo 0x9)
 		wan_mac=$(macaddr_add "$lan_mac" 1)
 		label_mac=$lan_mac
-		;;
-	nradio,c8-660)
-		ucidef_set_interfaces_lan_wan "wan" "lan1 lan2 lan3"
 		;;
 	qihoo,360t7)
 		lan_mac=$(mtd_get_mac_ascii factory lanMac)
