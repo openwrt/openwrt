@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Wed, 23 Dec 2026 04:21:49 -0600
+Subject: [PATCH 2/2] wifi: ath12k: count frames that were given up as TX
+ failed
+
+mac80211 counts a frame as failed when the driver reports its TX status
+without an ACK. ath12k does not report the status of frames that the
+hardware or firmware removed from the queue, it only frees them. When a
+station has left, those are nearly all of its frames, so its "tx failed"
+stays near zero.
+
+Count the frames that were released without an ACK in the driver, for
+each link peer, and report that as TX failed. Frames sent with the no
+ACK policy are left out.
+
+A station left a QCN9274 AP without a deauthentication, and the AP kept
+sending it pings. Before this series "tx failed" rose by 8 while about
+130 frames were queued to it. Now it rose by 149 while about 120 were
+queued, the rest being queued already. In downloads to a station in
+range it stayed at zero.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+
+Fixes: a0b963e1da5b ("wifi: ath12k: fetch tx_retry and tx_failed from htt_ppdu_stats_user_cmpltn_common_tlv")
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/dp_peer.h     |  1 +
+ drivers/net/wireless/ath/ath12k/mac.c         |  4 ++++
+ drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c | 17 +++++++++++++++++
+ 3 files changed, 22 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath12k/dp_peer.h
++++ b/drivers/net/wireless/ath/ath12k/dp_peer.h
+@@ -113,6 +113,7 @@ struct ath12k_dp_link_peer {
+ 	struct ewma_avg_rssi avg_rssi;
+ 	struct ath12k_dp_peer_stats peer_stats;
+ 	u32 tx_retries;
++	u32 tx_failed;
+ };
+ 
+ void ath12k_dp_link_peer_unmap_event(struct ath12k_base *ab, u16 peer_id);
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -13803,7 +13803,9 @@ void ath12k_mac_op_sta_statistics(struct
+ 	}
+ 
+ 	sinfo->tx_retries = peer->tx_retries;
++	sinfo->tx_failed = peer->tx_failed;
+ 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED);
+ 
+ 	spin_unlock_bh(&dp->dp_lock);
+ }
+@@ -13876,7 +13878,9 @@ void ath12k_mac_op_link_sta_statistics(s
+ 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL_AVG);
+ 
+ 	link_sinfo->tx_retries = peer->tx_retries;
++	link_sinfo->tx_failed = peer->tx_failed;
+ 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
++	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED);
+ 
+ 	/* TODO: Use real NF instead of default one. */
+ 	signal = peer->rssi_comb;
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
+@@ -672,6 +672,19 @@ static void ath12k_wifi7_dp_tx_update_tx
+ 	spin_unlock_bh(&dp->dp_lock);
+ }
+ 
++static void ath12k_wifi7_dp_tx_count_failed(struct ath12k_pdev_dp *dp_pdev,
++					    u16 peer_id)
++{
++	struct ath12k_dp *dp = dp_pdev->dp;
++	struct ath12k_dp_link_peer *peer;
++
++	spin_lock_bh(&dp->dp_lock);
++	peer = ath12k_dp_link_peer_find_by_peerid(dp_pdev, peer_id);
++	if (peer)
++		peer->tx_failed++;
++	spin_unlock_bh(&dp->dp_lock);
++}
++
+ static void ath12k_wifi7_dp_tx_complete_msdu(struct ath12k_pdev_dp *dp_pdev,
+ 					     struct ath12k_tx_desc_params *desc_params,
+ 					     struct hal_tx_status *ts,
+@@ -735,6 +748,10 @@ static void ath12k_wifi7_dp_tx_complete_
+ 	/* skip tx rate update from ieee80211_status*/
+ 	info->status.rates[0].idx = -1;
+ 
++	if (ts->status != HAL_WBM_TQM_REL_REASON_FRAME_ACKED &&
++	    !(info->flags & IEEE80211_TX_CTL_NO_ACK))
++		ath12k_wifi7_dp_tx_count_failed(dp_pdev, ts->peer_id);
++
+ 	switch (ts->status) {
+ 	case HAL_WBM_TQM_REL_REASON_FRAME_ACKED:
+ 		if (!(info->flags & IEEE80211_TX_CTL_NO_ACK)) {
