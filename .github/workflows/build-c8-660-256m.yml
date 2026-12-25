@@ -66,15 +66,42 @@ jobs:
           CONFIG_CCACHE=y
           CONFIG_BUSYBOX_CUSTOM=y
           CONFIG_BUSYBOX_CONFIG_MICROCOM=y
+          CONFIG_BUSYBOX_CONFIG_FEATURE_SWAPON_DISCARD=y
+          CONFIG_BUSYBOX_CONFIG_FEATURE_SWAPON_PRI=y
+          CONFIG_BUSYBOX_CONFIG_MKSWAP=y
+          CONFIG_BUSYBOX_CONFIG_SWAPOFF=y
+          CONFIG_BUSYBOX_CONFIG_SWAPON=y
           EOF
           make defconfig
           echo '=== selected target/profile ==='
-          grep -E 'CONFIG_TARGET_mediatek(_filogic(_DEVICE_nradio_c8-660-256m)?|=y$)?|CONFIG_PACKAGE_(luci|luci-app-rg200u|rg200u|kmod-usb-net-cdc-ncm|luci-i18n-base-zh-cn)=' .config || true
+          grep -E 'CONFIG_TARGET_mediatek(_filogic(_DEVICE_nradio_c8-660-256m)?|=y$)?|CONFIG_PACKAGE_(luci|luci-app-rg200u|rg200u|dnsmasq-full|vantage|opkg|kmod-tcp-bbr)=' .config || true
           grep -q 'CONFIG_TARGET_mediatek_filogic_DEVICE_nradio_c8-660-256m=y' .config
           grep -q 'CONFIG_PACKAGE_luci-app-rg200u=y' .config
           grep -q 'CONFIG_PACKAGE_luci=y' .config
           grep -q 'CONFIG_PACKAGE_rg200u=y' .config
           grep -q 'CONFIG_BUSYBOX_CONFIG_MICROCOM=y' .config
+          # Every package requested for the default image must be selected.
+          required_packages="autocore base-files bash block-mount ca-bundle coremark
+            curl dnsmasq-full dropbear ds-lite firewall4 fitblk fstools htop
+            kmod-crypto-hw-safexcel kmod-gpio-button-hotplug kmod-leds-gpio
+            kmod-mt7915e kmod-mt7981-firmware kmod-tcp-bbr kmod-usb3 libc libgcc
+            libustream-mbedtls logd luci-app-crontab-wizard luci-app-fan
+            luci-app-firewall luci-app-footstrap-files luci-app-package-manager
+            luci-app-quickactions luci-app-upnp luci-base luci-compat luci-lib-fs
+            luci-lib-ipkg mt7981-wo-firmware mtd nano netifd odhcp6c
+            odhcpd-ipv6only openssh-sftp-server opkg ppp ppp-mod-pppoe resolveip
+            swconfig uboot-envtools uci uclient-fetch urandom-seed urngd
+            wget-ssl wpad-basic-mbedtls zram-swap wwan vantage
+            luci-app-vantage luci-theme-vantage"
+          missing=0
+          for pkg in $required_packages; do
+            if ! grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "ERROR: required package not selected: ${pkg}"
+              missing=1
+            fi
+          done
+          test "$missing" -eq 0
+          grep -q '^# CONFIG_PACKAGE_dnsmasq is not set$' .config
 
       - name: Build
         run: |

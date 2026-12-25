@@ -4744,6 +4744,13 @@ define Device/nradio_c8-660-256m
     kmod-usb-net-cdc-ncm kmod-usb-net-cdc-ether \
     kmod-usb-net-cdc-mbim kmod-usb-net-rndis kmod-usb-net-qmi-wwan \
     uqmi umbim rg200u luci-app-rg200u luci luci-i18n-base-zh-cn
+  DEVICE_PACKAGES += autocore bash block-mount coremark curl ds-lite htop \
+    kmod-tcp-bbr libgcc libustream-mbedtls nano opkg resolveip swconfig \
+    wget-ssl zram-swap openssh-sftp-server \
+    luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
+    luci-app-quickactions luci-app-upnp luci-compat luci-lib-fs luci-lib-ipkg \
+    luci-app-vantage luci-theme-vantage vantage \
+    -dnsmasq dnsmasq-full
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048

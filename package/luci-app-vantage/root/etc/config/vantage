@@ -1,0 +1,25 @@
+# Vantage dashboard settings (luci-app-vantage).
+#
+# Station names given in the dashboard's inspector are stored here, one
+# section per station (MAC in lower case, name at most 48 characters):
+#
+#   config client
+#   	option mac '00:00:5e:00:53:01'
+#   	option name 'Living room TV'
+#   	option icon 'tv'
+#
+# A name for what a LAN port leads to (an access point the dashboard can't
+# pair, a switch), set in the port's details on the dashboard or here: one
+# section per port device (a DSA port such as lan3, or
+# an Ethernet adapter of its own); it shows in place of the device's name in
+# the network path, the Ports tile and the wired filter. On a swconfig switch,
+# name the VLAN device (eth0.1): the path shows it, the Ports tile keeps the
+# chip's own port names. icon is a station's icon or 'ap', which styles the
+# port's box as a paired access point's:
+#
+#   config port
+#   	option device 'lan3'
+#   	option name 'Upstairs access point'
+#   	option icon 'ap'
+
+config vantage 'main'
