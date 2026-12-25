@@ -26,6 +26,20 @@ define Device/comtrend_ar-5381u
 endef
 TARGET_DEVICES += comtrend_ar-5381u
 
+define Device/comtrend_ar-5381u-061
+  $(Device/bcm63xx-cfe)
+  DEVICE_VENDOR := Comtrend
+  DEVICE_MODEL := AR-5381u
+  DEVICE_VARIANT := 061
+  CHIP_ID := 6328
+  CFE_BOARD_ID := 96328AT-1341N2
+  FLASH_MB := 8
+  DEVICE_PACKAGES += $(USB2_PACKAGES) \
+    $(B43_PACKAGES) broadcom-43225-sprom \
+    kmod-leds-bcm6328
+endef
+TARGET_DEVICES += comtrend_ar-5381u-061
+
 define Device/comtrend_ar-5387un
   $(Device/bcm63xx-cfe)
   DEVICE_VENDOR := Comtrend
