@@ -1707,31 +1707,34 @@ start_service() {
 
 	. /lib/functions/network.sh
 
-	config_cb() {
-		local type="$1"
-		local name="$2"
-		if [ "$type" = "dnsmasq" ]; then
-			if [ -n "$instance" ] && [ "$instance" = "$name" ]; then
-				instance_found=1
-			fi
-			if [ -z "$DEFAULT_INSTANCE" ]; then
-				local disabled
-				config_get_bool disabled "$name" disabled 0
-				if [ "$disabled" -eq 0 ]; then
-					# First enabled section will be assigned default instance name.
-					# Unnamed sections get precedence over named sections.
-					if expr "$cfg" : 'cfg[0-9a-f]*$' >/dev/null = "9"; then # See uci_fixup_section.
-						DEFAULT_INSTANCE="$name" # Unnamed config section.
-					elif [ -z "$first_instance" ]; then
-						first_instance="$name"
-					fi
-				fi
-			fi
+	find_default_instance() {
+		local cfg="$1"
+		local disabled
+
+		if [ -n "$instance" ] && [ "$instance" = "$cfg" ]; then
+			instance_found=1
 		fi
+
+		[ -z "$DEFAULT_INSTANCE" ] || return 0
+
+		config_get_bool disabled "$cfg" disabled 0
+		[ "$disabled" -eq 0 ] || return 0
+
+		# First enabled section will be assigned default instance name.
+		# Unnamed sections get precedence over named sections.
+		case "$cfg" in
+		cfg[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) # See uci_fixup_section.
+			DEFAULT_INSTANCE="$cfg" # Unnamed config section.
+			;;
+		*)
+			[ -z "$first_instance" ] && first_instance="$cfg"
+			;;
+		esac
 	}
 
 	DEFAULT_INSTANCE=""
 	config_load dhcp
+	config_foreach find_default_instance dnsmasq
 	if [ -z "$DEFAULT_INSTANCE" ]; then
 		DEFAULT_INSTANCE="$first_instance" # No unnamed config section was found.
 	fi
