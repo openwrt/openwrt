@@ -2,7 +2,7 @@
 
 import {
 	append, append_raw, append_vars, dump_config, flush_config, set_default,
-	wiphy_info, wiphy_band, wiphy_ext_feature
+	wiphy_info, wiphy_band, wiphy_ext_feature, log
 } from 'wifi.common';
 import { validate } from 'wifi.validate';
 import * as netifd from 'wifi.netifd';
@@ -485,6 +485,15 @@ function device_capabilities(config) {
 
 	phy_capabilities.ht_capa = band.ht_capa ?? 0;
 	phy_capabilities.vht_capa = band.vht_capa ?? 0;
+
+	let ranges;
+	for (let r in phy.radios)
+		if (r.index == config.radio)
+			ranges = r.freq_ranges;
+
+	phy_capabilities.radio_freqs = filter(band.freqs ?? [], (f) =>
+		!ranges || length(filter(ranges, (r) => f.freq * 1000 >= r.start && f.freq * 1000 <= r.end)));
+
 	phy_capabilities.he_mac_cap = [];
 	phy_capabilities.he_phy_cap = [];
 	phy_capabilities.eht_phy_cap = [];
@@ -501,7 +510,97 @@ function device_capabilities(config) {
 	phy_features.cipher_gcmp256 = iface.phy_cipher_gcmp256(phy);
 }
 
-function generate(config) {
+/* does the channel list (channels and ranges such as "36-48") include c? */
+function in_chanlist(list, channel) {
+	for (let v in list)
+		for (let w in split(v, ' ')) {
+			let r = map(split(w, '-'), (x) => +x);
+
+			if (channel >= r[0] && channel <= (r[1] ?? r[0]))
+				return true;
+		}
+
+	return false;
+}
+
+/* Can the radio start on this channel at this width? Every channel of the
+ * block must be allowed and the primary channel must allow the width.
+ */
+function channel_usable(config, channel, width) {
+	let freq = (c) => config.band == '2g' ? (c == 14 ? 2484 : 2407 + c * 5) : (c >= 182 ? 4000 : 5000) + c * 5;
+	let n = width / 20, base = channel >= 149 ? 149 : 36, first = channel, plus = true;
+
+	if (width > 40)
+		first = channel - (channel - base) % (n * 4);
+	else if (width == 40) {
+		plus = config.band == '2g' ?
+			(!config.channel || (config.htmode in [ 'HT40+', 'HT40-' ] ? config.htmode == 'HT40+' : channel < 7)) :
+			(!config.channel || (channel / 4) % 2);
+		first = config.band == '2g' ? (plus ? channel : channel - 4) : channel - (channel - base) % 8;
+	}
+
+	let primary = (config.channel || width == 20) ? channel : first;
+	let pf = filter(phy_capabilities.radio_freqs, (f) => f.freq == freq(primary));
+	if (length(pf) != 1 || pf[0].disabled || pf[0].no_ir || pf[0].no_20mhz ||
+	    width == 40 && pf[0][plus ? 'no_ht40_plus' : 'no_ht40_minus'])
+		return false;
+
+	let start = freq(first), flag = width == 80 ? 'no_80mhz' : width == 160 ? 'no_160mhz' : null;
+	return length(filter(phy_capabilities.radio_freqs, (f) =>
+		f.freq >= start && f.freq < start + width && !((f.freq - start) % 20) &&
+		!f.disabled && !f.no_ir && !(flag && f[flag]))) == n;
+}
+
+/* hostapd does not start a radio on a channel or width that the country
+ * forbids. Use automatic channel selection instead, and a narrower width
+ * when no block of the configured width is allowed.
+ */
+function channel_fallback(config) {
+	if (!(config.band in [ '2g', '5g' ]) || !length(phy_capabilities.radio_freqs ?? []))
+		return;
+
+	let mode = match(config.htmode ?? '', /^(HT|VHT|HE|EHT)([0-9]+)([+-]?)$/);
+	let width = mode ? +mode[2] : 20, channel = config.channel, htmode = config.htmode;
+	if (width > 160)
+		return;
+	if (config.band == '2g')
+		width = min(width, 40);
+
+	let configured = width;
+	let channels = map(phy_capabilities.radio_freqs, (f) =>
+		config.band == '2g' ? (f.freq == 2484 ? 14 : (f.freq - 2407) / 5) : (f.freq - (f.freq < 5000 ? 4000 : 5000)) / 5);
+	let listed = (c) => !config.chanlist || in_chanlist(config.chanlist, c);
+	let usable = (w, any) => length(filter(channels, (c) => channel_usable(config, c, w) &&
+		(any || listed(c) || w == 40 && config.band == '2g' && listed(c + 4)))) > 0;
+
+	if (!usable(20, true))
+		return;
+	if (channel && !channel_usable(config, channel, 20)) {
+		config.channel = 0;
+		config.frequency = null;
+	}
+	/* hostapd puts channel 14 in 802.11b mode and ignores HT and the width;
+	 * the channels at 4.9 GHz have blocks of their own
+	 */
+	if ((channel == 14 || channel >= 182) && config.channel)
+		return;
+	/* automatic selection keeps to the channel list if the country allows any of it */
+	let any = !config.channel && !usable(20);
+	if (any && !channel)
+		return;
+	if (any)
+		delete config.chanlist;
+	while (width > 20 && !(config.channel ? channel_usable(config, config.channel, width) : usable(width, any)))
+		width /= 2;
+	if (width != configured)
+		config.htmode = mode[1] + width;
+	if (channel == config.channel && width == configured)
+		return;
+
+	log(`Country ${config.country_code ?? 'none'}: channel ${channel || 'auto'} (${htmode ?? 'NOHT'}) is not allowed, using ${config.channel || 'auto'} (${config.htmode ?? 'NOHT'})`);
+}
+
+function generate(config, channel_follow) {
 	if (!config)
 		die(`${config.path} is an unknown phy`);
 
@@ -512,6 +611,9 @@ function generate(config) {
 	set_device_defaults(config);
 
 	device_log_append(config);
+
+	if (!channel_follow)
+		channel_fallback(config);
 
 	device_country_code(config);
 
@@ -585,7 +687,7 @@ export function setup(data) {
 
 	data.config.phy = data.phy;
 
-	generate(data.config);
+	generate(data.config, data.channel_follow);
 
 	if (data.config.num_global_macaddr)
 		append('\n#num_global_macaddr', data.config.num_global_macaddr);
