@@ -627,9 +627,12 @@ function bss_reload_psk(bss, config, old_config)
 	if (is_equal(old_config.hash.wpa_psk_file, config.hash.wpa_psk_file))
 		return;
 
+	let prev = old_config.hash.wpa_psk_file;
 	old_config.hash.wpa_psk_file = config.hash.wpa_psk_file;
-	if (!is_equal(old_config, config))
+	if (!is_equal(old_config, config)) {
+		old_config.hash.wpa_psk_file = prev;
 		return;
+	}
 
 	let ret = bss.ctrl("RELOAD_WPA_PSK");
 	ret ??= "failed";
@@ -685,9 +688,12 @@ function bss_reload_rxkhs(bss, config, old_config)
 			return;
 	}
 
+	let prev = old_config.hash.rxkh_file;
 	old_config.hash.rxkh_file = config.hash.rxkh_file;
-	if (!is_equal(old_config, config))
+	if (!is_equal(old_config, config)) {
+		old_config.hash.rxkh_file = prev;
 		return;
+	}
 
 	let ret = bss.ctrl("RELOAD_RXKHS");
 	ret ??= "failed";
