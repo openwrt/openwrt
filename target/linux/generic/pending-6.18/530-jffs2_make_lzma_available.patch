@@ -1,3 +1,4 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Alexandros C. Couloumbis <alex@ozo.com>
 Subject: fs: add jffs2/lzma support (not activated by default yet)
 
@@ -7,7 +8,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
  fs/jffs2/Kconfig             |    9 +
  fs/jffs2/Makefile            |    3 +
  fs/jffs2/compr.c             |    6 +
- fs/jffs2/compr.h             |   10 +-
+ fs/jffs2/compr.h             |   13 +-
  fs/jffs2/compr_lzma.c        |  128 +++
  fs/jffs2/super.c             |   33 +-
  include/linux/lzma.h         |   62 ++
@@ -15,15 +16,15 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
  include/linux/lzma/LzHash.h  |   54 +
  include/linux/lzma/LzmaDec.h |  231 +++++
  include/linux/lzma/LzmaEnc.h |   80 ++
- include/linux/lzma/Types.h   |  226 +++++
+ include/linux/lzma/Types.h   |  227 +++++
  include/uapi/linux/jffs2.h   |    1 +
  lib/Kconfig                  |    6 +
  lib/Makefile                 |   12 +
- lib/lzma/LzFind.c            |  761 ++++++++++++++
+ lib/lzma/LzFind.c            |  783 ++++++++++++++
  lib/lzma/LzmaDec.c           |  999 +++++++++++++++++++
- lib/lzma/LzmaEnc.c           | 2271 ++++++++++++++++++++++++++++++++++++++++++
+ lib/lzma/LzmaEnc.c           | 2269 ++++++++++++++++++++++++++++++++++++++++++
  lib/lzma/Makefile            |    7 +
- 19 files changed, 5008 insertions(+), 6 deletions(-)
+ 19 files changed, 5032 insertions(+), 6 deletions(-)
  create mode 100644 fs/jffs2/compr_lzma.c
  create mode 100644 include/linux/lzma.h
  create mode 100644 include/linux/lzma/LzFind.h
@@ -425,7 +426,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +#define Inline_MatchFinder_GetNumAvailableBytes(p) ((p)->streamPos - (p)->pos)
 +
 +int MatchFinder_NeedMove(CMatchFinder *p);
-+Byte *MatchFinder_GetPointerToCurrentPos(CMatchFinder *p);
++const Byte *MatchFinder_GetPointerToCurrentPos(const void *p);
 +void MatchFinder_MoveBlock(CMatchFinder *p);
 +void MatchFinder_ReadIfRequired(CMatchFinder *p);
 +
@@ -453,9 +454,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +*/
 +
 +typedef void (*Mf_Init_Func)(void *object);
-+typedef Byte (*Mf_GetIndexByte_Func)(void *object, Int32 index);
-+typedef UInt32 (*Mf_GetNumAvailableBytes_Func)(void *object);
-+typedef const Byte * (*Mf_GetPointerToCurrentPos_Func)(void *object);
++typedef Byte (*Mf_GetIndexByte_Func)(const void *object, Int32 index);
++typedef UInt32 (*Mf_GetNumAvailableBytes_Func)(const void *object);
++typedef const Byte * (*Mf_GetPointerToCurrentPos_Func)(const void *object);
 +typedef UInt32 (*Mf_GetMatches_Func)(void *object, UInt32 *distances);
 +typedef void (*Mf_Skip_Func)(void *object, UInt32);
 +
@@ -471,7 +472,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +
 +void MatchFinder_CreateVTable(CMatchFinder *p, IMatchFinder *vTable);
 +
-+void MatchFinder_Init(CMatchFinder *p);
++void MatchFinder_Init(void *p);
 +UInt32 Bt3Zip_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances);
 +UInt32 Hc3Zip_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances);
 +void Bt3Zip_MatchFinder_Skip(CMatchFinder *p, UInt32 num);
@@ -1141,7 +1142,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
  lib-$(CONFIG_DECOMPRESS_BZIP2) += decompress_bunzip2.o
 --- /dev/null
 +++ b/lib/lzma/LzFind.c
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,783 @@
 +/* LzFind.c -- Match finder for LZ algorithms
 +2009-04-22 : Igor Pavlov : Public domain */
 +
@@ -1186,10 +1187,23 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  return (p->bufferBase != 0);
 +}
 +
-+Byte *MatchFinder_GetPointerToCurrentPos(CMatchFinder *p) { return p->buffer; }
-+static Byte MatchFinder_GetIndexByte(CMatchFinder *p, Int32 index) { return p->buffer[index]; }
++const Byte *MatchFinder_GetPointerToCurrentPos(const void *_p)
++{
++  const CMatchFinder *p = _p;
++  return p->buffer;
++}
 +
-+static UInt32 MatchFinder_GetNumAvailableBytes(CMatchFinder *p) { return p->streamPos - p->pos; }
++static Byte MatchFinder_GetIndexByte(const void *_p, Int32 index)
++{
++  const CMatchFinder *p = _p;
++  return p->buffer[index];
++}
++
++static UInt32 MatchFinder_GetNumAvailableBytes(const void *_p)
++{
++  const CMatchFinder *p = _p;
++  return p->streamPos - p->pos;
++}
 +
 +void MatchFinder_ReduceOffsets(CMatchFinder *p, UInt32 subValue)
 +{
@@ -1412,8 +1426,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  p->posLimit = p->pos + limit;
 +}
 +
-+void MatchFinder_Init(CMatchFinder *p)
++void MatchFinder_Init(void *_p)
 +{
++  CMatchFinder *p = _p;
 +  UInt32 i;
 +  for (i = 0; i < p->hashSizeSum; i++)
 +    p->hash[i] = kEmptyHashValue;
@@ -1625,8 +1640,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +#define SKIP_FOOTER \
 +  SkipMatchesSpec(lenLimit, curMatch, MF_PARAMS(p)); MOVE_POS;
 +
-+static UInt32 Bt2_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances)
++static UInt32 Bt2_MatchFinder_GetMatches(void *_p, UInt32 *distances)
 +{
++  CMatchFinder *p = _p;
 +  UInt32 offset;
 +  GET_MATCHES_HEADER(2)
 +  HASH2_CALC;
@@ -1647,8 +1663,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  GET_MATCHES_FOOTER(offset, 2)
 +}
 +
-+static UInt32 Bt3_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances)
++static UInt32 Bt3_MatchFinder_GetMatches(void *_p, UInt32 *distances)
 +{
++  CMatchFinder *p = _p;
 +  UInt32 hash2Value, delta2, maxLen, offset;
 +  GET_MATCHES_HEADER(3)
 +
@@ -1680,8 +1697,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  GET_MATCHES_FOOTER(offset, maxLen)
 +}
 +
-+static UInt32 Bt4_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances)
++static UInt32 Bt4_MatchFinder_GetMatches(void *_p, UInt32 *distances)
 +{
++  CMatchFinder *p = _p;
 +  UInt32 hash2Value, hash3Value, delta2, delta3, maxLen, offset;
 +  GET_MATCHES_HEADER(4)
 +
@@ -1727,8 +1745,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  GET_MATCHES_FOOTER(offset, maxLen)
 +}
 +
-+static UInt32 Hc4_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances)
++static UInt32 Hc4_MatchFinder_GetMatches(void *_p, UInt32 *distances)
 +{
++  CMatchFinder *p = _p;
 +  UInt32 hash2Value, hash3Value, delta2, delta3, maxLen, offset;
 +  GET_MATCHES_HEADER(4)
 +
@@ -1788,8 +1807,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  MOVE_POS_RET
 +}
 +
-+static void Bt2_MatchFinder_Skip(CMatchFinder *p, UInt32 num)
++static void Bt2_MatchFinder_Skip(void *_p, UInt32 num)
 +{
++  CMatchFinder *p = _p;
 +  do
 +  {
 +    SKIP_HEADER(2)
@@ -1814,8 +1834,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  while (--num != 0);
 +}
 +
-+static void Bt3_MatchFinder_Skip(CMatchFinder *p, UInt32 num)
++static void Bt3_MatchFinder_Skip(void *_p, UInt32 num)
 +{
++  CMatchFinder *p = _p;
 +  do
 +  {
 +    UInt32 hash2Value;
@@ -1829,8 +1850,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  while (--num != 0);
 +}
 +
-+static void Bt4_MatchFinder_Skip(CMatchFinder *p, UInt32 num)
++static void Bt4_MatchFinder_Skip(void *_p, UInt32 num)
 +{
++  CMatchFinder *p = _p;
 +  do
 +  {
 +    UInt32 hash2Value, hash3Value;
@@ -1845,8 +1867,9 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  while (--num != 0);
 +}
 +
-+static void Hc4_MatchFinder_Skip(CMatchFinder *p, UInt32 num)
++static void Hc4_MatchFinder_Skip(void *_p, UInt32 num)
 +{
++  CMatchFinder *p = _p;
 +  do
 +  {
 +    UInt32 hash2Value, hash3Value;
@@ -1878,29 +1901,29 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +
 +void MatchFinder_CreateVTable(CMatchFinder *p, IMatchFinder *vTable)
 +{
-+  vTable->Init = (Mf_Init_Func)MatchFinder_Init;
-+  vTable->GetIndexByte = (Mf_GetIndexByte_Func)MatchFinder_GetIndexByte;
-+  vTable->GetNumAvailableBytes = (Mf_GetNumAvailableBytes_Func)MatchFinder_GetNumAvailableBytes;
-+  vTable->GetPointerToCurrentPos = (Mf_GetPointerToCurrentPos_Func)MatchFinder_GetPointerToCurrentPos;
++  vTable->Init = MatchFinder_Init;
++  vTable->GetIndexByte = MatchFinder_GetIndexByte;
++  vTable->GetNumAvailableBytes = MatchFinder_GetNumAvailableBytes;
++  vTable->GetPointerToCurrentPos = MatchFinder_GetPointerToCurrentPos;
 +  if (!p->btMode)
 +  {
-+    vTable->GetMatches = (Mf_GetMatches_Func)Hc4_MatchFinder_GetMatches;
-+    vTable->Skip = (Mf_Skip_Func)Hc4_MatchFinder_Skip;
++    vTable->GetMatches = Hc4_MatchFinder_GetMatches;
++    vTable->Skip = Hc4_MatchFinder_Skip;
 +  }
 +  else if (p->numHashBytes == 2)
 +  {
-+    vTable->GetMatches = (Mf_GetMatches_Func)Bt2_MatchFinder_GetMatches;
-+    vTable->Skip = (Mf_Skip_Func)Bt2_MatchFinder_Skip;
++    vTable->GetMatches = Bt2_MatchFinder_GetMatches;
++    vTable->Skip = Bt2_MatchFinder_Skip;
 +  }
 +  else if (p->numHashBytes == 3)
 +  {
-+    vTable->GetMatches = (Mf_GetMatches_Func)Bt3_MatchFinder_GetMatches;
-+    vTable->Skip = (Mf_Skip_Func)Bt3_MatchFinder_Skip;
++    vTable->GetMatches = Bt3_MatchFinder_GetMatches;
++    vTable->Skip = Bt3_MatchFinder_Skip;
 +  }
 +  else
 +  {
-+    vTable->GetMatches = (Mf_GetMatches_Func)Bt4_MatchFinder_GetMatches;
-+    vTable->Skip = (Mf_Skip_Func)Bt4_MatchFinder_Skip;
++    vTable->GetMatches = Bt4_MatchFinder_GetMatches;
++    vTable->Skip = Bt4_MatchFinder_Skip;
 +  }
 +}
 --- /dev/null
@@ -2907,7 +2930,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +}
 --- /dev/null
 +++ b/lib/lzma/LzmaEnc.c
-@@ -0,0 +1,2271 @@
+@@ -0,0 +1,2269 @@
 +/* LzmaEnc.c -- LZMA Encoder
 +2009-11-24 : Igor Pavlov : Public domain */
 +
@@ -4252,51 +4275,51 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +        startLen = lenTest + 1;
 +
 +      /* if (_maxMode) */
++      {
++        UInt32 lenTest2 = lenTest + 1;
++        UInt32 limit = lenTest2 + p->numFastBytes;
++        UInt32 nextRepMatchPrice;
++        if (limit > numAvailFull)
++          limit = numAvailFull;
++        for (; lenTest2 < limit && data[lenTest2] == data2[lenTest2]; lenTest2++);
++        lenTest2 -= lenTest + 1;
++        if (lenTest2 >= 2)
 +        {
-+          UInt32 lenTest2 = lenTest + 1;
-+          UInt32 limit = lenTest2 + p->numFastBytes;
-+          UInt32 nextRepMatchPrice;
-+          if (limit > numAvailFull)
-+            limit = numAvailFull;
-+          for (; lenTest2 < limit && data[lenTest2] == data2[lenTest2]; lenTest2++);
-+          lenTest2 -= lenTest + 1;
-+          if (lenTest2 >= 2)
-+          {
-+            UInt32 state2 = kRepNextStates[state];
-+            UInt32 posStateNext = (position + lenTest) & p->pbMask;
-+            UInt32 curAndLenCharPrice =
-+                price + p->repLenEnc.prices[posState][lenTest - 2] +
-+                GET_PRICE_0(p->isMatch[state2][posStateNext]) +
-+                LitEnc_GetPriceMatched(LIT_PROBS(position + lenTest, data[lenTest - 1]),
-+                    data[lenTest], data2[lenTest], p->ProbPrices);
-+            state2 = kLiteralNextStates[state2];
-+            posStateNext = (position + lenTest + 1) & p->pbMask;
-+            nextRepMatchPrice = curAndLenCharPrice +
-+                GET_PRICE_1(p->isMatch[state2][posStateNext]) +
-+                GET_PRICE_1(p->isRep[state2]);
++          UInt32 state2 = kRepNextStates[state];
++          UInt32 posStateNext = (position + lenTest) & p->pbMask;
++          UInt32 curAndLenCharPrice =
++              price + p->repLenEnc.prices[posState][lenTest - 2] +
++              GET_PRICE_0(p->isMatch[state2][posStateNext]) +
++              LitEnc_GetPriceMatched(LIT_PROBS(position + lenTest, data[lenTest - 1]),
++                  data[lenTest], data2[lenTest], p->ProbPrices);
++          state2 = kLiteralNextStates[state2];
++          posStateNext = (position + lenTest + 1) & p->pbMask;
++          nextRepMatchPrice = curAndLenCharPrice +
++              GET_PRICE_1(p->isMatch[state2][posStateNext]) +
++              GET_PRICE_1(p->isRep[state2]);
 +
-+            /* for (; lenTest2 >= 2; lenTest2--) */
++          /* for (; lenTest2 >= 2; lenTest2--) */
++          {
++            UInt32 curAndLenPrice;
++            COptimal *opt;
++            UInt32 offset = cur + lenTest + 1 + lenTest2;
++            while (lenEnd < offset)
++              p->opt[++lenEnd].price = kInfinityPrice;
++            curAndLenPrice = nextRepMatchPrice + GetRepPrice(p, 0, lenTest2, state2, posStateNext);
++            opt = &p->opt[offset];
++            if (curAndLenPrice < opt->price)
 +            {
-+              UInt32 curAndLenPrice;
-+              COptimal *opt;
-+              UInt32 offset = cur + lenTest + 1 + lenTest2;
-+              while (lenEnd < offset)
-+                p->opt[++lenEnd].price = kInfinityPrice;
-+              curAndLenPrice = nextRepMatchPrice + GetRepPrice(p, 0, lenTest2, state2, posStateNext);
-+              opt = &p->opt[offset];
-+              if (curAndLenPrice < opt->price)
-+              {
-+                opt->price = curAndLenPrice;
-+                opt->posPrev = cur + lenTest + 1;
-+                opt->backPrev = 0;
-+                opt->prev1IsChar = True;
-+                opt->prev2 = True;
-+                opt->posPrev2 = cur;
-+                opt->backPrev2 = repIndex;
-+              }
++              opt->price = curAndLenPrice;
++              opt->posPrev = cur + lenTest + 1;
++              opt->backPrev = 0;
++              opt->prev1IsChar = True;
++              opt->prev2 = True;
++              opt->posPrev2 = cur;
++              opt->backPrev2 = repIndex;
 +            }
 +          }
 +        }
++      }
 +    }
 +    }
 +    /* for (UInt32 lenTest = 2; lenTest <= newLen; lenTest++) */
@@ -4810,12 +4833,10 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +static SRes LzmaEnc_Alloc(CLzmaEnc *p, UInt32 keepWindowSize, ISzAlloc *alloc, ISzAlloc *allocBig)
 +{
 +  UInt32 beforeSize = kNumOpts;
-+  Bool btMode;
 +  if (!RangeEnc_Alloc(&p->rc, alloc))
 +    return SZ_ERROR_MEM;
-+  btMode = (p->matchFinderBase.btMode != 0);
 +  #ifndef _7ZIP_ST
-+  p->mtMode = (p->multiThread && !p->fastMode && btMode);
++  p->mtMode = (p->multiThread && !p->fastMode && (p->matchFinderBase.btMode != 0));
 +  #endif
 +
 +  {
@@ -4991,7 +5012,7 @@ Signed-off-by: Alexandros C. Couloumbis <alex@ozo.com>
 +  if (p->mtMode)
 +    MatchFinderMt_ReleaseStream(&p->matchFinderMt);
 +  #else
-+  pp = pp;
++  (void)pp;
 +  #endif
 +}
 +
