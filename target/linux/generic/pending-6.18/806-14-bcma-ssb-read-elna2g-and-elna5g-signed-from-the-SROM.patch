@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Date: Fri, 4 Dec 2026 13:56:01 +0100
+Subject: [PATCH] bcma, ssb: read elna2g and elna5g signed, from the SROM too
+
+The stock driver takes them as int8. bcma_sprom_extract_r8() did not
+read them: they are the two bytes of word 93 of SROM rev 8-10
+(SROM8_EXTLNAGAIN in Broadcom's bcmsrom_tbl.h), so a board with a SROM
+got 0. The NVRAM path read them as u8 and dropped negative values.
+
+Link: https://github.com/aleferri/b43-next/commit/6934f309
+Signed-off-by: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Signed-off-by: Ville Takio <ville+git@takio.fi>
+---
+ drivers/bcma/sprom.c                      | 4 ++++
+ drivers/firmware/broadcom/bcm47xx_sprom.c | 4 ++--
+ include/linux/ssb/ssb.h                   | 4 ++--
+ include/linux/ssb/ssb_regs.h              | 5 +++++
+ 4 files changed, 13 insertions(+), 4 deletions(-)
+
+--- a/drivers/bcma/sprom.c
++++ b/drivers/bcma/sprom.c
+@@ -335,6 +335,10 @@ static void bcma_sprom_extract_r8(struct
+ 	     SSB_SROM8_FEM_TR_ISO_SHIFT);
+ 	SPEX(fem.ghz5.antswlut, SSB_SPROM8_FEM5G, SSB_SROM8_FEM_ANTSWLUT,
+ 	     SSB_SROM8_FEM_ANTSWLUT_SHIFT);
++	SPEX(elna2g, SSB_SPROM8_EXTLNAGAIN, SSB_SPROM8_EXTLNAGAIN_2G,
++	     SSB_SPROM8_EXTLNAGAIN_2G_SHIFT);
++	SPEX(elna5g, SSB_SPROM8_EXTLNAGAIN, SSB_SPROM8_EXTLNAGAIN_5G,
++	     SSB_SPROM8_EXTLNAGAIN_5G_SHIFT);
+ 
+ 	SPEX(ant_available_a, SSB_SPROM8_ANTAVAIL, SSB_SPROM8_ANTAVAIL_A,
+ 	     SSB_SPROM8_ANTAVAIL_A_SHIFT);
+--- a/drivers/firmware/broadcom/bcm47xx_sprom.c
++++ b/drivers/firmware/broadcom/bcm47xx_sprom.c
+@@ -387,8 +387,8 @@ static void bcm47xx_sprom_fill_auto(stru
+ 	ENTRY(0x00000700, u8, pre, "freqoffset_corr", freqoffset_corr, 0, fb);
+ 	ENTRY(0x00000700, u8, pre, "iqcal_swp_dis", iqcal_swp_dis, 0, fb);
+ 	ENTRY(0x00000700, u8, pre, "hw_iqcal_en", hw_iqcal_en, 0, fb);
+-	ENTRY(0x00000700, u8, pre, "elna2g", elna2g, 0, fb);
+-	ENTRY(0x00000700, u8, pre, "elna5g", elna5g, 0, fb);
++	ENTRY(0x00000700, s8, pre, "elna2g", elna2g, 0, fb);
++	ENTRY(0x00000700, s8, pre, "elna5g", elna5g, 0, fb);
+ 	ENTRY(0xffffff00, u8, pre, "phycal_tempdelta", phycal_tempdelta, 0, fb);
+ 	ENTRY(0xffffff00, u8, pre, "temps_period", temps_period, 0, fb);
+ 	ENTRY(0xffffff00, u8, pre, "temps_hysteresis", temps_hysteresis, 0, fb);
+--- a/include/linux/ssb/ssb.h
++++ b/include/linux/ssb/ssb.h
+@@ -173,8 +173,8 @@ struct ssb_sprom {
+ 	u8 freqoffset_corr;
+ 	u8 iqcal_swp_dis;
+ 	u8 hw_iqcal_en;
+-	u8 elna2g;
+-	u8 elna5g;
++	s8 elna2g;
++	s8 elna5g;
+ 	u8 phycal_tempdelta;
+ 	u8 temps_period;
+ 	u8 temps_hysteresis;
+--- a/include/linux/ssb/ssb_regs.h
++++ b/include/linux/ssb/ssb_regs.h
+@@ -525,6 +525,11 @@
+ #define  SSB_SPROM8_HWIQ_IQSWP_IQCAL_SWP_SHIFT	4
+ #define  SSB_SPROM8_HWIQ_IQSWP_HW_IQCAL	0x0020
+ #define  SSB_SPROM8_HWIQ_IQSWP_HW_IQCAL_SHIFT	5
++#define SSB_SPROM8_EXTLNAGAIN		0x00BA
++#define  SSB_SPROM8_EXTLNAGAIN_2G	0x00ff
++#define  SSB_SPROM8_EXTLNAGAIN_2G_SHIFT	0
++#define  SSB_SPROM8_EXTLNAGAIN_5G	0xff00
++#define  SSB_SPROM8_EXTLNAGAIN_5G_SHIFT	8
+ #define SSB_SPROM8_TEMPDELTA		0x00BC
+ #define  SSB_SPROM8_TEMPDELTA_PHYCAL	0x00ff
+ #define  SSB_SPROM8_TEMPDELTA_PHYCAL_SHIFT	0
