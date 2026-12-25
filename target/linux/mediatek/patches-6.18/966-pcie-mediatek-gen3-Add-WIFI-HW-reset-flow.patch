@@ -24,7 +24,7 @@ Signed-off-by: Jianguo Zhang <jianguo.zhang@mediatek.com>
  #include <linux/iopoll.h>
  #include <linux/irq.h>
  #include <linux/irqchip/irq-msi-lib.h>
-@@ -189,6 +190,8 @@ struct mtk_msi_set {
+@@ -195,6 +196,8 @@ struct mtk_msi_set {
   * @num_clks: PCIe clocks count for this port
   * @max_link_speed: Maximum link speed (PCIe Gen) for this port
   * @num_lanes: Number of PCIe lanes for this port
@@ -33,7 +33,7 @@ Signed-off-by: Jianguo Zhang <jianguo.zhang@mediatek.com>
   * @irq: PCIe controller interrupt number
   * @saved_irq_state: IRQ enable state saved at suspend time
   * @irq_lock: lock protecting IRQ register access
-@@ -211,6 +214,9 @@ struct mtk_gen3_pcie {
+@@ -217,6 +220,9 @@ struct mtk_gen3_pcie {
  	u8 max_link_speed;
  	u8 num_lanes;
  
@@ -43,7 +43,7 @@ Signed-off-by: Jianguo Zhang <jianguo.zhang@mediatek.com>
  	int irq;
  	u32 saved_irq_state;
  	raw_spinlock_t irq_lock;
-@@ -464,6 +470,12 @@ static int mtk_pcie_startup_port(struct
+@@ -470,6 +476,12 @@ static int mtk_pcie_startup_port(struct
  	val |= PCIE_DISABLE_DVFSRC_VLT_REQ;
  	writel_relaxed(val, pcie->base + PCIE_MISC_CTRL_REG);
  
@@ -56,7 +56,7 @@ Signed-off-by: Jianguo Zhang <jianguo.zhang@mediatek.com>
  	/*
  	 * Airoha EN7581 has a hw bug asserting/releasing PCIE_PE_RSTB signal
  	 * causing occasional PCIe link down. In order to overcome the issue,
-@@ -926,6 +938,20 @@ static int mtk_pcie_parse_port(struct mt
+@@ -948,6 +960,20 @@ static int mtk_pcie_parse_port(struct mt
  			pcie->num_lanes = num_lanes;
  	}
  
