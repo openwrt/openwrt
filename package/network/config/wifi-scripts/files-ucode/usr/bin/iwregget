@@ -1,0 +1,97 @@
+#!/usr/bin/ucode
+import * as nl from "nl80211";
+
+function get_chan_range(f_start, f_end) {
+	let chans = [];
+
+	if (f_end <= 2500) {
+		for (let c = 1; c <= 13; c++) {
+			let freq = 2407 + c * 5;
+			if (freq - 10 >= f_start && freq + 10 <= f_end)
+				push(chans, c);
+		}
+		if (2474 >= f_start && 2494 <= f_end)
+			push(chans, 14);
+	} else if (f_start >= 5000 && f_end <= 5900) {
+		for (let c = 36; c <= 144; c += 4) {
+			if (c >= 68 && c <= 96)
+				continue;
+			let freq = 5000 + c * 5;
+			if (freq - 10 >= f_start && freq + 10 <= f_end)
+				push(chans, c);
+		}
+		for (let c = 149; c <= 177; c += 4) {
+			let freq = 5000 + c * 5;
+			if (freq - 10 >= f_start && freq + 10 <= f_end)
+				push(chans, c);
+		}
+	} else if (f_start >= 5900 && f_end <= 7200) {
+		for (let c = 1; c <= 233; c += 4) {
+			let freq = 5950 + c * 5;
+			if (freq - 10 >= f_start && freq + 10 <= f_end)
+				push(chans, c);
+		}
+	} else if (f_start >= 57000) {
+		for (let c = 1; c <= 6; c++) {
+			let freq = 56160 + c * 2160;
+			if (freq - 1080 >= f_start && freq + 1080 <= f_end)
+				push(chans, c);
+		}
+	}
+
+	if (!length(chans))
+		return "";
+	return (length(chans) == 1)
+		? sprintf(" [ch %d]", chans[0])
+		: sprintf(" [ch %d-%d]", chans[0], chans[-1]);
+}
+
+let dfs_regions = ["DFS-UNSET", "DFS-FCC", "DFS-ETSI", "DFS-JP"];
+let flag_list = [
+	"NO-OFDM", "NO-CCK", "NO-INDOOR", "NO-OUTDOOR",
+	"DFS", "PTP-ONLY", "PTMP-ONLY", "NO-IR",
+	null, null, null, "AUTO-BW",
+	"IR-CONCURRENT", "NO-HT40MINUS", "NO-HT40PLUS", "NO-80MHZ",
+	"NO-160MHZ", "NO-HE", "NO-320MHZ", "NO-EHT",
+	"PSD", "DFS-CONCURRENT", "NO-6GHZ-VLP-CLIENT", "NO-6GHZ-AFC-CLIENT",
+	"ALLOW-6GHZ-VLP-AP", "ALLOW-20MHZ-ACTIVITY", "NO-UHR"
+];
+
+function print_reg(res, label) {
+	let dfs_str = (res.dfs_region != null && dfs_regions[res.dfs_region])
+		? " " + dfs_regions[res.dfs_region] : "";
+	printf("%s\ncountry %s:%s\n", label, res.reg_alpha2 || "00", dfs_str);
+
+	for (let rule in (res.reg_rules || [])) {
+		let f_start  = rule.freq_range_start / 1000;
+		let f_end    = rule.freq_range_end / 1000;
+		let max_bw   = rule.freq_range_max_bw / 1000;
+		let max_pwr  = rule.power_rule_max_eirp / 100.0;
+		let gain_raw = rule.power_rule_max_ant_gain;
+		let gain_str = (gain_raw > 0) ? sprintf("%.2f dBi", gain_raw / 100.0) : "N/A";
+
+		let flags = [];
+		let f = rule.reg_rule_flags || 0;
+		for (let bit, name in flag_list)
+			if (name && (f & (1 << bit)))
+				push(flags, name);
+
+		printf(" (%d-%d @ %d)%s, (%s, %.2f dBm)%s\n",
+			f_start, f_end, max_bw, get_chan_range(f_start, f_end), gain_str, max_pwr,
+			length(flags) ? ", " + join(", ", flags) : "");
+	}
+}
+
+let regs = nl.request(nl.const.NL80211_CMD_GET_REG, nl.const.NLM_F_DUMP);
+if (!regs) {
+	printf("Failed to get regulatory domain: %s\n", nl.error());
+	exit(1);
+}
+
+for (let i, res in regs) {
+	if (!res)
+		continue;
+	if (i > 0)
+		printf("\n");
+	print_reg(res, (res.wiphy != null) ? sprintf("phy#%d", res.wiphy) : "global");
+}
