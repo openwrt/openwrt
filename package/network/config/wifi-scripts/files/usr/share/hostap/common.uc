@@ -40,6 +40,12 @@ const mesh_params = {
 	mesh_nolearn: "nolearn"
 };
 
+const mesh_power_modes = {
+	active: 1,
+	light: 2,
+	deep: 3
+};
+
 function wdev_remove(name)
 {
 	nl80211.request(nl80211.const.NL80211_CMD_DEL_INTERFACE, 0, { dev: name });
@@ -163,7 +169,13 @@ function wdev_set_mesh_params(name, data)
 		let val = data[key];
 		if (val == null)
 			continue;
-		mesh_cfg[mesh_params[key]] = int(val);
+		if (key == "mesh_power_mode" && type(val) == "string" && mesh_power_modes[val])
+			val = mesh_power_modes[val];
+		else
+			val = int(val);
+		if (val != val)
+			continue;
+		mesh_cfg[mesh_params[key]] = val;
 	}
 
 	if (!length(mesh_cfg))
