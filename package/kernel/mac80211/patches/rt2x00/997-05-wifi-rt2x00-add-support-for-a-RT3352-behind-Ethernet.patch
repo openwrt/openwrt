@@ -1,0 +1,2518 @@
+From cfb9acfac27b2f0d4d8a7665264e5b49c7d92212 Mon Sep 17 00:00:00 2001
+From: "Josef H.B. Schneider" <git@netpage.dk>
+Date: Fri, 25 Dec 2026 10:38:44 +0100
+Subject: [PATCH] wifi: rt2x00: add support for a RT3352 behind Ethernet
+
+On boards like the Asus RT-N65U the 2.4 GHz radio is a RT3352 SoC of its
+own that is connected to the main SoC by Ethernet only. It has no flash
+and gets its firmware from the main SoC. Up to now this was a proprietary
+access point firmware.
+
+Add a driver that loads a small free firmware instead, which only carries
+register accesses and frames. All of 802.11 is done by rt2800lib and
+mac80211 on the main SoC, like for any other rt2800 device.
+
+Both CPUs are slow, so the work for each frame is kept small: The driver
+sends the headers of a flow once and lets the firmware repeat them, and it
+gets the tx status of many frames in one packet. If the path to the chip
+lets packets of more than 1500 bytes through, a frame fits into one packet.
+This is tested when the radio starts and when the MTU of the link changes.
+
+The radio does not send the frames of a queue in their order. It looks for
+frames for an aggregate behind those of other stations and other TIDs. So
+the packet ID tells the TID here and not the place in the queue. With it
+and the block acks of the stations the firmware finds the frame that a tx
+status belongs to.
+
+A flush of the TX queues now takes their lock when it kicks them, like a
+new frame does. This driver keeps the numbers of the next frames there.
+
+On the Asus RT-N65U the RT3352 receives nothing as long as the crystal trim
+of the RT3883 is 0. rt2x00 set it when the 5 GHz radio was used for the
+first time. Set it when the driver of the RT3883 is loaded.
+
+Assisted-by: LLM
+Signed-off-by: Josef H.B. Schneider <git@netpage.dk>
+---
+ drivers/net/wireless/ralink/rt2x00/Kconfig    |   15 +
+ drivers/net/wireless/ralink/rt2x00/Makefile   |    1 +
+ .../net/wireless/ralink/rt2x00/rt2800eth.c    | 2224 +++++++++++++++++
+ .../net/wireless/ralink/rt2x00/rt2800eth.h    |  109 +
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    |   12 +
+ drivers/net/wireless/ralink/rt2x00/rt2x00.h   |   11 +-
+ .../net/wireless/ralink/rt2x00/rt2x00dev.c    |    2 +-
+ .../net/wireless/ralink/rt2x00/rt2x00queue.c  |    6 +-
+ local-symbols                                 |    1 +
+ 9 files changed, 2377 insertions(+), 4 deletions(-)
+ create mode 100644 drivers/net/wireless/ralink/rt2x00/rt2800eth.c
+ create mode 100644 drivers/net/wireless/ralink/rt2x00/rt2800eth.h
+
+--- a/drivers/net/wireless/ralink/rt2x00/Kconfig
++++ b/drivers/net/wireless/ralink/rt2x00/Kconfig
+@@ -207,6 +207,21 @@ config RT2800USB_UNKNOWN
+ 
+ endif
+ 
++config RT2800ETH
++	tristate "Ralink RT3352 behind Ethernet (iNIC) support"
++	depends on m
++	depends on OF
++	select RT2X00_LIB
++	select RT2X00_LIB_CRYPTO
++	select RT2X00_LIB_FIRMWARE
++	select RT2800_LIB
++	help
++	  This adds support for boards whose 2.4 GHz radio is a RT3352 SoC
++	  connected to the main SoC by Ethernet, for example the
++	  Asus RT-N65U. It needs the free firmware rt3352-radio.
++
++	  When compiled as a module, this driver will be called rt2800eth.
++
+ config RT2800SOC
+ 	tristate "Ralink WiSoC support"
+ 	depends on m
+--- a/drivers/net/wireless/ralink/rt2x00/Makefile
++++ b/drivers/net/wireless/ralink/rt2x00/Makefile
+@@ -23,3 +23,4 @@ obj-$(CPTCFG_RT2500USB)			+= rt2500usb.o
+ obj-$(CPTCFG_RT73USB)			+= rt73usb.o
+ obj-$(CPTCFG_RT2800USB)			+= rt2800usb.o
+ obj-$(CPTCFG_RT2800SOC)			+= rt2800soc.o
++obj-$(CPTCFG_RT2800ETH)			+= rt2800eth.o
+--- /dev/null
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800eth.c
+@@ -0,0 +1,2224 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * RT3352 radio behind an Ethernet link ("iNIC" boards such as the Asus
++ * RT-N65U). The chip runs a small free firmware that carries register
++ * accesses and frames; everything 802.11 is done by rt2800lib here.
++ *
++ * Copyright (C) 2026 Josef H.B. Schneider <git@netpage.dk>
++ *
++ * Derived from rt2800usb.c, rt2x00usb.c, rt2800mmio.c and rt2800soc.c:
++ *	Copyright (C) 2010 Willow Garage <http://www.willowgarage.com>
++ *	Copyright (C) 2009 - 2010 Ivo van Doorn <IvDoorn@gmail.com>
++ *	Copyright (C) 2009 Alban Browaeys <prahal@yahoo.com>
++ *	Copyright (C) 2009 Felix Fietkau <nbd@openwrt.org>
++ *	Copyright (C) 2009 Luis Correia <luis.f.correia@gmail.com>
++ *	Copyright (C) 2009 Mattias Nissler <mattias.nissler@gmx.de>
++ *	Copyright (C) 2009 Mark Asselstine <asselsm@gmail.com>
++ *	Copyright (C) 2009 Xose Vazquez Perez <xose.vazquez@gmail.com>
++ *	Copyright (C) 2009 Bart Zolnierkiewicz <bzolnier@gmail.com>
++ *	Copyright (C) 2009 Axel Kollhofer <rain_maker@root-forum.org>
++ *	<http://rt2x00.serialmonkey.com>
++ *
++ * The boot ROM protocol (struct racfg) follows Ralink's GPL iNIC driver.
++ */
++
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/etherdevice.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/if_vlan.h>
++#include <linux/kernel.h>
++#include <linux/kfifo.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_net.h>
++#include <linux/platform_device.h>
++#include <linux/rtnetlink.h>
++
++#include "rt2x00.h"
++#include "rt2800lib.h"
++#include "rt2800.h"
++#include "rt2800mmio.h"
++#include "rt2800eth.h"
++
++#define FIRMWARE_RT3352	"rt3352-radio-" __stringify(INIC_VERSION) ".bin"
++#define WMAC_BASE	0x10180000
++#define ETH_HDR		(ETH_HLEN + INIC_HDR)
++#define ETH_MAX		ETH_FRAME_LEN
++#define TX_CHUNK	1480
++#define RXINFO_SIZE	4
++#define RXWI_LEN	16
++#define TXWI_WORDS	4
++/*
++ * What can come on top of the MTU: a header with four addresses, QoS and HT
++ * control, one for a mesh, LLC, a VLAN tag, and IV, MIC and ICV if mac80211
++ * encrypts in software.
++ */
++#define MAX_MTU		(TX_MAX - TXWI_WORDS * 4 - 36 - 18 - 8 - 4 - 26)
++#define OPS_WORDS	((ETH_DATA_LEN - INIC_HDR) / 4)
++#define BUSY_TIMEOUT_US	20000
++#define TX_LOST		(2 * HZ)
++#define LOST_FRAMES	64		/* 4 aggregates */
++#define SINGLE_MIN	(2UL * HZ)
++#define SINGLE_MAX	(64UL * HZ)
++#define TXSTATUS_TIMEOUT 200000000	/* 200 ms */
++
++struct inic_hdr {
++	struct ethhdr eth;
++	u8 version;
++	u8 type;
++	__le16 seq;
++	__le16 len;
++	__le16 a;
++	__le16 b;
++} __packed;
++
++/* boot ROM */
++#define P_RACFG		0xffff
++#define RACFG_MAGIC	0x18142880
++#define RACFG_BOOT	0x0001
++#define RACFG_RSP	0x8000
++#define BOOT_NOTIFY	1
++#define BOOT_INITCFG	2
++#define BOOT_UPLOAD	3
++#define BOOT_STARTUP	4
++#define BOOT_BLOCK	1024
++
++struct racfg {
++	struct ethhdr eth;
++	__le32 magic;
++	__le16 type;
++	__le16 id;
++	__le16 len;
++	__le16 seq;
++	__le16 dev_id;
++	__le16 dev_type;
++	__le16 cmd_seq;
++	__le16 flags;
++	__le32 status;
++	__le32 rsvd[2];
++} __packed;
++
++/*
++ * The start of a frame that the chip knows, see T_TX_SHORT. It is forgotten when
++ * this frame gets lost, or when the chip says that it does not have it.
++ */
++struct rt2800eth_start {
++	__le32 w[TX_START_MAX / 4];
++	unsigned int len;		/* 0: not valid */
++	u16 seq;
++};
++
++#define START_BITS	ilog2(TX_SLOTS)
++
++/* What a T_TX_SHORT header overwrites in front of the payload. */
++#define SHORT_HDR	(ETH_HDR + TX_SHORT)
++
++struct rt2800eth_entry {
++	u8 saved[SHORT_HDR];
++	u16 offset;			/* 0: nothing saved */
++};
++
++/* What the chip says about a frame, see T_STATUS. */
++struct rt2800eth_result {
++	u32 sta;
++	u16 seq;
++};
++
++struct rt2800eth {
++	struct device *dev;
++	struct net_device *ndev;
++	struct notifier_block ndev_nb;
++	struct gpio_desc *reset;
++	u16 vlan;
++	unsigned int old_mtu;		/* of ndev, 0: not changed */
++	struct packet_type pt_radio, pt_boot;
++	u8 chip_mac[ETH_ALEN];
++
++	struct ieee80211_hw *hw;
++	__le16 *eeprom;
++	u32 *rf;
++
++	/* chip start and restart */
++	struct delayed_work boot_work;
++	struct sk_buff_head boot_queue;
++	wait_queue_head_t boot_wait;
++	bool registered, closing;
++	bool dead;			/* the chip is not there, or starts */
++	int boot_err;			/* of the last attempt */
++
++	/* register accesses: one at a time */
++	struct mutex ops_mutex;
++	struct completion ops_done;
++	bool large;			/* INIC_MTU works, see rt2800eth_set_large() */
++	spinlock_t ops_lock;		/* the fields below, against the reply */
++	bool ops_wait, ops_fresh;
++	u16 ops_seq, ops_st, ops_n;
++	__le32 ops_req[OPS_WORDS], ops_rsp[OPS_WORDS];
++
++	/* frames */
++	bool running;
++	u16 tx_seq[4];			/* of the next frame to send */
++	unsigned int tx_next[4];	/* its entry */
++	u16 tx_done[4];			/* of the first one in the queue */
++	unsigned long tx_time[4];	/* of the last result */
++	struct rt2800eth_start start[4][TX_SLOTS];	/* tx_lock of the queue */
++	DECLARE_KFIFO(results, struct rt2800eth_result, 512);	/* > 4 queues */
++	struct sk_buff *rx_part;	/* a frame that needs more than one packet */
++	unsigned int rx_total;
++	u16 rx_seq, rx_start_seq;
++	bool rx_start_valid;
++	u8 rx_start[RXINFO_SIZE + RX_START] __aligned(4);	/* see T_RX_SHORT */
++
++	/* see rt2800eth_watch_losses() */
++	unsigned int lost;
++	bool single;
++	unsigned long single_until, single_time;
++};
++
++static bool modparam_nohwcrypt;
++module_param_named(nohwcrypt, modparam_nohwcrypt, bool, 0444);
++MODULE_PARM_DESC(nohwcrypt, "Disable hardware encryption.");
++
++static struct rt2800eth *to_priv(struct rt2x00_dev *rt2x00dev)
++{
++	return dev_get_drvdata(rt2x00dev->dev);
++}
++
++static struct data_queue *rt2800eth_ring_queue(struct rt2x00_dev *rt2x00dev, u8 ring)
++{
++	static const u8 rt2ac[] = {
++		IEEE80211_AC_BE, IEEE80211_AC_BK, IEEE80211_AC_VI, IEEE80211_AC_VO,
++	};
++
++	return rt2x00queue_get_tx_queue(rt2x00dev, rt2ac[ring]);
++}
++
++/*
++ * Link layer
++ */
++static void rt2800eth_xmit(struct rt2800eth *p, struct sk_buff *skb, u16 proto)
++{
++	bool request = proto == INIC_ETHERTYPE &&
++		       ((struct inic_hdr *)skb->data)->type == T_OPS;
++
++	skb->dev = p->ndev;
++	skb->protocol = htons(proto);
++	skb->priority = TC_PRIO_CONTROL;
++	skb->ip_summed = CHECKSUM_NONE;
++	skb_reset_mac_header(skb);
++	skb_set_network_header(skb, ETH_HLEN);
++	if (p->vlan)
++		__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), p->vlan);
++	/*
++	 * The queues of mac80211 are enough. Skip the one of the link. If this is
++	 * busy, the packet was not sent and still belongs to us.
++	 */
++	if (__dev_direct_xmit(skb, 0) != NETDEV_TX_BUSY)
++		return;
++	/*
++	 * Later packets can overtake it in the queue of the link. The chip would run
++	 * an old request again then. rt2800eth_ops() repeats it anyway.
++	 */
++	if (request)
++		kfree_skb(skb);
++	else
++		dev_queue_xmit(skb);
++}
++
++static void rt2800eth_header(struct rt2800eth *p, void *data, u8 type, u16 seq,
++			     u16 len, u16 a, u16 b)
++{
++	struct inic_hdr *h = data;
++
++	ether_addr_copy(h->eth.h_dest, p->chip_mac);
++	ether_addr_copy(h->eth.h_source, p->ndev->dev_addr);
++	h->eth.h_proto = htons(INIC_ETHERTYPE);
++	h->version = INIC_VERSION;
++	h->type = type;
++	h->seq = cpu_to_le16(seq);
++	h->len = cpu_to_le16(len);
++	h->a = cpu_to_le16(a);
++	h->b = cpu_to_le16(b);
++}
++
++static struct sk_buff *rt2800eth_alloc(struct rt2800eth *p, unsigned int len, gfp_t gfp)
++{
++	unsigned int size = max_t(unsigned int, len, ETH_ZLEN);
++	struct sk_buff *skb;
++
++	skb = alloc_skb(LL_RESERVED_SPACE(p->ndev) + VLAN_HLEN + size, gfp);
++	if (!skb)
++		return NULL;
++	skb_reserve(skb, LL_RESERVED_SPACE(p->ndev) + VLAN_HLEN);
++	skb_put(skb, size);
++	if (len < size)
++		memset(skb->data + len, 0, size - len);
++	return skb;
++}
++
++/*
++ * Register access. The chip executes a list of operations in order and
++ * remembers its last answer, so that a repeated request never runs twice.
++ */
++static int rt2800eth_ops(struct rt2800eth *p, unsigned int words, unsigned int n)
++{
++	/* patient enough for a switch that is being set up again */
++	static const u16 wait_ms[] = { 30, 30, 60, 125, 250, 500, 1000, 1000, 1000 };
++	unsigned int i;
++	struct sk_buff *skb;
++	unsigned long flags;
++
++	lockdep_assert_held(&p->ops_mutex);
++
++	if (p->dead)
++		return -EIO;
++
++	spin_lock_irqsave(&p->ops_lock, flags);
++	p->ops_seq++;
++	p->ops_wait = true;
++	reinit_completion(&p->ops_done);
++	spin_unlock_irqrestore(&p->ops_lock, flags);
++
++	for (i = 0; i < ARRAY_SIZE(wait_ms); i++) {
++		skb = rt2800eth_alloc(p, ETH_HDR + words * 4, GFP_KERNEL);
++		if (skb) {
++			rt2800eth_header(p, skb->data, T_OPS, p->ops_seq, words * 4, n,
++					 p->ops_fresh && !i ? OPS_FRESH : 0);
++			memcpy(skb->data + ETH_HDR, p->ops_req, words * 4);
++			rt2800eth_xmit(p, skb, INIC_ETHERTYPE);
++		}
++		if (wait_for_completion_timeout(&p->ops_done,
++						msecs_to_jiffies(wait_ms[i]))) {
++			p->ops_fresh = false;
++			return p->ops_st == ST_OK && p->ops_n == n ? 0 : -ETIMEDOUT;
++		}
++	}
++
++	spin_lock_irqsave(&p->ops_lock, flags);
++	p->ops_wait = false;
++	spin_unlock_irqrestore(&p->ops_lock, flags);
++
++	dev_err(p->dev, "radio does not answer\n");
++	p->dead = true;
++	if (p->registered && !p->closing)
++		schedule_delayed_work(&p->boot_work, 0);
++	return -EIO;
++}
++
++static void rt2800eth_ops_reply(struct rt2800eth *p, struct sk_buff *skb,
++				const struct inic_hdr *h)
++{
++	unsigned int len = le16_to_cpu(h->len);
++	unsigned long flags;
++
++	spin_lock_irqsave(&p->ops_lock, flags);
++	if (p->ops_wait && le16_to_cpu(h->seq) == p->ops_seq &&
++	    len <= sizeof(p->ops_rsp) &&
++	    !skb_copy_bits(skb, INIC_HDR, p->ops_rsp, len)) {
++		p->ops_n = le16_to_cpu(h->a);
++		p->ops_st = le16_to_cpu(h->b);
++		p->ops_wait = false;
++		complete(&p->ops_done);
++	}
++	spin_unlock_irqrestore(&p->ops_lock, flags);
++}
++
++/*
++ * A full frame needs a little more than the usual MTU. Whether the switch in
++ * between passes it on depends on its setup, so try it with a read operation
++ * and padding.
++ */
++static bool rt2800eth_test_mtu(struct rt2800eth *p)
++{
++	const unsigned int len = INIC_MTU - INIC_HDR;
++	unsigned long flags;
++	struct sk_buff *skb;
++	bool ok = false;
++	__le32 op;
++	int i;
++
++	mutex_lock(&p->ops_mutex);
++	for (i = 0; i < 3 && !ok; i++) {
++		skb = rt2800eth_alloc(p, ETH_HDR + len, GFP_KERNEL);
++		if (!skb)
++			break;
++
++		spin_lock_irqsave(&p->ops_lock, flags);
++		p->ops_seq++;
++		p->ops_wait = true;
++		reinit_completion(&p->ops_done);
++		spin_unlock_irqrestore(&p->ops_lock, flags);
++
++		rt2800eth_header(p, skb->data, T_OPS, p->ops_seq, len, 1, 0);
++		memset(skb->data + ETH_HDR, 0, len);
++		op = cpu_to_le32(FW_STATS | OP_READ);
++		memcpy(skb->data + ETH_HDR, &op, sizeof(op));
++		rt2800eth_xmit(p, skb, INIC_ETHERTYPE);
++		ok = wait_for_completion_timeout(&p->ops_done, msecs_to_jiffies(50));
++	}
++	spin_lock_irqsave(&p->ops_lock, flags);
++	p->ops_wait = false;
++	spin_unlock_irqrestore(&p->ops_lock, flags);
++	mutex_unlock(&p->ops_mutex);
++	return ok;
++}
++
++static u32 rt2800eth_read(struct rt2800eth *p, u32 addr)
++{
++	u32 v = ~0;
++
++	mutex_lock(&p->ops_mutex);
++	p->ops_req[0] = cpu_to_le32(addr | OP_READ);
++	p->ops_req[1] = 0;
++	if (!rt2800eth_ops(p, 2, 1))
++		v = le32_to_cpu(p->ops_rsp[0]);
++	mutex_unlock(&p->ops_mutex);
++	return v;
++}
++
++static int rt2800eth_write(struct rt2800eth *p, u32 addr, u32 v)
++{
++	int ret;
++
++	mutex_lock(&p->ops_mutex);
++	p->ops_req[0] = cpu_to_le32(addr | OP_WRITE);
++	p->ops_req[1] = cpu_to_le32(v);
++	ret = rt2800eth_ops(p, 2, 1);
++	mutex_unlock(&p->ops_mutex);
++	return ret;
++}
++
++/*
++ * Both sides use packets of INIC_MTU, or none does. RTNL protects this, together
++ * with the MTU of the link and the start and stop of the radio. While the rings
++ * are off, there is no need to tell the chip, rt2800eth_enable_radio() does it.
++ */
++static void rt2800eth_set_large(struct rt2800eth *p, bool large)
++{
++	ASSERT_RTNL();
++
++	WRITE_ONCE(p->large, large);
++	if (p->running && netif_running(p->ndev))
++		rt2800eth_write(p, FW_CTRL, FW_RUN | (large ? FW_LARGE : 0));
++}
++
++static void rt2800eth_test_link(struct rt2800eth *p)
++{
++	/*
++	 * This gives a link that just came up some time. In a new firmware the first
++	 * request resets the numbers.
++	 */
++	rt2800eth_read(p, FW_CTRL);
++	if (p->dead)
++		return;
++
++	rt2800eth_set_large(p, p->ndev->mtu >= INIC_MTU && rt2800eth_test_mtu(p));
++	if (!p->large)
++		dev_info(p->dev, "%s does not pass packets of %u bytes, large frames need two\n",
++			 netdev_name(p->ndev), INIC_MTU);
++}
++
++static u32 rt2800eth_register_read(struct rt2x00_dev *rt2x00dev,
++				   const unsigned int offset)
++{
++	return rt2800eth_read(to_priv(rt2x00dev), WMAC_BASE + offset);
++}
++
++static void rt2800eth_register_write(struct rt2x00_dev *rt2x00dev,
++				     const unsigned int offset, u32 value)
++{
++	rt2800eth_write(to_priv(rt2x00dev), WMAC_BASE + offset, value);
++}
++
++static void rt2800eth_register_multiread(struct rt2x00_dev *rt2x00dev,
++					 const unsigned int offset,
++					 void *value, const u32 length)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	unsigned int done, i, n;
++
++	mutex_lock(&p->ops_mutex);
++	for (done = 0; done < length; done += n * 4) {
++		n = min_t(unsigned int, DIV_ROUND_UP(length - done, 4), OPS_WORDS / 2);
++		for (i = 0; i < n; i++) {
++			p->ops_req[2 * i] = cpu_to_le32((WMAC_BASE + offset + done + 4 * i) |
++							OP_READ);
++			p->ops_req[2 * i + 1] = 0;
++		}
++		if (rt2800eth_ops(p, 2 * n, n))
++			memset(p->ops_rsp, 0xff, n * 4);
++		memcpy(value + done, p->ops_rsp, min(length - done, n * 4));
++	}
++	mutex_unlock(&p->ops_mutex);
++}
++
++static void rt2800eth_register_multiwrite(struct rt2x00_dev *rt2x00dev,
++					  const unsigned int offset,
++					  const void *value, const u32 length)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	unsigned int done, i, n;
++
++	mutex_lock(&p->ops_mutex);
++	for (done = 0; done < length; done += n * 4) {
++		n = min_t(unsigned int, DIV_ROUND_UP(length - done, 4), OPS_WORDS / 2);
++		for (i = 0; i < n; i++) {
++			p->ops_req[2 * i] = cpu_to_le32((WMAC_BASE + offset + done + 4 * i) |
++							OP_WRITE);
++			p->ops_req[2 * i + 1] = 0;
++			memcpy(&p->ops_req[2 * i + 1], value + done + 4 * i,
++			       min(length - done - 4 * i, 4u));
++		}
++		if (rt2800eth_ops(p, 2 * n, n))
++			break;
++	}
++	mutex_unlock(&p->ops_mutex);
++}
++
++static int rt2800eth_regbusy_read(struct rt2x00_dev *rt2x00dev,
++				  const unsigned int offset,
++				  const struct rt2x00_field32 field, u32 *reg)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	int ret;
++
++	if (!test_bit(DEVICE_STATE_PRESENT, &rt2x00dev->flags))
++		return 0;
++
++	mutex_lock(&p->ops_mutex);
++	p->ops_req[0] = cpu_to_le32((WMAC_BASE + offset) | OP_POLL);
++	p->ops_req[1] = 0;
++	p->ops_req[2] = cpu_to_le32(field.bit_mask);
++	p->ops_req[3] = cpu_to_le32(BUSY_TIMEOUT_US);
++	ret = rt2800eth_ops(p, 4, 1);
++	*reg = ret ? ~0 : le32_to_cpu(p->ops_rsp[0]);
++	mutex_unlock(&p->ops_mutex);
++
++	if (ret)
++		rt2x00_err(rt2x00dev, "Indirect register access failed: offset=0x%.08x\n",
++			   offset);
++	return !ret;
++}
++
++/*
++ * TX
++ */
++
++/*
++ * The frame starts with a TXWI, the 802.11 header, padding and the LLC header.
++ * Most of it stays the same from frame to frame, and with it a frame of full
++ * size does not fit into one Ethernet packet. If the chip knows the start
++ * already, send only the rest. If not, let the chip keep it for the next one.
++ *
++ * Returns 1 if the frame was sent, and 0 if it has to be sent as a whole.
++ */
++static int rt2800eth_send_short(struct rt2800eth *p, struct queue_entry *entry,
++				 u8 ring, u16 seq, u16 *a)
++{
++	struct rt2800eth_entry *priv = entry->priv_data;
++	__le32 *txwi = (__le32 *)entry->skb->data;
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)&txwi[TXWI_WORDS];
++	unsigned int total = entry->skb->len, len, i, slot;
++	struct rt2800eth_start *s;
++	__le32 w[TX_START_MAX / 4], word1 = txwi[1];
++	__le16 seq_ctrl = hdr->seq_ctrl;
++	struct sk_buff *skb;
++	u32 hash = 0;
++	u8 *data;
++
++	if (!ieee80211_is_data_present(hdr->frame_control) || total < TX_START_MAX)
++		return 0;
++
++	len = TXWI_WORDS * 4 + ALIGN(ieee80211_hdrlen(hdr->frame_control), 4) + 8;
++	if (WARN_ON_ONCE(len < TX_START(0) || len > TX_START_MAX))
++		return 0;
++
++	for (i = 0; i < len / 4; i++) {
++		w[i] = txwi[i];
++		if (i == 1)
++			w[i] = 0;
++		else if (i == TXWI_WORDS + 5)
++			w[i] &= cpu_to_le32(0xffff);	/* no sequence control */
++		hash = rol32(hash, 5) ^ (__force u32)w[i];
++	}
++	slot = hash_32(hash, START_BITS);
++	s = &p->start[ring][slot];
++
++	if (s->len != len || memcmp(s->w, w, len)) {
++		memcpy(s->w, w, len);
++		s->len = len;
++		s->seq = seq;
++		*a |= TX_SAVE | slot << TX_SLOT_SHIFT;
++		return 0;
++	}
++
++	total -= len;
++	if (TX_SHORT + INIC_HDR + total > (READ_ONCE(p->large) ? INIC_MTU : ETH_DATA_LEN))
++		return 0;
++
++	skb = skb_clone(entry->skb, GFP_ATOMIC);
++	if (!skb)
++		return -ENOMEM;
++
++	/*
++	 * mac80211 only hands over frames whose data belongs to them alone. The
++	 * headers are needed again when the frame is done.
++	 */
++	priv->offset = len - SHORT_HDR;
++	data = entry->skb->data + priv->offset;
++	memcpy(priv->saved, data, SHORT_HDR);
++	rt2800eth_header(p, data, T_TX_SHORT, seq, TX_SHORT + total,
++			 *a | slot << TX_SLOT_SHIFT |
++			 (len - TX_START(0)) / 4 << TX_START_SHIFT, s->seq);
++	memcpy(data + ETH_HDR, &word1, 4);
++	memcpy(data + ETH_HDR + 4, &seq_ctrl, 2);
++	memset(data + ETH_HDR + 6, 0, 2);
++
++	skb_pull(skb, priv->offset);
++	rt2800eth_xmit(p, skb, INIC_ETHERTYPE);
++	return 1;
++}
++
++static int rt2800eth_send_entry(struct rt2800eth *p, struct queue_entry *entry,
++				u8 ring, u16 seq)
++{
++	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
++	struct sk_buff *skb, *tail = NULL;
++	unsigned int total = entry->skb->len;
++	unsigned int first = total;
++	u16 a = ring | (uintptr_t)skbdesc->desc;
++	int ret;
++
++	if (total > TX_MAX || skb_is_nonlinear(entry->skb))
++		return -EMSGSIZE;
++
++	ret = rt2800eth_send_short(p, entry, ring, seq, &a);
++	if (ret)
++		return ret < 0 ? ret : 0;
++
++	if (total > ETH_MAX - ETH_HDR) {
++		first = TX_CHUNK;
++		tail = rt2800eth_alloc(p, ETH_HDR + total - first, GFP_ATOMIC);
++		if (!tail)
++			return -ENOMEM;
++		rt2800eth_header(p, tail->data, T_TX, seq, total - first,
++				 a | TX_SECOND, total);
++		memcpy(tail->data + ETH_HDR, entry->skb->data + first,
++		       total - first);
++	}
++
++	/*
++	 * mac80211 does not know about ETH_HDR. It would have to copy each
++	 * frame that comes from Ethernet to make room for it, and only few
++	 * frames get here. Most of them have enough room as it is, and that
++	 * belongs to us until TX done.
++	 */
++	if (skb_headroom(entry->skb) >= ETH_HDR)
++		skb = skb_clone(entry->skb, GFP_ATOMIC);
++	else
++		skb = skb_copy_expand(entry->skb, LL_RESERVED_SPACE(p->ndev) + ETH_HDR,
++				      0, GFP_ATOMIC);
++	if (!skb) {
++		kfree_skb(tail);
++		return -ENOMEM;
++	}
++	skb_trim(skb, first);
++	rt2800eth_header(p, skb_push(skb, ETH_HDR), T_TX, seq, first, a, total);
++	rt2800eth_xmit(p, skb, INIC_ETHERTYPE);
++	if (tail)
++		rt2800eth_xmit(p, tail, INIC_ETHERTYPE);
++	return 0;
++}
++
++/* The chip did not get this frame, so it does not have its start either. */
++static void rt2800eth_forget_start(struct rt2800eth *p, struct data_queue *queue,
++				   u8 ring, u16 seq)
++{
++	unsigned int i;
++
++	lockdep_assert_held(&queue->tx_lock);
++
++	for (i = 0; i < TX_SLOTS; i++)
++		if (p->start[ring][i].seq == seq)
++			p->start[ring][i].len = 0;
++}
++
++static void rt2800eth_kick_queue(struct data_queue *queue)
++{
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	struct queue_entry *entry;
++	bool failed = false;
++	u8 ring;
++	u16 seq;
++
++	switch (queue->qid) {
++	case QID_AC_VO:
++	case QID_AC_VI:
++	case QID_AC_BE:
++	case QID_AC_BK:
++		break;
++	default:
++		return;
++	}
++
++	/* called with queue->tx_lock held */
++	ring = rt2x00_ac_to_hwq(queue->qid);
++	for (;;) {
++		entry = &queue->entries[p->tx_next[ring]];
++		if (!test_and_clear_bit(ENTRY_DATA_PENDING, &entry->flags))
++			break;
++		p->tx_next[ring] = (p->tx_next[ring] + 1) % queue->limit;
++		seq = p->tx_seq[ring];
++		/* first, so that the result cannot come too early */
++		WRITE_ONCE(p->tx_seq[ring], seq + 1);
++		if (p->dead || rt2800eth_send_entry(p, entry, ring, seq)) {
++			/* rt2800eth_txdone() completes it when it is its turn */
++			rt2800eth_forget_start(p, queue, ring, seq);
++			set_bit(ENTRY_DATA_IO_FAILED, &entry->flags);
++			failed = true;
++		}
++	}
++	if (failed)
++		napi_schedule(&rt2x00dev->napi);
++	if (!hrtimer_is_queued(&rt2x00dev->txstatus_timer))
++		hrtimer_start(&rt2x00dev->txstatus_timer, TXSTATUS_TIMEOUT,
++			      HRTIMER_MODE_REL);
++}
++
++static __le32 *rt2800eth_get_txwi(struct queue_entry *entry)
++{
++	return (__le32 *)entry->skb->data;
++}
++
++static void rt2800eth_write_tx_desc(struct queue_entry *entry,
++				    struct txentry_desc *txdesc)
++{
++	struct skb_frame_desc *skbdesc = get_skb_frame_desc(entry->skb);
++	uintptr_t a = 0;
++
++	if (!test_bit(ENTRY_TXD_ENCRYPT_IV, &txdesc->flags))
++		a |= TX_WIV;
++	if (test_bit(ENTRY_TXD_BURST, &txdesc->flags))
++		a |= TX_BURST;
++	if (test_bit(ENTRY_TXD_MORE_FRAG, &txdesc->flags))
++		a |= TX_MORE_FRAG;
++
++	/* no descriptor in memory, only these flags */
++	skbdesc->desc = (void *)a;
++	skbdesc->desc_len = 0;
++}
++
++static unsigned int rt2800eth_get_dma_done(struct data_queue *queue)
++{
++	return rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE)->entry_idx;
++}
++
++/*
++ * The first frame of the queue is done. It shares its data with the packet for the
++ * link, and now this function, rt2x00 and mac80211 write to it. So the link must
++ * have sent the packet, or the frame needs a copy before.
++ */
++static void rt2800eth_take_back(struct rt2800eth *p, struct data_queue *queue, u8 ring)
++{
++	struct queue_entry *entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++	struct rt2800eth_entry *priv = entry->priv_data;
++
++	if (priv->offset) {
++		memcpy(entry->skb->data + priv->offset, priv->saved, SHORT_HDR);
++		priv->offset = 0;
++	}
++	p->tx_done[ring]++;
++	rt2x00lib_dmadone(entry);
++}
++
++/*
++ * The same for a frame that was not sent, or that nobody knows more about. It
++ * must not look like an answer of the station, or the lack of one.
++ */
++static void rt2800eth_txdone_unknown(struct rt2800eth *p, struct data_queue *queue,
++				     u8 ring)
++{
++	struct queue_entry *entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	struct rt2800eth_entry *priv = entry->priv_data;
++	struct ieee80211_hdr *hdr;
++	struct sk_buff *skb;
++	u32 flags;
++
++	spin_lock_bh(&queue->tx_lock);
++	rt2800eth_forget_start(p, queue, ring, p->tx_done[ring]);
++	spin_unlock_bh(&queue->tx_lock);
++
++	/* the packet can still be in a queue or in the ring of the link */
++	skb = entry->skb;
++	if (skb_unclone(skb, GFP_ATOMIC)) {
++		struct txdone_entry_desc txdesc = { .flags = BIT(TXDONE_UNKNOWN) };
++
++		/*
++		 * There is no memory for a copy, so leave the data as it is and only
++		 * tell mac80211 that the frame is gone.
++		 */
++		priv->offset = 0;
++		rt2800eth_take_back(p, queue, ring);
++		skb_get(skb);
++		/* for the entry; it does not free the frame, but drops the reference */
++		rt2x00lib_txdone_nomatch(entry, &txdesc);
++		skb_pull(skb, rt2x00dev->extra_tx_headroom);
++		ieee80211_free_txskb(rt2x00dev->hw, skb);
++		return;
++	}
++
++	rt2800eth_take_back(p, queue, ring);
++	hdr = (struct ieee80211_hdr *)(skb->data + TXWI_WORDS * 4);
++	flags = IEEE80211_SKB_CB(skb)->flags;
++	/*
++	 * mac80211 may wait for the end of some frames, and rt2x00 has a list of
++	 * all BARs. The answer to a BAR could have arrived.
++	 */
++	if (ieee80211_is_back_req(hdr->frame_control) ||
++	    flags & IEEE80211_TX_CTL_REQ_TX_STATUS)
++		rt2x00lib_txdone_noinfo(entry, TXDONE_FAILURE);
++	else
++		rt2x00lib_txdone_unreported(entry);
++}
++
++static void rt2800eth_txdone_result(struct rt2x00_dev *rt2x00dev,
++				    const struct rt2800eth_result *res)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	u8 ring = rt2x00_get_field32(res->sta, TX_STA_FIFO_PID_QUEUE);
++	struct data_queue *queue = rt2800eth_ring_queue(rt2x00dev, ring);
++
++	/* too late, this frame has been given up */
++	if ((s16)(res->seq - p->tx_done[ring]) < 0 ||
++	    (s16)(READ_ONCE(p->tx_seq[ring]) - res->seq) <= 0)
++		return;
++
++	/* results come in order, so there is none for the frames before */
++	while (p->tx_done[ring] != res->seq)
++		rt2800eth_txdone_unknown(p, queue, ring);
++
++	p->tx_time[ring] = jiffies;
++	if (!rt2x00_get_field32(res->sta, TX_STA_FIFO_VALID) ||
++	    !kfifo_put(&rt2x00dev->txstatus_fifo, res->sta)) {
++		rt2800eth_txdone_unknown(p, queue, ring);
++		return;
++	}
++
++	/*
++	 * It takes the first frame of the queue, and now this is the right one. The
++	 * chip had it, so the link has sent it.
++	 */
++	rt2800eth_take_back(p, queue, ring);
++	rt2800_txdone(rt2x00dev, 1);
++}
++
++/*
++ * Under full load the output level of the radio drops, with the firmware of
++ * the vendor as well. Then whole aggregates can be lost one after the other,
++ * until the station gives up. So send only single frames for a while. If the
++ * next aggregates fail as well, wait longer.
++ */
++static void rt2800eth_watch_losses(struct rt2800eth *p, u32 sta)
++{
++	unsigned long now = jiffies;
++
++	if (!rt2x00_get_field32(sta, TX_STA_FIFO_TX_ACK_REQUIRED))
++		return;
++
++	if (rt2x00_get_field32(sta, TX_STA_FIFO_TX_SUCCESS)) {
++		p->lost = 0;
++		return;
++	}
++
++	if (++p->lost < LOST_FRAMES)
++		return;
++
++	p->lost = 0;
++	if (time_after(now, p->single_until + SINGLE_MAX))
++		p->single_time = SINGLE_MIN;
++	else if (time_after_eq(now, p->single_until))
++		p->single_time = min(p->single_time * 2, SINGLE_MAX);
++	WRITE_ONCE(p->single_until, now + p->single_time);
++	WRITE_ONCE(p->single, true);
++}
++
++static void rt2800eth_write_tx_data(struct queue_entry *entry,
++				    struct txentry_desc *txdesc)
++{
++	struct rt2800eth *p = to_priv(entry->queue->rt2x00dev);
++	struct ieee80211_hdr *hdr;
++	__le32 *txwi;
++	u32 word, id = 3;
++
++	if (READ_ONCE(p->single)) {
++		if (time_before(jiffies, READ_ONCE(p->single_until)))
++			__clear_bit(ENTRY_TXD_HT_AMPDU, &txdesc->flags);
++		else
++			WRITE_ONCE(p->single, false);
++	}
++
++	rt2800_write_tx_data(entry, txdesc);
++
++	/* see T_TX; each ring has one even and one odd TID */
++	txwi = rt2800eth_get_txwi(entry);
++	hdr = (struct ieee80211_hdr *)&txwi[TXWI_WORDS];
++	if (ieee80211_is_data_qos(hdr->frame_control) &&
++	    ieee80211_is_data_present(hdr->frame_control))
++		id = 1 + (ieee80211_get_tid(hdr) & 1);
++	word = rt2x00_desc_read(txwi, 1);
++	rt2x00_set_field32(&word, TXWI_W1_PACKETID_ENTRY, id);
++	rt2x00_desc_write(txwi, 1, word);
++}
++
++static void rt2800eth_status(struct rt2800eth *p, struct sk_buff *skb,
++			     const struct inic_hdr *h)
++{
++	struct rt2x00_dev *rt2x00dev = p->hw->priv;
++	unsigned int i, n = le16_to_cpu(h->a);
++	struct {
++		__le32 ints, starts;
++		struct {
++			__le32 sta, seq;
++		} res[MAX_STATUS];
++	} s;
++	unsigned long starts;
++	u32 ints;
++
++	if (n > MAX_STATUS || le16_to_cpu(h->len) < struct_offset(&s, res[n]) ||
++	    skb_copy_bits(skb, INIC_HDR, &s, struct_offset(&s, res[n])))
++		return;
++
++	starts = le32_to_cpu(s.starts);
++	for_each_set_bit(i, &starts, 4 * TX_SLOTS) {
++		struct data_queue *queue = rt2800eth_ring_queue(rt2x00dev, i / TX_SLOTS);
++
++		spin_lock(&queue->tx_lock);
++		p->start[i / TX_SLOTS][i % TX_SLOTS].len = 0;
++		spin_unlock(&queue->tx_lock);
++	}
++
++	for (i = 0; i < n; i++) {
++		struct rt2800eth_result res = {
++			.sta = le32_to_cpu(s.res[i].sta),
++			.seq = le32_to_cpu(s.res[i].seq),
++		};
++
++		if (rt2x00_get_field32(res.sta, TX_STA_FIFO_VALID))
++			rt2800eth_watch_losses(p, res.sta);
++		if (!kfifo_put(&p->results, res))
++			rt2x00_dbg(rt2x00dev, "TX result FIFO overrun\n");
++	}
++	if (n)
++		napi_schedule(&rt2x00dev->napi);
++
++	ints = le32_to_cpu(s.ints);
++	/* the next beacon needs a new DTIM count; written from a work */
++	if (rt2x00_get_field32(ints, INT_SOURCE_CSR_PRE_TBTT))
++		rt2x00mac_set_tim(rt2x00dev->hw, NULL, false);
++	/* after the DTIM beacon: send out buffered broadcast frames */
++	if (rt2x00_get_field32(ints, INT_SOURCE_CSR_TBTT))
++		rt2x00lib_beacondone(rt2x00dev);
++}
++
++static void rt2800eth_txdone(struct rt2x00_dev *rt2x00dev)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	struct rt2800eth_result res;
++	struct data_queue *queue;
++	unsigned long tout;
++
++	while (kfifo_get(&p->results, &res))
++		rt2800eth_txdone_result(rt2x00dev, &res);
++
++	/* the radio is off already when rt2x00 flushes the queues to stop it */
++	tout = test_bit(DEVICE_STATE_FLUSHING, &rt2x00dev->flags) ||
++	       !test_bit(DEVICE_STATE_ENABLED_RADIO, &rt2x00dev->flags) ?
++	       msecs_to_jiffies(100) : TX_LOST;
++	tx_queue_for_each(rt2x00dev, queue) {
++		u8 ring = rt2x00_ac_to_hwq(queue->qid);
++		struct queue_entry *entry;
++
++		/* frames that were not sent, or that got lost with their result */
++		while (p->tx_done[ring] != READ_ONCE(p->tx_seq[ring])) {
++			entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++			if (!test_bit(ENTRY_DATA_IO_FAILED, &entry->flags) && !p->dead &&
++			    (time_before_eq(jiffies, entry->last_action + tout) ||
++			     time_before_eq(jiffies, p->tx_time[ring] + tout)))
++				break;
++			rt2800eth_txdone_unknown(p, queue, ring);
++		}
++	}
++
++	if (hrtimer_is_queued(&rt2x00dev->txstatus_timer))
++		return;
++	tx_queue_for_each(rt2x00dev, queue)
++		if (!rt2x00queue_empty(queue)) {
++			hrtimer_start(&rt2x00dev->txstatus_timer, TXSTATUS_TIMEOUT,
++				      HRTIMER_MODE_REL);
++			break;
++		}
++}
++
++static enum hrtimer_restart rt2800eth_txstatus_timeout(struct hrtimer *timer)
++{
++	struct rt2x00_dev *rt2x00dev = container_of(timer, struct rt2x00_dev,
++						    txstatus_timer);
++
++	napi_schedule(&rt2x00dev->napi);
++	return HRTIMER_NORESTART;
++}
++
++/*
++ * RX. The skb of an entry holds the RXD word, the RXWI and the frame.
++ */
++
++/* Hand a frame with its RXINFO_SIZE in front over to rt2800eth_poll(). */
++static void rt2800eth_rx_queue(struct rt2800eth *p, struct sk_buff *skb)
++{
++	struct rt2x00_dev *rt2x00dev = p->hw->priv;
++	struct queue_entry *entry;
++
++	entry = rt2x00queue_get_entry(rt2x00dev->rx, Q_INDEX);
++	if (!test_bit(ENTRY_OWNER_DEVICE_DATA, &entry->flags)) {
++		kfree_skb(skb);			/* no free entry */
++		return;
++	}
++
++	skb->ip_summed = CHECKSUM_NONE;
++	skb_scrub_packet(skb, false);
++	memset(get_skb_frame_desc(skb), 0, sizeof(struct skb_frame_desc));
++	entry->skb = skb;
++	rt2x00lib_dmastart(entry);
++	rt2x00lib_dmadone(entry);
++	napi_schedule(&rt2x00dev->napi);
++}
++
++/* A frame, or a part of one. The skb belongs to this function. */
++static void rt2800eth_rx(struct rt2800eth *p, struct sk_buff *skb,
++			 const struct inic_hdr *h)
++{
++	struct data_queue *queue = ((struct rt2x00_dev *)p->hw->priv)->rx;
++	unsigned int len = le16_to_cpu(h->len), off = le16_to_cpu(h->a);
++	unsigned int total = le16_to_cpu(h->b);
++	u16 seq = le16_to_cpu(h->seq);
++
++	if (len <= RX_EXTRA || total > queue->data_size + queue->winfo_size)
++		goto drop;
++	len -= RX_EXTRA;
++	if (off + len > total)
++		goto drop;
++
++	if (!off) {
++		p->rx_start_valid = len >= RX_START;
++		p->rx_start_seq = seq;
++		if (p->rx_start_valid)
++			skb_copy_bits(skb, INIC_HDR + 2, p->rx_start, sizeof(p->rx_start));
++
++		if (len == total && !skb_cloned(skb)) {
++			skb_pull(skb, INIC_HDR + 2);
++			skb_trim(skb, RXINFO_SIZE + total);
++			rt2800eth_rx_queue(p, skb);
++			return;
++		}
++
++		kfree_skb(p->rx_part);
++		/* room for the IV, and to align the payload */
++		p->rx_part = __dev_alloc_skb(RXINFO_SIZE + total + 24, GFP_ATOMIC);
++		if (!p->rx_part)
++			goto drop;
++		skb_reserve(p->rx_part, 16);
++		skb_copy_bits(skb, INIC_HDR + 2, skb_put(p->rx_part, RXINFO_SIZE), RXINFO_SIZE);
++		p->rx_seq = seq;
++		p->rx_total = total;
++	}
++
++	/* a part is missing, or it is not of the same frame */
++	if (!p->rx_part || seq != p->rx_seq || total != p->rx_total ||
++	    off != p->rx_part->len - RXINFO_SIZE)
++		goto drop;
++	skb_copy_bits(skb, INIC_HDR + RX_EXTRA, skb_put(p->rx_part, len), len);
++	if (off + len == total) {
++		rt2800eth_rx_queue(p, p->rx_part);
++		p->rx_part = NULL;
++	}
++drop:
++	consume_skb(skb);
++}
++
++/* The same, but the start of the frame is that of an earlier one. */
++static void rt2800eth_rx_short(struct rt2800eth *p, struct sk_buff *skb,
++			       const struct inic_hdr *h)
++{
++	unsigned int len = le16_to_cpu(h->len);
++	u32 word;
++	u8 *data;
++
++	if (!p->rx_start_valid || p->rx_start_seq != le16_to_cpu(h->seq) || !len ||
++	    skb_cow(skb, sizeof(p->rx_start))) {
++		kfree_skb(skb);
++		return;
++	}
++
++	skb_pull(skb, INIC_HDR);
++	skb_trim(skb, len);
++	data = skb_push(skb, sizeof(p->rx_start));
++	memcpy(data, p->rx_start, sizeof(p->rx_start));
++
++	/* length without the pad */
++	word = le32_to_cpup((__le32 *)(data + RXINFO_SIZE));
++	rt2x00_set_field32(&word, RXWI_W0_MPDU_TOTAL_BYTE_COUNT,
++			   RX_START - RXWI_LEN - 2 + len);
++	*(__le32 *)(data + RXINFO_SIZE) = cpu_to_le32(word);
++	data += RXINFO_SIZE + RXWI_LEN;
++	data[1] = le16_to_cpu(h->b);
++	((struct ieee80211_hdr *)data)->seq_ctrl = h->a;
++	rt2800eth_rx_queue(p, skb);
++}
++
++static int rt2800eth_poll(struct napi_struct *napi, int budget)
++{
++	struct rt2x00_dev *rt2x00dev = container_of(napi, struct rt2x00_dev, napi);
++	struct queue_entry *entry;
++	struct skb_frame_desc *skbdesc;
++	__le32 rxd;
++	int done = 0;
++
++	while (done < budget && !rt2x00queue_empty(rt2x00dev->rx)) {
++		entry = rt2x00queue_get_entry(rt2x00dev->rx, Q_INDEX_DONE);
++		if (test_bit(ENTRY_OWNER_DEVICE_DATA, &entry->flags) ||
++		    !test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags))
++			break;
++
++		/* rt2800eth_fill_rxdone() removes it from the skb */
++		memcpy(&rxd, entry->skb->data, sizeof(rxd));
++		skbdesc = get_skb_frame_desc(entry->skb);
++		skbdesc->desc = &rxd;
++		skbdesc->desc_len = sizeof(rxd);
++		rt2x00lib_rxdone(entry, GFP_ATOMIC);
++		done++;
++	}
++
++	rt2800eth_txdone(rt2x00dev);
++
++	if (done < budget)
++		napi_complete_done(napi, done);
++	return done;
++}
++
++static void rt2800eth_fill_rxdone(struct queue_entry *entry,
++				  struct rxdone_entry_desc *rxdesc)
++{
++	u32 word;
++
++	word = le32_to_cpup((__le32 *)entry->skb->data);
++	skb_pull(entry->skb, RXINFO_SIZE);
++
++	if (rt2x00_get_field32(word, RXD_W3_CRC_ERROR))
++		rxdesc->flags |= RX_FLAG_FAILED_FCS_CRC;
++
++	rxdesc->cipher_status = rt2x00_get_field32(word, RXD_W3_CIPHER_ERROR);
++
++	if (rt2x00_get_field32(word, RXD_W3_DECRYPTED)) {
++		/* The hardware has removed IV/EIV and checked the MMIC. */
++		rxdesc->flags |= RX_FLAG_IV_STRIPPED | RX_FLAG_MMIC_STRIPPED;
++
++		if (rxdesc->cipher_status == RX_CRYPTO_SUCCESS)
++			rxdesc->flags |= RX_FLAG_DECRYPTED;
++		else if (rxdesc->cipher_status == RX_CRYPTO_FAIL_MIC)
++			rxdesc->flags |= RX_FLAG_DECRYPTED | RX_FLAG_MMIC_ERROR;
++	}
++
++	if (rt2x00_get_field32(word, RXD_W3_MY_BSS))
++		rxdesc->dev_flags |= RXDONE_MY_BSS;
++
++	if (rt2x00_get_field32(word, RXD_W3_L2PAD))
++		rxdesc->dev_flags |= RXDONE_L2PAD;
++
++	rt2800_process_rxwi(entry, rxdesc);
++}
++
++/*
++ * Queues and device state
++ */
++static void rt2800eth_start_queue(struct data_queue *queue)
++{
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	u32 reg;
++
++	switch (queue->qid) {
++	case QID_RX:
++		/* not while the VCO calibration has it changed */
++		mutex_lock(&rt2x00dev->csr_mutex);
++		reg = rt2800eth_register_read(rt2x00dev, MAC_SYS_CTRL);
++		rt2x00_set_field32(&reg, MAC_SYS_CTRL_ENABLE_RX, 1);
++		rt2800eth_register_write(rt2x00dev, MAC_SYS_CTRL, reg);
++		mutex_unlock(&rt2x00dev->csr_mutex);
++		break;
++	case QID_BEACON:
++		reg = rt2800eth_register_read(rt2x00dev, BCN_TIME_CFG);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_TSF_TICKING, 1);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_TBTT_ENABLE, 1);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_BEACON_GEN, 1);
++		rt2800eth_register_write(rt2x00dev, BCN_TIME_CFG, reg);
++
++		reg = rt2800eth_register_read(rt2x00dev, INT_TIMER_EN);
++		rt2x00_set_field32(&reg, INT_TIMER_EN_PRE_TBTT_TIMER, 1);
++		rt2800eth_register_write(rt2x00dev, INT_TIMER_EN, reg);
++		break;
++	default:
++		break;
++	}
++}
++
++static void rt2800eth_stop_queue(struct data_queue *queue)
++{
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	u32 reg;
++
++	switch (queue->qid) {
++	case QID_RX:
++		mutex_lock(&rt2x00dev->csr_mutex);
++		reg = rt2800eth_register_read(rt2x00dev, MAC_SYS_CTRL);
++		rt2x00_set_field32(&reg, MAC_SYS_CTRL_ENABLE_RX, 0);
++		rt2800eth_register_write(rt2x00dev, MAC_SYS_CTRL, reg);
++		mutex_unlock(&rt2x00dev->csr_mutex);
++		break;
++	case QID_BEACON:
++		reg = rt2800eth_register_read(rt2x00dev, BCN_TIME_CFG);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_TSF_TICKING, 0);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_TBTT_ENABLE, 0);
++		rt2x00_set_field32(&reg, BCN_TIME_CFG_BEACON_GEN, 0);
++		rt2800eth_register_write(rt2x00dev, BCN_TIME_CFG, reg);
++
++		reg = rt2800eth_register_read(rt2x00dev, INT_TIMER_EN);
++		rt2x00_set_field32(&reg, INT_TIMER_EN_PRE_TBTT_TIMER, 0);
++		rt2800eth_register_write(rt2x00dev, INT_TIMER_EN, reg);
++		break;
++	default:
++		break;
++	}
++}
++
++static void rt2800eth_flush_queue(struct data_queue *queue, bool drop)
++{
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	unsigned int i;
++
++	switch (queue->qid) {
++	case QID_AC_VO:
++	case QID_AC_VI:
++	case QID_AC_BE:
++	case QID_AC_BK:
++	case QID_RX:
++		break;
++	default:
++		return;
++	}
++
++	for (i = 0; i < 10 && !rt2x00queue_empty(queue); i++) {
++		if (queue->qid != QID_RX) {
++			local_bh_disable();
++			napi_schedule(&rt2x00dev->napi);
++			local_bh_enable();
++		}
++		msleep(50);
++	}
++}
++
++static void rt2800eth_clear_entry(struct queue_entry *entry)
++{
++	entry->flags = 0;
++
++	if (entry->queue->qid == QID_RX)
++		set_bit(ENTRY_OWNER_DEVICE_DATA, &entry->flags);
++}
++
++static int rt2800eth_init_registers(struct rt2x00_dev *rt2x00dev)
++{
++	u32 reg;
++
++	reg = rt2800eth_register_read(rt2x00dev, WPDMA_RST_IDX);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX0, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX1, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX2, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX3, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX4, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX5, 1);
++	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DRX_IDX0, 1);
++	rt2800eth_register_write(rt2x00dev, WPDMA_RST_IDX, reg);
++
++	rt2800eth_register_write(rt2x00dev, PBF_SYS_CTRL, 0x00000e1f);
++	rt2800eth_register_write(rt2x00dev, PBF_SYS_CTRL, 0x00000e00);
++	rt2800eth_register_write(rt2x00dev, PWR_PIN_CFG, 0x00000003);
++
++	reg = 0;
++	rt2x00_set_field32(&reg, MAC_SYS_CTRL_RESET_CSR, 1);
++	rt2x00_set_field32(&reg, MAC_SYS_CTRL_RESET_BBP, 1);
++	rt2800eth_register_write(rt2x00dev, MAC_SYS_CTRL, reg);
++	rt2800eth_register_write(rt2x00dev, MAC_SYS_CTRL, 0x00000000);
++
++	return to_priv(rt2x00dev)->dead ? -EIO : 0;
++}
++
++/*
++ * Give all frames back that the chip still has, each one once. rt2x00 starts
++ * with empty queues the next time.
++ */
++static void rt2800eth_drop_frames(struct rt2x00_dev *rt2x00dev)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	struct data_queue *queue;
++
++	WRITE_ONCE(p->running, false);
++	synchronize_net();
++	/* let it handle all received frames, and then keep it away */
++	napi_synchronize(&rt2x00dev->napi);
++	napi_disable(&rt2x00dev->napi);
++
++	local_bh_disable();
++	tx_queue_for_each(rt2x00dev, queue)
++		while (!rt2x00queue_empty(queue))
++			rt2800eth_txdone_unknown(p, queue, rt2x00_ac_to_hwq(queue->qid));
++	local_bh_enable();
++
++	kfifo_reset(&p->results);
++	kfifo_reset(&rt2x00dev->txstatus_fifo);
++	/* no new frame gets the number of one that the link may still send */
++	memcpy(p->tx_seq, p->tx_done, sizeof(p->tx_seq));
++	memset(p->tx_next, 0, sizeof(p->tx_next));
++	memset(p->start, 0, sizeof(p->start));
++	kfree_skb(p->rx_part);
++	p->rx_part = NULL;
++	p->rx_start_valid = false;
++
++	napi_enable(&rt2x00dev->napi);
++}
++
++/* The LED is on while the radio is. rt2800_init_registers() sets the wrong polarity. */
++static void rt2800eth_set_led(struct rt2x00_dev *rt2x00dev, bool on)
++{
++	u32 reg = rt2800eth_register_read(rt2x00dev, LED_CFG);
++
++	rt2x00_set_field32(&reg, LED_CFG_R_LED_MODE, on ? 3 : 0);
++	rt2x00_set_field32(&reg, LED_CFG_G_LED_MODE, on ? 3 : 0);
++	rt2x00_set_field32(&reg, LED_CFG_Y_LED_MODE, on ? 3 : 0);
++	rt2x00_set_field32(&reg, LED_CFG_LED_POLAR, 0);
++	rt2800eth_register_write(rt2x00dev, LED_CFG, reg);
++}
++
++static void rt2800eth_disable_radio(struct rt2x00_dev *rt2x00dev)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++
++	rt2800_disable_radio(rt2x00dev);
++	rt2800eth_register_write(rt2x00dev, PWR_PIN_CFG, 0);
++	rt2800eth_register_write(rt2x00dev, TX_PIN_CFG, 0);
++	rt2800eth_set_led(rt2x00dev, false);
++	rt2800eth_drop_frames(rt2x00dev);
++	rt2800eth_write(p, FW_CTRL, 0);
++}
++
++static int rt2800eth_enable_radio(struct rt2x00_dev *rt2x00dev)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	unsigned int i;
++	u32 ctrl;
++	int ret;
++
++	ASSERT_RTNL();			/* see rt2800eth_set_large() */
++
++	/* Wait for DMA, ignore errors until the rings are set up. */
++	rt2800_wait_wpdma_ready(rt2x00dev);
++	rt2800_disable_wpdma(rt2x00dev);
++
++	for (i = 0; i < ARRAY_SIZE(p->tx_time); i++)
++		p->tx_time[i] = jiffies;
++
++	ctrl = FW_RUN | (p->large ? FW_LARGE : 0);
++	ret = rt2800eth_write(p, FW_CTRL, ctrl);
++	if (!ret && rt2800eth_read(p, FW_CTRL) != ctrl) {
++		dev_err(p->dev, "radio has no buffers\n");
++		ret = -EIO;
++	}
++	if (!ret) {
++		/* the receive handler may use the queues, they are empty now */
++		smp_store_release(&p->running, true);
++		ret = rt2800_enable_radio(rt2x00dev);
++	}
++	/* rt2x00 does not turn off what did not start */
++	if (ret)
++		rt2800eth_disable_radio(rt2x00dev);
++	else
++		rt2800eth_set_led(rt2x00dev, true);
++	return ret;
++}
++
++static int rt2800eth_set_device_state(struct rt2x00_dev *rt2x00dev,
++				      enum dev_state state)
++{
++	switch (state) {
++	case STATE_RADIO_ON:
++		return rt2800eth_enable_radio(rt2x00dev);
++	case STATE_RADIO_OFF:
++		rt2800eth_disable_radio(rt2x00dev);
++		return 0;
++	case STATE_RADIO_IRQ_ON:
++	case STATE_RADIO_IRQ_OFF:
++	case STATE_DEEP_SLEEP:
++	case STATE_SLEEP:
++	case STATE_STANDBY:
++	case STATE_AWAKE:
++		return 0;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static int rt2800eth_initialize(struct rt2x00_dev *rt2x00dev)
++{
++	napi_enable(&rt2x00dev->napi);
++	return 0;
++}
++
++static void rt2800eth_uninitialize(struct rt2x00_dev *rt2x00dev)
++{
++	napi_disable(&rt2x00dev->napi);
++	hrtimer_cancel(&rt2x00dev->txstatus_timer);
++}
++
++static int rt2800eth_read_eeprom(struct rt2x00_dev *rt2x00dev)
++{
++	if (!rt2800_read_eeprom_nvmem(rt2x00dev))
++		return 0;
++	return rt2800_read_eeprom_file(rt2x00dev);
++}
++
++static bool rt2800eth_hwcrypt_disabled(struct rt2x00_dev *rt2x00dev)
++{
++	return modparam_nohwcrypt;
++}
++
++/* The radio has no MCU of its own that would need a firmware from here. */
++static char *rt2800eth_get_firmware_name(struct rt2x00_dev *rt2x00dev)
++{
++	WARN_ON_ONCE(1);
++	return NULL;
++}
++
++static int rt2800eth_no_firmware(struct rt2x00_dev *rt2x00dev, const u8 *data,
++				 const size_t len)
++{
++	WARN_ON_ONCE(1);
++	return 0;
++}
++
++static int rt2800eth_probe_hw(struct rt2x00_dev *rt2x00dev)
++{
++	int retval;
++
++	retval = rt2800_probe_hw(rt2x00dev);
++	if (retval)
++		return retval;
++
++	/* frames are copied, or stay in the buffer of the link */
++	__clear_bit(REQUIRE_DMA, &rt2x00dev->cap_flags);
++	__set_bit(REQUIRE_OWN_RXSKB, &rt2x00dev->cap_flags);
++	/* INT_SOURCE_CSR is used up by the firmware. */
++	rt2x00dev->link.watchdog &= ~RT2800_WATCHDOG_DMA_BUSY;
++	__set_bit(CAPABILITY_RESTART_HW, &rt2x00dev->cap_flags);
++	rt2x00dev->hw->max_mtu = MAX_MTU;
++#ifdef CPTCFG_RT2X00_LIB_LEDS
++	/* The LED callbacks may not sleep, register access does. */
++	rt2x00dev->led_radio.flags = 0;
++	rt2x00dev->led_assoc.flags = 0;
++	rt2x00dev->led_qual.flags = 0;
++#endif
++
++	hrtimer_update_function(&rt2x00dev->txstatus_timer, rt2800eth_txstatus_timeout);
++	return 0;
++}
++
++static int rt2800eth_zero(void) { return 0; }
++
++static const struct ieee80211_ops rt2800eth_mac80211_ops = {
++	.add_chanctx = ieee80211_emulate_add_chanctx,
++	.remove_chanctx = ieee80211_emulate_remove_chanctx,
++	.change_chanctx = ieee80211_emulate_change_chanctx,
++	.switch_vif_chanctx = ieee80211_emulate_switch_vif_chanctx,
++	.tx			= rt2x00mac_tx,
++	.wake_tx_queue		= ieee80211_handle_wake_tx_queue,
++	.start			= rt2x00mac_start,
++	.stop			= rt2x00mac_stop,
++	.add_interface		= rt2x00mac_add_interface,
++	.remove_interface	= rt2x00mac_remove_interface,
++	.config			= rt2x00mac_config,
++	.configure_filter	= rt2x00mac_configure_filter,
++	.set_key		= rt2x00mac_set_key,
++	.sw_scan_start		= rt2x00mac_sw_scan_start,
++	.sw_scan_complete	= rt2x00mac_sw_scan_complete,
++	.get_stats		= rt2x00mac_get_stats,
++	.get_key_seq		= rt2800_get_key_seq,
++	.set_rts_threshold	= rt2800_set_rts_threshold,
++	.sta_add		= rt2800_sta_add,
++	.sta_remove		= rt2800_sta_remove,
++	.sta_pre_rcu_remove	= rt2800_sta_pre_rcu_remove,
++	.bss_info_changed	= rt2x00mac_bss_info_changed,
++	.conf_tx		= rt2800_conf_tx,
++	.get_tsf		= rt2800_get_tsf,
++	.rfkill_poll		= rt2x00mac_rfkill_poll,
++	.ampdu_action		= rt2800_ampdu_action,
++	.flush			= rt2x00mac_flush,
++	.get_survey		= rt2800_get_survey,
++	.get_ringparam		= rt2x00mac_get_ringparam,
++	.tx_frames_pending	= rt2x00mac_tx_frames_pending,
++	.reconfig_complete	= rt2x00mac_reconfig_complete,
++};
++
++static const struct rt2800_ops rt2800eth_rt2800_ops = {
++	.register_read		= rt2800eth_register_read,
++	.register_read_lock	= rt2800eth_register_read,
++	.register_write		= rt2800eth_register_write,
++	.register_write_lock	= rt2800eth_register_write,
++	.register_multiread	= rt2800eth_register_multiread,
++	.register_multiwrite	= rt2800eth_register_multiwrite,
++	.regbusy_read		= rt2800eth_regbusy_read,
++	.read_eeprom		= rt2800eth_read_eeprom,
++	.hwcrypt_disabled	= rt2800eth_hwcrypt_disabled,
++	.drv_write_firmware	= rt2800eth_no_firmware,
++	.drv_init_registers	= rt2800eth_init_registers,
++	.drv_get_txwi		= rt2800eth_get_txwi,
++	.drv_get_dma_done	= rt2800eth_get_dma_done,
++	.hw_get_chippkg		= rt2800eth_zero,
++	.hw_get_chipver		= rt2800eth_zero,
++	.hw_get_chipeco		= rt2800eth_zero,
++};
++
++static void rt2800eth_op(struct rt2800eth *p, unsigned int *words,
++			 u32 op, unsigned int offset, u32 value)
++{
++	p->ops_req[(*words)++] = cpu_to_le32((WMAC_BASE + offset) | op);
++	p->ops_req[(*words)++] = cpu_to_le32(value);
++}
++
++static void rt2800eth_op_poll(struct rt2800eth *p, unsigned int *words,
++			      unsigned int offset, u32 mask)
++{
++	rt2800eth_op(p, words, OP_POLL, offset, 0);
++	p->ops_req[(*words)++] = cpu_to_le32(mask);
++	p->ops_req[(*words)++] = cpu_to_le32(BUSY_TIMEOUT_US);
++}
++
++/*
++ * Same as rt2800_vco_calibration(), but with the transmitter stopped. A frame
++ * on the air during the calibration can leave the radio in a state where
++ * nearly all frames get lost until the next one. The chip runs each list of
++ * operations back to back, so this costs less than 2 ms of air time.
++ */
++static void rt2800eth_vco_calibration(struct rt2x00_dev *rt2x00dev)
++{
++	struct rt2800eth *p = to_priv(rt2x00dev);
++	unsigned int words = 0;
++	u32 rf = 0, pin, sys;
++
++	mutex_lock(&rt2x00dev->csr_mutex);
++	mutex_lock(&p->ops_mutex);
++
++	rt2x00_set_field32(&rf, RF_CSR_CFG_REGNUM, 3);
++	rt2x00_set_field32(&rf, RF_CSR_CFG_BUSY, 1);
++	rt2800eth_op_poll(p, &words, RF_CSR_CFG, RF_CSR_CFG_BUSY.bit_mask);
++	rt2800eth_op(p, &words, OP_WRITE, RF_CSR_CFG, rf);
++	rt2800eth_op_poll(p, &words, RF_CSR_CFG, RF_CSR_CFG_BUSY.bit_mask);
++	rt2800eth_op(p, &words, OP_READ, TX_PIN_CFG, 0);
++	rt2800eth_op(p, &words, OP_READ, MAC_SYS_CTRL, 0);
++	if (rt2800eth_ops(p, words, 5))
++		goto out;
++
++	rt2x00_set_field32(&rf, RF_CSR_CFG_DATA,
++			   rt2x00_get_field32(le32_to_cpu(p->ops_rsp[2]),
++					      RF_CSR_CFG_DATA) | BIT(7));
++	rt2x00_set_field32(&rf, RF_CSR_CFG_WRITE, 1);
++	pin = le32_to_cpu(p->ops_rsp[3]) & TX_PIN_CFG_PA_PE_DISABLE;
++	sys = le32_to_cpu(p->ops_rsp[4]);
++
++	words = 0;
++	rt2800eth_op(p, &words, OP_WRITE, MAC_SYS_CTRL,
++		     sys & ~MAC_SYS_CTRL_ENABLE_TX.bit_mask);
++	rt2800eth_op_poll(p, &words, MAC_STATUS_CFG,
++			  MAC_STATUS_CFG_BBP_RF_BUSY_TX.bit_mask);
++	rt2800eth_op(p, &words, OP_WRITE, TX_PIN_CFG, pin);
++	rt2800eth_op(p, &words, OP_WRITE, RF_CSR_CFG, rf);
++	rt2800eth_op_poll(p, &words, RF_CSR_CFG, RF_CSR_CFG_BUSY.bit_mask);
++	if (!rt2800eth_ops(p, words, 5))
++		usleep_range(1000, 1500);
++
++	/* Whatever happened above, the transmitter has to come back. */
++	rt2x00_set_field32(&pin, TX_PIN_CFG_PA_PE_G0_EN, 1);
++	if (rt2x00dev->default_ant.tx_chain_num > 1)
++		rt2x00_set_field32(&pin, TX_PIN_CFG_PA_PE_G1_EN, 1);
++	words = 0;
++	rt2800eth_op(p, &words, OP_WRITE, TX_PIN_CFG, pin);
++	rt2800eth_op(p, &words, OP_WRITE, MAC_SYS_CTRL, sys);
++	rt2800eth_ops(p, words, 2);
++out:
++	mutex_unlock(&p->ops_mutex);
++	mutex_unlock(&rt2x00dev->csr_mutex);
++}
++
++static const struct rt2x00lib_ops rt2800eth_rt2x00_ops = {
++	.probe_hw		= rt2800eth_probe_hw,
++	.get_firmware_name	= rt2800eth_get_firmware_name,
++	.check_firmware		= rt2800eth_no_firmware,
++	.load_firmware		= rt2800eth_no_firmware,
++	.initialize		= rt2800eth_initialize,
++	.uninitialize		= rt2800eth_uninitialize,
++	.clear_entry		= rt2800eth_clear_entry,
++	.set_device_state	= rt2800eth_set_device_state,
++	.rfkill_poll		= rt2800_rfkill_poll,
++	.link_stats		= rt2800_link_stats,
++	.reset_tuner		= rt2800_reset_tuner,
++	.link_tuner		= rt2800_link_tuner,
++	.gain_calibration	= rt2800_gain_calibration,
++	.vco_calibration	= rt2800eth_vco_calibration,
++	.watchdog		= rt2800_watchdog,
++	.start_queue		= rt2800eth_start_queue,
++	.kick_queue		= rt2800eth_kick_queue,
++	.stop_queue		= rt2800eth_stop_queue,
++	.flush_queue		= rt2800eth_flush_queue,
++	.write_tx_desc		= rt2800eth_write_tx_desc,
++	.write_tx_data		= rt2800eth_write_tx_data,
++	.write_beacon		= rt2800_write_beacon,
++	.clear_beacon		= rt2800_clear_beacon,
++	.fill_rxdone		= rt2800eth_fill_rxdone,
++	.config_shared_key	= rt2800_config_shared_key,
++	.config_pairwise_key	= rt2800_config_pairwise_key,
++	.config_filter		= rt2800_config_filter,
++	.config_intf		= rt2800_config_intf,
++	.config_erp		= rt2800_config_erp,
++	.config_ant		= rt2800_config_ant,
++	.config			= rt2800_config,
++	.pre_reset_hw		= rt2800_pre_reset_hw,
++};
++
++static void rt2800eth_queue_init(struct data_queue *queue)
++{
++	struct rt2x00_dev *rt2x00dev = queue->rt2x00dev;
++	unsigned short txwi_size, rxwi_size;
++
++	rt2800_get_txwi_rxwi_size(rt2x00dev, &txwi_size, &rxwi_size);
++
++	switch (queue->qid) {
++	case QID_RX:
++		queue->limit = 128;
++		queue->data_size = AGGREGATION_SIZE;
++		queue->desc_size = RXINFO_SIZE;
++		queue->winfo_size = rxwi_size;
++		break;
++	case QID_AC_VO:
++	case QID_AC_VI:
++	case QID_AC_BE:
++	case QID_AC_BK:
++		queue->limit = 126;
++		queue->data_size = AGGREGATION_SIZE;
++		queue->desc_size = 0;
++		queue->winfo_size = txwi_size;
++		queue->priv_size = sizeof(struct rt2800eth_entry);
++		break;
++	case QID_BEACON:
++		queue->limit = 8;
++		queue->data_size = 0;
++		queue->desc_size = 0;
++		queue->winfo_size = txwi_size;
++		break;
++	default:
++		WARN_ON_ONCE(1);
++		break;
++	}
++}
++
++static const struct rt2x00_ops rt2800eth_ops_table = {
++	.name			= KBUILD_MODNAME,
++	.drv_data_size		= sizeof(struct rt2800_drv_data),
++	.max_ap_intf		= 8,
++	.eeprom_size		= EEPROM_SIZE,
++	.rf_size		= RF_SIZE,
++	.tx_queues		= NUM_TX_QUEUES,
++	.queue_init		= rt2800eth_queue_init,
++	.lib			= &rt2800eth_rt2x00_ops,
++	.drv			= &rt2800eth_rt2800_ops,
++	.hw			= &rt2800eth_mac80211_ops,
++#ifdef CPTCFG_RT2X00_LIB_DEBUGFS
++	.debugfs		= &rt2800_rt2x00debug,
++#endif
++};
++
++/*
++ * Receive handlers of the Ethernet link, softirq context
++ */
++
++/*
++ * Nobody on the LAN may talk to the driver. Packets of a VLAN arrive with the
++ * device of that VLAN. Ours normally has none. The stack then removes the tag,
++ * marks the packet as one for another host and passes it on with the Ethernet
++ * device. A packet for us that came without a tag does not have this mark. One of
++ * another VLAN without a device looks the same, see rt2800eth_recv() for these.
++ */
++static bool rt2800eth_our_vlan(struct rt2800eth *p, const struct sk_buff *skb,
++			       struct net_device *dev)
++{
++	const u8 *dest = eth_hdr(skb)->h_dest;
++
++	if (!p->vlan)
++		return dev == p->ndev;
++	if (dev == p->ndev)
++		return skb->pkt_type == PACKET_OTHERHOST &&
++		       (is_multicast_ether_addr(dest) ||
++			ether_addr_equal(dest, dev->dev_addr));
++	return is_vlan_dev(dev) && vlan_dev_vlan_id(dev) == p->vlan &&
++	       vlan_dev_real_dev(dev) == p->ndev;
++}
++
++static int rt2800eth_recv(struct sk_buff *skb, struct net_device *dev,
++			  struct packet_type *pt, struct net_device *orig)
++{
++	struct rt2800eth *p = container_of(pt, struct rt2800eth, pt_radio);
++	struct inic_hdr h;
++
++	if (!rt2800eth_our_vlan(p, skb, dev))
++		goto out;
++	/* only the header behind the Ethernet header is valid in h */
++	if (skb_copy_bits(skb, 0, &h.version, INIC_HDR) ||
++	    le16_to_cpu(h.len) > skb->len - INIC_HDR)
++		goto out;
++	/*
++	 * The chip sends from the address that rt2800eth_boot() made up for it.
++	 * Nobody outside our VLAN can know this address. Only a chip that waits
++	 * for its first request does not have it yet. rt2800eth_boot() also wants
++	 * to know if this one has a firmware of another version.
++	 */
++	if (!(h.type == T_HELLO && p->dead) &&
++	    (h.version != INIC_VERSION ||
++	     !ether_addr_equal(eth_hdr(skb)->h_source, p->chip_mac)))
++		goto out;
++
++	switch (h.type) {
++	case T_RX:
++	case T_RX_SHORT:
++		/* pairs with rt2800eth_enable_radio() */
++		if (!smp_load_acquire(&p->running))
++			break;
++		skb = skb_share_check(skb, GFP_ATOMIC);
++		if (!skb)
++			return NET_RX_DROP;
++		if (h.type == T_RX)
++			rt2800eth_rx(p, skb, &h);
++		else
++			rt2800eth_rx_short(p, skb, &h);
++		return NET_RX_SUCCESS;
++	case T_STATUS:
++		/* pairs with rt2800eth_enable_radio() */
++		if (smp_load_acquire(&p->running))
++			rt2800eth_status(p, skb, &h);
++		break;
++	case T_OPS_REPLY:
++		rt2800eth_ops_reply(p, skb, &h);
++		break;
++	case T_HELLO:
++		/* a running chip has no reason to introduce itself again */
++		if (!p->dead) {
++			__le32 info[8] = {};
++
++			skb_copy_bits(skb, INIC_HDR, info, sizeof(info));
++			dev_err(p->dev, "radio firmware crashed: %32ph\n", info);
++			p->dead = true;
++			schedule_delayed_work(&p->boot_work, 0);
++			break;
++		}
++		if (skb_queue_len(&p->boot_queue) < 8) {
++			skb = skb_share_check(skb, GFP_ATOMIC);
++			if (!skb)
++				return NET_RX_DROP;
++			skb_queue_tail(&p->boot_queue, skb);
++			wake_up(&p->boot_wait);
++			return NET_RX_SUCCESS;
++		}
++		break;
++	}
++out:
++	consume_skb(skb);
++	return NET_RX_SUCCESS;
++}
++
++static int rt2800eth_recv_boot(struct sk_buff *skb, struct net_device *dev,
++			       struct packet_type *pt, struct net_device *orig)
++{
++	struct rt2800eth *p = container_of(pt, struct rt2800eth, pt_boot);
++
++	if (!rt2800eth_our_vlan(p, skb, dev)) {
++		consume_skb(skb);
++		return NET_RX_SUCCESS;
++	}
++	skb = skb_share_check(skb, GFP_ATOMIC);
++	if (!skb)
++		return NET_RX_DROP;
++	if (skb_queue_len(&p->boot_queue) >= 8) {
++		kfree_skb(skb);
++		return NET_RX_DROP;
++	}
++	skb_queue_tail(&p->boot_queue, skb);
++	wake_up(&p->boot_wait);
++	return NET_RX_SUCCESS;
++}
++
++/*
++ * Chip start
++ */
++enum { BOOT_EV_NONE, BOOT_EV_HELLO, BOOT_EV_NOTIFY, BOOT_EV_ACK };
++
++/*
++ * Waits for a message of the boot ROM, which sets id and seq, or of the running
++ * firmware, which sets info.
++ */
++static int rt2800eth_boot_event(struct rt2800eth *p, unsigned int ms, u16 *id, u16 *seq,
++				u32 *info)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(ms);
++	struct sk_buff *skb;
++	int ev = BOOT_EV_NONE;
++
++	do {
++		wait_event_timeout(p->boot_wait, !skb_queue_empty(&p->boot_queue) || p->closing,
++				   max_t(long, end - jiffies, 1));
++		if (p->closing)
++			return BOOT_EV_NONE;
++		skb = skb_dequeue(&p->boot_queue);
++		if (!skb)
++			continue;
++		if (skb->protocol == htons(INIC_ETHERTYPE)) {
++			if (!skb_copy_bits(skb, INIC_HDR, info, 16)) {
++				le32_to_cpu_array(info, 4);
++				ev = BOOT_EV_HELLO;
++			}
++		} else {
++			struct racfg r;
++
++			if (!skb_copy_bits(skb, 0, &r.magic,
++					   sizeof(r) - offsetof(struct racfg, magic)) &&
++			    r.magic == cpu_to_le32(RACFG_MAGIC) &&
++			    (le16_to_cpu(r.type) & ~RACFG_RSP) == RACFG_BOOT) {
++				*id = le16_to_cpu(r.id);
++				*seq = le16_to_cpu(r.seq);
++				ev = *id == BOOT_NOTIFY ? BOOT_EV_NOTIFY : BOOT_EV_ACK;
++			}
++		}
++		consume_skb(skb);
++	} while (ev == BOOT_EV_NONE && time_before(jiffies, end));
++
++	return ev;
++}
++
++static void rt2800eth_boot_send(struct rt2800eth *p, u16 id, u16 seq,
++				const void *data, unsigned int len)
++{
++	/* the ROM ignores addresses; a multicast source is never learned */
++	static const u8 src[ETH_ALEN] = { 0x01, 0x0c, 0x43, 0x00, 0x00, 0x00 };
++	struct sk_buff *skb = rt2800eth_alloc(p, sizeof(struct racfg) + len, GFP_KERNEL);
++	struct racfg *r;
++
++	if (!skb)
++		return;
++	r = (struct racfg *)skb->data;
++	memset(r, 0, sizeof(*r));
++	eth_broadcast_addr(r->eth.h_dest);
++	ether_addr_copy(r->eth.h_source, src);
++	r->eth.h_proto = htons(P_RACFG);
++	r->magic = cpu_to_le32(RACFG_MAGIC);
++	r->type = cpu_to_le16(RACFG_BOOT);
++	r->id = cpu_to_le16(id);
++	r->len = cpu_to_le16(len);
++	r->seq = cpu_to_le16(seq);
++	if (len)
++		memcpy(r + 1, data, len);
++	rt2800eth_xmit(p, skb, P_RACFG);
++}
++
++static int rt2800eth_upload(struct rt2800eth *p, u16 id, const u8 *data, size_t size)
++{
++	u16 seq, rid, rseq;
++	unsigned int len, try;
++	size_t off;
++	u32 info[4];
++	int ev;
++
++	for (off = 0, seq = 0; off < size; off += len, seq++) {
++		len = min_t(size_t, size - off, BOOT_BLOCK);
++		for (try = 0; try < 10; try++) {
++			rt2800eth_boot_send(p, id, seq, data + off, len);
++			/* late notifies and duplicates do not count */
++			do {
++				ev = rt2800eth_boot_event(p, off ? 60 : 500, &rid, &rseq, info);
++				/* the ROM is not running any more, so start over */
++				if (ev == BOOT_EV_HELLO)
++					return -EPROTO;
++			} while (ev != BOOT_EV_NONE &&
++				 !(ev == BOOT_EV_ACK && rid == id && rseq == seq));
++			if (ev == BOOT_EV_ACK)
++				break;
++			if (p->closing)
++				return -ESHUTDOWN;
++		}
++		if (try == 10)
++			return -ETIMEDOUT;
++	}
++	return 0;
++}
++
++static int rt2800eth_boot(struct rt2800eth *p)
++{
++	/* the ROM wants a configuration block before the firmware */
++	static const char cfg[] = "Default\n";
++	const struct firmware *fw;
++	u32 info[4] = {};
++	u16 id = 0, seq = 0;
++	int ret, ev;
++
++	/*
++	 * Also after an error in rt2800eth_register(), when the chip was fine. Now
++	 * it does not know its address, and rt2800eth_recv() has to accept that.
++	 */
++	p->dead = true;
++	/* the chip takes it over with the first request */
++	eth_random_addr(p->chip_mac);
++	skb_queue_purge(&p->boot_queue);
++	if (p->reset) {
++		gpiod_set_value_cansleep(p->reset, 1);
++		msleep(100);
++		skb_queue_purge(&p->boot_queue);
++		gpiod_set_value_cansleep(p->reset, 0);
++	}
++
++	ev = rt2800eth_boot_event(p, 10000, &id, &seq, info);
++	if (ev == BOOT_EV_NONE)
++		return -ETIMEDOUT;
++	if (ev != BOOT_EV_HELLO) {
++		ret = firmware_request_nowarn(&fw, FIRMWARE_RT3352, p->dev);
++		if (ret) {
++			/* once, it stays like this until somebody installs it */
++			if (ret != p->boot_err)
++				dev_err(p->dev, "cannot load the firmware file %s (%d), is it installed?\n",
++					FIRMWARE_RT3352, ret);
++			return ret;
++		}
++		ret = rt2800eth_upload(p, BOOT_INITCFG, cfg, sizeof(cfg));
++		if (!ret)
++			ret = rt2800eth_upload(p, BOOT_UPLOAD, fw->data, fw->size);
++		release_firmware(fw);
++		if (ret) {
++			dev_err(p->dev, "upload failed: %d\n", ret);
++			return ret;
++		}
++		rt2800eth_boot_send(p, BOOT_STARTUP, 0, NULL, 0);
++		do {
++			ev = rt2800eth_boot_event(p, 3000, &id, &seq, info);
++		} while (ev != BOOT_EV_NONE && ev != BOOT_EV_HELLO);
++		if (ev != BOOT_EV_HELLO) {
++			dev_err(p->dev, "firmware does not start\n");
++			return -ETIMEDOUT;
++		}
++	}
++	if (info[0] >> 16 != 0x3352) {
++		dev_err(p->dev, "unexpected firmware state: %08x %08x %08x %08x\n",
++			info[0], info[1], info[2], info[3]);
++		return -EIO;
++	}
++	if ((info[0] & 0xffff) != INIC_VERSION) {
++		if (p->boot_err != -EPROTONOSUPPORT)
++			dev_err(p->dev, "the firmware has protocol version %u, this driver needs %u\n",
++				info[0] & 0xffff, INIC_VERSION);
++		return -EPROTONOSUPPORT;
++	}
++	dev_info(p->dev, "radio firmware is running, %u MB RAM\n", info[3] >> 20);
++
++	rtnl_lock();
++	/* the rings of a new firmware are off */
++	WRITE_ONCE(p->running, false);
++	p->ops_fresh = true;
++	p->dead = false;
++	rt2800eth_test_link(p);
++	/* the LED is off until the radio starts, see rt2800eth_set_led() */
++	if (!p->dead)
++		rt2800eth_write(p, WMAC_BASE + LED_CFG, 0);
++	rtnl_unlock();
++	return p->dead ? -EIO : 0;
++}
++
++static void rt2800eth_free_hw(struct ieee80211_hw *hw)
++{
++	struct rt2x00_dev *rt2x00dev = hw->priv;
++
++	if (rt2x00dev->napi_dev) {
++		netif_napi_del(&rt2x00dev->napi);
++		free_netdev(rt2x00dev->napi_dev);
++	}
++	ieee80211_free_hw(hw);
++}
++
++static int rt2800eth_register(struct rt2800eth *p)
++{
++	struct rt2x00_dev *rt2x00dev;
++	struct ieee80211_hw *hw;
++	int ret;
++
++	hw = ieee80211_alloc_hw(sizeof(struct rt2x00_dev), &rt2800eth_mac80211_ops);
++	if (!hw)
++		return -ENOMEM;
++
++	rt2x00dev = hw->priv;
++	rt2x00dev->dev = p->dev;
++	rt2x00dev->ops = &rt2800eth_ops_table;
++	rt2x00dev->hw = hw;
++	rt2x00dev->eeprom = p->eeprom;
++	rt2x00dev->rf = p->rf;
++	rt2x00dev->name = KBUILD_MODNAME;
++	rt2x00_set_chip_intf(rt2x00dev, RT2X00_CHIP_INTF_ETH);
++
++	/* only there to carry the NAPI context */
++	rt2x00dev->napi_dev = alloc_netdev_dummy(0);
++	if (!rt2x00dev->napi_dev) {
++		ret = -ENOMEM;
++		goto free_hw;
++	}
++	/* aggregates arrive frame by frame, let GRO wait for the next one */
++	netdev_sw_irq_coalesce_default_on(rt2x00dev->napi_dev);
++	netif_napi_add(rt2x00dev->napi_dev, &rt2x00dev->napi, rt2800eth_poll);
++
++	p->hw = hw;
++	ret = rt2x00lib_probe_dev(rt2x00dev);
++	if (ret)
++		goto free_hw;
++	p->registered = true;
++	return 0;
++
++free_hw:
++	p->hw = NULL;
++	rt2800eth_free_hw(hw);
++	return ret;
++}
++
++static void rt2800eth_boot_work(struct work_struct *work)
++{
++	struct rt2800eth *p = container_of(work, struct rt2800eth, boot_work.work);
++	int ret;
++
++	if (p->closing)
++		return;
++	/* the chip is fine, but the link has changed */
++	if (p->registered && !p->dead) {
++		rtnl_lock();
++		if (netif_running(p->ndev))
++			rt2800eth_test_link(p);
++		rtnl_unlock();
++		return;
++	}
++	/* the chip is reached through the switch, which is set up later */
++	if (!netif_running(p->ndev) || !netif_carrier_ok(p->ndev))
++		goto retry;
++
++	ret = rt2800eth_boot(p);
++	p->boot_err = ret;
++	if (ret)
++		goto retry;
++
++	if (p->registered) {
++		ieee80211_restart_hw(p->hw);
++		return;
++	}
++	ret = rt2800eth_register(p);
++	if (ret)
++		dev_err(p->dev, "cannot register the radio: %d\n", ret);
++	/* rt2800eth_ops() does not start this work before it is registered */
++	else if (!p->dead)
++		return;
++retry:
++	schedule_delayed_work(&p->boot_work, 5 * HZ);
++}
++
++/* Called under RTNL, like the open and stop of the radio. */
++static int rt2800eth_ndev_event(struct notifier_block *nb, unsigned long event, void *ptr)
++{
++	struct rt2800eth *p = container_of(nb, struct rt2800eth, ndev_nb);
++
++	if (netdev_notifier_info_to_dev(ptr) != p->ndev)
++		return NOTIFY_DONE;
++
++	switch (event) {
++	case NETDEV_PRECHANGEMTU:
++		/*
++		 * This does not tell the new MTU, and there is no event if the change
++		 * fails. So do without large packets, and test again after the change.
++		 */
++		rt2800eth_set_large(p, false);
++		fallthrough;
++	case NETDEV_UP:
++		/* the chip does not know about a change while the link was down */
++		schedule_delayed_work(&p->boot_work, 0);
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static void rt2800eth_put_link(struct rt2800eth *p)
++{
++	if (p->old_mtu) {
++		rtnl_lock();
++		if (p->ndev->mtu == INIC_MTU)
++			dev_set_mtu(p->ndev, p->old_mtu);
++		rtnl_unlock();
++	}
++	dev_put(p->ndev);
++}
++
++static void rt2800eth_remove(struct platform_device *pdev)
++{
++	struct rt2800eth *p = platform_get_drvdata(pdev);
++
++	p->closing = true;
++	wake_up(&p->boot_wait);
++	unregister_netdevice_notifier(&p->ndev_nb);
++	cancel_delayed_work_sync(&p->boot_work);
++	if (p->registered) {
++		rt2x00lib_remove_dev(p->hw->priv);
++		rt2800eth_free_hw(p->hw);
++	}
++	dev_remove_pack(&p->pt_radio);
++	dev_remove_pack(&p->pt_boot);
++	cancel_delayed_work_sync(&p->boot_work);
++	skb_queue_purge(&p->boot_queue);
++	if (p->reset)
++		gpiod_set_value_cansleep(p->reset, 1);
++	if (p->vlan) {
++		rtnl_lock();
++		vlan_vid_del(p->ndev, htons(ETH_P_8021Q), p->vlan);
++		rtnl_unlock();
++	}
++	rt2800eth_put_link(p);
++}
++
++static int rt2800eth_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np;
++	struct rt2800eth *p;
++	u32 vlan = 0;
++	int ret;
++
++	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	p->dev = dev;
++	p->eeprom = devm_kzalloc(dev, EEPROM_SIZE, GFP_KERNEL);
++	p->rf = devm_kzalloc(dev, RF_SIZE, GFP_KERNEL);
++	if (!p->eeprom || !p->rf)
++		return -ENOMEM;
++
++	p->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(p->reset))
++		return dev_err_probe(dev, PTR_ERR(p->reset), "no reset line\n");
++
++	device_property_read_u32(dev, "ralink,vlan-id", &vlan);
++	if (vlan >= VLAN_N_VID)
++		return -EINVAL;
++	p->vlan = vlan;
++
++	np = of_parse_phandle(dev->of_node, "ethernet", 0);
++	if (!np)
++		return dev_err_probe(dev, -EINVAL, "no Ethernet link\n");
++	rtnl_lock();
++	p->ndev = of_find_net_device_by_node(np);
++	if (p->ndev) {
++		dev_hold(p->ndev);
++		put_device(&p->ndev->dev);
++		if (p->ndev->mtu < INIC_MTU) {
++			p->old_mtu = p->ndev->mtu;
++			if (dev_set_mtu(p->ndev, INIC_MTU))
++				p->old_mtu = 0;
++		}
++	}
++	rtnl_unlock();
++	of_node_put(np);
++	if (!p->ndev)
++		return -EPROBE_DEFER;
++
++	/* go away before the Ethernet driver does */
++	if (!device_link_add(dev, p->ndev->dev.parent, DL_FLAG_AUTOREMOVE_CONSUMER)) {
++		ret = -EINVAL;
++		goto put_link;
++	}
++
++	if (p->vlan) {
++		rtnl_lock();
++		ret = vlan_vid_add(p->ndev, htons(ETH_P_8021Q), p->vlan);
++		rtnl_unlock();
++		if (ret)
++			goto put_link;
++	}
++
++	mutex_init(&p->ops_mutex);
++	spin_lock_init(&p->ops_lock);
++	INIT_KFIFO(p->results);
++	init_completion(&p->ops_done);
++	skb_queue_head_init(&p->boot_queue);
++	init_waitqueue_head(&p->boot_wait);
++	p->single_until = jiffies;
++	p->single_time = SINGLE_MIN;
++	INIT_DELAYED_WORK(&p->boot_work, rt2800eth_boot_work);
++	p->dead = true;
++	platform_set_drvdata(pdev, p);
++
++	p->pt_radio.type = htons(INIC_ETHERTYPE);
++	p->pt_radio.dev = p->ndev;
++	p->pt_radio.func = rt2800eth_recv;
++	dev_add_pack(&p->pt_radio);
++	p->pt_boot.type = htons(P_RACFG);
++	p->pt_boot.dev = p->ndev;
++	p->pt_boot.func = rt2800eth_recv_boot;
++	dev_add_pack(&p->pt_boot);
++
++	schedule_delayed_work(&p->boot_work, 0);
++
++	/* without it, a change of the MTU would go unnoticed */
++	p->ndev_nb.notifier_call = rt2800eth_ndev_event;
++	ret = register_netdevice_notifier(&p->ndev_nb);
++	if (ret)
++		rt2800eth_remove(pdev);
++	return ret;
++
++put_link:
++	rt2800eth_put_link(p);
++	return ret;
++}
++
++static const struct of_device_id rt2800eth_match[] = {
++	{ .compatible = "ralink,rt3352-inic" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, rt2800eth_match);
++
++static struct platform_driver rt2800eth_driver = {
++	.driver = {
++		.name = "rt2800eth",
++		.of_match_table = rt2800eth_match,
++	},
++	.probe = rt2800eth_probe,
++	.remove = rt2800eth_remove,
++};
++module_platform_driver(rt2800eth_driver);
++
++MODULE_AUTHOR(DRV_PROJECT);
++MODULE_VERSION(DRV_VERSION);
++MODULE_DESCRIPTION("Ralink RT3352 radio behind Ethernet");
++MODULE_FIRMWARE(FIRMWARE_RT3352);
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800eth.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Wire protocol between the host and the radio firmware. All little endian.
++ *
++ * Copyright (C) 2026 Josef H.B. Schneider <git@netpage.dk>
++ */
++#ifndef RT3352_RADIO_PROTO_H
++#define RT3352_RADIO_PROTO_H
++
++#define INIC_ETHERTYPE	0x88b5	/* IEEE 802 local experimental 1 */
++#define INIC_VERSION	1	/* also in the name of the firmware file */
++#define INIC_HDR	10	/* with Ethernet: 24 bytes, a multiple of 4 */
++
++/*
++ * header: u8 version, u8 type, u16 seq, u16 len, u16 a, u16 b
++ * The place of the version and of the type and T_HELLO stay the same in all
++ * versions, so that the host can tell that the firmware has another one.
++ */
++#define T_HELLO		0x01	/* chip: snapshot, until a host talks to it */
++/*
++ * host: a = number of register operations, b = OPS_FRESH. The first one gives
++ * the chip its address, which is a secret between both: the chip sends from it
++ * and ignores packets for other ones.
++ */
++#define T_OPS		0x02
++#define T_OPS_REPLY	0x03	/* chip: a = operations done, b = status, one u32 each */
++/*
++ * host: a = TX_*, b = total length, TXWI + frame. The radio does not keep to the
++ * order of a ring: it looks for frames for an aggregate behind those of other
++ * stations and other TIDs. The results of an aggregate have the packet ID of its
++ * first frame, and the chip uses it to find the frames of a block ack. So these
++ * bits of the TXWI are fixed: the queue is the ring, and the entry is 1 for QoS
++ * data with an even TID, 2 with an odd one, and 3 for all other frames.
++ * TID 0 and 3 belong to ring 0, 1 and 2 to ring 1, 4 and 5 to ring 2, 6 and 7 to 3.
++ */
++#define T_TX		0x10
++/*
++ * host: like T_TX, but without the start of the frame (TXWI and headers up to
++ * the payload). It is the same as in the frame b, which had TX_SAVE set,
++ * except for TXWI word 1 and the sequence control: u32, u16, u16 pad, payload
++ */
++#define T_TX_SHORT	0x13
++/* chip: a = offset, b = total length, u16 pad, u32 RXD word 3, then RXWI + frame */
++#define T_RX		0x11
++/*
++ * chip: a = sequence control, b = second byte of the frame control. The start
++ * of the frame (RXWI, header, pad and the first bytes of the payload) is the
++ * same as in the last T_RX with offset 0, which had the same seq, except for
++ * these and the length. Only for QoS data with three addresses.
++ */
++#define T_RX_SHORT	0x14
++/*
++ * chip: a = number of results; u32 interrupt bits, u32 starts, then for each
++ * result the value of TX_STA_FIFO and the seq of the frame, both u32. The
++ * results of a ring come in the order of its frames. Nothing is known about a
++ * frame that is left out. Without the valid bit only the ring is set in the
++ * value: the frame was not sent, or the radio did not report what became of it.
++ * starts has bit ring * TX_SLOTS + slot set if a T_TX_SHORT needed a start that
++ * the chip does not have.
++ */
++#define T_STATUS	0x12
++
++/* operation: u32 address | op, u32 value [, u32 mask, u32 timeout_us for POLL] */
++#define OP_READ		0
++#define OP_WRITE	1
++#define OP_POLL		2	/* until (reg & mask) == value; returns the last read */
++#define OP_MASK		3
++#define OPS_FRESH	1	/* first request of a new host: forget the last seq */
++
++#define ST_OK		0
++#define ST_BADADDR	1
++#define ST_TIMEOUT	2
++#define ST_SHORT	3
++
++/* T_TX, field a. seq counts the frames of each ring. */
++#define TX_RING		0x0003
++#define TX_SECOND	0x0010	/* tail of a frame that did not fit into one packet */
++#define TX_WIV		0x0100
++#define TX_BURST	0x0200
++#define TX_MORE_FRAG	0x0400
++#define TX_SAVE		0x0800	/* keep the start of this frame in TX_SLOT */
++#define TX_SLOT_SHIFT	12
++#define TX_SLOTS	8	/* for each ring */
++#define TX_START_SHIFT	5	/* T_TX_SHORT: length of the start, see TX_START */
++#define TX_START(a)	(44 + 4 * (((a) >> TX_START_SHIFT) & 7))
++#define TX_START_MAX	64
++#define TX_SHORT	8	/* what T_TX_SHORT has instead */
++#define TX_MAX		2040	/* TXWI + frame */
++
++/* largest Ethernet payload, the switch in the chip drops more than 1536 with FCS */
++#define INIC_MTU	1518
++
++#define RX_EXTRA	6	/* pad and RXD word in front of the data */
++#define RX_CHUNK	1480
++#define RX_START	50	/* what T_RX_SHORT leaves out, 6 bytes are payload */
++#define MAX_STATUS	32
++
++/* registers of the firmware itself */
++/*
++ * FW_*, 0: stop. Setting FW_RUN starts with empty rings. While they run, a write
++ * with FW_RUN only changes FW_LARGE, and no frame gets lost.
++ */
++#define FW_CTRL		0x1f000000
++#define FW_RUN		1		/* set up and run the rings */
++#define FW_LARGE	2		/* packets of INIC_MTU get through */
++#define FW_STATS	0x1f000010	/* see enum in main.c */
++
++#define HELLO_REGS	24
++#endif
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -6548,6 +6548,11 @@ static int rt2800_init_registers(struct
+ 		reg = rt2800_register_read(rt2x00dev, US_CYC_CNT);
+ 		rt2x00_set_field32(&reg, US_CYC_CNT_CLOCK_CYCLE, 125);
+ 		rt2800_register_write(rt2x00dev, US_CYC_CNT, reg);
++	} else if (rt2x00_is_eth(rt2x00dev)) {
++		/* not the clock of this machine: the RT3352 bus runs at 133 MHz */
++		reg = rt2800_register_read(rt2x00dev, US_CYC_CNT);
++		rt2x00_set_field32(&reg, US_CYC_CNT_CLOCK_CYCLE, 133);
++		rt2800_register_write(rt2x00dev, US_CYC_CNT, reg);
+ 	} else if (rt2x00_is_soc(rt2x00dev)) {
+ 		struct clk *clk = clk_get_sys("bus", NULL);
+ 		int rate;
+@@ -12423,6 +12428,13 @@ int rt2800_probe_hw(struct rt2x00_dev *r
+ 		return retval;
+ 
+ 	/*
++	 * On the Asus RT-N65U the RT3352 next to it receives nothing as long
++	 * as the crystal trim is 0. So do not wait until this radio is used.
++	 */
++	if (rt2x00_rt(rt2x00dev, RT3883))
++		rt2800_freq_cal_mode1(rt2x00dev);
++
++	/*
+ 	 * Enable rfkill polling by setting GPIO direction of the
+ 	 * rfkill switch GPIO pin correctly.
+ 	 */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00.h
+@@ -133,6 +133,7 @@ enum rt2x00_chip_intf {
+ 	RT2X00_CHIP_INTF_PCIE,
+ 	RT2X00_CHIP_INTF_USB,
+ 	RT2X00_CHIP_INTF_SOC,
++	RT2X00_CHIP_INTF_ETH,	/* a SoC behind an Ethernet link */
+ };
+ 
+ /*
+@@ -955,7 +956,7 @@ struct rt2x00_dev {
+ 	struct work_struct txdone_work;
+ 
+ 	/*
+-	 * NAPI context for RX done handling (USB devices)
++	 * NAPI context for RX done handling (USB and Ethernet devices)
+ 	 */
+ 	struct net_device *napi_dev;
+ 	struct napi_struct napi;
+@@ -1205,7 +1206,13 @@ static inline bool rt2x00_is_usb(struct
+ 
+ static inline bool rt2x00_is_soc(struct rt2x00_dev *rt2x00dev)
+ {
+-	return rt2x00_intf(rt2x00dev, RT2X00_CHIP_INTF_SOC);
++	return rt2x00_intf(rt2x00dev, RT2X00_CHIP_INTF_SOC) ||
++	       rt2x00_intf(rt2x00dev, RT2X00_CHIP_INTF_ETH);
++}
++
++static inline bool rt2x00_is_eth(struct rt2x00_dev *rt2x00dev)
++{
++	return rt2x00_intf(rt2x00dev, RT2X00_CHIP_INTF_ETH);
+ }
+ 
+ /* Helpers for capability flags */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
+@@ -937,7 +937,7 @@ void rt2x00lib_rxdone(struct queue_entry
+ 	rx_status->bw = rxdesc.bw;
+ 	rx_status->antenna = rt2x00dev->link.ant.active.rx;
+ 
+-	if (rt2x00_is_usb(rt2x00dev))
++	if (rt2x00_is_usb(rt2x00dev) || rt2x00_is_eth(rt2x00dev))
+ 		ieee80211_rx_napi(rt2x00dev->hw, NULL, entry->skb,
+ 				  &rt2x00dev->napi);
+ 	else
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
+@@ -1125,8 +1125,12 @@ void rt2x00queue_flush_queue(struct data
+ 	 * to the queue to make sure the hardware will
+ 	 * start transmitting.
+ 	 */
+-	if (!drop && tx_queue)
++	if (!drop && tx_queue) {
++		/* like for a new frame, which may come at the same time */
++		spin_lock_bh(&queue->tx_lock);
+ 		queue->rt2x00dev->ops->lib->kick_queue(queue);
++		spin_unlock_bh(&queue->tx_lock);
++	}
+ 
+ 	/*
+ 	 * Check if driver supports flushing, if that is the case we can
+--- a/local-symbols
++++ b/local-symbols
+@@ -332,6 +332,7 @@ RT2800USB_RT53XX=
+ RT2800USB_RT55XX=
+ RT2800USB_UNKNOWN=
+ RT2800SOC=
++RT2800ETH=
+ RT2800_LIB=
+ RT2800_LIB_MMIO=
+ RT2X00_LIB_MMIO=

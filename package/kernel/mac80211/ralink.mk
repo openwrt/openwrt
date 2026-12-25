@@ -1,6 +1,6 @@
 PKG_DRIVERS += \
 	rt2x00-lib rt2x00-pci rt2x00-usb rt2x00-mmio \
-	rt2800-lib rt2800-mmio rt2800-pci rt2800-soc rt2800-usb \
+	rt2800-lib rt2800-mmio rt2800-pci rt2800-soc rt2800-eth rt2800-usb \
   rt61-pci rt73-usb
 
 PKG_CONFIG_DEPENDS += \
@@ -20,6 +20,7 @@ config-$(call config_package,rt73-usb) += RT73USB
 config-$(call config_package,rt2800-lib) += RT2800_LIB
 
 config-$(call config_package,rt2800-soc) += RT2800SOC
+config-$(call config_package,rt2800-eth) += RT2800ETH
 config-$(call config_package,rt2800-pci) += RT2800PCI
 config-y += RT2800PCI_RT33XX RT2800PCI_RT35XX RT2800PCI_RT53XX RT2800PCI_RT3290
 
@@ -106,6 +107,14 @@ $(call KernelPackage/rt2x00/Default)
   TITLE += (RT28xx/RT3xxx SoC)
   FILES := $(PKG_BUILD_DIR)/drivers/net/wireless/ralink/rt2x00/rt2800soc.ko
   AUTOLOAD:=$(call AutoProbe,rt2800soc)
+endef
+
+define KernelPackage/rt2800-eth
+$(call KernelPackage/rt2x00/Default)
+  DEPENDS += @TARGET_ramips_rt3883 +kmod-rt2800-lib +rt3352-radio-firmware
+  TITLE += (RT3352 behind Ethernet)
+  FILES := $(PKG_BUILD_DIR)/drivers/net/wireless/ralink/rt2x00/rt2800eth.ko
+  AUTOLOAD:=$(call AutoProbe,rt2800eth)
 endef
 
 define KernelPackage/rt2800-pci
