@@ -1,0 +1,300 @@
+From 5648063cb03c3f357cefa9fb9fbb9b7ad1278b4c Mon Sep 17 00:00:00 2001
+From: "Josef H.B. Schneider" <git@netpage.dk>
+Date: Fri, 25 Dec 2026 03:07:23 +0100
+Subject: [PATCH 3/3] wifi: rt2x00: keep a RT3352 behind Ethernet stable under load
+
+After some seconds of load the 2.4 GHz radio of the Asus RT-N65U, a RT3352
+with external amplifiers behind Ethernet, loses whole aggregates, down to
+a few Mbit/s. rt2x00 neither recalibrates the VCO of its RF3322 nor uses
+the temperature compensation, and it sets RFCSR31 to 80 instead of 0x80.
+
+Enable both, read only the five valid bits of the TSSI, write the gain
+control register of both receivers and use the MAC and baseband settings
+that were read back from the chip while it ran the firmware of the vendor.
+
+rt2x00 uses the RF3322 code for each RT3352. The values were only tested
+with this board, so nothing changes for the RT3352 of other ones.
+
+With HT40 the vendor also uses a higher receiver gain setting (BBP 66).
+With the lower one weak signals in the second channel counted as a busy
+medium. In such phases the access point waited 13 to 527 ms for each
+frame, and the download fell to 1 Mbit/s. With the higher one it was 6
+Mbit/s.
+
+The retry limits stay as they are. The vendor uses 15 and 31, but its
+firmware also stops aggregation after losses. With mac80211 such limits
+make the station lose the connection.
+
+Assisted-by: LLM
+Signed-off-by: Josef H.B. Schneider <git@netpage.dk>
+---
+ .../net/wireless/ralink/rt2x00/rt2800lib.c    | 126 ++++++++++++++++--
+ 1 file changed, 116 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -65,6 +65,15 @@ MODULE_PARM_DESC(watchdog, "Enable watch
+ 	rt2800_regbusy_read((__dev), H2M_MAILBOX_CSR, \
+ 			    H2M_MAILBOX_CSR_OWNER, (__reg))
+ 
++/*
++ * RT3352 behind Ethernet, with external power amplifiers and LNAs. The values
++ * for it were not tested with the RT3352 of other boards.
++ */
++static bool rt2800_is_rt3352_eth(struct rt2x00_dev *rt2x00dev)
++{
++	return rt2x00_is_eth(rt2x00dev) && rt2x00_rt(rt2x00dev, RT3352);
++}
++
+ static inline bool rt2800_is_305x_soc(struct rt2x00_dev *rt2x00dev)
+ {
+ 	/* check for rt2872 on SoC */
+@@ -2254,8 +2263,10 @@ void rt2800_config_filter(struct rt2x00_
+ 	rt2x00_set_field32(&reg, RX_FILTER_CFG_DROP_PSPOLL,
+ 			   !(filter_flags & FIF_PSPOLL));
+ 	rt2x00_set_field32(&reg, RX_FILTER_CFG_DROP_BA, 0);
++	/* mac80211 needs the BAR to release its reorder buffer */
+ 	rt2x00_set_field32(&reg, RX_FILTER_CFG_DROP_BAR,
+-			   !(filter_flags & FIF_CONTROL));
++			   !(filter_flags & FIF_CONTROL) &&
++			   !rt2800_is_rt3352_eth(rt2x00dev));
+ 	rt2x00_set_field32(&reg, RX_FILTER_CFG_DROP_CNTL,
+ 			   !(filter_flags & FIF_CONTROL));
+ 	rt2800_register_write(rt2x00dev, RX_FILTER_CFG, reg);
+@@ -2435,7 +2446,8 @@ void rt2800_config_erp(struct rt2x00_dev
+ 	if (changed & BSS_CHANGED_ERP_PREAMBLE) {
+ 		reg = rt2800_register_read(rt2x00dev, AUTO_RSP_CFG);
+ 		rt2x00_set_field32(&reg, AUTO_RSP_CFG_AR_PREAMBLE,
+-				   !!erp->short_preamble);
++				   erp->short_preamble &&
++				   !rt2800_is_rt3352_eth(rt2x00dev));
+ 		rt2800_register_write(rt2x00dev, AUTO_RSP_CFG, reg);
+ 	}
+ 
+@@ -2448,7 +2460,8 @@ void rt2800_config_erp(struct rt2x00_dev
+ 
+ 	if (changed & BSS_CHANGED_BASIC_RATES) {
+ 		rt2800_register_write(rt2x00dev, LEGACY_BASIC_RATE,
+-				      0xff0 | erp->basic_rates);
++				      (rt2800_is_rt3352_eth(rt2x00dev) ?
++				       0x15f : 0xff0) | erp->basic_rates);
+ 		rt2800_register_write(rt2x00dev, HT_BASIC_RATE, 0x00008003);
+ 	}
+ 
+@@ -2459,7 +2472,9 @@ void rt2800_config_erp(struct rt2x00_dev
+ 		rt2800_register_write(rt2x00dev, BKOFF_SLOT_CFG, reg);
+ 
+ 		reg = rt2800_register_read(rt2x00dev, XIFS_TIME_CFG);
+-		rt2x00_set_field32(&reg, XIFS_TIME_CFG_EIFS, erp->eifs);
++		rt2x00_set_field32(&reg, XIFS_TIME_CFG_EIFS,
++				   rt2800_is_rt3352_eth(rt2x00dev) ?
++				   314 : erp->eifs);
+ 		rt2800_register_write(rt2x00dev, XIFS_TIME_CFG, reg);
+ 	}
+ 
+@@ -3634,7 +3649,12 @@ static void rt2800_config_channel_rf3322
+ 
+ 	rt2800_rfcsr_write(rt2x00dev, 1, rfcsr);
+ 
+-	rt2800_rfcsr_write(rt2x00dev, 31, 80);
++	if (rt2800_is_rt3352_eth(rt2x00dev)) {
++		rt2800_rfcsr_write(rt2x00dev, 24, 0x00);
++		rt2800_rfcsr_write(rt2x00dev, 31, 0x80);
++	} else {
++		rt2800_rfcsr_write(rt2x00dev, 31, 80);
++	}
+ }
+ 
+ static void rt2800_config_channel_rf53xx(struct rt2x00_dev *rt2x00dev,
+@@ -4908,6 +4928,8 @@ static int rt2800_get_gain_calibration_d
+ 	 * Read current TSSI (BBP 49).
+ 	 */
+ 	current_tssi = rt2800_bbp_read(rt2x00dev, 49);
++	if (rt2800_is_rt3352_eth(rt2x00dev))
++		current_tssi &= 0x1f;
+ 
+ 	/*
+ 	 * Compare TSSI value (BBP49) with the compensation boundaries
+@@ -5616,6 +5638,10 @@ static void rt2800_config_txpower_rt28xx
+ 	case RT3572:
+ 		delta += rt2800_get_gain_calibration_delta(rt2x00dev);
+ 		break;
++	case RT3352:
++		if (rt2800_is_rt3352_eth(rt2x00dev))
++			delta += rt2800_get_gain_calibration_delta(rt2x00dev);
++		break;
+ 	default:
+ 		/* TODO: temperature compensation code for other chips. */
+ 		break;
+@@ -5821,6 +5847,7 @@ void rt2800_vco_calibration(struct rt2x0
+ 	case RF3053:
+ 	case RF3070:
+ 	case RF3290:
++	case RF3322:
+ 	case RF3853:
+ 	case RF5350:
+ 	case RF5360:
+@@ -5996,12 +6023,21 @@ static u8 rt2800_get_default_vgc(struct
+ 		    rt2x00_rt(rt2x00dev, RT3593) ||
+ 		    rt2x00_rt(rt2x00dev, RT5390) ||
+ 		    rt2x00_rt(rt2x00dev, RT5392) ||
+-		    rt2x00_rt(rt2x00dev, RT5592))
++		    rt2x00_rt(rt2x00dev, RT5592) ||
++		    rt2800_is_rt3352_eth(rt2x00dev))
+ 			vgc = 0x1c + (2 * rt2x00dev->lna_gain);
+ 		else if(rt2x00_rt(rt2x00dev, RT6352))
+ 			vgc = 0x04 + (2 * rt2x00dev->lna_gain);
+ 		else
+ 			vgc = 0x2e + rt2x00dev->lna_gain;
++
++		/*
++		 * With a lower value weak signals in the second channel count
++		 * as a busy medium and delay the frames.
++		 */
++		if (rt2800_is_rt3352_eth(rt2x00dev) &&
++		    test_bit(CONFIG_CHANNEL_HT40, &rt2x00dev->flags))
++			vgc += 0x08;
+ 	} else { /* 5GHZ band */
+ 		if (rt2x00_rt(rt2x00dev, RT3593) ||
+ 		    rt2x00_rt(rt2x00dev, RT3883))
+@@ -6027,7 +6063,8 @@ static inline void rt2800_set_vgc(struct
+ 		    rt2x00_rt(rt2x00dev, RT3593) ||
+ 		    rt2x00_rt(rt2x00dev, RT3883) ||
+ 		    rt2x00_rt(rt2x00dev, RT5592) ||
+-		    rt2x00_rt(rt2x00dev, RT6352)) {
++		    rt2x00_rt(rt2x00dev, RT6352) ||
++		    rt2800_is_rt3352_eth(rt2x00dev)) {
+ 			rt2800_bbp_write_with_rx_chain(rt2x00dev, 66,
+ 						       vgc_level);
+ 		} else {
+@@ -6095,6 +6132,46 @@ EXPORT_SYMBOL_GPL(rt2800_link_tuner);
+ /*
+  * Initialization functions.
+  */
++/* values that keep the link stable under load */
++static void rt2800_init_registers_rf3322(struct rt2x00_dev *rt2x00dev)
++{
++	static const u32 allow_all[] = { CCK_PROT_CFG, OFDM_PROT_CFG };
++	static const u32 allow_cck[] = { MM20_PROT_CFG, MM40_PROT_CFG,
++					 GF20_PROT_CFG, GF40_PROT_CFG };
++	unsigned int i;
++	u32 reg;
++
++	reg = rt2800_register_read(rt2x00dev, MAX_LEN_CFG);
++	rt2x00_set_field32(&reg, MAX_LEN_CFG_MAX_MPDU, 0xfff);
++	rt2x00_set_field32(&reg, MAX_LEN_CFG_MIN_PSDU, 0);
++	rt2x00_set_field32(&reg, MAX_LEN_CFG_MIN_MPDU, 0);
++	rt2800_register_write(rt2x00dev, MAX_LEN_CFG, reg);
++
++	reg = rt2800_register_read(rt2x00dev, AUTO_RSP_CFG);
++	rt2x00_set_field32(&reg, AUTO_RSP_CFG_CTS_40_MMODE, 0);
++	rt2800_register_write(rt2x00dev, AUTO_RSP_CFG, reg);
++
++	/* The fields are at the same place in all of these registers. */
++	for (i = 0; i < ARRAY_SIZE(allow_all); i++) {
++		reg = rt2800_register_read(rt2x00dev, allow_all[i]);
++		rt2x00_set_field32(&reg, CCK_PROT_CFG_TX_OP_ALLOW_MM40, 1);
++		rt2x00_set_field32(&reg, CCK_PROT_CFG_TX_OP_ALLOW_GF40, 1);
++		rt2x00_set_field32(&reg, CCK_PROT_CFG_RTS_TH_EN, 1);
++		rt2800_register_write(rt2x00dev, allow_all[i], reg);
++	}
++	for (i = 0; i < ARRAY_SIZE(allow_cck); i++) {
++		reg = rt2800_register_read(rt2x00dev, allow_cck[i]);
++		rt2x00_set_field32(&reg, MM20_PROT_CFG_TX_OP_ALLOW_CCK, 1);
++		rt2800_register_write(rt2x00dev, allow_cck[i], reg);
++	}
++
++	reg = rt2800_register_read(rt2x00dev, TX_RTS_CFG);
++	rt2x00_set_field32(&reg, TX_RTS_CFG_AUTO_RTS_RETRY_LIMIT, 32);
++	rt2x00_set_field32(&reg, TX_RTS_CFG_RTS_THRES, 4096);
++	rt2x00_set_field32(&reg, TX_RTS_CFG_RTS_FBK_EN, 0);
++	rt2800_register_write(rt2x00dev, TX_RTS_CFG, reg);
++}
++
+ static int rt2800_init_registers(struct rt2x00_dev *rt2x00dev)
+ {
+ 	struct rt2800_drv_data *drv_data = rt2x00dev->drv_data;
+@@ -6222,7 +6299,9 @@ static int rt2800_init_registers(struct
+ 		rt2800_register_write(rt2x00dev, TX_SW_CFG2, 0x00000030);
+ 	} else if (rt2x00_rt(rt2x00dev, RT3352)) {
+ 		rt2800_register_write(rt2x00dev, TX_SW_CFG0, 0x00000402);
+-		rt2800_register_write(rt2x00dev, TX_SW_CFG1, 0x00080606);
++		rt2800_register_write(rt2x00dev, TX_SW_CFG1,
++				      rt2800_is_rt3352_eth(rt2x00dev) ?
++				      0x00000000 : 0x00080606);
+ 		rt2800_register_write(rt2x00dev, TX_SW_CFG2, 0x00000000);
+ 	} else if (rt2x00_rt(rt2x00dev, RT3572)) {
+ 		rt2800_register_write(rt2x00dev, TX_SW_CFG0, 0x00000400);
+@@ -6328,7 +6407,8 @@ static int rt2800_init_registers(struct
+ 		drv_data->max_psdu = 3;
+ 	} else if (rt2x00_rt_rev_gte(rt2x00dev, RT2872, REV_RT2872E) ||
+ 		   rt2x00_rt(rt2x00dev, RT2883) ||
+-		   rt2x00_rt_rev_lt(rt2x00dev, RT3070, REV_RT3070E)) {
++		   rt2x00_rt_rev_lt(rt2x00dev, RT3070, REV_RT3070E) ||
++		   rt2800_is_rt3352_eth(rt2x00dev)) {
+ 		drv_data->max_psdu = 2;
+ 	} else {
+ 		drv_data->max_psdu = 1;
+@@ -6495,6 +6575,9 @@ static int rt2800_init_registers(struct
+ 	rt2x00_set_field32(&reg, TX_RTS_CFG_RTS_FBK_EN, 1);
+ 	rt2800_register_write(rt2x00dev, TX_RTS_CFG, reg);
+ 
++	if (rt2800_is_rt3352_eth(rt2x00dev))
++		rt2800_init_registers_rf3322(rt2x00dev);
++
+ 	rt2800_register_write(rt2x00dev, EXP_ACK_TIME, 0x002400ca);
+ 
+ 	/*
+@@ -6609,6 +6692,9 @@ static int rt2800_init_registers(struct
+ 	rt2x00_set_field32(&reg, LG_FBK_CFG0_OFDMMCS7FBK, 14);
+ 	rt2800_register_write(rt2x00dev, LG_FBK_CFG0, reg);
+ 
++	if (rt2800_is_rt3352_eth(rt2x00dev))
++		rt2800_register_write(rt2x00dev, LG_FBK_CFG0, 0xccc88881);
++
+ 	reg = rt2800_register_read(rt2x00dev, LG_FBK_CFG1);
+ 	rt2x00_set_field32(&reg, LG_FBK_CFG0_CCKMCS0FBK, 0);
+ 	rt2x00_set_field32(&reg, LG_FBK_CFG0_CCKMCS1FBK, 0);
+@@ -7004,6 +7090,19 @@ static void rt2800_init_bbp_3352(struct
+ 		/* Clear previously selected antenna */
+ 		rt2800_bbp_write(rt2x00dev, 154, 0);
+ 	}
++
++	if (rt2800_is_rt3352_eth(rt2x00dev)) {
++		rt2800_bbp_write(rt2x00dev, 73, 0x10);
++		rt2800_bbp_write(rt2x00dev, 77, 0x98);
++		rt2800_bbp_write(rt2x00dev, 84, 0x19);
++		rt2800_bbp_write(rt2x00dev, 105, 0x35);
++		rt2800_bbp_write(rt2x00dev, 106, 0x46);
++		rt2800_bbp_write(rt2x00dev, 113, 0x0d);
++		rt2800_bbp_write(rt2x00dev, 114, 0x64);
++		rt2800_bbp_write(rt2x00dev, 115, 0x34);
++		rt2800_bbp_write(rt2x00dev, 116, 0x67);
++		rt2800_bbp_write(rt2x00dev, 117, 0x37);
++	}
+ }
+ 
+ static void rt2800_init_bbp_3390(struct rt2x00_dev *rt2x00dev)
+@@ -8119,7 +8218,9 @@ static void rt2800_init_rfcsr_3352(struc
+ 	rt2800_rfcsr_write(rt2x00dev, 62, 0x00);
+ 	rt2800_rfcsr_write(rt2x00dev, 63, 0x00);
+ 
+-	rt2800_rx_filter_calibration(rt2x00dev);
++	/* The channel setup of the RF3322 uses fixed filter settings. */
++	if (!rt2800_is_rt3352_eth(rt2x00dev))
++		rt2800_rx_filter_calibration(rt2x00dev);
+ 	rt2800_led_open_drain_enable(rt2x00dev);
+ 	rt2800_normal_mode_setup_3xxx(rt2x00dev);
+ }
+@@ -12356,6 +12457,11 @@ static int rt2800_probe_hw_mode(struct r
+ 	case RF7620:
+ 		__set_bit(CAPABILITY_VCO_RECALIBRATION, &rt2x00dev->cap_flags);
+ 		break;
++	case RF3322:
++		if (rt2800_is_rt3352_eth(rt2x00dev))
++			__set_bit(CAPABILITY_VCO_RECALIBRATION,
++				  &rt2x00dev->cap_flags);
++		break;
+ 	}
+ 
+ 	return 0;
