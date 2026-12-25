@@ -1,0 +1,35 @@
+From d24e3fab6ee23c2d7076b0e5ffe5c7210cc9dae3 Mon Sep 17 00:00:00 2001
+From: Hans Zhang <18255117159@163.com>
+Date: Mon, 18 May 2026 08:42:45 +0800
+Subject: [PATCH] PCI: mediatek-gen3: Add 100 ms delay after link up
+
+The MediaTek Gen3 PCIe host driver lacks the required 100 ms delay after
+link training completes for speeds > 5.0 GT/s, as specified in PCIe r6.0
+sec 6.6.1.
+
+The driver already stores max_link_speed (from the device tree). After
+mtk_pcie_startup_port() successfully brings up the link, call
+pci_host_common_link_train_delay() to comply with the specification.
+
+Signed-off-by: Hans Zhang <18255117159@163.com>
+Signed-off-by: Manivannan Sadhasivam <mani@kernel.org>
+Signed-off-by: Bjorn Helgaas <bhelgaas@google.com>
+Link: https://patch.msgid.link/20260518004246.1384532-7-18255117159@163.com
+[ adapted to 6.18: open-code pci_host_common_link_train_delay(), which 6.18 lacks ]
+---
+  drivers/pci/controller/pcie-mediatek-gen3.c | 4 ++++
+  1 file changed, 4 insertions(+)
+
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -553,6 +553,10 @@ static int mtk_pcie_startup_port(struct
+ 			return err;
+ 	}
+ 
++	/* PCIe r6.0, sec 6.6.1: wait after link training for > 5.0 GT/s */
++	if (pcie->max_link_speed > 2)
++		msleep(PCIE_RESET_CONFIG_WAIT_MS);
++
+ 	return 0;
+ }
+ 
