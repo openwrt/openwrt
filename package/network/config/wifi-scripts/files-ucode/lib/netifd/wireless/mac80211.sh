@@ -65,6 +65,24 @@ function get_channel_frequency(band, channel) {
 	}
 }
 
+/* "iw reg set" returns before the kernel has applied the country and updated
+ * the channel flags. A self-managed phy does that in its firmware, even later,
+ * and reports a country of its own. Other phys may report one as well, the
+ * default of their driver, but follow the global country.
+ */
+function wait_country(phy, country) {
+	let wiphy = +fs.readfile(`/sys/class/ieee80211/${phy}/index`);
+	let get_reg = (attr) => nl80211.request(nl80211.const.NL80211_CMD_GET_REG, 0, attr);
+	let self_managed = get_reg({ wiphy })?.wiphy != null &&
+		!system(`iw reg get | grep -q '^phy#${wiphy} (self-managed)'`);
+
+	for (let i = 0; i < 100; i++) {
+		if (get_reg(self_managed ? { wiphy } : {})?.reg_alpha2 == uc(country))
+			return;
+		sleep(10);
+	}
+}
+
 function setup_phy(phy, config, data) {
 	if (config.channel == "auto")
 		config.channel = 0;
@@ -73,7 +91,8 @@ function setup_phy(phy, config, data) {
 
 	if (config.country_code) {
 		log(`Setting country code to ${config.country_code}`);
-		system(`iw reg set ${config.country_code}`);
+		if (!system(`iw reg set ${config.country_code}`))
+			wait_country(phy, config.country_code);
 	}
 
 	set_default(config, 'rxantenna', 0xffffffff);
