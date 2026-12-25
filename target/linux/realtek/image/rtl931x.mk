@@ -79,6 +79,16 @@ define Device/mokerlink_10gt080m
 endef
 TARGET_DEVICES += mokerlink_10gt080m
 
+define Device/piolink_tifront-cs2310gx
+  SOC := rtl9311
+  DEVICE_VENDOR := PIOLINK
+  DEVICE_MODEL := TiFRONT CS2310GX
+  IMAGE_SIZE := 29696k
+  DEVICE_PACKAGES := kmod-hwmon-adt7475
+  $(Device/kernel-lzma)
+endef
+TARGET_DEVICES += piolink_tifront-cs2310gx
+
 define Device/plasmacloud-common
   SOC := rtl9312
   UIMAGE_MAGIC := 0x93100000
