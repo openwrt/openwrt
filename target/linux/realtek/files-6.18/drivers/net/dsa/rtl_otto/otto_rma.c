@@ -19,6 +19,7 @@
 #define RTL839X_RMA_PTP_CTRL			(0x123C)
 #define RTL839X_RMA_LLDP_CTRL			(0x124C)
 
+#define RTL930X_RMA_FLD_PMSK			(0x9F14)
 #define RTL930X_RMA_BPDU_FLD_PMSK		(0x9F18)
 #define RTL930X_RMA_BPDU_CTRL			(0x9E7C)
 #define RTL930X_RMA_PTP_CTRL			(0x9E88)
@@ -26,6 +27,7 @@
 #define RTL930X_RMA_EAPOL_CTRL			(0x9F08)
 #define RTL930X_SPCL_TRAP_PORT_CTRL		(0xA1A0)
 
+#define RTL931X_RMA_FLD_PMSK			(0x8948)
 #define RTL931X_RMA_BPDU_FLD_PMSK		(0x8950)
 #define RTL931X_RMA_BPDU_CTRL			(0x881C)
 #define RTL931X_RMA_PTP_CTRL			(0x8834)
@@ -261,22 +263,29 @@ void otto_rma_setup(struct otto_dsa_priv *priv)
 		otto_rma_trap_ports(priv, OTTO_RMA_EAPOL);
 }
 
-/* RTL83xx programs the global traps during probe, after L3 setup. */
-void otto_rma_setup_global(struct otto_dsa_priv *priv)
+static void otto_rma_write_pmask(struct otto_dsa_priv *priv, u32 reg, u64 mask)
 {
-	u32 reg = priv->rma->bpdu_fld_pmask;
-	u64 mask;
-
-	if (!priv->rma->eapol_ctrl)
-		return;
-
-	/* Flood BPDUs to all ports, including the CPU port. */
-	mask = GENMASK_ULL(priv->r->cpu_port, 0);
 	if (priv->r->cpu_port >= 32) {
 		regmap_write(priv->map, reg, upper_32_bits(mask));
 		reg += 4;
 	}
 	regmap_write(priv->map, reg, lower_32_bits(mask));
+}
+
+/* Program global RMA flood masks and the RTL83xx EAPOL trap during probe. */
+void otto_rma_setup_global(struct otto_dsa_priv *priv)
+{
+	u64 mask = GENMASK_ULL(priv->r->cpu_port, 0);
+
+	/* Include the CPU port when forwarding flooded RMA/PTP frames. */
+	if (priv->rma->fld_pmask)
+		otto_rma_write_pmask(priv, priv->rma->fld_pmask, mask);
+
+	if (!priv->rma->eapol_ctrl)
+		return;
+
+	/* Flood BPDUs to all ports, including the CPU port. */
+	otto_rma_write_pmask(priv, priv->rma->bpdu_fld_pmask, mask);
 
 	/* Trap EAPOL to the CPU port, bypassing STP and VLAN checks. */
 	regmap_write(priv->map, priv->rma->eapol_ctrl, 7);
@@ -296,10 +305,12 @@ const struct otto_rma_cfg otto_rma_839x_cfg = {
 
 const struct otto_rma_cfg otto_rma_930x_cfg = {
 	.set_action = otto_rma_930x_set_action,
+	.fld_pmask = RTL930X_RMA_FLD_PMSK,
 	.bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,
 };
 
 const struct otto_rma_cfg otto_rma_931x_cfg = {
 	.set_action = otto_rma_931x_set_action,
+	.fld_pmask = RTL931X_RMA_FLD_PMSK,
 	.bpdu_fld_pmask = RTL931X_RMA_BPDU_FLD_PMSK,
 };

@@ -30,6 +30,7 @@ enum otto_rma_action {
 struct otto_rma_cfg {
 	void (*set_action)(struct otto_dsa_priv *priv, int port,
 			   enum otto_rma_type type, enum otto_rma_action action);
+	u32 fld_pmask;
 	u32 bpdu_fld_pmask;
 	u32 eapol_ctrl;		/* Global on RTL83xx, zero for per-port control */
 };
