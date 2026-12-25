@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Copy the slot switch script for the stock firmware of the UniFi Cloud
+# Gateway Fiber into stock's /opt/ucg-switch, with the link
+# /usr/local/sbin/ucg-slot-switch to it. On stock, this command then selects
+# an OpenWrt slot:
+#   ucg-slot-switch a|b
+# Run by hand on OpenWrt, before booting the stock firmware.
+#
+# Stock's / is an overlay whose writable layer is data/ on the ext4 partition
+# "overlay" (p6); /opt/ucg-switch is data/opt/ucg-switch there. Nothing is
+# written unless the partition has stock's layout (data/ and .workdir/).
+# Stock's system partitions are never touched.
+
+SCRIPT=/usr/share/ucgfiber/ucg-slot-switch.sh
+MNT=/tmp/ucgfiber-stockkit.mnt
+
+die() {
+	echo "ucgfiber-stockkit: $1" >&2
+	exit 1
+}
+
+# stock's data partition, by its GPT name
+part=
+
+for u in /sys/class/block/*/uevent; do
+	grep -qx 'PARTNAME=overlay' "$u" || continue
+	part="/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+done
+
+[ -b "$part" ] || die "no partition named overlay, nothing written"
+
+trap 'umount "$MNT" 2>/dev/null; rmdir "$MNT" 2>/dev/null' EXIT
+mkdir -p "$MNT"
+
+mount -t ext4 -o rw,noatime "$part" "$MNT" ||
+	die "cannot mount $part (ext4), nothing written"
+
+[ -d "$MNT/data" ] && [ -d "$MNT/.workdir" ] ||
+	die "$part lacks stock's layout (data/, .workdir/), nothing written"
+
+# replaces an older kit in that folder too
+t="$MNT/data/opt/ucg-switch"
+
+rm -rf "$t" && mkdir -p "$t" "$MNT/data/usr/local/sbin" &&
+	cp "$SCRIPT" "$t/" &&
+	ln -sf /opt/ucg-switch/ucg-slot-switch.sh \
+		"$MNT/data/usr/local/sbin/ucg-slot-switch" && sync ||
+	die "writing $t failed"
+
+echo "ucgfiber-stockkit: stock's /opt/ucg-switch written"

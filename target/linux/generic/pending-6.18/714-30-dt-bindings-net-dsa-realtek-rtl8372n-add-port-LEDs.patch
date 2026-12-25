@@ -1,0 +1,63 @@
+From b0afe5f131f2118f2f1a05e16746fc454c839863 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Wed, 25 Nov 2026 17:11:41 +0100
+Subject: [PATCH] dt-bindings: net: dsa: realtek,rtl8372n: add port LEDs
+
+The switch has 28 LED output pins, and each pin can show any LED signal
+of any port. Which pin drives which LED is a fact of the board wiring, so
+the LED nodes of a port give the pin in reg.
+---
+ .../bindings/net/dsa/realtek,rtl8372n.yaml    | 28 +++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+--- a/Documentation/devicetree/bindings/net/dsa/realtek,rtl8372n.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/realtek,rtl8372n.yaml
+@@ -83,6 +83,21 @@ properties:
+             minimum: 3
+             maximum: 8
+ 
++          leds:
++            type: object
++
++            patternProperties:
++              "^led@[0-9a-f]+$":
++                type: object
++
++                properties:
++                  reg:
++                    maximum: 27
++                    description:
++                      LED output pin of the switch that drives this LED.
++                      Each pin can show any LED signal of any port; a port
++                      has up to four LEDs.
++
+ required:
+   - compatible
+   - reg
+@@ -93,6 +108,8 @@ unevaluatedProperties: false
+ 
+ examples:
+   - |
++    #include <dt-bindings/leds/common.h>
++
+     mdio {
+         #address-cells = <1>;
+         #size-cells = <0>;
+@@ -116,6 +133,17 @@ examples:
+                     reg = <4>;
+                     phy-handle = <&phy4>;
+                     phy-mode = "internal";
++
++                    leds {
++                        #address-cells = <1>;
++                        #size-cells = <0>;
++
++                        led@19 {
++                            reg = <25>;
++                            function = LED_FUNCTION_LAN;
++                            color = <LED_COLOR_ID_GREEN>;
++                        };
++                    };
+                 };
+ 
+                 ethernet-port@5 {

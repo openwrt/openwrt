@@ -1,0 +1,26 @@
+From 207d1c23945a539a9f89b55b77346a9db82818d4 Mon Sep 17 00:00:00 2001
+From: Thorsten Blum <blum@kernel.org>
+Date: Sun, 11 Oct 2026 15:12:10 +0200
+Subject: [PATCH] net: dsa: realtek: Remove unused buffer from struct
+ realtek_priv
+
+The buffer has never been used. Remove it.
+
+Signed-off-by: Thorsten Blum <blum@kernel.org>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/20261011131208.272131-3-blum@kernel.org
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/dsa/realtek/realtek.h | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -97,7 +97,6 @@ struct realtek_priv {
+ 	int			vlan_enabled;
+ 	int			vlan4k_enabled;
+ 
+-	char			buf[4096];
+ 	void			*chip_data; /* Per-chip extra variant data */
+ };
+ 

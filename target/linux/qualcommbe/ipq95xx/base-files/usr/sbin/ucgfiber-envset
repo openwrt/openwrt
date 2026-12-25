@@ -1,0 +1,264 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Selects what U-Boot boots on the UniFi Cloud Gateway Fiber, by writing the
+# U-Boot environment (env). The commands are described in usage() below
+# ("ucgfiber-envset --help").
+#
+# At every start U-Boot runs the env command ucg_cmd_<value>, where <value>
+# is the env variable ucg_boot_target (owrt_a, owrt_b or stock). A switch
+# therefore only writes ucg_boot_target, together with upgrade_available and
+# bootcount, which say whether that slot is still unconfirmed.
+#
+# The names and meanings of these three variables never change in any env
+# version, so this tool can switch an env of any version. ucg_env_version in
+# the env only says which version was written last; nothing checks it.
+#
+# The boot hook (ucgfiber_boot_done) confirms a slot with
+# "ucgfiber-envset ucg_boot_target <slot>". All messages go to stderr.
+# On OpenWrt fw_setenv locks the env, so two callers at the same time
+# cannot mix their writes.
+
+# files used; the tests replace them with the UCG_* variables
+REF="${UCG_ENV_REF:-/usr/share/ucgfiber/uboot-env.txt}"
+CMDLINE="${UCG_CMDLINE:-/proc/cmdline}"
+BACKUP_DIR="${UCG_BACKUP_DIR:-/root}"
+
+# Print the message on stderr and stop with exit code 1.
+die() {
+	echo "ucgfiber-envset: $*" >&2
+	exit 1
+}
+
+# Print the help text.
+usage() {
+	cat <<'EOF'
+usage: ucgfiber-envset <command>
+
+Select what U-Boot boots on the UniFi Cloud Gateway Fiber. Writes the U-Boot
+environment (mtd "u-boot-env").
+
+  ucg_boot_target <owrt_a|owrt_b|stock>
+      Boot <target> from the next start on, confirmed: U-Boot keeps booting
+      it. Writes ucg_boot_target=<target>, upgrade_available=0, bootcount=0.
+
+  --unconfirmed <owrt_a|owrt_b>
+      Boot <slot> from the next start on, unconfirmed: U-Boot counts its
+      starts in bootcount and goes back to the other slot after bootlimit (3)
+      starts that do not reach the end of the boot. A slot that reaches the
+      end confirms itself (/etc/init.d/bootcount). sysupgrade uses this for
+      the slot it has just written.
+
+  --init
+      Set up the env for dual boot, once: write this image's env
+      (/usr/share/ucgfiber/uboot-env.txt), delete all other variables except
+      the ones U-Boot sets itself, and select the running slot, confirmed.
+      Shows the changes and asks first; then saves the old env partition in
+      /root with a script that restores it. Needed when a switch says the env
+      is not set up, or to bring an older env up to this image.
+
+  --restore <file.bin>
+      Write back an env partition saved by --init. Reboot to use it.
+
+  -h, --help
+      Show this help.
+
+--init and --restore refuse an env whose bootdelay would lock you out from
+interrupting U-Boot on the UART.
+EOF
+}
+
+# Make <value> the boot target: write ucg_boot_target=<value>,
+# upgrade_available=<0|1> (1 = unconfirmed) and bootcount=0 with one
+# fw_setenv, then read the three back to check them. Refused when the env is
+# not set up for dual boot.
+select_target() { # <value> <0|1>
+	local want
+
+	# an env set up for dual boot has ucg_boot_target, and the command
+	# ucg_cmd_<value> that U-Boot runs for <value>
+	if ! fw_printenv ucg_boot_target "ucg_cmd_$1" >/dev/null 2>&1; then
+		die "the env has no ucg_boot_target or no ucg_cmd_$1: run 'ucgfiber-envset --init' first"
+	fi
+
+	# these three lines are both fw_setenv's input (name=value) and what
+	# fw_printenv prints for these names in this order: one string serves
+	# for writing and for checking
+	want="ucg_boot_target=$1
+upgrade_available=$2
+bootcount=0"
+
+	echo "$want" | fw_setenv -s - || die "fw_setenv failed"
+	if [ "$(fw_printenv ucg_boot_target upgrade_available bootcount)" != "$want" ]; then
+		die "after writing, ucg_boot_target/upgrade_available/bootcount are not $1/$2/0"
+	fi
+	echo "ucg_boot_target=$1 upgrade_available=$2" >&2
+}
+
+# Print the slot that runs now (a or b). U-Boot puts
+# root=PARTLABEL=owrt_rootfs_a or ..._b on the kernel command line when it
+# loads a slot; without it (stock, a RAM boot) this fails.
+running_slot() {
+	local w
+
+	for w in $(cat "$CMDLINE"); do
+		case "$w" in
+		root=PARTLABEL=owrt_rootfs_a) echo a; return 0 ;;
+		root=PARTLABEL=owrt_rootfs_b) echo b; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# Stop with an error if the env lines <lines> would make U-Boot start without
+# its countdown. During the countdown a key pressed on the UART stops U-Boot:
+# the way in when nothing else boots. bootdelay missing (U-Boot then uses 1)
+# or a positive number: fine. 0, a negative value or anything else: U-Boot
+# runs bootcmd at once, without the countdown.
+check_bootdelay() { # <what, for the message> <lines>
+	local d
+
+	d="$(printf '%s\n' "$2" | sed -n 's/^bootdelay=//p')"
+	case "$d" in
+	'') ;;
+	0* | *[!0-9]*) die "$1 has bootdelay=$d: U-Boot could not be stopped on the UART; you would lock yourself out from interrupting U-Boot!" ;;
+	esac
+}
+
+# Print the names of the variables in <env> (fw_printenv output) that --init
+# deletes: every variable that is neither in the reference env nor one of the
+# variables U-Boot sets itself at every start (listed below; deleting them
+# would only make U-Boot set them again).
+extra_names() { # <env>
+	local name
+
+	printf '%s\n' "$1" | sed 's/=.*//' | while read -r name; do
+		grep -q "^$name=" "$REF" && continue
+		case "$name" in
+		ethact | ethaddr | fdt_high | fdtcontroladdr | flash_type | initrd_high | machid | \
+		soc_version_major | soc_version_minor | stdin | stdout | stderr) continue ;;
+		esac
+		echo "$name"
+	done
+}
+
+# Print the list --init shows before it asks: "  set name=value" for each
+# line of <want> that <env> does not already have, and "  delete name" for
+# each name in <extra names>.
+changes() { # <env> <want> <extra names>
+	local line name
+
+	printf '%s\n' "$2" | while IFS= read -r line; do
+		printf '%s\n' "$1" | grep -qxF -- "$line" || echo "  set $line"
+	done
+	for name in $3; do
+		echo "  delete $name"
+	done
+}
+
+# Print the device file of the env partition, for example /dev/mtd9: the mtd
+# named "u-boot-env" in /proc/mtd. Tests set UCG_ENV_DEV to a file instead.
+# Without such a partition it prints "/dev/", which cannot be read, so the
+# callers fail.
+env_dev() {
+	if [ -n "$UCG_ENV_DEV" ]; then
+		echo "$UCG_ENV_DEV"
+	else
+		echo "/dev/$(sed -n 's/^\(mtd[0-9]*\):.*"u-boot-env"$/\1/p' /proc/mtd)"
+	fi
+}
+
+# Save three files in $BACKUP_DIR (/root), named uboot-env-<date>-<time>:
+# .bin, an exact copy of the env partition; .txt, <env> as text, to read;
+# -restore.sh, a one-line script that writes the .bin back with --restore.
+save_backup() { # <env>
+	local base
+
+	base="$BACKUP_DIR/uboot-env-$(date +%Y%m%d-%H%M%S)"
+	cat "$(env_dev)" >"$base.bin" &&
+		printf '%s\n' "$1" >"$base.txt" &&
+		printf '%s\n' '#!/bin/sh' \
+			'# Restore the U-Boot env from before "ucgfiber-envset --init" (as text:' \
+			"# $base.txt). Then reboot to use it." \
+			"exec ucgfiber-envset --restore $base.bin" >"$base-restore.sh" &&
+		chmod 755 "$base-restore.sh" || return 1
+	echo "backup: $base.bin, to restore: sh $base-restore.sh" >&2
+}
+
+# --init: make the env this image's reference env, with ucg_boot_target set
+# to the running slot (confirmed), and delete all other variables except
+# U-Boot's own. Steps: read the env, show the list of changes and ask; on "y"
+# save a backup, write everything with one fw_setenv, then read the
+# reference's variables back to check them.
+#
+# The whole env is read into a variable before fw_setenv starts. fw_setenv
+# holds the env lock while it reads its input, so a fw_printenv feeding the
+# same pipe can wait for that lock forever (measured: it hangs whenever
+# fw_setenv gets the lock first).
+init_env() {
+	local slot err env want extra list answer
+
+	[ -f "$REF" ] || die "reference env $REF missing"
+	slot="$(running_slot)" || die "--init: not running from an OpenWrt slot"
+	# a damaged env (bad CRC) is read as U-Boot's built-in default env, with
+	# only a warning on stderr: any output there means the env cannot be
+	# trusted, and nothing is written
+	err="$(fw_printenv 2>&1 >/dev/null)" && [ -z "$err" ] ||
+		die "cannot read the U-Boot env: ${err:-fw_printenv failed}"
+	env="$(fw_printenv)"
+	# the env to write: the reference, with the running slot as boot target
+	want="$(sed "s/^ucg_boot_target=.*/ucg_boot_target=owrt_$slot/" "$REF")"
+	check_bootdelay "$REF" "$want"
+	extra="$(extra_names "$env")"
+	list="$(changes "$env" "$want" "$extra")"
+	[ -n "$list" ] || {
+		echo "the env already is $REF with ucg_boot_target=owrt_$slot: nothing to do" >&2
+		return 0
+	}
+	echo "--init changes the U-Boot env (ucg_env_version is shown when it changes):" >&2
+	echo "$list" >&2
+	printf 'Overwrite the U-Boot env? [y/N] ' >&2
+	read -r answer || answer=
+	case "$answer" in
+	y | yes) ;;
+	*) die "nothing written" ;;
+	esac
+	save_backup "$env" || die "cannot write the backup to $BACKUP_DIR, nothing written"
+	printf '%s\n' "$want" $extra | fw_setenv -s - || die "fw_setenv failed"
+	[ "$(fw_printenv $(printf '%s\n' "$want" | sed 's/=.*//') 2>/dev/null)" = "$want" ] ||
+		die "after writing, the env does not match $REF"
+	echo "env set up, ucg_boot_target=owrt_$slot" >&2
+}
+
+# --restore: write <file>, an exact copy of the env partition saved by
+# --init, back to the partition with mtd. Refused when the file's size
+# differs from the partition's, or when its bootdelay would lock out the
+# UART. In the copy the variables start after a 4-byte CRC, and each
+# name=value ends with a 0 byte; tr turns them into lines for the check.
+restore_env() { # <file>
+	[ -f "$1" ] || die "no file $1"
+	# a file of another size is not a saved env partition
+	[ "$(wc -c <"$1")" = "$(wc -c <"$(env_dev)")" ] ||
+		die "$1 does not have the size of the env partition"
+	check_bootdelay "$1" "$(tail -c +5 "$1" | tr '\000' '\n')"
+	mtd write "$1" u-boot-env || die "mtd write failed"
+	echo "U-Boot env restored from $1; reboot to use it" >&2
+}
+
+# the commands; anything else, or more than two arguments, prints the help
+# and fails
+if [ "$#" -gt 2 ]; then
+	usage >&2
+	exit 1
+fi
+case "$1 $2" in
+"ucg_boot_target owrt_a" | "ucg_boot_target owrt_b" | "ucg_boot_target stock") select_target "$2" 0 ;;
+"--unconfirmed owrt_a" | "--unconfirmed owrt_b") select_target "$2" 1 ;;
+"--init ") init_env ;;
+"--restore "?*) restore_env "$2" ;;
+"-h " | "--help ") usage ;;
+*)
+	usage >&2
+	exit 1
+	;;
+esac

@@ -1,0 +1,45 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+# After bluetoothd (START=62).
+START=63
+
+# The Bluetooth chip (CSR8811 on USB) stores no address of its own: it reports
+# 00:02:5B:00:A5:A5 until it gets one. Stock gives it one at every boot: the
+# MAC base from the EEPROM + 7 (the Ethernet ports use base to base + 6, there
+# is no Wi-Fi). bdaddr -t writes the address to the chip's RAM store and
+# warm-resets it, as stock's "bccmd psset -r" does; the chip comes back on USB
+# with the new address. Without -t, bdaddr does a cold reset, which clears it.
+# bdaddr prints "Reset device manually", but the chip resets itself.
+# The MAC base is read from the nvmem cell macaddr@0 of the EEPROM partition.
+# bdaddr and hciconfig come with bluez-utils; without it, this script does
+# nothing.
+ucgfiber_set_btaddr() {
+	local cell base addr i=0
+
+	command -v bdaddr >/dev/null || return 0
+	cell="/sys/bus/nvmem/devices/mtd$(find_mtd_index EEPROM)/cells/macaddr@0,0"
+	base="$(get_mac_binary "$cell" 0)"
+	[ -n "$base" ] || return 1
+	addr="$(macaddr_add "$base" 7)"
+
+	while ! hciconfig hci0 up 2>/dev/null; do
+		i=$((i + 1))
+		[ "$i" -le 10 ] || {
+			logger -t btaddr "no hci0 after 10 s"
+			return 1
+		}
+		sleep 1
+	done
+	hciconfig hci0 | grep -qi "$addr" && return 0
+	bdaddr -t -i hci0 -r "$addr" 2>&1 | logger -t btaddr
+}
+
+boot() {
+	case "$(board_name)" in
+	ubnt,ucgfiber)
+		. /lib/functions/system.sh
+		ucgfiber_set_btaddr
+		;;
+	esac
+}
