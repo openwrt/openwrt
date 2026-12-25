@@ -1,0 +1,39 @@
+From 5ad8f0318b4f869a8c986d0507b98f795b0e8893 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 15:18:08 +0100
+Subject: [PATCH 4/5] net: dsa: vsc73xx: yield while clearing the VLAN table
+
+vsc73xx_setup() clears all 4096 VLAN table entries. Each entry takes
+several register accesses, and vsc73xx_wait_for_vlan_table_cmd() only
+sleeps if the command has not completed by the first poll, which never
+happens on a slow bus. On the Atheros AP83, where the switch is driven
+over a bit-banged SPI bus, the loop runs for 15 to 25 seconds without
+scheduling. On a kernel without preemption this starves user space,
+including the daemon that services the watchdog, and the board is reset
+in the middle of probing the switch.
+
+Call cond_resched() after each entry.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/dsa/vitesse-vsc73xx-core.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/dsa/vitesse-vsc73xx-core.c
++++ b/drivers/net/dsa/vitesse-vsc73xx-core.c
+@@ -935,9 +935,13 @@ static int vsc73xx_setup(struct dsa_swit
+ 
+ 	udelay(4);
+ 
+-	/* Clear VLAN table */
+-	for (i = 0; i < VLAN_N_VID; i++)
++	/* Clear VLAN table. This takes several seconds over a slow,
++	 * bit-banged SPI bus, so give other tasks a chance to run.
++	 */
++	for (i = 0; i < VLAN_N_VID; i++) {
+ 		vsc73xx_write_vlan_table_entry(vsc, i, 0);
++		cond_resched();
++	}
+ 
+ 	INIT_LIST_HEAD(&vsc->vlans);
+ 

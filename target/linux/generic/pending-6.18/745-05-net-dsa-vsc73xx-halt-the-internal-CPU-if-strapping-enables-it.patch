@@ -1,0 +1,125 @@
+From 73ab9a1878dd5a401f4821442cef21b785d7482d Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 8 Dec 2026 16:40:07 +0100
+Subject: [PATCH 5/5] net: dsa: vsc73xx: halt the internal CPU if strapping
+ enables it
+
+The driver can only work with the internal 8051 CPU (iCPU) stopped. On
+some boards, for example the Atheros AP83 reference design, the strapping
+enables the iCPU and makes it boot from the serial interface: the vendor
+driver stopped it and loaded microcode on every boot. vsc73xx_detect()
+reports this state as -EAGAIN, but resetting the chip only restores the
+strapping, so probing fails with "no chip found".
+
+If the iCPU is still enabled after the reset, hold it in soft reset with
+host access enabled, using the ICPU_CTRL_STOP value the driver already
+defines, and accept that state in vsc73xx_detect(). As the master reset
+issued in vsc73xx_setup() may restart it, hold it again after that reset.
+Boards whose strapping leaves the iCPU disabled are not affected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/dsa/vitesse-vsc73xx-core.c | 50 ++++++++++++++++++++++++++
+ drivers/net/dsa/vitesse-vsc73xx.h      |  3 ++
+ 2 files changed, 53 insertions(+)
+
+--- a/drivers/net/dsa/vitesse-vsc73xx-core.c
++++ b/drivers/net/dsa/vitesse-vsc73xx-core.c
+@@ -579,6 +579,11 @@ static int vsc73xx_detect(struct vsc73xx
+ 	 */
+ 	icpu_pi_en = !!(val & VSC73XX_ICPU_CTRL_ICPU_PI_EN);
+ 	icpu_si_boot_en = !!(val & VSC73XX_ICPU_CTRL_BOOT_EN);
++	if (icpu_si_boot_en && !icpu_pi_en &&
++	    (val & VSC73XX_ICPU_CTRL_SRST_HOLD)) {
++		dev_info(vsc->dev, "iCPU held in reset, no external memory\n");
++		return 0;
++	}
+ 	if (icpu_si_boot_en && icpu_pi_en) {
+ 		dev_err(vsc->dev,
+ 			"iCPU enabled boots from SI, has external memory\n");
+@@ -844,6 +849,33 @@ static int vsc73xx_configure_rgmii_port_
+ 			     tx_delay | rx_delay);
+ }
+ 
++/* Hold the internal CPU in soft reset, with host access to the chip
++ * enabled. This is the state the vendor driver puts the chip in before
++ * loading microcode; here the iCPU is simply left stopped.
++ */
++static int vsc73xx_icpu_halt(struct vsc73xx *vsc)
++{
++	u32 val;
++	int ret;
++
++	ret = vsc73xx_write(vsc, VSC73XX_BLOCK_SYSTEM, 0, VSC73XX_ICPU_CTRL,
++			    VSC73XX_ICPU_CTRL_STOP);
++	if (ret)
++		return ret;
++
++	ret = vsc73xx_read(vsc, VSC73XX_BLOCK_SYSTEM, 0, VSC73XX_ICPU_CTRL,
++			   &val);
++	if (ret)
++		return ret;
++
++	if (!(val & VSC73XX_ICPU_CTRL_SRST_HOLD)) {
++		dev_err(vsc->dev, "unable to halt iCPU (ctrl %08x)\n", val);
++		return -EIO;
++	}
++
++	return 0;
++}
++
+ static int vsc73xx_setup(struct dsa_switch *ds)
+ {
+ 	struct vsc73xx *vsc = ds->priv;
+@@ -859,6 +891,12 @@ static int vsc73xx_setup(struct dsa_swit
+ 		      VSC73XX_GLORESET_MASTER_RESET);
+ 	usleep_range(125, 200);
+ 
++	if (vsc->icpu_halted) {
++		ret = vsc73xx_icpu_halt(vsc);
++		if (ret)
++			return ret;
++	}
++
+ 	/* Initialize memory, initialize RAM bank 0..15 except 6 and 7
+ 	 * This sequence appears in the
+ 	 * VSC7385 SparX-G5 datasheet section 6.6.1
+@@ -2381,6 +2419,18 @@ int vsc73xx_probe(struct vsc73xx *vsc)
+ 		msleep(20);
+ 		ret = vsc73xx_detect(vsc);
+ 	}
++	if (ret == -EAGAIN) {
++		/* Still booting from SI: the strapping enables the iCPU and
++		 * a reset does not help. Stop it and drive the switch from
++		 * the host instead.
++		 */
++		dev_info(dev, "iCPU still enabled after reset, halting it\n");
++		ret = vsc73xx_icpu_halt(vsc);
++		if (!ret)
++			ret = vsc73xx_detect(vsc);
++		if (!ret)
++			vsc->icpu_halted = true;
++	}
+ 	if (ret) {
+ 		dev_err(dev, "no chip found (%d)\n", ret);
+ 		return -ENODEV;
+--- a/drivers/net/dsa/vitesse-vsc73xx.h
++++ b/drivers/net/dsa/vitesse-vsc73xx.h
+@@ -49,6 +49,8 @@ struct vsc73xx_portinfo {
+  *	every vlan configured in port vlan operation. It doesn't cover tag_8021q
+  *	vlans.
+  * @fdb_lock: Mutex protects fdb access
++ * @icpu_halted: The iCPU was enabled by strapping and is held in reset by
++ *	the driver, which must hold it again after a master reset
+  */
+ struct vsc73xx {
+ 	struct device			*dev;
+@@ -63,6 +65,7 @@ struct vsc73xx {
+ 	struct vsc73xx_portinfo		portinfo[VSC73XX_MAX_NUM_PORTS];
+ 	struct list_head		vlans;
+ 	struct mutex			fdb_lock;
++	bool				icpu_halted;
+ };
+ 
+ /**

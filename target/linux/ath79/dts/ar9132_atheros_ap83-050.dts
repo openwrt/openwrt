@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "ar9132_atheros_ap83.dtsi"
+
+/ {
+	compatible = "atheros,ap83-050", "qca,ar9132";
+	model = "Atheros AP83-050 reference board";
+
+	/* The switch is managed through a bit-banged SPI bus on GPIOs */
+	spi {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sck-gpios = <&gpio 17 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&gpio 16 GPIO_ACTIVE_HIGH>;
+		miso-gpios = <&gpio 3 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+		num-chipselects = <1>;
+
+		switch: ethernet-switch@0 {
+			compatible = "vitesse,vsc7385";
+			reg = <0>;
+			spi-max-frequency = <2500000>;
+
+			/* The switch reset pin is wired to the GE1 PHY reset */
+			resets = <&rst 12>;
+
+			ethernet-ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				ethernet-port@0 {
+					reg = <0>;
+					label = "lan1";
+				};
+
+				ethernet-port@1 {
+					reg = <1>;
+					label = "lan2";
+				};
+
+				ethernet-port@2 {
+					reg = <2>;
+					label = "lan3";
+				};
+
+				ethernet-port@3 {
+					reg = <3>;
+					label = "lan4";
+				};
+
+				ethernet-port@6 {
+					reg = <6>;
+					ethernet = <&eth1>;
+					phy-mode = "rgmii";
+					/* Same 2.0 ns delays the VSC7385 firmware used */
+					rx-internal-delay-ps = <2000>;
+					tx-internal-delay-ps = <2000>;
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+					};
+				};
+			};
+		};
+	};
+};
