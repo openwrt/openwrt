@@ -1,0 +1,5 @@
+do_restore_services() {
+	restore_services || echo 'Service restore incomplete' >&2
+}
+
+boot_hook_add preinit_main do_restore_services

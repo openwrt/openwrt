@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Copyright (C) 2006-2020 OpenWrt.org
+# Copyright (C) 2006-2026 OpenWrt.org
 
 PKG_DEFAULT_DEPENDS = +libc
 
@@ -52,6 +52,7 @@ define Package/Default
   URL:=$(PKG_URL)
   VARIANT:=
   DEFAULT_VARIANT:=
+  ENABLE_SERVICES:=1
   USERID:=
   ALTERNATIVES:=
   LICENSE:=$(PKG_LICENSE)
