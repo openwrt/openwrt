@@ -813,7 +813,7 @@ function iface_interworking(config) {
 		config.anqp_3gpp_cell_net = join(';', config.anqp_3gpp_cell_net);
 
 	append_vars(config, [
-		'interworking', 'internet', 'asra', 'uesa', 'access_network_type', 'hessid', 'venue_group',
+		'interworking', 'internet', 'asra', 'esr', 'uesa', 'access_network_type', 'hessid', 'venue_group',
 		'venue_type', 'network_auth_type', 'gas_address3', 'roaming_consortium',
 		'domain_name', 'anqp_3gpp_cell_net',
 	]);
