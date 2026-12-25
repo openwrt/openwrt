@@ -306,6 +306,8 @@ update_alternatives() {
 	local root="${IPKG_INSTROOT}"
 	local action="$1"
 	local pkgname="$2"
+	local pkg_alt pkg_prio pkg_target pkg_src
+	local alts alt prio target src
 
 	if [ -f "$root/lib/apk/packages/${pkgname}.alternatives" ]; then
 		for pkg_alt in $(cat $root/lib/apk/packages/${pkgname}.alternatives); do
@@ -316,7 +318,7 @@ update_alternatives() {
 			pkg_target=${pkg_target%:*};
 			pkg_src=${pkg_alt##*:};
 
-			if [ -e "$root/$target" ]; then
+			if [ -e "$root/$pkg_target" ] || [ -L "$root/$pkg_target" ]; then
 				for alts in $root/lib/apk/packages/*.alternatives; do
 					for alt in $(cat $alts); do
 						prio=${alt%%:*};
