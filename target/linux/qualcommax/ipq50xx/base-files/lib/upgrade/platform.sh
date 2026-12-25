@@ -205,8 +205,8 @@ platform_do_upgrade() {
 	iodata,wn-dax3000gr)
 		local delay
 
-		delay=$(fw_printenv bootdelay)
-		[ -z "$delay" ] || [ "$delay" -eq "0" ] && \
+		delay=$(fw_printenv -n bootdelay 2>/dev/null)
+		[ -z "$delay" ] || [ "$delay" = "0" ] && \
 			fw_setenv bootdelay 3
 
 		elecom_upgrade_prepare
