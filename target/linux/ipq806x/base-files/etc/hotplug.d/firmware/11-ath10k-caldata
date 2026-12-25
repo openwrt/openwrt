@@ -17,7 +17,7 @@ base64_extract() {
 	echo 1 > "$target_dir/loading"
 	base64decode.uc "$source" > "$target_dir/data"
 	if [ $? != 0 ]; then
-		echo 1 > "$target_dir/loading"
+		echo -1 > "$target_dir/loading"
 		caldata_die \
 			"failed to write calibration data to $target_dir/data"
 	else
