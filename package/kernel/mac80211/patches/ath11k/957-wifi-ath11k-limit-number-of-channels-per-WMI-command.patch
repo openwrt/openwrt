@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sun, 22 Nov 2026 10:05:43 -0600
+Subject: [PATCH] wifi: ath11k: limit number of channels per WMI command
+
+ath11k_wmi_send_scan_chan_list_cmd() splits the channel list over as
+many WMI_SCAN_CHAN_LIST_CMDID commands as it takes, and sizes them from
+the maximum message length the firmware reports for the WMI service at
+HTC connect. QCN9074 firmware WLAN.HK.2.9.0.1 reports 4088 bytes there,
+where the IPQ8074's WLAN.HK.2.9.0.1 and a vendor's WLAN.HK.2.5 build
+for the QCN9074 report 2040. The host sets up the WMI command pipe with
+2048-byte buffers either way (CE3 in ath11k_host_ce_config_qcn9074 and
+in the target CE configuration).
+
+A list of up to 72 channels is sent the same with both, so a
+single-band radio does not notice. A QCN9074 radio whose board data
+enables 2.4, 5 and 6 GHz at once has 98 or 99 channels in the US, and
+with 4088 the whole list goes out as one command, of 2764 bytes for 98:
+
+  ath11k_pci 0001:01:00.0: wmi no.of chan = 98 len = 2764 pdev_id = 1 num_sends = 0
+
+After that the firmware never answers a WMI command again, and nothing
+can be started on the radio:
+
+  ath11k_pci 0001:01:00.0: failed to start hw scan: -110
+  ath11k_pci 0001:01:00.0: failed to request fw stats: -110
+  ath11k_pci 0001:01:00.0: Timeout in receiving vdev delete response
+  ath11k_pci 0001:01:00.0: failed to delete vdev 0: -110
+
+The firmware does not crash and MHI stays in mission mode. With the
+firmware that reports 2040 the same list is sent as 72 + 26 channels
+and the radio works. Seen on the Arista C-460's scan radio with the
+public WLAN.HK.2.7.0.1 and 2.9.0.1 builds; WLAN.HK.2.5.0.1 works there.
+
+The firmware interface allows 58 channels in one command
+(WMI_MAX_NUM_CHAN_PER_WMI_CMD in fw-api), and ath12k has had that limit
+since commit d518b2d601ac ("wifi: ath12k: limit number of channels per
+WMI command"), for the same kind of hang. Add it to ath11k. A 98-channel
+list is then sent as 58 + 40.
+
+Fixes: bff621fd113f ("ath11k: Send multiple scan_chan_list messages if required")
+
+Assisted-by: Claude:claude-mythos-5-2
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -2585,10 +2585,8 @@ int ath11k_wmi_send_scan_chan_list_cmd(s
+ 		max_chan_limit = (wmi->wmi_ab->max_msg_len[ar->pdev_idx] - len) /
+ 			sizeof(*chan_info);
+ 
+-		if (chan_list->nallchans > max_chan_limit)
+-			num_send_chans = max_chan_limit;
+-		else
+-			num_send_chans = chan_list->nallchans;
++		num_send_chans = min3(chan_list->nallchans, max_chan_limit,
++				      ATH11K_WMI_MAX_NUM_CHAN_PER_CMD);
+ 
+ 		chan_list->nallchans -= num_send_chans;
+ 		len += sizeof(*chan_info) * num_send_chans;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -66,6 +66,9 @@ struct wmi_tlv {
+ 
+ #define WMI_APPEND_TO_EXISTING_CHAN_LIST_FLAG 1
+ 
++/* each WMI cmd can hold 58 channel entries at most */
++#define ATH11K_WMI_MAX_NUM_CHAN_PER_CMD	58
++
+ #define MAX_WMI_UTF_LEN 252
+ #define WMI_BA_MODE_BUFFER_SIZE_256  3
+ /*
