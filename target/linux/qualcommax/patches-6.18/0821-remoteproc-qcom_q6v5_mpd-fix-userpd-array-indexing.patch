@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 25 Dec 2026 18:00:00 +0300
+Subject: [PATCH] remoteproc: qcom_q6v5_mpd: fix userpd array out-of-bounds write
+
+qcom_get_pd_asid() computes pd_asid as spawn_bit / 8. Because root PD
+occupies SMP2P bits 0..7, user PDs have 1-based ASIDs (1, 2, 3 for
+pd-1, pd-2, pd-3 on IPQ5018+QCN6122 with spawn bits 10, 18, 26).
+
+wcss->upd[MAX_UPD] has only 3 entries (indices 0..2) and sits at the end
+of struct q6_wcss in rproc->priv. Storing wcss->upd[upd->pd_asid] = upd
+writes 8 bytes past the end of the slab allocation when registering pd-3,
+leaves wcss->upd[0] unused, and omits pd-3 from share_upd_bootinfo_to_q6()
+and q6_release_resources().
+
+Validate that upd->pd_asid is in 1..MAX_UPD and unused before calling
+rproc_add(), and index wcss->upd[] with upd->pd_asid - 1.
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+--- a/drivers/remoteproc/qcom_q6v5_mpd.c
++++ b/drivers/remoteproc/qcom_q6v5_mpd.c
+@@ -748,12 +748,22 @@ static int q6_register_userpd(struct q6_
+ 	if (ret)
+ 		goto free_rproc;
+ 
++	if (!upd->pd_asid || upd->pd_asid > MAX_UPD) {
++		ret = -EINVAL;
++		goto free_rproc;
++	}
++
++	if (wcss->upd[upd->pd_asid - 1]) {
++		ret = -EEXIST;
++		goto free_rproc;
++	}
++
+ 	rproc->auto_boot = false;
+ 	ret = rproc_add(rproc);
+ 	if (ret)
+ 		goto free_rproc;
+ 
+-	wcss->upd[upd->pd_asid] = upd;
++	wcss->upd[upd->pd_asid - 1] = upd;
+ 	platform_set_drvdata(userpd_pdev, rproc);
+ 	qcom_add_ssr_subdev(rproc, &upd->ssr_subdev, userpd_pdev->name);
+ 	return 0;
