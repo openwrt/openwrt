@@ -580,9 +580,9 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 	for (int q = 0; q < 8; q++) {
 		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
 			     255 << 24 | 78 << 12 | 68);
-		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
+		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 1),
 			     255 << 24 | 74 << 12 | 64);
-		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
+		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 2),
 			     255 << 24 | 70 << 12 | 60);
 	}
 }
